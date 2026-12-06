@@ -17,6 +17,7 @@ import { iGa } from '@/lib/utils';
 import type { ErrorResponse } from '@/types/auth';
 import type { TriggerResponse,TriggerType } from '@/types/pipeline';
 
+import { flushPendingAllowedIp } from './allowedIps';
 import ApiTriggerForm from './ApiTriggerForm';
 import DatasetChangeTriggerForm from './DatasetChangeTriggerForm';
 import PipelineChainForm from './PipelineChainForm';
@@ -60,6 +61,9 @@ export function AddTriggerDialog({ open, onOpenChange, pipelineId }: AddTriggerD
   const [config, setConfig] = useState<Record<string, unknown>>({});
   const [createdTrigger, setCreatedTrigger] = useState<TriggerResponse | null>(null);
   const [validationErrors, setValidationErrors] = useState<Record<string, string>>({});
+  // IP 칸에 입력만 하고 아직 목록에 넣지 않은 값(WD-1193) — validate 가 제출 전에 그 값을 봐야 하므로
+  // ApiTriggerForm 의 지역 상태에서 부모로 올렸다.
+  const [pendingIp, setPendingIp] = useState('');
 
   const createTrigger = useCreateTrigger(pipelineId);
 
@@ -68,6 +72,8 @@ export function AddTriggerDialog({ open, onOpenChange, pipelineId }: AddTriggerD
     setConfig(getDefaultConfig(type));
     setName('');
     setDescription('');
+    // 유형을 새로 고르면 이전 유형의 pending IP 도 같이 비운다 — 다른 유형 폼에 낯선 값이 남지 않게
+    setPendingIp('');
     setValidationErrors({});
     setStep(2);
   };
@@ -103,6 +109,18 @@ export function AddTriggerDialog({ open, onOpenChange, pipelineId }: AddTriggerD
     });
   };
 
+  // IP 칸 입력이 바뀌면 pendingIp 를 갱신하고, 이전 제출 시점의 stale 한 allowedIps 검증 오류를 지운다(WD-1193).
+  // 사용자가 값을 고쳐 다시 제출하면 오류가 사라진 채 새 값이 실려야 한다(#638 과 같은 규칙).
+  const handleIpInputChange = (value: string) => {
+    setPendingIp(value);
+    setValidationErrors((prev) => {
+      if (!prev.allowedIps) return prev;
+      const next = { ...prev };
+      delete next.allowedIps;
+      return next;
+    });
+  };
+
   // 숫자 칸(폴링 주기·디바운스)이 표기 오류인 채인가 — 마지막 올바른 값이 말없이 저장되지 않게 제출을 막는다 (WD-906 후속)
   const [numberInvalid, setNumberValid] = useInvalidFlag();
 
@@ -124,6 +142,12 @@ export function AddTriggerDialog({ open, onOpenChange, pipelineId }: AddTriggerD
     if (selectedType === 'PIPELINE_CHAIN') {
       const c = config as { upstreamPipelineId: number | null };
       if (!c.upstreamPipelineId) errors.upstreamPipelineId = '선행 파이프라인을 선택하세요';
+    }
+    if (selectedType === 'API') {
+      // 칸에만 있는 pending IP 도 제출 규칙(flushPendingAllowedIp)으로 검사한다 — 형식 오류면 만들기를 막고
+      // 같은 문구를 errors.allowedIps 로 보여 준다(WD-1193). 추가 버튼 경로와 판정이 갈리지 않는다.
+      const { error } = flushPendingAllowedIp(config, pendingIp);
+      if (error) errors.allowedIps = error;
     }
     if (selectedType === 'DATASET_CHANGE') {
       const c = config as { datasetIds: number[]; pollingIntervalSeconds: number; debounceSeconds: number };
@@ -148,12 +172,15 @@ export function AddTriggerDialog({ open, onOpenChange, pipelineId }: AddTriggerD
 
   const handleSubmit = async () => {
     if (!selectedType || !validate()) return;
+    // 칸에만 남은 IP 를 allowedIps 에 반영한 config 로 요청한다 — 입력만 해도 제출에 실린다(WD-1193).
+    // validate() 가 같은 값으로 오류를 걸렀으므로 여기서는 config 만 쓴다.
+    const { config: finalConfig } = flushPendingAllowedIp(config, pendingIp);
     try {
       const result = await createTrigger.mutateAsync({
         name: name.trim(),
         triggerType: selectedType,
         description: description.trim() || undefined,
-        config,
+        config: finalConfig,
       });
       setCreatedTrigger(result);
       toast.success(`트리거 "${name}"${iGa(name)} 생성되었습니다.`);
@@ -169,7 +196,12 @@ export function AddTriggerDialog({ open, onOpenChange, pipelineId }: AddTriggerD
           // 공백뿐이던 값의 ••• 가 「시크릿 없음」 옆에 남거나 평문 시크릿이 비활성 칸에 계속 남지 않게.
           setConfig((prev) => ({ ...prev, webhookId, hasSecret, secret: '' }));
         }
-      } else if (selectedType !== 'API') {
+      } else if (selectedType === 'API') {
+        // 성공한 뒤에만 반영·비운다(WD-1193): setConfig 로 flush 결과를 되돌려야 칩이 보이고 칸이 비며,
+        // 요청이 실패하면(catch) pendingIp 가 그대로 남아 값을 고쳐 재시도할 수 있다.
+        setConfig(finalConfig);
+        setPendingIp('');
+      } else {
         handleClose();
       }
     } catch (error) {
@@ -191,6 +223,8 @@ export function AddTriggerDialog({ open, onOpenChange, pipelineId }: AddTriggerD
       setName('');
       setDescription('');
       setConfig({});
+      // 닫을 때 pending IP 도 비운다 — 다음 열람이 이전 입력값을 물려받지 않게(WD-1193)
+      setPendingIp('');
       setCreatedTrigger(null);
       setValidationErrors({});
     }, 200);
@@ -284,6 +318,10 @@ export function AddTriggerDialog({ open, onOpenChange, pipelineId }: AddTriggerD
               <ApiTriggerForm
                 config={config as { allowedIps: string[] }}
                 onChange={handleConfigChange}
+                // pending IP 상태·검증 오류를 부모가 소유한다 — validate·제출 반영이 같은 값을 보게(WD-1193)
+                ipInput={pendingIp}
+                onIpInputChange={handleIpInputChange}
+                errors={validationErrors}
                 generatedToken={createdTrigger?.config?.rawToken as string | undefined}
               />
             )}

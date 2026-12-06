@@ -20,7 +20,7 @@ import { focusFirstInvalidInteger } from '@/lib/focus-invalid-integer';
 import { iGa } from '@/lib/utils';
 import type { TriggerResponse } from '@/types/pipeline';
 
-import { withoutBlankAllowedIps } from './allowedIps';
+import { flushPendingAllowedIp, withoutBlankAllowedIps } from './allowedIps';
 import ApiTriggerForm from './ApiTriggerForm';
 import DatasetChangeTriggerForm from './DatasetChangeTriggerForm';
 import PipelineChainForm from './PipelineChainForm';
@@ -57,6 +57,9 @@ export function EditTriggerDialog({ open, onOpenChange, pipelineId, trigger, onC
   const [description, setDescription] = useState(trigger.description ?? '');
   const [config, setConfig] = useState<Record<string, unknown>>(() => editableConfig(trigger));
   const [validationErrors, setValidationErrors] = useState<Record<string, string>>({});
+  // IP 칸에 입력만 하고 아직 목록에 넣지 않은 값(WD-1193) — validate 가 저장 전에 그 값을 봐야 하므로
+  // ApiTriggerForm 의 지역 상태에서 부모(이 창)로 올렸다. AddTriggerDialog 의 pendingIp 와 같은 역할.
+  const [pendingIp, setPendingIp] = useState('');
   // 편집 기준 버전(WD-576) — 이 창의 입력값을 불러온 트리거의 updatedAt. 입력값과 함께만 바뀐다(창을 열 때·「다시 불러오기」).
   // 저장 때 expectedUpdatedAt 으로 보내, 그 사이 다른 사람이 먼저 저장했으면 서버가 409 EDIT_CONFLICT 로 거부한다 —
   // 예전엔 옛 화면에서 이름만 바꿔 저장해도 그 화면이 들고 있던 옛 cron 이 함께 저장돼 남의 변경이 경고 없이 사라졌다.
@@ -79,6 +82,8 @@ export function EditTriggerDialog({ open, onOpenChange, pipelineId, trigger, onC
     setName(latest.name);
     setDescription(latest.description ?? '');
     setConfig(editableConfig(latest));
+    // 칸에만 남은 pending IP 도 버린다 — 트리거가 바뀌거나 「다시 불러오기」를 하면 남의·낡은 입력이 남지 않아야 한다(WD-1193)
+    setPendingIp('');
     setValidationErrors({});
     setBaseUpdatedAt(latest.updatedAt ?? null);
   }
@@ -116,6 +121,18 @@ export function EditTriggerDialog({ open, onOpenChange, pipelineId, trigger, onC
     });
   };
 
+  // IP 칸 입력이 바뀌면 pendingIp 를 갱신하고, 이전 저장 시점의 stale 한 allowedIps 검증 오류를 지운다(WD-1193).
+  // 사용자가 값을 고쳐 다시 저장하면 오류가 사라진 채 새 값이 실려야 한다(#638 과 같은 규칙).
+  const handleIpInputChange = (value: string) => {
+    setPendingIp(value);
+    setValidationErrors((prev) => {
+      if (!prev.allowedIps) return prev;
+      const next = { ...prev };
+      delete next.allowedIps;
+      return next;
+    });
+  };
+
   // 숫자 칸(폴링 주기·디바운스)이 표기 오류인 채인가 — 마지막 올바른 값이 말없이 저장되지 않게 제출을 막는다 (WD-906 후속)
   const [numberInvalid, setNumberValid] = useInvalidFlag();
 
@@ -149,6 +166,12 @@ export function EditTriggerDialog({ open, onOpenChange, pipelineId, trigger, onC
         errors.upstreamPipelineId = '선행 파이프라인이 삭제되었습니다. 다른 파이프라인을 고르세요';
       }
     }
+    if (trigger.triggerType === 'API') {
+      // 칸에만 있는 pending IP 도 제출 규칙(flushPendingAllowedIp)으로 검사한다 — 형식 오류면 저장을 막고
+      // 같은 문구를 errors.allowedIps 로 보여 준다(WD-1193). 추가 버튼 경로와 판정이 갈리지 않는다.
+      const { error } = flushPendingAllowedIp(config, pendingIp);
+      if (error) errors.allowedIps = error;
+    }
     if (trigger.triggerType === 'DATASET_CHANGE') {
       const c = config as { datasetIds: number[]; pollingIntervalSeconds: number; debounceSeconds: number };
       if (!c.datasetIds?.length) errors.datasetIds = '감시 대상 데이터셋을 선택하세요';
@@ -179,6 +202,9 @@ export function EditTriggerDialog({ open, onOpenChange, pipelineId, trigger, onC
       setEditConflict(false);
       return;
     }
+    // 칸에만 남은 IP 를 allowedIps 에 반영한 config 로 요청한다 — 입력만 해도 제출에 실린다(WD-1193).
+    // validate() 가 같은 값으로 오류를 걸렀으므로 여기서는 config 만 쓴다.
+    const { config: finalConfig } = flushPendingAllowedIp(config, pendingIp);
     try {
       await updateTrigger.mutateAsync({
         triggerId: trigger.id,
@@ -186,11 +212,15 @@ export function EditTriggerDialog({ open, onOpenChange, pipelineId, trigger, onC
           name: name.trim(),
           // 빈 설명도 빈 문자열로 보내야 서버가 "지움"으로 처리한다(WD-113) — undefined 면 키가 빠져 "바꾸지 않음"이 된다.
           description: description.trim(),
-          config,
+          config: finalConfig,
           // 편집 기준 버전(WD-576) — 그 사이 다른 곳에서 저장됐으면 서버가 409 EDIT_CONFLICT 로 거부한다
           ...(force || !baseUpdatedAt ? {} : { expectedUpdatedAt: baseUpdatedAt }),
         },
       });
+      // 성공한 뒤에만 반영·비운다(WD-1193): config 에 flush 결과를 되돌려 칩이 보이고 칸이 비며,
+      // 요청이 실패하면(catch) pendingIp 가 그대로 남아 값을 고쳐 재시도할 수 있다.
+      setConfig(finalConfig);
+      setPendingIp('');
       setEditConflict(false);
       toast.success(`트리거 "${name}"${iGa(name)} 수정되었습니다.`);
       onOpenChange(false);
@@ -288,6 +318,10 @@ export function EditTriggerDialog({ open, onOpenChange, pipelineId, trigger, onC
             <ApiTriggerForm
               config={config as { allowedIps: string[] }}
               onChange={handleConfigChange}
+              // pending IP 상태·검증 오류를 부모가 소유한다 — validate·제출 반영이 같은 값을 보게(WD-1193)
+              ipInput={pendingIp}
+              onIpInputChange={handleIpInputChange}
+              errors={validationErrors}
               isEditMode
             />
           )}
