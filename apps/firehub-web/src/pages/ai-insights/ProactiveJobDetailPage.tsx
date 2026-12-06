@@ -27,6 +27,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { cloneBlockedReason, cloneSuccessMessage, useCanWriteProactive,useCloneProactiveJob, useCreateProactiveJob, useCreateProactiveTemplate, useDeleteProactiveJob, useDeleteProactiveTemplate, useDisableProactiveJob, useExecuteProactiveJob, useFetchLatestProactiveJob, useProactiveJob, useProactiveTemplates, useUpdateProactiveJob } from '@/hooks/queries/useProactiveMessages';
 import { focusFirstEditField, useEditModeFocus } from '@/hooks/useEditModeFocus';
 import { useInvalidFlag } from '@/hooks/useInvalidFlag';
+import { useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
 import { applyDuplicateNameError, extractApiError, handleApiError, isDuplicateName, isEditConflict, isForbiddenError, isJobAlreadyRunning, NameRetryExhaustedError } from '@/lib/api-error';
 import { createWithNumberedName } from '@/lib/clone-name';
@@ -136,7 +137,11 @@ export default function ProactiveJobDetailPage() {
   const activeTab = resolveTabParam(searchParams.get('tab'), isNew ? NEW_JOB_TABS : JOB_TABS, 'overview');
 
   const { data: job, isLoading, isError, error } = useProactiveJob(jobId);
-  const { data: templates = [] } = useProactiveTemplates();
+  const { data: templatesData, isPaused: isTemplatesPaused } = useProactiveTemplates();
+  // 기본값 없이 받아 「목록 없음」과 「빈 목록」을 구분한다 — 오프라인으로 멈춘 채 데이터가 없으면 양식 고르기가
+  // 「기본」 하나뿐인 것이 진짜 없는 것처럼 보이므로 JobOverviewTab 이 비활성 + 연결 대기 안내를 그린다 (WD-1198)
+  const templates = templatesData ?? [];
+  const templatesPaused = useOfflinePaused({ data: templatesData, isPaused: isTemplatesPaused });
   // 생성·수정·삭제·복제·지금 실행은 서버가 proactive:write 로 막는다 — 권한이 없으면 폼을 다 채운 뒤에야 403 을 받던
   // 진입점을 숨기고 조회 전용으로 보인다(WD-133). 최종 판정은 서버이고 여기는 노출 결정용이다.
   const { canWrite, isLoading: isPermissionsLoading } = useCanWriteProactive();
@@ -923,6 +928,7 @@ export default function ProactiveJobDetailPage() {
             isEditing={isEditing}
             form={form}
             templates={templates}
+            templatesPaused={templatesPaused}
             onChange={markDirty}
             customCronValue={customCronValue}
             onCustomCronValueChange={setCustomCronValue}

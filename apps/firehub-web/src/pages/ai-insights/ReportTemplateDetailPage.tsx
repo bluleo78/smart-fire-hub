@@ -1,6 +1,6 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { ArrowLeft, Copy, Pencil, Trash2 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useForm, useWatch } from 'react-hook-form';
 import { type NavigateFunction, useNavigate, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -33,11 +33,13 @@ import {
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { DelayedStatus } from '@/components/ui/table-empty';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { useCanWriteProactive,useCreateProactiveTemplate, useDeleteProactiveTemplate, useFetchLatestProactiveTemplate, useProactiveJobs, useProactiveTemplate, useProactiveTemplates, useUpdateProactiveTemplate } from '@/hooks/queries/useProactiveMessages';
 import { useEditModeFocus } from '@/hooks/useEditModeFocus';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
+import { useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
 import { applyDuplicateNameError, applyFieldErrors, handleApiError, isEditConflict, isForbiddenError } from '@/lib/api-error';
 import { createWithUniqueCloneName } from '@/lib/clone-name';
@@ -119,6 +121,24 @@ function InvalidTemplateId() {
 }
 
 /**
+ * 본문 대신 안내만 보이는 분기(오프라인 대기·조회 권한 없음·쓰기 권한 없음)의 공통 틀 — 「목록으로」 버튼과 제목 아래에 안내를 둔다.
+ * WD-1198 에서 오프라인 분기가 늘며 같은 머리가 세 번 되풀이되어 한곳으로 모았다.
+ */
+function TemplateNoticeShell({ title, onBack, children }: { title: string; onBack: () => void; children: ReactNode }) {
+  return (
+    <div className="space-y-6">
+      <div className="flex items-center gap-3">
+        <Button variant="ghost" size="icon" onClick={onBack} aria-label="목록으로">
+          <ArrowLeft className="h-4 w-4" />
+        </Button>
+        <PageHeading>{title}</PageHeading>
+      </div>
+      {children}
+    </div>
+  );
+}
+
+/**
  * 리포트 양식 상세·편집 본문.
  * templateId 가 null 이면 새 양식 만들기, 아니면 검증된 양의 정수 id 의 양식이다.
  */
@@ -128,11 +148,13 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   const isNew = templateId == null;
 
   // 새 양식(null)이면 훅이 조회하지 않는다(skipToken) — 잘못된 주소 id 는 바깥에서 이미 걸러졌다
-  const { data: templateDirect, isLoading: isLoadingDirect, isError: isErrorDirect, error: errorDirect } = useProactiveTemplate(templateId);
+  const { data: templateDirect, isLoading: isLoadingDirect, isError: isErrorDirect, error: errorDirect, isPaused: isPausedDirect } = useProactiveTemplate(templateId);
   // 조회 권한 부족(403) — 「불러오는 데 실패」 토스트 + 목록 이동 대신 이 화면에 권한 안내를 보이는 기준 (WD-137).
   // 목록으로 보내 봐야 목록도 같은 권한으로 막혀 있어, 사용자는 왜 튕겼는지 모른 채 다른 안내를 보게 된다.
   const isForbiddenDirect = isErrorDirect && isForbiddenError(errorDirect);
-  const { data: templates = [], isLoading: isLoadingList } = useProactiveTemplates();
+  const { data: templatesData, isLoading: isLoadingList, isPaused: isPausedList } = useProactiveTemplates();
+  // 기본값 없이 받아 「목록 데이터 없음」과 「빈 목록」을 구분한다 — 멈춤 판정(useOfflinePaused)은 data === undefined 를 본다 (WD-1198)
+  const templates = templatesData ?? [];
   // 삭제 시 영향받는 스마트 작업을 고지하기 위한 조회 (#364)
   // FK가 ON DELETE SET NULL이라 삭제 자체는 막히지 않고, 참조 작업이 조용히 기본 형식으로 전환된다.
   const { data: allJobs = [] } = useProactiveJobs();
@@ -153,7 +175,18 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   const template = templateDirect ?? fallbackTemplate;
   // 두 쿼리 중 하나라도 진행 중이면 "로딩 중"으로 본다 — 둘 다 끝난 뒤에만 아래 「없는 양식」 판정을 한다.
   // (만들기·복제 뒤 새 id 로 가면 바깥에서 key 로 새로 마운트하므로, 같은 인스턴스가 id 만 바뀌며 옛 로딩 상태를 들고 오는 일은 없다)
-  const isLoading = isLoadingDirect || isLoadingList;
+  // 오프라인으로 단건·목록 조회가 모두 멈춘 채 양식(캐시·목록 요약 포함)이 없으면 「없는 양식」이 아니라 「아직 못 받음」이다 (WD-1198).
+  // 멈춘 쿼리는 isLoading·isError 둘 다 false 라 아래 「없는 양식」 판정으로 떨어져 토스트+목록 이동을 했었다.
+  // 캐시가 있으면 template 이 있으므로 이 분기는 타지 않는다 — 새 양식(isNew)은 단건 조회가 없어 영향 없다.
+  const pausedDirect = useOfflinePaused({ data: templateDirect, isPaused: isPausedDirect });
+  const pausedList = useOfflinePaused({ data: templatesData, isPaused: isPausedList });
+  // 단건 조회가 실패(isErrorDirect)했으면 오프라인 목록 멈춤이 겹쳐도 실패가 이긴다 — 안내를 그리면서 실패 토스트·목록 이동이 함께 일어나는 모순을 막는다 (WD-1198)
+  const noTemplateByPause = !isNew && !template && !isErrorDirect;
+  // 온라인인데 멈춤(탭 숨김 등) — 곧 이어질 조회라 로딩 스켈레톤으로 본다
+  const isWaitingPaused = noTemplateByPause && (pausedDirect.waiting || pausedList.waiting);
+  // 실제 오프라인 — 연결 대기 안내를 그린다
+  const isOfflinePaused = noTemplateByPause && (pausedDirect.offline || pausedList.offline);
+  const isLoading = isLoadingDirect || isLoadingList || isWaitingPaused;
 
   // 존재하지 않는 템플릿 ID 접근 시 에러 처리 — toast + 목록 페이지로 이동 (#38)
   // useEffect를 훅 순서 보장을 위해 조건부 return 이전에 배치한다
@@ -174,10 +207,11 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
     // 에러 케이스는 위 useEffect(isErrorDirect)가 별도 toast/navigate 로 처리한다.
     // 둘 다 발화하면 toast 2개가 동시 노출되어 strict-mode locator 검증이 실패하므로 분리.
     if (isErrorDirect) return;
-    if (!isLoading && !template) {
+    // 오프라인 멈춤으로 양식이 없는 것은 「없는 양식」이 아니다 — 토스트·이동 없이 안내 분기가 그린다 (WD-1198)
+    if (!isLoading && !template && !isOfflinePaused) {
       notifyTemplateNotFound(navigate);
     }
-  }, [isErrorDirect, isLoading, isNew, navigate, template]);
+  }, [isErrorDirect, isLoading, isNew, isOfflinePaused, navigate, template]);
 
   const createMutation = useCreateProactiveTemplate();
   const updateMutation = useUpdateProactiveTemplate();
@@ -542,6 +576,9 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
     [allJobs, isNew, templateId],
   );
 
+  // 안내 분기(오프라인·403·쓰기 권한 없음)의 「목록으로」가 함께 쓰는 이동 (WD-1198 정리)
+  const goToList = () => navigate('/ai-insights/reports?tab=templates');
+
   // 새 템플릿 화면은 권한을 알기 전까지 빌더를 그리지 않는다 — 조회 전용 사용자에게 폼이 잠깐 비쳤다 사라지지 않게 한다.
   if ((!isNew && isLoading) || (isNew && isPermissionsLoading)) {
     return (
@@ -552,47 +589,42 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
     );
   }
 
+  // 오프라인이라 양식을 못 받는 중 — 403 분기와 같은 머리 아래 연결 대기 안내(role=status)를 보인다 (WD-1198).
+  // 연결되면 TanStack Query 가 자동 재조회해 이 분기가 저절로 풀린다.
+  if (isOfflinePaused) {
+    return (
+      <TemplateNoticeShell title="리포트 양식" onBack={goToList}>
+        <div
+          data-testid="template-offline"
+          className="rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground"
+        >
+          <DelayedStatus>
+            인터넷 연결이 없어 리포트 양식을 불러오지 못하고 있습니다. 연결되면 자동으로 다시 불러옵니다.
+          </DelayedStatus>
+        </div>
+      </TemplateNoticeShell>
+    );
+  }
+
   // 조회 권한이 없으면 복제·편집·삭제 버튼과 쓰기 안내 없이 권한 안내만 보인다 (WD-137).
   if (!isNew && isForbiddenDirect) {
     return (
-      <div className="space-y-6">
-        <div className="flex items-center gap-3">
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => navigate('/ai-insights/reports?tab=templates')}
-            aria-label="목록으로"
-          >
-            <ArrowLeft className="h-4 w-4" />
-          </Button>
-          <PageHeading>리포트 양식</PageHeading>
-        </div>
+      <TemplateNoticeShell title="리포트 양식" onBack={goToList}>
         <ProactiveReadForbiddenNotice subject="리포트 양식" testId="template-forbidden" />
-      </div>
+      </TemplateNoticeShell>
     );
   }
 
   // 쓰기 권한 없이 /ai-insights/templates/new 로 직접 들어오면 저장할 수 없는 빌더 대신 안내만 보인다(WD-133).
   if (isNew && !canWrite) {
     return (
-      <div className="space-y-6">
-        <div className="flex items-center gap-3">
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => navigate('/ai-insights/reports?tab=templates')}
-            aria-label="목록으로"
-          >
-            <ArrowLeft className="h-4 w-4" />
-          </Button>
-          <PageHeading>새 템플릿</PageHeading>
-        </div>
+      <TemplateNoticeShell title="새 템플릿" onBack={goToList}>
         <ProactiveWriteNotice subject="리포트 양식" testId="template-readonly-notice" />
-        <Button variant="outline" size="sm" onClick={() => navigate('/ai-insights/reports?tab=templates')}>
+        <Button variant="outline" size="sm" onClick={goToList}>
           <ArrowLeft className="h-4 w-4" />
           목록으로 돌아가기
         </Button>
-      </div>
+      </TemplateNoticeShell>
     );
   }
 
