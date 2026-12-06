@@ -5,7 +5,6 @@ import { createPipelineDetail } from '../factories/pipeline.factory';
 import { setupDashboardEditorMocks } from '../fixtures/analytics.fixture';
 import { createPageResponse, mockApi } from '../fixtures/api-mock';
 import { expect, test } from '../fixtures/auth.fixture';
-import { holdRequests } from '../fixtures/hold-api';
 import { grantPipelinePermissions, setupPipelineEditorMocks } from '../fixtures/pipeline.fixture';
 
 /**
@@ -29,8 +28,12 @@ interface Target {
   recovered: (route: Route) => Promise<void>;
   /** 편집 화면에 복구된 이름이 보이는지 확인한다 */
   expectRecovered: (page: Page) => Promise<void>;
-  /** 첫 조회 실패 때 토스트가 뜨지 않아야 하는 화면(화면이 사유를 보임) — 대시보드 */
-  noToastOnLoadError?: boolean;
+  /** 정상 상세 — 저장 뒤 재조회 실패 시험의 처음 진입에 쓴다(없으면 이 시험 대상이 아님) */
+  loaded?: () => object;
+  /** 편집기 h1 이름(정상 진입 시) */
+  loadedHeading?: string;
+  /** 이름을 바꿔 저장 버튼까지 누른다 */
+  editAndSave?: (page: Page, newName: string) => Promise<void>;
 }
 
 const json = (route: Route, status: number, body: unknown) =>
@@ -48,6 +51,15 @@ const TARGETS: Target[] = [
       await mockApi(page, 'GET', '/api/v1/analytics/queries/folders', []);
       await mockApi(page, 'GET', '/api/v1/analytics/queries', createPageResponse(createSavedQueryList(3)));
     },
+    loaded: () => createSavedQuery({ id: 1 }),
+    loadedHeading: '테스트 쿼리',
+    editAndSave: async (page, newName) => {
+      await page.getByRole('button', { name: '저장' }).click();
+      const nameInput = page.getByRole('textbox', { name: '이름', exact: true });
+      await nameInput.clear();
+      await nameInput.fill(newName);
+      await page.getByRole('dialog').getByRole('button', { name: '저장' }).click();
+    },
     recovered: (route) => json(route, 200, createSavedQuery({ id: 1, name: '복구된 쿼리' })),
     expectRecovered: async (page) => {
       await expect(page.getByRole('heading', { level: 1, name: '복구된 쿼리' })).toBeVisible();
@@ -61,6 +73,15 @@ const TARGETS: Target[] = [
     listPath: '/analytics/charts',
     setup: async (page) => {
       await mockApi(page, 'GET', '/api/v1/analytics/queries', createPageResponse(createSavedQueryList(3)));
+    },
+    loaded: () => createChart({ id: 1 }),
+    loadedHeading: '테스트 차트',
+    editAndSave: async (page, newName) => {
+      await page.getByRole('button', { name: '저장' }).click();
+      const nameInput = page.getByRole('dialog').getByLabel('이름');
+      await nameInput.clear();
+      await nameInput.fill(newName);
+      await page.getByRole('dialog').getByRole('button', { name: '저장' }).click();
     },
     recovered: (route) => json(route, 200, createChart({ id: 1, name: '복구된 차트' })),
     expectRecovered: async (page) => {
@@ -77,6 +98,16 @@ const TARGETS: Target[] = [
     setup: async (page) => {
       await grantPipelinePermissions(page);
       await setupPipelineEditorMocks(page, 1);
+    },
+    loaded: () => createPipelineDetail({ id: 1 }),
+    loadedHeading: createPipelineDetail({ id: 1 }).name,
+    editAndSave: async (page, newName) => {
+      // 읽기 모드에서 「수정」을 눌러야 이름 칸이 열린다
+      await page.getByRole('button', { name: '수정' }).click();
+      const nameInput = page.getByRole('textbox', { name: '파이프라인 이름' });
+      await nameInput.clear();
+      await nameInput.fill(newName);
+      await page.getByRole('button', { name: '저장', exact: true }).click();
     },
     recovered: (route) => json(route, 200, createPipelineDetail({ id: 1, name: '복구된 파이프라인' })),
     expectRecovered: async (page) => {
@@ -96,7 +127,6 @@ const TARGETS: Target[] = [
     expectRecovered: async (page) => {
       await expect(page.getByRole('heading', { name: '복구된 대시보드' })).toBeVisible();
     },
-    noToastOnLoadError: true,
   },
 ];
 
@@ -113,12 +143,10 @@ test.describe('상세 조회 실패 — 404 만 「찾을 수 없음」 (WD-1228
         await expect(page.getByRole('heading', { name: `${t.noun} 정보를 불러오지 못했습니다.` })).toBeVisible();
         // 사유는 제목이 있는 본문 블록 안에서 확인한다 — 토스트의 같은 문구와 섞이지 않게
         await expect(page.getByRole('heading', { name: `${t.noun} 정보를 불러오지 못했습니다.` }).locator('..').getByText('서버 오류')).toBeVisible();
-        if (t.noToastOnLoadError) {
-          // 화면이 사유를 보이므로 첫 조회 실패 토스트는 띄우지 않는다.
-          // 토스트는 effect 뒤 한 박자 늦게 그려지므로, 제목이 보이자마자 0개를 한 번 보고 통과하지 않게 잠시 기다린 뒤 센다
-          await page.waitForTimeout(500);
-          await expect(page.locator('[data-sonner-toast]')).toHaveCount(0);
-        }
+        // 모든 화면이 사유를 본문에 보이므로 첫 조회 실패 토스트는 띄우지 않는다(WD-1233 — 데이터가 있는 재조회 실패만 토스트).
+        // 토스트는 effect 뒤 한 박자 늦게 그려지므로, 제목이 보이자마자 0개를 한 번 보고 통과하지 않게 잠시 기다린 뒤 센다
+        await page.waitForTimeout(500);
+        await expect(page.locator('[data-sonner-toast]')).toHaveCount(0);
         await expect(page.getByRole('heading', { name: t.notFound })).toHaveCount(0);
         await expect(page.getByRole('button', { name: '다시 시도' })).toBeVisible();
         await expect(page.getByRole('button', { name: '목록으로' })).toBeVisible();
@@ -188,50 +216,47 @@ test.describe('상세 조회 실패 — 404 만 「찾을 수 없음」 (WD-1228
     await expect(heading).toBeFocused();
   });
 
-  // 이미 불러온 상세의 재조회가 실패한 경우(WD-1228 리뷰) — 캐시에 데이터가 있으면 재조회 중에도 화면이 그대로라
-  // 「다시 시도」가 아무 반응 없어 보였다. 진행 중 잠금(aria-disabled·「다시 시도 중…」)과 다시 실패 뒤 제목 포커스를 본다.
-  test('쿼리 — 저장 뒤 재조회가 실패한 화면에서 다시 시도는 진행 중으로 잠기고, 또 실패하면 제목으로 포커스가 간다', async ({
-    authenticatedPage: page,
-  }) => {
-    await query.setup(page);
-    let failDetail = false;
-    await page.route(
-      (url) => url.pathname === query.detailPath,
-      (route) => {
-        const method = route.request().method();
-        if (method === 'PUT') return json(route, 200, createSavedQuery({ id: 1 }));
-        if (method !== 'GET') return route.fallback();
-        return failDetail ? json(route, 500, { message: '서버 오류' }) : json(route, 200, createSavedQuery({ id: 1 }));
-      },
-    );
-    await page.goto(query.pagePath);
-    await expect(page.getByRole('heading', { level: 1, name: '테스트 쿼리' })).toBeVisible();
+  // 이미 불러온 상세의 재조회가 실패한 경우(WD-1233) — 저장 뒤 상세 재조회가 실패해도 편집기 전체를 실패 화면으로 바꾸지 않는다.
+  // 바꾸면 저장 안 한 편집을 잃고 방금 저장한 사실도 사라진다. 화면은 그대로 두고 토스트로만 알린다.
+  for (const t of TARGETS.filter((x) => x.editAndSave)) {
+    test(`${t.noun} — 저장 뒤 재조회가 실패해도 편집기가 남고 토스트로 알린다`, async ({ authenticatedPage: page }) => {
+      await t.setup(page);
+      let failDetail = false;
+      const puts: unknown[] = [];
+      await page.route(
+        (url) => url.pathname === t.detailPath,
+        (route) => {
+          const method = route.request().method();
+          if (method === 'PUT') {
+            puts.push(route.request().postDataJSON());
+            // 저장 응답은 고친 이름을 담는다 — 재조회가 실패해도 화면이 저장 응답(새 이름)을 따르는지 본다
+            return json(route, 200, { ...t.loaded!(), name: '고친 이름' });
+          }
+          if (method !== 'GET') return route.fallback();
+          // 본문에 message 가 없어야 토스트가 화면 고정 문구(「<대상> 정보를 불러오지 못했습니다.」)를 쓴다 — 있으면 서버 문구가 우선한다
+          return failDetail ? json(route, 500, {}) : json(route, 200, t.loaded!());
+        },
+      );
+      await page.goto(t.pagePath);
+      await expect(page.getByRole('heading', { level: 1, name: t.loadedHeading })).toBeVisible();
 
-    // 저장하면 상세 캐시를 무효화해 다시 불러온다 — 그 재조회가 실패하도록 바꾼다
-    failDetail = true;
-    await page.getByRole('button', { name: '저장' }).click();
-    await page.getByRole('dialog').getByRole('button', { name: '저장' }).click();
+      // 저장하면 상세 캐시를 무효화해 다시 불러온다 — 그 재조회가 실패하도록 바꾼다
+      failDetail = true;
+      await t.editAndSave!(page, '고친 이름');
 
-    const heading = page.getByRole('heading', { name: `${query.noun} 정보를 불러오지 못했습니다.` });
-    await expect(heading).toBeVisible();
-    // 다시 시도의 응답을 붙잡아 진행 중 상태를 본다(시간 대기 없이) — 풀면 위 모킹이 500 으로 답한다
-    const hold = await holdRequests(page, query.detailPath, 'GET');
-
-    const retry = page.getByRole('button', { name: '다시 시도', exact: true });
-    await retry.click();
-    // 데이터가 있어 화면은 그대로지만 버튼이 진행 중으로 잠긴다 — 되풀이해 눌러도 요청이 쌓이지 않는다
-    const pending = page.getByRole('button', { name: '다시 시도 중…' });
-    await expect(pending).toHaveAttribute('aria-disabled', 'true');
-    // Playwright 는 aria-disabled 버튼을 누를 수 없는 것으로 보고 풀릴 때까지 기다리므로 force 로 실제 잠금을 시험한다
-    await pending.click({ force: true });
-    hold.release();
-
-    // 재조회가 끝나면(전역 재시도 1회 포함) 버튼이 돌아오고 제목이 포커스를 받는다
-    await expect(retry).toBeVisible({ timeout: 10_000 });
-    await expect(heading).toBeFocused();
-    // 잠긴 동안의 클릭은 요청을 더하지 않는다 — 한 번의 다시 시도 = 첫 요청 + 전역 재시도 1회
-    expect(hold.count()).toBe(2);
-  });
+      // 입력 → API: 고친 이름이 저장 요청에 실렸다
+      await expect.poll(() => puts.length).toBe(1);
+      expect(puts[0]).toMatchObject({ name: '고친 이름' });
+      // 재조회 실패는 토스트로만 — 실패 제목은 없고 편집기(h1·저장/수정 버튼)가 그대로다
+      await expect(page.locator('[data-sonner-toast]').filter({ hasText: `${t.noun} 정보를 불러오지 못했습니다.` })).toBeVisible({
+        timeout: 10_000,
+      });
+      await expect(page.getByRole('heading', { name: `${t.noun} 정보를 불러오지 못했습니다.` })).toHaveCount(0);
+      // 편집기는 옛 캐시가 아니라 방금 저장한 이름을 보인다 — 옛 이름으로 다시 저장해 되돌리지 않게(쿼리·차트는 저장 응답을 캐시에 넣는다)
+      await expect(page.getByRole('heading', { level: 1, name: '고친 이름' })).toBeVisible();
+      await expect(page.getByRole('button', { name: /^(저장|수정)$/ })).toBeVisible();
+    });
+  }
 
   test('쿼리 — 네트워크가 끊겨도 불러오지 못함 화면이다', async ({ authenticatedPage: page }) => {
     await query.setup(page);

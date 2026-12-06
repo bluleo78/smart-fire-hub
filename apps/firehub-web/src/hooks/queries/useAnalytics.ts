@@ -96,7 +96,10 @@ export function useUpdateSavedQuery() {
   return useMutation({
     mutationFn: ({ id, data }: { id: number; data: UpdateSavedQueryRequest }) =>
       analyticsApi.updateQuery(id, data).then((r) => r.data),
-    onSuccess: (_, { id }) => {
+    onSuccess: (updated, { id }) => {
+      // 저장 응답을 상세 캐시에 먼저 넣는다 — 뒤따르는 재조회가 실패해도 편집기는 남으므로(WD-1233), 화면·저장 폼이
+      // 저장 전 옛 이름·설명을 읽어 다음 저장에서 방금 바꾼 메타데이터를 되돌리지 않게 한다.
+      queryClient.setQueryData(['analytics', 'queries', id], updated);
       queryClient.invalidateQueries({ queryKey: ['analytics', 'queries'] });
       queryClient.invalidateQueries({ queryKey: ['analytics', 'queries', id] });
       queryClient.invalidateQueries({ queryKey: ['analytics', 'folders'] });
@@ -311,7 +314,9 @@ export function useUpdateChart() {
   return useMutation({
     mutationFn: ({ id, data }: { id: number; data: UpdateChartRequest }) =>
       analyticsApi.updateChart(id, data).then((r) => r.data),
-    onSuccess: (_, { id }) => {
+    onSuccess: (updated, { id }) => {
+      // 저장 응답을 상세 캐시에 먼저 넣는다 — 재조회가 실패해도 편집기가 남으므로(WD-1233) 옛 메타데이터로 다시 저장해 되돌리지 않게.
+      queryClient.setQueryData(['analytics', 'charts', id], updated);
       queryClient.invalidateQueries({ queryKey: ['analytics', 'charts'] });
       queryClient.invalidateQueries({ queryKey: ['analytics', 'charts', id] });
     },

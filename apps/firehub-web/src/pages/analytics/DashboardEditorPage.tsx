@@ -58,6 +58,7 @@ import {
   useUpdateWidget,
 } from '../../hooks/queries/useAnalytics';
 import { useInvalidateListsOnEntryNotFound } from '../../hooks/queries/useInvalidateListsOnEntryNotFound';
+import { useRefetchErrorToast } from '../../hooks/queries/useRefetchErrorToast';
 import { useIsOwner } from '../../hooks/useIsOwner';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import { extractApiError, handleApiError, isConflictError, isNotFoundError } from '../../lib/api-error';
@@ -399,21 +400,8 @@ export default function DashboardEditorPage() {
     refetch,
   } = dashboardResult;
 
-  // 새로고침 실패를 1회성 토스트로 알린다.
-  // 받아 둔 데이터가 화면에 남아 있으면 실패해도 화면상 아무 변화가 없어 실패가 완전히 조용해지는 문제(#566)를 막기 위해,
-  // error 객체 참조가 바뀔 때만(=새 실패 발생 시) 알린다.
-  // 단, 그릴 대시보드가 없으면(첫 조회 실패) 404 든 500·네트워크 등이든 화면 안 안내(「찾을 수 없음」 또는
-  // 「불러오지 못했습니다」+사유)가 이미 이유를 보이므로 같은 내용의 토스트를 겹쳐 띄우지 않는다 (WD-581, WD-1228).
-  // 판정은 isLoadingError 가 아니라 화면이 실제로 안내를 그리는 조건(!dashboard)과 같게 둔다 — 나중에 placeholderData 가
-  // 붙어 이전 데이터가 남는 첫 조회 실패가 생겨도 안내도 토스트도 없이 조용해지지 않게.
-  // 있고 없음만 의존성으로 둔다 — 데이터 내용이 바뀔 때마다 같은 실패를 다시 알리지 않게(새 실패는 error 참조로 알린다)
-  const hasDashboard = !!dashboard;
-  useEffect(() => {
-    if (isDashboardError && dashboardError) {
-      if (!hasDashboard) return;
-      handleApiError(dashboardError, '대시보드 정보를 불러오지 못했습니다.');
-    }
-  }, [isDashboardError, dashboardError, hasDashboard]);
+  // 새로고침 실패 1회성 토스트 — 데이터가 남아 있을 때만(첫 조회 실패는 화면 안 안내가 담당). 규칙은 공용 훅 주석 참고 (#566, WD-581, WD-1228)
+  useRefetchErrorToast(dashboardResult, '대시보드 정보를 불러오지 못했습니다.');
   useInvalidateListsOnEntryNotFound({ isLoadingError: isDashboardLoadingError, error: dashboardError }, DASHBOARD_LIST_KEY);
 
   // 위젯 데이터 중 내보내기 불가(정책 차단·열람 불가)가 하나라도 있으면 PDF 내보내기를 숨긴다(보조 다운로드 → 숨김, S4).

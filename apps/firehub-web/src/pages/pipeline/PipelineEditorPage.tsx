@@ -35,6 +35,7 @@ import { Tabs, TabsContent,TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useAllDatasets } from '@/hooks/queries/useDatasets';
 import { useInvalidateListsOnEntryNotFound } from '@/hooks/queries/useInvalidateListsOnEntryNotFound';
 import { PIPELINE_LIST_KEY, useCancelExecution, useExecutePipeline, useExecution, useExecutions,usePipeline, usePipelinePermissions } from '@/hooks/queries/usePipelines';
+import { useRefetchErrorToast } from '@/hooks/queries/useRefetchErrorToast';
 import { IntegerDraftContext, integerDraftStepPrefix, useIntegerDrafts } from '@/hooks/useIntegerDrafts';
 import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
 import { extractApiError, handleApiError, isNotFoundError } from '@/lib/api-error';
@@ -204,6 +205,8 @@ export default function PipelineEditorPage() {
     isLoadingError: isPipelineLoadingError,
     error: pipelineFetchError,
   } = pipelineResult;
+  // 이미 불러온 파이프라인의 재조회 실패는 편집기를 두고 토스트로만 알린다 (WD-1233)
+  useRefetchErrorToast(pipelineResult, '파이프라인 정보를 불러오지 못했습니다.');
   useInvalidateListsOnEntryNotFound({ isLoadingError: isPipelineLoadingError, error: pipelineFetchError }, PIPELINE_LIST_KEY);
   // isError: 존재하지 않는 실행 ID(400 등) 접근 시 에러 상태를 감지한다.
   const { data: executionData, isError: executionError } = useExecution(pipelineId!, executionId!);
@@ -601,7 +604,8 @@ export default function PipelineEditorPage() {
   // 쿼리 자체가 실행되지 않으므로(enabled:!!id), pipelineError만으로는 잡히지 않아 별도로 합류시킨다.
   // 공용 「찾을 수 없음」 안내(제목 h1)로 그린다.
   // 404·잘못된 id 만 「찾을 수 없음」, 서버 오류·권한 없음·네트워크 끊김 등은 다시 시도할 수 있는 조회 실패 화면 (WD-1228)
-  if (pipelineError || isInvalidId) {
+  // 데이터가 이미 있으면(저장 뒤 재조회 실패 등) 실패 화면으로 바꾸지 않는다 — 저장 안 한 편집을 잃지 않게 (WD-1233)
+  if ((pipelineError && !pipelineData) || isInvalidId) {
     return (
       <ResourceEntryFailure
         icon={GitBranch}

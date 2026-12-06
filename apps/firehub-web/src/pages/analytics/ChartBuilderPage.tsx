@@ -66,6 +66,7 @@ import {
   useUpdateChart,
 } from '../../hooks/queries/useAnalytics';
 import { useInvalidateListsOnEntryNotFound } from '../../hooks/queries/useInvalidateListsOnEntryNotFound';
+import { useRefetchErrorToast } from '../../hooks/queries/useRefetchErrorToast';
 import { useAuth } from '../../hooks/useAuth';
 import { useIsOwner } from '../../hooks/useIsOwner';
 import { useSubmitGuard } from '../../hooks/useSubmitGuard';
@@ -802,6 +803,8 @@ export default function ChartBuilderPage() {
     isLoadingError: isChartLoadingError,
     error: chartFetchError,
   } = chartResult;
+  // 이미 불러온 차트의 재조회 실패는 편집기를 두고 토스트로만 알린다 (WD-1233)
+  useRefetchErrorToast(chartResult, '차트 정보를 불러오지 못했습니다.');
   // 서버가 설정을 가린 차트(WD-31②) — 설정 패널·차트 타입·쿼리 실행을 잠그고, 저장 시 config·chartType 을 보내지 않는다(기존 값 유지).
   const configWithheld = existingChart?.configWithheld === true;
   // 저장(덮어쓰기)·이름 변경은 작성자만 — 서버가 남의 수정 요청을 404 로 거절한다(WD-196). 남이 공유한 차트는 저장 버튼 대신 안내를 둔다.
@@ -1207,7 +1210,8 @@ export default function ChartBuilderPage() {
   }
 
   // 404·잘못된 id 만 찾을 수 없음, 그 밖은 다시 시도할 수 있는 조회 실패 (WD-1228)
-  if (!isNew && (chartError || isInvalidId)) {
+  // 데이터가 이미 있으면(저장 뒤 재조회 실패 등) 실패 화면으로 바꾸지 않는다 — 저장 안 한 편집을 잃지 않게 (WD-1233)
+  if (!isNew && ((chartError && !existingChart) || isInvalidId)) {
     return (
       <ResourceEntryFailure
         icon={BarChart2}
