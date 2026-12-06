@@ -30,6 +30,7 @@ export default function DatasetChangeTriggerForm({ config, onChange, errors, onV
   const baseId = useId();
   // DatasetCombobox 는 Popover 트리거 버튼(labelable)에 id 를 심어 라벨과 연결한다.
   const watchDatasetsId = `${baseId}-watch-datasets`;
+  const watchDatasetsErrorId = `${baseId}-watch-datasets-error`;
   const pollingId = `${baseId}-polling`;
   const pollingHelpId = `${baseId}-polling-help`;
   const pollingErrorId = `${baseId}-polling-error`;
@@ -57,10 +58,16 @@ export default function DatasetChangeTriggerForm({ config, onChange, errors, onV
           datasets={datasetOptions}
           value={config.datasetIds}
           datasetsLoaded={datasetsLoaded}
+          // WD-1229: 오류일 때 트리거 버튼에 aria-invalid·오류 문구를 이어 스크린리더가 읽게 한다.
+          // 첫 [aria-invalid="true"] 칸으로 포커스를 옮기는 WD-1225 가 있으면 이 칸도 그 대상이 된다.
+          aria-invalid={!!errors?.datasetIds}
+          aria-describedby={errors?.datasetIds ? watchDatasetsErrorId : undefined}
           onChange={(datasetIds) => onChange({ ...config, datasetIds })}
         />
         {errors?.datasetIds && (
-          <p className="text-sm text-destructive">{errors.datasetIds}</p>
+          <p id={watchDatasetsErrorId} className="text-sm text-destructive">
+            {errors.datasetIds}
+          </p>
         )}
       </div>
 
