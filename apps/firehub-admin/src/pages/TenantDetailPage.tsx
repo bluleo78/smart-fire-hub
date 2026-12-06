@@ -195,20 +195,27 @@ export default function TenantDetailPage() {
   return (
     <div className="space-y-6">
       <div className="flex items-center gap-4">
+        {/* WD-1204: 제목이 줄어들 때 뒤로가기·배지·버튼이 대신 찌그러지지 않게 shrink-0 로 고정한다. */}
         <Button
           variant="ghost"
           size="icon"
+          className="shrink-0"
           onClick={() => navigate('/tenants')}
           aria-label="목록으로 돌아가기"
           title="목록으로 돌아가기"
         >
           <ArrowLeft className="h-4 w-4" />
         </Button>
-        <h1 className="text-[28px] leading-[36px] font-semibold tracking-tight">{tenant.name}</h1>
-        <TenantStatusBadge status={tenant.status} />
+        {/* WD-1204: flex 자식은 min-width:auto 라 공백 없는 긴 이름이 페이지를 넓힌다 — min-w-0 + wrap-break-word 로 줄바꿈한다(자르지 않음). */}
+        <h1 className="min-w-0 text-[28px] leading-[36px] font-semibold tracking-tight wrap-break-word">
+          {tenant.name}
+        </h1>
+        <span className="shrink-0">
+          <TenantStatusBadge status={tenant.status} />
+        </span>
 
         {hasPermission('platform:tenant:suspend') && (
-          <div className="ml-auto">
+          <div className="ml-auto shrink-0">
             {isActive ? (
               <Button
                 variant="destructive"
@@ -235,7 +242,8 @@ export default function TenantDetailPage() {
           <CardTitle>기본 정보</CardTitle>
         </CardHeader>
         <CardContent>
-          <div className="grid grid-cols-[120px_1fr] gap-2 text-sm">
+          {/* WD-1204: 1fr 은 min-content 아래로 줄지 않아 긴 이름이 카드를 넓힌다 — minmax(0,1fr) + wrap-break-word. */}
+          <div className="grid grid-cols-[120px_minmax(0,1fr)] gap-2 text-sm wrap-break-word">
             <span className="text-muted-foreground">이름</span>
             <span>{tenant.name}</span>
             <span className="text-muted-foreground">식별자</span>
