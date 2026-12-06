@@ -204,7 +204,14 @@ test.describe('파이프라인 에디터 — 볼 수 없는 출력·입력 데�
     await expect(page.getByTestId('dataset-restricted')).toHaveCount(0);
     // 입력 값은 이미 있으므로 로딩 중에도 트리거는 「선택 안 됨」(placeholder)이 아니라 개수 요약을 보인다(WD-1231 리뷰).
     // 기다리는 단언이면 로드가 끝나 통과해 버리므로, 아직 로딩 중인 지금 글을 한 번 읽어 비교한다.
-    expect(await page.getByRole('combobox', { name: '입력 데이터셋' }).innerText()).toMatch(/^데이터셋 \d+개 선택됨$/);
+    // 요약 글과 칩 목록 유무를 한 번의 evaluate 로 같은 순간에 읽는다 — 요약 글은 로드 뒤에도 같아, 목록이 없음이
+    // 「로딩 중」에 읽은 값임을 보장한다. 두 번 나눠 읽으면 그사이 로드가 끝나 흔들린다(WD-1231 리뷰 후속).
+    const snapshot = await page.getByRole('combobox', { name: '입력 데이터셋' }).evaluate((trigger) => ({
+      summary: (trigger as HTMLElement).innerText,
+      listCount: document.querySelectorAll('[data-testid="dataset-selected-list"]').length,
+    }));
+    expect(snapshot.summary).toMatch(/^데이터셋 \d+개 선택됨$/);
+    expect(snapshot.listCount).toBe(0);
     await expect(page.getByText('이 출력 데이터셋을 볼 수 있는 권한이 없습니다.', { exact: false })).toHaveCount(0);
     // 로드 후에는 잠금 표시
     await expect(page.getByRole('list', { name: '선택한 데이터셋' }).getByTestId('dataset-restricted')).toBeVisible();

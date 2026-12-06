@@ -1194,7 +1194,8 @@ test.describe('파이프라인 트리거 탭', () => {
     await page.getByRole('button', { name: '만들기' }).click();
     await expect(page.getByText('폴링 주기는 30~3600초 사이여야 합니다')).toBeVisible();
     await expect(watch).not.toHaveAttribute('aria-invalid', 'true');
-    await expect(watch).not.toHaveAttribute('aria-describedby', /.+/);
+    // 오류 문구 연결은 풀리고, 남은 설명은 고른 데이터셋 이름뿐이다(WD-1231 리뷰 후속 — 무엇을 골랐는지 함께 읽힘)
+    await expect(watch).toHaveAccessibleDescription('화재 이력');
   });
 
   /**
@@ -1295,6 +1296,43 @@ test.describe('파이프라인 트리거 탭', () => {
       await watch.focus();
       await page.keyboard.press('Tab');
       await expect(dialog.getByRole('button', { name: '화재 이력 선택 해제' })).toBeFocused();
+    });
+
+    test('선택 목록 이름은 칸 라벨을 담고, 콤보박스 설명이 목록을 가리키며, 개수는 중복 없는 id 로 센다 (WD-1231 리뷰 후속)', async ({
+      authenticatedPage: page,
+    }) => {
+      // 같은 id 가 두 번 들어온 값 — 요약이 「3개」로 부풀지 않아야 한다
+      const { dialog, watch } = await openWatchEdit(page, [42, 42, 43], [42, 43]);
+      await expect(watch).toHaveText('데이터셋 2개 선택됨');
+      // 목록 이름에 칸 라벨이 붙는다 — 한 화면의 다중 칸 둘이 같은 이름으로 읽히지 않게
+      const list = dialog.getByRole('list', { name: '선택한 데이터셋 — 감시 대상 데이터셋', exact: true });
+      await expect(list).toBeVisible();
+      // 보조기기가 실제로 읽는 콤보박스 설명에 고른 데이터셋 이름이 들어간다(중복 id 는 한 번) —
+      // 「N개 선택됨」만으로는 무엇을 골랐는지 알 수 없다. 목록 aria-label 이 설명으로 읽히면 안 된다.
+      await expect(watch).toHaveAccessibleDescription('화재 이력 출동 기록');
+    });
+
+    test('같은 숨김 id 가 두 번 들어와도 요약과 잠금 칩 개수가 같고 설명에 잠금 개수가 들어간다 (WD-1231 리뷰 후속)', async ({
+      authenticatedPage: page,
+    }) => {
+      // 99 는 볼 수 없는 데이터셋(목록에 없음), 두 번 들어옴
+      const { dialog, watch } = await openWatchEdit(page, [99, 99, 42], [42, 43]);
+      await expect(watch).toHaveText('데이터셋 2개 선택됨');
+      // 잠금 칩은 1개 — 개수 접미사 없이 「열람 권한 없음」
+      await expect(dialog.getByTestId('dataset-restricted')).toHaveText('열람 권한 없음');
+      await expect(watch).toHaveAccessibleDescription('화재 이력 열람 권한 없음');
+    });
+
+    test('키보드로 닿은 칩 해제 버튼은 초점 링이 보인다 (WD-1231 리뷰 후속, WCAG 2.4.7)', async ({ authenticatedPage: page }) => {
+      const { dialog, watch } = await openWatchEdit(page, [42, 43], [42, 43]);
+      const removeBtn = dialog.getByRole('button', { name: '화재 이력 선택 해제' });
+      // 초점 전에는 링이 없다 — 아래 비교가 늘 참인 단언이 되지 않게
+      expect(await removeBtn.evaluate((el) => getComputedStyle(el).boxShadow)).toBe('none');
+      await watch.focus();
+      await page.keyboard.press('Tab');
+      await expect(removeBtn).toBeFocused();
+      // focus-visible 링(box-shadow)이 그려진다
+      await expect.poll(() => removeBtn.evaluate((el) => getComputedStyle(el).boxShadow)).not.toBe('none');
     });
 
     test('키보드로 칩을 지우면 초점이 다음 칩, 마지막이면 콤보박스로 가고 저장 payload 에서 빠진다 (WD-1231)', async ({

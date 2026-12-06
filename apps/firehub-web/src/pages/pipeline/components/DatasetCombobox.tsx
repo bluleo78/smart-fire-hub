@@ -1,5 +1,5 @@
 import { Check, ChevronsUpDown, Lock, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -52,6 +52,10 @@ interface MultiProps {
   'aria-invalid'?: boolean;
   /** 트리거 버튼이 참조할 설명·오류 메시지 요소의 id (WCAG 3.3.1). */
   'aria-describedby'?: string;
+  /**
+   * 칸 라벨 글(예: '입력 데이터셋') — 선택 목록 이름에 붙여, 한 화면에 다중 칸이 둘이어도 목록이 어느 칸 것인지 구분되게 한다(WD-1231 리뷰 후속).
+   */
+  label?: string;
 }
 
 type DatasetComboboxProps = SingleProps | MultiProps;
@@ -88,6 +92,8 @@ export default function DatasetCombobox(props: DatasetComboboxProps) {
   // multi 칩 해제 뒤 초점 이동용 — 훅이라 single 분기의 early-return 보다 앞에 둔다.
   // 해제 버튼은 칩이 사라지면 함께 사라지므로, 지운 뒤 렌더가 끝난 다음에 초점을 옮겨야 body 로 떨어지지 않는다.
   const listRef = useRef<HTMLUListElement>(null);
+  // 선택 목록 id — 트리거 aria-describedby 에 이어 콤보박스가 어떤 데이터셋을 골랐는지 함께 읽히게 한다(WD-1231 리뷰 후속)
+  const listId = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
   // 해제 뒤 옮길 초점 — 지운 id 와 초점 후보(다음 칩 id, 이전 칩 id). null 이면 대기 중인 이동 없음.
   // 인덱스가 아니라 id 로 기억한다: 칩 순서는 후보(datasets) 순서라 호출처가 후보를 다시 만들면 자리가 바뀔 수 있다.
@@ -178,12 +184,15 @@ export default function DatasetCombobox(props: DatasetComboboxProps) {
   }
 
   // Multi mode
-  const { value, onChange } = props;
+  const { value, onChange, label } = props;
 
   const selectedDatasets = datasets.filter((d) => value.includes(d.id));
   // 볼 수 없는 선택값 개수 — 이름을 모르므로 id 별 칩 대신 잠금 칩 하나로 합산한다. 로딩 중엔 0(깜빡임 방지).
   // 다른 칩 제거·추가는 value 기준 filter/append 라 이 id 들을 떨어뜨리지 않는다(왕복 보존).
-  const hiddenCount = datasetsLoaded ? value.filter((v) => !datasets.some((d) => d.id === v)).length : 0;
+  // 개수는 모두 중복 없는 id 로 센다 — 같은 id 가 두 번 들어와도 요약 「N개 선택됨」과 잠금 칩 개수가 부풀거나
+  // 서로 어긋나지 않게(WD-1231 리뷰 후속). 두 개수가 같은 목록에서 나오도록 한 번만 만든다.
+  const uniqueIds = [...new Set(value)];
+  const hiddenCount = datasetsLoaded ? uniqueIds.filter((v) => !datasets.some((d) => d.id === v)).length : 0;
 
   const handleToggle = (id: number) => {
     if (value.includes(id)) {
@@ -213,6 +222,20 @@ export default function DatasetCombobox(props: DatasetComboboxProps) {
   const hasSelection = selectedDatasets.length > 0 || hiddenCount > 0;
   // 트리거 요약은 값 개수로 정한다 — 목록 로드 전에도 값이 있으면 「선택 안 됨」처럼 보이지 않게
   const hasValue = value.length > 0;
+  const selectedCount = uniqueIds.length;
+  // 칩 이름 요소 id — 트리거 설명이 칩 이름들을 직접 가리킨다. 목록(<ul>)을 가리키면 설명 계산이 목록의
+  // aria-label 만 읽어 칩 이름이 빠지고, 같은 글을 숨김 요소로 따로 두면 화면 글이 두 벌이 된다(WD-1231 리뷰 후속).
+  const chipNameId = (dsId: number) => `${listId}-name-${dsId}`;
+  const restrictedChipId = `${listId}-restricted`;
+  // 트리거 설명: 호출처 오류 문구 + 고른 데이터셋 이름들 + 잠금 칩 — 「N개 선택됨」만으로는 무엇을 골랐는지 알 수 없다
+  const triggerDescribedBy =
+    [
+      ariaDescribedBy,
+      ...selectedDatasets.map((d) => chipNameId(d.id)),
+      hiddenCount > 0 ? restrictedChipId : undefined,
+    ]
+      .filter(Boolean)
+      .join(' ') || undefined;
 
   return (
     // 트리거(콤보박스)와 선택 목록을 형제로 둔다. 예전엔 칩·해제 버튼이 role=combobox 버튼 안에 중첩돼
@@ -228,12 +251,12 @@ export default function DatasetCombobox(props: DatasetComboboxProps) {
             aria-expanded={open}
             disabled={disabled}
             aria-invalid={ariaInvalid}
-            aria-describedby={ariaDescribedBy}
+            aria-describedby={triggerDescribedBy}
             className="w-full justify-between font-normal"
           >
             {/* 칩 이름은 아래 목록이 맡는다 — 콤보박스 값은 요약만 */}
             <span className={cn('min-w-0 truncate', !hasValue && 'text-muted-foreground')}>
-              {hasValue ? `데이터셋 ${value.length}개 선택됨` : placeholder}
+              {hasValue ? `데이터셋 ${selectedCount}개 선택됨` : placeholder}
             </span>
             <ChevronsUpDown className=" h-4 w-4 shrink-0 opacity-50" />
           </Button>
@@ -269,22 +292,26 @@ export default function DatasetCombobox(props: DatasetComboboxProps) {
         // role="list" 를 명시한다 — Tailwind 기본 list-style:none 이면 Safari VoiceOver 가 목록 역할을 떨군다.
         <ul
           ref={listRef}
+          id={listId}
           role="list"
-          aria-label="선택한 데이터셋"
+          // 칸 라벨을 붙인 이름 — 한 화면의 다중 칸 둘이 같은 「선택한 데이터셋」으로 읽히지 않게
+          aria-label={label ? `선택한 데이터셋 — ${label}` : '선택한 데이터셋'}
           data-testid="dataset-selected-list"
           className="flex flex-wrap gap-1"
         >
           {selectedDatasets.map((ds, index) => (
             <li key={ds.id}>
               <Badge variant="secondary" className="flex items-center gap-1">
-                {ds.name}
+                {/* 트리거 aria-describedby 가 이 이름만 가리킨다(해제 버튼 이름은 빼고) */}
+                <span id={chipNameId(ds.id)}>{ds.name}</span>
                 {/* readOnly(disabled)에서는 해제 불가 — 버튼 자체를 그리지 않는다 */}
                 {!disabled && (
                   <button
                     type="button"
                     aria-label={`${ds.name} 선택 해제`}
                     data-dataset-id={ds.id}
-                    className="cursor-pointer rounded-full hover:bg-muted"
+                    // Tab 으로 닿는 버튼이라 초점 링을 보이고(WCAG 2.4.7), 12px 아이콘에 padding 을 둬 누를 영역을 넓힌다
+                    className="-my-0.5 cursor-pointer rounded-full p-0.5 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     onClick={() => handleRemove(ds.id, index)}
                   >
                     <X className="h-3 w-3" aria-hidden="true" />
@@ -297,6 +324,7 @@ export default function DatasetCombobox(props: DatasetComboboxProps) {
           {hiddenCount > 0 && (
             <li>
               <Badge
+                id={restrictedChipId}
                 variant="outline"
                 className="flex items-center gap-1 text-muted-foreground"
                 data-testid="dataset-restricted"

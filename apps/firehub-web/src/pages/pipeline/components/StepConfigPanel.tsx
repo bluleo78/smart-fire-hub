@@ -885,6 +885,7 @@ export default function StepConfigPanel({
                 <DatasetCombobox
                   id={inputDatasetsId}
                   mode="multi"
+                  label="입력 데이터셋"
                   datasets={inputDatasetOptions}
                   value={step.inputDatasetIds}
                   datasetsLoaded={datasetsLoaded}

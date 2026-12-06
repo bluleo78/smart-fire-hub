@@ -55,6 +55,7 @@ export default function DatasetChangeTriggerForm({ config, onChange, errors, onV
         <DatasetCombobox
           id={watchDatasetsId}
           mode="multi"
+          label="감시 대상 데이터셋"
           datasets={datasetOptions}
           value={config.datasetIds}
           datasetsLoaded={datasetsLoaded}
