@@ -142,6 +142,43 @@ test.describe('파이프라인 트리거 탭', () => {
       triggerType: 'WEBHOOK',
       config: { secret: 'my-secret-key' },
     });
+
+    // WD-1192: 만든 뒤에는 입력한 평문 시크릿을 화면 상태에서 지운다 — 비활성 칸에 남지 않는다
+    await expect(page.getByRole('dialog').getByText('웹훅 URL')).toBeVisible();
+    await expect(page.getByLabel('시크릿 키 (선택)')).toHaveValue('');
+  });
+
+  // WD-1192: 보이는 글자 없는 시크릿은 서버가 「시크릿 없음」(hasSecret false)으로 저장한다 — 화면은 그 응답대로 안내하고 칸을 비운다.
+  test('웹훅 트리거 추가 — 공백만 넣은 시크릿은 서버 응답대로 「시크릿 없음」을 안내한다 (WD-1192)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupTriggerTabMocks(page);
+
+    const created = createTrigger({
+      id: 12,
+      name: 'Blank secret webhook',
+      triggerType: 'WEBHOOK',
+      config: { webhookId: 'abc-123', hasSecret: false },
+    });
+    await mockApi(page, 'POST', '/api/v1/pipelines/1/triggers', created);
+
+    await gotoTriggerTab(page);
+
+    await page.getByRole('button', { name: /새 트리거/ }).click();
+    await page.getByRole('button', { name: /웹훅.*HTTP POST/ }).click();
+    await page.getByLabel(/^이름/).fill('Blank secret webhook');
+
+    const secretInput = page.getByPlaceholder('HMAC-SHA256 서명 검증에 사용할 시크릿 키');
+    await secretInput.fill('   ');
+    await page.getByRole('button', { name: '만들기' }).click();
+
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByText('시크릿 없음 — 서명 없이 수신합니다.')).toBeVisible();
+    await expect(
+      dialog.getByText('시크릿 설정됨 — 수신 시 서명을 검증합니다.'),
+    ).toHaveCount(0);
+    // 비활성 칸에 ••• 가 남지 않는다.
+    await expect(secretInput).toHaveValue('');
   });
 
   test('웹훅 트리거 추가 — 생성 후 다이얼로그가 유지되고 웹훅 URL이 표시된다 (refs #28)', async ({
