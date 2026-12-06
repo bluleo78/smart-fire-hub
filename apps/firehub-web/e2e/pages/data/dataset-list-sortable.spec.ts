@@ -289,8 +289,47 @@ test.describe('데이터셋 목록 — 컬럼 헤더 정렬 (#80)', () => {
   });
 
   /**
+   * 정렬 응답이 오기 전에는 머리글은 누른 새 방향을 말하고 행은 옛 순서다 —
+   * 누른 열의 도는 아이콘과 표 aria-busy 로 받는 중임을 알려 어긋남을 드러낸다(WD-1186 리뷰 후속).
+   */
+  test('정렬 응답 전에는 누른 열에 받는 중 표시를 달고 표를 aria-busy 로 둔다 (WD-1186 리뷰 후속)', async ({
+    authenticatedPage: page,
+  }) => {
+    await mockApi(page, 'GET', '/api/v1/dataset-categories', createCategories());
+    await mockApi(page, 'GET', '/api/v1/datasets/tags', []);
+    await mockDatasetsSorted(page, createDatasets(3).reverse(), { sortedDelayMs: 1500 });
+
+    await page.goto('/data/datasets');
+    const dataRows = page.getByRole('row').filter({ hasText: /^데이터셋\s/ });
+    await expect(dataRows).toHaveCount(3);
+
+    const table = page.getByRole('table', { name: '데이터셋 목록' });
+    const nameHeader = page.getByRole('columnheader', { name: /이름/ });
+    const createdAtHeader = page.getByRole('columnheader', { name: /생성일/ });
+    const sortedRequest = page.waitForRequest(
+      (req) => req.url().includes('/api/v1/datasets') && req.url().includes('sortBy=name'),
+    );
+    await nameHeader.getByRole('button').click();
+    await sortedRequest;
+
+    // 응답 전 — 행은 옛 순서(데이터셋 3 먼저), 머리글은 누른 방향. 누른 열에만 받는 중 아이콘, 표는 aria-busy
+    await expect(dataRows.first()).toContainText('데이터셋 3');
+    await expect(nameHeader).toHaveAttribute('aria-sort', 'ascending');
+    await expect(nameHeader.getByTestId('sort-pending')).toBeVisible();
+    await expect(createdAtHeader.getByTestId('sort-pending')).toHaveCount(0);
+    await expect(table).toHaveAttribute('aria-busy', 'true');
+    expect(new URL(page.url()).searchParams.get('sort')).toBe('name');
+
+    // 응답 뒤 — 행이 새 정렬로 바뀌고 받는 중 표시는 사라진다
+    await expect(dataRows.first()).toContainText('데이터셋 1');
+    await expect(nameHeader).toHaveAttribute('aria-sort', 'ascending');
+    await expect(nameHeader.getByTestId('sort-pending')).toHaveCount(0);
+    await expect(table).not.toHaveAttribute('aria-busy', 'true');
+  });
+
+  /**
    * 손으로 고친 `?order=desc`(유효한 sort 없음)에는 sortDir 을 싣지 않는다 —
-   * 싣면 id 내림차순으로 정렬되는데 머리글엔 정렬 표시가 없어 어긋난다(WD-1186 리뷰 반영, 2번 고칠 것).
+   * 실으면 id 내림차순으로 정렬되는데 머리글엔 정렬 표시가 없어 어긋난다(WD-1186 리뷰 반영, 2번 고칠 것).
    */
   test('정렬 키 없이 order 만 있는 주소에는 sortDir 을 싣지 않는다 (WD-1186 리뷰 반영)', async ({
     authenticatedPage: page,

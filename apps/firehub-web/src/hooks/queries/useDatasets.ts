@@ -56,13 +56,19 @@ export const DATASET_LIST_KEY = ['datasets', 'list'] as const;
 /** 전체 데이터셋 목록(useAllDatasets) 키 — 캐시를 직접 읽는 곳(파이프라인 검증)도 같은 키를 쓰게 내보낸다 */
 export const ALL_DATASETS_QUERY_KEY = [...DATASET_LIST_KEY, 'all'] as const;
 
+/** 데이터셋 목록 조회 조건 중 순서만 바꾸는 키 — 바뀌어도 받는 동안 이전 data 를 유지한다(WD-1186) */
+const DATASET_LIST_ORDER_KEYS: readonly (keyof DatasetListParams)[] = ['sortBy', 'sortDir'];
+
 /** 데이터셋 목록 한 페이지 조회 — includeTemp 를 넘기지 않으면 서버 기본(임시 숨김)을 따른다(WD-754). */
 export function useDatasets(params: DatasetListParams) {
   return useQuery({
     queryKey: [...DATASET_LIST_KEY, params],
     queryFn: () => datasetsApi.getDatasets(params).then(r => r.data),
     // WD-982: 쪽만 바뀐 조회는 이전 쪽 data 를 이동 중 유지한다— 페이지네이션·초점이 사라지지 않게
-    placeholderData: keepPreviousWhenOnlyPageChanged(params as Record<string, unknown>),
+    // WD-1186: 서버 정렬(sortBy·sortDir)은 대상 집합은 그대로 순서만 바꾸므로 정렬만 바뀐 조회도 이전 data 를 유지해 스켈레톤 깜빡임을 막는다
+    placeholderData: keepPreviousWhenOnlyPageChanged(params as Record<string, unknown>, {
+      ignoreKeys: DATASET_LIST_ORDER_KEYS,
+    }),
   });
 }
 
