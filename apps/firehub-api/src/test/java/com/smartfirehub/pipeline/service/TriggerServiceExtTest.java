@@ -380,7 +380,8 @@ class TriggerServiceExtTest extends IntegrationTestBase {
             .encodeToString(
                 ecb.doFinal("legacy-secret".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
     dsl.execute(
-        "update pipeline_trigger set config = jsonb_set(config, '{secretEncrypted}', to_jsonb(?::text)) where id = ?",
+        "update pipeline_trigger set config = jsonb_set(config, '{secretEncrypted}',"
+            + " to_jsonb(?::text)) where id = ?",
         legacy,
         created.id());
 
@@ -522,6 +523,47 @@ class TriggerServiceExtTest extends IntegrationTestBase {
 
     assertThat(response.config()).containsKey("webhookId");
     assertThat(response.config()).doesNotContainKey("secretEncrypted");
+  }
+
+  /** WD-1195: 문자열이 아닌 secret 값 모음. */
+  static Stream<Object> nonStringSecrets() {
+    return Stream.of(true, 123, Map.of("a", "b"), List.of("x"));
+  }
+
+  @ParameterizedTest
+  @MethodSource("nonStringSecrets")
+  void createWebhookTrigger_nonStringSecret_rejectedWithoutTrigger(Object secret) {
+    // 문자열이 아닌 secret 은 400 으로 거절되고 트리거가 만들어지지 않는다(WD-1195)
+    int before = triggerService.getTriggers(pipelineId).size();
+
+    assertThatThrownBy(
+            () ->
+                triggerService.createTrigger(
+                    pipelineId,
+                    new CreateTriggerRequest(
+                        "Webhook Bad Secret", TriggerType.WEBHOOK, null, Map.of("secret", secret)),
+                    testUserId))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage(TriggerService.WEBHOOK_SECRET_TYPE_MESSAGE);
+
+    assertThat(triggerService.getTriggers(pipelineId)).hasSize(before);
+  }
+
+  @Test
+  void createWebhookTrigger_nullSecret_createsWithoutSecret() {
+    // secret 이 null 이면 시크릿 없는 웹훅으로 만들어진다(WD-1195)
+    Map<String, Object> config = new HashMap<>();
+    config.put("secret", null);
+
+    TriggerResponse response =
+        triggerService.createTrigger(
+            pipelineId,
+            new CreateTriggerRequest("Webhook Null Secret", TriggerType.WEBHOOK, null, config),
+            testUserId);
+
+    assertThat(response.config()).containsKey("webhookId");
+    assertThat(response.config()).doesNotContainKey("secretEncrypted");
+    assertThat(response.config().get("hasSecret")).isEqualTo(false);
   }
 
   // -----------------------------------------------------------------------
