@@ -209,9 +209,11 @@ test.describe('쿼리 에디터 페이지', () => {
     await expect(page.getByRole('button', { name: '내보내기' })).not.toBeVisible();
   });
 
-  // 데이터셋 보안 등급(스펙 §4.2): SQL 열람 거부(403)면 이전 실행 결과가 거부 토스트 옆에 남아
-  // 방금 SQL 의 결과처럼 보이지 않도록 결과 영역을 비운다.
-  test('SQL 열람 거부(403) 시 이전 실행 결과를 비운다', async ({ authenticatedPage: page }) => {
+  // 토스트는 4초면 없어져 실패 흔적이 사라지고, 이전 결과가 방금 SQL 의 결과처럼 보이던 결함(WD-1189) —
+  // 이제 「쿼리 오류」 패널에 서버 문구가 남고 이전 행은 사라진다.
+  test('SQL 열람 거부(403) 시 실패가 결과 영역의 오류 패널로 남는다', async ({
+    authenticatedPage: page,
+  }) => {
     await setupQueryEditorMocks(page, 1);
     await mockApi(page, 'POST', '/api/v1/analytics/queries/execute', createQueryResult());
 
@@ -234,8 +236,24 @@ test.describe('쿼리 에디터 페이지', () => {
     );
     await page.getByRole('button', { name: '실행' }).click();
 
-    await expect(page.getByText('쿼리가 참조하는 테이블 중 열람할 수 없거나 확인할 수 없는 테이블이 있습니다.')).toBeVisible();
+    // 0) 거부 토스트가 뜬다 — 오류 패널과 함께 남는 것이 계약의 절반이다(토스트만 남던 옛 동작과의 차이)
+    await expect(
+      page
+        .locator('[data-sonner-toast]')
+        .filter({ hasText: '쿼리가 참조하는 테이블 중 열람할 수 없거나 확인할 수 없는 테이블이 있습니다.' }),
+    ).toBeVisible();
+    // 1) 실패가 결과 영역의 「쿼리 오류」 패널로 남는다
+    await expect(page.getByText('쿼리 오류')).toBeVisible();
+    // 2) 이전 실행의 성공 결과 행은 남지 않는다
     await expect(page.getByRole('cell', { name: '항목 1' })).toHaveCount(0);
+    // 2-2) 오류 결과에는 행·실행 시간 뱃지와 내보내기 버튼이 뜨지 않는다 — HTTP 200 + error 오류와 같은 형태인지 함께 본다
+    await expect(page.getByText('0ms', { exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '내보내기' })).not.toBeVisible();
+    // 3) 토스트가 모두 사라진 뒤에도 오류 문구는 화면에 남아 있어야 한다
+    await expect(page.locator('[data-sonner-toast]')).toHaveCount(0, { timeout: 8000 });
+    await expect(
+      page.getByText('쿼리가 참조하는 테이블 중 열람할 수 없거나 확인할 수 없는 테이블이 있습니다.'),
+    ).toBeVisible();
   });
 
   test('공유 쿼리에는 "공유됨" 뱃지가 표시된다', async ({ authenticatedPage: page }) => {
