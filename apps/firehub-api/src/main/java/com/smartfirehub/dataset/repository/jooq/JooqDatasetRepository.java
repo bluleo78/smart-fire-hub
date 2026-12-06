@@ -356,12 +356,17 @@ public class JooqDatasetRepository implements DatasetRepository {
     return reorderByIds(rows, datasetIds);
   }
 
-  /** 정렬 값에 맞는 열 — 허용 목록(enum)으로만 고르므로 사용자 입력이 SQL 에 끼지 않는다(WD-874). */
+  /**
+   * 정렬 값에 맞는 열 — 허용 목록(enum)으로만 고르므로 사용자 입력이 SQL 에 끼지 않는다(WD-874). 이름은 {@code lower(name)} 으로 정렬한다
+   * — DB 기본 collation 이 C(바이트 순)면 대문자(Zebra)가 소문자(apple)보다 앞서므로 대소문자를 무시한다(WD-1202). C collation 에서
+   * lower 는 ASCII 만 접으므로 악센트·키릴 문자의 대소문자 무시까지는 DB collation 에 맡긴다(ICU 의존을 피함). 대소문자만 다른 이름은 같은 키라
+   * 호출부의 id 동률 깨기로 갈린다.
+   */
   private static Field<?> sortField(DatasetSort sort) {
     return switch (sort.field()) {
       case ID -> DS_ID;
       case CREATED_AT -> DS_CREATED_AT;
-      case NAME -> DS_NAME;
+      case NAME -> lower(DS_NAME);
     };
   }
 
