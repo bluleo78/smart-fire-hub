@@ -23,6 +23,7 @@ import type { TriggerResponse } from '@/types/pipeline';
 import { flushPendingAllowedIp, withoutBlankAllowedIps } from './allowedIps';
 import ApiTriggerForm from './ApiTriggerForm';
 import DatasetChangeTriggerForm from './DatasetChangeTriggerForm';
+import { useFocusFirstInvalidOnBlocked } from './focusFirstInvalidField';
 import PipelineChainForm from './PipelineChainForm';
 import ScheduleTriggerForm from './ScheduleTriggerForm';
 import WebhookTriggerForm from './WebhookTriggerForm';
@@ -60,6 +61,9 @@ export function EditTriggerDialog({ open, onOpenChange, pipelineId, trigger, onC
   // IP 칸에 입력만 하고 아직 목록에 넣지 않은 값(WD-1193) — validate 가 저장 전에 그 값을 봐야 하므로
   // ApiTriggerForm 의 지역 상태에서 부모(이 창)로 올렸다. AddTriggerDialog 의 pendingIp 와 같은 역할.
   const [pendingIp, setPendingIp] = useState('');
+  // 제출이 검증 오류로 막히면 대화상자 안 첫 오류 칸으로 포커스(WD-1225) — 스크린리더가 칸과 오류 문구를 읽게
+  const { contentRef, notifyBlocked } = useFocusFirstInvalidOnBlocked();
+
   // 편집 기준 버전(WD-576) — 이 창의 입력값을 불러온 트리거의 updatedAt. 입력값과 함께만 바뀐다(창을 열 때·「다시 불러오기」).
   // 저장 때 expectedUpdatedAt 으로 보내, 그 사이 다른 사람이 먼저 저장했으면 서버가 409 EDIT_CONFLICT 로 거부한다 —
   // 예전엔 옛 화면에서 이름만 바꿔 저장해도 그 화면이 들고 있던 옛 cron 이 함께 저장돼 남의 변경이 경고 없이 사라졌다.
@@ -185,8 +189,9 @@ export function EditTriggerDialog({ open, onOpenChange, pipelineId, trigger, onC
     }
     setValidationErrors(errors);
     const ok = Object.keys(errors).length === 0;
+    if (!ok) notifyBlocked();
     // 숫자 칸 오류가 보이는 채로는 저장하지 않는다. 이름·cron 같은 다른 오류도 함께 보이게 위에서 먼저 모았고,
-    // 다른 오류가 없을 때만 오류 칸으로 초점을 옮긴다(다른 오류가 있으면 그 문구가 안내한다).
+    // 다른 오류가 없을 때만 여기서 숫자 칸으로 초점을 옮긴다 — 다른 오류가 있으면 notifyBlocked 가 DOM 순서 첫 오류 칸(표기 오류 숫자 칸도 aria-invalid)으로 옮긴다(WD-1225).
     if (numberInvalid) {
       if (ok) focusFirstInvalidInteger();
       return false;
@@ -267,7 +272,7 @@ export function EditTriggerDialog({ open, onOpenChange, pipelineId, trigger, onC
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       {/* WD-1123: vh 는 모바일 주소창을 포함한 높이라 가려지므로 dvh(보이는 높이)로 맞춘다. */}
-      <DialogContent className="max-h-[85dvh] overflow-y-auto overscroll-contain" onCloseAutoFocus={onCloseAutoFocus}>
+      <DialogContent ref={contentRef} className="max-h-[85dvh] overflow-y-auto overscroll-contain" onCloseAutoFocus={onCloseAutoFocus}>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             트리거 편집
@@ -287,13 +292,15 @@ export function EditTriggerDialog({ open, onOpenChange, pipelineId, trigger, onC
             <Input
               id="edit-trigger-name"
               aria-required="true"
+              aria-invalid={!!validationErrors.name}
+              aria-describedby={validationErrors.name ? 'edit-trigger-name-error' : undefined}
               value={name}
               onChange={(e) => handleNameChange(e.target.value)}
               placeholder="트리거 이름"
               className={validationErrors.name ? 'border-destructive' : undefined}
             />
             {validationErrors.name && (
-              <p className="text-sm text-destructive">{validationErrors.name}</p>
+              <p id="edit-trigger-name-error" className="text-sm text-destructive">{validationErrors.name}</p>
             )}
           </div>
 

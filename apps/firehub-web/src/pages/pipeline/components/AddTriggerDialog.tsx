@@ -20,6 +20,7 @@ import type { TriggerResponse,TriggerType } from '@/types/pipeline';
 import { flushPendingAllowedIp } from './allowedIps';
 import ApiTriggerForm from './ApiTriggerForm';
 import DatasetChangeTriggerForm from './DatasetChangeTriggerForm';
+import { useFocusFirstInvalidOnBlocked } from './focusFirstInvalidField';
 import PipelineChainForm from './PipelineChainForm';
 import ScheduleTriggerForm from './ScheduleTriggerForm';
 import WebhookTriggerForm from './WebhookTriggerForm';
@@ -64,6 +65,9 @@ export function AddTriggerDialog({ open, onOpenChange, pipelineId }: AddTriggerD
   // IP 칸에 입력만 하고 아직 목록에 넣지 않은 값(WD-1193) — validate 가 제출 전에 그 값을 봐야 하므로
   // ApiTriggerForm 의 지역 상태에서 부모로 올렸다.
   const [pendingIp, setPendingIp] = useState('');
+
+  // 제출이 검증 오류로 막히면 대화상자 안 첫 오류 칸으로 포커스(WD-1225) — 스크린리더가 칸과 오류 문구를 읽게
+  const { contentRef, notifyBlocked } = useFocusFirstInvalidOnBlocked();
 
   const createTrigger = useCreateTrigger(pipelineId);
 
@@ -162,8 +166,9 @@ export function AddTriggerDialog({ open, onOpenChange, pipelineId }: AddTriggerD
     }
     setValidationErrors(errors);
     const ok = Object.keys(errors).length === 0;
+    if (!ok) notifyBlocked();
     // 숫자 칸 오류가 보이는 채로는 저장하지 않는다. 이름·cron 같은 다른 오류도 함께 보이게 위에서 먼저 모았고,
-    // 다른 오류가 없을 때만 오류 칸으로 초점을 옮긴다(다른 오류가 있으면 그 문구가 안내한다).
+    // 다른 오류가 없을 때만 여기서 숫자 칸으로 초점을 옮긴다 — 다른 오류가 있으면 notifyBlocked 가 DOM 순서 첫 오류 칸(표기 오류 숫자 칸도 aria-invalid)으로 옮긴다(WD-1225).
     if (numberInvalid) {
       if (ok) focusFirstInvalidInteger();
       return false;
@@ -236,7 +241,7 @@ export function AddTriggerDialog({ open, onOpenChange, pipelineId }: AddTriggerD
   return (
     <Dialog open={open} onOpenChange={handleClose}>
       {/* WD-1123: vh 는 모바일 주소창을 포함한 높이라 가려지므로 dvh(보이는 높이)로 맞춘다. */}
-      <DialogContent className="max-h-[85dvh] overflow-y-auto overscroll-contain">
+      <DialogContent ref={contentRef} className="max-h-[85dvh] overflow-y-auto overscroll-contain">
         <DialogHeader>
           <DialogTitle>
             {step === 1 ? '새 트리거' : `새 트리거 - ${typeInfo?.label}`}
@@ -285,6 +290,8 @@ export function AddTriggerDialog({ open, onOpenChange, pipelineId }: AddTriggerD
               <Input
                 id="trigger-name"
                 aria-required="true"
+                aria-invalid={!!validationErrors.name}
+                aria-describedby={validationErrors.name ? 'trigger-name-error' : undefined}
                 value={name}
                 onChange={(e) => handleNameChange(e.target.value)}
                 placeholder="트리거 이름"
@@ -292,7 +299,7 @@ export function AddTriggerDialog({ open, onOpenChange, pipelineId }: AddTriggerD
                 disabled={!!createdTrigger}
               />
               {validationErrors.name && (
-                <p className="text-sm text-destructive">{validationErrors.name}</p>
+                <p id="trigger-name-error" className="text-sm text-destructive">{validationErrors.name}</p>
               )}
             </div>
 
