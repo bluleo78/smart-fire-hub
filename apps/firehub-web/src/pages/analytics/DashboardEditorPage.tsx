@@ -17,7 +17,7 @@ import {
   Share2,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type Ref, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import type { LayoutItem, ResponsiveLayouts } from 'react-grid-layout';
 import { ResponsiveGridLayout, useContainerWidth } from 'react-grid-layout';
@@ -156,7 +156,18 @@ function GridArea({
           rowHeight={ROW_HEIGHT}
           // 저장 중(locked)에는 마우스 배치도 잠근다 — 키보드 손잡이는 포커스를 잃지 않게 그대로 두고 handleKeyboardLayout 이 막는다
           dragConfig={{ enabled: pointerLayoutEnabled, bounded: false, handle: '.drag-handle' }}
-          resizeConfig={{ enabled: pointerLayoutEnabled, handles: ['se'] }}
+          // WD-1222: 핸들이 무슨 동작인지 마우스를 올리면 알 수 있게 title 을 준다(기본 핸들은 title 이 없다) — 모양·클래스는 라이브러리 기본과 같다
+          resizeConfig={{
+            enabled: pointerLayoutEnabled,
+            handles: ['se'],
+            handleComponent: (axis, ref) => (
+              <span
+                ref={ref as Ref<HTMLSpanElement>}
+                className={`react-resizable-handle react-resizable-handle-${axis}`}
+                title="드래그: 크기 조절"
+              />
+            ),
+          }}
           layouts={layouts}
           onLayoutChange={onLayoutChange}
           // WD-823: 끌기·크기 조절이 시작되면 그 결과가 배치를 정하므로 아직 처리 안 된 키보드 배치를 버린다

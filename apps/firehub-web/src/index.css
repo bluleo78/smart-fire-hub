@@ -922,3 +922,15 @@ html {
 .recharts-legend-item-text {
   color: var(--foreground) !important;
 }
+
+/*
+ * 대시보드 편집 — 위젯 크기 조절 핸들(우하단) 크기 (WD-1222).
+ *
+ * 무엇: react-resizable 기본 핸들은 20x20 이라 마우스로 잡기 어렵다 — 32x32 로 키운다.
+ * 왜 이 선택자인가: 라이브러리 CSS(.react-resizable-handle)와 같은 특이도면 로드 순서에 좌우되므로,
+ *       .react-grid-item > 핸들 + se 클래스까지 묶어 특이도를 높여 항상 이기게 한다.
+ */
+.react-grid-item > .react-resizable-handle.react-resizable-handle-se {
+  width: 32px;
+  height: 32px;
+}

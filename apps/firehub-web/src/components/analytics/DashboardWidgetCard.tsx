@@ -425,6 +425,7 @@ export function DashboardWidgetCard({
           refreshSeconds={refreshSeconds}
           onRefresh={handleRefresh}
           widgetName={title}
+          isEditing={isEditing}
         />
       )}
     </Card>
