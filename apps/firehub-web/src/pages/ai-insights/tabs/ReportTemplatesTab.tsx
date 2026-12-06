@@ -6,7 +6,9 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { SearchInput } from '@/components/ui/search-input';
+import { DelayedStatus } from '@/components/ui/table-empty';
 import { useCanWriteProactive,useProactiveTemplates } from '@/hooks/queries/useProactiveMessages';
+import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { isForbiddenError } from '@/lib/api-error';
 import { formatDateTimeMinute } from '@/lib/formatters';
 
@@ -18,7 +20,10 @@ import { ProactiveWriteNotice } from '../components/ProactiveWriteNotice';
  * 생성은 서버가 proactive:write 로 막으므로 권한이 없으면 생성 진입점을 숨기고 안내 한 줄만 둔다(WD-133).
  */
 export default function ReportTemplatesTab() {
-  const { data: templates = [], isLoading, isError, error } = useProactiveTemplates();
+  const { data, isLoading, isError, error, isPaused } = useProactiveTemplates();
+  const templates = data ?? [];
+  // 데이터 없이 paused(오프라인·재시도 멈춤)면 빈 목록·만들기 버튼으로 오인되지 않게 연결 대기로 그린다(WD-1196, 리포트 목록 WD-971 과 같은 규칙)
+  const { waiting, offline } = useOfflinePaused({ data, isPaused });
   const navigate = useNavigate();
   // 노출 결정용 — 최종 판정은 서버. 권한을 불러오는 중에는 버튼도 안내도 보이지 않는다.
   const { canWrite, isLoading: isPermissionsLoading } = useCanWriteProactive();
@@ -36,8 +41,22 @@ export default function ReportTemplatesTab() {
     ? customs.filter((t) => t.name.toLowerCase().includes(searchKeyword))
     : customs;
 
-  if (isLoading) {
+  if (isLoading || waiting) {
     return <div className="py-8 text-center text-muted-foreground text-sm">불러오는 중...</div>;
+  }
+
+  // 오프라인이라 받은 양식이 없을 때 「기본 템플릿 0개 + 커스텀 템플릿 없음 + 만들기 버튼」을 그리면 정말 비어 있는 것으로 오인된다(WD-1196).
+  // 연결 대기 안내만 보이고, 연결되면 TanStack Query 가 자동 재조회해 채운다.
+  if (offline) {
+    return (
+      <div
+        className="rounded-lg border border-dashed flex flex-col items-center justify-center py-16 gap-3 text-center"
+        data-testid="templates-offline"
+      >
+        <FileText className="h-10 w-10 text-muted-foreground" />
+        <DelayedStatus>{offlineListMessage('리포트 양식')}</DelayedStatus>
+      </div>
+    );
   }
 
   // 조회 실패를 「기본 템플릿 0개 + 커스텀 템플릿 없음」으로 그리지 않는다 (WD-137).

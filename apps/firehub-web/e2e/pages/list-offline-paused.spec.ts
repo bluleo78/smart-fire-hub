@@ -2,7 +2,7 @@ import type { Page, Route } from '@playwright/test';
 
 import { offlineListMessage } from '../../src/hooks/useOnlineStatus';
 import { createApiConnection, createAuditLog } from '../factories/admin.factory';
-import { createAdminJobRow, createJob, createJobExecution, createReport } from '../factories/ai-insight.factory';
+import { createAdminJobRow, createJob, createJobExecution, createReport, createTemplate } from '../factories/ai-insight.factory';
 import { createChartListItem, createDashboardListItem, createSavedQueryListItem } from '../factories/analytics.factory';
 import { createUser } from '../factories/auth.factory';
 import { createCategory } from '../factories/dataset.factory';
@@ -363,5 +363,25 @@ test('파이프라인 목록 — 첫 조회 실패 뒤 오프라인에서 다시
 
   await page.context().setOffline(false);
   await expect(page.getByText('대기 뒤 파이프라인', { exact: true })).toBeVisible();
+  await expect(page.getByText(text)).toHaveCount(0);
+});
+
+test('리포트 양식 — 처음 여는 순간 오프라인이면 빈 목록·만들기 버튼 대신 연결 대기 안내, 연결되면 채운다 (WD-1196)', async ({ authenticatedPage: page }) => {
+  // 양식 탭은 처음 열 때 조회가 시작되므로, 다른 탭에서 연결을 끊은 뒤 열어 「데이터 없이 paused」 상태를 만든다
+  await mockApi(page, 'GET', '/api/v1/auth/me/permissions', ['proactive:read', 'proactive:write']);
+  await mockApi(page, 'GET', '/api/v1/proactive/reports', []);
+  await mockApi(page, 'GET', '/api/v1/proactive/jobs', []);
+  await mockApi(page, 'GET', '/api/v1/proactive/templates', [createTemplate({ id: 1, name: '기본 양식 A', builtin: true })]);
+  await page.goto('/ai-insights/reports');
+  await expect(page.getByRole('tab', { name: '생성된 리포트', exact: true })).toHaveAttribute('aria-selected', 'true');
+
+  await page.context().setOffline(true);
+  await page.getByRole('tab', { name: '리포트 양식', exact: true }).click();
+  const text = await expectOfflineWaiting(page, '리포트 양식', '커스텀 템플릿 없음');
+  await expect(page.getByRole('button', { name: /새 템플릿/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /첫 템플릿 만들기/ })).toHaveCount(0);
+
+  await page.context().setOffline(false);
+  await expect(page.getByText('기본 양식 A')).toBeVisible();
   await expect(page.getByText(text)).toHaveCount(0);
 });
