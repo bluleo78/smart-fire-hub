@@ -160,7 +160,8 @@ export function EditorHeader({
               aria-describedby={showNameHint ? 'pipeline-name-hint' : undefined}
               aria-required="true"
               maxLength={100}
-              className="font-semibold text-lg border-transparent hover:border-input focus:border-input min-w-0 sm:min-w-[200px] max-w-[400px] h-8 px-2"
+              // 같은 줄 저장·실행 버튼(기본 h-9, 36px)과 높이를 맞춘다 — h-8 이면 이름 칸만 낮아 줄이 어긋난다(WD-1224)
+              className="font-semibold text-lg border-transparent hover:border-input focus:border-input min-w-0 sm:min-w-[200px] max-w-[400px] h-9 px-2"
             />
             <span aria-hidden="true" data-testid="pipeline-name-required" className="text-destructive ml-0.5 shrink-0">
               *
