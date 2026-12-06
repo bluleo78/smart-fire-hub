@@ -6,7 +6,6 @@ import { EditorState } from '@codemirror/state';
 import { oneDark } from '@codemirror/theme-one-dark';
 import { EditorView, keymap } from '@codemirror/view';
 import { useQueryClient } from '@tanstack/react-query';
-import axios from 'axios';
 import {
   ArrowLeft,
   BarChart2,
@@ -432,14 +431,22 @@ const NARROW_MQ = '(max-width: 767px)';
 
 const QUERY_RUN_MISSING_MESSAGE = '실행 기록이 없습니다. 쿼리를 다시 실행한 뒤 내보내세요.';
 
-/** 서버 SQL 관문의 열람 거부 코드(DatasetAccessGuard) — 이 코드의 403 이면 화면의 이전 결과를 비운다. */
-const SQL_ACCESS_DENIAL_CODES = new Set(['DATASET_SQL_ACCESS_DENIED', 'SQL_WRITE_DOWNGRADE']);
-
-/** 실행 실패가 SQL 열람 거부(403 + 거부 코드)인지 판별한다. */
-function isSqlAccessDenial(error: unknown): boolean {
-  if (!axios.isAxiosError(error) || error.response?.status !== 403) return false;
-  const code = (error.response.data as { code?: string } | undefined)?.code;
-  return code != null && SQL_ACCESS_DENIAL_CODES.has(code);
+/**
+ * 실행 실패를 결과 영역에 남길 오류 결과로 바꾼다(WD-1189) — 토스트는 4초면 없어져 실패 흔적이 없고,
+ * 이전 실행 결과를 그대로 두면 방금 실행한 SQL 의 결과로 오인된다. HTTP 200 + error 로 오는 오류와
+ * 403 거부가 같은 자리(「쿼리 오류」 패널)에 같은 형태로 보이게 ResultTable 의 result.error 갈래를 그대로 쓴다.
+ */
+function executionFailureResult(error: unknown, fallback: string): AnalyticsQueryResult {
+  return {
+    queryType: 'SELECT',
+    columns: [],
+    rows: [],
+    affectedRows: 0,
+    executionTimeMs: 0,
+    totalRows: 0,
+    truncated: false,
+    error: extractApiError(error, fallback),
+  };
 }
 
 export default function QueryEditorPage() {
@@ -630,11 +637,10 @@ export default function QueryEditorPage() {
         );
       }
     } catch (error) {
-      // SQL 열람 거부(403) — 이전 실행 결과가 거부 토스트 옆에 남으면 방금 SQL 의 결과처럼 보이므로 비운다.
-      if (isSqlAccessDenial(error)) {
-        setResult(null);
-      }
-      handleApiError(error, '쿼리 실행에 실패했습니다.');
+      const fallback = '쿼리 실행에 실패했습니다.';
+      // 실패는 결과 영역에 오류 상태로 남긴다 — 토스트만 남으면 없어진 뒤 화면에 실패 흔적이 없다(WD-1189).
+      setResult(executionFailureResult(error, fallback));
+      handleApiError(error, fallback);
     } finally {
       runningRef.current = false;
     }
