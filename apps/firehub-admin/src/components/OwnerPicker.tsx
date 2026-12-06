@@ -1,5 +1,5 @@
 import { Plus } from 'lucide-react';
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 
 import { CreateAccountDialog } from '@/components/CreateAccountDialog';
 import { UserSearchPicker } from '@/components/UserSearchPicker';
@@ -20,8 +20,9 @@ interface OwnerPickerProps {
    */
   canCreateAccount?: boolean;
   /**
-   * 마운트될 때 검색 입력에 초점을 준다(WD-1200). 호출자가 서버 오류로 선택을 풀면서 `key` 로 이 컴포넌트를 다시 마운트할 때 켠다 —
-   * 검색어도 함께 초기화돼 낡은 결과 목록이 다시 열리지 않는다.
+   * 마운트될 때 **한 번만** 검색 입력에 초점을 준다(WD-1200). 호출자가 서버 오류로 선택을 풀면서 `key` 로 이 컴포넌트를 다시 마운트할 때 켠다 —
+   * 검색어도 함께 초기화돼 낡은 결과 목록이 다시 열리지 않는다. 입력의 `autoFocus` 로 하지 않는 이유: 그 뒤 사용자를 골랐다가
+   * 지울 때마다 입력이 다시 그려지며 초점을 또 가져간다.
    */
   autoFocusInput?: boolean;
 }
@@ -45,6 +46,13 @@ export function OwnerPicker({ value, onChange, error, canCreateAccount = false, 
   const [createOpen, setCreateOpen] = useState(false);
   // 새 계정을 Owner 로 고르면 "새 계정 만들기" 행이 사라진다 — 다이얼로그가 닫힐 때 포커스를 선택 해제 버튼으로 돌린다.
   const clearButtonRef = useRef<HTMLButtonElement | null>(null);
+  // 검색 입력 — autoFocusInput 일 때 마운트 직후 한 번 초점을 준다.
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  // 마운트 때 받은 값만 본다 — 호출자는 다시 초점을 줄 때 key 로 다시 마운트한다(prop 이 켜진 채 남아도 다시 돌지 않게).
+  const focusOnMount = useRef(autoFocusInput);
+  useEffect(() => {
+    if (focusOnMount.current) inputRef.current?.focus();
+  }, []);
   // prefill 은 실제로 검색한 값(디바운스·trim) 기준이다 — 입력 중인 글자가 아니라 "결과 없음" 을 만든 검색어.
   const prefillEmail = EMAIL_LIKE.test(search.searched) ? search.searched : undefined;
 
@@ -75,7 +83,7 @@ export function OwnerPicker({ value, onChange, error, canCreateAccount = false, 
         keyword={keyword}
         onKeywordChange={setKeyword}
         search={search}
-        autoFocusInput={autoFocusInput}
+        inputRef={inputRef}
         invalid={!!error}
         errorId={errorId}
         label="초기 Owner"

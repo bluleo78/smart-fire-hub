@@ -334,6 +334,66 @@ test.describe('테넌트 생성', () => {
     await expect(page.getByRole('group', { name: '초기 Owner' })).toContainText('박소유');
   });
 
+  // 리뷰 후속(#1503): 제출 중에도 픽커가 열려 있어 Owner 를 바꿀 수 있다 — 늦게 온 거부는 보낸 Owner 에 대한 것이라 새 Owner 를 지우면 안 된다.
+  test('제출 중 Owner 를 바꾸면 늦게 온 Owner 거부가 새로 고른 Owner 를 지우지 않는다 (WD-1200)', async ({
+    authenticatedPage: page,
+  }) => {
+    await mockApi(page, 'GET', '/api/platform/users', [
+      createPlatformUser({ id: 42 }),
+      createPlatformUser({ id: 43, name: '김새주', email: 'new@example.com' }),
+    ]);
+    // 첫 POST 를 붙잡아 두었다가 Owner 를 바꾼 뒤 거부로 풀어 준다.
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route('**/api/platform/tenants', async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      await held;
+      await route.fulfill({
+        status: 400,
+        contentType: 'application/json',
+        body: JSON.stringify(validation400({ ownerUserId: '존재하지 않는 사용자입니다: 42' })),
+      });
+    });
+    await page.goto('/tenants/new');
+    await page.getByLabel('이름').fill('한빛소방서');
+    await page.getByLabel('식별자').fill('hanbit');
+    await pickOwnerAndSubmit(page);
+
+    // 요청이 도는 동안 Owner 를 김새주로 바꾼다. 중간 단계가 실패해도 붙잡은 POST 는 풀어 정리가 걸리지 않게 한다.
+    try {
+      await page.getByRole('button', { name: 'Owner 선택 해제' }).click();
+      await page.getByLabel('초기 Owner').fill('김새');
+      await page.getByRole('option', { name: /김새주/ }).click();
+      await expect(page.getByRole('group', { name: '초기 Owner' })).toContainText('김새주');
+    } finally {
+      release();
+    }
+
+    // 거부가 와도 새 Owner 칩은 그대로이고, 옛 Owner 에 대한 문구는 새 Owner 에 붙어 보이지 않는다.
+    await expect(page.getByRole('button', { name: '테넌트 생성' })).toBeEnabled();
+    await expect(page.getByRole('group', { name: '초기 Owner' })).toContainText('김새주');
+    await expect(page.getByText('존재하지 않는 사용자입니다: 42')).toHaveCount(0);
+  });
+
+  // 리뷰 후속(#1503): 거부 뒤 초점은 한 번만 — 그 뒤 Owner 를 골랐다 지울 때마다 입력이 초점을 가져가면 안 된다.
+  test('Owner 거부 뒤 초점은 한 번만 주고, 다시 골랐다 지워도 입력이 초점을 가져가지 않는다 (WD-1200)', async ({
+    authenticatedPage: page,
+  }) => {
+    await mockCreate400(page, { errors: { ownerUserId: '존재하지 않는 사용자입니다: 42' } });
+    await submitWithOwner(page);
+    const owner = page.getByLabel('초기 Owner');
+    await expect(owner).toBeFocused();
+
+    // 다시 고른 뒤 칩을 지운다(지우기 버튼이 사라지며 초점은 body 로 떨어진다) — 입력이 다시 그려져도 초점을 가져가지 않는다.
+    await owner.fill('박소');
+    await page.getByRole('option', { name: /박소유/ }).click();
+    await page.getByRole('button', { name: 'Owner 선택 해제' }).click();
+    await expect(owner).toBeVisible();
+    await expect(owner).not.toBeFocused();
+  });
+
   test('메시지만 있는 400 은 폼 아래 한 줄로 보인다 (WD-1200)', async ({ authenticatedPage: page }) => {
     await mockApi(
       page,
