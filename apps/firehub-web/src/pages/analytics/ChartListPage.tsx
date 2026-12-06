@@ -56,6 +56,13 @@ export default function ChartListPage() {
   const size = 10;
 
   const sharedOnly = tab === 'shared';
+  // 빈 상태의 「새 차트 만들기」 — 탭마다 같은 버튼을 한 곳에서 그린다(WD-1215 공유됨 안내와 함께 쓰임).
+  const createChartButton = (
+    <Button size="sm" variant="outline" onClick={() => navigate('/analytics/charts/new')}>
+      <Plus className="h-4 w-4" />
+      새 차트 만들기
+    </Button>
+  );
   // 「내 차트」 탭은 내가 만든 차트만 — 필터 없이 부르면 서버가 남의 공유 차트까지 섞어 준다(WD-328). 「공유됨」은 sharedOnly 그대로.
   const mineOnly = tab === 'mine';
 
@@ -301,17 +308,21 @@ export default function ChartListPage() {
                     ) : (
                       <TableEmptyRow
                         colSpan={5}
-                        message="차트가 없습니다."
+                        // WD-1215: 「공유됨」 탭이 비었을 때 「차트가 없습니다.」 만 보이면 내 차트가 없는 것으로 오해되므로 탭 맥락을 문구에 담는다.
+                        message={sharedOnly ? '공유된 차트가 없습니다.' : '차트가 없습니다.'}
                         resetFocusRef={searchInputRef}
                         searchKeyword={search || undefined}
                         onResetSearch={search ? () => { setSearch(''); setPage(0); } : undefined}
+                        // WD-1215: 「공유됨」 0건은 어떻게 하면 채워지는지 한 줄 안내를 버튼 위에 더한다. 검색 0건에서는 붙이지 않는다.
                         emptyAction={
-                          !search ? (
-                            <Button size="sm" variant="outline" onClick={() => navigate('/analytics/charts/new')}>
-                              <Plus className="h-4 w-4" />
-                              새 차트 만들기
-                            </Button>
-                          ) : undefined
+                          search ? undefined : sharedOnly ? (
+                            <div className="flex flex-col items-center gap-3">
+                              <p className="text-xs">차트를 저장할 때 「공유 차트」를 켜면 여기에 표시됩니다.</p>
+                              {createChartButton}
+                            </div>
+                          ) : (
+                            createChartButton
+                          )
                         }
                       />
                     )}

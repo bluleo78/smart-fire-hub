@@ -464,6 +464,77 @@ test.describe('차트 목록 페이지', () => {
   });
 });
 
+/** WD-1215: 「공유됨」 탭이 0건일 때 「차트가 없습니다.」 가 아니라 탭 맥락에 맞는 문구를 보여야 한다. */
+test.describe('「공유됨」 탭 빈 상태 (WD-1215)', () => {
+  /** 공유됨 0건에서만 보이는 공유 조건 안내 줄 — 문구가 바뀌면 여기 한 곳만 고친다. */
+  const SHARED_HINT = '차트를 저장할 때 「공유 차트」를 켜면 여기에 표시됩니다.';
+
+  test('공유됨 탭 0건이면 「공유된 차트가 없습니다.」', async ({ authenticatedPage: page }) => {
+    // 「공유됨」 탭이 sharedOnly=true 로 부르는지는 위 WD-328 시험이 단언한다 — 여기서는 문구만 본다.
+    await mockApi(page, 'GET', '/api/v1/analytics/charts', createPageResponse([]));
+    await page.goto('/analytics/charts');
+    await page.getByRole('tab', { name: '공유됨' }).click();
+
+    await expect(page.getByRole('tabpanel').getByText('공유된 차트가 없습니다.')).toBeVisible();
+    await expect(page.getByText('차트가 없습니다.', { exact: true })).toHaveCount(0);
+  });
+
+  test('공유됨 탭에 차트가 있으면 빈 상태 문구가 없다', async ({ authenticatedPage: page }) => {
+    await setupChartListMocks(page, 2);
+    await page.goto('/analytics/charts');
+    await page.getByRole('tab', { name: '공유됨' }).click();
+
+    await expect(page.getByRole('row', { name: /테스트 차트 1/ })).toBeVisible();
+    await expect(page.getByText('공유된 차트가 없습니다.')).toHaveCount(0);
+  });
+
+  test('공유됨 탭 목록 조회 실패면 빈 상태 문구 대신 실패 안내', async ({ authenticatedPage: page }) => {
+    await setupChartListMocks(page, 0);
+    await page.route(
+      (url) => url.pathname === '/api/v1/analytics/charts' && url.searchParams.get('sharedOnly') === 'true',
+      (route) => route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ message: '서버 오류' }) }),
+    );
+    await page.goto('/analytics/charts');
+    await page.getByRole('tab', { name: '공유됨' }).click();
+
+    await expectTableErrorAlert(page, '서버 오류', { action: '다시 시도' });
+    await expect(page.getByText('공유된 차트가 없습니다.')).toHaveCount(0);
+  });
+
+  test('공유됨 탭 0건이면 공유 조건 안내와 새 차트 만들기', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/v1/analytics/charts', createPageResponse([]));
+    await page.goto('/analytics/charts');
+    await page.getByRole('tab', { name: '공유됨' }).click();
+
+    await expect(page.getByText(SHARED_HINT)).toBeVisible();
+    const create = page.getByRole('button', { name: '새 차트 만들기' });
+    await expect(create).toBeVisible();
+    await create.click();
+    await expect(page).toHaveURL(/\/analytics\/charts\/new$/);
+  });
+
+  test('공유됨 탭 검색 0건이면 안내 줄이 없다', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/v1/analytics/charts', createPageResponse([]));
+    await page.goto('/analytics/charts');
+    await page.getByRole('tab', { name: '공유됨' }).click();
+    await page.getByPlaceholder('차트 검색...').fill('없는차트');
+
+    await expect(page.getByText('에 대한 결과가 없습니다.')).toBeVisible();
+    await expect(page.getByText(SHARED_HINT)).toHaveCount(0);
+  });
+
+  test('공유됨에서 내 차트로 돌아오면 원래 빈 상태', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/v1/analytics/charts', createPageResponse([]));
+    await page.goto('/analytics/charts');
+    await page.getByRole('tab', { name: '공유됨' }).click();
+    await expect(page.getByText(SHARED_HINT)).toBeVisible();
+    await page.getByRole('tab', { name: '내 차트' }).click();
+
+    await expect(page.getByText('차트가 없습니다.', { exact: true })).toBeVisible();
+    await expect(page.getByText(SHARED_HINT)).toHaveCount(0);
+  });
+});
+
 /** WD-86: 차트를 지우면 그 차트를 쓰는 대시보드 위젯이 DB CASCADE 로 함께 사라진다 — 확인 창이 이를 알려야 한다. */
 test.describe('차트 삭제 — 함께 삭제되는 항목 안내 (WD-86)', () => {
   test('이 차트를 쓰는 대시보드 위젯이 있으면 빨간 상자에 위젯·대시보드를 보이고, 확인하면 DELETE 를 호출한다', async ({
