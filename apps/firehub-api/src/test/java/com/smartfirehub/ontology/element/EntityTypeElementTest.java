@@ -2,6 +2,9 @@ package com.smartfirehub.ontology.element;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.jooq.impl.DSL.field;
+import static org.jooq.impl.DSL.name;
+import static org.jooq.impl.DSL.table;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -14,6 +17,7 @@ import com.smartfirehub.ontology.element.dto.ElementDtos.PatchOntologyRequest;
 import com.smartfirehub.ontology.element.dto.ElementDtos.UpdateEntityTypeRequest;
 import com.smartfirehub.permission.service.PermissionService;
 import com.smartfirehub.support.OntologyTestSupport;
+import com.smartfirehub.support.TenantRlsTestSupport;
 import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
@@ -174,6 +178,29 @@ class EntityTypeElementTest extends OntologyElementTestSupport {
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageStartingWith("타입 이름은 100자 이하여야 합니다: ")
         .hasMessageEndingWith("…」");
+  }
+
+  // WD-1187 리뷰 후속: 상한 전에 저장된 101자 이름을 그대로 다시 보내며 설명만 고치는 저장은 막히지 않는다 —
+  // 길이 상한은 이름이 실제로 바뀔 때만 본다. 상한을 우회해 긴 이름을 넣으려고 DB 를 직접 고친다.
+  @Test
+  void updateEntityType_unchangedStoredLongName_allowed() {
+    long sensorId = typeId("Sensor");
+    String longName = "가".repeat(101);
+    TenantRlsTestSupport.runInTenantTransaction(
+        tx,
+        DEFAULT_TEST_TENANT_ID,
+        () ->
+            dsl.update(table(name("ontology_entity_type")))
+                .set(field(name("type"), String.class), longName)
+                .where(field(name("id"), Long.class).eq(sensorId))
+                .execute());
+
+    var result =
+        elementService.updateEntityType(
+            ontologyId, sensorId, new UpdateEntityTypeRequest(longName, "새 설명", null, null));
+
+    assertThat(result.entityType().type()).isEqualTo(longName);
+    assertThat(result.entityType().description()).isEqualTo("새 설명");
   }
 
   @Test

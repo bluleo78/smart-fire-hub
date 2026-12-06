@@ -61,10 +61,18 @@ public final class OntologyRules {
 
   // 엔티티 타입명 blank·길이 상한 차단.
   public static void validateEntityTypeName(String type) {
+    validateEntityTypeName(type, true);
+  }
+
+  // checkLength=false 는 저장된 이름을 다시 검사하는 상태 변경용(WD-1187 리뷰 후속) — 상한 전에 저장된 긴 이름이
+  // 보관 온톨로지 복귀를 막지 않게 길이 상한은 새로 들어오는 이름에만 둔다.
+  public static void validateEntityTypeName(String type, boolean checkLength) {
     if (type == null || type.isBlank()) {
       throw new IllegalArgumentException("엔티티 타입명은 비어 있을 수 없습니다.");
     }
-    requireNameLength(type, "타입", () -> "");
+    if (checkLength) {
+      requireNameLength(type, "타입", () -> "");
+    }
   }
 
   // resolution 열거 검증. typeName은 에러 문구에만 쓰인다(리네임 중이면 새 이름, 아니면 현재 이름을
@@ -80,7 +88,13 @@ public final class OntologyRules {
   // 엔티티 타입 공통 검증 — 타입명, resolution 열거, description/naming null 차단(#305).
   public static void validateEntityTypeCommon(
       String type, String description, String naming, String resolution) {
-    validateEntityTypeName(type);
+    validateEntityTypeCommon(type, description, naming, resolution, true);
+  }
+
+  // checkLength 는 validateEntityTypeName(type, checkLength) 와 같다(WD-1187 리뷰 후속).
+  public static void validateEntityTypeCommon(
+      String type, String description, String naming, String resolution, boolean checkLength) {
+    validateEntityTypeName(type, checkLength);
     validateResolution(resolution, type);
     // description/naming 컬럼은 NOT NULL(기본값 없음)이라 null이 그대로 INSERT되면 제약 위반으로
     // 500이 새어나간다(#305). null만 막고 빈 문자열은 허용한다 — 컬럼 제약이 NOT NULL일 뿐이고
@@ -95,12 +109,19 @@ public final class OntologyRules {
 
   // 속성명 검증 — blank 차단 후 예약어 차단(#302). 중복은 호출부가 자기 스코프(같은 타입 안)로 판정한다.
   public static void validatePropertyName(String name, String typeName) {
+    validatePropertyName(name, typeName, true);
+  }
+
+  // checkLength 는 validateEntityTypeName(type, checkLength) 와 같다(WD-1187 리뷰 후속).
+  public static void validatePropertyName(String name, String typeName, boolean checkLength) {
     // blank 검사를 예약어/중복보다 먼저 둔다 — 이름이 빈 속성이 2개면 ''끼리 충돌해
     // "중복된 속성명"으로 오진단되고(실제 원인은 미입력), null이면 Set.of#contains가 NPE를 던져 500이 된다.
     if (name == null || name.isBlank()) {
       throw new IllegalArgumentException("속성명은 비어 있을 수 없습니다: " + typeName);
     }
-    requireNameLength(name, "속성", () -> hint(typeName) + " 타입의 ");
+    if (checkLength) {
+      requireNameLength(name, "속성", () -> hint(typeName) + " 타입의 ");
+    }
     if (RESERVED_PROPERTY_NAMES.contains(name)) {
       throw new IllegalArgumentException("예약어는 속성명으로 쓸 수 없습니다: " + name);
     }
@@ -130,12 +151,21 @@ public final class OntologyRules {
   // 관계명 blank 차단. subject/object exists 검사(여러 요소를 봐야 하는 문서 단위 불변식)를
   // 이 검사와 description 검사 사이에 끼워 넣어야 하는 OntologyService.validateCore가 따로 부른다.
   public static void validateRelationName(String relation, String subjectName, String objectName) {
+    validateRelationName(relation, subjectName, objectName, true);
+  }
+
+  // checkLength 는 validateEntityTypeName(type, checkLength) 와 같다(WD-1187 리뷰 후속).
+  public static void validateRelationName(
+      String relation, String subjectName, String objectName, boolean checkLength) {
     // 관계명 blank도 중복(tripleKey) 검사보다 먼저 — 빈 관계명 2건은 tripleKey가 같아
     // "중복된 관계"로 오진단된다. 이름 없는 관계는 LLM 추출·표 투영이 참조할 수 없어 무의미하다.
     if (relation == null || relation.isBlank()) {
       throw new IllegalArgumentException("관계명은 비어 있을 수 없습니다: " + subjectName + " → " + objectName);
     }
-    requireNameLength(relation, "관계", () -> hint(subjectName) + " → " + hint(objectName) + " 관계의 ");
+    if (checkLength) {
+      requireNameLength(
+          relation, "관계", () -> hint(subjectName) + " → " + hint(objectName) + " 관계의 ");
+    }
   }
 
   // 관계 description null 차단.

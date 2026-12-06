@@ -151,7 +151,8 @@ public class OntologyService {
       throw new IllegalArgumentException("archived 상태로는 온톨로지를 생성할 수 없습니다.");
     }
     // active로 만들 때만 완전성(엔티티 ≥1)까지 본다. draft는 빈 껍데기 생성을 허용한다.
-    validateCore(req.domain(), req.entities(), req.relations(), "active".equals(req.status()));
+    validateCore(
+        req.domain(), req.entities(), req.relations(), "active".equals(req.status()), true);
 
     // 도메인 중복 사전 검사 — 검사 없이 부분 유니크 인덱스(V79)까지 내려가면 DataIntegrityViolationException이
     // "Data integrity violation: duplicate entry" 라는 영문 DB 문구로 번역돼(#GlobalExceptionHandler)
@@ -245,7 +246,12 @@ public class OntologyService {
       // active 진입은 완전성 게이트다. PUT 경로에서는 요청 본문을 검사했지만 이 경로엔 본문이 없다 —
       // 저장된 스키마를 읽어 검사하지 않으면 엔티티 0개짜리 빈 초안이 그대로 활성화된다.
       OntologyResponse persisted = ontologyRepository.findById(ontologyId);
-      validateCore(persisted.domain(), persisted.entities(), persisted.relations(), true);
+      // 보관 온톨로지 복귀(archived→active)는 이름 길이 상한을 다시 보지 않는다(WD-1187 리뷰 후속) — 보관 중에는
+      // 편집이 막혀(assertEditable) 상한 전에 저장된 긴 이름을 줄일 수 없어 복귀도 못 하는 막다른 상태가 된다.
+      // 초안 활성화는 편집으로 이름을 줄일 수 있으므로 상한을 그대로 본다.
+      boolean restoring = "archived".equals(current);
+      validateCore(
+          persisted.domain(), persisted.entities(), persisted.relations(), true, !restoring);
 
       // 도메인 선점 검사는 archived→active(복귀)에만 필요하다. 부분 유니크 인덱스가 archived를 빼므로
       // 은퇴 중에 같은 도메인의 후속 온톨로지가 생겼을 수 있고, 그대로 복귀시키면 인덱스 위반이
@@ -253,7 +259,7 @@ public class OntologyService {
       // 문구가 "운영 중"이 아닌 이유: 인덱스는 draft도 포함하므로 같은 도메인의 초안이 있어도 충돌한다.
       // 실제로 막히는 조건 그대로("살아 있는 온톨로지가 있다")를 말해야 사용자가 초안을 지우거나
       // 이름을 바꾸는 등 올바른 다음 행동을 고를 수 있다.
-      if ("archived".equals(current) && ontologyRepository.existsLiveDomain(persisted.domain())) {
+      if (restoring && ontologyRepository.existsLiveDomain(persisted.domain())) {
         throw new IllegalStateException(
             "같은 도메인의 온톨로지가 이미 있어 복귀시킬 수 없습니다(초안 포함): " + persisted.domain());
       }
@@ -318,6 +324,7 @@ public class OntologyService {
 
   // 온톨로지 본문 공통 검증 — domain, entity 타입, resolution, property, relation 참조 무결성.
   // requireComplete=false(draft)면 "엔티티 최소 1개" 같은 완전성 규칙을 건너뛰고 형식 규칙만 본다.
+  // checkNameLength=false 면 이름 길이 상한(WD-1187)을 건너뛴다 — 저장된 문서를 다시 보는 상태 변경 게이트용.
   // draft는 정의상 미완성이고, 완전성은 active로 전이할 때 게이트로 검사한다.
   // 요소 하나로 판정 가능한 규칙(타입명·resolution·속성·관계 형식)은 OntologyRules에 위임한다 —
   // element 패키지(요소 단위 편집)와 문구·판정을 공유해야 프론트 e2e의 문구 단언이 두 경로에서
@@ -333,7 +340,8 @@ public class OntologyService {
       String domain,
       List<OntologyResponse.EntityType> entities,
       List<OntologyResponse.Triple> relations,
-      boolean requireComplete) {
+      boolean requireComplete,
+      boolean checkNameLength) {
     if (domain == null || domain.isBlank()) {
       throw new IllegalArgumentException("domain은 비어 있을 수 없습니다.");
     }
@@ -351,15 +359,16 @@ public class OntologyService {
       // blank 검사만 먼저 부른다 — 중복 판정이 원래 위치(blank 다음, resolution 앞)를 지켜야
       // 두 조건이 겹친 요청의 문구가 리팩터링 전과 같다. validateEntityTypeCommon 안에서 blank를
       // 다시 검사하지만 이미 통과한 값이라 no-op이다.
-      OntologyRules.validateEntityTypeName(e.type());
+      OntologyRules.validateEntityTypeName(e.type(), checkNameLength);
       if (!seenTypes.add(e.type())) {
         throw OntologyRules.duplicateEntityTypeName(e.type());
       }
-      OntologyRules.validateEntityTypeCommon(e.type(), e.description(), e.naming(), e.resolution());
+      OntologyRules.validateEntityTypeCommon(
+          e.type(), e.description(), e.naming(), e.resolution(), checkNameLength);
       if (e.properties() != null) {
         Set<String> seenPropNames = new HashSet<>();
         for (var p : e.properties()) {
-          OntologyRules.validatePropertyName(p.name(), e.type());
+          OntologyRules.validatePropertyName(p.name(), e.type(), checkNameLength);
           if (!seenPropNames.add(p.name())) {
             throw OntologyRules.duplicatePropertyName(e.type(), p.name());
           }
@@ -372,7 +381,7 @@ public class OntologyService {
       // 원본 순서(관계명 blank → subject 존재 → object 존재 → description null)를 그대로 지킨다 —
       // subject/object 참조 무결성은 여러 엔티티를 함께 봐야 하는 문서 단위 불변식이라 여기 남아 있고,
       // 그래서 validateRelationCommon(이름+description을 한 번에)을 통으로 못 쓰고 나눠서 부른다.
-      OntologyRules.validateRelationName(r.relation(), r.subject(), r.object());
+      OntologyRules.validateRelationName(r.relation(), r.subject(), r.object(), checkNameLength);
       if (!seenTypes.contains(r.subject())) {
         throw new IllegalArgumentException("관계가 존재하지 않는 엔티티 타입을 참조합니다(subject): " + r.subject());
       }
