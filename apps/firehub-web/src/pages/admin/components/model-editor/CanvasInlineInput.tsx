@@ -25,6 +25,8 @@ export interface CanvasInlineInputProps {
   // true로 넘겨 입력을 잠근다. 이 컴포넌트 자신은 onCommit이 비동기인지 알 방법이 없으므로(시그니처가
   // void) 잠금 여부는 항상 호출부가 판단해 내려준다.
   disabled?: boolean;
+  // 입력 글자 수 상한 — 범용 입력이라 호출부가 정한다(지식 모델 이름은 ONTOLOGY_NAME_MAX_LENGTH, WD-1187).
+  maxLength?: number;
   'data-testid'?: string;
 }
 
@@ -38,6 +40,7 @@ export default function CanvasInlineInput({
   onCancel,
   validate,
   disabled,
+  maxLength,
   'data-testid': dataTestId,
 }: CanvasInlineInputProps) {
   const [value, setValue] = useState(initialValue);
@@ -92,6 +95,7 @@ export default function CanvasInlineInput({
         ref={inputRef}
         className="h-8 w-40 text-sm"
         aria-label={label}
+        maxLength={maxLength}
         aria-invalid={error ? true : undefined}
         aria-describedby={error ? errorId : undefined}
         placeholder={placeholder}

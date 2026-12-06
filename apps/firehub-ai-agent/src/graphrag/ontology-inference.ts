@@ -18,6 +18,14 @@ import { completeOrNull } from './complete-or-null.js';
 export const RESERVED_PROPERTY_NAMES = ['key', 'type', 'name', 'sourceChunkIds', 'schemaVersion'] as const;
 
 const DATA_TYPES = ['text', 'number', 'date'] as const;
+
+/**
+ * 타입·속성·관계 이름 길이 상한(WD-1187) — 백엔드 OntologyRules.NAME_MAX_LENGTH 와 짝(수동 동기화).
+ * 백엔드는 이름 하나라도 넘으면 제안 전체를 400 으로 거부하므로, 여기서 먼저 그 항목만 버려 초안이 만들어지게 한다.
+ * 길이는 trim 한 값(`str`)의 `.length` 로 센다 — 백엔드·웹과 같은 기준.
+ */
+const ONTOLOGY_NAME_MAX_LENGTH = 100;
+const tooLong = (name: string): boolean => name.length > ONTOLOGY_NAME_MAX_LENGTH;
 const RESOLUTIONS = ['exact', 'embedding'] as const;
 
 export interface ProposedProperty {
@@ -72,6 +80,8 @@ function str(v: unknown): string | null {
  * 규칙: (1) resolution 보정 (2) dataType 3종 (3) 엔티티 type 중복 (4) 엔티티 내 속성명 중복
  *       (5) 예약어(타입명·속성명) (6) 트리플 끝점이 살아남은 엔티티 집합 안에 있을 것
  *       (7) subject|relation|object 트리플 중복(백엔드 seenTriples 와 동일 기준)
+ *       (9) 타입명·속성명·관계명 100자 상한(WD-1187, 백엔드 OntologyRules 와 동일 — 걸러지는 항목은 같고
+ *           어느 사유로 기록되는지만 백엔드 검사 순서와 다를 수 있다)
  * 규칙 8(엔티티 0개)은 여기서 판정하지 않고 호출부가 결과 길이로 처리한다.
  */
 export function filterProposal(raw: unknown): OntologyInferenceResult {
@@ -91,6 +101,10 @@ export function filterProposal(raw: unknown): OntologyInferenceResult {
     }
     if ((RESERVED_PROPERTY_NAMES as readonly string[]).includes(type)) {
       dropped.push({ kind: 'entity', detail: `예약어 엔티티 타입명: ${type}` });
+      continue;
+    }
+    if (tooLong(type)) {
+      dropped.push({ kind: 'entity', detail: `${ONTOLOGY_NAME_MAX_LENGTH}자 넘는 엔티티 타입명: ${type}` });
       continue;
     }
     if (seenTypes.has(type)) {
@@ -117,6 +131,10 @@ export function filterProposal(raw: unknown): OntologyInferenceResult {
       }
       if ((RESERVED_PROPERTY_NAMES as readonly string[]).includes(name)) {
         dropped.push({ kind: 'property', detail: `예약어 속성명: ${type}.${name}` });
+        continue;
+      }
+      if (tooLong(name)) {
+        dropped.push({ kind: 'property', detail: `${ONTOLOGY_NAME_MAX_LENGTH}자 넘는 속성명: ${type}.${name}` });
         continue;
       }
       if (seenProps.has(name)) {
@@ -158,6 +176,10 @@ export function filterProposal(raw: unknown): OntologyInferenceResult {
     const object = str(rr?.object);
     if (!subject || !relation || !object) {
       dropped.push({ kind: 'relation', detail: `형식 오류 관계: ${JSON.stringify(rr)}` });
+      continue;
+    }
+    if (tooLong(relation)) {
+      dropped.push({ kind: 'relation', detail: `${ONTOLOGY_NAME_MAX_LENGTH}자 넘는 관계명: ${subject}-[${relation}]->${object}` });
       continue;
     }
     if (!seenTypes.has(subject) || !seenTypes.has(object)) {
@@ -215,6 +237,7 @@ export function buildOntologyInferencePrompt(
     `- 속성 dataType 은 ${DATA_TYPES.join(' | ')} 셋 중 하나입니다.`,
     `- 엔티티 resolution 은 ${RESOLUTIONS.join(' | ')} 중 하나입니다(표기가 흔들리면 embedding).`,
     `- 다음은 예약어라 엔티티 타입명·속성명으로 쓸 수 없습니다: ${RESERVED_PROPERTY_NAMES.join(', ')}`,
+    `- 엔티티 타입명·속성명·관계명은 ${ONTOLOGY_NAME_MAX_LENGTH}자 이하입니다.`,
     '- 관계의 subject/object 는 당신이 제안한 엔티티 타입 안에 있어야 합니다.',
     '',
     '## 근거 데이터',

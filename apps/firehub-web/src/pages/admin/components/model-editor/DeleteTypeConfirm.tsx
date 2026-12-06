@@ -60,10 +60,11 @@ export default function DeleteTypeConfirm({
       {trigger && <AlertDialogTrigger asChild>{trigger}</AlertDialogTrigger>}
       <AlertDialogContent restoreFocusRef={restoreFocusRef}>
         <AlertDialogHeader>
-          <AlertDialogTitle>{entity.type} 타입 삭제</AlertDialogTitle>
+          <AlertDialogTitle className="wrap-anywhere">{entity.type} 타입 삭제</AlertDialogTitle>
           <AlertDialogDescription asChild>
+            {/* WD-1187: 공백 없는 긴 이름(최대 100자)이 대화상자 폭을 넘지 않게 이름을 담는 요소에만 wrap-anywhere(WD-648 규약). */}
             <div className="space-y-2 text-left">
-              <p>&quot;{entity.type}&quot; 타입을 삭제하면 되돌릴 수 없습니다.</p>
+              <p className="wrap-anywhere">&quot;{entity.type}&quot; 타입을 삭제하면 되돌릴 수 없습니다.</p>
               <MappingUsageWarning subject="이 타입은" usage={mappingUsage} />
               {affectedRelations.length > 0 && (
                 <div data-testid="delete-type-affected-relations">
@@ -72,7 +73,7 @@ export default function DeleteTypeConfirm({
                   </p>
                   <ul className="list-disc pl-4">
                     {affectedRelations.map((r) => (
-                      <li key={r.id}>
+                      <li key={r.id} className="wrap-anywhere">
                         {r.subject} → {r.relation} → {r.object}
                       </li>
                     ))}

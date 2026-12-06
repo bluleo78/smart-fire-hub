@@ -25,6 +25,18 @@ export const DATA_TYPES: Array<'text' | 'number' | 'date'> = ['text', 'number', 
 // 엔티티 타입 resolution 허용값 — 백엔드 OntologyRules.RESOLUTIONS와 동일.
 export const RESOLUTIONS: Array<'embedding' | 'exact'> = ['embedding', 'exact'];
 
+// 타입·속성·관계 이름 길이 상한(WD-1187) — 서버 OntologyRules.NAME_MAX_LENGTH 와 짝(수동 동기화).
+// 길이는 앞뒤 공백을 뺀 값의 TS .length 로 센다 — 입력 칸이 trim 한 값을 보내고 서버는 받은 값(= 그 trim 값) 길이를 센다.
+export const ONTOLOGY_NAME_MAX_LENGTH = 100;
+
+/**
+ * 이름 길이 상한 검사(WD-1187) — 세 이름 검증이 blank 검사 바로 뒤(예약어·중복보다 먼저, 서버와 같은 순서)에 부른다.
+ * 문구에 이름을 되풀이하지 않는다(100자 이름이 문구를 밀어내지 않게).
+ */
+function nameLengthError(name: string, label: '타입' | '속성' | '관계'): string | null {
+  return name.trim().length > ONTOLOGY_NAME_MAX_LENGTH ? `${label} 이름은 ${ONTOLOGY_NAME_MAX_LENGTH}자 이하여야 합니다.` : null;
+}
+
 /**
  * 속성명 검증 — blank 차단 후 예약어 차단(#302), 마지막으로 같은 스코프 내 중복 차단.
  * 무엇이 "같은 스코프"인지(같은 엔티티 타입 안)는 호출부가 `existing`으로 넘긴다.
@@ -45,10 +57,14 @@ export function validatePropertyName(
 ): string | null {
   // blank 검사를 예약어/중복보다 먼저 둔다 — 순서를 지키지 않으면 이름이 빈 속성 2개가 ''끼리
   // 충돌해 "중복된 속성명"으로 오진단된다(#302, 실제 원인은 미입력).
-  // trim은 blank 판정에만 쓴다 — 예약어/중복은 백엔드 OntologyRules.validatePropertyName과 동일하게
+  // trim은 blank·길이 판정에만 쓴다(WD-1187) — 예약어/중복은 백엔드 OntologyRules.validatePropertyName과 동일하게
   // raw 문자열로 비교하며, 호출부가 trim한 값을 넘길 책임을 진다.
   if (!name.trim()) {
     return '속성명을 입력하세요';
+  }
+  const lengthError = nameLengthError(name, '속성');
+  if (lengthError) {
+    return lengthError;
   }
   if (RESERVED_PROPERTY_NAMES.has(name)) {
     return `예약어는 속성명으로 쓸 수 없습니다(${typeName}): ${name}`;
@@ -68,6 +84,10 @@ export function validateEntityTypeName(type: string, existing: string[], exclude
   const name = type.trim();
   if (!name) {
     return '타입 이름을 입력하세요.';
+  }
+  const lengthError = nameLengthError(name, '타입');
+  if (lengthError) {
+    return lengthError;
   }
   const candidates = excludeName === undefined ? existing : existing.filter((n) => n !== excludeName);
   if (candidates.includes(name)) {
@@ -99,6 +119,10 @@ export function validateDomain(domain: string): string | null {
 export function validateRelationName(relation: string, subjectName: string, objectName: string): string | null {
   if (!relation.trim()) {
     return `관계명을 입력하세요(${subjectName} → ${objectName})`;
+  }
+  const lengthError = nameLengthError(relation, '관계');
+  if (lengthError) {
+    return lengthError;
   }
   return null;
 }

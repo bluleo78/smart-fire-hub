@@ -5,7 +5,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { useCanvasBackground } from '@/hooks/useCanvasBackground';
 import type { TypePalette } from '@/lib/ontology-colors';
-import { validateEntityTypeName, validateRelationName, validateTripleUniqueness } from '@/lib/ontology-validation';
+import {
+  ONTOLOGY_NAME_MAX_LENGTH,
+  validateEntityTypeName,
+  validateRelationName,
+  validateTripleUniqueness,
+} from '@/lib/ontology-validation';
 import type { OntologySchema } from '@/types/ontology';
 
 import GraphKeyboardList from './GraphKeyboardList';
@@ -687,6 +692,7 @@ export default function SchemaGraph({
           꺼지는 경로가 있다 — canEdit이 폴링/무효화로 바뀔 수 있다). */}
       {editing && pendingConnection && (
         <CanvasInlineInput
+          maxLength={ONTOLOGY_NAME_MAX_LENGTH}
           x={pendingConnection.x}
           y={pendingConnection.y}
           label="관계명"
@@ -708,6 +714,7 @@ export default function SchemaGraph({
           mount 시 select() 재사용). */}
       {editing && pendingRename && (
         <CanvasInlineInput
+          maxLength={ONTOLOGY_NAME_MAX_LENGTH}
           x={pendingRename.x}
           y={pendingRename.y}
           initialValue={pendingRename.currentName}
@@ -733,6 +740,7 @@ export default function SchemaGraph({
           호출과 동일). */}
       {editing && pendingCreate && (
         <CanvasInlineInput
+          maxLength={ONTOLOGY_NAME_MAX_LENGTH}
           x={pendingCreate.x}
           y={pendingCreate.y}
           label="새 타입 이름"

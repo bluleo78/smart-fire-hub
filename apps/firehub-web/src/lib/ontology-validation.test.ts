@@ -100,3 +100,24 @@ describe('validateDomain', () => {
     expect(validateDomain('화재조사 보고서')).toBeNull();
   });
 });
+
+// WD-1187: 이름 100자 상한 — 서버 OntologyRules.NAME_MAX_LENGTH 와 짝(trim 한 길이). blank 다음, 예약어·중복 전.
+describe('이름 길이 상한 (WD-1187)', () => {
+  it('타입 이름: 100자는 통과, 101자는 거부, 앞뒤 공백은 세지 않는다(trim 기준)', () => {
+    expect(validateEntityTypeName('가'.repeat(100), [])).toBeNull();
+    expect(validateEntityTypeName('가'.repeat(101), [])).toBe('타입 이름은 100자 이하여야 합니다.');
+    expect(validateEntityTypeName('  ' + '가'.repeat(100) + '  ', [])).toBeNull();
+  });
+
+  it('속성 이름: 100자는 통과, 101자는 거부, 앞뒤 공백은 세지 않는다(trim 기준)', () => {
+    expect(validatePropertyName('a'.repeat(100), 'T', [])).toBeNull();
+    expect(validatePropertyName(' ' + 'a'.repeat(100) + ' ', 'T', [])).toBeNull();
+    expect(validatePropertyName('a'.repeat(101), 'T', [])).toBe('속성 이름은 100자 이하여야 합니다.');
+  });
+
+  it('관계 이름: 100자는 통과, 101자는 거부, 앞뒤 공백은 세지 않는다(trim 기준)', () => {
+    expect(validateRelationName('r'.repeat(100), 'A', 'B')).toBeNull();
+    expect(validateRelationName(' ' + 'r'.repeat(100) + ' ', 'A', 'B')).toBeNull();
+    expect(validateRelationName('r'.repeat(101), 'A', 'B')).toBe('관계 이름은 100자 이하여야 합니다.');
+  });
+});
