@@ -728,6 +728,36 @@ export function AddToDashboardDialog({
 
 const NO_QUERY = '__none__';
 
+/**
+ * (WD-1191) 안정 직렬화 — 값이 같으면 늘 같은 문자열이 나오도록 객체 키를 정렬하고, 객체 안에서
+ * 값이 null·undefined 인 키는 키가 없는 것과 같게 뺀다. 서버(JSONB)에서 온 config 는 키 순서가 뒤섞여 있고
+ * null 을 명시할 수 있어(화면은 같은 칸을 undefined 로 비우거나 아예 키를 두지 않는다) 그대로 직렬화하면
+ * 같은 값이 다른 문자열이 돼 미저장 표시가 남았다(리뷰 지적 3).
+ */
+const stableStringify = (value: unknown): string => {
+  if (value === undefined) return 'null';
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined && v !== null)
+    .sort(([a], [b]) => a.localeCompare(b));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`).join(',')}}`;
+};
+
+/**
+ * (WD-1191) 미저장 판정용 스냅샷 — 미저장 표시를 켜는 화면 필드(타입·축 설정·쿼리)를 고정 순서 배열로
+ * 직렬화해 비교한다. config 는 안정 직렬화를 쓴다 — 이 값이 마지막으로 저장·적재한 기준과 같으면
+ * 「바뀐 게 없다」라 보고 미저장 표시를 끈다.
+ * 저장 창의 이름·설명·공유(saveForm)는 넣지 않는다 — 저장할 때만 반영되는 창 안 입력이라 markDirty 를 켜지 않고,
+ * 편집 모드는 창을 열 때마다 서버 값으로 다시 채운다. 넣으면 창을 취소한 뒤 스냅샷이 기준과 영영 달라져
+ * 타입을 왕복해도 표시가 남았다(리뷰 지적 2).
+ */
+const chartSnapshot = (
+  chartType: ChartType,
+  config: ChartConfig,
+  selectedQueryId: number | null,
+): string => JSON.stringify([chartType, stableStringify(config), selectedQueryId]);
+
 export default function ChartBuilderPage() {
   const navigate = useNavigate();
   const { id } = useParams<{ id: string }>();
@@ -833,6 +863,37 @@ export default function ChartBuilderPage() {
     if (canEdit) setIsDirty(true);
   }, [canEdit]);
 
+  // (WD-1191) 마지막으로 저장·적재한 상태의 기준 스냅샷 — 「미저장 변경사항」은 지금 화면이 이 기준과
+  // 다른지로만 끄고 켠다(타입 왕복처럼 기준으로 되돌아오면 저절로 꺼진다). null 이면 아직 기준이 없다.
+  const baselineRef = useRef<string | null>(null);
+  // (WD-1191) applyChart 는 useCallback([]) 이라 화면의 config 를 폐쇄에서 읽지 못한다 — 최신 값을 ref 로 물려 둔다.
+  // 가려진 차트(WD-31②)는 서버 config 가 null 이어도 화면 config 는 그대로 두므로, 기준에 쓸 config 도 화면 값이어야 한다.
+  const configRef = useRef(config);
+  // (WD-1191) handleRunQuery 는 쿼리 응답을 기다린 뒤에 기준을 다시 잡는다 — 기다리는 동안 사용자가 바꾼
+  // 미저장 여부·쿼리 선택을 놓치지 않게, 누른 순간의 폐쇄 값 대신 최신 값을 ref 로 읽는다.
+  const isDirtyRef = useRef(isDirty);
+  const selectedQueryIdRef = useRef(selectedQueryId);
+  useEffect(() => {
+    configRef.current = config;
+    isDirtyRef.current = isDirty;
+    selectedQueryIdRef.current = selectedQueryId;
+  }, [config, isDirty, selectedQueryId]);
+  // (WD-1191) 마운트 최초 스냅샷 — 신규 차트는 이 시점이 기준(쿼리 실행의 자동 추천이 다시 잡는다)이고,
+  // 기존 차트는 아래 applyChart 가 서버 내용으로 덮어 쓴다.
+  useEffect(() => {
+    baselineRef.current = chartSnapshot(chartType, config, selectedQueryId);
+    // 초기 한 번만 — 이후 기준은 저장·적재·이름 확정 지점에서만 바꾼다.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // (WD-1191) dirty 되살리기 — 표시가 켜진 뒤 화면이 기준과 다시 같아지면 미저장 표시를 끈다.
+  // 켜는 경로(markDirty)는 그대로 두고 여기서만 끈다: 실제로 바뀐 게 없을 때 표시와 이탈 확인이 남는 결함을 없앤다.
+  useEffect(() => {
+    if (!isDirty) return;
+    if (baselineRef.current === null) return;
+    if (chartSnapshot(chartType, config, selectedQueryId) !== baselineRef.current) return;
+    setIsDirty(false);
+  }, [isDirty, chartType, config, selectedQueryId]);
+
   // 미저장 변경 이탈 확인(WD-323) — 사이드바 등 앱 안 링크·브라우저 뒤로·새로고침·탭 닫기를 함께 막는다.
   // 전에는 화면 안 「뒤로」 버튼과 beforeunload 만 막아, 사이드바로 나가면 확인 없이 변경이 사라졌다.
   // 「대시보드에 추가」가 끝난 뒤 가려던 대시보드 경로 — 가드 확인 창에서 「취소」하면(onStay) 추가는 이미 끝났는데
@@ -900,6 +961,13 @@ export default function ChartBuilderPage() {
       isShared: chart.isShared,
     });
     setBaseUpdatedAt(chart.updatedAt);
+    // (WD-1191) 적재한 내용 자체가 미저장 판정의 기준 — 화면 config 는 가려진 차트에서 그대로 남으므로
+    // 서버 config 가 없을 때는 화면 값(configRef)을 기준으로 쓴다.
+    baselineRef.current = chartSnapshot(
+      chart.chartType,
+      chart.config ?? configRef.current,
+      chart.savedQueryId,
+    );
     // 서버 내용으로 채운 직후는 dirty가 아님
     setIsDirty(false);
   }, []);
@@ -943,8 +1011,16 @@ export default function ChartBuilderPage() {
       // Auto-recommend chart type and config only for new charts
       if (isNew) {
         const recommended = recommendChartType(result.columns, result.rows);
+        const recommendedConfig = buildDefaultConfig(result.columns, result.rows, recommended);
         setChartType(recommended);
-        setConfig(buildDefaultConfig(result.columns, result.rows, recommended));
+        setConfig(recommendedConfig);
+        // (WD-1191 리뷰 지적 1) 자동 추천은 markDirty 를 켜지 않으므로 기준이 추천 이전 상태로 남는다.
+        // 그대로 두면 이후 타입 왕복으로 추천 상태에 돌아와도 기준과 달라 「미저장 변경사항」과 이탈 확인이
+        // 남으므로, 아직 미저장 표시가 아닐 때만 추천 결과를 기준으로 다시 잡는다.
+        // 응답을 기다리는 동안 바뀐 값을 놓치지 않게 ref 로 최신 값을 읽고, 그사이 쿼리를 바꿨으면 기준을 건드리지 않는다.
+        if (!isDirtyRef.current && selectedQueryIdRef.current === selectedQueryId) {
+          baselineRef.current = chartSnapshot(recommended, recommendedConfig, selectedQueryId);
+        }
       }
     } catch (error) {
       handleApiError(error, '쿼리 실행에 실패했습니다.');
@@ -1127,6 +1203,8 @@ export default function ChartBuilderPage() {
         toast.success(`차트 "${created.name}" 저장 완료`);
         setSaveDialogOpen(false);
         // 저장 성공 → dirty 해제 후 신규 차트 상세로 replace
+        // (WD-1191) 방금 보낸 내용을 기준으로 다시 잡는다 — 다음 미저장 판정은 여기서 시작한다.
+        baselineRef.current = chartSnapshot(chartType, config, selectedQueryId);
         setIsDirty(false);
         navigate(`/analytics/charts/${created.id}`, { replace: true });
       } else {
@@ -1154,6 +1232,9 @@ export default function ChartBuilderPage() {
         toast.success('차트가 수정되었습니다.');
         setSaveDialogOpen(false);
         // 수정 성공 → dirty 해제 (페이지 이동은 없음)
+        // (WD-1191) 방금 보낸 내용을 기준으로 다시 잡는다 — 가려진 차트는 config·chartType 을 보내지 않아도
+        // 화면이 그대로므로 화면 값이 곧 기준이다.
+        baselineRef.current = chartSnapshot(chartType, config, selectedQueryId);
         setIsDirty(false);
       }
     } catch (error) {
