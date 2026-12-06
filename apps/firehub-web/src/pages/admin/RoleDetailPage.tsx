@@ -488,7 +488,15 @@ function RoleDetailView() {
   // 잘못된 id 또는 진입 조회 404 면 주소를 둔 채 화면 안 안내 + 「목록으로」를 보인다 (WD-581)
   const notFound = roleId == null ? ROLE_NOT_FOUND_MESSAGE : notFoundMessage;
   if (notFound) {
-    return <ResourceNotFound icon={ShieldOff} message={notFound} onBackToList={() => navigate('/admin/roles')} />;
+    // WD-1221: 역할 404 문구(서버 RoleNotFoundException.MESSAGE·ROLE_NOT_FOUND_MESSAGE)는 이유를 이미 담고 있다
+    return (
+      <ResourceNotFound
+        icon={ShieldOff}
+        message={notFound}
+        reasonInMessage
+        onBackToList={() => navigate('/admin/roles')}
+      />
+    );
   }
 
   if (isLoading) {

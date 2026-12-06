@@ -326,7 +326,15 @@ function UserDetailView() {
   // 잘못된 id 또는 진입 조회 404 면 주소를 둔 채 화면 안 안내 + 「목록으로」를 보인다 (WD-581)
   const notFound = userId == null ? USER_NOT_FOUND_MESSAGE : notFoundMessage;
   if (notFound) {
-    return <ResourceNotFound icon={UserX} message={notFound} onBackToList={() => navigate(listPath)} />;
+    // WD-1221: 제거된 멤버 안내(MEMBER_GONE_MESSAGE·서버 문구)는 이유를 이미 담고 있다 — 이유 없는 일반 문구만 기본 설명을 쓴다
+    return (
+      <ResourceNotFound
+        icon={UserX}
+        message={notFound}
+        reasonInMessage={notFound !== USER_NOT_FOUND_MESSAGE}
+        onBackToList={() => navigate(listPath)}
+      />
+    );
   }
 
   if (isLoading) {
