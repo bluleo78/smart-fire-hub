@@ -9,23 +9,13 @@ import {
 } from '../../fixtures/ai-insight.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
+import { setBrowserOnline } from '../../fixtures/permissions-offline.fixture';
 
 /**
  * WD-1198: 리포트 양식 상세를 오프라인(캐시 없음)에서 열면 단건·목록 조회가 모두 멈춘 채 데이터가 없어
  * 화면이 「없는 템플릿」으로 판정해 토스트를 띄우고 목록으로 보내던 결함.
  * 이제는 연결 대기 안내(role=status)를 보이고, 연결되면 자동 재조회로 양식을 그린다.
  */
-
-/**
- * 브라우저 오프라인을 흉내 낸다 — navigator.onLine 과 offline/online 이벤트만 바꾼다(TanStack Query onlineManager 가 이 이벤트를 따른다).
- * 실제 네트워크를 끊지 않으므로 lazy 라우트 청크는 dev·preview 서버 모두에서 그대로 받아진다(setOffline 은 /src 모듈 사전 로드가 필요해 preview 에서 깨진다).
- */
-async function setBrowserOnline(page: Page, online: boolean) {
-  await page.evaluate((value) => {
-    Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => value });
-    window.dispatchEvent(new Event(value ? 'online' : 'offline'));
-  }, online);
-}
 
 /** 클라이언트 라우팅으로 이동한다 — page.goto 는 앱을 새로 띄워 캐시를 비우므로 history + popstate 로 클라이언트 이동한다 */
 async function clientNavigate(page: Page, path: string) {

@@ -163,6 +163,7 @@ export default function HomePage() {
     canReadPipeline,
     canExecutePipeline,
     isLoading: isPermissionsLoading,
+    isOfflinePaused: isPermissionsOfflinePaused,
   } = usePipelinePermissions();
 
   // 활동 피드: 필터 상태만 보관. 페이지는 useInfiniteQuery가 내부적으로 관리한다 (이슈 #226).
@@ -253,7 +254,8 @@ export default function HomePage() {
       <section aria-labelledby="home-system-health-heading" className="rounded-lg border bg-card px-6 py-3">
         <h2 id="home-system-health-heading" className="sr-only">시스템 건강 상태</h2>
         {/* 권한을 불러오는 동안도 스켈레톤 — 파이프라인 요약이 늦게 끼어들며 줄이 밀리지 않게(WD-272) */}
-        {isHealthLoading || isPermissionsLoading ? (
+        {/* 권한 조회가 오프라인으로 멈춘 동안은 골격으로 막지 않는다 — 건강 상태줄은 그대로 보이고 파이프라인 요약만 권한을 알 때까지 숨는다(WD-1234) */}
+        {isHealthLoading || (isPermissionsLoading && !isPermissionsOfflinePaused) ? (
           <div className="flex gap-4">
             <Skeleton className="h-5 w-48" />
             <Skeleton className="h-5 w-48" />

@@ -7,6 +7,7 @@ import { useLocation, useNavigate, useParams, useSearchParams } from 'react-rout
 import { toast } from 'sonner';
 
 import { proactiveApi, type ProactiveJob } from '@/api/proactive';
+import { ConnectionWaitingNotice } from '@/components/ConnectionWaitingNotice';
 import { EditConflictDialog } from '@/components/EditConflictDialog';
 import { PageHeading } from '@/components/PageHeading';
 import { DetailPageTitle } from '@/components/PageTitleSync';
@@ -27,7 +28,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { cloneBlockedReason, cloneSuccessMessage, useCanWriteProactive,useCloneProactiveJob, useCreateProactiveJob, useCreateProactiveTemplate, useDeleteProactiveJob, useDeleteProactiveTemplate, useDisableProactiveJob, useExecuteProactiveJob, useFetchLatestProactiveJob, useProactiveJob, useProactiveTemplates, useUpdateProactiveJob } from '@/hooks/queries/useProactiveMessages';
 import { focusFirstEditField, useEditModeFocus } from '@/hooks/useEditModeFocus';
 import { useInvalidFlag } from '@/hooks/useInvalidFlag';
-import { useOfflinePaused } from '@/hooks/useOnlineStatus';
+import { PERMISSIONS_OFFLINE_MESSAGE, useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
 import { applyDuplicateNameError, extractApiError, handleApiError, isDuplicateName, isEditConflict, isForbiddenError, isJobAlreadyRunning, NameRetryExhaustedError } from '@/lib/api-error';
 import { createWithNumberedName } from '@/lib/clone-name';
@@ -144,7 +145,7 @@ export default function ProactiveJobDetailPage() {
   const templatesPaused = useOfflinePaused({ data: templatesData, isPaused: isTemplatesPaused });
   // 생성·수정·삭제·복제·지금 실행은 서버가 proactive:write 로 막는다 — 권한이 없으면 폼을 다 채운 뒤에야 403 을 받던
   // 진입점을 숨기고 조회 전용으로 보인다(WD-133). 최종 판정은 서버이고 여기는 노출 결정용이다.
-  const { canWrite, isLoading: isPermissionsLoading } = useCanWriteProactive();
+  const { canWrite, isLoading: isPermissionsLoading, isOfflinePaused: isPermissionsOfflinePaused } = useCanWriteProactive();
 
   // 이동 state 의 편집 시작 표시 — 복제 직후(WD-996)와 목록의 막힌 복제 토스트 「편집」 이동(WD-1026)이 넘긴다
   const startEditingState = (location.state as { startEditing?: boolean } | null)?.startEditing === true;
@@ -693,6 +694,21 @@ export default function ProactiveJobDetailPage() {
   };
 
   // 새 작업 화면은 권한을 알기 전까지 폼을 그리지 않는다 — 조회 전용 사용자에게 폼이 잠깐 비쳤다 사라지지 않게 한다.
+  // 권한 조회가 오프라인으로 멈춘 새 작업 화면은 골격이 끝나지 않으므로 연결 대기 안내를 보인다(WD-1234) — 연결되면 자동 재조회로 풀린다.
+  if (isNew && isPermissionsLoading && isPermissionsOfflinePaused) {
+    return (
+      <div className="space-y-6">
+        <div className="flex items-center gap-3">
+          <Button variant="ghost" size="icon" onClick={() => navigate('/ai-insights/jobs')} aria-label="목록으로">
+            <ArrowLeft className="h-4 w-4" />
+          </Button>
+          <PageHeading>새 스마트 작업</PageHeading>
+        </div>
+        <ConnectionWaitingNotice message={PERMISSIONS_OFFLINE_MESSAGE} data-testid="job-permission-offline" />
+      </div>
+    );
+  }
+
   if ((!isNew && isLoading) || (isNew && isPermissionsLoading)) {
     return (
       <div className="space-y-6">

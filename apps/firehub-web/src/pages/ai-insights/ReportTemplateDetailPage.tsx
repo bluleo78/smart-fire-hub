@@ -6,6 +6,7 @@ import { type NavigateFunction, useNavigate, useParams } from 'react-router-dom'
 import { toast } from 'sonner';
 
 import { proactiveApi, type ReportTemplate, type ReportTemplateSummary } from '@/api/proactive';
+import { ConnectionWaitingNotice } from '@/components/ConnectionWaitingNotice';
 import { EditConflictDialog } from '@/components/EditConflictDialog';
 import { PageHeading } from '@/components/PageHeading';
 import { DetailPageTitle } from '@/components/PageTitleSync';
@@ -39,7 +40,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { useCanWriteProactive,useCreateProactiveTemplate, useDeleteProactiveTemplate, useFetchLatestProactiveTemplate, useProactiveJobs, useProactiveTemplate, useProactiveTemplates, useUpdateProactiveTemplate } from '@/hooks/queries/useProactiveMessages';
 import { useEditModeFocus } from '@/hooks/useEditModeFocus';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
-import { useOfflinePaused } from '@/hooks/useOnlineStatus';
+import { offlineMessage, PERMISSIONS_OFFLINE_MESSAGE, useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
 import { applyDuplicateNameError, applyFieldErrors, handleApiError, isEditConflict, isForbiddenError } from '@/lib/api-error';
 import { createWithUniqueCloneName } from '@/lib/clone-name';
@@ -176,7 +177,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   const { data: allJobs = [] } = useProactiveJobs();
   // 생성·수정·삭제·복제(POST /proactive/templates)는 서버가 proactive:write 로 막는다 — 권한이 없으면 진입점을 숨기고
   // 조회 전용으로 보인다(WD-133). 최종 판정은 서버이고 여기는 노출 결정용이다.
-  const { canWrite, isLoading: isPermissionsLoading } = useCanWriteProactive();
+  const { canWrite, isLoading: isPermissionsLoading, isOfflinePaused: isPermissionsOfflinePaused } = useCanWriteProactive();
   // Fallback: use list data if single-item API fails
   // #632: 목록 응답이 요약(ReportTemplateSummary)으로 축소되어 sections/style을 포함하지 않는다.
   // 이 폴백은 단건 조회 실패라는 드문 경로뿐 아니라, 단건 조회가 아직 pending인 정상 경로에서도
@@ -620,6 +621,15 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
 
   // 새 템플릿 화면은 권한을 알기 전까지 빌더를 그리지 않는다 — 조회 전용 사용자에게 폼이 잠깐 비쳤다 사라지지 않게 한다.
   // 멈춘 채 요약 폴백을 이미 그렸으면(WD-1209) 재연결 뒤 단건을 받는 동안에도 골격으로 갈아 끼우지 않는다 — 화면·열린 삭제 확인이 깜빡이며 사라지지 않게.
+  // 권한 조회가 오프라인으로 멈춘 새 양식 화면은 골격이 끝나지 않으므로 연결 대기 안내를 보인다(WD-1234) — 연결되면 자동 재조회로 풀린다.
+  if (isNew && isPermissionsLoading && isPermissionsOfflinePaused) {
+    return (
+      <TemplateNoticeShell title="새 템플릿" onBack={goToList}>
+        <ConnectionWaitingNotice message={PERMISSIONS_OFFLINE_MESSAGE} data-testid="template-permission-offline" />
+      </TemplateNoticeShell>
+    );
+  }
+
   if ((!isNew && isLoading && !(summaryShownWhilePaused && template)) || (isNew && isPermissionsLoading)) {
     return (
       <div className="space-y-6" data-testid="template-detail-skeleton">
@@ -634,14 +644,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   if (isOfflinePaused) {
     return (
       <TemplateNoticeShell title="리포트 양식" onBack={goToList}>
-        <div
-          data-testid="template-offline"
-          className="rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground"
-        >
-          <DelayedStatus>
-            인터넷 연결이 없어 리포트 양식을 불러오지 못하고 있습니다. 연결되면 자동으로 다시 불러옵니다.
-          </DelayedStatus>
-        </div>
+        <ConnectionWaitingNotice message={offlineMessage('리포트 양식을')} data-testid="template-offline" />
       </TemplateNoticeShell>
     );
   }

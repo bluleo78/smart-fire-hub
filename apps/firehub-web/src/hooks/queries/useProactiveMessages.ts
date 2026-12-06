@@ -61,8 +61,9 @@ const KEYS = {
  * 403 을 받으므로 화면은 이 값으로 진입점을 숨긴다. 서버에 관리자 우회가 없으므로(ADMIN 역할이 권한을 가짐) 권한 코드만 본다.
  */
 export function useCanWriteProactive() {
-  const { permissions, isLoading } = useMyPermissions();
-  return { canWrite: permissions.has('proactive:write'), isLoading };
+  const { permissions, isLoading, isOfflinePaused } = useMyPermissions();
+  // isOfflinePaused: 권한 조회가 오프라인으로 멈춘 중 — 새 양식·새 작업 화면이 끝없는 골격 대신 연결 대기 안내를 보이게 한다(WD-1234)
+  return { canWrite: permissions.has('proactive:write'), isLoading, isOfflinePaused };
 }
 
 /**
