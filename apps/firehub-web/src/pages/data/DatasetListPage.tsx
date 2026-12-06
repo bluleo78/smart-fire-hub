@@ -576,10 +576,10 @@ export default function DatasetListPage() {
             </SelectContent>
           </Select>
 
-          {/* Favorite toggle — 켜짐 상태를 aria-pressed 로 알린다(스크린리더가 토글 버튼으로 읽고, 테스트가 화면 반영을 기다릴 기준이 된다) */}
+          {/* Favorite toggle — 켜짐 상태를 aria-pressed 로 알린다(스크린리더가 토글 버튼으로 읽고, 테스트가 화면 반영을 기다릴 기준이 된다).
+              size 를 두지 않아 기본 크기(h-9, 36px)를 쓴다 — 같은 줄 검색 input·필터 Select 가 36px 인데 size="sm"(32px) 이면 4px 작아 라인이 어긋났다(WD-1207). */}
           <Button
             variant={favoriteOnly ? 'default' : 'outline'}
-            size="sm"
             aria-pressed={favoriteOnly}
             onClick={() => {
               patchParams({ favorite: toggledValue('favorite', 'true'), page: null });
@@ -592,7 +592,8 @@ export default function DatasetListPage() {
 
           {/* 보기 옵션 「임시 데이터셋 보기」(WD-754) — 즐겨찾기 토글과 같은 모양·aria-pressed.
               출처 필터가 골라져 있으면(WD-776 — 「임시」뿐 아니라 무엇이든) 서버가 그 출처만 주므로 비활성으로 두고,
-              공용 비활성 사유 래퍼로 포커스·호버 때 이유를 툴팁으로 알린다. */}
+              공용 비활성 사유 래퍼로 포커스·호버 때 이유를 툴팁으로 알린다.
+              size 를 두지 않아 기본 크기(h-9, 36px) — 즐겨찾기 토글과 함께 툴바 한 줄 높이를 통일한다(WD-1207). */}
           <ExportBlockedTooltip
             blocked={tempToggleBlocked}
             message={ORIGIN_FILTER_HINT}
@@ -600,7 +601,6 @@ export default function DatasetListPage() {
           >
             <Button
               variant={tempShown ? 'default' : 'outline'}
-              size="sm"
               aria-pressed={tempShown}
               onClick={() => {
                 patchParams({ showTemp: toggledValue('showTemp', '1'), page: null });
