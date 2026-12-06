@@ -729,7 +729,7 @@ test.describe('EntityInspector — 타입 필드 · 속성 CRUD · 자동 저장
   // WD-1187: 이름 100자 상한 — 서버 OntologyRules.NAME_MAX_LENGTH 와 짝. 입력 칸이 첫 방어선이다.
   test('타입 이름 칸은 100자에서 입력이 멈춘다 (WD-1187)', async ({ authenticatedPage: page }) => {
     await openInspector(page, 2);
-    const input = page.getByLabel('타입 이름', { exact: true });
+    const input = page.getByRole('textbox', { name: '타입 이름', exact: true });
     await expect(input).toHaveAttribute('maxlength', '100');
     await input.fill('가'.repeat(150));
     expect(await input.inputValue()).toHaveLength(100);
@@ -1027,7 +1027,7 @@ test.describe('EntityInspector — 타입 필드 · 속성 CRUD · 자동 저장
     );
 
     // A: 타입 이름 편집 — 실패한다.
-    const typeInput = page.getByLabel('타입 이름', { exact: true });
+    const typeInput = page.getByRole('textbox', { name: '타입 이름', exact: true });
     await typeInput.fill('바뀔뻔한이름');
     await typeInput.blur();
     await expect(page.getByTestId('save-status-chip')).toHaveAttribute('data-state', 'error');
@@ -1077,8 +1077,8 @@ test.describe('EntityInspector — 타입 필드 · 속성 CRUD · 자동 저장
       createEntityTypeMutation({ id: 3, type: '원인유형', description: '', naming: '본문 표기 보존', resolution: 'embedding', properties: [] }),
     );
 
-    await page.getByLabel('타입 이름', { exact: true }).fill('원인유형');
-    await page.getByLabel('타입 이름', { exact: true }).blur();
+    await page.getByRole('textbox', { name: '타입 이름', exact: true }).fill('원인유형');
+    await page.getByRole('textbox', { name: '타입 이름', exact: true }).blur();
 
     await expect(page.getByTestId('save-status-chip')).toHaveAttribute('data-state', 'saved');
     await expect(page.getByRole('heading', { name: '페이지를 불러오는 중 문제가 발생했습니다' })).toHaveCount(0);
@@ -1108,7 +1108,7 @@ test.describe('EntityInspector — 타입 필드 · 속성 CRUD · 자동 저장
       },
     );
 
-    const typeInput = page.getByLabel('타입 이름', { exact: true });
+    const typeInput = page.getByRole('textbox', { name: '타입 이름', exact: true });
     await typeInput.fill('Building'); // 이미 존재하는 타입(id=2)
     await typeInput.blur();
 
@@ -1183,7 +1183,7 @@ test.describe('EntityInspector — 타입 필드 · 속성 CRUD · 자동 저장
       { capture: true },
     );
 
-    const typeInput = page.getByLabel('타입 이름', { exact: true });
+    const typeInput = page.getByRole('textbox', { name: '타입 이름', exact: true });
     await typeInput.fill('  새건물  ');
     await typeInput.blur();
 
@@ -1286,7 +1286,7 @@ test.describe('RelationInspector — 관계 생성·편집·삭제', () => {
       }),
       { capture: true },
     );
-    const nameInput = page.getByLabel('관계명', { exact: true });
+    const nameInput = page.getByRole('textbox', { name: '관계명', exact: true });
     await nameInput.fill('HAPPENED_AT');
     await nameInput.blur();
     const nameReq = await nameCapture.waitForRequest();
@@ -1331,7 +1331,7 @@ test.describe('RelationInspector — 관계 생성·편집·삭제', () => {
       },
     );
 
-    const nameInput = page.getByLabel('관계명', { exact: true });
+    const nameInput = page.getByRole('textbox', { name: '관계명', exact: true });
     await nameInput.fill('');
     await nameInput.blur();
 
@@ -1453,7 +1453,7 @@ test.describe('RelationInspector — 관계 생성·편집·삭제', () => {
     // CAUSED_BY|Cause"로 존재한다 — excludeId 없이 전체 목록과 비교했다면 건드리지도 않은 원래
     // 값조차 스스로와 충돌해 즉시 "중복" 에러가 떴을 것이다. 아무것도 입력하지 않은 상태에서
     // 에러가 없어야 한다.
-    const nameInput = page.getByLabel('관계명', { exact: true });
+    const nameInput = page.getByRole('textbox', { name: '관계명', exact: true });
     await expect(nameInput).not.toHaveAttribute('aria-invalid');
 
     let called = false;
@@ -1553,12 +1553,17 @@ test.describe('RelationInspector — 관계 생성·편집·삭제', () => {
     await expect(page.getByTestId('relation-endpoint-hint')).toContainText('삭제하고 새로 만드세요');
   });
 
-  // WD-1208: 기존 관계 편집 폼의 관계명은 필수 표시(*)·aria-required 가 없다(새 관계 생성 폼에만 붙인다).
-  test('기존 관계 편집 폼의 관계명에는 필수 표시가 붙지 않는다 (WD-1208)', async ({ authenticatedPage: page }) => {
+  // WD-1214: 기존 관계 편집 폼도 생성 폼(WD-1208)과 같이 필수 칸(관계명)에만 별표·aria-required 가 있고 선택 칸(설명)에는 없다.
+  test('기존 관계 편집 폼의 관계명은 필수 표시(*)와 aria-required 가 있고 관계 설명은 없다 (WD-1214)', async ({
+    authenticatedPage: page,
+  }) => {
     await openRelationInspector(page, 1);
-    await expect(page.locator('label[for="relation-name-1"]')).toBeVisible();
-    await expect(page.locator('label[for="relation-name-1"]')).not.toContainText('*');
-    await expect(page.locator('#relation-name-1')).not.toHaveAttribute('aria-required', 'true');
+    await expect(page.locator('label[for="relation-name-1"]')).toHaveText('관계명 *');
+    await expect(page.locator('#relation-name-1')).toHaveAttribute('aria-required', 'true');
+    // 별표는 aria-hidden 이라 접근 이름은 「관계명」 그대로다.
+    await expect(page.getByRole('textbox', { name: '관계명', exact: true })).toHaveAttribute('id', 'relation-name-1');
+    await expect(page.locator('label[for="relation-description-1"]')).not.toContainText('*');
+    await expect(page.locator('#relation-description-1')).not.toHaveAttribute('aria-required', 'true');
   });
 
   // WD-1208: 새 관계 폼의 끝점·관계명은 필수 표시가 있고, 비운 끝점만 오류 문구와 이어진다.
@@ -1744,6 +1749,27 @@ test.describe('EntityInspector — 새 타입 만들기', () => {
       await expect(form.locator(`label[for="${id}"]`)).not.toContainText('*');
     }
     await expect(form.locator('#new-entity-resolution-label')).not.toContainText('*');
+  });
+
+  // WD-1214: 기존 타입 편집 폼도 필수 칸(타입 이름)에만 별표·aria-required 가 있고 선택 칸에는 없다.
+  test('기존 타입 편집 폼의 타입 이름은 필수 표시(*)와 aria-required 가 있고 선택 칸은 없다 (WD-1214)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await openEditMode(page);
+    await page.getByTestId('outline-entity-1').click();
+    await expect(page.getByTestId('entity-inspector')).toBeVisible();
+
+    await expect(page.locator('label[for="entity-type-1"]')).toHaveText('타입 이름 *');
+    await expect(page.locator('#entity-type-1')).toHaveAttribute('aria-required', 'true');
+    // 별표는 aria-hidden 이라 접근 이름은 「타입 이름」 그대로다.
+    await expect(page.getByRole('textbox', { name: '타입 이름', exact: true })).toHaveAttribute('id', 'entity-type-1');
+    for (const id of ['entity-description-1', 'entity-naming-1']) {
+      await expect(page.locator(`#${id}`)).not.toHaveAttribute('aria-required', 'true');
+      await expect(page.locator(`label[for="${id}"]`)).not.toContainText('*');
+    }
+    await expect(page.locator('#entity-resolution-label-1')).not.toContainText('*');
   });
 });
 
