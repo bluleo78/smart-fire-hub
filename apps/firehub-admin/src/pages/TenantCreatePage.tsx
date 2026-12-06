@@ -26,6 +26,9 @@ import type { CreateTenantRequest, PlatformUserResponse } from '@/types/platform
 // FormField 는 오류 문구를 `${htmlFor}-error` id 로 그린다 — 입력의 aria-describedby 가 같은 규칙으로 가리키도록 id 를 한 곳에 둔다.
 const NAME_ID = 'tenant-name';
 const SLUG_ID = 'tenant-slug';
+// 서버 필드 단위 400 이 닿는 세 칸 — 보낸 값과 지금 값을 비교하는 목록과 `applyServerFieldErrors` 의 knownFields 가
+// 같은 출처를 쓰게 한 곳에 둔다(WD-1217) — 칸을 하나 더 늘리면 여기만 고치면 된다.
+const SERVER_ERROR_FIELDS = ['name', 'slug', 'ownerUserId'] as const;
 
 /**
  * 테넌트 생성. 서버는 테넌트 행 + 초기 Owner + 기본 시드를 한 트랜잭션으로 만든다.
@@ -121,9 +124,22 @@ export default function TenantCreatePage() {
       navigate(`/tenants/${tenant.id}`, { replace: true });
     },
     onError: (error, variables) => {
+      // 늦게 온 필드 400 은 **보낸 값**에 대한 답이다 — 응답이 오기 전에 값을 바꿨으면
+      // 지금 입력한 값에 붙이지 않는다(WD-1217). WD-1200 이 Owner 에 한 판정을 name·slug 로 넓힌다.
+      // name 은 zod 가 trim 하므로 지금 값도 같은 방식으로 잘라 비교한다.
+      const staleFields: (typeof SERVER_ERROR_FIELDS)[number][] = [];
+      if (String(form.getValues('name') ?? '').trim() !== variables.name) staleFields.push('name');
+      if (form.getValues('slug') !== variables.slug) staleFields.push('slug');
+      if (form.getValues('ownerUserId') !== variables.ownerUserId) staleFields.push('ownerUserId');
+
       // Bean Validation 400 은 필드별 한국어 문구를 해당 칸에 단다(WD-311) — 일반 문구 message(「입력값이 올바르지 않습니다.」, 구버전 「Validation failed」)는 쓰지 않는다.
       // 폼 칸이 없는 필드(dataStore.* 등)의 문구는 폼 아래 한 줄로 모아 보인다.
-      const rest = applyServerFieldErrors(error, setError, ['name', 'slug', 'ownerUserId'], { shouldFocus: true });
+      const rest = applyServerFieldErrors(error, setError, SERVER_ERROR_FIELDS, {
+        shouldFocus: true,
+        dropFields: staleFields,
+      });
+      // 아래 Owner 처리는 문구가 drop 됐어도 그대로 돈다 — 서버가 Owner 를 거부했다는 사실은 그대로라
+      // 판정은 응답의 errors 맵과 지금 값을 비교해 계속 한다.
       // 서버가 Owner 를 거부했다(없는/비활성 사용자, WD-1200) — 고른 사용자 칩 상태에서는 검색 입력도 오류 문구도 그려지지 않아
       // 오류가 보이지 않는다. 그 사용자로는 다시 제출해도 같은 거부이므로 선택을 풀어 입력으로 돌려보내 문구·aria-invalid 를 보이게 한다.
       // (setValue 는 검증을 돌리지 않으므로 방금 단 서버 오류는 남는다.)

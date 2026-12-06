@@ -377,6 +377,64 @@ test.describe('테넌트 생성', () => {
     await expect(page.getByText('존재하지 않는 사용자입니다: 42')).toHaveCount(0);
   });
 
+  // WD-1217: 제출 중 식별자를 바꾸면 늦게 온 slug 400 이 지금 입력한 값에 붙지 않는다.
+  test('제출 중 식별자를 바꾸면 늦게 온 400 이 지금 값에 붙지 않는다 (WD-1217)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/users', [createPlatformUser({ id: 42 })]);
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await page.route('**/api/platform/tenants', async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      await held;
+      await route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify(validation400({ slug: '이미 사용 중인 식별자입니다: hanbit' })) });
+    });
+    await page.goto('/tenants/new');
+    await page.getByLabel('이름').fill('한빛소방서');
+    await page.getByLabel('식별자').fill('hanbit');
+    try {
+      await pickOwnerAndSubmit(page);
+      await page.getByLabel('식별자').fill('hanbit2');
+      await expect(page.getByLabel('식별자')).toHaveValue('hanbit2');
+    } finally { release(); }
+
+    await expect(page.getByRole('button', { name: '테넌트 생성' })).toBeEnabled();
+    // 보낸 hanbit 에 대한 문구는 hanbit2 칸에도 폼 아래 줄에도 붙지 않는다.
+    await expect(page.getByText('이미 사용 중인 식별자입니다: hanbit')).toHaveCount(0);
+    await expect(page.getByLabel('식별자')).not.toHaveAttribute('aria-invalid', 'true');
+    await expect(page.getByLabel('식별자')).toHaveValue('hanbit2');
+  });
+
+  // WD-1217: 제출 중 값을 안 건드렸다면 늦게 온 name 400 은 칸에 붙어야 한다 —
+  // 비교에 `.trim()` 이 빠지면 원시값('한빛소방서 ')이 보낸 값('한빛소방서')과 달라져 drop 되어 이 테스트가 깨진다.
+  test('제출 중 건드리지 않은 이름은 trim 후에도 늦은 400 이 칸에 붙는다 (WD-1217)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/users', [createPlatformUser({ id: 42 })]);
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await page.route('**/api/platform/tenants', async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      await held;
+      await route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify(validation400({ name: '공백일 수 없습니다' })) });
+    });
+    await page.goto('/tenants/new');
+    // zod 가 trim 하므로 서버로는 '한빛소방서' 로 가지만 getValues('name') 은 뒤 공백이 든 원시값을 준다.
+    await page.getByLabel('이름').fill('한빛소방서 ');
+    await page.getByLabel('식별자').fill('hanbit');
+    // 제출 중에는 어떤 입력도 건드리지 않는다 — 이름 칸은 원시값 그대로 남아 있어야 한다.
+    try {
+      await pickOwnerAndSubmit(page);
+      await expect(page.getByRole('button', { name: '테넌트 생성' })).toBeDisabled();
+    } finally { release(); }
+
+    // 건드리지 않았으므로 늦은 400 은 지금 칸에 그대로 붙는다(drop 되지 않는다).
+    await expect(page.getByText('공백일 수 없습니다')).toBeVisible();
+    await expect(page.getByText('공백일 수 없습니다')).toHaveCount(1);
+    await expect(page.locator('#tenant-name-error')).toHaveText('공백일 수 없습니다');
+    await expect(page.getByLabel('이름')).toHaveAttribute('aria-invalid', 'true');
+    // 폼 아래 한 줄(serverFieldError, id 없는 destructive 줄)로는 중복해 나오지 않는다.
+    await expect(
+      page.locator('p.text-sm.text-destructive:not([id])').filter({ hasText: '공백일 수 없습니다' }),
+    ).toHaveCount(0);
+  });
+
   // 리뷰 후속(#1503): 거부 뒤 초점은 한 번만 — 그 뒤 Owner 를 골랐다 지울 때마다 입력이 초점을 가져가면 안 된다.
   test('Owner 거부 뒤 초점은 한 번만 주고, 다시 골랐다 지워도 입력이 초점을 가져가지 않는다 (WD-1200)', async ({
     authenticatedPage: page,

@@ -65,6 +65,7 @@ export function serverFieldErrors(error: unknown): Record<string, string> | unde
 /**
  * Bean Validation 400 의 필드 오류를 폼에 단다(WD-654). 폼이 아는 칸(`knownFields`)은 그 칸 아래로 `setError`, 폼 칸이 없는 키
  * (클래스 단위 제약 `_global`, 서버에만 있는 필드)의 문구는 버리지 않고 한 문장으로 이어 돌려준다 — 호출자가 폼 상단 등 칸 밖에 보인다.
+ * `options.dropFields` 에 든 칸은 보낸 값과 다른 오류라 지금 폼에 붙이지 않는다(WD-1217) — 칸에도 칸 밖 줄에도 남기지 않는다.
  *
  * @returns 검증 400 이 아니면 `undefined`(호출자는 다른 처리로 넘어간다). 맞으면 폼 칸 밖 문구를 이은 문자열 — 없으면 빈 문자열.
  */
@@ -72,12 +73,14 @@ export function applyServerFieldErrors<T extends FieldValues>(
   error: unknown,
   setError: UseFormSetError<T>,
   knownFields: readonly FieldPath<T>[],
-  options?: { shouldFocus?: boolean },
+  options?: { shouldFocus?: boolean; dropFields?: readonly FieldPath<T>[] },
 ): string | undefined {
   const fieldErrors = serverFieldErrors(error);
   if (!fieldErrors) return undefined;
   const rest: string[] = [];
   Object.entries(fieldErrors).forEach(([field, message]) => {
+    // 보낸 값과 다른 칸의 문구는 지금 폼에 붙이지 않는다(WD-1217) — 칸에도 줄에도 남기지 않는다.
+    if (options?.dropFields?.some((name) => name === field)) return;
     const known = knownFields.find((name) => name === field);
     if (known) setError(known, { message }, { shouldFocus: options?.shouldFocus ?? false });
     else rest.push(message);
