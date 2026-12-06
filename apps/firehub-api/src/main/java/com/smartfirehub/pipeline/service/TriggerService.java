@@ -613,7 +613,7 @@ public class TriggerService {
     // 스냅숏 제거가 레코드를 다시 만들므로 선행 없음 표시는 그 뒤에 붙인다(WD-218).
     return withUpstreamMissing(
         triggerRepository.findByPipelineId(pipelineId).stream()
-            .map(TriggerService::toPublic)
+            .map(this::toPublic)
             .map(TriggerService::withWatchedDatasetsMissing)
             .toList());
   }
@@ -642,7 +642,7 @@ public class TriggerService {
     TriggerResponse trigger =
         triggerRepository
             .findById(triggerId)
-            .map(TriggerService::toPublic)
+            .map(this::toPublic)
             .map(TriggerService::withWatchedDatasetsMissing)
             .orElseThrow(TriggerNotFoundException::new);
     return withUpstreamMissing(List.of(trigger)).get(0);
@@ -861,7 +861,7 @@ public class TriggerService {
    * <p>웹훅 암호문은 예전 기본 키(공개 소스)로 풀 수 있어 조회 권한만 있는 사용자가 서명을 위조할 수 있었다. 화면이 「시크릿 설정됨」을 보일 수 있게 대신
    * {@code hasSecret} 만 싣는다. 웹훅 id 는 주소 표시에 필요해 남긴다. 저장값은 그대로라 서명 검증은 바뀌지 않는다.
    */
-  static TriggerResponse toPublic(TriggerResponse r) {
+  TriggerResponse toPublic(TriggerResponse r) {
     TriggerResponse masked = withoutPollSnapshot(r);
     boolean webhook = "WEBHOOK".equals(masked.triggerType());
     boolean api = "API".equals(masked.triggerType());
@@ -874,7 +874,7 @@ public class TriggerService {
       Object enc = config.remove(WEBHOOK_SECRET_ENCRYPTED);
       // 옛 수정 경로가 평문 secret 을 저장했을 수 있다 — 응답에 싣지 않는다.
       config.remove(WEBHOOK_SECRET_PLAIN);
-      config.put(WEBHOOK_HAS_SECRET, enc instanceof String s && !s.isEmpty());
+      config.put(WEBHOOK_HAS_SECRET, enc instanceof String s && hasUsableWebhookSecret(s));
     } else {
       // API 토큰 해시는 조회 권한만 있는 사용자에게 보일 이유가 없다(WD-243) — 화면은 토큰을 다시 보여 주지 않고, 수정 시 서버가
       // 저장값을 되살린다. 옛 생성 경로가 클라이언트가 보낸 rawToken 을 저장했을 수 있어 함께 뺀다(원본 토큰은 생성 응답에만 따로 싣는다).
@@ -1425,6 +1425,11 @@ public class TriggerService {
     try {
       // 새 형식(v2 GCM)과 옛 ECB 암호문을 모두 푼다(WD-220).
       String secret = webhookSecretCipher.decrypt(secretEncrypted);
+      // WD-1192 리뷰 후속: 수정 전에 공백뿐인 시크릿으로 만든 웹훅은 「시크릿 없음」으로 다룬다 — 새로 만들 때와 같은 판정이고,
+      // 조회 응답의 hasSecret=false(서명 없이 수신 안내)와 실제 검증이 어긋나지 않게 한다.
+      if (!TextRules.hasText(secret)) {
+        return true;
+      }
       String expectedHex = hmacSha256(secret, body).substring(SIGNATURE_PREFIX.length());
       String receivedHex = normalizeSignatureHex(signature);
       if (receivedHex == null) {
@@ -1443,6 +1448,34 @@ public class TriggerService {
   @Transactional(readOnly = true)
   public TriggerResponse findByWebhookId(String webhookId) {
     return triggerRepository.findByWebhookId(webhookId).orElse(null);
+  }
+
+  /**
+   * 저장된 웹훅 시크릿 암호문이 실제로 쓰이는 시크릿인지(WD-1192 리뷰 후속).
+   *
+   * <p>수정 전에 공백·전각 공백·폭 없는 문자뿐인 시크릿으로 만든 웹훅이 남아 있다 — 풀어 보아 보이는 글자가 없으면 「시크릿 없음」으로 본다(새로 만들 때의
+   * {@link TextRules#hasText} 판정과 같다). 풀지 못하면(키 교체 등) 설정된 것으로 둔다 — 서명 검증도 실패하므로 안전한 쪽이다.
+   */
+  private boolean hasUsableWebhookSecret(String secretEncrypted) {
+    if (secretEncrypted.isEmpty()) {
+      return false;
+    }
+    try {
+      return TextRules.hasText(webhookSecretCipher.decrypt(secretEncrypted));
+    } catch (Exception e) {
+      log.warn("웹훅 시크릿 복호화 실패 — 시크릿 설정됨으로 둔다: {}", e.getMessage());
+      return true;
+    }
+  }
+
+  /**
+   * 웹훅 수신 때 서명을 요구할지(WD-1192 리뷰 후속) — 조회 응답의 {@code hasSecret} 과 같은 판정이다.
+   *
+   * <p>수신 경로가 원본 암호문이 있는지만 보면 공백 시크릿 옛 웹훅은 화면에 「시크릿 없음」인데 서명 없는 호출이 401 이 된다.
+   */
+  public boolean requiresWebhookSignature(TriggerResponse trigger) {
+    return trigger.config().get(WEBHOOK_SECRET_ENCRYPTED) instanceof String s
+        && hasUsableWebhookSecret(s);
   }
 
   // --- Crypto utilities ---
