@@ -22,6 +22,7 @@ import com.smartfirehub.pipeline.exception.PipelineNameConflictException;
 import com.smartfirehub.pipeline.exception.TriggerNotFoundException;
 import com.smartfirehub.pipeline.exception.UnsafeSqlException;
 import com.smartfirehub.support.IntegrationTestBase;
+import com.smartfirehub.support.PipelineTestCleanup;
 import com.smartfirehub.support.PipelineTestSteps;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import java.util.ArrayList;
@@ -100,7 +101,15 @@ class PipelineTriggerAuditTest extends IntegrationTestBase {
                     .where(field(name("pipeline_id"), Long.class).in(pipelines))
                     .fetch(r -> r.value1()));
     triggerIds.forEach(schedulerService::unregisterSchedule);
-    inTenantFixture(() -> dsl.deleteFrom(PIPELINE).where(PIPELINE.ID.in(pipelines)).execute());
+    // SQL 스텝 실행이 남긴 러너 TEMP(created_by = 이 사용자)까지 지워야 사용자 삭제가 FK 로 막히지 않는다(WD-1185 리뷰 후속).
+    // 시험 본문이 이미 지운 파이프라인(삭제 감사 시험)은 도우미가 건너뛴다.
+    PipelineTestCleanup.awaitIdleAndDelete(
+        dsl,
+        fixtureTransactionTemplate,
+        DEFAULT_TEST_TENANT_ID,
+        pipelineService,
+        pipelines,
+        30_000);
     // 이 테스트의 감사 행 — 행위자 행(user_id FK) 과 함께, 행위자 없는(system) 행이 생겼다면 그것도 지운다.
     inTenantFixture(
         () -> {

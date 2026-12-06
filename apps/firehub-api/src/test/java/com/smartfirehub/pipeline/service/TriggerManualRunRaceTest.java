@@ -15,6 +15,7 @@ import com.smartfirehub.pipeline.exception.PipelineInactiveException;
 import com.smartfirehub.pipeline.repository.TriggerEventRepository;
 import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.PausedTransactionRace;
+import com.smartfirehub.support.PipelineTestCleanup;
 import com.smartfirehub.support.PipelineTestSteps;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import java.util.ArrayList;
@@ -94,10 +95,11 @@ class TriggerManualRunRaceTest extends IntegrationTestBase {
     for (Long t : triggers) {
       inTenantFixture(() -> triggerService.deleteTrigger(t));
     }
-    inTenantFixture(() -> dsl.deleteFrom(PIPELINE).where(PIPELINE.ID.eq(pipelineId)).execute());
-    for (Long u : upstreams) {
-      inTenantFixture(() -> dsl.deleteFrom(PIPELINE).where(PIPELINE.ID.eq(u)).execute());
-    }
+    List<Long> created = new ArrayList<>(upstreams);
+    created.add(pipelineId);
+    // 러너를 목으로 대체해 접수된 실행이 PENDING 에 머문다 — 기다리지 않고 TEMP 까지 지운다(WD-1185 리뷰 후속 2)
+    PipelineTestCleanup.deleteWithTemp(
+        dsl, fixtureTransactionTemplate, DEFAULT_TEST_TENANT_ID, pipelineService, created);
     inTenantFixture(() -> dsl.deleteFrom(AUDIT_LOG).where(AUDIT_LOG.USER_ID.eq(userId)).execute());
     TenantRlsTestSupport.deleteMembership(dsl, userId);
     dsl.deleteFrom(USER).where(USER.ID.eq(userId)).execute();
@@ -413,8 +415,8 @@ class TriggerManualRunRaceTest extends IntegrationTestBase {
   }
 
   /**
-   * 커밋 전 트리거 끄기를 깊이 초과 발화가 기다린 뒤 꺼짐으로 돌려준다(WD-858). 잠금 전에 깊이를 판정하던 때는 꺼진 트리거에 SKIPPED 이벤트가 남았다 —
-   * 꺼진 트리거는 이벤트를 남기지 않는 규칙을 깼다.
+   * 커밋 전 트리거 끄기를 깊이 초과 발화가 기다린 뒤 꺼짐으로 돌려준다(WD-858). 잠금 전에 깊이를 판정하던 때는 꺼진 트리거에 SKIPPED 이벤트가 남았다 — 꺼진
+   * 트리거는 이벤트를 남기지 않는 규칙을 깼다.
    */
   @Test
   void chainDepthSkip_waitsForUncommittedTriggerDisable_thenDisabled() throws Exception {

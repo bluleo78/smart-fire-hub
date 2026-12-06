@@ -11,6 +11,7 @@ import com.smartfirehub.pipeline.dto.*;
 import com.smartfirehub.pipeline.service.PipelineService;
 import com.smartfirehub.pipeline.service.TriggerService;
 import com.smartfirehub.support.IntegrationTestBase;
+import com.smartfirehub.support.PipelineTestCleanup;
 import com.smartfirehub.support.PipelineTestSteps;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import java.nio.charset.StandardCharsets;
@@ -23,6 +24,7 @@ import javax.crypto.spec.SecretKeySpec;
 import org.jooq.DSLContext;
 import org.jooq.JSONB;
 import org.jooq.impl.DSL;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -76,6 +78,25 @@ class ExternalTriggerControllerTest extends IntegrationTestBase {
             new CreatePipelineRequest(pipelineName, "Description", PipelineTestSteps.oneStep()),
             testUserId);
     pipelineId = pipeline.id();
+  }
+
+  /**
+   * API·웹훅 발화가 실제로 실행을 띄우므로, 진행 중 실행이 끝난 뒤 파이프라인을 러너 TEMP(created_by = 시험 사용자)·물리 테이블까지 지우고 사용자를
+   * 정리한다(WD-1185 리뷰 후속). 정리가 없으면 실행마다 TEMP 행·ptmp_ 테이블과 사용자 행이 공유 시험 DB 에 남는다.
+   */
+  @AfterEach
+  void cleanup() throws InterruptedException {
+    PipelineTestCleanup.awaitIdleAndDelete(
+        dsl,
+        fixtureTransactionTemplate,
+        DEFAULT_TEST_TENANT_ID,
+        pipelineService,
+        List.of(pipelineId),
+        30_000);
+    inTenantFixture(
+        () -> dsl.deleteFrom(AUDIT_LOG).where(AUDIT_LOG.USER_ID.eq(testUserId)).execute());
+    TenantRlsTestSupport.deleteMembership(dsl, testUserId);
+    dsl.deleteFrom(USER).where(USER.ID.eq(testUserId)).execute();
   }
 
   @Test
@@ -789,8 +810,8 @@ class ExternalTriggerControllerTest extends IntegrationTestBase {
   }
 
   /**
-   * 빈 allowedIps 로 API 트리거를 만든 뒤, 저장 경로 검증(WD-859)을 우회해 DB 에 직접 allowedIps 를 심고 원본 토큰을 돌려준다. 옛 버전이 남긴 잘못된
-   * 모양의 값을 재현하기 위함이다. jsonb_set 으로 tokenHash 등 나머지 config 는 보존한다.
+   * 빈 allowedIps 로 API 트리거를 만든 뒤, 저장 경로 검증(WD-859)을 우회해 DB 에 직접 allowedIps 를 심고 원본 토큰을 돌려준다. 옛 버전이
+   * 남긴 잘못된 모양의 값을 재현하기 위함이다. jsonb_set 으로 tokenHash 등 나머지 config 는 보존한다.
    */
   private String createTriggerWithPlantedAllowedIps(String allowedIpsJson) {
     TriggerResponse trigger =

@@ -21,9 +21,11 @@ import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.notification.service.NotificationService;
 import com.smartfirehub.pipeline.dto.TriggerFireResult;
 import com.smartfirehub.support.IntegrationTestBase;
+import com.smartfirehub.support.PipelineTestCleanup;
 import com.smartfirehub.support.PipelineTestSteps;
 import com.smartfirehub.support.SecurityFixture;
 import com.smartfirehub.support.TenantRlsTestSupport;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.jooq.DSLContext;
@@ -48,6 +50,7 @@ class TriggerCreatorEligibilityTest extends IntegrationTestBase {
   @Autowired private DSLContext dsl;
   @Autowired private PasswordEncoder encoder;
   @Autowired private TriggerService triggerService;
+  @Autowired private PipelineService pipelineService;
   // 실제 전송(SSE)은 그대로 두고 호출 인자만 기록한다
   @MockitoSpyBean private NotificationService notificationService;
 
@@ -123,13 +126,16 @@ class TriggerCreatorEligibilityTest extends IntegrationTestBase {
 
   @AfterEach
   void tearDown() throws InterruptedException {
-    // 양성 대조의 비동기 실행이 끝날 틈을 준 뒤 파이프라인을 지운다(트리거·실행·이벤트는 FK CASCADE)
-    Thread.sleep(1_000);
+    // 진행 중 실행이 끝난 뒤 러너 TEMP(created_by = 시험 사용자)까지 지운다 — 고정 시간만 기다리면 부하에서 늦게 끝난 실행이 정리 뒤에 TEMP 를
+    // 만들어 사용자 삭제가 FK 로 막힌다(WD-1185 리뷰 후속).
     TenantContext.set(DEFAULT_TEST_TENANT_ID);
-    TenantRlsTestSupport.runInTenantTransaction(
+    PipelineTestCleanup.awaitIdleAndDelete(
+        dsl,
         fixtureTransactionTemplate,
         DEFAULT_TEST_TENANT_ID,
-        () -> dsl.deleteFrom(PIPELINE).where(PIPELINE.ID.eq(pipelineId)).execute());
+        pipelineService,
+        List.of(pipelineId),
+        30_000);
     // 제거 시나리오가 멤버십을 지웠다가 되살리지 못했을 때도 정리가 되도록 되살린다(없을 때만)
     for (long u : new long[] {creator, owner, admin}) {
       dsl.execute(
