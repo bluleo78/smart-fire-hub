@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import { pipelinesApi } from '@/api/pipelines';
@@ -23,7 +23,7 @@ import type { TriggerResponse } from '@/types/pipeline';
 import { flushPendingAllowedIp, withoutBlankAllowedIps } from './allowedIps';
 import ApiTriggerForm from './ApiTriggerForm';
 import DatasetChangeTriggerForm from './DatasetChangeTriggerForm';
-import { useFocusFirstInvalidOnBlocked } from './focusFirstInvalidField';
+import { focusFirstInvalidField, useFocusFirstInvalidOnBlocked } from './focusFirstInvalidField';
 import PipelineChainForm from './PipelineChainForm';
 import ScheduleTriggerForm from './ScheduleTriggerForm';
 import WebhookTriggerForm from './WebhookTriggerForm';
@@ -71,6 +71,8 @@ export function EditTriggerDialog({ open, onOpenChange, pipelineId, trigger, onC
   const [baseUpdatedAt, setBaseUpdatedAt] = useState<string | null>(trigger.updatedAt ?? null);
   // 마지막 저장이 편집 충돌로 거부됐는가 — 참이면 EditConflictDialog 를 띄운다(WD-576)
   const [editConflict, setEditConflict] = useState(false);
+  // 「내 변경으로 덮어쓰기」가 입력 검증에 막혀 충돌 창을 닫는 중인가 — 참이면 닫힘 포커스를 첫 오류 칸으로 보낸다(WD-1225 리뷰 후속)
+  const focusInvalidOnConflictCloseRef = useRef(false);
   const [isReloading, setIsReloading] = useState(false);
 
   const queryClient = useQueryClient();
@@ -205,6 +207,8 @@ export function EditTriggerDialog({ open, onOpenChange, pipelineId, trigger, onC
   const persist = async (force: boolean) => {
     if (!validate()) {
       // 덮어쓰기 중 입력 검증에 걸리면 충돌 창을 닫는다 — 모달이 남아 있으면 편집 창의 오류 문구를 볼 수도 고칠 수도 없다(WD-576).
+      // 닫히는 충돌 창이 포커스를 「저장」 버튼으로 되돌리면 첫 오류 칸 포커스가 덮이므로, 닫힘 포커스에서 오류 칸으로 다시 보낸다(WD-1225 리뷰 후속).
+      if (force) focusInvalidOnConflictCloseRef.current = true;
       setEditConflict(false);
       return;
     }
@@ -233,6 +237,8 @@ export function EditTriggerDialog({ open, onOpenChange, pipelineId, trigger, onC
     } catch (error) {
       // 편집 충돌은 토스트 대신 안내 창으로 — 사용자가 다시 불러올지 덮어쓸지 고른다(WD-576, 파이프라인 WD-353 과 같은 흐름)
       if (isEditConflict(error)) {
+        // 새 충돌 창 — 앞 회차의 닫힘 포커스 표시가 남아 있으면 지운다(닫힘 포커스가 안 일어난 채 언마운트된 경우)
+        focusInvalidOnConflictCloseRef.current = false;
         setEditConflict(true);
         return;
       }
@@ -385,6 +391,14 @@ export function EditTriggerDialog({ open, onOpenChange, pipelineId, trigger, onC
         onReload={handleReloadLatest}
         onOverwrite={() => persist(true)}
         pending={updateTrigger.isPending || isReloading}
+        onCloseAutoFocus={(event) => {
+          // 덮어쓰기가 검증에 막혀 닫힐 때만 — 기본 동작(여는 데 쓴 「저장」으로 복귀)을 막고 첫 오류 칸으로 포커스를 보낸다.
+          // 그 밖(다시 불러오기·취소)은 기본 복귀 그대로다.
+          if (!focusInvalidOnConflictCloseRef.current) return;
+          focusInvalidOnConflictCloseRef.current = false;
+          // 오류 표시(aria-invalid)가 있는 칸을 찾았을 때만 기본 복귀를 막는다 — 못 찾으면 「저장」 복귀를 남겨 포커스가 body 로 떨어지지 않게
+          if (focusFirstInvalidField(contentRef.current)) event.preventDefault();
+        }}
       />
     </Dialog>
   );
