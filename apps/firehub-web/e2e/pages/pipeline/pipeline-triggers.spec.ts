@@ -2325,6 +2325,59 @@ test.describe('트리거 편집 — 편집 충돌(WD-576)', () => {
     });
   });
 
+  // WD-1225 리뷰 후속: 덮어쓰기가 입력 검증에 막혀 충돌 창이 닫힐 때, 닫히는 경고창이 포커스를 「저장」으로 되돌려
+  // 첫 오류 칸 포커스를 덮었다. 이제 닫힘 포커스가 첫 오류 칸(이름)으로 간다.
+  test('「내 변경으로 덮어쓰기」가 입력 검증에 막히면 충돌 창이 닫히고 포커스가 첫 오류 칸으로 간다 (WD-1225)', async ({
+    authenticatedPage: page,
+  }) => {
+    const existing = createTrigger({
+      id: 5,
+      name: '매일새벽',
+      triggerType: 'SCHEDULE',
+      config: { cron: '0 0 3 * * *', timezone: 'Asia/Seoul', concurrencyPolicy: 'SKIP' },
+      updatedAt: BASE_VERSION,
+    });
+    await setupTriggerTabMocks(page, { triggers: [existing] });
+    let putCount = 0;
+    // 충돌 응답을 붙잡아 두고, 그 사이 사용자가 다른 칸으로 옮겨 간 상황을 만든 뒤 푼다(시간 대기 없이 순서를 정확히)
+    let releaseConflict!: () => void;
+    const conflictGate = new Promise<void>((resolve) => {
+      releaseConflict = resolve;
+    });
+    await page.route(
+      (url) => url.pathname === '/api/v1/pipelines/1/triggers/5',
+      async (route) => {
+        if (route.request().method() !== 'PUT') return route.fallback();
+        putCount += 1;
+        await conflictGate;
+        return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify(EDIT_CONFLICT_BODY) });
+      },
+    );
+
+    const dialog = await openEditDialog(page);
+    await dialog.getByRole('button', { name: '저장' }).click();
+    // 충돌 창은 열릴 때 포커스가 있던 칸(설명)을 기억했다가 닫힐 때 되돌린다 — 이 복귀가 첫 오류 칸 포커스를 덮던 결함을 드러낸다
+    await page.locator('#edit-trigger-desc').focus();
+    releaseConflict();
+    const conflict = page.getByRole('alertdialog');
+    await expect(conflict.getByText('다른 곳에서 먼저 변경되었습니다')).toBeVisible();
+
+    // 충돌 창이 떠 있는 동안 편집 값이 검증에 걸리게 바뀐 상황을 만든다 — 모달 밖 칸은 fill 이 포커스 가둠에 막혀 React 입력 이벤트로 직접 비운다
+    await page.locator('#edit-trigger-name').evaluate((el) => {
+      const input = el as HTMLInputElement;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, '');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await conflict.getByRole('button', { name: '내 변경으로 덮어쓰기' }).click();
+
+    // 저장 요청 없이 충돌 창이 닫히고, 기억해 둔 칸(설명)이 아니라 오류가 표시된 이름 칸이 포커스를 받는다
+    await expect(page.getByRole('alertdialog')).toHaveCount(0);
+    const nameInput = page.locator('#edit-trigger-name');
+    await expect(nameInput).toHaveAttribute('aria-invalid', 'true');
+    await expect(nameInput).toBeFocused();
+    expect(putCount).toBe(1);
+  });
+
   test('「다시 불러오기」 때 트리거가 이미 삭제됐으면(404) 안내하고 편집 창을 닫는다', async ({ authenticatedPage: page }) => {
     const existing = createTrigger({
       id: 5,
