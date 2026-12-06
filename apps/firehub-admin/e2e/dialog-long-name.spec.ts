@@ -1,33 +1,18 @@
-import type { Locator } from '@playwright/test';
-
 import { createMember, createTenant } from './factories/platform.factory';
 import { mockApi } from './fixtures/api-mock';
 import { expect, test } from './fixtures/auth.fixture';
+import { expectInsideViewport, expectNoOverflow, VIEWPORT_WIDTH } from './fixtures/layout';
 
 /**
  * WD-1199: 공백 없는 긴 테넌트 이름이 확인 창·일반 창을 넓혀 버튼·설명이 화면 밖으로 밀리던 것.
  * web 의 WD-632/648/660 과 같은 폭 묶기(grid-cols-[minmax(0,1fr)] wrap-break-word, 헤더 *:min-w-0 *:max-w-full)를 검증한다.
  */
 const LONG_NAME = 'a'.repeat(255);
-const VIEWPORT_WIDTH = 1440;
 const TENANT = createTenant({ id: 1, name: LONG_NAME, slug: 'hanbit', status: 'ACTIVE', memberCount: 2 });
 const MEMBERS = [
   createMember({ userId: 10, username: 'kimsb', email: 'kim@example.com', role: 'OWNER' }),
   createMember({ userId: 11, username: 'leead', email: 'lee@example.com', role: 'ADMIN' }),
 ];
-
-/** 요소가 가로로 뷰포트 안에 완전히 들어와 있어 마우스로 누를 수 있는지 단언한다. */
-async function expectInsideViewport(locator: Locator) {
-  const box = await locator.boundingBox();
-  expect(box).not.toBeNull();
-  expect(box!.x).toBeGreaterThanOrEqual(0);
-  expect(box!.x + box!.width).toBeLessThanOrEqual(VIEWPORT_WIDTH);
-}
-
-/** 대화상자 안쪽 내용이 상자 밖으로 가로 넘침 없이 들어 있는지 단언한다. */
-async function expectNoOverflow(dialog: Locator) {
-  expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-}
 
 test.describe('대화상자 — 공백 없는 긴 테넌트 이름 (WD-1199)', () => {
   test.use({ viewport: { width: VIEWPORT_WIDTH, height: 900 } });
@@ -70,6 +55,11 @@ test.describe('대화상자 — 공백 없는 긴 테넌트 이름 (WD-1199)', (
     const cancel = dialog.getByRole('button', { name: '취소' });
     const confirm = dialog.getByRole('button', { name: '소유자로 지정' });
     await expectInsideViewport(input);
+    // WD-1204: placeholder 는 긴 이름 대신 짧은 안내이고, 입력할 전체 이름은 설명에 창 안에서 보인다.
+    await expect(input).toHaveAttribute('placeholder', '테넌트 이름');
+    const nameDescription = dialog.getByText(`"${LONG_NAME}" 워크스페이스의 소유자가`, { exact: false });
+    await expect(nameDescription).toBeVisible();
+    await expectNoOverflow(nameDescription);
     await expectInsideViewport(cancel);
     await expectInsideViewport(confirm);
 

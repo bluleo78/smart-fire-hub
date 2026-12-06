@@ -80,7 +80,8 @@ function Body({
           value={input}
           onChange={(e) => setInput(e.target.value)}
           autoComplete="off"
-          placeholder={tenantName}
+          // WD-1204: 긴 이름은 입력 칸에서 잘려 안내가 안 되고, 입력할 전체 이름은 위 설명에 줄바꿈되어 보이므로 짧은 안내로 바꾼다.
+          placeholder="테넌트 이름"
         />
       </div>
       <AlertDialogFooter>
