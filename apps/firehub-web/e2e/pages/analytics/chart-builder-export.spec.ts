@@ -33,6 +33,11 @@ test.describe('차트 빌더 — 차트 이미지 다운로드', () => {
     const downloadBtn = page.getByRole('button', { name: '차트 다운로드' });
     await expect(downloadBtn).toBeVisible();
     await expect(downloadBtn).toBeDisabled();
+
+    // WD-1216: 비활성 사유를 툴팁으로 알린다 — 비활성 버튼은 포인터를 못 받으니 래퍼(role=group)에 포커스한다.
+    const wrapper = page.getByRole('group', { name: /차트 다운로드/ });
+    await wrapper.focus();
+    await expect(page.getByRole('tooltip')).toContainText('먼저 쿼리를 실행해 주세요.');
   });
 
   test('쿼리 실행 후 SVG 메뉴 항목 클릭 시 .svg 파일이 다운로드된다', async ({

@@ -1263,12 +1263,16 @@ export default function ChartBuilderPage() {
         </div>
 
         {/* 차트 이미지 다운로드 (PNG/SVG) — 보고서·문서 첨부용 (이슈 #74).
-            실행 결과가 있는데 정책상 내보내기 불가면 비활성+사유 툴팁(주 버튼, 스펙 §5-4). 실행 전 비활성은 기존 그대로
-            (사유가 정책이 아니므로 툴팁 없음). 트리거 안쪽을 감싸면 드롭다운 동작이 꼬이므로 분기로 나눈다.
+            비활성이면 사유 툴팁을 단다(주 버튼, 스펙 §5-4) — 실행 결과가 없으면 '먼저 쿼리를 실행해 주세요.',
+            실행 결과가 있는데 정책상 내보내기 불가면 정책 차단 문구(WD-1216: 실행 전에도 사유를 알려 비활성 원인을 모르는 문제 해소). 트리거 안쪽을 감싸면 드롭다운 동작이 꼬이므로 분기로 나눈다.
             설정이 가려진 차트는 미리보기를 그릴 수 없으니 버튼을 아예 두지 않는다(WD-31②) — 내보내기 차단 툴팁보다 우선. */}
         {!configWithheld &&
-          (queryColumns.length > 0 && !exportAllowed ? (
-            <ExportBlockedTooltip blocked label="차트 다운로드">
+          (queryColumns.length === 0 || !exportAllowed ? (
+            <ExportBlockedTooltip
+              blocked
+              label="차트 다운로드"
+              message={queryColumns.length === 0 ? '먼저 쿼리를 실행해 주세요.' : undefined}
+            >
               <Button variant="outline" size="sm" className="gap-1.5" aria-label="차트 다운로드">
                 <Download className="h-4 w-4" />
                 다운로드
@@ -1281,7 +1285,6 @@ export default function ChartBuilderPage() {
                   variant="outline"
                   size="sm"
                   className="gap-1.5"
-                  disabled={queryColumns.length === 0}
                   aria-label="차트 다운로드"
                 >
                   <Download className="h-4 w-4" />
