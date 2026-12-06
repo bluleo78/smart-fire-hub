@@ -105,7 +105,7 @@ test.describe('파이프라인 에디터 — 데이터셋 100개 초과 (#732)',
     // 이미 지정된 출력 데이터셋(두 번째 페이지)이 빈 칸이 아니라 이름으로 보여야 한다
     await expect(page.getByRole('combobox', { name: '출력 데이터셋' })).toHaveText('데이터셋 102');
     // 입력 데이터셋 콤보박스도 선택된 데이터셋(두 번째 페이지)을 이름으로 보여야 한다
-    await expect(page.getByRole('combobox', { name: '입력 데이터셋' })).toContainText('데이터셋 101');
+    await expect(page.getByRole('list', { name: '선택한 데이터셋' })).toContainText('데이터셋 101');
 
     // 서버 상한을 넘는 size 로 한 번에 받으려 하지 않는다 (잘리는 것을 전제로 페이지를 순회)
     expect(requestedSizes.every((s) => s <= SERVER_MAX_SIZE)).toBe(true);
@@ -152,7 +152,7 @@ test.describe('파이프라인 에디터 — 데이터셋 100개 초과 (#732)',
     await page.getByRole('button', { name: '수정' }).click();
     await page.locator('.react-flow__node').first().click();
 
-    await expect(page.getByRole('combobox', { name: '입력 데이터셋' })).toContainText('임시 결과 101');
+    await expect(page.getByRole('list', { name: '선택한 데이터셋' })).toContainText('임시 결과 101');
     // 목록 요청(페이지 순회 전부)이 includeTemp=true 를 실었다
     expect(requests.includeTempValues.length).toBeGreaterThan(0);
     expect(requests.includeTempValues.every((v) => v === 'true')).toBe(true);

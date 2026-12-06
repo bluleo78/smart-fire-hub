@@ -1,5 +1,5 @@
 import { Check, ChevronsUpDown, Lock, X } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -85,6 +85,28 @@ export default function DatasetCombobox(props: DatasetComboboxProps) {
     'aria-describedby': ariaDescribedBy,
   } = props;
   const [open, setOpen] = useState(false);
+  // multi 칩 해제 뒤 초점 이동용 — 훅이라 single 분기의 early-return 보다 앞에 둔다.
+  // 해제 버튼은 칩이 사라지면 함께 사라지므로, 지운 뒤 렌더가 끝난 다음에 초점을 옮겨야 body 로 떨어지지 않는다.
+  const listRef = useRef<HTMLUListElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  // 해제 뒤 옮길 초점 — 지운 id 와 초점 후보(다음 칩 id, 이전 칩 id). null 이면 대기 중인 이동 없음.
+  // 인덱스가 아니라 id 로 기억한다: 칩 순서는 후보(datasets) 순서라 호출처가 후보를 다시 만들면 자리가 바뀔 수 있다.
+  const pendingFocus = useRef<{ removedId: number; candidateIds: (number | undefined)[] } | null>(null);
+  const currentValue = props.value;
+
+  useEffect(() => {
+    const pending = pendingFocus.current;
+    if (pending === null) return;
+    pendingFocus.current = null;
+    const list = listRef.current;
+    // 호출처가 해제를 받아들이지 않았으면(지운 칩의 버튼이 그대로) 초점을 옮기지 않는다 — 엉뚱한 때 초점이 튀지 않게.
+    if (list?.querySelector(`button[data-dataset-id="${pending.removedId}"]`)) return;
+    const next = pending.candidateIds
+      .map((cid) => list?.querySelector<HTMLButtonElement>(`button[data-dataset-id="${cid}"]`))
+      .find((b) => b != null);
+    // 후보 버튼이 없으면(칩이 모두 사라짐 등) 트리거로 보낸다.
+    (next ?? triggerRef.current)?.focus();
+  }, [currentValue]);
 
   if (mode === 'single') {
     const { value, onChange } = props;
@@ -170,53 +192,110 @@ export default function DatasetCombobox(props: DatasetComboboxProps) {
       onChange([...value, id]);
     }
     // Keep popover open in multi mode
+    // 목록에서 고르는 조작은 칩 해제가 아니다 — 남아 있을지 모를 해제 초점 이동을 버린다.
+    pendingFocus.current = null;
   };
 
-  const handleRemove = (id: number, e: React.MouseEvent) => {
-    e.stopPropagation();
+  /**
+   * 칩의 「선택 해제」 — 값에서 해당 id 만 뺀다(숨김 id 등 다른 값은 그대로).
+   * 해제 버튼이 사라지므로 초점을 다음 칩 → 이전 칩 → 트리거 순으로 넘긴다(키보드 사용자가 맥락을 잃지 않게).
+   */
+  const handleRemove = (id: number, index: number) => {
+    // 끝 칩이면 다음/이전 id 가 undefined — effect 에서 버튼을 못 찾아 자연히 건너뛴다.
+    pendingFocus.current = {
+      removedId: id,
+      candidateIds: [selectedDatasets[index + 1]?.id, selectedDatasets[index - 1]?.id],
+    };
     onChange(value.filter((v) => v !== id));
   };
 
+  // 선택(보이는 칩 + 숨김)이 하나라도 그려지는지 — 목록 렌더 조건(숨김 판정은 로드 뒤에만)
+  const hasSelection = selectedDatasets.length > 0 || hiddenCount > 0;
+  // 트리거 요약은 값 개수로 정한다 — 목록 로드 전에도 값이 있으면 「선택 안 됨」처럼 보이지 않게
+  const hasValue = value.length > 0;
+
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <Button
-          id={id}
-          variant="outline"
-          role="combobox"
-          aria-expanded={open}
-          disabled={disabled}
-          aria-invalid={ariaInvalid}
-          aria-describedby={ariaDescribedBy}
-          className="w-full justify-between font-normal h-auto min-h-9"
-        >
-          <div className="flex flex-wrap gap-1 flex-1 text-left">
-            {selectedDatasets.length === 0 && hiddenCount === 0 ? (
-              <span className="text-muted-foreground">{placeholder}</span>
-            ) : (
-              selectedDatasets.map((ds) => (
-                <Badge key={ds.id} variant="secondary" className="flex items-center gap-1">
-                  {ds.name}
-                  <span
-                    role="button"
-                    tabIndex={0}
-                    aria-label={`${ds.name} 선택 해제`}
-                    className="cursor-pointer rounded-full hover:bg-muted"
-                    onClick={(e) => handleRemove(ds.id, e)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        onChange(value.filter((v) => v !== ds.id));
-                      }
-                    }}
+    // 트리거(콤보박스)와 선택 목록을 형제로 둔다. 예전엔 칩·해제 버튼이 role=combobox 버튼 안에 중첩돼
+    // 해제 버튼이 보조기기에 따로 노출되지 않고 콤보박스 값에 칩 글이 뭉쳐 읽혔다 (WD-1231).
+    <div className="space-y-2">
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
+          <Button
+            ref={triggerRef}
+            id={id}
+            variant="outline"
+            role="combobox"
+            aria-expanded={open}
+            disabled={disabled}
+            aria-invalid={ariaInvalid}
+            aria-describedby={ariaDescribedBy}
+            className="w-full justify-between font-normal"
+          >
+            {/* 칩 이름은 아래 목록이 맡는다 — 콤보박스 값은 요약만 */}
+            <span className={cn('min-w-0 truncate', !hasValue && 'text-muted-foreground')}>
+              {hasValue ? `데이터셋 ${value.length}개 선택됨` : placeholder}
+            </span>
+            <ChevronsUpDown className=" h-4 w-4 shrink-0 opacity-50" />
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent className="w-full p-0" align="start">
+          <Command>
+            <CommandInput placeholder="데이터셋 검색..." />
+            <CommandList>
+              <CommandEmpty>데이터셋을 찾을 수 없습니다.</CommandEmpty>
+              <CommandGroup>
+                {datasets.map((ds) => (
+                  <CommandItem
+                    key={ds.id}
+                    value={`${ds.name} ${ds.tableName}`}
+                    onSelect={() => handleToggle(ds.id)}
                   >
-                    <X className="h-3 w-3" />
-                  </span>
-                </Badge>
-              ))
-            )}
-            {/* 숨김 선택값 잠금 칩 — 제거(X) 버튼 없음: 무엇을 지우는지 모르는 채 지우는 조작을 막는다 */}
-            {hiddenCount > 0 && (
+                    <Check
+                      className={cn(
+                        'h-4 w-4',
+                        value.includes(ds.id) ? 'opacity-100' : 'opacity-0',
+                      )}
+                    />
+                    {ds.name} ({ds.tableName})
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            </CommandList>
+          </Command>
+        </PopoverContent>
+      </Popover>
+      {/* 선택 목록 — 선택(또는 잠금)이 있을 때만 그린다. 칩마다 진짜 <button> 이라 Tab 으로 닿는다. */}
+      {hasSelection && (
+        // role="list" 를 명시한다 — Tailwind 기본 list-style:none 이면 Safari VoiceOver 가 목록 역할을 떨군다.
+        <ul
+          ref={listRef}
+          role="list"
+          aria-label="선택한 데이터셋"
+          data-testid="dataset-selected-list"
+          className="flex flex-wrap gap-1"
+        >
+          {selectedDatasets.map((ds, index) => (
+            <li key={ds.id}>
+              <Badge variant="secondary" className="flex items-center gap-1">
+                {ds.name}
+                {/* readOnly(disabled)에서는 해제 불가 — 버튼 자체를 그리지 않는다 */}
+                {!disabled && (
+                  <button
+                    type="button"
+                    aria-label={`${ds.name} 선택 해제`}
+                    data-dataset-id={ds.id}
+                    className="cursor-pointer rounded-full hover:bg-muted"
+                    onClick={() => handleRemove(ds.id, index)}
+                  >
+                    <X className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                )}
+              </Badge>
+            </li>
+          ))}
+          {/* 숨김 선택값 잠금 칩 — 제거(X) 버튼 없음: 무엇을 지우는지 모르는 채 지우는 조작을 막는다 */}
+          {hiddenCount > 0 && (
+            <li>
               <Badge
                 variant="outline"
                 className="flex items-center gap-1 text-muted-foreground"
@@ -224,36 +303,10 @@ export default function DatasetCombobox(props: DatasetComboboxProps) {
               >
                 <RestrictedLabel count={hiddenCount} />
               </Badge>
-            )}
-          </div>
-          <ChevronsUpDown className=" h-4 w-4 shrink-0 opacity-50" />
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent className="w-full p-0" align="start">
-        <Command>
-          <CommandInput placeholder="데이터셋 검색..." />
-          <CommandList>
-            <CommandEmpty>데이터셋을 찾을 수 없습니다.</CommandEmpty>
-            <CommandGroup>
-              {datasets.map((ds) => (
-                <CommandItem
-                  key={ds.id}
-                  value={`${ds.name} ${ds.tableName}`}
-                  onSelect={() => handleToggle(ds.id)}
-                >
-                  <Check
-                    className={cn(
-                      'h-4 w-4',
-                      value.includes(ds.id) ? 'opacity-100' : 'opacity-0',
-                    )}
-                  />
-                  {ds.name} ({ds.tableName})
-                </CommandItem>
-              ))}
-            </CommandGroup>
-          </CommandList>
-        </Command>
-      </PopoverContent>
-    </Popover>
+            </li>
+          )}
+        </ul>
+      )}
+    </div>
   );
 }

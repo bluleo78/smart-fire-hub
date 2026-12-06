@@ -719,10 +719,13 @@ test.describe('파이프라인 에디터 — 스텝 설정', () => {
       step2InputIds = [],
       steps,
       extraDatasets = [],
+      viewOnly = false,
     }: {
       step2InputIds?: number[];
       steps?: ReturnType<typeof createStep>[];
       extraDatasets?: ReturnType<typeof createDataset>[];
+      // true 면 수정 버튼을 누르지 않고 조회(읽기 전용) 모드로 둔다(WD-1231).
+      viewOnly?: boolean;
     } = {},
   ) {
     const detail = createPipelineDetail({
@@ -759,7 +762,7 @@ test.describe('파이프라인 에디터 — 스텝 설정', () => {
       ),
     );
     await page.goto('/pipelines/1');
-    await page.getByRole('button', { name: '수정' }).click();
+    if (!viewOnly) await page.getByRole('button', { name: '수정' }).click();
   }
 
   test('이전 스텝 출력은 입력 데이터셋 후보 맨 앞에 「[스텝1] …」로 오고 자기 출력은 후보에서 빠진다 (WD-1074, WD-1089)', async ({
@@ -1092,6 +1095,56 @@ test.describe('파이프라인 에디터 — 스텝 설정', () => {
     expect(saved?.inputDatasetIds).toEqual([]);
   });
 
+  // WD-1231 — 선택 해제 버튼이 트리거(콤보박스) 안에 있어 키보드·보조기기로 따로 닿지 않았다.
+  // 칩은 트리거 밖 목록의 실제 버튼이어야 하고, 트리거는 「데이터셋 N개 선택됨」 요약만 읽는다.
+  test('입력 데이터셋 칩의 선택 해제가 Tab 으로 닿고 지우면 저장 payload 에서 빠진다 (WD-1231)', async ({
+    authenticatedPage: page,
+  }) => {
+    const putCapture = await mockApi(page, 'PUT', '/api/v1/pipelines/1', {}, { capture: true });
+    await openInputCandidateChain(page, { step2InputIds: [10, 20] });
+    await page.locator('.react-flow__node').filter({ hasText: '변환' }).click();
+    const panel = page.getByTestId('step-config-panel');
+
+    // 콤보박스 글은 칩 이름이 뭉치지 않은 요약이고, 칩은 별도 목록에 든다.
+    const combobox = panel.getByRole('combobox', { name: '입력 데이터셋' });
+    await expect(combobox).toHaveText('데이터셋 2개 선택됨');
+    const list = panel.getByRole('list', { name: '선택한 데이터셋' });
+    await expect(list.getByRole('listitem')).toHaveCount(2);
+
+    // 콤보박스에서 Tab 한 번이면 첫 해제 버튼에 닿는다 — 칩이 트리거 밖 실제 버튼이기 때문이다.
+    await combobox.focus();
+    await page.keyboard.press('Tab');
+    const firstRemove = panel.getByRole('button', { name: '[스텝1] 중간 선택 해제' });
+    await expect(firstRemove).toBeFocused();
+    await page.keyboard.press('Space');
+
+    // 하나가 빠지고 요약·목록이 갱신된다.
+    await expect(combobox).toHaveText('데이터셋 1개 선택됨');
+    await expect(list.getByRole('listitem')).toHaveCount(1);
+    await expect(panel.getByRole('button', { name: '[스텝1] 중간 선택 해제' })).toHaveCount(0);
+
+    // 저장 payload 에 남은 id(10) 하나만 실린다.
+    const saveButton = page.getByRole('button', { name: '저장', exact: true });
+    await expect(saveButton).toBeEnabled();
+    await saveButton.click();
+    const req = await putCapture.waitForRequest();
+    const payload = req.payload as { steps: Array<{ name: string; inputDatasetIds: number[] }> };
+    expect(payload.steps.find((st) => st.name === '변환')?.inputDatasetIds).toEqual([10]);
+  });
+
+  test('읽기 전용 스텝 설정에서는 입력 데이터셋 칩에 선택 해제 버튼이 없다 (WD-1231)', async ({
+    authenticatedPage: page,
+  }) => {
+    // 수정 버튼을 누르지 않은 조회 모드 — StepConfigPanel 이 readOnly 로 열린다.
+    await openInputCandidateChain(page, { step2InputIds: [10, 20], viewOnly: true });
+    await page.locator('.react-flow__node').filter({ hasText: '변환' }).click();
+    const panel = page.getByTestId('step-config-panel');
+
+    // 선택 목록은 보이되 지우는 버튼은 없다.
+    await expect(panel.getByRole('list', { name: '선택한 데이터셋' }).getByRole('listitem')).toHaveCount(2);
+    await expect(panel.getByRole('button', { name: /선택 해제$/ })).toHaveCount(0);
+  });
+
   // WD-1164 — 자기 출력 데이터셋이 목록에 없으면(삭제·미로드·열람 권한 없음) 칩이 사라져 자기 참조를 UI 에서 지울 수 없었다.
   // 목록에 없는 데이터셋은 「열람 권한 없음」과 같은 상황이므로 id·이름을 드러내지 않고 같은 문구로 보여 준다.
   const HIDDEN_SELF_STEPS = () => [
@@ -1123,7 +1176,7 @@ test.describe('파이프라인 에디터 — 스텝 설정', () => {
     await expect(panel.getByText('목록에 없음')).toHaveCount(0);
     await expect(panel.getByText('데이터셋 #')).toHaveCount(0);
     await expect(panel.getByTestId('dataset-restricted')).toHaveCount(0);
-    await expect(panel.getByRole('combobox', { name: '입력 데이터셋' }).getByText(/열람 권한 없음/)).toHaveCount(1);
+    await expect(panel.getByRole('list', { name: '선택한 데이터셋' }).getByText(/열람 권한 없음/)).toHaveCount(1);
 
     // X(선택 해제)로 지우면 저장 payload 의 입력에서 99 가 빠진다.
     const remove = panel.getByRole('button', { name: '[이 스텝 출력] 열람 권한 없음 선택 해제' });
