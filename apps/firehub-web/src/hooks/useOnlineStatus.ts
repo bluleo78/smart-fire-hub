@@ -54,7 +54,18 @@ export function useOfflinePaused({ data, isPaused, isPlaceholderData = false }: 
   };
 }
 
-/** 오프라인 대기 중 목록 자리에 보이는 안내 문구 — 연결되면 TanStack Query 가 자동 재조회한다. label 은 목록 이름(차트·대시보드 등) */
-export function offlineListMessage(label: string): string {
-  return `인터넷 연결이 없어 ${label} 목록을 불러오지 못하고 있습니다. 연결되면 자동으로 다시 불러옵니다.`;
+/**
+ * 오프라인으로 조회가 멈춘 자리에 보이는 연결 대기 안내 문구 — 연결되면 TanStack Query 가 자동 재조회한다.
+ * target 은 조사까지 붙인 대상(「권한 정보를」 등) — 받침에 따라 을/를이 달라 호출처가 붙인다. 목록·권한·단건 안내가 같은 문장 틀을 쓴다.
+ */
+export function offlineMessage(target: string): string {
+  return `인터넷 연결이 없어 ${target} 불러오지 못하고 있습니다. 연결되면 자동으로 다시 불러옵니다.`;
 }
+
+/** 오프라인 대기 중 목록 자리에 보이는 안내 문구. label 은 목록 이름(차트·대시보드 등) */
+export function offlineListMessage(label: string): string {
+  return offlineMessage(`${label} 목록을`);
+}
+
+/** 권한 조회가 실제 오프라인으로 멈췄을 때의 연결 대기 안내 — 관리 화면 가드·새 양식·새 작업 화면이 함께 쓴다(WD-1234) */
+export const PERMISSIONS_OFFLINE_MESSAGE = offlineMessage('권한 정보를');

@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { onlineManager, useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
 
 import { authApi } from '../../api/auth';
@@ -17,12 +17,29 @@ import { useAuth } from '../useAuth';
 export function useMyPermissions() {
   const { user, activeTenantId } = useAuth();
   const userId = user?.id ?? null;
+  const enabled = userId !== null;
   const query = useQuery({
     queryKey: ['auth', 'me', 'permissions', userId, activeTenantId],
     queryFn: () => authApi.myPermissions().then((r) => r.data),
     staleTime: 60_000,
-    enabled: userId !== null,
+    enabled,
   });
   const permissions = useMemo(() => new Set(query.data ?? []), [query.data]);
-  return { permissions, isLoading: query.isLoading, isError: query.isError, refetch: query.refetch };
+  // isLoading = 「권한을 아직 모름(가져오는 중 또는 멈춤)」. v5 의 query.isLoading(= isPending && isFetching)은
+  // 오프라인으로 재시도가 멈춘(paused) 동안 false 라, 권한을 모르는데도 「없음」으로 단정해 쓰기 권한자에게
+  // 조회 전용 안내가 떴다(WD-1234). 그래서 isPending 을 쓴다. enabled 를 곱하는 까닭: 로그인 전의 비활성 쿼리도
+  // pending 이라 곱하지 않으면 영원히 로딩으로 남는다.
+  // isOfflinePaused = 「권한을 모르는 채 실제 오프라인으로 멈춤」. isLoading 은 멈춤 동안 계속 참이라 골격만 그리면 끝없이 기다리게 되므로,
+  // 소비 화면이 이 값으로 골격 대신 연결 대기 안내(또는 ADMIN 진입)로 갈라지게 한다. isPaused 는 탭 숨김으로도 참이라
+  // onlineManager 로 실제 오프라인만 가른다(탭 숨김은 곧 이어질 조회라 골격 그대로). 구독(useOnlineStatus)하지 않고 읽기만 한다 —
+  // 이 훅은 화면 수십 곳이 쓰는데, 멈춤에 들고 나는 순간은 쿼리 상태(fetchStatus)도 함께 바뀌어 어차피 다시 그려지므로
+  // 연결 변화마다 모든 소비처를 다시 그리는 구독이 필요 없다.
+  const isPausedUnknown = enabled && query.isPending && query.isPaused;
+  return {
+    permissions,
+    isLoading: enabled && query.isPending,
+    isOfflinePaused: isPausedUnknown && !onlineManager.isOnline(),
+    isError: query.isError,
+    refetch: query.refetch,
+  };
 }
