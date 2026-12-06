@@ -332,6 +332,7 @@
   <!--
     데이터셋 임포트·생성 감사(분석 대시보드 CREATE 는 resource 가 dashboard 라 빠진다, WD-464). 가시성은 ON 이 아니라 WHERE 에 둔다 — ON 에
     두면 숨김 행이 이름 없이 남아 id 가 새고, 자르기 전에 걸러야 LIMIT 500 이 볼 수 있는 행을 밀어내지 않는다.
+    데이터셋 행이 없는 이력(삭제된 데이터셋·숫자 아닌 resource_id)은 감춘다(WD-1184).
   -->
   <select id="selectDatasetAuditActivities" resultMap="auditActivityRow">
     SELECT audit_log.id, audit_log.action_type, <include refid="alResource"/>, audit_log.resource_id, audit_log.result,
@@ -340,7 +341,7 @@
       LEFT JOIN dataset ON <include refid="alResource"/> = 'dataset' AND <include refid="com.smartfirehub.audit.repository.mybatis.AuditLogMapper.resourceIdAsLong"/> = dataset.id
      WHERE audit_log.action_type IN ('IMPORT', 'CREATE')
        AND <include refid="alResource"/> = 'dataset'
-       AND (dataset.id IS NULL OR <include refid="visible"/>)
+       AND dataset.id IS NOT NULL AND <include refid="visible"/>
      ORDER BY audit_log.action_time DESC, audit_log.id DESC
      <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.limitRows"><property name="n" value="500"/></include>
   </select>

@@ -535,12 +535,17 @@ public class DashboardService {
         dashboardStatsRepository.findDatasetAuditActivities(datasetAccessGuard.visibility(viewer));
 
     for (AuditActivityRow r : auditItems) {
+      // 리포지토리가 이미 삭제·비가시 데이터셋 행을 거르지만, 이름 없는 행은 내부 id 표기("dataset #53") 대신 감춘다(WD-1184)
+      if (r.datasetName() == null) {
+        continue;
+      }
       String actionType = r.actionType();
       String resource = r.resource();
       String result = r.result();
       LocalDateTime occurredAt = r.actionTime();
-      Long resourceId = r.resourceId() != null ? parseLongSafe(r.resourceId()) : null;
-      String entityName = r.datasetName() != null ? r.datasetName() : resource + " #" + resourceId;
+      // 이동 대상 id 는 감사 resource_id 문자열을 다시 파싱하지 않고 조인으로 확인된 데이터셋 id 를 쓴다(WD-1184)
+      Long resourceId = r.datasetId();
+      String entityName = r.datasetName();
 
       String eventType;
       String severity;
@@ -659,14 +664,5 @@ public class DashboardService {
       return "실행 시간: " + (seconds / 60) + "분 " + (seconds % 60) + "초";
     }
     return "";
-  }
-
-  private Long parseLongSafe(String s) {
-    if (s == null) return null;
-    try {
-      return Long.parseLong(s);
-    } catch (NumberFormatException e) {
-      return null;
-    }
   }
 }
