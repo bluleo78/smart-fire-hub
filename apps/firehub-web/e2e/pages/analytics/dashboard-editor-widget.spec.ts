@@ -303,19 +303,19 @@ test.describe('대시보드 에디터 — 위젯 CRUD', () => {
     await expect(page.getByText('차트가 대시보드에 추가되었습니다.')).toBeVisible({ timeout: 5000 });
   });
 
-  test('이미 추가된 차트를 다시 추가하면 중복 허용 없이 에러 토스트가 표시된다 (이슈 #42)', async ({ authenticatedPage: page }) => {
-    // chartId=1 위젯이 이미 포함된 대시보드
+  test('이미 추가된 차트는 목록에서 「추가됨」 배지와 함께 비활성이라 선택할 수 없고 오류 토스트도 나지 않는다 (WD-1220)', async ({ authenticatedPage: page }) => {
+    // chartId=1 위젯이 이미 포함된 대시보드 + 아직 없는 chartId=2 차트가 함께 있는 목록
     const existingWidget = createWidget({ id: 1, chartId: 1, chartName: '기존 차트' });
     const dashboard = createDashboard({ id: 1, widgets: [existingWidget] });
-    // 차트 목록에도 동일한 chartId=1 차트 포함
-    const chart = createChartListItem({ id: 1, name: '기존 차트', chartType: 'BAR' });
+    const added = createChartListItem({ id: 1, name: '기존 차트', chartType: 'BAR' });
+    const fresh = createChartListItem({ id: 2, name: '새 차트', chartType: 'BAR' });
 
     await mockApi(page, 'GET', '/api/v1/analytics/dashboards/1', dashboard);
     await mockApi(page, 'GET', '/api/v1/analytics/charts', {
-      content: [chart],
+      content: [added, fresh],
       page: 0,
       size: 20,
-      totalElements: 1,
+      totalElements: 2,
       totalPages: 1,
     });
 
@@ -332,22 +332,31 @@ test.describe('대시보드 에디터 — 위젯 CRUD', () => {
     await page.goto('/analytics/dashboards/1');
     await expect(page.getByText('기존 차트')).toBeVisible();
 
-    // 편집 모드 진입
+    // 편집 모드 진입 → 차트 추가 다이얼로그 열기
     await page.getByRole('button', { name: '편집' }).click();
-
-    // 차트 추가 다이얼로그 열기
     await page.getByRole('button', { name: '차트 추가' }).click();
-    await expect(page.getByRole('dialog').getByText('차트 추가')).toBeVisible();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByText('차트 추가')).toBeVisible();
 
-    // 이미 대시보드에 있는 차트(chartId=1) 선택
-    await page.getByRole('button', { name: /기존 차트/ }).click();
+    // 이미 대시보드에 있는 차트(chartId=1)는 「추가됨」 배지가 붙고 비활성이다
+    const addedItem = dialog.getByRole('button', { name: /기존 차트/ });
+    await expect(addedItem).toBeDisabled();
+    await expect(addedItem.getByText('추가됨')).toBeVisible();
+    // 아직 없는 차트는 배지 없이 선택 가능하다
+    const freshItem = dialog.getByRole('button', { name: /새 차트/ });
+    await expect(freshItem).toBeEnabled();
+    await expect(freshItem.getByText('추가됨')).toHaveCount(0);
 
-    // 추가 버튼 클릭
-    await page.getByRole('dialog').getByRole('button', { name: '추가' }).click();
-
-    // 에러 토스트가 표시되고 POST는 호출되지 않아야 한다
-    await expect(page.getByText('이미 대시보드에 추가된 차트입니다.')).toBeVisible({ timeout: 5000 });
+    // 비활성 항목을 눌러도(강제) 선택되지 않아 「추가」 는 꺼진 채이고 오류 토스트·POST 가 없다
+    await addedItem.click({ force: true });
+    const addButton = dialog.getByRole('button', { name: '추가', exact: true });
+    await expect(addButton).toBeDisabled();
+    await expect(page.getByText('이미 대시보드에 추가된 차트입니다.')).toHaveCount(0);
     expect(postCalled).toBe(false);
+
+    // 추가되지 않은 차트를 고르면 「추가」 가 켜진다
+    await freshItem.click();
+    await expect(addButton).toBeEnabled();
   });
 
   test('차트 추가 다이얼로그 — 차트가 20개를 초과하면 "더 보기"로 나머지 차트를 불러올 수 있다 (#537)', async ({
