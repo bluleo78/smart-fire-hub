@@ -85,6 +85,28 @@ function HomeLoadError({ message, onRetry, className }: { message: string; onRet
   );
 }
 
+/**
+ * 건강 상태바 지표의 총계 「N개」와 뒤 배지와의 구분(WD-1205).
+ * - 구분점은 뒤에 배지가 하나라도 있을 때만 그린다 — 없으면 「3개 ·」처럼 뒤가 빈 점이 남는다.
+ * - 점은 보기 전용(aria-hidden)이고, 낭독에는 sr-only 쉼표를 둬 「3개 2 빈 데이터」처럼 숫자가 이어 읽히지 않게 한다.
+ * - 총계와 점을 한 whitespace-nowrap 묶음으로 둬 좁은 폭(320px)에서 점이 줄 머리에 혼자 오지 않게 한다.
+ */
+function MetricTotal({ total, className, hasBadges }: { total: number; className: string; hasBadges: boolean }) {
+  return (
+    <span className="whitespace-nowrap">
+      <span className={`${className} font-medium`}>{total}개</span>
+      {hasBadges && (
+        <>
+          <span className="sr-only">,</span>
+          <span aria-hidden="true" className="ml-1.5 text-muted-foreground">
+            ·
+          </span>
+        </>
+      )}
+    </span>
+  );
+}
+
 export default function HomePage() {
   const navigate = useNavigate();
   const { user } = useAuth();
@@ -254,6 +276,12 @@ export default function HomePage() {
                   <span className="text-sm font-medium text-pipeline whitespace-nowrap">파이프라인</span>
                   {ph && ph.total > 0 ? (
                     <span className="flex flex-wrap items-center gap-x-1.5 text-sm tabular-nums">
+                      {/* WD-1205: 세 지표가 「총계 먼저」 한 규칙이 되도록 파이프라인도 배지 앞에 총계를 보인다 */}
+                      <MetricTotal
+                        total={ph.total}
+                        className="text-pipeline"
+                        hasBadges={ph.failing + ph.running + ph.healthy + ph.disabled > 0}
+                      />
                       {ph.failing > 0 && (
                         <span className="text-destructive font-semibold whitespace-nowrap">{ph.failing} 실패</span>
                       )}
@@ -294,6 +322,14 @@ export default function HomePage() {
               <span className="text-sm font-medium text-primary whitespace-nowrap">데이터셋</span>
               {dh && dh.total > 0 ? (
                 <span className="flex flex-wrap items-center gap-x-1.5 text-sm tabular-nums">
+                  {/* WD-1205: 빈 데이터·오래됨·최신은 서로 겹치는 축이라 배지 합이 총계를 넘을 수 있다 —
+                      배지만 보면 합이 전체로 읽혀 오해하므로 총계를 먼저 보인다.
+                      total 은 어느 배지에도 들지 않는 데이터셋(행 있는 TABLE·DOCUMENT 등)도 세므로 배지가 모두 0일 수 있다 */}
+                  <MetricTotal
+                    total={dh.total}
+                    className="text-primary"
+                    hasBadges={dh.empty + dh.stale + dh.fresh > 0}
+                  />
                   {dh.empty > 0 && (
                     <span className="text-destructive font-semibold whitespace-nowrap">{dh.empty} 빈 데이터</span>
                   )}

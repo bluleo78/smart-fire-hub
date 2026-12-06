@@ -281,6 +281,105 @@ test.describe('홈 페이지', () => {
     await expect(page.getByText('모든 시스템 정상')).toBeVisible();
   });
 
+  // WD-1205: 세 지표가 「총계 먼저」 한 규칙이 되도록 파이프라인 지표도 배지 앞에 총계를 보인다
+  test('건강 상태바 파이프라인 지표도 배지 앞에 총계를 보인다 (WD-1205)', async ({ authenticatedPage: page }) => {
+    await page.goto('/');
+
+    const region = page.getByRole('region', { name: '시스템 건강 상태' });
+    await expect(region.getByRole('button', { name: /^파이프라인 5개\s?, 1 실패 3 정상 1 비활성/ })).toBeVisible();
+  });
+
+  // WD-1205: 데이터셋 지표는 빈 데이터·오래됨·최신 배지가 겹치는 축이라 합이 총계를 넘을 수 있다 — 총계를 앞에 보인다
+  test('건강 상태바 데이터셋 지표는 겹치는 배지 앞에 총계를 보인다 (WD-1205)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/v1/dashboard/health', {
+      pipelineHealth: { total: 5, healthy: 5, failing: 0, running: 0, disabled: 0, trend: [1, 1, 2, 1, 2, 1, 1] },
+      datasetHealth: { total: 3, fresh: 2, stale: 0, empty: 2, trend: [0, 0, 0, 0, 0, 0, 3] },
+    });
+    await mockApi(page, 'GET', '/api/v1/dashboard/attention', []);
+    await page.goto('/');
+
+    const region = page.getByRole('region', { name: '시스템 건강 상태' });
+    const btn = region.getByRole('button', { name: /^데이터셋 3개\s?, 2 빈 데이터 2 최신/ });
+    await expect(btn).toBeVisible();
+    await expect(btn.getByText('3개', { exact: true })).toBeVisible();
+  });
+
+  test('건강 상태바 데이터셋 지표는 0개일 때 총계 하나만 보인다 (WD-1205)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/v1/dashboard/health', {
+      pipelineHealth: { total: 5, healthy: 5, failing: 0, running: 0, disabled: 0, trend: [1, 1, 2, 1, 2, 1, 1] },
+      datasetHealth: { total: 0, fresh: 0, stale: 0, empty: 0, trend: [0, 0, 0, 0, 0, 0, 0] },
+    });
+    await mockApi(page, 'GET', '/api/v1/dashboard/attention', []);
+    await page.goto('/');
+
+    const region = page.getByRole('region', { name: '시스템 건강 상태' });
+    const btn = region.getByRole('button', { name: /^데이터셋 0개/ });
+    await expect(btn).toBeVisible();
+    await expect(btn.getByText('0개', { exact: true })).toHaveCount(1);
+    // 0개면 배지·가운뎃점 없이 총계만 — 배지 묶음이 그려지지 않는다
+    await expect(btn.getByText(/빈 데이터|오래됨|최신|·/)).toHaveCount(0);
+  });
+
+  // WD-1205 반려: total 은 어느 배지에도 들지 않는 데이터셋(행 있는 TABLE 등)도 센다 — 배지가 모두 0이면 「3개」만, 뒤가 빈 점·쉼표가 없어야 한다
+  test('건강 상태바 데이터셋 지표는 총계가 있어도 배지가 모두 0이면 구분점 없이 총계만 보인다 (WD-1205)', async ({
+    authenticatedPage: page,
+  }) => {
+    await mockApi(page, 'GET', '/api/v1/dashboard/health', {
+      pipelineHealth: { total: 5, healthy: 5, failing: 0, running: 0, disabled: 0, trend: [1, 1, 2, 1, 2, 1, 1] },
+      datasetHealth: { total: 3, fresh: 0, stale: 0, empty: 0, trend: [0, 0, 0, 0, 0, 0, 3] },
+    });
+    await mockApi(page, 'GET', '/api/v1/dashboard/attention', []);
+    await page.goto('/');
+
+    const region = page.getByRole('region', { name: '시스템 건강 상태' });
+    const btn = region.getByRole('button', { name: /^데이터셋 3개 최근 7일/ });
+    await expect(btn).toBeVisible();
+    await expect(btn.getByText('3개', { exact: true })).toBeVisible();
+    await expect(btn.getByText(/빈 데이터|오래됨|최신|·|,/)).toHaveCount(0);
+  });
+
+  // 파이프라인도 같은 규칙 — 총계가 있어도 배지가 모두 0이면 구분점·쉼표 없이 총계만
+  test('건강 상태바 파이프라인 지표도 배지가 모두 0이면 구분점 없이 총계만 보인다 (WD-1205)', async ({
+    authenticatedPage: page,
+  }) => {
+    await mockApi(page, 'GET', '/api/v1/dashboard/health', {
+      pipelineHealth: { total: 2, healthy: 0, failing: 0, running: 0, disabled: 0, trend: [0, 0, 0, 0, 0, 0, 0] },
+      datasetHealth: { total: 3, fresh: 2, stale: 0, empty: 2, trend: [0, 0, 0, 0, 0, 0, 3] },
+    });
+    await mockApi(page, 'GET', '/api/v1/dashboard/attention', []);
+    await page.goto('/');
+
+    const region = page.getByRole('region', { name: '시스템 건강 상태' });
+    const btn = region.getByRole('button', { name: /^파이프라인 2개 최근 7일/ });
+    await expect(btn).toBeVisible();
+    await expect(btn.getByText(/실패|실행중|정상|비활성|·|,/)).toHaveCount(0);
+  });
+
+  // WD-1205 반려: 총계와 구분점은 한 묶음 — 좁은 폭(320px)에서 점이 줄 머리에 혼자 오지 않고 총계와 같은 줄에 있다
+  test('건강 상태바 좁은 폭에서도 구분점은 총계와 같은 줄에 붙어 있다 (WD-1205)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/v1/dashboard/health', {
+      pipelineHealth: { total: 5, healthy: 3, failing: 1, running: 0, disabled: 1, trend: [1, 1, 2, 1, 2, 1, 1] },
+      datasetHealth: { total: 3, fresh: 2, stale: 0, empty: 2, trend: [0, 0, 0, 0, 0, 0, 3] },
+    });
+    await mockApi(page, 'GET', '/api/v1/dashboard/attention', []);
+    await page.setViewportSize({ width: 320, height: 800 });
+    await page.goto('/');
+
+    const region = page.getByRole('region', { name: '시스템 건강 상태' });
+    for (const [metric, total] of [
+      ['파이프라인', '5개'],
+      ['데이터셋', '3개'],
+    ] as const) {
+      const btn = region.getByRole('button', { name: new RegExp(`^${metric} ${total}`) });
+      const totalBox = await btn.getByText(total, { exact: true }).boundingBox();
+      const dotBox = await btn.getByText('·', { exact: true }).boundingBox();
+      expect(totalBox && dotBox).toBeTruthy();
+      // 같은 줄 — 세로 위치가 겹치고 점이 총계 오른쪽에 있다
+      expect(Math.abs(totalBox!.y - dotBox!.y)).toBeLessThan(totalBox!.height);
+      expect(dotBox!.x).toBeGreaterThan(totalBox!.x);
+    }
+  });
+
   /**
    * 테스트 5: 빠른 액션 버튼 클릭 시 올바른 페이지로 이동
    * - 각 퀵 액션 버튼을 클릭하면 지정된 URL로 이동하는지 확인한다
