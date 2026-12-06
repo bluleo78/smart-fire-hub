@@ -1,4 +1,4 @@
-import { BarChart3, Download, Eye, History, Hourglass, Plus, Star, Trash2 } from 'lucide-react';
+import { BarChart3, Download, Eye, History, Hourglass, Loader2, Plus, Star, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -109,6 +109,17 @@ function parseCategoryId(raw: string | null): number | undefined {
 /** 정렬 방향 파싱 — 잘못된 값은 none */
 function parseSortOrder(raw: string | null): SortDirection {
   return raw === 'asc' || raw === 'desc' ? raw : 'none';
+}
+
+/**
+ * 정렬 머리글의 받는 중 표시 — 정렬만 바뀐 조회는 응답이 오는 동안 이전 행을 흐리게 둔다(placeholder, WD-1186).
+ * 그동안 머리글은 누른 새 방향을 말하는데 행은 옛 순서라, 누른 열에 도는 아이콘을 달아 새 정렬을 받는 중임을 알린다(WD-1186 리뷰 후속).
+ * 화면 낭독기에는 표의 aria-busy(useListRetryFocus — placeholder 동안 켜짐)가 같은 뜻을 전하므로 아이콘은 숨긴다.
+ * 오프라인으로 멈추면 표는 이전 행 대신 오프라인 안내를 보이므로(useOfflinePaused) 어긋난 행이 남지 않는다.
+ */
+function SortPendingIcon({ show }: { show: boolean }) {
+  if (!show) return null;
+  return <Loader2 data-testid="sort-pending" className="h-3.5 w-3.5 shrink-0 animate-spin text-muted-foreground" aria-hidden="true" />;
 }
 
 /**
@@ -310,7 +321,7 @@ export default function DatasetListPage() {
   // 목록 훅과 쪽 수 기억(useLastPageInfo)이 같은 조회 조건 객체를 쓴다
   // 서버 정렬(WD-874) — URL sort·order 를 그대로 실어 전체 목록을 정렬한다(WD-1186).
   // sort 키가 없는데 order 만 있는 주소(손으로 고친 `?order=desc`)에서는 sortDir 도 싣지 않는다 —
-  // 싣면 머리글엔 정렬 표시가 없는데 id 내림차순으로 정렬되는 어긋남이 생긴다(WD-1186 리뷰 반영).
+  // 실으면 머리글엔 정렬 표시가 없는데 id 내림차순으로 정렬되는 어긋남이 생긴다(WD-1186 리뷰 반영).
   const activeSort = sortKey !== null && sortOrder !== 'none' ? { by: sortKey, dir: sortOrder } : null;
   const datasetParams = {
     categoryId,
@@ -330,6 +341,19 @@ export default function DatasetListPage() {
     sortDir: activeSort?.dir,
   };
   const { data: datasetsData, isLoading, isPending, isPaused, isError, isPlaceholderData, error: datasetsError, refetch: refetchDatasets, isFetching } = useDatasets(datasetParams);
+
+  /**
+   * 화면의 행이 실제로 받은 정렬 — 정렬만 바뀐 조회는 응답이 오는 동안 이전 행을 placeholder 로 둔다(WD-1186).
+   * 그동안 머리글은 누른 새 방향(주소)을 말하고 행은 옛 순서라, 누른 열에 받는 중 표시를 달아 어긋남을 알린다(WD-1186 리뷰 후속).
+   * 머리글을 옛 정렬로 붙잡지 않는 까닭: 정렬 전이(toggleSort)는 주소 기준이라, 머리글이 옛 값을 보이면 응답 전 다시 누를 때
+   * 보이는 것과 다른 방향으로 넘어간다.
+   * 진짜 응답(placeholder 아님)을 받은 렌더에서만 갱신하고, 렌더 중 상태 맞춤으로 처리해 effect 한 박자 늦은 깜빡임을 만들지 않는다.
+   */
+  const [shownSort, setShownSort] = useState(activeSort);
+  const sortChanged = shownSort?.by !== activeSort?.by || shownSort?.dir !== activeSort?.dir;
+  if (datasetsData && !isPlaceholderData && sortChanged) setShownSort(activeSort);
+  // 정렬을 받는 중인 열 — 정렬을 끈 경우(activeSort 없음)는 옛 정렬 열에 단다
+  const pendingSortColumn = isPlaceholderData && sortChanged ? (activeSort?.by ?? shownSort?.by ?? null) : null;
 
   // 오프라인 멈춤 판정(공용 useOfflinePaused, WD-966·WD-982·WD-971): 받은 목록 없음 또는 쪽 이동 placeholder + paused 가 실제 오프라인이면 offline(안내),
   // 데이터 없이 온라인인데 paused(탭 숨김으로 재시도 멈춤)면 waiting(스켈레톤). offline 이면 흐림·inert 없이 안내를 보인다
@@ -408,7 +432,8 @@ export default function DatasetListPage() {
       : ' 임시 데이터셋은 「임시 데이터셋 보기」를 켜면 보입니다.';
   }
 
-  // 여섯 필터와 page 만 지운다 — 검색어·정렬은 서버 조회 조건이라 필터 초기화 대상이 아니고(WD-1186), 페이지 크기·임시 보기는 보기 설정이라 남긴다 (WD-879).
+  // 여섯 필터와 page 만 지운다 — 검색·정렬은 필터 칩과 따로 사용자가 고른 보기·조회 선택이라 필터 초기화 대상이 아니고(WD-1186 리뷰 후속),
+  // 페이지 크기·임시 보기는 보기 설정이라 남긴다 (WD-879).
   const resetFilters = () => {
     patchParams({ ...Object.fromEntries(DATASET_FILTER_PARAM_KEYS.map((key) => [key, null])), page: null });
   };
@@ -640,6 +665,7 @@ export default function DatasetListPage() {
                 onSort={() => toggleSort('name')}
               >
                 이름
+                <SortPendingIcon show={pendingSortColumn === 'name'} />
               </SortableHeader>
               <TableHead className="w-[6.25rem]">보안 등급</TableHead>
               <TableHead className="w-[5rem]">태그</TableHead>
@@ -651,6 +677,7 @@ export default function DatasetListPage() {
                 onSort={() => toggleSort('createdAt')}
               >
                 생성일
+                <SortPendingIcon show={pendingSortColumn === 'createdAt'} />
               </SortableHeader>
               <TableHead className="w-[3.75rem]" />
             </TableRow>

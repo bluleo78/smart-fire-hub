@@ -47,22 +47,27 @@ describe('keepPreviousWhenOnlyPageChanged', () => {
     expect(other(prev, q3({ page: 0, search: '' }))).toBeUndefined();
   });
 
-  it('정렬(sortBy·sortDir)만 바뀌면 이전 데이터를 유지한다 — 스켈레톤 깜빡임 방지 (WD-1186)', () => {
-    const cb = keepPreviousWhenOnlyPageChanged<typeof prev>({
-      page: 0, size: 10, sortBy: 'name', sortDir: 'asc',
-    });
+  it('정렬 키를 ignoreKeys 로 주면 정렬(sortBy·sortDir)만 바뀌어도 이전 데이터를 유지한다 — 스켈레톤 깜빡임 방지 (WD-1186)', () => {
+    const cb = keepPreviousWhenOnlyPageChanged<typeof prev>(
+      { page: 0, size: 10, sortBy: 'name', sortDir: 'asc' },
+      { ignoreKeys: ['sortBy', 'sortDir'] },
+    );
     expect(cb(prev, q({ page: 0, size: 10 }))).toBe(prev);
   });
 
-  it('URL 이름 정렬(sort·order)도 같은 대상 집합으로 보고 이전 데이터를 유지한다 (WD-1186)', () => {
+  it('ignoreKeys 를 주지 않으면 정렬 키도 조회 조건으로 보고 이전 데이터를 버린다 (WD-1186 리뷰 후속)', () => {
+    // 무시할 키는 호출부가 고른다 — 헬퍼가 정렬 이름을 말없이 무시하지 않는다
     const cb = keepPreviousWhenOnlyPageChanged<typeof prev>({ page: 1, sort: 'name', order: 'desc' });
-    expect(cb(prev, q({ page: 0 }))).toBe(prev);
+    expect(cb(prev, q({ page: 0 }))).toBeUndefined();
+    const cb2 = keepPreviousWhenOnlyPageChanged<typeof prev>({ page: 0, sortBy: 'name', sortDir: 'asc' });
+    expect(cb2(prev, q({ page: 0 }))).toBeUndefined();
   });
 
-  it('정렬이 같아도 필터가 다르면 이전 데이터를 버린다 (WD-1186)', () => {
-    const cb = keepPreviousWhenOnlyPageChanged<typeof prev>({
-      page: 0, search: 'a', sortBy: 'name', sortDir: 'asc',
-    });
+  it('ignoreKeys 에 없는 키(필터)가 다르면 정렬이 같아도 이전 데이터를 버린다 (WD-1186)', () => {
+    const cb = keepPreviousWhenOnlyPageChanged<typeof prev>(
+      { page: 0, search: 'a', sortBy: 'name', sortDir: 'asc' },
+      { ignoreKeys: ['sortBy', 'sortDir'] },
+    );
     expect(cb(prev, q({ page: 0, search: 'b', sortBy: 'name', sortDir: 'asc' }))).toBeUndefined();
   });
 });
