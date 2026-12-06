@@ -10,13 +10,19 @@ import com.smartfirehub.pipeline.exception.PipelineNotFoundException;
 import com.smartfirehub.pipeline.exception.TriggerNotFoundException;
 import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.TenantRlsTestSupport;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.Collections;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import org.jooq.DSLContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -134,6 +140,55 @@ class TriggerServiceTest extends IntegrationTestBase {
     assertThat(response.id()).isNotNull();
     assertThat(response.triggerType()).isEqualTo("WEBHOOK");
     assertThat(response.config()).containsKey("webhookId");
+  }
+
+  /** 보이는 글자가 없는 시크릿(공백·전각 공백·제로폭 문자 등)은 저장하지 않고 "시크릿 없음"으로 처리한다(WD-1192). */
+  @ParameterizedTest
+  @ValueSource(strings = {"   ", "\u3000", "\u00a0", "\u200b", " \t "})
+  void createWebhookTrigger_blankSecret_storesNoSecret(String secret) {
+    TriggerResponse response =
+        triggerService.createTrigger(
+            pipelineId,
+            new CreateTriggerRequest(
+                "Webhook Blank", TriggerType.WEBHOOK, null, Map.of("secret", secret)),
+            testUserId);
+
+    assertThat(response.config().get("hasSecret")).isEqualTo(false);
+    String webhookId = (String) response.config().get("webhookId");
+    // 시크릿이 없으면 서명 없이도 모두 받는다.
+    assertThat(triggerService.verifyWebhookSignature(webhookId, "{\"hello\":\"world\"}", null))
+        .isTrue();
+  }
+
+  /** 보이는 글자가 있는 시크릿은 trim 하지 않고 받은 그대로 HMAC 키로 쓴다(WD-1192). */
+  @Test
+  void createWebhookTrigger_secretWithEdgeSpaces_keptAsIs() {
+    TriggerResponse response =
+        triggerService.createTrigger(
+            pipelineId,
+            new CreateTriggerRequest(
+                "Webhook Edge", TriggerType.WEBHOOK, null, Map.of("secret", " a ")),
+            testUserId);
+
+    assertThat(response.config().get("hasSecret")).isEqualTo(true);
+    String webhookId = (String) response.config().get("webhookId");
+    String body = "{\"hello\":\"world\"}";
+    assertThat(triggerService.verifyWebhookSignature(webhookId, body, hmacHex(" a ", body)))
+        .isTrue();
+    assertThat(triggerService.verifyWebhookSignature(webhookId, body, hmacHex("a", body)))
+        .isFalse();
+  }
+
+  /** 시험용 HMAC-SHA256 서명 계산 — "sha256=" + 소문자 16진. */
+  private static String hmacHex(String key, String body) {
+    try {
+      Mac mac = Mac.getInstance("HmacSHA256");
+      mac.init(new SecretKeySpec(key.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+      return "sha256="
+          + HexFormat.of().formatHex(mac.doFinal(body.getBytes(StandardCharsets.UTF_8)));
+    } catch (Exception e) {
+      throw new IllegalStateException(e);
+    }
   }
 
   @Test

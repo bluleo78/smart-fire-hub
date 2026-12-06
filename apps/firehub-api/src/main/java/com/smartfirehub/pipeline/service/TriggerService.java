@@ -6,6 +6,7 @@ import com.smartfirehub.global.security.MemberEligibility;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.global.util.DstAwareCron;
 import com.smartfirehub.global.util.IpCidr;
+import com.smartfirehub.global.validation.TextRules;
 import com.smartfirehub.pipeline.dto.*;
 import com.smartfirehub.pipeline.exception.CyclicTriggerDependencyException;
 import com.smartfirehub.pipeline.exception.PipelineNotFoundException;
@@ -257,13 +258,15 @@ public class TriggerService {
         processedConfig.remove(WEBHOOK_HAS_SECRET);
         String webhookId = UUID.randomUUID().toString();
         processedConfig.put("webhookId", webhookId);
-        // Encrypt secret if provided
+        // 공백·전각 공백·제로폭 문자뿐인 시크릿은 「시크릿 없음」으로 둔다(WD-1192) — 그대로 암호화하면 화면은 「시크릿 설정됨」으로
+        // 보호된 것처럼 안내하지만 누구나 짐작할 수 있는 키라 실제 보호가 없다.
+        // 보이는 글자가 있으면 trim 없이 받은 그대로 암호화한다(" a " 는 " a " 로 HMAC — 연동한 쪽의 키를 바꾸지 않게).
         Object secret = processedConfig.get("secret");
-        if (secret != null && !secret.toString().isEmpty()) {
+        if (secret != null && TextRules.hasText(secret.toString())) {
           String encrypted = webhookSecretCipher.encrypt(secret.toString());
           processedConfig.put(WEBHOOK_SECRET_ENCRYPTED, encrypted);
         }
-        // 빈 문자열이어도 평문 키는 저장하지 않는다.
+        // 비었거나 보이는 글자가 없어도 평문 키는 저장하지 않는다.
         processedConfig.remove(WEBHOOK_SECRET_PLAIN);
       }
       case DATASET_CHANGE -> {

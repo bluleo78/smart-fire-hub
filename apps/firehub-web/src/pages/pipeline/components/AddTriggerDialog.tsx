@@ -165,7 +165,9 @@ export function AddTriggerDialog({ open, onOpenChange, pipelineId }: AddTriggerD
         if (webhookId) {
           // 서버가 알려 준 시크릿 설정 여부도 함께 반영한다(WD-220) — 응답에는 암호문이 없다.
           const hasSecret = result.config?.hasSecret as boolean | undefined;
-          setConfig((prev) => ({ ...prev, webhookId, hasSecret }));
+          // WD-1192: 만든 뒤에는 입력한 시크릿을 화면 상태에서 지운다 — 설정 여부는 hasSecret 으로만 보이고(수정 창과 같다),
+          // 공백뿐이던 값의 ••• 가 「시크릿 없음」 옆에 남거나 평문 시크릿이 비활성 칸에 계속 남지 않게.
+          setConfig((prev) => ({ ...prev, webhookId, hasSecret, secret: '' }));
         }
       } else if (selectedType !== 'API') {
         handleClose();
