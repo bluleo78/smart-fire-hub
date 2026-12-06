@@ -119,10 +119,12 @@ test.describe('파이프라인 에디터 — 볼 수 없는 출력·입력 데�
 
     // 2-3: 입력 콤보박스 — 보이는 칩(공개 데이터셋) + 잠금 칩 1개, 잠금 칩에는 X 없음
     const inputCombo = page.getByRole('combobox', { name: '입력 데이터셋' });
-    const lockChip = inputCombo.getByTestId('dataset-restricted');
+    // 칩은 콤보박스 아래 선택 목록에 있다 (WD-1231)
+    const chipList = page.getByRole('list', { name: '선택한 데이터셋' });
+    const lockChip = chipList.getByTestId('dataset-restricted');
     await expect(lockChip).toHaveText('열람 권한 없음');
-    await expect(lockChip.locator('[role="button"]')).toHaveCount(0);
-    await expect(inputCombo).toContainText('공개 데이터셋');
+    await expect(lockChip.getByRole('button')).toHaveCount(0);
+    await expect(chipList).toContainText('공개 데이터셋');
 
     await outputSelect.scrollIntoViewIfNeeded();
     await page.screenshot({ path: `${SCREENSHOT_DIR}/pipeline-hidden-output.png` });
@@ -130,8 +132,8 @@ test.describe('파이프라인 에디터 — 볼 수 없는 출력·입력 데�
     await page.screenshot({ path: `${SCREENSHOT_DIR}/pipeline-hidden-input-chip.png` });
 
     // 보이는 입력 칩을 X 로 제거해도 숨김 입력 id 는 남는다
-    await inputCombo.getByRole('button').first().click();
-    await expect(inputCombo).not.toContainText('공개 데이터셋');
+    await chipList.getByRole('button', { name: '공개 데이터셋 선택 해제' }).click();
+    await expect(chipList).not.toContainText('공개 데이터셋');
     await expect(lockChip).toBeVisible(); // placeholder 대신 잠금 칩
 
     // 다른 필드(스텝 설명)만 고친다
@@ -200,9 +202,12 @@ test.describe('파이프라인 에디터 — 볼 수 없는 출력·입력 데�
     // 목록이 아직 오지 않았다 — 잠금 표시·안내문이 없어야 한다
     await expect(page.getByRole('combobox', { name: '출력 데이터셋' })).toBeVisible();
     await expect(page.getByTestId('dataset-restricted')).toHaveCount(0);
+    // 입력 값은 이미 있으므로 로딩 중에도 트리거는 「선택 안 됨」(placeholder)이 아니라 개수 요약을 보인다(WD-1231 리뷰).
+    // 기다리는 단언이면 로드가 끝나 통과해 버리므로, 아직 로딩 중인 지금 글을 한 번 읽어 비교한다.
+    expect(await page.getByRole('combobox', { name: '입력 데이터셋' }).innerText()).toMatch(/^데이터셋 \d+개 선택됨$/);
     await expect(page.getByText('이 출력 데이터셋을 볼 수 있는 권한이 없습니다.', { exact: false })).toHaveCount(0);
     // 로드 후에는 잠금 표시
-    await expect(page.getByRole('combobox', { name: '입력 데이터셋' }).getByTestId('dataset-restricted')).toBeVisible();
+    await expect(page.getByRole('list', { name: '선택한 데이터셋' }).getByTestId('dataset-restricted')).toBeVisible();
     await expect(page.getByRole('combobox', { name: '출력 데이터셋' })).toHaveText('열람 권한 없음');
   });
 
@@ -210,8 +215,8 @@ test.describe('파이프라인 에디터 — 볼 수 없는 출력·입력 데�
     await setupMocks(page, { inputDatasetIds: [HIDDEN_INPUT_ID, 79] });
     await openStep(page);
     const inputCombo = page.getByRole('combobox', { name: '입력 데이터셋' });
-    await expect(inputCombo.getByTestId('dataset-restricted')).toHaveText('열람 권한 없음 2개');
-    await expect(inputCombo).not.toContainText('데이터셋 선택'); // placeholder 대신 잠금 칩
+    await expect(page.getByRole('list', { name: '선택한 데이터셋' }).getByTestId('dataset-restricted')).toHaveText('열람 권한 없음 2개');
+    await expect(inputCombo).toHaveText('데이터셋 2개 선택됨'); // placeholder 대신 요약
   });
 
   test('AI 분류 스텝의 첫 입력이 숨김이면 "컬럼이 없습니다" 대신 볼 수 없음 안내', async ({ authenticatedPage: page }) => {

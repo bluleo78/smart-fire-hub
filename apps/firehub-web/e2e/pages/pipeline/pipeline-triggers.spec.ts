@@ -1230,7 +1230,7 @@ test.describe('파이프라인 트리거 탭', () => {
 
     const dialog = page.getByRole('dialog');
     const watch = dialog.getByRole('combobox', { name: '감시 대상 데이터셋' });
-    await expect(watch).toContainText('화재 이력');
+    await expect(dialog.getByRole('list', { name: '선택한 데이터셋' })).toContainText('화재 이력');
     await dialog.getByRole('button', { name: '화재 이력 선택 해제' }).click();
     await page.getByRole('button', { name: '저장' }).click();
 
@@ -1241,6 +1241,114 @@ test.describe('파이프라인 트리거 탭', () => {
     expect(describedBy).toBeTruthy();
     await expect(page.locator(`[id="${describedBy}"]`)).toHaveText('감시 대상 데이터셋을 선택하세요');
     expect(putCount).toBe(0);
+  });
+
+  /**
+   * 회귀 방지 테스트 (WD-1231): 다중 선택 칩과 「선택 해제」는 콤보박스 트리거 밖 목록에 있어야 한다.
+   * 예전엔 role=combobox 버튼 안에 칩·span role=button 이 중첩돼 보조기기가 해제 버튼을 따로 내놓지 못하고
+   * 콤보박스 값에 칩 글이 뭉쳐 읽혔다.
+   */
+  test.describe('감시 데이터셋 칩 (WD-1229 리뷰 후속 WD-1231)', () => {
+    /** 감시 대상 편집 창을 연다. 값 순서·목록 순서 모두 화재 이력이 첫 칩이 되게 잡는다. */
+    async function openWatchEdit(page: Page, datasetIds: number[], visibleIds: number[]) {
+      const existing = createTrigger({
+        id: 31,
+        name: '감시 트리거',
+        triggerType: 'DATASET_CHANGE',
+        config: { datasetIds, pollingIntervalSeconds: 60, debounceSeconds: 0 },
+      });
+      await setupTriggerTabMocks(page, { triggers: [existing] });
+      const all = [
+        { id: 42, name: '화재 이력', tableName: 'fire_history' },
+        { id: 43, name: '출동 기록', tableName: 'dispatch_log' },
+      ];
+      await mockApi(page, 'GET', '/api/v1/datasets', {
+        content: all.filter((d) => visibleIds.includes(d.id)),
+        page: 0,
+        size: 1000,
+        totalElements: visibleIds.length,
+        totalPages: 1,
+      });
+      const updateCapture = await mockApi(page, 'PUT', '/api/v1/pipelines/1/triggers/31', {}, { capture: true });
+      await gotoTriggerTab(page);
+      await page.getByRole('button').filter({ has: page.locator('.lucide-ellipsis') }).first().click();
+      await page.getByRole('menuitem', { name: '편집' }).click();
+      const dialog = page.getByRole('dialog');
+      return { dialog, watch: dialog.getByRole('combobox', { name: '감시 대상 데이터셋' }), updateCapture };
+    }
+
+    test('감시 데이터셋 칩의 선택 해제가 Tab 으로 닿고 콤보박스 이름·글에 칩이 섞이지 않는다 (WD-1231)', async ({
+      authenticatedPage: page,
+    }) => {
+      const { dialog, watch } = await openWatchEdit(page, [42, 43], [42, 43]);
+
+      // 콤보박스는 요약만 — 칩 이름·「선택 해제」가 섞이지 않는다
+      await expect(watch).toHaveText('데이터셋 2개 선택됨');
+      await expect(watch).not.toContainText('선택 해제');
+      // 칩은 이름 붙은 목록 안에 있다
+      const list = dialog.getByRole('list', { name: '선택한 데이터셋' });
+      await expect(list.getByRole('listitem')).toHaveCount(2);
+      // 해제 버튼은 콤보박스의 자손이 아니다
+      await expect(watch.getByRole('button')).toHaveCount(0);
+
+      // 콤보박스에서 Tab 한 번이면 첫 칩의 해제 버튼
+      await watch.focus();
+      await page.keyboard.press('Tab');
+      await expect(dialog.getByRole('button', { name: '화재 이력 선택 해제' })).toBeFocused();
+    });
+
+    test('키보드로 칩을 지우면 초점이 다음 칩, 마지막이면 콤보박스로 가고 저장 payload 에서 빠진다 (WD-1231)', async ({
+      authenticatedPage: page,
+    }) => {
+      const { dialog, watch, updateCapture } = await openWatchEdit(page, [42, 43], [42, 43]);
+      const list = dialog.getByRole('list', { name: '선택한 데이터셋' });
+
+      const first = dialog.getByRole('button', { name: '화재 이력 선택 해제' });
+      await first.focus();
+      await page.keyboard.press('Enter');
+      // 다음 칩(출동 기록)의 해제 버튼으로 초점
+      const second = dialog.getByRole('button', { name: '출동 기록 선택 해제' });
+      await expect(second).toBeFocused();
+      await expect(watch).toHaveText('데이터셋 1개 선택됨');
+
+      await page.keyboard.press('Enter');
+      // 마지막 칩이면 콤보박스로 — body 로 떨어지지 않는다
+      await expect(watch).toBeFocused();
+      await expect(watch).toHaveText('데이터셋 선택');
+      await expect(list).toHaveCount(0);
+
+      // 하나를 다시 골라 저장하면 payload 는 그 하나뿐
+      await watch.click();
+      await page.getByRole('option', { name: /출동 기록/ }).click();
+      await page.keyboard.press('Escape');
+      await expect(watch).toHaveText('데이터셋 1개 선택됨');
+      await dialog.getByRole('button', { name: '저장' }).click();
+      const req = await updateCapture.waitForRequest();
+      const payload = req.payload as { config: { datasetIds: number[] } };
+      expect(payload.config.datasetIds).toEqual([43]);
+    });
+
+    test('숨김 감시 대상이 섞여도 보이는 칩을 지우면 숨김 id 는 남는다 (WD-1231)', async ({
+      authenticatedPage: page,
+    }) => {
+      const { dialog, watch, updateCapture } = await openWatchEdit(page, [42, 77], [42]);
+      const list = dialog.getByRole('list', { name: '선택한 데이터셋' });
+
+      // 요약은 숨김을 포함한 전체 수, 잠금 칩은 목록 안에 있고 해제 버튼이 없다
+      await expect(watch).toHaveText('데이터셋 2개 선택됨');
+      const lockChip = list.getByTestId('dataset-restricted');
+      await expect(lockChip).toHaveText('열람 권한 없음');
+      await expect(lockChip.getByRole('button')).toHaveCount(0);
+
+      await dialog.getByRole('button', { name: '화재 이력 선택 해제' }).click();
+      // 보이는 칩이 없어도 잠금 칩이 남아 초점은 콤보박스로
+      await expect(watch).toBeFocused();
+      await expect(lockChip).toBeVisible();
+      await dialog.getByRole('button', { name: '저장' }).click();
+      const req = await updateCapture.waitForRequest();
+      const payload = req.payload as { config: { datasetIds: number[] } };
+      expect(payload.config.datasetIds).toEqual([77]);
+    });
   });
 
   test('스케줄 트리거 — 유효하지 않은 cron 표현식 입력 시 에러가 표시되고 생성이 차단된다', async ({
@@ -1795,11 +1903,12 @@ test.describe('파이프라인 트리거 탭', () => {
     await page.getByRole('button').filter({ has: page.locator('.lucide-ellipsis') }).first().click();
     await page.getByRole('menuitem', { name: '편집' }).click();
 
-    const watch = page.getByRole('dialog').getByRole('combobox', { name: '감시 대상 데이터셋' });
-    await expect(watch).toContainText('화재 이력');
-    const lockChip = watch.getByTestId('dataset-restricted');
+    // 칩·잠금 칩은 콤보박스가 아니라 그 아래 선택 목록에 있다 (WD-1231)
+    const chipList = page.getByRole('dialog').getByRole('list', { name: '선택한 데이터셋' });
+    await expect(chipList).toContainText('화재 이력');
+    const lockChip = chipList.getByTestId('dataset-restricted');
     await expect(lockChip).toHaveText('열람 권한 없음');
-    await expect(lockChip.locator('[role="button"]')).toHaveCount(0);
+    await expect(lockChip.getByRole('button')).toHaveCount(0);
 
     await page.getByRole('dialog').getByLabel('폴링 주기 (초)').fill('120');
     await page.getByRole('button', { name: '저장' }).click();
