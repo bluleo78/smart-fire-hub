@@ -729,6 +729,125 @@ test.describe('파이프라인 트리거 탭', () => {
     await expect(page.getByText('트리거 이름을 입력하세요')).toBeVisible();
   });
 
+  // WD-1225: 이름 오류가 입력칸·스크린리더에 연결되고 제출 실패 시 첫 오류 칸으로 포커스가 간다
+  test('트리거 생성 — 이름 비우고 만들면 이름 칸이 오류로 표시되고 문구와 연결되며 포커스가 간다 (WD-1225)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupTriggerTabMocks(page);
+    await gotoTriggerTab(page);
+    await page.getByRole('button', { name: /새 트리거/ }).click();
+    await page.getByRole('button', { name: /웹훅/ }).click();
+
+    // 검증에 막히면 생성 요청이 나가지 않는다 — 나중에 등록한 라우트가 먼저 잡으므로 fallback 으로 위 모킹에 넘긴다
+    let postCount = 0;
+    await page.route('**/api/v1/pipelines/1/triggers', async (route) => {
+      if (route.request().method() === 'POST') postCount += 1;
+      await route.fallback();
+    });
+
+    await page.getByRole('button', { name: '만들기' }).click();
+
+    const nameInput = page.locator('#trigger-name');
+    await expect(nameInput).toHaveAttribute('aria-invalid', 'true');
+    // 연결 id 값 자체를 고정한다(재시도 단언) — 문구 요소와 id 가 어긋나면 잡는다
+    await expect(nameInput).toHaveAttribute('aria-describedby', 'trigger-name-error');
+    await expect(page.locator('#trigger-name-error')).toHaveText('트리거 이름을 입력하세요');
+    await expect(nameInput).toBeFocused();
+    expect(postCount).toBe(0);
+  });
+
+  test('트리거 생성 — 같은 빈 이름으로 다시 만들면 포커스가 다시 이름 칸으로 간다 (WD-1225)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupTriggerTabMocks(page);
+    await gotoTriggerTab(page);
+    await page.getByRole('button', { name: /새 트리거/ }).click();
+    await page.getByRole('button', { name: /스케줄/ }).click();
+
+    const submit = page.getByRole('button', { name: '만들기' });
+    await submit.click();
+    await expect(page.locator('#trigger-name')).toBeFocused();
+
+    await submit.focus();
+    await expect(page.locator('#trigger-name')).not.toBeFocused();
+    await submit.click();
+    await expect(page.locator('#trigger-name')).toBeFocused();
+  });
+
+  test('트리거 생성 — 이름을 채우고 cron 만 틀리면 포커스가 Cron 칸으로 간다 (WD-1225)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupTriggerTabMocks(page);
+    await gotoTriggerTab(page);
+    await page.getByRole('button', { name: /새 트리거/ }).click();
+    await page.getByRole('button', { name: /스케줄/ }).click();
+
+    await page.locator('#trigger-name').fill('야간');
+    const cronInput = page.locator('input[placeholder*="* * *"]').first();
+    await cronInput.fill('not a cron');
+    await page.getByRole('button', { name: '만들기' }).click();
+
+    await expect(cronInput).toHaveAttribute('aria-invalid', 'true');
+    await expect(cronInput).toBeFocused();
+    await expect(page.locator('#trigger-name')).not.toHaveAttribute('aria-invalid', 'true');
+  });
+
+  test('트리거 생성 — 이름 오류 뒤 이름을 입력하면 오류 연결이 풀린다 (WD-1225)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupTriggerTabMocks(page);
+    await gotoTriggerTab(page);
+    await page.getByRole('button', { name: /새 트리거/ }).click();
+    await page.getByRole('button', { name: /웹훅/ }).click();
+
+    await page.getByRole('button', { name: '만들기' }).click();
+    const nameInput = page.locator('#trigger-name');
+    await expect(nameInput).toHaveAttribute('aria-invalid', 'true');
+
+    await nameInput.fill('웹훅1');
+    await expect(nameInput).not.toHaveAttribute('aria-invalid', 'true');
+    await expect(nameInput).not.toHaveAttribute('aria-describedby');
+  });
+
+  test('트리거 편집 — 이름을 지우고 저장하면 PUT 없이 이름 칸이 오류로 표시되고 포커스가 간다 (WD-1225)', async ({
+    authenticatedPage: page,
+  }) => {
+    const existing = createTrigger({
+      id: 5,
+      name: '기존 스케줄',
+      triggerType: 'SCHEDULE',
+      config: { cron: '0 9 * * *', timezone: 'Asia/Seoul', concurrencyPolicy: 'SKIP' },
+    });
+    await setupTriggerTabMocks(page, { triggers: [existing] });
+    // PUT 이 한 번이라도 나가면 센다 — 검증 오류인데 저장 요청이 나가면 안 된다
+    let putCount = 0;
+    await page.route('**/api/v1/pipelines/1/triggers/5', async (route) => {
+      if (route.request().method() === 'PUT') putCount += 1;
+      await route.fallback();
+    });
+    await gotoTriggerTab(page);
+
+    await expect(page.getByText('기존 스케줄')).toBeVisible();
+    await page.getByRole('button').filter({ has: page.locator('.lucide-ellipsis') }).first().click();
+    await page.getByRole('menuitem', { name: '편집' }).click();
+    await expect(page.getByRole('dialog').getByText('트리거 편집')).toBeVisible();
+
+    const nameInput = page.locator('#edit-trigger-name');
+    await nameInput.fill('');
+    await page.getByRole('button', { name: '저장' }).click();
+
+    await expect(nameInput).toHaveAttribute('aria-invalid', 'true');
+    // 연결 id 값 자체를 고정한다(재시도 단언) — 문구 요소와 id 가 어긋나면 잡는다
+    await expect(nameInput).toHaveAttribute('aria-describedby', 'edit-trigger-name-error');
+    await expect(page.locator('#edit-trigger-name-error')).toHaveText('트리거 이름을 입력하세요');
+    await expect(nameInput).toBeFocused();
+    expect(putCount).toBe(0);
+
+    await nameInput.fill('다시');
+    await expect(nameInput).not.toHaveAttribute('aria-invalid', 'true');
+    await expect(nameInput).not.toHaveAttribute('aria-describedby');
+  });
+
   test('API 트리거 추가 — 생성 후 one-time 토큰이 표시된다', async ({
     authenticatedPage: page,
   }) => {
