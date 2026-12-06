@@ -65,7 +65,9 @@ export default function ApiTriggerForm({
    * 두 줄로 렌더하면 같은 문구가 겹쳐 E2E 의 strict mode 매칭(getByText)이 깨지고 사용자도 두 번 읽어야 한다(WD-1193 자체 리뷰).
    * 제출 검증 오류가 먼저다 — 그 오류가 제출을 막고 있기 때문이다.
    */
-  const shownIpError = errors?.allowedIps || ipError;
+  // readOnly(생성 뒤 토큰 화면)에서는 고칠 수 없는 칸이라 오류 줄·aria 연결을 모두 숨긴다 — 이전에 낸 「추가」 오류가
+  // 잠긴 칸 아래에 빨간 채로 남지 않게 한다(WD-1201 리뷰 후속).
+  const shownIpError = readOnly ? '' : errors?.allowedIps || ipError;
   const shownIpErrorId = errors?.allowedIps ? allowedIpsErrorId : ipErrorId;
 
   const handleCopy = async (text: string) => {

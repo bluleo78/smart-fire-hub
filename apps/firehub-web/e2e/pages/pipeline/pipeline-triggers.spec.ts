@@ -920,8 +920,6 @@ test.describe('파이프라인 트리거 탭', () => {
       config: { allowedIps: ['10.0.0.0/8'], rawToken: 'api-token-lock' },
     });
     const createCapture = await mockApi(page, 'POST', '/api/v1/pipelines/1/triggers', created, { capture: true });
-    // 칩 클릭 후 수정 요청(PUT) 이 한 건도 나가지 않는지 함께 세기 위한 모킹
-    const putCapture = await mockApi(page, 'PUT', '/api/v1/pipelines/1/triggers/13', '', { capture: true });
 
     await gotoTriggerTab(page);
 
@@ -941,18 +939,50 @@ test.describe('파이프라인 트리거 탭', () => {
     await expect(page.getByPlaceholder('192.168.1.0/24')).toBeDisabled();
     await expect(page.getByRole('button', { name: '추가' })).toBeDisabled();
 
-    // 칩 클릭 전후로 나가는 요청 수를 세기 위한 스냅샷(생성 POST 1건은 이미 발생한 상태)
-    const postsAfterCreate = createCapture.requests.length;
+    // 잠금 3: 이미 붙은 칩은 삭제 표시(×)가 없는 읽기 전용 문구여야 한다 — 잠금이 풀려 있으면 「10.0.0.0/8 ×」 로 보인다
+    await expect(page.getByText('10.0.0.0/8', { exact: true })).toBeVisible();
+    await expect(page.getByText('10.0.0.0/8 ×')).toHaveCount(0);
 
-    // 잠금 3: 이미 붙은 칩을 눌러도 칩이 그대로 남아야 한다 — readOnly 일 땐 클릭 핸들러가 없다
-    await page.getByText('10.0.0.0/8').click();
-    await expect(page.getByText('10.0.0.0/8')).toBeVisible();
+    // 클릭해도 칩이 그대로 남는다(삭제 핸들러 없음)
+    await page.getByText('10.0.0.0/8', { exact: true }).click();
+    await expect(page.getByText('10.0.0.0/8', { exact: true })).toBeVisible();
+    expect(createCapture.requests).toHaveLength(1);
+  });
 
-    // 안전망 — 이 다이얼로그에서는 칩 클릭이 애초에 요청을 만들지 않고 로컬 상태만 바꾼다.
-    // 잠금의 실질 판별자는 위 칩 잔존 단언이다(잠금이 없으면 칩이 사라진다). 여기는 잠금이 깨져도
-    // 토큰 화면이 밖으로 쓰기를 시도하지 않는지 마지막으로 확인한다(생성 1건 외 0건).
-    expect(createCapture.requests.length - postsAfterCreate).toBe(0);
-    expect(putCapture.requests.length).toBe(0);
+  /**
+   * 회귀 방지 테스트 (WD-1201 리뷰 후속)
+   * 「추가」 로 낸 지역 오류(중복 IP)가 남은 채 만들면, 잠긴 토큰 화면 칸 아래에 빨간 오류가 남아 있었다.
+   * 이제 고칠 수 없는 칸이라 오류 줄과 aria-invalid 가 사라져야 한다.
+   */
+  test('API 트리거 추가 — 「추가」 오류를 낸 채 만들어도 잠긴 토큰 화면에는 오류가 남지 않는다 (WD-1201)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupTriggerTabMocks(page);
+    const created = createTrigger({
+      id: 13,
+      name: '오류 잔존 API 트리거',
+      triggerType: 'API',
+      config: { allowedIps: ['10.0.0.0/8'], rawToken: 'api-token-err' },
+    });
+    await mockApi(page, 'POST', '/api/v1/pipelines/1/triggers', created, { capture: true });
+
+    await gotoTriggerTab(page);
+    await page.getByRole('button', { name: /새 트리거/ }).click();
+    await page.getByRole('button', { name: /API.*외부 API/ }).click();
+    await page.getByLabel(/^이름/).fill('오류 잔존 API 트리거');
+    const ipInput = page.getByPlaceholder('192.168.1.0/24');
+    await ipInput.fill('10.0.0.0/8');
+    await page.getByRole('button', { name: '추가' }).click();
+    // 같은 IP 를 다시 「추가」 → 지역 오류
+    await ipInput.fill('10.0.0.0/8');
+    await page.getByRole('button', { name: '추가' }).click();
+    await expect(page.getByText('이미 추가된 IP입니다')).toBeVisible();
+    await page.getByRole('button', { name: '만들기' }).click();
+
+    await expect(page.getByText('이 토큰은 다시 볼 수 없습니다')).toBeVisible();
+    await expect(page.getByPlaceholder('192.168.1.0/24')).toBeDisabled();
+    await expect(page.getByText('이미 추가된 IP입니다')).toHaveCount(0);
+    await expect(page.getByPlaceholder('192.168.1.0/24')).not.toHaveAttribute('aria-invalid', 'true');
   });
 
   /**
