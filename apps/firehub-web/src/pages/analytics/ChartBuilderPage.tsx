@@ -750,6 +750,9 @@ export default function ChartBuilderPage() {
   // Form state
   const [selectedQueryId, setSelectedQueryId] = useState<number | null>(initialQueryId);
   const [chartType, setChartType] = useState<ChartType>('BAR');
+  // 사용자가 차트 타입 버튼을 직접 눌렀는지 — 새 차트에서 쿼리를 다시 실행해도 사용자가 고른 타입을
+  // 추천 타입으로 덮어쓰지 않기 위한 표식이다(WD-1212). 렌더에 쓰지 않으므로 state 가 아닌 ref 로 둔다.
+  const chartTypeUserPickedRef = useRef(false);
   // WD-832: 미리보기 「표로 보기」 토글 — 차트 종류를 바꿔도 유지한다(표·지도 종류에서는 버튼이 없고 렌더러도 view 를 무시한다)
   const [tableView, setTableView] = useState(false);
   const [config, setConfig] = useState<ChartConfig>({
@@ -945,20 +948,34 @@ export default function ChartBuilderPage() {
         `${result.truncated ? `상위 ${result.rows.length}행까지` : `${result.rows.length}행`} 로드됨 (${result.executionTimeMs}ms)`,
       );
 
-      // Auto-recommend chart type and config only for new charts
+      // 새 차트에서만 결과로 차트 타입·설정을 자동 구성한다.
       if (isNew) {
-        const recommended = recommendChartType(result.columns, result.rows);
-        setChartType(recommended);
-        setConfig(buildDefaultConfig(result.columns, result.rows, recommended));
+        if (!chartTypeUserPickedRef.current) {
+          // 사용자가 타입을 고르기 전 — 결과에 맞는 추천 타입과 기본 설정을 적용한다(첫 실행 동작).
+          const recommended = recommendChartType(result.columns, result.rows);
+          setChartType(recommended);
+          setConfig(buildDefaultConfig(result.columns, result.rows, recommended));
+        } else {
+          // 사용자가 직접 고른 타입은 재실행이 덮어쓰지 않는다(WD-1212). 다만 결과 컬럼(길이·순서 포함)이
+          // 이전과 달라졌다면 기존 축 설정이 새 결과에 없는 컬럼을 가리키므로, 고른 타입 기준으로 기본 설정만 다시 만든다.
+          const columnsChanged =
+            result.columns.length !== queryColumns.length ||
+            result.columns.some((col, i) => col !== queryColumns[i]);
+          if (columnsChanged) {
+            setConfig(buildDefaultConfig(result.columns, result.rows, chartType));
+          }
+        }
       }
     } catch (error) {
       handleApiError(error, '쿼리 실행에 실패했습니다.');
     }
-  }, [selectedQueryId, executeQuery, isNew]);
+  }, [selectedQueryId, executeQuery, isNew, chartType, queryColumns]);
 
   // When chartType changes, rebuild default config if we already have columns but config is empty
   // MAP ↔ 비MAP 전환 시 항상 config 리빌드 (렌더링 패러다임이 다름)
   const handleChartTypeChange = (type: ChartType) => {
+    // 사용자가 직접 고른 타입 — 이후 쿼리 재실행이 추천 타입으로 덮어쓰지 않게 표시한다(WD-1212)
+    chartTypeUserPickedRef.current = true;
     if (type !== chartType) markDirty();
     setChartType(type);
     const switchingToOrFromMap = type === 'MAP' || chartType === 'MAP';
