@@ -16,7 +16,6 @@ const RAW_H1_ALLOWED: Record<string, number> = {
   'components/PageHeading.tsx': 2, // 태그·props 타입
   'components/TruncatedTitle.tsx': 1, // as prop 타입
   // 빈 상태·404 안내
-  'components/ResourceNotFound.tsx': 1,
   'pages/NotFoundPage.tsx': 1,
   // 인증 화면(24px)
   'pages/LoginPage.tsx': 1,
