@@ -215,7 +215,9 @@ const ResultTable = memo(function ResultTable({ result }: ResultTableProps) {
     );
   }
 
-  if (result.columns.length === 0) {
+  // WD-1190: 컬럼이 없거나, SELECT 인데 0행이면 헤더만 있는 빈 표 대신 빈 상태 안내를 보인다.
+  // 서버는 0행이어도 컬럼명을 내려주므로 columns.length 만으로는 걸러지지 않는다.
+  if (result.columns.length === 0 || (result.queryType === 'SELECT' && result.rows.length === 0)) {
     return (
       <div className="rounded-md border p-4 text-center text-sm text-muted-foreground">
         {result.queryType === 'SELECT'
