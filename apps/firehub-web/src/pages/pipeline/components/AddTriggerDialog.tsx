@@ -323,6 +323,9 @@ export function AddTriggerDialog({ open, onOpenChange, pipelineId }: AddTriggerD
                 onIpInputChange={handleIpInputChange}
                 errors={validationErrors}
                 generatedToken={createdTrigger?.config?.rawToken as string | undefined}
+                // 생성 중(createTrigger.isPending)·생성 완료(createdTrigger) 동안 IP 제한 칸·「추가」·칩 삭제를 잠금 —
+                // 응답 전에 더한 값도, 토큰 화면에서 바꾼 값도 서버에 저장되지 않으므로 편집이 가능하면 착각을 부른다 (WD-1201)
+                readOnly={!!createdTrigger || createTrigger.isPending}
               />
             )}
             {selectedType === 'PIPELINE_CHAIN' && (
