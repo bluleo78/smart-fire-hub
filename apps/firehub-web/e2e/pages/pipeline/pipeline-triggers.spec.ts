@@ -820,6 +820,80 @@ test.describe('파이프라인 트리거 탭', () => {
     expect((req.payload as { config: { allowedIps: string[] } }).config.allowedIps).toEqual(['10.0.0.0/8']);
   });
 
+  /**
+   * 회귀 방지 테스트 (WD-1193)
+   * 편집 창의 IP 칸에 「추가」 없이 입력만 한 값도 PUT config.allowedIps 에 실려야 하고,
+   * 형식에 맞지 않는 값은 저장이 막혀 같은 오류 문구가 보여야 하고, 막힌 뒤 값을 고쳐 다시
+   * 저장하면 오류가 사라지고 새 값이 PUT 에 실린다(차단 → 수정 → 통과).
+   * 예전엔 EditTriggerDialog.validate() 에 API 분기가 없어 잘못된 값도 그대로 PUT 으로 넘어갔고,
+   * 입력만 한 값은 config 에 반영되지 않아 저장 후 칸과 목록이 어긋났다.
+   */
+  test('API 트리거 편집 — 입력만 한 값은 PUT 에 실리고, 형식 오류는 저장을 막는다 (WD-1193)', async ({
+    authenticatedPage: page,
+  }) => {
+    const existing = createTrigger({
+      id: 16,
+      name: 'IP 제한 없는 API 트리거',
+      triggerType: 'API',
+      config: {},
+    });
+    await setupTriggerTabMocks(page, { triggers: [existing] });
+
+    // PUT capture — ① 입력만 한 값이 payload 에 실리는지 검증한다
+    const updateCapture = await mockApi(page, 'PUT', '/api/v1/pipelines/1/triggers/16', '', { capture: true });
+    // PUT 호출 횟수 — ② 차단 검증용. 나중에 등록한 라우트가 먼저 잡으므로 fallback 으로 위 capture 로 흘려보낸다
+    let puts = 0;
+    await page.route('**/api/v1/pipelines/1/triggers/16', async (route) => {
+      if (route.request().method() === 'PUT') puts += 1;
+      return route.fallback();
+    });
+
+    await gotoTriggerTab(page);
+    await expect(page.getByText('IP 제한 없는 API 트리거')).toBeVisible();
+
+    // ① 입력만 한 값이 PUT 에 실린다 — allowedIps 없는(빈 config) 트리거를 편집
+    await page.getByRole('button').filter({ has: page.locator('.lucide-ellipsis') }).first().click();
+    await page.getByRole('menuitem', { name: '편집' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('IP 제한 (선택)').fill('10.0.0.0/8'); // 「추가」 누르지 않고 칸에만 입력
+    await dialog.getByRole('button', { name: '저장' }).click();
+
+    const req = await updateCapture.waitForRequest();
+    expect(req.payload).toMatchObject({ name: 'IP 제한 없는 API 트리거', config: { allowedIps: ['10.0.0.0/8'] } });
+    // 저장에 성공하면 편집 창이 닫힌다
+    await expect(dialog).not.toBeVisible();
+
+    // ② 다시 열어 잘못된 형식을 입력하면 오류가 보이고 저장(PUT)이 막힌다
+    const putsAfterFirstSave = puts;
+    await page.getByRole('button').filter({ has: page.locator('.lucide-ellipsis') }).first().click();
+    await page.getByRole('menuitem', { name: '편집' }).click();
+    const dialog2 = page.getByRole('dialog');
+    await dialog2.getByLabel('IP 제한 (선택)').fill('999.1.1.1');
+    await dialog2.getByRole('button', { name: '저장' }).click();
+
+    // 형식 오류 문구(IP_INPUT_ERROR 와 같은 문자열)가 보이고
+    await expect(
+      dialog2.getByText('올바른 IPv4 주소 또는 CIDR 표기법을 입력하세요 (예: 192.168.1.1 또는 10.0.0.0/24)'),
+    ).toBeVisible();
+    // PUT 은 한 건도 추가로 나가지 않았으며 편집 창도 그대로 열려 있어야 한다
+    expect(puts).toBe(putsAfterFirstSave);
+    await expect(dialog2.getByRole('button', { name: '저장' })).toBeVisible();
+
+    // ③ 막힌 뒤 값을 고쳐 다시 저장하면 오류가 사라지고 새 값이 PUT 에 실린다(차단 → 수정 → 통과) —
+    // 차단돼도 pendingIp 가 남아 재시도가 되는지, stale 오류가 입력 즉시 지워지는지(#638)를 함께 고정한다
+    await dialog2.getByLabel('IP 제한 (선택)').fill('10.0.0.0/8');
+    await expect(
+      dialog2.getByText('올바른 IPv4 주소 또는 CIDR 표기법을 입력하세요 (예: 192.168.1.1 또는 10.0.0.0/24)'),
+    ).not.toBeVisible(); // 고친 입력만으로 stale 오류가 즉시 사라진다
+    await dialog2.getByRole('button', { name: '저장' }).click();
+
+    // 재저장은 PUT 정확히 한 건으로 갈리고 payload 에 고친 값이 실린다
+    await expect.poll(() => updateCapture.requests.length).toBe(2);
+    expect(updateCapture.requests[1].payload).toMatchObject({ config: { allowedIps: ['10.0.0.0/8'] } });
+    expect(puts).toBe(putsAfterFirstSave + 1);
+    await expect(dialog2).not.toBeVisible();
+  });
+
   test('DATASET_CHANGE 트리거 추가 — 데이터셋 선택 없이 생성 시 에러가 표시된다', async ({
     authenticatedPage: page,
   }) => {
@@ -977,6 +1051,92 @@ test.describe('파이프라인 트리거 탭', () => {
     await page.getByRole('button', { name: '추가' }).click();
     await expect(page.getByText(/올바른 IPv4 주소 또는 CIDR/)).toBeVisible();
     await expect(page.getByText('192.168.1.0/33')).not.toBeVisible();
+  });
+
+  /**
+   * 회귀 방지 테스트 (WD-1193)
+   * IP 칸에 입력만 하고 「추가」를 누르지 않은 채 만들기를 누르면, 입력값이 제출에서 빠져
+   * allowedIps: [] 로 저장되던 결함. 생성 뒤에는 칸이 비고 칩이 남아야 한다.
+   */
+  test('API 트리거 추가 — 입력만 하고 만들면 입력값이 allowedIps 에 실려 저장된다 (WD-1193)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupTriggerTabMocks(page);
+
+    // 트리거 생성 API — payload 캡처 (응답 config 는 빈 목록이어도 클라이언트가 보낸 값을 검증한다)
+    const created = createTrigger({
+      id: 11,
+      name: 'IP미반영',
+      triggerType: 'API',
+      config: { allowedIps: [] },
+    });
+    const createCapture = await mockApi(
+      page,
+      'POST',
+      '/api/v1/pipelines/1/triggers',
+      created,
+      { capture: true },
+    );
+
+    await gotoTriggerTab(page);
+
+    await page.getByRole('button', { name: /새 트리거/ }).click();
+    await page.getByRole('button', { name: /API.*외부 API/ }).click();
+    await page.getByLabel(/^이름/).fill('IP미반영');
+    // 「추가」 누르지 않고 칸에만 입력 — 제출 시 반영되어야 한다 (WD-1193)
+    await page.getByLabel('IP 제한 (선택)').fill('10.0.0.0/8');
+    await page.getByRole('button', { name: '만들기' }).click();
+
+    // POST payload 검증 — 입력만 한 값이 allowedIps 에 실려야 한다
+    const req = await createCapture.waitForRequest();
+    expect(req.payload).toMatchObject({ config: { allowedIps: ['10.0.0.0/8'] } });
+
+    // 생성 뒤 칸이 비고 칩이 남는다
+    await expect(page.getByRole('dialog').getByText('10.0.0.0/8')).toBeVisible();
+    await expect(page.getByLabel('IP 제한 (선택)')).toHaveValue('');
+  });
+
+  /**
+   * 회귀 방지 테스트 (WD-1193)
+   * 칸에만 있는 IP 가 형식에 맞지 않으면 만들기가 막히고 같은 오류 문구가 보여야 한다.
+   * 예전엔 validate() 에 API 분기가 없어 잘못된 값도 그대로 POST 로 넘어갔다.
+   */
+  test('API 트리거 추가 — 잘못된 형식은 만들기가 차단되고 오류가 보인다 (WD-1193)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupTriggerTabMocks(page);
+
+    // POST 호출 횟수 카운트 — 검증이 새면 POST 가 한 번이라도 나가면 0건 단언이 깨진다
+    let posts = 0;
+    await page.route('**/api/v1/pipelines/1/triggers', async (route) => {
+      if (route.request().method() === 'POST') {
+        posts += 1;
+        return route.fulfill({
+          status: 201,
+          contentType: 'application/json',
+          body: JSON.stringify(createTrigger({ id: 99 })),
+        });
+      }
+      // GET 등 나머지는 먼저 등록된 모킹(mockApi)으로 흘려보낸다
+      return route.fallback();
+    });
+
+    await gotoTriggerTab(page);
+
+    await page.getByRole('button', { name: /새 트리거/ }).click();
+    await page.getByRole('button', { name: /API.*외부 API/ }).click();
+    await page.getByLabel(/^이름/).fill('잘못된IP');
+    await page.getByLabel('IP 제한 (선택)').fill('999.1.1.1');
+    await page.getByRole('button', { name: '만들기' }).click();
+
+    // 형식 오류 문구(IP_INPUT_ERROR 와 같은 문자열)가 보이고
+    await expect(
+      page.getByText('올바른 IPv4 주소 또는 CIDR 표기법을 입력하세요 (예: 192.168.1.1 또는 10.0.0.0/24)'),
+    ).toBeVisible();
+    // POST 가 한 번도 나가지 않았고
+    expect(posts).toBe(0);
+    // 다이얼로그는 그대로 열려 있어야 한다
+    await expect(page.getByRole('dialog').getByRole('heading', { name: '새 트리거' })).toBeVisible();
   });
 
   /**

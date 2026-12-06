@@ -7,29 +7,38 @@ import { InlineBanner } from '@/components/ui/inline-banner';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 
+import { ipFormatError } from './allowedIps';
+
 interface ApiTriggerFormProps {
   config: {
     /** API·AI 로 만든 트리거는 저장된 config 에 이 키가 없을 수 있다(WD-109) — 없으면 빈 목록으로 본다. */
     allowedIps?: string[];
   };
   onChange: (config: ApiTriggerFormProps['config']) => void;
+  /**
+   * IP 입력칸의 아직 목록에 넣지 않은 값(WD-1193). 제출 검증(validate)·제출 반영(flush)이 값을
+   * 봐야 하므로 지역 상태가 아니라 부모(AddTriggerDialog)의 상태를 여기로 받아 쓴다.
+   */
+  ipInput: string;
+  /** IP 입력칸 값 변경 통로 — 부모가 pendingIp 를 갱신하고 stale 오류를 지우는 데 쓴다(WD-1193). */
+  onIpInputChange: (value: string) => void;
   /** Set after creation to display the one-time token */
   generatedToken?: string;
   isEditMode?: boolean;
   errors?: Record<string, string>;
 }
 
-/**
- * IPv4 단독 주소 또는 IPv4 CIDR 표기법 검증 정규식.
- * 각 옥텟은 0~255, CIDR 프리픽스는 0~32만 허용.
- */
-const IP_CIDR_REGEX =
-  /^(25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)){3}(\/([0-9]|[12]\d|3[0-2]))?$/;
-
-export default function ApiTriggerForm({ config, onChange, generatedToken, isEditMode, errors }: ApiTriggerFormProps) {
+export default function ApiTriggerForm({
+  config,
+  onChange,
+  ipInput,
+  onIpInputChange,
+  generatedToken,
+  isEditMode,
+  errors,
+}: ApiTriggerFormProps) {
   const [copied, setCopied] = useState(false);
-  const [ipInput, setIpInput] = useState('');
-  // IP 입력 값이 유효하지 않을 때 표시할 에러 메시지
+  // IP 입력 값이 유효하지 않을 때 표시할 에러 메시지 — 「추가」 버튼 경로의 지역 오류라 prop 으로 올리지 않는다
   const [ipError, setIpError] = useState('');
   // 접근성: 라벨↔입력 연결용 id 접두사 (#432). 추가/수정 다이얼로그 양쪽에서 렌더되므로 useId.
   const baseId = useId();
@@ -43,6 +52,13 @@ export default function ApiTriggerForm({ config, onChange, generatedToken, isEdi
   // 예전엔 config.allowedIps.length 에서 바로 터져 편집 다이얼로그를 여는 순간 페이지 전체가 오류 화면이 됐다.
   // 서버도 키가 없으면 빈 목록(제한 없음)으로 해석한다(ExternalTriggerController).
   const allowedIps = config.allowedIps ?? [];
+  /*
+   * 부모 제출 검증 오류(errors.allowedIps)와 「추가」 버튼 지역 오류(ipError)는 같은 칸의 오류라 한 줄로만 보인다.
+   * 두 줄로 렌더하면 같은 문구가 겹쳐 E2E 의 strict mode 매칭(getByText)이 깨지고 사용자도 두 번 읽어야 한다(WD-1193 자체 리뷰).
+   * 제출 검증 오류가 먼저다 — 그 오류가 제출을 막고 있기 때문이다.
+   */
+  const shownIpError = errors?.allowedIps || ipError;
+  const shownIpErrorId = errors?.allowedIps ? allowedIpsErrorId : ipErrorId;
 
   const handleCopy = async (text: string) => {
     await navigator.clipboard.writeText(text);
@@ -54,9 +70,10 @@ export default function ApiTriggerForm({ config, onChange, generatedToken, isEdi
     const ip = ipInput.trim();
     if (!ip) return;
 
-    // IPv4 또는 IPv4/CIDR 형식 검증
-    if (!IP_CIDR_REGEX.test(ip)) {
-      setIpError('올바른 IPv4 주소 또는 CIDR 표기법을 입력하세요 (예: 192.168.1.1 또는 10.0.0.0/24)');
+    // IPv4 또는 IPv4/CIDR 형식 검증 — 제출 시점(validate)과 같은 ipFormatError 로 같은 문구를 쓴다(WD-1193)
+    const formatError = ipFormatError(ip);
+    if (formatError) {
+      setIpError(formatError);
       return;
     }
 
@@ -67,7 +84,8 @@ export default function ApiTriggerForm({ config, onChange, generatedToken, isEdi
 
     setIpError('');
     onChange({ ...config, allowedIps: [...allowedIps, ip] });
-    setIpInput('');
+    // 추가에 성공했으니 부모의 pending 값도 비운다 — 칸과 목록이 어긋나지 않게(WD-1193)
+    onIpInputChange('');
   };
 
   const handleRemoveIp = (ip: string) => {
@@ -143,20 +161,13 @@ export default function ApiTriggerForm({ config, onChange, generatedToken, isEdi
           <Input
             id={ipId}
             /* 도움말·형식 오류·서버 검증 오류를 조건부로 모두 연결한다 */
-            aria-describedby={
-              [
-                ipHelpId,
-                ipError ? ipErrorId : null,
-                errors?.allowedIps ? allowedIpsErrorId : null,
-              ]
-                .filter(Boolean)
-                .join(' ')
-            }
-            aria-invalid={!!ipError || !!errors?.allowedIps}
+            aria-describedby={[ipHelpId, shownIpError ? shownIpErrorId : null].filter(Boolean).join(' ')}
+            aria-invalid={!!shownIpError}
             value={ipInput}
             onChange={(e) => {
-              setIpInput(e.target.value);
-              // 입력값 변경 시 에러 초기화
+              // 값은 부모 상태로 — validate 가 제출 시 그 값을 봐야 한다(WD-1193)
+              onIpInputChange(e.target.value);
+              // 지역 ipError(추가 버튼 오류) 초기화 — 부모의 allowedIps 오류는 onIpInputChange 가 지운다
               if (ipError) setIpError('');
             }}
             placeholder="192.168.1.0/24"
@@ -171,9 +182,9 @@ export default function ApiTriggerForm({ config, onChange, generatedToken, isEdi
             추가
           </Button>
         </div>
-        {/* IP 형식 오류 메시지 */}
-        {ipError && (
-          <p id={ipErrorId} className="text-sm text-destructive">{ipError}</p>
+        {/* IP 오류 메시지 — 추가 버튼 지역 오류와 부모 제출 검증 오류를 한 줄로 합쳐 겹침을 막는다(WD-1193) */}
+        {shownIpError && (
+          <p id={shownIpErrorId} className="text-sm text-destructive">{shownIpError}</p>
         )}
         {allowedIps.length > 0 && (
           <div className="flex flex-wrap gap-1">
@@ -183,9 +194,6 @@ export default function ApiTriggerForm({ config, onChange, generatedToken, isEdi
               </Badge>
             ))}
           </div>
-        )}
-        {errors?.allowedIps && (
-          <p id={allowedIpsErrorId} className="text-sm text-destructive">{errors.allowedIps}</p>
         )}
       </div>
     </div>
