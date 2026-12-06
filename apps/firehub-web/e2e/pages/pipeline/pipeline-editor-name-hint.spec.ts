@@ -96,12 +96,24 @@ test.describe('파이프라인 에디터 이름 안내 (WD-812)', () => {
     expect(Math.round(box!.height)).toBe(56);
     // 상태 줄(미저장 표시·안내)이 여러 줄로 접혀 머리글 밖으로 넘치지 않는다 — 한 줄로 말줄임한다
     const hintBox = await page.locator('#pipeline-name-hint').boundingBox();
-    const dirtyBox = await page.getByText('미저장 변경사항').boundingBox();
+    // 좁은 화면에서는 미저장 표시가 점(●)만 보이고 전체 문구는 sr-only 로 남는다 — 이름 칸 폭을 지키기 위해(WD-1224 후속)
+    await expect(page.getByTestId('pipeline-dirty-dot')).toBeVisible();
+    await expect(page.getByText('미저장 변경사항')).toHaveClass(/max-sm:sr-only/);
+    // 안내는 최소 폭(3rem)을 지켜 0 폭으로 사라지지 않는다 — 이름이 빈 상태라 좁은 폭은 안내에 먼저 준다
+    expect(hintBox!.width).toBeGreaterThanOrEqual(47);
     expect(hintBox!.height).toBeLessThanOrEqual(20);
-    expect(dirtyBox!.height).toBeLessThanOrEqual(20);
     expect(hintBox!.y + hintBox!.height).toBeLessThanOrEqual(box!.y + box!.height);
     const saveBox = await page.getByRole('button', { name: '저장', exact: true }).boundingBox();
     expect(saveBox!.x + saveBox!.width).toBeLessThanOrEqual(375);
+
+    // 이름을 넣어 안내가 사라지면(미저장만) 점이 잘리지 않고 다 보이며, 이름 칸이 쓸 만한 폭(64px 이상)을 얻는다(WD-1224 후속)
+    await nameInput.fill('확인 이름');
+    await expect(page.getByText(HINT)).toBeHidden();
+    const dot = page.getByTestId('pipeline-dirty-dot');
+    const dotBox = (await dot.boundingBox())!;
+    const statusBox = (await dot.locator('xpath=../..').boundingBox())!;
+    expect(dotBox.x + dotBox.width).toBeLessThanOrEqual(statusBox.x + statusBox.width + 0.5);
+    expect((await nameInput.boundingBox())!.width).toBeGreaterThanOrEqual(64);
   });
 
   test('기존 파이프라인 보기 모드에는 안내도 필수 표시도 없다', async ({ authenticatedPage: page }) => {
@@ -206,46 +218,72 @@ test.describe('파이프라인 에디터 이름 안내 (WD-812)', () => {
     await expect(dialog).toHaveAccessibleDescription(/파이프라인 이름을 입력하세요/);
   });
 
-  // WD-1224 — 이름 칸(h-8 32px)이 같은 줄 버튼(36px)보다 낮아 어긋나던 높이를 36px 로 맞춘 것을 고정한다
-  test('편집 머리글: 이름 칸 높이가 같은 줄 저장 버튼과 같다 (WD-1224)', async ({
-    authenticatedPage: page,
-  }) => {
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await mockNewEditor(page);
-    await page.goto('/pipelines/new');
-
+  // WD-1224 — 이름 칸이 같은 줄 버튼과 높이(36px)·세로 위치까지 맞는지 본다. 리뷰 후속: 예전엔 상태 줄(미저장·안내)이
+  // 보이는 동안 이름 열이 통째로 가운데 정렬돼 이름 칸이 버튼보다 약 8px 위에 놓였다 — 높이만 보면 못 잡아 y 도 단언한다.
+  async function expectNameAlignedWithSave(page: import('@playwright/test').Page) {
     const nameInput = page.getByRole('textbox', { name: '파이프라인 이름' });
-    await nameInput.fill('새 파이프라인');
-
     const nameBox = (await nameInput.boundingBox())!;
     const saveBox = (await page.getByRole('button', { name: '저장', exact: true }).boundingBox())!;
     expect(Math.round(nameBox.height)).toBe(36);
     expect(Math.round(nameBox.height)).toBe(Math.round(saveBox.height));
+    // 위쪽 선이 1px 안에서 같다 — 높이가 같으니 아래쪽 선·세로 가운데도 함께 맞는다
+    expect(Math.abs(nameBox.y - saveBox.y)).toBeLessThanOrEqual(1);
+    return { nameBox, saveBox };
+  }
+
+  test('편집 머리글: 저장된 파이프라인 수정 진입 직후 이름 칸이 저장 버튼과 높이·세로 위치가 같다 (WD-1224)', async ({
+    authenticatedPage: page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await setupPipelineEditorMocks(page, 1);
+    await page.goto('/pipelines/1');
+    await page.getByRole('button', { name: '수정', exact: true }).click();
+    await expect(page.getByRole('textbox', { name: '파이프라인 이름' })).toBeVisible();
+    // 손대지 않아 상태 줄이 없는 상태
+    await expect(page.getByText('미저장 변경사항')).toHaveCount(0);
+    await expectNameAlignedWithSave(page);
   });
 
-  test('편집 머리글: 가장 긴 상태에서도 36px 이름 칸과 상태 줄이 56px 머리글 안에 있다 (WD-1224)', async ({
+  test('편집 머리글: 이름을 고쳐 「미저장 변경사항」이 보여도 이름 칸이 저장 버튼과 같은 줄에 맞는다 (WD-1224)', async ({
     authenticatedPage: page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await mockNewEditor(page);
     await page.goto('/pipelines/new');
-
-    const nameInput = page.getByRole('textbox', { name: '파이프라인 이름' });
-    // 공백만 넣어 「미저장 변경사항 · 안내」가 함께 보이는 가장 긴 상태를 만든다
-    await nameInput.fill('   ');
-    await expect(page.getByText(HINT)).toBeVisible();
-
-    const header = page.locator('header').filter({ has: nameInput });
-    const headerBox = (await header.boundingBox())!;
-    const nameBox = (await nameInput.boundingBox())!;
-    const hintBox = (await page.locator('#pipeline-name-hint').boundingBox())!;
-    expect(Math.round(nameBox.height)).toBe(36);
-    // 머리글은 h-14 고정이라 높이 단언만으로는 넘침을 못 잡는다 — 아래 위치 단언이 실제 넘침 검사다
-    expect(Math.round(headerBox.height)).toBe(56);
-    // 이름 칸과 상태 줄 모두 머리글 세로 범위 안에 있고, 상태 줄은 이름 칸 아래에 놓인다.
-    // 아래쪽은 1px border-b 를 뺀 안쪽과 비교한다 — 상태 줄이 테두리 위로 겹쳐도 통과하지 않게
-    expect(nameBox.y).toBeGreaterThanOrEqual(headerBox.y);
-    expect(hintBox.y + hintBox.height).toBeLessThanOrEqual(headerBox.y + headerBox.height - 1);
-    expect(hintBox.y).toBeGreaterThanOrEqual(nameBox.y + nameBox.height - 1);
+    await page.getByRole('textbox', { name: '파이프라인 이름' }).fill('새 파이프라인');
+    await expect(page.getByText('미저장 변경사항')).toBeVisible();
+    const { nameBox } = await expectNameAlignedWithSave(page);
+    // 상태 줄은 이름 칸 오른쪽 같은 줄에 놓인다
+    const dirtyBox = (await page.getByText('미저장 변경사항').boundingBox())!;
+    expect(dirtyBox.x).toBeGreaterThanOrEqual(nameBox.x + nameBox.width);
+    expect(dirtyBox.y).toBeGreaterThanOrEqual(nameBox.y);
+    expect(dirtyBox.y + dirtyBox.height).toBeLessThanOrEqual(nameBox.y + nameBox.height);
   });
+
+  for (const width of [1440, 375]) {
+    test(`편집 머리글(${width}px): 가장 긴 상태에서도 이름 칸이 버튼과 맞고 상태 줄이 56px 머리글 안에 있다 (WD-1224)`, async ({
+      authenticatedPage: page,
+    }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await mockNewEditor(page);
+      await page.goto('/pipelines/new');
+      const nameInput = page.getByRole('textbox', { name: '파이프라인 이름' });
+      // 공백만 넣어 「미저장 변경사항 · 안내」가 함께 보이는 가장 긴 상태를 만든다
+      await nameInput.fill('   ');
+      await expect(page.getByText(HINT)).toBeVisible();
+
+      await expectNameAlignedWithSave(page);
+      const header = page.locator('header').filter({ has: nameInput });
+      const headerBox = (await header.boundingBox())!;
+      const hintBox = (await page.locator('#pipeline-name-hint').boundingBox())!;
+      // 머리글은 h-14 고정이라 높이 단언만으로는 넘침을 못 잡는다 — 아래 위치 단언이 실제 넘침 검사다
+      expect(Math.round(headerBox.height)).toBe(56);
+      // 상태 줄은 1px border-b 를 뺀 머리글 안쪽에 들어간다
+      expect(hintBox.y).toBeGreaterThanOrEqual(headerBox.y);
+      expect(hintBox.y + hintBox.height).toBeLessThanOrEqual(headerBox.y + headerBox.height - 1);
+      // 저장 버튼은 화면 안에 남는다
+      const saveBox = (await page.getByRole('button', { name: '저장', exact: true }).boundingBox())!;
+      expect(saveBox.x + saveBox.width).toBeLessThanOrEqual(width);
+    });
+  }
 });

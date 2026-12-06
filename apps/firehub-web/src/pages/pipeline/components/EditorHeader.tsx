@@ -19,6 +19,7 @@ import { Input } from '@/components/ui/input';
 import { usePipelinePermissions } from '@/hooks/queries/usePipelines';
 import { useEditModeFocus } from '@/hooks/useEditModeFocus';
 import { syncOverflowTitle } from '@/lib/overflow-title';
+import { cn } from '@/lib/utils';
 
 import type { EditorAction,PipelineEditorState } from '../hooks/usePipelineEditor';
 import { isPipelineNameBlank, PIPELINE_NAME_REQUIRED_MESSAGE } from '../hooks/usePipelineValidation';
@@ -122,7 +123,10 @@ export function EditorHeader({
         ref={(el) => {
           editRegionRef.current = el;
         }}
-        className="flex min-w-0 flex-col justify-center"
+        // 이름 칸과 상태 줄(미저장·이름 안내)을 한 줄에 나란히 둔다(WD-1224 리뷰 후속). 예전엔 상태 줄을 이름 칸 아래에
+        // 쌓은 열을 통째로 가운데 정렬해, 상태 줄이 보이는 동안 이름 칸이 같은 줄 버튼보다 약 8px 위에 놓였다.
+        // 56px 머리글에서 36px 칸 아래 남는 자리는 9px 라 12px 글자 줄을 칸 밑에 둘 수 없다 — 그래서 옆으로 옮긴다.
+        className="flex min-w-0 items-center gap-2"
       >
         {readOnly ? (
           // 긴 이름은 400px 에서 말줄임되고, 잘렸을 때만 title 로 전체 이름을 보인다(WD-663, WD-517 원칙)
@@ -169,24 +173,38 @@ export function EditorHeader({
           </div>
         )}
         {(showNameHint || state.isDirty) && (
-          // 머리글이 56px 라 두 줄이 겹치면 넘치므로 한 줄에 모은다(WD-812). 이름이 비어도 편집 중이면
-          // 「미저장 변경사항」을 잃지 않게 표시를 앞에, 이름 안내를 뒤에 함께 그린다.
+          // 상태 표시는 이름 칸 오른쪽 같은 줄에 둔다(WD-1224 리뷰 후속 — 이름 칸이 버튼과 같은 세로 위치에 오게).
+          // 이름이 비어도 편집 중이면 「미저장 변경사항」을 잃지 않게 표시를 앞에, 이름 안내를 뒤에 함께 그린다(WD-812).
           // aria-describedby 는 안내 글자만 가리키도록 안내를 자기 span(id)에 둔다.
-          // 좁은 화면(375px)에서는 이 줄이 여러 줄로 접혀 머리글 밖으로 넘쳤다(WD-812 반려 참고) — 줄바꿈을 막고
-          // 「미저장 변경사항」은 그대로 둔 채 안내만 말줄임한다. 스크린리더는 aria-describedby 로 안내 전체를 읽는다.
-          <span className="text-xs text-muted-foreground flex min-w-0 items-center gap-1 overflow-hidden whitespace-nowrap px-2">
+          // 좁은 화면(375px)에서 여러 줄로 접히면 머리글 밖으로 넘치므로(WD-812 반려 참고) 줄바꿈을 막고
+          // 안내만 말줄임한다(최소 폭은 남긴다). 스크린리더는 aria-describedby 로 안내 전체를 읽는다.
+          // 바깥 줄의 최소 폭을 상태에 맞춰 둔다 — 0 까지 줄면 점(●)이 반쯤 잘리고(라이브 375px), 최소 폭을 두지 않으면
+          // 안내 글자 전체 폭이 최소가 되어 이름 칸이 20px 안팎으로 눌린다. 점만이면 0.75rem, 안내가 있으면 점 + 안내 3rem.
+          <span
+            className={cn(
+              'text-xs text-muted-foreground flex items-center gap-1 overflow-hidden whitespace-nowrap',
+              showNameHint ? 'min-w-16' : 'min-w-3',
+            )}
+          >
             {state.isDirty && (
-              <span className="shrink-0">
-                <span className="text-muted-foreground">●</span> 미저장 변경사항
+              // 좁은 화면(sm 미만)에서는 점(●)만 보이고 「미저장 변경사항」은 sr-only 로 남긴다 — 375px 머리글에서 이름 칸과
+              // 상태 표시가 나눠 쓸 폭이 120px 안팎이라, 글자를 두면 이름 칸이 30~60px 로 눌린다(라이브 실측).
+              // 점은 편집기 탭의 「저장 안 됨」 관례이고 title 로 전체 뜻을 보이며, 스크린리더는 전체 문구를 그대로 읽는다.
+              <span className="shrink-0" title="미저장 변경사항">
+                <span className="text-muted-foreground" aria-hidden="true" data-testid="pipeline-dirty-dot">
+                  ●
+                </span>
+                <span className="max-sm:sr-only">{' '}미저장 변경사항</span>
               </span>
             )}
             {state.isDirty && showNameHint && (
-              <span aria-hidden="true" className="shrink-0">
+              <span aria-hidden="true" className="shrink-0 max-sm:hidden">
                 ·
               </span>
             )}
             {showNameHint && (
-              <span id="pipeline-name-hint" className="min-w-0 truncate">
+              // 좁은 화면에서는 말줄임되므로 최소 폭(3rem)을 두어 0폭으로 사라지지 않게 하고, title 로 전체 문구를 보인다
+              <span id="pipeline-name-hint" title={PIPELINE_NAME_REQUIRED_MESSAGE} className="min-w-12 truncate">
                 {PIPELINE_NAME_REQUIRED_MESSAGE}
               </span>
             )}
