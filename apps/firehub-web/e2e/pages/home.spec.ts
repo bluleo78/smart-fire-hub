@@ -356,27 +356,46 @@ test.describe('홈 페이지', () => {
   });
 
   // WD-1205 반려: 총계와 구분점은 한 묶음 — 좁은 폭(320px)에서 점이 줄 머리에 혼자 오지 않고 총계와 같은 줄에 있다
+  // 리뷰 후속: 작은 숫자로는 요약 줄이 줄을 바꾸지 않아 묶음이 없어도 통과했다 — 세 자리 숫자(WD-574 시험과 같은 목)로
+  // 요약 줄이 꼭 줄을 바꾸게 한다. 다만 지금 배치는 배지가 모두 점 뒤에 와서 줄이 총계와 점 사이에서 끊기는 폭이 없다
+  // (300~640px 를 4px 씩 재 봐도 묶음을 풀든 nowrap 을 빼든 점은 늘 총계 옆) — 그래서 배치 측정만으로는 묶음이 빠진 것을
+  // 잡지 못하므로, 총계와 점이 nowrap 인 한 부모 안에 있는지 마크업으로도 본다(nowrap 을 빼거나 묶음을 풀면 실패한다).
   test('건강 상태바 좁은 폭에서도 구분점은 총계와 같은 줄에 붙어 있다 (WD-1205)', async ({ authenticatedPage: page }) => {
     await mockApi(page, 'GET', '/api/v1/dashboard/health', {
-      pipelineHealth: { total: 5, healthy: 3, failing: 1, running: 0, disabled: 1, trend: [1, 1, 2, 1, 2, 1, 1] },
-      datasetHealth: { total: 3, fresh: 2, stale: 0, empty: 2, trend: [0, 0, 0, 0, 0, 0, 3] },
+      pipelineHealth: { total: 480, healthy: 120, failing: 120, running: 120, disabled: 120, trend: [1, 2, 3, 4, 5, 6, 7] },
+      datasetHealth: { total: 375, fresh: 124, stale: 124, empty: 127, trend: [1, 2, 3, 4, 5, 6, 7] },
     });
     await mockApi(page, 'GET', '/api/v1/dashboard/attention', []);
     await page.setViewportSize({ width: 320, height: 800 });
     await page.goto('/');
 
     const region = page.getByRole('region', { name: '시스템 건강 상태' });
-    for (const [metric, total] of [
-      ['파이프라인', '5개'],
-      ['데이터셋', '3개'],
+    // 줄이 끊기는 자리는 글자 폭에 달렸다 — 글꼴이 다 불러와진 뒤 잰다
+    await expect(region.getByText('120 비활성', { exact: true })).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    for (const [metric, total, lastBadge] of [
+      ['파이프라인', '480개', '120 비활성'],
+      ['데이터셋', '375개', '124 최신'],
     ] as const) {
       const btn = region.getByRole('button', { name: new RegExp(`^${metric} ${total}`) });
-      const totalBox = await btn.getByText(total, { exact: true }).boundingBox();
-      const dotBox = await btn.getByText('·', { exact: true }).boundingBox();
-      expect(totalBox && dotBox).toBeTruthy();
+      const totalEl = btn.getByText(total, { exact: true });
+      const dotEl = btn.getByText('·', { exact: true });
+      const totalBox = await totalEl.boundingBox();
+      const dotBox = await dotEl.boundingBox();
+      const lastBox = await btn.getByText(lastBadge, { exact: true }).boundingBox();
+      expect(totalBox && dotBox && lastBox).toBeTruthy();
+      // 요약 줄이 실제로 줄을 바꾼 상태에서 잰다 — 마지막 배지가 총계보다 아래 줄에 있다
+      expect(lastBox!.y).toBeGreaterThan(totalBox!.y + totalBox!.height / 2);
       // 같은 줄 — 세로 위치가 겹치고 점이 총계 오른쪽에 있다
       expect(Math.abs(totalBox!.y - dotBox!.y)).toBeLessThan(totalBox!.height);
       expect(dotBox!.x).toBeGreaterThan(totalBox!.x);
+      // 마크업 검사(위 배치 측정이 못 잡는 회귀를 막는다): 총계와 점은 줄을 바꾸지 않는 한 묶음 —
+      // 총계의 부모 안에 점이 있고 그 부모의 white-space 가 nowrap 이다. 묶는 방법을 바꾸면 이 단언도 함께 고친다.
+      const group = await totalEl.locator('..').evaluate((parent) => ({
+        hasDot: Array.from(parent.children).some((c) => c.textContent === '·'),
+        whiteSpace: getComputedStyle(parent).whiteSpace,
+      }));
+      expect(group).toEqual({ hasDot: true, whiteSpace: 'nowrap' });
     }
   });
 
