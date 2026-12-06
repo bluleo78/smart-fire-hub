@@ -73,7 +73,7 @@ export function applyServerFieldErrors<T extends FieldValues>(
   error: unknown,
   setError: UseFormSetError<T>,
   knownFields: readonly FieldPath<T>[],
-  options?: { shouldFocus?: boolean; dropFields?: readonly FieldPath<T>[] },
+  options?: { shouldFocus?: boolean; dropFields?: readonly string[] },
 ): string | undefined {
   const fieldErrors = serverFieldErrors(error);
   if (!fieldErrors) return undefined;
