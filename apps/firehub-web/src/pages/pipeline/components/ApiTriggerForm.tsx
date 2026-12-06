@@ -16,6 +16,13 @@ interface ApiTriggerFormProps {
   /** Set after creation to display the one-time token */
   generatedToken?: string;
   isEditMode?: boolean;
+  /**
+   * true 면 IP 제한 입력·「추가」·칩 삭제를 잠가 읽기 전용으로 만든다.
+   * 트리거 생성 직후 토큰 화면처럼 바뀐 값이 저장되지 않는 상황에서 편집을 막기 위한 용도이며,
+   * isEditMode(편집 창 여부)와는 무관하게 별도로 전달받는다 — 편집 창의 IP 편집은 살려야 한다.
+   * 기본 false: 호출처가 안 주면 지금 동작 그대로.
+   */
+  readOnly?: boolean;
   errors?: Record<string, string>;
 }
 
@@ -26,7 +33,7 @@ interface ApiTriggerFormProps {
 const IP_CIDR_REGEX =
   /^(25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)){3}(\/([0-9]|[12]\d|3[0-2]))?$/;
 
-export default function ApiTriggerForm({ config, onChange, generatedToken, isEditMode, errors }: ApiTriggerFormProps) {
+export default function ApiTriggerForm({ config, onChange, generatedToken, isEditMode, readOnly = false, errors }: ApiTriggerFormProps) {
   const [copied, setCopied] = useState(false);
   const [ipInput, setIpInput] = useState('');
   // IP 입력 값이 유효하지 않을 때 표시할 에러 메시지
@@ -153,6 +160,8 @@ export default function ApiTriggerForm({ config, onChange, generatedToken, isEdi
                 .join(' ')
             }
             aria-invalid={!!ipError || !!errors?.allowedIps}
+            /* readOnly 일 때 입력 자체를 막는다(값이 저장되지 않는 화면에서의 편집 차단) */
+            disabled={readOnly}
             value={ipInput}
             onChange={(e) => {
               setIpInput(e.target.value);
@@ -167,7 +176,8 @@ export default function ApiTriggerForm({ config, onChange, generatedToken, isEdi
               }
             }}
           />
-          <Button type="button" variant="outline" onClick={handleAddIp}>
+          {/* readOnly 일 때 추가 버튼도 막는다 — 입력과 짝을 이뤄 IP 변경을 전면 차단 */}
+          <Button type="button" variant="outline" onClick={handleAddIp} disabled={readOnly}>
             추가
           </Button>
         </div>
@@ -178,8 +188,14 @@ export default function ApiTriggerForm({ config, onChange, generatedToken, isEdi
         {allowedIps.length > 0 && (
           <div className="flex flex-wrap gap-1">
             {allowedIps.map((ip) => (
-              <Badge key={ip} variant="secondary" className="cursor-pointer" onClick={() => handleRemoveIp(ip)}>
-                {ip} &times;
+              <Badge
+                key={ip}
+                variant="secondary"
+                /* readOnly 면 삭제 클릭을 막고, 실제로 눌러도 안 되는 칩에는 제거 표시(×)와 클릭 커서도 뺀다 */
+                className={readOnly ? undefined : 'cursor-pointer'}
+                onClick={readOnly ? undefined : () => handleRemoveIp(ip)}
+              >
+                {readOnly ? ip : `${ip} ×`}
               </Badge>
             ))}
           </div>

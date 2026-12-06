@@ -722,6 +722,60 @@ test.describe('파이프라인 트리거 탭', () => {
   });
 
   /**
+   * 회귀 방지 테스트 (WD-1201)
+   * 트리거 생성 직후 토큰 화면에서 IP 제한이 편집 가능하면, 바뀐 값은 서버에 저장되지 않는데
+   * 사용자는 저장된 것으로 착각한다. 생성 완료(createdTrigger) 상태에서
+   * IP 입력 칸·「추가」 버튼·칩 삭제가 모두 잠기는지 검증한다.
+   */
+  test('API 트리거 추가 — 생성 후 IP 제한 칸·추가·칩 삭제가 잠긴다 (WD-1201)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupTriggerTabMocks(page);
+
+    // API 트리거 생성 응답 — one-time 토큰과 이미 설정된 IP 를 함께 돌려준다
+    const created = createTrigger({
+      id: 13,
+      name: 'IP 잠금 API 트리거',
+      triggerType: 'API',
+      config: { allowedIps: ['10.0.0.0/8'], rawToken: 'api-token-lock' },
+    });
+    const createCapture = await mockApi(page, 'POST', '/api/v1/pipelines/1/triggers', created, { capture: true });
+    // 칩 클릭 후 수정 요청(PUT) 이 한 건도 나가지 않는지 함께 세기 위한 모킹
+    const putCapture = await mockApi(page, 'PUT', '/api/v1/pipelines/1/triggers/13', '', { capture: true });
+
+    await gotoTriggerTab(page);
+
+    // 새 트리거 → API 유형 선택 → 이름 입력 → IP 추가 → 만들기
+    await page.getByRole('button', { name: /새 트리거/ }).click();
+    await page.getByRole('button', { name: /API.*외부 API/ }).click();
+    await page.getByLabel(/^이름/).fill('IP 잠금 API 트리거');
+    await page.getByPlaceholder('192.168.1.0/24').fill('10.0.0.0/8');
+    await page.getByRole('button', { name: '추가' }).click();
+    await expect(page.getByText('10.0.0.0/8')).toBeVisible();
+    await page.getByRole('button', { name: '만들기' }).click();
+
+    // 토큰 화면에 진입했는지 먼저 확인한다 — 잠금 단언이 뜻하지 않은 화면에서 돌지 않게
+    await expect(page.getByText('이 토큰은 다시 볼 수 없습니다')).toBeVisible();
+
+    // 잠금 1·2: 생성 후에는 IP 입력 칸과 「추가」 버튼이 비활성화되어야 한다
+    await expect(page.getByPlaceholder('192.168.1.0/24')).toBeDisabled();
+    await expect(page.getByRole('button', { name: '추가' })).toBeDisabled();
+
+    // 칩 클릭 전후로 나가는 요청 수를 세기 위한 스냅샷(생성 POST 1건은 이미 발생한 상태)
+    const postsAfterCreate = createCapture.requests.length;
+
+    // 잠금 3: 이미 붙은 칩을 눌러도 칩이 그대로 남아야 한다 — readOnly 일 땐 클릭 핸들러가 없다
+    await page.getByText('10.0.0.0/8').click();
+    await expect(page.getByText('10.0.0.0/8')).toBeVisible();
+
+    // 안전망 — 이 다이얼로그에서는 칩 클릭이 애초에 요청을 만들지 않고 로컬 상태만 바꾼다.
+    // 잠금의 실질 판별자는 위 칩 잔존 단언이다(잠금이 없으면 칩이 사라진다). 여기는 잠금이 깨져도
+    // 토큰 화면이 밖으로 쓰기를 시도하지 않는지 마지막으로 확인한다(생성 1건 외 0건).
+    expect(createCapture.requests.length - postsAfterCreate).toBe(0);
+    expect(putCapture.requests.length).toBe(0);
+  });
+
+  /**
    * 회귀 방지 테스트 (WD-109)
    * IP 제한 없이 API·AI 로 만든 API 트리거는 저장된 config 에 allowedIps 키가 없다.
    * ApiTriggerForm 이 config.allowedIps.length 를 바로 읽어, 편집을 누르는 순간 페이지 전체가 오류 화면이 되던 결함.
