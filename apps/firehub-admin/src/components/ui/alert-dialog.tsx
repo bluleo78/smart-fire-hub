@@ -73,8 +73,15 @@ function AlertDialogContent({
         data-slot="alert-dialog-content"
         data-size={size}
         {...focusRestore}
+        // WD-1199: web 의 WD-632/WD-648/WD-660 과 같은 가로 폭 묶기를 옮겼다(세로 max-h·overflow 는 범위 밖).
+        // grid-cols-[minmax(0,1fr)]: 암시적 auto 칸은 자식의 최소 내용 폭까지 늘어나, 공백 없는 긴 테넌트 이름이
+        // 창을 넓혀 「정지」·「소유자로 지정」 버튼을 화면 밖으로 민다 — 칸 최소 폭을 0 으로 묶는다.
+        // wrap-break-word: 칸 폭이 묶였으니 한 줄에 안 들어가는 낱말만 끊으면 된다(overflow-wrap:anywhere 는 짧은 식별자까지 끊어 쓰지 않는다).
+        // 일반 DialogContent 도 같은 두 클래스를 쓴다 — 근거는 이 주석 하나에 둔다.
+        // 감수한 점: (a) 물려받은 break-word 는 whitespace-pre-wrap 블록 안의 긴 토큰도 감는다(일반 Dialog 에는 새 동작 — web WD-660).
+        // (b) 헤더 직접 자식 밖의 inline-block·flex·grid 후손은 최소 내용 폭이 줄지 않으니, 거기에 긴 값을 넣으면 그 요소에 직접 min-w-0 / wrap-anywhere 를 준다.
         className={cn(
-          "bg-background data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 group/alert-dialog-content fixed top-[50%] left-[50%] z-50 grid w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-lg border p-6 shadow-lg duration-200 data-[size=sm]:max-w-xs data-[size=default]:sm:max-w-lg",
+          "grid-cols-[minmax(0,1fr)] wrap-break-word bg-background data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 group/alert-dialog-content fixed top-[50%] left-[50%] z-50 grid w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-lg border p-6 shadow-lg duration-200 data-[size=sm]:max-w-xs data-[size=default]:sm:max-w-lg",
           className
         )}
         {...props}
@@ -90,8 +97,10 @@ function AlertDialogHeader({
   return (
     <div
       data-slot="alert-dialog-header"
+      // *:min-w-0 *:max-w-full (WD-1199, web WD-648): 헤더는 칸을 정하지 않은 grid(place-items-center)라 자식이 내용 폭만큼
+      // 늘어난다. 직접 자식(제목·설명)의 최소 폭을 풀고 폭을 칸 폭으로 묶어 긴 이름이 그 안에서 끊기게 한다.
       className={cn(
-        "grid grid-rows-[auto_1fr] place-items-center gap-1.5 text-center has-data-[slot=alert-dialog-media]:grid-rows-[auto_auto_1fr] has-data-[slot=alert-dialog-media]:gap-x-6 sm:group-data-[size=default]/alert-dialog-content:place-items-start sm:group-data-[size=default]/alert-dialog-content:text-left sm:group-data-[size=default]/alert-dialog-content:has-data-[slot=alert-dialog-media]:grid-rows-[auto_1fr]",
+        "grid grid-rows-[auto_1fr] place-items-center *:min-w-0 *:max-w-full gap-1.5 text-center has-data-[slot=alert-dialog-media]:grid-rows-[auto_auto_1fr] has-data-[slot=alert-dialog-media]:gap-x-6 sm:group-data-[size=default]/alert-dialog-content:place-items-start sm:group-data-[size=default]/alert-dialog-content:text-left sm:group-data-[size=default]/alert-dialog-content:has-data-[slot=alert-dialog-media]:grid-rows-[auto_1fr]",
         className
       )}
       {...props}
