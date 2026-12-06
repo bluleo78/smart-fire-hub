@@ -313,7 +313,8 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
                       onClick={() => setSelected(chart.id)}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <div className="font-medium group-disabled:opacity-60">{chart.name}</div>
+                        {/* 이름 줄만 말줄임이 빠져 긴 이름이 여러 줄로 부풀던 편차(WD-1219) — truncate 로 한 줄에 끊고(배지 옆이라 min-w-0), 잘린 전체는 title 에 */}
+                        <div className="font-medium truncate min-w-0 group-disabled:opacity-60" title={chart.name}>{chart.name}</div>
                         {added && (
                           <Badge variant="secondary" className="text-xs shrink-0">추가됨</Badge>
                         )}
@@ -322,7 +323,8 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
                         // 말줄임된 설명을 마우스 올리면 전체로 볼 수 있게 title 부여(WD-1003)
                         <div className="text-xs opacity-70 group-disabled:opacity-50 truncate" title={chart.description}>{chart.description}</div>
                       )}
-                      <div className="text-xs opacity-60 group-disabled:opacity-40">{chart.savedQueryName}</div>
+                      {/* 쿼리명 줄도 말줄임이 없어 길면 넘치고, 같은 목록의 이름·설명 줄과 달랐다(WD-1219) — truncate 로 한 줄에 끊고, 잘린 전체는 title 에 */}
+                      <div className="text-xs opacity-60 group-disabled:opacity-40 truncate" title={chart.savedQueryName}>{chart.savedQueryName}</div>
                     </button>
                   );
                 })}
