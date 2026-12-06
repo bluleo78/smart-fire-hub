@@ -780,6 +780,11 @@ export default function ChartBuilderPage() {
   // 사용자가 차트 타입 버튼을 직접 눌렀는지 — 새 차트에서 쿼리를 다시 실행해도 사용자가 고른 타입을
   // 추천 타입으로 덮어쓰지 않기 위한 표식이다(WD-1212). 렌더에 쓰지 않으므로 state 가 아닌 ref 로 둔다.
   const chartTypeUserPickedRef = useRef(false);
+  // 새 차트(/new)와 기존 차트(/:id)는 같은 컴포넌트 인스턴스를 재사용한다(라우트에 key 없음) — 차트가 바뀌면
+  // 이전 화면에서 고른 타입 표식이 다음 새 차트로 새지 않게 초기화한다(WD-1212 후속).
+  useEffect(() => {
+    chartTypeUserPickedRef.current = false;
+  }, [chartId]);
   // WD-832: 미리보기 「표로 보기」 토글 — 차트 종류를 바꿔도 유지한다(표·지도 종류에서는 버튼이 없고 렌더러도 view 를 무시한다)
   const [tableView, setTableView] = useState(false);
   const [config, setConfig] = useState<ChartConfig>({
@@ -790,6 +795,14 @@ export default function ChartBuilderPage() {
     stacked: false,
   });
   const [queryColumns, setQueryColumns] = useState<string[]>([]);
+  // 쿼리 응답이 돌아온 시점의 최신 차트 타입·컬럼 — handleRunQuery 는 await 로 응답을 기다리는 동안 사용자가
+  // 타입을 바꿀 수 있어, 클릭 시점에 캡처된 값(클로저)을 쓰면 보이는 타입과 만들어진 설정이 어긋난다(WD-1212 후속).
+  const chartTypeRef = useRef<ChartType>(chartType);
+  const queryColumnsRef = useRef<string[]>(queryColumns);
+  useLayoutEffect(() => {
+    chartTypeRef.current = chartType;
+    queryColumnsRef.current = queryColumns;
+  }, [chartType, queryColumns]);
   const [queryRows, setQueryRows] = useState<Record<string, unknown>[]>([]);
   // 숫자 컬럼 — 히트맵 가중치 목록에 숫자 컬럼만 보이게 한다(WD-354). 문자 컬럼을 고르면 히트맵이 사라졌다.
   const numericQueryColumns = useMemo(
@@ -967,6 +980,8 @@ export default function ChartBuilderPage() {
         toast.error(`쿼리 오류: ${result.error}`);
         return;
       }
+      // 이전 결과의 컬럼 — 아래 「컬럼이 달라졌는지」 비교용. setQueryColumns 가 ref 를 갱신하기 전 값을 먼저 잡는다.
+      const previousColumns = queryColumnsRef.current;
       setQueryColumns(result.columns);
       setQueryRows(result.rows);
       setQueryTruncated(result.truncated);
@@ -985,18 +1000,19 @@ export default function ChartBuilderPage() {
         } else {
           // 사용자가 직접 고른 타입은 재실행이 덮어쓰지 않는다(WD-1212). 다만 결과 컬럼(길이·순서 포함)이
           // 이전과 달라졌다면 기존 축 설정이 새 결과에 없는 컬럼을 가리키므로, 고른 타입 기준으로 기본 설정만 다시 만든다.
+          // 타입은 응답 시점의 최신 값(ref)으로 읽는다 — 쿼리가 도는 중 사용자가 타입을 바꿔도 보이는 타입과 설정이 맞는다.
           const columnsChanged =
-            result.columns.length !== queryColumns.length ||
-            result.columns.some((col, i) => col !== queryColumns[i]);
+            result.columns.length !== previousColumns.length ||
+            result.columns.some((col, i) => col !== previousColumns[i]);
           if (columnsChanged) {
-            setConfig(buildDefaultConfig(result.columns, result.rows, chartType));
+            setConfig(buildDefaultConfig(result.columns, result.rows, chartTypeRef.current));
           }
         }
       }
     } catch (error) {
       handleApiError(error, '쿼리 실행에 실패했습니다.');
     }
-  }, [selectedQueryId, executeQuery, isNew, chartType, queryColumns]);
+  }, [selectedQueryId, executeQuery, isNew]);
 
   // When chartType changes, rebuild default config if we already have columns but config is empty
   // MAP ↔ 비MAP 전환 시 항상 config 리빌드 (렌더링 패러다임이 다름)
