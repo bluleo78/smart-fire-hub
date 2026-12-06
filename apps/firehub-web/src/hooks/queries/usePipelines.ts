@@ -186,6 +186,9 @@ function isTerminalExecution(e: PipelineExecutionResponse) {
 /** 실행 이력 탭 한 페이지 크기(WD-532) — 서버 기본값과 같다. */
 export const EXECUTIONS_PAGE_SIZE = 20;
 
+/** 실행 목록을 보는 동안 활성 실행이 없을 때의 재조회 주기(WD-1194) — 외부 트리거로 생긴 실행은 이 화면이 모르기 때문. */
+export const EXECUTIONS_IDLE_REFETCH_MS = 30_000;
+
 /**
  * 실행 이력 조회 + 실행 종료 시 파이프라인 상세 무효화 (#733).
  *
@@ -196,8 +199,15 @@ export const EXECUTIONS_PAGE_SIZE = 20;
  * 무엇을: "종료된 실행 목록"의 서명(id:status)이 바뀌는 순간 상세를 무효화한다. RUNNING → COMPLETED 전이뿐
  * 아니라, 실행이 너무 빨리 끝나 재조회가 곧바로 COMPLETED 를 받는(RUNNING 을 한 번도 못 본) 경우도
  * 새 종료 실행이 서명에 추가되므로 함께 잡힌다. 첫 로드는 기준값만 잡고 무효화하지 않는다.
+ *
+ * watching(WD-1194): 사용자가 실행 목록을 보는 중이면 true — 활성 실행이 없어도 EXECUTIONS_IDLE_REFETCH_MS 마다,
+ * 그리고 목록이 화면에 나타날 때 다시 읽는다. 활성 실행이 있으면 보는 여부와 무관하게 5초 주기.
  */
-export function useExecutions(pipelineId: number, page = 0, size = EXECUTIONS_PAGE_SIZE) {
+export function useExecutions(
+  pipelineId: number,
+  page = 0,
+  { size = EXECUTIONS_PAGE_SIZE, watching = false }: { size?: number; watching?: boolean } = {},
+) {
   const queryClient = useQueryClient();
   const query = useQuery({
     // 페이지마다 따로 캐시한다(WD-532). 실행·취소 뒤의 무효화는 ['pipelines', id, 'executions'] 접두로 모든 페이지에 닿는다.
@@ -210,9 +220,22 @@ export function useExecutions(pipelineId: number, page = 0, size = EXECUTIONS_PA
     refetchInterval: (query) => {
       const data = query.state.data;
       const hasActive = data?.content.some((e: PipelineExecutionResponse) => e.status === 'PENDING' || e.status === 'RUNNING');
-      return hasActive ? 5000 : false;
+      if (hasActive) return 5000;
+      // 받은 목록 없이 실패한 상태(오류 안내 화면)에서는 같은 오류를 되풀이하지 않게 멈춘다 — 「다시 시도」로 다시 받는다(WD-1194).
+      if (query.state.status === 'error' && !data) return false;
+      return watching ? EXECUTIONS_IDLE_REFETCH_MS : false;
     },
   });
+
+  // 목록이 화면에 나타날 때(watching false→true) 바로 다시 읽는다(WD-1194) — 30초 stale 캐시로는 외부 실행이 안 보인다.
+  // 처음 렌더는 기준만 잡는다(첫 조회가 이미 있다). 이미 나간 요청(페이지 이동 등)은 끊지 않는다.
+  const { refetch } = query;
+  const prevWatchingRef = useRef(watching);
+  useEffect(() => {
+    const wasWatching = prevWatchingRef.current;
+    prevWatchingRef.current = watching;
+    if (!wasWatching && watching && pipelineId) void refetch({ cancelRefetch: false });
+  }, [watching, pipelineId, refetch]);
 
   const terminalSignature = query.data
     ?.content.filter(isTerminalExecution)
