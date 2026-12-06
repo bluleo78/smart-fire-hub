@@ -547,3 +547,136 @@ test.describe('대시보드 에디터 — 위젯 CRUD', () => {
     await expect(page.locator('svg.recharts-surface').getByText('항목 A', { exact: true }).first()).toBeVisible();
   });
 });
+
+test.describe('차트 추가 다이얼로그 — 선택·검색 초기화 (WD-1227)', () => {
+  // 차트 두 개와 위젯 없는 대시보드를 모킹해 편집 모드로 들어간다.
+  /** hidden: 목록에서 뺄 차트 id — 지워진 차트(404) 뒤 다시 읽는 목록을 흉내 낼 때 시험이 채운다 */
+  async function setup(page: import('@playwright/test').Page, hidden: ReadonlySet<number> = new Set()) {
+    const dashboard = createDashboard({ id: 1, widgets: [] });
+    const bar = createChartListItem({ id: 42, name: '막대 차트', chartType: 'BAR' });
+    const map = createChartListItem({ id: 43, name: '지도 차트', chartType: 'MAP' });
+    await mockApi(page, 'GET', '/api/v1/analytics/dashboards/1', dashboard);
+    // 검색어(search 쿼리)가 있으면 이름에 그 글자가 든 차트만, 없으면 둘 다 돌려준다 — 서버 검색을 흉내 낸다.
+    await page.route('**/api/v1/analytics/charts**', (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname !== '/api/v1/analytics/charts' || route.request().method() !== 'GET') {
+        return route.fallback();
+      }
+      const q = url.searchParams.get('search');
+      const content = [bar, map].filter((c) => !hidden.has(c.id) && (!q || c.name.includes(q)));
+      return route.fulfill({
+        json: { content, page: 0, size: 20, totalElements: content.length, totalPages: 1 },
+      });
+    });
+    await page.goto('/analytics/dashboards/1');
+    await page.getByRole('button', { name: '편집 모드' }).click();
+  }
+
+  test('취소·Esc 로 닫았다 다시 열면 선택과 검색이 비어 있고 「추가」 가 꺼져 있다', async ({ authenticatedPage: page }) => {
+    await setup(page);
+    const dialog = page.getByRole('dialog');
+    const addButton = dialog.getByRole('button', { name: '추가', exact: true });
+
+    // 검색 + 선택 후 취소
+    await page.getByRole('button', { name: '차트 추가' }).click();
+    await dialog.getByPlaceholder('차트 검색...').fill('막대');
+    await dialog.getByRole('button', { name: /^막대 차트/ }).click();
+    await expect(addButton).toBeEnabled();
+    await dialog.getByRole('button', { name: '취소' }).click();
+    await expect(dialog).toBeHidden();
+
+    // 다시 열면 비어 있다
+    await page.getByRole('button', { name: '차트 추가' }).click();
+    await expect(dialog.getByPlaceholder('차트 검색...')).toHaveValue('');
+    await expect(addButton).toBeDisabled();
+
+    // 선택 후 Esc
+    await dialog.getByRole('button', { name: /^막대 차트/ }).click();
+    await expect(addButton).toBeEnabled();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await page.getByRole('button', { name: '차트 추가' }).click();
+    await expect(dialog.getByPlaceholder('차트 검색...')).toHaveValue('');
+    await expect(addButton).toBeDisabled();
+  });
+
+  test('추가한 뒤 다시 열면 앞 선택이 남지 않는다', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'POST', '/api/v1/analytics/dashboards/1/widgets',
+      createWidget({ id: 99, chartId: 42, chartName: '막대 차트' }));
+    await setup(page);
+    const dialog = page.getByRole('dialog');
+
+    // 검색어를 넣은 채 선택·추가한다 — 다시 열었을 때 「추가」 가 꺼진 것만으로는 초기화를 증명하지 못하므로
+    // (이 mock 은 추가 뒤에도 위젯 없는 대시보드를 돌려줘 42 가 「추가됨」 이 되지 않는다), 검색창 값으로도 확인한다(옛 코드는 검색어를 남겼다).
+    await page.getByRole('button', { name: '차트 추가' }).click();
+    await dialog.getByPlaceholder('차트 검색...').fill('막대');
+    await dialog.getByRole('button', { name: /^막대 차트/ }).click();
+    await dialog.getByRole('button', { name: '추가', exact: true }).click();
+    await expect(page.getByText('차트가 대시보드에 추가되었습니다.')).toBeVisible({ timeout: 5000 });
+    // 닫힌 것을 확인한 뒤 다시 연다(열린 채 남은 다이얼로그를 새로 열린 것으로 오인하지 않게).
+    await expect(dialog).toBeHidden();
+
+    await page.getByRole('button', { name: '차트 추가' }).click();
+    // 검색어가 비워져 있어 지도 차트도 목록에 다시 보이고, 앞 선택은 남지 않는다.
+    await expect(dialog.getByPlaceholder('차트 검색...')).toHaveValue('');
+    await expect(dialog.getByRole('button', { name: /^지도 차트/ })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: '추가', exact: true })).toBeDisabled();
+  });
+
+  test('지도 차트를 고른 뒤 검색어를 바꾸면 선택이 풀려 보이지 않는 차트가 추가되지 않는다', async ({ authenticatedPage: page }) => {
+    await setup(page);
+    const dialog = page.getByRole('dialog');
+    const addButton = dialog.getByRole('button', { name: '추가', exact: true });
+    const mapButton = dialog.getByRole('button', { name: /^지도 차트/ });
+
+    await page.getByRole('button', { name: '차트 추가' }).click();
+    await mapButton.click();
+    await expect(addButton).toBeEnabled();
+
+    // 검색을 바꾸면 지도 차트는 목록에서 사라지고 선택도 풀린다.
+    await dialog.getByPlaceholder('차트 검색...').fill('막대');
+    await expect(mapButton).toHaveCount(0);
+    await expect(addButton).toBeDisabled();
+
+    // 검색을 지워 다시 보여도 선택은 되살아나지 않는다.
+    await dialog.getByPlaceholder('차트 검색...').fill('');
+    await expect(mapButton).toBeVisible();
+    await expect(addButton).toBeDisabled();
+  });
+
+  test('지워진 차트(404)가 목록에서 빠지면 선택으로 치지 않아 「추가」 가 꺼진다', async ({ authenticatedPage: page }) => {
+    // WD-1227: 선택에 chartType 을 기억하면서 목록과 끊기지 않게 — 404 뒤 목록을 다시 읽어 빠진 차트는 보이지 않으니 추가하지 않는다
+    const hidden = new Set<number>();
+    await page.route('**/api/v1/analytics/dashboards/1/widgets', (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      // 404 뒤 다시 읽는 차트 목록에는 지워진 막대 차트(42)가 없다
+      hidden.add(42);
+      return route.fulfill({ status: 404, json: { status: 404, error: 'Not Found', message: '차트를 찾을 수 없습니다.' } });
+    });
+    await setup(page, hidden);
+    const dialog = page.getByRole('dialog');
+
+    await page.getByRole('button', { name: '차트 추가' }).click();
+    await dialog.getByRole('button', { name: /^막대 차트/ }).click();
+    await dialog.getByRole('button', { name: '추가', exact: true }).click();
+
+    await expect(dialog.getByRole('button', { name: /^막대 차트/ })).toHaveCount(0);
+    await expect(dialog.getByRole('button', { name: /^지도 차트/ })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: '추가', exact: true })).toBeDisabled();
+  });
+
+  test('지도 차트를 고르고 추가하면 12×6 으로 들어간다', async ({ authenticatedPage: page }) => {
+    const addCapture = await mockApi(page, 'POST', '/api/v1/analytics/dashboards/1/widgets',
+      createWidget({ id: 99, chartId: 43, chartName: '지도 차트' }), { capture: true });
+    await setup(page);
+    const dialog = page.getByRole('dialog');
+
+    await page.getByRole('button', { name: '차트 추가' }).click();
+    await dialog.getByRole('button', { name: /^지도 차트/ }).click();
+    await dialog.getByRole('button', { name: '추가', exact: true }).click();
+
+    // 크기 규칙(MAP 12×6) 회귀 고정 — 선택에 chartType 을 기억해도 바뀌지 않아야 한다.
+    const captured = await addCapture.waitForRequest();
+    expect(captured.payload).toMatchObject({ chartId: 43, positionX: 0, positionY: 0, width: 12, height: 6 });
+  });
+});

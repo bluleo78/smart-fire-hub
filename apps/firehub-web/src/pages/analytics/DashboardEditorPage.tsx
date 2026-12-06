@@ -244,6 +244,18 @@ interface AddWidgetDialogProps {
 function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }: AddWidgetDialogProps) {
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<number | null>(null);
+  // WD-1227: 다이얼로그를 다시 열 때 앞 회차의 검색어·선택을 비운다. 이 컴포넌트는 닫혀도 언마운트되지 않아 상태가 남고,
+  // 부모가 추가 성공 후 setAddWidgetOpen(false) 로 직접 닫는 경로도 있어 onOpenChange 래핑만으로는 모자라다.
+  // 열릴 때 비우는 까닭: 닫힐 때 비우면 닫힘 애니메이션 동안 검색창·강조가 비고 전체 목록으로 바뀌며 깜빡인다.
+  // effect 대신 렌더 중 prop 변화를 감지해 맞춘다(React 「prop 이 바뀔 때 상태 맞추기」) — 열린 첫 화면부터 빈 값이다.
+  const [prevOpen, setPrevOpen] = useState(open);
+  if (open !== prevOpen) {
+    setPrevOpen(open);
+    if (open) {
+      setSearch('');
+      setSelected(null);
+    }
+  }
   // #537: 단일 페이지(useCharts) 대신 무한스크롤 훅을 사용해 20건 초과 차트도
   // 검색 없이 "더 보기"로 접근 가능하게 한다.
   const {
@@ -261,12 +273,14 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
 
   // 선택해 둔 차트가 그 사이 위젯으로 추가됐다면(다른 경로로 대시보드가 갱신된 경우) 선택으로 치지 않는다 —
   // 어차피 중복이라 막힐 요청이므로 「추가」 버튼을 꺼 오류 토스트가 뜨는 길을 없앤다.
-  const effectiveSelected = selected !== null && !addedChartIds.has(selected) ? selected : null;
+  // WD-1227: 고른 차트는 지금 목록에서 찾는다 — 목록에 없는 차트(검색으로 가려짐·지워져 404 뒤 목록에서 빠짐)는 선택으로 치지 않아
+  // 보이지 않는 차트를 추가하지 않고, 위젯 크기를 정하는 chartType 도 늘 보이는 그 차트의 것이다.
+  const selectedChart =
+    selected !== null && !addedChartIds.has(selected) ? (charts.find((c) => c.id === selected) ?? null) : null;
 
   const handleConfirm = () => {
-    if (effectiveSelected !== null) {
-      const selectedChart = charts.find((c) => c.id === effectiveSelected);
-      onAdd(effectiveSelected, selectedChart?.chartType);
+    if (selectedChart !== null) {
+      onAdd(selectedChart.id, selectedChart.chartType);
     }
   };
 
@@ -282,7 +296,12 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
             className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             placeholder="차트 검색..."
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              // WD-1227: 검색어가 바뀌면 선택을 푼다 — 가려진 차트는 selectedChart 가 이미 선택으로 치지 않지만,
+              // 검색을 지워 다시 보일 때 앞 선택이 말없이 되살아나 「추가」 가 켜지지 않게 한다(검색을 바꾸면 새로 고르는 것으로 본다).
+              setSelected(null);
+            }}
           />
           <div className="max-h-72 overflow-y-auto space-y-1 border rounded-md p-1">
             {isLoading ? (
@@ -306,7 +325,7 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
                       className={`group w-full text-left px-3 py-2 rounded-sm text-sm transition-colors ${
                         added
                           ? 'cursor-not-allowed'
-                          : effectiveSelected === chart.id
+                          : selectedChart?.id === chart.id
                             ? 'bg-primary text-primary-foreground'
                             : 'hover:bg-accent hover:text-accent-foreground'
                       }`}
@@ -350,7 +369,7 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             취소
           </Button>
-          <Button onClick={handleConfirm} disabled={effectiveSelected === null || isPending}>
+          <Button onClick={handleConfirm} disabled={selectedChart === null || isPending}>
             {isPending && <Loader2 className="h-4 w-4 animate-spin" />}
             추가
           </Button>
