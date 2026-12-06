@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   applyFieldErrors,
   CloneNameExhaustedError,
+  entryLoadErrorProps,
   extractApiError,
   extractApiErrorAsync,
   GRAPH_READ_RESTRICTED_MESSAGE,
@@ -18,6 +19,7 @@ import {
   listLoadErrorProps,
   mapFieldErrors,
   NameRetryExhaustedError,
+  USER_SWITCHED_MESSAGE,
   UserSwitchedError,
 } from './api-error';
 
@@ -289,6 +291,50 @@ describe('listLoadErrorProps (WD-978)', () => {
       tone: 'error',
       message: 'API 연결 목록을 불러오지 못했습니다.',
     });
+  });
+});
+
+describe('entryLoadErrorProps (WD-1228)', () => {
+  // 다시 해도 같은 응답인 4xx 는 재시도 버튼을 주지 않고, 잠시 뒤 나아질 수 있는 408·429·네트워크 끊김은 준다
+  it.each([
+    [400, false],
+    [409, false],
+    [408, true],
+    [429, true],
+  ])('%i 응답의 다시 시도 가능 여부는 %s 다', (status, retryable) => {
+    expect(entryLoadErrorProps(axiosErrorWithStatus(status, {}), '파이프라인').retryable).toBe(retryable);
+  });
+
+  it('응답이 없는 네트워크 끊김은 다시 시도할 수 있다', () => {
+    expect(entryLoadErrorProps({ isAxiosError: true }, '파이프라인').retryable).toBe(true);
+  });
+
+  it('403 이면 열람 권한 안내이고 다시 시도는 없다', () => {
+    expect(entryLoadErrorProps(axiosErrorWithStatus(403, { message: '권한 없음' }), '쿼리')).toEqual({
+      title: '쿼리 열람 권한이 없습니다.',
+      description: '관리자에게 권한을 요청하세요.',
+      retryable: false,
+    });
+  });
+
+  it('서버 사유가 없으면 기본 문구이고 다시 시도할 수 있다', () => {
+    expect(entryLoadErrorProps(axiosErrorWithStatus(500, {}), '쿼리')).toEqual({
+      title: '쿼리 정보를 불러오지 못했습니다.',
+      description: '잠시 후 다시 시도해 주세요.',
+      retryable: true,
+    });
+  });
+
+  it('서버 사유가 있으면 그 사유를 설명으로 쓴다', () => {
+    expect(entryLoadErrorProps(axiosErrorWithStatus(500, { message: '서버 오류' }), '쿼리').description).toBe('서버 오류');
+  });
+
+  // 사용자 전환으로 끝난 조회는 화면이 곧 다시 열리므로 다시 시도를 주지 않는다 (WD-1122 가 피한 되풀이)
+  it('UserSwitchedError 와 그것을 감싼 오류는 다시 시도할 수 없고 사용자 전환 문구를 보인다', () => {
+    const direct = entryLoadErrorProps(new UserSwitchedError(), '쿼리');
+    const wrapped = entryLoadErrorProps(new Error('Token refresh failed', { cause: new UserSwitchedError() }), '쿼리');
+    expect(direct).toMatchObject({ description: USER_SWITCHED_MESSAGE, retryable: false });
+    expect(wrapped).toMatchObject({ description: USER_SWITCHED_MESSAGE, retryable: false });
   });
 });
 

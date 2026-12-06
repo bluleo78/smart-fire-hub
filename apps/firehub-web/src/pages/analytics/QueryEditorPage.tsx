@@ -27,7 +27,7 @@ import { exportsApi } from '../../api/exports';
 import { SharedReadOnlyNotice } from '../../components/analytics/SharedReadOnlyNotice';
 import { EditConflictDialog } from '../../components/EditConflictDialog';
 import { DetailPageTitle } from '../../components/PageTitleSync';
-import { ResourceNotFound } from '../../components/ResourceNotFound';
+import { ResourceEntryFailure } from '../../components/ResourceEntryFailure';
 import { TruncatedTitle } from '../../components/TruncatedTitle';
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
@@ -508,6 +508,8 @@ export default function QueryEditorPage() {
   //   이때 markDirty가 호출되면 안 되므로 ignoreNextChange를 true로 세팅한다.
   const ignoreNextChangeRef = useRef(false);
 
+  // 조회 결과 전체 — 조회 실패 화면(ResourceEntryFailure)이 오류·재조회 진행·실패 시각을 함께 쓴다 (WD-1228)
+  const savedQueryResult = useSavedQuery(queryId);
   // isError: 존재하지 않는 쿼리 ID(404 등) 접근 시 에러 상태를 감지한다.
   const {
     data: savedQuery,
@@ -515,7 +517,7 @@ export default function QueryEditorPage() {
     isError: queryError,
     isLoadingError: isQueryLoadingError,
     error: queryFetchError,
-  } = useSavedQuery(queryId);
+  } = savedQueryResult;
 
   // 저장(덮어쓰기)·이름 변경은 작성자만 — 서버가 남의 수정 요청을 404 로 거절한다(WD-196). 남이 공유한 쿼리는 저장 버튼 대신
   // 「복제」 안내를 둔다. SQL 을 고쳐 실행해 보는 것(읽기)은 그대로 허용하고, 보안 등급 판정도 실행 경로가 기존대로 한다.
@@ -849,12 +851,15 @@ export default function QueryEditorPage() {
     );
   }
 
-  // 존재하지 않는 쿼리 ID(404 등) 접근 시: 공용 「찾을 수 없음」 안내(제목 h1) + 목록 이동 버튼
+  // 404·잘못된 id 만 찾을 수 없음, 그 밖은 다시 시도할 수 있는 조회 실패 (WD-1228)
   if (!isNew && (queryError || isInvalidId)) {
     return (
-      <ResourceNotFound
+      <ResourceEntryFailure
         icon={FileCode2}
-        message="쿼리를 찾을 수 없습니다."
+        noun="쿼리"
+        notFoundMessage="쿼리를 찾을 수 없습니다."
+        query={savedQueryResult}
+        notFound={isInvalidId}
         onBackToList={() => navigate('/analytics/queries')}
       />
     );
