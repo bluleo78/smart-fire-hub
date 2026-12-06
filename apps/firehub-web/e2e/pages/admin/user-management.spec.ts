@@ -1,5 +1,5 @@
 import { MEMBER_GONE_MESSAGE, USER_NOT_IN_WORKSPACE_CODE } from '../../../src/lib/api-error';
-import { createUser, createUserDetail } from '../../factories/auth.factory';
+import { createRole, createUser, createUserDetail } from '../../factories/auth.factory';
 import {
   setupAdminAuth,
   setupUserDetailMocks,
@@ -633,12 +633,10 @@ test.describe('사용자 관리 페이지', () => {
 
     await page.goto('/admin/users/1');
 
-    // 역할 할당 섹션에서 USER 체크박스 해제 + ADMIN 체크박스 선택 (선택된 역할이 0개가 되지 않도록 함)
-    // — 역할이 남아있는 변경은 확인 다이얼로그 없이 바로 저장되어야 한다 (#512)
+    // USER 는 기본 역할이라 잠겨 있다(WD-1197) — ADMIN 체크박스만 선택한다. 확인 다이얼로그 없이 바로 저장되어야 한다.
     const userRoleCheckbox = page.getByRole('checkbox', { name: /USER/ });
     const adminRoleCheckbox = page.getByRole('checkbox', { name: /ADMIN/ });
-    await expect(userRoleCheckbox).toBeVisible();
-    await userRoleCheckbox.click();
+    await expect(userRoleCheckbox).toBeDisabled();
     await adminRoleCheckbox.click();
 
     // 역할 저장 버튼 클릭 → 확인 다이얼로그 없이 바로 PUT /api/v1/users/1/roles 호출
@@ -648,50 +646,72 @@ test.describe('사용자 관리 페이지', () => {
     // API payload 검증 — roleIds 배열이 전달되어야 한다
     const req = await saveCapture.waitForRequest();
     expect(req.payload).toHaveProperty('roleIds');
-    expect(Array.isArray((req.payload as { roleIds: number[] }).roleIds)).toBe(true);
+    // USER(1) 는 잠겨 있어도 payload 에 남고 ADMIN(2) 이 더해진다
+    expect([...(req.payload as { roleIds: number[] }).roleIds].sort((a, b) => a - b)).toEqual([1, 2]);
   });
 
-  // #512: 역할을 전부 해제하고 저장을 시도하면 확인 다이얼로그 없이 즉시 반영되면 안 된다
-  test('선택된 역할이 0개가 되면 저장 전 확인 다이얼로그가 표시된다 (#512)', async ({ authenticatedPage: page }) => {
+  // WD-1197: USER 는 기본 역할 — 체크·비활성이고 이유가 체크박스 설명으로 연결된다
+  test('USER 역할은 체크·비활성이고 이유가 aria-describedby 로 연결된다 (WD-1197)', async ({ authenticatedPage: page }) => {
     await setupUserDetailMocks(page, 1);
-
-    // 역할이 실제로 호출되면 실패해야 하므로 캡처만 하고, 다이얼로그가 뜨는 동안 호출되지 않았는지 확인한다
-    const saveCapture = await mockApi(
-      page,
-      'PUT',
-      '/api/v1/users/1/roles',
-      { id: 1, roles: [] },
-      { capture: true },
-    );
-
     await page.goto('/admin/users/1');
 
-    // setupUserDetailMocks(1)은 기본 역할로 USER 1개만 부여 — 이를 해제하면 선택된 역할이 0개가 된다
     const userRoleCheckbox = page.getByRole('checkbox', { name: /USER/ });
     await expect(userRoleCheckbox).toBeChecked();
-    await userRoleCheckbox.click();
-    await expect(userRoleCheckbox).not.toBeChecked();
+    await expect(userRoleCheckbox).toBeDisabled();
+    await expect(userRoleCheckbox).toHaveAccessibleDescription('기본 역할이라 뺄 수 없습니다');
+    // ADMIN 줄에는 USER 문구가 섞이지 않는다
+    await expect(page.getByRole('checkbox', { name: /ADMIN/ })).not.toHaveAccessibleDescription('기본 역할이라 뺄 수 없습니다');
+  });
 
-    // 역할 저장 클릭 — API가 즉시 호출되지 않고 확인 다이얼로그가 먼저 떠야 한다
+  test('USER 외 역할을 모두 빼고 저장하면 확인 창 없이 USER 만 담아 저장된다 (WD-1197)', async ({ authenticatedPage: page }) => {
+    const user = createUserDetail({
+      id: 1, name: '테스트 사용자', username: 'user1', email: 'user1@example.com',
+      roles: [
+        createRole({ id: 1, name: 'USER', description: '일반 사용자', isSystem: true }),
+        createRole({ id: 2, name: 'ADMIN', description: '시스템 관리자', isSystem: true }),
+      ],
+    });
+    await mockApi(page, 'GET', '/api/v1/users/1', user);
+    await mockApi(page, 'GET', '/api/v1/roles', [
+      createRole({ id: 1, name: 'USER', description: '일반 사용자', isSystem: true }),
+      createRole({ id: 2, name: 'ADMIN', description: '시스템 관리자', isSystem: true }),
+    ]);
+    const saveCapture = await mockApi(page, 'PUT', '/api/v1/users/1/roles', {}, { capture: true });
+
+    await page.goto('/admin/users/1');
+    const adminRoleCheckbox = page.getByRole('checkbox', { name: /ADMIN/ });
+    await expect(adminRoleCheckbox).toBeChecked();
+    await adminRoleCheckbox.click();
+    await expect(adminRoleCheckbox).not.toBeChecked();
+
     await page.getByRole('button', { name: '역할 저장' }).click();
-    await expect(page.getByRole('alertdialog')).toBeVisible();
-    await expect(
-      page.getByText('이 사용자의 모든 역할을 해제하면 로그인 후 접근 가능한 기능이 없을 수 있습니다. 계속하시겠습니까?'),
-    ).toBeVisible();
-    expect(saveCapture.requests).toHaveLength(0);
-
-    // 취소 시 API가 호출되지 않아야 한다
-    await page.getByRole('button', { name: '취소' }).click();
-    await expect(page.getByRole('alertdialog')).not.toBeVisible();
-    expect(saveCapture.requests).toHaveLength(0);
-
-    // 다시 저장 시도 후 확인을 누르면 그때 PUT이 호출되어야 한다
-    await page.getByRole('button', { name: '역할 저장' }).click();
-    await expect(page.getByRole('alertdialog')).toBeVisible();
-    await page.getByRole('button', { name: '역할 해제' }).click();
+    await expect(page.getByRole('alertdialog')).toHaveCount(0);
 
     const req = await saveCapture.waitForRequest();
-    expect((req.payload as { roleIds: number[] }).roleIds).toEqual([]);
+    expect((req.payload as { roleIds: number[] }).roleIds).toEqual([1]);
+    await expect(page.getByText('역할이 저장되었습니다.')).toBeVisible();
+  });
+
+  test('USER 가 빠진 회원도 USER 를 체크로 보이고 저장 payload 에 넣는다 (WD-1197)', async ({ authenticatedPage: page }) => {
+    // 옛 회원 — roles 에 USER 가 없다
+    await mockApi(page, 'GET', '/api/v1/users/1', createUserDetail({
+      id: 1, name: '테스트 사용자', username: 'user1', email: 'user1@example.com',
+      roles: [createRole({ id: 3, name: 'EDITOR', description: '편집자', isSystem: false })],
+    }));
+    await mockApi(page, 'GET', '/api/v1/roles', [
+      createRole({ id: 1, name: 'USER', description: '일반 사용자', isSystem: true }),
+      createRole({ id: 2, name: 'ADMIN', description: '시스템 관리자', isSystem: true }),
+      createRole({ id: 3, name: 'EDITOR', description: '편집자', isSystem: false }),
+    ]);
+    const saveCapture = await mockApi(page, 'PUT', '/api/v1/users/1/roles', {}, { capture: true });
+
+    await page.goto('/admin/users/1');
+    await expect(page.getByRole('checkbox', { name: /USER/ })).toBeChecked();
+    await page.getByRole('checkbox', { name: /ADMIN/ }).click();
+    await page.getByRole('button', { name: '역할 저장' }).click();
+
+    const req = await saveCapture.waitForRequest();
+    expect([...(req.payload as { roleIds: number[] }).roleIds].sort((a, b) => a - b)).toEqual([1, 2, 3]);
   });
 
   /**
@@ -804,7 +824,7 @@ test.describe('사용자 관리 페이지', () => {
 
       // 고른 역할(USER·ADMIN)이 그대로 요청에 실렸다
       const req = await saveCapture.waitForRequest();
-      expect((req.payload as { roleIds: number[] }).roleIds.sort()).toEqual([1, 2]);
+      expect([...(req.payload as { roleIds: number[] }).roleIds].sort((a, b) => a - b)).toEqual([1, 2]);
       await expect(page.getByText(MEMBER_GONE_MESSAGE)).toBeVisible();
       await expect(page).toHaveURL(/\/admin\/users$/);
       // 역할을 바꾼 채였지만 제거된 멤버라 이탈 확인 창은 띄우지 않는다

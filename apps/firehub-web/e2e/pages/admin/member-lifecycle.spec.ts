@@ -274,7 +274,8 @@ test.describe('자기 자신 ADMIN 역할 잠금 (WD-867)', () => {
     await expect(adminBox).toBeChecked();
     await expect(adminBox).toBeDisabled();
     await expect(adminBox).toHaveAccessibleDescription(SELF_REASON);
-    await expect(page.getByRole('checkbox', { name: /USER/ })).toBeEnabled();
+    // USER 는 기본 역할이라 잠겨 있다(WD-1197)
+    await expect(page.getByRole('checkbox', { name: /USER/ })).toBeDisabled();
 
     await page.getByRole('checkbox', { name: /EDITOR/ }).check();
     await page.getByRole('button', { name: '역할 저장' }).click();

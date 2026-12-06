@@ -227,6 +227,33 @@ class RoleGrantScopeTest extends IntegrationTestBase {
   }
 
   /**
+   * WD-1197: USER 가 빠진 회원을 role:assign 위임자가 저장하면 서버가 USER 를 자동으로 더한다. 이 자동 추가는 위임자가 고른 변경이 아니므로 범위 판정에 들지
+   * 않아야 한다 — 들어가면 USER 가 위임자 범위 밖일 때 403 이 난다. 그래서 USER 에 위임자에게 없는 권한을 붙인 채 좁은 위임자를 따로 만들어, USER 가
+   * 범위 밖일 때도 자동 추가만 일어나는 저장이 403 없이 통과하는지 본다.
+   */
+  @Test
+  void delegate_savingMemberWithoutUser_autoAddsUserWithoutForbidden() throws Exception {
+    long narrowRole = createRole("NARROW_DELEGATE", "내부", "role:read", "role:assign");
+    long narrow = member("narrow");
+    replaceRoles(narrow, narrowRole);
+    replaceRoles(target, inScopeRole); // USER 없는 회원
+    // 이 테넌트(테스트 전용)의 USER 에 위임자에게 없는 권한을 붙여 USER 를 위임자 범위 밖으로 만든다.
+    inTenantFixture(
+        tenantA,
+        () ->
+            dsl.execute(
+                "insert into role_permission (role_id, permission_id)"
+                    + " select ?, id from permission where code = 'audit:read'"
+                    + " on conflict do nothing",
+                userRole));
+
+    // USER 자동 추가만 일어나는 저장은 범위 판정에서 USER 가 빠져 통과한다.
+    putRoles(narrow, target, inScopeRole).andExpect(status().isNoContent());
+
+    assertThat(roleIdsOf(target)).containsExactlyInAnyOrder(userRole, inScopeRole);
+  }
+
+  /**
    * 대상이 이미 가진 범위 밖 역할(권한 초과·등급 초과·ADMIN)은 그대로 두면 검사하지 않는다 — 바뀌는 역할(대칭차)만 본다. 그렇지 않으면 위임자가 상위 역할을 가진
    * 사람의 다른 역할을 전혀 편집할 수 없다.
    */

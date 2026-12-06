@@ -50,7 +50,7 @@ import type { RoleResponse } from '../../types/role';
 import type { UserDetailResponse } from '../../types/user';
 import { AccountDisabledBadge } from './components/AccountDisabledBadge';
 import { MemberDangerZone } from './components/MemberDangerZone';
-import { memberLockReason, roleLockReason } from './components/memberLockReason';
+import { isSystemUserRole, memberLockReason, roleLockReason } from './components/memberLockReason';
 import { WorkspaceOwnerCard } from './components/WorkspaceOwnerCard';
 
 /** 들어올 때 사용자가 없거나(코드 없는 404) 주소의 id 가 잘못됐을 때의 화면 안 안내 (WD-581) */
@@ -104,8 +104,6 @@ function UserDetailView() {
   const isActiveToggleBusy = () => toggleActiveBusyRef.current || isTogglingActive;
   // 비활성화 확인 다이얼로그 표시 상태 — 활성→비활성 방향일 때만 열린다
   const [isDeactivateDialogOpen, setIsDeactivateDialogOpen] = useState(false);
-  // 역할 전체 해제 확인 다이얼로그 표시 상태 — "역할 저장" 시점에 선택된 역할이 0개일 때만 열린다 (#512)
-  const [isClearRolesDialogOpen, setIsClearRolesDialogOpen] = useState(false);
   // 역할 저장이 편집 충돌(409 EDIT_CONFLICT)로 거부됐는가 — 그사이 다른 관리자가 이 사용자의 역할을 바꿨다(WD-440)
   const [isRolesConflictOpen, setIsRolesConflictOpen] = useState(false);
   // 접근성: 활성 상태 스위치의 라벨↔컨트롤 연결용 id (#432). 조기 return 이 아래에 있으므로 훅 구간에서 호출.
@@ -216,19 +214,6 @@ function UserDetailView() {
   const { dialog: unsavedChangesDialog, requestNavigate } = useUnsavedChangesGuard(rolesDirty);
 
   /**
-   * "역할 저장" 버튼 클릭 핸들러 — 선택된 역할이 0개(전체 해제)면 확인 다이얼로그를 먼저 띄우고,
-   * 그 외에는 바로 저장을 진행한다. 역할 0개는 로그인 후 접근 가능한 기능이 없어질 수 있는
-   * 활성 상태 비활성화와 동등하거나 더 위험한 변경이므로 동일한 확인 절차를 둔다 (#512).
-   */
-  const handleSaveRolesClick = () => {
-    if (selectedRoleIds.length === 0) {
-      setIsClearRolesDialogOpen(true);
-      return;
-    }
-    void handleSaveRoles();
-  };
-
-  /**
    * 서버의 최신 사용자·역할로 화면을 다시 맞춘다 — 저장 뒤와 충돌 안내의 「다시 불러오기」가 쓴다(이때 내 체크 변경은 버린다).
    * 응답 전에 화면을 떠났으면 반영하지 않고 false 를 돌려준다 — 호출처도 뒤처리를 건너뛴다.
    */
@@ -250,8 +235,12 @@ function UserDetailView() {
     if (!user) return;
     setIsSavingRoles(true);
     try {
+      // USER 는 기본 역할이라 늘 남는다(WD-1197) — 서버도 같은 규칙으로 보태지만, USER 를 못 받은 옛 회원도 화면에 체크로 보이는 대로
+      // 보내 화면과 저장 결과가 어긋나지 않게 payload 에 USER id 를 (없으면) 더한다. dirty 비교(rolesDirty)에는 넣지 않는다.
+      const userRoleIds = allRoles.filter(isSystemUserRole).map(r => r.id);
+      const roleIds = [...selectedRoleIds, ...userRoleIds.filter(id => !selectedRoleIds.includes(id))];
       await usersApi.setUserRoles(user.id, {
-        roleIds: selectedRoleIds,
+        roleIds,
         ...(overwrite ? {} : { expectedRoleIds: initialRoleIds }),
       });
       if (!isMounted()) return;
@@ -509,31 +498,6 @@ function UserDetailView() {
         onOverwrite={() => handleSaveRoles(true)}
       />
 
-      {/* 역할 전체 해제 확인 AlertDialog — "역할 저장" 시점에 선택된 역할이 0개일 때만 표시된다 (#512) */}
-      <AlertDialog open={isClearRolesDialogOpen} onOpenChange={setIsClearRolesDialogOpen}>
-        <AlertDialogContent size="sm">
-          <AlertDialogHeader>
-            <AlertDialogTitle>역할 전체 해제</AlertDialogTitle>
-            <AlertDialogDescription>
-              이 사용자의 모든 역할을 해제하면 로그인 후 접근 가능한 기능이 없을 수 있습니다. 계속하시겠습니까?
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>취소</AlertDialogCancel>
-            {/* WD-522: 더블클릭해도 역할 저장 요청은 한 번만 */}
-            <OnceAlertDialogAction
-              variant="destructive"
-              onClick={() => {
-                setIsClearRolesDialogOpen(false);
-                void handleSaveRoles();
-              }}
-            >
-              역할 해제
-            </OnceAlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
       {/* 소유권 넘기기(WD-1132) — 성공하면 옛·새 소유자 표시가 바뀌므로 상세를 다시 읽어 카드·배지를 갱신한다 */}
       <WorkspaceOwnerCard
         user={user}
@@ -561,7 +525,7 @@ function UserDetailView() {
                 <div key={role.id} className="flex flex-wrap items-center gap-x-3 gap-y-1">
                   <Checkbox
                     id={`role-${role.id}`}
-                    checked={selectedRoleIds.includes(role.id)}
+                    checked={isSystemUserRole(role) || selectedRoleIds.includes(role.id)}
                     disabled={lockReason !== null}
                     aria-describedby={lockReason ? `role-${role.id}-lock` : undefined}
                     onCheckedChange={(checked) => handleRoleToggle(role.id, checked === true)}
@@ -585,7 +549,7 @@ function UserDetailView() {
               );
               })}
             </div>
-            <Button onClick={handleSaveRolesClick} disabled={isSavingRoles}>
+            <Button onClick={() => void handleSaveRoles()} disabled={isSavingRoles}>
               {isSavingRoles ? '저장 중...' : '역할 저장'}
             </Button>
           </CardContent>

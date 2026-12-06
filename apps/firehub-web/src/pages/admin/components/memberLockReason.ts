@@ -6,6 +6,11 @@ export function isSystemAdminRole(role: Pick<RoleResponse, 'isSystem' | 'name'>)
   return role.isSystem && role.name === 'ADMIN';
 }
 
+/** 시스템 USER(기본) 역할인가 — 같은 이름의 사용자 정의 역할과 구분한다(WD-1197). */
+export function isSystemUserRole(role: Pick<RoleResponse, 'isSystem' | 'name'>): boolean {
+  return role.isSystem && role.name === 'USER';
+}
+
 /**
  * 정지·제거를 막는 이유(서버 규칙과 같은 순서: 자기 자신 → OWNER → 마지막 활성 ADMIN → 호출자 범위). 없으면 null.
  * 웹 표시는 안내일 뿐이고 최종 판정은 서버다(우회돼도 서버가 400/409/403).
@@ -33,6 +38,7 @@ export const CALLER_SCOPE_REASON = '시스템 ADMIN 역할은 ADMIN 만 부여�
 /**
  * 역할 할당 화면에서 이 역할 체크를 잠그는 이유. 없으면 null. 서버 판정(UserService.setUserRoles·RoleGrantGuard)을 미리 보여 주는 안내다.
  *
+ * - 시스템 USER 는 기본 역할이라 뺄 수 없다(WD-1197) — 서버가 저장 때마다 USER 를 남기므로 체크를 잠가 보인다. 가장 먼저 판정해 다른 문구와 섞이지 않는다.
  * - 시스템 ADMIN 은 ADMIN 만 부여·회수(WD-116) — 위임받은 역할 관리자에게는 붙이는 것도 떼는 것도 잠근다.
  * - 자기 자신의 ADMIN 은 뺄 수 없다(#57, WD-867) — 소유자 사유보다 먼저 보여 이유는 하나만 나온다. ADMIN 이 없는 자기 자신(로그인 정보가 옛것)은
  *   스스로 붙일 수 없으므로 위임자와 같은 문구로 잠근다.
@@ -45,6 +51,7 @@ export function roleLockReason(
   isCallerAdmin: boolean,
   currentUserId: number | undefined,
 ): string | null {
+  if (isSystemUserRole(role)) return '기본 역할이라 뺄 수 없습니다';
   if (!isSystemAdminRole(role)) return null;
   if (!isCallerAdmin) return CALLER_SCOPE_REASON;
   const holdsRole = target.roles.some((r) => r.id === role.id);

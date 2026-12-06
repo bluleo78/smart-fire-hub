@@ -851,6 +851,7 @@ describe('방언별 프롬프트 (WD-79)', () => {
     it.skipIf(brandOverridden)('systemPromptFor(POSTGRESQL) 와 SYSTEM_PROMPT 가 픽스처와 같다', () => {
       expect(systemPromptFor('POSTGRESQL')).toBe(fixture('system-prompt.txt'));
       expect(SYSTEM_PROMPT).toBe(fixture('system-prompt.txt'));
+      expect(SYSTEM_PROMPT).not.toContain('권한 완전 상실');
     });
 
     it.skipIf(brandOverridden)('opencodeSystemPromptFor(POSTGRESQL) 와 OPENCODE_SYSTEM_PROMPT 가 픽스처와 같다', () => {
