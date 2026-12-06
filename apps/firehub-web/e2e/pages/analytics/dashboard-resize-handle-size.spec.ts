@@ -38,6 +38,16 @@ test.describe("대시보드 편집 — 크기 조절 핸들 (WD-1222)", () => {
     authenticatedPage: page,
   }) => {
     const { item, handle } = await openEditAndGetHandle(page);
+    // 카드 수준 아래 여백(WD-1222 후속): 본문(CardContent)도 핸들에 덮이지 않아야 한다
+    const content = item.locator('[data-slot="card-content"]');
+    await expect
+      .poll(async () => {
+        const c = await content.boundingBox();
+        const h = await handle.boundingBox();
+        if (!c || !h) return 'missing';
+        return c.y + c.height <= h.y + 0.5 ? 'clear' : 'overlap';
+      })
+      .toBe('clear');
     const refresh = item.getByRole("button", { name: /새로고침/ });
     await expect
       .poll(async () => {

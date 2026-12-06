@@ -347,7 +347,9 @@ export function DashboardWidgetCard({
 
   return (
     // 인쇄(WD-424): 위젯 하나가 두 쪽으로 갈리지 않게 한다(쌓기 보기처럼 흐름 배치일 때 효과가 있다)
-    <Card ref={containerRef} className="h-full py-2 gap-1 overflow-hidden flex flex-col print:break-inside-avoid">
+    // WD-1222: 편집 중에는 우하단 크기 조절 핸들(32×32)이 카드 안쪽을 덮으므로 카드 아래 여백을 핸들 높이보다 조금 크게(pb-10) 둔다.
+    // 신선도 바 유무(볼 수 없음·denied 위젯)와 상관없이 내용·버튼이 가려지지 않게 카드 수준에서 처리한다.
+    <Card ref={containerRef} className={cn('h-full pt-2 gap-1 overflow-hidden flex flex-col print:break-inside-avoid', isEditing ? 'pb-10' : 'pb-2')}>
       {/* WD-528: CardHeader 는 grid 라 열 폭이 글자 폭(max-content)까지 늘어나 긴 제목이 카드 밖으로 잘렸다(줄임표 없음).
           열을 minmax(0,1fr)(grid-cols-1)로, 안쪽 줄을 min-w-0 으로 묶어 제목이 카드 폭 안에서 줄임표로 줄어들게 한다. */}
       <CardHeader className={`grid-cols-1 px-3 pb-0 ${isEditing ? 'drag-handle cursor-grab active:cursor-grabbing' : ''}`}>
@@ -425,7 +427,6 @@ export function DashboardWidgetCard({
           refreshSeconds={refreshSeconds}
           onRefresh={handleRefresh}
           widgetName={title}
-          isEditing={isEditing}
         />
       )}
     </Card>
