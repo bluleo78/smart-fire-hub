@@ -23,6 +23,10 @@ import type { CreateTenantFormData } from '@/lib/validations/tenant';
 import { createTenantSchema } from '@/lib/validations/tenant';
 import type { CreateTenantRequest, PlatformUserResponse } from '@/types/platform';
 
+// FormField 는 오류 문구를 `${htmlFor}-error` id 로 그린다 — 입력의 aria-describedby 가 같은 규칙으로 가리키도록 id 를 한 곳에 둔다.
+const NAME_ID = 'tenant-name';
+const SLUG_ID = 'tenant-slug';
+
 /**
  * 테넌트 생성. 서버는 테넌트 행 + 초기 Owner + 기본 시드를 한 트랜잭션으로 만든다.
  *
@@ -30,9 +34,6 @@ import type { CreateTenantRequest, PlatformUserResponse } from '@/types/platform
  * 필드 문구(`존재하지 않는 사용자입니다: {id}` / `이미 사용 중인 식별자입니다: {slug}`)는 해당 칸 아래에 **그대로** 표시하고 칸에 aria-invalid 를 단다(WD-1200) — 프런트가 문구를 다시 쓰면 두 판정이 갈라진다. Owner 를 검색으로 골라도
  * 이 처리를 남겨 두는 이유: 고른 뒤 제출 전에 그 사용자가 삭제될 수 있다.
  */
-// FormField 는 오류 문구를 `${htmlFor}-error` id 로 그린다 — 입력의 aria-describedby 가 같은 규칙으로 가리키도록 id 를 한 곳에 둔다.
-const NAME_ID = 'tenant-name';
-const SLUG_ID = 'tenant-slug';
 
 export default function TenantCreatePage() {
   const navigate = useNavigate();
@@ -119,7 +120,7 @@ export default function TenantCreatePage() {
       }
       navigate(`/tenants/${tenant.id}`, { replace: true });
     },
-    onError: (error) => {
+    onError: (error, variables) => {
       // Bean Validation 400 은 필드별 한국어 문구를 해당 칸에 단다(WD-311) — 일반 문구 message(「입력값이 올바르지 않습니다.」, 구버전 「Validation failed」)는 쓰지 않는다.
       // 폼 칸이 없는 필드(dataStore.* 등)의 문구는 폼 아래 한 줄로 모아 보인다.
       const rest = applyServerFieldErrors(error, setError, ['name', 'slug', 'ownerUserId'], { shouldFocus: true });
@@ -127,10 +128,16 @@ export default function TenantCreatePage() {
       // 오류가 보이지 않는다. 그 사용자로는 다시 제출해도 같은 거부이므로 선택을 풀어 입력으로 돌려보내 문구·aria-invalid 를 보이게 한다.
       // (setValue 는 검증을 돌리지 않으므로 방금 단 서버 오류는 남는다.)
       // 판정은 **이번 응답**의 errors 맵으로 한다 — 폼 상태의 옛 오류로 보면 slug 만 거부된 응답이 새로 고른 Owner 를 지운다.
+      // 요청이 도는 동안 Owner 를 다른 사람으로 바꿨으면(픽커는 제출 중에도 열려 있다) 늦게 온 거부는 **보낸** Owner 에 대한 것이다 —
+      // 새로 고른 Owner 를 풀지 않고, 그 사람에게 붙은 것처럼 보이는 옛 문구도 지운다(WD-1200 리뷰 후속).
       if (rest !== undefined) {
         if (serverFieldErrors(error)?.ownerUserId !== undefined) {
-          handleOwnerChange(null);
-          setOwnerRevealSignal((n) => n + 1);
+          if (form.getValues('ownerUserId') === variables.ownerUserId) {
+            handleOwnerChange(null);
+            setOwnerRevealSignal((n) => n + 1);
+          } else {
+            form.clearErrors('ownerUserId');
+          }
         }
         if (rest) setServerFieldError(rest);
         return;
