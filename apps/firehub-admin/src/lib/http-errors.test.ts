@@ -52,6 +52,11 @@ describe('applyServerFieldErrors (WD-654)', () => {
     response: { status: 400, data: { status: 400, error: 'x', code: 'VALIDATION_FAILED', message: 'm', errors } },
   });
   type Form = { name: string; slug: string };
+  /**
+   * `knownFields` 에 `ownerUserId` 까지 넣으려면 폼 타입에도 그 칸이 있어야 타입 체크가 통과한다(WD-1217).
+   * 이 테스트는 `ownerUserId` 오류에 대해서는 단언하지 않고 name·slug 와 칸 밖 키만 본다.
+   */
+  type WideForm = Form & { ownerUserId: string };
 
   it('아는 칸은 setError, 칸 밖 키(_global·모르는 필드)는 이어서 돌려준다', () => {
     const setError = vi.fn();
@@ -71,5 +76,34 @@ describe('applyServerFieldErrors (WD-654)', () => {
     expect(applyServerFieldErrors<Form>(validation400({ slug: 's' }), setError, ['name', 'slug'])).toBe('');
     expect(setError).toHaveBeenCalledWith('slug', { message: 's' }, { shouldFocus: false });
     expect(applyServerFieldErrors<Form>(new Error('x'), setError, ['name'])).toBeUndefined();
+  });
+
+  it('dropFields 로 고른 칸의 문구는 칸에도 폼 아래 줄에도 붙이지 않는다(WD-1217)', () => {
+    const setError = vi.fn();
+    const rest = applyServerFieldErrors<WideForm>(
+      validation400({
+        name: '이름이 중복됩니다.',
+        slug: '이미 사용 중인 식별자입니다: hanbit',
+        'dataStore.host': '호스트를 입력하세요.',
+      }),
+      setError,
+      ['name', 'slug', 'ownerUserId'],
+      { dropFields: ['slug'] },
+    );
+    // 남은 name 은 칸에, 칸 밖 키는 줄에 그대로 — drop 은 slug 만 삼킨다.
+    expect(setError).toHaveBeenCalledTimes(1);
+    expect(setError).toHaveBeenCalledWith('name', { message: '이름이 중복됩니다.' }, { shouldFocus: false });
+    expect(rest).toBe('호스트를 입력하세요.');
+  });
+
+  it('dropFields 가 없으면 기존 동작 그대로다(WD-1217 회귀)', () => {
+    const setError = vi.fn();
+    const rest = applyServerFieldErrors<Form>(
+      validation400({ slug: '이미 사용 중인 식별자입니다: hanbit' }),
+      setError,
+      ['name', 'slug'],
+    );
+    expect(setError).toHaveBeenCalledWith('slug', { message: '이미 사용 중인 식별자입니다: hanbit' }, { shouldFocus: false });
+    expect(rest).toBe('');
   });
 });
