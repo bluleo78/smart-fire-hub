@@ -1003,6 +1003,101 @@ test.describe('파이프라인 트리거 탭', () => {
     await expect(page.getByText('감시 대상 데이터셋을 선택하세요')).toBeVisible();
   });
 
+  /**
+   * 회귀 방지 테스트 (WD-1229)
+   * 감시 대상 데이터셋 칸이 오류일 때 aria-invalid·aria-describedby 로 칸과 문구가 이어져야 한다.
+   * (첫 오류 칸 포커스는 WD-1225 가 병합되면 이 칸에도 닿는다 — 그 시점에 단언을 더한다)
+   */
+  test('DATASET_CHANGE 트리거 추가 — 데이터셋 없이 만들면 감시 대상 칸이 오류로 표시되고 낭독이 연결된다 (WD-1229)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupTriggerTabMocks(page);
+    await mockApi(page, 'GET', '/api/v1/datasets', {
+      content: [{ id: 42, name: '화재 이력', tableName: 'fire_history' }],
+      page: 0,
+      size: 1000,
+      totalElements: 1,
+      totalPages: 1,
+    });
+
+    await gotoTriggerTab(page);
+    await page.getByRole('button', { name: /새 트리거/ }).click();
+    await page.getByRole('button', { name: /데이터셋 변경/ }).click();
+    await page.getByLabel(/^이름/).fill('변경 감지 트리거');
+
+    const dialog = page.getByRole('dialog');
+    const watch = dialog.getByRole('combobox', { name: '감시 대상 데이터셋' });
+
+    // (a) 데이터셋 없이 만들기 → 칸 오류 표시 + 오류 문구 연결
+    //     (첫 오류 칸 포커스는 WD-1225 몫 — 이 분기 시작점에 없어 여기서 단언하지 않는다)
+    await page.getByRole('button', { name: '만들기' }).click();
+    await expect(watch).toHaveAttribute('aria-invalid', 'true');
+    const describedBy = await watch.getAttribute('aria-describedby');
+    expect(describedBy).toBeTruthy();
+    await expect(page.locator(`[id="${describedBy}"]`)).toHaveText('감시 대상 데이터셋을 선택하세요');
+
+    // (b) 폴링 주기도 잘못(29)이면 두 오류가 함께 보인다
+    await dialog.getByLabel(/^폴링 주기/).fill('29');
+    await page.getByRole('button', { name: '만들기' }).click();
+    await expect(page.getByText('폴링 주기는 30~3600초 사이여야 합니다')).toBeVisible();
+    await expect(watch).toHaveAttribute('aria-invalid', 'true');
+
+    // (c) 데이터셋을 고르면 저장 전이라도 데이터셋 칸 오류가 바로 풀리고, 다시 만들기 → 폴링 오류로 대화상자는 남지만 데이터셋 칸 오류는 없다
+    await watch.click();
+    await page.getByRole('option', { name: '화재 이력' }).click();
+    await page.keyboard.press('Escape');
+    await expect(watch).not.toHaveAttribute('aria-invalid', 'true');
+    await expect(page.getByText('감시 대상 데이터셋을 선택하세요')).toHaveCount(0);
+    await page.getByRole('button', { name: '만들기' }).click();
+    await expect(page.getByText('폴링 주기는 30~3600초 사이여야 합니다')).toBeVisible();
+    await expect(watch).not.toHaveAttribute('aria-invalid', 'true');
+    await expect(watch).not.toHaveAttribute('aria-describedby', /.+/);
+  });
+
+  /**
+   * 회귀 방지 테스트 (WD-1229): 편집 창도 같은 폼을 쓴다 — 감시 데이터셋을 모두 빼고 저장하면 PUT 없이
+   * 감시 대상 칸이 오류로 표시되고 오류 문구와 이어진다.
+   */
+  test('DATASET_CHANGE 트리거 편집 — 감시 데이터셋을 모두 빼고 저장하면 감시 대상 칸이 오류로 표시되고 낭독이 연결된다 (WD-1229)', async ({
+    authenticatedPage: page,
+  }) => {
+    const existing = createTrigger({
+      id: 31,
+      name: '감시 트리거',
+      triggerType: 'DATASET_CHANGE',
+      config: { datasetIds: [42], pollingIntervalSeconds: 60, debounceSeconds: 0 },
+    });
+    await setupTriggerTabMocks(page, { triggers: [existing] });
+    await mockApi(page, 'GET', '/api/v1/datasets', {
+      content: [{ id: 42, name: '화재 이력', tableName: 'fire_history' }],
+      page: 0,
+      size: 1000,
+      totalElements: 1,
+      totalPages: 1,
+    });
+    let putCount = 0;
+    await page.route('/api/v1/pipelines/1/triggers/31', (route) => {
+      if (route.request().method() === 'PUT') putCount += 1;
+      return route.fulfill({ status: 200, body: JSON.stringify(existing) });
+    });
+
+    await gotoTriggerTab(page);
+    await page.getByRole('button').filter({ has: page.locator('.lucide-ellipsis') }).first().click();
+    await page.getByRole('menuitem', { name: '편집' }).click();
+
+    const dialog = page.getByRole('dialog');
+    const watch = dialog.getByRole('combobox', { name: '감시 대상 데이터셋' });
+    await expect(watch).toContainText('화재 이력');
+    await dialog.getByRole('button', { name: '화재 이력 선택 해제' }).click();
+    await page.getByRole('button', { name: '저장' }).click();
+
+    await expect(watch).toHaveAttribute('aria-invalid', 'true');
+    const describedBy = await watch.getAttribute('aria-describedby');
+    expect(describedBy).toBeTruthy();
+    await expect(page.locator(`[id="${describedBy}"]`)).toHaveText('감시 대상 데이터셋을 선택하세요');
+    expect(putCount).toBe(0);
+  });
+
   test('스케줄 트리거 — 유효하지 않은 cron 표현식 입력 시 에러가 표시되고 생성이 차단된다', async ({
     authenticatedPage: page,
   }) => {

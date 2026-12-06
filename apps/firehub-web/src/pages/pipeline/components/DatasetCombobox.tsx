@@ -31,6 +31,10 @@ interface SingleProps {
   id?: string;
   /** `datasets` 로드 완료 여부 — 숨김 판정 조건(아래 hiddenIds 참고). 필수로 둬 호출처가 빠뜨리지 못하게 한다. */
   datasetsLoaded: boolean;
+  /** 호출처 폼 오류 상태를 트리거 버튼에 알린다 (WCAG 3.3.1). true 면 aria-invalid 가 렌더된다. */
+  'aria-invalid'?: boolean;
+  /** 트리거 버튼이 참조할 설명·오류 메시지 요소의 id (WCAG 3.3.1). */
+  'aria-describedby'?: string;
 }
 
 interface MultiProps {
@@ -44,6 +48,10 @@ interface MultiProps {
   id?: string;
   /** `datasets` 로드 완료 여부 — 숨김 판정 조건(아래 hiddenIds 참고). 필수로 둬 호출처가 빠뜨리지 못하게 한다. */
   datasetsLoaded: boolean;
+  /** 호출처 폼 오류 상태를 트리거 버튼에 알린다 (WCAG 3.3.1). true 면 aria-invalid 가 렌더된다. */
+  'aria-invalid'?: boolean;
+  /** 트리거 버튼이 참조할 설명·오류 메시지 요소의 id (WCAG 3.3.1). */
+  'aria-describedby'?: string;
 }
 
 type DatasetComboboxProps = SingleProps | MultiProps;
@@ -66,7 +74,16 @@ function RestrictedLabel({ count = 1 }: { count?: number }) {
 export default function DatasetCombobox(props: DatasetComboboxProps) {
   // id 는 single/multi 두 분기 모두의 트리거 버튼에 전달해야 한다 —
   // single 분기가 early-return 이라 한쪽만 걸면 조용히 절반만 연결된다 (#432).
-  const { mode, datasets, placeholder = '데이터셋 선택', disabled = false, id, datasetsLoaded } = props;
+  const {
+    mode,
+    datasets,
+    placeholder = '데이터셋 선택',
+    disabled = false,
+    id,
+    datasetsLoaded,
+    'aria-invalid': ariaInvalid,
+    'aria-describedby': ariaDescribedBy,
+  } = props;
   const [open, setOpen] = useState(false);
 
   if (mode === 'single') {
@@ -93,6 +110,8 @@ export default function DatasetCombobox(props: DatasetComboboxProps) {
             role="combobox"
             aria-expanded={open}
             disabled={disabled}
+            aria-invalid={ariaInvalid}
+            aria-describedby={ariaDescribedBy}
             className="w-full justify-between font-normal"
           >
             {hidden ? (
@@ -167,6 +186,8 @@ export default function DatasetCombobox(props: DatasetComboboxProps) {
           role="combobox"
           aria-expanded={open}
           disabled={disabled}
+          aria-invalid={ariaInvalid}
+          aria-describedby={ariaDescribedBy}
           className="w-full justify-between font-normal h-auto min-h-9"
         >
           <div className="flex flex-wrap gap-1 flex-1 text-left">
