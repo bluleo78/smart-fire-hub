@@ -33,6 +33,23 @@ async function measureToolbar(page: Page) {
 }
 
 /**
+ * 같은 줄에 놓인 컨트롤끼리는 상단 좌표가 1px 안에서 같아야 한다.
+ * 툴바는 flex-wrap 이라 폭이 모자라면 뒤쪽 컨트롤이 다음 줄로 내려가는데(WD-1206 — 1280px 에서 검색 min-w-60),
+ * 줄바꿈 자체는 허용하고 「같은 줄 안에서 위아래로 어긋남」(WD-1207 의 4px 어긋남)만 잡는다.
+ * 상단 좌표를 정렬해 이웃 간격이 1px 이하면 같은 줄, 컨트롤 높이(36px) 이상이면 새 줄로 보고, 그 사이 값은 어긋남이다.
+ */
+function expectRowsAligned(tops: Record<string, number>) {
+  const sorted = Object.entries(tops).sort((a, b) => a[1] - b[1]);
+  for (let i = 1; i < sorted.length; i++) {
+    const gap = sorted[i][1] - sorted[i - 1][1];
+    expect(
+      gap <= 1 || gap >= 36,
+      `툴바 컨트롤 상단 좌표가 같은 줄에서 어긋난다(${sorted[i - 1][0]}→${sorted[i][0]} ${gap}px): ${JSON.stringify(tops)}`,
+    ).toBe(true);
+  }
+}
+
+/**
  * WD-1207: 데이터셋 목록 필터 툴바 한 줄의 컨트롤 높이가 한 가지여야 한다.
  * 검색 input·4개 필터 Select 는 36px 인데 두 토글만 size="sm"(32px)이라 items-center 정렬로 위아래 어긋났다.
  */
@@ -58,8 +75,13 @@ test.describe('데이터셋 목록 — 필터 툴바 높이 통일 (WD-1207)', (
         favorite: 36,
         tempShown: 36,
       });
-      const topSpread = Math.max(...Object.values(tops)) - Math.min(...Object.values(tops));
-      expect(topSpread, `툴바 컨트롤 상단 좌표 편차가 1px 를 넘는다: ${JSON.stringify(tops)}`).toBeLessThanOrEqual(1);
+      // 1440px 은 한 줄에 다 들어가야 하고, 1280px 은 WD-1206 의 검색 최소 폭 때문에 토글이 다음 줄로 내려갈 수 있다
+      if (width === 1440) {
+        const topSpread = Math.max(...Object.values(tops)) - Math.min(...Object.values(tops));
+        expect(topSpread, `툴바 컨트롤 상단 좌표 편차가 1px 를 넘는다: ${JSON.stringify(tops)}`).toBeLessThanOrEqual(1);
+      } else {
+        expectRowsAligned(tops);
+      }
     });
   }
 });
