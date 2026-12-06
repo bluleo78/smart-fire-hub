@@ -43,7 +43,7 @@ export function WidgetFreshnessBar({
 
   // 인쇄(WD-424): 「N분 전」·새로고침 버튼은 종이에 의미가 없으므로 숨긴다 — 기준 시각은 대시보드 이름 아래 인쇄 시각 줄이 대신한다
   return (
-    <div className={`flex items-center justify-between pt-0.5 gap-1 print:hidden px-1`}>
+    <div className={`flex items-center justify-between pt-1 gap-1 print:hidden px-1`}>
       <div className="flex items-center gap-1 min-w-0">
         {isFetching ? (
           <Badge
@@ -87,11 +87,13 @@ export function WidgetFreshnessBar({
       </div>
 
       {/* WD-423: 위젯마다 이름이 똑같은 「새로고침」이라 스크린리더·음성 제어로 어느 차트의 버튼인지 알 수 없었다 — 이름에 위젯 이름을 넣는다.
-          누르는 영역은 16px → 24px 로 넓히되, 위아래 음수 여백으로 바 높이(차트 영역)는 그대로 둔다. */}
+          보이는 버튼은 24px(-my-1 로 바 높이 유지), 누르는 영역은 after:-inset-1 가상 요소로 사방 4px 넓혀 32×32(WD-1218, 가이드 §2.12)로 만든다.
+          위쪽 4px 는 본문(CardContent)과의 간격(gap-1 = 4px) 안에, 아래쪽 8px 는 카드 아래 여백(pb-2)·편집 모드 크기 조절 핸들 윗선 안에 든다 — 그래서 바 위 여백을 pt-1(4px)로 두었다.
+          relative: 가상 요소의 기준이자, 차트(recharts 래퍼는 위치 지정 요소)보다 위에 그리기 위한 것. */}
       <Button
         variant="ghost"
         size="icon"
-        className="-my-1 size-6 shrink-0 text-muted-foreground hover:text-foreground"
+        className="relative -my-1 size-6 shrink-0 text-muted-foreground hover:text-foreground after:absolute after:-inset-1"
         onClick={(e) => {
           e.stopPropagation();
           onRefresh();
