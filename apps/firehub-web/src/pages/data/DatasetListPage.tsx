@@ -509,6 +509,8 @@ export default function DatasetListPage() {
         <div className="flex items-center gap-3 flex-wrap">
           <SearchInput
             placeholder="데이터셋 검색..."
+            // 1280px 에서 검색이 240px 아래로 줄지 않게 — 플레이스홀더가 잘리지 않고, 폭이 모자라면 대신 뒤쪽 토글이 다음 줄로 내려간다(WD-1206)
+            className="min-w-60"
             inputRef={searchInputRef}
             // 입력이 멈춘 뒤 한 번만 검색한다(WD-513) — 글자마다 목록 요청·페이지 초기화가 나가지 않게
             debounceMs={DATASET_SEARCH_DEBOUNCE_MS}
