@@ -221,13 +221,17 @@ export function useExecutions(
     // 페이지 나눔이 새 응답 전까지 보이면 잘못된 실행 id 로 이동/취소(404)할 수 있다(WD-884 리뷰 후속). queryKey[1] 이 파이프라인 id 다.
     placeholderData: keepPreviousWithinEntity(pipelineId),
     refetchInterval: (query) => {
-      // 보는 중 파이프라인이 지워져 404 면 받은 목록이 남아 있어도 멈춘다 — 다시 읽어도 같은 404(+재시도)뿐이다(WD-1194 리뷰 후속).
+      // 404(파이프라인 없음)는 받은 목록이 남아 있어도 멈춘다 — 다시 읽어도 같은 404(+재시도)뿐이다(WD-1194 리뷰 후속).
       if (isNotFoundError(query.state.error)) return false;
       const data = query.state.data;
-      const hasActive = data?.content.some((e: PipelineExecutionResponse) => e.status === 'PENDING' || e.status === 'RUNNING');
-      if (hasActive) return 5000;
+      const failed = query.state.status === 'error';
       // 받은 목록 없이 실패한 상태(오류 안내 화면)에서는 같은 오류를 되풀이하지 않게 멈춘다 — 「다시 시도」로 다시 받는다(WD-1194).
-      if (query.state.status === 'error' && !data) return false;
+      if (failed && !data) return false;
+      const hasActive = data?.content.some((e: PipelineExecutionResponse) => e.status === 'PENDING' || e.status === 'RUNNING');
+      // 404 가 아닌 일시 오류(WD-1203 리뷰): 옛 목록이 남아 있으면 완전히 멈추지 않고 늦춘 주기로 계속 시도한다 —
+      // 멈추면 화면 밖(개요·편집 탭, 실행 상세)에서도 RUNNING 폴링이 끊겨 종료 시 파이프라인 상세 갱신(#733)이 안 된다.
+      if (failed) return hasActive || watching ? EXECUTIONS_IDLE_REFETCH_MS : false;
+      if (hasActive) return 5000;
       return watching ? EXECUTIONS_IDLE_REFETCH_MS : false;
     },
   });

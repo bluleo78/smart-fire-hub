@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { Ban, Clock, Code, Database, GitBranch, Globe, History, Link, User } from 'lucide-react';
+import { Ban, Clock, Code, Database, GitBranch, Globe, History, Link, TriangleAlert, User } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo,useRef, useState } from 'react';
 import { Link as RouterLink, useNavigate,useParams } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -21,6 +21,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { InlineBanner } from '@/components/ui/inline-banner';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { SimplePagination } from '@/components/ui/simple-pagination';
 import {
@@ -244,7 +245,27 @@ export default function PipelineEditorPage() {
   const executionsNotFound = isNotFoundError(executionsError);
   // 조회 실패(500/404 등)는 「기록 없음」이 아니다 — 데이터가 없고 에러일 때 오류 안내를 보인다(WD-884 리뷰 후속).
   // 404 는 받은 목록이 있어도 안내로 바꾼다 — 재조회가 멈춰(WD-1194 리뷰 후속) 지워진 파이프라인의 옛 행(RUNNING 포함)이 그대로 남지 않게.
-  const showExecutionsError = isExecutionsError && (!executionPageData || executionsNotFound);
+  // 페이지 이동 중 placeholder(옛 페이지 행)는 새 페이지의 데이터가 아니다 — 그 위에 「최신이 아닐 수 있음」 배너를 얹으면 다른 페이지 행을 현재 것처럼 보이게 하므로 전체 오류 화면으로 보낸다(WD-1203 리뷰).
+  const showExecutionsError =
+    isExecutionsError && (!executionPageData || executionsNotFound || isExecutionPlaceholder);
+  // 받은 목록이 있는데 갱신만 실패(500 등)한 경우 — 옛 행을 그대로 두되 최신이 아닐 수 있음을 표 위 배너로 알린다(WD-1203).
+  // 오류 뒤에는 폴링이 30초 주기로 느려지므로(RUNNING 행이 한동안 「실행 중」으로 남음) 사용자가 직접 다시 받을 길도 함께 둔다. 빈 목록이어도 같은 조건으로 보인다. 404 는 위 안내 분기가 맡는다.
+  // 배너는 InlineBanner 기본 role=status(지속 안내는 polite)를 그대로 쓴다. 빈 목록·표 두 분기에서 같은 조건으로 재사용한다.
+  // 실행 상세 뷰(executionId && executionData)에서는 목록이 보이지 않으므로 띄우지 않는다.
+  const staleExecutionsBanner = isExecutionsError && !showExecutionsError && !(executionId && executionData) ? (
+    <InlineBanner
+      variant="warning"
+      className="m-2"
+      icon={<TriangleAlert />}
+      actions={
+        <Button variant="outline" size="sm" disabled={isExecutionsFetching} onClick={() => refetchExecutions()}>
+          다시 시도
+        </Button>
+      }
+    >
+      목록을 새로 받지 못했습니다. 표시된 실행 상태가 최신이 아닐 수 있습니다.
+    </InlineBanner>
+  ) : null;
   const executionsErrorFallback = executionsNotFound
     ? '파이프라인을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.'
     : '실행 이력을 불러오지 못했습니다.';
@@ -783,12 +804,15 @@ export default function PipelineEditorPage() {
           </TabsContent>
 
           <TabsContent value="executions" className="flex-1 overflow-hidden mt-0 border rounded-b-lg">
+            {/* 배너는 ScrollArea 밖(위)에 둬 길게 내려 본 목록에서도 보인다 — 빈 목록·표 분기가 한 곳을 공유한다(WD-1203 리뷰) */}
+            <div className="flex h-full flex-col">
+            {staleExecutionsBanner}
             {executionId && executionData ? (
               /*
                 실행 상세 뷰: 캔버스 + 사이드패널. lg+ 는 가로 배치, 좁은 화면(모바일)은 DAG 를 위(고정 높이)·패널을 아래로
                 쌓고 전체를 세로 스크롤한다 — 가로 배치면 400px 패널이 화면을 다 차지해 DAG 가 폭 0 이 되었다(WD-309).
               */
-              <div className="h-full flex flex-col min-h-0 overflow-y-auto lg:flex-row lg:overflow-hidden">
+              <div className="flex-1 flex flex-col min-h-0 overflow-y-auto lg:flex-row lg:overflow-hidden">
                 <div className="h-[320px] shrink-0 min-w-0 lg:h-auto lg:flex-1 lg:shrink">
                   <PipelineCanvas
                     state={state}
@@ -809,7 +833,7 @@ export default function PipelineEditorPage() {
               </div>
             ) : showExecutionsError ? (
               /* 조회 실패는 「기록 없음」과 구분해 알리고 다시 받게 한다(WD-884 리뷰 후속) — 트리거 탭 조회 실패(WD-244)와 같은 role=alert·아이콘 모양. */
-              <div role="alert" className="flex flex-col items-center justify-center h-full px-4 text-center">
+              <div role="alert" className="flex flex-col items-center justify-center flex-1 min-h-0 px-4 text-center">
                 <History className="h-12 w-12 text-muted-foreground/30 mb-4" aria-hidden="true" />
                 <p className="text-muted-foreground text-sm">
                   {extractApiError(executionsError, executionsErrorFallback)}
@@ -832,7 +856,7 @@ export default function PipelineEditorPage() {
               /* 빈 상태 안내(WD-884) — 한 줄만 보이던 것을 트리거 탭 빈 상태와 같은 모양(아이콘+상태+다음 행동)으로 맞춘다.
                  실행 권한이 없으면 헤더의 「실행」 버튼이 숨겨지므로(WD-219) 그 버튼을 가리키는 문구 대신
                  기록이 쌓이는 때를 안내한다. 트리거 쓰기 권한이 없으면 트리거 추가 안내도 뺀다. */
-              <div className="flex flex-col items-center justify-center h-full px-4 text-center">
+              <div className="flex flex-col items-center justify-center flex-1 min-h-0 px-4 text-center">
                 <History className="h-12 w-12 text-muted-foreground/30 mb-4" aria-hidden="true" />
                 <p className="text-muted-foreground text-sm">실행 기록이 없습니다.</p>
                 {/* 다음 행동 안내는 빈 결과가 확인됐을 때만(isConfirmedEmpty, WD-884) */}
@@ -843,7 +867,7 @@ export default function PipelineEditorPage() {
                 )}
               </div>
             ) : (
-              <ScrollArea className="h-full">
+              <ScrollArea className="min-h-0 flex-1">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -924,6 +948,7 @@ export default function PipelineEditorPage() {
                 />
               </ScrollArea>
             )}
+            </div>
           </TabsContent>
         </Tabs>
       ) : (
