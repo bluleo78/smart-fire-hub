@@ -116,6 +116,9 @@ public class TriggerService {
   private static final String ALLOWED_IPS_SHAPE_MESSAGE =
       "허용 IP(allowedIps)는 IP 주소·CIDR 문자열 목록이어야 합니다";
 
+  /** 웹훅 생성 요청의 secret 이 문자열이 아닐 때의 400 문구(WD-1195). */
+  static final String WEBHOOK_SECRET_TYPE_MESSAGE = "웹훅 시크릿(secret)은 문자열이어야 합니다.";
+
   private final TriggerRepository triggerRepository;
   private final TriggerEventRepository triggerEventRepository;
   // 비인증 경로의 테넌트 해석 전용. 해싱은 이 서비스에 남기고 조회만 위임한다.
@@ -269,8 +272,14 @@ public class TriggerService {
         // 보호된 것처럼 안내하지만 누구나 짐작할 수 있는 키라 실제 보호가 없다.
         // 보이는 글자가 있으면 trim 없이 받은 그대로 암호화한다(" a " 는 " a " 로 HMAC — 연동한 쪽의 키를 바꾸지 않게).
         Object secret = processedConfig.get("secret");
-        if (secret != null && TextRules.hasText(secret.toString())) {
-          String encrypted = webhookSecretCipher.encrypt(secret.toString());
+        // 문자열이 아닌 값(true·숫자·객체·배열)은 400 으로 거절한다(WD-1195) — 조용히 버리면 서명 없는 웹훅이 생기고,
+        // toString() 으로 바꾸면 "true" 가 HMAC 키가 된다. null(키 없음 포함)은 시크릿 없음으로 그대로 둔다.
+        if (secret != null && !(secret instanceof String)) {
+          throw new IllegalArgumentException(WEBHOOK_SECRET_TYPE_MESSAGE);
+        }
+        // 보이는 글자가 없는 문자열(공백만)은 시크릿 없음으로 다룬다(WD-1192).
+        if (secret instanceof String s && TextRules.hasText(s)) {
+          String encrypted = webhookSecretCipher.encrypt(s);
           processedConfig.put(WEBHOOK_SECRET_ENCRYPTED, encrypted);
         }
         // 비었거나 보이는 글자가 없어도 평문 키는 저장하지 않는다.
