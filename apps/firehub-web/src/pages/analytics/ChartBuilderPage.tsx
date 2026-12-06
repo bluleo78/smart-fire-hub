@@ -279,6 +279,12 @@ function SaveDialog({
   configWithheld = false,
   nameError,
 }: SaveDialogProps) {
+  // 이름이 비어 만들기·저장 버튼이 꺼진 이유를 이름 칸 아래에 알린다(WD-1213).
+  // 중복 오류(WD-824)가 보이면 안내를 빼서 한 번에 한 메시지만 둔다.
+  const nameHint =
+    !hasVisibleText(name) && !nameError
+      ? `이름을 입력하면 ${isEdit ? '저장할' : '만들'} 수 있습니다.`
+      : undefined;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
@@ -309,8 +315,13 @@ function SaveDialog({
               placeholder="차트 이름을 입력하세요"
               maxLength={200}
               aria-invalid={nameError ? true : undefined}
-              aria-describedby={nameError ? 'chart-name-error' : undefined}
+              aria-describedby={nameError ? 'chart-name-error' : nameHint ? 'chart-name-hint' : undefined}
             />
+            {nameHint && (
+              <p id="chart-name-hint" className="text-sm text-muted-foreground">
+                {nameHint}
+              </p>
+            )}
             {nameError && (
               <p id="chart-name-error" role="alert" className="text-sm text-destructive">
                 {nameError}
@@ -395,6 +406,9 @@ export function AddToDashboardDialog({
   // 빈 상태(WD-1076)에서 새 대시보드 이름과 중복 409 서버 문구 — 이름을 고치면 문구가 사라진다
   const [newName, setNewName] = useState('');
   const [nameError, setNameError] = useState<string | null>(null);
+  // WD-1213: 이름이 비어 「만들고 추가」가 꺼진 이유 — 버튼과 같은 판정을 한 번만 계산해 안내 표시와 aria-describedby 에 함께 쓴다
+  // (중복 오류가 있으면 오류만 보인다)
+  const newNameHint = !hasVisibleText(newName) && !nameError ? '이름을 입력하면 만들고 추가할 수 있습니다.' : undefined;
 
   // 방금 만든 대시보드 id — #737 오류 안내 예외를 이 대시보드로만 좁히는 데 쓴다(선택된 아무 항목이 아니라)
   const [createdDashboardId, setCreatedDashboardId] = useState<number | null>(null);
@@ -647,9 +661,14 @@ export function AddToDashboardDialog({
                 <p className="text-sm text-muted-foreground">
                   아직 대시보드가 없습니다.
                 </p>
-                <Label htmlFor="add-dash-new-name">새 대시보드 이름</Label>
+                <Label htmlFor="add-dash-new-name">
+                  <span>
+                    새 대시보드 이름 <RequiredMark />
+                  </span>
+                </Label>
                 <Input
                   id="add-dash-new-name"
+                  aria-required="true"
                   value={newName}
                   onChange={(e) => {
                     setNewName(e.target.value);
@@ -657,8 +676,16 @@ export function AddToDashboardDialog({
                   }}
                   maxLength={200}
                   aria-invalid={nameError ? true : undefined}
-                  aria-describedby={nameError ? 'add-dash-name-error' : undefined}
+                  aria-describedby={
+                    nameError ? 'add-dash-name-error' : newNameHint ? 'add-dash-new-name-hint' : undefined
+                  }
                 />
+                {/* WD-1213: 이름이 비어 「만들고 추가」가 꺼진 이유를 알린다(중복 오류가 있으면 오류만) */}
+                {newNameHint && (
+                  <p id="add-dash-new-name-hint" className="text-sm text-muted-foreground">
+                    {newNameHint}
+                  </p>
+                )}
                 {nameError && (
                   <p id="add-dash-name-error" role="alert" className="text-sm text-destructive">
                     {nameError}
