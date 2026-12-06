@@ -1552,6 +1552,61 @@ test.describe('RelationInspector — 관계 생성·편집·삭제', () => {
 
     await expect(page.getByTestId('relation-endpoint-hint')).toContainText('삭제하고 새로 만드세요');
   });
+
+  // WD-1208: 기존 관계 편집 폼의 관계명은 필수 표시(*)·aria-required 가 없다(새 관계 생성 폼에만 붙인다).
+  test('기존 관계 편집 폼의 관계명에는 필수 표시가 붙지 않는다 (WD-1208)', async ({ authenticatedPage: page }) => {
+    await openRelationInspector(page, 1);
+    await expect(page.locator('label[for="relation-name-1"]')).toBeVisible();
+    await expect(page.locator('label[for="relation-name-1"]')).not.toContainText('*');
+    await expect(page.locator('#relation-name-1')).not.toHaveAttribute('aria-required', 'true');
+  });
+
+  // WD-1208: 새 관계 폼의 끝점·관계명은 필수 표시가 있고, 비운 끝점만 오류 문구와 이어진다.
+  test('새 관계 만들기의 끝점·관계명은 필수 표시가 있고 비운 끝점은 오류 문구와 이어진다 (WD-1208)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await openEditMode(page);
+    await page.getByRole('button', { name: '관계 추가' }).click();
+
+    const form = page.getByTestId('relation-inspector-create');
+    await expect(form.locator('#new-relation-subject-label')).toHaveText('주어 타입 *');
+    await expect(form.locator('#new-relation-object-label')).toHaveText('목적어 타입 *');
+    await expect(form.locator('label[for="new-relation-name"]')).toHaveText('관계명 *');
+    await expect(form.locator('#new-relation-subject')).toHaveAttribute('aria-required', 'true');
+    await expect(form.locator('#new-relation-object')).toHaveAttribute('aria-required', 'true');
+    await expect(form.locator('#new-relation-name')).toHaveAttribute('aria-required', 'true');
+    await expect(form.locator('#new-relation-description')).not.toHaveAttribute('aria-required', 'true');
+    await expect(form.locator('label[for="new-relation-description"]')).not.toContainText('*');
+
+    // 둘 다 비우고 제출 → 두 끝점 모두 invalid 로 같은 오류 문구와 이어진다.
+    await form.getByRole('button', { name: '관계 만들기' }).click();
+    for (const id of ['new-relation-subject', 'new-relation-object']) {
+      await expect(form.locator(`#${id}`)).toHaveAttribute('aria-invalid', 'true');
+      await expect(form.locator(`#${id}`)).toHaveAttribute('aria-describedby', 'new-relation-form-error');
+    }
+
+    // 주어를 고르면 끝점 변경이 폼 오류를 통째로 지우므로(기존 동작) 주어 쪽 속성이 사라진다.
+    await form.locator('#new-relation-subject').click();
+    await page.getByRole('option', { name: 'Damage' }).click();
+    await expect(form.locator('#new-relation-subject')).not.toHaveAttribute('aria-invalid', 'true');
+    await expect(form.locator('#new-relation-subject')).not.toHaveAttribute('aria-describedby', 'new-relation-form-error');
+
+    // 주어만 고른 채 다시 제출 → 목적어만 invalid 로 오류와 이어진다.
+    await form.getByRole('button', { name: '관계 만들기' }).click();
+    await expect(form.getByRole('alert')).toHaveText('주어/목적어 타입을 선택하세요.');
+    await expect(form.locator('#new-relation-object')).toHaveAttribute('aria-invalid', 'true');
+    await expect(form.locator('#new-relation-object')).toHaveAttribute('aria-describedby', 'new-relation-form-error');
+    await expect(form.locator('#new-relation-subject')).not.toHaveAttribute('aria-invalid', 'true');
+
+    // 목적어를 고르면 오류·속성이 함께 사라진다.
+    await form.locator('#new-relation-object').click();
+    await page.getByRole('option', { name: 'Regulation' }).click();
+    await expect(form.getByRole('alert')).toHaveCount(0);
+    await expect(form.locator('#new-relation-object')).not.toHaveAttribute('aria-invalid', 'true');
+    await expect(form.locator('#new-relation-object')).not.toHaveAttribute('aria-describedby', 'new-relation-form-error');
+  });
 });
 
 /**
@@ -1668,6 +1723,27 @@ test.describe('EntityInspector — 새 타입 만들기', () => {
 
     await capture.waitForRequest();
     await expect(page.getByTestId('outline-entity-1')).toBeVisible();
+  });
+
+  // WD-1208: 새 타입 폼의 필수 칸(타입 이름)에만 별표·aria-required 가 있고 선택 칸에는 없다.
+  test('새 타입 만들기의 타입 이름은 필수 표시(*)와 aria-required 가 있고 선택 칸은 없다 (WD-1208)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await openEditMode(page);
+    await page.getByRole('button', { name: '타입 추가' }).click();
+
+    const form = page.getByTestId('entity-inspector-create');
+    await expect(form.locator('label[for="new-entity-type-name"]')).toHaveText('타입 이름 *');
+    await expect(page.locator('#new-entity-type-name')).toHaveAttribute('aria-required', 'true');
+    // 별표는 aria-hidden 이라 접근 이름에 들어가지 않는다.
+    await expect(page.getByLabel('타입 이름')).toBeVisible();
+    for (const id of ['new-entity-description', 'new-entity-naming']) {
+      await expect(page.locator(`#${id}`)).not.toHaveAttribute('aria-required', 'true');
+      await expect(form.locator(`label[for="${id}"]`)).not.toContainText('*');
+    }
+    await expect(form.locator('#new-entity-resolution-label')).not.toContainText('*');
   });
 });
 
