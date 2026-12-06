@@ -19,6 +19,7 @@ import { Separator } from '@/components/ui/separator';
 import { useAuth } from '@/hooks/useAuth';
 import { DEFAULT_BACKEND } from '@/lib/data-store-labels';
 import { applyServerFieldErrors, isForbidden, serverFieldErrors, serverMessage } from '@/lib/http-errors';
+import { staleServerFieldKeys, toCreateTenantRequest } from '@/lib/tenant-create-request';
 import type { CreateTenantFormData } from '@/lib/validations/tenant';
 import { createTenantSchema } from '@/lib/validations/tenant';
 import type { CreateTenantRequest, PlatformUserResponse } from '@/types/platform';
@@ -127,10 +128,16 @@ export default function TenantCreatePage() {
       // 늦게 온 필드 400 은 **보낸 값**에 대한 답이다 — 응답이 오기 전에 값을 바꿨으면
       // 지금 입력한 값에 붙이지 않는다(WD-1217). WD-1200 이 Owner 에 한 판정을 name·slug 로 넓힌다.
       // name 은 zod 가 trim 하므로 지금 값도 같은 방식으로 잘라 비교한다.
-      const staleFields: (typeof SERVER_ERROR_FIELDS)[number][] = [];
+      const staleFields: string[] = [];
       if (String(form.getValues('name') ?? '').trim() !== variables.name) staleFields.push('name');
       if (form.getValues('slug') !== variables.slug) staleFields.push('slug');
       if (form.getValues('ownerUserId') !== variables.ownerUserId) staleFields.push('ownerUserId');
+      // 칸이 없는 서버 키(dataStore.*·vectorStore.*)도 보낸 요청과 지금 폼 값이 다르면 낡은 문구라 버린다(WD-1235).
+      const fieldErrors = serverFieldErrors(error);
+      const errorKeys = Object.keys(fieldErrors ?? {});
+      staleFields.push(
+        ...staleServerFieldKeys(errorKeys, variables, toCreateTenantRequest(form.getValues()), SERVER_ERROR_FIELDS),
+      );
 
       // Bean Validation 400 은 필드별 한국어 문구를 해당 칸에 단다(WD-311) — 일반 문구 message(「입력값이 올바르지 않습니다.」, 구버전 「Validation failed」)는 쓰지 않는다.
       // 폼 칸이 없는 필드(dataStore.* 등)의 문구는 폼 아래 한 줄로 모아 보인다.
@@ -147,7 +154,7 @@ export default function TenantCreatePage() {
       // 요청이 도는 동안 Owner 를 다른 사람으로 바꿨으면(픽커는 제출 중에도 열려 있다) 늦게 온 거부는 **보낸** Owner 에 대한 것이다 —
       // 새로 고른 Owner 를 풀지 않고, 그 사람에게 붙은 것처럼 보이는 옛 문구도 지운다(WD-1200 리뷰 후속).
       if (rest !== undefined) {
-        if (serverFieldErrors(error)?.ownerUserId !== undefined) {
+        if (fieldErrors?.ownerUserId !== undefined) {
           if (form.getValues('ownerUserId') === variables.ownerUserId) {
             handleOwnerChange(null);
             setOwnerRevealSignal((n) => n + 1);
@@ -179,34 +186,8 @@ export default function TenantCreatePage() {
   // zod 가 이미 `ownerUserId` 를 포함해 전부 통과시킨 뒤에만 호출된다 — 여기서 다시 검사하지 않는다.
   const onSubmit = (data: CreateTenantFormData) => {
     setServerFieldError(null);
-    const { dataStore: ds, vectorStore: vs, ...base } = data;
-    const request: CreateTenantRequest = { ...base };
-    // PostgreSQL 이면 dataStore 키를 아예 보내지 않는다 — 기존 페이로드와 바이트 단위로 같게 유지한다.
-    if (ds.backend !== 'POSTGRESQL') {
-      const tablespace = ds.tablespace.trim();
-      request.dataStore = {
-        backend: ds.backend,
-        host: ds.host.trim(),
-        port: Number(ds.port),
-        database: ds.database.trim(),
-        ...(tablespace ? { tablespace } : {}),
-        mode: ds.mode,
-        // SCRIPT 모드는 DBA 자격이 필요 없다(보내지 않는다).
-        ...(ds.mode === 'DBA_AUTO'
-          ? { dba: { username: ds.dbaUsername.trim(), password: ds.dbaPassword } }
-          : {}),
-      };
-    }
-    // 공유 Qdrant(기본)면 vectorStore 키를 아예 보내지 않는다 — dataStore 와 같이 기존 페이로드를 그대로 유지한다.
-    if (vs.enabled) {
-      request.vectorStore = {
-        host: vs.host.trim(),
-        grpcPort: Number(vs.grpcPort.trim()),
-        tls: vs.tls,
-        apiKey: vs.apiKey,
-      };
-    }
-    createMutation.mutate(request);
+    // 변환은 lib 로 분리했다 — onError 가 지금 폼 값을 같은 변환으로 비교하기 위해서다(WD-1235).
+    createMutation.mutate(toCreateTenantRequest(data));
   };
 
   return (

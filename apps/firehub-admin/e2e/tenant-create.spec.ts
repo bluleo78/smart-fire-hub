@@ -976,6 +976,49 @@ test.describe('테넌트 생성', () => {
       await expect(page.getByText('저장소에 접속하지 못했습니다: 연결 시간 초과')).toBeVisible();
       await expect(page).toHaveURL('/tenants/new');
     });
+
+    // WD-1235: 제출 중 데이터 저장소 칸을 바꾸면 늦게 온 그 칸의 400 은 낡은 값에 대한 답이라 폼 아래 줄에 남기지 않는다.
+    async function submitTiberoHeld(page: Page, errors: Record<string, string>) {
+      await mockApi(page, 'GET', '/api/platform/tenants/data-store/backends', BACKENDS_ALL);
+      await mockApi(page, 'GET', '/api/platform/users', [createPlatformUser({ id: 42 })]);
+      let release: () => void = () => {};
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      await page.route('**/api/platform/tenants', async (route) => {
+        if (route.request().method() !== 'POST') return route.fallback();
+        await held;
+        await route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify(validation400(errors)) });
+      });
+      await page.goto('/tenants/new');
+      await fillBasics(page);
+      await chooseTibero(page);
+      await page.getByLabel('호스트').fill('10.0.0.1');
+      await page.getByLabel('SID').fill('tibero');
+      await page.getByLabel('DBA 계정', { exact: true }).fill('sys');
+      await page.getByLabel('DBA 비밀번호').fill('pw');
+      try {
+        await page.getByRole('button', { name: '테넌트 생성' }).click();
+        await expect(page.getByRole('button', { name: '테넌트 생성' })).toBeDisabled();
+        await page.getByLabel('호스트').fill('10.0.0.2');
+        await expect(page.getByLabel('호스트')).toHaveValue('10.0.0.2');
+      } finally { release(); }
+      await expect(page.getByRole('button', { name: '테넌트 생성' })).toBeEnabled();
+    }
+
+    test('제출 중 데이터 저장소 호스트를 바꾸면 늦게 온 그 칸의 400 이 폼 아래 줄에 남지 않는다 (WD-1235)', async ({ authenticatedPage: page }) => {
+      await submitTiberoHeld(page, { 'dataStore.host': '호스트에 연결할 수 없습니다: 10.0.0.1' });
+      await expect(page.getByText('호스트에 연결할 수 없습니다: 10.0.0.1')).toHaveCount(0);
+      await expect(page.getByLabel('호스트')).toHaveValue('10.0.0.2');
+    });
+
+    test('제출 중 바꾸지 않은 칸의 늦은 400 은 폼 아래 줄에 남는다 (WD-1235)', async ({ authenticatedPage: page }) => {
+      await submitTiberoHeld(page, {
+        'dataStore.host': '호스트 오류: 10.0.0.1',
+        'dataStore.database': 'SID 오류: tibero',
+      });
+      await expect(page.getByText('SID 오류: tibero')).toHaveCount(1);
+      await expect(page.getByText('SID 오류: tibero')).toBeVisible();
+      await expect(page.getByText('호스트 오류: 10.0.0.1')).toHaveCount(0);
+    });
   });
 
   test.describe('전용 벡터 저장소 선택 (WD-742)', () => {
