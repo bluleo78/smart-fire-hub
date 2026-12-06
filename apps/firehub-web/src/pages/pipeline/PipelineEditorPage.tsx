@@ -235,10 +235,11 @@ export default function PipelineEditorPage() {
   // 확인이 아니므로 제외한다. 다른 파이프라인의 placeholder 는 useExecutions 가 이미 끊는다.
   const isConfirmedEmpty =
     executionPage === 0 && !isExecutionPlaceholder && executionPageData?.content.length === 0;
-  // 조회 실패(500/404 등)는 「기록 없음」이 아니다 — 데이터가 없고 에러일 때만 오류 안내를 보인다(WD-884 리뷰 후속).
-  const showExecutionsError = isExecutionsError && !executionPageData;
   // 404 는 다시 받아도 같다(파이프라인이 삭제됨) — 트리거 탭(WD-244)처럼 서버 문구를 보이고 다시 시도는 두지 않는다.
   const executionsNotFound = isNotFoundError(executionsError);
+  // 조회 실패(500/404 등)는 「기록 없음」이 아니다 — 데이터가 없고 에러일 때 오류 안내를 보인다(WD-884 리뷰 후속).
+  // 404 는 받은 목록이 있어도 안내로 바꾼다 — 재조회가 멈춰(WD-1194 리뷰 후속) 지워진 파이프라인의 옛 행(RUNNING 포함)이 그대로 남지 않게.
+  const showExecutionsError = isExecutionsError && (!executionPageData || executionsNotFound);
   const executionsErrorFallback = executionsNotFound
     ? '파이프라인을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.'
     : '실행 이력을 불러오지 못했습니다.';
