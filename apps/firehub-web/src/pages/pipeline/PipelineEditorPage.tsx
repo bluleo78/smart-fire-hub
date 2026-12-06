@@ -8,7 +8,7 @@ import { EditConflictDialog } from '@/components/EditConflictDialog';
 import { Breadcrumb } from '@/components/layout/Breadcrumb';
 import { DetailPageTitle } from '@/components/PageTitleSync';
 import { DurationText } from '@/components/pipeline/DurationText';
-import { ResourceNotFound } from '@/components/ResourceNotFound';
+import { ResourceEntryFailure } from '@/components/ResourceEntryFailure';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -194,6 +194,8 @@ export default function PipelineEditorPage() {
   // 편집 충돌 창의 「다시 불러오기」 진행 중 — 저장 중(isSaving)과 함께 창의 버튼을 막는다
   const [isReloading, setIsReloading] = useState(false);
 
+  // 조회 결과 전체 — 조회 실패 화면(ResourceEntryFailure)이 오류·재조회 진행·실패 시각을 함께 쓴다 (WD-1228)
+  const pipelineResult = usePipeline(pipelineId!);
   // isError: 존재하지 않는 파이프라인 ID(404 등) 접근 시 에러 상태를 감지한다.
   const {
     data: pipelineData,
@@ -201,7 +203,7 @@ export default function PipelineEditorPage() {
     isError: pipelineError,
     isLoadingError: isPipelineLoadingError,
     error: pipelineFetchError,
-  } = usePipeline(pipelineId!);
+  } = pipelineResult;
   useInvalidateListsOnEntryNotFound({ isLoadingError: isPipelineLoadingError, error: pipelineFetchError }, PIPELINE_LIST_KEY);
   // isError: 존재하지 않는 실행 ID(400 등) 접근 시 에러 상태를 감지한다.
   const { data: executionData, isError: executionError } = useExecution(pipelineId!, executionId!);
@@ -597,10 +599,18 @@ export default function PipelineEditorPage() {
   // 기존 파이프라인 ID가 있으나 에러(404 등)이거나, 애초에 숫자로 변환 불가능한 ID(#544)인 경우:
   // 존재하지 않는 페이지 안내. isInvalidId는 pipelineId를 undefined로 정규화시켜 usePipeline
   // 쿼리 자체가 실행되지 않으므로(enabled:!!id), pipelineError만으로는 잡히지 않아 별도로 합류시킨다.
-  // 공용 「찾을 수 없음」 안내(제목 h1)로 그린다
+  // 공용 「찾을 수 없음」 안내(제목 h1)로 그린다.
+  // 404·잘못된 id 만 「찾을 수 없음」, 서버 오류·권한 없음·네트워크 끊김 등은 다시 시도할 수 있는 조회 실패 화면 (WD-1228)
   if (pipelineError || isInvalidId) {
     return (
-      <ResourceNotFound icon={GitBranch} message="파이프라인을 찾을 수 없습니다." onBackToList={() => navigate('/pipelines')} />
+      <ResourceEntryFailure
+        icon={GitBranch}
+        noun="파이프라인"
+        notFoundMessage="파이프라인을 찾을 수 없습니다."
+        query={pipelineResult}
+        notFound={isInvalidId}
+        onBackToList={() => navigate('/pipelines')}
+      />
     );
   }
 

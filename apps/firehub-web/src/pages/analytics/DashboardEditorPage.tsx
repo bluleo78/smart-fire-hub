@@ -26,7 +26,7 @@ import { toast } from 'sonner';
 
 import { DashboardWidgetCard } from '../../components/analytics/DashboardWidgetCard';
 import { DetailPageTitle } from '../../components/PageTitleSync';
-import { ResourceNotFound } from '../../components/ResourceNotFound';
+import { ResourceEntryFailure } from '../../components/ResourceEntryFailure';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -369,6 +369,8 @@ export default function DashboardEditorPage() {
   const navigate = useNavigate();
 
   const queryClient = useQueryClient();
+  // 조회 결과 전체 — 조회 실패 화면(ResourceEntryFailure)이 오류·재조회 진행·실패 시각을 함께 쓴다 (WD-1228)
+  const dashboardResult = useDashboard(dashboardId);
   const {
     data: dashboard,
     isLoading,
@@ -376,19 +378,23 @@ export default function DashboardEditorPage() {
     isLoadingError: isDashboardLoadingError,
     error: dashboardError,
     refetch,
-  } = useDashboard(dashboardId);
+  } = dashboardResult;
 
-  // 새로고침(또는 최초 로드) 실패를 1회성 토스트로 알린다.
-  // placeholderData가 이전 데이터를 유지하기 때문에 화면상 아무 변화가 없어 실패가
-  // 완전히 조용해지는 문제(#566)를 막기 위해, error 객체 참조가 바뀔 때만(=새 실패 발생 시) 알린다.
-  // 단, 들어오자마자(받아 둔 데이터 없이) 404 면 화면 안 「대시보드를 찾을 수 없습니다」 안내가 이미 이유를 보이므로
-  // 같은 내용의 토스트를 겹쳐 띄우지 않는다 (WD-581). 500·네트워크 등 다른 첫 조회 실패는 사유를 알리도록 토스트를 유지한다.
+  // 새로고침 실패를 1회성 토스트로 알린다.
+  // 받아 둔 데이터가 화면에 남아 있으면 실패해도 화면상 아무 변화가 없어 실패가 완전히 조용해지는 문제(#566)를 막기 위해,
+  // error 객체 참조가 바뀔 때만(=새 실패 발생 시) 알린다.
+  // 단, 그릴 대시보드가 없으면(첫 조회 실패) 404 든 500·네트워크 등이든 화면 안 안내(「찾을 수 없음」 또는
+  // 「불러오지 못했습니다」+사유)가 이미 이유를 보이므로 같은 내용의 토스트를 겹쳐 띄우지 않는다 (WD-581, WD-1228).
+  // 판정은 isLoadingError 가 아니라 화면이 실제로 안내를 그리는 조건(!dashboard)과 같게 둔다 — 나중에 placeholderData 가
+  // 붙어 이전 데이터가 남는 첫 조회 실패가 생겨도 안내도 토스트도 없이 조용해지지 않게.
+  // 있고 없음만 의존성으로 둔다 — 데이터 내용이 바뀔 때마다 같은 실패를 다시 알리지 않게(새 실패는 error 참조로 알린다)
+  const hasDashboard = !!dashboard;
   useEffect(() => {
     if (isDashboardError && dashboardError) {
-      if (isDashboardLoadingError && isNotFoundError(dashboardError)) return;
+      if (!hasDashboard) return;
       handleApiError(dashboardError, '대시보드 정보를 불러오지 못했습니다.');
     }
-  }, [isDashboardError, isDashboardLoadingError, dashboardError]);
+  }, [isDashboardError, dashboardError, hasDashboard]);
   useInvalidateListsOnEntryNotFound({ isLoadingError: isDashboardLoadingError, error: dashboardError }, DASHBOARD_LIST_KEY);
 
   // 위젯 데이터 중 내보내기 불가(정책 차단·열람 불가)가 하나라도 있으면 PDF 내보내기를 숨긴다(보조 다운로드 → 숨김, S4).
@@ -891,12 +897,17 @@ export default function DashboardEditorPage() {
   }
 
   // 대시보드가 없으면 주소는 그대로 두고 화면 안 안내 + 「목록으로」를 보인다 — 데이터셋·사용자·역할 상세와 같은 공용 안내로
-  // 그려 안내 문구가 제목(h1)으로 스크린리더에 잡히게 한다 (WD-581)
+  // 그려 안내 문구가 제목(h1)으로 스크린리더에 잡히게 한다 (WD-581).
+  // 404 만 「찾을 수 없음」, 그 밖의 조회 실패는 사유와 「다시 시도」가 있는 화면으로 구분한다 (WD-1228)
+  // 오류 없이 데이터가 없으면(잘못된 id 로 조회를 하지 않음) 「찾을 수 없음」이다
   if (!dashboard) {
     return (
-      <ResourceNotFound
+      <ResourceEntryFailure
         icon={LayoutDashboard}
-        message="대시보드를 찾을 수 없습니다."
+        noun="대시보드"
+        notFoundMessage="대시보드를 찾을 수 없습니다."
+        query={dashboardResult}
+        notFound={!isDashboardError}
         onBackToList={() => navigate('/analytics/dashboards')}
       />
     );

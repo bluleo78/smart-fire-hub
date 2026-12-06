@@ -247,6 +247,29 @@ export function listLoadErrorProps(error: unknown, noun: string): { tone: 'error
 }
 
 /**
+ * 상세 화면 진입 조회 실패 안내(ResourceLoadError)에 넘길 제목·사유·재시도 가능 여부 (WD-1228).
+ * 404(와 잘못된 id)는 호출부가 「찾을 수 없음」으로 따로 보이므로 여기 오지 않는다 — 그 밖의 실패를 「없음」으로 오해하지 않게 가른다.
+ * 403 은 다시 해도 같은 권한 문제라 재시도 없이 권한 안내만(사용자 전환 오류도 재시도 없음), 그 밖은 서버 사유(없으면 「잠시 후 다시 시도해 주세요.」)를 보인다.
+ * 재시도 버튼은 다시 하면 나아질 수 있는 실패(5xx·네트워크 끊김·408·429)에만 준다 — 400·409 같은 다른 4xx 는 다시 해도 같은
+ * 응답이라(isClientError) 누를 때마다 같은 실패만 되풀이된다.
+ * @param noun 상세 대상 이름(예: '쿼리', '차트') — 제목 문구에 들어간다
+ */
+export function entryLoadErrorProps(
+  error: unknown,
+  noun: string,
+): { title: string; description: string; retryable: boolean } {
+  if (isForbiddenError(error)) {
+    return { title: `${noun} 열람 권한이 없습니다.`, description: '관리자에게 권한을 요청하세요.', retryable: false };
+  }
+  return {
+    title: `${noun} 정보를 불러오지 못했습니다.`,
+    description: extractApiError(error, '잠시 후 다시 시도해 주세요.'),
+    // 사용자 전환으로 끝난 오류(UserSwitchedError·그것을 감싼 TokenRefreshError)는 화면을 다시 열 일이라 다시 해도 같다 (WD-1122)
+    retryable: !isClientError(error) && !isUserSwitchedError(error),
+  };
+}
+
+/**
  * 401(인증 거절) 응답인지 — axios 오류이고 상태가 401 일 때만 true (WD-830).
  *
  * <p>refresh 가 401 로 거절되면 세션이 만료된 것이지만, 네트워크 오류·5xx 는 서버 사정이라 만료로 보면 안 된다.

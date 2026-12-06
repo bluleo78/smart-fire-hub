@@ -21,7 +21,7 @@ import { EditConflictDialog } from '../../components/EditConflictDialog';
 import { DetailPageTitle } from '../../components/PageTitleSync';
 import { PendingButton } from '../../components/PendingButton';
 import { RequiredMark } from '../../components/RequiredMark';
-import { ResourceNotFound } from '../../components/ResourceNotFound';
+import { ResourceEntryFailure } from '../../components/ResourceEntryFailure';
 import { Button } from '../../components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/card';
 import {
@@ -792,6 +792,8 @@ export default function ChartBuilderPage() {
   } = useAllSavedQueries();
   const queries = allQueries ?? [];
 
+  // 조회 결과 전체 — 조회 실패 화면(ResourceEntryFailure)이 오류·재조회 진행·실패 시각을 함께 쓴다 (WD-1228)
+  const chartResult = useChart(chartId);
   // Existing chart (edit mode) — isError: 존재하지 않는 차트 ID(404 등) 접근 시 에러 감지
   const {
     data: existingChart,
@@ -799,7 +801,7 @@ export default function ChartBuilderPage() {
     isError: chartError,
     isLoadingError: isChartLoadingError,
     error: chartFetchError,
-  } = useChart(chartId);
+  } = chartResult;
   // 서버가 설정을 가린 차트(WD-31②) — 설정 패널·차트 타입·쿼리 실행을 잠그고, 저장 시 config·chartType 을 보내지 않는다(기존 값 유지).
   const configWithheld = existingChart?.configWithheld === true;
   // 저장(덮어쓰기)·이름 변경은 작성자만 — 서버가 남의 수정 요청을 404 로 거절한다(WD-196). 남이 공유한 차트는 저장 버튼 대신 안내를 둔다.
@@ -1204,12 +1206,15 @@ export default function ChartBuilderPage() {
     );
   }
 
-  // 존재하지 않는 차트 ID(404 등) 접근 시: 공용 「찾을 수 없음」 안내(제목 h1) + 목록 이동 버튼
+  // 404·잘못된 id 만 찾을 수 없음, 그 밖은 다시 시도할 수 있는 조회 실패 (WD-1228)
   if (!isNew && (chartError || isInvalidId)) {
     return (
-      <ResourceNotFound
+      <ResourceEntryFailure
         icon={BarChart2}
-        message="차트를 찾을 수 없습니다."
+        noun="차트"
+        notFoundMessage="차트를 찾을 수 없습니다."
+        query={chartResult}
+        notFound={isInvalidId}
         onBackToList={() => navigate('/analytics/charts')}
       />
     );
