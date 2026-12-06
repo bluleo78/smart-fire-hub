@@ -60,6 +60,15 @@ async function gotoAfterFirstList(page: Page) {
   await first;
 }
 
+/** 실행 목록 라우트가 돌려줄 500 응답(전역 retry 까지 실패시키는 용도) — 본문 message 는 오류 화면에 그대로 보인다. */
+function fulfill500(route: Route) {
+  return route.fulfill({
+    status: 500,
+    contentType: 'application/json',
+    body: JSON.stringify({ status: 500, error: 'Internal Server Error', message: '서버 오류' }),
+  });
+}
+
 /**
  * 30초 주기를 넉넉히 넘겨도 요청 수가 그대로인지 본다 — 이미 나간 요청이 라우트에 닿을 시간을 실제 시간으로 잠깐 준 뒤 센다
  * (바로 세면 늦게 닿은 요청을 놓쳐 거짓 통과한다).
@@ -245,5 +254,188 @@ test.describe('파이프라인 실행 이력 주기 재조회 (WD-1194)', () => 
     await page.getByRole('tab', { name: '실행 이력' }).click();
     await page.waitForTimeout(300);
     expect(counts.total).toBe(before);
+  });
+
+  /**
+   * 첫 목록(RUNNING 행)은 200, fail 이 켜지면 500 으로 바꾸는 라우트 (WD-1203).
+   * total=전체 요청 수, okCalls=200 응답 수, failCalls=500 응답 수.
+   * 500 은 전역 retry 로 몇 번 더 나가므로, 실패 응답이 쌓여 오류 상태가 될 때까지 시계를 조금씩 흘린다.
+   */
+  async function setupStaleList(page: Page, { empty = false }: { empty?: boolean } = {}) {
+    await page.clock.install();
+    await setupPipelineEditorMocks(page, 1);
+    const state = { fail: false, total: 0, okCalls: 0, failCalls: 0 };
+    await page.route(
+      (url) => url.pathname === '/api/v1/pipelines/1/executions',
+      (route: Route) => {
+        state.total += 1;
+        if (state.fail) {
+          state.failCalls += 1;
+          return fulfill500(route);
+        }
+        state.okCalls += 1;
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(
+            createPageResponse(empty ? [] : [createExecution({ id: 3, pipelineId: 1, status: 'RUNNING' })]),
+          ),
+        });
+      },
+    );
+    await gotoAfterFirstList(page);
+    await page.getByRole('tab', { name: '실행 이력' }).click();
+    if (empty) await expect(page.getByText('실행 기록이 없습니다.')).toBeVisible();
+    else await expect(page.getByRole('link', { name: '3', exact: true })).toBeVisible();
+    return state;
+  }
+
+  const STALE_TEXT = '목록을 새로 받지 못했습니다. 표시된 실행 상태가 최신이 아닐 수 있습니다.';
+
+  /** 재시도까지 실패해 오류 상태가 되어 「최신이 아닐 수 있음」 배너가 뜰 때까지 시계를 조금씩 흘린다. 배너 locator 를 돌려준다. */
+  async function waitForStaleBanner(page: Page, stepMs = 1_000) {
+    const banner = page.getByRole('status').filter({ hasText: STALE_TEXT });
+    await expect
+      .poll(async () => {
+        await page.clock.fastForward(stepMs);
+        return banner.isVisible();
+      })
+      .toBe(true);
+    return banner;
+  }
+
+  test('목록 갱신이 500 이면 5초 주기는 멈추고 30초 늦춘 주기로 계속 시도한다 (WD-1203)', async ({ authenticatedPage: page }) => {
+    const state = await setupStaleList(page);
+
+    state.fail = true;
+    // 전역 retry 까지 소진돼 오류 상태(배너)가 되면 진행 중인 요청이 없다 — 이때의 요청 수가 기준이다(고정 대기·실패 횟수에 기대지 않음)
+    await waitForStaleBanner(page);
+    const before = state.total;
+
+    // 5초 x 3(15초)을 건너뛰어도 5초 주기로 읽으면 안 된다
+    for (let i = 0; i < 3; i += 1) {
+      await page.clock.fastForward(5_000);
+    }
+    // 부정 단언이라 요청이 닿을 시간을 실제로 잠깐 준다
+    await page.waitForTimeout(300);
+    expect(state.total).toBe(before);
+
+    // 그래도 완전히 멈추지는 않는다 — 30초 주기로 다시 시도한다(404·데이터 없는 오류만 멈춤)
+    await expect
+      .poll(async () => {
+        await page.clock.fastForward(1_000);
+        return state.total;
+      })
+      .toBeGreaterThan(before);
+  });
+
+  test('받은 목록이 빈 채 갱신이 500 이면 빈 상태와 함께 배너·다시 시도를 보인다 (WD-1203)', async ({
+    authenticatedPage: page,
+  }) => {
+    const state = await setupStaleList(page, { empty: true });
+    // 빈 목록은 탭 진입 뒤 30초 주기로 읽는다 — 그 주기 요청이 500 을 받게 한다
+    state.fail = true;
+    const banner = await waitForStaleBanner(page, 5_000);
+    await expect(page.getByText('실행 기록이 없습니다.')).toBeVisible();
+    await expect(banner.getByRole('button', { name: '다시 시도' })).toBeVisible();
+  });
+
+  test('페이지 이동 중 새 페이지 요청이 500 이면 옛 페이지 행 대신 전체 오류 화면을 보인다 (WD-1203)', async ({
+    authenticatedPage: page,
+  }) => {
+    await page.clock.install();
+    await setupPipelineEditorMocks(page, 1);
+    await page.route(
+      (url) => url.pathname === '/api/v1/pipelines/1/executions',
+      (route: Route) => {
+        const pageParam = new URL(route.request().url()).searchParams.get('page') ?? '0';
+        if (pageParam !== '0') {
+          return fulfill500(route);
+        }
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(
+            createPageResponse([createExecution({ id: 3, pipelineId: 1, status: 'COMPLETED' })], { totalPages: 2, totalElements: 11 }),
+          ),
+        });
+      },
+    );
+    await gotoAfterFirstList(page);
+    await page.getByRole('tab', { name: '실행 이력' }).click();
+    await expect(page.getByRole('link', { name: '3', exact: true })).toBeVisible();
+
+    await page.getByRole('button', { name: '다음 페이지' }).click();
+    // 새 페이지 요청이 전역 retry 까지 실패해 오류 상태가 될 때까지 시계를 흘린다
+    await expect
+      .poll(async () => {
+        await page.clock.fastForward(1_000);
+        return page.getByText('서버 오류').isVisible();
+      })
+      .toBe(true);
+    // 옛 페이지 행·「최신이 아닐 수 있음」 배너는 없다
+    await expect(page.getByRole('link', { name: '3', exact: true })).toHaveCount(0);
+    await expect(page.getByText(STALE_TEXT)).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '첫 페이지로' })).toBeVisible();
+  });
+
+  test('오류가 없으면 표 스크롤 영역이 탭 패널 높이를 그대로 채운다 (WD-1203)', async ({ authenticatedPage: page }) => {
+    await setupStaleList(page);
+    const scroll = page.locator('[data-radix-scroll-area-viewport]').first().locator('xpath=..');
+    const box = await scroll.boundingBox();
+    const parentBox = await scroll.locator('xpath=..').boundingBox();
+    expect(Math.abs(box!.height - parentBox!.height)).toBeLessThan(1);
+    // 배너가 없으므로 표가 맨 위에서 시작한다
+    await expect(page.getByRole('status').filter({ hasText: STALE_TEXT })).toHaveCount(0);
+  });
+
+  test('배너는 ScrollArea 밖에 있고 role=status 다 (WD-1203)', async ({ authenticatedPage: page }) => {
+    const state = await setupStaleList(page);
+    state.fail = true;
+    const banner = await waitForStaleBanner(page);
+    // 기본 role=status(polite) — role=alert 로 덮어쓰지 않는다
+    await expect(page.getByRole('alert').filter({ hasText: STALE_TEXT })).toHaveCount(0);
+    // 스크롤 영역(Radix viewport) 안에 들어 있지 않다
+    expect(await banner.evaluate((el) => !!el.closest('[data-radix-scroll-area-viewport]'))).toBe(false);
+    // 표는 스크롤 영역 안에 있다 — 배너가 표보다 위에 있다
+    const bannerBox = await banner.boundingBox();
+    const tableBox = await page.getByRole('table').boundingBox();
+    expect(bannerBox!.y).toBeLessThan(tableBox!.y);
+  });
+
+  test('갱신이 500 이면 옛 RUNNING 행 위에 「최신이 아닐 수 있음」 배너를 함께 보인다 (WD-1203)', async ({
+    authenticatedPage: page,
+  }) => {
+    const state = await setupStaleList(page);
+    state.fail = true;
+    await waitForStaleBanner(page);
+    await expect(page.getByRole('link', { name: '3', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '다시 시도' })).toBeVisible();
+  });
+
+  test('배너의 「다시 시도」가 200 을 받으면 배너가 사라지고 행이 갱신된다 (WD-1203)', async ({
+    authenticatedPage: page,
+  }) => {
+    const state = await setupStaleList(page);
+    state.fail = true;
+    const banner = await waitForStaleBanner(page);
+
+    // 서버가 회복됐고 여전히 RUNNING 목록을 준다고 가정한다 — 복구 뒤 5초 주기 재조회가 다시 도는지도 함께 본다
+    state.fail = false;
+    const okBefore = state.okCalls;
+    await page.getByRole('button', { name: '다시 시도' }).click();
+    await expect(banner).toHaveCount(0);
+    await expect(page.getByRole('link', { name: '3', exact: true })).toBeVisible();
+
+    // 폴링 재개: 복구 응답이 닿은 뒤 기준을 잡고, 조금씩 흘려 요청이 늘어나는지 확인한다
+    await expect.poll(() => state.okCalls).toBeGreaterThan(okBefore);
+    await page.waitForTimeout(300);
+    const resumedBefore = state.okCalls;
+    await expect
+      .poll(async () => {
+        await page.clock.fastForward(1_000);
+        return state.okCalls;
+      })
+      .toBeGreaterThan(resumedBefore);
   });
 });
