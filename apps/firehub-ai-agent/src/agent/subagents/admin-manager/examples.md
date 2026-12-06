@@ -28,7 +28,14 @@
 
 [Phase 1 — IDENTIFY] 역할 변경 흐름. list_users(search="김철수") 호출.
 
-[Phase 2 — DESIGN] 역할 변경 설계 대화
+[Phase 2 — DESIGN] 역할 ID 는 테넌트마다 다르므로 확인 전에 list_roles() 로 고를 수 있는 역할을 본다(사용자 ID 와 헷갈리지 않게 이름으로 찾는다).
+
+| 역할 ID | 이름 |
+|---------|------|
+| 11 | ADMIN |
+| 12 | USER |
+
+역할 변경 설계 대화
 
 - **대상**: 김철수 (ID: 2, 현재 역할: USER)
 - **변경**: USER → ADMIN
@@ -38,12 +45,12 @@
 
 **에이전트**:
 
-[Phase 3 — EXECUTE] set_user_roles 호출
+[Phase 3 — EXECUTE] 설계 단계에서 확인한 ID 로 set_user_roles 호출 — roleIds 는 전체 교체라 유지할 USER(12)와 추가할 ADMIN(11)을 함께 보낸다(USER 를 빠뜨려도 서버가 남기지만, 의도를 분명히 하려고 넣는다).
 
 ```json
 {
   "userId": 2,
-  "roleIds": [1, 2]
+  "roleIds": [12, 11]
 }
 ```
 
@@ -97,10 +104,10 @@
 
 | ID | 이름 | 시스템 역할 |
 |----|------|-----------|
-| 1 | ADMIN | 예 |
-| 2 | USER | 예 |
+| 11 | ADMIN | 예 |
+| 12 | USER | 예 |
 
-USER 역할(ID: 2)은 시스템 역할로 수정이 불가합니다.
+USER 역할(ID: 12 — 이 워크스페이스 기준, 역할 ID 는 워크스페이스마다 다름)은 시스템 역할로 수정이 불가합니다.
 USER 역할은 본인 프로필 조회·수정만 가능합니다.
 
 역할의 권한 상세는 UI 관리 페이지(/admin/roles)에서 확인하세요.
