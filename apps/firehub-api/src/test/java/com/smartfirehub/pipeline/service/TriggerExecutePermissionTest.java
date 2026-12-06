@@ -3,7 +3,6 @@ package com.smartfirehub.pipeline.service;
 import static com.smartfirehub.jooq.Tables.PERMISSION;
 import static com.smartfirehub.jooq.Tables.PIPELINE;
 import static com.smartfirehub.jooq.Tables.PIPELINE_EXECUTION;
-import static com.smartfirehub.jooq.Tables.PIPELINE_STEP;
 import static com.smartfirehub.jooq.Tables.PIPELINE_TRIGGER;
 import static com.smartfirehub.jooq.Tables.ROLE_PERMISSION;
 import static com.smartfirehub.jooq.Tables.TRIGGER_EVENT;
@@ -12,8 +11,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.pipeline.dto.TriggerFireResult;
 import com.smartfirehub.support.IntegrationTestBase;
+import com.smartfirehub.support.PipelineTestCleanup;
+import com.smartfirehub.support.PipelineTestSteps;
 import com.smartfirehub.support.SecurityFixture;
 import com.smartfirehub.support.TenantRlsTestSupport;
+import java.util.List;
 import java.util.Map;
 import org.jooq.DSLContext;
 import org.jooq.JSONB;
@@ -36,6 +38,7 @@ class TriggerExecutePermissionTest extends IntegrationTestBase {
   @Autowired private DSLContext dsl;
   @Autowired private PasswordEncoder encoder;
   @Autowired private TriggerService triggerService;
+  @Autowired private PipelineService pipelineService;
 
   private SecurityFixture fx;
   private long userId;
@@ -71,13 +74,7 @@ class TriggerExecutePermissionTest extends IntegrationTestBase {
                   .fetchOne()
                   .getId();
           // 스텝 0개 파이프라인은 실행이 거절되므로(WD-1185) 곧바로 끝나는 스텝 하나를 둔다.
-          dsl.insertInto(PIPELINE_STEP)
-              .set(PIPELINE_STEP.PIPELINE_ID, pipelineId)
-              .set(PIPELINE_STEP.NAME, "init")
-              .set(PIPELINE_STEP.SCRIPT_TYPE, "SQL")
-              .set(PIPELINE_STEP.SCRIPT_CONTENT, "SELECT 1")
-              .set(PIPELINE_STEP.STEP_ORDER, 0)
-              .execute();
+          PipelineTestSteps.insertMinimalStep(dsl, pipelineId);
           triggerId =
               dsl.insertInto(PIPELINE_TRIGGER)
                   .set(PIPELINE_TRIGGER.PIPELINE_ID, pipelineId)
@@ -95,13 +92,16 @@ class TriggerExecutePermissionTest extends IntegrationTestBase {
 
   @AfterEach
   void tearDown() throws InterruptedException {
-    // 양성 대조의 비동기 실행이 끝날 틈을 준 뒤 파이프라인을 지운다(트리거·실행·이벤트는 FK CASCADE)
-    Thread.sleep(1_000);
+    // 진행 중 실행이 끝난 뒤 러너 TEMP(created_by = 시험 사용자)까지 지운다 — 고정 시간만 기다리면 부하에서 늦게 끝난 실행이 정리 뒤에 TEMP 를
+    // 만들어 사용자 삭제가 FK 로 막힌다(WD-1185 리뷰 후속).
     TenantContext.set(DEFAULT_TEST_TENANT_ID);
-    TenantRlsTestSupport.runInTenantTransaction(
+    PipelineTestCleanup.awaitIdleAndDelete(
+        dsl,
         fixtureTransactionTemplate,
         DEFAULT_TEST_TENANT_ID,
-        () -> dsl.deleteFrom(PIPELINE).where(PIPELINE.ID.eq(pipelineId)).execute());
+        pipelineService,
+        List.of(pipelineId),
+        30_000);
     fx.deleteUser(userId);
     fx.deleteRole(roleId);
   }

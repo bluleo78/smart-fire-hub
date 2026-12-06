@@ -10,6 +10,7 @@ import com.smartfirehub.pipeline.dto.CreatePipelineRequest;
 import com.smartfirehub.pipeline.dto.CreateTriggerRequest;
 import com.smartfirehub.pipeline.dto.TriggerType;
 import com.smartfirehub.support.IntegrationTestBase;
+import com.smartfirehub.support.PipelineTestCleanup;
 import com.smartfirehub.support.PipelineTestSteps;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import java.util.List;
@@ -58,7 +59,8 @@ class TriggerChainRuntimeDepthTest extends IntegrationTestBase {
         fixtureTransactionTemplate,
         DEFAULT_TEST_TENANT_ID,
         () -> TenantRlsTestSupport.grantAdminRole(dsl, userId));
-    // 스텝 하나(print(0))짜리 파이프라인은 거의 곧바로 COMPLETED 로 끝나 SUCCESS 조건 연쇄를 발화한다(WD-1185: 스텝 0개는 실행이 거절된다).
+    // 스텝 하나(SQL SELECT 1 AS n)짜리 파이프라인은 거의 곧바로 COMPLETED 로 끝나 SUCCESS 조건 연쇄를 발화한다(WD-1185: 스텝 0개는
+    // 실행이 거절된다).
     pipelineA =
         pipelineService
             .createPipeline(
@@ -89,8 +91,14 @@ class TriggerChainRuntimeDepthTest extends IntegrationTestBase {
                 .where(field(name("pipeline_id"), Long.class).in(pipelineA, pipelineB))
                 .execute());
     awaitQuiet(5_000);
-    inTenantFixture(
-        () -> dsl.deleteFrom(PIPELINE).where(PIPELINE.ID.in(pipelineA, pipelineB)).execute());
+    // 진행 중 실행이 끝난 뒤 러너 TEMP(created_by = 이 사용자)까지 지운다 — 남으면 사용자 삭제가 FK 로 막힌다(WD-1185 리뷰 후속).
+    PipelineTestCleanup.awaitIdleAndDelete(
+        dsl,
+        fixtureTransactionTemplate,
+        DEFAULT_TEST_TENANT_ID,
+        pipelineService,
+        List.of(pipelineA, pipelineB),
+        30_000);
     TenantRlsTestSupport.runInTenantTransaction(
         fixtureTransactionTemplate,
         DEFAULT_TEST_TENANT_ID,

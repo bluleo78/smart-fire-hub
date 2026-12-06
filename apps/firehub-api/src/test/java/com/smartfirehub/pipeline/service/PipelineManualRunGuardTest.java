@@ -9,6 +9,7 @@ import com.smartfirehub.pipeline.dto.CreatePipelineRequest;
 import com.smartfirehub.pipeline.exception.PipelineAlreadyRunningException;
 import com.smartfirehub.support.ConcurrentCalls;
 import com.smartfirehub.support.IntegrationTestBase;
+import com.smartfirehub.support.PipelineTestCleanup;
 import com.smartfirehub.support.PipelineTestSteps;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import java.time.LocalDateTime;
@@ -72,7 +73,10 @@ class PipelineManualRunGuardTest extends IntegrationTestBase {
 
   @AfterEach
   void cleanup() {
-    inTenantFixture(() -> dsl.deleteFrom(PIPELINE).where(PIPELINE.ID.in(pipelines)).execute());
+    // 러너 TEMP(created_by = 시험 사용자)가 남으면 사용자 삭제가 FK 로 막혀 TEMP 까지 지운다(WD-1185 리뷰 후속). 러너를 목으로 대체해
+    // 실행이 진행되지 않으므로 기다리지 않는다 — 심은 PENDING·RUNNING 행을 기다리면 시험마다 시간 상한을 다 채운다.
+    PipelineTestCleanup.deleteWithTemp(
+        dsl, fixtureTransactionTemplate, DEFAULT_TEST_TENANT_ID, pipelineService, pipelines);
     inTenantFixture(() -> dsl.deleteFrom(AUDIT_LOG).where(AUDIT_LOG.USER_ID.eq(userId)).execute());
     TenantRlsTestSupport.deleteMembership(dsl, userId);
     dsl.deleteFrom(USER).where(USER.ID.eq(userId)).execute();

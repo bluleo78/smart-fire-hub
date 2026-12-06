@@ -8,6 +8,7 @@ import com.smartfirehub.pipeline.dto.*;
 import com.smartfirehub.pipeline.event.PipelineCompletedEvent;
 import com.smartfirehub.pipeline.repository.TriggerRepository;
 import com.smartfirehub.support.IntegrationTestBase;
+import com.smartfirehub.support.PipelineTestCleanup;
 import com.smartfirehub.support.PipelineTestSteps;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import java.util.List;
@@ -82,7 +83,7 @@ class TriggerEventServiceTest extends IntegrationTestBase {
   }
 
   @AfterEach
-  void cleanup() {
+  void cleanup() throws InterruptedException {
     // WD-221 데이터셋(카탈로그 행 + 실제 테이블)을 지운다. 삭제 경로가 트리거 감시 목록도 정리하므로 파이프라인보다 먼저 지워도 된다.
     for (Long datasetId : createdDatasetIds) {
       try {
@@ -91,14 +92,15 @@ class TriggerEventServiceTest extends IntegrationTestBase {
         // 테스트 본문에서 이미 지웠다
       }
     }
-    // pipeline 을 지우면 트리거·이벤트가 FK CASCADE 로 함께 사라진다. RLS 대상이라 트랜잭션 안에서.
-    TenantRlsTestSupport.runInTenantTransaction(
+    // pipeline 을 지우면 트리거·이벤트가 FK CASCADE 로 함께 사라진다.
+    // 진행 중 실행이 끝난 뒤 러너 TEMP(created_by = 시험 사용자)까지 지운다 — 남으면 사용자 삭제가 FK 로 막힌다(WD-1185 리뷰 후속).
+    PipelineTestCleanup.awaitIdleAndDelete(
+        dsl,
         tx,
         DEFAULT_TEST_TENANT_ID,
-        () -> {
-          dsl.deleteFrom(PIPELINE).where(PIPELINE.ID.eq(downstreamPipelineId)).execute();
-          dsl.deleteFrom(PIPELINE).where(PIPELINE.ID.eq(upstreamPipelineId)).execute();
-        });
+        pipelineService,
+        List.of(downstreamPipelineId, upstreamPipelineId),
+        30_000);
     // 트리거 발화가 감사 로그를 남긴다. 롤백이 없어졌으므로 user 를 지우기 전에 직접 정리해야
     // FK 로 막히지 않는다. V99 부터 audit_log 에도 RLS 가 걸리므로(형태 b) 트랜잭션 밖의 bare
     // delete 는 GUC 가 비어 NULL 테넌트 행만 지우고, 기본 테넌트 행이 남아 "user" 삭제가 FK 로

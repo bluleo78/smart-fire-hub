@@ -17,6 +17,7 @@ import com.smartfirehub.pipeline.dto.CreatePipelineRequest;
 import com.smartfirehub.pipeline.event.PipelineCompletedEvent;
 import com.smartfirehub.pipeline.repository.PipelineExecutionRepository;
 import com.smartfirehub.support.IntegrationTestBase;
+import com.smartfirehub.support.PipelineTestCleanup;
 import com.smartfirehub.support.PipelineTestSteps;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import java.time.LocalDateTime;
@@ -59,6 +60,9 @@ class PipelineExecutionSweeperTest extends IntegrationTestBase {
   private Long pipelineId;
   private final List<Long> createdPipelines = new ArrayList<>();
 
+  /** 러너 없이 직접 심은 실행 — 정리 전에 닫아 실제 러너가 띄운 실행(연쇄 대조군)만 기다리게 한다(WD-1185 리뷰 후속 2). */
+  private final List<Long> plantedExecutions = new ArrayList<>();
+
   @BeforeEach
   void setUp() {
     String unique = String.valueOf(System.nanoTime());
@@ -81,16 +85,23 @@ class PipelineExecutionSweeperTest extends IntegrationTestBase {
 
   @AfterEach
   void cleanup() throws InterruptedException {
-    // 비동기 리스너/연쇄 실행이 가라앉길 잠시 기다린 뒤, 파이프라인을 지워 실행·단계·트리거를 CASCADE 로 정리한다.
-    Thread.sleep(500);
+    // 트리거를 먼저 지워 연쇄를 끊고, 진행 중 실행이 끝난 뒤 파이프라인을 러너 TEMP(created_by = 시험 사용자)까지 지운다 — 고정 시간만
+    // 기다리면 부하에서 늦게 끝난 실행이 정리 뒤에 TEMP 를 만들어 사용자 삭제가 FK 로 막힌다(WD-1185 리뷰 후속).
     inTenantFixture(
-        () -> {
-          dsl.deleteFrom(table(name("pipeline_trigger")))
-              .where(field(name("pipeline_id"), Long.class).in(createdPipelines))
-              .execute();
-          dsl.deleteFrom(PIPELINE).where(PIPELINE.ID.in(createdPipelines)).execute();
-          dsl.deleteFrom(AUDIT_LOG).where(AUDIT_LOG.USER_ID.eq(userId)).execute();
-        });
+        () ->
+            dsl.deleteFrom(table(name("pipeline_trigger")))
+                .where(field(name("pipeline_id"), Long.class).in(createdPipelines))
+                .execute());
+    PipelineTestCleanup.finishPlantedExecutions(
+        dsl, fixtureTransactionTemplate, DEFAULT_TEST_TENANT_ID, plantedExecutions);
+    PipelineTestCleanup.awaitIdleAndDelete(
+        dsl,
+        fixtureTransactionTemplate,
+        DEFAULT_TEST_TENANT_ID,
+        pipelineService,
+        createdPipelines,
+        30_000);
+    inTenantFixture(() -> dsl.deleteFrom(AUDIT_LOG).where(AUDIT_LOG.USER_ID.eq(userId)).execute());
     TenantRlsTestSupport.deleteMembership(dsl, userId);
     dsl.deleteFrom(USER).where(USER.ID.eq(userId)).execute();
   }
@@ -127,6 +138,7 @@ class PipelineExecutionSweeperTest extends IntegrationTestBase {
               .set(PIPELINE_STEP_EXECUTION.STATUS, "RUNNING")
               .where(PIPELINE_STEP_EXECUTION.ID.eq(running))
               .execute();
+          plantedExecutions.add(id);
           return id;
         });
   }
