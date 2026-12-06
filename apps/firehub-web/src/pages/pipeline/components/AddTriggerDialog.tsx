@@ -19,6 +19,7 @@ import type { TriggerResponse,TriggerType } from '@/types/pipeline';
 
 import { flushPendingAllowedIp } from './allowedIps';
 import ApiTriggerForm from './ApiTriggerForm';
+import { clearChangedConfigErrors } from './configErrors';
 import DatasetChangeTriggerForm from './DatasetChangeTriggerForm';
 import { useFocusFirstInvalidOnBlocked } from './focusFirstInvalidField';
 import PipelineChainForm from './PipelineChainForm';
@@ -100,17 +101,12 @@ export function AddTriggerDialog({ open, onOpenChange, pipelineId }: AddTriggerD
     }
   };
 
-  // config(Cron, 선행 파이프라인, 데이터셋 등) 필드가 바뀔 때마다 이전 제출 시점의
-  // stale한 config 관련 검증 오류를 전부 지운다. validate()는 제출 시에만 호출되므로
-  // 값이 바뀌어도 오류가 그대로 남아있던 문제(#638)를 막는다.
+  // config(Cron, 선행 파이프라인, 데이터셋 등) 필드가 바뀔 때, 값이 바뀐 칸의 stale 한 검증 오류만 지운다.
+  // validate()는 제출 시에만 호출되므로 고친 칸의 오류가 남던 문제(#638)를 막되,
+  // 고치지 않은 다른 칸의 오류까지 지워지던 문제(WD-1232)도 막는다.
   const handleConfigChange = (newConfig: Record<string, unknown>) => {
     setConfig(newConfig);
-    setValidationErrors((prev) => {
-      const nameError = prev.name;
-      const hasConfigError = Object.keys(prev).some((key) => key !== 'name');
-      if (!hasConfigError) return prev;
-      return nameError ? { name: nameError } : {};
-    });
+    setValidationErrors((prev) => clearChangedConfigErrors(prev, config, newConfig));
   };
 
   // IP 칸 입력이 바뀌면 pendingIp 를 갱신하고, 이전 제출 시점의 stale 한 allowedIps 검증 오류를 지운다(WD-1193).

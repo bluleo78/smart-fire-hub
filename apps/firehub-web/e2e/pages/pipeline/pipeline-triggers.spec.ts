@@ -10,6 +10,7 @@ import type { Page } from '@playwright/test';
 
 import type { TriggerEventResponse } from '@/types/pipeline';
 
+import { createDataset } from '../../factories/dataset.factory';
 import { createPipelineDetail, createTrigger } from '../../factories/pipeline.factory';
 import { createPageResponse,mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
@@ -2440,5 +2441,77 @@ test.describe('파이프라인 트리거 — 제목 단계 (WD-1226)', () => {
 
     await expect(page.getByRole('heading', { level: 2, name: '트리거', exact: true })).toBeVisible();
     await expect(page.getByRole('heading', { level: 3, name: '최근 트리거 이벤트', exact: true })).toBeVisible();
+  });
+});
+
+// WD-1232: 설정 칸 하나를 고쳐도 다른 칸의 검증 오류까지 지워지던 결함 — 바뀐 칸의 오류만 지워야 한다
+test.describe('트리거 config 오류는 바뀐 칸만 지운다 (WD-1232)', () => {
+  const DATASET_ERROR = '감시 대상 데이터셋을 선택하세요';
+
+  test.beforeEach(async ({ authenticatedPage: page }) => {
+    await grantPipelinePermissions(page);
+  });
+
+  /** 고를 수 있는 데이터셋 1건을 모킹한다 (setupTriggerTabMocks 의 빈 목록을 덮어쓴다) */
+  async function mockSelectableDataset(page: Page) {
+    await mockApi(page, 'GET', '/api/v1/datasets', {
+      content: [createDataset({ id: 7, name: '감시용 데이터셋', tableName: 'watch_ds' })],
+      page: 0,
+      size: 1000,
+      totalElements: 1,
+      totalPages: 1,
+    });
+  }
+
+  test('추가 — 데이터셋 오류가 난 뒤 폴링 간격만 고치면 데이터셋 오류는 남고, 데이터셋을 고르면 사라진다', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupTriggerTabMocks(page);
+    await mockSelectableDataset(page);
+    await gotoTriggerTab(page);
+
+    await page.getByRole('button', { name: /새 트리거/ }).click();
+    await page.getByRole('button', { name: /데이터셋 변경/ }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel(/^이름/).fill('데이터셋 변경');
+    await dialog.getByRole('button', { name: '만들기' }).click();
+    await expect(dialog.getByText(DATASET_ERROR)).toBeVisible();
+
+    // 다른 칸(폴링 간격)만 고친다 — 데이터셋 오류는 그대로여야 한다
+    await dialog.getByLabel('폴링 주기 (초)').fill('61');
+    await expect(dialog.getByText(DATASET_ERROR)).toBeVisible();
+
+    // 데이터셋을 고르면 그 칸 오류가 사라진다
+    await dialog.getByRole('combobox', { name: '감시 대상 데이터셋' }).click();
+    await page.getByRole('option', { name: /감시용 데이터셋/ }).click();
+    await expect(dialog.getByText(DATASET_ERROR)).toHaveCount(0);
+  });
+
+  test('편집 — 데이터셋 오류가 난 뒤 폴링 간격만 고치면 데이터셋 오류는 남고, 데이터셋을 고르면 사라진다', async ({
+    authenticatedPage: page,
+  }) => {
+    const existing = createTrigger({
+      id: 5,
+      name: '기존 데이터셋 변경',
+      triggerType: 'DATASET_CHANGE',
+      config: { datasetIds: [], pollingIntervalSeconds: 60, debounceSeconds: 60 },
+    });
+    await setupTriggerTabMocks(page, { triggers: [existing] });
+    await mockSelectableDataset(page);
+    await gotoTriggerTab(page);
+
+    await page.getByRole('button').filter({ has: page.locator('.lucide-ellipsis') }).first().click();
+    await page.getByRole('menuitem', { name: '편집' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByText('트리거 편집')).toBeVisible();
+    await dialog.getByRole('button', { name: '저장' }).click();
+    await expect(dialog.getByText(DATASET_ERROR)).toBeVisible();
+
+    await dialog.getByLabel('폴링 주기 (초)').fill('61');
+    await expect(dialog.getByText(DATASET_ERROR)).toBeVisible();
+
+    await dialog.getByRole('combobox', { name: '감시 대상 데이터셋' }).click();
+    await page.getByRole('option', { name: /감시용 데이터셋/ }).click();
+    await expect(dialog.getByText(DATASET_ERROR)).toHaveCount(0);
   });
 });
