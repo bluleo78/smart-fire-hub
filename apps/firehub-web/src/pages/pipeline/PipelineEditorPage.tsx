@@ -218,6 +218,8 @@ export default function PipelineEditorPage() {
   const [execPageState, setExecPageState] = useState({ pipelineId, page: 0 });
   const executionPage = execPageState.pipelineId === pipelineId ? execPageState.page : 0;
   const setExecutionPage = useCallback((page: number) => setExecPageState({ pipelineId, page }), [pipelineId]);
+  // 실행 목록이 화면에 보이는지(WD-1194) — 실행 이력 탭이고 실행 상세(DAG·스텝 패널)가 아닐 때만 다시 읽는다.
+  const isExecutionListVisible = activeTab === 'executions' && !executionId;
   const {
     data: executionPageData,
     isPlaceholderData: isExecutionPlaceholder,
@@ -225,7 +227,7 @@ export default function PipelineEditorPage() {
     error: executionsError,
     isFetching: isExecutionsFetching,
     refetch: refetchExecutions,
-  } = useExecutions(pipelineId ?? 0, executionPage);
+  } = useExecutions(pipelineId ?? 0, executionPage, { watching: isExecutionListVisible });
   const executions = executionPageData?.content;
   // 첫 페이지 응답이 와서 비어 있음이 확인됐는지(WD-884) — 로딩 중·조회 실패·빈 뒤쪽 페이지는 기록 유무를 모르므로
   // 빈 상태의 「첫 실행」 안내를 이때만 보인다.
