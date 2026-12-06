@@ -132,7 +132,8 @@ export default function TriggerTab({ pipelineId }: TriggerTabProps) {
       <div className="p-6 space-y-6">
         {/* Header */}
         <div className="flex items-center justify-between">
-          <h3 className="text-xl leading-7 font-semibold">트리거</h3>
+          {/* WD-1223: 에디터 페이지 머리글 이름(18px) 아래 섹션이므로 heading-group 16px — 제목이 위에서 아래로 작아지게 */}
+          <h3 className="text-base leading-6 font-semibold">트리거</h3>
           {canWriteTrigger && !pipelineMissing && (
             <Button size="sm" onClick={() => setAddDialogOpen(true)}>
               <Plus className="h-4 w-4" />

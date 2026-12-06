@@ -53,6 +53,29 @@ test.describe('파이프라인 트리거 탭', () => {
     await grantPipelinePermissions(page);
   });
 
+  // WD-1223: 섹션 제목(h3)이 머리글 파이프라인 이름(18px)보다 커서 위계가 뒤집혔던 결함 회귀 방지
+  test('섹션 제목 「트리거」가 머리글 파이프라인 이름보다 작다 (WD-1223)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupTriggerTabMocks(page);
+    await gotoTriggerTab(page);
+
+    const sectionFontSize = await page
+      .getByRole('heading', { name: '트리거', level: 3 })
+      .evaluate((el) => getComputedStyle(el).fontSize);
+    expect(sectionFontSize).toBe('16px');
+
+    // 같은 이름 텍스트가 sr-only h1·브레드크럼에도 있으므로 머리글 요소(text-lg)로 좁힌다
+    const { name } = createPipelineDetail({ id: 1 });
+    const headerFontSize = await page
+      .locator('.text-lg', { hasText: name })
+      .first()
+      .evaluate((el) => getComputedStyle(el).fontSize);
+    expect(headerFontSize).toBe('18px');
+
+    expect(parseFloat(sectionFontSize)).toBeLessThan(parseFloat(headerFontSize));
+  });
+
   test('스케줄 트리거 추가 — cron + concurrencyPolicy 가 POST payload 로 전송된다', { tag: '@smoke' }, async ({
     authenticatedPage: page,
   }) => {
