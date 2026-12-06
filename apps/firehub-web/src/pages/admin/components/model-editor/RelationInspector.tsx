@@ -1,6 +1,7 @@
 import { Plus, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
+import { RequiredMark } from '@/components/RequiredMark';
 import { Button } from '@/components/ui/button';
 import { DeleteConfirmDialog } from '@/components/ui/delete-confirm-dialog';
 import { Input } from '@/components/ui/input';
@@ -58,21 +59,41 @@ function EndpointSelect({
   entities,
   value,
   onChange,
+  required = false,
+  invalid = false,
+  describedBy,
 }: {
   id: string;
   label: string;
   entities: Array<{ id: number; type: string }>;
   value: number | null;
   onChange: (id: number) => void;
+  // WD-1208: 필수 칸이면 라벨에 별표(aria-hidden)를 보이고 트리거에 aria-required 를 단다.
+  // invalid/describedBy 는 비운 끝점을 폼 오류 문구와 잇는다. 기본값이면 기존 동작 그대로.
+  required?: boolean;
+  invalid?: boolean;
+  describedBy?: string;
 }) {
   const labelId = `${id}-label`;
   return (
     <div className="flex flex-col gap-1.5">
       <Label id={labelId} htmlFor={id}>
-        {label}
+        {required ? (
+          <span>
+            {label} <RequiredMark />
+          </span>
+        ) : (
+          label
+        )}
       </Label>
       <Select value={value != null ? String(value) : undefined} onValueChange={(v) => onChange(Number(v))}>
-        <SelectTrigger id={id} aria-labelledby={labelId}>
+        <SelectTrigger
+          id={id}
+          aria-labelledby={labelId}
+          aria-required={required ? 'true' : undefined}
+          aria-invalid={invalid ? true : undefined}
+          aria-describedby={invalid ? describedBy : undefined}
+        >
           <SelectValue placeholder="타입 선택" />
         </SelectTrigger>
         <SelectContent>
@@ -203,6 +224,9 @@ function CreateRelationForm({
             entities={entities}
             value={subjectTypeId}
             onChange={handleEndpointChange(setSubjectTypeId)}
+            required
+            invalid={formError != null && subjectTypeId == null}
+            describedBy={formErrorId}
           />
           <EndpointSelect
             id="new-relation-object"
@@ -210,10 +234,13 @@ function CreateRelationForm({
             entities={entities}
             value={objectTypeId}
             onChange={handleEndpointChange(setObjectTypeId)}
+            required
+            invalid={formError != null && objectTypeId == null}
+            describedBy={formErrorId}
           />
 
-          {/* 폼 전체 에러(끝점 미선택) — 특정 입력 하나의 문제가 아니므로 어느 필드의 aria-invalid/
-              aria-describedby에도 묶지 않는다(리뷰 N-3: 이전에는 이 메시지가 관계명 Input에 오귀속됐다). */}
+          {/* 폼 전체 에러(끝점 미선택) — 원인인 빈 끝점 select 에만 잇는다(WD-1208). 관계명 Input 에는
+              묶지 않아 관계명 오귀속(리뷰 N-3)은 그대로 피한다. */}
           {formError && (
             <p id={formErrorId} role="alert" className="text-xs text-destructive">
               {formError}
@@ -221,10 +248,16 @@ function CreateRelationForm({
           )}
 
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="new-relation-name">관계명</Label>
+            {/* WD-1208: 관계명은 필수 칸 — 별표(aria-hidden)와 aria-required 로 알린다. 관계 설명은 선택이라 표시 없음. */}
+            <Label htmlFor="new-relation-name">
+              <span>
+                관계명 <RequiredMark />
+              </span>
+            </Label>
             <Input
               id="new-relation-name"
               maxLength={ONTOLOGY_NAME_MAX_LENGTH}
+              aria-required="true"
               aria-invalid={nameError ? true : undefined}
               aria-describedby={nameError ? errorId : undefined}
               value={relationName}

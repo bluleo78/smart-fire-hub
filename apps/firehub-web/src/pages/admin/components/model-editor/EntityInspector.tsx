@@ -1,6 +1,7 @@
 import { Plus, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
+import { RequiredMark } from '@/components/RequiredMark';
 import { Button } from '@/components/ui/button';
 import { DeleteConfirmDialog } from '@/components/ui/delete-confirm-dialog';
 import { Input } from '@/components/ui/input';
@@ -243,9 +244,16 @@ function CreateEntityTypeForm({
         }}
       >
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor="new-entity-type-name">타입 이름</Label>
+          {/* WD-1208: 타입 이름은 필수 칸이라 별표를 보이고(aria-hidden 이라 접근 이름은 그대로 「타입 이름」),
+              필수 여부는 aria-required 로 보조기술에 따로 알린다. 설명·명명 규칙·해상도 정책은 선택이라 표시하지 않는다. */}
+          <Label htmlFor="new-entity-type-name">
+            <span>
+              타입 이름 <RequiredMark />
+            </span>
+          </Label>
           <Input
             id="new-entity-type-name"
+            aria-required="true"
             maxLength={ONTOLOGY_NAME_MAX_LENGTH}
             aria-invalid={nameError ? true : undefined}
             aria-describedby={nameError ? errorId : undefined}
