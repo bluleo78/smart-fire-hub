@@ -270,6 +270,20 @@ test.describe('차트 빌더 페이지', () => {
     await page.getByRole('button', { name: '쿼리 실행' }).click();
   }
 
+  // 「쿼리 실행」을 다시 눌러 두 번째 응답이 도착·반영될 때까지 기다린다. 클릭 전에 응답 대기를 걸어 두므로
+  // 첫 실행 토스트가 남아 있거나 자동으로 닫혀도(토스트 개수에 기대지 않는다) 두 번째 응답만 기다린다.
+  async function rerunQuery(page: import('@playwright/test').Page, queryId: number) {
+    const secondResponse = page.waitForResponse(
+      (res) =>
+        res.url().includes(`/api/v1/analytics/queries/${queryId}/execute`) &&
+        res.request().method() === 'POST',
+    );
+    await page.getByRole('button', { name: '쿼리 실행' }).click();
+    await secondResponse;
+    // 응답을 받은 뒤 화면이 반영될 때까지 — 로드 토스트는 상태 반영 직후 같은 처리에서 뜬다
+    await expect(page.getByText('2행 로드됨 (42ms)').first()).toBeVisible();
+  }
+
   async function pressedTypeName(page: import('@playwright/test').Page) {
     const group = page.getByRole('group', { name: '차트 타입' });
     const pressed = group.locator('button[aria-pressed="true"]');
@@ -299,10 +313,8 @@ test.describe('차트 빌더 페이지', () => {
       'true',
     );
 
-    // 재실행 — 두 번째 로드 토스트가 뜬 뒤(= 두 번째 응답이 반영된 뒤. 첫 실행 토스트가 아직 남아 있어도 개수 2 로 가른다)에도
-    // 고른 타입이 유지돼야 한다
-    await page.getByRole('button', { name: '쿼리 실행' }).click();
-    await expect(page.getByText('2행 로드됨 (42ms)')).toHaveCount(2);
+    // 재실행 — 두 번째 응답이 반영된 뒤에도 고른 타입이 유지돼야 한다
+    await rerunQuery(page, 1);
     await expect(group.getByRole('button', { name: picked, exact: true })).toHaveAttribute(
       'aria-pressed',
       'true',
@@ -324,8 +336,7 @@ test.describe('차트 빌더 페이지', () => {
     await expect(page.getByText('3개 컬럼, 2개 행 로드됨')).toBeVisible();
     const recommended = await pressedTypeName(page);
 
-    await page.getByRole('button', { name: '쿼리 실행' }).click();
-    await expect(page.getByText('2행 로드됨 (42ms)')).toHaveCount(2); // 두 번째 응답 반영 뒤
+    await rerunQuery(page, 1); // 두 번째 응답 반영 뒤
     expect(await pressedTypeName(page)).toBe(recommended);
   });
 
@@ -365,7 +376,51 @@ test.describe('차트 빌더 페이지', () => {
     );
     // 새 컬럼으로 기본 설정이 다시 만들어진다 — X축이 이전 쿼리의 컬럼(name)이 아니라 새 쿼리의 문자 컬럼(region)이다
     await expect(page.getByLabel('X축', { exact: true })).toContainText('region');
-    await expect(page.locator('.recharts-wrapper, canvas, svg.recharts-surface').first()).toBeVisible();
+    // 아무 캔버스가 아니라 새 쿼리의 값('서울'·'부산')이 미리보기 눈금에 실제로 그려진다
+    const preview = page.locator('.recharts-wrapper');
+    await expect(preview.getByText('서울', { exact: true })).toBeVisible();
+    await expect(preview.getByText('부산', { exact: true })).toBeVisible();
+  });
+
+  test('새 차트: 쿼리가 도는 중 타입을 바꾸면 응답 뒤 설정이 바뀐 타입 기준으로 만들어진다 (WD-1212)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupNewChartBuilderMocks(page);
+    await mockApi(page, 'POST', '/api/v1/analytics/queries/1/execute', createQueryResult());
+    // 두 번째 쿼리는 응답을 늦춰, 도는 중에 타입을 바꿀 틈을 만든다
+    await mockApi(
+      page,
+      'POST',
+      '/api/v1/analytics/queries/2/execute',
+      createQueryResult({
+        columns: ['region', 'count'],
+        rows: [
+          { region: '서울', count: 10 },
+          { region: '부산', count: 20 },
+        ],
+      }),
+      { delayMs: 1500 },
+    );
+
+    await page.goto('/analytics/charts/new');
+    await runNewChartQuery(page, '저장 쿼리 1');
+    await expect(page.getByText('3개 컬럼, 2개 행 로드됨')).toBeVisible();
+
+    const group = page.getByRole('group', { name: '차트 타입' });
+    // 먼저 막대 차트를 직접 골라 「사용자가 고른 타입」 상태로 만든다
+    await group.getByRole('button', { name: '막대 차트', exact: true }).click();
+
+    // 느린 쿼리를 실행하고, 응답이 오기 전에 산점도로 바꾼다
+    await runNewChartQuery(page, '저장 쿼리 2');
+    await group.getByRole('button', { name: '산점도', exact: true }).click();
+    await expect(page.getByText('2개 컬럼, 2개 행 로드됨')).toBeVisible();
+
+    await expect(group.getByRole('button', { name: '산점도', exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    // 산점도 기본 설정은 X 가 숫자 컬럼(count)이다 — 클릭 시점의 옛 타입(막대)으로 만들었다면 문자 컬럼(region)이 된다
+    await expect(page.getByLabel('X축', { exact: true })).toContainText('count');
   });
 
   test('기존 차트 수정 저장 — 수정 다이얼로그에서 PUT payload 검증', async ({
