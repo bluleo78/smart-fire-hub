@@ -46,4 +46,23 @@ describe('keepPreviousWhenOnlyPageChanged', () => {
     const other = keepPreviousWhenOnlyPageChanged<typeof prev>({ page: 1, search: 'x' });
     expect(other(prev, q3({ page: 0, search: '' }))).toBeUndefined();
   });
+
+  it('정렬(sortBy·sortDir)만 바뀌면 이전 데이터를 유지한다 — 스켈레톤 깜빡임 방지 (WD-1186)', () => {
+    const cb = keepPreviousWhenOnlyPageChanged<typeof prev>({
+      page: 0, size: 10, sortBy: 'name', sortDir: 'asc',
+    });
+    expect(cb(prev, q({ page: 0, size: 10 }))).toBe(prev);
+  });
+
+  it('URL 이름 정렬(sort·order)도 같은 대상 집합으로 보고 이전 데이터를 유지한다 (WD-1186)', () => {
+    const cb = keepPreviousWhenOnlyPageChanged<typeof prev>({ page: 1, sort: 'name', order: 'desc' });
+    expect(cb(prev, q({ page: 0 }))).toBe(prev);
+  });
+
+  it('정렬이 같아도 필터가 다르면 이전 데이터를 버린다 (WD-1186)', () => {
+    const cb = keepPreviousWhenOnlyPageChanged<typeof prev>({
+      page: 0, search: 'a', sortBy: 'name', sortDir: 'asc',
+    });
+    expect(cb(prev, q({ page: 0, search: 'b', sortBy: 'name', sortDir: 'asc' }))).toBeUndefined();
+  });
 });
