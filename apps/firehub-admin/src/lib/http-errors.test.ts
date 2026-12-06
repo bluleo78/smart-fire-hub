@@ -106,4 +106,37 @@ describe('applyServerFieldErrors (WD-654)', () => {
     expect(setError).toHaveBeenCalledWith('slug', { message: '이미 사용 중인 식별자입니다: hanbit' }, { shouldFocus: false });
     expect(rest).toBe('');
   });
+
+  it('dropFields 에 든 칸 밖 키는 폼 아래 줄에도 남지 않는다 — 달라진 칸 밖 키도 버린다(WD-1235)', () => {
+    const setError = vi.fn();
+    const rest = applyServerFieldErrors<Form>(
+      validation400({
+        slug: '이미 사용 중인 식별자입니다: hanbit',
+        'dataStore.host': '호스트를 입력하세요.',
+      }),
+      setError,
+      ['name', 'slug'],
+      // 호출부(staleServerFieldKeys)가 보낸 값과 비교해 낡다고 본 칸 밖 키를 dropFields 로 넘긴다.
+      { dropFields: ['dataStore.host'] },
+    );
+    expect(setError).toHaveBeenCalledTimes(1);
+    expect(setError).toHaveBeenCalledWith('slug', { message: '이미 사용 중인 식별자입니다: hanbit' }, { shouldFocus: false });
+    expect(rest).toBe('');
+  });
+
+  it('dropFields 에 없는 칸 밖 키는 폼 아래 줄에 남는다 — 낡지 않은 문구가 통째로 사라지지 않는다(리뷰 후속 #1548 지적 3)', () => {
+    const setError = vi.fn();
+    const rest = applyServerFieldErrors<Form>(
+      validation400({
+        slug: '이미 사용 중인 식별자입니다: hanbit',
+        'dataStore.host': '호스트를 입력하세요.',
+      }),
+      setError,
+      ['name', 'slug'],
+      // dropFields 는 호출자가 낡다고 본 키만 담는다 — 여기서는 바꾼 적 없는 slug 만 낡다.
+      { dropFields: ['slug'] },
+    );
+    expect(setError).not.toHaveBeenCalled();
+    expect(rest).toBe('호스트를 입력하세요.');
+  });
 });

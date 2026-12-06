@@ -65,7 +65,10 @@ export function serverFieldErrors(error: unknown): Record<string, string> | unde
 /**
  * Bean Validation 400 의 필드 오류를 폼에 단다(WD-654). 폼이 아는 칸(`knownFields`)은 그 칸 아래로 `setError`, 폼 칸이 없는 키
  * (클래스 단위 제약 `_global`, 서버에만 있는 필드)의 문구는 버리지 않고 한 문장으로 이어 돌려준다 — 호출자가 폼 상단 등 칸 밖에 보인다.
- * `options.dropFields` 에 든 칸은 보낸 값과 다른 오류라 지금 폼에 붙이지 않는다(WD-1217) — 칸에도 칸 밖 줄에도 남기지 않는다.
+ * `options.dropFields` 에 든 키는 보낸 값과 다른 오류라 지금 폼에 붙이지 않는다(WD-1217) — 칸에도 칸 밖 줄에도 남기지 않는다.
+ * **`dropFields` 에는 호출자가 보낸 값과 지금 값을 비교해 낡다고 본 키만 넣는다**(WD-1235 · 리뷰 후속 #1548 지적 3) —
+ * 낡지 않은 키까지 집어 넣으면 칸 밖 문구가 통째로 사라진다. 그 비교는 호출부(TenantCreatePage `staleServerFieldKeys`)가 맡고,
+ * 이 함수는 `dropFields` 에 든 키를 칸 밖 키여도 같은 규칙으로 버린다(달라진 칸 밖 키의 문구도 남지 않게).
  *
  * @returns 검증 400 이 아니면 `undefined`(호출자는 다른 처리로 넘어간다). 맞으면 폼 칸 밖 문구를 이은 문자열 — 없으면 빈 문자열.
  */
