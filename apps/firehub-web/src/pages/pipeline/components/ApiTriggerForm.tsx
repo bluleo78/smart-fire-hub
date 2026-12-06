@@ -17,7 +17,7 @@ interface ApiTriggerFormProps {
   onChange: (config: ApiTriggerFormProps['config']) => void;
   /**
    * IP 입력칸의 아직 목록에 넣지 않은 값(WD-1193). 제출 검증(validate)·제출 반영(flush)이 값을
-   * 봐야 하므로 지역 상태가 아니라 부모(AddTriggerDialog)의 상태를 여기로 받아 쓴다.
+   * 봐야 하므로 지역 상태가 아니라 부모 대화상자(AddTriggerDialog·EditTriggerDialog)의 상태를 여기로 받아 쓴다.
    */
   ipInput: string;
   /** IP 입력칸 값 변경 통로 — 부모가 pendingIp 를 갱신하고 stale 오류를 지우는 데 쓴다(WD-1193). */
