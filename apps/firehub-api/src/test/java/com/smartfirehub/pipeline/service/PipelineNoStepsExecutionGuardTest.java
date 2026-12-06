@@ -3,7 +3,15 @@ package com.smartfirehub.pipeline.service;
 import static com.smartfirehub.jooq.Tables.*;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
+import com.smartfirehub.notification.service.NotificationService;
 import com.smartfirehub.pipeline.dto.TriggerEventResponse;
 import com.smartfirehub.pipeline.dto.TriggerFireResult;
 import com.smartfirehub.pipeline.exception.PipelineHasNoStepsException;
@@ -12,13 +20,16 @@ import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.jooq.DSLContext;
 import org.jooq.JSONB;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 /**
  * 스텝 0개 파이프라인 실행 가드(WD-1185).
@@ -37,6 +48,9 @@ class PipelineNoStepsExecutionGuardTest extends IntegrationTestBase {
   @Autowired private TriggerService triggerService;
   @Autowired private TriggerEventRepository triggerEventRepository;
   @Autowired private DSLContext dsl;
+
+  /** WD-1188: 건너뜀 알림 호출을 관찰하기 위한 스파이(실제 알림 로직은 그대로 동작). */
+  @MockitoSpyBean private NotificationService notificationService;
 
   /** 러너가 돌지 않게 대체한다 — 가드가 빠지면 실행 행이 남아 단언이 실패한다. */
   @MockitoBean private PipelineAsyncRunner asyncRunner;
@@ -124,5 +138,76 @@ class PipelineNoStepsExecutionGuardTest extends IntegrationTestBase {
     assertThat(events.get(0).detail())
         .containsEntry("reason", TriggerService.REASON_PIPELINE_NO_STEPS);
     assertThat(executionCount()).isZero();
+  }
+
+  /** WD-1188: 0스텝 건너뜀의 첫 연속 건너뜀에만 주인에게 알리고, 같은 사유가 이어지면 다시 알리지 않는다. */
+  @Test
+  void fireTrigger_noSteps_notifiesOwnerOnlyOnFirstConsecutiveSkip() {
+    clearInvocations(notificationService);
+    triggerService.fireTrigger(triggerId, Map.of());
+    assertThat(verifyNotifiedOnce()).contains(userId);
+
+    // 직전 이벤트가 이미 같은 사유의 SKIPPED 이므로 두 번째 발화는 알리지 않는다.
+    clearInvocations(notificationService);
+    triggerService.fireTrigger(triggerId, Map.of());
+    verify(notificationService, never())
+        .notifyTriggerSkipped(anyLong(), any(), any(), any(), any(), any(), any(), any());
+    assertThat(triggerEventRepository.findByTriggerId(triggerId, 10))
+        .hasSize(2)
+        .allSatisfy(e -> assertThat(e.eventType()).isEqualTo("SKIPPED"));
+  }
+
+  /** WD-1188: 사이에 다른 이벤트가 끼면 연속 건너뜀이 끊긴 것이므로 다시 첫 건너뜀으로 알린다. */
+  @Test
+  void fireTrigger_noSteps_notifiesAgainAfterDifferentEvent() {
+    clearInvocations(notificationService);
+    triggerService.fireTrigger(triggerId, Map.of());
+    verifyNotifiedOnce();
+
+    inTenantFixture(
+        () -> triggerEventRepository.create(triggerId, pipelineId, null, "FIRED", null));
+    clearInvocations(notificationService);
+    triggerService.fireTrigger(triggerId, Map.of());
+    verifyNotifiedOnce();
+  }
+
+  /**
+   * WD-1188: 사이에 다른 사유의 SKIPPED(예: 만든 사람 자격 건너뜀)가 끼어도 연속이 끊긴 것이다 — 직전 이벤트의 「종류」가 아니라 「사유」로 비교하는 규칙을
+   * 고정한다.
+   */
+  @Test
+  void fireTrigger_noSteps_notifiesAgainAfterSkipWithDifferentReason() {
+    clearInvocations(notificationService);
+    triggerService.fireTrigger(triggerId, Map.of());
+    verifyNotifiedOnce();
+
+    inTenantFixture(
+        () ->
+            triggerEventRepository.create(
+                triggerId,
+                pipelineId,
+                null,
+                "SKIPPED",
+                Map.of("reason", TriggerService.REASON_EXECUTOR_INACTIVE)));
+    clearInvocations(notificationService);
+    triggerService.fireTrigger(triggerId, Map.of());
+    verifyNotifiedOnce();
+  }
+
+  /** 0스텝 원인·사유로 이 트리거 알림이 정확히 한 번 나갔는지 보고, 받은 사람 id 를 돌려준다. */
+  private Set<Long> verifyNotifiedOnce() {
+    @SuppressWarnings("unchecked")
+    ArgumentCaptor<Set<Long>> recipients = ArgumentCaptor.forClass(Set.class);
+    verify(notificationService, times(1))
+        .notifyTriggerSkipped(
+            eq(DEFAULT_TEST_TENANT_ID),
+            recipients.capture(),
+            eq(pipelineId),
+            eq(triggerId),
+            eq("스텝 0개"),
+            any(),
+            eq(TriggerCreatorSkipNotifier.CAUSE_PIPELINE_NO_STEPS),
+            eq(TriggerService.REASON_PIPELINE_NO_STEPS));
+    return recipients.getValue();
   }
 }

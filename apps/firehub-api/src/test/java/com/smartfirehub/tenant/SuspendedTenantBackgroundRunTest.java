@@ -13,6 +13,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -265,7 +266,8 @@ class SuspendedTenantBackgroundRunTest extends IntegrationTestBase {
 
     assertThat(triggerEventCount()).as("정지 중 발화는 이벤트를 쌓지 않는다(SKIPPED 포함)").isZero();
     assertThat(pipelineExecutionCount()).isZero();
-    verify(creatorSkipNotifier, never()).notifyIfFirstSkip(any(), anyLong(), any(), any());
+    // WD-1188: 원인 문구를 받는 오버로드가 생겼으므로 두 오버로드 모두 안 불렸는지 본다
+    verifyNoInteractions(creatorSkipNotifier);
   }
 
   /** 스마트 작업 예약 콜백: 정지 워크스페이스면 실행을 제출하지 않는다 — 실행 행·AI 호출 없음. */
@@ -298,7 +300,8 @@ class SuspendedTenantBackgroundRunTest extends IntegrationTestBase {
 
     assertThat(triggerEventCount()).isZero();
     assertThat(pipelineExecutionCount()).isZero();
-    verify(creatorSkipNotifier, never()).notifyIfFirstSkip(any(), anyLong(), any(), any());
+    // WD-1188: 원인 문구를 받는 오버로드가 생겼으므로 두 오버로드 모두 안 불렸는지 본다
+    verifyNoInteractions(creatorSkipNotifier);
   }
 
   /** 웹훅 트리거: 같은 규칙(같은 해석 함수·같은 발화 관문). */
@@ -353,7 +356,8 @@ class SuspendedTenantBackgroundRunTest extends IntegrationTestBase {
 
     assertThat(firedEventCount()).as("예약 콜백 1 + 외부 API 1").isEqualTo(2);
     verify(proactiveJobService, times(1)).startRun(eq(jobId), eq(creator), isNull());
-    verify(creatorSkipNotifier, never()).notifyIfFirstSkip(any(), anyLong(), any(), any());
+    // WD-1188: 원인 문구를 받는 오버로드가 생겼으므로 두 오버로드 모두 안 불렸는지 본다
+    verifyNoInteractions(creatorSkipNotifier);
   }
 
   /** 회귀: ACTIVE 워크스페이스는 영향 없음 — 예약 콜백이 그대로 FIRED, 스마트 작업 콜백이 실행을 제출한다. */

@@ -22,6 +22,9 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * 없이 기존 trigger_event 이력으로 판단한다(마이그레이션 없음).
  *
  * <p>트리거는 끄지 않는다 — 다시 활성화·재초대·권한 복구하면 다음 주기부터 저절로 실행된다.
+ *
+ * <p>WD-1188: 파이프라인에 스텝이 0개여서 건너뛸 때도 같은 첫 건너뜀 규칙으로 알린다. 그래서 원인 문구를 인자로 받는 공통 메서드로 본문을 옮기고, 자격 판정 기반
+ * 호출은 문구만 고르는 얇은 겹으로 남겼다.
  */
 @Slf4j
 @Component
@@ -36,6 +39,12 @@ public class TriggerCreatorSkipNotifier {
   private final NotificationService notificationService;
 
   /**
+   * WD-1188: 스텝이 0개인 파이프라인 때문에 트리거를 건너뛸 때 알림에 싣는 원인 문구. 토스트 본문이 이미 「… 실행되지 않았습니다 — 」 뒤에 원인을 붙이므로 문구
+   * 안에는 「—」를 다시 쓰지 않는다(겹치면 읽기 어렵다).
+   */
+  public static final String CAUSE_PIPELINE_NO_STEPS = "파이프라인에 스텝이 없습니다. 파이프라인 편집에서 스텝을 추가하세요";
+
+  /**
    * 이번 건너뜀이 「처음」이면 알림을 커밋 뒤에 보내도록 예약한다. <b>이번 건너뜀 이벤트를 남기기 전에</b> 불러야 한다 — 남긴 뒤에 부르면 방금 남긴 이벤트가 직전
    * 이벤트로 읽혀 늘 「이미 알림」으로 판정된다.
    *
@@ -47,6 +56,21 @@ public class TriggerCreatorSkipNotifier {
    */
   public void notifyIfFirstSkip(
       TriggerResponse trigger, long tenantId, MemberEligibility.Status status, String reason) {
+    String cause =
+        status == MemberEligibility.Status.INACTIVE
+            ? "트리거를 만든 사람이 이 워크스페이스에서 정지·제거되었습니다"
+            : "트리거를 만든 사람에게 「파이프라인 실행」 권한이 없습니다";
+    notifyIfFirstSkip(trigger, tenantId, cause, reason);
+  }
+
+  /**
+   * WD-1188: 원인 문구를 직접 받는 공통 본문. 「처음 한 번만」 판정·수신자 선정·커밋 뒤 전송 규칙은 자격 판정 기반 호출과 동일하다.
+   *
+   * @param cause 알림에 실을 원인 문구(예: {@link #CAUSE_PIPELINE_NO_STEPS})
+   * @param reason 이번에 남길 건너뜀 이벤트의 사유(직전 이벤트 사유와 비교한다)
+   */
+  public void notifyIfFirstSkip(
+      TriggerResponse trigger, long tenantId, String cause, String reason) {
     try {
       // 직전 이벤트가 같은 사유의 건너뜀이면 이미 알렸다 — 다시 보내지 않는다
       boolean alreadyNotified =
@@ -65,10 +89,6 @@ public class TriggerCreatorSkipNotifier {
       }
       String pipelineName =
           pipelineRepository.findNameById(trigger.pipelineId()).orElse("#" + trigger.pipelineId());
-      String cause =
-          status == MemberEligibility.Status.INACTIVE
-              ? "트리거를 만든 사람이 이 워크스페이스에서 정지·제거되었습니다"
-              : "트리거를 만든 사람에게 「파이프라인 실행」 권한이 없습니다";
 
       // 보내는 일은 커밋 뒤에 한다 — 건너뜀 이벤트 저장이 롤백되면 알림만 나가고 이력에는 없는 상태가 되고, 그러면 다음 주기에 같은 알림이 또
       // 나간다. 트랜잭션 밖에서 불렸으면 바로 보낸다.
