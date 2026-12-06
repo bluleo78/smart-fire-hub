@@ -130,9 +130,9 @@ export default function TriggerTab({ pipelineId }: TriggerTabProps) {
   return (
     <ScrollArea className="h-full">
       <div className="p-6 space-y-6">
-        {/* Header */}
+        {/* Header — 페이지 h1 바로 아래 단계라 h2 (h3 이면 h1→h3 로 단계를 건너뜀, WCAG 1.3.1, WD-1226) */}
         <div className="flex items-center justify-between">
-          <h3 className="text-xl leading-7 font-semibold">트리거</h3>
+          <h2 className="text-xl leading-7 font-semibold">트리거</h2>
           {canWriteTrigger && !pipelineMissing && (
             <Button size="sm" onClick={() => setAddDialogOpen(true)}>
               <Plus className="h-4 w-4" />
@@ -281,7 +281,8 @@ export default function TriggerTab({ pipelineId }: TriggerTabProps) {
           <>
             <Separator />
             <div className="space-y-3">
-              <h4 className="text-sm font-medium">최근 트리거 이벤트</h4>
+              {/* 「트리거」h2 의 하위 섹션이라 h3 (h2→h4 단계 건너뜀 방지, WD-1226) */}
+              <h3 className="text-sm font-medium">최근 트리거 이벤트</h3>
               <TriggerEventLog pipelineId={pipelineId} />
             </div>
           </>
