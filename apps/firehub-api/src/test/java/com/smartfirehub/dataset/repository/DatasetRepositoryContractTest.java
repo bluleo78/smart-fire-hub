@@ -522,7 +522,35 @@ public abstract class DatasetRepositoryContractTest extends TenantPairContractBa
         .containsExactly(prefix + " n다", prefix + " n나", prefix + " n가");
   }
 
+  /**
+   * WD-1202: 이름 정렬은 LOWER(name) 기준이라 DB 기본 collation 과 무관하게 (ASCII) 대소문자를 가리지 않는다.
+   *
+   * <p>DB collation 에 따라 수정 전 순서가 달라도 둘 다 이 시험에 걸린다 — C/바이트 순(Tibero 포함)이면 대문자가 앞서 {@code Apple,
+   * Bob, Zebra, apple, banana}, en_US 류면 대소문자만 다른 {@code Apple}·{@code apple} 을 소문자 먼저 놓는다. LOWER
+   * 기준에서는 둘이 같은 키라 동률 깨기(id 같은 방향)로 갈리므로 만든 순서(Apple → apple)가 기대값이다. 한글과 라틴의 상대 순서는 DB collation 에
+   * 따라 달라 넣지 않는다(한글끼리는 WD-874 시험이 본다).
+   */
+  @Test
+  @DisplayName("정렬 — 이름은 대소문자를 가리지 않고, 대소문자만 다르면 id 순서로 가른다(WD-1202)")
+  void findAll_sortsByNameIgnoringCase() {
+    String p = prefix + " c ";
+    fx.createDataset(tenantA, p + "Apple");
+    fx.createDataset(tenantA, p + "Zebra");
+    fx.createDataset(tenantA, p + "apple");
+    fx.createDataset(tenantA, p + "banana");
+    fx.createDataset(tenantA, p + "Bob");
+    assertThat(names(p, new DatasetSort(DatasetSort.Field.NAME, false)))
+        .containsExactly(p + "Apple", p + "apple", p + "banana", p + "Bob", p + "Zebra");
+    // 내림차순은 동률 깨기도 id 내림차순 — 나중에 만든 apple 이 먼저
+    assertThat(names(p, new DatasetSort(DatasetSort.Field.NAME, true)))
+        .containsExactly(p + "Zebra", p + "Bob", p + "banana", p + "apple", p + "Apple");
+  }
+
   private List<String> names(DatasetSort sort) {
+    return names(prefix + " n", sort);
+  }
+
+  private List<String> names(String search, DatasetSort sort) {
     return inA(
         () ->
             repository()
@@ -531,7 +559,7 @@ public abstract class DatasetRepositoryContractTest extends TenantPairContractBa
                     null,
                     null,
                     false,
-                    prefix + " n",
+                    search,
                     0,
                     100,
                     null,
