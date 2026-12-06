@@ -18,10 +18,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * DashboardService 통합 테스트 — getStats() 및 parseLongSafe() NPE(T1) 케이스 중심.
+ * DashboardService 통합 테스트 — getStats() 및 활동 피드의 숫자 아닌·null resource_id 행(T1) 케이스 중심.
  *
  * <p>DashboardHealthTest가 getSystemHealth/getAttentionItems/getActivityFeed를 커버하므로, 이 클래스는
- * getStats()와 T1(parseLongSafe null 반환 시 NPE) 케이스를 집중 검증한다.
+ * getStats()와 T1(숫자 아닌·null resource_id 감사 행이 예외 없이 걸러짐) 케이스를 집중 검증한다.
  *
  * <p>각 테스트는 @Transactional로 롤백되어 데이터 격리를 보장한다.
  */
@@ -355,23 +355,20 @@ class DashboardStatsServiceTest extends IntegrationTestBase {
   }
 
   // ======================================================================
-  // T1: parseLongSafe() null 반환 시 NPE 가능 케이스
+  // T1: 숫자 아닌·null resource_id 감사 행이 예외 없이 걸러지는 케이스
   // ======================================================================
 
   /**
-   * T1 케이스 — dashboard resource의 비숫자 resource_id 처리 검증.
+   * T1 케이스 — dashboard resource 감사 행(숫자 resource_id)은 피드에 실리지 않는다.
    *
-   * <p>LEFT JOIN ON 조건: {@code AL_RESOURCE.eq("dataset") AND cast(resource_id as bigint) = id}
-   * "dashboard" 리소스는 LEFT JOIN 결과에서 dataset join이 매칭되지 않으므로 parseLongSafe()가 null을 반환하고 entityName
-   * = "dashboard #null"이 생성되지만 NPE는 없어야 한다.
-   *
-   * <p>주의: PostgreSQL 쿼리 플래너 버전에 따라 DataException이 발생할 수 있으나 (버그 C2), 이 테스트는 정상 동작 경로를 검증한다. 버그 C2는
-   * dataset resource TC에서 별도 검증한다.
+   * <p>피드 조회는 resource 가 "dataset" 인 행만 고르므로(WD-464) "dashboard" 행은 걸러진다. 조인은 숫자인 resource_id 만
+   * bigint 로 바꾸는 가드 식으로 하므로 cast 예외도 없다 — 숫자 아닌 dataset resource_id 는 아래
+   * getActivityFeed_nonNumericDatasetResourceId_doesNotThrowAfterFix 가 본다.
    */
   @Test
-  void getActivityFeed_parseLongSafe_nonNumericDashboardResourceId_doesNotThrow() {
-    // resource_id가 숫자가 아닌 "dashboard" CREATE 이벤트 삽입
-    // dashboard resource는 dataset join 대상이 아니므로 parseLongSafe() null 처리 경로
+  void getActivityFeed_dashboardResourceRow_isNotInFeed() {
+    // "dashboard" CREATE 이벤트 삽입
+    // dashboard resource는 dataset join 대상이 아니므로 피드 조회에서 걸러지는 경로
     dsl.insertInto(AUDIT_LOG)
         .set(AUDIT_LOG.USER_ID, testUserId)
         .set(AUDIT_LOG.USERNAME, "statstest")
@@ -382,18 +379,21 @@ class DashboardStatsServiceTest extends IntegrationTestBase {
         .set(AUDIT_LOG.ACTION_TIME, LocalDateTime.now().minusMinutes(5))
         .execute();
 
-    // 정상 완료 — dashboard 행은 피드 질의에서 빠지므로(WD-464) 예외 없이 끝나기만 하면 된다
-    assertThatNoException().isThrownBy(() -> dashboardService.getActivityFeed(null, null, 0, 50));
+    // dashboard 행은 피드 질의에서 빠지므로(WD-464) 예외 없이 끝나고 그 행 항목도 없다
+    ActivityFeedResponse feed = dashboardService.getActivityFeed(null, null, 0, 50);
+    assertThat(feed.items())
+        .extracting(ActivityItem::title)
+        .noneMatch(t -> t.contains("dashboard"));
   }
 
   /**
    * T1 케이스 — resource_id가 null일 때 NPE 없이 처리되는지 검증.
    *
-   * <p>AL_RESOURCE_ID가 null이면 PostgreSQL cast(null as bigint)는 null을 반환하므로 쿼리 자체는 정상 실행되고,
-   * parseLongSafe()도 null guard로 건너뛴다. entityName = "dashboard #null" 문자열이 생성되어도 예외 없어야 한다.
+   * <p>AL_RESOURCE_ID가 null이어도 가드 식이 null 로 두어 쿼리는 정상 실행되고, resource 가 "dashboard" 라 피드 조회에서
+   * 걸러진다(WD-464) — 예외 없이 끝나야 한다.
    */
   @Test
-  void getActivityFeed_parseLongSafe_nullResourceId_doesNotThrowNpe() {
+  void getActivityFeed_nullResourceIdDashboardRow_isNotInFeed() {
     // resource_id가 null인 dashboard CREATE 이벤트 삽입
     // cast(null as bigint) = null → join 조건 false → 쿼리 정상 실행
     dsl.insertInto(AUDIT_LOG)
@@ -406,8 +406,9 @@ class DashboardStatsServiceTest extends IntegrationTestBase {
         .set(AUDIT_LOG.ACTION_TIME, LocalDateTime.now().minusMinutes(5))
         .execute();
 
-    // null resource_id는 DataException 없이 처리됨
-    assertThatNoException().isThrownBy(() -> dashboardService.getActivityFeed(null, null, 0, 50));
+    // null resource_id는 DataException 없이 처리되고 그 행 항목·id 폴백 제목도 없다
+    ActivityFeedResponse feed = dashboardService.getActivityFeed(null, null, 0, 50);
+    assertThat(feed.items()).extracting(ActivityItem::title).noneMatch(t -> t.contains("#null"));
   }
 
   /**
