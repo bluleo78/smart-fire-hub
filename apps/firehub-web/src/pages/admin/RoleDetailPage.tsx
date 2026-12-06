@@ -118,7 +118,7 @@ function RoleDetailView() {
   // 진입 조회 404 때 화면 안에 보일 안내 문구, null 이면 해당 없음 (WD-581)
   const [notFoundMessage, setNotFoundMessage] = useState<string | null>(null);
   // 권한 전체 해제 확인 다이얼로그 표시 상태 — "권한 저장" 시점에 선택된 권한이 0개일 때만 열린다 (#567)
-  // 사용자 상세(#512)의 "역할 전체 해제"와 동일한 위험 패턴: 이 역할을 사용 중인 모든 사용자가 즉시 권한을 전부 잃는다.
+  // 이 역할을 사용 중인 모든 사용자가 즉시 이 역할의 권한을 전부 잃는 위험한 변경이라 확인을 거친다.
   const [isClearPermissionsDialogOpen, setIsClearPermissionsDialogOpen] = useState(false);
 
   const form = useForm<UpdateRoleFormData>({
@@ -426,7 +426,7 @@ function RoleDetailView() {
   /**
    * "권한 저장" 버튼 클릭 핸들러 — 선택된 권한이 0개(전체 해제)면 확인 다이얼로그를 먼저 띄우고,
    * 그 외에는 바로 저장을 진행한다. 이 역할을 사용 중인 모든 사용자가 즉시 권한을 전부 잃는
-   * 파급력 큰 작업이므로 #512(사용자의 역할 전체 해제)와 동일한 확인 절차를 둔다 (#567).
+   * 파급력 큰 작업이므로 확인 절차를 둔다 (#567).
    */
   const handleSavePermissionsClick = () => {
     if (selectedPermissionIds.length === 0) {

@@ -886,6 +886,10 @@ describe('SL-AM: admin-manager subagent integration', () => {
     // (권한 키 평문 노출 금지 #254 정책 준수: role:assign 등 권한 키는 rules.md에서 제거됨)
     expect(prompt).toContain('권한이 없습니다. 관리자에게 문의해주세요');
     expect(prompt).toContain('교체(replace)');
+    // WD-1197: USER 는 기본 역할 — 제거 요청 시 남는다고 답하는 규칙
+    expect(prompt).toContain('USER 는 기본 역할이라 남는다');
+    expect(prompt).not.toContain('모든 역할 제거');
+    expect(prompt).not.toContain('역할 전체 제거');
     // #260: examples.md 는 기본 제외.
     expect(prompt).not.toContain('김철수');
   });

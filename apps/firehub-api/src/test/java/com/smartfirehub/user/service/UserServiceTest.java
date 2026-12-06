@@ -236,6 +236,89 @@ class UserServiceTest extends IntegrationTestBase {
     assertThat(detail.roles()).hasSize(2);
   }
 
+  /** 테스트 전용 사용자 정의 역할(시스템 아님)을 만들어 id 를 돌려준다. 클래스가 @Transactional 이라 롤백된다. */
+  private Long createCustomRole(String name) {
+    return dsl.insertInto(ROLE)
+        .set(ROLE.NAME, name)
+        .set(ROLE.IS_SYSTEM, false)
+        .returning(ROLE.ID)
+        .fetchOne()
+        .getId();
+  }
+
+  private Long roleId(String name) {
+    return dsl.select(ROLE.ID).from(ROLE).where(ROLE.NAME.eq(name)).fetchOne(ROLE.ID);
+  }
+
+  private void giveRoles(Long userId, Long... roleIds) {
+    for (Long id : roleIds) {
+      dsl.insertInto(USER_ROLE).set(USER_ROLE.USER_ID, userId).set(USER_ROLE.ROLE_ID, id).execute();
+    }
+  }
+
+  private List<Long> savedRoleIds(Long userId) {
+    return dsl.select(USER_ROLE.ROLE_ID)
+        .from(USER_ROLE)
+        .where(USER_ROLE.USER_ID.eq(userId))
+        .fetch(USER_ROLE.ROLE_ID);
+  }
+
+  /** WD-1197: 빈 목록은 "전체 제거" 가 아니라 USER 만 남긴다. */
+  @Test
+  void setUserRoles_emptyList_keepsOnlyUser() {
+    Long userRoleId = roleId("USER");
+    Long custom = createCustomRole("WD1197_EMPTY");
+    giveRoles(testUserId, userRoleId, custom);
+
+    userService.setUserRoles(testUserId, List.of(), callerId);
+
+    assertThat(savedRoleIds(testUserId)).containsExactly(userRoleId);
+  }
+
+  @Test
+  void setUserRoles_null_keepsOnlyUser() {
+    Long userRoleId = roleId("USER");
+    Long custom = createCustomRole("WD1197_NULL");
+    giveRoles(testUserId, userRoleId, custom);
+
+    userService.setUserRoles(testUserId, null, callerId);
+
+    assertThat(savedRoleIds(testUserId)).containsExactly(userRoleId);
+  }
+
+  /** USER 가 빠진 요청은 USER 가 더해지고, 이미 있으면 중복 저장되지 않는다. */
+  @Test
+  void setUserRoles_withoutUser_addsUser() {
+    Long userRoleId = roleId("USER");
+    Long custom = createCustomRole("WD1197_ADD");
+
+    userService.setUserRoles(testUserId, List.of(custom), callerId);
+    assertThat(savedRoleIds(testUserId)).containsExactlyInAnyOrder(userRoleId, custom);
+
+    // USER 를 이미 포함한 요청(중복 id 포함)도 USER 는 한 번만 저장된다.
+    userService.setUserRoles(testUserId, List.of(userRoleId, custom, userRoleId), callerId);
+    assertThat(savedRoleIds(testUserId)).containsExactlyInAnyOrder(userRoleId, custom);
+  }
+
+  /** 이미 USER 가 빠진 회원: expectedRoleIds 는 저장된 실제 상태 기준이라 409 없이 USER 가 추가되고 감사에 남는다. */
+  @Test
+  void setUserRoles_memberMissingUser_addsUserAndAudits() {
+    Long userRoleId = roleId("USER");
+    Long custom = createCustomRole("WD1197_MISSING");
+    giveRoles(testUserId, custom); // USER 없음
+
+    userService.setUserRoles(testUserId, List.of(custom), List.of(custom), callerId);
+
+    assertThat(savedRoleIds(testUserId)).containsExactlyInAnyOrder(userRoleId, custom);
+    String metadata =
+        dsl.fetchValue(
+                "select metadata::text from audit_log where action_type = 'ROLE_ASSIGN'"
+                    + " and resource = 'user' and resource_id = ?",
+                String.valueOf(testUserId))
+            .toString();
+    assertThat(metadata).contains("\"USER\"");
+  }
+
   @Test
   void setUserRoles_staleExpected_isRejectedAndRevokedAdminStaysRevoked() {
     // WD-440: 화면을 연 뒤 다른 관리자가 ADMIN 을 회수했다 — 옛 화면이 본 목록(ADMIN 포함)을 기준으로 저장하면 409, ADMIN 은 되살아나지

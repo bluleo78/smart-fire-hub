@@ -570,7 +570,8 @@ public class UserService {
    * <p>잠금을 멤버십 조회·판정보다 먼저 잡는 이유: 두 관리자가 서로의 ADMIN 을 동시에 빼거나, 한쪽은 정지·한쪽은 역할 회수를 겹치면, 잠금 없이는 둘 다 "활성
    * ADMIN 2명" 을 보고 통과해 0 명이 된다. setUserActive·removeMember 와 <b>같은</b> 테넌트 잠금이라 세 경로가 서로 직렬화된다.
    *
-   * <p>roleIds 가 null 이면 빈 목록(전체 제거)으로 본다 — 예전에는 setRoles 에서 NPE(500)가 났다.
+   * <p>roleIds 가 null 이거나 비어 있으면 USER 만 남긴다(WD-1197) — USER 는 기본 역할이라 요청에 없어도 늘 더해진다. 예전에는 null 이
+   * setRoles 에서 NPE(500)를 냈다.
    *
    * <p>역할 범위(WD-116): 실제로 추가·제거되는 역할(현재와 요청의 대칭차)은 호출자 범위 안이어야 한다({@link RoleGrantGuard}) — {@code
    * role:assign} 만 위임받은 사용자가 자기에게 ADMIN 을 붙이거나 다른 관리자의 ADMIN 을 떼던 결함의 수정이다. 위 잠금 방지 판정 <b>뒤에</b> 두는
@@ -602,7 +603,15 @@ public class UserService {
     userRepository.acquireMemberAdminGuardLock(tenantId);
     // 남의 테넌트 사용자에게 역할을 부여/회수할 수 없다. 존재 확인을 멤버십 확인으로 대체한다.
     TenantMembership membership = requireTenantMember(userId);
-    List<Long> requested = roleIds == null ? List.of() : roleIds;
+    // USER 는 모든 회원의 기본 역할이라 저장 목록에서 뺄 수 없다(WD-1197, addMember 와 같은 규칙) — 요청에 없으면 더한다.
+    // 불변 목록(List.of 등)일 수 있어 새 목록으로 복사하고, LinkedHashSet 으로 중복 id 를 걸러 setRoles 에 USER 가 한 번만 간다.
+    Long userRoleId = userRoleId();
+    Set<Long> requestedSet = new LinkedHashSet<>();
+    if (roleIds != null) {
+      requestedSet.addAll(roleIds);
+    }
+    requestedSet.add(userRoleId);
+    List<Long> requested = new ArrayList<>(requestedSet);
     // 동시 편집 확인(WD-440) — 잠금 뒤에 읽은 지금 역할과 화면이 본 역할이 다르면 다른 판정보다 먼저 거부한다.
     if (expectedRoleIds != null) {
       Set<Long> current =
@@ -634,7 +643,10 @@ public class UserService {
       throw new IllegalStateException("이 워크스페이스의 마지막 활성 ADMIN 에게서 ADMIN 역할을 뺄 수 없습니다");
     }
     List<RoleResponse> before = roleRepository.findByUserId(userId);
-    roleGrantGuard.assertCanChangeRoles(callerId, changedRoleIds(before, requested));
+    // USER 자동 추가는 위임자가 정한 변경이 아니라 서버 규칙이므로 범위 판정 대상에서 뺀다(role:assign 만 가진 호출자가 403 을 받지 않게).
+    Set<Long> guarded = new HashSet<>(changedRoleIds(before, requested));
+    guarded.remove(userRoleId);
+    roleGrantGuard.assertCanChangeRoles(callerId, guarded);
     userRepository.setRoles(userId, requested);
     List<RoleResponse> after = roleRepository.findByUserId(userId);
     auditRoleAssign(callerId, userId, before, after);

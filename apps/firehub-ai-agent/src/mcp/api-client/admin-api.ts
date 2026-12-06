@@ -67,7 +67,7 @@ export function createAdminApi(client: AxiosInstance) {
 
     /**
      * 사용자 역할 교체.
-     * roleIds 배열로 기존 역할을 전부 교체한다. 빈 배열이면 모든 역할 제거.
+     * roleIds 배열로 기존 역할을 전부 교체한다. 빈 배열이면 USER(기본 역할)만 남기고 제거(서버가 USER 를 늘 남긴다).
      */
     async setUserRoles(userId: number, roleIds: number[]): Promise<void> {
       await client.put(`/users/${userId}/roles`, { roleIds });

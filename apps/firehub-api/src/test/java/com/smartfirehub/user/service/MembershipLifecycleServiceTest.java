@@ -504,7 +504,7 @@ class MembershipLifecycleServiceTest extends IntegrationTestBase {
     assertThat(hasAdminInA(admin)).isTrue();
   }
 
-  /** 빈 배열(역할 전체 제거)도 같은 409 — NPE·500 이 아니다. */
+  /** 빈 배열(USER 만 남김, WD-1197)도 같은 409 — NPE·500 이 아니다. */
   @Test
   void lastActiveAdmin_emptyRoles_rejected() {
     stripOwnerAdmin();
@@ -524,14 +524,15 @@ class MembershipLifecycleServiceTest extends IntegrationTestBase {
     stripOwnerAdmin();
     long adminRole = roleIdInA("ADMIN");
 
-    inA(() -> userService.setUserRoles(admin, List.of(adminRole), owner)); // USER 를 뺀다
+    // USER 를 뺀 요청이어도 서버가 기본 역할 USER 를 다시 더한다(WD-1197)
+    inA(() -> userService.setUserRoles(admin, List.of(adminRole), owner));
 
     assertThat(hasAdminInA(admin)).isTrue();
     Integer roleCount =
         inTenantFixture(
             tenantA,
             () -> dsl.fetchCount(dsl.selectOne().from("user_role").where("user_id = ?", admin)));
-    assertThat(roleCount).isEqualTo(1);
+    assertThat(roleCount).isEqualTo(2); // ADMIN + USER
   }
 
   /**
