@@ -52,8 +52,9 @@ export function ResourceEntryFailure({
     return <ResourceNotFound icon={icon} message={notFoundMessage} onBackToList={onBackToList} />;
   }
   return (
-    // 실패할 때마다(errorUpdatedAt) 새로 그린다 — 데이터가 있던 조회는 재조회 중에도 이 화면이 남으므로,
-    // 새로 그려야 눌렀던 버튼이 사라지고 첫 그림의 제목 포커스가 다시 일어난다
+    // 실패할 때마다(errorUpdatedAt) 새로 그린다 — 다시 시도가 또 실패하면 눌렀던 버튼이 사라지고 첫 그림의 제목 포커스가 다시 일어나게.
+    // 상세 화면은 데이터가 없을 때(첫 조회 실패)만 이 화면을 그리고 다시 시도 중에는 스켈레톤을 보인다 — 데이터가 있는 재조회 실패는
+    // 편집기를 두고 토스트로 알린다(WD-1233). retrying 잠금은 조회 중에도 이 화면을 남기는 호출처를 위한 대비다.
     <ResourceLoadError
       key={query.errorUpdatedAt}
       icon={icon}

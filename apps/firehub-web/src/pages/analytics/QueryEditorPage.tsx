@@ -70,6 +70,7 @@ import {
   useUpdateSavedQuery,
 } from '../../hooks/queries/useAnalytics';
 import { useInvalidateListsOnEntryNotFound } from '../../hooks/queries/useInvalidateListsOnEntryNotFound';
+import { useRefetchErrorToast } from '../../hooks/queries/useRefetchErrorToast';
 import { useIsOwner } from '../../hooks/useIsOwner';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
@@ -518,6 +519,8 @@ export default function QueryEditorPage() {
     isLoadingError: isQueryLoadingError,
     error: queryFetchError,
   } = savedQueryResult;
+  // 이미 불러온 쿼리의 재조회 실패는 편집기를 두고 토스트로만 알린다 (WD-1233)
+  useRefetchErrorToast(savedQueryResult, '쿼리 정보를 불러오지 못했습니다.');
 
   // 저장(덮어쓰기)·이름 변경은 작성자만 — 서버가 남의 수정 요청을 404 로 거절한다(WD-196). 남이 공유한 쿼리는 저장 버튼 대신
   // 「복제」 안내를 둔다. SQL 을 고쳐 실행해 보는 것(읽기)은 그대로 허용하고, 보안 등급 판정도 실행 경로가 기존대로 한다.
@@ -852,7 +855,8 @@ export default function QueryEditorPage() {
   }
 
   // 404·잘못된 id 만 찾을 수 없음, 그 밖은 다시 시도할 수 있는 조회 실패 (WD-1228)
-  if (!isNew && (queryError || isInvalidId)) {
+  // 데이터가 이미 있으면(저장 뒤 재조회 실패 등) 실패 화면으로 바꾸지 않는다 — 저장 안 한 편집을 잃지 않게 (WD-1233)
+  if (!isNew && ((queryError && !savedQuery) || isInvalidId)) {
     return (
       <ResourceEntryFailure
         icon={FileCode2}
