@@ -1149,6 +1149,13 @@ public class TriggerService {
     } catch (PipelineHasNoStepsException e) {
       // WD-1185: 스텝 0개는 오류가 아니라 건너뜀이다. 저장점이 실행 시도를 되돌린 뒤 SKIPPED 이벤트만 남긴다.
       log.info("Skipping trigger {}: pipeline {} has no steps", triggerId, trigger.pipelineId());
+      // WD-1188: 연속 건너뜀의 첫 번째에만 주인·관리자에게 알린다. 알림 여부는 직전 이벤트로 판단하므로
+      // 반드시 SKIPPED 이벤트를 남기기 전에 부른다 — 먼저 남기면 방금 남긴 이벤트가 직전 이벤트로 읽혀 늘 「이미 알림」이 된다.
+      creatorSkipNotifier.notifyIfFirstSkip(
+          trigger,
+          tenantId,
+          TriggerCreatorSkipNotifier.CAUSE_PIPELINE_NO_STEPS,
+          REASON_PIPELINE_NO_STEPS);
       triggerEventRepository.create(
           triggerId,
           trigger.pipelineId(),
