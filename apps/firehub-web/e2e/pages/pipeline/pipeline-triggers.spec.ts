@@ -1148,7 +1148,7 @@ test.describe('파이프라인 트리거 탭', () => {
   /**
    * 회귀 방지 테스트 (WD-1229)
    * 감시 대상 데이터셋 칸이 오류일 때 aria-invalid·aria-describedby 로 칸과 문구가 이어져야 한다.
-   * (첫 오류 칸 포커스는 WD-1225 가 병합되면 이 칸에도 닿는다 — 그 시점에 단언을 더한다)
+   * 제출 실패 때 첫 오류 칸 포커스(WD-1225)도 이 칸에 닿아야 한다.
    */
   test('DATASET_CHANGE 트리거 추가 — 데이터셋 없이 만들면 감시 대상 칸이 오류로 표시되고 낭독이 연결된다 (WD-1229)', async ({
     authenticatedPage: page,
@@ -1170,10 +1170,10 @@ test.describe('파이프라인 트리거 탭', () => {
     const dialog = page.getByRole('dialog');
     const watch = dialog.getByRole('combobox', { name: '감시 대상 데이터셋' });
 
-    // (a) 데이터셋 없이 만들기 → 칸 오류 표시 + 오류 문구 연결
-    //     (첫 오류 칸 포커스는 WD-1225 몫 — 이 분기 시작점에 없어 여기서 단언하지 않는다)
+    // (a) 데이터셋 없이 만들기 → 칸 오류 표시 + 오류 문구 연결 + 첫 오류 칸(감시 대상)으로 포커스(WD-1225)
     await page.getByRole('button', { name: '만들기' }).click();
     await expect(watch).toHaveAttribute('aria-invalid', 'true');
+    await expect(watch).toBeFocused();
     const describedBy = await watch.getAttribute('aria-describedby');
     expect(describedBy).toBeTruthy();
     await expect(page.locator(`[id="${describedBy}"]`)).toHaveText('감시 대상 데이터셋을 선택하세요');
@@ -1233,7 +1233,9 @@ test.describe('파이프라인 트리거 탭', () => {
     await dialog.getByRole('button', { name: '화재 이력 선택 해제' }).click();
     await page.getByRole('button', { name: '저장' }).click();
 
+    // 저장 실패 → 칸 오류 표시 + 첫 오류 칸(감시 대상)으로 포커스(WD-1225)
     await expect(watch).toHaveAttribute('aria-invalid', 'true');
+    await expect(watch).toBeFocused();
     const describedBy = await watch.getAttribute('aria-describedby');
     expect(describedBy).toBeTruthy();
     await expect(page.locator(`[id="${describedBy}"]`)).toHaveText('감시 대상 데이터셋을 선택하세요');
