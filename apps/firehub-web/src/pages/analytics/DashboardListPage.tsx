@@ -164,6 +164,9 @@ function CreateDashboardDialog({ open, onOpenChange, onCreated }: CreateDialogPr
   // 자동 새로고침 검증 오류(WD-876) — 토스트 대신 입력 칸 아래에 보이고 값을 고치면 사라진다
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const createDashboard = useCreateDashboard();
+  // 이름이 비어 「만들기」가 꺼진 이유를 이름 칸 아래에 알린다(WD-1213) — 중복 오류(WD-824)가 보이면 오류만 둔다.
+  // 판정은 한 번만 계산해 안내 표시와 aria-describedby 가 어긋나지 않게 한다.
+  const nameHint = !hasVisibleText(name) && !nameError ? '이름을 입력하면 만들 수 있습니다.' : undefined;
   // isPending은 mutateAsync 호출 후 리렌더를 거쳐야 반영되는 비동기 상태라,
   // 같은 틱에 도착하는 빠른 연속 클릭(더블클릭)을 막지 못한다(#546).
   // 클릭 즉시 동기로 잠그는 공용 제출 잠금으로 재진입을 막는다(WD-688 — 화면 전용 ref 플래그를 옮김).
@@ -231,8 +234,13 @@ function CreateDashboardDialog({ open, onOpenChange, onCreated }: CreateDialogPr
               }}
               maxLength={200}
               aria-invalid={nameError ? true : undefined}
-              aria-describedby={nameError ? 'dash-name-error' : undefined}
+              aria-describedby={nameError ? 'dash-name-error' : nameHint ? 'dash-name-hint' : undefined}
             />
+            {nameHint && (
+              <p id="dash-name-hint" className="text-sm text-muted-foreground">
+                {nameHint}
+              </p>
+            )}
             {nameError && (
               <p id="dash-name-error" role="alert" className="text-sm text-destructive">
                 {nameError}
@@ -301,6 +309,8 @@ function EditDashboardDialog({ dashboard, onClose }: EditDialogProps) {
   // 자동 새로고침 검증 오류(WD-876) — 토스트 대신 입력 칸 아래에 보이고 값을 고치면 사라진다
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const updateDashboard = useUpdateDashboard();
+  // 이름이 비어 「저장」이 꺼진 이유를 이름 칸 아래에 알린다(WD-1213) — 중복 오류가 보이면 오류만 둔다
+  const nameHint = !hasVisibleText(name) && !nameError ? '이름을 입력하면 저장할 수 있습니다.' : undefined;
   // 공유 스위치 안내용 영향 개수(WD-325) — 창이 열려 있을 때만 센다. 실패하면 개수 없는 안내로 물러난다
   const { data: shareImpact } = useDashboardShareImpact(dashboard?.id);
   const queryClient = useQueryClient();
@@ -443,8 +453,13 @@ function EditDashboardDialog({ dashboard, onClose }: EditDialogProps) {
               }}
               maxLength={200}
               aria-invalid={nameError ? true : undefined}
-              aria-describedby={nameError ? 'edit-dash-name-error' : undefined}
+              aria-describedby={nameError ? 'edit-dash-name-error' : nameHint ? 'edit-dash-name-hint' : undefined}
             />
+            {nameHint && (
+              <p id="edit-dash-name-hint" className="text-sm text-muted-foreground">
+                {nameHint}
+              </p>
+            )}
             {nameError && (
               <p id="edit-dash-name-error" role="alert" className="text-sm text-destructive">
                 {nameError}
