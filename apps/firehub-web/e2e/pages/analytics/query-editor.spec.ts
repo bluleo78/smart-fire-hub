@@ -560,6 +560,27 @@ test.describe('쿼리 에디터 페이지', () => {
   });
 
   /**
+   * 회귀 테스트 — WD-1190
+   * 0행 SELECT 는 서버가 컬럼명을 내려도 헤더만 있는 빈 표 대신 빈 상태 안내를 보여야 한다.
+   */
+  test('0행 SELECT 결과는 빈 상태 안내를 보인다 (WD-1190)', async ({ authenticatedPage: page }) => {
+    await setupQueryEditorMocks(page, 1);
+    await mockApi(
+      page,
+      'POST',
+      '/api/v1/analytics/queries/execute',
+      createQueryResult({ queryType: 'SELECT', columns: ['seq'], rows: [], totalRows: 0 }),
+    );
+
+    await page.goto('/analytics/queries/1');
+    await expect(page.getByText('테스트 쿼리')).toBeVisible();
+    await page.getByRole('button', { name: '실행' }).click();
+
+    await expect(page.getByText('결과가 없습니다.')).toBeVisible();
+    await expect(page.locator('thead')).toHaveCount(0);
+  });
+
+  /**
    * 회귀 테스트 — WD-1075
    * ResultTable 을 memo 로 감쌌으므로, SQL 을 고쳐도 이전 결과가 그대로 남고(재렌더로 지워지지 않음)
    * 다시 실행하면 새 응답 행이 옛 행을 대체해야 한다(낡은 데이터가 남지 않음).
