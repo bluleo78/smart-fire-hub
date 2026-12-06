@@ -141,8 +141,18 @@ export default function TenantCreatePage() {
 
       // Bean Validation 400 은 필드별 한국어 문구를 해당 칸에 단다(WD-311) — 일반 문구 message(「입력값이 올바르지 않습니다.」, 구버전 「Validation failed」)는 쓰지 않는다.
       // 폼 칸이 없는 필드(dataStore.* 등)의 문구는 폼 아래 한 줄로 모아 보인다.
-      const rest = applyServerFieldErrors(error, setError, SERVER_ERROR_FIELDS, {
-        shouldFocus: true,
+      // shouldFocus 는 **바꾼 칸이 Owner 밖에 없을 때만** 켠다 — 입력 중이던 글자가 갈라지지 않게(예: 이름을 치는 중
+      // slug 오류가 커서를 끌고 간다) 하면서도, Owner 만 바꾼 경우에는 남은 오류 칸으로 초점을 옮길 수 있게 한다.
+      // (Owner 는 제출 중에도 쓰는 픽커라 글상자 입력이 아니고, 거부된 Owner 는 아래에서 초점을 따로 준다 — 리뷰 후속 #1548 사소.)
+      // applyServerFieldErrors 가 실제로 몇 개의 칸에 문구를 올렸는지도 센다 — 「전부 버려졌다」를 dropFields
+      // 목록으로 짐작하지 않고 화면에 보인 결과로 판정하기 위해서다(리뷰 후속 #1548 2번).
+      let setErrorCount = 0;
+      const countingSetError: typeof setError = (name, fieldError, options) => {
+        setErrorCount += 1;
+        setError(name, fieldError, options);
+      };
+      const rest = applyServerFieldErrors(error, countingSetError, SERVER_ERROR_FIELDS, {
+        shouldFocus: staleFields.every((field) => field === 'ownerUserId'),
         dropFields: staleFields,
       });
       // 아래 Owner 처리는 문구가 drop 됐어도 그대로 돈다 — 서버가 Owner 를 거부했다는 사실은 그대로라
@@ -162,7 +172,12 @@ export default function TenantCreatePage() {
             form.clearErrors('ownerUserId');
           }
         }
-        if (rest) setServerFieldError(rest);
+        // 서버가 보낸 필드 오류가 화면에 하나도 남지 않으면(칸 문구 0개 + 폼 아래 줄 없음) 생성은 실패했는데
+        // 흔적이 없어 "결과가 아직 안 나왔다"와 섞인다 — 이때만 폼 아래에 일반 안내를 둔다.
+        // **보인 것**으로 판정한다 — dropFields 목록으로 짐작하면 WD-1235 가 칸 밖 키까지 버리는 것과 어긋난다.
+        if (setErrorCount === 0 && rest === '') {
+          setServerFieldError('보낸 값이 거절됐습니다 — 고친 값으로 다시 제출해 주세요');
+        } else if (rest) setServerFieldError(rest);
         return;
       }
       // 422(DATA_STORE_PROVISIONING_FAILED)도 서버 문구를 그대로 보인다 — 접속 실패 사유를 프런트가 재현할 수 없다.
@@ -253,7 +268,13 @@ export default function TenantCreatePage() {
             {/* WD-742: 설치가 Qdrant 일 때만 그려진다(아니면 null). 성공 시 연결 확인 변수(API 키)를 비운다. */}
             <VectorStoreFields submitted={createMutation.isSuccess} />
 
-            {serverFieldError && <p className="text-sm text-destructive">{serverFieldError}</p>}
+            {/* 칸 아래가 아닌 폼 아래 한 줄 — E2E 가 스타일 클래스가 아니라 이 test id 로 찾는다(스타일이 바뀌어도 헛통과하지 않는다).
+                role=alert: 이 자리가 이 경로의 유일한 실패 신호라(늦은 필드 오류는 전부 버려져 토스트도 없다) 읽기 프로그램이 알리게 한다. */}
+            {serverFieldError && (
+              <p className="text-sm text-destructive" data-testid="server-field-error" role="alert">
+                {serverFieldError}
+              </p>
+            )}
           </CardContent>
         </Card>
 

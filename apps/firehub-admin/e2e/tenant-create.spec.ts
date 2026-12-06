@@ -20,6 +20,27 @@ async function mockCreate400(page: Page, { errors }: { errors: Record<string, st
   await mockApi(page, 'POST', '/api/platform/tenants', validation400(errors), { status: 400 });
 }
 
+/**
+ * 생성 POST 를 붙잡아 둔다 — 제출이 걸린 사이에 다른 칸을 바꿀 시간을 준다.
+ * 반환한 함수를 부르면 늦은 400 이 흘러가고, 중간 단계가 실패해도 `finally` 에서 부르면 라우트가 멈추지 않는다.
+ */
+async function holdCreate400(page: Page, errors: Record<string, string>) {
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route('**/api/platform/tenants', async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    await held;
+    await route.fulfill({
+      status: 400,
+      contentType: 'application/json',
+      body: JSON.stringify(validation400(errors)),
+    });
+  });
+  return release;
+}
+
 /** Owner 검색 → 옵션 선택 → 제출. 옵션은 Playwright 자동 대기에 맡긴다(디바운스 후 나타남). */
 async function pickOwnerAndSubmit(page: Page) {
   await page.getByLabel('초기 Owner').fill('박소');
@@ -343,19 +364,7 @@ test.describe('테넌트 생성', () => {
       createPlatformUser({ id: 43, name: '김새주', email: 'new@example.com' }),
     ]);
     // 첫 POST 를 붙잡아 두었다가 Owner 를 바꾼 뒤 거부로 풀어 준다.
-    let release: () => void = () => {};
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    await page.route('**/api/platform/tenants', async (route) => {
-      if (route.request().method() !== 'POST') return route.fallback();
-      await held;
-      await route.fulfill({
-        status: 400,
-        contentType: 'application/json',
-        body: JSON.stringify(validation400({ ownerUserId: '존재하지 않는 사용자입니다: 42' })),
-      });
-    });
+    const release = await holdCreate400(page, { ownerUserId: '존재하지 않는 사용자입니다: 42' });
     await page.goto('/tenants/new');
     await page.getByLabel('이름').fill('한빛소방서');
     await page.getByLabel('식별자').fill('hanbit');
@@ -380,13 +389,7 @@ test.describe('테넌트 생성', () => {
   // WD-1217: 제출 중 식별자를 바꾸면 늦게 온 slug 400 이 지금 입력한 값에 붙지 않는다.
   test('제출 중 식별자를 바꾸면 늦게 온 400 이 지금 값에 붙지 않는다 (WD-1217)', async ({ authenticatedPage: page }) => {
     await mockApi(page, 'GET', '/api/platform/users', [createPlatformUser({ id: 42 })]);
-    let release: () => void = () => {};
-    const held = new Promise<void>((resolve) => { release = resolve; });
-    await page.route('**/api/platform/tenants', async (route) => {
-      if (route.request().method() !== 'POST') return route.fallback();
-      await held;
-      await route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify(validation400({ slug: '이미 사용 중인 식별자입니다: hanbit' })) });
-    });
+    const release = await holdCreate400(page, { slug: '이미 사용 중인 식별자입니다: hanbit' });
     await page.goto('/tenants/new');
     await page.getByLabel('이름').fill('한빛소방서');
     await page.getByLabel('식별자').fill('hanbit');
@@ -407,13 +410,7 @@ test.describe('테넌트 생성', () => {
   // 비교에 `.trim()` 이 빠지면 원시값('한빛소방서 ')이 보낸 값('한빛소방서')과 달라져 drop 되어 이 테스트가 깨진다.
   test('제출 중 건드리지 않은 이름은 trim 후에도 늦은 400 이 칸에 붙는다 (WD-1217)', async ({ authenticatedPage: page }) => {
     await mockApi(page, 'GET', '/api/platform/users', [createPlatformUser({ id: 42 })]);
-    let release: () => void = () => {};
-    const held = new Promise<void>((resolve) => { release = resolve; });
-    await page.route('**/api/platform/tenants', async (route) => {
-      if (route.request().method() !== 'POST') return route.fallback();
-      await held;
-      await route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify(validation400({ name: '공백일 수 없습니다' })) });
-    });
+    const release = await holdCreate400(page, { name: '공백일 수 없습니다' });
     await page.goto('/tenants/new');
     // zod 가 trim 하므로 서버로는 '한빛소방서' 로 가지만 getValues('name') 은 뒤 공백이 든 원시값을 준다.
     await page.getByLabel('이름').fill('한빛소방서 ');
@@ -429,10 +426,58 @@ test.describe('테넌트 생성', () => {
     await expect(page.getByText('공백일 수 없습니다')).toHaveCount(1);
     await expect(page.locator('#tenant-name-error')).toHaveText('공백일 수 없습니다');
     await expect(page.getByLabel('이름')).toHaveAttribute('aria-invalid', 'true');
-    // 폼 아래 한 줄(serverFieldError, id 없는 destructive 줄)로는 중복해 나오지 않는다.
+    // 폼 아래 한 줄(serverFieldError, test id 로 찾음 — 스타일 클래스에 매달리지 않는다)로는 중복해 나오지 않는다.
     await expect(
-      page.locator('p.text-sm.text-destructive:not([id])').filter({ hasText: '공백일 수 없습니다' }),
+      page.getByTestId('server-field-error').filter({ hasText: '공백일 수 없습니다' }),
     ).toHaveCount(0);
+  });
+
+  // 리뷰 후속(#1548 1번): 제출 중 이름을 바꾸면 늦게 온 name 400 은 전부 버려져 칸에도 폼 아래 줄에도 남지 않는다 —
+  // 그런데 생성은 실패한다. 흔적이 하나도 없으면 "결과가 아직 안 나왔다"와 섞이므로 폼 아래에 일반 안내가 떠야 한다.
+  test('늦은 400 이 전부 버려지면 폼 아래에 일반 안내가 뜬다 (WD-1217)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/users', [createPlatformUser({ id: 42 })]);
+    const release = await holdCreate400(page, { name: '이미 사용 중인 이름입니다: 한빛소방서' });
+    await page.goto('/tenants/new');
+    await page.getByLabel('이름').fill('한빛소방서');
+    await page.getByLabel('식별자').fill('hanbit');
+    try {
+      await pickOwnerAndSubmit(page);
+      await page.getByLabel('이름').fill('한빛소방서2');
+      await expect(page.getByLabel('이름')).toHaveValue('한빛소방서2');
+    } finally { release(); }
+
+    await expect(page.getByRole('button', { name: '테넌트 생성' })).toBeEnabled();
+    // 버려진 문구는 칸에도 붙지 않는다.
+    await expect(page.getByLabel('이름')).not.toHaveAttribute('aria-invalid', 'true');
+    await expect(page.locator('#tenant-name-error')).toHaveCount(0);
+    // 대신 폼 아래 한 줄로 일반 안내가 남는다 — 실패 흔적이 사라지지 않게.
+    await expect(page.getByTestId('server-field-error')).toHaveText(
+      '보낸 값이 거절됐습니다 — 고친 값으로 다시 제출해 주세요',
+    );
+  });
+
+  // 리뷰 후속(#1548 2번): 이름을 바꾼 사이에 slug 만 거부됐으면 slug 오류는 칸에 붙되 커서를 빼앗지 않는다.
+  // shouldFocus 를 true 로 되돌리면 여기서 이름 칸이 포커스를 잃는다 — 이 테스트가 회귀를 잡는다.
+  test('제출 중 이름을 바꾸면 늦은 slug 400 은 칸에 붙이되 커서를 옮기지 않는다 (WD-1217)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/users', [createPlatformUser({ id: 42 })]);
+    const release = await holdCreate400(page, { slug: '이미 사용 중인 식별자입니다: hanbit' });
+    await page.goto('/tenants/new');
+    await page.getByLabel('이름').fill('한빛소방서');
+    await page.getByLabel('식별자').fill('hanbit');
+    try {
+      await pickOwnerAndSubmit(page);
+      await page.getByLabel('이름').fill('한빛소방서2');
+      await expect(page.getByLabel('이름')).toHaveValue('한빛소방서2');
+    } finally { release(); }
+
+    await expect(page.getByRole('button', { name: '테넌트 생성' })).toBeEnabled();
+    // 버려진 게 아니라 남은 slug 오류는 식별자 칸에 그대로 붙는다(일부만 버리는 경우).
+    await expect(page.getByLabel('식별자')).toHaveAttribute('aria-invalid', 'true');
+    await expect(page.locator('#tenant-slug-error')).toHaveText('이미 사용 중인 식별자입니다: hanbit');
+    // 커서는 입력하던 이름 칸에 그대로 — 늦은 오류가 타이핑을 가로채지 않는다.
+    await expect(page.getByLabel('이름')).toBeFocused();
+    // 버려진 게 아니라 남은 오류가 있으므로 일반 안내는 뜨지 않는다 — 칸 문구가 실제로 보이고 있으면 중복이 아니다.
+    await expect(page.getByTestId('server-field-error')).toHaveCount(0);
   });
 
   // 리뷰 후속(#1503): 거부 뒤 초점은 한 번만 — 그 뒤 Owner 를 골랐다 지울 때마다 입력이 초점을 가져가면 안 된다.
