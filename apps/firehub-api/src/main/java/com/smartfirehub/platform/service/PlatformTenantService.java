@@ -1,5 +1,6 @@
 package com.smartfirehub.platform.service;
 
+import com.smartfirehub.global.exception.FieldValidationException;
 import com.smartfirehub.global.tenant.TenantPipelineRoleProvisioner;
 import com.smartfirehub.global.tenant.TenantProvisioningService;
 import com.smartfirehub.global.transaction.AfterCommitRunner;
@@ -91,16 +92,20 @@ public class PlatformTenantService {
             .findById(request.ownerUserId())
             // Owner 없는 테넌트는 아무도 들어갈 수 없다 — 만들기 전에 막는다.
             .orElseThrow(
-                () -> new IllegalArgumentException("존재하지 않는 사용자입니다: " + request.ownerUserId()));
+                () ->
+                    new FieldValidationException(
+                        "ownerUserId", "존재하지 않는 사용자입니다: " + request.ownerUserId()));
     if (!owner.isActive()) {
       // 비활성 계정은 로그인할 수 없다 — Owner 로 두면 아무도 들어갈 수 없는 테넌트가 만들어진다(WD-316).
       // 화면의 Owner 검색은 비활성 계정을 빼지만, 고른 뒤 비활성화되는 경합·API 직접 호출은 서버만 막을 수 있다.
-      throw new IllegalArgumentException(
+      // 필드 단위 400 — 화면이 Owner 칸에 오류를 달 수 있게 한다(WD-1200).
+      throw new FieldValidationException(
+          "ownerUserId",
           "비활성화된 계정은 초기 Owner 로 지정할 수 없습니다. 계정을 다시 활성화하거나 다른 사용자를 선택하세요: " + owner.username());
     }
     if (tenantRepository.slugExists(request.slug())) {
       // UNIQUE 위반을 500 으로 흘리지 않고 400 으로 알려준다.
-      throw new IllegalArgumentException("이미 사용 중인 식별자입니다: " + request.slug());
+      throw new FieldValidationException("slug", "이미 사용 중인 식별자입니다: " + request.slug());
     }
     // 저장소 선택 검증은 테넌트 행을 만들기 전에 한다 — 사용할 수 없는 백엔드·필수값 누락이면 아무것도 만들지 않는다.
     dataStoreSetupService.validate(request.dataStore());

@@ -1,5 +1,5 @@
 import { Plus } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 
 import { CreateAccountDialog } from '@/components/CreateAccountDialog';
 import { UserSearchPicker } from '@/components/UserSearchPicker';
@@ -19,6 +19,11 @@ interface OwnerPickerProps {
    * 이 컴포넌트는 권한을 직접 읽지 않는다(순수 표현 컴포넌트 유지).
    */
   canCreateAccount?: boolean;
+  /**
+   * 마운트될 때 검색 입력에 초점을 준다(WD-1200). 호출자가 서버 오류로 선택을 풀면서 `key` 로 이 컴포넌트를 다시 마운트할 때 켠다 —
+   * 검색어도 함께 초기화돼 낡은 결과 목록이 다시 열리지 않는다.
+   */
+  autoFocusInput?: boolean;
 }
 
 /** 검색어가 이메일 형태인지 — 그렇다면 새 계정 이메일로 미리 채운다. 엄밀한 검증은 다이얼로그의 zod 가 한다. */
@@ -32,8 +37,10 @@ const EMAIL_LIKE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
  * 검색·목록·고른 사용자 칩은 멤버 추가 대화상자와 함께 쓰는 `UserSearchPicker` 가 그린다(WD-750). 여기에는 Owner 화면에만
  * 있는 것(도움말 문구, 결과 없음 → 새 계정 만들기, 폼 오류)만 둔다.
  */
-export function OwnerPicker({ value, onChange, error, canCreateAccount = false }: OwnerPickerProps) {
+export function OwnerPicker({ value, onChange, error, canCreateAccount = false, autoFocusInput = false }: OwnerPickerProps) {
   const [keyword, setKeyword] = useState('');
+  // 오류 문구 <p> 의 id — 검색 입력의 aria-describedby 가 가리킨다(WD-1200).
+  const errorId = useId();
   const search = usePlatformUserSearch(keyword, value === null);
   const [createOpen, setCreateOpen] = useState(false);
   // 새 계정을 Owner 로 고르면 "새 계정 만들기" 행이 사라진다 — 다이얼로그가 닫힐 때 포커스를 선택 해제 버튼으로 돌린다.
@@ -68,6 +75,9 @@ export function OwnerPicker({ value, onChange, error, canCreateAccount = false }
         keyword={keyword}
         onKeywordChange={setKeyword}
         search={search}
+        autoFocusInput={autoFocusInput}
+        invalid={!!error}
+        errorId={errorId}
         label="초기 Owner"
         clearLabel="Owner 선택 해제"
         listLabel="사용자 검색 결과"
@@ -96,7 +106,11 @@ export function OwnerPicker({ value, onChange, error, canCreateAccount = false }
                 {prefillEmail ? `"${prefillEmail}"으로 새 계정 만들기` : '새 계정 만들기'}
               </button>
             )}
-            {error && <p className="text-sm text-destructive">{error}</p>}
+            {error && (
+              <p id={errorId} className="text-sm text-destructive">
+                {error}
+              </p>
+            )}
           </>
         }
         footer={

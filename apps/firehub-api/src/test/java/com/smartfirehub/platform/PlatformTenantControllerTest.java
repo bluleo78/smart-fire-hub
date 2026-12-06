@@ -160,7 +160,13 @@ class PlatformTenantControllerTest extends IntegrationTestBase {
   void createTenant_rejectsUnknownOwner() throws Exception {
     String slug = "p7a-badowner-" + System.nanoTime();
 
-    assertThat(createTenant(slug, 99_999_999L).getStatus()).isEqualTo(400);
+    MockHttpServletResponse response = createTenant(slug, 99_999_999L);
+
+    assertThat(response.getStatus()).isEqualTo(400);
+    var json = objectMapper.readTree(response.getContentAsString());
+    assertThat(json.path("errors").path("ownerUserId").asString())
+        .isEqualTo("존재하지 않는 사용자입니다: 99999999");
+    assertThat(json.path("code").asString()).isEqualTo("VALIDATION_FAILED");
     assertThat(tenantIdBySlugOrNull(slug)).isNull();
   }
 
@@ -174,6 +180,10 @@ class PlatformTenantControllerTest extends IntegrationTestBase {
 
     assertThat(response.getStatus()).isEqualTo(400);
     assertThat(response.getContentAsString()).contains("비활성화된 계정은 초기 Owner 로 지정할 수 없습니다");
+    var json = objectMapper.readTree(response.getContentAsString());
+    assertThat(json.path("errors").path("ownerUserId").asString())
+        .startsWith("비활성화된 계정은 초기 Owner 로 지정할 수 없습니다");
+    assertThat(json.path("code").asString()).isEqualTo("VALIDATION_FAILED");
     assertThat(tenantIdBySlugOrNull(slug)).isNull();
   }
 
@@ -184,7 +194,13 @@ class PlatformTenantControllerTest extends IntegrationTestBase {
     createTenant(slug, ownerUserId);
     createdTenant = tenantIdBySlug(slug);
 
-    assertThat(createTenant(slug, ownerUserId).getStatus()).isEqualTo(400);
+    MockHttpServletResponse response = createTenant(slug, ownerUserId);
+
+    assertThat(response.getStatus()).isEqualTo(400);
+    var json = objectMapper.readTree(response.getContentAsString());
+    assertThat(json.path("errors").path("slug").asString()).isEqualTo("이미 사용 중인 식별자입니다: " + slug);
+    assertThat(json.path("code").asString()).isEqualTo("VALIDATION_FAILED");
+    assertThat(json.path("message").asString()).isEqualTo("입력값이 올바르지 않습니다.");
   }
 
   /** 정지 → 활성화가 왕복한다. */
