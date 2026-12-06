@@ -226,9 +226,11 @@ interface AddWidgetDialogProps {
   onOpenChange: (open: boolean) => void;
   onAdd: (chartId: number, chartType?: string) => void;
   isPending: boolean;
+  /** 이미 대시보드에 위젯으로 있는 차트 id 집합 — 목록에서 「추가됨」으로 보이고 선택할 수 없다(WD-1220). */
+  addedChartIds: ReadonlySet<number>;
 }
 
-function AddWidgetDialog({ open, onOpenChange, onAdd, isPending }: AddWidgetDialogProps) {
+function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }: AddWidgetDialogProps) {
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<number | null>(null);
   // #537: 단일 페이지(useCharts) 대신 무한스크롤 훅을 사용해 20건 초과 차트도
@@ -246,10 +248,14 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending }: AddWidgetDial
   );
   const totalElements = chartsData?.pages[0]?.totalElements ?? 0;
 
+  // 선택해 둔 차트가 그 사이 위젯으로 추가됐다면(다른 경로로 대시보드가 갱신된 경우) 선택으로 치지 않는다 —
+  // 어차피 중복이라 막힐 요청이므로 「추가」 버튼을 꺼 오류 토스트가 뜨는 길을 없앤다.
+  const effectiveSelected = selected !== null && !addedChartIds.has(selected) ? selected : null;
+
   const handleConfirm = () => {
-    if (selected !== null) {
-      const selectedChart = charts.find((c) => c.id === selected);
-      onAdd(selected, selectedChart?.chartType);
+    if (effectiveSelected !== null) {
+      const selectedChart = charts.find((c) => c.id === effectiveSelected);
+      onAdd(effectiveSelected, selectedChart?.chartType);
     }
   };
 
@@ -278,24 +284,37 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending }: AddWidgetDial
               </p>
             ) : (
               <>
-                {charts.map((chart: ChartListItem) => (
-                  <button
-                    key={chart.id}
-                    className={`w-full text-left px-3 py-2 rounded-sm text-sm transition-colors ${
-                      selected === chart.id
-                        ? 'bg-primary text-primary-foreground'
-                        : 'hover:bg-accent hover:text-accent-foreground'
-                    }`}
-                    onClick={() => setSelected(chart.id)}
-                  >
-                    <div className="font-medium">{chart.name}</div>
-                    {chart.description && (
-                      // 말줄임된 설명을 마우스 올리면 전체로 볼 수 있게 title 부여(WD-1003)
-                      <div className="text-xs opacity-70 truncate" title={chart.description}>{chart.description}</div>
-                    )}
-                    <div className="text-xs opacity-60">{chart.savedQueryName}</div>
-                  </button>
-                ))}
+                {charts.map((chart: ChartListItem) => {
+                  // 이미 위젯인 차트는 비활성 + 「추가됨」 배지로 목록이 곧 상태를 말하게 한다(WD-1220, 디자인 가이드 §2.5).
+                  const added = addedChartIds.has(chart.id);
+                  return (
+                    <button
+                      key={chart.id}
+                      type="button"
+                      disabled={added}
+                      className={`group w-full text-left px-3 py-2 rounded-sm text-sm transition-colors ${
+                        added
+                          ? 'cursor-not-allowed'
+                          : effectiveSelected === chart.id
+                            ? 'bg-primary text-primary-foreground'
+                            : 'hover:bg-accent hover:text-accent-foreground'
+                      }`}
+                      onClick={() => setSelected(chart.id)}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="font-medium group-disabled:opacity-60">{chart.name}</div>
+                        {added && (
+                          <Badge variant="secondary" className="text-xs shrink-0">추가됨</Badge>
+                        )}
+                      </div>
+                      {chart.description && (
+                        // 말줄임된 설명을 마우스 올리면 전체로 볼 수 있게 title 부여(WD-1003)
+                        <div className="text-xs opacity-70 group-disabled:opacity-50 truncate" title={chart.description}>{chart.description}</div>
+                      )}
+                      <div className="text-xs opacity-60 group-disabled:opacity-40">{chart.savedQueryName}</div>
+                    </button>
+                  );
+                })}
                 {hasNextPage && (
                   <button
                     type="button"
@@ -320,7 +339,7 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending }: AddWidgetDial
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             취소
           </Button>
-          <Button onClick={handleConfirm} disabled={selected === null || isPending}>
+          <Button onClick={handleConfirm} disabled={effectiveSelected === null || isPending}>
             {isPending && <Loader2 className="h-4 w-4 animate-spin" />}
             추가
           </Button>
@@ -675,7 +694,7 @@ export default function DashboardEditorPage() {
       // 현재 편집 중인 위젯 목록 기준으로 최대 Y 계산 (로컬 삭제 반영)
       const currentWidgets = editingWidgets ?? dashboard.widgets;
 
-      // 이미 대시보드에 동일한 chartId의 위젯이 존재하면 중복 추가를 막고 경고 표시
+      // 이미 대시보드에 동일한 chartId의 위젯이 존재하면 중복 추가를 막고 경고 표시 (다이얼로그가 막는 길의 방어 검사, WD-1220)
       if (currentWidgets.some((w) => w.chartId === chartId)) {
         toast.error('이미 대시보드에 추가된 차트입니다.');
         return;
@@ -873,6 +892,8 @@ export default function DashboardEditorPage() {
   // 편집 중에는 로컬 editingWidgets를 렌더링 소스로 사용하고,
   // 비편집 중에는 서버 원본 dashboard.widgets를 사용한다.
   const displayWidgets = editingWidgets ?? dashboard.widgets;
+  // 차트 추가 다이얼로그가 이미 추가된 차트를 「추가됨」으로 보이게 넘기는 집합 — handleAddWidget 의 중복 검사와 같은 기준(현재 화면의 위젯)이다.
+  const addedChartIds = new Set(displayWidgets.map((w) => w.chartId));
 
   const lgItems = (localLayouts.lg as LayoutItem[] | undefined) ?? widgetsToLayoutItems(displayWidgets);
   const currentLayouts: ResponsiveLayouts = { ...localLayouts, lg: lgItems };
@@ -1104,6 +1125,7 @@ export default function DashboardEditorPage() {
         onOpenChange={setAddWidgetOpen}
         onAdd={handleAddWidget}
         isPending={addWidgetMutation.isPending}
+        addedChartIds={addedChartIds}
       />
 
       {/* 위젯 삭제 확인 다이얼로그 — 실수 삭제 방지 */}
