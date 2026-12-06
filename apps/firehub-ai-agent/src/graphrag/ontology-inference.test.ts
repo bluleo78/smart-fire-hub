@@ -91,6 +91,38 @@ describe('filterProposal', () => {
     expect(r.dropped).toContainEqual({ kind: 'entity', detail: expect.stringContaining('예약어') });
   });
 
+  // WD-1187: 백엔드가 100자 넘는 이름 하나로 제안 전체를 400 으로 거부하므로 그 항목만 버린다(100자는 통과).
+  it('100자 넘는 엔티티 타입명은 드롭하고 그 타입을 가리키는 관계도 함께 드롭한다', () => {
+    const raw = validRaw();
+    raw.entities[1].type = 'B'.repeat(101);
+    const r = filterProposal(raw);
+    expect(r.entities.map((e) => e.type)).toEqual(['Inspection']);
+    expect(r.relations).toHaveLength(0);
+    expect(r.dropped).toContainEqual({ kind: 'entity', detail: expect.stringContaining('100자 넘는 엔티티 타입명') });
+  });
+
+  it('100자 넘는 속성명은 그 속성만 드롭하고 100자 이름은 통과한다', () => {
+    const raw = validRaw();
+    raw.entities[0].properties.push(
+      { name: 'p'.repeat(101), description: '긴 이름', dataType: 'text', unit: null },
+      { name: 'q'.repeat(100), description: '경계', dataType: 'text', unit: null },
+    );
+    const r = filterProposal(raw);
+    expect(r.entities[0].properties.map((p) => p.name)).toEqual(['inspectedAt', 'q'.repeat(100)]);
+    expect(r.dropped).toContainEqual({ kind: 'property', detail: expect.stringContaining('100자 넘는 속성명') });
+  });
+
+  it('100자 넘는 관계명은 그 관계만 드롭한다(길이는 trim 한 값 기준)', () => {
+    const raw = validRaw();
+    raw.relations.push(
+      { subject: 'Inspection', relation: 'R'.repeat(101), object: 'Building', description: '긴 관계' },
+      { subject: 'Building', relation: `  ${'S'.repeat(100)}  `, object: 'Inspection', description: '경계' },
+    );
+    const r = filterProposal(raw);
+    expect(r.relations.map((x) => x.relation)).toEqual(['TARGETS', 'S'.repeat(100)]);
+    expect(r.dropped).toContainEqual({ kind: 'relation', detail: expect.stringContaining('100자 넘는 관계명') });
+  });
+
   // 규칙 6: 트리플의 subject/object 가 살아남은 엔티티 집합 밖이면 관계 드롭.
   it('제안 엔티티 밖을 가리키는 관계를 드롭한다', () => {
     const raw = validRaw();
@@ -178,6 +210,7 @@ describe('buildOntologyInferencePrompt', () => {
     expect(p).toContain('sourceChunkIds');
     expect(p).toContain('embedding');
     expect(p).toContain('date');
+    expect(p).toContain('100자 이하');
   });
 });
 

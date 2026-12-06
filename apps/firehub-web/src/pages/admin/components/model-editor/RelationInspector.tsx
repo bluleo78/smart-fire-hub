@@ -9,7 +9,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { type OntologyElementMutations, useOntologyMappingUsage } from '@/hooks/queries/useOntologyElement';
 import type { ReportDirty } from '@/hooks/useUnsavedChangesGuard';
 import { mappingUsageFor } from '@/lib/ontology-mapping-usage';
-import { validateRelationName, validateTripleUniqueness } from '@/lib/ontology-validation';
+import {
+  ONTOLOGY_NAME_MAX_LENGTH,
+  validateRelationName,
+  validateTripleUniqueness,
+} from '@/lib/ontology-validation';
 import type { OntologySchema, Triple } from '@/types/ontology';
 
 import MappingUsageWarning from './MappingUsageWarning';
@@ -220,6 +224,7 @@ function CreateRelationForm({
             <Label htmlFor="new-relation-name">관계명</Label>
             <Input
               id="new-relation-name"
+              maxLength={ONTOLOGY_NAME_MAX_LENGTH}
               aria-invalid={nameError ? true : undefined}
               aria-describedby={nameError ? errorId : undefined}
               value={relationName}
@@ -376,6 +381,7 @@ function EditRelationForm({
         <Label htmlFor={`relation-name-${relation.id}`}>관계명</Label>
         <Input
           id={`relation-name-${relation.id}`}
+          maxLength={ONTOLOGY_NAME_MAX_LENGTH}
           aria-invalid={nameField.error ? true : undefined}
           aria-describedby={nameField.error ? nameErrorId : undefined}
           value={nameField.value}

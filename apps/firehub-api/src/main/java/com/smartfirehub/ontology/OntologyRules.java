@@ -2,6 +2,7 @@ package com.smartfirehub.ontology;
 
 import java.util.List;
 import java.util.Set;
+import java.util.function.Supplier;
 
 // 온톨로지 본문(엔티티 타입·속성·관계) 검증 규칙·상수의 단일 소유자.
 // OntologyService.validateCore(전체 문서 PUT)와 element 패키지(요소 단위 편집)가 함께 쓴다 —
@@ -26,11 +27,44 @@ public final class OntologyRules {
   // 엔티티 타입 resolution 허용값.
   public static final List<String> RESOLUTIONS = List.of("embedding", "exact");
 
-  // 엔티티 타입명 blank 차단.
+  // 타입·속성·관계 이름 길이 상한(String.length() 기준). 목록·캔버스·대화상자가 긴 이름으로
+  // 깨지지 않게 막는다(WD-1187). DB 컬럼 제약은 건드리지 않고 이 검증 한 곳에서만 지킨다.
+  public static final int NAME_MAX_LENGTH = 100;
+
+  // 오류 문구에 담는 이름 앞부분 길이(WD-1187) — 긴 이름 전체를 되풀이하지 않으면서 어느 요소인지 알아보게 한다.
+  private static final int NAME_HINT_LENGTH = 20;
+
+  // 이름 길이 상한 검사(WD-1187) — 받은 값 그대로 센다(클라이언트는 trim 한 값을 보낸다). where 는 실패할 때만 만드는 위치 문구.
+  private static void requireNameLength(String name, String label, Supplier<String> where) {
+    if (name.length() > NAME_MAX_LENGTH) {
+      throw new IllegalArgumentException(
+          label
+              + " 이름은 "
+              + NAME_MAX_LENGTH
+              + "자 이하여야 합니다: "
+              + where.get()
+              + "「"
+              + hint(name)
+              + "」");
+    }
+  }
+
+  // 문구용 이름 앞부분 — 앞뒤 공백을 빼고 NAME_HINT_LENGTH 글자(코드 포인트 — 이모지 서로게이트 쌍을 가르지 않게)를 넘으면
+  // 잘라 「…」를 붙인다.
+  private static String hint(String name) {
+    String s = name == null ? "" : name.strip();
+    if (s.codePointCount(0, s.length()) <= NAME_HINT_LENGTH) {
+      return s;
+    }
+    return s.substring(0, s.offsetByCodePoints(0, NAME_HINT_LENGTH)) + "…";
+  }
+
+  // 엔티티 타입명 blank·길이 상한 차단.
   public static void validateEntityTypeName(String type) {
     if (type == null || type.isBlank()) {
       throw new IllegalArgumentException("엔티티 타입명은 비어 있을 수 없습니다.");
     }
+    requireNameLength(type, "타입", () -> "");
   }
 
   // resolution 열거 검증. typeName은 에러 문구에만 쓰인다(리네임 중이면 새 이름, 아니면 현재 이름을
@@ -66,6 +100,7 @@ public final class OntologyRules {
     if (name == null || name.isBlank()) {
       throw new IllegalArgumentException("속성명은 비어 있을 수 없습니다: " + typeName);
     }
+    requireNameLength(name, "속성", () -> hint(typeName) + " 타입의 ");
     if (RESERVED_PROPERTY_NAMES.contains(name)) {
       throw new IllegalArgumentException("예약어는 속성명으로 쓸 수 없습니다: " + name);
     }
@@ -100,6 +135,7 @@ public final class OntologyRules {
     if (relation == null || relation.isBlank()) {
       throw new IllegalArgumentException("관계명은 비어 있을 수 없습니다: " + subjectName + " → " + objectName);
     }
+    requireNameLength(relation, "관계", () -> hint(subjectName) + " → " + hint(objectName) + " 관계의 ");
   }
 
   // 관계 description null 차단.

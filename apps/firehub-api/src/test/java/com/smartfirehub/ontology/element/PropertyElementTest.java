@@ -75,6 +75,29 @@ class PropertyElementTest extends OntologyElementTestSupport {
         .hasMessage("중복된 속성명(Sensor): model");
   }
 
+  // WD-1187: 속성 이름 길이 상한 100자 — 경계 100 통과, 101 거부(예약어·중복 검사보다 먼저).
+  @Test
+  void addProperty_name100_ok() {
+    String name = "가".repeat(100);
+    var result =
+        elementService.addProperty(
+            ontologyId, typeId("Sensor"), new CreatePropertyRequest(name, "x", "text", null));
+    assertThat(result.property().name()).isEqualTo(name);
+  }
+
+  @Test
+  void addProperty_name101_rejected() {
+    assertThatThrownBy(
+            () ->
+                elementService.addProperty(
+                    ontologyId,
+                    typeId("Sensor"),
+                    new CreatePropertyRequest("가".repeat(101), "x", "text", null)))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageStartingWith("속성 이름은 100자 이하여야 합니다: ")
+        .hasMessageEndingWith("…」");
+  }
+
   @Test
   void 잘못된_dataType은_거부된다() {
     assertThatThrownBy(

@@ -18,6 +18,7 @@ import { mockOntologyGraph, setupAdminAuth, setupOntologyMocks } from '../../fix
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { gotoUntilReady } from '../../fixtures/first-visit'; // WD-903: 첫 진입 직후 클릭은 대상이 보일 때까지 먼저 기다린다
+import { expectWrapped } from '../../fixtures/long-name-layout';
 
 /**
  * 지식 모델 화면을 열고 「온톨로지 선택」 콤보박스(목록이 도착해야 그려진다)를 기다린다.
@@ -723,6 +724,91 @@ test.describe('EntityInspector — 타입 필드 · 속성 CRUD · 자동 저장
     expect(errorId).toBeTruthy();
     await expect(page.locator(`#${errorId}`)).toHaveText('속성명을 입력하세요');
     expect(called).toBe(false);
+  });
+
+  // WD-1187: 이름 100자 상한 — 서버 OntologyRules.NAME_MAX_LENGTH 와 짝. 입력 칸이 첫 방어선이다.
+  test('타입 이름 칸은 100자에서 입력이 멈춘다 (WD-1187)', async ({ authenticatedPage: page }) => {
+    await openInspector(page, 2);
+    const input = page.getByLabel('타입 이름', { exact: true });
+    await expect(input).toHaveAttribute('maxlength', '100');
+    await input.fill('가'.repeat(150));
+    expect(await input.inputValue()).toHaveLength(100);
+  });
+
+  test('긴 타입 이름도 삭제 확인 대화상자 안에서 줄바꿈된다 (WD-1187)', async ({ authenticatedPage: page }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    // 공백 없는 100자 영문 타입 이름(한글은 글자 사이에서 저절로 꺾여 회귀를 못 잡는다) — 줄바꿈 기회가 없어 줄바꿈 처리가 없으면 대화상자 밖으로 넘친다(나중 등록이 앞선다).
+    const longName = 'A'.repeat(100);
+    const schema = createOntologySchema();
+    const oldName = schema.entities.find((e) => e.id === 2)!.type;
+    const rename = (n: string) => (n === oldName ? longName : n);
+    // 관계의 주어·목적어도 같은 긴 이름으로 바꿔 「함께 삭제되는 관계」 목록까지 넘침을 본다.
+    await mockApi(page, 'GET', '/api/v1/ontology/1', {
+      ...schema,
+      entities: schema.entities.map((e) => (e.id === 2 ? { ...e, type: longName } : e)),
+      relations: schema.relations.map((r) => ({ ...r, subject: rename(r.subject), object: rename(r.object) })),
+    });
+    await openEditMode(page);
+    await page.getByTestId('outline-entity-2').click();
+    await page.getByTestId('entity-delete-trigger').click();
+
+    const dialog = page.getByRole('alertdialog');
+    await expect(dialog.getByRole('heading')).toContainText(longName);
+    // 요소 상자는 글자가 넘쳐도 줄지 않는다 — 공용 확인(expectWrapped)이 scrollWidth 로 넘침을 본다.
+    for (const target of [
+      dialog.getByRole('heading'),
+      dialog.getByText('타입을 삭제하면 되돌릴 수 없습니다.'),
+      dialog.getByTestId('delete-type-affected-relations'),
+      dialog,
+    ]) {
+      await expectWrapped(target);
+    }
+  });
+
+  test('긴 속성·관계 이름도 속성·관계 삭제 확인 대화상자 안에서 줄바꿈된다 (WD-1187)', async ({ authenticatedPage: page }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    // 공용 DeleteConfirmDialog 가 「타입.속성」(최대 200자)·「주어 → 관계 → 목적어」를 담는다 — 공백 없는 100자 영문 이름으로 넘침을 본다.
+    const longType = 'D'.repeat(100);
+    const longProp = 'P'.repeat(100);
+    const longRel = 'R'.repeat(100);
+    const longSubject = 'B'.repeat(100);
+    const schema = createOntologySchema();
+    await mockApi(page, 'GET', '/api/v1/ontology/1', {
+      ...schema,
+      entities: schema.entities.map((e) => {
+        if (e.id === 4) return { ...e, type: longType, properties: e.properties.map((pr) => ({ ...pr, name: longProp })) };
+        if (e.id === 2) return { ...e, type: longSubject };
+        return e;
+      }),
+      relations: schema.relations.map((r) => ({
+        ...r,
+        subject: r.subject === 'Building' ? longSubject : r.subject,
+        object: r.object === 'Building' ? longSubject : r.object,
+        relation: r.id === 4 ? longRel : r.relation,
+      })),
+    });
+    await openEditMode(page);
+
+    // 제목·본문·대화상자 모두 공용 확인(expectWrapped — scrollWidth 기준, 그려지지 않은 0폭도 실패)으로 넘침을 본다.
+    const expectNoOverflow = async () => {
+      const dialog = page.getByRole('alertdialog');
+      for (const target of [dialog.getByRole('heading'), dialog.locator('[data-slot="alert-dialog-description"]'), dialog]) {
+        await expectWrapped(target);
+      }
+    };
+
+    await page.getByTestId('outline-entity-4').click();
+    await page.getByTestId('property-row-1').getByLabel(`${longType} 속성 삭제`).click();
+    await expect(page.getByRole('alertdialog')).toContainText(longProp);
+    await expectNoOverflow();
+    await page.getByRole('alertdialog').getByRole('button', { name: '취소' }).click();
+
+    await page.getByTestId('outline-relation-4').click();
+    await page.getByTestId('relation-delete-trigger').click();
+    await expect(page.getByRole('alertdialog')).toContainText(longRel);
+    await expectNoOverflow();
   });
 
   // 옛 모달의 "타입을 삭제하면 그 타입과 참조 관계가 저장 payload에서 함께 제거된다"를 이식한다 —

@@ -123,6 +123,29 @@ class RelationElementTest extends OntologyElementTestSupport {
         .hasMessage("관계명은 비어 있을 수 없습니다: Sensor → Building");
   }
 
+  // WD-1187: 관계 이름 길이 상한 100자 — 경계 100 통과, 101 거부.
+  @Test
+  void createRelation_name100_ok() {
+    String name = "가".repeat(100);
+    var result =
+        elementService.addRelation(
+            ontologyId, new CreateRelationRequest(typeId("Sensor"), name, typeId("Building"), "x"));
+    assertThat(result.relation().relation()).isEqualTo(name);
+  }
+
+  @Test
+  void createRelation_name101_rejected() {
+    assertThatThrownBy(
+            () ->
+                elementService.addRelation(
+                    ontologyId,
+                    new CreateRelationRequest(
+                        typeId("Sensor"), "가".repeat(101), typeId("Building"), "x")))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageStartingWith("관계 이름은 100자 이하여야 합니다: ")
+        .hasMessageEndingWith("…」");
+  }
+
   // (Task 7 리뷰 I-1) description은 NOT NULL 컬럼(#305) — null이 그대로 INSERT되면 제약 위반 500이
   // 새어나간다. OntologyRules.validateRelationDescription이 요소 경로(addRelation)에서도 이 규칙을
   // 막는지 고정한다.

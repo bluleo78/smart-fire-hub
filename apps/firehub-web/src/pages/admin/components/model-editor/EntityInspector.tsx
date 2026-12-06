@@ -14,6 +14,7 @@ import {
   affectedRelationsFor,
   DATA_TYPES,
   isLastActiveEntityType,
+  ONTOLOGY_NAME_MAX_LENGTH,
   RESOLUTIONS,
   validateEntityTypeName,
   validatePropertyName,
@@ -115,6 +116,7 @@ function PropertyRow({ entityType, property, existingNames, onUpdate, onDelete, 
           aria-invalid={nameField.error ? true : undefined}
           aria-describedby={nameField.error ? nameErrorId : undefined}
           placeholder="속성명"
+          maxLength={ONTOLOGY_NAME_MAX_LENGTH}
           value={nameField.value}
           onChange={(e) => nameField.onChange(e.target.value)}
           onBlur={nameField.onBlur}
@@ -244,6 +246,7 @@ function CreateEntityTypeForm({
           <Label htmlFor="new-entity-type-name">타입 이름</Label>
           <Input
             id="new-entity-type-name"
+            maxLength={ONTOLOGY_NAME_MAX_LENGTH}
             aria-invalid={nameError ? true : undefined}
             aria-describedby={nameError ? errorId : undefined}
             value={type}
@@ -446,6 +449,7 @@ function EditEntityForm({
         <Label htmlFor={`entity-type-${entity.id}`}>타입 이름</Label>
         <Input
           id={`entity-type-${entity.id}`}
+          maxLength={ONTOLOGY_NAME_MAX_LENGTH}
           aria-invalid={typeField.error ? true : undefined}
           aria-describedby={typeField.error ? typeErrorId : undefined}
           value={typeField.value}
@@ -554,6 +558,7 @@ function EditEntityForm({
         <div className="flex flex-col gap-1.5 rounded border border-dashed p-2" data-testid="add-property-form">
           <Input
             aria-label="새 속성 이름"
+            maxLength={ONTOLOGY_NAME_MAX_LENGTH}
             aria-invalid={newPropError ? true : undefined}
             aria-describedby={newPropError ? 'new-property-error' : undefined}
             placeholder="속성명"

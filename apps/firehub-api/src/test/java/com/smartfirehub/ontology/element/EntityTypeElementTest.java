@@ -141,6 +141,41 @@ class EntityTypeElementTest extends OntologyElementTestSupport {
     assertThat(result.entityType().naming()).isEmpty();
   }
 
+  // WD-1187: 이름 길이 상한 100자(String.length()) — 경계 100은 통과, 101은 이름을 되풀이하지 않는 문구로 거부.
+  @Test
+  void createEntityType_name100_ok() {
+    String name = "가".repeat(100);
+    var result =
+        elementService.addEntityType(
+            ontologyId, new CreateEntityTypeRequest(name, "d", "n", "exact"));
+    assertThat(result.entityType().type()).isEqualTo(name);
+  }
+
+  @Test
+  void createEntityType_name101_rejected() {
+    assertThatThrownBy(
+            () ->
+                elementService.addEntityType(
+                    ontologyId, new CreateEntityTypeRequest("가".repeat(101), "d", "n", "exact")))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageStartingWith("타입 이름은 100자 이하여야 합니다: ")
+        .hasMessageEndingWith("…」");
+  }
+
+  @Test
+  void renameEntityType_name101_rejected() {
+    long sensorId = typeId("Sensor");
+    assertThatThrownBy(
+            () ->
+                elementService.updateEntityType(
+                    ontologyId,
+                    sensorId,
+                    new UpdateEntityTypeRequest("가".repeat(101), null, null, null)))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageStartingWith("타입 이름은 100자 이하여야 합니다: ")
+        .hasMessageEndingWith("…」");
+  }
+
   @Test
   void 리네임은_관계를_건드리지_않고_id를_보존한다() {
     long sensorId = typeId("Sensor");

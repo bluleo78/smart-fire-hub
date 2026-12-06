@@ -240,10 +240,7 @@ class OntologyServiceTest {
     Throwable thrown = catchThrowable(() -> service.getGraph(OWNED_ONTOLOGY_ID));
 
     assertInternalAddressHidden(
-        thrown,
-        WebClientResponseException.class,
-        server.getHostName(),
-        server.getPort());
+        thrown, WebClientResponseException.class, server.getHostName(), server.getPort());
   }
 
   @Test
@@ -255,11 +252,7 @@ class OntologyServiceTest {
 
     Throwable thrown = catchThrowable(() -> service.getGraph(OWNED_ONTOLOGY_ID));
 
-    assertInternalAddressHidden(
-        thrown,
-        WebClientException.class,
-        host,
-        port);
+    assertInternalAddressHidden(thrown, WebClientException.class, host, port);
   }
 
   // WD-869 — 200 이지만 본문이 깨진 JSON 이면 역직렬화 실패(CodecException 계열)다. WebClientException 만
@@ -285,10 +278,7 @@ class OntologyServiceTest {
     Throwable thrown = catchThrowable(() -> service.getGraph(OWNED_ONTOLOGY_ID));
 
     assertInternalAddressHidden(
-        thrown,
-        WebClientResponseException.class,
-        server.getHostName(),
-        server.getPort());
+        thrown, WebClientResponseException.class, server.getHostName(), server.getPort());
   }
 
   // 이 경로의 테넌트 경계 회귀 가드. Neo4j 에는 RLS 도 tenant_id 도 없어서, 남의 온톨로지 id 로
@@ -350,6 +340,55 @@ class OntologyServiceTest {
     assertThatThrownBy(() -> service.createOntology(bad))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("관계가 존재하지 않는 엔티티 타입을 참조합니다(subject)");
+    verify(repository, never()).createOntology(any());
+  }
+
+  // WD-1187: 문서 단위 저장 경로(validateCore — 문서 PUT 은 없어졌고 createOntology·상태 변경이 같은 검증을 탄다)도
+  // 101자 타입·속성·관계 이름을 거부하고, 문구에 위치(소속 타입·관계 끝점)와 이름 앞 20자만 담는다.
+  @Test
+  void createOntology_entityTypeName101_rejected() {
+    var bad =
+        new com.smartfirehub.ontology.dto.CreateOntologyRequest(
+            "d",
+            List.of(new OntologyResponse.EntityType("가".repeat(101), "a", "n", "exact", List.of())),
+            List.of());
+    assertThatThrownBy(() -> service.createOntology(bad))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("타입 이름은 100자 이하여야 합니다: 「" + "가".repeat(20) + "…」");
+    verify(repository, never()).createOntology(any());
+  }
+
+  @Test
+  void createOntology_propertyName101_rejected() {
+    var bad =
+        new com.smartfirehub.ontology.dto.CreateOntologyRequest(
+            "d",
+            List.of(
+                new OntologyResponse.EntityType(
+                    "사람",
+                    "a",
+                    "n",
+                    "exact",
+                    List.of(new OntologyResponse.Property("가".repeat(101), "p", "text", null)))),
+            List.of());
+    assertThatThrownBy(() -> service.createOntology(bad))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("속성 이름은 100자 이하여야 합니다: 사람 타입의 「" + "가".repeat(20) + "…」");
+    verify(repository, never()).createOntology(any());
+  }
+
+  @Test
+  void createOntology_relationName101_rejected() {
+    var bad =
+        new com.smartfirehub.ontology.dto.CreateOntologyRequest(
+            "d",
+            List.of(
+                new OntologyResponse.EntityType("사람", "a", "n", "exact", List.of()),
+                new OntologyResponse.EntityType("건물", "a", "n", "exact", List.of())),
+            List.of(new OntologyResponse.Triple("사람", "가".repeat(101), "건물", "r")));
+    assertThatThrownBy(() -> service.createOntology(bad))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("관계 이름은 100자 이하여야 합니다: 사람 → 건물 관계의 「" + "가".repeat(20) + "…」");
     verify(repository, never()).createOntology(any());
   }
 
