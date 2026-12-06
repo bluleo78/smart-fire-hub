@@ -25,6 +25,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.annotation.Transactional;
 
 @Transactional
@@ -182,6 +183,57 @@ class TriggerServiceTest extends IntegrationTestBase {
         .isTrue();
     assertThat(triggerService.verifyWebhookSignature(webhookId, body, hmacHex("a", body)))
         .isFalse();
+  }
+
+  /**
+   * 수정 전에 공백뿐인 시크릿으로 만든 웹훅(암호문이 남아 있음)도 「시크릿 없음」으로 다룬다(WD-1192 리뷰 후속) — 조회 응답 hasSecret=false 와 서명
+   * 없는 수신이 맞아야 한다.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"   ", "\u3000", "\u200b"})
+  void legacyBlankSecretWebhook_treatedAsNoSecret(String legacySecret) {
+    TriggerResponse created =
+        triggerService.createTrigger(
+            pipelineId,
+            new CreateTriggerRequest(
+                "Webhook Legacy", TriggerType.WEBHOOK, null, Map.of("secret", "real-secret")),
+            testUserId);
+    assertThat(created.config().get("hasSecret")).isEqualTo(true);
+
+    // 수정 전 서버가 저장했던 모양을 만든다 — 공백 시크릿의 암호문을 config 에 직접 넣는다.
+    WebhookSecretCipher cipher =
+        (WebhookSecretCipher) ReflectionTestUtils.getField(triggerService, "webhookSecretCipher");
+    String legacyEncrypted = cipher.encrypt(legacySecret);
+    dsl.execute(
+        "update pipeline_trigger set config = jsonb_set(config, '{secretEncrypted}', to_jsonb(?::text)) where id = ?",
+        legacyEncrypted,
+        created.id());
+
+    TriggerResponse fetched = triggerService.getTriggerById(pipelineId, created.id());
+    assertThat(fetched.config().get("hasSecret")).isEqualTo(false);
+    assertThat(fetched.config()).doesNotContainKey("secretEncrypted");
+    String webhookId = (String) fetched.config().get("webhookId");
+    assertThat(triggerService.verifyWebhookSignature(webhookId, "{\"hello\":\"world\"}", null))
+        .isTrue();
+  }
+
+  /** 진짜 시크릿 웹훅은 그대로 「시크릿 설정됨」이고 서명 없는 호출은 막힌다(WD-1192 리뷰 후속 회귀 방지). */
+  @Test
+  void realSecretWebhook_stillRequiresSignature() {
+    TriggerResponse created =
+        triggerService.createTrigger(
+            pipelineId,
+            new CreateTriggerRequest(
+                "Webhook Real", TriggerType.WEBHOOK, null, Map.of("secret", "real-secret")),
+            testUserId);
+
+    TriggerResponse fetched = triggerService.getTriggerById(pipelineId, created.id());
+    assertThat(fetched.config().get("hasSecret")).isEqualTo(true);
+    String webhookId = (String) fetched.config().get("webhookId");
+    String body = "{\"hello\":\"world\"}";
+    assertThat(triggerService.verifyWebhookSignature(webhookId, body, null)).isFalse();
+    assertThat(triggerService.verifyWebhookSignature(webhookId, body, hmacHex("real-secret", body)))
+        .isTrue();
   }
 
   /** 시험용 HMAC-SHA256 서명 계산 — "sha256=" + 소문자 16진. */

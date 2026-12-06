@@ -258,8 +258,8 @@ public class ExternalTriggerController {
     // 시크릿이 있으면 서명부터 검증한다 — 꺼짐 여부를 포함해 트리거에 관한 어떤 사실도 서명 통과 전에는 드러내지 않는다(WD-152).
     // 서명이 없거나 틀리면 응답은 WD-152 이전과 같다: 켜진 웹훅은 401, 꺼진 웹훅은 404(예전엔 꺼진 웹훅을 해석조차 하지 않아 404 였다).
     // 꺼진 웹훅에 401 을 주면 "이 id 의 웹훅이 존재한다"는 사실이 서명 없이 새어 나간다.
-    String secretEncrypted = (String) trigger.config().get("secretEncrypted");
-    if (secretEncrypted != null && !secretEncrypted.isEmpty()) {
+    // 공백뿐인 시크릿 옛 웹훅은 시크릿 없음으로 본다 — 조회 응답 hasSecret 과 같은 판정(WD-1192 리뷰 후속).
+    if (triggerService.requiresWebhookSignature(trigger)) {
       if (signature == null || signature.isEmpty()) {
         if (!trigger.isEnabled()) {
           return webhookNotFound(request);

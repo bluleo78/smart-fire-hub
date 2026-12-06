@@ -10,6 +10,7 @@ import com.smartfirehub.global.dto.ErrorResponse;
 import com.smartfirehub.pipeline.dto.*;
 import com.smartfirehub.pipeline.service.PipelineService;
 import com.smartfirehub.pipeline.service.TriggerService;
+import com.smartfirehub.pipeline.service.WebhookSecretCipher;
 import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.PipelineTestCleanup;
 import com.smartfirehub.support.PipelineTestSteps;
@@ -34,6 +35,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 
 @AutoConfigureMockMvc
@@ -422,6 +424,38 @@ class ExternalTriggerControllerTest extends IntegrationTestBase {
                 .content("{\"data\": \"test\"}"))
         .andExpect(status().isUnauthorized())
         .andExpect(jsonPath("$.message").value("Invalid signature"));
+  }
+
+  /**
+   * WD-1192 리뷰 후속: 수정 전에 공백뿐인 시크릿으로 만든 옛 웹훅은 조회 응답이 hasSecret=false(서명 없이 수신 안내)이므로 실제 수신도 서명 없이
+   * 받아야 한다 — 컨트롤러가 원본 암호문만 보고 401 을 주지 않는지 고정한다.
+   */
+  @Test
+  void webhookTrigger_legacyBlankSecret_withoutSignature_triggersExecution() throws Exception {
+    TriggerResponse trigger = createSecretWebhook("Legacy Blank Secret Webhook");
+    String webhookId = (String) trigger.config().get("webhookId");
+    WebhookSecretCipher cipher =
+        (WebhookSecretCipher) ReflectionTestUtils.getField(triggerService, "webhookSecretCipher");
+    // 공유 시험 DB 는 RLS 라 테넌트 문맥 안에서 고쳐야 행이 보인다.
+    int updated =
+        TenantRlsTestSupport.runInTenantTransaction(
+            fixtureTransactionTemplate,
+            DEFAULT_TEST_TENANT_ID,
+            () ->
+                dsl.execute(
+                    "update pipeline_trigger set config = jsonb_set(config, '{secretEncrypted}',"
+                        + " to_jsonb(?::text)) where id = ?",
+                    cipher.encrypt("\u3000 "),
+                    trigger.id()));
+    assertThat(updated).isEqualTo(1);
+
+    mockMvc
+        .perform(
+            post("/api/v1/triggers/webhook/" + webhookId)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"data\": \"test\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("triggered"));
   }
 
   /** 켜진 웹훅에 맞는 서명이면 실행되고 200 이다 — 서명 헬퍼가 실제 검증과 같은 형식인지도 함께 고정한다. */
