@@ -50,7 +50,8 @@ export function ipFormatError(ip: string): string | null {
 }
 
 /**
- * 제출 시점(Enter 키·추가 버튼)에 pending 입력을 allowedIps 목록에 반영한 config 와 오류를 돌려준다 (WD-1193).
+ * 대화상자 제출 시점(만들기·저장의 validate·제출)에 pending 입력을 allowedIps 목록에 반영한 config 와 오류를 돌려준다 (WD-1193).
+ * Enter 키·「추가」 버튼은 이 함수가 아니라 ApiTriggerForm.handleAddIp 를 탄다 — 거기서는 중복을 오류로 알리고, 여기서는 조용히 버린다.
  * trim 한 값을 쓰고, 빈 입력은 {config, error: null} / 형식 오류는 {config(불변), error: IP_INPUT_ERROR} /
  * 이미 있는 값은 중복 추가 없이 {config(불변), error: null} / 신규는 목록 끝에 append 한 새 config 를 준다.
  * 원본 config 를 절대 변형하지 않는다 — React state 를 직접 고치면 렌더링·되돌리기가 깨지므로

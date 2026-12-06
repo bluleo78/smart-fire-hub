@@ -145,7 +145,8 @@ export function AddTriggerDialog({ open, onOpenChange, pipelineId }: AddTriggerD
     }
     if (selectedType === 'API') {
       // 칸에만 있는 pending IP 도 제출 규칙(flushPendingAllowedIp)으로 검사한다 — 형식 오류면 만들기를 막고
-      // 같은 문구를 errors.allowedIps 로 보여 준다(WD-1193). 추가 버튼 경로와 판정이 갈리지 않는다.
+      // 같은 문구를 errors.allowedIps 로 보여 준다(WD-1193). 형식 판정은 추가 버튼과 같지만(ipFormatError), 이미 목록에 있는
+      // 값은 추가 버튼(「이미 추가된 IP입니다」)과 달리 오류 없이 조용히 버린다 — 저장될 목록이 같아 제출을 막을 까닭이 없다.
       const { error } = flushPendingAllowedIp(config, pendingIp);
       if (error) errors.allowedIps = error;
     }
