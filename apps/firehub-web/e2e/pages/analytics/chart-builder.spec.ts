@@ -262,6 +262,112 @@ test.describe('차트 빌더 페이지', () => {
     await expect(table.getByRole('cell', { name: '777', exact: true })).toHaveCount(0);
   });
 
+  // WD-1212: 새 차트에서 사용자가 고른 차트 타입을 쿼리 재실행이 추천 타입으로 덮어쓰던 결함.
+  // 추천 타입이 무엇인지는 하드코딩하지 않고, 실행 직후 눌려 있는 타입 버튼을 읽어 정한다.
+  async function runNewChartQuery(page: import('@playwright/test').Page, queryName: string) {
+    await page.getByRole('combobox', { name: '저장된 쿼리' }).click();
+    await page.getByRole('option', { name: queryName }).click();
+    await page.getByRole('button', { name: '쿼리 실행' }).click();
+  }
+
+  async function pressedTypeName(page: import('@playwright/test').Page) {
+    const group = page.getByRole('group', { name: '차트 타입' });
+    const pressed = group.locator('button[aria-pressed="true"]');
+    await expect(pressed).toHaveCount(1);
+    // 타입 버튼은 아이콘만 있어 이름은 aria-label 에 있다
+    return (await pressed.getAttribute('aria-label')) ?? '';
+  }
+
+  test('새 차트: 쿼리를 다시 실행해도 사용자가 고른 차트 타입이 유지된다 (WD-1212)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupNewChartBuilderMocks(page);
+    await mockApi(page, 'POST', '/api/v1/analytics/queries/1/execute', createQueryResult());
+
+    await page.goto('/analytics/charts/new');
+    await runNewChartQuery(page, '저장 쿼리 1');
+    await expect(page.getByText('3개 컬럼, 2개 행 로드됨')).toBeVisible();
+
+    const group = page.getByRole('group', { name: '차트 타입' });
+    const recommended = await pressedTypeName(page);
+    // 추천과 다른 타입 — 추천이 선 차트면 막대 차트를 고른다
+    const picked = recommended === '선 차트' ? '막대 차트' : '선 차트';
+
+    await group.getByRole('button', { name: picked, exact: true }).click();
+    await expect(group.getByRole('button', { name: picked, exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+
+    // 재실행 — 두 번째 로드 토스트가 뜬 뒤(= 두 번째 응답이 반영된 뒤. 첫 실행 토스트가 아직 남아 있어도 개수 2 로 가른다)에도
+    // 고른 타입이 유지돼야 한다
+    await page.getByRole('button', { name: '쿼리 실행' }).click();
+    await expect(page.getByText('2행 로드됨 (42ms)')).toHaveCount(2);
+    await expect(group.getByRole('button', { name: picked, exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await expect(group.getByRole('button', { name: recommended, exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+  });
+
+  test('새 차트: 타입을 고르기 전에는 재실행마다 추천이 적용된다 (WD-1212)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupNewChartBuilderMocks(page);
+    await mockApi(page, 'POST', '/api/v1/analytics/queries/1/execute', createQueryResult());
+
+    await page.goto('/analytics/charts/new');
+    await runNewChartQuery(page, '저장 쿼리 1');
+    await expect(page.getByText('3개 컬럼, 2개 행 로드됨')).toBeVisible();
+    const recommended = await pressedTypeName(page);
+
+    await page.getByRole('button', { name: '쿼리 실행' }).click();
+    await expect(page.getByText('2행 로드됨 (42ms)')).toHaveCount(2); // 두 번째 응답 반영 뒤
+    expect(await pressedTypeName(page)).toBe(recommended);
+  });
+
+  test('새 차트: 컬럼이 다른 쿼리로 바꿔 실행해도 고른 타입은 유지되고 차트가 그려진다 (WD-1212)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupNewChartBuilderMocks(page);
+    await mockApi(page, 'POST', '/api/v1/analytics/queries/1/execute', createQueryResult());
+    await mockApi(
+      page,
+      'POST',
+      '/api/v1/analytics/queries/2/execute',
+      createQueryResult({
+        columns: ['region', 'count'],
+        rows: [
+          { region: '서울', count: 10 },
+          { region: '부산', count: 20 },
+        ],
+      }),
+    );
+
+    await page.goto('/analytics/charts/new');
+    await runNewChartQuery(page, '저장 쿼리 1');
+    await expect(page.getByText('3개 컬럼, 2개 행 로드됨')).toBeVisible();
+
+    const group = page.getByRole('group', { name: '차트 타입' });
+    const recommended = await pressedTypeName(page);
+    const picked = recommended === '막대 차트' ? '선 차트' : '막대 차트';
+    await group.getByRole('button', { name: picked, exact: true }).click();
+
+    await runNewChartQuery(page, '저장 쿼리 2');
+    await expect(page.getByText('2개 컬럼, 2개 행 로드됨')).toBeVisible();
+
+    await expect(group.getByRole('button', { name: picked, exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    // 새 컬럼으로 기본 설정이 다시 만들어진다 — X축이 이전 쿼리의 컬럼(name)이 아니라 새 쿼리의 문자 컬럼(region)이다
+    await expect(page.getByLabel('X축', { exact: true })).toContainText('region');
+    await expect(page.locator('.recharts-wrapper, canvas, svg.recharts-surface').first()).toBeVisible();
+  });
+
   test('기존 차트 수정 저장 — 수정 다이얼로그에서 PUT payload 검증', async ({
     authenticatedPage: page,
   }) => {
