@@ -195,8 +195,8 @@ test.describe('SchemaGraph — 캔버스 노드 id 이관', () => {
       createEntityTypeMutation({ id: 3, type: '원인유형', description: '', naming: '본문 표기 보존', resolution: 'embedding', properties: [] }),
     );
 
-    await page.getByLabel('타입 이름', { exact: true }).fill('원인유형');
-    await page.getByLabel('타입 이름', { exact: true }).blur();
+    await page.getByRole('textbox', { name: '타입 이름', exact: true }).fill('원인유형');
+    await page.getByRole('textbox', { name: '타입 이름', exact: true }).blur();
     await expect(page.getByTestId('save-status-chip')).toHaveAttribute('data-state', 'saved');
 
     // 크래시하면 PageErrorBoundary가 이 헤딩을 띄운다 — 뜨지 않아야 한다.
@@ -1083,7 +1083,7 @@ test.describe('SchemaGraph — 캔버스 Delete 키 삭제', () => {
     const before = Number(await page.getByTestId('schema-graph').getAttribute('data-node-count'));
     const building = await nodeScreenPosition(page, 'Building');
     await selectNodeByLabel(page, 'Building');
-    const nameInput = page.getByLabel('타입 이름', { exact: true });
+    const nameInput = page.getByRole('textbox', { name: '타입 이름', exact: true });
     await expect(nameInput).toBeVisible();
     await nameInput.click(); // 포커스만 옮긴다 — 값은 건드리지 않는다.
 

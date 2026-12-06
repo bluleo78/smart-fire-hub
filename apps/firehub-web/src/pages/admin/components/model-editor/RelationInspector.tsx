@@ -411,9 +411,15 @@ function EditRelationForm({
       </p>
 
       <div className="flex flex-col gap-1.5">
-        <Label htmlFor={`relation-name-${relation.id}`}>관계명</Label>
+        {/* WD-1214: 편집 폼의 관계명도 생성 폼(WD-1208)과 같이 필수 칸 — 별표(aria-hidden)와 aria-required 로 알린다. 접근 이름은 「관계명」 그대로, 관계 설명은 선택이라 표시 없음. */}
+        <Label htmlFor={`relation-name-${relation.id}`}>
+          <span>
+            관계명 <RequiredMark />
+          </span>
+        </Label>
         <Input
           id={`relation-name-${relation.id}`}
+          aria-required="true"
           maxLength={ONTOLOGY_NAME_MAX_LENGTH}
           aria-invalid={nameField.error ? true : undefined}
           aria-describedby={nameField.error ? nameErrorId : undefined}

@@ -454,9 +454,15 @@ function EditEntityForm({
   return (
     <div className="flex flex-col gap-4" data-testid="entity-inspector">
       <div className="flex flex-col gap-1.5">
-        <Label htmlFor={`entity-type-${entity.id}`}>타입 이름</Label>
+        {/* WD-1214: 편집 폼의 타입 이름도 생성 폼(WD-1208)과 같이 필수 칸 — 별표(aria-hidden)로 보이고 aria-required 로 알린다. 접근 이름은 「타입 이름」 그대로. 설명·명명 규칙·해상도 정책은 선택이라 표시하지 않는다. */}
+        <Label htmlFor={`entity-type-${entity.id}`}>
+          <span>
+            타입 이름 <RequiredMark />
+          </span>
+        </Label>
         <Input
           id={`entity-type-${entity.id}`}
+          aria-required="true"
           maxLength={ONTOLOGY_NAME_MAX_LENGTH}
           aria-invalid={typeField.error ? true : undefined}
           aria-describedby={typeField.error ? typeErrorId : undefined}
