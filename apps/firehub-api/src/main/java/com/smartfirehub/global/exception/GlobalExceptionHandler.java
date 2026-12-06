@@ -1083,6 +1083,24 @@ public class GlobalExceptionHandler {
     return json(ex.status(), response);
   }
 
+  /**
+   * 서비스 레이어의 필드 단위 400(WD-1200) — {@code errors:{필드:메시지}} + {@link #VALIDATION_FAILED_CODE} 로 답해
+   * 화면이 오류를 폼 칸에 달 수 있게 한다. 키는 서비스가 지정한 필드 이름 그대로 쓴다({@link #composeKey} 를 거치지 않음 — 요청 본문 필드라 파라미터
+   * 규칙이 맞지 않는다). {@link IllegalArgumentException} 보다 구체적인 타입이라 아래 일반 처리보다 먼저 잡힌다.
+   */
+  @ExceptionHandler(FieldValidationException.class)
+  public ResponseEntity<ErrorResponse> handleFieldValidation(
+      FieldValidationException ex, HttpServletRequest request) {
+    ErrorResponse response =
+        buildError(
+            HttpStatus.BAD_REQUEST,
+            VALIDATION_FAILED_MESSAGE,
+            Map.of(ex.getField(), ex.getMessage()),
+            request,
+            VALIDATION_FAILED_CODE);
+    return json(HttpStatus.BAD_REQUEST, response);
+  }
+
   @ExceptionHandler(IllegalArgumentException.class)
   public ResponseEntity<ErrorResponse> handleIllegalArgument(
       IllegalArgumentException ex, HttpServletRequest request) {

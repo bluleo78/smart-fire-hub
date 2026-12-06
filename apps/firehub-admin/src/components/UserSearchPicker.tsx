@@ -40,6 +40,12 @@ interface UserSearchPickerProps {
   clearButtonRef?: Ref<HTMLButtonElement>;
   /** 검색 입력 ref — 호출자가 「먼저 고르세요」 오류와 함께 포커스를 옮길 때. */
   inputRef?: Ref<HTMLInputElement>;
+  /** 호출자가 오류 문구를 그리고 있을 때 검색 입력에 aria-invalid 를 단다(WD-1200). */
+  invalid?: boolean;
+  /** 검색 입력이 그려질 때 초점을 준다(서버 오류로 선택이 풀려 입력이 다시 드러날 때, WD-1200). */
+  autoFocusInput?: boolean;
+  /** 오류 문구 요소 id — 입력의 aria-describedby 로 연결한다(오류일 때만). */
+  errorId?: string;
 }
 
 /**
@@ -65,6 +71,9 @@ export function UserSearchPicker({
   capNoticeHint,
   help,
   afterResults,
+  invalid = false,
+  autoFocusInput = false,
+  errorId,
   footer,
   disabled,
   clearButtonRef,
@@ -122,6 +131,10 @@ export function UserSearchPicker({
         role="combobox"
         aria-expanded={Boolean(enabled && results && results.length > 0)}
         aria-controls={listId}
+        // 서버·zod 오류가 있으면 입력을 오류 상태로 표시하고 문구와 연결한다(WD-1200) — FormField 를 쓰지 않는 칸이라 직접 단다.
+        autoFocus={autoFocusInput}
+        aria-invalid={invalid || undefined}
+        aria-describedby={invalid ? errorId : undefined}
         autoComplete="off"
         placeholder="이름 또는 이메일로 검색 (2자 이상)"
         // 서버 상한을 넘기면 400 → 「검색 결과를 불러오지 못했습니다」로 장애처럼 보여 입력에서 막는다(WD-317).

@@ -4,6 +4,38 @@ import { createPlatformUser, createTenant } from './factories/platform.factory';
 import { mockApi } from './fixtures/api-mock';
 import { expect, loginAs, test } from './fixtures/auth.fixture';
 
+/** 필드 단위 검증 400 본문(WD-1200) — 서버가 주는 모양 그대로. */
+function validation400(errors: Record<string, string>) {
+  return {
+    status: 400,
+    error: 'Bad Request',
+    message: '입력값이 올바르지 않습니다.',
+    errors,
+    code: 'VALIDATION_FAILED',
+  };
+}
+
+/** 생성 POST 를 필드 단위 400 으로 막는다. */
+async function mockCreate400(page: Page, { errors }: { errors: Record<string, string> }) {
+  await mockApi(page, 'POST', '/api/platform/tenants', validation400(errors), { status: 400 });
+}
+
+/** Owner 검색 → 옵션 선택 → 제출. 옵션은 Playwright 자동 대기에 맡긴다(디바운스 후 나타남). */
+async function pickOwnerAndSubmit(page: Page) {
+  await page.getByLabel('초기 Owner').fill('박소');
+  await page.getByRole('option', { name: /박소유/ }).click();
+  await page.getByRole('button', { name: '테넌트 생성' }).click();
+}
+
+/** 사용자 검색 목을 깔고 생성 폼에 이름·식별자를 채운 뒤 Owner 를 골라 제출한다. */
+async function submitWithOwner(page: Page) {
+  await mockApi(page, 'GET', '/api/platform/users', [createPlatformUser({ id: 42 })]);
+  await page.goto('/tenants/new');
+  await page.getByLabel('이름').fill('한빛소방서');
+  await page.getByLabel('식별자').fill('hanbit');
+  await pickOwnerAndSubmit(page);
+}
+
 test.describe('테넌트 생성', () => {
   test('폼과 도움말이 렌더된다', { tag: '@smoke' }, async ({ authenticatedPage: page }) => {
     await page.goto('/tenants/new');
@@ -238,27 +270,81 @@ test.describe('테넌트 생성', () => {
     await expect(page.getByText('테넌트가 생성되었습니다.')).toBeVisible();
   });
 
-  test('서버 400 메시지를 그대로 필드 아래 보여준다', async ({ authenticatedPage: page }) => {
-    await mockApi(page, 'GET', '/api/platform/users', [createPlatformUser({ id: 42 })]);
+  test('중복 식별자는 식별자 칸 아래에 보이고 칸이 aria-invalid 다 (WD-1200)', async ({ authenticatedPage: page }) => {
+    await mockCreate400(page, { errors: { slug: '이미 사용 중인 식별자입니다: hanbit' } });
+    await submitWithOwner(page);
+
+    // 프런트가 문구를 다시 쓰지 않는다 — 서버가 유일한 판정자다. 칸 아래 한 곳에만 보이고 일반 문구는 보이지 않는다.
+    await expect(page.getByLabel('식별자')).toHaveAttribute('aria-invalid', 'true');
+    await expect(page.locator('#tenant-slug-error')).toHaveText('이미 사용 중인 식별자입니다: hanbit');
+    await expect(page.getByLabel('식별자')).toHaveAttribute('aria-describedby', 'tenant-slug-error');
+    await expect(page.getByText('이미 사용 중인 식별자입니다: hanbit')).toHaveCount(1);
+    await expect(page.getByText('입력값이 올바르지 않습니다.')).toHaveCount(0);
+    await expect(page).toHaveURL('/tenants/new');
+  });
+
+  for (const message of ['존재하지 않는 사용자입니다: 42', '비활성화된 계정은 초기 Owner 로 지정할 수 없습니다']) {
+    test(`Owner 거부 「${message}」는 Owner 칸 아래에 보인다 (WD-1200)`, async ({ authenticatedPage: page }) => {
+      await mockCreate400(page, { errors: { ownerUserId: message } });
+      await submitWithOwner(page);
+
+      const owner = page.getByLabel('초기 Owner');
+      await expect(owner).toHaveAttribute('aria-invalid', 'true');
+      // 거부된 Owner 는 선택이 풀려 칩이 사라지고, 검색어는 비워지며, 초점은 Owner 입력에 있다.
+      await expect(page.getByRole('group', { name: '초기 Owner' })).toHaveCount(0);
+      await expect(owner).toHaveValue('');
+      await expect(owner).toBeFocused();
+      await expect(page.getByText(message)).toHaveCount(1);
+      await expect(page.getByText('입력값이 올바르지 않습니다.')).toHaveCount(0);
+      // 입력의 aria-describedby 가 가리키는 요소가 바로 그 오류 문구다.
+      const describedBy = await owner.getAttribute('aria-describedby');
+      expect(describedBy).toBeTruthy();
+      await expect(page.locator(`[id="${describedBy}"]`)).toHaveText(message);
+    });
+  }
+
+  test('칸 없는 키의 서버 오류는 폼 아래 한 줄로 보인다 (WD-1200)', async ({ authenticatedPage: page }) => {
+    await mockCreate400(page, { errors: { 'dataStore.host': '호스트를 입력하세요.' } });
+    await submitWithOwner(page);
+
+    await expect(page.getByText('호스트를 입력하세요.')).toHaveCount(1);
+    await expect(page.getByText('입력값이 올바르지 않습니다.')).toHaveCount(0);
+  });
+
+  test('이전 Owner 오류가 있어도 slug 만 거부된 다음 응답은 새로 고른 Owner 를 지우지 않는다 (WD-1200)', async ({
+    authenticatedPage: page,
+  }) => {
+    let calls = 0;
+    await page.route('**/api/platform/tenants', async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      calls += 1;
+      const errors: Record<string, string> =
+        calls === 1
+          ? { ownerUserId: '존재하지 않는 사용자입니다: 42' }
+          : { slug: '이미 사용 중인 식별자입니다: hanbit' };
+      await route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify(validation400(errors)) });
+    });
+    await submitWithOwner(page);
+    await expect(page.getByText('존재하지 않는 사용자입니다: 42')).toHaveCount(1);
+
+    // 같은 사용자를 다시 고르고 재제출 — 이번 응답은 slug 만 거부한다.
+    await pickOwnerAndSubmit(page);
+
+    await expect(page.getByText('이미 사용 중인 식별자입니다: hanbit')).toHaveCount(1);
+    await expect(page.getByRole('group', { name: '초기 Owner' })).toContainText('박소유');
+  });
+
+  test('메시지만 있는 400 은 폼 아래 한 줄로 보인다 (WD-1200)', async ({ authenticatedPage: page }) => {
     await mockApi(
       page,
       'POST',
       '/api/platform/tenants',
-      { status: 400, error: 'Bad Request', message: '이미 사용 중인 식별자입니다: hanbit' },
+      { status: 400, error: 'Bad Request', message: '데이터셋 저장소 연결 정보가 올바르지 않습니다.' },
       { status: 400 },
     );
-    await page.goto('/tenants/new');
+    await submitWithOwner(page);
 
-    await page.getByLabel('이름').fill('한빛소방서');
-    await page.getByLabel('식별자').fill('hanbit');
-    await page.getByLabel('초기 Owner').fill('박소');
-    await page.waitForTimeout(400);
-    await page.getByRole('option', { name: /박소유/ }).click();
-    await page.getByRole('button', { name: '테넌트 생성' }).click();
-
-    // 프런트가 문구를 다시 쓰지 않는다 — 서버가 유일한 판정자다.
-    await expect(page.getByText('이미 사용 중인 식별자입니다: hanbit')).toBeVisible();
-    await expect(page).toHaveURL('/tenants/new');
+    await expect(page.getByText('데이터셋 저장소 연결 정보가 올바르지 않습니다.')).toHaveCount(1);
   });
 
   test('이름에 공백만 넣으면 이름 칸에 안내하고 요청을 보내지 않는다(WD-311)', async ({ authenticatedPage: page }) => {
@@ -297,6 +383,9 @@ test.describe('테넌트 생성', () => {
     await page.getByRole('button', { name: '테넌트 생성' }).click();
 
     await expect(page.getByText('공백일 수 없습니다')).toBeVisible();
+    await expect(page.getByLabel('이름')).toHaveAttribute('aria-invalid', 'true');
+    await expect(page.getByLabel('이름')).toHaveAttribute('aria-describedby', 'tenant-name-error');
+    await expect(page.locator('#tenant-name-error')).toHaveText('공백일 수 없습니다');
     await expect(page.getByText('Validation failed')).toHaveCount(0);
   });
 
@@ -306,7 +395,13 @@ test.describe('테넌트 생성', () => {
       page,
       'POST',
       '/api/platform/tenants',
-      { status: 400, error: 'Bad Request', message: '이미 사용 중인 식별자입니다: hanbit' },
+      {
+        status: 400,
+        error: 'Bad Request',
+        message: '입력값이 올바르지 않습니다.',
+        errors: { slug: '이미 사용 중인 식별자입니다: hanbit' },
+        code: 'VALIDATION_FAILED',
+      },
       { status: 400 },
     );
     await page.goto('/tenants/new');
@@ -321,6 +416,7 @@ test.describe('테넌트 생성', () => {
 
     await page.getByLabel('식별자').fill('hanbit-2');
     await expect(page.getByText('이미 사용 중인 식별자입니다: hanbit')).toHaveCount(0);
+    await expect(page.getByLabel('식별자')).not.toHaveAttribute('aria-invalid', 'true');
   });
 
   test('생성 권한이 없으면 폼 대신 권한 배너를 보여준다(M-1)', async ({ page }) => {

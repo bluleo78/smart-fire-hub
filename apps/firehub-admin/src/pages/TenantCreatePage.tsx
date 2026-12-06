@@ -18,7 +18,7 @@ import { Input } from '@/components/ui/input';
 import { Separator } from '@/components/ui/separator';
 import { useAuth } from '@/hooks/useAuth';
 import { DEFAULT_BACKEND } from '@/lib/data-store-labels';
-import { applyServerFieldErrors, isForbidden, serverMessage } from '@/lib/http-errors';
+import { applyServerFieldErrors, isForbidden, serverFieldErrors, serverMessage } from '@/lib/http-errors';
 import type { CreateTenantFormData } from '@/lib/validations/tenant';
 import { createTenantSchema } from '@/lib/validations/tenant';
 import type { CreateTenantRequest, PlatformUserResponse } from '@/types/platform';
@@ -26,10 +26,14 @@ import type { CreateTenantRequest, PlatformUserResponse } from '@/types/platform
 /**
  * 테넌트 생성. 서버는 테넌트 행 + 초기 Owner + 기본 시드를 한 트랜잭션으로 만든다.
  *
- * 서버 400 메시지(`존재하지 않는 사용자입니다: {id}` / `이미 사용 중인 식별자입니다: {slug}`)는
- * **그대로** 표시한다 — 프런트가 문구를 다시 쓰면 두 판정이 갈라진다. Owner 를 검색으로 골라도
+ * 서버 필드 단위 400(`{ message: '입력값이 올바르지 않습니다.', errors: { slug | ownerUserId | name: 문구 }, code: 'VALIDATION_FAILED' }`)의
+ * 필드 문구(`존재하지 않는 사용자입니다: {id}` / `이미 사용 중인 식별자입니다: {slug}`)는 해당 칸 아래에 **그대로** 표시하고 칸에 aria-invalid 를 단다(WD-1200) — 프런트가 문구를 다시 쓰면 두 판정이 갈라진다. Owner 를 검색으로 골라도
  * 이 처리를 남겨 두는 이유: 고른 뒤 제출 전에 그 사용자가 삭제될 수 있다.
  */
+// FormField 는 오류 문구를 `${htmlFor}-error` id 로 그린다 — 입력의 aria-describedby 가 같은 규칙으로 가리키도록 id 를 한 곳에 둔다.
+const NAME_ID = 'tenant-name';
+const SLUG_ID = 'tenant-slug';
+
 export default function TenantCreatePage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -40,6 +44,8 @@ export default function TenantCreatePage() {
   // 폼 필드 `ownerUserId` 이고, 그 판정자는 zod 하나다.
   const [owner, setOwner] = useState<PlatformUserResponse | null>(null);
   const [serverFieldError, setServerFieldError] = useState<string | null>(null);
+  // 서버 오류로 Owner 선택을 풀 때마다 올린다 — OwnerPicker 의 key 로 써서 다시 마운트(검색어 초기화)하고 초점을 준다.
+  const [ownerRevealSignal, setOwnerRevealSignal] = useState(0);
 
   // SCRIPT 모드로 만들면 응답에 스크립트가 온다 — 운영자가 확인할 때까지 상세로 이동하지 않고 여기 보관한다.
   const [created, setCreated] = useState<{ id: number; script: string } | null>(null);
@@ -117,7 +123,15 @@ export default function TenantCreatePage() {
       // Bean Validation 400 은 필드별 한국어 문구를 해당 칸에 단다(WD-311) — 일반 문구 message(「입력값이 올바르지 않습니다.」, 구버전 「Validation failed」)는 쓰지 않는다.
       // 폼 칸이 없는 필드(dataStore.* 등)의 문구는 폼 아래 한 줄로 모아 보인다.
       const rest = applyServerFieldErrors(error, setError, ['name', 'slug', 'ownerUserId'], { shouldFocus: true });
+      // 서버가 Owner 를 거부했다(없는/비활성 사용자, WD-1200) — 고른 사용자 칩 상태에서는 검색 입력도 오류 문구도 그려지지 않아
+      // 오류가 보이지 않는다. 그 사용자로는 다시 제출해도 같은 거부이므로 선택을 풀어 입력으로 돌려보내 문구·aria-invalid 를 보이게 한다.
+      // (setValue 는 검증을 돌리지 않으므로 방금 단 서버 오류는 남는다.)
+      // 판정은 **이번 응답**의 errors 맵으로 한다 — 폼 상태의 옛 오류로 보면 slug 만 거부된 응답이 새로 고른 Owner 를 지운다.
       if (rest !== undefined) {
+        if (serverFieldErrors(error)?.ownerUserId !== undefined) {
+          handleOwnerChange(null);
+          setOwnerRevealSignal((n) => n + 1);
+        }
         if (rest) setServerFieldError(rest);
         return;
       }
@@ -191,15 +205,26 @@ export default function TenantCreatePage() {
       <form onSubmit={handleSubmit(onSubmit)} className="space-y-6" noValidate>
         <Card>
           <CardContent className="space-y-4 pt-6">
-            <FormField label="이름" htmlFor="tenant-name" error={errors.name?.message}>
-              <Input id="tenant-name" {...register('name')} />
+            <FormField label="이름" htmlFor={NAME_ID} error={errors.name?.message}>
+              <Input
+                id={NAME_ID}
+                aria-invalid={!!errors.name}
+                aria-describedby={errors.name ? `${NAME_ID}-error` : undefined}
+                {...register('name')}
+              />
               <p className="mt-1.5 text-sm text-muted-foreground">조직에 표시될 이름입니다.</p>
             </FormField>
 
             <Separator />
 
-            <FormField label="식별자" htmlFor="tenant-slug" error={errors.slug?.message}>
-              <Input id="tenant-slug" className="font-mono" {...register('slug')} />
+            <FormField label="식별자" htmlFor={SLUG_ID} error={errors.slug?.message}>
+              <Input
+                id={SLUG_ID}
+                className="font-mono"
+                aria-invalid={!!errors.slug}
+                aria-describedby={errors.slug ? `${SLUG_ID}-error` : undefined}
+                {...register('slug')}
+              />
               <p className="mt-1.5 text-sm text-muted-foreground">테넌트를 구분하는 고유한 영문 이름입니다. 소문자·숫자·하이픈만 사용합니다.</p>
               <p className="text-sm text-muted-foreground">생성 후에는 변경할 수 없습니다.</p>
             </FormField>
@@ -211,6 +236,8 @@ export default function TenantCreatePage() {
               value={owner}
               onChange={handleOwnerChange}
               error={errors.ownerUserId?.message}
+              key={ownerRevealSignal}
+              autoFocusInput={ownerRevealSignal > 0}
               canCreateAccount={hasPermission('platform:tenant:create')}
             />
 
