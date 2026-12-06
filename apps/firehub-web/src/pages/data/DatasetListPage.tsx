@@ -1,5 +1,5 @@
-import { BarChart3, Download, Eye, History, Hourglass, Info, Plus, Star, Trash2 } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { BarChart3, Download, Eye, History, Hourglass, Plus, Star, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 
@@ -91,24 +91,14 @@ const EMPTY_CATEGORIES: CategoryResponse[] = [];
 
 /**
  * 목록 필터의 URL 키(검색어 q 제외) — 「조건에 맞는 데이터셋이 없습니다」 판정과 「필터 초기화」가 함께 쓴다 (WD-879).
- * 정렬(sort/order)·페이지 크기(size)·임시 보기(showTemp)는 보기 설정이라 넣지 않는다.
+ * 정렬(sort/order)은 서버 조회 조건이지만 필터 초기화의 대상은 아니므로 넣지 않는다(WD-1186).
+ * 페이지 크기(size)·임시 보기(showTemp)는 보기 설정이라 넣지 않는다.
  */
 const DATASET_FILTER_PARAM_KEYS = ['categoryId', 'storageType', 'originType', 'status', 'securityLevel', 'favorite'] as const;
 
 /** 정렬 키 파싱 — 잘못된 값(손으로 고친 주소)은 정렬 없음(null). 렌더 값과 toggleSort 가 같은 규칙을 쓴다. */
 function parseSortKey(raw: string | null): SortKey | null {
   return raw === 'name' || raw === 'createdAt' ? raw : null;
-}
-
-/**
- * WD-1062: search 문자열에서 정렬 보기 설정(sort·order)을 뺀 문자열을 돌려준다.
- * 왜: 정렬은 클라이언트 보기 설정이라 page 를 초기화하지 않으므로, 보정 시점의 주소 비교(addressChangedSince)에서는 무시해야 한다.
- */
-function withoutSortKeys(search: string): string {
-  const params = new URLSearchParams(search);
-  params.delete('sort');
-  params.delete('order');
-  return params.toString();
 }
 
 /** 분류 id 파싱 — 주소 값이 없으면 undefined(전체). 눌림 표시와 토글이 같은 비교(숫자)를 쓰게 한다(?categoryId=03 도 3). */
@@ -242,13 +232,14 @@ export default function DatasetListPage() {
 
   /**
    * WD-1062: snapshot(과거 시점의 search 문자열) 이후 주소가 바뀌었는지 — 범위 보정 effect 와 handleDelete 의 await 뒤 보정이 함께 쓴다.
-   * 왜: 두 보정은 옛 값으로 page 를 계산하므로, (1) 다른 화면으로 떠났거나(경로 변경) (2) 조회 조건(필터·검색·page)이 바뀌었으면 쓰지 않아야 한다.
-   * 정렬(sort·order)은 클라이언트 보기 설정이라 page 를 초기화하지 않으므로 비교에서 뺀다 — 정렬만 바꾼 경우엔 보정이 여전히 유효하다.
+   * 왜: 두 보정은 옛 값으로 page 를 계산하므로, (1) 다른 화면으로 떠났거나(경로 변경) (2) 조회 조건(필터·검색·정렬·page)이 바뀌었으면 쓰지 않아야 한다.
+   * 정렬(WD-1186 리뷰 반영)도 page 를 초기화하는 조회 조건이라 비교에서 빼지 않는다 — 정렬을 바꾸면 쪽마다 담기는 행이 달라져
+   * 옛 값으로 보정한 page 를 그대로 두면 안 되기 때문이다.
    */
   const addressChangedSince = useCallback(
     (snapshot: string) => {
       if (window.location.pathname !== renderedPathnameRef.current) return true;
-      return withoutSortKeys(getLatestParams().toString()) !== withoutSortKeys(snapshot);
+      return getLatestParams().toString() !== snapshot;
     },
     [getLatestParams],
   );
@@ -298,7 +289,9 @@ export default function DatasetListPage() {
     else if (curOrder === 'desc') next = { key: null, order: 'none' };
     else next = { key, order: 'asc' };
 
-    patchParams({ sort: next.key, order: next.order === 'none' ? null : next.order });
+    // 정렬은 서버 조회 조건이라(WD-1186) 정렬을 바꾸면 쪽마다 담기는 행이 다시 짜인다 —
+    // 3쪽에서 누르면 이름순 21~30번째가 보이고 목록 처음이 숨으므로 page 를 함께 초기화한다(WD-1186 리뷰 반영).
+    patchParams({ sort: next.key, order: next.order === 'none' ? null : next.order, page: null });
   };
 
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -315,6 +308,10 @@ export default function DatasetListPage() {
 
   const { data: categoriesData } = useCategories();
   // 목록 훅과 쪽 수 기억(useLastPageInfo)이 같은 조회 조건 객체를 쓴다
+  // 서버 정렬(WD-874) — URL sort·order 를 그대로 실어 전체 목록을 정렬한다(WD-1186).
+  // sort 키가 없는데 order 만 있는 주소(손으로 고친 `?order=desc`)에서는 sortDir 도 싣지 않는다 —
+  // 싣면 머리글엔 정렬 표시가 없는데 id 내림차순으로 정렬되는 어긋남이 생긴다(WD-1186 리뷰 반영).
+  const activeSort = sortKey !== null && sortOrder !== 'none' ? { by: sortKey, dir: sortOrder } : null;
   const datasetParams = {
     categoryId,
     storageType: storageType || undefined,
@@ -328,6 +325,9 @@ export default function DatasetListPage() {
     // 꺼져 있으면 싣지 않고 서버 기본(임시 숨김)에 맡긴다. 출처 필터가 있으면 서버가 그쪽을 우선해 무시하므로
     // 싣지 않는다 — 같은 결과에 캐시 키만 달라져 요청이 한 번 더 나가지 않게(WD-754)
     includeTemp: showTempEffective || undefined,
+    // 정렬이 꺼지면(sortOrder none) 두 파라미터 모두 없음(서버 기본 id asc)
+    sortBy: activeSort?.by,
+    sortDir: activeSort?.dir,
   };
   const { data: datasetsData, isLoading, isPending, isPaused, isError, isPlaceholderData, error: datasetsError, refetch: refetchDatasets, isFetching } = useDatasets(datasetParams);
 
@@ -357,23 +357,8 @@ export default function DatasetListPage() {
   const { recents, removeRecent, syncRecents } = useRecentDatasets();
 
   const categories = categoriesData ?? EMPTY_CATEGORIES;
-  const rawDatasets = datasetsData?.content || [];
-  /**
-   * 정렬이 적용된 데이터셋 목록 (현재 페이지 내).
-   * - 원본 배열을 변형하지 않기 위해 slice() 후 정렬.
-   * - 이름은 한국어 자모 정렬을 위해 localeCompare('ko'), 날짜는 ISO 문자열 비교.
-   */
-  const datasets = useMemo(() => {
-    if (!sortKey || sortOrder === 'none') return rawDatasets;
-    const sorted = rawDatasets.slice();
-    sorted.sort((a, b) => {
-      let cmp = 0;
-      if (sortKey === 'name') cmp = a.name.localeCompare(b.name, 'ko');
-      else if (sortKey === 'createdAt') cmp = a.createdAt.localeCompare(b.createdAt);
-      return sortOrder === 'asc' ? cmp : -cmp;
-    });
-    return sorted;
-  }, [rawDatasets, sortKey, sortOrder]);
+  // 정렬은 서버가 전체 목록에 적용한다(WD-1186) — 현재 쪽 안에서 다시 정렬하면 2쪽 이상에서 순서가 어긋난다
+  const datasets = datasetsData?.content || [];
   // 목록을 받으면 「최근 접근」에 저장된 옛 이름·테이블명을 서버의 현재 값으로 고친다 (WD-390)
   useEffect(() => {
     if (datasetsData?.content) syncRecents(datasetsData.content);
@@ -423,7 +408,7 @@ export default function DatasetListPage() {
       : ' 임시 데이터셋은 「임시 데이터셋 보기」를 켜면 보입니다.';
   }
 
-  // 여섯 필터와 page 만 지운다 — 정렬·페이지 크기·임시 보기·검색어는 필터가 아니라 보기 설정이라 남긴다 (WD-879).
+  // 여섯 필터와 page 만 지운다 — 검색어·정렬은 서버 조회 조건이라 필터 초기화 대상이 아니고(WD-1186), 페이지 크기·임시 보기는 보기 설정이라 남긴다 (WD-879).
   const resetFilters = () => {
     patchParams({ ...Object.fromEntries(DATASET_FILTER_PARAM_KEYS.map((key) => [key, null])), page: null });
   };
@@ -431,7 +416,7 @@ export default function DatasetListPage() {
   const handleDelete = async (id: number, name: string) => {
     try {
       // 삭제 응답을 기다리는 사이 사용자가 필터·정렬을 바꿀 수 있어, 시작 시점의 주소를 기억해 둔다(WD-1062).
-      // 왜: 아래 nextPage 가 렌더된 page·rawDatasets 로 계산되므로 기준 주소도 같은 렌더의 searchParams 여야 한다(getLatestParams 는 이미 다른 주소일 수 있다)
+      // 왜: 아래 nextPage 가 렌더된 page·datasets 로 계산되므로 기준 주소도 같은 렌더의 searchParams 여야 한다(getLatestParams 는 이미 다른 주소일 수 있다)
       const paramsAtStart = searchParams.toString();
       await deleteDataset.mutateAsync(id);
       // 지운 데이터셋 카드가 「최근 접근」에 남지 않게 뺀다 (WD-390)
@@ -439,7 +424,7 @@ export default function DatasetListPage() {
       // 현재 페이지의 마지막 항목을 삭제한 경우, 페이지를 앞으로 보정해
       // "검색 결과 없음" 오표시(#549)를 방지한다. page 는 URL 쿼리 파라미터라
       // setPage 대신 patchParams 로 갱신한다 (0 페이지는 파라미터 제거로 표현).
-      const nextPage = getPageAfterDelete(rawDatasets.length, page);
+      const nextPage = getPageAfterDelete(datasets.length, page);
       // 왜: nextPage 는 클릭 시점의 page·행 수로 계산한 값이다. 그 사이 주소가 바뀌었다면(다른 필터 → page 초기화 등)
       // 이미 새 조건의 첫 쪽을 보고 있으므로 낡은 page 를 되쓰면 새 주소를 덮어쓴다 — 주소가 그대로일 때만 보정한다.
       if (nextPage !== page && !addressChangedSince(paramsAtStart)) {
@@ -641,14 +626,6 @@ export default function DatasetListPage() {
         />
       </div>
 
-      {/* 클라이언트 사이드 정렬 범위 안내 — 정렬 활성 시에만 표시하여 혼동 방지 (이슈 #173) */}
-      {sortKey && (
-        <div className="flex items-center gap-1.5 text-sm text-muted-foreground">
-          <Info className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span>현재 페이지 내 정렬이 적용됩니다. 전체 정렬은 페이지를 이동하면 초기화됩니다.</span>
-        </div>
-      )}
-
       {/* WD-634·WD-658: --k = 헤더 선언 폭 합 + 선언 폭 없는 칸(이름) 1rem 여백. 남는 폭 R = 100cqw − --k 은 태그가 0.35 몫, 나머지는 이름이 쓴다. */}
       <div className="@container [--k:calc(2rem_+_6.25rem_+_5rem_+_7rem_+_6rem_+_6.75rem_+_3.75rem_+_1rem)] rounded-md border">
         <Table
@@ -661,7 +638,6 @@ export default function DatasetListPage() {
               <SortableHeader
                 direction={sortKey === 'name' ? sortOrder : 'none'}
                 onSort={() => toggleSort('name')}
-                title="현재 페이지 내에서만 정렬됩니다"
               >
                 이름
               </SortableHeader>
@@ -673,7 +649,6 @@ export default function DatasetListPage() {
                 className="w-[6.75rem]"
                 direction={sortKey === 'createdAt' ? sortOrder : 'none'}
                 onSort={() => toggleSort('createdAt')}
-                title="현재 페이지 내에서만 정렬됩니다"
               >
                 생성일
               </SortableHeader>
