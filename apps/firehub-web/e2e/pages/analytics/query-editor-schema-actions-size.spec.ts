@@ -25,16 +25,18 @@ test.describe('쿼리 편집기 테이블 행 작업 버튼 크기 (WD-1211)', (
   test('두 버튼이 32×32 이상이고 서로 떨어져 있으며 자기 행 안에 든다', async ({
     authenticatedPage: page,
   }) => {
-    const rowOf = (name: RegExp) => page.getByRole('button', { name }).first().locator('..');
+    // 테이블 이름 버튼(aria-label 없음, 이름이 정확히 테이블명)의 부모가 행 — 「orders 테이블명 삽입」 같은 버튼과 헷갈리지 않게 exact
+    const rowOf = (name: string) => page.getByRole('button', { name, exact: true }).first().locator('..');
     for (const name of ['orders', 'products']) {
-      const row = (await rowOf(new RegExp(name)).boundingBox())!;
+      const row = (await rowOf(name).boundingBox())!;
       const insert = (await page.getByTitle('테이블명 삽입').and(page.getByLabel(name + ' 테이블명 삽입')).boundingBox())!;
       const quick = (await page.getByTitle('빠른 쿼리').and(page.getByLabel(name + ' 빠른 쿼리')).boundingBox())!;
       expect(insert.width).toBeGreaterThanOrEqual(32);
       expect(insert.height).toBeGreaterThanOrEqual(32);
       expect(quick.width).toBeGreaterThanOrEqual(32);
       expect(quick.height).toBeGreaterThanOrEqual(32);
-      expect(quick.x - (insert.x + insert.width)).toBeGreaterThanOrEqual(4);
+      // 소수점 위치에서 3.9999 로 나올 수 있어 0.5px 여유를 둔다(간격 gap-1 = 4px)
+      expect(quick.x - (insert.x + insert.width)).toBeGreaterThanOrEqual(3.5);
       // 버튼 상자가 자기 행 안에 든다(0.5px 반올림 여유)
       for (const b of [insert, quick]) {
         expect(b.y).toBeGreaterThanOrEqual(row.y - 0.5);

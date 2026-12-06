@@ -269,9 +269,8 @@ export const SchemaExplorer = memo(function SchemaExplorer({
                   </span>
                 )}
 
-                {/* 버튼 클릭 타깃을 32×32 로 키운다(WD-1211). 행 위·아래 패딩을 없애고(py-0) 행 높이를 버튼 높이 32px 로 맞춘다 —
-                    예전에는 음수 여백(-my-2)으로 행을 28px 로 유지했지만, 그러면 버튼이 행 밖으로 2px 씩 넘쳐 이웃 행의 (보이지 않는)
-                    버튼과 겹치고 가장자리 클릭이 다음 테이블로 샌다(리뷰 지적). 테이블 이름 버튼도 h-8 로 행 전체가 눌리게 한다. */}
+                {/* 버튼 클릭 타깃을 32×32 로 키운다(WD-1211). 행에는 위·아래 패딩이 없어 행 높이 = 버튼 높이 32px 이므로
+                    버튼이 자기 행 밖으로 넘치지 않고 이웃 행의 (보이지 않는) 버튼과 겹치지 않는다. 테이블 이름 버튼도 h-8 로 행 전체가 눌린다. */}
                 <div className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
                   <button
                     type="button"
