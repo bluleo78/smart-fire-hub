@@ -26,8 +26,10 @@ import {
 import { Separator } from '@/components/ui/separator';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
+import { DelayedStatus } from '@/components/ui/table-empty';
 import { Textarea } from '@/components/ui/textarea';
 import { useCronPreview } from '@/hooks/queries/useCronPreview';
+import { offlineListMessage, type OfflinePausedState } from '@/hooks/useOnlineStatus';
 import { cronTooFrequentMessage } from '@/lib/cron-frequency';
 import { cronToLabel } from '@/lib/cron-label';
 import { getExecutionDisplayStatus } from '@/lib/error-classifier';
@@ -75,6 +77,11 @@ interface JobOverviewTabProps {
   isEditing: boolean;
   form: UseFormReturn<ProactiveJobFormValues>;
   templates: ReportTemplateSummary[];
+  /**
+   * 양식 목록 조회의 멈춤 판정(useOfflinePaused 결과, WD-1198) — offline·waiting 이면 목록을 못 받은 채라 고르기를 비활성으로 두고
+   * (폼의 templateId 값은 그대로), offline 일 때만 연결 대기 안내를 보인다(온라인 대기는 곧 이어질 조회라 안내 없이 비활성만).
+   */
+  templatesPaused: OfflinePausedState;
   /** 사용자 입력으로 폼이 변경됐을 때 호출 — 이탈 가드용 dirty 마킹 (이슈 #59) */
   onChange?: () => void;
   /** 「직접 입력」 칸에 사용자가 넣은 값 — 고르지 않았으면 null(WD-962) */
@@ -131,7 +138,7 @@ function generateAutoTemplate(question: string): TemplateSection[] {
 }
 
 export default function JobOverviewTab({
-  job, baseJob, isNew, isEditing, form, templates, onChange, customCronValue, onCustomCronValueChange,
+  job, baseJob, isNew, isEditing, form, templates, templatesPaused, onChange, customCronValue, onCustomCronValueChange,
 }: JobOverviewTabProps) {
   const { register, watch, setValue, getValues, formState: { errors } } = form;
   // 접근성: 그룹 라벨↔위젯 연결용 id 접두사 (#432).
@@ -648,6 +655,8 @@ export default function JobOverviewTab({
                 markDirty();
                 setValue('templateId', v === 'none' ? null : Number(v));
               }}
+              // 목록을 못 받고 멈춘 동안은 「기본」 하나뿐이라 양식이 없는 것처럼 보인다 — 비활성으로 둔다(값은 그대로, WD-1198)
+              disabled={templatesPaused.offline || templatesPaused.waiting}
             >
               <SelectTrigger id="job-template">
                 <SelectValue placeholder="템플릿 선택 (없으면 기본)" />
@@ -661,6 +670,12 @@ export default function JobOverviewTab({
                 ))}
               </SelectContent>
             </Select>
+            {/* 실제 오프라인일 때만 연결 대기 안내 — 연결되면 자동 재조회로 사라지고 Select 가 풀린다 (WD-1198) */}
+            {templatesPaused.offline && (
+              <div data-testid="job-template-offline" className="text-xs text-muted-foreground">
+                <DelayedStatus>{offlineListMessage('리포트 양식')}</DelayedStatus>
+              </div>
+            )}
           </div>
         </>
       )}
