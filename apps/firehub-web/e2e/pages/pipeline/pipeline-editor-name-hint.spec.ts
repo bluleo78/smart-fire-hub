@@ -205,4 +205,47 @@ test.describe('파이프라인 에디터 이름 안내 (WD-812)', () => {
     // 안내가 창 설명(aria-describedby 대상) 안에 있어 창이 열릴 때 함께 읽힌다
     await expect(dialog).toHaveAccessibleDescription(/파이프라인 이름을 입력하세요/);
   });
+
+  // WD-1224 — 이름 칸(h-8 32px)이 같은 줄 버튼(36px)보다 낮아 어긋나던 높이를 36px 로 맞춘 것을 고정한다
+  test('편집 머리글: 이름 칸 높이가 같은 줄 저장 버튼과 같다 (WD-1224)', async ({
+    authenticatedPage: page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await mockNewEditor(page);
+    await page.goto('/pipelines/new');
+
+    const nameInput = page.getByRole('textbox', { name: '파이프라인 이름' });
+    await nameInput.fill('새 파이프라인');
+
+    const nameBox = (await nameInput.boundingBox())!;
+    const saveBox = (await page.getByRole('button', { name: '저장', exact: true }).boundingBox())!;
+    expect(Math.round(nameBox.height)).toBe(36);
+    expect(Math.round(nameBox.height)).toBe(Math.round(saveBox.height));
+  });
+
+  test('편집 머리글: 가장 긴 상태에서도 36px 이름 칸과 상태 줄이 56px 머리글 안에 있다 (WD-1224)', async ({
+    authenticatedPage: page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await mockNewEditor(page);
+    await page.goto('/pipelines/new');
+
+    const nameInput = page.getByRole('textbox', { name: '파이프라인 이름' });
+    // 공백만 넣어 「미저장 변경사항 · 안내」가 함께 보이는 가장 긴 상태를 만든다
+    await nameInput.fill('   ');
+    await expect(page.getByText(HINT)).toBeVisible();
+
+    const header = page.locator('header').filter({ has: nameInput });
+    const headerBox = (await header.boundingBox())!;
+    const nameBox = (await nameInput.boundingBox())!;
+    const hintBox = (await page.locator('#pipeline-name-hint').boundingBox())!;
+    expect(Math.round(nameBox.height)).toBe(36);
+    // 머리글은 h-14 고정이라 높이 단언만으로는 넘침을 못 잡는다 — 아래 위치 단언이 실제 넘침 검사다
+    expect(Math.round(headerBox.height)).toBe(56);
+    // 이름 칸과 상태 줄 모두 머리글 세로 범위 안에 있고, 상태 줄은 이름 칸 아래에 놓인다.
+    // 아래쪽은 1px border-b 를 뺀 안쪽과 비교한다 — 상태 줄이 테두리 위로 겹쳐도 통과하지 않게
+    expect(nameBox.y).toBeGreaterThanOrEqual(headerBox.y);
+    expect(hintBox.y + hintBox.height).toBeLessThanOrEqual(headerBox.y + headerBox.height - 1);
+    expect(hintBox.y).toBeGreaterThanOrEqual(nameBox.y + nameBox.height - 1);
+  });
 });
