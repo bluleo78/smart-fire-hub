@@ -392,6 +392,47 @@ class OntologyServiceTest {
     verify(repository, never()).createOntology(any());
   }
 
+  // WD-1187 리뷰 후속: 상한 전에 100자 넘게 저장된 이름이 있어도 보관 온톨로지 복귀는 막히지 않는다 —
+  // 보관 중에는 편집이 막혀 이름을 줄일 수 없기 때문이다.
+  private OntologyResponse storedWithLongNames() {
+    String longType = "타".repeat(101);
+    return new OntologyResponse(
+        "d",
+        1,
+        List.of(
+            new OntologyResponse.EntityType(
+                longType,
+                "a",
+                "n",
+                "exact",
+                List.of(new OntologyResponse.Property("속".repeat(101), "p", "text", null))),
+            new OntologyResponse.EntityType("건물", "a", "n", "exact", List.of())),
+        List.of(new OntologyResponse.Triple(longType, "관".repeat(101), "건물", "r")));
+  }
+
+  @Test
+  void changeStatus_archivedWithStoredLongNames_canBeRestored() {
+    when(repository.findStatusById(7L)).thenReturn("archived");
+    when(repository.findById(7L)).thenReturn(storedWithLongNames());
+    when(repository.existsLiveDomain("d")).thenReturn(false);
+
+    service.changeStatus(7L, "active");
+
+    verify(repository).updateStatus(7L, "active");
+  }
+
+  // 초안은 편집으로 이름을 줄일 수 있으므로 활성화 게이트는 상한을 그대로 본다.
+  @Test
+  void changeStatus_draftWithStoredLongNames_isRejected() {
+    when(repository.findStatusById(8L)).thenReturn("draft");
+    when(repository.findById(8L)).thenReturn(storedWithLongNames());
+
+    assertThatThrownBy(() -> service.changeStatus(8L, "active"))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageStartingWith("타입 이름은 100자 이하여야 합니다: ");
+    verify(repository, never()).updateStatus(anyLong(), any());
+  }
+
   // 유효 생성 페이로드 헬퍼.
   private com.smartfirehub.ontology.dto.CreateOntologyRequest validCreate() {
     return new com.smartfirehub.ontology.dto.CreateOntologyRequest(

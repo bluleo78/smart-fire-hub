@@ -131,11 +131,13 @@ public class OntologyElementService {
 
     // null = 변경 없음. 값이 온 필드만 검증한다.
     if (req.type() != null) {
-      OntologyRules.validateEntityTypeName(req.type());
-      // 자기 자신으로의 "리네임"은 중복이 아니다.
-      if (!req.type().equals(currentName)
-          && elementRepository.findTypeNames(ontologyId).contains(req.type())) {
-        throw OntologyRules.duplicateEntityTypeName(req.type());
+      // 이름이 실제로 바뀔 때만 검증한다(WD-1187 리뷰 후속) — 저장된 이름을 그대로 다시 보내는 저장(설명만 고침 등)이
+      // 상한 전에 저장된 긴 이름 때문에 막히지 않게. 자기 자신으로의 "리네임"은 중복도 아니다.
+      if (!req.type().equals(currentName)) {
+        OntologyRules.validateEntityTypeName(req.type());
+        if (elementRepository.findTypeNames(ontologyId).contains(req.type())) {
+          throw OntologyRules.duplicateEntityTypeName(req.type());
+        }
       }
     }
     if (req.resolution() != null) {
@@ -275,8 +277,13 @@ public class OntologyElementService {
   // excludeName은 수정 시 자기 자신을 중복 후보에서 빼기 위한 것이다.
   private void validatePropertyName(
       String name, String typeName, List<String> existing, String excludeName) {
+    // 수정 때 저장된 이름을 그대로 다시 보내면 검증하지 않는다(WD-1187 리뷰 후속 — 상한 전에 저장된 긴 이름).
+    // excludeName 쪽에서 비교해 null 이름도 아래 blank 검사(400)에 닿게 한다(추가 때는 excludeName 이 null).
+    if (excludeName != null && excludeName.equals(name)) {
+      return;
+    }
     OntologyRules.validatePropertyName(name, typeName);
-    if (!name.equals(excludeName) && existing.contains(name)) {
+    if (existing.contains(name)) {
       throw OntologyRules.duplicatePropertyName(typeName, name);
     }
   }
@@ -325,7 +332,10 @@ public class OntologyElementService {
 
     if (req.relation() != null) {
       // blank 검사 문구는 OntologyRules가 단일 소유한다 — 여기서 다시 선언하지 않는다.
-      OntologyRules.validateRelationName(req.relation(), current.subject(), current.object());
+      // 관계명이 실제로 바뀔 때만 검증한다(WD-1187 리뷰 후속 — 상한 전에 저장된 긴 이름을 그대로 다시 보내는 저장).
+      if (!req.relation().equals(current.relation())) {
+        OntologyRules.validateRelationName(req.relation(), current.subject(), current.object());
+      }
       // 관계명만 바뀌어도 트리플 키가 바뀐다 — 다른 기존 관계와 겹치는지 확인해야 UNIQUE 위반 500을 막는다.
       if (!req.relation().equals(current.relation())
           && elementRepository.existsTriple(

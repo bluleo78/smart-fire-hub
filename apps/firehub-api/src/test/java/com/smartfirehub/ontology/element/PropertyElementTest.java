@@ -61,6 +61,19 @@ class PropertyElementTest extends OntologyElementTestSupport {
         .hasMessage("속성명은 비어 있을 수 없습니다: Sensor");
   }
 
+  // WD-1187 리뷰 후속: 「이름이 바뀔 때만 검증」을 넣은 뒤에도 null 이름 추가는 500(NPE)이 아니라 같은 400 문구다.
+  @Test
+  void addProperty_nullName_isBlankError() {
+    assertThatThrownBy(
+            () ->
+                elementService.addProperty(
+                    ontologyId,
+                    typeId("Sensor"),
+                    new CreatePropertyRequest(null, "x", "text", null)))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("속성명은 비어 있을 수 없습니다: Sensor");
+  }
+
   @Test
   void 같은_타입_안의_중복_속성명은_거부된다() {
     long sensorId = typeId("Sensor");
