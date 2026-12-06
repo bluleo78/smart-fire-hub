@@ -53,7 +53,7 @@ test.describe('파이프라인 트리거 탭', () => {
     await grantPipelinePermissions(page);
   });
 
-  // WD-1223: 섹션 제목(h3)이 머리글 파이프라인 이름(18px)보다 커서 위계가 뒤집혔던 결함 회귀 방지
+  // WD-1223: 섹션 제목(WD-1226 뒤 h2)이 머리글 파이프라인 이름(18px)보다 커서 위계가 뒤집혔던 결함 회귀 방지
   test('섹션 제목 「트리거」가 머리글 파이프라인 이름보다 작다 (WD-1223)', async ({
     authenticatedPage: page,
   }) => {
@@ -61,7 +61,7 @@ test.describe('파이프라인 트리거 탭', () => {
     await gotoTriggerTab(page);
 
     const sectionFontSize = await page
-      .getByRole('heading', { name: '트리거', level: 3 })
+      .getByRole('heading', { name: '트리거', level: 2 })
       .evaluate((el) => getComputedStyle(el).fontSize);
     expect(sectionFontSize).toBe('16px');
 
@@ -2197,5 +2197,34 @@ test.describe('트리거 편집 — 편집 충돌(WD-576)', () => {
 
     const req = await updateCapture.waitForRequest();
     expect(req.payload).toMatchObject({ expectedUpdatedAt: OTHER_VERSION });
+  });
+});
+
+test.describe('파이프라인 트리거 — 제목 단계 (WD-1226)', () => {
+  // 트리거 탭은 쓰기 권한이 있어야 모든 UI 가 보인다 — 기본 인증 fixture 는 권한이 비어 있어 모두 준다.
+  test.beforeEach(async ({ authenticatedPage: page }) => {
+    await grantPipelinePermissions(page);
+  });
+
+  // 왜: 페이지에 sr-only h1 이 있는데 탭 제목이 h3 이면 h1 → h3 로 단계를 건너뛴다(WCAG 1.3.1).
+  test('트리거 탭의 main 헤딩이 h1 → h2 → h3 순서로 단계를 건너뛰지 않는다', async ({ authenticatedPage: page }) => {
+    await setupTriggerTabMocks(page);
+    await gotoTriggerTab(page);
+
+    // 섹션 제목이 그려진 뒤에 헤딩 목록을 읽는다(렌더 전 빈 목록으로 비교하는 것을 방지)
+    await expect(page.getByRole('heading', { name: '최근 트리거 이벤트', exact: true })).toBeVisible();
+    const tags = await page
+      .locator('main')
+      .locator('h1,h2,h3,h4,h5,h6')
+      .evaluateAll((els) => els.map((e) => e.tagName));
+    expect(tags).toEqual(['H1', 'H2', 'H3']);
+  });
+
+  test('섹션 제목 「트리거」는 h2, 「최근 트리거 이벤트」는 h3 이다', async ({ authenticatedPage: page }) => {
+    await setupTriggerTabMocks(page);
+    await gotoTriggerTab(page);
+
+    await expect(page.getByRole('heading', { level: 2, name: '트리거', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 3, name: '최근 트리거 이벤트', exact: true })).toBeVisible();
   });
 });
