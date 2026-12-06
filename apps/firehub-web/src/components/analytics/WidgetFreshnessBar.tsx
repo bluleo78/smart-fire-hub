@@ -13,6 +13,8 @@ interface WidgetFreshnessBarProps {
   onRefresh: () => void;       // manual refresh callback
   /** 위젯(차트) 이름 — 새로고침 버튼 이름에 넣어 위젯마다 어느 차트의 버튼인지 구분되게 한다(WD-423). 없으면 「새로고침」 */
   widgetName?: string;
+  /** 편집 중이면 우하단 크기 조절 핸들(32x32)이 새로고침 버튼을 덮으므로 오른쪽을 비운다(WD-1222) */
+  isEditing?: boolean;
 }
 
 export function WidgetFreshnessBar({
@@ -22,6 +24,7 @@ export function WidgetFreshnessBar({
   refreshSeconds,
   onRefresh,
   widgetName,
+  isEditing,
 }: WidgetFreshnessBarProps) {
   const [now, setNow] = useState(() => Date.now());
 
@@ -43,7 +46,7 @@ export function WidgetFreshnessBar({
 
   // 인쇄(WD-424): 「N분 전」·새로고침 버튼은 종이에 의미가 없으므로 숨긴다 — 기준 시각은 대시보드 이름 아래 인쇄 시각 줄이 대신한다
   return (
-    <div className="flex items-center justify-between px-1 pt-0.5 gap-1 print:hidden">
+    <div className={`flex items-center justify-between pt-0.5 gap-1 print:hidden ${isEditing ? 'pl-1 pr-10' : 'px-1'}`}>
       <div className="flex items-center gap-1 min-w-0">
         {isFetching ? (
           <Badge
