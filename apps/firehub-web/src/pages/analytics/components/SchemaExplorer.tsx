@@ -235,7 +235,7 @@ export const SchemaExplorer = memo(function SchemaExplorer({
           const tabIndex = table.tableName === currentActive ? 0 : -1;
           return (
             <div key={table.tableName}>
-              <div className="group flex items-center gap-1.5 px-3 py-1.5 text-xs hover:bg-muted/50 transition-colors">
+              <div className="group flex items-center gap-1.5 px-3 text-xs hover:bg-muted/50 transition-colors">
                 <button
                   type="button"
                   ref={(el) => {
@@ -244,7 +244,7 @@ export const SchemaExplorer = memo(function SchemaExplorer({
                   }}
                   tabIndex={tabIndex}
                   aria-expanded={tableExpanded}
-                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                  className="flex h-8 min-w-0 flex-1 items-center gap-1.5 text-left"
                   onClick={() => {
                     setActiveTable(table.tableName);
                     toggleTable(table.tableName);
@@ -269,10 +269,13 @@ export const SchemaExplorer = memo(function SchemaExplorer({
                   </span>
                 )}
 
-                <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                {/* 버튼 클릭 타깃을 32×32 로 키운다(WD-1211). 행 위·아래 패딩을 없애고(py-0) 행 높이를 버튼 높이 32px 로 맞춘다 —
+                    예전에는 음수 여백(-my-2)으로 행을 28px 로 유지했지만, 그러면 버튼이 행 밖으로 2px 씩 넘쳐 이웃 행의 (보이지 않는)
+                    버튼과 겹치고 가장자리 클릭이 다음 테이블로 샌다(리뷰 지적). 테이블 이름 버튼도 h-8 로 행 전체가 눌리게 한다. */}
+                <div className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
                   <button
                     type="button"
-                    className="rounded p-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                     onClick={() => onInsertAtCursor(tableReference(table, dialectInfo))}
                     tabIndex={tabIndex}
                     title="테이블명 삽입"
@@ -284,7 +287,7 @@ export const SchemaExplorer = memo(function SchemaExplorer({
                     <DropdownMenuTrigger asChild>
                       <button
                         type="button"
-                        className="rounded p-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                        className="inline-flex h-8 w-8 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                         tabIndex={tabIndex}
                         title="빠른 쿼리"
                         aria-label={`${table.tableName} 빠른 쿼리`}
