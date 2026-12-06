@@ -7,13 +7,13 @@ import com.smartfirehub.global.security.JwtTokenProvider;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.pipeline.dto.CreatePipelineRequest;
 import com.smartfirehub.support.IntegrationTestBase;
+import com.smartfirehub.support.PipelineTestSteps;
 import com.smartfirehub.support.SecurityFixture;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import com.smartfirehub.support.TestUsers;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import org.jooq.DSLContext;
 import org.junit.jupiter.api.AfterEach;
@@ -67,7 +67,9 @@ class TriggerCronRequiredMessageTest extends IntegrationTestBase {
                     .content(
                         objectMapper.writeValueAsString(
                             new CreatePipelineRequest(
-                                "wd569-" + System.nanoTime(), "WD-569", List.of()))))
+                                "wd569-" + System.nanoTime(),
+                                "WD-569",
+                                PipelineTestSteps.oneStep()))))
             .andReturn();
     assertThat(pipeline.getResponse().getStatus()).isEqualTo(201);
     pipelineId = readTree(pipeline).get("id").asLong();

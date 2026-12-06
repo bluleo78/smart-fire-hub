@@ -22,6 +22,7 @@ import com.smartfirehub.pipeline.exception.PipelineNameConflictException;
 import com.smartfirehub.pipeline.exception.TriggerNotFoundException;
 import com.smartfirehub.pipeline.exception.UnsafeSqlException;
 import com.smartfirehub.support.IntegrationTestBase;
+import com.smartfirehub.support.PipelineTestSteps;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import java.util.ArrayList;
 import java.util.List;
@@ -260,15 +261,15 @@ class PipelineTriggerAuditTest extends IntegrationTestBase {
   @Test
   void rejectedPipelineChanges_writeNothing() {
     String name = "audit-reject-" + unique;
-    PipelineDetailResponse created = createPipeline(name, List.of());
+    PipelineDetailResponse created = createPipeline(name, PipelineTestSteps.oneStep());
     String other = "audit-reject-other-" + unique;
-    createPipeline(other, List.of());
+    createPipeline(other, PipelineTestSteps.oneStep());
 
     // 이름 중복 생성(409) — 생성 감사가 하나 더 생기지 않는다.
     assertThatThrownBy(
             () ->
                 pipelineService.createPipeline(
-                    new CreatePipelineRequest(name, null, List.of()), userId))
+                    new CreatePipelineRequest(name, null, PipelineTestSteps.oneStep()), userId))
         .isInstanceOf(PipelineNameConflictException.class);
     assertThat(auditCountByDescription("CREATE", "파이프라인 생성: " + name)).isEqualTo(1);
 
@@ -319,7 +320,7 @@ class PipelineTriggerAuditTest extends IntegrationTestBase {
   @Test
   void createTrigger_writesCreateAudit_withoutSecrets() throws Exception {
     String pipelineName = "audit-trg-" + unique;
-    Long pipelineId = createPipeline(pipelineName, List.of()).id();
+    Long pipelineId = createPipeline(pipelineName, PipelineTestSteps.oneStep()).id();
 
     TriggerResponse webhook =
         triggerService.createTrigger(
@@ -356,7 +357,7 @@ class PipelineTriggerAuditTest extends IntegrationTestBase {
 
   @Test
   void updateTrigger_recordsChangedConfigKeyNamesOnly() throws Exception {
-    Long pipelineId = createPipeline("audit-trg-upd-" + unique, List.of()).id();
+    Long pipelineId = createPipeline("audit-trg-upd-" + unique, PipelineTestSteps.oneStep()).id();
     TriggerResponse created = createScheduleTrigger(pipelineId, "sched-" + unique);
 
     // cron 과 시간대만 바꾼다 — 동시 실행 정책은 같은 값으로 다시 보낸다.
@@ -402,7 +403,7 @@ class PipelineTriggerAuditTest extends IntegrationTestBase {
 
   @Test
   void updateWebhookTrigger_doesNotLeakSecret() throws Exception {
-    Long pipelineId = createPipeline("audit-hook-upd-" + unique, List.of()).id();
+    Long pipelineId = createPipeline("audit-hook-upd-" + unique, PipelineTestSteps.oneStep()).id();
     TriggerResponse created =
         triggerService.createTrigger(
             pipelineId,
@@ -427,7 +428,7 @@ class PipelineTriggerAuditTest extends IntegrationTestBase {
 
   @Test
   void toggleTrigger_writesStatusChangeAudit() throws Exception {
-    Long pipelineId = createPipeline("audit-trg-tgl-" + unique, List.of()).id();
+    Long pipelineId = createPipeline("audit-trg-tgl-" + unique, PipelineTestSteps.oneStep()).id();
     TriggerResponse created = createScheduleTrigger(pipelineId, "tgl-" + unique);
 
     triggerService.toggleTrigger(pipelineId, created.id(), false, userId);
@@ -449,7 +450,7 @@ class PipelineTriggerAuditTest extends IntegrationTestBase {
   @Test
   void deleteTrigger_writesDeleteAudit() throws Exception {
     String pipelineName = "audit-trg-del-" + unique;
-    Long pipelineId = createPipeline(pipelineName, List.of()).id();
+    Long pipelineId = createPipeline(pipelineName, PipelineTestSteps.oneStep()).id();
     TriggerResponse created = createScheduleTrigger(pipelineId, "del-" + unique);
 
     triggerService.deleteTrigger(pipelineId, created.id(), userId);
@@ -465,8 +466,9 @@ class PipelineTriggerAuditTest extends IntegrationTestBase {
 
   @Test
   void rejectedTriggerChanges_writeNothing() {
-    Long pipelineId = createPipeline("audit-trg-rej-" + unique, List.of()).id();
-    Long otherPipelineId = createPipeline("audit-trg-rej2-" + unique, List.of()).id();
+    Long pipelineId = createPipeline("audit-trg-rej-" + unique, PipelineTestSteps.oneStep()).id();
+    Long otherPipelineId =
+        createPipeline("audit-trg-rej2-" + unique, PipelineTestSteps.oneStep()).id();
     TriggerResponse created = createScheduleTrigger(pipelineId, "rej-" + unique);
 
     // 다른 파이프라인 경로로 삭제·켜기/끄기·수정(404)
@@ -532,7 +534,7 @@ class PipelineTriggerAuditTest extends IntegrationTestBase {
   @Test
   void manualExecute_recordsExecutionIdAndManualKind() throws Exception {
     String name = "audit-exec-" + unique;
-    Long pipelineId = createPipeline(name, List.of()).id();
+    Long pipelineId = createPipeline(name, PipelineTestSteps.oneStep()).id();
 
     PipelineExecutionResponse execution = pipelineService.executePipeline(pipelineId, userId);
 
@@ -549,7 +551,8 @@ class PipelineTriggerAuditTest extends IntegrationTestBase {
 
   @Test
   void scheduleFire_recordsScheduleKindAndTriggerId() throws Exception {
-    Long pipelineId = createPipeline("audit-exec-sched-" + unique, List.of()).id();
+    Long pipelineId =
+        createPipeline("audit-exec-sched-" + unique, PipelineTestSteps.oneStep()).id();
     TriggerResponse trigger = createScheduleTrigger(pipelineId, "fire-" + unique);
 
     // 스케줄러가 부르는 발화 경로를 직접 부른다(cron 시각을 기다리지 않는다).
@@ -568,8 +571,9 @@ class PipelineTriggerAuditTest extends IntegrationTestBase {
 
   @Test
   void chainRun_recordsChainKindDistinctFromManualRun() throws Exception {
-    Long upstream = createPipeline("audit-chain-up-" + unique, List.of()).id();
-    Long downstream = createPipeline("audit-chain-down-" + unique, List.of()).id();
+    Long upstream = createPipeline("audit-chain-up-" + unique, PipelineTestSteps.oneStep()).id();
+    Long downstream =
+        createPipeline("audit-chain-down-" + unique, PipelineTestSteps.oneStep()).id();
     TriggerResponse chain =
         triggerService.createTrigger(
             downstream,
@@ -580,7 +584,7 @@ class PipelineTriggerAuditTest extends IntegrationTestBase {
                 Map.of("upstreamPipelineId", upstream, "condition", "SUCCESS")),
             userId);
 
-    // 사람이 선행을 실행하면 선행이 끝난 뒤 후행이 연쇄로 실행된다(스텝 없는 파이프라인은 곧바로 성공).
+    // 사람이 선행을 실행하면 선행이 끝난 뒤 후행이 연쇄로 실행된다(스텝 하나짜리 파이프라인은 거의 곧바로 성공, WD-1185).
     pipelineService.executePipeline(upstream, userId);
     long deadline = System.currentTimeMillis() + 30_000;
     while (audits("EXECUTE", "pipeline", downstream).isEmpty()

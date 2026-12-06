@@ -9,6 +9,7 @@ import com.smartfirehub.pipeline.dto.CreatePipelineRequest;
 import com.smartfirehub.pipeline.exception.PipelineAlreadyRunningException;
 import com.smartfirehub.support.ConcurrentCalls;
 import com.smartfirehub.support.IntegrationTestBase;
+import com.smartfirehub.support.PipelineTestSteps;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -29,8 +30,8 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
  * <p>대기(PENDING)·실행 중(RUNNING) 실행이 있는 파이프라인을 수동 실행하면 409 로 거부하고 실행 행·감사가 늘지 않는지, 트리거 실행은 막지 않는지,
  * 동시에 두 번 눌러도 하나만 접수되는지 본다. 실행 행은 러너 없이 픽스처로 직접 넣는다 — 러너가 돌면 상태가 바뀌어 판정 대상이 흔들린다.
  *
- * <p>WD-827: 러너를 아무것도 하지 않는 대역으로 바꿔 접수된 실행이 PENDING 에 머문다 — 스텝 0개 실행이 몇 ms 만에 COMPLETED 가 되어 늦게 잠금을 잡은
- * 두 번째 호출이 접수되던 흔들림을 없앤다.
+ * <p>WD-827: 러너를 아무것도 하지 않는 대역으로 바꿔 접수된 실행이 PENDING 에 머문다 — 스텝 실행이 몇 ms 만에 COMPLETED 가 되어 늦게 잠금을 잡은
+ * 두 번째 호출이 접수되던 흔들림을 없앤다. (WD-1185: 스텝 0개 파이프라인은 저장·실행이 거절되므로 픽스처는 스텝 1개를 둔다.)
  *
  * <p>클래스 레벨 {@code @Transactional} 을 쓰지 않는다 — 서비스 트랜잭션이 커밋돼야 경쟁(행 잠금)이 실제로 재현된다.
  */
@@ -79,12 +80,13 @@ class PipelineManualRunGuardTest extends IntegrationTestBase {
 
   // ── 픽스처 ──────────────────────────────────────────────────────────
 
-  /** 스텝 없는 파이프라인 — 실행 판정만 보므로 스텝·임시 데이터셋이 필요 없다. */
+  /** 최소 스텝 1개짜리 파이프라인(WD-1185: 스텝 0개는 저장이 거절된다) — 실행 판정만 보므로 임시 데이터셋은 필요 없다. */
   private Long createPipeline(String prefix) {
     Long id =
         pipelineService
             .createPipeline(
-                new CreatePipelineRequest(prefix + "-" + unique, null, List.of()), userId)
+                new CreatePipelineRequest(prefix + "-" + unique, null, PipelineTestSteps.oneStep()),
+                userId)
             .id();
     pipelines.add(id);
     return id;

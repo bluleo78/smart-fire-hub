@@ -88,7 +88,8 @@ describe('Pipeline MCP Tools', () => {
       (client.createPipeline as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('API 오류'));
       const result = await invokeTool(server, 'create_pipeline', {
         name: '파이프라인',
-        steps: [],
+        // WD-1185: 스텝 0개는 스키마에서 먼저 거절되므로, API 거절 경로를 보려면 유효한 스텝 1개가 필요하다.
+        steps: [{ name: 'step1', scriptType: 'SQL', scriptContent: 'SELECT 1' }],
       });
       expect(result.isError).toBe(true);
     });

@@ -11,6 +11,7 @@ import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.pipeline.dto.PipelineStepRequest;
 import com.smartfirehub.pipeline.dto.PipelineStepResponse;
 import com.smartfirehub.pipeline.exception.CyclicDependencyException;
+import com.smartfirehub.pipeline.exception.PipelineHasNoStepsException;
 import com.smartfirehub.pipeline.exception.PipelineInactiveException;
 import com.smartfirehub.pipeline.exception.PipelineNotFoundException;
 import com.smartfirehub.pipeline.repository.PipelineExecutionRepository;
@@ -81,7 +82,7 @@ class PipelineExecutionServiceTest {
 
   @Test
   void executePipeline_registersExecutionWithTenantBeforeSubmitting() {
-    when(stepRepository.findByPipelineId(1L)).thenReturn(List.of());
+    when(stepRepository.findByPipelineId(1L)).thenReturn(List.of(anyStep()));
     when(executionRepository.createExecution(1L, 10L, "MANUAL", null)).thenReturn(42L);
     when(pipelineRepository.findNameById(1L)).thenReturn(Optional.of("P"));
 
@@ -97,7 +98,7 @@ class PipelineExecutionServiceTest {
 
   @Test
   void executePipeline_whenSubmitRejected_unregistersAndRethrows() {
-    when(stepRepository.findByPipelineId(1L)).thenReturn(List.of());
+    when(stepRepository.findByPipelineId(1L)).thenReturn(List.of(anyStep()));
     when(executionRepository.createExecution(1L, 10L, "MANUAL", null)).thenReturn(42L);
     doThrow(new TaskRejectedException("pool full"))
         .when(asyncRunner)
@@ -320,23 +321,17 @@ class PipelineExecutionServiceTest {
   }
 
   @Test
-  void executePipeline_noSteps_stillCreatesExecutionRecord() {
-    // given
+  void executePipeline_noSteps_rejectedWithoutCreatingExecutionRecord() {
+    // 스텝 0개는 아무것도 안 하고 COMPLETED 로 끝나 성공처럼 보였다 — 실행 행을 만들기 전에 거절한다(WD-1185).
     Long pipelineId = 3L;
     Long userId = 10L;
-    Long executionId = 60L;
 
     when(stepRepository.findByPipelineId(pipelineId)).thenReturn(List.of());
-    when(executionRepository.createExecution(pipelineId, userId, "MANUAL", null))
-        .thenReturn(executionId);
-    when(pipelineRepository.findNameById(pipelineId)).thenReturn(Optional.of("EmptyPipeline"));
 
-    // when
-    Long result = service.executePipeline(pipelineId, userId);
+    assertThatThrownBy(() -> service.executePipeline(pipelineId, userId))
+        .isInstanceOf(PipelineHasNoStepsException.class);
 
-    // then
-    assertThat(result).isEqualTo(executionId);
-    verify(executionRepository).createExecution(pipelineId, userId, "MANUAL", null);
+    verify(executionRepository, never()).createExecution(any(), any(), any(), any());
   }
 
   @Test
@@ -348,7 +343,7 @@ class PipelineExecutionServiceTest {
     String triggeredBy = "SCHEDULE";
     Long triggerId = 99L;
 
-    when(stepRepository.findByPipelineId(pipelineId)).thenReturn(List.of());
+    when(stepRepository.findByPipelineId(pipelineId)).thenReturn(List.of(anyStep()));
     when(executionRepository.createExecution(pipelineId, userId, triggeredBy, triggerId))
         .thenReturn(executionId);
     when(pipelineRepository.findNameById(pipelineId)).thenReturn(Optional.of("ScheduledPipeline"));
@@ -415,7 +410,7 @@ class PipelineExecutionServiceTest {
     Long userId = 10L;
     Long executionId = 95L;
 
-    when(stepRepository.findByPipelineId(pipelineId)).thenReturn(List.of());
+    when(stepRepository.findByPipelineId(pipelineId)).thenReturn(List.of(anyStep()));
     when(executionRepository.createExecution(pipelineId, userId, "MANUAL", null))
         .thenReturn(executionId);
     when(pipelineRepository.findNameById(pipelineId)).thenReturn(Optional.of("AuditPipeline"));
@@ -450,7 +445,7 @@ class PipelineExecutionServiceTest {
     // 트리거 실행은 트리거 유형·트리거 id 가 metadata 에 남아 수동 실행과 구분된다(WD-462)
     Long pipelineId = 7L;
     Long userId = 10L;
-    when(stepRepository.findByPipelineId(pipelineId)).thenReturn(List.of());
+    when(stepRepository.findByPipelineId(pipelineId)).thenReturn(List.of(anyStep()));
     when(executionRepository.createExecution(pipelineId, userId, "PIPELINE_CHAIN", 33L))
         .thenReturn(120L);
     when(pipelineRepository.findNameById(pipelineId)).thenReturn(Optional.of("Downstream"));
@@ -527,6 +522,11 @@ class PipelineExecutionServiceTest {
 
   private PipelineStepRequest step(String name, List<String> dependsOn) {
     return new PipelineStepRequest(name, null, "SQL", null, null, null, dependsOn);
+  }
+
+  /** 실행 가드(스텝 0개 거절, WD-1185)를 통과시키기 위한 최소 스텝 — 내용은 시험과 무관하다. */
+  private PipelineStepResponse anyStep() {
+    return stepResponse(100L, "step1", "SQL", "SELECT 1", null, List.of());
   }
 
   private PipelineStepResponse stepResponse(

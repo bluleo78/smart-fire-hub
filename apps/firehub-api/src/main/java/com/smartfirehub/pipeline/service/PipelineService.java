@@ -162,6 +162,11 @@ public class PipelineService {
       throw new PipelineNameConflictException(duplicateNameMessage(request.name()));
     }
 
+    // 스텝 0개 저장 거절(WD-1185) — 스텝 없는 파이프라인은 실행할 수 없다. 이름 중복 409 뒤, 형태 검사 앞.
+    if (request.steps() == null || request.steps().isEmpty()) {
+      throw new IllegalArgumentException(STEPS_REQUIRED_MESSAGE);
+    }
+
     // 스텝 형태(null 원소·SQL 빈 스크립트) 검사(WD-585) — 이름 중복 409 뒤, DAG 검증 앞. DAG 검증이 null 원소에서 NPE(500)로
     // 터졌다.
     validateStepShapes(request.steps());
@@ -824,6 +829,11 @@ public class PipelineService {
       }
     }
 
+    // 스텝 0개 저장 거절(WD-1185) — steps 가 null 이면 "기존 스텝 유지"라 통과, 빈 목록만 거절한다. 다른 스텝 검증보다 앞.
+    if (request.steps() != null && request.steps().isEmpty()) {
+      throw new IllegalArgumentException(STEPS_REQUIRED_MESSAGE);
+    }
+
     // 스텝 형태 검사(WD-585) — 존재(404)·낡은 버전(409)·이름 중복(409) 판정 뒤에 둔다(위 WD-353 순서 주석: 낡은 화면의 저장은 검증 오류보다
     // 충돌을 먼저 알린다). DAG 검증·이름 매칭(steps.get(i).name())보다는 앞이어야 한다 — 뒤면 null 원소가 NPE(500)로 터진다.
     validateStepShapes(request.steps());
@@ -1465,6 +1475,9 @@ public class PipelineService {
   static final String FOREIGN_TEMP_OUTPUT_MESSAGE =
       "출력 데이터셋이 다른 스텝(이 파이프라인 또는 다른 파이프라인)이 자동으로 만든 임시 데이터셋입니다. 임시 데이터셋은 그 스텝이 실행할 때마다 다시"
           + " 채우므로 출력으로 지정할 수 없습니다. 이 스텝의 출력을 새 데이터셋으로 바꾸거나 「자동 생성」으로 두세요.";
+
+  /** 스텝 0개 저장 거절 문구(WD-1185). */
+  static final String STEPS_REQUIRED_MESSAGE = "최소 1개의 스텝을 정의하세요.";
 
   static final String STEP_EMPTY_MESSAGE = "스텝 정보가 비어 있습니다.";
   static final String SQL_SCRIPT_EMPTY_MESSAGE = "SQL 스크립트가 비어 있습니다.";

@@ -21,6 +21,7 @@ import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.notification.service.NotificationService;
 import com.smartfirehub.pipeline.dto.TriggerFireResult;
 import com.smartfirehub.support.IntegrationTestBase;
+import com.smartfirehub.support.PipelineTestSteps;
 import com.smartfirehub.support.SecurityFixture;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import java.util.Map;
@@ -89,7 +90,7 @@ class TriggerCreatorEligibilityTest extends IntegrationTestBase {
     clearInvocations(notificationService);
   }
 
-  /** 스텝 없는 파이프라인(실행되면 곧바로 끝난다)과 creator 가 만든 API 트리거. */
+  /** 스텝 하나짜리 파이프라인(실행되면 곧바로 끝난다)과 creator 가 만든 API 트리거. */
   private void createPipelineAndTrigger(long pipelineOwner) {
     TenantRlsTestSupport.runInTenantTransaction(
         fixtureTransactionTemplate,
@@ -103,6 +104,8 @@ class TriggerCreatorEligibilityTest extends IntegrationTestBase {
                   .returning(PIPELINE.ID)
                   .fetchOne()
                   .getId();
+          // 스텝 0개 파이프라인은 실행이 거절되므로(WD-1185) 곧바로 끝나는 스텝 하나를 둔다.
+          PipelineTestSteps.insertMinimalStep(dsl, pipelineId);
           triggerId =
               dsl.insertInto(PIPELINE_TRIGGER)
                   .set(PIPELINE_TRIGGER.PIPELINE_ID, pipelineId)

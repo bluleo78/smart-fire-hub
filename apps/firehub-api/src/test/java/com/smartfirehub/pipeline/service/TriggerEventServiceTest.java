@@ -8,6 +8,7 @@ import com.smartfirehub.pipeline.dto.*;
 import com.smartfirehub.pipeline.event.PipelineCompletedEvent;
 import com.smartfirehub.pipeline.repository.TriggerRepository;
 import com.smartfirehub.support.IntegrationTestBase;
+import com.smartfirehub.support.PipelineTestSteps;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import java.util.List;
 import java.util.Map;
@@ -68,12 +69,15 @@ class TriggerEventServiceTest extends IntegrationTestBase {
 
     PipelineDetailResponse upstream =
         pipelineService.createPipeline(
-            new CreatePipelineRequest("Upstream Pipeline", "Upstream", List.of()), testUserId);
+            new CreatePipelineRequest("Upstream Pipeline", "Upstream", PipelineTestSteps.oneStep()),
+            testUserId);
     upstreamPipelineId = upstream.id();
 
     PipelineDetailResponse downstream =
         pipelineService.createPipeline(
-            new CreatePipelineRequest("Downstream Pipeline", "Downstream", List.of()), testUserId);
+            new CreatePipelineRequest(
+                "Downstream Pipeline", "Downstream", PipelineTestSteps.oneStep()),
+            testUserId);
     downstreamPipelineId = downstream.id();
   }
 

@@ -3,6 +3,7 @@ package com.smartfirehub.pipeline.service;
 import static com.smartfirehub.jooq.Tables.PERMISSION;
 import static com.smartfirehub.jooq.Tables.PIPELINE;
 import static com.smartfirehub.jooq.Tables.PIPELINE_EXECUTION;
+import static com.smartfirehub.jooq.Tables.PIPELINE_STEP;
 import static com.smartfirehub.jooq.Tables.PIPELINE_TRIGGER;
 import static com.smartfirehub.jooq.Tables.ROLE_PERMISSION;
 import static com.smartfirehub.jooq.Tables.TRIGGER_EVENT;
@@ -60,7 +61,7 @@ class TriggerExecutePermissionTest extends IntegrationTestBase {
         fixtureTransactionTemplate,
         DEFAULT_TEST_TENANT_ID,
         () -> {
-          // 스텝 없는 파이프라인 — 실행되면 곧바로 끝난다
+          // 스텝 하나짜리 파이프라인 — 실행되면 곧바로 끝난다
           pipelineId =
               dsl.insertInto(PIPELINE)
                   .set(PIPELINE.NAME, "tep_" + System.nanoTime())
@@ -69,6 +70,14 @@ class TriggerExecutePermissionTest extends IntegrationTestBase {
                   .returning(PIPELINE.ID)
                   .fetchOne()
                   .getId();
+          // 스텝 0개 파이프라인은 실행이 거절되므로(WD-1185) 곧바로 끝나는 스텝 하나를 둔다.
+          dsl.insertInto(PIPELINE_STEP)
+              .set(PIPELINE_STEP.PIPELINE_ID, pipelineId)
+              .set(PIPELINE_STEP.NAME, "init")
+              .set(PIPELINE_STEP.SCRIPT_TYPE, "SQL")
+              .set(PIPELINE_STEP.SCRIPT_CONTENT, "SELECT 1")
+              .set(PIPELINE_STEP.STEP_ORDER, 0)
+              .execute();
           triggerId =
               dsl.insertInto(PIPELINE_TRIGGER)
                   .set(PIPELINE_TRIGGER.PIPELINE_ID, pipelineId)

@@ -7,6 +7,7 @@ import static org.jooq.impl.DSL.*;
 import com.smartfirehub.pipeline.dto.*;
 import com.smartfirehub.pipeline.repository.TriggerEventRepository;
 import com.smartfirehub.support.IntegrationTestBase;
+import com.smartfirehub.support.PipelineTestSteps;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -56,7 +57,8 @@ class TriggerEventCleanupServiceTest extends IntegrationTestBase {
 
     PipelineDetailResponse pipeline =
         pipelineService.createPipeline(
-            new CreatePipelineRequest("Cleanup Test Pipeline", "Description", List.of()),
+            new CreatePipelineRequest(
+                "Cleanup Test Pipeline", "Description", PipelineTestSteps.oneStep()),
             testUserId);
     pipelineId = pipeline.id();
 

@@ -8,6 +8,7 @@ import com.smartfirehub.global.util.DstAwareCron;
 import com.smartfirehub.global.util.IpCidr;
 import com.smartfirehub.pipeline.dto.*;
 import com.smartfirehub.pipeline.exception.CyclicTriggerDependencyException;
+import com.smartfirehub.pipeline.exception.PipelineHasNoStepsException;
 import com.smartfirehub.pipeline.exception.PipelineNotFoundException;
 import com.smartfirehub.pipeline.exception.TriggerNotFoundException;
 import com.smartfirehub.pipeline.repository.PipelineExecutionRepository;
@@ -67,6 +68,12 @@ public class TriggerService {
    * 말을 하지 않게 한 곳에 둔다. 예전에는 영어 원문("Pipeline is not active")이라 화면에 그대로 보이지 못했다.
    */
   public static final String REASON_PIPELINE_INACTIVE = "파이프라인이 비활성 상태라 실행하지 않았습니다";
+
+  /**
+   * 파이프라인에 스텝이 없어 건너뛴 사유(WD-1185). 이벤트 로그 detail.reason 과 외부 트리거 응답이 같은 문구를 쓴다. 스텝 0개 실행은 아무것도 안 하고
+   * COMPLETED 로 끝나 성공처럼 보였으므로, 실행하지 않고 SKIPPED 로 남긴다.
+   */
+  public static final String REASON_PIPELINE_NO_STEPS = "파이프라인에 스텝이 없어 실행하지 않았습니다";
 
   /** 동시 실행 정책(건너뛰기)으로 건너뛴 사유(WD-152). 예전 영어 원문은 "Concurrent execution (SKIP policy)". */
   public static final String REASON_CONCURRENT_SKIP =
@@ -1139,6 +1146,17 @@ public class TriggerService {
             log.info("Trigger {} fired successfully, execution {}", triggerId, execution.id());
             return TriggerFireResult.fired(execution.id());
           });
+    } catch (PipelineHasNoStepsException e) {
+      // WD-1185: 스텝 0개는 오류가 아니라 건너뜀이다. 저장점이 실행 시도를 되돌린 뒤 SKIPPED 이벤트만 남긴다.
+      log.info("Skipping trigger {}: pipeline {} has no steps", triggerId, trigger.pipelineId());
+      triggerEventRepository.create(
+          triggerId,
+          trigger.pipelineId(),
+          null,
+          "SKIPPED",
+          Map.of("reason", REASON_PIPELINE_NO_STEPS));
+      return TriggerFireResult.notFired(
+          TriggerFireResult.Outcome.SKIPPED, REASON_PIPELINE_NO_STEPS);
     } catch (Exception e) {
       log.error("Failed to fire trigger {}: {}", triggerId, e.getMessage(), e);
       // 화면에는 한국어 사유(reason)만 보이고, 진단용 예외 원문은 기존대로 error 에 남긴다(WD-152).

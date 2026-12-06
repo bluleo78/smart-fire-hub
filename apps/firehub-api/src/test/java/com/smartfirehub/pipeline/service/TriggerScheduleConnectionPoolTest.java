@@ -10,6 +10,7 @@ import com.smartfirehub.pipeline.dto.TriggerResponse;
 import com.smartfirehub.pipeline.dto.TriggerType;
 import com.smartfirehub.pipeline.dto.UpdateTriggerRequest;
 import com.smartfirehub.support.IntegrationTestBase;
+import com.smartfirehub.support.PipelineTestSteps;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import java.util.ArrayList;
 import java.util.List;
@@ -66,7 +67,9 @@ class TriggerScheduleConnectionPoolTest extends IntegrationTestBase {
     pipelineId =
         pipelineService
             .createPipeline(
-                new CreatePipelineRequest("sched-pool-" + unique, "WD-554", List.of()), userId)
+                new CreatePipelineRequest(
+                    "sched-pool-" + unique, "WD-554", PipelineTestSteps.oneStep()),
+                userId)
             .id();
   }
 

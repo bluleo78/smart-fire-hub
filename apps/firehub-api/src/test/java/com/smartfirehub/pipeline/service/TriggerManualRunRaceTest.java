@@ -15,6 +15,7 @@ import com.smartfirehub.pipeline.exception.PipelineInactiveException;
 import com.smartfirehub.pipeline.repository.TriggerEventRepository;
 import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.PausedTransactionRace;
+import com.smartfirehub.support.PipelineTestSteps;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import java.util.ArrayList;
 import java.util.List;
@@ -81,7 +82,9 @@ class TriggerManualRunRaceTest extends IntegrationTestBase {
         () -> TenantRlsTestSupport.grantAdminRole(dsl, userId));
     pipelineId =
         pipelineService
-            .createPipeline(new CreatePipelineRequest("wd827-" + unique, null, List.of()), userId)
+            .createPipeline(
+                new CreatePipelineRequest("wd827-" + unique, null, PipelineTestSteps.oneStep()),
+                userId)
             .id();
   }
 
@@ -227,7 +230,7 @@ class TriggerManualRunRaceTest extends IntegrationTestBase {
   private UpdatePipelineRequest deactivateRequest() {
     var current = inTenantFixture(() -> pipelineService.getPipelineById(pipelineId));
     return new UpdatePipelineRequest(
-        current.name(), current.description(), false, List.of(), current.updatedAt());
+        current.name(), current.description(), false, null, current.updatedAt());
   }
 
   /** 커밋 전 비활성화를 트리거 발화가 잠금에서 기다린 뒤 비활성으로 건너뛰는지 확인한다(WD-853). */
@@ -382,7 +385,9 @@ class TriggerManualRunRaceTest extends IntegrationTestBase {
             () ->
                 pipelineService
                     .createPipeline(
-                        new CreatePipelineRequest("wd858-up-" + unique, null, List.of()), userId)
+                        new CreatePipelineRequest(
+                            "wd858-up-" + unique, null, PipelineTestSteps.oneStep()),
+                        userId)
                     .id());
     upstreams.add(upstreamId);
     Long id =

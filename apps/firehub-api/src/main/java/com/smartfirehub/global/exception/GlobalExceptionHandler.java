@@ -31,6 +31,7 @@ import com.smartfirehub.notification.auth.exception.SlackWorkspaceInstallDeniedE
 import com.smartfirehub.ontology.exception.OntologyElementNotFoundException;
 import com.smartfirehub.pipeline.exception.CyclicDependencyException;
 import com.smartfirehub.pipeline.exception.CyclicTriggerDependencyException;
+import com.smartfirehub.pipeline.exception.PipelineHasNoStepsException;
 import com.smartfirehub.pipeline.exception.PipelineInactiveException;
 import com.smartfirehub.pipeline.exception.PipelineNameConflictException;
 import com.smartfirehub.pipeline.exception.PipelineNotFoundException;
@@ -991,6 +992,14 @@ public class GlobalExceptionHandler {
   @ExceptionHandler(PipelineInactiveException.class)
   public ResponseEntity<ErrorResponse> handlePipelineInactive(
       PipelineInactiveException ex, HttpServletRequest request) {
+    ErrorResponse response = buildError(HttpStatus.CONFLICT, ex.getMessage(), null, request);
+    return json(HttpStatus.CONFLICT, response);
+  }
+
+  /** 스텝이 없는 파이프라인 실행 시도 시 409 반환 (WD-1185) */
+  @ExceptionHandler(PipelineHasNoStepsException.class)
+  public ResponseEntity<ErrorResponse> handlePipelineHasNoSteps(
+      PipelineHasNoStepsException ex, HttpServletRequest request) {
     ErrorResponse response = buildError(HttpStatus.CONFLICT, ex.getMessage(), null, request);
     return json(HttpStatus.CONFLICT, response);
   }

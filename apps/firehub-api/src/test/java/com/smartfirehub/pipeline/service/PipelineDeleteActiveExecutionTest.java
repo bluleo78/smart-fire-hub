@@ -11,6 +11,7 @@ import com.smartfirehub.pipeline.exception.PipelineNotFoundException;
 import com.smartfirehub.pipeline.repository.PipelineExecutionRepository;
 import com.smartfirehub.pipeline.repository.PipelineExecutionRepository.ActiveExecutionState;
 import com.smartfirehub.support.IntegrationTestBase;
+import com.smartfirehub.support.PipelineTestSteps;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -75,12 +76,13 @@ class PipelineDeleteActiveExecutionTest extends IntegrationTestBase {
 
   // ── 픽스처 ──────────────────────────────────────────────────────────
 
-  /** 스텝 없는 파이프라인 — 실행 판정만 보므로 스텝·임시 데이터셋이 필요 없다. */
+  /** 최소 스텝 1개짜리 파이프라인(WD-1185: 스텝 0개는 저장이 거절된다) — 실행 판정만 보므로 임시 데이터셋은 필요 없다. */
   private Long createPipeline(String prefix) {
     Long id =
         pipelineService
             .createPipeline(
-                new CreatePipelineRequest(prefix + "-" + unique, null, List.of()), userId)
+                new CreatePipelineRequest(prefix + "-" + unique, null, PipelineTestSteps.oneStep()),
+                userId)
             .id();
     pipelines.add(id);
     return id;

@@ -487,6 +487,7 @@
           "maxLength": 2000
         },
         "steps": {
+          "minItems": 1,
           "type": "array",
           "items": {
             "type": "object",
@@ -694,10 +695,10 @@
                     "type": "number"
                   },
                   "maxResponseSizeMb": {
+                    "description": "최대 응답 크기(MB, 1~100 정수, 기본 10)",
                     "type": "integer",
                     "minimum": 1,
-                    "maximum": 100,
-                    "description": "최대 응답 크기(MB, 1~100 정수, 기본 10)"
+                    "maximum": 100
                   },
                   "inlineAuth": {
                     "description": "인라인 인증 정보 — { authType, ... }. API_KEY: { placement, headerName/paramName, apiKey }, BEARER: { token }, BASIC: { username, password }. URL 에 사용자 정보(아이디:비밀번호@)를 넣지 말 것. 가능하면 저장된 apiConnectionId 를 쓰세요",
@@ -4205,7 +4206,7 @@
     }
   },
   "update_pipeline": {
-    "description": "파이프라인을 수정합니다. steps를 제공하면 전체 스텝이 교체됩니다.",
+    "description": "파이프라인을 수정합니다. steps를 제공하면 전체 스텝이 교체됩니다. 현재 스텝을 유지하려면 steps를 생략해야 하며, 빈 목록([])은 보낼 수 없습니다(최소 1개).",
     "schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -4228,7 +4229,8 @@
           "type": "boolean"
         },
         "steps": {
-          "description": "스텝 목록 (전체 교체)",
+          "description": "스텝 목록 (전체 교체, 생략하면 현재 스텝 유지)",
+          "minItems": 1,
           "type": "array",
           "items": {
             "type": "object",

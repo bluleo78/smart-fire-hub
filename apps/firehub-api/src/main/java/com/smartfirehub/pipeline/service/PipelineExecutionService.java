@@ -10,6 +10,7 @@ import com.smartfirehub.pipeline.event.PipelineCompletedEvent;
 import com.smartfirehub.pipeline.exception.CyclicDependencyException;
 import com.smartfirehub.pipeline.exception.ExecutionAlreadyFinishedException;
 import com.smartfirehub.pipeline.exception.PipelineAlreadyRunningException;
+import com.smartfirehub.pipeline.exception.PipelineHasNoStepsException;
 import com.smartfirehub.pipeline.exception.PipelineInactiveException;
 import com.smartfirehub.pipeline.exception.PipelineNotFoundException;
 import com.smartfirehub.pipeline.repository.PipelineExecutionRepository;
@@ -360,6 +361,7 @@ public class PipelineExecutionService {
    * @return 생성된 파이프라인 실행 레코드 ID
    * @throws PipelineNotFoundException 파이프라인이 없을 때(모든 실행 경로)
    * @throws PipelineInactiveException 잠근 행이 비활성일 때(모든 실행 경로, WD-856)
+   * @throws PipelineHasNoStepsException 스텝이 하나도 없을 때(모든 실행 경로, WD-1185)
    * @throws PipelineAlreadyRunningException 수동 실행인데 대기·실행 중인 실행이 있을 때(WD-825)
    */
   @Transactional
@@ -387,6 +389,14 @@ public class PipelineExecutionService {
 
     // 파이프라인 스텝 및 의존성 로드
     List<PipelineStepResponse> steps = stepRepository.findByPipelineId(pipelineId);
+
+    // 스텝이 없으면 실행할 일이 없는데도 COMPLETED 로 끝나 성공처럼 보였다(WD-1185). 저장 API 는 이제 막지만 이미 저장된
+    // 0스텝 파이프라인이 있을 수 있어 실행 경로(수동·트리거 공통)에서도 실행 행을 만들기 전에 거절한다.
+    // 문구는 화면 토스트에 그대로 보이므로 사용자 안내 문장으로 쓴다.
+    if (steps.isEmpty()) {
+      throw new PipelineHasNoStepsException(
+          "스텝이 없는 파이프라인은 실행할 수 없습니다. 파이프라인 편집에서 스텝을 추가한 뒤 다시 실행하세요.");
+    }
 
     // 실행 레코드 생성
     Long executionId =

@@ -4,6 +4,9 @@ import type { FireHubApiClient } from '../api-client.js';
 import { DEFAULT_DB_DIALECT, type DbDialect } from '../../agent/db-dialect.js';
 import type { SafeToolFn, JsonResultFn } from '../firehub-mcp-server.js';
 
+/** 스텝 최소 1개 검증 문구 — API 의 거절 문구와 같게 맞춘다(WD-1185). */
+const MIN_STEPS_MESSAGE = '최소 1개의 스텝을 정의하세요.';
+
 /** create_pipeline 스텝 scriptContent 설명의 공통 앞부분(방언 무관). */
 const CREATE_SCRIPT_CONTENT_PREFIX =
   'SQL 또는 Python 스크립트 (API_CALL, AI_CLASSIFY은 불필요). SQL: SELECT 문 결과가 자동으로 출력 데이터셋에 적재됨 (INSERT INTO 불필요). 다른 스텝 출력을 {{#번호}}로 참조 가능. Python: stdout에 JSON 배열을 출력하면 자동으로 출력 데이터셋에 적재됨 (예: print(json.dumps([{"col": "val"}]))). 로그는 stderr로 출력 (print("...", file=sys.stderr)). ';
@@ -187,6 +190,8 @@ export function registerPipelineTools(
               apiConnectionId: z.number().optional().describe('저장된 API 연결 ID'),
             }),
           )
+          // WD-1185: API 가 스텝 0개 저장을 400 으로 거절하므로 도구 단계에서 먼저 막는다.
+          .min(1, MIN_STEPS_MESSAGE)
           .describe('파이프라인 스텝 목록'),
       },
       async (args: {
@@ -214,7 +219,7 @@ export function registerPipelineTools(
 
     safeTool(
       'update_pipeline',
-      '파이프라인을 수정합니다. steps를 제공하면 전체 스텝이 교체됩니다.',
+      '파이프라인을 수정합니다. steps를 제공하면 전체 스텝이 교체됩니다. 현재 스텝을 유지하려면 steps를 생략해야 하며, 빈 목록([])은 보낼 수 없습니다(최소 1개).',
       {
         id: z.number().describe('파이프라인 ID'),
         name: z.string().describe('파이프라인 이름 (필수)'),
@@ -268,8 +273,10 @@ export function registerPipelineTools(
               apiConnectionId: z.number().optional().describe('API 연결 ID'),
             }),
           )
+          // WD-1185: 스텝 유지는 steps 생략으로 표현한다. 빈 배열은 API 가 400 으로 거절한다.
+          .min(1, MIN_STEPS_MESSAGE)
           .optional()
-          .describe('스텝 목록 (전체 교체)'),
+          .describe('스텝 목록 (전체 교체, 생략하면 현재 스텝 유지)'),
       },
       async (args: {
         id: number;
