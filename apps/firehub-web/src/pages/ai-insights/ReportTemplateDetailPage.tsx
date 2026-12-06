@@ -139,6 +139,22 @@ function TemplateNoticeShell({ title, onBack, children }: { title: string; onBac
 }
 
 /**
+ * 요약 폴백 안내 문구(WD-1209) — 섹션·스타일을 아직 못 받았다는 사실과, 쓸 수 있는 사람에게만 「그 전에는 무엇을 못 하는지」를 알린다.
+ * 조회 전용 사용자에게 「다 불러온 뒤 편집·복제할 수 있다」고 하면 옆 권한 안내와 어긋나고, 기본 양식은 원래 복제만 있어 편집을 말하지 않는다.
+ * @param offline 오프라인으로 단건 조회가 멈췄는지 — 아니면 받는 중으로 본다
+ * @param blocked 지금 꺼진 동작 이름(「편집·복제」·「복제」), 쓸 권한이 없으면 null
+ */
+function summaryOnlyNotice(offline: boolean, blocked: string | null): string {
+  if (offline) {
+    const base = '인터넷 연결이 없어 섹션·스타일을 아직 불러오지 못했습니다.';
+    return blocked
+      ? `${base} 연결되면 자동으로 다시 불러오며, 그 전에는 ${blocked}할 수 없습니다.`
+      : `${base} 연결되면 자동으로 다시 불러옵니다.`;
+  }
+  return blocked ? `양식 전체를 불러오는 중입니다. 다 불러온 뒤 ${blocked}할 수 있습니다.` : '양식 전체를 불러오는 중입니다.';
+}
+
+/**
  * 리포트 양식 상세·편집 본문.
  * templateId 가 null 이면 새 양식 만들기, 아니면 검증된 양의 정수 id 의 양식이다.
  */
@@ -173,12 +189,22 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   const fallbackSummary = templates.find((t) => t.id === templateId);
   const fallbackTemplate = useMemo(() => toFallbackTemplate(fallbackSummary), [fallbackSummary]);
   const template = templateDirect ?? fallbackTemplate;
+  // 요약 폴백 여부(WD-1209) — 단건 조회 없이 목록 캐시 요약(sections [], style null)으로만 그리는 상태.
+  // 이때 편집·복제를 열어 두면 빈 섹션·스타일이 저장·복제되므로 둘을 끄고, 빈 섹션 영역도 숨긴다.
+  const isSummaryOnly = !isNew && !templateDirect && !!fallbackTemplate;
   // 두 쿼리 중 하나라도 진행 중이면 "로딩 중"으로 본다 — 둘 다 끝난 뒤에만 아래 「없는 양식」 판정을 한다.
   // (만들기·복제 뒤 새 id 로 가면 바깥에서 key 로 새로 마운트하므로, 같은 인스턴스가 id 만 바뀌며 옛 로딩 상태를 들고 오는 일은 없다)
   // 오프라인으로 단건·목록 조회가 모두 멈춘 채 양식(캐시·목록 요약 포함)이 없으면 「없는 양식」이 아니라 「아직 못 받음」이다 (WD-1198).
   // 멈춘 쿼리는 isLoading·isError 둘 다 false 라 아래 「없는 양식」 판정으로 떨어져 토스트+목록 이동을 했었다.
   // 캐시가 있으면 template 이 있으므로 이 분기는 타지 않는다 — 새 양식(isNew)은 단건 조회가 없어 영향 없다.
   const pausedDirect = useOfflinePaused({ data: templateDirect, isPaused: isPausedDirect });
+  // 단건 조회가 오프라인으로 멈춘 채 요약 폴백을 실제로 그린 적이 있는지(WD-1209 리뷰 — 숨은 탭으로 재시도만 멈춘 온라인 상태는 세지 않는다) — 그 뒤 재연결로 다시 받는 동안만 골격을 건너뛴다.
+  // 온라인 첫 진입(단건 GET 진행 중)은 그린 적이 없으니 지금처럼 골격을 보여, 요약 안내가 잠깐 비쳤다 바뀌지 않게 한다.
+  // 렌더 중 맞추기(React 「prop 바뀔 때 상태 맞추기」) — 양식 id 가 바뀌면 컴포넌트가 key 로 새로 마운트돼 함께 초기화된다.
+  const [summaryShownWhilePaused, setSummaryShownWhilePaused] = useState(false);
+  if (!summaryShownWhilePaused && isSummaryOnly && pausedDirect.offline) {
+    setSummaryShownWhilePaused(true);
+  }
   const pausedList = useOfflinePaused({ data: templatesData, isPaused: isPausedList });
   // 단건 조회가 실패(isErrorDirect)했으면 오프라인 목록 멈춤이 겹쳐도 실패가 이긴다 — 안내를 그리면서 실패 토스트·목록 이동이 함께 일어나는 모순을 막는다 (WD-1198)
   const noTemplateByPause = !isNew && !template && !isErrorDirect;
@@ -434,6 +460,12 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
         },
       });
     } else {
+      // 단건(전체 양식)을 못 받은 요약 폴백이면 저장하지 않는다 — 빈 섹션·스타일이 덮어써지는 것을 막는 마지막 방어(WD-1209).
+      // 버튼을 꺼도 단축 경로·경합으로 들어올 수 있어 여기서도 막는다.
+      if (isSummaryOnly) {
+        toast.error('양식 전체를 아직 불러오지 못해 저장할 수 없습니다.');
+        return;
+      }
       // Promise 를 돌려 충돌 창이 저장 끝까지 잠기게 하고(WD-678), 거부는 콜백이 처리하므로 삼킨다(이 화면은 isSubmitSuccessful 을 읽지 않는다).
       return updateMutation.mutateAsync(
         // 편집 기준 버전(WD-364) — 그 사이 다른 곳에서 저장됐으면 서버가 409 EDIT_CONFLICT 로 거부한다
@@ -509,6 +541,11 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
    */
   const handleClone = async () => {
     if (!template) return;
+    // 요약 폴백(단건 미수신)이면 빈 섹션·스타일로 복제되므로 막는다 — 버튼 비활성의 마지막 방어(WD-1209)
+    if (isSummaryOnly) {
+      toast.error('양식 전체를 아직 불러오지 못해 복제할 수 없습니다.');
+      return;
+    }
     try {
       const created = await createWithUniqueCloneName(template.name, '복사본', (name) =>
         createMutation.mutateAsync({
@@ -568,6 +605,8 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
 
   // 훅은 조건부 return 이전에 반드시 호출해야 한다 (Rules of Hooks 준수)
   const isBuiltin = template?.builtin ?? false;
+  // 요약 폴백 안내가 말할 꺼진 동작(WD-1209) — 머리 버튼 노출 규칙(쓸 권한, 기본 양식은 복제만)과 같게 정한다. 쓸 권한이 없으면 말하지 않는다
+  const summaryBlockedActions = canWrite ? (isBuiltin ? '복제' : '편집·복제') : null;
   const sections = useMemo(() => parseTemplateSections(structureJson) ?? [], [structureJson]);
 
   // 이 템플릿을 참조하는 스마트 작업 목록 (#364)
@@ -580,9 +619,10 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   const goToList = () => navigate('/ai-insights/reports?tab=templates');
 
   // 새 템플릿 화면은 권한을 알기 전까지 빌더를 그리지 않는다 — 조회 전용 사용자에게 폼이 잠깐 비쳤다 사라지지 않게 한다.
-  if ((!isNew && isLoading) || (isNew && isPermissionsLoading)) {
+  // 멈춘 채 요약 폴백을 이미 그렸으면(WD-1209) 재연결 뒤 단건을 받는 동안에도 골격으로 갈아 끼우지 않는다 — 화면·열린 삭제 확인이 깜빡이며 사라지지 않게.
+  if ((!isNew && isLoading && !(summaryShownWhilePaused && template)) || (isNew && isPermissionsLoading)) {
     return (
-      <div className="space-y-6">
+      <div className="space-y-6" data-testid="template-detail-skeleton">
         <div className="h-8 w-64 bg-muted animate-pulse rounded" />
         <div className="h-96 bg-muted animate-pulse rounded" />
       </div>
@@ -671,13 +711,19 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
           {/* 복제(POST)·편집(PUT)·삭제(DELETE)는 모두 쓰기 권한이 있을 때만 보인다(WD-133) — 기본 템플릿의 복제도 마찬가지 */}
           {!isNew && !isEditing && canWrite && (
             <>
-              <Button variant="outline" size="sm" onClick={handleClone} disabled={createMutation.isPending}>
+              <Button variant="outline" size="sm" onClick={handleClone} disabled={createMutation.isPending || isSummaryOnly}>
                 <Copy className="h-3.5 w-3.5" />
                 복제
               </Button>
               {!isBuiltin && (
                 <>
-                  <Button ref={editButtonRef} variant="outline" size="sm" onClick={() => setIsEditing(true)}>
+                  <Button
+                    ref={editButtonRef}
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setIsEditing(true)}
+                    disabled={isSummaryOnly}
+                  >
                     <Pencil className="h-3.5 w-3.5" />
                     편집
                   </Button>
@@ -709,6 +755,17 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
           )}
         </div>
       </header>
+
+      {/* 요약 폴백 안내(WD-1209) — 섹션·스타일을 아직 못 받아 편집·복제가 꺼진 이유를 알린다. 오프라인이면 연결 안내, 아니면 받는 중 안내.
+          옆 연결 대기 안내(template-offline)처럼 DelayedStatus 로 감싸 짧은 끊김에 바로 낭독되지 않게 한다 — 늦추는 것은 낭독뿐이고 문구·점선 칸은 처음부터 보인다. */}
+      {isSummaryOnly && (
+        <div
+          data-testid="template-summary-only"
+          className="rounded-md border border-dashed p-3 text-sm text-muted-foreground"
+        >
+          <DelayedStatus>{summaryOnlyNotice(pausedDirect.offline, summaryBlockedActions)}</DelayedStatus>
+        </div>
+      )}
 
       {/* 조회만 가능한 사용자에게 버튼이 없는 이유를 알린다 — 권한을 불러오는 중에는 깜빡이지 않게 숨긴다. */}
       {!isPermissionsLoading && !canWrite && (
@@ -864,7 +921,8 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
             </Tabs>
           </div>
         </div>
-      ) : (
+      ) : isSummaryOnly ? null : (
+        // 요약 폴백(WD-1209)에서는 섹션 구조·미리보기를 그리지 않는다 — 빈 JSON·「섹션이 없습니다」가 양식이 빈 것처럼 보이기 때문
         <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
           <div className="lg:col-span-3">
             <Card>

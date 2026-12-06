@@ -103,6 +103,140 @@ test.describe('리포트 양식 상세 — 오프라인 대기 (WD-1198)', () =>
   });
 });
 
+/**
+ * WD-1209: 단건 조회 없이 목록 캐시 요약(sections [], style null)으로 그린 동안 편집·복제를 열어 두면
+ * 빈 섹션·스타일이 저장·복제된다. 요약 폴백 동안은 둘을 끄고, 못 받았다는 안내를 보이며, 빈 섹션 영역을 숨긴다.
+ */
+test.describe('리포트 양식 상세 — 요약 폴백 (WD-1209)', () => {
+  /**
+   * 목록 탭으로 캐시를 채운 뒤 오프라인으로 상세에 클라이언트 이동한다.
+   * 단건 mock 과 이후 검증이 같은 양식 객체를 쓰도록 template 을 넘길 수 있다(WD-1209).
+   */
+  async function openSummaryFallback(
+    page: Page,
+    {
+      template = createTemplate({ id: 2, name: '주간 분석 리포트', builtin: false }),
+      canWrite = true,
+    }: { template?: ReturnType<typeof createTemplate>; canWrite?: boolean } = {},
+  ) {
+    await mockProactivePermissions(page, { canWrite });
+    await setupTemplateDetailMocks(page, 2, template);
+    await page.goto('/ai-insights/reports?tab=templates');
+    await expect(page.getByText('주간 분석 리포트').first()).toBeVisible();
+    await setBrowserOnline(page, false);
+    await clientNavigate(page, '/ai-insights/templates/2');
+    await expect(page.getByText('주간 분석 리포트').first()).toBeVisible();
+  }
+
+  test('목록 캐시만 있고 오프라인이면 편집·복제를 끄고 섹션·스타일을 아직 못 받았다고 알린다', async ({
+    authenticatedPage: page,
+  }) => {
+    await openSummaryFallback(page);
+
+    await expect(page.getByTestId('template-summary-only')).toBeVisible();
+    await expect(
+      page.getByRole('status').filter({ hasText: '인터넷 연결이 없어 섹션·스타일을 아직 불러오지 못했습니다' }),
+    ).toBeVisible();
+    await expect(page.getByRole('button', { name: '편집' })).toBeDisabled();
+    await expect(page.getByRole('button', { name: '복제' })).toBeDisabled();
+    await expect(page.getByRole('button', { name: '삭제' })).toBeEnabled();
+    await page.getByRole('button', { name: '편집' }).click({ force: true });
+    await expect(page.locator('#tpl-name')).toHaveCount(0);
+    // 빈 섹션으로 오인하게 하는 영역은 그리지 않는다
+    await expect(page.getByText('섹션이 없습니다')).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: '섹션 구조 미리보기' })).toHaveCount(0);
+  });
+
+  test('연결되어 단건이 오면 편집이 켜지고 저장은 실제 섹션을 보낸다', async ({ authenticatedPage: page }) => {
+    // 복구 회귀 고정(WD-1209): 단건 수신 뒤에는 요약이 아니라 실제 sections·style 이 저장 payload 로 나가야 한다
+    // 스타일이 비어 있으면 동기화되지 않아도 통과하므로, 비어 있지 않은 스타일을 줘 단건에서 실제로 채워지는지 본다
+    const template = createTemplate({ id: 2, name: '주간 분석 리포트', builtin: false, style: '간결한 보고서 어조' });
+    await openSummaryFallback(page, { template });
+    await expect(page.getByTestId('template-summary-only')).toBeVisible();
+
+    let captured: { sections?: unknown; style?: unknown } | undefined;
+    // 재연결 뒤 단건 응답을 붙잡아 두어, 받는 동안의 화면을 볼 수 있게 한다
+    let releaseDetail!: () => void;
+    const detailGate = new Promise<void>((resolve) => {
+      releaseDetail = resolve;
+    });
+    await page.route('**/api/v1/proactive/templates/2', async (route) => {
+      if (route.request().method() === 'PUT') {
+        captured = route.request().postDataJSON();
+        return route.fulfill({ json: { ...template, updatedAt: new Date().toISOString() } });
+      }
+      await detailGate;
+      return route.fallback();
+    });
+
+    await setBrowserOnline(page, true);
+    // 멈춘 채 요약을 이미 그렸으니 재연결 뒤 단건을 받는 동안에도 골격으로 갈아 끼우지 않는다(WD-1209)
+    await expect(page.getByTestId('template-summary-only')).toBeVisible();
+    await expect(page.getByTestId('template-detail-skeleton')).toHaveCount(0);
+    releaseDetail();
+    await expect(page.getByTestId('template-summary-only')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '편집' })).toBeEnabled();
+
+    await page.getByRole('button', { name: '편집' }).click();
+    const nameInput = page.locator('#tpl-name');
+    await nameInput.fill(`${template.name} 수정`);
+    await page.getByRole('button', { name: '저장' }).click();
+
+    await expect.poll(() => captured).toBeDefined();
+    expect(captured?.sections).toEqual(template.sections);
+    expect(captured?.style).toBe('간결한 보고서 어조');
+  });
+
+  test('온라인으로 목록에서 들어가 단건을 받는 동안에는 요약 안내가 아니라 골격을 보인다', async ({
+    authenticatedPage: page,
+  }) => {
+    // 리뷰 반려 회귀(WD-1209): 골격 건너뛰기는 멈춘 채 요약을 그린 뒤 재연결할 때만이다 — 온라인 첫 진입은 단건 응답 전까지 골격
+    const template = createTemplate({ id: 2, name: '주간 분석 리포트', builtin: false });
+    await mockProactivePermissions(page);
+    await setupTemplateDetailMocks(page, 2, template);
+    let releaseDetail!: () => void;
+    const detailGate = new Promise<void>((resolve) => {
+      releaseDetail = resolve;
+    });
+    await page.route('**/api/v1/proactive/templates/2', async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      await detailGate;
+      return route.fallback();
+    });
+    await page.goto('/ai-insights/reports?tab=templates');
+    await expect(page.getByText('주간 분석 리포트').first()).toBeVisible();
+    await clientNavigate(page, '/ai-insights/templates/2');
+
+    await expect(page.getByTestId('template-detail-skeleton')).toBeVisible();
+    await expect(page.getByTestId('template-summary-only')).toHaveCount(0);
+    releaseDetail();
+    await expect(page.getByTestId('template-detail-skeleton')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '편집' })).toBeEnabled();
+    await expect(page.getByTestId('template-summary-only')).toHaveCount(0);
+  });
+
+  test('기본 양식도 요약 폴백이면 복제를 끈다', async ({ authenticatedPage: page }) => {
+    await openSummaryFallback(page, { template: createTemplate({ id: 2, name: '주간 분석 리포트', builtin: true }) });
+
+    await expect(page.getByTestId('template-summary-only')).toBeVisible();
+    await expect(page.getByRole('button', { name: '복제' })).toBeDisabled();
+    // 기본 양식은 원래 편집이 없어 안내도 복제만 말한다(WD-1209)
+    await expect(page.getByTestId('template-summary-only')).toHaveText(
+      '인터넷 연결이 없어 섹션·스타일을 아직 불러오지 못했습니다. 연결되면 자동으로 다시 불러오며, 그 전에는 복제할 수 없습니다.',
+    );
+  });
+
+  test('조회 전용 사용자에게는 편집·복제를 말하지 않고 못 받았다는 사실만 알린다', async ({ authenticatedPage: page }) => {
+    // 쓸 권한이 없으면 「다 불러온 뒤 편집·복제할 수 있다」는 말이 옆 권한 안내와 어긋난다(WD-1209)
+    await openSummaryFallback(page, { canWrite: false });
+
+    await expect(page.getByTestId('template-readonly-notice')).toBeVisible();
+    await expect(page.getByTestId('template-summary-only')).toHaveText(
+      '인터넷 연결이 없어 섹션·스타일을 아직 불러오지 못했습니다. 연결되면 자동으로 다시 불러옵니다.',
+    );
+  });
+});
+
 test.describe('스마트 작업 양식 고르기 — 오프라인 대기 (WD-1198)', () => {
   test('오프라인으로 새 작업을 열면 양식 고르기가 비활성이고 연결 대기 안내, 연결되면 고를 수 있다', async ({
     authenticatedPage: page,
