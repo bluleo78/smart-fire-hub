@@ -8,6 +8,7 @@ import com.smartfirehub.pipeline.exception.PipelineNotFoundException;
 import com.smartfirehub.support.ConcurrentCalls;
 import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.PausedTransactionRace;
+import com.smartfirehub.support.PipelineTestSteps;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import java.util.ArrayList;
 import java.util.List;
@@ -59,12 +60,14 @@ class PipelineConcurrentDeleteTest extends IntegrationTestBase {
     TenantRlsTestSupport.deleteUser(dsl, userId);
   }
 
-  /** 스텝 없는 파이프라인 — 삭제 경합만 본다. */
+  /** 최소 스텝 1개짜리 파이프라인(WD-1185: 스텝 0개는 저장이 거절된다) — 삭제 경합만 본다. */
   private Long createPipeline(String label) {
     Long id =
         pipelineService
             .createPipeline(
-                new CreatePipelineRequest("wd616-" + suffix + "-" + label, null, List.of()), userId)
+                new CreatePipelineRequest(
+                    "wd616-" + suffix + "-" + label, null, PipelineTestSteps.oneStep()),
+                userId)
             .id();
     pipelines.add(id);
     return id;

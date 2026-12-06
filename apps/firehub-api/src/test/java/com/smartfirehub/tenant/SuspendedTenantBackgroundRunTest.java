@@ -30,6 +30,7 @@ import com.smartfirehub.proactive.service.ProactiveAiClient;
 import com.smartfirehub.proactive.service.ProactiveJobSchedulerService;
 import com.smartfirehub.proactive.service.ProactiveJobService;
 import com.smartfirehub.support.IntegrationTestBase;
+import com.smartfirehub.support.PipelineTestSteps;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import java.util.HashMap;
 import java.util.List;
@@ -141,6 +142,8 @@ class SuspendedTenantBackgroundRunTest extends IntegrationTestBase {
                   .returning(field(name("id"), Long.class))
                   .fetchOne()
                   .get(field(name("id"), Long.class));
+          // 스텝 0개 파이프라인은 실행이 거절되므로(WD-1185) 곧바로 끝나는 스텝 하나를 둔다.
+          PipelineTestSteps.insertMinimalStep(dsl, pipelineId);
           scheduleTriggerId =
               dsl.insertInto(table(name("pipeline_trigger")))
                   .set(field(name("pipeline_id"), Long.class), pipelineId)

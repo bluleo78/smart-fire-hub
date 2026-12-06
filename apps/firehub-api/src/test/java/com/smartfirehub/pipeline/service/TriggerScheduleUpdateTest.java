@@ -12,6 +12,7 @@ import com.smartfirehub.pipeline.dto.UpdateTriggerRequest;
 import com.smartfirehub.pipeline.repository.TriggerRepository;
 import com.smartfirehub.proactive.util.ProactiveCron;
 import com.smartfirehub.support.IntegrationTestBase;
+import com.smartfirehub.support.PipelineTestSteps;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -65,7 +66,9 @@ class TriggerScheduleUpdateTest extends IntegrationTestBase {
     pipelineId =
         pipelineService
             .createPipeline(
-                new CreatePipelineRequest("sched-update-" + unique, "WD-107", List.of()), userId)
+                new CreatePipelineRequest(
+                    "sched-update-" + unique, "WD-107", PipelineTestSteps.oneStep()),
+                userId)
             .id();
   }
 

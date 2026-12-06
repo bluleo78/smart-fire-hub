@@ -17,6 +17,7 @@ import com.smartfirehub.pipeline.dto.CreatePipelineRequest;
 import com.smartfirehub.pipeline.event.PipelineCompletedEvent;
 import com.smartfirehub.pipeline.repository.PipelineExecutionRepository;
 import com.smartfirehub.support.IntegrationTestBase;
+import com.smartfirehub.support.PipelineTestSteps;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -97,7 +98,8 @@ class PipelineExecutionSweeperTest extends IntegrationTestBase {
   private Long newPipeline(String pipelineName) {
     Long id =
         pipelineService
-            .createPipeline(new CreatePipelineRequest(pipelineName, null, List.of()), userId)
+            .createPipeline(
+                new CreatePipelineRequest(pipelineName, null, PipelineTestSteps.oneStep()), userId)
             .id();
     createdPipelines.add(id);
     return id;

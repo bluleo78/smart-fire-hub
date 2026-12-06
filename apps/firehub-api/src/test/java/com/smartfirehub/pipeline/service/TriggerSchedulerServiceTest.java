@@ -6,9 +6,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.smartfirehub.pipeline.dto.*;
 import com.smartfirehub.pipeline.repository.TriggerEventRepository;
 import com.smartfirehub.support.IntegrationTestBase;
+import com.smartfirehub.support.PipelineTestSteps;
 import java.time.Instant;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import org.jooq.DSLContext;
 import org.junit.jupiter.api.BeforeEach;
@@ -46,7 +46,8 @@ class TriggerSchedulerServiceTest extends IntegrationTestBase {
 
     PipelineDetailResponse pipeline =
         pipelineService.createPipeline(
-            new CreatePipelineRequest("Scheduler Test Pipeline", "Description", List.of()),
+            new CreatePipelineRequest(
+                "Scheduler Test Pipeline", "Description", PipelineTestSteps.oneStep()),
             testUserId);
     pipelineId = pipeline.id();
   }

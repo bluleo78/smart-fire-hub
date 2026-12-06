@@ -19,6 +19,7 @@ import com.smartfirehub.pipeline.exception.UnsafePythonScriptException;
 import com.smartfirehub.pipeline.exception.UnsafeSqlException;
 import com.smartfirehub.pipeline.service.executor.ApiCallErrorMessages;
 import com.smartfirehub.support.IntegrationTestBase;
+import com.smartfirehub.support.PipelineTestSteps;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import java.util.List;
 import java.util.Map;
@@ -464,9 +465,9 @@ class PipelineServiceTest extends IntegrationTestBase {
   void getPipelines_returnsPaginatedList() {
     // Given
     CreatePipelineRequest request1 =
-        new CreatePipelineRequest("Pipeline 1", "Description 1", List.of());
+        new CreatePipelineRequest("Pipeline 1", "Description 1", PipelineTestSteps.oneStep());
     CreatePipelineRequest request2 =
-        new CreatePipelineRequest("Pipeline 2", "Description 2", List.of());
+        new CreatePipelineRequest("Pipeline 2", "Description 2", PipelineTestSteps.oneStep());
 
     pipelineService.createPipeline(request1, testUserId);
     pipelineService.createPipeline(request2, testUserId);
@@ -486,10 +487,13 @@ class PipelineServiceTest extends IntegrationTestBase {
     // Given: 트리거가 없는 파이프라인, 활성 2개 + 비활성 1개를 가진 파이프라인
     PipelineDetailResponse noTriggerPipeline =
         pipelineService.createPipeline(
-            new CreatePipelineRequest("No Trigger Pipeline", "no triggers", List.of()), testUserId);
+            new CreatePipelineRequest(
+                "No Trigger Pipeline", "no triggers", PipelineTestSteps.oneStep()),
+            testUserId);
     PipelineDetailResponse withTriggerPipeline =
         pipelineService.createPipeline(
-            new CreatePipelineRequest("With Trigger Pipeline", "has triggers", List.of()),
+            new CreatePipelineRequest(
+                "With Trigger Pipeline", "has triggers", PipelineTestSteps.oneStep()),
             testUserId);
 
     dsl.insertInto(PIPELINE_TRIGGER)
@@ -560,7 +564,8 @@ class PipelineServiceTest extends IntegrationTestBase {
   void updatePipeline_success() {
     // Given
     CreatePipelineRequest createRequest =
-        new CreatePipelineRequest("Original Name", "Original Description", List.of());
+        new CreatePipelineRequest(
+            "Original Name", "Original Description", PipelineTestSteps.oneStep());
 
     PipelineDetailResponse created = pipelineService.createPipeline(createRequest, testUserId);
 
@@ -650,7 +655,9 @@ class PipelineServiceTest extends IntegrationTestBase {
   void executePipeline_inactivePipeline_rejectedWithKoreanReason() {
     PipelineDetailResponse pipeline =
         pipelineService.createPipeline(
-            new CreatePipelineRequest("Inactive Pipeline", "Description", List.of()), testUserId);
+            new CreatePipelineRequest(
+                "Inactive Pipeline", "Description", PipelineTestSteps.oneStep()),
+            testUserId);
     pipelineService.updatePipeline(
         pipeline.id(),
         new UpdatePipelineRequest("Inactive Pipeline", "Description", false, null),
@@ -675,15 +682,19 @@ class PipelineServiceTest extends IntegrationTestBase {
   @Test
   void duplicateName_rejectedWithKoreanMessage_onCreateAndRename() {
     pipelineService.createPipeline(
-        new CreatePipelineRequest("dup_name", "Description", List.of()), testUserId);
+        new CreatePipelineRequest("dup_name", "Description", PipelineTestSteps.oneStep()),
+        testUserId);
     PipelineDetailResponse other =
         pipelineService.createPipeline(
-            new CreatePipelineRequest("other_name", "Description", List.of()), testUserId);
+            new CreatePipelineRequest("other_name", "Description", PipelineTestSteps.oneStep()),
+            testUserId);
 
     assertThatThrownBy(
             () ->
                 pipelineService.createPipeline(
-                    new CreatePipelineRequest("dup_name", "Description", List.of()), testUserId))
+                    new CreatePipelineRequest(
+                        "dup_name", "Description", PipelineTestSteps.oneStep()),
+                    testUserId))
         .isInstanceOf(PipelineNameConflictException.class)
         .hasMessage("같은 이름의 파이프라인이 이미 있습니다: 'dup_name'. 다른 이름을 입력하세요.");
 
@@ -708,7 +719,7 @@ class PipelineServiceTest extends IntegrationTestBase {
   void executePipeline_createsExecution() {
     // Given
     CreatePipelineRequest request =
-        new CreatePipelineRequest("Test Pipeline", "Description", List.of());
+        new CreatePipelineRequest("Test Pipeline", "Description", PipelineTestSteps.oneStep());
 
     PipelineDetailResponse pipeline = pipelineService.createPipeline(request, testUserId);
 
@@ -734,7 +745,7 @@ class PipelineServiceTest extends IntegrationTestBase {
   void getExecutionsByPipelineId_returnsExecutions() {
     // Given
     CreatePipelineRequest request =
-        new CreatePipelineRequest("Test Pipeline", "Description", List.of());
+        new CreatePipelineRequest("Test Pipeline", "Description", PipelineTestSteps.oneStep());
 
     PipelineDetailResponse pipeline = pipelineService.createPipeline(request, testUserId);
     PipelineExecutionResponse execution =
@@ -754,7 +765,8 @@ class PipelineServiceTest extends IntegrationTestBase {
   void getExecutionsByPipelineId_pagesNewestFirstWithTotal() {
     PipelineDetailResponse pipeline =
         pipelineService.createPipeline(
-            new CreatePipelineRequest("WD532 paging", "Description", List.of()), testUserId);
+            new CreatePipelineRequest("WD532 paging", "Description", PipelineTestSteps.oneStep()),
+            testUserId);
     List<Long> ids = new java.util.ArrayList<>();
     for (int i = 0; i < 5; i++) {
       // WD-825: 수동 실행은 앞 실행이 진행 중이면 409 이고 비동기 러너가 실행 행을 소유하므로(경쟁), 서비스로 5번
@@ -1252,10 +1264,12 @@ class PipelineServiceTest extends IntegrationTestBase {
     // Given: 두 개의 파이프라인 + 첫 번째 파이프라인에서만 실행 생성
     PipelineDetailResponse pipelineA =
         pipelineService.createPipeline(
-            new CreatePipelineRequest("Pipeline A", "desc", List.of()), testUserId);
+            new CreatePipelineRequest("Pipeline A", "desc", PipelineTestSteps.oneStep()),
+            testUserId);
     PipelineDetailResponse pipelineB =
         pipelineService.createPipeline(
-            new CreatePipelineRequest("Pipeline B", "desc", List.of()), testUserId);
+            new CreatePipelineRequest("Pipeline B", "desc", PipelineTestSteps.oneStep()),
+            testUserId);
 
     PipelineExecutionResponse executionOfA =
         pipelineService.executePipeline(pipelineA.id(), testUserId);
@@ -1277,7 +1291,8 @@ class PipelineServiceTest extends IntegrationTestBase {
   void getExecutionById_nonexistentExecution_throwsNotFound() {
     PipelineDetailResponse pipeline =
         pipelineService.createPipeline(
-            new CreatePipelineRequest("Pipeline X", "desc", List.of()), testUserId);
+            new CreatePipelineRequest("Pipeline X", "desc", PipelineTestSteps.oneStep()),
+            testUserId);
 
     assertThatThrownBy(() -> pipelineService.getExecutionById(pipeline.id(), 999_999_999L))
         .isInstanceOf(PipelineNotFoundException.class)
@@ -2631,7 +2646,8 @@ class PipelineServiceTest extends IntegrationTestBase {
             testUserId);
     PipelineDetailResponse pipelineB =
         pipelineService.createPipeline(
-            new CreatePipelineRequest("Pipeline B", "test", List.of()), testUserId);
+            new CreatePipelineRequest("Pipeline B", "test", PipelineTestSteps.oneStep()),
+            testUserId);
     Long stepIdOfA =
         stepRepository.findStepIdByPipelineAndName(pipelineA.id(), "stepA").orElseThrow();
 

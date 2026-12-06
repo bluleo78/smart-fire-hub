@@ -11,6 +11,7 @@ import com.smartfirehub.pipeline.dto.*;
 import com.smartfirehub.pipeline.service.PipelineService;
 import com.smartfirehub.pipeline.service.TriggerService;
 import com.smartfirehub.support.IntegrationTestBase;
+import com.smartfirehub.support.PipelineTestSteps;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import java.nio.charset.StandardCharsets;
 import java.util.HexFormat;
@@ -72,7 +73,8 @@ class ExternalTriggerControllerTest extends IntegrationTestBase {
     pipelineName = "Ext Pipeline " + unique;
     PipelineDetailResponse pipeline =
         pipelineService.createPipeline(
-            new CreatePipelineRequest(pipelineName, "Description", List.of()), testUserId);
+            new CreatePipelineRequest(pipelineName, "Description", PipelineTestSteps.oneStep()),
+            testUserId);
     pipelineId = pipeline.id();
   }
 

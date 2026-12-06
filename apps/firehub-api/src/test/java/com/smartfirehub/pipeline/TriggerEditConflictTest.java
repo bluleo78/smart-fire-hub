@@ -15,6 +15,7 @@ import com.smartfirehub.pipeline.repository.TriggerRepository;
 import com.smartfirehub.pipeline.service.TriggerSchedulerService;
 import com.smartfirehub.pipeline.service.TriggerService;
 import com.smartfirehub.support.IntegrationTestBase;
+import com.smartfirehub.support.PipelineTestSteps;
 import com.smartfirehub.support.SecurityFixture;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import com.smartfirehub.support.TestUsers;
@@ -94,7 +95,9 @@ class TriggerEditConflictTest extends IntegrationTestBase {
                     .content(
                         objectMapper.writeValueAsString(
                             new CreatePipelineRequest(
-                                "wd576-" + System.nanoTime(), "WD-576", List.of()))))
+                                "wd576-" + System.nanoTime(),
+                                "WD-576",
+                                PipelineTestSteps.oneStep()))))
             .andReturn();
     assertThat(pipeline.getResponse().getStatus()).isEqualTo(201);
     pipelineId = readTree(pipeline).get("id").asLong();

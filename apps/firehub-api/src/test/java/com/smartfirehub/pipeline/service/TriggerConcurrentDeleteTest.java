@@ -11,6 +11,7 @@ import com.smartfirehub.pipeline.exception.TriggerNotFoundException;
 import com.smartfirehub.support.ConcurrentCalls;
 import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.PausedTransactionRace;
+import com.smartfirehub.support.PipelineTestSteps;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import java.util.ArrayList;
 import java.util.List;
@@ -72,7 +73,9 @@ class TriggerConcurrentDeleteTest extends IntegrationTestBase {
     Long pipelineId =
         pipelineService
             .createPipeline(
-                new CreatePipelineRequest("wd584-" + suffix + "-" + label, null, List.of()), userId)
+                new CreatePipelineRequest(
+                    "wd584-" + suffix + "-" + label, null, PipelineTestSteps.oneStep()),
+                userId)
             .id();
     pipelines.add(pipelineId);
     TriggerResponse created =

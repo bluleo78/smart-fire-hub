@@ -9,6 +9,7 @@ import com.smartfirehub.pipeline.exception.CyclicTriggerDependencyException;
 import com.smartfirehub.pipeline.exception.PipelineNotFoundException;
 import com.smartfirehub.pipeline.exception.TriggerNotFoundException;
 import com.smartfirehub.support.IntegrationTestBase;
+import com.smartfirehub.support.PipelineTestSteps;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import java.time.LocalDateTime;
 import java.util.Collections;
@@ -52,12 +53,16 @@ class TriggerServiceTest extends IntegrationTestBase {
     // Create test pipelines
     PipelineDetailResponse pipeline =
         pipelineService.createPipeline(
-            new CreatePipelineRequest("Test Pipeline 1", "Description 1", List.of()), testUserId);
+            new CreatePipelineRequest(
+                "Test Pipeline 1", "Description 1", PipelineTestSteps.oneStep()),
+            testUserId);
     pipelineId = pipeline.id();
 
     PipelineDetailResponse pipeline2 =
         pipelineService.createPipeline(
-            new CreatePipelineRequest("Test Pipeline 2", "Description 2", List.of()), testUserId);
+            new CreatePipelineRequest(
+                "Test Pipeline 2", "Description 2", PipelineTestSteps.oneStep()),
+            testUserId);
     pipelineId2 = pipeline2.id();
   }
 

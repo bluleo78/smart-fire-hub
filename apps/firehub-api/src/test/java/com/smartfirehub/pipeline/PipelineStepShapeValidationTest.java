@@ -65,8 +65,8 @@ class PipelineStepShapeValidationTest extends IntegrationTestBase {
     editor = fx.createUser("wd585-editor-");
     TestUsers.grantRole(dsl, fixtureTransactionTemplate, editor, DEFAULT_TEST_TENANT_ID, "ADMIN");
 
-    // 수정 경로 검증용 — 스텝 없는 파이프라인을 하나 만들어 둔다.
-    MvcResult created = postPipeline(List.of());
+    // 수정 경로 검증용 — 최소 유효 스텝 1개짜리 파이프라인을 하나 만들어 둔다(WD-1185: 스텝 0개 저장은 거절된다).
+    MvcResult created = postPipeline(List.of(step("init", "PYTHON", "print(0)")));
     assertThat(created.getResponse().getStatus()).isEqualTo(201);
     pipelineId = readTree(created).get("id").asLong();
   }
@@ -100,7 +100,8 @@ class PipelineStepShapeValidationTest extends IntegrationTestBase {
   @Test
   void update_sqlStepWithoutScript_returns400() throws Exception {
     assertBadRequest(putPipeline(List.of(step("s1", "SQL", null))), SQL_EMPTY);
-    assertThat(detail().get("steps")).isEmpty();
+    assertThat(detail().get("steps")).hasSize(1);
+    assertThat(detail().get("steps").get(0).get("name").asText()).isEqualTo("init");
     // 같은 PUT 이 바꾸려던 설명도 그대로다 — 거절이 쓰기 전체를 롤백했다.
     assertThat(detail().get("description").asText()).isEqualTo("WD-585");
   }
@@ -122,7 +123,8 @@ class PipelineStepShapeValidationTest extends IntegrationTestBase {
   @Test
   void update_pythonStepWithoutScript_returns400() throws Exception {
     assertBadRequest(putPipeline(List.of(step("p1", "PYTHON", null))), PYTHON_EMPTY);
-    assertThat(detail().get("steps")).isEmpty();
+    assertThat(detail().get("steps")).hasSize(1);
+    assertThat(detail().get("steps").get(0).get("name").asText()).isEqualTo("init");
     // 같은 PUT 이 바꾸려던 설명도 그대로다 — 거절이 쓰기 전체를 롤백했다.
     assertThat(detail().get("description").asText()).isEqualTo("WD-585");
   }
@@ -148,7 +150,8 @@ class PipelineStepShapeValidationTest extends IntegrationTestBase {
     MvcResult result = putPipeline(steps);
     assertBadRequest(result, STEP_EMPTY);
     assertThat(readTree(result).get("message").asText()).contains("2번째");
-    assertThat(detail().get("steps")).isEmpty();
+    assertThat(detail().get("steps")).hasSize(1);
+    assertThat(detail().get("steps").get(0).get("name").asText()).isEqualTo("init");
   }
 
   // ── 판정 순서(리뷰) ──────────────────────────────────────────────────────
@@ -233,6 +236,36 @@ class PipelineStepShapeValidationTest extends IntegrationTestBase {
   @Test
   void substituteStepReferencesForValidation_null_returnsNull() {
     assertThat(PipelineService.substituteStepReferencesForValidation(null)).isNull();
+  }
+
+  // ── 스텝 0개 저장 거절(WD-1185) ───────────────────────────────────────────
+
+  private static final String STEPS_REQUIRED = "최소 1개의 스텝을 정의하세요.";
+
+  /** steps 키가 null 인 생성 → 400. 스텝 없는 파이프라인은 실행할 수 없다. */
+  @Test
+  void create_nullSteps_returns400() throws Exception {
+    assertBadRequest(postPipeline(null), STEPS_REQUIRED);
+  }
+
+  /** 빈 배열 생성 → 400. */
+  @Test
+  void create_emptySteps_returns400() throws Exception {
+    assertBadRequest(postPipeline(List.of()), STEPS_REQUIRED);
+  }
+
+  /** 빈 배열 수정 → 400, 기존 스텝은 그대로. */
+  @Test
+  void update_emptySteps_returns400() throws Exception {
+    assertBadRequest(putPipeline(List.of()), STEPS_REQUIRED);
+    assertThat(detail().get("steps")).hasSize(1);
+  }
+
+  /** steps 를 null 로 보낸 수정은 "스텝 유지" — 이름만 바꿔 200, 스텝 수 그대로. */
+  @Test
+  void update_nullSteps_keepsSteps_returns200() throws Exception {
+    assertStatus(putPipeline(pipelineId, null, null), 200);
+    assertThat(detail().get("steps")).hasSize(1);
   }
 
   // ── 기존 동작 유지 ────────────────────────────────────────────────────────

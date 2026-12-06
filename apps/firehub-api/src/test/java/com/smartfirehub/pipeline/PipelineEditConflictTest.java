@@ -10,6 +10,7 @@ import com.smartfirehub.global.security.JwtTokenProvider;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.pipeline.dto.CreatePipelineRequest;
 import com.smartfirehub.support.IntegrationTestBase;
+import com.smartfirehub.support.PipelineTestSteps;
 import com.smartfirehub.support.SecurityFixture;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import com.smartfirehub.support.TestUsers;
@@ -70,7 +71,9 @@ class PipelineEditConflictTest extends IntegrationTestBase {
                     .content(
                         objectMapper.writeValueAsString(
                             new CreatePipelineRequest(
-                                "wd353-" + System.nanoTime(), "처음 설명", List.of()))))
+                                "wd353-" + System.nanoTime(),
+                                "처음 설명",
+                                PipelineTestSteps.oneStep()))))
             .andReturn();
     assertThat(created.getResponse().getStatus()).isEqualTo(201);
     pipelineId = readTree(created).get("id").asLong();
@@ -139,7 +142,10 @@ class PipelineEditConflictTest extends IntegrationTestBase {
     Map<String, Object> body = new LinkedHashMap<>();
     body.put("name", detail().get("name").asText());
     body.put("description", description);
-    body.put("steps", List.of());
+    // 스텝 0개 수정은 거절되므로(WD-1185) 최소 유효 스텝 하나를 싣는다.
+    body.put(
+        "steps",
+        List.of(Map.of("name", "init", "scriptType", "PYTHON", "scriptContent", "print(0)")));
     if (expectedUpdatedAt != null) {
       body.put("expectedUpdatedAt", expectedUpdatedAt);
     }

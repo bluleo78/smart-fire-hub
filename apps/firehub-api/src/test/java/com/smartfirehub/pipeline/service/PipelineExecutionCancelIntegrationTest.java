@@ -26,6 +26,7 @@ import com.smartfirehub.pipeline.repository.PipelineStepRepository;
 import com.smartfirehub.pipeline.service.executor.ExecutionCancelCheck;
 import com.smartfirehub.pipeline.service.executor.SsrfProtectionService;
 import com.smartfirehub.support.IntegrationTestBase;
+import com.smartfirehub.support.PipelineTestSteps;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import com.smartfirehub.support.TestUsers;
 import java.net.URI;
@@ -514,7 +515,9 @@ class PipelineExecutionCancelIntegrationTest extends IntegrationTestBase {
     Long otherPipelineId =
         pipelineService
             .createPipeline(
-                new CreatePipelineRequest("WD153 other " + suffix, "다른 파이프라인", List.of()), userId)
+                new CreatePipelineRequest(
+                    "WD153 other " + suffix, "다른 파이프라인", PipelineTestSteps.oneStep()),
+                userId)
             .id();
     try {
       // WD-226: 다른 파이프라인 경로의 실행 취소는 내부 id 없는 한국어 문구로 404

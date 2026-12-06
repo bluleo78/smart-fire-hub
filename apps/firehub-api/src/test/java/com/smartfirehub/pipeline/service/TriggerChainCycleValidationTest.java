@@ -13,6 +13,7 @@ import com.smartfirehub.pipeline.dto.*;
 import com.smartfirehub.pipeline.exception.CyclicTriggerDependencyException;
 import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.PausedTransactionRace;
+import com.smartfirehub.support.PipelineTestSteps;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import com.smartfirehub.support.TestUsers;
 import java.util.ArrayList;
@@ -581,7 +582,9 @@ class TriggerChainCycleValidationTest extends IntegrationTestBase {
 
   private Long pipeline(String label) {
     return pipelineService
-        .createPipeline(new CreatePipelineRequest(pipelineName(label), null, List.of()), userId)
+        .createPipeline(
+            new CreatePipelineRequest(pipelineName(label), null, PipelineTestSteps.oneStep()),
+            userId)
         .id();
   }
 

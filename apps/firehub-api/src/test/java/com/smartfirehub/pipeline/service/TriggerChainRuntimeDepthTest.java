@@ -10,6 +10,7 @@ import com.smartfirehub.pipeline.dto.CreatePipelineRequest;
 import com.smartfirehub.pipeline.dto.CreateTriggerRequest;
 import com.smartfirehub.pipeline.dto.TriggerType;
 import com.smartfirehub.support.IntegrationTestBase;
+import com.smartfirehub.support.PipelineTestSteps;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import java.util.List;
 import java.util.Map;
@@ -57,14 +58,18 @@ class TriggerChainRuntimeDepthTest extends IntegrationTestBase {
         fixtureTransactionTemplate,
         DEFAULT_TEST_TENANT_ID,
         () -> TenantRlsTestSupport.grantAdminRole(dsl, userId));
-    // 스텝 없는 파이프라인은 곧바로 COMPLETED 로 끝나 SUCCESS 조건 연쇄를 발화한다.
+    // 스텝 하나(print(0))짜리 파이프라인은 거의 곧바로 COMPLETED 로 끝나 SUCCESS 조건 연쇄를 발화한다(WD-1185: 스텝 0개는 실행이 거절된다).
     pipelineA =
         pipelineService
-            .createPipeline(new CreatePipelineRequest("depth-A-" + unique, null, List.of()), userId)
+            .createPipeline(
+                new CreatePipelineRequest("depth-A-" + unique, null, PipelineTestSteps.oneStep()),
+                userId)
             .id();
     pipelineB =
         pipelineService
-            .createPipeline(new CreatePipelineRequest("depth-B-" + unique, null, List.of()), userId)
+            .createPipeline(
+                new CreatePipelineRequest("depth-B-" + unique, null, PipelineTestSteps.oneStep()),
+                userId)
             .id();
     // 저장 시 검사를 우회해 A ↔ B 순환을 직접 넣는다(결함 이전에 운영에 저장된 상태 재현).
     inTenantFixture(
