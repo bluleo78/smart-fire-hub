@@ -18,13 +18,22 @@ import { setupPipelineEditorMocks } from '../../fixtures/pipeline.fixture';
  * showNew 가 꺼져 있으면 실행 3 하나, 켜면 새 실행 7 이 늘어난 목록을 돌려준다 — 탭 진입 재조회로 요청 횟수가 달라지므로 횟수 대신 플래그로 바꾼다.
  */
 async function mockExecutions(page: Page, pageResponder?: (p: number) => unknown) {
-  const counts = { total: 0, byPage: {} as Record<string, number>, showNew: false };
+  const counts = { total: 0, byPage: {} as Record<string, number>, showNew: false, notFound: false, notFoundCalls: 0 };
   await page.route(
     (url) => url.pathname === '/api/v1/pipelines/1/executions',
     (route: Route) => {
       const p = new URL(route.request().url()).searchParams.get('page') ?? '0';
       counts.total += 1;
       counts.byPage[p] = (counts.byPage[p] ?? 0) + 1;
+      // 보는 중 파이프라인이 지워진 경우(WD-1194 리뷰 후속) — 목록을 받은 뒤 404 로 바꾼다
+      if (counts.notFound) {
+        counts.notFoundCalls += 1;
+        return route.fulfill({
+          status: 404,
+          contentType: 'application/json',
+          body: JSON.stringify({ status: 404, error: 'Not Found', message: '파이프라인을 찾을 수 없습니다.' }),
+        });
+      }
       const body = pageResponder
         ? pageResponder(Number(p))
         : createPageResponse(
@@ -39,6 +48,16 @@ async function mockExecutions(page: Page, pageResponder?: (p: number) => unknown
     },
   );
   return counts;
+}
+
+/**
+ * 편집 화면을 열고 첫 실행 목록 응답까지 기다린다(WD-1194 리뷰 후속) — 첫 요청이 진행 중일 때 탭을 누르면 탭 진입 재조회가
+ * 그 요청에 합쳐져(cancelRefetch:false) 요청 수 단언이 흔들린다.
+ */
+async function gotoAfterFirstList(page: Page) {
+  const first = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/pipelines/1/executions');
+  await page.goto('/pipelines/1');
+  await first;
 }
 
 /**
@@ -61,7 +80,7 @@ test.describe('파이프라인 실행 이력 주기 재조회 (WD-1194)', () => 
     await setupPipelineEditorMocks(page, 1);
     const counts = await mockExecutions(page);
 
-    await page.goto('/pipelines/1');
+    await gotoAfterFirstList(page);
     await page.getByRole('tab', { name: '실행 이력' }).click();
     await expect(page.getByRole('link', { name: '3', exact: true })).toBeVisible();
     await expect(page.getByRole('link', { name: '7', exact: true })).toHaveCount(0);
@@ -115,7 +134,7 @@ test.describe('파이프라인 실행 이력 주기 재조회 (WD-1194)', () => 
     await setupPipelineEditorMocks(page, 1);
     const counts = await mockExecutions(page);
 
-    await page.goto('/pipelines/1');
+    await gotoAfterFirstList(page);
     await page.getByRole('tab', { name: '실행 이력' }).click();
     await expect(page.getByRole('link', { name: '3', exact: true })).toBeVisible();
     await expect(page.getByRole('link', { name: '7', exact: true })).toHaveCount(0);
@@ -169,5 +188,62 @@ test.describe('파이프라인 실행 이력 주기 재조회 (WD-1194)', () => 
     await page.getByRole('tab', { name: '실행 이력' }).click();
     await expect(page.getByRole('alert').filter({ hasText: '파이프라인을 찾을 수 없습니다' })).toBeVisible();
     await expectNoRefetch(page, () => calls);
+  });
+
+  test('목록을 받은 뒤 파이프라인이 지워져 404 가 되면 주기 재조회를 멈춘다 (WD-1194 리뷰 후속)', async ({
+    authenticatedPage: page,
+  }) => {
+    await page.clock.install();
+    await setupPipelineEditorMocks(page, 1);
+    const counts = await mockExecutions(page);
+
+    await gotoAfterFirstList(page);
+    await page.getByRole('tab', { name: '실행 이력' }).click();
+    await expect(page.getByRole('link', { name: '3', exact: true })).toBeVisible();
+    await expect.poll(() => counts.total).toBeGreaterThanOrEqual(2);
+
+    counts.notFound = true;
+    await page.clock.fastForward(30_000);
+    // 404 는 한 번 재시도한다(전역 retry) — 재시도 타이머가 걸린 뒤 앞당겨야 하므로 재시도 요청이 닿을 때까지 조금씩 흘린다
+    await expect
+      .poll(async () => {
+        await page.clock.fastForward(1_000);
+        return counts.notFoundCalls;
+      })
+      .toBeGreaterThanOrEqual(2);
+    // 받은 목록이 있어도 옛 행 대신 「찾을 수 없음」 안내를 보인다
+    await expect(page.getByRole('alert').filter({ hasText: '파이프라인을 찾을 수 없습니다' })).toBeVisible();
+    await expect(page.getByRole('link', { name: '3', exact: true })).toHaveCount(0);
+    // 그 뒤로는 30초가 몇 번 지나도 다시 읽지 않아야 한다
+    await expectNoRefetch(page, () => counts.total);
+  });
+
+  test('404 가 된 뒤 다른 탭에 갔다 돌아와도 탭 진입 재조회를 하지 않는다 (WD-1194 리뷰 후속)', async ({
+    authenticatedPage: page,
+  }) => {
+    await page.clock.install();
+    await setupPipelineEditorMocks(page, 1);
+    const counts = await mockExecutions(page);
+
+    await gotoAfterFirstList(page);
+    await page.getByRole('tab', { name: '실행 이력' }).click();
+    await expect(page.getByRole('link', { name: '3', exact: true })).toBeVisible();
+    await expect.poll(() => counts.total).toBeGreaterThanOrEqual(2);
+
+    counts.notFound = true;
+    await page.clock.fastForward(30_000);
+    await expect
+      .poll(async () => {
+        await page.clock.fastForward(1_000);
+        return counts.notFoundCalls;
+      })
+      .toBeGreaterThanOrEqual(2);
+    await page.waitForTimeout(300);
+    const before = counts.total;
+
+    await page.getByRole('tab', { name: '개요' }).click();
+    await page.getByRole('tab', { name: '실행 이력' }).click();
+    await page.waitForTimeout(300);
+    expect(counts.total).toBe(before);
   });
 });

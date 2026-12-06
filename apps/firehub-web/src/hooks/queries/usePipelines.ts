@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 
 import { pipelinesApi } from '../../api/pipelines';
+import { isNotFoundError } from '../../lib/api-error';
 import { fetchAllPages } from '../../lib/fetch-all-pages';
 import type { CreateTriggerRequest, PipelineExecutionResponse, UpdatePipelineRequest, UpdateTriggerRequest } from '../../types/pipeline';
 import { keepPreviousWithinEntity } from './keepPreviousWithinEntity';
@@ -218,6 +219,8 @@ export function useExecutions(
     // 페이지 나눔이 새 응답 전까지 보이면 잘못된 실행 id 로 이동/취소(404)할 수 있다(WD-884 리뷰 후속). queryKey[1] 이 파이프라인 id 다.
     placeholderData: keepPreviousWithinEntity(pipelineId),
     refetchInterval: (query) => {
+      // 보는 중 파이프라인이 지워져 404 면 받은 목록이 남아 있어도 멈춘다 — 다시 읽어도 같은 404(+재시도)뿐이다(WD-1194 리뷰 후속).
+      if (isNotFoundError(query.state.error)) return false;
       const data = query.state.data;
       const hasActive = data?.content.some((e: PipelineExecutionResponse) => e.status === 'PENDING' || e.status === 'RUNNING');
       if (hasActive) return 5000;
@@ -229,13 +232,15 @@ export function useExecutions(
 
   // 목록이 화면에 나타날 때(watching false→true) 바로 다시 읽는다(WD-1194) — 30초 stale 캐시로는 외부 실행이 안 보인다.
   // 처음 렌더는 기준만 잡는다(첫 조회가 이미 있다). 이미 나간 요청(페이지 이동 등)은 끊지 않는다.
+  // 404(파이프라인 없음)면 건너뛴다 — 페이지가 404 에는 「다시 시도」를 숨기므로 탭 진입 재조회도 같은 404 만 되풀이한다(WD-1194 리뷰 후속).
   const { refetch } = query;
+  const notFound = isNotFoundError(query.error);
   const prevWatchingRef = useRef(watching);
   useEffect(() => {
     const wasWatching = prevWatchingRef.current;
     prevWatchingRef.current = watching;
-    if (!wasWatching && watching && pipelineId) void refetch({ cancelRefetch: false });
-  }, [watching, pipelineId, refetch]);
+    if (!wasWatching && watching && pipelineId && !notFound) void refetch({ cancelRefetch: false });
+  }, [watching, pipelineId, notFound, refetch]);
 
   const terminalSignature = query.data
     ?.content.filter(isTerminalExecution)
