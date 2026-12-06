@@ -39,8 +39,9 @@ admin-manager 도구는 세션 사용자의 권한에 따라 자동으로 필터
 ## set_user_roles — 동작 방식
 
 `set_user_roles(userId, roleIds)` 는 교체(replace) 방식이다.
-- `roleIds: [2]` → 사용자가 역할 ID 2와 USER(기본 역할)를 갖게 됨 (그 외 기존 역할 모두 제거)
-- `roleIds: [1, 2]` → 역할 ID 1, 2를 동시에 보유
+- 역할 ID 는 테넌트마다 다르다 — 아래 `<ADMIN id>`·`<USER id>` 는 `list_roles()` 결과에서 이름으로 찾은 ID 를 뜻한다(숫자를 짐작하거나 사용자 ID 와 섞지 않는다)
+- `roleIds: [<ADMIN id>]` → 사용자가 ADMIN 과 USER(기본 역할)를 갖게 됨 (그 외 기존 역할 모두 제거)
+- `roleIds: [<USER id>, <ADMIN id>]` → USER·ADMIN 을 동시에 보유(위와 같은 결과 — USER 를 적어 의도를 분명히 한 꼴)
 - `roleIds: []` → USER(기본 역할)만 남기고 나머지 역할 제거. **파괴 작업 — agent.md Phase 2의 2턴 확인을 통과한 뒤에만 호출한다(같은 응답 안에서 확인과 호출을 함께 하지 않는다, #606)**
 
 - **USER 는 기본 역할이라 뺄 수 없다**: roleIds 에 USER 가 없어도 서버가 늘 USER 를 남긴다. USER 제거를 요청받으면 "USER 는 기본 역할이라 남는다"고 답하고, 나머지 역할만 바꾼다.
