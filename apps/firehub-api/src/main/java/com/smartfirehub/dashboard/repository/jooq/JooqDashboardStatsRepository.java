@@ -478,8 +478,8 @@ public class JooqDashboardStatsRepository implements DashboardStatsRepository {
         .where(AL_ACTION_TYPE.in("IMPORT", "CREATE").and(AL_RESOURCE.eq("dataset")))
         // 보안 등급: 조회자가 볼 수 없는 데이터셋 유래 활동은 뺀다. ON 이 아니라 WHERE 에 둔다 — ON 에 두면 숨김 행이
         // "dataset #id" 로 남아 id 가 새고, 자바 후처리면 LIMIT 500 이 볼 수 있는 행을 먼저 잘라 낸다. 데이터셋 행이
-        // 없는 이력(삭제된 데이터셋)은 D_ID 가 null 이라 기존처럼 남는다.
-        .and(D_ID.isNull().or(visible))
+        // 없는 이력(삭제된 데이터셋·숫자 아닌 resource_id)은 감춘다(WD-1184) — LIMIT 전에 걸러 볼 수 있는 행이 잘리지 않게.
+        .and(D_ID.isNotNull().and(visible))
         .orderBy(AL_ACTION_TIME.desc(), AL_ID.desc())
         .limit(500)
         .fetch(

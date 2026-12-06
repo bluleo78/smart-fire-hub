@@ -465,7 +465,7 @@ abstract class DashboardStatsRepositoryContractTest extends TenantPairContractBa
   // ---- 활동 피드 감사 이벤트 ----
 
   @Test
-  @DisplayName("피드 감사 이벤트는 데이터셋 임포트·생성만 최신순(같으면 id 내림차순)으로, 안 보이는 데이터셋은 빼고 데이터셋 없는 이력은 이름 없이 남긴다")
+  @DisplayName("피드 감사 이벤트는 데이터셋 임포트·생성만 최신순(같으면 id 내림차순)으로, 안 보이는 데이터셋과 데이터셋 행이 없는 이력(삭제·비숫자)은 뺀다")
   void datasetAuditActivities() {
     long v = dataset("-v", false);
     long h = dataset("-h", true);
@@ -473,18 +473,16 @@ abstract class DashboardStatsRepositoryContractTest extends TenantPairContractBa
         audit(tenantA, "IMPORT", "dataset", String.valueOf(v), BASE, "{\"fileName\":\"x.csv\"}");
     long vCreate = audit("CREATE", "dataset", String.valueOf(v), BASE); // 같은 시각 → id 큰 것이 먼저
     long hImport = imported(h, BASE.plusHours(1));
-    long orphan = audit("CREATE", "dataset", "999999999999", BASE.plusHours(2));
-    long nonNumeric = audit("IMPORT", "dataset", "abc", BASE.plusHours(3));
+    audit("CREATE", "dataset", "999999999999", BASE.plusHours(2));
+    audit("IMPORT", "dataset", "abc", BASE.plusHours(3));
     audit("UPDATE", "dataset", String.valueOf(v), BASE.plusHours(4)); // 임포트·생성 아님
     audit("CREATE", "dashboard", String.valueOf(v), BASE.plusHours(4)); // 데이터셋 아님(WD-464)
     long b = fx.createDataset(tenantB, fx.datasetCreator(), prefix + "-b", null);
     audit(tenantB, "IMPORT", "dataset", String.valueOf(b), BASE.plusHours(9), null);
 
     List<AuditActivityRow> visible = inA(() -> repository().findDatasetAuditActivities(rank2()));
-    assertThat(visible)
-        .extracting(AuditActivityRow::id)
-        .containsExactly(nonNumeric, orphan, vCreate, vImport);
-    assertThat(visible.get(2))
+    assertThat(visible).extracting(AuditActivityRow::id).containsExactly(vCreate, vImport);
+    assertThat(visible.get(0))
         .isEqualTo(
             new AuditActivityRow(
                 vCreate,
@@ -496,26 +494,11 @@ abstract class DashboardStatsRepositoryContractTest extends TenantPairContractBa
                 "desc-CREATE",
                 prefix + "-v",
                 v));
-    assertThat(visible.get(1))
-        .isEqualTo(
-            new AuditActivityRow(
-                orphan,
-                "CREATE",
-                "dataset",
-                "999999999999",
-                "SUCCESS",
-                BASE.plusHours(2),
-                "desc-CREATE",
-                null,
-                null));
-    assertThat(visible.get(0).datasetId()).isNull();
 
     assertThat(inA(() -> repository().findDatasetAuditActivities(ALL)))
         .extracting(AuditActivityRow::id)
-        .containsExactly(nonNumeric, orphan, hImport, vCreate, vImport);
-    assertThat(inA(() -> repository().findDatasetAuditActivities(none())))
-        .extracting(AuditActivityRow::id)
-        .containsExactly(nonNumeric, orphan);
+        .containsExactly(hImport, vCreate, vImport);
+    assertThat(inA(() -> repository().findDatasetAuditActivities(none()))).isEmpty();
     assertThat(inB(() -> repository().findDatasetAuditActivities(ALL)))
         .extracting(AuditActivityRow::datasetName)
         .containsExactly(prefix + "-b");

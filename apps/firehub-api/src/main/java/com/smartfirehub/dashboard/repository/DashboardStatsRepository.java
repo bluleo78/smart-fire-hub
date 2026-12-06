@@ -47,7 +47,7 @@ public interface DashboardStatsRepository {
       LocalDateTime completedAt,
       LocalDateTime startedAt) {}
 
-  /** 활동 피드용 감사 로그 한 건 — 데이터셋 행이 없으면(삭제된 데이터셋) datasetName·datasetId 가 null 이다. */
+  /** 활동 피드용 감사 로그 한 건 — 데이터셋이 있고 볼 수 있는 이력만 담기므로 datasetName·datasetId 는 null 이 아니다(WD-1184). */
   record AuditActivityRow(
       Long id,
       String actionType,
@@ -142,6 +142,8 @@ public interface DashboardStatsRepository {
    * 피드용 데이터셋 감사 이벤트(임포트·생성, 최대 500건, 최신순).
    *
    * <p>분석 대시보드 생성(CREATE·dashboard) 행은 싣지 않는다(WD-464) — 서비스 주석 참고.
+   *
+   * <p>데이터셋이 있고 볼 수 있는 이력만 돌려준다 — 이름·id 는 null 이 아니다(WD-1184).
    */
   List<AuditActivityRow> findDatasetAuditActivities(DatasetVisibility visibility);
 }
