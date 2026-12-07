@@ -5,7 +5,7 @@ import { createAdminUserDetail, createRole } from '../../factories/auth.factory'
 import { setupRoleDetailMocks, setupUserDetailMocks } from '../../fixtures/admin.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
-import { pausePermissionsQuery } from '../../fixtures/permissions-offline.fixture';
+import { pausePermissionsQuery, setBrowserOnline } from '../../fixtures/permissions-offline.fixture';
 
 /**
  * WD-1238: 관리 상세 화면(사용자·역할 상세)이 권한을 모르는 채 첫 렌더 값으로 역할 할당·권한 편집 가능 여부를 고정하던 결함.
@@ -116,17 +116,73 @@ test.describe('관리 상세 — 권한 조회 오프라인 멈춤 (WD-1238)', (
     });
     await page.goto('/admin/users/1');
 
-    await expect(page.getByTestId('detail-permission-error')).toBeVisible({ timeout: 15_000 });
+    const retry = page.getByTestId('detail-permission-error').getByRole('button', { name: '다시 시도' });
+    // 요청이 멎어 「다시 시도」가 켜진 때를 기준점으로 삼는다
+    await expect(retry).toBeEnabled({ timeout: 15_000 });
     await expect(page.getByRole('checkbox', { name: /EDITOR/ })).toHaveCount(0);
-    // 실패 뒤 요청이 끝없이 이어지지 않는다 — 처음 조회(재시도 1회 포함)와 게이트 마운트 때의 다시 부르기뿐이다.
+    // 실패 뒤 요청이 끝없이 이어지지 않는다 — 요청 수가 멎은 뒤(두 번 읽어 같을 때) 더 늘지 않는다.
     // 예전에는 가드 골격 ↔ 화면이 번갈아 그려지며 몇 초 만에 수십 번 요청했다. 끝없음은 시간을 두고서만 볼 수 있다.
+    let last = -1;
+    await expect
+      .poll(
+        () => {
+          const same = hits === last;
+          last = hits;
+          return same;
+        },
+        { intervals: [300] },
+      )
+      .toBe(true);
+    const settled = hits;
     await page.waitForTimeout(1500);
-    expect(hits).toBeLessThanOrEqual(4);
+    expect(hits).toBe(settled);
 
     fail = false;
-    await page.getByTestId('detail-permission-error').getByRole('button', { name: '다시 시도' }).click();
+    await retry.click();
     await expect(page.getByRole('checkbox', { name: /EDITOR/ })).toBeEnabled();
     await expect(page.getByRole('button', { name: '역할 저장' })).toBeVisible();
+    await expect(page.getByTestId('detail-permission-error')).toHaveCount(0);
+  });
+
+  test('사용자 상세 — 다시 시도가 도는 동안 버튼이 꺼지고, 또 실패하면 다시 켜진다', async ({ authenticatedPage: page }) => {
+    await setupAdminUserDetail(page);
+    // 「다시 시도」 요청만 붙잡았다가 다시 실패시킨다
+    let holdNext = false;
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route('**/api/v1/auth/me/permissions', async (route) => {
+      if (holdNext) await held;
+      await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ message: 'boom' }) });
+    });
+    await page.goto('/admin/users/1');
+    const banner = page.getByTestId('detail-permission-error');
+    await expect(banner.getByRole('button', { name: '다시 시도' })).toBeEnabled({ timeout: 15_000 });
+
+    holdNext = true;
+    await banner.getByRole('button', { name: '다시 시도' }).click();
+    await expect(banner.getByRole('button', { name: '다시 불러오는 중…' })).toBeDisabled();
+
+    release();
+    await expect(banner.getByRole('button', { name: '다시 시도' })).toBeEnabled({ timeout: 15_000 });
+    await expect(page.getByRole('checkbox', { name: /EDITOR/ })).toHaveCount(0);
+  });
+
+  test('사용자 상세 — 실패 뒤 오프라인에서 다시 부르면 실패 안내 대신 연결 대기 안내를 보인다', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupAdminUserDetail(page);
+    await page.route('**/api/v1/auth/me/permissions', async (route) => {
+      await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ message: 'boom' }) });
+    });
+    await page.goto('/admin/users/1');
+    const retry = page.getByTestId('detail-permission-error').getByRole('button', { name: '다시 시도' });
+    await expect(retry).toBeEnabled({ timeout: 15_000 });
+
+    await setBrowserOnline(page, false);
+    await retry.click();
+    await expect(page.getByTestId('detail-permission-offline')).toBeVisible();
     await expect(page.getByTestId('detail-permission-error')).toHaveCount(0);
   });
 });

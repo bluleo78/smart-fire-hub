@@ -13,11 +13,8 @@ import { PERMISSIONS_OFFLINE_MESSAGE } from '@/hooks/useOnlineStatus';
  * 역할 할당·권한 편집 여부를 고정하므로, 그 상태로 그리면 권한을 받은 뒤에도 이유 없는 읽기 전용에 남는다.
  */
 export function PermissionsReadyGate({ children }: { children: ReactNode }) {
-  const { isLoading, isOfflinePaused, isFailedUnknown, refetch } = useMyPermissions();
-  // 한 번도 받지 못한 채 실패: 다시 부르는 동안에도 안내를 유지한다(받으면 상세가 처음 마운트된다)
-  if (isFailedUnknown) {
-    return <PermissionsLoadErrorBanner onRetry={() => void refetch()} data-testid="detail-permission-error" />;
-  }
+  const { isLoading, isOfflinePaused, isFailedUnknown, isFetchPending, refetch } = useMyPermissions();
+  // 오프라인 멈춤을 먼저 본다 — 실패 뒤 오프라인에서 다시 부르면 실패 안내가 아니라 연결 대기 안내(WD-1234)가 맞다
   if (isLoading && isOfflinePaused) {
     return (
       <div className="flex justify-center py-12">
@@ -27,6 +24,16 @@ export function PermissionsReadyGate({ children }: { children: ReactNode }) {
           data-testid="detail-permission-offline"
         />
       </div>
+    );
+  }
+  // 한 번도 받지 못한 채 실패: 다시 부르는 동안에도 안내를 유지한다(받으면 상세가 처음 마운트된다)
+  if (isFailedUnknown) {
+    return (
+      <PermissionsLoadErrorBanner
+        onRetry={() => void refetch()}
+        retrying={isFetchPending}
+        data-testid="detail-permission-error"
+      />
     );
   }
   // 온라인 로딩은 가드 골격이 먼저 받는다 — 가드 밖에서 쓰일 때의 방어선

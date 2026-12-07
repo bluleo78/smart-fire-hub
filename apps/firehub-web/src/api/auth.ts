@@ -4,6 +4,9 @@ import type { LoginRequest, SignupRequest, TokenResponse, UserResponse } from '.
 import type { MembershipResponse } from '../types/tenant';
 import { client, postRefresh } from './client';
 
+/** 내 권한 조회 제한 시간 — 넘으면 실패로 보고 다시 시도를 준다 */
+export const MY_PERMISSIONS_TIMEOUT_MS = 15_000;
+
 export const authApi = {
   signup: (data: SignupRequest) => client.post<UserResponse>('/auth/signup', data),
   login: (data: LoginRequest) => client.post<TokenResponse>('/auth/login', data),
@@ -39,5 +42,7 @@ export const authApi = {
   /** 공개 가입 열림 여부 — 사용자 0명일 때만 true(WD-2). 로그인 전 화면이 부른다. */
   signupStatus: () => client.get<{ open: boolean }>('/auth/signup-status'),
   /** 내 권한 코드 목록(현재 테넌트). '멤버 추가' 버튼 노출(user:write)·역할 선택(role:assign) 판단용. */
-  myPermissions: () => client.get<string[]>('/auth/me/permissions'),
+  // timeout: 응답 없이 매달린 요청이 「다시 불러오는 중…」(꺼진 다시 시도)을 영영 붙잡지 않게 끊는다(WD-1238 리뷰 후속).
+  // 끊기면 실패로 끝나 다시 시도가 다시 켜진다.
+  myPermissions: () => client.get<string[]>('/auth/me/permissions', { timeout: MY_PERMISSIONS_TIMEOUT_MS }),
 };

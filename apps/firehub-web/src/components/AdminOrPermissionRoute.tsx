@@ -22,9 +22,12 @@ const SCREEN_FORBIDDEN_MESSAGE = '이 화면을 볼 권한이 없습니다. 관�
  */
 export function PermissionsLoadErrorBanner({
   onRetry,
+  retrying = false,
   'data-testid': testId,
 }: {
   onRetry: () => void;
+  /** 다시 부르는 중 — 버튼을 끄고 문구를 바꿔 도는지 보이게 하고, 연타로 요청을 취소·재시작하지 않게 한다(WD-1238 리뷰 후속) */
+  retrying?: boolean;
   'data-testid': string;
 }) {
   return (
@@ -35,8 +38,8 @@ export function PermissionsLoadErrorBanner({
         className="max-w-md"
         data-testid={testId}
         actions={
-          <Button size="sm" variant="outline" onClick={onRetry}>
-            다시 시도
+          <Button size="sm" variant="outline" onClick={onRetry} disabled={retrying}>
+            {retrying ? '다시 불러오는 중…' : '다시 시도'}
           </Button>
         }
       >
@@ -68,6 +71,7 @@ export function AdminOrPermissionRoute({ permission }: { permission: string }) {
     isOfflinePaused,
     isError: permError,
     isFailedUnknown,
+    isFetchPending,
     refetch,
   } = useMyPermissions();
   // 권한 조회가 한 번도 성공하지 못한 채 실패했으면 ADMIN 은 다시 부르는 동안에도 골격으로 내리지 않는다(WD-1238).
@@ -97,7 +101,13 @@ export function AdminOrPermissionRoute({ permission }: { permission: string }) {
     );
   }
   if (!isAdmin && permError) {
-    return <PermissionsLoadErrorBanner onRetry={() => void refetch()} data-testid="screen-permission-error" />;
+    return (
+      <PermissionsLoadErrorBanner
+        onRetry={() => void refetch()}
+        retrying={isFetchPending}
+        data-testid="screen-permission-error"
+      />
+    );
   }
   if (!isAdmin && !permissions.has(permission)) {
     return (
