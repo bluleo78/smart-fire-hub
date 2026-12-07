@@ -52,6 +52,7 @@ import { AccountDisabledBadge } from './components/AccountDisabledBadge';
 import { MemberDangerZone } from './components/MemberDangerZone';
 import { isSystemUserRole, memberLockReason, roleLockReason } from './components/memberLockReason';
 import { WorkspaceOwnerCard } from './components/WorkspaceOwnerCard';
+import { PermissionsReadyGate } from './PermissionsReadyGate';
 
 /** 들어올 때 사용자가 없거나(코드 없는 404) 주소의 id 가 잘못됐을 때의 화면 안 안내 (WD-581) */
 const USER_NOT_FOUND_MESSAGE = '사용자를 찾을 수 없습니다.';
@@ -63,7 +64,11 @@ const USER_NOT_FOUND_MESSAGE = '사용자를 찾을 수 없습니다.';
  */
 export default function UserDetailPage() {
   const { id } = useParams<{ id: string }>();
-  return <UserDetailView key={id} />;
+  return (
+    <PermissionsReadyGate>
+      <UserDetailView key={id} />
+    </PermissionsReadyGate>
+  );
 }
 
 function UserDetailView() {
@@ -79,12 +84,12 @@ function UserDetailView() {
   const { user: currentUser, isAdmin: isCallerAdmin } = useAuth();
   // 화면 안 조작은 서버가 막는 권한 코드로만 노출한다(WD-121) — 서버에 관리자 우회가 없으므로 역할 이름은 보지 않는다.
   // 정지/재활성·멤버 제거 = user:write, 역할 할당 = role:assign(+ 고를 역할 목록 GET /roles = role:read).
-  // 라우트 가드가 권한 조회를 끝낸 뒤에만 이 화면을 그리므로 여기서는 로딩을 따로 기다리지 않는다.
+  // 바깥 PermissionsReadyGate 가 권한을 안 뒤에만 그린다(ADMIN 은 가드가 멈춤 중에도 들이므로 — WD-1238).
   const { permissions } = useMyPermissions();
   const canWriteUser = permissions.has('user:write');
   // 역할 할당 가능 여부는 화면에 들어온 시점 값으로 고정한다 — 아래 조회 effect 가 이 값에 걸려 있어, 백그라운드 권한
   // 재조회로 값이 바뀌면 사용자 정보를 다시 읽으며 고르던 체크박스가 초기화된다. 바뀐 권한은 다음 진입부터 반영되고,
-  // 그 사이에도 최종 판정은 서버가 한다. (라우트 가드가 권한 조회를 마친 뒤 그리므로 첫 렌더 값이 곧 확정값이다.)
+  // 그 사이에도 최종 판정은 서버가 한다. (PermissionsReadyGate 가 권한을 안 뒤에 그리므로 첫 렌더 값이 곧 확정값이다 — WD-1238.)
   const [canAssignRoles] = useState(() => permissions.has('role:assign') && permissions.has('role:read'));
   const [user, setUser] = useState<UserDetailResponse | null>(null);
   const [allRoles, setAllRoles] = useState<RoleResponse[]>([]);

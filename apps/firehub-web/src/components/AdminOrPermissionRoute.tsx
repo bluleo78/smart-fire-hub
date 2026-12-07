@@ -17,6 +17,36 @@ import { PageTitleOverride } from './PageTitleSync';
 const SCREEN_FORBIDDEN_MESSAGE = '이 화면을 볼 권한이 없습니다. 관리자에게 권한을 요청하세요.';
 
 /**
+ * 권한 조회 실패 안내 — 「권한 없음」이 아니라 불러오기 실패로 알리고 다시 시도를 준다.
+ * 라우트 가드(비 ADMIN)와 관리 상세의 PermissionsReadyGate(ADMIN, WD-1238)가 같은 문구·모양을 쓰도록 한곳에 둔다.
+ */
+export function PermissionsLoadErrorBanner({
+  onRetry,
+  'data-testid': testId,
+}: {
+  onRetry: () => void;
+  'data-testid': string;
+}) {
+  return (
+    <div className="flex justify-center py-12">
+      <InlineBanner
+        variant="warning"
+        icon={<AlertTriangle />}
+        className="max-w-md"
+        data-testid={testId}
+        actions={
+          <Button size="sm" variant="outline" onClick={onRetry}>
+            다시 시도
+          </Button>
+        }
+      >
+        권한 정보를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.
+      </InlineBanner>
+    </div>
+  );
+}
+
+/**
  * ADMIN 이거나 지정 권한 보유자만 화면을 연다(스펙 §5-1, WD-121).
  *
  * 관리 화면은 예전에 역할 이름(ADMIN)만 봐서, 역할에 user:read·role:read 등을 줘도 웹에서는 아무 효과가 없었다.
@@ -32,7 +62,17 @@ const SCREEN_FORBIDDEN_MESSAGE = '이 화면을 볼 권한이 없습니다. 관�
  */
 export function AdminOrPermissionRoute({ permission }: { permission: string }) {
   const { isAdmin, isLoading } = useAuth();
-  const { permissions, isLoading: permLoading, isOfflinePaused, isError: permError, refetch } = useMyPermissions();
+  const {
+    permissions,
+    isLoading: permLoading,
+    isOfflinePaused,
+    isError: permError,
+    isFailedUnknown,
+    refetch,
+  } = useMyPermissions();
+  // 권한 조회가 한 번도 성공하지 못한 채 실패했으면 ADMIN 은 다시 부르는 동안에도 골격으로 내리지 않는다(WD-1238).
+  // 내리면 화면이 마운트될 때마다 다시 부른 조회가 pending 이 되어 골격 ↔ 화면이 번갈아 그려지며 요청이 끝없이 이어졌다.
+  if (!isLoading && isAdmin && isFailedUnknown) return <Outlet />;
   // 권한 조회가 오프라인으로 멈춘 동안(WD-1234): ADMIN 은 진입 판정에 권한 코드가 필요 없어 열고, 그 밖은 연결 대기 안내를 보인다.
   // 인증(isLoading) 로딩 중에는 신원을 모르므로 이 분기를 타지 않고 골격으로 둔다.
   if (!isLoading && permLoading && isOfflinePaused) {
@@ -57,23 +97,7 @@ export function AdminOrPermissionRoute({ permission }: { permission: string }) {
     );
   }
   if (!isAdmin && permError) {
-    return (
-      <div className="flex justify-center py-12">
-        <InlineBanner
-          variant="warning"
-          icon={<AlertTriangle />}
-          className="max-w-md"
-          data-testid="screen-permission-error"
-          actions={
-            <Button size="sm" variant="outline" onClick={() => void refetch()}>
-              다시 시도
-            </Button>
-          }
-        >
-          권한 정보를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.
-        </InlineBanner>
-      </div>
-    );
+    return <PermissionsLoadErrorBanner onRetry={() => void refetch()} data-testid="screen-permission-error" />;
   }
   if (!isAdmin && !permissions.has(permission)) {
     return (

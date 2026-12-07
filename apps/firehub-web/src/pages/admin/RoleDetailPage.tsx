@@ -52,6 +52,7 @@ import type { ErrorResponse } from '../../types/auth';
 import type { RoleDetailResponse } from '../../types/role';
 import type { PermissionResponse } from '../../types/role';
 import { RoleClearanceCard } from './components/RoleClearanceCard';
+import { PermissionsReadyGate } from './PermissionsReadyGate';
 
 /**
  * 읽기 범위 안내를 붙일 권한. WD-29 이후 Python 스텝은 우회가 아니라 실행 주체 열람 등급 안에서만 읽으므로
@@ -71,7 +72,11 @@ const ROLE_NOT_FOUND_MESSAGE = '역할을 찾을 수 없습니다. 이미 삭제
  */
 export default function RoleDetailPage() {
   const { id } = useParams<{ id: string }>();
-  return <RoleDetailView key={id} />;
+  return (
+    <PermissionsReadyGate>
+      <RoleDetailView key={id} />
+    </PermissionsReadyGate>
+  );
 }
 
 function RoleDetailView() {
@@ -83,13 +88,13 @@ function RoleDetailView() {
   const roleId = parseRouteId(id);
   // 화면 안 조작은 서버가 막는 권한 코드로만 노출한다(WD-121) — 서버에 관리자 우회가 없으므로 역할 이름은 보지 않는다.
   // 이름·설명·권한·열람 등급 저장 = role:write. 권한 체크박스에 쓸 전체 권한 목록(GET /permissions)은 permission:read.
-  // 라우트 가드가 권한 조회를 끝낸 뒤에만 이 화면을 그리므로 여기서는 로딩을 따로 기다리지 않는다.
+  // 바깥 PermissionsReadyGate 가 권한을 안 뒤에만 그린다(ADMIN 은 가드가 멈춤 중에도 들이므로 — WD-1238).
   const { permissions: myPermissions } = useMyPermissions();
   const { isAdmin: isCallerAdmin } = useAuth();
   const canWriteRole = myPermissions.has('role:write');
   // 전체 목록 조회 여부는 화면에 들어온 시점 값으로 고정한다 — 아래 조회 effect 가 이 값에 걸려 있어, 백그라운드 권한
   // 재조회로 값이 바뀌면 역할을 다시 읽으며 form.reset 으로 입력 중인 이름·설명과 체크가 지워진다. 바뀐 권한은 다음 진입부터
-  // 반영된다. (라우트 가드가 권한 조회를 마친 뒤 그리므로 첫 렌더 값이 곧 확정값이다.)
+  // 반영된다. (PermissionsReadyGate 가 권한을 안 뒤에 그리므로 첫 렌더 값이 곧 확정값이다 — WD-1238.)
   const [canReadCatalog] = useState(() => myPermissions.has('permission:read'));
   // 전체 목록이 없으면 빠진 권한을 보여 줄 수 없어 고를 수도 없다 — 권한 편집은 목록까지 읽을 수 있을 때만.
   const canEditPermissions = canWriteRole && canReadCatalog;
