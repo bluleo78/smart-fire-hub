@@ -342,8 +342,8 @@ public class AnalyticsQueryExecutionService {
           // 사용자 SQL 이 돌아오면 바로 푼다(WD-1245) — 이후 ROLLBACK/RELEASE·메타데이터 감지에 뒤늦은 취소 신호가 닿지 않게 한다.
           runRegistry.unbindCurrent();
         } catch (Exception fetchEx) {
-          // 던졌어도 같다 — geometry 재시도·ROLLBACK TO SAVEPOINT 전에 푼다. 재시도 SQL 은 다시 묶지 않는다(짧은 메타데이터 감지 +
-          // 같은 SQL 재실행이고, 아래에서 취소 확인을 먼저 한다).
+          // 던졌어도 같다 — geometry 재시도·ROLLBACK TO SAVEPOINT 전에 푼다. 재시도 SQL 은 fetchCancellable 이 다시
+          // 묶는다.
           runRegistry.unbindCurrent();
           // 취소로 끝난 실행은 geometry 재시도를 하지 않는다 — 재시도하면 취소된 쿼리가 다시 돈다(WD-1245). 바깥 catch 가 취소 응답을 만든다.
           if (runRegistry.isCurrentCancelled()) {
@@ -374,7 +374,7 @@ public class AnalyticsQueryExecutionService {
           if (!SqlLexicalMask.hasTopLevelRowLimit(cleanSql)) {
             wrappedSql = wrappedSql + "\nLIMIT " + fetchLimit; // 판정용 +1 행(WD-454)
           }
-          result = AdhocSqlStatements.fetch(dsl, wrappedSql, fetchLimit);
+          result = fetchCancellable(wrappedSql, fetchLimit);
         }
 
         // 행을 컬럼 이름 키 Map 으로 담으므로 JOIN 의 id·region 처럼 이름이 겹치면 앞 값이 덮인다(WD-85).
@@ -397,7 +397,7 @@ public class AnalyticsQueryExecutionService {
           if (!SqlLexicalMask.hasTopLevelRowLimit(cleanSql)) {
             wrappedSql = wrappedSql + "\nLIMIT " + fetchLimit; // 판정용 +1 행(WD-454)
           }
-          result = AdhocSqlStatements.fetch(dsl, wrappedSql, fetchLimit);
+          result = fetchCancellable(wrappedSql, fetchLimit);
         }
 
         long executionTimeMs = System.currentTimeMillis() - startTime;
@@ -756,6 +756,22 @@ public class AnalyticsQueryExecutionService {
       columns.set(i, new ColumnMeta(unique.get(i), columns.get(i).isGeometry()));
     }
     return columns;
+  }
+
+  /**
+   * GeoJSON 으로 감싼 재실행 SQL 을 취소 가능하게 돌린다(WD-1245 리뷰 후속) — 사용자 SQL 과 같은 무게로 다시 도는 문장이라 취소 등록부에 다시 묶고,
+   * 묶은 뒤 이미 취소됐으면 돌리지 않는다. 문장이 돌아오거나 던지면 바로 푼다(뒤의 ROLLBACK/RELEASE 에 취소 신호가 닿지 않게).
+   */
+  private org.jooq.Result<?> fetchCancellable(String sql, int fetchLimit) {
+    dsl.connection(c -> runRegistry.bindCurrent(c));
+    try {
+      if (runRegistry.isCurrentCancelled()) {
+        throw new IllegalStateException(AnalyticsQueryRunRegistry.CANCELLED_MESSAGE);
+      }
+      return AdhocSqlStatements.fetch(dsl, sql, fetchLimit);
+    } finally {
+      runRegistry.unbindCurrent();
+    }
   }
 
   /**
