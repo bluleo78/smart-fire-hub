@@ -64,7 +64,7 @@ export function useMyPermissions() {
     isFetchPending: query.fetchStatus !== 'idle',
     // isFailedUnknown = 「권한을 한 번도 받지 못한 채 조회가 실패한 적이 있음」(WD-1238). 받은 적 없는 쿼리는 다시 부르면
     // isPending 으로 돌아가 isLoading·isError 만으로는 「처음 기다림」과 「실패 뒤 다시 부르는 중」을 가를 수 없다.
-    // 가드는 이 값으로 ADMIN 을 골격으로 내리지 않고, 관리 상세는 빈 권한으로 그리지 않고 실패 안내를 유지한다.
+    // 가드는 이 값으로 ADMIN 도 골격으로 내리지 않고 화면 대신 실패 안내·다시 시도를 보인다(WD-1240).
     isFailedUnknown: enabled && query.data === undefined && query.errorUpdatedAt > 0,
     refetch: query.refetch,
   };

@@ -88,3 +88,24 @@ export async function pausePermissionsQuery(
     },
   };
 }
+
+/**
+ * 권한 조회를 「받은 적 없이 실패 → 다시 시도 뒤 성공」으로 모킹한다(WD-1238·WD-1240).
+ * 반환한 succeed() 를 부르기 전까지는 500, 그 뒤부터 granted 를 200 으로 준다.
+ * react-query 의 자동 재시도 횟수가 정해져 있지 않아 횟수 기반(mockFailThenSucceed) 대신 플래그로 전환한다.
+ */
+export async function mockPermissionsFailThenSucceed(page: Page, granted: string[]) {
+  let fail = true;
+  await page.route('**/api/v1/auth/me/permissions', async (route) => {
+    if (fail) {
+      await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ message: 'boom' }) });
+      return;
+    }
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(granted) });
+  });
+  return {
+    succeed: () => {
+      fail = false;
+    },
+  };
+}

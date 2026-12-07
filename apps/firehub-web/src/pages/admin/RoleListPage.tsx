@@ -107,7 +107,7 @@ export default function RoleListPage() {
   const navigate = useNavigate();
   // 역할 추가(POST /roles) = role:write, 삭제(DELETE /roles/{id}) = role:delete — 서버가 막는 진입점은 숨긴다(WD-121).
   // 서버에 관리자 우회가 없으므로(ADMIN 역할이 권한을 가짐) 권한 코드만 본다. 권한은 렌더마다 읽는다 —
-  // 가드는 오프라인 멈춤·조회 실패 때 ADMIN 을 권한을 모르는 채 들이므로(WD-1234) 첫 렌더 값을 고정하지 않는다(WD-1238).
+  // 가드는 오프라인 멈춤 때 ADMIN 을 권한을 모르는 채 들이므로(WD-1234) 첫 렌더 값을 고정하지 않는다(WD-1238).
   const { permissions } = useMyPermissions();
   const canWriteRole = permissions.has('role:write');
   const canDeleteRole = permissions.has('role:delete');

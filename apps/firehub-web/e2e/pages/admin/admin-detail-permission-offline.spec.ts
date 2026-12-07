@@ -5,7 +5,11 @@ import { createAdminUserDetail, createRole } from '../../factories/auth.factory'
 import { setupRoleDetailMocks, setupUserDetailMocks } from '../../fixtures/admin.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
-import { pausePermissionsQuery, setBrowserOnline } from '../../fixtures/permissions-offline.fixture';
+import {
+  mockPermissionsFailThenSucceed,
+  pausePermissionsQuery,
+  setBrowserOnline,
+} from '../../fixtures/permissions-offline.fixture';
 
 /**
  * WD-1238: 관리 상세 화면(사용자·역할 상세)이 권한을 모르는 채 첫 렌더 값으로 역할 할당·권한 편집 가능 여부를 고정하던 결함.
@@ -13,6 +17,7 @@ import { pausePermissionsQuery, setBrowserOnline } from '../../fixtures/permissi
  * - 멈춘 동안에는 연결 대기 안내를 보이고, 연결되어 권한을 받으면 역할 할당이 켜진다.
  * - 온라인이라도 권한 응답이 늦으면 골격을 보인 뒤 받은 권한으로 그린다.
  * - 권한 조회가 실패하면(ADMIN) 빈 권한으로 그리지 않고 다시 시도를 준다. 다시 받으면 역할 할당이 켜진다.
+ * WD-1240: 이 실패 안내는 상세 게이트가 아니라 라우트 가드가 보인다(testid screen-permission-error·screen-permission-offline).
  */
 const GRANTED = ['user:read', 'user:write', 'role:read', 'role:assign'];
 
@@ -101,22 +106,15 @@ test.describe('관리 상세 — 권한 조회 오프라인 멈춤 (WD-1238)', (
     authenticatedPage: page,
   }) => {
     await setupAdminUserDetail(page);
-    // 처음 요청들(재시도 포함)은 500, 「다시 시도」를 누른 뒤부터 권한을 준다
-    let fail = true;
-    await page.route('**/api/v1/auth/me/permissions', async (route) => {
-      if (fail) {
-        await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ message: 'boom' }) });
-        return;
-      }
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(GRANTED) });
-    });
+    // 처음 요청들(재시도 포함)은 500, 「다시 시도」를 누르기 전에 succeed() 로 권한을 준다
+    const permissionsMock = await mockPermissionsFailThenSucceed(page, GRANTED);
     let hits = 0;
     page.on('request', (r) => {
       if (r.url().includes('/api/v1/auth/me/permissions')) hits += 1;
     });
     await page.goto('/admin/users/1');
 
-    const retry = page.getByTestId('detail-permission-error').getByRole('button', { name: '다시 시도' });
+    const retry = page.getByTestId('screen-permission-error').getByRole('button', { name: '다시 시도' });
     // 요청이 멎어 「다시 시도」가 켜진 때를 기준점으로 삼는다
     await expect(retry).toBeEnabled({ timeout: 15_000 });
     await expect(page.getByRole('checkbox', { name: /EDITOR/ })).toHaveCount(0);
@@ -137,11 +135,11 @@ test.describe('관리 상세 — 권한 조회 오프라인 멈춤 (WD-1238)', (
     await page.waitForTimeout(1500);
     expect(hits).toBe(settled);
 
-    fail = false;
+    permissionsMock.succeed();
     await retry.click();
     await expect(page.getByRole('checkbox', { name: /EDITOR/ })).toBeEnabled();
     await expect(page.getByRole('button', { name: '역할 저장' })).toBeVisible();
-    await expect(page.getByTestId('detail-permission-error')).toHaveCount(0);
+    await expect(page.getByTestId('screen-permission-error')).toHaveCount(0);
   });
 
   test('사용자 상세 — 다시 시도가 도는 동안 버튼이 꺼지고, 또 실패하면 다시 켜진다', async ({ authenticatedPage: page }) => {
@@ -157,7 +155,7 @@ test.describe('관리 상세 — 권한 조회 오프라인 멈춤 (WD-1238)', (
       await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ message: 'boom' }) });
     });
     await page.goto('/admin/users/1');
-    const banner = page.getByTestId('detail-permission-error');
+    const banner = page.getByTestId('screen-permission-error');
     await expect(banner.getByRole('button', { name: '다시 시도' })).toBeEnabled({ timeout: 15_000 });
 
     holdNext = true;
@@ -177,12 +175,12 @@ test.describe('관리 상세 — 권한 조회 오프라인 멈춤 (WD-1238)', (
       await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ message: 'boom' }) });
     });
     await page.goto('/admin/users/1');
-    const retry = page.getByTestId('detail-permission-error').getByRole('button', { name: '다시 시도' });
+    const retry = page.getByTestId('screen-permission-error').getByRole('button', { name: '다시 시도' });
     await expect(retry).toBeEnabled({ timeout: 15_000 });
 
     await setBrowserOnline(page, false);
     await retry.click();
-    await expect(page.getByTestId('detail-permission-offline')).toBeVisible();
-    await expect(page.getByTestId('detail-permission-error')).toHaveCount(0);
+    await expect(page.getByTestId('screen-permission-offline')).toBeVisible();
+    await expect(page.getByTestId('screen-permission-error')).toHaveCount(0);
   });
 });
