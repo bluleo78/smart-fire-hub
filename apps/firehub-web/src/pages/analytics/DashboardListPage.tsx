@@ -545,6 +545,13 @@ export default function DashboardListPage() {
   const size = 10;
 
   const sharedOnly = tab === 'shared';
+  // 빈 상태의 「새 대시보드 만들기」 — 탭마다 같은 버튼을 한 곳에서 그린다(WD-1236 공유됨 안내와 함께 쓰임).
+  const createDashboardButton = (
+    <Button size="sm" variant="outline" onClick={() => setCreateOpen(true)}>
+      <Plus className="h-4 w-4" />
+      새 대시보드 만들기
+    </Button>
+  );
   // 「내 대시보드」 탭은 내가 만든 대시보드만 — 필터 없이 부르면 서버가 남의 공유 대시보드까지 섞어 준다(WD-328). 「공유됨」은 sharedOnly 그대로.
   const mineOnly = tab === 'mine';
 
@@ -802,17 +809,21 @@ export default function DashboardListPage() {
                     ) : (
                       <TableEmptyRow
                         colSpan={5}
-                        message="대시보드가 없습니다."
+                        // WD-1236: 「공유됨」 탭이 비었을 때 「대시보드가 없습니다.」 만 보이면 내 대시보드가 없는 것으로 오해되므로 탭 맥락을 문구에 담는다.
+                        message={sharedOnly ? '공유된 대시보드가 없습니다.' : '대시보드가 없습니다.'}
                         resetFocusRef={searchInputRef}
                         searchKeyword={search || undefined}
                         onResetSearch={search ? () => { setSearch(''); setPage(0); } : undefined}
+                        // WD-1236: 「공유됨」 0건은 어떻게 하면 채워지는지 한 줄 안내를 버튼 위에 더한다. 검색 0건에서는 붙이지 않는다.
                         emptyAction={
-                          !search ? (
-                            <Button size="sm" variant="outline" onClick={() => setCreateOpen(true)}>
-                              <Plus className="h-4 w-4" />
-                              새 대시보드 만들기
-                            </Button>
-                          ) : undefined
+                          search ? undefined : sharedOnly ? (
+                            <div className="flex flex-col items-center gap-3">
+                              <p className="text-xs">대시보드를 만들 때나 설정에서 「공개 대시보드」를 켜면 여기에 표시됩니다.</p>
+                              {createDashboardButton}
+                            </div>
+                          ) : (
+                            createDashboardButton
+                          )
                         }
                       />
                     )}
