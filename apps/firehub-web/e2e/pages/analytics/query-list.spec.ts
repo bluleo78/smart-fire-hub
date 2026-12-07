@@ -1,3 +1,5 @@
+import type { Page } from '@playwright/test';
+
 import {
   createDeleteImpact,
   createQueryResult,
@@ -1159,4 +1161,95 @@ test.describe('WD-890 클릭 영역 32px', () => {
       expect(headBox!.width, '작업 열 머리 폭').toBeGreaterThanOrEqual(104);
     });
   }
+});
+
+/**
+ * WD-1241: 폴더 필터만 걸린 0건은 「저장된 쿼리가 없습니다.」 가 아니라 폴더 맥락 문구를 보인다.
+ * 검색어가 함께 걸리면 기존 검색 0건 안내를 유지한다.
+ */
+test.describe('폴더 필터 0건 빈 상태 (WD-1241)', () => {
+  /** 목록 1건·폴더 3개로 진입한 뒤 목록 응답을 0건으로 바꿔 두고, 그 뒤 목록 요청을 잡는 capture 를 돌려준다 */
+  async function enterThenEmpty(page: Page) {
+    await mockApi(
+      page,
+      'GET',
+      '/api/v1/analytics/queries',
+      createPageResponse([createSavedQueryListItem({ id: 1, folder: '매출' })]),
+    );
+    await mockApi(page, 'GET', '/api/v1/analytics/queries/folders', ['매출', '분석', '보고서']);
+    await page.goto('/analytics/queries');
+    await expect(page.getByRole('heading', { name: '저장된 쿼리' })).toBeVisible();
+    return mockApi(page, 'GET', '/api/v1/analytics/queries', createPageResponse([]), { capture: true });
+  }
+
+  async function pickFolder(page: Page, name: string) {
+    await page.getByRole('combobox', { name: '폴더 필터' }).click();
+    await page.getByRole('option', { name }).click();
+  }
+
+  test('폴더만 걸려 0건이면 폴더 맥락 문구를 보인다 (WD-1241)', async ({ authenticatedPage: page }) => {
+    const capture = await enterThenEmpty(page);
+    await pickFolder(page, '분석');
+    // 폴더를 고르면 folder 파라미터를 실어 다시 부른다 — 그 응답(0건)이 폴더 문구로 그려진다
+    const req = await capture.waitForRequest();
+    expect(req.url.searchParams.get('folder')).toBe('분석');
+
+    await expect(page.getByText("'분석' 폴더에 쿼리가 없습니다.")).toBeVisible();
+    await expect(page.getByText('저장된 쿼리가 없습니다.')).toHaveCount(0);
+    // 머리말의 「새 쿼리 만들기」 와 구분하려고 표 안만 본다
+    await expect(page.getByRole('table').getByRole('button', { name: '새 쿼리 만들기' })).toHaveCount(0);
+
+    await pickFolder(page, '보고서');
+    await expect(page.getByText("'보고서' 폴더에 쿼리가 없습니다.")).toBeVisible();
+  });
+
+  test('「공유됨」 탭에서도 폴더만 걸린 0건은 같은 문구다 (WD-1241)', async ({ authenticatedPage: page }) => {
+    await enterThenEmpty(page);
+    await page.getByRole('tab', { name: '공유됨' }).click();
+    await pickFolder(page, '분석');
+
+    await expect(page.getByText("'분석' 폴더에 쿼리가 없습니다.")).toBeVisible();
+    await expect(page.getByText('저장된 쿼리가 없습니다.')).toHaveCount(0);
+  });
+
+  test('검색어와 폴더가 함께 걸린 0건은 검색 0건 안내다 (WD-1241)', async ({ authenticatedPage: page }) => {
+    await enterThenEmpty(page);
+    await pickFolder(page, '분석');
+    await page.getByPlaceholder(/검색|search/i).fill('없음');
+
+    await expect(page.getByText("'없음'")).toBeVisible();
+    await expect(page.getByRole('button', { name: '검색 초기화' })).toBeVisible();
+    await expect(page.getByText("'분석' 폴더에 쿼리가 없습니다.")).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '필터 초기화' })).toHaveCount(0);
+  });
+
+  test('폴더만 걸린 0건의 「필터 초기화」는 폴더를 풀어 목록으로 돌아가고 초점을 폴더 필터로 옮긴다 (WD-1241)', async ({
+    authenticatedPage: page,
+  }) => {
+    await enterThenEmpty(page);
+    await pickFolder(page, '분석');
+    await expect(page.getByText("'분석' 폴더에 쿼리가 없습니다.")).toBeVisible();
+
+    // 폴더 없는 첫 조회(30초 staleTime)가 캐시에 있어 초기화 뒤에는 다시 부르지 않고 그 목록이 곧바로 돌아온다 —
+    // 그래서 요청 파라미터가 아니라 화면(행 복귀·폴더 필터 글자)으로 확인한다.
+    await page.getByRole('button', { name: '필터 초기화' }).click();
+
+    await expect(page.getByText("'분석' 폴더에 쿼리가 없습니다.")).toHaveCount(0);
+    await expect(page.getByRole('table').getByText('테스트 쿼리')).toBeVisible();
+    const folderBox = page.getByRole('combobox', { name: '폴더 필터' });
+    await expect(folderBox).toBeFocused();
+    await expect(folderBox).toHaveText('전체 폴더');
+  });
+
+  test('필터가 하나도 없는 0건은 「새 쿼리 만들기」만 있고 「필터 초기화」는 없다 (WD-1241)', async ({
+    authenticatedPage: page,
+  }) => {
+    await mockApi(page, 'GET', '/api/v1/analytics/queries', createPageResponse([]));
+    await mockApi(page, 'GET', '/api/v1/analytics/queries/folders', ['매출']);
+    await page.goto('/analytics/queries');
+
+    await expect(page.getByText('저장된 쿼리가 없습니다.')).toBeVisible();
+    await expect(page.getByRole('table').getByRole('button', { name: '새 쿼리 만들기' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '필터 초기화' })).toHaveCount(0);
+  });
 });
