@@ -67,27 +67,48 @@ export function staleServerFieldKeys(
   return errorKeys.filter(
     (key) =>
       !skip.includes(key) &&
-      JSON.stringify(readPath(sent, key)) !== JSON.stringify(readPath(current, key)),
+      stableStringify(readPath(sent, key)) !== stableStringify(readPath(current, key)),
   );
 }
 
+/** 저장소 접속 실패 422 의 기계용 코드 — api DataStoreProvisioningException.CODE 와 같은 값(WD-1237 리뷰 후속). */
+export const DATA_STORE_PROVISIONING_FAILED_CODE = 'DATA_STORE_PROVISIONING_FAILED';
+
 /**
- * 늦게 온 저장소 관련 오류 응답(422, 또는 필드 키 없는 400)이 이미 낡았는지 판정한다(WD-1237).
- * 422 는 저장소 접속 실패라 원인이 저장소 설정(`dataStore`·`vectorStore`)뿐이다 — 이름·슬러그 등 다른 값이
- * 바뀐 것은 이 오류와 무관하므로 저장소 부분만 비교한다. 그 밖(400 등)은 원인을 특정할 수 없어 요청 전체를 비교한다.
- * 비교 기준은 `staleServerFieldKeys` 와 같다(`toCreateTenantRequest` 로 만든 요청의 `JSON.stringify`).
+ * 키 순서와 상관없이 같은 값이면 같은 문자열이 되도록 객체 키를 정렬해 직렬화한다(WD-1237 리뷰 후속).
+ * `JSON.stringify` 는 키를 넣은 순서대로 쓰므로, 같은 요청이라도 만든 경로가 다르면(스프레드 순서 등) 다르다고 오판할 수 있다.
+ * 배열은 순서가 뜻이므로 그대로 두고 원소만 같은 규칙으로 정규화한다. `undefined` 값의 키는 `JSON.stringify` 처럼 빠진다.
+ */
+export function stableStringify(value: unknown): string {
+  return JSON.stringify(value, (_key, v: unknown) => {
+    if (typeof v !== 'object' || v === null || Array.isArray(v)) return v;
+    const record = v as Record<string, unknown>;
+    return Object.fromEntries(
+      Object.keys(record)
+        .sort()
+        .map((k) => [k, record[k]]),
+    );
+  });
+}
+
+/**
+ * 늦게 온 저장소 관련 오류 응답(저장소 접속 실패 422, 또는 필드 키 없는 400·다른 422)이 이미 낡았는지 판정한다(WD-1237).
+ * 저장소 접속 실패(`DATA_STORE_PROVISIONING_FAILED`)는 원인이 저장소 설정(`dataStore`·`vectorStore`)뿐이다 — 이름·슬러그 등
+ * 다른 값이 바뀐 것은 이 오류와 무관하므로 저장소 부분만 비교한다. 그 밖(메시지만 있는 400, 다른 코드의 422)은 원인을
+ * 특정할 수 없어 요청 전체를 비교한다(리뷰 후속 — 422 를 모두 저장소 실패로 보지 않는다).
+ * 비교는 `toCreateTenantRequest` 로 만든 요청을 `stableStringify` 로 — 키 순서에 기대지 않는다.
  * 다르면 `true` — 운영자가 바꾼 새 값이 아니라 옛 값에 대한 응답이므로 폼 오류 대신 토스트로 알린다.
  */
 export function isStaleStoreResponse(
-  status: number,
+  code: string | undefined,
   sent: CreateTenantRequest,
   current: CreateTenantRequest,
 ): boolean {
-  if (status === 422) {
+  if (code === DATA_STORE_PROVISIONING_FAILED_CODE) {
     return (
-      JSON.stringify({ dataStore: sent.dataStore, vectorStore: sent.vectorStore }) !==
-      JSON.stringify({ dataStore: current.dataStore, vectorStore: current.vectorStore })
+      stableStringify({ dataStore: sent.dataStore, vectorStore: sent.vectorStore }) !==
+      stableStringify({ dataStore: current.dataStore, vectorStore: current.vectorStore })
     );
   }
-  return JSON.stringify(sent) !== JSON.stringify(current);
+  return stableStringify(sent) !== stableStringify(current);
 }

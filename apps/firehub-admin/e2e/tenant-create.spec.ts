@@ -1122,6 +1122,23 @@ test.describe('테넌트 생성', () => {
         await expect(page.locator('[data-sonner-toast]').getByText('제출한 저장소 설정으로')).toHaveCount(0);
       });
 
+      test('저장소 접속 실패가 아닌 422 는 이름만 바꿔도 「제출한 값으로」 토스트로 알린다 (리뷰 후속)', async ({ authenticatedPage: page }) => {
+        // 422 를 모두 저장소 실패로 보면 이름만 바꾼 폼에 낡은 문구가 폼 아래 줄로 남는다 — 코드로 가른다.
+        const OTHER_422 = {
+          status: 422,
+          error: 'Unprocessable Entity',
+          code: 'PLATFORM_DB_FEATURE_UNSUPPORTED',
+          message: '플랫폼 DB 가 지원하지 않는 기능입니다: TABLESPACE',
+        };
+        await submitHeld(page, { status: 422, body: OTHER_422 }, async () => {
+          await page.getByLabel('이름').fill('한빛소방서2');
+        });
+        const toast = page.locator('[data-sonner-toast]');
+        await expect(toast).toContainText('제출한 값으로 만들지 못했습니다');
+        await expect(toast).toContainText('플랫폼 DB 가 지원하지 않는 기능입니다: TABLESPACE');
+        await expect(page.locator('form').getByText('플랫폼 DB 가 지원하지 않는 기능입니다')).toHaveCount(0);
+      });
+
       test('제출 중 이름을 바꾸면 메시지만 있는 400 은 토스트로 알린다', async ({ authenticatedPage: page }) => {
         await submitHeld(page, { status: 400, body: NAME_400 }, async () => {
           await page.getByLabel('이름').fill('한빛소방서2');
