@@ -59,6 +59,9 @@ export function useMyPermissions() {
     isLoading: enabled && query.isPending,
     isOfflinePaused: isPausedUnknown && (offlineNow || offlineLatched),
     isError: query.isError,
+    // 요청이 도는 중이거나 멈춰 기다리는 중(다시 시도 버튼의 진행 표시용, WD-1238 리뷰 후속).
+    // 탭 숨김 등으로 멈춘(paused) 요청도 아직 끝나지 않았으므로 함께 본다 — 누르면 취소·재시작된다.
+    isFetchPending: query.fetchStatus !== 'idle',
     // isFailedUnknown = 「권한을 한 번도 받지 못한 채 조회가 실패한 적이 있음」(WD-1238). 받은 적 없는 쿼리는 다시 부르면
     // isPending 으로 돌아가 isLoading·isError 만으로는 「처음 기다림」과 「실패 뒤 다시 부르는 중」을 가를 수 없다.
     // 가드는 이 값으로 ADMIN 을 골격으로 내리지 않고, 관리 상세는 빈 권한으로 그리지 않고 실패 안내를 유지한다.
