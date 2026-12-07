@@ -810,10 +810,22 @@ export default function ChartBuilderPage() {
   // 사용자가 차트 타입 버튼을 직접 눌렀는지 — 새 차트에서 쿼리를 다시 실행해도 사용자가 고른 타입을
   // 추천 타입으로 덮어쓰지 않기 위한 표식이다(WD-1212). 렌더에 쓰지 않으므로 state 가 아닌 ref 로 둔다.
   const chartTypeUserPickedRef = useRef(false);
+  // 쿼리 실행 순번(WD-1239) — handleRunQuery 가 시작할 때 올리고, 쿼리를 바꾸거나 다른 차트로 옮겨도 올린다.
+  // 응답이 돌아왔을 때 자기 순번이 최신이 아니면(그사이 쿼리·화면이 바뀜) 결과·토스트·타입 추천을 모두 버린다.
+  // 렌더에 쓰지 않으므로 state 가 아닌 ref 로 둔다.
+  const runSeqRef = useRef(0);
+  // 새 차트를 저장해 방금 만든 차트 id 로 옮길 때 그 id 를 잠시 들고 있는다(WD-1239 리뷰) — 같은 화면이 주소만 바뀐 것이라
+  // 진행 중이던 실행의 응답을 버리면 안 된다(버리면 미리보기가 빈 채로 남는다).
+  const justCreatedChartIdRef = useRef<number | null>(null);
   // 새 차트(/new)와 기존 차트(/:id)는 같은 컴포넌트 인스턴스를 재사용한다(라우트에 key 없음) — 차트가 바뀌면
   // 이전 화면에서 고른 타입 표식이 다음 새 차트로 새지 않게 초기화한다(WD-1212 후속).
+  // 진행 중이던 실행의 응답도 무효로 만든다 — 옛 응답이 새 화면의 타입·설정을 덮어쓰지 않게(WD-1239). 첫 마운트에 올라가도 무해하다.
+  // 단, 방금 저장한 새 차트로의 전환은 같은 화면이므로 순번을 올리지 않는다.
   useEffect(() => {
     chartTypeUserPickedRef.current = false;
+    const savedFromNew = chartId !== null && chartId === justCreatedChartIdRef.current;
+    justCreatedChartIdRef.current = null;
+    if (!savedFromNew) runSeqRef.current += 1;
   }, [chartId]);
   // WD-832: 미리보기 「표로 보기」 토글 — 차트 종류를 바꿔도 유지한다(표·지도 종류에서는 버튼이 없고 렌더러도 view 를 무시한다)
   const [tableView, setTableView] = useState(false);
@@ -921,11 +933,18 @@ export default function ChartBuilderPage() {
   // 미저장 여부·쿼리 선택을 놓치지 않게, 누른 순간의 폐쇄 값 대신 최신 값을 ref 로 읽는다.
   const isDirtyRef = useRef(isDirty);
   const selectedQueryIdRef = useRef(selectedQueryId);
+  // (WD-1239 리뷰) 실행 중 새 차트를 저장하면 응답이 왔을 때는 이미 저장된 차트다 — 누른 순간의 isNew 대신 최신 값을 읽어
+  // 저장된 타입·설정을 자동 추천이 덮지 않게 한다.
+  const isNewRef = useRef(isNew);
   useEffect(() => {
     configRef.current = config;
     isDirtyRef.current = isDirty;
     selectedQueryIdRef.current = selectedQueryId;
   }, [config, isDirty, selectedQueryId]);
+  // isNew 가 바뀔 때만 맞춘다 — handleSave 가 라우터 커밋 전에 내려 둔 값을, 그사이 다른 상태 변경이 되돌리지 않게
+  useEffect(() => {
+    isNewRef.current = isNew;
+  }, [isNew]);
   // (WD-1191) 마운트 최초 스냅샷 — 신규 차트는 이 시점이 기준(쿼리 실행의 자동 추천이 다시 잡는다)이고,
   // 기존 차트는 아래 applyChart 가 서버 내용으로 덮어 쓴다.
   useEffect(() => {
@@ -999,6 +1018,9 @@ export default function ChartBuilderPage() {
 
   /** 서버 차트로 화면 내용과 기준 버전을 함께 채운다 — 초기 로드·재조회·충돌 후 「다시 불러오기」가 같은 길을 쓴다 */
   const applyChart = useCallback((chart: Chart) => {
+    // 서버 차트가 지금과 다른 쿼리를 가리키면(충돌 뒤 「다시 불러오기」 등) 진행 중이던 실행의 응답을 무효로 만든다(WD-1239).
+    // 같은 쿼리면 그대로 둬, 백그라운드 재조회가 정상 실행 결과를 버리지 않게 한다.
+    if (chart.savedQueryId !== selectedQueryIdRef.current) runSeqRef.current += 1;
     setSelectedQueryId(chart.savedQueryId);
     setChartType(chart.chartType);
     // 가려진 차트는 config 가 null 이다 — 기본 config 를 그대로 둬 렌더러가 null 에서 깨지지 않게 한다(WD-31②).
@@ -1042,8 +1064,12 @@ export default function ChartBuilderPage() {
       toast.error('쿼리를 선택하세요.');
       return;
     }
+    // 이 실행의 순번 — 응답이 늦게 와도 그사이 쿼리·차트가 바뀌었는지 가려내는 표식이다(WD-1239)
+    const seq = ++runSeqRef.current;
     try {
       const result = await executeQuery.mutateAsync(selectedQueryId);
+      // 그사이 쿼리를 바꿨거나 다른 차트로 옮겼으면 이 응답은 지금 화면의 것이 아니다 — 결과·토스트·타입 추천을 모두 버린다(WD-1239)
+      if (seq !== runSeqRef.current) return;
       if (result.error) {
         toast.error(`쿼리 오류: ${result.error}`);
         return;
@@ -1058,8 +1084,8 @@ export default function ChartBuilderPage() {
         `${result.truncated ? `상위 ${result.rows.length}행까지` : `${result.rows.length}행`} 로드됨 (${result.executionTimeMs}ms)`,
       );
 
-      // 새 차트에서만 결과로 차트 타입·설정을 자동 구성한다.
-      if (isNew) {
+      // 새 차트에서만 결과로 차트 타입·설정을 자동 구성한다. 실행 중 저장했으면 이미 저장된 차트이므로 하지 않는다(WD-1239 리뷰).
+      if (isNewRef.current) {
         if (!chartTypeUserPickedRef.current) {
           // 사용자가 타입을 고르기 전 — 결과에 맞는 추천 타입과 기본 설정을 적용한다(첫 실행 동작).
           const recommended = recommendChartType(result.columns, result.rows);
@@ -1087,9 +1113,11 @@ export default function ChartBuilderPage() {
         }
       }
     } catch (error) {
+      // 늦게 온 앞 실행의 오류도 지금 화면과 무관하므로 안내하지 않는다(WD-1239)
+      if (seq !== runSeqRef.current) return;
       handleApiError(error, '쿼리 실행에 실패했습니다.');
     }
-  }, [selectedQueryId, executeQuery, isNew]);
+  }, [selectedQueryId, executeQuery]);
 
   // When chartType changes, rebuild default config if we already have columns but config is empty
   // MAP ↔ 비MAP 전환 시 항상 config 리빌드 (렌더링 패러다임이 다름)
@@ -1128,7 +1156,11 @@ export default function ChartBuilderPage() {
   // 쿼리 선택 변경
   const handleQueryChange = (value: string) => {
     const nextId = value === NO_QUERY ? null : parseInt(value, 10);
-    if (nextId !== selectedQueryId) markDirty();
+    if (nextId !== selectedQueryId) {
+      markDirty();
+      // 쿼리가 바뀌면 진행 중이던 실행의 응답을 무효로 만든다 — 옛 쿼리 결과가 새 선택을 채우지 않게(WD-1239)
+      runSeqRef.current += 1;
+    }
     setSelectedQueryId(nextId);
     setQueryColumns([]);
     setQueryRows([]);
@@ -1272,6 +1304,10 @@ export default function ChartBuilderPage() {
         // (WD-1191) 방금 보낸 내용을 기준으로 다시 잡는다 — 다음 미저장 판정은 여기서 시작한다.
         baselineRef.current = chartSnapshot(chartType, config, selectedQueryId);
         setIsDirty(false);
+        // 같은 화면의 주소만 바뀌는 전환 — [chartId] 효과가 진행 중인 실행 응답을 버리지 않게 표시한다(WD-1239 리뷰)
+        justCreatedChartIdRef.current = created.id;
+        // 라우터 전환은 transition 으로 늦게 커밋된다 — 그 사이 도착한 응답도 저장된 차트로 보도록 바로 내린다
+        isNewRef.current = false;
         navigate(`/analytics/charts/${created.id}`, { replace: true });
       } else {
         // 편집 기준 버전(WD-364) — 그 사이 다른 곳에서 저장됐으면 서버가 409 EDIT_CONFLICT 로 거부한다. 덮어쓰기는 빼고 보낸다.
