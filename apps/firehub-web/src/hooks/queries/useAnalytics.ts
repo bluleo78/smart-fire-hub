@@ -137,10 +137,16 @@ export function useExecuteAnalyticsQuery() {
   });
 }
 
+/** 저장 쿼리 실행 mutation 변수 — signal 은 호출부가 대체된 실행을 취소하려 넘기는 선택 값이다 (WD-1244). */
+export interface ExecuteSavedQueryVars {
+  id: number;
+  signal?: AbortSignal;
+}
+
 export function useExecuteSavedQuery() {
   return useMutation({
-    mutationFn: (id: number) =>
-      analyticsApi.executeSavedQuery(id).then((r) => r.data),
+    mutationFn: ({ id, signal }: ExecuteSavedQueryVars) =>
+      analyticsApi.executeSavedQuery(id, signal).then((r) => r.data),
   });
 }
 

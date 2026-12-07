@@ -817,12 +817,20 @@ export default function ChartBuilderPage() {
   // 지금 도는 최신 실행의 순번(WD-1243) — 「쿼리 실행」 잠금·스피너의 기준이다. 공용 mutation 의 isPending 은
   // 쿼리를 바꿔 대체된(옛) 실행의 응답이 올 때까지도 켜져 있어 새 쿼리를 실행할 수 없게 막았다. 대체되면 null 로 푼다.
   const [runningSeq, setRunningSeq] = useState<number | null>(null);
+  // 진행 중 최신 실행의 취소 컨트롤러(WD-1244) — 대체된 실행의 HTTP 요청 자체를 끊어 브라우저에 같은 쿼리 요청이 겹쳐 쌓이지 않게 한다.
+  // 서버는 끊긴 요청의 SQL 을 멈추지 않고 문장 제한 시간(30초) 안에 마친다 — 서버 취소는 범위 밖(WD-1244 설계).
+  const runAbortRef = useRef<AbortController | null>(null);
   // 진행 중이던 실행을 대체 처리한다(WD-1243) — 순번을 올려 응답을 버리게 하고, 실행 중 잠금도 바로 푼다.
   // ref 와 setState 만 쓰므로 의존성이 없다.
   const invalidateRun = useCallback(() => {
     runSeqRef.current += 1;
+    // 대체된 실행의 요청을 취소하고 비운다(WD-1244). 취소 오류는 순번이 이미 바뀌어 handleRunQuery 의 catch 에서 버려진다.
+    runAbortRef.current?.abort();
+    runAbortRef.current = null;
     setRunningSeq(null);
   }, []);
+  // 화면을 떠나면(언마운트) 도는 실행도 대체 처리한다(WD-1244) — 요청을 끊고 순번을 올려, 취소 오류가 catch 의 순번 검사로 조용히 버려지게.
+  useEffect(() => invalidateRun, [invalidateRun]);
   // 새 차트를 저장해 방금 만든 차트 id 로 옮길 때 그 id 를 잠시 들고 있는다(WD-1239 리뷰) — 같은 화면이 주소만 바뀐 것이라
   // 진행 중이던 실행의 응답을 버리면 안 된다(버리면 미리보기가 빈 채로 남는다).
   const justCreatedChartIdRef = useRef<number | null>(null);
@@ -1078,8 +1086,11 @@ export default function ChartBuilderPage() {
     // 이 실행의 순번 — 응답이 늦게 와도 그사이 쿼리·차트가 바뀌었는지 가려내는 표식이다(WD-1239)
     const seq = ++runSeqRef.current;
     setRunningSeq(seq);
+    // 이 실행의 취소 컨트롤러(WD-1244) — 실행 중에는 버튼이 잠기고 대체는 invalidateRun 이 끊으므로 앞 컨트롤러는 늘 비어 있다
+    const controller = new AbortController();
+    runAbortRef.current = controller;
     try {
-      const result = await executeQuery.mutateAsync(selectedQueryId);
+      const result = await executeQuery.mutateAsync({ id: selectedQueryId, signal: controller.signal });
       // 그사이 쿼리를 바꿨거나 다른 차트로 옮겼으면 이 응답은 지금 화면의 것이 아니다 — 결과·토스트·타입 추천을 모두 버린다(WD-1239)
       if (seq !== runSeqRef.current) return;
       if (result.error) {
@@ -1129,6 +1140,8 @@ export default function ChartBuilderPage() {
       if (seq !== runSeqRef.current) return;
       handleApiError(error, '쿼리 실행에 실패했습니다.');
     } finally {
+      // 자기 컨트롤러일 때만 비운다(WD-1244) — 대체된 실행이 새 실행의 컨트롤러를 지우면 안 된다
+      if (runAbortRef.current === controller) runAbortRef.current = null;
       // 자기 실행일 때만 잠금을 푼다(WD-1243) — 늦게 끝난 옛 실행이 그사이 시작한 새 실행의 잠금을 풀면 안 된다
       setRunningSeq((cur) => (cur === seq ? null : cur));
     }
