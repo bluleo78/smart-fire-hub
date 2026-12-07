@@ -35,7 +35,7 @@ import {
   TableHeader,
   TableRow,
 } from '../../components/ui/table';
-import { TableEmptyRow, TableErrorRow } from '../../components/ui/table-empty';
+import { ResetButton, TableEmptyRow, TableErrorRow } from '../../components/ui/table-empty';
 import { TableSkeletonRows } from '../../components/ui/table-skeleton';
 import { Tabs, TabsControlsContent, TabsList, TabsTrigger } from '../../components/ui/tabs';
 import {
@@ -61,6 +61,8 @@ type ListTab = 'mine' | 'shared' | 'workspace';
 export default function QueryListPage() {
   // WD-985: 「검색 초기화」 뒤 초점이 body 로 떨어지지 않게 이 화면의 검색 입력으로 보낸다
   const searchInputRef = useRef<HTMLInputElement>(null);
+  // 폴더 필터 상자 — 「필터 초기화」 뒤 초점을 받는다(WD-1241)
+  const folderTriggerRef = useRef<HTMLButtonElement>(null);
   const navigate = useNavigate();
   const [search, setSearch] = useState('');
   const [folder, setFolder] = useState('');
@@ -141,6 +143,8 @@ export default function QueryListPage() {
   const { totalPages, totalElements } = useLastPageInfo(queriesData, queryParams);
   // 빈/공백 폴더는 useQueryFolders 가 이미 걸러 준다 (WD-889)
   const folders = foldersData ?? [];
+  // WD-1241: 검색어 없이 폴더만 걸린 상태 — 0건 안내 문구와 「필터 초기화」 버튼을 함께 가르는 한 기준
+  const folderOnlyFilter = !search && !!folder;
   // 폴더 목록 실패 안내 문구 (WD-990) — 실패(데이터 없음)일 때만 값이 있다. 403 은 다시 시도해도 소용없으므로 권한 문구로 구분
   const folderErrorText =
     isFoldersError && !foldersData
@@ -232,6 +236,7 @@ export default function QueryListPage() {
                 >
                   {/* 값을 고른 뒤에도 무엇을 거르는 상자인지 읽히게 접근 이름을 붙인다 (WD-398) */}
                   <SelectTrigger
+                    ref={folderTriggerRef}
                     className="w-[180px]"
                     aria-label="폴더 필터"
                     aria-describedby={folderErrorText ? 'query-folder-error' : undefined}
@@ -447,7 +452,14 @@ export default function QueryListPage() {
                       <TableEmptyRow
                         colSpan={6}
                         // WD-1236: 「공유됨」 탭이 비었을 때 「저장된 쿼리가 없습니다.」 만 보이면 내 쿼리가 없는 것으로 오해되므로 탭 맥락을 문구에 담는다.
-                        message={sharedOnly ? '공유된 쿼리가 없습니다.' : '저장된 쿼리가 없습니다.'}
+                        // WD-1241: 폴더만 걸린 0건은 탭과 상관없이 걸린 폴더를 짚어 그 폴더만 비었음을 알린다. 검색어가 함께 걸리면 검색 0건 안내가 우선한다.
+                        message={
+                          folderOnlyFilter
+                            ? `'${folder}' 폴더에 쿼리가 없습니다.`
+                            : sharedOnly
+                              ? '공유된 쿼리가 없습니다.'
+                              : '저장된 쿼리가 없습니다.'
+                        }
                         resetFocusRef={searchInputRef}
                         searchKeyword={search || undefined}
                         onResetSearch={
@@ -457,7 +469,15 @@ export default function QueryListPage() {
                         }
                         // WD-1236: 「공유됨」 0건은 어떻게 하면 채워지는지 한 줄 안내를 버튼 위에 더한다. 검색·폴더 필터 0건에서는 붙이지 않는다.
                         emptyAction={
-                          search || folder ? undefined : sharedOnly ? (
+                          folderOnlyFilter ? (
+                            // WD-1241: 폴더만 걸린 0건 — 폴더를 풀어 목록으로 돌아간다. 빈 행이 사라져 초점이 body 로
+                            // 떨어지지 않게 폴더 필터 상자로 보낸다(WD-985 규칙).
+                            <ResetButton
+                              label="필터 초기화"
+                              onReset={() => { setFolder(''); setPage(0); }}
+                              focusRef={folderTriggerRef}
+                            />
+                          ) : search ? undefined : sharedOnly ? (
                             <div className="flex flex-col items-center gap-3">
                               <p className="text-xs">쿼리를 저장할 때 「공유 쿼리」를 켜면 여기에 표시됩니다.</p>
                               {createQueryButton}
