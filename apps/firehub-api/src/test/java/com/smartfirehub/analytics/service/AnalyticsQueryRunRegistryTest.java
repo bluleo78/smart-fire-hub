@@ -80,7 +80,7 @@ class AnalyticsQueryRunRegistryTest {
             });
     canceller.start();
     Thread.sleep(300);
-    verify(pg, times(1)).cancelQuery();
+    verify(pg, org.mockito.Mockito.atLeast(1)).cancelQuery();
     assertThat(cancelReturned.get()).as("close 전에는 반환하지 않는다").isFalse();
 
     allowClose.countDown();
@@ -137,19 +137,40 @@ class AnalyticsQueryRunRegistryTest {
     }
   }
 
-  /** 없는 키 취소를 거듭해도 묘비는 상한(1만)까지만 쌓인다 — 넘친 뒤의 묘비는 남지 않아 그 키의 실행은 취소되지 않는다. */
+  /** 없는 키 취소를 거듭해도 묘비는 전체 상한(1만)까지만 쌓인다 — 넘친 뒤의 묘비는 남지 않아 그 키의 실행은 취소되지 않는다. */
   @Test
   void tombstones_areCappedAgainstUnknownKeyFlood() {
     var registry =
         new AnalyticsQueryRunRegistry(
             Duration.ofMillis(100), Duration.ofSeconds(60), new MutableClock());
     for (int i = 0; i < 10_000; i++) {
+      registry.cancel(1_000L + i / 500, UUID.randomUUID()); // 사용자별 상한에 걸리지 않게 여러 사용자로 나눈다
+    }
+    UUID overflow = UUID.randomUUID();
+    registry.cancel(99_999L, overflow);
+    try (var scope = registry.open(99_999L, overflow)) {
+      assertThat(registry.isCurrentCancelled()).isFalse();
+    }
+  }
+
+  /** 한 사용자가 임의 키 취소로 묘비를 채워도 자기 상한(100)에서 멈춰, 다른 사용자의 시작 전 취소는 묘비를 남긴다(WD-1245 리뷰 후속). */
+  @Test
+  void tombstones_perUserCap_doesNotStarveOtherUsers() {
+    var registry =
+        new AnalyticsQueryRunRegistry(
+            Duration.ofMillis(100), Duration.ofSeconds(60), new MutableClock());
+    for (int i = 0; i < 1_000; i++) {
       registry.cancel(1L, UUID.randomUUID());
     }
     UUID overflow = UUID.randomUUID();
     registry.cancel(1L, overflow);
     try (var scope = registry.open(1L, overflow)) {
-      assertThat(registry.isCurrentCancelled()).isFalse();
+      assertThat(registry.isCurrentCancelled()).as("사용자 1 의 1001번째 묘비는 남지 않는다").isFalse();
+    }
+    UUID other = UUID.randomUUID();
+    registry.cancel(2L, other);
+    try (var scope = registry.open(2L, other)) {
+      assertThat(registry.isCurrentCancelled()).as("다른 사용자의 묘비는 남는다").isTrue();
     }
   }
 
@@ -224,7 +245,7 @@ class AnalyticsQueryRunRegistryTest {
     try (var scope = registry.open(1L, key)) {
       registry.bindCurrent(canceller);
       registry.cancel(1L, key);
-      verify(canceller, times(1)).cancel();
+      verify(canceller, org.mockito.Mockito.timeout(2000).times(1)).cancel();
       assertThat(registry.isCurrentCancelled()).isTrue();
     }
   }
@@ -242,7 +263,9 @@ class AnalyticsQueryRunRegistryTest {
       registry.bindCurrent(canceller);
       registry.cancel(1L, key);
       registry.cancel(1L, key);
-      verify(canceller, times(1)).cancel();
+      verify(canceller, org.mockito.Mockito.timeout(2000).times(1)).cancel();
+      Thread.sleep(400);
+      verify(canceller, times(1)).cancel(); // 맞춘 뒤·두 번째 취소에도 더 부르지 않는다
     }
   }
 
@@ -262,48 +285,103 @@ class AnalyticsQueryRunRegistryTest {
     }
   }
 
-  /** 취소 함수가 던져도 등록부의 cancel 은 예외를 내지 않고 재시도하지 않는다. */
+  /** 원격 취소 호출이 던져도(시간 초과·일시 I/O) 등록부의 cancel 은 예외를 내지 않고, 다시 시도해 맞춘다(WD-1245 리뷰 후속). */
   @Test
-  void cancel_swallowsCancellerFailure() throws Exception {
+  void cancel_retriesAfterCancellerFailure() throws Exception {
     var registry =
         new AnalyticsQueryRunRegistry(
             Duration.ofMillis(50), Duration.ofSeconds(60), Clock.systemUTC());
     UUID key = UUID.randomUUID();
     AnalyticsQueryRunRegistry.Canceller canceller = mock(AnalyticsQueryRunRegistry.Canceller.class);
-    org.mockito.Mockito.doThrow(new RuntimeException("실행기 연결 실패")).when(canceller).cancel();
+    when(canceller.cancel()).thenThrow(new RuntimeException("실행기 연결 실패")).thenReturn(true);
     try (var scope = registry.open(1L, key)) {
       registry.bindCurrent(canceller);
       registry.cancel(1L, key);
-      verify(canceller, times(1)).cancel();
+      verify(canceller, org.mockito.Mockito.timeout(3000).times(2)).cancel();
+      Thread.sleep(400);
+      verify(canceller, times(2)).cancel(); // 맞춘 뒤에는 더 부르지 않는다
     }
   }
 
-  /** 남은 대기 예산이 원격 호출 최대 시간(2초)보다 작으면 새 호출을 시작하지 않아, 취소가 대기 한도(여기서는 3초)를 크게 넘기지 않고 돌아온다. */
+  /** 취소 요청은 대기 한도(여기서는 100ms)에서 돌아오지만, 뒤에서 계속 다시 쏴 늦게 시작한 실행(실행기 슬롯 대기 등)도 맞춘다(WD-1245 리뷰 후속). */
   @Test
-  void cancel_doesNotStartRemoteCallWhenBudgetBelowRemoteTimeout() throws Exception {
+  void cancel_keepsFiringInBackgroundAfterWaitTimeout() throws Exception {
     var registry =
         new AnalyticsQueryRunRegistry(
-            Duration.ofSeconds(3), Duration.ofSeconds(60), Clock.systemUTC());
+            Duration.ofMillis(100), Duration.ofSeconds(60), Clock.systemUTC());
     UUID key = UUID.randomUUID();
-    java.util.List<Long> callStartsMs =
-        java.util.Collections.synchronizedList(new java.util.ArrayList<>());
-    long t0 = System.nanoTime();
-    AnalyticsQueryRunRegistry.Canceller canceller =
-        () -> {
-          callStartsMs.add(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0));
-          return false;
-        };
-    long elapsedMs;
+    AnalyticsQueryRunRegistry.Canceller canceller = mock(AnalyticsQueryRunRegistry.Canceller.class);
+    when(canceller.cancel()).thenReturn(false, false, false, false, true);
     try (var scope = registry.open(1L, key)) {
       registry.bindCurrent(canceller);
       long start = System.nanoTime();
       registry.cancel(1L, key);
-      elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+      long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+      assertThat(elapsedMs).as("응답은 대기 한도에서 돌아온다").isLessThan(1000L);
+      // 250ms 간격으로 뒤에서 다시 쏴 다섯 번째에 맞춘다.
+      verify(canceller, org.mockito.Mockito.timeout(4000).times(5)).cancel();
+      Thread.sleep(500);
+      verify(canceller, times(5)).cancel();
     }
-    // 대기 한도 3초 − 원격 호출 2초 = 1초 안에서만 호출이 시작된다.
-    assertThat(callStartsMs).isNotEmpty();
-    assertThat(callStartsMs.get(callStartsMs.size() - 1)).isLessThanOrEqualTo(1100L);
-    assertThat(elapsedMs).isBetween(2800L, 3600L);
+  }
+
+  /** 직접 경로의 cancelQuery 는 맞았는지 알 수 없어(문장 시작 전 유휴 세션이면 버려진다) 풀릴 때까지 다시 쏜다(WD-1245 리뷰 후속). */
+  @Test
+  void cancel_refiresLocalCancelUntilUnbound() throws Exception {
+    var registry =
+        new AnalyticsQueryRunRegistry(
+            Duration.ofMillis(50), Duration.ofSeconds(60), Clock.systemUTC());
+    BaseConnection pg = mock(BaseConnection.class);
+    Connection c = mockConn(pg);
+    UUID key = UUID.randomUUID();
+    try (var scope = registry.open(1L, key)) {
+      registry.bindCurrent(c);
+      registry.cancel(1L, key);
+      verify(pg, org.mockito.Mockito.timeout(3000).atLeast(2)).cancelQuery();
+      registry.unbindCurrent();
+      Thread.sleep(400);
+      int callsAfterUnbind = org.mockito.Mockito.mockingDetails(pg).getInvocations().size();
+      Thread.sleep(600);
+      assertThat(org.mockito.Mockito.mockingDetails(pg).getInvocations().size())
+          .as("풀린 뒤에는 더 쏘지 않는다")
+          .isEqualTo(callsAfterUnbind);
+    }
+  }
+
+  /** 직접 경로 cancelQuery 는 묶여 있어도 4번까지만 쏜다 — 매번 PG 에 새 연결을 열므로 오래 두드리지 않는다. */
+  @Test
+  void cancel_localFiresAreCapped() throws Exception {
+    var registry =
+        new AnalyticsQueryRunRegistry(
+            Duration.ofMillis(50), Duration.ofSeconds(60), Clock.systemUTC());
+    BaseConnection pg = mock(BaseConnection.class);
+    Connection c = mockConn(pg);
+    UUID key = UUID.randomUUID();
+    try (var scope = registry.open(1L, key)) {
+      registry.bindCurrent(c);
+      registry.cancel(1L, key);
+      verify(pg, org.mockito.Mockito.timeout(3000).times(4)).cancelQuery();
+      Thread.sleep(700);
+      verify(pg, times(4)).cancelQuery();
+    }
+  }
+
+  /** 원격 취소 호출이 잇달아 3번 실패하면 그만 쏜다 — 실행기 장애 중에 호출을 쌓지 않는다. */
+  @Test
+  void cancel_stopsAfterRepeatedRemoteErrors() throws Exception {
+    var registry =
+        new AnalyticsQueryRunRegistry(
+            Duration.ofMillis(50), Duration.ofSeconds(60), Clock.systemUTC());
+    UUID key = UUID.randomUUID();
+    AnalyticsQueryRunRegistry.Canceller canceller = mock(AnalyticsQueryRunRegistry.Canceller.class);
+    when(canceller.cancel()).thenThrow(new RuntimeException("실행기 장애"));
+    try (var scope = registry.open(1L, key)) {
+      registry.bindCurrent(canceller);
+      registry.cancel(1L, key);
+      verify(canceller, org.mockito.Mockito.timeout(3000).times(3)).cancel();
+      Thread.sleep(700);
+      verify(canceller, times(3)).cancel();
+    }
   }
 
   @Test

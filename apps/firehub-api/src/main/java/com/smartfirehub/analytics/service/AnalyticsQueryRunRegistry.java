@@ -1,11 +1,12 @@
 package com.smartfirehub.analytics.service;
 
-import com.smartfirehub.pipeline.service.executor.ExecutorClient;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -52,10 +53,31 @@ public class AnalyticsQueryRunRegistry {
   private final ConcurrentHashMap<Key, Instant> tombstones = new ConcurrentHashMap<>();
 
   /**
-   * 묘비 수 상한 — 없는 키로 취소를 거듭 보내 맵을 키우고 open·cancel 의 정리 순회를 무겁게 만드는 것을 막는다. 넘치면 새 묘비를 남기지 않는다(그 취소는
-   * 시작 전 실행에 닿지 않을 뿐 다른 실행에는 영향이 없다).
+   * 묘비 수 상한 — 없는 키로 취소를 거듭 보내 맵을 키우는 것을 막는다. 넘치면 새 묘비를 남기지 않는다(그 취소는 시작 전 실행에 닿지 않을 뿐 다른 실행에는 영향이
+   * 없다). 사용자별 상한을 먼저 둬 한 사용자가 전체 상한을 채워 다른 사용자의 시작 전 취소를 막지 못하게 한다(WD-1245 리뷰 후속).
    */
   private static final int MAX_TOMBSTONES = 10_000;
+
+  /**
+   * 사용자 한 명이 남길 수 있는 묘비 수. 이미 끝난 실행의 취소도 묘비를 남기므로(60초) 화면을 빠르게 오가도 닿지 않게 넉넉히 둔다 — 1분에 1000번 실행을 버리는
+   * 것은 정상 사용이 아니다.
+   */
+  private static final int MAX_TOMBSTONES_PER_USER = 1_000;
+
+  /** 직접 경로 cancelQuery 를 다시 쏘는 최대 횟수 — 문장 시작 전 수 ms 창만 메우면 되고, 매번 PG 에 새 연결을 여므로 오래 두드리지 않는다. */
+  private static final int LOCAL_FIRE_MAX = 4;
+
+  /** 원격 취소 호출이 잇달아 실패하면 그만두는 횟수 — 실행기 장애 중에 호출을 쌓아 부추기지 않는다. */
+  private static final int REMOTE_ERROR_MAX = 3;
+
+  /** 만료 묘비 정리 간격 — 매 호출마다 전체를 훑지 않고 이 간격에 한 번만 정리한다. */
+  private static final Duration PURGE_INTERVAL = Duration.ofSeconds(1);
+
+  /** 묘비 맵·사용자별 수·마지막 정리 시각을 함께 바꾸는 잠금 — 수가 맵과 어긋나지 않게 한다. */
+  private final Object tombstoneLock = new Object();
+
+  private final Map<Long, Integer> tombstoneCounts = new HashMap<>();
+  private Instant lastPurge = Instant.EPOCH;
 
   private final Duration waitTimeout;
   private final Duration tombstoneTtl;
@@ -89,11 +111,31 @@ public class AnalyticsQueryRunRegistry {
     boolean cancel() throws Exception;
   }
 
-  /** 원격 취소 호출 한 번이 걸릴 수 있는 최대 시간 — 남은 대기 예산이 이보다 작으면 새 호출을 시작하지 않는다(대기 한도를 넘기지 않으려는 것). */
-  private static final Duration REMOTE_CALL_MAX = ExecutorClient.CANCEL_QUERY_TIMEOUT;
+  /**
+   * 취소 신호를 다시 쏘는 최대 시간 — 실행 문장 제한(30초)보다 조금 길게 둔다. 취소 요청의 응답 대기(최대 5초)와 따로, 뒤에서 이 시간까지 다시 쏜다 — 테넌트
+   * 슬롯을 기다리다 늦게 시작한 실행기 실행도 시작하자마자 멈추게 하려는 것이다(WD-1245 리뷰 후속).
+   */
+  private static final Duration FIRE_MAX = Duration.ofSeconds(40);
 
   /** 취소를 못 맞췄을 때 다시 시도하는 간격 — 실행기가 태그를 걸기 전 창을 메우되 실행기를 두드리는 빈도를 낮게 유지한다. */
   private static final Duration RETRY_INTERVAL = Duration.ofMillis(250);
+
+  /** 다시 쏘는 간격의 상한 — 간격을 두 배씩 늘리다 여기서 멈춘다. */
+  private static final Duration RETRY_INTERVAL_MAX = Duration.ofSeconds(1);
+
+  /** 취소 신호를 한 번 쏜 결과 — 뒤에서 다시 쏠지 정하는 데 쓴다. */
+  private enum Fired {
+    /** 묶인 것이 없다(풀림) — 그만 쏜다. */
+    UNBOUND,
+    /** 원격 취소가 실행을 맞췄다 — 그만 쏜다. */
+    HIT,
+    /** 원격 취소가 아직 대상을 못 찾았다(태그를 걸기 전·문장 시작 전) — 다시 쏜다. */
+    MISS,
+    /** 원격 취소 호출이 실패했다(시간 초과·일시 I/O) — 몇 번까지만 다시 쏜다. */
+    ERROR,
+    /** 로컬 cancelQuery 를 보냈다(맞았는지 모름) — 몇 번까지만 다시 쏜다. */
+    LOCAL_SENT
+  }
 
   /** 한 실행의 상태 — 취소 함수·취소 표시는 {@code synchronized} 로 보호하고, 종료는 래치로 알린다. */
   private static final class Handle {
@@ -101,9 +143,9 @@ public class AnalyticsQueryRunRegistry {
 
     /**
      * 묶인 취소 함수가 로컬(같은 JVM 의 커넥션 {@code cancelQuery}, 빠름)이면 true. 로컬은 핸들 잠금 안에서 부르고(그래야 {@code
-     * unbind} 뒤에는 절대 안 불린다 — 풀로 반납된 커넥션을 취소할 수 없다), 원격(실행기 HTTP, 최대 2초)은 잠금 밖에서 부른다(그러지 않으면 {@code
-     * unbindCurrent} 가 그 시간만큼 막힌다). 원격이 풀린 뒤 한 번 늦게 불려도 안전하다 — 실행기 쪽 태그는 트랜잭션이 끝나면 사라져 아무것도 맞추지
-     * 않는다.
+     * unbind} 뒤에는 절대 안 불린다 — 풀로 반납된 커넥션을 취소할 수 없다), 원격(실행기 HTTP, 호출마다 최대 2초)은 잠금 밖에서 부른다(그러지 않으면
+     * {@code unbindCurrent} 가 그 시간만큼 막힌다). 원격이 풀린 뒤 한 번 늦게 불려도 안전하다 — 실행기 쪽 태그는 트랜잭션이 끝나면 사라져 아무것도
+     * 맞추지 않는다.
      */
     private boolean local;
 
@@ -123,16 +165,34 @@ public class AnalyticsQueryRunRegistry {
       return cancelled;
     }
 
-    /** 묶인 로컬 취소 함수는 잠금 안에서 바로 부르고(null 반환), 원격이면 잠금 밖에서 부르도록 돌려준다. 묶인 것이 없으면 null. */
-    synchronized Canceller fireLocalOrTakeRemote() {
-      if (canceller == null) {
-        return null;
+    /**
+     * 묶인 취소 함수를 한 번 부른다. 로컬은 잠금 안에서(풀린 뒤에는 절대 안 불리게), 원격은 잠금 밖에서 부른다. 로컬 {@code cancelQuery} 는 문장이
+     * 시작되기 전(유휴 세션)에 닿으면 버려지는데 그걸 알 수 없으므로 맞췄는지 모름({@link Fired#LOCAL_SENT})으로 돌려준다.
+     *
+     * @param logErrorTrace 원격 호출 예외의 스택을 남길지 — 잇단 실패마다 같은 스택을 쌓지 않으려고 첫 실패에만 남긴다
+     */
+    Fired fireOnce(boolean logErrorTrace) {
+      Canceller remote;
+      synchronized (this) {
+        if (canceller == null) {
+          return Fired.UNBOUND;
+        }
+        if (local) {
+          runLocked(canceller);
+          return Fired.LOCAL_SENT;
+        }
+        remote = canceller;
       }
-      if (local) {
-        runLocked(canceller);
-        return null;
+      try {
+        return remote.cancel() ? Fired.HIT : Fired.MISS;
+      } catch (Exception e) {
+        if (logErrorTrace) {
+          log.warn("저장 쿼리 실행 취소 호출 실패 — 다시 시도한다", e);
+        } else {
+          log.warn("저장 쿼리 실행 취소 호출 다시 실패: {}", e.toString());
+        }
+        return Fired.ERROR;
       }
-      return canceller;
     }
 
     /**
@@ -171,9 +231,9 @@ public class AnalyticsQueryRunRegistry {
     handles.put(key, handle);
     current.set(handle);
     // 묘비는 한 번만 쓴다 — remove 가 원자적이라 만료 전 것만 취소로 반영한다.
-    Instant expiry = tombstones.remove(key);
+    Instant expiry = removeTombstone(key);
     if (expiry != null && expiry.isAfter(clock.instant())) {
-      // 묻어 둔 취소 — 아직 묶인 취소 함수가 없으니 표시만 한다(나중에 묶을 때 바로 불린다).
+      // 묻어 둔 취소 — 표시만 한다. 묶을 때도 쏘지 않으며, 호출자가 묶은 직후 isCurrentCancelled 로 확인해 SQL 을 돌리지 않는다.
       handle.markCancelled();
     }
     return () -> {
@@ -196,8 +256,8 @@ public class AnalyticsQueryRunRegistry {
 
   /**
    * 현재 실행에 취소 함수(원격 — 실행기 호출 등 느릴 수 있는 동작)를 묶는다. 핸들이 없으면 아무것도 안 한다. 이미 취소된 실행이어도 부르지 않는다 — 호출자가 묶은
-   * 직후 {@link #isCurrentCancelled()} 를 확인해 실행을 중단해야 한다. 취소 요청 스레드는 이 함수가 {@code false} 를 돌려주는 동안 다시
-   * 시도한다 ({@link #cancel}).
+   * 직후 {@link #isCurrentCancelled()} 를 확인해 실행을 중단해야 한다. 이 함수가 {@code false}(대상 못 찾음)를 돌려주는 동안 취소
+   * 요청이 띄운 뒤쪽 반복({@link #startFiring})이 다시 부른다.
    */
   public void bindCurrent(Canceller c) {
     Handle h = current.get();
@@ -225,7 +285,7 @@ public class AnalyticsQueryRunRegistry {
       h.unbind();
       return;
     }
-    // 로컬 취소 — 핸들 잠금 안에서 부른다. cancelQuery 는 항상 대상(실행 중인 문장)이 있는 것으로 보므로 true 를 돌려준다.
+    // 로컬 취소 — 핸들 잠금 안에서 부른다. 반환값은 쓰지 않는다 — 맞았는지 알 수 없어 등록부가 몇 번 더 쏜다(Handle.fireOnce).
     h.bind(
         () -> {
           pg.cancelQuery();
@@ -246,71 +306,150 @@ public class AnalyticsQueryRunRegistry {
    * 실행을 취소한다. 핸들이 있으면 취소 표시 + 취소 함수 호출 후 종료 신호를 최대 대기 시간만큼 기다린다(허가가 돌아온 뒤 응답하도록). 없으면 아직 시작 전일 수 있어
    * 묘비를 남긴다.
    *
-   * <p>취소 함수가 {@code false}(대상 못 찾음)를 돌려주면, 아직 묶여 있고 실행이 안 끝난 동안 {@link #RETRY_INTERVAL} 마다 다시 부른다
-   * — 실행기가 세션에 태그를 걸기 전에 온 취소를 잃지 않으려는 것이다. 맞추거나, 풀리거나, 실행이 끝나거나, 대기 한도가 차면 멈춘다. 이미 취소된 핸들에 취소가 또
-   * 오면 취소 함수를 부르지 않고 종료만 기다린다.
+   * <p>취소 함수는 이 스레드에서 한 번 부르고, 못 맞추면 뒤에서 {@link #RETRY_INTERVAL} 부터 두 배씩(최대 {@link
+   * #RETRY_INTERVAL_MAX}) 간격을 늘려 다시 부른다({@link #startFiring}) — 실행기가 세션에 태그를 걸기 전·문장이 시작되기 전에 온 취소를
+   * 잃지 않으려는 것이다. 맞추거나, 풀리거나, 실행이 끝나거나, {@link #FIRE_MAX} 가 지나면 멈춘다. 이 메서드는 그와 따로 종료를 최대 대기 시간만큼만
+   * 기다린다. 이미 취소된 핸들에 취소가 또 오면 다시 쏘지 않고 종료만 기다린다.
    */
   public void cancel(long userId, UUID runKey) {
     Key key = new Key(userId, runKey);
     purgeExpiredTombstones();
     Handle handle = handles.get(key);
     if (handle == null) {
-      if (tombstones.size() < MAX_TOMBSTONES) {
-        tombstones.put(key, clock.instant().plus(tombstoneTtl));
-      }
+      addTombstone(key);
       // 핸들 조회와 묘비 쓰기 사이에 open 이 끼면(핸들 등록 → 묘비 확인이 묘비 쓰기보다 먼저) 묘비를 못 보고 실행이 그대로 돈다 — 묘비를 쓴
       // 뒤 핸들을 다시 본다. open 은 핸들 등록 뒤 묘비를 보므로, 둘 중 하나는 반드시 상대를 본다.
       handle = handles.get(key);
       if (handle == null) {
         return;
       }
-      tombstones.remove(key);
+      removeTombstone(key);
     }
-    long deadline = System.nanoTime() + waitTimeout.toNanos();
+    if (handle.markCancelled()) {
+      startFiring(handle);
+    }
     try {
-      if (handle.markCancelled()) {
-        fireUntilHit(handle, deadline);
-      }
-      long remaining = deadline - System.nanoTime();
-      if (remaining > 0) {
-        handle.done.await(remaining, TimeUnit.NANOSECONDS);
-      }
+      handle.done.await(waitTimeout.toNanos(), TimeUnit.NANOSECONDS);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
     }
   }
 
-  /** 취소 함수가 맞출 때까지(또는 풀림·종료·한도 도달까지) 부른다. 호출 사이에는 종료 래치를 기다리므로 실행이 끝나면 바로 멈춘다. */
-  private void fireUntilHit(Handle handle, long deadline) throws InterruptedException {
-    while (true) {
-      Canceller remote = handle.fireLocalOrTakeRemote();
-      if (remote == null) {
-        return; // 로컬을 이미 불렀거나 묶인 것이 없다(풀림 포함)
-      }
-      try {
-        if (remote.cancel()) {
-          return;
+  /**
+   * 취소 신호를 뒤에서 쏜다 — 맞추거나, 풀리거나, 실행이 끝나거나, {@link #FIRE_MAX} 가 지나면 멈춘다. 로컬은 {@link #LOCAL_FIRE_MAX}
+   * 번, 원격 호출 실패는 잇달아 {@link #REMOTE_ERROR_MAX} 번까지만 쏜다. 취소 요청 스레드는 응답 대기(최대 {@link #waitTimeout})만
+   * 하고 돌아가도, 늦게 시작한 실행은 이 반복이 멈춘다(WD-1245 리뷰 후속).
+   *
+   * <p>가상 스레드가 아니라 데몬 플랫폼 스레드다 — 로컬 cancelQuery 는 핸들 잠금({@code synchronized}) 안에서 소켓을 써, 가상 스레드면
+   * 캐리어를 붙잡는다.
+   */
+  private void startFiring(Handle handle) {
+    FirePolicy policy = new FirePolicy();
+    // 첫 번째는 취소 요청 스레드에서 바로 쏜다 — 대부분 한 번에 맞으므로 그때는 스레드를 띄우지 않는다.
+    if (!policy.shouldRetry(handle.fireOnce(true))) {
+      return;
+    }
+    Thread.ofPlatform()
+        .daemon()
+        .name("saved-query-cancel")
+        .start(
+            () -> {
+              long deadline = System.nanoTime() + FIRE_MAX.toNanos();
+              long interval = RETRY_INTERVAL.toNanos();
+              try {
+                while (true) {
+                  long remaining = deadline - System.nanoTime();
+                  if (remaining <= 0
+                      || handle.done.await(Math.min(interval, remaining), TimeUnit.NANOSECONDS)) {
+                    return;
+                  }
+                  // 간격을 두 배씩 늘린다(최대 RETRY_INTERVAL_MAX) — 늦게 시작하는 실행은 드물어, 실행기를 고르게 두드리지 않는다.
+                  interval = Math.min(interval * 2, RETRY_INTERVAL_MAX.toNanos());
+                  if (!policy.shouldRetry(handle.fireOnce(policy.errors == 0))) {
+                    return;
+                  }
+                }
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+              }
+            });
+  }
+
+  /**
+   * 다시 쏠지 정하는 규칙 — 맞췄거나 풀렸으면 그만, 로컬은 {@link #LOCAL_FIRE_MAX} 번, 원격 실패는 잇달아 {@link
+   * #REMOTE_ERROR_MAX} 번까지.
+   */
+  private static final class FirePolicy {
+    private int localSent;
+    private int errors;
+
+    boolean shouldRetry(Fired fired) {
+      return switch (fired) {
+        case UNBOUND, HIT -> false;
+        case LOCAL_SENT -> ++localSent < LOCAL_FIRE_MAX;
+        case ERROR -> ++errors < REMOTE_ERROR_MAX;
+        case MISS -> {
+          errors = 0;
+          yield true;
         }
-      } catch (Exception e) {
-        log.warn("저장 쿼리 실행 취소 실패", e);
-        return; // 호출 자체가 실패하면 다시 두드려도 소용없다 — 실행기 장애를 부추기지 않는다
-      }
-      long remaining = deadline - System.nanoTime();
-      if (remaining < REMOTE_CALL_MAX.toNanos() + RETRY_INTERVAL.toNanos()) {
-        // 다음 원격 호출(최대 REMOTE_CALL_MAX)이 대기 한도를 넘길 수 있다 — 새로 시작하지 않고 남은 예산은 호출자(cancel)가 종료 래치로
-        // 기다린다.
+      };
+    }
+  }
+
+  /** 묘비를 남긴다 — 전체·사용자별 상한을 넘으면 남기지 않는다. */
+  private void addTombstone(Key key) {
+    synchronized (tombstoneLock) {
+      boolean isNew = !tombstones.containsKey(key);
+      int userCount = tombstoneCounts.getOrDefault(key.userId(), 0);
+      if (isNew && (tombstones.size() >= MAX_TOMBSTONES || userCount >= MAX_TOMBSTONES_PER_USER)) {
+        log.warn("저장 쿼리 실행 취소 묘비 상한에 닿아 남기지 않는다 — 사용자 {}", key.userId());
         return;
       }
-      long waitNanos = Math.min(RETRY_INTERVAL.toNanos(), remaining);
-      if (handle.done.await(waitNanos, TimeUnit.NANOSECONDS)) {
-        return;
+      tombstones.put(key, clock.instant().plus(tombstoneTtl));
+      if (isNew) {
+        tombstoneCounts.put(key.userId(), userCount + 1);
       }
     }
   }
 
-  /** 만료된 묘비를 지운다 — 맵이 무한히 자라지 않게 open·cancel 때마다 정리한다. */
+  /** 묘비를 꺼내 지운다(없으면 null) — 사용자별 수도 함께 줄인다. */
+  private Instant removeTombstone(Key key) {
+    // 묘비가 없으면(대부분의 open) 잠그지 않고 끝낸다 — 맵은 동시 읽기에 안전하다.
+    if (!tombstones.containsKey(key)) {
+      return null;
+    }
+    synchronized (tombstoneLock) {
+      Instant expiry = tombstones.remove(key);
+      if (expiry != null) {
+        decrementCount(key.userId());
+      }
+      return expiry;
+    }
+  }
+
+  /** 사용자별 묘비 수를 하나 줄이고, 0 이 되면 항목을 지운다 — 수 맵이 사용자마다 남아 자라지 않게. 호출자는 tombstoneLock 을 쥐고 있어야 한다. */
+  private void decrementCount(long userId) {
+    tombstoneCounts.computeIfPresent(userId, (u, n) -> n <= 1 ? null : n - 1);
+  }
+
+  /** 만료된 묘비를 지운다 — 맵이 무한히 자라지 않게 하되, 전체 순회는 {@link #PURGE_INTERVAL} 에 한 번만 한다. */
   private void purgeExpiredTombstones() {
     Instant now = clock.instant();
-    tombstones.values().removeIf(expiry -> !expiry.isAfter(now));
+    synchronized (tombstoneLock) {
+      if (tombstones.isEmpty() || now.isBefore(lastPurge.plus(PURGE_INTERVAL))) {
+        return;
+      }
+      lastPurge = now;
+      tombstones
+          .entrySet()
+          .removeIf(
+              e -> {
+                if (e.getValue().isAfter(now)) {
+                  return false;
+                }
+                decrementCount(e.getKey().userId());
+                return true;
+              });
+    }
   }
 }
