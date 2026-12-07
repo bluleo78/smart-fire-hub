@@ -814,6 +814,15 @@ export default function ChartBuilderPage() {
   // 응답이 돌아왔을 때 자기 순번이 최신이 아니면(그사이 쿼리·화면이 바뀜) 결과·토스트·타입 추천을 모두 버린다.
   // 렌더에 쓰지 않으므로 state 가 아닌 ref 로 둔다.
   const runSeqRef = useRef(0);
+  // 지금 도는 최신 실행의 순번(WD-1243) — 「쿼리 실행」 잠금·스피너의 기준이다. 공용 mutation 의 isPending 은
+  // 쿼리를 바꿔 대체된(옛) 실행의 응답이 올 때까지도 켜져 있어 새 쿼리를 실행할 수 없게 막았다. 대체되면 null 로 푼다.
+  const [runningSeq, setRunningSeq] = useState<number | null>(null);
+  // 진행 중이던 실행을 대체 처리한다(WD-1243) — 순번을 올려 응답을 버리게 하고, 실행 중 잠금도 바로 푼다.
+  // ref 와 setState 만 쓰므로 의존성이 없다.
+  const invalidateRun = useCallback(() => {
+    runSeqRef.current += 1;
+    setRunningSeq(null);
+  }, []);
   // 새 차트를 저장해 방금 만든 차트 id 로 옮길 때 그 id 를 잠시 들고 있는다(WD-1239 리뷰) — 같은 화면이 주소만 바뀐 것이라
   // 진행 중이던 실행의 응답을 버리면 안 된다(버리면 미리보기가 빈 채로 남는다).
   const justCreatedChartIdRef = useRef<number | null>(null);
@@ -825,8 +834,9 @@ export default function ChartBuilderPage() {
     chartTypeUserPickedRef.current = false;
     const savedFromNew = chartId !== null && chartId === justCreatedChartIdRef.current;
     justCreatedChartIdRef.current = null;
-    if (!savedFromNew) runSeqRef.current += 1;
-  }, [chartId]);
+    // 순번만 올리면 옛 실행의 잠금(runningSeq)이 남아 옮겨 간 차트의 「쿼리 실행」이 잠긴다 — 잠금도 함께 푼다(WD-1243).
+    if (!savedFromNew) invalidateRun();
+  }, [chartId, invalidateRun]);
   // WD-832: 미리보기 「표로 보기」 토글 — 차트 종류를 바꿔도 유지한다(표·지도 종류에서는 버튼이 없고 렌더러도 view 를 무시한다)
   const [tableView, setTableView] = useState(false);
   const [config, setConfig] = useState<ChartConfig>({
@@ -1020,7 +1030,8 @@ export default function ChartBuilderPage() {
   const applyChart = useCallback((chart: Chart) => {
     // 서버 차트가 지금과 다른 쿼리를 가리키면(충돌 뒤 「다시 불러오기」 등) 진행 중이던 실행의 응답을 무효로 만든다(WD-1239).
     // 같은 쿼리면 그대로 둬, 백그라운드 재조회가 정상 실행 결과를 버리지 않게 한다.
-    if (chart.savedQueryId !== selectedQueryIdRef.current) runSeqRef.current += 1;
+    // 순번만 올리면 대체된 실행의 잠금이 남으므로 invalidateRun 으로 잠금도 함께 푼다(WD-1243).
+    if (chart.savedQueryId !== selectedQueryIdRef.current) invalidateRun();
     setSelectedQueryId(chart.savedQueryId);
     setChartType(chart.chartType);
     // 가려진 차트는 config 가 null 이다 — 기본 config 를 그대로 둬 렌더러가 null 에서 깨지지 않게 한다(WD-31②).
@@ -1040,7 +1051,7 @@ export default function ChartBuilderPage() {
     );
     // 서버 내용으로 채운 직후는 dirty가 아님
     setIsDirty(false);
-  }, []);
+  }, [invalidateRun]);
 
   // Load existing chart into state
   useEffect(() => {
@@ -1066,6 +1077,7 @@ export default function ChartBuilderPage() {
     }
     // 이 실행의 순번 — 응답이 늦게 와도 그사이 쿼리·차트가 바뀌었는지 가려내는 표식이다(WD-1239)
     const seq = ++runSeqRef.current;
+    setRunningSeq(seq);
     try {
       const result = await executeQuery.mutateAsync(selectedQueryId);
       // 그사이 쿼리를 바꿨거나 다른 차트로 옮겼으면 이 응답은 지금 화면의 것이 아니다 — 결과·토스트·타입 추천을 모두 버린다(WD-1239)
@@ -1116,6 +1128,9 @@ export default function ChartBuilderPage() {
       // 늦게 온 앞 실행의 오류도 지금 화면과 무관하므로 안내하지 않는다(WD-1239)
       if (seq !== runSeqRef.current) return;
       handleApiError(error, '쿼리 실행에 실패했습니다.');
+    } finally {
+      // 자기 실행일 때만 잠금을 푼다(WD-1243) — 늦게 끝난 옛 실행이 그사이 시작한 새 실행의 잠금을 풀면 안 된다
+      setRunningSeq((cur) => (cur === seq ? null : cur));
     }
   }, [selectedQueryId, executeQuery]);
 
@@ -1158,8 +1173,9 @@ export default function ChartBuilderPage() {
     const nextId = value === NO_QUERY ? null : parseInt(value, 10);
     if (nextId !== selectedQueryId) {
       markDirty();
-      // 쿼리가 바뀌면 진행 중이던 실행의 응답을 무효로 만든다 — 옛 쿼리 결과가 새 선택을 채우지 않게(WD-1239)
-      runSeqRef.current += 1;
+      // 쿼리가 바뀌면 진행 중이던 실행의 응답을 무효로 만들고 실행 잠금도 푼다 — 옛 쿼리 결과가 새 선택을 채우지 않게(WD-1239),
+      // 옛 응답을 기다리느라 새 쿼리를 실행하지 못하는 일이 없게(WD-1243)
+      invalidateRun();
     }
     setSelectedQueryId(nextId);
     setQueryColumns([]);
@@ -1403,7 +1419,7 @@ export default function ChartBuilderPage() {
   }
 
   const isSaving = createChart.isPending || updateChart.isPending;
-  const isRunning = executeQuery.isPending;
+  const isRunning = runningSeq !== null;
   // 쿼리 실행 완료 문구 — 결과가 없으면 null(상태 그릇에 텍스트 노드를 두지 않아 :empty 가 맞게, WD-916)
   const runStatusText =
     queryColumns.length === 0
