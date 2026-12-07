@@ -62,6 +62,7 @@ export function PermissionsLoadErrorBanner({
  * - 오프라인으로 멈춘 비 ADMIN 은 끝없는 골격 대신 연결 대기 안내를 보인다. 연결되면 자동 재조회로 저절로 풀린다.
  * - 권한 조회 자체가 실패하면 「권한 없음」이 아니라 불러오기 실패로 알린다 — 권한이 있는 사람에게 권한 요청을 하라고 하면 틀린 안내다.
  *   ADMIN 은 진입 판정에 권한 코드가 필요 없으므로 그대로 연다(예전과 같다).
+ *   비 ADMIN 은 다시 시도하는 동안에도 실패 안내와 진행 상태를 유지한다(WD-1247).
  */
 export function AdminOrPermissionRoute({ permission }: { permission: string }) {
   const { isAdmin, isLoading } = useAuth();
@@ -74,9 +75,6 @@ export function AdminOrPermissionRoute({ permission }: { permission: string }) {
     isFetchPending,
     refetch,
   } = useMyPermissions();
-  // 권한 조회가 한 번도 성공하지 못한 채 실패했으면 ADMIN 은 다시 부르는 동안에도 골격으로 내리지 않는다(WD-1238).
-  // 내리면 화면이 마운트될 때마다 다시 부른 조회가 pending 이 되어 골격 ↔ 화면이 번갈아 그려지며 요청이 끝없이 이어졌다.
-  if (!isLoading && isAdmin && isFailedUnknown) return <Outlet />;
   // 권한 조회가 오프라인으로 멈춘 동안(WD-1234): ADMIN 은 진입 판정에 권한 코드가 필요 없어 열고, 그 밖은 연결 대기 안내를 보인다.
   // 인증(isLoading) 로딩 중에는 신원을 모르므로 이 분기를 타지 않고 골격으로 둔다.
   if (!isLoading && permLoading && isOfflinePaused) {
@@ -91,6 +89,20 @@ export function AdminOrPermissionRoute({ permission }: { permission: string }) {
       </div>
     );
   }
+  // 권한을 한 번도 받지 못한 채 실패했으면 다시 부르는 동안(pending)에도 골격으로 내리지 않는다 — 오프라인 분기 뒤에 둔다(PermissionsReadyGate 와 같은 순서).
+  // ADMIN 은 진입에 권한 코드가 필요 없어 연다 — 내리면 마운트마다 다시 부른 조회로 골격 ↔ 화면이 번갈아 그려지며 요청이 끝없이 이어졌다(WD-1238).
+  // 그 밖은 실패 안내를 유지해 「다시 불러오는 중…」을 보인다 — 골격으로 내리면 누른 시도가 보이지 않았다(WD-1247).
+  // 받은 뒤 갱신이 실패한 경우(permError)도 같은 안내지만, 그때는 첫 기다림이 아니므로 로딩 중엔 아래 골격이 받는다.
+  if (!isLoading && isFailedUnknown && isAdmin) return <Outlet />;
+  if (!isLoading && !isAdmin && (isFailedUnknown || (!permLoading && permError))) {
+    return (
+      <PermissionsLoadErrorBanner
+        onRetry={() => void refetch()}
+        retrying={isFetchPending}
+        data-testid="screen-permission-error"
+      />
+    );
+  }
   if (isLoading || permLoading) {
     // 레이아웃 안 로딩 — 다른 화면의 Suspense 폴백(PageSkeleton, 06-feedback-states §A-1)과 같은 모양이다.
     return (
@@ -98,15 +110,6 @@ export function AdminOrPermissionRoute({ permission }: { permission: string }) {
         <Skeleton className="h-8 w-64" />
         <Skeleton className="h-96 w-full" />
       </div>
-    );
-  }
-  if (!isAdmin && permError) {
-    return (
-      <PermissionsLoadErrorBanner
-        onRetry={() => void refetch()}
-        retrying={isFetchPending}
-        data-testid="screen-permission-error"
-      />
     );
   }
   if (!isAdmin && !permissions.has(permission)) {
