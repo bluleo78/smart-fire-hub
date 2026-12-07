@@ -82,6 +82,32 @@ test.describe('관리 화면 가드 — 오프라인으로 들인 ADMIN 의 화�
     await expect(search).toHaveValue('홍길동');
   });
 
+  // WD-1246 리뷰 후속: 다른 권한 코드의 가드로 옮기면 래치가 풀려야 한다 — 남아 있으면 같은 화면으로 돌아왔을 때
+  // 들이지 않은 실패 상태인데도 화면+얇은 배너가 되살아난다(전체 실패 안내여야 한다).
+  test('실패 뒤 다른 권한 화면을 거쳐 돌아오면 화면을 되살리지 않고 전체 실패 안내를 보인다', async ({
+    authenticatedPage: page,
+  }) => {
+    const { permissions } = await openUsersOfflineTyped(page);
+
+    await permissions.openFailing();
+    const banner = page.getByTestId('screen-permission-error-banner');
+    await expect(banner.getByRole('button', { name: '다시 시도' })).toBeEnabled({ timeout: 15_000 });
+
+    // 다른 권한 코드(role:read)의 형제 가드로 클라이언트 이동 — 라우터는 가드를 리마운트하지 않는다
+    await page.evaluate(() => {
+      window.history.pushState({}, '', '/admin/roles');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await expect(page.getByTestId('screen-permission-error')).toBeVisible();
+
+    // 같은 화면으로 돌아와도 래치가 되살아나지 않는다 — 전체 실패 안내, 얇은 배너·화면 없음
+    await page.goBack();
+    await expect(page).toHaveURL(/\/admin\/users(\?|$)/);
+    await expect(page.getByTestId('screen-permission-error')).toBeVisible();
+    await expect(banner).toHaveCount(0);
+    await expect(page.getByRole('heading', { level: 1, name: '사용자 관리' })).toHaveCount(0);
+  });
+
   test('파이프라인 만들기(/pipelines/new)도 재조회 실패 시 입력을 유지하고 얇은 배너로 알린다', async ({
     authenticatedPage: page,
   }) => {

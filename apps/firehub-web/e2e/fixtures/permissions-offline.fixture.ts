@@ -38,13 +38,6 @@ export async function setTabVisible(page: Page, visible: boolean) {
   }, visible);
 }
 
-/**
- * 권한 조회를 멈춘 채로 path 를 연다.
- * @param permissions 나중에 open() 한 뒤 응답할 권한 코드
- * @param beforeAbort 요청을 붙잡은 뒤 abort 하기 전에 기다릴 조건(화면이 그려지는 지점) — 생략하면 요청이 붙잡히는 즉시 진행
- * @param goOffline abort 뒤 오프라인으로 바꿀지 — false 면 온라인 그대로 둔다(탭 숨김으로만 멈추게 할 때)
- * @returns open: 연결 복구 + 권한 응답 허용, hits: 권한 요청이 라우트 핸들러에 닿은 횟수
- */
 /** 권한 응답 200(받은 권한 코드) — 이 파일의 모킹들이 함께 쓴다 */
 function fulfillPermissions(route: Route, permissions: string[]) {
   return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(permissions) });
@@ -55,6 +48,15 @@ function fulfillPermissionsError(route: Route) {
   return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ message: 'boom' }) });
 }
 
+/**
+ * 권한 조회를 멈춘 채로 path 를 연다.
+ * @param permissions 나중에 open()·succeed()·openHeld 의 release() 뒤 응답할 권한 코드
+ * @param beforeAbort 요청을 붙잡은 뒤 abort 하기 전에 기다릴 조건(화면이 그려지는 지점) — 생략하면 요청이 붙잡히는 즉시 진행
+ * @param goOffline abort 뒤 오프라인으로 바꿀지 — false 면 온라인 그대로 둔다(탭 숨김으로만 멈추게 할 때)
+ * @returns hits: 권한 요청이 라우트 핸들러에 닿은 횟수, heldCount: openHeld 뒤 붙잡힌 요청 수,
+ *   open: 연결 복구 + 200 응답, openFailing: 연결 복구 + 500 응답, succeed: 이후 요청부터 200,
+ *   openHeld: 연결 복구 + 요청을 붙잡고 release() 로 200 응답
+ */
 export async function pausePermissionsQuery(
   page: Page,
   path: string,
