@@ -231,7 +231,6 @@ export default function PipelineEditorPage() {
     isPlaceholderData: isExecutionPlaceholder,
     isError: isExecutionsError,
     error: executionsError,
-    isFetching: isExecutionsFetching,
     refetch: refetchExecutions,
   } = useExecutions(pipelineId ?? 0, executionPage, { watching: isExecutionListVisible });
   const executions = executionPageData?.content;
@@ -245,20 +244,26 @@ export default function PipelineEditorPage() {
   const executionsNotFound = isNotFoundError(executionsError);
   // 조회 실패(500/404 등)는 「기록 없음」이 아니다 — 데이터가 없고 에러일 때 오류 안내를 보인다(WD-884 리뷰 후속).
   // 404 는 받은 목록이 있어도 안내로 바꾼다 — 재조회가 멈춰(WD-1194 리뷰 후속) 지워진 파이프라인의 옛 행(RUNNING 포함)이 그대로 남지 않게.
-  // 페이지 이동 중 placeholder(옛 페이지 행)는 새 페이지의 데이터가 아니다 — 그 위에 「최신이 아닐 수 있음」 배너를 얹으면 다른 페이지 행을 현재 것처럼 보이게 하므로 전체 오류 화면으로 보낸다(WD-1203 리뷰).
+  // 페이지 이동 중 새 페이지 요청이 실패하면 쿼리가 오류 상태가 되어 placeholder(옛 페이지 행)가 사라지므로(`!executionPageData`) 옛 행 위 배너 대신 전체 오류 화면이 보인다(WD-1203 리뷰) — 별도 placeholder 조건은 두지 않는다.
   const showExecutionsError =
-    isExecutionsError && (!executionPageData || executionsNotFound || isExecutionPlaceholder);
+    isExecutionsError && (!executionPageData || executionsNotFound);
   // 받은 목록이 있는데 갱신만 실패(500 등)한 경우 — 옛 행을 그대로 두되 최신이 아닐 수 있음을 표 위 배너로 알린다(WD-1203).
   // 오류 뒤에는 폴링이 30초 주기로 느려지므로(RUNNING 행이 한동안 「실행 중」으로 남음) 사용자가 직접 다시 받을 길도 함께 둔다. 빈 목록이어도 같은 조건으로 보인다. 404 는 위 안내 분기가 맡는다.
   // 배너는 InlineBanner 기본 role=status(지속 안내는 polite)를 그대로 쓴다. 빈 목록·표 두 분기에서 같은 조건으로 재사용한다.
   // 실행 상세 뷰(executionId && executionData)에서는 목록이 보이지 않으므로 띄우지 않는다.
+  // 「다시 시도」는 사용자가 누른 재시도 중에만 끈다 — 백그라운드 재조회(30초 주기) 중에 꺼지면 눌러도 반응이 없어 보인다(WD-1203 리뷰 후속).
+  const [isRetryingExecutions, setIsRetryingExecutions] = useState(false);
+  const retryExecutions = useCallback(() => {
+    setIsRetryingExecutions(true);
+    void refetchExecutions().finally(() => setIsRetryingExecutions(false));
+  }, [refetchExecutions]);
   const staleExecutionsBanner = isExecutionsError && !showExecutionsError && !(executionId && executionData) ? (
     <InlineBanner
       variant="warning"
       className="m-2"
       icon={<TriangleAlert />}
       actions={
-        <Button variant="outline" size="sm" disabled={isExecutionsFetching} onClick={() => refetchExecutions()}>
+        <Button variant="outline" size="sm" disabled={isRetryingExecutions} onClick={retryExecutions}>
           다시 시도
         </Button>
       }
@@ -840,7 +845,7 @@ export default function PipelineEditorPage() {
                 </p>
                 <div className="mt-3 flex gap-2">
                   {!executionsNotFound && (
-                    <Button variant="outline" size="sm" disabled={isExecutionsFetching} onClick={() => refetchExecutions()}>
+                    <Button variant="outline" size="sm" disabled={isRetryingExecutions} onClick={retryExecutions}>
                       다시 시도
                     </Button>
                   )}
