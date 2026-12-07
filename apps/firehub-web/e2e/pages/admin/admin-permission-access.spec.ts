@@ -52,7 +52,7 @@ const ROLES_WITH_EDITOR = [
 const ADMIN_ROLE_LOCK_HINT = '시스템 ADMIN 역할은 ADMIN 만 부여하거나 회수할 수 있습니다';
 
 /** 응답을 손으로 붙잡아 두는 권한 모킹 — 조회 중 화면을 관찰하려고 쓴다. release() 를 부르면 permissions 로 응답한다. */
-async function holdPermissions(page: Page, permissions: string[]) {
+async function holdPermissions(page: Page, permissions: string[], options: { status?: number } = {}) {
   let release: () => void = () => {};
   const released = new Promise<void>((r) => {
     release = r;
@@ -63,7 +63,13 @@ async function holdPermissions(page: Page, permissions: string[]) {
     async (route) => {
       requested = true;
       await released;
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(permissions) });
+      // status 를 500 등으로 주면 실패 응답을 붙잡는다(WD-1247) — 본문은 서버 오류 모양으로 바꾼다.
+      const status = options.status ?? 200;
+      await route.fulfill({
+        status,
+        contentType: 'application/json',
+        body: JSON.stringify(status >= 400 ? { message: 'error' } : permissions),
+      });
     },
   );
   return { release: () => release(), wasRequested: () => requested };
@@ -689,6 +695,45 @@ test.describe('권한 조회 중 판단 보류·조회 실패', () => {
     // 서버가 회복하면 다시 시도로 화면이 열린다.
     await grant(page, ['audit:read']);
     await error.getByRole('button', { name: '다시 시도' }).click();
+    await expect(page.getByRole('heading', { level: 1, name: '감사 로그' })).toBeVisible();
+    await expect(page.getByTestId('screen-permission-error')).toHaveCount(0);
+  });
+
+  test('비 ADMIN 이 실패 안내에서 다시 시도하면 응답을 기다리는 동안 안내를 유지하고 진행 상태를 보인다 — 또 실패하면 버튼이 돌아오고, 회복하면 화면이 열린다 (WD-1247)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupAuditLogMocks(page);
+    await mockApi(page, 'GET', '/api/v1/auth/me/permissions', { message: 'error' }, { status: 500 });
+
+    await page.goto('/admin/audit-logs');
+    const error = page.getByTestId('screen-permission-error');
+    await expect(error).toBeVisible();
+
+    // 다시 부르는 동안 안내를 유지하고 골격으로 내려가지 않는지 본다(조회가 pending 이어도).
+    const expectRetrying = async () => {
+      await expect(error).toBeVisible();
+      await expect(error.getByRole('button', { name: '다시 불러오는 중…' })).toBeDisabled();
+      await expect(page.getByTestId('screen-permission-loading')).toHaveCount(0);
+    };
+
+    // 1차 재시도: 응답을 붙잡았다가 또 500 으로 실패시킨다.
+    const failing = await holdPermissions(page, [], { status: 500 });
+    await error.getByRole('button', { name: '다시 시도' }).click();
+    await expect.poll(() => failing.wasRequested()).toBe(true);
+    await expectRetrying();
+    await nextFrame(page);
+    await expectRetrying();
+    failing.release();
+    await expect(error.getByRole('button', { name: '다시 시도' })).toBeEnabled();
+    await expect(error).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: '감사 로그' })).toHaveCount(0);
+
+    // 2차 재시도: 이번엔 회복 응답을 붙잡는다.
+    const recovering = await holdPermissions(page, ['audit:read']);
+    await error.getByRole('button', { name: '다시 시도' }).click();
+    await expect.poll(() => recovering.wasRequested()).toBe(true);
+    await expectRetrying();
+    recovering.release();
     await expect(page.getByRole('heading', { level: 1, name: '감사 로그' })).toBeVisible();
     await expect(page.getByTestId('screen-permission-error')).toHaveCount(0);
   });

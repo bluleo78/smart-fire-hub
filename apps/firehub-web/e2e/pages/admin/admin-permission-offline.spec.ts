@@ -47,6 +47,30 @@ test.describe('관리 화면 가드 — 권한 조회 오프라인 멈춤 (WD-12
     await expect(page.getByTestId('screen-permission-offline')).toHaveCount(0);
   });
 
+  // WD-1247: 실패 안내를 다시 부르는 동안 유지하는 분기가 오프라인 분기보다 앞서면, 끊긴 채 누른 다시 시도가 연결 대기 안내 대신
+  // 「다시 불러오는 중…」에 머문다. 분기 순서(오프라인 먼저)를 고정한다.
+  test('비 ADMIN — 권한 조회 실패 뒤 연결이 끊긴 채 다시 시도하면 실패 안내가 아니라 연결 대기 안내를 보인다 (WD-1247)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupUserListMocks(page);
+    await mockApi(page, 'GET', '/api/v1/auth/me/permissions', { message: 'error' }, { status: 500 });
+    await page.goto('/admin/users');
+    const error = page.getByTestId('screen-permission-error');
+    await expect(error).toBeVisible();
+
+    await setBrowserOnline(page, false);
+    await error.getByRole('button', { name: '다시 시도' }).click();
+    await expect(page.getByTestId('screen-permission-offline')).toBeVisible();
+    await expect(page.getByTestId('screen-permission-error')).toHaveCount(0);
+    await expect(page.getByTestId('screen-permission-loading')).toHaveCount(0);
+
+    // 연결이 돌아오면 멈춘 조회가 다시 나가 권한대로 화면이 열린다
+    await mockApi(page, 'GET', '/api/v1/auth/me/permissions', ['user:read']);
+    await setBrowserOnline(page, true);
+    await expect(page.getByRole('heading', { level: 1, name: '사용자 관리' })).toBeVisible();
+    await expect(page.getByTestId('screen-permission-offline')).toHaveCount(0);
+  });
+
   test('탭이 숨겨져 재시도가 이미 멈춘 뒤 연결이 끊겨도 골격 대신 연결 대기 안내로 바뀐다 (리뷰 후속)', async ({
     authenticatedPage: page,
   }) => {

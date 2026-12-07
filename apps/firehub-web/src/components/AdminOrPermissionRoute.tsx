@@ -77,6 +77,7 @@ function PermissionsLoadErrorBanner(props: Omit<ComponentProps<typeof Permission
  *   ADMIN 도 한 번도 권한을 받지 못한 채 실패했으면(isFailedUnknown) 화면을 열지 않고 같은 실패 안내·다시 시도를 보인다(WD-1240) —
  *   열면 화면 안 버튼·편집이 빈 권한으로 그려져 이유 없이 읽기 전용에 갇힌다. 실패 뒤 오프라인에서 다시 부르면 연결 대기 안내를 보인다.
  *   안내를 유지한 채 다시 부르므로 골격 ↔ 화면이 번갈아 그려지며 요청이 끝없이 이어지지 않는다(WD-1238).
+ *   비 ADMIN 도 받은 적 없이 실패했으면 다시 시도하는 동안 실패 안내와 진행 상태를 유지한다(WD-1247).
  * - 오프라인으로 권한을 모른 채 들인 ADMIN 은 연결 뒤 재조회가 시작돼도 골격으로 내리지 않고 열린 화면을 유지한다(WD-1246) —
  *   골격으로 바꾸면 Outlet 이 언마운트되어 화면 안 입력값이 사라진다. 권한을 받거나 다른 권한 코드의 가드로 옮겨 가면 래치를 푼다(라우터가 형제 가드를 리마운트하지 않으므로 permission 변경으로 푼다).
  */
@@ -157,8 +158,10 @@ export function AdminOrPermissionRoute({ permission }: { permission: string }) {
       </div>
     );
   }
-  // 권한을 받은 적 없이 실패한 ADMIN: 다시 부르는 동안(permLoading)에도 골격으로 내리지 않고 안내를 유지한다(WD-1238).
-  if (!isLoading && isAdmin && isFailedUnknown) return loadErrorBanner;
+  // 권한을 받은 적 없이 실패했으면 다시 부르는 동안(permLoading)에도 골격으로 내리지 않고 안내를 유지한다 — 오프라인 분기 뒤에 둔다.
+  // ADMIN: 내리면 마운트마다 다시 부른 조회로 골격 ↔ 화면이 번갈아 그려지며 요청이 끝없이 이어졌다(WD-1238).
+  // 비 ADMIN: 골격으로 내리면 「다시 불러오는 중…」이 보이지 않아 누른 시도가 있었는지 알 수 없었다(WD-1247).
+  if (!isLoading && isFailedUnknown) return loadErrorBanner;
   if (isLoading || permLoading) {
     // 레이아웃 안 로딩 — 다른 화면의 Suspense 폴백(PageSkeleton, 06-feedback-states §A-1)과 같은 모양이다.
     return (
