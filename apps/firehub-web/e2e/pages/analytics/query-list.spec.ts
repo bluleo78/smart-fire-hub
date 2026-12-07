@@ -1295,18 +1295,32 @@ test.describe('폴더 필터 0건 빈 상태 (WD-1241)', () => {
   });
 
   test('「공유됨」 탭에서도 폴더만 걸린 0건은 같은 문구다 (WD-1241)', async ({ authenticatedPage: page }) => {
-    await enterThenEmpty(page);
+    const capture = await enterThenEmpty(page);
     await page.getByRole('tab', { name: '공유됨' }).click();
     await pickFolder(page, '분석');
+
+    // 리뷰 후속(PR #1563): 공유됨 탭 + 폴더 조회가 sharedOnly=true·folder 를 함께 싣고 검색어는 싣지 않는지 본다
+    const sharedFolder = (r: { searchParams: URLSearchParams }) =>
+      r.searchParams.get('sharedOnly') === 'true' && r.searchParams.get('folder') === '분석';
+    await expect.poll(() => capture.requests.some(sharedFolder)).toBe(true);
+    const req = capture.requests.find(sharedFolder);
+    expect(req?.searchParams.has('search')).toBe(false);
 
     await expect(page.getByText("'분석' 폴더에 쿼리가 없습니다.")).toBeVisible();
     await expect(page.getByText('저장된 쿼리가 없습니다.')).toHaveCount(0);
   });
 
   test('검색어와 폴더가 함께 걸린 0건은 검색 0건 안내다 (WD-1241)', async ({ authenticatedPage: page }) => {
-    await enterThenEmpty(page);
+    const capture = await enterThenEmpty(page);
     await pickFolder(page, '분석');
     await page.getByPlaceholder(/검색|search/i).fill('없음');
+
+    // 리뷰 후속(PR #1563): 디바운스 뒤 조회가 search·folder 를 함께 싣고, 「공유됨」 탭이 아니라 sharedOnly 는 싣지 않는지 본다
+    const searchFolder = (r: { searchParams: URLSearchParams }) =>
+      r.searchParams.get('search') === '없음' && r.searchParams.get('folder') === '분석';
+    await expect.poll(() => capture.requests.some(searchFolder)).toBe(true);
+    const req = capture.requests.find(searchFolder);
+    expect(req?.searchParams.has('sharedOnly')).toBe(false);
 
     await expect(page.getByText("'없음'")).toBeVisible();
     await expect(page.getByRole('button', { name: '검색 초기화' })).toBeVisible();
@@ -1317,13 +1331,30 @@ test.describe('폴더 필터 0건 빈 상태 (WD-1241)', () => {
   test('폴더만 걸린 0건의 「필터 초기화」는 폴더를 풀어 목록으로 돌아가고 초점을 폴더 필터로 옮긴다 (WD-1241)', async ({
     authenticatedPage: page,
   }) => {
+    // 폴더 없는 첫 조회 캐시(staleTime 30초)를 만료시켜 초기화 뒤 새 요청이 나가게 가짜 시계를 쓴다 — 앱 캐시 설정은 건드리지 않는다
+    await page.clock.install();
     await enterThenEmpty(page);
+    // 폴더가 걸린 조회만 0건, 폴더 없는 조회는 1건을 돌려주며 요청의 folder 값을 모은다(마지막에 건 route 가 먼저 받는다)
+    const folders: Array<string | null> = [];
+    await page.route(
+      (url) => url.pathname === '/api/v1/analytics/queries',
+      (route) => {
+        if (route.request().method() !== 'GET') return route.fallback();
+        const folder = new URL(route.request().url()).searchParams.get('folder');
+        folders.push(folder);
+        const items = folder ? [] : [createSavedQueryListItem({ id: 1, folder: '매출' })];
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(createPageResponse(items)) });
+      },
+    );
     await pickFolder(page, '분석');
     await expect(page.getByText("'분석' 폴더에 쿼리가 없습니다.")).toBeVisible();
 
-    // 폴더 없는 첫 조회(30초 staleTime)가 캐시에 있어 초기화 뒤에는 다시 부르지 않고 그 목록이 곧바로 돌아온다 —
-    // 그래서 요청 파라미터가 아니라 화면(행 복귀·폴더 필터 글자)으로 확인한다.
+    // 리뷰 후속(PR #1563): 캐시를 stale 로 만든 뒤 초기화 — 새 요청이 나가야 하고 그 요청엔 folder 가 없어야 한다
+    await page.clock.fastForward(31_000);
+    const before = folders.length;
     await page.getByRole('button', { name: '필터 초기화' }).click();
+    await expect.poll(() => folders.length).toBeGreaterThan(before);
+    expect(folders.slice(before).every((f) => f === null)).toBe(true);
 
     await expect(page.getByText("'분석' 폴더에 쿼리가 없습니다.")).toHaveCount(0);
     await expect(page.getByRole('table').getByText('테스트 쿼리')).toBeVisible();
