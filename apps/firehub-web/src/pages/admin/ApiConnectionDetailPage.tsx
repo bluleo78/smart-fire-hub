@@ -316,7 +316,7 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
   const testMutation = useTestApiConnection();
   // 지금 확인(POST /{id}/test)·기본 정보 저장·인증 정보 변경 = apiconnection:write, 삭제 = apiconnection:delete (WD-121).
   // 권한이 없으면 버튼은 숨기고 입력은 잠근다 — 입력이 열려 있으면 고친 값이 저장할 수 없는 「미저장 변경」 경고로 남는다.
-  // 권한은 렌더마다 읽는다(첫 렌더 값을 고정하지 않는다) — 가드는 오프라인 멈춤·조회 실패 때 ADMIN 을 권한을 모르는 채 들이므로(WD-1234),
+  // 권한은 렌더마다 읽는다(첫 렌더 값을 고정하지 않는다) — 가드는 오프라인 멈춤 때 ADMIN 을 권한을 모르는 채 들이므로(WD-1234),
   // 권한을 받으면 버튼이 뒤따라 바뀐다. 고정이 필요하면 PermissionsReadyGate 로 감싼다(WD-1238). 서버에 관리자 우회가 없으므로 권한 코드만 본다.
   const { permissions } = useMyPermissions();
   const canWrite = permissions.has('apiconnection:write');

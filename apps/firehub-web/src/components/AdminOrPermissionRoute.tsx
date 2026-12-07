@@ -18,9 +18,9 @@ const SCREEN_FORBIDDEN_MESSAGE = '이 화면을 볼 권한이 없습니다. 관�
 
 /**
  * 권한 조회 실패 안내 — 「권한 없음」이 아니라 불러오기 실패로 알리고 다시 시도를 준다.
- * 라우트 가드(비 ADMIN)와 관리 상세의 PermissionsReadyGate(ADMIN, WD-1238)가 같은 문구·모양을 쓰도록 한곳에 둔다.
+ * 라우트 가드가 비 ADMIN 과 권한을 받은 적 없는 ADMIN(WD-1240) 모두에게 같은 문구·모양으로 보인다.
  */
-export function PermissionsLoadErrorBanner({
+function PermissionsLoadErrorBanner({
   onRetry,
   retrying = false,
   'data-testid': testId,
@@ -58,10 +58,12 @@ export function PermissionsLoadErrorBanner({
  * - 권한이 없으면 홈으로 튕기지 않고 레이아웃 안에서 권한 안내를 보인다 — 말없이 홈으로 보내면 사용자는 왜 안 열리는지 모른다.
  * - 권한 조회가 끝나기 전에는 판단하지 않는다(로딩 중 안내가 깜빡이는 것 방지). ADMIN 도 기다린다 — 화면 안 버튼이
  *   권한 코드로 노출되므로, 기다리지 않으면 빈 권한으로 먼저 그려졌다가 버튼이 뒤늦게 나타난다. 이 기다림은 짧은 깜빡임 방지용일 뿐
- *   끝이 없는 대기가 아니다 — 오프라인으로 조회가 멈추면(WD-1234) ADMIN 은 진입에 권한 코드가 필요 없으므로 그대로 연다(예전 동작).
+ *   끝이 없는 대기가 아니다 — 오프라인으로 조회가 멈추면(WD-1234) 실패한 적 없는 ADMIN 은 진입에 권한 코드가 필요 없으므로 그대로 연다.
  * - 오프라인으로 멈춘 비 ADMIN 은 끝없는 골격 대신 연결 대기 안내를 보인다. 연결되면 자동 재조회로 저절로 풀린다.
  * - 권한 조회 자체가 실패하면 「권한 없음」이 아니라 불러오기 실패로 알린다 — 권한이 있는 사람에게 권한 요청을 하라고 하면 틀린 안내다.
- *   ADMIN 은 진입 판정에 권한 코드가 필요 없으므로 그대로 연다(예전과 같다).
+ *   ADMIN 도 한 번도 권한을 받지 못한 채 실패했으면(isFailedUnknown) 화면을 열지 않고 같은 실패 안내·다시 시도를 보인다(WD-1240) —
+ *   열면 화면 안 버튼·편집이 빈 권한으로 그려져 이유 없이 읽기 전용에 갇힌다. 실패 뒤 오프라인에서 다시 부르면 연결 대기 안내를 보인다.
+ *   안내를 유지한 채 다시 부르므로 골격 ↔ 화면이 번갈아 그려지며 요청이 끝없이 이어지지 않는다(WD-1238).
  */
 export function AdminOrPermissionRoute({ permission }: { permission: string }) {
   const { isAdmin, isLoading } = useAuth();
@@ -74,13 +76,19 @@ export function AdminOrPermissionRoute({ permission }: { permission: string }) {
     isFetchPending,
     refetch,
   } = useMyPermissions();
-  // 권한 조회가 한 번도 성공하지 못한 채 실패했으면 ADMIN 은 다시 부르는 동안에도 골격으로 내리지 않는다(WD-1238).
-  // 내리면 화면이 마운트될 때마다 다시 부른 조회가 pending 이 되어 골격 ↔ 화면이 번갈아 그려지며 요청이 끝없이 이어졌다.
-  if (!isLoading && isAdmin && isFailedUnknown) return <Outlet />;
-  // 권한 조회가 오프라인으로 멈춘 동안(WD-1234): ADMIN 은 진입 판정에 권한 코드가 필요 없어 열고, 그 밖은 연결 대기 안내를 보인다.
+  // 실패 안내 — 비 ADMIN 의 조회 실패와 권한을 받은 적 없는 ADMIN 의 실패(WD-1240)가 함께 쓴다.
+  const loadErrorBanner = (
+    <PermissionsLoadErrorBanner
+      onRetry={() => void refetch()}
+      retrying={isFetchPending}
+      data-testid="screen-permission-error"
+    />
+  );
+  // 권한 조회가 오프라인으로 멈춘 동안(WD-1234): 실패한 적 없는 ADMIN 은 진입 판정에 권한 코드가 필요 없어 열고,
+  // 그 밖(비 ADMIN, 실패 뒤 다시 부르는 ADMIN)은 연결 대기 안내를 보인다 — 실패 이력이 있으면 열어도 빈 권한으로 그려진다(WD-1240).
   // 인증(isLoading) 로딩 중에는 신원을 모르므로 이 분기를 타지 않고 골격으로 둔다.
   if (!isLoading && permLoading && isOfflinePaused) {
-    if (isAdmin) return <Outlet />;
+    if (isAdmin && !isFailedUnknown) return <Outlet />;
     return (
       <div className="flex justify-center py-12">
         <ConnectionWaitingNotice
@@ -91,6 +99,8 @@ export function AdminOrPermissionRoute({ permission }: { permission: string }) {
       </div>
     );
   }
+  // 권한을 받은 적 없이 실패한 ADMIN: 다시 부르는 동안(permLoading)에도 골격으로 내리지 않고 안내를 유지한다(WD-1238).
+  if (!isLoading && isAdmin && isFailedUnknown) return loadErrorBanner;
   if (isLoading || permLoading) {
     // 레이아웃 안 로딩 — 다른 화면의 Suspense 폴백(PageSkeleton, 06-feedback-states §A-1)과 같은 모양이다.
     return (
@@ -100,15 +110,7 @@ export function AdminOrPermissionRoute({ permission }: { permission: string }) {
       </div>
     );
   }
-  if (!isAdmin && permError) {
-    return (
-      <PermissionsLoadErrorBanner
-        onRetry={() => void refetch()}
-        retrying={isFetchPending}
-        data-testid="screen-permission-error"
-      />
-    );
-  }
+  if (!isAdmin && permError) return loadErrorBanner;
   if (!isAdmin && !permissions.has(permission)) {
     return (
       <div className="flex justify-center py-12">
