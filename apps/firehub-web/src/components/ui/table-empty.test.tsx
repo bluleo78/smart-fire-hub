@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { type ComponentType, createRef, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -348,5 +348,71 @@ describe('SearchNoResult 단독 사용 (WD-1127)', () => {
     fireEvent.click(screen.getByRole('button', { name: '검색 초기화' }));
     expect(onReset).toHaveBeenCalledTimes(1);
     expect(document.activeElement).toBe(ref.current);
+  });
+});
+
+/**
+ * TableEmptyRow 의 description 칸 (WD-1242).
+ *
+ * 안내 줄이 빈 상태 문구와 같은 role="status" 라이브 리전 안에서 함께 낭독돼야 하고,
+ * 버튼(emptyAction)은 리전 밖이어야 한다 — 안이면 지연 갈아 끼우기로 버튼이 다시 만들어져 초점이 끊긴다.
+ * 검색 0건 분기에서는 안내가 검색 결과 문구에 섞여 읽히면 안 되므로 그리지 않는다.
+ */
+describe('TableEmptyRow description (WD-1242)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('description 은 문구와 같은 status 안에 그리고 emptyAction 은 밖에 둔다', () => {
+    renderRow({
+      colSpan: 3,
+      message: '공유된 차트가 없습니다.',
+      description: '안내 줄',
+      emptyAction: <button>새 차트 만들기</button>,
+    });
+    act(() => {
+      vi.advanceTimersByTime(ANNOUNCE_DELAY_MS);
+    });
+    const status = screen.getByRole('status');
+    expect(status.textContent).toContain('공유된 차트가 없습니다.');
+    expect(status.textContent).toContain('안내 줄');
+    expect(within(status).queryByRole('button')).toBeNull();
+    expect(screen.getByRole('button', { name: '새 차트 만들기' })).toBeTruthy();
+    // 안내는 DOM 에 한 벌만 — sr-only 중복 없음
+    expect(screen.getAllByText('안내 줄')).toHaveLength(1);
+  });
+
+  it('검색 0건이면 description 을 그리지 않는다', () => {
+    renderRow({
+      colSpan: 3,
+      message: '공유된 차트가 없습니다.',
+      description: '안내 줄',
+      emptyAction: <button>새 차트 만들기</button>,
+      searchKeyword: 'x',
+    });
+    act(() => {
+      vi.advanceTimersByTime(ANNOUNCE_DELAY_MS);
+    });
+    expect(screen.queryByText('안내 줄')).toBeNull();
+    expect(screen.getByRole('status').textContent).toContain('에 대한 결과가 없습니다.');
+  });
+
+  it('공백뿐인 description 은 그리지 않는다 — 빈 줄이 낭독되지 않게', () => {
+    renderRow({ colSpan: 3, description: '   ' });
+    act(() => {
+      vi.advanceTimersByTime(ANNOUNCE_DELAY_MS);
+    });
+    expect(screen.getByRole('status').textContent).toBe('데이터가 없습니다.');
+  });
+
+  it('description 이 없으면 status 에 문구만 있다', () => {
+    renderRow({ colSpan: 3 });
+    act(() => {
+      vi.advanceTimersByTime(ANNOUNCE_DELAY_MS);
+    });
+    expect(screen.getByRole('status').textContent).toBe('데이터가 없습니다.');
   });
 });

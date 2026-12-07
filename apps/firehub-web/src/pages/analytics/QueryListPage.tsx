@@ -467,7 +467,9 @@ export default function QueryListPage() {
                             ? () => { setSearch(''); setFolder(''); setPage(0); }
                             : undefined
                         }
-                        // WD-1236: 「공유됨」 0건은 어떻게 하면 채워지는지 한 줄 안내를 버튼 위에 더한다. 검색·폴더 필터 0건에서는 붙이지 않는다.
+                        // WD-1236: 「공유됨」 0건은 어떻게 하면 채워지는지 한 줄 안내를 더한다. 검색·폴더 필터 0건에서는 붙이지 않는다.
+                        // WD-1242: 안내는 description 으로 넘겨 빈 상태 문구와 같은 라이브 리전 안에서 함께 낭독하고, 버튼은 리전 밖에 둔다.
+                        description={!(search || folder) && sharedOnly ? '쿼리를 저장할 때 「공유 쿼리」를 켜면 여기에 표시됩니다.' : undefined}
                         emptyAction={
                           folderOnlyFilter ? (
                             // WD-1241: 폴더만 걸린 0건 — 폴더를 풀어 목록으로 돌아간다. 빈 행이 사라져 초점이 body 로
@@ -477,12 +479,7 @@ export default function QueryListPage() {
                               onReset={() => { setFolder(''); setPage(0); }}
                               focusRef={folderTriggerRef}
                             />
-                          ) : search ? undefined : sharedOnly ? (
-                            <div className="flex flex-col items-center gap-3">
-                              <p className="text-xs">쿼리를 저장할 때 「공유 쿼리」를 켜면 여기에 표시됩니다.</p>
-                              {createQueryButton}
-                            </div>
-                          ) : (
+                          ) : search ? undefined : (
                             createQueryButton
                           )
                         }
