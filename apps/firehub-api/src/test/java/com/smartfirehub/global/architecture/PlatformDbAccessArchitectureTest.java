@@ -119,6 +119,9 @@ class PlatformDbAccessArchitectureTest {
    */
   static final Set<String> PG_DRIVER_OOS =
       Set.of(
+          // 저장 쿼리 실행 취소(WD-1245) — 애드혹 실행(AnalyticsQueryExecutionService, TENANT_DATA_PATH)이 쓰는 데이터 저장소
+          // 커넥션을 PGConnection 으로 풀어 cancelQuery() 로 끊는다. 같은 PG 데이터 경로의 부품이다.
+          "com.smartfirehub.analytics.service.AnalyticsQueryRunRegistry",
           "com.smartfirehub.dataset.service.DataExceptionTranslator",
           "com.smartfirehub.global.util.AdhocGeometricValues",
           "com.smartfirehub.global.util.AdhocSqlErrorMessages",
