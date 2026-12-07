@@ -39,6 +39,30 @@ const RAW_H1 = /<h1[\s/>]|(["'`])h1\1|aria-level=(?:\{\s*1\s*\}|["']1["'])/g;
 
 const countH1 = (source: string) => source.match(RAW_H1)?.length ?? 0;
 
+/** 편집기 도구 막대 제목을 그리는 파일 — 형제 편집기와 제목 크기를 맞춰야 한다 (WD-1210) */
+const EDITOR_TOOLBAR_FILES = [
+  'pages/analytics/ChartBuilderPage.tsx',
+  'pages/analytics/DashboardEditorPage.tsx',
+  'pages/analytics/QueryEditorPage.tsx',
+];
+
+/** 접두(md:·hover:·!)·다른 글자에 붙지 않은 맨 text-lg 클래스 낱말 — 반응형·상태 변형은 기본 크기를 18px 로 만들지 않는다 */
+const BARE_TEXT_LG = /(?:^|[\s"'`{])text-lg(?=[\s"'`}])/;
+
+/**
+ * RAW_H1 의 각 자리가 든 태그(앞쪽 '<' 부터 다음 '>' 까지) 중 맨 text-lg 클래스가 없는 것 목록.
+ * 왜: 태그 안만 보고 판정해야 본문 글자("text-lg")나 다른 태그의 클래스에 속지 않는다.
+ * 태그 머리('<')부터 보므로 as="h1" 앞에 쓴 className 도 읽는다. 태그 안 '=>'·'>' 에서 잘리면
+ * 거짓 실패가 날 수 있다(안전한 쪽) — 그때는 className 을 그 식보다 앞에 둔다.
+ */
+const h1TagsWithoutTextLg = (source: string): string[] =>
+  [...source.matchAll(RAW_H1)]
+    .map((m) => {
+      const start = m[0].startsWith('<') ? m.index : source.lastIndexOf('<', m.index);
+      return source.slice(start, source.indexOf('>', m.index) + 1);
+    })
+    .filter((tag) => !BARE_TEXT_LG.test(tag));
+
 describe('PageHeading 게이트', () => {
   it.each([
     ['<h1>제목</h1>', 1],
@@ -55,6 +79,24 @@ describe('PageHeading 게이트', () => {
     ['<p>h1 제목 안내</p>', 0],
   ])('h1 자리 세기: %j → %i', (source, count) => {
     expect(countH1(source)).toBe(count);
+  });
+
+  it.each([
+    ['<h1 className="text-lg font-semibold">새 쿼리</h1>', 0],
+    ['<h1 className="font-semibold text-muted-foreground">새 쿼리</h1>', 1],
+    ['<TruncatedTitle as="h1" className="text-lg font-semibold" text={name} />', 0],
+    ['<h1 className="font-semibold" title="x">text-lg</h1>', 1],
+    ['<TruncatedTitle className="text-lg font-semibold" as="h1" text={name} />', 0],
+    ['<h1 className="font-semibold md:text-lg">새 쿼리</h1>', 1],
+  ])('text-lg 없는 h1 태그 찾기: %j → %i', (source, count) => {
+    expect(h1TagsWithoutTextLg(source)).toHaveLength(count);
+  });
+
+  it('편집기 도구 막대 제목(h1)은 형제 편집기와 같은 18px(text-lg)이다 (WD-1210)', () => {
+    for (const file of EDITOR_TOOLBAR_FILES) {
+      const source = readFileSync(join(SRC_DIR, file), 'utf8');
+      expect(h1TagsWithoutTextLg(source), file).toEqual([]);
+    }
   });
 
   it('표준과 일부러 다른 자리 말고는 h1 을 직접 쓰지 않는다', () => {

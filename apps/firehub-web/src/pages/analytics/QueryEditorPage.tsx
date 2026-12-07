@@ -907,7 +907,8 @@ export default function QueryEditorPage() {
               )}
             </div>
           ) : (
-            <h1 className="font-semibold text-muted-foreground">새 쿼리</h1>
+            /* WD-1210: 형제 편집기 제목과 같은 18px(text-lg) */
+            <h1 className="text-lg font-semibold text-muted-foreground">새 쿼리</h1>
           )}
           {/* 미저장 변경사항 표시 — ChartBuilderPage와 동일한 시각 패턴 (이슈 #57) */}
           {isDirty && (
