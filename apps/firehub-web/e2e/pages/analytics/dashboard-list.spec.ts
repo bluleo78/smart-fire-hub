@@ -1044,3 +1044,72 @@ test.describe('자동 새로고침 인라인 오류 (WD-876)', () => {
     });
   });
 });
+
+/** WD-1236: 「공유됨」 탭이 0건일 때 「대시보드가 없습니다.」 가 아니라 탭 맥락에 맞는 문구와 공유 조건 안내를 보여야 한다. */
+test.describe('「공유됨」 탭 빈 상태 (WD-1236)', () => {
+  /** 공유됨 0건에서만 보이는 공유 조건 안내 줄 — 문구가 바뀌면 여기 한 곳만 고친다. */
+  const SHARED_HINT = '대시보드를 만들 때나 설정에서 「공개 대시보드」를 켜면 여기에 표시됩니다.';
+
+  test('공유됨 탭 0건이면 문구·안내·새 대시보드 만들기', async ({ authenticatedPage: page }) => {
+    // 목록 요청마다 sharedOnly 값을 기록해 「공유됨」 탭이 sharedOnly=true 로 불렀는지 단언한다.
+    const sharedParams: (string | null)[] = [];
+    await page.route(
+      (url) => url.pathname === '/api/v1/analytics/dashboards',
+      (route) => {
+        sharedParams.push(new URL(route.request().url()).searchParams.get('sharedOnly'));
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(createPageResponse([])),
+        });
+      },
+    );
+    await page.goto('/analytics/dashboards');
+    await page.getByRole('tab', { name: '공유됨' }).click();
+
+    const panel = page.getByRole('tabpanel');
+    await expect(panel.getByText('공유된 대시보드가 없습니다.')).toBeVisible();
+    await expect(panel.getByText(SHARED_HINT)).toBeVisible();
+    await expect(page.getByText('대시보드가 없습니다.', { exact: true })).toHaveCount(0);
+    expect(sharedParams[sharedParams.length - 1]).toBe('true');
+
+    // 빈 상태 버튼이 만들기 다이얼로그를 연다.
+    await panel.getByRole('button', { name: '새 대시보드 만들기' }).click();
+    await expect(page.getByRole('heading', { name: '새 대시보드' })).toBeVisible();
+  });
+
+  test('내 대시보드 탭 0건은 그대로', async ({ authenticatedPage: page }) => {
+    await setupDashboardListMocks(page, 0);
+    await page.goto('/analytics/dashboards');
+
+    await expect(page.getByText('대시보드가 없습니다.', { exact: true })).toBeVisible();
+    await expect(page.getByText(SHARED_HINT)).toHaveCount(0);
+    // 만들기 버튼은 공유 상수로 옮겼으므로 「내 …」 탭에도 그대로 남는지 본다(WD-1236)
+    await expect(page.getByRole('button', { name: '새 대시보드 만들기' }).last()).toBeVisible();
+  });
+
+  test('공유됨 탭 검색 0건이면 안내·버튼 없음', async ({ authenticatedPage: page }) => {
+    await setupDashboardListMocks(page, 0);
+    await page.goto('/analytics/dashboards');
+    await page.getByRole('tab', { name: '공유됨' }).click();
+    await page.getByPlaceholder('대시보드 검색...').fill('없는대시보드');
+
+    // 검색어가 디바운스(300ms)로 반영되면 탭 문구 대신 「검색 결과 없음」 문구가 나온다.
+    await expect(page.getByText('에 대한 결과가 없습니다.')).toBeVisible();
+    await expect(page.getByText(SHARED_HINT)).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '새 대시보드 만들기' })).toHaveCount(0);
+  });
+
+  test('공유됨 탭 조회 실패면 실패 안내', async ({ authenticatedPage: page }) => {
+    await setupDashboardListMocks(page, 0);
+    await page.route(
+      (url) => url.pathname === '/api/v1/analytics/dashboards' && url.searchParams.get('sharedOnly') === 'true',
+      (route) => route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ message: '서버 오류' }) }),
+    );
+    await page.goto('/analytics/dashboards');
+    await page.getByRole('tab', { name: '공유됨' }).click();
+
+    await expectTableErrorAlert(page, '서버 오류', { action: '다시 시도' });
+    await expect(page.getByText('공유된 대시보드가 없습니다.')).toHaveCount(0);
+  });
+});
