@@ -1,0 +1,316 @@
+package com.smartfirehub.analytics.service;
+
+import com.smartfirehub.pipeline.service.executor.ExecutorClient;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import org.postgresql.PGConnection;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
+
+/**
+ * 저장 쿼리 실행 등록부(WD-1245) — 진행 중인 저장 쿼리 실행을 (사용자, 실행 키)로 등록해 두고, 취소 요청이 오면 그 실행이 쥔 PG 커넥션에 {@code
+ * cancelQuery()} 를 보낸다.
+ *
+ * <p><b>왜 필요한가.</b> 차트 빌더가 브라우저에서 실행을 버려도 서버는 SQL 을 최대 30초 계속 돌리며 사용자당 동시 실행 허가({@link
+ * AnalyticsQueryConcurrencyGate})를 쥔다. 서버가 실행을 찾아 끊을 수 있어야 허가가 바로 돌아온다. 이 클래스는 JVM 안의 등록부만 맡는다 — 실행
+ * 경로 연결과 취소 엔드포인트는 별도.
+ *
+ * <p><b>사용자 격리.</b> 키에 사용자 id 를 포함해, 다른 사용자가 같은 실행 키로 취소해도 효과가 없다.
+ *
+ * <p><b>묘비(tombstone).</b> 취소 요청이 실행 시작보다 먼저 도착할 수 있다(요청 순서 역전). 핸들이 없으면 짧은 시간 동안 묘비를 남겨, 뒤늦게 열린
+ * 실행이 곧바로 취소 상태가 되게 한다. 묘비는 한 번 쓰이면 지우고 TTL 이 지나면 만료한다.
+ */
+@Component
+public class AnalyticsQueryRunRegistry {
+
+  private static final Logger log = LoggerFactory.getLogger(AnalyticsQueryRunRegistry.class);
+
+  /** 취소로 끝난 실행의 오류 응답 문구 — 57014(쿼리 취소) 오류를 사용자에게 보일 때 시간 초과 안내 대신 쓴다. */
+  public static final String CANCELLED_MESSAGE = "실행이 취소되었습니다.";
+
+  /** 취소 요청이 실행 종료를 기다리는 기본 최대 시간. */
+  private static final Duration DEFAULT_WAIT_TIMEOUT = Duration.ofSeconds(5);
+
+  /** 실행보다 먼저 온 취소를 기억하는 기본 시간. */
+  private static final Duration DEFAULT_TOMBSTONE_TTL = Duration.ofSeconds(60);
+
+  /** 등록부 키 — 사용자와 실행 키의 쌍. */
+  private record Key(long userId, UUID runKey) {}
+
+  /** 현재 스레드의 실행 핸들 — 같은 스레드에서 실행 경로 깊은 곳이 취소 여부를 볼 수 있게 한다. */
+  private final ThreadLocal<Handle> current = new ThreadLocal<>();
+
+  private final ConcurrentHashMap<Key, Handle> handles = new ConcurrentHashMap<>();
+  private final ConcurrentHashMap<Key, Instant> tombstones = new ConcurrentHashMap<>();
+
+  /**
+   * 묘비 수 상한 — 없는 키로 취소를 거듭 보내 맵을 키우고 open·cancel 의 정리 순회를 무겁게 만드는 것을 막는다. 넘치면 새 묘비를 남기지 않는다(그 취소는
+   * 시작 전 실행에 닿지 않을 뿐 다른 실행에는 영향이 없다).
+   */
+  private static final int MAX_TOMBSTONES = 10_000;
+
+  private final Duration waitTimeout;
+  private final Duration tombstoneTtl;
+  private final Clock clock;
+
+  public AnalyticsQueryRunRegistry() {
+    this(DEFAULT_WAIT_TIMEOUT, DEFAULT_TOMBSTONE_TTL, Clock.systemUTC());
+  }
+
+  /** 테스트용 — 대기 시간·묘비 TTL·시계를 주입한다. */
+  AnalyticsQueryRunRegistry(Duration waitTimeout, Duration tombstoneTtl, Clock clock) {
+    this.waitTimeout = waitTimeout;
+    this.tombstoneTtl = tombstoneTtl;
+    this.clock = clock;
+  }
+
+  /** 실행 구간. 닫으면 등록 해제·스레드 로컬 비움·종료 신호를 보낸다. 예외를 던지지 않는다. */
+  public interface Scope extends AutoCloseable {
+    @Override
+    void close();
+  }
+
+  /**
+   * 실행을 끊는 동작 — 직접 경로는 PG 커넥션의 {@code cancelQuery()}, 실행기 경로는 실행기 취소 호출이다. 등록부는 어떤 경로인지 몰라도 되도록 이
+   * 함수로 일반화한다.
+   *
+   * @return 취소 신호가 실제로 실행에 닿았으면 true, 아직 대상을 못 찾았으면 false(실행기가 태그를 세션에 걸기 전의 창 — 등록부가 다시 시도한다)
+   */
+  @FunctionalInterface
+  public interface Canceller {
+    boolean cancel() throws Exception;
+  }
+
+  /** 원격 취소 호출 한 번이 걸릴 수 있는 최대 시간 — 남은 대기 예산이 이보다 작으면 새 호출을 시작하지 않는다(대기 한도를 넘기지 않으려는 것). */
+  private static final Duration REMOTE_CALL_MAX = ExecutorClient.CANCEL_QUERY_TIMEOUT;
+
+  /** 취소를 못 맞췄을 때 다시 시도하는 간격 — 실행기가 태그를 걸기 전 창을 메우되 실행기를 두드리는 빈도를 낮게 유지한다. */
+  private static final Duration RETRY_INTERVAL = Duration.ofMillis(250);
+
+  /** 한 실행의 상태 — 취소 함수·취소 표시는 {@code synchronized} 로 보호하고, 종료는 래치로 알린다. */
+  private static final class Handle {
+    private Canceller canceller;
+
+    /**
+     * 묶인 취소 함수가 로컬(같은 JVM 의 커넥션 {@code cancelQuery}, 빠름)이면 true. 로컬은 핸들 잠금 안에서 부르고(그래야 {@code
+     * unbind} 뒤에는 절대 안 불린다 — 풀로 반납된 커넥션을 취소할 수 없다), 원격(실행기 HTTP, 최대 2초)은 잠금 밖에서 부른다(그러지 않으면 {@code
+     * unbindCurrent} 가 그 시간만큼 막힌다). 원격이 풀린 뒤 한 번 늦게 불려도 안전하다 — 실행기 쪽 태그는 트랜잭션이 끝나면 사라져 아무것도 맞추지
+     * 않는다.
+     */
+    private boolean local;
+
+    private boolean cancelled;
+    private final CountDownLatch done = new CountDownLatch(1);
+
+    /** 취소 표시를 한다. 이번 호출이 처음 표시한 것이면 true — 이미 취소된 핸들에는 취소 함수를 또 부르지 않기 위해 호출자가 이 값을 본다. */
+    synchronized boolean markCancelled() {
+      if (cancelled) {
+        return false;
+      }
+      cancelled = true;
+      return true;
+    }
+
+    synchronized boolean isCancelled() {
+      return cancelled;
+    }
+
+    /** 묶인 로컬 취소 함수는 잠금 안에서 바로 부르고(null 반환), 원격이면 잠금 밖에서 부르도록 돌려준다. 묶인 것이 없으면 null. */
+    synchronized Canceller fireLocalOrTakeRemote() {
+      if (canceller == null) {
+        return null;
+      }
+      if (local) {
+        runLocked(canceller);
+        return null;
+      }
+      return canceller;
+    }
+
+    /**
+     * 취소 함수를 묶기만 한다. 이미 취소된 실행이어도 여기서 부르지 않는다 — 묶는 시점의 연결은 아직 사용자 SQL 을 돌리지 않는 유휴 상태라 취소 신호가 의미가
+     * 없고(ROLLBACK TO SAVEPOINT 에 맞을 위험만 있다), 호출자가 묶은 직후 {@code isCurrentCancelled()} 로 확인해 SQL 을
+     * 돌리지 않고 끝낸다.
+     */
+    synchronized void bind(Canceller c, boolean isLocal) {
+      canceller = c;
+      local = isLocal;
+    }
+
+    synchronized void unbind() {
+      canceller = null;
+    }
+
+    /** 호출자는 이 객체의 모니터를 쥐고 있어야 한다. 취소 실패는 실행을 막지 않고 경고만 남긴다. */
+    private void runLocked(Canceller c) {
+      try {
+        c.cancel();
+      } catch (Exception e) {
+        log.warn("저장 쿼리 실행 취소 실패", e);
+      }
+    }
+  }
+
+  /**
+   * 실행을 등록하고 현재 스레드에 핸들을 둔다. 같은 키의 묘비가 살아 있으면 열자마자 취소된 핸들이 된다.
+   *
+   * @return 닫으면 등록 해제하는 구간 — try-with-resources 로 쓴다
+   */
+  public Scope open(long userId, UUID runKey) {
+    Key key = new Key(userId, runKey);
+    purgeExpiredTombstones();
+    Handle handle = new Handle();
+    handles.put(key, handle);
+    current.set(handle);
+    // 묘비는 한 번만 쓴다 — remove 가 원자적이라 만료 전 것만 취소로 반영한다.
+    Instant expiry = tombstones.remove(key);
+    if (expiry != null && expiry.isAfter(clock.instant())) {
+      // 묻어 둔 취소 — 아직 묶인 취소 함수가 없으니 표시만 한다(나중에 묶을 때 바로 불린다).
+      handle.markCancelled();
+    }
+    return () -> {
+      handles.remove(key, handle);
+      current.remove();
+      handle.done.countDown();
+    };
+  }
+
+  /** 현재 스레드 실행이 취소됐으면 true. 핸들이 없으면 false. */
+  public boolean isCurrentCancelled() {
+    Handle h = current.get();
+    return h != null && h.isCancelled();
+  }
+
+  /** 현재 스레드에 실행 핸들이 있으면 true — 실행 범위 안인지(취소 가능한 실행인지) 판단하는 데 쓴다. */
+  public boolean hasCurrent() {
+    return current.get() != null;
+  }
+
+  /**
+   * 현재 실행에 취소 함수(원격 — 실행기 호출 등 느릴 수 있는 동작)를 묶는다. 핸들이 없으면 아무것도 안 한다. 이미 취소된 실행이어도 부르지 않는다 — 호출자가 묶은
+   * 직후 {@link #isCurrentCancelled()} 를 확인해 실행을 중단해야 한다. 취소 요청 스레드는 이 함수가 {@code false} 를 돌려주는 동안 다시
+   * 시도한다 ({@link #cancel}).
+   */
+  public void bindCurrent(Canceller c) {
+    Handle h = current.get();
+    if (h != null) {
+      h.bind(c, false);
+    }
+  }
+
+  /**
+   * 현재 실행에 PG 커넥션을 묶는다 — 취소 함수는 그 커넥션의 {@code cancelQuery()} 다. 이미 취소됐으면 쏘지 않고 기록만 한다(호출자가 묶은 직후
+   * isCurrentCancelled 로 멈춘다). 핸들이 없으면 아무것도 안 한다.
+   */
+  public void bindCurrent(Connection c) {
+    Handle h = current.get();
+    if (h == null) {
+      return;
+    }
+    // 트랜잭션 인지 프록시 핸들은 호출 범위(dsl.connection 콜백)를 벗어나면 닫히므로, 바인딩 시점에 진짜 PG 커넥션으로 풀어 둔다.
+    // 풀로 반납되기 전에 unbind 되므로 이 참조가 다른 요청의 커넥션을 가리키는 일은 없다.
+    PGConnection pg;
+    try {
+      pg = c.unwrap(PGConnection.class);
+    } catch (SQLException | RuntimeException e) {
+      log.warn("저장 쿼리 실행 커넥션 바인딩 실패 — 취소가 닿지 않을 수 있다", e);
+      h.unbind();
+      return;
+    }
+    // 로컬 취소 — 핸들 잠금 안에서 부른다. cancelQuery 는 항상 대상(실행 중인 문장)이 있는 것으로 보므로 true 를 돌려준다.
+    h.bind(
+        () -> {
+          pg.cancelQuery();
+          return true;
+        },
+        true);
+  }
+
+  /** 현재 실행에서 취소 함수를 푼다 — 풀로 끝난 실행을 뒤늦게 취소하지 않게 한다. */
+  public void unbindCurrent() {
+    Handle h = current.get();
+    if (h != null) {
+      h.unbind();
+    }
+  }
+
+  /**
+   * 실행을 취소한다. 핸들이 있으면 취소 표시 + 취소 함수 호출 후 종료 신호를 최대 대기 시간만큼 기다린다(허가가 돌아온 뒤 응답하도록). 없으면 아직 시작 전일 수 있어
+   * 묘비를 남긴다.
+   *
+   * <p>취소 함수가 {@code false}(대상 못 찾음)를 돌려주면, 아직 묶여 있고 실행이 안 끝난 동안 {@link #RETRY_INTERVAL} 마다 다시 부른다
+   * — 실행기가 세션에 태그를 걸기 전에 온 취소를 잃지 않으려는 것이다. 맞추거나, 풀리거나, 실행이 끝나거나, 대기 한도가 차면 멈춘다. 이미 취소된 핸들에 취소가 또
+   * 오면 취소 함수를 부르지 않고 종료만 기다린다.
+   */
+  public void cancel(long userId, UUID runKey) {
+    Key key = new Key(userId, runKey);
+    purgeExpiredTombstones();
+    Handle handle = handles.get(key);
+    if (handle == null) {
+      if (tombstones.size() < MAX_TOMBSTONES) {
+        tombstones.put(key, clock.instant().plus(tombstoneTtl));
+      }
+      // 핸들 조회와 묘비 쓰기 사이에 open 이 끼면(핸들 등록 → 묘비 확인이 묘비 쓰기보다 먼저) 묘비를 못 보고 실행이 그대로 돈다 — 묘비를 쓴
+      // 뒤 핸들을 다시 본다. open 은 핸들 등록 뒤 묘비를 보므로, 둘 중 하나는 반드시 상대를 본다.
+      handle = handles.get(key);
+      if (handle == null) {
+        return;
+      }
+      tombstones.remove(key);
+    }
+    long deadline = System.nanoTime() + waitTimeout.toNanos();
+    try {
+      if (handle.markCancelled()) {
+        fireUntilHit(handle, deadline);
+      }
+      long remaining = deadline - System.nanoTime();
+      if (remaining > 0) {
+        handle.done.await(remaining, TimeUnit.NANOSECONDS);
+      }
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    }
+  }
+
+  /** 취소 함수가 맞출 때까지(또는 풀림·종료·한도 도달까지) 부른다. 호출 사이에는 종료 래치를 기다리므로 실행이 끝나면 바로 멈춘다. */
+  private void fireUntilHit(Handle handle, long deadline) throws InterruptedException {
+    while (true) {
+      Canceller remote = handle.fireLocalOrTakeRemote();
+      if (remote == null) {
+        return; // 로컬을 이미 불렀거나 묶인 것이 없다(풀림 포함)
+      }
+      try {
+        if (remote.cancel()) {
+          return;
+        }
+      } catch (Exception e) {
+        log.warn("저장 쿼리 실행 취소 실패", e);
+        return; // 호출 자체가 실패하면 다시 두드려도 소용없다 — 실행기 장애를 부추기지 않는다
+      }
+      long remaining = deadline - System.nanoTime();
+      if (remaining < REMOTE_CALL_MAX.toNanos() + RETRY_INTERVAL.toNanos()) {
+        // 다음 원격 호출(최대 REMOTE_CALL_MAX)이 대기 한도를 넘길 수 있다 — 새로 시작하지 않고 남은 예산은 호출자(cancel)가 종료 래치로
+        // 기다린다.
+        return;
+      }
+      long waitNanos = Math.min(RETRY_INTERVAL.toNanos(), remaining);
+      if (handle.done.await(waitNanos, TimeUnit.NANOSECONDS)) {
+        return;
+      }
+    }
+  }
+
+  /** 만료된 묘비를 지운다 — 맵이 무한히 자라지 않게 open·cancel 때마다 정리한다. */
+  private void purgeExpiredTombstones() {
+    Instant now = clock.instant();
+    tombstones.values().removeIf(expiry -> !expiry.isAfter(now));
+  }
+}

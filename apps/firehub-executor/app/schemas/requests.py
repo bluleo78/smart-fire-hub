@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import re
 from typing import List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
 # 슬롯 상한은 tenant.py 한 곳에서 정한다 — 여기 숫자를 따로 두면 슬롯 수가 바뀔 때 검증과 롤 이름 조립이 어긋난다.
 from app.tenant import MAX_READ_SLOT
@@ -28,6 +29,18 @@ class TenantScopedRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     tenant_id: int = Field(alias="tenantId", gt=0, strict=True)
+
+
+# 실행 태그 형식(WD-1245) — api 가 만든 UUID 문자열만 받는다. 태그는 application_name 에 실려 취소 때 pg_stat_activity 에서 찾는 키가 되므로,
+# 자유 문자열을 받으면 다른 실행의 태그를 흉내 내거나 비정상 값이 세션 이름에 들어간다. 소문자·하이픈 표준 형식으로 고정한다.
+RUN_TAG_PATTERN = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+
+def _validate_run_tag(value: str) -> str:
+    """UUID 형식이 아니면 ValueError(→ 422)."""
+    if not RUN_TAG_PATTERN.match(value):
+        raise ValueError("run_tag 는 UUID 형식이어야 합니다.")
+    return value
 
 
 class StructureLock(BaseModel):
@@ -102,6 +115,14 @@ class QueryExecuteRequest(TenantScopedRequest):
     # 같은 모양이다(0 이하는 PG 에서 '제한 없음' 이라 422, strict 로 "30" 같은 문자열 거부). 상한은 QUERY_TIMEOUT_SECONDS_MAX.
     # 슬롯 스트리밍은 자기 제한(STREAM_STATEMENT_TIMEOUT)을 쓰므로 이 값을 보지 않는다.
     timeout_seconds: Optional[int] = Field(default=None, gt=0, le=QUERY_TIMEOUT_SECONDS_MAX, strict=True)
+    # 실행 취소용 태그(선택, WD-1245). 있으면 사용자 SQL 전에 트랜잭션 로컬 application_name 으로 걸어, 취소 요청이 태그로 이 세션을 찾게 한다.
+    # 없으면 기존 동작 그대로(취소 불가). 비스트리밍 조회에만 쓴다.
+    run_tag: Optional[str] = None
+
+    @field_validator("run_tag")
+    @classmethod
+    def _run_tag_is_uuid(cls, value: Optional[str]) -> Optional[str]:
+        return value if value is None else _validate_run_tag(value)
 
     @model_validator(mode="after")
     def _slot_and_stream_together(self) -> "QueryExecuteRequest":
@@ -111,6 +132,17 @@ class QueryExecuteRequest(TenantScopedRequest):
         if self.stream and self.read_slot is None:
             raise ValueError(STREAM_REQUIRES_SLOT)
         return self
+
+
+class QueryCancelRequest(TenantScopedRequest):
+    """``/execute/query/cancel`` 요청(WD-1245) — 취소할 실행의 태그. 테넌트는 베이스가 필수로 요구한다."""
+
+    run_tag: str
+
+    @field_validator("run_tag")
+    @classmethod
+    def _run_tag_is_uuid(cls, value: str) -> str:
+        return _validate_run_tag(value)
 
 
 class ProbeRequest(TenantScopedRequest):

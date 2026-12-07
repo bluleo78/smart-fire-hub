@@ -78,9 +78,19 @@ export const analyticsApi = {
 
   /**
    * 저장 쿼리 실행. signal 을 받아 화면이 버린 옛 실행 요청을 서버로 가는 도중에 취소할 수 있게 한다 (WD-1244).
+   * runKey 가 있으면 X-Query-Run-Key 헤더로 보내, 이미 서버에서 도는 실행을 cancelQueryRun 으로 취소할 수 있게 한다 (WD-1245).
    */
-  executeSavedQuery: (id: number, signal?: AbortSignal) =>
-    client.post<AnalyticsQueryResult>(`/analytics/queries/${id}/execute`, undefined, { signal }),
+  executeSavedQuery: (id: number, signal?: AbortSignal, runKey?: string) =>
+    client.post<AnalyticsQueryResult>(`/analytics/queries/${id}/execute`, undefined, {
+      signal,
+      ...(runKey ? { headers: { 'X-Query-Run-Key': runKey } } : {}),
+    }),
+
+  /**
+   * 실행 키로 도는 저장 쿼리 실행을 서버에서 취소한다 (WD-1245).
+   * 서버는 늘 204 를 주며, 취소된 실행이 동시 실행 허가를 돌려준 뒤에야 응답한다(최대 수 초).
+   */
+  cancelQueryRun: (runKey: string) => client.post<void>(`/analytics/queries/runs/${runKey}/cancel`),
 
   cloneQuery: (id: number) =>
     client.post<SavedQuery>(`/analytics/queries/${id}/clone`),

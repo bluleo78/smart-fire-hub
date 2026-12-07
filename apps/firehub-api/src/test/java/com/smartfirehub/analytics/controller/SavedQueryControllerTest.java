@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.smartfirehub.analytics.dto.*;
 import com.smartfirehub.analytics.service.AnalyticsQueryExecutionService;
+import com.smartfirehub.analytics.service.AnalyticsQueryRunRegistry;
 import com.smartfirehub.analytics.service.QueryResultExportService;
 import com.smartfirehub.analytics.service.SavedQueryService;
 import com.smartfirehub.global.config.SecurityConfig;
@@ -65,6 +66,8 @@ class SavedQueryControllerTest {
   // 쿼리 결과 내보내기(V136): 실행 기록 부착(attachRun)·내보내기 재판정은 서비스가 맡는다(실제 동작은 QueryResultExportTest).
   @MockitoBean private QueryResultExportService queryResultExportService;
   @MockitoBean private AiCallContext aiCallContext;
+  // 저장 쿼리 실행 취소(WD-1245): 실행 키 헤더가 있으면 등록부 구간으로 실행을 감싸고, 취소 엔드포인트는 등록부에 취소를 위임한다.
+  @MockitoBean private AnalyticsQueryRunRegistry runRegistry;
 
   @BeforeEach
   void setUp() {
@@ -452,6 +455,69 @@ class SavedQueryControllerTest {
         .andExpect(status().isOk());
 
     verify(savedQueryService).executeById(1L, 100, true, 1L);
+  }
+
+  // ── 저장 쿼리 실행 취소(WD-1245) ─────────────────────────────────────────
+
+  @Test
+  void executeSavedQuery_withRunKeyHeader_opensRegistryScope() throws Exception {
+    UUID key = UUID.randomUUID();
+    var scope = mock(AnalyticsQueryRunRegistry.Scope.class);
+    when(runRegistry.open(1L, key)).thenReturn(scope);
+    when(savedQueryService.executeById(anyLong(), anyInt(), anyBoolean(), anyLong()))
+        .thenReturn(sampleQueryResult());
+
+    mockMvc
+        .perform(
+            post("/api/v1/analytics/queries/1/execute")
+                .header("Authorization", "Bearer test-token")
+                .header("X-Query-Run-Key", key.toString()))
+        .andExpect(status().isOk());
+
+    verify(runRegistry).open(1L, key);
+    verify(scope).close();
+  }
+
+  @Test
+  void executeSavedQuery_withoutRunKeyHeader_doesNotOpenScope() throws Exception {
+    when(savedQueryService.executeById(anyLong(), anyInt(), anyBoolean(), anyLong()))
+        .thenReturn(sampleQueryResult());
+
+    mockMvc
+        .perform(
+            post("/api/v1/analytics/queries/1/execute")
+                .header("Authorization", "Bearer test-token"))
+        .andExpect(status().isOk());
+
+    verify(runRegistry, never()).open(anyLong(), any());
+  }
+
+  @Test
+  void executeSavedQuery_invalidRunKeyHeader_isIgnored() throws Exception {
+    when(savedQueryService.executeById(anyLong(), anyInt(), anyBoolean(), anyLong()))
+        .thenReturn(sampleQueryResult());
+
+    mockMvc
+        .perform(
+            post("/api/v1/analytics/queries/1/execute")
+                .header("Authorization", "Bearer test-token")
+                .header("X-Query-Run-Key", "not-a-uuid"))
+        .andExpect(status().isOk());
+
+    verify(runRegistry, never()).open(anyLong(), any());
+  }
+
+  @Test
+  void cancelRun_returns204_andCallsRegistry() throws Exception {
+    UUID key = UUID.randomUUID();
+
+    mockMvc
+        .perform(
+            post("/api/v1/analytics/queries/runs/" + key + "/cancel")
+                .header("Authorization", "Bearer test-token"))
+        .andExpect(status().isNoContent());
+
+    verify(runRegistry).cancel(1L, key);
   }
 
   // ── POST /api/v1/analytics/queries/{id}/clone ──────────────────────────────
@@ -920,8 +986,8 @@ class SavedQueryControllerTest {
   }
 
   /**
-   * WD-1125: NUL 만인 이름은 HAS_TEXT 와 NO_NUL 을 둘 다 어긴다. ValidationErrorCollector 가 문구 순서로 하나를 고르므로, 어느 문구가 이기는지
-   * 여기서 고정한다(NUL_MESSAGE).
+   * WD-1125: NUL 만인 이름은 HAS_TEXT 와 NO_NUL 을 둘 다 어긴다. ValidationErrorCollector 가 문구 순서로 하나를 고르므로, 어느
+   * 문구가 이기는지 여기서 고정한다(NUL_MESSAGE).
    */
   @Test
   void savedQuery_nulOnlyName_returnsNulMessage() throws Exception {

@@ -686,6 +686,7 @@ def execute_query(
     tenant_id: int,
     timeout_seconds: Optional[int] = None,
     default_timeout_seconds: int = QUERY_STATEMENT_TIMEOUT_DEFAULT_SECONDS,
+    run_tag: Optional[str] = None,
 ) -> QueryExecuteResponse:
     """분석 쿼리를 실행한다. ``tenant_id`` 는 **키워드 전용 필수** 인자다.
 
@@ -750,7 +751,17 @@ def execute_query(
         ]
         if read_only:
             setup.insert(0, "SET TRANSACTION READ ONLY")
-        cursor.execute("; ".join(setup))
+        if run_tag:
+            # 실행 취소용 태그(WD-1245): 사용자 SQL 전에 이 세션의 application_name 을 ``fh-run:<태그>`` 로 건다. 취소 요청은 PID 를
+            # 저장해 두지 않고 취소 시점에 pg_stat_activity 에서 이 이름으로 세션을 찾는다 — 커넥션 풀이 세션을 재사용하므로 저장해 둔
+            # PID 는 이미 끝난 실행 뒤 다른 사람의 쿼리를 가리킬 수 있어서다. set_config 의 세 번째 인자(true)는 트랜잭션 로컬이라
+            # 트랜잭션이 끝나면 되돌아가 풀 연결에 태그가 남지 않는다. SAVEPOINT 를 **만들기 전에** 걸어야 한다 — GUC 변경은
+            # ROLLBACK TO SAVEPOINT 로 되돌려지므로, 그 뒤(geometry 재시도) 쿼리에서도 태그가 유지되게 하려는 순서다.
+            cursor.execute("; ".join(setup[:-1]))
+            cursor.execute("SELECT set_config('application_name', %s, true)", (f"fh-run:{run_tag}",))
+            cursor.execute(setup[-1])
+        else:
+            cursor.execute("; ".join(setup))
 
         if is_select:
             # 최상위 행 제한이 없거나 LIMIT ALL 이면 max_rows 를 적용한다(#749 — FETCH FIRST 도 사용자 제한).

@@ -12,6 +12,7 @@ import com.smartfirehub.analytics.dto.SavedQueryResponse;
 import com.smartfirehub.analytics.dto.SchemaInfoResponse;
 import com.smartfirehub.analytics.dto.UpdateSavedQueryRequest;
 import com.smartfirehub.analytics.service.AnalyticsQueryExecutionService;
+import com.smartfirehub.analytics.service.AnalyticsQueryRunRegistry;
 import com.smartfirehub.analytics.service.QueryResultExportService;
 import com.smartfirehub.analytics.service.SavedQueryService;
 import com.smartfirehub.global.dto.PageResponse;
@@ -49,6 +50,9 @@ public class SavedQueryController {
 
   /** AI 대행 호출 판별 — 결과 표 원문(exactValues)은 웹 결과 표 경로에만 싣는다(WD-105). */
   private final AiCallContext aiCallContext;
+
+  /** 저장 쿼리 실행 취소 등록부(WD-1245) — 실행 키 헤더가 있는 실행을 등록해 취소 요청이 끊을 수 있게 한다. */
+  private final AnalyticsQueryRunRegistry runRegistry;
 
   @GetMapping
   @RequirePermission("analytics:read")
@@ -195,9 +199,45 @@ public class SavedQueryController {
   public ResponseEntity<AnalyticsQueryResponse> executeSavedQuery(
       @PathVariable Long id,
       @RequestBody(required = false) AnalyticsQueryRequest request,
+      // 취소용 실행 키(WD-1245) — 없거나 UUID 가 아니면 무시하고 이전처럼 실행한다(취소 불가일 뿐 실행은 막지 않는다).
+      @RequestHeader(value = "X-Query-Run-Key", required = false) String runKey,
       Authentication authentication) {
     Long userId = (Long) authentication.getPrincipal();
     int maxRows = request != null && request.maxRows() != null ? request.maxRows() : 1000;
+    UUID key = parseRunKey(runKey);
+    // 구간을 서비스 호출 밖에서 감싸 닫힘(종료 신호)이 허가 반납·트랜잭션 종료 뒤에 일어나게 한다. 키가 없으면 빈 구간(취소 불가).
+    AnalyticsQueryRunRegistry.Scope scope = key != null ? runRegistry.open(userId, key) : () -> {};
+    try (scope) {
+      return executeSavedQueryInternal(id, maxRows, userId);
+    }
+  }
+
+  /** 실행 키 헤더를 UUID 로 읽는다 — 없거나 형식이 틀리면 null. */
+  private static UUID parseRunKey(String runKey) {
+    if (runKey == null || runKey.isBlank()) {
+      return null;
+    }
+    try {
+      return UUID.fromString(runKey.trim());
+    } catch (IllegalArgumentException e) {
+      return null;
+    }
+  }
+
+  /**
+   * 실행 중인 저장 쿼리 실행을 취소한다(WD-1245). 다른 사용자의 키나 모르는 키여도 항상 204 — 키 존재 여부를 알려 주지 않는다. 실행이 끝나 허가가 돌아올
+   * 때까지(최대 수 초) 기다렸다 응답한다.
+   */
+  @PostMapping("/runs/{runKey}/cancel")
+  @RequirePermission("analytics:read")
+  public ResponseEntity<Void> cancelRun(@PathVariable UUID runKey, Authentication authentication) {
+    Long userId = (Long) authentication.getPrincipal();
+    runRegistry.cancel(userId, runKey);
+    return ResponseEntity.noContent().build();
+  }
+
+  private ResponseEntity<AnalyticsQueryResponse> executeSavedQueryInternal(
+      Long id, int maxRows, Long userId) {
     // #178 analytics:read 권한만 요구하는 엔드포인트이므로 클라이언트 readOnly 값을 무시하고
     // 항상 readOnly=true 강제 — INSERT/UPDATE/DELETE 등 쓰기 SQL 우회 차단.
     // 저장 쿼리 실행 결과도 쿼리 편집기 결과 표로 넘어가므로(QueryListPage → location.state) 같은 원문을 싣는다(WD-105).

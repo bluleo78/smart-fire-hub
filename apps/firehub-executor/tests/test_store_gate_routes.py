@@ -133,7 +133,7 @@ def test_postgres_tenant_runs_existing_path(test_client, mock_auth_header, mock_
         assert args[:3] == ("SELECT 1", 10, True)
         assert args[3] is conn_obj
         # timeout_seconds 를 보내지 않은 요청이라 요청값 None 과 설정 기본값(30초)이 함께 넘어간다(WD-641).
-        assert kwargs == {"tenant_id": 7, "timeout_seconds": None, "default_timeout_seconds": 30}
+        assert kwargs == {"tenant_id": 7, "timeout_seconds": None, "default_timeout_seconds": 30, "run_tag": None}
         assert conn_cm.call_args.args[0] == 7
         assert data["row_count"] == 1
     elif name == "sql":

@@ -9,6 +9,7 @@ import com.smartfirehub.dataset.repository.DatasetRepository;
 import com.smartfirehub.dataset.repository.DatasetSchemaMeta;
 import com.smartfirehub.global.datastore.DataStoreDb;
 import com.smartfirehub.global.tenant.DataSchema;
+import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.global.util.AdhocResultValues;
 import com.smartfirehub.global.util.AdhocSqlErrorMessages;
 import com.smartfirehub.global.util.AdhocSqlStatements;
@@ -31,8 +32,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
 import org.jooq.DSLContext;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -59,11 +62,17 @@ public class AnalyticsQueryExecutionService {
   @Value("${app.executor.enabled:false}")
   private boolean executorEnabled;
 
+  /** 저장 쿼리 실행 취소 등록부(WD-1245) — 실행 커넥션을 묶고 취소 여부를 확인한다. 등록부 구간 밖(스레드 로컬 없음)이면 아무 영향이 없다. */
+  private final AnalyticsQueryRunRegistry runRegistry;
+
+  @Autowired
   public AnalyticsQueryExecutionService(
       @DataStoreDb DSLContext dsl,
       ExecutorClient executorClient,
       TiberoQueryService tiberoQueryService,
-      DatasetRepository datasetRepository) {
+      DatasetRepository datasetRepository,
+      AnalyticsQueryRunRegistry runRegistry) {
+    this.runRegistry = runRegistry;
     this.datasetRepository = datasetRepository;
     this.dsl = dsl;
     this.executorClient = executorClient;
@@ -154,6 +163,11 @@ public class AnalyticsQueryExecutionService {
       return errorResponse(paramMessage);
     }
 
+    // 취소 요청이 실행보다 먼저 도착했으면(묘비) 실행기·직접 두 경로 모두 SQL 을 돌리지 않고 바로 취소로 답한다(WD-1245).
+    if (runRegistry.isCurrentCancelled()) {
+      return errorResponse(AnalyticsQueryRunRegistry.CANCELLED_MESSAGE);
+    }
+
     if (executorEnabled) {
       return executeViaExecutor(cleanSql, maxRows, readOnly);
     }
@@ -189,11 +203,34 @@ public class AnalyticsQueryExecutionService {
   }
 
   private AnalyticsQueryResponse executeViaExecutor(String sql, int maxRows, boolean readOnly) {
+    // 취소 가능한 실행(등록부 구간 안)이면 서버가 새 UUID 태그를 만들어 실행기에 싣고, 취소 함수로 묶는다(WD-1245). 사용자가 보낸 실행 키는
+    // 쓰지 않는다 — 실행기 세션 이름에 들어가는 값을 사용자가 정하지 못하게 해, 남의 실행 태그를 흉내 내는 일을 막는다. 구간 밖이면 태그 없이
+    // 지금과 같은 요청을 보낸다.
+    String runTag = runRegistry.hasCurrent() ? UUID.randomUUID().toString() : null;
     try {
+      if (runTag != null) {
+        // 테넌트 id 는 지금(실행 스레드)에 캡처한다 — 취소 호출은 취소 요청 스레드에서 불린다. 실행기가 아직 세션에 태그를 걸기 전이라 못 맞췄으면
+        // false 를 돌려주고 등록부가 다시 시도한다(실행기 대기·접속 창).
+        long tenantId = TenantContext.require("저장 쿼리 실행 취소");
+        runRegistry.bindCurrent(() -> executorClient.cancelQuery(runTag, tenantId) > 0);
+        // 묶는 순간 이미 취소돼 있을 수 있다(위 확인과 묶기 사이에 온 취소) — 실행기를 부르지 않고 취소로 끝낸다.
+        if (runRegistry.isCurrentCancelled()) {
+          return errorResponse(AnalyticsQueryRunRegistry.CANCELLED_MESSAGE);
+        }
+      }
       // 문장 제한은 시간 초과 안내 문구와 같은 상수로 실행기에 보낸다(WD-641) — 안내 숫자와 실제 제한이 한곳에서 나온다.
       var result =
-          executorClient.executeQuery(
-              sql, maxRows, readOnly, AdhocSqlErrorMessages.ADHOC_STATEMENT_TIMEOUT_SECONDS);
+          runTag == null
+              ? executorClient.executeQuery(
+                  sql, maxRows, readOnly, AdhocSqlErrorMessages.ADHOC_STATEMENT_TIMEOUT_SECONDS)
+              : executorClient.executeQuery(
+                  sql,
+                  maxRows,
+                  readOnly,
+                  AdhocSqlErrorMessages.ADHOC_STATEMENT_TIMEOUT_SECONDS,
+                  runTag);
+      // 실행이 돌아오면 바로 푼다 — 끝난 실행에 뒤늦은 취소가 실행기로 가지 않게 한다(아래 응답 가공은 취소 대상이 아니다).
+      runRegistry.unbindCurrent();
       if (!result.success()) {
         // 운영 기본 경로라 직접 실행 경로와 같은 한국어 안내를 첫 줄에 붙인다(WD-571) — 실행기는 예외 대신 원문 문자열과
         // db_error.sql_state 만 주므로 SQLState 로 안내를 고르고, 실행기 원문은 둘째 줄부터 둔다. 직접 경로와 같은 모양이 되게
@@ -202,6 +239,10 @@ public class AnalyticsQueryExecutionService {
         ExecutorClient.DbError dbError = result.dbError();
         String sqlState = dbError != null ? dbError.sqlState() : null;
         Integer position = dbError != null ? dbError.position() : null;
+        // 사용자가 취소해 끊긴 실행이면 시간 초과(57014) 안내 대신 취소 문구를 돌려준다.
+        if (runRegistry.isCurrentCancelled()) {
+          return errorResponse(AnalyticsQueryRunRegistry.CANCELLED_MESSAGE);
+        }
         return errorResponse(AdhocSqlErrorMessages.withGuide(sqlState, position, result.error()));
       }
       return new AnalyticsQueryResponse(
@@ -221,6 +262,11 @@ public class AnalyticsQueryExecutionService {
     } catch (Exception e) {
       log.error("Executor query execution failed", e);
       return errorResponse("Executor 연결 실패: " + e.getMessage());
+    } finally {
+      // 예외로 끝나도 반드시 푼다(멱등) — 위 정상 경로의 unbind 와 이중이어도 무해하다.
+      if (runTag != null) {
+        runRegistry.unbindCurrent();
+      }
     }
   }
 
@@ -267,8 +313,15 @@ public class AnalyticsQueryExecutionService {
     // 제한 시간은 시간 초과 안내 문구와 같은 상수에서 만든다(WD-571).
     dsl.execute(AdhocSqlErrorMessages.SET_STATEMENT_TIMEOUT_SQL);
     dsl.execute("SAVEPOINT analytics_query");
+    // 이 실행의 PG 커넥션을 등록부에 묶는다(WD-1245) — 취소 요청이 이 커넥션에 cancelQuery 를 보낸다. SAVEPOINT 뒤에 묶는 이유: 롤백이
+    // 가능한 상태(SAVEPOINT 이후)에서만 취소가 닿게 하기 위해서다. 묶기 전에 온 취소는 묶을 때 쏘지 않고, 바로 아래 확인이 SQL 없이 끝낸다.
+    dsl.connection(c -> runRegistry.bindCurrent(c));
 
     try {
+      // 바인딩 전에 온 취소는 쿼리가 아직 안 돌아 cancelQuery 가 효과가 없다 — 여기서 확인해 SQL 을 돌리지 않고 취소로 끝낸다(WD-1245).
+      if (runRegistry.isCurrentCancelled()) {
+        throw new IllegalStateException(AnalyticsQueryRunRegistry.CANCELLED_MESSAGE);
+      }
       AnalyticsQueryResponse response;
 
       if ("SELECT".equals(queryType)) {
@@ -286,7 +339,16 @@ public class AnalyticsQueryExecutionService {
           // 정적 Statement 로 원문 그대로 실행한다(#753) — PreparedStatement 는 jsonb ? 연산자를 바인드
           // 자리로 오해한다. 실행 문자열 = 위에서 검증한 문자열 + 행 제한이다(AdhocSqlStatements 참고).
           result = AdhocSqlStatements.fetch(dsl, limitedSql, fetchLimit);
+          // 사용자 SQL 이 돌아오면 바로 푼다(WD-1245) — 이후 ROLLBACK/RELEASE·메타데이터 감지에 뒤늦은 취소 신호가 닿지 않게 한다.
+          runRegistry.unbindCurrent();
         } catch (Exception fetchEx) {
+          // 던졌어도 같다 — geometry 재시도·ROLLBACK TO SAVEPOINT 전에 푼다. 재시도 SQL 은 다시 묶지 않는다(짧은 메타데이터 감지 +
+          // 같은 SQL 재실행이고, 아래에서 취소 확인을 먼저 한다).
+          runRegistry.unbindCurrent();
+          // 취소로 끝난 실행은 geometry 재시도를 하지 않는다 — 재시도하면 취소된 쿼리가 다시 돈다(WD-1245). 바깥 catch 가 취소 응답을 만든다.
+          if (runRegistry.isCurrentCancelled()) {
+            throw fetchEx;
+          }
           // jOOQ/JDBC may fail to read raw GEOMETRY/GEOGRAPHY binary data.
           // Rollback to savepoint, detect geometry columns via JDBC metadata, wrap with
           // ST_AsGeoJSON, and retry.
@@ -368,7 +430,13 @@ public class AnalyticsQueryExecutionService {
                 truncated,
                 null);
       } else {
-        int affectedRows = AdhocSqlStatements.execute(dsl, cleanSql);
+        int affectedRows;
+        try {
+          affectedRows = AdhocSqlStatements.execute(dsl, cleanSql);
+        } finally {
+          // 사용자 SQL 이 돌아오거나 던진 직후 푼다(WD-1245) — 아래 RELEASE/ROLLBACK 에 취소 신호가 닿지 않게 한다.
+          runRegistry.unbindCurrent();
+        }
         long executionTimeMs = System.currentTimeMillis() - startTime;
         response =
             new AnalyticsQueryResponse(
@@ -379,12 +447,21 @@ public class AnalyticsQueryExecutionService {
       return response;
 
     } catch (Exception e) {
+      // 어느 지점에서 던졌든 ROLLBACK TO SAVEPOINT 전에 푼다(멱등, WD-1245).
+      runRegistry.unbindCurrent();
       long executionTimeMs = System.currentTimeMillis() - startTime;
       // 되돌리기마저 실패하면 원래 SQL 오류를 덮지 않도록 suppressed 로 붙여 원래 예외를 던진다(#753).
       AdhocSqlStatements.rollbackToSavepointOrRethrow(dsl, "analytics_query", e);
+      // 사용자가 취소해 끊긴 실행이면 시간 초과(57014) 안내 대신 취소 문구를 돌려준다(WD-1245).
+      String errorMessage =
+          runRegistry.isCurrentCancelled()
+              ? AnalyticsQueryRunRegistry.CANCELLED_MESSAGE
+              : formatExecutionError(e);
       return new AnalyticsQueryResponse(
-          queryType, List.of(), List.of(), 0, executionTimeMs, 0, false, formatExecutionError(e));
+          queryType, List.of(), List.of(), 0, executionTimeMs, 0, false, errorMessage);
     } finally {
+      // 안전망 — 위에서 이미 풀었더라도(멱등) 커넥션을 풀로 돌려주기(트랜잭션 종료) 전에 한 번 더 푼다(WD-1245).
+      runRegistry.unbindCurrent();
       try {
         dsl.execute("SET LOCAL search_path TO public");
       } catch (Exception ignored) {
