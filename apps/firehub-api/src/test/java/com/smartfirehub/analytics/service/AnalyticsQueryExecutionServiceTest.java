@@ -639,7 +639,8 @@ class AnalyticsQueryExecutionServiceTest extends IntegrationTestBase {
             pg,
             executor,
             new TiberoQueryService(schema, db),
-            mock(com.smartfirehub.dataset.repository.DatasetRepository.class)),
+            mock(com.smartfirehub.dataset.repository.DatasetRepository.class),
+            new AnalyticsQueryRunRegistry()),
         pg,
         executor,
         db);

@@ -141,12 +141,14 @@ export function useExecuteAnalyticsQuery() {
 export interface ExecuteSavedQueryVars {
   id: number;
   signal?: AbortSignal;
+  /** 서버 취소용 실행 키 (WD-1245) */
+  runKey?: string;
 }
 
 export function useExecuteSavedQuery() {
   return useMutation({
-    mutationFn: ({ id, signal }: ExecuteSavedQueryVars) =>
-      analyticsApi.executeSavedQuery(id, signal).then((r) => r.data),
+    mutationFn: ({ id, signal, runKey }: ExecuteSavedQueryVars) =>
+      analyticsApi.executeSavedQuery(id, signal, runKey).then((r) => r.data),
   });
 }
 

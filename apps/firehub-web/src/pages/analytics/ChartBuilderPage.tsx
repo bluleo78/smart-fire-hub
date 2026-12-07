@@ -80,6 +80,7 @@ import {
 } from '../../lib/chart-export';
 import { MAX_WIDGET_POSITION_Y } from '../../lib/dashboard-grid-limits';
 import { parseRouteId } from '../../lib/route-id';
+import { newRunKey } from '../../lib/run-key';
 import { hasVisibleText } from '../../lib/text-rules';
 import { MAX_DESCRIPTION_LENGTH } from '../../lib/validations/description';
 import type { Chart, ChartConfig,ChartType, Dashboard } from '../../types/analytics';
@@ -818,14 +819,34 @@ export default function ChartBuilderPage() {
   // 쿼리를 바꿔 대체된(옛) 실행의 응답이 올 때까지도 켜져 있어 새 쿼리를 실행할 수 없게 막았다. 대체되면 null 로 푼다.
   const [runningSeq, setRunningSeq] = useState<number | null>(null);
   // 진행 중 최신 실행의 취소 컨트롤러(WD-1244) — 대체된 실행의 HTTP 요청 자체를 끊어 브라우저에 같은 쿼리 요청이 겹쳐 쌓이지 않게 한다.
-  // 서버는 끊긴 요청의 SQL 을 멈추지 않고 문장 제한 시간(30초) 안에 마친다 — 서버 취소는 범위 밖(WD-1244 설계).
-  const runAbortRef = useRef<AbortController | null>(null);
+  // 서버는 끊긴 HTTP 요청의 SQL 을 스스로 멈추지 않으므로, 실행 키도 함께 들고 있다가 버릴 때 서버에 취소를 요청한다(WD-1245).
+  // sent 는 그 키로 실행 요청을 실제로 보냈는지다 — 취소 대기 중에 대체·언마운트돼 보내지 못한 실행은 서버에 없으니 취소할 것도 없다.
+  const runAbortRef = useRef<{ controller: AbortController; runKey: string; sent: boolean } | null>(null);
+  // 버린 실행들의 서버 취소 요청(WD-1245) — 서버가 동시 실행 허가를 돌려줄 때까지 다음 실행을 기다리게 하려고 잡아 둔다.
+  // 대체가 겹쳐도 다음 실행이 앞 취소를 모두 기다리도록 덮어쓰지 않고 앞 약속과 묶는다.
+  // 취소 실패는 삼켜 항상 이행된다(취소는 최선 노력이며 실행을 막으면 안 된다).
+  const pendingCancelRef = useRef<Promise<void> | null>(null);
   // 진행 중이던 실행을 대체 처리한다(WD-1243) — 순번을 올려 응답을 버리게 하고, 실행 중 잠금도 바로 푼다.
   // ref 와 setState 만 쓰므로 의존성이 없다.
   const invalidateRun = useCallback(() => {
     runSeqRef.current += 1;
     // 대체된 실행의 요청을 취소하고 비운다(WD-1244). 취소 오류는 순번이 이미 바뀌어 handleRunQuery 의 catch 에서 버려진다.
-    runAbortRef.current?.abort();
+    const running = runAbortRef.current;
+    if (running) {
+      running.controller.abort();
+      // 서버에서 도는 SQL 도 같은 실행 키로 취소한다(WD-1245) — 요청을 실제로 보낸 실행만 대상이다.
+      // 응답은 허가가 돌아온 뒤에 오므로 다음 실행이 기다린다. 앞 취소가 아직 진행 중이면 그것과 묶는 것은 방어선이다 —
+      // 실행은 보내기 전에 대기 중인 취소를 기다리고 기다린 뒤 ref 를 비우므로(6초 상한 포함) 지금 흐름에서는 거의 겹치지 않는다.
+      if (running.sent) {
+        const next = analyticsApi.cancelQueryRun(running.runKey).then(
+          () => undefined,
+          () => undefined,
+        );
+        pendingCancelRef.current = Promise.all([pendingCancelRef.current ?? Promise.resolve(), next]).then(
+          () => undefined,
+        );
+      }
+    }
     runAbortRef.current = null;
     setRunningSeq(null);
   }, []);
@@ -1084,13 +1105,39 @@ export default function ChartBuilderPage() {
       return;
     }
     // 이 실행의 순번 — 응답이 늦게 와도 그사이 쿼리·차트가 바뀌었는지 가려내는 표식이다(WD-1239)
+    // 아직 도는 앞 실행이 있으면(빠른 두 번 클릭 등) 먼저 끊고 서버 취소를 요청한다(WD-1245 리뷰) — 순번을 올리기 전에 해야 한다
+    if (runAbortRef.current) invalidateRun();
     const seq = ++runSeqRef.current;
     setRunningSeq(seq);
-    // 이 실행의 취소 컨트롤러(WD-1244) — 실행 중에는 버튼이 잠기고 대체는 invalidateRun 이 끊으므로 앞 컨트롤러는 늘 비어 있다
+    // 이 실행의 취소 컨트롤러(WD-1244)와 서버 취소용 실행 키(WD-1245)
     const controller = new AbortController();
-    runAbortRef.current = controller;
+    const runKey = newRunKey();
+    runAbortRef.current = { controller, runKey, sent: false };
+    const running = runAbortRef.current;
     try {
-      const result = await executeQuery.mutateAsync({ id: selectedQueryId, signal: controller.signal });
+      // 버린 실행의 서버 취소가 끝나 허가가 돌아올 때까지 기다렸다가 보낸다(WD-1245) — 안 그러면 새 실행이 동시 실행
+      // 한도에 막힌다. 서버 응답이 더뎌도 화면이 멎지 않게 최대 6초만 기다리고, 취소 실패는 이미 삼켜져 있다.
+      const pendingCancel = pendingCancelRef.current;
+      if (pendingCancel) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          pendingCancel,
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, 6000);
+          }),
+        ]);
+        clearTimeout(timer);
+        if (pendingCancelRef.current === pendingCancel) pendingCancelRef.current = null;
+        // 기다리는 사이 또 대체(쿼리 변경·이동)됐으면 이 실행은 보내지 않는다 — 잠금은 finally 가 순번을 보고 푼다
+        if (seq !== runSeqRef.current) return;
+      }
+      // 이 키로 실제 요청을 보낸다 — 이제부터 버려지면 서버 취소 대상이다(WD-1245)
+      running.sent = true;
+      const result = await executeQuery.mutateAsync({
+        id: selectedQueryId,
+        signal: controller.signal,
+        runKey,
+      });
       // 그사이 쿼리를 바꿨거나 다른 차트로 옮겼으면 이 응답은 지금 화면의 것이 아니다 — 결과·토스트·타입 추천을 모두 버린다(WD-1239)
       if (seq !== runSeqRef.current) return;
       if (result.error) {
@@ -1141,11 +1188,11 @@ export default function ChartBuilderPage() {
       handleApiError(error, '쿼리 실행에 실패했습니다.');
     } finally {
       // 자기 컨트롤러일 때만 비운다(WD-1244) — 대체된 실행이 새 실행의 컨트롤러를 지우면 안 된다
-      if (runAbortRef.current === controller) runAbortRef.current = null;
+      if (runAbortRef.current === running) runAbortRef.current = null;
       // 자기 실행일 때만 잠금을 푼다(WD-1243) — 늦게 끝난 옛 실행이 그사이 시작한 새 실행의 잠금을 풀면 안 된다
       setRunningSeq((cur) => (cur === seq ? null : cur));
     }
-  }, [selectedQueryId, executeQuery]);
+  }, [selectedQueryId, executeQuery, invalidateRun]);
 
   // When chartType changes, rebuild default config if we already have columns but config is empty
   // MAP ↔ 비MAP 전환 시 항상 config 리빌드 (렌더링 패러다임이 다름)

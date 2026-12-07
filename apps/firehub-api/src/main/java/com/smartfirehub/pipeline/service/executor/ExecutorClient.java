@@ -236,6 +236,57 @@ public class ExecutorClient {
         statementTimeoutSeconds);
   }
 
+  /**
+   * 분석 쿼리 실행 요청 — 위 오버로드에 실행 태그({@code run_tag}, UUID 문자열)를 더한다(WD-1245). 실행기는 이 태그를 그 세션의 {@code
+   * application_name} 으로 걸어 두어, {@link #cancelQuery(String)} 가 태그로 실행 중인 SQL 을 찾아 끊게 한다. 태그가 null
+   * 이면 요청 JSON 에 필드를 넣지 않는다(기존 요청과 같다).
+   */
+  public QueryExecuteResult executeQuery(
+      String query, int maxRows, boolean readOnly, int statementTimeoutSeconds, String runTag) {
+    // 같은 클래스의 4-인자 오버로드를 부르지 않고 본문을 직접 만든다 — 분석 실행 호출 지점을 늘리지 않는다(SqlGateArchitectureTest).
+    Map<String, Object> body = new LinkedHashMap<>();
+    body.put("query", query);
+    body.put("max_rows", maxRows);
+    body.put("read_only", readOnly);
+    body.put("timeout_seconds", statementTimeoutSeconds);
+    if (runTag != null) {
+      body.put("run_tag", runTag);
+    }
+    return postQuery(body, statementTimeoutSeconds);
+  }
+
+  /** 취소 요청의 응답 대기 상한 — 취소는 짧은 호출이어야 하고, 길어지면 취소 요청 스레드가 허가 반환을 기다리게 된다. */
+  public static final Duration CANCEL_QUERY_TIMEOUT = Duration.ofSeconds(2);
+
+  /** 취소 응답 — 실행기가 취소 신호를 보낸 세션 수({@code cancelled}). 본문이 없으면 0 으로 본다. */
+  public record CancelQueryResult(int cancelled) {}
+
+  /**
+   * 실행 중인 분석 쿼리를 실행 태그로 취소한다(POST /execute/query/cancel, WD-1245). 본문에 테넌트와 태그를 싣고(기존 내부 인증 헤더·테넌트
+   * 필드명 그대로), 최대 {@link #CANCEL_QUERY_TIMEOUT} 만 기다린다. 실패(연결·시간 초과·오류 응답)는 예외로 던진다 — 호출자(등록부)가 경고
+   * 로그만 남긴다.
+   *
+   * <p>테넌트 id 를 인자로 받는다 — 취소는 등록부의 취소 요청 스레드에서 불리는데 그 스레드의 {@link TenantContext} 는 실행 스레드의 것과 같다는
+   * 보장이 없다. 호출부가 실행을 묶는 시점(실행 스레드)에 캡처해 넘긴다.
+   *
+   * @return 실행기가 취소 신호를 보낸 세션 수 — 0 이면 아직 태그가 걸린 세션이 없다(실행기가 걸기 전이거나 이미 끝남)
+   */
+  public int cancelQuery(String runTag, long tenantId) {
+    Map<String, Object> body = new LinkedHashMap<>();
+    body.put("run_tag", runTag);
+    body.put("tenantId", tenantId);
+    CancelQueryResult result =
+        webClient
+            .post()
+            .uri("/execute/query/cancel")
+            .bodyValue(body)
+            .retrieve()
+            .bodyToMono(CancelQueryResult.class)
+            .timeout(CANCEL_QUERY_TIMEOUT)
+            .block();
+    return result == null ? 0 : result.cancelled();
+  }
+
   /** {@code /execute/query} 공통 호출 — 본문에 테넌트를 싣고 문장 제한 + 여유만큼 응답을 기다린다. */
   private QueryExecuteResult postQuery(Map<String, Object> body, int statementTimeoutSeconds) {
     Duration wait = Duration.ofSeconds(statementTimeoutSeconds + QUERY_WAIT_MARGIN_SECONDS);

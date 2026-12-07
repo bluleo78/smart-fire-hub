@@ -242,3 +242,39 @@ def _borrow_max_without_blocking(tenant_id, settings):
     holders = _start_holders(tenant_id, settings, settings.tenant_pool_max, errors, timeout=2.0)
     _release_holders(holders)
     assert errors == []
+
+
+def test_cancel_connection_runs_on_dedicated_pool_not_shared_threadpool():
+    """WD-1245: 취소 연결은 공용 스레드풀(run_in_threadpool)이 아닌 취소 전용 풀에서 돈다.
+
+    공용 풀이 슬롯을 기다리는 실행들로 가득 차도 취소가 그 줄 뒤에 서지 않게 하려는 것이다 — 공용 풀을 쓰면
+    실패하도록 run_in_threadpool 을 막아 두고, 실제 접속 대신 가짜 커넥션으로 fn 이 취소 전용 스레드에서 도는지 본다.
+    """
+    import asyncio
+
+    class _Conn:
+        autocommit = False
+        closed_called = False
+
+        def close(self):
+            self.closed_called = True
+
+    fake = _Conn()
+    seen = {}
+
+    def _fn(conn):
+        seen["thread"] = threading.current_thread().name
+        seen["autocommit"] = conn.autocommit
+        return 7
+
+    async def _must_not_use(*_args, **_kwargs):
+        raise AssertionError("취소 연결이 공용 스레드풀을 썼다")
+
+    with patch.object(connection.psycopg2, "connect", return_value=fake), \
+            patch.object(connection, "run_in_threadpool", _must_not_use):
+        result = asyncio.run(connection.run_with_cancel_connection(1, get_test_settings(), _fn))
+
+    assert result == 7
+    assert seen["thread"].startswith("query-cancel")
+    assert seen["autocommit"] is True
+    assert fake.closed_called

@@ -1,9 +1,12 @@
+import asyncio
 import logging
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from collections import OrderedDict
 from contextlib import contextmanager
 from typing import Any, Callable, Dict, Generator, Optional, TypeVar
 
+import psycopg2
 from psycopg2 import pool as pg_pool
 from starlette.concurrency import run_in_threadpool
 
@@ -266,6 +269,41 @@ def _borrow(tenant_id: int, settings: Settings, schema: str) -> Generator:
 
 
 T = TypeVar("T")
+
+# 취소용 전용 연결의 접속 대기 상한(초, WD-1245) — 취소는 짧아야 하므로 접속이 안 되면 곧바로 실패시킨다.
+CANCEL_CONNECT_TIMEOUT_SECONDS = 2
+
+# 취소 전용 스레드풀(WD-1245) — 공용 스레드풀(run_in_threadpool, anyio 기본 40)은 테넌트 슬롯을 기다리는 실행들로 가득 찰 수 있다.
+# 취소가 그 줄 뒤에 서면 api 의 취소 호출 제한(2초)을 넘겨 버려지므로, 슬롯을 거치지 않는 짧은 취소만 도는 따로 된 작은 풀을 쓴다.
+_cancel_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="query-cancel")
+
+
+async def run_with_cancel_connection(tenant_id: int, settings: Settings, fn: Callable[[Any], T]) -> T:
+    """테넌트 롤로 **슬롯 없이** 짧게 접속해 ``fn(conn)`` 을 실행하고 바로 닫는다(WD-1245) — 실행 취소 전용.
+
+    왜 ``run_with_tenant_connection`` 을 쓰지 않는가: 그 경로는 테넌트 동시 대여 슬롯(``_tenant_slots``)을 시간 상한 없이 기다린다.
+    테넌트의 슬롯이 가득 찬 상황(= 취소하려는 쿼리들이 슬롯을 쥐고 있는 상황)에서 취소가 같은 슬롯을 기다리면 취소가 영영 닿지 못하고
+    스레드풀 스레드만 붙잡는다. 그래서 풀·슬롯을 거치지 않는 전용 연결을 열고 ``CANCEL_CONNECT_TIMEOUT_SECONDS`` 안에 못 붙으면 실패한다.
+    접속 주체는 풀과 같은 테넌트 로그인 롤이라(SET ROLE 아님) 같은 롤의 백엔드만 취소할 수 있다 — 안전 경계는 그대로다.
+    autocommit 이라 읽기 조회 뒤 열린 트랜잭션이 남지 않는다. 접속·조회가 블로킹이라 취소 전용 스레드풀(``_cancel_executor``)에서 돈다.
+    """
+
+    def _run() -> T:
+        conn = psycopg2.connect(
+            host=settings.db_host,
+            port=settings.db_port,
+            dbname=settings.db_name,
+            user=resolve_role(tenant_id),
+            password=resolve_password(tenant_id, settings.role_password_secret),
+            connect_timeout=CANCEL_CONNECT_TIMEOUT_SECONDS,
+        )
+        try:
+            conn.autocommit = True
+            return fn(conn)
+        finally:
+            conn.close()
+
+    return await asyncio.get_running_loop().run_in_executor(_cancel_executor, _run)
 
 
 async def run_with_tenant_connection(tenant_id: int, settings: Settings, fn: Callable[[Any], T]) -> T:

@@ -1247,3 +1247,191 @@ def test_route_rejects_invalid_timeout_seconds(test_client, mock_auth_header, ba
 
     assert resp.status_code == 422
     service.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# 실행 취소 태그(WD-1245)
+# ---------------------------------------------------------------------------
+
+RUN_TAG = "123e4567-e89b-12d3-a456-426614174000"
+
+
+def _capturing_conn():
+    """실행된 (문장, 인자) 를 순서대로 모으는 가짜 연결·커서 — 같은 커서로 실행됐는지도 이 하나로 확인한다."""
+    executed = []
+    cursor = MagicMock()
+    cursor.description = [("id", 23, None, None, None, None, None)]
+    cursor.fetchall.return_value = [(1,)]
+    cursor.rowcount = 0
+    cursor.connection = MagicMock()
+    cursor.execute.side_effect = lambda sql, *args: executed.append((sql, args[0] if args else None))
+    conn = MagicMock()
+    conn.cursor.return_value = cursor
+    return conn, executed
+
+
+def test_run_tag_sets_application_name_before_user_sql_and_savepoint():
+    conn, executed = _capturing_conn()
+
+    execute_query("SELECT 1", max_rows=10, read_only=False, conn=conn, tenant_id=1, run_tag=RUN_TAG)
+
+    sqls = [s for s, _ in executed]
+    tag_idx = next(i for i, (s, a) in enumerate(executed) if "set_config('application_name'" in s)
+    assert executed[tag_idx][1] == (f"fh-run:{RUN_TAG}",)
+    # 문장 제한 뒤, SAVEPOINT 앞(롤백으로 태그가 되돌려지지 않게), 사용자 SQL 앞이다.
+    assert any("statement_timeout" in s for s in sqls[:tag_idx])
+    assert tag_idx < next(i for i, s in enumerate(sqls) if s == "SAVEPOINT analytics_query")
+    assert tag_idx < next(i for i, s in enumerate(sqls) if s.startswith("SELECT 1"))
+    # 트랜잭션 로컬(true)이어야 풀 연결에 태그가 남지 않는다.
+    assert "set_config('application_name', %s, true)" in sqls[tag_idx]
+
+
+def test_run_tag_with_read_only_sets_tag_after_read_only_transaction():
+    """읽기 전용 + 태그: SET TRANSACTION READ ONLY 가 첫 문장이고 그 뒤·SAVEPOINT 앞에 set_config 가 온다."""
+    conn, executed = _capturing_conn()
+
+    execute_query("SELECT 1", max_rows=10, read_only=True, conn=conn, tenant_id=1, run_tag=RUN_TAG)
+
+    sqls = [s for s, _ in executed]
+    assert sqls[0].startswith("SET TRANSACTION READ ONLY")
+    tag_idx = next(i for i, s in enumerate(sqls) if "set_config" in s)
+    savepoint_idx = next(i for i, s in enumerate(sqls) if s == "SAVEPOINT analytics_query")
+    assert 0 < tag_idx < savepoint_idx
+    assert any(s.startswith("SELECT 1") for s in sqls[savepoint_idx:])
+
+
+def test_no_run_tag_does_not_set_application_name():
+    conn, executed = _capturing_conn()
+
+    execute_query("SELECT 1", max_rows=10, read_only=False, conn=conn, tenant_id=1)
+
+    assert not any("set_config" in s for s, _ in executed)
+
+
+# ---------------------------------------------------------------------------
+# /execute/query 의 run_tag 검증과 /execute/query/cancel 라우트(WD-1245)
+# ---------------------------------------------------------------------------
+
+
+def test_query_request_rejects_non_uuid_run_tag(test_client, mock_auth_header):
+    with gate_backend(kind="POSTGRESQL"):
+        resp = test_client.post(
+            "/execute/query",
+            json={"tenantId": 7, "query": "SELECT 1", "run_tag": "not-a-uuid"},
+            headers=mock_auth_header,
+        )
+    assert resp.status_code == 422
+
+
+def test_query_route_forwards_run_tag(test_client, mock_auth_header):
+    from app.schemas.responses import QueryExecuteResponse
+
+    conn_cm = MagicMock()
+    with gate_backend(kind="POSTGRESQL"), patch("app.db.connection.get_connection", conn_cm), patch(
+        "app.routers.query.query_executor.execute_query",
+        return_value=QueryExecuteResponse(success=True, row_count=0, query_type="SELECT"),
+    ) as service:
+        resp = test_client.post(
+            "/execute/query",
+            json={"tenantId": 7, "query": "SELECT 1", "run_tag": RUN_TAG},
+            headers=mock_auth_header,
+        )
+    assert resp.status_code == 200
+    assert service.call_args.kwargs["run_tag"] == RUN_TAG
+
+
+def _cancel_conn(rows):
+    """전용 취소 연결(psycopg2.connect) 대역 — (connect mock, conn, cursor) 를 돌려준다."""
+    cursor = MagicMock()
+    cursor.fetchall.return_value = rows
+    conn = MagicMock()
+    conn.cursor.return_value = cursor
+    connect = MagicMock(return_value=conn)
+    return connect, conn, cursor
+
+
+def test_cancel_route_runs_pg_cancel_backend_with_tag_and_returns_count(test_client, mock_auth_header):
+    connect, conn, cursor = _cancel_conn([(True,), (True,)])
+    with gate_backend(kind="POSTGRESQL"), patch("app.db.connection.psycopg2.connect", connect):
+        resp = test_client.post(
+            "/execute/query/cancel",
+            json={"tenantId": 7, "run_tag": RUN_TAG},
+            headers=mock_auth_header,
+        )
+    assert resp.status_code == 200
+    assert resp.json() == {"cancelled": 2}
+    # 요청 테넌트의 로그인 롤로, 짧은 접속 제한을 걸어 접속한다.
+    assert connect.call_args.kwargs["user"] == "pipeline_executor_t7"
+    assert connect.call_args.kwargs["connect_timeout"] == 2
+    sql, params = cursor.execute.call_args.args
+    assert "pg_cancel_backend" in sql and "application_name = %s" in sql and "pg_backend_pid()" in sql
+    assert params == (f"fh-run:{RUN_TAG}",)
+    conn.close.assert_called_once()  # 한 번 쓰고 닫는다
+
+
+def test_cancel_route_counts_only_true_results_such_as_already_ended_pid(test_client, mock_auth_header):
+    # pg_cancel_backend 는 PID 가 이미 끝난 백엔드면 false 를 돌려준다(권한 부족은 false 가 아니라 오류) — true 인 건만 센다.
+    connect, _conn, _cursor = _cancel_conn([(True,), (False,)])
+    with gate_backend(kind="POSTGRESQL"), patch("app.db.connection.psycopg2.connect", connect):
+        resp = test_client.post(
+            "/execute/query/cancel", json={"tenantId": 7, "run_tag": RUN_TAG}, headers=mock_auth_header
+        )
+    assert resp.json() == {"cancelled": 1}
+
+
+def test_cancel_sql_matches_only_active_backends(test_client, mock_auth_header):
+    """유휴(idle in transaction) 백엔드는 신호를 무시하므로 active 만 맞춘다 — 보낸 SQL 에 state 필터가 있어야 한다."""
+    connect, _conn, cursor = _cancel_conn([])
+    with gate_backend(kind="POSTGRESQL"), patch("app.db.connection.psycopg2.connect", connect):
+        test_client.post(
+            "/execute/query/cancel", json={"tenantId": 7, "run_tag": RUN_TAG}, headers=mock_auth_header
+        )
+    sql = cursor.execute.call_args.args[0]
+    assert "state = 'active'" in sql
+
+
+def test_cancel_route_does_not_wait_for_tenant_slots(test_client, mock_auth_header):
+    """테넌트 슬롯이 전부 점유돼 있어도(= 취소하려는 쿼리들이 슬롯을 쥔 상태) 취소는 슬롯을 기다리지 않고 닿는다."""
+    from app.db import connection
+    from tests.conftest import get_test_settings
+
+    settings = get_test_settings()
+    slot = connection._tenant_slot(7, settings)
+    for _ in range(settings.tenant_pool_max):
+        assert slot.acquire(blocking=False)
+    connect, _conn, _cursor = _cancel_conn([(True,)])
+    try:
+        with gate_backend(kind="POSTGRESQL"), patch("app.db.connection.psycopg2.connect", connect), patch(
+            "app.db.connection.get_connection"
+        ) as get_conn:
+            resp = test_client.post(
+                "/execute/query/cancel", json={"tenantId": 7, "run_tag": RUN_TAG}, headers=mock_auth_header
+            )
+        assert resp.status_code == 200
+        assert resp.json() == {"cancelled": 1}
+        get_conn.assert_not_called()
+    finally:
+        for _ in range(settings.tenant_pool_max):
+            slot.release()
+
+
+def test_cancel_route_tibero_returns_zero_without_connection(test_client, mock_auth_header):
+    conn_cm = MagicMock()
+    with gate_backend(kind="TIBERO"), patch("app.db.connection.psycopg2.connect", conn_cm):
+        resp = test_client.post(
+            "/execute/query/cancel",
+            json={"tenantId": 7, "run_tag": RUN_TAG},
+            headers=mock_auth_header,
+        )
+    assert resp.status_code == 200
+    assert resp.json() == {"cancelled": 0}
+    conn_cm.assert_not_called()
+
+
+def test_cancel_route_rejects_invalid_run_tag(test_client, mock_auth_header):
+    resp = test_client.post(
+        "/execute/query/cancel",
+        json={"tenantId": 7, "run_tag": "x' OR '1'='1"},
+        headers=mock_auth_header,
+    )
+    assert resp.status_code == 422

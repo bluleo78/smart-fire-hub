@@ -968,4 +968,76 @@ class ExecutorClientTest {
                     .withHeader("Content-Type", "application/json")
                     .withBody(body)));
   }
+
+  /** 실행 태그를 넘기면 요청 JSON 에 run_tag 로 싣고, 태그가 null 이면 필드가 없다(WD-1245). */
+  @Test
+  void executeQuery_runTag_serializedOnlyWhenPresent() {
+    wireMock.stubFor(
+        post(urlEqualTo("/execute/query"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody("{\"success\":true,\"query_type\":\"SELECT\",\"rows\":[]}")));
+
+    executorClient().executeQuery("SELECT 1", 10, true, 30, "123e4567-e89b-12d3-a456-426614174000");
+    executorClient().executeQuery("SELECT 1", 10, true, 30, null);
+
+    wireMock.verify(
+        1,
+        postRequestedFor(urlEqualTo("/execute/query"))
+            .withRequestBody(
+                matchingJsonPath("$.run_tag", equalTo("123e4567-e89b-12d3-a456-426614174000"))));
+    wireMock.verify(
+        1,
+        postRequestedFor(urlEqualTo("/execute/query")).withRequestBody(notMatching(".*run_tag.*")));
+  }
+
+  /** cancelQuery 는 /execute/query/cancel 로 테넌트와 run_tag 를 보내고 내부 인증 헤더를 단다. */
+  @Test
+  void cancelQuery_postsTenantAndRunTagWithInternalAuth() {
+    wireMock.stubFor(
+        post(urlEqualTo("/execute/query/cancel"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody("{\"cancelled\":1}")));
+
+    int cancelled = executorClient().cancelQuery("123e4567-e89b-12d3-a456-426614174000", 9L);
+    assertThat(cancelled).isEqualTo(1);
+
+    wireMock.verify(
+        1,
+        postRequestedFor(urlEqualTo("/execute/query/cancel"))
+            .withHeader("Authorization", equalTo("Internal test-token"))
+            .withRequestBody(matchingJsonPath("$.tenantId", equalTo("9")))
+            .withRequestBody(
+                matchingJsonPath("$.run_tag", equalTo("123e4567-e89b-12d3-a456-426614174000"))));
+  }
+
+  /** 오류 응답은 예외로 던진다(등록부가 경고 로그만 남긴다). */
+  @Test
+  void cancelQuery_errorResponse_throws() {
+    wireMock.stubFor(
+        post(urlEqualTo("/execute/query/cancel")).willReturn(aResponse().withStatus(500)));
+
+    assertThatThrownBy(
+            () -> executorClient().cancelQuery("123e4567-e89b-12d3-a456-426614174000", 1L))
+        .isInstanceOf(RuntimeException.class);
+  }
+
+  /** 응답이 2초 상한을 넘으면 예외로 끝난다(취소 요청 스레드를 오래 붙잡지 않는다). */
+  @Test
+  void cancelQuery_slowResponse_timesOutWithinBound() {
+    wireMock.stubFor(
+        post(urlEqualTo("/execute/query/cancel"))
+            .willReturn(aResponse().withStatus(200).withFixedDelay(4000)));
+
+    long start = System.nanoTime();
+    assertThatThrownBy(
+            () -> executorClient().cancelQuery("123e4567-e89b-12d3-a456-426614174000", 1L))
+        .isInstanceOf(RuntimeException.class);
+    assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofMillis(3500));
+  }
 }

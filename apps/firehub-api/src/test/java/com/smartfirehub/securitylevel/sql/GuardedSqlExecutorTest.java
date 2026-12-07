@@ -688,7 +688,8 @@ class GuardedSqlExecutorTest extends IntegrationTestBase {
                 dsl,
                 mock(ExecutorClient.class),
                 tibero,
-                mock(com.smartfirehub.dataset.repository.DatasetRepository.class)));
+                mock(com.smartfirehub.dataset.repository.DatasetRepository.class),
+                new com.smartfirehub.analytics.service.AnalyticsQueryRunRegistry()));
     ProxyFactory pf = new ProxyFactory(target);
     pf.setProxyTargetClass(true);
     pf.addAdvice(
