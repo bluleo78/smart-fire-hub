@@ -106,8 +106,8 @@ export function AdminOrPermissionRoute({ permission }: { permission: string }) {
       <Outlet />
     </>
   );
-  // 권한을 받으면 래치를 푼다 — 실패·재오프라인 동안에는 유지
-  if (admittedUnknown && !permLoading && !isFailedUnknown) setAdmittedKey(null);
+  // 래치를 푸는 때: 권한을 받았을 때(실패·재오프라인 동안에는 유지), 또는 키가 바뀌었을 때(남겨 두면 같은 키로 돌아올 때 되살아난다)
+  if (admittedKey !== null && (admittedKey !== latchKey || (!permLoading && !isFailedUnknown))) setAdmittedKey(null);
   // 실패 안내 — 비 ADMIN 의 조회 실패와 권한을 받은 적 없는 ADMIN 의 실패(WD-1240)가 함께 쓴다.
   const loadErrorBanner = (
     <PermissionsLoadErrorBanner
