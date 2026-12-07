@@ -19,10 +19,30 @@ export async function setBrowserOnline(page: Page, online: boolean) {
   }, online);
 }
 
+/** 재시도(약 1초)가 나가거나 멈출 만큼 기다리는 시간 — 「재시도가 나가지 않았다」를 셀 때 쓴다 */
+export const PAUSE_SETTLE_MS = 1500;
+
+/**
+ * 탭 보임/숨김을 흉내 낸다 — document.visibilityState 와 visibilitychange 이벤트만 바꾼다(focusManager 가 이 이벤트를 따른다).
+ * 숨긴 동안 TanStack Query 의 재시도는 온라인이어도 멈춘다(paused) — WD-1234 리뷰 후속 재현용.
+ */
+export async function setTabVisible(page: Page, visible: boolean) {
+  await page.evaluate((value) => {
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => (value ? 'visible' : 'hidden'),
+    });
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => !value });
+    // focusManager 는 window 에서 듣는다 — bubbles 로 document 에서 window 까지 올린다
+    document.dispatchEvent(new Event('visibilitychange', { bubbles: true }));
+  }, visible);
+}
+
 /**
  * 권한 조회를 멈춘 채로 path 를 연다.
  * @param permissions 나중에 open() 한 뒤 응답할 권한 코드
  * @param beforeAbort 요청을 붙잡은 뒤 abort 하기 전에 기다릴 조건(화면이 그려지는 지점) — 생략하면 요청이 붙잡히는 즉시 진행
+ * @param goOffline abort 뒤 오프라인으로 바꿀지 — false 면 온라인 그대로 둔다(탭 숨김으로만 멈추게 할 때)
  * @returns open: 연결 복구 + 권한 응답 허용, hits: 권한 요청이 라우트 핸들러에 닿은 횟수
  */
 export async function pausePermissionsQuery(
@@ -30,6 +50,7 @@ export async function pausePermissionsQuery(
   path: string,
   permissions: string[],
   beforeAbort?: () => Promise<void>,
+  goOffline = true,
 ) {
   const held: Route[] = [];
   let hits = 0;
@@ -53,9 +74,9 @@ export async function pausePermissionsQuery(
   if (beforeAbort) await beforeAbort();
 
   await Promise.all(held.map((route) => route.abort('failed')));
-  await setBrowserOnline(page, false);
-  // 재시도(약 1초)가 오프라인에서 멈출 시간을 준다
-  await page.waitForTimeout(1500);
+  if (goOffline) await setBrowserOnline(page, false);
+  // 재시도(약 1초)가 멈출 시간을 준다
+  await page.waitForTimeout(PAUSE_SETTLE_MS);
   // 재시도가 나가지 않고 멈췄다는 증거 — 핸들러에 닿은 요청은 처음 하나뿐이어야 한다
   expect(hits).toBe(1);
 

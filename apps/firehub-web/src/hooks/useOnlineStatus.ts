@@ -2,7 +2,9 @@ import { onlineManager } from '@tanstack/react-query';
 import { useSyncExternalStore } from 'react';
 
 /** onlineManager 구독 함수 — 모듈 범위에 고정해 렌더마다 새 함수로 재구독하지 않게 한다(useSyncExternalStore 는 subscribe 참조가 바뀌면 다시 구독한다) */
-const subscribeOnline = (onChange: () => void) => onlineManager.subscribe(onChange);
+export const subscribeOnline = (onChange: () => void) => onlineManager.subscribe(onChange);
+/** 지금 온라인인지 — useSyncExternalStore 의 snapshot 으로 쓴다 */
+export const readOnline = () => onlineManager.isOnline();
 
 /**
  * 브라우저의 실제 온라인 여부를 구독하는 훅 — TanStack Query 의 onlineManager 를 그대로 따른다.
@@ -11,11 +13,7 @@ const subscribeOnline = (onChange: () => void) => onlineManager.subscribe(onChan
  * WD-982 리뷰 후속: 데이터셋 목록 전용이던 것을 여러 목록이 함께 쓰도록 공용화했다.
  */
 export function useOnlineStatus(): boolean {
-  return useSyncExternalStore(
-    subscribeOnline,
-    () => onlineManager.isOnline(),
-    () => true,
-  );
+  return useSyncExternalStore(subscribeOnline, readOnline, () => true);
 }
 
 /** useOfflinePaused 입력 — 목록 쿼리 결과에서 그대로 넘긴다 */
