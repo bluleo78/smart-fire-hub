@@ -76,8 +76,11 @@ export const analyticsApi = {
     client.delete(`/analytics/queries/${id}`),
 
 
-  executeSavedQuery: (id: number) =>
-    client.post<AnalyticsQueryResult>(`/analytics/queries/${id}/execute`),
+  /**
+   * 저장 쿼리 실행. signal 을 받아 화면이 버린 옛 실행 요청을 서버로 가는 도중에 취소할 수 있게 한다 (WD-1244).
+   */
+  executeSavedQuery: (id: number, signal?: AbortSignal) =>
+    client.post<AnalyticsQueryResult>(`/analytics/queries/${id}/execute`, undefined, { signal }),
 
   cloneQuery: (id: number) =>
     client.post<SavedQuery>(`/analytics/queries/${id}/clone`),

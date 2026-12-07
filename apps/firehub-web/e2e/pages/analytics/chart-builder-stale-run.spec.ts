@@ -1,4 +1,4 @@
-import type { Page, Route } from '@playwright/test';
+import type { Page, Request, Route } from '@playwright/test';
 
 import { createChart, createQueryResult } from '../../factories/analytics.factory';
 import { setupChartBuilderMocks, setupNewChartBuilderMocks } from '../../fixtures/analytics.fixture';
@@ -10,7 +10,11 @@ import { waitTwoFrames } from '../../fixtures/frames';
  *
  * 실행 중 쿼리를 바꾸거나 다른 차트로 옮겨도, 먼저 보낸 실행의 응답이 나중에 도착해
  * 바뀐 쿼리의 결과 영역·차트 타입·설정을 덮거나 오류 안내를 띄우면 안 된다.
- * 같은 쿼리를 겹쳐 실행할 수는 없다(최신 실행이 도는 동안 버튼이 잠긴다). 쿼리를 바꾸거나 다른 차트로 옮기면 잠금이 풀린다(WD-1243).
+ * 최신 실행이 도는 동안 버튼이 잠기고, 쿼리를 바꾸거나 다른 차트로 옮기거나 화면을 떠나면 대체된 실행 요청은
+ * 취소된다(WD-1244) — 그래서 브라우저에서 같은 쿼리 요청이 겹쳐 쌓이지 않는다(서버는 끊긴 요청의 SQL 을
+ * 문장 제한 시간 30초 안에 마친다 — 서버 취소는 범위 밖).
+ * 응답 순번(seq) 검사는 취소가 닿지 않는 경우(응답이 이미 도착한 뒤 취소)의 두 번째 방어선이다 — 맨 아래 describe 가
+ * 취소를 끈 채로 따로 지킨다.
  */
 
 /** 쿼리 실행 요청을 붙잡았다가 원하는 때 풀 수 있게 하는 핸들 */
@@ -19,34 +23,65 @@ interface HeldExecute {
   arrived: Promise<void>;
   /** 붙잡은 요청에 응답한다 */
   release: () => Promise<void>;
+  /**
+   * 붙잡은 요청이 모두 끝날(응답 본문 수신 완료 또는 앱의 취소) 때까지 기다린다(WD-1244).
+   * 끝남 감시는 요청이 도착한 순간 걸어 두므로, 취소 이벤트가 이 함수를 부르기 전에 왔어도 놓치지 않는다.
+   */
+  settled: () => Promise<void>;
 }
 
 /** queries/<id>/execute 요청을 붙잡았다가, release 때 주어진 상태·본문으로 응답한다 */
 async function holdExecute(page: Page, queryId: number, status: number, body: unknown): Promise<HeldExecute> {
   const pending: Route[] = [];
+  // 붙잡은 요청마다 「끝남」 약속 — 요청 객체로 찾아 requestfinished/requestfailed 때 푼다(WD-1244)
+  const ends: Promise<void>[] = [];
+  const resolvers = new Map<Request, () => void>();
+  const onEnd = (request: Request) => resolvers.get(request)?.();
+  page.on('requestfinished', onEnd);
+  page.on('requestfailed', onEnd);
   let released = false;
   let resolveArrived: () => void = () => {};
   const arrived = new Promise<void>((resolve) => {
     resolveArrived = resolve;
   });
+  // 앱이 이미 취소한 요청의 route 에 응답하면 fulfill 이 던진다(WD-1244) — 취소된 요청은 응답할 곳이 없으니 무시한다
   const fulfillWith = (route: Route) =>
-    route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    route
+      .fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
+      .catch(() => {});
   await page.route(
     (url) => url.pathname === `/api/v1/analytics/queries/${queryId}/execute`,
     (route) => {
       // 풀린 뒤에 오는 재요청(재시도 등)은 붙잡지 않고 바로 응답한다
       if (released) return fulfillWith(route);
       pending.push(route);
+      ends.push(new Promise<void>((resolve) => resolvers.set(route.request(), resolve)));
       resolveArrived();
     },
   );
   return {
     arrived,
+    settled: async () => {
+      await Promise.all(ends);
+    },
     release: async () => {
       released = true;
       await Promise.all(pending.map(fulfillWith));
     },
   };
+}
+
+/**
+ * queries/<id>/execute 요청 중 앱이 취소한 개수를 세는 감시자를 건다(WD-1244).
+ * 반환 함수를 호출하면 지금까지 센 수를 준다. 모킹 route 는 실패 응답을 만들지 않으므로 이 URL 의 requestfailed 는
+ * 모두 앱의 취소다 — 브라우저마다 다른 취소 문구(ERR_ABORTED·NS_BINDING_ABORTED)에 기대지 않으려고 문구는 보지 않는다.
+ */
+function watchAborted(page: Page, queryId: number): () => number {
+  let count = 0;
+  page.on('requestfailed', (request) => {
+    if (new URL(request.url()).pathname === `/api/v1/analytics/queries/${queryId}/execute`) count += 1;
+  });
+  return () => count;
 }
 
 /** 쿼리 1 의 실행 결과 — 늦게 도착해 버려져야 하는 「옛」 응답. 컬럼 이름(old_*)으로 화면에 새어 나왔는지 가린다 */
@@ -97,33 +132,14 @@ async function watchToast(page: Page, text?: string) {
 }
 
 /**
- * 붙잡았던 실행 응답이 도착해 처리될 때까지 기다린다 — 버튼이 켜졌는지가 아니라 응답 도착을 본다
- * (WD-1243 — 대체된 실행은 버튼을 잠그지 않는다). release() 전에 이 함수를 호출해 두고(Promise 를 잡아 둠)
- * release 뒤 await 한다. 고정 시간 대기 없이 「처리된 뒤」에 단언하려고 쓴다.
+ * 붙잡은 실행을 풀고, 붙잡은 요청이 모두 끝나(응답 본문 수신 또는 앱의 취소) 앱이 처리할 때까지 기다린다(WD-1243·WD-1244).
+ * 끝남 감시는 holdExecute 가 요청 도착 때 걸어 두므로 취소 이벤트를 놓쳐 무한 대기하지 않는다.
+ * 그 뒤 응답 처리 중 띄운 토스트가 그려질 두 프레임을 더 기다린다(토스트 저장소 → 렌더가 한 틱 늦다).
  */
-async function waitRunSettled(page: Page, queryId: number): Promise<void> {
-  const response = await page.waitForResponse(
-    (r) => new URL(r.url()).pathname === `/api/v1/analytics/queries/${queryId}/execute`,
-  );
-  // waitForResponse 는 헤더 수신 시점에 풀려 앱의 응답 처리(mutateAsync 이후)보다 먼저일 수 있다 —
-  // 본문 수신 완료까지 기다려야 뒤의 부정 단언이 처리 전에 공허하게 통과하지 않는다(WD-1243)
-  await response.finished();
-  // 응답 처리 중 띄운 토스트가 그려질 두 프레임을 더 기다린다(토스트 저장소 → 렌더가 한 틱 늦다)
-  await waitTwoFrames(page);
-}
-
-/**
- * 붙잡은 실행을 풀고 그 응답이 처리될 때까지 기다린다 — 응답 대기를 release 전에 걸어 두는 순서를
- * 한곳에 묶어, 순서를 잘못 써 응답을 놓치거나(무한 대기) 처리 전에 단언하는 실수를 막는다(WD-1243)
- */
-async function releaseAndSettle(
-  page: Page,
-  held: { release: () => Promise<void> },
-  queryId: number,
-): Promise<void> {
-  const settled = waitRunSettled(page, queryId);
+async function releaseAndSettle(page: Page, held: HeldExecute): Promise<void> {
   await held.release();
-  await settled;
+  await held.settled();
+  await waitTwoFrames(page);
 }
 
 /** 쿼리 선택기에서 이름으로 저장 쿼리를 고른다 */
@@ -152,7 +168,7 @@ test.describe('차트 빌더 — 늦게 온 쿼리 실행 응답 (WD-1239)', () 
     // 응답이 오기 전에 쿼리 2 로 바꾼다(실행은 하지 않음)
     await pickQuery(page, '저장 쿼리 2');
     const sawLoaded = await watchToast(page, '로드됨');
-    await releaseAndSettle(page, held1, 1);
+    await releaseAndSettle(page, held1);
 
     // 늦게 온 쿼리 1 응답은 버려진다 — 옛 컬럼도, 성공 토스트도 없다
     await expect(page.getByText('old_label')).toHaveCount(0);
@@ -198,7 +214,7 @@ test.describe('차트 빌더 — 늦게 온 쿼리 실행 응답 (WD-1239)', () 
     await expect(page.getByText('기존 차트 7').first()).toBeVisible();
 
     const sawLoaded = await watchToast(page, '로드됨');
-    await releaseAndSettle(page, held1, 1);
+    await releaseAndSettle(page, held1);
 
     await expect(typeGroup.getByRole('button', { name: '선 차트' })).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByText('미저장 변경사항')).toHaveCount(0);
@@ -216,7 +232,7 @@ test.describe('차트 빌더 — 늦게 온 쿼리 실행 응답 (WD-1239)', () 
 
     await pickQuery(page, '저장 쿼리 2');
     const sawToast = await watchToast(page);
-    await releaseAndSettle(page, held1, 1);
+    await releaseAndSettle(page, held1);
 
     expect(await sawToast(), '늦게 온 오류 응답으로 안내 토스트가 떴다').toBe(false);
   });
@@ -265,7 +281,7 @@ test.describe('차트 빌더 — 늦게 온 쿼리 실행 응답 (WD-1239)', () 
     await expect(page.getByRole('button', { name: '쿼리 실행' })).toBeEnabled();
 
     const sawLoaded = await watchToast(page, '로드됨');
-    await releaseAndSettle(page, held1, 1);
+    await releaseAndSettle(page, held1);
 
     await expect(page.getByText('old_label')).toHaveCount(0);
     expect(await sawLoaded(), '늦게 온 응답으로 성공 토스트가 떴다').toBe(false);
@@ -327,7 +343,7 @@ test.describe('차트 빌더 — 늦게 온 쿼리 실행 응답 (WD-1239)', () 
     await expect(page).toHaveURL(/\/analytics\/charts\/99$/);
 
     const sawLoaded = await watchToast(page, '3행 로드됨');
-    await releaseAndSettle(page, held2, 1);
+    await releaseAndSettle(page, held2);
 
     // 저장하는 동안 돈 실행의 결과가 버려지지 않고 미리보기에 들어온다
     expect(await sawLoaded(), '실행 중 저장한 뒤 그 실행 결과가 반영되지 않았다').toBe(true);
@@ -367,7 +383,7 @@ test.describe('차트 빌더 — 대체된 실행은 실행 버튼을 잠그지 
     expect(query2Requests).toBe(1);
 
     // 늦게 온 쿼리 1 응답은 버려지고, 새 결과와 버튼 상태는 그대로다
-    await releaseAndSettle(page, held1, 1);
+    await releaseAndSettle(page, held1);
     await expect(page.getByText('old_label')).toHaveCount(0);
     await expect(page.getByText('new_label').first()).toBeVisible();
     await expect(runButton).toBeEnabled();
@@ -390,7 +406,7 @@ test.describe('차트 빌더 — 대체된 실행은 실행 버튼을 잠그지 
     await expect(runButton).toBeDisabled();
 
     // 옛 실행(쿼리 1)이 먼저 끝나도 새 실행(쿼리 2)이 도는 동안은 계속 잠겨 있다
-    await releaseAndSettle(page, held1, 1);
+    await releaseAndSettle(page, held1);
     await expect(runButton).toBeDisabled();
 
     await held2.release();
@@ -448,10 +464,142 @@ test.describe('차트 빌더 — 대체된 실행은 실행 버튼을 잠그지 
     await expect(runButton).toBeEnabled();
     await expect(runButton.locator('.animate-spin')).toHaveCount(0);
 
-    await releaseAndSettle(page, held1, 1);
+    await releaseAndSettle(page, held1);
 
     const typeGroup = page.getByRole('group', { name: '차트 타입' });
     await expect(typeGroup.getByRole('button', { name: '선 차트' })).toHaveAttribute('aria-pressed', 'true');
     await expect(runButton).toBeEnabled();
+  });
+});
+
+test.describe('차트 빌더 — 대체된 실행 요청은 취소된다 (WD-1244)', () => {
+  test('실행 중 쿼리를 바꾸면 앞 실행 요청이 취소되고 오류 안내가 없다', async ({ authenticatedPage: page }) => {
+    await setupNewChartBuilderMocks(page);
+    const held1 = await holdExecute(page, 1, 200, OLD_RESULT);
+    const aborted1 = watchAborted(page, 1);
+    await page.goto('/analytics/charts/new');
+
+    await pickQuery(page, '저장 쿼리 1');
+    await page.getByRole('button', { name: '쿼리 실행' }).click();
+    await held1.arrived;
+
+    const sawToast = await watchToast(page);
+    await pickQuery(page, '저장 쿼리 2');
+    await expect.poll(aborted1).toBe(1);
+    await waitTwoFrames(page);
+    expect(await sawToast(), '취소된 요청 때문에 안내 토스트가 떴다').toBe(false);
+    await expect(page.getByText('쿼리 실행에 실패했습니다')).toHaveCount(0);
+  });
+
+  test('쿼리를 바꿨다 되돌려 다시 실행하면 앞 요청은 취소되고 새 요청 하나만 남는다', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupNewChartBuilderMocks(page);
+    let query1Requests = 0;
+    const held1 = await holdExecute(page, 1, 200, OLD_RESULT);
+    page.on('request', (request) => {
+      if (new URL(request.url()).pathname === '/api/v1/analytics/queries/1/execute') query1Requests += 1;
+    });
+    const aborted1 = watchAborted(page, 1);
+    await page.goto('/analytics/charts/new');
+
+    await pickQuery(page, '저장 쿼리 1');
+    const runButton = page.getByRole('button', { name: '쿼리 실행' });
+    await runButton.click();
+    await held1.arrived;
+
+    await pickQuery(page, '저장 쿼리 2');
+    await pickQuery(page, '저장 쿼리 1');
+    await runButton.click();
+    await expect.poll(() => query1Requests).toBe(2);
+    await expect.poll(aborted1).toBe(1);
+
+    // 남은 두 번째 요청에 응답하면 결과가 반영된다
+    await held1.release();
+    await expect(page.getByText('2행 로드됨')).toBeVisible();
+    await expect(page.getByText('old_label').first()).toBeVisible();
+    expect(aborted1()).toBe(1);
+  });
+
+  test('실행 중 다른 차트로 옮기면 실행 요청이 취소된다', async ({ authenticatedPage: page }) => {
+    await setupChartBuilderMocks(page, 7);
+    const chart7 = createChart({
+      id: 7,
+      name: '기존 차트 7',
+      chartType: 'LINE',
+      config: { xAxis: 'name', yAxis: ['value'] },
+    });
+    await page.route(
+      (url) => url.pathname === '/api/v1/analytics/charts/7',
+      (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(chart7) }),
+    );
+    const held1 = await holdExecute(page, 1, 200, OLD_RESULT);
+    const aborted1 = watchAborted(page, 1);
+    await page.goto('/analytics/charts/new');
+
+    await pickQuery(page, '저장 쿼리 1');
+    await page.getByRole('button', { name: '쿼리 실행' }).click();
+    await held1.arrived;
+
+    await page.evaluate(() => {
+      history.pushState({}, '', '/analytics/charts/7');
+      dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await page.getByRole('alertdialog').getByRole('button', { name: '이탈' }).click();
+    await expect(page.getByText('기존 차트 7').first()).toBeVisible();
+    await expect.poll(aborted1).toBe(1);
+    await expect(page.getByText('쿼리 실행에 실패했습니다')).toHaveCount(0);
+  });
+
+  test('실행 중 목록으로 나가면(언마운트) 실행 요청이 취소되고 오류 안내가 없다', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupNewChartBuilderMocks(page);
+    const held1 = await holdExecute(page, 1, 200, OLD_RESULT);
+    const aborted1 = watchAborted(page, 1);
+    await page.goto('/analytics/charts/new');
+
+    await pickQuery(page, '저장 쿼리 1');
+    await page.getByRole('button', { name: '쿼리 실행' }).click();
+    await held1.arrived;
+
+    const sawToast = await watchToast(page);
+    await page.getByRole('button', { name: '목록으로 돌아가기' }).click();
+    // 쿼리를 골라 미저장 변경이 있으면 이탈 확인 창이 뜬다 — 이탈을 눌러 목록으로 나간다
+    await page.getByRole('alertdialog').getByRole('button', { name: '이탈' }).click();
+    await expect(page).toHaveURL(/\/analytics\/charts$/);
+    await expect.poll(aborted1).toBe(1);
+    await waitTwoFrames(page);
+    expect(await sawToast(), '언마운트로 취소된 요청 때문에 안내 토스트가 떴다').toBe(false);
+    await expect(page.getByText('쿼리 실행에 실패했습니다')).toHaveCount(0);
+  });
+});
+
+test.describe('차트 빌더 — 취소가 닿지 않아도 늦은 응답은 버린다 (WD-1239 순번 방어선, WD-1244)', () => {
+  test('취소가 먹지 않는 상황에서 실행 중 쿼리를 바꾸면, 늦게 도착한 앞 응답이 결과·토스트를 채우지 않는다', async ({
+    authenticatedPage: page,
+  }) => {
+    // 응답이 이미 도착한 뒤에야 취소되는 경우를 흉내 낸다 — abort 를 아무것도 하지 않게 바꿔
+    // 늦은 응답이 앱의 mutateAsync 까지 닿게 하고, 순번(seq) 검사만으로 버려지는지 본다
+    await page.addInitScript(() => {
+      AbortController.prototype.abort = function noop() {};
+    });
+    await setupNewChartBuilderMocks(page);
+    const held1 = await holdExecute(page, 1, 200, OLD_RESULT);
+    const aborted1 = watchAborted(page, 1);
+    await page.goto('/analytics/charts/new');
+
+    await pickQuery(page, '저장 쿼리 1');
+    await page.getByRole('button', { name: '쿼리 실행' }).click();
+    await held1.arrived;
+
+    await pickQuery(page, '저장 쿼리 2');
+    const sawToast = await watchToast(page);
+    await releaseAndSettle(page, held1);
+
+    // 요청은 취소되지 않고 응답까지 도착했지만(취소 0), 화면에는 반영되지 않는다
+    expect(aborted1()).toBe(0);
+    await expect(page.getByText('old_label')).toHaveCount(0);
+    expect(await sawToast(), '늦게 도착한 앞 응답으로 안내 토스트가 떴다').toBe(false);
   });
 });
