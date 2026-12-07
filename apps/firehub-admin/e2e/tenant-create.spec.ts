@@ -1022,8 +1022,15 @@ test.describe('테넌트 생성', () => {
       await expect(page).toHaveURL('/tenants/new');
     });
 
-    // WD-1235: 제출 중 데이터 저장소 칸을 바꾸면 늦게 온 그 칸의 400 은 낡은 값에 대한 답이라 폼 아래 줄에 남기지 않는다.
-    async function submitTiberoHeld(page: Page, errors: Record<string, string>) {
+    /**
+     * Tibero 설정으로 제출하고 응답을 붙든 사이 mutate 로 칸을 바꾼 뒤 풀어 준다 — 늦게 온 응답 경합 시험의 공통 단계(WD-1235·WD-1237).
+     */
+    async function submitHeld(
+      page: Page,
+      response: { status: number; body: unknown },
+      mutate: () => Promise<void>,
+      typedName?: string,
+    ) {
       await mockApi(page, 'GET', '/api/platform/tenants/data-store/backends', BACKENDS_ALL);
       await mockApi(page, 'GET', '/api/platform/users', [createPlatformUser({ id: 42 })]);
       let release: () => void = () => {};
@@ -1031,10 +1038,16 @@ test.describe('테넌트 생성', () => {
       await page.route('**/api/platform/tenants', async (route) => {
         if (route.request().method() !== 'POST') return route.fallback();
         await held;
-        await route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify(validation400(errors)) });
+        await route.fulfill({
+          status: response.status,
+          contentType: 'application/json',
+          body: JSON.stringify(response.body),
+        });
       });
       await page.goto('/tenants/new');
       await fillBasics(page);
+      // 이름 끝 공백처럼 fillBasics 의 기본 이름과 다르게 입력해야 하는 경우(WD-1237).
+      if (typedName !== undefined) await page.getByLabel('이름').fill(typedName);
       await chooseTibero(page);
       await page.getByLabel('호스트').fill('10.0.0.1');
       await page.getByLabel('SID').fill('tibero');
@@ -1043,10 +1056,17 @@ test.describe('테넌트 생성', () => {
       try {
         await page.getByRole('button', { name: '테넌트 생성' }).click();
         await expect(page.getByRole('button', { name: '테넌트 생성' })).toBeDisabled();
-        await page.getByLabel('호스트').fill('10.0.0.2');
-        await expect(page.getByLabel('호스트')).toHaveValue('10.0.0.2');
+        await mutate();
       } finally { release(); }
       await expect(page.getByRole('button', { name: '테넌트 생성' })).toBeEnabled();
+    }
+
+    // WD-1235: 제출 중 데이터 저장소 칸을 바꾸면 늦게 온 그 칸의 400 은 낡은 값에 대한 답이라 폼 아래 줄에 남기지 않는다.
+    async function submitTiberoHeld(page: Page, errors: Record<string, string>) {
+      await submitHeld(page, { status: 400, body: validation400(errors) }, async () => {
+        await page.getByLabel('호스트').fill('10.0.0.2');
+        await expect(page.getByLabel('호스트')).toHaveValue('10.0.0.2');
+      });
     }
 
     test('제출 중 데이터 저장소 호스트를 바꾸면 늦게 온 그 칸의 400 이 폼 아래 줄에 남지 않는다 (WD-1235)', async ({ authenticatedPage: page }) => {
@@ -1063,6 +1083,61 @@ test.describe('테넌트 생성', () => {
       await expect(page.getByText('SID 오류: tibero')).toHaveCount(1);
       await expect(page.getByText('SID 오류: tibero')).toBeVisible();
       await expect(page.getByText('호스트 오류: 10.0.0.1')).toHaveCount(0);
+    });
+
+    // WD-1237: 제출 중 값을 바꾸면 늦게 온 422·메시지만 있는 400 도 낡은 값에 대한 답이라 폼 아래 줄 대신 토스트로 알린다.
+    test.describe('늦게 온 422·메시지만 있는 400 (WD-1237)', () => {
+      const PROVISION_422 = {
+        status: 422,
+        error: 'Unprocessable Entity',
+        code: 'DATA_STORE_PROVISIONING_FAILED',
+        message: '저장소에 접속하지 못했습니다: 연결 시간 초과',
+      };
+      const NAME_400 = { status: 400, error: 'Bad Request', message: '이미 같은 이름의 테넌트가 있습니다.' };
+
+      test('제출 중 호스트를 바꾸면 늦은 422 는 폼 아래 줄 대신 토스트로 알린다', async ({ authenticatedPage: page }) => {
+        await submitHeld(page, { status: 422, body: PROVISION_422 }, async () => {
+          await page.getByLabel('호스트').fill('10.0.0.2');
+        });
+        const toast = page.locator('[data-sonner-toast]');
+        await expect(toast).toContainText('제출한 저장소 설정으로 만들지 못했습니다');
+        await expect(toast).toContainText('저장소에 접속하지 못했습니다: 연결 시간 초과');
+        await expect(page.locator('form').getByText('저장소에 접속하지 못했습니다: 연결 시간 초과')).toHaveCount(0);
+      });
+
+      test('제출 중 저장소를 고쳤다가 되돌리면 늦은 422 는 폼 아래 줄에 남는다', async ({ authenticatedPage: page }) => {
+        await submitHeld(page, { status: 422, body: PROVISION_422 }, async () => {
+          await page.getByLabel('호스트').fill('10.0.0.2');
+          await page.getByLabel('호스트').fill('10.0.0.1');
+        });
+        await expect(page.getByText('저장소에 접속하지 못했습니다: 연결 시간 초과')).toBeVisible();
+        await expect(page.locator('[data-sonner-toast]').getByText('제출한 저장소 설정으로')).toHaveCount(0);
+      });
+
+      test('제출 중 이름만 바꾸면 늦은 422 는 폼 아래 줄에 남는다', async ({ authenticatedPage: page }) => {
+        await submitHeld(page, { status: 422, body: PROVISION_422 }, async () => {
+          await page.getByLabel('이름').fill('한빛소방서2');
+        });
+        await expect(page.getByText('저장소에 접속하지 못했습니다: 연결 시간 초과')).toBeVisible();
+        await expect(page.locator('[data-sonner-toast]').getByText('제출한 저장소 설정으로')).toHaveCount(0);
+      });
+
+      test('제출 중 이름을 바꾸면 메시지만 있는 400 은 토스트로 알린다', async ({ authenticatedPage: page }) => {
+        await submitHeld(page, { status: 400, body: NAME_400 }, async () => {
+          await page.getByLabel('이름').fill('한빛소방서2');
+        });
+        const toast = page.locator('[data-sonner-toast]');
+        await expect(toast).toContainText('제출한 값으로 만들지 못했습니다');
+        await expect(toast).toContainText('이미 같은 이름의 테넌트가 있습니다.');
+        await expect(page.locator('form').getByText('이미 같은 이름의 테넌트가 있습니다.')).toHaveCount(0);
+      });
+
+      test('제출 중 아무것도 바꾸지 않으면 메시지만 있는 400 은 폼 아래 줄에 남는다 (이름 끝 공백 포함)', async ({ authenticatedPage: page }) => {
+        // 제출 요청의 이름은 trim 되어 있으므로, 지금 폼 값(끝 공백 그대로)도 같은 기준으로 비교해야 낡은 응답으로 오판하지 않는다(WD-1237).
+        await submitHeld(page, { status: 400, body: NAME_400 }, async () => {}, '한빛소방서 ');
+        await expect(page.locator('form').getByText('이미 같은 이름의 테넌트가 있습니다.')).toBeVisible();
+        await expect(page.locator('[data-sonner-toast]').getByText('제출한 값으로 만들지 못했습니다')).toHaveCount(0);
+      });
     });
   });
 

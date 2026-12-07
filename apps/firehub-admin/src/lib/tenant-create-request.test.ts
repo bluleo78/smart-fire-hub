@@ -2,7 +2,11 @@ import { describe, expect, it } from 'vitest';
 
 import type { CreateTenantFormData } from '@/lib/validations/tenant';
 
-import { staleServerFieldKeys, toCreateTenantRequest } from './tenant-create-request';
+import {
+  isStaleStoreResponse,
+  staleServerFieldKeys,
+  toCreateTenantRequest,
+} from './tenant-create-request';
 
 /** 기본(PostgreSQL, 전용 Qdrant 끔) 폼 값에 덮어쓸 부분만 받아 폼 데이터를 만든다. */
 function form(
@@ -42,6 +46,13 @@ const tibero = {
 };
 
 describe('toCreateTenantRequest', () => {
+  it('이름 끝 공백은 trim 해서 담는다 — 안 바꾼 폼의 400 이 낡은 응답으로 오판되지 않는다 (WD-1237)', () => {
+    const spaced = toCreateTenantRequest({ ...form(), name: '한빛소방서 ' });
+    const trimmed = toCreateTenantRequest({ ...form(), name: '한빛소방서' });
+    expect(spaced.name).toBe('한빛소방서');
+    expect(isStaleStoreResponse(400, trimmed, spaced)).toBe(false);
+  });
+
   it('PostgreSQL 기본값이면 dataStore·vectorStore 키가 없다', () => {
     const req = toCreateTenantRequest(form());
     expect(req).toEqual({ name: '테넌트', slug: 'acme', ownerUserId: 7 });
@@ -117,5 +128,47 @@ describe('staleServerFieldKeys', () => {
     const s1 = toCreateTenantRequest(form());
     const s2 = { ...s1, slug: 'other' };
     expect(staleServerFieldKeys(['slug'], s1, s2, ['slug'])).toEqual([]);
+  });
+});
+
+describe('isStaleStoreResponse (WD-1237)', () => {
+  const sent = toCreateTenantRequest(form({ dataStore: { ...tibero, host: '10.0.0.1' } }));
+
+  it('422 저장소가 같으면 false (공백만 다른 폼도 변환 뒤 같음)', () => {
+    const current = toCreateTenantRequest(form({ dataStore: { ...tibero, host: '  10.0.0.1 ' } }));
+    expect(isStaleStoreResponse(422, sent, current)).toBe(false);
+  });
+
+  it('422 데이터 저장소 호스트가 다르면 true', () => {
+    const current = toCreateTenantRequest(form({ dataStore: { ...tibero, host: '10.0.0.2' } }));
+    expect(isStaleStoreResponse(422, sent, current)).toBe(true);
+  });
+
+  it('422 벡터 저장소 호스트만 다르면 true', () => {
+    const v1 = toCreateTenantRequest(
+      form({ vectorStore: { enabled: true, host: 'q1', grpcPort: '6334' } }),
+    );
+    const v2 = toCreateTenantRequest(
+      form({ vectorStore: { enabled: true, host: 'q2', grpcPort: '6334' } }),
+    );
+    expect(isStaleStoreResponse(422, v1, v2)).toBe(true);
+  });
+
+  it('422 이름만 다르면 false', () => {
+    const current = { ...sent, name: '다른 이름' };
+    expect(isStaleStoreResponse(422, sent, current)).toBe(false);
+  });
+
+  it('422 보낸 쪽 Tibero·지금 PostgreSQL 이면 true', () => {
+    expect(isStaleStoreResponse(422, sent, toCreateTenantRequest(form()))).toBe(true);
+  });
+
+  it('400 이름만 달라도 true', () => {
+    const current = { ...sent, name: '다른 이름' };
+    expect(isStaleStoreResponse(400, sent, current)).toBe(true);
+  });
+
+  it('400 같은 요청이면 false', () => {
+    expect(isStaleStoreResponse(400, sent, { ...sent })).toBe(false);
   });
 });

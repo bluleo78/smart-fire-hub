@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { applyServerFieldErrors, serverFieldErrors, serverMessage } from './http-errors';
+import { applyServerFieldErrors, errorStatus, serverFieldErrors, serverMessage } from './http-errors';
 
 /** axios.isAxiosError 가 인정하는 최소 모양. */
 const axiosError = (status: number, message?: string) => ({
@@ -23,6 +23,17 @@ describe('serverMessage', () => {
 
   it('axios 에러가 아니면 undefined', () => {
     expect(serverMessage(new Error('x'), [400, 409])).toBeUndefined();
+  });
+});
+
+describe('errorStatus (WD-1237)', () => {
+  it('axios 에러면 응답 상태를 돌려준다', () => {
+    expect(errorStatus(axiosError(422, '접속 실패'))).toBe(422);
+  });
+
+  it('axios 에러가 아니거나 응답이 없으면 undefined', () => {
+    expect(errorStatus(new Error('x'))).toBeUndefined();
+    expect(errorStatus({ isAxiosError: true })).toBeUndefined();
   });
 });
 
