@@ -264,11 +264,19 @@ test.describe('파이프라인 실행 이력 주기 재조회 (WD-1194)', () => 
   async function setupStaleList(page: Page, { empty = false }: { empty?: boolean } = {}) {
     await page.clock.install();
     await setupPipelineEditorMocks(page, 1);
-    const state = { fail: false, total: 0, okCalls: 0, failCalls: 0 };
+    // hold: 응답을 붙들어 두는 약속 — 재조회가 진행 중인 상태를 만들 때 쓴다(release 로 풀어 준다)
+    const state = {
+      fail: false,
+      total: 0,
+      okCalls: 0,
+      failCalls: 0,
+      hold: null as Promise<void> | null,
+    };
     await page.route(
       (url) => url.pathname === '/api/v1/pipelines/1/executions',
-      (route: Route) => {
+      async (route: Route) => {
         state.total += 1;
+        if (state.hold) await state.hold;
         if (state.fail) {
           state.failCalls += 1;
           return fulfill500(route);
@@ -288,6 +296,18 @@ test.describe('파이프라인 실행 이력 주기 재조회 (WD-1194)', () => 
     if (empty) await expect(page.getByText('실행 기록이 없습니다.')).toBeVisible();
     else await expect(page.getByRole('link', { name: '3', exact: true })).toBeVisible();
     return state;
+  }
+
+  /** 이후 응답을 붙든다(재조회가 진행 중인 상태를 만든다). 돌려준 함수를 부르면 붙듦을 끝내고 응답을 보낸다. */
+  function holdResponses(state: { hold: Promise<void> | null }) {
+    let release = () => {};
+    state.hold = new Promise<void>((resolve) => {
+      release = () => {
+        state.hold = null;
+        resolve();
+      };
+    });
+    return release;
   }
 
   const STALE_TEXT = '목록을 새로 받지 못했습니다. 표시된 실행 상태가 최신이 아닐 수 있습니다.';
@@ -383,8 +403,10 @@ test.describe('파이프라인 실행 이력 주기 재조회 (WD-1194)', () => 
     await setupStaleList(page);
     const scroll = page.locator('[data-radix-scroll-area-viewport]').first().locator('xpath=..');
     const box = await scroll.boundingBox();
-    const parentBox = await scroll.locator('xpath=..').boundingBox();
-    expect(Math.abs(box!.height - parentBox!.height)).toBeLessThan(1);
+    // 래퍼가 아니라 탭 패널(실제 가용 높이)과 비교해야 높이 회귀(스크롤 영역이 줄어듦)를 잡는다
+    const panelBox = await page.getByRole('tabpanel').boundingBox();
+    // 탭 패널 테두리(위·아래 1px)만큼은 차이가 난다 — 배너·여백이 끼어드는 회귀(수십 px)는 이 허용 오차로 잡힌다
+    expect(Math.abs(box!.height - panelBox!.height)).toBeLessThanOrEqual(2);
     // 배너가 없으므로 표가 맨 위에서 시작한다
     await expect(page.getByRole('status').filter({ hasText: STALE_TEXT })).toHaveCount(0);
   });
@@ -411,6 +433,33 @@ test.describe('파이프라인 실행 이력 주기 재조회 (WD-1194)', () => 
     await waitForStaleBanner(page);
     await expect(page.getByRole('link', { name: '3', exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: '다시 시도' })).toBeVisible();
+  });
+
+  test('배너의 「다시 시도」는 백그라운드 재조회 중에는 눌리고, 사용자가 누른 재시도 중에만 꺼진다 (WD-1203)', async ({
+    authenticatedPage: page,
+  }) => {
+    const state = await setupStaleList(page);
+    state.fail = true;
+    await waitForStaleBanner(page);
+    const retry = page.getByRole('button', { name: '다시 시도' });
+
+    // 30초 주기 백그라운드 재조회가 응답을 기다리는 중 — 버튼은 눌려야 한다
+    const releaseBackground = holdResponses(state);
+    const before = state.total;
+    await page.clock.fastForward(31_000);
+    await expect.poll(() => state.total).toBeGreaterThan(before);
+    await expect(retry).toBeEnabled();
+    // 붙들어 둔 백그라운드 응답이 실제로 끝난 뒤에 다음 단계로 간다(고정 대기에 기대지 않음)
+    const settled = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/pipelines/1/executions');
+    releaseBackground();
+    await settled;
+
+    // 사용자가 누른 재시도가 응답을 기다리는 동안에만 꺼진다
+    const releaseRetry = holdResponses(state);
+    await retry.click();
+    await expect(retry).toBeDisabled();
+    releaseRetry();
+    await expect(retry).toBeEnabled();
   });
 
   test('배너의 「다시 시도」가 200 을 받으면 배너가 사라지고 행이 갱신된다 (WD-1203)', async ({
