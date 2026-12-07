@@ -18,11 +18,15 @@ export function isForbidden(error: unknown): boolean {
 }
 
 /**
- * axios 에러의 HTTP 상태를 읽는다(응답이 없거나 axios 에러가 아니면 `undefined`).
- * 같은 응답을 상태별로 다르게 보여야 하는 화면(예: 테넌트 생성의 늦은 422·400 토스트 제목, WD-1237)이 axios 를 직접 다루지 않게 한다.
+ * axios 에러 응답의 기계용 코드(`ErrorResponse.code`)를 읽는다(없거나 axios 에러가 아니면 `undefined`).
+ * 같은 상태라도 코드에 따라 뜻이 다른 응답(예: 테넌트 생성의 저장소 접속 실패 422 와 다른 422, WD-1237 리뷰 후속)을
+ * 화면이 axios 를 직접 다루지 않고 가르게 한다.
  */
-export function errorStatus(error: unknown): number | undefined {
-  return axios.isAxiosError(error) ? error.response?.status : undefined;
+export function errorCode(error: unknown): string | undefined {
+  if (!axios.isAxiosError(error)) return undefined;
+  // 프록시·옛 서버가 문자열이 아닌 code 를 보내도 string 으로 속이지 않는다.
+  const code = (error.response?.data as { code?: unknown } | undefined)?.code;
+  return typeof code === 'string' ? code : undefined;
 }
 
 /**

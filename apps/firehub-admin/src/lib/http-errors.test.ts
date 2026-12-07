@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { applyServerFieldErrors, errorStatus, serverFieldErrors, serverMessage } from './http-errors';
+import { applyServerFieldErrors, errorCode, serverFieldErrors, serverMessage } from './http-errors';
 
 /** axios.isAxiosError 가 인정하는 최소 모양. */
 const axiosError = (status: number, message?: string) => ({
@@ -26,14 +26,23 @@ describe('serverMessage', () => {
   });
 });
 
-describe('errorStatus (WD-1237)', () => {
-  it('axios 에러면 응답 상태를 돌려준다', () => {
-    expect(errorStatus(axiosError(422, '접속 실패'))).toBe(422);
+describe('errorCode (WD-1237 리뷰 후속)', () => {
+  it('axios 에러면 응답의 기계용 코드를 돌려준다', () => {
+    const error = {
+      isAxiosError: true,
+      response: { status: 422, data: { status: 422, error: 'x', message: '접속 실패', code: 'DATA_STORE_PROVISIONING_FAILED' } },
+    };
+    expect(errorCode(error)).toBe('DATA_STORE_PROVISIONING_FAILED');
   });
 
-  it('axios 에러가 아니거나 응답이 없으면 undefined', () => {
-    expect(errorStatus(new Error('x'))).toBeUndefined();
-    expect(errorStatus({ isAxiosError: true })).toBeUndefined();
+  it('코드가 없거나 axios 에러가 아니거나 응답이 없으면 undefined', () => {
+    expect(errorCode(axiosError(400, '잘못된 요청'))).toBeUndefined();
+    expect(errorCode(new Error('x'))).toBeUndefined();
+    expect(errorCode({ isAxiosError: true })).toBeUndefined();
+  });
+
+  it('문자열이 아닌 코드는 undefined', () => {
+    expect(errorCode({ isAxiosError: true, response: { status: 422, data: { code: 422 } } })).toBeUndefined();
   });
 });
 
