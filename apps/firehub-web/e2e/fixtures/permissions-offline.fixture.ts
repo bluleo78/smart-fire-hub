@@ -45,6 +45,16 @@ export async function setTabVisible(page: Page, visible: boolean) {
  * @param goOffline abort 뒤 오프라인으로 바꿀지 — false 면 온라인 그대로 둔다(탭 숨김으로만 멈추게 할 때)
  * @returns open: 연결 복구 + 권한 응답 허용, hits: 권한 요청이 라우트 핸들러에 닿은 횟수
  */
+/** 권한 응답 200(받은 권한 코드) — 이 파일의 모킹들이 함께 쓴다 */
+function fulfillPermissions(route: Route, permissions: string[]) {
+  return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(permissions) });
+}
+
+/** 권한 응답 500(조회 실패) — 이 파일의 모킹들이 함께 쓴다 */
+function fulfillPermissionsError(route: Route) {
+  return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ message: 'boom' }) });
+}
+
 export async function pausePermissionsQuery(
   page: Page,
   path: string,
@@ -52,20 +62,19 @@ export async function pausePermissionsQuery(
   beforeAbort?: () => Promise<void>,
   goOffline = true,
 ) {
+  // 붙잡힌 요청 — 처음 요청(abort 해 멈춤을 만든다)과 openHeld 뒤의 재조회 요청을 함께 담는다
   const held: Route[] = [];
   let hits = 0;
-  let allow = false;
+  // 응답 방식: hold = 붙잡아 둔다(처음·openHeld 뒤), fail = 500(openFailing 뒤, WD-1246), ok = 200
+  let mode: 'hold' | 'fail' | 'ok' = 'hold';
   await page.route('**/api/v1/auth/me/permissions', (route) => {
     hits += 1;
-    if (!allow) {
+    if (mode === 'fail') return fulfillPermissionsError(route);
+    if (mode === 'hold') {
       held.push(route);
       return;
     }
-    return route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify(permissions),
-    });
+    return fulfillPermissions(route, permissions);
   });
 
   await page.goto(path);
@@ -73,7 +82,7 @@ export async function pausePermissionsQuery(
   await expect.poll(() => held.length).toBeGreaterThan(0);
   if (beforeAbort) await beforeAbort();
 
-  await Promise.all(held.map((route) => route.abort('failed')));
+  await Promise.all(held.splice(0).map((route) => route.abort('failed')));
   if (goOffline) await setBrowserOnline(page, false);
   // 재시도(약 1초)가 멈출 시간을 준다
   await page.waitForTimeout(PAUSE_SETTLE_MS);
@@ -82,9 +91,31 @@ export async function pausePermissionsQuery(
 
   return {
     hits: () => hits,
+    /** WD-1246: openHeld 로 붙잡힌 재조회 요청 수 — 붙잡힌 뒤 화면 상태를 단언하려고 기다릴 때 쓴다 */
+    heldCount: () => held.length,
     open: async () => {
-      allow = true;
+      mode = 'ok';
       await setBrowserOnline(page, true);
+    },
+    /** WD-1246: 온라인으로 바꾸고 이후 권한 요청을 500 으로 준다 — 연결 뒤 재조회 실패를 만든다 */
+    openFailing: async () => {
+      mode = 'fail';
+      await setBrowserOnline(page, true);
+    },
+    /** WD-1246: openFailing 이후 요청부터 200 으로 permissions 를 준다 */
+    succeed: () => {
+      mode = 'ok';
+    },
+    /**
+     * WD-1246: 온라인으로 바꾸되 그 뒤 권한 요청은 붙잡아 둔다 — 재조회가 끝나기 전 화면(골격으로 내려가는지)을 볼 수 있다.
+     * 반환한 release() 를 부르면 붙잡힌 요청에 200 으로 permissions 를 준다 — 응답 실패가 묻히지 않게 모두 기다리는 Promise 를 돌려준다.
+     */
+    openHeld: async () => {
+      await setBrowserOnline(page, true);
+      return () => {
+        mode = 'ok';
+        return Promise.all(held.splice(0).map((route) => fulfillPermissions(route, permissions)));
+      };
     },
   };
 }
@@ -98,10 +129,10 @@ export async function mockPermissionsFailThenSucceed(page: Page, granted: string
   let fail = true;
   await page.route('**/api/v1/auth/me/permissions', async (route) => {
     if (fail) {
-      await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ message: 'boom' }) });
+      await fulfillPermissionsError(route);
       return;
     }
-    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(granted) });
+    await fulfillPermissions(route, granted);
   });
   return {
     succeed: () => {
