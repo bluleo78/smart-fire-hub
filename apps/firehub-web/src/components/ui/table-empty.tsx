@@ -81,6 +81,12 @@ type TableEmptyRowProps = SearchResetProps & {
   /** 진짜 데이터 0건 상태에서 노출할 추가 CTA (예: "새 데이터셋 만들기") */
   emptyAction?: ReactNode;
   /**
+   * 빈 상태 문구 아래 안내 줄 (WD-1242) — 문구와 같은 status 안에 그려 함께 낭독된다.
+   * 검색 0건 분기에서는 그리지 않는다(검색 결과 문구에 섞여 읽히지 않게). 버튼은 emptyAction 으로 따로 넘긴다.
+   * 한 줄 글이라 `<p>` 안에 그리므로 문자열만 받는다 — 블록 요소·숫자 0 같은 값이 섞여 빈 줄·「0」이 낭독되지 않게. 공백뿐이면 그리지 않는다.
+   */
+  description?: string;
+  /**
    * 바뀌면 문구가 같아도 다시 낭독한다 — 고정 message 를 쓰면서 0건인 채 검색어만 바뀌는 호출부가 검색어를 넘긴다.
    * (searchKeyword 를 쓰면 문구 자체가 바뀌어 낭독되므로 필요 없다)
    */
@@ -175,6 +181,7 @@ export function ResetButton({
  *   (aria-hidden 속성만 떼면 일부 화면 읽기 프로그램이 낭독하지 않는다), 화면에서는 한 커밋에 바뀌어 깜빡이지 않는다.
  * - status 는 분기 밖 같은 자리에 하나만 두어, 행이 마운트된 동안 문구가 바뀌면 같은 영역의 변화로 낭독된다.
  * - 버튼·emptyAction·아이콘은 status 밖이고, 문구는 DOM 에 한 벌만 있다(sr-only 중복 없음).
+ * - [WD-1242] description 은 status 안(문구 바로 아래)이다 — 안내가 문구와 함께 낭독돼야 해서다. 버튼은 안에 넣지 않는다(지연 갈아 끼우기로 초점이 끊김). 검색 0건에서는 그리지 않는다.
  * - [WD-1012] 내용은 TableVisibleWidthCell 안에 두어 긴 검색어도 보이는 폭 안에서 감기고 「검색 초기화」가 잘리지 않는다(셀 좌우 여백 0).
  */
 export function TableEmptyRow({
@@ -184,10 +191,13 @@ export function TableEmptyRow({
   onResetSearch,
   resetFocusRef,
   emptyAction,
+  description,
   announceKey,
 }: TableEmptyRowProps) {
   // 검색어가 있으면 검색 0건 UI, 없으면 기본 빈 상태
   const isSearchEmpty = !!searchKeyword;
+  // WD-1242: 안내 줄은 검색 0건이 아닐 때만 — 있으면 문구와 안내 사이 간격(space-y-1)을 검색 0건 분기와 같게 준다
+  const hasDescription = !isSearchEmpty && !!description?.trim();
 
   return (
     <TableRow>
@@ -199,8 +209,15 @@ export function TableEmptyRow({
         {/* 표 안 DOM 구조(아이콘·status·버튼 위치)는 그대로 둔다 — status 는 분기 밖 같은 자리라 검색어 유무가 바뀌어도 같은 요소다(WD-815).
             조각은 표 밖에서 쓰는 SearchNoResult 와 공유한다(WD-1127) */}
         {isSearchEmpty && <SearchNoResultIcon />}
-        <DelayedStatus announceKey={announceKey} className={isSearchEmpty ? 'space-y-1' : undefined}>
-          {isSearchEmpty ? <SearchNoResultText searchKeyword={searchKeyword} /> : <p className="text-sm">{message}</p>}
+        <DelayedStatus announceKey={announceKey} className={isSearchEmpty || hasDescription ? 'space-y-1' : undefined}>
+          {isSearchEmpty ? (
+            <SearchNoResultText searchKeyword={searchKeyword} />
+          ) : (
+            <>
+              <p className="text-sm">{message}</p>
+              {hasDescription && <p className="text-xs">{description}</p>}
+            </>
+          )}
         </DelayedStatus>
         {isSearchEmpty && onResetSearch && <ResetButton label="검색 초기화" onReset={onResetSearch} focusRef={resetFocusRef} />}
         {!isSearchEmpty && emptyAction}

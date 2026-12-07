@@ -1187,6 +1187,10 @@ test.describe('「공유됨」 탭 빈 상태 (WD-1236)', () => {
     const panel = page.getByRole('tabpanel');
     await expect(panel.getByText('공유된 쿼리가 없습니다.')).toBeVisible();
     await expect(panel.getByText(SHARED_HINT)).toBeVisible();
+    // WD-1242: 안내가 빈 상태 문구와 같은 라이브 리전 안에서 낭독된다 — 버튼은 리전 밖
+    const status = page.getByRole('status').filter({ hasText: '공유된 쿼리가 없습니다.' });
+    await expect(status).toContainText(SHARED_HINT);
+    await expect(status.getByRole('button')).toHaveCount(0);
     await expect(panel.getByRole('button', { name: '새 쿼리 만들기' })).toBeVisible();
     await expect(page.getByText('저장된 쿼리가 없습니다.', { exact: true })).toHaveCount(0);
     expect(sharedParams[sharedParams.length - 1]).toBe('true');
@@ -1202,6 +1206,10 @@ test.describe('「공유됨」 탭 빈 상태 (WD-1236)', () => {
 
     await expect(page.getByText('저장된 쿼리가 없습니다.', { exact: true })).toBeVisible();
     await expect(page.getByText(SHARED_HINT)).toHaveCount(0);
+    // WD-1242: 「내 쿼리」 0건 status 에는 공유 안내가 끼지 않는다
+    const myStatus = page.getByRole('status').filter({ hasText: '저장된 쿼리가 없습니다.' });
+    // 부분 일치·부정 단언은 다른 리전을 잡아도 통과할 수 있어 낭독 글 전체가 문구와 같음을 단언한다
+    await expect(myStatus).toHaveText('저장된 쿼리가 없습니다.');
     // 만들기 버튼은 공유 상수로 옮겼으므로 「내 …」 탭에도 그대로 남는지 본다(WD-1236)
     await expect(page.getByRole('button', { name: '새 쿼리 만들기' }).last()).toBeVisible();
   });
