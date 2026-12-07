@@ -8,10 +8,13 @@ import type { CreateTenantRequest } from '@/types/platform';
 /**
  * 폼 값을 서버로 보내는 요청 본문으로 바꾼다. TenantCreatePage 의 제출 변환을 그대로 옮긴 것 —
  * 보낸 값과 지금 폼 값을 같은 기준(trim·숫자 변환·키 생략까지)으로 비교하려면 둘 다 이 변환을 거쳐야 하기 때문이다(WD-1235).
+ * 이름도 여기서 trim 한다 — 제출 값(zod 출력)은 이미 trim 되어 있어 그대로이고, 지금 폼 값(`form.getValues()`)은
+ * 끝 공백이 남아 있어 안 바꾼 폼이 바뀐 것으로 오판되는 것을 막는다(WD-1237).
  */
 export function toCreateTenantRequest(data: CreateTenantFormData): CreateTenantRequest {
   const { dataStore: ds, vectorStore: vs, ...base } = data;
-  const request: CreateTenantRequest = { ...base };
+  // `name` 은 폼 기본값이 없어 getValues() 에서 undefined 일 수 있다 — onError 안에서 던지지 않게 감싼다(페이지의 WD-1217 비교와 같은 방식).
+  const request: CreateTenantRequest = { ...base, name: String(base.name ?? '').trim() };
   // PostgreSQL 이면 dataStore 키를 아예 보내지 않는다 — 기존 페이로드와 바이트 단위로 같게 유지한다.
   if (ds.backend !== 'POSTGRESQL') {
     const tablespace = ds.tablespace.trim();
@@ -66,4 +69,25 @@ export function staleServerFieldKeys(
       !skip.includes(key) &&
       JSON.stringify(readPath(sent, key)) !== JSON.stringify(readPath(current, key)),
   );
+}
+
+/**
+ * 늦게 온 저장소 관련 오류 응답(422, 또는 필드 키 없는 400)이 이미 낡았는지 판정한다(WD-1237).
+ * 422 는 저장소 접속 실패라 원인이 저장소 설정(`dataStore`·`vectorStore`)뿐이다 — 이름·슬러그 등 다른 값이
+ * 바뀐 것은 이 오류와 무관하므로 저장소 부분만 비교한다. 그 밖(400 등)은 원인을 특정할 수 없어 요청 전체를 비교한다.
+ * 비교 기준은 `staleServerFieldKeys` 와 같다(`toCreateTenantRequest` 로 만든 요청의 `JSON.stringify`).
+ * 다르면 `true` — 운영자가 바꾼 새 값이 아니라 옛 값에 대한 응답이므로 폼 오류 대신 토스트로 알린다.
+ */
+export function isStaleStoreResponse(
+  status: number,
+  sent: CreateTenantRequest,
+  current: CreateTenantRequest,
+): boolean {
+  if (status === 422) {
+    return (
+      JSON.stringify({ dataStore: sent.dataStore, vectorStore: sent.vectorStore }) !==
+      JSON.stringify({ dataStore: current.dataStore, vectorStore: current.vectorStore })
+    );
+  }
+  return JSON.stringify(sent) !== JSON.stringify(current);
 }

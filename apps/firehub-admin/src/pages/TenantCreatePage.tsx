@@ -18,8 +18,8 @@ import { Input } from '@/components/ui/input';
 import { Separator } from '@/components/ui/separator';
 import { useAuth } from '@/hooks/useAuth';
 import { DEFAULT_BACKEND } from '@/lib/data-store-labels';
-import { applyServerFieldErrors, isForbidden, serverFieldErrors, serverMessage } from '@/lib/http-errors';
-import { staleServerFieldKeys, toCreateTenantRequest } from '@/lib/tenant-create-request';
+import { applyServerFieldErrors, errorStatus, isForbidden, serverFieldErrors, serverMessage } from '@/lib/http-errors';
+import { isStaleStoreResponse, staleServerFieldKeys, toCreateTenantRequest } from '@/lib/tenant-create-request';
 import type { CreateTenantFormData } from '@/lib/validations/tenant';
 import { createTenantSchema } from '@/lib/validations/tenant';
 import type { CreateTenantRequest, PlatformUserResponse } from '@/types/platform';
@@ -183,6 +183,19 @@ export default function TenantCreatePage() {
       // 422(DATA_STORE_PROVISIONING_FAILED)도 서버 문구를 그대로 보인다 — 접속 실패 사유를 프런트가 재현할 수 없다.
       const message = serverMessage(error, [400, 422]);
       if (message) {
+        // 제출 중 값을 바꿨다면 이 문구는 보낸 값에 대한 답이다 — 지금 값 아래 줄에 두면 방금 고친 값이 거절된 것처럼 읽힌다(WD-1237).
+        // 422 는 저장소 설정만, 그 밖(메시지만 있는 400)은 요청 전체를 비교한다(isStaleStoreResponse).
+        // 바뀌었으면 문구를 버리지 않고 어느 제출에 대한 답인지 밝혀 토스트로 알린다. serverMessage 가 돌려줬으면 상태는 400·422 뿐이다.
+        const status = errorStatus(error);
+        if (
+          status !== undefined &&
+          isStaleStoreResponse(status, variables, toCreateTenantRequest(form.getValues()))
+        ) {
+          toast.error(status === 422 ? '제출한 저장소 설정으로 만들지 못했습니다' : '제출한 값으로 만들지 못했습니다', {
+            description: message,
+          });
+          return;
+        }
         setServerFieldError(message);
         return;
       }

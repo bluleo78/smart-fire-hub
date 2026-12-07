@@ -18,6 +18,14 @@ export function isForbidden(error: unknown): boolean {
 }
 
 /**
+ * axios 에러의 HTTP 상태를 읽는다(응답이 없거나 axios 에러가 아니면 `undefined`).
+ * 같은 응답을 상태별로 다르게 보여야 하는 화면(예: 테넌트 생성의 늦은 422·400 토스트 제목, WD-1237)이 axios 를 직접 다루지 않게 한다.
+ */
+export function errorStatus(error: unknown): number | undefined {
+  return axios.isAxiosError(error) ? error.response?.status : undefined;
+}
+
+/**
  * axios 에러가 404 인지 판정한다. "존재하지 않음"과 "불러오지 못함(500/네트워크)"을 구별하는
  * 화면(예: 테넌트 상세)에서 쓴다 — 둘을 뭉뚱그리면 일시적 장애를 영구적인 "없음"으로 보여준다.
  */
