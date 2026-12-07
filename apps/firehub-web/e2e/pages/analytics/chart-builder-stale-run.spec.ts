@@ -10,7 +10,7 @@ import { waitTwoFrames } from '../../fixtures/frames';
  *
  * 실행 중 쿼리를 바꾸거나 다른 차트로 옮겨도, 먼저 보낸 실행의 응답이 나중에 도착해
  * 바뀐 쿼리의 결과 영역·차트 타입·설정을 덮거나 오류 안내를 띄우면 안 된다.
- * (실행 버튼은 실행 중 비활성이라 겹쳐 실행할 수는 없다 — 쿼리 변경·화면 이동이 유일한 경로.)
+ * 같은 쿼리를 겹쳐 실행할 수는 없다(최신 실행이 도는 동안 버튼이 잠긴다). 쿼리를 바꾸거나 다른 차트로 옮기면 잠금이 풀린다(WD-1243).
  */
 
 /** 쿼리 실행 요청을 붙잡았다가 원하는 때 풀 수 있게 하는 핸들 */
@@ -97,13 +97,33 @@ async function watchToast(page: Page, text?: string) {
 }
 
 /**
- * 붙잡았던 실행 응답이 처리될 때까지 기다린다 — 실행 버튼은 실행이 끝나야(isPending 해제) 다시 켜지므로,
- * 켜진 뒤에는 응답 처리(반영 또는 버림)가 끝난 상태다. 고정 시간 대기 없이 「처리된 뒤」에 단언하려고 쓴다.
+ * 붙잡았던 실행 응답이 도착해 처리될 때까지 기다린다 — 버튼이 켜졌는지가 아니라 응답 도착을 본다
+ * (WD-1243 — 대체된 실행은 버튼을 잠그지 않는다). release() 전에 이 함수를 호출해 두고(Promise 를 잡아 둠)
+ * release 뒤 await 한다. 고정 시간 대기 없이 「처리된 뒤」에 단언하려고 쓴다.
  */
-async function waitRunSettled(page: Page) {
-  await expect(page.getByRole('button', { name: '쿼리 실행' })).toBeEnabled();
+async function waitRunSettled(page: Page, queryId: number): Promise<void> {
+  const response = await page.waitForResponse(
+    (r) => new URL(r.url()).pathname === `/api/v1/analytics/queries/${queryId}/execute`,
+  );
+  // waitForResponse 는 헤더 수신 시점에 풀려 앱의 응답 처리(mutateAsync 이후)보다 먼저일 수 있다 —
+  // 본문 수신 완료까지 기다려야 뒤의 부정 단언이 처리 전에 공허하게 통과하지 않는다(WD-1243)
+  await response.finished();
   // 응답 처리 중 띄운 토스트가 그려질 두 프레임을 더 기다린다(토스트 저장소 → 렌더가 한 틱 늦다)
   await waitTwoFrames(page);
+}
+
+/**
+ * 붙잡은 실행을 풀고 그 응답이 처리될 때까지 기다린다 — 응답 대기를 release 전에 걸어 두는 순서를
+ * 한곳에 묶어, 순서를 잘못 써 응답을 놓치거나(무한 대기) 처리 전에 단언하는 실수를 막는다(WD-1243)
+ */
+async function releaseAndSettle(
+  page: Page,
+  held: { release: () => Promise<void> },
+  queryId: number,
+): Promise<void> {
+  const settled = waitRunSettled(page, queryId);
+  await held.release();
+  await settled;
 }
 
 /** 쿼리 선택기에서 이름으로 저장 쿼리를 고른다 */
@@ -132,8 +152,7 @@ test.describe('차트 빌더 — 늦게 온 쿼리 실행 응답 (WD-1239)', () 
     // 응답이 오기 전에 쿼리 2 로 바꾼다(실행은 하지 않음)
     await pickQuery(page, '저장 쿼리 2');
     const sawLoaded = await watchToast(page, '로드됨');
-    await held1.release();
-    await waitRunSettled(page);
+    await releaseAndSettle(page, held1, 1);
 
     // 늦게 온 쿼리 1 응답은 버려진다 — 옛 컬럼도, 성공 토스트도 없다
     await expect(page.getByText('old_label')).toHaveCount(0);
@@ -179,8 +198,7 @@ test.describe('차트 빌더 — 늦게 온 쿼리 실행 응답 (WD-1239)', () 
     await expect(page.getByText('기존 차트 7').first()).toBeVisible();
 
     const sawLoaded = await watchToast(page, '로드됨');
-    await held1.release();
-    await waitRunSettled(page);
+    await releaseAndSettle(page, held1, 1);
 
     await expect(typeGroup.getByRole('button', { name: '선 차트' })).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByText('미저장 변경사항')).toHaveCount(0);
@@ -198,8 +216,7 @@ test.describe('차트 빌더 — 늦게 온 쿼리 실행 응답 (WD-1239)', () 
 
     await pickQuery(page, '저장 쿼리 2');
     const sawToast = await watchToast(page);
-    await held1.release();
-    await waitRunSettled(page);
+    await releaseAndSettle(page, held1, 1);
 
     expect(await sawToast(), '늦게 온 오류 응답으로 안내 토스트가 떴다').toBe(false);
   });
@@ -244,10 +261,11 @@ test.describe('차트 빌더 — 늦게 온 쿼리 실행 응답 (WD-1239)', () 
     await conflict.getByRole('button', { name: '다시 불러오기' }).click();
     await expect(conflict).toHaveCount(0);
     await expect(page.getByRole('combobox')).toContainText('저장 쿼리 2');
+    // WD-1243 — 서버 차트의 쿼리가 바뀌면 옛 실행 잠금이 풀린다(실행은 아직 붙잡혀 있는데도 버튼이 켜진다)
+    await expect(page.getByRole('button', { name: '쿼리 실행' })).toBeEnabled();
 
     const sawLoaded = await watchToast(page, '로드됨');
-    await held1.release();
-    await waitRunSettled(page);
+    await releaseAndSettle(page, held1, 1);
 
     await expect(page.getByText('old_label')).toHaveCount(0);
     expect(await sawLoaded(), '늦게 온 응답으로 성공 토스트가 떴다').toBe(false);
@@ -309,8 +327,7 @@ test.describe('차트 빌더 — 늦게 온 쿼리 실행 응답 (WD-1239)', () 
     await expect(page).toHaveURL(/\/analytics\/charts\/99$/);
 
     const sawLoaded = await watchToast(page, '3행 로드됨');
-    await held2.release();
-    await waitRunSettled(page);
+    await releaseAndSettle(page, held2, 1);
 
     // 저장하는 동안 돈 실행의 결과가 버려지지 않고 미리보기에 들어온다
     expect(await sawLoaded(), '실행 중 저장한 뒤 그 실행 결과가 반영되지 않았다').toBe(true);
@@ -318,5 +335,123 @@ test.describe('차트 빌더 — 늦게 온 쿼리 실행 응답 (WD-1239)', () 
     // 이미 저장된 차트이므로 자동 추천이 저장한 타입을 바꾸지 않고, 미저장 표시도 없다
     await expect(typeGroup.getByRole('button', { name: '선 차트' })).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByText('미저장 변경사항')).toHaveCount(0);
+  });
+});
+
+test.describe('차트 빌더 — 대체된 실행은 실행 버튼을 잠그지 않는다 (WD-1243)', () => {
+  test('실행 중 쿼리를 바꾸면 바로 「쿼리 실행」이 켜지고 새 쿼리를 실행할 수 있다', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupNewChartBuilderMocks(page);
+    const held1 = await holdExecute(page, 1, 200, OLD_RESULT);
+    let query2Requests = 0;
+    await page.route(
+      (url) => url.pathname === '/api/v1/analytics/queries/2/execute',
+      (route) => {
+        query2Requests += 1;
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(NEW_RESULT) });
+      },
+    );
+    await page.goto('/analytics/charts/new');
+
+    await pickQuery(page, '저장 쿼리 1');
+    const runButton = page.getByRole('button', { name: '쿼리 실행' });
+    await runButton.click();
+    await held1.arrived;
+
+    // 쿼리 1 응답은 아직 붙잡힌 채 쿼리 2 로 바꾸면, 대체된 실행이므로 버튼이 바로 켜진다
+    await pickQuery(page, '저장 쿼리 2');
+    await expect(runButton).toBeEnabled();
+    await runButton.click();
+    await expect(page.getByText('new_label').first()).toBeVisible();
+    expect(query2Requests).toBe(1);
+
+    // 늦게 온 쿼리 1 응답은 버려지고, 새 결과와 버튼 상태는 그대로다
+    await releaseAndSettle(page, held1, 1);
+    await expect(page.getByText('old_label')).toHaveCount(0);
+    await expect(page.getByText('new_label').first()).toBeVisible();
+    await expect(runButton).toBeEnabled();
+  });
+
+  test('새 실행이 도는 동안 늦게 온 옛 응답은 잠금을 풀지 않는다', async ({ authenticatedPage: page }) => {
+    await setupNewChartBuilderMocks(page);
+    const held1 = await holdExecute(page, 1, 200, OLD_RESULT);
+    const held2 = await holdExecute(page, 2, 200, NEW_RESULT);
+    await page.goto('/analytics/charts/new');
+
+    await pickQuery(page, '저장 쿼리 1');
+    const runButton = page.getByRole('button', { name: '쿼리 실행' });
+    await runButton.click();
+    await held1.arrived;
+
+    await pickQuery(page, '저장 쿼리 2');
+    await runButton.click();
+    await held2.arrived;
+    await expect(runButton).toBeDisabled();
+
+    // 옛 실행(쿼리 1)이 먼저 끝나도 새 실행(쿼리 2)이 도는 동안은 계속 잠겨 있다
+    await releaseAndSettle(page, held1, 1);
+    await expect(runButton).toBeDisabled();
+
+    await held2.release();
+    await expect(page.getByText('new_label').first()).toBeVisible();
+    await expect(runButton).toBeEnabled();
+  });
+
+  test('같은 쿼리 실행 중에는 버튼이 잠기고 실행 중 표시가 보인다', async ({ authenticatedPage: page }) => {
+    await setupNewChartBuilderMocks(page);
+    const held1 = await holdExecute(page, 1, 200, OLD_RESULT);
+    await page.goto('/analytics/charts/new');
+
+    await pickQuery(page, '저장 쿼리 1');
+    const runButton = page.getByRole('button', { name: '쿼리 실행' });
+    await runButton.click();
+    await held1.arrived;
+
+    await expect(runButton).toBeDisabled();
+    await expect(runButton.locator('.animate-spin')).toHaveCount(1);
+
+    await held1.release();
+    await expect(runButton).toBeEnabled();
+    await expect(runButton.locator('.animate-spin')).toHaveCount(0);
+  });
+
+  test('실행 중 다른 차트로 옮기면 그 차트에 실행 중 표시가 없다', async ({ authenticatedPage: page }) => {
+    // WD-1243: 대체된(옛) 실행이 옮겨 간 차트의 「쿼리 실행」을 잠그거나 실행 중 표시를 띄우지 않아야 한다
+    await setupChartBuilderMocks(page, 7);
+    const chart7 = createChart({
+      id: 7,
+      name: '기존 차트 7',
+      chartType: 'LINE',
+      config: { xAxis: 'name', yAxis: ['value'] },
+    });
+    await page.route(
+      (url) => url.pathname === '/api/v1/analytics/charts/7',
+      (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(chart7) }),
+    );
+    const held1 = await holdExecute(page, 1, 200, OLD_RESULT);
+    await page.goto('/analytics/charts/new');
+
+    await pickQuery(page, '저장 쿼리 1');
+    await page.getByRole('button', { name: '쿼리 실행' }).click();
+    await held1.arrived;
+
+    await page.evaluate(() => {
+      history.pushState({}, '', '/analytics/charts/7');
+      dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await page.getByRole('alertdialog').getByRole('button', { name: '이탈' }).click();
+    await expect(page.getByText('기존 차트 7').first()).toBeVisible();
+
+    // 쿼리 1 응답은 아직 붙잡힌 채 — 그래도 차트 7 의 실행 버튼은 켜져 있고 실행 중 표시가 없다
+    const runButton = page.getByRole('button', { name: '쿼리 실행' });
+    await expect(runButton).toBeEnabled();
+    await expect(runButton.locator('.animate-spin')).toHaveCount(0);
+
+    await releaseAndSettle(page, held1, 1);
+
+    const typeGroup = page.getByRole('group', { name: '차트 타입' });
+    await expect(typeGroup.getByRole('button', { name: '선 차트' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(runButton).toBeEnabled();
   });
 });
