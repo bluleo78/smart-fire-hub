@@ -105,4 +105,19 @@ test.describe('쿼리 편집기 테이블 목록 키보드 이동 (WD-526)', () 
     await expect(page.getByRole('button', { name: 't_10', exact: true })).toHaveAttribute('tabindex', '0');
     await expect(page.getByRole('button', { name: 't_11', exact: true })).toHaveAttribute('tabindex', '-1');
   });
+
+  test('검색어 지우기(X)를 Enter 로 누르면 초점이 검색 입력으로 간다 (WD-1276)', async ({ authenticatedPage: page }) => {
+    await open(page);
+    const input = page.getByPlaceholder('테이블 · 컬럼 검색...');
+    await input.fill('t_1');
+    const clear = page.getByRole('button', { name: '검색어 지우기' });
+    // 키보드로 누르면 X 가 사라진다 — 고치기 전에는 초점이 document.body 로 떨어졌다
+    await clear.focus();
+    await page.keyboard.press('Enter');
+    await expect(input).toHaveValue('');
+    await expect(clear).toHaveCount(0);
+    await expect(input).toBeFocused();
+    // 검색이 풀려 목록이 다시 전부 보인다
+    await expect(page.getByRole('button', { name: 't_40', exact: true })).toBeVisible();
+  });
 });

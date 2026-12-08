@@ -582,6 +582,24 @@ test.describe('카테고리 관리 페이지', () => {
     await expect(input).toBeFocused();
   });
 
+  test('검색어 지우기(X)를 Enter 로 누르면 초점이 검색 입력으로 간다 (WD-1276)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/v1/dataset-categories', createCategories());
+    await page.goto('/data/categories');
+
+    const input = page.getByLabel('카테고리 검색');
+    await input.fill('소방');
+    const clear = page.getByRole('button', { name: '검색어 지우기' });
+    await expect(clear).toBeVisible();
+    // 키보드로 X 를 누르면 버튼이 사라지는데, 고치기 전에는 초점이 body 로 떨어져
+    // toBeFocused 가 실패했다(WD-1276). 지금은 검색 입력으로 돌아와야 한다.
+    await clear.focus();
+    await page.keyboard.press('Enter');
+    await expect(input).toHaveValue('');
+    await expect(clear).toHaveCount(0);
+    await expect(input).toBeFocused();
+    await expect(page.getByText('3개')).toBeVisible();
+  });
+
   test('검색 0건이면 공용 검색 빈 상태와 「검색 초기화」를 보이고, 누르면 전체 목록으로 돌아온다 (WD-904)', async ({
     authenticatedPage: page,
   }) => {

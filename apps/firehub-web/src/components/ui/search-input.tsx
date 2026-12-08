@@ -1,5 +1,5 @@
 import { Search, X } from 'lucide-react';
-import { type ChangeEvent, type CompositionEvent, type Ref, useEffect, useRef, useState } from 'react';
+import { type ChangeEvent, type CompositionEvent, type Ref, type RefObject, useCallback, useEffect, useRef, useState } from 'react';
 
 import { cn } from '@/lib/utils';
 import { clampToMaxLength } from '@/lib/validations/search-query';
@@ -30,6 +30,15 @@ interface SearchInputProps {
 }
 
 /**
+ * 받은 ref(함수형·객체형)에 노드를 넣는다(WD-1276).
+ * 받은 prop 을 컴포넌트 안에서 바꾸면 react-hooks/immutability lint 에 걸리므로 컴포넌트 밖에 둔다.
+ */
+function assignRef(ref: Ref<HTMLInputElement> | undefined, node: HTMLInputElement | null) {
+  if (typeof ref === 'function') ref(node);
+  else if (ref) (ref as RefObject<HTMLInputElement | null>).current = node;
+}
+
+/**
  * 검색 입력 컴포넌트.
  *
  * 한글 IME 조합(composition) 처리:
@@ -50,6 +59,17 @@ export function SearchInput({ placeholder = '검색...', 'aria-label': ariaLabel
   const [lastExternal, setLastExternal] = useState(value);
   // 한글 IME 조합 진행 여부.
   const [isComposing, setIsComposing] = useState(false);
+
+  // WD-1276: 「검색어 지우기」 뒤 초점을 입력으로 돌려주려고 안쪽 input 을 이 컴포넌트도 직접 잡는다(WCAG 2.4.3).
+  //   호출부가 넘긴 inputRef 도 그대로 유지해야 해서 두 ref 에 함께 넣는 콜백 ref 를 쓴다.
+  const internalRef = useRef<HTMLInputElement | null>(null);
+  const setRefs = useCallback(
+    (node: HTMLInputElement | null) => {
+      internalRef.current = node;
+      assignRef(inputRef, node);
+    },
+    [inputRef],
+  );
 
   // 늦춰 둔 onChange 타이머(WD-513). 새 입력·지우기·외부 값 변경·언마운트 때 취소한다.
   const pendingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -132,14 +152,16 @@ export function SearchInput({ placeholder = '검색...', 'aria-label': ariaLabel
     cancelPending();
     setDraft('');
     onChange('');
+    // WD-1276: X 버튼은 곧 사라지므로 초점이 body 로 떨어진다 — 검색 입력으로 돌려 키보드·스크린리더 사용자가 이어 입력하게 한다.
+    internalRef.current?.focus();
   };
 
   return (
     <div className={cn('relative flex-1 max-w-sm', className)}>
       <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
       <Input
-        // ref 는 React 19 에서 일반 prop 이라 Input 에 그대로 전달된다(WD-985)
-        ref={inputRef}
+        // ref 는 React 19 에서 일반 prop 이라 Input 에 그대로 전달된다(WD-985). WD-1276: 내부 ref 와 외부 inputRef 를 함께 채운다.
+        ref={setRefs}
         placeholder={placeholder}
         // aria-label: 스크린리더에서 입력 목적을 인식할 수 있도록 aria-label 전달.
         // placeholder는 VoiceOver/NVDA에서 accessible name으로 처리되지 않으므로 명시 필요.
