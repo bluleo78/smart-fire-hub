@@ -187,6 +187,30 @@ describe('FormField — 필수 표시(WD-908)', () => {
     expect(screen.getByText('*')).toHaveAttribute('aria-hidden', 'true');
   });
 
+  // WD-1268: 입력이 필수를 실제로 알릴 때만 별표를 감춘다 — 필수 아님(false)으로 정한 입력이면 별표가 유일한 필수 단서라 남긴다.
+  it.each([
+    ['aria-required={false}', <input id="name" aria-required={false} />, false],
+    ['aria-required="false"', <input id="name" aria-required="false" />, false],
+    ['required={false}', <input id="name" required={false} />, false],
+    ['aria-required="true"', <input id="name" aria-required="true" />, true],
+    ['aria-required={true}', <input id="name" aria-required />, true],
+    ['native required', <input id="name" required />, true],
+    // 섞어 정한 경우: native required 는 aria-required="false" 와 함께여도 보조 기술이 필수로 읽는다
+    ['aria-required="false" + native required', <input id="name" aria-required="false" required />, true],
+  ])('WD-1268: 입력이 %s 면 별표 감춤 = %s', (_name, input, hidden) => {
+    render(
+      <FormField label="이름" htmlFor="name" required>
+        {input}
+      </FormField>,
+    );
+    if (hidden) {
+      expect(screen.getByText('*')).toHaveAttribute('aria-hidden', 'true');
+    } else {
+      expect(screen.getByText('*')).not.toHaveAttribute('aria-hidden');
+      expect(screen.getByLabelText('이름*')).toBeInTheDocument();
+    }
+  });
+
   // WD-908 code-review: 감싼 입력은 FormField 가 aria-required 를 붙이지 못하니 별표를 남겨 필수 정보를 잃지 않게 한다.
   it('감싼 입력이면 별표를 감추지 않는다', () => {
     render(
