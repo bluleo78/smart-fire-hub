@@ -26,7 +26,10 @@ export interface PipelineStepResponse {
   name: string;
   description: string | null;
   scriptType: 'SQL' | 'PYTHON' | 'API_CALL' | 'AI_CLASSIFY';
-  scriptContent: string;
+  /** 원문을 가린 스텝(scriptMasked)이면 null — 열람 권한 없는 데이터셋을 다루는 스텝의 스크립트는 응답에 싣지 않는다(WD-1306) */
+  scriptContent: string | null;
+  /** 조회자가 볼 수 없는 데이터셋을 다뤄 서버가 스크립트(와 경고)를 가렸는지(WD-1306). 없으면 false 로 본다 */
+  scriptMasked?: boolean;
   outputDatasetId: number;
   /** 조회자가 볼 수 없는 출력 데이터셋이면 null(보안 등급 — id 는 그대로 온다, 편집기는 받은 id 를 저장 시 되돌려 보낸다) */
   outputDatasetName: string | null;
@@ -85,7 +88,8 @@ export interface PipelineStepRequest {
   name: string;
   description?: string;
   scriptType: 'SQL' | 'PYTHON' | 'API_CALL' | 'AI_CLASSIFY';
-  scriptContent?: string;
+  /** null 은 「원문을 가린 스텝을 되돌려 보냄」 — 서버가 저장된 원문을 유지한다(WD-1306) */
+  scriptContent?: string | null;
   outputDatasetId: number | null;
   inputDatasetIds: number[];
   dependsOnStepNames: string[];

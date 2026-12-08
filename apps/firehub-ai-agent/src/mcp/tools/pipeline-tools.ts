@@ -219,7 +219,7 @@ export function registerPipelineTools(
 
     safeTool(
       'update_pipeline',
-      '파이프라인을 수정합니다. steps를 제공하면 전체 스텝이 교체됩니다. 현재 스텝을 유지하려면 steps를 생략해야 하며, 빈 목록([])은 보낼 수 없습니다(최소 1개).',
+      '파이프라인을 수정합니다. steps를 제공하면 전체 스텝이 교체됩니다. 현재 스텝을 유지하려면 steps를 생략해야 하며, 빈 목록([])은 보낼 수 없습니다(최소 1개). get_pipeline 이 돌려준 스텝 중 scriptMasked 가 true 인 스텝(조회자가 볼 수 없는 데이터셋을 다뤄 원문이 가려진 스텝)은 id·scriptType 을 그대로 두고 scriptContent 를 비워(null 또는 생략) 보내세요 — 서버가 저장된 원문을 유지합니다. 새 SQL 로 덮어쓰지 마세요.',
       {
         id: z.number().describe('파이프라인 ID'),
         name: z.string().describe('파이프라인 이름 (필수)'),
@@ -228,10 +228,24 @@ export function registerPipelineTools(
         steps: z
           .array(
             z.object({
+              // WD-1306: 가린 스텝(scriptMasked=true)을 서버가 id 로 짝지어 저장 원문으로 되채우려면 get_pipeline 이 준 id 를 되돌려 보내야 한다.
+              id: z
+                .number()
+                .optional()
+                .describe('기존 스텝 ID (get_pipeline 이 돌려준 값). scriptMasked 스텝은 반드시 그대로 보낸다'),
               name: z.string().describe('스텝 이름'),
               description: z.string().optional().describe('스텝 설명'),
               scriptType: z.enum(['SQL', 'PYTHON', 'API_CALL', 'AI_CLASSIFY']).describe('스텝 유형'),
-              scriptContent: z.string().optional().describe(UPDATE_SCRIPT_CONTENT_PREFIX + explicitDatasetRef),
+              // get_pipeline 이 가린 스텝의 scriptContent 를 null 로 주므로 그대로 되돌려 보낼 수 있게 nullable 을 허용한다(WD-1306).
+              scriptContent: z
+                .string()
+                .nullable()
+                .optional()
+                .describe(
+                  UPDATE_SCRIPT_CONTENT_PREFIX +
+                    explicitDatasetRef +
+                    '. scriptMasked 스텝은 비워(null 또는 생략) 보내면 서버가 저장 원문을 유지한다',
+                ),
               outputDatasetId: z.number().optional().describe(outputDatasetIdDescription),
               inputDatasetIds: z.array(z.number()).optional().describe('입력 데이터셋 ID 목록'),
               dependsOnStepNames: z.array(z.string()).optional().describe('의존 스텝 이름 목록'),
@@ -284,10 +298,11 @@ export function registerPipelineTools(
         description?: string;
         isActive?: boolean;
         steps?: Array<{
+          id?: number;
           name: string;
           description?: string;
           scriptType: string;
-          scriptContent?: string;
+          scriptContent?: string | null;
           outputDatasetId?: number;
           inputDatasetIds?: number[];
           dependsOnStepNames?: string[];

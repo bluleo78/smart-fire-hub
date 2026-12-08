@@ -72,7 +72,10 @@ export function usePipelineSave({
       name: step.name.trim(),
       description: step.description || undefined,
       scriptType: step.scriptType,
-      scriptContent: (step.scriptType === 'API_CALL' || step.scriptType === 'AI_CLASSIFY') ? undefined : step.scriptContent,
+      // 원문을 가린 스텝은 null 로 보낸다 — 서버가 볼 수 없는 조회자의 null 을 「저장된 원문 유지」로 해석한다(WD-1306).
+      scriptContent: step.scriptMasked
+        ? null
+        : (step.scriptType === 'API_CALL' || step.scriptType === 'AI_CLASSIFY') ? undefined : step.scriptContent,
       outputDatasetId: step.outputDatasetId,
       inputDatasetIds: step.inputDatasetIds,
       dependsOnStepNames: step.dependsOnTempIds

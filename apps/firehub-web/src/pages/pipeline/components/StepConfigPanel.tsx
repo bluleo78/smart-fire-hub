@@ -496,6 +496,9 @@ export default function StepConfigPanel({
   const nameError = getFieldError('name');
   const scriptContentError = getFieldError('scriptContent');
   const outputDatasetIdError = getFieldError('outputDatasetId');
+  // WD-1306: 가린 스텝은 원문을 못 본 채 판정 근거(유형·출력·입력)를 바꿀 수 없다 — 유형을 바꾸면 서버가 원문을 되채우지 않아 옛 스크립트가
+  // 버려지고, 출력·입력을 바꾸면 서버가 저장을 거부한다(원문 노출 우회 방지). 세 선택이 같은 규칙으로 잠기게 한 곳에서 정한다.
+  const lockedByMask = readOnly || !!step.scriptMasked;
 
   return (
     /* 모바일: 전체 너비 + 상단 보더, 높이는 내용만큼(바깥 탭이 스크롤 — WD-456), lg+: 고정 400px 너비 + 좌측 보더 + 안쪽 스크롤 */
@@ -566,7 +569,7 @@ export default function StepConfigPanel({
             <Label htmlFor={scriptTypeId}>스크립트 타입</Label>
             <Select
               value={step.scriptType}
-              disabled={readOnly}
+              disabled={lockedByMask}
               onValueChange={(value) =>
                 handleUpdateStep({ scriptType: value as EditorStep['scriptType'] })
               }
@@ -647,7 +650,7 @@ export default function StepConfigPanel({
                   보기 모드(readOnly)에서 노출하면 읽기 전용 에디터에 화면만 바뀌는 유령 텍스트가 들어가
                   이후 수정·저장 시 함께 저장된다(#751). 주변 편집 전용 액션처럼 보기 모드에서는 숨긴다.
                 */}
-                {!readOnly && otherSteps.length > 0 && (
+                {!readOnly && !step.scriptMasked && otherSteps.length > 0 && (
                   <div className="space-y-1.5">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="text-xs text-muted-foreground shrink-0">스텝 참조:</span>
@@ -673,21 +676,28 @@ export default function StepConfigPanel({
                     </p>
                   </div>
                 )}
-                <div role="group" aria-labelledby={scriptLabelId}>
-                  <Suspense fallback={<Skeleton className="h-[200px]" />}>
-                    <ScriptEditor
-                      value={step.scriptContent}
-                      onChange={(value) => handleUpdateStep({ scriptContent: value })}
-                      language={step.scriptType}
-                      readOnly={readOnly}
-                      insertTextRef={insertTextRef}
-                      /* 오류 상태·문구는 포커스를 받는 실제 입력 요소(.cm-content)에 단다(WD-560) */
-                      invalid={!!scriptContentError}
-                      describedBy={scriptContentError ? scriptErrorId : undefined}
-                      onReady={setScriptEditorHandle}
-                    />
-                  </Suspense>
-                </div>
+                {step.scriptMasked ? (
+                  /* WD-1306: 열람 권한 없는 데이터셋을 다루는 스텝은 서버가 원문을 주지 않는다 — 편집기 대신 안내만 보인다 */
+                  <p role="note" className="rounded-md border border-dashed bg-muted/40 px-3 py-4 text-sm text-muted-foreground">
+                    이 스텝은 열람 권한이 없는 데이터셋을 다뤄 스크립트를 숨겼습니다
+                  </p>
+                ) : (
+                  <div role="group" aria-labelledby={scriptLabelId}>
+                    <Suspense fallback={<Skeleton className="h-[200px]" />}>
+                      <ScriptEditor
+                        value={step.scriptContent}
+                        onChange={(value) => handleUpdateStep({ scriptContent: value })}
+                        language={step.scriptType}
+                        readOnly={readOnly}
+                        insertTextRef={insertTextRef}
+                        /* 오류 상태·문구는 포커스를 받는 실제 입력 요소(.cm-content)에 단다(WD-560) */
+                        invalid={!!scriptContentError}
+                        describedBy={scriptContentError ? scriptErrorId : undefined}
+                        onReady={setScriptEditorHandle}
+                      />
+                    </Suspense>
+                  </div>
+                )}
                 {scriptContentError && (
                   /* role="alert" 없음 — 이유는 InlineFieldError 참고(WD-633) */
                   <p id={scriptErrorId} className="text-sm text-destructive">{scriptContentError}</p>
@@ -708,7 +718,7 @@ export default function StepConfigPanel({
                   outputDatasetId: value === '__auto__' ? null : Number(value),
                 })
               }
-              disabled={readOnly}
+              disabled={lockedByMask}
             >
               <SelectTrigger
                 id={outputDatasetId}
@@ -889,7 +899,7 @@ export default function StepConfigPanel({
                   datasets={inputDatasetOptions}
                   value={step.inputDatasetIds}
                   datasetsLoaded={datasetsLoaded}
-                  disabled={readOnly}
+                  disabled={lockedByMask}
                   onChange={(value) => handleUpdateStep({ inputDatasetIds: value })}
                 />
                 {tempDependencySteps.length > 0 && (

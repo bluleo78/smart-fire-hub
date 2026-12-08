@@ -9,7 +9,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 
 import com.smartfirehub.global.security.JwtTokenProvider;
+import com.smartfirehub.global.tenant.DataSchema;
 import com.smartfirehub.global.tenant.TenantContext;
+import com.smartfirehub.securitylevel.ai.AiCallContext;
 import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.SecurityFixture;
 import com.smartfirehub.support.TenantRlsTestSupport;
@@ -231,6 +233,297 @@ class DatasetReferenceNameTest extends IntegrationTestBase {
     // 양성 대조: 볼 수 있는 사용자에게는 이름이 보인다.
     assertThat(step(p, highToken).get("outputDatasetName").asText())
         .isEqualTo("sf_" + m + "_hidden");
+  }
+
+  /** 스크립트 원문·출력을 지정한 SQL 스텝 한 개짜리 파이프라인을 높은 등급으로 만든다. */
+  private long createScriptPipelineAsHigh(Map<String, Object> step) throws Exception {
+    MockHttpServletResponse r =
+        send(post("/api/v1/pipelines"), highToken, pipelineBody("v1", List.of(step)));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(201);
+    long id = json(r).get("id").asLong();
+    pipelines.add(id);
+    return id;
+  }
+
+  @Test
+  void pipelineDetail_lowClearance_masksScriptOfHiddenOutputStep() throws Exception {
+    long p = createPipelineAsHigh(hiddenId);
+    JsonNode lowStep = step(p, lowToken);
+    assertThat(lowStep.get("scriptContent").isNull()).isTrue();
+    assertThat(lowStep.get("scriptMasked").asBoolean()).isTrue();
+    assertThat(lowStep.get("warnings").isArray()).isTrue();
+    assertThat(lowStep.get("warnings")).isEmpty();
+    // id 는 왕복 저장을 위해 그대로 남는다.
+    assertThat(lowStep.get("outputDatasetId").asLong()).isEqualTo(hiddenId);
+    // 양성 대조: 높은 등급에는 원문이 그대로 보인다.
+    JsonNode highStep = step(p, highToken);
+    assertThat(highStep.get("scriptContent").asText()).isEqualTo("SELECT * FROM {{#1}}");
+    assertThat(highStep.get("scriptMasked").asBoolean()).isFalse();
+  }
+
+  @Test
+  void pipelineDetail_lowClearance_masksScriptReadingHiddenDataset() throws Exception {
+    String hiddenTable = "sf_" + m + "_hidden";
+    Map<String, Object> s = sqlStep("reads-hidden", visibleId);
+    s.put("scriptContent", "SELECT * FROM " + DataSchema.qualify(m + "_hidden"));
+    long p = createScriptPipelineAsHigh(s);
+    JsonNode lowStep = step(p, lowToken);
+    assertThat(lowStep.get("outputDatasetId").asLong()).isEqualTo(visibleId);
+    assertThat(lowStep.get("scriptContent").isNull()).isTrue();
+    assertThat(lowStep.get("scriptMasked").asBoolean()).isTrue();
+    assertThat(lowStep.toString()).doesNotContain(m + "_hidden").doesNotContain(hiddenTable);
+  }
+
+  @Test
+  void pipelineDetail_highClearance_scriptVisible() throws Exception {
+    Map<String, Object> s = sqlStep("reads-hidden", visibleId);
+    s.put("scriptContent", "SELECT * FROM " + DataSchema.qualify(m + "_hidden"));
+    long p = createScriptPipelineAsHigh(s);
+    JsonNode highStep = step(p, highToken);
+    assertThat(highStep.get("scriptContent").asText()).contains(m + "_hidden");
+    assertThat(highStep.get("scriptMasked").asBoolean()).isFalse();
+  }
+
+  @Test
+  void pipelineDetail_undeterminedStep_notMasked() throws Exception {
+    // 데이터셋·SQL 이 없는 PYTHON 스텝은 가릴 단서가 없으므로 낮은 등급에도 원문이 보인다.
+    Map<String, Object> s = new LinkedHashMap<>();
+    s.put("name", "py");
+    s.put("scriptType", "PYTHON");
+    s.put("scriptContent", "print('hello')");
+    s.put("loadStrategy", "REPLACE");
+    long p = createScriptPipelineAsHigh(s);
+    JsonNode lowStep = step(p, lowToken);
+    assertThat(lowStep.get("scriptContent").asText()).isEqualTo("print('hello')");
+    assertThat(lowStep.get("scriptMasked").asBoolean()).isFalse();
+  }
+
+  @Test
+  void pipelineDetail_aiContext_undeterminedStepNotMasked() throws Exception {
+    // AI 대행 요청도 사람 규칙으로 판정한다 — 데이터셋 없는 PYTHON 스텝(판정 근거 없음)의 원문이 가려지면 AI 의 편집이 깨진다.
+    Map<String, Object> s = new LinkedHashMap<>();
+    s.put("name", "py");
+    s.put("scriptType", "PYTHON");
+    s.put("scriptContent", "print('hello')");
+    s.put("loadStrategy", "REPLACE");
+    long p = createScriptPipelineAsHigh(s);
+    MockHttpServletRequestBuilder req =
+        get("/api/v1/pipelines/" + p).requestAttr(AiCallContext.AI_CALL_ATTR, Boolean.TRUE);
+    JsonNode aiStep = json(send(req, lowToken, null)).get("steps").get(0);
+    assertThat(aiStep.get("scriptContent").asText()).isEqualTo("print('hello')");
+    assertThat(aiStep.get("scriptMasked").asBoolean()).isFalse();
+  }
+
+  /** 상세의 첫 스텝을 편집기가 하는 그대로(scriptContent=null, id·출력 유지) 되돌려 보내는 스텝 본문을 만든다. */
+  private Map<String, Object> maskedStepResent(long pipelineId, String newScript) throws Exception {
+    JsonNode got = step(pipelineId, lowToken);
+    Map<String, Object> s = sqlStep(got.get("name").asText(), got.get("outputDatasetId").asLong());
+    s.put("id", got.get("id").asLong());
+    s.put("scriptContent", newScript);
+    return s;
+  }
+
+  @Test
+  void update_maskedStepUnchanged_keepsStoredScript() throws Exception {
+    long p = createPipelineAsHigh(hiddenId);
+    String before = step(p, highToken).get("scriptContent").asText();
+
+    // 낮은 등급 편집자가 가려진 상세를 받아 설명만 바꾸고 스텝은 scriptContent=null 로 그대로 되돌려 보낸다.
+    MockHttpServletResponse r =
+        send(
+            put("/api/v1/pipelines/" + p),
+            lowToken,
+            pipelineBody("v2 by low", List.of(maskedStepResent(p, null))));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(200);
+
+    // 높은 등급으로 다시 읽으면 원문이 처음과 같다.
+    JsonNode after = step(p, highToken);
+    assertThat(after.get("scriptContent").asText()).isEqualTo(before);
+    assertThat(after.get("scriptMasked").asBoolean()).isFalse();
+  }
+
+  @Test
+  void update_maskedStepWithNewSql_stillCheckedBySaveGate() throws Exception {
+    // 가려진 스텝에 숨긴 테이블을 읽는 새 SQL 을 직접 써 보낸다 — 복원 대상이 아니므로 기존 저장 게이트가 거부해야 한다.
+    // 테이블명은 요청 전에 만든다 — MockMvc 요청이 끝나면 스레드의 테넌트 컨텍스트가 비워져 qualify 가 실패한다.
+    String newSql = "SELECT * FROM " + DataSchema.qualify(m + "_hidden2");
+    long p = createPipelineAsHigh(hiddenId);
+    String before = step(p, highToken).get("scriptContent").asText();
+
+    MockHttpServletResponse r =
+        send(
+            put("/api/v1/pipelines/" + p),
+            lowToken,
+            pipelineBody("v2", List.of(maskedStepResent(p, newSql))));
+    // 저장 게이트의 거부는 403 이다(PipelineSqlAccessTest 의 SQL 스텝 거부와 같다) — 다른 검증의 4xx 와 섞이지 않게 고정한다.
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(403);
+    assertThat(step(p, highToken).get("scriptContent").asText()).isEqualTo(before);
+  }
+
+  @Test
+  void update_maskedStepWithChangedScriptType_notRestored() throws Exception {
+    long p = createPipelineAsHigh(hiddenId);
+    String before = step(p, highToken).get("scriptContent").asText();
+
+    // 가려진 스텝의 유형을 PYTHON 으로 바꾸고 scriptContent=null 로 보낸다 — 되채우면 SQL 원문이 SQL 저장 게이트를 우회하므로
+    // 되채우지 않고 기존 빈 스크립트 검사가 400 으로 거부해야 한다.
+    Map<String, Object> s = maskedStepResent(p, null);
+    s.put("scriptType", "PYTHON");
+    MockHttpServletResponse r =
+        send(put("/api/v1/pipelines/" + p), lowToken, pipelineBody("v2", List.of(s)));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
+
+    JsonNode after = step(p, highToken);
+    assertThat(after.get("scriptType").asText()).isEqualTo("SQL");
+    assertThat(after.get("scriptContent").asText()).isEqualTo(before);
+  }
+
+  /** 높은 등급으로 3스텝(S0·S1 공개 출력, S2 숨김 출력이며 {{#2}} 를 읽음) 파이프라인을 만든다. */
+  private long createThreeStepPipelineAsHigh() throws Exception {
+    long visible2 = dataset(m + "_visible2", "공개");
+    Map<String, Object> s0 = sqlStep("s0", visible2);
+    s0.put("scriptContent", "SELECT 1 AS x");
+    Map<String, Object> s1 = sqlStep("s1", visibleId);
+    s1.put("scriptContent", "SELECT 1 AS x");
+    Map<String, Object> s2 = sqlStep("s2", hiddenId);
+    s2.put("scriptContent", "SELECT * FROM {{#2}}");
+    MockHttpServletResponse r =
+        send(post("/api/v1/pipelines"), highToken, pipelineBody("v1", List.of(s0, s1, s2)));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(201);
+    long id = json(r).get("id").asLong();
+    pipelines.add(id);
+    return id;
+  }
+
+  /** 낮은 등급 시점의 상세 스텝(index)을 편집기가 하는 그대로 되돌려 보내는 본문으로 만든다(가린 스텝은 scriptContent=null). */
+  private Map<String, Object> resentStep(long pipelineId, int index) throws Exception {
+    JsonNode got =
+        json(send(get("/api/v1/pipelines/" + pipelineId), lowToken, null)).get("steps").get(index);
+    Map<String, Object> s = sqlStep(got.get("name").asText(), got.get("outputDatasetId").asLong());
+    s.put("id", got.get("id").asLong());
+    s.put(
+        "scriptContent",
+        got.get("scriptContent").isNull() ? null : got.get("scriptContent").asText());
+    return s;
+  }
+
+  @Test
+  void update_maskedStepRestored_renumbersStepReferencesAfterEarlierStepDeleted() throws Exception {
+    long p = createThreeStepPipelineAsHigh();
+    // 낮은 등급 편집자가 앞 스텝(s0)을 지운다 — 가린 s2 의 저장 원문 {{#2}}(s1) 는 새 순서에서 {{#1}} 이어야 한다.
+    MockHttpServletResponse r =
+        send(
+            put("/api/v1/pipelines/" + p),
+            lowToken,
+            pipelineBody("v2", List.of(resentStep(p, 1), resentStep(p, 2))));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(200);
+    JsonNode s2 = json(send(get("/api/v1/pipelines/" + p), highToken, null)).get("steps").get(1);
+    assertThat(s2.get("name").asText()).isEqualTo("s2");
+    assertThat(s2.get("scriptContent").asText()).isEqualTo("SELECT * FROM {{#1}}");
+  }
+
+  @Test
+  void update_maskedStepReferencedStepDeleted_rejectedAndStoredScriptKept() throws Exception {
+    long p = createThreeStepPipelineAsHigh();
+    // 가린 s2 가 읽는 s1 을 지우면 400 — 저장 원문은 그대로여야 한다.
+    MockHttpServletResponse r =
+        send(
+            put("/api/v1/pipelines/" + p),
+            lowToken,
+            pipelineBody("v2", List.of(resentStep(p, 0), resentStep(p, 2))));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
+    assertThat(r.getContentAsString()).contains("가려진 스텝이 참조하는 스텝은 삭제할 수 없습니다");
+    JsonNode s2 = json(send(get("/api/v1/pipelines/" + p), highToken, null)).get("steps").get(2);
+    assertThat(s2.get("scriptContent").asText()).isEqualTo("SELECT * FROM {{#2}}");
+  }
+
+  @Test
+  void update_maskedStepOutputChangedToVisible_rejectedAndStoredKept() throws Exception {
+    // 리뷰 ①: 가린 스텝의 원문을 비운 채 출력을 보이는 데이터셋으로 바꿔 저장하면, 되채운 원문이 새 출력과 함께 저장돼 다음 조회에서
+    // 드러난다 — 저장 뒤에도 가려지지 않게 되면 거부해야 한다.
+    long p = createPipelineAsHigh(hiddenId);
+    String before = step(p, highToken).get("scriptContent").asText();
+    Map<String, Object> s = maskedStepResent(p, null);
+    s.put("outputDatasetId", visibleId);
+    MockHttpServletResponse r =
+        send(put("/api/v1/pipelines/" + p), lowToken, pipelineBody("v2", List.of(s)));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
+    assertThat(r.getContentAsString()).contains("바꿀 수 없습니다");
+    JsonNode after = step(p, highToken);
+    assertThat(after.get("outputDatasetId").asLong()).isEqualTo(hiddenId);
+    assertThat(after.get("scriptContent").asText()).isEqualTo(before);
+    // 낮은 등급에는 여전히 가려진다.
+    assertThat(step(p, lowToken).get("scriptMasked").asBoolean()).isTrue();
+  }
+
+  @Test
+  void update_maskedStepHiddenInputRemoved_rejectedAndStoredKept() throws Exception {
+    // 리뷰 ①: 숨긴 명시 입력 때문에 가린 스텝에서 그 입력을 빼고 원문 없이 저장해도 거부해야 한다.
+    Map<String, Object> s = sqlStep("reads-input", visibleId);
+    s.put("scriptContent", "SELECT 1 AS x");
+    s.put("inputDatasetIds", List.of(hiddenId));
+    long p = createScriptPipelineAsHigh(s);
+    assertThat(step(p, lowToken).get("scriptMasked").asBoolean()).isTrue();
+
+    // maskedStepResent 는 입력을 싣지 않는다 — 숨긴 입력을 뺀 저장이다.
+    MockHttpServletResponse r =
+        send(
+            put("/api/v1/pipelines/" + p),
+            lowToken,
+            pipelineBody("v2", List.of(maskedStepResent(p, null))));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
+    // 출력이 자동 생성 TEMP 여도(지금 숨김 등급이라 재판정을 통과해도) 입력 변경 자체를 막는 검사가 거부한다.
+    assertThat(r.getContentAsString()).contains("바꿀 수 없습니다");
+    JsonNode after = step(p, highToken);
+    assertThat(after.get("inputDatasetIds").get(0).asLong()).isEqualTo(hiddenId);
+    assertThat(after.get("scriptContent").asText()).isEqualTo("SELECT 1 AS x");
+  }
+
+  @Test
+  void update_stepReferencedByMaskedStepOutputChanged_rejected() throws Exception {
+    // 리뷰 ①: 가린 s2 가 {{#2}} 로 읽는 s1 의 출력을 바꾸면 s2 의 판정 근거가 바뀌므로 거부한다(s1 자신은 볼 수 있는 스텝이어도).
+    long p = createThreeStepPipelineAsHigh();
+    Map<String, Object> s1 = resentStep(p, 1);
+    s1.put("outputDatasetId", hiddenId);
+    MockHttpServletResponse r =
+        send(
+            put("/api/v1/pipelines/" + p),
+            lowToken,
+            pipelineBody("v2", List.of(resentStep(p, 0), s1, resentStep(p, 2))));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
+    assertThat(r.getContentAsString()).contains("바꿀 수 없습니다").contains("s2");
+  }
+
+  @Test
+  void update_maskedStepWithOtherStepsMatchedByName_renumbersWithoutRejecting() throws Exception {
+    // 리뷰 ②: AI 도구는 가린 스텝에만 id 를 요구하므로 다른 스텝은 이름만으로 온다 — 저장의 짝짓기(id 먼저, 없으면 이름)와 같게 위치를
+    // 매겨야 아무 스텝도 지우지 않은 저장이 "참조하는 스텝 삭제"로 거부되지 않는다.
+    long p = createThreeStepPipelineAsHigh();
+    Map<String, Object> s0 = resentStep(p, 0);
+    s0.remove("id");
+    Map<String, Object> s1 = resentStep(p, 1);
+    s1.remove("id");
+    MockHttpServletResponse r =
+        send(
+            put("/api/v1/pipelines/" + p),
+            lowToken,
+            pipelineBody("v2", List.of(s0, s1, resentStep(p, 2))));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(200);
+    JsonNode s2 = json(send(get("/api/v1/pipelines/" + p), highToken, null)).get("steps").get(2);
+    assertThat(s2.get("scriptContent").asText()).isEqualTo("SELECT * FROM {{#2}}");
+  }
+
+  @Test
+  void update_visibleStepBlankSql_stillRejected() throws Exception {
+    long p = createPipelineAsHigh(visibleId);
+    // 볼 수 있는 스텝은 가려지지 않으므로 빈 SQL 은 복원 없이 지금처럼 400 이다.
+    Map<String, Object> blank = sqlStep("s1", visibleId);
+    blank.put("id", step(p, lowToken).get("id").asLong());
+    blank.put("scriptContent", null);
+    MockHttpServletResponse r =
+        send(put("/api/v1/pipelines/" + p), lowToken, pipelineBody("v2", List.of(blank)));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
+    assertThat(r.getContentAsString()).contains("SQL 스크립트가 비어 있습니다.");
   }
 
   @Test

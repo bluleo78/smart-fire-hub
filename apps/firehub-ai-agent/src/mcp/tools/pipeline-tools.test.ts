@@ -103,6 +103,16 @@ describe('Pipeline MCP Tools', () => {
       expect(result.isError).toBeFalsy();
     });
 
+    it('스텝 id 와 가린 스텝의 null scriptContent 를 그대로 api-client 로 전달한다 (WD-1306)', async () => {
+      const steps = [
+        { id: 11, name: '가린 스텝', scriptType: 'SQL', scriptContent: null, outputDatasetId: 3 },
+        { name: '새 스텝', scriptType: 'SQL', scriptContent: 'SELECT 1' },
+      ];
+      const result = await invokeTool(server, 'update_pipeline', { id: 5, name: 'p', steps });
+      expect(result.isError).toBeFalsy();
+      expect(client.updatePipeline).toHaveBeenCalledWith(5, { name: 'p', steps });
+    });
+
     it('returns isError on failure', async () => {
       (client.updatePipeline as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('API 오류'));
       const result = await invokeTool(server, 'update_pipeline', { id: 5, name: '파이프라인' });

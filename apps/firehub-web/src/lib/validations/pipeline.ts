@@ -6,6 +6,8 @@ export const pipelineStepSchema = z.object({
   description: z.string().optional().or(z.literal('')),
   scriptType: z.enum(['SQL', 'PYTHON', 'API_CALL', 'AI_CLASSIFY'], { message: '스크립트 타입을 선택하세요' }),
   scriptContent: z.string().optional().or(z.literal('')),
+  // 서버가 원문을 가린 스텝(WD-1306) — 스크립트가 비어 있어도 정상이라 빈 스크립트 검증에서 뺀다
+  scriptMasked: z.boolean().optional(),
   outputDatasetId: z.number().nullable().default(null),
   inputDatasetIds: z.array(z.number()).default([]),
   dependsOnStepNames: z.array(z.string()).default([]),
@@ -16,7 +18,7 @@ export const pipelineStepSchema = z.object({
   apiConnectionId: z.number().nullable().optional(),
 }).refine(
   (data) => {
-    if (data.scriptType === 'API_CALL' || data.scriptType === 'AI_CLASSIFY') {
+    if (data.scriptMasked || data.scriptType === 'API_CALL' || data.scriptType === 'AI_CLASSIFY') {
       return true;
     }
     return !!data.scriptContent;
@@ -42,6 +44,8 @@ export const editorStepSchema = z.object({
   description: z.string().optional().or(z.literal('')),
   scriptType: z.enum(['SQL', 'PYTHON', 'API_CALL', 'AI_CLASSIFY'], { message: '스크립트 타입을 선택하세요' }),
   scriptContent: z.string().optional().or(z.literal('')),
+  // 서버가 원문을 가린 스텝(WD-1306) — 스크립트가 비어 있어도 정상이라 빈 스크립트 검증에서 뺀다
+  scriptMasked: z.boolean().optional(),
   outputDatasetId: z.number().nullable(),
   inputDatasetIds: z.array(z.number()).default([]),
   loadStrategy: z.enum(['REPLACE', 'APPEND', 'MERGE']).default('REPLACE'),
@@ -51,7 +55,7 @@ export const editorStepSchema = z.object({
   apiConnectionId: z.number().nullable().optional(),
 }).refine(
   (data) => {
-    if (data.scriptType === 'API_CALL' || data.scriptType === 'AI_CLASSIFY') {
+    if (data.scriptMasked || data.scriptType === 'API_CALL' || data.scriptType === 'AI_CLASSIFY') {
       // apiConfig/aiConfig 숫자 필드(재시도 횟수/타임아웃 등)는
       // ApiCallStepConfig.tsx의 onChange 클램핑으로 저장 시점에 이미 범위 강제됨 (#560)
       return true;

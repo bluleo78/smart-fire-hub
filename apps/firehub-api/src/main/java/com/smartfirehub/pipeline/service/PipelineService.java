@@ -42,10 +42,12 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.UnaryOperator;
@@ -631,10 +633,24 @@ public class PipelineService {
     PipelineResponse pipeline =
         pipelineRepository.findById(id).orElseThrow(PipelineNotFoundException::new);
 
-    List<PipelineStepResponse> steps =
-        stepRepository.findByPipelineId(id, datasetAccessGuard.visibility()).stream()
+    Clearance viewer = clearanceResolver.current();
+    // 가리기 전 전체 목록 — 판정이 {{#N}} 참조 해석에 다른 스텝의 원문·출력을 쓰므로 가림 적용 전 목록을 판정에 쓴다.
+    List<PipelineStepResponse> orderedSteps =
+        stepRepository.findByPipelineId(id, datasetAccessGuard.visibility(viewer)).stream()
             .map(this::attachIncrementalMeta)
             .map(PipelineService::withoutStaleInlineAuth)
+            .toList();
+    // 볼 수 없는 데이터셋을 다루는 스텝은 원문(SQL 의 물리 테이블명 등)을 가린다(WD-1306). 판정 근거가 없는 스텝은 허용한다 —
+    // 출력·입력·SQL 이 없어 가릴 단서가 없는 PYTHON/API_CALL 스텝까지 가리면 편집 화면이 쓸모없어진다. 판정 불가 허용은 사람 조회자에게만이고
+    // AI 대행 요청도 사람 규칙(canSeeStepScript)으로만 판정한다 — 가림의 목적은 조회자가 못 보는 데이터셋 식별자를 숨기는 것이다.
+    List<PipelineStepResponse> steps =
+        orderedSteps.stream()
+            .map(
+                step ->
+                    step.scriptContent() != null
+                            && !canSeeStepScript(viewer, step, orderedSteps, true)
+                        ? step.withScriptMasked()
+                        : step)
             .toList();
 
     var updatedAt = pipelineRepository.findUpdatedAtById(id).orElse(null);
@@ -797,6 +813,141 @@ public class PipelineService {
     stepRepository.setFullRebuildPending(stepId, pending);
   }
 
+  /**
+   * 가려서 내려간 스텝을 되돌려 보낸 요청의 스크립트를 저장 원문으로 채운 사본을 만든다(WD-1306).
+   *
+   * <p>조회가 볼 수 없는 데이터셋을 다루는 스텝의 원문을 null 로 가리므로(scriptMasked), 그 응답을 편집해 저장하면 같은 id 로 {@code
+   * scriptContent: null} 이 돌아온다. 이를 저장 원문으로 되돌려 둬야 저장이 "스크립트 없음"으로 실패하거나 원문을 지우지 않는다. 대상은 id 가 있고
+   * 스크립트가 빈 값이며 같은 id 의 저장 스텝을 조회자가 볼 수 없는(조회 가림과 같은 판정) 요청뿐이다 — 볼 수 있는 스텝의 빈 SQL 은 그대로 두어 기존 검증이
+   * 거부하게 하고, 새 SQL 을 보낸 스텝도 그대로 두어 기존 저장 게이트가 판정하게 한다.
+   */
+  private List<PipelineStepRequest> restoreMaskedScripts(
+      List<PipelineStepRequest> requests, List<PipelineStepResponse> stored, Clearance viewer) {
+    // null 원소는 짝짓기에서 NPE 가 나므로(List.of 는 contains(null) 도 NPE 라 stream 으로 본다) 그대로 넘겨 형태
+    // 검사(validateStepShapes)가 400 으로 거부하게 한다. 되채울 후보가 없으면 짝짓기를 하지 않는다 — 짝짓기는 모르는 id·중복 id 를
+    // 바로 거부하므로, 후보 없는 저장의 오류 순서(형태·DAG 검증 먼저)를 바꾸지 않게 한다.
+    if (requests == null
+        || stored == null
+        || stored.isEmpty()
+        || requests.stream().anyMatch(Objects::isNull)
+        || requests.stream().noneMatch(PipelineService::isRestoreCandidate)) {
+      return requests;
+    }
+    // 요청 i 번째와 짝지어지는 저장 스텝 — 저장(saveSteps)과 같은 짝짓기(id 먼저, 없으면 이름)를 써야 이름만 보낸 스텝(AI 도구)도
+    // 아래 위치 표에 들어가 가린 스텝의 {{#N}} 재번호가 "삭제된 스텝"으로 오판하지 않는다(리뷰 ②).
+    List<PipelineStepResponse> matched = matchExistingSteps(stored, requests);
+    // 저장 스텝 id → 요청에서의 새 1-기반 위치. 실행기는 {{#N}} 을 step_order 로 풀고 step_order 는 요청 순서로 다시 매겨지므로,
+    // 되채우는 원문의 {{#N}} 도 같은 기준으로 옮겨야 다른 스텝 출력을 읽지 않는다.
+    Map<Long, Integer> newPosById = new HashMap<>();
+    for (int i = 0; i < matched.size(); i++) {
+      if (matched.get(i) != null) {
+        newPosById.put(matched.get(i).id(), i + 1);
+      }
+    }
+    List<PipelineStepRequest> restored = new ArrayList<>(requests.size());
+    for (int i = 0; i < requests.size(); i++) {
+      PipelineStepRequest req = requests.get(i);
+      PipelineStepResponse match = matched.get(i);
+      // 되채움은 id 로 가리킨 가린 스텝만 한다(가린 스텝은 웹·AI 모두 id 를 보낸다). 스크립트 유형이 저장과 같을 때만 되채운다 —
+      // 유형을 바꿔 보낸 요청까지 되채우면 SQL 원문이 SQL 저장 게이트(유형이 SQL 일 때만 판정)를 건너뛰어 다른 유형으로 저장되고,
+      // 이후 조회 판정이 SQL 판정을 건너뛰어 숨긴 테이블명이 드러난다.
+      if (match != null
+          && isRestoreCandidate(req)
+          && match.scriptContent() != null
+          && Objects.equals(req.scriptType(), match.scriptType())
+          && !canSeeStepScript(viewer, match, stored, true)) {
+        rejectIfMaskedJudgmentChanged(req, match, requests, stored, newPosById);
+        restored.add(
+            req.withScriptContent(
+                renumberStepReferences(match.scriptContent(), stored, newPosById)));
+      } else {
+        restored.add(req);
+      }
+    }
+    return restored;
+  }
+
+  /** 되채울 후보인가 — id 로 기존 스텝을 가리키고 스크립트를 비워 보낸(가린 상세를 되돌려 보낸) 요청. */
+  private static boolean isRestoreCandidate(PipelineStepRequest req) {
+    return req.id() != null && (req.scriptContent() == null || req.scriptContent().isBlank());
+  }
+
+  /** 가린 스텝의 판정 근거(출력·입력)를 바꾼 저장을 거부할 때의 문구 — 뒤에 스텝 이름을 붙인다. */
+  private static final String MASKED_STEP_CHANGE_MESSAGE =
+      "원문을 볼 수 없는 스텝의 출력·입력 데이터셋(또는 그 스텝이 참조하는 스텝의 출력)은 바꿀 수 없습니다: ";
+
+  /**
+   * 가린 스텝의 가림 판정 근거가 요청에서 바뀌었으면 거부한다(WD-1306 리뷰 ①).
+   *
+   * <p>되채움 판정은 저장 스텝으로 하지만 저장은 요청의 설정으로 한다. 원문을 못 본 채 출력을 보이는 데이터셋으로 바꾸거나 숨긴 입력을 빼거나, 참조하는
+   * 스텝({{#N}})의 출력을 바꿔 저장하면 원문이 새 설정과 함께 저장돼 다음 조회에서 드러난다. 그래서 판정 근거 — 자기 출력·명시 입력과 참조 스텝의 출력 — 가
+   * 저장과 같아야 되채운다. "지금 판정으로 여전히 가려지는가"로 보지 않는 까닭: 자동 생성 TEMP 출력은 지금 숨김 등급이라도, 숨긴 입력을 뺀 뒤 러너가 TEMP 를
+   * 다시 만들면 등급이 남은 입력 기준으로 낮아져 원문이 드러난다. SQL 이 읽는 테이블은 원문이 그대로라 바뀌지 않는다.
+   */
+  private static void rejectIfMaskedJudgmentChanged(
+      PipelineStepRequest req,
+      PipelineStepResponse match,
+      List<PipelineStepRequest> requests,
+      List<PipelineStepResponse> stored,
+      Map<Long, Integer> newPosById) {
+    boolean changed = !sameOutput(req, match) || !sameInputs(req, match);
+    Matcher ref = STEP_REFERENCE_PATTERN.matcher(match.scriptContent());
+    while (!changed && ref.find()) {
+      int n = Integer.parseInt(ref.group(1));
+      if (n < 1 || n > stored.size()) {
+        continue; // 범위 밖 번호는 기존 검증 몫(renumberStepReferences 와 같다)
+      }
+      PipelineStepResponse refStored = stored.get(n - 1);
+      Integer newPos = newPosById.get(refStored.id());
+      // 참조 스텝이 요청에서 빠진 경우는 renumberStepReferences 가 거부한다.
+      changed = newPos != null && !sameOutput(requests.get(newPos - 1), refStored);
+    }
+    if (changed) {
+      throw new IllegalArgumentException(MASKED_STEP_CHANGE_MESSAGE + req.name());
+    }
+  }
+
+  /** 요청 출력이 저장 출력과 같은가 — 기존 「자동 생성」 스텝은 출력을 비워 보내므로(웹 규칙, WD-222) null 도 같은 것으로 본다. */
+  private static boolean sameOutput(PipelineStepRequest req, PipelineStepResponse match) {
+    return Objects.equals(req.outputDatasetId(), match.outputDatasetId())
+        || (req.outputDatasetId() == null && match.outputAutoGenerated());
+  }
+
+  /** 요청 명시 입력이 저장 입력과 같은 집합인가(순서 무관, null 은 빈 목록). */
+  private static boolean sameInputs(PipelineStepRequest req, PipelineStepResponse match) {
+    return idSet(req.inputDatasetIds()).equals(idSet(match.inputDatasetIds()));
+  }
+
+  private static Set<Long> idSet(List<Long> ids) {
+    return ids == null ? Set.of() : new HashSet<>(ids);
+  }
+
+  /**
+   * 저장 원문의 {@code {{#N}}} 을 새 스텝 순서 기준으로 다시 매긴다(WD-1306).
+   *
+   * <p>웹은 브라우저가 가진 원문만 재번호하므로 가린 스텝의 저장 원문은 옛 번호 그대로다. 저장 N 번째 스텝이 요청에서 새 위치로 옮겨졌으면 그 위치로 바꾸고, 요청에서
+   * 사라졌으면(삭제) 다른 스텝 출력을 읽게 되므로 거부한다. 범위 밖 번호는 그대로 둔다(기존 검증 몫).
+   */
+  private static String renumberStepReferences(
+      String script, List<PipelineStepResponse> stored, Map<Long, Integer> newPosById) {
+    Matcher m = STEP_REFERENCE_PATTERN.matcher(script);
+    StringBuilder sb = new StringBuilder();
+    while (m.find()) {
+      int n = Integer.parseInt(m.group(1));
+      String replacement = m.group();
+      if (n >= 1 && n <= stored.size()) {
+        Integer newPos = newPosById.get(stored.get(n - 1).id());
+        if (newPos == null) {
+          throw new IllegalArgumentException("가려진 스텝이 참조하는 스텝은 삭제할 수 없습니다.");
+        }
+        replacement = "{{#" + newPos + "}}";
+      }
+      m.appendReplacement(sb, Matcher.quoteReplacement(replacement));
+    }
+    m.appendTail(sb);
+    return sb.toString();
+  }
+
   /** 편집 충돌 안내 문구(WD-353) — 웹은 코드로 충돌 창을 띄우고, 코드를 모르는 호출부(AI 도구 등)는 이 문구를 그대로 보인다. */
   static final String EDIT_CONFLICT_MESSAGE = "이 파이프라인은 편집을 시작한 뒤 다른 곳에서 변경되었습니다. 다시 불러온 뒤 저장하세요.";
 
@@ -836,6 +987,17 @@ public class PipelineService {
 
     // 스텝 형태 검사(WD-585) — 존재(404)·낡은 버전(409)·이름 중복(409) 판정 뒤에 둔다(위 WD-353 순서 주석: 낡은 화면의 저장은 검증 오류보다
     // 충돌을 먼저 알린다). DAG 검증·이름 매칭(steps.get(i).name())보다는 앞이어야 한다 — 뒤면 null 원소가 NPE(500)로 터진다.
+    // 저장 스텝은 한 번만 읽어 아래 제자리 갱신 단계와 함께 쓴다(UNRESTRICTED — 가림 판정은 아래에서 조회자 기준으로 따로 한다).
+    List<PipelineStepResponse> existingStepsLoaded =
+        request.steps() == null ? null : stepRepository.findByPipelineId(id);
+    if (existingStepsLoaded != null) {
+      // 가려서 내려간 스텝(scriptContent=null, id 유지)을 되돌려 보낸 저장은 저장 원문으로 되돌린 뒤 검증한다(WD-1306) —
+      // 그대로 두면 "스크립트가 비었다"로 거부되거나 PYTHON 스텝 원문이 지워진다. 형태 검사보다 앞이어야 한다.
+      request =
+          request.withSteps(
+              restoreMaskedScripts(
+                  request.steps(), existingStepsLoaded, clearanceResolver.current()));
+    }
     validateStepShapes(request.steps());
 
     // Validate DAG if steps provided
@@ -858,7 +1020,7 @@ public class PipelineService {
     // UPDATE, 새 스텝만 INSERT, 요청에서 빠진 스텝만 DELETE 한다(지워진 스텝의 기록은 V139 의 SET NULL + step_name 스냅샷으로
     // 남는다).
     if (request.steps() != null) {
-      List<PipelineStepResponse> existingSteps = stepRepository.findByPipelineId(id);
+      List<PipelineStepResponse> existingSteps = existingStepsLoaded;
       // 변경 전 투영도 저장 후 값(조회 응답)과 같은 기준으로 만든다 — 연결이 있는 스텝에 DB 에 남은 예전 inlineAuth 를
       // 그대로 비교하면, 아무것도 안 바꾼 저장도 감사에 "steps" 변경으로 남는다(WD-934).
       stepsBeforeAudit =
@@ -2178,8 +2340,8 @@ public class PipelineService {
   }
 
   /**
-   * 조회자가 이 스텝의 원문 오류·로그를 볼 수 있는가 — 스텝이 다루는 데이터셋(출력·명시 입력·SQL 참조 테이블·{@code {{#N}}} 이 가리키는 스텝 출력)을
-   * 전부 VIEW 할 수 있어야 한다.
+   * 조회자가 이 스텝의 원문 오류·로그를 볼 수 있는가(실행 기록 가림용 — 파이프라인 상세 가림·저장 되채움은 AI 정책을 뺀 {@link #canSeeStepScript}
+   * 를 쓴다) — 스텝이 다루는 데이터셋(출력·명시 입력·SQL 참조 테이블·{@code {{#N}}} 이 가리키는 스텝 출력)을 전부 VIEW 할 수 있어야 한다.
    *
    * <ul>
    *   <li>출력: 러너 TEMP 는 실행 시 입력 최대 등급으로 오르므로(판단 사항 5) 출력 VIEW 가 입력 가시성을 대부분 대신한다.
@@ -2201,20 +2363,75 @@ public class PipelineService {
     if (step == null) {
       return undeterminedAllowed;
     }
+    StepTextVerdict verdict = judgeStepText(viewer, step, orderedSteps);
+    if (verdict.denied()) {
+      return false;
+    }
+    Optional<AiCall> ai = aiCallContext.current();
+    if (ai.isEmpty()) {
+      return verdict.allowedForHuman(undeterminedAllowed);
+    }
+    // AI 대행 요청(S3 §4.3): 원문(PG 오류·로그 — 행 값이 실릴 수 있다)이 외부 LLM 으로 간다. undeterminedAllowed 는 "이 사람이 봐도
+    // 된다"는 근거일 뿐 "LLM 으로 보내도 된다"는 근거가 아니므로 쓰지 않는다 — 근거가 있고 관련 데이터셋이 전부 AI(+SHARE) 허용일 때만
+    // 원문, 아니면 가림 문구(예외 대신 가림 — 실행 기록 자체는 계속 볼 수 있어야 한다).
+    return verdict.judged()
+        && !verdict.undetermined()
+        && datasetAccessGuard.checkAiForDatasets(viewer, verdict.touched(), ai.get());
+  }
+
+  /**
+   * 조회자가 이 스텝의 스크립트 원문(파이프라인 상세·저장 되채움)을 볼 수 있는가(WD-1306).
+   *
+   * <p>{@link #canSeeRawStepText} 와 같은 사람 기준 VIEW 판정이되 AI 노출 정책(S3 §4.3)은 적용하지 않는다. 스크립트 가림의 목적은
+   * 조회자가 볼 수 없는 데이터셋 식별자를 숨기는 것이라, AI 대행 요청도 대행 대상 사용자가 보는 범위와 같아야 한다 — AI 정책까지 걸면 데이터셋 없는 PYTHON
+   * 스텝처럼 판정 근거가 없는 스텝의 원문까지 AI 에게 가려져 AI 의 파이프라인 편집이 깨진다.
+   */
+  private boolean canSeeStepScript(
+      Clearance viewer,
+      PipelineStepResponse step,
+      List<PipelineStepResponse> orderedSteps,
+      boolean undeterminedAllowed) {
+    if (step == null) {
+      return undeterminedAllowed;
+    }
+    StepTextVerdict verdict = judgeStepText(viewer, step, orderedSteps);
+    if (verdict.denied()) {
+      return false;
+    }
+    return verdict.allowedForHuman(undeterminedAllowed);
+  }
+
+  /**
+   * 스텝 원문 공개 판정의 중간 결과 — denied(VIEW 거부·판정 실패, 즉시 가림), judged(판정 근거 있음), undetermined(풀 수 없는 부분
+   * 있음), touched(VIEW 판정을 거친 데이터셋 전부 — AI 정책 판정 대상).
+   */
+  private record StepTextVerdict(
+      boolean denied, boolean judged, boolean undetermined, Set<Long> touched) {
+    /** 사람 기준 공개 여부 — 근거가 있고 풀 수 없는 부분이 없으면 보이고, 아니면 판정 불가 허용({@code undeterminedAllowed})에 따른다. */
+    boolean allowedForHuman(boolean undeterminedAllowed) {
+      return (judged && !undetermined) || undeterminedAllowed;
+    }
+  }
+
+  private static final StepTextVerdict DENIED = new StepTextVerdict(true, false, false, Set.of());
+
+  /** 스텝이 다루는 데이터셋을 조회자 기준으로 VIEW 판정한다(사람 규칙 — AI 정책은 호출자가 얹는다). */
+  private StepTextVerdict judgeStepText(
+      Clearance viewer, PipelineStepResponse step, List<PipelineStepResponse> orderedSteps) {
     boolean judged = false;
     boolean undetermined = false;
     // AI 판정 대상 — 아래 VIEW 판정을 거친 데이터셋 전부(출력·명시 입력·{{#N}} 참조 출력·SQL 읽기/쓰기 대상).
     Set<Long> touched = new LinkedHashSet<>();
     if (step.outputDatasetId() != null) {
       if (!canView(viewer, step.outputDatasetId())) {
-        return false;
+        return DENIED;
       }
       touched.add(step.outputDatasetId());
       judged = true;
     }
     if (step.inputDatasetIds() != null && !step.inputDatasetIds().isEmpty()) {
       if (!datasetAccessGuard.checkDatasetReads(viewer, step.inputDatasetIds()).allowed()) {
-        return false;
+        return DENIED;
       }
       touched.addAll(step.inputDatasetIds());
     }
@@ -2230,7 +2447,7 @@ public class PipelineService {
         if (refOutput == null) {
           undetermined = true;
         } else if (!canView(viewer, refOutput)) {
-          return false;
+          return DENIED;
         } else {
           touched.add(refOutput);
         }
@@ -2240,7 +2457,7 @@ public class PipelineService {
             datasetAccessGuard.checkSql(
                 viewer, substituteForValidation(step.scriptContent()), SqlAccessMode.PIPELINE_SAVE);
         if (!sqlAccess.allowed()) {
-          return false;
+          return DENIED;
         }
         touched.addAll(sqlAccess.readDatasetIds());
         touched.addAll(sqlAccess.writeDatasetIds());
@@ -2250,20 +2467,11 @@ public class PipelineService {
         undetermined = true;
       } catch (RuntimeException e) {
         // 파싱 외 예외(DB 오류 등)는 판정 실패다 — 근거 없음으로 둔갑시키지 않고 모두에게 가린다(누출 금지).
-        log.warn("실행 기록 원문 공개 판정 실패 — 원문을 가린다: stepId={}", step.id(), e);
-        return false;
+        log.warn("스텝 원문 공개 판정 실패 — 원문을 가린다: stepId={}", step.id(), e);
+        return DENIED;
       }
     }
-    Optional<AiCall> ai = aiCallContext.current();
-    if (ai.isEmpty()) {
-      return (judged && !undetermined) || undeterminedAllowed;
-    }
-    // AI 대행 요청(S3 §4.3): 원문(PG 오류·로그 — 행 값이 실릴 수 있다)이 외부 LLM 으로 간다. undeterminedAllowed 는 "이 사람이 봐도
-    // 된다"는 근거일 뿐 "LLM 으로 보내도 된다"는 근거가 아니므로 쓰지 않는다 — 근거가 있고 관련 데이터셋이 전부 AI(+SHARE) 허용일 때만
-    // 원문, 아니면 가림 문구(예외 대신 가림 — 실행 기록 자체는 계속 볼 수 있어야 한다).
-    return judged
-        && !undetermined
-        && datasetAccessGuard.checkAiForDatasets(viewer, touched, ai.get());
+    return new StepTextVerdict(false, judged, undetermined, touched);
   }
 
   /** 조회자 기준 데이터셋 VIEW 여부(없는 데이터셋도 거부). */
