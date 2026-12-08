@@ -1,21 +1,20 @@
 import {
   closestCenter,
+  type CollisionDetection,
   DndContext,
   type DragEndEvent,
+  type DragMoveEvent,
   DragOverlay,
   type DragStartEvent,
   KeyboardSensor,
   PointerSensor,
+  pointerWithin,
   useSensor,
   useSensors,
 } from '@dnd-kit/core';
-import {
-  SortableContext,
-  sortableKeyboardCoordinates,
-  verticalListSortingStrategy,
-} from '@dnd-kit/sortable';
+import { SortableContext } from '@dnd-kit/sortable';
 import { Plus } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import type { SectionType,TemplateSection } from '@/api/proactive';
 import { Badge } from '@/components/ui/badge';
@@ -29,9 +28,21 @@ import {
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { SECTION_TYPES } from '@/lib/template-section-types';
 
+import {
+  buildKeyboardSlots,
+  describeSlot,
+  type DropTarget,
+  indicatorFor,
+  mouseDropTarget,
+  positionFromPointer,
+  stepSlot,
+} from '../hooks/sectionDropSlots';
 import { rowIdOf } from '../hooks/sectionRowId';
-import type { FlatItem } from '../hooks/useSectionTree';
+import { type DropPosition, type FlatItem, moveSectionInTree, samePath } from '../hooks/useSectionTree';
 import { SectionTreeItem, SectionTreeOverlayItem } from './SectionTreeItem';
+
+/** 끄는 동안 행을 비켜 움직이지 않는 정렬 전략 — 렌더마다 새 함수를 만들지 않게 모듈에 둔다(WD-1261) */
+const noShiftStrategy = () => null;
 
 interface SectionTreeBuilderProps {
   sections: TemplateSection[];
@@ -41,7 +52,7 @@ interface SectionTreeBuilderProps {
   flatItems: FlatItem[];
   onSelect: (rowId: string) => void;
   /** 이동 — key 중복에도 정확한 행을 옮기도록 행 path 로 전달한다 (WD-1263) */
-  onMove: (activePath: number[], overPath: number[]) => void;
+  onMove: (activePath: number[], overPath: number[], position: DropPosition) => void;
   onAdd: (type: SectionType, parentRowId?: string) => void;
   /** 삭제 — 중복 key로 인한 오삭제를 막기 위해 인덱스 경로로 전달한다 (#361) */
   onRemove: (path: number[]) => void;
@@ -49,6 +60,7 @@ interface SectionTreeBuilderProps {
 }
 
 export function SectionTreeBuilder({
+  sections,
   selectedRowId,
   collapsedRowIds,
   flatItems,
@@ -59,36 +71,152 @@ export function SectionTreeBuilder({
   onToggleCollapse,
 }: SectionTreeBuilderProps) {
   const [activeId, setActiveId] = useState<string | null>(null);
+  // 지금 가리키는 놓을 자리 — 마우스·키보드 모두 이 값이 onMove 의 근거다(over 는 쓰지 않는다)
+  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
+  // onDragEnd·coordinateGetter 가 오래된 클로저를 보지 않도록 최신 값을 ref 로도 들고 있다
+  const dropTargetRef = useRef<DropTarget | null>(null);
+  // 키보드로 고를 수 있는 자리 목록과 현재 인덱스(끌기 시작 때 채운다)
+  const slotsRef = useRef<DropTarget[]>([]);
+  const slotIndexRef = useRef(0);
+  // 끌기 중 포인터의 뷰포트 좌표 — collisionDetection 이 매번 최신 값을 받아 적어 둔다
+  const pointerRef = useRef<{ x: number; y: number } | null>(null);
+  // 놓을 자리 행을 data-row-path 로 찾기 위한 트리 컨테이너
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  /** 놓을 자리를 갱신한다. 같은 값이면 상태를 바꾸지 않아 pointermove 마다 다시 그리지 않는다. */
+  function updateDropTarget(next: DropTarget | null) {
+    const prev = dropTargetRef.current;
+    const same =
+      prev === next ||
+      (prev !== null &&
+        next !== null &&
+        prev.position === next.position &&
+        samePath(prev.overPath, next.overPath));
+    if (same) return;
+    dropTargetRef.current = next;
+    setDropTarget(next);
+  }
+  // useSensor 는 옵션을 메모이즈하므로 coordinateGetter 는 ref 와 안정적인 setter 로만 값을 다룬다.
+  // updateDropTarget 은 ref 와 setState 만 쓰므로 첫 렌더의 것을 잡아도 늘 최신 상태로 동작한다.
+  const updateDropTargetRef = useRef(updateDropTarget);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
-    // 방향키 한 번에 다음 항목 자리로 옮기도록 정렬 목록용 좌표 계산을 쓴다 — 없으면 dnd-kit 기본 25px 걸음이라
-    // 행 높이(약 40~44px)보다 작아 방향키 두 번이 한 칸이 될 수 있다(WD-1258 리뷰)
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+    // 키보드는 행을 옮기는 대신 「놓을 자리」 목록을 방향키로 한 칸씩 고른다(WD-1261).
+    // 좌표는 움직이지 않으므로 항상 undefined 를 돌려주고, 방향키는 preventDefault 로 ScrollArea 스크롤을 막는다
+    // (끝에 걸려 더 못 가도 마찬가지). 그 밖의 키(Tab 등)는 건드리지 않는다.
+    useSensor(KeyboardSensor, {
+      coordinateGetter: (event) => {
+        // code 만 보면 NumLock 끈 숫자패드(code Numpad2, key ArrowDown) 같은 입력을 놓친다 — key 도 함께 본다
+        const isDown = event.code === 'ArrowDown' || event.key === 'ArrowDown';
+        const isUp = event.code === 'ArrowUp' || event.key === 'ArrowUp';
+        if (!isDown && !isUp) return undefined;
+        event.preventDefault();
+        const slots = slotsRef.current;
+        if (slots.length === 0) return undefined;
+        slotIndexRef.current = stepSlot(slotIndexRef.current, slots.length, isDown ? 1 : -1);
+        updateDropTargetRef.current(slots[slotIndexRef.current]);
+        return undefined;
+      },
+    }),
   );
 
   // 행 고유 id — 끌기 id 이자 React key. 섹션 객체마다 붙는 안정 uid(key 와 무관)라 key 가 겹쳐도 행이 구분되고,
   // 옮긴 뒤에도 같은 섹션이 같은 id 를 유지해 포커스된 DOM 행이 그 섹션을 계속 따라간다(WD-1263).
   const rowIds = flatItems.map(({ section }) => rowIdOf(section));
 
+  // 포인터가 행 안에 있으면 그 행, 행 사이·밖이면 가장 가까운 행을 대상으로 삼는다
+  const collisionDetection: CollisionDetection = (args) => {
+    // delta 는 스크롤 보정이 들어가고 over.rect 는 현재 뷰포트 좌표라, activatorEvent.clientY + delta.y 는
+    // 끌다가 스크롤하면 어긋난다. 포인터의 실제 뷰포트 좌표를 여기서 받아 handleDragMove 가 쓴다.
+    pointerRef.current = args.pointerCoordinates;
+    const within = pointerWithin(args);
+    return within.length > 0 ? within : closestCenter(args);
+  };
+
+  /** 끌기 상태를 모두 비운다(놓기·취소 공통) */
+  function resetDrag() {
+    setActiveId(null);
+    slotsRef.current = [];
+    slotIndexRef.current = 0;
+    pointerRef.current = null;
+    updateDropTarget(null);
+  }
+
   function handleDragStart(event: DragStartEvent) {
     setActiveId(String(event.active.id));
+    if (!(event.activatorEvent instanceof KeyboardEvent)) return;
+    // 키보드 끌기: 보이는 행으로 놓을 자리 목록을 만들고 원래 자리에서 시작한다
+    const idx = rowIds.indexOf(String(event.active.id));
+    if (idx === -1) return;
+    const { slots, startIndex } = buildKeyboardSlots(flatItems, flatItems[idx].path);
+    slotsRef.current = slots;
+    slotIndexRef.current = startIndex;
+    // 원래 자리를 못 찾았으면(startIndex -1) 놓을 자리를 미리 정하지 않는다 — 방향키를 눌러야 정해진다
+    updateDropTarget(startIndex >= 0 ? slots[startIndex] : null);
+  }
+
+  /** 마우스 끌기 중 포인터 높이로 앞·안·뒤를 정한다. 키보드 끌기는 coordinateGetter 가 정하므로 건드리지 않는다. */
+  function handleDragMove(event: DragMoveEvent) {
+    // KeyboardEvent 에는 clientY 가 없어 NaN 이 되고 키보드가 고른 자리를 덮어쓴다
+    if (event.activatorEvent instanceof KeyboardEvent) return;
+    const { active, over } = event;
+    const activeIdx = rowIds.indexOf(String(active.id));
+    if (activeIdx === -1) return;
+    const overIdx = over ? rowIds.indexOf(String(over.id)) : -1;
+    // over 가 없거나 그 행을 못 찾으면 이전 자리를 남기지 않고 비운다(놓아도 아무 일도 없다)
+    if (!over || overIdx === -1) {
+      updateDropTarget(null);
+      return;
+    }
+    // 포인터 좌표를 아직 못 받았으면 이번 이동은 건너뛴다
+    const pointerY = pointerRef.current?.y;
+    if (pointerY === undefined) return;
+    const position = positionFromPointer({
+      overIsGroup: flatItems[overIdx].section.type === 'group',
+      activeIsGroup: flatItems[activeIdx].section.type === 'group',
+      pointerY,
+      rect: { top: over.rect.top, height: over.rect.height },
+    });
+    updateDropTarget(mouseDropTarget(flatItems, flatItems[activeIdx].path, flatItems[overIdx].path, position));
   }
 
   function handleDragEnd(event: DragEndEvent) {
-    setActiveId(null);
-    const { active, over } = event;
-    if (!over || active.id === over.id) return;
-    // 행 id → 펼친 목록의 인덱스 → path. 못 찾으면 무시한다
-    const from = rowIds.indexOf(String(active.id));
-    const to = rowIds.indexOf(String(over.id));
-    if (from === -1 || to === -1) return;
-    onMove(flatItems[from].path, flatItems[to].path);
+    const target = dropTargetRef.current;
+    const activeIdx = rowIds.indexOf(String(event.active.id));
+    resetDrag();
+    if (!target || activeIdx === -1) return;
+    const activePath = flatItems[activeIdx].path;
+    // 놓아도 바뀌는 게 없으면(같은 자리) onMove 를 부르지 않아 폼이 미저장으로 표시되지 않는다
+    if (moveSectionInTree(sections, activePath, target.overPath, target.position) === sections) return;
+    onMove(activePath, target.overPath, target.position);
   }
 
   const activeItem = activeId
     ? flatItems.find((_, i) => rowIds[i] === activeId)
     : null;
+
+  // 놓을 자리 → 행별 표시(줄·안 강조). 끌기 중 다른 까닭의 렌더마다 다시 계산하지 않게 메모한다
+  const indicatorMap = useMemo(() => indicatorFor(dropTarget, flatItems), [dropTarget, flatItems]);
+  // 놓아도 순서가 그대로인 자리인지 — 낭독 「원래 자리」에 쓴다(끌기 중 렌더마다 트리를 다시 만들지 않게 메모)
+  const activePath = activeItem?.path;
+  const isOriginalSlot = useMemo(
+    () =>
+      !!activePath &&
+      !!dropTarget &&
+      moveSectionInTree(sections, activePath, dropTarget.overPath, dropTarget.position) === sections,
+    [sections, activePath, dropTarget],
+  );
+
+  // 키보드 끌기는 방향키가 스크롤하지 않으므로(preventDefault) 표시가 있는 행을 직접 보이게 한다
+  useEffect(() => {
+    if (slotsRef.current.length === 0) return;
+    const [rowKey] = indicatorMap.keys();
+    if (!rowKey) return;
+    containerRef.current
+      ?.querySelector(`[data-row-path="${rowKey}"]`)
+      ?.scrollIntoView?.({ block: 'nearest' });
+  }, [indicatorMap]);
 
   return (
     <div className="flex flex-col h-full">
@@ -103,14 +231,18 @@ export function SectionTreeBuilder({
 
       {/* Tree */}
       <ScrollArea className="flex-1">
-        <div className="p-2">
+        <div className="p-2" ref={containerRef}>
           <DndContext
             sensors={sensors}
-            collisionDetection={closestCenter}
+            collisionDetection={collisionDetection}
             onDragStart={handleDragStart}
+            onDragMove={handleDragMove}
+            onDragOver={handleDragMove}
             onDragEnd={handleDragEnd}
+            onDragCancel={resetDrag}
           >
-            <SortableContext items={rowIds} strategy={verticalListSortingStrategy}>
+            {/* 행은 끌어도 제자리에 둔다(strategy 가 null) — 놓을 자리는 줄·강조로 보여 주므로 행이 밀리면 포인터 위치와 어긋난다 */}
+            <SortableContext items={rowIds} strategy={noShiftStrategy}>
               {flatItems.map(({ section, depth, path }, i) => (
                 <SectionTreeItem
                   key={rowIds[i]}
@@ -119,6 +251,8 @@ export function SectionTreeBuilder({
                   depth={depth}
                   isSelected={rowIds[i] === selectedRowId}
                   isCollapsed={collapsedRowIds.has(rowIds[i])}
+                  rowPath={path}
+                  dropIndicator={indicatorMap.get(path.join('.'))}
                   onSelect={() => onSelect(rowIds[i])}
                   onRemove={() => onRemove(path)}
                   onToggleCollapse={() => onToggleCollapse(rowIds[i])}
@@ -143,6 +277,12 @@ export function SectionTreeBuilder({
           </DndContext>
         </div>
       </ScrollArea>
+
+      {/* 끌기 중 놓을 자리를 스크린리더에 알린다(예: 「셋째 섹션」 앞). 끌기가 아니면 비워 둔다.
+          놓아도 순서가 그대로인 자리(키보드 끌기의 시작 자리 등)는 「끄는 섹션 앞」처럼 뜻 없는 문구 대신 「원래 자리」로 알린다 */}
+      <div data-testid="section-drop-announce" aria-live="polite" className="sr-only">
+        {activeItem && dropTarget ? (isOriginalSlot ? '원래 자리' : describeSlot(dropTarget, flatItems)) : ''}
+      </div>
 
       {/* Add buttons */}
       <div className="flex gap-2 p-3 border-t">

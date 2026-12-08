@@ -5,7 +5,7 @@ import type { TemplateSection } from '@/api/proactive';
 import { flattenSections } from '@/lib/template-section-types';
 
 import { rowIdOf } from './sectionRowId';
-import type { FlatItem } from './useSectionTree';
+import type { DropPosition } from './useSectionTree';
 import { getAtPath, keepsSameSections, moveSectionInTree, removeAtPath, useSectionTree } from './useSectionTree';
 
 /**
@@ -89,21 +89,9 @@ describe('getAtPath', () => {
 const mk = (key: string, type = 'text', children?: TemplateSection[], label = key) =>
   ({ key, type, label, ...(children ? { children } : {}) }) as TemplateSection;
 
-/** 접힘 없이 펼친 순서의 FlatItem 목록을 만든다 */
-function flatten(sections: TemplateSection[]): FlatItem[] {
-  const out: FlatItem[] = [];
-  const walk = (items: TemplateSection[], depth: number, parentKey: string | null, base: number[]) => {
-    items.forEach((s, i) => {
-      const path = [...base, i];
-      out.push({ section: s, depth, parentKey, path });
-      if (s.type === 'group' && s.children) walk(s.children, depth + 1, s.key, path);
-    });
-  };
-  walk(sections, 0, null, []);
-  return out;
-}
-const move = (t: TemplateSection[], a: number[], o: number[]) =>
-  moveSectionInTree(t, a, o, flatten(t));
+/** 놓을 자리(position)를 명시해 옮긴다 */
+const move = (t: TemplateSection[], a: number[], o: number[], p: DropPosition) =>
+  moveSectionInTree(t, a, o, p);
 const keys = (items: TemplateSection[]) => items.map((s) => s.key);
 const labels = (items: TemplateSection[]) => items.map((s) => s.label);
 const countAll = (items: TemplateSection[]): number =>
@@ -111,38 +99,38 @@ const countAll = (items: TemplateSection[]): number =>
 
 describe('moveSectionInTree — 같은 부모 안 순서 변경', () => {
   it('[a,b] 에서 a 를 b 로 끌면 [b,a] 가 된다', () => {
-    expect(keys(move([mk('a'), mk('b')], [0], [1]))).toEqual(['b', 'a']);
+    expect(keys(move([mk('a'), mk('b')], [0], [1], 'after'))).toEqual(['b', 'a']);
   });
   it('[a,b,c] 에서 a 를 c 로 끌면 [b,c,a] 가 된다 (아래로)', () => {
-    expect(keys(move([mk('a'), mk('b'), mk('c')], [0], [2]))).toEqual(['b', 'c', 'a']);
+    expect(keys(move([mk('a'), mk('b'), mk('c')], [0], [2], 'after'))).toEqual(['b', 'c', 'a']);
   });
   it('[a,b,c] 에서 c 를 a 로 끌면 [c,a,b] 가 된다 (위로)', () => {
-    expect(keys(move([mk('a'), mk('b'), mk('c')], [2], [0]))).toEqual(['c', 'a', 'b']);
+    expect(keys(move([mk('a'), mk('b'), mk('c')], [2], [0], 'before'))).toEqual(['c', 'a', 'b']);
   });
   it('[a,b,c] 에서 b 를 a 로 끌면 [b,a,c] 가 된다', () => {
-    expect(keys(move([mk('a'), mk('b'), mk('c')], [1], [0]))).toEqual(['b', 'a', 'c']);
+    expect(keys(move([mk('a'), mk('b'), mk('c')], [1], [0], 'before'))).toEqual(['b', 'a', 'c']);
   });
   it('없는 path 면 순서를 바꾸지 않는다', () => {
     const t = [mk('a'), mk('b')];
-    expect(move(t, [5], [1])).toBe(t);
-    expect(move(t, [0], [5])).toBe(t);
+    expect(move(t, [5], [1], 'after')).toBe(t);
+    expect(move(t, [0], [5], 'after')).toBe(t);
   });
   it('같은 path 면 그대로 반환한다', () => {
     const t = [mk('a'), mk('b')];
-    expect(move(t, [1], [1])).toBe(t);
+    expect(move(t, [1], [1], 'after')).toBe(t);
   });
   it('원본 배열을 변경하지 않는다', () => {
     const t = [mk('a'), mk('b'), mk('c')];
-    move(t, [0], [2]);
+    move(t, [0], [2], 'after');
     expect(keys(t)).toEqual(['a', 'b', 'c']);
   });
   it('그룹 안 형제도 그 그룹 안에서 순서가 바뀐다', () => {
     const t = [mk('G', 'group', [mk('x'), mk('y')])];
-    expect(keys(move(t, [0, 0], [0, 1])[0].children!)).toEqual(['y', 'x']);
+    expect(keys(move(t, [0, 0], [0, 1], 'after')[0].children!)).toEqual(['y', 'x']);
   });
   it('그룹을 자기 하위로 옮기려 하면 그대로 반환한다', () => {
     const t = [mk('G', 'group', [mk('x', 'group', [])])];
-    expect(move(t, [0], [0, 0])).toBe(t);
+    expect(move(t, [0], [0, 0], 'after')).toBe(t);
   });
 });
 
@@ -153,8 +141,8 @@ describe('moveSectionInTree — 다른 부모 간 이동', () => {
     mk('G', 'group', [mk('g1'), mk('g2')]),
     mk('B'),
   ];
-  const run = (a: number[], o: number[]) => {
-    const moved = move(tree(), a, o);
+  const run = (a: number[], o: number[], p: DropPosition) => {
+    const moved = move(tree(), a, o, p);
     return {
       root: keys(moved),
       children: keys(moved.find((s) => s.key === 'G')!.children!),
@@ -162,19 +150,19 @@ describe('moveSectionInTree — 다른 부모 간 이동', () => {
   };
 
   it('A → g1 (아래로): g1 뒤에 들어간다', () => {
-    expect(run([0], [1, 0])).toEqual({ root: ['G', 'B'], children: ['g1', 'A', 'g2'] });
+    expect(run([0], [1, 0], 'after')).toEqual({ root: ['G', 'B'], children: ['g1', 'A', 'g2'] });
   });
   it('B → g2 (위로): g2 앞에 들어간다', () => {
-    expect(run([2], [1, 1])).toEqual({ root: ['A', 'G'], children: ['g1', 'B', 'g2'] });
+    expect(run([2], [1, 1], 'before')).toEqual({ root: ['A', 'G'], children: ['g1', 'B', 'g2'] });
   });
   it('g1 → B (아래로, 그룹 밖): B 뒤에 들어간다', () => {
-    expect(run([1, 0], [2])).toEqual({ root: ['A', 'G', 'B', 'g1'], children: ['g2'] });
+    expect(run([1, 0], [2], 'after')).toEqual({ root: ['A', 'G', 'B', 'g1'], children: ['g2'] });
   });
   it('g2 → A (위로, 그룹 밖): A 앞에 들어간다', () => {
-    expect(run([1, 1], [0])).toEqual({ root: ['g2', 'A', 'G', 'B'], children: ['g1'] });
+    expect(run([1, 1], [0], 'before')).toEqual({ root: ['g2', 'A', 'G', 'B'], children: ['g1'] });
   });
   it('A → G (그룹 위 드롭): 그룹 children 끝에 추가된다', () => {
-    expect(run([0], [1])).toEqual({ root: ['G', 'B'], children: ['g1', 'g2', 'A'] });
+    expect(run([0], [1], 'inside')).toEqual({ root: ['G', 'B'], children: ['g1', 'g2', 'A'] });
   });
 });
 
@@ -182,18 +170,18 @@ describe('moveSectionInTree — 다른 부모 간 이동', () => {
 describe('moveSectionInTree — 중복 key', () => {
   it('둘째 dup 을 s3 로 옮기면 [첫째, s3, 둘째] 가 된다', () => {
     const t = [mk('dup', 'text', undefined, '첫째'), mk('dup', 'text', undefined, '둘째'), mk('s3')];
-    expect(labels(move(t, [1], [2]))).toEqual(['첫째', 's3', '둘째']);
+    expect(labels(move(t, [1], [2], 'after'))).toEqual(['첫째', 's3', '둘째']);
   });
   it('같은 key 두 형제를 바꾼다: [dupA, dupB] 에서 dupB → dupA 면 [dupB, dupA]', () => {
     const t = [mk('dup', 'text', undefined, 'dupA'), mk('dup', 'text', undefined, 'dupB')];
-    expect(labels(move(t, [1], [0]))).toEqual(['dupB', 'dupA']);
+    expect(labels(move(t, [1], [0], 'before'))).toEqual(['dupB', 'dupA']);
   });
   it('같은 key 섹션을 그룹 위에 놓으면 섹션 수 3 이고 children 이 [자식 dup, 최상위 dup]', () => {
     const t = [
       mk('dup', 'text', undefined, '최상위 dup'),
       mk('G', 'group', [mk('dup', 'text', undefined, '자식 dup')]),
     ];
-    const moved = move(t, [0], [1]);
+    const moved = move(t, [0], [1], 'inside');
     expect(countAll(moved)).toBe(3);
     expect(labels(moved[0].children!)).toEqual(['자식 dup', '최상위 dup']);
   });
@@ -203,19 +191,19 @@ describe('moveSectionInTree — 중복 key', () => {
       mk('G', 'group', [mk('dup', 'text', undefined, '자식 dup'), mk('x')]),
     ];
     // 아래로: 자식 dup 앞 형제 x 뒤로 / 위로: 자식 dup 앞으로
-    const down = move(mkTree(), [0], [1, 1]);
+    const down = move(mkTree(), [0], [1, 1], 'after');
     expect(countAll(down)).toBe(4);
     expect(labels(down[0].children!)).toEqual(['자식 dup', 'x', '최상위 dup']);
-    const up = move(mkTree(), [1, 0], [0]);
+    const up = move(mkTree(), [1, 0], [0], 'before');
     expect(countAll(up)).toBe(4);
     expect(labels(up)).toEqual(['자식 dup', '최상위 dup', 'G']);
   });
   it('옮긴 섹션은 복사하지 않고 같은 객체를 쓴다 (행 id 유지)', () => {
     const t = [mk('a'), mk('G', 'group', [mk('g1')]), mk('b')];
     const target = t[0];
-    expect(move(t, [0], [2])[2]).toBe(target);
-    expect(move(t, [0], [1, 0])[0].children![1]).toBe(target);
-    expect(move(t, [0], [1])[0].children![1]).toBe(target);
+    expect(move(t, [0], [2], 'after')[2]).toBe(target);
+    expect(move(t, [0], [1, 0], 'after')[0].children![1]).toBe(target);
+    expect(move(t, [0], [1], 'inside')[0].children![1]).toBe(target);
   });
 });
 
@@ -223,17 +211,71 @@ describe('moveSectionInTree — 중복 key', () => {
 describe('moveSectionInTree — 자기 하위·섹션 손실 (WD-1262)', () => {
   it('펼친 그룹을 자기 자식 위로 놓으면 트리가 그대로다', () => {
     const t = [mk('G', 'group', [mk('g1'), mk('g2')]), mk('B')];
-    expect(move(t, [0], [0, 1])).toBe(t);
+    expect(move(t, [0], [0, 1], 'after')).toBe(t);
   });
   it('그룹을 손자 위로 놓아도 그대로다', () => {
     const t = [mk('G', 'group', [mk('H', 'group', [mk('h1')]), mk('g2')]), mk('B')];
-    expect(move(t, [0], [0, 0, 0])).toBe(t);
+    expect(move(t, [0], [0, 0, 0], 'after')).toBe(t);
   });
-  it('낡은 flatItems 로 삽입처(부모)를 못 찾아 섹션이 사라질 이동은 원본을 돌려준다', () => {
+  it('없는 부모 아래 path 로 놓으면 원본', () => {
     const t = [mk('G', 'group', [mk('g1')]), mk('B')];
-    // 트리에 없는 부모 [5] 아래의 z 를 가리키는 낡은 항목
-    const stale: FlatItem[] = [...flatten(t), { section: mk('z'), depth: 1, parentKey: 'Q', path: [5, 0] }];
-    expect(moveSectionInTree(t, [1], [5, 0], stale)).toBe(t);
+    expect(move(t, [1], [5, 0], 'before')).toBe(t);
+  });
+});
+
+describe('moveSectionInTree — 놓을 자리 (WD-1261)', () => {
+  // [요약(s), 지표(G: k, d), 권고(r)]
+  const t = (): TemplateSection[] => [mk('s'), mk('G', 'group', [mk('k'), mk('d')]), mk('r')];
+  /** 그룹은 G(k1,k2), 그 밖은 key */
+  const shape = (items: TemplateSection[]) =>
+    items.map((s) => (s.type === 'group' ? `${s.key}(${(s.children ?? []).map((c) => c.key).join(',')})` : s.key));
+
+  it('이미 그 그룹의 마지막 하위인 섹션을 그 그룹 inside 로 놓으면 원본 그대로', () => {
+    const src = t();
+    expect(moveSectionInTree(src, [1, 1], [1], 'inside')).toBe(src);
+  });
+  it('그룹 inside: 요약 → G 안 끝', () => expect(shape(move(t(), [0], [1], 'inside'))).toEqual(['G(k,d,s)', 'r']));
+  it('그룹 after: 요약 → G 뒤', () => expect(shape(move(t(), [0], [1], 'after'))).toEqual(['G(k,d)', 's', 'r']));
+  it('그룹 before: 권고 → G 앞', () => expect(shape(move(t(), [2], [1], 'before'))).toEqual(['s', 'r', 'G(k,d)']));
+  it('하위 before: 요약 → 핵심 앞', () => expect(shape(move(t(), [0], [1, 0], 'before'))).toEqual(['G(s,k,d)', 'r']));
+  it('하위 after(마지막): 권고 → 상세 뒤', () => expect(shape(move(t(), [2], [1, 1], 'after'))).toEqual(['s', 'G(k,d,r)']));
+  it('아래로 before/after', () => {
+    const x = () => [mk('a'), mk('b'), mk('c')];
+    expect(keys(move(x(), [0], [2], 'before'))).toEqual(['b', 'a', 'c']);
+    expect(keys(move(x(), [0], [2], 'after'))).toEqual(['b', 'c', 'a']);
+  });
+  it('위로 before/after', () => {
+    const x = () => [mk('a'), mk('b'), mk('c')];
+    expect(keys(move(x(), [2], [0], 'before'))).toEqual(['c', 'a', 'b']);
+    expect(keys(move(x(), [2], [0], 'after'))).toEqual(['a', 'c', 'b']);
+  });
+  it('하위 → 루트 다른 부모: 핵심 → 권고 after = [s, G(d), r, k]', () => {
+    expect(shape(move(t(), [1, 0], [2], 'after'))).toEqual(['s', 'G(d)', 'r', 'k']);
+  });
+  it('빈 그룹 inside: 첫 하위가 된다', () => {
+    const x = [mk('a'), mk('E', 'group', [])];
+    expect(shape(move(x, [0], [1], 'inside'))).toEqual(['E(a)']);
+  });
+  it('접힌 그룹 inside 도 끝에 넣는다(접힘은 트리 밖 상태라 결과는 펼친 그룹과 같다)', () => {
+    // 접힘은 트리 데이터에 없으므로 같은 트리·같은 인자면 결과가 같다
+    expect(shape(move(t(), [0], [1], 'inside'))).toEqual(['G(k,d,s)', 'r']);
+  });
+  it('active 그룹 inside 는 원본', () => {
+    const t2 = [mk('G1', 'group', [mk('x')]), mk('G2', 'group', [mk('y')])];
+    expect(move(t2, [0], [1], 'inside')).toBe(t2);
+  });
+  it('active 그룹을 하위 자리로 before 는 원본', () => {
+    const t2 = [mk('G1', 'group', [mk('x')]), mk('G2', 'group', [mk('y')])];
+    expect(move(t2, [0], [1, 0], 'before')).toBe(t2);
+  });
+  it('그룹 아닌 over 에 inside 는 원본', () => {
+    const x = [mk('a'), mk('b')];
+    expect(move(x, [0], [1], 'inside')).toBe(x);
+  });
+  it('원래 자리와 같은 자리면 원본: a→b before, b→a after', () => {
+    const x = [mk('a'), mk('b')];
+    expect(move(x, [0], [1], 'before')).toBe(x);
+    expect(move(x, [1], [0], 'after')).toBe(x);
   });
 });
 
@@ -304,7 +346,7 @@ describe('useSectionTree — 행 id 기준 (WD-1265)', () => {
   it('행을 옮겨도 선택이 그 행을 따라간다', () => {
     const r = setup();
     act(() => r.result.current.selectSection(idAt(r, 1)));
-    act(() => r.result.current.moveSection([1], [3]));
+    act(() => r.result.current.moveSection([1], [3], 'after'));
     expect(r.result.current.selectedSection?.label).toBe('둘째');
   });
 
