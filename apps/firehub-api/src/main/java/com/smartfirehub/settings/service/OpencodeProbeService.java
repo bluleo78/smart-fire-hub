@@ -175,7 +175,9 @@ public class OpencodeProbeService {
     public enum Reason {
       /** 성공. {@code models} 는 비어 있을 수 있다(빈 목록 자체가 유효한 성공, 클래스 하단 참고). */
       OK,
-      /** {@code baseUrl} 이 파싱 불가하거나 스킴/호스트가 없다. */
+      /**
+       * {@code baseUrl} 이 파싱 불가하거나 스킴/호스트가 없거나, 호스트가 비표준 숫자 IPv4 표기(0177.0.0.1 등, WD-1309)다.
+       */
       INVALID_URL,
       /** https 가 아니다. */
       SCHEME_NOT_ALLOWED,
@@ -299,8 +301,8 @@ public class OpencodeProbeService {
     } catch (GuardViolation e) {
       // 어느 가드에 걸렸는지는 예외가 직접 들고 온다(e.reason) — 예전에는 메시지 문자열을 다시
       // 매칭해 Reason 을 복원했는데, 가드를 하나 더하고 그 매핑을 깜빡하면 조용히 깨지는 왕복이었다.
-      // e.getMessage() 는 위 MSG_* 상수 중 하나다 — upstream 과 무관하게 이 서비스가 스스로 만든
-      // 문구라 그대로 노출해도 안전하다.
+      // e.getMessage() 는 위 MSG_* 상수이거나, 비표준 IPv4 표기 거부 문구(사용자가 적은 호스트를 그대로
+      // 되돌려 줌)다 — 해석한 내부 IP 는 절대 담지 않으므로 그대로 노출해도 안전하다.
       return new TargetCheck(
           new ProbeResult(false, List.of(), e.getMessage(), e.reason), baseUrl, null);
     }
@@ -439,8 +441,8 @@ public class OpencodeProbeService {
   }
 
   /**
-   * 대상을 검증한다. 여기서 던지는 것은 {@link SsrfException} 의 하위 타입인 {@code GuardViolation} 이고, 메시지는 항상 위 {@code
-   * MSG_*} 상수 중 하나이며 어느 가드에 걸렸는지({@code Reason})를 함께 들고 나간다 — 호출부가 메시지를 되매핑할 필요가 없다.
+   * 대상을 검증한다. 여기서 던지는 것은 {@link SsrfException} 의 하위 타입인 {@code GuardViolation} 이고, 메시지는 위 {@code
+   * MSG_*} 상수이거나 사용자가 적은 호스트만 되돌려 주는 비표준 IPv4 문구(해석한 IP 는 담지 않는다 — 내부망 탐지 방지)이며 어느 가드에 걸렸는지({@code Reason})를 함께 들고 나간다 — 호출부가 메시지를 되매핑할 필요가 없다.
    *
    * <p><b>protected — 테스트 전용 확장점.</b> WireMock(루프백)을 상대해야 하는 테스트는 이 메서드를 재정의해 통째로 건너뛴다. 가드 자체(사설
    * 대역/스킴/포트/DNS 재바인딩 차단)의 정확성은 이 메서드를 재정의하지 <b>않은</b> 인스턴스로 검증하는 별도 테스트들이 맡는다 — 두 책임을 한 테스트 그룹에 같이
@@ -457,6 +459,14 @@ public class OpencodeProbeService {
       throw new GuardViolation(MSG_PORT, ProbeResult.Reason.PORT_NOT_ALLOWED);
     }
 
+    // WD-1309: 0177.0.0.1·0x7f.0.0.1·127.1 같은 비표준 숫자 IPv4 표기는 JDK 가 십진으로 읽어 공인 주소로
+    // 통과시키지만 curl 등은 8진·16진으로 읽어 루프백이 된다 — 해석 전에 공용 SSRF 가드와 같은 판정·문구로 거부한다.
+    String host = uri.getHost();
+    if (SsrfProtectionService.isNonCanonicalNumericIpv4(host)) {
+      throw new GuardViolation(
+          SsrfProtectionService.nonCanonicalIpv4Message(host), ProbeResult.Reason.INVALID_URL);
+    }
+
     InetAddress[] addresses;
     try {
       // 호스트명 문자열이 아니라 실제 DNS 해석 결과를 검사한다 — "사설 대역처럼 보이는 문자열"이
@@ -464,7 +474,7 @@ public class OpencodeProbeService {
       // 돌려주고, 접속 시점엔 사설 IP로 바뀌는 공격)을 막을 수 있다. 이 판정 자체는 여전히
       // 검사-시점 값이라 이것만으로는 접속 시점까지 막지 못한다 — 접속 시점 재검사는 doRequest 의 해석기
       // (connectGuard → checkConnectAddress, WD-613)가 맡는다.
-      addresses = resolve(uri.getHost());
+      addresses = resolve(host);
     } catch (UnknownHostException e) {
       throw new GuardViolation(MSG_UNRESOLVED_HOST, ProbeResult.Reason.UNRESOLVED_HOST, e);
     }

@@ -372,4 +372,69 @@ class SsrfProtectionTest {
         assertThrows(SsrfException.class, () -> service.validateUrl("http://my_api.localhost/x"));
     org.assertj.core.api.Assertions.assertThat(e.getMessage()).contains("루프백");
   }
+
+  // --- WD-1309: 십진 네 자리가 아닌 숫자 IPv4 표기는 해석 전에 거부 ---
+
+  /** 앞자리 0(8진)·16진·축약·단일 정수 표기는 curl/glibc 와 JDK 의 해석이 달라 SSRF 우회가 되므로 거부한다. */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "http://0177.0.0.1/",
+        "http://00177.0.0.1",
+        "http://0177.0.0.1:6010/api/v1/auth/me",
+        "http://010.0.0.1",
+        "http://0x7f.0.0.1",
+        "http://0x7f000001",
+        "http://127.1",
+        "http://2130706433",
+        "http://1.2.3.04",
+        "http://256.1.1.1",
+        "http://1.2.3.4.5",
+        "http://0177.0.0.1."
+      })
+  void validateUrl_nonCanonicalNumericIpv4_blocked(String url) {
+    SsrfException e = assertThrows(SsrfException.class, () -> service.validateUrl(url));
+    org.assertj.core.api.Assertions.assertThat(e.getMessage()).startsWith("IP 주소는 203.0.113.10 처럼");
+  }
+
+  @Test
+  void validateUrl_canonicalPublicIpv4_passes() {
+    assertDoesNotThrow(() -> service.validateUrl("http://8.8.8.8/"));
+  }
+
+  @Test
+  void validateUrl_canonicalLoopback_keepsLoopbackMessage() {
+    SsrfException e =
+        assertThrows(SsrfException.class, () -> service.validateUrl("http://127.0.0.1/"));
+    org.assertj.core.api.Assertions.assertThat(e.getMessage()).contains("루프백");
+  }
+
+  @Test
+  void validateUrl_unspecifiedAddress_stillBlocked() {
+    // 0.0.0.0 은 표준 표기라 비표준 IPv4 거부(WD-1309)가 아니라 기존 주소 검사 문구로 막혀야 한다.
+    SsrfException e =
+        assertThrows(SsrfException.class, () -> service.validateUrl("http://0.0.0.0"));
+    org.assertj.core.api.Assertions.assertThat(e.getMessage())
+        .doesNotContain("203.0.113.10 처럼")
+        .contains("0.0.0.0");
+  }
+
+  /** 도메인·표준 IPv4·IPv6 리터럴·빈 라벨은 비표준 숫자 IPv4 가 아니다 — 기존 해석·검사 경로로 그대로 간다. */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "1password.com",
+        "123.example.com",
+        "example.com",
+        "8.8.8.8",
+        "8.8.8.8.",
+        "0.0.0.0",
+        "[::1]",
+        "::1",
+        "[::ffff:127.0.0.1]",
+        "1..2.3"
+      })
+  void isNonCanonicalNumericIpv4_notNumericIpv4OrCanonical_false(String host) {
+    assertFalse(SsrfProtectionService.isNonCanonicalNumericIpv4(host));
+  }
 }
