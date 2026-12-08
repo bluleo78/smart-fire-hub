@@ -523,7 +523,7 @@ class ApiConnectionServiceTest extends IntegrationTestBase {
 
   @Test
   void testConnection_octalLoopbackUrl_rejected() {
-    // 저장 전 테스트도 같은 주소 검사로 막혀 거절되고 행은 남지 않는다(WD-1309)
+    // 저장 전 테스트도 같은 주소 검사로 막혀 거절된다(WD-1309) — 저장 전 테스트는 행을 만들지 않으므로 행 수는 보지 않는다.
     rejectOctalLoopback();
     CreateApiConnectionRequest req =
         new CreateApiConnectionRequest(
@@ -535,7 +535,6 @@ class ApiConnectionServiceTest extends IntegrationTestBase {
             "/api/v1/auth/me");
 
     assertNonCanonicalIpv4Rejected(() -> apiConnectionService.testConnectionPayload(req), false);
-    assertThat(storedRowCount()).isZero();
   }
 
   @Test

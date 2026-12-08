@@ -234,6 +234,16 @@ public final class RedirectFollower {
               ApiCallErrorMessages.redactUrl(target));
         }
 
+        // 비표준 숫자 IPv4 표기(WD-1309 리뷰 후속)는 리다이렉트 전용 문구로 먼저 거부한다 — 이 주소는 사용자가 적은 것이 아니라 호출한
+        // 서버가 Location 으로 보낸 것이라, validateUrl 의 「주소를 고쳐 적으라」 안내가 맞지 않는다. 막는 판정은 같다. http·https 일
+        // 때만 본다 — 다른 스킴은 validateUrl 의 스킴 오류가 진짜 원인이다.
+        String redirectHost = UrlAuthority.hostOrNull(target);
+        if (isHttpScheme(target)
+            && redirectHost != null
+            && SsrfProtectionService.isNonCanonicalNumericIpv4(redirectHost)) {
+          throw new SsrfException(
+              SsrfProtectionService.nonCanonicalIpv4RedirectMessage(redirectHost));
+        }
         // 따라가기 전에 대상 주소를 SSRF 검사한다(홉마다)
         req.ssrf().validateUrl(target.toString());
 
@@ -476,5 +486,11 @@ public final class RedirectFollower {
     if (sendAuth) {
       auth.applyHeaders(spec::header);
     }
+  }
+
+  /** http·https 주소인가(대소문자 무시) — 리다이렉트 전용 IPv4 문구를 낼지 정할 때 쓴다. */
+  private static boolean isHttpScheme(URI target) {
+    String scheme = target.getScheme();
+    return "http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme);
   }
 }

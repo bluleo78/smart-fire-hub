@@ -1505,6 +1505,51 @@ class ApiCallExecutorTest {
   }
 
   /**
+   * 리다이렉트 대상이 비표준 숫자 IPv4 표기(0177.0.0.1)면 리다이렉트 전용 문구로 즉시 실패한다(WD-1309 리뷰 후속) — 사용자가 적은 주소가 아니므로
+   * 「고쳐 적으라」는 입력용 문구가 나오면 안 된다. 다음 홉은 보내지 않는다.
+   */
+  @Test
+  void execute_redirectToNonCanonicalIpv4_failsWithRedirectMessage() {
+    // 최초 URL(WireMock)은 통과시키고, 그 밖의 주소가 validateUrl 까지 오면 테스트를 깨뜨린다 — 리다이렉트 대상은
+    // RedirectFollower 가 validateUrl 전에 먼저 거부해야 한다.
+    SsrfProtectionService skipAll =
+        new SsrfProtectionService() {
+          @Override
+          public void validateUrl(String url) {
+            if (!url.startsWith(baseUrl())) {
+              throw new AssertionError("리다이렉트 대상이 validateUrl 까지 가면 안 된다: " + url);
+            }
+          }
+        };
+    ApiCallExecutor redirectingExecutor =
+        new ApiCallExecutor(
+            skipAll,
+            jsonParser,
+            paginationHandler,
+            dataTableService,
+            dataTableRowService,
+            WebClient.builder(),
+            com.smartfirehub.support.PassThroughWriteLock.create(),
+            ALLOW_LOOPBACK_CONNECT);
+    wireMock.stubFor(
+        get(urlEqualTo("/api/redirect-octal"))
+            .willReturn(
+                aResponse().withStatus(302).withHeader("Location", "http://0177.0.0.1:1/meta")));
+
+    assertThatThrownBy(
+            () ->
+                redirectingExecutor.execute(
+                    retryConfig(baseUrl() + "/api/redirect-octal", 2, 5000),
+                    "t",
+                    null,
+                    "APPEND",
+                    null))
+        .isInstanceOf(SsrfException.class)
+        .hasMessage(SsrfProtectionService.nonCanonicalIpv4RedirectMessage("0177.0.0.1"));
+    wireMock.verify(1, getRequestedFor(urlEqualTo("/api/redirect-octal")));
+  }
+
+  /**
    * DNS 재바인딩(WD-613) — 사전 검사(validateUrl) 때는 공인 IP 였던 호스트가 접속 때 루프백으로 풀리면, 접속 시점 해석기가 막아 요청이 나가지 않고
    * 사전 검사와 같은 차단 문구의 SsrfException 으로 즉시 실패한다(재시도해 「N회 재시도 후 실패」 문구로 묻히지 않는다).
    */
