@@ -1,5 +1,6 @@
 import { Bot, Boxes, Mail, RotateCcw, Save, Settings, ShieldCheck, Tags } from 'lucide-react';
 import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 
 import { CardSectionHeading } from '@/components/CardSectionHeading';
@@ -50,6 +51,7 @@ import { CLAUDE_MODEL_OPTIONS, typeChangeConfirmDescription, withPreservedValue 
 import { extractApiError } from '../../lib/api-error';
 import { HOSTING_DECLARE_PERMISSION } from '../../lib/hosting-location';
 import { isDecimalSyntax, isIntegerSyntax } from '../../lib/settings-number';
+import { resolveTabParam } from '../../lib/tab-param';
 import { cn } from '../../lib/utils';
 import AiClassifySettingsTab from './AiClassifySettingsTab';
 import { AiCredentialFieldset, OpencodeModelField } from './AiCredentialFieldset';
@@ -286,6 +288,33 @@ function AdminSettingsPage() {
    * 열릴 때만 한다(`activate`) — 다른 탭 화면에서 요청을 만들지 않고, 로딩 게이트도 막지 않는다.
    */
   const classify = useAiClassifyForm();
+
+  /**
+   * 현재 탭은 주소(?tab=)가 유일한 원본이다(WD-1252) — useState 로 다시 들고 있지 않는다.
+   * 허용 목록에 없는 값(오타·권한 없는 security)은 기본 탭(ai)으로 "읽기만" 하고 주소는 고치지 않는다 —
+   * 권한 응답이 늦게 와 canSecurity 가 잠시 false 여도 ?tab=security 가 지워지지 않고, 응답이 오면 그 탭이 열린다.
+   */
+  const [searchParams, setSearchParams] = useSearchParams();
+  const validTabs = ['general', 'ai', 'ai-classify', 'email', 'embedding', ...(canSecurity ? ['security'] : [])];
+  const tab = resolveTabParam(searchParams.get('tab'), validTabs, 'ai');
+  const handleTabChange = (value: string) => {
+    // 기본 탭(ai)은 주소에서 뺀다. 다른 쿼리 키는 보존하고, 히스토리는 쌓지 않는다(replace).
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        if (value === 'ai') next.delete('tab');
+        else next.set('tab', value);
+        return next;
+      },
+      { replace: true },
+    );
+  };
+  // 분류 자격증명은 탭이 열릴 때만 조회한다(다른 탭에서 요청을 만들지 않게). 클릭뿐 아니라 주소로 바로 들어온
+  // 경우도 같은 경로로 처리하려고 탭 값에 반응시킨다 — activate 는 멱등이다.
+  const activateClassify = classify.activate;
+  useEffect(() => {
+    if (tab === 'ai-classify') activateClassify();
+  }, [tab, activateClassify]);
 
   /** 동작 설정 6키 — 테넌트 전용 평면 설정(파일 헤더 주석 참고). */
   const behavior = useSettingsOverrideForm<AIBehaviorForm>({
@@ -592,13 +621,7 @@ function AdminSettingsPage() {
         <PageHeading>설정</PageHeading>
       </div>
 
-      <Tabs
-        defaultValue="ai"
-        onValueChange={(v) => {
-          // 분류 자격증명은 탭이 처음 열릴 때만 조회한다(다른 탭에서 요청을 만들지 않게).
-          if (v === 'ai-classify') classify.activate();
-        }}
-      >
+      <Tabs value={tab} onValueChange={handleTabChange}>
         {/* overflow-x-auto만 주면 CSS 사양상 overflow-y가 visible→auto로 승격되어
             탭 콘텐츠가 고정 높이를 미세 초과할 때 유령 세로 스크롤바가 생긴다.
             가로 스크롤(좁은 화면 대응)은 유지하되 세로는 명시적으로 hidden 고정. */}

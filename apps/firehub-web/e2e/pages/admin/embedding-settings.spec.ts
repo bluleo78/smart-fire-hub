@@ -490,6 +490,9 @@ test.describe('임베딩 설정 탭', () => {
     await expect(page.locator('#ai-max-turns')).toBeVisible();
     // 임베딩 탭으로 돌아오면 입력이 살아 있다 — 탭 언마운트로 유실되지 않았다는 직접 증거.
     await page.getByRole('tab', { name: '임베딩' }).click();
+    // 탭이 주소(?tab=)로 바뀌므로(WD-1252) 전환이 끝난 뒤에 입력 칸을 본다 — 그 전에는 AI 탭의 「모델」 라벨이 먼저 잡혀
+    // toHaveValue 가 재시도 없이 "입력 칸이 아님"으로 실패한다.
+    await expect(page.getByRole('tab', { name: '임베딩' })).toHaveAttribute('aria-selected', 'true');
     await expect(page.getByLabel('모델')).toHaveValue('bge-m3-v2');
 
     await page.getByRole('navigation').getByRole('link', { name: '홈' }).click();

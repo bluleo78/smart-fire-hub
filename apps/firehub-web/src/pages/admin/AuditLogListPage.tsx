@@ -1,5 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 
 import { PageHeading } from '@/components/PageHeading';
 import { Badge } from '@/components/ui/badge';
@@ -40,6 +41,7 @@ import { useLastPageInfo } from '@/hooks/useLastPageInfo';
 import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { listLoadErrorProps } from '@/lib/api-error';
 import { formatDateTime, formatIpAddress } from '@/lib/formatters';
+import { parseNonNegativeInt } from '@/lib/pagination';
 import { MAX_SEARCH_QUERY_LENGTH } from '@/lib/validations/search-query';
 import type { AuditLogResponse } from '@/types/auditLog';
 
@@ -537,46 +539,99 @@ function AuditLogDetailDialog({
   );
 }
 
+/** 페이지 크기 선택지·기본값 — SimplePagination 의 크기 선택과 같은 값. 주소의 size 는 이 목록 안의 값만 받는다 */
+const PAGE_SIZE_OPTIONS = [10, 20, 50, 100];
+const DEFAULT_PAGE_SIZE = 20;
+
+/** patchParams 가 받는 값 — 키 이름이 곧 주소 쿼리 키다 */
+type AuditUrlPatch = Partial<
+  Record<'q' | 'userId' | 'action' | 'resource' | 'result' | 'from' | 'to' | 'page' | 'size', string | number>
+>;
+
+/**
+ * 주소의 날짜 값(YYYY-MM-DD)을 읽는다 — 형식이 틀리거나 달력에 없는 날짜(2026-13-40, 2026-02-30)는 ''(미지정).
+ * 잘못된 값이 toIsoDateTime 에서 Invalid Date 가 되어 toISOString 이 예외를 던지는 것을 막는다.
+ */
+function readDateParam(raw: string | null): string {
+  if (!raw || !/^\d{4}-\d{2}-\d{2}$/.test(raw)) return '';
+  const [y, m, d] = raw.split('-').map(Number);
+  const date = new Date(y, m - 1, d);
+  const valid = date.getFullYear() === y && date.getMonth() === m - 1 && date.getDate() === d;
+  return valid ? raw : '';
+}
+
+/** 주소 값이 허용 목록에 있으면 그대로, 없으면 ''(전체)로 읽는다 — 손으로 고친 주소가 서버에 이상한 값을 보내지 않게 */
+function readOptionParam(raw: string | null, options: readonly { value: string }[]): string {
+  return raw !== null && options.some((o) => o.value === raw) ? raw : '';
+}
+
 /** 감사 로그 목록 페이지 — 날짜 범위 필터 + 행 클릭 상세 보기 */
 export default function AuditLogListPage() {
-  const [search, setSearch] = useState('');
+  // WD-1252: 필터·기간·검색어·쪽·크기는 주소 쿼리(?q·userId·action·resource·result·from·to·page·size)를 단일 진실 소스로 둔다 —
+  // 새로고침·링크 공유·뒤로 가기에도 보던 조건이 남게(사용자 목록 WD-283 과 같은 규칙). 같은 값을 useState 로 다시 들지 않는다.
+  // 잘못된 주소 값은 기본값으로 "읽기만" 하고 주소를 고쳐 쓰지는 않는다(범위 밖 쪽 되돌림만 예외).
+  const [searchParams, setSearchParams] = useSearchParams();
+  /** 검색 입력칸은 주소 값에 바로 묶고(로컬 상태와 어긋나지 않게), 조회만 디바운스한다. 서버 상한(WD-1111)으로 자른다 */
+  const search = (searchParams.get('q') ?? '').slice(0, MAX_SEARCH_QUERY_LENGTH);
   const debouncedSearch = useDebounceValue(search, 300);
   /**
-   * 사용자 필터 (#89): 빈 문자열이면 전체, 숫자 문자열이면 해당 user_id 정확 일치.
+   * 사용자 필터 (#89): 빈 문자열이면 전체, 양의 정수 문자열이면 해당 user_id 정확 일치.
    * Select value는 string 만 허용하므로 number 변환은 API 호출 시 수행.
    */
-  const [userId, setUserId] = useState<string>('');
-  const [actionType, setActionType] = useState<string>('');
-  const [resource, setResource] = useState<string>('');
-  const [result, setResult] = useState<string>('');
-  /** 날짜 범위 필터: YYYY-MM-DD 형식으로 저장 */
-  const [startDate, setStartDate] = useState<string>('');
-  const [endDate, setEndDate] = useState<string>('');
-  const [page, setPage] = useState(0);
-  /** 페이지당 표시 건수: 사용자가 selector 로 변경 가능 (기본 20) */
-  const [pageSize, setPageSize] = useState(20);
+  const userIdRaw = searchParams.get('userId') ?? '';
+  const userId = /^[1-9]\d*$/.test(userIdRaw) ? userIdRaw : '';
+  // 목록에 없는 액션·리소스·결과 값은 '' (전체)로 읽는다
+  const actionType = readOptionParam(searchParams.get('action'), ACTION_TYPES);
+  const resource = readOptionParam(searchParams.get('resource'), RESOURCES);
+  const result = readOptionParam(searchParams.get('result'), RESULTS);
+  /** 날짜 범위 필터: YYYY-MM-DD 형식. 형식이 틀리거나 없는 날짜(2026-13-40)는 ''(미지정)로 읽는다 */
+  const startDate = readDateParam(searchParams.get('from'));
+  const endDate = readDateParam(searchParams.get('to'));
+  const page = parseNonNegativeInt(searchParams.get('page'), 0);
+  /** 페이지당 표시 건수: 허용 목록 밖 값은 기본 20 */
+  const sizeParsed = parseNonNegativeInt(searchParams.get('size'), DEFAULT_PAGE_SIZE);
+  const pageSize = PAGE_SIZE_OPTIONS.includes(sizeParsed) ? sizeParsed : DEFAULT_PAGE_SIZE;
+
+  /**
+   * 주소 쿼리 갱신 — 빈 값·첫 페이지(0)·기본 크기(20)는 키를 지워 주소를 깔끔히 두고, 기록을 쌓지 않게 replace 한다.
+   * 바탕은 지금 주소창(window.location.search)이다 — setSearchParams 의 prev 는 마지막 "렌더" 시점 값이라, 다시 그려지기 전에
+   * 연달아 쓰면(종료일 → 시작일 입력 등) 앞선 변경을 잃는다. 라우터는 history 를 곧바로 바꾸므로 주소창은 늘 마지막 쓰기를 담는다.
+   */
+  const patchParams = useCallback(
+    (patch: AuditUrlPatch) => {
+      const next = new URLSearchParams(window.location.search);
+      for (const [key, value] of Object.entries(patch)) {
+        const isDefault = value === '' || (key === 'page' && value === 0) || (key === 'size' && value === DEFAULT_PAGE_SIZE);
+        if (isDefault) next.delete(key);
+        else next.set(key, String(value));
+      }
+      setSearchParams(next, { replace: true });
+    },
+    [setSearchParams],
+  );
+  const setPage = (next: number) => patchParams({ page: next });
 
   /** 상세 보기 다이얼로그 상태 */
   const [selectedLog, setSelectedLog] = useState<AuditLogResponse | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
 
+  // 사용자 조회 권한(user:read) — 드롭다운 노출·옵션 로드뿐 아니라 주소의 userId 필터 적용 여부도 결정한다.
+  const { permissions } = useMyPermissions();
+  const canReadUsers = permissions.has('user:read');
+  // WD-1252: 사용자 필터 드롭다운은 user:read 가 있어야 보인다. 권한 없는 사람이 공유받은 `?userId=5` 주소를 열면
+  // 필터가 API 에만 걸리고 화면엔 보이지 않아 풀 수도 없으므로, 권한이 없으면 주소 값을 "적용하지 않는 것"으로 읽는다(주소는 고쳐 쓰지 않음).
+  const effectiveUserId = canReadUsers ? userId : '';
+
   // WD-15: 결과에 실제로 반영된 조건 기준 — 검색어는 디바운스된 값으로 본다(입력 중 300ms 동안 문구가 앞서가지 않게).
-  const hasAnyFilter = Boolean(debouncedSearch || userId || actionType || resource || result || startDate || endDate);
+  const hasAnyFilter = Boolean(debouncedSearch || effectiveUserId || actionType || resource || result || startDate || endDate);
   /** 모든 필터를 비우고 첫 페이지로 — 빈 결과의 "필터 초기화" 가 쓴다. 입력 중인 원본 검색어도 지운다. */
   const resetAllFilters = () => {
-    setSearch('');
-    setUserId('');
-    setActionType('');
-    setResource('');
-    setResult('');
-    setStartDate('');
-    setEndDate('');
-    setPage(0);
+    patchParams({ q: '', userId: '', action: '', resource: '', result: '', from: '', to: '', page: 0 });
   };
 
+  /** 검색어 변경 — 첫 쪽으로 되돌린다 */
   const handleSearchChange = (value: string) => {
-    setSearch(value);
-    setPage(0);
+    patchParams({ q: value, page: 0 });
   };
 
   /**
@@ -590,7 +645,7 @@ export default function AuditLogListPage() {
   const auditParams = {
     search: debouncedSearch || undefined,
     // userId 필터 (#89): "all"/'' → undefined, 숫자 문자열은 number 변환
-    userId: userId ? Number(userId) : undefined,
+    userId: effectiveUserId ? Number(effectiveUserId) : undefined,
     actionType: actionType || undefined,
     resource: resource || undefined,
     result: result || undefined,
@@ -633,11 +688,9 @@ export default function AuditLogListPage() {
     // 곧바로 새 총 건수를 다시 읽게 한다(캐시가 남아 있으면 자리표시자 대신 낡은 값이 나온다).
     // 키 전체를 지우는 것은 의도적이다 — 줄어든 뒤라면 이전에 본 쪽·필터 조합은 무엇이든 줄어들기 전 값이다.
     queryClient.removeQueries({ queryKey: ['auditLogs'] });
-    // 되돌리는 setPage 는 관찰한 결과(범위 밖 쪽)에 맞춰 화면의 쪽 상태를 바로잡는 것 — 외부 시스템 동기화가 아니라
-    // 같은 화면 안의 파생 상태 교정이라 cascading render 규칙의 예외로 둔다(사용자 목록·데이터셋 목록도 같은 되돌림).
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setPage(Math.max(logs.totalPages - 1, 0));
-  }, [pageOutOfRange, logs, queryClient]);
+    // 범위 밖 쪽을 마지막 유효 쪽으로 바로잡는다 — 주소의 page 키를 고쳐 쓴다(사용자 목록·데이터셋 목록도 같은 되돌림).
+    patchParams({ page: Math.max(logs.totalPages - 1, 0) });
+  }, [pageOutOfRange, logs, queryClient, patchParams]);
 
   /**
    * 표를 스켈레톤으로 그려야 하는 때.
@@ -655,19 +708,16 @@ export default function AuditLogListPage() {
    *   없으면 필터 자체를 숨긴다(고를 사용자가 없는 드롭다운은 쓸모가 없고, 확실히 403 일 요청도 보내지 않는다).
    * - 한 페이지당 100명까지 노출. 더 많은 사용자가 있으면 향후 검색 가능한 Combobox로 확장 고려.
    */
-  const { permissions } = useMyPermissions();
-  const canReadUsers = permissions.has('user:read');
   const { data: usersPage } = useUsers({ size: 100 }, { enabled: canReadUsers });
 
-  const handleFilterChange = (setter: (v: string) => void) => (value: string) => {
-    setter(value === 'all' ? '' : value);
-    setPage(0);
+  /** 드롭다운 필터 변경 — 'all' 은 미지정('')으로 바꾸고 첫 쪽으로 되돌린다 */
+  const handleFilterChange = (key: 'userId' | 'action' | 'resource' | 'result') => (value: string) => {
+    patchParams({ [key]: value === 'all' ? '' : value, page: 0 });
   };
 
-  /** 날짜 필터 변경 시 페이지 리셋 */
-  const handleDateChange = (setter: (v: string) => void) => (e: React.ChangeEvent<HTMLInputElement>) => {
-    setter(e.target.value);
-    setPage(0);
+  /** 날짜 필터 변경 시 첫 쪽으로 되돌린다 */
+  const handleDateChange = (key: 'from' | 'to') => (e: React.ChangeEvent<HTMLInputElement>) => {
+    patchParams({ [key]: e.target.value, page: 0 });
   };
 
   /** 행 클릭 → 상세 보기 다이얼로그 열기 */
@@ -696,12 +746,16 @@ export default function AuditLogListPage() {
           - aria-label로 스크린리더 사용자가 필터 의도를 알 수 있도록 한다.
         */}
         {canReadUsers && (
-          <Select value={userId || 'all'} onValueChange={handleFilterChange(setUserId)}>
+          <Select value={userId || 'all'} onValueChange={handleFilterChange('userId')}>
             <SelectTrigger className="w-[180px]" aria-label="사용자 필터">
               <SelectValue placeholder="전체 사용자" />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">전체 사용자</SelectItem>
+              {/* 주소의 userId 가 불러온 목록(최대 100명) 밖이면 빈 칸 대신 「사용자 #<id>」로 보여 걸린 필터를 알 수 있게 한다 */}
+              {userId && usersPage && !usersPage.content.some((u) => String(u.id) === userId) && (
+                <SelectItem value={userId}>사용자 #{userId}</SelectItem>
+              )}
               {usersPage?.content.map((u) => (
                 <SelectItem key={u.id} value={String(u.id)}>
                   {escapeInvisibleInText(u.name)} ({escapeInvisibleInText(u.username)})
@@ -711,7 +765,7 @@ export default function AuditLogListPage() {
           </Select>
         )}
 
-        <Select value={actionType || 'all'} onValueChange={handleFilterChange(setActionType)}>
+        <Select value={actionType || 'all'} onValueChange={handleFilterChange('action')}>
           {/* 폭 180px — '감사 등급 데이터 접근' 같은 긴 라벨이 잘리지 않게. 그래도 잘리면 title 로 전체 라벨을 보인다 */}
           <SelectTrigger className="w-[180px]" aria-label="액션 유형 필터">
             <SelectValue placeholder="액션 유형" title={actionType ? formatAuditAction(actionType) : '전체 액션'} />
@@ -729,7 +783,7 @@ export default function AuditLogListPage() {
           </SelectContent>
         </Select>
 
-        <Select value={resource || 'all'} onValueChange={handleFilterChange(setResource)}>
+        <Select value={resource || 'all'} onValueChange={handleFilterChange('resource')}>
           <SelectTrigger className="w-[140px]" aria-label="리소스 필터">
             <SelectValue placeholder="리소스" />
           </SelectTrigger>
@@ -741,7 +795,7 @@ export default function AuditLogListPage() {
           </SelectContent>
         </Select>
 
-        <Select value={result || 'all'} onValueChange={handleFilterChange(setResult)}>
+        <Select value={result || 'all'} onValueChange={handleFilterChange('result')}>
           <SelectTrigger className="w-[120px]" aria-label="결과 필터">
             <SelectValue placeholder="결과" />
           </SelectTrigger>
@@ -767,7 +821,7 @@ export default function AuditLogListPage() {
             className="w-[150px]"
             value={startDate}
             max={endDate || undefined}
-            onChange={handleDateChange(setStartDate)}
+            onChange={handleDateChange('from')}
           />
           <span className="text-muted-foreground text-sm">~</span>
           <Input
@@ -776,7 +830,7 @@ export default function AuditLogListPage() {
             className="w-[150px]"
             value={endDate}
             min={startDate || undefined}
-            onChange={handleDateChange(setEndDate)}
+            onChange={handleDateChange('to')}
           />
         </div>
       </div>
@@ -898,10 +952,7 @@ export default function AuditLogListPage() {
           onPageChange={setPage}
           totalElements={totalElements}
           pageSize={pageSize}
-          onPageSizeChange={(size) => {
-            setPageSize(size);
-            setPage(0);
-          }}
+          onPageSizeChange={(size) => patchParams({ size, page: 0 })}
         />
       )}
 
