@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test';
 
+import { ROW_NAVIGATE_DELAY_MS } from '../src/lib/row-click';
 import { createTenant } from './factories/platform.factory';
 import { mockApi } from './fixtures/api-mock';
 import { expect, loginAs, test } from './fixtures/auth.fixture';
@@ -297,6 +298,91 @@ test.describe('테넌트 목록', () => {
 
     await page.getByRole('cell', { name: 'nambu', exact: true }).click();
     await expect(page).toHaveURL(/\/tenants\/2$/);
+  });
+
+  // WD-1294: 더블·트리플 클릭의 첫 클릭이 상세 이동을 시작해 단어를 고르려는 사용자가 튕기던 결함.
+  test('칸 글자를 더블클릭하면 단어가 골라지고 상세로 이동하지 않는다 (WD-1294)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/tenants', TENANTS);
+    await mockApi(page, 'GET', '/api/platform/tenants/2', TENANTS[1]);
+    await mockApi(page, 'GET', '/api/platform/tenants/2/members', []);
+    await page.goto('/tenants');
+
+    await page.getByRole('cell', { name: 'nambu', exact: true }).dblclick({ position: { x: 8, y: 8 } }); // 칸 가운데는 글자 밖 빈 곳일 수 있어 글자 위를 누른다
+    await page.waitForTimeout(ROW_NAVIGATE_DELAY_MS + 200); // 지연 이동이 울릴 만큼 기다려도 이동하지 않아야 한다
+
+    await expect(page).toHaveURL(/\/tenants$/);
+    expect(await page.evaluate(() => window.getSelection()?.toString().trim())).toBe('nambu');
+  });
+
+  test('칸 글자를 트리플클릭해도 상세로 이동하지 않고 선택이 남는다 (WD-1294)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/tenants', TENANTS);
+    await mockApi(page, 'GET', '/api/platform/tenants/2', TENANTS[1]);
+    await mockApi(page, 'GET', '/api/platform/tenants/2/members', []);
+    await page.goto('/tenants');
+
+    await page.getByRole('cell', { name: 'nambu', exact: true }).click({ clickCount: 3 });
+    await page.waitForTimeout(ROW_NAVIGATE_DELAY_MS + 200); // 지연 이동이 울릴 만큼 기다려도 이동하지 않아야 한다
+
+    await expect(page).toHaveURL(/\/tenants$/);
+    expect(await page.evaluate(() => window.getSelection()?.toString().trim())).not.toBe('');
+  });
+
+  // WD-1294 리뷰: 미룬 같은 탭 이동은 행 onClick 밖의 동작에도 취소돼야 엉뚱한 테넌트로 가지 않는다.
+  async function openList(page: Page) {
+    await mockApi(page, 'GET', '/api/platform/tenants', TENANTS);
+    await mockApi(page, 'GET', '/api/platform/tenants/1', TENANTS[0]);
+    await mockApi(page, 'GET', '/api/platform/tenants/1/members', []);
+    await mockApi(page, 'GET', '/api/platform/tenants/2', TENANTS[1]);
+    await mockApi(page, 'GET', '/api/platform/tenants/2/members', []);
+    await page.goto('/tenants');
+  }
+
+  test('행을 누른 직후 다른 행의 이름 링크를 누르면 링크 쪽 상세에 머문다 (WD-1294)', async ({ authenticatedPage: page }) => {
+    await openList(page);
+
+    await page.getByRole('cell', { name: 'nambu', exact: true }).click();
+    await page.getByRole('link', { name: '한빛소방서', exact: true }).click();
+    await expect(page).toHaveURL(/\/tenants\/1$/);
+    await page.waitForTimeout(ROW_NAVIGATE_DELAY_MS + 200); // 미룬 이동이 남아 있으면 여기서 /tenants/2 로 옮겨진다
+
+    await expect(page).toHaveURL(/\/tenants\/1$/);
+  });
+
+  test('행을 누른 직후 가운데 클릭하면 새 탭만 열리고 지금 탭은 목록에 머문다 (WD-1294)', async ({ authenticatedPage: page }) => {
+    await openList(page);
+
+    await page.getByRole('cell', { name: 'nambu', exact: true }).click();
+    const popup = page.context().waitForEvent('page');
+    await page.getByRole('cell', { name: 'hanbit', exact: true }).click({ button: 'middle' });
+    await popup;
+    await page.waitForTimeout(ROW_NAVIGATE_DELAY_MS + 200);
+
+    await expect(page).toHaveURL(/\/tenants$/);
+  });
+
+  test('행을 누른 직후 검색어를 바꾸면 옛 행 상세로 이동하지 않는다 (WD-1294)', async ({ authenticatedPage: page }) => {
+    await openList(page);
+
+    await page.getByRole('cell', { name: 'nambu', exact: true }).click();
+    await page.getByPlaceholder('이름 또는 식별자로 검색...').fill('han');
+    await page.waitForTimeout(ROW_NAVIGATE_DELAY_MS + 200);
+
+    await expect(page).toHaveURL(/\/tenants$/);
+    await expect(tenantLinks(page)).toHaveCount(1);
+  });
+
+  test('행을 누른 직후 상태 필터를 바꾸면 옛 행 상세로 이동하지 않는다 (WD-1294)', async ({ authenticatedPage: page }) => {
+    // 드롭다운 조작이 이동 지연(500ms)보다 오래 걸려 실제 시간으로는 이동이 먼저 울린다 — 가짜 시계를 멈춰 두고 조작을 마친 뒤 지연만큼 흘린다.
+    await page.clock.install();
+    await openList(page);
+    await expect(tenantLinks(page)).toHaveCount(TENANTS.length); // 목록이 그려진 뒤에 시계를 멈춘다
+    await page.clock.pauseAt(new Date(Date.now() + 60_000));
+    await page.getByRole('cell', { name: 'nambu', exact: true }).click();
+    await page.getByLabel('상태 필터').click();
+    await page.getByRole('option', { name: '활성' }).click();
+    await page.clock.runFor(ROW_NAVIGATE_DELAY_MS + 200);
+
+    await expect(page).toHaveURL(/\/tenants$/);
   });
 
   test('빈 목록은 전용 문구를 보여준다', async ({ authenticatedPage: page }) => {

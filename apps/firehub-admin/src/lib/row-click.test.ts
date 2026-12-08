@@ -7,6 +7,29 @@ function ev(over: Partial<RowClickEvent> = {}): RowClickEvent {
   return { button: 0, ctrlKey: false, metaKey: false, shiftKey: false, ...over };
 }
 
+// WD-1294: 더블·트리플 클릭의 두 번째 이후 클릭(detail >= 2)은 글자 선택 동작이라 이동하지 않는다.
+describe('classifyRowClick detail (WD-1294)', () => {
+  it('detail 2(더블클릭) → ignore', () => {
+    expect(classifyRowClick(ev({ detail: 2 }), '', false)).toBe('ignore');
+  });
+
+  it('detail 3(트리플클릭) → ignore', () => {
+    expect(classifyRowClick(ev({ detail: 3 }), '', false)).toBe('ignore');
+  });
+
+  it('detail 1 → navigate', () => {
+    expect(classifyRowClick(ev({ detail: 1 }), '', false)).toBe('navigate');
+  });
+
+  it('detail 생략 → navigate', () => {
+    expect(classifyRowClick(ev(), '', false)).toBe('navigate');
+  });
+
+  it('detail 2 + Ctrl(비Apple) → new-tab (수정키 우선)', () => {
+    expect(classifyRowClick(ev({ detail: 2, ctrlKey: true }), '', false)).toBe('new-tab');
+  });
+});
+
 describe('classifyRowClick', () => {
   it('왼쪽 일반 클릭 + 선택 없음 → navigate', () => {
     expect(classifyRowClick(ev(), '', false)).toBe('navigate');

@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 
 import { tenantsApi } from '@/api/tenants';
@@ -31,7 +31,7 @@ import { useAuth } from '@/hooks/useAuth';
 import { useDebounceValue } from '@/hooks/useDebounceValue';
 import { formatDateOnly } from '@/lib/formatters';
 import { isForbidden } from '@/lib/http-errors';
-import { classifyRowClick, type RowClickAction } from '@/lib/row-click';
+import { classifyRowClick, ROW_NAVIGATE_DELAY_MS, type RowClickAction } from '@/lib/row-click';
 
 const PAGE_SIZE = 20;
 
@@ -63,14 +63,37 @@ export default function TenantListPage() {
   const [status, setStatus] = useState('ALL');
   const [page, setPage] = useState(0);
 
+  // 같은 탭 이동을 미루는 타이머(WD-1294). 더블·트리플 클릭이 이어지면 취소해야 하므로 ref 로 쥔다.
+  const pendingNavRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelPendingNav = () => {
+    if (pendingNavRef.current !== null) {
+      clearTimeout(pendingNavRef.current);
+      pendingNavRef.current = null;
+    }
+  };
+  // 언마운트 뒤에 늦게 navigate 되지 않게 정리한다.
+  useEffect(() => cancelPendingNav, []);
+  // 미룬 이동이 걸려 있는 사이 검색·상태 필터·페이지가 바뀌면 보이는 목록이 달라졌으니 옛 행 상세로 튀지 않게 취소한다(WD-1294 리뷰).
+  useEffect(() => {
+    cancelPendingNav();
+  }, [search, status, page]);
+
   /**
    * 행 클릭 분류 결과를 실행한다.
    * 행 전체 onClick 이 글자 선택(복사)과 Ctrl/Cmd/Shift·가운데 클릭(새 탭 열기)을 가로채지 않도록,
    * 같은 탭 이동은 'navigate' 일 때만 하고 새 탭은 'new-tab' 일 때만 연다. 'ignore' 는 아무것도 하지 않는다.
    */
   const openTenant = (action: RowClickAction, id: number) => {
-    if (action === 'navigate') navigate(tenantPath(id));
-    else if (action === 'new-tab') window.open(tenantPath(id), '_blank', 'noopener');
+    if (action === 'navigate') {
+      // 더블·트리플 클릭의 첫 click 도 detail 1 이라 바로 이동하면 단어를 고르려는 사용자가 튕긴다(WD-1294).
+      // 그래서 이동을 잠깐 미루고, 뒤따르는 click(detail >= 2)이 오면 onClick 첫머리의 cancelPendingNav 가 취소한다.
+      // 타이머가 울릴 때 글자가 골라져 있으면(드래그 직후 등) 이동하지 않는다.
+      pendingNavRef.current = setTimeout(() => {
+        pendingNavRef.current = null;
+        if ((window.getSelection()?.toString().trim() ?? '') !== '') return;
+        navigate(tenantPath(id));
+      }, ROW_NAVIGATE_DELAY_MS);
+    } else if (action === 'new-tab') window.open(tenantPath(id), '_blank', 'noopener');
   };
 
   const { data, isLoading, isError, error } = useQuery({
@@ -192,6 +215,8 @@ export default function TenantListPage() {
                   // 동작(새 탭·같은 탭 이동)을 가로채거나 이중으로 열지 않게 하기 위해서다.
                   onClick={(e) => {
                     if (isInsideLink(e)) return;
+                    // 연속 클릭이면 앞 클릭이 걸어 둔 지연 이동을 먼저 취소한다(WD-1294).
+                    cancelPendingNav();
                     openTenant(classifyRowClick(e, window.getSelection()?.toString() ?? ''), t.id);
                   }}
                   // 가운데 버튼 자동 스크롤(커서)은 mousedown 에서 시작하므로 여기서 막아야 한다. 링크 안은 제외.
@@ -201,6 +226,8 @@ export default function TenantListPage() {
                   // 가운데 클릭은 브라우저가 click 이 아니라 auxclick 으로 쏜다 — 새 탭 열기를 여기서 받는다.
                   // (자동 스크롤 방지는 mousedown 에서 한다. 여기 preventDefault 는 auxclick 기본 동작 방지용.)
                   onAuxClick={(e) => {
+                    // 앞 클릭이 미룬 같은 탭 이동이 가운데 클릭(새 탭)과 겹쳐 지금 탭까지 옮기지 않게 취소한다(WD-1294 리뷰).
+                    cancelPendingNav();
                     if (e.button !== 1 || isInsideLink(e)) return;
                     e.preventDefault();
                     openTenant(classifyRowClick(e, ''), t.id);
@@ -210,7 +237,11 @@ export default function TenantListPage() {
                     {/* 링크 클릭이 행 onClick 으로 번져 navigate 가 두 번 호출되지 않게 막는다. */}
                     <Link
                       to={`/tenants/${t.id}`}
-                      onClick={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        // 앞 행 클릭이 미룬 이동이 링크로 간 뒤 다시 옮겨 놓지 않게 취소한다(WD-1294 리뷰).
+                        cancelPendingNav();
+                        e.stopPropagation();
+                      }}
                       className="font-medium rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       {t.name}
