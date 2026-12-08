@@ -5,7 +5,7 @@
  * 무엇을: 실제 vite 운영 빌드를 한 번 돌려, 첫 진입(index.html)이 무거운 라이브러리 청크
  *         (vendor-xyflow·vendor-markdown·vendor-codemirror·vendor-maplibre)를 preload·정적 import 하지 않는지,
  *         React 본체가 vendor-react 에 있는지 검증한다.
- * 왜: manualChunks 객체 형식은 의존 모듈까지 끌어와 React 가 라이브러리 청크로 들어가, 진입이 그 청크들을
+ * 왜: React 계열을 vendor-react 로 고정하지 않으면 React 가 라이브러리 청크 안에 들어가, 진입이 그 청크들을
  *     정적으로 import 했다. 청크 관계는 빌드 manifest(진입의 정적 import 그래프)로 본다 — 압축된 코드 문자열에 기대지 않게.
  */
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
@@ -39,6 +39,7 @@ interface BuildResult {
 
 let outDir: string | undefined
 let savedE2E: string | undefined
+let savedNodeEnv: string | undefined
 let cached: Promise<BuildResult> | undefined
 
 /** 진입부터 manifest 의 imports(정적 import)를 따라가 닿는 청크 파일을 모은다 */
@@ -61,6 +62,9 @@ function buildOnce(): Promise<BuildResult> {
       // E2E 플래그가 켜져 있으면 운영 빌드와 달라지므로 끈다(afterAll 에서 되돌린다)
       savedE2E = process.env.E2E
       delete process.env.E2E
+      // vitest 는 NODE_ENV=test 를 켠다 — 운영 빌드와 같은 결과(React 운영 번들 선택 등)를 보려고 production 으로 둔다
+      savedNodeEnv = process.env.NODE_ENV
+      process.env.NODE_ENV = 'production'
       outDir = mkdtempSync(path.join(tmpdir(), 'firehub-web-build-'))
       const dir = outDir
       await build({
@@ -90,6 +94,9 @@ function buildOnce(): Promise<BuildResult> {
 afterAll(() => {
   if (outDir) rmSync(outDir, { recursive: true, force: true })
   if (savedE2E !== undefined) process.env.E2E = savedE2E
+  // 빌드 전 값으로 되돌린다(원래 없었으면 지운다)
+  if (savedNodeEnv === undefined) delete process.env.NODE_ENV
+  else process.env.NODE_ENV = savedNodeEnv
 })
 
 describe('운영 빌드 vendor 청크', { timeout: BUILD_TIMEOUT }, () => {
