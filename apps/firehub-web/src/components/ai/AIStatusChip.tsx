@@ -578,6 +578,7 @@ export function AIStatusChip() {
               }
             >
               <AINotificationPanel
+                anchorRef={bellButtonRef}
                 onClose={handleCloseNotificationPanel}
                 onAskAI={(content) => {
                   setShowNotificationPanel(false);
