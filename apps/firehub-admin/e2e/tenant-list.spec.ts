@@ -68,6 +68,21 @@ test.describe('테넌트 목록', () => {
     await expect(page.getByRole('cell', { name: '남부지사', exact: true })).toBeVisible();
   });
 
+  test('검색어 지우기(X)를 누르면 입력이 비고 초점이 검색 입력에 남는다 (WD-1272)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/tenants', TENANTS);
+    await page.goto('/tenants');
+
+    const input = page.getByPlaceholder('이름 또는 식별자로 검색...');
+    await input.fill('nambu');
+    // 키보드 사용자처럼 X 버튼에 초점을 두고 Enter 로 누른다 — X 가 사라져도 초점이 body 로 떨어지면 안 된다.
+    await page.getByRole('button', { name: '검색어 지우기' }).focus();
+    await page.keyboard.press('Enter');
+
+    await expect(input).toHaveValue('');
+    await expect(page.getByRole('button', { name: '검색어 지우기' })).toHaveCount(0);
+    await expect(input).toBeFocused();
+  });
+
   test('검색 결과가 0건이면 검색 빈 상태와 초기화 버튼이 나온다', async ({ authenticatedPage: page }) => {
     await mockApi(page, 'GET', '/api/platform/tenants', TENANTS);
     await page.goto('/tenants');
@@ -106,6 +121,7 @@ test.describe('테넌트 목록', () => {
     await page.getByRole('button', { name: '필터 초기화' }).click();
     await expect(tenantLinks(page)).toHaveCount(1);
     await expect(page.getByLabel('상태 필터')).toHaveText('전체');
+    await expect(page.getByLabel('상태 필터')).toBeFocused(); // WD-1272
   });
 
   test('검색어와 상태 필터가 함께 걸린 0건도 필터 초기화로 둘 다 되돌린다 (WD-318)', async ({ authenticatedPage: page }) => {
@@ -123,6 +139,7 @@ test.describe('테넌트 목록', () => {
     await page.getByRole('button', { name: '필터 초기화' }).click();
     await expect(tenantLinks(page)).toHaveCount(2);
     await expect(page.getByPlaceholder('이름 또는 식별자로 검색...')).toHaveValue('');
+    await expect(page.getByLabel('상태 필터')).toBeFocused(); // WD-1272
   });
 
   test('데이터 행은 표의 행으로 읽히고 버튼이 아니다 (WD-1271)', async ({ authenticatedPage: page }) => {

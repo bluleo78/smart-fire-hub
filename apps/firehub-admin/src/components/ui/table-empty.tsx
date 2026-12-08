@@ -1,6 +1,7 @@
 // 출처: apps/firehub-web/src/components/ui/table-empty.tsx 에서 복사(P7-c2a, R-2).
 // 공유 패키지로 추출하지 않는 것이 확정 결정이다. 원본을 고칠 일이 생기면 양쪽을 함께 본다.
 // WD-1270: 웹 WD-985 의 「검색 초기화 뒤 초점 복원」(SearchResetProps·ResetButton)만 따라잡았다 — 그 외 웹 전용 기능은 가져오지 않는다.
+// WD-1272: 「필터 초기화」 버튼(FilterResetProps)은 콘솔에만 있다 — 웹 원본에는 없다.
 import { SearchX } from 'lucide-react';
 import { type ReactNode, type RefObject, useEffect, useState } from 'react';
 
@@ -72,7 +73,21 @@ export type SearchResetProps =
       resetFocusRef: RefObject<HTMLElement | null>;
     };
 
-type TableEmptyRowProps = SearchResetProps & {
+/**
+ * 「필터 초기화」 버튼과 그 뒤 초점 대상도 같은 이유로 함께 넘긴다 (WD-1272).
+ * 화면마다 emptyAction 으로 버튼을 직접 그리면 초점 복원을 빠뜨리기 쉬워(테넌트·감사 로그가 그랬다),
+ * 빈 행이 버튼을 그리고 누른 뒤 초점을 filterResetFocusRef 로 옮긴다.
+ */
+export type FilterResetProps =
+  | { onResetFilters?: undefined; filterResetFocusRef?: undefined }
+  | {
+      /** 필터 전체 초기화 콜백 — 제공 시 메시지 아래에 "필터 초기화" 버튼 노출 */
+      onResetFilters: (() => void) | undefined;
+      /** 「필터 초기화」 뒤 초점을 받을 필터 컨트롤의 ref */
+      filterResetFocusRef: RefObject<HTMLElement | null>;
+    };
+
+type TableEmptyRowProps = SearchResetProps & FilterResetProps & {
   colSpan: number;
   /** 데이터가 절대값 0건일 때 노출할 메시지 (기본: "데이터가 없습니다.") */
   message?: string;
@@ -87,7 +102,7 @@ type TableEmptyRowProps = SearchResetProps & {
   announceKey?: string;
 };
 
-/** 초기화 버튼 — 먼저 검색어를 되돌린 뒤, 그다음 초점을 검색 입력으로 옮긴다(WD-1270). 이 행이 사라져도 초점이 body 로 떨어지지 않게 한다 */
+/** 초기화 버튼 — 먼저 검색어(또는 필터)를 되돌린 뒤, 그다음 초점을 입력으로 옮긴다(WD-1270·WD-1272). 이 행이 사라져도 초점이 body 로 떨어지지 않게 한다 */
 function ResetButton({
   label,
   onReset,
@@ -116,7 +131,7 @@ function ResetButton({
  * 테이블 빈 상태 행.
  *
  * - searchKeyword가 있으면 검색 결과 0건 UI ("'<keyword>'에 대한 결과가 없습니다." + "검색 초기화" 버튼)
- * - 그 외에는 기본 메시지 (+ emptyAction CTA)
+ * - 그 외에는 기본 메시지 (+ "필터 초기화" 버튼 + emptyAction CTA)
  */
 export function TableEmptyRow({
   colSpan,
@@ -124,6 +139,8 @@ export function TableEmptyRow({
   searchKeyword,
   onResetSearch,
   resetFocusRef,
+  onResetFilters,
+  filterResetFocusRef,
   emptyAction,
   announceKey,
 }: TableEmptyRowProps) {
@@ -150,6 +167,9 @@ export function TableEmptyRow({
           </DelayedStatus>
           {isSearchEmpty && onResetSearch && (
             <ResetButton label="검색 초기화" onReset={onResetSearch} focusRef={resetFocusRef} />
+          )}
+          {!isSearchEmpty && onResetFilters && (
+            <ResetButton label="필터 초기화" onReset={onResetFilters} focusRef={filterResetFocusRef} />
           )}
           {!isSearchEmpty && emptyAction}
         </div>

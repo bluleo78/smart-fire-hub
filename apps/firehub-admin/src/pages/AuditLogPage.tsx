@@ -1,10 +1,9 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 
 import { auditLogsApi } from '@/api/audit-logs';
 import { PermissionDeniedBanner } from '@/components/PermissionDeniedBanner';
 import { TableErrorRow } from '@/components/TableErrorRow';
-import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -104,6 +103,8 @@ export default function AuditLogPage() {
   const targetId = useId();
   const fromId = useId();
   const toId = useId();
+  // 「필터 초기화」는 누르면 사라지므로(WD-1272) 초점을 돌려줄 첫 필터 입력(행위자)을 쥔다.
+  const actorInputRef = useRef<HTMLInputElement>(null);
   const [actor, setActor] = useState('');
   const [target, setTarget] = useState('');
   const [actionType, setActionType] = useState(ALL);
@@ -188,7 +189,7 @@ export default function AuditLogPage() {
       <div className="flex flex-wrap items-end gap-3">
         <div className="space-y-1">
           <Label htmlFor={actorId}>행위자</Label>
-          <Input id={actorId} className="w-48" placeholder="아이디 일부" maxLength={MAX_AUDIT_SEARCH_LENGTH} value={actor} onChange={(e) => setActor(e.target.value)} />
+          <Input ref={actorInputRef} id={actorId} className="w-48" placeholder="아이디 일부" maxLength={MAX_AUDIT_SEARCH_LENGTH} value={actor} onChange={(e) => setActor(e.target.value)} />
         </div>
         <div className="space-y-1">
           <Label htmlFor={targetId}>대상</Label>
@@ -282,13 +283,9 @@ export default function AuditLogPage() {
                 message={hasFilter ? '조건에 맞는 감사 로그가 없습니다.' : '감사 로그가 없습니다.'}
                 // 0건인 채 필터만 바뀌어도 같은 문구를 다시 낭독한다 — 새 필터의 응답이 온 뒤에만(WD-1269)
                 announceKey={announcedKey}
-                emptyAction={
-                  hasFilter ? (
-                    <Button variant="outline" size="sm" onClick={resetFilters}>
-                      필터 초기화
-                    </Button>
-                  ) : undefined
-                }
+                // 「필터 초기화」 뒤 초점은 첫 필터(행위자) 입력으로 — 누른 버튼이 사라져 body 로 떨어지지 않게(WD-1272).
+                onResetFilters={hasFilter ? resetFilters : undefined}
+                filterResetFocusRef={actorInputRef}
               />
             )}
           </TableBody>

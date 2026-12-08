@@ -50,6 +50,8 @@ export default function TenantListPage() {
   const [search, setSearch] = useState('');
   // 「검색 초기화」 버튼은 누르면 사라지므로(WD-1270), 초점을 검색 입력으로 되돌릴 대상으로 ref 를 둔다.
   const searchInputRef = useRef<HTMLInputElement>(null);
+  // 「필터 초기화」 버튼도 누르면 사라지므로(WD-1272), 이 버튼이 나타난 원인인 상태 필터로 초점을 돌려줄 ref.
+  const statusFilterRef = useRef<HTMLButtonElement>(null);
   const debouncedSearch = useDebounceValue(search, 300);
   const [status, setStatus] = useState('ALL');
   const [page, setPage] = useState(0);
@@ -131,7 +133,7 @@ export default function TenantListPage() {
             setPage(0);
           }}
         >
-          <SelectTrigger className="w-36" aria-label="상태 필터">
+          <SelectTrigger ref={statusFilterRef} className="w-36" aria-label="상태 필터">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -198,11 +200,9 @@ export default function TenantListPage() {
                 message="조건에 맞는 테넌트가 없습니다."
                 // 0건인 채 상태 필터·검색어만 바뀌어도 같은 문구를 다시 낭독한다(WD-1269)
                 announceKey={`${status}\u0000${debouncedSearch.trim().toLowerCase()}`}
-                emptyAction={
-                  <Button variant="outline" size="sm" onClick={resetFilters}>
-                    필터 초기화
-                  </Button>
-                }
+                // 「필터 초기화」 뒤 초점은 이 버튼이 나타난 원인인 상태 필터로 — 누른 버튼이 사라져 body 로 떨어지지 않게(WD-1272).
+                onResetFilters={resetFilters}
+                filterResetFocusRef={statusFilterRef}
               />
             ) : (
               <TableEmptyRow

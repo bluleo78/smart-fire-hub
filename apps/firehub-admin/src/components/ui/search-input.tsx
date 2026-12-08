@@ -1,7 +1,8 @@
 // 출처: apps/firehub-web/src/components/ui/search-input.tsx 에서 복사(P7-c2a, R-2).
 // 공유 패키지로 추출하지 않는 것이 확정 결정이다. 원본을 고칠 일이 생기면 양쪽을 함께 본다.
+// 원본과 다른 점: 「검색어 지우기(X)」 뒤 초점을 검색 입력으로 돌려준다(WD-1272) — 웹 원본에는 아직 없다.
 import { Search, X } from 'lucide-react';
-import { type ChangeEvent, type CompositionEvent, type Ref, useState } from 'react';
+import { type ChangeEvent, type CompositionEvent, type Ref, type RefObject, useCallback, useRef, useState } from 'react';
 
 import { cn } from '@/lib/utils';
 
@@ -18,6 +19,18 @@ interface SearchInputProps {
   maxLength?: number;
   /** 안쪽 input 요소의 ref (WD-1270, 웹 WD-985 와 같은 이유) — 「검색 초기화」 뒤 초점을 검색 입력으로 돌려주려는 호출부가 넘긴다 */
   inputRef?: Ref<HTMLInputElement>;
+}
+
+/**
+ * 함수형/객체형 ref 에 노드를 대입한다 (WD-1272).
+ * 컴포넌트 밖 함수로 둔 이유: 받은 prop(ref) 을 컴포넌트 안에서 직접 바꾸면 react-hooks/immutability 규칙에 걸린다(커밋 훅에서 확인).
+ */
+function assignRef(ref: Ref<HTMLInputElement> | undefined, node: HTMLInputElement | null) {
+  if (typeof ref === 'function') {
+    ref(node);
+  } else if (ref) {
+    (ref as RefObject<HTMLInputElement | null>).current = node;
+  }
 }
 
 /**
@@ -46,6 +59,18 @@ export function SearchInput({ placeholder = '검색...', 'aria-label': ariaLabel
     setDraft(value);
   }
 
+  // 안쪽 input 요소를 컴포넌트 안에서도 쥐기 위한 내부 ref (WD-1272).
+  // 호출부가 inputRef 를 안 넘겨도 「검색어 지우기」 뒤 초점을 되돌릴 수 있어야 한다.
+  const internalRef = useRef<HTMLInputElement | null>(null);
+  // 내부 ref 와 외부 inputRef(함수/객체 모두)를 함께 채우는 콜백 ref — WD-1270 의 외부 ref 동작을 유지한다.
+  const setRefs = useCallback(
+    (node: HTMLInputElement | null) => {
+      internalRef.current = node;
+      assignRef(inputRef, node);
+    },
+    [inputRef],
+  );
+
   const hasValue = draft.length > 0;
 
   const handleChange = (e: ChangeEvent<HTMLInputElement>) => {
@@ -71,6 +96,9 @@ export function SearchInput({ placeholder = '검색...', 'aria-label': ariaLabel
   const handleClear = () => {
     setDraft('');
     onChange('');
+    // X 버튼은 값이 비면 사라지므로 초점이 body 로 떨어진다 — 키보드·스크린리더 사용자가 위치를 잃지 않게
+    // 검색 입력으로 초점을 돌려준다 (WD-1272, WCAG 2.4.3).
+    internalRef.current?.focus();
   };
 
   return (
@@ -78,7 +106,7 @@ export function SearchInput({ placeholder = '검색...', 'aria-label': ariaLabel
       <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
       <Input
         // ref 는 React 19 에서 일반 prop 이라 Input 에 그대로 전달된다(WD-1270, 웹 WD-985 와 동일)
-        ref={inputRef}
+        ref={setRefs}
         placeholder={placeholder}
         // aria-label: 스크린리더에서 입력 목적을 인식할 수 있도록 aria-label 전달.
         // placeholder는 VoiceOver/NVDA에서 accessible name으로 처리되지 않으므로 명시 필요.
