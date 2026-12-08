@@ -375,24 +375,30 @@ describe('스크롤바 thumb 대비', () => {
   it('트랙은 투명이고 thumb 색은 토큰으로만 지정된다 (하드코딩 회색 금지)', () => {
     // #374~#377에서 색을 전부 시맨틱 토큰으로 옮겼다. 스크롤바만 예외를 두면
     // 테마 전환 시 혼자 안 따라오고 대비 회귀도 이 테스트가 못 잡는다.
-    const block = css.slice(css.indexOf('::-webkit-scrollbar'));
+    const block = css.slice(css.indexOf('::-webkit-scrollbar {'));
     const thumbRule = block.slice(block.indexOf('::-webkit-scrollbar-thumb'));
     expect(thumbRule.slice(0, 200)).toMatch(/var\(--scrollbar-thumb\)/);
     expect(css).toMatch(/::-webkit-scrollbar-track\s*\{[^}]*background:\s*transparent/);
   });
 
-  it('WebKit 의사요소와 Firefox 프로퍼티가 함께 선언된다', () => {
-    // Firefox는 ::-webkit-*를 통째로 무시하고, WebKit은 scrollbar-width/color를 무시한다.
-    // 한쪽만 쓰면 그 엔진에서 두꺼운 OS 기본 스크롤바가 그대로 남는다.
+  it('표준 scrollbar 속성은 @supports not selector(::-webkit-scrollbar) 안에만 있다 (WD-1304)', () => {
+    // Firefox는 ::-webkit-*를 통째로 무시하고, Chrome 121+ 는 표준 속성이 있으면 ::-webkit-* 를
+    // 무시한다(WD-1304). 그래서 표준 속성은 `@supports not selector(::-webkit-scrollbar)` 안에만 둔다.
     expect(css).toMatch(/scrollbar-color:/);
     expect(css).toMatch(/::-webkit-scrollbar\s*\{/);
     // 폭은 상속되지 않고, 색은 상속되지만 html 한 곳에 주면 `[data-scrolling]` 강조가 자손
     // 전체로 상속돼 스크롤마다 전체 스타일 재계산이 난다. 색도 `*` 에 직접 줘야 한다(WD-1280).
     // 다른 `*` 규칙이 앞에 생겨도 스크롤바 블록을 집도록 scrollbar-width 가 든 블록을 찾는다.
-    const star = css.match(/(?:^|\n)\*\s*\{([^}]*scrollbar-width[^}]*)\}/)?.[1] ?? '';
+    const star = css.match(/(?:^|\n)\s*\*\s*\{([^}]*scrollbar-width[^}]*)\}/)?.[1] ?? '';
+    expect(css).toMatch(/@supports not selector\(::-webkit-scrollbar\)\s*\{\s*\*\s*\{/);
     expect(star).toMatch(/scrollbar-width:\s*thin/);
     expect(star).toMatch(/scrollbar-color:\s*var\(--scrollbar-thumb\)\s+transparent/);
     expect(css).not.toMatch(/html\s*\{[^}]*scrollbar-color/);
+    // 블록 밖에 표준 속성이 하나라도 남으면(예: [data-scrolling] 강조만 밖으로) Chrome 121+ 가
+    // 그 요소의 ::-webkit-* 를 무시해 결함이 되살아난다 — 블록(줄 머리의 `}` 로 닫힘)을 떼고 나머지를 본다.
+    const outside = css.replace(/@supports not selector\(::-webkit-scrollbar\)\s*\{[\s\S]*?\n\}/, '');
+    expect(outside).not.toBe(css);
+    expect(outside).not.toMatch(/(?<!-)scrollbar-(?:width|color)\s*:/);
   });
 });
 
