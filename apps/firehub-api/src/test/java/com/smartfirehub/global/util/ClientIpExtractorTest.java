@@ -45,14 +45,14 @@ class ClientIpExtractorTest {
   void trustedRemote_multipleTrustedHops_skipsThem() {
     assertThat(
             extractor.extract(
-                request("127.0.0.1", "203.0.113.77, 198.51.100.9, 10.0.0.2, 192.168.1.10")))
+                request("10.0.0.2", "203.0.113.77, 198.51.100.9, 10.0.0.2, 192.168.1.10")))
         .isEqualTo("198.51.100.9");
   }
 
   /** 여러 줄로 온 헤더도 순서대로 이어 하나의 체인으로 본다 */
   @Test
   void trustedRemote_multipleHeaderLines_treatedAsOneChain() {
-    assertThat(extractor.extract(request("127.0.0.1", "203.0.113.77", "198.51.100.9, 10.0.0.2")))
+    assertThat(extractor.extract(request("10.0.0.2", "203.0.113.77", "198.51.100.9, 10.0.0.2")))
         .isEqualTo("198.51.100.9");
   }
 
@@ -105,7 +105,7 @@ class ClientIpExtractorTest {
   /** 해석되지 않는 값은 신뢰하지 않는 값이라 그 자리에서 멈춘다 — 그 왼쪽의 위조 값까지 가지 않는다 */
   @Test
   void trustedRemote_garbageEntry_isUntrustedAndReturnedAsIs() {
-    assertThat(extractor.extract(request("127.0.0.1", "10.0.0.5, garbage, 10.0.0.1")))
+    assertThat(extractor.extract(request("10.0.0.2", "10.0.0.5, garbage, 10.0.0.1")))
         .isEqualTo("garbage");
     // 호스트 이름처럼 보이는 값도 신뢰 프록시로 취급되지 않는다(DNS 조회 없음)
     assertThat(extractor.isTrustedProxy("localhost")).isFalse();
@@ -114,16 +114,42 @@ class ClientIpExtractorTest {
     assertThat(extractor.isTrustedProxy(null)).isFalse();
   }
 
-  /** IPv6 — 루프백·ULA 는 신뢰 프록시, 공인 IPv6 는 클라이언트. Tomcat 의 0:0:0:0:0:0:0:1 표기도 루프백으로 본다 */
+  /** IPv6 — ULA 는 신뢰 프록시, 공인 IPv6 는 클라이언트(루프백은 WD-1305 로 신뢰하지 않는다) */
   @Test
   void ipv6_trustedAndUntrusted() {
-    assertThat(extractor.extract(request("0:0:0:0:0:0:0:1", "2001:db8::bad, 2001:db8::1, fd00::2")))
+    assertThat(extractor.extract(request("fd00::9", "2001:db8::bad, 2001:db8::1, fd00::2")))
         .isEqualTo("2001:db8::1");
     assertThat(extractor.extract(request("2001:db8::9", "127.0.0.1"))).isEqualTo("2001:db8::9");
-    assertThat(extractor.extract(request("::1", "[2001:db8::7]"))).isEqualTo("[2001:db8::7]");
+    assertThat(extractor.extract(request("fd00::9", "[2001:db8::7]"))).isEqualTo("[2001:db8::7]");
     // IPv4 사상 주소는 IPv4 로 판정된다
     assertThat(extractor.isTrustedProxy("::ffff:10.1.2.3")).isTrue();
     assertThat(extractor.isTrustedProxy("fe80::1")).isTrue();
+  }
+
+  /** 루프백 remote 는 신뢰 프록시가 아니라 X-Forwarded-For 를 무시한다 — 같은 기기의 직접 호출로 허용 IP 를 위조하지 못한다(WD-1305) */
+  @Test
+  void loopbackRemote_isNotTrusted_headerIgnored() {
+    assertThat(extractor.extract(request("127.0.0.1", "203.0.113.7"))).isEqualTo("127.0.0.1");
+    assertThat(extractor.extract(request("::1", "203.0.113.7"))).isEqualTo("::1");
+    assertThat(extractor.extract(request("0:0:0:0:0:0:0:1", "203.0.113.7")))
+        .isEqualTo("0:0:0:0:0:0:0:1");
+    assertThat(extractor.isTrustedProxy("::ffff:127.0.0.1")).isFalse();
+  }
+
+  /**
+   * nginx 컨테이너(사설 주소)를 거쳐 헤더에 사설 주소 하나만 온 경우 — 모두 신뢰 대역이면 맨 오른쪽(nginx 가 덧붙인 직전 홉)을 쓴다.
+   * 사설망 클라이언트가 값을 앞에 끼워 보내는 위조는 APP_TRUSTED_PROXIES 를 좁혀야 막힌다(deploy.md, WD-1305).
+   */
+  @Test
+  void singlePrivateEntryBehindNginx_isKept() {
+    assertThat(extractor.extract(request("172.18.0.3", "10.9.9.9"))).isEqualTo("10.9.9.9");
+  }
+
+  /** 운영자가 명시하면 루프백도 다시 신뢰할 수 있다 */
+  @Test
+  void explicitLoopbackSetting_isTrustedAgain() {
+    assertThat(new ClientIpExtractor("127.0.0.0/8").extract(request("127.0.0.1", "203.0.113.7")))
+        .isEqualTo("203.0.113.7");
   }
 
   /** 신뢰 목록이 비면(목록 생성자) 헤더를 절대 보지 않는다 / 사용자 지정 대역만 신뢰한다 / 빈 설정값은 기본 목록이다 */

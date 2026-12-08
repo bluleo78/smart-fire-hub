@@ -140,6 +140,8 @@ class AccountEventAuditTest extends IntegrationTestBase {
   @DisplayName("X-Forwarded-For 를 길게 보내도 401 로 끝나고, 감사 행 IP 는 45자로 잘린다")
   void overlongForwardedForStillReturns401() {
     MockHttpServletRequest req = new MockHttpServletRequest();
+    // 신뢰 프록시(사설 주소) 뒤 경로를 유지한다 — 루프백은 더 이상 신뢰하지 않는다(WD-1305)
+    req.setRemoteAddr("10.0.0.1");
     req.addHeader("X-Forwarded-For", "9".repeat(100) + ", 10.0.0.1");
     RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(req));
     try {
