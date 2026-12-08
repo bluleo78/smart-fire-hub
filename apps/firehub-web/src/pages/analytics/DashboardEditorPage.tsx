@@ -48,6 +48,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '../../components/ui/dialog';
+import { LoadMoreOfflineNotice } from '../../components/ui/load-more-failure';
 import { Skeleton } from '../../components/ui/skeleton';
 import { DelayedStatus } from '../../components/ui/table-empty';
 import {
@@ -333,8 +334,10 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
     isFetchingNextPage,
     isFetchNextPageError,
   } = useChartsInfinite({ search: search || undefined, size: 20 });
-  // 오프라인에서 멈춘 요청도 연결되면 이어지므로, 그동안 진행 표시와 버튼 잠금을 유지한다.
-  const nextPagePending = isFetchingNextPage || isPaused;
+  // paused 상태는 isFetchingNextPage에서 빠지므로, 실제 요청을 시작한 검색어별로 끝날 때까지 기억한다.
+  const [pendingNextPageSearches, setPendingNextPageSearches] = useState<Set<string>>(() => new Set());
+  // 전체 목록의 오프라인 재조회는 「더 보기」 대기가 아니다 — 이 버튼에서 시작한 다음 페이지 paused 만 잠근다.
+  const nextPagePending = isFetchingNextPage || (isPaused && pendingNextPageSearches.has(search));
   const charts = useMemo(
     () => chartsData?.pages.flatMap((p) => p.content) ?? [],
     [chartsData],
@@ -386,7 +389,14 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
   const focusInMoreRef = useRef(false);
   const loadMore = () => {
     loadMoreFromRef.current = charts.length;
-    fetchNextPage();
+    setPendingNextPageSearches((pending) => new Set(pending).add(search));
+    const clearPending = () =>
+      setPendingNextPageSearches((pending) => {
+        const next = new Set(pending);
+        next.delete(search);
+        return next;
+      });
+    void fetchNextPage().then(clearPending, clearPending);
   };
   useLayoutEffect(() => {
     // 조회 중·오프라인으로 멈춘 재시도 중엔 버튼이 그대로라 기다린다
@@ -563,6 +573,7 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
                       {nextPagePending ? '불러오는 중…' : '더 보기'}
                     </PendingButton>
                   )}
+                  <LoadMoreOfflineNotice waiting={nextPagePending} isPaused={isPaused} label="차트" />
                 </div>
               </>
             )}
