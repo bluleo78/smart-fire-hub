@@ -171,16 +171,20 @@ test.describe('리포트 템플릿 섹션 트리 빌더', () => {
     await expect(page.getByText('자식 섹션').first()).toBeVisible();
     await expect(page.getByText('2개', { exact: true }).first()).toBeVisible();
 
-    // 그룹 행의 ChevronDown 버튼(접기 토글)을 클릭
+    // 그룹 행의 접기 토글을 클릭 — WD-1260: 토글은 「<라벨> 접기/펼치기」 이름과 aria-expanded 로 상태를 알린다
     const groupRow = page.getByText('분석 그룹').first().locator('xpath=ancestor::div[contains(@class,"group")]').first();
-    await groupRow.getByRole('button').first().click({ force: true });
+    const collapseBtn = groupRow.getByRole('button', { name: '분석 그룹 접기' });
+    await expect(collapseBtn).toHaveAttribute('aria-expanded', 'true');
+    await collapseBtn.click({ force: true });
 
     // 접힌 상태 — 자식 섹션이 flatItems 에서 제거되어 "1개" 로 줄고 자식 텍스트가 사라진다
     await expect(page.getByText('1개', { exact: true }).first()).toBeVisible();
     await expect(page.getByText('자식 섹션', { exact: true })).toHaveCount(0);
 
-    // 다시 클릭하면 펼쳐진다
-    await groupRow.getByRole('button').first().click({ force: true });
+    // 다시 클릭하면 펼쳐진다 — 접힌 동안 토글 이름은 「펼치기」, aria-expanded 는 false
+    const expandBtn = groupRow.getByRole('button', { name: '분석 그룹 펼치기' });
+    await expect(expandBtn).toHaveAttribute('aria-expanded', 'false');
+    await expandBtn.click({ force: true });
     await expect(page.getByText('2개', { exact: true }).first()).toBeVisible();
     await expect(page.getByText('자식 섹션').first()).toBeVisible();
   });
@@ -209,8 +213,8 @@ test.describe('리포트 템플릿 섹션 트리 빌더', () => {
 
     // 그룹 행의 "+" add-child 드롭다운 버튼 클릭 (opacity-0 → force)
     const groupRow = page.getByText('분석 그룹').first().locator('xpath=ancestor::div[contains(@class,"group")]').first();
-    // + 버튼은 삭제 버튼 바로 앞의 버튼
-    const addChildBtn = groupRow.getByRole('button').nth(1);
+    // WD-1260: 행 안 버튼 순서(손잡이·접기·추가·삭제)에 기대지 않고 이름으로 찾는다
+    const addChildBtn = groupRow.getByRole('button', { name: '하위 섹션 추가' });
     await addChildBtn.click({ force: true });
 
     // 드롭다운 메뉴에서 Text 선택
