@@ -333,16 +333,14 @@
  * 의사요소 셀렉터를 전역으로 두면 Radix가 body로 portal하는 다이얼로그/시트/팝오버까지 함께 적용된다.
  */
 /*
- * `scrollbar-width`는 **상속되지 않는다**(`scrollbar-color`는 상속된다). html에만 걸면
- * Firefox에서 루트 스크롤러만 얇아지고 데이터 테이블·홈 카드 같은 중첩 `overflow-auto`
- * 컨테이너에는 OS 기본 폭이 그대로 남는다 — 정작 두껍다고 지적된 곳이 전부 여기다.
- * 그래서 폭은 `*`로 깔고, 색은 상속되므로 html 한 곳에서만 준다.
+ * `scrollbar-width`는 **상속되지 않는다**. `scrollbar-color`는 상속되지만 html 한 곳에만 주면
+ * `[data-scrolling]` 강조(색 변경)가 자손 전체로 상속돼 스크롤마다 컨테이너 하위 전체의
+ * 스타일 재계산이 난다. 그래서 폭·색 둘 다 `*`로 각 요소에 직접 줘 상속을 끊는다(WD-1303).
+ * 폭을 `*` 에 까는 것은 원래부터이며, html 에만 걸면 Firefox 에서 중첩 `overflow-auto` 컨테이너에 OS 기본 폭이 남기 때문이다.
+ * 주의: 그래서 조상에 `scrollbar-color` 를 줘도 자손에게 내려가지 않는다 — 바꿀 요소에 직접 준다.
  */
 * {
   scrollbar-width: thin;
-}
-
-html {
   scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
