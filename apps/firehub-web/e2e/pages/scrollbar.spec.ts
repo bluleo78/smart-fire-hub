@@ -111,4 +111,43 @@ test.describe('스크롤바 전역 스타일', () => {
     await expect(nav).toHaveAttribute('data-scrolling', 'true');
     await expect(page.locator('main')).not.toHaveAttribute('data-scrolling', 'true');
   });
+
+  test('강조는 스크롤한 컨테이너에만 걸리고 자손에게 상속되지 않는다 (WD-1280)', async ({
+    authenticatedPage: page,
+  }) => {
+    // scrollbar-color 는 상속 속성이다. 색을 html 한 곳에만 두면 `[data-scrolling]` 강조가
+    // 자손 전체로 상속돼 스크롤마다 컨테이너 하위 전체의 스타일 재계산이 일어난다.
+    // `*` 에 직접 주면 각 요소가 자기 값을 가져 상속이 끊기므로 자손의 계산값이 변하지 않는다.
+    await page.goto('/');
+    const nav = page.locator('aside nav');
+    await expect(nav).toBeVisible();
+    // 항목이 다 그려져 nav 가 넘쳐야 scrollTop 이 먹는다(위 상태 전이 테스트와 같은 가드).
+    await expect
+      .poll(async () => nav.evaluate((el) => el.scrollHeight - el.clientHeight))
+      .toBeGreaterThan(0);
+    // 강조 중인지·컨테이너 색·자손 색을 한 번에 읽는다 — 따로 읽으면 800ms 유휴 타이머가
+    // 그사이 속성을 떼어 컨테이너가 평소 색으로 돌아갈 수 있다.
+    const snapshot = () =>
+      nav.evaluate((el) => ({
+        scrolling: el.getAttribute('data-scrolling') === 'true',
+        nav: getComputedStyle(el).scrollbarColor,
+        child: getComputedStyle(el.querySelector('a') as Element).scrollbarColor,
+      }));
+    const idle = await snapshot();
+
+    await nav.evaluate((el) => {
+      el.scrollTop = 30;
+    });
+
+    await expect
+      .poll(async () => {
+        const now = await snapshot();
+        return {
+          scrolling: now.scrolling,
+          navHighlighted: now.nav !== idle.nav, // 컨테이너 자신은 강조
+          child: now.child, // 자손은 그대로 = 상속(전체 재계산) 없음
+        };
+      })
+      .toEqual({ scrolling: true, navHighlighted: true, child: idle.child });
+  });
 });
