@@ -259,22 +259,26 @@ interface AddWidgetDialogProps {
  * 이 블록을 유지하고 버튼만 진행 중(aria-disabled)으로 두어 초점을 지킨다. 오프라인으로 멈춘(paused) 재시도도 같다.
  * announceKey(실패 시각)가 바뀌면 같은 사유로 다시 실패해도 새 노드로 갈아 끼워 다시 낭독한다.
  * 버튼은 DelayedStatus 밖 형제로 둔다 — 안에 넣으면 지연 뒤 노드 교체로 버튼이 다시 만들어져 초점이 끊긴다.
+ * 「더 보기」(다음 페이지) 실패(WD-1277)에도 같은 블록을 쓴다 — 목록 아래라 간격을 좁히도록 className 으로 바깥 div 클래스를 바꿀 수 있다.
+ * 단 이 경우는 받아 둔 페이지가 있어 재시도 중에도 쿼리가 error 로 남으므로 lastFailure 없이 error·errorUpdatedAt 을 그대로 넘긴다.
  */
 function ChartListLoadFailure({
   error,
   announceKey,
   retrying,
   onRetry,
+  className = 'flex flex-col items-center gap-3 py-8 text-center',
 }: {
   error: unknown;
   announceKey: string;
   retrying: boolean;
   onRetry: () => void;
+  className?: string;
 }) {
   const { tone, message } = listLoadErrorProps(error, '차트');
   const muted = tone === 'muted';
   return (
-    <div className="flex flex-col items-center gap-3 py-8 text-center">
+    <div className={className}>
       {/* 403 같은 흐린 안내는 장애가 아니라 정보라 status, 오류만 alert (TableErrorRow 와 같은 규칙) */}
       <DelayedStatus
         key={tone}
@@ -327,12 +331,58 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
     fetchNextPage,
     hasNextPage,
     isFetchingNextPage,
+    isFetchNextPageError,
   } = useChartsInfinite({ search: search || undefined, size: 20 });
   const charts = useMemo(
     () => chartsData?.pages.flatMap((p) => p.content) ?? [],
     [chartsData],
   );
   const totalElements = chartsData?.pages[0]?.totalElements ?? 0;
+
+  // WD-1277: 「더 보기」(다음 페이지) 실패 표시. 다시 열 때 앞 회차의 실패 alert 가 되살아나 낭독되지 않도록(쿼리는 error 로 남는다)
+  // 열리는 순간의 실패 시각을 기억해 그 실패는 표시하지 않는다 — 렌더 중 prop 변화 감지(위 prevOpen 과 같은 패턴). 새 실패는 시각이 달라 다시 보인다.
+  // 열린 렌더의 쿼리는 아직 앞 회차 검색어의 것이다(위 prevOpen 블록의 setSearch('') 는 다음 렌더에 반영) — 그 렌더에서 판정하면
+  // 다른 쿼리의 실패를 숨긴다. 그래서 열릴 때는 판정할 차례만 세워 두고(armDismiss), 검색어가 비워진 다음 렌더의 쿼리로 숨길 실패를 정한다.
+  // 숨길 실패는 {검색어, 실패 시각} 으로 기억해 같은 검색어의 그 실패만 가린다.
+  const [armDismiss, setArmDismiss] = useState(false);
+  const [dismissedFailure, setDismissedFailure] = useState<{ search: string; at: number } | null>(null);
+  const [prevOpenForNext, setPrevOpenForNext] = useState(open);
+  if (open !== prevOpenForNext) {
+    setPrevOpenForNext(open);
+    setArmDismiss(open);
+  } else if (armDismiss) {
+    setArmDismiss(false);
+    if (isFetchNextPageError) setDismissedFailure({ search, at: errorUpdatedAt });
+  }
+  const nextPageFailed =
+    isFetchNextPageError && !(dismissedFailure?.search === search && dismissedFailure.at === errorUpdatedAt);
+
+  // WD-1277: 「더 보기」·「다시 시도」를 누른 뒤 그 버튼이 사라져도(실패 블록이 나타나며 「더 보기」가 빠지거나, 재시도가 성공해 실패 블록이 빠지거나,
+  // 마지막 페이지라 「더 보기」가 빠짐) 키보드 초점이 body 로 떨어지지 않게 한다(WCAG 2.4.3). 누른 시점의 차트 수를 기억했다가
+  // 조회가 끝난 뒤 초점이 실제로 떨어졌을 때만(body 또는 대화상자 틀 — 사용자가 검색 입력·취소 등으로 옮겨 둔 초점은 건드리지 않는다)
+  // 새로 붙은 첫 활성 차트(「추가됨」 비활성은 건너뜀), 없으면 남은 버튼(다시 시도·더 보기)으로 옮긴다.
+  const listRef = useRef<HTMLDivElement>(null);
+  const moreAreaRef = useRef<HTMLDivElement>(null);
+  const loadMoreFromRef = useRef<number | null>(null);
+  const loadMore = () => {
+    loadMoreFromRef.current = charts.length;
+    fetchNextPage();
+  };
+  useLayoutEffect(() => {
+    const before = loadMoreFromRef.current;
+    // 조회 중·오프라인으로 멈춘 재시도 중엔 버튼이 그대로라 기다린다
+    if (before === null || isFetchingNextPage || isPaused) return;
+    loadMoreFromRef.current = null;
+    const active = document.activeElement;
+    const lost = !active || active === document.body || active.getAttribute('role') === 'dialog';
+    if (!lost) return;
+    const target =
+      Array.from(listRef.current?.querySelectorAll<HTMLButtonElement>(':scope > button') ?? [])
+        .slice(before)
+        .find((b) => !b.disabled) ??
+      moreAreaRef.current?.querySelector<HTMLElement>('button:not(:disabled):not([aria-disabled="true"])');
+    target?.focus();
+  });
 
   // 선택해 둔 차트가 그 사이 위젯으로 추가됐다면(다른 경로로 대시보드가 갱신된 경우) 선택으로 치지 않는다 —
   // 어차피 중복이라 막힐 요청이므로 「추가」 버튼을 꺼 오류 토스트가 뜨는 길을 없앤다.
@@ -395,7 +445,7 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
               setLastFailure(null);
             }}
           />
-          <div className="max-h-72 overflow-y-auto space-y-1 border rounded-md p-1">
+          <div ref={listRef} className="max-h-72 overflow-y-auto space-y-1 border rounded-md p-1">
             {shownFailure ? (
               <ChartListLoadFailure
                 error={shownFailure.error}
@@ -454,16 +504,32 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
                     </button>
                   );
                 })}
-                {hasNextPage && (
-                  <button
-                    type="button"
-                    onClick={() => fetchNextPage()}
-                    disabled={isFetchingNextPage}
-                    className="mx-auto block rounded-md px-3 py-1.5 text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground"
-                  >
-                    {isFetchingNextPage ? '불러오는 중…' : '더 보기'}
-                  </button>
-                )}
+                {/* WD-1277: 「더 보기」(다음 페이지) 실패는 받아 둔 목록 아래에 사유 alert·「다시 시도」로 알린다.
+                    받아 둔 페이지가 있어 재시도 중에도 status 가 pending 으로 돌아가지 않고 오류가 유지되므로(첫 조회와 달리)
+                    lastFailure 로 따로 기억하지 않아도 블록·버튼(초점)이 그대로다. 다시 시도가 무의미한 실패(4xx)는 「더 보기」를 그대로 둔다.
+                    버튼이 바뀌는 순간(「더 보기」→「다시 시도」, 재시도 성공)의 초점은 위 loadMore·useLayoutEffect 가 옮긴다 */}
+                <div ref={moreAreaRef}>
+                  {nextPageFailed && (
+                    <ChartListLoadFailure
+                      error={error}
+                      announceKey={String(errorUpdatedAt)}
+                      // 오프라인으로 멈춘(paused) 재시도도 진행 중으로 보인다 — 첫 조회 경로와 같다
+                      retrying={isFetchingNextPage || isPaused}
+                      onRetry={loadMore}
+                      className="flex flex-col items-center gap-3 py-3 text-center"
+                    />
+                  )}
+                  {hasNextPage && !(nextPageFailed && isRetryableLoadError(error)) && (
+                    <button
+                      type="button"
+                      onClick={loadMore}
+                      disabled={isFetchingNextPage}
+                      className="mx-auto block rounded-md px-3 py-1.5 text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+                    >
+                      {isFetchingNextPage ? '불러오는 중…' : '더 보기'}
+                    </button>
+                  )}
+                </div>
               </>
             )}
           </div>
