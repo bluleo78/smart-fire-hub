@@ -465,6 +465,21 @@ class ApiConnectionServiceTest extends IntegrationTestBase {
   }
 
   @Test
+  void create_userInfoBaseUrlWithoutBasic_carriesBaseUrlField() {
+    // 주소 안 사용자 정보 규칙 거절도 Base URL 칸을 지목한다(WD-1249 리뷰 후속) — BASIC 이 아닌(API_KEY) 인증인데 user:pw@ 가 든 주소
+    CreateApiConnectionRequest req = validReq("https://user:pw@api.example.com", "UserInfo Field");
+
+    assertThatThrownBy(() -> apiConnectionService.create(req, testUserId))
+        .isInstanceOfSatisfying(
+            ApiConnectionException.class,
+            e -> {
+              assertThat(e.getField()).isEqualTo(ApiConnectionException.FIELD_BASE_URL);
+              assertThat(e.getMessage())
+                  .isEqualTo(ApiConnectionService.USERINFO_NEEDS_BASIC_MESSAGE);
+            });
+  }
+
+  @Test
   void findSelectable_returnsSlim_withoutAuthConfig() {
     // slim DTO에는 authConfig 필드가 없어야 한다 (컴파일 레벨 보장)
     // (#647) 이름 중복 검증이 추가되어 서로 다른 이름을 지정해야 한다.
@@ -2158,7 +2173,10 @@ class ApiConnectionServiceTest extends IntegrationTestBase {
                       testUserId))
           .as(changed)
           .isExactlyInstanceOf(ApiConnectionException.class)
-          .hasMessage(ApiConnectionService.USERINFO_MASKED_OTHER_ADDRESS_MESSAGE);
+          .hasMessage(ApiConnectionService.USERINFO_MASKED_OTHER_ADDRESS_MESSAGE)
+          // Base URL 칸을 지목한다(WD-1249 리뷰 후속)
+          .extracting(e -> ((ApiConnectionException) e).getField())
+          .isEqualTo(ApiConnectionException.FIELD_BASE_URL);
     }
     assertThatThrownBy(
             () ->
@@ -2248,7 +2266,10 @@ class ApiConnectionServiceTest extends IntegrationTestBase {
                         null),
                     testUserId))
         .isExactlyInstanceOf(ApiConnectionException.class)
-        .hasMessage(ApiConnectionService.USERINFO_CONFLICT_MESSAGE);
+        .hasMessage(ApiConnectionService.USERINFO_CONFLICT_MESSAGE)
+        // Base URL 칸을 지목한다(WD-1249 리뷰 후속)
+        .extracting(e -> ((ApiConnectionException) e).getField())
+        .isEqualTo(ApiConnectionException.FIELD_BASE_URL);
     // 가린 비밀번호(****)를 그대로 되돌려 보낸 것은 새로 입력한 값이 아니다 — baseUrl 의 비밀번호가 바꾼다.
     apiConnectionService.update(
         created.id(),

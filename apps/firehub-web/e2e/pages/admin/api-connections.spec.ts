@@ -3119,7 +3119,8 @@ test.describe('API 연결 BASIC 인증 (WD-681)', () => {
       page,
       'PUT',
       '/api/v1/api-connections/1',
-      { status: 400, error: 'Bad Request', message },
+      // 서버는 이 거절을 errors.baseUrl 로도 보낸다(WD-1249 리뷰 후속) — 실제 응답 모양에 맞춘다
+      { status: 400, error: 'Bad Request', message, errors: { baseUrl: message } },
       { status: 400, capture: true },
     );
 

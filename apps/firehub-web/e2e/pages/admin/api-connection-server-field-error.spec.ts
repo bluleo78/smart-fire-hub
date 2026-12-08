@@ -12,6 +12,8 @@ import { expect, test } from '../../fixtures/auth.fixture';
 
 const DNS_MESSAGE = '호스트 이름을 찾을 수 없습니다: api.example.com';
 const LOOPBACK_MESSAGE = '내부망 주소는 호출할 수 없습니다(루프백): 127.0.0.1';
+/** 서버 USERINFO_NEEDS_BASIC_MESSAGE 와 같은 문구 — API 키 인증인데 주소에 user:pw@ 가 들었을 때 */
+const USERINFO_MESSAGE = 'baseUrl 에 사용자 정보(아이디:비밀번호@)를 넣으려면 인증 방식을 BASIC 으로 고르세요';
 
 /** Task 1 이 서버에서 내려 주는 Base URL 거절 400 본문 모양 */
 function baseUrlRejection(message: string) {
@@ -74,6 +76,19 @@ test.describe('API 연결 만들기 — 서버 Base URL 거절 칸 오류 (WD-12
     await page.getByRole('button', { name: '만들기' }).click();
 
     await expectBaseUrlFieldError(page, LOOPBACK_MESSAGE);
+  });
+
+  // 리뷰 후속: 주소 안 사용자 정보(user:pw@) 규칙 거절도 서버가 errors.baseUrl 로 보내므로 같은 칸 오류로 보인다
+  test('사용자 정보 규칙 거절 문구도 같은 칸 오류로 보인다', async ({ authenticatedPage: page }) => {
+    const capture = await mockApi(page, 'POST', '/api/v1/api-connections', baseUrlRejection(USERINFO_MESSAGE), {
+      status: 400,
+      capture: true,
+    });
+    await openAndFill(page, 'https://user:pw@api.example.com');
+    await page.getByRole('button', { name: '만들기' }).click();
+
+    await expectBaseUrlFieldError(page, USERINFO_MESSAGE);
+    expect(capture.requests[0].payload).toMatchObject({ baseUrl: 'https://user:pw@api.example.com' });
   });
 
   test('테스트 400 errors.baseUrl → 같은 칸 오류·포커스, 토스트 없음', async ({ authenticatedPage: page }) => {
