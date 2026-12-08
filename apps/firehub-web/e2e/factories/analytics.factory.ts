@@ -14,7 +14,9 @@ import type {
   DeleteImpact,
   SavedQuery,
   SavedQueryListItem,
+  SchemaColumn,
   SchemaInfo,
+  SchemaTable,
 } from '@/types/analytics';
 
 /** 저장된 쿼리(SavedQuery) 전체 응답 객체 생성 */
@@ -193,6 +195,53 @@ export function createSchemaInfo(): SchemaInfo {
       },
     ],
   };
+}
+
+/** 스키마 컬럼(SchemaColumn) 객체 생성 — 기본 타입은 VARCHAR */
+export function createSchemaColumn(overrides?: Partial<SchemaColumn>): SchemaColumn {
+  return {
+    columnName: 'id',
+    dataType: 'VARCHAR',
+    displayName: '아이디',
+    ...overrides,
+  };
+}
+
+/** 스키마 테이블(SchemaTable) 객체 생성 — 컬럼은 기본으로 id·name 두 개 */
+export function createSchemaTable(overrides?: Partial<SchemaTable>): SchemaTable {
+  return {
+    tableName: 'test_table',
+    datasetName: '테스트 데이터셋',
+    datasetId: 1,
+    columns: [
+      createSchemaColumn({ columnName: 'id', dataType: 'BIGINT', displayName: '아이디' }),
+      createSchemaColumn({ columnName: 'name', displayName: '이름' }),
+    ],
+    ...overrides,
+  };
+}
+
+/**
+ * 스키마 테이블 여러 개를 한 번에 생성 (WD-1284 검색·자동 펼침 상한 테스트용).
+ * 이름은 `${tablePrefix}${번호}`·`${datasetPrefix}${번호}`(번호는 1부터)이고,
+ * columns 로 i번째(0부터) 테이블의 컬럼을 달리 줄 수 있다. 생략하면 기본 컬럼(id·name).
+ */
+export function createSchemaTableList(
+  count: number,
+  options: {
+    tablePrefix: string;
+    datasetPrefix: string;
+    columns?: (index: number) => SchemaColumn[];
+  },
+): SchemaTable[] {
+  return Array.from({ length: count }, (_, i) =>
+    createSchemaTable({
+      tableName: `${options.tablePrefix}${i + 1}`,
+      datasetName: `${options.datasetPrefix}${i + 1}`,
+      datasetId: i + 1,
+      ...(options.columns ? { columns: options.columns(i) } : {}),
+    }),
+  );
 }
 
 /** SavedQueryListItem 여러 개를 한 번에 생성 */
