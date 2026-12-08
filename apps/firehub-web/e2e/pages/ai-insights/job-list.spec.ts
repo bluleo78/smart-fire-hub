@@ -113,6 +113,30 @@ test.describe('스마트 작업 목록 페이지', () => {
     await expect(emptyText).toBeFocused();
   });
 
+  // WD-1250 리뷰 후속: 오프라인에서 누른 재시도는 paused 동안 끝난 것이 아니다 — 다시 연결돼 빈 목록이면 빈 상태 문구가 초점을 받는다
+  test('오프라인에서 다시 시도 → 다시 연결돼 200 빈 목록이면 빈 상태 문구에 초점이 간다 (WD-1250)', async ({
+    authenticatedPage: page,
+    context,
+  }) => {
+    await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
+    const list = await enterWithListError(page, { apiPath: '/api/v1/proactive/jobs', pagePath: '/ai-insights/jobs' });
+    await context.setOffline(true);
+    await page.getByRole('button', { name: '다시 시도' }).click();
+    // 오프라인이라 재조회가 멈춘(paused) 상태 — 표 안 연결 대기 행이 그려지고 초점은 표에 있다.
+    // 이 렌더(isFetching false·isPaused true)를 지나야 눌림 표시를 일찍 풀던 결함이 드러난다
+    await expect(page.getByText(/인터넷 연결이 없어 스마트 작업 목록을/)).toBeVisible();
+    await expect(page.getByRole('table', { name: '스마트 작업 목록' })).toBeFocused();
+
+    list.setOutcome({ status: 200, body: [] });
+    await context.setOffline(false);
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+
+    const emptyText = page.getByText('스마트 작업 없음', { exact: true });
+    await expect(emptyText).toBeVisible({ timeout: 15_000 });
+    // paused 동안 눌림 표시가 풀리지 않아, 다시 연결된 결과에서도 초점이 body 로 떨어지지 않는다
+    await expect(emptyText).toBeFocused();
+  });
+
   test('첫 조회 500 → 다시 시도 → 403 이면 권한 안내가 보이고 초점이 안내에 있다 (WD-1250)', async ({ authenticatedPage: page }) => {
     await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
     const { setOutcome } = await enterWithListError(page, { apiPath: '/api/v1/proactive/jobs', pagePath: '/ai-insights/jobs' });

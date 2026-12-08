@@ -108,11 +108,13 @@ export default function ProactiveJobListPage() {
   // 빈 상태가 그려지는 조건(아래 early return 과 같다)
   const showEmpty = !isLoading && !waiting && !offline && !loadFailed && jobs.length === 0;
   useEffect(() => {
-    if (!retryPressedRef.current || isFetching) return;
+    // 오프라인으로 멈춘(paused) 재조회는 isFetching 이 false 여도 아직 끝나지 않았다 — 다시 연결돼 결과가 올 때까지
+    // 눌림 표시를 붙잡아 두어야 빈 목록 결과에서 초점을 되찾는다(리포트 양식 탭과 같은 규칙, WD-1250 리뷰 후속)
+    if (!retryPressedRef.current || isFetching || isPaused) return;
     // 재조회가 끝났다 — 표시는 한 번만 쓴다
     retryPressedRef.current = false;
     if (showEmpty && isFocusDropped()) emptyTextRef.current?.focus({ preventScroll: true });
-  }, [isFetching, showEmpty]);
+  }, [isFetching, isPaused, showEmpty]);
   const updateMutation = useUpdateProactiveJob();
   const disableMutation = useDisableProactiveJob();
   const executeMutation = useExecuteProactiveJob();
