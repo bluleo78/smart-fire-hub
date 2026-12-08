@@ -5,6 +5,7 @@ import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { grantDatasetPermissions } from '../../fixtures/dataset.fixture';
 import { holdApi } from '../../fixtures/hold-api';
+import { gotoWithPermissions, nextFrame } from '../../fixtures/permission-nav';
 import {
   expectKMatchesDeclaredWidths,
   expectLongValueTruncated,
@@ -663,13 +664,11 @@ test.describe('카테고리 관리 페이지', () => {
     await grantDatasetPermissions(page, ['dataset:read']);
     await mockApi(page, 'GET', '/api/v1/dataset-categories', []);
     // 권한 응답이 도착한 뒤에 판정해야 「CTA 없음」이 권한 로딩 전의 숨김이 아님을 보장한다
-    const permissionsLoaded = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/auth/me/permissions');
-    await page.goto('/data/categories');
-    await permissionsLoaded;
+    await gotoWithPermissions(page, '/data/categories');
 
     await expect(page.getByText('카테고리가 없습니다.')).toBeVisible();
     // 응답 처리 후 한 프레임 쉬어 리렌더를 반영한다
-    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+    await nextFrame(page);
     await expect(page.locator('tbody').getByRole('button', { name: '새 카테고리 만들기' })).toHaveCount(0);
   });
 

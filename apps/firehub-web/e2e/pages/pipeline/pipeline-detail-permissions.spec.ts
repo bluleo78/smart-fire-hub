@@ -11,6 +11,7 @@ import {
 } from '../../factories/pipeline.factory';
 import { createPageResponse,mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
+import { gotoWithPermissions, nextFrame } from '../../fixtures/permission-nav';
 import { grantPipelinePermissions, PIPELINE_ALL_PERMISSIONS, setupPipelineMocks } from '../../fixtures/pipeline.fixture';
 
 /**
@@ -32,18 +33,6 @@ const RUNNING_EXEC_ID = 7;
 const FAILED_EXEC_ID = 8;
 const SQL = 'SELECT code FROM src WHERE _updated_at >= {{last_run_at}}';
 const OUTPUT_DATASET_ID = 10;
-
-/** 응답 처리 후 한 프레임 뒤(리렌더 반영) — 「없다」 단언 직전에 둔다. */
-async function nextFrame(page: Page) {
-  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
-}
-
-/** 권한 응답이 도착한 뒤 경로로 이동한다 — 권한이 오기 전의 "숨김"을 결과로 착각하지 않기 위함. */
-async function gotoWithPermissions(page: Page, path: string) {
-  const permissionsLoaded = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/auth/me/permissions');
-  await page.goto(path);
-  await permissionsLoaded;
-}
 
 /**
  * 파이프라인 상세 모킹 — 증분 SQL 스텝 하나(재생성 예약 컨트롤 대상), 진행 중·실패 실행 하나씩, 트리거 하나.

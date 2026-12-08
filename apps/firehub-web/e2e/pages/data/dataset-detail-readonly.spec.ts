@@ -8,6 +8,7 @@ import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { DATASET_WRITE_PERMISSIONS, grantDatasetPermissions, setupDatasetDetailMocks } from '../../fixtures/dataset.fixture';
 import { setupDocumentDatasetMocks } from '../../fixtures/document.fixture';
+import { gotoWithPermissions } from '../../fixtures/permission-nav';
 
 /**
  * 데이터셋 상세 — 권한별 쓰기 진입점 노출 (WD-139)
@@ -29,9 +30,7 @@ async function openDetail(page: Page, permissions: string[], tab?: string) {
   await setupDatasetDetailMocks(page, DATASET_ID);
   await mockApi(page, 'GET', '/api/v1/dataset-categories', createCategories());
   await mockApi(page, 'GET', '/api/v1/datasets/tags', ['sample']);
-  const permissionsLoaded = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/auth/me/permissions');
-  await page.goto(`/data/datasets/${DATASET_ID}${tab ? `?tab=${tab}` : ''}`);
-  await permissionsLoaded;
+  await gotoWithPermissions(page, `/data/datasets/${DATASET_ID}${tab ? `?tab=${tab}` : ''}`);
   await expect(page.getByRole('heading', { name: '테스트 데이터셋' })).toBeVisible();
 }
 
@@ -276,9 +275,7 @@ test.describe('데이터셋 상세 — 문서·오브젝트 탭 권한 (WD-139)'
   async function openDocuments(page: Page, permissions: string[], documents = [createDocument({ id: 7, originalName: 'manual.pdf' })]) {
     await grantDatasetPermissions(page, permissions);
     await setupDocumentDatasetMocks(page, DATASET_ID, documents);
-    const permissionsLoaded = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/auth/me/permissions');
-    await page.goto(`/data/datasets/${DATASET_ID}?tab=documents`);
-    await permissionsLoaded;
+    await gotoWithPermissions(page, `/data/datasets/${DATASET_ID}?tab=documents`);
   }
 
   test('문서: data:import 만 있으면 업로드는 보이고 삭제(dataset:write)는 숨는다', async ({ authenticatedPage: page }) => {
@@ -318,9 +315,7 @@ test.describe('데이터셋 상세 — 문서·오브젝트 탭 권한 (WD-139)'
       nextToken: null,
       hasMore: false,
     });
-    const permissionsLoaded = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/auth/me/permissions');
-    await page.goto(`/data/datasets/${FILE_ID}?tab=objects`);
-    await permissionsLoaded;
+    await gotoWithPermissions(page, `/data/datasets/${FILE_ID}?tab=objects`);
 
     await expect(page.getByText('보고서.md', { exact: true })).toBeVisible();
     await expect(page.getByText('파일·폴더를 드래그하거나 클릭하여 업로드')).toHaveCount(0);
