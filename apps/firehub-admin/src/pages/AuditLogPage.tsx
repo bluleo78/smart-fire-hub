@@ -155,6 +155,15 @@ export default function AuditLogPage() {
     placeholderData: keepPreviousData,
   });
 
+  // WD-1269 리뷰 후속: 빈 상태 재낭독 키는 「지금 필터의 응답이 도착한 뒤」에만 바꾼다.
+  // keepPreviousData 라 필터를 바꾸면 새 응답 전까지 이전 결과가 화면에 남는데, 그 사이 키를 바꾸면
+  // 이전 0건 결과를 새 필터 결과인 것처럼 다시 낭독하게 된다. isPlaceholderData 동안은 앞 키를 유지한다.
+  // (렌더 중 보정 — 위 appliedFilterKey 와 같은 방식이라 효과(useEffect) 한 틱을 거치지 않는다)
+  const [announcedKey, setAnnouncedKey] = useState(filterKey);
+  if (!query.isPlaceholderData && announcedKey !== filterKey) {
+    setAnnouncedKey(filterKey);
+  }
+
   if (query.isError && isForbidden(query.error)) {
     return (
       <div className="space-y-6">
@@ -271,6 +280,8 @@ export default function AuditLogPage() {
               <TableEmptyRow
                 colSpan={COLUMNS}
                 message={hasFilter ? '조건에 맞는 감사 로그가 없습니다.' : '감사 로그가 없습니다.'}
+                // 0건인 채 필터만 바뀌어도 같은 문구를 다시 낭독한다 — 새 필터의 응답이 온 뒤에만(WD-1269)
+                announceKey={announcedKey}
                 emptyAction={
                   hasFilter ? (
                     <Button variant="outline" size="sm" onClick={resetFilters}>

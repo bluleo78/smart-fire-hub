@@ -1,4 +1,4 @@
-import { createAccountPage, createAuditPage } from './factories/platform.factory';
+import { createAccountPage, createAuditPage, createTenant } from './factories/platform.factory';
 import { mockApi } from './fixtures/api-mock';
 import { expect, test } from './fixtures/auth.fixture';
 
@@ -50,5 +50,82 @@ test.describe('목록 검색 0건 빈 상태 낭독 (WD-1269)', () => {
     const status = page.getByRole('status').filter({ hasText: /^감사 로그가 없습니다\.$/ });
     await expect(status).toBeVisible();
     await expect(status.locator('[aria-hidden="true"]')).toHaveCount(0);
+  });
+
+  test('테넌트 목록: 상태 필터 0건에서 검색어만 바뀌고 문구가 같아도 낭독 노드가 새로 갈린다', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/tenants', [createTenant({ id: 1, name: '한빛소방서', slug: 'hanbit', status: 'ACTIVE' })]);
+    await page.goto('/tenants');
+
+    await page.getByLabel('상태 필터').click();
+    await page.getByRole('option', { name: '정지됨' }).click();
+    await page.getByPlaceholder('이름 또는 식별자로 검색...').fill('한빛');
+
+    const status = page.getByRole('status').filter({ hasText: '조건에 맞는 테넌트가 없습니다.' });
+    const announced = status.locator('> div');
+    await expect(announced).toHaveCount(1);
+    // 첫 검색어의 디바운스(300ms)와 낭독 지연(100ms)이 지나 키가 바뀐 뒤에 표식을 단다 — 그 전에 달면 첫 검색어 반영으로 표식이 사라져,
+    // 두 번째 검색어에서 재낭독이 없어도 통과해 버린다
+    await page.waitForTimeout(500);
+    await expect(announced).not.toHaveAttribute('aria-hidden', 'true');
+    // 낭독되는 노드에 표식을 달아 두고, 문구가 같은 채 조건만 바뀌었을 때 새 노드로 갈리는지 본다
+    await announced.evaluate((el) => el.setAttribute('data-mark', 'old'));
+
+    await page.getByPlaceholder('이름 또는 식별자로 검색...').fill('다른검색어');
+
+    // 문구는 그대로인데 낭독 노드는 새로 붙는다(표식이 사라진다) — 같은 문구라도 다시 낭독된다
+    await expect(status).toBeVisible();
+    await expect(announced).not.toHaveAttribute('data-mark', 'old');
+    await expect(announced).not.toHaveAttribute('aria-hidden', 'true');
+  });
+
+  test('테넌트 목록: 검색어 유무가 바뀌어도 status 영역은 같은 요소로 유지된다', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/tenants', []);
+    await page.goto('/tenants');
+
+    // 검색어가 없는 빈 상태 — 기본 문구
+    const status = page.getByRole('status').filter({ hasText: '등록된 테넌트가 없습니다.' });
+    await expect(status).toBeVisible();
+    await status.evaluate((el) => el.setAttribute('data-mark', 'same-region'));
+
+    await page.getByPlaceholder('이름 또는 식별자로 검색...').fill('없는이름');
+
+    // 검색 0건 분기로 바뀌어도 새로 마운트되지 않고 같은 status 요소 안에서 문구만 바뀐다
+    const searched = page.getByRole('status').filter({ hasText: "'없는이름'에 대한 결과가 없습니다." });
+    await expect(searched).toBeVisible();
+    await expect(searched).toHaveAttribute('data-mark', 'same-region');
+  });
+  test('감사 로그: 새 필터의 응답이 오기 전에는 이전 0건 결과를 다시 낭독하지 않는다', async ({ authenticatedPage: page }) => {
+    // 행위자 b 의 응답만 붙들어 두고 풀어 준다 — keepPreviousData 로 이전(행위자 a) 0건 결과가 화면에 남는 구간을 만든다
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(
+      (url) => url.pathname === '/api/platform/audit-logs',
+      async (route) => {
+        if (new URL(route.request().url()).searchParams.get('actor') === 'b') await gate;
+        await route.fulfill({ json: createAuditPage([]) });
+      },
+    );
+    await page.goto('/audit-logs');
+
+    await page.getByPlaceholder('아이디 일부').fill('a');
+    const status = page.getByRole('status').filter({ hasText: '조건에 맞는 감사 로그가 없습니다.' });
+    const announced = status.locator('> div');
+    await expect(announced).toHaveCount(1);
+    // 행위자 a 의 응답이 온 뒤(디바운스 300ms + 낭독 지연 100ms)에 표식을 단다
+    await page.waitForTimeout(500);
+    await expect(announced).not.toHaveAttribute('aria-hidden', 'true');
+    await announced.evaluate((el) => el.setAttribute('data-mark', 'a-result'));
+
+    await page.getByPlaceholder('아이디 일부').fill('b');
+    // 디바운스가 지나 b 의 요청이 나가 붙들린 채여도, 아직 b 의 응답이 아니므로 낭독 노드는 그대로다
+    await page.waitForTimeout(600);
+    await expect(announced).toHaveAttribute('data-mark', 'a-result');
+
+    // b 의 응답이 오면 같은 문구라도 새 필터 결과로 다시 낭독된다(낭독 노드가 새로 갈린다)
+    release();
+    await expect(announced).not.toHaveAttribute('data-mark', 'a-result');
+    await expect(announced).not.toHaveAttribute('aria-hidden', 'true');
   });
 });

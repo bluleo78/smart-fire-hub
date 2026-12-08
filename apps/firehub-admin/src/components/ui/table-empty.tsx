@@ -20,10 +20,21 @@ export const ANNOUNCE_DELAY_MS = 100;
  * [WD-815] 내용과 함께 마운트된 status 영역은 낭독되지 않을 수 있어, 지연 동안은 aria-hidden 노드로 두고
  * 지연 뒤 key 가 다른 숨기지 않은 노드로 갈아 끼운다. 보조기술에는 빈 영역에 문구 노드가 추가된 것으로 보여 낭독되고,
  * 화면에서는 한 커밋에 바뀌어 깜빡이지 않는다.
- * 지연 뒤 노드를 갈아 끼우므로 children 은 평문 문구만 둔다 — 링크·버튼처럼 초점을 받는 내용은 status 밖(emptyAction 등)에 둔다.
+ * - announceKey 가 바뀌면 문구가 같아도 새 노드로 갈아 끼워 다시 낭독한다(필터만 바뀌고 0건 문구가 그대로인 경우).
+ * - status 는 분기 밖 같은 자리에 하나만 둔다 — 검색어 유무가 바뀌어도 같은 영역이라 다시 마운트되지 않는다.
+ * - 지연 뒤 노드를 갈아 끼우므로 children 은 평문 문구만 둔다 — 링크·버튼처럼 초점을 받는 내용은 status 밖(emptyAction 등)에 둔다.
  * 웹 원본처럼 내보내, 이후 웹 변경을 옮길 때 같은 이름으로 가져다 쓴다.
  */
-export function DelayedStatus({ children, className }: { children: ReactNode; className?: string }) {
+export function DelayedStatus({
+  children,
+  announceKey,
+  className,
+}: {
+  children: ReactNode;
+  /** 바뀌면 문구가 같아도 새 노드로 갈아 끼워 다시 낭독한다 */
+  announceKey?: string;
+  className?: string;
+}) {
   // 지연 뒤 숨긴 노드를 낭독되는 노드로 갈아 끼우기 위한 플래그
   const [ready, setReady] = useState(false);
   useEffect(() => {
@@ -34,7 +45,12 @@ export function DelayedStatus({ children, className }: { children: ReactNode; cl
 
   return (
     <div role="status" aria-live="polite" aria-atomic="true">
-      <div key={ready ? 'announced' : 'pending'} className={className} aria-hidden={ready ? undefined : true}>
+      {/* announceKey 가 바뀌어도 새 노드가 들어와 같은 문구를 다시 낭독한다 */}
+      <div
+        key={ready ? `announced:${announceKey ?? ''}` : 'pending'}
+        className={className}
+        aria-hidden={ready ? undefined : true}
+      >
         {children}
       </div>
     </div>
@@ -64,6 +80,11 @@ type TableEmptyRowProps = SearchResetProps & {
   searchKeyword?: string;
   /** 진짜 데이터 0건 상태에서 노출할 추가 CTA (예: "새 데이터셋 만들기") */
   emptyAction?: ReactNode;
+  /**
+   * 바뀌면 문구가 같아도 다시 낭독한다 (WD-1269) — 고정 message 를 쓰면서 0건인 채 필터·검색 조건만 바뀌는 호출부가 넘긴다.
+   * (searchKeyword 를 쓰면 문구 자체가 바뀌어 낭독되므로 필요 없다)
+   */
+  announceKey?: string;
 };
 
 /** 초기화 버튼 — 먼저 검색어를 되돌린 뒤, 그다음 초점을 검색 입력으로 옮긴다(WD-1270). 이 행이 사라져도 초점이 body 로 떨어지지 않게 한다 */
@@ -104,34 +125,34 @@ export function TableEmptyRow({
   onResetSearch,
   resetFocusRef,
   emptyAction,
+  announceKey,
 }: TableEmptyRowProps) {
   const isSearchEmpty = !!searchKeyword;
 
   return (
     <TableRow>
       <TableCell colSpan={colSpan} className="text-center text-muted-foreground py-12">
-        {isSearchEmpty ? (
-          <div className="flex flex-col items-center gap-3">
-            <SearchX className="h-8 w-8 text-muted-foreground/60" aria-hidden="true" />
-            <DelayedStatus className="space-y-1">
-              <p className="text-sm">
-                <span className="font-medium text-foreground">'{searchKeyword}'</span>
-                <span>에 대한 결과가 없습니다.</span>
-              </p>
-              <p className="text-xs">다른 키워드로 검색해 보세요.</p>
-            </DelayedStatus>
-            {onResetSearch && (
-              <ResetButton label="검색 초기화" onReset={onResetSearch} focusRef={resetFocusRef} />
-            )}
-          </div>
-        ) : (
-          <div className="flex flex-col items-center gap-3">
-            <DelayedStatus>
+        <div className="flex flex-col items-center gap-3">
+          {/* WD-1269: status 는 분기 밖 같은 자리에 하나만 둔다 — 검색어 유무가 바뀌어도 같은 영역이다. 아이콘·버튼은 status 밖 */}
+          {isSearchEmpty && <SearchX className="h-8 w-8 text-muted-foreground/60" aria-hidden="true" />}
+          <DelayedStatus announceKey={announceKey} className={isSearchEmpty ? 'space-y-1' : undefined}>
+            {isSearchEmpty ? (
+              <>
+                <p className="text-sm">
+                  <span className="font-medium text-foreground">'{searchKeyword}'</span>
+                  <span>에 대한 결과가 없습니다.</span>
+                </p>
+                <p className="text-xs">다른 키워드로 검색해 보세요.</p>
+              </>
+            ) : (
               <p className="text-sm">{message}</p>
-            </DelayedStatus>
-            {emptyAction}
-          </div>
-        )}
+            )}
+          </DelayedStatus>
+          {isSearchEmpty && onResetSearch && (
+            <ResetButton label="검색 초기화" onReset={onResetSearch} focusRef={resetFocusRef} />
+          )}
+          {!isSearchEmpty && emptyAction}
+        </div>
       </TableCell>
     </TableRow>
   );

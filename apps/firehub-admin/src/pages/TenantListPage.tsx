@@ -190,6 +190,8 @@ export default function TenantListPage() {
               <TableEmptyRow
                 colSpan={5}
                 message="조건에 맞는 테넌트가 없습니다."
+                // 0건인 채 상태 필터·검색어만 바뀌어도 같은 문구를 다시 낭독한다(WD-1269)
+                announceKey={`${status}\u0000${debouncedSearch.trim().toLowerCase()}`}
                 emptyAction={
                   <Button variant="outline" size="sm" onClick={resetFilters}>
                     필터 초기화
