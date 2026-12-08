@@ -2,7 +2,7 @@ import { createCategories, createDataset, createDatasetDetail } from '../../fact
 import { createPageResponse, mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { clickInOneTask } from '../../fixtures/click-in-one-task';
-import { grantDatasetPermissions, mockDatasetReferences, setupDatasetDetailMocks } from '../../fixtures/dataset.fixture';
+import { DATASET_WRITE_PERMISSIONS, grantDatasetPermissions, mockDatasetReferences, setupDatasetDetailMocks } from '../../fixtures/dataset.fixture';
 
 /**
  * WD-1062: 최종 주소가 ms 동안 expected(pathname+search) 그대로 유지되는지 100ms 간격으로 표집한다.
@@ -611,7 +611,8 @@ test.describe('데이터셋 목록 — URL 동기화', () => {
    * releaseDelete 로 DELETE 응답을 풀고, 삭제 요청이 나갈 때까지 기다린 뒤 돌아온다.
    */
   async function setupGatedLastPageDelete(page: import('@playwright/test').Page) {
-    await grantDatasetPermissions(page);
+    // WD-1307 — 사이드바로 /pipelines 에 떠나는 시험이 있어 pipeline:read 를 함께 준다(/pipelines 는 pipeline:read 가드).
+    await grantDatasetPermissions(page, [...DATASET_WRITE_PERMISSIONS, 'pipeline:read']);
     await mockApi(page, 'GET', '/api/v1/dataset-categories', []);
     await mockApi(page, 'GET', '/api/v1/datasets/tags', []);
     await mockDatasetReferences(page);

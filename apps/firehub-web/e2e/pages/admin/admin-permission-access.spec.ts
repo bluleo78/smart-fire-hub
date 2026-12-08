@@ -630,11 +630,12 @@ test.describe('API 연결 — apiconnection:read', () => {
   });
 
   test('apiconnection:read 가 없으면 메뉴가 없고 직접 URL 은 권한 안내를 보인다', async ({ authenticatedPage: page }) => {
-    await grant(page, ['user:read:self', 'user:write:self']);
+    // WD-1307 — 「파이프라인」 메뉴는 pipeline:read 가 있어야 보이므로 함께 준다.
+    await grant(page, ['user:read:self', 'user:write:self', 'pipeline:read']);
 
     await gotoWithPermissions(page, '/admin/api-connections');
     await expectForbidden(page, /\/admin\/api-connections$/, 'API 연결 관리');
-    // 같은 그룹의 「파이프라인」은 그대로 보인다 — 「API 연결」만 빠진다.
+    // 같은 그룹의 「파이프라인」(pipeline:read 보유)은 그대로 보인다 — 「API 연결」만 빠진다.
     await expect(sidebarLink(page, '파이프라인')).toBeVisible();
     await expect(sidebarLink(page, 'API 연결')).toHaveCount(0);
   });

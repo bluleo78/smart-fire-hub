@@ -5,6 +5,7 @@ import { setupAdminAuth, setupAuditLogMocks, setupOntologyMocks } from '../fixtu
 import { createPageResponse, mockApi } from '../fixtures/api-mock';
 import { expect, test } from '../fixtures/auth.fixture';
 import { gotoUntilReady } from '../fixtures/first-visit'; // WD-903: 첫 진입 직후 클릭은 대상이 보일 때까지 먼저 기다린다
+import { grantPipelinePermissions } from '../fixtures/pipeline.fixture';
 
 /**
  * 접근성 회귀 가드 — 리플로우(#345)와 동작 줄이기(#344).
@@ -488,6 +489,8 @@ test.describe('320px 리플로우 — 페이지네이션 (#356)', () => {
   test('파이프라인 목록(네비게이션만 표시형)이 320px에서 페이지 버튼을 줄바꿈한다', async ({
     authenticatedPage: page,
   }) => {
+    // WD-1307 — /pipelines 는 pipeline:read 가드.
+    await grantPipelinePermissions(page);
     // SimplePagination은 건수/사이즈 정보 유무에 따라 상위 레이아웃이 달라지므로 두 분기를 모두 검증한다.
     await mockApi(
       page,

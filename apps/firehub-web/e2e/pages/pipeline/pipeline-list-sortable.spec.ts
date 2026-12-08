@@ -1,5 +1,5 @@
 import { expect, test } from '../../fixtures/auth.fixture';
-import { setupPipelineMocks } from '../../fixtures/pipeline.fixture';
+import { grantPipelinePermissions, setupPipelineMocks } from '../../fixtures/pipeline.fixture';
 
 /**
  * 파이프라인 목록 정렬 전이 가드 (#359 조사 산출물)
@@ -22,6 +22,8 @@ test.describe('파이프라인 목록 — 정렬 전이 가드 (#359)', () => {
   test('렌더 전에 연속 클릭해도 정렬 해제까지 전이가 유실되지 않는다', async ({
     authenticatedPage: page,
   }) => {
+    // WD-1307: /pipelines 가 pipeline:read 가드라 기본 fixture(권한 없음)로는 안내 화면이 뜬다 — 권한을 준다
+    await grantPipelinePermissions(page);
     await setupPipelineMocks(page, 5);
     await page.goto('/pipelines');
     // 목록이 다 그려진 뒤에 누른다 — 로드 중 렌더가 연속 클릭에 섞이지 않게
@@ -44,6 +46,8 @@ test.describe('파이프라인 목록 — 정렬 전이 가드 (#359)', () => {
 
 // WD-880 — 정렬 헤더 버튼(공용 SortableHeader)의 클릭 상자는 높이 32px 이상이어야 한다.
 test('정렬 헤더 버튼이 32px 이상 (WD-880)', async ({ authenticatedPage: page }) => {
+  // WD-1307: /pipelines 가 pipeline:read 가드라 권한을 준다
+  await grantPipelinePermissions(page);
   await setupPipelineMocks(page, 5);
   await page.goto('/pipelines');
 

@@ -4,9 +4,14 @@
  *   우측 페이드 그라데이션이 노출되어 잘린 컬럼 존재를 사용자에게 알려야 한다.
  */
 import { expect, test } from '../../fixtures/auth.fixture';
-import { setupPipelineMocks } from '../../fixtures/pipeline.fixture';
+import { grantPipelinePermissions, setupPipelineMocks } from '../../fixtures/pipeline.fixture';
 
 test.describe('파이프라인 목록 — 모바일 가로 스크롤 인디케이터 (refs #61)', () => {
+  // WD-1307: /pipelines 가 pipeline:read 가드라 기본 fixture(권한 없음)로는 안내 화면이 뜬다 — 권한을 준다
+  test.beforeEach(async ({ authenticatedPage: page }) => {
+    await grantPipelinePermissions(page);
+  });
+
   test('모바일(375px)에서 우측 페이드 인디케이터가 보인다', async ({
     authenticatedPage: page,
   }) => {

@@ -28,7 +28,7 @@ import { mockApi } from '../fixtures/api-mock';
 import { expect, test } from '../fixtures/auth.fixture';
 import { grantDatasetPermissions, setupDatasetDetailMocks, setupDatasetMocks } from '../fixtures/dataset.fixture';
 import { expectNoHorizontalOverflow, LONG_UNBROKEN_NAME } from '../fixtures/long-unbroken-name';
-import { setupPipelineMocks } from '../fixtures/pipeline.fixture';
+import { grantPipelinePermissions, setupPipelineMocks } from '../fixtures/pipeline.fixture';
 
 /**
  * 페이지 제목(h1) 표준 타이포그래피 sweep (WD-910, 특성 시험)
@@ -90,7 +90,12 @@ const ROUTES: { path: string; name: string; setup?: (page: Page) => Promise<void
       await grantDatasetPermissions(page);
     },
   },
-  { path: '/pipelines', name: '파이프라인 관리', setup: (page) => setupPipelineMocks(page) },
+  { path: '/pipelines', name: '파이프라인 관리', setup: async (page) => {
+      // WD-1307 — /pipelines 는 pipeline:read 가드.
+      await grantPipelinePermissions(page);
+      await setupPipelineMocks(page);
+    },
+  },
   { path: '/analytics/queries', name: '저장된 쿼리', setup: (page) => setupQueryListMocks(page) },
   { path: '/analytics/charts', name: '차트', setup: (page) => setupChartListMocks(page) },
   { path: '/analytics/dashboards', name: '대시보드', setup: (page) => setupDashboardListMocks(page) },
