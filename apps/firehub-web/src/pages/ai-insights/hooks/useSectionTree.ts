@@ -4,7 +4,7 @@ import { toast } from 'sonner';
 import type { SectionType,TemplateSection } from '@/api/proactive';
 import { flattenSections,validateSectionDepth } from '@/lib/template-section-types';
 
-import { keepRowId } from './sectionRowId';
+import { hasRowId, keepRowId, rowIdOf } from './sectionRowId';
 
 export interface FlatItem {
   section: TemplateSection;
@@ -18,10 +18,95 @@ export interface FlatItem {
   path: number[];
 }
 
+/**
+ * 이전 트리의 행 id 를 새 트리가 이어받게 한다 (WD-1265).
+ * JSON 탭 왕복처럼 같은 내용이 새 객체로 다시 들어오면 행 id 가 새로 매겨져 선택·접힘이 풀리므로,
+ * 같은 path 에 key·type 이 같은 노드가 있고 새 노드가 아직 행 id 를 받지 않았으면 이어받게 한다.
+ * (이미 id 가 있는 노드는 이동·수정으로 만든 것이라 건드리지 않는다.)
+ * 재사용 객체와 새 객체가 섞인 트리에서 같은 id 가 두 행에 붙지 않도록(WD-1263 재발 방지),
+ * 새 트리에 이미 쓰인 id 와 이미 넘겨 준 id 는 다시 주지 않는다.
+ */
+function carryOverRowIds(prev: TemplateSection[], next: TemplateSection[]): void {
+  // 새 트리에서 이미 id 를 가진 노드의 id — rowIdOf 는 id 를 새로 만들므로 hasRowId 인 노드만 읽는다
+  const used = new Set<string>();
+  flattenSections(next).forEach((node) => {
+    if (hasRowId(node)) used.add(rowIdOf(node));
+  });
+  carryLevel(prev, next, used);
+  carryByUniqueKey(prev, next, used);
+}
+
+/**
+ * path 로 못 이은 새 노드를 key 로 한 번 더 잇는다 (WD-1265).
+ * JSON 탭에서 앞쪽에 섹션을 넣거나 빼거나 순서를 바꾸면 뒤 행의 path 가 모두 밀려 path 맞춤이 실패하는데,
+ * 예전(key 기준 상태)에는 이때도 선택·접힘이 남았다. 이전 트리에서 key 가 하나뿐인 노드만 대상으로 삼아
+ * 중복 key(#361)가 엉뚱한 행으로 이어지지 않게 하고, type 이 같을 때만 잇는다.
+ */
+function carryByUniqueKey(prev: TemplateSection[], next: TemplateSection[], used: Set<string>): void {
+  const byKey = new Map<string, TemplateSection | null>();
+  flattenSections(prev).forEach((node) => {
+    // 두 번 나온 key 는 null 로 막아 둔다 — 어느 행인지 정할 수 없다
+    byKey.set(node.key, byKey.has(node.key) ? null : node);
+  });
+  flattenSections(next).forEach((node) => {
+    const old = byKey.get(node.key);
+    if (old && old.type === node.type) adoptRowId(old, node, used);
+  });
+}
+
+/**
+ * 새 노드가 아직 행 id 가 없고 옛 노드의 id 가 아직 아무 데도 쓰이지 않았을 때만 옛 id 를 넘겨 준다 (WD-1265).
+ * path 잇기·key 잇기가 같은 규칙을 쓰게 한 곳에 둔다 — 같은 id 가 두 행에 붙지 않게(WD-1263 재발 방지).
+ */
+function adoptRowId(old: TemplateSection, node: TemplateSection, used: Set<string>): void {
+  if (hasRowId(node)) return;
+  const oldId = rowIdOf(old);
+  if (used.has(oldId)) return;
+  keepRowId(old, node);
+  used.add(oldId);
+}
+
+/** carryOverRowIds 의 재귀 본체 — used 는 트리 전체에서 공유한다 */
+function carryLevel(prev: TemplateSection[], next: TemplateSection[], used: Set<string>): void {
+  next.forEach((node, i) => {
+    const old = prev[i];
+    if (!old || old === node) return;
+    // 부모가 같은 섹션(key·type 일치)일 때만 이어받고 자식으로 내려간다 — 다른 그룹의 자식이 id 를 얻지 않게
+    if (old.key !== node.key || old.type !== node.type) return;
+    adoptRowId(old, node, used);
+    if (node.children && old.children) carryLevel(old.children, node.children, used);
+  });
+}
+
+/** 행 id 로 노드를 찾는다 — 없으면 null */
+function findByRowId(items: TemplateSection[], rowId: string): TemplateSection | null {
+  return flattenSections(items).find((s) => rowIdOf(s) === rowId) ?? null;
+}
+
+/** 노드와 그 하위 중 행 id 가 rowId 인 것이 있는지 */
+function containsRowId(section: TemplateSection, rowId: string): boolean {
+  return findByRowId([section], rowId) !== null;
+}
+
+/**
+ * 섹션 트리 상태 훅 — 선택·접힘·수정·하위 추가를 섹션 key 가 아닌 행 id(rowIdOf)로 다룬다 (WD-1265).
+ * key 는 옛 데이터에서 겹칠 수 있어(#361) key 로 고르면 같은 key 의 다른 행까지 따라 움직였다.
+ */
 export function useSectionTree(initialSections: TemplateSection[]) {
-  const [sections, setSections] = useState<TemplateSection[]>(initialSections);
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const [collapsedKeys, setCollapsedKeys] = useState<Set<string>>(new Set());
+  const [sections, setSectionsRaw] = useState<TemplateSection[]>(initialSections);
+  const [selectedRowId, setSelectedRowId] = useState<string | null>(null);
+  const [collapsedRowIds, setCollapsedRowIds] = useState<Set<string>>(new Set());
+
+  /** 통째로 바꿔 넣되 앞 트리의 행 id 를 이어받는다 (WD-1265) */
+  const setSections = useCallback((next: TemplateSection[]) => {
+    setSectionsRaw((prev) => {
+      carryOverRowIds(prev, next);
+      return next;
+    });
+  }, []);
+
+  // 선택은 state setter 를 그대로 쓴다(안정된 참조라 감쌀 필요 없음)
+  const selectSection = setSelectedRowId;
 
   // DFS flatten for dnd-kit — produces visible items respecting collapsed state
   const flatItems = useMemo<FlatItem[]>(() => {
@@ -30,20 +115,20 @@ export function useSectionTree(initialSections: TemplateSection[]) {
       items.forEach((item, index) => {
         const path = [...base, index];
         result.push({ section: item, depth, parentKey, path });
-        if (item.type === 'group' && item.children && !collapsedKeys.has(item.key)) {
+        if (item.type === 'group' && item.children && !collapsedRowIds.has(rowIdOf(item))) {
           walk(item.children, depth + 1, item.key, path);
         }
       });
     }
     walk(sections, 0, null, []);
     return result;
-  }, [sections, collapsedKeys]);
+  }, [sections, collapsedRowIds]);
 
-  // Selected section object
+  // 선택된 섹션 — 행 id 로 찾는다(노드가 없어지면 null)
   const selectedSection = useMemo<TemplateSection | null>(() => {
-    if (!selectedKey) return null;
-    return flattenSections(sections).find((s) => s.key === selectedKey) ?? null;
-  }, [sections, selectedKey]);
+    if (!selectedRowId) return null;
+    return findByRowId(sections, selectedRowId);
+  }, [sections, selectedRowId]);
 
   // Generate unique key
   const generateKey = useCallback(
@@ -60,9 +145,9 @@ export function useSectionTree(initialSections: TemplateSection[]) {
     [sections],
   );
 
-  // Add section
+  // Add section — 부모는 행 id 로 가리키고, 새 섹션 객체의 행 id 를 골라 둔다 (WD-1265)
   const addSection = useCallback(
-    (type: SectionType, parentKey?: string) => {
+    (type: SectionType, parentRowId?: string) => {
       const key = generateKey(type);
       const newSection: TemplateSection = {
         key,
@@ -72,11 +157,11 @@ export function useSectionTree(initialSections: TemplateSection[]) {
         ...(type === 'divider' ? { static: true } : {}),
       };
 
-      setSections((prev) => {
-        if (!parentKey) return [...prev, newSection];
-        return addToParent(prev, parentKey, newSection);
+      setSectionsRaw((prev) => {
+        if (!parentRowId) return [...prev, newSection];
+        return addToParent(prev, parentRowId, newSection);
       });
-      setSelectedKey(key);
+      setSelectedRowId(rowIdOf(newSection));
     },
     [generateKey],
   );
@@ -87,24 +172,25 @@ export function useSectionTree(initialSections: TemplateSection[]) {
    */
   const removeSection = useCallback(
     (path: number[]) => {
-      // 삭제 대상이 선택 중이었다면 선택 해제
+      // 삭제 대상이거나 그 하위에 선택 노드가 있었다면 선택 해제 (WD-1265)
       const target = getAtPath(sections, path);
-      if (target && selectedKey === target.key) setSelectedKey(null);
-      setSections((prev) => removeAtPath(prev, path));
+      if (target && selectedRowId && containsRowId(target, selectedRowId)) setSelectedRowId(null);
+      setSectionsRaw((prev) => removeAtPath(prev, path));
     },
-    [sections, selectedKey],
+    [sections, selectedRowId],
   );
 
   // Update section properties
-  const updateSection = useCallback((key: string, patch: Partial<TemplateSection>) => {
-    setSections((prev) => updateInTree(prev, key, patch));
+  // 행 id 로 고쳐 key 가 같은 다른 행은 건드리지 않고, key 를 바꿔도 선택이 유지된다 (WD-1265)
+  const updateSection = useCallback((rowId: string, patch: Partial<TemplateSection>) => {
+    setSectionsRaw((prev) => updateInTree(prev, rowId, patch));
   }, []);
 
   // Move section (for dnd-kit onDragEnd)
   // flatItems를 현재 sections 기반으로 재계산하여 그룹 간 이동도 지원
   // 이동 대상은 key 가 아니라 행 path 로 가리킨다 — key 가 겹쳐도(#361) 끌던 그 행이 옮겨진다(WD-1263)
   const moveSection = useCallback((activePath: number[], overPath: number[]) => {
-    setSections((prev) => {
+    setSectionsRaw((prev) => {
       // collapsed 상태와 무관하게 전체 트리를 순회하여 flatItems 재계산
       const currentFlat: FlatItem[] = [];
       function walkForFlat(items: TemplateSection[], depth: number, parentKey: string | null, base: number[]) {
@@ -127,12 +213,12 @@ export function useSectionTree(initialSections: TemplateSection[]) {
     });
   }, []);
 
-  // Toggle collapsed
-  const toggleCollapsed = useCallback((key: string) => {
-    setCollapsedKeys((prev) => {
+  // Toggle collapsed — 행 id 기준이라 key 가 같은 그룹이 함께 접히지 않는다 (WD-1265)
+  const toggleCollapsed = useCallback((rowId: string) => {
+    setCollapsedRowIds((prev) => {
       const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
+      if (next.has(rowId)) next.delete(rowId);
+      else next.add(rowId);
       return next;
     });
   }, []);
@@ -140,32 +226,33 @@ export function useSectionTree(initialSections: TemplateSection[]) {
   return {
     sections,
     setSections,
-    selectedKey,
-    setSelectedKey,
+    selectedRowId,
+    selectSection,
     selectedSection,
     addSection,
     removeSection,
     updateSection,
     moveSection,
     toggleCollapsed,
-    collapsedKeys,
+    collapsedRowIds,
     flatItems,
   };
 }
 
 // --- Tree manipulation helpers ---
 
+// 행 id 가 일치하는 첫 그룹 하나에만 하위를 더한다 (WD-1265)
 function addToParent(
   sections: TemplateSection[],
-  parentKey: string,
+  parentRowId: string,
   newSection: TemplateSection,
 ): TemplateSection[] {
   return sections.map((s) => {
-    if (s.key === parentKey && s.type === 'group') {
+    if (rowIdOf(s) === parentRowId && s.type === 'group') {
       return keepRowId(s, { ...s, children: [...(s.children || []), newSection] });
     }
-    if (s.children) {
-      return keepRowId(s, { ...s, children: addToParent(s.children, parentKey, newSection) });
+    if (s.children && containsRowId(s, parentRowId)) {
+      return keepRowId(s, { ...s, children: addToParent(s.children, parentRowId, newSection) });
     }
     return s;
   });
@@ -204,14 +291,17 @@ export function removeAtPath(sections: TemplateSection[], path: number[]): Templ
   );
 }
 
+// 행 id 가 일치하는 노드 하나만 바꾸고 조상은 행 id 를 이어받게 다시 만든다 (WD-1265)
 function updateInTree(
   sections: TemplateSection[],
-  key: string,
+  rowId: string,
   patch: Partial<TemplateSection>,
 ): TemplateSection[] {
   return sections.map((s) => {
-    if (s.key === key) return keepRowId(s, { ...s, ...patch });
-    if (s.children) return keepRowId(s, { ...s, children: updateInTree(s.children, key, patch) });
+    if (rowIdOf(s) === rowId) return keepRowId(s, { ...s, ...patch });
+    if (s.children && containsRowId(s, rowId)) {
+      return keepRowId(s, { ...s, children: updateInTree(s.children, rowId, patch) });
+    }
     return s;
   });
 }

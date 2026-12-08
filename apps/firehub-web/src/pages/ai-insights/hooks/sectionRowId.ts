@@ -19,6 +19,13 @@ export function rowIdOf(section: TemplateSection): string {
 }
 
 /**
+ * 섹션 객체가 이미 행 id 를 받았는지 — rowIdOf 는 부르면 id 가 생기므로 상태 확인용으로 따로 둔다 (WD-1265).
+ */
+export function hasRowId(section: TemplateSection): boolean {
+  return rowIdMap.has(section);
+}
+
+/**
  * 불변 갱신으로 새로 만든 섹션 객체가 원래 객체의 행 id 를 이어받게 한다.
  * 라벨 수정·하위 추가·이동으로 조상 그룹 객체가 다시 만들어져도 행이 다시 그려지지 않고
  * 포커스·끌기 등록이 같은 섹션에 남게 하려는 것이다.

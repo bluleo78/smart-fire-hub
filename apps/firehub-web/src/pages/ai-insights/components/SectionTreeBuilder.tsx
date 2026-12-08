@@ -35,21 +35,22 @@ import { SectionTreeItem, SectionTreeOverlayItem } from './SectionTreeItem';
 
 interface SectionTreeBuilderProps {
   sections: TemplateSection[];
-  selectedKey: string | null;
-  collapsedKeys: Set<string>;
+  /** 선택·접힘은 key 가 아니라 행 id 로 들어 key 가 같은 행도 구분한다 (WD-1265) */
+  selectedRowId: string | null;
+  collapsedRowIds: Set<string>;
   flatItems: FlatItem[];
-  onSelect: (key: string) => void;
+  onSelect: (rowId: string) => void;
   /** 이동 — key 중복에도 정확한 행을 옮기도록 행 path 로 전달한다 (WD-1263) */
   onMove: (activePath: number[], overPath: number[]) => void;
-  onAdd: (type: SectionType, parentKey?: string) => void;
+  onAdd: (type: SectionType, parentRowId?: string) => void;
   /** 삭제 — 중복 key로 인한 오삭제를 막기 위해 인덱스 경로로 전달한다 (#361) */
   onRemove: (path: number[]) => void;
-  onToggleCollapse: (key: string) => void;
+  onToggleCollapse: (rowId: string) => void;
 }
 
 export function SectionTreeBuilder({
-  selectedKey,
-  collapsedKeys,
+  selectedRowId,
+  collapsedRowIds,
   flatItems,
   onSelect,
   onMove,
@@ -116,12 +117,12 @@ export function SectionTreeBuilder({
                   sortableId={rowIds[i]}
                   section={section}
                   depth={depth}
-                  isSelected={section.key === selectedKey}
-                  isCollapsed={collapsedKeys.has(section.key)}
-                  onSelect={() => onSelect(section.key)}
+                  isSelected={rowIds[i] === selectedRowId}
+                  isCollapsed={collapsedRowIds.has(rowIds[i])}
+                  onSelect={() => onSelect(rowIds[i])}
                   onRemove={() => onRemove(path)}
-                  onToggleCollapse={() => onToggleCollapse(section.key)}
-                  onAddChild={section.type === 'group' ? (type) => onAdd(type, section.key) : undefined}
+                  onToggleCollapse={() => onToggleCollapse(rowIds[i])}
+                  onAddChild={section.type === 'group' ? (type) => onAdd(type, rowIds[i]) : undefined}
                 />
               ))}
             </SortableContext>
