@@ -1,15 +1,26 @@
 import type { Page } from '@playwright/test';
 
 import { createAuditLogs } from '../../factories/admin.factory';
+import { createUserDetail } from '../../factories/auth.factory';
 import { setupAdminAuth, setupAuditLogMocks } from '../../fixtures/admin.fixture';
 import { createPageResponse, mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
+import { fillInOneTask } from '../../fixtures/fill-in-one-task';
+import { PAUSE_SETTLE_MS, pausePermissionsQuery } from '../../fixtures/permissions-offline.fixture';
 
 /**
  * 감사 로그 필터·페이지를 주소(쿼리)에 담는 동작 검증 (WD-1252)
  * - 필터가 주소에 담기고 기본값은 빠지는지, 주소로 들어오면(새로고침) 칸과 API 파라미터가 복원되는지,
  *   잘못된 값은 기본으로 읽는지, 필터 변경 시 page 가 지워지는지, 초기화가 필터 키만 지우고 size 는 남기는지.
  */
+
+/** 시작·종료 날짜 칸을 한 작업 안에서 연달아 바꾼다 — 첫 변경이 다시 그려지기 전에 둘째 변경 핸들러가 불린다 */
+function fillDatesInOneTask(page: Page, from: string, to: string) {
+  return fillInOneTask(page, [
+    [page.getByLabel('시작 날짜'), from],
+    [page.getByLabel('종료 날짜'), to],
+  ]);
+}
 
 /** 감사 로그 GET 요청의 쿼리를 모은다 — 마지막 요소가 가장 최근 요청 */
 async function captureAuditQueries(page: Page): Promise<URLSearchParams[]> {
@@ -139,8 +150,103 @@ test.describe('감사 로그 주소 상태 (WD-1252)', () => {
     await expect(page).toHaveURL(/\/admin\/audit-logs\?size=50$/);
   });
 
+  test('권한을 아직 모르는 채 들어온 ADMIN 도 주소의 userId 필터가 모든 요청에 걸린다 (리뷰 후속)', async ({ authenticatedPage: page }) => {
+    // 가드는 권한을 받을 때까지 골격이라, 권한을 모른 채 화면이 그려지는 것은 오프라인으로 들어온 ADMIN 뿐이다(WD-1234).
+    // 그때 userId 를 빈 값으로 읽으면 연결되는 순간 거르지 않은 목록 요청이 먼저 나갔다.
+    const queries = await captureAuditQueries(page);
+    const permissions = await pausePermissionsQuery(page, '/admin/audit-logs?userId=5', ['audit:read', 'user:read']);
+
+    await expect(page.getByRole('heading', { level: 1, name: '감사 로그' })).toBeVisible();
+    await permissions.open();
+
+    await expect(page.getByRole('combobox', { name: '사용자 필터' })).toBeVisible();
+    await expect.poll(() => queries.length).toBeGreaterThan(0);
+    await page.waitForTimeout(PAUSE_SETTLE_MS);
+    expect(queries.map((q) => q.get('userId'))).toEqual(queries.map(() => '5'));
+  });
+
+  test('주소의 시작일이 종료일보다 늦으면 기본(날짜 미지정)으로 읽는다 (리뷰 후속)', async ({ authenticatedPage: page }) => {
+    const queries = await captureAuditQueries(page);
+    await page.goto('/admin/audit-logs?from=2026-05-01&to=2026-04-01');
+
+    await expect(page.getByRole('table', { name: '감사 로그' })).toBeVisible();
+    await expect.poll(() => queries.length).toBeGreaterThan(0);
+    for (const q of queries) {
+      expect(q.has('startDate')).toBe(false);
+      expect(q.has('endDate')).toBe(false);
+    }
+    await expect(page.getByLabel('시작 날짜')).toHaveValue('');
+    await expect(page.getByLabel('종료 날짜')).toHaveValue('');
+    await expect(page.getByText('날짜 범위가 올바르지 않습니다')).toHaveCount(0);
+
+    // 날짜를 고치면 주소에 남아 있던 반대쪽 값이 되살아나지 않는다
+    await page.getByLabel('시작 날짜').fill('2026-03-01');
+    await expect(page).toHaveURL(/[?&]from=2026-03-01(&|$)/);
+    await expect(page).not.toHaveURL(/[?&]to=/);
+    await expect(page.getByLabel('종료 날짜')).toHaveValue('');
+  });
+
+  test('화면에서 시작일을 종료일보다 늦게 고치면 칸은 그대로 두고 안내를 보인다 (#541 유지)', async ({ authenticatedPage: page }) => {
+    await captureAuditQueries(page);
+    await page.goto('/admin/audit-logs?to=2026-04-01');
+    await page.getByLabel('시작 날짜').fill('2026-05-01');
+
+    await expect(page.getByLabel('시작 날짜')).toHaveValue('2026-05-01');
+    await expect(page.getByLabel('종료 날짜')).toHaveValue('2026-04-01');
+    await expect(page.getByText('날짜 범위가 올바르지 않습니다').first()).toBeVisible();
+  });
+
+  test('다시 그려지기 전에 두 날짜 칸을 연달아 고쳐도 두 값이 모두 남는다 (리뷰 후속)', async ({ authenticatedPage: page }) => {
+    const queries = await captureAuditQueries(page);
+    await page.goto('/admin/audit-logs');
+    await expect(page.getByLabel('시작 날짜')).toBeVisible();
+
+    await fillDatesInOneTask(page, '2026-03-01', '2026-04-01');
+
+    await expect(page).toHaveURL(/[?&]from=2026-03-01(&|$)/);
+    await expect(page).toHaveURL(/[?&]to=2026-04-01(&|$)/);
+    await expect(page.getByLabel('시작 날짜')).toHaveValue('2026-03-01');
+    await expect(page.getByLabel('종료 날짜')).toHaveValue('2026-04-01');
+    // 마지막 목록 요청에 두 날짜가 모두 실린다(어느 쪽도 옛 값·빈 값으로 되돌아가지 않음)
+    await expect
+      .poll(() => {
+        const last = queries.at(-1);
+        return Boolean(last?.has('startDate') && last.has('endDate'));
+      })
+      .toBe(true);
+  });
+
+  test('연달아 고쳐 만든 역전 범위는 칸에 남고 안내를 보인다 (리뷰 후속, #541)', async ({ authenticatedPage: page }) => {
+    const queries = await captureAuditQueries(page);
+    await page.goto('/admin/audit-logs');
+    await expect(page.getByLabel('시작 날짜')).toBeVisible();
+
+    await fillDatesInOneTask(page, '2026-05-01', '2026-04-01');
+
+    await expect(page).toHaveURL(/[?&]from=2026-05-01(&|$)/);
+    await expect(page).toHaveURL(/[?&]to=2026-04-01(&|$)/);
+    await expect(page.getByLabel('시작 날짜')).toHaveValue('2026-05-01');
+    await expect(page.getByLabel('종료 날짜')).toHaveValue('2026-04-01');
+    await expect(page.getByText('날짜 범위가 올바르지 않습니다').first()).toBeVisible();
+    // 역전된 동안 요청은 보류된다 — 두 날짜가 함께 실린 요청은 하나도 없다
+    await page.waitForTimeout(PAUSE_SETTLE_MS);
+    expect(queries.filter((q) => q.has('startDate') && q.has('endDate'))).toHaveLength(0);
+  });
+
+  test('형식이 틀린 반대쪽 날짜는 날짜를 고칠 때 주소에서 지운다 (리뷰 후속)', async ({ authenticatedPage: page }) => {
+    await captureAuditQueries(page);
+    await page.goto('/admin/audit-logs?to=2026-13-40');
+    await expect(page.getByLabel('종료 날짜')).toHaveValue('');
+
+    await page.getByLabel('시작 날짜').fill('2026-03-01');
+    await expect(page).toHaveURL(/[?&]from=2026-03-01(&|$)/);
+    await expect(page).not.toHaveURL(/[?&]to=/);
+  });
+
   test('사용자 조회 권한이 없으면 주소의 userId 필터를 API 에 걸지 않는다', async ({ authenticatedPage: page }) => {
-    // 드롭다운이 숨겨져 풀 수 없는 필터가 걸리지 않아야 한다 — user:read 없이 audit:read 만 부여
+    // 드롭다운이 숨겨져 풀 수 없는 필터가 걸리지 않아야 한다 — 비 ADMIN 에게 user:read 없이 audit:read 만 부여
+    // (ADMIN 은 권한 코드와 상관없이 사용자를 읽는다 — 리뷰 후속)
+    await mockApi(page, 'GET', '/api/v1/users/me', createUserDetail());
     await mockApi(page, 'GET', '/api/v1/auth/me/permissions', ['audit:read']);
     const queries = await captureAuditQueries(page);
     await page.goto('/admin/audit-logs?userId=5');
