@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useState } from 'react';
+import { startTransition, useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 
 import { PageHeading } from '@/components/PageHeading';
@@ -36,6 +36,7 @@ import { TableSkeletonRows } from '@/components/ui/table-skeleton';
 import { useAuditLogs } from '@/hooks/queries/useAuditLogs';
 import { useMyPermissions } from '@/hooks/queries/useMyPermissions';
 import { useUsers } from '@/hooks/queries/useUsers';
+import { useAuth } from '@/hooks/useAuth';
 import { useDebounceValue } from '@/hooks/useDebounceValue';
 import { useLastPageInfo } from '@/hooks/useLastPageInfo';
 import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
@@ -548,6 +549,28 @@ type AuditUrlPatch = Partial<
   Record<'q' | 'userId' | 'action' | 'resource' | 'result' | 'from' | 'to' | 'page' | 'size', string | number>
 >;
 
+/** 날짜 범위(YYYY-MM-DD, 빈 값은 미지정) */
+type DateRange = { from: string; to: string };
+
+/** 두 날짜가 모두 있고 시작이 끝보다 늦은가 */
+function isInvertedRange(from: string, to: string): boolean {
+  return Boolean(from && to && from > to);
+}
+
+/**
+ * 주소의 날짜 범위를 화면이 쓰는 값으로 읽는다 — 렌더와 날짜 핸들러가 같은 규칙을 쓰도록 한곳에 둔다.
+ * - 형식이 틀리거나 없는 날짜(2026-13-40)는 ''(미지정).
+ * - WD-1252 리뷰 후속: 주소로 들어온 시작 > 끝 범위는 다른 잘못된 주소 값처럼 기본(빈 값)으로 읽는다.
+ *   다만 화면에서 날짜를 고치다 생긴 역전(#541)은 칸을 비우지 않고 안내로 보여야 하므로, 날짜 칸으로 마지막에 쓴 범위(edited)와 같으면 그대로 읽는다
+ *   (한 번 고쳤다고 끄면 뒤에 링크·뒤로 가기로 들어온 역전 주소까지 안내로 보이게 된다).
+ */
+function readEffectiveRange(params: URLSearchParams, edited: DateRange | null): DateRange {
+  const from = readDateParam(params.get('from'));
+  const to = readDateParam(params.get('to'));
+  const isEdited = edited?.from === from && edited.to === to;
+  return isInvertedRange(from, to) && !isEdited ? { from: '', to: '' } : { from, to };
+}
+
 /**
  * 주소의 날짜 값(YYYY-MM-DD)을 읽는다 — 형식이 틀리거나 달력에 없는 날짜(2026-13-40, 2026-02-30)는 ''(미지정).
  * 잘못된 값이 toIsoDateTime 에서 Invalid Date 가 되어 toISOString 이 예외를 던지는 것을 막는다.
@@ -584,9 +607,17 @@ export default function AuditLogListPage() {
   const actionType = readOptionParam(searchParams.get('action'), ACTION_TYPES);
   const resource = readOptionParam(searchParams.get('resource'), RESOURCES);
   const result = readOptionParam(searchParams.get('result'), RESULTS);
-  /** 날짜 범위 필터: YYYY-MM-DD 형식. 형식이 틀리거나 없는 날짜(2026-13-40)는 ''(미지정)로 읽는다 */
-  const startDate = readDateParam(searchParams.get('from'));
-  const endDate = readDateParam(searchParams.get('to'));
+  /** 날짜 칸으로 마지막에 쓴 범위 — 화면에서 만든 역전 범위를 주소로 들어온 역전과 가른다(readEffectiveRange) */
+  const [editedRange, setEditedRange] = useState<DateRange | null>(null);
+  // 날짜 핸들러가 다시 그려지기 전에 연달아 불려도(주소 갱신은 전환으로 늦게 그려진다) 마지막으로 쓴 범위를 알도록 같은 값을 ref 에도 둔다
+  const editedRangeRef = useRef<DateRange | null>(null);
+  /** 기억한 범위를 ref·state 에 함께 쓴다 — state 는 라우터의 주소 갱신과 같은 전환으로 바꿔 "새 범위 + 옛 주소" 로 그린 중간 렌더를 막는다 */
+  const rememberEditedRange = (range: DateRange | null) => {
+    editedRangeRef.current = range;
+    startTransition(() => setEditedRange(range));
+  };
+  /** 날짜 범위 필터(YYYY-MM-DD) */
+  const { from: startDate, to: endDate } = readEffectiveRange(searchParams, editedRange);
   const page = parseNonNegativeInt(searchParams.get('page'), 0);
   /** 페이지당 표시 건수: 허용 목록 밖 값은 기본 20 */
   const sizeParsed = parseNonNegativeInt(searchParams.get('size'), DEFAULT_PAGE_SIZE);
@@ -616,8 +647,13 @@ export default function AuditLogListPage() {
   const [detailOpen, setDetailOpen] = useState(false);
 
   // 사용자 조회 권한(user:read) — 드롭다운 노출·옵션 로드뿐 아니라 주소의 userId 필터 적용 여부도 결정한다.
+  const { isAdmin } = useAuth();
   const { permissions } = useMyPermissions();
-  const canReadUsers = permissions.has('user:read');
+  // WD-1252 리뷰 후속: ADMIN 은 권한 코드와 상관없이 사용자를 읽을 수 있다(가드도 ADMIN 은 권한 코드 없이 들인다).
+  // 권한 코드만 보면 오프라인으로 들어온 ADMIN(WD-1234 — 권한을 모른 채 화면이 열림)에게 주소의 userId 가 빈 값으로 읽혀
+  // 연결되는 순간 거르지 않은 목록 요청이 먼저 나가고, 재조회 실패·재시도마다 필터가 켜졌다 꺼졌다 했다.
+  // 비 ADMIN 은 가드가 권한을 받은 뒤에만 이 화면을 그리므로 권한 코드로 충분하다.
+  const canReadUsers = isAdmin || permissions.has('user:read');
   // WD-1252: 사용자 필터 드롭다운은 user:read 가 있어야 보인다. 권한 없는 사람이 공유받은 `?userId=5` 주소를 열면
   // 필터가 API 에만 걸리고 화면엔 보이지 않아 풀 수도 없으므로, 권한이 없으면 주소 값을 "적용하지 않는 것"으로 읽는다(주소는 고쳐 쓰지 않음).
   const effectiveUserId = canReadUsers ? userId : '';
@@ -626,6 +662,8 @@ export default function AuditLogListPage() {
   const hasAnyFilter = Boolean(debouncedSearch || effectiveUserId || actionType || resource || result || startDate || endDate);
   /** 모든 필터를 비우고 첫 페이지로 — 빈 결과의 "필터 초기화" 가 쓴다. 입력 중인 원본 검색어도 지운다. */
   const resetAllFilters = () => {
+    // 화면에서 만든 범위 기억도 비운다 — 안 비우면 뒤에 같은 역전 주소로 돌아왔을 때 기본(빈 값) 대신 안내로 읽힌다
+    rememberEditedRange(null);
     patchParams({ q: '', userId: '', action: '', resource: '', result: '', from: '', to: '', page: 0 });
   };
 
@@ -640,7 +678,7 @@ export default function AuditLogListPage() {
    *   편집 도중 우회될 수 있다. 시작일 > 종료일인 상태가 실제로 만들어질 수 있으므로 렌더 시점에
    *   직접 검사해, 역전된 경우 API 호출을 보류하고 "결과 없음"과 구분되는 안내를 노출한다.
    */
-  const isDateRangeInverted = Boolean(startDate && endDate && startDate > endDate);
+  const isDateRangeInverted = isInvertedRange(startDate, endDate);
 
   const auditParams = {
     search: debouncedSearch || undefined,
@@ -715,9 +753,17 @@ export default function AuditLogListPage() {
     patchParams({ [key]: value === 'all' ? '' : value, page: 0 });
   };
 
-  /** 날짜 필터 변경 시 첫 쪽으로 되돌린다 */
+  /**
+   * 날짜 필터 변경 시 첫 쪽으로 되돌린다.
+   * - 반대쪽 값은 렌더 시점 값(startDate/endDate)이 아니라 지금 주소창을 화면 규칙(readEffectiveRange)으로 읽은 값이다 —
+   *   렌더 값을 쓰면 다시 그려지기 전에 두 칸을 연달아 고칠 때 앞서 고친 칸이 옛 값으로 되돌아간다(리뷰 지적).
+   *   같은 규칙이라 빈 값으로 읽던 주소의 역전 범위·형식이 틀린 값은 고치는 순간 지워지고, 칸에 없던 날짜가 되살아나지 않는다.
+   */
   const handleDateChange = (key: 'from' | 'to') => (e: React.ChangeEvent<HTMLInputElement>) => {
-    patchParams({ [key]: e.target.value, page: 0 });
+    const current = readEffectiveRange(new URLSearchParams(window.location.search), editedRangeRef.current);
+    const range = { ...current, [key]: e.target.value };
+    patchParams({ ...range, page: 0 });
+    rememberEditedRange(range);
   };
 
   /** 행 클릭 → 상세 보기 다이얼로그 열기 */
