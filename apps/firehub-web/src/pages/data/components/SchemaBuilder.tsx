@@ -47,7 +47,8 @@ export function SchemaBuilder() {
       {fields.map((field, index) => (
         <Card key={field.id} className="p-4">
           <div className="flex items-start justify-between mb-3">
-            <h4 className="text-sm font-medium">칼럼 {index + 1}</h4>
+            {/* h2「칼럼 정의」 아래 머리글 단계를 건너뛰지 않으려 h3 를 쓴다 (WD-1259) */}
+            <h3 className="text-sm font-medium">칼럼 {index + 1}</h3>
             <Button
               type="button"
               variant="ghost"
