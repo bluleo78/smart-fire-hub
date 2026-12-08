@@ -2,6 +2,9 @@ import { createAccountPage, createAuditPage, createTenant } from './factories/pl
 import { mockApi } from './fixtures/api-mock';
 import { expect, test } from './fixtures/auth.fixture';
 
+// 붙든 응답 테스트가 요청이 나간 뒤 더 두는 시간 — 낭독 지연(ANNOUNCE_DELAY_MS=100)이 지나도 문구가 그대로인지 보려는 값이다.
+const ANNOUNCE_WAIT_MS = 200;
+
 // WD-1269: 목록의 0건 안내가 role="status" 라이브 리전 안에 있어 스크린리더가 낭독해야 한다(WCAG 4.1.3).
 // 지연 낭독(WD-815) 뒤에는 낭독되는 노드가 aria-hidden 이 아니어야 하므로, status 안 aria-hidden 노드가 0개인지까지 본다.
 test.describe('목록 검색 0건 빈 상태 낭독 (WD-1269)', () => {
@@ -145,9 +148,11 @@ test.describe('목록 검색 0건 빈 상태 낭독 (WD-1269)', () => {
     await page.goto('/audit-logs');
     await expect(page.getByRole('status').filter({ hasText: /^감사 로그가 없습니다\.$/ })).toBeVisible();
 
+    // 디바운스된 요청이 실제로 나간 것을 기다린 뒤(고정 대기는 느린 CI 에서 요청 전에 단언해 통과해 버린다) 낭독 지연(100ms)만 더 둔다
+    const sent = page.waitForRequest((r) => new URL(r.url()).searchParams.get('actor') === 'a');
     await page.getByPlaceholder('아이디 일부').fill('a');
-    // 디바운스(300ms)+낭독 지연(100ms)이 지나 요청이 나가 붙들린 채여도 문구는 그대로다
-    await page.waitForTimeout(700);
+    await sent;
+    await page.waitForTimeout(ANNOUNCE_WAIT_MS);
     await expect(page.getByRole('status').filter({ hasText: /^감사 로그가 없습니다\.$/ })).toBeVisible();
     await expect(page.getByRole('status').filter({ hasText: '조건에 맞는 감사 로그가 없습니다.' })).toHaveCount(0);
 
@@ -179,8 +184,13 @@ test.describe('목록 검색 0건 빈 상태 낭독 (WD-1269)', () => {
     await page.waitForTimeout(500);
 
     hold = true;
+    // 초기화로 나가는 필터 없는 요청(붙들림)이 실제로 나간 것을 기다린 뒤 낭독 지연만 더 둔다
+    const sent = page.waitForRequest(
+      (r) => r.url().includes('/api/platform/audit-logs') && !new URL(r.url()).searchParams.has('actor'),
+    );
     await page.getByRole('button', { name: '필터 초기화' }).click();
-    await page.waitForTimeout(700);
+    await sent;
+    await page.waitForTimeout(ANNOUNCE_WAIT_MS);
     await expect(page.getByRole('status').filter({ hasText: '조건에 맞는 감사 로그가 없습니다.' })).toBeVisible();
     await expect(page.getByRole('button', { name: '필터 초기화' })).toBeVisible();
 
@@ -208,8 +218,11 @@ test.describe('목록 검색 0건 빈 상태 낭독 (WD-1269)', () => {
     await expect(page.getByRole('status').filter({ hasText: "'zzz'에 대한 결과가 없습니다." })).toBeVisible();
     await page.waitForTimeout(500);
 
+    // 디바운스된 q=admin 요청이 실제로 나간 것을 기다린 뒤 낭독 지연만 더 둔다
+    const sent = page.waitForRequest((r) => new URL(r.url()).searchParams.get('q') === 'admin');
     await search.fill('admin');
-    await page.waitForTimeout(700);
+    await sent;
+    await page.waitForTimeout(ANNOUNCE_WAIT_MS);
     await expect(page.getByRole('status').filter({ hasText: "'zzz'에 대한 결과가 없습니다." })).toBeVisible();
     await expect(page.getByRole('status').filter({ hasText: "'admin'에 대한 결과가 없습니다." })).toHaveCount(0);
 
