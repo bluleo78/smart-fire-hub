@@ -301,6 +301,10 @@ function ChartListLoadFailure({
 function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }: AddWidgetDialogProps) {
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<number | null>(null);
+  // 대화상자 안에서 시작한 다음 페이지 요청 상태는 검색어별로 기억한다. 배경 재조회가 먼저 진행 중이면
+  // 그 재조회 promise 를 받는 대신 요청을 큐에 두고, 재조회가 끝난 뒤 다음 페이지를 이어서 부른다.
+  const [pendingNextPageSearches, setPendingNextPageSearches] = useState<Set<string>>(() => new Set());
+  const queuedNextPageSearches = useRef(new Set<string>());
   // 첫 조회가 실패한 검색어와 그 사유 — react-query v5 는 데이터 없는 오류 쿼리를 다시 부르면 status 를 pending 으로 되돌려
   // isError 가 꺼지고 isLoading 이 켜진다. 그 사이 실패 블록이 스피너로 바뀌면 누른 「다시 시도」 가 사라져 초점이 body 로 떨어지므로 기억해 둔다.
   const [lastFailure, setLastFailure] = useState<{ search: string; error: unknown; at: number } | null>(null);
@@ -316,6 +320,9 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
       setSelected(null);
       // WD-1267: 앞 회차의 실패 기억도 비운다 — 다시 열어 새로 부르는 조회가 누르지 않은 「재시도 중」 블록으로 보이지 않게
       setLastFailure(null);
+    } else {
+      // 닫힌 대화상자의 일시정지 요청이 같은 검색어로 다시 열었을 때 버튼을 잠그지 않게 한다.
+      setPendingNextPageSearches(new Set());
     }
   }
   // #537: 단일 페이지(useCharts) 대신 무한스크롤 훅을 사용해 20건 초과 차트도
@@ -334,10 +341,9 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
     isFetchingNextPage,
     isFetchNextPageError,
   } = useChartsInfinite({ search: search || undefined, size: 20 });
-  // paused 상태는 isFetchingNextPage에서 빠지므로, 실제 요청을 시작한 검색어별로 끝날 때까지 기억한다.
-  const [pendingNextPageSearches, setPendingNextPageSearches] = useState<Set<string>>(() => new Set());
-  // 전체 목록의 오프라인 재조회는 「더 보기」 대기가 아니다 — 이 버튼에서 시작한 다음 페이지 paused 만 잠근다.
-  const nextPagePending = isFetchingNextPage || (isPaused && pendingNextPageSearches.has(search));
+  // paused 상태나 배경 재조회 중 큐에 넣은 요청은 isFetchingNextPage에서 빠지므로,
+  // 이 버튼에서 시작한 요청만 검색어별로 기억해 로딩 표시와 중복 입력을 막는다.
+  const nextPagePending = isFetchingNextPage || pendingNextPageSearches.has(search);
   const charts = useMemo(
     () => chartsData?.pages.flatMap((p) => p.content) ?? [],
     [chartsData],
@@ -387,16 +393,39 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
   const searchInputRef = useRef<HTMLInputElement>(null);
   const loadMoreFromRef = useRef<number | null>(null);
   const focusInMoreRef = useRef(false);
+  const clearPendingNextPage = useCallback((searchToClear: string) => {
+    setPendingNextPageSearches((pending) => {
+      const next = new Set(pending);
+      next.delete(searchToClear);
+      return next;
+    });
+  }, []);
+  const fetchNextPageForSearch = useCallback((searchToClear: string) => {
+    void fetchNextPage({ cancelRefetch: false }).then(
+      () => clearPendingNextPage(searchToClear),
+      () => clearPendingNextPage(searchToClear),
+    );
+  }, [clearPendingNextPage, fetchNextPage]);
+  useEffect(() => {
+    if (!open) queuedNextPageSearches.current.clear();
+  }, [open]);
+  useEffect(() => {
+    if (!open || isFetching || isPaused || !queuedNextPageSearches.current.has(search)) return;
+    queuedNextPageSearches.current.delete(search);
+    fetchNextPageForSearch(search);
+  }, [fetchNextPageForSearch, isFetching, isPaused, open, search]);
   const loadMore = () => {
     loadMoreFromRef.current = charts.length;
     setPendingNextPageSearches((pending) => new Set(pending).add(search));
-    const clearPending = () =>
-      setPendingNextPageSearches((pending) => {
-        const next = new Set(pending);
-        next.delete(search);
-        return next;
-      });
-    void fetchNextPage({ cancelRefetch: false }).then(clearPending, clearPending);
+    if (isFetching && !isFetchingNextPage) {
+      queuedNextPageSearches.current.add(search);
+      return;
+    }
+    if (isPaused) {
+      queuedNextPageSearches.current.add(search);
+      return;
+    }
+    fetchNextPageForSearch(search);
   };
   useLayoutEffect(() => {
     // 조회 중·오프라인으로 멈춘 재시도 중엔 버튼이 그대로라 기다린다
