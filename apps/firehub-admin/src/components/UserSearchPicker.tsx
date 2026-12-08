@@ -144,6 +144,8 @@ export function UserSearchPicker({
         aria-expanded={Boolean(enabled && results && results.length > 0)}
         aria-controls={listId}
         // 서버·zod 오류가 있으면 입력을 오류 상태로 표시하고 문구와 연결한다(WD-1200) — FormField 를 쓰지 않는 칸이라 직접 단다.
+        // 필수 칸이면 스크린리더가 「필수」로 읽게 한다(WD-1254). 별표는 aria-hidden 이라 이름만으로는 알 수 없고, native required 는 브라우저 말풍선이 겹쳐 쓰지 않는다.
+        aria-required={required || undefined}
         aria-invalid={invalid || undefined}
         aria-describedby={invalid ? errorId : undefined}
         autoComplete="off"

@@ -101,6 +101,26 @@ test.describe('테넌트 생성', () => {
     await expect(page.locator('label', { hasText: '초기 Owner' })).toContainText('*');
   });
 
+  // 검색 입력은 FormField 를 쓰지 않아 별도로 aria-required 를 단다. 별표는 aria-hidden 이라 이름은 「초기 Owner」 그대로.
+  test('초기 Owner 검색 입력은 aria-required 이고 이름에 별표가 없다 (WD-1254)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/users', [createPlatformUser({ id: 42 })]);
+    await page.goto('/tenants/new');
+
+    const search = page.getByRole('combobox', { name: '초기 Owner', exact: true });
+    await expect(search).toHaveAttribute('aria-required', 'true');
+
+    await search.fill('박소');
+    await page.getByRole('option', { name: /박소유/ }).click();
+    await expect(page.getByRole('group', { name: '초기 Owner', exact: true })).toBeVisible();
+  });
+
+  test('이름·식별자는 별표 없이 라벨 그대로 불리고 aria-required 가 있다 (WD-1254)', async ({ authenticatedPage: page }) => {
+    await page.goto('/tenants/new');
+
+    await expect(page.getByRole('textbox', { name: '이름', exact: true })).toHaveAttribute('aria-required', 'true');
+    await expect(page.getByRole('textbox', { name: '식별자', exact: true })).toHaveAttribute('aria-required', 'true');
+  });
+
   test('빈 폼 제출은 클라이언트 검증에서 막힌다', async ({ authenticatedPage: page }) => {
     const capture = await mockApi(page, 'POST', '/api/platform/tenants', createTenant(), { capture: true });
     await page.goto('/tenants/new');
