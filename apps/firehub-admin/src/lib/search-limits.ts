@@ -1,3 +1,5 @@
+import { truncateUtf16 } from './utf16';
+
 /**
  * 검색 입력이 서버와 맞추는 한도. 하한·결과 상한은 Owner 검색(OwnerPicker)만 쓰고(계정 화면은 WD-47 부터 페이지 목록), 길이 상한은 두 화면이 함께 쓴다.
  * 서버 한도(PlatformUserService·PlatformAccountService)가 바뀌면 여기 한 곳만 고친다.
@@ -21,3 +23,12 @@ export const MAX_QUERY_LENGTH = 100;
  * 위 계정 검색용 MAX_QUERY_LENGTH(100)와는 서버 한도가 달라 별도 상수로 둔다.
  */
 export const MAX_AUDIT_SEARCH_LENGTH = 1000;
+
+/**
+ * 값을 maxLength(UTF-16 코드 유닛 기준 — input maxlength 와 같은 단위)로 자른다(WD-1131, 웹 원본과 같은 이름·동작).
+ * 한글 IME 조합이 끝나는 순간처럼 브라우저가 maxlength 를 지키지 않고 값을 넘겨 주는 경우에도
+ * 서버 상한을 넘겨 400 이 나는 검색어가 부모로 나가지 않게 하려고 컴포넌트가 직접 자른다. maxLength 가 없으면 그대로 돌려준다.
+ */
+export function clampToMaxLength(value: string, maxLength?: number): string {
+  return maxLength === undefined ? value : truncateUtf16(value, maxLength);
+}
