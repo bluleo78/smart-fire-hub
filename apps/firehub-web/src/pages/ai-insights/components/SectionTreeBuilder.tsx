@@ -11,6 +11,7 @@ import {
 } from '@dnd-kit/core';
 import {
   SortableContext,
+  sortableKeyboardCoordinates,
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
 import { Plus } from 'lucide-react';
@@ -29,7 +30,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { SECTION_TYPES } from '@/lib/template-section-types';
 
 import type { FlatItem } from '../hooks/useSectionTree';
-import { SectionTreeItem } from './SectionTreeItem';
+import { SectionTreeItem, SectionTreeOverlayItem } from './SectionTreeItem';
 
 interface SectionTreeBuilderProps {
   sections: TemplateSection[];
@@ -58,7 +59,9 @@ export function SectionTreeBuilder({
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
-    useSensor(KeyboardSensor),
+    // 방향키 한 번에 다음 항목 자리로 옮기도록 정렬 목록용 좌표 계산을 쓴다 — 없으면 dnd-kit 기본 25px 걸음이라
+    // 행 높이(약 40~44px)보다 작아 방향키 두 번이 한 칸이 될 수 있다(WD-1258 리뷰)
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
 
   function handleDragStart(event: DragStartEvent) {
@@ -78,6 +81,17 @@ export function SectionTreeBuilder({
     : null;
 
   const sortableIds = flatItems.map(f => f.section.key);
+
+  // 행 React key — 자리(path)가 아니라 섹션 고유 key 로 잡아, 키보드로 놓은 뒤에도 포커스된 DOM 행이
+  // 옮긴 섹션을 계속 따라가게 한다(자리 key 면 React 가 그 DOM 을 자리로 들어온 다른 섹션에 다시 쓴다).
+  // 섹션 key 가 겹칠 수 있어(#361) 두 번째부터는 순번을 붙여 구분한다.
+  const rowKeys = new Map<string, string>();
+  const seenKeys = new Map<string, number>();
+  for (const { section, path } of flatItems) {
+    const n = seenKeys.get(section.key) ?? 0;
+    seenKeys.set(section.key, n + 1);
+    rowKeys.set(path.join('.'), n === 0 ? section.key : `${section.key}#${n}`);
+  }
 
   return (
     <div className="flex flex-col h-full">
@@ -102,7 +116,7 @@ export function SectionTreeBuilder({
             <SortableContext items={sortableIds} strategy={verticalListSortingStrategy}>
               {flatItems.map(({ section, depth, path }) => (
                 <SectionTreeItem
-                  key={path.join('.')}
+                  key={rowKeys.get(path.join('.'))}
                   section={section}
                   depth={depth}
                   isSelected={section.key === selectedKey}
@@ -117,12 +131,11 @@ export function SectionTreeBuilder({
 
             <DragOverlay>
               {activeItem ? (
-                <SectionTreeItem
+                <SectionTreeOverlayItem
                   section={activeItem.section}
                   depth={0}
                   isSelected={false}
                   isCollapsed={false}
-                  isDragOverlay
                   onSelect={() => {}}
                   onRemove={() => {}}
                   onToggleCollapse={() => {}}

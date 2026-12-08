@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 import { createTemplate, createTemplateSection } from '../../factories/ai-insight.factory';
 import { mockProactivePermissions } from '../../fixtures/ai-insight.fixture';
@@ -381,4 +381,113 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
       .poll(() => capturePut.requests.length, { timeout: 8000 })
       .toBeGreaterThan(0);
   });
+
+  /**
+   * WD-1258: 포커스되는 곳은 행(role=button, tabindex=0)인데 dnd-kit KeyboardSensor 는
+   * target===activator 일 때만 시작하므로 행에서 Enter 로 끌기가 시작돼야 한다.
+   * 방향키 한 번은 한 섹션 걸음이고(coordinateGetter), 놓은 뒤 포커스는 옮긴 섹션 행에 남는다.
+   */
+  test('키보드로 섹션 순서를 바꾸고 저장하면 바뀐 순서가 PUT 본문에 실린다 (WD-1258)', async ({ authenticatedPage: page }) => {
+    const template = await setupThreeSections(page);
+    const capturePut = await mockApi(page, 'PUT', '/api/v1/proactive/templates/30', { ...template }, { capture: true });
+    await openEditMode(page);
+
+    await keyboardMove(page, rowOf(page, '첫 섹션'), 'ArrowDown', 1);
+
+    const items = page.getByTestId('section-tree-item');
+    await expect(items.nth(0)).toContainText('둘째 섹션');
+    await expect(items.nth(1)).toContainText('첫 섹션');
+    await expect(items.nth(2)).toContainText('셋째 섹션');
+    // 놓은 뒤 포커스는 옮긴 섹션(첫 섹션) 행에 남아야 이어서 키보드로 옮길 수 있다
+    await expect(rowOf(page, '첫 섹션')).toBeFocused();
+
+    await page.getByRole('button', { name: '저장' }).click();
+    await expect.poll(() => capturePut.requests.length, { timeout: 8000 }).toBeGreaterThan(0);
+    const saved = JSON.stringify(capturePut.requests[0].payload);
+    expect(saved.indexOf('둘째 섹션')).toBeGreaterThan(-1);
+    expect(saved.indexOf('둘째 섹션')).toBeLessThan(saved.indexOf('첫 섹션'));
+    expect(saved.indexOf('첫 섹션')).toBeLessThan(saved.indexOf('셋째 섹션'));
+  });
+
+  /** WD-1258: 방향키 두 번은 두 섹션 걸음이라 맨 끝에 놓이고, 포커스가 따라가 이어서 위로 한 칸 옮길 수 있다. */
+  test('키보드로 두 칸 아래로 옮긴 뒤 같은 섹션을 이어서 위로 한 칸 옮긴다 (WD-1258)', async ({ authenticatedPage: page }) => {
+    await setupThreeSections(page);
+    await openEditMode(page);
+
+    await keyboardMove(page, rowOf(page, '첫 섹션'), 'ArrowDown', 2);
+
+    const items = page.getByTestId('section-tree-item');
+    await expect(items.nth(0)).toContainText('둘째 섹션');
+    await expect(items.nth(1)).toContainText('셋째 섹션');
+    await expect(items.nth(2)).toContainText('첫 섹션');
+    await expect(rowOf(page, '첫 섹션')).toBeFocused();
+
+    // 포커스를 다시 잡지 않고 그대로 이어서 위로 한 칸 — 옛 자리의 다른 섹션이 움직이면 안 된다
+    await keyboardMove(page, rowOf(page, '첫 섹션'), 'ArrowUp', 1);
+    await expect(items.nth(0)).toContainText('둘째 섹션');
+    await expect(items.nth(1)).toContainText('첫 섹션');
+    await expect(items.nth(2)).toContainText('셋째 섹션');
+  });
+
+  /** WD-1258: 행 안 삭제 버튼의 Enter 는 끌기가 아니라 삭제여야 한다(행 keydown 이 버튼 이벤트를 가로채면 안 됨). */
+  test('행 안 삭제 버튼에서 Enter 는 끌기를 시작하지 않는다 (WD-1258)', async ({ authenticatedPage: page }) => {
+    await setupThreeSections(page);
+    await openEditMode(page);
+
+    const items = page.getByTestId('section-tree-item');
+    await page.getByRole('button', { name: '첫 섹션 섹션 삭제', exact: true }).focus();
+    await page.keyboard.press('Enter');
+
+    await expect(items).toHaveCount(2);
+    await expect(items.nth(0)).toContainText('둘째 섹션');
+    await expect(items.nth(1)).toContainText('셋째 섹션');
+  });
 });
+
+/** WD-1258: 섹션 세 개짜리 비빌트인 템플릿을 모킹한다 */
+async function setupThreeSections(page: Page) {
+  return setupTemplate(page, {
+    builtin: false,
+    sections: [
+      createTemplateSection({ key: 's1', type: 'text', label: '첫 섹션' }),
+      createTemplateSection({ key: 's2', type: 'text', label: '둘째 섹션' }),
+      createTemplateSection({ key: 's3', type: 'text', label: '셋째 섹션' }),
+    ],
+  });
+}
+
+/** WD-1258: 템플릿 상세를 열고 편집 모드로 들어간다 */
+async function openEditMode(page: Page) {
+  await page.goto('/ai-insights/templates/30');
+  await expect(page.getByRole('heading', { name: '섹션 트리 테스트 템플릿' })).toBeVisible({ timeout: 10000 });
+  await page.getByRole('button', { name: '편집' }).click();
+  await expect(page.getByTestId('section-tree-item')).toHaveCount(3);
+}
+
+/**
+ * WD-1258: 라벨로 트리 행을 찾는다(자리가 바뀌어도 같은 섹션을 가리킨다).
+ * 끌기를 놓은 직후 잠깐 남는 DragOverlay 사본은 role=button 이 없어 이 선택자에 걸리지 않는다.
+ */
+function rowOf(page: Page, label: string) {
+  return page.locator('[data-testid="section-tree-item"][role="button"]').filter({ hasText: label });
+}
+
+/**
+ * WD-1258: 행을 포커스해 Enter 로 끌기를 시작하고 방향키를 steps 번 눌러 Enter 로 놓는다.
+ * 고정 대기 대신 dnd-kit 상태 신호를 기다린다 — 끌기 시작·방향키 이동·놓기마다 화면 낭독 영역(aria-live) 문구가 바뀐다.
+ */
+async function keyboardMove(page: Page, row: Locator, key: 'ArrowDown' | 'ArrowUp', steps: number) {
+  const live = page.locator('[id^="DndLiveRegion"]');
+  // 낭독 영역 문구가 바뀔 때까지 기다리며 키를 누른다
+  const pressAndWait = async (k: string) => {
+    const before = (await live.textContent()) ?? '';
+    await page.keyboard.press(k);
+    await expect(live).not.toHaveText(before);
+  };
+  await row.focus();
+  await pressAndWait('Enter');
+  for (let n = 0; n < steps; n += 1) {
+    await pressAndWait(key);
+  }
+  await pressAndWait('Enter');
+}

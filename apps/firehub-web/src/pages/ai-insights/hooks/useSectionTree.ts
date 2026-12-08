@@ -264,7 +264,11 @@ function moveSectionInTree(
   }
 }
 
-/** 배열 내에서 activeId를 overId 앞으로 이동 */
+/**
+ * 배열 내에서 activeId를 overId 자리로 이동한다.
+ * 위로 끌면 overId 앞에, 아래로 끌면 overId 뒤에 놓아야 dnd-kit 의 arrayMove 와 같다.
+ * (항상 앞에 넣으면 바로 아래 항목 위로 드롭했을 때 제자리로 돌아와 순서가 안 바뀐다 — WD-1258)
+ */
 function reorderInArray(items: TemplateSection[], activeId: string, overId: string): TemplateSection[] {
   const activeIdx = items.findIndex((s) => s.key === activeId);
   const overIdx = items.findIndex((s) => s.key === overId);
@@ -273,7 +277,7 @@ function reorderInArray(items: TemplateSection[], activeId: string, overId: stri
   const result = [...items];
   const [moved] = result.splice(activeIdx, 1);
   const newOverIdx = result.findIndex((s) => s.key === overId);
-  result.splice(newOverIdx, 0, moved);
+  result.splice(activeIdx < overIdx ? newOverIdx + 1 : newOverIdx, 0, moved);
   return result;
 }
 
