@@ -195,6 +195,9 @@ describe('FormField — 필수 표시(WD-908)', () => {
     ['aria-required="true"', <input id="name" aria-required="true" />, true],
     ['aria-required={true}', <input id="name" aria-required />, true],
     ['native required', <input id="name" required />, true],
+    // WD-1268 리뷰 후속: React 는 required 가 거짓 값(""·null)이면 네이티브 required 를 붙이지 않는다 — 필수 단서인 별표를 남긴다
+    ['required=""', <input id="name" {...({ required: '' } as object)} />, false],
+    ['required={null}', <input id="name" {...({ required: null } as object)} />, false],
     // 섞어 정한 경우: native required 는 aria-required="false" 와 함께여도 보조 기술이 필수로 읽는다
     ['aria-required="false" + native required', <input id="name" aria-required="false" required />, true],
   ])('WD-1268: 입력이 %s 면 별표 감춤 = %s', (_name, input, hidden) => {
@@ -205,6 +208,8 @@ describe('FormField — 필수 표시(WD-908)', () => {
     );
     if (hidden) {
       expect(screen.getByText('*')).toHaveAttribute('aria-hidden', 'true');
+      // 별표를 감췄으면 입력이 실제로 필수를 알려야 한다(렌더된 required 또는 aria-required="true")
+      expect(screen.getByRole('textbox')).toBeRequired();
     } else {
       expect(screen.getByText('*')).not.toHaveAttribute('aria-hidden');
       expect(screen.getByLabelText('이름*')).toBeInTheDocument();
