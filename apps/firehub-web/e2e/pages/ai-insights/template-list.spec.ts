@@ -245,4 +245,301 @@ test.describe('리포트 양식 목록 페이지', () => {
     // 상세 페이지로 이동 확인
     await expect(page).toHaveURL('/ai-insights/templates/2');
   });
+
+  // WD-1250: 양식 조회 실패 안내에 서버 사유와 「다시 시도」를 보인다. 응답을 테스트 중에 바꿀 수 있게 가로챈다.
+  async function enterWithTemplatesError(page: import('@playwright/test').Page) {
+    let current: { status: number; body: unknown } = {
+      status: 500,
+      body: { message: '요청을 처리하지 못했습니다' },
+    };
+    let calls = 0;
+    await page.route(
+      (url) => url.pathname === '/api/v1/proactive/templates',
+      (route) => {
+        if (route.request().method() !== 'GET') return route.fallback();
+        calls += 1;
+        return route.fulfill({
+          status: current.status,
+          contentType: 'application/json',
+          body: JSON.stringify(current.body),
+        });
+      },
+    );
+    await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
+    await page.goto('/ai-insights/reports?tab=templates');
+    await expect(page.getByTestId('templates-error')).toBeVisible();
+    return {
+      setOutcome: (next: { status: number; body: unknown }) => {
+        current = next;
+      },
+      calls: () => calls,
+    };
+  }
+
+  test('양식 조회가 500 이면 서버 사유와 「다시 시도」를 보인다 (WD-1250)', async ({
+    authenticatedPage: page,
+  }) => {
+    await enterWithTemplatesError(page);
+    const box = page.getByTestId('templates-error');
+    await expect(box).toContainText('리포트 양식을 불러오지 못했습니다');
+    await expect(box).toContainText('요청을 처리하지 못했습니다');
+    await expect(box.getByRole('alert')).toContainText('요청을 처리하지 못했습니다');
+    await expect(box.getByRole('button', { name: '다시 시도' })).toBeVisible();
+    // 빈 상태로 오인되지 않는다 — 실패 안내가 보이는 것을 확인한 뒤이므로 경합이 없다
+    await expect(page.getByText('커스텀 템플릿 없음')).toHaveCount(0);
+  });
+
+  test('양식 조회 500 → 다시 시도 → 성공하면 양식 목록이 보인다 (WD-1250)', async ({
+    authenticatedPage: page,
+  }) => {
+    const list = await enterWithTemplatesError(page);
+    list.setOutcome({
+      status: 200,
+      body: [createTemplate({ id: 1, name: '복구된 기본 양식', builtin: true })],
+    });
+    await page.getByRole('button', { name: '다시 시도' }).click();
+
+    await expect(page.getByText('복구된 기본 양식')).toBeVisible();
+    await expect(page.getByTestId('templates-error')).toHaveCount(0);
+    // 누른 버튼이 사라져도 초점이 body 로 떨어지지 않고 첫 섹션 제목으로 옮겨진다
+    await expect(page.getByRole('heading', { name: '기본 템플릿' })).toBeFocused();
+  });
+
+  test('양식 조회 500 → 다시 시도 → 또 500 이면 초점이 「다시 시도」 버튼에 남는다 (WD-1250)', async ({
+    authenticatedPage: page,
+  }) => {
+    const list = await enterWithTemplatesError(page);
+    const before = list.calls();
+    const retry = page.getByRole('button', { name: '다시 시도' });
+    await retry.click();
+    // 재조회 요청이 실제로 나갔는지 먼저 확인한다
+    await expect.poll(() => list.calls()).toBeGreaterThan(before);
+    // 재조회(와 앱의 1회 재시도)가 끝나 잠금이 풀리고 사유가 다시 보인 뒤에도 초점이 같은 버튼에 있다
+    await expect(retry).not.toHaveAttribute('aria-disabled', 'true', { timeout: 15_000 });
+    await expect(page.getByTestId('templates-error')).toContainText('요청을 처리하지 못했습니다');
+    await expect(retry).toBeFocused();
+  });
+
+  test('양식을 받은 뒤 재조회만 실패하면 받아 둔 목록을 유지한다 (WD-1250)', async ({
+    authenticatedPage: page,
+  }) => {
+    await page.clock.install();
+    let failing = false;
+    let calls = 0;
+    await page.route(
+      (url) => url.pathname === '/api/v1/proactive/templates',
+      (route) => {
+        if (route.request().method() !== 'GET') return route.fallback();
+        calls += 1;
+        return failing
+          ? route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ message: '서버 오류' }) })
+          : route.fulfill({
+              status: 200,
+              contentType: 'application/json',
+              body: JSON.stringify([createTemplate({ id: 2, name: '유지 양식', builtin: false })]),
+            });
+      },
+    );
+    await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
+    await page.goto('/ai-insights/reports?tab=templates');
+    await expect(page.getByText('유지 양식', { exact: true })).toBeVisible();
+
+    // staleTime(30초)을 넘긴 뒤 탭을 떠났다 돌아오면 목록 쿼리가 재조회된다 — 그 재조회만 실패시킨다
+    await page.clock.fastForward(31_000);
+    const before = calls;
+    failing = true;
+    await page.getByRole('tab', { name: '생성된 리포트' }).click();
+    await page.getByRole('tab', { name: '리포트 양식' }).click();
+    // 재조회 + 앱의 1회 재시도까지 모두 실패 응답을 받은 뒤에 확인한다
+    await expect.poll(() => calls, { timeout: 15_000 }).toBeGreaterThanOrEqual(before + 2);
+    await page.clock.runFor(5_000);
+
+    await expect(page.getByText('유지 양식', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('templates-error')).toHaveCount(0);
+  });
+  test('양식 조회 500 → 다시 시도 → 403 이면 권한 안내로 바뀌고 초점이 안내에 있다 (WD-1250)', async ({
+    authenticatedPage: page,
+  }) => {
+    const list = await enterWithTemplatesError(page);
+    list.setOutcome({ status: 403, body: { message: '권한 없음' } });
+    await page.getByRole('button', { name: '다시 시도' }).click();
+
+    const notice = page.getByTestId('templates-forbidden');
+    await expect(notice).toBeVisible({ timeout: 15_000 });
+    // 눌렀던 버튼이 사라져도 초점이 body 로 떨어지지 않고 안내(래퍼)로 옮겨진다
+    await expect(notice.locator('xpath=..')).toBeFocused();
+  });
+
+  test('누르지 않은 재조회가 진행되는 동안에도 실패 상자와 「다시 시도」가 유지된다 (WD-1250)', async ({
+    authenticatedPage: page,
+  }) => {
+    let calls = 0;
+    let gate: (() => void) | null = null;
+    let gated = false;
+    await page.route(
+      (url) => url.pathname === '/api/v1/proactive/templates',
+      async (route) => {
+        if (route.request().method() !== 'GET') return route.fallback();
+        calls += 1;
+        // 탭을 다시 열어 일어나는 재조회는 풀어 줄 때까지 붙잡아 「불러오는 중」 전환이 있었는지 볼 수 있게 한다
+        if (gated) await new Promise<void>((resolve) => { gate = resolve; });
+        return route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ message: '요청을 처리하지 못했습니다' }),
+        });
+      },
+    );
+    await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
+    await page.goto('/ai-insights/reports?tab=templates');
+    await expect(page.getByTestId('templates-error')).toBeVisible({ timeout: 15_000 });
+
+    const before = calls;
+    gated = true;
+    // 연결이 끊겼다 돌아오면(refetchOnReconnect) 마운트된 채 데이터 없는 실패 쿼리가 (누른 적 없이) 다시 조회된다
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('offline'));
+      window.dispatchEvent(new Event('online'));
+    });
+    await expect.poll(() => calls, { timeout: 15_000 }).toBeGreaterThan(before);
+
+    // 응답이 붙잡힌 재조회 중 — 상자가 로딩 문구로 바뀌지 않고 버튼이 그대로 있다
+    await expect(page.getByTestId('templates-error')).toBeVisible();
+    await expect(page.getByRole('button', { name: '다시 시도' })).toBeVisible();
+    await expect(page.getByText('불러오는 중...')).toHaveCount(0);
+
+    gated = false;
+    (gate as (() => void) | null)?.();
+    await expect(page.getByTestId('templates-error')).toContainText('요청을 처리하지 못했습니다');
+  });
+
+  // WD-1250 리뷰: 403 뒤 다시 연결로 재조회돼도 권한 안내가 실패 상자·로딩 문구로 바뀌지 않는다
+  test('403 뒤 다시 연결 재조회 중에도 권한 안내가 유지된다 (WD-1250)', async ({
+    authenticatedPage: page,
+  }) => {
+    let calls = 0;
+    let gate: (() => void) | null = null;
+    let gated = false;
+    await page.route(
+      (url) => url.pathname === '/api/v1/proactive/templates',
+      async (route) => {
+        if (route.request().method() !== 'GET') return route.fallback();
+        calls += 1;
+        if (gated) await new Promise<void>((resolve) => { gate = resolve; });
+        return route.fulfill({
+          status: 403,
+          contentType: 'application/json',
+          body: JSON.stringify({ message: '권한 없음' }),
+        });
+      },
+    );
+    await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
+    await page.goto('/ai-insights/reports?tab=templates');
+    await expect(page.getByTestId('templates-forbidden')).toBeVisible({ timeout: 15_000 });
+
+    const before = calls;
+    gated = true;
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('offline'));
+      window.dispatchEvent(new Event('online'));
+    });
+    await expect.poll(() => calls, { timeout: 15_000 }).toBeGreaterThan(before);
+
+    // 응답이 붙잡힌 재조회 중
+    await expect(page.getByTestId('templates-error')).toHaveCount(0);
+    await expect(page.getByTestId('templates-forbidden')).toBeVisible();
+
+    gated = false;
+    (gate as (() => void) | null)?.();
+    await expect(page.getByTestId('templates-error')).toHaveCount(0);
+    await expect(page.getByTestId('templates-forbidden')).toBeVisible();
+  });
+
+  test('오프라인에서 다시 시도해도 실패 상자와 버튼이 남는다 (WD-1250)', async ({
+    authenticatedPage: page,
+    context,
+  }) => {
+    await enterWithTemplatesError(page);
+    await context.setOffline(true);
+    const retry = page.getByRole('button', { name: '다시 시도' });
+    await retry.click();
+
+    // 오프라인이라 재조회가 멈춰도(paused) 로딩 문구로 바뀌지 않고 상자·버튼·초점이 남는다
+    await expect(page.getByText('불러오는 중...')).toHaveCount(0);
+    await expect(page.getByTestId('templates-error')).toBeVisible();
+    await expect(retry).toBeVisible();
+    await expect(retry).toBeFocused();
+    await context.setOffline(false);
+  });
+
+  // WD-1250 최종 리뷰: 오프라인에서 누른 재시도는 paused 동안 끝난 것이 아니다 — 다시 연결돼 성공하면 제목으로 초점이 가야 한다
+  test('오프라인에서 다시 시도 → 다시 연결돼 200 이면 첫 섹션 제목에 초점이 간다 (WD-1250)', async ({
+    authenticatedPage: page,
+    context,
+  }) => {
+    const list = await enterWithTemplatesError(page);
+    await context.setOffline(true);
+    const retry = page.getByRole('button', { name: '다시 시도' });
+    await retry.click();
+    await expect(retry).toBeFocused();
+
+    list.setOutcome({
+      status: 200,
+      body: [createTemplate({ id: 1, name: '복구된 기본 양식', builtin: true })],
+    });
+    await context.setOffline(false);
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+
+    await expect(page.getByText('복구된 기본 양식')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByRole('heading', { name: '기본 템플릿' })).toBeFocused();
+  });
+
+  test('오프라인에서 다시 시도 → 다시 연결돼 403 이면 권한 안내에 초점이 간다 (WD-1250)', async ({
+    authenticatedPage: page,
+    context,
+  }) => {
+    const list = await enterWithTemplatesError(page);
+    await context.setOffline(true);
+    await page.getByRole('button', { name: '다시 시도' }).click();
+    await expect(page.getByRole('button', { name: '다시 시도' })).toBeFocused();
+
+    list.setOutcome({ status: 403, body: { message: '권한 없음' } });
+    await context.setOffline(false);
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+
+    const notice = page.getByTestId('templates-forbidden');
+    await expect(notice).toBeVisible({ timeout: 15_000 });
+    await expect(notice.locator('xpath=..')).toBeFocused();
+  });
+
+  test('양식 조회 500 → 다시 시도 → 400 이면 버튼이 사라져도 초점이 실패 상자에 남는다 (WD-1250)', async ({
+    authenticatedPage: page,
+  }) => {
+    const list = await enterWithTemplatesError(page);
+    list.setOutcome({ status: 400, body: { message: '잘못된 요청입니다' } });
+    await page.getByRole('button', { name: '다시 시도' }).click();
+
+    const box = page.getByTestId('templates-error');
+    await expect(box).toContainText('잘못된 요청입니다', { timeout: 15_000 });
+    await expect(page.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
+    await expect(box).toBeFocused();
+  });
+
+  test('400 실패에는 다시 시도가 없다 (WD-1250)', async ({ authenticatedPage: page }) => {
+    await page.route(
+      (url) => url.pathname === '/api/v1/proactive/templates',
+      (route) => {
+        if (route.request().method() !== 'GET') return route.fallback();
+        return route.fulfill({
+          status: 400,
+          contentType: 'application/json',
+          body: JSON.stringify({ message: '잘못된 요청입니다' }),
+        });
+      },
+    );
+    await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
+    await page.goto('/ai-insights/reports?tab=templates');
+    await expect(page.getByTestId('templates-error')).toContainText('잘못된 요청입니다');
+    await expect(page.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
+  });
 });

@@ -265,8 +265,17 @@ export function entryLoadErrorProps(
     title: `${noun} 정보를 불러오지 못했습니다.`,
     description: extractApiError(error, '잠시 후 다시 시도해 주세요.'),
     // 사용자 전환으로 끝난 오류(UserSwitchedError·그것을 감싼 TokenRefreshError)는 화면을 다시 열 일이라 다시 해도 같다 (WD-1122)
-    retryable: !isClientError(error) && !isUserSwitchedError(error),
+    retryable: isRetryableLoadError(error),
   };
+}
+
+/**
+ * 조회 실패에 「다시 시도」를 줄 만한가 (WD-1250) — 다시 하면 나아질 수 있는 실패(5xx·네트워크 끊김·408·429)만 true.
+ * 400·404 같은 다른 4xx(isClientError)와 사용자 전환으로 끝난 오류는 다시 해도 같은 결과라 false 다.
+ * 상세 진입(entryLoadErrorProps)·스마트 작업 목록·리포트 양식 탭이 같은 규칙을 쓰도록 한 곳에 둔다.
+ */
+export function isRetryableLoadError(error: unknown): boolean {
+  return !isClientError(error) && !isUserSwitchedError(error);
 }
 
 /**

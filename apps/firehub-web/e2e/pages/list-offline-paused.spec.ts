@@ -243,7 +243,8 @@ const insightCases = [
     name: '스마트 작업 목록',
     path: '/ai-insights/jobs',
     apiPath: '/api/v1/proactive/jobs',
-    errorText: '작업 목록을 불러오지 못했습니다',
+    // WD-1250: 실패 행은 고정 문구 대신 서버 사유(failUntilOk 의 「서버 오류」)를 보인다
+    errorText: '서버 오류',
     leaveTab: '워크스페이스 전체',
     returnTab: '내 작업',
     label: '스마트 작업',
