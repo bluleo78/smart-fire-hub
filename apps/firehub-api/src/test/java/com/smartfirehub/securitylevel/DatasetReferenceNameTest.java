@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 import org.jooq.DSLContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -376,6 +377,83 @@ class DatasetReferenceNameTest extends IntegrationTestBase {
     JsonNode after = step(p, highToken);
     assertThat(after.get("scriptType").asText()).isEqualTo("SQL");
     assertThat(after.get("scriptContent").asText()).isEqualTo(before);
+  }
+
+  @Test
+  void update_maskedStepRestoredButInvalid_rejectedWithoutScriptFragment() throws Exception {
+    // WD-1306 리뷰 후속: 되채운 저장 원문이 지금 SQL 검증을 통과하지 못하면(규칙이 바뀐 뒤 남은 원문 등) 검증 문구에 원문 조각이
+    // 실려 원문을 볼 수 없는 편집자에게 드러났다 — 원문 없는 문구로 거부해야 한다.
+    long p = createPipelineAsHigh(hiddenId);
+    // 다른 스키마를 읽는 SQL — 검증 문구가 그 테이블 이름을 그대로 싣는다(원문이 새는 경우).
+    String invalid = "SELECT * FROM secret_marker_schema.secret_marker_tbl";
+    TenantRlsTestSupport.runInTenantTransaction(
+        fixtureTransactionTemplate,
+        DEFAULT_TEST_TENANT_ID,
+        () ->
+            dsl.execute(
+                "update pipeline_step set script_content = ? where pipeline_id = ?", invalid, p));
+
+    MockHttpServletResponse r =
+        send(
+            put("/api/v1/pipelines/" + p),
+            lowToken,
+            pipelineBody("v2", List.of(maskedStepResent(p, null))));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
+    assertThat(r.getContentAsString())
+        .contains("원문을 볼 수 없는 스텝의 스크립트가 지금 저장 규칙을 통과하지 못합니다")
+        .doesNotContain("secret_marker");
+    // 판정할 수 없는 원문은 높은 등급 상세에서도 가려지므로 저장값은 DB 에서 직접 본다.
+    assertThat(storedScript(p)).isEqualTo(invalid);
+  }
+
+  @Test
+  void update_maskedPythonStepRestoredButBlocked_rejectedWithoutReason() throws Exception {
+    // WD-1306 리뷰 후속: PYTHON 도 같다 — 되채운 저장 원문이 차단 규칙에 걸리면 차단 사유(원문 속 코드 종류)를 싣지 않고 거부한다.
+    // PYTHON 은 숨긴 출력을 저장 게이트가 따로 막으므로(403), 출력은 보이고 입력이 숨겨져 가려진 스텝으로 만든다.
+    Map<String, Object> created = sqlStep("s1", visibleId);
+    created.put("inputDatasetIds", List.of(hiddenId));
+    MockHttpServletResponse c =
+        send(post("/api/v1/pipelines"), highToken, pipelineBody("v1", List.of(created)));
+    assertThat(c.getStatus()).as(c.getContentAsString()).isEqualTo(201);
+    long p = json(c).get("id").asLong();
+    pipelines.add(p);
+    String blocked = "import subprocess\nsubprocess.run(['ls'])";
+    TenantRlsTestSupport.runInTenantTransaction(
+        fixtureTransactionTemplate,
+        DEFAULT_TEST_TENANT_ID,
+        () ->
+            dsl.execute(
+                "update pipeline_step set script_type = 'PYTHON', script_content = ?"
+                    + " where pipeline_id = ?",
+                blocked,
+                p));
+
+    assertThat(step(p, lowToken).get("scriptMasked").asBoolean()).isTrue();
+    Map<String, Object> s = maskedStepResent(p, null);
+    s.put("scriptType", "PYTHON");
+    s.put("inputDatasetIds", List.of(hiddenId));
+    MockHttpServletResponse r =
+        send(put("/api/v1/pipelines/" + p), lowToken, pipelineBody("v2", List.of(s)));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
+    assertThat(r.getContentAsString())
+        .contains("원문을 볼 수 없는 스텝의 스크립트가 지금 저장 규칙을 통과하지 못합니다")
+        .doesNotContain("허용되지 않은 코드")
+        .doesNotContain("subprocess");
+    assertThat(storedScript(p)).isEqualTo(blocked);
+  }
+
+  /** 파이프라인 첫 스텝의 저장 원문을 DB 에서 직접 읽는다 — 상세 응답은 조회자 기준으로 가려질 수 있다. */
+  private String storedScript(long pipelineId) {
+    return TenantRlsTestSupport.runInTenantTransaction(
+        fixtureTransactionTemplate,
+        DEFAULT_TEST_TENANT_ID,
+        (Supplier<String>)
+            () ->
+                dsl.fetchValue(
+                        "select script_content from pipeline_step where pipeline_id = ? order by step_order"
+                            + " limit 1",
+                        pipelineId)
+                    .toString());
   }
 
   /** 높은 등급으로 3스텝(S0·S1 공개 출력, S2 숨김 출력이며 {{#2}} 를 읽음) 파이프라인을 만든다. */

@@ -17,4 +17,9 @@ public class UnsafePythonScriptException extends RuntimeException {
   public UnsafePythonScriptException(String message) {
     super(message);
   }
+
+  /** 원인을 남기는 생성자 — 사용자 문구를 바꿔 다시 던질 때 서버 로그·추적에 원래 이유를 남긴다(WD-1306 리뷰 후속). */
+  public UnsafePythonScriptException(String message, Throwable cause) {
+    super(message, cause);
+  }
 }

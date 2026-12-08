@@ -16,6 +16,7 @@ import com.smartfirehub.pipeline.dto.*;
 import com.smartfirehub.pipeline.exception.PipelineExecutionActiveException;
 import com.smartfirehub.pipeline.exception.PipelineNameConflictException;
 import com.smartfirehub.pipeline.exception.PipelineNotFoundException;
+import com.smartfirehub.pipeline.exception.UnsafePythonScriptException;
 import com.smartfirehub.pipeline.exception.UnsafeSqlException;
 import com.smartfirehub.pipeline.repository.PipelineExecutionRepository;
 import com.smartfirehub.pipeline.repository.PipelineExecutionRepository.ActiveExecutionState;
@@ -183,7 +184,7 @@ public class PipelineService {
         pipelineRepository.save(request.name(), request.description(), userId);
 
     // Save steps — 새 파이프라인이므로 요청에 스텝 id 가 와도 무시하고 전부 새로 만든다(existingSteps = 전부 null).
-    saveSteps(pipeline.id(), request.steps(), userId, Set.of(), Set.of(), null);
+    saveSteps(pipeline.id(), request.steps(), userId, Set.of(), Set.of(), null, Set.of());
 
     // 감사(WD-462) — 검증·저장이 모두 끝난 뒤 같은 트랜잭션에서 남긴다(스텝 검증 거부면 남지 않는다). 이름·스텝 수만 싣고 스텝 코드는 싣지 않는다.
     int stepCount = request.steps() == null ? 0 : request.steps().size();
@@ -209,6 +210,8 @@ public class PipelineService {
    *     규칙(WD-21)
    * @param existingSteps 요청 순서대로, 제자리 갱신할 기존 스텝(새 스텝은 null) — WD-108. null 이면 전부 새 스텝(생성 경로). 저장 전
    *     값은 WD-426 자기 출력 판정이 "바뀐 스텝만" 거부하는 데도 쓴다
+   * @param restoredScriptIndexes 가린 원문을 저장 원문으로 되채운 스텝의 요청 위치(0-기반, WD-1306) — 이 스텝의 스크립트 검증이 실패하면
+   *     원문 조각이 실린 검증 문구 대신 원문 없는 문구로 거부한다. 생성 경로는 빈 집합
    */
   private void saveSteps(
       Long pipelineId,
@@ -216,7 +219,8 @@ public class PipelineService {
       Long editorUserId,
       Set<Long> previouslySavedOutputIds,
       Set<Long> previouslySavedInputIds,
-      List<PipelineStepResponse> existingSteps) {
+      List<PipelineStepResponse> existingSteps,
+      Set<Integer> restoredScriptIndexes) {
     if (stepRequests == null || stepRequests.isEmpty()) {
       return;
     }
@@ -364,7 +368,13 @@ public class PipelineService {
 
       // PYTHON 스텝 escalation 코드(shell/동적실행 등) 차단 — pythonConfig 유무와 무관하게 항상 검증 (#270)
       if ("PYTHON".equals(stepRequest.scriptType())) {
-        pythonScriptValidator.validate(stepRequest.scriptContent());
+        try {
+          pythonScriptValidator.validate(stepRequest.scriptContent());
+        } catch (UnsafePythonScriptException e) {
+          // 되채운 가린 원문이면 검증 문구(원문 조각이 실릴 수 있다) 대신 원문 없는 문구로 거부한다(WD-1306 리뷰 후속).
+          String masked = maskedScriptError(restoredScriptIndexes, i, stepRequest.name());
+          throw masked == null ? e : new UnsafePythonScriptException(masked, e);
+        }
       }
 
       // Validate PYTHON step outputColumns
@@ -383,10 +393,18 @@ public class PipelineService {
               ? substituteForValidation(stepRequest.scriptContent())
               : null;
       if ("SQL".equals(stepRequest.scriptType())) {
-        sqlStepIsQuery = validateAndJudgeQuery(sqlValidator, substituted);
-        // 보안 등급(S2): 편집자가 볼 수 없는 데이터셋을 참조하는 스텝은 저장할 수 없다(스펙 §4.2 5행). 검증한 바로 그
-        // 문자열을 판정한다(가드 계약). {{#N}} 더미는 판정에서 빠지고 실행 시점에 실제 테이블로 판정된다(판단 사항 4).
-        sqlAccess = pipelineSecurityGate.checkStepSqlForSave(editorUserId, substituted);
+        try {
+          sqlStepIsQuery = validateAndJudgeQuery(sqlValidator, substituted);
+          // 보안 등급(S2): 편집자가 볼 수 없는 데이터셋을 참조하는 스텝은 저장할 수 없다(스펙 §4.2 5행). 검증한 바로 그
+          // 문자열을 판정한다(가드 계약). {{#N}} 더미는 판정에서 빠지고 실행 시점에 실제 테이블로 판정된다(판단 사항 4).
+          sqlAccess = pipelineSecurityGate.checkStepSqlForSave(editorUserId, substituted);
+        } catch (UnsafeSqlException e) {
+          // 되채운 가린 원문이면 검증 문구(파싱 실패 위치의 SQL 조각·테이블 이름이 실린다) 대신 원문 없는 문구로 거부한다 —
+          // 원문을 볼 수 없는 편집자에게 저장 오류로 원문이 드러나지 않게(WD-1306 리뷰 후속). 접근 판정도 SQL 을 다시 읽으므로
+          // 같이 감싼다. 접근 거부(403)는 다른 예외라 그대로 나간다. 원래 이유는 원인으로 남겨 서버 로그에서 볼 수 있게 한다.
+          String masked = maskedScriptError(restoredScriptIndexes, i, stepRequest.name());
+          throw masked == null ? e : new UnsafeSqlException(masked, e);
+        }
       }
 
       // 출력 방식 검증 — 문자열로만 저장되던 값을 enum 으로 고정한다(알 수 없는 값이 REPLACE 로 조용히 폴백되던 경로 차단).
@@ -821,7 +839,7 @@ public class PipelineService {
    * 스크립트가 빈 값이며 같은 id 의 저장 스텝을 조회자가 볼 수 없는(조회 가림과 같은 판정) 요청뿐이다 — 볼 수 있는 스텝의 빈 SQL 은 그대로 두어 기존 검증이
    * 거부하게 하고, 새 SQL 을 보낸 스텝도 그대로 두어 기존 저장 게이트가 판정하게 한다.
    */
-  private List<PipelineStepRequest> restoreMaskedScripts(
+  private RestoredSteps restoreMaskedScripts(
       List<PipelineStepRequest> requests, List<PipelineStepResponse> stored, Clearance viewer) {
     // null 원소는 짝짓기에서 NPE 가 나므로(List.of 는 contains(null) 도 NPE 라 stream 으로 본다) 그대로 넘겨 형태
     // 검사(validateStepShapes)가 400 으로 거부하게 한다. 되채울 후보가 없으면 짝짓기를 하지 않는다 — 짝짓기는 모르는 id·중복 id 를
@@ -831,7 +849,7 @@ public class PipelineService {
         || stored.isEmpty()
         || requests.stream().anyMatch(Objects::isNull)
         || requests.stream().noneMatch(PipelineService::isRestoreCandidate)) {
-      return requests;
+      return new RestoredSteps(requests, Set.of());
     }
     // 요청 i 번째와 짝지어지는 저장 스텝 — 저장(saveSteps)과 같은 짝짓기(id 먼저, 없으면 이름)를 써야 이름만 보낸 스텝(AI 도구)도
     // 아래 위치 표에 들어가 가린 스텝의 {{#N}} 재번호가 "삭제된 스텝"으로 오판하지 않는다(리뷰 ②).
@@ -845,6 +863,7 @@ public class PipelineService {
       }
     }
     List<PipelineStepRequest> restored = new ArrayList<>(requests.size());
+    Set<Integer> restoredIndexes = new HashSet<>();
     for (int i = 0; i < requests.size(); i++) {
       PipelineStepRequest req = requests.get(i);
       PipelineStepResponse match = matched.get(i);
@@ -860,16 +879,41 @@ public class PipelineService {
         restored.add(
             req.withScriptContent(
                 renumberStepReferences(match.scriptContent(), stored, newPosById)));
+        restoredIndexes.add(i);
       } else {
         restored.add(req);
       }
     }
-    return restored;
+    return new RestoredSteps(restored, restoredIndexes);
   }
+
+  /**
+   * 되채움 결과 — 되채운 요청 목록과, 그중 저장 원문으로 되채운 스텝의 요청 위치(0-기반). 저장 검증이 이 위치의 실패 문구에서 원문을 뺀다(WD-1306 리뷰
+   * 후속).
+   */
+  private record RestoredSteps(List<PipelineStepRequest> steps, Set<Integer> restoredIndexes) {}
 
   /** 되채울 후보인가 — id 로 기존 스텝을 가리키고 스크립트를 비워 보낸(가린 상세를 되돌려 보낸) 요청. */
   private static boolean isRestoreCandidate(PipelineStepRequest req) {
     return req.id() != null && (req.scriptContent() == null || req.scriptContent().isBlank());
+  }
+
+  /**
+   * 되채운 가린 원문이 지금 저장 검증(SQL 안전 정책·PYTHON 차단 규칙)을 통과하지 못할 때의 문구(WD-1306 리뷰 후속) — 원문을 볼 수 없는 편집자에게 검증
+   * 문구 속 원문 조각을 보이지 않는다.
+   */
+  static final String MASKED_SCRIPT_INVALID_MESSAGE =
+      "원문을 볼 수 없는 스텝의 스크립트가 지금 저장 규칙을 통과하지 못합니다. 원문을 볼 수 있는 사용자가 고쳐야 저장할 수 있습니다.";
+
+  /**
+   * 되채운 가린 스텝이면 그 스텝의 스크립트 검증 실패를 대신할 원문 없는 문구, 아니면 null(원래 검증 문구를 그대로 쓴다) — SQL·PYTHON 검증이 같은 규칙을
+   * 쓰게 한 곳에 둔다(WD-1306 리뷰 후속).
+   */
+  private static String maskedScriptError(
+      Set<Integer> restoredIndexes, int index, String stepName) {
+    return restoredIndexes.contains(index)
+        ? stepError(stepName, MASKED_SCRIPT_INVALID_MESSAGE)
+        : null;
   }
 
   /** 가린 스텝의 판정 근거(출력·입력)를 바꾼 저장을 거부할 때의 문구 — 뒤에 스텝 이름을 붙인다. */
@@ -990,13 +1034,15 @@ public class PipelineService {
     // 저장 스텝은 한 번만 읽어 아래 제자리 갱신 단계와 함께 쓴다(UNRESTRICTED — 가림 판정은 아래에서 조회자 기준으로 따로 한다).
     List<PipelineStepResponse> existingStepsLoaded =
         request.steps() == null ? null : stepRepository.findByPipelineId(id);
+    // 되채운 스텝의 요청 위치 — 아래 저장 검증이 이 스텝의 실패를 원문 없는 문구로 바꾼다(WD-1306 리뷰 후속).
+    Set<Integer> restoredScriptIndexes = Set.of();
     if (existingStepsLoaded != null) {
       // 가려서 내려간 스텝(scriptContent=null, id 유지)을 되돌려 보낸 저장은 저장 원문으로 되돌린 뒤 검증한다(WD-1306) —
       // 그대로 두면 "스크립트가 비었다"로 거부되거나 PYTHON 스텝 원문이 지워진다. 형태 검사보다 앞이어야 한다.
-      request =
-          request.withSteps(
-              restoreMaskedScripts(
-                  request.steps(), existingStepsLoaded, clearanceResolver.current()));
+      RestoredSteps restored =
+          restoreMaskedScripts(request.steps(), existingStepsLoaded, clearanceResolver.current());
+      request = request.withSteps(restored.steps());
+      restoredScriptIndexes = restored.restoredIndexes();
     }
     validateStepShapes(request.steps());
 
@@ -1078,7 +1124,14 @@ public class PipelineService {
       }
 
       // 5) 검증 + 제자리 갱신/새로 저장 + 입력·의존 재연결.
-      saveSteps(id, steps, userId, previouslySavedOutputIds, previouslySavedInputIds, matchedSteps);
+      saveSteps(
+          id,
+          steps,
+          userId,
+          previouslySavedOutputIds,
+          previouslySavedInputIds,
+          matchedSteps,
+          restoredScriptIndexes);
 
       // 6) 남은 스텝의 증분 책갈피 이월 규칙. 스텝 행이 그대로라 책갈피도 그대로 남아 있으므로 "버려야 할 때"만 되돌린다.
       //
@@ -1296,8 +1349,8 @@ public class PipelineService {
   /**
    * 저장된 연결(apiConnectionId)을 쓰는 스텝의 apiConfig 에서 직접 입력 인증({@code inlineAuth})만 뺀 설정을 돌려준다(WD-934).
    *
-   * <p>왜: 연결이 있으면 실행기가 연결의 인증을 쓰고 inlineAuth 는 무시한다. 그런데 화면에서 직접 입력 → 연결로 바꾸면 입력해 둔 비밀값이 안 보이는 채 DB 에
-   * 남아 조회 응답으로 되돌아온다. 그래서 저장·조회 양쪽에서 뺀다.
+   * <p>왜: 연결이 있으면 실행기가 연결의 인증을 쓰고 inlineAuth 는 무시한다. 그런데 화면에서 직접 입력 → 연결로 바꾸면 입력해 둔 비밀값이 안 보이는 채 DB
+   * 에 남아 조회 응답으로 되돌아온다. 그래서 저장·조회 양쪽에서 뺀다.
    *
    * <p>연결이 없거나 설정이 없거나 inlineAuth 가 없으면 같은 객체를 그대로 돌려주고, 아니면 원본을 건드리지 않고 inlineAuth 만 뺀 새 맵을 돌려준다.
    */
@@ -1324,13 +1377,13 @@ public class PipelineService {
 
   /**
    * 짝지은 기존 스텝이 연결을 쓰면서 저장 기준으로 빈 설정인 행이고, 요청이 같은 연결로 그 스텝을 되돌려 보낸 것인가(WD-934 리뷰 후속, WD-585 와 같은
-   * "바뀌지 않은 스텝" 예외). 예전 버전이 남긴 「연결 + inlineAuth 만」 행과, 그 행을 한 번 재저장해 inlineAuth 가 지워진 「연결 + {}」 행이 여기에
-   * 든다 — 둘 다 조회에서 {} 로 보이므로 그 값을 그대로 보낸 저장(다른 곳만 고친 저장)을 막지 않는다. 재저장이 inlineAuth 를 지우므로 「연결 + {}」 행도
-   * 받아야 두 번째 저장부터 다시 막히지 않는다.
+   * "바뀌지 않은 스텝" 예외). 예전 버전이 남긴 「연결 + inlineAuth 만」 행과, 그 행을 한 번 재저장해 inlineAuth 가 지워진 「연결 + {}」 행이
+   * 여기에 든다 — 둘 다 조회에서 {} 로 보이므로 그 값을 그대로 보낸 저장(다른 곳만 고친 저장)을 막지 않는다. 재저장이 inlineAuth 를 지우므로 「연결 +
+   * {}」 행도 받아야 두 번째 저장부터 다시 막히지 않는다.
    *
    * <p>연결을 빼거나 바꾼 요청, 연결 없이 null·{} 로 저장된 행은 예전처럼 「설정이 필요합니다」로 막는다. 요청 설정이 null 이면 예외로 받지 않는다 — 뒤
-   * 검증들이 null 이 아닌 맵을 전제로 해 500 이 났고, 조회 응답은 {} 를 주므로 그대로 되돌려 보낸 저장은 null 이 아니다. 저장된 스텝이 API_CALL 일 때만
-   * 받는다 — 다른 유형 스텝도 연결 번호가 남을 수 있어(WD-176) SQL 스텝을 빈 API_CALL 로 바꾸는 저장이 통과하지 않게.
+   * 검증들이 null 이 아닌 맵을 전제로 해 500 이 났고, 조회 응답은 {} 를 주므로 그대로 되돌려 보낸 저장은 null 이 아니다. 저장된 스텝이 API_CALL 일
+   * 때만 받는다 — 다른 유형 스텝도 연결 번호가 남을 수 있어(WD-176) SQL 스텝을 빈 API_CALL 로 바꾸는 저장이 통과하지 않게.
    */
   private static boolean isUnchangedEmptyConnectionStep(
       PipelineStepResponse storedStep, PipelineStepRequest stepRequest) {
@@ -1864,12 +1917,11 @@ public class PipelineService {
   /**
    * API_CALL HTTP 메서드의 저장 검증(WD-986 ①) — 표준이 아닌 메서드는 저장 때 안내와 함께 거절한다.
    *
-   * <p>왜 저장에서 막나: 예전에는 표준이 아닌 값(예: PROPFIND)이 파이프라인에 저장된 뒤 실행 시점에야 안내 오류로 드러나, 저장은 성공했는데
-   * 실행만 실패했다. 판정은 실행기와 같은 한 곳({@link RedirectFollower#resolveMethod})으로 한다 — 자리마다 따로 정하면 목록·문구가
-   * 어긋난다.
+   * <p>왜 저장에서 막나: 예전에는 표준이 아닌 값(예: PROPFIND)이 파이프라인에 저장된 뒤 실행 시점에야 안내 오류로 드러나, 저장은 성공했는데 실행만 실패했다.
+   * 판정은 실행기와 같은 한 곳({@link RedirectFollower#resolveMethod})으로 한다 — 자리마다 따로 정하면 목록·문구가 어긋난다.
    *
-   * <p>재저장 예외: 이미 잘못 저장된 스텝을 저장본과 같은 값으로 되돌려 보내는 저장은 막지 않는다 — 막으면 설명만 고쳐도 파이프라인을 저장할
-   * 수 없다(WD-426·WD-810 의 "바뀌지 않은 스텝"과 같은 이유). 값이 바뀌면 새 값 기준으로 다시 판정한다.
+   * <p>재저장 예외: 이미 잘못 저장된 스텝을 저장본과 같은 값으로 되돌려 보내는 저장은 막지 않는다 — 막으면 설명만 고쳐도 파이프라인을 저장할 수
+   * 없다(WD-426·WD-810 의 "바뀌지 않은 스텝"과 같은 이유). 값이 바뀌면 새 값 기준으로 다시 판정한다.
    *
    * @param step 요청 스텝 — apiConfig null 은 앞의 빈 설정 판정이 이미 막는다(그 검사가 먼저 throw), 여기서는 방어만 한다
    * @param storedStep 제자리 갱신할 기존 스텝(새 스텝이면 null) — 재저장 예외 비교용
@@ -1976,8 +2028,9 @@ public class PipelineService {
 
   /**
    * 지수 없는 {@code [+-]?digits(.digits)?} 꼴이면 같은 값의 정규 글자(앞 '+' 제거, 정수부 앞 0 제거, 소수부 뒤 0 과 빈 소수점 제거)를,
-   * 아니면 입력을 그대로 돌려준다(WD-836). 정규식의 역추적 없이 글자를 한 번만 훑어 아주 긴 입력에도 선형 비용이다. 지수 없는 소수 표기끼리는 값이 같으면 정규 글자도 같아져, 길이
-   * 상한을 정규화한 글자에 걸 수 있다. 지수 표기는 대상이 아니며, -0 과 0 은 글자가 다르지만 BigDecimal 로는 같다고 비교되므로 무해하다.
+   * 아니면 입력을 그대로 돌려준다(WD-836). 정규식의 역추적 없이 글자를 한 번만 훑어 아주 긴 입력에도 선형 비용이다. 지수 없는 소수 표기끼리는 값이 같으면 정규
+   * 글자도 같아져, 길이 상한을 정규화한 글자에 걸 수 있다. 지수 표기는 대상이 아니며, -0 과 0 은 글자가 다르지만 BigDecimal 로는 같다고 비교되므로
+   * 무해하다.
    */
   private static String canonicalPlainDecimal(String text) {
     int n = text.length();
