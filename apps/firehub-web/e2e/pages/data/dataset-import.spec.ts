@@ -1010,6 +1010,23 @@ test.describe('임포트 다이얼로그 접근성 (#330 #331)', () => {
       '검증 오류 발견, 유효 1행, 오류 1건',
     );
   });
+
+  test('WD-1273 매핑 표의 모든 열 머리글이 이름을 가지고 화살표 열은 「매핑 방향」으로 읽힌다', async ({
+    authenticatedPage: page,
+  }) => {
+    await openMappingStep(page);
+    const dialog = page.getByRole('dialog');
+    const headers = dialog.getByRole('columnheader');
+    await expect(headers.first()).toBeVisible();
+    // 화살표 열처럼 글자 없는 머리글은 스크린리더가 "빈 열 머리글"로 읽으므로 하나도 없어야 한다.
+    const emptyCount = await headers.evaluateAll(
+      (els) => els.filter((el) => (el.textContent ?? '').replace(/\s/g, '') === '').length,
+    );
+    expect(emptyCount).toBe(0);
+    for (const name of ['파일 컬럼', '매핑 방향', '데이터셋 컬럼', '매칭']) {
+      await expect(dialog.getByRole('columnheader', { name, exact: true })).toBeVisible();
+    }
+  });
 });
 
 /**

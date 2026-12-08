@@ -86,7 +86,11 @@ export function ImportMappingTable({
           <TableHeader>
             <TableRow>
               <TableHead className="text-xs px-2 w-[28%]">파일 컬럼</TableHead>
-              <TableHead className="text-xs w-6 px-0"></TableHead>
+              {/* 화살표 열은 글자가 없어 스크린리더가 "빈 열 머리글"로 읽으므로
+                  sr-only 텍스트로 이름을 붙인다(화면은 그대로, WD-1255 관례). */}
+              <TableHead className="text-xs w-6 px-0">
+                <span className="sr-only">매핑 방향</span>
+              </TableHead>
               <TableHead className="text-xs px-2">데이터셋 컬럼</TableHead>
               <TableHead className="text-xs px-2 w-[72px]">매칭</TableHead>
             </TableRow>
