@@ -27,6 +27,43 @@ logger.error = (msg, options) => {
   originalError(msg, options)
 }
 
+/**
+ * 라이브러리별 청크 분리 (함수 형식).
+ *
+ * 객체 형식(`'vendor-xyflow': ['@xyflow/react', ...]`)은 해당 패키지가 import 하는 의존 모듈까지
+ * 같은 청크로 끌어와, react 가 vendor-xyflow·vendor-markdown 에 빨려 들어갔다. 그 결과 로그인·홈 첫 진입에
+ * 무거운 두 청크가 함께 실렸다(WD-1279). 패키지 이름을 직접 골라 React 계열을 vendor-react 로 고정한다.
+ * use-sync-external-store 도 react 에만 의존하는 shim 이라 vendor-react 에 두어야 xyflow(zustand) 쪽으로 끌려가지 않는다.
+ */
+// React 전용 shim(예: use-sync-external-store)이 새로 생기면 vendor-react 에 더한다 — 빠지면 라이브러리 청크로 끌려가고 src/vendorChunks.test.ts 가 잡는다
+const CHUNK_BY_PACKAGE: Record<string, string> = {
+  react: 'vendor-react',
+  'react-dom': 'vendor-react',
+  scheduler: 'vendor-react',
+  'use-sync-external-store': 'vendor-react',
+  codemirror: 'vendor-codemirror',
+  '@xyflow/react': 'vendor-xyflow',
+  '@xyflow/system': 'vendor-xyflow',
+  '@dagrejs/dagre': 'vendor-xyflow',
+  '@dagrejs/graphlib': 'vendor-xyflow',
+  'react-markdown': 'vendor-markdown',
+  'remark-gfm': 'vendor-markdown',
+  'maplibre-gl': 'vendor-maplibre',
+}
+
+function manualChunks(id: string): string | undefined {
+  // 앱 소스·가상 모듈은 Rollup 기본 분할에 맡긴다
+  const marker = '/node_modules/'
+  const idx = id.lastIndexOf(marker)
+  if (idx === -1) return undefined
+  // 마지막 node_modules 뒤의 패키지 이름(스코프 포함) — pnpm 중첩 경로에서도 실제 패키지를 가리킨다
+  const parts = id.slice(idx + marker.length).split('/')
+  const name = parts[0].startsWith('@') ? `${parts[0]}/${parts[1]}` : parts[0]
+  // @codemirror/* 는 전부 vendor-codemirror
+  if (name.startsWith('@codemirror/')) return 'vendor-codemirror'
+  return CHUNK_BY_PACKAGE[name]
+}
+
 // https://vite.dev/config/
 export default defineConfig({
   customLogger: logger,
@@ -64,20 +101,7 @@ export default defineConfig({
   build: {
     rollupOptions: {
       output: {
-        manualChunks: {
-          'vendor-codemirror': [
-            'codemirror',
-            '@codemirror/lang-sql',
-            '@codemirror/lang-python',
-            '@codemirror/autocomplete',
-            '@codemirror/search',
-            '@codemirror/theme-one-dark',
-            '@codemirror/state',
-          ],
-          'vendor-xyflow': ['@xyflow/react', '@dagrejs/dagre'],
-          'vendor-markdown': ['react-markdown', 'remark-gfm'],
-          'vendor-maplibre': ['maplibre-gl'],
-        },
+        manualChunks,
       },
     },
   },

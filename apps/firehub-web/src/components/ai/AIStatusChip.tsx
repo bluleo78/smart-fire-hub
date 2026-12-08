@@ -1,13 +1,54 @@
 import { Bell } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
+import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { toast } from 'sonner';
 
 import { useUnreadCount } from '../../hooks/queries/useProactiveMessages';
 import { isImeComposing } from '../../hooks/useOverlayEscape';
+import { isChunkLoadError } from '../../lib/chunk-load-error';
 import type { AIMode } from '../../types/ai';
 import { FloatingIcon, FullscreenIcon, NativeIcon,SideIcon } from './AIChipIcons';
-import { AINotificationPanel } from './AINotificationPanel';
 import { useAI } from './AIProvider';
 import { AIStatusChipDropdown } from './AIStatusChipDropdown';
+
+// 벨을 눌러야 뜨는 패널이라 react-markdown·remark-gfm·ReportModal 을 첫 진입에서 빼려고 lazy 로 읽는다 (WD-1279)
+const loadNotificationPanel = () =>
+  import('./AINotificationPanel').then((m) => ({ default: m.AINotificationPanel }));
+// 청크를 못 받으면 브라우저가 같은 주소의 실패한 모듈 import 를 기억해 새로고침 전에는 다시 받지 못한다 —
+// 그래서 lazy 를 다시 만들어 재시도하지 않고, 경계가 새로고침을 안내한다
+const AINotificationPanel = lazy(loadNotificationPanel);
+/** 벨에 올리거나 포커스하면 패널 청크를 미리 받는다 — 실패는 패널을 열 때 경계가 처리하므로 여기서는 삼킨다 */
+const prefetchNotificationPanel = () => {
+  loadNotificationPanel().catch(() => undefined);
+};
+
+/**
+ * 패널 청크를 못 받으면(배포로 옛 청크가 사라짐·네트워크 끊김) 패널만 닫고 알린다 (WD-1279).
+ * 경계가 없으면 오류가 AppLayout 의 PageErrorBoundary 까지 올라가 화면 전체가 오류 화면으로 바뀐다.
+ * 청크 로드 실패가 아닌 오류(패널 안 버그)는 안내로 덮지 않고 다시 던져 원래 경계가 보이고 기록하게 한다.
+ */
+class NotificationPanelLoadBoundary extends Component<
+  { children: ReactNode; onError: () => void },
+  { error: unknown }
+> {
+  state = { error: null as unknown };
+  static getDerivedStateFromError(error: unknown) {
+    return { error };
+  }
+  componentDidCatch(error: unknown) {
+    if (!isChunkLoadError(error)) return;
+    console.error('[AIStatusChip] 알림 패널 청크를 받지 못했습니다', error);
+    toast.error('알림을 불러오지 못했습니다. 페이지를 새로고침해 주세요.');
+    this.props.onError();
+  }
+  render() {
+    const { error } = this.state;
+    if (error === null) return this.props.children;
+    // 청크 로드 실패가 아니면 위 경계로 올린다
+    if (!isChunkLoadError(error)) throw error;
+    return null;
+  }
+}
 
 type ChipState = 'idle' | 'streaming' | 'thinking' | 'error' | 'side' | 'floating' | 'fullscreen' | 'native';
 
@@ -453,6 +494,9 @@ export function AIStatusChip() {
           aria-label={unreadCount > 0 ? `안 읽은 AI 인사이트 ${unreadCount}개` : 'AI 인사이트 알림'}
           aria-haspopup="dialog"
           aria-expanded={showNotificationPanel}
+          // 누르기 전에 패널 청크를 미리 받아, 첫 클릭 때 빈 시간(Esc·포커스가 듣지 않는 틈)을 줄인다 (WD-1279)
+          onPointerEnter={prefetchNotificationPanel}
+          onFocus={prefetchNotificationPanel}
           onClick={() => {
             setShowDropdown(false);
             setShowNotificationPanel((prev) => !prev);
@@ -473,22 +517,26 @@ export function AIStatusChip() {
           )}
         </button>
         {showNotificationPanel && (
-          <AINotificationPanel
-            onClose={(options) => {
-              setShowNotificationPanel(false);
-              // Esc·「닫기」로 닫으면 연 벨 버튼으로 포커스를 돌린다 — 패널 안 요소가 사라지며 body 로 떨어지지 않게(WD-422)
-              if (options?.restoreFocus) bellButtonRef.current?.focus();
-            }}
-            onAskAI={(content) => {
-              setShowNotificationPanel(false);
-              if (!isOpen) {
-                setMode('side');
-                openAI();
-              }
-              // 이력 로딩 중이면 그 대화에 묶어 보관했다가 로딩이 끝나면 보낸다 — 대화가 바뀌면 버려진다 (WD-1004)
-              sendAfterHistoryLoaded(content);
-            }}
-          />
+          <NotificationPanelLoadBoundary onError={() => setShowNotificationPanel(false)}>
+            <Suspense fallback={null}>
+              <AINotificationPanel
+                onClose={(options) => {
+                  setShowNotificationPanel(false);
+                  // Esc·「닫기」로 닫으면 연 벨 버튼으로 포커스를 돌린다 — 패널 안 요소가 사라지며 body 로 떨어지지 않게(WD-422)
+                  if (options?.restoreFocus) bellButtonRef.current?.focus();
+                }}
+                onAskAI={(content) => {
+                  setShowNotificationPanel(false);
+                  if (!isOpen) {
+                    setMode('side');
+                    openAI();
+                  }
+                  // 이력 로딩 중이면 그 대화에 묶어 보관했다가 로딩이 끝나면 보낸다 — 대화가 바뀌면 버려진다 (WD-1004)
+                  sendAfterHistoryLoaded(content);
+                }}
+              />
+            </Suspense>
+          </NotificationPanelLoadBoundary>
         )}
       </div>
     </div>
