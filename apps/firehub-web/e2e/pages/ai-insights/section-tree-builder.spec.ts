@@ -185,6 +185,45 @@ test.describe('리포트 템플릿 섹션 트리 빌더', () => {
     await expect(page.getByText('자식 섹션').first()).toBeVisible();
   });
 
+  test('접은 그룹을 지운 뒤 편집을 취소하면 되돌아온 그룹은 펼쳐져 있다 (WD-1265 리뷰 후속)', async ({ authenticatedPage: page }) => {
+    // 지운 행의 id 가 접힘 집합에 남으면, 편집 취소로 같은 섹션(같은 행 id)이 돌아올 때 접힌 채 그려졌다
+    const template = createTemplate({
+      id: 10,
+      name: '섹션 트리 편집 템플릿',
+      builtin: false,
+      sections: [
+        createTemplateSection({ key: 'grp1', type: 'group', label: '분석 그룹', children: [
+          createTemplateSection({ key: 'child1', type: 'text', label: '자식 섹션' }),
+        ]}),
+        createTemplateSection({ key: 'tail', type: 'text', label: '마지막 섹션' }),
+      ],
+    });
+    await mockApi(page, 'GET', '/api/v1/proactive/templates/10', template);
+    await mockApi(page, 'GET', '/api/v1/proactive/templates', [template]);
+    await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
+
+    await page.goto('/ai-insights/templates/10');
+    await expect(page.getByRole('heading', { name: '섹션 트리 편집 템플릿' })).toBeVisible({ timeout: 10000 });
+    await page.getByRole('button', { name: '편집' }).click();
+    await expect(page.getByText('3개', { exact: true }).first()).toBeVisible({ timeout: 10000 });
+
+    // 그룹을 접고(자식이 숨음) 그 그룹을 지운다
+    const groupRow = page.getByText('분석 그룹').first().locator('xpath=ancestor::div[contains(@class,"group")]').first();
+    await groupRow.getByRole('button').first().click({ force: true });
+    await expect(page.getByText('자식 섹션', { exact: true })).toHaveCount(0);
+    await page.getByText('분석 그룹').first().hover();
+    await groupRow.getByRole('button').last().click({ force: true });
+    await expect(page.getByText('분석 그룹', { exact: true })).toHaveCount(0);
+
+    // 편집 취소(변경 있음 → 이탈 확인) 뒤 다시 편집하면 그룹이 펼쳐진 채 자식이 보인다
+    await page.getByRole('button', { name: '취소' }).first().click();
+    await page.getByRole('button', { name: '이탈' }).click();
+    await page.getByRole('button', { name: '편집' }).click();
+    await expect(page.getByText('분석 그룹').first()).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText('자식 섹션').first()).toBeVisible();
+    await expect(page.getByText('3개', { exact: true }).first()).toBeVisible();
+  });
+
   test('그룹에 자식 섹션 추가 시 그룹 안에 새 섹션이 생성된다', async ({ authenticatedPage: page }) => {
     const template = createTemplate({
       id: 10,

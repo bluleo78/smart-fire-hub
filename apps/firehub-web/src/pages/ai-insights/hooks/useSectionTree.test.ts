@@ -399,3 +399,43 @@ describe('useSectionTree — 행 id 기준 (WD-1265)', () => {
     expect(rowIdOf(r.result.current.sections[0].children![0])).not.toBe(oldChildId);
   });
 });
+
+// WD-1265 리뷰 후속(PR #1591): 재사용 객체의 행 id 겹침·지운/사라진 행의 접힘 정리
+describe('useSectionTree 리뷰 후속 (WD-1265)', () => {
+  it('아직 행 id 가 없는 재사용 객체와 같은 key 의 새 객체가 함께 들어와도 행 id 가 겹치지 않는다', () => {
+    const reused = { key: 'a', type: 'text', label: 'A' } as TemplateSection;
+    const r = renderHook(() => useSectionTree([reused]));
+    const fresh = { key: 'a', type: 'text', label: 'A2' } as TemplateSection;
+    // 새 객체가 앞(옛 객체의 path)에 오면 path 잇기가 새 객체에 옛 객체의 id 를 주려 한다
+    act(() => r.result.current.setSections([fresh, reused]));
+    const [first, second] = r.result.current.sections;
+    expect(rowIdOf(first)).not.toBe(rowIdOf(second));
+  });
+
+  it('접힌 그룹을 지우면 접힘 집합에서도 빠진다', () => {
+    const r = renderHook(() =>
+      useSectionTree([
+        { key: 'g', type: 'group', label: 'G', children: [{ key: 'c', type: 'text', label: 'C' }] },
+      ] as TemplateSection[]),
+    );
+    act(() => r.result.current.toggleCollapsed(rowIdOf(r.result.current.sections[0])));
+    expect(r.result.current.collapsedRowIds.size).toBe(1);
+    act(() => r.result.current.removeSection([0]));
+    expect(r.result.current.collapsedRowIds.size).toBe(0);
+  });
+
+  it('setSections 로 들어온 새 트리에 없는 행 id 는 접힘 집합에서 지운다', () => {
+    const r = renderHook(() =>
+      useSectionTree([
+        { key: 'g', type: 'group', label: 'G', children: [{ key: 'c', type: 'text', label: 'C' }] },
+      ] as TemplateSection[]),
+    );
+    act(() => r.result.current.toggleCollapsed(rowIdOf(r.result.current.sections[0])));
+    act(() => r.result.current.setSections([{ key: 'other', type: 'group', label: 'O', children: [] }] as TemplateSection[]));
+    expect(r.result.current.collapsedRowIds.size).toBe(0);
+    // 같은 내용으로 다시 넣으면(행 id 이어받음) 접힘은 남는다
+    act(() => r.result.current.toggleCollapsed(rowIdOf(r.result.current.sections[0])));
+    act(() => r.result.current.setSections(JSON.parse(JSON.stringify(r.result.current.sections))));
+    expect(r.result.current.collapsedRowIds.size).toBe(1);
+  });
+});
