@@ -86,6 +86,8 @@ function screenDecidesRequired(props: AriaInputProps): boolean {
  * 입력이 스스로 필수를 보조 기술에 알리는지(WD-1268).
  * 화면이 aria-required·required 를 정하지 않았으면 FormField 가 aria-required="true" 를 붙이니 알린다.
  * 화면이 정했다면 그 값이 참(true/'true'/native required)일 때만 알린다 — false 인데 별표까지 감추면 필수 정보가 사라진다.
+ * native required 는 React 불리언 속성 규칙대로 참·거짓으로 본다 — ""·null·0 이면 React 가 required 를 붙이지 않는다.
+ * aria-required="" 는 ARIA 기본값(필수 아님)이라 알리지 않는 것으로 본다.
  */
 function announcesRequired(input: ReactElement<AriaInputProps>): boolean {
   if (!screenDecidesRequired(input.props)) return true;
@@ -97,7 +99,8 @@ function announcesRequired(input: ReactElement<AriaInputProps>): boolean {
  * 오류·설명·안내 문구 id 를 입력의 aria-describedby 에 이어 붙인다(이미 있는 설명 id 는 지킨다).
  * 규칙(순서·aria-invalid)은 {@link linkedAriaProps} 하나에 둔다. 설명·안내가 없는 기존 호출부는
  * 예전과 똑같이 "원래 id 뒤에 오류 id" 가 된다.
- * WD-908: required 면 입력에 aria-required="true" 도 준다(별표는 aria-hidden). 브라우저 기본 검증을 막으려고 native required 대신 aria 를 쓰며,
+ * WD-908: required 면 입력에 aria-required="true" 도 준다. 별표는 입력이 필수를 실제로 알릴 때만({@link announcesRequired}) aria-hidden 으로 감춘다(WD-1268).
+ * 브라우저 기본 검증을 막으려고 native required 대신 aria 를 쓰며,
  * 화면이 이미 aria-required 나 required 를 넣었으면 덮어쓰지 않는다.
  */
 function linkDescriptionsToInput(
