@@ -254,6 +254,14 @@ test.describe('스마트 작업 목록 페이지', () => {
     }
   });
 
+  // WD-1255: 작업 버튼 열 머리글이 비어 있어 스크린리더가 열 이름을 읽지 못했다 — sr-only 이름 「작업」이 머리글(thead)에 정확히 하나 있어야 한다.
+  test('작업 열 머리글이 스크린리더 이름 「작업」을 가진다 (WD-1255)', async ({ authenticatedPage: page }) => {
+    await setupJobListMocks(page, 3);
+    await page.goto('/ai-insights/jobs');
+
+    await expect(page.locator('thead').getByRole('columnheader', { name: '작업', exact: true })).toHaveCount(1);
+  });
+
   test('빈 목록일 때 빈 상태 메시지와 첫 작업 만들기 버튼을 표시한다', async ({ authenticatedPage: page }) => {
     // 빈 목록으로 모킹
     await mockApi(page, 'GET', '/api/v1/proactive/jobs', []);

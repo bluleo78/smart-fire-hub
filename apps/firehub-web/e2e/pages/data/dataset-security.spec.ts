@@ -167,6 +167,18 @@ test.describe('데이터셋 상세 — 보안', () => {
     await expect(rows.filter({ hasText: '김OO' })).toContainText('사용자');
   });
 
+  // WD-1255: 빈 머리글 칸이라 스크린리더가 열 이름을 읽지 못했다 — sr-only 이름이 머리글(thead)에 정확히 하나 있어야 한다.
+  test('보안 탭 허용 목록 작업 열 머리글이 스크린리더 이름을 가진다 (WD-1255)', async ({ authenticatedPage: page }) => {
+    await setupAdminAuth(page);
+    await setup(page, '기밀');
+    await mockApi(page, 'GET', '/api/v1/datasets/1/access-grants', [
+      { id: 11, type: 'ROLE', subjectId: 5, subjectName: '인사팀', grantedByName: '양동희', grantedAt: '2026-10-07T10:00:00' },
+    ]);
+    await page.goto('/data/datasets/1?tab=security');
+
+    await expect(page.locator('thead').getByRole('columnheader', { name: '작업', exact: true })).toHaveCount(1);
+  });
+
   test('허용 목록 필요 없는 등급이면 카드 대신 안내 문장', async ({ authenticatedPage: page }) => {
     await setup(page, '내부');
     await page.goto('/data/datasets/1?tab=security');

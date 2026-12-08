@@ -661,7 +661,8 @@ export default function DatasetListPage() {
         >
           <TableHeader>
             <TableRow>
-              <TableHead className="w-[2rem]" />
+              {/* WD-1255: 즐겨찾기 열 머리글 — 스크린리더 표 모드에서 열 이름을 읽히게 sr-only 로 이름을 둔다 */}
+              <TableHead className="w-[2rem]"><span className="sr-only">즐겨찾기</span></TableHead>
               <SortableHeader
                 direction={sortKey === 'name' ? sortOrder : 'none'}
                 onSort={() => toggleSort('name')}
@@ -681,7 +682,8 @@ export default function DatasetListPage() {
                 생성일
                 <SortPendingIcon show={pendingSortColumn === 'createdAt'} />
               </SortableHeader>
-              <TableHead className="w-[3.75rem]" />
+              {/* WD-1255: 작업 열 머리글 — 스크린리더 표 모드에서 열 이름을 읽히게 sr-only 로 이름을 둔다 */}
+              <TableHead className="w-[3.75rem]"><span className="sr-only">작업</span></TableHead>
             </TableRow>
           </TableHeader>
           <tbody {...bodyProps}>

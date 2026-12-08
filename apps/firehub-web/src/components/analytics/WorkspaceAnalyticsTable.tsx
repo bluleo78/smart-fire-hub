@@ -173,7 +173,8 @@ export function WorkspaceAnalyticsTable({ kind }: { kind: AnalyticsAdminKind }) 
               <TableHead>작성자</TableHead>
               <TableHead>공유</TableHead>
               <TableHead>수정일</TableHead>
-              <TableHead className="w-[160px]" />
+              {/* WD-1255: 작업 열 머리글 — 스크린리더 표 모드에서 열 이름을 읽히게 sr-only 로 이름을 둔다 */}
+              <TableHead className="w-[160px]"><span className="sr-only">작업</span></TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>

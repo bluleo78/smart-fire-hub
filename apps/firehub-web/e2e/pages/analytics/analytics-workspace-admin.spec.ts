@@ -65,6 +65,21 @@ test.describe('분석 자산 「워크스페이스 전체」 보기 (WD-199)', (
     expect(calls).toHaveLength(0);
   });
 
+  // WD-1255: 「워크스페이스 전체」 표의 작업 열 머리글이 비어 있어 스크린리더가 열 이름을 읽지 못했다 — 이 표의 thead 에 sr-only 이름 「작업」이 정확히 하나 있어야 한다.
+  test('워크스페이스 전체 표 작업 열 머리글이 스크린리더 이름을 가진다 (WD-1255)', async ({ authenticatedPage: page }) => {
+    await setupChartListMocks(page, 1);
+    await mockAdminPermissions(page);
+    await mockApi(page, 'GET', '/api/v1/analytics/admin/charts', [
+      createAdminItem({ id: 10, name: '남의 차트', ownerName: '홍길동', isShared: true }),
+    ]);
+
+    await page.goto('/analytics/charts');
+    await page.getByRole('tab', { name: '워크스페이스 전체' }).click();
+
+    const table = page.getByRole('table', { name: '워크스페이스 전체 차트' });
+    await expect(table.locator('thead').getByRole('columnheader', { name: '작업', exact: true })).toHaveCount(1);
+  });
+
   test('관리자 차트 — 작성자·공유 여부와 함께 보이고 공유 해제·삭제가 관리자 API 로 간다', { tag: '@smoke' }, async ({
     authenticatedPage: page,
   }) => {

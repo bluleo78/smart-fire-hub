@@ -182,6 +182,14 @@ test.describe('API 연결 페이지', () => {
     await expect(rows.filter({ hasText: '내부 서비스 API' }).getByText('Bearer')).toBeVisible();
   });
 
+  // WD-1255: 작업 버튼 열 머리글이 비어 있어 스크린리더가 열 이름을 읽지 못했다 — sr-only 이름 「작업」이 머리글(thead)에 정확히 하나 있어야 한다.
+  test('작업 열 머리글이 스크린리더 이름 「작업」을 가진다 (WD-1255)', async ({ authenticatedPage: page }) => {
+    await setupApiConnectionListMocks(page);
+    await page.goto('/admin/api-connections');
+
+    await expect(page.locator('thead').getByRole('columnheader', { name: '작업', exact: true })).toHaveCount(1);
+  });
+
   // 회귀 가드(WD-356): 375 폭에서 「전체 갱신」「새 연결」 버튼이 제목을 밀어 「API 연결 관 / 리」처럼 음절 중간에서 끊겼다.
   // 이제 제목은 한 줄(36px)로 남고, 자리가 모자라면 버튼 묶음이 제목 아래 줄로 내려간다.
   test('모바일 폭(375)에서 제목이 쪼개지지 않고 버튼이 다음 줄로 내려간다 (WD-356)', async ({ authenticatedPage: page }) => {
