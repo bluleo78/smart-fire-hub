@@ -109,8 +109,10 @@ export function ImportMappingTable({
                   >
                     {label}
                   </TableCell>
+                  {/* 칸 단위로 읽을 때 "빈 칸"이 되지 않도록 아이콘은 숨기고 sr-only 글로 방향을 말한다 (WD-1273 리뷰 후속) */}
                   <TableCell className="px-0 py-1.5">
-                    <ArrowRight className="h-3 w-3 text-muted-foreground" />
+                    <ArrowRight className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
+                    <span className="sr-only">에 매핑</span>
                   </TableCell>
                   <TableCell className="px-2 py-1.5">
                     <Select

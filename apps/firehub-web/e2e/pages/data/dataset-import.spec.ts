@@ -1016,7 +1016,11 @@ test.describe('임포트 다이얼로그 접근성 (#330 #331)', () => {
   }) => {
     await openMappingStep(page);
     const dialog = page.getByRole('dialog');
-    const headers = dialog.getByRole('columnheader');
+    // 샘플 미리보기 등 다른 표와 섞이지 않도록 「파일 컬럼」 머리글을 가진 매핑 표로 범위를 좁힌다.
+    const mappingTable = dialog.getByRole('table').filter({
+      has: page.getByRole('columnheader', { name: '파일 컬럼', exact: true }),
+    });
+    const headers = mappingTable.getByRole('columnheader');
     await expect(headers.first()).toBeVisible();
     // 화살표 열처럼 글자 없는 머리글은 스크린리더가 "빈 열 머리글"로 읽으므로 하나도 없어야 한다.
     const emptyCount = await headers.evaluateAll(
@@ -1024,8 +1028,11 @@ test.describe('임포트 다이얼로그 접근성 (#330 #331)', () => {
     );
     expect(emptyCount).toBe(0);
     for (const name of ['파일 컬럼', '매핑 방향', '데이터셋 컬럼', '매칭']) {
-      await expect(dialog.getByRole('columnheader', { name, exact: true })).toBeVisible();
+      await expect(mappingTable.getByRole('columnheader', { name, exact: true })).toBeVisible();
     }
+    // 화살표 열 본문 칸도 빈 칸이 아니라 「에 매핑」으로 읽혀야 한다.
+    const arrowCells = mappingTable.getByRole('cell', { name: '에 매핑', exact: true });
+    expect(await arrowCells.count()).toBeGreaterThan(0);
   });
 });
 
