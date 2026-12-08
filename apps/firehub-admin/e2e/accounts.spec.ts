@@ -44,6 +44,26 @@ test.describe('계정 화면 (#784)', () => {
     await expect(page.getByText('데이터를 불러오는 데 실패했습니다.')).toHaveCount(0);
   });
 
+  test('한글 조합이 끝난 값이 100자를 넘어도 잘려 q 가 100자로 나간다 (WD-1297)', async ({ authenticatedPage: page }) => {
+    const capture = await mockApi(page, 'GET', '/api/platform/accounts', createAccountPage([KIM]), { capture: true });
+    await page.goto('/accounts');
+
+    const search = page.getByRole('textbox', { name: '계정 검색' });
+    // IME 조합이 끝나는 순간에는 브라우저 maxlength 가 안 먹어 101자가 그대로 들어온다 — 조합 이벤트로 그 경우를 재현한다.
+    await search.dispatchEvent('compositionstart');
+    await search.evaluate((el) => {
+      const input = el as HTMLInputElement;
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      setter.call(input, '가'.repeat(101));
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await search.dispatchEvent('compositionend');
+
+    await expect(search).toHaveValue('가'.repeat(100));
+    await expect.poll(() => capture.requests.at(-1)?.searchParams.get('q')).toBe('가'.repeat(100));
+    await expect(page.getByText('데이터를 불러오는 데 실패했습니다.')).toHaveCount(0);
+  });
+
   test('아이디와 같은 이메일은 반복하지 않고, 다를 때만 보조 줄로 보인다 (WD-15)', async ({ authenticatedPage: page }) => {
     const DIFF = createAccount({ id: 12, name: '박연락', username: 'park@example.com', email: 'park.contact@example.org', active: true });
     // 대소문자만 다른 주소는 같은 메일함 — 반복으로 본다.

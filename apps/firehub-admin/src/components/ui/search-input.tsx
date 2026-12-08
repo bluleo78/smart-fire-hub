@@ -1,9 +1,12 @@
 // 출처: apps/firehub-web/src/components/ui/search-input.tsx 에서 복사(P7-c2a, R-2).
 // 공유 패키지로 추출하지 않는 것이 확정 결정이다. 원본을 고칠 일이 생기면 양쪽을 함께 본다.
-// 「검색어 지우기(X)」 뒤 초점을 검색 입력으로 돌려주는 동작(WD-1272)은 웹 원본도 WD-1276 에서 같은 방식(내부 ref + 콜백 ref)으로 고쳤다.
+// WD-1297: 웹 원본의 한글 조합·길이 상한 수정(WD-979·WD-1131·WD-1143)과 지우기 뒤 초점(WD-1272/1276)을 모두 옮겼다.
+// 원본과 다른 점: debounceMs(WD-513)만 일부러 뺐다 — 운영자 콘솔 호출부는 useDebounceValue 로 늦춘다.
+//   maxLength 는 원본(WD-1111)과 같은 prop 이며, 상한 자르기는 lib/search-limits.ts 의 clampToMaxLength 가 맡는다.
 import { Search, X } from 'lucide-react';
-import { type ChangeEvent, type CompositionEvent, type Ref, type RefObject, useCallback, useRef, useState } from 'react';
+import { type ChangeEvent, type CompositionEvent, type Ref, type RefObject, useCallback, useEffect, useRef, useState } from 'react';
 
+import { clampToMaxLength } from '@/lib/search-limits';
 import { cn } from '@/lib/utils';
 
 import { Input } from './input';
@@ -15,7 +18,7 @@ interface SearchInputProps {
   value: string;
   onChange: (value: string) => void;
   className?: string;
-  /** 입력 길이 상한. 서버 검색어 상한과 맞춰 400 을 막을 때 쓴다(WD-317 — 운영자 콘솔에서만 더한 prop). */
+  /** 입력 길이 상한. 서버 검색어 상한과 맞춰 400 을 막을 때 쓴다(WD-317). 안쪽 input 의 maxLength 로도 넘기고, 조합 끝·외부 값도 이 길이로 자른다. */
   maxLength?: number;
   /** 안쪽 input 요소의 ref (WD-1270, 웹 WD-985 와 같은 이유) — 「검색 초기화」 뒤 초점을 검색 입력으로 돌려주려는 호출부가 넘긴다 */
   inputRef?: Ref<HTMLInputElement>;
@@ -40,24 +43,42 @@ function assignRef(ref: Ref<HTMLInputElement> | undefined, node: HTMLInputElemen
  * - 부모(예: URL searchParams 동기화)에서 매 입력마다 `value`가 round-trip 되면
  *   조합 중인 한글의 임시 글자가 외부 값으로 덮어써져 자모가 분리되는 버그가 있다.
  * - 이를 막기 위해 컴포넌트 내부에 표시용 `draft` 상태를 두고,
- *   조합 중에는 부모로 onChange를 보내지 않으며 외부 value도 무시한다.
+ *   조합 중에는 부모로 onChange를 보내지 않는다. 조합 중 들어온 외부 value 는 기준값(lastExternal)에만
+ *   기록하고 표시 글자(draft)는 그대로 둔다(WD-979).
  * - 조합이 끝나면(`compositionend`) 최종 글자를 한 번에 부모에 전달한다.
+ * - maxLength 가 있으면 조합이 끝난 값·일반 입력·긴 외부 값을 모두 그 길이로 잘라 서버 상한을 넘겨 400 이 나는 검색어가 부모로 나가지 않게 한다(WD-1131·WD-1143).
  * - IME를 쓰지 않는 영문/숫자 입력은 기존과 동일하게 매 입력마다 즉시 전달된다.
  */
 export function SearchInput({ placeholder = '검색...', 'aria-label': ariaLabel, value, onChange, className, maxLength, inputRef }: SearchInputProps) {
   // 조합 중 표시되는 임시 글자를 담는 내부 상태. 부모 value와 분리해 IME 끊김을 방지한다.
-  const [draft, setDraft] = useState(value);
+  // WD-1143: 처음 받은 바깥 값이 상한을 넘으면 잘라서 시작한다.
+  const [draft, setDraft] = useState(() => clampToMaxLength(value, maxLength));
   // 직전 렌더에서 받은 외부 value. 외부 value 변동을 렌더 중에 감지하기 위한 비교 기준.
   const [lastExternal, setLastExternal] = useState(value);
   // 한글 IME 조합 진행 여부.
   const [isComposing, setIsComposing] = useState(false);
 
-  // 외부 value 변경을 draft 에 즉시 반영(렌더 중 setState — React 권장 패턴).
-  // 조합 중에는 무시해 자모 분리를 방지한다.
-  if (!isComposing && value !== lastExternal) {
+  // 외부 value 변경을 렌더 중에 감지한다(렌더 중 setState — React 권장 패턴).
+  // WD-979: lastExternal 은 조합 여부와 무관하게 늘 갱신한다 — 조합 중에 건너뛰면 조합이 끝난 렌더에서
+  //   "바뀐 값"으로 보여 옛 외부 값이 방금 조합한 글자를 덮어 글자가 빠진다.
+  // draft 는 조합 중에만 건드리지 않는다(자모 분리 방지).
+  if (value !== lastExternal) {
     setLastExternal(value);
-    setDraft(value);
+    if (!isComposing) {
+      // WD-1143: 상한을 넘는 바깥 값은 잘라 표시한다(부모 알림은 아래 effect 에서)
+      setDraft(clampToMaxLength(value, maxLength));
+    }
   }
+  // WD-1143: 바깥 value 가 상한을 넘으면 잘린 값을 부모에 알려 부모 상태를 맞춘다.
+  //   렌더 중 부모 setState 를 피하려고 effect 에서 부른다. 조합 중에는 글자를 깨뜨리지 않도록 건너뛰고
+  //   조합이 끝나면 사용자가 조합한 값(잘린 값)이 바깥 값을 대신한다. 부모가 잘린 값을 내려주면 상한 이하라 다시 부르지 않는다.
+  useEffect(() => {
+    if (isComposing) return;
+    const clamped = clampToMaxLength(value, maxLength);
+    if (clamped !== value) onChange(clamped);
+    // isComposing·onChange 는 의도적으로 제외 — 조합 종료·콜백 변경만으로 재알림하지 않는다.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value, maxLength]);
 
   // 안쪽 input 요소를 컴포넌트 안에서도 쥐기 위한 내부 ref (WD-1272).
   // 호출부가 inputRef 를 안 넘겨도 「검색어 지우기」 뒤 초점을 되돌릴 수 있어야 한다.
@@ -74,7 +95,9 @@ export function SearchInput({ placeholder = '검색...', 'aria-label': ariaLabel
   const hasValue = draft.length > 0;
 
   const handleChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const next = e.target.value;
+    // WD-1131: 조합 중에는 자르지 않는다 — 조합 중인 글자를 잘라 내면 IME 가 만든 음절이 깨진다.
+    //   조합이 끝나는 compositionend 에서 자른다. 조합이 아닌 입력은 여기서 바로 자른다.
+    const next = isComposing ? e.target.value : clampToMaxLength(e.target.value, maxLength);
     setDraft(next);
     // 조합 중이면 onChange 발화 보류 — compositionend 에서 최종값을 한 번에 전달한다.
     if (!isComposing) {
@@ -88,7 +111,8 @@ export function SearchInput({ placeholder = '검색...', 'aria-label': ariaLabel
 
   const handleCompositionEnd = (e: CompositionEvent<HTMLInputElement>) => {
     setIsComposing(false);
-    const next = e.currentTarget.value;
+    // WD-1131: 조합이 끝난 최종값이 maxLength 를 넘었으면 잘라 표시하고 잘린 값만 부모에 보낸다.
+    const next = clampToMaxLength(e.currentTarget.value, maxLength);
     setDraft(next);
     onChange(next);
   };
