@@ -102,3 +102,55 @@ test.describe('쿼리 편집기 테이블 검색 — 상한 아래에서는 모�
     await expect(page.getByRole('button', { name: 'small_ds_4', exact: true })).toBeHidden();
   });
 });
+
+test.describe('쿼리 편집기 테이블 검색 — 자동 펼침 테이블 접기 (WD-1299)', () => {
+  // 앞의 2개만 zzcol 컬럼을 가진다(자동 펼침 대상). 이름에는 zzcol 이 없어 컬럼으로만 걸린다.
+  const tables: MockTable[] = Array.from({ length: 5 }, (_, i) => ({
+    tableName: `small_ds_${i + 1}`,
+    datasetName: `작은 데이터셋 ${i + 1}`,
+    datasetId: i + 1,
+    columns:
+      i < 2
+        ? [
+            { columnName: 'id', dataType: 'BIGINT', displayName: '아이디' },
+            { columnName: 'zzcol', dataType: 'VARCHAR', displayName: '특수컬럼' },
+          ]
+        : [{ columnName: 'id', dataType: 'BIGINT', displayName: '아이디' }],
+  }));
+
+  test('자동으로 펼쳐진 테이블을 누르면 접히고, 검색을 비우면 검색 전처럼 모두 접힌다', async ({
+    authenticatedPage: page,
+  }) => {
+    await open(page, tables);
+    const search = page.getByPlaceholder(SEARCH_PLACEHOLDER);
+    await search.fill('zzcol');
+
+    const first = page.getByRole('button', { name: 'small_ds_1', exact: true });
+    const second = page.getByRole('button', { name: 'small_ds_2', exact: true });
+    await expect(first).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.getByText('특수컬럼', { exact: true }).first()).toBeVisible();
+
+    // 검색으로 자동 펼쳐진 테이블을 눌러도 접혀야 한다(예전에는 펼침 상태가 그대로였다)
+    await first.click();
+    await expect(first).toHaveAttribute('aria-expanded', 'false');
+    // 접힌 테이블의 컬럼 줄은 숨겨지고, 다른 자동 펼침 테이블은 영향받지 않는다
+    await expect(second).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.getByText('특수컬럼', { exact: true })).toHaveCount(1);
+
+    // 검색을 비우면 직접 펼친 테이블이 없으므로 모두 접힌다
+    await search.fill('');
+    const list = page.getByRole('group', { name: /테이블 목록/ });
+    await expect(list.locator('button[aria-expanded="true"]')).toHaveCount(0);
+  });
+
+  test('키보드 Enter 로도 자동 펼침 테이블을 접는다', async ({ authenticatedPage: page }) => {
+    await open(page, tables);
+    await page.getByPlaceholder(SEARCH_PLACEHOLDER).fill('zzcol');
+
+    const second = page.getByRole('button', { name: 'small_ds_2', exact: true });
+    await expect(second).toHaveAttribute('aria-expanded', 'true');
+    await second.focus();
+    await page.keyboard.press('Enter');
+    await expect(second).toHaveAttribute('aria-expanded', 'false');
+  });
+});
