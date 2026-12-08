@@ -6,6 +6,7 @@ import { EditorState } from '@codemirror/state';
 import { oneDark } from '@codemirror/theme-one-dark';
 import { EditorView, keymap } from '@codemirror/view';
 import { useQueryClient } from '@tanstack/react-query';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   ArrowLeft,
   BarChart2,
@@ -200,6 +201,153 @@ function AnalyticsSqlEditor({
 // Result Table
 // ============================================================
 
+/** 칸 하나가 차지하는 글자 칸 수 — 한글·전각 같은 넓은 글자는 2칸으로 센다(WD-1283 열 폭 추정용). */
+function displayWidth(text: string, limit: number): number {
+  let w = 0;
+  // 코드포인트 단위로 센다. 넓게 잡는 쪽이 열 폭이 흔들리지 않는 안전한 방향이다.
+  // - U+1100 이상(한글·CJK·전각 등): 2칸
+  // - 숫자: 1칸(1ch 가 곧 숫자 0 의 폭)
+  // - 그 밖의 라틴·키릴 글자·기호: 1.6칸 — W·M·m 은 0 보다 약 1.5배 넓어 1칸으로 세면 아래쪽 행이 보일 때 열이 넓어진다
+  for (const ch of text) {
+    const cp = ch.codePointAt(0) ?? 0;
+    w += cp >= 0x1100 ? 2 : cp >= 0x30 && cp <= 0x39 ? 1 : 1.6;
+    if (w >= limit) break; // limit 에 닿으면 폭이 상한이라 더 셀 필요 없다
+  }
+  return w;
+}
+
+/**
+ * 칸에 보일 문자열. 서버 원문(exact, WD-105)이 있으면 그것을, null 이면 undefined(「-」 표시)를 돌려준다.
+ * 열 폭 계산과 td 렌더가 같은 문자열을 쓰도록 한 곳에 둔다(WD-1283).
+ */
+function cellText(val: unknown, exact: string | undefined): string | undefined {
+  if (exact != null) return exact;
+  if (val == null) return undefined;
+  return typeof val === 'object' ? JSON.stringify(val) : String(val);
+}
+
+/** 칸 가로 여백(px-3 = 12px * 2) 과 칸 최대 폭(max-w-[200px]) — 열 min-width 계산에 쓴다. */
+const CELL_PAD_PX = 24;
+const CELL_MAX_PX = 200;
+/**
+ * 이 칸 수 이상이면 min-width 가 200px 상한에 걸리므로 더 셀 필요 없다 — 긴 텍스트·JSON 스캔 비용을 줄인다.
+ * 1ch(숫자 0 폭)는 14px 글자에서 약 7~8px 라 (200-24)px 는 약 23칸이다. 좁은 글꼴(1ch≈4.4px)에서도 상한에 닿도록 넉넉히 40 으로 둔다.
+ */
+const WIDTH_SCAN_LIMIT = 40;
+/** 행 높이 추정값 — 렌더 뒤 measureElement 로 실제 높이로 보정된다. */
+const ROW_ESTIMATE_PX = 33;
+
+/**
+ * 결과 표(성공 갈래) — 보이는 행만 그린다(WD-1283).
+ * 최대 1000행을 모두 DOM 에 그리면 결과 도착·스크롤에서 긴 작업이 생겨 @tanstack/react-virtual 로 행을 가상화한다.
+ * 위·아래 spacer tr 로 전체 높이를 유지해 sticky 머리·320px 스크롤 상자 배치는 그대로다(DatasetDataTab 과 같은 관례).
+ * 훅은 조건부로 부를 수 없어 ResultTable 의 오류·빈 결과 분기 뒤 이 컴포넌트로 분리했다.
+ */
+function VirtualResultTable({ result }: { result: AnalyticsQueryResult }) {
+  const { columns, rows, exactValues } = result;
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  const rowVirtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => ROW_ESTIMATE_PX,
+    overscan: 10,
+  });
+
+  // 열 폭 고정: 전체 행의 칸 문자열 길이로 열마다 min-width 를 잡아, 보이는 행이 바뀌어도(아래쪽 긴 값이 나타나도) 열이 흔들리지 않게 한다.
+  // result 가 바뀔 때 한 번만 계산한다. 칸 내용은 200px 상한 그대로.
+  const colMinWidths = useMemo(
+    () =>
+      columns.map((col) => {
+        let max = 0;
+        rows.forEach((row, i) => {
+          const text = cellText(row[col], exactValues?.[i]?.[col]);
+          // null 의 「-」 는 1칸
+          const w = text === undefined ? 1 : displayWidth(text, WIDTH_SCAN_LIMIT);
+          if (w > max) max = w;
+        });
+        // th 는 text-xs(12px), td 는 text-sm(14px) 라 th 의 ch 는 td 글자보다 작다 — 14/12 를 곱해 td 글자 기준 폭으로 맞춘다(WD-1283).
+        return `min(calc(${max}ch * 14 / 12 + ${CELL_PAD_PX}px), ${CELL_MAX_PX}px)`;
+      }),
+    [columns, rows, exactValues],
+  );
+
+  const virtualItems = rowVirtualizer.getVirtualItems();
+  const totalSize = rowVirtualizer.getTotalSize();
+  const topPad = virtualItems[0]?.start ?? 0;
+  const lastItem = virtualItems.at(-1);
+  const bottomPad = lastItem ? totalSize - lastItem.end : 0;
+
+  return (
+    /* scroll-pt-10: sticky thead 뒤로 행이 숨지 않도록 */
+    <div
+      ref={scrollRef}
+      className="rounded-md border overflow-auto overscroll-contain scroll-pt-10"
+      style={{ maxHeight: 320 }}
+    >
+      <table className="w-full text-sm border-collapse" aria-rowcount={rows.length + 1}>
+        <thead className="sticky top-0 bg-muted/80 backdrop-blur-sm">
+          <tr aria-rowindex={1}>
+            {columns.map((col, c) => (
+              <th
+                key={col}
+                className="px-3 py-2 text-left font-semibold whitespace-nowrap border-b text-xs"
+                style={{ minWidth: colMinWidths[c] }}
+              >
+                {col}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {topPad > 0 && (
+            <tr aria-hidden="true">
+              <td colSpan={columns.length} style={{ height: topPad, padding: 0 }} />
+            </tr>
+          )}
+          {virtualItems.map((vr) => {
+            const row = rows[vr.index];
+            // 이 행에서 브라우저 double 로 깎이는 칸의 서버 원문(WD-105). 가상 인덱스 = 원래 행 인덱스.
+            const exactRow = exactValues?.[vr.index];
+            return (
+              <tr
+                key={vr.key}
+                data-index={vr.index}
+                aria-rowindex={vr.index + 2}
+                ref={rowVirtualizer.measureElement}
+                className="hover:bg-muted/40 transition-colors"
+              >
+                {columns.map((col) => {
+                  const text = cellText(row[col], exactRow?.[col]);
+                  return (
+                    <td
+                      key={col}
+                      className="px-3 py-1.5 border-b whitespace-nowrap max-w-[200px] truncate"
+                      title={text}
+                    >
+                      {text === undefined ? (
+                        // null 값은 시각적으로 구분되는 dash로 표시 (빈 셀과 달리 null임을 명시)
+                        <span className="text-muted-foreground italic text-xs select-none">-</span>
+                      ) : (
+                        text
+                      )}
+                    </td>
+                  );
+                })}
+              </tr>
+            );
+          })}
+          {bottomPad > 0 && (
+            <tr aria-hidden="true">
+              <td colSpan={columns.length} style={{ height: bottomPad, padding: 0 }} />
+            </tr>
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 interface ResultTableProps {
   result: AnalyticsQueryResult;
   /** 실행 번호 — 오류 패널의 key 로만 쓴다. 같은 오류로 다시 실행해도 alert 가 새로 붙어 다시 읽히게 한다(WD-1264). */
@@ -211,7 +359,7 @@ const ResultTable = memo(function ResultTable({ result, runSeq }: ResultTablePro
   if (result.error) {
     return (
       // role="alert": 오류 패널은 실행 뒤 새로 붙는 요소라 스크린리더가 포커스 이동 없이 바로 읽는다(WD-1264, WidgetErrorBox 와 같은 수준).
-      // key={runSeq}: 표 전체가 아니라 오류 패널만 실행마다 새로 붙인다 — 성공 결과 표는 다시 만들지 않는다.
+      // key={runSeq}: 같은 오류로 다시 실행해도 오류 패널을 새로 붙여 다시 읽히게 한다(성공 표도 아래에서 key={runSeq} 로 실행마다 새로 그린다 — WD-1283).
       <div key={runSeq} role="alert" className="rounded-md border border-destructive/50 bg-destructive/10 p-4">
         <p className="text-sm font-medium text-destructive">쿼리 오류</p>
         <p className="text-sm text-destructive/80 mt-1 font-mono whitespace-pre-wrap">
@@ -233,58 +381,8 @@ const ResultTable = memo(function ResultTable({ result, runSeq }: ResultTablePro
     );
   }
 
-  return (
-    /* scroll-pt-10: sticky thead 뒤로 행이 숨지 않도록 */
-    <div
-      className="rounded-md border overflow-auto overscroll-contain scroll-pt-10"
-      style={{ maxHeight: 320 }}
-    >
-      <table className="w-full text-sm border-collapse">
-        <thead className="sticky top-0 bg-muted/80 backdrop-blur-sm">
-          <tr>
-            {result.columns.map((col) => (
-              <th
-                key={col}
-                className="px-3 py-2 text-left font-semibold whitespace-nowrap border-b text-xs"
-              >
-                {col}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {result.rows.map((row, i) => {
-            // 이 행에서 브라우저 double 로 깎이는 칸의 서버 원문(WD-105). rows 숫자는 이미 깎였으므로 원문이 있으면 그것을 보인다.
-            const exactRow = result.exactValues?.[i];
-            return (
-              <tr key={i} className="hover:bg-muted/40 transition-colors">
-                {result.columns.map((col) => {
-                  const val = row[col];
-                  const exact = exactRow?.[col];
-                  const text =
-                    exact ?? (val == null ? undefined : typeof val === 'object' ? JSON.stringify(val) : String(val));
-                  return (
-                    <td
-                      key={col}
-                      className="px-3 py-1.5 border-b whitespace-nowrap max-w-[200px] truncate"
-                      title={text}
-                    >
-                      {text === undefined ? (
-                        // null 값은 시각적으로 구분되는 dash로 표시 (빈 셀과 달리 null임을 명시)
-                        <span className="text-muted-foreground italic text-xs select-none">-</span>
-                      ) : (
-                        text
-                      )}
-                    </td>
-                  );
-                })}
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
-  );
+  // key={runSeq}: 실행마다 가상 표를 새로 마운트해 스크롤이 맨 위에서 시작한다(effect 로 되돌리면 한 프레임 빈 화면이 생긴다, WD-1283).
+  return <VirtualResultTable key={runSeq} result={result} />;
 });
 
 // ============================================================
