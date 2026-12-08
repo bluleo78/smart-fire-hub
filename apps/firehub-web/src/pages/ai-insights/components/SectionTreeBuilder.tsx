@@ -64,34 +64,39 @@ export function SectionTreeBuilder({
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
 
+  // 행 고유 id — 끌기 id 이자 React key. 자리(path)가 아니라 섹션 key 로 잡아, 키보드로 놓은 뒤에도 포커스된
+  // DOM 행이 옮긴 섹션을 계속 따라가게 한다(자리 key 면 React 가 그 DOM 을 다른 섹션에 다시 쓴다).
+  // 섹션 key 가 겹칠 수 있어(#361) 두 번째부터는 순번을 붙여 구분한다 — 같은 id 면 한쪽 행은 끌기가 시작되지 않는다(WD-1263).
+  const seenKeys = new Map<string, number>();
+  const rowIds = flatItems.map(({ section }) => {
+    const n = seenKeys.get(section.key) ?? 0;
+    seenKeys.set(section.key, n + 1);
+    return n === 0 ? section.key : `${section.key}#${n}`;
+  });
+
   function handleDragStart(event: DragStartEvent) {
     setActiveId(String(event.active.id));
   }
+
+  // 행 고유 id → 섹션 key. 이동 로직(useSectionTree)은 섹션 key 로 대상을 찾는다
+  const keyOfId = new Map(flatItems.map((f, i) => [rowIds[i], f.section.key]));
 
   function handleDragEnd(event: DragEndEvent) {
     setActiveId(null);
     const { active, over } = event;
     if (over && active.id !== over.id) {
-      onMove(String(active.id), String(over.id));
+      const activeKey = keyOfId.get(String(active.id));
+      const overKey = keyOfId.get(String(over.id));
+      // key 가 같은 두 행 사이 이동은 옮길 곳이 달라지지 않으므로 넘기지 않는다
+      if (activeKey !== undefined && overKey !== undefined && activeKey !== overKey) {
+        onMove(activeKey, overKey);
+      }
     }
   }
 
   const activeItem = activeId
-    ? flatItems.find(f => f.section.key === activeId)
+    ? flatItems.find((_, i) => rowIds[i] === activeId)
     : null;
-
-  const sortableIds = flatItems.map(f => f.section.key);
-
-  // 행 React key — 자리(path)가 아니라 섹션 고유 key 로 잡아, 키보드로 놓은 뒤에도 포커스된 DOM 행이
-  // 옮긴 섹션을 계속 따라가게 한다(자리 key 면 React 가 그 DOM 을 자리로 들어온 다른 섹션에 다시 쓴다).
-  // 섹션 key 가 겹칠 수 있어(#361) 두 번째부터는 순번을 붙여 구분한다.
-  const rowKeys = new Map<string, string>();
-  const seenKeys = new Map<string, number>();
-  for (const { section, path } of flatItems) {
-    const n = seenKeys.get(section.key) ?? 0;
-    seenKeys.set(section.key, n + 1);
-    rowKeys.set(path.join('.'), n === 0 ? section.key : `${section.key}#${n}`);
-  }
 
   return (
     <div className="flex flex-col h-full">
@@ -113,10 +118,11 @@ export function SectionTreeBuilder({
             onDragStart={handleDragStart}
             onDragEnd={handleDragEnd}
           >
-            <SortableContext items={sortableIds} strategy={verticalListSortingStrategy}>
-              {flatItems.map(({ section, depth, path }) => (
+            <SortableContext items={rowIds} strategy={verticalListSortingStrategy}>
+              {flatItems.map(({ section, depth, path }, i) => (
                 <SectionTreeItem
-                  key={rowKeys.get(path.join('.'))}
+                  key={rowIds[i]}
+                  sortableId={rowIds[i]}
                   section={section}
                   depth={depth}
                   isSelected={section.key === selectedKey}
@@ -132,6 +138,7 @@ export function SectionTreeBuilder({
             <DragOverlay>
               {activeItem ? (
                 <SectionTreeOverlayItem
+                  sortableId={String(activeId)}
                   section={activeItem.section}
                   depth={0}
                   isSelected={false}
