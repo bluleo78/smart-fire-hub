@@ -42,7 +42,7 @@ export function FormFieldLabelRow({
   htmlFor?: string;
   required?: boolean;
   /**
-   * 입력이 aria-required 로 필수를 알릴 때만 true — 그때만 별표를 보조 기술에서 감춘다(WD-908).
+   * 입력이 aria-required·native required 로 필수를 알릴 때만 true — 그때만 별표를 보조 기술에서 감춘다(WD-908·WD-1268).
    * 기본 false: 단독 사용처(설정 화면 등)는 별표가 접근 이름에 남아 필수 정보를 잃지 않는다.
    */
   markerHidden?: boolean;
@@ -75,6 +75,25 @@ function isFieldInput(child: ReactNode, htmlFor: string | undefined): child is R
 }
 
 /**
+ * 화면이 입력의 필수 여부(aria-required·required)를 직접 정했는가 — 정했으면 FormField 는 aria-required 를 넣지 않는다(WD-908).
+ * aria-required 주입과 별표 감추기(WD-1268)가 같은 판정을 쓰도록 한 곳에 둔다 — 둘이 어긋나면 필수 정보가 사라진다.
+ */
+function screenDecidesRequired(props: AriaInputProps): boolean {
+  return props['aria-required'] !== undefined || props.required !== undefined;
+}
+
+/**
+ * 입력이 스스로 필수를 보조 기술에 알리는지(WD-1268).
+ * 화면이 aria-required·required 를 정하지 않았으면 FormField 가 aria-required="true" 를 붙이니 알린다.
+ * 화면이 정했다면 그 값이 참(true/'true'/native required)일 때만 알린다 — false 인데 별표까지 감추면 필수 정보가 사라진다.
+ */
+function announcesRequired(input: ReactElement<AriaInputProps>): boolean {
+  if (!screenDecidesRequired(input.props)) return true;
+  const ariaRequired = input.props['aria-required'];
+  return ariaRequired === true || ariaRequired === 'true' || Boolean(input.props.required);
+}
+
+/**
  * 오류·설명·안내 문구 id 를 입력의 aria-describedby 에 이어 붙인다(이미 있는 설명 id 는 지킨다).
  * 규칙(순서·aria-invalid)은 {@link linkedAriaProps} 하나에 둔다. 설명·안내가 없는 기존 호출부는
  * 예전과 똑같이 "원래 id 뒤에 오류 id" 가 된다.
@@ -98,7 +117,7 @@ function linkDescriptionsToInput(
     // 화면이 이미 같은 id 를 넣어 둔 경우(예: 회원 추가 대화상자의 오류 id)는 linkedAriaProps 가 겹쳐 넣지 않는다.
     const extra: AriaInputProps = hasLinked ? linkedAriaProps(linked, child.props) : {};
     // WD-908: 화면이 aria-required·required 를 직접 정했으면 존중한다.
-    if (required && child.props['aria-required'] === undefined && child.props.required === undefined) {
+    if (required && !screenDecidesRequired(child.props)) {
       extra['aria-required'] = true;
     }
     return cloneElement(child, extra);
@@ -113,7 +132,8 @@ function linkDescriptionsToInput(
  * WD-643: 선택 prop 을 더했다(모두 생략하면 기존 동작 그대로).
  *  - `labelAddon` — 라벨 옆 배지 등. 줄 때만 라벨과 함께 가로 한 줄(flex)로 감싼다.
  *  - `description`(id `${htmlFor}-desc`, 늘 연결)·`hint`(id `${htmlFor}-hint`, 줄 때만 연결) — 오류 문구 아래에 그린다.
- *  - WD-908: `required` 면 별표를 aria-hidden 으로 감추고 htmlFor 입력에 aria-required 를 준다.
+ *  - WD-908: `required` 면 htmlFor 입력에 aria-required 를 준다(화면이 정한 값은 존중). 별표는 그 입력이 최상위 자식이고
+ *    실제로 필수를 알릴 때만 aria-hidden 으로 감춘다(WD-1268) — 감싼 입력·필수 아님으로 정한 입력이면 별표가 유일한 단서라 남긴다.
  *  - `announceError={false}` — 오류 문구의 role=alert 를 끈다(여러 칸이 한꺼번에 틀릴 수 있는 폼용).
  */
 export function FormField({
@@ -132,14 +152,16 @@ export function FormField({
   const errorId = htmlFor ? `${htmlFor}-error` : undefined;
   const descId = htmlFor && description ? `${htmlFor}-desc` : undefined;
   const hintId = htmlFor && hint ? `${htmlFor}-hint` : undefined;
-  // WD-908 code-review: 최상위 자식 중 입력(id === htmlFor)이 있어야 FormField 가 aria-required 를 붙이거나
-  // 화면이 직접 정한 값이 있다. 감싼 입력은 못 찾으니 별표를 보조 기술에 남겨 필수 정보를 잃지 않게 한다.
+  // WD-908 code-review: 감싼 입력은 못 찾으니 별표를 보조 기술에 남겨 필수 정보를 잃지 않게 한다.
+  // WD-1268: 입력을 찾아도 화면이 aria-required={false}·required={false} 로 필수를 알리지 않으면 별표가 유일한 단서라 남긴다.
   // 별표는 required 일 때만 그리니 그때만 찾는다.
-  const inputFound = Boolean(required) && Children.toArray(children).some((child) => isFieldInput(child, htmlFor));
+  const markerHidden =
+    Boolean(required) &&
+    Children.toArray(children).some((child) => isFieldInput(child, htmlFor) && announcesRequired(child));
   return (
     <div className={cn('space-y-2', className)}>
       {/* 덧붙일 요소가 있을 때만 감싼다 — 기존 호출부의 마크업은 그대로 둔다 */}
-      <FormFieldLabelRow htmlFor={htmlFor} required={required} addon={labelAddon} markerHidden={inputFound}>
+      <FormFieldLabelRow htmlFor={htmlFor} required={required} addon={labelAddon} markerHidden={markerHidden}>
         {label}
       </FormFieldLabelRow>
       {/* 오류는 있을 때만 입력에 잇는다. 설명·안내는 그려질 때 잇는다 */}
