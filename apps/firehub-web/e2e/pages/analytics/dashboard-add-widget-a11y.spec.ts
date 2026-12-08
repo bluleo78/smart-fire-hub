@@ -675,6 +675,10 @@ test('차트 추가 — 오프라인 paused 배경 재조회 중 다음 페이�
   sendDatasetChanged();
   await expect(page.getByText('WD-1289 데이터 변경')).toBeVisible();
   await refetchStarted;
+  await loadMore.click();
+  await expect(loadMore).toHaveText('불러오는 중…');
+  await expect(loadMore).toHaveAttribute('aria-disabled', 'true');
+  expect(nextPageRequests).toHaveLength(0);
   const refetchFailed = page.waitForEvent('requestfailed', (request) => {
     const url = new URL(request.url());
     return url.pathname === '/api/v1/analytics/charts' && url.searchParams.get('page') === '0';
@@ -683,26 +687,22 @@ test('차트 추가 — 오프라인 paused 배경 재조회 중 다음 페이�
   try {
     failRefetch();
     await refetchFailed;
-    // 앱의 재시도 간격(1초)이 지나도 오프라인에서는 다음 요청이 나가지 않아야 한다.
-    await page.waitForTimeout(1_100);
-    // 실패한 1쪽 재조회는 오프라인 재시도에서 paused 된다. 「더 보기」는 활성 상태여야 한다.
-    await expect(loadMore).toHaveText('더 보기');
+    // 먼저 큐에 둔 다음 페이지 요청은 첫 페이지 재조회가 오프라인에서 멈춰도 대기 상태로 보인다.
+    await expect(loadMore).toHaveText('불러오는 중…');
+    await expect(loadMore).toHaveAttribute('aria-disabled', 'true');
+    await expect(
+      dialog.getByText('인터넷 연결이 없어 차트 목록을 불러오지 못하고 있습니다. 연결되면 자동으로 다시 불러옵니다.'),
+    ).toBeVisible();
     expect(pageZeroRequests).toHaveLength(2);
-    await loadMore.click();
-    await expect(loadMore).not.toHaveAttribute('aria-disabled', 'true');
-    expect(nextPageRequests).toHaveLength(0);
   } finally {
     await page.context().setOffline(false);
     await page.evaluate(() => window.dispatchEvent(new Event('online')));
   }
 
   await expect(dialog.getByRole('button', { name: /갱신된 차트 1/ })).toBeVisible();
-  await expect(loadMore).toHaveText('더 보기');
+  await expect(dialog.getByRole('button', { name: /다음 페이지 차트/ })).toBeVisible();
   expect(pageZeroRequests.length).toBeGreaterThanOrEqual(3);
   expect(pageZeroRequests.every((url) => url.searchParams.get('page') === '0')).toBe(true);
-
-  await loadMore.click();
-  await expect(dialog.getByRole('button', { name: /다음 페이지 차트/ })).toBeVisible();
   expect(nextPageRequests).toHaveLength(1);
   expect(nextPageRequests.map((url) => url.searchParams.get('page'))).toEqual(['1']);
 });
@@ -770,4 +770,36 @@ test('차트 추가 — 오프라인 대기 중 다음 페이지 버튼을 잠�
   await expect(loadMore).toHaveCount(0);
   expect(nextPageRequests).toHaveLength(1);
   expect(nextPageRequests.map((url) => url.searchParams.get('size'))).toEqual(['20']);
+});
+
+test('차트 추가 — 대화상자를 닫으면 오프라인 다음 페이지 대기를 지운다 (WD-1289)', async ({
+  authenticatedPage: page,
+}) => {
+  const nextPageRequests = await mockPaginatedCharts(page);
+  const firstDialog = await openAddWidgetDialog(page);
+  const firstLoadMore = firstDialog.getByRole('button', { name: /^(더 보기|불러오는 중…)$/ });
+
+  await page.context().setOffline(true);
+  try {
+    await firstLoadMore.click();
+    await expect(firstLoadMore).toHaveText('불러오는 중…');
+    await expect(
+      firstDialog.getByText('인터넷 연결이 없어 차트 목록을 불러오지 못하고 있습니다. 연결되면 자동으로 다시 불러옵니다.'),
+    ).toBeVisible();
+
+    await page.keyboard.press('Escape');
+    await expect(firstDialog).toHaveCount(0);
+    await page.getByRole('button', { name: '차트 추가' }).click();
+    const reopenedDialog = page.getByRole('dialog', { name: '차트 추가' });
+    const reopenedLoadMore = reopenedDialog.getByRole('button', { name: /^(더 보기|불러오는 중…)$/ });
+    await expect(reopenedLoadMore).toHaveText('더 보기');
+    await expect(reopenedLoadMore).not.toHaveAttribute('aria-disabled', 'true');
+    await expect(
+      reopenedDialog.getByText('인터넷 연결이 없어 차트 목록을 불러오지 못하고 있습니다. 연결되면 자동으로 다시 불러옵니다.'),
+    ).toHaveCount(0);
+  } finally {
+    await page.context().setOffline(false);
+  }
+  await expect(page.getByRole('button', { name: /다음 페이지 차트/ })).toBeVisible();
+  expect(nextPageRequests).toHaveLength(1);
 });
