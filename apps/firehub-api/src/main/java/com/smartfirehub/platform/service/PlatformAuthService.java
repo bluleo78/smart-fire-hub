@@ -16,6 +16,7 @@ import com.smartfirehub.global.util.ClientIpExtractor;
 import com.smartfirehub.platform.dto.PlatformMeResponse;
 import com.smartfirehub.platform.dto.PlatformTokenResponse;
 import com.smartfirehub.platform.repository.PlatformRoleRepository;
+import com.smartfirehub.platform.service.PlatformLoginAuditor.Failure;
 import com.smartfirehub.user.dto.UserResponse;
 import com.smartfirehub.user.exception.UserDeactivatedException;
 import com.smartfirehub.user.repository.UserRepository;
@@ -59,6 +60,12 @@ public class PlatformAuthService {
   private final ClientIpExtractor clientIpExtractor;
 
   /**
+   * 운영자 콘솔 로그인 성공·실패 감사 기록기(WD-1311) — 테넌트 로그인과 달리 이 경로는 감사가 없어 무차별 대입·계정 탈취 흔적이 남지 않았다. 행은
+   * tenant_id NULL 로 쌓여 운영자 감사 검색(LOGIN 필터)에서 보인다.
+   */
+  private final PlatformLoginAuditor loginAuditor;
+
+  /**
    * 운영자 로그인.
    *
    * <p>자격증명 검증 뒤 <b>플랫폼 롤 보유</b>를 추가로 요구하고, 롤이 없으면 자격증명 오류와 <b>완전히 같은 예외·같은 메시지</b>로 거부한다. 다른 응답을
@@ -91,35 +98,47 @@ public class PlatformAuthService {
     String username = userRepository.resolveLoginUsername(request.username());
     // 요청 컨텍스트가 없으면(내부 호출·테스트) null 이고 IP 제한을 적용하지 않는다.
     String clientIp = clientIpExtractor.currentRequestIp();
-    if (loginIpThrottleService.blockedKey(clientIp).isPresent()) {
+    var blockedKey = loginIpThrottleService.blockedKey(clientIp);
+    if (blockedKey.isPresent()) {
+      // WD-1311: 거부 폭주가 감사 행을 무한히 쌓지 않도록 IP 제한 키당 1분 1건만 남긴다(응답은 그대로).
+      loginAuditor.recordIpLimitedRejection(blockedKey.get(), username);
       throw new AccountLockedException(LoginIpThrottleService.BLOCKED_MESSAGE);
     }
     if (loginAttemptService.isBlocked(username)) {
+      // WD-1311: 잠긴 계정으로의 반복 시도도 계정 키당 1분 1건으로 합쳐 남긴다.
+      loginAuditor.recordLockedRejection(username);
       throw new AccountLockedException("로그인 시도 횟수를 초과하였습니다. 잠시 후 다시 시도해 주세요.");
     }
 
     UserResponse user =
-        userRepository.findByUsername(username).orElseThrow(() -> failed(username, clientIp));
+        userRepository
+            .findByUsername(username)
+            .orElseThrow(() -> failed(username, null, clientIp, Failure.UNKNOWN_USER));
     String storedPassword =
         userRepository
             .findPasswordByUsername(username)
-            .orElseThrow(() -> failed(username, clientIp));
+            .orElseThrow(() -> failed(username, null, clientIp, Failure.UNKNOWN_USER));
 
     if (!passwordEncoder.matches(request.password(), storedPassword)) {
-      throw failed(username, clientIp);
+      throw failed(username, user, clientIp, Failure.BAD_PASSWORD);
     }
     if (!user.isActive()) {
+      // WD-1311: 비활성은 카운터를 올리지 않는 기존 동작 그대로, 감사만 남긴다.
+      loginAuditor.recordFailure(username, user, Failure.DEACTIVATED);
       // 테넌트 로그인과 같은 문구 — 비밀번호가 맞을 때만 알리고 할 일까지 적는다(WD-278)
       throw new UserDeactivatedException();
     }
     // 운영자 자격. 여기서 갈리는 것이 이 서비스와 테넌트 로그인의 유일한 차이다.
     if (!platformRoleRepository.hasAnyPlatformRole(user.id())) {
       // 비밀번호가 맞았어도 IP 실패로 센다 — 응답이 같으므로 빼면 IP 카운터가 비밀번호 오라클이 된다(WD-630 리뷰).
-      throw failed(username, clientIp);
+      throw failed(username, user, clientIp, Failure.NOT_OPERATOR);
     }
 
     loginAttemptService.loginSucceeded(username);
-    return issue(user.id(), user.username(), UUID.randomUUID());
+    PlatformTokenResponse token = issue(user.id(), user.username(), UUID.randomUUID());
+    // WD-1311: 토큰 발급까지 성공한 뒤에 남긴다 — 발급이 실패하면 성공 감사가 남지 않는다.
+    loginAuditor.recordSuccess(user.id(), user.username());
+    return token;
   }
 
   /**
@@ -247,10 +266,22 @@ public class PlatformAuthService {
         List.copyOf(platformRoleRepository.findPlatformPermissionCodes(userId)));
   }
 
-  /** 계정 실패 카운터와 IP 실패 기록(WD-578)을 함께 올리고 열거 방지용 공통 예외를 만든다. */
-  private InvalidCredentialsException failed(String username, String clientIp) {
-    loginAttemptService.loginFailed(username);
+  /**
+   * 계정 실패 카운터와 IP 실패 기록(WD-578)을 함께 올리고 열거 방지용 공통 예외를 만든다.
+   *
+   * <p>WD-1311: 실패 감사도 여기서 남긴다. 응답은 사유와 무관하게 같고(열거 방지), 사유는 감사 행에만 들어간다. 이 호출로 계정이 막 잠겼고 계정이 실재하면
+   * 잠김 전환 감사를 따로 남긴다(없는 아이디는 user 가 없어 건너뛴다).
+   *
+   * @param user 실재 계정(없는 아이디면 null)
+   */
+  private InvalidCredentialsException failed(
+      String username, UserResponse user, String clientIp, Failure reason) {
+    boolean justLocked = loginAttemptService.loginFailed(username);
     loginIpThrottleService.loginFailed(clientIp, username);
+    loginAuditor.recordFailure(username, user, reason);
+    if (justLocked && user != null) {
+      loginAuditor.recordAccountLocked(user);
+    }
     return new InvalidCredentialsException("아이디 또는 비밀번호가 올바르지 않습니다.");
   }
 }

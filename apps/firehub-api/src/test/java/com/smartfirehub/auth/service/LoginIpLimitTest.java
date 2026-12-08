@@ -79,6 +79,11 @@ class LoginIpLimitTest extends IntegrationTestBase {
   void tearDown() {
     TenantRlsTestSupport.runInTenantTransaction(
         tx, null, () -> dsl.execute("delete from audit_log where username like ? || '%'", prefix));
+    // WD-1311: 운영자 로그인 감사는 테스트 스레드의 기본 테넌트 컨텍스트로도 들어가므로 그 테넌트 행도 비운다.
+    TenantRlsTestSupport.runInTenantTransaction(
+        tx,
+        DEFAULT_TEST_TENANT_ID,
+        () -> dsl.execute("delete from audit_log where username like ? || '%'", prefix));
     for (Long id : userIds) {
       dsl.execute("delete from refresh_token where user_id = ?", id);
       dsl.execute("delete from platform_user_role where user_id = ?", id);

@@ -32,6 +32,7 @@ class RefreshTokenReuseRevocationTest extends IntegrationTestBase {
 
   private static final String PASSWORD = "Wd268Passw0rd!";
   private static final String REUSE_MESSAGE = "이미 사용된 토큰입니다. 다시 로그인해 주세요.";
+
   /** 유예 창 안에 재제시됐을 때 받는 응답 — 재사용(탈취) 메시지와 다르게 해 유예/탐취를 시험에서 가른다(WD-1141). */
   private static final String INVALID_MESSAGE = "만료되었거나 폐기된 토큰입니다. 다시 로그인해 주세요.";
 
@@ -50,7 +51,8 @@ class RefreshTokenReuseRevocationTest extends IntegrationTestBase {
       TestUsers.cleanup(dsl, fixtureTransactionTemplate, tenantUserId, DEFAULT_TEST_TENANT_ID);
     }
     if (platformUserId != null) {
-      TestUsers.cleanup(dsl, fixtureTransactionTemplate, platformUserId);
+      // WD-1311: 운영자 로그인 감사가 남긴 행이 테스트 스레드의 기본 테넌트 컨텍스트로 들어가므로 그 테넌트도 함께 비운다.
+      TestUsers.cleanup(dsl, fixtureTransactionTemplate, platformUserId, DEFAULT_TEST_TENANT_ID);
     }
   }
 
@@ -92,8 +94,8 @@ class RefreshTokenReuseRevocationTest extends IntegrationTestBase {
   }
 
   /**
-   * 회전을 커밋한 뒤 도착한 진 탭의 재제시(WD-1141)는 유예 창 안이라 패밀리를 폐기하지 않는다 — 이긴 탭의 세션은 살아 있고, 진 탭은 401 을 받아
-   * 클라이언트 재확인으로 이긴 탭의 새 쿠키를 다시 보낸다. 유예 중에도 새 토큰은 주지 않는다.
+   * 회전을 커밋한 뒤 도착한 진 탭의 재제시(WD-1141)는 유예 창 안이라 패밀리를 폐기하지 않는다 — 이긴 탭의 세션은 살아 있고, 진 탭은 401 을 받아 클라이언트
+   * 재확인으로 이긴 탭의 새 쿠키를 다시 보낸다. 유예 중에도 새 토큰은 주지 않는다.
    */
   @Test
   void tenantPlane_reuseWithinGrace_keepsFamilyAlive() {
@@ -139,9 +141,10 @@ class RefreshTokenReuseRevocationTest extends IntegrationTestBase {
   /**
    * 폐기 시각이 유예의 위쪽 한도를 넘겨 미래로 찍혀 있으면 유예로 세지 않는다 — 유예의 <b>위쪽 한도</b> (WD-1141 반려 3차 5).
    *
-   * <p>유예는 "방금 전에 폐기됐는지"만 묻는 창이라 한도를 넘는 미래 값은 애초에 관용 대상이 아니다. 아래 한도가 없으면 시계가 어긋난 노드나 잘못 적인 값 하나로
-   * 유예 밖 재사용(탈취)까지 무한히 관용해 패밀리 폐기가 영원히 미뤄진다. 한도 안의 짧은 미래(시계 여유 {@code GRACE_WINDOW} 이내)는 다른 노드가
-   * 앞서 찍은 정상 폐기라 관용한다 — 그 경계는 {@link #tenantPlane_reuseWithFutureRevokedAtWithinClockSlack_keepsFamilyAlive} 가 본다.
+   * <p>유예는 "방금 전에 폐기됐는지"만 묻는 창이라 한도를 넘는 미래 값은 애초에 관용 대상이 아니다. 아래 한도가 없으면 시계가 어긋난 노드나 잘못 적인 값 하나로 유예
+   * 밖 재사용(탈취)까지 무한히 관용해 패밀리 폐기가 영원히 미뤄진다. 한도 안의 짧은 미래(시계 여유 {@code GRACE_WINDOW} 이내)는 다른 노드가 앞서 찍은
+   * 정상 폐기라 관용한다 — 그 경계는 {@link
+   * #tenantPlane_reuseWithFutureRevokedAtWithinClockSlack_keepsFamilyAlive} 가 본다.
    */
   @Test
   void tenantPlane_reuseWithFutureRevokedAt_revokesFamily() {
@@ -160,8 +163,8 @@ class RefreshTokenReuseRevocationTest extends IntegrationTestBase {
   }
 
   /**
-   * 폐기 시각이 미래여도 시계 여유({@code GRACE_WINDOW} = 5초) 안이면 유예다 — 유예의 위쪽 한도가 <b>시계 어긋남만</b> 막고 정상 폐기를 막지 않는지
-   * 본다(WD-1141 리뷰 후속). 폐기를 찍은 노드의 시계가 이쪽보다 2초 앞선 모습이다.
+   * 폐기 시각이 미래여도 시계 여유({@code GRACE_WINDOW} = 5초) 안이면 유예다 — 유예의 위쪽 한도가 <b>시계 어긋남만</b> 막고 정상 폐기를 막지
+   * 않는지 본다(WD-1141 리뷰 후속). 폐기를 찍은 노드의 시계가 이쪽보다 2초 앞선 모습이다.
    */
   @Test
   void tenantPlane_reuseWithFutureRevokedAtWithinClockSlack_keepsFamilyAlive() {
@@ -181,9 +184,7 @@ class RefreshTokenReuseRevocationTest extends IntegrationTestBase {
     assertThat(refresh.apply(second)).as("이긴 탭은 그대로 갱신한다").isNotBlank();
   }
 
-  /**
-   * 시계 여유(5초)를 한 순간 넘는 미래 폐기 시각은 유예 밖 — 위쪽 한도가 무한 관용이 되지 않는지 경계에서 확인한다(WD-1141 리뷰 후속).
-   */
+  /** 시계 여유(5초)를 한 순간 넘는 미래 폐기 시각은 유예 밖 — 위쪽 한도가 무한 관용이 되지 않는지 경계에서 확인한다(WD-1141 리뷰 후속). */
   @Test
   void tenantPlane_reuseWithFutureRevokedAtBeyondClockSlack_revokesFamily() {
     String username = createTenantUser();
@@ -201,9 +202,7 @@ class RefreshTokenReuseRevocationTest extends IntegrationTestBase {
         .isTrue();
   }
 
-  /**
-   * 마이그레이션 이전에 폐기된 행은 {@code revoked_at} 이 비어 있다 — 유예로 오인해 오래된 재제시를 놓치면 안 되므로 패밀리 폐기를 그대로 한다.
-   */
+  /** 마이그레이션 이전에 폐기된 행은 {@code revoked_at} 이 비어 있다 — 유예로 오인해 오래된 재제시를 놓치면 안 되므로 패밀리 폐기를 그대로 한다. */
   @Test
   void tenantPlane_reuseWithNullRevokedAt_revokesFamily() {
     String username = createTenantUser();
@@ -265,7 +264,8 @@ class RefreshTokenReuseRevocationTest extends IntegrationTestBase {
   }
 
   /**
-   * 폐기 시각을 유예 판정 시계({@link RefreshTokenRepository#revokedAtNow()})에서 {@code offsetSeconds} 만큼 밀어 놓는다(WD-1141).
+   * 폐기 시각을 유예 판정 시계({@link RefreshTokenRepository#revokedAtNow()})에서 {@code offsetSeconds} 만큼 밀어
+   * 놓는다(WD-1141).
    *
    * <p>음수는 유예 안/밖, 양수는 유예의 위쪽 한도를 재현한다. 기준을 JVM 기본 시간대({@code LocalDateTime.now()})로 두면 판정 시계와 어긋나
    * 유예 안/반이 뒤집힌다(WD-1141 반려 3차 5).
@@ -273,7 +273,8 @@ class RefreshTokenReuseRevocationTest extends IntegrationTestBase {
   private void setRevokedAtOffsetSeconds(String refreshToken, long offsetSeconds) {
     dsl.update(REFRESH_TOKEN)
         .set(
-            REFRESH_TOKEN.REVOKED_AT, RefreshTokenRepository.revokedAtNow().plusSeconds(offsetSeconds))
+            REFRESH_TOKEN.REVOKED_AT,
+            RefreshTokenRepository.revokedAtNow().plusSeconds(offsetSeconds))
         .where(REFRESH_TOKEN.TOKEN_HASH.eq(RefreshTokenHasher.hash(refreshToken)))
         .execute();
   }
