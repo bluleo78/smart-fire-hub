@@ -4,6 +4,7 @@ import {
   Background,
   Controls,
   type Edge,
+  getViewportForBounds,
   MarkerType,
   type NodeMouseHandler,
   type OnConnect,
@@ -11,11 +12,13 @@ import {
   type OnNodeDrag,
   type OnNodesChange,
   ReactFlow,
+  useReactFlow,
+  useStore,
   type XYPosition,
 } from '@xyflow/react';
 import { LayoutGrid, Pencil,Plus } from 'lucide-react';
 import { useTheme } from 'next-themes';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import {
   AlertDialog,
@@ -31,6 +34,8 @@ import { Button } from '@/components/ui/button';
 import type { ExecutionDetailResponse } from '@/types/pipeline';
 
 import type { EditorAction,PipelineEditorState } from '../hooks/usePipelineEditor';
+import { REVEAL_BATCH, useProgressiveReveal } from '../hooks/useProgressiveReveal';
+import { DEFAULT_NODE_HEIGHT, DEFAULT_NODE_WIDTH } from '../utils/dagre-layout';
 import { applyNodeOverrides } from '../utils/node-overrides';
 import { isUnnamedStep, stepDisplayName } from '../utils/step-display-name';
 import { findStepExecution } from '../utils/step-execution';
@@ -338,6 +343,18 @@ export function PipelineCanvas({
     return () => cancelAnimationFrame(frame);
   }, [state.steps]);
 
+  /**
+   * 노드를 25개씩 나눠 xyflow 에 넘긴다(WD-1293) — 스텝 수에 비례하는 한 덩어리 렌더가 진입 긴 작업이 되지 않게 한다.
+   * 엣지는 양 끝이 모두 공개된 것만 넘겨 아직 없는 노드를 가리키지 않게 한다.
+   */
+  const { visibleCount, done: revealDone } = useProgressiveReveal(nodes.length);
+  // 첫 화면 맞추기 방식은 캔버스가 뜰 때 한 번 정한다 — fitView prop 은 처음 뜰 때만 읽히므로 이후 노드 수가 바뀌어도 그대로 둔다(WD-1293)
+  const [fitByProp] = useState(() => nodes.length <= REVEAL_BATCH);
+  const visibleNodes = useMemo(
+    () => (visibleCount >= nodes.length ? nodes : nodes.slice(0, visibleCount)),
+    [nodes, visibleCount],
+  );
+
   const edges = useMemo<Edge[]>(() => {
     // 연결선 이름에 쓸 스텝 표시 이름을 스텝마다 한 번 만든다 — 이름이 없으면 「스텝 #순번」(WD-918)
     const labels = new Map(state.steps.map((s, i) => [s.tempId, stepDisplayName(s.name, i)]));
@@ -361,6 +378,13 @@ export function PipelineCanvas({
       })),
     );
   }, [state.steps, executionData, readOnly, onInsertBetween, onRemoveEdge, selectedEdgeIds]);
+
+  /** 공개된 노드끼리만 잇는 연결선 — 공개가 끝나면 edges 그대로 넘긴다 */
+  const visibleEdges = useMemo(() => {
+    if (visibleCount >= nodes.length) return edges;
+    const ids = new Set(visibleNodes.map((n) => n.id));
+    return edges.filter((e) => ids.has(e.source) && ids.has(e.target));
+  }, [edges, nodes.length, visibleCount, visibleNodes]);
 
   const onNodeClick: NodeMouseHandler = (_event, node) => {
     // SELECT_STEP is allowed in readOnly mode (non-destructive, enables ExecutionStepPanel)
@@ -521,8 +545,8 @@ export function PipelineCanvas({
     <>
       <div className="relative h-full w-full [&_.react-flow]:text-sm" onKeyDown={handleCanvasKeyDown}>
         <ReactFlow
-          nodes={nodes}
-          edges={edges}
+          nodes={visibleNodes}
+          edges={visibleEdges}
           nodeTypes={nodeTypes as never}
           edgeTypes={edgeTypes}
           defaultEdgeOptions={defaultEdgeOptions}
@@ -543,8 +567,10 @@ export function PipelineCanvas({
           maxZoom={1}
           // 좁은 화면(375px)에서 기본 최소 배율 0.5 에 걸려 「전체 보기」로도 스텝 세 개가 한 화면에 들어오지 않았다(WD-456)
           minZoom={0.2}
-          fitView
-          fitViewOptions={{ maxZoom: 1, minZoom: 0.2, padding: 0.3 }}
+          // 처음 뜰 때 한 묶음(25개) 이하면 예전처럼 fitView prop 이 맞춘다(xyflow 가 측정 뒤로 미뤄 맞춤).
+          // 그보다 많으면 prop 은 첫 묶음만 보고 맞춰 점진 공개와 어긋나므로 끄고 InitialFit 이 맡는다(WD-1293)
+          fitView={fitByProp}
+          fitViewOptions={FIT_OPTIONS}
           proOptions={{ hideAttribution: true }}
           ariaLabelConfig={readOnly ? KO_ARIA_LABEL_CONFIG_VIEW : KO_ARIA_LABEL_CONFIG_EDIT}
           // WD-918: 스크린리더가 캔버스 영역을 영문 기본값 대신 한국어 이름으로 읽게 한다
@@ -553,6 +579,7 @@ export function PipelineCanvas({
           <Background color={resolvedTheme === 'dark' ? 'oklch(1 0 0 / 8%)' : undefined} />
           {/* WD-883: 확대·축소·전체 보기 버튼 크기는 index.css 의 .react-flow__controls-button 규칙(32×32)으로 키운다 */}
           <Controls showInteractive={!readOnly} />
+          {!fitByProp && <InitialFit nodes={nodes} done={revealDone} />}
         </ReactFlow>
 
         {/* 화살표 이동 알림 — xyflow 영문 알림 대신 한국어로 읽히게 하는 자체 알림 영역(WD-1046) */}
@@ -614,6 +641,77 @@ export function PipelineCanvas({
       </AlertDialog>
     </>
   );
+}
+
+/** 첫 화면 전체 보기 옵션 — 기존 fitView prop 과 같은 값 */
+const FIT_OPTIONS = { maxZoom: 1, minZoom: 0.2, padding: 0.3 } as const;
+/** 미리 잡은 화면과 지금 화면이 같은지 볼 때의 허용 오차(px·배율) — 부동소수 오차만 흡수한다 */
+const VIEWPORT_EPSILON = 0.5;
+/** 미리 잡은 화면과 지금 화면의 배율이 같은지 볼 때의 허용 오차 */
+const ZOOM_EPSILON = 0.005;
+
+/**
+ * 처음 연 화면을 전체 보기로 맞춘다(WD-1293).
+ * 캔버스가 뜰 때 노드가 묶음(25개)보다 많을 때만 쓴다 — 그 이하면 예전처럼 ReactFlow 의 fitView prop 이 맞춘다.
+ * - 점진 공개가 필요한 많은 노드면, prop 처럼 첫 묶음만 보고 맞췄다가 나머지가 나오며 줌아웃되는 일이 없도록
+ *   (dagre 위치는 이미 모든 노드에 있으므로) 전체 노드의 경계로 화면을 첫 그리기 전에 미리 잡는다.
+ *   공개가 끝난 뒤의 fitView 는 실제 측정 크기로 맞추는 정밀 보정이라 눈에 띄는 변화가 거의 없다(단 사용자가 공개 중 화면을 옮겼으면 건너뛴다).
+ * 맞추기는 이 캔버스가 뜬 뒤 첫 공개에서만 한다 — 이후 늘어남이 사용자가 옮긴 화면을 되돌리지 않게 한다.
+ * ReactFlow 자식이라 useReactFlow 를 별도 Provider 없이 쓸 수 있다.
+ */
+function InitialFit({ nodes, done }: { nodes: StepNodeType[]; done: boolean }) {
+  const { fitView, setViewport, getViewport } = useReactFlow();
+  const width = useStore((s) => s.width);
+  const height = useStore((s) => s.height);
+  const total = nodes.length;
+  const fittedRef = useRef(false); // 최종 맞추기를 이미 했는지
+  const presetViewportRef = useRef<{ x: number; y: number; zoom: number } | null>(null); // 미리 잡은 화면 — 공개 중 사용자가 옮겼는지 가리는 기준
+
+  // 공개가 필요한 크기로 처음 보이면 첫 그리기 전에 전체 경계로 화면을 잡는다
+  useLayoutEffect(() => {
+    if (fittedRef.current || presetViewportRef.current || total <= REVEAL_BATCH || width <= 0 || height <= 0) return;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const n of nodes) {
+      minX = Math.min(minX, n.position.x);
+      minY = Math.min(minY, n.position.y);
+      maxX = Math.max(maxX, n.position.x + (n.measured?.width ?? DEFAULT_NODE_WIDTH));
+      maxY = Math.max(maxY, n.position.y + (n.measured?.height ?? DEFAULT_NODE_HEIGHT));
+    }
+    const viewport = getViewportForBounds(
+      { x: minX, y: minY, width: maxX - minX, height: maxY - minY },
+      width,
+      height,
+      FIT_OPTIONS.minZoom,
+      FIT_OPTIONS.maxZoom,
+      FIT_OPTIONS.padding,
+    );
+    presetViewportRef.current = viewport;
+    void setViewport(viewport);
+  }, [nodes, total, width, height, setViewport]);
+
+  // 점진 공개가 끝나면 한 번 정밀 보정한다
+  useEffect(() => {
+    // 미리 잡은 화면이 있을 때(점진 공개 경로)만 보정한다
+    if (!presetViewportRef.current || !done || fittedRef.current) return;
+    // 마지막 묶음의 노드 크기 측정이 끝난 뒤 맞추도록 다음 프레임에 부른다
+    const frame = requestAnimationFrame(() => {
+      fittedRef.current = true;
+      // 공개 중 사용자가 이동·줌했다면(지금 화면이 미리 잡은 화면과 다르면) 그 화면을 존중해 다시 맞추지 않는다
+      const preset = presetViewportRef.current;
+      const cur = getViewport();
+      const moved =
+        !!preset &&
+        (Math.abs(cur.x - preset.x) > VIEWPORT_EPSILON ||
+          Math.abs(cur.y - preset.y) > VIEWPORT_EPSILON ||
+          Math.abs(cur.zoom - preset.zoom) > ZOOM_EPSILON);
+      if (!moved) void fitView(FIT_OPTIONS);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [done, fitView, getViewport]);
+  return null;
 }
 
 /**

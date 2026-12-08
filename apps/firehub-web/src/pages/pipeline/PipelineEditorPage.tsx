@@ -306,12 +306,40 @@ export default function PipelineEditorPage() {
   // 같은 응답 객체를 다시 반영하지 않도록 마지막으로 반영한 참조를 기억한다 — react-query 는 내용이
   // 같으면 같은 참조를 돌려주므로(structural sharing) 실제로 바뀐 재조회만 반영된다.
   const appliedDataRef = useRef<typeof pipelineData>(undefined);
+  // 첫 반영(dagre 자동 배치 — 스텝 수에 비례해 오래 걸린다)이 끝났는지 — 미룬 사이에 빈 편집기 상태가 「스텝 없음」으로 비치지 않게 막는 용도(WD-1293)
+  const [firstDetailApplied, setFirstDetailApplied] = useState(false);
+  // 미룬 첫 반영이 던진 오류 — 타이머 콜백의 throw 는 오류 경계에 닿지 않아 스켈레톤이 영영 남으므로 상태에 담아 렌더에서 다시 던진다
+  const [firstApplyError, setFirstApplyError] = useState<{ error: unknown } | null>(null);
   useEffect(() => {
-    if (pipelineData && appliedDataRef.current !== pipelineData) {
-      appliedDataRef.current = pipelineData;
+    if (!pipelineData || appliedDataRef.current === pipelineData) return;
+    const isFirstApply = appliedDataRef.current === undefined;
+    appliedDataRef.current = pipelineData;
+    if (!isFirstApply) {
+      // 재조회(저장·실행 뒤, 「다시 불러오기」)는 지금처럼 바로 반영한다 — 편집 충돌 흐름이 동기 반영에 기대고 있다
       loadFromApi(pipelineData);
+      return;
     }
+    // 첫 반영만 다음 작업으로 미룬다 — 조회 응답·셸 그리기와 dagre 가 한 작업에 묶여 진입 긴 작업이 되던 것을 둘로 나눈다(WD-1293).
+    // StrictMode 의 effect 이중 실행에서는 cleanup 이 첫 타이머를 지우므로, 되살리려면 기록한 참조를 되돌려 둘째 실행이 다시 예약하게 한다.
+    let fired = false;
+    const timer = setTimeout(() => {
+      fired = true;
+      try {
+        loadFromApi(pipelineData);
+        setFirstDetailApplied(true);
+      } catch (error) {
+        // 예전엔 effect 안에서 던져 오류 경계가 받았다 — 같은 화면이 나오도록 렌더 중에 다시 던진다(아래)
+        setFirstApplyError({ error });
+      }
+    }, 0);
+    return () => {
+      clearTimeout(timer);
+      // 이미 반영한 뒤의 cleanup 은 기록을 건드리지 않는다 — 지우면 다음 재조회가 「첫 반영」으로 오인돼 미뤄진다
+      if (!fired) appliedDataRef.current = undefined;
+    };
   }, [pipelineData, loadFromApi]);
+  // 미룬 첫 반영이 실패하면 렌더에서 던져 기존 오류 경계가 오류 화면을 보여 주게 한다
+  if (firstApplyError) throw firstApplyError.error;
 
   /**
    * 「스텝 추가」 뒤 새 스텝 이름 입력으로 포커스 옮기기(WD-545, WCAG 2.4.3).
@@ -616,7 +644,8 @@ export default function PipelineEditorPage() {
     : undefined;
 
   // 기존 파이프라인 ID가 있으나 로딩 중인 경우: 스켈레톤 표시
-  if (pipelineId && pipelineLoading) {
+  // 첫 상세 반영이 끝나기 전(미룬 한 틱)에도 같은 스켈레톤을 둔다 — 빈 편집기가 「스텝 없음」으로 깜빡이지 않게(WD-1293)
+  if (pipelineId && (pipelineLoading || (pipelineData && !firstDetailApplied))) {
     return (
       <div className="space-y-4 p-4">
         <div className="h-8 w-64 animate-pulse rounded bg-muted" />
