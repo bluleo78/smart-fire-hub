@@ -28,6 +28,7 @@ import { useJobToggleLock } from '@/hooks/useJobToggleLock';
 import { useListRetryFocus } from '@/hooks/useListRetryFocus';
 import { useMinuteNow } from '@/hooks/useNowMs';
 import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
+import { useProgressiveReveal } from '@/hooks/useProgressiveReveal';
 import { extractApiError, handleApiError, isForbiddenError, isJobAlreadyRunning, isRetryableLoadError, listLoadErrorProps } from '@/lib/api-error';
 import { cronToLabel } from '@/lib/cron-label';
 import { getExecutionDisplayStatus } from '@/lib/error-classifier';
@@ -84,6 +85,10 @@ export default function ProactiveJobListPage() {
   const navigate = useNavigate();
   const { data: jobsData, isLoading, isPending, isFetching, isError, error, isPaused, refetch } = useProactiveJobs();
   const jobs = jobsData ?? [];
+  // 행을 25개씩 나눠 공개한다(WD-1298). 120건을 한 번에 그리면 진입에서 긴 작업이 601ms(CPU 4x) 걸려 화면이 멈춘다.
+  // 가상화가 아닌 이유: 가상화는 화면 밖 행을 DOM 에서 빼 Tab 이동·브라우저 찾기·표 행 의미를 깨뜨리지만,
+  // 점진 공개는 결국 모든 행이 DOM 에 남는다. 훅이라 early return 보다 앞에서 부른다.
+  const { visibleCount, done: revealDone } = useProgressiveReveal(jobs.length);
   // 행이 있으면 1분마다 「지남」을 다시 판정한다(WD-1167) — 훅이라 early return 보다 앞에서 부른다
   const now = useMinuteNow(jobs.length > 0);
   // 데이터 없이 paused(오프라인·재시도 멈춤)면 「스마트 작업 없음」 빈 화면 대신 표 안에서 연결 대기로 그린다(WD-971).
@@ -250,7 +255,14 @@ export default function ProactiveJobListPage() {
       {readonlyNotice}
 
       <div className="rounded-md border">
-        <Table aria-label="스마트 작업 목록" {...tableProps}>
+        {/* TooltipProvider 는 행마다 두지 않고 표 전체에 하나만 둔다(WD-1298) — 행마다 두면 120행에서 Provider 가 수백 개 생긴다 */}
+        <TooltipProvider>
+        <Table
+          aria-label="스마트 작업 목록"
+          {...tableProps}
+          // 남은 행을 아직 공개 중이면 바쁨으로 알린다 — 스크린 리더가 덜 그려진 행 수를 확정값으로 읽지 않게
+          aria-busy={tableProps['aria-busy'] || !revealDone || undefined}
+        >
           <TableHeader>
             <TableRow>
               <TableHead>작업명</TableHead>
@@ -278,7 +290,7 @@ export default function ProactiveJobListPage() {
                 action={isRetryableLoadError(error) ? retryAction : undefined}
               />
             ) : jobs.length > 0 ? (
-              jobs.map((job) => (
+              jobs.slice(0, visibleCount).map((job) => (
                 /* 행은 표 행 의미를 지키려고 role·tabIndex 를 주지 않는다 — 키보드 진입점은 작업명 링크,
                    행 onClick 은 마우스 편의일 뿐이다 (WD-927, WD-816 사용자 목록과 같은 관례). */
                 <TableRow
@@ -362,21 +374,19 @@ export default function ProactiveJobListPage() {
                          이전에는 그냥 '-'로 보여서, 사용자는 '활성'만 믿고 매일 도는 줄 알았지만
                          실제로는 한 번도 실행되지 않았고 그 사실이 부팅 ERROR 로그에만 남았다.
                          '실패'로 단정하지 않는 이유: cron이 더 이상 발화하지 않는 경우도 같은 상태다. */
-                      <TooltipProvider>
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <span
-                              className="text-destructive font-medium cursor-help"
-                              data-testid="schedule-unregistered"
-                            >
-                              미등록
-                            </span>
-                          </TooltipTrigger>
-                          <TooltipContent>
-                            스케줄러에 등록되지 않아 실행되지 않습니다. 실행 주기 설정을 확인하세요.
-                          </TooltipContent>
-                        </Tooltip>
-                      </TooltipProvider>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <span
+                            className="text-destructive font-medium cursor-help"
+                            data-testid="schedule-unregistered"
+                          >
+                            미등록
+                          </span>
+                        </TooltipTrigger>
+                        <TooltipContent>
+                          스케줄러에 등록되지 않아 실행되지 않습니다. 실행 주기 설정을 확인하세요.
+                        </TooltipContent>
+                      </Tooltip>
                     )}
                   </TableCell>
                   <TableCell>
@@ -402,40 +412,38 @@ export default function ProactiveJobListPage() {
                     {/* 아이콘 버튼에 시각적 툴팁 제공 — aria-label만으로는 마우스 사용자가 기능을 파악하기 어려움.
                         복제(POST /proactive/jobs)·지금 실행(POST /execute)은 쓰기 권한이 있을 때만 보인다(WD-133). */}
                     {canWrite && (
-                      <TooltipProvider>
-                        <div className="flex items-center gap-1">
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              {/* 히트 영역 32×32(size="icon-sm" = size-8, WD-924), 아이콘 24px — 디자인 최소 클릭 영역을 넘기고(WD-891) 아이콘은 버튼 안에서 오조작 없이 또렷하게 보이게 한다 */}
-                              <Button
-                                size="icon-sm"
-                                variant="ghost"
-                                aria-label="복제"
-                                onClick={(e) => handleClone(e, job)}
-                                disabled={cloneMutation.isPending}
-                              >
-                                <Copy className="size-6" />
-                              </Button>
-                            </TooltipTrigger>
-                            <TooltipContent>복제</TooltipContent>
-                          </Tooltip>
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              {/* 히트 영역 32×32, 아이콘 24px — 디자인 최소 클릭 영역을 넘긴다(WD-891) */}
-                              <Button
-                                size="icon-sm"
-                                variant="ghost"
-                                aria-label="지금 실행"
-                                onClick={(e) => handleExecute(e, job)}
-                                disabled={executeMutation.isPending}
-                              >
-                                <Play className="size-6" />
-                              </Button>
-                            </TooltipTrigger>
-                            <TooltipContent>지금 실행</TooltipContent>
-                          </Tooltip>
-                        </div>
-                      </TooltipProvider>
+                      <div className="flex items-center gap-1">
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            {/* 히트 영역 32×32(size="icon-sm" = size-8, WD-924), 아이콘 24px — 디자인 최소 클릭 영역을 넘기고(WD-891) 아이콘은 버튼 안에서 오조작 없이 또렷하게 보이게 한다 */}
+                            <Button
+                              size="icon-sm"
+                              variant="ghost"
+                              aria-label="복제"
+                              onClick={(e) => handleClone(e, job)}
+                              disabled={cloneMutation.isPending}
+                            >
+                              <Copy className="size-6" />
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent>복제</TooltipContent>
+                        </Tooltip>
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            {/* 히트 영역 32×32, 아이콘 24px — 디자인 최소 클릭 영역을 넘긴다(WD-891) */}
+                            <Button
+                              size="icon-sm"
+                              variant="ghost"
+                              aria-label="지금 실행"
+                              onClick={(e) => handleExecute(e, job)}
+                              disabled={executeMutation.isPending}
+                            >
+                              <Play className="size-6" />
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent>지금 실행</TooltipContent>
+                        </Tooltip>
+                      </div>
                     )}
                   </TableCell>
                 </TableRow>
@@ -445,6 +453,7 @@ export default function ProactiveJobListPage() {
             )}
           </TableBody>
         </Table>
+        </TooltipProvider>
       </div>
     </div>
   );

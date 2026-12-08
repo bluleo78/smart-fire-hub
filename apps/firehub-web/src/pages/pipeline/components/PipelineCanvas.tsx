@@ -31,10 +31,10 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
+import { REVEAL_BATCH, useProgressiveReveal } from '@/hooks/useProgressiveReveal';
 import type { ExecutionDetailResponse } from '@/types/pipeline';
 
 import type { EditorAction,PipelineEditorState } from '../hooks/usePipelineEditor';
-import { REVEAL_BATCH, useProgressiveReveal } from '../hooks/useProgressiveReveal';
 import { DEFAULT_NODE_HEIGHT, DEFAULT_NODE_WIDTH } from '../utils/dagre-layout';
 import { applyNodeOverrides } from '../utils/node-overrides';
 import { isUnnamedStep, stepDisplayName } from '../utils/step-display-name';
