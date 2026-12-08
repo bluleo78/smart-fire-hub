@@ -242,7 +242,7 @@ public class ApiConnectionService {
         restoredStoredBaseUrl = true;
       } else if (BaseUrlUserInfo.hasMaskedPassword(requestedBaseUrl)
           && BaseUrlUserInfo.hasPassword(existing.baseUrl())) {
-        throw new ApiConnectionException(USERINFO_MASKED_OTHER_ADDRESS_MESSAGE);
+        throw ApiConnectionException.baseUrl(USERINFO_MASKED_OTHER_ADDRESS_MESSAGE);
       }
     } else if (requestedBaseUrl == null
         && "BASIC".equals(effectiveAuthType)
@@ -320,6 +320,8 @@ public class ApiConnectionService {
         stored =
             reader
                 .findReadableDecryptedAuthConfig(id)
+                // 칸 없이 던진다(WD-1249 리뷰 후속) — 고칠 곳은 authConfig 재입력이고, 이름만 바꾼 수정에서도 날 수 있어
+                // Base URL 칸을 지목하면 손대지 않은 칸에 오류가 붙는다.
                 .orElseThrow(() -> new ApiConnectionException(BASIC_USERINFO_UNREADABLE_MESSAGE));
         base = new HashMap<>(stored);
         base.remove("authType");
@@ -978,13 +980,13 @@ public class ApiConnectionService {
     if ("BASIC".equals(authType)) {
       if (restoredStored) return new BaseUrlCandidate(BaseUrlUserInfo.strip(baseUrl), null);
       if (BaseUrlUserInfo.hasMaskedPassword(baseUrl)) {
-        throw new ApiConnectionException(USERINFO_MASKED_PASSWORD_MESSAGE);
+        throw ApiConnectionException.baseUrl(USERINFO_MASKED_PASSWORD_MESSAGE);
       }
       return new BaseUrlCandidate(
           BaseUrlUserInfo.strip(baseUrl), BaseUrlUserInfo.extract(baseUrl).orElse(null));
     }
     if (!restoredStored) {
-      throw new ApiConnectionException(USERINFO_NEEDS_BASIC_MESSAGE);
+      throw ApiConnectionException.baseUrl(USERINFO_NEEDS_BASIC_MESSAGE);
     }
     return new BaseUrlCandidate(baseUrl, null);
   }
@@ -1046,7 +1048,7 @@ public class ApiConnectionService {
                 ? existing.isBlank()
                 : existing.isEmpty() || AuthConfigValidator.isMaskedSecret(key, existing));
     if (!empty && !existing.equals(value)) {
-      throw new ApiConnectionException(USERINFO_CONFLICT_MESSAGE);
+      throw ApiConnectionException.baseUrl(USERINFO_CONFLICT_MESSAGE);
     }
     config.put(key, value);
   }
