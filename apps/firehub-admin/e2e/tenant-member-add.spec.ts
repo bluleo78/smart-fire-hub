@@ -161,6 +161,34 @@ test.describe('테넌트 멤버 추가 (WD-750)', () => {
     await expect(page.getByRole('dialog')).toHaveCount(0);
   });
 
+  test('「새 계정」 탭 필수 칸은 별표 없이 라벨 그대로 불리고 aria-required 가 있다 (WD-1254)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/tenants/1', ACTIVE);
+    await mockApi(page, 'GET', '/api/platform/tenants/1/members', MEMBERS);
+    await page.goto('/tenants/1');
+
+    await page.getByRole('button', { name: '멤버 추가' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('tab', { name: '새 계정' }).click();
+
+    await expect(dialog.getByRole('textbox', { name: '이메일(로그인 아이디)', exact: true })).toHaveAttribute('aria-required', 'true');
+    await expect(dialog.getByRole('textbox', { name: '이름', exact: true })).toHaveAttribute('aria-required', 'true');
+    await expect(dialog.getByLabel('임시 비밀번호')).toHaveAttribute('aria-required', 'true');
+  });
+
+  // 「기존 계정」 탭 검색은 필수 칸이 아니므로 aria-required 가 없어야 한다.
+  test('「기존 계정」 탭 검색 입력에는 aria-required 가 없다 (WD-1254)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/tenants/1', ACTIVE);
+    await mockApi(page, 'GET', '/api/platform/tenants/1/members', MEMBERS);
+    await page.goto('/tenants/1');
+
+    await page.getByRole('button', { name: '멤버 추가' }).click();
+    const dialog = page.getByRole('dialog');
+    // 탭이 그려지지 않아도 통과하지 않게 먼저 정확한 이름으로 보이는지 확인한다
+    const search = dialog.getByRole('combobox', { name: '추가할 계정', exact: true });
+    await expect(search).toBeVisible();
+    await expect(search).not.toHaveAttribute('aria-required');
+  });
+
   test('이미 멤버면 안내를 보여 준다', async ({ authenticatedPage: page }) => {
     await mockApi(page, 'GET', '/api/platform/tenants/1', ACTIVE);
     await mockApi(page, 'GET', '/api/platform/tenants/1/members', MEMBERS);

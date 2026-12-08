@@ -61,6 +61,25 @@ test.describe('계정 생성 (WD-46)', () => {
     await expect(page.getByRole('dialog').getByLabel('임시 비밀번호')).not.toHaveValue(regenerated);
   });
 
+  test('필수 칸은 별표 없이 라벨 그대로 불리고 aria-required 가 있다 (WD-1254)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/accounts', createAccountPage([]));
+    await page.goto('/accounts');
+    await page.getByRole('button', { name: '계정 생성' }).click();
+    const dialog = page.getByRole('dialog');
+
+    const email = dialog.getByRole('textbox', { name: '이메일(로그인 아이디)', exact: true });
+    const name = dialog.getByRole('textbox', { name: '이름', exact: true });
+    await expect(email).toHaveAttribute('aria-required', 'true');
+    await expect(name).toHaveAttribute('aria-required', 'true');
+    await expect(dialog.getByLabel('임시 비밀번호')).toHaveAttribute('aria-required', 'true');
+
+    // 오류가 나도 aria-invalid·aria-describedby 가 남고 aria-required 도 유지된다.
+    await dialog.getByRole('button', { name: '계정 생성' }).click();
+    await expect(email).toHaveAttribute('aria-invalid', 'true');
+    await expect(email).toHaveAttribute('aria-describedby', /account-email-error/);
+    await expect(email).toHaveAttribute('aria-required', 'true');
+  });
+
   test('409 ACCOUNT_ALREADY_EXISTS 는 이메일 입력 아래에 서버 문구로 보인다', async ({ authenticatedPage: page }) => {
     await mockApi(page, 'GET', '/api/platform/accounts', createAccountPage([]));
     await mockApi(
