@@ -2,6 +2,8 @@ import { createJob, createJobExecution } from '../../factories/ai-insight.factor
 import { mockProactivePermissions, setupJobListMocks } from '../../fixtures/ai-insight.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
+import { enterWithListError } from '../../fixtures/list-retry';
+import { expectTableErrorAlert } from '../../fixtures/table-error-alert';
 
 /**
  * 스마트 작업(Job) 목록 페이지 E2E 테스트
@@ -14,6 +16,179 @@ test.beforeEach(async ({ authenticatedPage: page }) => {
 });
 
 test.describe('스마트 작업 목록 페이지', () => {
+  // WD-1250: 첫 조회 실패는 빈 상태가 아니라 표 안 실패 행(서버 사유 + 다시 시도)으로 보인다
+  test('목록 첫 조회가 500 이면 서버 사유와 「다시 시도」를 보이고 빈 상태로 떨어지지 않는다 (WD-1250)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/v1/proactive/jobs', { message: '요청을 처리하지 못했습니다' }, { status: 500 });
+    await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
+    await page.goto('/ai-insights/jobs');
+
+    await expectTableErrorAlert(page, '요청을 처리하지 못했습니다', { action: '다시 시도' });
+    await expect(page.getByText('스마트 작업 없음')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '첫 작업 만들기' })).toHaveCount(0);
+  });
+
+  // WD-1250 리뷰: 4xx 는 다시 해도 같은 결과라 사유만 보이고 「다시 시도」를 두지 않는다(리포트 양식 탭과 같은 규칙)
+  test('목록 첫 조회가 400 이면 서버 사유만 보이고 「다시 시도」는 없다 (WD-1250)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/v1/proactive/jobs', { message: '잘못된 요청입니다' }, { status: 400 });
+    await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
+    await page.goto('/ai-insights/jobs');
+
+    await expect(page.getByRole('alert').filter({ hasText: '잘못된 요청입니다' })).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
+    await expect(page.getByText('스마트 작업 없음')).toHaveCount(0);
+  });
+
+  test('첫 조회 500 → 다시 시도 → 성공하면 목록 행이 보이고 초점이 표에 있다 (WD-1250)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
+    const { setOutcome } = await enterWithListError(page, { apiPath: '/api/v1/proactive/jobs', pagePath: '/ai-insights/jobs' });
+    setOutcome({ status: 200, body: [createJob({ id: 1, name: '재시도 작업' })] });
+    await page.getByRole('button', { name: '다시 시도' }).click();
+
+    await expect(page.getByText('재시도 작업', { exact: true })).toBeVisible();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    // 누른 버튼이 사라져도 초점이 body 로 떨어지지 않고 표에 남는다(WCAG 2.4.3)
+    await expect(page.getByRole('table', { name: '스마트 작업 목록' })).toBeFocused();
+  });
+
+  test('첫 조회 500 → 다시 시도 → 또 500 이면 초점이 새 「다시 시도」 버튼에 있다 (WD-1250)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
+    await enterWithListError(page, { apiPath: '/api/v1/proactive/jobs', pagePath: '/ai-insights/jobs' });
+    await page.getByRole('button', { name: '다시 시도' }).click();
+
+    await expectTableErrorAlert(page, '서버 오류', { action: '다시 시도' });
+    await expect(page.getByRole('button', { name: '다시 시도' })).toBeFocused();
+  });
+
+  test('목록을 받은 뒤 재조회만 실패하면 받아 둔 목록을 유지한다 (WD-1250)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
+    // 목록 GET 응답을 테스트 중에 바꾸고 호출 횟수를 센다 — 재조회가 실제로 일어났는지 확인하려고
+    let failing = false;
+    let calls = 0;
+    await page.route(
+      (url) => url.pathname === '/api/v1/proactive/jobs',
+      (route) => {
+        if (route.request().method() !== 'GET') return route.fallback();
+        calls += 1;
+        return failing
+          ? route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ message: '서버 오류' }) })
+          : route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([createJob({ id: 1, name: '유지 작업', enabled: true })]) });
+      },
+    );
+    // 끄기 성공 시 목록 쿼리를 무효화해 재조회가 일어난다 — 그 재조회만 실패시킨다
+    await mockApi(page, 'POST', '/api/v1/proactive/jobs/1/disable', {});
+    await page.goto('/ai-insights/jobs');
+    await expect(page.getByText('유지 작업', { exact: true })).toBeVisible();
+
+    const before = calls;
+    failing = true;
+    await page.getByRole('switch', { name: '유지 작업 활성화' }).click();
+    // 앱은 실패한 조회를 1회 더 재시도한다(main.tsx) — 재조회 + 재시도까지 모두 실패 응답을 받은 뒤에 확인해야
+    // 실패 상태가 화면에 반영된 시점을 보장한다(옛 코드는 이 시점에 표를 실패 화면으로 바꿨다)
+    await expect.poll(() => calls, { timeout: 15_000 }).toBeGreaterThanOrEqual(before + 2);
+    // 마지막 실패 응답이 쿼리에 반영될 시간을 준다 — 재조회가 더 이어지지 않고 호출 수가 안정될 때까지 기다린다
+    let stable = -1;
+    await expect
+      .poll(async () => {
+        await page.waitForTimeout(500);
+        const settled = stable === calls;
+        stable = calls;
+        return settled;
+      }, { timeout: 15_000 })
+      .toBe(true);
+
+    await expect(page.getByRole('table', { name: '스마트 작업 목록' })).toBeVisible();
+    await expect(page.getByText('유지 작업', { exact: true })).toBeVisible();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+  });
+
+  test('첫 조회 500 → 다시 시도 → 200 빈 목록이면 빈 상태가 보이고 초점이 그 문구에 있다 (WD-1250)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
+    const { setOutcome } = await enterWithListError(page, { apiPath: '/api/v1/proactive/jobs', pagePath: '/ai-insights/jobs' });
+    setOutcome({ status: 200, body: [] });
+    await page.getByRole('button', { name: '다시 시도' }).click();
+
+    const emptyText = page.getByText('스마트 작업 없음', { exact: true });
+    await expect(emptyText).toBeVisible();
+    // 표가 사라져도 초점이 body 로 떨어지지 않고 빈 상태 문구로 옮겨진다
+    await expect(emptyText).toBeFocused();
+  });
+
+  test('첫 조회 500 → 다시 시도 → 403 이면 권한 안내가 보이고 초점이 안내에 있다 (WD-1250)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
+    const { setOutcome } = await enterWithListError(page, { apiPath: '/api/v1/proactive/jobs', pagePath: '/ai-insights/jobs' });
+    setOutcome({ status: 403, body: { message: '권한 없음' } });
+    await page.getByRole('button', { name: '다시 시도' }).click();
+
+    const notice = page.getByTestId('jobs-forbidden');
+    await expect(notice).toBeVisible({ timeout: 15_000 });
+    await expect(notice.locator('xpath=..')).toBeFocused();
+  });
+
+  test('누르지 않은 재조회가 403 이면 권한 안내가 초점을 가져가지 않는다 (WD-1250)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
+    const list = await enterWithListError(page, { apiPath: '/api/v1/proactive/jobs', pagePath: '/ai-insights/jobs' });
+    // 「다시 시도」를 한 번 눌러 둔다 — 또 500 이면 버튼이 초점을 지킨다
+    const before = list.calls();
+    await page.getByRole('button', { name: '다시 시도' }).click();
+    await expect.poll(() => list.calls()).toBeGreaterThan(before);
+    await expectTableErrorAlert(page, '서버 오류', { action: '다시 시도' });
+    await expect(page.getByRole('button', { name: '다시 시도' })).toBeFocused();
+
+    // 빈 곳을 눌러 초점을 body 로 옮긴다
+    await page.mouse.click(1, 1);
+    await expect.poll(() => page.evaluate(() => document.activeElement === document.body)).toBe(true);
+
+    // 다음 응답을 403 으로 바꾸고, 누르지 않은 재조회(연결 복구)를 일으킨다
+    list.setOutcome({ status: 403, body: { message: '권한 없음' } });
+    const beforeReconnect = list.calls();
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('offline'));
+      window.dispatchEvent(new Event('online'));
+    });
+    await expect.poll(() => list.calls(), { timeout: 15_000 }).toBeGreaterThan(beforeReconnect);
+
+    await expect(page.getByTestId('jobs-forbidden')).toBeVisible({ timeout: 15_000 });
+    // 누르지 않은 재조회의 403 안내는 사용자가 둔 초점(body)을 가져가지 않는다
+    expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+  });
+
+  test('목록을 받은 뒤 재조회가 403 이어도 받아 둔 목록을 유지한다 (WD-1250)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
+    let forbidden = false;
+    let calls = 0;
+    await page.route(
+      (url) => url.pathname === '/api/v1/proactive/jobs',
+      (route) => {
+        if (route.request().method() !== 'GET') return route.fallback();
+        calls += 1;
+        return forbidden
+          ? route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ message: '권한 없음' }) })
+          : route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([createJob({ id: 1, name: '유지 작업', enabled: true })]) });
+      },
+    );
+    await mockApi(page, 'POST', '/api/v1/proactive/jobs/1/disable', {});
+    await page.goto('/ai-insights/jobs');
+    await expect(page.getByText('유지 작업', { exact: true })).toBeVisible();
+
+    const before = calls;
+    forbidden = true;
+    await page.getByRole('switch', { name: '유지 작업 활성화' }).click();
+    // 재조회가 실제로 나가 403 을 받은 뒤(호출 수가 안정될 때)에 확인한다
+    await expect.poll(() => calls, { timeout: 15_000 }).toBeGreaterThan(before);
+    let stable = -1;
+    await expect
+      .poll(async () => {
+        await page.waitForTimeout(500);
+        const settled = stable === calls;
+        stable = calls;
+        return settled;
+      }, { timeout: 15_000 })
+      .toBe(true);
+
+    await expect(page.getByText('유지 작업', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('jobs-forbidden')).toHaveCount(0);
+  });
+
   test('작업 목록이 올바르게 렌더링된다', { tag: '@smoke' }, async ({ authenticatedPage: page }) => {
     // 3개 작업 목록을 모킹한 후 목록 페이지 접근
     await setupJobListMocks(page, 3);

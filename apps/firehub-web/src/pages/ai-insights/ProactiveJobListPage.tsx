@@ -1,4 +1,5 @@
 import { Copy, Play, Plus, Zap } from 'lucide-react';
+import { useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 
@@ -14,7 +15,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { TableEmptyRow } from '@/components/ui/table-empty';
+import { TableEmptyRow, TableErrorRow } from '@/components/ui/table-empty';
 import { TableSkeletonRows } from '@/components/ui/table-skeleton';
 import {
   Tooltip,
@@ -24,11 +25,13 @@ import {
 } from '@/components/ui/tooltip';
 import { cloneBlockedReason, cloneSuccessMessage, useCanWriteProactive,useCloneProactiveJob, useDisableProactiveJob, useExecuteProactiveJob, useProactiveJobs, useUpdateProactiveJob } from '@/hooks/queries/useProactiveMessages';
 import { useJobToggleLock } from '@/hooks/useJobToggleLock';
+import { useListRetryFocus } from '@/hooks/useListRetryFocus';
 import { useMinuteNow } from '@/hooks/useNowMs';
 import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
-import { extractApiError, handleApiError, isForbiddenError, isJobAlreadyRunning } from '@/lib/api-error';
+import { extractApiError, handleApiError, isForbiddenError, isJobAlreadyRunning, isRetryableLoadError, listLoadErrorProps } from '@/lib/api-error';
 import { cronToLabel } from '@/lib/cron-label';
 import { getExecutionDisplayStatus } from '@/lib/error-classifier';
+import { isFocusDropped } from '@/lib/focus-lost';
 import { parseUtcDate, timeAgo } from '@/lib/formatters';
 import { formatNextRunShortWithZone } from '@/lib/next-run';
 import { CHANNEL_TYPE_LABELS, channelTypeLabel } from '@/lib/validations/proactive-job';
@@ -79,12 +82,37 @@ function isAnomalyIdle(config: Record<string, unknown>): boolean {
 
 export default function ProactiveJobListPage() {
   const navigate = useNavigate();
-  const { data: jobsData, isLoading, isError, error, isPaused } = useProactiveJobs();
+  const { data: jobsData, isLoading, isPending, isFetching, isError, error, isPaused, refetch } = useProactiveJobs();
   const jobs = jobsData ?? [];
   // 행이 있으면 1분마다 「지남」을 다시 판정한다(WD-1167) — 훅이라 early return 보다 앞에서 부른다
   const now = useMinuteNow(jobs.length > 0);
   // 데이터 없이 paused(오프라인·재시도 멈춤)면 「스마트 작업 없음」 빈 화면 대신 표 안에서 연결 대기로 그린다(WD-971).
   const { waiting, offline } = useOfflinePaused({ data: jobsData, isPaused });
+  // 「다시 시도」 포커스(WD-1250): 실패한 목록에서 누르면 표로 초점을 옮겼다가 다시 실패하면 버튼으로 되돌린다.
+  // 훅이라 early return 보다 앞에서 부른다. 403 은 아래에서 권한 안내로 일찍 빠지므로 버튼이 없다.
+  // 눌린 재시도를 기록하려고 refetch 를 감싼다(WD-1250 리뷰) — 재시도가 빈 목록(200 [])이나 403 으로 끝나면 훅이 초점을 준 표가
+  // 사라져 초점이 body 로 떨어지므로, 그때 빈 상태 문구·권한 안내로 옮긴다.
+  // 공용 훅(useListRetryFocus)은 빈 목록·403 결과를 다루지 않으므로, 화면에서 refetch 를 감싸 눌림을 ref 에 기록한다.
+  // state 가 아니라 ref 인 이유: 부모 effect 가 재조회 끝에 false 로 풀기 전에 자식(403 안내)의 마운트 effect 가 먼저 돌아
+  // 이번 결과에 한해 true 로 읽는다. 누르지 않은 재조회의 403 은 false 라 초점을 가져가지 않는다.
+  const retryPressedRef = useRef(false);
+  const pressedRefetch = () => {
+    retryPressedRef.current = true;
+    return refetch();
+  };
+  const { tableProps, retryAction } = useListRetryFocus({ isPending, isError, isFetching, data: jobsData, error, refetch: pressedRefetch });
+  // 받아 둔 목록 없이 조회가 실패했는가 — 403 조기 반환·빈 상태·표 안 실패 행이 같은 조건을 쓴다
+  const loadFailed = isError && !jobsData;
+  // 빈 상태 문구 — 눌린 재시도가 빈 목록으로 끝났을 때 초점을 받는다
+  const emptyTextRef = useRef<HTMLParagraphElement>(null);
+  // 빈 상태가 그려지는 조건(아래 early return 과 같다)
+  const showEmpty = !isLoading && !waiting && !offline && !loadFailed && jobs.length === 0;
+  useEffect(() => {
+    if (!retryPressedRef.current || isFetching) return;
+    // 재조회가 끝났다 — 표시는 한 번만 쓴다
+    retryPressedRef.current = false;
+    if (showEmpty && isFocusDropped()) emptyTextRef.current?.focus({ preventScroll: true });
+  }, [isFetching, showEmpty]);
   const updateMutation = useUpdateProactiveJob();
   const disableMutation = useDisableProactiveJob();
   const executeMutation = useExecuteProactiveJob();
@@ -173,32 +201,21 @@ export default function ProactiveJobListPage() {
 
   // 조회 권한이 없으면(403) 「잠시 후 다시 시도」는 거짓 안내다 — 다시 시도해도 같으므로 권한 안내만 보인다 (WD-137).
   // 오류 분기보다 먼저 봐야 하고, early return 이라 쓰기 안내(readonlyNotice)도 함께 뜨지 않는다.
-  if (isError && isForbiddenError(error)) {
-    return <ProactiveReadForbiddenNotice subject="스마트 작업" testId="jobs-forbidden" />;
-  }
-
-  // API 에러 시 빈 상태 대신 에러 메시지 표시 (#46)
-  if (isError) {
-    return (
-      <div className="rounded-lg border border-dashed flex flex-col items-center justify-center py-16 gap-3 text-center">
-        <Zap className="h-10 w-10 text-muted-foreground" />
-        <div>
-          <p className="text-sm font-medium">작업 목록을 불러오지 못했습니다</p>
-          <p className="text-xs text-muted-foreground mt-1">잠시 후 다시 시도해 주세요.</p>
-        </div>
-      </div>
-    );
+  // 받아 둔 목록이 있으면 배경 재조회가 403 이어도 목록을 유지한다(WD-1250 리뷰, 양식 탭과 같은 규칙)
+  if (loadFailed && isForbiddenError(error)) {
+    return <ProactiveReadForbiddenNotice subject="스마트 작업" testId="jobs-forbidden" focusOnMountIfDroppedRef={retryPressedRef} />;
   }
 
   // 연결 대기 중에는 빈 화면(첫 작업 만들기 CTA 포함)으로 떨어지지 않고 아래 표의 대기 행으로 그린다(WD-971)
-  if (!isLoading && !waiting && !offline && jobs.length === 0) {
+  // 첫 조회 실패(받아 둔 목록 없음)는 빈 상태가 아니라 아래 표 안 실패 행으로 그린다(WD-1250)
+  if (showEmpty) {
     return (
       <div className="space-y-4">
         {readonlyNotice}
         <div className="rounded-lg border border-dashed flex flex-col items-center justify-center py-16 gap-3 text-center">
           <Zap className="h-10 w-10 text-muted-foreground" />
           <div>
-            <p className="text-sm font-medium">스마트 작업 없음</p>
+            <p ref={emptyTextRef} tabIndex={-1} className="text-sm font-medium focus-visible:outline-none">스마트 작업 없음</p>
             <p className="text-xs text-muted-foreground mt-1">
               AI가 주기적으로 데이터를 분석하고 리포트를 보내드립니다.
             </p>
@@ -231,7 +248,7 @@ export default function ProactiveJobListPage() {
       {readonlyNotice}
 
       <div className="rounded-md border">
-        <Table aria-label="스마트 작업 목록">
+        <Table aria-label="스마트 작업 목록" {...tableProps}>
           <TableHeader>
             <TableRow>
               <TableHead>작업명</TableHead>
@@ -248,6 +265,15 @@ export default function ProactiveJobListPage() {
             ) : offline ? (
               // 실패가 아닌 중립 대기 상태라 role=status 로 알린다. 연결되면 자동 재조회한다(WD-971).
               <TableEmptyRow colSpan={6} message={offlineListMessage('스마트 작업')} />
+            ) : loadFailed ? (
+              // WD-1250: 첫 조회가 실패하면 서버 사유와 「다시 시도」를 표 안에 보인다(빈 상태·CTA 로 오인 방지).
+              // 재조회만 실패해 받아 둔 목록이 있으면 그대로 둔다. 403 은 위에서 권한 안내로 조기 반환한다.
+              <TableErrorRow
+                colSpan={6}
+                {...listLoadErrorProps(error, '스마트 작업')}
+                // 4xx·사용자 전환 오류는 다시 해도 같은 결과라 「다시 시도」를 두지 않는다(isRetryableLoadError)
+                action={isRetryableLoadError(error) ? retryAction : undefined}
+              />
             ) : jobs.length > 0 ? (
               jobs.map((job) => (
                 /* 행은 표 행 의미를 지키려고 role·tabIndex 를 주지 않는다 — 키보드 진입점은 작업명 링크,
