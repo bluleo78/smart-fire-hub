@@ -333,6 +333,8 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
     isFetchingNextPage,
     isFetchNextPageError,
   } = useChartsInfinite({ search: search || undefined, size: 20 });
+  // 오프라인에서 멈춘 요청도 연결되면 이어지므로, 그동안 진행 표시와 버튼 잠금을 유지한다.
+  const nextPagePending = isFetchingNextPage || isPaused;
   const charts = useMemo(
     () => chartsData?.pages.flatMap((p) => p.content) ?? [],
     [chartsData],
@@ -550,14 +552,16 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
                     />
                   )}
                   {hasNextPage && !(shownNextFailure && isRetryableLoadError(shownNextFailure.error)) && (
-                    <button
+                    <PendingButton
                       type="button"
+                      variant="ghost"
                       onClick={loadMore}
-                      disabled={isFetchingNextPage}
-                      className="mx-auto block rounded-md px-3 py-1.5 text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+                      // WD-1289: 불러오는 동안(오프라인 paused 포함) 네이티브 disabled 대신 aria-disabled 로 잠가 초점을 지킨다
+                      pending={nextPagePending}
+                      className="mx-auto block h-auto rounded-md px-3 py-1.5 text-xs font-normal text-muted-foreground hover:bg-accent hover:text-accent-foreground"
                     >
-                      {isFetchingNextPage ? '불러오는 중…' : '더 보기'}
-                    </button>
+                      {nextPagePending ? '불러오는 중…' : '더 보기'}
+                    </PendingButton>
                   )}
                 </div>
               </>

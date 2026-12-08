@@ -527,3 +527,92 @@ test('차트 추가 — 새로 붙은 페이지가 모두 「추가됨」이면 
   await expect(dialog.getByRole('button', { name: /베타/ })).toBeDisabled();
   await expect(dialog.getByPlaceholder('차트 검색...')).toBeFocused();
 });
+
+// ─── WD-1289: 더 보기 요청 중 초점과 진행 상태를 지킨다 ───
+
+/** 첫 20건과 마지막 1건을 나누고, 필요하면 두 번째 응답을 보류한다. */
+async function mockPaginatedCharts(page: import('@playwright/test').Page, beforeNextPage?: () => Promise<void>) {
+  await setupDashboardEditorMocks(page, 1, { widgets: [] });
+  const pagination = { size: 20, totalElements: 21, totalPages: 2 };
+  const firstPage = Array.from({ length: 20 }, (_, i) =>
+    createChartListItem({ id: i + 1, name: `차트 ${i + 1}` }),
+  );
+  const nextChart = createChartListItem({ id: 21, name: '다음 페이지 차트' });
+  const nextPageRequests: URL[] = [];
+
+  await page.route(
+    (url) => url.pathname === '/api/v1/analytics/charts',
+    async (route) => {
+      const url = new URL(route.request().url());
+      const requestedPage = url.searchParams.get('page');
+      if (requestedPage === '0') {
+        return route.fulfill(jsonBody(200, createPageResponse(firstPage, { ...pagination, page: 0 })));
+      }
+      if (requestedPage === '1') {
+        nextPageRequests.push(url);
+        await beforeNextPage?.();
+        return route.fulfill(jsonBody(200, createPageResponse([nextChart], { ...pagination, page: 1 })));
+      }
+      return route.fallback();
+    },
+  );
+
+  return nextPageRequests;
+}
+
+test('차트 추가 — 다음 페이지 요청 중 초점을 유지하고 진행 표시를 한다 (WD-1289)', async ({
+  authenticatedPage: page,
+}) => {
+  let releaseNextPage = () => {};
+  const pendingResponse = new Promise<void>((resolve) => {
+    releaseNextPage = resolve;
+  });
+  await mockPaginatedCharts(page, () => pendingResponse);
+  const dialog = await openAddWidgetDialog(page);
+  const loadMore = dialog.getByRole('button', { name: /^(더 보기|불러오는 중…)$/ });
+
+  await expect(loadMore).toHaveText('더 보기');
+  await loadMore.focus();
+  try {
+    await page.keyboard.press('Enter');
+    await expect(loadMore).toHaveText('불러오는 중…');
+    await expect(loadMore).toBeFocused();
+    await expect(loadMore).toHaveAttribute('aria-disabled', 'true');
+  } finally {
+    // 실패하더라도 라우트의 대기 응답을 풀어 브라우저를 정리할 수 있게 한다.
+    releaseNextPage();
+  }
+
+  await expect(dialog.getByRole('button', { name: /다음 페이지 차트/ })).toBeVisible();
+  await expect(loadMore).toHaveCount(0);
+});
+
+test('차트 추가 — 오프라인 대기 중 다음 페이지 버튼을 잠그고 연결 뒤 이어 받는다 (WD-1289)', async ({
+  authenticatedPage: page,
+}) => {
+  const nextPageRequests = await mockPaginatedCharts(page);
+  const dialog = await openAddWidgetDialog(page);
+  const loadMore = dialog.getByRole('button', { name: /^(더 보기|불러오는 중…)$/ });
+
+  await expect(loadMore).toHaveText('더 보기');
+  await loadMore.focus();
+  await page.context().setOffline(true);
+  try {
+    await page.keyboard.press('Enter');
+    await expect(loadMore).toHaveAttribute('aria-disabled', 'true');
+    await expect(loadMore).toBeFocused();
+    await expect(loadMore).toHaveText('불러오는 중…');
+
+    // 대기 중 Enter를 다시 눌러도 다음 페이지 요청을 보내지 않는다.
+    await page.keyboard.press('Enter');
+    expect(nextPageRequests).toHaveLength(0);
+  } finally {
+    await page.context().setOffline(false);
+  }
+
+  const nextChart = dialog.getByRole('button', { name: /다음 페이지 차트/ });
+  await expect(nextChart).toBeVisible();
+  await expect(nextChart).toHaveCount(1);
+  await expect(loadMore).toHaveCount(0);
+  expect(nextPageRequests.map((url) => url.searchParams.get('size'))).toEqual(['20']);
+});
