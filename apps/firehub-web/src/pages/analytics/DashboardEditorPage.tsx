@@ -279,6 +279,10 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
   const selectedChart =
     selected !== null && !addedChartIds.has(selected) ? (charts.find((c) => c.id === selected) ?? null) : null;
 
+  // 낭독용 status 에 담을 문구 — 로딩이 끝난 뒤에만 건수 또는 0건을 말한다
+  const showCount = !isLoading && totalElements > 0;
+  const showNoResults = !isLoading && charts.length === 0;
+
   const handleConfirm = () => {
     if (selectedChart !== null) {
       onAdd(selectedChart.id, selectedChart.chartType);
@@ -310,7 +314,8 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
                 <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
               </div>
             ) : charts.length === 0 ? (
-              <p className="text-sm text-muted-foreground text-center py-8">
+              // WD-1266: 0건 낭독은 아래 늘 마운트된 status 가 맡는다(처음부터 글이 든 채 새로 생긴 status 는 일부 스크린리더가 읽지 않는다) — 여기는 눈에 보이는 문구라 낭독에서 뺀다
+              <p aria-hidden="true" className="text-sm text-muted-foreground text-center py-8">
                 차트가 없습니다.
               </p>
             ) : (
@@ -323,6 +328,8 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
                       key={chart.id}
                       type="button"
                       disabled={added}
+                      // WD-1266: 고른 차트를 배경색만이 아니라 상태(aria-pressed)로도 알린다 — 추가됨 비활성 항목은 false
+                      aria-pressed={selectedChart?.id === chart.id}
                       className={`group w-full text-left px-3 py-2 rounded-sm text-sm transition-colors ${
                         added
                           ? 'cursor-not-allowed'
@@ -361,12 +368,18 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
               </>
             )}
           </div>
-          {!isLoading && totalElements > 0 && (
-            <p className="text-xs text-muted-foreground">
-              전체 {totalElements}건 중 {charts.length}건 표시
-              {hasNextPage && ' — 검색으로 나머지를 바로 찾을 수 있습니다'}
-            </p>
-          )}
+          {/* WD-1266: 검색 결과 변화(건수·0건)는 늘 마운트된 status 하나로 두고 내용만 바꿔야 낭독된다.
+              0건 낭독은 위 목록의 눈에 보이는 「차트가 없습니다.」 와 겹치지 않는 문구로 sr-only 로 읽게 하고, 비어 있을 땐(로딩 중) :empty 라 자리를 차지하지 않는다 */}
+          <p role="status" className={`text-xs text-muted-foreground empty:sr-only${showNoResults ? ' sr-only' : ''}`}>
+            {showCount ? (
+              <>
+                전체 {totalElements}건 중 {charts.length}건 표시
+                {hasNextPage && ' — 검색으로 나머지를 바로 찾을 수 있습니다'}
+              </>
+            ) : showNoResults ? (
+              '표시할 차트가 0건입니다.'
+            ) : null}
+          </p>
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>
