@@ -347,40 +347,61 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
   const [armDismiss, setArmDismiss] = useState(false);
   const [dismissedFailure, setDismissedFailure] = useState<{ search: string; at: number } | null>(null);
   const [prevOpenForNext, setPrevOpenForNext] = useState(open);
+  // 받아 둔 목록이 있는 채 조회가 실패한 것(「더 보기」 실패, 그 뒤 재연결·무효화 재조회의 실패 포함)과 그것을 숨길지
+  const dataFailed = isError && !!chartsData;
+  const dismissed = dismissedFailure?.search === search && dismissedFailure.at === errorUpdatedAt;
+  // 실패 표시는 첫 조회의 lastFailure 처럼 컴포넌트 상태로 기억한다 — 쿼리의 error 에만 기대면 실패 뒤 전체 재조회(재연결·무효화)가 시작될 때
+  // 실패 블록이 사라지며 누른 「다시 시도」와 함께 초점이 body 로 떨어지고, 그 재조회가 또 실패해도 알릴 곳이 없다.
+  // 조회가 끝나 더는 실패가 아니면 비운다(멈춘 paused 재시도는 끝난 것이 아니다). 한 번의 렌더에는 아래 갈래 하나만 탄다.
+  const [nextFailure, setNextFailure] = useState<{ search: string; error: unknown; at: number } | null>(null);
   if (open !== prevOpenForNext) {
     setPrevOpenForNext(open);
     setArmDismiss(open);
   } else if (armDismiss) {
     setArmDismiss(false);
     if (isFetchNextPageError) setDismissedFailure({ search, at: errorUpdatedAt });
+    setNextFailure(null);
+  } else if (dataFailed && !dismissed) {
+    if (nextFailure?.search !== search || nextFailure.at !== errorUpdatedAt) {
+      setNextFailure({ search, error, at: errorUpdatedAt });
+    }
+  } else if (!dataFailed && !isFetching && !isPaused && nextFailure !== null) {
+    setNextFailure(null);
   }
-  const nextPageFailed =
-    isFetchNextPageError && !(dismissedFailure?.search === search && dismissedFailure.at === errorUpdatedAt);
+  // 보일 실패 — 같은 검색어의 기억한 실패를, 지금 실패했거나 다시 조회하는 중(재시도·재조회, 오프라인 대기 포함)일 때 보인다
+  const shownNextFailure =
+    nextFailure !== null && nextFailure.search === search && (dataFailed || isFetching || isPaused) ? nextFailure : null;
 
   // WD-1277: 「더 보기」·「다시 시도」를 누른 뒤 그 버튼이 사라져도(실패 블록이 나타나며 「더 보기」가 빠지거나, 재시도가 성공해 실패 블록이 빠지거나,
-  // 마지막 페이지라 「더 보기」가 빠짐) 키보드 초점이 body 로 떨어지지 않게 한다(WCAG 2.4.3). 누른 시점의 차트 수를 기억했다가
-  // 조회가 끝난 뒤 초점이 실제로 떨어졌을 때만(body 또는 대화상자 틀 — 사용자가 검색 입력·취소 등으로 옮겨 둔 초점은 건드리지 않는다)
-  // 새로 붙은 첫 활성 차트(「추가됨」 비활성은 건너뜀), 없으면 남은 버튼(다시 시도·더 보기)으로 옮긴다.
+  // 마지막 페이지라 「더 보기」가 빠지거나, 재조회가 끝나 실패 블록이 빠짐) 키보드 초점이 body 로 떨어지지 않게 한다(WCAG 2.4.3).
+  // 누른 시점의 차트 수(loadMoreFromRef)나 초점이 이 영역에 있었다는 기억(focusInMoreRef)이 있으면, 조회가 끝난 뒤 초점이 실제로 떨어졌을 때만
+  // (body 또는 대화상자 틀 — 사용자가 검색 입력·취소 등으로 옮겨 둔 초점은 건드리지 않는다) 옮긴다.
+  // 순서: 새로 붙은 첫 활성 차트(「추가됨」 비활성은 건너뜀) → 남은 버튼(다시 시도·더 보기) → 마지막 활성 차트 → 검색 입력.
   const listRef = useRef<HTMLDivElement>(null);
   const moreAreaRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const loadMoreFromRef = useRef<number | null>(null);
+  const focusInMoreRef = useRef(false);
   const loadMore = () => {
     loadMoreFromRef.current = charts.length;
     fetchNextPage();
   };
   useLayoutEffect(() => {
-    const before = loadMoreFromRef.current;
     // 조회 중·오프라인으로 멈춘 재시도 중엔 버튼이 그대로라 기다린다
-    if (before === null || isFetchingNextPage || isPaused) return;
+    if (isFetching || isPaused) return;
+    const before = loadMoreFromRef.current;
+    if (before === null && !focusInMoreRef.current) return;
     loadMoreFromRef.current = null;
     const active = document.activeElement;
     const lost = !active || active === document.body || active.getAttribute('role') === 'dialog';
     if (!lost) return;
+    focusInMoreRef.current = false;
+    const chartButtons = Array.from(listRef.current?.querySelectorAll<HTMLButtonElement>(':scope > button') ?? []);
     const target =
-      Array.from(listRef.current?.querySelectorAll<HTMLButtonElement>(':scope > button') ?? [])
-        .slice(before)
-        .find((b) => !b.disabled) ??
-      moreAreaRef.current?.querySelector<HTMLElement>('button:not(:disabled):not([aria-disabled="true"])');
+      chartButtons.slice(before ?? chartButtons.length).find((b) => !b.disabled) ??
+      moreAreaRef.current?.querySelector<HTMLElement>('button:not(:disabled):not([aria-disabled="true"])') ??
+      [...chartButtons].reverse().find((b) => !b.disabled) ??
+      searchInputRef.current;
     target?.focus();
   });
 
@@ -433,6 +454,7 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
         </DialogHeader>
         <div className="space-y-3 py-2">
           <input
+            ref={searchInputRef}
             className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             placeholder="차트 검색..."
             value={search}
@@ -508,18 +530,26 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
                     받아 둔 페이지가 있어 재시도 중에도 status 가 pending 으로 돌아가지 않고 오류가 유지되므로(첫 조회와 달리)
                     lastFailure 로 따로 기억하지 않아도 블록·버튼(초점)이 그대로다. 다시 시도가 무의미한 실패(4xx)는 「더 보기」를 그대로 둔다.
                     버튼이 바뀌는 순간(「더 보기」→「다시 시도」, 재시도 성공)의 초점은 위 loadMore·useLayoutEffect 가 옮긴다 */}
-                <div ref={moreAreaRef}>
-                  {nextPageFailed && (
+                <div
+                  ref={moreAreaRef}
+                  // 초점이 이 영역에 있었다는 기억 — 버튼이 사라져 blur 가 안 오는 경우(relatedTarget 없음)는 유지하고, 다른 곳으로 옮겼을 때만 지운다
+                  onFocus={() => { focusInMoreRef.current = true; }}
+                  onBlur={(e) => {
+                    if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget as Node)) focusInMoreRef.current = false;
+                  }}
+                >
+                  {shownNextFailure && (
                     <ChartListLoadFailure
-                      error={error}
-                      announceKey={String(errorUpdatedAt)}
-                      // 오프라인으로 멈춘(paused) 재시도도 진행 중으로 보인다 — 첫 조회 경로와 같다
-                      retrying={isFetchingNextPage || isPaused}
-                      onRetry={loadMore}
+                      error={shownNextFailure.error}
+                      announceKey={String(shownNextFailure.at)}
+                      // 다시 조회하는 중(오프라인으로 멈춘 paused 포함)이면 진행 중으로 보인다 — 첫 조회 경로와 같다
+                      retrying={isFetching || isPaused}
+                      // 다음 페이지 실패면 다음 페이지를, 그 뒤 재조회가 실패한 것이면 전체를 다시 부른다
+                      onRetry={() => (isFetchNextPageError ? loadMore() : refetch())}
                       className="flex flex-col items-center gap-3 py-3 text-center"
                     />
                   )}
-                  {hasNextPage && !(nextPageFailed && isRetryableLoadError(error)) && (
+                  {hasNextPage && !(shownNextFailure && isRetryableLoadError(shownNextFailure.error)) && (
                     <button
                       type="button"
                       onClick={loadMore}
