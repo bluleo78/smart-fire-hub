@@ -24,6 +24,15 @@ test.describe('쿼리 편집기 테이블 목록 키보드 이동 (WD-526)', () 
     await expect(page.getByRole('button', { name: 't_01', exact: true })).toBeVisible();
   }
 
+  // WD-1288: placeholder 는 접근 가능 이름이 아니므로 aria-label 로 입력 이름을 확보했는지 확인한다.
+  test('검색 입력은 접근 가능 이름 「테이블 · 컬럼 검색」을 가진다 (WD-1288)', async ({ authenticatedPage: page }) => {
+    await open(page);
+    const box = page.getByRole('textbox', { name: '테이블 · 컬럼 검색', exact: true });
+    await expect(box).toBeVisible();
+    await expect(box).toHaveAttribute('aria-label', '테이블 · 컬럼 검색');
+    await expect(box).toHaveAttribute('placeholder', '테이블 · 컬럼 검색...');
+  });
+
   test('테이블이 40개여도 목록이 Tab 순서에 남기는 것은 활성 줄 3개뿐이다', async ({ authenticatedPage: page }) => {
     await open(page);
     const list = page.getByRole('group', { name: /테이블 목록/ });
@@ -41,7 +50,7 @@ test.describe('쿼리 편집기 테이블 목록 키보드 이동 (WD-526)', () 
     authenticatedPage: page,
   }) => {
     await open(page);
-    await page.getByPlaceholder('테이블 · 컬럼 검색...').focus();
+    await page.getByRole('textbox', { name: '테이블 · 컬럼 검색', exact: true }).focus();
 
     await page.keyboard.press('Tab');
     await expect(page.getByRole('button', { name: 't_01', exact: true })).toBeFocused();
@@ -101,7 +110,7 @@ test.describe('쿼리 편집기 테이블 목록 키보드 이동 (WD-526)', () 
     await open(page);
     await page.getByRole('button', { name: 't_01', exact: true }).focus();
     await page.keyboard.press('End');
-    await page.getByPlaceholder('테이블 · 컬럼 검색...').fill('t_1');
+    await page.getByRole('textbox', { name: '테이블 · 컬럼 검색', exact: true }).fill('t_1');
     await expect(page.getByRole('button', { name: 't_10', exact: true })).toHaveAttribute('tabindex', '0');
     await expect(page.getByRole('button', { name: 't_11', exact: true })).toHaveAttribute('tabindex', '-1');
   });

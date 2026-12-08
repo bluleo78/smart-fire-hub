@@ -207,6 +207,9 @@ export const SchemaExplorer = memo(function SchemaExplorer({
           <Input
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
+            // placeholder 는 접근 가능 이름이 아니라 입력이 이름 없는 텍스트 상자로 읽히므로
+            // 입력 목적을 aria-label 로 명시한다 (WD-1288)
+            aria-label="테이블 · 컬럼 검색"
             placeholder="테이블 · 컬럼 검색..."
             className="h-7 border-0 bg-transparent text-xs pl-7 pr-6 focus-visible:ring-1"
           />
