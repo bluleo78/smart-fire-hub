@@ -81,6 +81,26 @@ test.describe('테넌트 생성', () => {
     await expect(page.getByRole('button', { name: '취소' })).toBeVisible();
   });
 
+  // 세 칸 모두 zod 가 비면 거절하는 필수 칸이라 라벨에 별표가 보여야 한다(WD-1253).
+  test('필수 칸 세 개 라벨에 별표가 보인다 (WD-1253)', async ({ authenticatedPage: page }) => {
+    await page.goto('/tenants/new');
+
+    for (const name of ['이름', '식별자', '초기 Owner']) {
+      await expect(page.locator('label', { hasText: name })).toContainText('*');
+    }
+  });
+
+  // Owner 를 고른 뒤의 라벨(group 의 Label)에도 별표가 남되, 별표는 aria-hidden 이라 접근 가능 이름은 「초기 Owner」 그대로여야 한다.
+  test('Owner 를 고른 뒤에도 별표가 보이고 group 이름은 그대로다 (WD-1253)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/users', [createPlatformUser({ id: 42 })]);
+    await page.goto('/tenants/new');
+    await page.getByLabel('초기 Owner').fill('박소');
+    await page.getByRole('option', { name: /박소유/ }).click();
+
+    await expect(page.getByRole('group', { name: '초기 Owner', exact: true })).toBeVisible();
+    await expect(page.locator('label', { hasText: '초기 Owner' })).toContainText('*');
+  });
+
   test('빈 폼 제출은 클라이언트 검증에서 막힌다', async ({ authenticatedPage: page }) => {
     const capture = await mockApi(page, 'POST', '/api/platform/tenants', createTenant(), { capture: true });
     await page.goto('/tenants/new');

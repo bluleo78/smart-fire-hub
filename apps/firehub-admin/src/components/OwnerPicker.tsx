@@ -87,6 +87,7 @@ export function OwnerPicker({ value, onChange, error, canCreateAccount = false, 
         invalid={!!error}
         errorId={errorId}
         label="초기 Owner"
+        required // 초기 Owner 는 항상 필수 칸이다(WD-1253).
         clearLabel="Owner 선택 해제"
         listLabel="사용자 검색 결과"
         emptyText="검색 결과가 없습니다."

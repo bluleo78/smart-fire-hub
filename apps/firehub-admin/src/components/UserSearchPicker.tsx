@@ -20,6 +20,8 @@ interface UserSearchPickerProps {
   search: PlatformUserSearch;
   /** 칸 라벨(예: 「초기 Owner」). 고른 상태에서는 group 의 접근 가능 이름이 된다. */
   label: string;
+  /** 필수 칸이면 라벨 옆에 별표를 그린다(접근 가능 이름은 바꾸지 않도록 aria-hidden). */
+  required?: boolean;
   /** 지우기 버튼 aria-label(예: 「Owner 선택 해제」). */
   clearLabel: string;
   /** 결과 listbox aria-label. */
@@ -63,6 +65,7 @@ export function UserSearchPicker({
   onKeywordChange,
   search,
   label,
+  required,
   clearLabel,
   listLabel,
   emptyText,
@@ -80,6 +83,12 @@ export function UserSearchPicker({
   const labelId = useId();
   const listId = useId();
   const { enabled, results, showError, showResults } = search;
+  // 필수 칸 별표 — 고른 상태·검색 상태 두 Label 이 같이 쓴다. aria-hidden 이라 접근 가능 이름은 label 그대로.
+  const requiredMark = required && (
+    <span aria-hidden="true" className="text-destructive ml-0.5">
+      *
+    </span>
+  );
 
   if (value) {
     return (
@@ -89,7 +98,10 @@ export function UserSearchPicker({
           그래서 Label 에 id 를 주고 컨테이너가 role="group" + aria-labelledby 로 그것을 가리킨다 —
           이러면 선택 상태를 `getByRole('group', { name: label })` 로 도달할 수 있다.
         */}
-        <Label id={labelId}>{label}</Label>
+        <Label id={labelId}>
+          {label}
+          {requiredMark}
+        </Label>
         <div
           role="group"
           aria-labelledby={labelId}
@@ -121,7 +133,10 @@ export function UserSearchPicker({
 
   return (
     <div className="space-y-1.5">
-      <Label htmlFor={inputId}>{label}</Label>
+      <Label htmlFor={inputId}>
+        {label}
+        {requiredMark}
+      </Label>
       <Input
         ref={inputRef}
         id={inputId}
