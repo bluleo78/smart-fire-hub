@@ -396,7 +396,7 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
         next.delete(search);
         return next;
       });
-    void fetchNextPage().then(clearPending, clearPending);
+    void fetchNextPage({ cancelRefetch: false }).then(clearPending, clearPending);
   };
   useLayoutEffect(() => {
     // 조회 중·오프라인으로 멈춘 재시도 중엔 버튼이 그대로라 기다린다

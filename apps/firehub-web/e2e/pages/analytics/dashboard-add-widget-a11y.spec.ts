@@ -587,22 +587,71 @@ test('차트 추가 — 다음 페이지 요청 중 초점을 유지하고 진�
   await expect(loadMore).toHaveCount(0);
 });
 
-test('차트 추가 — 오프라인 배경 재조회는 다음 페이지 버튼을 잠그지 않는다 (WD-1289)', async ({
+test('차트 추가 — 오프라인 paused 배경 재조회 중 다음 페이지를 눌러도 최신 첫 페이지를 보존한다 (WD-1289)', async ({
   authenticatedPage: page,
 }) => {
-  await mockPaginatedCharts(page);
-  let sendInvalidation = false;
-  let invalidationsSent = 0;
+  await setupDashboardEditorMocks(page, 1, { widgets: [] });
+  const pagination = { size: 20, totalElements: 21, totalPages: 2 };
+  const initialPage = Array.from({ length: 20 }, (_, i) =>
+    createChartListItem({ id: i + 1, name: `차트 ${i + 1}` }),
+  );
+  const refreshedPage = initialPage.map((chart, i) =>
+    i === 0 ? { ...chart, name: '갱신된 차트 1' } : chart,
+  );
+  const pageZeroRequests: URL[] = [];
+  const nextPageRequests: URL[] = [];
+  let announceRefetchStarted = () => {};
+  const refetchStarted = new Promise<void>((resolve) => {
+    announceRefetchStarted = resolve;
+  });
+  let failRefetch = () => {};
+  const refetchFailure = new Promise<void>((resolve) => {
+    failRefetch = resolve;
+  });
+  await page.route(
+    (url) => url.pathname === '/api/v1/analytics/charts',
+    async (route) => {
+      const url = new URL(route.request().url());
+      const requestedPage = url.searchParams.get('page');
+      if (requestedPage === '0') {
+        pageZeroRequests.push(url);
+        if (pageZeroRequests.length === 1) {
+          return route.fulfill(jsonBody(200, createPageResponse(initialPage, { ...pagination, page: 0 })));
+        }
+        if (pageZeroRequests.length === 2) {
+          announceRefetchStarted();
+          await refetchFailure;
+          return route.abort('failed');
+        }
+        return route.fulfill(jsonBody(200, createPageResponse(refreshedPage, { ...pagination, page: 0 })));
+      }
+      if (requestedPage === '1') {
+        nextPageRequests.push(url);
+        const nextChart = createChartListItem({ id: 21, name: '다음 페이지 차트' });
+        return route.fulfill(jsonBody(200, createPageResponse([nextChart], { ...pagination, page: 1 })));
+      }
+      return route.fallback();
+    },
+  );
+
+  let announceStreamConnected = () => {};
+  const streamConnected = new Promise<void>((resolve) => {
+    announceStreamConnected = resolve;
+  });
+  let sendDatasetChanged = () => {};
+  const datasetChanged = new Promise<void>((resolve) => {
+    sendDatasetChanged = resolve;
+  });
   await page.route(
     (url) => url.pathname === '/api/v1/notifications/stream',
     async (route) => {
-      if (!sendInvalidation || invalidationsSent > 0) return route.abort();
-      invalidationsSent += 1;
+      announceStreamConnected();
+      await datasetChanged;
       const event = {
-        id: 'wd-1289-test',
+        id: 'wd-1289-refetch',
         eventType: 'DATASET_CHANGED',
-        severity: 'INFO',
-        title: '데이터 변경',
+        severity: 'WARNING',
+        title: 'WD-1289 데이터 변경',
         description: '',
         entityType: 'DATASET',
         entityId: 1,
@@ -616,22 +665,46 @@ test('차트 추가 — 오프라인 배경 재조회는 다음 페이지 버튼
       });
     },
   );
+
   const dialog = await openAddWidgetDialog(page);
   const loadMore = dialog.getByRole('button', { name: /^(더 보기|불러오는 중…)$/ });
+  await expect(dialog.getByRole('button', { name: /차트 1 / })).toBeVisible();
+  await streamConnected;
 
-  await expect(loadMore).toHaveText('더 보기');
+  // 스트림 요청은 온라인에서 먼저 도달한 것을 확인한다. 알림으로 실제 1쪽 배경 재조회를 시작한 뒤 네트워크를 끊는다.
+  sendDatasetChanged();
+  await expect(page.getByText('WD-1289 데이터 변경')).toBeVisible();
+  await refetchStarted;
+  const refetchFailed = page.waitForEvent('requestfailed', (request) => {
+    const url = new URL(request.url());
+    return url.pathname === '/api/v1/analytics/charts' && url.searchParams.get('page') === '0';
+  });
   await page.context().setOffline(true);
   try {
-    // DATASET_CHANGED 알림은 차트 목록을 무효화해 이미 받은 첫 페이지의 배경 재조회를 시작한다.
-    sendInvalidation = true;
-    await expect.poll(() => invalidationsSent).toBe(1);
-    await page.waitForTimeout(100);
-    await expect(dialog.getByRole('button', { name: '차트 1 테스트용 막대 차트 테스트 쿼리' })).toBeVisible();
+    failRefetch();
+    await refetchFailed;
+    // 앱의 재시도 간격(1초)이 지나도 오프라인에서는 다음 요청이 나가지 않아야 한다.
+    await page.waitForTimeout(1_100);
+    // 실패한 1쪽 재조회는 오프라인 재시도에서 paused 된다. 「더 보기」는 활성 상태여야 한다.
     await expect(loadMore).toHaveText('더 보기');
+    expect(pageZeroRequests).toHaveLength(2);
+    await loadMore.click();
     await expect(loadMore).not.toHaveAttribute('aria-disabled', 'true');
+    expect(nextPageRequests).toHaveLength(0);
   } finally {
     await page.context().setOffline(false);
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
   }
+
+  await expect(dialog.getByRole('button', { name: /갱신된 차트 1/ })).toBeVisible();
+  await expect(loadMore).toHaveText('더 보기');
+  expect(pageZeroRequests.length).toBeGreaterThanOrEqual(3);
+  expect(pageZeroRequests.every((url) => url.searchParams.get('page') === '0')).toBe(true);
+
+  await loadMore.click();
+  await expect(dialog.getByRole('button', { name: /다음 페이지 차트/ })).toBeVisible();
+  expect(nextPageRequests).toHaveLength(1);
+  expect(nextPageRequests.map((url) => url.searchParams.get('page'))).toEqual(['1']);
 });
 
 test('차트 추가 — 검색을 바꿨다 돌아와도 오프라인 다음 페이지 대기를 유지한다 (WD-1289)', async ({
@@ -647,6 +720,8 @@ test('차트 추가 — 검색을 바꿨다 돌아와도 오프라인 다음 페
     await loadMore.focus();
     await page.keyboard.press('Enter');
     await expect(loadMore).toHaveText('불러오는 중…');
+    await page.keyboard.press('Enter');
+    await expect(loadMore).toHaveAttribute('aria-disabled', 'true');
     await search.fill('새 검색');
     await expect(
       dialog.getByText('인터넷 연결이 없어 차트 목록을 불러오지 못하고 있습니다. 연결되면 자동으로 다시 불러옵니다.'),
