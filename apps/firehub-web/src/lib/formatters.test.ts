@@ -23,6 +23,7 @@ import {
   getStatusLabel,
   getStorageTypeLabel,
   isNullValue,
+  parseUtcDate,
   relativeOrShortDate,
   STORAGE_TYPE_OPTIONS,
   timeAgo,
@@ -546,5 +547,49 @@ describe('timeAgo / formatElapsedTime', () => {
     expect(formatElapsedTime(10_000)).toBe('10초 전');
     expect(formatElapsedTime(5 * 60_000)).toBe('5분 전');
     expect(formatElapsedTime(3 * 3600_000)).toBe('3시간 전');
+  });
+});
+
+describe('formatDate 포매터 재사용 (WD-1293)', () => {
+  // 기존 출력(toLocaleString('ko-KR'))과 글자 단위로 같아야 한다 — 오전/오후 경계, 한 자리 월·일 포함.
+  it.each(['2026-12-09T01:02:03', '2026-12-09T00:00:00', '2026-12-09T12:30:45', '2026-01-05T09:08:07'])(
+    '%s 의 출력이 toLocaleString(ko-KR) 과 같다',
+    (s) => {
+      expect(formatDate(s)).toBe(parseUtcDate(s).toLocaleString('ko-KR'));
+    },
+  );
+
+  it('null 은 - 를 돌려준다', () => {
+    expect(formatDate(null)).toBe('-');
+  });
+
+  // 호출마다 포매터를 새로 만들면(toLocaleString) 긴 작업이 된다 — 재사용 포매터를 쓰면 toLocaleString 은 불리지 않는다.
+  // (V8 내부 생성은 Intl.DateTimeFormat 스파이에 잡히지 않아 toLocaleString 호출 여부로 판정한다.)
+  it('formatDate 는 Date.prototype.toLocaleString 을 부르지 않고 DateTimeFormat 은 1회 이하로 만든다', async () => {
+    vi.resetModules();
+    const localeSpy = vi.spyOn(Date.prototype, 'toLocaleString');
+    const RealDateTimeFormat = Intl.DateTimeFormat;
+    // 생성자 스파이는 new 호출을 원본으로 위임해야 format 이 살아 있다.
+    const ctorSpy = vi.spyOn(Intl, 'DateTimeFormat').mockImplementation(function (
+      ...args: ConstructorParameters<typeof Intl.DateTimeFormat>
+    ) {
+      return new RealDateTimeFormat(...args);
+    } as unknown as typeof Intl.DateTimeFormat);
+    try {
+      const mod = await import('./formatters');
+      mod.formatDate('2026-12-09T01:02:03');
+      mod.formatDate('2026-12-09T04:05:06');
+      mod.formatDate('2026-12-10T07:08:09');
+      expect(localeSpy).not.toHaveBeenCalled();
+      expect(ctorSpy.mock.calls.length).toBeLessThanOrEqual(1);
+    } finally {
+      localeSpy.mockRestore();
+      ctorSpy.mockRestore();
+    }
+  });
+
+  it('formatDate: 파싱 불가 문자열은 던지지 않고 예전처럼 "Invalid Date" 를 돌려준다 (WD-1293)', () => {
+    expect(() => formatDate('x')).not.toThrow();
+    expect(formatDate('x')).toBe(new Date(NaN).toLocaleString('ko-KR'));
   });
 });

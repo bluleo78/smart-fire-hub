@@ -18,9 +18,27 @@ export function parseUtcDate(dateStr: string): Date {
   return new Date(dateStr + 'Z');
 }
 
+/**
+ * formatDate 용 ko-KR 날짜·시간 포매터 — 모듈에서 한 번만 만들어 재사용한다.
+ * `toLocaleString('ko-KR')` 은 호출마다 Intl.DateTimeFormat 을 새로 만들어 목록·그래프처럼
+ * 많이 부를 때 긴 작업(long task)이 되므로(WD-1293), 옵션을 기본 toLocaleString 과 같게 고정해 출력은 그대로 둔다.
+ */
+const KO_DATE_TIME = new Intl.DateTimeFormat('ko-KR', {
+  year: 'numeric',
+  month: 'numeric',
+  day: 'numeric',
+  hour: 'numeric',
+  minute: 'numeric',
+  second: 'numeric',
+});
+
 export function formatDate(dateStr: string | null): string {
   if (!dateStr) return '-';
-  return parseUtcDate(dateStr).toLocaleString('ko-KR');
+  const d = parseUtcDate(dateStr);
+  // 파싱 불가 문자열: Intl.DateTimeFormat#format 은 Invalid Date 에 RangeError 를 던지지만
+  // 예전 toLocaleString 은 "Invalid Date" 를 돌려줬다 — 화면이 깨지지 않게 그 출력을 그대로 유지한다.
+  if (isNaN(d.getTime())) return d.toLocaleString('ko-KR');
+  return KO_DATE_TIME.format(d);
 }
 
 export function formatDateShort(dateStr: string): string {
