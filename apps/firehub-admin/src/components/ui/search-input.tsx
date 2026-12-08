@@ -1,6 +1,6 @@
 // 출처: apps/firehub-web/src/components/ui/search-input.tsx 에서 복사(P7-c2a, R-2).
 // 공유 패키지로 추출하지 않는 것이 확정 결정이다. 원본을 고칠 일이 생기면 양쪽을 함께 본다.
-// 원본과 다른 점: 「검색어 지우기(X)」 뒤 초점을 검색 입력으로 돌려준다(WD-1272) — 웹 원본에는 아직 없다.
+// 「검색어 지우기(X)」 뒤 초점을 검색 입력으로 돌려주는 동작(WD-1272)은 웹 원본도 WD-1276 에서 같은 방식(내부 ref + 콜백 ref)으로 고쳤다.
 import { Search, X } from 'lucide-react';
 import { type ChangeEvent, type CompositionEvent, type Ref, type RefObject, useCallback, useRef, useState } from 'react';
 
