@@ -298,3 +298,113 @@ test.describe('섹션 트리 — 포인터 드래그 순서 변경 (WD-1257)', (
     await expect.poll(() => readOrder(page)).toEqual(['둘째', '첫째']);
   });
 });
+
+/**
+ * 펼친 그룹을 자기 하위 섹션 위로 끌어 놓기 (WD-1262).
+ * 예전에는 그룹과 하위가 통째로 사라졌다 — 트리와 저장 payload 가 그대로인지, 대조로 정상 이동도 확인한다.
+ */
+test.describe('섹션 트리 — 자기 하위로 끌어 놓기 (WD-1262)', () => {
+  type SavedTemplate = { sections: Array<{ key: string; children?: Array<{ key: string }> }> };
+
+  /** 템플릿 저장(PUT) 본문을 잡는다 — setupTemplate 의 PUT 모킹보다 나중에 등록해 우선 적용된다. */
+  async function capturePut(page: Page): Promise<() => SavedTemplate | undefined> {
+    let captured: SavedTemplate | undefined;
+    await page.route('**/api/v1/proactive/templates/20', async (route) => {
+      if (route.request().method() === 'PUT') {
+        captured = route.request().postDataJSON();
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id: 20 }) });
+      }
+      return route.fallback();
+    });
+    return () => captured;
+  }
+
+  /**
+   * [메인 그룹(자식 1, 자식 2), 다른 그룹(다른 자식)] 템플릿을 열어 편집 모드로 들어간다.
+   * 바로 뒤가 그룹이어야 가드가 없을 때 메인 그룹이 다른 그룹 안으로 잘못 들어가 결함이 드러난다
+   * (뒤가 일반 섹션이면 깊이 검증이 먼저 막는다).
+   */
+  async function openGroupTemplate(page: Page) {
+    await setupTemplate(page, {
+      sections: [
+        createTemplateSection({
+          key: 'grp1',
+          type: 'group',
+          label: '메인 그룹',
+          children: [
+            createTemplateSection({ key: 'child1', type: 'text', label: '자식 1' }),
+            createTemplateSection({ key: 'child2', type: 'text', label: '자식 2' }),
+          ],
+        }),
+        createTemplateSection({
+          key: 'grp2',
+          type: 'group',
+          label: '다른 그룹',
+          children: [createTemplateSection({ key: 'ochild', type: 'text', label: '다른 자식' })],
+        }),
+      ],
+    });
+    await page.goto('/ai-insights/templates/20');
+    await expect(page.getByRole('heading', { name: '드래그 테스트 템플릿' })).toBeVisible({ timeout: 10000 });
+    await page.getByRole('button', { name: '편집' }).click();
+    await expect(page.getByTestId('section-tree-item')).toHaveCount(5);
+  }
+
+  /**
+   * fromLabel 행의 손잡이를 잡아 toLabel 행 위로 끌어 놓는다.
+   * 놓기 전에 끌기 오버레이(끄는 행의 사본)가 떠 있는지 확인해, 끌기가 시작되지 않은 채 통과하지 않게 한다.
+   */
+  async function dragOnto(page: Page, fromLabel: string, toLabel: string) {
+    const rows = page.getByTestId('section-tree-item');
+    const from = rows.filter({ hasText: fromLabel }).first();
+    const to = rows.filter({ hasText: toLabel }).first();
+    await from.hover();
+    const hb = await from.getByTestId('section-tree-handle').boundingBox();
+    const tb = await to.boundingBox();
+    if (!hb || !tb) throw new Error('드래그 대상 좌표를 구하지 못했다');
+    const sx = hb.x + hb.width / 2;
+    const sy = hb.y + hb.height / 2;
+    const ty = tb.y + tb.height / 2;
+    await page.mouse.move(sx, sy);
+    await page.mouse.down();
+    await page.mouse.move(sx, sy + (ty > sy ? 10 : -10), { steps: 3 });
+    await page.mouse.move(sx, ty, { steps: 12 });
+    // 끄는 중에는 오버레이 사본까지 같은 라벨의 행이 둘이다
+    await expect(rows.filter({ hasText: fromLabel })).toHaveCount(2);
+    await page.mouse.up();
+  }
+
+  test('ST-DND-WD1262: 펼친 그룹을 자기 하위 섹션 위로 끌어 놓아도 그룹과 하위가 남고 저장 payload 도 그대로다', async ({ authenticatedPage: page }) => {
+    await openGroupTemplate(page);
+    const getSaved = await capturePut(page);
+
+    await dragOnto(page, '메인 그룹', '자식 1');
+
+    await expect(page.getByTestId('section-tree-item')).toHaveCount(5);
+    await expect(page.getByText('5개', { exact: true }).first()).toBeVisible();
+
+    await page.getByRole('button', { name: '저장' }).click();
+    await expect.poll(getSaved).toBeTruthy();
+    expect(getSaved()).toMatchObject({
+      sections: [
+        { key: 'grp1', children: [{ key: 'child1' }, { key: 'child2' }] },
+        { key: 'grp2', children: [{ key: 'ochild' }] },
+      ],
+    });
+    expect(getSaved()?.sections).toHaveLength(2);
+  });
+
+  test('ST-DND-WD1262b: 대조 — 다른 그룹의 자식을 메인 그룹 자식 위로 끌면 메인 그룹 안으로 들어간다', async ({ authenticatedPage: page }) => {
+    await openGroupTemplate(page);
+    const getSaved = await capturePut(page);
+
+    await dragOnto(page, '다른 자식', '자식 1');
+    await expect(page.getByTestId('section-tree-item')).toHaveCount(5);
+
+    await page.getByRole('button', { name: '저장' }).click();
+    await expect.poll(getSaved).toBeTruthy();
+    expect(getSaved()?.sections.map((s) => s.key)).toEqual(['grp1', 'grp2']);
+    expect(getSaved()?.sections[0].children?.map((c) => c.key).sort()).toEqual(['child1', 'child2', 'ochild']);
+    expect(getSaved()?.sections[1].children ?? []).toHaveLength(0);
+  });
+});

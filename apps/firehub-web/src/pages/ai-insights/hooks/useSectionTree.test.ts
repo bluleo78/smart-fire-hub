@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { TemplateSection } from '@/api/proactive';
 
 import type { FlatItem } from './useSectionTree';
-import { getAtPath, moveSectionInTree, removeAtPath } from './useSectionTree';
+import { getAtPath, keepsSameSections, moveSectionInTree, removeAtPath } from './useSectionTree';
 
 /**
  * 인덱스 경로 기반 삭제 회귀 테스트 (#361)
@@ -213,5 +213,38 @@ describe('moveSectionInTree — 중복 key', () => {
     expect(move(t, [0], [2])[2]).toBe(target);
     expect(move(t, [0], [1, 0])[0].children![1]).toBe(target);
     expect(move(t, [0], [1])[0].children![1]).toBe(target);
+  });
+});
+
+/** 자기 하위로 끌어 놓기·섹션 손실 안전장치 (WD-1262) */
+describe('moveSectionInTree — 자기 하위·섹션 손실 (WD-1262)', () => {
+  it('펼친 그룹을 자기 자식 위로 놓으면 트리가 그대로다', () => {
+    const t = [mk('G', 'group', [mk('g1'), mk('g2')]), mk('B')];
+    expect(move(t, [0], [0, 1])).toBe(t);
+  });
+  it('그룹을 손자 위로 놓아도 그대로다', () => {
+    const t = [mk('G', 'group', [mk('H', 'group', [mk('h1')]), mk('g2')]), mk('B')];
+    expect(move(t, [0], [0, 0, 0])).toBe(t);
+  });
+  it('낡은 flatItems 로 삽입처(부모)를 못 찾아 섹션이 사라질 이동은 원본을 돌려준다', () => {
+    const t = [mk('G', 'group', [mk('g1')]), mk('B')];
+    // 트리에 없는 부모 [5] 아래의 z 를 가리키는 낡은 항목
+    const stale: FlatItem[] = [...flatten(t), { section: mk('z'), depth: 1, parentKey: 'Q', path: [5, 0] }];
+    expect(moveSectionInTree(t, [1], [5, 0], stale)).toBe(t);
+  });
+});
+
+describe('keepsSameSections', () => {
+  it('자리만 바뀌면 true', () => {
+    expect(keepsSameSections([mk('a'), mk('G', 'group', [mk('b')])], [mk('G', 'group', [mk('b'), mk('a')])])).toBe(true);
+  });
+  it('하나가 사라지면 false', () => {
+    expect(keepsSameSections([mk('a'), mk('b')], [mk('a')])).toBe(false);
+  });
+  it('수는 같아도 하나를 잃고 하나가 중복되면 false', () => {
+    expect(keepsSameSections([mk('a'), mk('b')], [mk('a'), mk('a')])).toBe(false);
+  });
+  it('같은 key 가 여럿이어도 개수가 같으면 true', () => {
+    expect(keepsSameSections([mk('dup'), mk('dup'), mk('c')], [mk('c'), mk('dup'), mk('dup')])).toBe(true);
   });
 });

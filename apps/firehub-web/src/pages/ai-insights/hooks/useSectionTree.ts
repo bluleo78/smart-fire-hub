@@ -259,13 +259,39 @@ export function shiftPathAfterRemoval(path: number[], removed: number[]): number
 }
 
 /**
+ * 이동 전후 트리가 같은 섹션들을 담고 있는지 — 섹션 key 의 다중집합(같은 key 의 개수까지)을 비교한다.
+ * 이동은 섹션 자리만 바꾸므로 다중집합이 달라졌다면(삽입처를 못 찾아 사라짐, 하나를 잃고 하나가 중복됨 등)
+ * 저장 시 데이터 손실이다 (WD-1262).
+ */
+export function keepsSameSections(before: TemplateSection[], after: TemplateSection[]): boolean {
+  const a = flattenSections(before).map((s) => s.key).sort();
+  const b = flattenSections(after).map((s) => s.key).sort();
+  return a.length === b.length && a.every((k, i) => k === b[i]);
+}
+
+/**
+ * 섹션을 트리 내에서 이동한다 — 실제 이동은 applyMove, 여기서는 섹션 손실 안전장치를 건다.
+ * 이동 뒤 섹션 구성이 달라졌으면(낡은 flatItems 로 삽입처를 못 찾는 등) 원본을 그대로 돌려준다 (WD-1262).
+ */
+export function moveSectionInTree(
+  sections: TemplateSection[],
+  activePath: number[],
+  overPath: number[],
+  flatItems: FlatItem[],
+): TemplateSection[] {
+  const moved = applyMove(sections, activePath, overPath, flatItems);
+  if (moved === sections) return sections;
+  return keepsSameSections(sections, moved) ? moved : sections;
+}
+
+/**
  * 섹션을 트리 내에서 이동한다. active·over 모두 행 path 로 가리켜 key 가 같은 섹션이 있어도 정확히 그 행만 옮긴다(WD-1263).
  * - 그룹 위에 드롭(active 가 그룹이 아닐 때): 해당 그룹의 children 마지막에 추가
  * - 같은 부모 내: dnd-kit arrayMove 의미 — 아래로 끌면 over 뒤, 위로 끌면 over 앞 (WD-1257/1258)
  * - 다른 부모로: 펼친 순서에서 아래로 끌면 over 뒤, 위로 끌면 over 앞에 삽입
  * 옮기는 섹션은 복사하지 않고 같은 객체를 쓴다(행 id 유지).
  */
-export function moveSectionInTree(
+function applyMove(
   sections: TemplateSection[],
   activePath: number[],
   overPath: number[],
