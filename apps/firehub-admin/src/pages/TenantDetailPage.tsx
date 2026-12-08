@@ -6,13 +6,11 @@ import { toast } from 'sonner';
 
 import { PLATFORM_ACCOUNTS_KEY } from '@/api/accounts';
 import { TENANT_MEMBERS_KEY, tenantsApi } from '@/api/tenants';
-import { AccountDisabledBadge } from '@/components/AccountDisabledBadge';
-import { MembershipRoleBadge } from '@/components/MembershipRoleBadge';
-import { MembershipStatusBadge } from '@/components/MembershipStatusBadge';
 import { PermissionDeniedBanner } from '@/components/PermissionDeniedBanner';
 import { AddTenantMemberDialog } from '@/components/tenant/AddTenantMemberDialog';
 import { AssignTenantOwnerDialog } from '@/components/tenant/AssignTenantOwnerDialog';
 import { TenantDataStoreCard } from '@/components/tenant/TenantDataStoreCard';
+import { TenantMemberRows } from '@/components/tenant/TenantMemberRows';
 import { TenantVectorStoreCard } from '@/components/tenant/TenantVectorStoreCard';
 import { TenantStatusBadge } from '@/components/TenantStatusBadge';
 import {
@@ -32,7 +30,6 @@ import { Skeleton } from '@/components/ui/skeleton';
 import {
   Table,
   TableBody,
-  TableCell,
   TableHead,
   TableHeader,
   TableRow,
@@ -321,33 +318,12 @@ export default function TenantDetailPage() {
                       // 로딩 중을 "0명"으로 보여주지 않는다 — 위 에러 분기와 같은 이유다.
                       <TableSkeletonRows columns={5} rows={3} />
                     ) : membersQuery.data && membersQuery.data.length > 0 ? (
-                      membersQuery.data.map((m) => (
-                        <TableRow key={m.userId}>
-                          <TableCell title={`userId: ${m.userId}`}>{m.username}</TableCell>
-                          <TableCell>{m.email ?? '-'}</TableCell>
-                          <TableCell>
-                            <MembershipRoleBadge role={m.role} />
-                          </TableCell>
-                          <TableCell>
-                            {/* 멤버십 상태 옆에 전역 계정 비활성을 따로 단다(WD-313) — 비활성 계정이 「활성」 멤버로만 보이면
-                                로그인할 수 없는 사람을 정상 멤버로 오해한다(웹 사용자 관리 WD-3 와 같은 판단). */}
-                            <div className="flex flex-wrap items-center gap-1">
-                              <MembershipStatusBadge status={m.status} />
-                              {m.accountActive === false && <AccountDisabledBadge />}
-                            </div>
-                          </TableCell>
-                          <TableCell className="text-right">
-                            {/* 소유자 본인·정지된 멤버십·비활성 계정은 대상이 아니다(서버도 409 로 거절). 권한(platform:tenant:create)이
-                                없으면 눌러도 403 이라 버튼을 그리지 않는다(멤버 추가와 같은 기준). 확인 창은 누르는 즉시 닫히므로, 요청이 끝나기 전에 같은 지정을
-                                다시 열어 두 번 보내지 못하게 요청 중에는 버튼을 잠근다. 정지된 테넌트는 복구 수단이라 막지 않는다. */}
-                            {hasPermission('platform:tenant:create') && m.role !== 'OWNER' && m.status === 'ACTIVE' && m.accountActive && (
-                              <Button variant="outline" size="sm" disabled={assignOwnerMutation.isPending} onClick={() => setOwnerTarget(m)}>
-                                소유자로 지정
-                              </Button>
-                            )}
-                          </TableCell>
-                        </TableRow>
-                      ))
+                      <TenantMemberRows
+                        members={membersQuery.data}
+                        canAssignOwner={hasPermission('platform:tenant:create')}
+                        assignPending={assignOwnerMutation.isPending}
+                        onAssignOwner={setOwnerTarget}
+                      />
                     ) : (
                       <TableEmptyRow colSpan={5} message="멤버가 없습니다." />
                     )}
