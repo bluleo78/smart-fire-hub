@@ -467,13 +467,66 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
       }).toPass({ timeout: 10000 });
     }
 
-    // 앞쪽 행을 끝까지 옮기면 순서가 바뀌고 저장 본문에도 실린다
+    // 앞쪽 행을 끝까지 옮기면 화면 순서가 바뀐다
     await keyboardMove(page, rowOf(page, '중복 첫째'), 'ArrowDown', 2);
     const items = page.getByTestId('section-tree-item');
     await expect(items.nth(0)).toContainText('중복 둘째');
     await expect(items.nth(1)).toContainText('다른 섹션');
     await expect(items.nth(2)).toContainText('중복 첫째');
     // 저장은 중복 key 검증(#361)이 막으므로 저장 본문은 확인하지 않는다 — 이 화면은 이미 받아 둔 중복 key 데이터를 다루는 경우다
+  });
+
+  /** WD-1263: 둘째 같은 key 행을 한 칸 아래로 옮기면 끌던 그 행이 옮겨진다(key 로 찾아 첫째가 움직이면 안 된다). */
+  test('둘째 같은 key 행을 아래로 한 칸 옮기면 그 행이 옮겨진다 (WD-1263)', async ({ authenticatedPage: page }) => {
+    await setupDuplicateKeySections(page);
+    await openEditMode(page);
+
+    await keyboardMove(page, rowOf(page, '중복 둘째'), 'ArrowDown', 1);
+
+    const items = page.getByTestId('section-tree-item');
+    await expect(items.nth(0)).toContainText('중복 첫째');
+    await expect(items.nth(1)).toContainText('다른 섹션');
+    await expect(items.nth(2)).toContainText('중복 둘째');
+    // 옮긴 행에 포커스가 남는다(행 id 가 key 가 아니라 섹션을 따라간다)
+    await expect(rowOf(page, '중복 둘째')).toBeFocused();
+  });
+
+  /** WD-1263: 같은 key 두 행의 순서 바꾸기 — 예전엔 key 가 같아 옮길 곳이 달라지지 않는다고 보고 무시했다. */
+  test('같은 key 두 행의 순서를 바꾼다 (WD-1263)', async ({ authenticatedPage: page }) => {
+    await setupDuplicateKeySections(page);
+    await openEditMode(page);
+
+    await keyboardMove(page, rowOf(page, '중복 둘째'), 'ArrowUp', 1);
+
+    const items = page.getByTestId('section-tree-item');
+    await expect(items.nth(0)).toContainText('중복 둘째');
+    await expect(items.nth(1)).toContainText('중복 첫째');
+    await expect(items.nth(2)).toContainText('다른 섹션');
+    await expect(rowOf(page, '중복 둘째')).toBeFocused();
+  });
+
+  /** WD-1263: 같은 key 행을 그룹 위에 놓아도 섹션이 사라지지 않는다. */
+  test('같은 key 행을 그룹 위에 놓아도 행이 사라지지 않는다 (WD-1263)', async ({ authenticatedPage: page }) => {
+    await setupTemplate(page, {
+      builtin: false,
+      sections: [
+        createTemplateSection({ key: 'dup', type: 'text', label: '중복 첫째' }),
+        createTemplateSection({ key: 'dup', type: 'text', label: '중복 둘째' }),
+        createTemplateSection({ key: 'grp', type: 'group', label: '그룹', children: [] }),
+      ],
+    });
+    await openEditMode(page);
+
+    await keyboardMove(page, rowOf(page, '중복 둘째'), 'ArrowDown', 1);
+
+    const items = page.getByTestId('section-tree-item');
+    await expect(items).toHaveCount(3);
+    await expect(rowOf(page, '중복 첫째')).toHaveCount(1);
+    await expect(rowOf(page, '중복 둘째')).toHaveCount(1);
+    // 그룹 안으로 들어가 화면 순서는 [중복 첫째, 그룹, 중복 둘째(그룹 자식)]
+    await expect(items.nth(0)).toContainText('중복 첫째');
+    await expect(items.nth(1)).toContainText('그룹');
+    await expect(items.nth(2)).toContainText('중복 둘째');
   });
 });
 

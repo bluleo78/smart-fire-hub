@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { TemplateSection } from '@/api/proactive';
 
 import type { FlatItem } from './useSectionTree';
-import { getAtPath, moveSectionInTree, removeAtPath, reorderInArray } from './useSectionTree';
+import { getAtPath, moveSectionInTree, removeAtPath } from './useSectionTree';
 
 /**
  * 인덱스 경로 기반 삭제 회귀 테스트 (#361)
@@ -77,87 +77,141 @@ describe('getAtPath', () => {
 });
 
 /**
- * 같은 부모 안 순서 변경 회귀 테스트 (WD-1257)
+ * path 기반 이동 회귀 테스트 (WD-1257, WD-1258, WD-1263)
  *
- * 과거 구현은 active 를 먼저 빼고 over 앞에 끼워 넣어서, 아래로 끌면 제자리로 돌아왔다.
- * dnd-kit arrayMove 의미(아래로 끌면 over 뒤, 위로 끌면 over 앞)를 고정한다.
+ * 이동 대상을 섹션 key 가 아니라 행 path 로 찾으므로, key 가 같은 섹션이 있어도
+ * 끌던 그 행이 옮겨지고 섹션이 사라지지 않아야 한다.
+ * 같은 부모 안에서는 dnd-kit arrayMove 의미(아래로 끌면 over 뒤, 위로 끌면 over 앞)를 따른다.
  */
-describe('reorderInArray', () => {
-  const sec = (key: string) => ({ key, type: 'text', label: key }) as TemplateSection;
-  const keys = (items: TemplateSection[]) => items.map((s) => s.key);
+const mk = (key: string, type = 'text', children?: TemplateSection[], label = key) =>
+  ({ key, type, label, ...(children ? { children } : {}) }) as TemplateSection;
 
+/** 접힘 없이 펼친 순서의 FlatItem 목록을 만든다 */
+function flatten(sections: TemplateSection[]): FlatItem[] {
+  const out: FlatItem[] = [];
+  const walk = (items: TemplateSection[], depth: number, parentKey: string | null, base: number[]) => {
+    items.forEach((s, i) => {
+      const path = [...base, i];
+      out.push({ section: s, depth, parentKey, path });
+      if (s.type === 'group' && s.children) walk(s.children, depth + 1, s.key, path);
+    });
+  };
+  walk(sections, 0, null, []);
+  return out;
+}
+const move = (t: TemplateSection[], a: number[], o: number[]) =>
+  moveSectionInTree(t, a, o, flatten(t));
+const keys = (items: TemplateSection[]) => items.map((s) => s.key);
+const labels = (items: TemplateSection[]) => items.map((s) => s.label);
+const countAll = (items: TemplateSection[]): number =>
+  items.reduce((n, s) => n + 1 + countAll(s.children ?? []), 0);
+
+describe('moveSectionInTree — 같은 부모 안 순서 변경', () => {
   it('[a,b] 에서 a 를 b 로 끌면 [b,a] 가 된다', () => {
-    expect(keys(reorderInArray([sec('a'), sec('b')], 'a', 'b'))).toEqual(['b', 'a']);
+    expect(keys(move([mk('a'), mk('b')], [0], [1]))).toEqual(['b', 'a']);
   });
-
   it('[a,b,c] 에서 a 를 c 로 끌면 [b,c,a] 가 된다 (아래로)', () => {
-    expect(keys(reorderInArray([sec('a'), sec('b'), sec('c')], 'a', 'c'))).toEqual(['b', 'c', 'a']);
+    expect(keys(move([mk('a'), mk('b'), mk('c')], [0], [2]))).toEqual(['b', 'c', 'a']);
   });
-
   it('[a,b,c] 에서 c 를 a 로 끌면 [c,a,b] 가 된다 (위로)', () => {
-    expect(keys(reorderInArray([sec('a'), sec('b'), sec('c')], 'c', 'a'))).toEqual(['c', 'a', 'b']);
+    expect(keys(move([mk('a'), mk('b'), mk('c')], [2], [0]))).toEqual(['c', 'a', 'b']);
   });
-
   it('[a,b,c] 에서 b 를 a 로 끌면 [b,a,c] 가 된다', () => {
-    expect(keys(reorderInArray([sec('a'), sec('b'), sec('c')], 'b', 'a'))).toEqual(['b', 'a', 'c']);
+    expect(keys(move([mk('a'), mk('b'), mk('c')], [1], [0]))).toEqual(['b', 'a', 'c']);
   });
-
-  it('없는 id 면 순서를 바꾸지 않는다', () => {
-    const items = [sec('a'), sec('b')];
-    expect(keys(reorderInArray(items, 'x', 'b'))).toEqual(['a', 'b']);
-    expect(keys(reorderInArray(items, 'a', 'x'))).toEqual(['a', 'b']);
+  it('없는 path 면 순서를 바꾸지 않는다', () => {
+    const t = [mk('a'), mk('b')];
+    expect(move(t, [5], [1])).toBe(t);
+    expect(move(t, [0], [5])).toBe(t);
   });
-
+  it('같은 path 면 그대로 반환한다', () => {
+    const t = [mk('a'), mk('b')];
+    expect(move(t, [1], [1])).toBe(t);
+  });
   it('원본 배열을 변경하지 않는다', () => {
-    const items = [sec('a'), sec('b'), sec('c')];
-    reorderInArray(items, 'a', 'c');
-    expect(keys(items)).toEqual(['a', 'b', 'c']);
+    const t = [mk('a'), mk('b'), mk('c')];
+    move(t, [0], [2]);
+    expect(keys(t)).toEqual(['a', 'b', 'c']);
+  });
+  it('그룹 안 형제도 그 그룹 안에서 순서가 바뀐다', () => {
+    const t = [mk('G', 'group', [mk('x'), mk('y')])];
+    expect(keys(move(t, [0, 0], [0, 1])[0].children!)).toEqual(['y', 'x']);
+  });
+  it('그룹을 자기 하위로 옮기려 하면 그대로 반환한다', () => {
+    const t = [mk('G', 'group', [mk('x', 'group', [])])];
+    expect(move(t, [0], [0, 0])).toBe(t);
   });
 });
 
 /** 다른 부모 간 이동 — dnd-kit 미리보기와 같은 자리에 놓이는지 검증 (WD-1257) */
 describe('moveSectionInTree — 다른 부모 간 이동', () => {
-  const mk = (key: string, type = 'text', children?: TemplateSection[]) =>
-    ({ key, type, label: key, ...(children ? { children } : {}) }) as TemplateSection;
   const tree = (): TemplateSection[] => [
     mk('A'),
     mk('G', 'group', [mk('g1'), mk('g2')]),
     mk('B'),
   ];
-  /** 펼친 순서 [A, G, g1, g2, B] */
-  const flat = (t: TemplateSection[]): FlatItem[] => {
-    const [a, g, b] = t;
-    const [g1, g2] = g.children!;
-    return [
-      { section: a, depth: 0, parentKey: null, path: [0] },
-      { section: g, depth: 0, parentKey: null, path: [1] },
-      { section: g1, depth: 1, parentKey: 'G', path: [1, 0] },
-      { section: g2, depth: 1, parentKey: 'G', path: [1, 1] },
-      { section: b, depth: 0, parentKey: null, path: [2] },
-    ];
-  };
-  const run = (active: string, over: string) => {
-    const t = tree();
-    const moved = moveSectionInTree(t, active, over, flat(t));
+  const run = (a: number[], o: number[]) => {
+    const moved = move(tree(), a, o);
     return {
-      root: moved.map((s) => s.key),
-      children: moved.find((s) => s.key === 'G')!.children!.map((s) => s.key),
+      root: keys(moved),
+      children: keys(moved.find((s) => s.key === 'G')!.children!),
     };
   };
 
   it('A → g1 (아래로): g1 뒤에 들어간다', () => {
-    expect(run('A', 'g1')).toEqual({ root: ['G', 'B'], children: ['g1', 'A', 'g2'] });
+    expect(run([0], [1, 0])).toEqual({ root: ['G', 'B'], children: ['g1', 'A', 'g2'] });
   });
   it('B → g2 (위로): g2 앞에 들어간다', () => {
-    expect(run('B', 'g2')).toEqual({ root: ['A', 'G'], children: ['g1', 'B', 'g2'] });
+    expect(run([2], [1, 1])).toEqual({ root: ['A', 'G'], children: ['g1', 'B', 'g2'] });
   });
   it('g1 → B (아래로, 그룹 밖): B 뒤에 들어간다', () => {
-    expect(run('g1', 'B')).toEqual({ root: ['A', 'G', 'B', 'g1'], children: ['g2'] });
+    expect(run([1, 0], [2])).toEqual({ root: ['A', 'G', 'B', 'g1'], children: ['g2'] });
   });
   it('g2 → A (위로, 그룹 밖): A 앞에 들어간다', () => {
-    expect(run('g2', 'A')).toEqual({ root: ['g2', 'A', 'G', 'B'], children: ['g1'] });
+    expect(run([1, 1], [0])).toEqual({ root: ['g2', 'A', 'G', 'B'], children: ['g1'] });
   });
   it('A → G (그룹 위 드롭): 그룹 children 끝에 추가된다', () => {
-    expect(run('A', 'G')).toEqual({ root: ['G', 'B'], children: ['g1', 'g2', 'A'] });
+    expect(run([0], [1])).toEqual({ root: ['G', 'B'], children: ['g1', 'g2', 'A'] });
+  });
+});
+
+/** key 가 같은 섹션이 있어도 끌던 그 행이 옮겨지고 섹션이 사라지지 않는다 (WD-1263) */
+describe('moveSectionInTree — 중복 key', () => {
+  it('둘째 dup 을 s3 로 옮기면 [첫째, s3, 둘째] 가 된다', () => {
+    const t = [mk('dup', 'text', undefined, '첫째'), mk('dup', 'text', undefined, '둘째'), mk('s3')];
+    expect(labels(move(t, [1], [2]))).toEqual(['첫째', 's3', '둘째']);
+  });
+  it('같은 key 두 형제를 바꾼다: [dupA, dupB] 에서 dupB → dupA 면 [dupB, dupA]', () => {
+    const t = [mk('dup', 'text', undefined, 'dupA'), mk('dup', 'text', undefined, 'dupB')];
+    expect(labels(move(t, [1], [0]))).toEqual(['dupB', 'dupA']);
+  });
+  it('같은 key 섹션을 그룹 위에 놓으면 섹션 수 3 이고 children 이 [자식 dup, 최상위 dup]', () => {
+    const t = [
+      mk('dup', 'text', undefined, '최상위 dup'),
+      mk('G', 'group', [mk('dup', 'text', undefined, '자식 dup')]),
+    ];
+    const moved = move(t, [0], [1]);
+    expect(countAll(moved)).toBe(3);
+    expect(labels(moved[0].children!)).toEqual(['자식 dup', '최상위 dup']);
+  });
+  it('같은 key 섹션을 다른 부모의 형제 앞/뒤로 옮겨도 전체 섹션 수가 유지된다', () => {
+    const mkTree = () => [
+      mk('dup', 'text', undefined, '최상위 dup'),
+      mk('G', 'group', [mk('dup', 'text', undefined, '자식 dup'), mk('x')]),
+    ];
+    // 아래로: 자식 dup 앞 형제 x 뒤로 / 위로: 자식 dup 앞으로
+    const down = move(mkTree(), [0], [1, 1]);
+    expect(countAll(down)).toBe(4);
+    expect(labels(down[0].children!)).toEqual(['자식 dup', 'x', '최상위 dup']);
+    const up = move(mkTree(), [1, 0], [0]);
+    expect(countAll(up)).toBe(4);
+    expect(labels(up)).toEqual(['자식 dup', '최상위 dup', 'G']);
+  });
+  it('옮긴 섹션은 복사하지 않고 같은 객체를 쓴다 (행 id 유지)', () => {
+    const t = [mk('a'), mk('G', 'group', [mk('g1')]), mk('b')];
+    const target = t[0];
+    expect(move(t, [0], [2])[2]).toBe(target);
+    expect(move(t, [0], [1, 0])[0].children![1]).toBe(target);
+    expect(move(t, [0], [1])[0].children![1]).toBe(target);
   });
 });
