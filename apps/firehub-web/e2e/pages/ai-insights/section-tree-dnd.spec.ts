@@ -228,3 +228,73 @@ test.describe('useSectionTree — divider / 중첩 섹션 추가', () => {
     await expect(page.getByText('그룹A 자식').first()).toBeVisible();
   });
 });
+
+/**
+ * 같은 부모 안에서 섹션을 실제 포인터로 끌어 순서를 바꾸는 E2E (WD-1257).
+ * 아래로 끌면 제자리로 되돌아가던 결함을 막기 위해, 가짜 이벤트가 아닌 mouse down/move/up 으로 검증한다.
+ */
+test.describe('섹션 트리 — 포인터 드래그 순서 변경 (WD-1257)', () => {
+  /** 템플릿을 열고 편집 모드로 들어간다. */
+  async function openEditor(page: Page, labels: string[]) {
+    await setupTemplate(page, {
+      sections: labels.map((label, i) =>
+        createTemplateSection({ key: `s${i}`, type: 'text', label }),
+      ),
+    });
+    await page.goto('/ai-insights/templates/20');
+    await expect(page.getByRole('heading', { name: '드래그 테스트 템플릿' })).toBeVisible({ timeout: 10000 });
+    await page.getByRole('button', { name: '편집' }).click();
+    await expect(page.getByTestId('section-tree-item')).toHaveCount(labels.length);
+  }
+
+  /** 트리 항목의 라벨을 화면 순서대로 읽는다 (라벨 span 의 testid). */
+  async function readOrder(page: Page) {
+    return page.getByTestId('section-tree-item').getByTestId('section-tree-label').allInnerTexts();
+  }
+
+  /**
+   * from 항목의 손잡이를 잡아 to 항목 높이의 75% 지점까지 끌어 놓는다.
+   * PointerSensor 는 5px 넘게 움직여야 시작되므로 여러 단계로 나눠 이동한다.
+   */
+  async function dragItem(page: Page, from: number, to: number) {
+    const items = page.getByTestId('section-tree-item');
+    await items.nth(from).hover();
+    const handle = items.nth(from).getByTestId('section-tree-handle');
+    const hb = await handle.boundingBox();
+    const tb = await items.nth(to).boundingBox();
+    if (!hb || !tb) throw new Error('드래그 대상 좌표를 구하지 못했다');
+    const sx = hb.x + hb.width / 2;
+    const sy = hb.y + hb.height / 2;
+    // 위로 끌 때는 대상 높이의 25%, 아래로 끌 때는 75% 지점까지 이동
+    const ty = tb.y + tb.height * (to > from ? 0.75 : 0.25);
+    await page.mouse.move(sx, sy);
+    await page.mouse.down();
+    await page.mouse.move(sx, ty, { steps: 12 });
+    await page.mouse.up();
+  }
+
+  test('ST-DND-06: 위 섹션을 아래로 끌면 순서가 바뀐다 (WD-1257)', async ({ authenticatedPage: page }) => {
+    await openEditor(page, ['첫째', '둘째']);
+    expect(await readOrder(page)).toEqual(['첫째', '둘째']);
+
+    await dragItem(page, 0, 1);
+
+    await expect.poll(() => readOrder(page)).toEqual(['둘째', '첫째']);
+
+    // 저장 → PUT 본문의 sections 키 순서가 끈 뒤 순서인지 검증 (API payload)
+    const putReq = page.waitForRequest(
+      (req) => req.method() === 'PUT' && new URL(req.url()).pathname === '/api/v1/proactive/templates/20',
+    );
+    await page.getByRole('button', { name: '저장', exact: true }).click();
+    const body = (await putReq).postDataJSON() as { sections: { key: string }[] };
+    expect(body.sections.map((s) => s.key)).toEqual(['s1', 's0']);
+  });
+
+  test('ST-DND-07: 아래 섹션을 위로 끌면 순서가 바뀐다 (WD-1257)', async ({ authenticatedPage: page }) => {
+    await openEditor(page, ['첫째', '둘째']);
+
+    await dragItem(page, 1, 0);
+
+    await expect.poll(() => readOrder(page)).toEqual(['둘째', '첫째']);
+  });
+});

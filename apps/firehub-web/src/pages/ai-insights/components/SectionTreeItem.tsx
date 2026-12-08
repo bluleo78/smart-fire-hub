@@ -79,6 +79,7 @@ export function SectionTreeItem({
       {/* 끌기 손잡이 — 마우스를 올리거나 키보드 포커스가 오면 보인다(WD-412) */}
       <span
         className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-grab active:cursor-grabbing"
+        data-testid="section-tree-handle"
         {...listeners}
       >
         <GripVertical className="h-4 w-4 text-muted-foreground" />
@@ -103,7 +104,7 @@ export function SectionTreeItem({
 
       {/* Icon + Label */}
       <SectionTypeIcon def={def} />
-      <span className={cn('flex-1 truncate', isGroup && 'font-medium')}>
+      <span className={cn('flex-1 truncate', isGroup && 'font-medium')} data-testid="section-tree-label">
         {section.label}
       </span>
 

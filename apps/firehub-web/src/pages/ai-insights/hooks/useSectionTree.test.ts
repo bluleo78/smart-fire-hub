@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import type { TemplateSection } from '@/api/proactive';
 
-import { getAtPath, removeAtPath } from './useSectionTree';
+import type { FlatItem } from './useSectionTree';
+import { getAtPath, moveSectionInTree, removeAtPath, reorderInArray } from './useSectionTree';
 
 /**
  * 인덱스 경로 기반 삭제 회귀 테스트 (#361)
@@ -72,5 +73,91 @@ describe('getAtPath', () => {
     expect(getAtPath(tree, [])).toBeNull();
     expect(getAtPath(tree, [9])).toBeNull();
     expect(getAtPath(tree, [0, 0])).toBeNull();
+  });
+});
+
+/**
+ * 같은 부모 안 순서 변경 회귀 테스트 (WD-1257)
+ *
+ * 과거 구현은 active 를 먼저 빼고 over 앞에 끼워 넣어서, 아래로 끌면 제자리로 돌아왔다.
+ * dnd-kit arrayMove 의미(아래로 끌면 over 뒤, 위로 끌면 over 앞)를 고정한다.
+ */
+describe('reorderInArray', () => {
+  const sec = (key: string) => ({ key, type: 'text', label: key }) as TemplateSection;
+  const keys = (items: TemplateSection[]) => items.map((s) => s.key);
+
+  it('[a,b] 에서 a 를 b 로 끌면 [b,a] 가 된다', () => {
+    expect(keys(reorderInArray([sec('a'), sec('b')], 'a', 'b'))).toEqual(['b', 'a']);
+  });
+
+  it('[a,b,c] 에서 a 를 c 로 끌면 [b,c,a] 가 된다 (아래로)', () => {
+    expect(keys(reorderInArray([sec('a'), sec('b'), sec('c')], 'a', 'c'))).toEqual(['b', 'c', 'a']);
+  });
+
+  it('[a,b,c] 에서 c 를 a 로 끌면 [c,a,b] 가 된다 (위로)', () => {
+    expect(keys(reorderInArray([sec('a'), sec('b'), sec('c')], 'c', 'a'))).toEqual(['c', 'a', 'b']);
+  });
+
+  it('[a,b,c] 에서 b 를 a 로 끌면 [b,a,c] 가 된다', () => {
+    expect(keys(reorderInArray([sec('a'), sec('b'), sec('c')], 'b', 'a'))).toEqual(['b', 'a', 'c']);
+  });
+
+  it('없는 id 면 순서를 바꾸지 않는다', () => {
+    const items = [sec('a'), sec('b')];
+    expect(keys(reorderInArray(items, 'x', 'b'))).toEqual(['a', 'b']);
+    expect(keys(reorderInArray(items, 'a', 'x'))).toEqual(['a', 'b']);
+  });
+
+  it('원본 배열을 변경하지 않는다', () => {
+    const items = [sec('a'), sec('b'), sec('c')];
+    reorderInArray(items, 'a', 'c');
+    expect(keys(items)).toEqual(['a', 'b', 'c']);
+  });
+});
+
+/** 다른 부모 간 이동 — dnd-kit 미리보기와 같은 자리에 놓이는지 검증 (WD-1257) */
+describe('moveSectionInTree — 다른 부모 간 이동', () => {
+  const mk = (key: string, type = 'text', children?: TemplateSection[]) =>
+    ({ key, type, label: key, ...(children ? { children } : {}) }) as TemplateSection;
+  const tree = (): TemplateSection[] => [
+    mk('A'),
+    mk('G', 'group', [mk('g1'), mk('g2')]),
+    mk('B'),
+  ];
+  /** 펼친 순서 [A, G, g1, g2, B] */
+  const flat = (t: TemplateSection[]): FlatItem[] => {
+    const [a, g, b] = t;
+    const [g1, g2] = g.children!;
+    return [
+      { section: a, depth: 0, parentKey: null, path: [0] },
+      { section: g, depth: 0, parentKey: null, path: [1] },
+      { section: g1, depth: 1, parentKey: 'G', path: [1, 0] },
+      { section: g2, depth: 1, parentKey: 'G', path: [1, 1] },
+      { section: b, depth: 0, parentKey: null, path: [2] },
+    ];
+  };
+  const run = (active: string, over: string) => {
+    const t = tree();
+    const moved = moveSectionInTree(t, active, over, flat(t));
+    return {
+      root: moved.map((s) => s.key),
+      children: moved.find((s) => s.key === 'G')!.children!.map((s) => s.key),
+    };
+  };
+
+  it('A → g1 (아래로): g1 뒤에 들어간다', () => {
+    expect(run('A', 'g1')).toEqual({ root: ['G', 'B'], children: ['g1', 'A', 'g2'] });
+  });
+  it('B → g2 (위로): g2 앞에 들어간다', () => {
+    expect(run('B', 'g2')).toEqual({ root: ['A', 'G'], children: ['g1', 'B', 'g2'] });
+  });
+  it('g1 → B (아래로, 그룹 밖): B 뒤에 들어간다', () => {
+    expect(run('g1', 'B')).toEqual({ root: ['A', 'G', 'B', 'g1'], children: ['g2'] });
+  });
+  it('g2 → A (위로, 그룹 밖): A 앞에 들어간다', () => {
+    expect(run('g2', 'A')).toEqual({ root: ['g2', 'A', 'G', 'B'], children: ['g1'] });
+  });
+  it('A → G (그룹 위 드롭): 그룹 children 끝에 추가된다', () => {
+    expect(run('A', 'G')).toEqual({ root: ['G', 'B'], children: ['g1', 'g2', 'A'] });
   });
 });

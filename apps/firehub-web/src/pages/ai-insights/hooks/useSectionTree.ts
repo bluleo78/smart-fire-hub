@@ -1,3 +1,4 @@
+import { arrayMove } from '@dnd-kit/sortable';
 import { useCallback, useMemo,useState } from 'react';
 import { toast } from 'sonner';
 
@@ -223,18 +224,20 @@ function updateInTree(
 /**
  * 섹션을 트리 내에서 이동한다.
  * - 같은 부모 내: 순서 변경
- * - 다른 부모로: 원래 위치에서 제거 → 대상 위치에 삽입
+ * - 다른 부모로: 원래 위치에서 제거 → 대상의 뒤(아래로 끌 때) 또는 앞(위로 끌 때)에 삽입
  * - 그룹 위에 드롭: 해당 그룹의 children 마지막에 추가
  */
-function moveSectionInTree(
+export function moveSectionInTree(
   sections: TemplateSection[],
   activeId: string,
   overId: string,
   flatItems: FlatItem[],
 ): TemplateSection[] {
-  const activeFlat = flatItems.find((f) => f.section.key === activeId);
-  const overFlat = flatItems.find((f) => f.section.key === overId);
-  if (!activeFlat || !overFlat) return sections;
+  const activeIdx = flatItems.findIndex((f) => f.section.key === activeId);
+  const overIdx = flatItems.findIndex((f) => f.section.key === overId);
+  if (activeIdx === -1 || overIdx === -1) return sections;
+  const activeFlat = flatItems[activeIdx];
+  const overFlat = flatItems[overIdx];
 
   const activeSection = activeFlat.section;
   const activeParent = activeFlat.parentKey;
@@ -256,25 +259,27 @@ function moveSectionInTree(
   }
 
   // 다른 부모 간 이동
+  // WD-1257: dnd-kit 미리보기와 같은 자리에 놓는다 — 펼친 순서에서 아래로 끌면 over 뒤, 위로 끌면 over 앞.
+  const position: InsertPosition = activeIdx < overIdx ? 'after' : 'before';
   const withoutActive = removeFromTree(sections, activeId);
   if (overParent === null) {
-    return insertBeforeInArray(withoutActive, overId, activeSection);
+    return insertNextToInArray(withoutActive, overId, activeSection, position);
   } else {
-    return insertBeforeInParent(withoutActive, overParent, overId, activeSection);
+    return insertNextToInParent(withoutActive, overParent, overId, activeSection, position);
   }
 }
 
-/** 배열 내에서 activeId를 overId 앞으로 이동 */
-function reorderInArray(items: TemplateSection[], activeId: string, overId: string): TemplateSection[] {
+/**
+ * 배열 내에서 activeId 를 overId 가 있던 자리로 옮긴다 (dnd-kit arrayMove 의미).
+ * 아래로 끌면 over 뒤, 위로 끌면 over 앞에 놓인다.
+ * WD-1257: 기존엔 active 를 뺀 뒤 over 앞에 끼워 아래로 끌면 제자리로 돌아갔다.
+ */
+export function reorderInArray(items: TemplateSection[], activeId: string, overId: string): TemplateSection[] {
   const activeIdx = items.findIndex((s) => s.key === activeId);
   const overIdx = items.findIndex((s) => s.key === overId);
   if (activeIdx === -1 || overIdx === -1) return items;
 
-  const result = [...items];
-  const [moved] = result.splice(activeIdx, 1);
-  const newOverIdx = result.findIndex((s) => s.key === overId);
-  result.splice(newOverIdx, 0, moved);
-  return result;
+  return arrayMove(items, activeIdx, overIdx);
 }
 
 /** 특정 부모 그룹의 children 내에서 순서 변경 */
@@ -295,35 +300,41 @@ function reorderInParent(
   });
 }
 
-/** 배열에서 overId 앞에 section 삽입 */
-function insertBeforeInArray(
+/** 다른 부모로 옮길 때 over 기준으로 넣을 자리 */
+type InsertPosition = 'before' | 'after';
+
+/** 배열에서 overId 의 앞(before) 또는 뒤(after)에 section 삽입 */
+function insertNextToInArray(
   items: TemplateSection[],
   overId: string,
   section: TemplateSection,
+  position: InsertPosition,
 ): TemplateSection[] {
   const result: TemplateSection[] = [];
   for (const item of items) {
-    if (item.key === overId) result.push(section);
+    if (item.key === overId && position === 'before') result.push(section);
     result.push(item);
+    if (item.key === overId && position === 'after') result.push(section);
   }
   // overId를 찾지 못한 경우 마지막에 추가 (방어 코드)
   if (!result.some((s) => s.key === section.key)) result.push(section);
   return result;
 }
 
-/** 특정 부모 그룹의 children에서 overId 앞에 section 삽입 */
-function insertBeforeInParent(
+/** 특정 부모 그룹의 children에서 overId 의 앞/뒤에 section 삽입 */
+function insertNextToInParent(
   sections: TemplateSection[],
   parentKey: string,
   overId: string,
   section: TemplateSection,
+  position: InsertPosition,
 ): TemplateSection[] {
   return sections.map((s) => {
     if (s.key === parentKey && s.children) {
-      return { ...s, children: insertBeforeInArray(s.children, overId, section) };
+      return { ...s, children: insertNextToInArray(s.children, overId, section, position) };
     }
     if (s.children) {
-      return { ...s, children: insertBeforeInParent(s.children, parentKey, overId, section) };
+      return { ...s, children: insertNextToInParent(s.children, parentKey, overId, section, position) };
     }
     return s;
   });
