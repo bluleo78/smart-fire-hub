@@ -33,6 +33,8 @@ export default function ReportTemplatesTab() {
 
   const builtins = templates.filter((t) => t.builtin);
   const customs = templates.filter((t) => !t.builtin);
+  // 커스텀 0건 여부 — 머리글 CTA 숨김과 빈 상태 카드 분기가 같은 조건을 쓰도록 한 곳에서 정한다(WD-1251)
+  const isCustomEmpty = customs.length === 0;
   // 이름 기준 대소문자 무시 부분 일치 필터링. 검색어가 없으면 전체 표시.
   // (목록 규모가 작아 useMemo 없이 매 렌더 재계산해도 비용이 미미함 — React Compiler와의
   //  수동 메모이제이션 충돌을 피하기 위해 단순 계산으로 유지)
@@ -136,7 +138,8 @@ export default function ReportTemplatesTab() {
             <h2 className="text-xl leading-7 font-semibold">커스텀 템플릿</h2>
             <p className="text-sm text-muted-foreground mt-1">직접 만든 리포트 템플릿입니다.</p>
           </div>
-          {canWrite && (
+          {/* 빈 상태에서는 카드 안 CTA 하나만 둔다 — ProactiveJobListPage 와 같은 규칙(WD-1251) */}
+          {canWrite && !isCustomEmpty && (
             <Button size="sm" onClick={() => navigate('/ai-insights/templates/new')}>
               <Plus className="h-4 w-4" />
               새 템플릿
@@ -149,8 +152,11 @@ export default function ReportTemplatesTab() {
           <ProactiveWriteNotice subject="리포트 양식" testId="templates-readonly-notice" />
         )}
 
-        {customs.length === 0 ? (
-          <div className="rounded-lg border border-dashed flex flex-col items-center justify-center py-12 gap-3 text-center">
+        {isCustomEmpty ? (
+          <div
+            className="rounded-lg border border-dashed flex flex-col items-center justify-center py-12 gap-3 text-center"
+            data-testid="templates-empty"
+          >
             <FileText className="h-10 w-10 text-muted-foreground" />
             <div>
               <p className="text-sm font-medium">커스텀 템플릿 없음</p>
@@ -161,7 +167,7 @@ export default function ReportTemplatesTab() {
             {canWrite && (
               <Button size="sm" variant="outline" onClick={() => navigate('/ai-insights/templates/new')}>
                 <Plus className="h-4 w-4" />
-                첫 템플릿 만들기
+                새 템플릿
               </Button>
             )}
           </div>
