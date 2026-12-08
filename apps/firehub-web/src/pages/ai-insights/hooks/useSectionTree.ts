@@ -1,4 +1,4 @@
-import { useCallback, useMemo,useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import type { SectionType,TemplateSection } from '@/api/proactive';
@@ -27,10 +27,13 @@ export interface FlatItem {
  * 새 트리에 이미 쓰인 id 와 이미 넘겨 준 id 는 다시 주지 않는다.
  */
 function carryOverRowIds(prev: TemplateSection[], next: TemplateSection[]): void {
-  // 새 트리에서 이미 id 를 가진 노드의 id — rowIdOf 는 id 를 새로 만들므로 hasRowId 인 노드만 읽는다
+  // 새 트리에서 쓰일 id — 이미 id 를 가진 노드와, 앞 트리에서 그대로 넘어온(재사용된) 객체의 id.
+  // 재사용 객체는 아직 id 가 없어도 지금 정해 둔다 — 안 그러면 같은 key·type 의 새 객체가 그 객체의 id 를 받아
+  // 두 행이 같은 id 를 갖는다(WD-1265 리뷰 후속, WD-1263 재발). rowIdOf 는 id 를 새로 만들므로 그 밖의 노드는 읽지 않는다.
+  const prevNodes = new Set(flattenSections(prev));
   const used = new Set<string>();
   flattenSections(next).forEach((node) => {
-    if (hasRowId(node)) used.add(rowIdOf(node));
+    if (hasRowId(node) || prevNodes.has(node)) used.add(rowIdOf(node));
   });
   carryLevel(prev, next, used);
   carryByUniqueKey(prev, next, used);
@@ -83,6 +86,14 @@ function findByRowId(items: TemplateSection[], rowId: string): TemplateSection |
   return flattenSections(items).find((s) => rowIdOf(s) === rowId) ?? null;
 }
 
+/** 접힘 집합에서 트리에 남아 있는 행 id 만 남긴다 — 바뀐 것이 없으면 같은 Set 을 돌려 다시 그리지 않는다 */
+function keepIdsIn(ids: Set<string>, items: TemplateSection[]): Set<string> {
+  if (ids.size === 0) return ids;
+  const present = new Set(flattenSections(items).filter(hasRowId).map(rowIdOf));
+  const kept = new Set([...ids].filter((id) => present.has(id)));
+  return kept.size === ids.size ? ids : kept;
+}
+
 /** 노드와 그 하위 중 행 id 가 rowId 인 것이 있는지 */
 function containsRowId(section: TemplateSection, rowId: string): boolean {
   return findByRowId([section], rowId) !== null;
@@ -97,12 +108,24 @@ export function useSectionTree(initialSections: TemplateSection[]) {
   const [selectedRowId, setSelectedRowId] = useState<string | null>(null);
   const [collapsedRowIds, setCollapsedRowIds] = useState<Set<string>>(new Set());
 
-  /** 통째로 바꿔 넣되 앞 트리의 행 id 를 이어받는다 (WD-1265) */
+  // 마지막으로 그려진 트리 — setSections 가 행 id 를 이을 기준. 렌더 때 잡힌 sections 를 쓰면 「다시 불러오기」처럼
+  // await 뒤에 부를 때 가져오기 전의 낡은 트리로 잇게 된다 (리뷰 후속)
+  const latestSections = useRef(sections);
+  useLayoutEffect(() => {
+    latestSections.current = sections;
+  }, [sections]);
+
+  /**
+   * 통째로 바꿔 넣되 앞 트리의 행 id 를 이어받는다 (WD-1265).
+   * 행 id 잇기(WeakMap 쓰기)는 setState updater 안에서 하지 않는다 — updater 는 두 번 돌거나 버려진 렌더의 prev 로
+   * 돌 수 있다(리뷰 후속). 잇기는 같은 입력에 같은 결과라 페이지가 렌더 중에 부르는 경우(StrictMode 두 번 렌더)도 결과가 바뀌지 않는다.
+   * 접힘 집합에서는 새 트리에 없는 id 를 지운다 — 남겨 두면 뒤에 그 id 를 이어받은 그룹이 접힌 채 열린다.
+   */
   const setSections = useCallback((next: TemplateSection[]) => {
-    setSectionsRaw((prev) => {
-      carryOverRowIds(prev, next);
-      return next;
-    });
+    carryOverRowIds(latestSections.current, next);
+    latestSections.current = next;
+    setSectionsRaw(next);
+    setCollapsedRowIds((prev) => keepIdsIn(prev, next));
   }, []);
 
   // 선택은 state setter 를 그대로 쓴다(안정된 참조라 감쌀 필요 없음)
@@ -175,6 +198,8 @@ export function useSectionTree(initialSections: TemplateSection[]) {
       // 삭제 대상이거나 그 하위에 선택 노드가 있었다면 선택 해제 (WD-1265)
       const target = getAtPath(sections, path);
       if (target && selectedRowId && containsRowId(target, selectedRowId)) setSelectedRowId(null);
+      // 지운 행과 그 하위의 id 는 접힘 집합에서도 뺀다 — 지운 뒤 트리에 남은 id 만 남긴다 (리뷰 후속)
+      setCollapsedRowIds((prev) => keepIdsIn(prev, removeAtPath(sections, path)));
       setSectionsRaw((prev) => removeAtPath(prev, path));
     },
     [sections, selectedRowId],
