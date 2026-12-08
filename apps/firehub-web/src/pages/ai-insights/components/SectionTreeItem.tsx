@@ -1,6 +1,7 @@
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { ChevronDown, ChevronRight, GripVertical, Plus,Trash2 } from 'lucide-react';
+import { useId } from 'react';
 
 import type { SectionType,TemplateSection } from '@/api/proactive';
 import { Badge } from '@/components/ui/badge';
@@ -74,18 +75,26 @@ function SectionTreeRow({
   const def = getSectionTypeDef(section.type);
   const isStatic = section.static || section.type === 'divider';
   const isGroup = section.type === 'group';
-  // 보조기기에 알릴 섹션 이름 — 라벨이 비면 「 순서 바꾸기」처럼 대상 없는 이름이 되므로 종류 이름으로 대신한다
-  const accessibleName = section.label || def?.label || section.type;
+  // 보조기기에 알릴 섹션 이름 — 라벨이 비거나 공백뿐이면 「 순서 바꾸기」처럼 대상 없는 이름이 되므로
+  // 종류 이름으로 대신한다(WD-1260 리뷰 후속: 공백만인 라벨도 대체)
+  const accessibleName = section.label?.trim() || def?.label || section.type;
+  // 행 이름을 섹션 이름만으로 좁히면서 빠진 종류·필수·정적 정보를 설명(aria-describedby)으로 알린다(WD-1260 리뷰 후속)
+  const descriptionId = useId();
+  const description = [section.type, section.required && '필수', isStatic && '정적'].filter(Boolean).join(', ');
 
   // WD-1260: 행은 끌기 activator 가 아니라 단순한 선택 대상이라 dnd-kit attributes 대신 role·tabIndex 를 직접 둔다.
-  // 오버레이 사본은 표시 전용이라 상호작용 속성을 한곳에서 모두 뺀다.
+  // 오버레이 사본은 표시 전용이라 상호작용 속성을 한곳에서 모두 빼고, 사본 전체를 보조기기에서 숨기고
+  // 비활성(inert)으로 둔다 — 안쪽 접기·하위 추가·삭제 버튼이 이름·포커스를 가진 채 남지 않게(WD-1260 리뷰 후속).
   // aria-pressed 로 선택 상태를 알리고, 행 자신이 포커스일 때만(target===currentTarget) Enter·Space 로 고른다 —
   // 안쪽 손잡이·접기·추가·삭제 버튼의 키는 그 버튼 몫이다. Space 의 기본 동작(페이지 스크롤)은 막는다.
+  // 행 이름은 섹션 이름만 준다 — 주지 않으면 안쪽 버튼 이름까지 합쳐 길게 읽힌다(WD-1260 리뷰 후속).
   const rowInteraction = isDragOverlay
-    ? {}
+    ? { 'aria-hidden': true, inert: true }
     : {
         role: 'button',
         tabIndex: 0,
+        'aria-label': accessibleName,
+        'aria-describedby': descriptionId,
         'aria-pressed': isSelected,
         onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => {
           if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) {
@@ -128,11 +137,12 @@ function SectionTreeRow({
         ref={setActivatorNodeRef}
         {...attributes}
         {...listeners}
-        // 오버레이 사본은 끌기 연결이 없고 보조기기에도 숨긴다(진짜 행의 손잡이만 이름으로 잡힌다)
-        {...(isDragOverlay ? { tabIndex: -1, 'aria-hidden': true } : { 'aria-label': `${accessibleName} 순서 바꾸기` })}
+        // 오버레이 사본은 행 전체가 숨김·inert 라 이름을 주지 않는다(진짜 행의 손잡이만 이름으로 잡힌다)
+        aria-label={isDragOverlay ? undefined : `${accessibleName} 순서 바꾸기`}
         // 손잡이 클릭이 행 고르기(onSelect)로 번지지 않게 한다
         onClick={(e) => e.stopPropagation()}
-        className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-grab active:cursor-grabbing bg-transparent p-0 border-0"
+        // 키보드 포커스 때 브라우저 기본 outline 대신 디자인 토큰의 링을 보인다(WD-1260 리뷰 후속)
+        className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-grab active:cursor-grabbing bg-transparent p-0 border-0 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
         data-testid="section-tree-handle"
       >
         <GripVertical className="h-4 w-4 text-muted-foreground" />
@@ -157,6 +167,13 @@ function SectionTreeRow({
             <ChevronDown className="h-3.5 w-3.5 text-muted-foreground transition-transform" />
           )}
         </button>
+      )}
+
+      {/* 행 설명(종류·필수·정적) — 보조기기 전용. 오버레이 사본은 행 전체가 숨김이라 두지 않는다 */}
+      {!isDragOverlay && (
+        <span id={descriptionId} className="sr-only">
+          {description}
+        </span>
       )}
 
       {/* Icon + Label */}

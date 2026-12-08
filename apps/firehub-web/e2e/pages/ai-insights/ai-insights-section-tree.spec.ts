@@ -675,14 +675,18 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
     await openEditMode(page);
 
     await rowOf(page, '둘째 섹션').focus();
+    // WD-1260 리뷰 후속: Enter 가 끌기를 시작했어도 이어지는 Space 가 놓아 버리면 통과해 버리므로,
+    // 키마다 바로 dnd-kit 낭독 영역이 비어 있는지(끌기 시작·이동 낭독이 없는지) 본다
     await page.keyboard.press('Enter');
+    await expectNoDragAnnouncement(page);
     await page.keyboard.press('Space');
+    await expectNoDragAnnouncement(page);
     // 끌기가 시작됐다면 방향키가 행을 옮긴다 — 순서가 그대로여야 한다
     await page.keyboard.press('ArrowDown');
     await page.keyboard.press('Enter');
 
     await expectPressed(page, '둘째 섹션');
-    await expect(page.locator('[id^="DndLiveRegion"]')).not.toContainText('Picked up');
+    await expectNoDragAnnouncement(page);
     const items = page.getByTestId('section-tree-item');
     await expect(items.nth(0)).toContainText('첫 섹션');
     await expect(items.nth(1)).toContainText('둘째 섹션');
@@ -698,6 +702,55 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
 
     await expect(handleOf(page, '첫 섹션')).toBeFocused();
     await expect(handleOf(page, '첫 섹션')).toHaveCSS('opacity', '1');
+    // WD-1260 리뷰 후속: 브라우저 기본 outline 이 아니라 focus-visible 링(box-shadow)으로 포커스를 보인다
+    await expect(handleOf(page, '첫 섹션')).not.toHaveCSS('box-shadow', 'none');
+  });
+
+  test('행의 접근 이름은 섹션 이름뿐이다 — 안쪽 버튼 이름이 섞이지 않는다 (WD-1260 리뷰 후속)', async ({ authenticatedPage: page }) => {
+    await setupThreeSections(page);
+    await openEditMode(page);
+
+    await expect(rowOf(page, '둘째 섹션')).toHaveAccessibleName('둘째 섹션');
+    // 종류·필수·정적 정보는 이름 대신 설명으로 남는다
+    await expect(rowOf(page, '둘째 섹션')).toHaveAccessibleDescription('text, 필수');
+    await expect(page.getByRole('button', { name: '둘째 섹션', exact: true })).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  test('공백만인 라벨이면 손잡이·삭제 버튼 이름을 섹션 종류 이름으로 대신한다 (WD-1260 리뷰 후속)', async ({ authenticatedPage: page }) => {
+    await setupTemplate(page, {
+      builtin: false,
+      sections: [
+        createTemplateSection({ key: 's1', type: 'text', label: '   ' }),
+        createTemplateSection({ key: 's2', type: 'text', label: '둘째 섹션' }),
+        createTemplateSection({ key: 's3', type: 'text', label: '셋째 섹션', required: false, static: true }),
+      ],
+    });
+    await openEditMode(page);
+
+    await expect(page.getByRole('button', { name: 'Text 순서 바꾸기', exact: true })).toHaveCount(1);
+    await expect(page.getByRole('button', { name: 'Text 섹션 삭제', exact: true })).toHaveCount(1);
+    // 행 이름도 종류 이름으로 대신하고, 필수 아님·정적인 행은 설명에 「정적」만 남는다
+    await expect(page.getByRole('button', { name: 'Text', exact: true })).toHaveCount(1);
+    await expect(rowOf(page, '셋째 섹션')).toHaveAccessibleDescription('text, 정적');
+  });
+
+  test('키보드로 끄는 동안 오버레이 사본의 버튼은 보조기기·포커스에서 빠진다 (WD-1260 리뷰 후속)', async ({ authenticatedPage: page }) => {
+    await setupThreeSections(page);
+    await openEditMode(page);
+
+    await handleOf(page, '첫 섹션').focus();
+    await page.keyboard.press('Enter');
+    // 끌기가 시작돼 오버레이 사본(role 없는 행)이 그려질 때까지 기다린다
+    const overlay = page.locator('[data-testid="section-tree-item"]:not([role])');
+    await expect(overlay).toHaveCount(1);
+    await expect(overlay).toHaveAttribute('aria-hidden', 'true');
+    await expect(overlay).toHaveAttribute('inert', '');
+    // 사본의 삭제·손잡이 버튼이 이름으로 잡히지 않아 진짜 행의 것 하나씩만 남는다
+    await expect(page.getByRole('button', { name: '첫 섹션 섹션 삭제', exact: true })).toHaveCount(1);
+    await expect(page.getByRole('button', { name: '첫 섹션 순서 바꾸기', exact: true })).toHaveCount(1);
+
+    await page.keyboard.press('Escape');
+    await expect(overlay).toHaveCount(0);
   });
 
   test('삭제 버튼에서 Space 는 삭제만 하고 고르기·끌기를 하지 않는다 (WD-1260)', async ({ authenticatedPage: page }) => {
@@ -712,7 +765,8 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
 
     await expect(page.getByTestId('section-tree-item')).toHaveCount(2);
     await expect(page.locator('input[value="첫 섹션"]').first()).toBeVisible();
-    await expect(page.locator('[id^="DndLiveRegion"]')).not.toContainText('Picked up');
+    // WD-1260 리뷰 후속: 끌기 시작 뒤 낭독이 「moved over …」로 바뀌면 'Picked up' 부재 단언은 늘 통과하므로 비어 있음을 본다
+    await expectNoDragAnnouncement(page);
   });
 
   test('그룹 행에서 Enter 는 그룹을 고른다 (WD-1260)', async ({ authenticatedPage: page }) => {
@@ -779,6 +833,18 @@ async function openEditMode(page: Page) {
  */
 function rowOf(page: Page, label: string) {
   return page.locator('[data-testid="section-tree-item"][role="button"]').filter({ hasText: label });
+}
+
+/**
+ * WD-1260 리뷰 후속: dnd-kit 낭독 영역에 끌기 낭독이 없는지 본다. 끌기가 시작되면 「Picked up …」 뒤 곧
+ * 「… moved over …」로 바뀌므로 특정 문구의 부재가 아니라 빈 문구를 단언한다. KeyboardSensor 가 setTimeout(0)
+ * 뒤에 반응하므로 타이머 한 바퀴를 기다린 뒤 본다.
+ */
+async function expectNoDragAnnouncement(page: Page) {
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  // 빈 문구는 처음부터 참이라 홀로는 약하다 — 끌기 중에만 그려지는 오버레이 사본(role 없는 행)이 없는지도 함께 본다
+  await expect(page.locator('[data-testid="section-tree-item"]:not([role])')).toHaveCount(0);
+  await expect(page.locator('[id^="DndLiveRegion"]')).toHaveText('');
 }
 
 /** WD-1260: 라벨로 끌기 손잡이 버튼('<라벨> 순서 바꾸기')을 찾는다 — 키보드 끌기의 시작점(activator)이다 */
