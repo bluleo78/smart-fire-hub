@@ -386,9 +386,13 @@ describe('스크롤바 thumb 대비', () => {
     // 한쪽만 쓰면 그 엔진에서 두꺼운 OS 기본 스크롤바가 그대로 남는다.
     expect(css).toMatch(/scrollbar-color:/);
     expect(css).toMatch(/::-webkit-scrollbar\s*\{/);
-    // `scrollbar-width`는 상속되지 않으므로 `html`에만 걸면 중첩 스크롤 컨테이너가 누락된다
-    // (`scrollbar-color`는 상속되므로 html 한 곳으로 충분하다). 전체 셀렉터로 깔려 있어야 한다.
-    expect(css).toMatch(/\*\s*\{\s*scrollbar-width:\s*thin;\s*\}/);
+    // 폭은 상속되지 않고, 색은 상속되지만 html 한 곳에 주면 `[data-scrolling]` 강조가 자손
+    // 전체로 상속돼 스크롤마다 전체 스타일 재계산이 난다. 색도 `*` 에 직접 줘야 한다(WD-1280).
+    // 다른 `*` 규칙이 앞에 생겨도 스크롤바 블록을 집도록 scrollbar-width 가 든 블록을 찾는다.
+    const star = css.match(/(?:^|\n)\*\s*\{([^}]*scrollbar-width[^}]*)\}/)?.[1] ?? '';
+    expect(star).toMatch(/scrollbar-width:\s*thin/);
+    expect(star).toMatch(/scrollbar-color:\s*var\(--scrollbar-thumb\)\s+transparent/);
+    expect(css).not.toMatch(/html\s*\{[^}]*scrollbar-color/);
   });
 });
 
