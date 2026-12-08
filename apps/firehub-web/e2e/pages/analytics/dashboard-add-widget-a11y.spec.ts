@@ -143,6 +143,41 @@ test('차트 추가 — 다시 시도에 성공하면 목록이 뜬다 (WD-1267)
   await expect(dialog.getByRole('button', { name: /베타/ })).toBeVisible();
   await expect(dialog.getByRole('status').filter({ hasText: '전체 2건 중 2건 표시' })).toBeVisible();
   await expect(dialog.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
+  // 누른 「다시 시도」가 실패 블록과 함께 사라져도 초점이 body 로 떨어지지 않고 첫 차트로 옮겨진다(WCAG 2.4.3, #1603 리뷰)
+  await expect(dialog.getByRole('button', { name: /알파/ })).toBeFocused();
+});
+
+test('차트 추가 — 첫 조회 실패 뒤 닫았다 다시 열면 옛 실패 대신 새로 불러온 목록이 뜬다 (WD-1267)', async ({
+  authenticatedPage: page,
+}) => {
+  await setupDashboardEditorMocks(page, 1, { widgets: [] });
+  let fail = true;
+  let calls = 0;
+  await page.route(
+    (url) => url.pathname === '/api/v1/analytics/charts',
+    async (route) => {
+      calls += 1;
+      if (fail) return route.fulfill(jsonBody(500, { message: '일시 오류' }));
+      await new Promise((r) => setTimeout(r, 300));
+      return route.fulfill(jsonBody(200, createPageResponse([createChartListItem({ id: 1, name: '알파' })])));
+    },
+  );
+  const dialog = await openAddWidgetDialog(page);
+  await expect(dialog.getByRole('alert')).toContainText('일시 오류');
+  const failedCalls = calls;
+
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  fail = false;
+  await page.getByRole('button', { name: '차트 추가' }).click();
+  await expect(dialog).toBeVisible();
+
+  // 다시 여는 순간(새 조회는 300ms 지연 중) 옛 실패 블록·「다시 시도」를 보이지 않는다 — 재시도 없는 즉시 판정으로 한 번 깜빡임도 잡는다
+  expect(await dialog.getByRole('alert').count()).toBe(0);
+  expect(await dialog.getByRole('button', { name: '다시 시도' }).count()).toBe(0);
+  await expect(dialog.getByRole('button', { name: /알파/ })).toBeVisible();
+  expect(calls).toBeGreaterThan(failedCalls);
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
 });
 
 test('차트 추가 — 403 은 권한 안내만, 400 은 다시 시도 없이 사유만 (WD-1267)', async ({

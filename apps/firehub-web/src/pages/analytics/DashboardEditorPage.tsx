@@ -17,7 +17,7 @@ import {
   Share2,
   X,
 } from 'lucide-react';
-import { type Ref, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type Ref, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import type { LayoutItem, ResponsiveLayouts } from 'react-grid-layout';
 import { ResponsiveGridLayout, useContainerWidth } from 'react-grid-layout';
@@ -81,6 +81,7 @@ import {
   type KeyboardLayoutAction,
   sameLayoutGeometry,
 } from '../../lib/dashboard-layout-keyboard';
+import { isFocusDropped } from '../../lib/focus-lost';
 import { formatDateTimeMinute } from '../../lib/formatters';
 import { parseRouteId } from '../../lib/route-id';
 import type { ChartListItem, DashboardWidget } from '../../types/analytics';
@@ -313,6 +314,9 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
   // 열릴 때 비우는 까닭: 닫힐 때 비우면 닫힘 애니메이션 동안 검색창·강조가 비고 전체 목록으로 바뀌며 깜빡인다.
   // effect 대신 렌더 중 prop 변화를 감지해 맞춘다(React 「prop 이 바뀔 때 상태 맞추기」) — 열린 첫 화면부터 빈 값이다.
   const [prevOpen, setPrevOpen] = useState(open);
+  // WD-1267: 다시 열 때 받은 목록 없이 실패해 있는 쿼리는 새로 부른다 — 이 컴포넌트는 닫혀도 남아 쿼리 관찰이 이어지므로
+  // react-query 가 스스로 다시 부르지 않아 옛 실패가 그대로 뜬다. 열린 뒤 그 재조회가 시작될 때까지는 옛 실패 대신 스피너를 보인다.
+  const [refetchOnOpen, setRefetchOnOpen] = useState(false);
   if (open !== prevOpen) {
     setPrevOpen(open);
     if (open) {
@@ -320,6 +324,7 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
       setSelected(null);
       // WD-1267: 앞 회차의 실패 기억도 비운다 — 다시 열어 새로 부르는 조회가 누르지 않은 「재시도 중」 블록으로 보이지 않게
       setLastFailure(null);
+      setRefetchOnOpen(true);
     } else {
       // 닫힌 대화상자의 일시정지 요청이 같은 검색어로 다시 열었을 때 버튼을 잠그지 않게 한다.
       setPendingNextPageSearches(new Set());
@@ -456,7 +461,17 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
   // 낭독용 status 에 담을 문구 — 로딩이 끝난 뒤에만 건수 또는 0건을 말한다
   // WD-1267: 첫 조회(검색 포함) 실패를 빈 목록과 가른다 — 받아 둔 페이지가 있으면 목록을 유지한다(다음 페이지 실패는 범위 밖, 「더 보기」로 다시 누를 수 있다).
   // 실패 동안 건수·0건 status 는 말하지 않는다(실패 안내의 alert 가 알린다).
-  const loadFailed = isError && !chartsData;
+  // 다시 열어 새로 부를 옛 실패는 실패로 치지 않는다(아래 effect 가 다시 부른다). 재조회가 시작됐거나(오프라인 대기 포함) 실패가 아니면 표시를 푼다.
+  const staleFailure = isError && !chartsData;
+  if (refetchOnOpen && (isFetching || isPaused || !staleFailure)) setRefetchOnOpen(false);
+  const loadFailed = staleFailure && !refetchOnOpen;
+  const refetchStaleFailure = useEffectEvent(() => {
+    // cancelRefetch:false — StrictMode 개발 모드의 effect 두 번 실행이 앞 요청을 취소하고 다시 보내지 않게
+    if (staleFailure) void refetch({ cancelRefetch: false });
+  });
+  useEffect(() => {
+    if (refetchOnOpen) refetchStaleFailure();
+  }, [refetchOnOpen]);
   // 렌더 중 상태 조정(React 권장 패턴) — 실패하면 기억하고, 조회가 끝나 더는 실패가 아니면 비운다.
   // 오프라인으로 멈춘(paused) 재시도는 isFetching 이 false 여도 아직 끝나지 않았으므로 비우지 않는다(버튼이 사라져 초점이 body 로 떨어지는 것을 막는다).
   if (loadFailed) {
@@ -475,8 +490,19 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
     lastFailure !== null && lastFailure.search === search && (loadFailed || isLoading || offline || waiting)
       ? lastFailure
       : null;
+  // WD-1267(#1603 리뷰): 첫 조회 「다시 시도」가 성공하면 실패 블록과 함께 누른 버튼이 사라진다 — 초점이 body·대화상자 틀로 떨어졌으면
+  // 첫 활성 차트(없으면 검색 입력)로 옮긴다. 재시도를 눌렀다는 기억은 실패 블록이 실제로 사라질 때까지 둔다(조회 시작 알림보다 먼저 온
+  // 다른 렌더에서 지우면 성공 뒤 옮길 곳을 잃는다). 검색어를 바꿔 사라진 경우엔 초점이 입력에 있어 건드리지 않는다.
+  const retryFocusRef = useRef(false);
+  useLayoutEffect(() => {
+    if (!retryFocusRef.current || shownFailure !== null) return;
+    retryFocusRef.current = false;
+    const active = document.activeElement;
+    if (!isFocusDropped(active) && active?.getAttribute('role') !== 'dialog') return;
+    (listRef.current?.querySelector<HTMLButtonElement>(':scope > button:not(:disabled)') ?? searchInputRef.current)?.focus();
+  });
   // 실패·연결 대기 동안엔 건수도 0건도 말하지 않는다(WD-1267)
-  const settled = !isLoading && !loadFailed && !offline && !waiting;
+  const settled = !isLoading && !refetchOnOpen && !loadFailed && !offline && !waiting;
   const showCount = settled && totalElements > 0;
   const showNoResults = settled && charts.length === 0;
 
@@ -514,9 +540,13 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
                 error={shownFailure.error}
                 announceKey={String(shownFailure.at)}
                 retrying={isFetching || isPaused}
-                onRetry={() => refetch()}
+                onRetry={() => {
+                  // 재시도가 성공하면 이 블록과 함께 누른 버튼이 사라진다 — 위 retryFocusRef effect 가 초점을 옮긴다
+                  retryFocusRef.current = true;
+                  void refetch();
+                }}
               />
-            ) : isLoading || waiting ? (
+            ) : isLoading || waiting || refetchOnOpen ? (
               <div className="flex items-center justify-center py-8">
                 <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
               </div>
