@@ -1205,7 +1205,10 @@ public class GlobalExceptionHandler {
   @ExceptionHandler(ApiConnectionException.class)
   public ResponseEntity<ErrorResponse> handleApiConnectionInvalid(
       ApiConnectionException ex, HttpServletRequest request) {
-    ErrorResponse response = buildError(HttpStatus.BAD_REQUEST, ex.getMessage(), null, request);
+    // 칸이 있는 거절(Base URL 등)은 errors[칸]=메시지 를 함께 싣는다(WD-1249). 칸 없는 예외는 예전 응답 모양 그대로 errors 없음.
+    Map<String, String> errors =
+        ex.getField() != null ? Map.of(ex.getField(), ex.getMessage()) : null;
+    ErrorResponse response = buildError(HttpStatus.BAD_REQUEST, ex.getMessage(), errors, request);
     return json(HttpStatus.BAD_REQUEST, response);
   }
 

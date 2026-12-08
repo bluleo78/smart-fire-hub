@@ -6,7 +6,10 @@
  * 비밀 값(API 키·토큰·Basic 비밀번호)의 빈 값 판정은 서버와 글자 단위로 맞춘 {@link missingSecretMessage}(api-connection-secret.ts) 를 그대로 쓴다.
  */
 
+import type { FieldValues, UseFormSetError } from 'react-hook-form';
+
 import { isBlankLikeServer } from '@/lib/api-connection-secret';
+import { mapFieldErrors } from '@/lib/api-error';
 import { httpUrlError, stripUrlUserInfo } from '@/lib/http-url';
 import { hasVisibleText } from '@/lib/text-rules';
 import type { ApiConnectionAuthType, StoredApiConnectionAuthType } from '@/types/api-connection';
@@ -86,6 +89,27 @@ export function focusFirstError<K extends string>(
   if (!first) return false;
   document.getElementById(fieldId[first])?.focus();
   return true;
+}
+
+/**
+ * 서버 400 의 필드 오류(errors)에서 이 화면이 아는 칸(fields)의 문구만 골라 칸 오류로 돌려준다(WD-1249).
+ * 서버만 아는 Base URL 거절(이름 풀이 실패·루프백 등)을 토스트가 아니라 칸 아래 오류·포커스로 보이려는 것이다.
+ * 400 판정·사람이 읽는 문구 규칙(code 없음 또는 VALIDATION_FAILED)은 react-hook-form 화면들과 같은 {@link mapFieldErrors} 에
+ * 맡긴다 — 이 다이얼로그는 useState 칸 오류라 setError 대신 모으는 함수를 넘긴다. 칸에 붙은 문구가 없으면 null(호출부는 토스트).
+ * 화면이 모르는 칸의 문구가 하나라도 섞여 있어도 null 이다 — 아는 칸만 칸 오류로 옮기고 토스트를 건너뛰면 모르는 칸 문구가
+ * 화면 어디에도 남지 않는다. 그때는 토스트(pickBestMessage 가 「… (외 n건)」으로 묶는다)로 모두 알린다.
+ */
+export function serverFieldErrors<K extends string>(
+  error: unknown,
+  fields: readonly K[],
+): FieldErrors<K> | null {
+  const result: FieldErrors<K> = {};
+  const collect = ((field: string, { message }: { message?: string }) => {
+    result[field as K] = message;
+  }) as UseFormSetError<FieldValues>;
+  const mapped = mapFieldErrors(error, collect, fields);
+  if (!mapped || mapped.unknownMessage || mapped.setFields.length === 0) return null;
+  return result;
 }
 
 /** 연결 이름 최대 길이 — 서버 Create/UpdateApiConnectionRequest 의 @Size(max = 100)와 같다(WD-1007). */

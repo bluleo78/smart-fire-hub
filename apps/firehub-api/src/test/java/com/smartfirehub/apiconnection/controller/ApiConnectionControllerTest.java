@@ -226,6 +226,62 @@ class ApiConnectionControllerTest {
         .andExpect(jsonPath("$.message").value(message));
   }
 
+  /**
+   * Base URL 거절(칸 있는 예외)은 400 본문에 errors.baseUrl 을 같은 문구로 싣는다(WD-1249) — 화면이 토스트만이 아니라 Base URL 칸
+   * 밑에도 같은 문구를 보인다. code 는 싣지 않는다.
+   */
+  @Test
+  void createRejectedBaseUrlCarriesFieldError() throws Exception {
+    String message = "호스트 이름을 찾을 수 없습니다: api.example.com";
+    when(apiConnectionService.create(any(CreateApiConnectionRequest.class), anyLong()))
+        .thenThrow(new ApiConnectionException(message, ApiConnectionException.FIELD_BASE_URL));
+
+    mockMvc
+        .perform(
+            post("/api/v1/api-connections")
+                .header("Authorization", "Bearer test-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    objectMapper.writeValueAsString(
+                        new CreateApiConnectionRequest(
+                            "Bad Host",
+                            null,
+                            "BEARER",
+                            Map.of("token", "tok"),
+                            "https://api.example.com",
+                            null))))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.message").value(message))
+        .andExpect(jsonPath("$.errors.baseUrl").value(message))
+        .andExpect(jsonPath("$.code").doesNotExist());
+  }
+
+  /** 칸 없는 예외(1인자)는 예전 응답 모양 그대로 errors 가 없다(WD-1249). */
+  @Test
+  void rejectedWithoutFieldHasNoErrors() throws Exception {
+    String message = "지원하지 않는 인증 방식입니다: OAUTH2 (사용 가능: API_KEY, BEARER)";
+    when(apiConnectionService.create(any(CreateApiConnectionRequest.class), anyLong()))
+        .thenThrow(new ApiConnectionException(message));
+
+    mockMvc
+        .perform(
+            post("/api/v1/api-connections")
+                .header("Authorization", "Bearer test-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    objectMapper.writeValueAsString(
+                        new CreateApiConnectionRequest(
+                            "No Field",
+                            null,
+                            "OAUTH2",
+                            Map.of("token", "tok"),
+                            "https://api.example.com",
+                            null))))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.message").value(message))
+        .andExpect(jsonPath("$.errors").doesNotExist());
+  }
+
   /** 수정은 로그인한 사용자를 감사 행위자로 서비스에 넘긴다(WD-181). */
   @Test
   void update_passesCallerAsAuditActor() throws Exception {
