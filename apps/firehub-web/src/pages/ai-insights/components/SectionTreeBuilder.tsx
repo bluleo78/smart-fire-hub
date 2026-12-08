@@ -38,7 +38,7 @@ import {
   stepSlot,
 } from '../hooks/sectionDropSlots';
 import { rowIdOf } from '../hooks/sectionRowId';
-import { type DropPosition, type FlatItem, moveSectionInTree, samePath } from '../hooks/useSectionTree';
+import { canHoldChildren, type DropPosition, type FlatItem, moveSectionInTree, samePath } from '../hooks/useSectionTree';
 import { SectionTreeItem, SectionTreeOverlayItem } from './SectionTreeItem';
 
 /** 끄는 동안 행을 비켜 움직이지 않는 정렬 전략 — 렌더마다 새 함수를 만들지 않게 모듈에 둔다(WD-1261) */
@@ -173,7 +173,7 @@ export function SectionTreeBuilder({
     const pointerY = pointerRef.current?.y;
     if (pointerY === undefined) return;
     const position = positionFromPointer({
-      overIsGroup: flatItems[overIdx].section.type === 'group',
+      overAcceptsInside: flatItems[overIdx].section.type === 'group' && canHoldChildren(flatItems[overIdx].path),
       activeIsGroup: flatItems[activeIdx].section.type === 'group',
       pointerY,
       rect: { top: over.rect.top, height: over.rect.height },
@@ -256,7 +256,10 @@ export function SectionTreeBuilder({
                   onSelect={() => onSelect(rowIds[i])}
                   onRemove={() => onRemove(path)}
                   onToggleCollapse={() => onToggleCollapse(rowIds[i])}
-                  onAddChild={section.type === 'group' ? (type) => onAdd(type, rowIds[i]) : undefined}
+                  // 최대 깊이 그룹에는 하위 추가를 내놓지 않는다 — 끌어 놓기 「안」 자리와 같은 규칙(WD-1261 리뷰 후속)
+                  onAddChild={
+                    section.type === 'group' && canHoldChildren(path) ? (type) => onAdd(type, rowIds[i]) : undefined
+                  }
                 />
               ))}
             </SortableContext>

@@ -125,10 +125,13 @@ export function parseTemplateSections(json: string): TemplateSection[] | null {
   }
 }
 
-/** Validate that section nesting depth does not exceed maxDepth (default 3). */
+/** 섹션 트리 최대 깊이(단계) — 깊이 검사·끌어 놓기 자리·하위 추가가 모두 이 값을 쓴다(WD-1261 리뷰 후속) */
+export const MAX_SECTION_DEPTH = 3;
+
+/** Validate that section nesting depth does not exceed maxDepth (default MAX_SECTION_DEPTH). */
 export function validateSectionDepth(
   sections: TemplateSection[],
-  maxDepth = 3,
+  maxDepth = MAX_SECTION_DEPTH,
   currentDepth = 1,
 ): boolean {
   for (const section of sections) {

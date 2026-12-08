@@ -279,6 +279,29 @@ describe('moveSectionInTree — 놓을 자리 (WD-1261)', () => {
   });
 });
 
+// WD-1261 리뷰 후속: 중첩 그룹(JSON 으로 만든 구조)과 최대 깊이
+describe('moveSectionInTree — 중첩 그룹·최대 깊이 (WD-1261 리뷰 후속)', () => {
+  const shape = (items: TemplateSection[]): string[] =>
+    items.map((s) => (s.type === 'group' ? `${s.key}(${shape(s.children ?? []).join(',')})` : s.key));
+  // [G(H(h1), x), r]
+  const nested = (): TemplateSection[] => [mk('G', 'group', [mk('H', 'group', [mk('h1')]), mk('x')]), mk('r')];
+
+  it('중첩 그룹을 같은 부모 안에서 뒤로 옮긴다', () =>
+    expect(shape(move(nested(), [0, 0], [0, 1], 'after'))).toEqual(['G(x,H(h1))', 'r']));
+  it('중첩 그룹을 루트로 꺼낸다', () =>
+    expect(shape(move(nested(), [0, 0], [1], 'after'))).toEqual(['G(x)', 'r', 'H(h1)']));
+  it('루트 그룹은 다른 그룹 안으로 넣지 않는다(앞·뒤·안 모두 원본)', () => {
+    const src: TemplateSection[] = [mk('A', 'group', [mk('a1')]), mk('B', 'group', [mk('b1')])];
+    expect(moveSectionInTree(src, [0], [1, 0], 'before')).toBe(src);
+    expect(moveSectionInTree(src, [0], [1], 'inside')).toBe(src);
+  });
+  it('최대 깊이(3단계) 그룹 안으로는 넣지 않는다', () => {
+    const src: TemplateSection[] = [mk('A', 'group', [mk('B', 'group', [mk('C', 'group', [])])]), mk('s')];
+    expect(moveSectionInTree(src, [1], [0, 0, 0], 'inside')).toBe(src);
+    expect(shape(move(src, [1], [0, 0], 'inside'))).toEqual(['A(B(C(),s))']);
+  });
+});
+
 describe('keepsSameSections', () => {
   it('자리만 바뀌면 true', () => {
     expect(keepsSameSections([mk('a'), mk('G', 'group', [mk('b')])], [mk('G', 'group', [mk('b'), mk('a')])])).toBe(true);

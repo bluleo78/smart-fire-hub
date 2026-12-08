@@ -418,6 +418,90 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
     expect(saved.indexOf('첫 섹션')).toBeLessThan(saved.indexOf('셋째 섹션'));
   });
 
+  /**
+   * WD-1261 리뷰 후속: JSON 탭으로 만든 중첩 그룹(최대 3단계 허용)도 제 부모 그룹 안에서 앞·뒤로 순서를 바꿀 수 있다.
+   * 이전에는 그룹은 루트에만 둘 수 있다는 규칙 때문에 부모 안 자리가 없어 옮길 수 없었다.
+   */
+  test('중첩 그룹을 키보드로 부모 그룹 안 형제 뒤로 옮기면 그 순서로 저장된다 (WD-1261 리뷰 후속)', async ({ authenticatedPage: page }) => {
+    const template = await setupTemplate(page, {
+      builtin: false,
+      sections: [
+        createTemplateSection({
+          key: 'g',
+          type: 'group',
+          label: '바깥 그룹',
+          children: [
+            createTemplateSection({
+              key: 'h',
+              type: 'group',
+              label: '안 그룹',
+              children: [createTemplateSection({ key: 'h1', type: 'text', label: '안 섹션' })],
+            }),
+            createTemplateSection({ key: 'x', type: 'text', label: '형제 섹션' }),
+          ],
+        }),
+        createTemplateSection({ key: 'r', type: 'text', label: '끝 섹션' }),
+      ],
+    });
+    const capturePut = await mockApi(page, 'PUT', '/api/v1/proactive/templates/30', { ...template }, { capture: true });
+    await page.goto('/ai-insights/templates/30');
+    await expect(page.getByRole('heading', { name: '섹션 트리 테스트 템플릿' })).toBeVisible({ timeout: 10000 });
+    await page.getByRole('button', { name: '편집' }).click();
+    await expect(page.getByTestId('section-tree-item')).toHaveCount(5);
+
+    // 안 그룹의 자리 목록은 [바깥 그룹 앞, (원래 자리), 형제 섹션 뒤, 바깥 그룹 뒤, 끝 섹션 뒤] — 한 칸 아래는 형제 섹션 뒤
+    await keyboardMove(page, handleOf(page, '안 그룹'), 'ArrowDown', 1);
+
+    const items = page.getByTestId('section-tree-item');
+    await expect(items.nth(0)).toContainText('바깥 그룹');
+    await expect(items.nth(1)).toContainText('형제 섹션');
+    await expect(items.nth(2)).toContainText('안 그룹');
+    await expect(items.nth(3)).toContainText('안 섹션');
+    await expect(items.nth(4)).toContainText('끝 섹션');
+
+    await page.getByRole('button', { name: '저장' }).click();
+    await expect.poll(() => capturePut.requests.length, { timeout: 8000 }).toBeGreaterThan(0);
+    const payload = capturePut.requests[0].payload as { sections: { key: string; children?: { key: string }[] }[] };
+    expect(payload.sections.map((s) => s.key)).toEqual(['g', 'r']);
+    expect(payload.sections[0].children?.map((c) => c.key)).toEqual(['x', 'h']);
+  });
+
+  /**
+   * WD-1261 리뷰 후속: 3단계(최대 깊이) 그룹에는 하위 추가 버튼을 내놓지 않는다 — 누르면 4단계가 생겨 저장·이동이 거절되던 것.
+   * 1·2단계 그룹에는 그대로 있다.
+   */
+  test('최대 깊이 그룹에는 하위 섹션 추가 버튼이 없다 (WD-1261 리뷰 후속)', async ({ authenticatedPage: page }) => {
+    await setupTemplate(page, {
+      builtin: false,
+      sections: [
+        createTemplateSection({
+          key: 'a',
+          type: 'group',
+          label: '1단계 그룹',
+          children: [
+            createTemplateSection({
+              key: 'b',
+              type: 'group',
+              label: '2단계 그룹',
+              children: [createTemplateSection({ key: 'c', type: 'group', label: '3단계 그룹', children: [] })],
+            }),
+          ],
+        }),
+      ],
+    });
+    await page.goto('/ai-insights/templates/30');
+    await expect(page.getByRole('heading', { name: '섹션 트리 테스트 템플릿' })).toBeVisible({ timeout: 10000 });
+    await page.getByRole('button', { name: '편집' }).click();
+    const items = page.getByTestId('section-tree-item');
+    await expect(items).toHaveCount(3);
+
+    await expect(items.nth(0)).toContainText('1단계 그룹');
+    await expect(items.nth(2)).toContainText('3단계 그룹');
+    await expect(items.nth(0).getByRole('button', { name: '하위 섹션 추가' })).toHaveCount(1);
+    await expect(items.nth(1).getByRole('button', { name: '하위 섹션 추가' })).toHaveCount(1);
+    await expect(items.nth(2).getByRole('button', { name: '하위 섹션 추가' })).toHaveCount(0);
+  });
+
   /** WD-1258: 방향키 두 번은 두 섹션 걸음이라 맨 끝에 놓이고, 포커스가 따라가 이어서 위로 한 칸 옮길 수 있다. */
   test('키보드로 두 칸 아래로 옮긴 뒤 같은 섹션을 이어서 위로 한 칸 옮긴다 (WD-1258)', async ({ authenticatedPage: page }) => {
     await setupThreeSections(page);
