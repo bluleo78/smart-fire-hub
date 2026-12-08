@@ -371,4 +371,20 @@ test.describe('AI 인사이트 알림 패널', () => {
       await expect(bell).not.toBeFocused();
     });
   });
+  // WD-1279: 패널을 lazy 로 읽게 되면서, 청크를 못 받으면(배포로 옛 청크 삭제·네트워크 끊김) 화면 전체가 오류 화면이 되지 않고
+  // 패널만 닫히며 안내 토스트가 뜨는지 확인한다.
+  // dev(src/components/ai/AINotificationPanel.tsx)·preview(assets/AINotificationPanel-<hash>.js) 모두 막도록 경로 이름으로 가른다.
+  test('패널 코드를 못 받으면 화면은 그대로 두고 안내만 띄운다', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/v1/proactive/messages', messages);
+    const isPanelChunk = (url: URL) => /AINotificationPanel[^/]*\.(tsx|js)$/.test(url.pathname);
+    await page.route(isPanelChunk, (route) => route.abort());
+
+    const bell = page.getByRole('button', { name: bellSelector }).first();
+    await bell.click();
+
+    await expect(page.getByText('알림을 불러오지 못했습니다. 페이지를 새로고침해 주세요.')).toBeVisible();
+    // 패널은 닫힌 상태로 돌아가고, 헤더(벨)는 그대로 남는다 — PageErrorBoundary 폴백으로 바뀌지 않았다
+    await expect(bell).toHaveAttribute('aria-expanded', 'false');
+    await expect(bell).toBeVisible();
+  });
 });
