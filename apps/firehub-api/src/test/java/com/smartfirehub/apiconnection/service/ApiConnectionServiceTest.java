@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.jooq.impl.DSL.*;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -462,6 +463,79 @@ class ApiConnectionServiceTest extends IntegrationTestBase {
               assertThat(e.getField()).isEqualTo("baseUrl");
               assertThat(e.getMessage()).contains("내부망 주소는 호출할 수 없습니다(루프백)");
             });
+  }
+
+  /**
+   * 8진 표기 주소만 mock 이 아닌 실제 검사를 타게 한다(WD-1309). 문구를 mock 에 심으면 서비스 배관만 확인되므로, 실제 SsrfProtectionService 의 거부 판정과 문구가
+   * 저장·수정·테스트 경로까지 전달되는지를 함께 고정한다.
+   */
+  private void rejectOctalLoopback() {
+    doCallRealMethod()
+        .when(ssrfProtectionService)
+        .validateUrl(org.mockito.ArgumentMatchers.startsWith("http://0177.0.0.1"));
+  }
+
+  /**
+   * 실제 SSRF 검사의 비표준 IPv4 거부 문구가 ApiConnectionException 으로 전달됐는지 본다(WD-1309). 저장·수정 경로는 baseUrl
+   * 필드 오류로 와야 하므로 {@code baseUrlField} 로 필드까지 확인한다.
+   */
+  private void assertNonCanonicalIpv4Rejected(
+      org.assertj.core.api.ThrowableAssert.ThrowingCallable call, boolean baseUrlField) {
+    assertThatThrownBy(call)
+        .isInstanceOfSatisfying(
+            ApiConnectionException.class,
+            e -> {
+              if (baseUrlField) {
+                assertThat(e.getField()).isEqualTo(ApiConnectionException.FIELD_BASE_URL);
+              }
+              assertThat(e.getMessage()).contains("IP 주소는 203.0.113.10 처럼");
+            });
+  }
+
+  /** 이 테스트 사용자가 만든 연결 행 수 — 거절된 생성이 행을 남기지 않았는지 본다(RLS 때문에 테넌트 트랜잭션 안에서 센다). */
+  private int storedRowCount() {
+    return tx.execute(s -> dsl.fetchCount(API_CONNECTION, AC_CREATED_BY.eq(testUserId)));
+  }
+
+  @Test
+  void create_octalLoopbackBaseUrl_rejected() {
+    // 0177.0.0.1 은 127.0.0.1 의 8진 표기다 — 저장 시 주소 검사가 막아 400(field=baseUrl)이고 행은 남지 않는다(WD-1309)
+    rejectOctalLoopback();
+    CreateApiConnectionRequest req = validReq("http://0177.0.0.1/", "Octal Loopback");
+
+    assertNonCanonicalIpv4Rejected(() -> apiConnectionService.create(req, testUserId), true);
+    assertThat(storedRowCount()).isZero();
+  }
+
+  @Test
+  void update_octalLoopbackBaseUrl_rejected() {
+    // 정상 주소로 만든 연결의 주소를 8진 표기 루프백으로 바꾸려 하면 거절되고 저장된 주소는 그대로다(WD-1309)
+    ApiConnectionResponse created =
+        apiConnectionService.create(validReq("https://ok.example.com", "Octal Update"), testUserId);
+    rejectOctalLoopback();
+    UpdateApiConnectionRequest req =
+        new UpdateApiConnectionRequest(null, null, null, null, "http://0177.0.0.1/", null);
+
+    assertNonCanonicalIpv4Rejected(
+        () -> apiConnectionService.update(created.id(), req, testUserId), true);
+    assertThat(storedBaseUrl(created.id())).isEqualTo("https://ok.example.com");
+  }
+
+  @Test
+  void testConnection_octalLoopbackUrl_rejected() {
+    // 저장 전 테스트도 같은 주소 검사로 막혀 거절되고 행은 남지 않는다(WD-1309)
+    rejectOctalLoopback();
+    CreateApiConnectionRequest req =
+        new CreateApiConnectionRequest(
+            "Octal Test",
+            null,
+            "API_KEY",
+            Map.of("placement", "header", "headerName", "X-Key", "apiKey", "secret"),
+            "http://0177.0.0.1:6010",
+            "/api/v1/auth/me");
+
+    assertNonCanonicalIpv4Rejected(() -> apiConnectionService.testConnectionPayload(req), false);
+    assertThat(storedRowCount()).isZero();
   }
 
   @Test

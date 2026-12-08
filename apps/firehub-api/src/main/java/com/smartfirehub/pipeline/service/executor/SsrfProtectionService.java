@@ -5,6 +5,7 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.UnknownHostException;
 import java.util.Arrays;
+import java.util.regex.Pattern;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
@@ -51,6 +52,13 @@ public class SsrfProtectionService {
       throw new SsrfException("URL 에 호스트가 없습니다: " + ApiCallErrorMessages.redactUrl(url));
     }
 
+    // WD-1309: 앞자리 0(8진)·16진·축약·단일 정수 같은 비표준 숫자 IPv4 표기는 JDK(getAllByName)가
+    // 십진으로 읽지만 curl/glibc/Python/Node 는 8진·16진으로 읽어 실제 접속 대상이 달라진다
+    // (0177.0.0.1 → JDK 177.0.0.1 공인 / curl 127.0.0.1 루프백). 해석 전에 거부해 우회를 막는다.
+    if (isNonCanonicalNumericIpv4(hostname)) {
+      throw new SsrfException(nonCanonicalIpv4Message(hostname));
+    }
+
     // Resolve all IPs for the hostname to prevent DNS rebinding attacks
     InetAddress[] resolvedAddresses;
     try {
@@ -64,6 +72,52 @@ public class SsrfProtectionService {
     }
 
     log.debug("URL passed SSRF validation: {}", url);
+  }
+
+  /** 십진 숫자만으로 된 라벨. */
+  private static final Pattern DECIMAL_LABEL = Pattern.compile("[0-9]+");
+
+  /** 0x 접두 16진 라벨. */
+  private static final Pattern HEX_LABEL = Pattern.compile("0[xX][0-9a-fA-F]*");
+
+  /** 표준 십진 옥텟 모양 — 0 또는 앞자리 0 없는 1~3자리(범위 255 이하는 따로 본다). */
+  private static final Pattern CANONICAL_OCTET = Pattern.compile("0|[1-9][0-9]{0,2}");
+
+  /** 비표준 숫자 IPv4 표기를 거부할 때 쓰는 안내 문구 — SSRF 검사와 opencode 대상 검사가 같은 문구를 쓰도록 한 곳에 둔다. */
+  public static String nonCanonicalIpv4Message(String host) {
+    return "IP 주소는 203.0.113.10 처럼 점으로 나눈 십진수 네 자리로 적어 주세요: " + host;
+  }
+
+  /**
+   * 호스트가 숫자 IPv4 처럼 보이지만 표준 표기(점으로 나눈 십진 4개, 각 0~255, 앞자리 0 없음)가 아닌지 판정한다. 라벨이 전부 숫자(10진) 또는 0x
+   * 16진이면 숫자 표기로 보고, 표준이 아니면 true. 하나라도 그 밖의 문자가 있으면(도메인·IPv6 등) 이 검사의 대상이 아니므로 false. 빈 라벨은 숫자 표기가
+   * 아니므로 false(기존 해석 경로에 맡긴다).
+   */
+  public static boolean isNonCanonicalNumericIpv4(String host) {
+    if (host == null) {
+      return false;
+    }
+    // 끝 점(FQDN 표기) 하나는 떼고 본다.
+    String h = host.endsWith(".") ? host.substring(0, host.length() - 1) : host;
+    String[] labels = h.split("\\.", -1);
+    for (String label : labels) {
+      if (label.isEmpty()) {
+        return false;
+      }
+      if (!DECIMAL_LABEL.matcher(label).matches() && !HEX_LABEL.matcher(label).matches()) {
+        return false;
+      }
+    }
+    if (labels.length != 4) {
+      return true;
+    }
+    for (String label : labels) {
+      // 십진 0 또는 앞자리 0 없는 1~3자리, 255 이하만 표준.
+      if (!CANONICAL_OCTET.matcher(label).matches() || Integer.parseInt(label) > 255) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**

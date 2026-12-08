@@ -241,6 +241,19 @@ class OpencodeProbeServiceTest {
         Reason.BLOCKED_ADDRESS);
   }
 
+  /**
+   * 0177.0.0.1(= curl 기준 127.0.0.1) 같은 비표준 숫자 IPv4 표기는 JDK 가 십진으로 읽어 공인 주소로 통과시키므로, 해석 전에 거부한다(WD-1309). 사설 대역 판정
+   * 문구(MSG_BLOCKED_ADDRESS)가 아니라 표기 안내 문구와 INVALID_URL 로 막혀야 한다.
+   */
+  @Test
+  void 비표준_숫자_IPv4_표기는_해석_전에_거부한다() {
+    OpencodeProbeService service = guardedService();
+    ProbeResultAssertHelper.assertBlocked(
+        service.probe("https://0177.0.0.1/v1", "k"),
+        "IP 주소는 203.0.113.10 처럼 점으로 나눈 십진수 네 자리로 적어 주세요: 0177.0.0.1",
+        Reason.INVALID_URL);
+  }
+
   @Test
   void http_는_거부한다() {
     OpencodeProbeService service = guardedService();
