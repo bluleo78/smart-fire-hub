@@ -116,7 +116,9 @@ export default function AuditLogPage() {
   // 날짜 입력은 세그먼트 단위 편집이라 역전 상태가 실제로 생긴다 — 조회를 보류하고 이유를 말한다(서버도 400).
   const inverted = Boolean(from && to && from > to);
   // WD-15: 필터가 하나라도 걸려 있는지 — 빈 결과를 "기록 없음" 과 "조건에 맞는 기록 없음" 으로 구분한다.
-  const hasFilter = Boolean(actor || target || actionType !== ALL || from || to);
+  // WD-1274: 입력 즉시 값이 아니라 디바운스 반영 값으로 센다 — 즉시 값을 읽으면 한 글자만 쳐도(또는 초기화만 눌러도)
+  // 조회가 나가기 전에 문구가 먼저 바뀐다. 실제 문구는 아래 shown 을 거쳐 응답이 온 뒤에만 바뀐다.
+  const hasFilter = Boolean(debouncedActor || debouncedTarget || actionType !== ALL || from || to);
   /** 모든 필터를 비운다 — page 는 filterKey 보정이 0 으로 되돌린다. */
   const resetFilters = () => {
     setActor('');
@@ -156,13 +158,13 @@ export default function AuditLogPage() {
     placeholderData: keepPreviousData,
   });
 
-  // WD-1269 리뷰 후속: 빈 상태 재낭독 키는 「지금 필터의 응답이 도착한 뒤」에만 바꾼다.
-  // keepPreviousData 라 필터를 바꾸면 새 응답 전까지 이전 결과가 화면에 남는데, 그 사이 키를 바꾸면
-  // 이전 0건 결과를 새 필터 결과인 것처럼 다시 낭독하게 된다. isPlaceholderData 동안은 앞 키를 유지한다.
+  // WD-1269·WD-1274: 빈 상태의 문구(message·필터 초기화 버튼 유무)와 재낭독 키는 「지금 필터의 응답이 도착한 뒤」에만 바꾼다.
+  // keepPreviousData 라 필터를 바꾸면 새 응답 전까지 이전 결과가 화면에 남는데, 그 사이 문구·키를 바꾸면
+  // 이전 결과를 새 필터 결과인 것처럼 (틀린 문구로) 낭독하게 된다. isPlaceholderData 동안은 앞 값을 유지한다.
   // (렌더 중 보정 — 위 appliedFilterKey 와 같은 방식이라 효과(useEffect) 한 틱을 거치지 않는다)
-  const [announcedKey, setAnnouncedKey] = useState(filterKey);
-  if (!query.isPlaceholderData && announcedKey !== filterKey) {
-    setAnnouncedKey(filterKey);
+  const [shown, setShown] = useState({ key: filterKey, hasFilter });
+  if (!query.isPlaceholderData && (shown.key !== filterKey || shown.hasFilter !== hasFilter)) {
+    setShown({ key: filterKey, hasFilter });
   }
 
   if (query.isError && isForbidden(query.error)) {
@@ -280,11 +282,12 @@ export default function AuditLogPage() {
               // WD-15: 필터가 걸린 빈 결과는 "기록 없음" 과 구분하고 한 번에 되돌릴 행동을 준다.
               <TableEmptyRow
                 colSpan={COLUMNS}
-                message={hasFilter ? '조건에 맞는 감사 로그가 없습니다.' : '감사 로그가 없습니다.'}
+                message={shown.hasFilter ? '조건에 맞는 감사 로그가 없습니다.' : '감사 로그가 없습니다.'}
                 // 0건인 채 필터만 바뀌어도 같은 문구를 다시 낭독한다 — 새 필터의 응답이 온 뒤에만(WD-1269)
-                announceKey={announcedKey}
+                announceKey={shown.key}
                 // 「필터 초기화」 뒤 초점은 첫 필터(행위자) 입력으로 — 누른 버튼이 사라져 body 로 떨어지지 않게(WD-1272).
-                onResetFilters={hasFilter ? resetFilters : undefined}
+                // 버튼은 지금 조건의 응답이 온 뒤의 필터 여부(shown.hasFilter)로만 보인다(WD-1274).
+                onResetFilters={shown.hasFilter ? resetFilters : undefined}
                 filterResetFocusRef={actorInputRef}
               />
             )}
