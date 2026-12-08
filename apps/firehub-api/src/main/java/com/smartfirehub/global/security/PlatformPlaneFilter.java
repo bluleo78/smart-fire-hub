@@ -1,5 +1,6 @@
 package com.smartfirehub.global.security;
 
+import com.smartfirehub.global.tenant.TenantContext;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -61,9 +62,15 @@ public class PlatformPlaneFilter extends OncePerRequestFilter {
       @NonNull HttpServletResponse response,
       @NonNull FilterChain filterChain)
       throws ServletException, IOException {
+    // 운영자 평면 요청은 테넌트 컨텍스트 없이 돈다(WD-1311). 면제 경로(로그인 등)에 브라우저가 살아 있는 테넌트 Bearer 를
+    // 함께 보내면 JwtAuthenticationFilter 가 그 테넌트를 세운다 — 그대로 두면 운영자 로그인 감사 행이 그 테넌트로 들어가
+    // 테넌트 관리자에게 운영자 계정·시도가 보이고 운영자 감사(tenant_id NULL)에서는 빠진다. 평면 전체에서 비워 한 곳에서 막는다.
+    boolean platformRequest = PLATFORM_PLANE.matches(request);
+    if (platformRequest) {
+      TenantContext.clear();
+    }
     Authentication auth = SecurityContextHolder.getContext().getAuthentication();
     if (auth != null && !isExempt(request)) {
-      boolean platformRequest = PLATFORM_PLANE.matches(request);
       boolean platformToken = PlatformAuthentication.isCurrent();
       if (platformRequest != platformToken) {
         response.setStatus(HttpServletResponse.SC_FORBIDDEN);
