@@ -11,9 +11,13 @@ import { expect, test } from '../fixtures/auth.fixture';
  * 토큰 값 자체의 대비(SC 1.4.11 3:1)는 `src/styles/design-tokens.contrast.test.ts`가 담당하고,
  * 이 spec은 규칙이 살아서 적용되는지와 `data-scrolling` 상태 전이만 본다.
  *
- * 주의: 헤드리스 Chromium은 오버레이 스크롤바 모드가 아니므로 실제 폭을 잴 수 있다.
- * 다만 폭 측정은 플랫폼 편차가 있어, 여기서는 "OS 기본(15px 내외)보다 확실히 얇다"만 단언한다.
+ * 주의: Playwright headless 는 기본으로 --hide-scrollbars 를 줘 렌더 폭이 0 이 된다. 그래서 아래
+ * test.use 로 그 플래그를 풀고 클래식 스크롤바에서 실제 렌더 폭(8px)을 잰다(WD-1304).
  */
+
+// Playwright headless 는 기본으로 --hide-scrollbars 를 줘 렌더 폭이 항상 0 이다(WD-977 과 같은 처리).
+// 실제 렌더 폭(8px)을 재려면 클래식 스크롤바 환경이어야 한다.
+test.use({ launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'] } });
 
 test.describe('스크롤바 전역 스타일', () => {
   test('스크롤 컨테이너의 스크롤바가 OS 기본보다 얇다', { tag: '@smoke' }, async ({
@@ -22,9 +26,8 @@ test.describe('스크롤바 전역 스타일', () => {
     await page.goto('/');
     await expect(page.locator('main')).toBeVisible();
 
-    // 브라우저가 의사요소에 실제로 해석해 넣은 값을 읽는다.
-    // 레이아웃 폭(offsetWidth - clientWidth)으로 재면 오버레이 스크롤바 환경에서 항상 0이라
-    // 규칙을 통째로 지워도 통과하는 무의미한 단언이 된다 — 그래서 의사요소를 직접 본다.
+    // 의사요소 계산값과 실제 렌더 폭을 함께 읽는다. 계산값만으로는 규칙이 무시돼도 8px 로 읽힌다.
+    // 실제 렌더 폭(offsetWidth - clientWidth)은 --hide-scrollbars 를 푼 위 test.use 환경에서만 의미가 있다.
     const pseudo = await page.evaluate(() => {
       const probe = document.createElement('div');
       probe.style.cssText =
@@ -33,34 +36,75 @@ test.describe('스크롤바 전역 스타일', () => {
       document.body.appendChild(probe);
       const bar = getComputedStyle(probe, '::-webkit-scrollbar').width;
       const thumb = getComputedStyle(probe, '::-webkit-scrollbar-thumb').backgroundColor;
+      // 계산 스타일은 규칙이 무시돼도 8px 로 읽혀 WD-1304 를 못 잡았다 — 실제 렌더 폭을 잰다.
+      const rendered = probe.offsetWidth - probe.clientWidth;
+      // 가로·세로 모두 넘치는 프로브의 모서리 — 흰 사각형이 보이지 않아야 한다.
+      const corner = document.createElement('div');
+      corner.style.cssText =
+        'width:100px;height:100px;overflow:scroll;position:absolute;top:-9999px';
+      corner.innerHTML = '<div style="width:500px;height:500px"></div>';
+      document.body.appendChild(corner);
+      const cornerBg = getComputedStyle(corner, '::-webkit-scrollbar-corner').backgroundColor;
+      corner.remove();
       probe.remove();
-      return { bar, thumb };
+      return { bar, thumb, rendered, cornerBg };
     });
 
     // 규칙이 죽으면 OS 기본(macOS 15px / Windows 17px)이 나온다.
     expect(pseudo.bar).toBe('8px');
+    expect(pseudo.rendered).toBe(8);
     // thumb이 투명하면 "스크롤 가능" 어포던스가 사라진다 — 유휴 상태에서도 색이 있어야 한다.
     expect(pseudo.thumb).not.toBe('rgba(0, 0, 0, 0)');
     expect(pseudo.thumb).not.toBe('transparent');
+    expect(pseudo.cornerBg).toBe('rgba(0, 0, 0, 0)');
   });
 
-  test('Firefox용 프로퍼티와 WebKit 의사요소가 함께 적용된다', async ({
+  test('표준 속성은 webkit 의사요소를 모르는 엔진에만 준다 (WD-1304)', async ({
     authenticatedPage: page,
   }) => {
     await page.goto('/');
-    // Firefox는 ::-webkit-*를 무시하므로 scrollbar-width가 없으면 그쪽에서 두꺼운 바가 남는다.
-    // 그리고 `scrollbar-width`는 **상속되지 않는다** — html에만 걸면 중첩 컨테이너가 전부 누락된다.
-    // 정작 두껍다고 지적된 곳이 중첩 컨테이너이므로 루트가 아니라 **내부 스크롤러**에서 확인한다.
+    // Chrome 121+ 는 표준 속성(scrollbar-width/color)이 걸린 요소에서 ::-webkit-scrollbar* 를
+    // 무시한다. 그래서 표준 속성은 `@supports not selector(::-webkit-scrollbar)` 안(Firefox)에만 둔다.
     await expect(page.locator('aside nav')).toBeVisible();
-    const widths = await page.evaluate(() => {
+    const r = await page.evaluate(() => {
       const nested = document.querySelector('aside nav');
+      let supportsBlock = false;
+      let reducedMotion = false;
+      for (const sheet of Array.from(document.styleSheets)) {
+        let rules: CSSRuleList;
+        try {
+          rules = sheet.cssRules;
+        } catch {
+          continue; // 교차 출처 시트
+        }
+        for (const rule of Array.from(rules)) {
+          if (
+            rule instanceof CSSSupportsRule &&
+            rule.conditionText === 'not selector(::-webkit-scrollbar)' &&
+            rule.cssText.includes('scrollbar-width: thin') &&
+            rule.cssText.includes('scrollbar-color')
+          ) {
+            supportsBlock = true;
+          }
+          if (
+            rule instanceof CSSMediaRule &&
+            rule.conditionText.includes('prefers-reduced-motion: reduce')
+          ) {
+            reducedMotion = true;
+          }
+        }
+      }
       return {
         root: getComputedStyle(document.documentElement).scrollbarWidth,
         nested: nested ? getComputedStyle(nested).scrollbarWidth : null,
+        supportsBlock,
+        reducedMotion,
       };
     });
-    expect(widths.root).toBe('thin');
-    expect(widths.nested).toBe('thin');
+    expect(r.root).toBe('auto');
+    expect(r.nested).toBe('auto');
+    expect(r.supportsBlock).toBe(true);
+    expect(r.reducedMotion).toBe(true);
 
     // thumb 색은 시맨틱 토큰이어야 한다 — 하드코딩 회색이 들어오면 테마 전환을 못 따라간다.
     const thumb = await page.evaluate(() =>
@@ -130,7 +174,7 @@ test.describe('스크롤바 전역 스타일', () => {
     const snapshot = () =>
       nav.evaluate((el) => ({
         scrolling: el.getAttribute('data-scrolling') === 'true',
-        nav: getComputedStyle(el).scrollbarColor,
+        nav: getComputedStyle(el, '::-webkit-scrollbar-thumb').backgroundColor,
         child: getComputedStyle(el.querySelector('a') as Element).scrollbarColor,
       }));
     const idle = await snapshot();
