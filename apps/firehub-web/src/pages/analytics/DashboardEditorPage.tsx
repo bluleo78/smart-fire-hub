@@ -26,6 +26,7 @@ import { toast } from 'sonner';
 
 import { DashboardWidgetCard } from '../../components/analytics/DashboardWidgetCard';
 import { DetailPageTitle } from '../../components/PageTitleSync';
+import { PendingButton } from '../../components/PendingButton';
 import { ResourceEntryFailure } from '../../components/ResourceEntryFailure';
 import {
   AlertDialog,
@@ -48,6 +49,7 @@ import {
   DialogTitle,
 } from '../../components/ui/dialog';
 import { Skeleton } from '../../components/ui/skeleton';
+import { DelayedStatus } from '../../components/ui/table-empty';
 import {
   DASHBOARD_LIST_KEY,
   useAddWidget,
@@ -60,8 +62,16 @@ import {
 import { useInvalidateListsOnEntryNotFound } from '../../hooks/queries/useInvalidateListsOnEntryNotFound';
 import { useRefetchErrorToast } from '../../hooks/queries/useRefetchErrorToast';
 import { useIsOwner } from '../../hooks/useIsOwner';
+import { offlineListMessage, useOfflinePaused } from '../../hooks/useOnlineStatus';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
-import { extractApiError, handleApiError, isConflictError, isNotFoundError } from '../../lib/api-error';
+import {
+  extractApiError,
+  handleApiError,
+  isConflictError,
+  isNotFoundError,
+  isRetryableLoadError,
+  listLoadErrorProps,
+} from '../../lib/api-error';
 import {
   classifyLayoutEcho,
   DASHBOARD_GRID_COLS,
@@ -242,9 +252,53 @@ interface AddWidgetDialogProps {
   addedChartIds: ReadonlySet<number>;
 }
 
+/**
+ * 「차트 추가」 목록 첫 조회 실패 안내 (WD-1267).
+ * 서버 사유(없으면 기본 문구)를 alert 로 알리고, 다시 하면 나아질 수 있는 실패(5xx·네트워크)에만 「다시 시도」를 둔다.
+ * 재시도 중에는 react-query v5 가 데이터 없는 쿼리를 pending 으로 되돌려 isLoading 이 켜지지만, 호출부가 마지막 실패(lastFailure)를 기억해
+ * 이 블록을 유지하고 버튼만 진행 중(aria-disabled)으로 두어 초점을 지킨다. 오프라인으로 멈춘(paused) 재시도도 같다.
+ * announceKey(실패 시각)가 바뀌면 같은 사유로 다시 실패해도 새 노드로 갈아 끼워 다시 낭독한다.
+ * 버튼은 DelayedStatus 밖 형제로 둔다 — 안에 넣으면 지연 뒤 노드 교체로 버튼이 다시 만들어져 초점이 끊긴다.
+ */
+function ChartListLoadFailure({
+  error,
+  announceKey,
+  retrying,
+  onRetry,
+}: {
+  error: unknown;
+  announceKey: string;
+  retrying: boolean;
+  onRetry: () => void;
+}) {
+  const { tone, message } = listLoadErrorProps(error, '차트');
+  const muted = tone === 'muted';
+  return (
+    <div className="flex flex-col items-center gap-3 py-8 text-center">
+      {/* 403 같은 흐린 안내는 장애가 아니라 정보라 status, 오류만 alert (TableErrorRow 와 같은 규칙) */}
+      <DelayedStatus
+        key={tone}
+        announceKey={announceKey}
+        role={muted ? 'status' : 'alert'}
+        className={muted ? 'text-sm text-muted-foreground' : 'text-sm text-destructive'}
+      >
+        {message}
+      </DelayedStatus>
+      {isRetryableLoadError(error) && (
+        <PendingButton pending={retrying} variant="outline" size="sm" onClick={onRetry}>
+          다시 시도
+        </PendingButton>
+      )}
+    </div>
+  );
+}
+
 function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }: AddWidgetDialogProps) {
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<number | null>(null);
+  // 첫 조회가 실패한 검색어와 그 사유 — react-query v5 는 데이터 없는 오류 쿼리를 다시 부르면 status 를 pending 으로 되돌려
+  // isError 가 꺼지고 isLoading 이 켜진다. 그 사이 실패 블록이 스피너로 바뀌면 누른 「다시 시도」 가 사라져 초점이 body 로 떨어지므로 기억해 둔다.
+  const [lastFailure, setLastFailure] = useState<{ search: string; error: unknown; at: number } | null>(null);
   // WD-1227: 다이얼로그를 다시 열 때 앞 회차의 검색어·선택을 비운다. 이 컴포넌트는 닫혀도 언마운트되지 않아 상태가 남고,
   // 부모가 추가 성공 후 setAddWidgetOpen(false) 로 직접 닫는 경로도 있어 onOpenChange 래핑만으로는 모자라다.
   // 열릴 때 비우는 까닭: 닫힐 때 비우면 닫힘 애니메이션 동안 검색창·강조가 비고 전체 목록으로 바뀌며 깜빡인다.
@@ -255,6 +309,8 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
     if (open) {
       setSearch('');
       setSelected(null);
+      // WD-1267: 앞 회차의 실패 기억도 비운다 — 다시 열어 새로 부르는 조회가 누르지 않은 「재시도 중」 블록으로 보이지 않게
+      setLastFailure(null);
     }
   }
   // #537: 단일 페이지(useCharts) 대신 무한스크롤 훅을 사용해 20건 초과 차트도
@@ -262,6 +318,12 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
   const {
     data: chartsData,
     isLoading,
+    isError,
+    error,
+    errorUpdatedAt,
+    isPaused,
+    refetch,
+    isFetching,
     fetchNextPage,
     hasNextPage,
     isFetchingNextPage,
@@ -280,8 +342,31 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
     selected !== null && !addedChartIds.has(selected) ? (charts.find((c) => c.id === selected) ?? null) : null;
 
   // 낭독용 status 에 담을 문구 — 로딩이 끝난 뒤에만 건수 또는 0건을 말한다
-  const showCount = !isLoading && totalElements > 0;
-  const showNoResults = !isLoading && charts.length === 0;
+  // WD-1267: 첫 조회(검색 포함) 실패를 빈 목록과 가른다 — 받아 둔 페이지가 있으면 목록을 유지한다(다음 페이지 실패는 범위 밖, 「더 보기」로 다시 누를 수 있다).
+  // 실패 동안 건수·0건 status 는 말하지 않는다(실패 안내의 alert 가 알린다).
+  const loadFailed = isError && !chartsData;
+  // 렌더 중 상태 조정(React 권장 패턴) — 실패하면 기억하고, 조회가 끝나 더는 실패가 아니면 비운다.
+  // 오프라인으로 멈춘(paused) 재시도는 isFetching 이 false 여도 아직 끝나지 않았으므로 비우지 않는다(버튼이 사라져 초점이 body 로 떨어지는 것을 막는다).
+  if (loadFailed) {
+    if (lastFailure?.search !== search || lastFailure.at !== errorUpdatedAt) {
+      setLastFailure({ search, error, at: errorUpdatedAt });
+    }
+  } else if (!isFetching && !isPaused && lastFailure !== null) {
+    setLastFailure(null);
+  }
+  // 받은 목록 없이 멈춘 조회 — 오프라인이면 연결 대기 안내, 온라인(탭 숨김)이면 곧 이어질 조회라 스피너 (공용 규칙)
+  const { offline, waiting } = useOfflinePaused({ data: chartsData, isPaused });
+  // 보일 실패 — 지금 실패했거나, 같은 검색어를 다시 부르는 중(재시도, 오프라인 대기 포함)이면 기억한 실패를 보인다.
+  // 실패한 렌더에서는 위 상태 조정으로 커밋 전에 lastFailure 가 이미 채워지므로 한 곳(lastFailure)에서만 읽는다.
+  // 검색어가 바뀐 새 조회는 해당하지 않아 스피너·연결 안내로 보인다.
+  const shownFailure =
+    lastFailure !== null && lastFailure.search === search && (loadFailed || isLoading || offline || waiting)
+      ? lastFailure
+      : null;
+  // 실패·연결 대기 동안엔 건수도 0건도 말하지 않는다(WD-1267)
+  const settled = !isLoading && !loadFailed && !offline && !waiting;
+  const showCount = settled && totalElements > 0;
+  const showNoResults = settled && charts.length === 0;
 
   const handleConfirm = () => {
     if (selectedChart !== null) {
@@ -306,12 +391,26 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
               // WD-1227: 검색어가 바뀌면 선택을 푼다 — 가려진 차트는 selectedChart 가 이미 선택으로 치지 않지만,
               // 검색을 지워 다시 보일 때 앞 선택이 말없이 되살아나 「추가」 가 켜지지 않게 한다(검색을 바꾸면 새로 고르는 것으로 본다).
               setSelected(null);
+              // WD-1267: 검색어를 바꾸면 실패 기억을 비운다 — 바꿨다 되돌린 검색어의 새 조회가 「재시도 중」 블록이 아니라 스피너로 보이게
+              setLastFailure(null);
             }}
           />
           <div className="max-h-72 overflow-y-auto space-y-1 border rounded-md p-1">
-            {isLoading ? (
+            {shownFailure ? (
+              <ChartListLoadFailure
+                error={shownFailure.error}
+                announceKey={String(shownFailure.at)}
+                retrying={isFetching || isPaused}
+                onRetry={() => refetch()}
+              />
+            ) : isLoading || waiting ? (
               <div className="flex items-center justify-center py-8">
                 <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+              </div>
+            ) : offline ? (
+              // 실패가 아닌 중립 대기 상태라 status 로 알린다. 연결되면 자동 재조회한다(WD-1267, 다른 목록과 같은 규칙).
+              <div className="py-8 text-center">
+                <DelayedStatus className="text-sm text-muted-foreground">{offlineListMessage('차트')}</DelayedStatus>
               </div>
             ) : charts.length === 0 ? (
               // WD-1266: 0건 낭독은 아래 늘 마운트된 status 가 맡는다(처음부터 글이 든 채 새로 생긴 status 는 일부 스크린리더가 읽지 않는다) — 여기는 눈에 보이는 문구라 낭독에서 뺀다
