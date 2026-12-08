@@ -104,7 +104,8 @@ const analyticsNavItems: NavItem[] = [
 ];
 
 const automationNavItems: NavItem[] = [
-  { label: '파이프라인', href: '/pipelines', icon: GitBranch },
+  // 서버 GET /pipelines 가 pipeline:read 를 요구한다 — 없는 비 ADMIN 에게는 쓸 수 없는 메뉴라 숨긴다(WD-1307).
+  { label: '파이프라인', href: '/pipelines', icon: GitBranch, permission: 'pipeline:read' },
   { label: 'API 연결', href: '/admin/api-connections', icon: Plug, permission: 'apiconnection:read' },
 ];
 
@@ -206,6 +207,9 @@ function NavSection({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
+  // 권한으로 항목이 모두 걸러진 그룹은 제목·구분선만 덩그러니 남으므로 접힘·펼침 모두 그리지 않는다(WD-1307).
+  if (items.length === 0) return null;
+
   if (collapsed) {
     return (
       <>

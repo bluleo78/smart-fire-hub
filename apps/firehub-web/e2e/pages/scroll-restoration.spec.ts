@@ -2,7 +2,7 @@ import type { Locator } from '@playwright/test';
 
 import { expect, test } from '../fixtures/auth.fixture';
 import { setupDatasetMocks } from '../fixtures/dataset.fixture';
-import { setupPipelineMocks } from '../fixtures/pipeline.fixture';
+import { grantPipelinePermissions, setupPipelineMocks } from '../fixtures/pipeline.fixture';
 
 /**
  * 라우트 전환 시 스크롤 위치 회귀 가드.
@@ -59,6 +59,8 @@ test.describe('라우트 전환 스크롤 위치', () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await page.setViewportSize(SHORT_VIEWPORT);
     await setupDatasetMocks(page);
+    // WD-1307: 사이드바 「파이프라인」 링크와 /pipelines 가 pipeline:read 가드라 권한을 준다
+    await grantPipelinePermissions(page);
     await setupPipelineMocks(page, 20);
   });
 

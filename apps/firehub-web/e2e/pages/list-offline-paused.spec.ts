@@ -14,7 +14,7 @@ import { createPageResponse, mockApi } from '../fixtures/api-mock';
 import { expect, test } from '../fixtures/auth.fixture';
 import { setupDatasetMocks } from '../fixtures/dataset.fixture';
 import { enterWithListError } from '../fixtures/list-retry';
-import { setupPipelineMocks } from '../fixtures/pipeline.fixture';
+import { grantPipelinePermissions, setupPipelineMocks } from '../fixtures/pipeline.fixture';
 
 /** JSON 본문으로 라우트를 응답한다(기본 200) — 반복되는 route.fulfill 보일러플레이트를 줄인다 */
 function fulfillJson(route: Route, body: unknown, status = 200) {
@@ -206,6 +206,7 @@ test('카테고리 목록 — 오류로 비어 있던 키를 오프라인에서 
 });
 
 test('파이프라인 목록 — 오프라인에서 다음 쪽으로 가면 빈 안내 대신 연결 대기 안내, 연결되면 채운다 (WD-971)', async ({ authenticatedPage: page }) => {
+  await grantPipelinePermissions(page); // WD-1307 — /pipelines 는 pipeline:read 가드.
   await setupPipelineMocks(page, 10);
   await page.route(
     (url) => url.pathname === '/api/v1/pipelines',
@@ -345,6 +346,7 @@ for (const c of insightCases) {
 }
 
 test('파이프라인 목록 — 첫 조회 실패 뒤 오프라인에서 다시 시도하면 연결 대기 안내(status)가 보이고 초점이 버튼에 남는다 (WD-971)', async ({ authenticatedPage: page }) => {
+  await grantPipelinePermissions(page); // WD-1307 — /pipelines 는 pipeline:read 가드.
   await setupPipelineMocks(page, 10);
   // 첫 조회를 500 으로 실패시키고(앱의 자동 재시도 포함), ok 가 되면 성공 응답을 돌려준다
   const { setOk } = await failUntilOk(page, '/api/v1/pipelines', () => createPageResponse([createPipeline({ id: 11, name: '대기 뒤 파이프라인' })]));
