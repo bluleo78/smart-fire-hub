@@ -19,8 +19,6 @@ import { SectionTypeIcon } from './SectionTypeIcon';
 
 interface SectionTreeItemProps {
   section: TemplateSection;
-  /** 끌기용 고유 id — section.key 는 겹칠 수 있어(#361) 행마다 유일한 값을 받는다(WD-1263) */
-  sortableId: string;
   depth: number;
   isSelected: boolean;
   isCollapsed: boolean;
@@ -39,7 +37,10 @@ type SortableBindings = ReturnType<typeof useSortable>;
  * DragOverlay 사본은 이 컴포넌트를 쓰지 않는다 — 같은 id 로 useSortable 을 또 부르면 사본이 진짜 행의
  * node·activator 등록을 덮고 내려갈 때 지워 놓은 뒤 포커스 복귀·다음 키보드 끌기가 깨진다(WD-1258 리뷰).
  */
-export function SectionTreeItem(props: Omit<SectionTreeItemProps, 'isDragOverlay'>) {
+export function SectionTreeItem(
+  // sortableId: 끌기용 고유 id — section.key 는 겹칠 수 있어(#361) 행마다 유일한 값을 받는다(WD-1263)
+  props: Omit<SectionTreeItemProps, 'isDragOverlay'> & { sortableId: string },
+) {
   // key 가 같은 섹션이 둘이면 같은 id 로 등록돼 한쪽이 끌리지 않았다(WD-1263) — 행마다 유일한 id 를 쓴다
   const sortable = useSortable({ id: props.sortableId });
   return <SectionTreeRow {...props} sortable={sortable} />;

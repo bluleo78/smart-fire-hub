@@ -461,8 +461,11 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
       // 끌기가 자리 잡은 뒤(센서가 키 입력을 받기 시작한 뒤 「…moved over…」 문구가 나온다) 제자리에서 Enter 로 놓는다
       await expect(live).toContainText('moved over');
       // 센서가 키 입력을 받기 시작하는 시점이 문구보다 한 박자 늦을 수 있어, 놓일 때까지 Enter 를 다시 누른다
+      // 이미 놓였는데 단언만 늦은 경우 다시 누르면 새 끌기가 시작되므로, 놓임 문구가 보이면 누르지 않는다
       await expect(async () => {
-        await page.keyboard.press('Enter');
+        if (!((await live.textContent()) ?? '').includes('dropped over')) {
+          await page.keyboard.press('Enter');
+        }
         await expect(live).toContainText('dropped over', { timeout: 1000 });
       }).toPass({ timeout: 10000 });
     }

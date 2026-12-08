@@ -29,6 +29,7 @@ import {
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { SECTION_TYPES } from '@/lib/template-section-types';
 
+import { rowIdOf } from '../hooks/sectionRowId';
 import type { FlatItem } from '../hooks/useSectionTree';
 import { SectionTreeItem, SectionTreeOverlayItem } from './SectionTreeItem';
 
@@ -44,18 +45,6 @@ interface SectionTreeBuilderProps {
   /** 삭제 — 중복 key로 인한 오삭제를 막기 위해 인덱스 경로로 전달한다 (#361) */
   onRemove: (path: number[]) => void;
   onToggleCollapse: (key: string) => void;
-}
-
-/** 섹션 객체 → 행 id. 객체가 같으면 늘 같은 id, key 와는 무관하다 (데이터 모델에 id 를 넣지 않기 위해 WeakMap 사용) */
-const rowIdMap = new WeakMap<TemplateSection, string>();
-let rowIdCounter = 0;
-function rowIdOf(section: TemplateSection): string {
-  let id = rowIdMap.get(section);
-  if (!id) {
-    id = `row-${++rowIdCounter}`;
-    rowIdMap.set(section, id);
-  }
-  return id;
 }
 
 export function SectionTreeBuilder({
@@ -140,7 +129,6 @@ export function SectionTreeBuilder({
             <DragOverlay>
               {activeItem ? (
                 <SectionTreeOverlayItem
-                  sortableId={String(activeId)}
                   section={activeItem.section}
                   depth={0}
                   isSelected={false}

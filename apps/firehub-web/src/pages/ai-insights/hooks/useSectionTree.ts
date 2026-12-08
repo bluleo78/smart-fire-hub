@@ -4,6 +4,8 @@ import { toast } from 'sonner';
 import type { SectionType,TemplateSection } from '@/api/proactive';
 import { flattenSections,validateSectionDepth } from '@/lib/template-section-types';
 
+import { keepRowId } from './sectionRowId';
+
 export interface FlatItem {
   section: TemplateSection;
   depth: number;
@@ -160,10 +162,10 @@ function addToParent(
 ): TemplateSection[] {
   return sections.map((s) => {
     if (s.key === parentKey && s.type === 'group') {
-      return { ...s, children: [...(s.children || []), newSection] };
+      return keepRowId(s, { ...s, children: [...(s.children || []), newSection] });
     }
     if (s.children) {
-      return { ...s, children: addToParent(s.children, parentKey, newSection) };
+      return keepRowId(s, { ...s, children: addToParent(s.children, parentKey, newSection) });
     }
     return s;
   });
@@ -198,7 +200,7 @@ export function removeAtPath(sections: TemplateSection[], path: number[]): Templ
   const target = sections[index];
   if (!target.children) return sections;
   return sections.map((s, i) =>
-    i === index ? { ...s, children: removeAtPath(s.children ?? [], rest) } : s,
+    i === index ? keepRowId(s, { ...s, children: removeAtPath(s.children ?? [], rest) }) : s,
   );
 }
 
@@ -208,8 +210,8 @@ function updateInTree(
   patch: Partial<TemplateSection>,
 ): TemplateSection[] {
   return sections.map((s) => {
-    if (s.key === key) return { ...s, ...patch };
-    if (s.children) return { ...s, children: updateInTree(s.children, key, patch) };
+    if (s.key === key) return keepRowId(s, { ...s, ...patch });
+    if (s.children) return keepRowId(s, { ...s, children: updateInTree(s.children, key, patch) });
     return s;
   });
 }
@@ -236,13 +238,13 @@ export function insertAtPath(
   const target = sections[head];
   if (!target) return sections;
   return sections.map((s, i) =>
-    i === head ? { ...s, children: insertAtPath(s.children ?? [], rest, index, section) } : s,
+    i === head ? keepRowId(s, { ...s, children: insertAtPath(s.children ?? [], rest, index, section) }) : s,
   );
 }
 
 /**
  * removed 자리의 노드를 빼고 나면 밀려나는 path 를 보정한다.
- * removed 가 path 의 조상 또는 path 자신과 같은 부모의 앞 형제면 해당 깊이 인덱스를 1 줄인다.
+ * removed 가 path 의 앞 형제(같은 깊이, 같은 부모 아래)이면 그 깊이 인덱스를 1 줄인다 — 조상이거나 뒤 형제면 path 는 그대로다.
  */
 export function shiftPathAfterRemoval(path: number[], removed: number[]): number[] {
   const depth = removed.length - 1;
