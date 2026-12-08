@@ -31,8 +31,15 @@ import { useAuth } from '@/hooks/useAuth';
 import { useDebounceValue } from '@/hooks/useDebounceValue';
 import { formatDateOnly } from '@/lib/formatters';
 import { isForbidden } from '@/lib/http-errors';
+import { classifyRowClick, type RowClickAction } from '@/lib/row-click';
 
 const PAGE_SIZE = 20;
+
+/** 테넌트 상세 경로. 같은 탭 이동·새 탭·키보드가 같은 주소를 쓰도록 한 곳에서 만든다. */
+const tenantPath = (id: number) => `/tenants/${id}`;
+
+/** 이벤트 대상이 행 안의 <a> 링크인지. 링크의 브라우저 기본 동작을 행 핸들러가 가로채지 않게 가른다. */
+const isInsideLink = (e: { target: EventTarget }) => (e.target as Element).closest('a') !== null;
 
 /**
  * 테넌트 목록.
@@ -55,6 +62,16 @@ export default function TenantListPage() {
   const debouncedSearch = useDebounceValue(search, 300);
   const [status, setStatus] = useState('ALL');
   const [page, setPage] = useState(0);
+
+  /**
+   * 행 클릭 분류 결과를 실행한다.
+   * 행 전체 onClick 이 글자 선택(복사)과 Ctrl/Cmd/Shift·가운데 클릭(새 탭 열기)을 가로채지 않도록,
+   * 같은 탭 이동은 'navigate' 일 때만 하고 새 탭은 'new-tab' 일 때만 연다. 'ignore' 는 아무것도 하지 않는다.
+   */
+  const openTenant = (action: RowClickAction, id: number) => {
+    if (action === 'navigate') navigate(tenantPath(id));
+    else if (action === 'new-tab') window.open(tenantPath(id), '_blank', 'noopener');
+  };
 
   const { data, isLoading, isError, error } = useQuery({
     queryKey: ['platform-tenants'],
@@ -171,7 +188,23 @@ export default function TenantListPage() {
                 <TableRow
                   key={t.id}
                   className="cursor-pointer transition-colors hover:bg-muted/50"
-                  onClick={() => navigate(`/tenants/${t.id}`)}
+                  // 행 안의 <a> 링크를 눌렀다면 행 핸들러는 아무것도 하지 않는다 — 링크의 브라우저 기본
+                  // 동작(새 탭·같은 탭 이동)을 가로채거나 이중으로 열지 않게 하기 위해서다.
+                  onClick={(e) => {
+                    if (isInsideLink(e)) return;
+                    openTenant(classifyRowClick(e, window.getSelection()?.toString() ?? ''), t.id);
+                  }}
+                  // 가운데 버튼 자동 스크롤(커서)은 mousedown 에서 시작하므로 여기서 막아야 한다. 링크 안은 제외.
+                  onMouseDown={(e) => {
+                    if (e.button === 1 && !isInsideLink(e)) e.preventDefault();
+                  }}
+                  // 가운데 클릭은 브라우저가 click 이 아니라 auxclick 으로 쏜다 — 새 탭 열기를 여기서 받는다.
+                  // (자동 스크롤 방지는 mousedown 에서 한다. 여기 preventDefault 는 auxclick 기본 동작 방지용.)
+                  onAuxClick={(e) => {
+                    if (e.button !== 1 || isInsideLink(e)) return;
+                    e.preventDefault();
+                    openTenant(classifyRowClick(e, ''), t.id);
+                  }}
                 >
                   <TableCell>
                     {/* 링크 클릭이 행 onClick 으로 번져 navigate 가 두 번 호출되지 않게 막는다. */}
