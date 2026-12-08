@@ -1,6 +1,6 @@
 import { getSectionTypeDef } from '@/lib/template-section-types';
 
-import { type DropPosition, type FlatItem, samePath } from './useSectionTree';
+import { canHoldChildren, type DropPosition, type FlatItem, groupMayMoveTo, samePath } from './useSectionTree';
 
 /** 놓을 자리: 대상 행 경로 + 그 행의 앞·안·뒤. moveSection 의 (overPath, position) 인자와 같다. */
 export interface DropTarget {
@@ -23,21 +23,22 @@ function findRow(flatItems: FlatItem[], path: number[]): FlatItem | undefined {
 
 /**
  * 포인터 높이로 놓을 자리를 정한다.
- * 그룹 행(활성이 그룹이 아닐 때)은 위 25% 앞 · 가운데 50% 안 · 아래 25% 뒤,
+ * 「안」을 받을 수 있는 그룹 행(활성이 그룹이 아닐 때)은 위 25% 앞 · 가운데 50% 안 · 아래 25% 뒤,
  * 그 밖은 위/아래 반반. 행 밖이면 가까운 쪽(앞/뒤).
  */
 export function positionFromPointer(args: {
-  overIsGroup: boolean;
+  /** over 가 그룹이고 하위를 더 받을 수 있는지(canHoldChildren) — 최대 깊이의 그룹은 「안」 자리가 없다 */
+  overAcceptsInside: boolean;
   activeIsGroup: boolean;
   pointerY: number;
   rect: { top: number; height: number };
 }): DropPosition {
-  const { overIsGroup, activeIsGroup, pointerY, rect } = args;
+  const { overAcceptsInside, activeIsGroup, pointerY, rect } = args;
   if (pointerY < rect.top) return 'before';
   if (pointerY > rect.top + rect.height) return 'after';
   const ratio = rect.height > 0 ? (pointerY - rect.top) / rect.height : 0.5;
-  // 그룹은 그룹 안에 넣을 수 없어(최대 1단계 그룹) inside 후보에서 뺀다
-  if (overIsGroup && !activeIsGroup) {
+  // 끌기로는 그룹을 다른 그룹 안에 넣지 않으므로(groupMayMoveTo) 활성이 그룹이면 inside 후보에서 뺀다
+  if (overAcceptsInside && !activeIsGroup) {
     if (ratio < 0.25) return 'before';
     if (ratio < 0.75) return 'inside';
     return 'after';
@@ -47,7 +48,8 @@ export function positionFromPointer(args: {
 
 /**
  * 마우스로 끌 때의 최종 놓을 자리. 자기 자신·자기 하위 위는 무효(null).
- * 그룹을 다른 그룹의 하위 행 위로 끌면 그룹은 중첩할 수 없으므로 그 루트 조상 뒤로 보정한다.
+ * 그룹은 루트나 지금 부모 안에만 둘 수 있으므로(groupMayMoveTo), 그 밖 단계의 행 위로 끌면
+ * 그런 부모 아래에 있는 가장 가까운 조상의 뒤로 보정한다. 그룹 위 inside 는 뒤로 보정한다.
  */
 export function mouseDropTarget(
   flatItems: FlatItem[],
@@ -58,9 +60,12 @@ export function mouseDropTarget(
   if (startsWith(overPath, activePath)) return null;
   const active = findRow(flatItems, activePath);
   if (active?.section.type === 'group') {
-    // 그룹은 그룹 안으로 못 들어가므로 하위 행 위는 그 루트 조상 뒤로, 그룹 위 inside 는 뒤로 보정한다
-    if (overPath.length > 1) return { overPath: overPath.slice(0, 1), position: 'after' };
-    if (position === 'inside') return { overPath, position: 'after' };
+    let target = overPath;
+    while (!groupMayMoveTo(activePath, target.slice(0, -1))) target = target.slice(0, -1);
+    if (target !== overPath || position === 'inside') return { overPath: target, position: 'after' };
+  } else if (position === 'inside' && !canHoldChildren(overPath)) {
+    // 최대 깊이의 그룹은 하위를 받을 수 없다 — 놓은 뒤 깊이 검사로 거절되지 않게 뒤로 보정한다
+    return { overPath, position: 'after' };
   }
   return { overPath, position };
 }
@@ -69,9 +74,10 @@ export function mouseDropTarget(
  * 키보드로 고를 수 있는 놓을 자리를 화면 순서대로 만든다.
  * 보이는 행(flatItems)만으로 트리를 복원해 각 부모의 틈(parent,k)을 순회한다.
  * 틈 표현: 끝이면 마지막 형제 뒤, 앞 형제가 그룹이면 그 그룹 뒤(줄이 그룹 블록 아래에 그려지게),
- * 그 밖은 k번째 형제 앞. 보이는 하위가 없는 그룹(접힘·빈 그룹)은 inside 자리를 낸다.
+ * 그 밖은 k번째 형제 앞. 보이는 하위가 없는 그룹(접힘·빈 그룹)은 하위를 더 받을 수 있을 때만 inside 자리를 낸다.
+ * 활성이 그룹이면 루트와 지금 부모 단계의 틈만 낸다(groupMayMoveTo) — 지금 부모까지 내려가는 길의 그룹만 따라 들어간다.
  * 활성의 원래 자리 직후 틈은 같은 위치라 빼고, 원래 자리는 startIndex 로 돌려준다.
- * 원래 자리를 못 찾으면(그룹 안에 중첩된 그룹처럼 순회하지 않는 단계) startIndex 는 -1 이다.
+ * 원래 자리를 못 찾으면(접힌 그룹 안처럼 보이지 않는 단계) startIndex 는 -1 이다.
  */
 export function buildKeyboardSlots(
   flatItems: FlatItem[],
@@ -98,9 +104,11 @@ export function buildKeyboardSlots(
 
   const walkLevel = (parentKey: string) => {
     const siblings = byParent.get(parentKey) ?? [];
+    // 그룹을 끌 때는 루트·지금 부모 단계만 놓을 자리다 — 지나가는 중간 단계는 틈을 내지 않는다
+    const emit = !activeIsGroup || parentKey === '' || parentKey === activeParentKey;
     for (let k = 0; k <= siblings.length; k++) {
       const isActiveNext = parentKey === activeParentKey && k === activeIndex + 1;
-      if (!isActiveNext) {
+      if (emit && !isActiveNext) {
         // 마지막 틈이거나 앞 형제가 그룹이면 「앞 형제 뒤」(줄이 그룹 블록 아래에 그려지게), 아니면 「다음 형제 앞」
         const target: DropTarget =
           k === siblings.length || (k > 0 && isGroup(siblings[k - 1]))
@@ -109,10 +117,13 @@ export function buildKeyboardSlots(
         if (parentKey === activeParentKey && k === activeIndex) startIndex = slots.length;
         slots.push(target);
       }
-      if (k < siblings.length && isGroup(siblings[k]) && !activeIsGroup) {
+      if (k < siblings.length && isGroup(siblings[k])) {
         const childKey = siblings[k].path.join('.');
-        if (byParent.has(childKey)) walkLevel(childKey);
-        else slots.push({ overPath: siblings[k].path, position: 'inside' });
+        if (activeIsGroup) {
+          // 지금 부모로 가는 길의 그룹만 따라 들어간다(그 밖 그룹 안은 그룹을 둘 수 없다)
+          if (startsWith(activePath.slice(0, -1), siblings[k].path) && byParent.has(childKey)) walkLevel(childKey);
+        } else if (byParent.has(childKey)) walkLevel(childKey);
+        else if (canHoldChildren(siblings[k].path)) slots.push({ overPath: siblings[k].path, position: 'inside' });
       }
     }
   };

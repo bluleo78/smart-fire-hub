@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import type { SectionType,TemplateSection } from '@/api/proactive';
-import { flattenSections,validateSectionDepth } from '@/lib/template-section-types';
+import { flattenSections, MAX_SECTION_DEPTH, validateSectionDepth } from '@/lib/template-section-types';
 
 import { hasRowId, keepRowId, rowIdOf } from './sectionRowId';
 
@@ -217,7 +217,7 @@ export function useSectionTree(initialSections: TemplateSection[]) {
     setSectionsRaw((prev) => {
       const moved = moveSectionInTree(prev, activePath, overPath, position);
       if (!validateSectionDepth(moved)) {
-        toast.error('최대 3단계까지 중첩 가능합니다.');
+        toast.error(`최대 ${MAX_SECTION_DEPTH}단계까지 중첩 가능합니다.`);
         return prev;
       }
       return moved;
@@ -322,6 +322,22 @@ function updateInTree(
 export const samePath = (a: number[], b: number[]) => a.length === b.length && a.every((v, i) => v === b[i]);
 
 /**
+ * 이 path 의 그룹이 하위를 더 받을 수 있는지 — 하위는 path.length + 1 단계가 되므로 최대 깊이를 넘지 않아야 한다.
+ * 3단계 그룹에 「안」 자리를 내놓고 놓은 뒤 깊이 검사로 거절하던 것을 막는다(WD-1261 리뷰 후속).
+ */
+export function canHoldChildren(path: number[]): boolean {
+  return path.length + 1 <= MAX_SECTION_DEPTH;
+}
+
+/**
+ * 그룹을 둘 수 있는 부모인지 — 루트, 또는 지금 들어 있는 부모(같은 단계 안 순서 바꾸기)만 허용한다.
+ * 끌기로 그룹을 다른 그룹 안에 새로 넣지는 않지만, JSON 으로 만든 중첩 그룹은 제 부모 안에서 앞·뒤로 옮길 수 있어야 한다(WD-1261 리뷰 후속).
+ */
+export function groupMayMoveTo(activePath: number[], targetParent: number[]): boolean {
+  return targetParent.length === 0 || samePath(targetParent, activePath.slice(0, -1));
+}
+
+/**
  * parentPath 가 가리키는 그룹(빈 배열이면 최상위)의 children 의 index 자리에 section 을 끼운다.
  * 그룹을 못 찾으면 그대로 돌려준다. 섹션 객체는 복사하지 않는다.
  */
@@ -391,9 +407,9 @@ export function moveSectionInTree(
 
 /**
  * 섹션을 over 의 앞·안·뒤 중 정해 준 자리로 옮긴다. active·over 모두 행 path 로 가리켜 key 가 같은 섹션이 있어도 정확히 그 행만 옮긴다(WD-1263).
- * - inside: over 가 그룹이고 active 가 그룹이 아닐 때만 — 그 그룹 children 끝에 넣는다
- * - before/after: over 의 부모 아래 over 인덱스(after 면 +1)에 넣는다. 그룹은 최상위에만 둘 수 있어
- *   active 가 그룹이고 over 의 부모가 루트가 아니면 옮기지 않는다
+ * - inside: over 가 하위를 더 받을 수 있는 그룹(canHoldChildren)이고 active 가 그룹이 아닐 때만 — 그 그룹 children 끝에 넣는다
+ * - before/after: over 의 부모 아래 over 인덱스(after 면 +1)에 넣는다. active 가 그룹이면 그 부모가
+ *   루트이거나 지금 부모일 때만(groupMayMoveTo) — 끌기로 그룹을 새로 중첩하지 않는다
  * - 같은 path·없는 path·자기 하위·원래와 같은 자리는 원본을 그대로 돌려준다
  * 옮기는 섹션은 복사하지 않고 같은 객체를 쓴다(행 id 유지).
  */
@@ -418,7 +434,7 @@ function applyMove(
   const withoutActive = removeAtPath(sections, activePath);
 
   if (position === 'inside') {
-    if (overSection.type !== 'group' || activeSection.type === 'group') return sections;
+    if (overSection.type !== 'group' || activeSection.type === 'group' || !canHoldChildren(overPath)) return sections;
     // 이미 그 그룹의 마지막 하위면 끝에 다시 넣어도 같은 자리라 옮기지 않는다
     if (
       samePath(activePath.slice(0, -1), overPath) &&
@@ -430,7 +446,7 @@ function applyMove(
     return insertAtPath(withoutActive, shiftedOver, group?.children?.length ?? 0, activeSection);
   }
 
-  if (activeSection.type === 'group' && overPath.length > 1) return sections;
+  if (activeSection.type === 'group' && !groupMayMoveTo(activePath, overPath.slice(0, -1))) return sections;
   const parent = shiftedOver.slice(0, -1);
   const index = shiftedOver[shiftedOver.length - 1] + (position === 'after' ? 1 : 0);
   // 원래 자리와 같은 자리(같은 부모, 같은 인덱스)면 옮기지 않는다

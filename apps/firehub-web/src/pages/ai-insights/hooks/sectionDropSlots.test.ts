@@ -150,16 +150,35 @@ describe('buildKeyboardSlots — 중첩·경계 (최종 리뷰)', () => {
     });
   });
 
-  it('그룹 안에 중첩된 그룹(JSON 으로 만든 구조)을 끌면 시작 자리를 못 찾아 -1 이다', () => {
-    const flat = walk([group('G', [group('H', [leaf('h1')])])]);
-    expect(buildKeyboardSlots(flat, [0, 0]).startIndex).toBe(-1);
+  // WD-1261 리뷰 후속: JSON 으로 만든 중첩 그룹도 제 부모 안 자리를 지난다
+  it('그룹 안 중첩 그룹을 끌면 루트·지금 부모 단계의 틈만 내고 시작 자리를 찾는다', () => {
+    // [G(H(h1), x), r] — H 를 끈다
+    const flat = walk([group('G', [group('H', [leaf('h1')]), leaf('x')]), leaf('r')]);
+    const { slots, startIndex } = buildKeyboardSlots(flat, [0, 0]);
+    expect(slots).toEqual([
+      { overPath: [0], position: 'before' },
+      { overPath: [0, 0], position: 'before' },
+      { overPath: [0, 1], position: 'after' },
+      { overPath: [0], position: 'after' },
+      { overPath: [1], position: 'after' },
+    ]);
+    expect(startIndex).toBe(1);
+    // 하위 h1 안·다른 그룹 inside 는 없다
+    expect(slots.some((t) => t.position === 'inside')).toBe(false);
+  });
+  it('최대 깊이(3단계) 그룹은 하위를 받을 수 없어 inside 자리를 내지 않는다', () => {
+    // [A(B(C()))] — C 는 3단계 빈 그룹, s 를 끈다
+    const flat = walk([group('A', [group('B', [group('C')])]), leaf('s')]);
+    const { slots } = buildKeyboardSlots(flat, [1]);
+    expect(slots).not.toContainEqual({ overPath: [0, 0, 0], position: 'inside' });
+    expect(slots).toContainEqual({ overPath: [0, 0, 0], position: 'before' });
   });
 });
 
 describe('positionFromPointer', () => {
   const rect = { top: 100, height: 100 };
-  const at = (overIsGroup: boolean, activeIsGroup: boolean, pointerY: number) =>
-    positionFromPointer({ overIsGroup, activeIsGroup, pointerY, rect });
+  const at = (overAcceptsInside: boolean, activeIsGroup: boolean, pointerY: number) =>
+    positionFromPointer({ overAcceptsInside, activeIsGroup, pointerY, rect });
 
   it('그룹 행 — 위 25% 앞, 가운데 안, 아래 25% 뒤', () => {
     expect(at(true, false, 124)).toBe('before');
@@ -200,6 +219,24 @@ describe('mouseDropTarget', () => {
   });
   it('그 밖은 그대로', () => {
     expect(mouseDropTarget(flat, [0], [1, 0], 'after')).toEqual({ overPath: [1, 0], position: 'after' });
+  });
+  // WD-1261 리뷰 후속: 중첩 그룹은 제 부모 안 앞·뒤로 옮길 수 있고, 다른 단계 위면 둘 수 있는 조상 뒤로
+  it('중첩 그룹 — 같은 부모 안 형제 위는 그대로', () => {
+    const f = walk([group('G', [group('H', [leaf('h1')]), leaf('x')])]);
+    expect(mouseDropTarget(f, [0, 0], [0, 1], 'after')).toEqual({ overPath: [0, 1], position: 'after' });
+  });
+  it('중첩 그룹 — 형제 그룹의 하위 위는 그 형제 뒤', () => {
+    const f = walk([group('G', [group('H', [leaf('h1')]), group('I', [leaf('i1')])])]);
+    expect(mouseDropTarget(f, [0, 0], [0, 1, 0], 'before')).toEqual({ overPath: [0, 1], position: 'after' });
+  });
+  it('중첩 그룹 — 다른 루트 그룹의 하위 위는 그 루트 그룹 뒤', () => {
+    const f = walk([group('G', [group('H', [leaf('h1')])]), group('K', [leaf('k1')])]);
+    expect(mouseDropTarget(f, [0, 0], [1, 0], 'before')).toEqual({ overPath: [1], position: 'after' });
+  });
+  it('최대 깊이 그룹 위 inside 는 뒤로 바꾼다', () => {
+    const f = walk([group('A', [group('B', [group('C')])]), leaf('s')]);
+    expect(mouseDropTarget(f, [1], [0, 0, 0], 'inside')).toEqual({ overPath: [0, 0, 0], position: 'after' });
+    expect(mouseDropTarget(f, [1], [0, 0], 'inside')).toEqual({ overPath: [0, 0], position: 'inside' });
   });
 });
 
