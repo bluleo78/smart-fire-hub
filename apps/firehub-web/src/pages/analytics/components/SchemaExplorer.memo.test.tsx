@@ -14,6 +14,15 @@ type Props = ComponentProps<typeof SchemaExplorer>;
 // WD-1075: SchemaExplorer 가 실제로 다시 그려졌는지 보려고 내부 Input 의 렌더 횟수를 센다.
 // (Profiler 는 부모가 새로 만든 Profiler 요소 자체가 렌더돼 memo 가 막은 경우에도 onRender 가 불려 쓸 수 없다)
 const inputRenders = vi.hoisted(() => vi.fn());
+// WD-1284: 테이블 줄이 다시 그려진 횟수 — 줄마다 Table2 아이콘을 한 번 그리므로 아이콘 렌더 횟수로 센다
+const rowRenders = vi.hoisted(() => vi.fn());
+vi.mock('lucide-react', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('lucide-react')>()),
+  Table2: () => {
+    rowRenders();
+    return null;
+  },
+}));
 vi.mock('../../../components/ui/input', () => ({
   Input: (props: Record<string, unknown>) => {
     inputRenders();
@@ -47,5 +56,23 @@ describe('SchemaExplorer 재렌더 (WD-1075)', () => {
     fireEvent.click(screen.getByRole('button', { name: /입력/ }));
     // 마운트 1회만 — memo 가 없으면 부모 상태 변경마다 다시 그려 3회가 된다
     expect(inputRenders).toHaveBeenCalledTimes(1);
+  });
+
+  it('검색칸에 글자를 칠 때 테이블 줄은 지연된 결과가 나올 때 한 번만 다시 그린다 (WD-1284)', () => {
+    const stableTables: Props['tables'] = ['orders', 'products', 'users'].map(
+      (tableName) =>
+        ({ tableName, columns: [{ columnName: 'id', dataType: 'integer' }] }) as Props['tables'][number],
+    );
+    const stableInsert = () => {};
+    const stableRetry = () => {};
+    rowRenders.mockClear();
+
+    render(<SchemaExplorer tables={stableTables} onInsertAtCursor={stableInsert} onRetry={stableRetry} />);
+    expect(rowRenders).toHaveBeenCalledTimes(3);
+
+    // 'o' 는 orders·products 에 걸려 목록이 2줄로 줄어든다. 목록이 memo 자식이 아니면 입력 렌더(옛 3줄)와
+    // 지연 렌더(새 2줄)에서 줄이 두 번 그려져 3 + 3 + 2 = 8 이 된다. memo 면 지연 렌더의 2줄만 더해 5 다.
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'o' } });
+    expect(rowRenders).toHaveBeenCalledTimes(5);
   });
 });
