@@ -242,7 +242,8 @@ export default function TenantCreatePage() {
       <form onSubmit={handleSubmit(onSubmit)} className="space-y-6" noValidate>
         <Card>
           <CardContent className="space-y-4 pt-6">
-            <FormField label="이름" htmlFor={NAME_ID} error={errors.name?.message}>
+            {/* 이름·식별자·초기 Owner 는 zod 가 비면 거절하는 필수 칸이라 라벨에 별표를 표시한다(WD-1253). */}
+            <FormField label="이름" required htmlFor={NAME_ID} error={errors.name?.message}>
               <Input
                 id={NAME_ID}
                 aria-invalid={!!errors.name}
@@ -254,7 +255,7 @@ export default function TenantCreatePage() {
 
             <Separator />
 
-            <FormField label="식별자" htmlFor={SLUG_ID} error={errors.slug?.message}>
+            <FormField label="식별자" required htmlFor={SLUG_ID} error={errors.slug?.message}>
               <Input
                 id={SLUG_ID}
                 className="font-mono"
