@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test';
 
 import type { SchemaTable } from '../../../src/types/analytics';
+import { createSchemaColumn, createSchemaTableList } from '../../factories/analytics.factory';
 import { setupNewQueryEditorMocks } from '../../fixtures/analytics.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
@@ -26,17 +27,16 @@ async function open(page: Page, tables: MockTable[]) {
 test.describe('쿼리 편집기 테이블 검색 — 자동 펼침 상한 (WD-1284)', () => {
   const TABLE_COUNT = 120;
   // 모든 테이블이 이름(perf_ds_*)·컬럼(part) 양쪽에서 「p」에 걸리는 120개 테이블
-  const tables: MockTable[] = Array.from({ length: TABLE_COUNT }, (_, i) => ({
-    tableName: `perf_ds_${i + 1}`,
-    datasetName: `성능 데이터셋 ${i + 1}`,
-    datasetId: i + 1,
-    columns: [
-      { columnName: 'id', dataType: 'BIGINT', displayName: '아이디' },
-      { columnName: 'name', dataType: 'VARCHAR', displayName: '이름' },
-      { columnName: 'part', dataType: 'VARCHAR', displayName: '부품' },
-      { columnName: 'region', dataType: 'VARCHAR', displayName: '지역' },
+  const tables: MockTable[] = createSchemaTableList(TABLE_COUNT, {
+    tablePrefix: 'perf_ds_',
+    datasetPrefix: '성능 데이터셋 ',
+    columns: () => [
+      createSchemaColumn({ columnName: 'id', dataType: 'BIGINT', displayName: '아이디' }),
+      createSchemaColumn({ columnName: 'name', displayName: '이름' }),
+      createSchemaColumn({ columnName: 'part', displayName: '부품' }),
+      createSchemaColumn({ columnName: 'region', displayName: '지역' }),
     ],
-  }));
+  });
 
   test('컬럼이 걸린 테이블이 120개여도 자동으로 펼쳐지는 것은 앞의 10개뿐이다', async ({ authenticatedPage: page }) => {
     await open(page, tables);
@@ -76,18 +76,17 @@ test.describe('쿼리 편집기 테이블 검색 — 자동 펼침 상한 (WD-12
 
 test.describe('쿼리 편집기 테이블 검색 — 상한 아래에서는 모두 펼친다 (WD-1284)', () => {
   // 앞의 3개만 zzcol 컬럼을 가진다. 테이블 이름에는 zzcol 이 없어 컬럼으로만 걸린다.
-  const tables: MockTable[] = Array.from({ length: 10 }, (_, i) => ({
-    tableName: `small_ds_${i + 1}`,
-    datasetName: `작은 데이터셋 ${i + 1}`,
-    datasetId: i + 1,
-    columns:
+  const tables: MockTable[] = createSchemaTableList(10, {
+    tablePrefix: 'small_ds_',
+    datasetPrefix: '작은 데이터셋 ',
+    columns: (i) =>
       i < 3
         ? [
-            { columnName: 'id', dataType: 'BIGINT', displayName: '아이디' },
-            { columnName: 'zzcol', dataType: 'VARCHAR', displayName: '특수컬럼' },
+            createSchemaColumn({ columnName: 'id', dataType: 'BIGINT', displayName: '아이디' }),
+            createSchemaColumn({ columnName: 'zzcol', displayName: '특수컬럼' }),
           ]
-        : [{ columnName: 'id', dataType: 'BIGINT', displayName: '아이디' }],
-  }));
+        : [createSchemaColumn({ columnName: 'id', dataType: 'BIGINT', displayName: '아이디' })],
+  });
 
   test('컬럼이 걸린 테이블이 상한(10개)보다 적으면 모두 자동으로 펼쳐진다', async ({ authenticatedPage: page }) => {
     await open(page, tables);
