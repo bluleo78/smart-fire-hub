@@ -24,11 +24,31 @@ function isFieldInput(node: ReactNode, htmlFor: string | undefined): node is Any
   return Boolean(htmlFor) && isValidElement<Record<string, unknown>>(node) && node.props.id === htmlFor;
 }
 
-/** node 또는 그 자손(JSX 로 직접 쓴 children)에 이 칸의 입력이 있는가 — 입력을 div 로 감싼 칸(임시 비밀번호 등)도 찾는다. */
+/** node 또는 그 자손(JSX 로 직접 쓴 children)에서 이 칸의 입력을 찾는다 — 입력을 div 로 감싼 칸(임시 비밀번호 등)도 찾는다. */
+function findFieldInput(node: ReactNode, htmlFor: string | undefined): AnyElement | undefined {
+  if (isFieldInput(node, htmlFor)) return node;
+  if (!isValidElement<Record<string, unknown>>(node)) return undefined;
+  for (const child of Children.toArray(node.props.children as ReactNode)) {
+    const found = findFieldInput(child, htmlFor);
+    if (found) return found;
+  }
+  return undefined;
+}
+
 function containsFieldInput(node: ReactNode, htmlFor: string | undefined): boolean {
-  if (isFieldInput(node, htmlFor)) return true;
-  if (!isValidElement<Record<string, unknown>>(node)) return false;
-  return Children.toArray(node.props.children as ReactNode).some((child) => containsFieldInput(child, htmlFor));
+  return findFieldInput(node, htmlFor) !== undefined;
+}
+
+/**
+ * 입력이 결국 필수를 알리는가 — 화면이 정하지 않았으면 우리가 aria-required 를 다니 참,
+ * 정했으면 그 값(aria-required 는 true·'true', required 는 참)을 따른다.
+ * aria-required={false}·required={false} 처럼 필수가 아니라고 정한 입력은 필수를 알리지 않는다(WD-1254 리뷰 후속).
+ */
+function announcesRequired(input: AnyElement): boolean {
+  const ariaRequired = input.props['aria-required'];
+  const nativeRequired = input.props.required;
+  if (ariaRequired === undefined && nativeRequired === undefined) return true;
+  return ariaRequired === true || ariaRequired === 'true' || Boolean(nativeRequired);
 }
 
 /**
@@ -52,8 +72,14 @@ export function FormField({ label, htmlFor, error, required, children, className
   // native required 는 브라우저 검증 말풍선이 zod 안내와 겹치므로 쓰지 않는다.
   // required 가 아닐 때도 늘 Children.map 을 거친다 — required 가 바뀔 때 자식 key 가 바뀌면 입력이 다시 마운트돼 포커스를 잃는다(web 과 같은 이유).
   const content = Children.map(children, (child) => (required ? withAriaRequired(child, htmlFor) : child));
-  // 입력을 찾았을 때만 별표를 숨긴다 — 못 찾은 채 숨기면 보조 기술에서 필수 정보가 사라진다(web WD-908 code-review 와 같은 안전장치).
-  const markerHidden = Boolean(required) && Children.toArray(children).some((child) => containsFieldInput(child, htmlFor));
+  // 입력을 찾았고 그 입력이 필수를 알릴 때만 별표를 숨긴다 — 못 찾았거나 화면이 입력을 필수 아님(aria-required={false}·required={false})으로
+  // 정했는데 숨기면 보조 기술에서 필수 정보가 사라진다(web WD-908 code-review 와 같은 안전장치, WD-1254 리뷰 후속).
+  const markerHidden =
+    Boolean(required) &&
+    Children.toArray(children).some((child) => {
+      const input = findFieldInput(child, htmlFor);
+      return input !== undefined && announcesRequired(input);
+    });
   return (
     <div className={cn('space-y-2', className)}>
       <Label htmlFor={htmlFor}>
