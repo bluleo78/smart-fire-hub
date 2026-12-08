@@ -24,6 +24,8 @@ import {
 } from '@/lib/report-instruction-hints';
 import { getSectionTypeDef,SECTION_TYPES } from '@/lib/template-section-types';
 
+import { rowIdOf } from '../hooks/sectionRowId';
+
 const TEMPLATE_VARIABLES = [
   { key: 'date', label: '실행 일시' },
   { key: 'jobName', label: '작업 이름' },
@@ -172,8 +174,9 @@ export function SectionPropertyEditor({ section, onUpdate }: SectionPropertyEdit
               {REPORT_NUMBER_SOURCE_GUIDE}
             </p>
             {/* 주의 문구 자리 — 라이브 영역을 늘 마운트해 두어 입력 중 주의가 생기거나 바뀔 때 읽히게 하고,
-                key 로 섹션을 바꿀 때만 새로 마운트해 이미 저장돼 있던 주의를 「변경」으로 읽지 않게 한다 (WD-774) */}
-            <div key={section.key} role="status" aria-live="polite">
+                key 로 섹션을 바꿀 때만 새로 마운트해 이미 저장돼 있던 주의를 「변경」으로 읽지 않게 한다 (WD-774).
+                섹션 key 는 겹칠 수 있어(#361) 행 id 로 가른다 — key 가 같은 두 행 사이를 옮겨도 새로 마운트된다 (WD-1265) */}
+            <div key={rowIdOf(section)} role="status" aria-live="polite">
               {unsupportedHint && (
                 <p
                   id={`${baseId}-instruction-unsupported`}

@@ -270,10 +270,10 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   // 그래서 한 열일 때만 섹션을 고르면 편집 칸으로 스크롤한다 — 두 열이면 편집 칸이 바로 옆에 보이므로 화면을 움직이지 않는다.
   const isTwoColumn = useMediaQuery(TWO_COLUMN_MQ, true);
   const sectionEditorRef = useRef<HTMLDivElement>(null);
-  const { setSelectedKey } = tree;
+  const { selectSection } = tree;
   const handleSelectSection = useCallback(
-    (key: string) => {
-      setSelectedKey(key);
+    (rowId: string) => {
+      selectSection(rowId);
       if (isTwoColumn) return;
       // 선택한 섹션의 편집 칸이 그려진 뒤에 스크롤해야 바뀐 높이 기준으로 맞춰진다.
       // scroll-mt-16 은 휴대폰 폭 머리의 고정 버튼(메뉴·AI 상태)에 편집 칸 윗부분이 가리지 않게 하는 여백이다.
@@ -281,7 +281,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
         sectionEditorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       });
     },
-    [setSelectedKey, isTwoColumn],
+    [selectSection, isTwoColumn],
   );
 
   // 이전 값 추적용 state (React 19 권장: 렌더링 중 state 조정 시 ref 대신 state 사용)
@@ -862,8 +862,8 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
             <Card className="lg:h-[calc(100vh-320px)] lg:min-h-[400px]">
               <SectionTreeBuilder
                 sections={tree.sections}
-                selectedKey={tree.selectedKey}
-                collapsedKeys={tree.collapsedKeys}
+                selectedRowId={tree.selectedRowId}
+                collapsedRowIds={tree.collapsedRowIds}
                 flatItems={tree.flatItems}
                 onSelect={handleSelectSection}
                 onMove={(...args) => {
@@ -894,14 +894,11 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
                 <SectionPropertyEditor
                   section={tree.selectedSection}
                   onUpdate={(patch) => {
-                    if (tree.selectedKey) {
+                    if (tree.selectedRowId) {
                       markDirty();
-                      tree.updateSection(tree.selectedKey, patch);
-                      // Key 필드가 변경되면 selectedKey도 새 값으로 따라가야
-                      // selectedSection의 find(key === selectedKey)가 계속 대상을 찾을 수 있다 (#535)
-                      if (patch.key && patch.key !== tree.selectedKey) {
-                        tree.setSelectedKey(patch.key);
-                      }
+                      // WD-1265: 선택이 key 가 아니라 행 id 라 key 를 바꿔도 같은 행을 계속 가리킨다 —
+                      // 예전 #535 의 「key 바뀌면 선택 key 따라가기」는 필요 없어 지웠다.
+                      tree.updateSection(tree.selectedRowId, patch);
                     }
                   }}
                 />

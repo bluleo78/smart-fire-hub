@@ -221,7 +221,7 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
   });
 
   /**
-   * 여러 그룹의 독립적인 접기/펴기 상태 관리 — collapsedKeys Set 커버.
+   * 여러 그룹의 독립적인 접기/펴기 상태 관리 — collapsedRowIds Set 커버.
    */
   test('여러 그룹을 독립적으로 접고 펼 수 있다', async ({ authenticatedPage: page }) => {
     await setupTemplate(page, {
@@ -277,7 +277,7 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
   });
 
   /**
-   * 그룹 내 하위 섹션 추가 — addSection(type, parentKey) 경로 커버.
+   * 그룹 내 하위 섹션 추가 — addSection(type, parentRowId) 경로 커버.
    * addToParent 재귀 헬퍼를 커버한다.
    */
   test('그룹 내에 자식 섹션을 추가할 수 있다', async ({ authenticatedPage: page }) => {
@@ -321,7 +321,7 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
   });
 
   /**
-   * setSelectedKey 직접 호출 — 섹션 클릭으로 selectedKey 업데이트 커버.
+   * selectSection 호출 — 섹션 클릭으로 selectedRowId 업데이트 커버.
    */
   test('섹션 클릭 시 선택된 섹션이 변경된다', async ({ authenticatedPage: page }) => {
     await setupTemplate(page, {
@@ -336,14 +336,14 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
     await expect(page.getByRole('heading', { name: '섹션 트리 테스트 템플릿' })).toBeVisible({ timeout: 10000 });
     await page.getByRole('button', { name: '편집' }).click();
 
-    // 두 번째 섹션 클릭 → setSelectedKey('s2')
+    // 두 번째 섹션 클릭 → selectSection(행 id)
     await page.getByText('두 번째 섹션', { exact: true }).first().click();
 
     // SectionPropertyEditor에 두 번째 섹션 라벨이 표시된다
     const labelInput = page.locator('input[value="두 번째 섹션"]').first();
     await expect(labelInput).toBeVisible({ timeout: 5000 });
 
-    // 첫 번째 섹션 클릭 → setSelectedKey('s1')
+    // 첫 번째 섹션 클릭 → selectSection(행 id)
     await page.getByText('첫 번째 섹션', { exact: true }).first().click();
     const firstLabelInput = page.locator('input[value="첫 번째 섹션"]').first();
     await expect(firstLabelInput).toBeVisible({ timeout: 5000 });
@@ -530,6 +530,98 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
     await expect(items.nth(0)).toContainText('중복 첫째');
     await expect(items.nth(1)).toContainText('그룹');
     await expect(items.nth(2)).toContainText('중복 둘째');
+  });
+
+  /** WD-1265: 선택 표시는 행에 border-l-primary 클래스가 붙는 것으로 본다(SectionTreeItem isSelected) */
+  const selectedRows = (page: Page) =>
+    page.locator('[data-testid="section-tree-item"][role="button"].border-l-primary');
+
+  /** WD-1265: key 가 같은 행 하나를 누르면 그 행만 선택 표시된다(예전엔 같은 key 행이 모두 표시됐다). */
+  test('key 가 같은 둘째 행을 누르면 선택 표시는 그 행 하나뿐이다 (WD-1265)', async ({ authenticatedPage: page }) => {
+    await setupDuplicateKeySections(page);
+    await openEditMode(page);
+
+    await rowOf(page, '중복 둘째').click();
+
+    await expect(selectedRows(page)).toHaveCount(1);
+    await expect(selectedRows(page)).toContainText('중복 둘째');
+  });
+
+  /** WD-1265: 속성 편집이 같은 key 의 다른 행까지 고치면 안 된다(updateInTree 가 key 일치 모두를 패치했다). */
+  test('key 가 같은 둘째 행의 라벨을 고치면 첫째 행은 그대로다 (WD-1265)', async ({ authenticatedPage: page }) => {
+    await setupDuplicateKeySections(page);
+    await openEditMode(page);
+
+    await rowOf(page, '중복 둘째').click();
+    await page.locator('input[value="중복 둘째"]').first().fill('고친 둘째');
+
+    const items = page.getByTestId('section-tree-item');
+    await expect(items.nth(0)).toContainText('중복 첫째');
+    await expect(items.nth(1)).toContainText('고친 둘째');
+    await expect(page.getByText('중복 둘째', { exact: true })).toHaveCount(0);
+    await expect(page.getByText('고친 둘째', { exact: true })).toHaveCount(1);
+  });
+
+  /** WD-1265: key 가 같은 두 그룹 — 하나만 접히고, 하위 추가도 누른 그룹 하나에만 들어간다. */
+  test('key 가 같은 두 그룹 중 하나만 접히고 하위 추가도 그 그룹에만 들어간다 (WD-1265)', async ({ authenticatedPage: page }) => {
+    await setupTemplate(page, {
+      builtin: false,
+      sections: [
+        createTemplateSection({
+          key: 'grp',
+          type: 'group',
+          label: '중복 그룹 가',
+          children: [createTemplateSection({ key: 'a1', type: 'text', label: '가 자식' })],
+        }),
+        createTemplateSection({
+          key: 'grp',
+          type: 'group',
+          label: '중복 그룹 나',
+          children: [createTemplateSection({ key: 'b1', type: 'text', label: '나 자식' })],
+        }),
+      ],
+    });
+    await page.goto('/ai-insights/templates/30');
+    await expect(page.getByRole('heading', { name: '섹션 트리 테스트 템플릿' })).toBeVisible({ timeout: 10000 });
+    await page.getByRole('button', { name: '편집' }).click();
+    await expect(page.getByTestId('section-tree-item')).toHaveCount(4);
+
+    // 가 그룹만 접는다 — 나 그룹의 자식은 그대로 보인다
+    await rowOf(page, '중복 그룹 가').getByRole('button').first().click({ force: true });
+    await expect(page.getByText('가 자식', { exact: true })).toHaveCount(0);
+    await expect(page.getByText('나 자식', { exact: true })).toHaveCount(1);
+
+    // 나 그룹에 하위 text 를 추가 — 새 행은 하나뿐이고 나 그룹 아래에 놓인다
+    await rowOf(page, '중복 그룹 나').hover();
+    await rowOf(page, '중복 그룹 나').getByRole('button', { name: '하위 섹션 추가' }).click({ force: true });
+    await page.getByRole('menuitem', { name: 'Text', exact: true }).click();
+
+    const items = page.getByTestId('section-tree-item');
+    // 가 그룹(접힘) + 나 그룹 + 나 자식 + 새 섹션 = 4행
+    await expect(items).toHaveCount(4);
+    await expect(items.nth(1)).toContainText('중복 그룹 나');
+    await expect(items.nth(2)).toContainText('나 자식');
+    await expect(items.nth(3)).toContainText('새 text 섹션');
+    // 가 그룹을 다시 펼치면 가 자식 하나뿐 — 새 섹션이 두 그룹에 같은 객체로 들어가지 않았다
+    await rowOf(page, '중복 그룹 가').getByRole('button').first().click({ force: true });
+    await expect(items).toHaveCount(5);
+    await expect(page.getByText('새 text 섹션')).toHaveCount(1);
+  });
+
+  /** WD-1265: JSON 탭에 갔다 돌아와도(setSections 로 새 객체) 고르던 섹션의 편집 칸이 그대로다. */
+  test('JSON 탭에 갔다 빌더 탭으로 돌아와도 고르던 섹션의 편집 칸이 남는다 (WD-1265)', async ({ authenticatedPage: page }) => {
+    await setupThreeSections(page);
+    await openEditMode(page);
+
+    await rowOf(page, '둘째 섹션').click();
+    await expect(page.locator('input[value="둘째 섹션"]').first()).toBeVisible();
+
+    await page.getByRole('tab', { name: 'JSON' }).click();
+    await page.getByRole('tab', { name: '빌더' }).click();
+
+    await expect(page.locator('input[value="둘째 섹션"]').first()).toBeVisible();
+    await expect(selectedRows(page)).toHaveCount(1);
+    await expect(selectedRows(page)).toContainText('둘째 섹션');
   });
 });
 

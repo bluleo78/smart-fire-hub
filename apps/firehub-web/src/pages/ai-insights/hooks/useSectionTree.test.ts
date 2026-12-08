@@ -1,9 +1,12 @@
+import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
 import type { TemplateSection } from '@/api/proactive';
+import { flattenSections } from '@/lib/template-section-types';
 
+import { rowIdOf } from './sectionRowId';
 import type { FlatItem } from './useSectionTree';
-import { getAtPath, moveSectionInTree, removeAtPath } from './useSectionTree';
+import { getAtPath, moveSectionInTree, removeAtPath, useSectionTree } from './useSectionTree';
 
 /**
  * 인덱스 경로 기반 삭제 회귀 테스트 (#361)
@@ -213,5 +216,153 @@ describe('moveSectionInTree — 중복 key', () => {
     expect(move(t, [0], [2])[2]).toBe(target);
     expect(move(t, [0], [1, 0])[0].children![1]).toBe(target);
     expect(move(t, [0], [1])[0].children![1]).toBe(target);
+  });
+});
+
+describe('useSectionTree — 행 id 기준 (WD-1265)', () => {
+  const fixture = (): TemplateSection[] => [
+    { key: 'dup', type: 'text', label: '첫째' },
+    { key: 'dup', type: 'text', label: '둘째' },
+    { key: 'g', type: 'group', label: '그룹1', children: [{ key: 'c', type: 'text', label: '자식' }] },
+    { key: 'g', type: 'group', label: '그룹2', children: [] },
+  ];
+  const setup = () => renderHook(() => useSectionTree(fixture()));
+  const idAt = (r: ReturnType<typeof setup>, i: number) => rowIdOf(r.result.current.sections[i]);
+
+  it('key 가 같아도 고른 행 객체가 선택된다', () => {
+    const r = setup();
+    act(() => r.result.current.selectSection(idAt(r, 1)));
+    expect(r.result.current.selectedSection).toBe(r.result.current.sections[1]);
+  });
+
+  it('updateSection 은 그 행만 고치고 행 id 를 유지한다', () => {
+    const r = setup();
+    const id = idAt(r, 1);
+    act(() => r.result.current.updateSection(id, { label: '바꿈' }));
+    expect(r.result.current.sections[0].label).toBe('첫째');
+    expect(r.result.current.sections[1].label).toBe('바꿈');
+    expect(idAt(r, 1)).toBe(id);
+  });
+
+  it('고른 섹션의 key 를 바꿔도 선택이 유지된다', () => {
+    const r = setup();
+    const id = idAt(r, 1);
+    act(() => r.result.current.selectSection(id));
+    act(() => r.result.current.updateSection(id, { key: 'new' }));
+    expect(r.result.current.selectedSection?.key).toBe('new');
+  });
+
+  it('toggleCollapsed 는 그 그룹만 접는다', () => {
+    const r = setup();
+    act(() => r.result.current.toggleCollapsed(idAt(r, 2)));
+    expect(r.result.current.flatItems.some((f) => f.section.label === '자식')).toBe(false);
+    expect(r.result.current.collapsedRowIds.size).toBe(1);
+  });
+
+  it('addSection 은 행 id 로 가리킨 그룹에만 하위를 더하고 새 섹션을 고른다', () => {
+    const r = setup();
+    act(() => r.result.current.addSection('text', idAt(r, 3)));
+    const s = r.result.current.sections;
+    expect(s[2].children).toHaveLength(1);
+    expect(s[3].children).toHaveLength(1);
+    expect(r.result.current.selectedSection).toBe(s[3].children![0]);
+  });
+
+  it('행을 옮겨도 선택이 그 행을 따라간다', () => {
+    const r = setup();
+    act(() => r.result.current.selectSection(idAt(r, 1)));
+    act(() => r.result.current.moveSection([1], [3]));
+    expect(r.result.current.selectedSection?.label).toBe('둘째');
+  });
+
+  it('선택 노드가 든 그룹을 지우면 선택이 풀린다', () => {
+    const r = setup();
+    act(() => r.result.current.selectSection(rowIdOf(r.result.current.sections[2].children![0])));
+    act(() => r.result.current.removeSection([2]));
+    expect(r.result.current.selectedRowId).toBeNull();
+  });
+
+  it('setSections 로 같은 내용의 새 객체를 넣으면 선택·접힘을 이어받는다', () => {
+    const r = setup();
+    act(() => r.result.current.selectSection(idAt(r, 1)));
+    act(() => r.result.current.toggleCollapsed(idAt(r, 2)));
+    act(() => r.result.current.setSections(JSON.parse(JSON.stringify(r.result.current.sections))));
+    expect(r.result.current.selectedSection?.label).toBe('둘째');
+    expect(r.result.current.collapsedRowIds.has(idAt(r, 2))).toBe(true);
+    expect(r.result.current.flatItems.some((f) => f.section.label === '자식')).toBe(false);
+  });
+
+  it('setSections 로 key 가 다른 트리를 넣으면 선택이 풀린다', () => {
+    const r = setup();
+    act(() => r.result.current.selectSection(idAt(r, 1)));
+    const next = JSON.parse(JSON.stringify(r.result.current.sections));
+    next[1].key = 'other';
+    act(() => r.result.current.setSections(next));
+    expect(r.result.current.selectedSection).toBeNull();
+  });
+
+  it('JSON 탭에서 앞에 섹션을 넣어 path 가 밀려도 key 로 선택·접힘을 이어받는다 (WD-1265)', () => {
+    const r = renderHook(() =>
+      useSectionTree([
+        { key: 'a', type: 'text', label: 'A' },
+        { key: 'b', type: 'text', label: 'B' },
+        { key: 'g', type: 'group', label: 'G', children: [{ key: 'c', type: 'text', label: 'C' }] },
+      ] as TemplateSection[]),
+    );
+    act(() => r.result.current.selectSection(rowIdOf(r.result.current.sections[1])));
+    act(() => r.result.current.toggleCollapsed(rowIdOf(r.result.current.sections[2])));
+    const next = JSON.parse(JSON.stringify(r.result.current.sections)) as TemplateSection[];
+    next.unshift({ key: 'x', type: 'text', label: 'X' });
+    act(() => r.result.current.setSections(next));
+    expect(r.result.current.selectedSection?.label).toBe('B');
+    expect(r.result.current.flatItems.some((f) => f.section.label === 'C')).toBe(false);
+  });
+
+  it('key 가 겹친 섹션은 path 가 밀리면 key 로 잇지 않는다 (WD-1265)', () => {
+    const r = renderHook(() =>
+      useSectionTree([
+        { key: 'dup', type: 'text', label: '첫째' },
+        { key: 'dup', type: 'text', label: '둘째' },
+      ] as TemplateSection[]),
+    );
+    act(() => r.result.current.selectSection(rowIdOf(r.result.current.sections[1])));
+    const next = JSON.parse(JSON.stringify(r.result.current.sections)) as TemplateSection[];
+    // 두 칸 밀어 같은 path 에 옛 노드가 없게 한다 — key 로만 이을 수 있는 상황
+    next.unshift({ key: 'x', type: 'text', label: 'X' }, { key: 'y', type: 'text', label: 'Y' });
+    act(() => r.result.current.setSections(next));
+    expect(r.result.current.selectedSection).toBeNull();
+  });
+
+  it('재사용 객체와 새 객체가 섞여 들어와도 행 id 가 겹치지 않는다 (WD-1265)', () => {
+    const r = renderHook(() =>
+      useSectionTree([
+        { key: 'a', type: 'text', label: 'A' },
+        { key: 'b', type: 'text', label: 'B' },
+      ] as TemplateSection[]),
+    );
+    const [, oldB] = r.result.current.sections;
+    const idB = rowIdOf(oldB);
+    // 0번에 기존 B 객체를 재사용하고 1번에는 key·type 이 같은 새 노드를 둔다
+    const fresh = { key: 'b', type: 'text', label: 'B2' } as TemplateSection;
+    act(() => r.result.current.setSections([oldB, fresh]));
+    const ids = flattenSections(r.result.current.sections).map(rowIdOf);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(rowIdOf(fresh)).not.toBe(idB);
+  });
+
+  it('부모 key 가 다르면 자식이 옛 자식의 행 id 를 이어받지 않는다 (WD-1265)', () => {
+    // 자식 key 'c' 를 최상위에도 두어 key 로 잇기 대상(이전 트리에서 key 가 하나뿐인 노드)에서도 빠지게 한다
+    const r = renderHook(() =>
+      useSectionTree([
+        { key: 'g1', type: 'group', label: 'G1', children: [{ key: 'c', type: 'text', label: 'C' }] },
+        { key: 'c', type: 'text', label: '최상위 C' },
+      ] as TemplateSection[]),
+    );
+    const oldChildId = rowIdOf(r.result.current.sections[0].children![0]);
+    const next = [
+      { key: 'g2', type: 'group', label: 'G2', children: [{ key: 'c', type: 'text', label: 'C' }] },
+    ] as TemplateSection[];
+    act(() => r.result.current.setSections(next));
+    expect(rowIdOf(r.result.current.sections[0].children![0])).not.toBe(oldChildId);
   });
 });

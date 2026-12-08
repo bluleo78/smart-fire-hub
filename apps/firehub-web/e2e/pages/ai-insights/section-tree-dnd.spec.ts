@@ -182,7 +182,7 @@ test.describe('useSectionTree — divider / 중첩 섹션 추가', () => {
    * ST-DND-05: 여러 그룹의 접기/펴기 상태를 독립적으로 관리한다
    * toggleCollapsed: 여러 그룹 중첩 케이스
    */
-  test('ST-DND-05: 여러 그룹 독립 접기 → collapsedKeys 관리', async ({ authenticatedPage: page }) => {
+  test('ST-DND-05: 여러 그룹 독립 접기 → collapsedRowIds 관리', async ({ authenticatedPage: page }) => {
     await setupTemplate(page, {
       sections: [
         createTemplateSection({

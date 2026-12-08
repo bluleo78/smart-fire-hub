@@ -99,7 +99,7 @@ test.describe('리포트 템플릿 섹션 트리 빌더', () => {
     await expect(page.getByRole('heading', { name: '섹션 트리 편집 템플릿' })).toBeVisible({ timeout: 10000 });
     await page.getByRole('button', { name: '편집' }).click();
 
-    // 트리에서 "요약 섹션" 클릭 → selectedKey = 'summary'
+    // 트리에서 "요약 섹션" 클릭 → selectedRowId = 요약 섹션 행
     await page.getByText('요약 섹션', { exact: true }).first().click();
 
     // SectionPropertyEditor 의 key 표시 확인
@@ -230,13 +230,13 @@ test.describe('리포트 템플릿 섹션 트리 빌더', () => {
     await expect(page.getByRole('heading', { name: '섹션 트리 편집 템플릿' })).toBeVisible({ timeout: 10000 });
     await page.getByRole('button', { name: '편집' }).click();
 
-    // 트리에서 "요약 섹션" 클릭 → selectedKey = 'summary'
+    // 트리에서 "요약 섹션" 클릭 → selectedRowId = 요약 섹션 행
     await page.getByText('요약 섹션', { exact: true }).first().click();
     await expect(page.getByText(/key:\s*summary/)).toBeVisible();
 
     // Key 입력란 값을 완전히 새로운 유니크 값으로 변경한다 —
-    // useSectionTree의 selectedKey가 patch.key를 따라가지 않으면
-    // find(key === selectedKey)가 실패해 편집 패널이 사라진다 (#535 회귀 가드)
+    // 선택이 key 가 아니라 행 id 라 patch.key 가 바뀌어도 대상을 계속 찾는다(WD-1265).
+    // key 로 찾던 때는 편집 패널이 사라졌다 (#535 회귀 가드)
     const keyInput = page.locator('input[value="summary"]').first();
     await expect(keyInput).toBeVisible();
     await keyInput.fill('my_unique_key_123');
