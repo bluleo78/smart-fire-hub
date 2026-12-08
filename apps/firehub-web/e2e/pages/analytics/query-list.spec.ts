@@ -633,8 +633,10 @@ test.describe('쿼리 목록 페이지', () => {
 
     // 결과 패널이 재실행 버튼 클릭 없이 바로 표시되는지 확인 (행수/소요시간/데이터 그리드)
     await expect(page.getByText('결과')).toBeVisible();
-    await expect(page.getByText('1행')).toBeVisible();
-    await expect(page.getByText('7ms')).toBeVisible();
+    // WD-1264: sr-only status 에도 같은 문구가 있어 화면 결과 영역(region)으로 좁힌다
+    const resultRegion = page.getByRole('region', { name: '쿼리 결과' });
+    await expect(resultRegion.getByText('1행')).toBeVisible();
+    await expect(resultRegion.getByText('7ms')).toBeVisible();
     await expect(page.getByRole('columnheader', { name: 'region' })).toBeVisible();
     await expect(page.getByText('서울')).toBeVisible();
 

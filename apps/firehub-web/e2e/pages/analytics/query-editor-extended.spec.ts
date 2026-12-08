@@ -64,7 +64,8 @@ test.describe('쿼리 에디터 심화', () => {
     await page.getByRole('button', { name: '실행' }).click();
 
     // SELECT + 컬럼 없음 → "결과가 없습니다."
-    await expect(page.getByText('결과가 없습니다.')).toBeVisible();
+    // WD-1264: 안내용 sr-only status 에도 같은 문구가 있어 화면 결과 영역(region)으로 좁힌다
+    await expect(page.getByRole('region', { name: '쿼리 결과' }).getByText('결과가 없습니다.')).toBeVisible();
     // SELECT 0행이므로 내보내기 버튼은 표시되지 않아야 한다
     await expect(page.getByRole('button', { name: '내보내기' })).not.toBeVisible();
   });
