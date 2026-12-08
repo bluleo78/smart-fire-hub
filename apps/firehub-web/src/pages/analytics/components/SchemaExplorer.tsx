@@ -49,6 +49,8 @@ export const SchemaExplorer = memo(function SchemaExplorer({
 }: SchemaExplorerProps) {
   const dialectInfo = useMemo(() => ({ dialect, schema }), [dialect, schema]);
   const [searchQuery, setSearchQuery] = useState('');
+  // 「검색어 지우기」 뒤 초점을 돌려줄 검색 입력 (WD-1276) — X 버튼은 값이 비면 사라져 초점이 body 로 떨어지기 때문
+  const searchInputRef = useRef<HTMLInputElement>(null);
   // 마지막 조회 오류 — 데이터 없이 재조회하는 동안에도 오류 UI 를 유지하는 데 쓴다(WD-912)
   const [lastError, setLastError] = useState<unknown>(null);
   const [expandedTables, setExpandedTables] = useState<Set<string>>(new Set());
@@ -205,6 +207,7 @@ export const SchemaExplorer = memo(function SchemaExplorer({
         <div className="relative">
           <Search className="absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-muted-foreground" />
           <Input
+            ref={searchInputRef}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="테이블 · 컬럼 검색..."
@@ -214,7 +217,11 @@ export const SchemaExplorer = memo(function SchemaExplorer({
             <button
               type="button"
               className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-              onClick={() => setSearchQuery('')}
+              onClick={() => {
+                setSearchQuery('');
+                // 버튼이 사라져도 키보드·스크린리더 사용자가 위치를 잃지 않게 검색 입력으로 초점을 옮긴다 (WD-1276, WCAG 2.4.3)
+                searchInputRef.current?.focus();
+              }}
               aria-label="검색어 지우기"
             >
               <X className="h-3 w-3" />

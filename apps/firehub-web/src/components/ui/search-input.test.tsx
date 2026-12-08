@@ -6,7 +6,7 @@
  * 부모 상태를 흉내 내는 하네스로 두 원인을 각각 고정한다.
  */
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { useState } from 'react';
+import { createRef, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SearchInput } from './search-input';
@@ -231,5 +231,38 @@ describe('SearchInput 마운트·조합 끝 자르기 (WD-1159)', () => {
     expect(onChange).toHaveBeenCalled();
     expect(onChange.mock.calls.at(-1)![0].length).toBeLessThanOrEqual(1000);
     expect(input.value.length).toBeLessThanOrEqual(1000);
+  });
+});
+
+describe('SearchInput 검색어 지우기 초점 (WD-1276)', () => {
+  it('(WD-1276) 검색어 지우기 뒤 초점이 검색 입력으로 간다', () => {
+    render(<SearchInput value="" onChange={() => {}} />);
+    const input = screen.getByRole('textbox') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: '화재' } });
+    fireEvent.click(screen.getByRole('button', { name: '검색어 지우기' }));
+    expect(input.value).toBe('');
+    expect(document.activeElement).toBe(input);
+  });
+
+  it('(WD-1276) debounceMs 가 있어도 지우기는 즉시 전달하고 초점을 옮긴다', () => {
+    const onChange = vi.fn();
+    render(<SearchInput value="" onChange={onChange} debounceMs={300} />);
+    const input = screen.getByRole('textbox') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: '화재' } });
+    fireEvent.click(screen.getByRole('button', { name: '검색어 지우기' }));
+    expect(onChange).toHaveBeenLastCalledWith('');
+    expect(document.activeElement).toBe(input);
+  });
+
+  it('(WD-1276) 객체 inputRef 는 여전히 안쪽 input 을 가리킨다', () => {
+    const ref = createRef<HTMLInputElement>();
+    render(<SearchInput value="" onChange={() => {}} inputRef={ref} />);
+    expect(ref.current).toBe(screen.getByRole('textbox'));
+  });
+
+  it('(WD-1276) 함수 inputRef 는 input 노드로 불린다', () => {
+    const ref = vi.fn();
+    render(<SearchInput value="" onChange={() => {}} inputRef={ref} />);
+    expect(ref).toHaveBeenCalledWith(screen.getByRole('textbox'));
   });
 });
