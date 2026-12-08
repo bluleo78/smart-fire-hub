@@ -387,4 +387,36 @@ test.describe('AI 인사이트 알림 패널', () => {
     await expect(bell).toHaveAttribute('aria-expanded', 'false');
     await expect(bell).toBeVisible();
   });
+
+  // WD-1308: 열린 패널에서 벨을 누르면 mousedown 의 바깥 클릭 닫기와 click 의 토글이 겹쳐 닫혔다 곧바로 다시 열렸다.
+  test('열린 패널에서 벨을 누르면 패널이 닫히고 aria-expanded 가 false 가 된다 (WD-1308)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/v1/proactive/messages', messages);
+    const bell = page.getByRole('button', { name: bellSelector }).first();
+    const panel = page.getByRole('dialog', { name: 'AI 인사이트 알림' });
+    await bell.click();
+    await expect(panel).toBeVisible();
+    await expect(bell).toHaveAttribute('aria-expanded', 'true');
+
+    await bell.click();
+    await expect(panel).toBeHidden();
+    await expect(bell).toHaveAttribute('aria-expanded', 'false');
+
+    // 왕복 — 다시 누르면 열린다
+    await bell.click();
+    await expect(panel).toBeVisible();
+    await expect(bell).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  test('벨 안의 아이콘을 눌러도 패널이 닫힌다 (WD-1308)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/v1/proactive/messages', messages);
+    const bell = page.getByRole('button', { name: bellSelector }).first();
+    const panel = page.getByRole('dialog', { name: 'AI 인사이트 알림' });
+    await bell.click();
+    await expect(panel).toBeVisible();
+
+    await bell.locator('svg').first().click();
+    await expect(panel).toBeHidden();
+    // 애니메이션으로 가려진 것이 아니라 실제로 닫혀 상태가 false 여야 한다
+    await expect(bell).toHaveAttribute('aria-expanded', 'false');
+  });
 });

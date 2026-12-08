@@ -1,5 +1,5 @@
 import { Bell, Bot, CheckCheck, ChevronLeft, ExternalLink, MessageCircle, X } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
@@ -275,9 +275,14 @@ interface AINotificationPanelProps {
    */
   onClose: (options?: { restoreFocus?: boolean }) => void;
   onAskAI: (content: string) => void;
+  /**
+   * 패널을 연 버튼(벨). 이 안의 mousedown 은 바깥 클릭이 아니다 — 그렇지 않으면 mousedown 이 패널을 닫고
+   * 이어지는 click 의 토글이 다시 열어 버려 벨로는 닫을 수 없다(WD-1308). 닫기는 벨의 click 토글이 맡는다.
+   */
+  anchorRef?: RefObject<HTMLElement | null>;
 }
 
-export function AINotificationPanel({ onClose, onAskAI }: AINotificationPanelProps) {
+export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificationPanelProps) {
   const [visible, setVisible] = useState(false);
   const [selectedMessage, setSelectedMessage] = useState<ProactiveMessage | null>(null);
   /**
@@ -379,14 +384,17 @@ export function AINotificationPanel({ onClose, onAskAI }: AINotificationPanelPro
 
   // Close on outside click
   useEffect(() => {
-    function handleMouseDown() {
+    function handleMouseDown(e: MouseEvent) {
       const inside = pointerInsideRef.current;
       pointerInsideRef.current = false;
+      // 벨(연 버튼) 안의 누름은 바깥 클릭으로 세지 않는다 — 벨의 click 토글이 닫는다(WD-1308).
+      // 표시(pointerInsideRef)는 위에서 먼저 소비해, 벨을 눌렀다고 옛 표시가 다음 바깥 클릭에 남지 않게 한다.
+      if (anchorRef?.current?.contains(e.target as Node)) return;
       if (!inside) onClose();
     }
     document.addEventListener('mousedown', handleMouseDown);
     return () => document.removeEventListener('mousedown', handleMouseDown);
-  }, [onClose]);
+  }, [onClose, anchorRef]);
 
   const handleAskAI = (message: ProactiveMessage) => {
     const sections = getSections(message.content);

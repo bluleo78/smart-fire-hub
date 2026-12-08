@@ -520,6 +520,7 @@ export function AIStatusChip() {
           <NotificationPanelLoadBoundary onError={() => setShowNotificationPanel(false)}>
             <Suspense fallback={null}>
               <AINotificationPanel
+                anchorRef={bellButtonRef}
                 onClose={(options) => {
                   setShowNotificationPanel(false);
                   // Esc·「닫기」로 닫으면 연 벨 버튼으로 포커스를 돌린다 — 패널 안 요소가 사라지며 body 로 떨어지지 않게(WD-422)
