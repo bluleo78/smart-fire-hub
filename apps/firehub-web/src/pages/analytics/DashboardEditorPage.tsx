@@ -310,7 +310,8 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
                 <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
               </div>
             ) : charts.length === 0 ? (
-              <p className="text-sm text-muted-foreground text-center py-8">
+              // WD-1266: 검색 결과가 0건이 된 변화를 스크린리더가 듣도록 status 로 둔다(공용 table-empty 와 같은 방식)
+              <p role="status" className="text-sm text-muted-foreground text-center py-8">
                 차트가 없습니다.
               </p>
             ) : (
@@ -323,6 +324,8 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
                       key={chart.id}
                       type="button"
                       disabled={added}
+                      // WD-1266: 고른 차트를 배경색만이 아니라 상태(aria-pressed)로도 알린다 — 추가됨 비활성 항목은 false
+                      aria-pressed={selectedChart?.id === chart.id}
                       className={`group w-full text-left px-3 py-2 rounded-sm text-sm transition-colors ${
                         added
                           ? 'cursor-not-allowed'
@@ -361,12 +364,16 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
               </>
             )}
           </div>
-          {!isLoading && totalElements > 0 && (
-            <p className="text-xs text-muted-foreground">
-              전체 {totalElements}건 중 {charts.length}건 표시
-              {hasNextPage && ' — 검색으로 나머지를 바로 찾을 수 있습니다'}
-            </p>
-          )}
+          {/* WD-1266: 건수 안내는 늘 마운트된 status 로 두고 내용만 바꿔야 검색 결과 변화가 낭독된다.
+              비어 있을 땐 empty:sr-only 로 자리를 차지하지 않는다(조건이 거짓이면 자식이 없어 :empty 가 맞는다) */}
+          <p role="status" className="text-xs text-muted-foreground empty:sr-only">
+            {!isLoading && totalElements > 0 ? (
+              <>
+                전체 {totalElements}건 중 {charts.length}건 표시
+                {hasNextPage && ' — 검색으로 나머지를 바로 찾을 수 있습니다'}
+              </>
+            ) : null}
+          </p>
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>
