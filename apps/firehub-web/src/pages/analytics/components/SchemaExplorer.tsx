@@ -1,5 +1,13 @@
 import { ChevronDown, ChevronRight, MoreHorizontal, Plus, Search, Table2, X } from 'lucide-react';
-import { type KeyboardEvent, memo, useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
+import {
+  type KeyboardEvent,
+  memo,
+  useCallback,
+  useDeferredValue,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 
 import { PendingButton } from '../../../components/PendingButton';
 import {
@@ -53,6 +61,8 @@ interface SchemaTableListProps {
   expandedTables: Set<string>;
   /** 검색으로 자동 펼쳐진 테이블(앞의 MAX_AUTO_EXPAND 개) */
   searchExpandedTables: Set<string>;
+  /** 검색 중 사용자가 눌러 접은 자동 펼침 테이블 — 자동 펼침이어도 접힌 채 보인다(WD-1299) */
+  collapsedSearchTables: Set<string>;
   /** Tab 정지가 되는 활성 테이블 */
   currentActive: string | null;
   /** 테넌트 방언·스키마 — 삽입 텍스트(테이블·컬럼 참조)를 방언에 맞춘다 */
@@ -60,8 +70,8 @@ interface SchemaTableListProps {
   onInsertAtCursor: (text: string) => void;
   /** 테이블 이름 버튼 ref 등록·해제 — 방향키 이동이 포커스를 옮길 때 쓴다 */
   registerToggleRef: (tableName: string, el: HTMLButtonElement | null) => void;
-  /** 테이블 이름 버튼 클릭 — 활성 줄로 삼고 펼침을 바꾼다 */
-  onToggle: (tableName: string) => void;
+  /** 테이블 이름 버튼 클릭 — 활성 줄로 삼고 펼침을 바꾼다(expanded: 지금 화면의 펼침, WD-1299) */
+  onToggle: (tableName: string, expanded: boolean) => void;
   /** 테이블 이름 버튼에 포커스가 들어옴 — 활성 줄로 삼는다 */
   onActivate: (tableName: string) => void;
   onKeyDown: (e: KeyboardEvent<HTMLButtonElement>, index: number) => void;
@@ -79,6 +89,7 @@ const SchemaTableList = memo(function SchemaTableList({
   tables,
   expandedTables,
   searchExpandedTables,
+  collapsedSearchTables,
   currentActive,
   dialectInfo,
   onInsertAtCursor,
@@ -90,8 +101,10 @@ const SchemaTableList = memo(function SchemaTableList({
   return (
     <div role="group" aria-label="테이블 목록 — 위·아래 방향키로 테이블을 옮깁니다">
       {tables.map((table, index) => {
+        // WD-1299: 자동 펼침 줄도 사용자가 접었으면(collapsedSearchTables) 접힌 채 보인다
         const tableExpanded =
-          expandedTables.has(table.tableName) || searchExpandedTables.has(table.tableName);
+          expandedTables.has(table.tableName)
+          || (searchExpandedTables.has(table.tableName) && !collapsedSearchTables.has(table.tableName));
         // 활성 줄만 Tab 순서에 남긴다(나머지는 방향키로 닿는다)
         const tabIndex = table.tableName === currentActive ? 0 : -1;
         return (
@@ -103,7 +116,7 @@ const SchemaTableList = memo(function SchemaTableList({
                 tabIndex={tabIndex}
                 aria-expanded={tableExpanded}
                 className="flex h-8 min-w-0 flex-1 items-center gap-1.5 text-left"
-                onClick={() => onToggle(table.tableName)}
+                onClick={() => onToggle(table.tableName, tableExpanded)}
                 onFocus={() => onActivate(table.tableName)}
                 onKeyDown={(e) => onKeyDown(e, index)}
               >
@@ -264,6 +277,20 @@ export const SchemaExplorer = memo(function SchemaExplorer({
     return autoExpand;
   }, [tables, deferredQuery]);
 
+  // WD-1299: 검색 중 사용자가 눌러 접은 자동 펼침 테이블과, 그 집합이 속한 검색어.
+  // 왜: 자동 펼침 줄을 눌러도 expandedTables 에만 더해져 화면이 그대로였고 검색을 비우면 펼친 채 남았다.
+  // 접힘을 따로 기억해 펼침 = 직접 펼침 || (자동 펼침 && !접음) 으로 판정한다.
+  // 지연 검색어가 바뀌면(자동 펼침 집합이 새로 계산되므로) 접음 기록을 비워 다시 자동으로 펼친다 —
+  // lastError 와 같은 렌더 중 상태 맞추기(이펙트로 하면 한 프레임 묵은 접힘이 보인다).
+  // 비교는 거르기와 같은 소문자 검색어로 한다 — 대소문자만 바뀌어 같은 줄이 걸리면 접음을 지우지 않는다.
+  const [collapsedSearchTables, setCollapsedSearchTables] = useState<Set<string>>(new Set());
+  const [collapsedForQuery, setCollapsedForQuery] = useState('');
+  const normalizedQuery = deferredQuery.toLowerCase();
+  if (normalizedQuery !== collapsedForQuery) {
+    setCollapsedForQuery(normalizedQuery);
+    // 이미 비었으면 같은 참조를 돌려 다시 그리기·memo 목록 props 변화를 만들지 않는다
+    setCollapsedSearchTables((prev) => (prev.size ? new Set() : prev));
+  }
   const filteredTables = useMemo(() => {
     if (!deferredQuery.trim()) return tables;
     const q = deferredQuery.toLowerCase();
@@ -308,15 +335,21 @@ export const SchemaExplorer = memo(function SchemaExplorer({
     else toggleRefs.current.delete(tableName);
   }, []);
 
-  // 테이블 이름 클릭: 그 줄을 활성 줄로 삼고 펼침을 뒤집는다
-  const handleToggle = useCallback((tableName: string) => {
+  // 테이블 이름 클릭: 그 줄을 활성 줄로 삼고, 목록이 그린 지금 펼침(expanded)을 뒤집는다.
+  // WD-1299: 접을 때는 직접 펼침에서 빼고 「검색 중 접음」에 넣어 자동 펼침 줄도 한 번에 접히게 하고,
+  // 펼칠 때는 접음을 풀고 직접 펼침에 넣어 검색을 비워도 펼친 채 남긴다(자동 펼침이든 아니든 같은 규칙).
+  // 자동 펼침이 아닌 줄이 접음 집합에 들어가도 판정에 쓰이지 않고 검색어가 바뀌면 비워진다.
+  // 지금 펼침을 목록에서 받으므로 최신 상태를 읽으려 ref 를 둘 필요가 없고 참조(deps [])도 고정된다(memo 목록 유지, WD-1284).
+  const handleToggle = useCallback((tableName: string, expanded: boolean) => {
     setActiveTable(tableName);
-    setExpandedTables((prev) => {
-      // 이미 펼쳐져 있으면 접고(delete 성공), 아니면 펼친다
+    const flip = (prev: Set<string>, add: boolean) => {
       const next = new Set(prev);
-      if (!next.delete(tableName)) next.add(tableName);
+      if (add) next.add(tableName);
+      else next.delete(tableName);
       return next;
-    });
+    };
+    setCollapsedSearchTables((prev) => flip(prev, expanded));
+    setExpandedTables((prev) => flip(prev, !expanded));
   }, []);
 
   // 방향키·Home·End 로 걸러진 목록 안에서 포커스를 옮긴다 — 목록(filteredTables)이 바뀔 때만 새로 만든다
@@ -435,6 +468,7 @@ export const SchemaExplorer = memo(function SchemaExplorer({
           tables={filteredTables}
           expandedTables={expandedTables}
           searchExpandedTables={searchExpandedTables}
+          collapsedSearchTables={collapsedSearchTables}
           currentActive={currentActive}
           dialectInfo={dialectInfo}
           onInsertAtCursor={onInsertAtCursor}
