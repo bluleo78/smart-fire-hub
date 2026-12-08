@@ -129,6 +129,7 @@ src/
 
 - **코드 주석 필수**: 컴포넌트, 훅, 주요 로직 블록에 한국어 주석(JSDoc/인라인)을 작성한다. "무엇을 하는지"와 "왜 이렇게 하는지"를 설명하여 코드 이해를 돕는다.
 - shadcn/ui components in `src/components/ui/` are generated via `npx shadcn` CLI; do not manually edit them
+  - 예외: `command.tsx` 의 `CommandList` 기본 `label` 「검색 결과」(cmdk 기본 「Suggestions」 대체, WD-1256) — shadcn 으로 다시 만들면 이 기본값을 다시 넣는다
 - shadcn config: new-york style, neutral base color, Lucide icons, CSS variables enabled
 - Theming via `next-themes` (dark/light/system)
 - Toast notifications via Sonner (`toast.success()`, `toast.error()`)

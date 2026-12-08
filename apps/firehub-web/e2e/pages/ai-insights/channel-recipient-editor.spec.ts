@@ -280,13 +280,37 @@ test.describe('ChannelRecipientEditor — 4채널 확장', () => {
     });
 
     await expect(page.getByRole('combobox', { name: '채팅 수신자' })).toBeVisible({ timeout: 5000 });
-    const emailUsers = page.getByRole('combobox', { name: '등록 사용자' });
+    const emailUsers = page.getByRole('combobox', { name: '등록 사용자', exact: true });
     await expect(emailUsers).toBeVisible();
 
     // 누르면 팝오버가 열리고 검색 입력이 보인다
     await emailUsers.click();
     await expect(emailUsers).toHaveAttribute('aria-expanded', 'true');
     await expect(page.getByPlaceholder('이름 또는 이메일로 검색...')).toBeVisible();
+  });
+
+  // WD-1256: 검색 팝업의 대화상자·검색 칸·목록이 이름 없이(또는 영어 「Suggestions」로) 노출되던 결함.
+  test('채팅 수신자 검색 팝업은 대화상자·검색 칸·목록에 한국어 이름이 있다 (WD-1256)', async ({
+    authenticatedPage: page,
+  }) => {
+    await mockApi(page, 'GET', '/api/v1/proactive/jobs/recipients', []);
+    await setupAndNavigateToNotifyTab(page, {
+      config: {
+        channels: [{ type: 'CHAT', recipientUserIds: [], recipientEmails: [] }],
+      },
+    });
+
+    await page.getByRole('combobox', { name: '채팅 수신자' }).click();
+
+    await expect(page.getByRole('dialog', { name: '채팅 수신자 검색' })).toBeVisible();
+    const searchBox = page.getByRole('combobox', { name: '채팅 수신자 검색' });
+    await expect(searchBox).toBeVisible();
+    await expect(page.getByRole('listbox', { name: '검색 결과' })).toBeVisible();
+
+    // 글자를 입력한 뒤에도 이름이 유지되고, 영어 기본값 「Suggestions」 목록은 없다
+    await searchBox.fill('김');
+    await expect(page.getByRole('combobox', { name: '채팅 수신자 검색' })).toBeVisible();
+    await expect(page.getByRole('listbox', { name: 'Suggestions' })).toHaveCount(0);
   });
 
   // 회귀 테스트 (#555): 저장된 채널 수신자(Slack 이 켜지지 않게 된 WD-805 이후로는 채팅 채널로 검증)가 검색을 거치지 않고 마운트된 selectedUserIds라서

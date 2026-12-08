@@ -118,7 +118,7 @@ test.describe('파이프라인 에디터 — 볼 수 없는 출력·입력 데�
     await expect(outputSelect).not.toHaveAttribute('aria-invalid', 'true');
 
     // 2-3: 입력 콤보박스 — 보이는 칩(공개 데이터셋) + 잠금 칩 1개, 잠금 칩에는 X 없음
-    const inputCombo = page.getByRole('combobox', { name: '입력 데이터셋' });
+    const inputCombo = page.getByRole('combobox', { name: '입력 데이터셋', exact: true });
     // 칩은 콤보박스 아래 선택 목록에 있다 (WD-1231)
     const chipList = page.getByRole('list', { name: '선택한 데이터셋' });
     const lockChip = chipList.getByTestId('dataset-restricted');
@@ -206,7 +206,7 @@ test.describe('파이프라인 에디터 — 볼 수 없는 출력·입력 데�
     // 기다리는 단언이면 로드가 끝나 통과해 버리므로, 아직 로딩 중인 지금 글을 한 번 읽어 비교한다.
     // 요약 글과 칩 목록 유무를 한 번의 evaluate 로 같은 순간에 읽는다 — 요약 글은 로드 뒤에도 같아, 목록이 없음이
     // 「로딩 중」에 읽은 값임을 보장한다. 두 번 나눠 읽으면 그사이 로드가 끝나 흔들린다(WD-1231 리뷰 후속).
-    const snapshot = await page.getByRole('combobox', { name: '입력 데이터셋' }).evaluate((trigger) => ({
+    const snapshot = await page.getByRole('combobox', { name: '입력 데이터셋', exact: true }).evaluate((trigger) => ({
       summary: (trigger as HTMLElement).innerText,
       listCount: document.querySelectorAll('[data-testid="dataset-selected-list"]').length,
     }));
@@ -221,7 +221,7 @@ test.describe('파이프라인 에디터 — 볼 수 없는 출력·입력 데�
   test('숨김 입력이 여럿이면 잠금 칩 하나에 개수를 합산한다', async ({ authenticatedPage: page }) => {
     await setupMocks(page, { inputDatasetIds: [HIDDEN_INPUT_ID, 79] });
     await openStep(page);
-    const inputCombo = page.getByRole('combobox', { name: '입력 데이터셋' });
+    const inputCombo = page.getByRole('combobox', { name: '입력 데이터셋', exact: true });
     await expect(page.getByRole('list', { name: '선택한 데이터셋' }).getByTestId('dataset-restricted')).toHaveText('열람 권한 없음 2개');
     await expect(inputCombo).toHaveText('데이터셋 2개 선택됨'); // placeholder 대신 요약
   });

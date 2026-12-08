@@ -35,6 +35,8 @@ interface SingleProps {
   'aria-invalid'?: boolean;
   /** 트리거 버튼이 참조할 설명·오류 메시지 요소의 id (WCAG 3.3.1). */
   'aria-describedby'?: string;
+  /** 칸 라벨 글 — 팝업·검색 칸 이름(「<label> 검색」)에 쓴다(WD-1256). 없으면 「데이터셋」. */
+  label?: string;
 }
 
 interface MultiProps {
@@ -114,6 +116,9 @@ export default function DatasetCombobox(props: DatasetComboboxProps) {
     (next ?? triggerRef.current)?.focus();
   }, [currentValue]);
 
+  // WD-1256: 팝업(dialog)·검색 칸 이름 — 한 화면의 다른 칸과 구분되도록 칸 라벨을 따른다(단일·다중 공통)
+  const searchName = `${props.label ?? '데이터셋'} 검색`;
+
   if (mode === 'single') {
     const { value, onChange } = props;
     const selected = datasets.find((d) => d.id === value) ?? null;
@@ -154,8 +159,8 @@ export default function DatasetCombobox(props: DatasetComboboxProps) {
             <ChevronsUpDown className=" h-4 w-4 shrink-0 opacity-50" />
           </Button>
         </PopoverTrigger>
-        <PopoverContent className="w-full p-0" align="start">
-          <Command>
+        <PopoverContent className="w-full p-0" align="start" aria-label={searchName}>
+          <Command label={searchName}>
             <CommandInput placeholder="데이터셋 검색..." />
             <CommandList>
               <CommandEmpty>데이터셋을 찾을 수 없습니다.</CommandEmpty>
@@ -261,8 +266,8 @@ export default function DatasetCombobox(props: DatasetComboboxProps) {
             <ChevronsUpDown className=" h-4 w-4 shrink-0 opacity-50" />
           </Button>
         </PopoverTrigger>
-        <PopoverContent className="w-full p-0" align="start">
-          <Command>
+        <PopoverContent className="w-full p-0" align="start" aria-label={searchName}>
+          <Command label={searchName}>
             <CommandInput placeholder="데이터셋 검색..." />
             <CommandList>
               <CommandEmpty>데이터셋을 찾을 수 없습니다.</CommandEmpty>

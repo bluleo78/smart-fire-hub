@@ -77,8 +77,9 @@ export default function PipelineChainForm({ pipelineId, config, onChange, errors
               <ChevronsUpDown className=" h-4 w-4 shrink-0 opacity-50" />
             </Button>
           </PopoverTrigger>
-          <PopoverContent className="w-full p-0" align="start">
-            <Command>
+          {/* WD-1256: 팝업(dialog)·검색 칸 이름 — 칸 라벨 「선행 파이프라인」을 따른다 */}
+          <PopoverContent className="w-full p-0" align="start" aria-label="선행 파이프라인 검색">
+            <Command label="선행 파이프라인 검색">
               <CommandInput placeholder="파이프라인 검색..." />
               <CommandList>
                 {/*

@@ -328,6 +328,9 @@ function KvEditor({
   );
 }
 
+/** WD-1256: 연결 선택 팝업(dialog)·검색 칸 이름 — 트리거 이름 「API 연결」 + 「검색」 */
+const CONNECTION_SEARCH_NAME = 'API 연결 검색';
+
 /** API 연결 선택 Combobox — 첫 항목 "직접 입력", 나머지 저장된 연결 */
 function ConnectionCombobox({
   connections,
@@ -342,6 +345,8 @@ function ConnectionCombobox({
 }) {
   const [open, setOpen] = useState(false);
   const selected = value !== null ? connections.find((c) => c.id === value) : null;
+  const labelId = useId();
+  const valueId = useId();
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -349,18 +354,26 @@ function ConnectionCombobox({
         <Button
           variant="outline"
           role="combobox"
+          // WD-1256: 보이는 라벨이 없어 트리거에 이름이 없었다 — 팝업 이름(「API 연결 검색」)의 기준인 「API 연결」을 앞에 두고,
+          // 고른 연결(또는 「직접 입력」)도 함께 읽히도록 숨김 라벨 + 값 span 을 aria-labelledby 로 잇는다(aria-label 만 주면 값이 빠진다)
+          aria-labelledby={`${labelId} ${valueId}`}
           aria-expanded={open}
           disabled={disabled}
           className="w-full justify-between font-normal h-8 text-xs"
         >
-          <span className={cn('truncate', !selected && 'text-muted-foreground')}>
+          <span id={labelId} className="sr-only">API 연결</span>
+          <span id={valueId} className={cn('truncate', !selected && 'text-muted-foreground')}>
             {selected ? `${selected.name} — ${selected.baseUrl}` : '직접 입력'}
           </span>
           <ChevronsUpDown className=" h-3.5 w-3.5 shrink-0 opacity-50" />
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-[--radix-popover-trigger-width] p-0" align="start">
-        <Command>
+      <PopoverContent
+        className="w-[--radix-popover-trigger-width] p-0"
+        align="start"
+        aria-label={CONNECTION_SEARCH_NAME}
+      >
+        <Command label={CONNECTION_SEARCH_NAME}>
           <CommandInput placeholder="연결 검색..." className="text-xs" />
           <CommandList>
             <CommandEmpty>연결을 찾을 수 없습니다.</CommandEmpty>

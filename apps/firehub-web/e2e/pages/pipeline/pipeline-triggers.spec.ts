@@ -1199,7 +1199,7 @@ test.describe('파이프라인 트리거 탭', () => {
     await page.getByLabel(/^이름/).fill('변경 감지 트리거');
 
     const dialog = page.getByRole('dialog');
-    const watch = dialog.getByRole('combobox', { name: '감시 대상 데이터셋' });
+    const watch = dialog.getByRole('combobox', { name: '감시 대상 데이터셋', exact: true });
 
     // (a) 데이터셋 없이 만들기 → 칸 오류 표시 + 오류 문구 연결 + 첫 오류 칸(감시 대상)으로 포커스(WD-1225)
     await page.getByRole('button', { name: '만들기' }).click();
@@ -1217,6 +1217,9 @@ test.describe('파이프라인 트리거 탭', () => {
 
     // (c) 데이터셋을 고르면 저장 전이라도 데이터셋 칸 오류가 바로 풀리고, 다시 만들기 → 폴링 오류로 대화상자는 남지만 데이터셋 칸 오류는 없다
     await watch.click();
+    // WD-1256: 팝업·검색 칸 이름이 칸 라벨을 따른다
+    await expect(page.getByRole('dialog', { name: '감시 대상 데이터셋 검색' })).toBeVisible();
+    await expect(page.getByRole('combobox', { name: '감시 대상 데이터셋 검색' })).toBeVisible();
     await page.getByRole('option', { name: '화재 이력' }).click();
     await page.keyboard.press('Escape');
     await expect(watch).not.toHaveAttribute('aria-invalid', 'true');
@@ -1260,7 +1263,7 @@ test.describe('파이프라인 트리거 탭', () => {
     await page.getByRole('menuitem', { name: '편집' }).click();
 
     const dialog = page.getByRole('dialog');
-    const watch = dialog.getByRole('combobox', { name: '감시 대상 데이터셋' });
+    const watch = dialog.getByRole('combobox', { name: '감시 대상 데이터셋', exact: true });
     await expect(dialog.getByRole('list', { name: '선택한 데이터셋' })).toContainText('화재 이력');
     await dialog.getByRole('button', { name: '화재 이력 선택 해제' }).click();
     await page.getByRole('button', { name: '저장' }).click();
@@ -1305,7 +1308,7 @@ test.describe('파이프라인 트리거 탭', () => {
       await page.getByRole('button').filter({ has: page.locator('.lucide-ellipsis') }).first().click();
       await page.getByRole('menuitem', { name: '편집' }).click();
       const dialog = page.getByRole('dialog');
-      return { dialog, watch: dialog.getByRole('combobox', { name: '감시 대상 데이터셋' }), updateCapture };
+      return { dialog, watch: dialog.getByRole('combobox', { name: '감시 대상 데이터셋', exact: true }), updateCapture };
     }
 
     test('감시 데이터셋 칩의 선택 해제가 Tab 으로 닿고 콤보박스 이름·글에 칩이 섞이지 않는다 (WD-1231)', async ({
@@ -2714,7 +2717,7 @@ test.describe('트리거 config 오류는 바뀐 칸만 지운다 (WD-1232)', ()
     await expect(dialog.getByText(DATASET_ERROR)).toBeVisible();
 
     // 데이터셋을 고르면 그 칸 오류가 사라진다
-    await dialog.getByRole('combobox', { name: '감시 대상 데이터셋' }).click();
+    await dialog.getByRole('combobox', { name: '감시 대상 데이터셋', exact: true }).click();
     await page.getByRole('option', { name: /감시용 데이터셋/ }).click();
     await expect(dialog.getByText(DATASET_ERROR)).toHaveCount(0);
   });
@@ -2742,7 +2745,7 @@ test.describe('트리거 config 오류는 바뀐 칸만 지운다 (WD-1232)', ()
     await dialog.getByLabel('폴링 주기 (초)').fill('61');
     await expect(dialog.getByText(DATASET_ERROR)).toBeVisible();
 
-    await dialog.getByRole('combobox', { name: '감시 대상 데이터셋' }).click();
+    await dialog.getByRole('combobox', { name: '감시 대상 데이터셋', exact: true }).click();
     await page.getByRole('option', { name: /감시용 데이터셋/ }).click();
     await expect(dialog.getByText(DATASET_ERROR)).toHaveCount(0);
   });
