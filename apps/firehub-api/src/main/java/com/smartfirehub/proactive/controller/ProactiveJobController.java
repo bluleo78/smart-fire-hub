@@ -298,9 +298,12 @@ public class ProactiveJobController {
    * <p>{@code userIds}가 주어지면 검색어와 무관하게 해당 ID들의 사용자 정보를 그대로 반환한다 (#555) — UserCombobox가 이미 저장된
    * {@code selectedUserIds}를 마운트 시점에 하이드레이션할 때 사용. {@code userIds}가 없으면 기존처럼 {@code search} 기반 검색
    * 결과를 반환한다.
+   *
+   * <p>WD-1310: 멤버 이름·이메일은 user:read 데이터인데 소비처(작업 편집 폼의 수신자 편집)가 쓰기 권한자 전용이라, 읽기 전용
+   * 사용자가 테넌트 멤버를 열람하지 못하도록 그 기준인 proactive:write 로 좁혔다.
    */
   @GetMapping("/recipients")
-  @RequirePermission("proactive:read")
+  @RequirePermission("proactive:write")
   public ResponseEntity<List<RecipientResponse>> searchRecipients(
       @RequestParam(required = false, defaultValue = "") String search,
       @RequestParam(required = false) List<Long> userIds) {

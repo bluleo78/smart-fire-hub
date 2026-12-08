@@ -758,7 +758,7 @@ class ProactiveJobControllerTest {
 
   @Test
   void searchRecipients_returnsList() throws Exception {
-    mockAuth("proactive:read");
+    mockAuth("proactive:write");
     when(proactiveJobService.searchRecipients("", null))
         .thenReturn(List.of(new RecipientResponse(1L, "Alice", "alice@example.com")));
 
@@ -773,7 +773,7 @@ class ProactiveJobControllerTest {
   // UserCombobox가 저장된 selectedUserIds를 마운트 시 하이드레이션할 때 쓰는 경로.
   @Test
   void searchRecipients_withUserIds_returnsThoseUsersIgnoringSearch() throws Exception {
-    mockAuth("proactive:read");
+    mockAuth("proactive:write");
     when(proactiveJobService.searchRecipients("", List.of(1L, 2L)))
         .thenReturn(
             List.of(
@@ -787,6 +787,24 @@ class ProactiveJobControllerTest {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$[0].email").value("alice@example.com"))
         .andExpect(jsonPath("$[1].email").value("bob@example.com"));
+  }
+
+  // WD-1310: 수신자 검색은 멤버 이름·이메일(user:read 데이터)을 돌려주므로 읽기 전용 권한자에겐 막는다 —
+  // 검색어 경로와 userIds 하이드레이션 경로가 같은 핸들러라 둘 다 같은 쓰기 권한을 요구하는지 함께 고정한다.
+  @ParameterizedTest
+  @ValueSource(strings = {"search=example", "userIds=1&userIds=2"})
+  void searchRecipients_readOnly_returns403(String query) throws Exception {
+    mockAuth("proactive:read");
+
+    mockMvc
+        .perform(
+            get("/api/v1/proactive/jobs/recipients?" + query)
+                .header("Authorization", "Bearer valid-token"))
+        .andExpect(status().isForbidden())
+        .andExpect(
+            jsonPath("$.message")
+                .value(org.hamcrest.Matchers.containsString("(필요 권한: proactive:write)")));
+    verify(proactiveJobService, never()).searchRecipients(any(), any());
   }
 
   // ── WD-425: 이름·프롬프트·config 크기 상한 ────────────────────────────────────
