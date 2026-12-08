@@ -259,6 +259,12 @@ export function PipelineCanvas({
    * 확인해 오래된 체인은 스스로 멈춘다 — 사용자가 그 사이에 옮긴 초점을 되찾지 않게 하려는 것이다.
    */
   const focusChainSeqRef = useRef(0);
+  /**
+   * 노드 점진 공개(아래 useProgressiveReveal)가 끝났는지 — 초점 재시도 체인이 읽는다(WD-1293 리뷰 후속).
+   * 되돌리기 등으로 노드가 묶음보다 많이 한꺼번에 늘면 초점 대상이 아직 공개 전이라 DOM 에 없을 수 있다.
+   * 그동안의 프레임은 재시도 상한에 세지 않아, 공개가 끝나 대상이 그려진 뒤 초점이 옮겨가게 한다.
+   */
+  const revealDoneRef = useRef(true);
 
   /** 초점을 노드로 옮기게 예약한다 — 키보드 경로에서만 불린다(isKeyboardActivation 참고, WD-1034) */
   const queueNodeFocus = useCallback((tempId: string) => {
@@ -322,6 +328,14 @@ export function PipelineCanvas({
       // 세대가 바뀌었으면(더 새 effect 가 체인을 띄웠거나 unmount 로 취소됐으면) 이 체인은 끝 —
       // 초점을 건드리지도 않고 물러난다. 오래된 체인의 초점 이동이 곧 이 결함이므로 맨 앞에서 끊는다.
       if (seq !== focusChainSeqRef.current) return;
+      // 대상 노드가 아직 공개 전(DOM 에 없음)이고 공개가 진행 중이면 상한에 세지 않고 다음 프레임에 다시 본다(WD-1293 리뷰 후속)
+      if (
+        !revealDoneRef.current &&
+        !document.querySelector(`.react-flow__node[data-id="${CSS.escape(pending.id)}"]`)
+      ) {
+        frame = requestAnimationFrame(attempt);
+        return;
+      }
       // 시도 횟수를 예약에 남긴다 — steps 가 바뀌어 이 effect 가 다시 돌아도 리셋되지 않아
       // 한 예약 전체가 MAX_FOCUS_ATTEMPTS 회로 막힌다.
       pending.attempts += 1;
@@ -350,6 +364,27 @@ export function PipelineCanvas({
   const { visibleCount, done: revealDone } = useProgressiveReveal(nodes.length);
   // 첫 화면 맞추기 방식은 캔버스가 뜰 때 한 번 정한다 — fitView prop 은 처음 뜰 때만 읽히므로 이후 노드 수가 바뀌어도 그대로 둔다(WD-1293)
   const [fitByProp] = useState(() => nodes.length <= REVEAL_BATCH);
+  // 초점 재시도 체인이 공개 진행 여부를 읽게 넘긴다(위 revealDoneRef) — 그리기 뒤 바로, 체인의 다음 프레임보다 먼저
+  useLayoutEffect(() => {
+    revealDoneRef.current = revealDone;
+  }, [revealDone]);
+  /**
+   * 공개 중 「전체 보기」를 눌렀는지(WD-1293 리뷰 후속) — 그때는 보인 노드만 맞춰지므로 공개가 끝나면 전체로 다시 맞춘다.
+   * 그 뒤 사용자가 직접 이동·줌하면(onMoveStart 의 사용자 이벤트) 그 화면을 존중해 지운다.
+   */
+  const fitAfterRevealRef = useRef(false);
+  /** 공개 중 「전체 보기」 — 공개가 끝나면 전체로 다시 맞추게 표시한다(고정 참조라 렌더마다 xyflow 스토어를 갱신하지 않는다) */
+  const handleControlsFitView = useCallback(() => {
+    if (!revealDoneRef.current) fitAfterRevealRef.current = true;
+  }, []);
+  /** 사용자가 고른 화면은 존중한다 — 확대·축소 버튼(프로그램 이동이라 onMoveStart 의 event 가 null)도 다시 맞추기 요청을 거둔다 */
+  const cancelFitAfterReveal = useCallback(() => {
+    fitAfterRevealRef.current = false;
+  }, []);
+  /** 사용자가 직접 끌거나 휠로 옮기면(프로그램 이동은 event 가 null) 다시 맞추기 요청을 거둔다 */
+  const handleMoveStart = useCallback((event: MouseEvent | TouchEvent | null) => {
+    if (event) fitAfterRevealRef.current = false;
+  }, []);
   const visibleNodes = useMemo(
     () => (visibleCount >= nodes.length ? nodes : nodes.slice(0, visibleCount)),
     [nodes, visibleCount],
@@ -571,6 +606,8 @@ export function PipelineCanvas({
           // 그보다 많으면 prop 은 첫 묶음만 보고 맞춰 점진 공개와 어긋나므로 끄고 InitialFit 이 맡는다(WD-1293)
           fitView={fitByProp}
           fitViewOptions={FIT_OPTIONS}
+          // 사용자가 직접 화면을 옮기면 공개 뒤 다시 맞추기 요청을 거둔다(WD-1293 리뷰 후속)
+          onMoveStart={handleMoveStart}
           proOptions={{ hideAttribution: true }}
           ariaLabelConfig={readOnly ? KO_ARIA_LABEL_CONFIG_VIEW : KO_ARIA_LABEL_CONFIG_EDIT}
           // WD-918: 스크린리더가 캔버스 영역을 영문 기본값 대신 한국어 이름으로 읽게 한다
@@ -578,8 +615,15 @@ export function PipelineCanvas({
         >
           <Background color={resolvedTheme === 'dark' ? 'oklch(1 0 0 / 8%)' : undefined} />
           {/* WD-883: 확대·축소·전체 보기 버튼 크기는 index.css 의 .react-flow__controls-button 규칙(32×32)으로 키운다 */}
-          <Controls showInteractive={!readOnly} />
+          <Controls
+            showInteractive={!readOnly}
+            // 공개 중 「전체 보기」는 보인 노드만 맞추므로 공개가 끝나면 전체로 다시 맞추게 표시한다(WD-1293 리뷰 후속)
+            onFitView={handleControlsFitView}
+            onZoomIn={cancelFitAfterReveal}
+            onZoomOut={cancelFitAfterReveal}
+          />
           {!fitByProp && <InitialFit nodes={nodes} done={revealDone} />}
+          <FitAfterReveal done={revealDone} fitAfterRevealRef={fitAfterRevealRef} />
         </ReactFlow>
 
         {/* 화살표 이동 알림 — xyflow 영문 알림 대신 한국어로 읽히게 하는 자체 알림 영역(WD-1046) */}
@@ -707,10 +751,31 @@ function InitialFit({ nodes, done }: { nodes: StepNodeType[]; done: boolean }) {
         (Math.abs(cur.x - preset.x) > VIEWPORT_EPSILON ||
           Math.abs(cur.y - preset.y) > VIEWPORT_EPSILON ||
           Math.abs(cur.zoom - preset.zoom) > ZOOM_EPSILON);
+      // 공개 중 「전체 보기」로 바뀐 화면은 여기서 건너뛰어도 FitAfterReveal 이 전체로 다시 맞춘다
       if (!moved) void fitView(FIT_OPTIONS);
     });
     return () => cancelAnimationFrame(frame);
   }, [done, fitView, getViewport]);
+  return null;
+}
+
+/**
+ * 노드 점진 공개 중 「전체 보기」를 눌렀으면 공개가 끝난 뒤 전체로 다시 맞춘다(WD-1293 리뷰 후속).
+ * 공개 중 「전체 보기」는 그때까지 보인 노드만 맞추고, InitialFit 은 그 화면 변화를 사용자 이동으로 보아 최종 맞춤을 건너뛴다.
+ * 처음 열 때뿐 아니라 되돌리기 등으로 나중에 묶음보다 많이 늘어 공개할 때도 같다.
+ */
+function FitAfterReveal({ done, fitAfterRevealRef }: { done: boolean; fitAfterRevealRef: React.MutableRefObject<boolean> }) {
+  const { fitView } = useReactFlow();
+  useEffect(() => {
+    if (!done || !fitAfterRevealRef.current) return;
+    // 마지막 묶음의 노드 크기 측정이 끝난 뒤 맞추도록 다음 프레임에 부른다
+    const frame = requestAnimationFrame(() => {
+      if (!fitAfterRevealRef.current) return;
+      fitAfterRevealRef.current = false;
+      void fitView(FIT_OPTIONS);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [done, fitView, fitAfterRevealRef]);
   return null;
 }
 

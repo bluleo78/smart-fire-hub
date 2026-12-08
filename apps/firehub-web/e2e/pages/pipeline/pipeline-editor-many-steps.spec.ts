@@ -140,6 +140,97 @@ test.describe('파이프라인 에디터 — 스텝 120개 (WD-1293)', () => {
     expect(await scaleOf()).toBeCloseTo(zoomed, 2);
   });
 
+  test('공개 중 「전체 보기」를 누르면 공개가 끝난 뒤 전체로 다시 맞춘다 (WD-1293 리뷰 후속)', async ({
+    authenticatedPage: page,
+  }) => {
+    // 묶음 공개 타이머를 150ms 로 늘려 공개 도중에 「전체 보기」를 누를 틈을 만든다
+    await page.addInitScript(() => {
+      const orig = window.setTimeout.bind(window);
+      window.setTimeout = ((cb: TimerHandler, ms?: number, ...args: unknown[]) =>
+        orig(cb, ms === 0 ? 150 : ms, ...args)) as typeof window.setTimeout;
+    });
+    await page.goto('/pipelines/1');
+    const nodes = page.locator('.react-flow__node');
+    await expect(nodes.first()).toBeVisible();
+    // 아직 공개 중일 때 「전체 보기」 — 그때까지 보인 노드만 맞춰진다
+    expect(await nodes.count()).toBeLessThan(STEP_COUNT);
+    await page.getByRole('button', { name: '전체 보기' }).click();
+
+    await expect(nodes).toHaveCount(STEP_COUNT);
+    // 공개가 끝나면 전체로 다시 맞춰 첫·마지막 스텝 카드가 모두 캔버스 안에 있다
+    const canvas = page.getByLabel('파이프라인 다이어그램');
+    await expect(async () => {
+      const box = await canvas.boundingBox();
+      const first = await nodes.first().boundingBox();
+      const last = await nodes.last().boundingBox();
+      expect(box && first && last).toBeTruthy();
+      for (const b of [first!, last!]) {
+        expect(b.x).toBeGreaterThanOrEqual(box!.x - 1);
+        expect(b.y).toBeGreaterThanOrEqual(box!.y - 1);
+        expect(b.x + b.width).toBeLessThanOrEqual(box!.x + box!.width + 1);
+        expect(b.y + b.height).toBeLessThanOrEqual(box!.y + box!.height + 1);
+      }
+    }).toPass();
+  });
+
+  test('공개 중 「전체 보기」 뒤 확대하면 공개가 끝나도 고른 배율을 지킨다 (WD-1293 리뷰 후속)', async ({
+    authenticatedPage: page,
+  }) => {
+    await page.addInitScript(() => {
+      const orig = window.setTimeout.bind(window);
+      window.setTimeout = ((cb: TimerHandler, ms?: number, ...args: unknown[]) =>
+        orig(cb, ms === 0 ? 300 : ms, ...args)) as typeof window.setTimeout;
+    });
+    const scaleOf = () =>
+      page.evaluate(() => {
+        const vp = document.querySelector<HTMLElement>('.react-flow__viewport');
+        const m = vp && /scale\(([-\d.e]+)\)/.exec(vp.style.transform);
+        return m ? Number(m[1]) : 0;
+      });
+    await page.goto('/pipelines/1');
+    const nodes = page.locator('.react-flow__node');
+    await expect(nodes.first()).toBeVisible();
+    expect(await nodes.count()).toBeLessThan(STEP_COUNT);
+    await page.getByRole('button', { name: '전체 보기' }).click();
+    const fitted = await scaleOf();
+    // 확대 버튼은 프로그램 이동이라 onMoveStart 의 event 가 없다 — 그래도 사용자가 고른 화면으로 본다
+    await page.getByRole('button', { name: '확대' }).click();
+    await expect(async () => expect(await scaleOf()).toBeGreaterThan(fitted * 1.1)).toPass();
+    const zoomed = await scaleOf();
+
+    await expect(nodes).toHaveCount(STEP_COUNT);
+    await page.waitForTimeout(600);
+    expect(await scaleOf()).toBeCloseTo(zoomed, 2);
+  });
+
+  test('공개 중 키보드로 스텝을 삽입하면 새 스텝이 공개된 뒤 초점이 그 노드로 간다 (WD-1293 리뷰 후속)', async ({
+    authenticatedPage: page,
+  }) => {
+    // 묶음 공개 타이머를 400ms 로 늘려 — 공개가 끝나기까지(≈2초) 초점 재시도 상한(30프레임 ≈ 0.5초)보다 훨씬 길게
+    await page.addInitScript(() => {
+      const orig = window.setTimeout.bind(window);
+      window.setTimeout = ((cb: TimerHandler, ms?: number, ...args: unknown[]) =>
+        orig(cb, ms === 0 ? 400 : ms, ...args)) as typeof window.setTimeout;
+    });
+    await page.goto('/pipelines/1');
+    await page.getByRole('button', { name: '수정' }).click();
+    const nodes = page.locator('.react-flow__node');
+    const plus = page.locator('.react-flow__edge').first().getByRole('button', { name: '스텝 삽입' });
+    await expect(plus).toBeAttached();
+    // 아직 공개 중 — 새 스텝은 목록 끝에 붙어 공개가 끝나야 그려진다
+    expect(await nodes.count()).toBeLessThan(STEP_COUNT);
+    await plus.focus();
+    await page.keyboard.press('Enter');
+
+    await expect(nodes).toHaveCount(STEP_COUNT + 1);
+    // 새 스텝은 목록 끝(마지막 노드) — 공개가 끝난 뒤 초점이 그리로 옮겨간다
+    const newId = await nodes.last().getAttribute('data-id');
+    expect(newId).toBeTruthy();
+    await expect
+      .poll(() => page.evaluate(() => document.activeElement?.closest('.react-flow__node')?.getAttribute('data-id') ?? null))
+      .toBe(newId);
+  });
+
   test('첫 상세 반영이 던져도 스켈레톤에 멈추지 않고 오류 화면이 보인다 (WD-1293)', async ({
     authenticatedPage: page,
   }) => {
