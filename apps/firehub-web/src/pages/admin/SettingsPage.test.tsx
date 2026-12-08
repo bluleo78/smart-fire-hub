@@ -25,6 +25,7 @@
  */
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
 import { toast } from 'sonner';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -34,6 +35,11 @@ import type { UseAiCredentialFormResult } from '../../hooks/useAiCredentialForm'
 import { useAiCredentialForm } from '../../hooks/useAiCredentialForm';
 import { useSettingsOverrideForm } from '../../hooks/useSettingsOverrideForm';
 import SettingsPage from './SettingsPage';
+
+/** 설정 화면을 그린다 — 탭을 주소(?tab=)로 읽으므로 라우터 안에서 그린다(WD-1252) */
+function renderPage() {
+  return render(<SettingsPage />, { wrapper: MemoryRouter });
+}
 
 vi.mock('../../api/settings', () => ({
   settingsApi: {
@@ -188,7 +194,7 @@ describe('SettingsPage — 저장 확인 다이얼로그 게이팅', () => {
     mockedUseAiCredentialForm.mockReturnValue(cred);
     mockedUseSettingsOverrideForm.mockReturnValue(makeBehavior({ hasChanges: false }));
 
-    render(<SettingsPage />);
+    renderPage();
 
     await user.click(screen.getByRole('button', { name: '저장' }));
 
@@ -217,7 +223,7 @@ describe('SettingsPage — 저장 갈래: 자격증명과 모델은 한 요청�
     mockedUseAiCredentialForm.mockReturnValue(cred);
     mockedUseSettingsOverrideForm.mockReturnValue(behavior);
 
-    render(<SettingsPage />);
+    renderPage();
     await user.click(screen.getByRole('button', { name: '저장' }));
 
     await waitFor(() => expect(cred.save).toHaveBeenCalledOnce());
@@ -245,7 +251,7 @@ describe('SettingsPage — 저장 갈래: 자격증명과 모델은 한 요청�
     mockedUseAiCredentialForm.mockReturnValue(cred);
     mockedUseSettingsOverrideForm.mockReturnValue(behavior);
 
-    render(<SettingsPage />);
+    renderPage();
     await user.click(screen.getByRole('button', { name: '저장' }));
 
     await waitFor(() => expect(mockedUpdate).toHaveBeenCalledOnce());
@@ -267,7 +273,7 @@ describe('SettingsPage — 저장 갈래: 자격증명과 모델은 한 요청�
     mockedUseAiCredentialForm.mockReturnValue(cred);
     mockedUseSettingsOverrideForm.mockReturnValue(behavior);
 
-    render(<SettingsPage />);
+    renderPage();
     await user.click(screen.getByRole('button', { name: '저장' }));
 
     await waitFor(() => expect(cred.save).toHaveBeenCalledOnce());
@@ -290,7 +296,7 @@ describe('SettingsPage — 저장 갈래: 자격증명과 모델은 한 요청�
       behaviorChanging({ 'ai.model': 'openai/gpt-4o', 'ai.max_turns': '20' }),
     );
 
-    const { unmount } = render(<SettingsPage />);
+    const { unmount } = renderPage();
     await user.click(screen.getByRole('button', { name: '저장' }));
     await waitFor(() => expect(cred.save).toHaveBeenCalledOnce());
     expect(cred.save).toHaveBeenCalledWith({ model: 'openai/gpt-4o', failureNote: '다른 설정도 저장하지 않았습니다.' });
@@ -299,7 +305,7 @@ describe('SettingsPage — 저장 갈래: 자격증명과 모델은 한 요청�
     const modelOnly = makeCred({ agentType: 'opencode', hasUnsavedInput: true, save: vi.fn(async () => false) });
     mockedUseAiCredentialForm.mockReturnValue(modelOnly);
     mockedUseSettingsOverrideForm.mockReturnValue(behaviorChanging({ 'ai.model': 'openai/gpt-4o' }));
-    render(<SettingsPage />);
+    renderPage();
     await user.click(screen.getByRole('button', { name: '저장' }));
     await waitFor(() => expect(modelOnly.save).toHaveBeenCalledOnce());
     expect(modelOnly.save).toHaveBeenCalledWith({ model: 'openai/gpt-4o' });
@@ -324,7 +330,7 @@ describe('SettingsPage — 저장 갈래: 자격증명과 모델은 한 요청�
     mockedUseAiCredentialForm.mockReturnValue(cred);
     mockedUseSettingsOverrideForm.mockReturnValue(behavior);
 
-    render(<SettingsPage />);
+    renderPage();
     await user.click(screen.getByRole('button', { name: '저장' }));
 
     await waitFor(() => expect(cred.save).toHaveBeenCalledOnce());
@@ -342,7 +348,7 @@ describe('SettingsPage — 저장 갈래: 자격증명과 모델은 한 요청�
     mockedUseAiCredentialForm.mockReturnValue(cred);
     mockedUseSettingsOverrideForm.mockReturnValue(behaviorChanging({ 'ai.model': 'claude-opus-4' }));
 
-    render(<SettingsPage />);
+    renderPage();
     await user.click(screen.getByRole('button', { name: '저장' }));
 
     await waitFor(() => expect(mockedUpdate).toHaveBeenCalledOnce());
@@ -356,7 +362,7 @@ describe('SettingsPage — 저장 갈래: 자격증명과 모델은 한 요청�
     mockedUseAiCredentialForm.mockReturnValue(cred);
     mockedUseSettingsOverrideForm.mockReturnValue(behaviorChanging({ 'ai.max_turns': '20' }));
 
-    render(<SettingsPage />);
+    renderPage();
     await user.click(screen.getByRole('button', { name: '저장' }));
 
     await waitFor(() => expect(cred.save).toHaveBeenCalledOnce());
@@ -371,7 +377,7 @@ describe('SettingsPage — 저장 갈래: 자격증명과 모델은 한 요청�
     mockedUseAiCredentialForm.mockReturnValue(cred);
     mockedUseSettingsOverrideForm.mockReturnValue(makeBehavior({ hasChanges: false }));
 
-    render(<SettingsPage />);
+    renderPage();
     await user.click(screen.getByRole('button', { name: '저장' }));
 
     await waitFor(() => expect(cred.save).toHaveBeenCalledOnce());
@@ -396,7 +402,7 @@ describe('SettingsPage — 유형 전환 확인 다이얼로그(§193, fix round
     mockedUseAiCredentialForm.mockReturnValue(dirty);
     mockedUseSettingsOverrideForm.mockReturnValue(makeBehavior({ hasChanges: false }));
 
-    render(<SettingsPage />);
+    renderPage();
 
     await user.click(screen.getByRole('button', { name: '저장' }));
 
@@ -427,7 +433,7 @@ describe('SettingsPage — 되돌리기는 두 자원을 함께 되돌린다(Rul
     const behavior = makeBehavior({ hasChanges: true });
     mockedUseSettingsOverrideForm.mockReturnValue(behavior);
 
-    render(<SettingsPage />);
+    renderPage();
     await user.click(screen.getByRole('button', { name: '되돌리기' }));
 
     expect(behavior.handleReset).toHaveBeenCalledOnce();
@@ -444,7 +450,7 @@ describe('SettingsPage — 되돌리기는 두 자원을 함께 되돌린다(Rul
     mockedUseAiCredentialForm.mockReturnValue(cred);
     mockedUseSettingsOverrideForm.mockReturnValue(makeBehavior({ hasChanges: false }));
 
-    render(<SettingsPage />);
+    renderPage();
     expect(screen.getByRole('button', { name: '되돌리기' })).toBeEnabled();
   });
 });
@@ -466,7 +472,7 @@ describe('SettingsPage — verifyAuth 는 자격증명 저장이 실제로 성�
     mockedUseAiCredentialForm.mockReturnValue(cred);
     mockedUseSettingsOverrideForm.mockReturnValue(makeBehavior({ hasChanges: false }));
 
-    render(<SettingsPage />);
+    renderPage();
     await user.click(screen.getByRole('button', { name: '저장' }));
 
     await waitFor(() => expect(cred.save).toHaveBeenCalledOnce());
@@ -483,7 +489,7 @@ describe('SettingsPage — verifyAuth 는 자격증명 저장이 실제로 성�
     mockedUseAiCredentialForm.mockReturnValue(cred);
     mockedUseSettingsOverrideForm.mockReturnValue(makeBehavior({ hasChanges: false }));
 
-    render(<SettingsPage />);
+    renderPage();
     await user.click(screen.getByRole('button', { name: '저장' }));
 
     await waitFor(() => expect(mockedVerifyAuthStatus).toHaveBeenCalledOnce());
@@ -502,7 +508,7 @@ describe('SettingsPage — Claude 유형 모델 Select 는 목록 밖 저장값�
       makeBehavior({ form: { ...base.form, 'ai.model': 'openai/gpt-4o' } as never }),
     );
 
-    render(<SettingsPage />);
+    renderPage();
 
     expect(screen.getByRole('combobox', { name: '모델' })).toHaveTextContent('openai/gpt-4o');
     expect(screen.getByText(/Claude 모델 목록에 없는 값입니다/)).toBeInTheDocument();
@@ -512,7 +518,7 @@ describe('SettingsPage — Claude 유형 모델 Select 는 목록 밖 저장값�
     mockedUseAiCredentialForm.mockReturnValue(makeCred({ agentType: 'sdk' }));
     mockedUseSettingsOverrideForm.mockReturnValue(makeBehavior());
 
-    render(<SettingsPage />);
+    renderPage();
 
     expect(screen.queryByText(/Claude 모델 목록에 없는 값입니다/)).not.toBeInTheDocument();
   });
@@ -549,7 +555,7 @@ describe('SettingsPage — AI 동작 설정은 테넌트 전용 평면 설정으
       }),
     );
 
-    render(<SettingsPage />);
+    renderPage();
 
     // 저장 안 한 키는 ai.model·ai.system_prompt 둘 — 힌트도 정확히 둘이어야 한다.
     expect(screen.getAllByText('기본값')).toHaveLength(2);
@@ -578,7 +584,7 @@ describe('SettingsPage — 공급자별로 반영되지 않는 실행 설정은 
     mockedUseAiCredentialForm.mockReturnValue(makeCred({ agentType: 'opencode' }));
     mockedUseSettingsOverrideForm.mockReturnValue(makeBehavior());
 
-    render(<SettingsPage />);
+    renderPage();
 
     for (const label of ['최대 턴 수', 'Temperature', '최대 응답 토큰']) {
       expect(screen.getByLabelText(label)).toBeEnabled();
@@ -592,7 +598,7 @@ describe('SettingsPage — 공급자별로 반영되지 않는 실행 설정은 
       mockedUseAiCredentialForm.mockReturnValue(makeCred({ agentType }));
       mockedUseSettingsOverrideForm.mockReturnValue(makeBehavior());
 
-      render(<SettingsPage />);
+      renderPage();
 
       expect(screen.getByLabelText('최대 턴 수')).toBeEnabled();
       expect(within(row('최대 턴 수')).queryByText(UNSUPPORTED)).not.toBeInTheDocument();
@@ -613,7 +619,7 @@ describe('SettingsPage — 공급자별로 반영되지 않는 실행 설정은 
       makeBehavior({ errors: { 'ai.temperature': '0.0~1.0 사이의 값을 입력하세요' } } as never),
     );
 
-    render(<SettingsPage />);
+    renderPage();
 
     expect(screen.getByLabelText('Temperature')).toBeEnabled();
     expect(screen.getByLabelText('최대 응답 토큰')).toBeDisabled();
@@ -624,7 +630,7 @@ describe('SettingsPage — 공급자별로 반영되지 않는 실행 설정은 
     mockedUseAiCredentialForm.mockReturnValue(makeCred({ agentType: 'sdk', ...state }));
     mockedUseSettingsOverrideForm.mockReturnValue(makeBehavior());
 
-    render(<SettingsPage />);
+    renderPage();
 
     for (const label of ['Temperature', '최대 응답 토큰']) {
       expect(screen.getByLabelText(label)).toBeEnabled();
@@ -651,7 +657,7 @@ describe('SettingsPage — 시스템 프롬프트 길이 상한(WD-536)', () => 
     const behavior = behaviorWithPrompt('a'.repeat(20_001));
     mockedUseSettingsOverrideForm.mockReturnValue(behavior);
 
-    render(<SettingsPage />);
+    renderPage();
     // 상한을 넘은 상태가 저장 전에도 글자 수로 드러난다
     expect(screen.getByTestId('ai-system-prompt-count')).toHaveTextContent('20,001 / 20,000자');
 
@@ -674,7 +680,7 @@ describe('SettingsPage — 시스템 프롬프트 길이 상한(WD-536)', () => 
     const behavior = behaviorWithPrompt(prompt);
     mockedUseSettingsOverrideForm.mockReturnValue(behavior);
 
-    render(<SettingsPage />);
+    renderPage();
     await user.click(screen.getByRole('button', { name: '저장' }));
 
     expect(behavior.setErrors).toHaveBeenCalledWith({});
