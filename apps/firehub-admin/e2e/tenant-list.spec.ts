@@ -194,6 +194,111 @@ test.describe('테넌트 목록', () => {
     await expect(page).toHaveURL('/tenants');
   });
 
+  // WD-1275: 행 전체 onClick 이 글자 선택(복사)과 Ctrl/가운데 클릭(새 탭)을 가로채던 결함.
+  // 목록은 createdAt 내림차순이라 남부지사(id 2)가 첫 행이다.
+  test('칸 글자를 골라 둔 채 행을 누르면 상세로 이동하지 않는다 (WD-1275)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/tenants', TENANTS);
+    await mockApi(page, 'GET', '/api/platform/tenants/2', TENANTS[1]);
+    await mockApi(page, 'GET', '/api/platform/tenants/2/members', []);
+    await page.goto('/tenants');
+
+    const slugCell = page.getByRole('cell', { name: 'nambu', exact: true });
+    // 식별자 칸의 글자(nambu)를 드래그로 고른 것과 같은 상태를 만든다.
+    await slugCell.evaluate((el) => {
+      const textNode = el.firstChild as Text;
+      const range = document.createRange();
+      range.selectNodeContents(textNode);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+    });
+    expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('nambu');
+
+    // 글자가 선택된 채로 같은 칸을 누른다 — 이동하면 안 된다.
+    await slugCell.click();
+    await expect(page).toHaveURL(/\/tenants$/);
+  });
+
+  // 새 탭 테스트: 실제로 열린 팝업 탭은 page.route 모킹·인증 초기화가 닿지 않아 /login 으로 튕길 수 있어 불안정하다.
+  // 그래서 팝업을 기다리지 않고 window.open 호출 자체(인자)를 기록용 스텁으로 받아 단언한다.
+  async function stubWindowOpen(page: Page) {
+    await page.addInitScript(() => {
+      const w = window as unknown as { __opened: unknown[][] };
+      w.__opened = [];
+      window.open = ((...args: unknown[]) => {
+        w.__opened.push(args);
+        return null;
+      }) as typeof window.open;
+    });
+  }
+  const readOpened = (page: Page) =>
+    page.evaluate(() => (window as unknown as { __opened: unknown[][] }).__opened);
+
+  test('Ctrl 클릭은 같은 탭이 아니라 새 탭에서 상세를 연다 (WD-1275)', async ({ authenticatedPage: page }) => {
+    await stubWindowOpen(page);
+    await mockApi(page, 'GET', '/api/platform/tenants', TENANTS);
+    await page.goto('/tenants');
+
+    await page.getByRole('cell', { name: 'nambu', exact: true }).click({ modifiers: ['ControlOrMeta'] });
+
+    expect(await readOpened(page)).toEqual([['/tenants/2', '_blank', 'noopener']]);
+    // 원래 탭은 목록에 그대로 남는다.
+    await expect(page).toHaveURL(/\/tenants$/);
+  });
+
+  test('글자를 골라 둔 채 Shift 클릭하면 이동도 새 탭도 없다 — 선택 넓히기다 (WD-1275)', async ({ authenticatedPage: page }) => {
+    await stubWindowOpen(page);
+    await mockApi(page, 'GET', '/api/platform/tenants', TENANTS);
+    await page.goto('/tenants');
+
+    const slugCell = page.getByRole('cell', { name: 'nambu', exact: true });
+    await slugCell.evaluate((el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el.firstChild as Text);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+    });
+
+    await slugCell.click({ modifiers: ['Shift'] });
+
+    expect(await readOpened(page)).toEqual([]);
+    await expect(page).toHaveURL(/\/tenants$/);
+  });
+
+  test('선택 없이 Shift 클릭해도 이동도 새 탭도 없다 — 브라우저가 mousedown 에서 선택을 넓힌다 (WD-1275)', async ({ authenticatedPage: page }) => {
+    await stubWindowOpen(page);
+    await mockApi(page, 'GET', '/api/platform/tenants', TENANTS);
+    await page.goto('/tenants');
+
+    // 미리 고른 글자 없이 Shift 만 누르고 누른다 — 실제 브라우저에서도 같은 판정이어야 한다.
+    await page.getByRole('cell', { name: 'nambu', exact: true }).click({ modifiers: ['Shift'] });
+
+    expect(await readOpened(page)).toEqual([]);
+    await expect(page).toHaveURL(/\/tenants$/);
+  });
+
+  test('가운데 클릭은 새 탭에서 상세를 연다 (WD-1275)', async ({ authenticatedPage: page }) => {
+    await stubWindowOpen(page);
+    await mockApi(page, 'GET', '/api/platform/tenants', TENANTS);
+    await page.goto('/tenants');
+
+    await page.getByRole('cell', { name: 'nambu', exact: true }).click({ button: 'middle' });
+
+    expect(await readOpened(page)).toEqual([['/tenants/2', '_blank', 'noopener']]);
+    await expect(page).toHaveURL(/\/tenants$/);
+  });
+
+  test('일반 클릭은 기존처럼 같은 탭에서 상세로 이동한다 (WD-1275)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/tenants', TENANTS);
+    await mockApi(page, 'GET', '/api/platform/tenants/2', TENANTS[1]);
+    await mockApi(page, 'GET', '/api/platform/tenants/2/members', []);
+    await page.goto('/tenants');
+
+    await page.getByRole('cell', { name: 'nambu', exact: true }).click();
+    await expect(page).toHaveURL(/\/tenants\/2$/);
+  });
+
   test('빈 목록은 전용 문구를 보여준다', async ({ authenticatedPage: page }) => {
     await mockApi(page, 'GET', '/api/platform/tenants', []);
     await page.goto('/tenants');
