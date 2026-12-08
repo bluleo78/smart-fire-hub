@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 
 import { tenantsApi } from '@/api/tenants';
@@ -48,6 +48,8 @@ export default function TenantListPage() {
   const navigate = useNavigate();
   const { hasPermission } = useAuth();
   const [search, setSearch] = useState('');
+  // 「검색 초기화」 버튼은 누르면 사라지므로(WD-1270), 초점을 검색 입력으로 되돌릴 대상으로 ref 를 둔다.
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const debouncedSearch = useDebounceValue(search, 300);
   const [status, setStatus] = useState('ALL');
   const [page, setPage] = useState(0);
@@ -114,6 +116,7 @@ export default function TenantListPage() {
 
       <div className="flex items-center gap-3">
         <SearchInput
+          inputRef={searchInputRef}
           placeholder="이름 또는 식별자로 검색..."
           value={search}
           onChange={(value) => {
@@ -199,6 +202,7 @@ export default function TenantListPage() {
                 message="등록된 테넌트가 없습니다."
                 searchKeyword={debouncedSearch || undefined}
                 onResetSearch={search ? resetSearch : undefined}
+                resetFocusRef={searchInputRef}
               />
             )}
           </TableBody>

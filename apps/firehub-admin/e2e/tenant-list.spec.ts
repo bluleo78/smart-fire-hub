@@ -73,6 +73,8 @@ test.describe('테넌트 목록', () => {
     await expect(page.getByText("'없는이름'에 대한 결과가 없습니다.")).toBeVisible();
     await page.getByRole('button', { name: '검색 초기화' }).click();
     await expect(page.getByRole('button', { name: /상세 보기/ })).toHaveCount(2);
+    // WD-1270: 초기화 버튼이 사라져도 키보드 초점이 body 로 떨어지지 않고 검색 입력으로 돌아온다.
+    await expect(page.getByPlaceholder('이름 또는 식별자로 검색...')).toBeFocused();
   });
 
   test('상태 필터가 동작한다', async ({ authenticatedPage: page }) => {
