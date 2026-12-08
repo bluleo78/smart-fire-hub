@@ -69,7 +69,7 @@ test.describe('리포트 양식 목록 페이지', () => {
     await expect(page).toHaveURL(/\/ai-insights\/templates\/2$/);
   });
 
-  test('커스텀 템플릿이 없을 때 빈 상태 메시지를 표시한다', async ({ authenticatedPage: page }) => {
+  test('커스텀 템플릿이 없을 때 빈 상태 메시지와 생성 버튼 하나만 표시한다 (WD-1251)', async ({ authenticatedPage: page }) => {
     // 기본 템플릿만 있고 커스텀 없는 상태로 모킹
     await mockApi(page, 'GET', '/api/v1/proactive/templates', [
       createTemplate({ id: 1, name: '일일 현황 리포트', builtin: true }),
@@ -81,8 +81,21 @@ test.describe('리포트 양식 목록 페이지', () => {
     // 빈 상태 메시지 확인
     await expect(page.getByText('커스텀 템플릿 없음')).toBeVisible();
 
-    // "첫 템플릿 만들기" 버튼 확인
-    await expect(page.getByRole('button', { name: '첫 템플릿 만들기' })).toBeVisible();
+    // 생성 CTA 는 빈 상태 카드 안의 「새 템플릿」 하나뿐 (머리글 버튼 중복 제거, WD-1251)
+    await expect(page.getByRole('button', { name: '새 템플릿' })).toHaveCount(1);
+    await expect(page.getByRole('button', { name: '첫 템플릿 만들기' })).toHaveCount(0);
+    const card = page.getByTestId('templates-empty');
+    await expect(card.getByRole('button', { name: '새 템플릿' })).toHaveCount(1);
+
+    await card.getByRole('button', { name: '새 템플릿' }).click();
+    await expect(page).toHaveURL('/ai-insights/templates/new');
+  });
+
+  test('커스텀 템플릿이 있으면 머리글에 「새 템플릿」이 하나 보인다 (WD-1251)', async ({ authenticatedPage: page }) => {
+    await setupTemplateListMocks(page);
+    await page.goto('/ai-insights/templates');
+
+    await expect(page.getByRole('button', { name: '새 템플릿' })).toHaveCount(1);
   });
 
   // 20px·h3 없음 = h1 다음 h2 위계 사다리 회복 확인 (WD-892)

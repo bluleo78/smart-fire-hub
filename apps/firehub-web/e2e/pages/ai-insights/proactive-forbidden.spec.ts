@@ -71,7 +71,6 @@ test.describe('스마트 작업 — 조회 권한 없는 사용자 (WD-137)', ()
     await expect(page.getByText('커스텀 템플릿 없음')).toHaveCount(0);
     await expect(page.getByText('기본 템플릿', { exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: '새 템플릿' })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: '첫 템플릿 만들기' })).toHaveCount(0);
     await expectNoWriteNotice(page);
   });
 
