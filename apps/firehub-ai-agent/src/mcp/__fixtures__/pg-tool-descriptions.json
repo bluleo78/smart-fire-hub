@@ -4206,7 +4206,7 @@
     }
   },
   "update_pipeline": {
-    "description": "파이프라인을 수정합니다. steps를 제공하면 전체 스텝이 교체됩니다. 현재 스텝을 유지하려면 steps를 생략해야 하며, 빈 목록([])은 보낼 수 없습니다(최소 1개).",
+    "description": "파이프라인을 수정합니다. steps를 제공하면 전체 스텝이 교체됩니다. 현재 스텝을 유지하려면 steps를 생략해야 하며, 빈 목록([])은 보낼 수 없습니다(최소 1개). get_pipeline 이 돌려준 스텝 중 scriptMasked 가 true 인 스텝(조회자가 볼 수 없는 데이터셋을 다뤄 원문이 가려진 스텝)은 id·scriptType 을 그대로 두고 scriptContent 를 비워(null 또는 생략) 보내세요 — 서버가 저장된 원문을 유지합니다. 새 SQL 로 덮어쓰지 마세요.",
     "schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -4235,6 +4235,10 @@
           "items": {
             "type": "object",
             "properties": {
+              "id": {
+                "description": "기존 스텝 ID (get_pipeline 이 돌려준 값). scriptMasked 스텝은 반드시 그대로 보낸다",
+                "type": "number"
+              },
               "name": {
                 "type": "string",
                 "description": "스텝 이름"
@@ -4254,8 +4258,11 @@
                 "description": "스텝 유형"
               },
               "scriptContent": {
-                "description": "SQL 또는 Python 스크립트. SQL 스텝에서 다른 스텝 출력을 {{#번호}}로 참조 가능 (예: SELECT * FROM {{#1}}). 명시적 데이터셋은 data.\"tableName\" 사용",
-                "type": "string"
+                "description": "SQL 또는 Python 스크립트. SQL 스텝에서 다른 스텝 출력을 {{#번호}}로 참조 가능 (예: SELECT * FROM {{#1}}). 명시적 데이터셋은 data.\"tableName\" 사용. scriptMasked 스텝은 비워(null 또는 생략) 보내면 서버가 저장 원문을 유지한다",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "outputDatasetId": {
                 "description": "출력 데이터셋 ID (미지정 시 실행할 때 TEMP 타입 임시 데이터셋이 자동 생성됨)",

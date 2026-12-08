@@ -453,10 +453,11 @@ export class FireHubApiClient {
       description?: string;
       isActive?: boolean;
       steps?: Array<{
+        id?: number;
         name: string;
         description?: string;
         scriptType: string;
-        scriptContent?: string;
+        scriptContent?: string | null;
         outputDatasetId?: number;
         inputDatasetIds?: number[];
         dependsOnStepNames?: string[];

@@ -27,4 +27,9 @@ public record UpdatePipelineRequest(
       String name, String description, Boolean isActive, List<PipelineStepRequest> steps) {
     this(name, description, isActive, steps, null);
   }
+
+  /** steps 만 바꾼 복사본 — 다른 필드는 그대로 둔다(가린 스텝 원문 되채움용, WD-1306). */
+  public UpdatePipelineRequest withSteps(List<PipelineStepRequest> newSteps) {
+    return new UpdatePipelineRequest(name, description, isActive, newSteps, expectedUpdatedAt);
+  }
 }

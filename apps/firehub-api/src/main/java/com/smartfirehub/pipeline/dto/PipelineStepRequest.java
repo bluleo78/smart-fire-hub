@@ -117,4 +117,22 @@ public record PipelineStepRequest(
         apiConnectionId,
         id);
   }
+
+  /** scriptContent 만 바꾼 복사본 — 다른 필드는 그대로 둔다(가린 스텝 원문 되채움용, WD-1306). */
+  public PipelineStepRequest withScriptContent(String newScriptContent) {
+    return new PipelineStepRequest(
+        name,
+        description,
+        scriptType,
+        newScriptContent,
+        outputDatasetId,
+        inputDatasetIds,
+        dependsOnStepNames,
+        loadStrategy,
+        apiConfig,
+        aiConfig,
+        pythonConfig,
+        apiConnectionId,
+        id);
+  }
 }

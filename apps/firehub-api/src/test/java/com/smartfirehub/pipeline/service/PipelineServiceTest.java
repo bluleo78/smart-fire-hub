@@ -2361,7 +2361,7 @@ class PipelineServiceTest extends IntegrationTestBase {
                         "APPEND"))),
             testUserId);
 
-    PipelineDetailResponse detail = pipelineService.getPipelineById(created.id());
+    PipelineDetailResponse detail = pipelineDetailAsUser(created.id());
 
     assertThat(detail.steps()).hasSize(1);
     assertThat(detail.steps().get(0).warnings()).anySatisfy(w -> assertThat(w).contains("중복"));
@@ -2386,7 +2386,7 @@ class PipelineServiceTest extends IntegrationTestBase {
                         "MERGE"))),
             testUserId);
 
-    PipelineDetailResponse detail = pipelineService.getPipelineById(created.id());
+    PipelineDetailResponse detail = pipelineDetailAsUser(created.id());
 
     assertThat(detail.steps()).hasSize(1);
     assertThat(detail.steps().get(0).warnings()).anySatisfy(w -> assertThat(w).contains("집계"));
@@ -2419,7 +2419,7 @@ class PipelineServiceTest extends IntegrationTestBase {
                         "APPEND"))),
             testUserId);
 
-    PipelineDetailResponse detail = pipelineService.getPipelineById(created.id());
+    PipelineDetailResponse detail = pipelineDetailAsUser(created.id());
 
     assertThat(detail.steps()).hasSize(2);
     assertThat(detail.steps().get(1).warnings()).anySatisfy(w -> assertThat(w).contains("집계"));
@@ -2454,7 +2454,7 @@ class PipelineServiceTest extends IntegrationTestBase {
         .where(PIPELINE_STEP.PIPELINE_ID.eq(created.id()))
         .execute();
 
-    PipelineDetailResponse detail = pipelineService.getPipelineById(created.id());
+    PipelineDetailResponse detail = pipelineDetailAsUser(created.id());
 
     assertThat(detail.steps().get(0).loadStrategy()).isEqualTo("append");
     assertThat(detail.steps().get(0).warnings()).anySatisfy(w -> assertThat(w).contains("중복"));
@@ -2534,22 +2534,36 @@ class PipelineServiceTest extends IntegrationTestBase {
         .containsExactly(PipelineService.selfReadIncrementalWarning("PK Output Dataset"));
   }
 
-  /**
-   * 선언 입력에 출력이 있으면 SQL 판정 없이(미인증 조회도) 경고가 붙는다. 미인증 조회자는 출력 이름을 볼 수 없어(가시성 조건) 이름 없는 문구다 — 경고가 데이터셋
-   * 이름을 새지 않는다.
-   */
+  /** 선언 입력에 출력이 있으면 SQL 의 읽기 대상과 상관없이 경고가 붙는다(출력 이름이 든 문구). */
   @Test
   void 상세조회_증분_MERGE의_선언입력에_자기출력이_있으면_경고가_붙는다() {
     PipelineDetailResponse created =
         createSelfReadStep(
             "WD432 merge self input", INCREMENTAL_SQL, List.of(pkOutputDatasetId), "MERGE");
 
+    PipelineDetailResponse detail = pipelineDetailAsUser(created.id());
+
+    assertThat(detail.steps().get(0).warnings())
+        .containsExactly(PipelineService.selfReadIncrementalWarning("PK Output Dataset"));
+    assertThat(PipelineService.selfReadIncrementalWarning(null)).contains(SELF_READ_WARNING);
+  }
+
+  /**
+   * 출력 데이터셋을 볼 수 없는 조회자(미인증)에게는 스텝 원문과 함께 경고도 가린다(WD-1306) — 경고 문구가 SQL 일부·데이터셋 이름을 실을 수
+   * 있어서다. 이전에는 이름만 뺀 경고를 보였다.
+   */
+  @Test
+  void 상세조회_출력을_볼_수_없는_조회자에게는_원문과_경고를_가린다() {
+    PipelineDetailResponse created =
+        createSelfReadStep(
+            "WD1306 masked warning", INCREMENTAL_SQL, List.of(pkOutputDatasetId), "MERGE");
+
     PipelineDetailResponse detail = pipelineService.getPipelineById(created.id());
 
-    assertThat(detail.steps().get(0).outputDatasetName()).isNull();
-    assertThat(detail.steps().get(0).warnings())
-        .containsExactly(PipelineService.selfReadIncrementalWarning(null));
-    assertThat(PipelineService.selfReadIncrementalWarning(null)).contains(SELF_READ_WARNING);
+    assertThat(detail.steps().get(0).scriptMasked()).isTrue();
+    assertThat(detail.steps().get(0).scriptContent()).isNull();
+    assertThat(detail.steps().get(0).warnings()).isEmpty();
+    assertThat(detail.steps().get(0).fullRebuildMode()).isNull();
   }
 
   /** APPEND 도 같다 — 방금 추가한 행이 다음 실행에 다시 읽혀 거듭 쌓인다. 기존 APPEND 중복 경고와 함께 나온다. */
@@ -2743,7 +2757,7 @@ class PipelineServiceTest extends IntegrationTestBase {
                         null,
                         "MERGE"))),
             testUserId);
-    assertThat(pipelineService.getPipelineById(rebuildOutput.id()).steps().get(0).fullRebuildMode())
+    assertThat(pipelineDetailAsUser(rebuildOutput.id()).steps().get(0).fullRebuildMode())
         .as("SELECT 자동 적재 스텝은 예약 시 출력을 실제로 재생성한다")
         .isEqualTo(PipelineStepResponse.FULL_REBUILD_MODE_REBUILD_OUTPUT);
 
@@ -2763,7 +2777,7 @@ class PipelineServiceTest extends IntegrationTestBase {
                         null,
                         "APPEND"))),
             testUserId);
-    assertThat(pipelineService.getPipelineById(readAll.id()).steps().get(0).fullRebuildMode())
+    assertThat(pipelineDetailAsUser(readAll.id()).steps().get(0).fullRebuildMode())
         .as("사용자 DML 스텝은 예약해도 출력을 재생성하지 않고 전체를 다시 읽기만 한다")
         .isEqualTo(PipelineStepResponse.FULL_REBUILD_MODE_READ_ALL);
 
@@ -2784,7 +2798,7 @@ class PipelineServiceTest extends IntegrationTestBase {
                         "APPEND"))),
             testUserId);
     assertThat(
-            pipelineService.getPipelineById(nonIncremental.id()).steps().get(0).fullRebuildMode())
+            pipelineDetailAsUser(nonIncremental.id()).steps().get(0).fullRebuildMode())
         .as("증분 스텝이 아니면 재생성 모드 자체가 없다(예약도 불가)")
         .isNull();
   }

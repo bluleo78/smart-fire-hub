@@ -92,6 +92,7 @@ export function usePipelineValidation(
         description: step.description,
         scriptType: step.scriptType,
         scriptContent: step.scriptContent,
+        scriptMasked: step.scriptMasked,
         outputDatasetId: step.outputDatasetId,
         inputDatasetIds: step.inputDatasetIds,
         loadStrategy: step.loadStrategy,
