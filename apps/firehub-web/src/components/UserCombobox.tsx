@@ -108,6 +108,9 @@ export default function UserCombobox({
     .map((id) => userCache.get(id))
     .filter((u): u is RecipientResponse => u != null);
 
+  // WD-1256: 트리거 이름 + ' 검색' — 팝업(dialog)과 검색 칸에 같은 이름을 준다
+  const searchName = `${ariaLabel || placeholder} 검색`;
+
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -175,8 +178,13 @@ export default function UserCombobox({
           <ChevronsUpDown className=" h-4 w-4 shrink-0 opacity-50" />
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-full p-0" align="start">
-        <Command shouldFilter={false}>
+      {/* WD-1256: role=dialog 와 검색 칸(cmdk label → aria-labelledby)에 한국어 이름을 준다 */}
+      <PopoverContent
+        className="w-full p-0"
+        align="start"
+        aria-label={searchName}
+      >
+        <Command shouldFilter={false} label={searchName}>
           <CommandInput
             placeholder="이름 또는 이메일로 검색..."
             value={search}

@@ -92,14 +92,17 @@ test.describe('파이프라인 연쇄 트리거 — 선행 파이프라인 목�
     await openChainForm(page);
     await page.getByLabel(/^이름/).fill('연쇄 트리거');
 
-    await page.getByRole('combobox', { name: '선행 파이프라인' }).click();
+    await page.getByRole('combobox', { name: '선행 파이프라인', exact: true }).click();
+    // WD-1256: 팝업(dialog)과 검색 칸이 「선행 파이프라인 검색」 이름을 가진다
+    await expect(page.getByRole('dialog', { name: '선행 파이프라인 검색' })).toBeVisible();
+    await expect(page.getByRole('combobox', { name: '선행 파이프라인 검색' })).toBeVisible();
     // 두 번째 페이지 항목(205)을 검색해 고른다
     await page.getByPlaceholder('파이프라인 검색...').fill('파이프라인 205');
     await page.getByRole('option', { name: '파이프라인 205', exact: true }).click();
-    await expect(page.getByRole('combobox', { name: '선행 파이프라인' })).toHaveText('파이프라인 205');
+    await expect(page.getByRole('combobox', { name: '선행 파이프라인', exact: true })).toHaveText('파이프라인 205');
 
     // 자기 자신(현재 파이프라인 id 1)은 선행 후보에서 빠져 있어야 한다
-    await page.getByRole('combobox', { name: '선행 파이프라인' }).click();
+    await page.getByRole('combobox', { name: '선행 파이프라인', exact: true }).click();
     await page.getByPlaceholder('파이프라인 검색...').fill('파이프라인 1');
     await expect(page.getByRole('option', { name: '파이프라인 10', exact: true })).toBeVisible();
     await expect(page.getByRole('option', { name: '파이프라인 1', exact: true })).toHaveCount(0);
@@ -135,7 +138,7 @@ test.describe('파이프라인 연쇄 트리거 — 선행 파이프라인 목�
     await page.getByRole('button').filter({ has: page.locator('.lucide-ellipsis') }).first().click();
     await page.getByRole('menuitem', { name: '편집' }).click();
 
-    await expect(page.getByRole('combobox', { name: '선행 파이프라인' })).toHaveText('파이프라인 203');
+    await expect(page.getByRole('combobox', { name: '선행 파이프라인', exact: true })).toHaveText('파이프라인 203');
   });
 
   test('목록 조회가 실패하면 "찾을 수 없습니다" 대신 오류를 보여준다', async ({ authenticatedPage: page }) => {
@@ -143,7 +146,7 @@ test.describe('파이프라인 연쇄 트리거 — 선행 파이프라인 목�
     await mockApi(page, 'GET', '/api/v1/pipelines', { message: '서버 오류' }, { status: 500 });
 
     await openChainForm(page);
-    await page.getByRole('combobox', { name: '선행 파이프라인' }).click();
+    await page.getByRole('combobox', { name: '선행 파이프라인', exact: true }).click();
 
     await expect(page.getByText('파이프라인 목록을 불러오지 못했습니다.')).toBeVisible();
     await expect(page.getByText('파이프라인을 찾을 수 없습니다.')).toHaveCount(0);
@@ -213,7 +216,7 @@ test.describe('파이프라인 연쇄 트리거 — 삭제된 선행 파이프�
     await openMenu(page);
     await page.getByRole('menuitem', { name: '편집' }).click();
 
-    const combo = page.getByRole('combobox', { name: '선행 파이프라인' });
+    const combo = page.getByRole('combobox', { name: '선행 파이프라인', exact: true });
     await expect(combo).toHaveText('삭제된 파이프라인(ID 999)');
 
     await page.getByRole('button', { name: '저장' }).click();

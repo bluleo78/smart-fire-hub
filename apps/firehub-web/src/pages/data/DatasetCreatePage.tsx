@@ -429,6 +429,7 @@ export default function DatasetCreatePage() {
                       label: cat.name,
                     }))}
                     placeholder="카테고리 선택"
+                    label="카테고리"
                     searchPlaceholder="카테고리 검색..."
                     emptyText="일치하는 카테고리가 없습니다."
                     allowClear

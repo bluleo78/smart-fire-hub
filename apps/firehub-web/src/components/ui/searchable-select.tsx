@@ -37,6 +37,11 @@ interface SearchableSelectProps {
   clearLabel?: string;
   id?: string;
   className?: string;
+  /**
+   * 트리거(칸)의 이름 — 보이는 라벨 문구(예: 「카테고리」). 팝업(dialog)과 검색 칸 이름을 「<label> 검색」으로 만든다(WD-1256).
+   * 없으면 placeholder 로 대신한다.
+   */
+  label?: string;
 }
 
 export function SearchableSelect({
@@ -51,8 +56,11 @@ export function SearchableSelect({
   clearLabel = '선택 안 함',
   id,
   className,
+  label,
 }: SearchableSelectProps) {
   const [open, setOpen] = useState(false);
+  // WD-1256: 팝업(role=dialog)과 cmdk 검색 칸(aria-labelledby ← Command label)에 같은 한국어 이름을 준다
+  const searchName = `${label ?? placeholder} 검색`;
 
   // 현재 선택된 옵션의 라벨 — 트리거 버튼에 표시
   const selectedLabel = options.find((o) => o.value === value)?.label;
@@ -75,8 +83,12 @@ export function SearchableSelect({
           <ChevronsUpDown className="h-4 w-4 shrink-0 opacity-50" />
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-(--radix-popover-trigger-width) p-0" align="start">
-        <Command>
+      <PopoverContent
+        className="w-(--radix-popover-trigger-width) p-0"
+        align="start"
+        aria-label={searchName}
+      >
+        <Command label={searchName}>
           <CommandInput placeholder={searchPlaceholder} />
           <CommandList>
             <CommandEmpty>{emptyText}</CommandEmpty>

@@ -80,13 +80,17 @@ function CommandInput({
   )
 }
 
+// WD-1256: cmdk 의 List label 기본값이 영어 「Suggestions」라 스크린리더가 영어로 읽는다.
+// 기본값을 한국어 「검색 결과」로 두고, 호출처가 label 로 덮어쓸 수 있게 한다. (shadcn 파일이지만 승인된 수정)
 function CommandList({
   className,
+  label = "검색 결과",
   ...props
 }: React.ComponentProps<typeof CommandPrimitive.List>) {
   return (
     <CommandPrimitive.List
       data-slot="command-list"
+      label={label}
       className={cn(
         "max-h-[300px] scroll-py-1 overflow-x-hidden overflow-y-auto",
         className

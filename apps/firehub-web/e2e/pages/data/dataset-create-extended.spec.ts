@@ -177,6 +177,10 @@ test.describe('DatasetCreatePage — 카테고리 선택 (useCategories)', () =>
     // 카테고리 Select 트리거 클릭 — 페이지 내 첫 번째 combobox가 카테고리 셀렉터다
     await page.getByRole('combobox').first().click();
 
+    // WD-1256: 팝업(dialog)과 검색 칸이 「카테고리 검색」 이름을 가진다
+    await expect(page.getByRole('dialog', { name: '카테고리 검색' })).toBeVisible();
+    await expect(page.getByRole('combobox', { name: '카테고리 검색' })).toBeVisible();
+
     // 카테고리 목록 아이템 확인
     await expect(page.getByRole('option', { name: '소방 데이터' })).toBeVisible({ timeout: 3000 });
     await expect(page.getByRole('option', { name: '통계 데이터' })).toBeVisible({ timeout: 3000 });

@@ -156,6 +156,11 @@ test.describe('파이프라인 에디터 — API_CALL 스텝 설정', () => {
     // ConnectionCombobox 트리거 클릭
     await clickConnectionCombobox(page);
 
+    // WD-1256: 트리거는 「API 연결」 + 지금 값(「직접 입력」), 팝업(dialog)과 검색 칸은 「API 연결 검색」 이름을 가진다
+    await expect(page.getByRole('combobox', { name: 'API 연결 직접 입력', exact: true })).toBeVisible();
+    await expect(page.getByRole('dialog', { name: 'API 연결 검색' })).toBeVisible();
+    await expect(page.getByRole('combobox', { name: 'API 연결 검색' })).toBeVisible();
+
     // Popover 내 Command 패널 열림 — 두 연결 항목이 표시
     await expect(page.getByText('공공 데이터 API')).toBeVisible({ timeout: 5000 });
     await expect(page.getByText('내부 서비스 API')).toBeVisible();
@@ -184,6 +189,10 @@ test.describe('파이프라인 에디터 — API_CALL 스텝 설정', () => {
 
     // 선택 후 Combobox 트리거에 선택된 연결명이 표시된다 (여러 매칭 중 first)
     await expect(page.getByText(/공공 데이터 API/).first()).toBeVisible();
+    // WD-1256: 트리거 이름에 「API 연결」과 고른 연결이 함께 읽힌다(aria-label 로 값이 가려지지 않는다)
+    await expect(
+      page.getByRole('combobox', { name: 'API 연결 공공 데이터 API — https://api.data.go.kr', exact: true }),
+    ).toBeVisible();
 
     // saved 모드: baseUrl이 disabled Input으로 표시된다
     // value가 'https://api.data.go.kr'인 disabled input 확인

@@ -772,12 +772,43 @@ test.describe('파이프라인 에디터 — 스텝 설정', () => {
     // 후보에 없는지(WD-1089 — 자기 출력을 입력으로 고르면 자기 참조라 의미가 없다) 본다.
     await openInputCandidateChain(page);
     await page.locator('.react-flow__node').nth(1).click();
-    await page.getByRole('combobox', { name: '입력 데이터셋' }).click();
+    await page.getByRole('combobox', { name: '입력 데이터셋', exact: true }).click();
+    // WD-1256: 팝업·검색 칸 이름은 칸 라벨을 따른다(감시 대상 칸의 「감시 대상 데이터셋 검색」과 구분)
+    await expect(page.getByRole('dialog', { name: '입력 데이터셋 검색' })).toBeVisible();
+    await expect(page.getByRole('combobox', { name: '입력 데이터셋 검색' })).toBeVisible();
     const options = page.getByRole('option');
     await expect(options).toHaveCount(2);
     await expect(options.nth(0)).toContainText('[스텝1] 중간');
     await expect(options.nth(1)).toContainText('원본');
     await expect(page.getByRole('option', { name: /최종/ })).toHaveCount(0);
+  });
+
+  // WD-1256 리뷰 후속: 같은 화면(/pipelines/1)의 두 데이터셋 선택칸(스텝의 「입력 데이터셋」, 데이터셋 변경 트리거의 「감시 대상 데이터셋」)이
+  // 팝업 이름으로 구분되는지 본다. 이름은 호출처가 넘기는 label 에서 오므로, label 을 빠뜨린 호출처가 생겨 둘이 같은
+  // 「데이터셋 검색」이 되면 스크린리더가 두 팝업을 가르지 못한다 — 그 회귀를 막는다.
+  test('입력 데이터셋 팝업과 감시 대상 데이터셋 팝업의 이름이 서로 다르다 (WD-1256)', async ({
+    authenticatedPage: page,
+  }) => {
+    await openInputCandidateChain(page);
+    await page.locator('.react-flow__node').nth(1).click();
+    await page.getByRole('combobox', { name: '입력 데이터셋', exact: true }).click();
+    const stepDialog = page.getByRole('dialog', { name: '입력 데이터셋 검색' });
+    await expect(stepDialog).toBeVisible();
+    const stepName = await stepDialog.getAttribute('aria-label');
+    await page.keyboard.press('Escape');
+    await expect(stepDialog).toHaveCount(0);
+
+    await page.getByRole('tab', { name: '트리거' }).click();
+    await page.getByRole('button', { name: /새 트리거/ }).click();
+    await page.getByRole('button', { name: /데이터셋 변경/ }).click();
+    await page.getByRole('combobox', { name: '감시 대상 데이터셋', exact: true }).click();
+    const watchDialog = page.getByRole('dialog', { name: '감시 대상 데이터셋 검색' });
+    await expect(watchDialog).toBeVisible();
+    const watchName = await watchDialog.getAttribute('aria-label');
+
+    expect(stepName).toBe('입력 데이터셋 검색');
+    expect(watchName).toBe('감시 대상 데이터셋 검색');
+    expect(stepName).not.toBe(watchName);
   });
 
   test('스텝1 패널의 입력 후보 끝에 뒤 스텝 출력이 「[스텝2·뒤] 최종」으로 온다 (WD-1089)', async ({
@@ -786,7 +817,7 @@ test.describe('파이프라인 에디터 — 스텝 설정', () => {
     // 뒤 스텝 출력은 이번 실행에선 늦게 채워지지만 이전 실행 결과를 읽는 쓰임이 있어 지우지 않고 끝에 표시만 달리한다.
     await openInputCandidateChain(page);
     await page.locator('.react-flow__node').nth(0).click();
-    await page.getByRole('combobox', { name: '입력 데이터셋' }).click();
+    await page.getByRole('combobox', { name: '입력 데이터셋', exact: true }).click();
     const options = page.getByRole('option');
     await expect(options).toHaveCount(2);
     await expect(options.nth(0)).toContainText('원본');
@@ -803,7 +834,7 @@ test.describe('파이프라인 에디터 — 스텝 설정', () => {
     await page.locator('.react-flow__node').nth(1).click();
     const panel = page.getByTestId('step-config-panel');
     await expect(panel.getByText('[이 스텝 출력] 최종')).toBeVisible();
-    await page.getByRole('combobox', { name: '입력 데이터셋' }).click();
+    await page.getByRole('combobox', { name: '입력 데이터셋', exact: true }).click();
     const options = page.getByRole('option');
     await expect(options.last()).toContainText('[이 스텝 출력] 최종');
   });
@@ -836,7 +867,7 @@ test.describe('파이프라인 에디터 — 스텝 설정', () => {
       extraDatasets: [createDataset({ id: 40, name: '보조', tableName: 't_aux' })],
     });
     await page.locator('.react-flow__node').filter({ hasText: '변환' }).click();
-    await page.getByRole('combobox', { name: '입력 데이터셋' }).click();
+    await page.getByRole('combobox', { name: '입력 데이터셋', exact: true }).click();
     const options = page.getByRole('option');
     // 기대를 이슈대로 바꾼다 — 삽입 스텝은 선행이라 「[스텝3] 보조」로 조상 자리(맨 앞)에 온다.
     await expect(options).toHaveCount(3);
@@ -848,7 +879,7 @@ test.describe('파이프라인 에디터 — 스텝 설정', () => {
     // 삽입 스텝 패널에서는 변환이 실제 후행이므로 「[스텝2·뒤] 최종」 이 끝에 온다(목록상 앞이어도).
     await page.keyboard.press('Escape');
     await page.locator('.react-flow__node').filter({ hasText: '삽입' }).click();
-    await page.getByRole('combobox', { name: '입력 데이터셋' }).click();
+    await page.getByRole('combobox', { name: '입력 데이터셋', exact: true }).click();
     await expect(page.getByRole('option').last()).toContainText('[스텝2·뒤] 최종');
     await expect(page.getByRole('option').first()).toContainText('[스텝1] 중간');
   });
@@ -873,7 +904,7 @@ test.describe('파이프라인 에디터 — 스텝 설정', () => {
       ],
     });
     await page.locator('.react-flow__node').filter({ hasText: '변환' }).click();
-    await page.getByRole('combobox', { name: '입력 데이터셋' }).click();
+    await page.getByRole('combobox', { name: '입력 데이터셋', exact: true }).click();
     const options = page.getByRole('option');
     // 자기 출력(최종 30)은 후보에서 빠지고, 일반 후보(원본) 뒤에 병렬 스텝 출력이 라벨과 함께 온다.
     await expect(options).toHaveCount(2);
@@ -942,7 +973,7 @@ test.describe('파이프라인 에디터 — 스텝 설정', () => {
       ],
     });
     await page.locator('.react-flow__node').filter({ hasText: '변환' }).click();
-    await page.getByRole('combobox', { name: '입력 데이터셋' }).click();
+    await page.getByRole('combobox', { name: '입력 데이터셋', exact: true }).click();
     const options = page.getByRole('option');
     await expect(options).toHaveCount(4);
     await expect(options.nth(0)).toContainText('[스텝1] 중간');
@@ -975,7 +1006,7 @@ test.describe('파이프라인 에디터 — 스텝 설정', () => {
       ],
     });
     await page.locator('.react-flow__node').filter({ hasText: '변환' }).click();
-    await page.getByRole('combobox', { name: '입력 데이터셋' }).click();
+    await page.getByRole('combobox', { name: '입력 데이터셋', exact: true }).click();
     const options = page.getByRole('option');
     await expect(options).toHaveCount(2);
     await expect(options.nth(0)).toContainText('원본');
@@ -1010,7 +1041,7 @@ test.describe('파이프라인 에디터 — 스텝 설정', () => {
     await expect(panel.getByText('[스텝1]')).toHaveCount(0);
 
     // 후보를 열어도 [스텝1] 이 붙은 30 은 없고, [이 스텝 출력] 옵션은 정확히 한 번만 나온다.
-    await page.getByRole('combobox', { name: '입력 데이터셋' }).click();
+    await page.getByRole('combobox', { name: '입력 데이터셋', exact: true }).click();
     const options = page.getByRole('option');
     await expect(options).toHaveCount(3);
     await expect(options.filter({ hasText: '[스텝1]' })).toHaveCount(0);
@@ -1038,7 +1069,7 @@ test.describe('파이프라인 에디터 — 스텝 설정', () => {
       ],
     });
     await page.locator('.react-flow__node').filter({ hasText: '변환' }).click();
-    await page.getByRole('combobox', { name: '입력 데이터셋' }).click();
+    await page.getByRole('combobox', { name: '입력 데이터셋', exact: true }).click();
     const options = page.getByRole('option');
     // 자기 출력(30)이 미선택이라 완전히 빠지고, 남은 건 무라벨 일반 후보 2개뿐이다.
     await expect(options).toHaveCount(2);
@@ -1075,7 +1106,7 @@ test.describe('파이프라인 에디터 — 스텝 설정', () => {
     await expect(panel.getByText('[이 스텝 출력] 최종')).toHaveCount(1);
 
     // 콤보박스를 열어 자기 출력 옵션을 클릭하면 해제된다(멀티 모드 토글) — 옵션은 곧바로 후보에서 사라진다.
-    await page.getByRole('combobox', { name: '입력 데이터셋' }).click();
+    await page.getByRole('combobox', { name: '입력 데이터셋', exact: true }).click();
     const selfOption = page.getByRole('option', { name: '[이 스텝 출력]' });
     await expect(selfOption).toHaveCount(1);
     await selfOption.click();
@@ -1106,7 +1137,7 @@ test.describe('파이프라인 에디터 — 스텝 설정', () => {
     const panel = page.getByTestId('step-config-panel');
 
     // 콤보박스 글은 칩 이름이 뭉치지 않은 요약이고, 칩은 별도 목록에 든다.
-    const combobox = panel.getByRole('combobox', { name: '입력 데이터셋' });
+    const combobox = panel.getByRole('combobox', { name: '입력 데이터셋', exact: true });
     await expect(combobox).toHaveText('데이터셋 2개 선택됨');
     const list = panel.getByRole('list', { name: '선택한 데이터셋' });
     await expect(list.getByRole('listitem')).toHaveCount(2);
