@@ -24,6 +24,10 @@ function bigResult() {
   });
 }
 
+/** JSON.stringify 감시 — 이 길이를 넘는 직렬화 결과를 만든 횟수를 window.__bigStringify 에 센다(JSON 칸 열 폭 테스트) */
+const BIG_STRINGIFY_CHARS = 20000;
+type SpyWindow = Window & { __bigStringify?: number };
+
 /** 쿼리 편집기를 열고 「실행」을 눌러 결과(기본 bigResult)를 띄운다. */
 async function openAndRun(page: Page, result = bigResult()) {
   await setupQueryEditorMocks(page, 1);
@@ -66,7 +70,7 @@ async function rerunAfterScroll(page: Page, next: ReturnType<typeof createQueryR
 }
 
 test.describe('쿼리 결과 표 가상화 (WD-1283)', () => {
-  test('1000행 결과는 보이는 행만 그린다 (WD-1283)', { tag: '@smoke' }, async ({ authenticatedPage: page }) => {
+  test('1000행 결과는 보이는 행만 그린다 (WD-1283)', async ({ authenticatedPage: page }) => {
     await openAndRun(page);
     await expect(cell(page, '행1')).toBeVisible();
     const count = await page.getByRole('table').locator('tbody tr[data-index]').count();
@@ -115,6 +119,44 @@ test.describe('쿼리 결과 표 가상화 (WD-1283)', () => {
     await expect(cell(page, 'W'.repeat(12))).toBeVisible();
     const bottom = await Promise.all(cols.map((c) => headerWidth(page, c)));
     cols.forEach((_, i) => expect(Math.abs(top[i] - bottom[i])).toBeLessThanOrEqual(2));
+  });
+
+  test('JSON 칸 열 폭은 큰 값을 끝까지 직렬화하지 않고 잡고, 짧은 JSON 열은 좁게 남는다 (WD-1283 리뷰 후속)', async ({
+    authenticatedPage: page,
+  }) => {
+    // 페이지의 JSON.stringify 가 아주 긴 문자열(큰 payload 전체)을 만든 횟수를 센다 — 열 폭 계산이 큰 값을 통째로 직렬화하지 않는지 본다
+    await page.addInitScript((threshold) => {
+      const original = JSON.stringify;
+      const w = window as SpyWindow;
+      w.__bigStringify = 0;
+      JSON.stringify = ((...args: Parameters<typeof JSON.stringify>) => {
+        const out = original(...args);
+        if (typeof out === 'string' && out.length > threshold) w.__bigStringify = (w.__bigStringify ?? 0) + 1;
+        return out;
+      }) as typeof JSON.stringify;
+    }, BIG_STRINGIFY_CHARS);
+    // payload: 마지막 행에만 큰 객체(직렬화하면 수만 자) / small: 모든 행이 짧은 배열 [1,2]
+    await openAndRun(
+      page,
+      createQueryResult({
+        columns: ['id', 'payload', 'small'],
+        rows: Array.from({ length: 1000 }, (_, i) => ({
+          id: i + 1,
+          payload: i === 999 ? { tags: Array.from({ length: 3000 }, (_, k) => `tag-${k}`) } : null,
+          small: [1, 2],
+        })),
+        totalRows: 1000,
+      }),
+    );
+    await expect(page.getByRole('columnheader', { name: 'payload' })).toBeVisible();
+    // 맨 위에서는 큰 payload 행이 그려지지 않으므로, 열 폭 계산도 그것을 통째로 직렬화하지 않아야 한다
+    expect(await page.evaluate(() => (window as SpyWindow).__bigStringify)).toBe(0);
+    const top = await headerWidth(page, 'payload');
+    expect(top).toBeGreaterThanOrEqual(195);
+    expect(await headerWidth(page, 'small')).toBeLessThan(top);
+    await scrollToBottom(page);
+    await expect(page.getByRole('table').getByRole('cell', { name: /tag-0/ })).toBeVisible();
+    expect(Math.abs((await headerWidth(page, 'payload')) - top)).toBeLessThanOrEqual(2);
   });
 
   test('큰 결과 뒤 작은 결과는 3행만 맨 위부터 (WD-1283)', async ({ authenticatedPage: page }) => {
