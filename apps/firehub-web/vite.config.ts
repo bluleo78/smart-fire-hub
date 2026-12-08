@@ -30,10 +30,12 @@ logger.error = (msg, options) => {
 /**
  * 라이브러리별 청크 분리 (함수 형식).
  *
- * 객체 형식(`'vendor-xyflow': ['@xyflow/react', ...]`)은 해당 패키지가 import 하는 의존 모듈까지
- * 같은 청크로 끌어와, react 가 vendor-xyflow·vendor-markdown 에 빨려 들어갔다. 그 결과 로그인·홈 첫 진입에
- * 무거운 두 청크가 함께 실렸다(WD-1279). 패키지 이름을 직접 골라 React 계열을 vendor-react 로 고정한다.
- * use-sync-external-store 도 react 에만 의존하는 shim 이라 vendor-react 에 두어야 xyflow(zustand) 쪽으로 끌려가지 않는다.
+ * 원인(WD-1279): react 를 어느 청크에도 고정하지 않으면 Rollup 이 공유 의존인 react 를 그것을 쓰는 라이브러리 청크
+ * (vendor-xyflow·vendor-markdown) 안에 두고, 진입이 React 를 받으려고 그 무거운 청크들을 정적으로 import 했다.
+ * 해결은 React 계열(react·react-dom·scheduler·use-sync-external-store)을 vendor-react 로 고정한 것이다 —
+ * 그러면 진입은 vendor-react 만 받고 라이브러리 청크는 쓰는 화면에서 받는다. (객체 형식이라서가 아니라, 고정이 없어서였다.
+ * 함수 형식은 패키지 이름으로 청크를 고르기 쉬워 쓴다.) use-sync-external-store 는 react 에만 의존하는 shim 이라
+ * 고정하지 않으면 xyflow(zustand) 쪽으로 끌려가 다시 react 를 묶는다.
  */
 // React 전용 shim(예: use-sync-external-store)이 새로 생기면 vendor-react 에 더한다 — 빠지면 라이브러리 청크로 끌려가고 src/vendorChunks.test.ts 가 잡는다
 const CHUNK_BY_PACKAGE: Record<string, string> = {
@@ -72,8 +74,9 @@ export default defineConfig({
   plugins: [
     react(),
     tailwindcss(),
-    // 번들 분석 리포트 — E2E preview 빌드는 임시 outDir 로 빌드하므로 저장소 dist/ 에 리포트를 남기지 않는다
-    ...(IS_E2E ? [] : [visualizer({ open: false, gzipSize: true, filename: 'dist/stats.html' })]),
+    // 번들 분석 리포트 — E2E preview 빌드와 vitest 안의 청크 회귀 빌드(src/vendorChunks.test.ts)는 임시 outDir 로
+    // 빌드하므로 저장소 dist/stats.html 을 덮어쓰지 않게 끈다(vitest 는 process.env.VITEST 를 켠다)
+    ...(IS_E2E || process.env.VITEST ? [] : [visualizer({ open: false, gzipSize: true, filename: 'dist/stats.html' })]),
   ],
   resolve: {
     alias: {

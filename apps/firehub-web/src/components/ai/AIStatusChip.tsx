@@ -50,6 +50,51 @@ class NotificationPanelLoadBoundary extends Component<
   }
 }
 
+/**
+ * 알림 패널 청크를 받는 동안 보이는 자리 (WD-1279 리뷰 후속).
+ * 벨은 이미 aria-expanded=true 라, 빈 화면 대신 패널 자리에 로딩 상태를 알리고(role=status)
+ * 패널처럼 Esc(벨로 포커스 복귀)·바깥 클릭으로 닫힌다 — 청크가 늦게 와도 열린 것처럼 보이는데 아무것도 안 듣는 틈을 없앤다.
+ * 남긴 차이: 화면 가장자리 위치 보정·자기 포커스는 하지 않는다(청크를 받는 잠깐 동안의 자리라).
+ */
+function NotificationPanelLoading({
+  onClose,
+  bellButtonRef,
+}: {
+  onClose: (options?: { restoreFocus?: boolean }) => void;
+  bellButtonRef: React.RefObject<HTMLButtonElement | null>;
+}) {
+  // 그린 직후 누른 Esc 가 전체화면 Esc(useOverlayEscape)로 새지 않게 그리기 전에 붙인다 — 드롭다운과 같은 까닭(WD-257)
+  useLayoutEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      // 한글 조합 취소용 Escape·이미 위 레이어(드롭다운 등)가 처리한 Escape 로는 닫지 않는다
+      if (e.key !== 'Escape' || isImeComposing(e) || e.defaultPrevented) return;
+      e.preventDefault();
+      onClose({ restoreFocus: true });
+    };
+    // 패널처럼 바깥 mousedown 으로 닫는다 — 벨 클릭은 벨의 열고 닫기에 맡긴다(여기서 닫으면 클릭이 다시 연다)
+    const onMouseDown = (e: MouseEvent) => {
+      if (bellButtonRef.current?.contains(e.target as Node)) return;
+      onClose();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('mousedown', onMouseDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('mousedown', onMouseDown);
+    };
+  }, [onClose, bellButtonRef]);
+  return (
+    <div
+      role="status"
+      // 패널(AINotificationPanel)과 같은 자리·크기의 틀 — 청크가 오면 그대로 패널로 바뀐다
+      className="absolute w-80 max-w-[calc(100vw-1rem)] h-[480px] rounded-xl border border-primary/30 bg-popover shadow-2xl flex items-center justify-center text-sm text-muted-foreground"
+      style={{ top: '100%', right: '50%', transform: 'translateX(50%)', marginTop: 8 }}
+    >
+      알림을 불러오는 중…
+    </div>
+  );
+}
+
 type ChipState = 'idle' | 'streaming' | 'thinking' | 'error' | 'side' | 'floating' | 'fullscreen' | 'native';
 
 function getChipState(ctx: {
@@ -302,6 +347,15 @@ export function AIStatusChip() {
     return () => document.removeEventListener('keydown', handleKeyDown);
   }, [showDropdown]);
 
+  /**
+   * 알림 패널(과 청크를 받는 동안의 자리)을 닫는다. Esc·「닫기」로 닫으면 연 벨 버튼으로 포커스를 돌린다 —
+   * 패널 안 요소가 사라지며 body 로 떨어지지 않게(WD-422). 고정 참조라 스트리밍 중 다시 그려져도 리스너를 다시 붙이지 않는다.
+   */
+  const handleCloseNotificationPanel = useCallback((options?: { restoreFocus?: boolean }) => {
+    setShowNotificationPanel(false);
+    if (options?.restoreFocus) bellButtonRef.current?.focus();
+  }, []);
+
   const handleMouseEnter = useCallback(() => {
     clearTimeout(closeTimerRef.current);
     if (!showDropdown) {
@@ -518,13 +572,13 @@ export function AIStatusChip() {
         </button>
         {showNotificationPanel && (
           <NotificationPanelLoadBoundary onError={() => setShowNotificationPanel(false)}>
-            <Suspense fallback={null}>
+            <Suspense
+              fallback={
+                <NotificationPanelLoading onClose={handleCloseNotificationPanel} bellButtonRef={bellButtonRef} />
+              }
+            >
               <AINotificationPanel
-                onClose={(options) => {
-                  setShowNotificationPanel(false);
-                  // Esc·「닫기」로 닫으면 연 벨 버튼으로 포커스를 돌린다 — 패널 안 요소가 사라지며 body 로 떨어지지 않게(WD-422)
-                  if (options?.restoreFocus) bellButtonRef.current?.focus();
-                }}
+                onClose={handleCloseNotificationPanel}
                 onAskAI={(content) => {
                   setShowNotificationPanel(false);
                   if (!isOpen) {

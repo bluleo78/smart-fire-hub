@@ -387,4 +387,51 @@ test.describe('AI 인사이트 알림 패널', () => {
     await expect(bell).toHaveAttribute('aria-expanded', 'false');
     await expect(bell).toBeVisible();
   });
+
+  // WD-1279 리뷰 후속: 패널 코드를 받는 동안 벨은 열림(aria-expanded=true)인데 화면이 비고 Esc 도 안 먹던 틈 —
+  // 그 자리에 로딩 상태를 알리고, 패널처럼 Esc(벨로 포커스 복귀)·바깥 클릭으로 닫히는지 확인한다.
+  test('패널 코드를 받는 동안 로딩 상태를 알리고 Esc·바깥 클릭으로 닫힌다', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/v1/proactive/messages', messages);
+    const isPanelChunk = (url: URL) => /AINotificationPanel[^/]*\.(tsx|js)$/.test(url.pathname);
+    // 청크 응답을 붙잡아 두었다가 확인이 끝나면(실패해도) 놓는다 — 페이지가 닫힌 뒤의 continue 오류는 무시한다
+    let release!: () => void;
+    const released = new Promise<void>((r) => {
+      release = r;
+    });
+    await page.route(isPanelChunk, async (route) => {
+      await released;
+      await route.continue().catch(() => {});
+    });
+
+    try {
+      const bell = page.getByRole('button', { name: bellSelector }).first();
+      const loading = page.getByRole('status').filter({ hasText: '알림을 불러오는 중…' });
+
+      // 1) Esc — 닫히고 벨로 포커스가 돌아온다
+      await bell.click();
+      await expect(loading).toBeVisible();
+      await expect(bell).toHaveAttribute('aria-expanded', 'true');
+      await page.keyboard.press('Escape');
+      await expect(loading).toHaveCount(0);
+      await expect(bell).toHaveAttribute('aria-expanded', 'false');
+      await expect(bell).toBeFocused();
+
+      // 2) 바깥 클릭 — 닫히고, 청크가 나중에 와도 패널이 혼자 열리지 않는다
+      await bell.click();
+      await expect(loading).toBeVisible();
+      await page.mouse.click(5, 300);
+      await expect(loading).toHaveCount(0);
+      await expect(bell).toHaveAttribute('aria-expanded', 'false');
+      release();
+      await page.waitForTimeout(300);
+      await expect(page.getByRole('dialog', { name: 'AI 인사이트 알림' })).toHaveCount(0);
+
+      // 3) 벨을 다시 누르면 닫히지 않고(벨 클릭은 바깥 클릭이 아님) 받은 패널이 열린다
+      await bell.click();
+      await expect(bell).toHaveAttribute('aria-expanded', 'true');
+      await expect(page.getByRole('dialog', { name: 'AI 인사이트 알림' })).toBeVisible();
+    } finally {
+      release();
+    }
+  });
 });
