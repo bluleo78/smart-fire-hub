@@ -5,6 +5,7 @@ import { setupAdminAuth } from '../../fixtures/admin.fixture';
 import { createPageResponse, mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { holdApi } from '../../fixtures/hold-api';
+import { gotoWithPermissions, nextFrame } from '../../fixtures/permission-nav';
 
 /**
  * 멤버 추가(WD-2) — 와이어프레임 ①②③. 입력 → POST /users payload → 결과 화면/토스트/인라인 오류.
@@ -262,13 +263,11 @@ test.describe('멤버 추가', () => {
   test('user:write 가 없으면 버튼이 없다', async ({ authenticatedPage: page }) => {
     await mockApi(page, 'GET', '/api/v1/auth/me/permissions', ['user:read']);
     // 권한 응답이 오기 전에는 버튼이 원래 없다 — 응답 도착을 기다린 뒤 판정해야 공허한 통과가 되지 않는다.
-    const permissions = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/auth/me/permissions');
-    await page.goto('/admin/users');
-    await permissions;
+    await gotoWithPermissions(page, '/admin/users');
     await expect(page.getByRole('heading', { level: 1, name: '사용자 관리' })).toBeVisible();
     await expect(page.getByRole('row').filter({ hasText: '양동희' })).toBeVisible(); // 목록 로드 완료 후 판정
     // 응답 처리 후 한 프레임 뒤(리렌더 반영) 판정.
-    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+    await nextFrame(page);
     await expect(page.getByRole('button', { name: '멤버 추가' })).toHaveCount(0);
   });
 
@@ -276,12 +275,10 @@ test.describe('멤버 추가', () => {
   // 버튼이 보인다. 이 준비 절차 자체가 버튼을 못 보이게 만들지 않음을 증명해 음성 단언이 공허하지 않게 한다.
   test('user:write 가 있으면 같은 준비 후 버튼이 보인다(대조군)', async ({ authenticatedPage: page }) => {
     await mockApi(page, 'GET', '/api/v1/auth/me/permissions', ['user:read', 'user:write']);
-    const permissions = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/auth/me/permissions');
-    await page.goto('/admin/users');
-    await permissions;
+    await gotoWithPermissions(page, '/admin/users');
     await expect(page.getByRole('heading', { level: 1, name: '사용자 관리' })).toBeVisible();
     await expect(page.getByRole('row').filter({ hasText: '양동희' })).toBeVisible();
-    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+    await nextFrame(page);
     await expect(page.getByRole('button', { name: '멤버 추가' })).toHaveCount(1);
   });
 
@@ -623,7 +620,7 @@ test.describe('멤버 추가 — 기존 계정 확인 (WD-751)', () => {
 
     releaseFirst();
     await firstResponse;
-    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+    await nextFrame(page);
     await expect(dialog.getByText('이미 가입된 계정입니다 — 이 워크스페이스에 추가합니다')).toHaveCount(0);
     await expect(dialog.getByLabel('이름')).toBeVisible();
     await expect(dialog.getByRole('button', { name: '추가', exact: true })).toBeEnabled();
@@ -728,7 +725,7 @@ test.describe('멤버 추가 — 기존 계정 확인 (WD-751)', () => {
     release();
     await lookupDone;
     await expect(dialog.getByRole('button', { name: '취소' })).toBeEnabled();
-    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+    await nextFrame(page);
     expect(capture.requests).toHaveLength(0); // 확인하지 않은 이메일은 보내지 않는다
     await expect(dialog.getByLabel('이메일')).toHaveValue('second@acme.io');
   });
@@ -781,7 +778,7 @@ test.describe('멤버 추가 — 기존 계정 확인 후속 (WD-771)', () => {
     await expect(dialog.getByRole('button', { name: '추가', exact: true })).toBeDisabled();
     // 이메일 칸 Enter 로도 제출되지 않는다.
     await dialog.getByLabel('이메일').press('Enter');
-    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+    await nextFrame(page);
     expect(capture.requests).toHaveLength(0);
   });
 
@@ -841,7 +838,7 @@ test.describe('멤버 추가 — 기존 계정 확인 후속 (WD-771)', () => {
     // 잠긴 버튼을 눌러도(force), 이메일 칸 Enter 로도 추가 요청은 더 가지 않는다.
     await submit.click({ force: true });
     await dialog.getByLabel('이메일').press('Enter');
-    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+    await nextFrame(page);
     expect(capture.requests).toHaveLength(1);
   });
 
@@ -922,7 +919,7 @@ test.describe('멤버 추가 — 기존 계정 확인 후속 (WD-771)', () => {
     await expect(dialog.getByRole('button', { name: '기존 계정 추가' })).toHaveCount(0);
     await expect(dialog.getByRole('button', { name: '추가', exact: true })).toBeDisabled();
     await dialog.getByLabel('이메일').press('Enter');
-    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+    await nextFrame(page);
     expect(capture.requests).toHaveLength(1);
   });
 
@@ -990,7 +987,7 @@ test.describe('멤버 추가 — 기존 계정 확인 후속 (WD-771)', () => {
     const lateResponse = page.waitForResponse((r) => new URL(r.url()).pathname === LOOKUP_PATH);
     held.release();
     await lateResponse;
-    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+    await nextFrame(page);
     expect(capture.requests).toHaveLength(0); // 닫기 전 확인이 제출로 이어지지 않았다
   });
 
@@ -1013,7 +1010,7 @@ test.describe('멤버 추가 — 기존 계정 확인 후속 (WD-771)', () => {
     const lateResponse = page.waitForResponse((r) => new URL(r.url()).pathname === LOOKUP_PATH);
     held.release();
     await lateResponse;
-    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+    await nextFrame(page);
 
     // 다시 열면 늦은 판정은 반영되지 않은 빈 폼이다.
     await page.getByRole('button', { name: '멤버 추가' }).click();
@@ -1112,7 +1109,7 @@ test.describe('멤버 추가 — 리뷰 후속 (WD-779)', () => {
     await expect(dialog.getByRole('alert')).toHaveText(
       '제출한 이메일(race@acme.io)은 계정이 방금 만들어져 추가하지 못했습니다 — 다시 확인한 뒤 추가하세요',
     );
-    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+    await nextFrame(page);
     expect(lookups).toHaveLength(1);
     await expect(dialog.getByText('이미 가입된 계정입니다 — 이 워크스페이스에 추가합니다')).toHaveCount(0);
   });

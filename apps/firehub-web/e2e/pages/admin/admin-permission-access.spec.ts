@@ -13,6 +13,7 @@ import {
 } from '../../fixtures/admin.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
+import { gotoWithPermissions, nextFrame, sidebarLink } from '../../fixtures/permission-nav';
 import { setupSecurityLevelMocks } from '../../fixtures/security-level.fixture';
 
 /**
@@ -26,18 +27,6 @@ import { setupSecurityLevelMocks } from '../../fixtures/security-level.fixture';
  */
 
 const FORBIDDEN_MESSAGE = '이 화면을 볼 권한이 없습니다. 관리자에게 권한을 요청하세요.';
-
-/** 권한 응답이 도착한 뒤에 판정하도록 이동한다 — 권한이 오기 전에는 메뉴·버튼이 원래 없어 음성 단언이 공허해진다. */
-async function gotoWithPermissions(page: Page, path: string) {
-  const permissions = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/auth/me/permissions');
-  await page.goto(path);
-  await permissions;
-}
-
-/** 응답 처리 후 한 프레임 뒤(리렌더 반영) — 「없다」 단언 직전에 둔다. */
-async function nextFrame(page: Page) {
-  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
-}
 
 async function grant(page: Page, permissions: string[]) {
   await mockApi(page, 'GET', '/api/v1/auth/me/permissions', permissions);
@@ -74,8 +63,6 @@ async function holdPermissions(page: Page, permissions: string[], options: { sta
   );
   return { release: () => release(), wasRequested: () => requested };
 }
-
-const sidebarLink = (page: Page, name: string) => page.getByRole('navigation').getByRole('link', { name, exact: true });
 
 /** 직접 URL 로 들어왔을 때: 홈으로 튕기지 않고(URL 유지) 레이아웃 안에서 권한 안내, 화면 제목은 없다. */
 async function expectForbidden(page: Page, path: RegExp, heading: string) {

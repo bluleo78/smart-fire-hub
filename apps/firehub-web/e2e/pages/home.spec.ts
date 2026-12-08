@@ -5,6 +5,7 @@ import { createPageResponse, mockApi } from '../fixtures/api-mock';
 import { expect, test } from '../fixtures/auth.fixture';
 import { DATASET_WRITE_PERMISSIONS, grantDatasetPermissions } from '../fixtures/dataset.fixture';
 import { holdApi } from '../fixtures/hold-api';
+import { gotoWithPermissions } from '../fixtures/permission-nav';
 import { grantPipelinePermissions } from '../fixtures/pipeline.fixture';
 
 /** 홈의 파이프라인 요약·바로가기를 보는 권한(WD-272) — 조회 + 「파이프라인 실행하기」 빈 상태 버튼용 실행 */
@@ -1510,13 +1511,6 @@ test.describe('홈 페이지', () => {
  * 그리지 않는지 보려고 모킹 응답에는 파이프라인 데이터를 그대로 둔다.
  */
 test.describe('홈 — 파이프라인 조회 권한 없음 (WD-272)', () => {
-  /** 권한 응답이 반영된 뒤 판정하도록 /auth/me/permissions 응답을 기다리며 이동한다(dataset-list-permissions.spec 과 같은 방식) */
-  async function gotoWithPermissions(page: Page, path: string) {
-    const permissionsLoaded = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/auth/me/permissions');
-    await page.goto(path);
-    await permissionsLoaded;
-  }
-
   /** 데이터셋 조회만 있는 USER 와 같은 권한 묶음 */
   const DATASET_ONLY = ['dataset:read', 'data:read'];
 

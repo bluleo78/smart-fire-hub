@@ -4,6 +4,7 @@ import { createCategories } from '../../factories/dataset.factory';
 import { createPageResponse, mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { grantDatasetPermissions, setupDatasetMocks } from '../../fixtures/dataset.fixture';
+import { gotoWithPermissions, nextFrame } from '../../fixtures/permission-nav';
 
 /**
  * 데이터셋 목록·카테고리 관리·데이터셋 생성 — 권한별 쓰기 진입점 노출 (WD-144)
@@ -22,18 +23,6 @@ const READ_ONLY = ['dataset:read', 'data:read'];
 const WRITE_ONLY = [...READ_ONLY, 'dataset:write'];
 const DELETE_ONLY = [...READ_ONLY, 'dataset:delete'];
 const WRITE_AND_DELETE = [...READ_ONLY, 'dataset:write', 'dataset:delete'];
-
-/** 권한 응답이 도착한 뒤 경로로 이동한다 — 권한이 오기 전의 "숨김"을 결과로 착각하지 않기 위함. */
-async function gotoWithPermissions(page: Page, path: string) {
-  const permissionsLoaded = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/auth/me/permissions');
-  await page.goto(path);
-  await permissionsLoaded;
-}
-
-/** 응답 처리 후 한 프레임 뒤(리렌더 반영) — 「없다」 단언 직전에 둔다. */
-async function nextFrame(page: Page) {
-  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
-}
 
 /** 데이터셋 목록을 열고 행 값이 그려질 때까지 기다린다. */
 async function openDatasetList(page: Page, permissions: string[]) {
