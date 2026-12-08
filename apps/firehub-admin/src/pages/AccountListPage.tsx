@@ -101,6 +101,14 @@ export default function AccountListPage() {
     placeholderData: keepPreviousData,
   });
 
+  // WD-1274: 빈 상태 문구의 검색어는 「지금 검색어의 응답이 도착한 뒤」에만 바꾼다. keepPreviousData 라 검색어를 바꾸면
+  // 새 응답 전까지 이전 결과가 남는데, 그 사이 문구를 바꾸면 아직 오지 않은 결과를 "없다"고 낭독하게 된다.
+  // (렌더 중 보정 — 위 appliedKeyword 와 같은 방식이라 효과 한 틱을 거치지 않는다)
+  const [shownKeyword, setShownKeyword] = useState(debounced);
+  if (!query.isPlaceholderData && shownKeyword !== debounced) {
+    setShownKeyword(debounced);
+  }
+
   /**
    * 성공 후 무효화. Owner 검색(`PLATFORM_USER_SEARCH_KEY`)도 넣는 이유: 그 검색은 비활성 계정을 빼므로, 캐시가 남아
    * 있으면 방금 비활성화한 계정을 테넌트 Owner 로 고를 수 있다(아무도 못 들어가는 테넌트).
@@ -245,7 +253,7 @@ export default function AccountListPage() {
               <TableEmptyRow
                 colSpan={columns}
                 message="등록된 계정이 없습니다."
-                searchKeyword={debounced || undefined}
+                searchKeyword={shownKeyword || undefined}
                 onResetSearch={() => setKeyword('')}
                 resetFocusRef={searchInputRef}
               />

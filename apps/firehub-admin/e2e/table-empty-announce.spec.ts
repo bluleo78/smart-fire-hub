@@ -128,4 +128,92 @@ test.describe('목록 검색 0건 빈 상태 낭독 (WD-1269)', () => {
     await expect(announced).not.toHaveAttribute('data-mark', 'a-result');
     await expect(announced).not.toHaveAttribute('aria-hidden', 'true');
   });
+
+  // WD-1274: 문구도 「지금 조건의 응답이 온 뒤」에만 바뀐다 — 응답을 붙들어 두고 지연 중 문구가 이전 그대로인지 본다.
+  test('감사 로그: 필터를 입력해도 응답이 오기 전에는 「조건에 맞는…」 문구로 바뀌지 않는다', async ({ authenticatedPage: page }) => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(
+      (url) => url.pathname === '/api/platform/audit-logs',
+      async (route) => {
+        if (new URL(route.request().url()).searchParams.get('actor') === 'a') await gate;
+        await route.fulfill({ json: createAuditPage([]) });
+      },
+    );
+    await page.goto('/audit-logs');
+    await expect(page.getByRole('status').filter({ hasText: /^감사 로그가 없습니다\.$/ })).toBeVisible();
+
+    await page.getByPlaceholder('아이디 일부').fill('a');
+    // 디바운스(300ms)+낭독 지연(100ms)이 지나 요청이 나가 붙들린 채여도 문구는 그대로다
+    await page.waitForTimeout(700);
+    await expect(page.getByRole('status').filter({ hasText: /^감사 로그가 없습니다\.$/ })).toBeVisible();
+    await expect(page.getByRole('status').filter({ hasText: '조건에 맞는 감사 로그가 없습니다.' })).toHaveCount(0);
+
+    release();
+    await expect(page.getByRole('status').filter({ hasText: '조건에 맞는 감사 로그가 없습니다.' })).toBeVisible();
+  });
+
+  test('감사 로그: 필터 초기화 뒤에도 응답이 오기 전에는 이전 문구와 초기화 버튼이 유지된다', async ({ authenticatedPage: page }) => {
+    let release: () => void = () => {};
+    let hold = false;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(
+      (url) => url.pathname === '/api/platform/audit-logs',
+      async (route) => {
+        // 필터 없는 요청: 초기 로드는 400 으로 실패시켜 캐시에 데이터가 남지 않게 하고(캐시된 결과가 있으면 초기화 즉시
+        // 그 결과가 보여 응답 대기 구간이 생기지 않는다), 초기화 뒤의 요청은 게이트로 붙든다.
+        if (!new URL(route.request().url()).searchParams.has('actor')) {
+          if (!hold) return route.fulfill({ status: 400, json: { message: 'x' } });
+          await gate;
+        }
+        await route.fulfill({ json: createAuditPage([]) });
+      },
+    );
+    await page.goto('/audit-logs');
+    await page.getByPlaceholder('아이디 일부').fill('a');
+    await expect(page.getByRole('status').filter({ hasText: '조건에 맞는 감사 로그가 없습니다.' })).toBeVisible();
+    await page.waitForTimeout(500);
+
+    hold = true;
+    await page.getByRole('button', { name: '필터 초기화' }).click();
+    await page.waitForTimeout(700);
+    await expect(page.getByRole('status').filter({ hasText: '조건에 맞는 감사 로그가 없습니다.' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '필터 초기화' })).toBeVisible();
+
+    release();
+    await expect(page.getByRole('status').filter({ hasText: /^감사 로그가 없습니다\.$/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: '필터 초기화' })).toHaveCount(0);
+  });
+
+  test('계정: 새 검색어의 응답이 오기 전에는 이전 검색어 문구가 유지된다', async ({ authenticatedPage: page }) => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(
+      (url) => url.pathname === '/api/platform/accounts',
+      async (route) => {
+        if (new URL(route.request().url()).searchParams.get('q') === 'admin') await gate;
+        await route.fulfill({ json: createAccountPage([]) });
+      },
+    );
+    await page.goto('/accounts');
+
+    const search = page.getByRole('textbox', { name: '계정 검색' });
+    await search.fill('zzz');
+    await expect(page.getByRole('status').filter({ hasText: "'zzz'에 대한 결과가 없습니다." })).toBeVisible();
+    await page.waitForTimeout(500);
+
+    await search.fill('admin');
+    await page.waitForTimeout(700);
+    await expect(page.getByRole('status').filter({ hasText: "'zzz'에 대한 결과가 없습니다." })).toBeVisible();
+    await expect(page.getByRole('status').filter({ hasText: "'admin'에 대한 결과가 없습니다." })).toHaveCount(0);
+
+    release();
+    await expect(page.getByRole('status').filter({ hasText: "'admin'에 대한 결과가 없습니다." })).toBeVisible();
+  });
 });
