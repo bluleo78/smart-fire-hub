@@ -208,6 +208,17 @@ test.describe('워크스페이스 전체 보기 — 관리자 (WD-192)', () => {
     await expect(page.getByTestId('workspace-job-22').getByRole('cell').nth(3)).toHaveText(/\d{2}:\d{2} \S+$/);
   });
 
+  // WD-1255: 작업 버튼 열 머리글이 비어 있어 스크린리더가 열 이름을 읽지 못했다 — sr-only 이름 「작업」이 머리글(thead)에 정확히 하나 있어야 한다.
+  test('작업 열 머리글이 스크린리더 이름 「작업」을 가진다 — 워크스페이스 전체 표 (WD-1255)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/v1/proactive/jobs', []);
+    await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
+    await mockProactiveAdminPermissions(page);
+    await mockApi(page, 'GET', '/api/v1/proactive/admin/jobs', [createAdminJobRow({ id: 30, name: '관리자 표 작업' })]);
+    await page.goto('/ai-insights/jobs?view=workspace');
+    await expect(page.getByRole('table', { name: '워크스페이스 전체 스마트 작업' })).toBeVisible();
+    await expect(page.locator('thead').getByRole('columnheader', { name: '작업', exact: true })).toHaveCount(1);
+  });
+
   test('관리자 — 관리자 목록 오류는 빈 상태가 아니라 불러오기 실패로 보인다', async ({ authenticatedPage: page }) => {
     await mockApi(page, 'GET', '/api/v1/proactive/jobs', []);
     await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });

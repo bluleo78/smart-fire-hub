@@ -62,6 +62,15 @@ test.describe('데이터셋 목록 페이지', () => {
     await expect(page.getByRole('row', { name: /데이터셋 5/ })).toBeVisible();
   });
 
+  // WD-1255: 빈 머리글 칸이라 스크린리더가 열 이름을 읽지 못했다 — sr-only 이름이 머리글(thead)에 정확히 하나 있어야 한다.
+  test('즐겨찾기·작업 열 머리글이 스크린리더 이름을 가진다 (WD-1255)', async ({ authenticatedPage: page }) => {
+    await setupDatasetMocks(page);
+    await page.goto('/data/datasets');
+
+    await expect(page.locator('thead').getByRole('columnheader', { name: '즐겨찾기', exact: true })).toHaveCount(1);
+    await expect(page.locator('thead').getByRole('columnheader', { name: '작업', exact: true })).toHaveCount(1);
+  });
+
   test('데이터셋 추가 버튼 클릭 시 유형 선택 모달이 열리고 선택 시 생성 폼으로 이동한다', { tag: '@smoke' }, async ({ authenticatedPage: page }) => {
     await setupDatasetMocks(page);
 

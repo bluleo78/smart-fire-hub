@@ -38,7 +38,8 @@ export function DocumentList({ documents, onDelete, deletingId }: DocumentListPr
           <TableHead>크기</TableHead>
           <TableHead>페이지</TableHead>
           <TableHead>청크</TableHead>
-          {onDelete && <TableHead className="w-12" />}
+          {/* WD-1255: 작업 열 머리글 — 스크린리더 표 모드에서 열 이름을 읽히게 sr-only 로 이름을 둔다 (삭제 열이 있을 때만) */}
+          {onDelete && <TableHead className="w-12"><span className="sr-only">작업</span></TableHead>}
         </TableRow>
       </TableHeader>
       <TableBody>

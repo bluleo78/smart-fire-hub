@@ -29,6 +29,15 @@ test.describe('문서 데이터셋 상세', () => {
     await expect(page.getByText('document_1.pdf')).toBeVisible();
   });
 
+  // WD-1255: 빈 머리글 칸이라 스크린리더가 열 이름을 읽지 못했다 — sr-only 이름이 머리글(thead)에 정확히 하나 있어야 한다.
+  test('문서 목록 작업 열 머리글이 스크린리더 이름을 가진다 (WD-1255)', async ({ authenticatedPage: page }) => {
+    await setupDocumentDatasetMocks(page, DATASET_ID, createDocuments(2));
+
+    await page.goto(`/data/datasets/${DATASET_ID}?tab=documents`);
+
+    await expect(page.locator('thead').getByRole('columnheader', { name: '작업', exact: true })).toHaveCount(1);
+  });
+
   test('문서를 업로드하면 POST가 호출된다', async ({ authenticatedPage: page }) => {
     await setupDocumentDatasetMocks(page, DATASET_ID, []);
     const uploaded = createDocuments(1)[0];

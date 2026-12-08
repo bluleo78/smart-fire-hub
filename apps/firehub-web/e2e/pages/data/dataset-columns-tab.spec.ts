@@ -138,6 +138,17 @@ test.describe('데이터셋 상세 — 컬럼 탭', () => {
     await expect(page.getByRole('dialog')).toBeVisible();
   });
 
+  // WD-1255: 빈 머리글 칸이라 스크린리더가 열 이름을 읽지 못했다 — sr-only 이름이 머리글(thead)에 정확히 하나 있어야 한다.
+  test('필드 표 펼치기 열 머리글이 스크린리더 이름을 가진다 (WD-1255)', async ({ authenticatedPage: page }) => {
+    await setupMocks(page);
+
+    await page.goto('/data/datasets/5');
+    await page.getByRole('tab', { name: '필드' }).click();
+    await expect(page.getByRole('heading', { name: /필드 목록/ })).toBeVisible({ timeout: 10000 });
+
+    await expect(page.locator('thead').getByRole('columnheader', { name: '펼치기', exact: true })).toHaveCount(1);
+  });
+
   test('행 확장 버튼 클릭 시 ColumnExpandedStats 가 렌더된다', async ({
     authenticatedPage: page,
   }) => {

@@ -128,7 +128,8 @@ export const DatasetColumnsTab = React.memo(function DatasetColumnsTab({
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead className="w-8" />
+              {/* WD-1255: 펼치기 열 머리글 — 스크린리더 표 모드에서 열 이름을 읽히게 sr-only 로 이름을 둔다 */}
+              <TableHead className="w-8"><span className="sr-only">펼치기</span></TableHead>
               <TableHead>순서</TableHead>
               <TableHead>필드명</TableHead>
               <TableHead>표시명</TableHead>
