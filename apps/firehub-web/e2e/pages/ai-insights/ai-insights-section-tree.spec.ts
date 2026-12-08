@@ -438,6 +438,36 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
     await expect(items.nth(2)).toContainText('셋째 섹션');
   });
 
+  /** WD-1261: 키보드 끌기 중 방향키마다 놓을 자리 낭독이 바뀌고, Escape 로 취소하면 순서·표시가 그대로다. */
+  test('키보드 끌기 중 방향키마다 놓을 자리 낭독이 바뀌고 Escape 로 취소하면 순서·표시가 그대로다 (WD-1261)', async ({ authenticatedPage: page }) => {
+    await setupThreeSections(page);
+    await openEditMode(page);
+
+    const announce = page.getByTestId('section-drop-announce');
+    await handleOf(page, '첫 섹션').focus();
+    await page.keyboard.press('Enter');
+    // 시작 자리는 놓아도 그대로라 「첫 섹션 앞」 대신 「원래 자리」로 알린다(WD-1261 리뷰)
+    await expect(announce).toHaveText('원래 자리');
+    // KeyboardSensor 는 끌기 시작 뒤 타이머 한 바퀴 뒤에 keydown 리스너를 단다
+    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    await page.keyboard.press('ArrowDown');
+    await expect(announce).toHaveText('「셋째 섹션」 앞');
+    // 방향키를 되돌리면 다시 원래 자리다
+    await page.keyboard.press('ArrowUp');
+    await expect(announce).toHaveText('원래 자리');
+    await page.keyboard.press('ArrowDown');
+    await expect(announce).toHaveText('「셋째 섹션」 앞');
+    await expect(page.getByTestId('section-drop-line')).toHaveCount(1);
+
+    await page.keyboard.press('Escape');
+    const items = page.getByTestId('section-tree-item');
+    await expect(items.nth(0)).toContainText('첫 섹션');
+    await expect(items.nth(1)).toContainText('둘째 섹션');
+    await expect(items.nth(2)).toContainText('셋째 섹션');
+    await expect(page.getByTestId('section-drop-line')).toHaveCount(0);
+    await expect(announce).toHaveText('');
+  });
+
   /** WD-1258: 행 안 삭제 버튼의 Enter 는 끌기가 아니라 삭제여야 한다(행 keydown 이 버튼 이벤트를 가로채면 안 됨). */
   test('행 안 삭제 버튼에서 Enter 는 끌기를 시작하지 않는다 (WD-1258)', async ({ authenticatedPage: page }) => {
     await setupThreeSections(page);
@@ -741,6 +771,224 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
   });
 });
 
+/**
+ * WD-1261: 키보드로 끌 때 방향키 한 번이 놓을 자리 한 칸이다 — 자리마다 줄(깊이·모서리)이나 안쪽 강조가 어디에 보이는지,
+ * 그 자리에서 놓으면 저장 본문이 어떻게 되는지를 본다.
+ */
+test.describe('섹션 트리 — 키보드 놓을 자리 (WD-1261)', () => {
+  type Saved = { sections: Array<{ key: string; children?: Array<{ key: string }> }> };
+
+  /** [요약, 지표 분석(핵심 지표, 상세 표), 권고 사항] 템플릿을 열고 편집 모드로 들어가 저장 PUT 캡처를 돌려준다. */
+  async function openMetrics(page: Page) {
+    const template = await setupTemplate(page, {
+      builtin: false,
+      sections: [
+        createTemplateSection({ key: 'summary', type: 'text', label: '요약' }),
+        createTemplateSection({
+          key: 'metrics',
+          type: 'group',
+          label: '지표 분석',
+          children: [
+            createTemplateSection({ key: 'kpi', type: 'text', label: '핵심 지표' }),
+            createTemplateSection({ key: 'table', type: 'text', label: '상세 표' }),
+          ],
+        }),
+        createTemplateSection({ key: 'reco', type: 'text', label: '권고 사항' }),
+      ],
+    });
+    const capturePut = await mockApi(page, 'PUT', '/api/v1/proactive/templates/30', { ...template }, { capture: true });
+    await page.goto('/ai-insights/templates/30');
+    await expect(page.getByRole('heading', { name: '섹션 트리 테스트 템플릿' })).toBeVisible({ timeout: 10000 });
+    await page.getByRole('button', { name: '편집' }).click();
+    await expect(page.getByTestId('section-tree-item')).toHaveCount(5);
+    return capturePut;
+  }
+
+  /** 손잡이에서 Enter 로 끌기를 시작하고, 센서가 키 입력을 받기 시작할 때까지 기다린다. */
+  async function pickUp(page: Page, label: string) {
+    await handleOf(page, label).focus();
+    await page.keyboard.press('Enter');
+    // 끌기가 자리 잡으면 dnd-kit 낭독 영역에 「moved over」 문구가 나온다(「Picked up」 은 곧 덮어써진다)
+    await expect(page.locator('[id^="DndLiveRegion"]')).toContainText('moved over');
+    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  }
+
+  /**
+   * 지금 놓을 자리를 단언한다 — top·bottom 은 label 행 안의 줄(깊이 depth)이 하나뿐이고, inside 는 그 행의 data-drop 이 inside 이며 줄이 없다.
+   * 단언이 재시도되므로 방향키 직후 표시가 바뀔 때까지 기다리는 효과도 있다.
+   */
+  async function expectSlot(page: Page, label: string, slot: 'top' | 'bottom' | 'inside', depth?: number) {
+    if (slot === 'inside') {
+      await expect(rowOf(page, label)).toHaveAttribute('data-drop', 'inside');
+      await expect(page.getByTestId('section-drop-line')).toHaveCount(0);
+      return;
+    }
+    const line = page.getByTestId('section-drop-line');
+    await expect(line).toHaveCount(1);
+    await expect(rowOf(page, label).getByTestId('section-drop-line')).toHaveCount(1);
+    await expect(line).toHaveAttribute('data-edge', slot);
+    await expect(line).toHaveAttribute('data-depth', String(depth));
+  }
+
+  /** Enter 로 놓고 낭독·줄이 사라질 때까지 기다린다. */
+  async function drop(page: Page) {
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('section-drop-announce')).toHaveText('');
+    await expect(page.getByTestId('section-drop-line')).toHaveCount(0);
+  }
+
+  /** 저장하고 PUT 본문 sections 를 돌려준다. */
+  async function save(page: Page, capturePut: Awaited<ReturnType<typeof openMetrics>>) {
+    await page.getByRole('button', { name: '저장', exact: true }).click();
+    await expect.poll(() => capturePut.requests.length, { timeout: 8000 }).toBeGreaterThan(0);
+    return (capturePut.requests[0].payload as Saved).sections;
+  }
+
+  /** 놓고 저장해 sections 를 key·children key 로 줄여 돌려준다. */
+  async function dropAndSave(page: Page, capturePut: Awaited<ReturnType<typeof openMetrics>>) {
+    await drop(page);
+    const sections = await save(page, capturePut);
+    return sections.map((sec) => (sec.children ? { key: sec.key, children: sec.children.map((c) => c.key) } : { key: sec.key }));
+  }
+
+  const down = (page: Page) => page.keyboard.press('ArrowDown');
+  const up = (page: Page) => page.keyboard.press('ArrowUp');
+
+  test('요약을 아래로 끌면 방향키마다 놓을 자리가 핵심 앞 → 상세 앞 → 상세 뒤(안) → 상세 뒤(루트) → 권고 뒤로 바뀐다 (WD-1261)', async ({ authenticatedPage: page }) => {
+    await openMetrics(page);
+    await pickUp(page, '요약');
+
+    await down(page);
+    await expectSlot(page, '핵심 지표', 'top', 1);
+    await down(page);
+    await expectSlot(page, '상세 표', 'top', 1);
+    await down(page);
+    await expectSlot(page, '상세 표', 'bottom', 1);
+    await down(page);
+    await expectSlot(page, '상세 표', 'bottom', 0);
+    await down(page);
+    await expectSlot(page, '권고 사항', 'bottom', 0);
+  });
+
+  test('방향키 없이 원래 자리에 놓으면 아무것도 바뀌지 않아 미저장 표시가 뜨지 않는다 (WD-1261)', async ({ authenticatedPage: page }) => {
+    await openMetrics(page);
+    await pickUp(page, '요약');
+    await drop(page);
+    await expect(page.getByText('미저장 변경사항')).toHaveCount(0);
+
+    // 대조: 실제로 옮기면 미저장 표시가 뜬다
+    await pickUp(page, '요약');
+    await down(page);
+    await drop(page);
+    await expect(page.getByText('미저장 변경사항')).toBeVisible();
+  });
+
+  test('요약을 끌다 상세 표 뒤(루트)에서 놓으면 지표 뒤 루트에 들어간다 (WD-1261)', async ({ authenticatedPage: page }) => {
+    const capturePut = await openMetrics(page);
+    await pickUp(page, '요약');
+    for (let i = 0; i < 4; i += 1) await down(page);
+    await expectSlot(page, '상세 표', 'bottom', 0);
+
+    expect(await dropAndSave(page, capturePut)).toEqual([
+      { key: 'metrics', children: ['kpi', 'table'] },
+      { key: 'summary' },
+      { key: 'reco' },
+    ]);
+  });
+
+  test('요약을 끌다 상세 표 뒤(안)에서 놓으면 지표 안 끝에 들어간다 (WD-1261)', async ({ authenticatedPage: page }) => {
+    const capturePut = await openMetrics(page);
+    await pickUp(page, '요약');
+    for (let i = 0; i < 3; i += 1) await down(page);
+    await expectSlot(page, '상세 표', 'bottom', 1);
+
+    expect(await dropAndSave(page, capturePut)).toEqual([
+      { key: 'metrics', children: ['kpi', 'table', 'summary'] },
+      { key: 'reco' },
+    ]);
+  });
+
+  test('요약을 끌다 핵심 지표 앞에서 놓으면 지표 안 맨 앞에 들어간다 (WD-1261)', async ({ authenticatedPage: page }) => {
+    const capturePut = await openMetrics(page);
+    await pickUp(page, '요약');
+    await down(page);
+    await expectSlot(page, '핵심 지표', 'top', 1);
+
+    expect(await dropAndSave(page, capturePut)).toEqual([
+      { key: 'metrics', children: ['summary', 'kpi', 'table'] },
+      { key: 'reco' },
+    ]);
+  });
+
+  test('권고 사항을 위로 끌면 방향키마다 놓을 자리가 상세 뒤 → 상세 앞 → 핵심 앞 → 지표 앞 → 요약 앞으로 바뀐다 (WD-1261)', async ({ authenticatedPage: page }) => {
+    const capturePut = await openMetrics(page);
+    await pickUp(page, '권고 사항');
+
+    await up(page);
+    await expectSlot(page, '상세 표', 'bottom', 1);
+    await up(page);
+    await expectSlot(page, '상세 표', 'top', 1);
+    await up(page);
+    await expectSlot(page, '핵심 지표', 'top', 1);
+    await up(page);
+    await expectSlot(page, '지표 분석', 'top', 0);
+
+    // 지표 앞에서 놓으면 그룹 앞 루트에 들어간다
+    await drop(page);
+    const saved = await save(page, capturePut);
+    expect(saved.map((sec) => sec.key)).toEqual(['summary', 'reco', 'metrics']);
+    expect(saved[2].children?.map((c) => c.key)).toEqual(['kpi', 'table']);
+  });
+
+  test('권고 사항을 위로 다섯 번 끌면 요약 앞이 놓을 자리가 된다 (WD-1261)', async ({ authenticatedPage: page }) => {
+    await openMetrics(page);
+    await pickUp(page, '권고 사항');
+    for (let i = 0; i < 5; i += 1) await up(page);
+    await expectSlot(page, '요약', 'top', 0);
+  });
+
+  test('지표를 접고 요약을 아래로 끌면 지표 안 → 지표 뒤 → 권고 뒤 순서이고 안에서 놓으면 접힌 채 끝에 들어간다 (WD-1261)', async ({ authenticatedPage: page }) => {
+    const capturePut = await openMetrics(page);
+    await rowOf(page, '지표 분석').getByRole('button', { name: '지표 분석 접기' }).click({ force: true });
+    await expect(page.getByTestId('section-tree-item')).toHaveCount(3);
+
+    await pickUp(page, '요약');
+    await down(page);
+    await expectSlot(page, '지표 분석', 'inside');
+    await down(page);
+    await expectSlot(page, '지표 분석', 'bottom', 0);
+    await down(page);
+    await expectSlot(page, '권고 사항', 'bottom', 0);
+    await up(page);
+    await up(page);
+    await expectSlot(page, '지표 분석', 'inside');
+
+    await drop(page);
+    // 접힌 채 유지된다(저장하면 편집이 끝나므로 저장 전에 본다)
+    await expect(page.getByRole('button', { name: '지표 분석 펼치기', exact: true })).toBeVisible();
+    const sections = await save(page, capturePut);
+    expect(sections.map((sec) => sec.key)).toEqual(['metrics', 'reco']);
+    expect(sections[0].children?.map((c) => c.key)).toEqual(['kpi', 'table', 'summary']);
+  });
+
+  test('지표를 접고 요약을 지표 뒤에서 놓으면 지표 뒤 루트에 들어간다 (WD-1261)', async ({ authenticatedPage: page }) => {
+    const capturePut = await openMetrics(page);
+    await rowOf(page, '지표 분석').getByRole('button', { name: '지표 분석 접기' }).click({ force: true });
+    await expect(page.getByTestId('section-tree-item')).toHaveCount(3);
+
+    await pickUp(page, '요약');
+    await down(page);
+    await down(page);
+    await expectSlot(page, '지표 분석', 'bottom', 0);
+
+    expect(await dropAndSave(page, capturePut)).toEqual([
+      { key: 'metrics', children: ['kpi', 'table'] },
+      { key: 'summary' },
+      { key: 'reco' },
+    ]);
+  });
+});
+
 /** WD-1263: key 가 같은 섹션 둘과 다른 섹션 하나짜리 비빌트인 템플릿을 모킹한다 */
 async function setupDuplicateKeySections(page: Page) {
   return setupTemplate(page, {
@@ -792,11 +1040,14 @@ function handleOf(page: Page, label: string) {
  */
 async function keyboardMove(page: Page, handle: Locator, key: 'ArrowDown' | 'ArrowUp', steps: number) {
   const live = page.locator('[id^="DndLiveRegion"]');
-  // 낭독 영역 문구가 바뀔 때까지 기다리며 키를 누른다
+  // WD-1261: 방향키는 dnd-kit 낭독 영역이 아니라 놓을 자리 낭독(section-drop-announce)을 바꾼다
+  const announce = page.getByTestId('section-drop-announce');
+  // 낭독 영역 문구가 바뀔 때까지 기다리며 키를 누른다(방향키는 놓을 자리 낭독, Enter 는 dnd-kit 낭독)
   const pressAndWait = async (k: string) => {
-    const before = (await live.textContent()) ?? '';
+    const region = k === 'ArrowDown' || k === 'ArrowUp' ? announce : live;
+    const before = (await region.textContent()) ?? '';
     await page.keyboard.press(k);
-    await expect(live).not.toHaveText(before);
+    await expect(region).not.toHaveText(before);
   };
   await handle.focus();
   await pressAndWait('Enter');

@@ -211,25 +211,11 @@ export function useSectionTree(initialSections: TemplateSection[]) {
     setSectionsRaw((prev) => updateInTree(prev, rowId, patch));
   }, []);
 
-  // Move section (for dnd-kit onDragEnd)
-  // flatItems를 현재 sections 기반으로 재계산하여 그룹 간 이동도 지원
+  // 섹션 이동 (dnd-kit onDragEnd) — 놓을 자리(over 의 앞·안·뒤)를 호출자가 정한다 (WD-1261)
   // 이동 대상은 key 가 아니라 행 path 로 가리킨다 — key 가 겹쳐도(#361) 끌던 그 행이 옮겨진다(WD-1263)
-  const moveSection = useCallback((activePath: number[], overPath: number[]) => {
+  const moveSection = useCallback((activePath: number[], overPath: number[], position: DropPosition) => {
     setSectionsRaw((prev) => {
-      // collapsed 상태와 무관하게 전체 트리를 순회하여 flatItems 재계산
-      const currentFlat: FlatItem[] = [];
-      function walkForFlat(items: TemplateSection[], depth: number, parentKey: string | null, base: number[]) {
-        items.forEach((item, index) => {
-          const path = [...base, index];
-          currentFlat.push({ section: item, depth, parentKey, path });
-          if (item.type === 'group' && item.children) {
-            walkForFlat(item.children, depth + 1, item.key, path);
-          }
-        });
-      }
-      walkForFlat(prev, 0, null, []);
-
-      const moved = moveSectionInTree(prev, activePath, overPath, currentFlat);
+      const moved = moveSectionInTree(prev, activePath, overPath, position);
       if (!validateSectionDepth(moved)) {
         toast.error('최대 3단계까지 중첩 가능합니다.');
         return prev;
@@ -332,7 +318,8 @@ function updateInTree(
 }
 
 /** 두 경로가 같은지 */
-const samePath = (a: number[], b: number[]) => a.length === b.length && a.every((v, i) => v === b[i]);
+/** 두 행 path 가 같은지 — 자리 계산·빌더도 같은 비교를 쓰도록 내보낸다 */
+export const samePath = (a: number[], b: number[]) => a.length === b.length && a.every((v, i) => v === b[i]);
 
 /**
  * parentPath 가 가리키는 그룹(빈 배열이면 최상위)의 children 의 index 자리에 section 을 끼운다.
@@ -384,68 +371,69 @@ export function keepsSameSections(before: TemplateSection[], after: TemplateSect
   return a.length === b.length && a.every((k, i) => k === b[i]);
 }
 
+/** 놓을 자리 — over 행의 앞(before)·그룹 안 끝(inside)·뒤(after) (WD-1261) */
+export type DropPosition = 'before' | 'inside' | 'after';
+
 /**
  * 섹션을 트리 내에서 이동한다 — 실제 이동은 applyMove, 여기서는 섹션 손실 안전장치를 건다.
- * 이동 뒤 섹션 구성이 달라졌으면(낡은 flatItems 로 삽입처를 못 찾는 등) 원본을 그대로 돌려준다 (WD-1262).
+ * 이동 뒤 섹션 구성이 달라졌으면(삽입처를 못 찾는 등) 원본을 그대로 돌려준다 (WD-1262).
  */
 export function moveSectionInTree(
   sections: TemplateSection[],
   activePath: number[],
   overPath: number[],
-  flatItems: FlatItem[],
+  position: DropPosition,
 ): TemplateSection[] {
-  const moved = applyMove(sections, activePath, overPath, flatItems);
+  const moved = applyMove(sections, activePath, overPath, position);
   if (moved === sections) return sections;
   return keepsSameSections(sections, moved) ? moved : sections;
 }
 
 /**
- * 섹션을 트리 내에서 이동한다. active·over 모두 행 path 로 가리켜 key 가 같은 섹션이 있어도 정확히 그 행만 옮긴다(WD-1263).
- * - 그룹 위에 드롭(active 가 그룹이 아닐 때): 해당 그룹의 children 마지막에 추가
- * - 같은 부모 내: dnd-kit arrayMove 의미 — 아래로 끌면 over 뒤, 위로 끌면 over 앞 (WD-1257/1258)
- * - 다른 부모로: 펼친 순서에서 아래로 끌면 over 뒤, 위로 끌면 over 앞에 삽입
+ * 섹션을 over 의 앞·안·뒤 중 정해 준 자리로 옮긴다. active·over 모두 행 path 로 가리켜 key 가 같은 섹션이 있어도 정확히 그 행만 옮긴다(WD-1263).
+ * - inside: over 가 그룹이고 active 가 그룹이 아닐 때만 — 그 그룹 children 끝에 넣는다
+ * - before/after: over 의 부모 아래 over 인덱스(after 면 +1)에 넣는다. 그룹은 최상위에만 둘 수 있어
+ *   active 가 그룹이고 over 의 부모가 루트가 아니면 옮기지 않는다
+ * - 같은 path·없는 path·자기 하위·원래와 같은 자리는 원본을 그대로 돌려준다
  * 옮기는 섹션은 복사하지 않고 같은 객체를 쓴다(행 id 유지).
  */
 function applyMove(
   sections: TemplateSection[],
   activePath: number[],
   overPath: number[],
-  flatItems: FlatItem[],
+  position: DropPosition,
 ): TemplateSection[] {
   if (samePath(activePath, overPath)) return sections;
-  const activeIdx = flatItems.findIndex((f) => samePath(f.path, activePath));
-  const overIdx = flatItems.findIndex((f) => samePath(f.path, overPath));
-  if (activeIdx === -1 || overIdx === -1) return sections;
-  const activeSection = flatItems[activeIdx].section;
-  const overSection = flatItems[overIdx].section;
+  const activeSection = getAtPath(sections, activePath);
+  const overSection = getAtPath(sections, overPath);
+  if (!activeSection || !overSection) return sections;
 
   // 자기 하위로는 옮길 수 없다(제거하면 대상도 사라진다)
   if (overPath.length > activePath.length && activePath.every((v, i) => v === overPath[i])) {
     return sections;
   }
 
+  // 제거로 밀린 over 자리 — 삽입 위치는 이 기준으로 정한다
+  const shiftedOver = shiftPathAfterRemoval(overPath, activePath);
   const withoutActive = removeAtPath(sections, activePath);
 
-  // over 가 group 이고 active 가 group 이 아니면 → 그룹 children 마지막에 추가
-  if (overSection.type === 'group' && activeSection.type !== 'group') {
-    const groupPath = shiftPathAfterRemoval(overPath, activePath);
-    const group = getAtPath(withoutActive, groupPath);
-    return insertAtPath(withoutActive, groupPath, group?.children?.length ?? 0, activeSection);
+  if (position === 'inside') {
+    if (overSection.type !== 'group' || activeSection.type === 'group') return sections;
+    // 이미 그 그룹의 마지막 하위면 끝에 다시 넣어도 같은 자리라 옮기지 않는다
+    if (
+      samePath(activePath.slice(0, -1), overPath) &&
+      activePath[activePath.length - 1] === (overSection.children?.length ?? 0) - 1
+    ) {
+      return sections;
+    }
+    const group = getAtPath(withoutActive, shiftedOver);
+    return insertAtPath(withoutActive, shiftedOver, group?.children?.length ?? 0, activeSection);
   }
 
-  const activeParent = activePath.slice(0, -1);
-  const overParent = overPath.slice(0, -1);
-  const overLast = overPath[overPath.length - 1];
-
-  // 같은 부모 내 이동 — arrayMove(from, to): 뺀 뒤 over 의 원래 인덱스에 끼운다
-  if (samePath(activeParent, overParent)) {
-    return insertAtPath(withoutActive, activeParent, overLast, activeSection);
-  }
-
-  // 다른 부모 간 이동 — 제거로 밀린 over 자리 기준으로 뒤/앞에 삽입
-  const shiftedOver = shiftPathAfterRemoval(overPath, activePath);
-  const shiftedParent = shiftedOver.slice(0, -1);
-  const shiftedLast = shiftedOver[shiftedOver.length - 1];
-  const index = activeIdx < overIdx ? shiftedLast + 1 : shiftedLast;
-  return insertAtPath(withoutActive, shiftedParent, index, activeSection);
+  if (activeSection.type === 'group' && overPath.length > 1) return sections;
+  const parent = shiftedOver.slice(0, -1);
+  const index = shiftedOver[shiftedOver.length - 1] + (position === 'after' ? 1 : 0);
+  // 원래 자리와 같은 자리(같은 부모, 같은 인덱스)면 옮기지 않는다
+  if (samePath(parent, activePath.slice(0, -1)) && index === activePath[activePath.length - 1]) return sections;
+  return insertAtPath(withoutActive, parent, index, activeSection);
 }

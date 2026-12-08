@@ -14,6 +14,7 @@ import {
 import { getSectionTypeDef, SECTION_TYPES } from '@/lib/template-section-types';
 import { cn } from '@/lib/utils';
 
+import type { DropIndicator } from '../hooks/sectionDropSlots';
 import { SectionTypeIcon } from './SectionTypeIcon';
 
 interface SectionTreeItemProps {
@@ -21,6 +22,10 @@ interface SectionTreeItemProps {
   depth: number;
   isSelected: boolean;
   isCollapsed: boolean;
+  /** 끌기 중 이 행에 그릴 놓을 자리 표시(줄 또는 그룹 안 강조) */
+  dropIndicator?: DropIndicator;
+  /** 행 경로 — 키보드 끌기가 놓을 자리 행을 찾아 스크롤하는 데 쓰는 data-row-path 가 된다 */
+  rowPath?: number[];
   isDragOverlay?: boolean;
   onSelect: () => void;
   onRemove: () => void;
@@ -56,6 +61,8 @@ function SectionTreeRow({
   isSelected,
   isCollapsed,
   isDragOverlay,
+  dropIndicator,
+  rowPath,
   onSelect,
   onRemove,
   onToggleCollapse,
@@ -114,11 +121,28 @@ function SectionTreeRow({
           ? 'bg-accent border-l-2 border-l-primary'
           : `hover:bg-muted/50 border-l-3 ${isStatic ? 'border-l-muted-foreground' : (def?.color ?? 'border-l-gray-500')}`,
         isStatic && 'text-muted-foreground',
+        dropIndicator?.kind === 'inside' && 'ring-2 ring-primary bg-primary/10',
       )}
+      data-row-path={rowPath?.join('.')}
+      data-drop={dropIndicator?.kind === 'inside' ? 'inside' : undefined}
       onClick={onSelect}
       data-testid="section-tree-item"
       {...rowInteraction}
     >
+      {/* WD-1261: 놓을 자리 줄 — 행 위/아래 가장자리에 그리고 깊이만큼 들여써 어느 단계에 들어가는지 보여 준다 */}
+      {dropIndicator?.kind === 'line' && (
+        <div
+          aria-hidden="true"
+          data-testid="section-drop-line"
+          data-depth={dropIndicator.depth}
+          data-edge={dropIndicator.edge}
+          className="absolute right-2 h-0.5 bg-primary pointer-events-none"
+          style={{
+            left: dropIndicator.depth * 16 + 8,
+            [dropIndicator.edge === 'top' ? 'top' : 'bottom']: -1,
+          }}
+        />
+      )}
       {/* WD-1260: 끌기 손잡이 — 진짜 <button> 이라 포커스·이름·Enter/Space 가 정상 동작한다.
           dnd-kit 의 activator·attributes·포인터/키보드 리스너를 모두 여기에 두어, KeyboardSensor 가
           target===activator 일 때 시작하는 규칙을 행 우회 없이 지킨다. 놓은 뒤 dnd-kit 이 포커스를

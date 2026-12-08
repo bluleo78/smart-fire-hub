@@ -425,3 +425,242 @@ test.describe('섹션 트리 — 자기 하위로 끌어 놓기 (WD-1262)', () =
     expect(getSaved()?.sections[1].children ?? []).toHaveLength(0);
   });
 });
+
+/**
+ * 끌어 놓을 자리 고르기 — 그룹 앞·안·뒤 (WD-1261).
+ * 대상 행 높이의 위치(0.12 앞 / 0.5 안 / 0.88 뒤)로 놓을 자리가 정해지고, 놓기 전에 표시가 보이며, 저장 본문이 그 자리를 따른다.
+ */
+test.describe('섹션 트리 — 놓을 자리 고르기 (WD-1261)', () => {
+  type Saved = { sections: Array<{ key: string; children?: Array<{ key: string }> }> };
+
+  /** 저장 PUT 본문을 잡는다. */
+  async function capture(page: Page): Promise<() => Saved | undefined> {
+    let captured: Saved | undefined;
+    await page.route('**/api/v1/proactive/templates/20', async (route) => {
+      if (route.request().method() === 'PUT') {
+        captured = route.request().postDataJSON();
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id: 20 }) });
+      }
+      return route.fallback();
+    });
+    return () => captured;
+  }
+
+  /** [요약, 지표 분석(핵심 지표, 상세 표), 권고 사항] 템플릿을 열어 편집 모드로 들어간다. */
+  async function openMetricsTemplate(page: Page) {
+    await setupTemplate(page, {
+      sections: [
+        createTemplateSection({ key: 'summary', type: 'text', label: '요약' }),
+        createTemplateSection({
+          key: 'metrics',
+          type: 'group',
+          label: '지표 분석',
+          children: [
+            createTemplateSection({ key: 'kpi', type: 'text', label: '핵심 지표' }),
+            createTemplateSection({ key: 'table', type: 'text', label: '상세 표' }),
+          ],
+        }),
+        createTemplateSection({ key: 'reco', type: 'text', label: '권고 사항' }),
+      ],
+    });
+    await openEdit(page, 5);
+  }
+
+  async function openEdit(page: Page, count: number) {
+    await page.goto('/ai-insights/templates/20');
+    await expect(page.getByRole('heading', { name: '드래그 테스트 템플릿' })).toBeVisible({ timeout: 10000 });
+    await page.getByRole('button', { name: '편집' }).click();
+    await expect(page.getByTestId('section-tree-item')).toHaveCount(count);
+  }
+
+  /** 라벨로 실제 행을 찾는다(끌기 오버레이 사본은 role=button 이 없어 제외된다). */
+  function row(page: Page, label: string) {
+    return page.locator('[data-testid="section-tree-item"][role="button"]').filter({ hasText: label });
+  }
+
+  /** 라벨 행 높이 위치의 y 좌표 */
+  async function yAt(page: Page, label: string, fraction: number) {
+    const box = await row(page, label).boundingBox();
+    if (!box) throw new Error(`${label} 행 좌표를 구하지 못했다`);
+    return box.y + box.height * fraction;
+  }
+
+  /** 손잡이를 잡고 대상 행 높이 × fraction 지점까지 끌되 놓지는 않는다(놓기 전 표시 단언용). */
+  async function hold(page: Page, fromLabel: string, toLabel: string, fraction: number) {
+    await row(page, fromLabel).hover();
+    const hb = await row(page, fromLabel).getByTestId('section-tree-handle').boundingBox();
+    if (!hb) throw new Error('손잡이 좌표를 구하지 못했다');
+    const ty = await yAt(page, toLabel, fraction);
+    const sx = hb.x + hb.width / 2;
+    const sy = hb.y + hb.height / 2;
+    await page.mouse.move(sx, sy);
+    await page.mouse.down();
+    await page.mouse.move(sx, sy + (ty > sy ? 10 : -10), { steps: 3 });
+    await page.mouse.move(sx, ty, { steps: 12 });
+    await expect(page.getByTestId('section-drop-announce')).not.toHaveText('');
+  }
+
+  /** 놓고 저장해 PUT 본문을 돌려준다. */
+  async function releaseAndSave(page: Page, getSaved: () => Saved | undefined, released = false) {
+    if (!released) await page.mouse.up();
+    await expect(page.getByTestId('section-drop-announce')).toHaveText('');
+    // dnd-kit PointerSensor 는 놓은 뒤 약 50ms 동안 캡처 단계 click 리스너(stopPropagation)를 남겨 둔다(handleEnd 의 setTimeout 50).
+    // 그 안에 누른 「저장」 클릭은 삼켜지므로, 그 시간이 지날 때까지 확정적으로 기다린 뒤 한 번만 누른다.
+    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    await page.getByRole('button', { name: '저장', exact: true }).click();
+    await expect.poll(getSaved).toBeTruthy();
+    return getSaved() as Saved;
+  }
+
+  /** 저장 본문을 key·children key 로 줄여 비교하기 쉽게 한다. */
+  function shape(saved: Saved) {
+    return saved.sections.map((s) => (s.children ? { key: s.key, children: s.children.map((c) => c.key) } : { key: s.key }));
+  }
+
+  test('요약을 지표 행 가운데로 끌면 지표 안 끝에 들어간다 (WD-1261)', async ({ authenticatedPage: page }) => {
+    await openMetricsTemplate(page);
+    const getSaved = await capture(page);
+
+    await hold(page, '요약', '지표 분석', 0.5);
+    await expect(row(page, '지표 분석')).toHaveAttribute('data-drop', 'inside');
+    await expect(page.getByTestId('section-drop-line')).toHaveCount(0);
+
+    const saved = await releaseAndSave(page, getSaved);
+    expect(shape(saved)).toEqual([
+      { key: 'metrics', children: ['kpi', 'table', 'summary'] },
+      { key: 'reco' },
+    ]);
+  });
+
+  test('요약을 지표 행 아래쪽으로 끌면 마지막 자식 뒤 루트 자리에 놓인다 (WD-1261)', async ({ authenticatedPage: page }) => {
+    await openMetricsTemplate(page);
+    const getSaved = await capture(page);
+
+    await hold(page, '요약', '지표 분석', 0.88);
+    const line = page.getByTestId('section-drop-line');
+    await expect(line).toHaveCount(1);
+    await expect(line).toHaveAttribute('data-depth', '0');
+    await expect(line).toHaveAttribute('data-edge', 'bottom');
+    // 줄은 그룹 행이 아니라 마지막 자식 「상세 표」 행 안에 그려진다
+    await expect(row(page, '상세 표').getByTestId('section-drop-line')).toHaveCount(1);
+
+    const saved = await releaseAndSave(page, getSaved);
+    expect(shape(saved)).toEqual([
+      { key: 'metrics', children: ['kpi', 'table'] },
+      { key: 'summary' },
+      { key: 'reco' },
+    ]);
+  });
+
+  test('권고 사항을 지표 행 위쪽으로 끌면 지표 앞에 놓인다 (WD-1261)', async ({ authenticatedPage: page }) => {
+    await openMetricsTemplate(page);
+    const getSaved = await capture(page);
+
+    await hold(page, '권고 사항', '지표 분석', 0.12);
+    const line = page.getByTestId('section-drop-line');
+    await expect(line).toHaveCount(1);
+    await expect(line).toHaveAttribute('data-edge', 'top');
+    await expect(line).toHaveAttribute('data-depth', '0');
+    await expect(row(page, '지표 분석').getByTestId('section-drop-line')).toHaveCount(1);
+
+    const saved = await releaseAndSave(page, getSaved);
+    expect(shape(saved)).toEqual([
+      { key: 'summary' },
+      { key: 'reco' },
+      { key: 'metrics', children: ['kpi', 'table'] },
+    ]);
+  });
+
+  test('끄는 중에는 다른 행이 밀리지 않는다 (WD-1261)', async ({ authenticatedPage: page }) => {
+    await openMetricsTemplate(page);
+    const labels = ['핵심 지표', '상세 표', '권고 사항'];
+    const before: number[] = [];
+    for (const l of labels) before.push((await row(page, l).boundingBox())!.y);
+
+    // 요약을 끌면서 지표 행 가운데(안)와 아래쪽(뒤)을 오가며 표시가 바뀌어도 행은 제자리다
+    await hold(page, '요약', '지표 분석', 0.5);
+    for (let i = 0; i < labels.length; i += 1) {
+      const now = (await row(page, labels[i]).boundingBox())!.y;
+      expect(Math.abs(now - before[i])).toBeLessThanOrEqual(1);
+    }
+    await page.mouse.up();
+  });
+
+  test('접힌 지표로 끌어 넣으면 접힌 채 끝에 들어가고, 빈 그룹에도 들어간다 (WD-1261)', async ({ authenticatedPage: page }) => {
+    await openMetricsTemplate(page);
+    const getSaved = await capture(page);
+
+    await row(page, '지표 분석').getByRole('button', { name: '지표 분석 접기' }).click({ force: true });
+    await expect(page.getByTestId('section-tree-item')).toHaveCount(3);
+
+    await hold(page, '요약', '지표 분석', 0.5);
+    await expect(row(page, '지표 분석')).toHaveAttribute('data-drop', 'inside');
+    await page.mouse.up();
+
+    // 접힌 채 유지되고(저장하면 편집이 끝나므로 저장 전에 본다) 요약은 지표 안으로 들어가 목록에서 사라진다
+    await expect(page.getByRole('button', { name: '지표 분석 펼치기', exact: true })).toBeVisible();
+    await expect(page.getByTestId('section-tree-item')).toHaveCount(2);
+    const saved = await releaseAndSave(page, getSaved, true);
+    expect(shape(saved)).toEqual([
+      { key: 'metrics', children: ['kpi', 'table', 'summary'] },
+      { key: 'reco' },
+    ]);
+  });
+
+  test('빈 그룹 행 가운데로 끌면 그룹 안에 들어간다 (WD-1261)', async ({ authenticatedPage: page }) => {
+    await setupTemplate(page, {
+      sections: [
+        createTemplateSection({ key: 'a', type: 'text', label: '섹션 에이' }),
+        createTemplateSection({ key: 'g', type: 'group', label: '빈 그룹', children: [] }),
+        createTemplateSection({ key: 'b', type: 'text', label: '섹션 비' }),
+      ],
+    });
+    await openEdit(page, 3);
+    const getSaved = await capture(page);
+
+    await hold(page, '섹션 에이', '빈 그룹', 0.5);
+    await expect(row(page, '빈 그룹')).toHaveAttribute('data-drop', 'inside');
+    const saved = await releaseAndSave(page, getSaved);
+    expect(shape(saved)).toEqual([{ key: 'g', children: ['a'] }, { key: 'b' }]);
+  });
+
+  test('그룹을 다른 그룹 행으로 끌면 안으로는 못 들어가고 루트 앞뒤로만 놓인다 (WD-1261)', async ({ authenticatedPage: page }) => {
+    await setupTemplate(page, {
+      sections: [
+        createTemplateSection({
+          key: 'g1',
+          type: 'group',
+          label: '그룹 하나',
+          children: [createTemplateSection({ key: 'x', type: 'text', label: '엑스 섹션' })],
+        }),
+        createTemplateSection({
+          key: 'g2',
+          type: 'group',
+          label: '그룹 둘',
+          children: [createTemplateSection({ key: 'y', type: 'text', label: '와이 섹션' })],
+        }),
+      ],
+    });
+    await openEdit(page, 4);
+    const getSaved = await capture(page);
+
+    await hold(page, '그룹 하나', '그룹 둘', 0.5);
+    await expect(page.locator('[data-drop="inside"]')).toHaveCount(0);
+    await expect(page.getByTestId('section-drop-line')).toHaveAttribute('data-depth', '0');
+
+    // 자식 「와이 섹션」 행 위쪽으로 옮겨도 그룹은 깊이 1 에 둘 수 없다
+    const ty = await yAt(page, '와이 섹션', 0.12);
+    const box = await row(page, '그룹 둘').boundingBox();
+    await page.mouse.move(box!.x + 60, ty, { steps: 6 });
+    await expect(page.locator('[data-testid="section-drop-line"][data-depth="1"]')).toHaveCount(0);
+
+    // 그룹 둘 행 뒤쪽 자리로 옮겨 놓는다
+    await page.mouse.move(box!.x + 60, await yAt(page, '와이 섹션', 0.88), { steps: 6 });
+    const saved = await releaseAndSave(page, getSaved);
+    expect(saved.sections.map((s) => s.key)).toEqual(['g2', 'g1']);
+    expect(shape(saved)).toEqual([
+      { key: 'g2', children: ['y'] },
+      { key: 'g1', children: ['x'] },
+    ]);
+  });
+});
