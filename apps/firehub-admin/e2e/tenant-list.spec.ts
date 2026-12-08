@@ -1,6 +1,11 @@
+import type { Page } from '@playwright/test';
+
 import { createTenant } from './factories/platform.factory';
 import { mockApi } from './fixtures/api-mock';
 import { expect, loginAs, test } from './fixtures/auth.fixture';
+
+// 데이터 행마다 하나 있는 이름 링크 — 행이 표의 행으로 남은 뒤(WD-1271) 행 개수는 이 링크로 센다.
+const tenantLinks = (page: Page) => page.locator('tbody').getByRole('link');
 
 const TENANTS = [
   createTenant({ id: 1, name: '한빛소방서', slug: 'hanbit', status: 'ACTIVE', memberCount: 12, createdAt: '2026-03-04T00:21:14Z' }),
@@ -18,8 +23,8 @@ test.describe('테넌트 목록', () => {
     ]);
     await page.goto('/tenants');
 
-    // 행은 클릭 가능한 role="button" 이다(상세 보기).
-    const row = page.getByRole('button', { name: '테넌트 새벽지사 상세 보기' });
+    // 행은 표의 role=row 이고, 이름 칸의 링크가 상세 진입점이다(WD-1271).
+    const row = page.getByRole('row', { name: /새벽지사/ });
     await expect(row.getByRole('cell', { name: '2026-03-04', exact: true })).toBeVisible();
     await expect(row.getByRole('cell', { name: '2026-03-03', exact: true })).toHaveCount(0);
   });
@@ -46,9 +51,9 @@ test.describe('테넌트 목록', () => {
     await expect(page.getByRole('cell', { name: '2026-03-04', exact: true })).toBeVisible();
 
     // 기본 정렬은 createdAt 내림차순 — 남부지사(2026-05-19)가 먼저다.
-    const rows = page.getByRole('button', { name: /상세 보기/ });
-    await expect(rows).toHaveCount(2);
-    await expect(rows.first()).toHaveAttribute('aria-label', '테넌트 남부지사 상세 보기');
+    const links = tenantLinks(page);
+    await expect(links).toHaveCount(2);
+    await expect(links.first()).toHaveText('남부지사');
   });
 
   test('이름/식별자(slug) 로 클라이언트 검색한다', async ({ authenticatedPage: page }) => {
@@ -59,7 +64,7 @@ test.describe('테넌트 목록', () => {
     await search.fill('nambu');
     await page.waitForTimeout(400);
 
-    await expect(page.getByRole('button', { name: /상세 보기/ })).toHaveCount(1);
+    await expect(tenantLinks(page)).toHaveCount(1);
     await expect(page.getByRole('cell', { name: '남부지사', exact: true })).toBeVisible();
   });
 
@@ -72,7 +77,7 @@ test.describe('테넌트 목록', () => {
 
     await expect(page.getByText("'없는이름'에 대한 결과가 없습니다.")).toBeVisible();
     await page.getByRole('button', { name: '검색 초기화' }).click();
-    await expect(page.getByRole('button', { name: /상세 보기/ })).toHaveCount(2);
+    await expect(tenantLinks(page)).toHaveCount(2);
   });
 
   test('상태 필터가 동작한다', async ({ authenticatedPage: page }) => {
@@ -82,7 +87,7 @@ test.describe('테넌트 목록', () => {
     await page.getByLabel('상태 필터').click();
     await page.getByRole('option', { name: '정지됨' }).click();
 
-    await expect(page.getByRole('button', { name: /상세 보기/ })).toHaveCount(1);
+    await expect(tenantLinks(page)).toHaveCount(1);
     await expect(page.getByRole('cell', { name: '남부지사', exact: true })).toBeVisible();
   });
 
@@ -97,7 +102,7 @@ test.describe('테넌트 목록', () => {
     await expect(page.getByText('조건에 맞는 테넌트가 없습니다.')).toBeVisible();
     await expect(page.getByText('등록된 테넌트가 없습니다.')).toHaveCount(0);
     await page.getByRole('button', { name: '필터 초기화' }).click();
-    await expect(page.getByRole('button', { name: /상세 보기/ })).toHaveCount(1);
+    await expect(tenantLinks(page)).toHaveCount(1);
     await expect(page.getByLabel('상태 필터')).toHaveText('전체');
   });
 
@@ -114,23 +119,60 @@ test.describe('테넌트 목록', () => {
     await expect(page.getByText('조건에 맞는 테넌트가 없습니다.')).toBeVisible();
     await expect(page.getByRole('button', { name: '검색 초기화' })).toHaveCount(0);
     await page.getByRole('button', { name: '필터 초기화' }).click();
-    await expect(page.getByRole('button', { name: /상세 보기/ })).toHaveCount(2);
+    await expect(tenantLinks(page)).toHaveCount(2);
     await expect(page.getByPlaceholder('이름 또는 식별자로 검색...')).toHaveValue('');
   });
 
-  test('행 전체가 상세 이동 액션이다 (클릭/Enter)', async ({ authenticatedPage: page }) => {
+  test('데이터 행은 표의 행으로 읽히고 버튼이 아니다 (WD-1271)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/tenants', TENANTS);
+    await page.goto('/tenants');
+
+    const row = page.getByRole('row', { name: /한빛소방서/ });
+    await expect(row).toBeVisible();
+    await expect(row.getByRole('cell', { name: 'hanbit', exact: true })).toBeVisible();
+    await expect(page.locator('tbody').getByRole('button')).toHaveCount(0);
+    await expect(page.locator('tbody tr[tabindex]')).toHaveCount(0);
+  });
+
+  test('키보드로 이름 링크에 닿아 Enter 로 상세에 간다 (WD-1271)', async ({ authenticatedPage: page }) => {
     await mockApi(page, 'GET', '/api/platform/tenants', TENANTS);
     await mockApi(page, 'GET', '/api/platform/tenants/1', TENANTS[0]);
     await mockApi(page, 'GET', '/api/platform/tenants/1/members', []);
     await page.goto('/tenants');
 
-    const row = page.getByRole('button', { name: '테넌트 한빛소방서 상세 보기' });
-    const tabIndex = await row.evaluate((el) => (el as HTMLElement).tabIndex);
-    expect(tabIndex).toBe(0);
-
-    await row.focus();
+    // 실제 Tab 순회로 닿는지 본다 — focus() 는 탭 순서에서 빠진 링크(tabIndex=-1)도 잡아 회귀를 놓친다.
+    // 상태 필터 다음 탭 정지점은 표의 첫 이름 링크(생성일 내림차순이라 남부지사), 그다음 한빛소방서다 — 행(tr)에는 멈추지 않는다.
+    await page.getByRole('combobox', { name: '상태 필터' }).focus();
+    await page.keyboard.press('Tab');
+    await expect(page.getByRole('link', { name: '남부지사', exact: true })).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(page.getByRole('link', { name: '한빛소방서', exact: true })).toBeFocused();
     await page.keyboard.press('Enter');
     await expect(page).toHaveURL('/tenants/1');
+  });
+
+  test('이름이 아닌 칸을 눌러도 상세로 간다 (WD-1271)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/tenants', TENANTS);
+    await mockApi(page, 'GET', '/api/platform/tenants/1', TENANTS[0]);
+    await mockApi(page, 'GET', '/api/platform/tenants/1/members', []);
+    await page.goto('/tenants');
+
+    // 행 전체 클릭(마우스 사용자 경로)이 유지되는지 — 식별자 칸을 누른다
+    await page.getByRole('cell', { name: 'hanbit', exact: true }).click();
+    await expect(page).toHaveURL('/tenants/1');
+  });
+
+  test('이름 링크를 누르면 한 번만 이동한다 (WD-1271)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/tenants', TENANTS);
+    await mockApi(page, 'GET', '/api/platform/tenants/1', TENANTS[0]);
+    await mockApi(page, 'GET', '/api/platform/tenants/1/members', []);
+    await page.goto('/tenants');
+
+    await page.getByRole('link', { name: '한빛소방서', exact: true }).click();
+    await expect(page).toHaveURL('/tenants/1');
+    // 링크와 행 onClick 이 이중 push 하면 뒤로 가기 후에도 /tenants/1 에 머문다
+    await page.goBack();
+    await expect(page).toHaveURL('/tenants');
   });
 
   test('빈 목록은 전용 문구를 보여준다', async ({ authenticatedPage: page }) => {
@@ -171,9 +213,9 @@ test.describe('테넌트 목록', () => {
     await mockApi(page, 'GET', '/api/platform/tenants', many);
     await page.goto('/tenants');
 
-    await expect(page.getByRole('button', { name: /상세 보기/ })).toHaveCount(20);
+    await expect(tenantLinks(page)).toHaveCount(20);
     await expect(page.getByText('총 24건 중 1-20')).toBeVisible();
     await page.getByRole('button', { name: '다음 페이지' }).click();
-    await expect(page.getByRole('button', { name: /상세 보기/ })).toHaveCount(4);
+    await expect(tenantLinks(page)).toHaveCount(4);
   });
 });

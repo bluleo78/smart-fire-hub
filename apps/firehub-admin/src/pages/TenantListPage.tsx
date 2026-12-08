@@ -41,7 +41,7 @@ const PAGE_SIZE = 20;
  * 클라이언트인 것은 서버가 그렇게 생겼기 때문이다. 서버 페이징을 흉내 내면 두 번째 페이지가
  * 존재하지 않는 요청을 보내게 된다.
  *
- * 행 안에 인라인 정지 버튼을 두지 않는다(D-2): 행 전체가 상세 이동 액션이라 히트 타깃이 겹치고,
+ * 행 안에 인라인 정지 버튼을 두지 않는다(D-2): 행 클릭이 상세 이동이라 히트 타깃이 겹치고,
  * 무엇보다 `memberCount` 를 읽은 뒤 누르게 만드는 편이 안전하다.
  */
 export default function TenantListPage() {
@@ -160,18 +160,24 @@ export default function TenantListPage() {
               <TableErrorRow colSpan={5} />
             ) : pageRows.length > 0 ? (
               pageRows.map((t) => (
+                // WD-1271(WCAG 1.3.1): 행에 role="button"·aria-label 을 달면 표의 행 의미가 사라져
+                // 스크린리더가 열·셀 관계를 읽지 못한다. 행은 role=row 그대로 두고, 행 클릭은 마우스
+                // 사용자용 보조 히트 영역으로만 남기며, 키보드·보조기기 진입점은 이름 칸의 링크가 맡는다.
                 <TableRow
                   key={t.id}
-                  tabIndex={0}
-                  role="button"
-                  aria-label={`테넌트 ${t.name} 상세 보기`}
                   className="cursor-pointer transition-colors hover:bg-muted/50"
                   onClick={() => navigate(`/tenants/${t.id}`)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') navigate(`/tenants/${t.id}`);
-                  }}
                 >
-                  <TableCell className="font-medium">{t.name}</TableCell>
+                  <TableCell>
+                    {/* 링크 클릭이 행 onClick 으로 번져 navigate 가 두 번 호출되지 않게 막는다. */}
+                    <Link
+                      to={`/tenants/${t.id}`}
+                      onClick={(e) => e.stopPropagation()}
+                      className="font-medium rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      {t.name}
+                    </Link>
+                  </TableCell>
                   <TableCell className="font-mono text-[13px] text-muted-foreground">
                     {t.slug}
                   </TableCell>
