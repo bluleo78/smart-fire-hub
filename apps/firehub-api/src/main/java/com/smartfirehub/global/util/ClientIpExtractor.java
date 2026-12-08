@@ -29,15 +29,19 @@ import org.springframework.web.context.request.ServletRequestAttributes;
  * </ul>
  *
  * <p>신뢰 프록시 목록은 {@code app.security.trusted-proxies}(쉼표로 구분한 CIDR, 비우면 기본값)로 바꿀 수 있고, 기본값은
- * 루프백·사설망·링크 로컬이다 — 같은 도커 네트워크의 nginx 가 사설 주소로 들어오기 때문이다. Spring 의 {@code
- * server.forward-headers-strategy} 는 전역 영향이 커서 건드리지 않는다.
+ * 사설망·링크 로컬이다 — 같은 도커 네트워크의 nginx 가 사설 주소로 들어오기 때문이다. 루프백은 뺀다: 같은 기기에서 api 를 직접 부르는 호출·Vite
+ * 프록시와 구별할 수 없어 헤더를 믿으면 위조 경로가 된다(WD-1305). Spring 의 {@code server.forward-headers-strategy} 는 전역 영향이 커서
+ * 건드리지 않는다.
  */
 @Component
 public class ClientIpExtractor {
 
-  /** 기본 신뢰 프록시 대역(WD-402) — 루프백, RFC 1918 사설망, 링크 로컬, IPv6 ULA·링크 로컬. */
+  /**
+   * 기본 신뢰 프록시 대역(WD-402) — RFC 1918 사설망, 링크 로컬, IPv6 ULA·링크 로컬. 루프백(127.0.0.0/8, ::1)은 뺀다 — 같은 기기에서 api
+   * 를 직접 부르는 호출·Vite 프록시와 구별할 수 없어 헤더를 믿으면 위조 경로가 된다(WD-1305).
+   */
   public static final String DEFAULT_TRUSTED_PROXIES =
-      "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,fc00::/7,fe80::/10";
+      "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,fc00::/7,fe80::/10";
 
   private static final String X_FORWARDED_FOR = "X-Forwarded-For";
 

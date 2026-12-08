@@ -81,7 +81,7 @@ app:
   security:
     # X-Forwarded-For 를 믿을 직전 홉(리버스 프록시) 대역, 쉼표로 구분한 CIDR(WD-402). 이 대역에서 들어온 요청만 헤더를 오른쪽부터 읽어
     # 실제 클라이언트 IP 를 고른다 — 감사 IP·API 트리거 허용 IP 검사에 쓰인다. 비우면 ClientIpExtractor.DEFAULT_TRUSTED_PROXIES
-    # (루프백·사설망·링크 로컬)를 쓴다 — 기본 목록은 그 상수 하나에만 둔다.
+    # (사설망·링크 로컬, 루프백 제외 — WD-1305)를 쓴다 — 기본 목록과 이유는 그 상수 하나에만 둔다.
     trusted-proxies: ${APP_TRUSTED_PROXIES:}
     login-ip-limit:
       # 로그인 IP 기준 제한(비밀번호 스프레이 차단, WD-578)에서 뺄 대역, 쉼표로 구분한 CIDR. 기본은 빈 값(제외 없음).

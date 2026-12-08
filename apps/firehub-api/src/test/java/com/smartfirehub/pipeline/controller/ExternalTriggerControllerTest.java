@@ -702,7 +702,27 @@ class ExternalTriggerControllerTest extends IntegrationTestBase {
         .andExpect(jsonPath("$.message").value("IP not allowed"));
   }
 
-  /** WD-402: 신뢰 프록시(루프백 nginx)를 거쳐 실제 허용 IP 에서 온 요청은 헤더의 실제 주소로 판정해 통과한다. */
+  /** WD-1305: 루프백으로 api 를 직접 부르며 허용 IP 를 X-Forwarded-For 에 적어도 헤더를 믿지 않아 403 이다. */
+  @Test
+  void apiTrigger_loopbackDirectCallWithSpoofedAllowedIp_returnsForbidden() throws Exception {
+    String rawToken = createIpRestrictedApiTrigger("XFF 루프백 위조");
+
+    mockMvc
+        .perform(
+            post("/api/v1/triggers/api/" + rawToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{}")
+                .header("X-Forwarded-For", "203.0.113.5")
+                .with(
+                    req -> {
+                      req.setRemoteAddr("127.0.0.1");
+                      return req;
+                    }))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.message").value("IP not allowed"));
+  }
+
+  /** WD-402: 신뢰 프록시(nginx 컨테이너)를 거쳐 실제 허용 IP 에서 온 요청은 헤더의 실제 주소로 판정해 통과한다. */
   @Test
   void apiTrigger_allowedIpThroughTrustedProxy_returnsOk() throws Exception {
     String rawToken = createIpRestrictedApiTrigger("XFF 신뢰 프록시 허용");
@@ -715,7 +735,7 @@ class ExternalTriggerControllerTest extends IntegrationTestBase {
                 .header("X-Forwarded-For", "203.0.113.5")
                 .with(
                     req -> {
-                      req.setRemoteAddr("127.0.0.1");
+                      req.setRemoteAddr("172.18.0.3");
                       return req;
                     }))
         .andExpect(status().isOk())
@@ -738,7 +758,7 @@ class ExternalTriggerControllerTest extends IntegrationTestBase {
                 .header("X-Forwarded-For", "203.0.113.5, 198.51.100.9")
                 .with(
                     req -> {
-                      req.setRemoteAddr("127.0.0.1");
+                      req.setRemoteAddr("172.18.0.3");
                       return req;
                     }))
         .andExpect(status().isForbidden())
@@ -800,7 +820,7 @@ class ExternalTriggerControllerTest extends IntegrationTestBase {
                 .header("X-Forwarded-For", "203.0.113.5, not-an-ip")
                 .with(
                     req -> {
-                      req.setRemoteAddr("127.0.0.1");
+                      req.setRemoteAddr("172.18.0.3");
                       return req;
                     }))
         .andExpect(status().isForbidden());
