@@ -556,7 +556,8 @@ test.describe('쿼리 에디터 페이지', () => {
     await page.getByRole('button', { name: '실행' }).click();
 
     // DML 결과: "N개 행이 처리되었습니다." 메시지 확인
-    await expect(page.getByText(/5개 행이 처리되었습니다/)).toBeVisible();
+    // WD-1264: sr-only status 에도 같은 문구가 있어 화면 결과 영역(region)으로 좁힌다
+    await expect(page.getByRole('region', { name: '쿼리 결과' }).getByText(/5개 행이 처리되었습니다/)).toBeVisible();
   });
 
   /**
@@ -576,7 +577,7 @@ test.describe('쿼리 에디터 페이지', () => {
     await expect(page.getByText('테스트 쿼리')).toBeVisible();
     await page.getByRole('button', { name: '실행' }).click();
 
-    await expect(page.getByText('결과가 없습니다.')).toBeVisible();
+    await expect(page.getByRole('region', { name: '쿼리 결과' }).getByText('결과가 없습니다.')).toBeVisible();
     await expect(page.locator('thead')).toHaveCount(0);
   });
 

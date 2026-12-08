@@ -86,6 +86,7 @@ import type { AnalyticsQueryResult, SavedQuery } from '../../types/analytics';
 import type { ExportFormat } from '../../types/export';
 import { qualifiedName } from './components/schema-explorer-utils';
 import { SchemaExplorer } from './components/SchemaExplorer';
+import { describeQueryResult } from './query-result-summary';
 
 // ============================================================
 // Inline SQL Editor with schema-aware autocomplete
@@ -201,13 +202,17 @@ function AnalyticsSqlEditor({
 
 interface ResultTableProps {
   result: AnalyticsQueryResult;
+  /** 실행 번호 — 오류 패널의 key 로만 쓴다. 같은 오류로 다시 실행해도 alert 가 새로 붙어 다시 읽히게 한다(WD-1264). */
+  runSeq: number;
 }
 
 // WD-1075: SQL 입력(부모 상태)마다 큰 결과 표를 다시 그리지 않도록 memo — result 참조가 같으면 건너뛴다.
-const ResultTable = memo(function ResultTable({ result }: ResultTableProps) {
+const ResultTable = memo(function ResultTable({ result, runSeq }: ResultTableProps) {
   if (result.error) {
     return (
-      <div className="rounded-md border border-destructive/50 bg-destructive/10 p-4">
+      // role="alert": 오류 패널은 실행 뒤 새로 붙는 요소라 스크린리더가 포커스 이동 없이 바로 읽는다(WD-1264, WidgetErrorBox 와 같은 수준).
+      // key={runSeq}: 표 전체가 아니라 오류 패널만 실행마다 새로 붙인다 — 성공 결과 표는 다시 만들지 않는다.
+      <div key={runSeq} role="alert" className="rounded-md border border-destructive/50 bg-destructive/10 p-4">
         <p className="text-sm font-medium text-destructive">쿼리 오류</p>
         <p className="text-sm text-destructive/80 mt-1 font-mono whitespace-pre-wrap">
           {result.error}
@@ -624,6 +629,9 @@ export default function QueryEditorPage() {
   // 있다(WD-87). isPending 은 다시 그려져야 바뀌어 빠른 연타를 놓치므로 렌더와 무관한 ref 로 판정한다.
   const runningRef = useRef(false);
 
+  // 실행 횟수 — 안내 span 의 key 로 써서 같은 결과로 재실행해도 span 이 새로 만들어져 스크린리더가 다시 읽게 한다(WD-1264).
+  const [runSeq, setRunSeq] = useState(0);
+
   const handleExecute = useCallback(async () => {
     if (runningRef.current) return;
     if (!hasVisibleText(sql)) {
@@ -634,6 +642,7 @@ export default function QueryEditorPage() {
     try {
       const res = await executeQuery.mutateAsync({ sql, maxRows: 1000 });
       setResult(res);
+      setRunSeq((n) => n + 1);
       if (res.error) {
         toast.error('쿼리 실행 오류.');
       } else {
@@ -647,6 +656,7 @@ export default function QueryEditorPage() {
       const fallback = '쿼리 실행에 실패했습니다.';
       // 실패는 결과 영역에 오류 상태로 남긴다 — 토스트만 남으면 없어진 뒤 화면에 실패 흔적이 없다(WD-1189).
       setResult(executionFailureResult(error, fallback));
+      setRunSeq((n) => n + 1);
       handleApiError(error, fallback);
     } finally {
       runningRef.current = false;
@@ -1047,9 +1057,15 @@ export default function QueryEditorPage() {
             }}
           />
 
+          {/* 실행 결과 안내(WD-1264): live region 은 처음부터 DOM 에 있어야 변경이 읽히므로 결과 블록 밖에 늘 그린다.
+              오류 문장은 ResultTable 의 role="alert" 가 맡아 여기서는 비운다(describeQueryResult 가 ''). */}
+          <div role="status" className="sr-only">
+            {result && <span key={runSeq}>{describeQueryResult(result)}</span>}
+          </div>
+
           {/* Results */}
           {result && (
-            <div className="space-y-2">
+            <div role="region" aria-label="쿼리 결과" className="space-y-2">
               {/* 좁은 화면에서는 배지·버튼 묶음이 다음 줄로 내려간다(WD-326) — 한 줄에 몰면 「결과」가 「결/과」로 쪼개지고
                   「차트로 만들기」가 화면 밖으로 밀린다 */}
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1117,7 +1133,7 @@ export default function QueryEditorPage() {
                   </Button>
                 </div>
               </div>
-              <ResultTable result={result} />
+              <ResultTable result={result} runSeq={runSeq} />
             </div>
           )}
         </div>
