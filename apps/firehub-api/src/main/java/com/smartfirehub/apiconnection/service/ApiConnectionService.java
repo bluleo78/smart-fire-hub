@@ -879,22 +879,23 @@ public class ApiConnectionService {
     return raw;
   }
 
+  // 5곳 모두 field=baseUrl 로 던져 400 응답이 errors.baseUrl 을 싣는다(WD-1249) — 화면이 Base URL 칸 밑에 같은 문구를 보인다.
   private String validateAndNormalizeBaseUrl(String raw) {
     if (raw == null || raw.isBlank()) {
-      throw new ApiConnectionException("baseUrl은 필수입니다");
+      throw ApiConnectionException.baseUrl("baseUrl은 필수입니다");
     }
     try {
       URI uri = URI.create(raw);
       String scheme = uri.getScheme();
       if (scheme == null
           || (!scheme.equalsIgnoreCase("http") && !scheme.equalsIgnoreCase("https"))) {
-        throw new ApiConnectionException("baseUrl은 http 또는 https 스킴이어야 합니다");
+        throw ApiConnectionException.baseUrl("baseUrl은 http 또는 https 스킴이어야 합니다");
       }
       // 호스트는 UrlAuthority 로 읽는다(WD-676) — getHost() 는 밑줄 든 호스트(my_api.internal)에서 null 이라 거부했다.
       // 모호한 authority 는 여전히 호스트 없음으로 거부된다.
       String host = UrlAuthority.hostOrNull(uri);
       if (host == null || host.isBlank()) {
-        throw new ApiConnectionException("baseUrl에 호스트가 없습니다");
+        throw ApiConnectionException.baseUrl("baseUrl에 호스트가 없습니다");
       }
       // SSRF 방어: 사설 IP/예약 IP 차단 (DNS 해석 포함)
       ssrfProtectionService.validateUrl(raw);
@@ -902,10 +903,11 @@ public class ApiConnectionService {
     } catch (SsrfException e) {
       // SsrfProtectionService 문구가 이미 원인을 담은 한국어 안내다(WD-150, 「내부망 주소는 호출할 수 없습니다(루프백): …」) —
       // 예전 「SSRF 보호: 」 접두는 영어 원문을 감싸던 용도라 사용자에게는 뜻 모를 용어만 더해서 뺀다.
-      throw new ApiConnectionException(e.getMessage());
+      throw ApiConnectionException.baseUrl(e.getMessage());
     } catch (IllegalArgumentException e) {
       // URI 파서의 영어 원문(「Illegal character in authority at index …」)은 싣지 않고 고정 안내만 보낸다(WD-180).
-      throw new ApiConnectionException("baseUrl 형식이 올바르지 않습니다 — http(s)://호스트[:포트]/경로 형태로 입력하세요");
+      throw ApiConnectionException.baseUrl(
+          "baseUrl 형식이 올바르지 않습니다 — http(s)://호스트[:포트]/경로 형태로 입력하세요");
     }
   }
 
@@ -1050,8 +1052,8 @@ public class ApiConnectionService {
   }
 
   /**
-   * 이름 잠금을 잡는다(WD-1107·WD-1129·WD-1145). 잠금 키는 중복 검사가 같다고 보는 이름이면 반드시 같은 키가 되어야 한다. 중복 검사는
-   * 두 DB 모두 유니코드 공백을 ASCII 로 바꾼 뒤 {@code lower(trim)} 한다 — PG 는 SQL 로, Tibero 는 이름 목록을 읽어 Java 로(WD-1172).
+   * 이름 잠금을 잡는다(WD-1107·WD-1129·WD-1145). 잠금 키는 중복 검사가 같다고 보는 이름이면 반드시 같은 키가 되어야 한다. 중복 검사는 두 DB 모두
+   * 유니코드 공백을 ASCII 로 바꾼 뒤 {@code lower(trim)} 한다 — PG 는 SQL 로, Tibero 는 이름 목록을 읽어 Java 로(WD-1172).
    * 가드의 {@code ResourceNameGuard.normalize}(유니코드 공백→ASCII + strip + 소문자)는 그 규칙의 상위 집합이라 어느 DB 에서도
    * 안전하다. 그래서 이름을 그대로 넘긴다. create()·update() 가 같은 키를 쓰도록 잠금은 모두 이 메서드로 잡는다.
    */

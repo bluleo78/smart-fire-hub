@@ -34,6 +34,7 @@ import {
   focusFirstError,
   HEALTH_CHECK_PATH_HELP,
   healthCheckPathError,
+  serverFieldErrors,
   withoutKeys,
 } from '@/lib/api-connection-form';
 import { missingSecretMessage } from '@/lib/api-connection-secret';
@@ -78,6 +79,7 @@ import {
   useRefreshAllApiConnections,
 } from '../../hooks/queries/useApiConnections';
 import { useMyPermissions } from '../../hooks/queries/useMyPermissions';
+import { useCloseGeneration } from '../../hooks/useCloseGeneration';
 import { useListRetryFocus } from '../../hooks/useListRetryFocus';
 import { offlineListMessage, useOfflinePaused } from '../../hooks/useOnlineStatus';
 import type { CreateApiConnectionRequest } from '../../types/api-connection';
@@ -146,6 +148,9 @@ export default function ApiConnectionListPage() {
   const baseId = useId();
 
   const [dialogOpen, setDialogOpen] = useState(false);
+  // 요청 뒤 다이얼로그가 닫힌 적이 있는지(WD-1249 리뷰, 공용 훅 WD-819) — 요청 중에 닫으면 resetForm 이 이미 돌아, 칸 오류를 달면
+  // 닫힌 폼에 묻혀 실패가 보이지 않고 다시 연 빈 칸에 옛 오류가 남는다. 그때는 토스트로 알린다.
+  const closeGen = useCloseGeneration(dialogOpen);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [authType, setAuthType] = useState<ApiConnectionAuthType>('API_KEY');
@@ -261,6 +266,20 @@ export default function ApiConnectionListPage() {
   };
 
   /**
+   * 서버가 칸을 지목한 400(예: Base URL 거절)이면 그 칸에 인라인 오류를 달고 포커스를 옮긴다(WD-1249).
+   * 만들기·테스트가 같은 방식으로 쓴다. 처리했으면 true — 호출부는 토스트를 건너뛴다(같은 문구가 두 번 보이지 않게).
+   * 칸 오류는 그 칸을 고치면 기존 입력 핸들러가 지운다. 요청 뒤 다이얼로그가 닫힌 적이 있으면(다시 열었어도) false(토스트로 알림).
+   */
+  const showServerFieldErrors = (error: unknown, request: { isStale: () => boolean }): boolean => {
+    if (request.isStale()) return false;
+    const fieldErrs = serverFieldErrors(error, CREATE_FIELD_ORDER);
+    if (!fieldErrs) return false;
+    setErrors((prev) => ({ ...prev, ...fieldErrs }));
+    focusFirstError(CREATE_FIELD_ORDER, fieldErrs, fieldId);
+    return true;
+  };
+
+  /**
    * (#90) 입력값으로 dry-run 헬스체크 호출. 저장 없이 인라인 결과 표시.
    * 주소·경로 검증은 handleCreate와 같은 규칙을 쓴다. 헤더·파라미터 이름은 비어 있어도 서버가 기본값·사유로 안내하므로 막지 않는다.
    *
@@ -272,7 +291,7 @@ export default function ApiConnectionListPage() {
    * WD-666: 칸 검증 실패는 만들기와 같은 방식(칸마다 인라인 오류 + 첫 오류 칸 포커스)으로 알린다 — 예전엔 테스트만 토스트로 알려
    * 한 대화상자에 두 방식이 섞였다. 테스트를 누를 때마다 지난 인라인 오류(앞선 만들기·테스트의 것)를 지우고, 테스트에 필요한 칸만 다시 단다
    * (연결 이름·헤더 이름은 테스트에 없어도 되므로 오류를 달지 않는다). 테스트 결과(성공·실패)는 예전처럼 대화상자 안 결과 상자로,
-   * 서버 호출 실패는 토스트로 알린다.
+   * 서버 호출 실패는 토스트로 알리되, 서버가 Base URL 등 칸을 지목한 400(errors)은 만들기처럼 칸 오류·포커스로 보인다(WD-1249).
    *
    * WD-1007: 연결 이름은 비어 있으면 'dry-run' 으로 보내 막지 않지만, 입력했는데 서버 한도(100자)를 넘으면 만들기와 같은
    * 인라인 오류·포커스로 막는다(그대로 보내면 서버 400 토스트만 떴다). 빈 이름은 길이 오류가 아니므로 통과시킨다.
@@ -298,6 +317,7 @@ export default function ApiConnectionListPage() {
 
     setTesting(true);
     setTestResult(null);
+    const request = closeGen.capture();
     try {
       const response = await apiConnectionsApi.testPayload({
         // 빈 이름은 'dry-run' 으로 — 그대로 보내면 서버 HAS_TEXT 400(WD-1114)
@@ -310,6 +330,7 @@ export default function ApiConnectionListPage() {
       });
       setTestResult(response.data);
     } catch (error) {
+      if (showServerFieldErrors(error, request)) return;
       handleApiError(error, '연결 테스트에 실패했습니다.');
     } finally {
       setTesting(false);
@@ -319,7 +340,8 @@ export default function ApiConnectionListPage() {
   /**
    * 새 연결 만들기. (WD-561) 모든 칸을 한꺼번에 검사해 틀린 칸마다 인라인 오류를 달고,
    * 하나라도 있으면 저장하지 않고 화면 순서상 첫 오류 칸으로 포커스를 옮긴다.
-   * 서버 오류(중복 이름 등)는 그대로 토스트로 알린다.
+   * 서버가 칸을 지목한 400(Base URL 거절 등, errors)은 그 칸의 인라인 오류·포커스로 보이고(WD-1249),
+   * 그 밖의 서버 오류(중복 이름 등)는 그대로 토스트로 알린다.
    */
   const handleCreate = async () => {
     // 칸 규칙·문구는 상세 편집과 같은 공용 도우미(api-connection-form)로 한다(WD-666) — 비었으면 빈 값 안내,
@@ -355,12 +377,14 @@ export default function ApiConnectionListPage() {
       healthCheckPath: healthCheckPath.trim() || undefined,
     };
 
+    const request = closeGen.capture();
     try {
       await createMutation.mutateAsync(data);
       toast.success('API 연결이 생성되었습니다.');
       setDialogOpen(false);
       resetForm();
     } catch (error) {
+      if (showServerFieldErrors(error, request)) return;
       handleApiError(error, 'API 연결 생성에 실패했습니다.');
     }
   };

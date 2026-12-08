@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.jooq.impl.DSL.*;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
@@ -17,6 +18,7 @@ import com.smartfirehub.apiconnection.exception.ApiConnectionNameAlreadyExistsEx
 import com.smartfirehub.apiconnection.exception.ApiConnectionNotFoundException;
 import com.smartfirehub.apiconnection.repository.ApiConnectionRepository;
 import com.smartfirehub.global.exception.CryptoException;
+import com.smartfirehub.pipeline.service.executor.SsrfException;
 import com.smartfirehub.pipeline.service.executor.SsrfProtectionService;
 import com.smartfirehub.support.IntegrationTestBase;
 import java.util.ArrayList;
@@ -418,6 +420,48 @@ class ApiConnectionServiceTest extends IntegrationTestBase {
 
     assertThatThrownBy(() -> apiConnectionService.create(req, testUserId))
         .isInstanceOf(ApiConnectionException.class);
+  }
+
+  @Test
+  void create_invalidBaseUrlScheme_carriesBaseUrlField() {
+    // Base URL 거절은 화면이 칸 밑에 보일 수 있도록 field=baseUrl 을 싣는다(WD-1249)
+    CreateApiConnectionRequest req =
+        new CreateApiConnectionRequest(
+            "FTP Field",
+            null,
+            "API_KEY",
+            Map.of("placement", "header", "headerName", "X-Key", "apiKey", "secret"),
+            "ftp://x",
+            null);
+
+    assertThatThrownBy(() -> apiConnectionService.create(req, testUserId))
+        .isInstanceOfSatisfying(
+            ApiConnectionException.class,
+            e -> assertThat(e.getField()).isEqualTo(ApiConnectionException.FIELD_BASE_URL));
+  }
+
+  @Test
+  void create_loopbackBaseUrl_carriesBaseUrlFieldAndSameMessage() {
+    // 내부망 거절도 field=baseUrl, 문구는 그대로(WD-1249) — SSRF 서비스는 mock 이라 실제 문구로 거절하게 한다
+    doThrow(new SsrfException("내부망 주소는 호출할 수 없습니다(루프백): 127.0.0.1"))
+        .when(ssrfProtectionService)
+        .validateUrl("http://127.0.0.1:6030");
+    CreateApiConnectionRequest req =
+        new CreateApiConnectionRequest(
+            "Loopback Field",
+            null,
+            "API_KEY",
+            Map.of("placement", "header", "headerName", "X-Key", "apiKey", "secret"),
+            "http://127.0.0.1:6030",
+            null);
+
+    assertThatThrownBy(() -> apiConnectionService.create(req, testUserId))
+        .isInstanceOfSatisfying(
+            ApiConnectionException.class,
+            e -> {
+              assertThat(e.getField()).isEqualTo("baseUrl");
+              assertThat(e.getMessage()).contains("내부망 주소는 호출할 수 없습니다(루프백)");
+            });
   }
 
   @Test
