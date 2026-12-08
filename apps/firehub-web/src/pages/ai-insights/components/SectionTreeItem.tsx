@@ -1,7 +1,6 @@
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { ChevronDown, ChevronRight, GripVertical, Plus,Trash2 } from 'lucide-react';
-import { type KeyboardEventHandler, useCallback } from 'react';
 
 import type { SectionType,TemplateSection } from '@/api/proactive';
 import { Badge } from '@/components/ui/badge';
@@ -72,27 +71,29 @@ function SectionTreeRow({
   const transition = sortable?.transition;
   const isDragging = sortable?.isDragging ?? false;
 
-  // 키보드 끌기(WD-1258): KeyboardSensor 는 keydown 의 target 이 activator 와 같을 때만 시작한다.
-  // 그런데 실제로 포커스되는 곳은 attributes(tabindex=0, role=button)를 가진 행이라 손잡이 SPAN 의
-  // onKeyDown 은 영원히 호출되지 않는다. 그래서 키보드 핸들러만 행에 두고(행을 activator 로 등록),
-  // 포인터 핸들러는 기존처럼 손잡이에 둔다. 행 안 버튼의 keydown 은 target 이 달라 센서가 무시한다.
-  const { onKeyDown, ...pointerListeners } = listeners ?? {};
-  // dnd-kit 의 리스너 맵은 값이 Function 으로 느슨하게 타입돼 있어 키보드 핸들러 타입으로 좁힌다
-  const onRowKeyDown = onKeyDown as KeyboardEventHandler<HTMLDivElement> | undefined;
-
-  // 행 DOM 을 끌기 노드·activator 로 함께 등록하는 ref — 렌더마다 새 함수면 React 가 null → node 로 갈아 끼워
-  // dnd-kit 이 매번 다시 측정하므로 useCallback 으로 고정한다(dnd-kit 의 ref 함수는 둘 다 안정적이다)
-  const setRowRef = useCallback(
-    (node: HTMLDivElement | null) => {
-      setNodeRef?.(node);
-      setActivatorNodeRef?.(node);
-    },
-    [setNodeRef, setActivatorNodeRef],
-  );
-
   const def = getSectionTypeDef(section.type);
   const isStatic = section.static || section.type === 'divider';
   const isGroup = section.type === 'group';
+  // 보조기기에 알릴 섹션 이름 — 라벨이 비면 「 순서 바꾸기」처럼 대상 없는 이름이 되므로 종류 이름으로 대신한다
+  const accessibleName = section.label || def?.label || section.type;
+
+  // WD-1260: 행은 끌기 activator 가 아니라 단순한 선택 대상이라 dnd-kit attributes 대신 role·tabIndex 를 직접 둔다.
+  // 오버레이 사본은 표시 전용이라 상호작용 속성을 한곳에서 모두 뺀다.
+  // aria-pressed 로 선택 상태를 알리고, 행 자신이 포커스일 때만(target===currentTarget) Enter·Space 로 고른다 —
+  // 안쪽 손잡이·접기·추가·삭제 버튼의 키는 그 버튼 몫이다. Space 의 기본 동작(페이지 스크롤)은 막는다.
+  const rowInteraction = isDragOverlay
+    ? {}
+    : {
+        role: 'button',
+        tabIndex: 0,
+        'aria-pressed': isSelected,
+        onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => {
+          if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) {
+            e.preventDefault();
+            onSelect();
+          }
+        },
+      };
 
   const style = {
     transform: CSS.Transform.toString(transform),
@@ -102,8 +103,7 @@ function SectionTreeRow({
 
   return (
     <div
-      ref={setRowRef}
-      onKeyDown={onRowKeyDown}
+      ref={setNodeRef}
       style={style}
       className={cn(
         'flex items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors group relative cursor-pointer',
@@ -117,20 +117,34 @@ function SectionTreeRow({
       )}
       onClick={onSelect}
       data-testid="section-tree-item"
-      {...attributes}
+      {...rowInteraction}
     >
-      {/* 끌기 손잡이 — 마우스를 올리거나 키보드 포커스가 오면 보인다(WD-412) */}
-      <span
-        className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-grab active:cursor-grabbing"
+      {/* WD-1260: 끌기 손잡이 — 진짜 <button> 이라 포커스·이름·Enter/Space 가 정상 동작한다.
+          dnd-kit 의 activator·attributes·포인터/키보드 리스너를 모두 여기에 두어, KeyboardSensor 가
+          target===activator 일 때 시작하는 규칙을 행 우회 없이 지킨다. 놓은 뒤 dnd-kit 이 포커스를
+          activator(손잡이)로 돌려준다. 평소엔 숨기고 hover·포커스 때 보인다(WD-412). */}
+      <button
+        type="button"
+        ref={setActivatorNodeRef}
+        {...attributes}
+        {...listeners}
+        // 오버레이 사본은 끌기 연결이 없고 보조기기에도 숨긴다(진짜 행의 손잡이만 이름으로 잡힌다)
+        {...(isDragOverlay ? { tabIndex: -1, 'aria-hidden': true } : { 'aria-label': `${accessibleName} 순서 바꾸기` })}
+        // 손잡이 클릭이 행 고르기(onSelect)로 번지지 않게 한다
+        onClick={(e) => e.stopPropagation()}
+        className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-grab active:cursor-grabbing bg-transparent p-0 border-0"
         data-testid="section-tree-handle"
-        {...pointerListeners}
       >
         <GripVertical className="h-4 w-4 text-muted-foreground" />
-      </span>
+      </button>
 
       {/* Group collapse toggle */}
       {isGroup && (
         <button
+          type="button"
+          // WD-1260: 이름 없는 아이콘 버튼이라 「버튼」으로만 읽혔다 — 펼침 상태와 함께 이름으로 알린다
+          aria-label={`${accessibleName} ${isCollapsed ? '펼치기' : '접기'}`}
+          aria-expanded={!isCollapsed}
           onClick={(e) => {
             e.stopPropagation();
             onToggleCollapse();
@@ -205,7 +219,7 @@ function SectionTreeRow({
         variant="ghost"
         size="icon-sm"
         className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-        aria-label={`${section.label} 섹션 삭제`}
+        aria-label={`${accessibleName} 섹션 삭제`}
         data-testid="section-delete"
         onClick={(e) => {
           e.stopPropagation();

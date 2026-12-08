@@ -95,7 +95,8 @@ test.describe('useSectionTree — divider / 중첩 섹션 추가', () => {
     // 그룹 행의 + 버튼 클릭 → Text 자식 추가
     const groupRow = page.getByText('메인 그룹').first()
       .locator('xpath=ancestor::div[contains(@class,"group")]').first();
-    await groupRow.getByRole('button').nth(1).click({ force: true });
+    // WD-1260: 행 안 버튼 순서(손잡이·접기·추가·삭제)에 기대지 않고 이름으로 찾는다
+    await groupRow.getByRole('button', { name: '하위 섹션 추가' }).click({ force: true });
     await page.getByRole('menuitem', { name: /Text/ }).click();
 
     // 3개로 증가 (그룹 + 자식1 + 자식2)
@@ -214,7 +215,7 @@ test.describe('useSectionTree — divider / 중첩 섹션 추가', () => {
     // 그룹 A만 접기
     const groupARow = page.getByText('그룹 A').first()
       .locator('xpath=ancestor::div[contains(@class,"group")]').first();
-    await groupARow.getByRole('button').first().click({ force: true });
+    await groupARow.getByRole('button', { name: / (접기|펼치기)$/ }).click({ force: true });
 
     // 그룹A 자식 사라짐, 그룹B 자식은 유지
     await expect(page.getByText('그룹A 자식', { exact: true })).toHaveCount(0);
@@ -223,7 +224,7 @@ test.describe('useSectionTree — divider / 중첩 섹션 추가', () => {
     await expect(page.getByText('3개', { exact: true }).first()).toBeVisible();
 
     // 그룹 A 다시 펼치기
-    await groupARow.getByRole('button').first().click({ force: true });
+    await groupARow.getByRole('button', { name: / (접기|펼치기)$/ }).click({ force: true });
     await expect(page.getByText('4개', { exact: true }).first()).toBeVisible();
     await expect(page.getByText('그룹A 자식').first()).toBeVisible();
   });
@@ -296,6 +297,22 @@ test.describe('섹션 트리 — 포인터 드래그 순서 변경 (WD-1257)', (
     await dragItem(page, 1, 0);
 
     await expect.poll(() => readOrder(page)).toEqual(['둘째', '첫째']);
+  });
+
+  test('ST-DND-08: 손잡이 클릭만으로는 고른 섹션이 바뀌지 않는다 (WD-1260)', async ({ authenticatedPage: page }) => {
+    await openEditor(page, ['첫 섹션', '둘째 섹션']);
+    const items = page.getByTestId('section-tree-item');
+
+    // 첫 섹션 행을 눌러 고른다
+    await items.nth(0).click();
+    await expect(page.locator('input[value="첫 섹션"]').first()).toBeVisible();
+
+    // 둘째 섹션 손잡이만 눌러도 고르기로 번지지 않는다
+    await items.nth(1).hover();
+    await items.nth(1).getByTestId('section-tree-handle').click();
+
+    await expect(page.locator('input[value="첫 섹션"]').first()).toBeVisible();
+    await expect(page.locator('input[value="둘째 섹션"]')).toHaveCount(0);
   });
 });
 
