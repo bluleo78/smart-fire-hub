@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight, MoreHorizontal, Plus, Search, Table2, X } from 'lucide-react';
-import { type KeyboardEvent, memo, useMemo, useRef, useState } from 'react';
+import { type KeyboardEvent, memo, useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
 
 import { PendingButton } from '../../../components/PendingButton';
 import {
@@ -36,6 +36,188 @@ interface SchemaExplorerProps {
   isFetching?: boolean;
 }
 
+/**
+ * 검색으로 컬럼이 걸린 테이블을 자동으로 펼치는 최대 개수(WD-1284).
+ *
+ * 왜: 데이터셋이 120개처럼 많을 때 검색 글자 하나(예: 「p」)에 거의 모든 테이블이 걸리면, 걸린 테이블을 전부 펼치느라
+ * 컬럼 수백~수천 줄이 한 번에 그려져 첫 글자에서 화면이 멈췄다. 앞의 10개까지만 자동으로 펼치고, 나머지는
+ * 사용자가 눌러 펼친다(직접 펼친 테이블은 expandedTables 에 남는다).
+ */
+const MAX_AUTO_EXPAND = 10;
+
+/** 테이블 목록(SchemaTableList)이 받는 props — 검색 입력 중에는 값이 바뀌지 않아야 memo 가 유지된다 */
+interface SchemaTableListProps {
+  /** 검색으로 걸러진 테이블(지연된 검색어 기준) */
+  tables: SchemaTable[];
+  /** 사용자가 직접 펼친 테이블 */
+  expandedTables: Set<string>;
+  /** 검색으로 자동 펼쳐진 테이블(앞의 MAX_AUTO_EXPAND 개) */
+  searchExpandedTables: Set<string>;
+  /** Tab 정지가 되는 활성 테이블 */
+  currentActive: string | null;
+  /** 테넌트 방언·스키마 — 삽입 텍스트(테이블·컬럼 참조)를 방언에 맞춘다 */
+  dialectInfo: { dialect?: SchemaInfo['dialect']; schema?: string };
+  onInsertAtCursor: (text: string) => void;
+  /** 테이블 이름 버튼 ref 등록·해제 — 방향키 이동이 포커스를 옮길 때 쓴다 */
+  registerToggleRef: (tableName: string, el: HTMLButtonElement | null) => void;
+  /** 테이블 이름 버튼 클릭 — 활성 줄로 삼고 펼침을 바꾼다 */
+  onToggle: (tableName: string) => void;
+  /** 테이블 이름 버튼에 포커스가 들어옴 — 활성 줄로 삼는다 */
+  onActivate: (tableName: string) => void;
+  onKeyDown: (e: KeyboardEvent<HTMLButtonElement>, index: number) => void;
+}
+
+/**
+ * 테이블 목록(role="group") — 검색 입력칸과 분리한 memo 자식(WD-1284).
+ *
+ * 왜: 이 목록을 SchemaExplorer 본문에 그대로 그리면, 글자를 칠 때마다(searchQuery 가 바뀔 때마다) 부모가 긴급 우선순위로
+ * 다시 그려지며 테이블 120개 줄이 같이 다시 그려져 입력이 막힌다. useDeferredValue 는 filteredTables 계산만 뒤로 미룰 뿐
+ * 부모가 다시 그려질 때 이 JSX 까지 건너뛰어 주지 않는다. 그래서 목록을 memo 자식으로 빼고, props(지연된 검색 결과·
+ * 안정된 핸들러)가 그대로면 입력 키 입력 렌더에서 목록을 건너뛰게 한다. 지연된 값이 바뀔 때만 목록이 낮은 우선순위로 다시 그려진다.
+ */
+const SchemaTableList = memo(function SchemaTableList({
+  tables,
+  expandedTables,
+  searchExpandedTables,
+  currentActive,
+  dialectInfo,
+  onInsertAtCursor,
+  registerToggleRef,
+  onToggle,
+  onActivate,
+  onKeyDown,
+}: SchemaTableListProps) {
+  return (
+    <div role="group" aria-label="테이블 목록 — 위·아래 방향키로 테이블을 옮깁니다">
+      {tables.map((table, index) => {
+        const tableExpanded =
+          expandedTables.has(table.tableName) || searchExpandedTables.has(table.tableName);
+        // 활성 줄만 Tab 순서에 남긴다(나머지는 방향키로 닿는다)
+        const tabIndex = table.tableName === currentActive ? 0 : -1;
+        return (
+          <div key={table.tableName}>
+            <div className="group flex items-center gap-1.5 px-3 text-xs hover:bg-muted/50 transition-colors">
+              <button
+                type="button"
+                ref={(el) => registerToggleRef(table.tableName, el)}
+                tabIndex={tabIndex}
+                aria-expanded={tableExpanded}
+                className="flex h-8 min-w-0 flex-1 items-center gap-1.5 text-left"
+                onClick={() => onToggle(table.tableName)}
+                onFocus={() => onActivate(table.tableName)}
+                onKeyDown={(e) => onKeyDown(e, index)}
+              >
+                {tableExpanded ? (
+                  <ChevronDown className="h-3 w-3 shrink-0 text-muted-foreground" />
+                ) : (
+                  <ChevronRight className="h-3 w-3 shrink-0 text-muted-foreground" />
+                )}
+                <Table2 className="h-3 w-3 shrink-0 text-info" />
+                <span className="truncate font-medium" title={table.tableName}>
+                  {table.tableName}
+                </span>
+              </button>
+
+              {!tableExpanded && (
+                <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
+                  {table.columns.length}
+                </span>
+              )}
+
+              {/* 버튼 클릭 타깃을 32×32 로 키운다(WD-1211). 행에는 위·아래 패딩이 없어 행 높이 = 버튼 높이 32px 이므로
+                  버튼이 자기 행 밖으로 넘치지 않고 이웃 행의 (보이지 않는) 버튼과 겹치지 않는다. 테이블 이름 버튼도 h-8 로 행 전체가 눌린다. */}
+              <div className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                <button
+                  type="button"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                  onClick={() => onInsertAtCursor(tableReference(table, dialectInfo))}
+                  tabIndex={tabIndex}
+                  title="테이블명 삽입"
+                  aria-label={`${table.tableName} 테이블명 삽입`}
+                >
+                  <Plus className="h-3 w-3" />
+                </button>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <button
+                      type="button"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                      tabIndex={tabIndex}
+                      title="빠른 쿼리"
+                      aria-label={`${table.tableName} 빠른 쿼리`}
+                    >
+                      <MoreHorizontal className="h-3 w-3" />
+                    </button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent
+                    align="start"
+                    side="right"
+                    sideOffset={4}
+                    className="w-56"
+                  >
+                    {generateSnippets(table, dialectInfo).map((snippet) => (
+                      <DropdownMenuItem
+                        key={snippet.label}
+                        onClick={() => onInsertAtCursor(snippet.sql)}
+                      >
+                        <span className="font-mono text-xs">{snippet.label}</span>
+                      </DropdownMenuItem>
+                    ))}
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      onClick={() => onInsertAtCursor(tableReference(table, dialectInfo))}
+                    >
+                      테이블명 삽입
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+            </div>
+
+            {tableExpanded && (
+              <div className="pl-7">
+                {table.columns.map((column) => {
+                  const badge = getTypeBadge(column.dataType);
+                  return (
+                    <div
+                      key={column.columnName}
+                      className="group/col flex items-center gap-1.5 px-3 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted/30 hover:text-foreground"
+                    >
+                      <span
+                        className={cn(
+                          'inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[10px] font-bold leading-none',
+                          badge.color
+                        )}
+                        title={column.dataType}
+                      >
+                        {badge.letter}
+                      </span>
+                      <span className="flex-1 truncate" title={column.columnName}>
+                        {column.displayName || column.columnName}
+                      </span>
+                      <span className="shrink-0 text-[11px] text-muted-foreground">
+                        {column.dataType}
+                      </span>
+                      <button
+                        type="button"
+                        className="shrink-0 rounded p-0.5 text-muted-foreground opacity-0 transition-all hover:bg-muted hover:text-foreground group-hover/col:opacity-100 focus-visible:opacity-100"
+                        onClick={() => onInsertAtCursor(columnReference(column.columnName, dialectInfo.dialect))}
+                        title="컬럼명 삽입"
+                      >
+                        <Plus className="h-3 w-3" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+});
+
 // WD-1075: 부모(쿼리 편집기)가 SQL 입력마다 다시 그려져도 props 가 같으면 테이블 목록을 건너뛴다.
 export const SchemaExplorer = memo(function SchemaExplorer({
   tables,
@@ -51,16 +233,24 @@ export const SchemaExplorer = memo(function SchemaExplorer({
   const [searchQuery, setSearchQuery] = useState('');
   // 「검색어 지우기」 뒤 초점을 돌려줄 검색 입력 (WD-1276) — X 버튼은 값이 비면 사라져 초점이 body 로 떨어지기 때문
   const searchInputRef = useRef<HTMLInputElement>(null);
+  // WD-1284: 입력칸(value·X 버튼)은 searchQuery 로 즉시 반응하고, 목록 필터링(filteredTables)·자동 펼침 계산은
+  // 지연된 값(deferredQuery)으로 한다 — 이 두 값은 입력 렌더에서는 이전 결과(같은 참조)로 남는다.
+  // 왜: 테이블 목록은 memo 자식(SchemaTableList)이라, props 가 그대로인 입력 렌더에서는 120개 줄을 다시 그리지 않고
+  // 건너뛴다. 지연된 값이 따라잡을 때만 목록이 낮은 우선순위로 다시 그려진다. (useDeferredValue 만으로는 부모가 그릴 때
+  // 인라인 JSX 가 같이 그려지므로 입력이 막히는 것을 못 막는다 — memo 자식이 있어야 효과가 난다.)
+  const deferredQuery = useDeferredValue(searchQuery);
   // 마지막 조회 오류 — 데이터 없이 재조회하는 동안에도 오류 UI 를 유지하는 데 쓴다(WD-912)
   const [lastError, setLastError] = useState<unknown>(null);
   const [expandedTables, setExpandedTables] = useState<Set<string>>(new Set());
 
   const searchExpandedTables = useMemo(() => {
-    if (!searchQuery.trim()) return new Set<string>();
-    const q = searchQuery.toLowerCase();
+    if (!deferredQuery.trim()) return new Set<string>();
+    const q = deferredQuery.toLowerCase();
     const autoExpand = new Set<string>();
 
     for (const table of tables) {
+      // 상한에 닿으면 더 찾지 않고 멈춘다 — 나머지 테이블은 접힌 채 보인다(DOM 폭증 방지)
+      if (autoExpand.size >= MAX_AUTO_EXPAND) break;
       const hasColumnMatch = table.columns.some(
         (column) =>
           column.columnName.toLowerCase().includes(q)
@@ -72,11 +262,11 @@ export const SchemaExplorer = memo(function SchemaExplorer({
     }
 
     return autoExpand;
-  }, [tables, searchQuery]);
+  }, [tables, deferredQuery]);
 
   const filteredTables = useMemo(() => {
-    if (!searchQuery.trim()) return tables;
-    const q = searchQuery.toLowerCase();
+    if (!deferredQuery.trim()) return tables;
+    const q = deferredQuery.toLowerCase();
 
     return tables
       .map((table) => {
@@ -93,22 +283,7 @@ export const SchemaExplorer = memo(function SchemaExplorer({
         return null;
       })
       .filter(Boolean) as SchemaTable[];
-  }, [tables, searchQuery]);
-
-  const toggleTable = (tableName: string) => {
-    setExpandedTables((prev) => {
-      const next = new Set(prev);
-      if (next.has(tableName)) {
-        next.delete(tableName);
-      } else {
-        next.add(tableName);
-      }
-      return next;
-    });
-  };
-
-  const isExpanded = (tableName: string) =>
-    expandedTables.has(tableName) || searchExpandedTables.has(tableName);
+  }, [tables, deferredQuery]);
 
   /**
    * 테이블 목록 키보드 이동 — 목록 전체를 Tab 정지 하나로 묶는다(roving tabindex, WD-526).
@@ -126,25 +301,43 @@ export const SchemaExplorer = memo(function SchemaExplorer({
       ? activeTable
       : (filteredTables[0]?.tableName ?? null);
 
-  const moveFocus = (index: number) => {
-    const target = filteredTables[index];
-    if (!target) return;
-    setActiveTable(target.tableName);
-    toggleRefs.current.get(target.tableName)?.focus();
-  };
+  // 아래 핸들러는 memo 자식(SchemaTableList)에 넘기므로 useCallback 으로 참조를 고정한다 — 그래야 입력 렌더에서 목록을 건너뛴다.
+  // 테이블 이름 버튼 ref 등록·해제(방향키 이동이 포커스를 옮길 때 쓴다)
+  const registerToggleRef = useCallback((tableName: string, el: HTMLButtonElement | null) => {
+    if (el) toggleRefs.current.set(tableName, el);
+    else toggleRefs.current.delete(tableName);
+  }, []);
 
-  const handleTableKeyDown = (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
-    const last = filteredTables.length - 1;
-    const next =
-      e.key === 'ArrowDown' ? Math.min(index + 1, last)
-      : e.key === 'ArrowUp' ? Math.max(index - 1, 0)
-      : e.key === 'Home' ? 0
-      : e.key === 'End' ? last
-      : null;
-    if (next === null) return;
-    e.preventDefault();
-    moveFocus(next);
-  };
+  // 테이블 이름 클릭: 그 줄을 활성 줄로 삼고 펼침을 뒤집는다
+  const handleToggle = useCallback((tableName: string) => {
+    setActiveTable(tableName);
+    setExpandedTables((prev) => {
+      // 이미 펼쳐져 있으면 접고(delete 성공), 아니면 펼친다
+      const next = new Set(prev);
+      if (!next.delete(tableName)) next.add(tableName);
+      return next;
+    });
+  }, []);
+
+  // 방향키·Home·End 로 걸러진 목록 안에서 포커스를 옮긴다 — 목록(filteredTables)이 바뀔 때만 새로 만든다
+  const handleTableKeyDown = useCallback(
+    (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
+      const last = filteredTables.length - 1;
+      const next =
+        e.key === 'ArrowDown' ? Math.min(index + 1, last)
+        : e.key === 'ArrowUp' ? Math.max(index - 1, 0)
+        : e.key === 'Home' ? 0
+        : e.key === 'End' ? last
+        : null;
+      if (next === null) return;
+      e.preventDefault();
+      const target = filteredTables[next];
+      if (!target) return;
+      setActiveTable(target.tableName);
+      toggleRefs.current.get(target.tableName)?.focus();
+    },
+    [filteredTables],
+  );
 
   // WD-912: 목록이 비었을 때 오류 / 로딩 / 빈 상태를 구분한다 — 예전에는 무조건 「불러오는 중」이라 0건 응답과
   // 조회 실패도 영원히 로딩처럼 보였다. 데이터가 있으면(재조회 실패 포함) 아래 목록을 그대로 유지한다.
@@ -238,138 +431,18 @@ export const SchemaExplorer = memo(function SchemaExplorer({
           일치하는 테이블이 없습니다
         </div>
       ) : (
-        <div role="group" aria-label="테이블 목록 — 위·아래 방향키로 테이블을 옮깁니다">
-        {filteredTables.map((table, index) => {
-          const tableExpanded = isExpanded(table.tableName);
-          // 활성 줄만 Tab 순서에 남긴다(나머지는 방향키로 닿는다)
-          const tabIndex = table.tableName === currentActive ? 0 : -1;
-          return (
-            <div key={table.tableName}>
-              <div className="group flex items-center gap-1.5 px-3 text-xs hover:bg-muted/50 transition-colors">
-                <button
-                  type="button"
-                  ref={(el) => {
-                    if (el) toggleRefs.current.set(table.tableName, el);
-                    else toggleRefs.current.delete(table.tableName);
-                  }}
-                  tabIndex={tabIndex}
-                  aria-expanded={tableExpanded}
-                  className="flex h-8 min-w-0 flex-1 items-center gap-1.5 text-left"
-                  onClick={() => {
-                    setActiveTable(table.tableName);
-                    toggleTable(table.tableName);
-                  }}
-                  onFocus={() => setActiveTable(table.tableName)}
-                  onKeyDown={(e) => handleTableKeyDown(e, index)}
-                >
-                  {tableExpanded ? (
-                    <ChevronDown className="h-3 w-3 shrink-0 text-muted-foreground" />
-                  ) : (
-                    <ChevronRight className="h-3 w-3 shrink-0 text-muted-foreground" />
-                  )}
-                  <Table2 className="h-3 w-3 shrink-0 text-info" />
-                  <span className="truncate font-medium" title={table.tableName}>
-                    {table.tableName}
-                  </span>
-                </button>
-
-                {!tableExpanded && (
-                  <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
-                    {table.columns.length}
-                  </span>
-                )}
-
-                {/* 버튼 클릭 타깃을 32×32 로 키운다(WD-1211). 행에는 위·아래 패딩이 없어 행 높이 = 버튼 높이 32px 이므로
-                    버튼이 자기 행 밖으로 넘치지 않고 이웃 행의 (보이지 않는) 버튼과 겹치지 않는다. 테이블 이름 버튼도 h-8 로 행 전체가 눌린다. */}
-                <div className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-                  <button
-                    type="button"
-                    className="inline-flex h-8 w-8 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                    onClick={() => onInsertAtCursor(tableReference(table, dialectInfo))}
-                    tabIndex={tabIndex}
-                    title="테이블명 삽입"
-                    aria-label={`${table.tableName} 테이블명 삽입`}
-                  >
-                    <Plus className="h-3 w-3" />
-                  </button>
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <button
-                        type="button"
-                        className="inline-flex h-8 w-8 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                        tabIndex={tabIndex}
-                        title="빠른 쿼리"
-                        aria-label={`${table.tableName} 빠른 쿼리`}
-                      >
-                        <MoreHorizontal className="h-3 w-3" />
-                      </button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent
-                      align="start"
-                      side="right"
-                      sideOffset={4}
-                      className="w-56"
-                    >
-                      {generateSnippets(table, dialectInfo).map((snippet) => (
-                        <DropdownMenuItem
-                          key={snippet.label}
-                          onClick={() => onInsertAtCursor(snippet.sql)}
-                        >
-                          <span className="font-mono text-xs">{snippet.label}</span>
-                        </DropdownMenuItem>
-                      ))}
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem
-                        onClick={() => onInsertAtCursor(tableReference(table, dialectInfo))}
-                      >
-                        테이블명 삽입
-                      </DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </div>
-              </div>
-
-              {tableExpanded && (
-                <div className="pl-7">
-                  {table.columns.map((column) => {
-                    const badge = getTypeBadge(column.dataType);
-                    return (
-                      <div
-                        key={column.columnName}
-                        className="group/col flex items-center gap-1.5 px-3 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted/30 hover:text-foreground"
-                      >
-                        <span
-                          className={cn(
-                            'inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[10px] font-bold leading-none',
-                            badge.color
-                          )}
-                          title={column.dataType}
-                        >
-                          {badge.letter}
-                        </span>
-                        <span className="flex-1 truncate" title={column.columnName}>
-                          {column.displayName || column.columnName}
-                        </span>
-                        <span className="shrink-0 text-[11px] text-muted-foreground">
-                          {column.dataType}
-                        </span>
-                        <button
-                          type="button"
-                          className="shrink-0 rounded p-0.5 text-muted-foreground opacity-0 transition-all hover:bg-muted hover:text-foreground group-hover/col:opacity-100 focus-visible:opacity-100"
-                          onClick={() => onInsertAtCursor(columnReference(column.columnName, dialect))}
-                          title="컬럼명 삽입"
-                        >
-                          <Plus className="h-3 w-3" />
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          );
-        })}
-        </div>
+        <SchemaTableList
+          tables={filteredTables}
+          expandedTables={expandedTables}
+          searchExpandedTables={searchExpandedTables}
+          currentActive={currentActive}
+          dialectInfo={dialectInfo}
+          onInsertAtCursor={onInsertAtCursor}
+          registerToggleRef={registerToggleRef}
+          onToggle={handleToggle}
+          onActivate={setActiveTable}
+          onKeyDown={handleTableKeyDown}
+        />
       )}
     </div>
   );
