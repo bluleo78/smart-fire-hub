@@ -1,6 +1,6 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import { accountsApi, PLATFORM_ACCOUNTS_KEY } from '@/api/accounts';
@@ -72,6 +72,8 @@ export default function AccountListPage() {
   const { hasPermission } = useAuth();
   const queryClient = useQueryClient();
   const [keyword, setKeyword] = useState('');
+  // 「검색 초기화」 버튼은 누르면 사라지므로(WD-1270), 초점을 검색 입력으로 되돌릴 대상으로 ref 를 둔다.
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const debounced = useDebounceValue(keyword, 300).trim();
   const [page, setPage] = useState(0);
   const canChange = hasPermission('platform:tenant:suspend');
@@ -154,6 +156,7 @@ export default function AccountListPage() {
 
       <div className="space-y-2">
         <SearchInput
+          inputRef={searchInputRef}
           placeholder="이메일·이름·아이디로 검색..."
           aria-label="계정 검색"
           maxLength={MAX_QUERY_LENGTH}
@@ -244,6 +247,7 @@ export default function AccountListPage() {
                 message="등록된 계정이 없습니다."
                 searchKeyword={debounced || undefined}
                 onResetSearch={() => setKeyword('')}
+                resetFocusRef={searchInputRef}
               />
             )}
           </TableBody>
