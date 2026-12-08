@@ -35,6 +35,26 @@ test.describe('데이터셋 생성 페이지', () => {
     await expect(page.getByRole('heading', { name: '칼럼 정의' })).toBeVisible();
   });
 
+  test('칼럼 정의 아래 칼럼 머리글은 h3 로 위계가 이어진다 (WD-1259)', async ({
+    authenticatedPage: page,
+  }) => {
+    // 스크린리더 사용자는 머리글 목록으로 페이지를 탐색한다(WCAG SC 1.3.1).
+    // h2「칼럼 정의」 바로 아래 칼럼 카드 제목이 h4 면 h3 단계를 건너뛰므로 h3 여야 한다.
+    await setupDatasetMocks(page);
+    await page.goto('/data/datasets/new');
+
+    // 머리글 단계별 목록을 locator 단언으로 비교한다(자동 재시도라 늦게 그려져도 안정적).
+    await expect(page.getByRole('heading', { level: 2 })).toHaveText(['기본 정보', '칼럼 정의']);
+    await expect(page.getByRole('heading', { level: 3 })).toHaveText(['칼럼 1']);
+
+    // 칼럼을 추가해도 새 카드 제목 역시 h3 로 이어진다
+    await page.getByRole('button', { name: '칼럼 추가' }).click();
+    await expect(page.getByRole('heading', { level: 3 })).toHaveText(['칼럼 1', '칼럼 2']);
+
+    // 페이지 전체에 h4 는 남지 않는다(h2 → h4 로 단계가 건너뛰던 회귀 방지)
+    await expect(page.getByRole('heading', { level: 4 })).toHaveCount(0);
+  });
+
   test('필수 필드 없이 제출 시 인라인 유효성 에러만 표시되고 토스트는 노출되지 않는다 (#69)', async ({
     authenticatedPage: page,
   }) => {
