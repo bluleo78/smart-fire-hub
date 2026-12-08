@@ -1,10 +1,44 @@
 // 출처: apps/firehub-web/src/components/ui/table-empty.tsx 에서 복사(P7-c2a, R-2).
 // 공유 패키지로 추출하지 않는 것이 확정 결정이다. 원본을 고칠 일이 생기면 양쪽을 함께 본다.
 import { SearchX } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 
 import { Button } from './button';
 import { TableCell,TableRow } from './table';
+
+/**
+ * 라이브 리전 안 문구를 보조기술에 드러내기까지의 지연(ms) (WD-815, 웹과 동일).
+ * 빈 status 영역이 접근성 트리에 먼저 반영될 시간을 줘야 「내용과 함께 생성된 영역」으로 취급돼 낭독이 빠지는 일이 없다.
+ * 화면에는 문구가 처음부터 보인다(지연은 낭독에만).
+ */
+export const ANNOUNCE_DELAY_MS = 100;
+
+/**
+ * 빈 상태 안내 문구를 role="status" 라이브 리전 안에 두어 스크린리더가 낭독하게 하는 컴포넌트 (WD-1269, WCAG 4.1.3).
+ *
+ * [WD-815] 내용과 함께 마운트된 status 영역은 낭독되지 않을 수 있어, 지연 동안은 aria-hidden 노드로 두고
+ * 지연 뒤 key 가 다른 숨기지 않은 노드로 갈아 끼운다. 보조기술에는 빈 영역에 문구 노드가 추가된 것으로 보여 낭독되고,
+ * 화면에서는 한 커밋에 바뀌어 깜빡이지 않는다.
+ * 지연 뒤 노드를 갈아 끼우므로 children 은 평문 문구만 둔다 — 링크·버튼처럼 초점을 받는 내용은 status 밖(emptyAction 등)에 둔다.
+ * 웹 원본처럼 내보내, 이후 웹 변경을 옮길 때 같은 이름으로 가져다 쓴다.
+ */
+export function DelayedStatus({ children, className }: { children: ReactNode; className?: string }) {
+  // 지연 뒤 숨긴 노드를 낭독되는 노드로 갈아 끼우기 위한 플래그
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setReady(true), ANNOUNCE_DELAY_MS);
+    // 지연 전에 언마운트되면 setState 가 일어나지 않도록 정리
+    return () => clearTimeout(t);
+  }, []);
+
+  return (
+    <div role="status" aria-live="polite" aria-atomic="true">
+      <div key={ready ? 'announced' : 'pending'} className={className} aria-hidden={ready ? undefined : true}>
+        {children}
+      </div>
+    </div>
+  );
+}
 
 interface TableEmptyRowProps {
   colSpan: number;
@@ -39,13 +73,13 @@ export function TableEmptyRow({
         {isSearchEmpty ? (
           <div className="flex flex-col items-center gap-3">
             <SearchX className="h-8 w-8 text-muted-foreground/60" aria-hidden="true" />
-            <div className="space-y-1">
+            <DelayedStatus className="space-y-1">
               <p className="text-sm">
                 <span className="font-medium text-foreground">'{searchKeyword}'</span>
                 <span>에 대한 결과가 없습니다.</span>
               </p>
               <p className="text-xs">다른 키워드로 검색해 보세요.</p>
-            </div>
+            </DelayedStatus>
             {onResetSearch && (
               <Button variant="outline" size="sm" onClick={onResetSearch}>
                 검색 초기화
@@ -54,7 +88,9 @@ export function TableEmptyRow({
           </div>
         ) : (
           <div className="flex flex-col items-center gap-3">
-            <p className="text-sm">{message}</p>
+            <DelayedStatus>
+              <p className="text-sm">{message}</p>
+            </DelayedStatus>
             {emptyAction}
           </div>
         )}
