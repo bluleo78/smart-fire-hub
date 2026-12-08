@@ -273,6 +273,7 @@ export function moveSectionInTree(
  * 배열 내에서 activeId 를 overId 가 있던 자리로 옮긴다 (dnd-kit arrayMove 의미).
  * 아래로 끌면 over 뒤, 위로 끌면 over 앞에 놓인다.
  * WD-1257: 기존엔 active 를 뺀 뒤 over 앞에 끼워 아래로 끌면 제자리로 돌아갔다.
+ * WD-1258: 키보드로 아래로 옮길 때도 같은 이유로 이 의미가 필요하다.
  */
 export function reorderInArray(items: TemplateSection[], activeId: string, overId: string): TemplateSection[] {
   const activeIdx = items.findIndex((s) => s.key === activeId);
