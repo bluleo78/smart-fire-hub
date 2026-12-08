@@ -124,6 +124,20 @@ test.describe('계정 화면 (#784)', () => {
     await expect(table.getByText('등록된 계정이 없습니다.')).toBeVisible();
   });
 
+  test('검색어 지우기(X) 뒤 초점이 계정 검색 입력에 남는다 (WD-1272)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/accounts', createAccountPage([KIM]));
+    await page.goto('/accounts');
+
+    const input = page.getByRole('textbox', { name: '계정 검색' });
+    await input.fill('kim');
+    await page.getByRole('button', { name: '검색어 지우기' }).focus();
+    await page.keyboard.press('Enter');
+
+    await expect(input).toHaveValue('');
+    await expect(page.getByRole('button', { name: '검색어 지우기' })).toHaveCount(0);
+    await expect(input).toBeFocused();
+  });
+
   test('비활성화: 확인 문구(D-2) → POST deactivate → 토스트 → 상태 갱신', async ({ authenticatedPage: page }) => {
     await mockApi(page, 'GET', '/api/platform/accounts', createAccountPage([KIM]));
     const capture = await mockApi(page, 'POST', '/api/platform/accounts/10/deactivate', null, { status: 204, capture: true });

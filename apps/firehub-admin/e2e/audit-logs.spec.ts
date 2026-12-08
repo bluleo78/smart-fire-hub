@@ -73,6 +73,8 @@ test.describe('플랫폼 감사 로그 (WD-4)', () => {
     await expect(page.getByLabel('행위자')).toHaveValue('');
     await expect(page.getByText('감사 로그가 없습니다.')).toBeVisible();
     await expect(page.getByRole('button', { name: '필터 초기화' })).toHaveCount(0);
+    // WD-1272: 누른 버튼이 사라져도 초점이 body 로 떨어지지 않고 첫 필터(행위자)로 돌아온다.
+    await expect(page.getByLabel('행위자')).toBeFocused();
   });
 
   test('대상 입력 안내는 slug 대신 "식별자" 라고 말하고 잘리지 않는 폭이다 (WD-15)', async ({ authenticatedPage: page }) => {
