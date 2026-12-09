@@ -533,6 +533,68 @@ test.describe('카테고리 관리 페이지', () => {
     await expect(page.getByRole('dialog').getByRole('textbox', { name: '이름', exact: true })).toHaveAttribute('aria-required', 'true');
   });
 
+  test('생성 다이얼로그 — 설명이 255자를 넘으면 칸 아래에 이유가 보이고 줄이면 사라진다 (WD-1340)', async ({
+    authenticatedPage: page,
+  }) => {
+    await mockApi(page, 'GET', '/api/v1/dataset-categories', []);
+    // 경계값(255자)은 실제로 보내진다 — POST payload 를 잡아 설명이 잘리지 않았는지 본다
+    const createCapture = await mockApi(
+      page,
+      'POST',
+      '/api/v1/dataset-categories',
+      { id: 11, name: '테스트 카테고리', description: '가'.repeat(255) },
+      { capture: true },
+    );
+    await page.goto('/data/categories');
+    await headerCreateButton(page).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+
+    const desc = dialog.locator('#create-description');
+    const msg = dialog.getByText('설명은 255자 이하여야 합니다.');
+    const createBtn = dialog.getByRole('button', { name: '만들기' });
+
+    await dialog.locator('#create-name').fill('테스트 카테고리');
+    // 256자 — 버튼이 꺼진 이유가 설명 칸 아래에 보인다
+    await desc.fill('가'.repeat(256));
+    await expect(msg).toBeVisible();
+    await expect(desc).toHaveAttribute('aria-invalid', 'true');
+    await expect(createBtn).toBeDisabled();
+
+    // 255자 — 문구가 사라지고 버튼이 켜진다
+    await desc.fill('가'.repeat(255));
+    await expect(msg).toBeHidden();
+    await expect(createBtn).toBeEnabled();
+
+    // 만들면 255자 설명이 그대로 요청에 실린다
+    await createBtn.click();
+    const req = await createCapture.waitForRequest();
+    expect(req.payload).toMatchObject({ name: '테스트 카테고리', description: '가'.repeat(255) });
+  });
+
+  test('수정 다이얼로그 — 설명이 255자를 넘으면 칸 아래에 이유가 보이고 줄이면 사라진다 (WD-1340)', async ({
+    authenticatedPage: page,
+  }) => {
+    await mockApi(page, 'GET', '/api/v1/dataset-categories', createCategories());
+    await page.goto('/data/categories');
+    await page.getByRole('button', { name: '소방 데이터 편집' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+
+    const desc = dialog.locator('#edit-description');
+    const msg = dialog.getByText('설명은 255자 이하여야 합니다.');
+    const editBtn = dialog.getByRole('button', { name: '수정' });
+
+    await desc.fill('가'.repeat(300));
+    await expect(msg).toBeVisible();
+    await expect(desc).toHaveAttribute('aria-invalid', 'true');
+    await expect(editBtn).toBeDisabled();
+
+    await desc.fill('가'.repeat(100));
+    await expect(msg).toBeHidden();
+    await expect(editBtn).toBeEnabled();
+  });
+
   test('검색 입력으로 카테고리를 필터링한다 (이슈 #75)', async ({
     authenticatedPage: page,
   }) => {
