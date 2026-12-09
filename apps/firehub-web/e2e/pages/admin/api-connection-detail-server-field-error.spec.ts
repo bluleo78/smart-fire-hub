@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test';
 
+import { createApiConnections } from '../../factories/admin.factory';
 import { setupAdminAuth, setupApiConnectionDetailMocks } from '../../fixtures/admin.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
@@ -110,6 +111,29 @@ test.describe('API 연결 상세 저장 — 서버 필드 오류 칸 오류 (WD-
 
   const KEY_MESSAGE = 'API 키 형식이 올바르지 않습니다.';
   const USERINFO_MESSAGE = 'baseUrl 에 사용자 정보(아이디:비밀번호@)를 넣으려면 인증 방식을 BASIC 으로 고르세요';
+
+  /** 재조회가 돌려줄, 다른 곳에서 바뀐 Base URL (리뷰 후속) */
+  const CHANGED_URL = 'https://api.changed.example.com';
+
+  /** 인증 저장이 errors.baseUrl 로 거절돼 Base URL 칸에 오류가 달린 상태를 만들고 그 칸을 돌려준다 (리뷰 후속) */
+  async function seedAuthSaveBaseUrlError(page: Page) {
+    await setupApiConnectionDetailMocks(page, 1);
+    const capture = await mockApi(
+      page,
+      'PUT',
+      '/api/v1/api-connections/1',
+      rejection(USERINFO_MESSAGE, { baseUrl: USERINFO_MESSAGE }),
+      { status: 400, capture: true },
+    );
+    await page.goto('/admin/api-connections/1');
+    await saveAuthWithKey(page);
+    const baseUrlInput = page.getByLabel(/Base URL/);
+    await expect(baseUrlInput).toHaveAttribute('aria-invalid', 'true');
+    return { baseUrlInput, capture };
+  }
+
+  /** Base URL 칸 아래 인증 저장 거절 문구 */
+  const userinfoErrorText = (page: Page) => page.locator('p[id$="-error"]').filter({ hasText: USERINFO_MESSAGE });
 
   /** 인증 편집을 열고 새 API 키를 입력한 뒤 인증 카드의 「인증 저장」을 누른다 (기본 모킹 연결은 API_KEY) */
   async function saveAuthWithKey(page: Page) {
@@ -282,5 +306,73 @@ test.describe('API 연결 상세 저장 — 서버 필드 오류 칸 오류 (WD-
     await expect(page.locator('[data-sonner-toast]').filter({ hasText: USERINFO_MESSAGE })).toBeVisible();
     await expect(baseUrlInput).not.toHaveAttribute('aria-invalid', 'true');
     await expect(baseUrlInput).toHaveValue('https://api.example.org');
+  });
+
+  // 리뷰 후속(PR #1664 지적 2): 이름을 비워 요청을 보내지 않은 저장은 서버 판정을 바꾸지 않으므로 인증 저장이 단 Base URL 오류를 남긴다.
+  test('인증 저장이 단 Base URL 오류는 클라이언트 검증으로 막힌 기본 정보 저장에선 남는다 (WD-1333 리뷰 후속)', async ({
+    authenticatedPage: page,
+  }) => {
+    const { baseUrlInput, capture } = await seedAuthSaveBaseUrlError(page);
+    expect(capture.requests).toHaveLength(1);
+
+    // 이름을 비우고 기본 정보 저장 → 클라이언트 검증에 막혀 PUT 을 보내지 않는다
+    const nameInput = page.getByLabel(/연결 이름/);
+    await nameInput.fill('');
+    await clickSave(page);
+
+    await expect(nameInput).toHaveAttribute('aria-invalid', 'true');
+    await expect(nameInput).toBeFocused();
+    // 서버가 실제로 거절한 Base URL 오류는 그대로 남는다
+    await expect(baseUrlInput).toHaveAttribute('aria-invalid', 'true');
+    await expect(userinfoErrorText(page)).toBeVisible();
+    expect(capture.requests).toHaveLength(1);
+  });
+
+  // 리뷰 후속(자체 리뷰): 요청이 실패하면(500 등) 서버가 Base URL 을 다시 판정하지 않았을 수 있어 오류를 남긴다.
+  test('인증 저장이 단 Base URL 오류는 기본 정보 저장이 500 으로 실패하면 남는다 (WD-1333 리뷰 후속)', async ({
+    authenticatedPage: page,
+  }) => {
+    const { baseUrlInput } = await seedAuthSaveBaseUrlError(page);
+
+    // 이제 PUT 이 500 으로 실패한다 (나중에 등록한 라우트가 먼저 처리)
+    const capture = await mockApi(
+      page,
+      'PUT',
+      '/api/v1/api-connections/1',
+      { status: 500, error: 'Internal Server Error', message: '서버 오류' },
+      { status: 500, capture: true },
+    );
+    await page.getByLabel(/연결 이름/).fill('이름만 고침');
+    await clickSave(page);
+    await capture.waitForRequest();
+
+    await expect(page.locator('[data-sonner-toast]').first()).toBeVisible();
+    await expect(baseUrlInput).toHaveAttribute('aria-invalid', 'true');
+    await expect(userinfoErrorText(page)).toBeVisible();
+  });
+
+  // 리뷰 후속(PR #1664 지적 1): 백그라운드 재조회로 Base URL 칸이 새 서버 값으로 바뀌면 옛 값에 단 거절 문구를 지운다.
+  test('인증 저장이 단 Base URL 오류는 재조회로 Base URL 이 바뀌면 지워진다 (WD-1333 리뷰 후속)', async ({
+    authenticatedPage: page,
+  }) => {
+    // 재조회는 staleTime(30초) 뒤 네트워크 재연결로 일으킨다 — 시계를 앞당기려 먼저 설치한다
+    await page.clock.install();
+    const { baseUrlInput } = await seedAuthSaveBaseUrlError(page);
+
+    // 다른 곳에서 Base URL 이 바뀐 연결을 재조회가 받는다 (나중에 등록한 라우트가 먼저 처리)
+    await mockApi(page, 'GET', '/api/v1/api-connections/1', { ...createApiConnections()[0], id: 1, baseUrl: CHANGED_URL });
+    const refetched = page.waitForResponse(
+      (res) => res.request().method() === 'GET' && new URL(res.url()).pathname === '/api/v1/api-connections/1',
+    );
+    await page.clock.fastForward(31_000);
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('offline'));
+      window.dispatchEvent(new Event('online'));
+    });
+    await refetched;
+
+    await expect(baseUrlInput).toHaveValue(CHANGED_URL);
+    await expect(baseUrlInput).not.toHaveAttribute('aria-invalid', 'true');
+    await expect(userinfoErrorText(page)).toHaveCount(0);
   });
 });

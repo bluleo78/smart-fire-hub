@@ -513,7 +513,11 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
     const replaced: InfoFieldKey[] = [];
     if (mergeField(name, prev?.name, next.name, setName)) replaced.push('name');
     mergeField(description, prev?.description, next.description, setDescription);
-    if (mergeField(baseUrl, prev?.baseUrl, next.baseUrl, setBaseUrl)) replaced.push('baseUrl');
+    if (mergeField(baseUrl, prev?.baseUrl, next.baseUrl, setBaseUrl)) {
+      replaced.push('baseUrl');
+      // WD-1333 리뷰 후속: 인증 저장이 받은 Base URL 오류도 옛 값에 대한 것이라 지운다 — 새 값 아래 옛 거절 문구가 남지 않게
+      setAuthSaveBaseUrlError(undefined);
+    }
     // 헬스체크 경로도 재조회로 새 값이 되면 그 칸 오류를 지운다 — 채워진 값 옆에 이전 값의 오류가 남지 않게 (WD-937)
     if (mergeField(healthCheckPath, prev?.healthCheckPath, next.healthCheckPath, setHealthCheckPath)) replaced.push('healthCheckPath');
     if (replaced.length > 0) setInfoErrors((errs) => withoutKeys(errs, ...replaced));
@@ -684,8 +688,6 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
       healthCheckPath: healthCheckPathError(healthCheckPath),
     };
     setInfoErrors(nextErrors);
-    // WD-1333: 기본 정보 저장은 Base URL 을 다시 보내 서버가 다시 보므로 인증 저장이 받은 Base URL 오류는 낡았다
-    setAuthSaveBaseUrlError(undefined);
     if (focusFirstError(INFO_FIELD_ORDER, nextErrors, infoFieldId)) return;
     setSavingSection('info');
     // WD-1162: 이름을 안 고쳤으면 저장 이름을 그대로 보내 서버가 이름을 건드리지 않게 하고, 고쳤으면 서버와 같은 유니코드 공백 기준으로 다듬는다.
@@ -702,6 +704,9 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
         },
       });
       toast.success('연결 정보가 업데이트되었습니다.');
+      // WD-1333 리뷰 후속: 서버가 지금 Base URL 을 받아들였으니 인증 저장이 받은 Base URL 오류는 낡았다 — 성공일 때만 지운다
+      // (요청 전 검증 실패·실패 응답에는 서버가 다시 판정하지 않았을 수 있다).
+      setAuthSaveBaseUrlError(undefined);
       // WD-1162: 서버가 겹침 때문에 공백을 안 다듬고 저장 이름을 유지했으면(공백 차이일 때만) 알린다.
       if (
         saved?.name !== undefined &&
