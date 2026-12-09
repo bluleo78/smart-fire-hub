@@ -790,7 +790,7 @@ test.describe('홈 페이지', () => {
   test('최근 사용 카드의 「전체 보기」·「만들기」 링크 클릭 영역이 32×32 이상이다 (WD-1115)', async ({
     authenticatedPage: page,
   }) => {
-    // 「새 데이터셋」 링크는 생성 권한이 있고 목록이 비었을 때만 보인다 — 기본 모킹은 대시보드가 비어 있어 「대시보드 만들기」가 보인다
+    // 최근 데이터셋 카드의 「만들기」 링크는 생성 권한이 있고 목록이 비었을 때만 보인다 — 기본 모킹은 대시보드가 비어 있어 「대시보드 만들기」가 보인다
     await grantDatasetPermissions(page, [...DATASET_WRITE_PERMISSIONS, ...HOME_PIPELINE_PERMISSIONS]);
     await mockApi(page, 'GET', '/api/v1/datasets', createPageResponse([]));
     await page.goto('/');
