@@ -1262,17 +1262,25 @@ export default function QueryEditorPage() {
                     )
                   )}
                   {/* Phase 2: Create Chart button */}
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="gap-1.5"
-                    disabled={!queryId}
-                    onClick={() => navigate(`/analytics/charts/new?queryId=${queryId}`)}
-                    title={queryId ? '이 쿼리로 차트 만들기' : '쿼리를 저장한 후 차트를 만들 수 있습니다'}
+                  {/* WD-1330: 저장 전(queryId 없음)에는 disabled 버튼이 pointer-events:none 이라 title 툴팁이 뜨지 않는다.
+                      내보내기와 같이 ExportBlockedTooltip 으로 감싸 hover·키보드 포커스로 비활성 이유를 알린다
+                      (blocked 가 false 면 래퍼는 버튼을 그대로 돌려준다). 비활성일 때 title 은 툴팁과 겹쳐 뺀다. */}
+                  <ExportBlockedTooltip
+                    blocked={!queryId}
+                    label="차트로 만들기"
+                    message="쿼리를 저장한 후 차트를 만들 수 있습니다."
                   >
-                    <BarChart2 className="h-4 w-4" />
-                    차트로 만들기
-                  </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="gap-1.5"
+                      onClick={() => navigate(`/analytics/charts/new?queryId=${queryId}`)}
+                      title={queryId ? '이 쿼리로 차트 만들기' : undefined}
+                    >
+                      <BarChart2 className="h-4 w-4" />
+                      차트로 만들기
+                    </Button>
+                  </ExportBlockedTooltip>
                 </div>
               </div>
               <ResultTable result={result} runSeq={runSeq} />
