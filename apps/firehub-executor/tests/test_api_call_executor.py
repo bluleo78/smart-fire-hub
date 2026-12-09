@@ -672,7 +672,7 @@ def test_redirect_to_private_ip_blocked():
 
     with patch("app.services.api_call_executor.validate_url") as mock_validate:
         # First call (initial URL) passes; second call (redirect) raises
-        def validate_side_effect(url):
+        def validate_side_effect(url, **kwargs):
             if "192.168.1.1" in url:
                 raise SsrfException("private")
         mock_validate.side_effect = validate_side_effect
@@ -858,7 +858,7 @@ def test_redirect_ssrf_block_is_not_retried():
     redirect.headers = {"location": "http://127.0.0.1/meta"}
     client = _patched_client([redirect])
 
-    def validate_side_effect(url):
+    def validate_side_effect(url, **kwargs):
         if "127.0.0.1" in url:
             raise SsrfException("내부망 주소는 호출할 수 없습니다(루프백): 127.0.0.1")
 
@@ -1505,7 +1505,7 @@ def test_relative_location_is_resolved_first_and_followed_as_same_origin():
     assert url == "https://a.example.com/v2/items?page=2"
     assert headers["Authorization"] == "Bearer RelTok657"
     # 주소 검사도 푼 절대 주소로 한다
-    mock_validate.assert_any_call("https://a.example.com/v2/items?page=2")
+    mock_validate.assert_any_call("https://a.example.com/v2/items?page=2", redirect=True)
 
 
 def test_redirect_a_to_b_to_a_restores_query_key():
@@ -2035,3 +2035,21 @@ def test_extra_header_prefix_case_insensitive_when_sent():
     assert apply_auth(auth, headers, {}) is None
     # 원래 키 정렬 순서(「ExtraHeader…」 < 「extraheader…」)대로, 메인 인증 뒤에 들어간다.
     assert list(headers.items()) == [("Authorization", "Bearer tok12345"), ("X-Id", "id-9999"), ("X-A", "aaaa1")]
+
+
+def test_redirect_to_noncanonical_ipv4_not_followed():
+    """리다이렉트 대상이 비표준 IPv4 표기(010.8.8.8)면 따라가지 않고, 재시도 없이 요청은 1번만 나간다(WD-1315)."""
+    req = make_request(retry=RetryConfig(max_retries=2, initial_backoff_ms=0, max_backoff_ms=0))
+    conn, _ = make_conn()
+    redirect = _status_response(302)
+    redirect.headers = {"location": "http://010.8.8.8/data"}
+    client = _patched_client([redirect])
+
+    with patch("socket.getaddrinfo", return_value=[(None, None, None, None, ("1.2.3.4", 80))]), \
+            patch("httpx.Client", return_value=client), patch("time.sleep"):
+        result = execute_api_call(req, conn)
+
+    assert result.success is False
+    assert "비표준 IP 표기 주소로 리다이렉트해" in result.error
+    assert "010.8.8.8" in result.error
+    assert client.request.call_count == 1

@@ -412,7 +412,7 @@ def _do_request(
                 # 프래그먼트는 이때 뗀다(WD-686) — Java RedirectLocations 와 같다.
                 location = _resolve_redirect_location(current_url, location)
                 # SSRF check on redirect target
-                validate_url(location)
+                validate_url(location, redirect=True)
                 if auth.is_basic:
                     # 리다이렉트 대상에 사용자 정보가 붙어 와도 설정한 Basic 헤더를 덮지 못하게 뗀다(WD-681 리뷰, 첫 요청과 같은 규칙).
                     location = errors.strip_url_userinfo(location)
