@@ -219,7 +219,7 @@ export function registerPipelineTools(
 
     safeTool(
       'update_pipeline',
-      '파이프라인을 수정합니다. steps를 제공하면 전체 스텝이 교체됩니다. 현재 스텝을 유지하려면 steps를 생략해야 하며, 빈 목록([])은 보낼 수 없습니다(최소 1개). get_pipeline 이 돌려준 스텝 중 scriptMasked 가 true 인 스텝(조회자가 볼 수 없는 데이터셋을 다뤄 원문이 가려진 스텝)은 id·scriptType 을 그대로 두고 scriptContent 를 비워(null 또는 생략) 보내세요 — 서버가 저장된 원문을 유지합니다. 새 SQL 로 덮어쓰지 마세요. 그 스텝의 outputDatasetId·inputDatasetIds 도 get_pipeline 이 준 값 그대로 보내야 합니다(바꾸면 서버가 거부합니다).',
+      '파이프라인을 수정합니다. steps를 제공하면 전체 스텝이 교체됩니다. 현재 스텝을 유지하려면 steps를 생략해야 하며, 빈 목록([])은 보낼 수 없습니다(최소 1개). get_pipeline 이 돌려준 스텝 중 scriptMasked 가 true 인 스텝(조회자가 볼 수 없는 데이터셋을 다뤄 원문이 가려진 스텝)은 id·scriptType 을 그대로 두고 scriptContent 를 비워(null 또는 생략) 보내세요 — 서버가 저장된 원문을 유지합니다. 새 SQL 로 덮어쓰지 마세요. 그 스텝의 outputDatasetId·inputDatasetIds 도 get_pipeline 이 준 값 그대로 보내야 합니다(바꾸면 서버가 거부합니다). AI_CLASSIFY·API_CALL 스텝이 scriptMasked 면 aiConfig·apiConfig 를 비워(null) 보내면 서버가 저장 설정을 유지합니다(apiConnectionId 도 그대로 보내야 하며 바꾸면 거부됩니다).',
       {
         id: z.number().describe('파이프라인 ID'),
         name: z.string().describe('파이프라인 이름 (필수)'),
@@ -255,9 +255,10 @@ export function registerPipelineTools(
                 .describe('적재 전략. MERGE: 출력 데이터셋 PK 기준 upsert(SQL 스텝 전용)'),
               apiConfig: z
                 .record(z.string(), z.unknown())
+                .nullable()
                 .optional()
                 .describe(
-                  'API_CALL 설정. apiConfig.maxResponseSizeMb 는 1~100 정수(기본 10)여야 한다. 100 을 넘거나 소수로 저장된 옛 값은 스텝을 고칠 때 1~100 정수로 바로잡아 보낸다',
+                  'API_CALL 설정. apiConfig.maxResponseSizeMb 는 1~100 정수(기본 10)여야 한다. 100 을 넘거나 소수로 저장된 옛 값은 스텝을 고칠 때 1~100 정수로 바로잡아 보낸다. scriptMasked 스텝은 null 로 보내면 서버가 저장 설정을 유지한다',
                 ),
               aiConfig: z
                 .object({
@@ -273,8 +274,9 @@ export function registerPipelineTools(
                     .optional()
                     .describe('에러 처리 방식'),
                 })
+                .nullable()
                 .optional()
-                .describe('AI_CLASSIFY 스텝 설정'),
+                .describe('AI_CLASSIFY 스텝 설정. scriptMasked 스텝은 null 로 보내면 서버가 저장 설정을 유지한다'),
               pythonConfig: z
                 .object({
                   outputColumns: z.array(z.object({
@@ -307,8 +309,8 @@ export function registerPipelineTools(
           inputDatasetIds?: number[];
           dependsOnStepNames?: string[];
           loadStrategy?: string;
-          apiConfig?: Record<string, unknown>;
-          aiConfig?: Record<string, unknown>;
+          apiConfig?: Record<string, unknown> | null;
+          aiConfig?: Record<string, unknown> | null;
           pythonConfig?: Record<string, unknown>;
           apiConnectionId?: number;
         }>;

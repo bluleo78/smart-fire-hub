@@ -104,7 +104,8 @@ export function usePipelineValidation(
       // apiConnectionId가 null(직접 입력 모드)이면 customUrl, 아니면 path를 사용한다.
       // 빈값이면 서버로 요청하지 않고 클라이언트에서 즉시 차단한다 (이슈 #44).
       // 직접 입력 모드의 값은 전체 URL 이므로 http/https 형식도 함께 본다(WD-909) — 연결 모드의 path 는 URL 이 아니라 검사하지 않는다.
-      if (step.scriptType === 'API_CALL') {
+      // 설정을 가린 스텝(WD-1313)은 설정이 비어 있는 게 정상이라 설정 검증을 건너뛴다
+      if (step.scriptType === 'API_CALL' && !step.scriptMasked) {
         const cfg = step.apiConfig as Record<string, unknown> | undefined;
         const connectionId = step.apiConnectionId ?? null;
         const urlValue =
@@ -150,7 +151,7 @@ export function usePipelineValidation(
       }
 
       // AI_CLASSIFY specific validation
-      if (step.scriptType === 'AI_CLASSIFY') {
+      if (step.scriptType === 'AI_CLASSIFY' && !step.scriptMasked) {
         const cfg = step.aiConfig;
         if (!cfg || !cfg.prompt || !(cfg.prompt as string).trim()) {
           errors.push({ stepTempId: step.tempId, field: AI_PROMPT_FIELD, message: '프롬프트를 입력하세요' });

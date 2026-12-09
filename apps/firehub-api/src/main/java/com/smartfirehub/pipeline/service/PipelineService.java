@@ -665,8 +665,7 @@ public class PipelineService {
         orderedSteps.stream()
             .map(
                 step ->
-                    step.scriptContent() != null
-                            && !canSeeStepScript(viewer, step, orderedSteps, true)
+                    hasMaskableContent(step) && !canSeeStepScript(viewer, step, orderedSteps, true)
                         ? step.withScriptMasked()
                         : step)
             .toList();
@@ -872,13 +871,20 @@ public class PipelineService {
       // 이후 조회 판정이 SQL 판정을 건너뛰어 숨긴 테이블명이 드러난다.
       if (match != null
           && isRestoreCandidate(req)
-          && match.scriptContent() != null
+          && hasMaskableContent(match)
           && Objects.equals(req.scriptType(), match.scriptType())
           && !canSeeStepScript(viewer, match, stored, true)) {
         rejectIfMaskedJudgmentChanged(req, match, requests, stored, newPosById);
-        restored.add(
-            req.withScriptContent(
-                renumberStepReferences(match.scriptContent(), stored, newPosById)));
+        // 유형별로 가려진 내용을 되채운다 — AI_CLASSIFY/API_CALL 은 설정(WD-1313), 그 외는 스크립트 원문.
+        if ("AI_CLASSIFY".equals(match.scriptType())) {
+          restored.add(req.withAiConfig(match.aiConfig()));
+        } else if ("API_CALL".equals(match.scriptType())) {
+          restored.add(req.withApiConfig(match.apiConfig()));
+        } else {
+          restored.add(
+              req.withScriptContent(
+                  renumberStepReferences(match.scriptContent(), stored, newPosById)));
+        }
         restoredIndexes.add(i);
       } else {
         restored.add(req);
@@ -895,7 +901,34 @@ public class PipelineService {
 
   /** 되채울 후보인가 — id 로 기존 스텝을 가리키고 스크립트를 비워 보낸(가린 상세를 되돌려 보낸) 요청. */
   private static boolean isRestoreCandidate(PipelineStepRequest req) {
-    return req.id() != null && (req.scriptContent() == null || req.scriptContent().isBlank());
+    if (req.id() == null) {
+      return false;
+    }
+    // 유형별로 "가려서 비운 값" 이 돌아온 모양인지 본다 — AI_CLASSIFY 는 aiConfig, API_CALL 은 apiConfig(WD-1313).
+    if ("AI_CLASSIFY".equals(req.scriptType())) {
+      return req.aiConfig() == null || req.aiConfig().isEmpty();
+    }
+    if ("API_CALL".equals(req.scriptType())) {
+      return req.apiConfig() == null || req.apiConfig().isEmpty();
+    }
+    return req.scriptContent() == null || req.scriptContent().isBlank();
+  }
+
+  /** 가림 대상 설정이 있는가 — AI_CLASSIFY 의 aiConfig 또는 API_CALL 의 apiConfig 가 비어 있지 않음(WD-1313). */
+  private static boolean hasMaskableConfig(PipelineStepResponse step) {
+    return ("AI_CLASSIFY".equals(step.scriptType())
+            && step.aiConfig() != null
+            && !step.aiConfig().isEmpty())
+        || ("API_CALL".equals(step.scriptType())
+            && step.apiConfig() != null
+            && !step.apiConfig().isEmpty());
+  }
+
+  /**
+   * 가릴(조회)·되채울(저장) 내용 — 스크립트 원문 또는 유형별 설정 — 이 있는가(WD-1313). 조회 가림과 저장 되채움이 같은 판정을 써야 가린 것만 되채운다.
+   */
+  private static boolean hasMaskableContent(PipelineStepResponse step) {
+    return step.scriptContent() != null || hasMaskableConfig(step);
   }
 
   /**
@@ -920,6 +953,10 @@ public class PipelineService {
   private static final String MASKED_STEP_CHANGE_MESSAGE =
       "원문을 볼 수 없는 스텝의 출력·입력 데이터셋(또는 그 스텝이 참조하는 스텝의 출력)은 바꿀 수 없습니다: ";
 
+  /** 가린 API_CALL 스텝의 API 연결을 바꾼(또는 빠뜨린) 저장을 거부할 때의 문구 — 뒤에 스텝 이름을 붙인다(WD-1313). */
+  private static final String MASKED_CONNECTION_CHANGE_MESSAGE =
+      "설정을 볼 수 없는 API 호출 스텝의 API 연결은 바꿀 수 없습니다 — 받은 apiConnectionId 를 그대로 보내세요: ";
+
   /**
    * 가린 스텝의 가림 판정 근거가 요청에서 바뀌었으면 거부한다(WD-1306 리뷰 ①).
    *
@@ -927,6 +964,8 @@ public class PipelineService {
    * 스텝({{#N}})의 출력을 바꿔 저장하면 원문이 새 설정과 함께 저장돼 다음 조회에서 드러난다. 그래서 판정 근거 — 자기 출력·명시 입력과 참조 스텝의 출력 — 가
    * 저장과 같아야 되채운다. "지금 판정으로 여전히 가려지는가"로 보지 않는 까닭: 자동 생성 TEMP 출력은 지금 숨김 등급이라도, 숨긴 입력을 뺀 뒤 러너가 TEMP 를
    * 다시 만들면 등급이 남은 입력 기준으로 낮아져 원문이 드러난다. SQL 이 읽는 테이블은 원문이 그대로라 바뀌지 않는다.
+   *
+   * <p>API_CALL 스텝은 API 연결 id 도 같아야 한다 — 연결이 바뀌면 되채운 숨은 설정이 다른 baseUrl 로 전송된다(WD-1313).
    */
   private static void rejectIfMaskedJudgmentChanged(
       PipelineStepRequest req,
@@ -935,16 +974,27 @@ public class PipelineService {
       List<PipelineStepResponse> stored,
       Map<Long, Integer> newPosById) {
     boolean changed = !sameOutput(req, match) || !sameInputs(req, match);
-    Matcher ref = STEP_REFERENCE_PATTERN.matcher(match.scriptContent());
-    while (!changed && ref.find()) {
-      int n = Integer.parseInt(ref.group(1));
-      if (n < 1 || n > stored.size()) {
-        continue; // 범위 밖 번호는 기존 검증 몫(renumberStepReferences 와 같다)
+    // API_CALL 은 연결(apiConnectionId)도 판정 근거다(WD-1313). 되채운 숨은 path·헤더·본문은 실행 시 연결의 baseUrl 로 나가므로
+    // 공격자가 통제하는 연결로 바꿔 보내면 숨은 설정이 새고(바꾸면 저장된 직접 입력 인증도 지워진다) 거부해야 한다. null 끼리는 같다.
+    // 문구를 따로 두는 까닭: 출력·입력은 그대로인데 연결만 빠뜨린(AI 가 생략한) 저장이 무엇을 고쳐야 하는지 알 수 있게.
+    if (!changed
+        && "API_CALL".equals(match.scriptType())
+        && !Objects.equals(req.apiConnectionId(), match.apiConnectionId())) {
+      throw new IllegalArgumentException(MASKED_CONNECTION_CHANGE_MESSAGE + req.name());
+    }
+    // 설정 유형(AI_CLASSIFY·API_CALL)은 스크립트 원문이 없어 {{#N}} 참조 스캔을 건너뛴다(WD-1313).
+    if (match.scriptContent() != null) {
+      Matcher ref = STEP_REFERENCE_PATTERN.matcher(match.scriptContent());
+      while (!changed && ref.find()) {
+        int n = Integer.parseInt(ref.group(1));
+        if (n < 1 || n > stored.size()) {
+          continue; // 범위 밖 번호는 기존 검증 몫(renumberStepReferences 와 같다)
+        }
+        PipelineStepResponse refStored = stored.get(n - 1);
+        Integer newPos = newPosById.get(refStored.id());
+        // 참조 스텝이 요청에서 빠진 경우는 renumberStepReferences 가 거부한다.
+        changed = newPos != null && !sameOutput(requests.get(newPos - 1), refStored);
       }
-      PipelineStepResponse refStored = stored.get(n - 1);
-      Integer newPos = newPosById.get(refStored.id());
-      // 참조 스텝이 요청에서 빠진 경우는 renumberStepReferences 가 거부한다.
-      changed = newPos != null && !sameOutput(requests.get(newPos - 1), refStored);
     }
     if (changed) {
       throw new IllegalArgumentException(MASKED_STEP_CHANGE_MESSAGE + req.name());
