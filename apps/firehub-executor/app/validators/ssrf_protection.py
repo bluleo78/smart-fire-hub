@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ipaddress
+import re
 import socket
 from urllib.parse import urlparse
 
@@ -11,7 +12,48 @@ class SsrfException(Exception):
     pass
 
 
-def validate_url(url: str) -> None:
+# 숫자 IPv4 라벨 판정용 정규식 — Java SsrfProtectionService 와 같은 규칙(WD-1315). fullmatch 로만 쓴다.
+# 숫자 라벨: 십진수, 또는 0x 16진수(빈 16진 자리 0x 도 포함 — 해석기마다 0 으로 읽는다)
+_NUMERIC_LABEL = re.compile(r"[0-9]+|0[xX][0-9a-fA-F]*")
+# 표준 옥텟: 십진 0 또는 앞자리 0 없는 1~3자리
+_CANONICAL_OCTET = re.compile(r"0|[1-9][0-9]{0,2}")
+
+
+def is_non_canonical_numeric_ipv4(host: str | None) -> bool:
+    """호스트가 숫자 IPv4 처럼 보이지만 표준 표기(십진 4개, 각 0~255, 앞자리 0 없음)가 아닌지 판정한다.
+
+    프로그램마다 0177.0.0.1 을 다르게 읽으므로(8진·16진·정수) 해석 전에 막기 위한 판정이다.
+    라벨이 전부 십진/0x 16진일 때만 대상이고, 그 밖(도메인·IPv6·빈 라벨)은 False — 기존 경로에 맡긴다.
+    Java isNonCanonicalNumericIpv4 와 같은 규칙이며 공용 사례 표로 맞춘다.
+    """
+    if host is None:
+        return False
+    # 끝 점(FQDN 표기) 하나는 떼고 본다.
+    h = host[:-1] if host.endswith(".") else host
+    labels = h.split(".")
+    # 빈 라벨이나 숫자가 아닌 라벨이 하나라도 있으면 숫자 IPv4 가 아니다(fullmatch 는 빈 문자열을 거른다).
+    if not all(_NUMERIC_LABEL.fullmatch(label) for label in labels):
+        return False
+    if len(labels) != 4:
+        return True
+    # 옥텟 판정이 먼저라 16진 라벨은 int() 에 닿지 않는다.
+    return any(not _CANONICAL_OCTET.fullmatch(label) or int(label) > 255 for label in labels)
+
+
+def non_canonical_ipv4_message(host: str) -> str:
+    """사용자가 적은 주소가 비표준 숫자 IPv4 표기일 때의 안내 문구(Java nonCanonicalIpv4Message 와 동일)."""
+    return f"IP 주소는 203.0.113.10 처럼 점으로 나눈 십진수 네 자리로 적어 주세요: {host}"
+
+
+def non_canonical_ipv4_redirect_message(host: str) -> str:
+    """리다이렉트 대상이 비표준 숫자 IPv4 표기일 때의 문구 — 응답이 보낸 주소라 고쳐 적으라 하지 않고 따라가지 않았다고 알린다."""
+    return (
+        "호출한 API 가 비표준 IP 표기 주소로 리다이렉트해 따라가지 않았습니다"
+        f"(프로그램마다 다른 주소로 읽혀 안전하게 따라갈 수 없음): {host}"
+    )
+
+
+def validate_url(url: str, *, redirect: bool = False) -> None:
     """URL의 SSRF 안전성 검증.
 
     문구는 api 쪽 Java SsrfProtectionService 와 같은 한국어 문장이다(WD-150) — 실행 상세에 그대로 보이므로 원인을 담고,
@@ -36,6 +78,12 @@ def validate_url(url: str) -> None:
 
     if not hostname:
         raise SsrfException(f"URL 에 호스트가 없습니다: {redact_url(url)}")
+
+    # 비표준 숫자 IPv4 표기는 DNS 해석 전에 막는다(WD-1315) — 해석기마다 다른 주소로 읽을 수 있다.
+    if is_non_canonical_numeric_ipv4(hostname):
+        raise SsrfException(
+            non_canonical_ipv4_redirect_message(hostname) if redirect else non_canonical_ipv4_message(hostname)
+        )
 
     # Resolve all IPs to prevent DNS rebinding
     try:

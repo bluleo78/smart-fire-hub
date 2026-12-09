@@ -4,7 +4,10 @@ from unittest.mock import patch
 
 import pytest
 
-from app.validators.ssrf_protection import SsrfException, validate_url
+from app.validators.ssrf_protection import (
+    SsrfException,
+    validate_url,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -233,3 +236,34 @@ def test_invalid_url_message_without_query():
     msg = str(exc.value)
     assert msg.startswith("URL 형식이 올바르지 않습니다: ")
     assert "SECRET123" not in msg
+
+
+# ---------------------------------------------------------------------------
+# 비표준 숫자 IPv4 표기(WD-1315)
+# ---------------------------------------------------------------------------
+
+def test_noncanonical_ipv4_first_url_rejected_before_dns():
+    """첫 URL 의 0177.0.0.1 은 DNS 해석 전에 안내 문구로 거부된다."""
+    with patch("socket.getaddrinfo", side_effect=AssertionError("DNS 를 부르면 안 된다")):
+        with pytest.raises(SsrfException) as exc:
+            validate_url("http://0177.0.0.1:6010/api")
+    assert str(exc.value) == "IP 주소는 203.0.113.10 처럼 점으로 나눈 십진수 네 자리로 적어 주세요: 0177.0.0.1"
+
+
+def test_noncanonical_ipv4_redirect_message():
+    """리다이렉트 홉이면 따라가지 않았다는 문구가 나온다."""
+    with patch("socket.getaddrinfo", side_effect=AssertionError("DNS 를 부르면 안 된다")):
+        with pytest.raises(SsrfException) as exc:
+            validate_url("http://010.8.8.8/data", redirect=True)
+    assert str(exc.value) == (
+        "호출한 API 가 비표준 IP 표기 주소로 리다이렉트해 따라가지 않았습니다"
+        "(프로그램마다 다른 주소로 읽혀 안전하게 따라갈 수 없음): 010.8.8.8"
+    )
+
+
+def test_canonical_wildcard_keeps_existing_message():
+    """표준 표기 0.0.0.0 은 기존 와일드카드 문구를 유지한다."""
+    with pytest.raises(SsrfException) as exc:
+        validate_url("http://0.0.0.0/")
+    assert "와일드카드" in str(exc.value)
+    assert "203.0.113.10 처럼" not in str(exc.value)
