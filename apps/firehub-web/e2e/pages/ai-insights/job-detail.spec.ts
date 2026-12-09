@@ -1212,9 +1212,8 @@ test.describe('스마트 작업 상세 페이지', () => {
     await expect(page.getByRole('option', { name: '파이프라인 실행 건수' })).toBeVisible();
 
     // '파이프라인 실패율' 선택
-    // Radix Select 드롭다운 팝오버가 뷰포트 밖에 렌더링될 수 있으므로
-    // dispatchEvent로 포인터 이벤트를 직접 발생시킨다
-    await page.getByRole('option', { name: '파이프라인 실패율' }).dispatchEvent('click');
+    // 목록이 트리거 옆 뷰포트 안에 뜨므로(WD-1335) 실제 클릭으로 선택한다
+    await page.getByRole('option', { name: '파이프라인 실패율' }).click();
 
     // 선택한 메트릭이 모니터링 메트릭 목록에 추가되었는지 확인 — 메트릭 이름 표시
     await expect(page.getByText('파이프라인 실패율')).toBeVisible();
