@@ -454,8 +454,13 @@ export default function DatasetDetailPage() {
             <ArrowLeft className="h-4 w-4" />
           </Button>
           <button
-            className="mt-1 p-1 rounded hover:bg-muted transition-colors flex-shrink-0"
+            type="button"
+            // WD-1342: 최소 클릭 대상 32×32 — 20px 별 아이콘은 그대로 두고 p-1.5(20 + 12 = 32)로 상자만 넓힌다.
+            // mt-0.5 -mx-0.5 로 가로 점유(기존 28)와 아이콘 중심 y=18 을 같게 유지해 제목 위치가 변하지 않는다(헤더 높이는 이전 버튼이 정한다).
+            // 포커스 링은 공통 Button 과 같은 ring(3px)을 키보드 포커스(focus-visible)에서만 보인다.
+            className="mt-0.5 -mx-0.5 p-1.5 rounded hover:bg-muted transition-colors flex-shrink-0 outline-none focus-visible:ring-ring focus-visible:ring-[3px]"
             onClick={handleToggleFavorite}
+            aria-label={dataset.isFavorite ? '즐겨찾기 해제' : '즐겨찾기 추가'}
             title={dataset.isFavorite ? '즐겨찾기 해제' : '즐겨찾기 추가'}
           >
             <Star
