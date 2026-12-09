@@ -294,7 +294,16 @@ public class PipelineService {
         validateAiClassifyStep(stepRequest, requestStepNames);
         // 보안 등급(최종 리뷰 C3): AI_CLASSIFY 는 명시 입력 데이터셋을 전부 읽어 LLM 으로 보낸다 — 편집자가 볼 수 없는 입력은 저장할 수
         // 없다(SQL 스텝의 저장 판정과 같은 의미). 의존 스텝 출력 자동 해석분은 실행 시점에 판정된다.
-        if (stepRequest.inputDatasetIds() != null && !stepRequest.inputDatasetIds().isEmpty()) {
+        // 예외(WD-1318): 가린 스텝을 aiConfig 없이 되돌려 보내 서버가 저장본으로 되채운 스텝(restoredScriptIndexes)이 저장본과 그대로면
+        // 새 읽기 권한을 만들지 않고 실행 시점이 실행 주체 기준으로 다시 판정하므로 입력 게이트·AI 판정·컬럼 존재 검사를 모두 건너뛴다
+        // (WD-585 「새·바뀐 스텝만 거부」와 같은 이유). 편집자가 aiConfig 를 직접 보낸 스텝은 저장본과 같아도 예외가 아니다 — 같으면 200,
+        // 다르면 403 이 되어 볼 수 없는 숨은 aiConfig 를 짐작으로 맞혀 보는 오라클이 되기 때문이다(WD-1318 리뷰 ①). 볼 수 있는 스텝도
+        // 지금처럼 저장 때 판정한다. 컬럼 검사도 함께 건너뛰는 까닭: 이 검사는 입력 보안·AI 판정 뒤에서만 의미가 있고(볼 수 없는 데이터셋의
+        // 컬럼 존재 오라클 방지), 판정을 건너뛴 스텝에서 혼자 돌리면 그 오라클이 된다.
+        if (stepRequest.inputDatasetIds() != null
+            && !stepRequest.inputDatasetIds().isEmpty()
+            && !(restoredScriptIndexes.contains(i)
+                && isUnchangedAiClassifyStep(storedStep, stepRequest))) {
           pipelineSecurityGate.checkStepInputsForSave(editorUserId, stepRequest.inputDatasetIds());
           // S3 §4.3: AI_CLASSIFY 입력은 분류 공급자로 간다 — 편집자 기준 AI 판정(분류 호스팅).
           // PipelineSecurityGate(흐름 B 소유)는 고치지 않고 여기서 가드를 직접 부른다.
@@ -1788,6 +1797,32 @@ public class PipelineService {
 
   private static boolean isBlank(String value) {
     return value == null || value.isBlank();
+  }
+
+  /**
+   * 저장본과 입력 데이터셋 집합(순서 무관)·출력·적재 방식(loadStrategy, 없으면 REPLACE)·aiConfig 가 같은 AI_CLASSIFY
+   * 스텝인가(WD-1318). 이름·의존 스텝(dependsOnStepNames)은 비교하지 않는다 — 읽는 데이터셋·쓰는 곳·쓰는 방식이 아니어서 입력 게이트의 판정 대상이
+   * 아니다.
+   *
+   * <p>WD-1313 이 볼 수 없는 데이터셋을 다루는 스텝의 aiConfig 를 가리고 저장 때 되채우므로, 낮은 등급 편집자가 가린 스텝을 그대로 두고 다른 스텝만
+   * 고쳐도 숨은 입력이 입력 게이트에 걸려 저장이 막혔다. 호출자는 서버가 되채운 스텝에만 이 판정을 쓴다(saveSteps 의 AI_CLASSIFY 입력 게이트). 바뀐
+   * 스텝·새 스텝(storedStep 이 null)은 false 라 지금과 똑같이 판정한다.
+   *
+   * <p>출력을 바꾸면 숨긴 입력을 읽은 결과가 다른 데이터셋으로 가므로 바뀐 스텝으로 보고 게이트를 돈다 — 실행 시점은 같은 등급 지정 출력의 허용 목록을 좁히지
+   * 않는다(WD-1318 최종 리뷰). 적재 방식도 같아야 한다 — APPEND→REPLACE 전환은 출력의 기존 행을 지운다(WD-1318 리뷰 ②).
+   *
+   * @param storedStep 제자리 갱신할 기존 스텝(새 스텝이면 null)
+   * @param request 요청 스텝 — 가린 스텝은 aiConfig 가 되채워진 뒤의 값이다
+   */
+  private static boolean isUnchangedAiClassifyStep(
+      PipelineStepResponse storedStep, PipelineStepRequest request) {
+    return storedStep != null
+        && "AI_CLASSIFY".equals(storedStep.scriptType())
+        && sameInputs(request, storedStep)
+        && sameOutput(request, storedStep)
+        && LoadStrategy.parse(request.loadStrategy()).orElse(LoadStrategy.REPLACE)
+            == LoadStrategy.parse(storedStep.loadStrategy()).orElse(LoadStrategy.REPLACE)
+        && Objects.equals(request.aiConfig(), storedStep.aiConfig());
   }
 
   /** 짝지은 기존 스텝이 이미 빈 스크립트로 저장된 PYTHON 스텝인가 — 그렇다면 빈 채로 되돌려 보낸 저장은 "바뀌지 않은 스텝"이다(WD-585). */

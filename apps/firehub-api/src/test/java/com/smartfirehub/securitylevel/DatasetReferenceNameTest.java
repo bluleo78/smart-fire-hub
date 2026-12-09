@@ -12,6 +12,8 @@ import com.smartfirehub.global.security.JwtTokenProvider;
 import com.smartfirehub.global.tenant.DataSchema;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.securitylevel.ai.AiCallContext;
+import com.smartfirehub.settings.model.AiCredentialSlot;
+import com.smartfirehub.settings.repository.TenantSettingsRepository;
 import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.SecurityFixture;
 import com.smartfirehub.support.TenantRlsTestSupport;
@@ -19,6 +21,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Supplier;
 import org.jooq.DSLContext;
 import org.junit.jupiter.api.AfterEach;
@@ -51,6 +54,7 @@ class DatasetReferenceNameTest extends IntegrationTestBase {
   @Autowired private PasswordEncoder encoder;
   @Autowired private JwtTokenProvider jwt;
   @Autowired private ObjectMapper om;
+  @Autowired private TenantSettingsRepository tenantSettings;
 
   private SecurityFixture fx;
   private final List<Long> users = new ArrayList<>();
@@ -184,8 +188,9 @@ class DatasetReferenceNameTest extends IntegrationTestBase {
     JsonNode jb = json(b);
     ((tools.jackson.databind.node.ObjectNode) ja).remove("timestamp");
     ((tools.jackson.databind.node.ObjectNode) jb).remove("timestamp");
-    assertThat(ja.toString().replace(String.valueOf(MISSING_ID), "<id>"))
-        .isEqualTo(jb.toString().replace(String.valueOf(hiddenInB), "<id>"));
+    // id 는 낱말 경계로만 바꾼다 — 그냥 바꾸면 id 40 이 status 404 의 앞자리까지 바꾼다.
+    assertThat(ja.toString().replaceAll("\\b" + MISSING_ID + "\\b", "<id>"))
+        .isEqualTo(jb.toString().replaceAll("\\b" + hiddenInB + "\\b", "<id>"));
   }
 
   // ---------------------------------------------------------------- pipeline (B1·B2)
@@ -1145,5 +1150,242 @@ class DatasetReferenceNameTest extends IntegrationTestBase {
     assertThat(after.get("apiConfig").get("inlineAuth").get("token").asText())
         .isEqualTo("secret-token");
     assertThat(after.get("apiConnectionId").isNull()).isTrue();
+  }
+
+  // ---------------------------------------------------------------- WD-1318 바뀌지 않은 AI_CLASSIFY 스텝
+
+  /** AI_CLASSIFY 스텝 본문 — inputColumns 는 싣지 않는다(테스트 데이터셋은 컬럼이 없어 컬럼 존재 검사에 걸린다). */
+  private static Map<String, Object> aiClassifyStep(
+      String name, Long outputDatasetId, List<Long> inputs, String prompt) {
+    Map<String, Object> s = new LinkedHashMap<>();
+    s.put("name", name);
+    s.put("scriptType", "AI_CLASSIFY");
+    s.put("outputDatasetId", outputDatasetId);
+    if (inputs != null) {
+      s.put("inputDatasetIds", inputs);
+    }
+    s.put("loadStrategy", "REPLACE");
+    s.put("aiConfig", aiConfig(prompt));
+    return s;
+  }
+
+  /** AI_CLASSIFY aiConfig 본문 — 출력 컬럼은 label(TEXT) 하나. */
+  private static Map<String, Object> aiConfig(String prompt) {
+    return Map.of(
+        "prompt", prompt, "outputColumns", List.of(Map.of("name", "label", "type", "TEXT")));
+  }
+
+  /**
+   * 낮은 등급이 받은 AI_CLASSIFY 스텝을 편집기가 하는 그대로(id·이름·출력 유지, aiConfig=null — 가린 스텝이면 서버가 되채운다) 되돌려 보내는 스텝
+   * 본문. 경계 테스트는 여기서 바꿀 필드만 덮어쓴다.
+   */
+  private Map<String, Object> maskedAiStepResent(long pipelineId, List<Long> inputs)
+      throws Exception {
+    JsonNode got = step(pipelineId, lowToken);
+    Map<String, Object> s = new LinkedHashMap<>();
+    s.put("id", got.get("id").asLong());
+    s.put("name", got.get("name").asText());
+    s.put("scriptType", "AI_CLASSIFY");
+    s.put("outputDatasetId", got.get("outputDatasetId").asLong());
+    if (inputs != null) {
+      s.put("inputDatasetIds", inputs);
+    }
+    s.put("loadStrategy", "REPLACE");
+    s.put("aiConfig", null);
+    return s;
+  }
+
+  /** 낮은 등급이 가린 AI_CLASSIFY 스텝(숨은 입력)을 그대로 두고 다른 스텝만 고쳐 저장해도 입력 게이트에 막히지 않는다. */
+  @Test
+  void update_maskedAiClassifyHiddenInputStepUnchanged_otherStepEdited_savesAndKeepsConfig()
+      throws Exception {
+    withSelfHostedAiPolicy(this::unchangedMaskedAiStepSaves);
+  }
+
+  /** 던질 수 있는 테스트 본문(WD-1318 경계 테스트 공용). */
+  @FunctionalInterface
+  private interface ThrowingBody {
+    void run() throws Exception;
+  }
+
+  /**
+   * 민감 입력을 가진 AI_CLASSIFY 를 만들 수 있도록 분류 공급자를 자체 호스팅으로 선언하고 본문을 돌린 뒤, CHAT·CLASSIFY 슬롯을 시작 때 값 그대로
+   * 되돌린다(AI 정책 — 테스트가 테넌트 설정을 남기지 않게).
+   */
+  private void withSelfHostedAiPolicy(ThrowingBody body) throws Exception {
+    TenantContext.set(DEFAULT_TEST_TENANT_ID);
+    String chatKey = AiCredentialSlot.CHAT.key();
+    String classifyKey = AiCredentialSlot.CLASSIFY.key();
+    Optional<String> prevChat = tenantSettings.findValue(chatKey);
+    Optional<String> prevClassify = tenantSettings.findValue(classifyKey);
+    tenantSettings.delete(classifyKey);
+    tenantSettings.upsert(
+        chatKey,
+        "{\"v\":1,\"agentType\":\"opencode\",\"payload\":{\"providerId\":\"corp\","
+            + "\"baseURL\":\"http://10.0.0.5/v1\",\"hosting\":\"SELF_HOSTED\"},\"secret\":{}}",
+        null);
+    try {
+      body.run();
+    } finally {
+      TenantContext.set(DEFAULT_TEST_TENANT_ID); // MockMvc 요청이 컨텍스트를 비웠을 수 있다
+      tenantSettings.delete(chatKey);
+      tenantSettings.delete(classifyKey);
+      if (prevChat.isPresent()) {
+        tenantSettings.upsert(chatKey, prevChat.get(), null);
+      }
+      if (prevClassify.isPresent()) {
+        tenantSettings.upsert(classifyKey, prevClassify.get(), null);
+      }
+    }
+  }
+
+  private void unchangedMaskedAiStepSaves() throws Exception {
+    long p = createHiddenAiPipelineAsHigh();
+
+    // 전제: 낮은 등급에는 ① 이 가려져 있다.
+    JsonNode lowDetail = json(send(get("/api/v1/pipelines/" + p), lowToken, null));
+    JsonNode lowStep = lowDetail.get("steps").get(0);
+    assertThat(lowStep.get("scriptMasked").asBoolean()).isTrue();
+    assertThat(lowStep.get("aiConfig").isNull()).isTrue();
+    JsonNode low2 = lowDetail.get("steps").get(1);
+    assertThat(low2.get("scriptMasked").asBoolean()).isFalse();
+
+    // ② 만 고친다(URL 변경) — ① 은 가린 채 그대로 되돌려 보낸다.
+    Map<String, Object> second = apiCallStep("api2", null, null, "https://example.com/y");
+    second.put("id", low2.get("id").asLong());
+    MockHttpServletResponse r =
+        send(
+            put("/api/v1/pipelines/" + p),
+            lowToken,
+            pipelineBody("v2 by low", List.of(maskedAiStepResent(p, List.of(hiddenId)), second)));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(200);
+
+    JsonNode after = json(send(get("/api/v1/pipelines/" + p), highToken, null)).get("steps");
+    assertThat(after.get(0).get("aiConfig").get("prompt").asText()).isEqualTo("분류해줘");
+    assertThat(after.get(0).get("inputDatasetIds").get(0).asLong()).isEqualTo(hiddenId);
+    assertThat(after.get(1).get("apiConfig").get("url").asText())
+        .isEqualTo("https://example.com/y");
+  }
+
+  /** 높은 등급이 hidden 입력 AI_CLASSIFY(①)+API_CALL(②) 파이프라인을 만들고 id 를 돌려준다. */
+  private long createHiddenAiPipelineAsHigh() throws Exception {
+    MockHttpServletResponse c =
+        send(
+            post("/api/v1/pipelines"),
+            highToken,
+            pipelineBody(
+                "v1",
+                List.of(
+                    aiClassifyStep("ai", visibleId, List.of(hiddenId), "분류해줘"),
+                    apiCallStep("api2", null, null, "https://example.com/x"))));
+    assertThat(c.getStatus()).as(c.getContentAsString()).isEqualTo(201);
+    long p = json(c).get("id").asLong();
+    pipelines.add(p);
+    return p;
+  }
+
+  /** 가린 스텝이라도 aiConfig 를 바꿔 보내면 바뀐 스텝이라 입력 게이트에 여전히 막힌다. */
+  @Test
+  void update_hiddenInputAiClassifyStepWithChangedPrompt_stillRejected() throws Exception {
+    withSelfHostedAiPolicy(
+        () -> {
+          long p = createHiddenAiPipelineAsHigh();
+          Map<String, Object> s = maskedAiStepResent(p, List.of(hiddenId));
+          s.put("aiConfig", aiConfig("다른 프롬프트"));
+          MockHttpServletResponse r =
+              send(put("/api/v1/pipelines/" + p), lowToken, pipelineBody("v2", List.of(s)));
+          assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(403);
+          assertThat(step(p, highToken).get("aiConfig").get("prompt").asText()).isEqualTo("분류해줘");
+        });
+  }
+
+  /**
+   * 가린 스텝에 편집자가 짐작한 aiConfig 를 직접 보내면 되채운 스텝이 아니라 예외를 받지 않는다 — 짐작이 저장본과 맞아도 403 이라, 맞으면 200·틀리면 403
+   * 으로 숨은 aiConfig 를 맞혀 보는 오라클이 되지 않는다(WD-1318 리뷰 ①). 출력까지 바꿔도 물론 403 이다(최종 리뷰 I-1).
+   */
+  @Test
+  void update_hiddenInputAiClassifyStepGuessedConfigResent_stillRejected() throws Exception {
+    withSelfHostedAiPolicy(
+        () -> {
+          long p = createHiddenAiPipelineAsHigh();
+          Map<String, Object> s = maskedAiStepResent(p, List.of(hiddenId));
+          // 만들 때와 같은(짐작이 맞은) aiConfig 전체 — null 이 아니라 되채움 경로를 타지 않는다.
+          s.put("aiConfig", aiConfig("분류해줘"));
+          MockHttpServletResponse same =
+              send(put("/api/v1/pipelines/" + p), lowToken, pipelineBody("v2", List.of(s)));
+          assertThat(same.getStatus()).as(same.getContentAsString()).isEqualTo(403);
+
+          long otherVisible = dataset(m + "_visible_out2", "공개");
+          s.put("outputDatasetId", otherVisible);
+          MockHttpServletResponse r =
+              send(put("/api/v1/pipelines/" + p), lowToken, pipelineBody("v3", List.of(s)));
+          assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(403);
+          assertThat(step(p, highToken).get("outputDatasetId").asLong()).isEqualTo(visibleId);
+        });
+  }
+
+  /** 가린 스텝을 aiConfig 없이 되돌려 보내도 적재 방식을 바꾸면 바뀐 스텝이라 입력 게이트에 막힌다(WD-1318 리뷰 ②). */
+  @Test
+  void update_maskedAiClassifyStepLoadStrategyChanged_stillRejected() throws Exception {
+    withSelfHostedAiPolicy(
+        () -> {
+          long p = createHiddenAiPipelineAsHigh();
+          Map<String, Object> s = maskedAiStepResent(p, List.of(hiddenId));
+          s.put("loadStrategy", "APPEND");
+          MockHttpServletResponse r =
+              send(put("/api/v1/pipelines/" + p), lowToken, pipelineBody("v2", List.of(s)));
+          assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(403);
+          assertThat(step(p, highToken).get("loadStrategy").asText()).isEqualTo("REPLACE");
+        });
+  }
+
+  /** 가려지지 않은 스텝에 숨은 입력을 더해 보내면 입력 집합이 바뀐 스텝이라 막힌다. */
+  @Test
+  void update_aiClassifyStepHiddenInputAdded_stillRejected() throws Exception {
+    withSelfHostedAiPolicy(
+        () -> {
+          MockHttpServletResponse c =
+              send(
+                  post("/api/v1/pipelines"),
+                  highToken,
+                  pipelineBody(
+                      "v1", List.of(aiClassifyStep("ai", visibleId, List.of(visibleId), "분류해줘"))));
+          assertThat(c.getStatus()).as(c.getContentAsString()).isEqualTo(201);
+          long p = json(c).get("id").asLong();
+          pipelines.add(p);
+
+          // 가려지지 않은 스텝이라 aiConfig 를 받은 그대로 다시 보낸다.
+          Map<String, Object> s = maskedAiStepResent(p, List.of(visibleId, hiddenId));
+          s.put("aiConfig", aiConfig("분류해줘"));
+          MockHttpServletResponse r =
+              send(put("/api/v1/pipelines/" + p), lowToken, pipelineBody("v2", List.of(s)));
+          assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(403);
+          JsonNode after = step(p, highToken).get("inputDatasetIds");
+          assertThat(after).hasSize(1);
+          assertThat(after.get(0).asLong()).isEqualTo(visibleId);
+        });
+  }
+
+  /** id 없는 새 AI_CLASSIFY 스텝이 숨은 입력을 쓰면(① 은 가린 채 그대로) 새 스텝이라 막힌다. */
+  @Test
+  void update_newAiClassifyStepWithHiddenInput_stillRejected() throws Exception {
+    withSelfHostedAiPolicy(
+        () -> {
+          long p = createHiddenAiPipelineAsHigh();
+          JsonNode low2 = json(send(get("/api/v1/pipelines/" + p), lowToken, null)).get("steps");
+          Map<String, Object> second = apiCallStep("api2", null, null, "https://example.com/x");
+          second.put("id", low2.get(1).get("id").asLong());
+          MockHttpServletResponse r =
+              send(
+                  put("/api/v1/pipelines/" + p),
+                  lowToken,
+                  pipelineBody(
+                      "v2",
+                      List.of(
+                          maskedAiStepResent(p, List.of(hiddenId)),
+                          second,
+                          aiClassifyStep("ai-new", null, List.of(hiddenId), "분류해줘"))));
+          assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(403);
+        });
   }
 }
