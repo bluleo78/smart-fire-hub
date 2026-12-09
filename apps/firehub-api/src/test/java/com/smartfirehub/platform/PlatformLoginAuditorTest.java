@@ -13,6 +13,7 @@ import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import com.smartfirehub.support.TestUsers;
 import com.smartfirehub.user.dto.UserResponse;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import org.jooq.DSLContext;
@@ -35,6 +36,9 @@ class PlatformLoginAuditorTest extends IntegrationTestBase {
 
   private Long previousTenant;
   private UserResponse fixtureUser;
+
+  /** 이 시험이 만든 ghost-* 이름 — user_id NULL 감사 행이라 TestUsers.cleanup 이 지우지 못해 따로 정리한다. */
+  private final List<String> ghostNames = new ArrayList<>();
 
   /**
    * 운영자 콘솔 요청은 TenantContext 를 세우지 않는다 — 시험도 같은 조건(GUC 없음 → tenant_id NULL)에서 쓰도록 컨텍스트를 비운다. 기본
@@ -62,6 +66,18 @@ class PlatformLoginAuditorTest extends IntegrationTestBase {
   void resetSpy() {
     reset(auditLogService);
     TestUsers.cleanup(dsl, fixtureTransactionTemplate, fixtureUser.id(), DEFAULT_TEST_TENANT_ID);
+    // 공유 테스트 DB 에 user_id NULL 감사 행이 쌓이지 않게 tenant 없이(NULL 행이 보이게) 한 번에 지운다.
+    if (!ghostNames.isEmpty()) {
+      String[] names = ghostNames.toArray(String[]::new);
+      TenantRlsTestSupport.runInTenantTransaction(
+          fixtureTransactionTemplate,
+          null,
+          () ->
+              dsl.execute(
+                  "delete from audit_log where username = any(?) and user_id is null",
+                  (Object) names));
+    }
+    ghostNames.clear();
     if (previousTenant != null) {
       TenantContext.set(previousTenant);
     }
@@ -82,7 +98,9 @@ class PlatformLoginAuditorTest extends IntegrationTestBase {
   }
 
   private String ghost() {
-    return "ghost-" + UUID.randomUUID().toString().substring(0, 8);
+    String name = "ghost-" + UUID.randomUUID().toString().substring(0, 8);
+    ghostNames.add(name);
+    return name;
   }
 
   @Test
@@ -216,6 +234,52 @@ class PlatformLoginAuditorTest extends IntegrationTestBase {
     // 키가 무효화됐으므로 다음 거부가 다시 시도해 행을 남긴다.
     auditor.recordLockedRejection(username);
     assertThat(rows(username)).hasSize(1);
+  }
+
+  /** 같은 IP 창에서 아이디를 바꿔 가며 거부되면 새 아이디마다 한 행 — 합친 건수와 아이디 표본이 metadata 에 남는다. */
+  @Test
+  void recordIpLimitedRejection_distinctUsernames_oneRowEach_withMergedMetadata() {
+    String ipKey = "ip-" + UUID.randomUUID();
+    String a = ghost();
+    String b = ghost();
+
+    auditor.recordIpLimitedRejection(ipKey, a);
+    auditor.recordIpLimitedRejection(ipKey, a); // 같은 아이디 반복 — 건수에만 든다
+    auditor.recordIpLimitedRejection(ipKey, b);
+
+    assertThat(rows(a)).hasSize(1);
+    List<Record> bRows = metadataRows(b);
+    assertThat(bRows).hasSize(1);
+    assertThat(bRows.get(0).get("reason", String.class)).isEqualTo("IP_LIMITED");
+    assertThat(bRows.get(0).get("merged", String.class)).isEqualTo("3");
+    assertThat(bRows.get(0).get("names", String.class)).isEqualTo("[\"" + a + "\", \"" + b + "\"]");
+  }
+
+  /** 표본 상한을 넘은 새 아이디는 행을 남기지 않는다 — 한 IP 의 스프레이가 감사 행을 끝없이 늘리지 못한다. */
+  @Test
+  void recordIpLimitedRejection_beyondSampleMax_noMoreRows() {
+    String ipKey = "ip-" + UUID.randomUUID();
+    for (int i = 0; i < PlatformLoginAuditor.IP_LIMITED_USERNAME_SAMPLE_MAX; i++) {
+      auditor.recordIpLimitedRejection(ipKey, ghost());
+    }
+    String over = ghost();
+
+    auditor.recordIpLimitedRejection(ipKey, over);
+
+    assertThat(rows(over)).isEmpty();
+  }
+
+  /** metadata 의 합친 건수·아이디 표본까지 읽는 조회. */
+  private List<Record> metadataRows(String username) {
+    return TenantRlsTestSupport.runInTenantTransaction(
+        fixtureTransactionTemplate,
+        null,
+        () ->
+            dsl.fetch(
+                "select metadata->>'reason' as reason, metadata->>'mergedAttempts' as merged,"
+                    + " (metadata->'attemptedUsernames')::text as names from audit_log"
+                    + " where username = ? order by id",
+                username));
   }
 
   /** 감사 행에 쓸 사용자 — 실제 사용자 id 에 시험용 아이디만 얹어 감사 행을 아이디로 찾게 한다. */

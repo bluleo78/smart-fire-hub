@@ -12,6 +12,7 @@ import com.smartfirehub.auth.service.RefreshTokenHasher;
 import com.smartfirehub.auth.service.RefreshTokenRotation;
 import com.smartfirehub.global.security.JwtProperties;
 import com.smartfirehub.global.security.JwtTokenProvider;
+import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.global.util.ClientIpExtractor;
 import com.smartfirehub.platform.dto.PlatformMeResponse;
 import com.smartfirehub.platform.dto.PlatformTokenResponse;
@@ -94,13 +95,19 @@ public class PlatformAuthService {
         UserDeactivatedException.class
       })
   public PlatformTokenResponse login(LoginRequest request) {
+    // WD-1311 리뷰 후속: 감사 행의 tenant_id 는 트랜잭션 시작 때 TenantContext 로 정해진다(DB 기본값). 운영 요청은
+    // PlatformPlaneFilter 가 컨텍스트를 비우지만, 필터를 거치지 않는 호출(내부·테스트)이 테넌트를 든 채 부르면 운영자 로그인 감사가 그
+    // 테넌트로 새므로 아무것도 쓰기 전에 거부한다. 본문에서 비우는 것으로는 이미 시작된 트랜잭션의 테넌트를 바꾸지 못한다.
+    if (TenantContext.get() != null) {
+      throw new IllegalStateException("운영자 로그인은 테넌트 컨텍스트 없이 불러야 합니다");
+    }
     // 대소문자·앞뒤 공백만 다른 입력도 같은 계정으로 본다(WD-269, 테넌트 평면과 대칭).
     String username = userRepository.resolveLoginUsername(request.username());
     // 요청 컨텍스트가 없으면(내부 호출·테스트) null 이고 IP 제한을 적용하지 않는다.
     String clientIp = clientIpExtractor.currentRequestIp();
     var blockedKey = loginIpThrottleService.blockedKey(clientIp);
     if (blockedKey.isPresent()) {
-      // WD-1311: 거부 폭주가 감사 행을 무한히 쌓지 않도록 IP 제한 키당 1분 1건만 남긴다(응답은 그대로).
+      // WD-1311: IP 제한 키당 1분 창에서 처음 보는 아이디마다 1건(상한 있음)만 남겨 스프레이는 보이되 행이 무한히 쌓이지 않게 한다(응답은 그대로).
       loginAuditor.recordIpLimitedRejection(blockedKey.get(), username);
       throw new AccountLockedException(LoginIpThrottleService.BLOCKED_MESSAGE);
     }
