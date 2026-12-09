@@ -101,6 +101,12 @@ export const TOOLTIP_ITEM_STYLE = { color: 'var(--popover-foreground)' } as cons
 export const CHART_ANIMATION_MAX_ROWS = 100;
 
 /**
+ * 막대 차트가 그리는 최대 막대(행) 수 (WD-1285).
+ * 1,000행을 모두 SVG 막대로 그리면 저사양에서 UI 가 멈추므로 결과 순서대로 앞 100개만 그린다.
+ */
+export const BAR_CHART_MAX_BARS = 100;
+
+/**
  * 그리는 데이터 행(또는 점) 수가 기준 이하일 때만 시리즈 애니메이션을 켠다 (WD-1072).
  * BoxPlot·Candlestick 은 직접 그린 SVG 라 애니메이션이 없고 Heatmap(nivo)은 animate={false} — 적용 대상 아님(WD-1113).
  */
