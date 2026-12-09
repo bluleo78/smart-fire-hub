@@ -6,6 +6,7 @@ import {
   getScatterUsedY,
   groupSmallPieSlices,
   isScatterPoint,
+  limitBarRows,
   readHistogramValues,
   splitPieData,
   transformWaterfallData,
@@ -378,5 +379,36 @@ describe('groupSmallPieSlices (WD-852)', () => {
     const r = groupSmallPieSlices(rows([0, 0, 0]), 'name', 'v', 0, SIZE);
     expect(r.otherCount).toBe(0);
     expect(r.slices).toHaveLength(3);
+  });
+});
+
+// WD-1285: 막대 차트는 앞 100개 행만 그린다.
+describe('limitBarRows', () => {
+  const make = (n: number) => Array.from({ length: n }, (_, i) => ({ i }));
+
+  it('0행이면 빈 결과', () => {
+    expect(limitBarRows([])).toEqual({ rows: [], total: 0, truncated: false });
+  });
+
+  it('100행이면 자르지 않고 같은 참조를 돌려준다', () => {
+    const data = make(100);
+    const r = limitBarRows(data);
+    expect(r.truncated).toBe(false);
+    expect(r.rows).toBe(data);
+  });
+
+  it('101행이면 100개로 자르고 total 은 101', () => {
+    const r = limitBarRows(make(101));
+    expect(r.rows).toHaveLength(100);
+    expect(r.total).toBe(101);
+    expect(r.truncated).toBe(true);
+  });
+
+  it('1,000행이면 앞 100개를 순서대로 남긴다', () => {
+    const data = make(1000);
+    const r = limitBarRows(data);
+    expect(r.rows).toHaveLength(100);
+    expect(r.rows[0]).toBe(data[0]);
+    expect(r.rows[99]).toBe(data[99]);
   });
 });

@@ -7,6 +7,7 @@
  * recharts 를 가져오지 않는 순수 함수만 둔다.
  */
 import type { ChartConfig } from '../../types/analytics';
+import { BAR_CHART_MAX_BARS } from './chart-styles';
 import { isNonNumericValue, toPlotNumber } from './numeric-columns';
 
 /** 히스토그램 구간 하나 — 라벨은 구간 시작값(소수 1자리), count 는 그 구간에 든 값 수 */
@@ -368,4 +369,17 @@ export function getScatterGroupLabel(value: unknown): string {
 /** 산점도의 한 점이 되는지 — x 와 y 가 모두 숫자로 읽힐 때만 그린다(뷰와 표 공용, WD-831) */
 export function isScatterPoint(x: unknown, y: unknown): boolean {
   return toPlotNumber(x) !== null && toPlotNumber(y) !== null;
+}
+
+/**
+ * 막대 차트가 그릴 행을 앞에서부터 max 개로 자른다(WD-1285).
+ * 정렬·묶기는 하지 않고 결과 순서를 그대로 유지한다. 안 잘렸으면 같은 배열 참조를 돌려 불필요한 재그리기를 막는다.
+ * total 은 원래 행 수 — 뷰가 「N개 중 앞 max개만 표시」 안내에 쓴다.
+ */
+export function limitBarRows<T>(
+  data: T[],
+  max: number = BAR_CHART_MAX_BARS,
+): { rows: T[]; total: number; truncated: boolean } {
+  const truncated = data.length > max;
+  return { rows: truncated ? data.slice(0, max) : data, total: data.length, truncated };
 }
