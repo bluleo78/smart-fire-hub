@@ -42,13 +42,18 @@ class DatasetCategoryConcurrentNameTest extends IntegrationTestBase {
     userId = TenantRlsTestSupport.insertUser(dsl, "wd1314_cat_");
   }
 
-  /** 이 테스트가 만든 카테고리(이름이 "WD1314 " + suffix 로 시작)와 감사 로그, 사용자를 모두 지운다. */
+  /**
+   * 이 테스트가 만든 카테고리(이름이 "WD1314 " + suffix 로 시작)와 감사 로그, 사용자를 모두 지운다. 경합에서 소문자 변형이 이기거나 개명이 이겨도 남지
+   * 않게 대소문자를 무시하고 비교한다.
+   */
   @AfterEach
   void tearDown() {
     inTenantFixture(
         () -> {
           dsl.execute("DELETE FROM audit_log WHERE user_id = ?", userId);
-          dsl.execute("DELETE FROM dataset_category WHERE name LIKE ?", "WD1314 " + suffix + "%");
+          dsl.execute(
+              "DELETE FROM dataset_category WHERE lower(name) LIKE lower(?)",
+              "WD1314 " + suffix + "%");
         });
     TenantRlsTestSupport.deleteUser(dsl, userId);
   }

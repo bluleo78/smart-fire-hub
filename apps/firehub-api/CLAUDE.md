@@ -210,7 +210,7 @@ spring:
 - `baseline-version`(80)을 낮추지 않는다 (이미 적용된 마이그레이션을 재실행하려 시도). 올릴 필요도 없다 — 기록 표가 없는 기존 DB 에서만 쓰여 최신 버전과 맞출 필요가 없다
 
 ### 새 마이그레이션 추가 시 체크리스트
-1. 마이그레이션 SQL에 `IF NOT EXISTS` 사용 권장 (멱등성 보장)
+1. PG 마이그레이션의 `CREATE TABLE`·`CREATE [UNIQUE] INDEX`·`ADD COLUMN` 에는 `IF NOT EXISTS` 를 붙인다 (멱등성 보장 — Tibero 는 `USER_INDEXES`·`USER_TAB_COLUMNS` 확인 블록). 이미 머지된 파일은 체크섬이 바뀌므로 고치지 않는다 (예: V174 인덱스, WD-1314 리뷰 후속)
 2. 새 권한 추가 시 seed INSERT 포함
 3. Tibero 짝 파일 추가 (`MigrationParityTest` 통과)
 
