@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { Download, FileSpreadsheet, FileText, MapPin } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import { exportsApi } from '../../../api/exports';
@@ -48,6 +48,9 @@ export function ExportDialog({
   const [format, setFormat] = useState<ExportFormat>('CSV');
   const [selectedColumns, setSelectedColumns] = useState<string[]>([]);
   const [isExporting, setIsExporting] = useState(false);
+  // 같은 렌더 안에서 두 번 불려도(빠른 연타·Enter 반복) 두 번째 호출을 막는 즉시 반영 플래그 —
+  // state 는 다음 렌더까지 옛 값이라 클로저 가드만으로는 부족하다(WD-1343)
+  const exportingRef = useRef(false);
 
   const { data: estimate, isLoading } = useQuery({
     queryKey: ['export-estimate', datasetId, search],
@@ -98,7 +101,8 @@ export function ExportDialog({
   };
 
   const handleExport = async () => {
-    if (!estimate) return;
+    // 요청 중 재진입 차단 — 비동기 갈래는 응답이 늦어 버튼이 켜진 채라 연타 시 작업이 여러 건 시작됐다(WD-1343)
+    if (!estimate || exportingRef.current) return;
 
     const geometryColumn =
       format === 'GEOJSON'
@@ -112,35 +116,41 @@ export function ExportDialog({
       geometryColumn,
     };
 
-    if (estimate.async) {
-      try {
-        const { data } = await exportsApi.exportDatasetAsync(
-          datasetId,
-          request
-        );
-        // 추적은 다이얼로그 수명과 무관하게 이어진다 — 닫혀 언마운트돼도 완료 시 내려받는다(WD-157)
-        trackExportJob(data.jobId, datasetName);
-        onOpenChange(false);
-      } catch (error) {
-        handleApiError(error, '내보내기 요청에 실패했습니다.');
+    // 두 갈래 모두 요청이 끝날 때까지 버튼을 끄고(state) 재진입을 막는다(ref) — 끄고 켜기를 한 곳에서 맞춘다(WD-1343)
+    exportingRef.current = true;
+    setIsExporting(true);
+    try {
+      if (estimate.async) {
+        try {
+          const { data } = await exportsApi.exportDatasetAsync(
+            datasetId,
+            request
+          );
+          // 추적은 다이얼로그 수명과 무관하게 이어진다 — 닫혀 언마운트돼도 완료 시 내려받는다(WD-157)
+          trackExportJob(data.jobId, datasetName);
+          onOpenChange(false);
+        } catch (error) {
+          handleApiError(error, '내보내기 요청에 실패했습니다.');
+        }
+      } else {
+        try {
+          const response = await exportsApi.exportDataset(datasetId, request);
+          const ext =
+            format === 'CSV' ? 'csv' : format === 'EXCEL' ? 'xlsx' : 'geojson';
+          const filename = `${datasetName}_export_${localDateStamp()}.${ext}`;
+          downloadBlob(filename, response.data as Blob);
+          toast.success('파일이 다운로드되었습니다.');
+          onOpenChange(false);
+        } catch (error) {
+          // responseType: 'blob'이므로 에러 응답 body도 Blob으로 전달된다.
+          // 비동기 파싱으로 JSON 에러 메시지를 추출하여 토스트로 표시한다.
+          await handleApiErrorAsync(error, '내보내기에 실패했습니다.');
+        }
       }
-    } else {
-      setIsExporting(true);
-      try {
-        const response = await exportsApi.exportDataset(datasetId, request);
-        const ext =
-          format === 'CSV' ? 'csv' : format === 'EXCEL' ? 'xlsx' : 'geojson';
-        const filename = `${datasetName}_export_${localDateStamp()}.${ext}`;
-        downloadBlob(filename, response.data as Blob);
-        toast.success('파일이 다운로드되었습니다.');
-        onOpenChange(false);
-      } catch (error) {
-        // responseType: 'blob'이므로 에러 응답 body도 Blob으로 전달된다.
-        // 비동기 파싱으로 JSON 에러 메시지를 추출하여 토스트로 표시한다.
-        await handleApiErrorAsync(error, '내보내기에 실패했습니다.');
-      } finally {
-        setIsExporting(false);
-      }
+    } finally {
+      // 실패해 다이얼로그가 열린 채여도 다시 시도할 수 있도록 버튼을 되살린다(WD-1343)
+      exportingRef.current = false;
+      setIsExporting(false);
     }
   };
 
