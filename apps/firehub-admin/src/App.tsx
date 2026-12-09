@@ -15,6 +15,7 @@ const TenantCreatePage = lazy(() => import('./pages/TenantCreatePage'));
 const TenantDetailPage = lazy(() => import('./pages/TenantDetailPage'));
 const AccountListPage = lazy(() => import('./pages/AccountListPage'));
 const AuditLogPage = lazy(() => import('./pages/AuditLogPage'));
+const NotFoundPage = lazy(() => import('./pages/NotFoundPage'));
 
 function App() {
   return (
@@ -79,8 +80,8 @@ function App() {
                 <Route element={<ProtectedRoute requiredPermission="platform:member:read" deniedTitle="감사 로그" />}>
                   <Route path="/audit-logs" element={<AuditLogPage />} />
                 </Route>
-                {/* 알 수 없는 경로(옛 /settings 포함, #713 에서 플랫폼 설정 제거)는 테넌트 목록으로 보낸다. */}
-                <Route path="*" element={<Navigate to="/tenants" replace />} />
+                {/* 옛 /settings 포함 없는 경로는 조용히 목록으로 보내지 않고 404 를 보인다 — WD-1336. */}
+                <Route path="*" element={<NotFoundPage />} />
               </Route>
             </Route>
           </Routes>
