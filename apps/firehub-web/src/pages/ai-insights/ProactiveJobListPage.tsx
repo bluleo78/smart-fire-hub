@@ -34,7 +34,7 @@ import { cronToLabel } from '@/lib/cron-label';
 import { getExecutionDisplayStatus } from '@/lib/error-classifier';
 import { isFocusDropped } from '@/lib/focus-lost';
 import { parseUtcDate, timeAgo } from '@/lib/formatters';
-import { formatNextRunShortWithZone } from '@/lib/next-run';
+import { formatNextRunShortWithZone, isUnscheduledJob } from '@/lib/next-run';
 import { CHANNEL_TYPE_LABELS, channelTypeLabel } from '@/lib/validations/proactive-job';
 
 import { OwnerIneligibleBadge } from './components/OwnerIneligibleBadge';
@@ -360,7 +360,7 @@ export default function ProactiveJobListPage() {
                   <TableCell className="text-sm text-muted-foreground">
                     {/* nextExecuteAt은 타임존 표기 없는 UTC 벽시계이므로 parseUtcDate로 해석한다.
                         new Date()를 쓰면 브라우저 로컬(KST)로 파싱돼 9시간 어긋난다 (#348, #349). */}
-                    {!job.enabled || !job.cronExpression?.trim() || job.triggerType === 'ANOMALY' ? (
+                    {isUnscheduledJob(job) ? (
                       /* 스케줄 없는 작업(triggerType=ANOMALY)은 애초에 등록 대상이 아니므로
                          next_execute_at이 비어 있는 게 정상이다 — 경고 대상에서 제외한다.
                          ANOMALY 전용은 cron 을 보존해 두지만(WD-993) 정기 예약 대상이 아니므로 미등록 경고 대상이 아니다. */

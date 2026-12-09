@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 
 import { createAdminJobRow, createJob } from '../../factories/ai-insight.factory';
-import { mockProactiveAdminPermissions, setupJobListMocks } from '../../fixtures/ai-insight.fixture';
+import { mockProactiveAdminPermissions, setupJobDetailMocks, setupJobListMocks } from '../../fixtures/ai-insight.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 
@@ -179,6 +179,7 @@ test.describe('스마트 작업 「다음 실행」 작업 시간대 표기 (WD-
  * 두 행의 표기를 내 작업·워크스페이스 전체 두 화면에서 모두 확인한다.
  */
 test.describe('스마트 작업 「다음 실행」 지남 표기 (WD-1147)', () => {
+  // eslint-disable-next-line no-restricted-syntax -- 가짜 시계용 Z(UTC) 표기 문자열이라 KST 해석 문제가 없다
   const FIXED_NOW = new Date('2026-04-11T06:00:00Z');
   /** 서버 직렬화 형식(타임존 없는 UTC 벽시계) — 오늘 KST 09:00 = 이미 지남 */
   const PAST = '2026-04-11T00:00:00';
@@ -265,4 +266,38 @@ test.describe('열어 둔 목록 — 시각이 지나면 「· 지남」 (WD-116
     await page.clock.fastForward(120_000);
     await expect(row).toContainText('오늘 18:00 KST · 지남');
   });
+});
+
+/**
+ * 꺼진 작업의 상세 「다음 실행」 (WD-1320)
+ *
+ * 목록은 비활성이면 '-' 인데 상세는 남아 있던 nextExecuteAt 을 그대로 보여 같은 작업이 화면마다 다르게 읽혔다.
+ * 꺼진 작업은 발화하지 않으므로 상세도 목록과 같이 '-' 이고, 미등록 경고도 띄우지 않는다.
+ */
+test.describe('꺼진 스마트 작업 상세 「다음 실행」 (WD-1320)', () => {
+  // 남은 nextExecuteAt 이 있어도 발화하지 않는 작업 — 목록(isUnscheduledJob)과 같은 기준으로 상세도 '-' 다.
+  const cases = [
+    { id: 41, name: '꺼진 작업', enabled: false, cronExpression: '19 2 * * *', title: '비활성 작업' },
+    { id: 42, name: '주기 빈 작업', enabled: true, cronExpression: '', title: '주기가 빈 켜진 작업' },
+  ];
+  for (const c of cases) {
+    test(`${c.title}은 상세 「다음 실행」도 "-" 다 (WD-1320)`, async ({ authenticatedPage: page }) => {
+      const job = createJob({
+        id: c.id,
+        name: c.name,
+        enabled: c.enabled,
+        triggerType: 'SCHEDULE',
+        cronExpression: c.cronExpression,
+        timezone: 'Asia/Seoul',
+        nextExecuteAt: '2026-12-09T02:19:00',
+      });
+      await setupJobDetailMocks(page, job.id);
+      await mockApi(page, 'GET', `/api/v1/proactive/jobs/${job.id}`, job);
+
+      await page.goto(`/ai-insights/jobs/${job.id}`);
+      const card = page.getByText('다음 실행', { exact: true }).locator('..');
+      await expect(card).toHaveText(/다음 실행\s*-$/);
+      await expect(page.getByTestId('schedule-unregistered')).toHaveCount(0);
+    });
+  }
 });

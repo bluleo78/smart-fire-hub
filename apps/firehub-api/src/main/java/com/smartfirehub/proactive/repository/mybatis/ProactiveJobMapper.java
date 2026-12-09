@@ -57,6 +57,9 @@ public interface ProactiveJobMapper {
   int updateNextExecuteAt(
       @Param("id") Long id, @Param("nextExecuteAt") LocalDateTime nextExecuteAt);
 
+  int advanceNextExecuteAt(
+      @Param("id") Long id, @Param("nextExecuteAt") LocalDateTime nextExecuteAt);
+
   int delete(@Param("id") Long id, @Param("userId") Long userId);
 
   /** 이 테넌트의 작업 전부(최소 열 + 작성자 이름, 명시 tenant_id 술어). */
