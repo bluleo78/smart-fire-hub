@@ -102,7 +102,7 @@ test.describe('파이프라인 에디터 — 원문을 숨긴 스텝 (WD-1306)',
       scriptType: 'AI_CLASSIFY',
       scriptContent: null,
       scriptMasked: true,
-      aiConfig: null as unknown as undefined,
+      aiConfig: null,
     });
     await openStep(page);
 
@@ -122,7 +122,7 @@ test.describe('파이프라인 에디터 — 원문을 숨긴 스텝 (WD-1306)',
         scriptContent: null,
         scriptMasked: true,
         apiConfig: null,
-        aiConfig: null as unknown as undefined,
+        aiConfig: null,
       });
       const other = createStep({ id: 6, name: '다른 스텝', description: '' });
       await mockApi(page, 'GET', '/api/v1/pipelines/1', createPipelineDetail({ id: 1, steps: [masked, other] }));
