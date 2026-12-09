@@ -673,6 +673,16 @@ export default function QueryEditorPage() {
   // 「복제」 안내를 둔다. SQL 을 고쳐 실행해 보는 것(읽기)은 그대로 허용하고, 보안 등급 판정도 실행 경로가 기존대로 한다.
   const isOwner = useIsOwner();
   const canEdit = isNew || (savedQuery != null && isOwner(savedQuery.createdBy));
+  // WD-1331: 남의 공유 쿼리는 markDirty 가 no-op 이라 SQL 을 고쳐 실행해도 isDirty 가 false 로 남는다.
+  // 그런데 「차트로 만들기」는 저장된 SQL 로 차트 빌더를 여므로, 화면의 SQL 이 저장본과 다르면 같은 어긋남이 생긴다.
+  // isDirty 와 별개로 현재 SQL 과 저장본 SQL 을 직접 비교해 막는다.
+  // CodeMirror 는 줄바꿈을 LF 로 정규화하므로, CRLF 로 저장된 쿼리를 고치지 않고 실행해도 단순 비교는 달라 보인다.
+  // 그래서 양쪽 모두 CRLF→LF 로 맞춘 뒤 비교한다(공백 trim 은 하지 않는다 — 공백 편집도 변경이다).
+  const sqlDiffersFromSaved =
+    savedQuery != null &&
+    sql.replace(/\r\n/g, '\n') !== (savedQuery.sqlText ?? '').replace(/\r\n/g, '\n');
+  // 「차트로 만들기」를 막을지 — 저장 전(queryId 없음)·저장 안 한 변경(isDirty)·저장본과 다른 SQL 중 하나라도 해당하면 막는다.
+  const chartBlocked = !queryId || isDirty || sqlDiffersFromSaved;
   // 저장할 수 없는 사용자는 변경을 추적하지 않는다 — 저장 못 할 「미저장 변경사항」 경고·이탈 확인이 뜨지 않게(WD-196)
   const markDirty = useCallback(() => {
     if (canEdit) setIsDirty(true);
@@ -1264,18 +1274,28 @@ export default function QueryEditorPage() {
                   {/* Phase 2: Create Chart button */}
                   {/* WD-1330: 저장 전(queryId 없음)에는 disabled 버튼이 pointer-events:none 이라 title 툴팁이 뜨지 않는다.
                       내보내기와 같이 ExportBlockedTooltip 으로 감싸 hover·키보드 포커스로 비활성 이유를 알린다
-                      (blocked 가 false 면 래퍼는 버튼을 그대로 돌려준다). 비활성일 때 title 은 툴팁과 겹쳐 뺀다. */}
+                      (blocked 가 false 면 래퍼는 버튼을 그대로 돌려준다). 비활성일 때 title 은 툴팁과 겹쳐 뺀다.
+                      WD-1331: 저장된 쿼리라도 SQL 을 고친 채(isDirty) 실행하면 결과는 저장 전 SQL 의 것인데
+                      차트 빌더는 저장된 SQL 로 열려 화면과 어긋나므로, 저장 전까지 같은 방식으로 막는다.
+                      남의 쿼리는 저장할 수 없어 isDirty 가 false 이므로 SQL 비교(sqlDiffersFromSaved)로도 막고,
+                      이 경우 안내는 저장 대신 복제를 권한다 (둘 다 해당하면 isDirty 문구가 우선). */}
                   <ExportBlockedTooltip
-                    blocked={!queryId}
+                    blocked={chartBlocked}
                     label="차트로 만들기"
-                    message="쿼리를 저장한 후 차트를 만들 수 있습니다."
+                    message={
+                      !queryId
+                        ? '쿼리를 저장한 후 차트를 만들 수 있습니다.'
+                        : isDirty
+                          ? '저장하지 않은 변경이 있습니다. 저장한 후 차트를 만들 수 있습니다.'
+                          : '저장된 쿼리와 SQL 이 달라 차트를 만들 수 없습니다. 복제해서 내 쿼리로 저장한 후 만들 수 있습니다.'
+                    }
                   >
                     <Button
                       variant="outline"
                       size="sm"
                       className="gap-1.5"
                       onClick={() => navigate(`/analytics/charts/new?queryId=${queryId}`)}
-                      title={queryId ? '이 쿼리로 차트 만들기' : undefined}
+                      title={chartBlocked ? undefined : '이 쿼리로 차트 만들기'}
                     >
                       <BarChart2 className="h-4 w-4" />
                       차트로 만들기
