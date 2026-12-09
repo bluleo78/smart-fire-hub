@@ -622,6 +622,8 @@ export default function QueryEditorPage() {
 
   const [sql, setSql] = useState(initialSql);
   const [result, setResult] = useState<AnalyticsQueryResult | null>(navigationExecutionResult);
+  // 화면의 결과를 만든 SQL — 실행할 때마다 기록한다(WD-1331). 목록 「실행」 결과는 저장본 로드 시 저장 SQL 로 채운다. null 은 결과 없음/저장본 로드 전.
+  const [lastExecutedSql, setLastExecutedSql] = useState<string | null>(null);
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   // 저장 다이얼로그 내 인라인 오류 메시지 상태 (이슈 #195)
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -673,16 +675,17 @@ export default function QueryEditorPage() {
   // 「복제」 안내를 둔다. SQL 을 고쳐 실행해 보는 것(읽기)은 그대로 허용하고, 보안 등급 판정도 실행 경로가 기존대로 한다.
   const isOwner = useIsOwner();
   const canEdit = isNew || (savedQuery != null && isOwner(savedQuery.createdBy));
-  // WD-1331: 남의 공유 쿼리는 markDirty 가 no-op 이라 SQL 을 고쳐 실행해도 isDirty 가 false 로 남는다.
-  // 그런데 「차트로 만들기」는 저장된 SQL 로 차트 빌더를 여므로, 화면의 SQL 이 저장본과 다르면 같은 어긋남이 생긴다.
-  // isDirty 와 별개로 현재 SQL 과 저장본 SQL 을 직접 비교해 막는다.
-  // CodeMirror 는 줄바꿈을 LF 로 정규화하므로, CRLF 로 저장된 쿼리를 고치지 않고 실행해도 단순 비교는 달라 보인다.
-  // 그래서 양쪽 모두 CRLF→LF 로 맞춘 뒤 비교한다(공백 trim 은 하지 않는다 — 공백 편집도 변경이다).
-  const sqlDiffersFromSaved =
+  // WD-1331: 「차트로 만들기」는 저장된 SQL 로 차트 빌더를 여므로, 화면의 결과가 저장본과 다른 SQL 로 실행된 것이면 어긋난다.
+  // 비교 대상은 편집기의 현재 SQL 이 아니라 화면 결과를 만든 SQL(lastExecutedSql)이다 — 실행(A)→수정(B)→저장(B) 뒤에도
+  // 화면 결과는 A 의 것이고, 남의 공유 쿼리는 markDirty 가 no-op 이라 isDirty 로는 이 어긋남을 알 수 없다.
+  // 목록 「실행」으로 넘어온 결과는 아래 effect 가 저장본을 불러오는 즉시 저장 SQL 로 채운다(null 이면 비교하지 않는다).
+  // CodeMirror 는 줄바꿈을 LF 로 정규화하므로 양쪽 모두 CRLF→LF 로 맞춘 뒤 비교한다(공백 trim 은 하지 않는다 — 공백 편집도 변경이다).
+  const executedSqlDiffersFromSaved =
     savedQuery != null &&
-    sql.replace(/\r\n/g, '\n') !== (savedQuery.sqlText ?? '').replace(/\r\n/g, '\n');
-  // 「차트로 만들기」를 막을지 — 저장 전(queryId 없음)·저장 안 한 변경(isDirty)·저장본과 다른 SQL 중 하나라도 해당하면 막는다.
-  const chartBlocked = !queryId || isDirty || sqlDiffersFromSaved;
+    lastExecutedSql != null &&
+    lastExecutedSql.replace(/\r\n/g, '\n') !== (savedQuery.sqlText ?? '').replace(/\r\n/g, '\n');
+  // 「차트로 만들기」를 막을지 — 저장 전(queryId 없음)·저장 안 한 변경(isDirty, 실행 전 편집 포함)·실행한 SQL 이 저장본과 다름 중 하나라도 해당하면 막는다.
+  const chartBlocked = !queryId || isDirty || executedSqlDiffersFromSaved;
   // 저장할 수 없는 사용자는 변경을 추적하지 않는다 — 저장 못 할 「미저장 변경사항」 경고·이탈 확인이 뜨지 않게(WD-196)
   const markDirty = useCallback(() => {
     if (canEdit) setIsDirty(true);
@@ -750,6 +753,15 @@ export default function QueryEditorPage() {
     setIsDirty(false);
   }, []);
 
+  // 목록 「실행」으로 결과가 넘어온 경우(navigationExecutionResult) 그 결과는 저장 SQL 로 실행한 것이므로,
+  // 저장본이 처음 로드될 때 실행 SQL 로 기록해 둔다 — 안 그러면 이후 수정→저장해도 비교가 안 돼 어긋난 채 열린다(WD-1331).
+  // 이미 값이 있으면(이 화면에서 실행함) 건드리지 않는다.
+  useEffect(() => {
+    if (savedQuery && navigationExecutionResult) {
+      setLastExecutedSql((prev) => prev ?? savedQuery.sqlText);
+    }
+  }, [savedQuery, navigationExecutionResult]);
+
   // Load saved query into editor when fetched
   useEffect(() => {
     if (savedQuery && !initialSql) applySavedQuery(savedQuery);
@@ -794,6 +806,7 @@ export default function QueryEditorPage() {
     try {
       const res = await executeQuery.mutateAsync({ sql, maxRows: 1000 });
       setResult(res);
+      setLastExecutedSql(sql);
       setRunSeq((n) => n + 1);
       if (res.error) {
         toast.error('쿼리 실행 오류.');
@@ -808,6 +821,7 @@ export default function QueryEditorPage() {
       const fallback = '쿼리 실행에 실패했습니다.';
       // 실패는 결과 영역에 오류 상태로 남긴다 — 토스트만 남으면 없어진 뒤 화면에 실패 흔적이 없다(WD-1189).
       setResult(executionFailureResult(error, fallback));
+      setLastExecutedSql(sql);
       setRunSeq((n) => n + 1);
       handleApiError(error, fallback);
     } finally {
@@ -1275,19 +1289,20 @@ export default function QueryEditorPage() {
                   {/* WD-1330: 저장 전(queryId 없음)에는 disabled 버튼이 pointer-events:none 이라 title 툴팁이 뜨지 않는다.
                       내보내기와 같이 ExportBlockedTooltip 으로 감싸 hover·키보드 포커스로 비활성 이유를 알린다
                       (blocked 가 false 면 래퍼는 버튼을 그대로 돌려준다). 비활성일 때 title 은 툴팁과 겹쳐 뺀다.
-                      WD-1331: 저장된 쿼리라도 SQL 을 고친 채(isDirty) 실행하면 결과는 저장 전 SQL 의 것인데
-                      차트 빌더는 저장된 SQL 로 열려 화면과 어긋나므로, 저장 전까지 같은 방식으로 막는다.
-                      남의 쿼리는 저장할 수 없어 isDirty 가 false 이므로 SQL 비교(sqlDiffersFromSaved)로도 막고,
-                      이 경우 안내는 저장 대신 복제를 권한다 (둘 다 해당하면 isDirty 문구가 우선). */}
+                      WD-1331: 차트 빌더는 저장된 SQL 로 열리므로, 화면 결과를 만든 SQL(lastExecutedSql)이 저장본과 다르거나
+                      저장 안 한 변경(isDirty)이 있으면 막는다. 안내 우선순위는 저장 전 > 남의 쿼리(복제 권유, 저장 불가라
+                      복제만 가능) > 저장 안 한 변경(저장 권유) > 실행 SQL 이 저장본과 다름(재실행 권유). */}
                   <ExportBlockedTooltip
                     blocked={chartBlocked}
                     label="차트로 만들기"
                     message={
                       !queryId
                         ? '쿼리를 저장한 후 차트를 만들 수 있습니다.'
-                        : isDirty
-                          ? '저장하지 않은 변경이 있습니다. 저장한 후 차트를 만들 수 있습니다.'
-                          : '저장된 쿼리와 SQL 이 달라 차트를 만들 수 없습니다. 복제해서 내 쿼리로 저장한 후 만들 수 있습니다.'
+                        : !canEdit
+                          ? '저장된 쿼리와 SQL 이 달라 차트를 만들 수 없습니다. 복제해서 내 쿼리로 저장한 후 만들 수 있습니다.'
+                          : isDirty
+                            ? '저장하지 않은 변경이 있습니다. 저장한 후 차트를 만들 수 있습니다.'
+                            : '화면의 결과는 저장된 SQL 과 다른 SQL 로 실행한 것입니다. 다시 실행하면 차트를 만들 수 있습니다.'
                     }
                   >
                     <Button
