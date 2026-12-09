@@ -1,6 +1,8 @@
 import { createCategories, createColumn, createDatasetDetail } from '../../factories/dataset.factory';
 import { createPageResponse, mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
+import { clickInOneTask } from '../../fixtures/click-in-one-task';
+import { expectSingleHeldRequest, holdRequests } from '../../fixtures/hold-api';
 
 /**
  * ExportDialog E2E 테스트
@@ -231,6 +233,76 @@ test.describe('데이터셋 상세 — 내보내기 다이얼로그', () => {
 
     await expect(page.getByText('내보내기 실패: 디스크 공간 부족')).toBeVisible({ timeout: 8000 });
     await expect(page.getByText(/내보내기 준비 중/)).toHaveCount(0);
+  });
+
+  test('비동기 내보내기: 요청 중 버튼이 꺼져 두 번 눌러도 작업이 한 번만 시작된다 (WD-1343)', async ({ authenticatedPage: page }) => {
+    await setupMocks(page);
+    await mockApi(page, 'GET', '/api/v1/datasets/1/export/estimate', { ...estimateResponse, async: true });
+    await page.route(
+      (url) => url.pathname === '/api/v1/datasets/1/export',
+      (route) =>
+        route.request().method() === 'POST'
+          ? route.fulfill({ status: 202, contentType: 'application/json', body: JSON.stringify({ jobId: 'job-dup-1343' }) })
+          : route.continue(),
+    );
+    await page.route(
+      (url) => url.pathname === '/api/v1/jobs/job-dup-1343/status',
+      (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ stage: 'COMPLETED', progress: 100, message: '완료', metadata: { filename: 'dup.csv' } }),
+        }),
+    );
+    await page.route(
+      (url) => url.pathname === '/api/v1/exports/job-dup-1343/file',
+      (route) => route.fulfill({ status: 200, contentType: 'text/csv', body: 'id,name\n1,Alice' }),
+    );
+    // 내보내기 POST 를 테스트가 풀 때까지 붙잡아 「요청 중」 구간을 시간에 기대지 않고 만든다(위 POST 모킹 뒤에 등록해야 먼저 받는다)
+    const hold = await holdRequests(page, '/api/v1/datasets/1/export', 'POST');
+
+    await page.goto('/data/datasets/1');
+    await page.getByRole('tab', { name: '데이터' }).click();
+    await page.getByRole('button', { name: '내보내기' }).click();
+
+    const dialog = page.getByRole('dialog');
+    const exportButton = dialog.getByRole('button', { name: '내보내기' });
+    const downloadPromise = page.waitForEvent('download');
+    // 같은 작업(task) 안에서 두 번 클릭 — React 가 버튼을 끄기 전이라 두 번째 클릭도 handleExport 에 닿는다.
+    // 즉시 반영 가드(ref)가 없으면 POST 가 두 번 나간다
+    await clickInOneTask(page, [exportButton, exportButton]);
+
+    // 요청이 붙잡힌 동안 버튼은 꺼지고 「내보내는 중...」 으로 바뀌며, 요청은 1회뿐이다
+    await expect(dialog.getByRole('button', { name: '내보내는 중...' })).toBeDisabled();
+    await expectSingleHeldRequest(hold.count);
+
+    hold.release();
+    await expect(dialog).not.toBeVisible({ timeout: 5000 });
+    // 작업 추적이 끝나 파일을 한 번 내려받을 때까지 기다린다 — 테스트 종료 뒤 폴링·다운로드가 남지 않게
+    const download = await downloadPromise;
+    expect(download.suggestedFilename()).toContain('dup');
+  });
+
+  test('비동기 내보내기: 요청이 실패하면 버튼이 다시 켜진다 (WD-1343)', async ({ authenticatedPage: page }) => {
+    await setupMocks(page);
+    await mockApi(page, 'GET', '/api/v1/datasets/1/export/estimate', { ...estimateResponse, async: true });
+    await page.route(
+      (url) => url.pathname === '/api/v1/datasets/1/export',
+      (route) =>
+        route.request().method() === 'POST'
+          ? route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({}) })
+          : route.continue(),
+    );
+
+    await page.goto('/data/datasets/1');
+    await page.getByRole('tab', { name: '데이터' }).click();
+    await page.getByRole('button', { name: '내보내기' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: '내보내기' }).click();
+
+    await expect(page.getByText('내보내기 요청에 실패했습니다.')).toBeVisible({ timeout: 5000 });
+    // 실패 뒤에는 다이얼로그가 열린 채 다시 시도할 수 있어야 한다
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await expect(page.getByRole('dialog').getByRole('button', { name: '내보내기' })).toBeEnabled();
   });
 
   test('내보내기 성공 시 다이얼로그가 닫힌다', { tag: '@smoke' }, async ({ authenticatedPage: page }) => {
