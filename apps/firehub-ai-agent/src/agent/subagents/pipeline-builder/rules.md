@@ -82,6 +82,10 @@ AI_CLASSIFY 스텝의 입력 데이터는 두 가지 방법으로 지정합니�
 - SQL: DML만 허용 (DDL 불가), 30초 타임아웃
 - API 연결 인증 정보는 AES-256-GCM 암호화 저장
 
+## 가린 설정 스텝 (AI_CLASSIFY·API_CALL)
+- get_pipeline 이 스텝에 `scriptMasked: true` 를 주고 `aiConfig`·`apiConfig` 가 null 이면, 조회자가 볼 수 없는 데이터셋을 다뤄 설정이 가려진 스텝이다.
+- update_pipeline 에서 그 스텝은 id·scriptType·outputDatasetId·inputDatasetIds·apiConnectionId 를 그대로 두고 `aiConfig`·`apiConfig` 를 null 로 보낸다 — 서버가 저장된 설정을 유지한다. 새 설정으로 덮어쓰지 않고, 출력·입력 데이터셋과 API 연결(apiConnectionId)도 바꾸지 않는다(바꾸면 거부된다).
+
 ## 트리거
 - SCHEDULE: cronExpression (예: "0 0 9 * * ?" = 매일 오전 9시)
 - API: 자동 생성 토큰으로 외부 호출

@@ -906,4 +906,166 @@ class DatasetReferenceNameTest extends IntegrationTestBase {
         .forEach(n -> out.add(n.get("datasetId").asLong()));
     return out;
   }
+
+  // ---------------------------------------------------------------- WD-1313 설정(aiConfig·apiConfig)
+  // 가림
+
+  /** API_CALL 스텝 본문 — URL·직접 입력 인증을 가진 apiConfig. */
+  private static Map<String, Object> apiCallStep(
+      String name, Long outputDatasetId, List<Long> inputs, String url) {
+    Map<String, Object> s = new LinkedHashMap<>();
+    s.put("name", name);
+    s.put("scriptType", "API_CALL");
+    s.put("outputDatasetId", outputDatasetId);
+    if (inputs != null) {
+      s.put("inputDatasetIds", inputs);
+    }
+    s.put("loadStrategy", "REPLACE");
+    Map<String, Object> cfg = new LinkedHashMap<>();
+    cfg.put("url", url);
+    cfg.put("method", "GET");
+    // fieldMappings 는 출력 데이터셋 컬럼 검증에 걸리므로(테스트 데이터셋은 컬럼이 없다) 싣지 않는다.
+    cfg.put("inlineAuth", Map.of("type", "BEARER", "token", "secret-token"));
+    s.put("apiConfig", cfg);
+    return s;
+  }
+
+  /** 가린 API_CALL 스텝을 편집기가 하는 그대로(apiConfig=null, id·출력·입력 유지) 되돌려 보내는 스텝 본문. */
+  private Map<String, Object> maskedApiStepResent(long pipelineId, List<Long> inputs)
+      throws Exception {
+    JsonNode got = step(pipelineId, lowToken);
+    Map<String, Object> s = new LinkedHashMap<>();
+    s.put("id", got.get("id").asLong());
+    s.put("name", got.get("name").asText());
+    s.put("scriptType", "API_CALL");
+    s.put("outputDatasetId", got.get("outputDatasetId").asLong());
+    if (inputs != null) {
+      s.put("inputDatasetIds", inputs);
+    }
+    s.put("loadStrategy", "REPLACE");
+    s.put("apiConfig", null);
+    return s;
+  }
+
+  @Test
+  void pipelineDetail_lowClearance_masksApiCallConfigOfHiddenInputStep() throws Exception {
+    long p =
+        createScriptPipelineAsHigh(
+            apiCallStep("api", visibleId, List.of(hiddenId), "https://example.com/data"));
+    JsonNode lowStep = step(p, lowToken);
+    assertThat(lowStep.get("scriptMasked").asBoolean()).isTrue();
+    assertThat(lowStep.get("apiConfig").isNull()).isTrue();
+    assertThat(lowStep.get("outputDatasetId").asLong()).isEqualTo(visibleId);
+    assertThat(lowStep.get("inputDatasetIds").get(0).asLong()).isEqualTo(hiddenId);
+    // 양성 대조: 높은 등급에는 설정이 그대로 보인다.
+    JsonNode highStep = step(p, highToken);
+    assertThat(highStep.get("scriptMasked").asBoolean()).isFalse();
+    assertThat(highStep.get("apiConfig").get("url").asText()).isEqualTo("https://example.com/data");
+  }
+
+  @Test
+  void pipelineDetail_lowClearance_masksAiClassifyConfigOfHiddenOutputStep() throws Exception {
+    Map<String, Object> s = new LinkedHashMap<>();
+    s.put("name", "ai");
+    s.put("scriptType", "AI_CLASSIFY");
+    s.put("outputDatasetId", hiddenId);
+    s.put("inputDatasetIds", List.of(visibleId));
+    s.put("loadStrategy", "REPLACE");
+    s.put(
+        "aiConfig",
+        Map.of(
+            "prompt", "분류해줘", "outputColumns", List.of(Map.of("name", "label", "type", "TEXT"))));
+    long p = createScriptPipelineAsHigh(s);
+    JsonNode lowStep = step(p, lowToken);
+    assertThat(lowStep.get("scriptMasked").asBoolean()).isTrue();
+    assertThat(lowStep.get("aiConfig").isNull()).isTrue();
+    assertThat(lowStep.get("outputDatasetId").asLong()).isEqualTo(hiddenId);
+    // 양성 대조
+    JsonNode highStep = step(p, highToken);
+    assertThat(highStep.get("scriptMasked").asBoolean()).isFalse();
+    assertThat(highStep.get("aiConfig").get("prompt").asText()).isEqualTo("분류해줘");
+  }
+
+  @Test
+  void pipelineDetail_apiCallWithoutDatasets_notMasked() throws Exception {
+    long p = createScriptPipelineAsHigh(apiCallStep("api", null, null, "https://example.com/data"));
+    JsonNode lowStep = step(p, lowToken);
+    assertThat(lowStep.get("scriptMasked").asBoolean()).isFalse();
+    assertThat(lowStep.get("apiConfig").get("url").asText()).isEqualTo("https://example.com/data");
+  }
+
+  @Test
+  void update_maskedApiCallStepUnchanged_keepsStoredConfig() throws Exception {
+    long p =
+        createScriptPipelineAsHigh(
+            apiCallStep("api", visibleId, List.of(hiddenId), "https://example.com/data"));
+    String before = step(p, highToken).get("apiConfig").toString();
+
+    MockHttpServletResponse r =
+        send(
+            put("/api/v1/pipelines/" + p),
+            lowToken,
+            pipelineBody("v2 by low", List.of(maskedApiStepResent(p, List.of(hiddenId)))));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(200);
+
+    JsonNode after = step(p, highToken);
+    assertThat(after.get("apiConfig").toString()).isEqualTo(before);
+    assertThat(after.get("scriptMasked").asBoolean()).isFalse();
+  }
+
+  @Test
+  void update_maskedApiCallStepWithNewConfig_notRestored() throws Exception {
+    long p =
+        createScriptPipelineAsHigh(
+            apiCallStep("api", visibleId, List.of(hiddenId), "https://example.com/data"));
+    Map<String, Object> s = maskedApiStepResent(p, List.of(hiddenId));
+    s.put(
+        "apiConfig", apiCallStep("api", null, null, "https://example.com/other").get("apiConfig"));
+
+    MockHttpServletResponse r =
+        send(put("/api/v1/pipelines/" + p), lowToken, pipelineBody("v2", List.of(s)));
+    // 되채우지 않는다 — 출력이 보이고 API_CALL 입력은 저장 게이트 대상이 아니라 200 으로 저장되며 보낸 url 이 그대로 남는다.
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(200);
+    String url = step(p, highToken).get("apiConfig").get("url").asText();
+    assertThat(url).isEqualTo("https://example.com/other");
+  }
+
+  @Test
+  void update_maskedApiCallStepInputChanged_rejected() throws Exception {
+    long p =
+        createScriptPipelineAsHigh(
+            apiCallStep("api", visibleId, List.of(hiddenId), "https://example.com/data"));
+
+    // 숨긴 입력을 뺀 채 apiConfig 를 비워 보낸다.
+    MockHttpServletResponse r =
+        send(
+            put("/api/v1/pipelines/" + p),
+            lowToken,
+            pipelineBody("v2", List.of(maskedApiStepResent(p, null))));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
+    assertThat(r.getContentAsString()).contains("원문을 볼 수 없는 스텝의 출력·입력 데이터셋");
+    JsonNode after = step(p, highToken);
+    assertThat(after.get("apiConfig").get("url").asText()).isEqualTo("https://example.com/data");
+    assertThat(after.get("inputDatasetIds").get(0).asLong()).isEqualTo(hiddenId);
+  }
+
+  @Test
+  void update_maskedApiCallStepConnectionChanged_rejected() throws Exception {
+    long p =
+        createScriptPipelineAsHigh(
+            apiCallStep("api", visibleId, List.of(hiddenId), "https://example.com/data"));
+
+    // 가린 스텝을 apiConfig 비운 채 다른 API 연결로 바꿔 보낸다 — 되채운 숨은 설정이 그 연결의 baseUrl 로 나가는 경로를 막는다.
+    Map<String, Object> s = maskedApiStepResent(p, List.of(hiddenId));
+    s.put("apiConnectionId", 987654321L);
+    MockHttpServletResponse r =
+        send(put("/api/v1/pipelines/" + p), lowToken, pipelineBody("v2", List.of(s)));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
+    assertThat(r.getContentAsString()).contains("API 호출 스텝의 API 연결은 바꿀 수 없습니다");
+    JsonNode after = step(p, highToken);
+    assertThat(after.get("apiConfig").get("url").asText()).isEqualTo("https://example.com/data");
+    assertThat(after.get("apiConfig").get("inlineAuth").get("token").asText())
+        .isEqualTo("secret-token");
+    assertThat(after.get("apiConnectionId").isNull()).isTrue();
+  }
 }

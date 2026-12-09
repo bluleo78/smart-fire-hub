@@ -253,7 +253,9 @@ public record PipelineStepResponse(
 
   /**
    * 원문을 가린 사본(WD-1306) — scriptContent 를 비우고 경고도 비운다. 경고 문구가 SQL 일부(테이블·컬럼)를 실을 수 있어 원문과 함께 가려야 새지
-   * 않는다. fullRebuildMode 도 숨긴 SQL 을 파싱해 얻은 값이라 비운다(null). 다른 필드(출력 id·예약 여부 등)는 왕복 저장을 위해 그대로 둔다.
+   * 않는다. fullRebuildMode 도 숨긴 SQL 을 파싱해 얻은 값이라 비운다(null). AI_CLASSIFY·API_CALL 스텝의
+   * 설정(aiConfig·apiConfig — 프롬프트·URL·필드 매핑 등에 못 보는 데이터셋의 컬럼·식별자가 실릴 수 있다)도 같은 이유로 비운다(WD-1313). 다른
+   * 필드(출력 id·예약 여부 등)는 왕복 저장을 위해 그대로 둔다.
    */
   public PipelineStepResponse withScriptMasked() {
     return new PipelineStepResponse(
@@ -268,8 +270,8 @@ public record PipelineStepResponse(
         dependsOnStepNames,
         stepOrder,
         loadStrategy,
-        apiConfig,
-        aiConfig,
+        null,
+        null,
         pythonConfig,
         apiConnectionId,
         lastRunAt,

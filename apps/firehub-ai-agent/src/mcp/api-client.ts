@@ -462,8 +462,8 @@ export class FireHubApiClient {
         inputDatasetIds?: number[];
         dependsOnStepNames?: string[];
         loadStrategy?: string;
-        apiConfig?: Record<string, unknown>;
-        aiConfig?: Record<string, unknown>;
+        apiConfig?: Record<string, unknown> | null;
+        aiConfig?: Record<string, unknown> | null;
         apiConnectionId?: number;
       }>;
     },

@@ -24,9 +24,12 @@ import com.smartfirehub.support.TenantRlsTestSupport;
 import java.util.List;
 import java.util.Map;
 import org.jooq.DSLContext;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.transaction.annotation.Transactional;
 
 @Transactional
@@ -110,6 +113,17 @@ class PipelineServiceTest extends IntegrationTestBase {
           new CreateDatasetRequest(t, t, null, null, "TABLE", "SOURCE", pkColumns, null),
           testUserId);
     }
+
+    // WD-1313: 조회 응답은 조회자 기준으로 설정(aiConfig·apiConfig)을 가린다 — 인증 없는 호출은 등급 판정에서 데이터셋을 못 보므로,
+    // 생성자 본인(편집자)으로 인증해 둔다. 가림 자체는 DatasetReferenceNameTest 가 검증한다.
+    SecurityContextHolder.getContext()
+        .setAuthentication(new UsernamePasswordAuthenticationToken(testUserId, null, List.of()));
+  }
+
+  /** 테스트가 심은 인증을 비운다(스레드 재사용 시 다른 테스트로 새지 않게). */
+  @AfterEach
+  void clearAuthentication() {
+    SecurityContextHolder.clearContext();
   }
 
   @Test
@@ -1971,14 +1985,12 @@ class PipelineServiceTest extends IntegrationTestBase {
 
   /** 인증 사용자로 실행 상세를 읽는다 — 원문 오류 노출 판정(WD-27)이 조회자를 본다. 실행 주체 본인이라 원문이 보여야 한다. */
   private ExecutionDetailResponse executionDetailAsRunner(Long pipelineId, Long execId) {
-    org.springframework.security.core.context.SecurityContextHolder.getContext()
-        .setAuthentication(
-            new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(
-                testUserId, null, List.of()));
+    SecurityContextHolder.getContext()
+        .setAuthentication(new UsernamePasswordAuthenticationToken(testUserId, null, List.of()));
     try {
       return pipelineService.getExecutionById(pipelineId, execId);
     } finally {
-      org.springframework.security.core.context.SecurityContextHolder.clearContext();
+      SecurityContextHolder.clearContext();
     }
   }
 
@@ -2511,14 +2523,12 @@ class PipelineServiceTest extends IntegrationTestBase {
 
   /** 인증 사용자로 상세를 읽는다 — SQL 이 읽는 데이터셋 판정은 조회자 자격으로 한다(미인증이면 거부돼 SQL 신호를 쓰지 않는다). */
   private PipelineDetailResponse pipelineDetailAsUser(Long pipelineId) {
-    org.springframework.security.core.context.SecurityContextHolder.getContext()
-        .setAuthentication(
-            new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(
-                testUserId, null, List.of()));
+    SecurityContextHolder.getContext()
+        .setAuthentication(new UsernamePasswordAuthenticationToken(testUserId, null, List.of()));
     try {
       return pipelineService.getPipelineById(pipelineId);
     } finally {
-      org.springframework.security.core.context.SecurityContextHolder.clearContext();
+      SecurityContextHolder.clearContext();
     }
   }
 
@@ -2558,6 +2568,8 @@ class PipelineServiceTest extends IntegrationTestBase {
         createSelfReadStep(
             "WD1306 masked warning", INCREMENTAL_SQL, List.of(pkOutputDatasetId), "MERGE");
 
+    // setUp 이 심은 인증을 비워 미인증 조회자로 읽는다(이 TC 의 전제).
+    SecurityContextHolder.clearContext();
     PipelineDetailResponse detail = pipelineService.getPipelineById(created.id());
 
     assertThat(detail.steps().get(0).scriptMasked()).isTrue();

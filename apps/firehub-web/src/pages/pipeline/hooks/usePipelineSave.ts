@@ -7,6 +7,7 @@ import { useCreatePipeline, useUpdatePipeline } from '@/hooks/queries/usePipelin
 import { handleApiError, isEditConflict } from '@/lib/api-error';
 import type { PipelineStepRequest } from '@/types/pipeline';
 
+import { isConfigMasked } from '../utils/config-mask';
 import type { EditorAction,PipelineEditorState } from './pipelineEditorReducer';
 import { stripKvRows } from './stepColumnValidation';
 
@@ -82,8 +83,10 @@ export function usePipelineSave({
         .map((tempId) => state.steps.find((s) => s.tempId === tempId)?.name.trim())
         .filter((name): name is string => !!name),
       loadStrategy: step.loadStrategy,
-      apiConfig: trimCustomUrl(step, stripKvRows(step.apiConfig)),
-      aiConfig: step.aiConfig,
+      // 설정을 가린 API_CALL·AI_CLASSIFY 스텝(WD-1313)은 null 로 보낸다 — 서버가 같은 id·유형의 null 설정을 「저장된 설정 유지」로 해석한다.
+      // 가린 SQL·PYTHON 스텝은 서버가 스크립트만 되채우므로 설정은 받은 그대로 둔다.
+      apiConfig: isConfigMasked(step) ? null : trimCustomUrl(step, stripKvRows(step.apiConfig)),
+      aiConfig: isConfigMasked(step) ? null : step.aiConfig,
       pythonConfig: step.pythonConfig,
       apiConnectionId: step.apiConnectionId,
     }));

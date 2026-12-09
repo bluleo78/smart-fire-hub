@@ -39,6 +39,7 @@ import type { PipelineStepResponse } from '@/types/pipeline';
 
 import { useErrorFieldFocus } from '../hooks/useErrorFieldFocus';
 import type { EditorAction, EditorStep,PipelineEditorState } from '../hooks/usePipelineEditor';
+import { isConfigMasked } from '../utils/config-mask';
 import { isUnnamedStep, stepDisplayName } from '../utils/step-display-name';
 import { collectAncestorTempIds, collectDescendantTempIds } from '../utils/step-graph';
 import DatasetCombobox from './DatasetCombobox';
@@ -588,7 +589,15 @@ export default function StepConfigPanel({
           </div>
 
           {/* Script content or API Config or AI Classify Config */}
-          {step.scriptType === 'API_CALL' ? (
+          {/* WD-1313: 서버가 설정(apiConfig/aiConfig)을 가린 API_CALL·AI_CLASSIFY 스텝은 편집기 대신 SQL 가림과 같은 안내만 보인다 */}
+          {isConfigMasked(step) ? (
+            <>
+              <Separator />
+              <p role="note" className="rounded-md border border-dashed bg-muted px-3 py-4 text-sm text-muted-foreground">
+                이 스텝은 열람 권한이 없는 데이터셋을 다뤄 설정을 숨겼습니다
+              </p>
+            </>
+          ) : step.scriptType === 'API_CALL' ? (
             <>
               <Separator />
               <Suspense fallback={<Skeleton className="h-[200px]" />}>
@@ -678,7 +687,7 @@ export default function StepConfigPanel({
                 )}
                 {step.scriptMasked ? (
                   /* WD-1306: 열람 권한 없는 데이터셋을 다루는 스텝은 서버가 원문을 주지 않는다 — 편집기 대신 안내만 보인다 */
-                  <p role="note" className="rounded-md border border-dashed bg-muted/40 px-3 py-4 text-sm text-muted-foreground">
+                  <p role="note" className="rounded-md border border-dashed bg-muted px-3 py-4 text-sm text-muted-foreground">
                     이 스텝은 열람 권한이 없는 데이터셋을 다뤄 스크립트를 숨겼습니다
                   </p>
                 ) : (

@@ -118,6 +118,24 @@ public record PipelineStepRequest(
         id);
   }
 
+  /** aiConfig 만 바꾼 복사본 — 다른 필드는 그대로 둔다(가린 AI_CLASSIFY 스텝 설정 되채움용, WD-1313). */
+  public PipelineStepRequest withAiConfig(Map<String, Object> newAiConfig) {
+    return new PipelineStepRequest(
+        name,
+        description,
+        scriptType,
+        scriptContent,
+        outputDatasetId,
+        inputDatasetIds,
+        dependsOnStepNames,
+        loadStrategy,
+        apiConfig,
+        newAiConfig,
+        pythonConfig,
+        apiConnectionId,
+        id);
+  }
+
   /** scriptContent 만 바꾼 복사본 — 다른 필드는 그대로 둔다(가린 스텝 원문 되채움용, WD-1306). */
   public PipelineStepRequest withScriptContent(String newScriptContent) {
     return new PipelineStepRequest(

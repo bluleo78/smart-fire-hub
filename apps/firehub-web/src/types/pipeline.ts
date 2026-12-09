@@ -94,8 +94,9 @@ export interface PipelineStepRequest {
   inputDatasetIds: number[];
   dependsOnStepNames: string[];
   loadStrategy?: string;
-  apiConfig?: Record<string, unknown>;
-  aiConfig?: AiClassifyConfig;
+  /** null 은 「설정을 가린 스텝을 되돌려 보냄」 — 서버가 저장된 설정을 유지한다(WD-1313) */
+  apiConfig?: Record<string, unknown> | null;
+  aiConfig?: AiClassifyConfig | null;
   pythonConfig?: PythonStepConfig;
   apiConnectionId?: number | null;
 }
