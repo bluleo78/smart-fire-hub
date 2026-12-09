@@ -129,9 +129,9 @@ public class DatasetCategoryService {
   /**
    * 사전 중복 검사와 쓰기 사이에 같은 이름이 동시에 저장된 경우를 사전 검사와 같은 409 한국어 문구로 바꾼다(WD-241).
    *
-   * <p>dataset_category 의 유일 제약은 PK(id, 시퀀스)와 (tenant_id, name) 인덱스(V87)뿐이라, 이 테이블 쓰기의 중복 키 위반은 이름
-   * 충돌이다. DB 인덱스는 정확히 같은 문자열만 막으므로 대소문자·공백만 다른 동시 생성은 여기서 못 막는다(알려진 한계 — 유일 인덱스 변경은 기존 중복 데이터 때문에
-   * 하지 않았다). 예외로 트랜잭션은 롤백된다.
+   * <p>dataset_category 의 유일 제약은 PK(id, 시퀀스)와 (tenant_id, name) 인덱스(V87), 그리고 (tenant_id,
+   * lower(name)) 유일 인덱스(V174, WD-1314)뿐이라, 이 테이블 쓰기의 중복 키 위반은 이름 충돌이다. V174 인덱스가 대소문자만 다른 동시 생성·개명도
+   * 막아 여기서 409 가 된다. 예외로 트랜잭션은 롤백된다.
    */
   private static <T> T translateNameRace(Supplier<T> write) {
     try {

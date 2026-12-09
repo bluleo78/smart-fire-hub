@@ -48,7 +48,9 @@ class MigrationParityTest {
           MigrationVersion.fromVersion("159.1"),
           MigrationVersion.fromVersion("162.1"),
           MigrationVersion.fromVersion("162.2"),
-          MigrationVersion.fromVersion("162.3"));
+          MigrationVersion.fromVersion("162.3"),
+          // V174.1: 카테고리 이름 유일 인덱스 — V174 병합 DML 과 DDL 을 파일로 나눈 Tibero 전용 후속 마이그레이션(WD-1314)
+          MigrationVersion.fromVersion("174.1"));
 
   private static final Pattern VERSIONED = Pattern.compile("^V([0-9._]+?)__.+\\.(sql|java)$");
 
