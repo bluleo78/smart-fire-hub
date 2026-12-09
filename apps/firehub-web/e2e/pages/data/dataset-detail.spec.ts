@@ -3,6 +3,7 @@ import { createCategories, createColumn, createDatasetDetail } from '../../facto
 import { createPageResponse, mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { grantDatasetPermissions, setupDatasetDetailMocks } from '../../fixtures/dataset.fixture';
+import { readFocusStyle, tabUntilFocused } from '../../fixtures/keyboard-focus';
 
 /**
  * 데이터셋 상세 페이지에서 공통으로 필요한 API 모킹 설정
@@ -197,6 +198,47 @@ test.describe('데이터셋 상세 페이지', () => {
     const req = await favoriteCapture.waitForRequest();
     // PUT 요청이 올바른 엔드포인트로 전송되었는지 확인
     expect(req.url.pathname).toBe('/api/v1/datasets/1/favorite');
+  });
+
+  // WD-1342: 상세 헤더 별 버튼도 목록(WD-880)과 같은 최소 클릭 타깃 32×32 를 지키는지 잰다 — 렌더된 상자 크기로 검증
+  async function expectMinHitTarget(btn: import('@playwright/test').Locator) {
+    const box = await btn.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.width).toBeGreaterThanOrEqual(32);
+    expect(box!.height).toBeGreaterThanOrEqual(32);
+  }
+
+  test('즐겨찾기 별 버튼은 최소 클릭 타깃 32×32 이상이고 접근 이름·키보드 포커스 링을 가진다(WD-1342)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupDetailPageMocks(page, 1);
+    await page.goto('/data/datasets/1');
+    await expect(page.getByRole('heading', { name: '테스트 데이터셋' })).toBeVisible();
+
+    // title 만 있던 때와 달리 aria-label 로 접근 이름이 명시적으로 제공되어야 한다
+    const favoriteBtn = page.getByRole('button', { name: '즐겨찾기 추가' });
+    await expect(favoriteBtn).toHaveAttribute('aria-label', '즐겨찾기 추가');
+    await expectMinHitTarget(favoriteBtn);
+
+    // 키보드(Tab)만으로 닿았을 때 :focus-visible 이 적용되어 공통 Button 과 같은 포커스 링(box-shadow)이 보여야 한다
+    await tabUntilFocused(page, favoriteBtn);
+    const focus = await readFocusStyle(favoriteBtn);
+    expect(focus.focusVisible).toBe(true);
+    expect(focus.boxShadow).not.toBe('none');
+  });
+
+  test('즐겨찾기 해제 상태도 같은 크기·aria-label(해제)을 가진다(WD-1342)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupDetailPageMocks(page, 1);
+    // 나중에 등록한 모킹이 이기므로 상세 응답만 즐겨찾기 상태로 덮어쓴다
+    await mockApi(page, 'GET', '/api/v1/datasets/1', createDatasetDetail({ id: 1, isFavorite: true }));
+    await page.goto('/data/datasets/1');
+    await expect(page.getByRole('heading', { name: '테스트 데이터셋' })).toBeVisible();
+
+    const favoriteBtn = page.getByRole('button', { name: '즐겨찾기 해제' });
+    await expect(favoriteBtn).toHaveAttribute('aria-label', '즐겨찾기 해제');
+    await expectMinHitTarget(favoriteBtn);
   });
 
   test('즐겨찾기 상태인 데이터셋은 채워진 별 아이콘을 표시한다', async ({
