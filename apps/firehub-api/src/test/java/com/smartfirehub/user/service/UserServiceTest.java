@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.smartfirehub.global.dto.PageResponse;
 import com.smartfirehub.global.exception.EditConflictException;
+import com.smartfirehub.role.exception.RoleReferenceGoneException;
 import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import com.smartfirehub.support.TestUsers;
@@ -343,6 +344,59 @@ class UserServiceTest extends IntegrationTestBase {
 
     // 최신 목록을 기준으로 보내면 저장된다(순서 무관)
     userService.setUserRoles(testUserId, List.of(userRoleId), List.of(userRoleId), callerId);
+  }
+
+  /**
+   * WD-1322: 화면을 연 뒤 삭제된 역할 id 를 저장하면 코드 없는 FK 409 이 아니라 ROLE_REFERENCE_GONE 409 로 거부되고 아무것도 바뀌지
+   * 않는다.
+   */
+  @Test
+  void setUserRoles_withDeletedRoleId_throwsRoleReferenceGone() {
+    Long userRoleId = roleId("USER");
+    Long deleted = createCustomRole("WD1322_DELETED");
+    giveRoles(testUserId, userRoleId);
+    // 위임자는 판정 근거 없는 id 에 역할 범위 403 을 받으므로(WD-116) 삭제 역할 409 는 테넌트 ADMIN 호출자로 본다.
+    TestUsers.grantRole(dsl, fixtureTransactionTemplate, callerId, DEFAULT_TEST_TENANT_ID, "ADMIN");
+    dsl.deleteFrom(ROLE).where(ROLE.ID.eq(deleted)).execute();
+
+    assertThatThrownBy(
+            () ->
+                userService.setUserRoles(
+                    testUserId, List.of(userRoleId, deleted), List.of(userRoleId), callerId))
+        .isInstanceOfSatisfying(
+            RoleReferenceGoneException.class,
+            ex -> {
+              assertThat(ex.status()).isEqualTo(HttpStatus.CONFLICT);
+              assertThat(ex.code()).isEqualTo("ROLE_REFERENCE_GONE");
+            })
+        .hasMessage(RoleReferenceGoneException.MESSAGE);
+
+    assertThat(savedRoleIds(testUserId)).containsExactly(userRoleId);
+    Object audits =
+        dsl.fetchValue(
+            "select count(*) from audit_log where action_type = 'ROLE_ASSIGN'"
+                + " and resource = 'user' and resource_id = ?",
+            String.valueOf(testUserId));
+    assertThat(((Number) audits).longValue()).isZero();
+  }
+
+  /** WD-1322: 기대 역할이 지금과 다르면(동시 편집) 삭제된 역할이 섞여 있어도 EDIT_CONFLICT 판정이 먼저다. */
+  @Test
+  void setUserRoles_expectedMismatchAndDeletedRole_editConflictFirst() {
+    Long userRoleId = roleId("USER");
+    Long deleted = createCustomRole("WD1322_FIRST");
+    giveRoles(testUserId, userRoleId);
+    dsl.deleteFrom(ROLE).where(ROLE.ID.eq(deleted)).execute();
+
+    // 화면이 본 목록(USER + 삭제된 역할)이 지금(USER 만)과 다르다.
+    assertThatThrownBy(
+            () ->
+                userService.setUserRoles(
+                    testUserId,
+                    List.of(userRoleId, deleted),
+                    List.of(userRoleId, deleted),
+                    callerId))
+        .isInstanceOf(EditConflictException.class);
   }
 
   @Test

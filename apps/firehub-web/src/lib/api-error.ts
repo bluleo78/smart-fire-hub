@@ -462,6 +462,21 @@ export function isEditConflict(error: unknown): boolean {
   );
 }
 
+/** 삭제된 역할 참조 코드(WD-1322) — api 사용자 역할 저장 409 의 code 와 같은 값. */
+const ROLE_REFERENCE_GONE_CODE = 'ROLE_REFERENCE_GONE';
+
+/**
+ * 고른 역할 중 그사이 삭제된 역할이 있어 거절됐는가(409 + code, WD-1322) — 사용자 상세 역할 저장이 쓴다.
+ * 편집 충돌(EDIT_CONFLICT)과 같은 409 라 코드로 구분한다 — 이 경우는 역할 목록을 다시 읽어 체크를 맞춘다.
+ */
+export function isRoleReferenceGone(error: unknown): boolean {
+  return (
+    axios.isAxiosError(error) &&
+    error.response?.status === 409 &&
+    (error.response.data as ErrorResponse | undefined)?.code === ROLE_REFERENCE_GONE_CODE
+  );
+}
+
 /** 이름 중복 코드(WD-824) — api DuplicateResourceNameException.CODE 와 같은 값. */
 const DUPLICATE_NAME_CODE = 'DUPLICATE_NAME';
 

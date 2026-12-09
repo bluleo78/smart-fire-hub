@@ -10,6 +10,7 @@ import com.smartfirehub.global.dto.PageResponse;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.proactive.dto.RecipientResponse;
 import com.smartfirehub.proactive.service.ProactiveJobService;
+import com.smartfirehub.role.exception.RoleReferenceGoneException;
 import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import com.smartfirehub.user.dto.UserListResponse;
@@ -114,6 +115,67 @@ class UserManagementTenantScopeTest extends IntegrationTestBase {
                 TenantContext.runScoped(
                     tenantA, () -> userService.setUserRoles(userB, List.of(), userA)))
         .isInstanceOf(UserNotFoundException.class);
+  }
+
+  @Test
+  @DisplayName(
+      "역할 부여: ADMIN 이 보낸 남의 테넌트 역할 id 는 삭제된 역할과 같이 ROLE_REFERENCE_GONE 409 로 막힌다 (WD-1322)")
+  void setUserRolesRejectsOtherTenantRoleId() {
+    // 이 테스트 테넌트에는 시스템 역할이 시드되지 않아 USER 가 없다 — setUserRoles 가 USER 를 더하므로 먼저 만든다.
+    Long ownUserRole =
+        TenantRlsTestSupport.runInTenantTransaction(
+            fixtureTransactionTemplate,
+            tenantA,
+            () ->
+                (Long)
+                    dsl.fetchValue(
+                        "insert into role (name, is_system) values ('USER', true) returning id"));
+    // 위임자는 판정 근거 없는 id 에 역할 범위 403 을 받으므로(WD-116) 호출자 userA 를 이 테넌트 ADMIN 으로 만든다.
+    Long ownAdminRole =
+        TenantRlsTestSupport.runInTenantTransaction(
+            fixtureTransactionTemplate,
+            tenantA,
+            () ->
+                (Long)
+                    dsl.fetchValue(
+                        "insert into role (name, is_system) values ('ADMIN', true) returning id"));
+    TenantRlsTestSupport.runInTenantTransaction(
+        fixtureTransactionTemplate,
+        tenantA,
+        () ->
+            dsl.execute(
+                "insert into user_role (user_id, role_id) values (?, ?)", userA, ownAdminRole));
+    Long foreignRole =
+        TenantRlsTestSupport.runInTenantTransaction(
+            fixtureTransactionTemplate,
+            tenantB,
+            () ->
+                (Long)
+                    dsl.fetchValue(
+                        "insert into role (name, is_system) values (?, false) returning id",
+                        "WD1322-foreign-" + TenantRlsTestSupport.nextTenantId()));
+    try {
+      assertThatThrownBy(
+              () ->
+                  TenantContext.runScoped(
+                      tenantA,
+                      () ->
+                          userService.setUserRoles(
+                              userA, List.of(ownAdminRole, foreignRole), userA)))
+          .isInstanceOf(RoleReferenceGoneException.class);
+    } finally {
+      TenantRlsTestSupport.runInTenantTransaction(
+          fixtureTransactionTemplate,
+          tenantB,
+          () -> dsl.execute("delete from role where id = ?", foreignRole));
+      TenantRlsTestSupport.runInTenantTransaction(
+          fixtureTransactionTemplate,
+          tenantA,
+          () -> {
+            dsl.execute("delete from user_role where role_id = ?", ownAdminRole);
+            dsl.execute("delete from role where id in (?, ?)", ownUserRole, ownAdminRole);
+          });
+    }
   }
 
   @Test
