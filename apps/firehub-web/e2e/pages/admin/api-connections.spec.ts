@@ -1115,6 +1115,106 @@ test.describe('API 연결 페이지', () => {
     expect(updateCapture.requests?.length ?? 0).toBe(0);
   });
 
+  /**
+   * WD-1346 공용 준비 — 저장 토큰(가린 값 ****2345)이 있는 BEARER 연결 상세를 열고 「인증 정보 변경」으로 편집을 연다.
+   * 세 테스트가 같은 GET·PUT 목과 진입 단계를 쓰므로 한 곳에 둔다. PUT 요청 캡처를 돌려준다.
+   */
+  async function openBearerStoredTokenAuthEdit(page: Page) {
+    await mockApi(
+      page,
+      'GET',
+      '/api/v1/api-connections/1',
+      createApiConnection({ id: 1, authType: 'BEARER', maskedAuthConfig: { authType: 'BEARER', token: '****2345' } }),
+    );
+    const updateCapture = await mockApi(
+      page,
+      'PUT',
+      '/api/v1/api-connections/1',
+      { id: 1, authType: 'BEARER' },
+      { capture: true },
+    );
+    await page.goto('/admin/api-connections/1');
+    await page.getByRole('button', { name: '인증 정보 변경' }).click();
+    return updateCapture;
+  }
+
+  // WD-1346: 저장된 Bearer 토큰이 있으면 토큰 칸을 비워도 가린 값을 보내 서버가 원문을 유지하게 한다(API Key·Basic 과 같은 모양)
+  test('인증 정보 변경 — 저장된 Bearer 토큰이 있으면 토큰 칸을 비워도 가린 값을 보내 토큰을 유지한다 (WD-1346)', async ({
+    authenticatedPage: page,
+  }) => {
+    const updateCapture = await openBearerStoredTokenAuthEdit(page);
+    // 추가 헤더만 더하고 토큰 칸은 비워 둔다
+    await page.getByRole('button', { name: '헤더 추가' }).click();
+    await page.getByLabel('추가 헤더 이름 1').fill('X-Extra');
+    await page.getByLabel('추가 헤더 값 1').fill('extra-value');
+    await page.getByRole('button', { name: '인증 저장' }).click();
+
+    const req = await updateCapture.waitForRequest();
+    expect(req.payload).toMatchObject({
+      authType: 'BEARER',
+      authConfig: expect.objectContaining({ token: '****2345', 'extraHeader:X-Extra': 'extra-value' }),
+    });
+    await expect(page.getByText('Bearer 토큰을 입력하세요.')).toHaveCount(0);
+  });
+
+  test('인증 정보 변경 — 저장된 Bearer 토큰이 있어도 새 토큰을 입력하면 입력값이 전송된다 (WD-1346)', async ({
+    authenticatedPage: page,
+  }) => {
+    const updateCapture = await openBearerStoredTokenAuthEdit(page);
+    await page.getByLabel('Bearer Token').fill('new-token-abc');
+    await page.getByRole('button', { name: '인증 저장' }).click();
+
+    const req = await updateCapture.waitForRequest();
+    expect(req.payload).toMatchObject({ authType: 'BEARER', authConfig: { token: 'new-token-abc' } });
+  });
+
+  // WD-1346: 유지할 저장 토큰이 있으면 필수 표시(*) 없이 유지 안내를 보이고 입력과 aria-describedby 로 잇는다
+  test('인증 정보 변경 — 저장된 Bearer 토큰이 있으면 필수 표시 없이 유지 안내를 보인다 (WD-1346)', async ({
+    authenticatedPage: page,
+  }) => {
+    await openBearerStoredTokenAuthEdit(page);
+
+    const hint = page.getByText('비워 두면 저장된 토큰을 그대로 사용합니다.');
+    await expect(hint).toBeVisible();
+    const hintId = await hint.getAttribute('id');
+    expect(hintId).toBeTruthy();
+    const tokenInput = page.getByLabel('Bearer Token');
+    // aria-describedby 는 공백으로 잇는 id 목록이다 — 정규식 대신 목록에 안내 id 가 그대로 들어 있는지 본다
+    const describedBy = (await tokenInput.getAttribute('aria-describedby')) ?? '';
+    expect(describedBy.split(/\s+/)).toContain(hintId);
+    // 필수가 아니면 FormField 가 aria-required 를 붙이지 않는다(WD-908)
+    await expect(tokenInput).not.toHaveAttribute('aria-required', 'true');
+    // FormField 는 필수 칸 라벨 뒤에 「*」를 덧붙인다(WD-561) — 토큰 입력과 이어진 그 라벨을 집어 「*」가 없는지 본다
+    const tokenLabel = page.locator(`label[for="${await tokenInput.getAttribute('id')}"]`);
+    await expect(tokenLabel).toBeVisible();
+    await expect(tokenLabel).not.toContainText('*');
+  });
+
+  test('인증 정보 변경 — API_KEY 연결을 BEARER 로 바꿀 때는 토큰 칸이 비면 막힌다 (WD-1346)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupApiConnectionDetailMocks(page, 1);
+    const updateCapture = await mockApi(
+      page,
+      'PUT',
+      '/api/v1/api-connections/1',
+      { id: 1, authType: 'BEARER' },
+      { capture: true },
+    );
+
+    await page.goto('/admin/api-connections/1');
+    await page.getByRole('button', { name: '인증 정보 변경' }).click();
+    await page.getByRole('combobox').first().click();
+    await page.getByRole('option', { name: 'Bearer Token' }).click();
+    await page.getByRole('button', { name: '인증 저장' }).click();
+
+    await expect(page.getByText('Bearer 토큰을 입력하세요.').first()).toBeVisible();
+    expect(updateCapture.requests?.length ?? 0).toBe(0);
+    // 유지할 저장 토큰이 없으니 유지 안내는 없고 필수 표시(*)가 있다
+    await expect(page.getByText('비워 두면 저장된 토큰을 그대로 사용합니다.')).toHaveCount(0);
+    await expect(page.locator('label', { hasText: 'Bearer Token' })).toContainText('*');
+  });
+
   test('생성 폼 — Bearer Token 타입 선택 시 token 필드로 생성', async ({
     authenticatedPage: page,
   }) => {

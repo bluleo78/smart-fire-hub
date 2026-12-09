@@ -119,6 +119,8 @@ interface AuthSeed {
   maskedKey?: string;
   /** 비밀번호 칸을 비워 두면 유지할 저장 비밀번호(가린 값) — BASIC 으로 저장됐고 가린 비밀번호가 있을 때만(WD-681) */
   maskedPassword?: string;
+  /** 토큰 칸을 비워 두면 유지할 저장 Bearer 토큰(가린 값) — BEARER 로 저장됐고 가린 토큰이 있을 때만(WD-1346) */
+  maskedToken?: string;
 }
 
 /** 인증 기준 스냅샷과 그것을 만든 연결 응답(WD-777) — 편집 중 새 응답이 왔는지(참조가 from 과 다른지) 알려고 함께 둔다. */
@@ -144,6 +146,7 @@ function authSeedFrom(connection: ApiConnectionResponse): AuthSeed {
     extraHeaderRows: extraHeaderRowsFromConfig(connection.maskedAuthConfig),
     maskedKey: connection.authType === 'API_KEY' ? mc.apiKey || undefined : undefined,
     maskedPassword: connection.authType === 'BASIC' ? mc.password || undefined : undefined,
+    maskedToken: connection.authType === 'BEARER' ? mc.token || undefined : undefined,
   };
 }
 
@@ -402,11 +405,14 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
   const [authSnapshot, setAuthSnapshot] = useState<AuthSnapshot | null>(null);
   const authSeed = authSnapshot?.seed ?? null;
 
-  // 키·비밀번호 칸을 비워 두면 유지할 저장 가린 값 — 필수 표시·유지 안내·저장 판단이 이 값 하나를 본다(WD-480·WD-666·WD-681, 칸을 채운 스냅샷 기준)
+  // 키·비밀번호·토큰 칸을 비워 두면 유지할 저장 가린 값과 그 유지 안내 id — 필수 표시·유지 안내·저장 판단이 이 값 하나를 본다
+  // (WD-480·WD-666·WD-681·WD-1346, 칸을 채운 스냅샷 기준). 안내 id 는 입력의 aria-describedby 가 가리킨다.
   const storedMaskedKey = authSeed?.maskedKey;
   const apiKeyHintId = `${baseId}-api-key-keep-hint`;
   const storedMaskedPassword = authSeed?.maskedPassword;
   const passwordHintId = `${baseId}-password-keep-hint`;
+  const storedMaskedToken = authSeed?.maskedToken;
+  const tokenHintId = `${baseId}-token-keep-hint`;
 
   /**
    * 저장된 추가 헤더 행(WD-753 리뷰) — 조회한 가린 config 가 바뀔 때만 한 번 만든다(읽기 보기용).
@@ -774,8 +780,11 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
     } else {
       // 접두어만 있는 토큰(「Bearer 」)도 빈 토큰이다 — 생성·저장 전 테스트·서버와 같은 규칙·문구(WD-639).
       const missingToken = missingSecretMessage('BEARER', token);
-      if (missingToken) nextErrors.token = missingToken;
-      authConfig.token = token;
+      // (WD-1346) 토큰 칸을 비워 두면 키·비밀번호처럼 조회로 받은 가린 값을 보내 서버가 저장 원문을 유지한다.
+      // 비우고 보내면 토큰이 지워지거나 저장이 막혀, 추가 헤더만 고치는 저장도 못 했다. 유지할 토큰이 없을 때만 오류.
+      const tokenValue = missingToken ? storedMaskedToken : token;
+      if (!tokenValue && missingToken) nextErrors.token = missingToken;
+      if (tokenValue) authConfig.token = tokenValue;
     }
 
     // (WD-753) 추가 헤더 행도 검사한다 — 메인 인증 칸 다음 화면 순서라 메인 칸 오류가 먼저 포커스를 받는다
@@ -1358,17 +1367,32 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
               )}
 
               {authType === 'BEARER' && (
-                <FormField label="Bearer Token" htmlFor={authFieldId.token} error={authErrors.token} required announceError={false}>
+                // 유지할 저장 토큰이 있으면 비워 둬도 되므로 * 없이 안내 문구를 보이고, 없으면 필수(*)다(WD-1346 — 저장 판단과 같은 조건)
+                <FormField
+                  label="Bearer Token"
+                  htmlFor={authFieldId.token}
+                  error={authErrors.token}
+                  required={!storedMaskedToken}
+                  announceError={false}
+                >
                   <Input
                     id={authFieldId.token}
                     type="password"
                     placeholder="새 토큰을 입력하세요"
+                    // 유지 안내 문구를 스크린리더가 함께 읽도록 잇는다(WD-1346, 키 칸 WD-666 과 같은 모양)
+                    aria-describedby={storedMaskedToken ? tokenHintId : undefined}
                     value={token}
                     onChange={(e) => {
                       setToken(e.target.value);
                       setAuthErrors((prev) => withoutKeys(prev, 'token'));
                     }}
                   />
+                  {/* 저장된 토큰이 있으면 비워 둬도 된다는 걸 알려 준다(WD-1346) */}
+                  {storedMaskedToken && (
+                    <p id={tokenHintId} className="text-xs text-muted-foreground">
+                      비워 두면 저장된 토큰을 그대로 사용합니다.
+                    </p>
+                  )}
                 </FormField>
               )}
 
