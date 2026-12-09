@@ -1,4 +1,5 @@
 import type {
+  ApiConnectionReferencesResponse,
   ApiConnectionResponse,
   ApiConnectionSelectable,
   CreateApiConnectionRequest,
@@ -18,6 +19,9 @@ export const apiConnectionsApi = {
     client.put<ApiConnectionResponse>(`/api-connections/${id}`, data),
   delete: (id: number) =>
     client.delete(`/api-connections/${id}`),
+  /** 이 연결을 쓰는 파이프라인 조회(WD-1334) — 삭제 확인 창이 열릴 때 부른다. signal: 창이 닫히면 요청을 취소한다. */
+  getReferences: (id: number, signal?: AbortSignal) =>
+    client.get<ApiConnectionReferencesResponse>(`/api-connections/${id}/references`, { signal }),
   /** 연결 상태 즉시 점검 (apiconnection:write) */
   test: (id: number) =>
     client.post<TestConnectionResponse>(`/api-connections/${id}/test`),

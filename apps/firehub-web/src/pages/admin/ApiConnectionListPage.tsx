@@ -7,7 +7,6 @@ import { apiConnectionsApi } from '@/api/api-connections';
 import { StatusBadge } from '@/components/api-connection/StatusBadge';
 import { PageHeading } from '@/components/PageHeading';
 import { TruncatedLink } from '@/components/TruncatedLink';
-import { DeleteConfirmDialog } from '@/components/ui/delete-confirm-dialog';
 import { FormField } from '@/components/ui/form-field';
 import { TableEmptyRow, TableErrorRow } from '@/components/ui/table-empty';
 import { TableSkeletonRows } from '@/components/ui/table-skeleton';
@@ -83,6 +82,7 @@ import { useCloseGeneration } from '../../hooks/useCloseGeneration';
 import { useListRetryFocus } from '../../hooks/useListRetryFocus';
 import { offlineListMessage, useOfflinePaused } from '../../hooks/useOnlineStatus';
 import type { CreateApiConnectionRequest } from '../../types/api-connection';
+import { ApiConnectionDeleteConfirmDialog } from './components/ApiConnectionDeleteConfirmDialog';
 import { BasicAuthFields } from './components/BasicAuthFields';
 import { ExtraHeadersFields } from './components/ExtraHeadersFields';
 
@@ -744,8 +744,8 @@ export default function ApiConnectionListPage() {
                   </TableCell>
                   <TableCell onClick={(e) => e.stopPropagation()}>
                     {canDelete && (
-                      <DeleteConfirmDialog
-                        entityName="API 연결"
+                      <ApiConnectionDeleteConfirmDialog
+                        connectionId={conn.id}
                         itemName={conn.name}
                         // (#647) 이름이 같은 다른 연결과 혼동해 잘못 삭제하지 않도록 ID/Base URL을 함께 표시
                         extraDetail={`ID: ${conn.id} · ${conn.baseUrl}`}

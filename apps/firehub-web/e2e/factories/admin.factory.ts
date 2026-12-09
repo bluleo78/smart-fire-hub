@@ -4,7 +4,11 @@
  * overrides 파라미터로 특정 필드만 덮어쓸 수 있다.
  */
 
-import type { ApiConnectionResponse } from '@/types/api-connection';
+import type {
+  ApiConnectionReferenceItem,
+  ApiConnectionReferencesResponse,
+  ApiConnectionResponse,
+} from '@/types/api-connection';
 import type { AuditLogResponse } from '@/types/auditLog';
 import type { PermissionResponse, RoleDetailResponse } from '@/types/role';
 import type {
@@ -267,4 +271,20 @@ export function createApiConnections(): ApiConnectionResponse[] {
     createApiConnection({ id: 1, name: '공공 데이터 API', authType: 'API_KEY' }),
     createApiConnection({ id: 2, name: '내부 서비스 API', authType: 'BEARER', maskedAuthConfig: { token: '***masked***' } }),
   ];
+}
+
+/** 연결을 쓰는 파이프라인 n개(id 74부터, 이름 「적재 파이프라인 i」) — 참조 조회 응답의 pipelines 용 */
+export function createApiConnectionReferencePipelines(count: number): ApiConnectionReferenceItem[] {
+  return Array.from({ length: count }, (_, i) => ({ id: 74 + i, name: `적재 파이프라인 ${i + 1}` }));
+}
+
+/**
+ * API 연결 참조 조회 응답(GET /api-connections/{id}/references) 생성 — totalCount 는 pipelines 길이로 맞춘다(overrides 로 덮어쓸 수 있다).
+ * 기본값은 쓰는 파이프라인 0건.
+ */
+export function createApiConnectionReferences(
+  pipelines: ApiConnectionReferenceItem[] = [],
+  overrides?: Partial<ApiConnectionReferencesResponse>,
+): ApiConnectionReferencesResponse {
+  return { apiConnectionId: 1, pipelines, totalCount: pipelines.length, ...overrides };
 }

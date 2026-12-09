@@ -7,7 +7,6 @@ import { StatusBadge } from '@/components/api-connection/StatusBadge';
 import { PageHeading } from '@/components/PageHeading';
 import { DetailPageTitle } from '@/components/PageTitleSync';
 import { PendingButton } from '@/components/PendingButton';
-import { DeleteConfirmDialog } from '@/components/ui/delete-confirm-dialog';
 import { FormField } from '@/components/ui/form-field';
 import { useEditModeFocus } from '@/hooks/useEditModeFocus';
 import {
@@ -82,6 +81,7 @@ import type {
   TestConnectionResponse,
 } from '../../types/api-connection';
 import type { UpdateApiConnectionRequest } from '../../types/api-connection';
+import { ApiConnectionDeleteConfirmDialog } from './components/ApiConnectionDeleteConfirmDialog';
 import { BasicAuthFields } from './components/BasicAuthFields';
 import { ExtraHeadersFields } from './components/ExtraHeadersFields';
 
@@ -1363,8 +1363,9 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
           <Separator />
           <Card>
             <CardContent className="pt-6">
-              <DeleteConfirmDialog
-                entityName="API 연결"
+              {/* WD-1334: 이 연결을 쓰는 파이프라인을 창 안에서 미리 보이고, 있으면 삭제를 막는다(서버도 FK 로 409). */}
+              <ApiConnectionDeleteConfirmDialog
+                connectionId={connection.id}
                 itemName={connection.name}
                 // (#647) 이름이 같은 다른 연결과 혼동해 잘못 삭제하지 않도록 ID/Base URL을 함께 표시
                 extraDetail={`ID: ${connection.id} · ${connection.baseUrl}`}
