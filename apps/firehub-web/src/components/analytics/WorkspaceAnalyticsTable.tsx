@@ -19,14 +19,15 @@ import { DeleteConfirmDialog } from '@/components/ui/delete-confirm-dialog';
 import { OnceAlertDialogAction } from '@/components/ui/once-alert-dialog-action';
 import { SearchInput } from '@/components/ui/search-input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { TableEmptyRow } from '@/components/ui/table-empty';
+import { TableEmptyRow, TableErrorRow } from '@/components/ui/table-empty';
 import { TableSkeletonRows } from '@/components/ui/table-skeleton';
 import {
   useAdminDeleteAnalyticsItem,
   useAdminUnshareAnalyticsItem,
   useWorkspaceAnalyticsItems,
 } from '@/hooks/queries/useAnalytics';
-import { handleApiError } from '@/lib/api-error';
+import { useListRetryFocus } from '@/hooks/useListRetryFocus';
+import { handleApiError, isRetryableLoadError, listLoadErrorProps } from '@/lib/api-error';
 import { formatDateShort, formatRelativeTime } from '@/lib/formatters';
 import { iGa } from '@/lib/utils';
 import type { AnalyticsAdminItem, AnalyticsAdminKind } from '@/types/analytics';
@@ -117,18 +118,32 @@ export function WorkspaceAnalyticsTable({ kind }: { kind: AnalyticsAdminKind }) 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const copy = COPY[kind];
   const impactKind = IMPACT_KIND[kind];
-  const { data: items = [], isLoading, isError } = useWorkspaceAnalyticsItems(kind);
+  const { data: itemsData, isLoading, isPending, isFetching, isError, error, refetch } = useWorkspaceAnalyticsItems(kind);
+  // WD-1345: 받아 둔 목록이 없는 조회 실패 — 「내 ○○」 탭과 같이 표 안 실패 행(서버 사유 + 「다시 시도」)으로 그린다.
+  // 이미 받아 둔 목록이 있으면 재조회만 실패해도 그 목록을 유지한다(다른 목록과 같은 규칙).
+  const loadFailed = isError && !itemsData;
+  // 「다시 시도」 버튼과 그 뒤 키보드 초점 복귀를 공용 훅이 맡는다 — 표에 tableProps 를 펼치고 실패 행에 retryAction 을 넘긴다
+  const { tableProps, retryAction } = useListRetryFocus({
+    isPending,
+    isError,
+    isFetching,
+    data: itemsData,
+    error,
+    refetch,
+  });
   const unshareMutation = useAdminUnshareAnalyticsItem(kind);
   const deleteMutation = useAdminDeleteAnalyticsItem(kind);
   const [search, setSearch] = useState('');
 
+  // 아직 목록이 없으면(조회 중·실패) 빈 목록 — itemsData 가 같은 동안 참조가 유지되도록 이 메모 안에서 기본값을 준다
   const filtered = useMemo(() => {
+    const items = itemsData ?? [];
     const keyword = search.trim().toLowerCase();
     if (!keyword) return items;
     return items.filter(
       (item) => item.name.toLowerCase().includes(keyword) || (item.ownerName ?? '').toLowerCase().includes(keyword),
     );
-  }, [items, search]);
+  }, [itemsData, search]);
 
   const handleUnshare = (item: AnalyticsAdminItem) => {
     unshareMutation.mutate(item.id, {
@@ -144,18 +159,6 @@ export function WorkspaceAnalyticsTable({ kind }: { kind: AnalyticsAdminKind }) 
     });
   };
 
-  if (isError) {
-    return (
-      <div
-        className="rounded-lg border border-dashed flex flex-col items-center justify-center py-16 gap-1 text-center"
-        data-testid="workspace-analytics-error"
-      >
-        <p className="text-sm font-medium">워크스페이스 {copy.entity} 목록을 불러오지 못했습니다</p>
-        <p className="text-xs text-muted-foreground">잠시 후 다시 시도해 주세요.</p>
-      </div>
-    );
-  }
-
   return (
     <div className="space-y-4">
       <p className="text-sm text-muted-foreground">
@@ -166,7 +169,7 @@ export function WorkspaceAnalyticsTable({ kind }: { kind: AnalyticsAdminKind }) 
         <SearchInput inputRef={searchInputRef} placeholder="이름·작성자 검색..." value={search} onChange={setSearch} debounceMs={300} />
       </div>
       <div className="rounded-md border">
-        <Table aria-label={copy.tableLabel}>
+        <Table aria-label={copy.tableLabel} {...tableProps}>
           <TableHeader>
             <TableRow>
               <TableHead>이름</TableHead>
@@ -180,6 +183,14 @@ export function WorkspaceAnalyticsTable({ kind }: { kind: AnalyticsAdminKind }) 
           <TableBody>
             {isLoading ? (
               <TableSkeletonRows columns={5} rows={5} />
+            ) : loadFailed ? (
+              // WD-1345: 조회 실패는 빈 상태로 오인되지 않게 서버 사유를 보이고(403 은 흐린 권한 안내),
+              // 4xx·사용자 전환 오류는 다시 해도 같은 결과라 「다시 시도」를 두지 않는다(isRetryableLoadError)
+              <TableErrorRow
+                colSpan={5}
+                {...listLoadErrorProps(error, `워크스페이스 ${copy.entity}`)}
+                action={isRetryableLoadError(error) ? retryAction : undefined}
+              />
             ) : filtered.length > 0 ? (
               filtered.map((item) => (
                 <TableRow key={item.id} data-testid={`workspace-analytics-${kind}-${item.id}`}>

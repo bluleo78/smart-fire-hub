@@ -6,6 +6,7 @@ import { setupChartListMocks, setupDashboardListMocks, setupQueryListMocks } fro
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { holdApi } from '../../fixtures/hold-api';
+import { expectTableErrorAlert } from '../../fixtures/table-error-alert';
 
 /**
  * 워크스페이스 분석 자산 관리 E2E (WD-199).
@@ -262,7 +263,8 @@ test.describe('분석 자산 「워크스페이스 전체」 보기 (WD-199)', (
 
     await page.goto('/analytics/charts');
     await page.getByRole('tab', { name: '워크스페이스 전체' }).click();
-    await expect(page.getByTestId('workspace-analytics-error')).toContainText('워크스페이스 차트 목록을 불러오지 못했습니다');
+    // WD-1345: 실패 안내는 표 안 TableErrorRow(role=alert)로 옮겨 data-testid 가 없다 — 서버가 준 사유가 보인다
+    await expect(page.getByRole('table', { name: '워크스페이스 전체 차트' }).getByRole('alert')).toContainText('서버 오류');
     await expect(page.getByText('워크스페이스에 차트가 없습니다.')).toHaveCount(0);
 
     await page.goto('/analytics/queries');
@@ -270,6 +272,142 @@ test.describe('분석 자산 「워크스페이스 전체」 보기 (WD-199)', (
     await page.getByPlaceholder('이름·작성자 검색...').fill('김철수');
     await expect(page.getByTestId('workspace-analytics-queries-32')).toBeVisible();
     await expect(page.getByTestId('workspace-analytics-queries-31')).toHaveCount(0);
+  });
+
+  // WD-1345: 목록 조회가 실패하면 고정 문장 두 줄만 보이고 「다시 시도」도 서버 사유도 없었다 — 「내 ○○」 탭(TableErrorRow)과 같게 맞춘다.
+  test('관리자 — 대시보드 목록 조회가 500 이면 서버 사유와 「다시 시도」가 보이고, 누르면 다시 조회해 행이 나온다 (WD-1345)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupDashboardListMocks(page, 1);
+    await mockAdminPermissions(page);
+    // 쿼리가 5xx 를 한 번 자동으로 다시 시도하므로 요청 횟수가 아니라 플래그로 응답을 바꾼다 —
+    // 사용자가 「다시 시도」를 누르기 전까지는 계속 500, 누른 뒤부터 성공
+    let failing = true;
+    let calls = 0;
+    await page.route(
+      (url) => url.pathname === '/api/v1/analytics/admin/dashboards',
+      (route) => {
+        if (route.request().method() !== 'GET') return route.fallback();
+        calls += 1;
+        if (failing) {
+          return route.fulfill({
+            status: 500,
+            contentType: 'application/json',
+            body: JSON.stringify({ status: 500, message: '요청을 처리하지 못했습니다' }),
+          });
+        }
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify([createAdminItem({ id: 20, name: '복구된 대시보드' })]),
+        });
+      },
+    );
+
+    await page.goto('/analytics/dashboards');
+    await page.getByRole('tab', { name: '워크스페이스 전체' }).click();
+
+    // 서버가 준 사유가 표 안 role=alert 로 보이고, 빈 상태 문구는 없다
+    const table = page.getByRole('table', { name: '워크스페이스 전체 대시보드' });
+    await expectTableErrorAlert(page, '요청을 처리하지 못했습니다', { action: '다시 시도' });
+    await expect(page.getByText('워크스페이스에 대시보드가 없습니다.')).toHaveCount(0);
+
+    // 다시 시도 → 서버가 회복된 뒤 다시 조회해 행이 나오고 실패 안내는 사라진다
+    failing = false;
+    const callsBeforeRetry = calls;
+    await table.getByRole('button', { name: '다시 시도' }).click();
+    await expect(page.getByTestId('workspace-analytics-dashboards-20')).toContainText('복구된 대시보드');
+    await expect(table.getByRole('alert')).toHaveCount(0);
+    expect(calls).toBe(callsBeforeRetry + 1);
+  });
+
+  // WD-1345: 서버가 계속 실패하면 「다시 시도」 뒤에도 같은 실패 안내(사유 + 버튼)가 다시 보여야 한다 — 눌러도 아무 반응이 없는 것처럼 보이면 안 된다.
+  test('관리자 — 차트 목록 조회가 계속 500 이면 「다시 시도」 뒤에도 서버 사유와 버튼이 다시 보인다 (WD-1345)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupChartListMocks(page, 1);
+    await mockAdminPermissions(page);
+    // 5xx 는 쿼리가 한 번 자동으로 다시 시도하므로 요청 수는 정확한 값이 아니라 「늘었는가」로 본다
+    let calls = 0;
+    await page.route(
+      (url) => url.pathname === '/api/v1/analytics/admin/charts',
+      (route) => {
+        if (route.request().method() !== 'GET') return route.fallback();
+        calls += 1;
+        return route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ status: 500, message: '차트 목록을 처리하지 못했습니다' }),
+        });
+      },
+    );
+
+    await page.goto('/analytics/charts');
+    await page.getByRole('tab', { name: '워크스페이스 전체' }).click();
+
+    const table = page.getByRole('table', { name: '워크스페이스 전체 차트' });
+    await expectTableErrorAlert(page, '차트 목록을 처리하지 못했습니다', { action: '다시 시도' });
+    const retryButton = table.getByRole('button', { name: '다시 시도' });
+
+    // 실패 안내는 쿼리의 자동 재시도가 끝난 뒤에야 그려지므로 이 시점의 요청 수는 이미 안정돼 있다 — 기준으로 삼는다
+    const callsBeforeRetry = calls;
+
+    await retryButton.click();
+    // 클릭이 실제로 다시 조회를 일으킨다
+    await expect.poll(() => calls).toBeGreaterThan(callsBeforeRetry);
+    // 계속 실패해도 같은 사유와 버튼이 다시 보인다 — 빈 상태 문구로 바뀌지 않는다
+    await expectTableErrorAlert(page, '차트 목록을 처리하지 못했습니다', { action: '다시 시도' });
+    await expect(page.getByText('워크스페이스에 차트가 없습니다.')).toHaveCount(0);
+  });
+
+  // WD-1345: 403(권한 없음)은 다시 눌러도 같은 결과라 「다시 시도」 없이 권한 안내(role=status)만 보인다 — 쿼리 탭 기준.
+  test('관리자 — 쿼리 목록 조회가 403 이면 권한 안내만 보이고 「다시 시도」 버튼은 없다 (WD-1345)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupQueryListMocks(page, 1);
+    await mockAdminPermissions(page);
+    await mockApi(
+      page,
+      'GET',
+      '/api/v1/analytics/admin/queries',
+      { status: 403, message: '접근 권한이 없습니다' },
+      { status: 403 },
+    );
+
+    await page.goto('/analytics/queries');
+    await page.getByRole('tab', { name: '워크스페이스 전체' }).click();
+
+    const table = page.getByRole('table', { name: '워크스페이스 전체 쿼리' });
+    // 권한 문제는 재시도로 풀리지 않는다 — 흐린 안내(role=status)만 보이고 오류 alert·버튼·빈 상태 문구는 없다
+    await expectTableErrorAlert(page, '워크스페이스 쿼리 목록을 볼 권한이 없습니다. 관리자에게 권한을 요청하세요.', {
+      tone: 'muted',
+    });
+    await expect(table.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
+    await expect(page.getByText('워크스페이스에 저장된 쿼리가 없습니다.')).toHaveCount(0);
+  });
+
+  // WD-1345: 400 같은 4xx 는 재시도해도 같은 응답이라 서버가 준 사유만 보이고 「다시 시도」는 없다 — 차트 탭 기준.
+  test('관리자 — 차트 목록 조회가 400 이면 서버 사유만 보이고 「다시 시도」 버튼은 없다 (WD-1345)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupChartListMocks(page, 1);
+    await mockAdminPermissions(page);
+    await mockApi(
+      page,
+      'GET',
+      '/api/v1/analytics/admin/charts',
+      { status: 400, message: '요청 형식이 올바르지 않습니다' },
+      { status: 400 },
+    );
+
+    await page.goto('/analytics/charts');
+    await page.getByRole('tab', { name: '워크스페이스 전체' }).click();
+
+    const table = page.getByRole('table', { name: '워크스페이스 전체 차트' });
+    // action 을 주지 않으면 셀 문구가 사유와 정확히 같아야 하므로 버튼이 없다는 것도 함께 확인된다
+    await expectTableErrorAlert(page, '요청 형식이 올바르지 않습니다');
+    await expect(table.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
+    await expect(page.getByText('워크스페이스에 차트가 없습니다.')).toHaveCount(0);
   });
 
   test('관리자 — 검색 초기화를 Enter 로 누르면 초점이 검색 입력으로 간다 (WD-985)', async ({ authenticatedPage: page }) => {
