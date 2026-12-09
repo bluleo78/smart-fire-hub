@@ -20,10 +20,13 @@ import com.smartfirehub.support.SecurityFixture;
 import java.util.List;
 import java.util.Map;
 import org.jooq.DSLContext;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.transaction.annotation.Transactional;
 
 @Transactional
@@ -77,6 +80,17 @@ class ApiImportServiceTest extends IntegrationTestBase {
             testUserId);
 
     testDatasetId = dataset.id();
+
+    // WD-1313: 파이프라인 상세는 조회자 기준으로 설정(apiConfig·aiConfig)을 가린다 — 인증 없는 호출은 등급 판정에서 출력 데이터셋을
+    // 못 봐 apiConfig 가 null 로 내려온다. 생성자 본인(편집자)으로 인증해 실제 화면 호출과 같게 한다.
+    SecurityContextHolder.getContext()
+        .setAuthentication(new UsernamePasswordAuthenticationToken(testUserId, null, List.of()));
+  }
+
+  /** 테스트가 심은 인증을 비운다(스레드 재사용 시 다른 테스트로 새지 않게). */
+  @AfterEach
+  void clearAuthentication() {
+    SecurityContextHolder.clearContext();
   }
 
   @Test
