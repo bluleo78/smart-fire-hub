@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { Download, FileSpreadsheet, FileText, MapPin } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import { exportsApi } from '../../../api/exports';
@@ -46,11 +46,24 @@ export function ExportDialog({
   search,
 }: ExportDialogProps) {
   const [format, setFormat] = useState<ExportFormat>('CSV');
-  const [selectedColumns, setSelectedColumns] = useState<string[]>([]);
+  /**
+   * 선택된 컬럼명 목록. null 은 "사용자가 아직 건드리지 않음 = 전체"를 뜻한다.
+   * 빈 배열을 "전체"로 해석하면 0개 선택과 구분되지 않아(WD-1341) null 로 분리했다.
+   */
+  const [selectedColumns, setSelectedColumns] = useState<string[] | null>(null);
   const [isExporting, setIsExporting] = useState(false);
   // 같은 렌더 안에서 두 번 불려도(빠른 연타·Enter 반복) 두 번째 호출을 막는 즉시 반영 플래그 —
   // state 는 다음 렌더까지 옛 값이라 클로저 가드만으로는 부족하다(WD-1343)
   const exportingRef = useRef(false);
+  const reasonId = useId();
+
+  // 다이얼로그가 열릴 때(또는 다른 데이터셋으로 열 때)만 이전 선택·포맷을 버린다 — 남아 있으면 이유 없이 0개로 막힌 채 열린다.
+  // 닫히는 순간(open=false)에는 초기화하지 않는다: 닫힘 애니메이션 동안 형식이 CSV 로 바뀌고 모든 컬럼이 다시 체크되는 모습이 보였다(리뷰 지적).
+  useEffect(() => {
+    if (!open) return;
+    setSelectedColumns(null);
+    setFormat('CSV');
+  }, [open, datasetId]);
 
   const { data: estimate, isLoading } = useQuery({
     queryKey: ['export-estimate', datasetId, search],
@@ -59,59 +72,50 @@ export function ExportDialog({
     enabled: open,
   });
 
-  const allSelected =
-    selectedColumns.length === 0 ||
-    (estimate && selectedColumns.length === estimate.columns.length);
+  // 체크 표시·토글 라벨·요청이 모두 따르는 단일 진실 — 건드리지 않았으면 전체 컬럼
+  const allNames = estimate?.columns.map((c) => c.columnName) ?? [];
+  // 현재 estimate 에 없는 옛 컬럼명(다른 조건으로 다시 불린 경우)은 거른다 — 남아 있으면 0개인데 0개로 안 보이는 선택이 된다
+  const selected = (selectedColumns ?? allNames).filter((n) => allNames.includes(n));
+  const allSelected = allNames.length > 0 && allNames.every((n) => selected.includes(n));
+  // 컬럼이 아예 없는 데이터셋은 고를 것이 없으니 막지 않는다(예전처럼 내보낼 수 있다)
+  const noneSelected = allNames.length > 0 && selected.length === 0;
+  // GeoJSON 은 서버가 선택된 컬럼에서 지오메트리 타입을 찾으므로 그 컬럼을 해제하면 엉뚱한 오류가 난다 — 미리 막고 이유를 보인다
+  // GEOMETRY 컬럼이 여럿이면 하나라도 선택돼 있으면 된다 — 요청의 geometryColumn 도 선택된 첫 GEOMETRY 컬럼으로 맞춘다
+  const geometryNames = (estimate?.columns ?? []).filter((c) => c.isGeometry).map((c) => c.columnName);
+  const selectedGeometry = geometryNames.find((n) => selected.includes(n));
+  const geometryUnchecked =
+    format === 'GEOJSON' && geometryNames.length > 0 && selectedGeometry === undefined;
+  const exportBlockReason = noneSelected
+    ? '컬럼을 1개 이상 선택하세요'
+    : geometryUnchecked
+      ? 'GeoJSON 은 GEOMETRY 컬럼을 선택해야 합니다'
+      : null;
 
+  /** 전부 선택돼 있으면 0개로, 아니면 전체로 되돌린다. */
   const handleToggleAll = () => {
-    if (allSelected) {
-      // Deselect all — but we need at least 1
-      // Actually empty = all, so toggling to "select specific" means uncheck all initially
-      // We'll set it to the full list when unchecked
-      if (selectedColumns.length === 0 && estimate) {
-        setSelectedColumns(
-          estimate.columns.slice(0, 1).map((c) => c.columnName)
-        );
-      } else {
-        setSelectedColumns([]);
-      }
-    } else {
-      setSelectedColumns([]);
-    }
+    setSelectedColumns(allSelected ? [] : null);
   };
 
+  /** 개별 컬럼 토글 — 현재 파생 선택(selected)을 기준으로 계산해 0개 상태도 그대로 유지한다. */
   const handleToggleColumn = (columnName: string) => {
-    setSelectedColumns((prev) => {
-      if (prev.length === 0 && estimate) {
-        // switching from "all" to specific — include all except this one
-        return estimate.columns
-          .map((c) => c.columnName)
-          .filter((n) => n !== columnName);
-      }
-      if (prev.includes(columnName)) {
-        const next = prev.filter((n) => n !== columnName);
-        return next.length === 0 ? [] : next; // empty = all
-      }
-      const next = [...prev, columnName];
-      if (estimate && next.length === estimate.columns.length) {
-        return []; // all selected = empty
-      }
-      return next;
-    });
+    const next = selected.includes(columnName)
+      ? selected.filter((n) => n !== columnName)
+      : [...selected, columnName];
+    setSelectedColumns(next);
   };
 
   const handleExport = async () => {
     // 요청 중 재진입 차단 — 비동기 갈래는 응답이 늦어 버튼이 켜진 채라 연타 시 작업이 여러 건 시작됐다(WD-1343)
-    if (!estimate || exportingRef.current) return;
+    if (!estimate || exportBlockReason || exportingRef.current) return;
 
-    const geometryColumn =
-      format === 'GEOJSON'
-        ? estimate.columns.find((c) => c.isGeometry)?.columnName
-        : undefined;
+    const geometryColumn = format === 'GEOJSON' ? selectedGeometry : undefined;
 
     const request = {
       format,
-      columns: selectedColumns.length > 0 ? selectedColumns : undefined,
+      // 전체 선택이면 생략(서버 기본=전체), 일부면 estimate 순서대로 알려진 컬럼만 보낸다
+      columns: allSelected
+        ? undefined
+        : allNames.filter((n) => selected.includes(n)),
       search,
       geometryColumn,
     };
@@ -229,9 +233,7 @@ export function ExportDialog({
               </div>
               <div className="max-h-48 space-y-1 overflow-y-auto rounded-md border p-2">
                 {estimate.columns.map((col) => {
-                  const checked =
-                    selectedColumns.length === 0 ||
-                    selectedColumns.includes(col.columnName);
+                  const checked = selected.includes(col.columnName);
                   return (
                     <label
                       key={col.columnName}
@@ -255,6 +257,10 @@ export function ExportDialog({
                   );
                 })}
               </div>
+              {/* 알림 영역은 늘 그려 두고 문구만 바꾼다 — 나타나는 순간에 만들어지면 화면낭독기가 못 읽는 경우가 있다 */}
+              <p id={reasonId} role="status" className="text-xs text-destructive">
+                {exportBlockReason}
+              </p>
             </div>
           </div>
         ) : null}
@@ -265,7 +271,8 @@ export function ExportDialog({
           </Button>
           <Button
             onClick={handleExport}
-            disabled={isLoading || isExporting || !estimate}
+            disabled={isLoading || isExporting || !estimate || exportBlockReason !== null}
+            aria-describedby={exportBlockReason ? reasonId : undefined}
           >
             <Download className="h-4 w-4" />
             {isExporting ? '내보내는 중...' : '내보내기'}
