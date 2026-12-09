@@ -883,7 +883,7 @@ public class PipelineService {
           && hasMaskableContent(match)
           && Objects.equals(req.scriptType(), match.scriptType())
           && !canSeeStepScript(viewer, match, stored, true)) {
-        rejectIfMaskedJudgmentChanged(req, match, requests, stored, newPosById);
+        rejectIfMaskedJudgmentChanged(req, match, requests, stored, matched, newPosById);
         // 유형별로 가려진 내용을 되채운다 — AI_CLASSIFY/API_CALL 은 설정(WD-1313), 그 외는 스크립트 원문.
         if ("AI_CLASSIFY".equals(match.scriptType())) {
           restored.add(req.withAiConfig(match.aiConfig()));
@@ -967,6 +967,12 @@ public class PipelineService {
       "설정을 볼 수 없는 API 호출 스텝의 API 연결은 바꿀 수 없습니다 — 받은 apiConnectionId 를 그대로 보내세요: ";
 
   /**
+   * 가린 AI_CLASSIFY 스텝의 의존(입력이 되는 앞 스텝)을 바꾼(또는 빠뜨린) 저장을 거부할 때의 문구 — 뒤에 스텝 이름을 붙인다(WD-1313 리뷰 후속).
+   */
+  static final String MASKED_DEPENDENCY_CHANGE_MESSAGE =
+      "설정을 볼 수 없는 AI 분류 스텝의 의존 스텝과 그 출력은 바꿀 수 없습니다 — 받은 dependsOnStepNames 와 의존 스텝을 그대로 보내세요: ";
+
+  /**
    * 가린 스텝의 가림 판정 근거가 요청에서 바뀌었으면 거부한다(WD-1306 리뷰 ①).
    *
    * <p>되채움 판정은 저장 스텝으로 하지만 저장은 요청의 설정으로 한다. 원문을 못 본 채 출력을 보이는 데이터셋으로 바꾸거나 숨긴 입력을 빼거나, 참조하는
@@ -981,8 +987,14 @@ public class PipelineService {
       PipelineStepResponse match,
       List<PipelineStepRequest> requests,
       List<PipelineStepResponse> stored,
+      List<PipelineStepResponse> matched,
       Map<Long, Integer> newPosById) {
     boolean changed = !sameOutput(req, match) || !sameInputs(req, match);
+    // 명시 입력 없는 AI_CLASSIFY 는 의존 스텝도 판정 근거다(WD-1313 리뷰 후속). 문구를 따로 두는 까닭: 의존을 빠뜨린(AI 가 생략한)
+    // 저장이 무엇을 고쳐야 하는지 알 수 있게 — API 연결과 같은 이유.
+    if (!changed && aiDependencyInputsChanged(req, match, requests, stored, matched, newPosById)) {
+      throw new IllegalArgumentException(MASKED_DEPENDENCY_CHANGE_MESSAGE + req.name());
+    }
     // API_CALL 은 연결(apiConnectionId)도 판정 근거다(WD-1313). 되채운 숨은 path·헤더·본문은 실행 시 연결의 baseUrl 로 나가므로
     // 공격자가 통제하는 연결로 바꿔 보내면 숨은 설정이 새고(바꾸면 저장된 직접 입력 인증도 지워진다) 거부해야 한다. null 끼리는 같다.
     // 문구를 따로 두는 까닭: 출력·입력은 그대로인데 연결만 빠뜨린(AI 가 생략한) 저장이 무엇을 고쳐야 하는지 알 수 있게.
@@ -1008,6 +1020,125 @@ public class PipelineService {
     if (changed) {
       throw new IllegalArgumentException(MASKED_STEP_CHANGE_MESSAGE + req.name());
     }
+  }
+
+  /**
+   * 명시 입력이 없는 가린 AI_CLASSIFY 의 암묵 입력이 바뀌었는가(WD-1313 리뷰 후속). 러너는 이 스텝의 입력을 의존 스텝({@code
+   * dependsOnStepNames})의 출력으로 <b>이름으로</b> 풀므로, 의존을 바꾸거나 의존 이름이 가리키는 스텝·그 출력을 바꿔 저장하면 숨은 프롬프트가 다른
+   * 데이터에 돈다 — 명시 입력·{@code {{#N}}} 참조 스텝 출력과 같이 판정 근거로 본다.
+   *
+   * <p>의존 이름마다 요청에서 그 이름을 가진 스텝을 찾아, 저장 짝짓기({@code matchExistingSteps} — 저장과 같은 규칙)가 그 스텝을 저장의 같은
+   * 이름 스텝과 실제로 짝지었는지와 출력이 같은지 본다 — 저장 스텝 id 로 위치를 따라가면 두 스텝의 이름을 맞바꾸거나 의존 스텝을 빼고 다른 스텝에 그 이름을 붙이는
+   * 저장을 놓친다(러너는 이름으로 푼다). 요청의 id 만 보지 않는 까닭: 원래 의존 스텝을 id 그대로 이름만 바꾸고 id 없는 새 스텝에 그 이름을 붙이면, 새 스텝은
+   * 이미 id 로 짝지어진 저장 스텝과 짝지어지지 않아 새 스텝이 된다(PR #1652 리뷰). 짝지어지지 않았으면 다른 스텝이다.
+   */
+  private static boolean aiDependencyInputsChanged(
+      PipelineStepRequest req,
+      PipelineStepResponse match,
+      List<PipelineStepRequest> requests,
+      List<PipelineStepResponse> stored,
+      List<PipelineStepResponse> matched,
+      Map<Long, Integer> newPosById) {
+    if (!"AI_CLASSIFY".equals(match.scriptType()) || !idSet(match.inputDatasetIds()).isEmpty()) {
+      return false;
+    }
+    Set<String> depNames = nameSet(match.dependsOnStepNames());
+    if (!nameSet(req.dependsOnStepNames()).equals(depNames)) {
+      return true;
+    }
+    Map<String, PipelineStepResponse> storedByName = byName(stored, PipelineStepResponse::name);
+    // 이름 → 요청 위치(첫 것) — 그 위치의 짝(matched)으로 저장의 어느 스텝인지 안다.
+    Map<String, Integer> requestIndexByName = new HashMap<>();
+    for (int i = 0; i < requests.size(); i++) {
+      requestIndexByName.putIfAbsent(requests.get(i).name(), i);
+    }
+    for (String depName : depNames) {
+      PipelineStepResponse storedDep = storedByName.get(depName);
+      Integer reqIndex = requestIndexByName.get(depName);
+      if (storedDep == null || reqIndex == null) {
+        // 저장에 없던 의존은 판정이 이미 풀 수 없는 근거로 가렸다 — 요청에서 새로 그 이름이 생기거나 사라지면 근거가 바뀐 것이다.
+        if ((storedDep == null) != (reqIndex == null)) {
+          return true;
+        }
+        continue;
+      }
+      PipelineStepResponse paired = matched.get(reqIndex);
+      PipelineStepRequest reqDep = requests.get(reqIndex);
+      if (paired == null
+          || !paired.id().equals(storedDep.id())
+          || !sameOutput(reqDep, storedDep)
+          || !sameDependencyContent(reqDep, storedDep, stored, newPosById)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * 의존 스텝이 만드는 데이터가 저장과 같은가(WD-1313 리뷰 후속) — 의존 스텝의 출력이 「자동 생성」이면 출력을 비워 보내도 같은 출력으로 보므로, 같은 스텝·같은
+   * 출력이라도 스크립트·입력·의존·설정을 바꾸면 그 출력에 다른 데이터가 담겨 숨은 프롬프트가 그 데이터에 돈다. 그래서 의존 스텝의 내용도 판정 근거로 본다.
+   *
+   * <ul>
+   *   <li>원문의 {@code {{#N}}} 은 저장 원문을 요청의 새 스텝 순서로 다시 매긴 뒤 비교한다 — 웹 편집기는 스텝을 옮기거나 끼우면 번호를 다시 매기므로
+   *       글자 그대로 비교하면 정상 편집이 막히고, 앞에 스텝을 끼우고 옛 번호를 그대로 보내면(다른 스텝 출력을 읽게 됨) 통과한다(PR #1652 리뷰). 저장
+   *       원문이 읽던 스텝이 요청에서 빠졌으면 다른 데이터를 읽게 되므로 바뀐 것이다.
+   *   <li>비운 원문·설정은 가린 스텝의 되돌려 보내기라 같은 것으로 본다 — 되채움 후보 판정({@link #isRestoreCandidate})과 같은 기준(blank
+   *       원문·빈 설정).
+   *   <li>API 호출 설정은 저장·조회와 같이 낡은 직접 입력 인증을 뺀 값끼리 비교한다(조회 응답에서 빠진 값을 되돌려 보내도 같게).
+   * </ul>
+   */
+  private static boolean sameDependencyContent(
+      PipelineStepRequest req,
+      PipelineStepResponse stored,
+      List<PipelineStepResponse> storedSteps,
+      Map<Long, Integer> newPosById) {
+    if (!Objects.equals(req.scriptType(), stored.scriptType())
+        || !sameInputs(req, stored)
+        || !nameSet(req.dependsOnStepNames()).equals(nameSet(stored.dependsOnStepNames()))
+        || !Objects.equals(req.apiConnectionId(), stored.apiConnectionId())) {
+      return false;
+    }
+    if (req.apiConfig() != null
+        && !req.apiConfig().isEmpty()
+        && !Objects.equals(
+            stripStaleInlineAuth(req.apiConfig(), req.apiConnectionId()),
+            stripStaleInlineAuth(stored.apiConfig(), stored.apiConnectionId()))) {
+      return false;
+    }
+    if (req.aiConfig() != null
+        && !req.aiConfig().isEmpty()
+        && !req.aiConfig().equals(stored.aiConfig())) {
+      return false;
+    }
+    if (req.scriptContent() == null || req.scriptContent().isBlank()) {
+      return true;
+    }
+    if (stored.scriptContent() == null) {
+      return false;
+    }
+    try {
+      return req.scriptContent()
+          .equals(renumberStepReferences(stored.scriptContent(), storedSteps, newPosById));
+    } catch (IllegalArgumentException e) {
+      return false; // 저장 원문이 읽던 스텝이 요청에서 빠졌다 — 다른 데이터를 읽게 된다
+    }
+  }
+
+  /** 의존 이름 목록을 집합으로(null 은 빈 집합) — 의존 비교는 순서와 무관하다. */
+  private static Set<String> nameSet(List<String> names) {
+    return names == null ? Set.of() : new HashSet<>(names);
+  }
+
+  /** 이름 → 첫 원소 표(null 원소는 건너뜀) — 러너가 의존을 이름으로 푸는 것과 같은 기준으로 한 번에 찾게 한다. */
+  private static <T> Map<String, T> byName(
+      List<T> items, java.util.function.Function<T, String> nameOf) {
+    Map<String, T> map = new HashMap<>();
+    for (T item : items) {
+      if (item != null) {
+        map.putIfAbsent(nameOf.apply(item), item);
+      }
+    }
+    return map;
   }
 
   /** 요청 출력이 저장 출력과 같은가 — 기존 「자동 생성」 스텝은 출력을 비워 보내므로(웹 규칙, WD-222) null 도 같은 것으로 본다. */
@@ -2572,6 +2703,29 @@ public class PipelineService {
         return DENIED;
       }
       touched.addAll(step.inputDatasetIds());
+    } else if ("AI_CLASSIFY".equals(step.scriptType())
+        && step.dependsOnStepNames() != null
+        && !step.dependsOnStepNames().isEmpty()) {
+      // WD-1313 리뷰 후속: 명시 입력이 없는 AI_CLASSIFY 는 러너가 의존 스텝의 출력을 입력으로 쓴다(PipelineAsyncRunner) — 그 출력도
+      // 판정에 넣는다. 의존 스텝이 정의에 없거나 출력이 아직 없으면 풀 수 없는 근거로 다뤄 판정 불가 허용 밖의 조회자에게 가린다.
+      // 이름 → 출력 표를 한 번 만든다(스텝 이름은 파이프라인 안에서 유일 — 러너의 stepByName 과 같은 기준).
+      Map<String, Long> outputByName = new HashMap<>();
+      for (PipelineStepResponse s : orderedSteps) {
+        if (s.outputDatasetId() != null) {
+          outputByName.putIfAbsent(s.name(), s.outputDatasetId());
+        }
+      }
+      for (String depName : step.dependsOnStepNames()) {
+        Long depOutput = outputByName.get(depName);
+        if (depOutput == null) {
+          undetermined = true;
+        } else if (!canView(viewer, depOutput)) {
+          return DENIED;
+        } else {
+          touched.add(depOutput);
+          judged = true; // VIEW 판정을 거친 의존 출력은 출력·SQL 처럼 판정 근거다
+        }
+      }
     }
     if ("SQL".equals(step.scriptType()) && step.scriptContent() != null) {
       // {{#N}} — step_order 의 N 번째 스텝(1-based)의 해석된 출력(러너 resolveStepReferences 와 같은 해석).

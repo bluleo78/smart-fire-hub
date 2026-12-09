@@ -43,7 +43,8 @@ export interface PipelineStepResponse {
   stepOrder: number;
   loadStrategy: string;
   apiConfig: Record<string, unknown> | null;
-  aiConfig?: Record<string, unknown>;
+  /** 설정을 가린 스텝(scriptMasked)이면 null(WD-1313) */
+  aiConfig?: Record<string, unknown> | null;
   pythonConfig?: PythonStepConfig;
   apiConnectionId: number | null;
   /** 증분 처리 책갈피 — 이 스텝이 마지막으로 성공 실행된 시각. 증분 대상이 아니면 null */

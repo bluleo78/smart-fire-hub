@@ -549,6 +549,42 @@ describe('pipelineEditorReducer', () => {
   });
 
   describe('LOAD_FROM_API', () => {
+    it('가린 설정 스텝의 aiConfig·apiConfig null 은 편집기 상태에서 undefined 로 맞춘다(WD-1313)', () => {
+      const payload = {
+        id: 7,
+        name: '가린 설정',
+        description: '',
+        isActive: true,
+        steps: [
+          {
+            id: 1,
+            name: 'ai',
+            description: '',
+            scriptType: 'AI_CLASSIFY' as const,
+            scriptContent: null,
+            scriptMasked: true,
+            outputDatasetId: 10,
+            inputDatasetIds: [],
+            dependsOnStepNames: [],
+            loadStrategy: 'REPLACE',
+            apiConfig: null,
+            aiConfig: null,
+            apiConnectionId: null,
+          },
+        ],
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+        createdBy: '테스트 사용자',
+        updatedBy: '테스트 사용자',
+      };
+
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const next = dispatch(state, { type: 'LOAD_FROM_API', payload: payload as any });
+
+      expect(next.steps[0].aiConfig).toBeUndefined();
+      expect(next.steps[0].apiConfig).toBeUndefined();
+    });
+
     it('API 응답에서 상태를 로드하고 의존성 매핑이 올바르다', () => {
       const payload = {
         id: 5,

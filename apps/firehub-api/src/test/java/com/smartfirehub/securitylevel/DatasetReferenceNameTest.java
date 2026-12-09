@@ -188,9 +188,15 @@ class DatasetReferenceNameTest extends IntegrationTestBase {
     JsonNode jb = json(b);
     ((tools.jackson.databind.node.ObjectNode) ja).remove("timestamp");
     ((tools.jackson.databind.node.ObjectNode) jb).remove("timestamp");
-    // id 는 낱말 경계로만 바꾼다 — 그냥 바꾸면 id 40 이 status 404 의 앞자리까지 바꾼다.
-    assertThat(ja.toString().replaceAll("\\b" + MISSING_ID + "\\b", "<id>"))
-        .isEqualTo(jb.toString().replaceAll("\\b" + hiddenInB + "\\b", "<id>"));
+    assertThat(maskId(ja.toString(), MISSING_ID)).isEqualTo(maskId(jb.toString(), hiddenInB));
+  }
+
+  /**
+   * 본문에서 id 숫자만 {@code <id>} 로 바꾼다. 앞뒤가 숫자가 아닌 곳만 바꿔, id 가 40 처럼 상태 코드 404 의 일부와 겹쳐도 상태 코드를 건드리지
+   * 않는다.
+   */
+  private static String maskId(String body, long id) {
+    return body.replaceAll("(?<![0-9])" + id + "(?![0-9])", "<id>");
   }
 
   // ---------------------------------------------------------------- pipeline (B1·B2)
@@ -1387,5 +1393,352 @@ class DatasetReferenceNameTest extends IntegrationTestBase {
                           aiClassifyStep("ai-new", null, List.of(hiddenId), "분류해줘"))));
           assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(403);
         });
+  }
+
+  // ---------------------------------------------------------------- WD-1313 리뷰 후속: 명시 입력 없는
+  // AI_CLASSIFY
+
+  /**
+   * 숨긴 출력을 내는 SQL 스텝 src 와, 명시 입력 없이 src 에 의존하는 AI_CLASSIFY 스텝 ai(보이는 출력) — 러너는 ai 의 입력을 src 의 출력으로
+   * 푼다.
+   */
+  private long createDependentAiPipelineAsHigh() throws Exception {
+    Map<String, Object> src = sqlStep("src", hiddenId);
+    Map<String, Object> ai = new LinkedHashMap<>();
+    ai.put("name", "ai");
+    ai.put("scriptType", "AI_CLASSIFY");
+    ai.put("outputDatasetId", visibleId);
+    ai.put("dependsOnStepNames", List.of("src"));
+    ai.put("loadStrategy", "REPLACE");
+    ai.put(
+        "aiConfig",
+        Map.of(
+            "prompt",
+            "숨은 분류 기준",
+            "outputColumns",
+            List.of(Map.of("name", "label", "type", "TEXT"))));
+    MockHttpServletResponse r =
+        send(post("/api/v1/pipelines"), highToken, pipelineBody("v1", List.of(src, ai)));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(201);
+    long id = json(r).get("id").asLong();
+    pipelines.add(id);
+    return id;
+  }
+
+  private JsonNode stepAt(long pipelineId, String token, int index) throws Exception {
+    return json(send(get("/api/v1/pipelines/" + pipelineId), token, null)).get("steps").get(index);
+  }
+
+  /** 낮은 등급 편집기가 하듯 두 가린 스텝을 비운 채 되돌려 보내는 본문 — ai 의 의존은 {@code aiDepends} 로 정한다. */
+  private List<Map<String, Object>> maskedDependentStepsResent(long p, List<String> aiDepends)
+      throws Exception {
+    JsonNode src = stepAt(p, lowToken, 0);
+    JsonNode ai = stepAt(p, lowToken, 1);
+    Map<String, Object> s1 = new LinkedHashMap<>();
+    s1.put("id", src.get("id").asLong());
+    s1.put("name", "src");
+    s1.put("scriptType", "SQL");
+    s1.put("scriptContent", null);
+    s1.put("outputDatasetId", hiddenId);
+    s1.put("loadStrategy", "REPLACE");
+    Map<String, Object> s2 = new LinkedHashMap<>();
+    s2.put("id", ai.get("id").asLong());
+    s2.put("name", "ai");
+    s2.put("scriptType", "AI_CLASSIFY");
+    s2.put("outputDatasetId", visibleId);
+    s2.put("dependsOnStepNames", aiDepends);
+    s2.put("loadStrategy", "REPLACE");
+    s2.put("aiConfig", null);
+    return List.of(s1, s2);
+  }
+
+  @Test
+  void pipelineDetail_lowClearance_masksAiClassifyReadingHiddenDependencyOutput() throws Exception {
+    long p = createDependentAiPipelineAsHigh();
+    JsonNode lowAi = stepAt(p, lowToken, 1);
+    assertThat(lowAi.get("scriptMasked").asBoolean()).isTrue();
+    assertThat(lowAi.get("aiConfig").isNull()).isTrue();
+    assertThat(lowAi.toString()).doesNotContain("숨은 분류 기준");
+    // 양성 대조: 높은 등급에는 설정이 보인다.
+    JsonNode highAi = stepAt(p, highToken, 1);
+    assertThat(highAi.get("scriptMasked").asBoolean()).isFalse();
+    assertThat(highAi.get("aiConfig").get("prompt").asText()).isEqualTo("숨은 분류 기준");
+  }
+
+  @Test
+  void update_maskedDependentAiClassifyUnchanged_keepsStoredConfig() throws Exception {
+    long p = createDependentAiPipelineAsHigh();
+    MockHttpServletResponse r =
+        send(
+            put("/api/v1/pipelines/" + p),
+            lowToken,
+            pipelineBody("v2", maskedDependentStepsResent(p, List.of("src"))));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(200);
+    assertThat(stepAt(p, highToken, 1).get("aiConfig").get("prompt").asText())
+        .isEqualTo("숨은 분류 기준");
+  }
+
+  @Test
+  void update_maskedDependentAiClassifyDependencyChanged_rejected() throws Exception {
+    long p = createDependentAiPipelineAsHigh();
+    // 의존을 끊어(다른 데이터로 돌리려는 첫걸음) 가린 프롬프트를 되채우게 하는 저장 — 판정 근거가 바뀌었으니 거부한다.
+    MockHttpServletResponse r =
+        send(
+            put("/api/v1/pipelines/" + p),
+            lowToken,
+            pipelineBody("v2", maskedDependentStepsResent(p, List.of())));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
+    assertThat(r.getContentAsString()).contains("AI 분류 스텝의 의존 스텝과 그 출력은 바꿀 수 없습니다");
+    JsonNode after = stepAt(p, highToken, 1);
+    assertThat(after.get("dependsOnStepNames").get(0).asText()).isEqualTo("src");
+    assertThat(after.get("aiConfig").get("prompt").asText()).isEqualTo("숨은 분류 기준");
+  }
+
+  /**
+   * 의존 이름을 다른 스텝에 옮겨 붙이는 저장도 거부한다(WD-1313 리뷰 후속) — 러너는 의존을 이름으로 풀므로, 숨긴 출력의 src 를 x 로 바꾸고 보이는 출력의
+   * other 에 src 이름을 주면 ai 의 의존 이름 집합은 그대로여도 숨은 프롬프트가 other 의 데이터에 돈다.
+   */
+  @Test
+  void update_maskedDependentAiClassifyDependencyNameSwapped_rejected() throws Exception {
+    Map<String, Object> other = sqlStep("other", visibleId);
+    Map<String, Object> src = sqlStep("src", hiddenId);
+    Map<String, Object> ai = new LinkedHashMap<>();
+    ai.put("name", "ai");
+    ai.put("scriptType", "AI_CLASSIFY");
+    ai.put("outputDatasetId", hidden2Id);
+    ai.put("dependsOnStepNames", List.of("src"));
+    ai.put("loadStrategy", "REPLACE");
+    ai.put(
+        "aiConfig",
+        Map.of(
+            "prompt",
+            "숨은 분류 기준",
+            "outputColumns",
+            List.of(Map.of("name", "label", "type", "TEXT"))));
+    MockHttpServletResponse created =
+        send(post("/api/v1/pipelines"), highToken, pipelineBody("v1", List.of(src, other, ai)));
+    assertThat(created.getStatus()).as(created.getContentAsString()).isEqualTo(201);
+    long p = json(created).get("id").asLong();
+    pipelines.add(p);
+
+    JsonNode lowSteps = json(send(get("/api/v1/pipelines/" + p), lowToken, null)).get("steps");
+    List<Map<String, Object>> resent = new java.util.ArrayList<>();
+    for (JsonNode st : lowSteps) {
+      Map<String, Object> m2 = new LinkedHashMap<>();
+      m2.put("id", st.get("id").asLong());
+      String name = st.get("name").asText();
+      // 이름 맞바꾸기: src → x, other → src.
+      m2.put("name", "src".equals(name) ? "x" : "other".equals(name) ? "src" : name);
+      m2.put("scriptType", st.get("scriptType").asText());
+      m2.put("outputDatasetId", st.get("outputDatasetId").asLong());
+      m2.put("loadStrategy", "REPLACE");
+      if ("ai".equals(name)) {
+        m2.put("dependsOnStepNames", List.of("src"));
+        m2.put("aiConfig", null);
+      } else {
+        m2.put(
+            "scriptContent",
+            st.get("scriptContent").isNull() ? null : st.get("scriptContent").asText());
+      }
+      resent.add(m2);
+    }
+    MockHttpServletResponse r =
+        send(put("/api/v1/pipelines/" + p), lowToken, pipelineBody("v2", resent));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
+    assertThat(r.getContentAsString()).contains("AI 분류 스텝의 의존 스텝과 그 출력은 바꿀 수 없습니다");
+  }
+
+  @Test
+  void update_maskedDependentAiClassifyDependencyRenamedAndReplacedByNewStep_rejected()
+      throws Exception {
+    // 의존 src 의 출력이 「자동 생성」(이 스텝의 러너 TEMP)이면 출력을 비워 보내도 같은 출력으로 본다 — 그래서 출력 비교만으로는 못 막는다.
+    // 숨김 데이터셋을 src 의 러너 TEMP 로 만들어(source_pipeline_step_id) 실행 뒤 상태를 재현한다.
+    long p = createAutoOutputDependentAiPipelineAsHigh();
+    JsonNode src = stepAt(p, lowToken, 0);
+    JsonNode ai = stepAt(p, lowToken, 1);
+    // 원래 의존 src 는 id 그대로 이름만 x 로 바꾸고, id 없는 새 SQL 스텝(출력 자동 생성)에 src 이름을 붙인다(PR #1652 리뷰) —
+    // 새 스텝은 id 로 이미 짝지어진 저장 src 와 짝지어지지 않아 다른 스텝이다. 거부하지 않으면 숨은 프롬프트가 새 스텝 데이터에 돈다.
+    Map<String, Object> renamed = new LinkedHashMap<>();
+    renamed.put("id", src.get("id").asLong());
+    renamed.put("name", "x");
+    renamed.put("scriptType", "SQL");
+    renamed.put(
+        "scriptContent",
+        src.get("scriptContent").isNull() ? null : src.get("scriptContent").asText());
+    renamed.put("outputDatasetId", null);
+    renamed.put("loadStrategy", "REPLACE");
+    Map<String, Object> impostor = sqlStep("src", null);
+    Map<String, Object> aiResent = new LinkedHashMap<>();
+    aiResent.put("id", ai.get("id").asLong());
+    aiResent.put("name", "ai");
+    aiResent.put("scriptType", "AI_CLASSIFY");
+    aiResent.put("outputDatasetId", visibleId);
+    aiResent.put("dependsOnStepNames", List.of("src"));
+    aiResent.put("loadStrategy", "REPLACE");
+    aiResent.put("aiConfig", null);
+    MockHttpServletResponse r =
+        send(
+            put("/api/v1/pipelines/" + p),
+            lowToken,
+            pipelineBody("v2", List.of(renamed, impostor, aiResent)));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
+    assertThat(r.getContentAsString()).contains("AI 분류 스텝의 의존 스텝과 그 출력은 바꿀 수 없습니다");
+    JsonNode after = stepAt(p, highToken, 1);
+    assertThat(after.get("dependsOnStepNames").get(0).asText()).isEqualTo("src");
+    assertThat(after.get("aiConfig").get("prompt").asText()).isEqualTo("숨은 분류 기준");
+  }
+
+  /**
+   * 의존 src 의 출력이 「자동 생성」(src 의 러너 TEMP = 숨김 데이터셋)인 src → ai(AI_CLASSIFY) 파이프라인 — 실행 뒤 상태를 재현한다. 자동
+   * 생성 출력은 출력을 비워 보내도 같은 출력으로 보므로, 출력 비교만으로는 의존 스텝의 바뀜을 못 막는 경우를 시험한다.
+   */
+  private long createAutoOutputDependentAiPipelineAsHigh() throws Exception {
+    long p = createDependentAiPipelineAsHigh();
+    long srcId = stepAt(p, highToken, 0).get("id").asLong();
+    TenantRlsTestSupport.runInTenantTransaction(
+        fixtureTransactionTemplate,
+        DEFAULT_TEST_TENANT_ID,
+        () ->
+            dsl.execute(
+                "update dataset set source_pipeline_step_id = ? where id = ?", srcId, hiddenId));
+    assertThat(stepAt(p, highToken, 0).get("outputAutoGenerated").asBoolean()).isTrue();
+    assertThat(stepAt(p, lowToken, 1).get("scriptMasked").asBoolean()).isTrue();
+    return p;
+  }
+
+  @Test
+  void update_maskedDependentAiClassifyDependencyScriptChanged_rejected() throws Exception {
+    long p = createAutoOutputDependentAiPipelineAsHigh();
+    JsonNode src = stepAt(p, lowToken, 0);
+    JsonNode ai = stepAt(p, lowToken, 1);
+    // 같은 id·이름·자동 생성 출력(비워 보냄)인 채 src 의 스크립트만 바꾼다 — 출력 데이터가 바뀌어 숨은 프롬프트가 다른 데이터에 돈다.
+    Map<String, Object> srcResent = sqlStep("src", null);
+    srcResent.put("id", src.get("id").asLong());
+    srcResent.put("scriptContent", "SELECT 'attacker' AS code");
+    Map<String, Object> aiResent = new LinkedHashMap<>();
+    aiResent.put("id", ai.get("id").asLong());
+    aiResent.put("name", "ai");
+    aiResent.put("scriptType", "AI_CLASSIFY");
+    aiResent.put("outputDatasetId", visibleId);
+    aiResent.put("dependsOnStepNames", List.of("src"));
+    aiResent.put("loadStrategy", "REPLACE");
+    aiResent.put("aiConfig", null);
+    MockHttpServletResponse r =
+        send(
+            put("/api/v1/pipelines/" + p),
+            lowToken,
+            pipelineBody("v2", List.of(srcResent, aiResent)));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
+    assertThat(r.getContentAsString()).contains("AI 분류 스텝의 의존 스텝과 그 출력은 바꿀 수 없습니다");
+    assertThat(stepAt(p, highToken, 0).get("scriptContent").asText())
+        .isEqualTo("SELECT * FROM {{#1}}");
+  }
+
+  /**
+   * base → src({{#1}} 로 base 를 읽음, 출력 자동 생성) → ai(AI_CLASSIFY, 출력 숨김이라 가림, src 에 의존) — 의존 스텝 src 는
+   * 낮은 등급도 볼 수 있다. 앞에 스텝을 끼울 때 원문의 {{#N}} 재번호가 의존 비교에 맞게 다뤄지는지 본다.
+   */
+  private long createVisibleDependencyMaskedAiPipelineAsHigh() throws Exception {
+    Map<String, Object> base = sqlStep("base", visibleId);
+    Map<String, Object> src = sqlStep("src", null);
+    Map<String, Object> ai = new LinkedHashMap<>();
+    ai.put("name", "ai");
+    ai.put("scriptType", "AI_CLASSIFY");
+    ai.put("outputDatasetId", hidden2Id);
+    ai.put("dependsOnStepNames", List.of("src"));
+    ai.put("loadStrategy", "REPLACE");
+    ai.put(
+        "aiConfig",
+        Map.of(
+            "prompt",
+            "숨은 분류 기준",
+            "outputColumns",
+            List.of(Map.of("name", "label", "type", "TEXT"))));
+    MockHttpServletResponse r =
+        send(post("/api/v1/pipelines"), highToken, pipelineBody("v1", List.of(base, src, ai)));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(201);
+    long id = json(r).get("id").asLong();
+    pipelines.add(id);
+    assertThat(stepAt(id, lowToken, 1).get("scriptMasked").asBoolean()).isFalse();
+    assertThat(stepAt(id, lowToken, 2).get("scriptMasked").asBoolean()).isTrue();
+    return id;
+  }
+
+  /** 맨 앞에 새 스텝 pre 를 끼우고 base·src 원문을 {@code srcScript} 로, ai 는 가린 채 되돌려 보내는 저장. */
+  private MockHttpServletResponse insertStepBeforeDependency(long p, String srcScript)
+      throws Exception {
+    JsonNode base = stepAt(p, lowToken, 0);
+    JsonNode src = stepAt(p, lowToken, 1);
+    JsonNode ai = stepAt(p, lowToken, 2);
+    Map<String, Object> pre = sqlStep("pre", null);
+    pre.put("scriptContent", "SELECT 'pre' AS code");
+    Map<String, Object> baseResent = sqlStep("base", visibleId);
+    baseResent.put("id", base.get("id").asLong());
+    baseResent.put("scriptContent", "SELECT * FROM {{#2}}"); // 웹 편집기처럼 새 위치로 다시 매김
+    Map<String, Object> srcResent = sqlStep("src", null);
+    srcResent.put("id", src.get("id").asLong());
+    srcResent.put("scriptContent", srcScript);
+    Map<String, Object> aiResent = new LinkedHashMap<>();
+    aiResent.put("id", ai.get("id").asLong());
+    aiResent.put("name", "ai");
+    aiResent.put("scriptType", "AI_CLASSIFY");
+    aiResent.put("outputDatasetId", hidden2Id);
+    aiResent.put("dependsOnStepNames", List.of("src"));
+    aiResent.put("loadStrategy", "REPLACE");
+    aiResent.put("aiConfig", null);
+    return send(
+        put("/api/v1/pipelines/" + p),
+        lowToken,
+        pipelineBody("v2", List.of(pre, baseResent, srcResent, aiResent)));
+  }
+
+  @Test
+  void update_stepInsertedBeforeDependencyWithRenumberedScript_keepsMaskedAiConfig()
+      throws Exception {
+    long p = createVisibleDependencyMaskedAiPipelineAsHigh();
+    // 정상 편집: 끼운 스텝 때문에 src 가 읽던 base 가 2번이 되어 웹이 {{#1}} → {{#2}} 로 다시 매긴다 — 같은 데이터를 읽으므로 막지 않는다.
+    MockHttpServletResponse r = insertStepBeforeDependency(p, "SELECT * FROM {{#2}}");
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(200);
+    assertThat(stepAt(p, highToken, 3).get("aiConfig").get("prompt").asText())
+        .isEqualTo("숨은 분류 기준");
+  }
+
+  @Test
+  void update_stepInsertedBeforeDependencyWithStaleReference_rejected() throws Exception {
+    long p = createVisibleDependencyMaskedAiPipelineAsHigh();
+    // 옛 번호 {{#1}} 을 그대로 두면 src 가 끼운 pre 의 데이터를 읽게 된다 — 숨은 프롬프트가 다른 데이터에 돌므로 거부(PR #1652 리뷰).
+    MockHttpServletResponse r = insertStepBeforeDependency(p, "SELECT * FROM {{#1}}");
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
+    assertThat(r.getContentAsString()).contains("AI 분류 스텝의 의존 스텝과 그 출력은 바꿀 수 없습니다");
+  }
+
+  @Test
+  void update_maskedDependencyResentWithBlankScript_keepsStoredConfig() throws Exception {
+    long p = createAutoOutputDependentAiPipelineAsHigh();
+    JsonNode src = stepAt(p, lowToken, 0);
+    JsonNode ai = stepAt(p, lowToken, 1);
+    // 가린 의존 src 를 빈 문자열로 되돌려 보내도(되채움 후보와 같은 기준) 되돌려 보내기로 본다.
+    Map<String, Object> srcResent = sqlStep("src", null);
+    srcResent.put("id", src.get("id").asLong());
+    srcResent.put("scriptContent", "");
+    srcResent.put("outputDatasetId", hiddenId);
+    Map<String, Object> aiResent = new LinkedHashMap<>();
+    aiResent.put("id", ai.get("id").asLong());
+    aiResent.put("name", "ai");
+    aiResent.put("scriptType", "AI_CLASSIFY");
+    aiResent.put("outputDatasetId", visibleId);
+    aiResent.put("dependsOnStepNames", List.of("src"));
+    aiResent.put("loadStrategy", "REPLACE");
+    aiResent.put("aiConfig", null);
+    MockHttpServletResponse r =
+        send(
+            put("/api/v1/pipelines/" + p),
+            lowToken,
+            pipelineBody("v2", List.of(srcResent, aiResent)));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(200);
+    assertThat(stepAt(p, highToken, 0).get("scriptContent").asText())
+        .isEqualTo("SELECT * FROM {{#1}}");
+    assertThat(stepAt(p, highToken, 1).get("aiConfig").get("prompt").asText())
+        .isEqualTo("숨은 분류 기준");
   }
 }

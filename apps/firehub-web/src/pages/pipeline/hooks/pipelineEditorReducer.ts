@@ -215,7 +215,8 @@ export function buildStateFromDetail(detail: PipelineDetailResponse): PipelineEd
       position: { x: 0, y: 0 },
       loadStrategy: step.loadStrategy ?? 'REPLACE',
       apiConfig: normalizeLegacyApiUrl(step.apiConfig ?? undefined, step.apiConnectionId),
-      aiConfig: step.aiConfig as AiClassifyConfig | undefined,
+      // 응답의 null(가린 설정, WD-1313)은 편집기 상태에서 undefined 로 맞춘다 — apiConfig 와 같은 정규화.
+      aiConfig: (step.aiConfig ?? undefined) as AiClassifyConfig | undefined,
       pythonConfig: step.pythonConfig ?? undefined,
       apiConnectionId: step.apiConnectionId ?? undefined,
     };
