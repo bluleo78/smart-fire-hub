@@ -22,6 +22,13 @@ interface SearchInputProps {
   maxLength?: number;
   /** 안쪽 input 요소의 ref (WD-1270, 웹 WD-985 와 같은 이유) — 「검색 초기화」 뒤 초점을 검색 입력으로 돌려주려는 호출부가 넘긴다 */
   inputRef?: Ref<HTMLInputElement>;
+  /** 안쪽 input 의 id — 바깥 `<Label htmlFor>` 와 잇는다(WD-1352) */
+  id?: string;
+  /**
+   * 돋보기·지우기 버튼·감싸는 상자 없이 일반 입력 칸처럼 그린다(WD-1352) — 감사 로그의 행위자·대상 같은 폼 필터 칸용.
+   * 이때 className 은 input 에 붙고, aria-label 을 따로 주지 않으면 placeholder 로 대신하지 않는다(바깥 Label 이 이름이다).
+   */
+  plain?: boolean;
 }
 
 /**
@@ -47,9 +54,13 @@ function assignRef(ref: Ref<HTMLInputElement> | undefined, node: HTMLInputElemen
  *   기록하고 표시 글자(draft)는 그대로 둔다(WD-979).
  * - 조합이 끝나면(`compositionend`) 최종 글자를 한 번에 부모에 전달한다.
  * - maxLength 가 있으면 조합이 끝난 값·일반 입력·긴 외부 값을 모두 그 길이로 잘라 서버 상한을 넘겨 400 이 나는 검색어가 부모로 나가지 않게 한다(WD-1131·WD-1143).
+ * - 이 입력이 부모에 보냈지만 아직 value 로 돌아오지 않은 값(emittedRef)은 외부 변경으로 보지 않는다(WD-1352).
+ *   react-router 는 주소 갱신을 transition 으로 적용해 입력이 빠르면 'ab' 를 보낸 뒤에도 value 가 옛 'a' 로 한 번 돌아오는데,
+ *   이를 외부 값으로 보면 글자와 커서가 되돌려진다. 진짜 외부 값(링크·초기화·뒤로가기)이 오면 기록을 비우고 draft 를 맞춘다.
+ *   렌더를 늘리지 않으려고 state 가 아닌 ref 에 둔다(렌더 중에는 읽기만, 정리는 effect 에서).
  * - IME를 쓰지 않는 영문/숫자 입력은 기존과 동일하게 매 입력마다 즉시 전달된다.
  */
-export function SearchInput({ placeholder = '검색...', 'aria-label': ariaLabel, value, onChange, className, maxLength, inputRef }: SearchInputProps) {
+export function SearchInput({ placeholder = '검색...', 'aria-label': ariaLabel, value, onChange, className, maxLength, inputRef, id, plain }: SearchInputProps) {
   // 조합 중 표시되는 임시 글자를 담는 내부 상태. 부모 value와 분리해 IME 끊김을 방지한다.
   // WD-1143: 처음 받은 바깥 값이 상한을 넘으면 잘라서 시작한다.
   const [draft, setDraft] = useState(() => clampToMaxLength(value, maxLength));
@@ -58,13 +69,22 @@ export function SearchInput({ placeholder = '검색...', 'aria-label': ariaLabel
   // 한글 IME 조합 진행 여부.
   const [isComposing, setIsComposing] = useState(false);
 
+  // 이 입력이 내보냈지만 아직 value 로 돌아오지 않은 값들(순서대로). ref 라 바뀌어도 렌더를 일으키지 않는다.
+  const emittedRef = useRef<string[]>([]);
+  /** 부모에 값을 보내고 그 값을 기록한다 — 나중에 value 로 되돌아오면 외부 변경이 아니라 내 값의 메아리로 알아본다. */
+  const emit = (next: string) => {
+    emittedRef.current.push(next);
+    onChange(next);
+  };
+
   // 외부 value 변경을 렌더 중에 감지한다(렌더 중 setState — React 권장 패턴).
   // WD-979: lastExternal 은 조합 여부와 무관하게 늘 갱신한다 — 조합 중에 건너뛰면 조합이 끝난 렌더에서
   //   "바뀐 값"으로 보여 옛 외부 값이 방금 조합한 글자를 덮어 글자가 빠진다.
   // draft 는 조합 중에만 건드리지 않는다(자모 분리 방지).
   if (value !== lastExternal) {
     setLastExternal(value);
-    if (!isComposing) {
+    // 내가 내보낸 값이 (뒤늦게) 돌아온 것이면 draft 를 건드리지 않는다(WD-1352) — 기록 정리는 아래 effect.
+    if (!isComposing && !emittedRef.current.includes(value)) {
       // WD-1143: 상한을 넘는 바깥 값은 잘라 표시한다(부모 알림은 아래 effect 에서)
       setDraft(clampToMaxLength(value, maxLength));
     }
@@ -75,10 +95,18 @@ export function SearchInput({ placeholder = '검색...', 'aria-label': ariaLabel
   useEffect(() => {
     if (isComposing) return;
     const clamped = clampToMaxLength(value, maxLength);
-    if (clamped !== value) onChange(clamped);
+    if (clamped !== value) emit(clamped);
     // isComposing·onChange 는 의도적으로 제외 — 조합 종료·콜백 변경만으로 재알림하지 않는다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value, maxLength]);
+
+  // 돌아온 값까지의 기록을 비운다. 기록에 없는 값이면 진짜 외부 변경이므로 전부 비운다(WD-1352).
+  useEffect(() => {
+    const emitted = emittedRef.current;
+    const idx = emitted.indexOf(value);
+    if (idx >= 0) emitted.splice(0, idx + 1);
+    else emitted.length = 0;
+  }, [value]);
 
   // 안쪽 input 요소를 컴포넌트 안에서도 쥐기 위한 내부 ref (WD-1272).
   // 호출부가 inputRef 를 안 넘겨도 「검색어 지우기」 뒤 초점을 되돌릴 수 있어야 한다.
@@ -101,7 +129,7 @@ export function SearchInput({ placeholder = '검색...', 'aria-label': ariaLabel
     setDraft(next);
     // 조합 중이면 onChange 발화 보류 — compositionend 에서 최종값을 한 번에 전달한다.
     if (!isComposing) {
-      onChange(next);
+      emit(next);
     }
   };
 
@@ -114,16 +142,33 @@ export function SearchInput({ placeholder = '검색...', 'aria-label': ariaLabel
     // WD-1131: 조합이 끝난 최종값이 maxLength 를 넘었으면 잘라 표시하고 잘린 값만 부모에 보낸다.
     const next = clampToMaxLength(e.currentTarget.value, maxLength);
     setDraft(next);
-    onChange(next);
+    emit(next);
   };
 
   const handleClear = () => {
     setDraft('');
-    onChange('');
+    emit('');
     // X 버튼은 값이 비면 사라지므로 초점이 body 로 떨어진다 — 키보드·스크린리더 사용자가 위치를 잃지 않게
     // 검색 입력으로 초점을 돌려준다 (WD-1272, WCAG 2.4.3).
     internalRef.current?.focus();
   };
+
+  if (plain) {
+    return (
+      <Input
+        ref={setRefs}
+        id={id}
+        placeholder={placeholder}
+        aria-label={ariaLabel}
+        value={draft}
+        maxLength={maxLength}
+        onChange={handleChange}
+        onCompositionStart={handleCompositionStart}
+        onCompositionEnd={handleCompositionEnd}
+        className={className}
+      />
+    );
+  }
 
   return (
     <div className={cn('relative flex-1 max-w-sm', className)}>
@@ -131,6 +176,7 @@ export function SearchInput({ placeholder = '검색...', 'aria-label': ariaLabel
       <Input
         // ref 는 React 19 에서 일반 prop 이라 Input 에 그대로 전달된다(WD-1270, 웹 WD-985 와 동일)
         ref={setRefs}
+        id={id}
         placeholder={placeholder}
         // aria-label: 스크린리더에서 입력 목적을 인식할 수 있도록 aria-label 전달.
         // placeholder는 VoiceOver/NVDA에서 accessible name으로 처리되지 않으므로 명시 필요.

@@ -367,7 +367,8 @@ test.describe('테넌트 목록', () => {
     await page.getByPlaceholder('이름 또는 식별자로 검색...').fill('han');
     await page.waitForTimeout(ROW_NAVIGATE_DELAY_MS + 200);
 
-    await expect(page).toHaveURL(/\/tenants$/);
+    // 검색어가 주소 쿼리에 실리므로(WD-1352) 목록(/tenants?...)에 머문 것을 상세 경로가 아닌 것으로 단언한다.
+    await expect(page).toHaveURL(/\/tenants(\?.*)?$/);
     await expect(tenantLinks(page)).toHaveCount(1);
   });
 
@@ -382,7 +383,7 @@ test.describe('테넌트 목록', () => {
     await page.getByRole('option', { name: '활성' }).click();
     await page.clock.runFor(ROW_NAVIGATE_DELAY_MS + 200);
 
-    await expect(page).toHaveURL(/\/tenants$/);
+    await expect(page).toHaveURL(/\/tenants(\?.*)?$/);
   });
 
   test('빈 목록은 전용 문구를 보여준다', async ({ authenticatedPage: page }) => {
@@ -427,5 +428,137 @@ test.describe('테넌트 목록', () => {
     await expect(page.getByText('총 24건 중 1-20')).toBeVisible();
     await page.getByRole('button', { name: '다음 페이지' }).click();
     await expect(tenantLinks(page)).toHaveCount(4);
+  });
+});
+
+test.describe('테넌트 목록 — 검색·필터를 주소에 (WD-1352)', () => {
+  test.use({ timezoneId: 'Asia/Seoul' });
+
+  const SEARCH_PLACEHOLDER = '이름 또는 식별자로 검색...';
+  const EXPLORER = [
+    createTenant({ id: 1, name: '탐색소방서', slug: 'explorer', status: 'ACTIVE', createdAt: '2026-03-04T00:00:00Z' }),
+    createTenant({ id: 2, name: '탐색지사', slug: 'explorer-2', status: 'SUSPENDED', createdAt: '2026-05-19T00:00:00Z' }),
+    createTenant({ id: 3, name: '남부지사', slug: 'nambu', status: 'SUSPENDED', createdAt: '2026-06-01T00:00:00Z' }),
+  ];
+
+  test('검색·상태를 고르면 주소에 담기고 새로고침해도 유지된다', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/tenants', EXPLORER);
+    await page.goto('/tenants');
+
+    await page.getByPlaceholder(SEARCH_PLACEHOLDER).fill('explorer');
+    await page.getByLabel('상태 필터').click();
+    await page.getByRole('option', { name: '정지됨' }).click();
+
+    await expect(page).toHaveURL(/\/tenants\?.*q=explorer/);
+    await expect(page).toHaveURL(/status=SUSPENDED/);
+    await expect(tenantLinks(page)).toHaveCount(1);
+
+    await page.reload();
+    await expect(page.getByPlaceholder(SEARCH_PLACEHOLDER)).toHaveValue('explorer');
+    await expect(page.getByLabel('상태 필터')).toHaveText('정지됨');
+    await expect(tenantLinks(page)).toHaveCount(1);
+    await expect(page.getByRole('cell', { name: '탐색지사', exact: true })).toBeVisible();
+  });
+
+  test('주소로 바로 열면 그 조건으로 보인다', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/tenants', EXPLORER);
+    await page.goto('/tenants?q=explorer&status=ACTIVE');
+
+    await expect(page.getByPlaceholder(SEARCH_PLACEHOLDER)).toHaveValue('explorer');
+    await expect(page.getByLabel('상태 필터')).toHaveText('활성');
+    await expect(tenantLinks(page)).toHaveCount(1);
+    await expect(page.getByRole('cell', { name: '탐색소방서', exact: true })).toBeVisible();
+  });
+
+  test('기본값이면 쿼리가 없다', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/tenants', EXPLORER);
+    await page.goto('/tenants');
+
+    const input = page.getByPlaceholder(SEARCH_PLACEHOLDER);
+    await input.fill('explorer');
+    await expect(page).toHaveURL(/q=explorer/);
+    await input.fill('');
+    await expect(page).toHaveURL(/\/tenants$/);
+  });
+
+  test('잘못된 값은 기본값으로 읽는다', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/tenants', EXPLORER);
+    await page.goto('/tenants?status=BOGUS&page=-3');
+
+    await expect(page.getByLabel('상태 필터')).toHaveText('전체');
+    await expect(tenantLinks(page)).toHaveCount(3);
+  });
+
+  test('범위를 넘는 page 는 마지막 페이지로 보인다', async ({ authenticatedPage: page }) => {
+    const many = Array.from({ length: 25 }, (_, i) =>
+      createTenant({ id: i + 1, name: `테넌트 ${i + 1}`, slug: `t${i + 1}`, createdAt: '2026-01-01T00:00:00Z' }),
+    );
+    await mockApi(page, 'GET', '/api/platform/tenants', many);
+    await page.goto('/tenants?page=99');
+
+    await expect(tenantLinks(page)).toHaveCount(5);
+    await expect(page.getByText('총 25건 중 21-25')).toBeVisible();
+  });
+
+  test('다른 화면 갔다 뒤로가기면 조건이 남는다', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/tenants', EXPLORER);
+    await page.goto('/tenants');
+
+    await page.getByPlaceholder(SEARCH_PLACEHOLDER).fill('explorer');
+    await expect(page).toHaveURL(/q=explorer/);
+    // SPA 안 이동(전체 로드 아님) 뒤 뒤로가기 — 조건은 히스토리 항목의 주소에서 복원된다.
+    await page.getByRole('link', { name: '계정' }).click();
+    await expect(page).toHaveURL(/\/accounts/);
+    await page.goBack();
+
+    await expect(page.getByPlaceholder(SEARCH_PLACEHOLDER)).toHaveValue('explorer');
+    await expect(tenantLinks(page)).toHaveCount(2);
+  });
+
+  test('필터 초기화를 누르면 주소가 비워진다', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/tenants', [EXPLORER[0]]);
+    await page.goto('/tenants');
+
+    await page.getByLabel('상태 필터').click();
+    await page.getByRole('option', { name: '정지됨' }).click();
+    await expect(page).toHaveURL(/status=SUSPENDED/);
+    await expect(page.getByText('조건에 맞는 테넌트가 없습니다.')).toBeVisible();
+
+    await page.getByRole('button', { name: '필터 초기화' }).click();
+    await expect(page).toHaveURL(/\/tenants$/);
+    await expect(tenantLinks(page)).toHaveCount(1);
+    await expect(page.getByLabel('상태 필터')).toBeFocused();
+  });
+
+  test('다음 페이지는 page=1 로 담기고 검색을 바꾸면 page 가 사라진다', async ({ authenticatedPage: page }) => {
+    const many = Array.from({ length: 24 }, (_, i) =>
+      createTenant({ id: i + 1, name: `테넌트 ${i + 1}`, slug: `t${i + 1}`, createdAt: '2026-01-01T00:00:00Z' }),
+    );
+    await mockApi(page, 'GET', '/api/platform/tenants', many);
+    await page.goto('/tenants');
+
+    await page.getByRole('button', { name: '다음 페이지' }).click();
+    await expect(page).toHaveURL(/page=1/);
+    await expect(tenantLinks(page)).toHaveCount(4);
+
+    await page.getByPlaceholder(SEARCH_PLACEHOLDER).fill('테넌트');
+    await expect(page).toHaveURL(/q=/);
+    await expect(page).not.toHaveURL(/page=/);
+  });
+
+  test('화면 안에서 주소의 q 가 바뀌면 입력과 결과가 따라온다 (사이드바 링크)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/tenants', EXPLORER);
+    await page.goto('/tenants');
+
+    const input = page.getByPlaceholder(SEARCH_PLACEHOLDER);
+    await input.fill('explorer');
+    await expect(page).toHaveURL(/q=explorer/);
+    await expect(tenantLinks(page)).toHaveCount(2);
+
+    // 재마운트 없이 같은 화면의 주소만 /tenants 로 바뀐다.
+    await page.getByRole('link', { name: '테넌트', exact: true }).click();
+    await expect(page).toHaveURL(/\/tenants$/);
+    await expect(input).toHaveValue('');
+    await expect(tenantLinks(page)).toHaveCount(3);
   });
 });
