@@ -477,7 +477,11 @@ export default function HomePage() {
         </Card>
       )}
 
-      {/* ZONE 3 — 퀵 액션 */}
+      {/* ZONE 3 — 퀵 액션
+          WD-1339: 라벨을 사이드바 메뉴 용어와 맞춘다. 이동 대상이 목록 화면인 버튼은 「○○ 목록」 한 패턴으로 통일한다
+          (예전 「SQL 편집기」·「대시보드 관리」는 도착 화면과 이름이 달랐다). 생성 화면으로 가는 「새 데이터셋」은 디자인 시스템
+          (04-components 「버튼 문구」, WD-516)의 「새 X」 규칙대로 둔다 — 목록 화면의 버튼·생성 화면 제목과 한 흐름으로 읽힌다.
+          아이콘·이동 경로·권한 조건은 그대로다. */}
       <section aria-labelledby="home-quick-actions-heading" className="flex flex-wrap gap-2">
         <h2 id="home-quick-actions-heading" className="sr-only">퀵 액션</h2>
         {canWriteDataset && (
@@ -494,11 +498,11 @@ export default function HomePage() {
         )}
         <Button variant="outline" size="sm" onClick={() => navigate('/analytics/queries')}>
           <Terminal className="h-4 w-4" />
-          SQL 편집기
+          쿼리 목록
         </Button>
         <Button variant="outline" size="sm" onClick={() => navigate('/analytics/dashboards')}>
           <LayoutDashboard className="h-4 w-4" />
-          대시보드 관리
+          대시보드 목록
         </Button>
       </section>
 

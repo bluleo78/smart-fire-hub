@@ -49,8 +49,10 @@ test.describe('홈 페이지', () => {
     // 퀵 액션 버튼 4개 존재 확인
     await expect(page.getByRole('button', { name: /새 데이터셋/ })).toBeVisible();
     await expect(page.getByRole('button', { name: /파이프라인 목록/ })).toBeVisible();
-    await expect(page.getByRole('button', { name: /SQL 편집기/ })).toBeVisible();
-    await expect(page.getByRole('button', { name: /대시보드 관리/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: /쿼리 목록/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: /대시보드 목록/ })).toBeVisible();
+    // WD-1339: 옛 라벨(「SQL 편집기」·「대시보드 관리」)은 더 이상 없다 — 사이드바 용어와 맞춘 새 라벨만 남는다
+    await expect(page.getByRole('button', { name: /SQL 편집기|대시보드 관리/ })).toHaveCount(0);
 
     // 활동 피드 카드 제목 확인
     await expect(page.getByText('활동 피드')).toBeVisible();
@@ -66,7 +68,7 @@ test.describe('홈 페이지', () => {
    */
   test('건강 상태바 대시보드 지표를 누르면 대시보드 목록으로 이동한다 (WD-898)', async ({ authenticatedPage: page }) => {
     await page.goto('/');
-    // 퀵 액션 「대시보드 관리」와 겹치지 않게 건강 상태 영역 안에서만 찾는다.
+    // 퀵 액션 「대시보드 목록」과 겹치지 않게 건강 상태 영역 안에서만 찾는다.
     // 접근 이름은 aria-label(「대시보드 <n>개」)로 고정돼 화면 글자 사이 공백에 기대지 않는다(WD-898 리뷰 후속)
     await page
       .getByRole('region', { name: '시스템 건강 상태' })
@@ -424,15 +426,15 @@ test.describe('홈 페이지', () => {
     await page.goBack();
     await page.waitForURL('/');
 
-    // "SQL 편집기" → /analytics/queries
-    await page.getByRole('button', { name: /SQL 편집기/ }).click();
+    // "쿼리 목록" → /analytics/queries
+    await page.getByRole('button', { name: /쿼리 목록/ }).click();
     await expect(page).toHaveURL('/analytics/queries');
 
     await page.goBack();
     await page.waitForURL('/');
 
-    // "대시보드 관리" → /analytics/dashboards
-    await page.getByRole('button', { name: /대시보드 관리/ }).click();
+    // "대시보드 목록" → /analytics/dashboards
+    await page.getByRole('button', { name: /대시보드 목록/ }).click();
     await expect(page).toHaveURL('/analytics/dashboards');
   });
 
@@ -788,7 +790,7 @@ test.describe('홈 페이지', () => {
   test('최근 사용 카드의 「전체 보기」·「만들기」 링크 클릭 영역이 32×32 이상이다 (WD-1115)', async ({
     authenticatedPage: page,
   }) => {
-    // 「데이터셋 만들기」 링크는 생성 권한이 있고 목록이 비었을 때만 보인다 — 기본 모킹은 대시보드가 비어 있어 「대시보드 만들기」가 보인다
+    // 「새 데이터셋」 링크는 생성 권한이 있고 목록이 비었을 때만 보인다 — 기본 모킹은 대시보드가 비어 있어 「대시보드 만들기」가 보인다
     await grantDatasetPermissions(page, [...DATASET_WRITE_PERMISSIONS, ...HOME_PIPELINE_PERMISSIONS]);
     await mockApi(page, 'GET', '/api/v1/datasets', createPageResponse([]));
     await page.goto('/');
@@ -1529,9 +1531,9 @@ test.describe('홈 — 파이프라인 조회 권한 없음 (WD-272)', () => {
     });
     await gotoWithPermissions(page, '/');
 
-    // 같은 상태바의 데이터셋 요약·같은 퀵 액션 묶음의 SQL 편집기가 그려진 뒤 판정 — 묶음이 안 그려져서 없는 것과 구분한다
+    // 같은 상태바의 데이터셋 요약·같은 퀵 액션 묶음의 「쿼리 목록」이 그려진 뒤 판정 — 묶음이 안 그려져서 없는 것과 구분한다
     await expect(page.getByRole('button', { name: /데이터셋 .* 최신/ })).toBeVisible();
-    await expect(page.getByRole('button', { name: /SQL 편집기/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: /쿼리 목록/ })).toBeVisible();
 
     await expect(page.getByRole('button', { name: /파이프라인 .* 실패/ })).toHaveCount(0);
     await expect(page.getByTestId('pipeline-sparkline')).toHaveCount(0);
