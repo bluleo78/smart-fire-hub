@@ -71,14 +71,15 @@ class ClientIpExtractorTest {
   }
 
   /**
-   * 같은 도커 네트워크의 다른 컨테이너(172.18.0.9)가 api 에 직접 X-Forwarded-For: 127.0.0.1 을 보내는 경우. 기본 목록은 사설망 전체를
-   * 믿으므로 막지 못한다 — 신뢰 목록을 nginx 주소(172.18.0.3/32)로 좁혀야 이웃 컨테이너의 헤더가 무시된다(APP_TRUSTED_PROXIES).
+   * 같은 도커 네트워크의 다른 컨테이너(172.18.0.9)가 api 에 직접 X-Forwarded-For: 127.0.0.1 을 보내는 경우. 헤더 체인 안의 루프백은
+   * 클라이언트로 채택하지 않으므로 기본 목록에서도 이웃 자신의 주소가 나온다(WD-1305 리뷰 후속). 다른 사설 주소 위장까지 막으려면 신뢰 목록을 nginx
+   * 주소(172.18.0.3/32)로 좁힌다(APP_TRUSTED_PROXIES).
    */
   @Test
-  void dockerNeighbour_spoofingLoopback_blockedOnlyWithNarrowedList() {
+  void dockerNeighbour_spoofingLoopback_neverYieldsLoopback() {
     MockHttpServletRequest neighbour = request("172.18.0.9", "127.0.0.1");
-    // 기본 목록: 이웃도 신뢰 대역이라 위장이 통한다(한계 — 목록을 좁혀 막는다)
-    assertThat(extractor.extract(neighbour)).isEqualTo("127.0.0.1");
+    // 기본 목록: 이웃은 신뢰 대역이지만 헤더의 루프백은 채택하지 않고 실제 접속 주소를 쓴다
+    assertThat(extractor.extract(neighbour)).isEqualTo("172.18.0.9");
     // 좁힌 목록: nginx 만 믿으므로 이웃의 헤더는 무시되고 자기 주소가 나온다
     ClientIpExtractor narrowed = new ClientIpExtractor("172.18.0.3/32");
     assertThat(narrowed.extract(neighbour)).isEqualTo("172.18.0.9");
@@ -137,8 +138,8 @@ class ClientIpExtractorTest {
   }
 
   /**
-   * nginx 컨테이너(사설 주소)를 거쳐 헤더에 사설 주소 하나만 온 경우 — 모두 신뢰 대역이면 맨 오른쪽(nginx 가 덧붙인 직전 홉)을 쓴다.
-   * 사설망 클라이언트가 값을 앞에 끼워 보내는 위조는 APP_TRUSTED_PROXIES 를 좁혀야 막힌다(deploy.md, WD-1305).
+   * nginx 컨테이너(사설 주소)를 거쳐 헤더에 사설 주소 하나만 온 경우 — 모두 신뢰 대역이면 맨 오른쪽(nginx 가 덧붙인 직전 홉)을 쓴다. 사설망 클라이언트가
+   * 값을 앞에 끼워 보내는 위조는 APP_TRUSTED_PROXIES 를 좁혀야 막힌다(deploy.md, WD-1305).
    */
   @Test
   void singlePrivateEntryBehindNginx_isKept() {
@@ -150,6 +151,33 @@ class ClientIpExtractorTest {
   void explicitLoopbackSetting_isTrustedAgain() {
     assertThat(new ClientIpExtractor("127.0.0.0/8").extract(request("127.0.0.1", "203.0.113.7")))
         .isEqualTo("203.0.113.7");
+    // IPv6 루프백 프록시도 같은 방식으로 명시하면 다시 믿는다(deploy.md 안내와 같다)
+    assertThat(new ClientIpExtractor("127.0.0.0/8,::1/128").extract(request("::1", "203.0.113.7")))
+        .isEqualTo("203.0.113.7");
+  }
+
+  /**
+   * 헤더 체인 안의 루프백은 클라이언트 IP 로 채택하지 않고 그 값을 덧붙인 홉을 쓴다(WD-1305 리뷰 후속) — 사설망 호스트가 "127.0.0.1" 이나 "::1"
+   * 을 적어 허용 IP 127.0.0.1·로그인 제한 제외 대역을 통과하던 길을 막는다. 루프백을 건너뛰어 왼쪽(클라이언트가 쓴 값)으로 가지도 않는다.
+   */
+  @Test
+  void loopbackInForwardedChain_isNeverClientIp() {
+    // 맨 오른쪽이 루프백 → 직접 접속한 주소
+    assertThat(extractor.extract(request("10.9.9.9", "127.0.0.1"))).isEqualTo("10.9.9.9");
+    assertThat(extractor.extract(request("10.9.9.9", "::1"))).isEqualTo("10.9.9.9");
+    assertThat(extractor.extract(request("10.9.9.9", "::ffff:127.0.0.1"))).isEqualTo("10.9.9.9");
+    assertThat(extractor.extract(request("10.9.9.9", "::127.0.0.1"))).isEqualTo("10.9.9.9");
+    // 포트 포워딩·호스트 nginx 처럼 프록시가 루프백으로 받은 연결: 왼쪽의 클라이언트 값(공인·사설)을 채택하지 않는다
+    assertThat(extractor.extract(request("172.18.0.3", "198.51.100.9, 127.0.0.1")))
+        .isEqualTo("172.18.0.3");
+    assertThat(extractor.extract(request("172.18.0.3", "10.1.2.3, 127.0.0.1")))
+        .isEqualTo("172.18.0.3");
+    // 신뢰 홉 뒤의 루프백 → 그 루프백을 덧붙인 바로 오른쪽 홉
+    assertThat(extractor.extract(request("10.0.0.1", "198.51.100.9, 127.0.0.1, 10.0.0.2")))
+        .isEqualTo("10.0.0.2");
+    // 루프백 오른쪽의 공인 주소는 그대로 클라이언트다(루프백까지 가지 않는다)
+    assertThat(extractor.extract(request("172.18.0.3", "127.0.0.1, 198.51.100.9")))
+        .isEqualTo("198.51.100.9");
   }
 
   /** 신뢰 목록이 비면(목록 생성자) 헤더를 절대 보지 않는다 / 사용자 지정 대역만 신뢰한다 / 빈 설정값은 기본 목록이다 */
