@@ -1931,9 +1931,9 @@ public class PipelineService {
   }
 
   /**
-   * 저장본과 입력 데이터셋 집합(순서 무관)·출력·적재 방식(loadStrategy, 없으면 REPLACE)·aiConfig 가 같은 AI_CLASSIFY
-   * 스텝인가(WD-1318). 이름·의존 스텝(dependsOnStepNames)은 비교하지 않는다 — 읽는 데이터셋·쓰는 곳·쓰는 방식이 아니어서 입력 게이트의 판정 대상이
-   * 아니다.
+   * 저장본과 입력 데이터셋 집합(순서 무관)·출력·적재 방식(loadStrategy — 둘 다 아는 같은 값, {@link
+   * #sameKnownLoadStrategy})·aiConfig 가 같은 AI_CLASSIFY 스텝인가(WD-1318). 이름·의존 스텝(dependsOnStepNames)은
+   * 비교하지 않는다 — 읽는 데이터셋·쓰는 곳·쓰는 방식이 아니어서 입력 게이트의 판정 대상이 아니다.
    *
    * <p>WD-1313 이 볼 수 없는 데이터셋을 다루는 스텝의 aiConfig 를 가리고 저장 때 되채우므로, 낮은 등급 편집자가 가린 스텝을 그대로 두고 다른 스텝만
    * 고쳐도 숨은 입력이 입력 게이트에 걸려 저장이 막혔다. 호출자는 서버가 되채운 스텝에만 이 판정을 쓴다(saveSteps 의 AI_CLASSIFY 입력 게이트). 바뀐
@@ -1951,9 +1951,23 @@ public class PipelineService {
         && "AI_CLASSIFY".equals(storedStep.scriptType())
         && sameInputs(request, storedStep)
         && sameOutput(request, storedStep)
-        && LoadStrategy.parse(request.loadStrategy()).orElse(LoadStrategy.REPLACE)
-            == LoadStrategy.parse(storedStep.loadStrategy()).orElse(LoadStrategy.REPLACE)
+        && sameKnownLoadStrategy(request.loadStrategy(), storedStep.loadStrategy())
         && Objects.equals(request.aiConfig(), storedStep.aiConfig());
+  }
+
+  /**
+   * 요청과 저장본의 적재 방식이 둘 다 아는 값이고 같은가(null 은 REPLACE, 대소문자 무시 — 러너의 {@link LoadStrategy#parse}). 해석할 수
+   * 없는 레거시 저장값은 어떤 요청과도 같다고 보지 않는다 — 러너는 그런 값을 REPLACE 로 폴백하지만 AiClassifyExecutor 는 원본 문자열로
+   * 추가(APPEND)로 돌려, 실제 동작을 하나로 정할 수 없기 때문이다. 그때는 바뀐 스텝으로 보아 입력 게이트를 돈다(보수적). MERGE 는 비SQL 스텝에서 러너가
+   * 실행을 거부하므로 APPEND 와 다른 값으로 남는다 — MERGE 저장본을 APPEND 로 보내면 돌지 않던 스텝이 숨은 입력을 읽게 되므로 게이트를 건너뛰면 안
+   * 된다(WD-1318 리뷰 후속).
+   */
+  private static boolean sameKnownLoadStrategy(String requested, String stored) {
+    Optional<LoadStrategy> req =
+        requested == null ? Optional.of(LoadStrategy.REPLACE) : LoadStrategy.parse(requested);
+    Optional<LoadStrategy> sto =
+        stored == null ? Optional.of(LoadStrategy.REPLACE) : LoadStrategy.parse(stored);
+    return req.isPresent() && req.equals(sto);
   }
 
   /** 짝지은 기존 스텝이 이미 빈 스크립트로 저장된 PYTHON 스텝인가 — 그렇다면 빈 채로 되돌려 보낸 저장은 "바뀌지 않은 스텝"이다(WD-585). */
