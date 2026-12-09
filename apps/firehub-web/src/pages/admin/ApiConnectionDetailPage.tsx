@@ -37,6 +37,7 @@ import {
   focusFirstError,
   HEALTH_CHECK_PATH_HELP,
   healthCheckPathError,
+  serverFieldErrors,
   withoutKeys,
 } from '@/lib/api-connection-form';
 import { missingSecretMessage } from '@/lib/api-connection-secret';
@@ -90,6 +91,16 @@ const INFO_FIELD_ORDER = ['name', 'baseUrl', 'healthCheckPath'] as const;
 type InfoFieldKey = (typeof INFO_FIELD_ORDER)[number];
 /** 인증 편집 칸 (WD-561) — 유형·위치에 따라 보이는 칸만 검사한다. 순서·key 는 생성 대화상자와 같은 공용 상수다(WD-666). */
 type AuthFieldKey = (typeof AUTH_FIELD_KEYS)[number];
+
+/**
+ * (WD-1333) 인증 방식마다 화면에 보이는 인증 칸 — 인증 저장의 서버 필드 오류를 칸 오류로 받을 칸이다.
+ * 표에 없는 방식(옛 OAUTH2)이나 보이지 않는 칸의 오류는 칸에 달면 문구가 사라지므로 받지 않고 토스트로 알린다.
+ */
+const AUTH_SERVER_FIELDS_BY_TYPE: Partial<Record<StoredApiConnectionAuthType, readonly AuthFieldKey[]>> = {
+  API_KEY: ['authName', 'apiKey'],
+  BASIC: ['username', 'password'],
+  BEARER: ['token'],
+};
 
 /**
  * 인증 칸 기준 스냅샷(WD-763 리뷰·WD-777) — 인증 편집의 기준이다. 늘 마지막으로 받은 서버 응답으로 만든다.
@@ -365,6 +376,9 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
   // 기본 정보와 인증은 저장 버튼이 따로라 오류도 따로 둔다(한쪽 저장이 다른 쪽 오류를 건드리지 않게).
   const [infoErrors, setInfoErrors] = useState<FieldErrors<InfoFieldKey>>({});
   const [authErrors, setAuthErrors] = useState<FieldErrors<AuthFieldKey>>({});
+  // (WD-1333) 인증 저장이 받은 Base URL 서버 오류 — 기본 정보 오류(infoErrors)와 따로 두고 Base URL 칸에 함께 보인다.
+  // 출처가 나뉘어 있어 인증 편집을 닫거나 방식을 바꿀 때 이 오류만 지우면 되고, 기본 정보 쪽 오류는 건드리지 않는다.
+  const [authSaveBaseUrlError, setAuthSaveBaseUrlError] = useState<string | undefined>();
 
   /** 칸 key → 입력 id. 첫 오류 칸 포커스용(FormField htmlFor 와 같은 값). */
   const infoFieldId: Record<InfoFieldKey, string> = {
@@ -448,6 +462,8 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
    * 다른 칸과 오류는 다음에 열 때(startAuthEdit) 저장값으로 다시 채운다.
    */
   const closeAuthEdit = () => {
+    // WD-1333: 저장이 통과했거나 취소로 그만뒀으니 인증 저장이 받은 Base URL 오류는 더 이상 맞지 않다
+    setAuthSaveBaseUrlError(undefined);
     setIsEditingAuth(false);
     clearSecretInputs();
   };
@@ -668,6 +684,8 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
       healthCheckPath: healthCheckPathError(healthCheckPath),
     };
     setInfoErrors(nextErrors);
+    // WD-1333: 기본 정보 저장은 Base URL 을 다시 보내 서버가 다시 보므로 인증 저장이 받은 Base URL 오류는 낡았다
+    setAuthSaveBaseUrlError(undefined);
     if (focusFirstError(INFO_FIELD_ORDER, nextErrors, infoFieldId)) return;
     setSavingSection('info');
     // WD-1162: 이름을 안 고쳤으면 저장 이름을 그대로 보내 서버가 이름을 건드리지 않게 하고, 고쳤으면 서버와 같은 유니코드 공백 기준으로 다듬는다.
@@ -701,6 +719,15 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
       setName((current) => (current === name ? savedName : current));
       setInitialInfo({ name: savedName, description, baseUrl, healthCheckPath });
     } catch (error) {
+      // WD-1333: 서버가 칸을 지목한 400(errors.baseUrl 등)은 토스트가 아니라 그 칸의 인라인 오류·포커스로 보인다
+      // (목록 대화상자 WD-1249 와 같은 규칙). 화면이 모르는 칸이 섞였거나 errors 가 없으면 null → 기존대로 토스트.
+      // 칸 오류는 그 칸을 고치면 입력 핸들러가 지운다.
+      const fieldErrs = serverFieldErrors(error, INFO_FIELD_ORDER);
+      if (fieldErrs) {
+        setInfoErrors((prev) => ({ ...prev, ...fieldErrs }));
+        focusFirstError(INFO_FIELD_ORDER, fieldErrs, infoFieldId);
+        return;
+      }
       handleApiError(error, '연결 정보 업데이트에 실패했습니다.');
     } finally {
       setSavingSection(null);
@@ -765,6 +792,25 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
       toast.success('인증 정보가 업데이트되었습니다.');
       closeAuthEdit();
     } catch (error) {
+      // WD-1333: 서버가 칸을 지목한 400 은 토스트 대신 그 칸의 인라인 오류·포커스로 보인다. baseUrl 은 기본 정보 칸이라
+      // 따로 떼어 infoErrors 로 보내고 나머지는 인증 칸(authErrors)으로 보낸다. 화면이 모르는 칸이 섞였거나 errors 가
+      // 없으면 null → 기존대로 토스트. 인증 편집은 그대로 열어 두어 입력값을 지키고, 칸 오류는 그 칸을 고치면 지워진다.
+      // 지금 인증 방식·위치에서 보이는 인증 칸 + baseUrl 만 칸 오류로 받는다 — 보이지 않는 칸이 섞이면 null → 토스트.
+      // 인증 저장은 baseUrl 을 보내지 않아 서버는 저장된 Base URL 을 본다 — Base URL 칸을 고쳐 두고 저장하지 않았으면
+      // 칸에 보이는 값이 서버가 거절한 값이 아니므로 칸 오류로 달지 않고(모르는 칸으로 보아 null) 토스트로 알린다.
+      const visibleAuthFields = AUTH_SERVER_FIELDS_BY_TYPE[authType] ?? [];
+      const baseUrlShowsSaved = baseUrl === initialInfo?.baseUrl;
+      const fieldErrs = serverFieldErrors(error, baseUrlShowsSaved ? [...visibleAuthFields, 'baseUrl'] : visibleAuthFields);
+      if (fieldErrs) {
+        const { baseUrl: baseUrlMessage, ...authPart } = fieldErrs;
+        setAuthSaveBaseUrlError(baseUrlMessage);
+        setAuthErrors((prev) => ({ ...prev, ...authPart }));
+        // 인증 칸 오류가 있으면 지금 편집 중인 인증 칸을 먼저 포커스하고, 없을 때(baseUrl 만)에만 기본 정보 칸으로 옮긴다
+        if (!focusFirstError(AUTH_FIELD_KEYS, authPart, authFieldId) && baseUrlMessage) {
+          document.getElementById(infoFieldId.baseUrl)?.focus();
+        }
+        return;
+      }
       handleApiError(error, '인증 정보 업데이트에 실패했습니다.');
     } finally {
       setSavingSection(null);
@@ -1032,13 +1078,20 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
             <Input id={`${baseId}-description`} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="연결에 대한 설명" disabled={!canWrite} maxLength={MAX_DESCRIPTION_LENGTH} />
           </div>
           {/* Base URL: 외부 API 기본 주소 */}
-          <FormField label="Base URL" htmlFor={infoFieldId.baseUrl} error={infoErrors.baseUrl} required announceError={false}>
+          <FormField
+            label="Base URL"
+            htmlFor={infoFieldId.baseUrl}
+            error={infoErrors.baseUrl ?? authSaveBaseUrlError}
+            required
+            announceError={false}
+          >
             <Input
               id={infoFieldId.baseUrl}
               value={baseUrl}
               onChange={(e) => {
                 setBaseUrl(e.target.value);
                 setInfoErrors((prev) => withoutKeys(prev, 'baseUrl'));
+                setAuthSaveBaseUrlError(undefined); // WD-1333: 칸을 고치면 인증 저장이 받은 오류도 지운다
               }}
               // 예시 플레이스홀더 — 까닭은 공용 상수 설명(WD-887)
               placeholder={API_BASE_URL_PLACEHOLDER}
@@ -1212,6 +1265,7 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
                   onValueChange={(v) => {
                     setAuthType(v as ApiConnectionAuthType);
                     setAuthErrors({});
+                    setAuthSaveBaseUrlError(undefined); // WD-1333: 인증 방식이 바뀌면 인증 저장이 받은 Base URL 오류도 낡았다
                   }}
                 >
                   {/* shadcn Select 는 트리거가 실제 포커스 대상이라 id 를 트리거에 건다 */}
