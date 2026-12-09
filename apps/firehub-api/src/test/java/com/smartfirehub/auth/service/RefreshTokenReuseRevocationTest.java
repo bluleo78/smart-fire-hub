@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.smartfirehub.auth.dto.LoginRequest;
 import com.smartfirehub.auth.exception.InvalidTokenException;
 import com.smartfirehub.auth.repository.RefreshTokenRepository;
+import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.platform.service.PlatformAuthService;
 import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.TenantRlsTestSupport;
@@ -73,6 +74,8 @@ class RefreshTokenReuseRevocationTest extends IntegrationTestBase {
         TenantRlsTestSupport.insertUserWithPassword(
             dsl, username, passwordEncoder.encode(PASSWORD));
     TenantRlsTestSupport.grantPlatformSuperAdmin(dsl, platformUserId);
+    // 운영 요청처럼 테넌트 컨텍스트 없이 부른다 — 운영자 로그인은 컨텍스트가 있으면 거부한다(WD-1311).
+    TenantContext.clear();
     String first = platformAuthService.login(new LoginRequest(username, PASSWORD)).refreshToken();
 
     assertReuseRevokesFamily(first, token -> platformAuthService.refresh(token).refreshToken());
@@ -228,6 +231,8 @@ class RefreshTokenReuseRevocationTest extends IntegrationTestBase {
             dsl, username, passwordEncoder.encode(PASSWORD));
     TenantRlsTestSupport.grantPlatformSuperAdmin(dsl, platformUserId);
     UnaryOperator<String> refresh = token -> platformAuthService.refresh(token).refreshToken();
+    // 운영 요청처럼 테넌트 컨텍스트 없이 부른다 — 운영자 로그인은 컨텍스트가 있으면 거부한다(WD-1311).
+    TenantContext.clear();
     String first = platformAuthService.login(new LoginRequest(username, PASSWORD)).refreshToken();
     String second = refresh.apply(first);
     backdateRevokedAt(first, 4);

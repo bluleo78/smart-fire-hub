@@ -1,13 +1,16 @@
 package com.smartfirehub.platform;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 import com.smartfirehub.audit.dto.AuditLogResponse;
+import com.smartfirehub.auth.dto.LoginRequest;
 import com.smartfirehub.global.dto.PageResponse;
 import com.smartfirehub.global.security.JwtTokenProvider;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.platform.service.PlatformAuditLogService;
+import com.smartfirehub.platform.service.PlatformAuthService;
 import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import com.smartfirehub.support.TestUsers;
@@ -36,6 +39,7 @@ class PlatformLoginAuditTest extends IntegrationTestBase {
   @Autowired private PasswordEncoder passwordEncoder;
   @Autowired private PlatformAuditLogService platformAuditLogService;
   @Autowired private JwtTokenProvider jwtTokenProvider;
+  @Autowired private PlatformAuthService platformAuthService;
 
   private Long previousTenant;
   private final List<Long> createdUserIds = new ArrayList<>();
@@ -247,5 +251,21 @@ class PlatformLoginAuditTest extends IntegrationTestBase {
     assertThat(rows.get(0).get("tenant_id")).isNull();
     assertThat(platformAuditLogService.search(username, null, "LOGIN", null, null, 0, 20).content())
         .hasSize(1);
+  }
+
+  /**
+   * 테넌트 컨텍스트가 남은 채 운영자 로그인을 부르면 거부한다(WD-1311 리뷰 후속) — 그대로 두면 감사 행이 그 테넌트로 들어가 운영자 감사 조회에서 빠진다. 거부는
+   * 트랜잭션·감사 쓰기 전이라 행도 남지 않는다.
+   */
+  @Test
+  void login_withTenantContext_rejectedBeforeAudit() {
+    String username = createUser(true);
+    TenantContext.set(DEFAULT_TEST_TENANT_ID);
+
+    assertThatThrownBy(() -> platformAuthService.login(new LoginRequest(username, PASSWORD)))
+        .isInstanceOf(IllegalStateException.class);
+
+    TenantContext.clear();
+    assertThat(rows(username)).isEmpty();
   }
 }
