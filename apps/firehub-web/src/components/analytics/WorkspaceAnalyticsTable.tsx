@@ -27,6 +27,7 @@ import {
   useWorkspaceAnalyticsItems,
 } from '@/hooks/queries/useAnalytics';
 import { useListRetryFocus } from '@/hooks/useListRetryFocus';
+import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { handleApiError, isRetryableLoadError, listLoadErrorProps } from '@/lib/api-error';
 import { formatDateShort, formatRelativeTime } from '@/lib/formatters';
 import { iGa } from '@/lib/utils';
@@ -118,7 +119,10 @@ export function WorkspaceAnalyticsTable({ kind }: { kind: AnalyticsAdminKind }) 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const copy = COPY[kind];
   const impactKind = IMPACT_KIND[kind];
-  const { data: itemsData, isLoading, isPending, isFetching, isError, error, refetch } = useWorkspaceAnalyticsItems(kind);
+  const { data: itemsData, isLoading, isPending, isFetching, isError, error, isPaused, refetch } = useWorkspaceAnalyticsItems(kind);
+  // WD-1345 리뷰 후속: 받은 목록 없이 paused(오프라인·재시도 멈춤)면 isLoading·isError 가 모두 false 라 「워크스페이스에 ○○이(가) 없습니다」
+  // 빈 상태로 오인된다 — 「내 ○○」 탭·WorkspaceJobsTable 과 같이 공용 useOfflinePaused 로 오프라인 안내(offline)·스켈레톤(waiting)을 따로 그린다
+  const { waiting, offline } = useOfflinePaused({ data: itemsData, isPaused });
   // WD-1345: 받아 둔 목록이 없는 조회 실패 — 「내 ○○」 탭과 같이 표 안 실패 행(서버 사유 + 「다시 시도」)으로 그린다.
   // 이미 받아 둔 목록이 있으면 재조회만 실패해도 그 목록을 유지한다(다른 목록과 같은 규칙).
   const loadFailed = isError && !itemsData;
@@ -181,8 +185,11 @@ export function WorkspaceAnalyticsTable({ kind }: { kind: AnalyticsAdminKind }) 
             </TableRow>
           </TableHeader>
           <TableBody>
-            {isLoading ? (
+            {isLoading || waiting ? (
               <TableSkeletonRows columns={5} rows={5} />
+            ) : offline ? (
+              // 오프라인이면 목록을 받은 적이 없는데 정리할 것이 없다고 오인하지 않게 연결 대기 안내를 보인다(연결되면 자동 재조회)
+              <TableEmptyRow colSpan={5} message={offlineListMessage(`워크스페이스 ${copy.entity}`)} />
             ) : loadFailed ? (
               // WD-1345: 조회 실패는 빈 상태로 오인되지 않게 서버 사유를 보이고(403 은 흐린 권한 안내),
               // 4xx·사용자 전환 오류는 다시 해도 같은 결과라 「다시 시도」를 두지 않는다(isRetryableLoadError)
