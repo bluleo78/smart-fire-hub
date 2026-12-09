@@ -443,7 +443,12 @@ export default function CategoryListPage() {
                 placeholder="카테고리 이름"
               />
             </FormField>
-            <FormField label="설명" htmlFor="create-description">
+            {/* WD-1340: 스키마의 255자 초과 메시지를 칸 아래에 보여 버튼이 꺼진 이유를 알린다 */}
+            <FormField
+              label="설명"
+              htmlFor="create-description"
+              error={createForm.formState.errors.description?.message}
+            >
               <Input
                 id="create-description"
                 {...createForm.register('description')}
@@ -455,7 +460,8 @@ export default function CategoryListPage() {
                 취소
               </Button>
               {/* isValid: 필수 필드(이름)가 비어 있으면 버튼 비활성화(#49 유지). 이유는 이름 칸의 안내 문구로 보인다 (WD-809)
-                  서버 이름 중복 오류가 남아 있어도 끈다 — 이름을 고쳐야 다시 보낼 수 있다 (WD-905) */}
+                  서버 이름 중복 오류가 남아 있어도 끈다 — 이름을 고쳐야 다시 보낼 수 있다 (WD-905)
+                  설명 255자 초과도 끈다 — 이유는 설명 칸 문구(WD-1340) */}
               <Button
                 type="submit"
                 disabled={createCategory.isPending || !createForm.formState.isValid || createNameServerError}
@@ -487,7 +493,12 @@ export default function CategoryListPage() {
                 placeholder="카테고리 이름"
               />
             </FormField>
-            <FormField label="설명" htmlFor="edit-description">
+            {/* WD-1340: 스키마의 255자 초과 메시지를 칸 아래에 보여 버튼이 꺼진 이유를 알린다 */}
+            <FormField
+              label="설명"
+              htmlFor="edit-description"
+              error={editForm.formState.errors.description?.message}
+            >
               <Input
                 id="edit-description"
                 {...editForm.register('description')}
@@ -498,7 +509,8 @@ export default function CategoryListPage() {
               <Button type="button" variant="outline" onClick={() => setEditingCategory(null)}>
                 취소
               </Button>
-              {/* isValid: 필수 필드(이름)가 비어 있으면 수정 버튼 비활성화. 서버 이름 중복 오류가 남아 있어도 끈다 (WD-905) */}
+              {/* isValid: 필수 필드(이름)가 비어 있으면 수정 버튼 비활성화. 서버 이름 중복 오류가 남아 있어도 끈다 (WD-905)
+                  설명 255자 초과도 끈다 — 이유는 설명 칸 문구(WD-1340) */}
               <Button
                 type="submit"
                 disabled={updateCategory.isPending || !editForm.formState.isValid || editNameServerError}
