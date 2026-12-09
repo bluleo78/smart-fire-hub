@@ -8,6 +8,8 @@
   - config 는 PG jsonb / Tibero JSON 열: 읽기는 jsonText, 쓰기는 PlatformSql.jsonValue. enabled 는 boolLiteral/sqlTrue.
   - created_at·updated_at 은 Tibero 삽입에서 DB 시계(dbNow)로 명시한다(PG 는 jOOQ 처럼 열 DEFAULT). 수정·끄기의 updated_at 은 자바 시각.
   - updateLastExecuted·updateNextExecuteAt 은 updated_at 을 건드리지 않는다(WD-364).
+  - advanceNextExecuteAt 도 updated_at 을 건드리지 않는다. updateLastExecuted·advanceNextExecuteAt 은 쓰는 순간 행이 활성이고
+    다음 실행이 있을 때만 next_execute_at 을 바꾼다 — 실행 도중 끄거나 일정이 풀린 작업에 낡은 값을 되살리지 않는다(WD-1320).
 -->
 <mapper namespace="com.smartfirehub.proactive.repository.mybatis.ProactiveJobMapper">
 
@@ -119,10 +121,25 @@
      WHERE id = #{id} AND user_id = #{userId}
   </update>
 
+  <!-- WD-1320: 쓰는 순간 정기 예약이 살아 있는 행(활성이고 다음 실행이 있음) — updateLastExecuted·advanceNextExecuteAt 이 같은 조건을 쓴다 -->
+  <sql id="stillScheduled">enabled = <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.sqlTrue"/> AND next_execute_at IS NOT NULL</sql>
+
   <update id="updateLastExecuted">
     UPDATE proactive_job
-       SET last_executed_at = #{lastExecutedAt,jdbcType=TIMESTAMP}, next_execute_at = #{nextExecuteAt,jdbcType=TIMESTAMP}
+       SET last_executed_at = #{lastExecutedAt,jdbcType=TIMESTAMP}
+       <!-- WD-1320: null 이면 다음 실행을 건드리지 않고, 값이면 쓰는 순간 행이 활성이고 다음 실행이 이미 있을 때만 바꾼다(일정이 풀린 작업을 되살리지 않는다) -->
+       <if test="nextExecuteAt != null">
+       , next_execute_at = CASE WHEN <include refid="stillScheduled"/>
+                                THEN #{nextExecuteAt,jdbcType=TIMESTAMP} ELSE next_execute_at END
+       </if>
      WHERE id = #{id}
+  </update>
+
+  <!-- WD-1320: 활성이고 다음 실행이 이미 있는 작업만 옮긴다(쓰는 순간의 행으로 판정). updated_at 은 건드리지 않는다. -->
+  <update id="advanceNextExecuteAt">
+    UPDATE proactive_job SET next_execute_at = #{nextExecuteAt,jdbcType=TIMESTAMP}
+     WHERE id = #{id}
+       AND <include refid="stillScheduled"/>
   </update>
 
   <update id="updateNextExecuteAt">

@@ -142,11 +142,17 @@ public class MyBatisProactiveJobRepository implements ProactiveJobRepository {
     return updated == 1 ? updatedAt : null;
   }
 
-  /** 실행 기록 갱신 — updated_at 은 건드리지 않는다(WD-364). */
+  /** 실행 기록 갱신 — updated_at 은 건드리지 않는다(WD-364). 다음 실행은 null 이면 그대로, 값이면 활성일 때만 쓴다(WD-1320). */
   @Override
   public void updateLastExecuted(
       Long id, LocalDateTime lastExecutedAt, LocalDateTime nextExecuteAt) {
     mapper.updateLastExecuted(id, lastExecutedAt, nextExecuteAt);
+  }
+
+  /** 활성이고 다음 실행이 있는 작업만 다음 회차로 옮긴다(WD-1320) — updated_at 은 건드리지 않는다. */
+  @Override
+  public void advanceNextExecuteAt(Long id, LocalDateTime nextExecuteAt) {
+    mapper.advanceNextExecuteAt(id, nextExecuteAt);
   }
 
   /** 다음 실행 예정 시각만 갱신 — updated_at 은 건드리지 않는다. */

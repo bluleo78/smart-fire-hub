@@ -34,7 +34,7 @@ import { cronTooFrequentMessage } from '@/lib/cron-frequency';
 import { cronToLabel } from '@/lib/cron-label';
 import { getExecutionDisplayStatus } from '@/lib/error-classifier';
 import { getStatusBadgeVariant, getStatusLabel, parseUtcDate } from '@/lib/formatters';
-import { formatInstantInZone, formatNextRunWithZone } from '@/lib/next-run';
+import { formatInstantInZone, formatNextRunWithZone, isUnscheduledJob } from '@/lib/next-run';
 import { hasVisibleText } from '@/lib/text-rules';
 import { describeTimezone, TIMEZONE_OPTIONS } from '@/lib/timezone-data';
 import {
@@ -351,33 +351,27 @@ export default function JobOverviewTab({
           <div className="grid grid-cols-2 gap-4">
             <ReadonlyCard label="스케줄" value={cronToLabel(job.cronExpression, job.triggerType)} />
             <ReadonlyCard label="타임존" value={job.timezone} />
-            {job.triggerType === 'ANOMALY' ? (
+            {isUnscheduledJob(job) ? (
               /* 이상 탐지 전용은 정기 예약 대상이 아니다(WD-993) — 배포 전 예약으로 nextExecuteAt 에 남은 값이
-                 있어도 지난 시각을 「다음 실행」으로 보여 주면 정기 실행 중인 줄로 읽힌다. 목록과 같은 '-' 로 둔다. */
+                 있어도 지난 시각을 「다음 실행」으로 보여 주면 정기 실행 중인 줄로 읽힌다. 목록과 같은 '-' 로 둔다.
+                 꺼진 작업·주기 없는 작업도 같다(WD-1320) — 목록과 같은 isUnscheduledJob 기준이며 발화하지 않으므로 남은 값을 보이지 않는다. */
               <ReadonlyCard label="다음 실행" value="-" />
             ) : job.nextExecuteAt ? (
               /* 작업 시간대 기준 + 약어로 보인다(WD-1077) — formatDate 는 브라우저 시간대·이름 없이 보여
                  바로 위 「타임존」 카드·편집 미리보기와 같은 실행이 다른 시각처럼 보였다. 약어는 그 시각 기준(서머타임 반영). */
               <ReadonlyCard label="다음 실행" value={formatNextRunWithZone(parseUtcDate(job.nextExecuteAt), job.timezone)} />
             ) : (
-              job.enabled &&
-              !!job.cronExpression?.trim() && (
-                /* 활성 + cron 이 있는데 다음 실행 시각이 없으면 스케줄러 미등록 상태다 (#354).
-                   목록과 같은 신호를 상세에도 노출해, '활성' 배지만 보고 도는 줄 아는 상황을 막는다.
-                   주기가 없는 작업은 등록 대상이 아니므로 제외하고, ANOMALY 는 위 갈래에서 이미 걸러져
-                   여기까지 오지 않는다(WD-993). */
-                <ReadonlyCard
-                  label="다음 실행"
-                  value={
-                    <span
-                      className="text-destructive font-medium"
-                      data-testid="schedule-unregistered"
-                    >
-                      미등록 — 스케줄러에 등록되지 않아 실행되지 않습니다
-                    </span>
-                  }
-                />
-              )
+              /* 활성 + cron 이 있는데 다음 실행 시각이 없으면 스케줄러 미등록 상태다 (#354).
+                 목록과 같은 신호를 상세에도 노출해, '활성' 배지만 보고 도는 줄 아는 상황을 막는다.
+                 꺼진 작업·주기 없는 작업·ANOMALY 는 위 갈래에서 이미 걸러져 여기까지 오지 않는다(WD-993·WD-1320). */
+              <ReadonlyCard
+                label="다음 실행"
+                value={
+                  <span className="text-destructive font-medium" data-testid="schedule-unregistered">
+                    미등록 — 스케줄러에 등록되지 않아 실행되지 않습니다
+                  </span>
+                }
+              />
             )}
             {job.lastExecutedAt && (
               /* 작업 시간대 기준 + 약어로 보인다(WD-1097) — 같은 카드의 「타임존」·「다음 실행」(WD-1077)과 같은 기준이어야 한다.

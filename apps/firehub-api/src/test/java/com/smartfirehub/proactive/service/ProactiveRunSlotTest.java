@@ -202,7 +202,7 @@ class ProactiveRunSlotTest {
 
     scheduler.runScheduledJob(JOB_ID);
 
-    verify(jobRepository).updateNextExecuteAt(JOB_ID, NEXT_SLOT);
+    verify(jobRepository).advanceNextExecuteAt(JOB_ID, NEXT_SLOT);
     verify(jobRepository, never()).updateLastExecuted(anyLong(), any(), any());
     // 건너뛴 회차는 제출하지 않았다 — 제출은 수동 실행의 한 번뿐이다
     verify(runner).executeJob(JOB_ID, OWNER_ID, null);
@@ -216,7 +216,7 @@ class ProactiveRunSlotTest {
     scheduler.runScheduledJob(JOB_ID);
 
     verify(runner).executeJob(JOB_ID, OWNER_ID, null);
-    verify(jobRepository).updateNextExecuteAt(JOB_ID, NEXT_SLOT);
+    verify(jobRepository).advanceNextExecuteAt(JOB_ID, NEXT_SLOT);
   }
 
   /** 제출이 거절돼도(큐 가득) 「다음 실행」은 옮긴다 — 이번 회차는 소진됐고 다음 주기에 다시 시도한다. */
@@ -228,7 +228,7 @@ class ProactiveRunSlotTest {
         .executeJob(JOB_ID, OWNER_ID, null);
 
     assertThatCode(() -> scheduler.runScheduledJob(JOB_ID)).doesNotThrowAnyException();
-    verify(jobRepository).updateNextExecuteAt(JOB_ID, NEXT_SLOT);
+    verify(jobRepository).advanceNextExecuteAt(JOB_ID, NEXT_SLOT);
   }
 
   /**
@@ -242,7 +242,7 @@ class ProactiveRunSlotTest {
 
     scheduler.runScheduledJob(JOB_ID);
 
-    verify(jobRepository, never()).updateNextExecuteAt(anyLong(), any());
+    verify(jobRepository, never()).advanceNextExecuteAt(anyLong(), any());
   }
 
   @Test

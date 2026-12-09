@@ -370,7 +370,11 @@ public class ProactiveJobAsyncRunner {
    * 실행 결과 기록(이미 끝남)을 되돌리지 않도록 예외는 로그로만 남긴다.
    *
    * <p>다음 실행 시각은 스케줄러에 등록된 활성 잡(값이 이미 있는 잡)만 다시 계산한다. 비활성 잡을 「지금 실행」 했을 때 오지 않을 다음 실행이 생기거나, 등록에
-   * 실패한 활성 잡의 「미등록」 표시(#354)가 가려지지 않게 하려는 것이다 — 그런 잡은 기존 값을 그대로 둔다.
+   * 실패한 활성 잡의 「미등록」 표시(#354)가 가려지지 않게 하려는 것이다 — 그런 잡은 기존 값을 그대로 둔다(null 을 넘기면 저장소가 다음 실행을 건드리지
+   * 않는다).
+   *
+   * <p>실행 도중 작업을 끄면 {@code job} 스냅샷(실행 시작 때 읽음)은 낡아 활성으로 보이므로, 계산값을 넘겨도 저장소가 쓰는 순간의 활성 여부로 한 번 더
+   * 판정한다 — 끈 작업에 다음 실행이 되살아나지 않는다(WD-1320).
    */
   private void recordAttempt(Long jobId, ProactiveJobResponse job) {
     boolean scheduled = Boolean.TRUE.equals(job.enabled()) && job.nextExecuteAt() != null;
@@ -378,9 +382,7 @@ public class ProactiveJobAsyncRunner {
       proactiveJobRepository.updateLastExecuted(
           jobId,
           ProactiveTime.nowUtc(),
-          scheduled
-              ? ProactiveCron.nextExecuteAtUtc(job.cronExpression(), job.timezone())
-              : job.nextExecuteAt());
+          scheduled ? ProactiveCron.nextExecuteAtUtc(job.cronExpression(), job.timezone()) : null);
     } catch (Exception e) {
       log.warn("Proactive job {} 실행 시각 갱신 실패: {}", jobId, e.getMessage(), e);
     }

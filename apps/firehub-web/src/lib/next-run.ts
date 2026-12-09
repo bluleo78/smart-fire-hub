@@ -195,3 +195,16 @@ export function formatExecutionStartInZone(
   if (job.error) return formatInstantInZone(iso, browserTimeZone());
   return formatInstantInZone(iso, null);
 }
+
+/**
+ * 작업이 정기 예약 대상이 아닌지(「다음 실행」을 '-' 로 보일지) — 목록과 상세가 같은 기준을 쓰게 한 곳에 둔다(WD-1320).
+ * 꺼진 작업·주기(cron)가 빈 작업·이상 탐지 전용(ANOMALY, cron 을 보존해 둬도 WD-993)은 발화하지 않으므로
+ * nextExecuteAt 에 남은 값이 있어도 보이지 않고, 미등록 경고 대상도 아니다.
+ */
+export function isUnscheduledJob(job: {
+  enabled: boolean;
+  cronExpression?: string | null;
+  triggerType?: string | null;
+}): boolean {
+  return !job.enabled || !job.cronExpression?.trim() || job.triggerType === 'ANOMALY';
+}

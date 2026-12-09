@@ -100,6 +100,11 @@ public interface ProactiveJobRepository {
    * <p>{@code updated_at} 은 갱신하지 않는다(WD-364) — 실행은 사용자가 작업을 고친 것이 아니라 파생값을 남긴 것뿐이다({@link
    * #updateNextExecuteAt} 와 같은 원칙). 실행마다 수정 시각이 바뀌면 편집 화면을 연 사이 예약 실행·「지금 실행」이 한 번 돌았을 뿐인데, 아무도 작업을
    * 고치지 않았는데도 저장이 편집 충돌(409 EDIT_CONFLICT)로 거부된다. 목록의 "수정일"도 실행마다 흔들리지 않게 된다.
+   *
+   * <p>{@code lastExecutedAt} 은 늘 쓴다. {@code nextExecuteAt} 이 {@code null} 이면 다음 실행 시각을 바꾸지 않는다.
+   * {@code null} 이 아니면 <b>쓰는 순간 행이 활성이고 다음 실행이 이미 있을 때만</b> 그 값으로 바꾸고, 아니면 그대로 둔다 — 실행 도중 작업을 끄거나
+   * 일정이 풀리면(등록 실패, ANOMALY 트리거로 수정) 다음 실행 시각이 비워지는데, 실행 기록이 실행 시작 때 읽은 낡은 스냅샷으로 값을 되써 다음 실행이 되살아나던
+   * 경합을 DB 쪽 조건으로 닫는다(WD-1320).
    */
   void updateLastExecuted(Long id, LocalDateTime lastExecutedAt, LocalDateTime nextExecuteAt);
 
@@ -113,6 +118,14 @@ public interface ProactiveJobRepository {
    * "수정일"이 재부팅마다 흔들린다.
    */
   void updateNextExecuteAt(Long id, LocalDateTime nextExecuteAt);
+
+  /**
+   * 예약 실행이 발화한 직후 다음 실행 시각을 다음 회차로 옮긴다(WD-1320).
+   *
+   * <p>행이 지금 활성이고 다음 실행 시각이 이미 있는(스케줄러에 등록된) 때만 쓴다(WHERE 조건). 발화와 거의 같은 순간에 끄기·스케줄 해제가 끝났다면 방금 읽은
+   * 스냅샷이 낡았으므로, 비활성 작업에 오지 않을 다음 실행을 되쓰지 않게 쓰는 순간의 행으로 판정한다. {@code updated_at} 은 건드리지 않는다(WD-364).
+   */
+  void advanceNextExecuteAt(Long id, LocalDateTime nextExecuteAt);
 
   /**
    * 사용자 본인 작업을 지운다.
@@ -159,8 +172,7 @@ public interface ProactiveJobRepository {
 
   /**
    * {@link #existsByOwnerAndName} 의 SQL 이 쓰는 이름 비교 기준(WD-1108). 개명 판정이 이 기준을 따라야 SQL 이 같게 보는 이름을
-   * 개명으로 놓치지 않는다. 구현마다 SQL 이 달라 반드시 답한다 — 기본값을 두면 새 구현이 재정의를 잊어도 조용히 어긋난다(WD-1108
-   * 재발 경로, WD-1165).
+   * 개명으로 놓치지 않는다. 구현마다 SQL 이 달라 반드시 답한다 — 기본값을 두면 새 구현이 재정의를 잊어도 조용히 어긋난다(WD-1108 재발 경로, WD-1165).
    */
   NameComparison nameComparison();
 }

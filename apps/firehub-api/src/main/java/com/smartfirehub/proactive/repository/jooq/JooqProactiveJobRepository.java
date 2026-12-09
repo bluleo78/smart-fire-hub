@@ -69,6 +69,14 @@ public class JooqProactiveJobRepository implements ProactiveJobRepository {
       field(name("proactive_job", "last_executed_at"), LocalDateTime.class);
   private static final Field<LocalDateTime> PJ_NEXT_EXECUTE_AT =
       field(name("proactive_job", "next_execute_at"), LocalDateTime.class);
+
+  /**
+   * 쓰는 순간 정기 예약이 살아 있는 행(활성이고 다음 실행이 있음) — 실행 기록·발화 뒤 다음 실행 옮기기가 낡은 스냅샷으로 끈 작업·일정이 풀린 작업에 다음 실행을
+   * 되살리지 않게 두 쓰기가 같은 조건을 쓴다(WD-1320).
+   */
+  private static final Condition PJ_STILL_SCHEDULED =
+      PJ_ENABLED.isTrue().and(PJ_NEXT_EXECUTE_AT.isNotNull());
+
   private static final Field<LocalDateTime> PJ_CREATED_AT =
       field(name("proactive_job", "created_at"), LocalDateTime.class);
   private static final Field<LocalDateTime> PJ_UPDATED_AT =
@@ -295,15 +303,23 @@ public class JooqProactiveJobRepository implements ProactiveJobRepository {
    * <p>{@code updated_at} 은 갱신하지 않는다(WD-364) — 실행은 사용자가 작업을 고친 것이 아니라 파생값을 남긴 것뿐이다({@link
    * #updateNextExecuteAt} 와 같은 원칙). 실행마다 수정 시각이 바뀌면 편집 화면을 연 사이 예약 실행·「지금 실행」이 한 번 돌았을 뿐인데, 아무도 작업을
    * 고치지 않았는데도 저장이 편집 충돌(409 EDIT_CONFLICT)로 거부된다. 목록의 "수정일"도 실행마다 흔들리지 않게 된다.
+   *
+   * <p>다음 실행 시각은 {@code null} 이면 그대로 두고, 값이 있으면 쓰는 순간 행이 활성이고 다음 실행이 이미 있을 때만 바꾼다(CASE) — 실행 도중 끄거나
+   * 일정이 풀린 작업에 낡은 스냅샷 값이 되살아나지 않게 한다(WD-1320).
    */
   @Override
   public void updateLastExecuted(
       Long id, LocalDateTime lastExecutedAt, LocalDateTime nextExecuteAt) {
-    dsl.update(PROACTIVE_JOB)
-        .set(PJ_LAST_EXECUTED_AT, lastExecutedAt)
-        .set(PJ_NEXT_EXECUTE_AT, nextExecuteAt)
-        .where(PJ_ID.eq(id))
-        .execute();
+    // null 이면 열을 SET 에서 빼 기존 값을 보존하고, 값이 있으면 쓰는 순간의 enabled·next_execute_at 으로 판정한다.
+    var update = dsl.update(PROACTIVE_JOB).set(PJ_LAST_EXECUTED_AT, lastExecutedAt);
+    if (nextExecuteAt != null) {
+      update =
+          update.set(
+              PJ_NEXT_EXECUTE_AT,
+              when(PJ_STILL_SCHEDULED, val(nextExecuteAt, PJ_NEXT_EXECUTE_AT))
+                  .otherwise(PJ_NEXT_EXECUTE_AT));
+    }
+    update.where(PJ_ID.eq(id)).execute();
   }
 
   /**
@@ -318,6 +334,15 @@ public class JooqProactiveJobRepository implements ProactiveJobRepository {
   @Override
   public void updateNextExecuteAt(Long id, LocalDateTime nextExecuteAt) {
     dsl.update(PROACTIVE_JOB).set(PJ_NEXT_EXECUTE_AT, nextExecuteAt).where(PJ_ID.eq(id)).execute();
+  }
+
+  /** 활성이고 다음 실행이 이미 있는 작업만 다음 회차로 옮긴다 — 쓰는 순간의 행으로 판정(WD-1320). updated_at 은 건드리지 않는다. */
+  @Override
+  public void advanceNextExecuteAt(Long id, LocalDateTime nextExecuteAt) {
+    dsl.update(PROACTIVE_JOB)
+        .set(PJ_NEXT_EXECUTE_AT, nextExecuteAt)
+        .where(PJ_ID.eq(id).and(PJ_STILL_SCHEDULED))
+        .execute();
   }
 
   @Override

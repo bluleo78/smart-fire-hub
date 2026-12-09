@@ -249,14 +249,15 @@ public class ProactiveJobSchedulerService {
    *
    * <p>러너의 {@code recordAttempt} 와 같은 가드 — 활성이고 값이 이미 있는(스케줄러에 등록된) 잡만 옮긴다. 발화와 거의 같은 순간에 비활성화·스케줄
    * 해제({@link #unregisterSchedule} 이 값을 비움)가 끝났다면 방금 읽은 행이 그 상태를 보여 주므로, 오지 않을 다음 실행 시각을 비활성 잡에 다시
-   * 써넣지 않는다.
+   * 써넣지 않는다. 스냅샷 가드로도 못 막는 그 사이(읽은 뒤 끄기)는 저장소의 {@code advanceNextExecuteAt} 가 쓰는 순간의 행(활성·값 있음)으로
+   * 닫는다(WD-1320).
    */
   private void advanceNextExecuteAt(Long jobId, ProactiveJobResponse job) {
     if (!Boolean.TRUE.equals(job.enabled()) || job.nextExecuteAt() == null) {
       return;
     }
     try {
-      proactiveJobRepository.updateNextExecuteAt(
+      proactiveJobRepository.advanceNextExecuteAt(
           jobId,
           ProactiveCron.nextExecuteAtUtc(job.cronExpression(), job.timezone(), clock.instant()));
     } catch (Exception e) {

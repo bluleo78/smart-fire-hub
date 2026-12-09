@@ -344,6 +344,8 @@ abstract class ProactiveJobRepositoryContractTest extends TenantPairContractBase
     fx.setProactiveJobUpdatedAt(job, old);
     LocalDateTime last = LocalDateTime.of(2031, 2, 3, 4, 5, 6);
     LocalDateTime next = LocalDateTime.of(2031, 2, 4, 4, 5, 6);
+    // 일정이 등록된(다음 실행이 있는) 활성 작업만 실행 기록이 다음 실행을 옮긴다.
+    runA(() -> repository().updateNextExecuteAt(job, LocalDateTime.of(2030, 6, 1, 0, 0, 0)));
 
     runA(() -> repository().updateLastExecuted(job, last, next));
     ProactiveJobStored s1 = fx.proactiveJobStored(job);
@@ -365,6 +367,88 @@ abstract class ProactiveJobRepositoryContractTest extends TenantPairContractBase
     // 다른 테넌트에서는 아무 행도 바뀌지 않는다.
     runB(() -> repository().updateNextExecuteAt(job, next));
     assertThat(fx.proactiveJobStored(job).nextExecuteAt()).isNull();
+  }
+
+  @Test
+  @DisplayName("updateLastExecuted 는 비활성 작업의 다음 실행 시각을 되살리지 않고 마지막 실행만 쓴다 (WD-1320)")
+  void updateLastExecuted_disabledJob_keepsNextExecuteAt() {
+    long job = createJob(tenantA, userA, "dis-" + prefix, false);
+    LocalDateTime last = LocalDateTime.of(2031, 2, 3, 4, 5, 6);
+    LocalDateTime next = LocalDateTime.of(2031, 2, 4, 4, 5, 6);
+
+    runA(() -> repository().updateLastExecuted(job, last, next));
+
+    ProactiveJobStored s = fx.proactiveJobStored(job);
+    assertThat(s.lastExecutedAt()).isEqualTo(last);
+    assertThat(s.nextExecuteAt()).isNull();
+  }
+
+  @Test
+  @DisplayName("updateLastExecuted 는 일정이 풀린(다음 실행 null) 켜진 작업의 다음 실행을 되살리지 않는다 (WD-1320)")
+  void updateLastExecuted_enabledUnscheduledJob_keepsNextNull() {
+    long job = createJob(tenantA, userA, "unsch-" + prefix, true);
+    LocalDateTime last = LocalDateTime.of(2031, 2, 3, 4, 5, 6);
+    LocalDateTime next = LocalDateTime.of(2031, 2, 4, 4, 5, 6);
+
+    runA(() -> repository().updateLastExecuted(job, last, next));
+
+    ProactiveJobStored s = fx.proactiveJobStored(job);
+    assertThat(s.lastExecutedAt()).isEqualTo(last);
+    assertThat(s.nextExecuteAt()).isNull();
+  }
+
+  @Test
+  @DisplayName("updateLastExecuted 는 비활성 작업에 남은 다음 실행 값도 그대로 보존한다 (WD-1320)")
+  void updateLastExecuted_disabledJobWithNext_preservesNext() {
+    long job = createJob(tenantA, userA, "disn-" + prefix, false);
+    LocalDateTime orig = LocalDateTime.of(2031, 1, 1, 0, 0, 0);
+    LocalDateTime last = LocalDateTime.of(2031, 2, 3, 4, 5, 6);
+    LocalDateTime next = LocalDateTime.of(2031, 2, 4, 4, 5, 6);
+    runA(() -> repository().updateNextExecuteAt(job, orig));
+
+    runA(() -> repository().updateLastExecuted(job, last, next));
+
+    ProactiveJobStored s = fx.proactiveJobStored(job);
+    assertThat(s.lastExecutedAt()).isEqualTo(last);
+    assertThat(s.nextExecuteAt()).isEqualTo(orig);
+  }
+
+  @Test
+  @DisplayName("updateLastExecuted 는 다음 실행이 null 이면 기존 값을 그대로 둔다 (WD-1320)")
+  void updateLastExecuted_nullNext_keepsExistingNext() {
+    long job = createJob(tenantA, userA, "keep-" + prefix, true);
+    LocalDateTime n1 = LocalDateTime.of(2031, 2, 4, 4, 5, 6);
+    LocalDateTime last = LocalDateTime.of(2031, 2, 3, 4, 5, 6);
+    runA(() -> repository().updateNextExecuteAt(job, n1));
+
+    runA(() -> repository().updateLastExecuted(job, last, null));
+
+    ProactiveJobStored s = fx.proactiveJobStored(job);
+    assertThat(s.nextExecuteAt()).isEqualTo(n1);
+    assertThat(s.lastExecutedAt()).isEqualTo(last);
+  }
+
+  @Test
+  @DisplayName("advanceNextExecuteAt 는 활성이고 다음 실행이 있는 작업만 옮기고 수정 시각은 건드리지 않는다 (WD-1320)")
+  void advanceNextExecuteAt_onlyScheduledEnabledJob() {
+    LocalDateTime old = LocalDateTime.of(2030, 1, 2, 3, 4, 5);
+    LocalDateTime n1 = LocalDateTime.of(2031, 2, 4, 4, 5, 6);
+    LocalDateTime n2 = LocalDateTime.of(2031, 2, 5, 4, 5, 6);
+
+    long scheduled = createJob(tenantA, userA, "adv1-" + prefix, true);
+    fx.setProactiveJobUpdatedAt(scheduled, old);
+    runA(() -> repository().updateNextExecuteAt(scheduled, n1));
+    runA(() -> repository().advanceNextExecuteAt(scheduled, n2));
+    assertThat(fx.proactiveJobStored(scheduled).nextExecuteAt()).isEqualTo(n2);
+    assertThat(fx.proactiveJobStored(scheduled).updatedAt()).isEqualTo(old);
+
+    long disabled = createJob(tenantA, userA, "adv2-" + prefix, false);
+    runA(() -> repository().advanceNextExecuteAt(disabled, n2));
+    assertThat(fx.proactiveJobStored(disabled).nextExecuteAt()).isNull();
+
+    long unregistered = createJob(tenantA, userA, "adv3-" + prefix, true);
+    runA(() -> repository().advanceNextExecuteAt(unregistered, n2));
+    assertThat(fx.proactiveJobStored(unregistered).nextExecuteAt()).isNull();
   }
 
   private void runB(Runnable call) {
@@ -502,8 +586,9 @@ abstract class ProactiveJobRepositoryContractTest extends TenantPairContractBase
   }
 
   /**
-   * 이름 중복 SQL 의 기준을 실행해 본다(WD-1108) — 앞뒤 전각 공백이 붙은 옛 행은 모든 구현에서 같은 이름이다(WD-1172 부터 Tibero 도 이름 목록을 읽어
-   * Java 에서 UNICODE_TRIM 으로 비교한다). 구현이 알리는 {@code nameComparison()} 이 이 결과와 일치해야 개명 판정이 SQL 과 어긋나지 않는다.
+   * 이름 중복 SQL 의 기준을 실행해 본다(WD-1108) — 앞뒤 전각 공백이 붙은 옛 행은 모든 구현에서 같은 이름이다(WD-1172 부터 Tibero 도 이름 목록을
+   * 읽어 Java 에서 UNICODE_TRIM 으로 비교한다). 구현이 알리는 {@code nameComparison()} 이 이 결과와 일치해야 개명 판정이 SQL 과
+   * 어긋나지 않는다.
    */
   @Test
   @DisplayName("existsByOwnerAndName 은 대소문자·ASCII 공백을 무시하고 유니코드 공백은 nameComparison 기준으로 비교한다")
