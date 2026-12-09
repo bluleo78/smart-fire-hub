@@ -555,7 +555,8 @@ export default function HomePage() {
                       className="w-full text-left flex items-center justify-between py-1.5 px-1.5 -mx-1.5 rounded hover:bg-accent transition-colors group"
                       onClick={() => navigate(`/analytics/dashboards/${dashboard.id}`)}
                     >
-                      <span className="text-sm truncate group-hover:text-foreground">{dashboard.name}</span>
+                      {/* WD-1338: 말줄임된 이름을 hover 로 전체 확인 */}
+                      <span className="text-sm truncate group-hover:text-foreground" title={dashboard.name || undefined}>{dashboard.name}</span>
                       <span className="text-xs text-muted-foreground shrink-0 ml-2">위젯 {dashboard.widgetCount ?? 0}개</span>
                     </button>
                   ))}
@@ -609,7 +610,8 @@ export default function HomePage() {
                       onClick={() => navigate(`/data/datasets/${ds.id}`)}
                     >
                       <div className="flex items-center gap-2 min-w-0">
-                        <span className="text-sm truncate group-hover:text-foreground">{ds.name}</span>
+                        {/* WD-1338: 말줄임된 이름을 hover 로 전체 확인 */}
+                        <span className="text-sm truncate group-hover:text-foreground" title={ds.name || undefined}>{ds.name}</span>
                         <FreshnessBar lastUpdated={ds.createdAt} className="shrink-0" />
                         <Badge variant="outline" className="shrink-0 text-xs px-1.5 py-0">
                           {/* 출처 라벨은 데이터셋 목록과 같은 매핑을 쓴다(WD-296) — 예전에는 DERIVED 밖을 모두 「원본」으로 보여
@@ -654,8 +656,9 @@ export default function HomePage() {
                   {stats.recentImports.slice(0, 5).map((imp) => (
                     <div key={imp.id} className="flex items-center justify-between py-1.5">
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm">{imp.datasetName}</p>
-                        <p className="text-xs text-muted-foreground truncate">{imp.fileName}</p>
+                        {/* WD-1338: 말줄임된 이름·파일명을 hover 로 전체 확인 */}
+                        <p className="truncate text-sm" title={imp.datasetName || undefined}>{imp.datasetName}</p>
+                        <p className="text-xs text-muted-foreground truncate" title={imp.fileName || undefined}>{imp.fileName}</p>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0 ml-2">
                         <Badge variant={getStatusBadgeVariant(imp.status)} className="text-xs px-1.5 py-0">
@@ -687,7 +690,8 @@ export default function HomePage() {
                 <div>
                   {stats.recentExecutions.slice(0, 5).map((exec) => (
                     <div key={exec.id} className="flex items-center justify-between py-1.5">
-                      <p className="truncate text-sm min-w-0 flex-1">{exec.pipelineName}</p>
+                      {/* WD-1338: 말줄임된 이름을 hover 로 전체 확인 */}
+                      <p className="truncate text-sm min-w-0 flex-1" title={exec.pipelineName || undefined}>{exec.pipelineName}</p>
                       <div className="flex items-center gap-1.5 shrink-0 ml-2">
                         <Badge variant={getStatusBadgeVariant(exec.status)} className="text-xs px-1.5 py-0">
                           {getStatusLabel(exec.status)}
