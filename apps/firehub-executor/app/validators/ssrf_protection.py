@@ -19,6 +19,20 @@ _NUMERIC_LABEL = re.compile(r"[0-9]+|0[xX][0-9a-fA-F]*")
 _CANONICAL_OCTET = re.compile(r"0|[1-9][0-9]{0,2}")
 
 
+def _to_ascii_host(host: str) -> str:
+    """호스트를 IDNA 로 ASCII 로 바꾼다 — 전각 숫자는 ASCII 숫자로, 。．｡ 은 점으로 바뀐다(Java IDN.toASCII 와 같은 결과).
+
+    이미 ASCII 인 라벨은 그대로다. 바꿀 수 없는 표기(빈 라벨·63자 넘는 라벨 등)는 원문 그대로 돌려줘 판정 규칙에 맡긴다.
+    """
+    if host.isascii():
+        # 거의 모든 호스트는 이미 ASCII 라 IDNA 변환이 바꿀 것이 없다 — 검사마다 드는 변환 비용을 건너뛴다.
+        return host
+    try:
+        return host.encode("idna").decode("ascii")
+    except UnicodeError:
+        return host
+
+
 def is_non_canonical_numeric_ipv4(host: str | None) -> bool:
     """호스트가 숫자 IPv4 처럼 보이지만 표준 표기(십진 4개, 각 0~255, 앞자리 0 없음)가 아닌지 판정한다.
 
@@ -28,8 +42,11 @@ def is_non_canonical_numeric_ipv4(host: str | None) -> bool:
     """
     if host is None:
         return False
+    # 전각 숫자·전각/한자 마침표(０１０。８…)는 getaddrinfo 가 IDNA 로 ASCII 숫자·점으로 바꿔 읽으므로 같은 규칙으로 먼저 바꿔 본다
+    # (WD-1315 리뷰 후속). 그대로 두면 정규식·split(".") 을 지나가 010.8.8.8 로 해석된다.
+    ascii_host = _to_ascii_host(host)
     # 끝 점(FQDN 표기) 하나는 떼고 본다.
-    h = host[:-1] if host.endswith(".") else host
+    h = ascii_host[:-1] if ascii_host.endswith(".") else ascii_host
     labels = h.split(".")
     # 빈 라벨이나 숫자가 아닌 라벨이 하나라도 있으면 숫자 IPv4 가 아니다(fullmatch 는 빈 문자열을 거른다).
     if not all(_NUMERIC_LABEL.fullmatch(label) for label in labels):
@@ -88,7 +105,9 @@ def validate_url(url: str, *, redirect: bool = False) -> None:
     # Resolve all IPs to prevent DNS rebinding
     try:
         addr_infos = socket.getaddrinfo(hostname, None)
-    except socket.gaierror as e:
+    except (socket.gaierror, UnicodeError) as e:
+        # UnicodeError: IDNA 로 바꿀 수 없는 호스트(63자 넘는 라벨 등) — getaddrinfo 가 해석 전에 던진다. 내부 코덱 오류가 아니라
+        # 해석할 수 없는 주소로 알린다.
         raise SsrfException(unknown_host_message(hostname)) from e
 
     validate_addr_infos(addr_infos)
