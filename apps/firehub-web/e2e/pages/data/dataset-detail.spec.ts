@@ -3,6 +3,7 @@ import { createCategories, createColumn, createDatasetDetail } from '../../facto
 import { createPageResponse, mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { grantDatasetPermissions, setupDatasetDetailMocks } from '../../fixtures/dataset.fixture';
+import { expectMinHitTarget } from '../../fixtures/hit-target';
 import { readFocusStyle, tabUntilFocused } from '../../fixtures/keyboard-focus';
 
 /**
@@ -200,14 +201,6 @@ test.describe('데이터셋 상세 페이지', () => {
     expect(req.url.pathname).toBe('/api/v1/datasets/1/favorite');
   });
 
-  // WD-1342: 상세 헤더 별 버튼도 목록(WD-880)과 같은 최소 클릭 타깃 32×32 를 지키는지 잰다 — 렌더된 상자 크기로 검증
-  async function expectMinHitTarget(btn: import('@playwright/test').Locator) {
-    const box = await btn.boundingBox();
-    expect(box).not.toBeNull();
-    expect(box!.width).toBeGreaterThanOrEqual(32);
-    expect(box!.height).toBeGreaterThanOrEqual(32);
-  }
-
   test('즐겨찾기 별 버튼은 최소 클릭 타깃 32×32 이상이고 접근 이름·키보드 포커스 링을 가진다(WD-1342)', async ({
     authenticatedPage: page,
   }) => {
@@ -218,7 +211,8 @@ test.describe('데이터셋 상세 페이지', () => {
     // title 만 있던 때와 달리 aria-label 로 접근 이름이 명시적으로 제공되어야 한다
     const favoriteBtn = page.getByRole('button', { name: '즐겨찾기 추가' });
     await expect(favoriteBtn).toHaveAttribute('aria-label', '즐겨찾기 추가');
-    await expectMinHitTarget(favoriteBtn);
+    // WD-1342: 목록(WD-880)과 같은 최소 클릭 타깃 — 기준값은 공용 MIN_HIT(fixtures/hit-target)를 따른다
+    await expectMinHitTarget(favoriteBtn, '즐겨찾기 별');
 
     // 키보드(Tab)만으로 닿았을 때 :focus-visible 이 적용되어 공통 Button 과 같은 포커스 링(box-shadow)이 보여야 한다
     await tabUntilFocused(page, favoriteBtn);
@@ -238,7 +232,27 @@ test.describe('데이터셋 상세 페이지', () => {
 
     const favoriteBtn = page.getByRole('button', { name: '즐겨찾기 해제' });
     await expect(favoriteBtn).toHaveAttribute('aria-label', '즐겨찾기 해제');
-    await expectMinHitTarget(favoriteBtn);
+    await expectMinHitTarget(favoriteBtn, '즐겨찾기 해제 별');
+  });
+
+  // 포커스 링은 키보드 포커스(:focus-visible)에서만 보여야 한다 — focus-visible:ring 이 focus:ring 으로 바뀌면
+  // 마우스 클릭 뒤에도 링이 남으므로, 클릭으로 포커스를 준 뒤 링이 없는지 단언해 그 회귀를 막는다(WD-1342 리뷰 후속)
+  test('즐겨찾기 별은 마우스로 클릭했을 때는 포커스 링을 보이지 않는다(WD-1342)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupDetailPageMocks(page, 1);
+    await mockApi(page, 'PUT', '/api/v1/datasets/1/favorite', { favorited: true });
+    await page.goto('/data/datasets/1');
+    await expect(page.getByRole('heading', { name: '테스트 데이터셋' })).toBeVisible();
+
+    // 클릭하면 상태가 바뀌어 접근 이름도 바뀌므로, 추가·해제 어느 쪽이든 잡는 이름으로 찾는다
+    const favoriteBtn = page.getByRole('button', { name: /^즐겨찾기 (추가|해제)$/ });
+    await favoriteBtn.click();
+    await expect(favoriteBtn).toBeFocused();
+
+    const focus = await readFocusStyle(favoriteBtn);
+    expect(focus.focusVisible).toBe(false);
+    expect(focus.boxShadow).toBe('none');
   });
 
   test('즐겨찾기 상태인 데이터셋은 채워진 별 아이콘을 표시한다', async ({
