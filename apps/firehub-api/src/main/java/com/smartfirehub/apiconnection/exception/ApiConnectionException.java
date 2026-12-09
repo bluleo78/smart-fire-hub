@@ -25,8 +25,8 @@ public class ApiConnectionException extends RuntimeException {
 
   /**
    * Base URL 칸 거절 — {@link #FIELD_BASE_URL} 칸을 지목하는 예외(WD-1249). 서비스의 Base URL 거절(형식·스킴·호스트·SSRF
-   * 검증과 주소 안 사용자 정보(userinfo) 규칙)이 이것을 써서 400 응답에 errors.baseUrl 을 싣는다 — 새 연결 대화상자는 이를 Base URL 칸
-   * 오류로 보인다(상세 화면 저장은 아직 토스트). 저장된 인증 정보를 읽지 못한 거절처럼 고칠 곳이 다른 칸이면 쓰지 않는다.
+   * 검증과 주소 안 사용자 정보(userinfo) 규칙)이 이것을 써서 400 응답에 errors.baseUrl 을 싣는다 — 새 연결 대화상자와 상세 화면
+   * 저장(WD-1333)은 이를 Base URL 칸 오류로 보인다. 저장된 인증 정보를 읽지 못한 거절처럼 고칠 곳이 다른 칸이면 쓰지 않는다.
    */
   public static ApiConnectionException baseUrl(String message) {
     return new ApiConnectionException(message, FIELD_BASE_URL);
