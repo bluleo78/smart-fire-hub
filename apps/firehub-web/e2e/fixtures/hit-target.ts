@@ -2,8 +2,22 @@ import type { Locator } from '@playwright/test';
 
 import { expect } from './auth.fixture';
 
-/** 디자인 시스템 최소 클릭 영역(px) — 높이·너비 둘 다 */
-const MIN_HIT = 32;
+/** 디자인 시스템 최소 클릭 영역(px) — 높이·너비 둘 다. 기준이 바뀌면 이 상수만 고쳐 모든 클릭 타깃 시험이 함께 따라가게 한다 */
+export const MIN_HIT = 32;
+
+/**
+ * 단일 버튼(또는 링크)의 렌더된 상자가 최소 클릭 영역(MIN_HIT) 이상인지 확인한다(WD-1342).
+ * 휴지통 전용 헬퍼(expectTrashHitTarget)와 달리 이름·역할로 이미 좁힌 한 요소를 잰다.
+ *
+ * @param target - 크기를 잴 요소
+ * @param label - 실패 메시지에 붙일 대상 이름
+ */
+export async function expectMinHitTarget(target: Locator, label = '대상') {
+  const box = await target.boundingBox();
+  expect(box, `${label} 상자를 잴 수 없다`).not.toBeNull();
+  expect(box!.width, `${label} 너비 ${box!.width}px < ${MIN_HIT}px`).toBeGreaterThanOrEqual(MIN_HIT);
+  expect(box!.height, `${label} 높이 ${box!.height}px < ${MIN_HIT}px`).toBeGreaterThanOrEqual(MIN_HIT);
+}
 
 /**
  * 영역 안의 휴지통 버튼(lucide trash 아이콘을 가진 버튼)이 모두 32×32 이상인지 확인한다(WD-1023).
