@@ -261,6 +261,29 @@ def test_noncanonical_ipv4_redirect_message():
     )
 
 
+def test_noncanonical_ipv4_message_host_matches_java():
+    """문구의 호스트는 Java 와 같이 소문자이고 사용자 정보·포트는 빠진다 — Java UrlAuthority 도 호스트를 소문자로 바꿔 문구에 넣는다."""
+    with patch("socket.getaddrinfo", side_effect=AssertionError("DNS 를 부르면 안 된다")):
+        with pytest.raises(SsrfException) as exc:
+            validate_url("http://user:pw@0X7F.0.0.1:8080/api")
+    assert str(exc.value) == "IP 주소는 203.0.113.10 처럼 점으로 나눈 십진수 네 자리로 적어 주세요: 0x7f.0.0.1"
+
+
+def test_unencodable_host_reports_unknown_host_not_codec_error():
+    """IDNA 로 바꿀 수 없는 호스트(63자 넘는 라벨)는 코덱 오류가 새지 않고 해석할 수 없는 주소 문구로 거부된다."""
+    with pytest.raises(SsrfException):
+        validate_url("http://０１０.８.８." + "８" * 64 + "/")
+
+
+def test_noncanonical_ipv4_fullwidth_redirect_rejected_before_dns():
+    """전각 마침표(。)로 적은 010。8。8。8 리다이렉트도 DNS 전에 막힌다(WD-1315 리뷰 후속) — getaddrinfo 는 IDNA 로 010.8.8.8 로 읽는다."""
+    with patch("socket.getaddrinfo", side_effect=AssertionError("DNS 를 부르면 안 된다")):
+        with pytest.raises(SsrfException) as exc:
+            validate_url("http://010。8。8。8/data", redirect=True)
+    assert "비표준 IP 표기 주소로 리다이렉트해 따라가지 않았습니다" in str(exc.value)
+    assert str(exc.value).endswith(": 010。8。8。8")
+
+
 def test_canonical_wildcard_keeps_existing_message():
     """표준 표기 0.0.0.0 은 기존 와일드카드 문구를 유지한다."""
     with pytest.raises(SsrfException) as exc:

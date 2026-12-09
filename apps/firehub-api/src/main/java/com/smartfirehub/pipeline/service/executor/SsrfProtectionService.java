@@ -1,9 +1,11 @@
 package com.smartfirehub.pipeline.service.executor;
 
+import java.net.IDN;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.UnknownHostException;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.regex.Pattern;
 import lombok.extern.slf4j.Slf4j;
@@ -105,8 +107,10 @@ public class SsrfProtectionService {
     if (host == null) {
       return false;
     }
+    // 전각 숫자·마침표(０１０。８…)는 해석기처럼 IDNA 로 바꿔 본다 — Python 실행기와 같은 판정(WD-1315 리뷰 후속).
+    String ascii = toAsciiHost(host);
     // 끝 점(FQDN 표기) 하나는 떼고 본다.
-    String h = host.endsWith(".") ? host.substring(0, host.length() - 1) : host;
+    String h = ascii.endsWith(".") ? ascii.substring(0, ascii.length() - 1) : ascii;
     String[] labels = h.split("\\.", -1);
     for (String label : labels) {
       if (label.isEmpty()) {
@@ -126,6 +130,25 @@ public class SsrfProtectionService {
       }
     }
     return false;
+  }
+
+  /**
+   * 호스트를 IDNA(IDN.toASCII)로 ASCII 로 바꾼다 — 전각 숫자는 ASCII 숫자로, 。．｡ 은 점으로 바뀐다. 이미 ASCII 인 라벨은 그대로다. 바꿀
+   * 수 없는 표기(빈 라벨 등)는 원문 그대로 돌려줘 아래 규칙이 판정하게 한다.
+   *
+   * <p>실제 Java 호출 경로(UrlAuthority·URI.getHost)는 ASCII 가 아닌 호스트를 이미 「호스트 없음」으로 막으므로, 이 변환은 공용 사례 표와
+   * 직접 호출에서만 차이를 낸다.
+   */
+  private static String toAsciiHost(String host) {
+    // 거의 모든 호스트는 이미 ASCII 라 IDNA 변환이 바꿀 것이 없다 — 검사마다 드는 변환 비용을 건너뛴다.
+    if (StandardCharsets.US_ASCII.newEncoder().canEncode(host)) {
+      return host;
+    }
+    try {
+      return IDN.toASCII(host, IDN.ALLOW_UNASSIGNED);
+    } catch (IllegalArgumentException e) {
+      return host;
+    }
   }
 
   /**
