@@ -9,6 +9,7 @@ import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.notification.service.SseEmitterRegistry;
 import com.smartfirehub.role.dto.RoleResponse;
 import com.smartfirehub.role.exception.RoleNotFoundException;
+import com.smartfirehub.role.exception.RoleReferenceGoneException;
 import com.smartfirehub.role.repository.RoleRepository;
 import com.smartfirehub.role.service.RoleGrantGuard;
 import com.smartfirehub.tenant.dto.TenantMembership;
@@ -26,6 +27,7 @@ import com.smartfirehub.user.exception.UserNotFoundException;
 import com.smartfirehub.user.exception.WrongCurrentPasswordException;
 import com.smartfirehub.user.repository.UserRepository;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -469,12 +471,19 @@ public class UserService {
    */
   private Set<Long> validateRequestedRoles(List<Long> requested) {
     Set<Long> ids = new LinkedHashSet<>(requested == null ? List.of() : requested);
-    Set<Long> visible = roleRepository.findExistingIds(ids);
-    if (!visible.containsAll(ids)) {
+    if (!allRolesVisible(ids)) {
       throw new CodedApiException(
           HttpStatus.BAD_REQUEST, "INVALID_ROLE", "이 워크스페이스에 없는 역할이 포함되어 있습니다");
     }
     return ids;
+  }
+
+  /**
+   * 요청한 역할 id 가 모두 이 워크스페이스에 있는가 — 멤버 추가(400 INVALID_ROLE)와 역할 저장(409 ROLE_REFERENCE_GONE)이 함께 쓴다.
+   * 역할 조회는 테넌트 RLS 를 받으므로 남의 테넌트 역할 id 도 없는 것으로 본다.
+   */
+  private boolean allRolesVisible(Collection<Long> roleIds) {
+    return roleRepository.findExistingIds(roleIds).containsAll(roleIds);
   }
 
   /** 현재 테넌트의 기본 USER 역할 id. 없으면 프로비저닝 손상이므로 404 계열 예외. */
@@ -647,6 +656,11 @@ public class UserService {
     Set<Long> guarded = new HashSet<>(changedRoleIds(before, requested));
     guarded.remove(userRoleId);
     roleGrantGuard.assertCanChangeRoles(callerId, guarded);
+    // 삭제된 역할 확인(WD-1322) — 저장 직전, 동시 편집 충돌(409)과 역할 범위(403) 판정 뒤에 둔다. 위임자가 보낸 판정 근거 없는 id 는
+    // 지금처럼 fail-closed 403 을 받아야 하고(WD-116), 이 판정은 그 밖에서 외래키 위반 대신 코드 있는 409 를 주기 위한 것이다.
+    if (!allRolesVisible(requested)) {
+      throw new RoleReferenceGoneException();
+    }
     userRepository.setRoles(userId, requested);
     List<RoleResponse> after = roleRepository.findByUserId(userId);
     auditRoleAssign(callerId, userId, before, after);

@@ -17,6 +17,7 @@ import com.smartfirehub.global.security.JwtProperties;
 import com.smartfirehub.global.security.JwtTokenProvider;
 import com.smartfirehub.permission.service.PermissionService;
 import com.smartfirehub.role.dto.RoleResponse;
+import com.smartfirehub.role.exception.RoleReferenceGoneException;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
 import com.smartfirehub.user.dto.*;
 import com.smartfirehub.user.service.UserService;
@@ -363,6 +364,26 @@ class UserControllerTest {
         .andExpect(status().isNoContent());
 
     verify(userService).setUserRoles(eq(2L), eq(List.of(1L, 2L)), eq(List.of(2L)), any());
+  }
+
+  /** WD-1322: 삭제된 역할이 섞인 저장은 409 + code ROLE_REFERENCE_GONE + 한국어 안내 문구로 응답한다. */
+  @Test
+  void setUserRoles_withDeletedRole_returnsCodedConflict() throws Exception {
+    mockAuthentication("role:assign");
+    org.mockito.Mockito.doThrow(new RoleReferenceGoneException())
+        .when(userService)
+        .setUserRoles(eq(2L), eq(List.of(1L, 999L)), eq(List.of(2L)), any());
+    SetRolesRequest request = new SetRolesRequest(List.of(1L, 999L), List.of(2L));
+
+    mockMvc
+        .perform(
+            put("/api/v1/users/2/roles")
+                .header("Authorization", "Bearer valid-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(request)))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("ROLE_REFERENCE_GONE"))
+        .andExpect(jsonPath("$.message").value(RoleReferenceGoneException.MESSAGE));
   }
 
   @Test

@@ -42,6 +42,7 @@ import {
   isEditConflict,
   isMemberGoneError,
   isNotFoundError,
+  isRoleReferenceGone,
   MEMBER_GONE_MESSAGE,
 } from '../../lib/api-error';
 import { formatDateShort } from '../../lib/formatters';
@@ -257,6 +258,28 @@ function UserDetailView() {
       if (!isMounted()) return;
       if (isEditConflict(error)) {
         setIsRolesConflictOpen(true);
+      } else if (isRoleReferenceGone(error)) {
+        // WD-1322: 열어 둔 사이 다른 관리자가 역할을 지웠다 — 옛 id 를 계속 보내면 저장이 늘 막히므로 역할 목록을 다시 읽어
+        // 지워진 역할의 체크를 없앤다. 나머지 선택은 그대로 둬 바로 이어 저장할 수 있다.
+        // 충돌 안내의 「덮어쓰기」에서 온 경우 창을 닫는다 — 토스트가 모달 뒤에 가려지지 않게.
+        setIsRolesConflictOpen(false);
+        try {
+          const { data: freshRoles } = await rolesApi.getRoles();
+          if (!isMounted()) return;
+          const freshIds = new Set(freshRoles.map(r => r.id));
+          const dropGone = (ids: number[]) => ids.filter(id => freshIds.has(id));
+          setAllRoles(freshRoles);
+          setSelectedRoleIds(dropGone);
+          // 기준(expectedRoleIds)에서도 지운다 — 대상이 갖고 있던 역할이 지워졌으면 서버의 지금 역할에서도 CASCADE 로 빠졌으므로,
+          // 기준에 남겨 두면 다음 저장이 편집 충돌로 다시 막히고 「저장 안 한 변경」 표시도 풀리지 않는다.
+          setInitialRoleIds(dropGone);
+          // 다시 읽은 뒤에 알린다 — 다시 읽기가 실패했는데 「새로 불러왔습니다」가 먼저 뜨면 두 안내가 서로 어긋난다.
+          toast.error('선택한 역할 중 다른 곳에서 삭제된 역할이 있어 역할 목록을 새로 불러왔습니다. 확인한 뒤 다시 저장하세요.');
+        } catch {
+          if (!isMounted()) return;
+          // 저장이 왜 막혔는지와 무엇을 할지를 한 안내로 — 목록을 못 읽었으니 새로고침만 남는다.
+          toast.error('선택한 역할 중 삭제된 역할이 있어 저장하지 못했습니다. 역할 목록을 불러오지 못했으니 새로고침해 주세요.');
+        }
       } else if (!leaveIfMemberGone(error)) {
         handleApiError(error, '역할 저장에 실패했습니다.');
       }
