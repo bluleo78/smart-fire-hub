@@ -200,3 +200,136 @@ test.describe('쿼리 에디터 — 저장하지 않은 변경 시 차트로 만
     await expect(page.getByRole('tooltip')).toHaveText(SHARED_REASON);
   });
 });
+
+/** WD-1331 후속 — 화면 결과를 만든 SQL(실행 시점)과 저장본을 비교한다. 편집기의 현재 SQL 이 아니다. */
+const RERUN_REASON =
+  '화면의 결과는 저장된 SQL 과 다른 SQL 로 실행한 것입니다. 다시 실행하면 차트를 만들 수 있습니다.';
+const CLONE_REASON =
+  '저장된 쿼리와 SQL 이 달라 차트를 만들 수 없습니다. 복제해서 내 쿼리로 저장한 후 만들 수 있습니다.';
+
+test.describe('쿼리 에디터 — 실행한 SQL 기준 차트로 만들기 막기 (WD-1331 후속)', () => {
+  test('실행(A)→수정(B)→저장(B)은 화면 결과가 A 라 막히고 재실행하면 활성이다', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupQueryEditorMocks(page, 1);
+    await mockExecute(page);
+    // PUT 은 요청 본문의 sqlText 를 그대로 돌려주고 이후 GET 도 그 값을 준다(서버 동작 모사)
+    let savedSql: string | undefined;
+    await page.route(
+      (url) => url.pathname === '/api/v1/analytics/queries/1',
+      (route) => {
+        const method = route.request().method();
+        if (method === 'PUT') {
+          savedSql = route.request().postDataJSON().sqlText;
+          return route.fulfill({ json: createSavedQuery({ id: 1, sqlText: savedSql }) });
+        }
+        if (method !== 'GET') return route.fallback();
+        return route.fulfill({
+          json: createSavedQuery({ id: 1, ...(savedSql !== undefined ? { sqlText: savedSql } : {}) }),
+        });
+      },
+    );
+    await page.goto('/analytics/queries/1');
+    await expect(page.getByText('테스트 쿼리')).toBeVisible();
+    // 저장본 그대로 실행(A) → 활성
+    await page.getByRole('button', { name: '실행' }).click();
+    await expect(page.getByRole('columnheader', { name: 'id' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '차트로 만들기' })).toBeEnabled();
+    // 수정(B) 후 실행 없이 저장
+    await page.locator('.cm-content').click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' ');
+    await page.getByRole('button', { name: '저장' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: '저장' }).click();
+    await expect(page.getByText('미저장 변경사항')).not.toBeVisible();
+    const button = page.getByRole('button', { name: '차트로 만들기' });
+    await expect(button).toBeDisabled();
+    await page.getByRole('group', { name: `차트로 만들기 — ${RERUN_REASON}`, exact: true }).hover();
+    await expect(page.getByRole('tooltip')).toHaveText(RERUN_REASON);
+    // 복제 안내는 작성자에게 보이지 않는다
+    await expect(page.getByText(CLONE_REASON)).toHaveCount(0);
+    // 다시 실행(B) → 활성
+    await page.getByRole('button', { name: '실행' }).click();
+    await expect(button).toBeEnabled();
+  });
+
+  test('남의 쿼리: 수정→실행→실행 없이 되돌려도 막히고 복제 안내가 보인다', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupQueryEditorMocks(page, 3);
+    await mockApi(
+      page,
+      'GET',
+      '/api/v1/analytics/queries/3',
+      createSavedQuery({
+        id: 3,
+        name: '공유 쿼리',
+        sqlText: 'SELECT 1 AS shared',
+        isShared: true,
+        createdBy: MOCK_USER.id + 1,
+        createdByName: '작성자B',
+      }),
+    );
+    await mockExecute(page);
+    await page.goto('/analytics/queries/3');
+    await expect(page.getByRole('heading', { name: '공유 쿼리' })).toBeVisible();
+    await page.locator('.cm-content').click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' ');
+    await page.getByRole('button', { name: '실행' }).click();
+    await expect(page.getByRole('columnheader', { name: 'id' })).toBeVisible();
+    // 실행 없이 편집을 되돌린다 — 편집기 SQL 은 저장본과 같지만 화면 결과는 수정본의 것.
+    // 실행 버튼에 초점이 있어 Backspace 가 편집기에 닿지 않으므로 편집기를 먼저 눌러 초점을 옮긴다.
+    await page.locator('.cm-content').click();
+    await page.keyboard.press('End');
+    await page.keyboard.press('Backspace');
+    await expect(page.locator('.cm-content')).toHaveText('SELECT 1 AS shared');
+    const button = page.getByRole('button', { name: '차트로 만들기' });
+    await expect(button).toBeDisabled();
+    await page.getByRole('group', { name: `차트로 만들기 — ${CLONE_REASON}`, exact: true }).hover();
+    await expect(page.getByRole('tooltip')).toHaveText(CLONE_REASON);
+  });
+
+  test('목록 「실행」으로 온 결과도 수정→저장하면 막히고 재실행하면 활성이다', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupQueryEditorMocks(page, 1);
+    await mockExecute(page);
+    let savedSql: string | undefined;
+    await page.route(
+      (url) => url.pathname === '/api/v1/analytics/queries/1',
+      (route) => {
+        const method = route.request().method();
+        if (method === 'PUT') {
+          savedSql = route.request().postDataJSON().sqlText;
+          return route.fulfill({ json: createSavedQuery({ id: 1, sqlText: savedSql }) });
+        }
+        if (method !== 'GET') return route.fallback();
+        return route.fulfill({
+          json: createSavedQuery({ id: 1, ...(savedSql !== undefined ? { sqlText: savedSql } : {}) }),
+        });
+      },
+    );
+    // 목록 「실행」은 navigate(..., { state: { executionResult } }) 로 결과를 넘긴다 — 같은 history state 로 진입을 재현
+    await page.goto('/analytics/queries');
+    await page.evaluate((result) => {
+      window.history.pushState({ usr: { executionResult: result }, key: 'wd1331', idx: 1 }, '', '/analytics/queries/1');
+      window.dispatchEvent(new PopStateEvent('popstate', { state: window.history.state }));
+    }, createQueryResult({ queryType: 'SELECT', columns: ['id'], rows: [{ id: 1 }], totalRows: 1 }));
+    await expect(page.getByRole('columnheader', { name: 'id' })).toBeVisible();
+    const button = page.getByRole('button', { name: '차트로 만들기' });
+    await expect(button).toBeEnabled();
+    // 수정 후 실행 없이 저장 → 화면 결과는 저장 전 SQL 의 것이므로 막힌다
+    await page.locator('.cm-content').click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' ');
+    await page.getByRole('button', { name: '저장' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: '저장' }).click();
+    await expect(page.getByText('미저장 변경사항')).not.toBeVisible();
+    await expect(button).toBeDisabled();
+    await page.getByRole('group', { name: `차트로 만들기 — ${RERUN_REASON}`, exact: true }).hover();
+    await expect(page.getByRole('tooltip')).toHaveText(RERUN_REASON);
+    await page.getByRole('button', { name: '실행' }).click();
+    await expect(button).toBeEnabled();
+  });
+});
