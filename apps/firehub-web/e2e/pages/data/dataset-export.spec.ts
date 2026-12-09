@@ -283,26 +283,58 @@ test.describe('데이터셋 상세 — 내보내기 다이얼로그', () => {
     expect(download.suggestedFilename()).toContain('dup');
   });
 
-  test('비동기 내보내기: 요청이 실패하면 버튼이 다시 켜진다 (WD-1343)', async ({ authenticatedPage: page }) => {
+  test('비동기 내보내기: 요청이 실패하면 버튼이 다시 켜지고 다시 누르면 요청이 한 번 더 나간다 (WD-1343)', async ({ authenticatedPage: page }) => {
     await setupMocks(page);
     await mockApi(page, 'GET', '/api/v1/datasets/1/export/estimate', { ...estimateResponse, async: true });
+    // 내보내기 POST 본문을 모두 모으고 500 으로 응답한다 — 사용자가 고른 포맷·컬럼이 그대로 가는지, 재시도가 실제로 나가는지 본다
+    const payloads: unknown[] = [];
     await page.route(
       (url) => url.pathname === '/api/v1/datasets/1/export',
-      (route) =>
-        route.request().method() === 'POST'
-          ? route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({}) })
-          : route.continue(),
+      (route) => {
+        if (route.request().method() !== 'POST') return route.continue();
+        payloads.push(route.request().postDataJSON());
+        return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({}) });
+      },
     );
 
     await page.goto('/data/datasets/1');
     await page.getByRole('tab', { name: '데이터' }).click();
     await page.getByRole('button', { name: '내보내기' }).click();
-    await page.getByRole('dialog').getByRole('button', { name: '내보내기' }).click();
 
+    const dialog = page.getByRole('dialog');
+    // 기본값(CSV·전체 컬럼)이 아닌 값을 골라 payload 가 사용자의 선택을 따르는지 확인한다 — Excel, 「이름」 컬럼 해제
+    await dialog.getByRole('button', { name: 'Excel' }).click();
+    const nameColumn = dialog.getByRole('checkbox', { name: '이름' });
+    await nameColumn.click();
+    await expect(nameColumn).not.toBeChecked();
+
+    // 기대 payload — 고른 포맷과 남긴 컬럼만 보낸다
+    const expectedPayload = { format: 'EXCEL', columns: ['id'] };
+    // 내보내기 POST 를 붙잡은 채 누르고, 요청 중 버튼이 「내보내는 중...」 으로 꺼지며 요청이 1회인지 본 뒤 푼다.
+    // 풀면 붙잡은 요청이 위 500 모킹으로 넘어간다(나중에 등록한 route 가 먼저 받는다)
+    async function exportWhileHeld(button: import('@playwright/test').Locator) {
+      const hold = await holdRequests(page, '/api/v1/datasets/1/export', 'POST');
+      await button.click();
+      await expect(dialog.getByRole('button', { name: '내보내는 중...' })).toBeDisabled();
+      await expectSingleHeldRequest(hold.count);
+      hold.release();
+    }
+
+    // 첫 요청 — 고치기 전 비동기 갈래는 요청 중 버튼을 끄지 않았다
+    const exportButton = dialog.getByRole('button', { name: '내보내기' });
+    await exportWhileHeld(exportButton);
     await expect(page.getByText('내보내기 요청에 실패했습니다.')).toBeVisible({ timeout: 5000 });
-    // 실패 뒤에는 다이얼로그가 열린 채 다시 시도할 수 있어야 한다
-    await expect(page.getByRole('dialog')).toBeVisible();
-    await expect(page.getByRole('dialog').getByRole('button', { name: '내보내기' })).toBeEnabled();
+    expect(payloads).toEqual([expect.objectContaining(expectedPayload)]);
+
+    // 실패 뒤에는 다이얼로그가 열린 채 버튼이 다시 켜지고, 다시 누르면 요청이 실제로 한 번 더 나가며 그동안 다시 꺼진다
+    // (진행 플래그(ref)가 true 로 남으면 버튼은 켜졌는데 클릭이 무시된다 — 그 회귀를 잡는다)
+    await expect(dialog).toBeVisible();
+    await expect(exportButton).toBeEnabled();
+    await exportWhileHeld(exportButton);
+    // 재시도 본문은 풀린 뒤 500 모킹이 모으므로 도착을 기다린다
+    await expect.poll(() => payloads.length).toBe(2);
+    expect(payloads[1]).toMatchObject(expectedPayload);
+    await expect(exportButton).toBeEnabled();
   });
 
   test('내보내기 성공 시 다이얼로그가 닫힌다', { tag: '@smoke' }, async ({ authenticatedPage: page }) => {
