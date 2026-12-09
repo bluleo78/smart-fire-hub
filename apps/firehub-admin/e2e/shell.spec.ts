@@ -24,9 +24,9 @@ test.describe('운영자 콘솔 셸', () => {
     await expect(page.getByRole('menuitem', { name: '로그아웃' })).toBeVisible();
   });
 
-  test('옛 플랫폼 설정 주소는 테넌트 목록으로 보낸다', async ({ authenticatedPage: page }) => {
+  test('옛 플랫폼 설정 주소는 404 안내를 보인다 (WD-1336)', async ({ authenticatedPage: page }) => {
     await page.goto('/settings');
-    await expect(page).toHaveURL('/tenants');
+    await expect(page.getByRole('heading', { name: '페이지를 찾을 수 없습니다' })).toBeVisible();
     await expect(page.getByRole('heading', { name: '플랫폼 설정' })).toHaveCount(0);
   });
 
