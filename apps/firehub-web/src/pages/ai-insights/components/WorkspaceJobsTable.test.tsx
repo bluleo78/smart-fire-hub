@@ -1,0 +1,79 @@
+import { act, render, screen } from '@testing-library/react';
+import { useState } from 'react';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+
+import type { ProactiveJobAdminSummary } from '@/api/proactive';
+import { Table, TableBody } from '@/components/ui/table';
+
+import { WorkspaceJobRow } from './WorkspaceJobsTable';
+
+// 행이 다시 그려졌는지는 행 안쪽 자식(삭제 확인 대화)의 렌더 횟수로 잰다 — 행이 다시 그려지면 자식 함수도 다시 불린다.
+const dialogRender = vi.hoisted(() => vi.fn());
+vi.mock('@/components/ui/delete-confirm-dialog', () => ({
+  DeleteConfirmDialog: () => {
+    dialogRender();
+    return <span>삭제 대화</span>;
+  },
+}));
+
+// 부모가 다시 그려도 같은 참조를 넘긴다 — useMinuteNow 가 같은 분 안에서 같은 Date 를 주는 것과 같다(WD-1401)
+const FIXED_NOW = new Date(1_000);
+
+const job = {
+  id: 1,
+  name: '워크스페이스 작업',
+  ownerName: '홍길동',
+  ownerEligible: true,
+  enabled: true,
+  lastExecutionStatus: 'COMPLETED',
+  nextExecuteAt: '2026-12-12T00:00:00',
+  timezone: 'Asia/Seoul',
+} as unknown as ProactiveJobAdminSummary;
+
+const handlers = { onDisable: vi.fn(), onDelete: vi.fn() };
+
+/** 행과 무관한 부모 상태만 바꿔 다시 그리게 하는 래퍼 — 렌더마다 새 행 element 를 만든다 */
+function Parent({ deletePending = false }: { deletePending?: boolean }) {
+  const [count, setCount] = useState(0);
+  return (
+    <>
+      <button onClick={() => setCount((c) => c + 1)}>부모 {count}</button>
+      <Table>
+        <TableBody>
+          <WorkspaceJobRow
+            job={job}
+            now={FIXED_NOW}
+            disablePending={false}
+            deletePending={deletePending}
+            {...handlers}
+          />
+        </TableBody>
+      </Table>
+    </>
+  );
+}
+
+describe('WorkspaceJobRow (WD-1401)', () => {
+  // Table 래퍼가 가로 스크롤 판정에 ResizeObserver 를 쓰는데 jsdom 에는 없다
+  beforeAll(() => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  });
+
+  it('같은 props 로 부모가 다시 그려도 행은 다시 그리지 않는다', () => {
+    dialogRender.mockClear();
+    render(<Parent />);
+    expect(screen.getByText('워크스페이스 작업')).toBeInTheDocument();
+    expect(dialogRender).toHaveBeenCalledTimes(1);
+
+    act(() => screen.getByRole('button', { name: '부모 0' }).click());
+    expect(screen.getByRole('button', { name: '부모 1' })).toBeInTheDocument();
+    expect(dialogRender).toHaveBeenCalledTimes(1);
+  });
+
+  it('행 props 가 바뀌면 그 행은 다시 그린다', () => {
+    dialogRender.mockClear();
+    const { rerender } = render(<Parent />);
+    rerender(<Parent deletePending />);
+    expect(dialogRender).toHaveBeenCalledTimes(2);
+  });
+});

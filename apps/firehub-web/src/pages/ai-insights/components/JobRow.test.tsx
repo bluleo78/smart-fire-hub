@@ -1,0 +1,88 @@
+import { act, render, screen } from '@testing-library/react';
+import { useState } from 'react';
+import { MemoryRouter } from 'react-router-dom';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+
+import type { ProactiveJob } from '@/api/proactive';
+import { Table, TableBody } from '@/components/ui/table';
+import { TooltipProvider } from '@/components/ui/tooltip';
+
+import { JobRow } from './JobRow';
+
+// 행이 다시 그려졌는지는 행 안쪽 자식(작업명 링크)의 렌더 횟수로 잰다 — 행이 다시 그려지면 자식 함수도 다시 불린다.
+// (Profiler 는 부모가 새 element 로 다시 그리면 memo 와 무관하게 onRender 가 불려 memo 검증에 쓸 수 없다)
+const linkRender = vi.hoisted(() => vi.fn());
+vi.mock('@/components/TruncatedLink', () => ({
+  TruncatedLink: ({ value }: { value: string }) => {
+    linkRender();
+    return <a href="#x">{value}</a>;
+  },
+}));
+
+// 부모가 다시 그려도 같은 참조를 넘긴다 — useMinuteNow 가 같은 분 안에서 같은 Date 를 주는 것과 같다(WD-1401)
+const FIXED_NOW = new Date(1_000);
+
+const job = {
+  id: 1,
+  name: '일일 리포트',
+  enabled: true,
+  triggerType: 'SCHEDULE',
+  cronExpression: '0 9 * * *',
+  timezone: 'Asia/Seoul',
+  nextExecuteAt: '2026-12-12T00:00:00',
+  lastExecutedAt: null,
+  lastExecution: null,
+  config: { channels: ['CHAT'] },
+} as unknown as ProactiveJob;
+
+const handlers = { onToggle: vi.fn(), onClone: vi.fn(), onExecute: vi.fn() };
+
+/** 행과 무관한 부모 상태만 바꿔 다시 그리게 하는 래퍼 — 렌더마다 새 JobRow element 를 만든다 */
+function Parent({ requestedEnabled }: { requestedEnabled?: boolean }) {
+  const [count, setCount] = useState(0);
+  return (
+    <MemoryRouter>
+      <button onClick={() => setCount((c) => c + 1)}>부모 {count}</button>
+      <TooltipProvider>
+        <Table>
+          <TableBody>
+            <JobRow
+              job={job}
+              now={FIXED_NOW}
+              canWrite
+              requestedEnabled={requestedEnabled}
+              cloneDisabled={false}
+              executeDisabled={false}
+              {...handlers}
+            />
+          </TableBody>
+        </Table>
+      </TooltipProvider>
+    </MemoryRouter>
+  );
+}
+
+describe('JobRow (WD-1401)', () => {
+  // Table 래퍼가 가로 스크롤 판정에 ResizeObserver 를 쓰는데 jsdom 에는 없다
+  beforeAll(() => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  });
+
+  it('같은 props 로 부모가 다시 그려도 행은 다시 그리지 않는다', () => {
+    linkRender.mockClear();
+    render(<Parent />);
+    expect(screen.getByText('일일 리포트')).toBeInTheDocument();
+    expect(linkRender).toHaveBeenCalledTimes(1);
+
+    act(() => screen.getByRole('button', { name: '부모 0' }).click());
+    expect(screen.getByRole('button', { name: '부모 1' })).toBeInTheDocument();
+    expect(linkRender).toHaveBeenCalledTimes(1);
+  });
+
+  it('행 props 가 바뀌면 그 행은 다시 그린다', () => {
+    linkRender.mockClear();
+    const { rerender } = render(<Parent />);
+    rerender(<Parent requestedEnabled={false} />);
+    expect(linkRender).toHaveBeenCalledTimes(2);
+  });
+});

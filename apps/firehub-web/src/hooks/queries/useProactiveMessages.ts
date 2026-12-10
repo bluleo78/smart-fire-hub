@@ -52,6 +52,13 @@ const KEYS = {
     ['proactive', 'reports', params] as const,
 };
 
+/**
+ * 스마트 작업 목록 탭의 쿼리 키 (WD-1401).
+ * 탭을 숨긴 채 마운트를 유지하면 돌아올 때 재마운트 재조회가 없어, 실패로 비어 있던 목록을 탭 전환으로 다시 부를 수 없다.
+ * 탭 페이지가 전환 때 그 탭 목록만 골라 다시 부르도록 키를 내보낸다.
+ */
+export const proactiveJobListKeys = { mine: KEYS.jobs, workspace: KEYS.workspaceJobs } as const;
+
 // ── Jobs ──────────────────────────────────────────────────────────────────────
 
 /**
@@ -96,14 +103,16 @@ const fetchJobs = () => proactiveApi.getJobs().then((r) => r.data);
  *
  * options.enabled 로 조회를 미룰 수 있다 — 리포트 목록처럼 "잡이 하나라도 있는가"를
  * 빈 상태에서만 알면 되는 화면이 불필요한 요청을 내지 않도록.
+ * options.polling 이 false 면 실행 중 작업이 있어도 5초 폴링을 하지 않는다 — 숨겨 둔 탭 패널이 백그라운드에서
+ * 요청을 보내지 않게 한다(WD-1401). 기본은 true.
  */
-export function useProactiveJobs(options?: { enabled?: boolean }) {
+export function useProactiveJobs(options?: { enabled?: boolean; polling?: boolean }) {
   return useQuery({
     queryKey: KEYS.jobs,
     queryFn: fetchJobs,
     enabled: options?.enabled ?? true,
     refetchInterval: (query) =>
-      query.state.data?.some((job) => isRunInFlight(job)) ? RUN_POLL_MS : false,
+      (options?.polling ?? true) && query.state.data?.some((job) => isRunInFlight(job)) ? RUN_POLL_MS : false,
   });
 }
 

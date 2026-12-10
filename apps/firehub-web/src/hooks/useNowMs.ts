@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 /**
  * "지금"(epoch ms)을 일정 간격으로 갱신해 돌려주는 훅 (#691).
@@ -27,9 +27,10 @@ export function useNowMs(active: boolean, intervalMs = 1000): number {
 /**
  * 1분마다 갱신되는 「지금」(Date) — 목록의 「오늘/내일·지남」처럼 분 단위로 다시 판정해야 하는 표기용(WD-1167).
  * 렌더 한 번만 판정하면 열어 둔 화면이 지난 시각을 알리지 못한다. `active` 가 false 면 타이머를 걸지 않는다.
+ * 같은 분 안에서는 같은 Date 참조를 돌려준다 — 렌더마다 새 Date 면 이 값을 prop 으로 받는 memo 행이 늘 다시 그려진다(WD-1401).
  */
 export function useMinuteNow(active: boolean): Date {
   const nowMs = useNowMs(active, 60_000);
   // eslint-disable-next-line no-restricted-syntax -- 문자열 파싱이 아니라 epoch ms 숫자를 Date 로 바꾼다
-  return new Date(nowMs);
+  return useMemo(() => new Date(nowMs), [nowMs]);
 }

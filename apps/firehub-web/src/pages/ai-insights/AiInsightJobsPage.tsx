@@ -1,9 +1,11 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { Zap } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 
 import { PageHeading } from '@/components/PageHeading';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { useCanAdminProactive } from '@/hooks/queries/useProactiveMessages';
+import { proactiveJobListKeys, useCanAdminProactive } from '@/hooks/queries/useProactiveMessages';
 
 import { WorkspaceJobsTable } from './components/WorkspaceJobsTable';
 import ProactiveJobListPage from './ProactiveJobListPage';
@@ -17,6 +19,38 @@ export default function AiInsightJobsPage() {
   // 작성자가 정지·제거되거나 권한을 잃어 아무도 정리할 수 없던 작업을 관리자가 끄거나 지울 수 있게 한다.
   const { canAdmin } = useCanAdminProactive();
   const view = canAdmin && searchParams.get('view') === WORKSPACE_VIEW ? WORKSPACE_VIEW : 'mine';
+
+  // 한 번 연 탭의 값 집합 (WD-1401).
+  // 탭을 오갈 때마다 목록 표(수십~수백 행)를 처음부터 다시 그리면 전환이 느리다. 한 번 연 탭은 마운트를 유지하고
+  // 숨기기만 한다. 아직 안 연 탭은 지금처럼 마운트하지 않아 주소로 바로 들어온 탭의 목록만 요청한다.
+  const [visited, setVisited] = useState<Set<string>>(() => new Set());
+  // 렌더 중 파생: view 가 바뀌어 아직 집합에 없으면 추가한다(effect 없이 같은 렌더에서 반영).
+  // 권한을 모르는 첫 렌더(canAdmin=false)에는 탭 UI 가 없고 view 가 'mine' 으로 눌려 있어, 그때 기록하면
+  // ?view=workspace 로 들어온 관리자에게 안 연 내 작업 패널이 forceMount 로 남는다 — 관리자 확인 뒤에만 기록한다.
+  if (canAdmin && !visited.has(view)) {
+    setVisited(new Set(visited).add(view));
+  }
+  // 두 탭이 같은 규칙을 쓰도록 한 곳에서 만든다 — 숨김 클래스는 늘, forceMount 는 방문한 탭에만(WD-1401)
+  const keepMountedProps = (tab: string) => ({
+    className: 'data-[state=inactive]:hidden',
+    ...(visited.has(tab) ? { forceMount: true as const } : {}),
+  });
+
+  // 숨겨 둔 탭으로 돌아오면 재마운트 재조회가 없다 — 그 탭 목록이 (a) 실패로 비어 있거나 (b) staleTime 이 지났으면 그때 다시 부른다(WD-1401).
+  // 예전에는 탭 전환 재마운트가 이 재조회를 해 줬다(a: 오프라인이면 연결 대기 안내 WD-971, b: 오래된 목록 갱신).
+  // 신선한 데이터는 다시 부르지 않는다(탭 전환 성능 이득 유지). 이미 요청 중(fetchStatus !== 'idle')이면 겹쳐 부르지 않는다 —
+  // 처음 마운트 때는 자식 쿼리가 먼저 요청을 시작해 여기서 중복 요청이 나가지 않는다.
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    const key = view === WORKSPACE_VIEW ? proactiveJobListKeys.workspace : proactiveJobListKeys.mine;
+    const state = queryClient.getQueryState(key);
+    if (!state || state.fetchStatus !== 'idle') return;
+    const failedEmpty = state.status === 'error' && state.data === undefined;
+    const stale = queryClient.getQueryCache().find({ queryKey: key, exact: true })?.isStale() ?? false;
+    if (failedEmpty || stale) {
+      void queryClient.refetchQueries({ queryKey: key, exact: true, type: 'active' });
+    }
+  }, [view, queryClient]);
 
   const handleViewChange = (next: string) => {
     setSearchParams(next === WORKSPACE_VIEW ? { view: WORKSPACE_VIEW } : {});
@@ -37,10 +71,21 @@ export default function AiInsightJobsPage() {
             <TabsTrigger value="mine">내 작업</TabsTrigger>
             <TabsTrigger value={WORKSPACE_VIEW}>워크스페이스 전체</TabsTrigger>
           </TabsList>
-          <TabsContent value="mine">
-            <ProactiveJobListPage />
+          {/*
+            방문한 탭에만 forceMount 를 준다(true 리터럴 타입이라 조건부로 펼쳐 넘긴다). Radix 는 forceMount 면
+            비활성 패널에도 hidden 을 붙이지 않고 내용을 그대로 그리므로, 비활성일 때 숨기는 클래스를 직접 준다 (WD-1401).
+            display:none 이라 화면·접근성 트리·Tab 순서에서 모두 빠진다.
+          */}
+          <TabsContent
+            value="mine"
+            {...keepMountedProps('mine')}
+          >
+            <ProactiveJobListPage active={view === 'mine'} />
           </TabsContent>
-          <TabsContent value={WORKSPACE_VIEW}>
+          <TabsContent
+            value={WORKSPACE_VIEW}
+            {...keepMountedProps(WORKSPACE_VIEW)}
+          >
             <WorkspaceJobsTable />
           </TabsContent>
         </Tabs>
