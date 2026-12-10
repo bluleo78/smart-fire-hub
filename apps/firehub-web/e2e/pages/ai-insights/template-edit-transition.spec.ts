@@ -96,4 +96,104 @@ test.describe('WD-1403 — 편집·탭 전환은 클릭 처리 안에서 동기�
     await expect(jsonTab).toHaveAttribute('data-state', 'inactive');
     await expect(page.locator('.cm-editor')).toHaveCount(0);
   });
+
+  // 리뷰 후속 — 전환 중 되돌리기는 마우스뿐 아니라 키보드(화살표로 초점 이동·Enter·Space)에서도 사라지지 않아야 한다.
+  // 세 경로 모두 Radix 는 「이미 선택됨」으로 보고 onValueChange 를 부르지 않는다.
+  for (const via of ['초점 이동(화살표)', 'Enter', 'Space'] as const) {
+    test(`키보드 되돌리기 — 「JSON」 전환이 그려지기 전에 ${via} 로 「빌더」를 다시 고르면 빌더로 돌아온다`, async ({
+      authenticatedPage: page,
+    }) => {
+      await openCustomTemplate(page, 1406, '키보드 되돌리기 양식');
+      await page.getByRole('button', { name: '편집' }).click();
+      await expect(page.locator('#tpl-name')).toBeVisible();
+      const jsonTab = page.getByRole('tab', { name: 'JSON' });
+      const builderTab = page.getByRole('tab', { name: '빌더' });
+      await expect(builderTab).toHaveAttribute('data-state', 'active');
+
+      // 같은 동기 구간 — JSON 을 마우스로 고른 직후(전환 대기 중) 키보드로 빌더를 다시 고른다
+      await page.evaluate((how) => {
+        const tabs = Array.from(document.querySelectorAll<HTMLElement>('[role="tab"]'));
+        const json = tabs.find((t) => t.textContent?.trim() === 'JSON');
+        const builder = tabs.find((t) => t.textContent?.trim() === '빌더');
+        if (!json || !builder) throw new Error('탭을 찾지 못했다');
+        json.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, ctrlKey: false }));
+        if (how === '초점 이동(화살표)') builder.focus();
+        else builder.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: how === 'Enter' ? 'Enter' : ' ' }));
+      }, via);
+
+      // 되돌리기가 사라졌다면 이 대기 사이 JSON 전환이 그려져 아래 단언이 실패한다
+      await page.waitForTimeout(800);
+      await expect(builderTab).toHaveAttribute('data-state', 'active');
+      await expect(jsonTab).toHaveAttribute('data-state', 'inactive');
+      await expect(page.locator('.cm-editor')).toHaveCount(0);
+    });
+  }
+
+  test('「JSON→빌더」 전환이 그려지기를 기다리는 동안 JSON 편집기는 잠기고(입력 유실 방지), 다시 「JSON」을 고르면 풀린다', async ({
+    authenticatedPage: page,
+  }) => {
+    await openCustomTemplate(page, 1407, 'JSON 입력 잠금 양식');
+    await page.getByRole('button', { name: '편집' }).click();
+    await expect(page.locator('#tpl-name')).toBeVisible();
+    await page.getByRole('tab', { name: 'JSON' }).click();
+    await expect(page.locator('.cm-editor')).toBeVisible();
+    // 편집기가 잠긴 상태가 아닌 채로 출발한다
+    expect(await page.locator('.cm-editor').evaluate((el) => el.closest('[inert]') !== null)).toBe(false);
+
+    // 빌더로 돌아가는 전환이 아직 그려지기 전(같은 동기 구간)에는 편집기가 inert 다
+    const lockedWhilePending = await page.evaluate(async () => {
+      const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
+      const builder = tabs.find((t) => t.textContent?.trim() === '빌더');
+      builder?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, ctrlKey: false }));
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      return document.querySelector('.cm-editor')?.closest('[inert]') !== null && document.querySelector('.cm-editor') !== null;
+    });
+    expect(lockedWhilePending).toBe(true);
+    // 전환이 끝나면 빌더 탭이고 JSON 편집기는 사라진다
+    await expect(page.getByRole('tab', { name: '빌더' })).toHaveAttribute('data-state', 'active');
+    await expect(page.locator('.cm-editor')).toHaveCount(0);
+
+    // 되돌리기 — 다시 JSON 으로 간 뒤 빌더를 눌러 놓고 곧바로 「JSON」을 다시 고르면 편집기가 풀려 JSON 탭에 남는다
+    await page.getByRole('tab', { name: 'JSON' }).click();
+    await expect(page.locator('.cm-editor')).toBeVisible();
+    await page.evaluate(() => {
+      const mousedown = (el: Element | null) => el?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, ctrlKey: false }));
+      const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
+      mousedown(tabs.find((t) => t.textContent?.trim() === '빌더') ?? null);
+      mousedown(tabs.find((t) => t.textContent?.trim() === 'JSON') ?? null);
+    });
+    await page.waitForTimeout(800);
+    await expect(page.getByRole('tab', { name: 'JSON' })).toHaveAttribute('data-state', 'active');
+    await expect(page.locator('.cm-editor')).toBeVisible();
+    expect(await page.locator('.cm-editor').evaluate((el) => el.closest('[inert]') !== null)).toBe(false);
+  });
+
+  test('JSON 이 올바르지 않으면 「빌더」 탭 클릭 한 번에 오류 토스트가 한 번만 뜬다 (한 클릭이 두 번 처리되지 않는다)', async ({
+    authenticatedPage: page,
+  }) => {
+    await openCustomTemplate(page, 1408, 'JSON 오류 토스트 양식');
+    await page.getByRole('button', { name: '편집' }).click();
+    await expect(page.locator('#tpl-name')).toBeVisible();
+    await page.getByRole('tab', { name: 'JSON' }).click();
+    await expect(page.locator('.cm-editor')).toBeVisible();
+    await page.locator('.cm-content').click();
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.type('{ 깨진');
+
+    // 토스트는 잠깐 떴다 사라지므로 마지막 개수가 아니라 「동시에 떠 있던 최대 개수」를 센다 — 한 클릭 안의 mousedown·focus 가 각각 처리되면 같은 토스트가 둘 뜬다
+    await page.evaluate(() => {
+      const w = window as unknown as { __maxToasts: number };
+      w.__maxToasts = 0;
+      new MutationObserver(() => {
+        const n = Array.from(document.querySelectorAll('[data-sonner-toast]')).filter((t) => t.textContent?.includes('JSON 파싱 실패')).length;
+        w.__maxToasts = Math.max(w.__maxToasts, n);
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    await page.getByRole('tab', { name: '빌더' }).click();
+    await expect(page.getByText('JSON 파싱 실패. 유효한 JSON을 입력하세요.').first()).toBeVisible();
+    await page.waitForTimeout(500);
+    expect(await page.evaluate(() => (window as unknown as { __maxToasts: number }).__maxToasts)).toBe(1);
+    // JSON 탭에 남는다
+    await expect(page.getByRole('tab', { name: 'JSON' })).toHaveAttribute('data-state', 'active');
+  });
 });
