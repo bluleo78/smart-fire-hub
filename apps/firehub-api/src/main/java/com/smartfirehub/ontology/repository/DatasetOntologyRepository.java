@@ -14,4 +14,9 @@ public interface DatasetOntologyRepository {
 
   /** 데이터셋에 바인딩된 온톨로지 id 조회(없으면 empty). */
   Optional<Long> findOntologyIdByDataset(long datasetId);
+
+  /**
+   * 데이터셋의 온톨로지 연결을 지우고 지운 행 수를 돌려준다(WD-1329). 데이터셋을 삭제할 때 연결 행이 고아로 남아 온톨로지 삭제를 막는 일을 없애려는 것이다. 연결이 없으면 0.
+   */
+  int deleteByDataset(long datasetId);
 }

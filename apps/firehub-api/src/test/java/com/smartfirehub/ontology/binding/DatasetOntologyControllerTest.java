@@ -74,6 +74,7 @@ class DatasetOntologyControllerTest {
   void PUT_바인딩은_dataset_write로_200과_결과_본문() throws Exception {
     when(permissionService.getUserPermissions(1L)).thenReturn(Set.of("dataset:write"));
     when(ontologyRepository.existsById(1L)).thenReturn(true);
+    when(datasetRepository.lockForOntologyRebind(999124L)).thenReturn(true);
 
     mockMvc
         .perform(
@@ -94,6 +95,7 @@ class DatasetOntologyControllerTest {
   void PUT_다른_모델로_재연결하면_본문에_매핑_삭제와_이전_모델을_싣는다() throws Exception {
     when(permissionService.getUserPermissions(1L)).thenReturn(Set.of("dataset:write"));
     when(ontologyRepository.existsById(2L)).thenReturn(true);
+    when(datasetRepository.lockForOntologyRebind(999125L)).thenReturn(true);
     when(bindingRepository.findOntologyIdByDataset(999125L)).thenReturn(Optional.of(1L));
     when(mappingRepository.deleteByDatasetExceptOntology(999125L, 2L)).thenReturn(true);
     when(ontologyRepository.findById(1L))
@@ -116,6 +118,8 @@ class DatasetOntologyControllerTest {
   void PUT_바인딩은_존재하지않는_온톨로지면_400() throws Exception {
     when(permissionService.getUserPermissions(1L)).thenReturn(Set.of("dataset:write"));
     when(ontologyRepository.existsById(999L)).thenReturn(false);
+    // WD-1329: 데이터셋 존재 확인이 먼저라 데이터셋은 있는 것으로 둔다(없으면 404).
+    when(datasetRepository.lockForOntologyRebind(999124L)).thenReturn(true);
 
     mockMvc
         .perform(

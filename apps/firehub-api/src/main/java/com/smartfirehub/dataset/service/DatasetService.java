@@ -42,7 +42,9 @@ import com.smartfirehub.global.exception.CodedApiException;
 import com.smartfirehub.global.exception.EditConflictException;
 import com.smartfirehub.global.platformdb.PlatformDbErrors;
 import com.smartfirehub.global.tenant.TenantContext;
+import com.smartfirehub.mapping.repository.MappingRepository;
 import com.smartfirehub.mapping.service.MappingReferenceService;
+import com.smartfirehub.ontology.repository.DatasetOntologyRepository;
 import com.smartfirehub.pipeline.repository.TriggerRepository;
 import com.smartfirehub.pipeline.service.PipelineDataSchema;
 import com.smartfirehub.pipeline.service.PipelineService;
@@ -194,6 +196,9 @@ public class DatasetService {
   private final MappingReferenceService mappingReferenceService;
   // WD-221: 삭제되는 데이터셋을 데이터 변경 트리거의 감시 목록·스냅숏에서 빼고, 감시 대상이 모두 사라진 트리거는 끈다.
   private final TriggerRepository triggerRepository;
+  // WD-1329: 데이터셋 삭제가 온톨로지 연결(dataset_ontology)·매핑(dataset_mapping) 행을 같은 트랜잭션에서 함께 지운다.
+  private final DatasetOntologyRepository datasetOntologyRepository;
+  private final MappingRepository mappingRepository;
 
   /** 테넌트 방언(PG/Tibero)별 SQL 파서·데이터 스키마 — 사용처 SQL 대조에 쓴다(WD-206). */
   private final PipelineDataSchema pipelineDataSchema;
@@ -964,6 +969,12 @@ public class DatasetService {
     // 데이터 변경 트리거는 FK 가 아니라 config.datasetIds(JSONB)로 감시하므로 삭제가 전파되지 않는다(WD-221). 남겨 두면 폴러가 매
     // 주기 「행 수 0 ≠ 직전값」으로 보고 삭제된 데이터셋으로 파이프라인을 계속 실행했다 — 같은 트랜잭션에서 감시 목록·스냅숏에서 뺀다.
     triggerRepository.removeWatchedDataset(id);
+    // WD-1329: 온톨로지 연결·매핑 행은 dataset_id 를 FK 없이 저장해(감사 테이블 패턴) 데이터셋 삭제로 사라지지 않는다. 온톨로지
+    // 사용 개수(datasetCount)와 삭제 가능 여부 판정이 이 두 표를 세므로, 남겨 두면 데이터셋이 없는데도 개수가 안 줄고 온톨로지를 영영
+    // 지울 수 없다 — triggerRepository 와 같이 같은 트랜잭션에서 정리한다(롤백되면 함께 되돌아간다). 단건·일괄(임시 데이터셋) 삭제가
+    // 모두 이 본문을 지나므로 한 곳이면 된다.
+    datasetOntologyRepository.deleteByDataset(id);
+    mappingRepository.deleteByDataset(id);
 
     // 데이터셋 삭제 감사 로그 (#60/#92)
     var auth =

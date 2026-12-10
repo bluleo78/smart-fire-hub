@@ -59,6 +59,8 @@ class MappingServiceTest {
     // 기본 fixture: DS는 온톨로지 1에 바인딩, 온톨로지는 Incident/Building + OCCURRED_AT.
     // 속성은 dataType 축(number/date/text/미지정)별로 하나씩 두어 타입 conformance 검증을 커버한다.
     when(bindingRepository.findOntologyIdByDataset(DS)).thenReturn(Optional.of(1L));
+    // WD-1329: 기본 fixture 의 데이터셋은 존재한다 — 공유 잠금이 행을 잡는다(false 면 404).
+    when(datasetRepository.lockForShare(DS)).thenReturn(true);
     // activate()가 상태 가드에서 조회하는 값 — 기본 fixture는 운영 중(active)으로 둔다.
     when(ontologyRepository.findStatusById(1L)).thenReturn("active");
     when(ontologyRepository.findById(1L))
@@ -187,6 +189,16 @@ class MappingServiceTest {
     order.verify(ontologyRepository).lockForShare(1L);
     order.verify(datasetRepository).lockForShare(DS);
     order.verify(columnRepository).findByDatasetId(DS);
+  }
+
+  // WD-1329: 잠금이 대기하는 사이 데이터셋이 삭제·커밋되면 잠금이 0행이다 — 「바인딩되지 않음」 400 이 아니라 404 로 끝난다.
+  @Test
+  void save_잠금_뒤_데이터셋이_없으면_404() {
+    when(datasetRepository.lockForShare(DS)).thenReturn(false);
+    assertThatThrownBy(() -> service.save(DS, validSpec(), 42L))
+        .isInstanceOf(com.smartfirehub.dataset.exception.DatasetNotFoundException.class);
+    verify(mappingRepository, never())
+        .upsert(anyLong(), anyLong(), anyString(), anyString(), any());
   }
 
   @Test

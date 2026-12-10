@@ -46,4 +46,10 @@ public class MyBatisDatasetOntologyRepository implements DatasetOntologyReposito
   public Optional<Long> findOntologyIdByDataset(long datasetId) {
     return Optional.ofNullable(mapper.selectOntologyIdByDataset(datasetId));
   }
+
+  /** 데이터셋의 연결 행을 지운다(WD-1329) — jOOQ 구현과 같은 의미, 지운 행 수. */
+  @Override
+  public int deleteByDataset(long datasetId) {
+    return mapper.deleteByDataset(datasetId);
+  }
 }

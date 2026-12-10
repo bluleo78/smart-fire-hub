@@ -37,4 +37,9 @@
     SELECT dn.ontology_id FROM dataset_ontology dn WHERE dn.dataset_id = #{datasetId}
   </select>
 
+  <!-- WD-1329: 데이터셋 삭제 시 연결 정리. tenant 술어 없음 — RLS 가 거른다. -->
+  <delete id="deleteByDataset">
+    DELETE FROM dataset_ontology WHERE dataset_id = #{datasetId}
+  </delete>
+
 </mapper>

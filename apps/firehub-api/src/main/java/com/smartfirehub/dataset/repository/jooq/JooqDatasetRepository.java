@@ -485,15 +485,15 @@ public class JooqDatasetRepository implements DatasetRepository {
   // NO KEY UPDATE 인 이유: 매핑 저장의 SHARE 와는 충돌해 줄 서고, 키를 바꾸지 않으므로 FK 참조 삽입·데이터 쓰기(KEY SHARE)는 막지 않는다.
   // 잠금 순서: 데이터셋 행 → 매핑 행(온톨로지 행은 잡지 않는다) — 온톨로지 행 → 데이터셋 행 → 매핑 행 규약의 부분 순서다.
   @Override
-  public void lockForOntologyRebind(Long id) {
-    dsl.select(DS_ID).from(DATASET).where(DS_ID.eq(id)).forNoKeyUpdate().fetch();
+  public boolean lockForOntologyRebind(Long id) {
+    return !dsl.select(DS_ID).from(DATASET).where(DS_ID.eq(id)).forNoKeyUpdate().fetch().isEmpty();
   }
 
   // WD-186: 매핑 저장·활성화가 필드 목록을 읽기 전에 잡는 공유 잠금 — 진행 중인 필드 변경(lockForColumnChange)이 끝난 뒤의 필드
   // 목록으로 검증하게 한다. 매핑 저장끼리는 서로 막지 않는다(SHARE 는 서로 호환).
   @Override
-  public void lockForShare(Long id) {
-    dsl.select(DS_ID).from(DATASET).where(DS_ID.eq(id)).forShare().fetch();
+  public boolean lockForShare(Long id) {
+    return !dsl.select(DS_ID).from(DATASET).where(DS_ID.eq(id)).forShare().fetch().isEmpty();
   }
 
   // WD-583: 데이터셋 삭제의 배타 잠금. findById 와 같은 DATASET 테이블 참조를 쓴다.

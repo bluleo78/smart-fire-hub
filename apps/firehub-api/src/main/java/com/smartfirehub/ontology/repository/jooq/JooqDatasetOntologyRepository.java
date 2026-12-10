@@ -76,4 +76,10 @@ public class JooqDatasetOntologyRepository implements DatasetOntologyRepository 
         .where(DO_DATASET_ID.eq(datasetId))
         .fetchOptional(r -> r.get(DO_ONTOLOGY_ID));
   }
+
+  // WD-1329: 데이터셋 삭제 시 연결 행을 정리한다(고아 연결이 온톨로지 삭제를 막지 않게). 테넌트는 RLS 가 거른다. 지운 행 수.
+  @Override
+  public int deleteByDataset(long datasetId) {
+    return dsl.deleteFrom(DATASET_ONTOLOGY).where(DO_DATASET_ID.eq(datasetId)).execute();
+  }
 }

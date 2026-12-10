@@ -102,15 +102,23 @@ public interface DatasetRepository {
    * 옛 모델로 검증한 매핑이 재연결 뒤에 저장돼 고아 매핑이 다시 생긴다. NO KEY UPDATE 인 이유: 매핑 저장의 SHARE 와는 충돌해 줄 서고, 키를 바꾸지
    * 않으므로 이 행을 FK 로 참조하는 삽입·데이터 쓰기(KEY SHARE)는 막지 않는다. 잠금 순서: 데이터셋 행 → 매핑 행(온톨로지 행은 잡지 않는다) — 온톨로지 행
    * → 데이터셋 행 → 매핑 행 규약의 부분 순서다.
+   *
+   * <p>WD-1329: 잠금이 대기하는 사이 데이터셋이 삭제·커밋되면 잡히는 행이 0건이다 — 호출자가 이를 알아 연결을 만들지 않도록 잡은 행이 있는지 돌려준다.
+   *
+   * @return 잠근 행이 있으면 true, 없는(삭제됐거나 없는 id) 데이터셋이면 false
    */
-  void lockForOntologyRebind(Long id);
+  boolean lockForOntologyRebind(Long id);
 
   /**
    * WD-186: 매핑 저장·활성화가 필드 목록을 읽기 전에 잡는 공유 잠금 — 진행 중인 필드 변경(lockForColumnChange)이 끝난 뒤의 필드 목록으로 검증하게
    * 한다. 매핑 저장끼리는 서로 막지 않는다(SHARE 는 서로 호환). 데이터 테이블 쓰기는 이 잠금이 아니라 {@link #lockForDataWrite} 를
    * 쓴다(WD-666 — SHARE 는 정보 수정의 UPDATE 와 충돌한다).
+   *
+   * <p>WD-1329: 잠금이 대기하는 사이 데이터셋이 삭제·커밋되면 잡히는 행이 0건이다 — 호출자가 이를 알아 404 로 끝내도록 잡은 행이 있는지 돌려준다.
+   *
+   * @return 잠근 행이 있으면 true, 없는(삭제됐거나 없는 id) 데이터셋이면 false
    */
-  void lockForShare(Long id);
+  boolean lockForShare(Long id);
 
   /**
    * WD-666: 데이터 테이블 쓰기(행 추가·수정·삭제, 가져오기, 파이프라인 적재·맞바꿈, 사용자 SQL DML)의 첫 문장 — 데이터셋 행을 {@code FOR KEY

@@ -29,6 +29,9 @@ public interface MappingMapper {
   /** 데이터셋 매핑을 행 잠금(FOR UPDATE)과 함께 읽는다 — 없으면 null. */
   StoredMapping selectByDatasetForUpdate(@Param("datasetId") long datasetId);
 
+  /** 데이터셋의 매핑을 온톨로지와 무관하게 모두 지우고 지운 행 수를 돌려준다(WD-1329). */
+  int deleteByDataset(@Param("datasetId") long datasetId);
+
   /** keep 이 아닌 온톨로지의 매핑을 지우고 지운 행 수를 돌려준다. */
   int deleteByDatasetExceptOntology(
       @Param("datasetId") long datasetId, @Param("keepOntologyId") long keepOntologyId);

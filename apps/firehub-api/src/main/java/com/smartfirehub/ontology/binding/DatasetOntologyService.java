@@ -1,5 +1,6 @@
 package com.smartfirehub.ontology.binding;
 
+import com.smartfirehub.dataset.exception.DatasetNotFoundException;
 import com.smartfirehub.dataset.repository.DatasetRepository;
 import com.smartfirehub.mapping.repository.MappingRepository;
 import com.smartfirehub.ontology.dto.BindOntologyResponse;
@@ -11,11 +12,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 // 데이터셋↔온톨로지 바인딩 서비스 — 온톨로지 존재 검증 후 바인딩.
-// 주의: datasetId의 실존 여부는 의도적으로 검증하지 않는다. dataset_ontology.dataset_id는
-// 감사 테이블 패턴을 따라 FK 없이 저장되며(@RequirePermission("dataset:write")은 호출자의 권한
-// 코드 보유 여부만 검사할 뿐 경로의 datasetId가 실제로 존재하는지는 확인하지 않는다), 존재하지 않는
-// datasetId로 바인딩해도 orphan 레코드가 생길 뿐이다 — slice-0 시점에는 이를 읽는 consumer가 없어
-// 무해하다. 따라서 여기선 ontologyId의 유효성만 확인해 잘못된 ontologyId를 400으로 차단한다.
+// 주의: dataset_ontology.dataset_id 는 FK 가 없다(감사 테이블 패턴). 데이터셋 삭제가 연결·매핑 행을 같은 트랜잭션에서 지우고,
+// bind 는 데이터셋 행을 잠근 뒤 실존을 확인해 없으면 404 로 끝내 고아 행을 만들지 않는다. ontologyId 가 잘못되면 400 이다.
 @Service
 @RequiredArgsConstructor
 public class DatasetOntologyService {
@@ -41,6 +39,12 @@ public class DatasetOntologyService {
   // 잡지 않는다(스키마를 읽지 않음) — 데이터셋 행 → 매핑 행은 규약의 부분 순서라 교착이 없다.
   @Transactional
   public BindOntologyResponse bind(long datasetId, long ontologyId, Long userId) {
+    // WD-1329: 데이터셋 존재 확인(잠금)을 온톨로지 검사보다 먼저 한다 — 없는/삭제된 데이터셋이 온톨로지 검사의 400 에 가려지지 않게 404 로
+    // 끝낸다. bind 는 온톨로지 행 잠금을 잡지 않으므로 순서를 바꿔도 잠금 순서(데이터셋 → 매핑)는 그대로다. 잠금 뒤 0행 = 기다리는 사이
+    // 삭제·커밋됐다 — 그대로 진행하면 dataset_id 에 FK 가 없는 dataset_ontology 에 고아 연결이 생긴다.
+    if (!datasetRepository.lockForOntologyRebind(datasetId)) {
+      throw new DatasetNotFoundException();
+    }
     if (!ontologyRepository.existsById(ontologyId)) {
       throw new IllegalArgumentException("존재하지 않는 온톨로지입니다: " + ontologyId);
     }
@@ -51,7 +55,6 @@ public class DatasetOntologyService {
     if ("archived".equals(status)) {
       throw new IllegalArgumentException("은퇴한 온톨로지에는 데이터셋을 연결할 수 없습니다. 복귀시키거나 다른 온톨로지를 선택하세요.");
     }
-    datasetRepository.lockForOntologyRebind(datasetId);
     Long previousOntologyId = bindingRepository.findOntologyIdByDataset(datasetId).orElse(null);
     bindingRepository.bind(datasetId, ontologyId, userId);
     // 매핑의 모델이 새 연결과 다르면 지운다 — 같은 모델 재연결·첫 연결은 지울 행이 없어 그대로 남는다.

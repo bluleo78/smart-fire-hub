@@ -524,7 +524,8 @@ class OntologyElementMappingRefTest extends OntologyElementTestSupport {
   void 데이터셋이_지워진_고아_매핑은_삭제를_막지_않는다() {
     long ds = dataset("지워진표");
     mapping(ds, ontologyId, sensorBuildingSpec(), "active");
-    // 데이터셋 삭제는 dataset_mapping 을 지우지 않는다 — 사용자가 손댈 수 없는 매핑이 남는다.
+    // WD-1329 이전에 남은 레거시 고아 — 지금의 데이터셋 삭제는 매핑을 함께 지우지만, 예전 삭제가 남긴 행(사용자가 손댈 수 없는 매핑)을
+    // raw DELETE 로 재현해 겹방어(findLiveByOntology 조인)를 확인한다.
     inTenantFixture(
         () ->
             dsl.deleteFrom(table(name("dataset")))
