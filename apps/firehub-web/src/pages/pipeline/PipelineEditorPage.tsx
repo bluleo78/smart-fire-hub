@@ -375,10 +375,15 @@ export default function PipelineEditorPage() {
   const setStepNameInput = useCallback((el: HTMLInputElement | null) => {
     stepNameInputRef.current = el;
   }, []);
+  // 이번 추가가 캔버스의 키보드 「스텝 삽입」이라 초점을 캔버스(새 노드)가 맡는가(WD-1374) — 이 경우 아래 이름 입력 초점 효과는
+  // 초점을 건드리지 않는다. 효과가 돌 때의 activeElement 를 보고 가르면(초점이 새 노드에 있나) 패널이 따라잡기 전에
+  // 사용자가 Tab·방향키로 초점을 옮긴 경우 판정이 거짓이 되어 이름 입력이 다시 초점을 뺏으므로, 추가가 어떻게 시작됐는지로 가른다.
+  const canvasKeepsFocusRef = useRef(false);
   const editorDispatch = useCallback(
     (action: EditorAction) => {
       if (action.type === 'ADD_STEP' || action.type === 'ADD_STEP_AFTER' || action.type === 'INSERT_STEP_BETWEEN') {
         pendingNameFocusRef.current = new Set(committedStepsRef.current.map((s) => s.tempId));
+        canvasKeepsFocusRef.current = action.type === 'INSERT_STEP_BETWEEN' && action.payload.fromKeyboard === true;
         setAddRequestSeq((n) => n + 1);
       }
       dispatch(action);
@@ -416,15 +421,15 @@ export default function PipelineEditorPage() {
     if (panelPending) return;
     // 추가가 반영됐든 무시됐든 한 번만 쓴다 — 남겨 두면 나중 선택 변경이 포커스를 뺏는다
     pendingNameFocusRef.current = null;
+    // 표지도 한 번만 쓴다(같은 이유 — 남기면 다음 추가·선택이 영향을 받는다)
+    const canvasKeepsFocus = canvasKeepsFocusRef.current;
+    canvasKeepsFocusRef.current = false;
     const selected = state.selectedStepId;
-    if (selected && !knownBeforeAdd.has(selected)) {
-      // 키보드 「스텝 삽입」은 캔버스가 새 노드로 초점을 옮기는데(WD-1034), 지연 패널(WD-1292)이 늦게 따라잡으면
-      // 이 효과가 그 뒤에 이름 입력으로 초점을 뺏었다(WD-1374). 초점이 이미 새 스텝 노드에 있으면 그대로 둔다.
-      // 옛 노드(다음 스텝 추가 버튼)·툴바·마우스 경로는 data-id 가 새 스텝과 달라 지금처럼 이름 입력으로 간다.
-      const focusedNodeId = document.activeElement?.closest('.react-flow__node')?.getAttribute('data-id');
-      if (focusedNodeId !== selected) {
-        stepNameInputRef.current?.focus();
-      }
+    // 키보드 「스텝 삽입」은 캔버스가 새 노드로 초점을 옮기는데(WD-1034), 지연 패널(WD-1292)이 늦게 따라잡으면
+    // 이 효과가 그 뒤에 이름 입력으로 초점을 뺏었다(WD-1374). 그 삽입에서는 초점을 캔버스에 맡긴다 —
+    // 패널이 따라잡기 전에 사용자가 초점을 옮겼어도 뺏지 않는다. 툴바·「다음 스텝 추가」·마우스 「+」 경로는 지금처럼 이름 입력으로 간다.
+    if (selected && !knownBeforeAdd.has(selected) && !canvasKeepsFocus) {
+      stepNameInputRef.current?.focus();
     }
   }, [addRequestSeq, panelPending, state.selectedStepId]);
 

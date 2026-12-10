@@ -288,7 +288,15 @@ export function PipelineCanvas({
       if (isKeyboardActivation(detail)) {
         pendingInsertRef.current = { beforeSteps: state.steps, targetId };
       }
-      dispatch({ type: 'INSERT_STEP_BETWEEN', payload: { sourceTempId: sourceId, targetTempId: targetId } });
+      dispatch({
+        type: 'INSERT_STEP_BETWEEN',
+        payload: {
+          sourceTempId: sourceId,
+          targetTempId: targetId,
+          // 위 예약과 같은 판정 — 페이지의 이름 입력 초점 효과가 이 삽입에서는 캔버스의 노드 초점을 뺏지 않게 알린다(WD-1374)
+          ...(isKeyboardActivation(detail) ? { fromKeyboard: true } : {}),
+        },
+      });
     },
     [dispatch, state.steps],
   );

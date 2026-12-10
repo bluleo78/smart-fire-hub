@@ -95,7 +95,12 @@ export type EditorAction =
   | { type: 'ADD_EDGE'; payload: { sourceTempId: string; targetTempId: string } }
   | { type: 'REMOVE_EDGE'; payload: { sourceTempId: string; targetTempId: string } }
   | { type: 'ADD_STEP_AFTER'; payload: { sourceTempId: string } }
-  | { type: 'INSERT_STEP_BETWEEN'; payload: { sourceTempId: string; targetTempId: string } }
+  | {
+      type: 'INSERT_STEP_BETWEEN';
+      // fromKeyboard — 키보드로 「스텝 삽입」을 눌렀을 때만 true(WD-1374). 리듀서는 보지 않고, 편집기 페이지가
+      // 이 삽입에서는 캔버스가 새 노드로 초점을 옮기므로 이름 입력 초점을 건너뛰게 하는 표지다
+      payload: { sourceTempId: string; targetTempId: string; fromKeyboard?: boolean };
+    }
   | { type: 'UPDATE_NODE_POSITION'; payload: { tempId: string; position: { x: number; y: number } } }
   | { type: 'AUTO_LAYOUT' }
   | { type: 'LOAD_FROM_API'; payload: PipelineDetailResponse }
