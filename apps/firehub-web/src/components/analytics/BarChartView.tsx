@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useContext, useMemo } from 'react';
 import {
   Bar,
   BarChart,
@@ -12,7 +12,7 @@ import {
 
 import type { ChartConfig } from '../../types/analytics';
 import { limitBarRows } from './chart-derived-data';
-import { HIDDEN_CHART_ROOT_PROPS } from './chart-figure-context';
+import { ChartFigureContext, HIDDEN_CHART_ROOT_PROPS } from './chart-figure-context';
 import {
   BAR_CHART_MAX_BARS,
   BAR_CURSOR_STYLE,
@@ -35,14 +35,22 @@ export function BarChartView({ config, data, height }: BarChartViewProps) {
   const palette = colors?.length ? colors : CHART_SERIES_COLORS;
   // 애니메이션 여부는 원래 행 수 기준 — 잘라 그려도 큰 결과는 애니메이션을 켜지 않는다(WD-1072).
   const animate = chartAnimationActive(data.length);
+  // WD-1385: 표로 보기에서는 막대가 화면에 없고 표 캡션(「전체 N행 중 처음 100행」)이 잘림을 알리므로 안내를 숨기고,
+  // 표 아래 빈칸이 남지 않게 고정 높이도 주지 않는다. 캡션이 잘림을 대신하는 것은 표 상한(chart-a11y.ts
+  // CHART_SR_TABLE_ROW_LIMIT)이 BAR_CHART_MAX_BARS 와 같은 100이기 때문이다 — 둘 중 하나를 바꾸면 이 숨김도 다시 본다.
+  const { tableMode } = useContext(ChartFigureContext);
   // WD-1285: 막대 수백~천 개를 SVG 로 그리면 UI 가 멈추므로 결과 순서대로 앞 BAR_CHART_MAX_BARS 개만 그린다.
   // 잘렸을 때 slice 가 매 렌더 새 배열을 만들어 recharts 가 다시 계산하지 않도록 data 가 같으면 결과를 재사용한다.
   const { rows, total, truncated } = useMemo(() => limitBarRows(data), [data]);
 
   return (
     // 세로 flex 루트 — 안내 줄은 흐름 안 행이고 그림 영역이 남은 높이를 차지한다(PieChartView 와 같은 구조).
-    <div className="flex w-full flex-col" style={{ height: height ?? '100%' }}>
-      {truncated && (
+    <div
+      className="flex w-full flex-col"
+      data-testid="bar-chart-root"
+      style={tableMode ? undefined : { height: height ?? '100%' }}
+    >
+      {truncated && !tableMode && (
         // 잘렸다는 안내 — 그림 밖에 두어 스크린리더가 읽는다. 정적 안내라 role=alert 는 붙이지 않고 포인터는 통과시킨다.
         <p
           className="pointer-events-none mb-2 shrink-0 truncate text-xs text-muted-foreground"
