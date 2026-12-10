@@ -1,5 +1,5 @@
 import { Lock, Trash2,X } from 'lucide-react';
-import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react';
 
 const ApiCallStepConfig = lazy(() => import('./ApiCallStepConfig'));
 const AiClassifyStepConfig = lazy(() => import('./AiClassifyStepConfig'));
@@ -44,10 +44,13 @@ import { isUnnamedStep, stepDisplayName } from '../utils/step-display-name';
 import { collectAncestorTempIds, collectDescendantTempIds } from '../utils/step-graph';
 import DatasetCombobox from './DatasetCombobox';
 import { IncrementalProcessingSection } from './IncrementalProcessingSection';
+import { preloadScriptEditor } from './script-editor-loader';
 // 타입만 가져온다 — 편집기 청크는 아래 lazy 로 계속 지연 로드된다
 import type { ScriptEditorHandle } from './ScriptEditor';
+import { areStepConfigPanelPropsEqual } from './step-config-panel-props';
 
-const ScriptEditor = lazy(() => import('./ScriptEditor'));
+// 같은 import 를 미리 받기에도 쓴다 — 첫 스텝 선택 때 편집기 청크를 기다리지 않게 한다(WD-1292)
+const ScriptEditor = lazy(preloadScriptEditor);
 
 /**
  * 스텝의 출력 데이터셋 id — 자동 생성 스텝은 임시 데이터셋(autoOutputDatasetId)을 보여 준다
@@ -79,8 +82,13 @@ interface PipelineInfo {
   updatedAt?: string | null;
 }
 
-interface StepConfigPanelProps {
+export interface StepConfigPanelProps {
   state: PipelineEditorState;
+  /**
+   * 선택된 스텝 id (WD-1292). 패널은 `state.selectedStepId` 대신 이 값으로 선택 스텝을 찾는다 —
+   * 페이지가 지연값을 넘기면 캔버스 강조와 패널 갱신을 다른 렌더로 나눌 수 있고, memo 비교도 state 쪽 id 를 무시한다.
+   */
+  selectedStepId: string | null;
   dispatch: React.Dispatch<EditorAction>;
   readOnly: boolean;
   datasets: DatasetOption[];
@@ -106,8 +114,9 @@ interface StepConfigPanelProps {
 /** 캔버스 스텝 노드의 선택자 — 닫기·삭제 뒤 초점 대상(WD-1044, WD-1051). tempId 에 따옴표 등이 있어도 깨지지 않게 escape 한다 */
 const nodeSelector = (tempId: string) => `.react-flow__node[data-id="${CSS.escape(tempId)}"]`;
 
-export default function StepConfigPanel({
+function StepConfigPanelInner({
   state,
+  selectedStepId,
   dispatch,
   readOnly,
   datasets,
@@ -117,8 +126,8 @@ export default function StepConfigPanel({
   serverSteps,
   nameInputRef,
 }: StepConfigPanelProps) {
-  const step = state.selectedStepId
-    ? state.steps.find((s) => s.tempId === state.selectedStepId) ?? null
+  const step = selectedStepId
+    ? state.steps.find((s) => s.tempId === selectedStepId) ?? null
     : null;
   const stepIndex = step ? state.steps.findIndex((s) => s.tempId === step.tempId) : -1;
   const stepNumber = stepIndex + 1;
@@ -1030,3 +1039,6 @@ export default function StepConfigPanel({
     </div>
   );
 }
+
+/** state 에서 selectedStepId 만 바뀐 렌더는 건너뛴다 — 비교 규칙은 areStepConfigPanelPropsEqual (WD-1292) */
+export default memo(StepConfigPanelInner, areStepConfigPanelPropsEqual);

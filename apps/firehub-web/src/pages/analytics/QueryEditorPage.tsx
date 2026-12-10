@@ -374,6 +374,8 @@ interface SaveDialogProps {
   error?: string | null;
   /** 이름 중복 409(WD-824)의 서버 문구 — 이름 칸 아래에 보인다 */
   nameError?: string | null;
+  /** 저장 오류가 새로 생길 때마다 올라가는 번호 — alert 노드의 key 로 써서 같은 문구여도 스크린리더가 다시 읽게 한다(WD-1370) */
+  errorSeq?: number;
 }
 
 function SaveDialog({
@@ -393,6 +395,7 @@ function SaveDialog({
   isEdit,
   error,
   nameError,
+  errorSeq,
 }: SaveDialogProps) {
   // 버튼을 끄는 규칙과 안내를 보이는 규칙이 어긋나지 않게 한 값으로 쓴다(WD-828).
   const nameMissing = !hasVisibleText(name);
@@ -413,8 +416,10 @@ function SaveDialog({
           </DialogDescription>
         </DialogHeader>
         {/* 저장 실패 오류 메시지 인라인 표시 — 사용자가 다이얼로그 내에서 원인을 즉시 인지하도록 (이슈 #195) */}
+        {/* WD-1370: 다이얼로그 안에서 포커스 이동 없이 새로 붙는 오류라 role="alert" 로 스크린리더가 즉시 읽게 한다.
+            이름 칸 오류는 FormField 가 이미 alert 이므로 여기서는 저장 오류 한 줄만 alert 로 둔다 */}
         {error && (
-          <p className="text-sm text-destructive -mt-2">{error}</p>
+          <p key={errorSeq} role="alert" className="text-sm text-destructive -mt-2">{error}</p>
         )}
         <div className="space-y-4 py-2">
           {/* WD-828: 이름이 비면 만들기·저장 버튼이 꺼지는데 이유가 안 보였다. FormField 가 안내(hint)를 칸 아래에 보이고
@@ -550,6 +555,8 @@ export default function QueryEditorPage() {
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   // 저장 다이얼로그 내 인라인 오류 메시지 상태 (이슈 #195)
   const [saveError, setSaveError] = useState<string | null>(null);
+  // 저장 오류가 새로 생길 때마다 올린다 — 같은 문구가 되풀이돼도 alert 노드를 새로 만들어 다시 읽히게 한다(WD-1370)
+  const [saveErrorSeq, setSaveErrorSeq] = useState(0);
   // 이름 중복 409(WD-824)의 서버 문구 — 이름 칸 아래에 보이고 이름을 고치면 사라진다. saveError(창 위 한 줄)와 따로 둔다
   const [nameError, setNameError] = useState<string | null>(null);
   const [saveForm, setSaveForm] = useState({
@@ -775,7 +782,11 @@ export default function QueryEditorPage() {
 
     // 클라이언트 측 SQL 빈값 검증 — 서버 400 이전에 인라인 오류를 표시하여 UX 개선 (이슈 #195)
     if (!hasVisibleText(sql)) {
+      // WD-1370: 앞선 이름 중복 오류가 남아 있으면 alert 이 둘이 되므로 함께 지운다.
+      // 트레이드오프: 이름이 여전히 중복이면 SQL 을 채워 다시 저장할 때 같은 409 이름 오류가 이름 칸에 다시 뜬다(한 번 더 왕복) — 동시에 alert 두 개를 읽히는 것보다 낫다고 본다
+      setNameError(null);
       setSaveError('SQL을 입력해야 저장할 수 있습니다.');
+      setSaveErrorSeq((n) => n + 1);
       return;
     }
 
@@ -833,9 +844,12 @@ export default function QueryEditorPage() {
         return;
       }
       // API 오류 발생 시 다이얼로그 내에 인라인으로 오류 메시지를 표시한다 (이슈 #195)
-      // toast만으로는 다이얼로그 내 사용자가 오류를 인지하기 어려우므로 saveError도 함께 설정
+      // toast만으로는 다이얼로그 내 사용자가 오류를 인지하기 어려우므로 saveError 로 표시한다.
+      // WD-1370: 인라인 role=alert 가 이미 읽히므로 같은 문구의 토스트는 띄우지 않는다(스크린리더가 두 번 읽지 않게)
       setSaveError(extractApiError(error, '쿼리 저장에 실패했습니다.'));
-      handleApiError(error, '쿼리 저장에 실패했습니다.');
+      setSaveErrorSeq((n) => n + 1);
+      // 충돌 안내 창이 열린 채(덮어쓰기 재시도 실패)면 저장 창은 aria-hidden 이라 인라인 alert 가 안 읽힌다 — 이때만 토스트로도 알린다
+      if (force || editConflict) handleApiError(error, '쿼리 저장에 실패했습니다.');
     } finally {
       savingRef.current = false;
     }
@@ -1268,6 +1282,7 @@ export default function QueryEditorPage() {
         isSaving={isSaving}
         isEdit={!isNew}
         error={saveError}
+        errorSeq={saveErrorSeq}
         nameError={nameError}
       />
 
