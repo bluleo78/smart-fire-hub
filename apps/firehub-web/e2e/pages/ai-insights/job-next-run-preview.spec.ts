@@ -64,4 +64,17 @@ test.describe('스마트 작업 — 다음 실행 서버 미리보기 (WD-391)',
     await expect(page.getByText(/다음 실행을 계산할 수 없습니다: 유효하지 않은 cron 표현식입니다/)).toBeVisible();
     await expect(page.getByText(/다음 실행:/)).toHaveCount(0);
   });
+
+  test('다음 실행 배너 — 아이콘은 이모지가 아니라 svg 아이콘이다 (WD-1363)', async ({ authenticatedPage: page }) => {
+    await mockCronPreview(page, JOB_CRON_PREVIEW_PATH, ['2026-01-02T00:00:00Z']);
+    await page.goto('/ai-insights/jobs/new');
+
+    // 다른 InlineBanner 처럼 아이콘 슬롯은 lucide(svg) 여야 하고, 글자 이모지(📅)가 남아 있으면 안 된다
+    const banner = page.getByRole('status').filter({ hasText: /다음 실행:/ });
+    await expect(banner).toBeVisible();
+    // 아무 svg 가 아니라 의도한 일정 아이콘(CalendarClock) 하나인지 고정한다
+    await expect(banner.locator('svg')).toHaveCount(1);
+    await expect(banner.locator('svg')).toHaveClass(/lucide-calendar-clock/);
+    await expect(banner).not.toContainText('📅');
+  });
 });
