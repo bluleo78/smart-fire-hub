@@ -53,8 +53,9 @@ async function openChartDashboard(
   page: Page,
   chartType: 'WATERFALL' | 'FUNNEL',
   rows: { name: string; value: number | string }[],
+  widgetHeight = 4,
 ) {
-  const widget = createWidget({ id: 1, chartId: 1, chartName: '많은 단계', chartType, width: 6, height: 4 });
+  const widget = createWidget({ id: 1, chartId: 1, chartName: '많은 단계', chartType, width: 6, height: widgetHeight });
   const chart = createChart({ id: 1, name: '많은 단계', chartType, config: { xAxis: 'name', yAxis: ['value'] } });
   await mockApi(page, 'GET', '/api/v1/analytics/dashboards/1', createDashboard({ id: 1, widgets: [widget] }));
   await mockApi(page, 'GET', '/api/v1/analytics/charts/1/data', {
@@ -79,16 +80,35 @@ async function expectInsideCard(page: Page, notice: Locator) {
   expect(figureBox.y + figureBox.height).toBeLessThanOrEqual(cardBox.y + cardBox.height + 1);
 }
 
+/**
+ * 「표로 보기」 상태에서 차트 뷰 루트(testId)에 고정 height 인라인 스타일이 없고,
+ * figure 가 표 영역보다 크게 부풀지 않는지(표 아래 빈칸 없음) 본다 — WD-1328 리뷰 후속(BarChartView 의 WD-1385 와 같은 기준)
+ */
+async function expectTableWithoutGap(page: Page, rootTestId: string) {
+  const fig = page.getByTestId('chart-figure');
+  const region = fig.getByRole('region');
+  await expect(region).toBeVisible();
+  expect((await fig.getByTestId(rootTestId).getAttribute('style')) ?? '').not.toContain('height');
+  const figBox = (await fig.boundingBox())!;
+  const regionBox = (await region.boundingBox())!;
+  // +2px 는 서브픽셀 반올림만 흡수한다
+  expect(figBox.height).toBeLessThanOrEqual(regionBox.height + 2);
+}
+
 test.describe('워터폴 앞 100개 자르기 (WD-1328)', () => {
   test('1,000행 워터폴은 막대 100개만 그리고 안내를 보인다', async ({ authenticatedPage: page }) => {
     await renderBuilderChart(page, '폭포 차트', makeRows(1000));
     await expect(positiveBars(page)).toHaveCount(100);
     await expect(page.getByTestId('waterfall-truncation-notice')).toHaveText('단계 1,000개 중 앞 100개만 표시');
     // 첫·마지막 막대가 앞 100행의 처음(n0)·끝(n99)인지 툴팁 라벨로 확인한다
+    // n0 막대는 값 1 이라 높이가 1px 미만이어서 막대 가운데를 가리키면 hover 가 불안정했다(WD-1328 리뷰 후속).
+    // 툴팁은 X 카테고리 단위로 뜨므로 x 는 막대 가운데, y 는 그리기 영역(격자) 세로 가운데로 고정한다.
     const label = page.locator('.recharts-tooltip-label');
+    const grid = (await page.locator('.recharts-cartesian-grid').first().boundingBox())!;
+    const midY = grid.y + grid.height / 2;
     for (const [bar, name] of [[positiveBars(page).first(), 'n0'], [positiveBars(page).last(), 'n99']] as const) {
       const box = (await bar.boundingBox())!;
-      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.move(box.x + box.width / 2, midY);
       await expect(label).toHaveText(name);
     }
   });
@@ -187,4 +207,76 @@ test.describe('퍼널 앞 20단계 자르기 (WD-1328)', () => {
     expect(noticeBox.height).toBeLessThanOrEqual(20);
     expect(noticeBox.x + noticeBox.width).toBeLessThanOrEqual(cardBox.x + cardBox.width + 1);
   });
+
+  for (const widgetHeight of [2, 4]) {
+    test(`높이 ${widgetHeight} 위젯의 20단계 퍼널은 라벨을 간격을 두고 남겨 겹치지 않게 한다 (WD-1328 리뷰 후속)`, async ({ authenticatedPage: page }) => {
+      await openChartDashboard(page, 'FUNNEL', makeRows(20), widgetHeight);
+      await expect(page.locator('.recharts-funnel-trapezoid')).toHaveCount(20);
+      const labels = page.locator('svg text').filter({ hasText: /^n\d+: / });
+      // 첫 단계 라벨은 늘 남는다 — 라벨이 전부 사라지지 않는다
+      await expect(labels.first()).toHaveText('n0: 1');
+      const count = await labels.count();
+      // 사다리꼴이 글자보다 얇아 모두 그리면 겹치므로 일부만 남는다
+      expect(count).toBeGreaterThan(1);
+      expect(count).toBeLessThan(20);
+      const boxes = await labels.evaluateAll((els) =>
+        els.map((e) => {
+          const r = e.getBoundingClientRect();
+          return { top: r.top, bottom: r.bottom };
+        }),
+      );
+      // 남은 라벨은 세로로 서로 겹치지 않는다
+      for (let i = 0; i < boxes.length - 1; i++) {
+        expect(boxes[i].bottom).toBeLessThanOrEqual(boxes[i + 1].top + 1);
+      }
+      // 라벨을 숨긴 단계도 값은 툴팁으로 본다 — 두 번째 단계(n1, 라벨 숨김)를 가리킨다.
+      // 가운데는 위 단계(n0) 라벨 글자가 덮고 있을 수 있어, 가로 30% 지점(글자 밖·사다리꼴 안)을 가리킨다
+      const second = (await page.locator('.recharts-funnel-trapezoid').nth(1).boundingBox())!;
+      await page.mouse.move(second.x + second.width * 0.3, second.y + second.height / 2);
+      await expect(page.locator('.recharts-tooltip-wrapper')).toContainText('n1');
+    });
+  }
+});
+
+/**
+ * 표 보기 전환 (WD-1328 리뷰 후속) — 표로 보기에서는 그림의 잘림 안내와 고정 높이가 사라지고, 그림 보기로 돌아오면 다시 보인다.
+ * 워터폴은 표 캡션(표 상한 100 = 워터폴 상한 100)이 잘림을 알리고, 퍼널은 표가 20단계 상한 없이 최대 100행을 보여
+ * 그림의 「앞 20개」 안내가 표와 맞지 않는다 — 두 차트가 같은 흐름이라 한 표로 돌린다.
+ */
+const TABLE_VIEW_CASES = [
+  {
+    typeLabel: '폭포 차트',
+    noticeId: 'waterfall-truncation-notice',
+    noticeText: '단계 1,000개 중 앞 100개만 표시',
+    rootId: 'waterfall-chart-root',
+    shapes: (page: Page) => positiveBars(page),
+    shapeCount: 100,
+  },
+  {
+    typeLabel: '퍼널',
+    noticeId: 'funnel-truncation-notice',
+    noticeText: '단계 1,000개 중 앞 20개만 표시',
+    rootId: 'funnel-chart-root',
+    shapes: (page: Page) => page.locator('.recharts-funnel-trapezoid'),
+    shapeCount: 20,
+  },
+] as const;
+
+test.describe('표 보기 전환 (WD-1328 리뷰 후속)', () => {
+  for (const c of TABLE_VIEW_CASES) {
+    test(`${c.typeLabel} — 표 보기로 바꾸면 잘림 안내와 고정 높이가 사라지고, 그림 보기로 돌아오면 안내가 다시 보인다`, async ({ authenticatedPage: page }) => {
+      await renderBuilderChart(page, c.typeLabel, makeRows(1000));
+      const notice = page.getByTestId(c.noticeId);
+      await expect(notice).toHaveText(c.noticeText);
+      await page.getByRole('button', { name: '표로 보기' }).click();
+      await expect(notice).toHaveCount(0);
+      await expectTableWithoutGap(page, c.rootId);
+      // 표 캡션이 표 상한(100행)으로 잘렸음을 알린다
+      await expect(page.getByTestId('chart-figure').getByRole('region').locator('caption')).toContainText('전체 1,000행 중 처음 100행');
+      // 그림 보기로 돌아오면 안내와 그린 모양 수가 다시 보인다
+      await page.getByRole('button', { name: '표로 보기' }).click();
+      await expect(notice).toHaveText(c.noticeText);
+      await expect(c.shapes(page)).toHaveCount(c.shapeCount);
+    });
+  }
 });
