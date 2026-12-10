@@ -147,6 +147,64 @@ test.describe('API 연결 삭제 확인 창 — 쓰는 파이프라인 안내 (W
     await expect(confirmButton(reopened)).toBeEnabled();
   });
 
+  test('닫힘 애니메이션 중 다시 열면 이전 결과가 아니라 새 응답을 따른다 (WD-1334 리뷰)', async ({ authenticatedPage: page }) => {
+    await setupApiConnectionListMocks(page);
+    // 첫 조회는 0건 즉시, 두 번째 조회는 2건을 1초 늦게 — 재조회가 실제로 나갔는지 요청 수로 센다
+    let calls = 0;
+    await page.route(
+      (url) => url.pathname === REFERENCES_PATH,
+      async (route) => {
+        calls += 1;
+        const second = calls > 1;
+        if (second) await new Promise((r) => setTimeout(r, 1000));
+        const pipelines = createApiConnectionReferencePipelines(second ? 2 : 0);
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(createApiConnectionReferences(pipelines)) });
+      },
+    );
+    await page.goto('/admin/api-connections');
+    const dialog = await openDeleteDialog(page);
+    await expect(confirmButton(dialog)).toBeEnabled();
+
+    // 취소 뒤 닫히는 중인 창(data-state=closed)이 아직 붙어 있는 동안 트리거를 다시 눌러 재오픈한다.
+    // 애니메이션이 끝나 창이 사라지면 이 경로가 아니므로 아래 단언이 실패하게 둔다(주입 애니메이션으로 닫힘을 늘려 결정적으로 만든다).
+    await page.addStyleTag({ content: '[role="alertdialog"][data-state="closed"], [data-slot="alert-dialog-overlay"][data-state="closed"] { animation-duration: 1s !important; }' });
+    await dialog.getByRole('button', { name: '취소' }).click();
+    await expect(page.locator('[role="alertdialog"][data-state="closed"]')).toBeAttached();
+    // 같은 틱에 바로 확인한다 — 옛 결과로 켜졌다면 여기서 이미 enabled 이고 재조회도 없다(staleTime 30초 기본값일 때의 결함).
+    const afterReopen = await page.evaluate(async () => {
+      (document.querySelector('tbody tr button') as HTMLButtonElement).click();
+      await new Promise((r) => setTimeout(r, 0));
+      const dlg = document.querySelector('[role="alertdialog"]');
+      const btn = Array.from(dlg?.querySelectorAll('button') ?? []).find((b) => b.textContent === '삭제');
+      return { disabled: btn?.hasAttribute('disabled') };
+    });
+    expect(afterReopen.disabled).toBe(true);
+
+    // 재오픈 직후부터 새 응답이 올 때까지 확정이 꺼져 있고(옛 0건 결과로 켜지지 않는다), 응답 뒤 막힘으로 바뀐다
+    const reopened = page.locator('[role="alertdialog"][data-state="open"]');
+    await expect(reopened).toBeVisible();
+    await expect(confirmButton(reopened)).toBeDisabled();
+    await expect(reopened.getByText('이 연결을 쓰는 파이프라인을 확인하는 중')).toBeVisible();
+    await expect(reopened.getByText('이 연결을 쓰는 파이프라인 2개')).toBeVisible();
+    await expect(confirmButton(reopened)).toBeDisabled();
+    expect(calls).toBe(2);
+  });
+
+  test('쓰는 파이프라인이 전체보다 적게 내려와도 제목·「외 n개」는 totalCount 를 쓴다 (WD-1334 리뷰)', async ({ authenticatedPage: page }) => {
+    const dialog = await openListDialogWithReferences(
+      page,
+      createApiConnectionReferences(createApiConnectionReferencePipelines(4), { totalCount: 7 }),
+    );
+    await expect(dialog.getByText('이 연결을 쓰는 파이프라인 7개')).toBeVisible();
+    await expect(dialog).toContainText('외 4개');
+    await expect(confirmButton(dialog)).toBeDisabled();
+  });
+
+  test('삭제가 막힌 이유 배너가 role=alert 로 노출된다 (WD-1334 리뷰)', async ({ authenticatedPage: page }) => {
+    const dialog = await openListDialogWithReferences(page, createApiConnectionReferences(createApiConnectionReferencePipelines(2)));
+    await expect(dialog.getByRole('alert')).toContainText('삭제할 수 없습니다');
+  });
+
   // 상세 페이지의 「이 연결 삭제」 창도 목록과 같은 안내를 쓴다.
   test('상세 페이지 — 파이프라인 1개가 쓰면 배너·링크를 보이고 확정이 꺼져 있다', async ({ authenticatedPage: page }) => {
     await setupApiConnectionDetailMocks(page, 1);

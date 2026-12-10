@@ -36,6 +36,10 @@ export function useApiConnectionReferences(id: number) {
     networkMode: 'always',
     // 창을 열 때 받은 답이면 충분하고, 다시 열면 gcTime 0 으로 새로 조회되므로 창 포커스 복귀 때 재조회하지 않는다.
     refetchOnWindowFocus: false,
+    // staleTime 0: 앱 기본(30초)을 쓰면 닫힘 애니메이션 중 다시 열 때 옛 관찰자가 캐시를 쥐고 있어 gcTime 0 제거가 취소되고,
+    // 새로 마운트한 관찰자가 「아직 신선」한 옛 결과로 곧바로 ready/blocked 를 내 요청 없이 삭제가 켜질 수 있다.
+    // 0 이면 마운트 때 항상 재조회해 첫 렌더부터 fetching(=loading)이 된다.
+    staleTime: 0,
   });
 }
 
