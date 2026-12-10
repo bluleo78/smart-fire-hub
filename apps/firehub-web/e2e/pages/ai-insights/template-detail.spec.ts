@@ -152,6 +152,48 @@ test.describe('리포트 템플릿 상세 페이지', () => {
     await expect(page.getByText(/개 섹션/)).toBeVisible({ timeout: 10000 });
   });
 
+  // WD-1364: 읽기 모드 좌우 카드의 섹션 제목은 같은 높이에 있어야 한다.
+  // 우측 카드 제목도 CardHeader 로 감싸 좌측 카드와 같은 구조를 쓰는지 확인한다.
+  test('읽기 모드 좌우 카드 섹션 제목이 같은 높이에 있다 (WD-1364)', async ({ authenticatedPage: page }) => {
+    await setupTemplateDetailMocks(page, 1);
+
+    await page.goto('/ai-insights/templates/1');
+    await expect(page.getByRole('heading', { name: '기본 리포트 템플릿' })).toBeVisible({ timeout: 10000 });
+
+    // 2열 레이아웃(lg 이상)이 유지되는 두 폭에서 같은 기준으로 검증한다
+    for (const width of [1440, 1280]) {
+      await page.setViewportSize({ width, height: 900 });
+
+      const leftTitle = page.getByRole('heading', { name: '섹션 구조', exact: true });
+      const rightTitle = page.getByRole('heading', { name: '섹션 구조 미리보기' });
+      await expect(leftTitle).toBeVisible();
+      await expect(rightTitle).toBeVisible();
+
+      // 두 제목 모두 CardHeader 바로 안에 있어야 같은 위쪽 여백 기준을 쓴다
+      // (data-slot 은 JSX 에 직접 적혀 있어 구조가 되돌아가도 남으므로 부모 슬롯으로 확인한다)
+      await expect(leftTitle.locator('xpath=..')).toHaveAttribute('data-slot', 'card-header');
+      await expect(rightTitle.locator('xpath=..')).toHaveAttribute('data-slot', 'card-header');
+
+      // 좌우 제목의 세로 위치 차이가 1px 이내여야 같은 높이로 본다
+      const leftBox = await leftTitle.boundingBox();
+      const rightBox = await rightTitle.boundingBox();
+      expect(leftBox).not.toBeNull();
+      expect(rightBox).not.toBeNull();
+      expect(Math.abs((leftBox?.y ?? 0) - (rightBox?.y ?? 0))).toBeLessThanOrEqual(1);
+
+      // 우측 카드의 본문(CardContent)이 카드 아래 여백(py-6, 24px) 안에서 끝나 카드 밖으로 넘치지 않는지 확인한다
+      // 제목에서 가장 가까운 카드를 잡아 바깥 카드가 생겨도 이 카드만 본다
+      const rightCard = rightTitle.locator('xpath=ancestor::*[@data-slot="card"][1]');
+      const cardBox = await rightCard.boundingBox();
+      const contentBox = await rightCard.locator('[data-slot="card-content"]').boundingBox();
+      expect(cardBox).not.toBeNull();
+      expect(contentBox).not.toBeNull();
+      expect((contentBox?.y ?? 0) + (contentBox?.height ?? 0)).toBeLessThanOrEqual(
+        (cardBox?.y ?? 0) + (cardBox?.height ?? 0) - 24 + 1,
+      );
+    }
+  });
+
   test('미리보기 타입별 플레이스홀더 렌더링', async ({ authenticatedPage: page }) => {
     // 다양한 타입의 섹션을 포함한 템플릿 생성
     // SectionPreview 컴포넌트가 타입별로 다른 플레이스홀더를 렌더링하는지 검증한다

@@ -941,9 +941,12 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
           </div>
           <div className="lg:col-span-2">
             <Card className="h-full">
-              <CardContent className="pt-6 h-full">
+              {/* WD-1364: 제목을 좌측 카드와 같은 CardHeader 안에 둔다 — CardContent 의 pt-6 + h2 mb-4 로 직접 쌓으면 좌측 제목보다 24px 아래에 놓인다 */}
+              <CardHeader>
                 {/* 같은 h2 20px 섹션 제목 (WD-811) */}
-                <h2 className="text-xl leading-7 font-semibold mb-4">섹션 구조 미리보기</h2>
+                <h2 data-slot="card-title" className="text-xl leading-7 font-semibold">섹션 구조 미리보기</h2>
+              </CardHeader>
+              <CardContent>
                 <SectionPreview sections={sections} />
               </CardContent>
             </Card>
