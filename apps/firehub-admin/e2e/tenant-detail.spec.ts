@@ -542,10 +542,11 @@ test.describe('테넌트 상세', () => {
   });
 });
 
+// WD-1405: 멤버 표가 50명씩 페이지로 나뉘어 한 화면에는 첫 페이지 50행만 있다.
 // WD-1302: 다이얼로그를 여닫아도 행 동작이 그대로인지(행동 보존)를 본다. 행을 다시 그리지 않는 memo 성질 자체는
 // 이 E2E 로는 드러나지 않아 src/components/tenant/TenantMemberRows.test.tsx 의 렌더 횟수 단언이 지킨다.
 test.describe('테넌트 상세 대규모 멤버 (WD-1302)', () => {
-  test('멤버 122명 상세에서 다이얼로그를 열고 닫아도 행과 버튼이 그대로다 (WD-1302)', async ({ authenticatedPage: page }) => {
+  test('멤버 122명 상세(첫 페이지 50행)에서 다이얼로그를 열고 닫아도 행과 버튼이 그대로다 (WD-1302)', async ({ authenticatedPage: page }) => {
     // 첫 명은 OWNER, 나머지 121명은 지정 가능한 활성 MEMBER.
     const members = Array.from({ length: 122 }, (_, i) =>
       createMember({
@@ -560,7 +561,7 @@ test.describe('테넌트 상세 대규모 멤버 (WD-1302)', () => {
     await mockApi(page, 'GET', '/api/platform/tenants/1', createTenant({ ...ACTIVE, memberCount: 122 }));
     await mockApi(page, 'GET', '/api/platform/tenants/1/members', members);
     await page.goto('/tenants/1');
-    await expect(page.locator('tbody tr')).toHaveCount(122);
+    await expect(page.locator('tbody tr')).toHaveCount(50);
 
     await page.getByRole('button', { name: '멤버 추가' }).click();
     await expect(page.getByRole('dialog')).toBeVisible();
@@ -573,11 +574,12 @@ test.describe('테넌트 상세 대규모 멤버 (WD-1302)', () => {
     await suspend.getByRole('button', { name: '취소' }).click();
     await expect(page.getByRole('alertdialog')).toHaveCount(0);
 
-    await expect(page.locator('tbody tr')).toHaveCount(122);
-    await expect(page.getByRole('button', { name: '소유자로 지정' })).toHaveCount(121);
-    await expect(page.getByRole('cell', { name: 'user121@example.com' })).toBeVisible();
+    // 첫 페이지 50행 중 OWNER 1명을 뺀 49행에 「소유자로 지정」 버튼이 있다.
+    await expect(page.locator('tbody tr')).toHaveCount(50);
+    await expect(page.getByRole('button', { name: '소유자로 지정' })).toHaveCount(49);
+    await expect(page.getByRole('cell', { name: 'user49@example.com' })).toBeVisible();
 
     await page.locator('tbody tr').last().getByRole('button', { name: '소유자로 지정' }).click();
-    await expect(page.getByRole('alertdialog').getByRole('heading')).toContainText('user121');
+    await expect(page.getByRole('alertdialog').getByRole('heading')).toContainText('user49');
   });
 });

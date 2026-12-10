@@ -22,8 +22,9 @@ export interface TenantMemberRowsProps {
  *
  * 왜 memo 인가(WD-1302): 다이얼로그 열림 state 가 페이지에 있어, 열고 닫을 때마다 멤버 행 전체를
  * 다시 그렸다. props 가 그대로면 행을 건너뛰도록 memo 로 떼어, 부모가 불리언·안정된 콜백만 넘긴다.
- * 그러니 부모는 members 를 쿼리 데이터 그대로(filter·map 으로 새 배열을 만들지 않고), onAssignOwner 를
- * state 세터 그대로(인라인 화살표로 감싸지 않고) 넘겨야 한다 — 새 참조를 넘기면 최적화가 조용히 꺼진다.
+ * 그러니 부모는 members 를 참조가 안정된 배열(쿼리 데이터 그대로, 또는 현재 페이지 조각처럼 useMemo 로
+ * 고정한 것 — 렌더마다 filter·map·slice 로 새 배열을 만들지 않고)로, onAssignOwner 를 state 세터 그대로
+ * (인라인 화살표로 감싸지 않고) 넘겨야 한다 — 새 참조를 넘기면 최적화가 조용히 꺼진다(WD-1405 페이지네이션 참고).
  */
 export const TenantMemberRows = memo(function TenantMemberRows({
   members,

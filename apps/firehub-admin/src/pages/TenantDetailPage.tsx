@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, UserPlus } from 'lucide-react';
-import { useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useMemo, useState } from 'react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 
 import { PLATFORM_ACCOUNTS_KEY } from '@/api/accounts';
@@ -27,6 +27,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { InlineBanner } from '@/components/ui/inline-banner';
+import { SimplePagination } from '@/components/ui/simple-pagination';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
   Table,
@@ -40,8 +41,22 @@ import { TableSkeletonRows } from '@/components/ui/table-skeleton';
 import { useAuth } from '@/hooks/useAuth';
 import { formatDateTimeMinute } from '@/lib/formatters';
 import { isForbidden, isNotFound, serverMessage } from '@/lib/http-errors';
+import { parseNonNegativeInt, patchSearchParams } from '@/lib/search-params';
 import { eulReul } from '@/lib/utils';
 import type { TenantMemberResponse } from '@/types/platform';
+
+/**
+ * 멤버 표 한 페이지의 행 수 (WD-1405).
+ *
+ * `GET /tenants/{id}/members` 는 페이징 파라미터 없이 멤버 전체 배열을 준다. 이를 한 번에 `TableRow` 로 그리면
+ * 300명 기준 진입 때마다 긴 작업(longtask)이 한 덩어리로 돈다(개발 서버·e2e 모킹 측정: 1x 표시 1672ms·longtask [630,155]ms,
+ * CPU 4x 표시 4692ms·longtask 최대 2903ms). 그래서 이미 받은 배열을 화면에서 50명씩 잘라 그린다 —
+ * 서버 페이징 API 는 백엔드 변경이 필요한 별건이라 두지 않는다.
+ */
+const MEMBER_PAGE_SIZE = 50;
+
+/** 멤버를 아직 못 받았을 때 쓰는 빈 배열. 매 렌더 새 `[]` 를 만들지 않아 아래 useMemo 의 의존값이 흔들리지 않는다. */
+const NO_MEMBERS: TenantMemberResponse[] = [];
 
 /**
  * 테넌트 상세.
@@ -59,6 +74,10 @@ export default function TenantDetailPage() {
   const [isAddMemberOpen, setIsAddMemberOpen] = useState(false);
   // 「소유자로 지정」 확인 창의 대상 멤버. null 이면 닫혀 있다.
   const [ownerTarget, setOwnerTarget] = useState<TenantMemberResponse | null>(null);
+  // 멤버 표 페이지는 주소(`?page=`, 0 기반)가 원본이다 — TenantListPage 와 같은 방식이라 새로고침·뒤로가기에서 페이지가 남는다.
+  const [searchParams, setSearchParams] = useSearchParams();
+  // 잘못된 값(음수·문자 등)은 첫 페이지로 읽고 주소는 고쳐 쓰지 않는다.
+  const page = parseNonNegativeInt(searchParams.get('page'), 0);
 
   // 4xx(권한 없음 등)는 재시도해도 결과가 같다 — 이 사실은 화면이 아니라 상태코드의
   // 성질이므로 전역 기본값(main.tsx 의 `retry`)이 판정한다. 화면별로 `retry: false` 를
@@ -72,6 +91,18 @@ export default function TenantDetailPage() {
     queryKey: [TENANT_MEMBERS_KEY, tenantId],
     queryFn: () => tenantsApi.members(tenantId).then((r) => r.data),
   });
+
+  // 멤버 표 페이지 계산. 훅이라 아래 early return(로딩·오류 분기)보다 앞에 둔다.
+  const allMembers = membersQuery.data ?? NO_MEMBERS;
+  const totalPages = Math.max(1, Math.ceil(allMembers.length / MEMBER_PAGE_SIZE));
+  // 멤버가 줄어(소유자 지정 후 재조회 등) 주소의 page 가 범위를 넘으면 마지막 페이지로 보정한다.
+  const safePage = Math.min(page, totalPages - 1);
+  // 현재 페이지 조각을 메모해 고정한다 — memo 된 TenantMemberRows(WD-1302)가 대화상자 열기·닫기 같은 페이지 안 다른 상태
+  // 변화에 같은 배열 참조를 받아 다시 그려지지 않게 한다. 매 렌더 slice 하면 참조가 바뀌어 memo 가 무력해진다.
+  const pageMembers = useMemo(
+    () => allMembers.slice(safePage * MEMBER_PAGE_SIZE, (safePage + 1) * MEMBER_PAGE_SIZE),
+    [allMembers, safePage],
+  );
 
   /**
    * 정지/활성화 성공 후 무효화 대상 — 테넌트 상태(상세·목록)만 바뀐다. 멤버십 행은 그대로라 멤버 목록은 다시 읽지 않는다.
@@ -320,7 +351,7 @@ export default function TenantDetailPage() {
                       <TableSkeletonRows columns={5} rows={3} />
                     ) : membersQuery.data && membersQuery.data.length > 0 ? (
                       <TenantMemberRows
-                        members={membersQuery.data}
+                        members={pageMembers}
                         canAssignOwner={hasPermission('platform:tenant:create')}
                         assignPending={assignOwnerMutation.isPending}
                         onAssignOwner={setOwnerTarget}
@@ -331,6 +362,16 @@ export default function TenantDetailPage() {
                   </TableBody>
                 </Table>
               </div>
+              {/* 멤버가 한 페이지 분량 이하면 SimplePagination 이 totalPages<=1 로 스스로 그리지 않는다. 로딩 중에는 0건으로 오해하지 않게 숨긴다. */}
+              {!membersQuery.isLoading && (
+                <SimplePagination
+                  page={safePage}
+                  totalPages={totalPages}
+                  onPageChange={(p) => patchSearchParams(setSearchParams, { page: p }, { page: 0 })}
+                  totalElements={allMembers.length}
+                  pageSize={MEMBER_PAGE_SIZE}
+                />
+              )}
             </>
           )}
         </CardContent>
