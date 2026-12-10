@@ -1,5 +1,5 @@
 import { FileText, Plus } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 
 import { PendingButton } from '@/components/PendingButton';
@@ -12,8 +12,8 @@ import { useCanWriteProactive,useProactiveTemplates } from '@/hooks/queries/useP
 import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { extractApiError, isForbiddenError, isRetryableLoadError } from '@/lib/api-error';
 import { isFocusDropped } from '@/lib/focus-lost';
-import { formatDateTimeMinute } from '@/lib/formatters';
 
+import { CustomTemplateCard } from '../components/CustomTemplateCard';
 import { ProactiveReadForbiddenNotice } from '../components/ProactiveReadForbiddenNotice';
 import { ProactiveWriteNotice } from '../components/ProactiveWriteNotice';
 
@@ -23,7 +23,8 @@ import { ProactiveWriteNotice } from '../components/ProactiveWriteNotice';
  */
 export default function ReportTemplatesTab() {
   const { data, isLoading, isFetching, isError, error, isPaused, errorUpdatedAt, refetch } = useProactiveTemplates();
-  const templates = data ?? [];
+  // data 가 없을 때 매 렌더 새 빈 배열이 되면 아래 useMemo 의존성이 계속 바뀌므로 data 기준으로 고정한다(WD-1402)
+  const templates = useMemo(() => data ?? [], [data]);
   // 데이터 없이 paused(오프라인·재시도 멈춤)면 빈 목록·만들기 버튼으로 오인되지 않게 연결 대기로 그린다(WD-1196, 리포트 목록 WD-971 과 같은 규칙)
   const { waiting, offline } = useOfflinePaused({ data, isPaused });
   const navigate = useNavigate();
@@ -64,16 +65,20 @@ export default function ReportTemplatesTab() {
   }, [isFetching, isPaused, isError]);
 
   const builtins = templates.filter((t) => t.builtin);
-  const customs = templates.filter((t) => !t.builtin);
+  // 커스텀 목록 — templates 가 바뀔 때만 다시 거른다. 검색어 입력마다 새 배열이 만들어지면 아래 필터·카드 memo 가 무력해진다(WD-1402)
+  const customs = useMemo(() => templates.filter((t) => !t.builtin), [templates]);
   // 커스텀 0건 여부 — 머리글 CTA 숨김과 빈 상태 카드 분기가 같은 조건을 쓰도록 한 곳에서 정한다(WD-1251)
   const isCustomEmpty = customs.length === 0;
   // 이름 기준 대소문자 무시 부분 일치 필터링. 검색어가 없으면 전체 표시.
-  // (목록 규모가 작아 useMemo 없이 매 렌더 재계산해도 비용이 미미함 — React Compiler와의
-  //  수동 메모이제이션 충돌을 피하기 위해 단순 계산으로 유지)
+  // 서버가 양식을 200건씩 모두 읽어 와(WD-1321) 글자마다 수백 건을 다시 거르고 그리면 저사양에서 멈추므로(WD-1402)
+  // customs·검색어가 바뀔 때만 계산한다. 훅이라 아래 early return 보다 앞에 둔다.
   const searchKeyword = customSearch.trim().toLowerCase();
-  const filteredCustoms = searchKeyword
-    ? customs.filter((t) => t.name.toLowerCase().includes(searchKeyword))
-    : customs;
+  const filteredCustoms = useMemo(
+    () => (searchKeyword ? customs.filter((t) => t.name.toLowerCase().includes(searchKeyword)) : customs),
+    [customs, searchKeyword],
+  );
+  // 카드 클릭 이동 — 참조를 고정해 CustomTemplateCard(memo)가 부모 재렌더로 다시 그려지지 않게 한다(WD-1402)
+  const openTemplate = useCallback((id: number) => navigate(`/ai-insights/templates/${id}`), [navigate]);
 
   // 받아 둔 목록이 없을 때만 실패 상자를 쓴다 — 배경 재조회만 실패하면 받은 목록을 유지한다(WD-146 규칙).
   // 재조회 중(쿼리가 pending 으로 돌아가 isError 가 풀려도)에는 마지막 오류로 실패 상자를 유지한다.
@@ -244,6 +249,8 @@ export default function ReportTemplatesTab() {
               placeholder="템플릿 이름으로 검색..."
               value={customSearch}
               onChange={setCustomSearch}
+              // 입력이 멈춘 뒤 한 번만 필터·재렌더한다(WD-1402)
+              debounceMs={300}
             />
             {filteredCustoms.length === 0 ? (
               <div className="rounded-lg border border-dashed flex flex-col items-center justify-center py-12 gap-2 text-center">
@@ -257,38 +264,7 @@ export default function ReportTemplatesTab() {
               /* 동일 행의 카드 높이를 균일하게 맞추기 위해 items-stretch(기본값) 유지 */
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 {filteredCustoms.map((t) => (
-                  <Card
-                    key={t.id}
-                    className="card-hover cursor-pointer flex flex-col"
-                    onClick={() => navigate(`/ai-insights/templates/${t.id}`)}
-                  >
-                    <CardHeader className="pb-2 flex-shrink-0">
-                      <div className="flex items-start justify-between gap-2">
-                        <CardTitle className="text-sm font-medium">
-                          {/* 히트 영역 32×32(WD-891): 링크 세로를 최소 32px 로 유지하고,
-                            이름이 짧아도 가로가 32px 미만이 되지 않도록 min-w-8 로 최소 너비를 함께 둔다 */}
-                          <Link
-                            to={`/ai-insights/templates/${t.id}`}
-                            className="inline-flex min-h-8 min-w-8 items-center py-1.5 rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            {t.name}
-                          </Link>
-                        </CardTitle>
-                      </div>
-                      {t.description && (
-                        <CardDescription className="text-xs line-clamp-2">{t.description}</CardDescription>
-                      )}
-                    </CardHeader>
-                    {/* flex-1로 설정하여 카드 높이가 늘어날 때 콘텐츠 영역이 확장되도록 함 */}
-                    <CardContent className="flex-1">
-                      <p className="text-xs text-muted-foreground">섹션 {t.sectionCount}개</p>
-                      {/* 같은 이름의 양식을 서로 구분하도록 수정 일시(분 단위)를 보인다(WD-824) — 같은 날 고친 양식도 구분되게 한다 */}
-                      {t.updatedAt && (
-                        <p className="text-xs text-muted-foreground mt-0.5">수정 {formatDateTimeMinute(t.updatedAt)}</p>
-                      )}
-                    </CardContent>
-                  </Card>
+                  <CustomTemplateCard key={t.id} template={t} onOpen={openTemplate} />
                 ))}
               </div>
             )}
