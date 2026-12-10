@@ -49,6 +49,9 @@ class ProactiveRunSlotTest {
   /** {@link #fireAtNineKst()} 회차 다음의 「다음 실행」 — 다음 날 같은 시각(UTC). */
   private static final LocalDateTime NEXT_SLOT = LocalDateTime.of(2026, 11, 17, 0, 0);
 
+  /** {@link #fireAtNineKst()} 가 읽은 스냅샷의 「다음 실행」 — 저장소에 기대값(WD-1323)으로 넘어가는 값. */
+  private static final LocalDateTime FIRE_SLOT = LocalDateTime.of(2026, 11, 16, 0, 0);
+
   private ProactiveJobAsyncRunner runner;
   private ProactiveJobRepository jobRepository;
   private ProactiveJobService service;
@@ -202,8 +205,8 @@ class ProactiveRunSlotTest {
 
     scheduler.runScheduledJob(JOB_ID);
 
-    verify(jobRepository).advanceNextExecuteAt(JOB_ID, NEXT_SLOT);
-    verify(jobRepository, never()).updateLastExecuted(anyLong(), any(), any());
+    verify(jobRepository).advanceNextExecuteAt(JOB_ID, NEXT_SLOT, FIRE_SLOT);
+    verify(jobRepository, never()).updateLastExecuted(anyLong(), any(), any(), any());
     // 건너뛴 회차는 제출하지 않았다 — 제출은 수동 실행의 한 번뿐이다
     verify(runner).executeJob(JOB_ID, OWNER_ID, null);
   }
@@ -216,7 +219,7 @@ class ProactiveRunSlotTest {
     scheduler.runScheduledJob(JOB_ID);
 
     verify(runner).executeJob(JOB_ID, OWNER_ID, null);
-    verify(jobRepository).advanceNextExecuteAt(JOB_ID, NEXT_SLOT);
+    verify(jobRepository).advanceNextExecuteAt(JOB_ID, NEXT_SLOT, FIRE_SLOT);
   }
 
   /** 제출이 거절돼도(큐 가득) 「다음 실행」은 옮긴다 — 이번 회차는 소진됐고 다음 주기에 다시 시도한다. */
@@ -228,7 +231,7 @@ class ProactiveRunSlotTest {
         .executeJob(JOB_ID, OWNER_ID, null);
 
     assertThatCode(() -> scheduler.runScheduledJob(JOB_ID)).doesNotThrowAnyException();
-    verify(jobRepository).advanceNextExecuteAt(JOB_ID, NEXT_SLOT);
+    verify(jobRepository).advanceNextExecuteAt(JOB_ID, NEXT_SLOT, FIRE_SLOT);
   }
 
   /**
@@ -242,7 +245,7 @@ class ProactiveRunSlotTest {
 
     scheduler.runScheduledJob(JOB_ID);
 
-    verify(jobRepository, never()).advanceNextExecuteAt(anyLong(), any());
+    verify(jobRepository, never()).advanceNextExecuteAt(anyLong(), any(), any());
   }
 
   @Test

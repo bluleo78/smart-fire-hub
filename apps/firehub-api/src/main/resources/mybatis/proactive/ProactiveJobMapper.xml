@@ -127,9 +127,11 @@
   <update id="updateLastExecuted">
     UPDATE proactive_job
        SET last_executed_at = #{lastExecutedAt,jdbcType=TIMESTAMP}
-       <!-- WD-1320: null 이면 다음 실행을 건드리지 않고, 값이면 쓰는 순간 행이 활성이고 다음 실행이 이미 있을 때만 바꾼다(일정이 풀린 작업을 되살리지 않는다) -->
+       <!-- WD-1320: null 이면 다음 실행을 건드리지 않고, 값이면 쓰는 순간 행이 활성이고 다음 실행이 이미 있을 때만 바꾼다(일정이 풀린 작업을 되살리지 않는다).
+            WD-1323: 거기에 쓰는 순간의 다음 실행이 실행 시작 때 읽은 값(expectedNextExecuteAt)과 같을 때만 — 실행 도중 재등록된 새 일정을 옛 스냅샷이 덮지 않는다 -->
        <if test="nextExecuteAt != null">
        , next_execute_at = CASE WHEN <include refid="stillScheduled"/>
+                                     AND next_execute_at = #{expectedNextExecuteAt,jdbcType=TIMESTAMP}
                                 THEN #{nextExecuteAt,jdbcType=TIMESTAMP} ELSE next_execute_at END
        </if>
      WHERE id = #{id}
@@ -140,6 +142,8 @@
     UPDATE proactive_job SET next_execute_at = #{nextExecuteAt,jdbcType=TIMESTAMP}
      WHERE id = #{id}
        AND <include refid="stillScheduled"/>
+       <!-- WD-1323: 쓰는 순간의 다음 실행이 발화 때 읽은 값과 같을 때만 옮긴다(그 사이 재등록된 값을 덮지 않는다) -->
+       AND next_execute_at = #{expectedNextExecuteAt,jdbcType=TIMESTAMP}
   </update>
 
   <update id="updateNextExecuteAt">

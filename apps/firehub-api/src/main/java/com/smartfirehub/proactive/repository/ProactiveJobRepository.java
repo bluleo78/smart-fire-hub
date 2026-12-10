@@ -105,8 +105,17 @@ public interface ProactiveJobRepository {
    * {@code null} 이 아니면 <b>쓰는 순간 행이 활성이고 다음 실행이 이미 있을 때만</b> 그 값으로 바꾸고, 아니면 그대로 둔다 — 실행 도중 작업을 끄거나
    * 일정이 풀리면(등록 실패, ANOMALY 트리거로 수정) 다음 실행 시각이 비워지는데, 실행 기록이 실행 시작 때 읽은 낡은 스냅샷으로 값을 되써 다음 실행이 되살아나던
    * 경합을 DB 쪽 조건으로 닫는다(WD-1320).
+   *
+   * <p>또한 쓰는 순간의 다음 실행 시각이 {@code expectedNextExecuteAt}(실행 시작 때 읽은 스냅샷 값)과 같을 때만 바꾼다 — 실행 도중 작업이
+   * 수정돼 일정이 다시 등록되면 다음 실행 시각이 새 값으로 바뀌는데, 옛 스냅샷으로 계산한 값이 그 새 값을 덮던 경합을 닫는다(WD-1323). {@code
+   * nextExecuteAt} 이 {@code null} 이면 기대값은 무시한다. {@code nextExecuteAt} 이 있는데 기대값이 {@code null} 이면 같음 비교가
+   * 늘 거짓이라 다음 실행 시각을 바꾸지 않는다 — 호출부는 실행 시작 때 읽은 실제 값을 넘긴다.
    */
-  void updateLastExecuted(Long id, LocalDateTime lastExecutedAt, LocalDateTime nextExecuteAt);
+  void updateLastExecuted(
+      Long id,
+      LocalDateTime lastExecutedAt,
+      LocalDateTime nextExecuteAt,
+      LocalDateTime expectedNextExecuteAt);
 
   /**
    * 다음 실행 예정 시각만 갱신한다 (#348).
@@ -124,8 +133,13 @@ public interface ProactiveJobRepository {
    *
    * <p>행이 지금 활성이고 다음 실행 시각이 이미 있는(스케줄러에 등록된) 때만 쓴다(WHERE 조건). 발화와 거의 같은 순간에 끄기·스케줄 해제가 끝났다면 방금 읽은
    * 스냅샷이 낡았으므로, 비활성 작업에 오지 않을 다음 실행을 되쓰지 않게 쓰는 순간의 행으로 판정한다. {@code updated_at} 은 건드리지 않는다(WD-364).
+   *
+   * <p>쓰는 순간의 다음 실행 시각이 {@code expectedNextExecuteAt}(발화 때 읽은 스냅샷 값)과 같을 때만 옮긴다 — 그 사이 일정이 다시 등록돼
+   * 값이 바뀌었다면 새 값을 옛 스냅샷으로 덮지 않는다(WD-1323). 기대값이 {@code null} 이면 같음 비교가 늘 거짓이라 옮기지 않는다. 새 일정의
+   * 다음 시각이 우연히 옛 스냅샷 값과 같으면 비교가 통과해 옛 일정으로 계산한 값이 쓰일 수 있지만, 다음 발화의 옮기기가 바로잡는다(알려진 한계).
    */
-  void advanceNextExecuteAt(Long id, LocalDateTime nextExecuteAt);
+  void advanceNextExecuteAt(
+      Long id, LocalDateTime nextExecuteAt, LocalDateTime expectedNextExecuteAt);
 
   /**
    * 사용자 본인 작업을 지운다.
