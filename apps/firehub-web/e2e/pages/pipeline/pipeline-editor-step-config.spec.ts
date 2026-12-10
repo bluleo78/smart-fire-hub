@@ -11,7 +11,7 @@ import { createDataset } from '../../factories/dataset.factory';
 import { createPipelineDetail, createStep } from '../../factories/pipeline.factory';
 import { createPageResponse, mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
-import { clickToolbarAddStep, grantPipelinePermissions } from '../../fixtures/pipeline.fixture';
+import { clickToolbarAddStep, expectStepPanelSettled, grantPipelinePermissions } from '../../fixtures/pipeline.fixture';
 
 /** 툴바로 스텝을 추가하고 이름·타입(AI 분류)을 정한다 */
 async function addAiClassifyStep(page: Page, name: string) {
@@ -132,6 +132,7 @@ test.describe('파이프라인 에디터 — 스텝 설정', () => {
     await expect(page.locator('.react-flow__node')).toHaveCount(count);
     const node = page.locator('.react-flow__node').nth(index);
     await node.click();
+    await expectStepPanelSettled(page);
     return node;
   }
 
@@ -703,6 +704,7 @@ test.describe('파이프라인 에디터 — 스텝 설정', () => {
     await buildUnnamedChain(page);
     // #2 에 이름을 주고 #3 패널로 돌아온다
     await page.locator('.react-flow__node').nth(1).click();
+    await expectStepPanelSettled(page);
     await page.locator('#step-name').fill('원본');
     await page.locator('.react-flow__node').nth(2).click();
     const deps = page.getByTestId('step-config-panel').getByRole('group', { name: '의존성' });

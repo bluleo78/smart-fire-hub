@@ -16,7 +16,7 @@ import type { PipelineDetailResponse, UpdatePipelineRequest } from '@/types/pipe
 import { createExecution, createPipelineDetail, createStep } from '../../factories/pipeline.factory';
 import { createPageResponse,mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
-import { grantPipelinePermissions } from '../../fixtures/pipeline.fixture';
+import { expectStepPanelSettled, grantPipelinePermissions } from '../../fixtures/pipeline.fixture';
 
 /** sql1, py1 두 스텝을 가진 파이프라인 상세 — 설명은 모두 비어 있다 */
 function initialDetail(sqlDesc: string | null = null): PipelineDetailResponse {
@@ -99,6 +99,7 @@ test.describe('파이프라인 상세 — 편집 취소 복원 기준 (#742)', (
       // 1) 수정 → sql1 설명 입력 → 저장
       await page.getByRole('button', { name: '수정' }).click();
       await node(page, 'sql1').click();
+      await expectStepPanelSettled(page);
       await stepDesc(page).fill('saved-desc');
       await saveButton.click();
       await expect.poll(() => puts.length).toBe(1);
@@ -114,6 +115,7 @@ test.describe('파이프라인 상세 — 편집 취소 복원 기준 (#742)', (
       // 3) 수정 → py1 설명 변경 → 저장: 앞서 저장한 sql1 설명이 페이로드에 유지되어야 한다
       await page.getByRole('button', { name: '수정' }).click();
       await node(page, 'py1').click();
+      await expectStepPanelSettled(page);
       await stepDesc(page).fill('py-desc');
       await saveButton.click();
       await expect.poll(() => puts.length).toBe(2);

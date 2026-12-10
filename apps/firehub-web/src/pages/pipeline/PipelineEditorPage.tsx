@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { Ban, Clock, Code, Database, GitBranch, Globe, History, Link, TriangleAlert, User } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useMemo,useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo,useRef, useState } from 'react';
 import { Link as RouterLink, useNavigate,useParams } from 'react-router-dom';
 import { toast } from 'sonner';
 
@@ -50,6 +50,7 @@ import { CancelExecutionDialog } from './components/CancelExecutionDialog';
 import { EditorHeader } from './components/EditorHeader';
 import { ExecutionStepPanel } from './components/ExecutionStepPanel';
 import { PipelineCanvas } from './components/PipelineCanvas';
+import { preloadScriptEditor } from './components/script-editor-loader';
 import StepConfigPanel from './components/StepConfigPanel';
 import TriggerTab from './components/TriggerTab';
 import { type EditorAction, usePipelineEditor } from './hooks/usePipelineEditor';
@@ -384,19 +385,45 @@ export default function PipelineEditorPage() {
     },
     [dispatch],
   );
-  // 부모 effect 는 자식(StepConfigPanel) 커밋 뒤에 돌므로 이 시점엔 새 스텝의 이름 입력이 DOM 에 있다 — 시간 추측(setTimeout) 불필요.
+  // 설정 패널이 따라가는 선택 id(WD-1292) — 캔버스 강조는 state.selectedStepId 로 즉시 커밋하고, 큰 패널은 이 지연 값으로
+  // 뒤따르는(중단 가능한) 렌더에서 그린다. 둘이 다르면 패널은 아직 이전 스텝을 보여주는 중이다.
+  // 선택 해제(null)는 지연하지 않는다 — 닫기·삭제 뒤 초점 복귀(focusWhenLost)는 닫기 버튼이 같은 커밋에서 사라져
+  // 초점이 body 로 떨어진다는 전제라, 지연하면 inert 가 된 옛 패널의 버튼이 남아 복귀가 일어나지 않는다. 개요 패널은 가벼워 지연 이득도 없다.
+  const deferredStepId = useDeferredValue(state.selectedStepId);
+  const panelStepId = state.selectedStepId === null ? null : deferredStepId;
+  const panelPending = panelStepId !== state.selectedStepId;
+  // 패널이 지연 id 로 커밋된 뒤에야 새 스텝의 이름 입력이 DOM 에 있다 — 부모 effect 는 자식(StepConfigPanel) 커밋 뒤에 돌므로
+  // 패널이 따라잡은 커밋(panelStepId === state.selectedStepId)에서 포커스하면 시간 추측(setTimeout) 없이 맞는 입력을 잡는다.
+  // 따라잡기 전(지연 중)에는 표시를 지우지 않고 기다린다: 지우면 옛 스텝의 이름 칸에 포커스하거나 포커스를 놓친다(WD-1292).
   // 좁은 화면에서 패널은 캔버스 아래에 쌓이므로 preventScroll 을 쓰지 않는다: 입력이 화면 밖이면 브라우저가 보이는 곳까지만 스크롤해 준다.
-  // 추가 요청과 리듀서 반영은 같은 배치로 커밋되므로, 표시가 있으면 이 effect 는 바로 그 커밋에서 돈다(addRequestSeq 가 바뀌므로).
   useEffect(() => {
     const knownBeforeAdd = pendingNameFocusRef.current;
     if (!knownBeforeAdd) return;
+    // 패널이 아직 지연 id 를 그리는 중이면 표시를 남기고 다음 커밋(따라잡은 커밋)에서 다시 판정한다
+    if (panelPending) return;
     // 추가가 반영됐든 무시됐든 한 번만 쓴다 — 남겨 두면 나중 선택 변경이 포커스를 뺏는다
     pendingNameFocusRef.current = null;
     const selected = state.selectedStepId;
     if (selected && !knownBeforeAdd.has(selected)) {
       stepNameInputRef.current?.focus();
     }
-  }, [addRequestSeq, state.selectedStepId]);
+  }, [addRequestSeq, panelPending, state.selectedStepId]);
+
+  // 편집기 데이터가 준비되면 한가한 때 ScriptEditor(CodeMirror) 청크를 미리 받는다 — 처음 스크립트 스텝을 고를 때
+  // 청크 로딩을 기다리며 느려지는 것을 막는다(WD-1292). 실패는 무시한다(고를 때 lazy 가 다시 시도한다).
+  const editorDataReady = !pipelineId || firstDetailApplied;
+  useEffect(() => {
+    if (!editorDataReady) return;
+    const preload = () => {
+      preloadScriptEditor().catch(() => {});
+    };
+    if (typeof requestIdleCallback === 'function') {
+      const handle = requestIdleCallback(preload);
+      return () => cancelIdleCallback(handle);
+    }
+    const timer = setTimeout(preload, 1);
+    return () => clearTimeout(timer);
+  }, [editorDataReady]);
 
   // 미저장 변경사항(dirty) 이탈 가드 (#550) — 브라우저 새로고침/닫기(beforeunload)뿐 아니라
   // 사이드바 SPA 링크 클릭·뒤로가기(popstate)도 가로채 확인 다이얼로그를 띄운다.
@@ -445,17 +472,38 @@ export default function PipelineEditorPage() {
   // reveal 요청이 그려진 뒤(스텝 패널·펴진 절이 커밋된 뒤) 첫 오류 칸으로 초점을 옮긴다. 부모 effect 는 자식 커밋 뒤에 돈다.
   // 다른 탭(트리거·실행 이력)에서 저장해 개요 탭이 새로 마운트될 때는 칸이 그 커밋보다 늦게 그려질 수 있어
   // (탭 패널·지연 로드 스텝 설정), 칸이 나타날 때까지 몇 프레임 더 시도한다.
+  // 오류 스텝으로 선택을 옮긴 reveal 은 패널이 지연 렌더로 그 스텝을 그린 뒤에야 칸이 생긴다 — 저사양에서 지연이 30프레임을 넘으면
+  // 시도가 먼저 바닥나 칸에 초점이 가지 않으므로, 패널이 따라잡은 뒤부터 센다. 끝낸(성공·포기) 요청은 다시 시도하지 않는다(WD-1292).
+  const handledIntegerRevealSeqRef = useRef(0);
   useEffect(() => {
-    if (integerRevealSeq === 0) return;
+    if (integerRevealSeq === 0 || integerRevealSeq === handledIntegerRevealSeqRef.current || panelPending) return;
     let frame = 0;
     let tries = 0;
     const attempt = () => {
-      if (focusFirstInvalidInteger() || ++tries >= 30) return;
+      if (focusFirstInvalidInteger() || ++tries >= 30) {
+        handledIntegerRevealSeqRef.current = integerRevealSeq;
+        return;
+      }
       frame = requestAnimationFrame(attempt);
     };
     attempt();
     return () => cancelAnimationFrame(frame);
-  }, [integerRevealSeq]);
+  }, [integerRevealSeq, panelPending]);
+
+  // 패널 안에 초점이 있는 채로 선택이 (검증 실패 등으로) 코드에서 바뀌면, 지연 중 inert 가 된 패널이 초점을 body 로 떨어뜨린다.
+  // 그렇게 잃은 초점은 패널이 새 스텝을 그린 뒤 그 스텝 이름 칸으로 돌려준다 — 키보드 사용자가 자리를 잃지 않게(WD-1292, WCAG 2.4.3).
+  // 오류 칸 포커스(focusRequest)는 자식 effect 가 먼저 돌아 초점이 잡히므로 isFocusLost 가 거짓이라 덮어쓰지 않는다.
+  const panelFocusDroppedRef = useRef(false);
+  const handlePanelRegionBlur = (event: React.FocusEvent<HTMLDivElement>) => {
+    // 갈 곳 없는 blur(relatedTarget 없음)가 지연 중에 일어났을 때만 inert 로 잃은 것으로 본다 — 사용자가 다른 곳을 누른 것은 relatedTarget 이 있다
+    if (panelPending && event.relatedTarget === null) panelFocusDroppedRef.current = true;
+  };
+  useEffect(() => {
+    if (panelPending || !panelFocusDroppedRef.current) return;
+    panelFocusDroppedRef.current = false;
+    if (!isFocusLost()) return;
+    stepNameInputRef.current?.focus({ preventScroll: true });
+  }, [panelPending]);
 
   /** 저장하고 성공 여부를 돌려준다 — 「저장 후 실행」이 실패·무시된 저장 뒤에 실행하지 않도록 호출측이 결과를 본다 */
   const handleSave = async (): Promise<boolean> => {
@@ -634,14 +682,20 @@ export default function PipelineEditorPage() {
     ? state.steps.find((s) => s.tempId === state.selectedStepId)
     : undefined;
 
-  const pipelineInfo = pipelineData
-    ? {
-        createdBy: pipelineData.createdBy,
-        createdAt: pipelineData.createdAt,
-        updatedBy: pipelineData.updatedBy,
-        updatedAt: pipelineData.updatedAt,
-      }
-    : undefined;
+  // 패널 memo 가 선택 변경 렌더를 건너뛰려면 참조가 안정적이어야 한다 — 매 렌더 새 객체를 만들지 않는다(WD-1292)
+  const pipelineInfo = useMemo(
+    () =>
+      pipelineData
+        ? {
+            createdBy: pipelineData.createdBy,
+            createdAt: pipelineData.createdAt,
+            updatedBy: pipelineData.updatedBy,
+            updatedAt: pipelineData.updatedAt,
+          }
+        : undefined,
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 표시에 쓰는 네 필드가 바뀔 때만 새로 만든다(pipelineData 전체 참조는 재조회마다 바뀐다)
+    [pipelineData?.createdBy, pipelineData?.createdAt, pipelineData?.updatedBy, pipelineData?.updatedAt],
+  );
 
   // 기존 파이프라인 ID가 있으나 로딩 중인 경우: 스켈레톤 표시
   // 첫 상세 반영이 끝나기 전(미룬 한 틱)에도 같은 스켈레톤을 둔다 — 빈 편집기가 「스텝 없음」으로 깜빡이지 않게(WD-1293)
@@ -702,8 +756,21 @@ export default function PipelineEditorPage() {
 
       {/* Right panel — 숫자 칸 무효 원문 보관소를 내려 준다(스텝 범위로 좁히는 것은 패널이 한다) (WD-906 후속) */}
       <IntegerDraftContext.Provider value={integerDraftStore}>
+        {/* 지연 중(panelPending)에는 패널을 흐리게·조작 불가(inert)로 둔다 — 이전 스텝 칸에 타이핑이 들어가지 않게(WD-1292).
+            contents 라 레이아웃은 그대로이고(contents 박스는 opacity 가 안 먹어) 자식 루트에 흐림을 건다 */}
+        <div
+          data-testid="step-config-panel-region"
+          className={panelPending ? 'contents [&>*]:opacity-60' : 'contents'}
+          inert={panelPending}
+          aria-busy={panelPending || undefined}
+          onFocus={() => {
+            panelFocusDroppedRef.current = false;
+          }}
+          onBlur={handlePanelRegionBlur}
+        >
         <StepConfigPanel
           state={state}
+          selectedStepId={panelStepId}
           dispatch={dispatch}
           readOnly={editLocked}
           nameInputRef={setStepNameInput}
@@ -713,6 +780,7 @@ export default function PipelineEditorPage() {
           pipelineId={pipelineId}
           serverSteps={pipelineData?.steps}
         />
+        </div>
       </IntegerDraftContext.Provider>
     </>
   );
