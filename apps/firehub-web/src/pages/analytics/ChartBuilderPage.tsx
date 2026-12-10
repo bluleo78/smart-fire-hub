@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import axios from 'axios';
 import { ArrowLeft, BarChart2, Download, FileImage, FileType,LayoutDashboard,Loader2, Lock, Play,Save } from 'lucide-react';
-import { type FormEvent, useCallback,useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type FormEvent, memo, type Ref, useCallback,useDeferredValue, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 
@@ -363,6 +363,93 @@ function SaveDialog({
     </Dialog>
   );
 }
+
+// ============================================================
+// Save Dialog Host (WD-1359)
+// — 저장 창의 열림·입력값·이름 중복 오류 상태를 이 컴포넌트 안에 가둔다.
+//   상태가 페이지(ChartBuilderPage)에 있으면 「저장」 클릭·글자 입력마다 페이지 전체가 다시 그려져
+//   (수백 개 JSX 생성 + 스타일 재계산) 느린 기기에서 클릭 응답이 200ms 를 넘었다.
+//   페이지는 ref 의 open/close/getForm/setForm/setNameError 만 부르므로 열기·입력이 페이지를 다시 그리지 않는다.
+// ============================================================
+
+/** 저장 창 입력값 */
+interface SaveFormValues {
+  name: string;
+  description: string;
+  isShared: boolean;
+}
+
+/** 페이지가 저장 창을 다루는 명령 모음 */
+interface SaveDialogHostHandle {
+  /** 창을 연다. initial 이 있으면 입력값을 그것으로 채우고, 이름 중복 오류는 항상 비운다 */
+  open: (initial?: SaveFormValues) => void;
+  /** 창을 닫는다 */
+  close: () => void;
+  /** 지금 입력값 — 저장 요청이 항상 최신 값을 읽도록 state 가 아닌 ref 로 읽는다 */
+  getForm: () => SaveFormValues;
+  /** 입력값을 바꾼다(서버 차트로 채우기·기본 이름 채우기) — 열림 상태는 건드리지 않는다 */
+  setForm: (next: SaveFormValues | ((prev: SaveFormValues) => SaveFormValues)) => void;
+  /** 이름 중복(409) 오류 문구를 정한다 — null 이면 지운다 */
+  setNameError: (message: string | null) => void;
+}
+
+type SaveDialogHostProps = Pick<SaveDialogProps, 'onSave' | 'isSaving' | 'isEdit' | 'configWithheld'> & {
+  ref: Ref<SaveDialogHostHandle>;
+};
+
+// memo: 페이지가 칩·축 변경으로 다시 그려질 때 닫힌 저장 창까지 따라 그리지 않게 한다(onSave 는 페이지가 안정된 함수로 넘긴다)
+const SaveDialogHost = memo(function SaveDialogHost({ ref, onSave, isSaving, isEdit, configWithheld }: SaveDialogHostProps) {
+  const [open, setOpen] = useState(false);
+  const [form, setFormState] = useState<SaveFormValues>({ name: '', description: '', isShared: false });
+  // 이름 중복 409(WD-824)의 서버 문구 — 이름 칸 아래에 보이고 이름을 고치거나 다시 저장하면 사라진다
+  const [nameError, setNameError] = useState<string | null>(null);
+  // 저장 함수가 렌더 사이에 낡은 값을 읽지 않도록 최신 입력값을 ref 에도 둔다
+  const formRef = useRef(form);
+
+  const setForm = useCallback((next: SaveFormValues | ((prev: SaveFormValues) => SaveFormValues)) => {
+    const value = typeof next === 'function' ? next(formRef.current) : next;
+    formRef.current = value;
+    setFormState(value);
+  }, []);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      open: (initial) => {
+        if (initial) setForm(initial);
+        setNameError(null);
+        setOpen(true);
+      },
+      close: () => setOpen(false),
+      getForm: () => formRef.current,
+      setForm,
+      setNameError,
+    }),
+    [setForm],
+  );
+
+  return (
+    <SaveDialog
+      open={open}
+      onOpenChange={setOpen}
+      name={form.name}
+      onNameChange={(v) => {
+        setForm((p) => ({ ...p, name: v }));
+        // 이름을 고치면 중복 안내는 낡은 것이다(WD-824)
+        setNameError(null);
+      }}
+      nameError={nameError}
+      description={form.description}
+      onDescriptionChange={(v) => setForm((p) => ({ ...p, description: v }))}
+      isShared={form.isShared}
+      onIsSharedChange={(v) => setForm((p) => ({ ...p, isShared: v }))}
+      onSave={onSave}
+      isSaving={isSaving}
+      isEdit={isEdit}
+      configWithheld={configWithheld}
+    />
+  );
+});
 
 // ============================================================
 // Add to Dashboard Dialog (#97)
@@ -896,16 +983,10 @@ export default function ChartBuilderPage() {
   // 마지막 실행 결과의 조회자 기준 내보내기 가능(S4) — 차트 이미지도 원본 데이터를 담으므로 같은 정책을 따른다.
   // 서버가 true 를 준 경우만 허용(fail-closed).
   const [exportAllowed, setExportAllowed] = useState(false);
-  const [saveDialogOpen, setSaveDialogOpen] = useState(false);
-  // 이름 중복 409(WD-824)의 서버 문구 — 이름 칸 아래에 보이고 이름을 고치거나 다시 저장하면 사라진다
-  const [nameError, setNameError] = useState<string | null>(null);
+  // 저장 창의 열림·입력값·이름 오류는 SaveDialogHost 안에 있다 — 페이지가 들고 있으면 열기·입력마다 페이지가 다시 그려진다(WD-1359)
+  const saveDialogRef = useRef<SaveDialogHostHandle>(null);
   // 대시보드 추가 다이얼로그 상태 (#97)
   const [addToDashboardOpen, setAddToDashboardOpen] = useState(false);
-  const [saveForm, setSaveForm] = useState({
-    name: '',
-    description: '',
-    isShared: false,
-  });
 
   // Queries list for dropdown
   // 첫 페이지(100개)만 쓰면 101번째 이후 저장 쿼리가 빠지고, 그 쿼리를 쓰는 기존 차트의 쿼리 칸이 비므로 전 페이지를 모은다 (#737)
@@ -1054,6 +1135,21 @@ export default function ChartBuilderPage() {
 
   // 차트 PNG/SVG 다운로드용 — 미리보기 컨테이너 ref. recharts/nivo SVG 추출에 사용 (이슈 #74).
   const previewContainerRef = useRef<HTMLDivElement | null>(null);
+  // WD-1359: 미리보기 전용 지연 값 — 칩·축 변경 때 차트 재그리기(수백 ms, 개발 빌드·CPU 4x)가 클릭 처리 안에서
+  // 동기로 돌아 칩 강조까지 늦던 문제를 푼다. 칩·패널·저장·내보내기는 즉시 값(chartType·config)을 그대로 쓰고
+  // MemoChartRenderer 에만 지연 값을 넘긴다(연달아 눌러도 React 가 마지막 값으로 수렴시킨다).
+  // 결과 행·컬럼도 함께 늦춘다 — 쿼리를 다시 실행하면 행·컬럼·기본 config 가 한 번에 바뀌는데, 행만 즉시 값이면
+  // 새 컬럼과 옛 config(없는 축)가 짝지어 한 번 깨진 차트를 그리고 무거운 재그리기도 두 번 돈다.
+  const deferredChartType = useDeferredValue(chartType);
+  const deferredConfig = useDeferredValue(config);
+  const deferredRows = useDeferredValue(queryRows);
+  const deferredColumns = useDeferredValue(queryColumns);
+  // 미리보기가 아직 즉시 값을 따라오지 못했는지 — 그동안 내보내기는 미리보기 DOM 의 옛 차트를 담게 되므로 막는다.
+  const previewPending =
+    deferredChartType !== chartType ||
+    deferredConfig !== config ||
+    deferredRows !== queryRows ||
+    deferredColumns !== queryColumns;
 
   /** 서버 차트로 화면 내용과 기준 버전을 함께 채운다 — 초기 로드·재조회·충돌 후 「다시 불러오기」가 같은 길을 쓴다 */
   const applyChart = useCallback((chart: Chart) => {
@@ -1065,7 +1161,7 @@ export default function ChartBuilderPage() {
     setChartType(chart.chartType);
     // 가려진 차트는 config 가 null 이다 — 기본 config 를 그대로 둬 렌더러가 null 에서 깨지지 않게 한다(WD-31②).
     if (chart.config) setConfig(chart.config);
-    setSaveForm({
+    saveDialogRef.current?.setForm({
       name: chart.name,
       description: chart.description ?? '',
       isShared: chart.isShared,
@@ -1092,10 +1188,9 @@ export default function ChartBuilderPage() {
 
   // Pre-fill save form name for new charts
   useEffect(() => {
-    if (isNew && !saveForm.name) {
-      setSaveForm((prev) => ({ ...prev, name: '새 차트' }));
+    if (isNew && !saveDialogRef.current?.getForm().name) {
+      saveDialogRef.current?.setForm((prev) => ({ ...prev, name: '새 차트' }));
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isNew]);
 
   // Execute query to get columns + rows
@@ -1246,15 +1341,16 @@ export default function ChartBuilderPage() {
 
   const handleSaveClick = () => {
     if (!canEdit) return; // 남의 차트는 저장 창을 열지 않는다(WD-196)
-    if (existingChart) {
-      setSaveForm({
-        name: existingChart.name,
-        description: existingChart.description ?? '',
-        isShared: existingChart.isShared,
-      });
-    }
-    setNameError(null);
-    setSaveDialogOpen(true);
+    // 입력값 채우기·오류 비우기·열기가 모두 SaveDialogHost 안에서 일어나 페이지는 다시 그려지지 않는다
+    saveDialogRef.current?.open(
+      existingChart
+        ? {
+            name: existingChart.name,
+            description: existingChart.description ?? '',
+            isShared: existingChart.isShared,
+          }
+        : undefined,
+    );
   };
 
   /**
@@ -1264,6 +1360,8 @@ export default function ChartBuilderPage() {
    * 쿼리 미실행 등으로 SVG가 없으면 토스트로 안내하고 종료.
    */
   const handleDownloadChart = async (format: 'svg' | 'png') => {
+    // WD-1359: 지연 미리보기가 칩·축 변경을 아직 그리지 않았으면 옛 차트가 담기므로 내보내지 않는다(메뉴 항목도 비활성).
+    if (previewPending) return;
     const svg = findChartSvg(previewContainerRef.current);
     if (!svg) {
       toast.error('다운로드할 차트가 없습니다. 먼저 쿼리를 실행해 주세요.');
@@ -1287,8 +1385,10 @@ export default function ChartBuilderPage() {
 
   /** force: 기준 버전을 보내지 않아 서버가 비교하지 않는다 — 편집 충돌 뒤 「내 변경으로 덮어쓰기」(WD-364) */
   const handleSave = async (force = false) => {
-    if (!hasVisibleText(saveForm.name)) return;
-    setNameError(null);
+    // 클릭 시점의 최신 입력값을 ref 에서 읽는다
+    const saveForm = saveDialogRef.current?.getForm();
+    if (!saveForm || !hasVisibleText(saveForm.name)) return;
+    saveDialogRef.current?.setNameError(null);
     if (!selectedQueryId) {
       toast.error('쿼리를 선택하세요.');
       return;
@@ -1375,7 +1475,7 @@ export default function ChartBuilderPage() {
           isShared: saveForm.isShared,
         });
         toast.success(`차트 "${created.name}" 저장 완료`);
-        setSaveDialogOpen(false);
+        saveDialogRef.current?.close();
         // 저장 성공 → dirty 해제 후 신규 차트 상세로 replace
         // (WD-1191) 방금 보낸 내용을 기준으로 다시 잡는다 — 다음 미저장 판정은 여기서 시작한다.
         baselineRef.current = chartSnapshot(chartType, config, selectedQueryId);
@@ -1408,7 +1508,7 @@ export default function ChartBuilderPage() {
         setBaseUpdatedAt(saved?.updatedAt ?? null);
         setEditConflict(false);
         toast.success('차트가 수정되었습니다.');
-        setSaveDialogOpen(false);
+        saveDialogRef.current?.close();
         // 수정 성공 → dirty 해제 (페이지 이동은 없음)
         // (WD-1191) 방금 보낸 내용을 기준으로 다시 잡는다 — 가려진 차트는 config·chartType 을 보내지 않아도
         // 화면이 그대로므로 화면 값이 곧 기준이다.
@@ -1423,7 +1523,7 @@ export default function ChartBuilderPage() {
       }
       // 이름 중복(409 DUPLICATE_NAME, WD-824)은 서버 문구를 이름 칸 아래에 보이고 토스트는 생략한다
       if (isDuplicateName(error)) {
-        setNameError(extractApiError(error, '이미 있는 차트 이름입니다. 다른 이름을 입력하세요.'));
+        saveDialogRef.current?.setNameError(extractApiError(error, '이미 있는 차트 이름입니다. 다른 이름을 입력하세요.'));
         return;
       }
       handleApiError(error, '차트 저장에 실패했습니다.');
@@ -1446,13 +1546,23 @@ export default function ChartBuilderPage() {
       });
       applyChart(latest);
       setEditConflict(false);
-      setSaveDialogOpen(false);
+      saveDialogRef.current?.close();
     } catch (error) {
       handleApiError(error, '최신 내용을 불러오지 못했습니다.');
     } finally {
       setIsReloading(false);
     }
   };
+
+  // 저장 창(memo)에 넘길 안정된 저장 함수 — 렌더마다 새 함수를 넘기면 memo 가 깨져 닫힌 창도 페이지와 함께 다시 그려진다.
+  // 최신 handleSave 는 ref 로 읽는다(requestDashboardNavigateRef 와 같은 방식).
+  const handleSaveRef = useRef(handleSave);
+  useLayoutEffect(() => {
+    handleSaveRef.current = handleSave;
+  });
+  const handleHostSave = useCallback(() => {
+    void handleSaveRef.current();
+  }, []);
 
   if (!isNew && chartLoading) {
     return (
@@ -1555,11 +1665,11 @@ export default function ChartBuilderPage() {
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem onSelect={() => void handleDownloadChart('png')}>
+                <DropdownMenuItem disabled={previewPending} onSelect={() => void handleDownloadChart('png')}>
                   <FileImage className="h-4 w-4" />
                   PNG 이미지로 저장
                 </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => void handleDownloadChart('svg')}>
+                <DropdownMenuItem disabled={previewPending} onSelect={() => void handleDownloadChart('svg')}>
                   <FileType className="h-4 w-4" />
                   SVG 벡터로 저장
                 </DropdownMenuItem>
@@ -1784,10 +1894,10 @@ export default function ChartBuilderPage() {
               >
                 {/* WD-821: 저장 대화상자 등 부모 상태 변화로 미리보기 차트를 다시 계산하지 않는다 */}
                 <MemoChartRenderer
-                  chartType={chartType}
-                  config={config}
-                  data={queryRows}
-                  columns={queryColumns}
+                  chartType={deferredChartType}
+                  config={deferredConfig}
+                  data={deferredRows}
+                  columns={deferredColumns}
                   fillParent
                   // WD-832: 문자열 원시값만 넘겨 WD-821 memo 를 유지한다
                   view={tableView ? 'table' : 'chart'}
@@ -1815,21 +1925,9 @@ export default function ChartBuilderPage() {
       )}
 
       {/* Save Dialog */}
-      <SaveDialog
-        open={saveDialogOpen}
-        onOpenChange={setSaveDialogOpen}
-        name={saveForm.name}
-        onNameChange={(v) => {
-          setSaveForm((p) => ({ ...p, name: v }));
-          // 이름을 고치면 중복 안내는 낡은 것이다(WD-824)
-          setNameError(null);
-        }}
-        nameError={nameError}
-        description={saveForm.description}
-        onDescriptionChange={(v) => setSaveForm((p) => ({ ...p, description: v }))}
-        isShared={saveForm.isShared}
-        onIsSharedChange={(v) => setSaveForm((p) => ({ ...p, isShared: v }))}
-        onSave={() => handleSave()}
+      <SaveDialogHost
+        ref={saveDialogRef}
+        onSave={handleHostSave}
         isSaving={isSaving}
         isEdit={!isNew}
         configWithheld={configWithheld}
