@@ -264,9 +264,10 @@ test.describe('리포트 양식 목록 페이지', () => {
     await expect(page.getByText('일간 요약 리포트')).toHaveCount(0);
     await expect(page.getByText('월간 요약 리포트')).toHaveCount(0);
 
-    // 검색어를 지우면 3건이 모두 돌아온다 — 지우기는 디바운스 없이 바로 전달된다
-    await searchInput.fill('');
-    await page.clock.runFor(300);
+    // 「검색어 지우기」(X) 버튼은 디바운스를 기다리지 않고 바로 전달한다 — 가짜 시계를 흘리지 않았는데도 3건이 돌아온다.
+    // (입력칸을 fill('') 로 비우는 것은 일반 입력이라 디바운스를 거친다)
+    await page.getByRole('button', { name: '검색어 지우기' }).click();
+    await expect(searchInput).toHaveValue('');
     await expect(page.getByText('일간 요약 리포트')).toBeVisible();
     await expect(page.getByText('월간 요약 리포트')).toBeVisible();
     await expect(page.getByText('주간 통계 리포트')).toBeVisible();
