@@ -4,6 +4,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
 
 import { StatusBadge } from '@/components/api-connection/StatusBadge';
+import { CardSectionHeading } from '@/components/CardSectionHeading';
 import { PageHeading } from '@/components/PageHeading';
 import { DetailPageTitle } from '@/components/PageTitleSync';
 import { PendingButton } from '@/components/PendingButton';
@@ -49,7 +50,7 @@ import { MAX_DESCRIPTION_LENGTH } from '@/lib/validations/description';
 
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/card';
+import { Card, CardContent, CardHeader } from '../../components/ui/card';
 import { Input } from '../../components/ui/input';
 import { Label } from '../../components/ui/label';
 import {
@@ -930,7 +931,8 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
       {/* 연결 상태 카드: lastStatus/latency/error 표시 + 즉시 테스트 버튼 */}
       <Card>
         <CardHeader>
-          <CardTitle>연결 상태</CardTitle>
+          {/* WD-1361: 카드 제목을 h2 로 두어 스크린리더 제목 목록에서 섹션을 찾게 한다(모양은 CardTitle 과 동일) */}
+          <CardSectionHeading>연결 상태</CardSectionHeading>
         </CardHeader>
         <CardContent className="space-y-3">
           <div className="flex items-center gap-3">
@@ -969,7 +971,7 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
           aria-labelledby={`${baseId}-test-result-title`}
         >
           <CardHeader>
-            <CardTitle id={`${baseId}-test-result-title`}>최근 테스트 결과</CardTitle>
+            <CardSectionHeading id={`${baseId}-test-result-title`}>최근 테스트 결과</CardSectionHeading>
           </CardHeader>
           <CardContent className="space-y-4">
             <div className="flex flex-wrap items-center gap-2">
@@ -1071,7 +1073,7 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
       {/* Basic Info */}
       <Card>
         <CardHeader>
-          <CardTitle>기본 정보</CardTitle>
+          <CardSectionHeading>기본 정보</CardSectionHeading>
         </CardHeader>
         <CardContent className="space-y-4">
           {/* (WD-561) 필수 칸은 FormField 로 감싸 * 표시·인라인 오류·aria 연결을 한 곳에서 처리한다 */}
@@ -1155,7 +1157,7 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
       <Card>
         <CardHeader>
           <div className="flex items-center justify-between">
-            <CardTitle>인증 설정</CardTitle>
+            <CardSectionHeading>인증 설정</CardSectionHeading>
             {canWrite && !isEditingAuth && (
               <Button ref={authChangeButtonRef} variant="outline" size="sm" onClick={startAuthEdit}>
                 인증 정보 변경
