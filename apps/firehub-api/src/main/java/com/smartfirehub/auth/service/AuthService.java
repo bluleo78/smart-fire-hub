@@ -24,6 +24,7 @@ import com.smartfirehub.user.exception.UserDeactivatedException;
 import com.smartfirehub.user.repository.UserRepository;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -110,8 +111,8 @@ public class AuthService {
     String clientIp = clientIpExtractor.currentRequestIp();
     Optional<String> blockedIpKey = loginIpThrottleService.blockedKey(clientIp);
     if (blockedIpKey.isPresent()) {
-      // 스프레이는 요청마다 아이디를 바꾸므로 IP 키로 합친다 — 아이디로 합치면 감사 행이 요청 수만큼 쌓인다.
-      auditRejectionOncePerMinute(blockedIpKey.get(), username, LoginFailure.IP_LIMITED);
+      // 스프레이는 요청마다 아이디를 바꾸므로 IP 창에서 처음 보는 아이디마다 한 건만 남긴다 — 요청 수만큼 행이 쌓이지 않게 한다.
+      auditIpLimitedRejection(blockedIpKey.get(), username);
       throw new AccountLockedException(LoginIpThrottleService.BLOCKED_MESSAGE);
     }
     if (loginAttemptService.isBlocked(username)) {
@@ -182,7 +183,7 @@ public class AuthService {
     // 영향을 받는 조회가 없다.
     //
     // 활성 테넌트가 확정되지 않은 로그인(멤버십 0개 또는 2개 이상)은 설계상 NULL 테넌트로 남는다 — 어느
-    // 테넌트의 사건인지 알 수 없기 때문이다. 로그인 실패 감사 행도 같은 규칙을 따른다(applySoleTenant).
+    // 테넌트의 사건인지 알 수 없기 때문이다. 로그인 실패 감사 행도 같은 규칙을 따른다(soleTenant).
     String[] requestInfo = extractRequestInfo();
     if (activeTenantId != null) {
       currentTransactionTenant.apply(activeTenantId);
@@ -272,11 +273,11 @@ public class AuthService {
    * <p>비밀번호 변경 뒤 세션 갱신이 서버 오류로 실패해 화면이 로그인으로 넘어갈 때, 액세스 토큰 없이 HttpOnly 쿠키의 리프레시 토큰만으로 호출된다. 쿠키·
    * 패밀리가 살아 남으면 공용 PC 에서 세션이 되살아날 수 있어서다. 같은 사용자의 다른 기기 세션은 건드리지 않는다.
    *
-   * <p>판단은 JWT 가 아니라 저장소 행으로 한다 — 만료된 토큰은 JWT 파싱이 실패하지만 행은 남아 있고, 평면·사용자도 행 값이 진실이다. 토큰이 없거나
-   * 모르는 값이거나 운영자(PLATFORM) 평면 행이면 아무것도 하지 않는다(호출자에게 토큰 존재 여부를 드러내지 않는다).
+   * <p>판단은 JWT 가 아니라 저장소 행으로 한다 — 만료된 토큰은 JWT 파싱이 실패하지만 행은 남아 있고, 평면·사용자도 행 값이 진실이다. 토큰이 없거나 모르는
+   * 값이거나 운영자(PLATFORM) 평면 행이면 아무것도 하지 않는다(호출자에게 토큰 존재 여부를 드러내지 않는다).
    *
-   * <p>{@code expectedUserId} 는 호출한 화면이 알고 있는 현재 사용자다. 다른 탭이 같은 브라우저(공유 쿠키)에서 다른 사용자로 로그인했다면 쿠키
-   * 행의 사용자와 달라지는데, 그때는 남의 세션을 끊지 않도록 폐기도 쿠키 삭제도 하지 않는다. null 이면(본문 없는 옛 호출) 검사를 건너뛴다.
+   * <p>{@code expectedUserId} 는 호출한 화면이 알고 있는 현재 사용자다. 다른 탭이 같은 브라우저(공유 쿠키)에서 다른 사용자로 로그인했다면 쿠키 행의
+   * 사용자와 달라지는데, 그때는 남의 세션을 끊지 않도록 폐기도 쿠키 삭제도 하지 않는다. null 이면(본문 없는 옛 호출) 검사를 건너뛴다.
    *
    * @return 컨트롤러가 쿠키를 지워도 되는가. 폐기했거나 폐기할 것이 없으면 true, 운영자 행·사용자 불일치처럼 남의 세션일 수 있으면 false.
    */
@@ -473,18 +474,89 @@ public class AuthService {
   }
 
   /**
-   * 잠금·IP 제한으로 거부한 로그인 기록을 1분 창에서 합치는 캐시. 거부 상태에서는 실패 카운터가 더 오르지 않아, 합치지 않으면 요청마다 감사 행이 끝없이
-   * 쌓인다({@code SecurityAuditRecorder} 의 거부 감사와 같은 1분 창). 키는 사유 이름을 앞에 붙여 잠금(아이디)·IP 제한(IP 키)이 서로
-   * 겹치지 않게 한다. 키 길이가 묶여(아이디 50자·IP 키) 메모리도 묶인다. 인스턴스 메모리 기준이라 다중 인스턴스면 인스턴스 수만큼 남을 수 있다.
+   * 잠금으로 거부한 로그인 기록을 1분 창에서 합치는 캐시. 잠긴 동안에는 실패 카운터가 더 오르지 않아, 합치지 않으면 요청마다 감사 행이 끝없이 쌓인다({@code
+   * SecurityAuditRecorder} 의 거부 감사와 같은 1분 창). 키는 잘린 아이디(50자)라 메모리도 묶인다. IP 제한 거부는 아이디별 표본이 필요해
+   * {@link #ipRejections} 가 따로 맡는다. 인스턴스 메모리 기준이라 다중 인스턴스면 인스턴스 수만큼 남을 수 있다.
    */
   private final Cache<String, Boolean> recentRejections =
       Caffeine.newBuilder().expireAfterWrite(Duration.ofMinutes(1)).maximumSize(100_000).build();
 
   /**
-   * 거부한 로그인을 같은 사유·합침 키당 1분에 1건으로 남긴다. 잠금은 아이디, IP 제한(WD-578)은 IP 키로 합친다 — IP 제한이면 그 1분 동안 첫 거부의
-   * 아이디만 남는다. 없는 아이디도 거부될 수 있으므로(카운터가 쌓이면 잠기고, 스프레이 대상은 대개 없는 계정) 사용자가 없을 수 있다.
+   * IP 제한(WD-578)으로 거부한 로그인의 IP 키별 1분 창 표본기. 창에서 처음 보는 아이디마다 한 건을 남기고 그 행에 창의 거부 건수와 시도한 아이디 표본을
+   * 싣는다(WD-1319) — 한 IP 가 아이디를 바꿔 가며 돌리는 비밀번호 스프레이를 추적하려는 것이다. 운영자 콘솔 로그인과 같은 규칙이다.
+   */
+  private final IpRejectionSampler ipRejections = new IpRejectionSampler();
+
+  /**
+   * IP 제한 거부를 창별 아이디 표본으로 남긴다. 창에서 이미 본 아이디나 표본 상한을 넘은 새 아이디는 행을 남기지 않는다. 기록에 실패하면 표본에서 그 아이디를 빼 다음
+   * 거부가 다시 시도하게 한다. 없는 아이디도 거부될 수 있어 사용자가 없을 수 있다.
    *
-   * @param dedupKey 합침 키(잠금: 잘린 아이디, IP 제한: IP 키)
+   * <p><b>표본 판정(창·상한·건수)은 IP 키 하나로 먼저 한다.</b> 이미 본 아이디·상한을 넘은 아이디는 DB 를 읽지 않고 끝나, 막힌 IP 가 거부를 퍼부어도
+   * 조회는 창당 표본 상한(20)건뿐이다.
+   *
+   * <p><b>계정이 있든 없든 같은 조회를 한다(타이밍 오라클 차단, WD-1319 리뷰).</b> 사용자가 있을 때만 멤버십을 읽으면 창의 새 아이디마다 429 응답
+   * 시간이 달라져 계정 존재를 알아낼 수 있다. 그래서 없는 아이디도 존재하지 않는 사용자 id({@link #NO_SUCH_USER_ID})로 같은 멤버십 조회를 하고,
+   * 결과는 버린다. 이후 테넌트 GUC 도 있으면 설정하고 없으면 비우는 한 문장을, 감사 행도 한 건을 같은 횟수로 보낸다. (이 동등성은 IP 제한 경로에 대한 것이다 —
+   * 잠김·알 수 없는 사용자 같은 다른 실패 경로의 응답 시간 차이는 이 메서드가 다루지 않는다.)
+   *
+   * <p><b>테넌트가 붙는 행에는 IP 전체 집계({@code attemptedUsernames}·{@code mergedAttempts})를 싣지 않는다.</b> 표본과
+   * 건수는 IP 전체라 다른 테넌트의 아이디·시도가 섞여 그 테넌트 감사 화면에 새어 나가기 때문이다. 테넌트 관리자는 자기 사용자마다 남는 행으로 충분하고, 집계는 NULL
+   * 테넌트 행(운영자 콘솔)에만 남는다. 테넌트는 한 번만 구해 창 판정과 행 태그가 어긋나지 않게 한다.
+   *
+   * <p>조회가 예외를 던져도 표본에서 그 아이디를 빼 다음 거부가 다시 시도하게 하고, 호출한 쪽은 그대로 429 를 낸다(감사는 판정이 아니라 기록).
+   *
+   * @param ipKey 제한에 걸린 IP 키
+   * @param username 감사 행에 남길 정규화된 아이디
+   */
+  private void auditIpLimitedRejection(String ipKey, String username) {
+    String sampleName = AuditLogService.truncate(username, AuditLogService.USERNAME_MAX);
+    Map<String, Object> sample = ipRejections.add(ipKey, sampleName);
+    if (sample == null) {
+      return;
+    }
+    // 조회·테넌트 심기·기록 전체를 저장점 안에서 한다 — PG 문이 실패(타임아웃·RLS·연결 끊김)하면 바깥 로그인 트랜잭션이 통째로 abort 되어
+    // 429 대신 커밋 실패(500)가 되므로, 실패 시 저장점까지 되돌려 이어서 커밋할 수 있게 한다.
+    TransactionTemplate savepoint = new TransactionTemplate(transactionManager);
+    savepoint.setPropagationBehavior(TransactionDefinition.PROPAGATION_NESTED);
+    try {
+      boolean recorded =
+          Boolean.TRUE.equals(
+              savepoint.execute(
+                  s -> {
+                    UserResponse user = userRepository.findByUsername(username).orElse(null);
+                    // 계정 유무와 무관하게 같은 멤버십 조회를 한다 — 응답 시간으로 계정 존재를 가르지 못하게.
+                    var memberships =
+                        membershipRepository.findActiveByUser(
+                            user != null ? user.id() : NO_SUCH_USER_ID);
+                    Optional<Long> tenant =
+                        user == null
+                            ? Optional.empty()
+                            : MembershipResponse.soleActiveTenant(memberships);
+                    if (tenant.isPresent()) {
+                      // 스냅샷은 부를 때마다 새로 만든 맵이라 그대로 고쳐 쓴다.
+                      sample.remove(IpRejectionSampler.ATTEMPTED_USERNAMES);
+                      sample.remove(IpRejectionSampler.MERGED_ATTEMPTS);
+                    }
+                    return auditLoginFailure(
+                        username, user, LoginFailure.IP_LIMITED, tenant, sample);
+                  }));
+      if (!recorded) {
+        ipRejections.forget(ipKey, sampleName);
+      }
+    } catch (RuntimeException e) {
+      log.warn("IP 제한 거부 감사 조회 실패 — 로그인 응답(429)은 그대로 둔다: {}", sampleName, e);
+      ipRejections.forget(ipKey, sampleName);
+    }
+  }
+
+  /** 없는 아이디의 멤버십 조회에 쓰는 존재하지 않는 사용자 id — 계정 유무와 무관하게 같은 조회를 하려는 것이다. */
+  private static final long NO_SUCH_USER_ID = -1L;
+
+  /**
+   * 잠금으로 거부한 로그인을 같은 합침 키당 1분에 1건으로 남긴다(잠금 전용 — IP 제한은 {@link #auditIpLimitedRejection}). 없는 아이디도
+   * 거부될 수 있으므로(카운터가 쌓이면 잠긴다) 사용자가 없을 수 있다.
+   *
+   * @param dedupKey 합침 키(잘린 아이디)
    * @param username 감사 행에 남길 정규화된 아이디
    * @param reason 거부 사유
    */
@@ -504,14 +576,32 @@ public class AuthService {
    * 여기서 심는다 — 바로 뒤에 같은 트랜잭션에서 쓰는 잠금 행도 이 테넌트를 따른다.
    */
   private boolean auditLoginFailure(String username, UserResponse user, LoginFailure reason) {
-    applySoleTenant(user);
+    return auditLoginFailure(username, user, reason, soleTenant(user), Map.of());
+  }
+
+  /**
+   * 로그인 실패 감사 행에 metadata 를 덧붙이는 판본. metadata 는 {@code reason} 이 먼저, 그 뒤에 {@code extra} 키들이 오는
+   * LinkedHashMap 이다 (IP 제한 표본의 건수·아이디 목록). 행의 테넌트는 부른 쪽이 {@link #soleTenant} 로 이미 구한 값을 받아 심는다 —
+   * 같은 판정을 두 번 조회하면 그사이 멤버십이 바뀌어 metadata 를 고른 테넌트와 행의 테넌트가 어긋날 수 있다.
+   */
+  private boolean auditLoginFailure(
+      String username,
+      UserResponse user,
+      LoginFailure reason,
+      Optional<Long> tenant,
+      Map<String, Object> extra) {
+    // 테넌트가 없어도 같은 문장 한 번을 보낸다(비움) — 계정 유무에 따른 DB 왕복 수 차이를 없앤다(WD-1319).
+    currentTransactionTenant.applyOrClear(tenant);
+    Map<String, Object> metadata = new LinkedHashMap<>();
+    metadata.put("reason", reason.name());
+    metadata.putAll(extra);
     return writeAccountAudit(
         user,
         user != null ? user.username() : username,
         "LOGIN",
         "로그인 실패 — " + reason.label,
         "FAILURE",
-        Map.of("reason", reason.name()));
+        metadata);
   }
 
   /**
@@ -529,14 +619,14 @@ public class AuthService {
   }
 
   /**
-   * 로그인 트랜잭션에 계정 사건 감사 행의 테넌트를 심는다. 로그인 성공 행과 같은 규칙이다 — 활성 멤버십이 정확히 하나면 그 테넌트, 0개·2개 이상이거나 없는 아이디면
-   * 심지 않아 NULL 테넌트(운영자 콘솔 감사 로그에서 보인다).
+   * 로그인 실패 감사 행이 받을 테넌트 — 로그인 성공 행과 같은 규칙이다. 활성 멤버십이 정확히 하나면 그 테넌트, 사용자가 없거나(없는 아이디) 0개·2개 이상이면 비어
+   * 있어 NULL 테넌트(운영자 콘솔 감사 로그에서 보인다)로 남는다.
    */
-  private void applySoleTenant(UserResponse user) {
-    if (user != null) {
-      MembershipResponse.soleActiveTenant(membershipRepository.findActiveByUser(user.id()))
-          .ifPresent(currentTransactionTenant::apply);
+  private Optional<Long> soleTenant(UserResponse user) {
+    if (user == null) {
+      return Optional.empty();
     }
+    return MembershipResponse.soleActiveTenant(membershipRepository.findActiveByUser(user.id()));
   }
 
   /**

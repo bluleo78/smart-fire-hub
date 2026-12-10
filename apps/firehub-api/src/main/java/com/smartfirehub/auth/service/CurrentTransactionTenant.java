@@ -3,6 +3,7 @@ package com.smartfirehub.auth.service;
 import com.smartfirehub.global.platformdb.PlatformTenantSession;
 import com.smartfirehub.global.tenant.TenantAwareTransactionManager;
 import com.smartfirehub.global.tenant.TenantContext;
+import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -46,5 +47,20 @@ class CurrentTransactionTenant {
       return;
     }
     tenantSession.applyToCurrentTransaction(tenantId);
+  }
+
+  /**
+   * 테넌트가 있으면 심고, 없으면 비운다 — 어느 쪽이든 DB 문장이 정확히 한 번 나간다(WD-1319 리뷰). 로그인 실패 감사에서 계정이 있는 쪽만 문장이 하나 더
+   * 나가면 응답 시간으로 계정 존재를 가를 수 있어, 테넌트가 비어도 같은 왕복을 하게 한다. 비운 값은 미설정과 같은 RLS 로 읽힌다.
+   */
+  void applyOrClear(Optional<Long> tenantId) {
+    if (tenantId.isPresent()) {
+      apply(tenantId.get());
+      return;
+    }
+    if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+      return;
+    }
+    tenantSession.clearCurrentTransaction();
   }
 }

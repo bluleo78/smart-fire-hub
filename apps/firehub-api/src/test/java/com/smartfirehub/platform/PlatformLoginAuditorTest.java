@@ -6,6 +6,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.reset;
 
 import com.smartfirehub.audit.service.AuditLogService;
+import com.smartfirehub.auth.service.IpRejectionSampler;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.platform.service.PlatformLoginAuditor;
 import com.smartfirehub.platform.service.PlatformLoginAuditor.Failure;
@@ -259,7 +260,7 @@ class PlatformLoginAuditorTest extends IntegrationTestBase {
   @Test
   void recordIpLimitedRejection_beyondSampleMax_noMoreRows() {
     String ipKey = "ip-" + UUID.randomUUID();
-    for (int i = 0; i < PlatformLoginAuditor.IP_LIMITED_USERNAME_SAMPLE_MAX; i++) {
+    for (int i = 0; i < IpRejectionSampler.USERNAME_SAMPLE_MAX; i++) {
       auditor.recordIpLimitedRejection(ipKey, ghost());
     }
     String over = ghost();
