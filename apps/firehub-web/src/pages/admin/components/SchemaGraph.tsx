@@ -514,14 +514,19 @@ export default function SchemaGraph({
 
   // 최신 isTypeActive 를 ref 로 읽는다 — 요소 effect 가 필터 변화에 다시 돌지 않게 deps 에서 뺀다(WD-1281).
   const isTypeActiveRef = useRef(isTypeActive);
-  isTypeActiveRef.current = isTypeActive;
+  // 렌더 중에 ref 를 쓰면 버려진 동시 렌더가 값을 바꿀 수 있어(react-hooks refs 규칙) effect 안에서 맞춘다.
+  // 아래 요소 effect 보다 먼저 선언되어 같은 커밋 안에서 요소 effect 가 항상 최신 값을 읽는다.
+  useEffect(() => {
+    isTypeActiveRef.current = isTypeActive;
+  }, [isTypeActive]);
 
   // 필터 적용 — 요소를 지우지 않고 filtered-out 클래스만 붙였다 뗀다. 노드는 타입 활성 여부로,
   // 엣지는 양 끝 노드 중 하나라도 숨었으면 숨긴다(cytoscape 는 숨은 노드의 엣지를 자동으로 숨기지 않는다).
-  const applyFilter = useCallback((cy: cytoscape.Core) => {
+  // 적용할 필터는 인자로 받는다 — 지연 작업이 잡아 둔 값과 실제 적용 값이 어긋나지 않게 한다.
+  const applyFilter = useCallback((cy: cytoscape.Core, isActive: (type: string) => boolean) => {
     cy.batch(() => {
       cy.nodes().forEach((n) => {
-        n.toggleClass('filtered-out', !isTypeActiveRef.current(String(n.data('label'))));
+        n.toggleClass('filtered-out', !isActive(String(n.data('label'))));
       });
       cy.edges().forEach((e) => {
         e.toggleClass('filtered-out', e.source().hasClass('filtered-out') || e.target().hasClass('filtered-out'));
@@ -541,8 +546,9 @@ export default function SchemaGraph({
     if (visible.length > 0) visible.layout(BREADTHFIRST_LAYOUT).run();
   }, []);
 
-  // 테마 변경 → 스타일시트만 다시 적용한다. 요소·레이아웃은 건드리지 않는다(WD-1281: 예전엔 필터가
-  // 바뀔 때마다 스타일까지 다시 적용해 cytoscape 경고와 비용이 컸다).
+  // 테마 변경 → 스타일시트를 다시 적용한다. 단 elements 가 isDark·palette 에 의존하므로 테마가 바뀌면
+  // 아래 요소 effect 도 요소를 다시 만들고 재배치한다. 필터 변경만으로는 스타일을 다시 적용하지 않는다
+  // (WD-1281: 예전엔 필터가 바뀔 때마다 스타일까지 다시 적용해 cytoscape 경고와 비용이 컸다).
   useEffect(() => {
     const cy = cyRef.current;
     if (!cy) return;
@@ -562,11 +568,12 @@ export default function SchemaGraph({
       cy.elements().remove();
       cy.add(elements);
     });
-    applyFilter(cy);
+    const latest = isTypeActiveRef.current;
+    applyFilter(cy, latest);
     // 방금 최신 필터(isTypeActiveRef)로 적용했으므로 기록해 둔다 — 스키마와 필터가 같은 렌더에서
     // 함께 바뀌어도(타입 추가 시 OntologyPage 가 렌더 중 activeTypes 를 갱신) 아래 필터 effect 가
     // 이를 보고 건너뛰어 레이아웃이 두 번 도는 것을 막는다.
-    appliedFilterRef.current = isTypeActiveRef.current;
+    appliedFilterRef.current = latest;
     layoutVisible(cy);
   }, [elements, applyFilter, layoutVisible]);
 
@@ -586,7 +593,7 @@ export default function SchemaGraph({
         const cy = cyRef.current;
         if (!cy || cy.destroyed()) return;
         appliedFilterRef.current = isTypeActive;
-        applyFilter(cy);
+        applyFilter(cy, isTypeActive);
         layoutVisible(cy);
       }, 0);
     });

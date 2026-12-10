@@ -190,7 +190,7 @@ test.describe('지식 모델 타입 필터 — 요소를 다시 만들지 않고
     const sync = await page.evaluate(async () => {
       const w = window as unknown as { __ontologySchemaCy: { nodes(s: string): { length: number } } };
       const btn = Array.from(document.querySelectorAll('[data-testid="type-filter-list"] button')).find((b) =>
-        (b.textContent ?? '').trim().startsWith('Building'),
+        b.querySelector('span.truncate')?.textContent === 'Building',
       ) as HTMLButtonElement;
       btn.click();
       // React 는 클릭의 렌더·커밋·passive effect 를 마이크로태스크에서 한 번에 비운다 — 그 뒤(같은 태스크, 페인트 전)에 읽는다.
@@ -222,7 +222,7 @@ test.describe('지식 모델 타입 필터 — 요소를 다시 만들지 않고
     // 사이에 마이크로태스크를 비워 첫 클릭이 따로 렌더·커밋(대기 작업 예약)되게 한다 — 안 그러면 두 클릭이 한 렌더로 합쳐진다.
     await page.evaluate(async () => {
       const btn = Array.from(document.querySelectorAll('[data-testid="type-filter-list"] button')).find((b) =>
-        (b.textContent ?? '').trim().startsWith('Building'),
+        b.querySelector('span.truncate')?.textContent === 'Building',
       ) as HTMLButtonElement;
       btn.click();
       await Promise.resolve();
@@ -352,7 +352,7 @@ async function measureChipToggle(page: Page, chipName: string, expectedVisible: 
         const w = window as unknown as { __ontologySchemaCy: any }; // eslint-disable-line @typescript-eslint/no-explicit-any
         const graph = document.querySelector('[data-testid="schema-graph"]');
         const btn = Array.from(document.querySelectorAll('[data-testid="type-filter-list"] button')).find(
-          (b) => (b.textContent ?? '').trim().startsWith(chipName),
+          (b) => b.querySelector('span.truncate')?.textContent === chipName, // 이름 span 이 정확히 같은 칩(접두 일치 금지)
         ) as HTMLButtonElement | undefined;
         if (!btn || !graph) return reject(new Error(`칩 또는 그래프를 찾지 못했다: ${chipName}`));
         const t0 = performance.now();
@@ -377,7 +377,10 @@ async function measureChipToggle(page: Page, chipName: string, expectedVisible: 
 }
 
 test.describe('지식 모델 타입 필터 — 100타입 반응 시간 (WD-1281)', () => {
-  test('타입 100개·관계 200개 모델에서 CPU 4배 감속에도 칩 끔·켬이 각각 300ms 안에 반영된다(고치기 전 약 600ms)', async ({ authenticatedPage: page }) => {
+  test('타입 100개·관계 200개 모델에서 칩 끔·켬이 각각 요소 재생성 없이 레이아웃 1회로 반영된다', async ({ authenticatedPage: page }) => {
+    // 벽시계 임계값은 병렬 E2E 부하에 흔들리므로 작업량(레이아웃·요소 추가·삭제 횟수)으로 회귀를 잡는다.
+    // 고치기 전에는 칩마다 요소를 통째로 지우고 다시 만들어 add/remove 가 100개 단위로 일어났다.
+    // 실제 반응 시간(INP)은 라이브 검증에서 확인한다.
     await setupOntologyMocks(page);
     const big = createHundredTypeSchema();
     await mockApi(page, 'GET', '/api/v1/ontology/1', big);
@@ -386,21 +389,26 @@ test.describe('지식 모델 타입 필터 — 100타입 반응 시간 (WD-1281)
     const graph = page.getByTestId('schema-graph');
     await expect(graph).toHaveAttribute('data-node-count', '100');
 
-    // 저사양처럼 CPU 를 4배 늦춘다 — 이슈에서 648/576ms 로 재현된 조건.
+    await evalCy(page, (cy, win) => {
+      win.__wd1281Work = { layouts: 0, adds: 0, removes: 0 };
+      cy.on('layoutstart', () => (win.__wd1281Work.layouts += 1));
+      cy.on('add', () => (win.__wd1281Work.adds += 1));
+      cy.on('remove', () => (win.__wd1281Work.removes += 1));
+    });
     const cdp = await page.context().newCDPSession(page);
     await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
 
     const offMs = await measureChipToggle(page, 'PerfType001', 99, 1);
+    const afterOff = await evalCy(page, (_cy, win) => ({ ...win.__wd1281Work }));
     const onMs = await measureChipToggle(page, 'PerfType001', 100, 0);
+    const afterOn = await evalCy(page, (_cy, win) => ({ ...win.__wd1281Work }));
     test.info().annotations.push(
       { type: '칩 끔(ms)', description: offMs.toFixed(1) },
       { type: '칩 켬(ms)', description: onMs.toFixed(1) },
     );
 
     await expect(graph).toHaveAttribute('data-node-count', '100');
-    // 고치기 전 4x 측정은 576~648ms 이므로 300ms 는 회귀를 잡는 가드다. 병렬 E2E 부하에서 측정이 190ms 대로
-    // 흔들려 200ms(INP Good) 단언은 불안정하다 — 200ms 실측은 라이브 검증(실제 브라우저 INP)에서 확인한다.
-    expect(offMs).toBeLessThan(300);
-    expect(onMs).toBeLessThan(300);
+    expect(afterOff).toEqual({ layouts: 1, adds: 0, removes: 0 });
+    expect(afterOn).toEqual({ layouts: 2, adds: 0, removes: 0 });
   });
 });
