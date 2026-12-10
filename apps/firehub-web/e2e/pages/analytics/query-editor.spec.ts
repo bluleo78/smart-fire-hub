@@ -342,7 +342,7 @@ test.describe('쿼리 에디터 페이지', () => {
   }) => {
     await setupQueryEditorMocks(page, 1);
     await page.goto('/analytics/queries/1');
-    // 저장된 쿼리를 불러온 뒤에 눌러야 수정 모드로 열린다(불러오기 전에는 새 쿼리 상태)
+    // 수정 모드 여부는 URL 의 id 로만 정해진다 — 여기서는 저장된 쿼리가 화면에 그려질 때까지 기다려 렌더 전에 눌러 생기는 경쟁만 피한다
     await expect(page.getByText('테스트 쿼리')).toBeVisible();
 
     await page.getByRole('button', { name: '저장', exact: true }).click();
