@@ -1,5 +1,5 @@
 import { Flame } from 'lucide-react';
-import { Suspense } from 'react';
+import { Suspense, useRef } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
 
 import { PageSkeleton } from '@/components/PageSkeleton';
@@ -14,6 +14,9 @@ import {
 import { useAuth } from '@/hooks/useAuth';
 import { cn } from '@/lib/utils';
 
+/** 본문(main)의 id — 건너뛰기 링크의 href 와 포커스 대상이 같은 값을 쓴다. */
+const MAIN_CONTENT_ID = 'main-content';
+
 /**
  * 운영자 콘솔 셸 — 사이드바가 아니라 상단 바다(D-5).
  *
@@ -23,6 +26,42 @@ import { cn } from '@/lib/utils';
  */
 export function AdminShell() {
   const { me, logout, hasPermission } = useAuth();
+  const mainRef = useRef<HTMLElement>(null);
+
+  /**
+   * 「본문으로 건너뛰기」 링크 활성화(WD-1390, WCAG 2.4.1 Bypass Blocks) — 상단 바(로고·nav·계정 메뉴)를
+   * 매 화면 Tab 으로 지나지 않고 본문으로 바로 가게 한다.
+   *
+   * 기본 해시 이동 대신 main 에 직접 포커스를 준다 — 해시 이동은 URL 에 #main-content 를 남겨
+   * 라우터 위치와 엉키고 포커스가 확실히 옮겨진다는 보장도 없다. href 는 의미·JS 실패 대비로 둔다.
+   *
+   * main 의 tabindex=-1 은 처음부터 두지 않고 건너뛰기 때만 붙인다 — 처음부터 두면 본문 빈 곳을
+   * 마우스로 누를 때마다 main 이 포커스를 가져간다. -1 은 Tab 순서에 들지 않아 남아도 무해하다.
+   * 수정키·가운데 클릭(새 탭 등 브라우저 기본 동작)은 가로채지 않는다. 키보드 Enter 는 button 0 이다.
+   *
+   * 웹 앱 셸(firehub-web `AppLayout.tsx` 의 handleSkipToContent·releaseMainFocusTarget, WD-530·968·1039)과 같은 방식이다 —
+   * 두 앱은 코드를 공유하지 않으므로 한쪽 포커스 동작을 고치면 다른 쪽도 함께 본다.
+   */
+  const handleSkipToContent = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const main = mainRef.current;
+    if (!main) return;
+    e.preventDefault();
+    if (!main.hasAttribute('tabindex')) main.setAttribute('tabindex', '-1');
+    main.focus();
+  };
+
+  /**
+   * main 의 임시 tabindex=-1 을 뗀다(WD-1390) — 포커스가 main 을 떠난 뒤 사용자가 본문을 마우스로 누르면 호출된다.
+   * 포커스가 아직 main 자신에 있으면 떼지 않는다(포커스가 흔들린다). 떼는 시점이 blur 가 아니라 pointerdown 인 까닭:
+   * blur 에 떼면 대화상자를 열고 닫을 때 Radix 가 돌려줄 포커스 자리(main)가 사라지고,
+   * Radix 트리거는 pointerdown 에서 preventDefault 해 뒤따르는 mousedown 이 오지 않는다.
+   * 포털(대화상자 등)의 합성 이벤트도 부모 트리로 버블링되므로 실제 DOM 상 main 안에서 난 누름만 처리한다.
+   */
+  const releaseMainFocusTarget = (e: React.PointerEvent<HTMLElement>) => {
+    if (!e.currentTarget.contains(e.target as Node)) return;
+    if (document.activeElement !== e.currentTarget) e.currentTarget.removeAttribute('tabindex');
+  };
 
   const destinations = [
     { to: '/tenants', label: '테넌트', permission: 'platform:tenant:read' },
@@ -34,6 +73,15 @@ export function AdminShell() {
 
   return (
     <div className="min-h-screen">
+      {/* 본문으로 건너뛰기(WD-1390) — 셸의 첫 포커스 요소. 평소 sr-only, 포커스되면 왼쪽 위에 뜬다.
+          권한 없음 안내 화면에서도 main 이 있으므로 항상 그린다. */}
+      <a
+        href={`#${MAIN_CONTENT_ID}`}
+        onClick={handleSkipToContent}
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[60] focus:rounded-md focus:border focus:bg-background focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-foreground focus:shadow-md focus:outline-none focus-visible:ring-[3px] focus-visible:ring-ring"
+      >
+        본문으로 건너뛰기
+      </a>
       <header className="flex h-14 items-center gap-6 border-b px-6">
         <div className="flex items-center gap-2">
           <Flame className="h-5 w-5" aria-hidden />
@@ -75,7 +123,13 @@ export function AdminShell() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-5xl p-6 pt-10">
+      <main
+        id={MAIN_CONTENT_ID}
+        ref={mainRef}
+        onPointerDownCapture={releaseMainFocusTarget}
+        // 건너뛰기로 주는 프로그램 포커스라 본문 전체를 두르는 윤곽선은 끈다(웹 AppLayout 과 같음)
+        className="mx-auto max-w-5xl p-6 pt-10 focus:outline-none"
+      >
         {destinations.length === 0 ? (
           <p className="text-sm text-muted-foreground">
             이 콘솔에서 접근 가능한 메뉴가 없습니다. 플랫폼 관리자에게 권한을 요청하세요.
