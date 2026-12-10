@@ -321,6 +321,78 @@ test.describe('분석 자산 「워크스페이스 전체」 보기 (WD-199)', (
     expect(calls).toBe(callsBeforeRetry + 1);
   });
 
+  // WD-1345 리뷰 후속: 목록을 한 번도 받지 못한 채 오프라인이면 isLoading·isError 가 모두 false 라 「워크스페이스에 ○○이(가) 없습니다」로 오인됐다 —
+  // 「내 ○○」 탭과 같이 연결 대기 안내를 보이고, 다시 연결되면 저절로 재조회해 행이 나온다.
+  test('관리자 — 오프라인으로 처음 탭을 열면 빈 상태가 아니라 연결 대기 안내가 보이고, 다시 연결되면 행이 나온다 (WD-1345 리뷰 후속)', async ({
+    authenticatedPage: page,
+    context,
+  }) => {
+    await setupDashboardListMocks(page, 1);
+    await mockAdminPermissions(page);
+    await mockApi(page, 'GET', '/api/v1/analytics/admin/dashboards', [createAdminItem({ id: 21, name: '연결 뒤 대시보드' })]);
+
+    await page.goto('/analytics/dashboards');
+    // 권한 조회가 끝나 탭이 보인 뒤, 탭을 열기 직전에 오프라인으로 — 「워크스페이스 전체」 목록은 탭을 열 때 처음 조회한다
+    const workspaceTab = page.getByRole('tab', { name: '워크스페이스 전체' });
+    await expect(workspaceTab).toBeVisible();
+    await context.setOffline(true);
+    await workspaceTab.click();
+
+    const table = page.getByRole('table', { name: '워크스페이스 전체 대시보드' });
+    await expect(table.getByText(/인터넷 연결이 없어 워크스페이스 대시보드 목록을 불러오지 못하고 있습니다/)).toBeVisible();
+    // 받은 목록이 없는데 정리할 것이 없다고 오인하게 하는 빈 상태·실패 안내는 없다
+    await expect(page.getByText('워크스페이스에 대시보드가 없습니다.')).toHaveCount(0);
+    await expect(table.getByRole('alert')).toHaveCount(0);
+
+    await context.setOffline(false);
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await expect(page.getByTestId('workspace-analytics-dashboards-21')).toContainText('연결 뒤 대시보드', { timeout: 15_000 });
+    await expect(table.getByText(/인터넷 연결이 없어/)).toHaveCount(0);
+  });
+
+  test('관리자 — 실패 뒤 오프라인에서 「다시 시도」를 눌러도 빈 상태가 아니라 연결 대기 안내가 보이고, 다시 연결되면 행이 나온다 (WD-1345 리뷰 후속)', async ({
+    authenticatedPage: page,
+    context,
+  }) => {
+    await setupChartListMocks(page, 1);
+    await mockAdminPermissions(page);
+    let failing = true;
+    await page.route(
+      (url) => url.pathname === '/api/v1/analytics/admin/charts',
+      (route) => {
+        if (route.request().method() !== 'GET') return route.fallback();
+        if (failing) {
+          return route.fulfill({
+            status: 500,
+            contentType: 'application/json',
+            body: JSON.stringify({ status: 500, message: '요청을 처리하지 못했습니다' }),
+          });
+        }
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify([createAdminItem({ id: 22, name: '연결 뒤 차트' })]),
+        });
+      },
+    );
+
+    await page.goto('/analytics/charts');
+    await page.getByRole('tab', { name: '워크스페이스 전체' }).click();
+    await expectTableErrorAlert(page, '요청을 처리하지 못했습니다', { action: '다시 시도' });
+
+    // 오프라인에서 재시도 — 재조회가 멈춘(paused) 동안 빈 상태로 바뀌지 않고 연결 대기 안내가 보인다
+    const table = page.getByRole('table', { name: '워크스페이스 전체 차트' });
+    await context.setOffline(true);
+    await table.getByRole('button', { name: '다시 시도' }).click();
+    await expect(table.getByText(/인터넷 연결이 없어 워크스페이스 차트 목록을 불러오지 못하고 있습니다/)).toBeVisible();
+    await expect(page.getByText('워크스페이스에 차트가 없습니다.')).toHaveCount(0);
+
+    failing = false;
+    await context.setOffline(false);
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await expect(page.getByTestId('workspace-analytics-charts-22')).toContainText('연결 뒤 차트', { timeout: 15_000 });
+  });
+
   // WD-1345: 서버가 계속 실패하면 「다시 시도」 뒤에도 같은 실패 안내(사유 + 버튼)가 다시 보여야 한다 — 눌러도 아무 반응이 없는 것처럼 보이면 안 된다.
   test('관리자 — 차트 목록 조회가 계속 500 이면 「다시 시도」 뒤에도 서버 사유와 버튼이 다시 보인다 (WD-1345)', async ({
     authenticatedPage: page,
