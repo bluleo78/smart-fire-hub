@@ -24,7 +24,7 @@ export function WaterfallChartView({ data, config, height }: ChartViewProps) {
   const valueKey = config.yAxis[0] ?? '';
   // WD-1328 리뷰 후속: 표로 보기에서는 그림이 숨고 표 캡션(「전체 N행 중 처음 100행」)이 잘림을 알리므로 안내를 숨기고,
   // 표 아래 빈칸이 남지 않게 고정 높이도 주지 않는다(막대 차트는 WD-1385 가 같은 처리를 한다). 표 상한(chart-a11y.ts
-  // CHART_SR_TABLE_ROW_LIMIT)과 WATERFALL_CHART_MAX_BARS 가 같은 100이라 캡션이 안내를 대신한다.
+  // CHART_SR_TABLE_ROW_LIMIT)과 WATERFALL_CHART_MAX_BARS 가 같은 100이라 캡션이 안내를 대신한다(chart-styles.test.ts 가 고정).
   const { tableMode } = useContext(ChartFigureContext);
   // 누적·넘침 판정은 전체 행으로 한다 — 대체 표(chart-a11y)도 전체 행으로 판정하므로, 101번째 이후에서만 넘치는 결과도
   // 그림과 표가 같은 「넘침」 안내를 보이게 한다(WD-1328 리뷰). 전체 누적 계산은 O(n) 이라 1,000행도 가볍다.
