@@ -98,6 +98,8 @@ const TEMPLATE_NOT_FOUND_TOAST_ID = 'template-not-found';
 
 /** 「불러오는 데 실패」 토스트 id(WD-661) — 같은 실패를 여러 번 알려도(StrictMode 이중 실행 등) 토스트가 하나만 뜬다 */
 const TEMPLATE_LOAD_FAILED_TOAST_ID = 'template-load-failed';
+/** 「JSON→빌더」 탭 전환이 막힐 때(JSON 파싱 실패·키 오류)의 토스트 — 한 클릭이 두 번 처리돼도 하나만 뜨게 id 를 고정한다(WD-1403 리뷰 후속) */
+const TAB_SWITCH_ERROR_TOAST_ID = 'template-tab-switch-error';
 
 /**
  * 「존재하지 않는 템플릿입니다」 안내 후 양식 목록으로 보낸다(WD-652).
@@ -256,6 +258,9 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   // 사용자가 마지막으로 고른 탭(전환이 아직 그려지기 전이라도) — Radix Tabs 는 지금 그려진 값(activeTab)과 같은 탭의 클릭을 무시하므로,
   // 전환이 끝나기 전에 원래 탭을 다시 누르면 그 클릭이 사라졌다(WD-1403 최종 리뷰). 이 ref 와 비교해 그런 클릭만 직접 처리한다.
   const requestedTabRef = useRef<'builder' | 'json'>('builder');
+  // JSON 탭 내용을 감싼 요소 — 「JSON→빌더」 전환이 그려지기를 기다리는 동안 이 요소에 inert 를 달아 입력을 막는다(WD-1403 리뷰 후속).
+  // React 상태로 두지 않는 까닭: 상태가 바뀌면 큰 페이지 전체가 클릭 처리 중 한 번 더 동기 렌더돼 전환의 이득이 깎인다(aria-busy 와 같은 이유).
+  const jsonPaneRef = useRef<HTMLDivElement>(null);
 
   // 사용자 상호작용 후 변경 여부 추적 (이슈 #58)
   // - 초기 로드(template 동기화)는 변경으로 간주하지 않기 위해 명시적으로 markDirty()를 호출
@@ -385,16 +390,21 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   // Handle tab switching with JSON -> builder sync
   const handleTabChange = useCallback(
     (tab: string) => {
+      const next = tab as 'builder' | 'json';
+      // 이미 그 탭으로 가려고 요청했으면(전환이 그려지기 전) 다시 처리하지 않는다 — 보통 탭 클릭은 Radix 가 mousedown 과 focus 에서
+      // onValueChange 를 두 번 부르는데(전환 동안 Tabs 의 값은 옛 탭이라), 두 번째가 JSON 파싱·키 검증·tree.setSections 를 되풀이했다(WD-1403 리뷰 후속).
+      if (next === requestedTabRef.current) return;
       if (tab === 'builder' && activeTab === 'json') {
         const parsed = parseTemplateSections(structureJson);
         if (!parsed) {
-          toast.error('JSON 파싱 실패. 유효한 JSON을 입력하세요.');
+          // id 를 고정한다 — 한 번의 탭 클릭이 mousedown·focus 로 이 함수를 두 번 부르면 같은 토스트가 둘 뜨던 것을 하나로 합친다(WD-1403 리뷰 후속)
+          toast.error('JSON 파싱 실패. 유효한 JSON을 입력하세요.', { id: TAB_SWITCH_ERROR_TOAST_ID });
           return;
         }
         // 불량/중복 key를 빌더로 넘기기 전에 차단한다 (#361) — 넘어가면 트리 조작이 오작동한다
         const keyError = validateSectionKeys(parsed);
         if (keyError) {
-          toast.error(keyError);
+          toast.error(keyError, { id: TAB_SWITCH_ERROR_TOAST_ID });
           return;
         }
         setSuppressTreeSync(true);
@@ -404,11 +414,25 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
       // 클릭 처리 안에서 동기로 그리면 4x 저사양에서 click 이벤트가 약 630ms 걸렸다(전환으로 약 60ms).
       // 클릭 때는 아무것도 그리지 않고 새 탭 내용은 시간을 쪼개 클릭 뒤에 그려진다.
       // useTransition 의 isPending 을 상태로 쓰지 않는다 — 바뀌는 순간 큰 페이지 전체가 클릭 처리 중 한 번 더 동기 렌더돼 이득이 깎인다(360~384ms 측정).
-      requestedTabRef.current = tab as 'builder' | 'json';
-      startTransition(() => setActiveTab(tab as 'builder' | 'json'));
+      requestedTabRef.current = next;
+      // JSON→빌더 전환은 위에서 이미 JSON 을 파싱해 트리에 반영했다 — 전환이 그려지기 전(4x 에서 수백 ms)에 JSON 편집기에 친 글자는
+      // 트리에 없어 다음 트리 변경 때 structureJson 이 다시 만들어지며 사라진다. 그동안 편집기를 잠그고(inert), 다시 JSON 을 고르면 푼다.
+      if (next === 'builder') jsonPaneRef.current?.setAttribute('inert', '');
+      else jsonPaneRef.current?.removeAttribute('inert');
+      startTransition(() => setActiveTab(next));
     },
     [activeTab, structureJson, tree],
   );
+
+  /**
+   * 전환이 그려지기 전에 옛 탭(지금 그려진 탭)을 다시 고르는 동작이면 그 탭으로 되돌린다 — Radix 는 이 동작을 무시한다.
+   * @param tabValue 사용자가 고른 탭(마우스·키보드 어느 쪽이든)
+   */
+  const revertPendingTab = (tabValue: 'builder' | 'json') => {
+    if (tabValue === activeTab && requestedTabRef.current !== tabValue) {
+      handleTabChange(tabValue);
+    }
+  };
 
 
   /**
@@ -906,17 +930,20 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
           <div ref={sectionEditorRef} className="lg:col-span-3 scroll-mt-16">
             <Tabs value={activeTab} onValueChange={handleTabChange}>
               <TabsList>
-                {/* 탭 전환이 전환(startTransition)이라 그려지기 전까지 Tabs 의 값은 옛 탭이다 — 그 옛 탭을 다시 누르는 클릭(=되돌리기)은
+                {/* 탭 전환이 전환(startTransition)이라 그려지기 전까지 Tabs 의 값은 옛 탭이다 — 그 옛 탭을 다시 고르는 동작(=되돌리기)은
                     Radix 가 「이미 선택됨」으로 보고 onValueChange 를 부르지 않으므로 여기서 직접 처리한다(WD-1403).
-                    다른 탭을 누르는 보통 클릭은 Radix 가 handleTabChange 를 부르니 겹쳐 부르지 않게 같은 탭일 때만 본다. */}
+                    Radix 가 탭을 고르는 세 경로(마우스 mousedown·키보드 화살표로 초점 이동·Enter/Space)를 모두 덮는다(리뷰 후속).
+                    다른 탭을 고르는 보통 동작은 Radix 가 handleTabChange 를 부르니 겹쳐 부르지 않게 옛 탭일 때만 본다. */}
                 {(['builder', 'json'] as const).map((tabValue) => (
                   <TabsTrigger
                     key={tabValue}
                     value={tabValue}
                     onMouseDown={(e) => {
-                      if (e.button === 0 && !e.ctrlKey && tabValue === activeTab && requestedTabRef.current !== tabValue) {
-                        handleTabChange(tabValue);
-                      }
+                      if (e.button === 0 && !e.ctrlKey) revertPendingTab(tabValue);
+                    }}
+                    onFocus={() => revertPendingTab(tabValue)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') revertPendingTab(tabValue);
                     }}
                   >
                     {tabValue === 'builder' ? '빌더' : 'JSON'}
@@ -943,11 +970,13 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
                     <h2 data-slot="card-title" className="text-xl leading-7 font-semibold">섹션 구조 (JSON)</h2>
                   </CardHeader>
                   <CardContent>
-                    <TemplateJsonEditor
-                      value={structureJson}
-                      onChange={handleStructureJsonChange}
-                      readonly={false}
-                    />
+                    <div ref={jsonPaneRef}>
+                      <TemplateJsonEditor
+                        value={structureJson}
+                        onChange={handleStructureJsonChange}
+                        readonly={false}
+                      />
+                    </div>
                   </CardContent>
                 </Card>
               </TabsContent>
