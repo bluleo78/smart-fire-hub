@@ -43,8 +43,12 @@ interface AddTenantMemberDialogProps {
   tenantName: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** 추가에 성공하면(새 계정이든 기존 계정이든) 부른다 — 호출자가 멤버 목록·인원수 캐시를 무효화한다. */
-  onAdded: () => void;
+  /**
+   * 추가에 성공하면(새 계정이든 기존 계정이든) 부른다 — 호출자가 멤버 목록·인원수 캐시를 무효화한다.
+   * 추가된 계정의 userId 를 함께 넘긴다 — 멤버가 50명을 넘으면 새 멤버가 보던 페이지 밖(서버 정렬상 끝)에 놓이므로,
+   * 호출자가 그 멤버가 있는 페이지로 옮겨 줄 수 있게 한다(WD-1405 리뷰 후속).
+   */
+  onAdded: (userId: number) => void;
 }
 
 /** 추가 방식 — 이미 있는 계정을 고르거나, 이메일·이름·임시 비밀번호로 새 계정을 만든다. */
@@ -157,7 +161,7 @@ function AddTenantMemberDialogBody({ tenantId, tenantName, onOpenChange, onAdded
   const addMutation = useMutation({
     mutationFn: ({ body }: AddVariables) => tenantsApi.addMember(tenantId, body).then((r) => r.data),
     onSuccess: (data, { displayName, credentials }) => {
-      onAdded();
+      onAdded(data.userId);
       // created=true 는 새 계정 탭(email·임시 비밀번호를 보낸 요청)에서만 온다 — userId 경로는 계정을 만들지 않는다.
       // 새 계정 탭이라도 이미 있는 계정이면 created=false 라 경고 토스트 후 닫는다(위 분기).
       if (data.created && credentials) {

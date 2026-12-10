@@ -95,7 +95,7 @@ export default function TenantDetailPage() {
   // 멤버 표 페이지 계산. 훅이라 아래 early return(로딩·오류 분기)보다 앞에 둔다.
   const allMembers = membersQuery.data ?? NO_MEMBERS;
   const totalPages = Math.max(1, Math.ceil(allMembers.length / MEMBER_PAGE_SIZE));
-  // 멤버가 줄어(소유자 지정 후 재조회 등) 주소의 page 가 범위를 넘으면 마지막 페이지로 보정한다.
+  // 다른 운영자가 멤버를 정리하는 등으로 재조회(창 포커스 복귀 등) 뒤 멤버가 줄어 주소의 page 가 범위를 넘으면 마지막 페이지로 보정한다.
   const safePage = Math.min(page, totalPages - 1);
   // 현재 페이지 조각을 메모해 고정한다 — memo 된 TenantMemberRows(WD-1302)가 대화상자 열기·닫기 같은 페이지 안 다른 상태
   // 변화에 같은 배열 참조를 받아 다시 그려지지 않게 한다. 매 렌더 slice 하면 참조가 바뀌어 memo 가 무력해진다.
@@ -116,14 +116,29 @@ export default function TenantDetailPage() {
    * 멤버 추가(WD-750) 성공 후 무효화 대상 — 멤버 표와 인원수(`memberCount` — `platform-tenant`·`platform-tenants` 응답의 필드)를
    * 함께 바꾸므로 테넌트 쿼리에 더해 멤버 목록도 무효화한다.
    *
+   * 멤버 목록을 다시 읽은 뒤 새 멤버(`userId`)가 있는 페이지로 옮긴다(WD-1405 리뷰 후속) — 서버는 멤버를 id 순으로 주므로 새 멤버는
+   * 맨 끝에 놓이는데, 50명을 넘는 테넌트에서 첫 페이지를 보고 있으면 토스트만 뜨고 표에는 아무 변화가 없어 추가가 안 된 것처럼 보였다.
+   * 이미 그 페이지를 보고 있으면 같은 값을 다시 쓰므로 변화가 없다. 목록에서 못 찾으면(재조회 실패 등) 페이지는 그대로 둔다.
+   * 재조회가 늦게 끝나는 사이 운영자가 직접 다른 페이지를 골랐으면 그 선택을 덮어쓰지 않는다 — 추가 성공 시점의 주소 page 를 기억해 두고,
+   * 재조회가 끝났을 때 주소의 page 가 그대로일 때만 옮긴다.
+   *
    * 계정 목록(`platform-accounts` 접두)도 무효화한다(WD-773) — 새 계정 탭이 계정을 만들거나 소속 수(`membershipCount`)가 바뀌었고,
    * 멤버 추가 대화상자의 기존 계정 사전 확인도 이 접두 아래라 다음 열림에 「계정 없음」 캐시로 안내를 놓치지 않게 한다.
    * `refetchType: 'none'` — 낡음 표시만 한다. 이 시점에는 대화상자의 사전 확인 쿼리가 아직 마운트돼 있어 바로 다시 읽으면 곧 사라질
    * 화면을 위한 낭비 요청이 된다. 다음에 마운트될 때(다시 열기·계정 화면 진입) 낡은 쿼리라 다시 읽는다.
    */
-  const invalidateAfterMemberAdd = () => {
+  const invalidateAfterMemberAdd = (addedUserId: number) => {
     invalidateTenant();
-    void queryClient.invalidateQueries({ queryKey: [TENANT_MEMBERS_KEY, tenantId] });
+    // 지금 주소의 page — 재조회가 끝난 뒤 값이 달라졌으면 운영자가 그사이 직접 옮긴 것이다.
+    const readUrlPage = () => parseNonNegativeInt(new URLSearchParams(window.location.search).get('page'), 0);
+    const pageAtAdd = readUrlPage();
+    void queryClient.invalidateQueries({ queryKey: [TENANT_MEMBERS_KEY, tenantId] }).then(() => {
+      if (readUrlPage() !== pageAtAdd) return;
+      const list = queryClient.getQueryData<TenantMemberResponse[]>([TENANT_MEMBERS_KEY, tenantId]);
+      const index = list?.findIndex((m) => m.userId === addedUserId) ?? -1;
+      if (index < 0) return;
+      patchSearchParams(setSearchParams, { page: Math.floor(index / MEMBER_PAGE_SIZE) }, { page: 0 });
+    });
     void queryClient.invalidateQueries({ queryKey: [PLATFORM_ACCOUNTS_KEY], refetchType: 'none' });
   };
 
