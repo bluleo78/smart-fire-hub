@@ -30,11 +30,14 @@ export function DelayedStatus({
   children,
   announceKey,
   className,
+  role = 'status',
 }: {
   children: ReactNode;
   /** 바뀌면 문구가 같아도 새 노드로 갈아 끼워 다시 낭독한다 */
   announceKey?: string;
   className?: string;
+  /** 라이브 리전 역할 — 기본 status(정중한 안내), 조회 실패처럼 바로 알려야 하면 alert (WD-1351, 웹 WD-930) */
+  role?: 'status' | 'alert';
 }) {
   // 지연 뒤 숨긴 노드를 낭독되는 노드로 갈아 끼우기 위한 플래그
   const [ready, setReady] = useState(false);
@@ -45,7 +48,7 @@ export function DelayedStatus({
   }, []);
 
   return (
-    <div role="status" aria-live="polite" aria-atomic="true">
+    <div role={role} aria-live={role === 'alert' ? 'assertive' : 'polite'} aria-atomic="true">
       {/* announceKey 가 바뀌어도 새 노드가 들어와 같은 문구를 다시 낭독한다 */}
       <div
         key={ready ? `announced:${announceKey ?? ''}` : 'pending'}

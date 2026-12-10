@@ -15,9 +15,10 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { TableEmptyRow } from '@/components/ui/table-empty';
 import { TableSkeletonRows } from '@/components/ui/table-skeleton';
 import { useDebounceValue } from '@/hooks/useDebounceValue';
+import { useListRetryFocus } from '@/hooks/useListRetryFocus';
 import { useClampUrlPage, useUrlPage } from '@/hooks/useUrlPage';
 import { formatDateTimeSecond, localMidnightIso } from '@/lib/formatters';
-import { isForbidden } from '@/lib/http-errors';
+import { isForbidden, listLoadErrorMessage } from '@/lib/http-errors';
 import { clampToMaxLength, MAX_AUDIT_SEARCH_LENGTH } from '@/lib/search-limits';
 import { patchSearchParams, readDateParam, readOptionParam } from '@/lib/search-params';
 import type { PlatformAuditLogResponse } from '@/types/platform';
@@ -225,6 +226,19 @@ export default function AuditLogPage() {
     query.data?.content.length === 0,
   );
 
+  // WD-1351: 서버 사유 + 「다시 시도」 와 초점 복귀. keepPreviousData 라 placeholder 여부를 넘긴다.
+  // 필터는 주소 쿼리(WD-1352)라 재조회해도 그대로 실린다.
+  // hasRows: 0건을 받아 둔 채 재조회가 실패하면 data 는 있어도 보일 행이 없으므로 오류 행을 보이게 한다.
+  const { showRetry, tableProps, retryAction } = useListRetryFocus({
+    isPending: query.isPending,
+    isPlaceholderData: query.isPlaceholderData,
+    isError: query.isError,
+    isFetching: query.isFetching,
+    error: query.error,
+    refetch: query.refetch,
+    hasRows: (query.data?.content.length ?? 0) > 0,
+  });
+
   // WD-1269·WD-1274: 빈 상태의 문구(message·필터 초기화 버튼 유무)와 재낭독 키는 「지금 필터의 응답이 도착한 뒤」에만 바꾼다.
   // keepPreviousData 라 필터를 바꾸면 새 응답 전까지 이전 결과가 화면에 남는데, 그 사이 문구·키를 바꾸면
   // 이전 결과를 새 필터 결과인 것처럼 (틀린 문구로) 낭독하게 된다. isPlaceholderData 동안은 앞 값을 유지한다.
@@ -299,7 +313,7 @@ export default function AuditLogPage() {
       )}
 
       <div className="rounded-md border">
-        <Table aria-label="플랫폼 감사 로그">
+        <Table aria-label="플랫폼 감사 로그" {...tableProps}>
           <TableHeader>
             <TableRow>
               <TableHead>시간</TableHead>
@@ -316,8 +330,9 @@ export default function AuditLogPage() {
               <TableEmptyRow colSpan={COLUMNS} message="기간을 고치면 결과가 표시됩니다." />
             ) : query.isLoading || outOfRange ? (
               <TableSkeletonRows columns={COLUMNS} rows={5} />
-            ) : query.isError ? (
-              <TableErrorRow colSpan={COLUMNS} />
+            ) : showRetry ? (
+              // 훅의 showRetry(보일 행이 없는 실패, 403 은 위에서 배너로 끝남) 일 때만 오류 행 — 행이 있는 채 재조회만 실패하면 행을 지우지 않는다(WD-1351)
+              <TableErrorRow colSpan={COLUMNS} message={listLoadErrorMessage(query.error, '감사 로그')} action={retryAction} announceKey={String(query.errorUpdatedAt)} />
             ) : data && data.content.length > 0 ? (
               data.content.map((log) => (
                 <TableRow key={log.id}>

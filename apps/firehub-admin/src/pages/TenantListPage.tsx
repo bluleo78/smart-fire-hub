@@ -29,8 +29,9 @@ import { TableEmptyRow } from '@/components/ui/table-empty';
 import { TableSkeletonRows } from '@/components/ui/table-skeleton';
 import { useAuth } from '@/hooks/useAuth';
 import { useDebounceValue } from '@/hooks/useDebounceValue';
+import { useListRetryFocus } from '@/hooks/useListRetryFocus';
 import { formatDateOnly } from '@/lib/formatters';
-import { isForbidden } from '@/lib/http-errors';
+import { isForbidden, listLoadErrorMessage } from '@/lib/http-errors';
 import { classifyRowClick, ROW_NAVIGATE_DELAY_MS, type RowClickAction } from '@/lib/row-click';
 import { parseNonNegativeInt, patchSearchParams, readOptionParam } from '@/lib/search-params';
 
@@ -107,7 +108,7 @@ export default function TenantListPage() {
     } else if (action === 'new-tab') window.open(tenantPath(id), '_blank', 'noopener');
   };
 
-  const { data, isLoading, isError, error } = useQuery({
+  const { data, isLoading, isPending, isError, isFetching, error, errorUpdatedAt, refetch } = useQuery({
     queryKey: ['platform-tenants'],
     queryFn: () => tenantsApi.list().then((r) => r.data),
   });
@@ -129,6 +130,18 @@ export default function TenantListPage() {
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages - 1);
   const pageRows = filtered.slice(safePage * PAGE_SIZE, safePage * PAGE_SIZE + PAGE_SIZE);
+
+  // WD-1351: 보일 행이 없는 실패일 때 서버 사유 + 「다시 시도」 와 초점 복귀를 맡는다(placeholder 를 쓰지 않는 목록).
+  // hasRows: 0건을 받아 둔 채 재조회가 실패하면 data 는 있어도 보일 행이 없으므로 오류 행을 보이게 한다.
+  // 기준은 필터 전 서버 목록(data) 이다 — 받아 둔 테넌트가 있는데 검색·상태 필터가 다 가렸을 뿐이면 「검색 결과 없음」을 그대로 둔다.
+  const { showRetry, tableProps, retryAction } = useListRetryFocus({
+    isPending,
+    isError,
+    isFetching,
+    error,
+    refetch,
+    hasRows: (data?.length ?? 0) > 0,
+  });
 
   const resetSearch = () => {
     patchSearchParams(setSearchParams, { q: '', page: 0 }, URL_DEFAULTS);
@@ -188,13 +201,16 @@ export default function TenantListPage() {
             <SelectItem value="SUSPENDED">정지됨</SelectItem>
           </SelectContent>
         </Select>
-        <span className="ml-auto text-sm text-muted-foreground tabular-nums">
-          총 {filtered.length}개
-        </span>
+        {/* 목록이 아직 없거나 실패 행을 보이는 중이면(첫 조회·실패·다시 시도 중) 「총 0개」로 오해하지 않게 카운터를 숨긴다(WD-1351) */}
+        {data && !showRetry && (
+          <span className="ml-auto text-sm text-muted-foreground tabular-nums">
+            총 {filtered.length}개
+          </span>
+        )}
       </div>
 
       <div className="rounded-md border">
-        <Table aria-label="테넌트 목록">
+        <Table aria-label="테넌트 목록" {...tableProps}>
           <TableHeader>
             <TableRow>
               <TableHead>이름</TableHead>
@@ -207,8 +223,9 @@ export default function TenantListPage() {
           <TableBody>
             {isLoading ? (
               <TableSkeletonRows columns={5} rows={5} />
-            ) : isError ? (
-              <TableErrorRow colSpan={5} />
+            ) : showRetry ? (
+              // 훅의 showRetry(보일 행이 없는 실패, 403 은 위에서 배너로 끝남) 일 때만 오류 행 — 행이 있는 채 재조회만 실패하면 행을 지우지 않는다(WD-1351)
+              <TableErrorRow colSpan={5} message={listLoadErrorMessage(error, '테넌트')} action={retryAction} announceKey={String(errorUpdatedAt)} />
             ) : pageRows.length > 0 ? (
               pageRows.map((t) => (
                 // WD-1271(WCAG 1.3.1): 행에 role="button"·aria-label 을 달면 표의 행 의미가 사라져

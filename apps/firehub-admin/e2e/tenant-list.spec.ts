@@ -2,7 +2,7 @@ import type { Page } from '@playwright/test';
 
 import { ROW_NAVIGATE_DELAY_MS } from '../src/lib/row-click';
 import { createTenant } from './factories/platform.factory';
-import { mockApi } from './fixtures/api-mock';
+import { mockApi, mockApiFailable, revisitWithStaleCache } from './fixtures/api-mock';
 import { expect, loginAs, test } from './fixtures/auth.fixture';
 
 // 데이터 행마다 하나 있는 이름 링크 — 행이 표의 행으로 남은 뒤(WD-1271) 행 개수는 이 링크로 센다.
@@ -392,10 +392,79 @@ test.describe('테넌트 목록', () => {
     await expect(page.getByText('등록된 테넌트가 없습니다.')).toBeVisible();
   });
 
-  test('조회 실패는 표 안에 에러 문구를 그린다', async ({ authenticatedPage: page }) => {
-    await mockApi(page, 'GET', '/api/platform/tenants', {}, { status: 500 });
+  test('조회 실패는 표 안에 서버 사유와 다시 시도를 그리고, 누르면 회복한다 (WD-1351)', async ({ authenticatedPage: page }) => {
+    const mock = await mockApiFailable(page, 'GET', '/api/platform/tenants', TENANTS, { message: '테넌트 저장소 점검 중' });
     await page.goto('/tenants');
-    await expect(page.getByText('데이터를 불러오는 데 실패했습니다.')).toBeVisible();
+    const table = page.getByRole('table', { name: '테넌트 목록' });
+    await expect(table.getByText('테넌트 저장소 점검 중')).toBeVisible();
+    // 데이터 없이 실패한 동안 「총 0개」로 오해하지 않게 카운터를 숨긴다
+    await expect(page.getByText(/^총 \d+개$/)).toHaveCount(0);
+
+    mock.setFailing(false);
+    await table.getByRole('button', { name: '다시 시도' }).click();
+    await expect(table.getByRole('cell', { name: '한빛소방서' })).toBeVisible();
+    await expect(table.getByText('테넌트 저장소 점검 중')).toHaveCount(0);
+    await expect(table.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
+    await expect(page.getByText('총 2개')).toBeVisible();
+  });
+
+  test('0건을 받아 둔 목록의 재조회가 실패하면 결과 없음 대신 서버 사유와 다시 시도를 보인다 (WD-1351)', async ({ authenticatedPage: page }) => {
+    const mock = await mockApiFailable(page, 'GET', '/api/platform/tenants', [], { message: '테넌트 재조회 실패', failing: false });
+    await page.clock.install({ time: new Date() });
+    await page.goto('/tenants');
+    const table = page.getByRole('table', { name: '테넌트 목록' });
+    await expect(table.getByText('등록된 테넌트가 없습니다.')).toBeVisible();
+
+    mock.setFailing(true);
+    await revisitWithStaleCache(page, '계정', '테넌트');
+    await expect(table.getByText('테넌트 재조회 실패')).toBeVisible();
+    await expect(table.getByText('등록된 테넌트가 없습니다.')).toHaveCount(0);
+    // 실패 중에는 「총 0개」 카운터를 숨긴다 — 0건으로 오해하지 않게
+    await expect(page.getByText(/총 \d+개/)).toHaveCount(0);
+
+    mock.setFailing(false);
+    await table.getByRole('button', { name: '다시 시도' }).click();
+    await expect(table.getByText('등록된 테넌트가 없습니다.')).toBeVisible();
+    await expect(table.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
+  });
+
+  test('받아 둔 테넌트가 있는데 검색이 모두 가린 채 재조회가 실패하면 검색 결과 없음을 그대로 보인다 (WD-1351)', async ({ authenticatedPage: page }) => {
+    const mock = await mockApiFailable(page, 'GET', '/api/platform/tenants', TENANTS, { message: '테넌트 재조회 실패', failing: false });
+    await page.clock.install({ time: new Date() });
+    await page.goto('/tenants');
+    const table = page.getByRole('table', { name: '테넌트 목록' });
+    await expect(table.getByRole('cell', { name: '한빛소방서' })).toBeVisible();
+
+    // 캐시가 낡은 채 다시 들어와 배경 재조회가 실패한다 — 받아 둔 2건은 그대로 남는다
+    mock.setFailing(true);
+    const before = mock.requests.length;
+    await revisitWithStaleCache(page, '계정', '테넌트');
+    // 첫 요청과 앱의 1회 재시도가 모두 실패할 때까지 기다린다 — 아니면 실패 전 상태를 검사하는 헛통과가 된다
+    await page.clock.runFor(1500);
+    await expect.poll(() => mock.requests.length).toBeGreaterThanOrEqual(before + 2);
+    await expect(table.getByRole('cell', { name: '한빛소방서' })).toBeVisible();
+
+    // 검색이 행을 모두 가려도 실패 행이 아니라 검색 결과 없음과 카운터를 보인다 — 필터가 비운 것이지 못 불러온 것이 아니다
+    await page.getByPlaceholder('이름 또는 식별자로 검색...').fill('없는이름');
+    await page.clock.runFor(400);
+    await expect(page.getByText("'없는이름'에 대한 결과가 없습니다.")).toBeVisible();
+    await expect(table.getByText('테넌트 재조회 실패')).toHaveCount(0);
+    await expect(table.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
+    await expect(page.getByText(/^총 0개$/)).toBeVisible();
+  });
+
+  test('서버 사유가 없는 500 은 고정 문구를 보인다 (WD-1351)', async ({ authenticatedPage: page }) => {
+    await mockApiFailable(page, 'GET', '/api/platform/tenants', TENANTS);
+    await page.goto('/tenants');
+    await expect(page.getByRole('table', { name: '테넌트 목록' }).getByText('테넌트 목록을 불러오지 못했습니다.')).toBeVisible();
+  });
+
+  test('다시 시도가 또 실패하면 초점이 새 다시 시도 버튼으로 돌아온다 (WD-1351)', async ({ authenticatedPage: page }) => {
+    await mockApiFailable(page, 'GET', '/api/platform/tenants', TENANTS, { message: '계속 실패' });
+    await page.goto('/tenants');
+    const retry = page.getByRole('button', { name: '다시 시도' });
+    await retry.click();
+    await expect(page.getByRole('button', { name: '다시 시도' })).toBeFocused();
   });
 
   test('403 이면 본문을 권한 배너로 교체한다', async ({ authenticatedPage: page }) => {

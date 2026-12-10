@@ -1,6 +1,6 @@
 // 출처: apps/firehub-web/e2e/fixtures/api-mock.ts 에서 복사(P7-c2a, R-2).
 // PageResponse 헬퍼는 제거했다 — 플랫폼 평면 엔드포인트는 페이징 래퍼 없이 List<T> 를 준다.
-import type { Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 
 type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH';
 
@@ -118,4 +118,49 @@ export async function mockApi(
       },
     };
   }
+}
+
+/**
+ * 테스트가 켜고 끌 수 있는 실패 모킹(WD-1351). failing 이 true 인 동안은 500(+ 사유 message)을, 아니면 정상 본문을 준다.
+ * 호출 횟수가 아니라 스위치로 가르는 이유: 앱의 쿼리 재시도(실패 1회 재시도)가 한 번의 로드에 여러 요청을 만든다.
+ * @returns setFailing 스위치와 도착한 요청 목록
+ */
+export async function mockApiFailable(
+  page: Page,
+  method: HttpMethod,
+  path: string,
+  okBody: unknown,
+  failure: { message?: string; failing?: boolean } = {},
+) {
+  let failing = failure.failing ?? true;
+  const requests: URL[] = [];
+  await page.route(
+    (url) => url.pathname === path,
+    (route) => {
+      if (route.request().method() !== method) return route.fallback();
+      requests.push(new URL(route.request().url()));
+      if (failing) {
+        return route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ status: 500, error: 'Internal Server Error', ...(failure.message ? { message: failure.message } : {}) }),
+        });
+      }
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(okBody) });
+    },
+  );
+  return { setFailing: (value: boolean) => { failing = value; }, requests };
+}
+
+/**
+ * 받아 둔 목록을 「오래된 캐시」로 만든 뒤 다른 메뉴로 갔다 돌아와 같은 키의 재조회를 일으킨다(WD-1351).
+ * 앱 QueryClient 는 staleTime 30초·창 포커스 재조회 꺼짐이라 곧바로 돌아오면 재조회가 없다 —
+ * 시계를 앞당겨(fastForward) 캐시를 stale 로 만든다. 호출 전에 테스트가 page.clock.install 을 해 두어야 한다.
+ */
+export async function revisitWithStaleCache(page: Page, awayLinkName: string, backLinkName: string) {
+  await page.clock.fastForward(120_000);
+  await page.getByRole('link', { name: awayLinkName, exact: true }).click();
+  // 지연 로딩 중에는 이전 화면이 마운트된 채 남으므로, 떠난 화면이 실제로 바뀐 뒤에 돌아와야 재조회가 일어난다
+  await expect(page.getByRole('heading', { name: awayLinkName, exact: true })).toBeVisible();
+  await page.getByRole('link', { name: backLinkName, exact: true }).click();
 }
