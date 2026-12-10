@@ -36,6 +36,10 @@ interface Props {
   // 트리거가 삭제 성공과 함께 사라지므로, 선택과 무관하게 항상 남아 있는 이 버튼이 대신 받는다
   // (DatasetMappingTab의 entityAddRef와 같은 패턴). OntologyPage가 소유하고 여기서는 ref만 붙인다.
   addEntityTypeButtonRef?: React.RefObject<HTMLButtonElement | null>;
+  // 관계 생성 폼의 취소 시 초점 복귀 대상(WD-1384) — 폼을 연 「관계 추가」 버튼이 폼과 동시에
+  // 사라지지 않는 유일한 상주 트리거라, 취소하면 이 버튼으로 바로 돌려준다(위 addEntityTypeButtonRef와
+  // 대칭). OntologyPage가 소유하고 여기서는 ref만 붙인다.
+  addRelationButtonRef: React.RefObject<HTMLButtonElement | null>;
   // 도메인명 필드의 dirty(#484) — OntologyPage가 useDirtyAggregator로 다른 인스펙터 필드들과
   // OR-합산해 useUnsavedChangesGuard에 연결한다. 미전달 시(선택 안 함) 그냥 보고를 건너뛴다.
   onDirtyChange?: ReportDirty;
@@ -97,6 +101,7 @@ export default function ModelOutline({
   onAddRelation,
   onAddEntityType,
   addEntityTypeButtonRef,
+  addRelationButtonRef,
   onDirtyChange,
   expanded,
   onExpandedChange,
@@ -294,6 +299,7 @@ export default function ModelOutline({
             <span className="text-xs font-medium uppercase text-muted-foreground">관계 {relations.length}개</span>
             {onAddRelation && (
               <Button
+                ref={addRelationButtonRef}
                 variant="ghost"
                 size="icon-sm"
                 onClick={onAddRelation}

@@ -191,6 +191,14 @@ interface ModelInspectorContentProps {
   onEntityCreated: (id: number) => void;
   onCancelRelation: () => void;
   onCancelEntity: () => void;
+  // 생성 요청이 시작되는 순간 호출(WD-1384) — 제출 버튼이 disabled 되어 초점이 body 로 떨어지기 전에
+  // 인스펙터 안 초점을 기억한다(rememberInspectorFocus). 생성 폼이 아닌 선택 인스펙터에는 쓰지 않는다.
+  onCreateRequestStart?: () => void;
+  // 생성 요청이 실패해 끝나지 않았을 때 호출(WD-1384 리뷰 지적 1) — rememberInspectorFocus 가 남긴 복구
+  // 표식을 지운다. 표식은 성공한 onCreated 가 여는 대기 사이클에서만 쓰는 것이어야 한다 — 남아 있으면 다음
+  // 선택의 대기 사이클이 그것을 복구 근거로 읽어, 초점을 받지 않는 곳(캔버스 노드·빈 곳)을 눌렀는데도
+  // 초점을 인스펙터 첫 편집 칸으로 빼앗는다(WD-1355 가 막으려던 초점 도둑질 재발).
+  onCreateFailed?: () => void;
   onEntityDirtyChange: ReportDirty;
   onRelationDirtyChange: ReportDirty;
 }
@@ -210,6 +218,8 @@ const ModelInspectorContent = memo(function ModelInspectorContent({
   onEntityCreated,
   onCancelRelation,
   onCancelEntity,
+  onCreateRequestStart,
+  onCreateFailed,
   onEntityDirtyChange,
   onRelationDirtyChange,
 }: ModelInspectorContentProps) {
@@ -259,6 +269,8 @@ const ModelInspectorContent = memo(function ModelInspectorContent({
         mutations={mutations}
         onCreated={onRelationCreated}
         onCancel={onCancelRelation}
+        onCreateRequestStart={onCreateRequestStart}
+        onCreateFailed={onCreateFailed}
       />
     );
   }
@@ -270,6 +282,8 @@ const ModelInspectorContent = memo(function ModelInspectorContent({
         mutations={mutations}
         onCreated={onEntityCreated}
         onCancel={onCancelEntity}
+        onCreateRequestStart={onCreateRequestStart}
+        onCreateFailed={onCreateFailed}
       />
     );
   }
@@ -482,6 +496,9 @@ export default function OntologyPage() {
   // (WD-1127) 그래프 0건 오버레이의 「검색 초기화」 뒤 초점을 돌려줄 「이름 검색」 입력.
   const searchInputRef = useRef<HTMLInputElement>(null);
   const addEntityTypeButtonRef = useRef<HTMLButtonElement>(null);
+  // 「관계 추가」 버튼(WD-1384) — 관계 생성 폼을 취소했을 때 초점을 돌려줄 트리거라, addEntityTypeButtonRef와
+  // 대칭으로 페이지가 소유하고 ModelOutline의 버튼에만 붙인다.
+  const addRelationButtonRef = useRef<HTMLButtonElement>(null);
   // 좁은 본문의 목록 접기 막대 「목록 펼치기」 버튼(WD-130) — 아래 editorFocusRestoreRef의 대체 대상.
   const outlineRailButtonRef = useRef<HTMLButtonElement>(null);
   // 삭제 확인 창이 닫힌 뒤 포커스를 돌려줄 곳(WD-130). 원래는 언제나 아웃라인의 「타입 추가」 버튼이었지만,
@@ -492,6 +509,20 @@ export default function OntologyPage() {
     () => ({
       get current() {
         const add = addEntityTypeButtonRef.current;
+        if (add && add.offsetParent !== null) return add;
+        return outlineRailButtonRef.current ?? add;
+      },
+    }),
+    [],
+  );
+  // 관계 생성 폼의 취소 시 초점 복귀 대상(WD-1384) — editorFocusRestoreRef와 같은 모양의 getter다.
+  // 읽는 순간 보이는 쪽(「관계 추가」, 아니면 좁은 본문의 「목록 펼치기」 막대)을 돌려주고, 둘 다 없으면
+  // 원래 트리거를 마지막으로 시도한다 — 폼을 연 트리거가 사라진 뒤 focus()가 조용히 실패해 초점이
+  // body 로 떨어지지 않게 하기 위함이다.
+  const relationFocusRestoreRef = useMemo<React.RefObject<HTMLElement | null>>(
+    () => ({
+      get current() {
+        const add = addRelationButtonRef.current;
         if (add && add.offsetParent !== null) return add;
         return outlineRailButtonRef.current ?? add;
       },
@@ -581,9 +612,17 @@ export default function OntologyPage() {
   const inspectorFocusDroppedRef = useRef(false);
   useLayoutEffect(() => {
     if (!inspectorPending) return;
+    // 생성 시작 때 이미 기억해 둔 초점이 있으면 덮지 않는다(WD-1384) — 그 사이 버튼이 disabled 되며
+    // 초점이 body 로 먼저 빠졌어도 그 기록이 복구 대상을 말해주기 때문이다.
+    if (inspectorFocusDroppedRef.current) return;
     const active = document.activeElement;
     inspectorFocusDroppedRef.current = !!active && !!inspectorContentRef.current?.contains(active);
   }, [inspectorPending]);
+  // 표식 소멸 경로(WD-1384 리뷰): 성공 경로에서는 아래 복구 effect(소비)가 표식을 지우고, 생성 POST 가
+  // 실패하면 폼이 onCreateFailed 콜백으로 표식을 지운다(리뷰 지적 1). 표식을 실패 때 지우는 것이 본질적인
+  // 방어다 — 소비 effect 의 isFocusLost() 게이트는 사용자가 이미 초점을 옮긴 경우(아웃라인 행처럼 초점을
+  // 받는 곳)의 빼앗기만 막을 뿐, 초점이 body 에 남은 경로(캔버스 노드·빈 곳)는 막지 못한다. 그 경로에서
+  // 표식이 남아 있으면 다음 선택의 대기 사이클이 초점을 인스펙터 첫 편집 칸으로 빼앗는다(WD-1355 재발).
   useEffect(() => {
     if (inspectorPending || !inspectorFocusDroppedRef.current) return;
     inspectorFocusDroppedRef.current = false;
@@ -631,8 +670,33 @@ export default function OntologyPage() {
     setCreatingEntity(false);
     setModelSelected({ kind: 'entity', id });
   }, []);
-  const cancelCreatingRelation = useCallback(() => setCreatingRelation(false), []);
-  const cancelCreatingEntity = useCallback(() => setCreatingEntity(false), []);
+  // 복구 표식을 지운다(WD-1384 리뷰) — 성공한 대기 사이클 밖에서 표식을 비울 때 쓴다: 끝나지 않은 생성
+  // (onCreateFailed, POST 실패)과 취소(아래 cancelCreating*)가 그 두 경로다.
+  const clearInspectorFocusMark = useCallback(() => {
+    inspectorFocusDroppedRef.current = false;
+  }, []);
+  // 취소하면 폼이 사라지며 초점이 body 로 떨어진다(WD-1384) — 폼을 연 트리거로 바로 돌려준다.
+  // 동기로 옮기는 까닭: 취소로 인스펙터가 갈아치워지는 대기 사이클의 소비 effect 가 표식이 남아 있으면
+  // isFocusLost() 를 물어 초점을 인스펙터로 빼앗으므로, 트리거에 먼저 초점을 줘 빼앗기지 않게 한다.
+  // 표식도 그때 함께 지운다(지적 2) — 취소는 인스펙터 안으로 복구할 초점이 남지 않으니 표식을 들고 있을
+  // 일이 없는 경로다. 지금은 실패 때 표식을 지우는 onCreateFailed 가 있어 여기에 남아 있을 표식이 없지만,
+  // 표식의 수명을 「성공한 대기 사이클까지」로 못박아 두는 방어다(지우는 경로가 새로 생겨도 취소가 새지 않게).
+  const cancelCreatingRelation = useCallback(() => {
+    setCreatingRelation(false);
+    clearInspectorFocusMark();
+    relationFocusRestoreRef.current?.focus();
+  }, [clearInspectorFocusMark, relationFocusRestoreRef]);
+  const cancelCreatingEntity = useCallback(() => {
+    setCreatingEntity(false);
+    clearInspectorFocusMark();
+    editorFocusRestoreRef.current?.focus();
+  }, [clearInspectorFocusMark, editorFocusRestoreRef]);
+  // 생성을 시작하는 순간 초점이 인스펙터 안에 있었는지 기억한다(WD-1384) — 제출 버튼이 disabled 되며
+  // 브라우저가 초점을 body 로 먼저 빼기 전이라 이 시점에만 정확히 읽힌다.
+  const rememberInspectorFocus = useCallback(() => {
+    const active = document.activeElement;
+    if (active && inspectorContentRef.current?.contains(active)) inspectorFocusDroppedRef.current = true;
+  }, []);
 
   // 인스펙터 관계 클릭 → 대상 노드를 인스펙터에 로드하고 캔버스에서 포커싱한다.
   const navigateTo = (key: string) => {
@@ -951,6 +1015,7 @@ export default function OntologyPage() {
               setCreatingEntity(true);
             }}
             addEntityTypeButtonRef={addEntityTypeButtonRef}
+            addRelationButtonRef={addRelationButtonRef}
             onDirtyChange={makeModelDirtyReporter('outline')}
             expanded={outlineExpanded}
             onExpandedChange={setOutlineExpanded}
@@ -1203,6 +1268,8 @@ export default function OntologyPage() {
                   onEntityCreated={handleEntityCreated}
                   onCancelRelation={cancelCreatingRelation}
                   onCancelEntity={cancelCreatingEntity}
+                  onCreateRequestStart={rememberInspectorFocus}
+                  onCreateFailed={clearInspectorFocusMark}
                   onEntityDirtyChange={makeModelDirtyReporter('entity')}
                   onRelationDirtyChange={makeModelDirtyReporter('relation')}
                 />

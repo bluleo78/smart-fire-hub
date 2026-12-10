@@ -210,6 +210,35 @@ test.describe('지식 모델 편집기 — 좁은 본문 배치 (WD-130)', () =>
     });
   }
 
+  // WD-1384: 좁은 본문에서 생성 폼을 열면 목록이 접히며 「타입 추가」가 display:none 이 된다 — 폼을 취소하면
+  // 숨은 버튼에 초점을 되돌릴 수 없으므로, 이 spec 이 쓰는 진입(펼친 목록에서 폼 열기 → 자동 접힘)을 그대로
+  // 밟은 뒤 접기 막대의 「목록 펼치기」로 초점이 돌아가는지 본다(없으면 body 로 떨어진다).
+  test('1024px 창에서 타입 생성 폼을 취소하면 초점이 「목록 펼치기」 막대로 돌아간다 (WD-1384)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await page.setViewportSize({ width: 1024, height: 800 });
+    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('button', { name: '수정 모드' }));
+    await page.getByRole('button', { name: '수정 모드' }).click();
+    // 좁은 본문 진입 — 목록은 접혀 있어 「타입 추가」를 누르려면 먼저 펼쳐야 한다(이 spec 공통 패턴).
+    await page.getByRole('button', { name: '목록 펼치기' }).click();
+    await expect(page.getByTestId('model-outline')).toBeVisible();
+
+    await page.getByRole('button', { name: '타입 추가' }).click();
+    // 생성 폼이 열리면 목록은 다시 접힌다 — 복귀 대상 「타입 추가」는 이 시점에 이미 숨어 있다.
+    await expect(page.getByTestId('entity-inspector-create')).toBeVisible();
+    await expect(page.getByTestId('model-outline-rail')).toBeVisible();
+    await expect(page.getByTestId('model-outline')).toBeHidden();
+
+    const cancel = page.getByRole('button', { name: '취소' });
+    await cancel.focus();
+    await page.keyboard.press('Enter');
+
+    await expect(page.getByTestId('entity-inspector-create')).toBeHidden();
+    await expect(page.getByRole('button', { name: '목록 펼치기' })).toBeFocused();
+  });
+
   test('1440px 창(넓은 본문)에서는 지금처럼 목록·캔버스·편집 패널 3칸이 함께 보인다', async ({
     authenticatedPage: page,
   }) => {
