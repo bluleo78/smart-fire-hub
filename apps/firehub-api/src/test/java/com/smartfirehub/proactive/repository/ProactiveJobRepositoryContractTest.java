@@ -345,9 +345,10 @@ abstract class ProactiveJobRepositoryContractTest extends TenantPairContractBase
     LocalDateTime last = LocalDateTime.of(2031, 2, 3, 4, 5, 6);
     LocalDateTime next = LocalDateTime.of(2031, 2, 4, 4, 5, 6);
     // 일정이 등록된(다음 실행이 있는) 활성 작업만 실행 기록이 다음 실행을 옮긴다.
-    runA(() -> repository().updateNextExecuteAt(job, LocalDateTime.of(2030, 6, 1, 0, 0, 0)));
+    LocalDateTime registered = LocalDateTime.of(2030, 6, 1, 0, 0, 0);
+    runA(() -> repository().updateNextExecuteAt(job, registered));
 
-    runA(() -> repository().updateLastExecuted(job, last, next));
+    runA(() -> repository().updateLastExecuted(job, last, next, registered));
     ProactiveJobStored s1 = fx.proactiveJobStored(job);
     assertThat(s1.lastExecutedAt()).isEqualTo(last);
     assertThat(s1.nextExecuteAt()).isEqualTo(next);
@@ -376,7 +377,7 @@ abstract class ProactiveJobRepositoryContractTest extends TenantPairContractBase
     LocalDateTime last = LocalDateTime.of(2031, 2, 3, 4, 5, 6);
     LocalDateTime next = LocalDateTime.of(2031, 2, 4, 4, 5, 6);
 
-    runA(() -> repository().updateLastExecuted(job, last, next));
+    runA(() -> repository().updateLastExecuted(job, last, next, next));
 
     ProactiveJobStored s = fx.proactiveJobStored(job);
     assertThat(s.lastExecutedAt()).isEqualTo(last);
@@ -390,7 +391,7 @@ abstract class ProactiveJobRepositoryContractTest extends TenantPairContractBase
     LocalDateTime last = LocalDateTime.of(2031, 2, 3, 4, 5, 6);
     LocalDateTime next = LocalDateTime.of(2031, 2, 4, 4, 5, 6);
 
-    runA(() -> repository().updateLastExecuted(job, last, next));
+    runA(() -> repository().updateLastExecuted(job, last, next, next));
 
     ProactiveJobStored s = fx.proactiveJobStored(job);
     assertThat(s.lastExecutedAt()).isEqualTo(last);
@@ -406,7 +407,7 @@ abstract class ProactiveJobRepositoryContractTest extends TenantPairContractBase
     LocalDateTime next = LocalDateTime.of(2031, 2, 4, 4, 5, 6);
     runA(() -> repository().updateNextExecuteAt(job, orig));
 
-    runA(() -> repository().updateLastExecuted(job, last, next));
+    runA(() -> repository().updateLastExecuted(job, last, next, orig));
 
     ProactiveJobStored s = fx.proactiveJobStored(job);
     assertThat(s.lastExecutedAt()).isEqualTo(last);
@@ -421,7 +422,7 @@ abstract class ProactiveJobRepositoryContractTest extends TenantPairContractBase
     LocalDateTime last = LocalDateTime.of(2031, 2, 3, 4, 5, 6);
     runA(() -> repository().updateNextExecuteAt(job, n1));
 
-    runA(() -> repository().updateLastExecuted(job, last, null));
+    runA(() -> repository().updateLastExecuted(job, last, null, n1));
 
     ProactiveJobStored s = fx.proactiveJobStored(job);
     assertThat(s.nextExecuteAt()).isEqualTo(n1);
@@ -438,17 +439,65 @@ abstract class ProactiveJobRepositoryContractTest extends TenantPairContractBase
     long scheduled = createJob(tenantA, userA, "adv1-" + prefix, true);
     fx.setProactiveJobUpdatedAt(scheduled, old);
     runA(() -> repository().updateNextExecuteAt(scheduled, n1));
-    runA(() -> repository().advanceNextExecuteAt(scheduled, n2));
+    runA(() -> repository().advanceNextExecuteAt(scheduled, n2, n1));
     assertThat(fx.proactiveJobStored(scheduled).nextExecuteAt()).isEqualTo(n2);
     assertThat(fx.proactiveJobStored(scheduled).updatedAt()).isEqualTo(old);
 
     long disabled = createJob(tenantA, userA, "adv2-" + prefix, false);
-    runA(() -> repository().advanceNextExecuteAt(disabled, n2));
+    runA(() -> repository().advanceNextExecuteAt(disabled, n2, n1));
     assertThat(fx.proactiveJobStored(disabled).nextExecuteAt()).isNull();
 
     long unregistered = createJob(tenantA, userA, "adv3-" + prefix, true);
-    runA(() -> repository().advanceNextExecuteAt(unregistered, n2));
+    runA(() -> repository().advanceNextExecuteAt(unregistered, n2, n1));
     assertThat(fx.proactiveJobStored(unregistered).nextExecuteAt()).isNull();
+  }
+
+  @Test
+  @DisplayName("updateLastExecuted 는 실행 도중 다시 등록된 다음 실행을 덮지 않고 마지막 실행만 쓴다 (WD-1323)")
+  void updateLastExecuted_skipsNextWhenRescheduledDuringRun() {
+    long job = createJob(tenantA, userA, "resch-" + prefix, true);
+    LocalDateTime t0 = LocalDateTime.of(2031, 2, 4, 4, 5, 6);
+    LocalDateTime t1 = LocalDateTime.of(2031, 2, 6, 4, 5, 6);
+    LocalDateTime t2 = LocalDateTime.of(2031, 2, 7, 4, 5, 6);
+    LocalDateTime last = LocalDateTime.of(2031, 2, 3, 4, 5, 6);
+    // 실행 시작 때 T0 를 읽은 뒤, 실행 도중 수정으로 일정이 T1 로 다시 등록됐다.
+    runA(() -> repository().updateNextExecuteAt(job, t1));
+
+    runA(() -> repository().updateLastExecuted(job, last, t2, t0));
+
+    ProactiveJobStored s = fx.proactiveJobStored(job);
+    assertThat(s.lastExecutedAt()).isEqualTo(last);
+    assertThat(s.nextExecuteAt()).as("재등록된 값을 옛 스냅샷이 덮지 않는다").isEqualTo(t1);
+  }
+
+  @Test
+  @DisplayName("updateLastExecuted 는 다음 실행이 스냅샷 그대로면 새 값으로 옮긴다 (WD-1323)")
+  void updateLastExecuted_writesNextWhenUnchanged() {
+    long job = createJob(tenantA, userA, "unch-" + prefix, true);
+    LocalDateTime t0 = LocalDateTime.of(2031, 2, 4, 4, 5, 6);
+    LocalDateTime t2 = LocalDateTime.of(2031, 2, 7, 4, 5, 6);
+    LocalDateTime last = LocalDateTime.of(2031, 2, 3, 4, 5, 6);
+    runA(() -> repository().updateNextExecuteAt(job, t0));
+
+    runA(() -> repository().updateLastExecuted(job, last, t2, t0));
+
+    assertThat(fx.proactiveJobStored(job).nextExecuteAt()).isEqualTo(t2);
+  }
+
+  @Test
+  @DisplayName("advanceNextExecuteAt 는 발화 도중 다시 등록된 다음 실행을 덮지 않는다 (WD-1323)")
+  void advanceNextExecuteAt_skipsWhenRescheduled() {
+    long job = createJob(tenantA, userA, "advr-" + prefix, true);
+    LocalDateTime t0 = LocalDateTime.of(2031, 2, 4, 4, 5, 6);
+    LocalDateTime t1 = LocalDateTime.of(2031, 2, 6, 4, 5, 6);
+    LocalDateTime t2 = LocalDateTime.of(2031, 2, 7, 4, 5, 6);
+    runA(() -> repository().updateNextExecuteAt(job, t1));
+
+    runA(() -> repository().advanceNextExecuteAt(job, t2, t0));
+    assertThat(fx.proactiveJobStored(job).nextExecuteAt()).as("기대값이 다르면 그대로").isEqualTo(t1);
+
+    runA(() -> repository().advanceNextExecuteAt(job, t2, t1));
+    assertThat(fx.proactiveJobStored(job).nextExecuteAt()).as("기대값이 같으면 옮긴다").isEqualTo(t2);
   }
 
   private void runB(Runnable call) {

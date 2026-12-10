@@ -190,7 +190,7 @@ class ResourceEditConflictTest extends IntegrationTestBase {
 
     inTenantFixture(
         DEFAULT_TEST_TENANT_ID,
-        () -> proactiveJobRepository.updateLastExecuted(id, LocalDateTime.now(), null));
+        () -> proactiveJobRepository.updateLastExecuted(id, LocalDateTime.now(), null, null));
 
     assertThat(detail(Resource.PROACTIVE_JOB, id).get("updatedAt").asText()).isEqualTo(base);
     MvcResult res = save(Resource.PROACTIVE_JOB, id, "실행 뒤 저장", base, owner);

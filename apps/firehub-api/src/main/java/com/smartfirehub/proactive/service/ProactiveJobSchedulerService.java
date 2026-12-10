@@ -251,6 +251,8 @@ public class ProactiveJobSchedulerService {
    * 해제({@link #unregisterSchedule} 이 값을 비움)가 끝났다면 방금 읽은 행이 그 상태를 보여 주므로, 오지 않을 다음 실행 시각을 비활성 잡에 다시
    * 써넣지 않는다. 스냅샷 가드로도 못 막는 그 사이(읽은 뒤 끄기)는 저장소의 {@code advanceNextExecuteAt} 가 쓰는 순간의 행(활성·값 있음)으로
    * 닫는다(WD-1320).
+   *
+   * <p>발화와 같은 순간 일정이 다시 등록돼 다음 실행 시각이 바뀌었을 수 있으므로, 스냅샷의 값을 기대값으로 넘겨 저장소가 그대로일 때만 옮기게 한다(WD-1323).
    */
   private void advanceNextExecuteAt(Long jobId, ProactiveJobResponse job) {
     if (!Boolean.TRUE.equals(job.enabled()) || job.nextExecuteAt() == null) {
@@ -259,7 +261,8 @@ public class ProactiveJobSchedulerService {
     try {
       proactiveJobRepository.advanceNextExecuteAt(
           jobId,
-          ProactiveCron.nextExecuteAtUtc(job.cronExpression(), job.timezone(), clock.instant()));
+          ProactiveCron.nextExecuteAtUtc(job.cronExpression(), job.timezone(), clock.instant()),
+          job.nextExecuteAt());
     } catch (Exception e) {
       log.warn("Proactive job {} 다음 실행 시각 갱신 실패: {}", jobId, e.getMessage(), e);
     }

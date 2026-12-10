@@ -358,7 +358,8 @@ class ProactiveJobAsyncRunnerTest {
 
     verify(executionRepository).updateError(eq(EXECUTION_ID), anyString());
     ArgumentCaptor<LocalDateTime> next = ArgumentCaptor.forClass(LocalDateTime.class);
-    verify(proactiveJobRepository).updateLastExecuted(eq(JOB_ID), notNull(), next.capture());
+    verify(proactiveJobRepository)
+        .updateLastExecuted(eq(JOB_ID), notNull(), next.capture(), eq(stale));
     assertThat(next.getValue()).isAfter(stale);
   }
 
@@ -378,7 +379,7 @@ class ProactiveJobAsyncRunnerTest {
     assertThatThrownBy(() -> runner.executeJob(JOB_ID, USER_ID, null))
         .isInstanceOf(ProactiveJobException.class);
 
-    verify(proactiveJobRepository).updateLastExecuted(eq(JOB_ID), notNull(), isNull());
+    verify(proactiveJobRepository).updateLastExecuted(eq(JOB_ID), notNull(), isNull(), isNull());
   }
 
   /** 활성 여부와 다음 실행 시각만 다른 테스트용 잡. */
@@ -417,7 +418,7 @@ class ProactiveJobAsyncRunnerTest {
                 null));
     doThrow(new RuntimeException("DB 끊김"))
         .when(proactiveJobRepository)
-        .updateLastExecuted(any(), any(), any());
+        .updateLastExecuted(any(), any(), any(), any());
 
     runner.executeJob(JOB_ID, USER_ID, null);
 
@@ -513,7 +514,7 @@ class ProactiveJobAsyncRunnerTest {
 
       verify(executionRepository).updateError(EXECUTION_ID, reason);
       verify(executionRepository, never()).updateResult(any(), any(), any(), any());
-      verify(proactiveJobRepository).updateLastExecuted(eq(JOB_ID), notNull(), any());
+      verify(proactiveJobRepository).updateLastExecuted(eq(JOB_ID), notNull(), any(), any());
     }
     verifyNoInteractions(contextCollector, aiClient, aiCredentialService, notificationDispatcher);
     verify(chatChannel, never()).deliver(any(), any(), any());

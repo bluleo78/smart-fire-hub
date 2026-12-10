@@ -306,17 +306,25 @@ public class JooqProactiveJobRepository implements ProactiveJobRepository {
    *
    * <p>다음 실행 시각은 {@code null} 이면 그대로 두고, 값이 있으면 쓰는 순간 행이 활성이고 다음 실행이 이미 있을 때만 바꾼다(CASE) — 실행 도중 끄거나
    * 일정이 풀린 작업에 낡은 스냅샷 값이 되살아나지 않게 한다(WD-1320).
+   *
+   * <p>추가로 쓰는 순간의 다음 실행이 {@code expectedNextExecuteAt}(스냅샷 값)과 같을 때만 바꾼다 — 실행 도중 재등록된 새 일정을 옛 스냅샷
+   * 계산값이 덮지 못하게 한다(WD-1323).
    */
   @Override
   public void updateLastExecuted(
-      Long id, LocalDateTime lastExecutedAt, LocalDateTime nextExecuteAt) {
+      Long id,
+      LocalDateTime lastExecutedAt,
+      LocalDateTime nextExecuteAt,
+      LocalDateTime expectedNextExecuteAt) {
     // null 이면 열을 SET 에서 빼 기존 값을 보존하고, 값이 있으면 쓰는 순간의 enabled·next_execute_at 으로 판정한다.
     var update = dsl.update(PROACTIVE_JOB).set(PJ_LAST_EXECUTED_AT, lastExecutedAt);
     if (nextExecuteAt != null) {
       update =
           update.set(
               PJ_NEXT_EXECUTE_AT,
-              when(PJ_STILL_SCHEDULED, val(nextExecuteAt, PJ_NEXT_EXECUTE_AT))
+              when(
+                      PJ_STILL_SCHEDULED.and(PJ_NEXT_EXECUTE_AT.eq(expectedNextExecuteAt)),
+                      val(nextExecuteAt, PJ_NEXT_EXECUTE_AT))
                   .otherwise(PJ_NEXT_EXECUTE_AT));
     }
     update.where(PJ_ID.eq(id)).execute();
@@ -336,12 +344,18 @@ public class JooqProactiveJobRepository implements ProactiveJobRepository {
     dsl.update(PROACTIVE_JOB).set(PJ_NEXT_EXECUTE_AT, nextExecuteAt).where(PJ_ID.eq(id)).execute();
   }
 
-  /** 활성이고 다음 실행이 이미 있는 작업만 다음 회차로 옮긴다 — 쓰는 순간의 행으로 판정(WD-1320). updated_at 은 건드리지 않는다. */
+  /**
+   * 활성이고 다음 실행이 이미 있는 작업만 다음 회차로 옮긴다 — 쓰는 순간의 행으로 판정(WD-1320). updated_at 은 건드리지 않는다.
+   *
+   * <p>쓰는 순간의 다음 실행이 {@code expectedNextExecuteAt}(스냅샷 값)과 같을 때만 옮겨, 그 사이 재등록된 값을 덮지 않는다(WD-1323).
+   */
   @Override
-  public void advanceNextExecuteAt(Long id, LocalDateTime nextExecuteAt) {
+  public void advanceNextExecuteAt(
+      Long id, LocalDateTime nextExecuteAt, LocalDateTime expectedNextExecuteAt) {
     dsl.update(PROACTIVE_JOB)
         .set(PJ_NEXT_EXECUTE_AT, nextExecuteAt)
-        .where(PJ_ID.eq(id).and(PJ_STILL_SCHEDULED))
+        .where(
+            PJ_ID.eq(id).and(PJ_STILL_SCHEDULED).and(PJ_NEXT_EXECUTE_AT.eq(expectedNextExecuteAt)))
         .execute();
   }
 

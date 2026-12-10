@@ -52,13 +52,16 @@ public interface ProactiveJobMapper {
   int updateLastExecuted(
       @Param("id") Long id,
       @Param("lastExecutedAt") LocalDateTime lastExecutedAt,
-      @Param("nextExecuteAt") LocalDateTime nextExecuteAt);
+      @Param("nextExecuteAt") LocalDateTime nextExecuteAt,
+      @Param("expectedNextExecuteAt") LocalDateTime expectedNextExecuteAt);
 
   int updateNextExecuteAt(
       @Param("id") Long id, @Param("nextExecuteAt") LocalDateTime nextExecuteAt);
 
   int advanceNextExecuteAt(
-      @Param("id") Long id, @Param("nextExecuteAt") LocalDateTime nextExecuteAt);
+      @Param("id") Long id,
+      @Param("nextExecuteAt") LocalDateTime nextExecuteAt,
+      @Param("expectedNextExecuteAt") LocalDateTime expectedNextExecuteAt);
 
   int delete(@Param("id") Long id, @Param("userId") Long userId);
 

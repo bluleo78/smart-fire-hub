@@ -375,6 +375,9 @@ public class ProactiveJobAsyncRunner {
    *
    * <p>실행 도중 작업을 끄면 {@code job} 스냅샷(실행 시작 때 읽음)은 낡아 활성으로 보이므로, 계산값을 넘겨도 저장소가 쓰는 순간의 활성 여부로 한 번 더
    * 판정한다 — 끈 작업에 다음 실행이 되살아나지 않는다(WD-1320).
+   *
+   * <p>실행 도중 작업이 수정돼 일정이 다시 등록되면 다음 실행 시각이 새 값으로 바뀐다. 스냅샷의 다음 실행 시각을 기대값으로 함께 넘겨, 저장소가 쓰는 순간의 값이
+   * 그대로일 때만 옛 스냅샷으로 계산한 값을 쓰게 한다(WD-1323).
    */
   private void recordAttempt(Long jobId, ProactiveJobResponse job) {
     boolean scheduled = Boolean.TRUE.equals(job.enabled()) && job.nextExecuteAt() != null;
@@ -382,7 +385,8 @@ public class ProactiveJobAsyncRunner {
       proactiveJobRepository.updateLastExecuted(
           jobId,
           ProactiveTime.nowUtc(),
-          scheduled ? ProactiveCron.nextExecuteAtUtc(job.cronExpression(), job.timezone()) : null);
+          scheduled ? ProactiveCron.nextExecuteAtUtc(job.cronExpression(), job.timezone()) : null,
+          job.nextExecuteAt());
     } catch (Exception e) {
       log.warn("Proactive job {} 실행 시각 갱신 실패: {}", jobId, e.getMessage(), e);
     }
