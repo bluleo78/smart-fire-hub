@@ -704,6 +704,22 @@ export default function AuditLogListPage() {
     endDate: endDate ? toIsoDateTime(endDate, true) : undefined,
     size: pageSize,
   };
+  // WD-1386: 검색어를 치면 주소는 q 와 page=0 으로 바로 바뀌지만 조회는 디바운스(300ms) 동안 옛 검색어(debouncedSearch)다.
+  // 그대로 page 를 넘기면 그 사이 "옛 검색어 + 첫 쪽" 낭비 요청이 나가므로, 검색어가 확정되기 전에는 마지막으로 확정된 쪽을 조회에 쓴다
+  // (옛 검색어 조회 키가 그대로 유지돼 추가 요청이 없다). 확정되면 주소의 page(디바운스 중 쪽 버튼으로 옮겼으면 그 쪽)를 따라간다.
+  // 표시·범위 판정은 주소 page 를 그대로 쓴다.
+  // 디바운스 중 다른 필터(결과·기간 등)를 바꾸면 옛 쪽을 붙잡지 않고 주소 page(0)로 조회한다 — 새 필터에 없는 옛 쪽을 받아
+  // 「조건에 맞는 감사 로그가 없습니다」가 잠깐 보이지 않게(그래서 검색어를 뺀 나머지 조건을 확정 쪽과 함께 기억한다).
+  // 손 머지(WD-1349 확정 검색어와 합침): 「확정」은 조회에 실제로 쓰는 querySearch 가 입력을 따라왔는지로 본다 —
+  // 검색어를 비우면 querySearch 가 바로 '' 가 되므로 그때는 옛 쪽을 붙잡지 않고 주소 page 로 조회한다.
+  const searchSettled = !isSearchPending;
+  const otherFiltersKey = JSON.stringify({ ...auditParams, search: undefined });
+  const [settled, setSettled] = useState({ page, otherFiltersKey });
+  // 렌더 중 상태 보정(이전 값과 비교하는 공식 패턴) — ref 를 렌더 중 읽고 쓰지 않는다
+  if (searchSettled && (settled.page !== page || settled.otherFiltersKey !== otherFiltersKey)) {
+    setSettled({ page, otherFiltersKey });
+  }
+  const queryPage = !searchSettled && settled.otherFiltersKey === otherFiltersKey ? settled.page : page;
   const {
     data: logs,
     isLoading,
@@ -716,7 +732,7 @@ export default function AuditLogListPage() {
     refetch,
   } = useAuditLogs({
     ...auditParams,
-    page,
+    page: queryPage,
     // 날짜 범위가 역전된 상태에서는 무의미한 조회이므로 API 호출 자체를 보류한다
     enabled: !isDateRangeInverted,
   });
@@ -771,7 +787,8 @@ export default function AuditLogListPage() {
   // 오해하지 않게 마지막 유효 쪽으로 옮긴다 — 사용자 목록(WD-283)·데이터셋 목록(WD-146)과 같은 처리.
   // isPlaceholderData 일 때는 판정하지 않는다 — 쪽을 옮기는 동안 이전 쪽 data 를 유지하는 WD-932 placeholder 는
   // 지금 쪽의 totalPages 를 아직 모르는데, 그 값으로 범위 밖을 잡으면 진행 중인 이동이 되돌려진다(WD-982).
-  const pageOutOfRange = !!logs && !isPlaceholderData && page > 0 && page >= Math.max(logs.totalPages, 1);
+  // WD-1386: 검색어 디바운스 중에는 logs 가 확정 쪽(queryPage) 결과라 주소 page 와 맞지 않으므로 판정하지 않는다
+  const pageOutOfRange = searchSettled && !!logs && !isPlaceholderData && page > 0 && page >= Math.max(logs.totalPages, 1);
   useEffect(() => {
     if (!pageOutOfRange || !logs) return;
     // 되돌아갈 쪽의 캐시를 비운다 — 무효화(stale 표시)만 하면 캐시에 남은 낡은 총 건수(예: 「총 25건」)가
