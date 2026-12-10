@@ -53,7 +53,13 @@ test.describe('쿼리 저장 다이얼로그 — 저장 오류 alert (WD-1370)',
     expect(postCount).toBe(1);
     // 입력한 SQL 이 payload 로 나갔는지(편집기 입력이 반영됐는지) 확인
     expect(payload).toMatchObject({ sqlText: 'SELECT 1' });
-    // 인라인 alert 만 안내하고 같은 문구의 토스트는 띄우지 않는다(WD-1370)
+    // 인라인 alert 만 안내하고 같은 문구의 토스트는 띄우지 않는다(WD-1370).
+    // alert 가 뜬 직후에는 늦게 뜨는 토스트를 못 잡으므로, 두 프레임이 지나 토스트가 마운트될 시간을 준 뒤
+    // sonner 토스트 노드가 0개이고 같은 문구가 alert 한 곳에만 있는지 단언한다(리뷰 후속).
+    await page.evaluate(
+      () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+    );
+    await expect(page.locator('[data-sonner-toast]')).toHaveCount(0);
     await expect(page.getByText('저장 중 서버 오류가 발생했습니다.')).toHaveCount(1);
   });
 
