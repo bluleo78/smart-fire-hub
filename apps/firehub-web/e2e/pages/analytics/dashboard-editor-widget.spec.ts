@@ -1,12 +1,12 @@
 import { createChartListItem, createDashboard, createWidget } from '../../factories/analytics.factory';
-import { setupDashboardEditorMocks } from '../../fixtures/analytics.fixture';
+import { enterDashboardEditMode, setupDashboardEditorMocks } from '../../fixtures/analytics.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 
 /**
  * DashboardEditorPage 의 위젯 CRUD 상세 경로 E2E 테스트
  * - AddWidgetDialog 내부의 차트 검색/선택/추가, handleAddWidget 호출,
- *   handleRemoveWidget 호출, 빈 상태에서의 "편집 모드" 버튼, 대시보드 404 분기 등
+ *   handleRemoveWidget 호출, 빈 상태에서의 「편집」 버튼, 대시보드 404 분기 등
  *   기존 dashboard-editor.spec.ts 에서 커버되지 않은 경로를 검증한다.
  */
 // 병렬 실행 환경에서 타이밍 경합이 발생할 수 있으므로 1회 재시도 허용
@@ -40,8 +40,8 @@ test.describe('대시보드 에디터 — 위젯 CRUD', () => {
     // 빈 상태 확인
     await expect(page.getByText('위젯이 없습니다.')).toBeVisible();
 
-    // 빈 상태의 "편집 모드" 버튼 클릭 — handleExitEdit/setIsEditing(true) 경로
-    await page.getByRole('button', { name: '편집 모드' }).click();
+    // 편집 진입(툴바·빈 상태 「편집」은 같은 handleStartEdit — 첫 번째를 누른다) — setIsEditing(true) 경로
+    await enterDashboardEditMode(page);
 
     // 차트 추가 버튼 클릭 → AddWidgetDialog 열림
     await page.getByRole('button', { name: '차트 추가' }).click();
@@ -89,7 +89,7 @@ test.describe('대시보드 에디터 — 위젯 CRUD', () => {
     await page.goto('/analytics/dashboards/1');
 
     // 편집 모드 진입 후 차트 추가
-    await page.getByRole('button', { name: '편집 모드' }).click();
+    await enterDashboardEditMode(page);
     await page.getByRole('button', { name: '차트 추가' }).click();
 
     // 차트 목록 빈 상태 메시지 확인
@@ -290,8 +290,8 @@ test.describe('대시보드 에디터 — 위젯 CRUD', () => {
 
     await page.goto('/analytics/dashboards/1');
 
-    // 편집 모드 진입 (빈 대시보드에서는 "편집 모드" 버튼)
-    await page.getByRole('button', { name: '편집 모드' }).click();
+    // 편집 모드 진입 (툴바·빈 상태 「편집」은 같은 handleStartEdit — 첫 번째를 누른다)
+    await enterDashboardEditMode(page);
     await page.getByRole('button', { name: '차트 추가' }).click();
     await expect(page.getByRole('dialog')).toBeVisible();
 
@@ -395,7 +395,7 @@ test.describe('대시보드 에디터 — 위젯 CRUD', () => {
     );
 
     await page.goto('/analytics/dashboards/1');
-    await page.getByRole('button', { name: '편집 모드' }).click();
+    await enterDashboardEditMode(page);
     await page.getByRole('button', { name: '차트 추가' }).click();
     await expect(page.getByRole('dialog').getByText('차트 추가')).toBeVisible();
 
@@ -569,7 +569,7 @@ test.describe('차트 추가 다이얼로그 — 선택·검색 초기화 (WD-12
       });
     });
     await page.goto('/analytics/dashboards/1');
-    await page.getByRole('button', { name: '편집 모드' }).click();
+    await enterDashboardEditMode(page);
   }
 
   test('취소·Esc 로 닫았다 다시 열면 선택과 검색이 비어 있고 「추가」 가 꺼져 있다', async ({ authenticatedPage: page }) => {

@@ -1211,6 +1211,13 @@ export default function DashboardEditorPage() {
   const lgItems = (localLayouts.lg as LayoutItem[] | undefined) ?? widgetsToLayoutItems(displayWidgets);
   const currentLayouts: ResponsiveLayouts = { ...localLayouts, lg: lgItems };
 
+  // 위젯 0개 빈 상태의 안내 문구 — 남의 대시보드는 편집을 권하지 않고(WD-196), 편집 중에는 이미 하는 일 대신 「차트 추가」를 가리킨다(WD-1360)
+  const emptyHint = !canEdit
+    ? '작성자가 아직 차트를 추가하지 않았습니다.'
+    : isEditing
+      ? '「차트 추가」로 차트를 넣어 보세요.'
+      : '「편집」을 눌러 차트를 추가하세요.';
+
   return (
     // 인쇄(WD-424): 화면 높이에 맞춘 h-full·flex 를 풀어 위젯 격자 전체가 종이에 이어서 찍히게 한다
     <div ref={containerRef} className="flex flex-col h-full min-h-0 bg-background print:block print:h-auto">
@@ -1396,19 +1403,16 @@ export default function DashboardEditorPage() {
       {/* 인쇄(WD-424): 스크롤 상자를 풀어 화면 밖 위젯까지 모두 찍히게 한다 */}
       <div className="flex-1 overflow-auto p-3 print:overflow-visible">
         {displayWidgets.length === 0 ? (
-          <div className="flex flex-col items-center justify-center gap-4 py-20 text-center">
+          <div data-testid="dashboard-empty-state" className="flex flex-col items-center justify-center gap-4 py-20 text-center">
             <LayoutDashboard className="h-12 w-12 text-muted-foreground" />
             <div>
               <p className="text-muted-foreground font-medium">위젯이 없습니다.</p>
-              {/* 남의 대시보드에서는 할 수 없는 일(편집 모드)을 권하지 않는다(WD-196) */}
-              <p className="text-sm text-muted-foreground mt-1">
-                {canEdit ? '편집 모드에서 차트를 추가하세요.' : '작성자가 아직 차트를 추가하지 않았습니다.'}
-              </p>
+              <p className="text-sm text-muted-foreground mt-1">{emptyHint}</p>
             </div>
             {canEdit && !isEditing && (
               <Button variant="outline" onClick={handleStartEdit}>
                 <Pencil className="h-4 w-4" />
-                편집 모드
+                편집
               </Button>
             )}
           </div>
