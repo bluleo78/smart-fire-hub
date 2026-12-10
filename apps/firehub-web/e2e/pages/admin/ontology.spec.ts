@@ -31,8 +31,15 @@ import { expectSingleHeldRequest, holdApi } from '../../fixtures/hold-api';
  * 일반 상태에선 넷 다 1 — 넷을 한 묶음으로 단언해 하나만 빠지는 회귀를 잡는다.
  * 목록 로딩 구간은 이 묶음이 아니다(패널 자리는 스켈레톤, 토글만 비활성 — WD-1041): 그 구간엔 expectTypeFilterReserving 를 쓴다.
  */
-async function expectGraphControls(page: Page, count: 0 | 1) {
-  await expect(page.getByPlaceholder('이름 검색')).toHaveCount(count);
+async function expectGraphControls(page: Page, count: 0 | 1, opts: { slotKept?: boolean } = {}) {
+  // count 0 은 「사용자에게 없다」다. 조회 실패·읽기 제한(slotKept)은 레이아웃이 밀리지 않게 자리를 지키려고
+  // 이름 검색을 invisible 로 남기므로(WD-1372) 보이지 않음으로 단언한다. 목록 게이트 확정(오류·403·지식 모델 없음)은
+  // 자리도 남기지 않으니 DOM 에서 아예 없고 패널 빈 칸도 없어야 한다(WD-894·WD-915 — 죽은 컨트롤·빈 열을 남기지 않는다).
+  if (count === 0 && opts.slotKept) await expect(page.getByPlaceholder('이름 검색')).toBeHidden();
+  else {
+    await expect(page.getByPlaceholder('이름 검색')).toHaveCount(count);
+    if (count === 0) await expect(page.getByTestId('type-filter-panel-empty-slot')).toHaveCount(0);
+  }
   await expect(page.getByRole('button', { name: '타입 묶기' })).toHaveCount(count);
   await expectTypeFilterControls(page, count);
 }
@@ -1031,7 +1038,7 @@ test.describe('지식그래프 시각화 페이지', () => {
     // 그래프 캔버스는 렌더되지 않는다(크래시 없이 안전하게 폴백)
     await expect(page.getByTestId('instance-graph')).toHaveCount(0);
     // 그래프가 없으니 눌러도 효과가 없는 컨트롤은 읽기 제한처럼 숨긴다(WD-870). 온톨로지 선택기·다시 시도는 남는다.
-    await expectGraphControls(page, 0);
+    await expectGraphControls(page, 0, { slotKept: true });
     await expect(page.getByRole('combobox', { name: '온톨로지 선택' })).toBeVisible();
     await expect(page.getByRole('button', { name: '다시 시도' })).toBeVisible();
     // 지식 모델 탭은 판정 대상이 아니다 — 타입 필터가 그대로 보인다
@@ -1069,7 +1076,7 @@ test.describe('지식그래프 시각화 페이지', () => {
     await expect(page.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
     await expect(page.locator('[data-sonner-toast]')).toHaveCount(0);
     // 그래프가 없으니 눌러도 효과가 없는 컨트롤(이름 검색·타입 묶기·타입 필터와 그 접기 토글)은 숨긴다(디자인 검토 M-2).
-    await expectGraphControls(page, 0);
+    await expectGraphControls(page, 0, { slotKept: true });
     // 온톨로지 선택기는 제한에서 벗어나는 유일한 출구라 남는다.
     await expect(page.getByRole('combobox', { name: '온톨로지 선택' })).toBeVisible();
     // 403 제한은 재시도하지 않는다(전역 retry:1 예외) — 첫 재시도 지연(1s)을 넘겨 기다린 뒤 요청이 1회인지 본다.
@@ -1096,7 +1103,7 @@ test.describe('지식그래프 시각화 페이지', () => {
     await page.goto('/knowledge-graph/explore');
 
     await expect(page.getByTestId('graph-read-restricted')).toBeVisible();
-    await expectGraphControls(page, 0);
+    await expectGraphControls(page, 0, { slotKept: true });
 
     await page.getByRole('combobox', { name: '온톨로지 선택' }).click();
     await page.getByRole('option', { name: '건축물 대장' }).click();
@@ -1120,7 +1127,7 @@ test.describe('지식그래프 시각화 페이지', () => {
     await expect(page.getByText('그래프를 불러오지 못했습니다.')).toBeVisible();
     const retryButton = page.getByRole('button', { name: '다시 시도' });
     await expect(retryButton).toBeVisible();
-    await expectGraphControls(page, 0);
+    await expectGraphControls(page, 0, { slotKept: true });
 
     // 재시도 이전까지의 요청 수 기록(최초 요청 + 자동 재시도 1회 = 2회)
     const callsBeforeRetry = counter.calls;

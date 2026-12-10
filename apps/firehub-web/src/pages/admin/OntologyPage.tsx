@@ -445,15 +445,19 @@ export default function OntologyPage() {
   // 밀렸다(WD-1041 이 막던 시프트). 그래서 패널 자리는 같은 폭 빈 칸으로, 토글·검색·타입 묶기는 visibility:hidden(invisible)으로
   // 자리만 지킨다 — 보이지 않고 포커스·낭독 대상도 아니라 「눌러도 반응 없는 컨트롤」로 남지 않는다.
   // 목록 게이트 확정(오류·403·지식 모델 없음)은 그래프 자체가 없는 다른 상태라 자리를 남기지 않는다.
-  const keepEmptyGraphSlot = graphEmpty && !ontologyListSettled;
-  // 그래프 컨트롤(접기 토글·검색·타입 묶기)을 그릴 상태인가 — 숨김 사유가 없거나, 0건이라 자리만 지킬 때.
-  const showFilterChrome = !graphUnavailable || keepEmptyGraphSlot;
-  // 0건 자리 지킴일 때 컨트롤에 붙이는 클래스 — 보이지 않고 포커스·낭독 대상에서도 빠진다.
-  const emptySlotHidden = keepEmptyGraphSlot && 'invisible';
+  // (WD-1372) 조회 실패(5xx)·읽기 제한(403)도 같다 — 응답 전에 그려지던 패널·토글·검색·타입 묶기가 오류·403 응답에 지워지면
+  // 0건 응답과 똑같이 그래프 영역·제목이 밀린다. 그래서 세 경우 모두 자리를 지킨다(WD-870·WD-915 의 「눌려도 반응 없는 컨트롤 없음」
+  // 계약은 invisible·aria-hidden 으로 유지). 인스턴스 탭 한정 — 지식 모델 탭의 타입 필터는 그래프 응답과 무관해 계속 보여야 한다.
+  const keepGraphSlot =
+    tab === 'instance' && (graphEmpty || graphRestricted || isGraphError) && !ontologyListSettled;
+  // 그래프 컨트롤(접기 토글·검색·타입 묶기)을 그릴 상태인가 — 숨김 사유가 없거나, 0건·조회 실패·읽기 제한이라 자리만 지킬 때(WD-1354·WD-1372).
+  const showFilterChrome = !graphUnavailable || keepGraphSlot;
+  // 자리 지킴(0건·조회 실패·읽기 제한)일 때 컨트롤에 붙이는 클래스 — 보이지 않고 포커스·낭독 대상에서도 빠진다.
+  const slotHidden = keepGraphSlot && 'invisible';
   // 목록 응답을 기다리는 동안만 — 확정으로 숨길 상태가 아닐 때 자리만 잡는다(WD-1041).
   const reservingControlSpace = isOntologyListLoading && !graphUnavailable;
   // 인스턴스 탭 그래프 도구(검색·타입 묶기)를 그릴지 — 목록 게이트(WD-894)·숨김 사유는 graphUnavailable 주석 참고.
-  // 목록 로딩 중에는 숨는다(그래프 응답 대기 중에는 그려진다). 그래프 0건이면 그리되 자리만 지킨다(keepEmptyGraphSlot).
+  // 목록 로딩 중에는 숨는다(그래프 응답 대기 중에는 그려진다). 그래프 0건이면 그리되 자리만 지킨다(keepGraphSlot).
   const showGraphTools =
     tab === 'instance' && showFilterChrome && !isOntologyListLoading;
 
@@ -771,12 +775,12 @@ export default function OntologyPage() {
             그래프가 없는 상태(graphUnavailable 주석 참고)에서도 눌러도 소용없으니 숨긴다.
             로딩 구간(WD-1041)에는 숨기지 않고 자리만 잡으려고 비활성으로 그린다 — 응답과 함께 토글이
             새로 생기면 그 등장이 제목 h1 을 밀어 진입 레이아웃 시프트가 났다.
-            그래프 0건(WD-1354 리뷰 후속)에는 보이지 않게(invisible) 자리만 지킨다 — 0건 응답에 토글이 사라지면 제목이 밀린다. */}
+            그래프 0건(WD-1354)·조회 실패·읽기 제한(WD-1372)에는 보이지 않게(invisible) 자리만 지킨다 — 그 응답에 토글이 사라지면 제목이 밀린다. */}
         {!showEditor && showFilterChrome && (
           <Button
             variant="ghost"
             size="icon"
-            className={cn('hidden h-8 w-8 sm:inline-flex', emptySlotHidden)}
+            className={cn('hidden h-8 w-8 sm:inline-flex', slotHidden)}
             onClick={() => setFilterCollapsed((v) => !v)}
             aria-label={filterCollapsed ? '타입 필터 펼치기' : '타입 필터 접기'}
             aria-pressed={!filterCollapsed}
@@ -855,12 +859,12 @@ export default function OntologyPage() {
                   md~xl 은 192px(w-48)로 두고 2xl 부터 256px — 1280px(사이드바 펼침, 툴바 약 992px)에서
                   w-64 면 여유가 18px 뿐이라 글꼴 메트릭이 조금만 넓어도 오른쪽 묶음이 둘째 줄로 내려갔다.
                   64px 를 줄여 그 폭에서도 한 줄을 실제로 보장한다(WD-840). */}
-              <SearchInput placeholder="이름 검색" value={search} onChange={setSearch} inputRef={searchInputRef} className={cn('min-w-48 md:w-48 2xl:w-64', emptySlotHidden)} />
+              <SearchInput placeholder="이름 검색" value={search} onChange={setSearch} inputRef={searchInputRef} className={cn('min-w-48 md:w-48 2xl:w-64', slotHidden)} />
               {/* 타입 묶기 토글 — 타입별 compound 번들로 접어 밀집을 줄인다. */}
               <Button
                 variant={grouped ? 'secondary' : 'ghost'}
                 size="sm"
-                className={cn('gap-1.5', emptySlotHidden)}
+                className={cn('gap-1.5', slotHidden)}
                 onClick={() => setGrouped((v) => !v)}
                 aria-pressed={grouped}
               >
@@ -915,8 +919,8 @@ export default function OntologyPage() {
             onExpandedChange={setOutlineExpanded}
             railButtonRef={outlineRailButtonRef}
           />
-        ) : keepEmptyGraphSlot ? (
-          // 그래프 0건(WD-1354) — 패널은 숨기고 같은 폭의 빈 칸만 남겨, 응답 전 패널에서 넘어올 때 그래프 영역이 밀리지 않게 한다.
+        ) : keepGraphSlot ? (
+          // 그래프 0건(WD-1354)·조회 실패·읽기 제한(WD-1372) — 패널은 숨기고 같은 폭의 빈 칸만 남겨, 응답 전 패널에서 넘어올 때 그래프 영역이 밀리지 않게 한다.
           // 꾸밈 자리라 낭독·포커스 대상이 아니다.
           <div
             className={typeFilterPanelRootClass(filterCollapsed)}
