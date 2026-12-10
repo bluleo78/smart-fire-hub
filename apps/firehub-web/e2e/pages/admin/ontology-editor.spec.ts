@@ -99,8 +99,8 @@ test.describe('지식 모델 요소 편집기 — 모드 셸', () => {
   // WD-1355: 인스펙터는 선택의 지연 값(useDeferredValue)으로 그려진다. 인스펙터가 다 그려지기 전에 다음 클릭이 겹쳐도
   // 마지막 선택(C)만 남아야 한다. Playwright click() 은 클릭마다 실행 가능 여부를 기다려 사실상 순차가 되므로,
   // B·C 클릭을 페이지 안 한 작업에서 연달아 보내 B 의 인스펙터 렌더가 끝나기 전에 C 가 겹치게 한다.
-  // 지연 렌더가 없어도 최종 상태는 C 이므로 이 테스트는 지연 메커니즘의 증명이 아니라 「마지막 선택이 이긴다」 회귀 방지다 —
-  // 지연(대기) 자체는 아래 aria-current 즉시 표시 테스트가 확인한다.
+  // 클릭 직후(마이크로태스크만 흘린 때) 인스펙터가 아직 A 를 보이며 대기 중(aria-busy)인지도 함께 단언해, 지연 경로를 탄
+  // 채로 마지막 선택이 이기는지를 확인한다(지연 렌더가 없으면 중간 단언이 실패한다 — WD-1355 리뷰 후속).
   test('수정 모드에서 인스펙터가 그려지기 전에 타입 B·C 를 겹쳐 클릭하면 인스펙터가 C 의 이름을 보인다 (WD-1355)', async ({
     authenticatedPage: page,
   }) => {
@@ -112,15 +112,71 @@ test.describe('지식 모델 요소 편집기 — 모드 셸', () => {
     await expect(page.getByLabel('타입 이름')).toHaveValue('Incident');
 
     // 한 작업 안에서 B(Building)·C(Cause)를 연달아 클릭한다 — 그 사이에 지연 렌더가 끼어들 틈이 없다.
-    await page.evaluate(() => {
+    const midway = await page.evaluate(async () => {
       document.querySelector<HTMLElement>('[data-testid="outline-entity-2"]')?.click();
       document.querySelector<HTMLElement>('[data-testid="outline-entity-3"]')?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      const inspector = document.querySelector('[data-testid="model-inspector-content"]');
+      return {
+        inspectorBusy: inspector?.getAttribute('aria-busy') ?? null,
+        inspectorName: inspector?.querySelector<HTMLInputElement>('input[id^="entity-type-"]')?.value ?? null,
+      };
     });
+    // 중간 상태: 선택은 이미 C 로 갔지만 인스펙터는 아직 A(Incident)를 보이며 대기 중이다.
+    expect(midway).toEqual({ inspectorBusy: 'true', inspectorName: 'Incident' });
 
     await expect(page.getByLabel('타입 이름')).toHaveValue('Cause');
     await expect(page.getByTestId('outline-entity-3')).toHaveAttribute('aria-current', 'true');
     await expect(page.getByTestId('outline-entity-2')).not.toHaveAttribute('aria-current', 'true');
     await expect(page.getByTestId('model-inspector-content')).not.toHaveAttribute('aria-busy', 'true');
+  });
+
+  // WD-1355 리뷰 후속: 대기 중 inert 가 인스펙터 안 초점을 body 로 떨어뜨린다. 인스펙터 안에서 선택이 바뀌는 경로
+  // (새 타입 폼에서 Enter 로 만들기 → 새 타입 선택)라면 따라잡은 뒤 새 인스펙터의 첫 입력으로 초점이 옮겨 가야 한다.
+  test('수정 모드에서 새 타입 폼을 Enter 로 만들면 초점이 새 타입 인스펙터의 이름 칸으로 옮겨 간다 (WD-1355)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await openEditMode(page);
+    await page.getByRole('button', { name: '타입 추가' }).click();
+    await expect(page.getByTestId('entity-inspector-create')).toBeVisible();
+    await mockApi(
+      page,
+      'POST',
+      '/api/v1/ontology/1/entity-types',
+      createEntityTypeMutation({ id: 7, type: 'Sensor', description: '', naming: '', resolution: 'embedding', properties: [] }),
+    );
+
+    const nameInput = page.getByLabel('타입 이름');
+    await nameInput.fill('Sensor');
+    await nameInput.press('Enter');
+
+    await expect(page.getByTestId('entity-inspector')).toBeVisible();
+    await expect(nameInput).toHaveValue('Sensor');
+    await expect(page.getByTestId('model-inspector-content')).not.toHaveAttribute('aria-busy', 'true');
+    // 초점이 body 에 남지 않고 새 타입 인스펙터의 이름 칸에 있다.
+    await expect(nameInput).toBeFocused();
+  });
+
+  // WD-1355 리뷰 후속: 사용자가 아웃라인 항목을 눌러 초점을 옮긴 경우에는 따라잡은 뒤에도 초점을 빼앗지 않는다.
+  test('수정 모드에서 아웃라인 항목을 눌러 타입을 바꾸면 초점은 누른 항목에 남는다 (WD-1355)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await openEditMode(page);
+
+    await page.getByTestId('outline-entity-1').click();
+    const nameInput = page.getByLabel('타입 이름');
+    await expect(nameInput).toHaveValue('Incident');
+    await nameInput.focus();
+
+    await page.getByTestId('outline-entity-2').click();
+    await expect(nameInput).toHaveValue('Building');
+    await expect(page.getByTestId('model-inspector-content')).not.toHaveAttribute('aria-busy', 'true');
+    await expect(page.getByTestId('outline-entity-2')).toBeFocused();
   });
 
   // WD-1355: 클릭한 행의 선택 표시(aria-current)는 인스펙터를 기다리지 않고 클릭 직후 첫 커밋에 나와야 한다.
