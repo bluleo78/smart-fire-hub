@@ -192,6 +192,82 @@ class DatasetSecurityServiceTest extends IntegrationTestBase {
         .isEqualTo("ALLOWLIST_LAST_ENTRY");
   }
 
+  /** 기본 사용자(USER 역할 = 내부 자격)를 만들어 허용 목록에 넣을 "자격 미달(기밀 데이터셋 기준)" 대상으로 쓴다. */
+  private long insufficientUser() {
+    long uid = fx.createUser("dss_low");
+    users.add(uid);
+    return uid;
+  }
+
+  private long grantIdOfUser(long ds, long userId) {
+    return service.listGrants(ds).stream()
+        .filter(g -> "USER".equals(g.type()) && g.subjectId() == userId)
+        .findFirst()
+        .orElseThrow()
+        .id();
+  }
+
+  /** WD-1408 — 자격 충분한 마지막 항목(본인)을 지우면 남는 항목이 자격 미달뿐이라 거부된다. 목록은 그대로. */
+  @Test
+  void removeGrant_lastSufficientEntry_isRejected() {
+    var caller = userWithLevel("기밀");
+    long ds = dataset("기밀");
+    long low = insufficientUser();
+    fx.grantUser(ds, caller.userId());
+    fx.grantUser(ds, low);
+    long callerGrant = grantIdOfUser(ds, caller.userId());
+    assertThatThrownBy(() -> service.removeGrant(ds, callerGrant, caller.userId()))
+        .isInstanceOf(CodedApiException.class)
+        .extracting(this::codeOf)
+        .isEqualTo("ALLOWLIST_LAST_SUFFICIENT_ENTRY");
+    assertThat(service.listGrants(ds)).hasSize(2);
+  }
+
+  /** WD-1408 — 자격 미달 항목은 지워도 충분한 항목 수가 그대로라 허용된다. */
+  @Test
+  void removeGrant_insufficientEntry_isAllowed() {
+    var caller = userWithLevel("기밀");
+    long ds = dataset("기밀");
+    long low = insufficientUser();
+    fx.grantUser(ds, caller.userId());
+    fx.grantUser(ds, low);
+    service.removeGrant(ds, grantIdOfUser(ds, low), caller.userId());
+    var left = service.listGrants(ds);
+    assertThat(left).hasSize(1);
+    assertThat(left.get(0).subjectId()).isEqualTo(caller.userId());
+  }
+
+  /** WD-1408 — 이미 충분한 항목이 없는(고아) 데이터셋에서도 미달 항목은 정리할 수 있고, 마지막 하나는 기존 규칙으로 막힌다. */
+  @Test
+  void removeGrant_whenAlreadyNoSufficient_allowsRemovingInsufficient() {
+    var caller = userWithLevel("기밀");
+    long ds = dataset("기밀");
+    long low1 = insufficientUser();
+    long low2 = insufficientUser();
+    fx.grantUser(ds, low1);
+    fx.grantUser(ds, low2);
+    service.removeGrant(ds, grantIdOfUser(ds, low1), caller.userId());
+    long lastGrant = grantIdOfUser(ds, low2);
+    assertThatThrownBy(() -> service.removeGrant(ds, lastGrant, caller.userId()))
+        .extracting(this::codeOf)
+        .isEqualTo("ALLOWLIST_LAST_ENTRY");
+    assertThat(service.listGrants(ds)).hasSize(1);
+  }
+
+  /** WD-1408 — 자격 충분한 항목이 둘이면 하나를 지워도 다른 하나가 남으므로 허용된다(역할 항목 포함 판정 확인은 사용자 둘로 충분). */
+  @Test
+  void removeGrant_oneOfTwoSufficientEntries_isAllowed() {
+    var caller = userWithLevel("기밀");
+    long ds = dataset("기밀");
+    long other = userWithLevel("기밀").userId();
+    fx.grantUser(ds, caller.userId());
+    fx.grantUser(ds, other);
+    service.removeGrant(ds, grantIdOfUser(ds, caller.userId()), caller.userId());
+    var left = service.listGrants(ds);
+    assertThat(left).hasSize(1);
+    assertThat(left.get(0).subjectId()).isEqualTo(other);
+  }
+
   /**
    * 코드리뷰 CR4 — 항목 2개에서 두 요청이 동시에 서로 다른 항목을 지워도 목록이 비면 안 된다. 결정적으로 재현한다: 첫 요청(tx1)이 제거를 끝내고 커밋 전에 멈춘
    * 사이 두 번째 요청(tx2)을 시작해, tx2 가 데이터셋 행 잠금에서 <b>대기</b>하는지 pg_stat_activity 로 확인한 뒤 tx1 을 커밋한다. 잠금이
@@ -201,8 +277,9 @@ class DatasetSecurityServiceTest extends IntegrationTestBase {
   void concurrentRemovalOfLastTwoGrants_keepsOneEntry() throws Exception {
     var caller = userWithLevel("기밀");
     long ds = dataset("기밀");
-    long other = fx.createUser("dss_other");
-    users.add(other);
+    // WD-1408: 남는 항목이 자격 미달이면 새 규칙(ALLOWLIST_LAST_SUFFICIENT_ENTRY)이 먼저 걸리므로, 둘째 항목도 기밀 자격으로 맞춰
+    // 이 테스트의 의도(동시 제거 직렬화 → ALLOWLIST_LAST_ENTRY)를 보존한다.
+    long other = userWithLevel("기밀").userId();
     fx.grantUser(ds, caller.userId());
     fx.grantUser(ds, other);
     List<Long> grantIds = service.listGrants(ds).stream().map(g -> g.id()).toList();

@@ -1,5 +1,6 @@
 package com.smartfirehub.securitylevel;
 
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -83,6 +84,40 @@ class DatasetSecurityControllerTest extends IntegrationTestBase {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(body()))
         .andExpect(status().isNoContent());
+  }
+
+  /**
+   * WD-1408 — 자격 충분한 마지막 허용 목록 항목(호출자 역할, 기밀) 삭제는 HTTP 409 와 {@code
+   * ALLOWLIST_LAST_SUFFICIENT_ENTRY} 코드로 거부된다. 남는 항목(creator, 내부 자격)은 기밀 데이터셋 기준 자격 미달이다.
+   */
+  @Test
+  void removeGrant_lastSufficientEntry_returns409WithCode() throws Exception {
+    long secretDs = fx.createDatasetRow("dsc_x_" + System.nanoTime(), fx.levelId("기밀"), creator);
+    try {
+      roleId =
+          fx.createRole(
+              "dsc_r_" + System.nanoTime(), fx.levelId("기밀"), "dataset:read", "dataset:grant");
+      fx.assignRole(uid, roleId);
+      fx.grantRole(secretDs, roleId);
+      fx.grantUser(secretDs, creator); // creator 는 USER(내부) 역할만 가진다 → 자격 미달
+      String roleGrantId =
+          String.valueOf(
+              inTenantFixture(
+                  () ->
+                      dsl.fetchValue(
+                          "select id from dataset_access_grant where dataset_id = ? and role_id = ?",
+                          secretDs,
+                          roleId)));
+      mockMvc
+          .perform(
+              delete("/api/v1/datasets/" + secretDs + "/access-grants/" + roleGrantId)
+                  .header("Authorization", token()))
+          .andExpect(status().isConflict())
+          .andExpect(jsonPath("$.code").value("ALLOWLIST_LAST_SUFFICIENT_ENTRY"));
+    } finally {
+      TenantContext.set(DEFAULT_TEST_TENANT_ID);
+      fx.deleteDatasetRow(secretDs);
+    }
   }
 
   /** 후보 조회는 dataset:grant 가 필요하다(dataset:read·classify 만으로는 불가). */

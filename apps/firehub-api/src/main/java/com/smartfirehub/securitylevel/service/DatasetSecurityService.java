@@ -401,6 +401,13 @@ public class DatasetSecurityService {
     return rows.stream().map(g -> toResponse(g, ctx)).toList();
   }
 
+  /** 허용 항목 대상의 열람 자격이 충분한가 — {@link #toResponse} 와 같은 사용자/역할 분기(WD-1408). */
+  private static boolean grantSufficient(
+      DatasetAccessGrantRepository.GrantRow g, SubjectClearanceContext ctx) {
+    SubjectClearance c = g.userId() != null ? ctx.forUser(g.userId()) : ctx.forRole(g.roleId());
+    return ctx.sufficient(c);
+  }
+
   /** 항목 1개 응답 — 추가 응답도 목록과 같은 필드를 갖게 한다(WD-292). */
   private AccessGrantResponse toResponse(DatasetAccessGrantRepository.GrantRow g) {
     return toResponse(g, subjectClearanceContext(g.datasetId(), List.of(g)));
@@ -554,6 +561,14 @@ public class DatasetSecurityService {
   /**
    * 마지막 항목은 허용 목록 필요 등급에서 제거 불가(스펙 §2.4) — 아무도 못 보는 고아 방지.
    *
+   * <p>WD-1408 — 항목 수만 보면 "열람 자격이 충분한 항목이 0개"가 되는 삭제를 못 막는다. 남는 항목이 모두 자격 미달(대상 rank &lt; 데이터셋 등급
+   * rank)이면 {@code DatasetAccessInterceptor} 가 모든 {@code /datasets/{id}/**} 앞에서 VIEW 를 강제하므로 관리자 포함
+   * 누구도 그 데이터셋을 보거나 허용 목록·등급을 고칠 수 없다(고아). 그래서 지우려는 항목이 자격 충분이고 남는 항목 중 자격 충분한 것이 없으면 {@code
+   * ALLOWLIST_LAST_SUFFICIENT_ENTRY} 로 거부한다. 지우려는 항목 자신이 자격 미달이면 충분 항목 수가 줄지 않으므로(이미 고아인 데이터셋의 미달
+   * 항목 정리 포함) 막지 않는다. 판정은 허용 목록 조회({@link #listGrants})의 "효과 판단"({@code
+   * SubjectClearanceContext#sufficient})과 같은 기준이다. 관리 작업과 열람 자격의 분리·등급 변경 경로의 같은 종류 고아 방지는 분류가 정한
+   * 범위 밖이다.
+   *
    * <p>코드리뷰 CR4 — "개수 확인 → 삭제"는 READ COMMITTED 에서 경합한다: 항목이 2개일 때 두 요청이 동시에 서로 다른 항목을 지우면 둘 다 상대의
    * (미커밋) 삭제를 못 보고 개수 2 를 읽어 통과해 목록이 비었다. 그래서 먼저 데이터셋 행을 {@code FOR UPDATE} 로 잠가 같은 데이터셋의 제거를 직렬화한다
    * — 뒤 요청은 앞 요청 커밋 후에 개수를 읽어 거부된다. 등급 변경({@link #changeLevel})도 같은 행을 UPDATE 하므로 이 잠금과 직렬화된다(등급을
@@ -576,6 +591,20 @@ public class DatasetSecurityService {
     if (allowlistLevel && grantRepository.countByDataset(datasetId) <= 1) {
       throw new CodedApiException(
           HttpStatus.CONFLICT, "ALLOWLIST_LAST_ENTRY", "마지막 허용 목록 항목은 제거할 수 없습니다.");
+    }
+    if (allowlistLevel) {
+      // WD-1408: 위 FOR UPDATE 잠금 뒤에 읽으므로 동시 제거와 직렬화된 최신 목록으로 판단한다.
+      var rows = grantRepository.findByDataset(datasetId);
+      var ctx = subjectClearanceContext(datasetId, rows);
+      boolean removingSufficient = grantSufficient(grant, ctx);
+      boolean otherSufficient =
+          rows.stream().filter(r -> r.id() != grantId).anyMatch(r -> grantSufficient(r, ctx));
+      if (removingSufficient && !otherSufficient) {
+        throw new CodedApiException(
+            HttpStatus.CONFLICT,
+            "ALLOWLIST_LAST_SUFFICIENT_ENTRY",
+            "열람 자격이 충분한 마지막 허용 목록 항목은 제거할 수 없습니다. 먼저 자격이 충분한 다른 대상을 추가해 주세요.");
+      }
     }
     grantRepository.delete(grantId);
     audit.record(
