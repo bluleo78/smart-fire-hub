@@ -515,7 +515,8 @@ public class AuthService {
       return;
     }
     // 조회·테넌트 심기·기록 전체를 저장점 안에서 한다 — PG 문이 실패(타임아웃·RLS·연결 끊김)하면 바깥 로그인 트랜잭션이 통째로 abort 되어
-    // 429 대신 커밋 실패(500)가 되므로, 실패 시 저장점까지 되돌려 이어서 커밋할 수 있게 한다.
+    // 429 대신 커밋 실패(500)가 되므로, 실패 시 저장점까지 되돌려 이어서 커밋할 수 있게 한다(PG 한정 — Tibero 는 테넌트 컨텍스트가
+    // 세션 범위라 롤백으로 안 돌아가므로 writeAccountAudit 실패 경로가 컨텍스트를 따로 비운다).
     TransactionTemplate savepoint = new TransactionTemplate(transactionManager);
     savepoint.setPropagationBehavior(TransactionDefinition.PROPAGATION_NESTED);
     try {
@@ -590,8 +591,6 @@ public class AuthService {
       LoginFailure reason,
       Optional<Long> tenant,
       Map<String, Object> extra) {
-    // 테넌트가 없어도 같은 문장 한 번을 보낸다(비움) — 계정 유무에 따른 DB 왕복 수 차이를 없앤다(WD-1319).
-    currentTransactionTenant.applyOrClear(tenant);
     Map<String, Object> metadata = new LinkedHashMap<>();
     metadata.put("reason", reason.name());
     metadata.putAll(extra);
@@ -601,12 +600,13 @@ public class AuthService {
         "LOGIN",
         "로그인 실패 — " + reason.label,
         "FAILURE",
-        metadata);
+        metadata,
+        tenant);
   }
 
   /**
-   * 로그인 연속 실패로 계정이 잠기는 순간을 남긴다. 계정이 있을 때만 — 없는 아이디의 잠금은 그 아이디의 실패 행들로 충분하다. 바로 앞의 {@link
-   * #auditLoginFailure} 가 심은 테넌트를 따른다.
+   * 로그인 연속 실패로 계정이 잠기는 순간을 남긴다. 계정이 있을 때만 — 없는 아이디의 잠금은 그 아이디의 실패 행들로 충분하다. 테넌트는 앞 실패 감사가 실패해 비워졌을
+   * 수 있으므로 같은 규칙({@link #soleTenant})으로 다시 심는다.
    */
   private void auditAccountLocked(UserResponse user) {
     writeAccountAudit(
@@ -615,7 +615,8 @@ public class AuthService {
         "ACCOUNT_LOCKED",
         "로그인 " + LoginAttemptService.MAX_ATTEMPTS + "회 연속 실패로 계정 잠금",
         "SUCCESS",
-        null);
+        null,
+        soleTenant(user));
   }
 
   /**
@@ -641,29 +642,50 @@ public class AuthService {
       String actionType,
       String description,
       String result,
-      Object metadata) {
+      Object metadata,
+      Optional<Long> tenant) {
     String[] requestInfo = extractRequestInfo();
     TransactionTemplate savepoint = new TransactionTemplate(transactionManager);
     savepoint.setPropagationBehavior(TransactionDefinition.PROPAGATION_NESTED);
     try {
       savepoint.executeWithoutResult(
-          s ->
-              auditLogService.log(
-                  user != null ? user.id() : null,
-                  username,
-                  actionType,
-                  "auth",
-                  null,
-                  description,
-                  requestInfo[0],
-                  requestInfo[1],
-                  result,
-                  null,
-                  metadata));
+          s -> {
+            // 테넌트 심기(DB 문)도 저장점 안에서 한다 — 밖에서 일시 오류가 나면 바깥 로그인 트랜잭션이 깨져 401 이 500 이 된다.
+            // 테넌트가 비어도 같은 문장 한 번을 보낸다(비움) — 계정 유무에 따른 DB 왕복 수 차이를 없앤다(WD-1319).
+            currentTransactionTenant.applyOrClear(tenant);
+            auditLogService.log(
+                user != null ? user.id() : null,
+                username,
+                actionType,
+                "auth",
+                null,
+                description,
+                requestInfo[0],
+                requestInfo[1],
+                result,
+                null,
+                metadata);
+          });
       return true;
     } catch (RuntimeException e) {
       log.warn("{} 감사 기록 실패 — 로그인 응답은 그대로 둔다: {}", actionType, username, e);
+      clearTenantAfterFailure();
       return false;
+    }
+  }
+
+  /**
+   * 감사 실패 뒤 심어 둔 테넌트 컨텍스트를 비운다. PG 의 {@code set_config(..., true)} 는 저장점 롤백으로 되돌아가지만 Tibero 는 테넌트
+   * 컨텍스트가 세션 범위라 롤백해도 남아, 이어지는 로그인 문장이 엉뚱한 테넌트로 실행될 수 있다. 비우기도 DB 문이므로 별도 저장점에서 하고 실패는 삼킨다(감사는 판정이
+   * 아니라 기록).
+   */
+  private void clearTenantAfterFailure() {
+    TransactionTemplate savepoint = new TransactionTemplate(transactionManager);
+    savepoint.setPropagationBehavior(TransactionDefinition.PROPAGATION_NESTED);
+    try {
+      savepoint.executeWithoutResult(s -> currentTransactionTenant.applyOrClear(Optional.empty()));
+    } catch (RuntimeException e) {
+      log.warn("감사 실패 뒤 테넌트 컨텍스트 비우기 실패 — 무시한다", e);
     }
   }
 

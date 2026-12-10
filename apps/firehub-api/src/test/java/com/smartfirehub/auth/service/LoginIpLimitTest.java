@@ -309,6 +309,29 @@ class LoginIpLimitTest extends IntegrationTestBase {
   }
 
   @Test
+  @DisplayName("비밀번호 틀림 감사의 테넌트 심기·비우기가 일시 오류로 실패해도 응답은 500 이 아니라 401 이다")
+  void tenantLogin_badPassword_tenantApplyThrows_still401() throws Exception {
+    String user = createUser(false);
+    String ip = newIpv4();
+
+    doThrow(new IllegalStateException("테넌트 심기 일시 오류 재현"))
+        .when(tenantSession)
+        .applyToCurrentTransaction(anyLong());
+    doThrow(new IllegalStateException("테넌트 비우기 일시 오류 재현"))
+        .when(tenantSession)
+        .clearCurrentTransaction();
+    try {
+      // 계정 있음(테넌트 심기) · 없는 아이디(비우기) 두 경로 모두.
+      assertThat(status(TENANT_LOGIN, user, "wrong", ip)).isEqualTo(401);
+      assertThat(status(TENANT_LOGIN, prefix + "-ghost", "wrong", ip)).isEqualTo(401);
+    } finally {
+      reset(tenantSession);
+    }
+    // 감사는 기록이라 실패해도 로그인이 정상 동작한다.
+    assertThat(status(TENANT_LOGIN, user, PASSWORD, ip)).isEqualTo(200);
+  }
+
+  @Test
   @DisplayName("거부 감사 조회에서 실제 PG 문이 실패해도 저장점만 되돌아가 429 가 나가고, 다음 거부는 다시 남긴다")
   void tenantLogin_ipLimited_realSqlFailure_still429() throws Exception {
     String user = createUser(false);
