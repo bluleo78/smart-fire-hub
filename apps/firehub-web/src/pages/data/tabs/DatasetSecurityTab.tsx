@@ -112,6 +112,12 @@ export function DatasetSecurityTab({ dataset }: { dataset: DatasetDetailResponse
   }
   const chips = policyChips(level);
   const isLast = grants.length <= 1;
+  // WD-1408: 항목 수만 보면 「열람 자격이 충분한 항목이 0개」가 되는 삭제를 못 막는다. 자격 미달 항목만 남으면
+  // 데이터셋 접근 검사가 모든 요청을 막아 관리자까지 허용 목록·등급을 고칠 수 없는 고아가 되므로(서버가 409 로 거부),
+  // 자격이 충분한 항목이 정확히 하나뿐이면 그 항목의 제거를 미리 막는다. 서버와 같은 기준 — sufficientClearance 가
+  // false 인 것만 미달이고, 값이 없는 이전 응답은 충분으로 본다(판단하지 않으면 막지도 않는다).
+  const sufficientGrants = grants.filter((g) => g.sufficientClearance !== false);
+  const lastSufficientId = sufficientGrants.length === 1 ? sufficientGrants[0].id : null;
 
   return (
     <div className="space-y-4">
@@ -161,7 +167,11 @@ export function DatasetSecurityTab({ dataset }: { dataset: DatasetDetailResponse
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {grants.map((g) => (
+                {grants.map((g) => {
+                  // 이 항목이 자격 충분한 마지막 항목인가 — 자격 미달 항목은 지워도 충분 항목 수가 줄지 않아 막지 않는다.
+                  const isLastSufficient = g.id === lastSufficientId;
+                  const removeBlocked = isLast || isLastSufficient;
+                  return (
                   <TableRow key={g.id}>
                     <TableCell>{g.type === 'ROLE' ? '역할' : '사용자'}</TableCell>
                     <TableCell>
@@ -184,8 +194,14 @@ export function DatasetSecurityTab({ dataset }: { dataset: DatasetDetailResponse
                           variant="ghost"
                           size="icon-sm"
                           aria-label={`${g.subjectName} 제거`}
-                          title={isLast ? '마지막 항목은 제거할 수 없습니다' : undefined}
-                          disabled={isLast || remove.isPending}
+                          title={
+                            isLast
+                              ? '마지막 항목은 제거할 수 없습니다'
+                              : isLastSufficient
+                                ? '자격이 충분한 마지막 항목은 제거할 수 없습니다'
+                                : undefined
+                          }
+                          disabled={removeBlocked || remove.isPending}
                           // 본인 사용자·본인 역할 항목은 확인을 받는다 — 제거하는 순간 본인이 잠길 수 있다.
                           onClick={() => (isOwnEntry(g) ? setSelfRemoval(g) : remove.mutate(g.id))}
                         >
@@ -194,10 +210,16 @@ export function DatasetSecurityTab({ dataset }: { dataset: DatasetDetailResponse
                       )}
                     </TableCell>
                   </TableRow>
-                ))}
+                  );
+                })}
               </TableBody>
             </Table>
-            <p className="mt-2 text-xs text-muted-foreground">마지막 항목은 제거할 수 없습니다.</p>
+            {/* 항목이 하나면 기존 문구, 자격 충분 항목이 하나뿐이면 그 사정(WD-1408)을 안내한다. */}
+            <p className="mt-2 text-xs text-muted-foreground">
+              {!isLast && lastSufficientId !== null
+                ? '열람 자격이 충분한 마지막 항목은 제거할 수 없습니다. 먼저 자격이 충분한 대상을 추가하세요.'
+                : '마지막 항목은 제거할 수 없습니다.'}
+            </p>
           </CardContent>
         </Card>
       ) : (

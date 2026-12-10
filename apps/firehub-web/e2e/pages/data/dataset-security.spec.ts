@@ -207,6 +207,60 @@ test.describe('데이터셋 상세 — 보안', () => {
     await del.waitForRequest();
   });
 
+  /**
+   * WD-1408 — 서버는 「자격이 충분한 마지막 항목」을 지우면 409(ALLOWLIST_LAST_SUFFICIENT_ENTRY)로 거부한다(자격 충분 항목이 0개면
+   * 관리자까지 접근 불능). 웹은 요청을 보내기 전에 그 항목의 제거 버튼을 비활성화하고 이유를 안내한다. 자격 미달 항목은 계속 지울 수 있다.
+   */
+  test('자격이 충분한 마지막 항목은 제거 버튼이 비활성이고 이유를 안내한다 (WD-1408)', async ({ authenticatedPage: page }) => {
+    await setupAdminAuth(page);
+    await setup(page, '기밀');
+    const me = (await import('../../factories/auth.factory')).createAdminUserDetail();
+    await mockApi(page, 'GET', '/api/v1/datasets/1/access-grants', [
+      { id: 21, type: 'USER', subjectId: me.id, subjectName: me.name, grantedByName: me.name, grantedAt: '2026-10-07T10:00:00',
+        subjectClearance: { levelId: 4, levelName: '기밀', rank: 4 }, sufficientClearance: true },
+      { id: 22, type: 'ROLE', subjectId: 3, subjectName: 'USER', grantedByName: me.name, grantedAt: '2026-10-07T10:01:00',
+        subjectClearance: { levelId: 2, levelName: '내부', rank: 2 }, sufficientClearance: false },
+    ]);
+    await page.goto('/data/datasets/1?tab=security');
+    const mine = page.getByRole('button', { name: `${me.name} 제거` });
+    await expect(mine).toBeDisabled();
+    await expect(mine).toHaveAttribute('title', '자격이 충분한 마지막 항목은 제거할 수 없습니다');
+    // 자격 미달 항목은 지워도 충분 항목 수가 줄지 않으므로 활성
+    await expect(page.getByRole('button', { name: 'USER 제거' })).toBeEnabled();
+    await expect(
+      page.getByText('열람 자격이 충분한 마지막 항목은 제거할 수 없습니다. 먼저 자격이 충분한 대상을 추가하세요.'),
+    ).toBeVisible();
+  });
+
+  test('자격이 충분한 항목이 둘 이상이면 모두 제거할 수 있다 (WD-1408)', async ({ authenticatedPage: page }) => {
+    await setupAdminAuth(page);
+    await setup(page, '기밀');
+    await mockApi(page, 'GET', '/api/v1/datasets/1/access-grants', [
+      { id: 31, type: 'ROLE', subjectId: 5, subjectName: '인사팀', grantedByName: '관리자', grantedAt: '2026-10-07T10:00:00',
+        subjectClearance: { levelId: 4, levelName: '기밀', rank: 4 }, sufficientClearance: true },
+      { id: 32, type: 'USER', subjectId: 99, subjectName: '김OO', grantedByName: '관리자', grantedAt: '2026-10-07T10:01:00',
+        subjectClearance: { levelId: 4, levelName: '기밀', rank: 4 }, sufficientClearance: true },
+    ]);
+    await page.goto('/data/datasets/1?tab=security');
+    await expect(page.getByRole('button', { name: '인사팀 제거' })).toBeEnabled();
+    await expect(page.getByRole('button', { name: '김OO 제거' })).toBeEnabled();
+    await expect(page.getByText('열람 자격이 충분한 마지막 항목은 제거할 수 없습니다', { exact: false })).toHaveCount(0);
+  });
+
+  test('항목이 하나뿐이면 기존 「마지막 항목」 문구를 그대로 쓴다 (WD-1408)', async ({ authenticatedPage: page }) => {
+    await setupAdminAuth(page);
+    await setup(page, '기밀');
+    await mockApi(page, 'GET', '/api/v1/datasets/1/access-grants', [
+      { id: 41, type: 'ROLE', subjectId: 5, subjectName: '인사팀', grantedByName: '관리자', grantedAt: '2026-10-07T10:00:00',
+        subjectClearance: { levelId: 4, levelName: '기밀', rank: 4 }, sufficientClearance: true },
+    ]);
+    await page.goto('/data/datasets/1?tab=security');
+    const only = page.getByRole('button', { name: '인사팀 제거' });
+    await expect(only).toBeDisabled();
+    await expect(only).toHaveAttribute('title', '마지막 항목은 제거할 수 없습니다');
+    await expect(page.getByText('마지막 항목은 제거할 수 없습니다.', { exact: true })).toBeVisible();
+  });
+
   test('본인 제거 후 데이터셋이 숨겨지면(404) 목록으로 이동하고 안내한다', async ({ authenticatedPage: page }) => {
     await setupAdminAuth(page);
     await setup(page, '기밀');
