@@ -1,14 +1,38 @@
 import type { Page } from '@playwright/test';
 
+import type { GraphData } from '../../../src/types/ontology';
 import { createOntologyGraph } from '../../factories/ontology.factory';
 import { mockOntologyGraph, setupAdminAuth, setupOntologyMocks } from '../../fixtures/admin.fixture';
 import { expect, test } from '../../fixtures/auth.fixture';
+import { holdApi } from '../../fixtures/hold-api';
 
 /** 그래프 응답을 모킹하고 그래프 탐색 화면을 연다 — 노드 수 대기 단언은 각 테스트가 맞게 둔다. */
 async function openExplore(page: Page, graph: Parameters<typeof mockOntologyGraph>[1]) {
   await setupOntologyMocks(page);
   await mockOntologyGraph(page, graph);
   await page.goto('/knowledge-graph/explore');
+}
+
+/**
+ * (WD-1354 리뷰 후속) 그래프 응답을 붙잡아 두고 화면을 연다 — 응답 전 레이아웃을 재고 나서 release() 로 응답을 보낸다.
+ * 공용 holdApi 를 쓴다. 나중에 건 라우트가 먼저 잡으므로 setupOntologyMocks 의 기본 그래프 응답보다 이 라우트가 이긴다.
+ * 기본 선택 온톨로지(첫 활성)는 id 1 이다.
+ */
+async function openExploreHeld(page: Page, graph: GraphData) {
+  await setupOntologyMocks(page);
+  const { release } = await holdApi(page, 'GET', '/api/v1/ontology/1/graph', 200, graph);
+  await page.goto('/knowledge-graph/explore');
+  return release;
+}
+
+/** 그래프 영역(캔버스 + 인스펙터 칸)의 위치·크기와 제목 위치 — 응답 전·후 레이아웃 비교에 쓴다(옆·위 밀림 모두). */
+async function layoutBoxes(page: Page) {
+  const panel = await page.getByTestId('instance-graph-panel').boundingBox();
+  const heading = await page.getByRole('heading', { level: 1 }).first().boundingBox();
+  // 상자를 못 얻으면 두 번 다 undefined 끼리 같아 공허하게 통과하므로 먼저 막는다.
+  expect(panel).not.toBeNull();
+  expect(heading).not.toBeNull();
+  return { panel, headingX: heading!.x, headingY: heading!.y };
 }
 
 /**
@@ -24,10 +48,14 @@ test.describe('그래프 탐색 0건 컨트롤 숨김 (WD-1354)', () => {
     await openExplore(page, { nodes: [], edges: [] });
 
     await expect(page.getByTestId('instance-graph')).toHaveAttribute('data-node-count', '0', { timeout: 20_000 });
-    await expect(page.getByPlaceholder('이름 검색')).toHaveCount(0);
+    // 이름 검색·타입 묶기·접기 토글은 보이지 않게 자리만 지킨다(리뷰 후속 — 지우면 툴바·제목이 밀린다).
+    // visibility:hidden 이라 접근성 트리에서도 빠진다 — 역할로 찾으면 없어야 한다.
+    await expect(page.getByPlaceholder('이름 검색')).toBeHidden();
     await expect(page.getByRole('button', { name: '타입 묶기' })).toHaveCount(0);
     await expect(page.getByTestId('type-filter-panel')).toHaveCount(0);
     await expect(page.getByRole('button', { name: /타입 필터 (접기|펼치기)/ })).toHaveCount(0);
+    // 패널 자리는 같은 폭의 빈 칸으로 남는다(낭독 대상 아님).
+    await expect(page.getByTestId('type-filter-panel-empty-slot')).toHaveAttribute('aria-hidden', 'true');
     // 컨트롤 대신 빈 상태 안내가 본문에 보인다(문구 대신 testid 로 단언).
     await expect(page.getByTestId('instance-graph-empty')).toBeVisible();
     // 온톨로지 선택기는 다른 온톨로지로 가는 출구라 유지한다.
@@ -42,6 +70,40 @@ test.describe('그래프 탐색 0건 컨트롤 숨김 (WD-1354)', () => {
     await expect(page.getByRole('button', { name: '타입 묶기' })).toBeVisible();
     await expect(page.getByTestId('type-filter-panel')).toBeVisible();
     await expect(page.getByRole('button', { name: /타입 필터 (접기|펼치기)/ })).toBeVisible();
+  });
+
+  test('그래프 응답 전·후 레이아웃이 같다 — 0건 응답이 와도 그래프 영역이 밀리지 않는다', async ({
+    authenticatedPage: page,
+  }) => {
+    const release = await openExploreHeld(page, { nodes: [], edges: [] });
+
+    // 응답 전: 그래프 로딩 스켈레톤 옆에 타입 필터 패널·토글·이름 검색이 그려져 있다.
+    await expect(page.getByTestId('graph-loading')).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByTestId('type-filter-panel')).toBeVisible();
+    await expect(page.getByPlaceholder('이름 검색')).toBeVisible();
+    const before = await layoutBoxes(page);
+
+    release();
+    await expect(page.getByTestId('instance-graph-empty')).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByTestId('type-filter-panel')).toHaveCount(0);
+    const after = await layoutBoxes(page);
+
+    expect(after).toEqual(before);
+  });
+
+  test('그래프 응답 전·후 레이아웃이 같다 — 노드가 있는 응답에서도 그래프 영역이 밀리지 않는다', async ({
+    authenticatedPage: page,
+  }) => {
+    const release = await openExploreHeld(page, createOntologyGraph());
+
+    await expect(page.getByTestId('graph-loading')).toBeVisible({ timeout: 20_000 });
+    const before = await layoutBoxes(page);
+
+    release();
+    await expect(page.getByTestId('instance-graph')).not.toHaveAttribute('data-node-count', '0', { timeout: 20_000 });
+    const after = await layoutBoxes(page);
+
+    expect(after).toEqual(before);
   });
 
   test('노드가 있는 그래프의 검색 0건에서는 이름 검색이 남는다', async ({ authenticatedPage: page }) => {
