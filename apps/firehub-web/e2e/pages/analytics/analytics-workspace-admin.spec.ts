@@ -328,7 +328,7 @@ test.describe('분석 자산 「워크스페이스 전체」 보기 (WD-199)', (
     context,
   }) => {
     await setupDashboardListMocks(page, 1);
-    await mockAdminPermissions(page);
+    await mockAnalyticsAdminPermissions(page);
     await mockApi(page, 'GET', '/api/v1/analytics/admin/dashboards', [createAdminItem({ id: 21, name: '연결 뒤 대시보드' })]);
 
     await page.goto('/analytics/dashboards');
@@ -355,7 +355,7 @@ test.describe('분석 자산 「워크스페이스 전체」 보기 (WD-199)', (
     context,
   }) => {
     await setupChartListMocks(page, 1);
-    await mockAdminPermissions(page);
+    await mockAnalyticsAdminPermissions(page);
     let failing = true;
     await page.route(
       (url) => url.pathname === '/api/v1/analytics/admin/charts',
