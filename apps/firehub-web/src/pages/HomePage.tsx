@@ -8,6 +8,7 @@ import {
   GitBranch,
   LayoutDashboard,
   ListChecks,
+  Loader2,
   Terminal,
   Upload,
   XCircle,
@@ -17,6 +18,7 @@ import { Link, useNavigate } from 'react-router-dom';
 
 import { PageHeading } from '@/components/PageHeading';
 
+import { PendingButton } from '../components/PendingButton';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
@@ -73,14 +75,27 @@ function ActivityIcon({ eventType }: { eventType: string }) {
  * 홈 카드의 조회 실패 안내 — 실패를 「없습니다」·0 개로 그리면 데이터가 사라졌다고 오해하므로(WD-333),
  * 무엇을 불러오지 못했는지와 「다시 시도」를 그 자리에 보인다.
  */
-function HomeLoadError({ message, onRetry, className }: { message: string; onRetry: () => void; className?: string }) {
+function HomeLoadError({
+  message,
+  onRetry,
+  className,
+  retrying = false,
+}: {
+  message: string;
+  onRetry: () => void;
+  className?: string;
+  /** 재조회 진행 중 — 버튼을 잠그고 「다시 시도 중…」으로 바꿔 눌렸음을 알린다(WD-1337) */
+  retrying?: boolean;
+}) {
   return (
     <div role="alert" className={`flex flex-wrap items-center gap-2 text-sm ${className ?? ''}`}>
       <span className="text-destructive">{message}</span>
-      {/* 높이를 덮어쓰지 않는다 — size="sm"(h-8)이 최소 클릭 영역 32px 를 지킨다 */}
-      <Button variant="outline" size="sm" className="text-xs px-2" onClick={onRetry}>
-        다시 시도
-      </Button>
+      {/* 높이를 덮어쓰지 않는다 — size="sm"(h-8)이 최소 클릭 영역 32px 를 지킨다.
+          진행 중 잠금은 disabled 가 아니라 aria-disabled(PendingButton) — 누른 버튼의 포커스를 지킨다 */}
+      <PendingButton variant="outline" size="sm" className="text-xs px-2" pending={retrying} onClick={onRetry}>
+        {retrying && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
+        {retrying ? '다시 시도 중…' : '다시 시도'}
+      </PendingButton>
     </div>
   );
 }
@@ -118,7 +133,13 @@ export default function HomePage() {
     isError: isHealthError,
     refetch: refetchHealth,
   } = useSystemHealth();
-  const { data: stats, isError: isStatsError, refetch: refetchStats } = useDashboardStats();
+  const {
+    data: stats,
+    isError: isStatsError,
+    fetchStatus: statsFetchStatus,
+    errorUpdatedAt: statsErrorUpdatedAt,
+    refetch: refetchStats,
+  } = useDashboardStats();
   const {
     data: attentionItems,
     isError: isAttentionError,
@@ -164,9 +185,19 @@ export default function HomePage() {
     canExecutePipeline,
     isLoading: isPermissionsLoading,
     isOfflinePaused: isPermissionsOfflinePaused,
+    isFailedUnknown: isPermissionsFailedUnknown,
   } = usePipelinePermissions();
   // 권한을 아직 모른다 — 오프라인으로 권한 조회가 멈춘 동안은 기다리지 않는다(WD-1234). 건강 상태줄과 통계 실패 카드가 같은 규칙을 쓴다(WD-1337)
-  const isPermissionsPending = isPermissionsLoading && !isPermissionsOfflinePaused;
+  // 권한 조회가 실패했거나 오프라인으로 멈췄으면 「없음」이 아니라 「모름」이다 — 기다리지도, 없다고 단정하지도 않는다(WD-1337)
+  const isPermissionsUnknown = isPermissionsOfflinePaused || isPermissionsFailedUnknown;
+  // 통계 실패 카드용 판정 — 실패한 권한 재조회 중에도 카드는 「모름」 문구로 유지한다.
+  const isPermissionsPending = isPermissionsLoading && !isPermissionsUnknown;
+  // 건강 상태줄용 판정 — 예전 규칙(WD-1234) 그대로: 오프라인 멈춤이 아니면 권한 로딩 중 항상 골격을 그린다.
+  // 실패한 권한을 다시 불러오는 동안(isFailedUnknown)에도 골격이어야 한다 — 골격 없이 줄이 먼저 그려지면 권한이 정해질 때
+  // 파이프라인 요약이 끼어들며 줄이 밀린다(WD-272). 「모름」 처리는 통계 실패 카드에만 적용하므로 두 판정을 따로 둔다.
+  const isPermissionsPendingForHealth = isPermissionsLoading && !isPermissionsOfflinePaused;
+  // 재조회가 진행 중이거나 오프라인으로 멈춰 기다리는 중 — isFetching 은 멈춤(paused)에서 거짓이라 쓰지 않는다
+  const isStatsFetchPending = statsFetchStatus !== 'idle';
 
   // 활동 피드: 필터 상태만 보관. 페이지는 useInfiniteQuery가 내부적으로 관리한다 (이슈 #226).
   const [selectedTypeFilter, setTypeFilter] = useState('');
@@ -244,10 +275,19 @@ export default function HomePage() {
   // 권한을 불러오는 동안은 그리지 않는다 — 그동안 canReadPipeline 이 false 라 권한 있는 사용자에게
   // 「최근 임포트를 …」 알림이 먼저 떴다가 「최근 임포트·실행을 …」으로 바뀌어 낭독이 틀린다.
   // 오프라인으로 권한 조회가 멈췄으면 기다리지 않는다(건강 상태줄과 같은 규칙, WD-1234).
-  const statsFailed = isStatsError && !stats && !isPermissionsPending;
+  // 이전 데이터 없이 실패한 쿼리는 「다시 시도」로 재조회를 시작하는 순간 status 가 pending 으로 돌아가(isError 거짓) 실패 카드가
+  // 사라졌다 다시 나타난다 — 눌렀는지 알 수 없고 카드가 깜빡인다. 실패한 적이 있는(errorUpdatedAt > 0) 재조회 중에는 카드를 유지한다.
+  const statsFailedBefore = isStatsError || (isStatsFetchPending && statsErrorUpdatedAt > 0);
+  const statsFailed = statsFailedBefore && !stats && !isPermissionsPending;
   // 실패 카드 제목 — pipeline:read 가 없으면 서버가 실행 정보를 주지 않으므로 임포트만 말한다.
   // 안내 문구는 조사(을/를)가 달라 제목에서 만들지 않고 따로 적는다
-  const recentActivityLabel = canReadPipeline ? '최근 임포트·실행' : '최근 임포트';
+  // 권한을 모르면(조회 실패·멈춤) 임포트만 말하지 않고 중립 문구를 쓴다 — pipeline:read 가 있는 사용자에게 실행이 빠졌다고 말하면 틀린다
+  const recentActivityLabel = isPermissionsUnknown ? '최근 활동' : canReadPipeline ? '최근 임포트·실행' : '최근 임포트';
+  const recentActivityErrorMessage = isPermissionsUnknown
+    ? '최근 활동을 불러오지 못했습니다.'
+    : canReadPipeline
+      ? '최근 임포트·실행을 불러오지 못했습니다.'
+      : '최근 임포트를 불러오지 못했습니다.';
   const showImportsCard = !!stats && stats.recentImports.length > 0;
   const showExecutionsCard = canReadPipeline && !!stats && stats.recentExecutions.length > 0;
   const lastCardSpansTwo = showImportsCard !== showExecutionsCard;
@@ -266,7 +306,7 @@ export default function HomePage() {
         <h2 id="home-system-health-heading" className="sr-only">시스템 건강 상태</h2>
         {/* 권한을 불러오는 동안도 스켈레톤 — 파이프라인 요약이 늦게 끼어들며 줄이 밀리지 않게(WD-272) */}
         {/* 권한 조회가 오프라인으로 멈춘 동안은 골격으로 막지 않는다 — 건강 상태줄은 그대로 보이고 파이프라인 요약만 권한을 알 때까지 숨는다(WD-1234) */}
-        {isHealthLoading || isPermissionsPending ? (
+        {isHealthLoading || isPermissionsPendingForHealth ? (
           <div className="flex gap-4">
             <Skeleton className="h-5 w-48" />
             <Skeleton className="h-5 w-48" />
@@ -666,8 +706,9 @@ export default function HomePage() {
               <Separator />
               <CardContent className="px-3 pt-1 pb-2">
                 <HomeLoadError
-                  message={canReadPipeline ? '최근 임포트·실행을 불러오지 못했습니다.' : '최근 임포트를 불러오지 못했습니다.'}
+                  message={recentActivityErrorMessage}
                   onRetry={() => void refetchStats()}
+                  retrying={isStatsFetchPending}
                   className="py-1.5"
                 />
               </CardContent>

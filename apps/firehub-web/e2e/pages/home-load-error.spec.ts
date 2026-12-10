@@ -179,6 +179,72 @@ test.describe("홈 — 조회 실패 안내 (WD-333)", () => {
     await expect(page.getByText("복구된 파이프라인")).toBeVisible();
     await expect(alerts).toHaveCount(0);
   });
+  test("다시 시도를 누르면 재조회하는 동안 버튼이 진행 중으로 잠기고 응답 뒤 풀린다 (WD-1337)", async ({
+    authenticatedPage: page,
+  }) => {
+    await mockApi(page, "GET", "/api/v1/dashboard/stats", FAIL, { status: 500 });
+    await page.goto("/");
+    const alert = page
+      .getByRole("alert")
+      .filter({ hasText: "최근 임포트·실행을 불러오지 못했습니다." });
+    await expect(alert).toHaveCount(1);
+
+    // 재조회 응답을 늦춰(계속 실패) 진행 중 화면을 관찰한다
+    const retryCapture = await mockApi(
+      page,
+      "GET",
+      "/api/v1/dashboard/stats",
+      FAIL,
+      { status: 500, capture: true, delayMs: 1500 },
+    );
+    await alert.getByRole("button", { name: "다시 시도" }).click();
+
+    const pendingButton = alert.getByRole("button", { name: "다시 시도 중…" });
+    await expect(pendingButton).toBeVisible();
+    await expect(pendingButton).toHaveAttribute("aria-disabled", "true");
+    // 재조회 요청이 실제로 나갔다
+    await expect.poll(() => retryCapture.requests.length).toBeGreaterThanOrEqual(1);
+
+    // 응답이 끝나면(실패 유지) 버튼이 돌아오고 다시 누를 수 있다 — 먼저 돌아오길 기다린 뒤 단언한다
+    const idleButton = alert.getByRole("button", { name: "다시 시도", exact: true });
+    await expect(idleButton).toBeVisible({ timeout: 15_000 });
+    await expect(idleButton).not.toHaveAttribute("aria-disabled", "true");
+  });
+
+  test("오프라인에서 다시 시도해도 실패 카드가 사라지지 않고 버튼이 진행 중으로 남는다 (WD-1337)", async ({
+    authenticatedPage: page,
+    context,
+  }) => {
+    await mockApi(page, "GET", "/api/v1/dashboard/stats", FAIL, { status: 500 });
+    await page.goto("/");
+    const alert = page
+      .getByRole("alert")
+      .filter({ hasText: "최근 임포트·실행을 불러오지 못했습니다." });
+    await expect(alert).toHaveCount(1);
+
+    // 연결이 끊긴 채 누르면 재조회가 멈춰(paused) 기다린다 — isFetching 은 거짓이어도 카드·진행 표시는 유지돼야 한다
+    await context.setOffline(true);
+    await alert.getByRole("button", { name: "다시 시도" }).click();
+    const pendingButton = alert.getByRole("button", { name: "다시 시도 중…" });
+    await expect(pendingButton).toBeVisible();
+    await expect(pendingButton).toHaveAttribute("aria-disabled", "true");
+    await expect(alert).toHaveCount(1);
+    await context.setOffline(false);
+  });
+
+  test("권한 조회도 실패하면 권한을 모른다고 보고 임포트만 말하지 않는 중립 안내를 보인다 (WD-1337)", async ({
+    authenticatedPage: page,
+  }) => {
+    await mockApi(page, "GET", "/api/v1/auth/me/permissions", FAIL, { status: 500 });
+    await mockApi(page, "GET", "/api/v1/dashboard/stats", FAIL, { status: 500 });
+    await page.goto("/");
+
+    await expect(page.getByText("최근 활동을 불러오지 못했습니다.")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "최근 활동", exact: true })).toBeVisible();
+    await expect(page.getByText("최근 임포트를 불러오지 못했습니다.")).toHaveCount(0);
+    await expect(page.getByText("최근 임포트·실행을 불러오지 못했습니다.")).toHaveCount(0);
+  });
+
   test("권한을 늦게 받아도 권한 있는 사용자에게 「최근 임포트」만 말하는 실패 안내가 먼저 뜨지 않는다 (WD-1337)", async ({
     authenticatedPage: page,
   }) => {
@@ -203,9 +269,17 @@ test.describe("홈 — 조회 실패 안내 (WD-333)", () => {
     await page.goto("/");
 
     // 권한을 받기 전 구간 — 통계가 실패 상태가 된 뒤에도 실패 카드가 없어야 한다.
-    // 실패 상태는 화면에 다른 흔적이 없어, 두 번째 응답 뒤 그릴 틈(300ms)만 둔다
+    // 실패 상태는 화면에 다른 흔적이 없다 — 고정 시간 대신, 두 번째 응답을 받은 뒤 브라우저가 그 응답을 처리하고
+    // 그릴 때까지(마이크로태스크·타이머·두 프레임)를 페이지 안에서 직접 기다린 다음 단언한다
     await statsFailedTwice;
-    await page.waitForTimeout(300);
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          setTimeout(() => {
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+          }, 0);
+        }),
+    );
     await expect(page.getByText("최근 임포트를 불러오지 못했습니다.")).toHaveCount(0);
     releasePermissions();
 
