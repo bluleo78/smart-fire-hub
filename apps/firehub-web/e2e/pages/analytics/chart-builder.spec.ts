@@ -5,7 +5,7 @@ import {
   setupChartBuilderMocks,
   setupNewChartBuilderMocks,
 } from '../../fixtures/analytics.fixture';
-import { mockApi } from '../../fixtures/api-mock';
+import { createPageResponse, mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 
 /**
@@ -214,6 +214,20 @@ test.describe('차트 빌더 페이지', () => {
     authenticatedPage: page,
   }) => {
     await setupNewChartBuilderMocks(page);
+    await mockApi(page, 'POST', '/api/v1/analytics/queries/1/execute', createQueryResult());
+    const createCapture = await mockApi(
+      page,
+      'POST',
+      '/api/v1/analytics/charts',
+      { id: 99, name: '새 차트', chartType: 'BAR' },
+      { capture: true },
+    );
+    await mockApi(
+      page,
+      'GET',
+      '/api/v1/analytics/charts/99',
+      createChart({ id: 99, name: '새 차트', savedQueryId: 1, savedQueryName: '저장 쿼리 1' }),
+    );
     await page.goto('/analytics/charts/new');
 
     await toolbarSave(page).click();
@@ -226,8 +240,18 @@ test.describe('차트 빌더 페이지', () => {
     await expect(errorAlert).toHaveCount(0);
     await expect(trigger).not.toHaveAttribute('aria-invalid', 'true');
 
+    // 저장은 쿼리를 실행해 축 설정이 채워진 뒤에만 가능하다
+    await page.getByRole('button', { name: '쿼리 실행' }).click();
+    await expect(page.getByText(/행 로드됨/).first()).toBeVisible();
+
     await toolbarSave(page).click();
     await expect(page.getByRole('dialog')).toBeVisible();
+    // 쿼리를 고른 뒤 저장까지 마치면 요청 본문에 고른 쿼리가 실린다(WD-1358 후속)
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('이름').fill('쿼리 선택 뒤 저장 차트');
+    await dialog.getByRole('button', { name: '만들기' }).click();
+    const req = await createCapture.waitForRequest();
+    expect(req.payload).toMatchObject({ name: '쿼리 선택 뒤 저장 차트', savedQueryId: 1 });
   });
 
   test('새 차트: 쿼리 목록 조회가 실패한 채 저장을 누르면 인라인 오류 대신 사유 토스트를 보이고 창은 열리지 않는다 (WD-1358)', async ({
@@ -259,6 +283,75 @@ test.describe('차트 빌더 페이지', () => {
     await expect(
       queryRequiredAlert(page),
     ).toHaveCount(0);
+  });
+
+  // 회귀 가드(WD-1358 후속): 같은 글자의 role="alert" 줄이 그대로 있으면 두 번째 저장에서 스크린리더가 다시 읽지 않는다 —
+  // 저장을 누를 때마다 오류 줄이 새로 마운트돼야 한다. 이전 줄이 DOM 에서 떨어졌는지(isConnected)로 확인한다.
+  test('새 차트: 쿼리 없이 저장을 다시 누르면 오류 줄이 새로 마운트된다 (WD-1358)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupNewChartBuilderMocks(page);
+    await page.goto('/analytics/charts/new');
+    // 쿼리 목록을 불러오는 중에 누르면 사유 토스트가 먼저 나오므로 목록이 뜬 뒤에 누른다
+    await expect(queryTrigger(page)).toBeEnabled();
+
+    await toolbarSave(page).click();
+    const firstAlert = await queryRequiredAlert(page).elementHandle();
+    expect(firstAlert).not.toBeNull();
+
+    await toolbarSave(page).click();
+    await expect(queryRequiredAlert(page)).toBeVisible();
+    expect(await firstAlert!.evaluate((el) => el.isConnected)).toBe(false);
+  });
+
+  // 회귀 가드(WD-1358 후속): 저장된 쿼리가 하나도 없으면 「쿼리를 선택하면…」은 고를 것이 없는 막다른 안내다 —
+  // 같은 자리에 쿼리가 없다는 안내와 쿼리를 만드는 화면으로 가는 링크를 보인다.
+  test('새 차트: 저장된 쿼리가 0건이면 쿼리가 없다는 안내와 쿼리 만들기 링크를 보인다 (WD-1358)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupNewChartBuilderMocks(page);
+    // 뒤에 등록한 라우트가 먼저 적용되므로 목록만 빈 페이지로 덮어쓴다
+    await mockApi(page, 'GET', '/api/v1/analytics/queries', createPageResponse([]));
+    await page.goto('/analytics/charts/new');
+    // 쿼리 목록을 불러오는 중에 누르면 사유 토스트가 먼저 나오므로 목록이 뜬 뒤에 누른다
+    await expect(queryTrigger(page)).toBeEnabled();
+
+    await toolbarSave(page).click();
+
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    const alert = page.getByRole('alert').filter({ hasText: '저장된 쿼리가 없습니다.' });
+    await expect(alert).toBeVisible();
+    await expect(alert.getByRole('link', { name: '쿼리 만들기' })).toHaveAttribute('href', '/analytics/queries/new');
+    // 고를 것이 없는데 「쿼리를 선택하면…」 문구를 띄우지 않는다
+    await expect(queryRequiredAlert(page)).toHaveCount(0);
+  });
+
+  // 회귀 가드(WD-1358 후속): 설정이 잠긴 차트는 쿼리 칸이 비활성이라 고칠 수 없다 — 인라인 오류 대신 사유 토스트로 알린다.
+  test('설정이 잠긴 차트에 쿼리가 없으면 인라인 오류 대신 사유 토스트를 보이고 창은 열리지 않는다 (WD-1358)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupNewChartBuilderMocks(page);
+    await mockApi(
+      page,
+      'GET',
+      '/api/v1/analytics/charts/5',
+      createChart({ id: 5, name: '가려진 차트', config: null, configWithheld: true, savedQueryId: 0 }),
+    );
+    const listLoaded = page.waitForResponse(
+      (r) => new URL(r.url()).pathname === '/api/v1/analytics/queries' && r.request().method() === 'GET',
+    );
+    await page.goto('/analytics/charts/5');
+    await expect(page.getByText('설정이 잠긴 차트는 쿼리를 바꾸거나 실행할 수 없습니다.')).toBeVisible();
+    // 쿼리 목록을 불러오는 중에 누르면 「불러오는 중」 토스트가 먼저 나오므로 목록 응답 뒤에 누른다
+    await listLoaded;
+
+    await toolbarSave(page).click();
+
+    await expect(
+      page.locator('[data-sonner-toast]').filter({ hasText: '설정이 잠긴 차트는 쿼리를 고를 수 없어 저장할 수 없습니다.' }),
+    ).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(queryRequiredAlert(page)).toHaveCount(0);
   });
 
   test('새 차트: 390px 폭에서도 오류를 낸 쿼리 칸이 화면 안에 보인다 (WD-1358)', async ({
