@@ -73,6 +73,18 @@ export class NameRetryExhaustedError extends Error {
 }
 
 /**
+ * 목록이 화면이 한 번에 읽는 상한을 넘음(WD-1321 리뷰 후속) — 쪽을 이어 읽다 상한에 닿아 목록을 모두 받지 못했다.
+ * 다시 읽어도 같은 상한에 닿으므로 쿼리 자동 재시도(main.tsx)와 「다시 시도」(isRetryableLoadError)에서 빼고,
+ * extractApiError 가 일반 실패 문구 대신 이 message(몇 건을 넘었는지)를 그대로 보여 준다.
+ */
+export class ListLimitExceededError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ListLimitExceededError';
+  }
+}
+
+/**
  * 복제 이름을 끝내 정하지 못함(WD-834) — 복제 전용 안내 문구를 담은 NameRetryExhaustedError.
  */
 export class CloneNameExhaustedError extends NameRetryExhaustedError {
@@ -92,6 +104,8 @@ export function extractApiError(error: unknown, fallback: string): string {
   if (isUserSwitchedError(error)) return USER_SWITCHED_MESSAGE;
   // 이름 재시도 소진(WD-834·WD-837) — 서버 문구 대신 호출부가 정한 안내를 보인다.
   if (error instanceof NameRetryExhaustedError) return error.message;
+  // 목록 상한 초과(WD-1321) — 몇 건을 넘었는지 알리는 안내를 그대로 보인다.
+  if (error instanceof ListLimitExceededError) return error.message;
   if (axios.isAxiosError(error) && error.response?.data) {
     const data = error.response.data;
     // responseType: 'blob' 요청의 에러 응답은 Blob 형태로 전달된다
@@ -275,7 +289,8 @@ export function entryLoadErrorProps(
  * 상세 진입(entryLoadErrorProps)·스마트 작업 목록·리포트 양식 탭이 같은 규칙을 쓰도록 한 곳에 둔다.
  */
 export function isRetryableLoadError(error: unknown): boolean {
-  return !isClientError(error) && !isUserSwitchedError(error);
+  // 목록 상한 초과(ListLimitExceededError)도 다시 읽으면 같은 상한에 닿는다(WD-1321)
+  return !isClientError(error) && !isUserSwitchedError(error) && !(error instanceof ListLimitExceededError);
 }
 
 /**

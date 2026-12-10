@@ -1,3 +1,4 @@
+import { ListLimitExceededError } from '../lib/api-error';
 import type { CronPreviewParams, CronPreviewResponse } from '../types/common';
 import type { SecurityLevelSummary } from '../types/security-level';
 import { client } from './client';
@@ -352,7 +353,7 @@ async function readTemplatePages(options: { maxPages: number; strict: boolean; s
     }
     if (failed) return all;
   }
-  if (strict) throw new Error(`리포트 양식이 ${maxPages * TEMPLATE_PAGE_SIZE}건을 넘어 목록을 모두 불러오지 못했습니다`);
+  if (strict) throw new ListLimitExceededError(`리포트 양식이 ${maxPages * TEMPLATE_PAGE_SIZE}건을 넘어 목록을 모두 불러오지 못했습니다`);
   return all;
 }
 

@@ -68,8 +68,8 @@ export default function ReportTemplatesTab() {
   // 커스텀 0건 여부 — 머리글 CTA 숨김과 빈 상태 카드 분기가 같은 조건을 쓰도록 한 곳에서 정한다(WD-1251)
   const isCustomEmpty = customs.length === 0;
   // 이름 기준 대소문자 무시 부분 일치 필터링. 검색어가 없으면 전체 표시.
-  // (목록 규모가 작아 useMemo 없이 매 렌더 재계산해도 비용이 미미함 — React Compiler와의
-  //  수동 메모이제이션 충돌을 피하기 위해 단순 계산으로 유지)
+  // (목록은 최대 2만 건까지 올 수 있다(WD-1321). 그래도 이름 부분 일치 한 번은 수 ms 안이고 이 탭은 검색어·목록이 바뀔 때만
+  //  다시 그려지므로 useMemo 없이 매 렌더 계산한다)
   const searchKeyword = customSearch.trim().toLowerCase();
   const filteredCustoms = searchKeyword
     ? customs.filter((t) => t.name.toLowerCase().includes(searchKeyword))

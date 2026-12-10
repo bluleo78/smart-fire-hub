@@ -3,6 +3,7 @@ import { useCallback, useId, useMemo, useRef, useState } from 'react';
 import { type UseFormReturn, useWatch } from 'react-hook-form';
 
 import { proactiveApi, type ProactiveJob, type ReportTemplateSummary, type TemplateSection, type TriggerType } from '@/api/proactive';
+import { PendingButton } from '@/components/PendingButton';
 import { RequiredMark } from '@/components/RequiredMark';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -30,6 +31,7 @@ import { DelayedStatus } from '@/components/ui/table-empty';
 import { Textarea } from '@/components/ui/textarea';
 import { useCronPreview } from '@/hooks/queries/useCronPreview';
 import { offlineListMessage, type OfflinePausedState } from '@/hooks/useOnlineStatus';
+import { extractApiError, isRetryableLoadError } from '@/lib/api-error';
 import { cronTooFrequentMessage } from '@/lib/cron-frequency';
 import { cronToLabel } from '@/lib/cron-label';
 import { getExecutionDisplayStatus } from '@/lib/error-classifier';
@@ -82,6 +84,12 @@ interface JobOverviewTabProps {
    * (폼의 templateId 값은 그대로), offline 일 때만 연결 대기 안내를 보인다(온라인 대기는 곧 이어질 조회라 안내 없이 비활성만).
    */
   templatesPaused: OfflinePausedState;
+  /**
+   * 양식 목록 조회가 실패해 목록이 없는 상태(WD-1321 리뷰 후속) — 목록은 쪽을 모두 받아야 성공하므로(한 쪽만 실패해도 실패),
+   * 실패한 채로 두면 고르기에 「기본」 하나만 남아 양식이 없는 것처럼 보인다. 있으면 고르기를 비활성으로 두고(값은 그대로)
+   * 서버 사유와 「다시 시도」를 보인다. 목록을 받은 적이 있으면(재조회만 실패) 넘기지 않는다.
+   */
+  templatesLoadError?: { error: unknown; retrying: boolean; onRetry: () => void } | null;
   /** 사용자 입력으로 폼이 변경됐을 때 호출 — 이탈 가드용 dirty 마킹 (이슈 #59) */
   onChange?: () => void;
   /** 「직접 입력」 칸에 사용자가 넣은 값 — 고르지 않았으면 null(WD-962) */
@@ -138,7 +146,7 @@ function generateAutoTemplate(question: string): TemplateSection[] {
 }
 
 export default function JobOverviewTab({
-  job, baseJob, isNew, isEditing, form, templates, templatesPaused, onChange, customCronValue, onCustomCronValueChange,
+  job, baseJob, isNew, isEditing, form, templates, templatesPaused, templatesLoadError, onChange, customCronValue, onCustomCronValueChange,
 }: JobOverviewTabProps) {
   const { register, watch, setValue, getValues, formState: { errors } } = form;
   // 접근성: 그룹 라벨↔위젯 연결용 id 접두사 (#432).
@@ -650,7 +658,8 @@ export default function JobOverviewTab({
                 setValue('templateId', v === 'none' ? null : Number(v));
               }}
               // 목록을 못 받고 멈춘 동안은 「기본」 하나뿐이라 양식이 없는 것처럼 보인다 — 비활성으로 둔다(값은 그대로, WD-1198)
-              disabled={templatesPaused.offline || templatesPaused.waiting}
+              // 조회가 실패해 목록이 없을 때도 같은 까닭으로 비활성(WD-1321 리뷰 후속)
+              disabled={templatesPaused.offline || templatesPaused.waiting || !!templatesLoadError}
             >
               <SelectTrigger id="job-template">
                 <SelectValue placeholder="템플릿 선택 (없으면 기본)" />
@@ -668,6 +677,24 @@ export default function JobOverviewTab({
             {templatesPaused.offline && (
               <div data-testid="job-template-offline" className="text-xs text-muted-foreground">
                 <DelayedStatus>{offlineListMessage('리포트 양식')}</DelayedStatus>
+              </div>
+            )}
+            {/* 조회 실패 — 서버 사유와 「다시 시도」(다시 해도 같은 실패면 버튼 없이 사유만, isRetryableLoadError) (WD-1321 리뷰 후속) */}
+            {templatesLoadError && !templatesPaused.offline && (
+              <div data-testid="job-template-error" className="flex flex-wrap items-center gap-2 text-xs text-destructive">
+                <DelayedStatus role="alert">
+                  리포트 양식을 불러오지 못했습니다 — {extractApiError(templatesLoadError.error, '잠시 후 다시 시도해 주세요.')}
+                </DelayedStatus>
+                {isRetryableLoadError(templatesLoadError.error) && (
+                  <PendingButton
+                    pending={templatesLoadError.retrying}
+                    variant="outline"
+                    size="sm"
+                    onClick={templatesLoadError.onRetry}
+                  >
+                    다시 시도
+                  </PendingButton>
+                )}
               </div>
             )}
           </div>
