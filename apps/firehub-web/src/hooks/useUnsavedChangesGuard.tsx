@@ -49,6 +49,7 @@ export const BACK_NOOP_REARM_MS = 1000;
  *   const { dialog, requestNavigate } = useUnsavedChangesGuard(isDirty);
  *   // isDirty 대신 판정 함수(() => boolean)를 넘기면 이동 시도·beforeunload 때에만 불러 판정한다 (WD-642).
  *   // 두 번째 인자(선택) { onStay } 는 확인창에서 「취소」/Esc 로 남기를 고른 때 한 번, { onLeave } 는 「이탈」을 확정한 때 한 번 불린다 (WD-662·WD-1166).
+ *   // { interceptSamePathSearch: true } — 같은 pathname 안에서 검색만 바뀌는 링크도 이탈로 본다(옵션을 켠 페이지만, 해시 링크는 통과) (WD-1377 리뷰 1).
  *   return <>{...page UI}{dialog}</>;
  *
  * - (이슈 #634) 위 (2)의 document click 캡처는 클릭 경로에 `<a href>`가 있을 때만 동작한다.
@@ -63,7 +64,13 @@ export const BACK_NOOP_REARM_MS = 1000;
  */
 export function useUnsavedChangesGuard(
   isDirty: boolean | (() => boolean),
-  options?: { onStay?: () => void; onLeave?: () => void },
+  options?: {
+    onStay?: () => void;
+    onLeave?: () => void;
+    // (WD-1377 리뷰 1) 켜면 같은 pathname 안에서 search 만 바뀌는 링크도 이탈로 본다 —
+    // 래퍼가 검색까지 라우트 키로 다시 마운트하므로 확인 없이 넘기면 편집이 버려진다. 기본값 false(기존 동작 유지).
+    interceptSamePathSearch?: boolean;
+  },
 ) {
   const navigate = useNavigate();
   const location = useLocation();
@@ -223,8 +230,12 @@ export function useUnsavedChangesGuard(
       if (url.origin !== window.location.origin) return;
 
       const targetPath = url.pathname + url.search + url.hash;
-      // 같은 경로(다른 search·hash 포함)면 통과 — pathname 동일 시만 통과로 한정한다.
-      if (url.pathname === locationRef.current.pathname) return;
+      const samePathname = url.pathname === locationRef.current.pathname;
+      if (samePathname) {
+        // 옵션을 켠 페이지만 검색이 다른 같은 경로 링크를 이탈로 본다 —
+        // 해시 링크(본문 건너뛰기 등)는 옵션을 켜도 통과시킨다(스크롤은 이탈이 아니다).
+        if (!options?.interceptSamePathSearch || url.search === locationRef.current.search) return;
+      }
       // 가드 판정(dirty·이탈 중 여부)은 가로챌 링크 이동임이 확인된 뒤에만 한다 (WD-662·WD-651) — 판정 함수가 폼 전체를
       // 비교하므로 화면의 모든 클릭(버튼·입력 칸 등)마다 비교하지 않게 한다.
       // (WD-1160) 가드가 여럿이면 popstate 와 같은 규칙으로 고른 하나(나중에 등록된 dirty)만 묻는다 — 내 항목이 고른 가드면
@@ -242,7 +253,8 @@ export function useUnsavedChangesGuard(
     document.addEventListener('click', handler, true);
     return () => document.removeEventListener('click', handler, true);
     // 경로는 locationRef 로 읽고 판정·열기는 안정 콜백(guardActive·setOpenState)이라 마운트당 한 번만 구독한다 (WD-651·WD-642).
-  }, [setOpenState]);
+    // (WD-1377 리뷰 1) 같은 pathname 검색 변경 옵션은 페이지가 켜두는 상수라 값이 바뀌지 않는 한 재구독하지 않는다.
+  }, [setOpenState, options?.interceptSamePathSearch]);
 
   // (2-1) (WD-651) 같은 기록 항목으로 뒤로 가기하면 커밋된 location 이 바뀌지 않아 위 이펙트가 돌지 않으므로 popstate 에서 settleLeaving.
   // 이 리스너는 페이지 마운트 시점에 등록돼 항상 전역 인터셉터·라우터보다 나중에 실행된다(#562 참고) — 그래서 이 뒤로 가기

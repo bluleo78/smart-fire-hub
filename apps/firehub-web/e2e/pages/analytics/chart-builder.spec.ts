@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Page, Route } from '@playwright/test';
 
 import { createChart, createQueryResult } from '../../factories/analytics.factory';
 import {
@@ -780,7 +780,8 @@ test.describe('차트 빌더 페이지', () => {
     const queryCombobox = page.getByRole('combobox', { name: '저장된 쿼리' });
     await expect(queryCombobox).toHaveText('저장 쿼리 2');
 
-    // 같은 컴포넌트 인스턴스를 유지한 채 앱 안 이동으로 새 차트로 간다 (미저장 변경이 없어 이탈 확인 창은 뜨지 않는다)
+    // 페이지 새로고침 없는 앱 안 이동(SPA)으로 새 차트로 간다 — 새로고침하면 새로 마운트돼 전환을 잡지 못한다.
+    // (미저장 변경이 없어 이탈 확인 창은 뜨지 않는다)
     await page.evaluate(() => {
       history.pushState({}, '', '/analytics/charts/new');
       dispatchEvent(new PopStateEvent('popstate'));
@@ -851,6 +852,229 @@ test.describe('차트 빌더 페이지', () => {
     // 실행 결과는 컴포넌트 state 에만 있다 — 다시 마운트됐다면 미리보기는 초기 안내로 돌아가 있다
     await expect(page.getByText(/행 로드됨/).first()).toBeVisible();
     await expect(page.getByText('쿼리를 실행하면 차트가 표시됩니다.')).toHaveCount(0);
+  });
+
+  /**
+   * 회귀 테스트 — WD-1377 (현상 2)
+   * 기존 차트 → 다른 기존 차트(:id → :다른 id) 전환에서 같은 컴포넌트 인스턴스를 재사용하면,
+   * 앞 차트에서 실행한 미리보기(행·컬럼·표 보기·내보내기 권한)가 다음 차트 화면에 남는다.
+   * 차트가 바뀌면 빌더를 다시 마운트해 앞 화면 값을 지워야 한다.
+   */
+  test('기존 차트 → 다른 기존 차트로 옮기면 앞 차트의 미리보기가 남지 않는다 (WD-1377)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupChartBuilderMocks(page, 1);
+    await mockApi(
+      page,
+      'GET',
+      '/api/v1/analytics/charts/2',
+      createChart({ id: 2, name: '다른 차트', savedQueryId: 2, savedQueryName: '저장 쿼리 2' }),
+    );
+    await mockApi(page, 'POST', '/api/v1/analytics/queries/1/execute', createQueryResult());
+
+    await page.goto('/analytics/charts/1');
+    await page.getByRole('button', { name: '쿼리 실행' }).click();
+    await expect(page.getByText(/개 컬럼, .*개 행 로드됨/)).toBeVisible();
+
+    // 페이지 새로고침 없는 앱 안 이동(SPA)으로 다른 차트로 간다 — 새로고침하면 새로 마운트돼 결함을 잡지 못한다.
+    // (미저장 변경이 없어 이탈 확인 창은 뜨지 않는다)
+    await page.evaluate(() => {
+      history.pushState({}, '', '/analytics/charts/2');
+      dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await expect(page).toHaveURL('/analytics/charts/2');
+
+    // 앞 차트의 실행 결과가 남아 있으면 안 된다 — 차트 2 는 아직 실행하지 않았으므로 빈 안내여야 한다
+    await expect(page.getByText(/개 컬럼, .*개 행 로드됨/)).toHaveCount(0);
+    await expect(page.locator('.recharts-surface')).toHaveCount(0);
+    await expect(page.getByText('쿼리를 실행하면 차트가 표시됩니다.')).toBeVisible();
+  });
+
+  /**
+   * 회귀 테스트 — WD-1377 (현상 1)
+   * 새 차트(/new)에서 실행한 쿼리 결과를 들고 브라우저 뒤로 눌러 기존 차트로 돌아가면(저장 없이),
+   * 차트 1 의 쿼리는 다시 골라지는데도 미리보기에는 새 차트에서 실행한 결과가 남는다.
+   * 쿼리를 URL (?queryId=1) 로 미리 골라 두어 쿼리 선택이 미저장 표시를 켜지 않게 한다 —
+   * 미저장이면 브라우저 뒤로가기를 이탈 확인 창이 가로채 이 전환 자체가 일어나지 않는다.
+   */
+  test('새 차트에서 기존 차트로 돌아가면 앞 쿼리 실행 결과가 남지 않는다 (WD-1377)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupNewChartBuilderMocks(page);
+    await mockApi(
+      page,
+      'GET',
+      '/api/v1/analytics/charts/1',
+      createChart({ id: 1, name: '매출 현황', savedQueryId: 1, savedQueryName: '저장 쿼리 1' }),
+    );
+    await mockApi(page, 'POST', '/api/v1/analytics/queries/1/execute', createQueryResult());
+
+    await page.goto('/analytics/charts/new?queryId=1');
+    const queryCombobox = page.getByRole('combobox', { name: '저장된 쿼리' });
+    await expect(queryCombobox).toHaveText('저장 쿼리 1');
+    await page.getByRole('button', { name: '쿼리 실행' }).click();
+    await expect(page.getByText(/개 컬럼, .*개 행 로드됨/)).toBeVisible();
+
+    await page.evaluate(() => {
+      history.pushState({}, '', '/analytics/charts/1');
+      dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await expect(page).toHaveURL('/analytics/charts/1');
+
+    // 차트 1 을 다시 불러왔지만 아직 실행하지 않았으므로 앞에서 실행한 결과는 없어야 한다
+    await expect(queryCombobox).toHaveText('저장 쿼리 1');
+    await expect(page.getByText(/개 컬럼, .*개 행 로드됨/)).toHaveCount(0);
+    await expect(page.getByText('쿼리를 실행하면 차트가 표시됩니다.')).toBeVisible();
+  });
+
+  /**
+   * 회귀 테스트 — WD-1377 (현상 3)
+   * /new?queryId=3 → /new?queryId=5 처럼 검색 문자열만 바뀌는 전환에서 initialQueryId 를
+   * 첫 마운트에만 읽어 앞 쿼리가 그대로 골라져 있다. 다시 마운트해 뒤 쿼리를 다시 읽어야 한다.
+   */
+  test('/new?queryId 가 바뀌면 고른 쿼리가 다시 읽힌다 (WD-1377)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupNewChartBuilderMocks(page);
+
+    await page.goto('/analytics/charts/new?queryId=1');
+    const queryCombobox = page.getByRole('combobox', { name: '저장된 쿼리' });
+    await expect(queryCombobox).toHaveText('저장 쿼리 1');
+
+    await page.evaluate(() => {
+      history.pushState({}, '', '/analytics/charts/new?queryId=2');
+      dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await expect(page).toHaveURL('/analytics/charts/new?queryId=2');
+
+    await expect(queryCombobox).toHaveText('저장 쿼리 2');
+  });
+
+  /**
+   * 회귀 테스트 — WD-1377 리뷰 5-①
+   * /new?queryId=1 로 쿼리를 미리 골라 실행한 뒤 저장하면 주소가 /new?queryId=1 → /:id 로 바뀌면서
+   * 검색 문자열까지 함께 지워진다(래퍼는 이 전환만 다시 마운트를 건너뛴다). 전환이 맞으면 방금 실행한
+   * 미리보기(차트 캔버스·「행 로드됨」)와 고른 쿼리가 저장 뒤에도 남아 있어야 한다.
+   */
+  test('/new?queryId=1 에서 실행해 저장하면 검색이 함께 바뀌어도 미리보기가 남는다 (WD-1377 리뷰 5)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupNewChartBuilderMocks(page);
+    await mockApi(page, 'POST', '/api/v1/analytics/queries/1/execute', createQueryResult());
+    const createCapture = await mockApi(
+      page,
+      'POST',
+      '/api/v1/analytics/charts',
+      { id: 99, name: '새 차트', chartType: 'BAR' },
+      { capture: true },
+    );
+    await mockApi(
+      page,
+      'GET',
+      '/api/v1/analytics/charts/99',
+      createChart({ id: 99, savedQueryId: 1, savedQueryName: '저장 쿼리 1' }),
+    );
+
+    await page.goto('/analytics/charts/new?queryId=1');
+    const queryCombobox = page.getByRole('combobox', { name: '저장된 쿼리' });
+    await expect(queryCombobox).toHaveText('저장 쿼리 1');
+    await page.getByRole('button', { name: '쿼리 실행' }).click();
+    await expect(page.locator('.recharts-surface').first()).toBeVisible();
+    await expect(page.getByText(/행 로드됨/).first()).toBeVisible();
+
+    await page.getByRole('button', { name: '저장' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: '만들기' }).click();
+    // 저장 요청이 프리셋 쿼리(=1)로 나갔는지 — 재마운트 방지가 전환을 건너뛰는 동안 저장 입력을 흩뜨리지 않았음을 함께 확인한다
+    const createReq = await createCapture.waitForRequest();
+    expect(createReq.payload).toMatchObject({ savedQueryId: 1 });
+    await expect(page).toHaveURL('/analytics/charts/99');
+
+    await expect(queryCombobox).toHaveText('저장 쿼리 1');
+    await expect(page.locator('.recharts-surface').first()).toBeVisible();
+    await expect(page.getByText(/행 로드됨/).first()).toBeVisible();
+    await expect(page.getByText('쿼리를 실행하면 차트가 표시됩니다.')).toHaveCount(0);
+  });
+
+  /**
+   * POST /analytics/charts 응답을 붙잡았다가 release 때 풀 수 있게 하는 짧은 지역 헬퍼 —
+   * stale-run 스펙의 holdExecute 를 흉내 냈다(공용 util 로 뽑지 않는다, YAGNI).
+   */
+  async function holdCreate(page: Page, status: number, body: unknown) {
+    const pending: Route[] = [];
+    let released = false;
+    let resolveArrived: () => void = () => {};
+    const arrived = new Promise<void>((resolve) => {
+      resolveArrived = resolve;
+    });
+    const fulfill = (route: Route) =>
+      route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    await page.route(
+      (url) => url.pathname === '/api/v1/analytics/charts',
+      (route) => {
+        // 붙잡은 것은 POST 만 — 목록·상세 조회 등 다른 요청은 다음 핸들러로 넘긴다
+        if (route.request().method() !== 'POST') return route.fallback();
+        if (released) return fulfill(route);
+        pending.push(route);
+        resolveArrived();
+      },
+    );
+    return {
+      arrived,
+      release: async () => {
+        released = true;
+        await Promise.all(pending.map((r) => fulfill(r)));
+        // 원본 holdExecute 와 달리 비운다 — 이미 fulfill 한 요청을 release 가 다시 풀지 않도록(멱등성)
+        pending.length = 0;
+      },
+    };
+  }
+
+  /**
+   * 회귀 테스트 — WD-1377 리뷰 2
+   * 저장(POST /charts) 응답을 기다리는 사이 다른 차트 화면으로 옮기면, 늦게 온 저장 응답이 떠난
+   * 인스턴스의 onJustCreated·navigate 를 불러 주소를 새 차트(99)로 끌고 간다. 래퍼가 다시 마운트하지
+   * 않고 이어 간 전환은 /new → 그 id 저장 직후뿐이므로, 이 이동에서는 반드시 다시 마운트돼 늦은
+   * 응답이 살아 있는 인스턴스에 섞이지 않아야 한다.
+   */
+  test('저장 응답 전에 다른 차트로 옮기면 늦은 응답이 주소를 새 차트로 끌고 가지 않는다 (WD-1377 리뷰 2)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupNewChartBuilderMocks(page);
+    await mockApi(page, 'POST', '/api/v1/analytics/queries/1/execute', createQueryResult());
+    await mockApi(
+      page,
+      'GET',
+      '/api/v1/analytics/charts/2',
+      createChart({ id: 2, name: '다른 차트', savedQueryId: 2, savedQueryName: '저장 쿼리 2' }),
+    );
+    const hold = await holdCreate(page, 200, { id: 99, name: '늦은 저장 차트', chartType: 'BAR' });
+
+    await page.goto('/analytics/charts/new?queryId=1');
+    await page.getByRole('button', { name: '쿼리 실행' }).click();
+    await expect(page.locator('.recharts-surface').first()).toBeVisible();
+    await expect(page.getByText(/행 로드됨/).first()).toBeVisible();
+
+    await page.getByRole('button', { name: '저장' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: '만들기' }).click();
+    // 저장 요청이 서버에 도착하는지 — 이 시점의 응답은 아직 붙잡혀 있다
+    await hold.arrived;
+
+    // 페이지 새로고침 없는 앱 안 이동(SPA)으로 다른 차트로 간다 — 이동 자체가 이탈 확인에 막기면
+    // 이 테스트의 전제(?queryId 프리셋 + 실행은 기준을 다시 잡아 미저장이 아니다) 가 깨진 것이다
+    await page.evaluate(() => {
+      history.pushState({}, '', '/analytics/charts/2');
+      dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await expect(page).toHaveURL('/analytics/charts/2');
+    await expect(page.getByRole('alertdialog')).toHaveCount(0);
+    // 차트 2 화면이 실제로 마운트됐다(앞 화면의 미리보기는 지워졌다) — 확인한 뒤에 응답을 푼다
+    await expect(page.getByText('쿼리를 실행하면 차트가 표시됩니다.')).toBeVisible();
+
+    await hold.release();
+    // 늦은 응답이 처리됐는지(안내 토스트까지는 뜬다) 먼저 보고, 그 뒤에도 주소가 새 차트로 끌려가지 않는지 확인한다
+    await expect(page.locator('[data-sonner-toast]').filter({ hasText: '저장 완료' })).toBeVisible();
+    await expect(page).toHaveURL('/analytics/charts/2');
+    await expect(page.getByText('쿼리를 실행하면 차트가 표시됩니다.')).toBeVisible();
   });
 
   /**

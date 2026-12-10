@@ -57,6 +57,9 @@ function GuardedPage({ dirty }: { dirty: boolean }) {
   return (
     <>
       <a href="/elsewhere">다른 곳</a>
+      {/* (WD-1377 리뷰 1) 옵션을 켜지 않은 페이지에서 같은 pathname·다른 search 링크도
+          그대로 통과하는지 확인용 — 기존 어떤 테스트도 이 링크를 누르지 않는다 */}
+      <a href="/elsewhere?x=2">같은 곳</a>
       <button type="button" onClick={() => navigate('/form2')}>
         form2 로
       </button>
@@ -413,5 +416,56 @@ describe('useUnsavedChangesGuard — popstate 경로 이탈 뒤 언마운트 (WD
     });
     expect(registered.rearmAll).toHaveBeenCalledTimes(1);
     expect(registered.cancelBypass).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * (WD-1377 리뷰 1 · 지적 1 + 5-②) 같은 pathname 안에서 search 만 바뀌는 링크
+ * (?queryId=1 → ?queryId=2)도 이탈로 잡는지 확인한다.
+ * - 래퍼가 검색 문자열까지 라우트 키로 다시 마운트하므로(WD-1377), 확인 없이 넘기면 편집이 그대로 버려진다.
+ * - 기본 동작은 바꾸지 않는다: 옵션(interceptSamePathSearch)을 켠 페이지만 같은 pathname 검색 변경을 이탈로 보고,
+ *   옵션을 켜지 않은 기존 페이지는 그대로 통과시킨다. 해시 링크(본문 건너뛰기)는 옵션을 켜도 통과한다.
+ */
+function SamePathGuardedPage() {
+  const { dialog } = useUnsavedChangesGuard(true, { interceptSamePathSearch: true });
+  return (
+    <>
+      <a href="/analytics/charts/new?queryId=2">쿼리 2</a>
+      <a href="#main">본문으로 건너뛰기</a>
+      {dialog}
+    </>
+  );
+}
+
+describe('같은 pathname 안의 검색 변경 링크 (WD-1377 리뷰 1)', () => {
+  let savedUrl = '';
+  beforeEach(() => {
+    registered.isDirty = null;
+    savedUrl = window.location.href;
+    // 해시 링크(#main)의 href 는 문서 주소 기준으로 풀린다 — 라우터 위치와 문서 주소를 맞춰 두어야
+    // 같은 pathname 검사가 테스트가 의도한 대로 돈다.
+    window.history.replaceState(null, '', '/analytics/charts/new?queryId=1');
+  });
+  afterEach(() => {
+    window.history.replaceState(null, '', savedUrl);
+  });
+
+  it('옵션을 켜면 같은 pathname·다른 search 링크가 이탈 확인을 띄운다', () => {
+    render(wrap(<SamePathGuardedPage />, '/analytics/charts/new?queryId=1'));
+    fireEvent.click(screen.getByText('쿼리 2'));
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    expect(screen.getByText('저장하지 않은 변경사항')).toBeInTheDocument();
+  });
+
+  it('옵션을 켜도 해시 링크(본문 건너뛰기)는 통과한다', () => {
+    render(wrap(<SamePathGuardedPage />, '/analytics/charts/new?queryId=1'));
+    fireEvent.click(screen.getByText('본문으로 건너뛰기'));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('옵션을 켜지 않은 페이지는 같은 pathname·다른 search 링크도 그대로 통과시킨다', () => {
+    render(wrap(<GuardedPage dirty />, '/elsewhere?x=1'));
+    fireEvent.click(screen.getByText('같은 곳'));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 });
