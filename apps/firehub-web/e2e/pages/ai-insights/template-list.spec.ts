@@ -236,6 +236,42 @@ test.describe('리포트 양식 목록 페이지', () => {
     await expect(page.getByText('검색 결과 없음')).toBeVisible();
   });
 
+  test('검색어 입력은 멈춘 뒤에 목록에 반영된다 (WD-1402)', async ({ authenticatedPage: page }) => {
+    // 커스텀 3건 — 글자마다 즉시 거르지 않고 디바운스(300ms) 뒤 한 번에 반영하는지 본다
+    await mockApi(page, 'GET', '/api/v1/proactive/templates', [
+      createTemplate({ id: 2, name: '일간 요약 리포트', builtin: false }),
+      createTemplate({ id: 3, name: '월간 요약 리포트', builtin: false }),
+      createTemplate({ id: 4, name: '주간 통계 리포트', builtin: false }),
+    ]);
+    await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
+
+    // 가짜 시계 — 디바운스 타이머를 실제 시간과 무관하게 정확히 300ms 로 흘려 보낸다(타이밍에 기대는 불안정한 단언을 피한다)
+    await page.clock.install();
+    await page.goto('/ai-insights/templates');
+    await expect(page.getByText('일간 요약 리포트')).toBeVisible();
+    await page.clock.pauseAt(Date.now() + 60_000);
+
+    // 글자 단위로 입력 — 아직 300ms 가 지나지 않았으므로 목록은 그대로 3건이다(글자마다 거르지 않는다)
+    const searchInput = page.getByPlaceholder('템플릿 이름으로 검색...');
+    await searchInput.pressSequentially('주간');
+    await expect(searchInput).toHaveValue('주간');
+    await expect(page.getByText('일간 요약 리포트')).toBeVisible();
+    await expect(page.getByText('월간 요약 리포트')).toBeVisible();
+
+    // 300ms 가 지나면 한 번에 반영돼 「주간 통계 리포트」 만 남는다
+    await page.clock.runFor(300);
+    await expect(page.getByText('주간 통계 리포트')).toBeVisible();
+    await expect(page.getByText('일간 요약 리포트')).toHaveCount(0);
+    await expect(page.getByText('월간 요약 리포트')).toHaveCount(0);
+
+    // 검색어를 지우면 3건이 모두 돌아온다 — 지우기는 디바운스 없이 바로 전달된다
+    await searchInput.fill('');
+    await page.clock.runFor(300);
+    await expect(page.getByText('일간 요약 리포트')).toBeVisible();
+    await expect(page.getByText('월간 요약 리포트')).toBeVisible();
+    await expect(page.getByText('주간 통계 리포트')).toBeVisible();
+  });
+
   test('커스텀 템플릿 카드 클릭 시 템플릿 상세 페이지로 이동한다', { tag: '@smoke' }, async ({ authenticatedPage: page }) => {
     // 커스텀 템플릿 포함 목록 모킹
     await mockApi(page, 'GET', '/api/v1/proactive/templates', [
