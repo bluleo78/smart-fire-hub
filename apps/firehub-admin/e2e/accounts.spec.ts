@@ -374,4 +374,73 @@ test.describe('계정 목록 — 검색을 주소에 (WD-1352)', () => {
     await expect.poll(() => capture.requests.at(-1)?.searchParams.get('q')).toBeNull();
     expect(capture.requests.some((r) => r.searchParams.get('q') === 'zzz' && r.searchParams.get('page') === '0')).toBe(false);
   });
+
+  test('입력을 되돌린 뒤 뒤로가기로 같은 검색어가 와도 page 를 지우지 않는다 (WD-1352 후속)', async ({ authenticatedPage: page }) => {
+    const capture = await mockApi(page, 'GET', '/api/platform/accounts', MANY(), { capture: true });
+    await page.goto('/accounts?q=a');
+    await expect.poll(() => capture.requests.at(-1)?.searchParams.get('q')).toBe('a');
+
+    // 디바운스(300ms) 안에 한 글자 더 쳤다가 되돌린다 — 적용 값은 그대로 'a'.
+    const search = page.getByRole('textbox', { name: SEARCH });
+    await search.pressSequentially('b');
+    await search.press('Backspace');
+    await page.waitForTimeout(600);
+
+    // 다른 검색어로 갔다가 page 가 붙은 같은 검색어로 돌아온다(뒤로가기·링크와 같은 popstate).
+    await page.evaluate(() => {
+      window.history.pushState({}, '', '/accounts?q=b');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await expect(search).toHaveValue('b');
+    await page.waitForTimeout(600);
+    await page.evaluate(() => {
+      window.history.pushState({}, '', '/accounts?q=a&page=2');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await expect(search).toHaveValue('a');
+    await page.waitForTimeout(600);
+    await expect(page).toHaveURL(/q=a&page=2/);
+  });
+
+  test('주소가 밖에서 q 와 page 를 바꾸면 옛 검색어와 새 page 의 요청이 나가지 않는다 (WD-1352 후속)', async ({ authenticatedPage: page }) => {
+    const capture = await mockApi(page, 'GET', '/api/platform/accounts', MANY(), { capture: true });
+    await page.goto('/accounts?q=a');
+    await expect.poll(() => capture.requests.at(-1)?.searchParams.get('q')).toBe('a');
+
+    await page.evaluate(() => {
+      window.history.pushState({}, '', '/accounts?q=b&page=2');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await expect
+      .poll(() => capture.requests.some((r) => r.searchParams.get('q') === 'b' && r.searchParams.get('page') === '2'))
+      .toBe(true);
+    await page.waitForTimeout(600);
+    expect(capture.requests.some((r) => r.searchParams.get('q') === 'a' && r.searchParams.get('page') === '2')).toBe(false);
+  });
+
+  test('범위 밖 page 를 고친 직후 고친 쪽 응답이 오기 전에도 빈 목록 문구를 보이지 않는다 (WD-1352 후속)', async ({ authenticatedPage: page }) => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const requested: string[] = [];
+    await page.route(
+      (url) => url.pathname === '/api/platform/accounts',
+      async (route) => {
+        const p = new URL(route.request().url()).searchParams.get('page') ?? '0';
+        requested.push(p);
+        // 고친 쪽(2) 응답은 풀어 줄 때까지 붙잡아 자리표시(빈 옛 응답) 구간을 늘린다.
+        if (p === '2') await gate;
+        const body = Number(p) >= 3 ? createAccountPage([], { totalElements: 45, totalPages: 3, page: Number(p) }) : MANY();
+        return route.fulfill({ json: body });
+      },
+    );
+    await page.goto('/accounts?page=5');
+
+    await expect.poll(() => requested.includes('2')).toBe(true);
+    await page.waitForTimeout(300);
+    await expect(page.getByText('등록된 계정이 없습니다.')).toHaveCount(0);
+    release();
+    await expect(page.getByText('김소방')).toBeVisible();
+  });
 });

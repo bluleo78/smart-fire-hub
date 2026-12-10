@@ -845,4 +845,97 @@ test.describe('감사 로그 — 필터를 주소에 (WD-1352)', () => {
     await expect(actor).toHaveValue('abcdefghij');
     await expect(page).toHaveURL(/actor=abcdefghij/);
   });
+
+  test('시작일을 바꾼 직후 곧바로 이른 종료일을 같은 틱에 고르면 역전 경고가 남는다 (WD-1352 후속)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', PATH, MANY());
+    await page.goto('/audit-logs');
+    await expect(page.getByLabel('종료일')).toBeVisible();
+    // 두 변경을 한 틱에 넣어 주소 반영 transition 이 끝나기 전에 종료일을 고르게 한다.
+    await page.evaluate(() => {
+      const set = (label: string, value: string) => {
+        const labelEl = Array.from(document.querySelectorAll('label')).find((l) => l.textContent === label)!;
+        const input = document.getElementById(labelEl.htmlFor) as HTMLInputElement;
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      set('시작일', '2026-12-05');
+      set('종료일', '2026-12-01');
+    });
+
+    await expect(page.getByRole('alert')).toContainText('시작일이 종료일보다 늦습니다');
+    await page.waitForTimeout(500);
+    await expect(page.getByRole('alert')).toContainText('시작일이 종료일보다 늦습니다');
+    await expect(page.getByLabel('종료일')).toHaveValue('2026-12-01');
+  });
+
+  test('입력을 되돌린 뒤 뒤로가기로 같은 행위자가 와도 page 를 지우지 않는다 (WD-1352 후속)', async ({ authenticatedPage: page }) => {
+    const capture = await mockApi(page, 'GET', PATH, MANY(), { capture: true });
+    await page.goto('/audit-logs?actor=a');
+    await expect.poll(() => capture.requests.at(-1)?.searchParams.get('actor')).toBe('a');
+
+    const actor = page.getByLabel('행위자');
+    await actor.pressSequentially('b');
+    await actor.press('Backspace');
+    await page.waitForTimeout(600);
+
+    await page.evaluate(() => {
+      window.history.pushState({}, '', '/audit-logs?actor=b');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await expect(actor).toHaveValue('b');
+    await page.waitForTimeout(600);
+    await page.evaluate(() => {
+      window.history.pushState({}, '', '/audit-logs?actor=a&page=2');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await expect(actor).toHaveValue('a');
+    await page.waitForTimeout(600);
+    await expect(page).toHaveURL(/actor=a&page=2/);
+  });
+
+  test('주소가 밖에서 행위자와 page 를 바꾸면 옛 행위자와 새 page 의 요청이 나가지 않는다 (WD-1352 후속)', async ({ authenticatedPage: page }) => {
+    const capture = await mockApi(page, 'GET', PATH, MANY(), { capture: true });
+    await page.goto('/audit-logs?actor=a&target=x');
+    await expect.poll(() => capture.requests.at(-1)?.searchParams.get('actor')).toBe('a');
+
+    await page.evaluate(() => {
+      window.history.pushState({}, '', '/audit-logs?actor=b&target=y&page=2');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await expect
+      .poll(() =>
+        capture.requests.some(
+          (r) => r.searchParams.get('actor') === 'b' && r.searchParams.get('target') === 'y' && r.searchParams.get('page') === '2',
+        ),
+      )
+      .toBe(true);
+    await page.waitForTimeout(600);
+    expect(capture.requests.some((r) => r.searchParams.get('page') === '2' && r.searchParams.get('actor') === 'a')).toBe(false);
+    expect(capture.requests.some((r) => r.searchParams.get('page') === '2' && r.searchParams.get('target') === 'x')).toBe(false);
+  });
+
+  test('범위 밖 page 를 고친 직후 고친 쪽 응답이 오기 전에도 빈 상태 문구를 보이지 않는다 (WD-1352 후속)', async ({ authenticatedPage: page }) => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const requested: string[] = [];
+    await page.route(
+      (url) => url.pathname === PATH,
+      async (route) => {
+        const p = new URL(route.request().url()).searchParams.get('page') ?? '0';
+        requested.push(p);
+        if (p === '2') await gate;
+        const body = Number(p) >= 3 ? createAuditPage([], { totalPages: 3, totalElements: 50 }) : MANY();
+        return route.fulfill({ json: body });
+      },
+    );
+    await page.goto('/audit-logs?page=5');
+
+    await expect.poll(() => requested.includes('2')).toBe(true);
+    await page.waitForTimeout(300);
+    await expect(page.getByText('감사 로그가 없습니다.')).toHaveCount(0);
+    release();
+    await expect(page.getByRole('cell', { name: createAuditLog().username }).first()).toBeVisible();
+  });
 });
