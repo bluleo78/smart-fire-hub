@@ -2,7 +2,12 @@ import type { Page } from '@playwright/test';
 
 import type { AnalyticsAdminItem } from '../../../src/types/analytics';
 import { createDeleteImpact } from '../../factories/analytics.factory';
-import { setupChartListMocks, setupDashboardListMocks, setupQueryListMocks } from '../../fixtures/analytics.fixture';
+import {
+  mockAnalyticsAdminPermissions,
+  setupChartListMocks,
+  setupDashboardListMocks,
+  setupQueryListMocks,
+} from '../../fixtures/analytics.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { holdApi } from '../../fixtures/hold-api';
@@ -27,11 +32,6 @@ function createAdminItem(overrides?: Partial<AnalyticsAdminItem>): AnalyticsAdmi
     updatedAt: '2026-10-20T09:00:00',
     ...overrides,
   };
-}
-
-/** 관리자 권한(analytics:admin) — 실제 ADMIN 처럼 읽기·쓰기도 함께 준다 */
-async function mockAdminPermissions(page: Page) {
-  await mockApi(page, 'GET', '/api/v1/auth/me/permissions', ['analytics:read', 'analytics:write', 'analytics:admin']);
 }
 
 /** 관리자 목록 API 호출 수를 센다 — 권한 없는 사용자 화면에서는 0이어야 한다 */
@@ -69,7 +69,7 @@ test.describe('분석 자산 「워크스페이스 전체」 보기 (WD-199)', (
   // WD-1255: 「워크스페이스 전체」 표의 작업 열 머리글이 비어 있어 스크린리더가 열 이름을 읽지 못했다 — 이 표의 thead 에 sr-only 이름 「작업」이 정확히 하나 있어야 한다.
   test('워크스페이스 전체 표 작업 열 머리글이 스크린리더 이름을 가진다 (WD-1255)', async ({ authenticatedPage: page }) => {
     await setupChartListMocks(page, 1);
-    await mockAdminPermissions(page);
+    await mockAnalyticsAdminPermissions(page);
     await mockApi(page, 'GET', '/api/v1/analytics/admin/charts', [
       createAdminItem({ id: 10, name: '남의 차트', ownerName: '홍길동', isShared: true }),
     ]);
@@ -85,7 +85,7 @@ test.describe('분석 자산 「워크스페이스 전체」 보기 (WD-199)', (
     authenticatedPage: page,
   }) => {
     await setupChartListMocks(page, 1);
-    await mockAdminPermissions(page);
+    await mockAnalyticsAdminPermissions(page);
     const listCapture = await mockApi(
       page,
       'GET',
@@ -159,7 +159,7 @@ test.describe('분석 자산 「워크스페이스 전체」 보기 (WD-199)', (
 
   test('관리자 대시보드 — 일반 삭제 확인 창으로 관리자 삭제 API 를 부른다', async ({ authenticatedPage: page }) => {
     await setupDashboardListMocks(page, 1);
-    await mockAdminPermissions(page);
+    await mockAnalyticsAdminPermissions(page);
     await mockApi(page, 'GET', '/api/v1/analytics/admin/dashboards', [
       createAdminItem({ id: 20, name: '정지된 사람 대시보드', ownerActive: false }),
     ]);
@@ -189,7 +189,7 @@ test.describe('분석 자산 「워크스페이스 전체」 보기 (WD-199)', (
     authenticatedPage: page,
   }) => {
     await setupQueryListMocks(page, 1);
-    await mockAdminPermissions(page);
+    await mockAnalyticsAdminPermissions(page);
     await mockApi(page, 'GET', '/api/v1/analytics/admin/queries', [
       createAdminItem({ id: 30, name: '정지된 사람 쿼리', isShared: true }),
     ]);
@@ -231,7 +231,7 @@ test.describe('분석 자산 「워크스페이스 전체」 보기 (WD-199)', (
 
   test('관리자 — 이미 지워진 항목의 삭제 창은 확인 버튼을 막고 안내한다', async ({ authenticatedPage: page }) => {
     await setupChartListMocks(page, 1);
-    await mockAdminPermissions(page);
+    await mockAnalyticsAdminPermissions(page);
     await mockApi(page, 'GET', '/api/v1/analytics/admin/charts', [createAdminItem({ id: 12, name: '지워진 차트' })]);
     await mockApi(
       page,
@@ -253,7 +253,7 @@ test.describe('분석 자산 「워크스페이스 전체」 보기 (WD-199)', (
     authenticatedPage: page,
   }) => {
     await setupChartListMocks(page, 1);
-    await mockAdminPermissions(page);
+    await mockAnalyticsAdminPermissions(page);
     await mockApi(page, 'GET', '/api/v1/analytics/admin/queries', [
       createAdminItem({ id: 31, name: '매출 쿼리', ownerName: '홍길동' }),
       createAdminItem({ id: 32, name: '재고 쿼리', ownerName: '김철수' }),
@@ -279,7 +279,7 @@ test.describe('분석 자산 「워크스페이스 전체」 보기 (WD-199)', (
     authenticatedPage: page,
   }) => {
     await setupDashboardListMocks(page, 1);
-    await mockAdminPermissions(page);
+    await mockAnalyticsAdminPermissions(page);
     // 쿼리가 5xx 를 한 번 자동으로 다시 시도하므로 요청 횟수가 아니라 플래그로 응답을 바꾼다 —
     // 사용자가 「다시 시도」를 누르기 전까지는 계속 500, 누른 뒤부터 성공
     let failing = true;
@@ -326,7 +326,7 @@ test.describe('분석 자산 「워크스페이스 전체」 보기 (WD-199)', (
     authenticatedPage: page,
   }) => {
     await setupChartListMocks(page, 1);
-    await mockAdminPermissions(page);
+    await mockAnalyticsAdminPermissions(page);
     // 5xx 는 쿼리가 한 번 자동으로 다시 시도하므로 요청 수는 정확한 값이 아니라 「늘었는가」로 본다
     let calls = 0;
     await page.route(
@@ -365,7 +365,7 @@ test.describe('분석 자산 「워크스페이스 전체」 보기 (WD-199)', (
     authenticatedPage: page,
   }) => {
     await setupQueryListMocks(page, 1);
-    await mockAdminPermissions(page);
+    await mockAnalyticsAdminPermissions(page);
     await mockApi(
       page,
       'GET',
@@ -391,7 +391,7 @@ test.describe('분석 자산 「워크스페이스 전체」 보기 (WD-199)', (
     authenticatedPage: page,
   }) => {
     await setupChartListMocks(page, 1);
-    await mockAdminPermissions(page);
+    await mockAnalyticsAdminPermissions(page);
     await mockApi(
       page,
       'GET',
@@ -412,7 +412,7 @@ test.describe('분석 자산 「워크스페이스 전체」 보기 (WD-199)', (
 
   test('관리자 — 검색 초기화를 Enter 로 누르면 초점이 검색 입력으로 간다 (WD-985)', async ({ authenticatedPage: page }) => {
     await setupChartListMocks(page, 1);
-    await mockAdminPermissions(page);
+    await mockAnalyticsAdminPermissions(page);
     await mockApi(page, 'GET', '/api/v1/analytics/admin/queries', [
       createAdminItem({ id: 31, name: '매출 쿼리', ownerName: '홍길동' }),
     ]);
@@ -436,7 +436,7 @@ test.describe('분석 자산 「워크스페이스 전체」 보기 (WD-199)', (
   test('관리자 — 공유 해제 확인 창의 「공유 해제」를 더블클릭해도 unshare 요청은 한 번만 나간다 (WD-524)', async ({
     authenticatedPage: page,
   }) => {
-    await mockAdminPermissions(page);
+    await mockAnalyticsAdminPermissions(page);
     await setupDashboardListMocks(page, 1);
     await setupChartListMocks(page, 1);
     await setupQueryListMocks(page, 1);
