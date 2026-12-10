@@ -453,6 +453,43 @@ abstract class ProactiveJobRepositoryContractTest extends TenantPairContractBase
   }
 
   @Test
+  @DisplayName(
+      "advanceNextExecuteAt 는 다음 실행이 스냅샷 그대로여도 꺼진 작업이면 옮기지 않는다 — WD-1320 가드 단독 (WD-1323 리뷰 후속)")
+  void advanceNextExecuteAt_disabledJobWithMatchingSnapshot_isRejected() {
+    // 다음 실행이 스냅샷(n1)과 같아 WD-1323 비교는 통과하는 상태에서, 활성 조건(WD-1320)만으로 막히는지 본다.
+    // 앞 테스트의 「꺼진 작업」은 다음 실행이 null 이라 스냅샷 비교에서도 막혀 활성 가드가 없어도 통과했다.
+    LocalDateTime n1 = LocalDateTime.of(2031, 2, 4, 4, 5, 6);
+    LocalDateTime n2 = LocalDateTime.of(2031, 2, 5, 4, 5, 6);
+    long job = createJob(tenantA, userA, "advd-" + prefix, false);
+    runA(() -> repository().updateNextExecuteAt(job, n1));
+
+    runA(() -> repository().advanceNextExecuteAt(job, n2, n1));
+
+    assertThat(fx.proactiveJobStored(job).nextExecuteAt())
+        .as("꺼진 작업의 다음 실행을 옛 스냅샷 계산값으로 옮기지 않는다")
+        .isEqualTo(n1);
+  }
+
+  @Test
+  @DisplayName(
+      "updateLastExecuted·advanceNextExecuteAt 는 기대값이 null 이면 다음 실행을 바꾸지 않는다 (WD-1323 리뷰 후속)")
+  void nullExpected_neverWritesNext() {
+    LocalDateTime n1 = LocalDateTime.of(2031, 2, 4, 4, 5, 6);
+    LocalDateTime n2 = LocalDateTime.of(2031, 2, 5, 4, 5, 6);
+    LocalDateTime last = LocalDateTime.of(2031, 2, 3, 4, 5, 6);
+    long job = createJob(tenantA, userA, "nexp-" + prefix, true);
+    runA(() -> repository().updateNextExecuteAt(job, n1));
+
+    // 두 구현(jOOQ·MyBatis) 모두 기대값 null 비교가 = NULL(늘 거짓)이라 일정이 있는 켜진 작업도 바꾸지 않는다
+    runA(() -> repository().updateLastExecuted(job, last, n2, null));
+    assertThat(fx.proactiveJobStored(job).nextExecuteAt()).isEqualTo(n1);
+    assertThat(fx.proactiveJobStored(job).lastExecutedAt()).isEqualTo(last);
+
+    runA(() -> repository().advanceNextExecuteAt(job, n2, null));
+    assertThat(fx.proactiveJobStored(job).nextExecuteAt()).isEqualTo(n1);
+  }
+
+  @Test
   @DisplayName("updateLastExecuted 는 실행 도중 다시 등록된 다음 실행을 덮지 않고 마지막 실행만 쓴다 (WD-1323)")
   void updateLastExecuted_skipsNextWhenRescheduledDuringRun() {
     long job = createJob(tenantA, userA, "resch-" + prefix, true);
