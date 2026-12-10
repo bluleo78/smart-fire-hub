@@ -162,6 +162,12 @@ public class MyBatisUserRepository implements UserRepository {
   }
 
   @Override
+  public Optional<Boolean> lockActiveFlag(long id) {
+    // 행이 없으면 null → empty. 잠금(lockNoKeyUpdate — PG 는 FOR NO KEY UPDATE, Tibero 는 FOR UPDATE)은 호출자 트랜잭션이 유지한다(WD-1324).
+    return Optional.ofNullable(mapper.lockActiveFlag(id));
+  }
+
+  @Override
   public int countActiveAdmins(long tenantId) {
     return mapper.countActiveAdmins(tenantId);
   }

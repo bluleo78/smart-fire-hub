@@ -294,6 +294,18 @@ public class JooqUserRepository implements UserRepository {
   }
 
   @Override
+  public Optional<Boolean> lockActiveFlag(long id) {
+    // 행 잠금으로 동시 계정 정지와 직렬화한다(WD-1324). FOR UPDATE 가 아니라 FOR NO KEY UPDATE 인 이유:
+    // FOR UPDATE 는 FK 검사의 KEY SHARE 와도 충돌해, 이 Owner 를 참조하는 다른 INSERT(로그인 refresh_token 등)가
+    // 커밋까지 막힌다. NO KEY UPDATE 도 정지의 조건부 UPDATE 와는 충돌하므로 직렬화는 유지된다.
+    return dsl.select(USER.IS_ACTIVE)
+        .from(USER)
+        .where(USER.ID.eq(id))
+        .forNoKeyUpdate()
+        .fetchOptional(USER.IS_ACTIVE);
+  }
+
+  @Override
   public int countActiveAdmins(long tenantId) {
     return dsl.select(countDistinct(USER.ID))
         .from(activeAdminsOf(tenantId))

@@ -85,23 +85,31 @@ public class PlatformTenantService {
    */
   @Transactional
   public TenantCreatedResponse create(CreateTenantRequest request, long operatorId) {
-    // 사용자 존재 확인은 기존 UserRepository 를 쓴다 — 같은 전역 테이블에 조회를 하나 더 만들면
-    // 나중에 사용자 조회 규칙이 바뀔 때 이쪽만 남는다.
-    UserResponse owner =
+    // WD-1324: Owner 의 존재·활성은 Owner 행을 잠그며(PG: FOR NO KEY UPDATE, Tibero: FOR UPDATE) 읽은 값 하나로 판단한다.
+    // 잠그지 않으면 "활성 확인 → 운영자 정지 커밋 → 멤버십 삽입" 순서로 비활성 Owner 의 테넌트가 생긴다.
+    // 정지(PlatformAccountService.deactivate)의 조건부 UPDATE 도 같은 행을 잠그므로 두 요청은 순차 실행과 같은 결과가 된다
+    // (생성이 먼저면 정지가 기다렸다 적용, 정지가 먼저면 생성이 기다렸다 비활성을 읽고 거절). 잠금은 이 트랜잭션 끝까지 유지된다.
+    // 잠그지 않은 조회(findById)의 활성 값은 낡을 수 있어 판단에 쓰지 않는다 — 거절 문구의 username 을 얻을 때만 쓴다.
+    boolean ownerActive =
         userRepository
-            .findById(request.ownerUserId())
+            .lockActiveFlag(request.ownerUserId())
             // Owner 없는 테넌트는 아무도 들어갈 수 없다 — 만들기 전에 막는다.
             .orElseThrow(
                 () ->
                     new FieldValidationException(
                         "ownerUserId", "존재하지 않는 사용자입니다: " + request.ownerUserId()));
-    if (!owner.isActive()) {
+    if (!ownerActive) {
       // 비활성 계정은 로그인할 수 없다 — Owner 로 두면 아무도 들어갈 수 없는 테넌트가 만들어진다(WD-316).
       // 화면의 Owner 검색은 비활성 계정을 빼지만, 고른 뒤 비활성화되는 경합·API 직접 호출은 서버만 막을 수 있다.
-      // 필드 단위 400 — 화면이 Owner 칸에 오류를 달 수 있게 한다(WD-1200).
+      // 필드 단위 400 — 화면이 Owner 칸에 오류를 달 수 있게 한다(WD-1200). 행은 잠겨 있어 username 조회는 늘 성공한다.
+      String ownerName =
+          userRepository
+              .findById(request.ownerUserId())
+              .map(UserResponse::username)
+              .orElse(String.valueOf(request.ownerUserId()));
       throw new FieldValidationException(
           "ownerUserId",
-          "비활성화된 계정은 초기 Owner 로 지정할 수 없습니다. 계정을 다시 활성화하거나 다른 사용자를 선택하세요: " + owner.username());
+          "비활성화된 계정은 초기 Owner 로 지정할 수 없습니다. 계정을 다시 활성화하거나 다른 사용자를 선택하세요: " + ownerName);
     }
     if (tenantRepository.slugExists(request.slug())) {
       // UNIQUE 위반을 500 으로 흘리지 않고 400 으로 알려준다.
