@@ -658,12 +658,14 @@ export default function InstanceGraph(props: Props) {
 
   // 관계 내비게이션 포커스 — focusKey 변경 시 해당 노드를 선택하고 화면 중앙으로 이동한다.
   // getElementById는 셀렉터 파싱이 없어 콜론(:) 포함 키도 안전하다(cy.$('#..')는 이스케이프 필요).
+  // 이전 선택 해제를 노드 존재 가드보다 먼저 한다 — 타입 필터 등으로 대상 노드가 캔버스에 없어도 서랍은 그 노드로
+  // 바뀌므로, 해제하지 않으면 캔버스에는 이전 노드가 선택된 채 남아 서랍과 어긋난다 (WD-1397).
   useEffect(() => {
     const cy = cyRef.current;
     if (!cy || !focusKey) return;
+    cy.$(':selected').unselect();
     const node = cy.getElementById(focusKey);
     if (node.empty()) return;
-    cy.$(':selected').unselect();
     node.select();
     cy.animate({ center: { eles: node }, zoom: Math.max(cy.zoom(), 1) }, { duration: 300 });
   }, [focusKey]);

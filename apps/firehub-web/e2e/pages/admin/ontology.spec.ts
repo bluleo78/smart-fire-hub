@@ -316,6 +316,52 @@ test.describe('지식그래프 시각화 페이지', () => {
     expect(selectedId).toBe(equipment.key);
   });
 
+  test('인스펙터 관계에서 타입 필터로 숨은 노드로 이동하면 캔버스의 이전 선택이 풀린다 (WD-1397)', async ({
+    authenticatedPage: page,
+  }) => {
+    const graph = createOntologyGraph();
+    const building = graph.nodes.find((n) => n.type === 'Building')!;
+    const equipmentCount = graph.nodes.filter((n) => n.type === 'Equipment').length;
+    await setupOntologyMocks(page);
+    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('tab', { name: '그래프 탐색' }));
+    await page.getByRole('tab', { name: '그래프 탐색' }).click();
+    await expectNodeCount(page, graph.nodes.length);
+
+    // Equipment 타입을 필터로 숨긴다 → 캔버스에서 Equipment 노드가 사라진다.
+    // (필터 변경은 캔버스 요소를 통째로 다시 그려 선택이 풀리므로, 선택은 필터 적용 뒤에 만든다.)
+    const equipmentButton = page.getByTestId('type-filter-panel').getByRole('button', { name: /Equipment/ });
+    await expect(equipmentButton).toHaveAttribute('aria-pressed', 'true');
+    await equipmentButton.click();
+    await expect(equipmentButton).toHaveAttribute('aria-pressed', 'false');
+    await expectNodeCount(page, graph.nodes.length - equipmentCount);
+
+    // 강남타워(Building) tap → 인스펙터 오픈(관계 목록에는 숨은 스프링클러설비도 남아 있다).
+    // 프로그래매틱 tap 은 캔버스 선택을 만들지 않으므로 실제 클릭처럼 select() 도 함께 한다.
+    await page.evaluate((key) => {
+      const node = (window as unknown as {
+        __ontologyCy: { $(sel: string): { emit(e: string): void; select(): void } };
+      }).__ontologyCy.$(`#${key}`);
+      node.emit('tap');
+      node.select();
+    }, building.key);
+    const drawer = page.getByTestId('node-detail-drawer');
+    await expect(drawer).toContainText(building.name);
+    // 캔버스에서 선택된 노드 수 — 서랍 이동 전후로 같은 방식으로 읽는다.
+    const countSelectedNodes = () =>
+      page.evaluate(() => {
+        const cy = (window as unknown as { __ontologyCy: { $(s: string): { length: number } } }).__ontologyCy;
+        return cy.$('node:selected').length;
+      });
+    expect(await countSelectedNodes()).toBe(1);
+
+    // 서랍 관계에서 숨은 노드(스프링클러설비)로 이동 → 서랍은 대상 노드로 바뀐다.
+    await drawer.getByRole('button', { name: '스프링클러설비' }).click();
+    await expect(drawer.getByRole('heading')).toContainText('Equipment');
+
+    // 캔버스에는 대상이 없으므로, 서랍과 어긋나지 않게 이전 선택(Building)이 풀려야 한다(입력→처리→출력).
+    expect(await countSelectedNodes()).toBe(0);
+  });
+
   test('인스펙터 좌측 핸들 드래그로 폭을 조절한다', async ({ authenticatedPage: page }) => {
     const graph = createOntologyGraph();
     const building = graph.nodes.find((n) => n.type === 'Building')!;
