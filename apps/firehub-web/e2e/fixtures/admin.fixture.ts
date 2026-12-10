@@ -15,6 +15,7 @@ import {
   createAiClassifyCredential,
   createAiCredential,
   createAiSettings,
+  createApiConnectionReferences,
   createApiConnections,
   createAuditLogs,
   createBasicApiConnection,
@@ -412,6 +413,10 @@ export async function setupApiConnectionListMocks(page: Page) {
   );
   // refresh-all: 전체 갱신 트리거
   await mockApi(page, 'POST', '/api/v1/api-connections/refresh-all', { jobId: 'test-job-id' });
+  // 삭제 확인 창이 여는 즉시 부르는 참조 조회(WD-1334) — 기본은 쓰는 파이프라인 0건. 실패하는 프록시 요청에 기대지 않게 한다.
+  for (const { id } of connections) {
+    await mockApi(page, 'GET', `/api/v1/api-connections/${id}/references`, createApiConnectionReferences([], { apiConnectionId: id }));
+  }
 }
 
 /**
@@ -436,6 +441,13 @@ export async function setupApiConnectionDetailMocks(page: Page, connectionId = 1
     responseHeaders: { 'content-type': 'application/json' },
     responseContentType: 'application/json',
   });
+  // 삭제 확인 창의 참조 조회(WD-1334) — 기본은 쓰는 파이프라인 0건
+  await mockApi(
+    page,
+    'GET',
+    `/api/v1/api-connections/${connectionId}/references`,
+    createApiConnectionReferences([], { apiConnectionId: connectionId }),
+  );
 }
 
 /**

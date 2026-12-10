@@ -21,6 +21,25 @@ export function useApiConnections() {
 }
 
 /**
+ * 삭제 확인 창용 참조 조회(WD-1334) — 이 연결을 쓰는 파이프라인.
+ * 키를 ['apiConnections'] 아래에 두지 않는다 — 삭제 성공의 목록 무효화가 닫히는 중인 창의 재조회를 부르지 않게.
+ * gcTime 0: 창이 닫히면 결과를 버려 다시 열 때 새로 조회한다. retry false: 실패하면 바로 안내로 넘어가 확정이 오래 막히지 않게 한다.
+ */
+export function useApiConnectionReferences(id: number) {
+  return useQuery({
+    queryKey: ['api-connection-references', id],
+    queryFn: ({ signal }) => apiConnectionsApi.getReferences(id, signal).then((r) => r.data),
+    gcTime: 0,
+    retry: false,
+    // 오프라인이면 기본값(online)에서는 조회가 일시정지(paused)되어 창이 「확인하는 중」에 영원히 머문다 — 삭제 확정도 막힌다.
+    // 'always' 로 오프라인에서도 요청을 시도해 바로 실패시키고, 실패 분기(안내 + 확정 허용)로 넘어가게 한다.
+    networkMode: 'always',
+    // 창을 열 때 받은 답이면 충분하고, 다시 열면 gcTime 0 으로 새로 조회되므로 창 포커스 복귀 때 재조회하지 않는다.
+    refetchOnWindowFocus: false,
+  });
+}
+
+/**
  * API 연결 단건 조회. id 가 없으면(null·undefined — 잘못된 주소 id 등) 조회하지 않는다(WD-652·WD-661).
  * 0 같은 대체값 + enabled 조건에 기대지 않고 skipToken 으로 끈다 — 없는 id 로는 조회 함수가 아예 만들어지지 않는다.
  */

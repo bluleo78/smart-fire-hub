@@ -15,6 +15,19 @@ export type ApiConnectionAuthType = 'API_KEY' | 'BEARER' | 'BASIC';
  */
 export type StoredApiConnectionAuthType = ApiConnectionAuthType | 'OAUTH2';
 
+/** 연결을 쓰는 파이프라인 한 건(서버 ApiConnectionReferencesResponse.PipelineRef) */
+export interface ApiConnectionReferenceItem {
+  id: number;
+  name: string;
+}
+
+/** 연결 참조 조회 응답(WD-1334) — GET /api-connections/{id}/references. 파이프라인 스텝이 쓰는 연결은 서버가 삭제를 409 로 막는다. */
+export interface ApiConnectionReferencesResponse {
+  apiConnectionId: number;
+  pipelines: ApiConnectionReferenceItem[];
+  totalCount: number;
+}
+
 /** API 연결 응답 (기존 + 신규 상태 필드) */
 export interface ApiConnectionResponse {
   id: number;
