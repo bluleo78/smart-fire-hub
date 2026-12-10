@@ -186,16 +186,19 @@ export default function HomePage() {
     isLoading: isPermissionsLoading,
     isOfflinePaused: isPermissionsOfflinePaused,
     isFailedUnknown: isPermissionsFailedUnknown,
+    refetchPermissions,
   } = usePipelinePermissions();
   // 권한을 아직 모른다 — 오프라인으로 권한 조회가 멈춘 동안은 기다리지 않는다(WD-1234). 건강 상태줄과 통계 실패 카드가 같은 규칙을 쓴다(WD-1337)
   // 권한 조회가 실패했거나 오프라인으로 멈췄으면 「없음」이 아니라 「모름」이다 — 기다리지도, 없다고 단정하지도 않는다(WD-1337)
   const isPermissionsUnknown = isPermissionsOfflinePaused || isPermissionsFailedUnknown;
   // 통계 실패 카드용 판정 — 실패한 권한 재조회 중에도 카드는 「모름」 문구로 유지한다.
   const isPermissionsPending = isPermissionsLoading && !isPermissionsUnknown;
-  // 건강 상태줄용 판정 — 예전 규칙(WD-1234) 그대로: 오프라인 멈춤이 아니면 권한 로딩 중 항상 골격을 그린다.
-  // 실패한 권한을 다시 불러오는 동안(isFailedUnknown)에도 골격이어야 한다 — 골격 없이 줄이 먼저 그려지면 권한이 정해질 때
-  // 파이프라인 요약이 끼어들며 줄이 밀린다(WD-272). 「모름」 처리는 통계 실패 카드에만 적용하므로 두 판정을 따로 둔다.
-  const isPermissionsPendingForHealth = isPermissionsLoading && !isPermissionsOfflinePaused;
+  // 건강 상태줄용 판정 — 처음 권한을 기다리는 동안만 골격을 그린다(오프라인 멈춤은 WD-1234 대로 제외).
+  // 권한 조회가 실패한 적 있는(isFailedUnknown) 재조회 중에는 골격 대신 줄을 유지한다(WD-1375):
+  // 줄이 이미 「권한을 불러오지 못했습니다」 안내로 자리를 잡고 있어 파이프라인 요약이 늦게 끼어들며 밀리는 일(WD-272)이 없고,
+  // 골격으로 바꾸면 누른 「다시 시도」 버튼이 사라져 진행 표시(「다시 시도 중…」)와 포커스를 잃는다.
+  const isPermissionsPendingForHealth =
+    isPermissionsLoading && !isPermissionsOfflinePaused && !isPermissionsFailedUnknown;
   // 재조회가 진행 중이거나 오프라인으로 멈춰 기다리는 중 — isFetching 은 멈춤(paused)에서 거짓이라 쓰지 않는다
   const isStatsFetchPending = statsFetchStatus !== 'idle';
 
@@ -289,7 +292,10 @@ export default function HomePage() {
       ? '최근 임포트·실행을 불러오지 못했습니다.'
       : '최근 임포트를 불러오지 못했습니다.';
   const showImportsCard = !!stats && stats.recentImports.length > 0;
-  const showExecutionsCard = canReadPipeline && !!stats && stats.recentExecutions.length > 0;
+  // 권한을 「모름」(조회 실패·오프라인)일 때도 서버가 실행을 보냈다면 보인다 — 서버는 pipeline:read 가 없으면
+  // 통계에서 실행을 빼고 보내므로(WD-272) 데이터가 있다는 것 자체가 권한이 있다는 뜻이다. 모름을 「없음」으로 취급해 숨기지 않는다.
+  const showExecutionsCard =
+    (canReadPipeline || isPermissionsUnknown) && !!stats && stats.recentExecutions.length > 0;
   const lastCardSpansTwo = showImportsCard !== showExecutionsCard;
 
   return (
@@ -317,6 +323,18 @@ export default function HomePage() {
           // 요약 버튼·숫자 묶음도 줄을 바꿀 수 있게 한다(WD-574, WCAG 1.4.10 Reflow) — 항목마다 whitespace-nowrap 이라
           // 버튼이 한 줄로 고정되면 320px 폭(400% 확대)에서 main 밖으로 넘쳐 가로 스크롤이 생겼다. 낱말(「빈 데이터」)은 그대로 한 덩어리.
           <div className="flex flex-wrap items-center gap-x-6 gap-y-2 [word-break:keep-all]">
+            {/* 권한 조회 실패(오프라인 멈춤 제외) — 파이프라인 요약 자리에 안내와 다시 시도를 보인다(WD-1375).
+                다른 지표는 그대로 둬 권한 하나 때문에 건강 상태줄 전체가 막히지 않게 한다 */}
+            {isPermissionsFailedUnknown && !isPermissionsOfflinePaused && (
+              <>
+                <HomeLoadError
+                  message="권한을 불러오지 못했습니다."
+                  retrying={isPermissionsLoading}
+                  onRetry={() => void refetchPermissions()}
+                />
+                <div className="h-4 w-px bg-border" />
+              </>
+            )}
             {/* Pipeline summary — 조회 권한이 있을 때만(WD-272) */}
             {canReadPipeline && (
               <>
