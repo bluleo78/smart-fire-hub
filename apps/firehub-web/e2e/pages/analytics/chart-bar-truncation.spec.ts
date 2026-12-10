@@ -89,6 +89,34 @@ test.describe('막대 차트 앞 100개 자르기 (WD-1285)', () => {
     await expectFirstHundredRows(page);
   });
 
+  test('표 보기로 바꾸면 잘림 안내가 사라지고 빈 높이가 남지 않으며, 그림 보기로 돌아오면 안내가 다시 보인다 (WD-1385)', async ({ authenticatedPage: page }) => {
+    await renderBuilderBar(page, 1000, ['value']);
+    const notice = page.getByTestId('bar-truncation-notice');
+    await expect(notice).toHaveText('막대 1,000개 중 앞 100개만 표시');
+
+    // 표 보기 — 막대가 화면에 없고 표 캡션이 잘림을 이미 알리므로(표는 최대 100행) 막대 잘림 안내는 사라져야 한다
+    await page.getByRole('button', { name: '표로 보기' }).click();
+    await expect(notice).toHaveCount(0);
+    const fig = page.getByTestId('chart-figure');
+    const region = fig.getByRole('region');
+    await expect(region).toBeVisible();
+    // 표 캡션이 잘림을 대신 알린다
+    await expect(region.locator('caption')).toContainText('전체 1,000행 중 처음 100행');
+    // BarChartView 루트에 고정 height 인라인 스타일이 없어야 한다 (WD-1385)
+    const barRoot = fig.getByTestId('bar-chart-root');
+    expect((await barRoot.getAttribute('style')) ?? '').not.toContain('height');
+    // 일반 「빈 공간 없음」 가드 — figure 가 표 영역보다 크게 부풀지 않는다(위 직접 단언이 못 잡는 다른 원인 대비)
+    const figBox = (await fig.boundingBox())!;
+    const regionBox = (await region.boundingBox())!;
+    // 실측 여유는 0px — +2px 는 서브픽셀 반올림만 흡수한다.
+    expect(figBox.height).toBeLessThanOrEqual(regionBox.height + 2);
+
+    // 그림 보기로 복귀
+    await page.getByRole('button', { name: '표로 보기' }).click();
+    await expect(notice).toHaveText('막대 1,000개 중 앞 100개만 표시');
+    await expect(page.locator('.recharts-bar-rectangle')).toHaveCount(100);
+  });
+
   test('20행은 안내가 없고 막대 20개', async ({ authenticatedPage: page }) => {
     await renderBuilderBar(page, 20, ['value']);
     await expect(page.locator('.recharts-bar-rectangle')).toHaveCount(20);
