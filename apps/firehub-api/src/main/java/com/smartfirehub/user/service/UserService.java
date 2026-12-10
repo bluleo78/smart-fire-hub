@@ -479,8 +479,8 @@ public class UserService {
   }
 
   /**
-   * 요청한 역할 id 가 모두 이 워크스페이스에 있는가 — 멤버 추가(400 INVALID_ROLE)와 역할 저장(409 ROLE_REFERENCE_GONE)이 함께 쓴다.
-   * 역할 조회는 테넌트 RLS 를 받으므로 남의 테넌트 역할 id 도 없는 것으로 본다.
+   * 요청한 역할 id 가 모두 이 워크스페이스에 있는가 — 멤버 추가(400 INVALID_ROLE)가 쓴다(역할 저장은 잠그며 확인하는 {@link
+   * RoleRepository#lockExistingIds}). 역할 조회는 테넌트 RLS 를 받으므로 남의 테넌트 역할 id 도 없는 것으로 본다.
    */
   private boolean allRolesVisible(Collection<Long> roleIds) {
     return roleRepository.findExistingIds(roleIds).containsAll(roleIds);
@@ -651,16 +651,18 @@ public class UserService {
     if (removesAdmin && isLastActiveAdmin(userId, membership, tenantId)) {
       throw new IllegalStateException("이 워크스페이스의 마지막 활성 ADMIN 에게서 ADMIN 역할을 뺄 수 없습니다");
     }
+    // 삭제된 역할 확인(WD-1322) — 동시 편집 충돌(409) 뒤, 역할 범위(403) 판정 앞에 둔다. 보이지 않는 id(지워진 역할·RLS 로 가려진 남의 테넌트
+    // 역할)는 위임자에게도 같은 409 라, 화면이 역할 목록을 다시 읽고 이어 저장할 수 있다(리뷰 후속 — 403 이면 같은 거부가 되풀이된다).
+    // 남의 테넌트 id 도 「없음」과 구별되지 않아 존재가 새지 않고, 보이는 id 의 범위 판정(fail-closed, WD-116)은 아래에서 그대로 한다.
+    // 보이는 역할 행은 이 트랜잭션 끝까지 잠가, 아래 범위 판정·저장 사이에 지워지지 않게 한다(지워지면 외래키 위반이나 위임자 범위 403 으로 샌다).
+    if (!roleRepository.lockExistingIds(requested).containsAll(requested)) {
+      throw new RoleReferenceGoneException();
+    }
     List<RoleResponse> before = roleRepository.findByUserId(userId);
     // USER 자동 추가는 위임자가 정한 변경이 아니라 서버 규칙이므로 범위 판정 대상에서 뺀다(role:assign 만 가진 호출자가 403 을 받지 않게).
     Set<Long> guarded = new HashSet<>(changedRoleIds(before, requested));
     guarded.remove(userRoleId);
     roleGrantGuard.assertCanChangeRoles(callerId, guarded);
-    // 삭제된 역할 확인(WD-1322) — 저장 직전, 동시 편집 충돌(409)과 역할 범위(403) 판정 뒤에 둔다. 위임자가 보낸 판정 근거 없는 id 는
-    // 지금처럼 fail-closed 403 을 받아야 하고(WD-116), 이 판정은 그 밖에서 외래키 위반 대신 코드 있는 409 를 주기 위한 것이다.
-    if (!allRolesVisible(requested)) {
-      throw new RoleReferenceGoneException();
-    }
     userRepository.setRoles(userId, requested);
     List<RoleResponse> after = roleRepository.findByUserId(userId);
     auditRoleAssign(callerId, userId, before, after);

@@ -355,8 +355,7 @@ class UserServiceTest extends IntegrationTestBase {
     Long userRoleId = roleId("USER");
     Long deleted = createCustomRole("WD1322_DELETED");
     giveRoles(testUserId, userRoleId);
-    // 위임자는 판정 근거 없는 id 에 역할 범위 403 을 받으므로(WD-116) 삭제 역할 409 는 테넌트 ADMIN 호출자로 본다.
-    TestUsers.grantRole(dsl, fixtureTransactionTemplate, callerId, DEFAULT_TEST_TENANT_ID, "ADMIN");
+    // 호출자는 ADMIN 이 아니다(role:assign 위임자) — 보이지 않는 id 는 역할 범위 403 이 아니라 같은 409 를 받는다(WD-1322 리뷰 후속).
     dsl.deleteFrom(ROLE).where(ROLE.ID.eq(deleted)).execute();
 
     assertThatThrownBy(

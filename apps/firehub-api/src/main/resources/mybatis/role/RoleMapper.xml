@@ -56,6 +56,10 @@
     SELECT r.id FROM role r WHERE r.id IN <foreach collection="ids" item="i" open="(" separator="," close=")">#{i}</foreach>
   </select>
 
+  <select id="lockExistingIds" resultType="java.lang.Long">
+    SELECT r.id FROM role r WHERE r.id IN <foreach collection="ids" item="i" open="(" separator="," close=")">#{i}</foreach> FOR UPDATE
+  </select>
+
   <insert id="insert" useGeneratedKeys="true" keyProperty="id" keyColumn="id">
     INSERT INTO role (name, description) VALUES (#{name}, #{description,jdbcType=VARCHAR})
   </insert>

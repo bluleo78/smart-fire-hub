@@ -227,9 +227,9 @@ class RoleGrantScopeTest extends IntegrationTestBase {
   }
 
   /**
-   * WD-1197: USER 가 빠진 회원을 role:assign 위임자가 저장하면 서버가 USER 를 자동으로 더한다. 이 자동 추가는 위임자가 고른 변경이 아니므로 범위 판정에 들지
-   * 않아야 한다 — 들어가면 USER 가 위임자 범위 밖일 때 403 이 난다. 그래서 USER 에 위임자에게 없는 권한을 붙인 채 좁은 위임자를 따로 만들어, USER 가
-   * 범위 밖일 때도 자동 추가만 일어나는 저장이 403 없이 통과하는지 본다.
+   * WD-1197: USER 가 빠진 회원을 role:assign 위임자가 저장하면 서버가 USER 를 자동으로 더한다. 이 자동 추가는 위임자가 고른 변경이 아니므로 범위
+   * 판정에 들지 않아야 한다 — 들어가면 USER 가 위임자 범위 밖일 때 403 이 난다. 그래서 USER 에 위임자에게 없는 권한을 붙인 채 좁은 위임자를 따로 만들어,
+   * USER 가 범위 밖일 때도 자동 추가만 일어나는 저장이 403 없이 통과하는지 본다.
    */
   @Test
   void delegate_savingMemberWithoutUser_autoAddsUserWithoutForbidden() throws Exception {
@@ -292,22 +292,23 @@ class RoleGrantScopeTest extends IntegrationTestBase {
   }
 
   /**
-   * 판정 근거가 없는 역할 id(존재하지 않음·다른 테넌트 역할)는 위임자에게 fail-closed 403 이다. 다른 테넌트 역할은 RLS 로 보이지 않아 권한이 "0개"
-   * 로 읽히지만, 등급 판정이 거부를 맡으므로 통과하지 않는다. 대상 역할은 그대로다.
+   * 보이지 않는 역할 id(존재하지 않음·다른 테넌트 역할)는 위임자에게도 409 ROLE_REFERENCE_GONE 이다(WD-1322 리뷰 후속) — 범위 판정 앞에서
+   * 거부해, 지워진 역할이 섞인 위임자의 저장이 403 으로 되풀이되지 않고 화면이 역할 목록을 다시 읽는다. 다른 테넌트 역할도 RLS 로 「없음」과 같아 존재가 새지
+   * 않는다. 어느 쪽이든 저장하지 않고 대상 역할은 그대로다(fail-closed).
    */
   @Test
-  void delegate_unknownOrOtherTenantRoleId_isForbidden() throws Exception {
+  void delegate_unknownOrOtherTenantRoleId_isGone() throws Exception {
     long otherTenantRole =
         inTenantFixture(
             DEFAULT_TEST_TENANT_ID,
             () -> ((Number) dsl.fetchValue("select id from role where name = 'USER'")).longValue());
 
     putRoles(delegate, target, userRole, 987_654_321L)
-        .andExpect(status().isForbidden())
-        .andExpect(jsonPath("$.message").value(ROLE_SCOPE_MESSAGE));
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("ROLE_REFERENCE_GONE"));
     putRoles(delegate, target, userRole, otherTenantRole)
-        .andExpect(status().isForbidden())
-        .andExpect(jsonPath("$.message").value(ROLE_SCOPE_MESSAGE));
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("ROLE_REFERENCE_GONE"));
 
     assertThat(roleIdsOf(target)).containsExactly(userRole);
   }

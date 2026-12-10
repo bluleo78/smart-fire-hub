@@ -98,6 +98,17 @@ public abstract class RoleRepositoryContractTest extends AccessContractBase {
     assertThat(inA(() -> repository().findExistingIds(List.of()))).isEmpty();
   }
 
+  /** 잠그며 확인하는 판(WD-1322 리뷰 후속)도 보이는 id 만 돌려준다 — 남의 테넌트·없는 id 는 빠진다. */
+  @Test
+  void lockExistingIds_returnsOnlyVisibleIds() {
+    long mine = fx.createRole(tenantA, prefix + "-l1", "d");
+    long foreign = fx.createRole(tenantB, prefix + "-l2", "d");
+
+    assertThat(inA(() -> repository().lockExistingIds(List.of(mine, foreign, -5L))))
+        .containsExactly(mine);
+    assertThat(inA(() -> repository().lockExistingIds(List.of()))).isEmpty();
+  }
+
   /** 중복 이름은 같은 테넌트에서만 막히고 두 DB 모두 DuplicateKeyException 이다(리뷰 포인트 3). */
   @Test
   void save_duplicateNameInSameTenant_throwsDuplicateKey_butOtherTenantMayReuse() {

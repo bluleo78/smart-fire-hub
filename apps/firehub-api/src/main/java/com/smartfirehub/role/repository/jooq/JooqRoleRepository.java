@@ -90,6 +90,16 @@ public class JooqRoleRepository implements RoleRepository {
   }
 
   @Override
+  public Set<Long> lockExistingIds(Collection<Long> ids) {
+    if (ids.isEmpty()) {
+      return Set.of();
+    }
+    // FOR KEY SHARE — 역할 삭제(DELETE)만 기다리게 하고, 역할 권한 교체의 FOR UPDATE(키가 아닌 행 잠금)와는 부딪히지 않는다.
+    return new HashSet<>(
+        dsl.select(ROLE.ID).from(ROLE).where(ROLE.ID.in(ids)).forKeyShare().fetch(ROLE.ID));
+  }
+
+  @Override
   public void lockById(Long id) {
     dsl.selectOne().from(ROLE).where(ROLE.ID.eq(id)).forUpdate().fetch();
   }
