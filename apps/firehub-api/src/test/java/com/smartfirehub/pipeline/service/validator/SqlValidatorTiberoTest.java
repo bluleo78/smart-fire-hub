@@ -441,7 +441,8 @@ class SqlValidatorTiberoTest {
   void unqualifiedTable_message_suggestsFoldedSchemaForm() {
     assertThatThrownBy(() -> validator.validate("SELECT * FROM orders"))
         .isInstanceOf(UnsafeSqlException.class)
-        .hasMessage("테이블 참조에 스키마가 없습니다: 'orders'. Tibero 저장소에서는 genia_t5.orders 처럼 스키마와 함께 써 주세요.")
+        .hasMessage(
+            "테이블 참조에 스키마가 없습니다: 'orders'. 쿼리는 genia_t5 스키마에 등록된 데이터셋 테이블만 참조할 수 있습니다 — 데이터셋 테이블이면 genia_t5.orders 처럼 스키마와 함께 써 주세요.")
         .satisfies(e -> assertThat(e.getMessage()).doesNotContain("\"orders\""));
   }
 
@@ -452,7 +453,7 @@ class SqlValidatorTiberoTest {
   @Test
   void requireQualifiedTables_rejectsUnqualified_withValidateMessage() {
     String ordersMessage =
-        "테이블 참조에 스키마가 없습니다: 'orders'. Tibero 저장소에서는 genia_t5.orders 처럼 스키마와 함께 써 주세요.";
+        "테이블 참조에 스키마가 없습니다: 'orders'. 쿼리는 genia_t5 스키마에 등록된 데이터셋 테이블만 참조할 수 있습니다 — 데이터셋 테이블이면 genia_t5.orders 처럼 스키마와 함께 써 주세요.";
     assertThat(SqlValidator.tiberoUnqualifiedTableMessage(SCHEMA, "orders"))
         .isEqualTo(ordersMessage);
     for (String sql :

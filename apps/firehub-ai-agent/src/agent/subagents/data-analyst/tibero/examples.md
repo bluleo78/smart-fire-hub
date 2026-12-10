@@ -144,7 +144,7 @@ SELECT AVG(survey1_kindness) AS avg_kindness FROM survey_119_2026
 
 → 에러 응답:
 ```
-테이블 참조에 스키마가 없습니다: 'survey_119_2026'. Tibero 저장소에서는 genia_t5.survey_119_2026 처럼 스키마와 함께 써 주세요.
+테이블 참조에 스키마가 없습니다: 'survey_119_2026'. 쿼리는 genia_t5 스키마에 등록된 데이터셋 테이블만 참조할 수 있습니다 — 데이터셋 테이블이면 genia_t5.survey_119_2026 처럼 스키마와 함께 써 주세요.
 ```
 
 오류 문구와 Phase 1 `get_data_schema` 의 `schema`(`GENIA_T5`)를 확인했습니다 — 스키마를 붙여 정정합니다.
