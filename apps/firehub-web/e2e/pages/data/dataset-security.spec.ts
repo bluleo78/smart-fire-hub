@@ -247,6 +247,44 @@ test.describe('데이터셋 상세 — 보안', () => {
     await expect(page.getByText('열람 자격이 충분한 마지막 항목은 제거할 수 없습니다', { exact: false })).toHaveCount(0);
   });
 
+  test('낡은 목록에서 누른 제거가 409 로 거부되면 목록을 다시 읽어 버튼을 비활성으로 맞춘다 (WD-1408 리뷰 후속)', async ({ authenticatedPage: page }) => {
+    await setupAdminAuth(page);
+    await setup(page, '기밀');
+    const sufficient = (id: number, subjectId: number, name: string) => ({
+      id, type: 'USER', subjectId, subjectName: name, grantedByName: '관리자', grantedAt: '2026-10-07T10:00:00',
+      subjectClearance: { levelId: 4, levelName: '기밀', rank: 4 }, sufficientClearance: true,
+    });
+    const demoted = (id: number, subjectId: number, name: string) => ({
+      ...sufficient(id, subjectId, name),
+      subjectClearance: { levelId: 2, levelName: '내부', rank: 2 }, sufficientClearance: false,
+    });
+    // 처음 읽은 목록은 둘 다 자격 충분(제거 버튼 둘 다 활성). 그 사이 다른 곳에서 B 의 열람 등급이 내려가 서버 기준으로는 A 가 마지막 충분 항목이다.
+    let reads = 0;
+    let deleteCalls = 0;
+    await page.route((url) => url.pathname === '/api/v1/datasets/1/access-grants', (route) => {
+      reads += 1;
+      return route.fulfill({ json: reads === 1 ? [sufficient(51, 7, '가나다'), sufficient(52, 8, '라마바')] : [sufficient(51, 7, '가나다'), demoted(52, 8, '라마바')] });
+    });
+    await page.route((url) => url.pathname === '/api/v1/datasets/1/access-grants/51', (route) => {
+      deleteCalls += 1;
+      return route.fulfill({
+        status: 409,
+        json: { status: 409, error: 'Conflict', code: 'ALLOWLIST_LAST_SUFFICIENT_ENTRY', message: '열람 자격이 충분한 마지막 허용 목록 항목은 제거할 수 없습니다. 먼저 자격이 충분한 다른 대상을 추가해 주세요.' },
+      });
+    });
+    await page.goto('/data/datasets/1?tab=security');
+    const a = page.getByRole('button', { name: '가나다 제거' });
+    await expect(a).toBeEnabled();
+
+    await a.click();
+    // 서버 거부 안내가 토스트로 보이고, 목록을 다시 읽어 A 의 제거 버튼이 비활성으로 바뀐다(눌러도 같은 오류만 나는 상태가 남지 않는다).
+    await expect(page.getByText('열람 자격이 충분한 마지막 허용 목록 항목은 제거할 수 없습니다.', { exact: false }).first()).toBeVisible();
+    await expect(a).toBeDisabled();
+    await expect(a).toHaveAttribute('title', '자격이 충분한 마지막 항목은 제거할 수 없습니다');
+    expect(deleteCalls).toBe(1);
+    expect(reads).toBeGreaterThanOrEqual(2);
+  });
+
   test('항목이 하나뿐이면 기존 「마지막 항목」 문구를 그대로 쓴다 (WD-1408)', async ({ authenticatedPage: page }) => {
     await setupAdminAuth(page);
     await setup(page, '기밀');

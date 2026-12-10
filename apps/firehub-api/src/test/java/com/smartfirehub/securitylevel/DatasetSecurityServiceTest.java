@@ -199,6 +199,10 @@ class DatasetSecurityServiceTest extends IntegrationTestBase {
     return uid;
   }
 
+  /**
+   * 데이터셋 허용 목록에서 지정 사용자 항목의 id 를 찾는다. 삭제 테스트가 항목 id 를 알아야 하는데, 항목은 {@code fx.grantUser} 로 넣어
+   * id 를 돌려받지 못하므로 서비스의 {@code listGrants} 응답에서 사용자 항목을 골라 쓴다(없으면 실패).
+   */
   private long grantIdOfUser(long ds, long userId) {
     return service.listGrants(ds).stream()
         .filter(g -> "USER".equals(g.type()) && g.subjectId() == userId)

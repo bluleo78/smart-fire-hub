@@ -102,8 +102,16 @@ export function DatasetSecurityTab({ dataset }: { dataset: DatasetDetailResponse
       if (stillVisible) qc.setQueryData(['datasets', dataset.id], stillVisible);
       void qc.invalidateQueries({ queryKey: ['datasets', dataset.id, 'access-grants'] });
     },
-    // ALLOWLIST_LAST_ENTRY·GRANT_NOT_FOUND 는 서버가 한국어 message 를 싣는다.
-    onError: (e) => handleApiError(e, '허용 목록 제거에 실패했습니다.'),
+    // ALLOWLIST_LAST_ENTRY·ALLOWLIST_LAST_SUFFICIENT_ENTRY·GRANT_NOT_FOUND 는 서버가 한국어 message 를 싣는다.
+    onError: (e) => {
+      handleApiError(e, '허용 목록 제거에 실패했습니다.');
+      // 409(마지막 항목·자격 충분한 마지막 항목 보호)는 화면의 허용 목록이 낡았다는 뜻일 수 있다 — 다른 곳에서 대상의 열람 등급이
+      // 바뀌었는데 목록을 다시 읽지 않았다면 「제거」 버튼이 활성으로 남아 누를 때마다 같은 오류가 난다(WD-1408 리뷰 후속).
+      // 목록을 다시 읽어 버튼 상태(비활성·안내 문구)를 서버 판정과 맞춘다.
+      if (isAxiosError(e) && e.response?.status === 409) {
+        void qc.invalidateQueries({ queryKey: ['datasets', dataset.id, 'access-grants'] });
+      }
+    },
   });
 
   // 생성 응답 등에서 등급이 비어 올 수 있다 — 깨지지 않고 한 줄 안내로 대체한다.
