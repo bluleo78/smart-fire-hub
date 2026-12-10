@@ -1,5 +1,7 @@
 import type { Page } from '@playwright/test';
 
+import type { ErrorResponse } from '../../../src/types/auth';
+import type { GraphData } from '../../../src/types/ontology';
 import { createOntologyGraph } from '../../factories/ontology.factory';
 import { mockOntologyGraph, setupAdminAuth, setupOntologyMocks } from '../../fixtures/admin.fixture';
 import { expect, test } from '../../fixtures/auth.fixture';
@@ -16,8 +18,9 @@ async function openExplore(page: Page, graph: Parameters<typeof mockOntologyGrap
  * (WD-1354 리뷰 후속) 그래프 응답을 붙잡아 두고 화면을 연다 — 응답 전 레이아웃을 재고 나서 release() 로 응답을 보낸다.
  * 공용 holdApi 를 쓴다. 나중에 건 라우트가 먼저 잡으므로 setupOntologyMocks 의 기본 그래프 응답보다 이 라우트가 이긴다.
  * 기본 선택 온톨로지(첫 활성)는 id 1 이다.
+ * 응답 본문은 200 이면 GraphData, 오류 상태(5xx·403)면 ErrorResponse 다(WD-1372 리뷰 후속 — unknown 이면 200 모킹의 타입 검사가 사라진다).
  */
-async function openExploreHeld(page: Page, graph: unknown, status = 200) {
+async function openExploreHeld(page: Page, graph: GraphData | ErrorResponse, status = 200) {
   await setupOntologyMocks(page);
   const { release } = await holdApi(page, 'GET', '/api/v1/ontology/1/graph', status, graph);
   await page.goto('/knowledge-graph/explore');
