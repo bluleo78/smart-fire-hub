@@ -451,6 +451,8 @@ export default function PipelineEditorPage() {
     }
     return ids;
   }, [integerDrafts, state.steps]);
+  // 진행 중인 reveal 이 가리키는 스텝 — 재시도 중 사용자가 다른 스텝을 고르면 아래 effect 가 이 값과 비교해 멈춘다
+  const integerRevealTargetRef = useRef<string | null>(null);
   /**
    * 숫자 칸 오류가 있으면 이유를 알리고 오류 칸을 다시 보여 준 뒤 true(저장 중단).
    * 오류 칸이 지금 화면에 없을 수 있으므로(다른 스텝 선택·절 접힘·다른 탭) 개요 탭으로 돌아가 그 스텝을 고르고 절을 펴 달라고 요청한다.
@@ -466,6 +468,8 @@ export default function PipelineEditorPage() {
         : state.steps.find((s) => invalidIntegerStepIds.has(s.tempId))?.tempId;
     setActiveTab('overview');
     if (target && target !== state.selectedStepId) dispatch({ type: 'SELECT_STEP', payload: { tempId: target } });
+    // reveal 이 가리키는 스텝을 적어 둔다 — 재시도 중 사용자가 다른 스텝을 고르면 effect 가 이 값과 달라진 선택을 보고 멈춘다
+    integerRevealTargetRef.current = target ?? state.selectedStepId;
     revealIntegerDrafts();
     return true;
   };
@@ -476,7 +480,15 @@ export default function PipelineEditorPage() {
   // 시도가 먼저 바닥나 칸에 초점이 가지 않으므로, 패널이 따라잡은 뒤부터 센다. 끝낸(성공·포기) 요청은 다시 시도하지 않는다(WD-1292).
   const handledIntegerRevealSeqRef = useRef(0);
   useEffect(() => {
-    if (integerRevealSeq === 0 || integerRevealSeq === handledIntegerRevealSeqRef.current || panelPending) return;
+    if (integerRevealSeq === 0 || integerRevealSeq === handledIntegerRevealSeqRef.current) return;
+    // 사용자가 reveal 대상이 아닌 다른 스텝을 골랐으면 그 요청은 끝낸 것으로 친다 — 새 스텝 칸으로 초점이 뺏기지 않게.
+    // 선택이 비는 경우(패널 닫기 등)는 다른 스텝을 고른 것이 아니라 끊지 않는다 — 칸이 없으면 30번 시도 뒤 스스로 그만둔다.
+    const revealTarget = integerRevealTargetRef.current;
+    if (revealTarget && state.selectedStepId && state.selectedStepId !== revealTarget) {
+      handledIntegerRevealSeqRef.current = integerRevealSeq;
+      return;
+    }
+    if (panelPending) return;
     let frame = 0;
     let tries = 0;
     const attempt = () => {
@@ -488,19 +500,38 @@ export default function PipelineEditorPage() {
     };
     attempt();
     return () => cancelAnimationFrame(frame);
-  }, [integerRevealSeq, panelPending]);
+  }, [integerRevealSeq, panelPending, state.selectedStepId]);
 
   // 패널 안에 초점이 있는 채로 선택이 (검증 실패 등으로) 코드에서 바뀌면, 지연 중 inert 가 된 패널이 초점을 body 로 떨어뜨린다.
   // 그렇게 잃은 초점은 패널이 새 스텝을 그린 뒤 그 스텝 이름 칸으로 돌려준다 — 키보드 사용자가 자리를 잃지 않게(WD-1292, WCAG 2.4.3).
   // 오류 칸 포커스(focusRequest)는 자식 effect 가 먼저 돌아 초점이 잡히므로 isFocusLost 가 거짓이라 덮어쓰지 않는다.
   const panelFocusDroppedRef = useRef(false);
+  const panelRegionRef = useRef<HTMLDivElement>(null);
+  // 패널 영역 안에서 마지막으로 초점을 받은 요소를 추적한다 — Firefox·WebKit 은 inert 전환 때 blur 를 내지 않을 수 있어 blur 에만 기대지 않는다.
+  // 불리언이 아니라 요소를 쥐는 까닭: 초점 받은 요소가 언마운트되면(패널 닫기·스텝 삭제) blur 없이 사라지므로, isConnected 로 낡은 값을 가린다.
+  const lastPanelFocusRef = useRef<HTMLElement | null>(null);
   const handlePanelRegionBlur = (event: React.FocusEvent<HTMLDivElement>) => {
-    // 갈 곳 없는 blur(relatedTarget 없음)가 지연 중에 일어났을 때만 inert 로 잃은 것으로 본다 — 사용자가 다른 곳을 누른 것은 relatedTarget 이 있다
-    if (panelPending && event.relatedTarget === null) panelFocusDroppedRef.current = true;
+    // 지연 중의 갈 곳 없는 blur(relatedTarget 없음)는 inert 가 만든 것일 수 있어 "안에 있었음"을 유지한다.
+    // 그 밖의 blur(다른 곳을 누름·지연 아님)는 사용자가 초점을 옮긴 것이다.
+    if (panelPending && event.relatedTarget === null) return;
+    lastPanelFocusRef.current = null;
   };
+  // 지연이 켜지는 순간(inert 적용 커밋) 초점이 패널 안이었는지 확정한다 — 이미 body 로 떨어졌어도 추적한 요소로 안다.
+  // 추적한 요소가 아직 문서에 붙어 패널 안에 있고 초점이 갈 곳을 잃었을 때만 inert 가 떨어뜨린 것으로 본다.
+  useLayoutEffect(() => {
+    if (!panelPending) return;
+    const region = panelRegionRef.current;
+    const active = document.activeElement;
+    const last = lastPanelFocusRef.current;
+    const activeInside = !!active && !!region?.contains(active);
+    const droppedByInert = !!last && last.isConnected && !!region?.contains(last) && isFocusLost();
+    panelFocusDroppedRef.current = activeInside || droppedByInert;
+  }, [panelPending]);
   useEffect(() => {
     if (panelPending || !panelFocusDroppedRef.current) return;
     panelFocusDroppedRef.current = false;
+    // 추적 값도 비운다 — 복구하지 않은 채 남으면 다음 지연에서 낡은 값이 초점을 뺏을 수 있다
+    lastPanelFocusRef.current = null;
     if (!isFocusLost()) return;
     stepNameInputRef.current?.focus({ preventScroll: true });
   }, [panelPending]);
@@ -763,8 +794,10 @@ export default function PipelineEditorPage() {
           className={panelPending ? 'contents [&>*]:opacity-60' : 'contents'}
           inert={panelPending}
           aria-busy={panelPending || undefined}
-          onFocus={() => {
+          ref={panelRegionRef}
+          onFocus={(event) => {
             panelFocusDroppedRef.current = false;
+            lastPanelFocusRef.current = event.target instanceof HTMLElement ? event.target : null;
           }}
           onBlur={handlePanelRegionBlur}
         >
