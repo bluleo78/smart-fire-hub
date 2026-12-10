@@ -2,6 +2,13 @@ import type cytoscape from 'cytoscape';
 
 import { graphChrome, type TypePalette } from '@/lib/ontology-colors';
 
+/**
+ * (WD-1282) 평탄 모드에서 검색·타입 필터로 걸러진 요소에 붙이는 cytoscape 클래스 이름 — 이 클래스는 display:none 이다.
+ * 스타일 선택자와 InstanceGraph.tsx 의 토글이 같은 상수를 쓴다. E2E(ontology-instance-filter-perf.spec.ts)는 dev 빌드의
+ * window.__ontologyCy 를 직접 조회하므로 리터럴 'filtered-out' 을 쓴다 — 이름을 바꾸면 그 스펙도 함께 고쳐야 한다.
+ */
+export const FILTERED_OUT = 'filtered-out';
+
 // cytoscape 스타일시트 생성 — 노드 색은 data(color)(타입색), 라벨/엣지 색은 테마 크롬에서.
 // 크롬 색은 SchemaGraph와 공유하는 단일 소스(ontology-colors.ts)에서 가져온다 (#377).
 // 컴포넌트 파일(.tsx)에서 분리한 이유: react-refresh는 컴포넌트 외 export가 섞이면 fast refresh가
@@ -89,5 +96,8 @@ export function buildStylesheet(
         padding: '12px',
       },
     },
+    // WD-1282: 검색·타입 필터로 걸러진 노드·엣지 — 요소를 지우지 않고 숨김 클래스만 붙여 필터 변경 비용을 줄인다.
+    // 반드시 마지막에 둔다(다른 규칙의 display 보다 우선해야 한다).
+    { selector: `.${FILTERED_OUT}`, style: { display: 'none' } },
   ];
 }
