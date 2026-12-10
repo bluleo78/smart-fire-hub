@@ -40,6 +40,22 @@ async function captureAuditQueries(page: Page): Promise<URLSearchParams[]> {
   return queries;
 }
 
+/** WD-1386: 검색어 foo 의 3쪽(page=2)으로 들어가 첫 요청을 확인하고 요청 기록을 돌려준다 */
+async function openAuditPage3WithFoo(page: Page): Promise<URLSearchParams[]> {
+  const queries = await captureAuditQueries(page);
+  await page.goto('/admin/audit-logs?q=foo&page=2');
+  await expect.poll(() => queries.at(-1)?.get('page')).toBe('2');
+  expect(queries.at(-1)?.get('search')).toBe('foo');
+  return queries;
+}
+
+/** WD-1386: 검색칸의 기존 검색어 뒤에 글자를 덧붙인다 */
+async function appendToSearch(page: Page, key: string) {
+  const input = page.getByPlaceholder('설명으로 검색...');
+  await input.press('End');
+  await input.press(key);
+}
+
 test.describe('감사 로그 주소 상태 (WD-1252)', () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await setupAdminAuth(page);
@@ -257,5 +273,47 @@ test.describe('감사 로그 주소 상태 (WD-1252)', () => {
     for (const q of queries) {
       expect(q.has('userId')).toBe(false);
     }
+  });
+  // WD-1386: 디바운스(300ms) 중에는 주소가 이미 page 없음(0쪽)이지만 조회는 아직 옛 검색어 — 옛 검색어의 첫 쪽 낭비 요청이 나가면 안 된다
+  test('3쪽에서 검색어를 입력하면 옛 검색어 첫 쪽 요청 없이 새 검색어 첫 쪽만 요청한다 (WD-1386)', async ({ authenticatedPage: page }) => {
+    const queries = await openAuditPage3WithFoo(page);
+    const before = queries.length;
+    await appendToSearch(page, 'x');
+    await expect(page).toHaveURL(/[?&]q=foox(&|$)/);
+    await expect(page).not.toHaveURL(/[?&]page=/);
+    await expect.poll(() => queries.at(-1)?.get('search')).toBe('foox');
+    expect(queries.at(-1)?.get('page')).toBe('0');
+
+    await page.waitForTimeout(500);
+    const after = queries.slice(before);
+    expect(after).toHaveLength(1);
+    expect(after[0].get('search')).toBe('foox');
+    expect(after[0].get('page')).toBe('0');
+  });
+
+  // WD-1386 자체 리뷰: 디바운스 중 다른 필터를 바꾸면 옛 쪽(2)을 붙잡지 않는다 — 새 필터에 없는 쪽을 받아 빈 목록이 깜빡이지 않게.
+  // 300ms 안에 필터를 바꾸는 순서를 확실히 만들려고 브라우저 시계를 멈춰 디바운스가 끝나지 않게 둔다.
+  test('디바운스 중 결과 필터를 바꾸면 옛 쪽이 아니라 첫 쪽으로 조회한다 (WD-1386)', async ({ authenticatedPage: page }) => {
+    await page.clock.install();
+    const queries = await openAuditPage3WithFoo(page);
+    // 브라우저 지금 시각 바로 뒤에 멈춘다 — 크게 앞당기면 그 사이 쌓인 타이머(조회 재시도 등)가 한꺼번에 돌아 요청이 섞인다
+    const now = await page.evaluate(() => Date.now());
+    await page.clock.pauseAt(now + 100);
+
+    const before = queries.length;
+    await appendToSearch(page, 'x');
+    await page.getByRole('combobox', { name: '결과 필터' }).click();
+    await page.getByRole('option', { name: '성공' }).click();
+    await expect(page).toHaveURL(/[?&]result=SUCCESS(&|$)/);
+    // 디바운스 중(검색어 미확정) 새 필터 요청은 첫 쪽이어야 한다
+    await expect.poll(() => queries.at(-1)?.get('result')).toBe('SUCCESS');
+    expect(queries.at(-1)?.get('search')).toBe('foo');
+    expect(queries.at(-1)?.get('page')).toBe('0');
+
+    // 시계를 다시 돌려 디바운스를 끝내면 새 검색어 첫 쪽으로 조회한다
+    await page.clock.resume();
+    await expect.poll(() => queries.at(-1)?.get('search')).toBe('foox');
+    expect(queries.at(-1)?.get('page')).toBe('0');
+    expect(queries.slice(before).some((q) => q.get('page') === '2')).toBe(false);
   });
 });
