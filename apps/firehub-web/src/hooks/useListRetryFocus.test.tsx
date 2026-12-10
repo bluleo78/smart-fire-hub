@@ -66,6 +66,8 @@ const failed = (refetch = vi.fn()): Props => ({
 });
 // 재조회 중 — 쿼리가 pending 이고 실패 상태가 아니다(버튼 없음)
 const PENDING = { isPending: true, isError: false, isFetching: true, error: null } as const;
+// 오프라인이라 조회가 시작되자마자 멈춘 상태 — 데이터 없이 pending, isFetching 은 false, isPaused 는 true
+const PAUSED = { isPending: true, isError: false, isFetching: false, isPaused: true, error: null } as const;
 // 버튼 ref 정리 함수가 미룬 판단(queueMicrotask)이 돌 때까지 기다린다
 const flushMicrotasks = () => act(async () => {});
 // 403 로 실패한 상태 — 버튼을 두지 않는다
@@ -328,6 +330,26 @@ describe('useListRetryFocus', () => {
     }
   });
 
+  it('결과 대기 표시 뒤 조회가 오프라인으로 멈추면(paused) 시간이 지나도 표시를 지키고, 재연결 뒤 다시 실패하면 버튼으로 (WD-1349 리뷰 후속)', () => {
+    vi.useFakeTimers();
+    try {
+      const p = failed();
+      const apiRef: { current: ReturnType<typeof useListRetryFocus> | null } = { current: null };
+      const { rerender } = render(<Harness {...p} apiRef={apiRef} />);
+      act(() => apiRef.current!.focusTableForRefetch());
+      // 오프라인이라 조회가 시작되자마자 멈춘다 — isFetching 은 false, isPaused 는 true
+      rerender(<Harness {...p} {...PAUSED} apiRef={apiRef} />);
+      act(() => vi.advanceTimersByTime(5_000));
+      expect(document.activeElement).toBe(screen.getByRole('table'));
+      // 다시 연결돼 이어 간 조회가 또 실패하면 새 「다시 시도」 로 초점이 돌아온다
+      rerender(<Harness {...p} {...PENDING} apiRef={apiRef} />);
+      rerender(<Harness {...p} error={new Error('after-reconnect')} apiRef={apiRef} />);
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: '다시 시도' }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('같은 틱의 연속 클릭은 refetch 를 한 번만 부른다', () => {
     const refetch = vi.fn();
     render(<Harness {...failed(refetch)} />);
@@ -350,6 +372,93 @@ describe('useListRetryFocus', () => {
     rerender(<Harness {...p} error={new Error('z')} />);
     fireEvent.click(screen.getByRole('button', { name: '다시 시도' }));
     expect(refetch).toHaveBeenCalledTimes(2);
+  });
+
+  describe('recurringActionRef — 오류 행↔빈 행으로 옮겨 그려지는 동작 버튼 (WD-1349 리뷰 후속)', () => {
+    // 오류 행·빈 행 자리에 같은 동작 버튼(필터 초기화 시늉)을 그리는 시험용 컴포넌트 — rowKey 가 바뀌면 다른 노드다
+    function ActionHarness({ action, ...props }: Props & { action?: string }) {
+      const { tableProps, recurringActionRef } = useListRetryFocus(props);
+      return (
+        <table aria-label="표" {...tableProps}>
+          <tbody>
+            <tr>
+              <td>
+                {action && (
+                  <button key={action} ref={recurringActionRef}>
+                    필터 초기화
+                  </button>
+                )}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      );
+    }
+    // 재조회가 끝나 0건 빈 행이 그려진 상태
+    const EMPTY = { isPending: false, isError: false, isFetching: false, data: { content: [] }, error: null } as const;
+
+    it('초점 가진 버튼이 재조회로 사라졌다가 다음 커밋에 빈 행에 다시 붙으면 새 버튼으로 초점', async () => {
+      const p = failed();
+      const { rerender } = render(<ActionHarness {...p} action="error" />);
+      screen.getByRole('button', { name: '필터 초기화' }).focus();
+      // 데이터 없는 재조회는 스켈레톤을 거친다 — 버튼이 사라지면 우선 표로
+      rerender(<ActionHarness {...p} {...PENDING} />);
+      await flushMicrotasks();
+      expect(document.activeElement).toBe(screen.getByRole('table'));
+      rerender(<ActionHarness {...p} {...EMPTY} action="empty" />);
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: '필터 초기화' }));
+    });
+
+    it('같은 커밋에서 다른 행으로 바뀌어도 새 버튼으로 초점', async () => {
+      const p = failed();
+      const { rerender } = render(<ActionHarness {...p} action="error" />);
+      screen.getByRole('button', { name: '필터 초기화' }).focus();
+      rerender(<ActionHarness {...p} {...EMPTY} action="empty" />);
+      await flushMicrotasks();
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: '필터 초기화' }));
+    });
+
+    it('조회가 버튼 없이 끝나면 대기를 거둬, 나중에 생긴 버튼이 초점을 끌지 않는다', async () => {
+      const p = failed();
+      const { rerender } = render(<ActionHarness {...p} action="error" />);
+      screen.getByRole('button', { name: '필터 초기화' }).focus();
+      rerender(<ActionHarness {...p} {...PENDING} />);
+      await flushMicrotasks();
+      // 행이 와서 버튼 없이 끝남
+      rerender(<ActionHarness {...p} {...EMPTY} data={{ content: [1] }} />);
+      const table = screen.getByRole('table');
+      expect(document.activeElement).toBe(table);
+      // 한참 뒤 다른 조건으로 빈 행이 되어 버튼이 생겨도 표의 초점은 그대로
+      rerender(<ActionHarness {...p} {...EMPTY} action="later" />);
+      expect(document.activeElement).toBe(table);
+    });
+
+    it('기다리는 동안 사용자가 표 밖으로 옮긴 초점은 빼앗지 않는다', async () => {
+      const p = failed();
+      const { rerender } = render(
+        <>
+          <ActionHarness {...p} action="error" />
+          <input aria-label="밖" />
+        </>,
+      );
+      screen.getByRole('button', { name: '필터 초기화' }).focus();
+      rerender(
+        <>
+          <ActionHarness {...p} {...PENDING} />
+          <input aria-label="밖" />
+        </>,
+      );
+      await flushMicrotasks();
+      const outside = screen.getByLabelText('밖');
+      outside.focus();
+      rerender(
+        <>
+          <ActionHarness {...p} {...EMPTY} action="empty" />
+          <input aria-label="밖" />
+        </>,
+      );
+      expect(document.activeElement).toBe(outside);
+    });
   });
 
   describe('표 mousedown', () => {

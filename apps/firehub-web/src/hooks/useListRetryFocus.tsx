@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { Button } from '../components/ui/button';
 import { isForbiddenError } from '../lib/api-error';
 import { ARIA_DISABLED_CLASS } from '../lib/ariaDisabled';
-import { isFocusLost } from '../lib/focus-lost';
+import { isFocusDropped, isFocusLost } from '../lib/focus-lost';
 import { cn } from '../lib/utils';
 
 /** 「결과 대기」 표시를 세운 뒤 조회 시작을 기다리는 시간(ms) — React Query 는 다음 틱 안에 isFetching 을 알리므로 넉넉히 잡는다 */
@@ -26,6 +26,8 @@ export const TABLE_FOCUS_RETURN_CLASS =
  *
  * 사용: `<Table {...tableProps}>`(쪽 이동 placeholder 목록은 `<tbody {...bodyProps}>` 도) 와 `<TableErrorRow action={retryAction} />` 만 달면 된다.
  * 다른 표 동작 버튼(행 삭제 등)이 사라질 때도 초점을 지키려면 그 버튼에 `tableActionRef`를 단다 — 버튼이 사라지며 초점이 body 로 떨어지면 표로 옮겨 준다.
+ * 오류 행과 빈 행에 따로 그려지는 같은 동작 버튼(예: 필터 초기화 — 표마다 하나)에는 `recurringActionRef`를 단다 — 위와 같이 표로 옮긴 뒤,
+ * 그 조회 안에 같은 버튼이 다른 행에 다시 그려지면 초점을 그 버튼으로 넘긴다.
  * 버튼을 거치지 않고 화면이 직접 재조회를 일으킬 때(예: 필터 초기화)는 재조회 직전에 `focusTableForRefetch()`를 호출한다 —
  * 표로 초점을 옮겨 두고, 그 조회가 다시 실패해 「다시 시도」가 나타나면 버튼으로 되돌린다.
  * 「다시 시도」 버튼은 disabled 가 아니라 aria-disabled + ARIA_DISABLED_CLASS 로 클릭만 막는다(disabled 는 초점을 body 로 떨어뜨림).
@@ -81,19 +83,21 @@ export function useListRetryFocus({
   // 한참 뒤 무관한 실패가 초점을 재시도 버튼으로 끌어가므로 잠깐 안에 조회가 보이지 않으면 표시를 거둔다
   const refocusFetchSeenRef = useRef(false);
   const refocusTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  // 커밋된 isFetching 의 최신값 — 표시를 세우는 순간 이미 조회 중이었는지 알기 위해
-  const isFetchingRef = useRef(isFetching);
+  // 커밋된 「조회가 시작됨」(조회 중 또는 오프라인으로 멈춤)의 최신값 — 표시를 세우는 순간 이미 시작돼 있었는지 알기 위해.
+  // 멈춘(paused) 조회도 시작된 조회로 본다 — 다시 연결되면 이어 가므로, 기다리는 시간이 지났다고 표시를 거두면
+  // 재연결 뒤 다시 실패해도 초점이 재시도 버튼으로 돌아오지 못한다(WD-1349 리뷰 후속).
+  const fetchStartedRef = useRef(isFetching || isPaused);
   useLayoutEffect(() => {
-    isFetchingRef.current = isFetching;
-    // 표시가 선 동안 조회 중인 상태가 한 번이라도 커밋되면 그 결과를 기다릴 가치가 있다
-    if (isFetching && refocusRetryRef.current) refocusFetchSeenRef.current = true;
-  }, [isFetching]);
+    fetchStartedRef.current = isFetching || isPaused;
+    // 표시가 선 동안 조회 중·멈춤 상태가 한 번이라도 커밋되면 그 결과를 기다릴 가치가 있다
+    if (fetchStartedRef.current && refocusRetryRef.current) refocusFetchSeenRef.current = true;
+  }, [isFetching, isPaused]);
   useEffect(() => () => clearTimeout(refocusTimerRef.current), []);
 
   // 「결과 대기」 표시를 세운다 — 조회가 곧(REFOCUS_FETCH_GRACE_MS 안) 시작되지 않으면 스스로 거둔다
   const armRefocus = useCallback(() => {
     refocusRetryRef.current = true;
-    refocusFetchSeenRef.current = isFetchingRef.current;
+    refocusFetchSeenRef.current = fetchStartedRef.current;
     clearTimeout(refocusTimerRef.current);
     refocusTimerRef.current = setTimeout(() => {
       if (!refocusFetchSeenRef.current) refocusRetryRef.current = false;
@@ -165,6 +169,28 @@ export function useListRetryFocus({
     return () => focusAfterActionRemoval(node, focusTable);
   }, [focusAfterActionRemoval, focusTable]);
 
+  // 오류 행↔빈 행으로 옮겨 그려지는 동작 버튼의 「같은 버튼 복귀 대기」(WD-1349 리뷰 후속).
+  // 초점 가진 버튼이 사라질 때 세우고(그동안 초점은 tableActionRef 처럼 표로), 조회가 끝날 때 아래 settle effect 가 거둔다.
+  // 데이터 없는 재조회는 스켈레톤을 거쳐 새 버튼이 다음 커밋에야 붙으므로 커밋 하나로는 잇지 못한다.
+  const recurringActionRefocusRef = useRef(false);
+  const recurringActionRef = useCallback(
+    (node: HTMLButtonElement | null) => {
+      if (!node) return;
+      if (recurringActionRefocusRef.current) {
+        recurringActionRefocusRef.current = false;
+        // 사용자가 그 사이 옮긴 초점은 빼앗지 않는다 — body 로 떨어졌거나(같은 커밋 교체) 표 자체에 있을 때만 옮긴다
+        const active = document.activeElement;
+        if (isFocusDropped(active) || active === tableRef.current) node.focus();
+      }
+      const releaseTableAction = tableActionRef(node);
+      return () => {
+        if (document.activeElement === node) recurringActionRefocusRef.current = true;
+        releaseTableAction?.();
+      };
+    },
+    [tableActionRef],
+  );
+
   // 재시도만 새 버튼으로 초점을 되돌린다. 재조회가 시작됐으면 그 결과가 나올 때까지 기다린다.
   const retryButtonCallbackRef = useCallback(
     (node: HTMLButtonElement | null) => {
@@ -195,12 +221,17 @@ export function useListRetryFocus({
   };
 
   useEffect(() => {
-    // 재조회 중에는 기다리고, 끝난 첫 시점에 한 번만 판단한다(이후의 무관한 실패가 포커스를 옮기지 않게 표시를 먼저 끈다)
-    if (isPending || isFetching || !refocusRetryRef.current) return;
+    // 재조회 중·멈춘(오프라인) 동안에는 기다린다
+    if (isPending || isFetching || isPaused) return;
+    // 끝났는데 같은 동작 버튼이 다시 붙지 않았으면(행이 왔거나 다른 오류) 복귀 대기를 거둔다 — 나중에 생긴 버튼이 초점을 끌지 않게.
+    // ref 붙이기(레이아웃 단계)가 이 effect 보다 먼저라, 같은 커밋에 붙은 버튼은 이미 초점을 받은 뒤다.
+    recurringActionRefocusRef.current = false;
+    // 끝난 첫 시점에 한 번만 판단한다(이후의 무관한 실패가 포커스를 옮기지 않게 표시를 먼저 끈다)
+    if (!refocusRetryRef.current) return;
     refocusRetryRef.current = false;
     // 사용자가 그 사이 옮긴 포커스는 빼앗지 않는다 — 표에 그대로 있을 때만 버튼으로 돌린다
     if (showRetry && document.activeElement === tableRef.current) retryButtonRef.current?.focus();
-  }, [isPending, isFetching, showRetry, error]);
+  }, [isPending, isFetching, isPaused, showRetry, error]);
 
   // 표에 펼쳐 달 props — 초점 대상 ref, tabindex 해제 핸들러, 키보드 초점 링
   const tableProps = {
@@ -233,5 +264,5 @@ export function useListRetryFocus({
     </Button>
   ) : undefined;
 
-  return { showRetry, tableProps, bodyProps, retryAction, tableActionRef, focusTableForRefetch };
+  return { showRetry, tableProps, bodyProps, retryAction, tableActionRef, recurringActionRef, focusTableForRefetch };
 }
