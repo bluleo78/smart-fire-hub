@@ -31,6 +31,7 @@ import { Sparkline } from '../components/ui/sparkline';
 import { DelayedStatus } from '../components/ui/table-empty';
 import { useDashboards } from '../hooks/queries/useAnalytics';
 import {
+  activityItemKey,
   flattenActivityPages,
   hasActivityFeedDrift,
   useActivityFeed,
@@ -232,22 +233,29 @@ export default function HomePage() {
   // 「총 N건」은 가장 최근에 받은 페이지의 값 — 첫 페이지 값은 새 활동이 끼면 옛 값이 된다 (WD-1312)
   const activityTotalCount = activityFeedPages?.pages.at(-1)?.totalCount;
 
-  // 페이지마다 totalCount 가 다르면 페이지 사이에 목록이 바뀐 것 — 모든 페이지를 한 시점 기준으로 다시 불러온다.
+  // 페이지 사이에 목록이 바뀌었으면(드리프트) 모든 페이지를 한 시점 기준으로 다시 불러온다.
   // 다시 불러온 뒤에도 계속 어긋나거나(서버가 계속 바뀜) 다시 불러오기가 실패해도 무한 반복하지 않도록,
-  // 드리프트가 이어지는 동안에는 한 번만 시도하고 일치로 돌아오면 다시 시도할 수 있게 푼다 (WD-1312)
-  const driftRefetchedRef = useRef(false);
+  // 시도했을 때의 페이지 수를 기억해 같은 페이지 수에서는 한 번만 시도한다. 사용자가 다음 페이지를 더 불러
+  // 페이지 수가 늘면 그 페이지로 다시 어긋날 수 있으니 한 번 더 시도하고, 일치로 돌아오면 기록을 지운다 (WD-1312 리뷰 후속)
+  // 드리프트 판정은 페이지 데이터가 바뀔 때만 한다 — isFetching 만 바뀐 재실행에서 다시 훑지 않게 (WD-1312 리뷰 후속)
+  const activityPageCount = activityFeedPages?.pages.length ?? 0;
+  const activityFeedDrift = useMemo(
+    () => !!activityFeedPages && hasActivityFeedDrift(activityFeedPages.pages),
+    [activityFeedPages],
+  );
+  // 0 = 아직 시도 안 함(페이지 수는 늘 1 이상)
+  const driftRefetchedAtPagesRef = useRef(0);
   useEffect(() => {
-    const pages = activityFeedPages?.pages;
-    if (!pages || !hasActivityFeedDrift(pages)) {
-      driftRefetchedRef.current = false;
+    if (!activityFeedDrift) {
+      driftRefetchedAtPagesRef.current = 0;
       return;
     }
-    // 다른 fetch(알림 무효화 등)가 도는 중이면 끝난 뒤 다시 본다 — isFetching 이 의존성이라 끝나면 재실행되고,
-    // 한 번 시도한 뒤에는 플래그가 막아 실패해도 반복하지 않는다 (WD-1312)
-    if (driftRefetchedRef.current || isActivityFetching) return;
-    driftRefetchedRef.current = true;
+    // 다른 fetch(알림 무효화 등)가 도는 중이면 끝난 뒤 다시 본다 — isFetching 이 의존성이라 끝나면 재실행된다 (WD-1312)
+    if (isActivityFetching) return;
+    if (activityPageCount <= driftRefetchedAtPagesRef.current) return;
+    driftRefetchedAtPagesRef.current = activityPageCount;
     void refetchActivity();
-  }, [activityFeedPages, isActivityFetching, refetchActivity]);
+  }, [activityFeedDrift, activityPageCount, isActivityFetching, refetchActivity]);
 
   // 유형·상태 필터가 하나라도 걸려 있는지 — 0건일 때 「데이터 자체가 없음」과 「필터 때문에 비었음」을 구분한다(WD-875)
   const activityFiltersActive = !!typeFilter || !!severityFilter;
@@ -894,7 +902,7 @@ export default function HomePage() {
               >
                 {activityItems.map((item) => (
                   <div
-                    key={`${item.eventType}-${item.id}`}
+                    key={activityItemKey(item)}
                     // WD-755: 행 아래 선은 row-divider(design-tokens §1-7)
                     className={`flex items-start gap-2.5 py-2 row-divider row-hover ${
                       !item.isResolved ? 'border-l-2 border-l-destructive pl-2.5' : 'pl-[12px]'

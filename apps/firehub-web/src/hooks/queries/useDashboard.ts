@@ -52,7 +52,16 @@ export function useActivityFeed(params: Omit<ActivityFeedParams, 'page'>) {
 }
 
 /**
- * 무한 쿼리 페이지들을 한 목록으로 평탄화하되 `${eventType}-${id}` 키가 같은 항목은 첫 등장만 남긴다.
+ * 활동 항목을 구분하는 키 — 대상 종류(entityType)와 id. eventType 은 쓰지 않는다: 파이프라인 항목은 실행 상태에 따라
+ * eventType 이 바뀌어(PIPELINE_RUNNING → PIPELINE_COMPLETED) 같은 실행이 페이지마다 다른 키가 되기 때문이다.
+ * 파이프라인 id 는 실행 id, 데이터셋 id 는 감사 로그 id 라 entityType 으로 나누면 서로 겹치지 않는다 (WD-1312 리뷰 후속).
+ */
+export function activityItemKey(item: ActivityItem): string {
+  return `${item.entityType}-${item.id}`;
+}
+
+/**
+ * 무한 쿼리 페이지들을 한 목록으로 평탄화하되 키(activityItemKey)가 같은 항목은 첫 등장만 남긴다.
  * 서버가 오프셋 페이징이라 페이지 사이에 새 활동이 생기면 경계 항목이 다음 페이지에 다시 오고,
  * 그대로 그리면 같은 항목이 두 번 보이며 React 중복 key 경고가 난다 (WD-1312).
  */
@@ -61,7 +70,7 @@ export function flattenActivityPages(pages: ActivityFeedResponse[]): ActivityIte
   const result: ActivityItem[] = [];
   for (const page of pages) {
     for (const item of page.items) {
-      const key = `${item.eventType}-${item.id}`;
+      const key = activityItemKey(item);
       if (seen.has(key)) continue;
       seen.add(key);
       result.push(item);
@@ -71,9 +80,14 @@ export function flattenActivityPages(pages: ActivityFeedResponse[]): ActivityIte
 }
 
 /**
- * 불러온 페이지들의 totalCount 가 서로 다르면 페이지 사이에 목록이 바뀐 것(드리프트)이다 (WD-1312).
- * 페이지가 1개뿐이면 자기 자신과만 비교하므로 false.
+ * 불러온 페이지들 사이에 목록이 바뀌었는지(드리프트) 본다 (WD-1312).
+ * - 페이지마다 totalCount 가 다르다 — 그사이 항목이 늘거나 줄었다.
+ * - 총 건수는 같아도 같은 항목(activityItemKey)이 두 페이지에 걸쳐 나온다 — 앞쪽에 추가·뒤쪽에 삭제가 함께 일어나
+ *   오프셋이 밀린 경우로, 겹친 만큼 다른 항목이 빠져 있으므로 다시 불러와야 한다(WD-1312 리뷰 후속).
+ * 페이지가 1개뿐이면 비교할 대상이 없어 false.
  */
 export function hasActivityFeedDrift(pages: ActivityFeedResponse[]): boolean {
-  return pages.some((p) => p.totalCount !== pages[0].totalCount);
+  if (pages.some((p) => p.totalCount !== pages[0].totalCount)) return true;
+  const keys = pages.flatMap((p) => p.items.map(activityItemKey));
+  return new Set(keys).size !== keys.length;
 }
