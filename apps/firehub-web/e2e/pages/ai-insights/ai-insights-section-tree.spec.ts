@@ -117,6 +117,8 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
     await page.goto('/ai-insights/templates/30');
     await expect(page.getByRole('heading', { name: '섹션 트리 테스트 템플릿' })).toBeVisible({ timeout: 10000 });
     await page.getByRole('button', { name: '편집' }).click();
+    // WD-1403: 「편집」은 전환으로 그려져 클릭 직후엔 읽기 모드 미리보기가 남아 있다 — 편집 폼이 뜬 뒤에 트리를 누른다
+    await expect(page.locator('#tpl-name')).toBeVisible();
 
     // 그룹과 자식이 모두 표시된다
     await expect(page.getByText('분석 그룹').first()).toBeVisible({ timeout: 10000 });
@@ -336,6 +338,8 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
     await page.goto('/ai-insights/templates/30');
     await expect(page.getByRole('heading', { name: '섹션 트리 테스트 템플릿' })).toBeVisible({ timeout: 10000 });
     await page.getByRole('button', { name: '편집' }).click();
+    // WD-1403: 「편집」은 전환으로 그려져 클릭 직후엔 읽기 모드 미리보기가 남아 있다 — 편집 폼이 뜬 뒤에 트리를 누른다
+    await expect(page.locator('#tpl-name')).toBeVisible();
 
     // 두 번째 섹션 클릭 → selectSection(행 id)
     await page.getByText('두 번째 섹션', { exact: true }).first().click();

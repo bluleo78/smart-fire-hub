@@ -162,6 +162,8 @@ test.describe('useSectionTree — divider / 중첩 섹션 추가', () => {
     await page.goto('/ai-insights/templates/20');
     await expect(page.getByRole('heading', { name: '드래그 테스트 템플릿' })).toBeVisible({ timeout: 10000 });
     await page.getByRole('button', { name: '편집' }).click();
+    // WD-1403: 「편집」은 전환으로 그려져 클릭 직후엔 읽기 모드 미리보기가 남아 있다 — 편집 폼이 뜬 뒤에 트리를 누른다
+    await expect(page.locator('#tpl-name')).toBeVisible();
 
     // 자식 섹션 클릭 → 선택
     await page.getByText('수정 전 라벨', { exact: true }).first().click();

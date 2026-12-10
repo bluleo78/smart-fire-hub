@@ -1,6 +1,6 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { ArrowLeft, Copy, Pencil, Trash2 } from 'lucide-react';
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useForm, useWatch } from 'react-hook-form';
 import { type NavigateFunction, useNavigate, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -253,6 +253,9 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   const [styleText, setStyleText] = useState('');
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'builder' | 'json'>('builder');
+  // 사용자가 마지막으로 고른 탭(전환이 아직 그려지기 전이라도) — Radix Tabs 는 지금 그려진 값(activeTab)과 같은 탭의 클릭을 무시하므로,
+  // 전환이 끝나기 전에 원래 탭을 다시 누르면 그 클릭이 사라졌다(WD-1403 최종 리뷰). 이 ref 와 비교해 그런 클릭만 직접 처리한다.
+  const requestedTabRef = useRef<'builder' | 'json'>('builder');
 
   // 사용자 상호작용 후 변경 여부 추적 (이슈 #58)
   // - 초기 로드(template 동기화)는 변경으로 간주하지 않기 위해 명시적으로 markDirty()를 호출
@@ -397,7 +400,12 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
         setSuppressTreeSync(true);
         tree.setSections(parsed);
       }
-      setActiveTab(tab as 'builder' | 'json');
+      // WD-1403: 탭 전환은 독립 전환(startTransition)으로 — 빌더↔JSON 은 속성 편집기·CodeMirror 편집기를 통째로 마운트해
+      // 클릭 처리 안에서 동기로 그리면 4x 저사양에서 click 이벤트가 약 630ms 걸렸다(전환으로 약 60ms).
+      // 클릭 때는 아무것도 그리지 않고 새 탭 내용은 시간을 쪼개 클릭 뒤에 그려진다.
+      // useTransition 의 isPending 을 상태로 쓰지 않는다 — 바뀌는 순간 큰 페이지 전체가 클릭 처리 중 한 번 더 동기 렌더돼 이득이 깎인다(360~384ms 측정).
+      requestedTabRef.current = tab as 'builder' | 'json';
+      startTransition(() => setActiveTab(tab as 'builder' | 'json'));
     },
     [activeTab, structureJson, tree],
   );
@@ -513,6 +521,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
       setStyleText(latest.style ?? '');
       tree.setSections(sections);
       setActiveTab('builder');
+      requestedTabRef.current = 'builder';
       setPrevTemplate(latest);
       setBaseUpdatedAt(latest.updatedAt);
       setIsDirty(false);
@@ -578,6 +587,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
       setBaseUpdatedAt(template.updatedAt);
     }
     setActiveTab('builder');
+    requestedTabRef.current = 'builder';
     setIsEditing(false);
     setIsDirty(false);
   }, [form, template, tree]);
@@ -725,7 +735,15 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
                     ref={editButtonRef}
                     variant="outline"
                     size="sm"
-                    onClick={() => setIsEditing(true)}
+                    onClick={(e) => {
+                      // WD-1403: 편집 폼·섹션 트리·속성 편집기·CodeMirror 를 클릭 처리 안에서 동기로 마운트하면
+                      // 4x 저사양에서 click 이벤트가 약 900~1070ms 걸렸다 — 독립 전환으로 나눠 클릭 때는 그리지 않고 뒤에서 쪼개 그린다(약 40ms).
+                      // 진행 표시(aria-busy)는 React 상태(isPending) 없이 속성만 직접 단다 — 상태를 바꾸면 큰 페이지가
+                      // 클릭 중 한 번 더 동기 렌더돼 이득이 깎인다(184~224ms 측정). 버튼은 편집이 켜지면 언마운트되므로 되돌릴 필요가 없고,
+                      // 취소·저장 뒤 다시 그려진 새 버튼에는 속성이 없다.
+                      e.currentTarget.setAttribute('aria-busy', 'true');
+                      startTransition(() => setIsEditing(true));
+                    }}
                     disabled={isSummaryOnly}
                   >
                     <Pencil className="h-3.5 w-3.5" />
@@ -888,8 +906,22 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
           <div ref={sectionEditorRef} className="lg:col-span-3 scroll-mt-16">
             <Tabs value={activeTab} onValueChange={handleTabChange}>
               <TabsList>
-                <TabsTrigger value="builder">빌더</TabsTrigger>
-                <TabsTrigger value="json">JSON</TabsTrigger>
+                {/* 탭 전환이 전환(startTransition)이라 그려지기 전까지 Tabs 의 값은 옛 탭이다 — 그 옛 탭을 다시 누르는 클릭(=되돌리기)은
+                    Radix 가 「이미 선택됨」으로 보고 onValueChange 를 부르지 않으므로 여기서 직접 처리한다(WD-1403).
+                    다른 탭을 누르는 보통 클릭은 Radix 가 handleTabChange 를 부르니 겹쳐 부르지 않게 같은 탭일 때만 본다. */}
+                {(['builder', 'json'] as const).map((tabValue) => (
+                  <TabsTrigger
+                    key={tabValue}
+                    value={tabValue}
+                    onMouseDown={(e) => {
+                      if (e.button === 0 && !e.ctrlKey && tabValue === activeTab && requestedTabRef.current !== tabValue) {
+                        handleTabChange(tabValue);
+                      }
+                    }}
+                  >
+                    {tabValue === 'builder' ? '빌더' : 'JSON'}
+                  </TabsTrigger>
+                ))}
               </TabsList>
               <TabsContent value="builder" className="mt-4">
                 <SectionPropertyEditor

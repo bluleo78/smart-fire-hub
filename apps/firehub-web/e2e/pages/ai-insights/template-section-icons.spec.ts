@@ -79,6 +79,8 @@ test.describe('리포트 양식 섹션 타입 아이콘', () => {
     await setupTemplateDetailMocks(page, 1, template);
     await page.goto('/ai-insights/templates/1');
     await page.getByRole('button', { name: '편집' }).click();
+    // WD-1403: 「편집」은 전환으로 그려져 클릭 직후엔 읽기 모드 미리보기가 남아 있다 — 편집 폼이 뜬 뒤에 트리를 누른다
+    await expect(page.locator('#tpl-name')).toBeVisible();
 
     const treeRow = page.getByText('요약 섹션', { exact: true }).first().locator('..');
     // 트리 줄에는 드래그·추가·삭제 아이콘도 있어 text 타입 아이콘(lucide-type)만 센다
