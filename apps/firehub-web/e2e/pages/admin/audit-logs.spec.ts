@@ -4,6 +4,8 @@ import { setupAdminAuth, setupAuditLogMocks } from '../../fixtures/admin.fixture
 import { createPageResponse, mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { simulateOverlongCompositionEnd } from '../../fixtures/base.fixture';
+import { expectSingleHeldRequest, holdApi } from '../../fixtures/hold-api';
+import { enterWithListError } from '../../fixtures/list-retry';
 import { expectTableErrorAlert } from '../../fixtures/table-error-alert';
 
 /**
@@ -1042,21 +1044,283 @@ test.describe('감사 로그 페이지', () => {
  * - 문구가 든 셀은 td 의 cell 역할을 그대로 유지한다(표 구조 보존).
  */
 test.describe('감사 로그 조회 실패 안내 (WD-930)', () => {
-  test('조회 실패 시 안내 문구가 role=alert 로 노출되고 셀 역할을 유지한다', async ({ authenticatedPage: page }) => {
+  test('감사 로그 목록 500 안내에서 다시 시도하면 조회가 복구된다 (WD-1349)', async ({ authenticatedPage: page }) => {
     await setupAdminAuth(page);
+    const { setOutcome } = await enterWithListError(page, {
+      apiPath: '/api/v1/admin/audit-logs',
+      pagePath: '/admin/audit-logs',
+    });
+    const table = page.getByRole('table', { name: '감사 로그' });
+    await expect(table.getByRole('button', { name: '필터 초기화' })).toHaveCount(0);
+
+    // 자동 재시도까지 실패한 뒤 응답을 바꿔 버튼으로 복구되는지 확인한다.
+    setOutcome({
+      status: 200,
+      body: createPageResponse([createAuditLog({ id: 1, description: '재시도로 복구한 감사 로그' })]),
+    });
+    await table.getByRole('button', { name: '다시 시도' }).press('Enter');
+
+    await expect(table.getByRole('cell', { name: '재시도로 복구한 감사 로그' })).toBeVisible();
+    await expect(table.getByRole('alert')).toHaveCount(0);
+    await expect(table).toBeFocused();
+  });
+
+  test('캐시가 남은 감사 로그 재조회가 500이면 다시 시도해 최신 목록을 받는다 (WD-1349)', async ({ authenticatedPage: page }) => {
+    await page.clock.install();
+    await setupAdminAuth(page);
+    const apiPath = '/api/v1/admin/audit-logs';
+    await mockApi(page, 'GET', apiPath, createPageResponse([
+      createAuditLog({ id: 1, description: '캐시에 남은 감사 로그' }),
+    ]));
+    await page.goto('/admin/audit-logs');
+    const table = page.getByRole('table', { name: '감사 로그' });
+    await expect(table.getByRole('cell', { name: '캐시에 남은 감사 로그' })).toBeVisible();
+
+    // 전체 새로고침 없이 홈으로 이동해 쿼리 캐시를 남긴 채, 30초가 지난 목록을 다시 연다.
+    await page.getByRole('link', { name: '홈', exact: true }).click();
+    await expect(table).toHaveCount(0);
+    await page.clock.fastForward(31_000);
+    await mockApi(page, 'GET', apiPath, { message: '감사 로그 재조회 서버 오류' }, { status: 500 });
+    await page.getByRole('link', { name: '감사 로그', exact: true }).click();
+
+    await expectTableErrorAlert(page, '감사 로그 재조회 서버 오류', { action: '다시 시도' });
+    await expect(table.getByRole('cell', { name: '캐시에 남은 감사 로그' })).toHaveCount(0);
+
+    const retryButton = table.getByRole('button', { name: '다시 시도' });
+    await retryButton.focus();
+    await expect(retryButton).toBeFocused();
+
+    // 캐시가 있는 쿼리는 자동 재조회 중에도 오류 행을 그린다. 응답을 보류해 그 사이의 초점과 중복 실행을 확인한다.
+    const automaticRefetch = await holdApi(page, 'GET', apiPath, 500, { message: '재연결 후에도 감사 로그 조회 실패' });
+    try {
+      await page.context().setOffline(true);
+      await page.context().setOffline(false);
+      await expect(retryButton).toBeDisabled();
+      await expect(retryButton).toBeFocused();
+      await expect(retryButton).toHaveAttribute('aria-disabled', 'true');
+      // Playwright의 disabled 검사 없이 실제 키 입력을 보내 중복 실행을 확인한다.
+      await page.keyboard.press('Enter');
+      await expect(retryButton).toBeFocused();
+      await expectSingleHeldRequest(() => automaticRefetch.requests.length);
+    } finally {
+      automaticRefetch.release();
+    }
+    await expectTableErrorAlert(page, '재연결 후에도 감사 로그 조회 실패', { action: '다시 시도' });
+    await expect(retryButton).toBeEnabled();
+    await expect(retryButton).toBeFocused();
+
+    const recovery = await holdApi(page, 'GET', apiPath, 200, createPageResponse([
+      createAuditLog({ id: 2, description: '재조회로 받은 최신 감사 로그' }),
+    ]));
+    try {
+      // React Query가 조회 중 상태를 알리기 전에 같은 버튼에 들어온 연속 입력도 한 번만 처리한다.
+      await retryButton.evaluate((button: HTMLButtonElement) => {
+        button.click();
+        button.click();
+      });
+      await expect(retryButton).toBeFocused();
+      await expectSingleHeldRequest(() => recovery.requests.length);
+    } finally {
+      recovery.release();
+    }
+
+    await expect(table.getByRole('cell', { name: '재조회로 받은 최신 감사 로그' })).toBeVisible();
+    await expect(table.getByRole('alert')).toHaveCount(0);
+    await expect(table).toBeFocused();
+  });
+
+  test('필터가 적용된 조회 실패에서 조건을 초기화하면 첫 페이지를 다시 조회한다 (WD-1349)', async ({ authenticatedPage: page }) => {
+    await setupAdminAuth(page);
+    await page.clock.install();
+    const failed = await mockApi(
+      page, 'GET', '/api/v1/admin/audit-logs', { message: '서버 오류 테스트' }, { status: 500, capture: true },
+    );
+    await page.goto('/admin/audit-logs?q=needle&action=LOGIN&from=2026-09-01&page=2');
+
+    // 실패한 조회에는 주소에서 읽은 필터와 쪽 번호가 모두 적용되어 있다.
+    const failedParams = (await failed.waitForRequest()).searchParams;
+    expect(failedParams.get('actionType')).toBe('LOGIN');
+    expect(failedParams.get('search')).toBe('needle');
+    expect(failedParams.get('startDate')).toMatch(/T.*Z$/);
+    expect(failedParams.get('page')).toBe('2');
+    await expectTableErrorAlert(page, '서버 오류 테스트', { action: '필터 초기화' });
+
+    const recovered = await mockApi(
+      page, 'GET', '/api/v1/admin/audit-logs', createPageResponse([]), { capture: true },
+    );
+    const table = page.getByRole('table', { name: '감사 로그' });
+    await expect(table.getByRole('button', { name: '다시 시도' })).toBeVisible();
+    await table.getByRole('button', { name: '필터 초기화' }).press('Enter');
+
+    expect(Object.fromEntries((await recovered.waitForRequest()).searchParams)).toEqual({ page: '0', size: '20' });
+    await expect(page).toHaveURL(/\/admin\/audit-logs$/);
+    await expect(page.getByLabel('시작 날짜')).toHaveValue('');
+    await expect(table.getByRole('cell').getByRole('status')).toHaveText('감사 로그가 없습니다.');
+    await expect(table.getByRole('alert')).toHaveCount(0);
+    await expect(table).toBeFocused();
+
+    // 초기화 직후 새 검색어를 입력해도 초기 검색어의 디바운스 값이 다시 조회되지 않는다.
+    const requestsBefore = recovered.requests.length;
+    await page.clock.pauseAt(Date.now() + 1_000); // 디바운스가 실제 시간으로 흐르지 않게 멈춘다
+    await page.getByPlaceholder('설명으로 검색...').fill('fresh');
+    // 디바운스 동안은 직전 결과(빈 상태)를 그대로 두고, 오류·스켈레톤 없이 옛 검색어(needle)도 다시 조회하지 않는다.
+    await expect(table.getByRole('cell').getByRole('status')).toHaveText('감사 로그가 없습니다.');
+    await expect(table.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
+    expect(recovered.requests.length).toBe(requestsBefore);
+    expect(recovered.requests.some((r) => r.searchParams.get('search') === 'needle')).toBe(false);
+    await page.clock.fastForward(300);
+    await expect.poll(() => recovered.requests.length).toBe(requestsBefore + 1);
+    expect(recovered.lastRequest()?.searchParams.get('search')).toBe('fresh');
+  });
+
+  test('검색어 입력 중에는 직전 목록과 전체 건수를 그대로 둔다 (WD-1349)', async ({ authenticatedPage: page }) => {
+    await setupAdminAuth(page);
+    await page.clock.install();
+    const list = await mockApi(
+      page, 'GET', '/api/v1/admin/audit-logs',
+      createPageResponse([1, 2, 3].map((id) => createAuditLog({ id, description: `감사 로그 ${id}` })), { size: 20 }),
+      { capture: true },
+    );
+    await page.goto('/admin/audit-logs');
+    const table = page.getByRole('table', { name: '감사 로그' });
+    await expect(table.getByRole('cell', { name: '감사 로그 3', exact: true })).toBeVisible();
+    await expect(page.getByText(/총 3건/)).toBeVisible();
+    const before = list.requests.length;
+    await page.clock.pauseAt(Date.now() + 1_000); // 디바운스가 실제 시간으로 흐르지 않게 멈춘다
+
+    await page.getByPlaceholder('설명으로 검색...').fill('abc');
+    // 디바운스가 끝나기 전에는 직전 목록과 건수 문구가 그대로이고 새 요청도 없다.
+    await expect(table.getByRole('cell', { name: '감사 로그 3', exact: true })).toBeVisible();
+    await expect(table.locator('tbody tr')).toHaveCount(3);
+    await expect(page.getByText(/총 3건/)).toBeVisible();
+    expect(list.requests.length).toBe(before);
+
+    await page.clock.fastForward(300);
+    await expect.poll(() => list.requests.length).toBe(before + 1);
+    expect(list.lastRequest()?.searchParams.get('search')).toBe('abc');
+  });
+
+  test('오류가 보이는 중 검색어를 입력하면 디바운스 동안 낡은 오류를 숨긴다 (WD-1349)', async ({ authenticatedPage: page }) => {
+    await setupAdminAuth(page);
+    await page.clock.install();
     await mockApi(page, 'GET', '/api/v1/admin/audit-logs', { message: '서버 오류 테스트' }, { status: 500 });
     await page.goto('/admin/audit-logs');
+    await expectTableErrorAlert(page, '서버 오류 테스트', { action: '다시 시도' });
+    const table = page.getByRole('table', { name: '감사 로그' });
 
-    await expectTableErrorAlert(page, '서버 오류 테스트');
+    await mockApi(page, 'GET', '/api/v1/admin/audit-logs', createPageResponse([
+      createAuditLog({ id: 1, description: '검색으로 받은 감사 로그' }),
+    ]));
+    await page.clock.pauseAt(Date.now() + 1_000); // 디바운스가 실제 시간으로 흐르지 않게 멈춘다
+    await page.getByPlaceholder('설명으로 검색...').fill('abc');
+    await expect(table.getByRole('alert')).toHaveCount(0);
+    await expect(table.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
+
+    await page.clock.fastForward(300);
+    // 디바운스가 끝났으니 시간을 다시 흐르게 해 응답 처리 타이머가 돌게 한다.
+    await page.clock.resume();
+    await expect(table.getByRole('cell', { name: '검색으로 받은 감사 로그' })).toBeVisible();
+    await expect(table.getByRole('alert')).toHaveCount(0);
   });
 
-  test('감사 로그 목록 403 은 권한 안내 (WD-990)', async ({ authenticatedPage: page }) => {
+  test('필터 초기화 뒤 초기화 조회도 실패하면 새 다시 시도에 초점이 간다 (WD-1349)', async ({ authenticatedPage: page }) => {
+    await setupAdminAuth(page);
+    await mockApi(page, 'GET', '/api/v1/admin/audit-logs', { message: '서버 오류 테스트' }, { status: 500 });
+    await page.goto('/admin/audit-logs?result=FAILURE');
+    await expectTableErrorAlert(page, '서버 오류 테스트', { action: '필터 초기화' });
+    const table = page.getByRole('table', { name: '감사 로그' });
+
+    // 초기화 조회도 500 이면 초기화 버튼이 사라지므로 새로 생긴 「다시 시도」 로 초점이 가야 한다.
+    await table.getByRole('button', { name: '필터 초기화' }).press('Enter');
+    await expect(page).toHaveURL(/\/admin\/audit-logs$/);
+    await expect(table.getByRole('button', { name: '다시 시도' })).toBeFocused();
+  });
+
+  test('필터가 적용된 감사 로그 목록 403 은 권한 안내만 표시한다 (WD-1349)', async ({ authenticatedPage: page }) => {
     await setupAdminAuth(page);
     await mockApi(page, 'GET', '/api/v1/admin/audit-logs', { message: 'Access denied' }, { status: 403 });
-    await page.goto('/admin/audit-logs');
+    await page.goto('/admin/audit-logs?action=LOGIN&page=1&size=50');
 
+    const table = page.getByRole('table', { name: '감사 로그' });
+    await expect(table.getByRole('status')).toBeVisible();
+    await expect(table.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
+    await expect(table.getByRole('button', { name: '필터 초기화' })).toHaveCount(0);
     await expectTableErrorAlert(page, '감사 로그 목록을 볼 권한이 없습니다. 관리자에게 권한을 요청하세요.', { tone: 'muted' });
   });
+
+  test('재연결로 초점이 있던 필터 초기화 버튼이 사라지면 표에 초점이 남는다 (WD-1349)', async ({ authenticatedPage: page }) => {
+    await setupAdminAuth(page);
+    const { setOutcome } = await enterWithListError(page, {
+      apiPath: '/api/v1/admin/audit-logs',
+      pagePath: '/admin/audit-logs?action=LOGIN',
+    });
+    const table = page.getByRole('table', { name: '감사 로그' });
+    const resetButton = table.getByRole('button', { name: '필터 초기화' });
+    await table.getByRole('button', { name: '다시 시도' }).press('Tab');
+    await expect(resetButton).toBeFocused();
+
+    setOutcome({
+      status: 200,
+      body: createPageResponse([createAuditLog({ id: 1, description: '재연결로 복구한 감사 로그' })]),
+    });
+    await page.context().setOffline(true);
+    await page.context().setOffline(false);
+
+    await expect(table.getByRole('cell', { name: '재연결로 복구한 감사 로그' })).toBeVisible();
+    await expect(resetButton).toHaveCount(0);
+    await expect(page).toHaveURL(/\/admin\/audit-logs\?action=LOGIN$/);
+    await expect(table).toBeFocused();
+  });
+
+  test('필터가 적용된 감사 로그 목록 400 은 필터 초기화만 표시한다 (WD-1349)', async ({ authenticatedPage: page }) => {
+    await setupAdminAuth(page);
+    const message = '감사 로그 조회 조건이 올바르지 않습니다.';
+    await mockApi(page, 'GET', '/api/v1/admin/audit-logs', { message }, { status: 400 });
+    await page.goto('/admin/audit-logs?action=LOGIN');
+
+    await expectTableErrorAlert(page, message, { action: '필터 초기화' });
+    const table = page.getByRole('table', { name: '감사 로그' });
+    await expect(table.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
+  });
+
+  for (const { query, requestedPage, requestedSize } of [
+    { query: 'page=1', requestedPage: '1', requestedSize: '20' },
+    { query: 'size=50', requestedPage: '0', requestedSize: '50' },
+    { query: 'page=1&size=50', requestedPage: '1', requestedSize: '50' },
+  ]) {
+    test(`감사 로그 목록 ${query} 조회가 400 이면 기본 페이지와 크기로 복구한다 (WD-1349)`, async ({ authenticatedPage: page }) => {
+      await setupAdminAuth(page);
+      const apiPath = '/api/v1/admin/audit-logs';
+      const message = '감사 로그 조회 조건이 올바르지 않습니다.';
+      const failed = await mockApi(page, 'GET', apiPath, { message }, { status: 400, capture: true });
+      await page.goto(`/admin/audit-logs?${query}`);
+      expect(Object.fromEntries((await failed.waitForRequest()).searchParams)).toEqual({
+        page: requestedPage,
+        size: requestedSize,
+      });
+
+      const table = page.getByRole('table', { name: '감사 로그' });
+      await expectTableErrorAlert(page, message, { action: '필터 초기화' });
+      await expect(table.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
+
+      const reset = await holdApi(page, 'GET', apiPath, 200, createPageResponse([
+        createAuditLog({ description: '기본 페이지의 감사 로그' }),
+      ], { size: 20 }));
+      try {
+        const recovered = page.waitForRequest((request) => new URL(request.url()).pathname === apiPath);
+        await table.getByRole('button', { name: '필터 초기화' }).press('Enter');
+        expect(Object.fromEntries(new URL((await recovered).url()).searchParams)).toEqual({ page: '0', size: '20' });
+        await expect(page).toHaveURL(/\/admin\/audit-logs$/);
+        await expect(table).toBeFocused();
+      } finally {
+        reset.release();
+      }
+
+      await expect(table.getByRole('cell', { name: '기본 페이지의 감사 로그' })).toBeVisible();
+      await expect(table.getByRole('alert')).toHaveCount(0);
+      await expect(table).toBeFocused();
+    });
+  }
 });
 
 /**
