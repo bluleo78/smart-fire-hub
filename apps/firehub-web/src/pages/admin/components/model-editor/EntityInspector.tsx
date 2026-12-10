@@ -656,18 +656,11 @@ function EditEntityForm({
         restoreFocusRef={restoreFocusRef}
         onConfirm={() => {
           void mutations.deleteEntityType(entity.id).then((result) => {
-            if (result) {
-              // 포커스를 여기서 명시적으로 옮긴다(NEW-1, Task 6 리뷰 라운드2) — 응답이 빠르면
-              // (AlertDialogContent의 exit 애니메이션이 끝나기 전에 뮤테이션이 이미 성공하면),
-              // 다이얼로그 close 시점의 자동 복귀가 트리거로 성공한 직후 트리거 자신이 onDeleted로
-              // 곧장 사라져 포커스가 <body>로 떨어진다(#328류) — restoreFocusRef 안전망(M-2)이
-              // 결국 스스로 복구하긴 하지만(관측상 최대 ~1초 지연), 그 사이의 <body> 유실 구간
-              // 자체가 회귀다. 뮤테이션이 실제로 끝난 시점에 맞춰 여기서 곧바로 포커스를 옮기면
-              // 응답 속도와 무관하게 그 구간 자체가 생기지 않는다. restoreFocusRef는 안전망으로
-              // 그대로 둔다(예: onDeleted가 없어 인스펙터가 안 바뀌는 등 이 경로 밖의 케이스).
-              restoreFocusRef?.current?.focus();
-              onDeleted?.();
-            }
+            if (!result) return;
+            // 포커스 복귀는 부모가 한다(WD-1376) — 여기서 늘 focus() 를 불러도, 삭제 응답을 기다리는 사이
+            // 다른 요소를 골라 입력 중이면 그 초점을 빼앗는다. 부모의 clearModelSelection 이 "지운 요소가 아직
+            // 현재 선택일 때만" 초점을 옮기고 선택을 푼다(#328류 <body> 유실 회피 순서도 거기서 지킨다).
+            onDeleted?.();
           });
         }}
         trigger={

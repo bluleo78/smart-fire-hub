@@ -336,6 +336,11 @@ export default function OntologyPage() {
   const [modelEditMode, setModelEditMode] = useState(false);
   // 편집기에서 선택된 요소(타입/관계) — 아웃라인 클릭과 캔버스 클릭이 이 하나의 state를 공유해 동기화된다.
   const [modelSelected, setModelSelected] = useState<SchemaGraphSelection | null>(null);
+  // WD-1376: 삭제 응답은 비동기라 그 시점의 "현재 선택"을 알아야 한다 — 확인 누른 렌더에 잡아 둔
+  // modelSelected 클로저와 비교하면 그 사이에 고른 다른 요소의 선택까지 지운다(WD-1355 와 같은 기준을
+  // 캔버스 경로에도 적용). 렌더 중 단순 대입만 허용된다(react-hooks/refs — 같은 파일 prevOntologyIdRef 와 동일한 취지).
+  const modelSelectedRef = useRef(modelSelected);
+  modelSelectedRef.current = modelSelected;
   // "새 관계 만들기" 폼이 열려 있는지(Task 5) — 새 관계는 끝점(주어/목적어)을 생성 시점에 정해야 해서
   // 기존 요소를 지목하는 modelSelected(항상 실존하는 id)와 같은 모델에 담을 수 없다. ModelOutline의
   // "관계 추가" 버튼이 이 state를 켠다.
@@ -616,12 +621,23 @@ export default function OntologyPage() {
     setCreatingEntity(false);
   };
   // 인스펙터(메모 컴포넌트)에 넘기는 콜백 — 매 렌더 새 함수면 메모가 깨져, 선택 클릭의 긴급 렌더가 지연 중인 이전
-  // 인스펙터 전체(속성 행 포함)를 다시 그리게 된다(WD-1355). 상태 setter 만 쓰므로 한 번만 만든다.
-  // 삭제된 요소가 아직 현재 선택일 때만 선택을 푼다 — 삭제 요청이 도는 사이 다른 요소를 골랐다면 그 선택은 남긴다(WD-1355).
+  // 인스펙터 전체(속성 행 포함)를 다시 그리게 된다(WD-1355). 상태 setter 와 안정적인 ref 만 쓰므로 한 번만 만든다.
+  // 삭제된 요소가 아직 현재 선택일 때만 초점을 돌려주고 선택을 푼다 — 삭제 요청이 도는 사이 다른 요소를
+  // 골랐다면 그 선택과 초점을 그대로 둔다(WD-1355 · WD-1376). 초점 복귀를 여기로 옮긴 까닭: 인스펙터는
+  // "현재 선택"을 모르므로 무조건 focus() 를 불러 다른 요소의 입력에서 초점을 빼앗았다.
   const clearModelSelection = useCallback(
-    (kind: 'entity' | 'relation', id: number) =>
-      setModelSelected((prev) => (prev?.kind === kind && prev.id === id ? null : prev)),
-    [],
+    (kind: 'entity' | 'relation', id: number) => {
+      const current = modelSelectedRef.current;
+      if (current?.kind === kind && current.id === id) {
+        // 초점을 먼저 옮긴 뒤 선택을 푼다 — 선택이 풀리면 인스펙터·트리거가 즉시 언마운트돼
+        // 그 뒤의 focus() 는 대상을 찾지 못한다(#328류 <body> 유실). React 18 자동 배칭이라
+        // 아래 setState 는 이 핸들러가 끝난 뒤 적용된다.
+        editorFocusRestoreRef.current?.focus();
+        setModelSelected(null);
+      }
+    },
+    // editorFocusRestoreRef 는 useMemo(..., []) 안정값 — identity 가 바뀌지 않으므로 exhaustive-deps 경고 제거용으로만 명시한다.
+    [editorFocusRestoreRef],
   );
   const handleRelationCreated = useCallback((id: number) => {
     setCreatingRelation(false);
@@ -1242,11 +1258,9 @@ export default function OntologyPage() {
             deletingElementKeysRef.current.add(key);
             void elementMutations.deleteEntityType(entityTypeId).then((result) => {
               if (!result) return;
-              // 포커스를 먼저 옮긴 뒤 나머지 상태를 정리한다 — EntityInspector의 entity-delete-trigger와
-              // 같은 순서(#328류 회피, DeleteTypeConfirm.tsx restoreFocusRef 주석 참고).
-              editorFocusRestoreRef.current?.focus();
               setCanvasDeleteEntityId(null);
-              if (modelSelected?.kind === 'entity' && modelSelected.id === entityTypeId) setModelSelected(null);
+              // 선택 판정은 clearModelSelection 한 곳에서만 한다(WD-1376) — 여기선 클로저를 비교하지 않는다.
+              clearModelSelection('entity', entityTypeId);
             }).finally(() => {
               deletingElementKeysRef.current.delete(key);
             });
@@ -1279,11 +1293,9 @@ export default function OntologyPage() {
             deletingElementKeysRef.current.add(key);
             void elementMutations.deleteRelation(relationId).then((result) => {
               if (!result) return;
-              // 포커스를 먼저 옮긴 뒤 나머지 상태를 정리한다 — RelationInspector의
-              // relation-delete-trigger와 같은 순서(#328류 회피).
-              editorFocusRestoreRef.current?.focus();
               setCanvasDeleteRelationId(null);
-              if (modelSelected?.kind === 'relation' && modelSelected.id === relationId) setModelSelected(null);
+              // 선택 판정은 clearModelSelection 한 곳에서만 한다(WD-1376) — 여기선 클로저를 비교하지 않는다.
+              clearModelSelection('relation', relationId);
             }).finally(() => {
               deletingElementKeysRef.current.delete(key);
             });
