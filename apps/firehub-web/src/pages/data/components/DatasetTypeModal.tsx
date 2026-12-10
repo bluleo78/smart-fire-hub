@@ -26,18 +26,22 @@ export function DatasetTypeModal({ open, onOpenChange, onSelect }: DatasetTypeMo
   // step 1: 저장 방식 선택, step 2: 출처 선택(테이블만)
   const [step, setStep] = useState<1 | 2>(1);
 
-  // 모달이 닫히면 단계 초기화
-  const handleOpenChange = (next: boolean) => {
-    if (!next) setStep(1);
-    onOpenChange(next);
-  };
+  // 열릴 때(open false→true) 단계를 1로 되돌린다.
+  // 닫을 때 초기화하면 닫힘 애니메이션(~200ms) 동안 내용이 남아 1단계 제목·카드가 비친다(WD-1379).
+  // useEffect 대신 렌더 중 상태 보정을 쓰는 이유: effect 는 첫 프레임을 옛 단계로 그린 뒤 고치므로 깜빡임이 생긴다.
+  // 부모가 open 을 직접 바꾸는 경로도 이 비교로 함께 처리된다.
+  const [prevOpen, setPrevOpen] = useState(open);
+  if (open !== prevOpen) {
+    setPrevOpen(open);
+    if (open) setStep(1);
+  }
 
   // 1단계 선택 처리
   const handleStorage = (storageType: 'TABLE' | 'DOCUMENT' | 'FILE') => {
     if (storageType === 'DOCUMENT' || storageType === 'FILE') {
       // 문서·파일은 출처 단계 없이 SOURCE로 즉시 완료
       onSelect({ storageType, originType: 'SOURCE' });
-      handleOpenChange(false);
+      onOpenChange(false);
     } else {
       setStep(2);
     }
@@ -46,11 +50,12 @@ export function DatasetTypeModal({ open, onOpenChange, onSelect }: DatasetTypeMo
   // 2단계(테이블 출처) 선택 처리
   const handleOrigin = (originType: 'SOURCE' | 'DERIVED') => {
     onSelect({ storageType: 'TABLE', originType });
-    handleOpenChange(false);
+    onOpenChange(false);
   };
 
+  // 닫힐 때는 단계를 건드리지 않고 부모에게만 알린다 — 닫힘 애니메이션 동안 마지막 단계 문구가 남게(WD-1379)
   return (
-    <Dialog open={open} onOpenChange={handleOpenChange}>
+    <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-[480px]">
         <DialogHeader>
           <DialogTitle>{step === 1 ? '어떤 데이터셋을 만드시나요?' : '출처를 선택하세요'}</DialogTitle>

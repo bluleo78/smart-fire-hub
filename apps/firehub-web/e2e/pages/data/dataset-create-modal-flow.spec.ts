@@ -1,3 +1,5 @@
+import type { Page } from '@playwright/test';
+
 import { createDatasetDetail } from '../../factories/dataset.factory';
 import { createPageResponse, mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
@@ -215,5 +217,72 @@ test.describe('데이터셋 생성 — 2단계 유형 선택 모달 플로우', 
     await expect(page.getByRole('dialog')).toHaveAccessibleDescription(step1);
 
     expect(warnings).toEqual([]);
+  });
+
+  // WD-1379: 닫힘 애니메이션(~200ms) 동안 내용이 남으므로, 닫을 때 단계를 1로 되돌리면 제목이 1단계 문구로 비친다.
+  // 대화상자 제목(h2)의 textContent 변화를 MutationObserver 로 전부 기록해 1단계 문구가 한 번도 나타나지 않았음을 검증한다.
+  // 걸 때 한 번 기록하고 닫힘 중 data-state 속성 변화도 관찰해, 관찰기가 조용히 아무것도 못 본 채 통과하지 않게 한다(2단계 문구가 기록돼야 한다).
+  type TitleWindow = { __wd1379Titles: string[] };
+  const observeTitles = (page: Page) =>
+    page.evaluate(() => {
+      const w = window as unknown as TitleWindow;
+      w.__wd1379Titles = [];
+      const record = () => {
+        const h2 = document.querySelector('[role="dialog"] h2');
+        if (h2?.textContent) w.__wd1379Titles.push(h2.textContent);
+      };
+      record();
+      new MutationObserver(record).observe(document.body, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+        attributes: true,
+      });
+    });
+  const readTitles = (page: Page) =>
+    page.evaluate(() => (window as unknown as TitleWindow).__wd1379Titles);
+
+  test('2단계에서 Esc 로 닫는 동안 제목이 1단계 문구로 바뀌지 않고 다시 열면 1단계부터 시작한다 (WD-1379)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupDatasetMocks(page);
+    await page.goto('/data/datasets');
+    await page.getByRole('button', { name: '새 데이터셋' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('button', { name: '테이블' }).click();
+    await expect(dialog.getByText('출처를 선택하세요')).toBeVisible();
+
+    await observeTitles(page);
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+
+    const titles = await readTitles(page);
+    expect(titles).toContain('출처를 선택하세요');
+    expect(titles).not.toContain('어떤 데이터셋을 만드시나요?');
+
+    // 다시 열면 1단계부터 시작한다 (초기화 위치를 열 때로 옮겨도 동작 유지)
+    await page.getByRole('button', { name: '새 데이터셋' }).click();
+    await expect(page.getByRole('dialog').getByText('어떤 데이터셋을 만드시나요?')).toBeVisible();
+  });
+
+  test('2단계에서 「원본」을 골라 닫히는 동안 제목이 1단계 문구로 바뀌지 않는다 (WD-1379)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupDatasetMocks(page);
+    await page.goto('/data/datasets');
+    await page.getByRole('button', { name: '새 데이터셋' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('button', { name: '테이블' }).click();
+    await expect(dialog.getByText('출처를 선택하세요')).toBeVisible();
+
+    await observeTitles(page);
+    await dialog.getByRole('button', { name: '원본' }).click();
+    await expect(page).toHaveURL('/data/datasets/new?storageType=TABLE&originType=SOURCE');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+
+    // 목록 페이지가 언마운트되기 전까지 기록된 제목만 본다
+    const titles = await readTitles(page);
+    expect(titles).toContain('출처를 선택하세요');
+    expect(titles).not.toContain('어떤 데이터셋을 만드시나요?');
   });
 });
