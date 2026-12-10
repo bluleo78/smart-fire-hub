@@ -36,6 +36,9 @@ test.describe('분석·AI 폼 필수 칸 aria-required (WD-964)', () => {
   test('차트 빌더 저장 대화상자 이름 칸', async ({ authenticatedPage: page }) => {
     await setupNewChartBuilderMocks(page);
     await page.goto('/analytics/charts/new');
+    // 쿼리 없이는 저장 창이 열리지 않으므로(WD-1358) 쿼리를 먼저 고른 뒤 저장 창을 연다
+    await page.getByRole('combobox', { name: '저장된 쿼리' }).click();
+    await page.getByRole('option', { name: '저장 쿼리 1' }).click();
     await page.getByRole('button', { name: '저장', exact: true }).click();
     const dialog = page.getByRole('dialog');
     await expectRequiredField(dialog.getByRole('textbox', { name: '이름', exact: true }), '이름');

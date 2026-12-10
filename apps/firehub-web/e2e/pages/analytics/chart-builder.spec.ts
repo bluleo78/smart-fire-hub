@@ -287,6 +287,9 @@ test.describe('차트 빌더 페이지', () => {
     await page.goto('/analytics/charts/new');
     await expect(page.getByText('쿼리를 실행하면 차트가 표시됩니다.')).toBeVisible();
 
+    // 쿼리 없이는 저장 창이 열리지 않으므로(WD-1358) 쿼리를 먼저 고른 뒤 저장 창을 연다
+    await page.getByRole('combobox', { name: '저장된 쿼리' }).click();
+    await page.getByRole('option', { name: '저장 쿼리 1' }).click();
     await page.getByRole('button', { name: '저장' }).click();
     const dialog = page.getByRole('dialog', { name: '새 차트' });
     await expect(dialog).toBeVisible();
