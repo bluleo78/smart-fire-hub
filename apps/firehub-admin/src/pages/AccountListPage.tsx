@@ -1,6 +1,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 
 import { accountsApi, PLATFORM_ACCOUNTS_KEY } from '@/api/accounts';
@@ -28,9 +29,11 @@ import { TableSkeletonRows } from '@/components/ui/table-skeleton';
 import { useAuth } from '@/hooks/useAuth';
 import { useDebounceValue } from '@/hooks/useDebounceValue';
 import { PLATFORM_USER_SEARCH_KEY } from '@/hooks/usePlatformUserSearch';
+import { useClampUrlPage, useUrlPage } from '@/hooks/useUrlPage';
 import { formatDateOnly } from '@/lib/formatters';
 import { isForbidden, serverMessage } from '@/lib/http-errors';
 import { MAX_QUERY_LENGTH } from '@/lib/search-limits';
+import { patchSearchParams } from '@/lib/search-params';
 import type { PlatformAccountResponse } from '@/types/platform';
 
 /** 한 페이지 행 수 — 감사 로그·테넌트 목록과 같은 20. */
@@ -38,6 +41,9 @@ const PAGE_SIZE = 20;
 
 /** 비활성화 실패 시 서버 문구를 그대로 보여 줄 상태: 400(자기 자신)·409(운영자). 재활성화는 이런 거절이 없다. */
 const SERVER_REASON_STATUSES = [400, 409];
+
+/** 주소에서 지울 기본값 — 검색어 빈 값은 patchSearchParams 가 알아서 지운다(WD-1352). */
+const URL_DEFAULTS = { page: 0 };
 
 /**
  * 비활성화·재활성화 뮤테이션 골격 — 성공 토스트+무효화, 실패 시 서버가 아는 사유는 그 문구를, 아니면
@@ -71,11 +77,13 @@ function useAccountMutation(
 export default function AccountListPage() {
   const { hasPermission } = useAuth();
   const queryClient = useQueryClient();
-  const [keyword, setKeyword] = useState('');
+  // 검색어·페이지는 주소 쿼리가 원본이다(WD-1352) — 새로고침·뒤로가기·링크 공유에서 조건이 남는다.
+  const [searchParams, setSearchParams] = useSearchParams();
+  // 검색어는 주소에서 직접 읽는다 — 상단 링크 등 화면 안 주소 변경에도 입력·결과가 따라온다(IME 조합은 SearchInput 의 draft 가 보호).
+  const keyword = searchParams.get('q') ?? '';
   // 「검색 초기화」 버튼은 누르면 사라지므로(WD-1270), 초점을 검색 입력으로 되돌릴 대상으로 ref 를 둔다.
   const searchInputRef = useRef<HTMLInputElement>(null);
   const debounced = useDebounceValue(keyword, 300).trim();
-  const [page, setPage] = useState(0);
   const canChange = hasPermission('platform:tenant:suspend');
   const [target, setTarget] = useState<PlatformAccountResponse | null>(null);
   // 계정 생성(WD-46)은 테넌트 생성의 앞단이라 같은 권한을 쓴다(서버 PlatformAccountController#create 주석).
@@ -83,15 +91,14 @@ export default function AccountListPage() {
   const [createOpen, setCreateOpen] = useState(false);
   const columns = canChange ? 6 : 5;
 
-  // 조회에 실제로 쓰이는 검색어(디바운스 반영)가 바뀌면 같은 렌더 안에서 page 를 0 으로 되돌린다(감사 로그 화면과 같은 이유:
-  // 입력 즉시 되돌리면 "이전 검색어 + 0쪽" 요청이, effect 로 되돌리면 "새 검색어 + 이전 쪽" 요청이 한 번 더 나간다).
-  const [appliedKeyword, setAppliedKeyword] = useState(debounced);
-  let effectivePage = page;
-  if (appliedKeyword !== debounced) {
-    setAppliedKeyword(debounced);
-    setPage(0);
-    effectivePage = 0;
-  }
+  // 검색어(디바운스 반영)가 바뀌면 같은 렌더 안에서 page 를 0 으로 되돌린다 — 이 화면의 입력이 만든 변경일 때만(WD-1352, useUrlPage).
+  const { effectivePage, markOwn } = useUrlPage({ q: debounced });
+
+  /** 이 화면의 입력이 검색어를 바꿨다 — 디바운스가 따라오면 page 를 되돌리도록 알리고 주소의 q 만 쓴다. */
+  const changeKeyword = (value: string) => {
+    markOwn({ q: value });
+    patchSearchParams(setSearchParams, { q: value }, URL_DEFAULTS);
+  };
 
   const params = { q: debounced || undefined, page: effectivePage, size: PAGE_SIZE };
   const query = useQuery({
@@ -100,6 +107,9 @@ export default function AccountListPage() {
     // 페이지 이동 중 이전 결과를 유지해 표·페이지네이션이 사라졌다 나타나지 않게 한다.
     placeholderData: keepPreviousData,
   });
+
+  // 주소의 page 가 마지막 쪽을 넘으면 마지막 쪽으로 고쳐 쓴다(WD-1352).
+  const outOfRange = useClampUrlPage(effectivePage, query.data?.totalPages ?? 0, query.isPlaceholderData);
 
   // WD-1274: 빈 상태 문구의 검색어는 「지금 검색어의 응답이 도착한 뒤」에만 바꾼다. keepPreviousData 라 검색어를 바꾸면
   // 새 응답 전까지 이전 결과가 남는데, 그 사이 문구를 바꾸면 아직 오지 않은 결과를 "없다"고 낭독하게 된다.
@@ -169,7 +179,7 @@ export default function AccountListPage() {
           aria-label="계정 검색"
           maxLength={MAX_QUERY_LENGTH}
           value={keyword}
-          onChange={setKeyword}
+          onChange={changeKeyword}
         />
       </div>
 
@@ -186,7 +196,7 @@ export default function AccountListPage() {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {query.isLoading ? (
+            {query.isLoading || outOfRange ? (
               <TableSkeletonRows columns={columns} rows={5} />
             ) : query.isError ? (
               <TableErrorRow colSpan={columns} />
@@ -254,7 +264,8 @@ export default function AccountListPage() {
                 colSpan={columns}
                 message="등록된 계정이 없습니다."
                 searchKeyword={shownKeyword || undefined}
-                onResetSearch={() => setKeyword('')}
+                // q 만 지운다 — page 는 디바운스가 따라온 뒤 보정이 0 으로 되돌린다(지금 쓰면 이전 검색어 + 0쪽 요청이 한 번 더 나간다).
+                onResetSearch={() => changeKeyword('')}
                 resetFocusRef={searchInputRef}
               />
             )}
@@ -262,11 +273,11 @@ export default function AccountListPage() {
         </Table>
       </div>
 
-      {data && data.totalPages > 0 && (
+      {data && data.totalPages > 0 && !outOfRange && (
         <SimplePagination
           page={effectivePage}
           totalPages={data.totalPages}
-          onPageChange={setPage}
+          onPageChange={(p) => patchSearchParams(setSearchParams, { page: p }, URL_DEFAULTS)}
           totalElements={data.totalElements}
           pageSize={PAGE_SIZE}
         />

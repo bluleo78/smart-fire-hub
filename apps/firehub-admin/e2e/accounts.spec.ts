@@ -239,3 +239,139 @@ test.describe('계정 화면 (#784)', () => {
     await expect(page.getByText('이 작업을 수행할 권한이 없습니다.')).toBeVisible(); // PermissionDeniedBanner
   });
 });
+
+test.describe('계정 목록 — 검색을 주소에 (WD-1352)', () => {
+  const SEARCH = '계정 검색';
+  const MANY = () => createAccountPage([KIM], { totalElements: 45, totalPages: 3 });
+
+  test('검색하면 주소에 q 가 담기고 새로고침 뒤 같은 검색으로 조회한다', async ({ authenticatedPage: page }) => {
+    const capture = await mockApi(page, 'GET', '/api/platform/accounts', MANY(), { capture: true });
+    await page.goto('/accounts');
+
+    await page.getByRole('textbox', { name: SEARCH }).fill('tmp8');
+    await expect(page).toHaveURL(/q=tmp8/);
+
+    await page.reload();
+    await expect(page.getByRole('textbox', { name: SEARCH })).toHaveValue('tmp8');
+    await expect.poll(() => capture.requests.at(-1)?.searchParams.get('q')).toBe('tmp8');
+  });
+
+  test('다음 페이지로 가면 page=1 이 담기고, 주소로 열면 그 페이지를 요청한다', async ({ authenticatedPage: page }) => {
+    const capture = await mockApi(page, 'GET', '/api/platform/accounts', MANY(), { capture: true });
+    await page.goto('/accounts');
+    await page.getByRole('button', { name: '다음 페이지' }).click();
+    await expect(page).toHaveURL(/page=1/);
+
+    // 직전 화면에서 날아가던 요청과 섞이지 않게, 주소로 연 뒤 q=a·page=2 요청이 실제로 나갔는지를 기다린다.
+    await page.goto('/accounts?q=a&page=2');
+    await expect
+      .poll(() => capture.requests.some((r) => r.searchParams.get('q') === 'a' && r.searchParams.get('page') === '2'))
+      .toBe(true);
+  });
+
+  test('다른 화면 갔다 뒤로가기면 검색이 남는다', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/accounts', MANY());
+    await page.goto('/accounts');
+    await page.getByRole('textbox', { name: SEARCH }).fill('tmp8');
+    await expect(page).toHaveURL(/q=tmp8/);
+
+    // 전체 로드가 아니라 SPA 안 링크 이동 뒤 뒤로가기.
+    await page.getByRole('link', { name: '테넌트', exact: true }).click();
+    await expect(page).toHaveURL(/\/tenants/);
+    await page.goBack();
+    await expect(page.getByRole('textbox', { name: SEARCH })).toHaveValue('tmp8');
+  });
+
+  test('화면 안에서 주소의 q 가 바뀌면 입력과 조회가 따라온다 (상단 「계정」 링크)', async ({ authenticatedPage: page }) => {
+    const capture = await mockApi(page, 'GET', '/api/platform/accounts', MANY(), { capture: true });
+    // 주소로 연 검색 상태에서 시작해, 캐시에 없는 "검색어 없음" 조회가 새로 나가는지 본다.
+    await page.goto('/accounts?q=tmp8');
+    const input = page.getByRole('textbox', { name: SEARCH });
+    await expect(input).toHaveValue('tmp8');
+    await expect.poll(() => capture.requests.at(-1)?.searchParams.get('q')).toBe('tmp8');
+
+    // 재마운트 없이 같은 화면의 주소만 /accounts 로 바뀐다.
+    await page.getByRole('link', { name: '계정', exact: true }).click();
+    await expect(page).toHaveURL(/\/accounts$/);
+    await expect(input).toHaveValue('');
+    await expect.poll(() => capture.requests.at(-1)?.searchParams.get('q')).toBeNull();
+  });
+
+  test('검색어를 바꾸면 page 가 사라지고 옛 검색어로 page 0 을 요청하지 않는다', async ({ authenticatedPage: page }) => {
+    const capture = await mockApi(page, 'GET', '/api/platform/accounts', MANY(), { capture: true });
+    await page.goto('/accounts?q=a&page=2');
+    await expect(page.getByText('총 45건')).toBeVisible();
+
+    await page.getByRole('textbox', { name: SEARCH }).fill('b');
+    await expect.poll(() => capture.requests.at(-1)?.searchParams.get('q')).toBe('b');
+    await expect(page).toHaveURL(/q=b/);
+    await expect(page).not.toHaveURL(/page=/);
+    expect(capture.requests.some((r) => r.searchParams.get('q') === 'a' && r.searchParams.get('page') === '0')).toBe(false);
+    expect(capture.requests.some((r) => r.searchParams.get('q') === 'b' && r.searchParams.get('page') === '2')).toBe(false);
+  });
+
+  test('검색 초기화 뒤 주소가 비워지고 초점이 검색칸으로 간다', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/accounts', createAccountPage([]));
+    await page.goto('/accounts?q=zzz');
+    await page.getByRole('button', { name: '검색 초기화' }).click();
+
+    await expect(page).toHaveURL(/\/accounts$/);
+    await expect(page.getByRole('textbox', { name: SEARCH })).toBeFocused();
+  });
+
+  test('잘못된 page 는 0 으로 읽는다', async ({ authenticatedPage: page }) => {
+    const capture = await mockApi(page, 'GET', '/api/platform/accounts', MANY(), { capture: true });
+    await page.goto('/accounts?page=x');
+    const first = await capture.waitForRequest();
+    expect(first.searchParams.get('page')).toBe('0');
+  });
+
+  test('주소의 page 가 마지막 쪽을 넘으면 마지막 쪽으로 고치고 빈 상태 문구를 보이지 않는다 (WD-1352)', async ({ authenticatedPage: page }) => {
+    const requested: string[] = [];
+    await page.route(
+      (url) => url.pathname === '/api/platform/accounts',
+      (route) => {
+        const p = new URL(route.request().url()).searchParams.get('page') ?? '0';
+        requested.push(p);
+        const body = Number(p) >= 3 ? createAccountPage([], { totalElements: 45, totalPages: 3, page: Number(p) }) : MANY();
+        return route.fulfill({ json: body });
+      },
+    );
+    await page.goto('/accounts?page=5');
+
+    await expect(page).toHaveURL(/page=2/);
+    await expect.poll(() => requested.includes('2')).toBe(true);
+    await expect(page.getByText('등록된 계정이 없습니다.')).toHaveCount(0);
+    await expect(page.getByText('김소방')).toBeVisible();
+  });
+
+  test('주소가 밖에서 q 와 page 를 함께 바꾸면(뒤로가기·링크) page 를 지우지 않는다 (WD-1352)', async ({ authenticatedPage: page }) => {
+    const capture = await mockApi(page, 'GET', '/api/platform/accounts', MANY(), { capture: true });
+    await page.goto('/accounts?q=a');
+    await expect.poll(() => capture.requests.at(-1)?.searchParams.get('q')).toBe('a');
+
+    // 재마운트 없이 history 항목만 바뀐다 — 뒤로가기·앞으로가기와 같은 popstate.
+    await page.evaluate(() => {
+      window.history.pushState({}, '', '/accounts?q=b&page=2');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await expect(page.getByRole('textbox', { name: SEARCH })).toHaveValue('b');
+    await expect
+      .poll(() => capture.requests.some((r) => r.searchParams.get('q') === 'b' && r.searchParams.get('page') === '2'))
+      .toBe(true);
+    // 디바운스(300ms)가 따라온 뒤에도 page 가 남아 있다.
+    await page.waitForTimeout(600);
+    await expect(page).toHaveURL(/q=b&page=2/);
+  });
+
+  test('검색 초기화는 옛 검색어로 page 0 을 요청하지 않고 page 를 비운다 (WD-1352)', async ({ authenticatedPage: page }) => {
+    const capture = await mockApi(page, 'GET', '/api/platform/accounts', createAccountPage([]), { capture: true });
+    await page.goto('/accounts?q=zzz&page=1');
+    await expect.poll(() => capture.requests.some((r) => r.searchParams.get('q') === 'zzz')).toBe(true);
+    await page.getByRole('button', { name: '검색 초기화' }).click();
+
+    await expect(page).toHaveURL(/\/accounts$/);
+    await expect.poll(() => capture.requests.at(-1)?.searchParams.get('q')).toBeNull();
+    expect(capture.requests.some((r) => r.searchParams.get('q') === 'zzz' && r.searchParams.get('page') === '0')).toBe(false);
+  });
+});

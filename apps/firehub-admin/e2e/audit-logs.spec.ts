@@ -579,3 +579,270 @@ async function expectBadgeInsideScrollBox(page: Page, badge: Locator) {
   const badgeRight = await badge.evaluate((el) => el.getBoundingClientRect().right);
   expect(badgeRight).toBeLessThanOrEqual(box.right);
 }
+
+test.describe('감사 로그 — 필터를 주소에 (WD-1352)', () => {
+  test.use({ timezoneId: 'Asia/Seoul' });
+  const MANY = () => createAuditPage([createAuditLog()], { totalPages: 3, totalElements: 50 });
+
+  test('액션 필터를 고르면 주소에 action 이 담기고 새로고침해도 유지된다', async ({ authenticatedPage: page }) => {
+    const capture = await mockApi(page, 'GET', PATH, MANY(), { capture: true });
+    await page.goto('/audit-logs');
+
+    await page.getByRole('combobox', { name: '액션' }).click();
+    await page.getByRole('option', { name: '테넌트 정지' }).click();
+    await expect(page).toHaveURL(/action=TENANT_SUSPEND/);
+
+    await page.reload();
+    await expect(page.getByRole('combobox', { name: '액션' })).toHaveText('테넌트 정지');
+    await expect.poll(() => capture.requests.at(-1)?.searchParams.get('actionType')).toBe('TENANT_SUSPEND');
+  });
+
+  test('행위자·대상·기간이 주소로 왕복한다', async ({ authenticatedPage: page }) => {
+    const capture = await mockApi(page, 'GET', PATH, MANY(), { capture: true });
+    await page.goto('/audit-logs?actor=관리자&target=t1&from=2026-12-01&to=2026-12-05&page=1');
+
+    await expect(page.getByLabel('행위자')).toHaveValue('관리자');
+    await expect(page.getByLabel('대상')).toHaveValue('t1');
+    await expect(page.getByLabel('시작일')).toHaveValue('2026-12-01');
+    await expect(page.getByLabel('종료일')).toHaveValue('2026-12-05');
+    const first = await capture.waitForRequest();
+    expect(first.searchParams.get('actor')).toBe('관리자');
+    expect(first.searchParams.get('target')).toBe('t1');
+    expect(first.searchParams.get('page')).toBe('1');
+    expect(first.searchParams.get('from')).toBe('2026-11-30T15:00:00.000Z');
+    expect(first.searchParams.get('to')).toBe('2026-12-05T15:00:00.000Z');
+  });
+
+  test('한글 행위자 입력이 깨지지 않고 주소에 담긴다', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', PATH, MANY());
+    await page.goto('/audit-logs');
+    const actor = page.getByLabel('행위자');
+    await actor.pressSequentially('관리자');
+    await expect(actor).toHaveValue('관리자');
+    await expect(page).toHaveURL(/actor=%EA%B4%80%EB%A6%AC%EC%9E%90/);
+  });
+
+  test('IME 조합 중에는 주소에 쓰지 않고 조합이 끝나면 쓴다', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', PATH, MANY());
+    await page.goto('/audit-logs');
+    const actor = page.getByLabel('행위자');
+    await actor.focus();
+    // 조합 이벤트를 직접 흉내 낸다: start → 중간 글자 입력 → (주소 불변 확인) → end.
+    // 실제 IME 처럼 이벤트마다 렌더가 끼도록 evaluate 를 나눠 보낸다.
+    await actor.evaluate((el: HTMLInputElement) => {
+      el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    });
+    await actor.evaluate((el: HTMLInputElement) => {
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      set.call(el, '관');
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await expect(actor).toHaveValue('관');
+    // 디바운스·렌더가 지나도록 잠시 기다린 뒤에도 조합 중에는 주소에 actor 가 없어야 한다(즉시 확인만으로는 의미가 없다).
+    await page.waitForTimeout(500);
+    expect(page.url()).not.toContain('actor=');
+    await actor.evaluate((el: HTMLInputElement) => {
+      el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '관' }));
+    });
+    await expect(page).toHaveURL(/actor=%EA%B4%80/);
+  });
+
+  test('주소로 들어온 역전 기간은 빈 기간으로 읽는다', async ({ authenticatedPage: page }) => {
+    const capture = await mockApi(page, 'GET', PATH, MANY(), { capture: true });
+    await page.goto('/audit-logs?from=2026-12-05&to=2026-12-01');
+    const first = await capture.waitForRequest();
+    expect(first.searchParams.get('from')).toBeNull();
+    expect(first.searchParams.get('to')).toBeNull();
+    await expect(page.getByLabel('시작일')).toHaveValue('');
+    await expect(page.getByLabel('종료일')).toHaveValue('');
+    await expect(page.getByRole('alert')).toHaveCount(0);
+  });
+
+  test('날짜 칸에서 역전시키면 경고만 보이고 주소에는 역전 범위를 쓰지 않는다', async ({ authenticatedPage: page }) => {
+    const capture = await mockApi(page, 'GET', PATH, MANY(), { capture: true });
+    await page.goto('/audit-logs');
+    await capture.waitForRequest();
+    await page.getByLabel('시작일').fill('2026-12-05');
+    await expect(page).toHaveURL(/from=2026-12-05/);
+    await page.getByLabel('종료일').fill('2026-12-01');
+
+    await expect(page.getByRole('alert').filter({ hasText: '시작일이 종료일보다 늦습니다' })).toBeVisible();
+    expect(page.url()).not.toContain('to=2026-12-01');
+
+    // 역전을 풀면 그때 주소에 쓴다.
+    await page.getByLabel('종료일').fill('2026-12-09');
+    await expect(page).toHaveURL(/to=2026-12-09/);
+    await expect(page.getByRole('alert')).toHaveCount(0);
+  });
+
+  test('형식이 틀린 날짜는 빈 값으로 읽는다', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', PATH, MANY());
+    await page.goto('/audit-logs?from=abc');
+    await expect(page.getByLabel('시작일')).toHaveValue('');
+  });
+
+  test('필터 초기화 뒤 주소가 비워지고 초점이 행위자 칸으로 간다', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', PATH, createAuditPage([]));
+    await page.goto('/audit-logs?actor=zzz&target=x&action=LOGIN&from=2026-12-01&to=2026-12-05&page=2');
+    await page.getByRole('button', { name: '필터 초기화' }).click();
+    await expect(page).toHaveURL(/\/audit-logs$/);
+    await expect(page.getByLabel('행위자')).toBeFocused();
+  });
+
+  test('다른 화면 갔다 뒤로가기면 필터가 남는다', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', PATH, MANY());
+    await page.goto('/audit-logs');
+    await page.getByLabel('행위자').fill('ops');
+    await expect(page).toHaveURL(/actor=ops/);
+
+    await page.getByRole('link', { name: '계정', exact: true }).click();
+    await expect(page).toHaveURL(/\/accounts/);
+    await page.goBack();
+    await expect(page.getByLabel('행위자')).toHaveValue('ops');
+  });
+
+  test('화면 안에서 주소가 바뀌면 필터와 조회가 따라온다 (상단 「감사 로그」 링크)', async ({ authenticatedPage: page }) => {
+    const capture = await mockApi(page, 'GET', PATH, MANY(), { capture: true });
+    await page.goto('/audit-logs?actor=ops&target=t1&action=LOGIN&from=2026-12-01&to=2026-12-05');
+    await expect(page.getByLabel('행위자')).toHaveValue('ops');
+    await expect.poll(() => capture.requests.at(-1)?.searchParams.get('actor')).toBe('ops');
+
+    await page.getByRole('link', { name: '감사 로그', exact: true }).click();
+    await expect(page).toHaveURL(/\/audit-logs$/);
+    await expect(page.getByLabel('행위자')).toHaveValue('');
+    await expect(page.getByLabel('대상')).toHaveValue('');
+    await expect(page.getByLabel('시작일')).toHaveValue('');
+    await expect(page.getByLabel('종료일')).toHaveValue('');
+    await expect(page.getByRole('combobox', { name: '액션' })).toHaveText('전체');
+    await expect.poll(() => {
+      const p = capture.requests.at(-1)?.searchParams;
+      return p && [p.get('actor'), p.get('target'), p.get('actionType'), p.get('from'), p.get('to')].join('|');
+    }).toBe('||||');
+  });
+
+  test('필터를 바꾸면 page 가 주소에서 사라지고 옛 필터로 page 0 을 요청하지 않는다', async ({ authenticatedPage: page }) => {
+    const capture = await mockApi(page, 'GET', PATH, MANY(), { capture: true });
+    await page.goto('/audit-logs?actor=a&page=2');
+    await expect(page.getByText('총 50건')).toBeVisible();
+
+    await page.getByLabel('행위자').fill('b');
+    await expect.poll(() => capture.requests.at(-1)?.searchParams.get('actor')).toBe('b');
+    await expect(page).toHaveURL(/actor=b/);
+    await expect(page).not.toHaveURL(/page=/);
+    expect(capture.requests.some((r) => r.searchParams.get('actor') === 'a' && r.searchParams.get('page') === '0')).toBe(false);
+    expect(capture.requests.some((r) => r.searchParams.get('actor') === 'b' && r.searchParams.get('page') === '2')).toBe(false);
+  });
+
+  test('다음 페이지로 가면 주소에 page=1 이 담기고, 잘못된 page 는 0 으로 읽는다', async ({ authenticatedPage: page }) => {
+    const capture = await mockApi(page, 'GET', PATH, MANY(), { capture: true });
+    await page.goto('/audit-logs');
+    await page.getByRole('button', { name: '다음 페이지' }).click();
+    await expect(page).toHaveURL(/page=1/);
+
+    await page.goto('/audit-logs?page=x&action=NOPE');
+    await expect.poll(() => capture.requests.at(-1)?.searchParams.get('page')).toBe('0');
+    expect(capture.requests.at(-1)?.searchParams.get('actionType')).toBeNull();
+  });
+
+  test('시작일·종료일을 연달아 바꿔도 둘 다 조회에 실린다 (WD-1352)', async ({ authenticatedPage: page }) => {
+    const capture = await mockApi(page, 'GET', PATH, MANY(), { capture: true });
+    await page.goto('/audit-logs');
+    await page.getByLabel('시작일').fill('2026-12-01');
+    await page.getByLabel('종료일').fill('2026-12-05');
+    await expect.poll(() => {
+      const p = capture.requests.at(-1)?.searchParams;
+      return p && `${p.get('from')}|${p.get('to')}`;
+    }).toBe('2026-11-30T15:00:00.000Z|2026-12-05T15:00:00.000Z');
+    await expect(page).toHaveURL(/from=2026-12-01/);
+    await expect(page).toHaveURL(/to=2026-12-05/);
+  });
+
+  test('주소의 긴 행위자·대상은 1000자로 잘라 조회한다 (WD-1352)', async ({ authenticatedPage: page }) => {
+    const capture = await mockApi(page, 'GET', PATH, MANY(), { capture: true });
+    await page.goto(`/audit-logs?actor=${'a'.repeat(1500)}&target=${'b'.repeat(1200)}`);
+    await expect(page.getByLabel('행위자')).toHaveValue('a'.repeat(1000));
+    const req = await capture.waitForRequest();
+    expect(req.searchParams.get('actor')).toBe('a'.repeat(1000));
+    expect(req.searchParams.get('target')).toBe('b'.repeat(1000));
+  });
+
+  test('주소의 page 가 마지막 쪽을 넘으면 마지막 쪽으로 고치고 빈 상태 문구를 보이지 않는다 (WD-1352)', async ({ authenticatedPage: page }) => {
+    const requested: string[] = [];
+    await page.route(
+      (url) => url.pathname === PATH,
+      (route) => {
+        const p = new URL(route.request().url()).searchParams.get('page') ?? '0';
+        requested.push(p);
+        const body = Number(p) >= 3 ? createAuditPage([], { totalPages: 3, totalElements: 50 }) : MANY();
+        return route.fulfill({ json: body });
+      },
+    );
+    await page.goto('/audit-logs?page=5');
+
+    await expect(page).toHaveURL(/page=2/);
+    await expect.poll(() => requested.includes('2')).toBe(true);
+    await expect(page.getByText('감사 로그가 없습니다.')).toHaveCount(0);
+  });
+
+  test('주소가 밖에서 행위자와 page 를 함께 바꾸면(뒤로가기·링크) page 를 지우지 않는다 (WD-1352)', async ({ authenticatedPage: page }) => {
+    const capture = await mockApi(page, 'GET', PATH, MANY(), { capture: true });
+    await page.goto('/audit-logs?actor=a');
+    await expect.poll(() => capture.requests.at(-1)?.searchParams.get('actor')).toBe('a');
+
+    await page.evaluate(() => {
+      window.history.pushState({}, '', '/audit-logs?actor=b&page=2');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await expect(page.getByLabel('행위자')).toHaveValue('b');
+    await expect
+      .poll(() => capture.requests.some((r) => r.searchParams.get('actor') === 'b' && r.searchParams.get('page') === '2'))
+      .toBe(true);
+    await page.waitForTimeout(600);
+    await expect(page).toHaveURL(/actor=b&page=2/);
+  });
+
+  test('행위자를 바꾸면 page 가 0 으로 돌아가고 옛 행위자로 page 0 을 요청하지 않는다 (WD-1352)', async ({ authenticatedPage: page }) => {
+    const capture = await mockApi(page, 'GET', PATH, MANY(), { capture: true });
+    await page.goto('/audit-logs?actor=a&page=2');
+    await expect.poll(() => capture.requests.some((r) => r.searchParams.get('page') === '2')).toBe(true);
+    await page.getByLabel('행위자').fill('b');
+
+    await expect.poll(() => capture.requests.at(-1)?.searchParams.get('actor')).toBe('b');
+    await expect(page).not.toHaveURL(/page=/);
+    expect(capture.requests.some((r) => r.searchParams.get('actor') === 'a' && r.searchParams.get('page') === '0')).toBe(false);
+    expect(capture.requests.some((r) => r.searchParams.get('actor') === 'b' && r.searchParams.get('page') === '2')).toBe(false);
+  });
+
+  test('필터 초기화(검색어만 걸린 경우)는 옛 검색어로 page 0 을 요청하지 않는다 (WD-1352)', async ({ authenticatedPage: page }) => {
+    const capture = await mockApi(page, 'GET', PATH, createAuditPage([]), { capture: true });
+    await page.goto('/audit-logs?actor=zzz&page=1');
+    await expect.poll(() => capture.requests.some((r) => r.searchParams.get('actor') === 'zzz')).toBe(true);
+    await page.getByRole('button', { name: '필터 초기화' }).click();
+
+    await expect(page).toHaveURL(/\/audit-logs$/);
+    await expect.poll(() => capture.requests.at(-1)?.searchParams.get('actor')).toBeNull();
+    expect(capture.requests.some((r) => r.searchParams.get('actor') === 'zzz' && r.searchParams.get('page') === '0')).toBe(false);
+  });
+
+  test('시작일 뒤 곧바로 더 이른 종료일을 고르면 역전 경고가 남는다 (WD-1352)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', PATH, MANY());
+    await page.goto('/audit-logs');
+    await page.getByLabel('시작일').fill('2026-12-05');
+    await page.getByLabel('종료일').fill('2026-12-01');
+
+    await expect(page.getByRole('alert')).toContainText('시작일이 종료일보다 늦습니다');
+    await page.waitForTimeout(500);
+    await expect(page.getByRole('alert')).toContainText('시작일이 종료일보다 늦습니다');
+  });
+
+  test('행위자를 빠르게 이어 쳐도 입력이 되돌려지지 않는다 (WD-1352)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', PATH, MANY());
+    await page.goto('/audit-logs');
+    const actor = page.getByLabel('행위자');
+    await actor.pressSequentially('abcdefghij', { delay: 5 });
+    await expect(actor).toHaveValue('abcdefghij');
+    await page.waitForTimeout(500);
+    await expect(actor).toHaveValue('abcdefghij');
+    await expect(page).toHaveURL(/actor=abcdefghij/);
+  });
+});

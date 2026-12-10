@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useEffect, useMemo, useRef } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 
 import { tenantsApi } from '@/api/tenants';
 import { PermissionDeniedBanner } from '@/components/PermissionDeniedBanner';
@@ -32,8 +32,14 @@ import { useDebounceValue } from '@/hooks/useDebounceValue';
 import { formatDateOnly } from '@/lib/formatters';
 import { isForbidden } from '@/lib/http-errors';
 import { classifyRowClick, ROW_NAVIGATE_DELAY_MS, type RowClickAction } from '@/lib/row-click';
+import { parseNonNegativeInt, patchSearchParams, readOptionParam } from '@/lib/search-params';
 
 const PAGE_SIZE = 20;
+
+/** 상태 필터 값. 첫 항목이 기본값이라 주소에서는 생략한다(WD-1352). */
+const STATUS_OPTIONS = ['ALL', 'ACTIVE', 'SUSPENDED'] as const;
+/** 주소에서 지울 기본값 — 검색어 빈 값은 patchSearchParams 가 알아서 지운다. */
+const URL_DEFAULTS = { status: 'ALL', page: 0 };
 
 /** 테넌트 상세 경로. 같은 탭 이동·새 탭·키보드가 같은 주소를 쓰도록 한 곳에서 만든다. */
 const tenantPath = (id: number) => `/tenants/${id}`;
@@ -54,14 +60,19 @@ const isInsideLink = (e: { target: EventTarget }) => (e.target as Element).close
 export default function TenantListPage() {
   const navigate = useNavigate();
   const { hasPermission } = useAuth();
-  const [search, setSearch] = useState('');
+  // 검색·상태·페이지는 주소 쿼리가 원본이다(WD-1352) — 새로고침·뒤로가기·링크 공유에서 조건이 남는다.
+  const [searchParams, setSearchParams] = useSearchParams();
+  // 검색어도 주소에서 직접 읽는다 — 사이드바 링크·navigate 등 화면 안 주소 변경에도 입력·결과가 따라온다.
+  // IME 조합 보호는 SearchInput 내부 draft 가 맡는다.
+  const search = searchParams.get('q') ?? '';
   // 「검색 초기화」 버튼은 누르면 사라지므로(WD-1270), 초점을 검색 입력으로 되돌릴 대상으로 ref 를 둔다.
   const searchInputRef = useRef<HTMLInputElement>(null);
   // 「필터 초기화」 버튼도 누르면 사라지므로(WD-1272), 이 버튼이 나타난 원인인 상태 필터로 초점을 돌려줄 ref.
   const statusFilterRef = useRef<HTMLButtonElement>(null);
   const debouncedSearch = useDebounceValue(search, 300);
-  const [status, setStatus] = useState('ALL');
-  const [page, setPage] = useState(0);
+  // 잘못된 값은 기본값으로 읽는다(주소를 고쳐 쓰지는 않는다).
+  const status = readOptionParam(searchParams.get('status'), STATUS_OPTIONS, 'ALL');
+  const page = parseNonNegativeInt(searchParams.get('page'), 0);
 
   // 같은 탭 이동을 미루는 타이머(WD-1294). 더블·트리플 클릭이 이어지면 취소해야 하므로 ref 로 쥔다.
   const pendingNavRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -120,16 +131,13 @@ export default function TenantListPage() {
   const pageRows = filtered.slice(safePage * PAGE_SIZE, safePage * PAGE_SIZE + PAGE_SIZE);
 
   const resetSearch = () => {
-    setSearch('');
-    setPage(0);
+    patchSearchParams(setSearchParams, { q: '', page: 0 }, URL_DEFAULTS);
   };
 
   // 상태 필터가 걸린 빈 결과는 「테넌트 없음」이 아니라 조건 결과다(WD-318) — 감사 로그(WD-15)처럼 한 번에 되돌린다.
   const hasStatusFilter = status !== 'ALL';
   const resetFilters = () => {
-    setSearch('');
-    setStatus('ALL');
-    setPage(0);
+    patchSearchParams(setSearchParams, { q: '', status: 'ALL', page: 0 }, URL_DEFAULTS);
   };
 
   // 403 은 토스트가 아니라 본문 교체다 — 재시도할 것이 없다.
@@ -162,15 +170,13 @@ export default function TenantListPage() {
           placeholder="이름 또는 식별자로 검색..."
           value={search}
           onChange={(value) => {
-            setSearch(value);
-            setPage(0);
+            patchSearchParams(setSearchParams, { q: value, page: 0 }, URL_DEFAULTS);
           }}
         />
         <Select
           value={status}
           onValueChange={(value) => {
-            setStatus(value);
-            setPage(0);
+            patchSearchParams(setSearchParams, { status: value, page: 0 }, URL_DEFAULTS);
           }}
         >
           <SelectTrigger ref={statusFilterRef} className="w-36" aria-label="상태 필터">
@@ -284,7 +290,7 @@ export default function TenantListPage() {
       <SimplePagination
         page={safePage}
         totalPages={totalPages}
-        onPageChange={setPage}
+        onPageChange={(p) => patchSearchParams(setSearchParams, { page: p }, URL_DEFAULTS)}
         totalElements={filtered.length}
         pageSize={PAGE_SIZE}
       />
