@@ -1,5 +1,10 @@
 import { createDashboard, createDashboardListItem } from '../../factories/analytics.factory';
-import { openFirstRowDeleteDialog, setupDashboardEditorMocks, setupDashboardListMocks } from '../../fixtures/analytics.fixture';
+import {
+  mockAnalyticsAdminPermissions,
+  openFirstRowDeleteDialog,
+  setupDashboardEditorMocks,
+  setupDashboardListMocks,
+} from '../../fixtures/analytics.fixture';
 import { createPageResponse, mockApi, mockDeleteOnceThenNotFound } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { expectBackdropClickStaysOnList } from '../../fixtures/dialog.fixture';
@@ -732,7 +737,7 @@ test.describe('대시보드 목록 페이지', () => {
     authenticatedPage: page,
   }) => {
     // 목록 수준 선택자([&>[role=tab]]:min-h-8)를 둔 까닭인 조건부 탭 — 관리자 권한으로 켜서 직접 잰다
-    await mockApi(page, 'GET', '/api/v1/auth/me/permissions', ['analytics:read', 'analytics:write', 'analytics:admin']);
+    await mockAnalyticsAdminPermissions(page);
     await setupDashboardListMocks(page, 1);
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/analytics/dashboards');
