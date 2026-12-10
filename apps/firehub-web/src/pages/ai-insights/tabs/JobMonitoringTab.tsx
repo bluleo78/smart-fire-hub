@@ -410,7 +410,9 @@ export default function JobMonitoringTab({ form, isEditing, jobId = 0, onChange,
                           시스템 메트릭 추가
                         </div>
                       </SelectTrigger>
-                      <SelectContent>
+                      {/* popper — SelectValue 없는 액션용 콤보라 기본 item-aligned 는 좌표를 못 구해 목록이
+                          뷰포트 밖에 뜨고 페이지가 잠긴다(WD-1335). popper 는 트리거 기준으로 배치한다. */}
+                      <SelectContent position="popper">
                         {availableSystemMetrics.map((sm) => (
                           <SelectItem key={sm.key} value={sm.key}>
                             {sm.label}
