@@ -53,6 +53,12 @@ public class MyBatisMappingRepository implements MappingRepository {
     return Optional.ofNullable(mapper.selectByDatasetForUpdate(datasetId));
   }
 
+  /** 데이터셋의 매핑을 모두 지운다(WD-1329) — jOOQ 구현과 같은 의미, 지운 행 수. */
+  @Override
+  public int deleteByDataset(long datasetId) {
+    return mapper.deleteByDataset(datasetId);
+  }
+
   @Override
   public boolean deleteByDatasetExceptOntology(long datasetId, long keepOntologyId) {
     return mapper.deleteByDatasetExceptOntology(datasetId, keepOntologyId) > 0;

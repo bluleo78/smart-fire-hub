@@ -23,4 +23,7 @@ public interface DatasetOntologyMapper {
 
   /** 데이터셋에 연결된 온톨로지 id — 없으면 null. */
   Long selectOntologyIdByDataset(@Param("datasetId") long datasetId);
+
+  /** 데이터셋의 연결 행을 지우고 지운 행 수를 돌려준다(WD-1329). */
+  int deleteByDataset(@Param("datasetId") long datasetId);
 }

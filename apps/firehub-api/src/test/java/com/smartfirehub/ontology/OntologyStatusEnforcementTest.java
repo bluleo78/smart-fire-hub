@@ -14,22 +14,24 @@ import com.smartfirehub.ontology.binding.DatasetOntologyService;
 import com.smartfirehub.ontology.dto.OntologyResponse;
 import com.smartfirehub.ontology.repository.OntologyRepository;
 import com.smartfirehub.ontology.service.OntologyService;
+import com.smartfirehub.support.DatasetLinkTestSupport;
 import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.OntologyTestSupport;
 import com.smartfirehub.support.TenantRlsTestSupport;
+import com.smartfirehub.support.TestUsers;
 import java.util.List;
 import java.util.Optional;
 import org.jooq.DSLContext;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.transaction.support.TransactionTemplate;
 
 // 상태 강제 검증 — 목록 필터가 아니라 bind()가 관문임을 고정한다.
 // 이 테스트가 없으면 "UI에서 안 보이니 괜찮다"는 소프트 보장으로 되돌아간다.
 class OntologyStatusEnforcementTest extends IntegrationTestBase {
-
-  private static final long TEST_DATASET_ID = 999_101L;
 
   @Autowired private OntologyService service;
   @Autowired private OntologyRepository repository;
@@ -37,8 +39,32 @@ class OntologyStatusEnforcementTest extends IntegrationTestBase {
   @Autowired private MappingService mappingService;
   @Autowired private DSLContext dsl;
   @Autowired private TransactionTemplate tx;
+  @Autowired private PasswordEncoder encoder;
 
   private Long createdId;
+  // bind 는 데이터셋 실존을 확인한다(WD-1329) — 실제 데이터셋 행과 그 생성자(created_by FK)를 픽스처로 만든다.
+  private Long userId;
+  private long datasetId;
+
+  @BeforeEach
+  void setUpDataset() {
+    userId =
+        DatasetLinkTestSupport.createMember(dsl, tx, encoder, "wd1329enf", DEFAULT_TEST_TENANT_ID);
+    datasetId =
+        inTenantFixture(
+            () ->
+                dsl.insertInto(table(name("dataset")))
+                    .set(
+                        field(name("name"), String.class),
+                        "wd1329 enforcement " + System.nanoTime())
+                    .set(field(name("table_name"), String.class), "wd1329e_" + System.nanoTime())
+                    .set(field(name("storage_type"), String.class), "TABLE")
+                    .set(field(name("origin_type"), String.class), "SOURCE")
+                    .set(field(name("created_by"), Long.class), userId)
+                    .returning(field(name("id"), Long.class))
+                    .fetchOne()
+                    .get(field(name("id"), Long.class)));
+  }
 
   @AfterEach
   void cleanup() {
@@ -48,13 +74,9 @@ class OntologyStatusEnforcementTest extends IntegrationTestBase {
         tx,
         DEFAULT_TEST_TENANT_ID,
         () -> {
-          dsl.deleteFrom(table(name("dataset_mapping")))
-              .where(field(name("dataset_id"), Long.class).eq(TEST_DATASET_ID))
-              .execute();
-          dsl.deleteFrom(table(name("dataset_ontology")))
-              .where(field(name("dataset_id"), Long.class).eq(TEST_DATASET_ID))
-              .execute();
+          DatasetLinkTestSupport.deleteDatasetRows(dsl, List.of(datasetId));
         });
+    TestUsers.cleanup(dsl, tx, userId, DEFAULT_TEST_TENANT_ID);
     OntologyTestSupport.deleteRowAsDefaultTenant(tx, dsl, createdId);
     createdId = null;
   }
@@ -67,7 +89,7 @@ class OntologyStatusEnforcementTest extends IntegrationTestBase {
   @Test
   void 초안_온톨로지에는_바인딩할_수_없다() {
     long id = given("강제 테스트 draft 바인딩", "draft");
-    assertThatThrownBy(() -> bindingService.bind(TEST_DATASET_ID, id, 1L))
+    assertThatThrownBy(() -> bindingService.bind(datasetId, id, 1L))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("초안");
   }
@@ -75,7 +97,7 @@ class OntologyStatusEnforcementTest extends IntegrationTestBase {
   @Test
   void 은퇴한_온톨로지에는_바인딩할_수_없다() {
     long id = given("강제 테스트 archived 바인딩", "archived");
-    assertThatThrownBy(() -> bindingService.bind(TEST_DATASET_ID, id, 1L))
+    assertThatThrownBy(() -> bindingService.bind(datasetId, id, 1L))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("은퇴");
   }
@@ -83,12 +105,12 @@ class OntologyStatusEnforcementTest extends IntegrationTestBase {
   @Test
   void 운영_중인_온톨로지에는_바인딩할_수_있다() {
     long id = given("강제 테스트 active 바인딩", "active");
-    assertThatCode(() -> bindingService.bind(TEST_DATASET_ID, id, 1L)).doesNotThrowAnyException();
+    assertThatCode(() -> bindingService.bind(datasetId, id, 1L)).doesNotThrowAnyException();
   }
 
   @Test
   void 존재하지_않는_온톨로지_바인딩은_기존대로_거부된다() {
-    assertThatThrownBy(() -> bindingService.bind(TEST_DATASET_ID, 999_999L, 1L))
+    assertThatThrownBy(() -> bindingService.bind(datasetId, 999_999L, 1L))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("존재하지 않는");
   }
@@ -101,19 +123,19 @@ class OntologyStatusEnforcementTest extends IntegrationTestBase {
   @Test
   void 은퇴된_온톨로지의_기존_active_매핑은_재투영을_위해_계속_조회된다() {
     long ontologyId = given("강제 테스트 재투영 가드", "active");
-    bindingService.bind(TEST_DATASET_ID, ontologyId, 1L);
+    bindingService.bind(datasetId, ontologyId, 1L);
 
     // 엔티티/관계를 비운 최소 스펙 — conformance 검증이 데이터셋 컬럼 존재를 요구하지 않으므로
-    // 실제 데이터셋 없이도(TEST_DATASET_ID는 dataset_ontology와 마찬가지로 FK 없는 참조 id) 저장·활성화된다.
+    // 컬럼 없는 픽스처 데이터셋(setUpDataset)으로도 저장·활성화된다. bind 는 데이터셋 실존을 확인하므로(WD-1329) 실제 행이 필요하다.
     MappingSpec emptySpec = new MappingSpec(List.of(), List.of());
-    mappingService.save(TEST_DATASET_ID, emptySpec, 1L);
-    MappingResponse activated = mappingService.activate(TEST_DATASET_ID, 1L);
+    mappingService.save(datasetId, emptySpec, 1L);
+    MappingResponse activated = mappingService.activate(datasetId, 1L);
     assertThat(activated.status()).isEqualTo("active");
 
     // 온톨로지를 archived로 전이 — 신규 바인딩(bind)만 막혀야 하고, 이미 active인 매핑 조회는 막히면 안 된다.
     OntologyTestSupport.transitionTo(service, ontologyId, "archived");
 
-    Optional<MappingResponse> reprojected = mappingService.get(TEST_DATASET_ID);
+    Optional<MappingResponse> reprojected = mappingService.get(datasetId);
     assertThat(reprojected).isPresent();
     assertThat(reprojected.get().status()).isEqualTo("active");
     assertThat(reprojected.get().ontologyId()).isEqualTo(ontologyId);

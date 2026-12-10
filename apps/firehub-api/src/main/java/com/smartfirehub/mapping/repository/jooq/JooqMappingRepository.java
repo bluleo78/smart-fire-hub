@@ -109,6 +109,12 @@ public class JooqMappingRepository implements MappingRepository {
   }
 
   @Override
+  // WD-1329: 데이터셋 삭제 시 이 데이터셋의 매핑을 온톨로지와 무관하게 모두 지운다(고아 매핑이 온톨로지 삭제를 막지 않게). 테넌트는 RLS 가 거른다.
+  public int deleteByDataset(long datasetId) {
+    return dsl.deleteFrom(DATASET_MAPPING).where(M_DATASET_ID.eq(datasetId)).execute();
+  }
+
+  @Override
   // WD-184: 이 데이터셋의 매핑 중 keepOntologyId 가 아닌 모델 기준 매핑을 지운다(다른 지식 모델로 재연결할 때). 지운 행이 있으면
   // true. "이전 연결 ≠ 새 연결"이 아니라 "매핑의 모델 ≠ 새 연결"로 거르는 이유: 이 수정 전에 이미 어긋난 행(연결 B, 매핑 A)이 있으면
   // A 로 다시 연결할 때 맞는 매핑을 지우지 않고, 다른 모델로 연결할 때는 함께 정리된다. 호출자는 데이터셋 행 잠금을 먼저 잡는다.
@@ -136,8 +142,7 @@ public class JooqMappingRepository implements MappingRepository {
   // 동시성의 주 장치는 이 잠금이 아니다 — 호출자가 먼저 잡는 온톨로지 행 잠금(OntologyRepository.lockAndFindStatus)과 매핑
   // 저장의 FOR SHARE 가 리네임·삭제와 매핑 저장을 직렬화한다(잠금 순서: 온톨로지 행 → 매핑 행). 이 행 잠금은 그 규약을 거치지
   // 않는 다른 매핑 쓰기(예: 상태 전환)가 읽고-고쳐-쓰는 사이에 끼어 갱신이 유실되지 않게 하는 보조 장치다.
-  // 데이터셋 존재 여부는 보지 않는다 — 데이터셋 삭제가 매핑 행을 지우지 않아 고아 매핑이 남을 수 있는데, 이름을 맞춰 두는 것은
-  // 해가 없고 나중에 같은 매핑을 되살려도 어긋나지 않는다.
+  // 데이터셋 존재 여부는 보지 않는다 — 이전 버전이 남긴 고아 매핑의 이름을 맞춰 두어도 해가 없다.
   public List<OntologyMappingRow> findByOntologyForUpdate(long ontologyId) {
     return dsl.select(M_DATASET_ID, M_SPEC)
         .from(DATASET_MAPPING)
@@ -149,8 +154,8 @@ public class JooqMappingRepository implements MappingRepository {
 
   @Override
   // WD-129: 이 온톨로지에 묶이고 데이터셋이 아직 있는 매핑(사용처 판정·삭제 차단용).
-  // 데이터셋과 INNER JOIN 하는 이유: 데이터셋을 지워도 dataset_mapping 행은 남는다(FK 없음, DatasetService.deleteDataset 이
-  // 지우지 않음). 고아 매핑까지 세면 사용자가 손댈 수 없는 "사용 중"이 생겨 요소를 영영 지울 수 없다.
+  // 데이터셋과 INNER JOIN 하는 이유: dataset_mapping 은 FK 가 없다. 삭제 경로가 매핑 행을 지우므로 겹방어이며, 고아 매핑까지 세면
+  // 사용자가 손댈 수 없는 "사용 중"이 생겨 요소를 영영 지울 수 없다.
   // 이름은 nameVisibility(보안 등급 가시성)를 만족할 때만 싣는다 — PipelineStepRepository 의 출력 데이터셋 이름과 같은 방식.
   public List<LiveMappingRow> findLiveByOntology(
       long ontologyId, DatasetVisibility nameVisibility) {

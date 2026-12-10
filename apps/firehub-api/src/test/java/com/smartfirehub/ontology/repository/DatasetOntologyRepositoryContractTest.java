@@ -135,6 +135,39 @@ abstract class DatasetOntologyRepositoryContractTest extends TenantPairContractB
   }
 
   @Test
+  @DisplayName("deleteByDataset 은 그 데이터셋의 연결만 지우고 지운 행 수를 돌려준다 — 연결 없는 id 는 0")
+  void deleteByDataset_removesOnlyThatDataset() {
+    long datasetA = 999_101L;
+    long datasetB = 999_102L;
+    runA(() -> repository().bind(datasetA, ontologyA1, 42L));
+    runA(() -> repository().bind(datasetB, ontologyA1, 42L));
+
+    assertThat(inA(() -> repository().deleteByDataset(datasetA))).isEqualTo(1);
+
+    assertThat(inA(() -> repository().findOntologyIdByDataset(datasetA))).isEmpty();
+    assertThat(inA(() -> repository().findOntologyIdByDataset(datasetB))).contains(ontologyA1);
+    assertThat(inA(() -> repository().deleteByDataset(999_199L))).isZero();
+  }
+
+  @Test
+  @DisplayName("deleteByDataset 은 다른 테넌트의 같은 dataset_id 연결을 지우지 않는다")
+  void deleteByDataset_leavesOtherTenantRow() {
+    long datasetId = 999_103L;
+    runA(() -> repository().bind(datasetId, ontologyA1, 1L));
+    fx.inTenant(
+        tenantB,
+        () -> {
+          repository().bind(datasetId, ontologyB, 2L);
+          return null;
+        });
+
+    assertThat(inA(() -> repository().deleteByDataset(datasetId))).isEqualTo(1);
+
+    assertThat(inA(() -> repository().findOntologyIdByDataset(datasetId))).isEmpty();
+    assertThat(inB(() -> repository().findOntologyIdByDataset(datasetId))).contains(ontologyB);
+  }
+
+  @Test
   @DisplayName("리포지토리가 쓰지 않은 연결 행도 조회되고, 미바인딩·다른 테넌트 데이터셋은 empty")
   void 미바인딩_데이터셋은_empty() {
     long datasetId = 998_877L;

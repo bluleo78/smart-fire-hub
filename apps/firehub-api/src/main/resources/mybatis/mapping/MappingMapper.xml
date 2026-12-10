@@ -82,6 +82,10 @@
        FOR UPDATE
   </select>
 
+  <delete id="deleteByDataset">
+    DELETE FROM dataset_mapping WHERE dataset_id = #{datasetId}
+  </delete>
+
   <delete id="deleteByDatasetExceptOntology">
     DELETE FROM dataset_mapping WHERE dataset_id = #{datasetId} AND ontology_id &lt;&gt; #{keepOntologyId}
   </delete>

@@ -292,15 +292,17 @@ public abstract class DatasetRepositoryContractTest extends TenantPairContractBa
   }
 
   @Test
-  @DisplayName("행 잠금 3종(필드 변경·재연결·공유)과 삭제 잠금 — 같은 트랜잭션에서 갱신·삭제, 없는 id 는 예외 없음·false")
+  @DisplayName("행 잠금 3종(필드 변경·재연결·공유)과 삭제 잠금 — 같은 트랜잭션에서 갱신·삭제, 없는 id 는 예외 없음(재연결·공유 잠금은 false)")
   void rowLocks_andDelete() {
     long ds = fx.createDataset(tenantA, prefix + " 행잠금");
 
     runA(
         () -> {
           repository().lockForColumnChange(ds);
-          repository().lockForOntologyRebind(ds);
-          repository().lockForShare(ds);
+          // WD-1329: 있는 데이터셋은 잡은 행이 있어 true.
+          assertThat(repository().lockForOntologyRebind(ds)).isTrue();
+          // WD-1329: 있는 데이터셋은 공유 잠금도 행을 잡아 true.
+          assertThat(repository().lockForShare(ds)).isTrue();
           repository().update(ds, new UpdateDatasetRequest(prefix + " 잠금 갱신", null, null), userA);
         });
     assertThat(inA(() -> repository().findById(ds)).orElseThrow().name())
@@ -310,8 +312,10 @@ public abstract class DatasetRepositoryContractTest extends TenantPairContractBa
     runA(
         () -> {
           repository().lockForColumnChange(-1L);
-          repository().lockForOntologyRebind(-1L);
-          repository().lockForShare(-1L);
+          // WD-1329: 없는 id 는 잡은 행이 없어 false(bind 가 404 로 끝내는 근거).
+          assertThat(repository().lockForOntologyRebind(-1L)).isFalse();
+          // WD-1329: 없는 id 는 false(매핑 검증이 404 로 끝내는 근거).
+          assertThat(repository().lockForShare(-1L)).isFalse();
         });
     assertThat(inA(() -> repository().lockForDelete(-1L))).isFalse();
     assertThat(fx.inTenant(tenantB, () -> repository().lockForDelete(ds))).isFalse();

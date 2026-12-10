@@ -26,6 +26,11 @@ public interface MappingRepository {
 
   Optional<StoredMapping> findByDatasetForUpdate(long datasetId);
 
+  /**
+   * 데이터셋의 매핑을 온톨로지와 무관하게 모두 지우고 지운 행 수를 돌려준다(WD-1329). 데이터셋 삭제 시 고아 매핑이 온톨로지 삭제를 막지 않게 하려는 것이다. 매핑이 없으면 0.
+   */
+  int deleteByDataset(long datasetId);
+
   boolean deleteByDatasetExceptOntology(long datasetId, long keepOntologyId);
 
   void updateStatus(long datasetId, String status, Long userId);

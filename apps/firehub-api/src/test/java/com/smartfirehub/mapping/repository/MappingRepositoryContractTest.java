@@ -298,6 +298,38 @@ abstract class MappingRepositoryContractTest extends TenantPairContractBase {
   }
 
   @Test
+  @DisplayName("deleteByDataset 은 온톨로지와 무관하게 그 데이터셋의 매핑만 지우고 지운 행 수를 돌려준다 — 없는 id 는 0")
+  void deleteByDataset_removesOnlyThatDataset() {
+    long datasetA = 997061L;
+    long datasetB = 997062L;
+    upsertA(datasetA, ontologyA, EMPTY_SPEC, "draft", user);
+    upsertA(datasetB, ontologyA, EMPTY_SPEC, "draft", user);
+
+    assertThat(inA(() -> repository().deleteByDataset(datasetA))).isEqualTo(1);
+
+    assertThat(inA(() -> repository().findByDataset(datasetA))).isEmpty();
+    assertThat(inA(() -> repository().findByDataset(datasetB))).isPresent();
+    assertThat(inA(() -> repository().deleteByDataset(997_069L))).isZero();
+  }
+
+  @Test
+  @DisplayName("deleteByDataset 은 다른 테넌트의 같은 dataset_id 매핑을 지우지 않는다")
+  void deleteByDataset_leavesOtherTenantRow() {
+    long datasetId = 997_063L;
+    upsertA(datasetId, ontologyA, EMPTY_SPEC, "draft", user);
+    inB(
+        () -> {
+          repository().upsert(datasetId, ontologyB, EMPTY_SPEC, "draft", user);
+          return null;
+        });
+
+    assertThat(inA(() -> repository().deleteByDataset(datasetId))).isEqualTo(1);
+
+    assertThat(inA(() -> repository().findByDataset(datasetId))).isEmpty();
+    assertThat(inB(() -> repository().findByDataset(datasetId))).isPresent();
+  }
+
+  @Test
   @DisplayName("findByOntologyForUpdate 는 그 온톨로지의 매핑을 데이터셋 id 순으로 돌려준다")
   void findByOntologyForUpdate_ordersByDatasetId() {
     upsertA(

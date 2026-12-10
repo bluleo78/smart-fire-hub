@@ -61,6 +61,10 @@ class TempDatasetServiceDeleteLocksOnceTest {
   @Mock private RowSearchIndex rowSearchIndex;
   @Mock private TriggerRepository triggerRepository;
 
+  // WD-1329: 삭제 본문이 온톨로지 연결·매핑 행을 지운다 — 목이 없으면 @InjectMocks 가 null 을 넣어 NPE 가 난다.
+  @Mock private com.smartfirehub.ontology.repository.DatasetOntologyRepository datasetOntologyRepository;
+  @Mock private com.smartfirehub.mapping.repository.MappingRepository mappingRepository;
+
   /** 구조 잠금(WD-670) 호출 순서를 보려는 목 — 실제 잠금은 하지 않는다. */
   @Mock private DatasetDataWriteLock writeLock;
 

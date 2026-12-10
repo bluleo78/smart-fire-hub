@@ -1,6 +1,7 @@
 package com.smartfirehub.mapping.service;
 
 import com.smartfirehub.dataset.dto.DatasetColumnResponse;
+import com.smartfirehub.dataset.exception.DatasetNotFoundException;
 import com.smartfirehub.dataset.repository.DatasetColumnRepository;
 import com.smartfirehub.dataset.repository.DatasetRepository;
 import com.smartfirehub.mapping.dto.MappingResponse;
@@ -90,12 +91,16 @@ public class MappingService {
     // WD-186: 필드 목록을 읽기 전에 데이터셋 행도 공유 잠금한다 — 진행 중인 필드 이름 변경·타입 변경·삭제(DatasetService, 이 행을
     // NO KEY UPDATE 로 잡는다)가 끝난 뒤의 필드 목록으로 검증해야, 방금 사라진(이름이 바뀐) 필드를 매핑에 저장하는 일이 없다. 잠금 순서는
     // 온톨로지 행 → 데이터셋 행 → 매핑 행(upsert)으로, 필드 변경 경로(MappingReferenceService.lockForColumnChange)와 같다.
-    datasetRepository.lockForShare(datasetId);
+    // 잠금 뒤 0행 = 기다리는 사이 데이터셋이 삭제·커밋됐다 — 「바인딩되지 않음」 400 이 아니라 404 다.
+    if (!datasetRepository.lockForShare(datasetId)) {
+      throw new DatasetNotFoundException();
+    }
     // WD-184: 연결 모델은 잠그기 전에 잠금 없이 읽었다. 그 사이 다른 모델로의 재연결(DatasetOntologyService.bind — 이 데이터셋 행을
     // NO KEY UPDATE 로 잡는다)이 커밋됐을 수 있다. 이제 데이터셋 행을 쥐었으므로 연결은 더 바뀌지 않는다 — 다시 읽어 다르면 새 모델을
     // 공유 잠금하고 그 스키마로 검증한다. 옛 모델로 검증해 저장하면 재연결이 지운 옛 모델 기준 매핑이 되살아난다(고아 매핑).
     // 순서가 데이터셋 → 온톨로지로 뒤집히지만 교착은 없다: 아직 매핑 행을 쥐지 않았고, 온톨로지를 배타로 쥘 수 있는 요소 편집은 데이터셋 행을
     // 기다리지 않는다(lockForColumnChange 와 같은 논리).
+    // 여기까지 왔으면 데이터셋은 실존한다(삭제됐다면 위에서 404).
     long ontologyId = boundOntologyId(datasetId);
     if (ontologyId != lockedOntologyId) {
       ontologyRepository.lockForShare(ontologyId);
