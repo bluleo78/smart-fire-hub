@@ -7,13 +7,14 @@ import {
   Terminal,
   XCircle,
 } from 'lucide-react';
-import { memo, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { memo, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/card';
 import { Label } from '../../components/ui/label';
+import { LoadMoreFailure, LoadMoreOfflineNotice } from '../../components/ui/load-more-failure';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../components/ui/select';
 import { Separator } from '../../components/ui/separator';
 import { Skeleton } from '../../components/ui/skeleton';
@@ -39,9 +40,11 @@ function ActivityIcon({ eventType }: { eventType: string }) {
 }
 
 /**
- * 활동 피드 한 행 — memo. props 는 item(서버 응답 객체, 같은 항목이면 참조가 같다) 하나뿐이라
- * 필터 클릭·placeholder 전환·흐림 처리로 카드가 다시 렌더돼도 이미 그려진 행은 건너뛴다 (WD-1392).
- * 흐림(opacity)·클릭 차단은 행이 아니라 부모 래퍼에만 걸어 행 props 가 바뀌지 않게 한다.
+ * 활동 피드 한 행 — memo. props 는 item(서버 응답 객체, 같은 항목이면 참조가 같다)과 tick 두 개다.
+ * tick 은 본문에서 읽지 않고 memo 비교용으로만 받는다 — 같은 필터의 첫 쪽(전체)을 다시 조회한 응답이 왔을 때만 값이 바뀌어
+ * 상대 시간(「방금 전」)을 다시 계산시킨다. 필터 클릭·placeholder 전환·흐림 처리·다음 쪽 추가로 카드가 다시 렌더돼도
+ * item 참조와 tick 이 같으므로 이미 그려진 행은 건너뛴다 (WD-1392).
+ * 흐림(opacity)은 행이 아니라 부모 래퍼에만 걸어 행 props 가 바뀌지 않게 한다.
  */
 const ActivityRow = memo(function ActivityRow({ item }: { item: ActivityItem; tick: number }) {
   // 상대 시간(「방금 전」·「3분 전」)은 렌더 때 현재 시각으로 계산한다. 재조회가 같은 응답이면 item 참조가 그대로(structural sharing)라
@@ -109,6 +112,8 @@ export const ActivityFeedCard = memo(function ActivityFeedCard({
     fetchNextPage,
     hasNextPage,
     isFetchingNextPage,
+    // 데이터가 있는 상태에서 다음 쪽 조회가 실패한 상태 — 안내와 「다시 시도」를 보인다 (WD-1392 리뷰 후속)
+    isFetchNextPageError,
     isFetching: isActivityFetching,
     isPaused: isActivityPaused,
     // 새 조건을 처음 불러오는 동안 이전 조건 목록이 placeholder 로 남아 있는 상태 (WD-1392)
@@ -122,7 +127,7 @@ export const ActivityFeedCard = memo(function ActivityFeedCard({
 
   // 오프라인(재시도 멈춤)에서 필터를 바꾸면 새 조건 조회가 paused 인 채 이전 조건 행만 placeholder 로 남는다 —
   // 안내 없이 흐린 비활성 행이 영원히 보이지 않도록 연결 대기 안내로 바꾼다. 연결되면 자동 재조회로 풀린다 (WD-1392)
-  const { offline: activityOffline } = useOfflinePaused({
+  const { offline: activityOffline, waiting: activityWaiting } = useOfflinePaused({
     data: activityFeedPages,
     isPaused: isActivityPaused,
     isPlaceholderData,
@@ -144,7 +149,9 @@ export const ActivityFeedCard = memo(function ActivityFeedCard({
   const listLagging = listFilterKey !== filterKey;
   // 필터가 바뀌어 뒤처진 동안에만 이전 목록을 보이고, 같은 필터의 첫 로드·다음 페이지 추가는 즉시 반영한다
   // (첫 로드에 deferred 빈 목록이 보여 「활동 내역이 없습니다」가 깜빡이거나 sentinel 이 늦게 붙는 일을 막는다)
-  const listItems = listLagging ? deferredItems : activityItems;
+  // 단, 뒤처진 이전 목록이 0건이면 그대로 쓰지 않는다 — 비어 있는 목록에는 늦춰 줄 만큼의 비용이 없고,
+  // 쓰면 현재 필터의 행이 있는데도 빈 상태 안내(또는 골격)가 한 번 번쩍인다 (WD-1392 리뷰 후속)
+  const listItems = listLagging && deferredItems.length > 0 ? deferredItems : activityItems;
   // 「총 N건」은 가장 최근에 받은 페이지의 값 — 첫 페이지 값은 새 활동이 끼면 옛 값이 된다 (WD-1312)
   const activityTotalCount = activityFeedPages?.pages.at(-1)?.totalCount;
 
@@ -190,15 +197,44 @@ export const ActivityFeedCard = memo(function ActivityFeedCard({
 
   const feedStale = isPlaceholderData || listLagging;
 
-  // 행 상대 시간 갱신용 tick — 「같은 필터를 다시 조회한 응답」이 올 때만 바뀐다 (WD-1392 리뷰).
-  // 필터를 바꿀 때(placeholder·캐시 복귀)는 dataUpdatedAt 이 달라져도 tick 을 건드리지 않아, 클릭 때 기존 행이 다시 렌더되지 않는다.
-  // seen = 마지막으로 본 dataUpdatedAt. 필터 전환 렌더에서는 seen 만 따라가고 tick 은 그대로 둔다. 렌더 중 setState 는 React 공식 파생 패턴.
-  const [timeTick, setTimeTick] = useState({ key: filterKey, seen: activityUpdatedAt, tick: activityUpdatedAt });
+  // 흐린 이전 목록은 휠로 스크롤할 수 있어(pointer-events 를 막지 않는다) applyFilter 의 맨 위 되돌림이 새 조건 응답 전에
+  // 사용자가 다시 내린 스크롤로 무효가 될 수 있다. 새 조건의 목록이 처음 보이는 순간(stale → 아님)에 한 번 더 맨 위로 맞춘다 —
+  // 새 행이 중간부터 열리거나 sentinel 이 곧바로 보여 요청하지 않은 page=1 을 부르는 일을 막는다.
+  // useLayoutEffect: 그려지기 전에 되돌려 위치가 번쩍이지 않고, sentinel 을 거는 effect 보다 먼저 실행돼 관찰이 맨 위 기준으로 시작한다 (WD-1392 리뷰 후속)
+  const wasFeedStaleRef = useRef(false);
+  useLayoutEffect(() => {
+    if (wasFeedStaleRef.current && !feedStale && activityScrollRef.current) {
+      activityScrollRef.current.scrollTop = 0;
+    }
+    wasFeedStaleRef.current = feedStale;
+  }, [feedStale]);
+
+  // 「다시 시도」 잠금: 같은 무한 쿼리의 조회가 도는 중(isActivityFetching — 다음 쪽 조회, 백그라운드·드리프트 다시 불러오기 모두 포함)이거나 연결 대기(paused) 중.
+  // sentinel 과 같은 규칙(isActivityFetching) — fetchNextPage 가 진행 중인 refetch 를 취소해 낡은 페이지 위에 이어 붙이지 않게 한다.
+  // 오프라인에서 누르면 조회가 멈춘 채(paused) 남으므로 연결될 때까지 잠그고, 아래 LoadMoreOfflineNotice 가 이유를 알린다
+  const retryLocked = isActivityFetching || isActivityPaused;
+
+  // 행 상대 시간 갱신용 tick — 「같은 필터의 기존 쪽을 다시 조회한 응답」이 올 때만 바뀐다 (WD-1392 리뷰).
+  // 필터를 바꿀 때(placeholder·캐시 복귀)와 다음 쪽을 붙일 때는 dataUpdatedAt 이 달라져도 tick 을 건드리지 않아,
+  // 그때 이미 그려진 행이 다시 렌더되지 않는다(새로 붙는 쪽의 행만 그려진다). 쪽 수가 늘어난 변화는 다음 쪽 추가로 본다.
+  // seen = 마지막으로 본 dataUpdatedAt, pages = 마지막으로 본 쪽 수. 렌더 중 setState 는 React 공식 파생 패턴.
+  const [timeTick, setTimeTick] = useState({
+    key: filterKey,
+    seen: activityUpdatedAt,
+    pages: activityPageCount,
+    tick: activityUpdatedAt,
+  });
   if (!isPlaceholderData && activityFeedPages) {
     if (timeTick.key !== filterKey) {
-      setTimeTick({ key: filterKey, seen: activityUpdatedAt, tick: timeTick.tick });
-    } else if (timeTick.seen !== activityUpdatedAt) {
-      setTimeTick({ key: filterKey, seen: activityUpdatedAt, tick: activityUpdatedAt });
+      setTimeTick({ key: filterKey, seen: activityUpdatedAt, pages: activityPageCount, tick: timeTick.tick });
+    } else if (timeTick.seen !== activityUpdatedAt || timeTick.pages !== activityPageCount) {
+      const appended = activityPageCount > timeTick.pages;
+      setTimeTick({
+        key: filterKey,
+        seen: activityUpdatedAt,
+        pages: activityPageCount,
+        tick: appended ? timeTick.tick : activityUpdatedAt,
+      });
     }
   }
 
@@ -213,7 +249,9 @@ export const ActivityFeedCard = memo(function ActivityFeedCard({
     // 어떤 fetch(다음 페이지·드리프트 다시 불러오기 등)든 도는 중에는 다음 페이지를 부르지 않는다 —
     // fetchNextPage 가 진행 중인 refetch 를 취소해 낡은 페이지 위에 이어 붙이지 않게 (WD-1312)
     // placeholder 동안은 이전 조건의 hasNextPage 라 새 조건 page=1 을 잘못 부르게 된다 — 새 조건 page=0 이 온 뒤에만 관찰한다 (WD-1392)
-    if (!sentinel || !root || !hasNextPage || isActivityFetching || feedStale) return;
+    // 다음 쪽 조회가 실패한 동안에는 관찰하지 않는다 — sentinel 이 여전히 보여 안내 없이 재시도를 되풀이하지 않게,
+    // 「다시 시도」 버튼으로만 이어 받는다 (WD-1392 리뷰 후속)
+    if (!sentinel || !root || !hasNextPage || isActivityFetching || feedStale || isFetchNextPageError) return;
     const io = new IntersectionObserver(
       (entries) => {
         if (entries[0]?.isIntersecting) {
@@ -224,16 +262,19 @@ export const ActivityFeedCard = memo(function ActivityFeedCard({
     );
     io.observe(sentinel);
     return () => io.disconnect();
-  }, [hasNextPage, isActivityFetching, feedStale, fetchNextPage, activityItems.length]);
+  }, [hasNextPage, isActivityFetching, feedStale, isFetchNextPageError, fetchNextPage, activityItems.length]);
 
   // 본문 분기 조건에 이름을 붙인다 — 동작은 그대로, 아래 삼항이 이름으로 읽히게 한다 (WD-1392)
-  // 새 조건의 placeholder 가 0건인 상태: 응답 전에 「조건에 맞는 활동이 없습니다」를 잘못 알리지 않도록 Skeleton 으로 가린다
+  // 새 조건의 placeholder 가 0건인 상태: 응답 전에 「조건에 맞는 활동이 없습니다」를 잘못 알리지 않도록 Skeleton 으로 가린다.
+  // deferred 지연(listLagging)만으로는 켜지 않는다 — 그때는 현재 필터의 목록이 이미 있어 골격이 번쩍일 이유가 없다.
   // feedStale: 화면의 목록이 현재 필터의 것이 아닌 모든 구간(placeholder 이거나 deferred 로 아직 이전 목록).
   // 이 동안은 총 건수·끝 안내·sentinel 을 새 조건의 것처럼 보이지 않게 숨기고 목록은 흐리게 둔다
-  const isStaleEmpty = feedStale && listItems.length === 0;
-  const showSkeleton = isActivityLoading || isStaleEmpty;
-  // 새 조건 조회가 실패했거나 보여줄 이전 데이터가 없을 때만 오류 화면 (낡은 placeholder 위에 오류를 얹지 않는다)
-  const showError = isActivityError && (!activityFeedPages || isPlaceholderData);
+  const isStaleEmpty = isPlaceholderData && listItems.length === 0;
+  // activityWaiting: 온라인인데 받은 목록 없이 조회가 멈춘 순간(탭 숨김 등) — 빈 상태 안내 대신 골격 (useOfflinePaused 문서)
+  const showSkeleton = isActivityLoading || isStaleEmpty || activityWaiting;
+  // 보여줄 데이터가 없는 채 조회가 실패했을 때만 오류 화면. v5 는 오류 상태에서 placeholder 를 쓰지 않아 이전 목록이 남지 않는다.
+  // 데이터가 있는 상태의 실패(다음 쪽 조회)는 목록을 지우지 않고 아래 LoadMoreFailure 로 알린다
+  const showError = isActivityError && !activityFeedPages;
 
   return (
     <Card className="lg:col-span-2 py-2 gap-1 flex flex-col card-hover">
@@ -317,7 +358,8 @@ export const ActivityFeedCard = memo(function ActivityFeedCard({
           <div
             ref={activityScrollRef}
             data-testid="activity-feed-scroll"
-            // 새 조건을 불러오는 중에는 이전 행을 흐리게 두고 조작을 막는다 — 낡은 행을 눌러 이동하는 일을 막고 로딩임을 알린다 (WD-1392)
+            // 새 조건을 불러오는 중에는 이전 행을 흐리게 두어 로딩임을 알린다 (WD-1392).
+            // 행은 클릭·키보드로 동작하는 요소가 없어 pointer-events 를 막지 않는다 — 막으면 휠·터치 스크롤까지 멈춘다 (리뷰 후속)
             aria-busy={feedStale ? 'true' : undefined}
             /*
              * 높이를 뷰포트에 연동한다. `h-[32rem]`(512px)은 화면 크기와 무관한 고정값이라
@@ -327,7 +369,7 @@ export const ActivityFeedCard = memo(function ActivityFeedCard({
              */
             className={cn(
               'overflow-y-auto overscroll-contain max-h-[min(32rem,50dvh)] pr-2',
-              feedStale && 'opacity-60 pointer-events-none',
+              feedStale && 'opacity-60',
             )}
           >
             {listItems.map((item) => (
@@ -335,14 +377,21 @@ export const ActivityFeedCard = memo(function ActivityFeedCard({
             ))}
             {/* sentinel: 시야에 들어오면 IntersectionObserver가 fetchNextPage 호출 */}
             {hasNextPage && !feedStale && (
-              <div
-                ref={activitySentinelRef}
-                data-testid="activity-feed-sentinel"
-                className="py-2 text-center text-xs text-muted-foreground"
-              >
-                {isFetchingNextPage ? '불러오는 중...' : ''}
-              </div>
+              isFetchNextPageError ? (
+                // 이어 받기 실패 — 이미 받은 행은 그대로 두고 안내와 「다시 시도」를 보인다. 이 동안은 sentinel 을 두지 않아 자동 재시도가 없다
+                <LoadMoreFailure pending={retryLocked} onRetry={() => void fetchNextPage()} />
+              ) : (
+                <div
+                  ref={activitySentinelRef}
+                  data-testid="activity-feed-sentinel"
+                  className="py-2 text-center text-xs text-muted-foreground"
+                >
+                  {isFetchingNextPage ? '불러오는 중...' : ''}
+                </div>
+              )
             )}
+            {/* 오프라인에서 「다시 시도」를 눌러 멈춘 동안의 연결 대기 안내 — 다른 목록 화면과 같은 공용 안내 */}
+            {!feedStale && <LoadMoreOfflineNotice waiting={retryLocked} isPaused={isActivityPaused} label="활동" />}
             {/* 끝 도달 안내 — 두 번째 페이지 이상 로드 후 더 이상 없을 때만 표시 (단일 페이지에서는 노이즈) */}
             {!hasNextPage && !feedStale && activityPageCount > 1 && (
               <div className="py-2 text-center text-xs text-muted-foreground">
