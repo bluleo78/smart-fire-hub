@@ -270,7 +270,7 @@ test.describe('그래프 탐색 필터 — 요소를 다시 만들지 않고 숨
       (window as unknown as { __ontologyCy: { getElementById(id: string): { emit(e: string): void } } }).__ontologyCy
         .getElementById(k)
         .emit('mouseover');
-    }, KEYS.building);
+    }, KEYS.equipment);
     // 사전 조건: 호버로 spotlight·faded 가 실제로 붙었다.
     expect(await evalCy(page, (cy) => cy.elements('.spotlight').length)).toBe(1);
     expect(await evalCy(page, (cy) => cy.elements('.faded').length)).toBeGreaterThan(0);
@@ -278,6 +278,66 @@ test.describe('그래프 탐색 필터 — 요소를 다시 만들지 않고 숨
     await nodeCount(page, 6);
     // 숨은 노드는 mouseout 을 받지 못하므로 필터 반영이 직접 지워야 한다.
     await expect.poll(() => evalCy(page, (cy) => cy.elements('.spotlight, .faded').length)).toBe(0);
+  });
+
+  test('호버 중인 노드가 계속 보이면 필터가 바뀌어도 호버 강조가 유지된다', async ({ authenticatedPage: page }) => {
+    await openExplore(page);
+    await page.evaluate((k) => {
+      (window as unknown as { __ontologyCy: { getElementById(id: string): { emit(e: string): void } } }).__ontologyCy
+        .getElementById(k)
+        .emit('mouseover');
+    }, KEYS.building);
+    expect(await evalCy(page, (cy) => cy.elements('.spotlight').length)).toBe(1);
+    await chip(page, 'Equipment').click();
+    await nodeCount(page, 6);
+    // 포인터는 그 노드 위에 그대로라 mouseout 이 오지 않는다 — 강조(spotlight·faded)가 남아야 한다.
+    await expect.poll(() => evalCy(page, (cy) => cy.nodes('.spotlight').map((n: { id(): string }) => n.id()))).toEqual([KEYS.building]);
+    expect(await evalCy(page, (cy) => cy.elements('.faded').length)).toBeGreaterThan(0);
+  });
+
+  test('칩으로 드러낸 노드로 지연 반영 전에 바로 이동해도 캔버스에서 선택된다', async ({ authenticatedPage: page }) => {
+    await openExplore(page);
+    await tapNode(page, KEYS.building);
+    const drawer = page.getByTestId('node-detail-drawer');
+    await expect(drawer).toContainText('강남타워');
+    await chip(page, 'Equipment').click();
+    await nodeCount(page, 6);
+    // 같은 동기 작업 안에서 칩 클릭 → 서랍 관계 클릭: 지연된 필터 반영이 끼어들 틈이 없어 focusKey 가 바뀔 때 노드는 아직 숨어 있다.
+    const chipHandle = await chip(page, 'Equipment').elementHandle();
+    const relHandle = await drawer.getByRole('button', { name: '스프링클러설비' }).elementHandle();
+    await page.evaluate(
+      ([c, r]) => {
+        (c as HTMLElement).click();
+        (r as HTMLElement).click();
+      },
+      [chipHandle, relHandle],
+    );
+    await nodeCount(page, 7);
+    await expect.poll(() => evalCy(page, (cy) => cy.$('node:selected').map((n: { id(): string }) => n.id()))).toContain(KEYS.equipment);
+  });
+
+  test('숨은 노드로 요청한 포커스는 지연 반영 뒤 버려져, 나중에 칩을 켜도 캔버스가 뒤늦게 이동하지 않는다', async ({
+    authenticatedPage: page,
+  }) => {
+    await openExplore(page);
+    await tapNode(page, KEYS.building);
+    const drawer = page.getByTestId('node-detail-drawer');
+    await expect(drawer).toContainText('강남타워');
+    await chip(page, 'Equipment').click();
+    await nodeCount(page, 6);
+    await drawer.getByRole('button', { name: '스프링클러설비' }).click();
+    await expect(drawer.getByRole('heading', { name: 'Equipment', exact: true })).toBeVisible();
+    // 다른 노드(Incident)를 캔버스에서 눌러 서랍을 옮긴다.
+    await tapNode(page, KEYS.incident1);
+    await expect(drawer.getByRole('heading', { name: 'Incident', exact: true })).toBeVisible();
+    // 이후 칩을 다시 켜면 숨었던 Equipment 가 드러나지만, 오래된 포커스 요청이 되살아나 선택·이동하면 안 된다.
+    await chip(page, 'Equipment').click();
+    await nodeCount(page, 7);
+    await expect(drawer.getByRole('heading', { name: 'Incident', exact: true })).toBeVisible();
+    // 지연 반영·300ms 애니메이션이 끝날 시간을 준 뒤에도 Equipment 가 선택되지 않아야 한다.
+    await page.waitForTimeout(600);
+    const selected = await evalCy(page, (cy) => cy.$('node:selected').map((n: { id(): string }) => n.id()));
+    expect(selected).not.toContain(KEYS.equipment);
   });
 
   test('숨겨진 노드의 선택은 풀리고, 다시 보여도 선택된 채 나타나지 않는다', async ({ authenticatedPage: page }) => {
@@ -300,14 +360,17 @@ test.describe('그래프 탐색 필터 — 요소를 다시 만들지 않고 숨
     authenticatedPage: page,
   }) => {
     await openExplore(page);
-    // 기본 줌(1)·팬(0)으로 남아 있지 않고, 맞춤(fit)을 한 번 더 해도 뷰포트가 거의 달라지지 않아야 한다.
+    // 뷰포트를 바꾸지 않고(cy.fit 호출 금지 — 결함이 있어도 fit 이 고쳐 버려 통과한다) 보이는 노드의 렌더 좌표가
+    // 컨테이너 안에 있는지만 읽는다. 기본 줌(1)·팬(0)으로 남아 있으면 레이아웃 좌표가 컨테이너 밖으로 나간다.
     await expect
       .poll(() =>
         evalCy(page, (cy) => {
-          const before = { z: cy.zoom(), x: cy.pan().x, y: cy.pan().y };
-          cy.fit(cy.nodes(':visible'), 40);
-          const after = { z: cy.zoom(), x: cy.pan().x, y: cy.pan().y };
-          return Math.abs(before.z - after.z) < 0.01 && Math.abs(before.x - after.x) < 2 && Math.abs(before.y - after.y) < 2;
+          const w = cy.width();
+          const h = cy.height();
+          return cy.nodes(':visible').every((n: { renderedBoundingBox(): { x1: number; y1: number; x2: number; y2: number } }) => {
+            const b = n.renderedBoundingBox();
+            return b.x1 >= 0 && b.y1 >= 0 && b.x2 <= w && b.y2 <= h;
+          });
         }),
       )
       .toBe(true);
