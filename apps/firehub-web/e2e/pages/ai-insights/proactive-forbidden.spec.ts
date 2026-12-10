@@ -167,9 +167,9 @@ test.describe('리포트·실행 이력 — 403 이 아닌 조회 실패 (WD-137
     await page.goto('/ai-insights/reports');
 
     // 전역 retry 1회(백오프 약 1초)를 거친 뒤 오류가 확정된다
-    await expect(page.getByText('리포트 목록을 불러오지 못했습니다.')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText('서버 오류')).toBeVisible({ timeout: 10_000 });
     // 조회 실패를 스크린리더에 알린다(role=alert, WD-938)
-    await expectTableErrorAlert(page, '리포트 목록을 불러오지 못했습니다.');
+    await expectTableErrorAlert(page, '서버 오류', { action: '다시 시도' });
     await expect(page.getByText('스마트 작업을 만들면 생성된 리포트가 여기에 쌓입니다.')).toHaveCount(0);
     await expect(page.getByText('아직 생성된 리포트가 없습니다.')).toHaveCount(0);
     await expect(page.getByTestId('reports-forbidden')).toHaveCount(0);

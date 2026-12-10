@@ -292,7 +292,7 @@ const insightCases = [
     name: '리포트 목록',
     path: '/ai-insights/reports',
     apiPath: '/api/v1/proactive/reports',
-    errorText: '리포트 목록을 불러오지 못했습니다.',
+    errorText: '서버 오류',
     leaveTab: '리포트 양식',
     returnTab: '생성된 리포트',
     label: '리포트',
