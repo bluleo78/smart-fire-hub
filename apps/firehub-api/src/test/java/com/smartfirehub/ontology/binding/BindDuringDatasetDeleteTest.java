@@ -114,4 +114,27 @@ class BindDuringDatasetDeleteTest extends IntegrationTestBase {
     assertThat(out.secondError()).isInstanceOf(DatasetNotFoundException.class);
     assertThat(rows("dataset_mapping", id)).isZero();
   }
+
+  // 삭제가 이미 커밋된 뒤 시작한 매핑 저장은 연결 행도 없어 「바인딩되지 않음」 400 이 되기 쉽다 — 데이터셋 존재를 먼저 봐서 404 로 끝나야 한다.
+  @Test
+  void saveMapping_afterDatasetDeleteCommitted_isNotFound() {
+    long id = newDataset("mapafter");
+    datasetOntologyService.bind(id, ontologyId, userId);
+    datasetService.deleteDataset(id);
+
+    assertThatThrownBy(() -> mappingService.save(id, new MappingSpec(List.of(), List.of()), userId))
+        .isInstanceOf(DatasetNotFoundException.class);
+  }
+
+  // 활성화도 같다 — 매핑 행이 이미 지워졌어도 「활성화할 매핑이 없습니다」 400 이 아니라 404 다.
+  @Test
+  void activateMapping_afterDatasetDeleteCommitted_isNotFound() {
+    long id = newDataset("actafter");
+    datasetOntologyService.bind(id, ontologyId, userId);
+    mappingService.save(id, new MappingSpec(List.of(), List.of()), userId);
+    datasetService.deleteDataset(id);
+
+    assertThatThrownBy(() -> mappingService.activate(id, userId))
+        .isInstanceOf(DatasetNotFoundException.class);
+  }
 }

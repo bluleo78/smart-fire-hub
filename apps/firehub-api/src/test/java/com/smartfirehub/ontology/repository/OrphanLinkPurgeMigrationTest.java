@@ -26,6 +26,9 @@ class OrphanLinkPurgeMigrationTest extends IntegrationTestBase {
   private static final String MIGRATION =
       "db/migration/V175__purge_orphan_dataset_ontology_links.sql";
 
+  // 이 테스트 전용 고아 dataset_id — 음수라 데이터셋이 될 수 없고, 다른 테스트의 픽스처 id 와 겹치지 않는 값이다.
+  private static final long ORPHAN_ID = -1_329_001L;
+
   @Autowired private DSLContext dsl;
 
   // raw dsl 은 GUC(app.tenant_id) 가 트랜잭션 시작에만 주입되므로 트랜잭션 안에서 돌린다.
@@ -45,8 +48,9 @@ class OrphanLinkPurgeMigrationTest extends IntegrationTestBase {
                   status -> {
                     status.setRollbackOnly();
                     long liveId = insertLiveDataset(createdBy);
-                    // 어떤 데이터셋 id 보다 큰 값 — 방금 만든 id 가 시퀀스 최댓값이므로 +1000 이면 존재하지 않는다.
-                    long orphanId = liveId + 1000;
+                    // 시퀀스(BIGSERIAL)는 양수만 내므로 음수 id 는 실존할 수 없다 — 시퀀스가 얼마나 자랐든 고아가 보장된다.
+                    // 다른 테스트가 쓰는 임의 id(-1 등)와 겹치지 않도록 이 이슈 전용 값을 쓴다.
+                    long orphanId = ORPHAN_ID;
                     seedLinks(liveId);
                     seedLinks(orphanId);
 
@@ -55,6 +59,7 @@ class OrphanLinkPurgeMigrationTest extends IntegrationTestBase {
                         conn ->
                             ScriptUtils.executeSqlScript(conn, new ClassPathResource(MIGRATION)));
 
+                    // 이 테스트가 넣은 행만 단언한다 — 마이그레이션은 공유 DB 의 다른 고아 행도 지우지만(롤백되므로 영향 없음) 그건 보지 않는다.
                     // 고아만 사라지고 살아 있는 쌍은 남아야 한다.
                     assertThat(count("dataset_ontology", liveId)).isEqualTo(1);
                     assertThat(count("dataset_mapping", liveId)).isEqualTo(1);

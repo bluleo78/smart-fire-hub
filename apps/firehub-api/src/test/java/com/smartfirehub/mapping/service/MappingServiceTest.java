@@ -13,6 +13,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.smartfirehub.dataset.dto.DatasetColumnResponse;
+import com.smartfirehub.dataset.dto.DatasetResponse;
 import com.smartfirehub.dataset.repository.DatasetColumnRepository;
 import com.smartfirehub.dataset.repository.DatasetRepository;
 import com.smartfirehub.mapping.dto.MappingResponse;
@@ -61,6 +62,8 @@ class MappingServiceTest {
     when(bindingRepository.findOntologyIdByDataset(DS)).thenReturn(Optional.of(1L));
     // WD-1329: 기본 fixture 의 데이터셋은 존재한다 — 공유 잠금이 행을 잡는다(false 면 404).
     when(datasetRepository.lockForShare(DS)).thenReturn(true);
+    // WD-1329: 잠그지 않는 존재 확인(findById)도 데이터셋이 있다고 답한다.
+    when(datasetRepository.findById(DS)).thenReturn(Optional.of(mock(DatasetResponse.class)));
     // activate()가 상태 가드에서 조회하는 값 — 기본 fixture는 운영 중(active)으로 둔다.
     when(ontologyRepository.findStatusById(1L)).thenReturn("active");
     when(ontologyRepository.findById(1L))

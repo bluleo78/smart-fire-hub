@@ -62,6 +62,8 @@ public class MappingService {
   // RLS 가 걸린 dataset_column 을 validate()에서 읽는다 — 트랜잭션이 없으면 GUC 미설정으로 조용히 0행이 된다.
   @Transactional
   public MappingResponse activate(long datasetId, Long userId) {
+    // WD-1329: 삭제 커밋 뒤에 시작한 활성화는 매핑 행도 이미 지워져 「활성화할 매핑이 없습니다」 400 이 되므로, 존재부터 확인해 404 로 끝낸다.
+    requireDatasetExists(datasetId);
     StoredMapping stored =
         mappingRepository
             .findByDataset(datasetId)
@@ -83,6 +85,7 @@ public class MappingService {
 
   // conformance 검증 — 위반 시 IllegalArgumentException(→400). 통과하면 바인딩 ontologyId 반환.
   private long validate(long datasetId, MappingSpec spec) {
+    requireDatasetExists(datasetId);
     long lockedOntologyId = boundOntologyId(datasetId);
     // WD-129: 스키마를 읽기 전에 온톨로지 행을 공유 잠금한다 — 진행 중인 요소 이름 변경·삭제(행을 배타 잠금)가 끝난 뒤의
     // 스키마로 검증해야, 옛 이름을 저장하거나 방금 삭제 검사를 통과한 요소를 새로 참조하는 일이 없다. 호출자(save/activate)의
@@ -192,6 +195,17 @@ public class MappingService {
       }
     }
     return ontologyId;
+  }
+
+  // WD-1329: 데이터셋 삭제가 연결·매핑 행도 지우므로, 삭제 커밋 뒤 시작한 저장·활성화는 바인딩 조회에서 「연결되지 않음」 400 이 된다.
+  // 그 전에 데이터셋이 있는지 본다 — 없으면 404. 일부러 잠그지 않는 평범한 SELECT 다: 여기서 데이터셋 행을 잠그면 문서화된 잠금 순서
+  // (온톨로지 → 데이터셋 → 매핑)가 뒤집혀, 다른 온톨로지 편집이 온톨로지 행을 쥔 동안 이 저장이 데이터셋 행을 쥔 채 기다리며 데이터셋
+  // 삭제·bind 를 줄 세우고 교착 위험이 생긴다. 확인~잠금 사이에 삭제가 커밋되는 경우는 validate() 가 원래 순서에서 데이터셋 행을 잠글 때
+  // 0행으로 드러나 같은 404 로 끝난다.
+  private void requireDatasetExists(long datasetId) {
+    if (datasetRepository.findById(datasetId).isEmpty()) {
+      throw new DatasetNotFoundException();
+    }
   }
 
   // 데이터셋의 연결 모델 id — 미연결이면 IllegalArgumentException(→400).

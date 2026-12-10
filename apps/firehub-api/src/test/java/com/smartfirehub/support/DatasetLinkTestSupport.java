@@ -16,8 +16,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 /**
  * 데이터셋 ↔ 온톨로지 연결·매핑 테스트(WD-1329)가 공유하는 픽스처 도우미.
  *
- * <p>dataset_ontology·dataset_mapping 은 dataset_id 에 FK 가 없어 데이터셋을 지워도 행이 남으므로, 정리 때 세 표를 순서대로 직접
- * 지워야 한다. 이 순서와 DOCUMENT 데이터셋 생성 요청을 테스트마다 복사하지 않도록 한곳에 모았다.
+ * <p>dataset_ontology·dataset_mapping 은 dataset_id 에 FK 가 없다. 픽스처의 raw DELETE 는 서비스 정리를 거치지 않으므로,
+ * 정리 때 세 표를 순서대로 직접 지워야 한다. 이 순서와 DOCUMENT 데이터셋 생성 요청을 테스트마다 복사하지 않도록 한곳에 모았다.
  */
 public final class DatasetLinkTestSupport {
 
