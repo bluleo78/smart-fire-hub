@@ -91,7 +91,7 @@ test.describe('대시보드 — 남이 공유한 대시보드는 보기 전용 (
     await expect(page.getByText('작성자가 아직 차트를 추가하지 않았습니다.')).toBeVisible();
     await expect(page.getByText('편집 모드에서 차트를 추가하세요.')).toHaveCount(0);
     await expect(page.getByText('「편집」을 눌러 차트를 추가하세요.')).toHaveCount(0);
-    await expect(page.getByText('「차트 추가」로 첫 차트를 넣어 보세요.')).toHaveCount(0);
+    await expect(page.getByText('「차트 추가」로 차트를 넣어 보세요.')).toHaveCount(0);
     await expect(page.getByRole('button', { name: '편집', exact: true })).toHaveCount(0);
   });
 

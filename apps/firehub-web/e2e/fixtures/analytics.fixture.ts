@@ -199,8 +199,9 @@ export async function setupDashboardEditorMocks(
 
 /**
  * 대시보드 편집 모드로 진입한다(WD-1360).
- * 툴바 「편집」과 위젯 0개 빈 상태 「편집」은 같은 handleStartEdit 이라 둘이 함께 보일 수 있다 — 첫 번째를 누른다.
+ * 툴바 「편집」과 위젯 0개 빈 상태 「편집」은 같은 handleStartEdit 이라 둘이 함께 보일 수 있다 —
+ * 순서(.first())에 기대지 않고 툴바 범위 안의 버튼을 누른다(WD-1360 리뷰 후속).
  */
 export async function enterDashboardEditMode(page: Page) {
-  await page.getByRole('button', { name: '편집', exact: true }).first().click();
+  await page.getByTestId('dashboard-toolbar').getByRole('button', { name: '편집', exact: true }).click();
 }

@@ -1225,7 +1225,8 @@ export default function DashboardEditorPage() {
       <DetailPageTitle name={dashboard.name} />
       {/* Toolbar — 인쇄에서는 이름·설명·인쇄 시각만 남기고 「←」·배지·조작 버튼은 숨긴다(WD-424) */}
       {/* 좁은 화면에서는 버튼 묶음이 다음 줄로 내려가 이름이 읽히고 「완료」·「편집 취소」가 화면 밖으로 밀리지 않는다(WD-321) */}
-      <div className="flex flex-wrap items-center gap-2 px-4 py-2 border-b shrink-0 bg-background">
+      {/* data-testid: 빈 상태에도 같은 이름 「편집」 버튼이 있어 E2E 가 툴바 쪽만 집게 한다(WD-1360 리뷰 후속) */}
+      <div data-testid="dashboard-toolbar" className="flex flex-wrap items-center gap-2 px-4 py-2 border-b shrink-0 bg-background">
         <Button
           variant="ghost"
           size="icon"
