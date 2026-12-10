@@ -95,6 +95,7 @@ export function WorkspaceJobsTable() {
               <TableHead>작업명</TableHead>
               <TableHead>작성자</TableHead>
               <TableHead>실행 자격</TableHead>
+              {/* WD-1362: 시간 열은 내 작업 표(JobList)와 같은 과거 → 미래 순(마지막 실행 → 다음 실행)이다 — 두 표를 오가며 같은 열을 같은 방식으로 읽게 한다. */}
               <TableHead>마지막 실행</TableHead>
               <TableHead>다음 실행</TableHead>
               <TableHead>활성</TableHead>

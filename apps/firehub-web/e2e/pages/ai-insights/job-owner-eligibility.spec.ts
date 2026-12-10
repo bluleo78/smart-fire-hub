@@ -140,9 +140,6 @@ test.describe('워크스페이스 전체 보기 — 관리자 (WD-192)', () => {
     // 기본은 내 작업
     const personalTable = page.getByRole('table', { name: '스마트 작업 목록' });
     await expect(personalTable.getByText('관리자 본인 작업')).toBeVisible();
-    const timeHeaderName = /^(마지막 실행|다음 실행)$/;
-    const timeHeaderOrder = ['마지막 실행', '다음 실행'];
-    await expect(personalTable.getByRole('columnheader', { name: timeHeaderName })).toHaveText(timeHeaderOrder);
 
     await page.getByRole('tab', { name: '워크스페이스 전체' }).click();
     await expect(page).toHaveURL(/view=workspace/);
@@ -151,7 +148,6 @@ test.describe('워크스페이스 전체 보기 — 관리자 (WD-192)', () => {
     const table = page.getByRole('table', { name: '워크스페이스 전체 스마트 작업' });
     await expect(table.getByRole('columnheader', { name: '작성자' })).toBeVisible();
     await expect(table.getByRole('columnheader', { name: '실행 자격' })).toBeVisible();
-    await expect(table.getByRole('columnheader', { name: timeHeaderName })).toHaveText(timeHeaderOrder);
     const row10 = page.getByTestId('workspace-job-10');
     await expect(row10).toContainText('권한 잃은 사람 작업');
     await expect(row10).toContainText('홍길동');
@@ -185,6 +181,25 @@ test.describe('워크스페이스 전체 보기 — 관리자 (WD-192)', () => {
     await dialog.getByRole('button', { name: '삭제' }).click();
     await deleteCapture.waitForRequest();
     await expect(page.getByText('"꺼진 작업" 작업을 삭제했습니다.')).toBeVisible();
+  });
+
+  // WD-1362: 시간 열 순서(마지막 실행 → 다음 실행, 과거 → 미래)는 내 작업·워크스페이스 전체 표가 같아야 한다.
+  // 회귀 검증 전용이라 @smoke 가 아닌 별도 테스트로 둔다(web CLAUDE.md 「Smoke 아닌 것: 회귀 검증 전용」).
+  test('시간 열 순서가 내 작업과 워크스페이스 전체에서 같다 — 마지막 실행 → 다음 실행 (WD-1362)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/v1/proactive/jobs', [createJob({ id: 1, name: '관리자 본인 작업' })]);
+    await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
+    await mockProactiveAdminPermissions(page);
+    await mockApi(page, 'GET', '/api/v1/proactive/admin/jobs', [createAdminJobRow({ id: 10, name: '남의 작업', ownerName: '홍길동' })]);
+
+    await page.goto('/ai-insights/jobs');
+    const timeHeaderName = /^(마지막 실행|다음 실행)$/;
+    const timeHeaderOrder = ['마지막 실행', '다음 실행'];
+    const personalTable = page.getByRole('table', { name: '스마트 작업 목록' });
+    await expect(personalTable.getByRole('columnheader', { name: timeHeaderName })).toHaveText(timeHeaderOrder);
+
+    await page.getByRole('tab', { name: '워크스페이스 전체' }).click();
+    const table = page.getByRole('table', { name: '워크스페이스 전체 스마트 작업' });
+    await expect(table.getByRole('columnheader', { name: timeHeaderName })).toHaveText(timeHeaderOrder);
   });
 
   test('관리자 — 다음 실행에 작업 시간대 약어가 붙고 브라우저가 모르는 시간대(UTC+9)도 표가 깨지지 않는다 (WD-1092)', async ({ authenticatedPage: page }) => {
