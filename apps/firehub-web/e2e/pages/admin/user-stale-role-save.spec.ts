@@ -115,12 +115,20 @@ test.describe('사용자 상세 — 삭제된 역할로 저장 (WD-1322)', () =>
     await expect(page).toHaveURL(/\/admin\/users\/1$/);
   });
 
-  test('대상이 갖고 있던 역할이 지워졌으면 기준에서도 빼 이어 저장이 편집 충돌로 막히지 않는다 (WD-1322)', async ({ authenticatedPage: page }) => {
-    // 대상이 STALE 을 갖고 있었다 — 서버에서 지워지며 CASCADE 로 대상의 역할에서도 빠졌다(서버 지금 역할 = [USER])
-    await mockApi(page, 'GET', '/api/v1/users/1', createUserDetail({
-      id: 1, name: '테스트 사용자', username: 'user1', email: 'user1@example.com', roles: [USER_ROLE, STALE_ROLE],
-    }));
+  test('대상이 갖고 있던 역할이 지워졌으면 편집 충돌 → 덮어쓰기 → 삭제 안내 뒤 기준을 새로 잡아 이어 저장이 막히지 않는다 (WD-1322 리뷰 후속)', async ({ authenticatedPage: page }) => {
+    // 대상이 STALE 을 갖고 있었다 — 서버에서 지워지며 CASCADE 로 대상의 역할에서도 빠졌다(서버 지금 역할 = [USER]).
+    // 실제 서버는 화면의 기준([USER, STALE])이 지금 역할과 달라 EDIT_CONFLICT 를 먼저 주고, 덮어쓰기(기준 없음)에서 ROLE_REFERENCE_GONE 을 준다.
     let rejected = false;
+    await page.route('**/api/v1/users/1', async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      const roles = rejected ? [USER_ROLE] : [USER_ROLE, STALE_ROLE];
+      await route.fulfill({
+        status: 200, contentType: 'application/json',
+        body: JSON.stringify(createUserDetail({
+          id: 1, name: '테스트 사용자', username: 'user1', email: 'user1@example.com', roles,
+        })),
+      });
+    });
     await page.route('**/api/v1/roles', async (route) => {
       if (route.request().method() !== 'GET') return route.fallback();
       const body = rejected ? [USER_ROLE, ADMIN_ROLE, EDITOR_ROLE] : [USER_ROLE, ADMIN_ROLE, STALE_ROLE, EDITOR_ROLE];
@@ -131,6 +139,11 @@ test.describe('사용자 상세 — 삭제된 역할로 저장 (WD-1322)', () =>
       if (route.request().method() !== 'PUT') return route.fallback();
       putPayloads.push(route.request().postDataJSON());
       if (putPayloads.length === 1) {
+        await route.fulfill({
+          status: 409, contentType: 'application/json',
+          body: JSON.stringify({ status: 409, code: 'EDIT_CONFLICT', message: '다른 관리자가 먼저 바꿨습니다. 새로 불러온 뒤 다시 저장하세요.' }),
+        });
+      } else if (putPayloads.length === 2) {
         rejected = true;
         await route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify(ROLE_REFERENCE_GONE_BODY) });
       } else {
@@ -141,16 +154,22 @@ test.describe('사용자 상세 — 삭제된 역할로 저장 (WD-1322)', () =>
     await page.goto('/admin/users/1');
     await page.getByRole('checkbox', { name: /EDITOR/ }).click();
     await page.getByRole('button', { name: '역할 저장' }).click();
+    // 1) 편집 충돌 창 → 덮어쓰기
+    await page.getByRole('alertdialog').getByRole('button', { name: '내 변경으로 덮어쓰기' }).click();
+    // 2) 덮어쓰기가 삭제된 역할로 막힌다 — 안내, 창 닫힘, STALE 체크 사라짐(사용자도 다시 읽어 user.roles 에서도 빠진다)
     await expect(page.getByText(STALE_TOAST)).toBeVisible();
+    await expect(page.getByRole('alertdialog')).toHaveCount(0);
     await expect(page.getByRole('checkbox', { name: /STALE/ })).toHaveCount(0);
+    await expect(page.getByRole('checkbox', { name: /EDITOR/ })).toBeChecked();
 
+    // 3) 이어 저장 — 기준이 서버의 지금 역할([USER])로 새로 잡혀 편집 충돌 창이 다시 뜨지 않는다
     await page.getByRole('button', { name: '역할 저장' }).click();
     await expect(page.getByText('역할이 저장되었습니다.')).toBeVisible();
-    expect(putPayloads).toHaveLength(2);
+    expect(putPayloads).toHaveLength(3);
     expect(putPayloads[0].expectedRoleIds).toContain(3);
-    // 기준에서 지워진 역할이 빠져 서버의 지금 역할([USER])과 맞는다 — 편집 충돌로 막히지 않는다
-    expect(putPayloads[1].expectedRoleIds).toEqual([1]);
-    expect([...putPayloads[1].roleIds].sort((a, b) => a - b)).toEqual([1, 4]);
+    expect(putPayloads[1].expectedRoleIds).toBeUndefined();
+    expect(putPayloads[2].expectedRoleIds).toEqual([1]);
+    expect([...putPayloads[2].roleIds].sort((a, b) => a - b)).toEqual([1, 4]);
     await expect(page.getByRole('alertdialog')).toHaveCount(0);
   });
 });

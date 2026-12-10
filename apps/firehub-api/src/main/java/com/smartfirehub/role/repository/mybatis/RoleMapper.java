@@ -29,6 +29,9 @@ public interface RoleMapper {
 
   List<Long> selectExistingIds(@Param("ids") List<Long> ids);
 
+  /** 있는 id 를 돌려주며 그 행들을 FOR UPDATE 로 잠근다(WD-1322 리뷰 후속). */
+  List<Long> lockExistingIds(@Param("ids") List<Long> ids);
+
   /** 역할을 넣고 생성된 id 를 {@code insert.id} 에 채운다. */
   int insert(RoleInsert insert);
 

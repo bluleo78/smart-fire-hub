@@ -264,19 +264,40 @@ function UserDetailView() {
         // 충돌 안내의 「덮어쓰기」에서 온 경우 창을 닫는다 — 토스트가 모달 뒤에 가려지지 않게.
         setIsRolesConflictOpen(false);
         try {
-          const { data: freshRoles } = await rolesApi.getRoles();
+          // 덮어쓰기에서 왔으면 기준(initialRoleIds)이 이미 낡았다(그래서 충돌 창이 떴다) — 사용자 역할도 다시 읽어 기준을 새로 잡는다.
+          // 그러지 않으면 다음 일반 저장이 낡은 기준으로 충돌 창을 다시 연다(WD-1322 리뷰 후속).
+          // 사용자 다시 읽기가 실패해도 받은 역할 목록은 버리지 않는다 — 그때는 일반 경로처럼 기준에서 지워진 역할만 뺀다.
+          // 멤버 제거(404)만은 아래 catch 로 보내 목록으로 돌아간다.
+          const [rolesResult, userResult] = await Promise.allSettled([
+            rolesApi.getRoles(),
+            overwrite ? usersApi.getUserById(user.id).then(r => r.data) : Promise.resolve(null),
+          ]);
           if (!isMounted()) return;
+          if (rolesResult.status === 'rejected') throw rolesResult.reason;
+          if (userResult.status === 'rejected' && isMemberGoneError(userResult.reason)) throw userResult.reason;
+          const freshRoles = rolesResult.value.data;
+          const freshUser = userResult.status === 'fulfilled' ? userResult.value : null;
           const freshIds = new Set(freshRoles.map(r => r.id));
           const dropGone = (ids: number[]) => ids.filter(id => freshIds.has(id));
           setAllRoles(freshRoles);
           setSelectedRoleIds(dropGone);
-          // 기준(expectedRoleIds)에서도 지운다 — 대상이 갖고 있던 역할이 지워졌으면 서버의 지금 역할에서도 CASCADE 로 빠졌으므로,
-          // 기준에 남겨 두면 다음 저장이 편집 충돌로 다시 막히고 「저장 안 한 변경」 표시도 풀리지 않는다.
-          setInitialRoleIds(dropGone);
+          if (freshUser) {
+            setUser(freshUser);
+            setInitialRoleIds(freshUser.roles.map(r => r.id));
+          } else {
+            // 기준(expectedRoleIds)에서도 지운다 — 대상이 갖고 있던 역할이 지워졌으면 서버의 지금 역할에서도 CASCADE 로 빠졌으므로,
+            // 기준에 남겨 두면 다음 저장이 편집 충돌로 다시 막히고 「저장 안 한 변경」 표시도 풀리지 않는다.
+            // 기준을 서버 값으로 다시 읽지 않는 것은 그사이 다른 관리자의 변경을 충돌 확인(WD-440) 없이 덮지 않기 위해서다.
+            setInitialRoleIds(dropGone);
+            // user.roles(역할 잠금 판정·읽기 전용 목록이 읽는다)에도 지워진 역할이 남지 않게 같은 기준으로 거른다.
+            setUser(prev => (prev ? { ...prev, roles: prev.roles.filter(r => freshIds.has(r.id)) } : prev));
+          }
           // 다시 읽은 뒤에 알린다 — 다시 읽기가 실패했는데 「새로 불러왔습니다」가 먼저 뜨면 두 안내가 서로 어긋난다.
           toast.error('선택한 역할 중 다른 곳에서 삭제된 역할이 있어 역할 목록을 새로 불러왔습니다. 확인한 뒤 다시 저장하세요.');
-        } catch {
+        } catch (reloadError) {
           if (!isMounted()) return;
+          // 사용자를 다시 읽다가 멤버가 제거된 것을 알았으면 그 안내로 목록에 돌아간다.
+          if (leaveIfMemberGone(reloadError)) return;
           // 저장이 왜 막혔는지와 무엇을 할지를 한 안내로 — 목록을 못 읽었으니 새로고침만 남는다.
           toast.error('선택한 역할 중 삭제된 역할이 있어 저장하지 못했습니다. 역할 목록을 불러오지 못했으니 새로고침해 주세요.');
         }

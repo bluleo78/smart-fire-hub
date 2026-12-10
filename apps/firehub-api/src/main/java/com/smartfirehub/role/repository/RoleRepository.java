@@ -32,6 +32,13 @@ public interface RoleRepository {
    */
   Set<Long> findExistingIds(Collection<Long> ids);
 
+  /**
+   * 있는 역할 id 를 돌려주며 그 행들을 호출 트랜잭션 끝까지 잠근다(WD-1322 리뷰 후속). 사용자 역할 저장이 존재 확인과 user_role 저장 사이에 역할이
+   * 지워져 외래키 위반(코드 없는 409)이나 위임자 범위 403 으로 새지 않게, 그동안 역할 삭제를 막는다. PG 는 FOR KEY SHARE(같은 행의 다른 읽기·
+   * 잠금과 부딪히지 않는다), Tibero 는 FOR UPDATE.
+   */
+  Set<Long> lockExistingIds(Collection<Long> ids);
+
   RoleResponse save(String name, String description);
 
   void update(Long id, String name, String description);

@@ -74,6 +74,17 @@ public class MyBatisRoleRepository implements RoleRepository {
   }
 
   @Override
+  public Set<Long> lockExistingIds(Collection<Long> ids) {
+    // Tibero 는 FOR KEY SHARE 가 없어 FOR UPDATE 로 잠근다 — 사용자 역할 저장은 테넌트 잠금으로 이미 직렬화돼 더 막히는 경로는 역할
+    // 수정·삭제뿐이다.
+    Set<Long> result = new HashSet<>();
+    for (List<Long> chunk : InChunks.of(ids)) {
+      result.addAll(mapper.lockExistingIds(chunk));
+    }
+    return result;
+  }
+
+  @Override
   public void lockById(Long id) {
     mapper.lockById(id);
   }
