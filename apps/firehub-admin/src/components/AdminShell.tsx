@@ -12,10 +12,9 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { useAuth } from '@/hooks/useAuth';
+// 본문(main)의 id 는 포커스 잃음 판정(isFocusLost)과 같은 값을 써야 하므로 lib 에서 가져온다(WD-1390 리뷰 후속).
+import { focusMainContent, MAIN_CONTENT_ID } from '@/lib/focus-lost';
 import { cn } from '@/lib/utils';
-
-/** 본문(main)의 id — 건너뛰기 링크의 href 와 포커스 대상이 같은 값을 쓴다. */
-const MAIN_CONTENT_ID = 'main-content';
 
 /**
  * 운영자 콘솔 셸 — 사이드바가 아니라 상단 바다(D-5).
@@ -36,7 +35,9 @@ export function AdminShell() {
    * 라우터 위치와 엉키고 포커스가 확실히 옮겨진다는 보장도 없다. href 는 의미·JS 실패 대비로 둔다.
    *
    * main 의 tabindex=-1 은 처음부터 두지 않고 건너뛰기 때만 붙인다 — 처음부터 두면 본문 빈 곳을
-   * 마우스로 누를 때마다 main 이 포커스를 가져간다. -1 은 Tab 순서에 들지 않아 남아도 무해하다.
+   * 마우스로 누를 때마다 main 이 포커스를 가져간다. -1 은 Tab 순서에는 들지 않지만, 남아 있는 동안 대화상자가 닫히며
+   * 포커스를 main 으로 돌려줄 수 있다 — 그래서 main 자체에 있는 포커스는 lib/focus-lost 의 isFocusLost 가 「잃음」으로 보고
+   * 대화상자 복귀(use-dialog-focus-restore)·목록 재시도 초점(useListRetryFocus)이 보정한다(WD-1390 리뷰 후속, 웹 WD-980).
    * 수정키·가운데 클릭(새 탭 등 브라우저 기본 동작)은 가로채지 않는다. 키보드 Enter 는 button 0 이다.
    *
    * 웹 앱 셸(firehub-web `AppLayout.tsx` 의 handleSkipToContent·releaseMainFocusTarget, WD-530·968·1039)과 같은 방식이다 —
@@ -47,8 +48,7 @@ export function AdminShell() {
     const main = mainRef.current;
     if (!main) return;
     e.preventDefault();
-    if (!main.hasAttribute('tabindex')) main.setAttribute('tabindex', '-1');
-    main.focus();
+    focusMainContent(main);
   };
 
   /**
