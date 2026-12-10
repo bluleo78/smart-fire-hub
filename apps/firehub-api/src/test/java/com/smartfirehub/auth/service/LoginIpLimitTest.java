@@ -1,12 +1,22 @@
 package com.smartfirehub.auth.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
+import com.smartfirehub.global.platformdb.PlatformTenantSession;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.PostgresTestContainer;
 import com.smartfirehub.support.TenantRlsTestSupport;
+import com.smartfirehub.tenant.repository.MembershipRepository;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -31,6 +41,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -60,6 +71,12 @@ class LoginIpLimitTest extends IntegrationTestBase {
   @Autowired private PasswordEncoder passwordEncoder;
   @Autowired private TransactionTemplate tx;
 
+  /** IP 제한 거부 감사의 멤버십 조회 호출을 보려고 감싼다(WD-1319 리뷰 — 계정 유무와 같은 일을 하는지). */
+  @MockitoSpyBean private MembershipRepository membershipRepository;
+
+  /** 테넌트 GUC 문장 수를 세려고 감싼다 — 계정 유무와 DB 왕복 수가 같아야 한다. */
+  @MockitoSpyBean private PlatformTenantSession tenantSession;
+
   /** 같은 IP 키 게이트(WD-630) — 잠금 대기 재현에서 나머지 요청이 줄에 선 것을 폴링으로 확인한다. */
   @Autowired private LoginIpGate loginIpGate;
 
@@ -67,6 +84,9 @@ class LoginIpLimitTest extends IntegrationTestBase {
   private final List<Long> userIds = new ArrayList<>();
 
   private final List<String> ipKeys = new ArrayList<>();
+
+  /** 이 테스트가 만든 테넌트 id — 사용자 정리 뒤에 지운다(WD-1319 리뷰: 테넌트별 표본 창 검증용). */
+  private final List<Long> tenantIds = new ArrayList<>();
 
   private String prefix;
 
@@ -84,7 +104,15 @@ class LoginIpLimitTest extends IntegrationTestBase {
         tx,
         DEFAULT_TEST_TENANT_ID,
         () -> dsl.execute("delete from audit_log where username like ? || '%'", prefix));
+    // 테넌트 태그가 붙은 감사 행은 그 테넌트 컨텍스트에서만 지워진다(RLS) — 사용자 삭제 전에 비운다.
+    for (Long tenantId : tenantIds) {
+      TenantRlsTestSupport.runInTenantTransaction(
+          tx,
+          tenantId,
+          () -> dsl.execute("delete from audit_log where username like ? || '%'", prefix));
+    }
     for (Long id : userIds) {
+      TenantRlsTestSupport.deleteMembership(dsl, id);
       dsl.execute("delete from refresh_token where user_id = ?", id);
       dsl.execute("delete from platform_user_role where user_id = ?", id);
       TenantRlsTestSupport.deleteUser(dsl, id);
@@ -93,6 +121,7 @@ class LoginIpLimitTest extends IntegrationTestBase {
     for (String key : ipKeys) {
       dsl.execute("delete from login_ip_failures where ip_key = ?", key);
     }
+    TenantRlsTestSupport.deleteTenants(dsl, tenantIds.toArray(new Long[0]));
     TenantContext.clear();
   }
 
@@ -135,6 +164,239 @@ class LoginIpLimitTest extends IntegrationTestBase {
                             victim,
                             attacker));
     assertThat(rows).isEqualTo(1);
+  }
+
+  /** 막힌 IP 에서 특정 아이디의 IP_LIMITED 감사 행 수를 센다. */
+  private int ipLimitedRows(String username, String ip) {
+    return TenantRlsTestSupport.runInTenantTransaction(
+        tx,
+        null,
+        (Supplier<Integer>)
+            () ->
+                (Integer)
+                    dsl.fetchValue(
+                        "select count(*)::int from audit_log where username = ?"
+                            + " and action_type = 'LOGIN' and result = 'FAILURE'"
+                            + " and metadata ->> 'reason' = 'IP_LIMITED' and ip_address = ?",
+                        username,
+                        ip));
+  }
+
+  /** 막힌 IP 에서 아이디의 IP_LIMITED 행 metadata 한 필드를 읽는다. */
+  private String ipLimitedMeta(String username, String ip, String expr) {
+    return TenantRlsTestSupport.runInTenantTransaction(
+        tx,
+        null,
+        (Supplier<String>)
+            () ->
+                (String)
+                    dsl.fetchValue(
+                        "select "
+                            + expr
+                            + " from audit_log where username = ?"
+                            + " and metadata ->> 'reason' = 'IP_LIMITED' and ip_address = ?",
+                        username,
+                        ip));
+  }
+
+  @Test
+  @DisplayName("막힌 IP 에서 서로 다른 아이디는 각각 한 행 — 표본·건수가 실린다")
+  void tenantLogin_ipLimited_distinctUsernames_oneRowEach_withSample() throws Exception {
+    String attacker = newIpv4();
+    for (int i = 0; i < LoginIpThrottleService.MAX_DISTINCT_ACCOUNTS; i++) {
+      status(TENANT_LOGIN, prefix + "-ghost" + i, "wrong", attacker);
+    }
+    String a = prefix + "-spray-a";
+    String b = prefix + "-spray-b";
+    assertThat(status(TENANT_LOGIN, a, "wrong", attacker)).isEqualTo(429);
+    assertThat(status(TENANT_LOGIN, a, "wrong", attacker)).isEqualTo(429);
+    assertThat(status(TENANT_LOGIN, b, "wrong", attacker)).isEqualTo(429);
+
+    assertThat(ipLimitedRows(a, attacker)).isEqualTo(1);
+    assertThat(ipLimitedRows(b, attacker)).isEqualTo(1);
+    assertThat(ipLimitedMeta(b, attacker, "metadata ->> 'mergedAttempts'")).isEqualTo("3");
+    assertThat(ipLimitedMeta(b, attacker, "(metadata -> 'attemptedUsernames')::text"))
+        .isEqualTo("[\"" + a + "\", \"" + b + "\"]");
+  }
+
+  @Test
+  @DisplayName("테넌트가 붙는 IP_LIMITED 행에는 attemptedUsernames 가 없다 — 다른 테넌트·없는 아이디가 테넌트 감사 화면에 새지 않는다")
+  void tenantLogin_ipLimited_tenantRowHasNoUsernameSample() throws Exception {
+    long tenantA = newTenant("iplim-a");
+    long tenantB = newTenant("iplim-b");
+    String userA = createUser(false);
+    TenantRlsTestSupport.insertActiveMembership(dsl, userIds.get(userIds.size() - 1), tenantA);
+    String userB = createUser(false);
+    TenantRlsTestSupport.insertActiveMembership(dsl, userIds.get(userIds.size() - 1), tenantB);
+    String ghost = prefix + "-ghost-x";
+
+    String attacker = newIpv4();
+    for (int i = 0; i < LoginIpThrottleService.MAX_DISTINCT_ACCOUNTS; i++) {
+      status(TENANT_LOGIN, prefix + "-ghost" + i, "wrong", attacker);
+    }
+    assertThat(status(TENANT_LOGIN, userA, "wrong", attacker)).isEqualTo(429);
+    assertThat(status(TENANT_LOGIN, ghost, "wrong", attacker)).isEqualTo(429);
+    assertThat(status(TENANT_LOGIN, userB, "wrong", attacker)).isEqualTo(429);
+
+    // 각 사용자의 행은 자기 테넌트로 남고, IP 전체 집계(표본 목록·건수)는 싣지 않는다 — 다른 테넌트 시도가 섞이기 때문이다.
+    assertThat(tenantRowMeta(tenantA, userA, attacker, "metadata ->> 'reason'"))
+        .isEqualTo("IP_LIMITED");
+    assertThat(
+            tenantRowMeta(
+                tenantA, userA, attacker, "jsonb_exists(metadata, 'mergedAttempts')::text"))
+        .isEqualTo("false");
+    assertThat(
+            tenantRowMeta(
+                tenantA, userA, attacker, "jsonb_exists(metadata, 'attemptedUsernames')::text"))
+        .isEqualTo("false");
+    assertThat(tenantRowMeta(tenantB, userB, attacker, "metadata ->> 'reason'"))
+        .isEqualTo("IP_LIMITED");
+    assertThat(
+            tenantRowMeta(
+                tenantB, userB, attacker, "jsonb_exists(metadata, 'mergedAttempts')::text"))
+        .isEqualTo("false");
+    assertThat(
+            tenantRowMeta(
+                tenantB, userB, attacker, "jsonb_exists(metadata, 'attemptedUsernames')::text"))
+        .isEqualTo("false");
+    // 없는 아이디 행은 테넌트가 없어(NULL) 운영자 콘솔 쪽에만 남고, 그 행은 IP 전체 표본을 싣는다.
+    assertThat(ipLimitedRows(ghost, attacker)).isEqualTo(1);
+    assertThat(ipLimitedMeta(ghost, attacker, "(metadata -> 'attemptedUsernames')::text"))
+        .isEqualTo("[\"" + userA + "\", \"" + ghost + "\"]");
+  }
+
+  @Test
+  @DisplayName("막힌 IP 의 새 아이디는 계정이 있든 없든 같은 멤버십 조회를 한다 — 응답 시간으로 계정 존재를 가르지 못한다")
+  void tenantLogin_ipLimited_sameLookupsForExistingAndGhost() throws Exception {
+    String user = createUser(false);
+    String ghost = prefix + "-ghost-y";
+    String attacker = newIpv4();
+    for (int i = 0; i < LoginIpThrottleService.MAX_DISTINCT_ACCOUNTS; i++) {
+      status(TENANT_LOGIN, prefix + "-ghost" + i, "wrong", attacker);
+    }
+
+    clearInvocations(membershipRepository);
+    assertThat(status(TENANT_LOGIN, user, "wrong", attacker)).isEqualTo(429);
+    verify(membershipRepository, times(1)).findActiveByUser(anyLong());
+
+    clearInvocations(membershipRepository);
+    assertThat(status(TENANT_LOGIN, ghost, "wrong", attacker)).isEqualTo(429);
+    verify(membershipRepository, times(1)).findActiveByUser(anyLong());
+  }
+
+  @Test
+  @DisplayName("거부 감사 조회가 예외를 던져도 429 는 그대로이고, 표본에서 빠져 다음 거부가 다시 남긴다")
+  void tenantLogin_ipLimited_lookupThrows_still429_andForgets() throws Exception {
+    String user = createUser(false);
+    String attacker = newIpv4();
+    for (int i = 0; i < LoginIpThrottleService.MAX_DISTINCT_ACCOUNTS; i++) {
+      status(TENANT_LOGIN, prefix + "-ghost" + i, "wrong", attacker);
+    }
+
+    doThrow(new IllegalStateException("조회 실패 재현"))
+        .when(membershipRepository)
+        .findActiveByUser(anyLong());
+    try {
+      assertThat(status(TENANT_LOGIN, user, "wrong", attacker)).isEqualTo(429);
+    } finally {
+      reset(membershipRepository);
+    }
+    assertThat(ipLimitedRows(user, attacker)).isEqualTo(0);
+
+    // forget 이 불렸다면 같은 아이디가 표본에서 빠져 있어 이번에는 행이 남는다.
+    assertThat(status(TENANT_LOGIN, user, "wrong", attacker)).isEqualTo(429);
+    assertThat(ipLimitedRows(user, attacker)).isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("거부 감사 조회에서 실제 PG 문이 실패해도 저장점만 되돌아가 429 가 나가고, 다음 거부는 다시 남긴다")
+  void tenantLogin_ipLimited_realSqlFailure_still429() throws Exception {
+    String user = createUser(false);
+    String attacker = newIpv4();
+    for (int i = 0; i < LoginIpThrottleService.MAX_DISTINCT_ACCOUNTS; i++) {
+      status(TENANT_LOGIN, prefix + "-ghost" + i, "wrong", attacker);
+    }
+
+    // 트랜잭션을 abort 시키는 진짜 PG 오류(0 나누기)를 같은 커넥션에서 일으킨다.
+    doAnswer(
+            inv -> {
+              dsl.execute("select 1/0");
+              return null;
+            })
+        .when(membershipRepository)
+        .findActiveByUser(anyLong());
+    try {
+      assertThat(status(TENANT_LOGIN, user, "wrong", attacker)).isEqualTo(429);
+    } finally {
+      reset(membershipRepository);
+    }
+    assertThat(ipLimitedRows(user, attacker)).isEqualTo(0);
+    assertThat(status(TENANT_LOGIN, user, "wrong", attacker)).isEqualTo(429);
+    assertThat(ipLimitedRows(user, attacker)).isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("테넌트 GUC 문장은 테넌트 1개 계정이든 없는 아이디든 정확히 한 번 나간다")
+  void tenantLogin_ipLimited_sameTenantGucStatementCount() throws Exception {
+    long tenant = newTenant("iplim-g");
+    String user = createUser(false);
+    TenantRlsTestSupport.insertActiveMembership(dsl, userIds.get(userIds.size() - 1), tenant);
+    String ghost = prefix + "-ghost-z";
+    String attacker = newIpv4();
+    for (int i = 0; i < LoginIpThrottleService.MAX_DISTINCT_ACCOUNTS; i++) {
+      status(TENANT_LOGIN, prefix + "-ghost" + i, "wrong", attacker);
+    }
+
+    clearInvocations(tenantSession);
+    assertThat(status(TENANT_LOGIN, user, "wrong", attacker)).isEqualTo(429);
+    verify(tenantSession, times(1)).applyToCurrentTransaction(anyLong());
+    verify(tenantSession, never()).clearCurrentTransaction();
+
+    clearInvocations(tenantSession);
+    assertThat(status(TENANT_LOGIN, ghost, "wrong", attacker)).isEqualTo(429);
+    verify(tenantSession, never()).applyToCurrentTransaction(anyLong());
+    verify(tenantSession, times(1)).clearCurrentTransaction();
+  }
+
+  /** 그 테넌트 컨텍스트에서 아이디의 IP_LIMITED 행 metadata 한 필드를 읽는다(행이 없으면 null). */
+  private String tenantRowMeta(long tenantId, String username, String ip, String expr) {
+    return TenantRlsTestSupport.runInTenantTransaction(
+        tx,
+        tenantId,
+        (Supplier<String>)
+            () ->
+                (String)
+                    dsl.fetchValue(
+                        "select "
+                            + expr
+                            + " from audit_log where username = ? and tenant_id = ?"
+                            + " and metadata ->> 'reason' = 'IP_LIMITED' and ip_address = ?",
+                        username,
+                        tenantId,
+                        ip));
+  }
+
+  /** 테스트 테넌트를 만들고 정리 목록에 넣는다. */
+  private long newTenant(String slugPrefix) {
+    long id = TenantRlsTestSupport.createActiveTenant(dsl, slugPrefix);
+    tenantIds.add(id);
+    return id;
+  }
+
+  @Test
+  @DisplayName("창의 표본 상한(20)을 넘은 새 아이디는 IP_LIMITED 행을 남기지 않는다")
+  void tenantLogin_ipLimited_beyondSampleMax_noRow() throws Exception {
+    String attacker = newIpv4();
+    for (int i = 0; i < LoginIpThrottleService.MAX_DISTINCT_ACCOUNTS; i++) {
+      status(TENANT_LOGIN, prefix + "-ghost" + i, "wrong", attacker);
+    }
+    for (int i = 0; i < IpRejectionSampler.USERNAME_SAMPLE_MAX; i++) {
+      assertThat(status(TENANT_LOGIN, prefix + "-s" + i, "wrong", attacker)).isEqualTo(429);
+    }
+    String late = prefix + "-late";
+    assertThat(status(TENANT_LOGIN, late, "wrong", attacker)).isEqualTo(429);
+
+    assertThat(ipLimitedRows(late, attacker)).isEqualTo(0);
   }
 
   @Test
