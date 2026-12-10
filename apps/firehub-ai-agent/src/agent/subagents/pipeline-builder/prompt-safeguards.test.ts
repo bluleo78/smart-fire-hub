@@ -447,3 +447,29 @@ describe('pipeline-builder Tibero 사본 (WD-79)', () => {
     resetSubagentCache();
   });
 });
+
+// WD-1332: 「스키마가 없습니다」 400 을 따라 스키마만 붙이면 403(존재 은닉)으로 막힌다. 두 방언 규칙 모두 get_data_schema 로 먼저
+// 확인하고, 없으면 재시도하지 않고 보고하되 "데이터셋이 아니다"라고 단정하지 않아야 한다(응답은 요청 ID·열람 권한으로 걸러진다).
+describe('pipeline-builder 미한정 테이블 오류 — 등록 데이터셋 확인 규칙 (WD-1332)', () => {
+  const readTiberoRules = () =>
+    fs.readFileSync(path.join(__dirname, 'tibero', 'rules.md'), 'utf-8');
+
+  const cases: Array<[string, () => string]> = [
+    ['rules.md', () => readPrompt('rules.md')],
+    ['tibero/rules.md', readTiberoRules],
+  ];
+
+  it.each(cases)('%s 는 get_data_schema 로 확인하고 없으면 재시도 없이 보고하라고 한다', (_n, read) => {
+    const t = read();
+    expect(t).toContain('등록된 데이터셋 테이블만');
+    expect(t).toContain('`get_data_schema`(datasetIds 필수');
+    expect(t).toContain('응답에서 찾지 못했으면 스키마를 붙여 재시도하지 않는다');
+    expect(t).toContain('사용자에게 보고한다');
+  });
+
+  it.each(cases)('%s 는 get_data_schema 에 없다고 데이터셋이 아니라고 단정하지 않는다', (_n, read) => {
+    const t = read();
+    expect(t).toContain('응답에 없다고 데이터셋이 아니라고 단정하지 않는다');
+    expect(t).not.toContain('등록된 데이터셋 테이블이 아니라 파이프라인 SQL 에서 참조할 수 없습니다');
+  });
+});

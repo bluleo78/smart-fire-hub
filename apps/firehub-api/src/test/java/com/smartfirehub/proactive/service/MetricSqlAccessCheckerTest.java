@@ -39,7 +39,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 class MetricSqlAccessCheckerTest {
 
   private static final String UNQUALIFIED_MESSAGE =
-      "테이블 참조에 스키마가 없습니다: 'orders'. Tibero 저장소에서는 genia_t5.orders 처럼 스키마와 함께 써 주세요.";
+      "테이블 참조에 스키마가 없습니다: 'orders'. 쿼리는 genia_t5 스키마에 등록된 데이터셋 테이블만 참조할 수 있습니다 — 데이터셋 테이블이면 genia_t5.orders 처럼 스키마와 함께 써 주세요.";
 
   @Mock private DatasetAccessGuard guard;
   @Mock private ClearanceResolver clearanceResolver;

@@ -671,7 +671,9 @@ class SqlAccessGuardTest extends IntegrationTestBase {
       String expected =
           "테이블 참조에 스키마가 없습니다: '"
               + name
-              + "'. Tibero 저장소에서는 "
+              + "'. 쿼리는 "
+              + lower
+              + " 스키마에 등록된 데이터셋 테이블만 참조할 수 있습니다 — 데이터셋 테이블이면 "
               + lower
               + "."
               + name

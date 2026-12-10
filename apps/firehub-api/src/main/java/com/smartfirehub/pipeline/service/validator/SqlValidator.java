@@ -1384,10 +1384,14 @@ public class SqlValidator {
    * @param name 사용자가 쓴 그대로의 이름(따옴표만 뗀 값)
    */
   public static String tiberoUnqualifiedTableMessage(String tiberoSchema, String name) {
+    // 참조 조건(등록된 데이터셋 테이블만)을 먼저 알려, 스키마만 붙여 재시도하다 403 으로 막히는 사다리를 끊는다(PG 문구와 같은 구조).
+    String schemaLower = tiberoSchema.toLowerCase(java.util.Locale.ROOT);
     return "테이블 참조에 스키마가 없습니다: '"
         + name
-        + "'. Tibero 저장소에서는 "
-        + tiberoSchema.toLowerCase(java.util.Locale.ROOT)
+        + "'. 쿼리는 "
+        + schemaLower
+        + " 스키마에 등록된 데이터셋 테이블만 참조할 수 있습니다 — 데이터셋 테이블이면 "
+        + schemaLower
         + "."
         + name
         + " 처럼 스키마와 함께 써 주세요.";
