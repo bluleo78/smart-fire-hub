@@ -22,10 +22,13 @@ export function createActivityItem(overrides?: Partial<ActivityItem>): ActivityI
   };
 }
 
-/** 활동 피드 응답 생성 — totalCount 는 items 길이로 맞춘다 */
+/**
+ * 활동 피드 응답 생성 — totalCount 는 items 길이로 맞춘다.
+ * listVersion 은 고정 상수 'v1' (WD-1391) — 호출마다 다른 값을 주면 모든 홈 spec 이 다시 불러오기를 일으킨다.
+ */
 export function createActivityFeedResponse(
   items: ActivityItem[] = [createActivityItem()],
   overrides?: Partial<ActivityFeedResponse>,
 ): ActivityFeedResponse {
-  return { items, totalCount: items.length, hasMore: false, ...overrides };
+  return { items, totalCount: items.length, hasMore: false, listVersion: 'v1', ...overrides };
 }

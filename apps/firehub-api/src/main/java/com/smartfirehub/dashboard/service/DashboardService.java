@@ -15,6 +15,7 @@ import com.smartfirehub.dashboard.repository.DashboardStatsRepository.ExecutionR
 import com.smartfirehub.dashboard.repository.DashboardStatsRepository.FailedImportRow;
 import com.smartfirehub.dashboard.repository.DashboardStatsRepository.FailedPipelineRow;
 import com.smartfirehub.dataset.storage.DataStoreResolver;
+import com.smartfirehub.embedding.SourceHash;
 import com.smartfirehub.global.config.TransactionTemplateConfig;
 import com.smartfirehub.pipeline.service.PipelineDataSchema;
 import com.smartfirehub.pipeline.service.StoreTransactions;
@@ -623,10 +624,29 @@ public class DashboardService {
     List<ActivityItem> pageItems =
         fromIndex >= totalCount ? List.of() : filtered.subList(fromIndex, toIndex);
 
-    return new ActivityFeedResponse(pageItems, totalCount, toIndex < totalCount);
+    return new ActivityFeedResponse(
+        pageItems, totalCount, toIndex < totalCount, computeListVersion(filtered));
   }
 
   // ---- Helpers ----
+
+  /**
+   * 자르기 전 전체 목록의 지문을 만든다(WD-1391). 항목마다 「eventType|id|isResolved\n」 을 순서대로 이어 SHA-256 한 뒤 앞 16자(소문자
+   * hex)를 쓴다. 구성·순서·해소 여부 중 하나라도 바뀌면 값이 달라져, 총건수가 같아도 목록 변화를 화면이 알아챈다. 빈 목록은 빈 입력의 해시로 고정된다.
+   */
+  static String computeListVersion(List<ActivityItem> items) {
+    StringBuilder sb = new StringBuilder();
+    for (ActivityItem item : items) {
+      sb.append(item.eventType())
+          .append('|')
+          .append(item.id())
+          .append('|')
+          .append(item.isResolved())
+          .append('\n');
+    }
+    // UTF-8 SHA-256 소문자 hex 계산은 공용 SourceHash 한 곳에서 한다 — 같은 상용구를 다시 쓰지 않는다
+    return SourceHash.of(sb.toString()).substring(0, 16);
+  }
 
   private String formatTimeAgo(LocalDateTime time, LocalDateTime now) {
     long minutes = java.time.Duration.between(time, now).toMinutes();

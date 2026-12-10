@@ -80,14 +80,24 @@ export function flattenActivityPages(pages: ActivityFeedResponse[]): ActivityIte
 }
 
 /**
- * 불러온 페이지들 사이에 목록이 바뀌었는지(드리프트) 본다 (WD-1312).
+ * 불러온 페이지들 사이에 목록이 바뀌었는지(드리프트) 본다 (WD-1312/WD-1391).
  * - 페이지마다 totalCount 가 다르다 — 그사이 항목이 늘거나 줄었다.
+ * - 양쪽 다 listVersion 이 있는데 서로 다르다 — 총 건수가 같고 경계 겹침도 없는 변화(앞쪽 추가 + 받은 쪽 안 삭제)도
+ *   잡는다(WD-1391). 하나라도 listVersion 이 없거나 null 이면(api 가 아직 안 올라간 혼합 배포) 이 판정은 건너뛴다.
  * - 총 건수는 같아도 같은 항목(activityItemKey)이 두 페이지에 걸쳐 나온다 — 앞쪽에 추가·뒤쪽에 삭제가 함께 일어나
  *   오프셋이 밀린 경우로, 겹친 만큼 다른 항목이 빠져 있으므로 다시 불러와야 한다(WD-1312 리뷰 후속).
- * 페이지가 1개뿐이면 비교할 대상이 없어 false.
+ * 페이지가 없거나 1개뿐이면 비교할 대상이 없어 false.
  */
 export function hasActivityFeedDrift(pages: ActivityFeedResponse[]): boolean {
-  if (pages.some((p) => p.totalCount !== pages[0].totalCount)) return true;
+  if (pages.length === 0) return false;
+  const first = pages[0];
+  const firstVersion = first.listVersion;
+  const changed = pages.some(
+    (p) =>
+      p.totalCount !== first.totalCount ||
+      (firstVersion != null && p.listVersion != null && p.listVersion !== firstVersion),
+  );
+  if (changed) return true;
   const keys = pages.flatMap((p) => p.items.map(activityItemKey));
   return new Set(keys).size !== keys.length;
 }
