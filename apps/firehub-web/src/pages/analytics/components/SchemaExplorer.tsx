@@ -4,7 +4,6 @@ import {
   memo,
   useCallback,
   useDeferredValue,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -74,13 +73,15 @@ interface SchemaTableRowProps {
 /**
  * E2E 전용 줄 커밋 카운터(WD-1395) — 줄이 커밋될 때마다 window.__schemaRowRenders[이름] 을 1 올린다.
  * 왜 effect: MutationObserver 는 DOM 이 안 바뀐 재렌더를 못 세고, Profiler 는 줄 단위 이름을 못 준다.
+ * 왜 layout effect: DOM 반영과 같은 동기 커밋 안에서 세야, 테스트가 바뀐 DOM 을 본 순간 카운트도 이미 올라 있다
+ * (passive effect 는 미뤄진 렌더에서 DOM 반영 뒤 늦게 돌아 그 사이에 읽으면 「다시 그리지 않음」이 증명 없이 통과한다 — WD-1395 리뷰 후속).
  * 렌더 본문에서 window 를 고치지 않는다(렌더 중 부수효과 금지).
  * __E2E__ 는 빌드 때 정해지는 상수라 운영 빌드에서는 빈 함수가 되어 줄마다 effect 를 걸지 않는다.
  */
 const useE2ERowRenderCount = __E2E__
   ? (tableName: string) => {
       // deps 없는 effect — 커밋마다 정확히 한 번 돈다
-      useEffect(() => {
+      useLayoutEffect(() => {
         const w = window as unknown as { __schemaRowRenders?: Record<string, number> };
         const counts = (w.__schemaRowRenders ??= {});
         counts[tableName] = (counts[tableName] ?? 0) + 1;
