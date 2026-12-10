@@ -1,4 +1,5 @@
 import { Zap } from 'lucide-react';
+import { memo, useCallback } from 'react';
 import { toast } from 'sonner';
 
 import type { ProactiveJobAdminSummary } from '@/api/proactive';
@@ -22,6 +23,7 @@ import {
 } from '@/hooks/queries/useProactiveMessages';
 import { useMinuteNow } from '@/hooks/useNowMs';
 import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
+import { useProgressiveReveal } from '@/hooks/useProgressiveReveal';
 import { handleApiError } from '@/lib/api-error';
 import { parseUtcDate } from '@/lib/formatters';
 import { formatNextRunShortWithZone } from '@/lib/next-run';
@@ -36,6 +38,100 @@ const LAST_STATUS_LABELS: Record<NonNullable<ProactiveJobAdminSummary['lastExecu
 };
 
 /**
+ * 표 한 행 (WD-1401).
+ * 120행을 25행씩 나눠 공개하는 동안 부모가 다시 그려져도(공개 단계마다, 1분 시계 등) 이미 그린 행은 props 가 같으면 건너뛰도록
+ * memo 로 묶는다. 삭제 확인 대화의 열림 상태가 이 컴포넌트 안에 있어 memo 로 빼도 유지된다.
+ */
+export const WorkspaceJobRow = memo(function WorkspaceJobRow({
+  job,
+  now,
+  disablePending,
+  deletePending,
+  onDisable,
+  onDelete,
+}: {
+  job: ProactiveJobAdminSummary;
+  /** 1분마다 바뀌는 지금 시각 — useMinuteNow 가 같은 분 안에서 같은 참조를 주는 Date 라 memo 가 유지된다 */
+  now: Date;
+  disablePending: boolean;
+  deletePending: boolean;
+  onDisable: (job: ProactiveJobAdminSummary) => void;
+  onDelete: (job: ProactiveJobAdminSummary) => void;
+}) {
+  return (
+    <TableRow data-testid={`workspace-job-${job.id}`}>
+      {/* 긴 작업명이 칸을 늘려 활성·끄기 칸을 화면 밖으로 밀지 않도록 셀 폭을 따라 말줄임한다 —
+          전체 이름은 title 툴팁으로 본다 (WD-558, 내 작업 목록과 같은 패턴) */}
+      <TableCell className="font-medium max-w-0 min-w-[180px]">
+        <div className="truncate" title={job.name}>
+          {job.name}
+        </div>
+      </TableCell>
+      <TableCell className="text-sm">{job.ownerName ?? '-'}</TableCell>
+      <TableCell>
+        {job.ownerEligible ? (
+          <span className="text-sm text-muted-foreground">정상</span>
+        ) : (
+          <OwnerIneligibleBadge
+            reason={job.ownerIneligibleReason}
+            variant="badge"
+            testId={`workspace-job-${job.id}-ineligible`}
+          />
+        )}
+      </TableCell>
+      <TableCell className="text-sm text-muted-foreground">
+        {job.lastExecutionStatus ? LAST_STATUS_LABELS[job.lastExecutionStatus] : '-'}
+      </TableCell>
+      <TableCell className="text-sm text-muted-foreground">
+        {/* nextExecuteAt 은 타임존 표기 없는 UTC 벽시계다 — 내 작업 목록과 같은 해석을 쓴다 (#348).
+            WD-1092: 시각 뒤에 작업 시간대 이름표(KST 등)를 붙여 다른 시간대 작업과 헷갈리지 않게 하고,
+            Intl 이 거부하는 시간대 값이 와도 표 전체가 깨지지 않도록 공용 포매터(브라우저 시간대로 대체)를 쓴다 */}
+        {job.enabled && job.nextExecuteAt
+          ? formatNextRunShortWithZone(parseUtcDate(job.nextExecuteAt), job.timezone ?? 'Asia/Seoul', now)
+          : '-'}
+      </TableCell>
+      <TableCell>
+        <Badge variant={job.enabled ? 'default' : 'secondary'}>
+          {job.enabled ? '활성' : '비활성'}
+        </Badge>
+      </TableCell>
+      <TableCell>
+        <div className="flex items-center justify-end gap-1">
+          {job.enabled && (
+            <Button
+              size="sm"
+              variant="outline"
+              aria-label={`${job.name} 끄기`}
+              onClick={() => onDisable(job)}
+              disabled={disablePending}
+            >
+              끄기
+            </Button>
+          )}
+          <DeleteConfirmDialog
+            entityName="스마트 작업"
+            itemName={job.name}
+            extraDetail={job.ownerName ? `작성자: ${job.ownerName}` : undefined}
+            onConfirm={() => onDelete(job)}
+            trigger={
+              <Button
+                size="sm"
+                variant="ghost"
+                className="text-destructive"
+                aria-label={`${job.name} 삭제`}
+                disabled={deletePending}
+              >
+                삭제
+              </Button>
+            }
+          />
+        </div>
+      </TableCell>
+    </TableRow>
+  );
+});
+
+/**
  * WorkspaceJobsTable — 워크스페이스 전체 스마트 작업 (WD-192, proactive:admin 전용).
  *
  * 작성자가 정지·제거되거나 쓰기 권한을 잃은 작업은 「활성」인 채 실행 때마다 건너뛰는데, 그 작성자는 로그인도 못 할 수 있어 아무도
@@ -47,26 +143,40 @@ const LAST_STATUS_LABELS: Record<NonNullable<ProactiveJobAdminSummary['lastExecu
 export function WorkspaceJobsTable() {
   const { data: jobsData, isLoading, isError, isPaused } = useWorkspaceProactiveJobs();
   const jobs = jobsData ?? [];
+  // 120행을 한 번에 그리면 긴 작업이 생겨 25행씩 나눠 공개한다 (WD-1401, 내 작업 목록 WD-1298 과 같은 훅)
+  const { visibleCount } = useProgressiveReveal(jobs.length);
   // 행이 있으면 1분마다 「지남」을 다시 판정한다(WD-1167) — 훅이라 early return 보다 앞에서 부른다
+  // 숨긴 동안에도 분 타이머·점진 공개는 그대로 둔다(WD-1401) — 타이머는 1분에 한 번이라 비용이 작고, 끄면 다시 보일 때
+  // 즉시 갱신된 새 Date 로 memo 행 전부가 다시 그려져 탭 복귀가 느려진다. 점진 공개는 몇 묶음 뒤 스스로 멈추는 일회성이다.
+  // 이 목록은 폴링이 없어 숨긴 동안 끌 것이 없다.
   const now = useMinuteNow(jobs.length > 0);
   // 데이터 없이 paused(오프라인·재시도 멈춤)면 「스마트 작업이 없습니다」 대신 연결 대기로 그린다(WD-971)
   const { waiting, offline } = useOfflinePaused({ data: jobsData, isPaused });
   const disableMutation = useAdminDisableProactiveJob();
   const deleteMutation = useAdminDeleteProactiveJob();
 
-  const handleDisable = (job: ProactiveJobAdminSummary) => {
-    disableMutation.mutate(job.id, {
-      onSuccess: () => toast.success(`"${job.name}" 작업을 껐습니다.`),
-      onError: (err) => handleApiError(err, '작업을 끄지 못했습니다.'),
-    });
-  };
+  // 행(memo)에 넘기는 콜백은 참조를 고정한다 — mutate 는 TanStack Query 가 안정된 참조로 준다 (WD-1401)
+  const disableMutate = disableMutation.mutate;
+  const deleteMutate = deleteMutation.mutate;
+  const handleDisable = useCallback(
+    (job: ProactiveJobAdminSummary) => {
+      disableMutate(job.id, {
+        onSuccess: () => toast.success(`"${job.name}" 작업을 껐습니다.`),
+        onError: (err) => handleApiError(err, '작업을 끄지 못했습니다.'),
+      });
+    },
+    [disableMutate],
+  );
 
-  const handleDelete = (job: ProactiveJobAdminSummary) => {
-    deleteMutation.mutate(job.id, {
-      onSuccess: () => toast.success(`"${job.name}" 작업을 삭제했습니다.`),
-      onError: (err) => handleApiError(err, '작업 삭제에 실패했습니다.'),
-    });
-  };
+  const handleDelete = useCallback(
+    (job: ProactiveJobAdminSummary) => {
+      deleteMutate(job.id, {
+        onSuccess: () => toast.success(`"${job.name}" 작업을 삭제했습니다.`),
+        onError: (err) => handleApiError(err, '작업 삭제에 실패했습니다.'),
+      });
+    },
+    [deleteMutate],
+  );
 
   if (isError) {
     return (
@@ -109,76 +219,16 @@ export function WorkspaceJobsTable() {
             ) : offline ? (
               <TableEmptyRow colSpan={7} message={offlineListMessage('워크스페이스 스마트 작업')} />
             ) : jobs.length > 0 ? (
-              jobs.map((job) => (
-                <TableRow key={job.id} data-testid={`workspace-job-${job.id}`}>
-                  {/* 긴 작업명이 칸을 늘려 활성·끄기 칸을 화면 밖으로 밀지 않도록 셀 폭을 따라 말줄임한다 —
-                      전체 이름은 title 툴팁으로 본다 (WD-558, 내 작업 목록과 같은 패턴) */}
-                  <TableCell className="font-medium max-w-0 min-w-[180px]">
-                    <div className="truncate" title={job.name}>
-                      {job.name}
-                    </div>
-                  </TableCell>
-                  <TableCell className="text-sm">{job.ownerName ?? '-'}</TableCell>
-                  <TableCell>
-                    {job.ownerEligible ? (
-                      <span className="text-sm text-muted-foreground">정상</span>
-                    ) : (
-                      <OwnerIneligibleBadge
-                        reason={job.ownerIneligibleReason}
-                        variant="badge"
-                        testId={`workspace-job-${job.id}-ineligible`}
-                      />
-                    )}
-                  </TableCell>
-                  <TableCell className="text-sm text-muted-foreground">
-                    {job.lastExecutionStatus ? LAST_STATUS_LABELS[job.lastExecutionStatus] : '-'}
-                  </TableCell>
-                  <TableCell className="text-sm text-muted-foreground">
-                    {/* nextExecuteAt 은 타임존 표기 없는 UTC 벽시계다 — 내 작업 목록과 같은 해석을 쓴다 (#348).
-                        WD-1092: 시각 뒤에 작업 시간대 이름표(KST 등)를 붙여 다른 시간대 작업과 헷갈리지 않게 하고,
-                        Intl 이 거부하는 시간대 값이 와도 표 전체가 깨지지 않도록 공용 포매터(브라우저 시간대로 대체)를 쓴다 */}
-                    {job.enabled && job.nextExecuteAt
-                      ? formatNextRunShortWithZone(parseUtcDate(job.nextExecuteAt), job.timezone ?? 'Asia/Seoul', now)
-                      : '-'}
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant={job.enabled ? 'default' : 'secondary'}>
-                      {job.enabled ? '활성' : '비활성'}
-                    </Badge>
-                  </TableCell>
-                  <TableCell>
-                    <div className="flex items-center justify-end gap-1">
-                      {job.enabled && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          aria-label={`${job.name} 끄기`}
-                          onClick={() => handleDisable(job)}
-                          disabled={disableMutation.isPending}
-                        >
-                          끄기
-                        </Button>
-                      )}
-                      <DeleteConfirmDialog
-                        entityName="스마트 작업"
-                        itemName={job.name}
-                        extraDetail={job.ownerName ? `작성자: ${job.ownerName}` : undefined}
-                        onConfirm={() => handleDelete(job)}
-                        trigger={
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            className="text-destructive"
-                            aria-label={`${job.name} 삭제`}
-                            disabled={deleteMutation.isPending}
-                          >
-                            삭제
-                          </Button>
-                        }
-                      />
-                    </div>
-                  </TableCell>
-                </TableRow>
+              jobs.slice(0, visibleCount).map((job) => (
+                <WorkspaceJobRow
+                  key={job.id}
+                  job={job}
+                  now={now}
+                  disablePending={disableMutation.isPending}
+                  deletePending={deleteMutation.isPending}
+                  onDisable={handleDisable}
+                  onDelete={handleDelete}
+                />
               ))
             ) : (
               <TableEmptyRow colSpan={7} message="워크스페이스에 스마트 작업이 없습니다." />
