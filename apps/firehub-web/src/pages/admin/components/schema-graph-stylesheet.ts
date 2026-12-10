@@ -61,5 +61,8 @@ export function buildStylesheet(isDark: boolean, background?: string): cytoscape
     // read 모드는 selected를 절대 넘기지 않으므로(.select()가 호출되지 않으므로) 이 규칙은 조용히 무관하다.
     { selector: 'node:selected', style: { 'border-color': c.ring, 'border-width': 3 } },
     { selector: 'edge:selected', style: { 'line-color': c.ring, 'target-arrow-color': c.ring, width: 2.5 } },
+    // WD-1281: 타입 필터로 꺼진 노드·엣지 — 요소를 지우지 않고 숨김 클래스만 붙여 칩 토글 비용을 줄인다.
+    // 반드시 마지막에 둔다(다른 규칙의 display 보다 우선해야 한다).
+    { selector: '.filtered-out', style: { display: 'none' } },
   ];
 }

@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useMemo, useRef, useState } from 'react';
 
 import { SearchInput } from '@/components/ui/search-input';
 import { SearchNoResult } from '@/components/ui/table-empty';
@@ -35,6 +35,41 @@ const RESOLUTION_LABEL: Record<string, string> = {
   embedding: '임베딩 해소',
   exact: '정확 매칭',
 };
+
+/**
+ * 타입 필터 칩 한 줄 — WD-1281: 칩 하나를 토글하면 activeTypes 가 바뀌어 패널 전체가 다시 렌더되는데,
+ * 100타입 모델에서는 바뀌지 않은 나머지 칩까지 매번 다시 그리게 된다. memo 로 감싸 props(활성 여부·색·개수)가
+ * 그대로인 칩은 건너뛴다. count 가 undefined 면(그래프 미로드) 개수 배지를 그리지 않는다.
+ */
+const TypeFilterChip = memo(function TypeFilterChip({
+  type,
+  active,
+  color,
+  count,
+  onToggle,
+}: {
+  type: string;
+  active: boolean;
+  color: string;
+  count: number | undefined;
+  onToggle: (type: string) => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={() => onToggle(type)}
+      aria-pressed={active}
+      className={cn(
+        'flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm transition-colors hover:bg-muted',
+        !active && 'opacity-35',
+      )}
+    >
+      <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: color }} />
+      <span className="min-w-0 flex-1 truncate">{type}</span>
+      {count !== undefined && <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{count}</span>}
+    </button>
+  );
+});
 
 // 좌측 타입 필터 패널 — flat 칩 범례(TypeLegend)를 대체.
 // resolution별 그룹핑 + 패널 내 검색 + 개수 표시 + 토글 필터(빈 activeTypes = 전체 활성).
@@ -74,10 +109,19 @@ export default function TypeFilterPanel({ entities: entityList, graph, activeTyp
   // (#413) InstanceGraph가 캔버스에 적용하는 이름 검색(name 부분일치, 대소문자 무시)과 동일한
   // 조건으로 세어야 한다 — 그렇지 않으면 검색 결과가 0건인데 배지만 전체 개수를 그대로 보여줘
   // 사용자가 데이터가 존재한다고 오인한다.
+  // WD-1281: 타입마다 노드 전체를 다시 훑던(타입 수 × 노드 수) 계산을 그래프·검색어가 바뀔 때 한 번만 세는
+  // Map 으로 바꾼다 — 칩 토글(activeTypes 변경)마다 다시 세지 않는다.
   const searchQuery = search.trim().toLowerCase();
-  const countByType = (t: string) =>
-    graph?.nodes.filter((n) => n.type === t && (searchQuery === '' || n.name.toLowerCase().includes(searchQuery)))
-      .length ?? 0;
+  const countsByType = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const n of graph?.nodes ?? []) {
+      if (searchQuery !== '' && !n.name.toLowerCase().includes(searchQuery)) continue;
+      counts.set(n.type, (counts.get(n.type) ?? 0) + 1);
+    }
+    return counts;
+  }, [graph, searchQuery]);
+  // 칩에 넘길 토글 콜백 — 칩 행이 memo 로 렌더를 건너뛸 수 있도록 onToggle·allTypes 가 같으면 같은 함수를 준다.
+  const handleToggle = useCallback((t: string) => onToggle(t, allTypes), [onToggle, allTypes]);
   // 필터 활성 여부 — 빈 activeTypes는 전체 활성으로 본다.
   const isActive = (t: string) => activeTypes.size === 0 || activeTypes.has(t);
   // 패널 내 검색어로 타입 이름을 부분일치 필터.
@@ -140,22 +184,15 @@ export default function TypeFilterPanel({ entities: entityList, graph, activeTyp
               <div className="px-2 py-1 text-xs font-medium uppercase text-muted-foreground">{label}</div>
               <div className="space-y-0.5">
                 {visible.map((t) => {
-                  const active = isActive(t);
                   return (
-                    <button
+                    <TypeFilterChip
                       key={t}
-                      type="button"
-                      onClick={() => onToggle(t, allTypes)}
-                      aria-pressed={active}
-                      className={cn(
-                        'flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm transition-colors hover:bg-muted',
-                        !active && 'opacity-35',
-                      )}
-                    >
-                      <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: palette.color(t) }} />
-                      <span className="min-w-0 flex-1 truncate">{t}</span>
-                      {graph && <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{countByType(t)}</span>}
-                    </button>
+                      type={t}
+                      active={isActive(t)}
+                      color={palette.color(t)}
+                      count={graph ? (countsByType.get(t) ?? 0) : undefined}
+                      onToggle={handleToggle}
+                    />
                   );
                 })}
               </div>

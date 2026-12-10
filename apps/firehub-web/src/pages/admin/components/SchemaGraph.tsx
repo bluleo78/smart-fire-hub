@@ -217,14 +217,9 @@ export default function SchemaGraph({
   // 선택 동기화 effect가 쓰는 셀렉터(cy.nodes('[entityId = N]'))를 건드리면 회귀 원인이 두 갈래가
   // 되므로 필드는 유지한다.
   // 타입 필터(#411) — activeTypes가 비어 있거나 안 넘어오면 전체 활성(TypeFilterPanel/InstanceGraph와
-  // 동일 규약). 캔버스(elements)뿐 아니라 대체 목록(keyboardItems)·data-node-count·aria-label도 같은
-  // 집합을 참조해야 "칩은 꺼졌는데 목록/카운트는 그대로"인 반쪽 필터가 되지 않는다.
-  // isTypeActive(type)은 "사용자가 이 타입을 껐는가"만 판단한다 — schema.entities에 그 타입이 실재
-  // 하는지는 별개 문제(N-3 회귀 가드: 존재하지 않는 목적어를 가리키는 관계는 아래 elements의
-  // "orphaned" 방어망이 따로 걸러 console.warn을 남긴다). 이 둘을 하나로 합치면(activeEntities에서
-  // 파생한 이름 집합으로 관계를 거르면) 실재하지 않는 유령 타입이 활성 집합에 아예 없다는 이유로
-  // orphaned 관계가 조용히 사라져 그 경고가 못 뜬다 — 실제로 이 회귀를 겪었다(ontology-editor.spec.ts
-  // "N-3 회귀 가드").
+  // 동일 규약). activeEntities/activeRelations는 대체 목록(keyboardItems)·data-node-count·aria-label이
+  // 참조한다 — 캔버스는 전체 스키마로 요소를 만들고 숨김 클래스로 거르므로 이 집합을 쓰지 않는다.
+  // isTypeActive(type)은 "사용자가 이 타입을 껐는가"만 판단한다.
   const isTypeActive = useCallback((type: string) => !activeTypes || activeTypes.size === 0 || activeTypes.has(type), [activeTypes]);
   const activeEntities = useMemo(() => schema.entities.filter((e) => isTypeActive(e.type)), [schema.entities, isTypeActive]);
   const activeRelations = useMemo(
@@ -233,14 +228,15 @@ export default function SchemaGraph({
   );
 
   const elements = useMemo(() => {
-    // 엔티티·관계를 여기서 먼저 걸러 두면 필터로 빠진 관계가 아래 "존재하지 않는 노드를 가리키는 관계"
-    // 경고(orphaned)로 잘못 잡히지 않는다 — 그 경고는 실제 데이터 정합성 문제 전용이다.
+    // WD-1281: 타입 필터는 여기서 걸러 내지 않는다 — 스키마 전체로 요소를 만들고, 필터는 별도 effect 가
+    // 숨김 클래스(filtered-out)로 처리한다(칩 토글마다 요소를 지우고 다시 만들지 않기 위해).
+    // 따라서 아래 orphaned 경고는 필터와 무관하게 데이터 정합성만 본다.
     // id 해소 — 서버는 항상 채워 주지만 타입상 옵셔널이라(레거시 목 데이터) 폴백이 필요하다.
     // 폴백 id에 접두사를 붙이는 이유: 숫자 id와 섞였을 때 "3"(진짜 id)과 이름이 "3"인 타입이 충돌하는
     // 것을 막는다. Number()로 되돌릴 수 없는 형태여야 호출부가 조용히 잘못된 id를 보내지 않는다.
     const nodeIdFor = (id: number | undefined, type: string) => (id != null ? String(id) : `name:${type}`);
-    const idByName = new Map(activeEntities.map((e) => [e.type, nodeIdFor(e.id, e.type)]));
-    const nodes = activeEntities.map((e) => {
+    const idByName = new Map(schema.entities.map((e) => [e.type, nodeIdFor(e.id, e.type)]));
+    const nodes = schema.entities.map((e) => {
       // #377: 테두리는 base(500)가 아니라 윤곽선 색을 쓴다 — base는 라이트 tint 배경 위에서
       // Cause 2.15 / Equipment 2.54:1로 SC 1.4.11(3:1)에 미달한다.
       const { text, base } = palette.colorSet(e.type, isDark);
@@ -265,7 +261,7 @@ export default function SchemaGraph({
     // 않게" 하는 게 아니라(그건 각 업데이터의 몫) "생기더라도 페이지 전체가 죽지 않게" 거르는 것이다.
     const nodeIds = new Set(nodes.map((n) => n.data.id));
     const orphaned: string[] = [];
-    const edges = activeRelations
+    const edges = schema.relations
       .map((r, i) => ({
         data: {
           id: `t${i}`,
@@ -295,7 +291,7 @@ export default function SchemaGraph({
       );
     }
     return [...nodes, ...edges];
-  }, [activeEntities, activeRelations, isDark, palette]);
+  }, [schema.entities, schema.relations, isDark, palette]);
 
   // cy 인스턴스 생성(mount 시 1회) — tap 핸들러 바인딩 + dev용 window 노출. unmount 시 파기.
   useEffect(() => {
@@ -430,7 +426,9 @@ export default function SchemaGraph({
       c.resize(); // 캔버스 픽셀 크기를 컨테이너에 즉시 재동기화
       clearTimeout(fitTimer);
       fitTimer = setTimeout(() => {
-        if (c.elements().length > 0) c.fit(undefined, FIT_PADDING); // 디바운스 후 여백 포함 재맞춤
+        // 필터로 숨은 요소는 제외하고 보이는 요소만 맞춘다(WD-1281)
+        const visible = c.elements(':visible');
+        if (visible.length > 0) c.fit(visible, FIT_PADDING); // 디바운스 후 여백 포함 재맞춤
       }, 150);
     });
     ro.observe(container);
@@ -514,15 +512,89 @@ export default function SchemaGraph({
     // mount 시점 클로저에 고정되어(stale) 이 근거가 더 이상 성립하지 않는다.
   }, []);
 
-  // 요소·스타일 갱신(스키마/테마 변경) → 색 재계산 반영 후 재배치.
+  // 최신 isTypeActive 를 ref 로 읽는다 — 요소 effect 가 필터 변화에 다시 돌지 않게 deps 에서 뺀다(WD-1281).
+  const isTypeActiveRef = useRef(isTypeActive);
+  isTypeActiveRef.current = isTypeActive;
+
+  // 필터 적용 — 요소를 지우지 않고 filtered-out 클래스만 붙였다 뗀다. 노드는 타입 활성 여부로,
+  // 엣지는 양 끝 노드 중 하나라도 숨었으면 숨긴다(cytoscape 는 숨은 노드의 엣지를 자동으로 숨기지 않는다).
+  const applyFilter = useCallback((cy: cytoscape.Core) => {
+    cy.batch(() => {
+      cy.nodes().forEach((n) => {
+        n.toggleClass('filtered-out', !isTypeActiveRef.current(String(n.data('label'))));
+      });
+      cy.edges().forEach((e) => {
+        e.toggleClass('filtered-out', e.source().hasClass('filtered-out') || e.target().hasClass('filtered-out'));
+      });
+    });
+  }, []);
+
+  // 보이는 요소만 대상으로 레이아웃을 다시 돈다 — 숨은 노드가 배치 공간을 차지하지 않게 한다.
+  const layoutVisible = useCallback((cy: cytoscape.Core) => {
+    // breadthfirst 는 노드 scratch 에 직전 배치의 depth/index 를 남기고, 다음 배치에서 BFS 가 닿지 않은 이웃의
+    // 그 값을 그대로 읽는다 — 요소를 다시 만들지 않으니 숨겼다 보였다 하면 낡은 값 때문에
+    // "Cannot read properties of undefined (reading 'length')" 로 터진다(WD-1281). 배치 전에 비운다.
+    cy.nodes().forEach((n) => {
+      n.scratch('breadthfirst', null); // 타입 정의에 removeScratch 가 없고 undefined 는 getter 라 null 로 비운다(breadthfirst 는 null 을 건너뛴다)
+    });
+    const visible = cy.elements(':visible');
+    if (visible.length > 0) visible.layout(BREADTHFIRST_LAYOUT).run();
+  }, []);
+
+  // 테마 변경 → 스타일시트만 다시 적용한다. 요소·레이아웃은 건드리지 않는다(WD-1281: 예전엔 필터가
+  // 바뀔 때마다 스타일까지 다시 적용해 cytoscape 경고와 비용이 컸다).
   useEffect(() => {
     const cy = cyRef.current;
     if (!cy) return;
     cy.style(buildStylesheet(isDark, canvasBackground));
-    cy.elements().remove();
-    cy.add(elements);
-    if (activeEntities.length > 0) cy.layout(BREADTHFIRST_LAYOUT).run();
-  }, [elements, isDark, canvasBackground, activeEntities.length]);
+  }, [isDark, canvasBackground]);
+
+  // 마지막으로 캔버스에 적용·배치한 필터 함수 — 요소 effect 와 필터 effect 가 함께 갱신해
+  // 둘이 같은 렌더에서 같이 돌아도 레이아웃이 한 번만 실행되게 한다.
+  const appliedFilterRef = useRef(isTypeActive);
+
+  // 요소 갱신(스키마/테마 색 변경) → 다시 만들고 필터를 함께 적용한 뒤 보이는 요소만 재배치.
+  // 첫 마운트·스키마 변경 때도 필터가 같이 적용되도록 applyFilter 를 여기서도 부른다.
+  useEffect(() => {
+    const cy = cyRef.current;
+    if (!cy) return;
+    cy.batch(() => {
+      cy.elements().remove();
+      cy.add(elements);
+    });
+    applyFilter(cy);
+    // 방금 최신 필터(isTypeActiveRef)로 적용했으므로 기록해 둔다 — 스키마와 필터가 같은 렌더에서
+    // 함께 바뀌어도(타입 추가 시 OntologyPage 가 렌더 중 activeTypes 를 갱신) 아래 필터 effect 가
+    // 이를 보고 건너뛰어 레이아웃이 두 번 도는 것을 막는다.
+    appliedFilterRef.current = isTypeActiveRef.current;
+    layoutVisible(cy);
+  }, [elements, applyFilter, layoutVisible]);
+
+  // 필터 변경 → 숨김 클래스만 바꾸고 재배치. 첫 렌더·요소 변경과 같은 렌더에서는 위 요소 effect 가
+  // 이미 적용·배치하고 appliedFilterRef 를 갱신해 두므로 isTypeActive 가 그 뒤 실제로 바뀐 때만 돈다(레이아웃 중복 방지).
+  // WD-1281: 숨김·재배치는 칩 클릭의 다음 페인트 뒤(rAF → setTimeout)로 미룬다. React 19 는 클릭 같은 이산 입력의
+  // passive effect 를 클릭 태스크 안에서 동기로 비우므로, 여기서 바로 돌리면 breadthfirst 배치·fit(4x 저사양에서
+  // 수십 ms)이 칩 눌림 표시보다 먼저 끝나야 해 입력 반응(INP)이 늦어진다. 칩 상태가 먼저 그려지고 캔버스가 이어서 바뀐다.
+  // 미루는 사이 필터가 또 바뀌면 cleanup 이 대기 작업을 취소해 마지막 필터로 한 번만 돈다. 그 사이 요소 effect 가
+  // 최신 필터로 이미 적용했다면 appliedFilterRef 가 같아 건너뛴다(레이아웃 1회 보장 유지).
+  useEffect(() => {
+    if (appliedFilterRef.current === isTypeActive) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const raf = requestAnimationFrame(() => {
+      timer = setTimeout(() => {
+        if (appliedFilterRef.current === isTypeActive) return;
+        const cy = cyRef.current;
+        if (!cy || cy.destroyed()) return;
+        appliedFilterRef.current = isTypeActive;
+        applyFilter(cy);
+        layoutVisible(cy);
+      }, 0);
+    });
+    return () => {
+      cancelAnimationFrame(raf);
+      clearTimeout(timer);
+    };
+  }, [isTypeActive, applyFilter, layoutVisible]);
 
   // read 모드에서는 cy의 tap-자체선택을 꺼 둔다(리뷰 MIN-3) — cytoscape는 autounselectify가 꺼져
   // 있으면(기본값) tap만으로도 스스로 :selected를 건다. 노드는 read 모드에서 드릴다운으로 TabsContent가

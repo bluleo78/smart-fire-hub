@@ -1,5 +1,5 @@
 import { AlertCircle, Boxes, PanelLeft, PanelLeftClose, PenLine, Plus, X } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 
 import { PageHeading } from '@/components/PageHeading';
@@ -424,14 +424,18 @@ export default function OntologyPage() {
   // 타입 하나만 끈다")와 일치한다. allTypes는 TypeFilterPanel이 실제로 렌더링 중인(현재
   // 탭·스키마 기준) 전체 타입 목록을 그대로 넘겨준다 — 여기서 별도로 재계산하면 두 곳의
   // "전체 타입" 정의가 어긋날 위험이 있다.
-  const toggleType = (t: string, allTypes: string[]) =>
-    setActiveTypes((prev) => {
-      const base = prev.size === 0 ? new Set(allTypes) : new Set(prev);
-      if (base.has(t)) base.delete(t);
-      else base.add(t);
-      // 토글 결과 전체 타입이 다시 모두 포함되면 "전체 표시" 관례를 유지하기 위해 빈 Set으로 되돌린다.
-      return base.size === allTypes.length ? new Set() : base;
-    });
+  // WD-1281: useCallback 으로 고정 — TypeFilterPanel 의 칩 행(memo)이 칩 토글마다 새 콜백 때문에 다시 렌더되지 않게 한다.
+  const toggleType = useCallback(
+    (t: string, allTypes: string[]) =>
+      setActiveTypes((prev) => {
+        const base = prev.size === 0 ? new Set(allTypes) : new Set(prev);
+        if (base.has(t)) base.delete(t);
+        else base.add(t);
+        // 토글 결과 전체 타입이 다시 모두 포함되면 "전체 표시" 관례를 유지하기 위해 빈 Set으로 되돌린다.
+        return base.size === allTypes.length ? new Set<string>() : base;
+      }),
+    [],
+  );
 
   // 스키마 탭에서 타입 클릭 → 인스턴스 탭으로 이동하며 해당 타입만 필터(드릴다운 브리지).
   const drillDown = (type: string) => {
