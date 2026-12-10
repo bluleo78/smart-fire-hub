@@ -6,7 +6,13 @@ import {
   createSavedQuery,
   createSavedQueryListItem,
 } from '../../factories/analytics.factory';
-import { mockDeleteImpact, openFirstRowDeleteDialog, setupQueryEditorMocks, setupQueryListMocks } from '../../fixtures/analytics.fixture';
+import {
+  mockAnalyticsAdminPermissions,
+  mockDeleteImpact,
+  openFirstRowDeleteDialog,
+  setupQueryEditorMocks,
+  setupQueryListMocks,
+} from '../../fixtures/analytics.fixture';
 import { createPageResponse, mockApi, mockDeleteOnceThenNotFound } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { clickDialogBackdrop, expectBackdropClickStaysOnList } from '../../fixtures/dialog.fixture';
@@ -1090,7 +1096,7 @@ test.describe('쿼리 삭제 — 함께 삭제되는 항목 안내 (WD-86)', () 
 test.describe('WD-890 클릭 영역 32px', () => {
   test('탭 세 개가 모두 32px 이상이다', async ({ authenticatedPage: page }) => {
     // 관리자 권한이어야 조건부 「워크스페이스 전체」 탭까지 세 개가 보인다
-    await mockApi(page, 'GET', '/api/v1/auth/me/permissions', ['analytics:read', 'analytics:write', 'analytics:admin']);
+    await mockAnalyticsAdminPermissions(page);
     await setupQueryListMocks(page, 2);
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/analytics/queries');

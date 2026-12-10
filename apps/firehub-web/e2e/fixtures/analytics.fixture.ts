@@ -56,6 +56,11 @@ export async function openFirstRowDeleteDialog(page: Page) {
   return page.getByRole('alertdialog');
 }
 
+/** 분석 관리자 권한(analytics:admin) — 실제 ADMIN 처럼 읽기·쓰기도 함께 준다. 조건부 「워크스페이스 전체」 탭이 보이게 한다(WD-199) */
+export async function mockAnalyticsAdminPermissions(page: Page) {
+  await mockApi(page, 'GET', '/api/v1/auth/me/permissions', ['analytics:read', 'analytics:write', 'analytics:admin']);
+}
+
 /**
  * 쿼리 목록 페이지 API 모킹
  * - 저장된 쿼리 목록, 폴더 목록을 모킹한다.
