@@ -832,6 +832,138 @@ test.describe('감사 로그 페이지', () => {
     expect(optionText).not.toContain('\u200B');
   });
 
+  /**
+   * WD-1404: 사용자 필터는 검색형 선택 — 옵션 수에 비례해 열기·선택이 멈추지 않도록 목록을 걸러 보인다.
+   */
+  test.describe('사용자 필터 검색형 선택 (WD-1404)', () => {
+    /** 사용자 필터 트리거 — 팝업 이름(「사용자 필터 검색」)과 겹치지 않게 정확히 일치로 찾는다 */
+    const userFilter = (page: import('@playwright/test').Page) =>
+      page.getByRole('combobox', { name: '사용자 필터', exact: true });
+    /** 팝업 안 검색 칸 */
+    const userSearch = (page: import('@playwright/test').Page) => page.getByPlaceholder('이름·아이디로 검색...');
+
+    /** 사용자 100명 + 동명이인 2명을 모킹하고, 감사 로그 요청을 캡처한다 */
+    async function setup(page: import('@playwright/test').Page) {
+      await setupAuditLogMocks(page);
+      const users = Array.from({ length: 100 }, (_, k) => {
+        const i = k + 1;
+        const n = String(i).padStart(3, '0');
+        return createUser({ id: 100 + i, name: `사용자${n}`, username: `user${n}` });
+      });
+      users.push(createUser({ id: 301, name: '김동명', username: 'kim1' }));
+      users.push(createUser({ id: 302, name: '김동명', username: 'kim2' }));
+      await mockApi(page, 'GET', '/api/v1/users', createPageResponse(users));
+      return mockApi(
+        page,
+        'GET',
+        '/api/v1/admin/audit-logs',
+        createPageResponse([createAuditLog({ id: 1 })]),
+        { capture: true },
+      );
+    }
+
+    test('검색어로 좁혀 목록 뒤쪽 사용자를 고르면 userId 로 다시 조회한다', async ({ authenticatedPage: page }) => {
+      const capture = await setup(page);
+      await page.goto('/admin/audit-logs');
+      await capture.waitForRequest();
+
+      const trigger = userFilter(page);
+      await trigger.click();
+      await userSearch(page).fill('user097');
+      // cmdk 는 부분 일치(퍼지)라 비슷한 글자의 사용자 몇 명이 함께 남을 수 있다 — 개수 1 을 고집하지 않고 목록이 좁혀졌는지·첫 항목이 검색어 그대로인지 본다
+      await expect(page.getByRole('option', { name: '사용자050 (user050)' })).toHaveCount(0);
+      await expect(page.getByRole('option').first()).toHaveText('사용자097 (user097)');
+      await page.getByRole('option', { name: '사용자097 (user097)' }).click();
+
+      await expect.poll(() => capture.lastRequest()?.searchParams.get('userId')).toBe('197');
+      await expect(page).toHaveURL(/[?&]userId=197(&|$)/);
+      await expect(trigger).toHaveText('사용자097 (user097)');
+    });
+
+    test('「전체 사용자」를 다시 고르면 userId 가 빠진다', async ({ authenticatedPage: page }) => {
+      const capture = await setup(page);
+      await page.goto('/admin/audit-logs?userId=105');
+      await capture.waitForRequest();
+
+      const trigger = userFilter(page);
+      await expect(trigger).toHaveText('사용자005 (user005)');
+      await trigger.click();
+      await page.getByRole('option', { name: '전체 사용자' }).click();
+
+      await expect(page).not.toHaveURL(/userId=/);
+      await expect.poll(() => capture.lastRequest()?.searchParams.get('userId')).toBeNull();
+    });
+
+    test('이름이 같은 두 사용자를 아이디로 구분해 고른다', async ({ authenticatedPage: page }) => {
+      const capture = await setup(page);
+      await page.goto('/admin/audit-logs');
+      await capture.waitForRequest();
+
+      await userFilter(page).click();
+      await userSearch(page).fill('김동명');
+      await expect(page.getByRole('option')).toHaveCount(2);
+      await page.getByRole('option', { name: '김동명 (kim2)' }).click();
+
+      await expect.poll(() => capture.lastRequest()?.searchParams.get('userId')).toBe('302');
+    });
+
+    test('일치하는 사용자가 없으면 안내를 보인다', async ({ authenticatedPage: page }) => {
+      await setup(page);
+      await page.goto('/admin/audit-logs');
+
+      await userFilter(page).click();
+      await userSearch(page).fill('없는사람');
+      await expect(page.getByText('일치하는 사용자가 없습니다.')).toBeVisible();
+    });
+
+    // 리뷰 후속(WD-1404): 사용자 목록을 못 받아도(실패·로딩) 주소의 userId 필터가 「전체 사용자」로 보이지 않는다
+    test('사용자 목록을 못 받으면 주소의 userId 를 「사용자 #id」로 보인다', async ({ authenticatedPage: page }) => {
+      await setupAuditLogMocks(page);
+      await mockApi(page, 'GET', '/api/v1/users', { message: '서버 오류' }, { status: 500 });
+      await page.goto('/admin/audit-logs?userId=105');
+
+      await expect(userFilter(page)).toHaveText('사용자 #105');
+    });
+
+    // 리뷰 후속(WD-1404): 이미 고른 사용자를 다시 골라도 보던 쪽을 잃지 않는다(Radix Select 는 같은 값이면 바꾸지 않았다)
+    test('이미 고른 사용자를 다시 고르면 쪽이 그대로다', async ({ authenticatedPage: page }) => {
+      await setup(page);
+      // 여러 쪽(총 200건 → 4쪽)으로 응답해 page=2 가 범위 밖으로 되돌려지지 않게 한다(setup 뒤 등록해 우선)
+      await mockApi(
+        page,
+        'GET',
+        '/api/v1/admin/audit-logs',
+        createPageResponse([createAuditLog({ id: 1 })], { page: 2, totalElements: 200, totalPages: 4 }),
+      );
+      await page.goto('/admin/audit-logs?userId=105&page=2');
+
+      const trigger = userFilter(page);
+      await expect(trigger).toHaveText('사용자005 (user005)');
+      await trigger.click();
+      await page.getByRole('option', { name: '사용자005 (user005)' }).click();
+
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+      await expect(page).toHaveURL(/[?&]page=2(&|$)/);
+      await expect(page).toHaveURL(/[?&]userId=105(&|$)/);
+    });
+
+    // 리뷰 후속(WD-1404): 숨은 글자가 든 아이디도 보이는 글자 그대로 검색해 찾는다(라벨은 \uXXXX 로 보임)
+    test('숨은 글자가 든 아이디도 원래 글자로 검색된다', async ({ authenticatedPage: page }) => {
+      await setupAuditLogMocks(page);
+      await mockApi(
+        page,
+        'GET',
+        '/api/v1/users',
+        createPageResponse([createUser({ id: 7, name: '홍길동', username: 'ho\u200Bng' })]),
+      );
+      await page.goto('/admin/audit-logs');
+
+      await userFilter(page).click();
+      await userSearch(page).fill('ho\u200Bng');
+      await expect(page.getByRole('option', { name: /홍길동/ })).toHaveText('홍길동 (ho\\u200Bng)');
+    });
+  });
+
   test('검색창 placeholder가 "설명으로 검색..."으로 변경되었다 (#89)', async ({ authenticatedPage: page }) => {
     await setupAuditLogMocks(page);
     await page.goto('/admin/audit-logs');
