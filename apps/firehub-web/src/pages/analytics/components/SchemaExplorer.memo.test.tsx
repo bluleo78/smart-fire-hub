@@ -70,9 +70,9 @@ describe('SchemaExplorer 재렌더 (WD-1075)', () => {
     render(<SchemaExplorer tables={stableTables} onInsertAtCursor={stableInsert} onRetry={stableRetry} />);
     expect(rowRenders).toHaveBeenCalledTimes(3);
 
-    // 'o' 는 orders·products 에 걸려 목록이 2줄로 줄어든다. 목록이 memo 자식이 아니면 입력 렌더(옛 3줄)와
-    // 지연 렌더(새 2줄)에서 줄이 두 번 그려져 3 + 3 + 2 = 8 이 된다. memo 면 지연 렌더의 2줄만 더해 5 다.
+    // 'o' 는 orders·products 에 걸려 목록이 2줄로 줄어든다. orders·products 는 이름으로 걸려 같은 객체·같은 펼침·같은 활성이라
+    // 줄 memo(WD-1395)로 건너뛰어 3 + 0 = 3 이다 — 목록 memo 가 없으면 8, 줄 memo 가 없으면 5.
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'o' } });
-    expect(rowRenders).toHaveBeenCalledTimes(5);
+    expect(rowRenders).toHaveBeenCalledTimes(3);
   });
 });
