@@ -925,7 +925,8 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
         // 요약 폴백(WD-1209)에서는 섹션 구조·미리보기를 그리지 않는다 — 빈 JSON·「섹션이 없습니다」가 양식이 빈 것처럼 보이기 때문
         <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
           <div className="lg:col-span-3">
-            <Card>
+            {/* h-full — 같은 행 우측 미리보기 카드가 더 높아도 좌측 카드가 행 높이를 채워 아래 변이 맞는다(우측과 동일, WD-1365) */}
+            <Card className="h-full">
               <CardHeader>
                 {/* 같은 h2 20px 섹션 제목 (WD-811) */}
                 <h2 data-slot="card-title" className="text-xl leading-7 font-semibold">섹션 구조</h2>
