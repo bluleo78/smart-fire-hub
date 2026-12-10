@@ -80,7 +80,7 @@ import { downloadBlob, filenameFromContentDisposition, localDateStamp } from '..
 import { parseRouteId } from '../../lib/route-id';
 import { sqlRunShortcut } from '../../lib/sql-run-shortcut';
 import { RUN_SHORTCUT_LABEL } from '../../lib/sql-run-shortcut-label';
-import { CELL_MAX_PX, CELL_PAD_PX, cellText, cellWidth, WIDTH_SCAN_LIMIT } from '../../lib/table-cell-width';
+import { CELL_MAX_PX, CELL_PAD_PX, cellText, cellWidth, ROW_ESTIMATE_PX, WIDTH_SCAN_LIMIT } from '../../lib/table-cell-width';
 import { hasVisibleText } from '../../lib/text-rules';
 import { cn } from '../../lib/utils';
 import { MAX_DESCRIPTION_LENGTH } from '../../lib/validations/description';
@@ -201,9 +201,6 @@ function AnalyticsSqlEditor({
 // ============================================================
 // Result Table
 // ============================================================
-
-/** 행 높이 추정값 — 렌더 뒤 measureElement 로 실제 높이로 보정된다. */
-const ROW_ESTIMATE_PX = 33;
 
 /**
  * 결과 표(성공 갈래) — 보이는 행만 그린다(WD-1283).

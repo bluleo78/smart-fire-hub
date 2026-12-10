@@ -133,4 +133,31 @@ test.describe('대시보드 TABLE 위젯 — 행 가상화 (WD-1287)', () => {
       .evaluateAll((els) => els.some((el) => el.scrollWidth > el.clientWidth + 1));
     expect(overflow).toBe(false);
   });
+
+  test('긴 열 이름 머리글은 칸 값 폭 상한에 잘리지 않는다 (WD-1287)', async ({ authenticatedPage: page }) => {
+    // 열이 여러 개라 표가 위젯 폭을 넘어야(남는 폭 분배 없이) 열 폭 규칙이 그대로 드러난다
+    const names = ['average_response_time_seconds_by_station', 'maximum_response_time_seconds_by_station', 'minimum_response_time_seconds_by_station', 'median_response_time_seconds_by_station'];
+    const longName = names[0];
+    const rows = [1, 2, 3].map((k) => Object.fromEntries(names.map((nm) => [nm, k + 100])));
+    const dashboard = createDashboard({
+      id: 1,
+      widgets: [createWidget({ id: 11, chartId: 1, chartName: '큰 표', chartType: 'TABLE', width: 6, height: 4 })],
+    });
+    await mockApi(page, 'GET', '/api/v1/analytics/dashboards/1', dashboard);
+    await mockApi(page, 'GET', '/api/v1/analytics/charts/1', chart);
+    await mockApi(page, 'GET', '/api/v1/analytics/charts', createPageResponse([]));
+    await mockApi(page, 'GET', '/api/v1/analytics/charts/1/data', {
+      chart,
+      queryResult: createQueryResult({ columns: names, rows, totalRows: rows.length }),
+    });
+    await page.goto('/analytics/dashboards/1');
+
+    const table = card(page).locator('table');
+    await expect(table.getByRole('cell', { name: '103', exact: true }).first()).toBeVisible();
+    const th = table.locator('th', { hasText: longName });
+    // 위젯 크기 전환이 끝난 뒤에도 머리글이 말줄임 없이 모두 보여야 한다
+    await expect
+      .poll(() => th.evaluate((el) => el.scrollWidth - el.clientWidth), { intervals: [150] })
+      .toBeLessThanOrEqual(0);
+  });
 });
