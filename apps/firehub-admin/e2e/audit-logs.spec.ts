@@ -1,7 +1,7 @@
 import type { Locator, Page } from '@playwright/test';
 
 import { ALL_PLATFORM_PERMISSIONS, createAuditLog, createAuditPage } from './factories/platform.factory';
-import { mockApi } from './fixtures/api-mock';
+import { mockApi, mockApiFailable, revisitWithStaleCache } from './fixtures/api-mock';
 import { expect, loginAs, test } from './fixtures/auth.fixture';
 
 const PATH = '/api/platform/audit-logs';
@@ -178,11 +178,66 @@ test.describe('플랫폼 감사 로그 (WD-4)', () => {
     expect(inverted).toHaveLength(0);
   });
 
-  test('목록 조회가 403 이 아닌 오류로 실패하면 표에 실패 문구를 보인다', async ({ authenticatedPage: page }) => {
-    await mockApi(page, 'GET', PATH, { status: 500, error: 'Internal Server Error', message: 'boom' }, { status: 500 });
+  test('목록 조회가 403 이 아닌 오류로 실패하면 표에 서버 사유와 다시 시도를 보이고, 누르면 회복한다 (WD-1351)', async ({ authenticatedPage: page }) => {
+    const mock = await mockApiFailable(page, 'GET', PATH, createAuditPage([createAuditLog()]), { message: '감사 저장소 점검 중' });
     await page.goto('/audit-logs');
-    await expect(page.getByText('데이터를 불러오는 데 실패했습니다.')).toBeVisible();
+    const table = page.getByRole('table', { name: '플랫폼 감사 로그' });
+    await expect(table.getByText('감사 저장소 점검 중')).toBeVisible();
     await expect(page.getByText('이 작업을 수행할 권한이 없습니다.')).toHaveCount(0);
+
+    mock.setFailing(false);
+    await table.getByRole('button', { name: '다시 시도' }).click();
+    await expect(table.getByRole('cell', { name: 'ops@example.com' })).toBeVisible();
+    await expect(table.getByText('감사 저장소 점검 중')).toHaveCount(0);
+    await expect(table.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
+  });
+
+  test('0건을 받아 둔 목록의 재조회가 실패하면 결과 없음 대신 서버 사유와 다시 시도를 보인다 (WD-1351)', async ({ authenticatedPage: page }) => {
+    const mock = await mockApiFailable(page, 'GET', PATH, createAuditPage([]), { message: '감사 재조회 실패', failing: false });
+    await page.clock.install({ time: new Date() });
+    await page.goto('/audit-logs');
+    const table = page.getByRole('table', { name: '플랫폼 감사 로그' });
+    await expect(table.getByText('감사 로그가 없습니다.')).toBeVisible();
+
+    mock.setFailing(true);
+    await revisitWithStaleCache(page, '계정', '감사 로그');
+    await expect(table.getByText('감사 재조회 실패')).toBeVisible();
+    await expect(table.getByText('감사 로그가 없습니다.')).toHaveCount(0);
+
+    mock.setFailing(false);
+    await table.getByRole('button', { name: '다시 시도' }).click();
+    await expect(table.getByText('감사 로그가 없습니다.')).toBeVisible();
+    await expect(table.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
+  });
+
+  test('서버 사유가 없는 500 은 고정 문구를 보인다 (WD-1351)', async ({ authenticatedPage: page }) => {
+    await mockApiFailable(page, 'GET', PATH, createAuditPage([createAuditLog()]));
+    await page.goto('/audit-logs');
+    await expect(page.getByRole('table', { name: '플랫폼 감사 로그' }).getByText('감사 로그 목록을 불러오지 못했습니다.')).toBeVisible();
+  });
+
+  test('다시 시도가 또 실패하면 초점이 새 다시 시도 버튼으로 돌아온다 (WD-1351)', async ({ authenticatedPage: page }) => {
+    await mockApiFailable(page, 'GET', PATH, createAuditPage([createAuditLog()]), { message: '계속 실패' });
+    await page.goto('/audit-logs');
+    await page.getByRole('button', { name: '다시 시도' }).click();
+    await expect(page.getByRole('button', { name: '다시 시도' })).toBeFocused();
+  });
+
+  test('필터를 건 채 실패해도 다시 시도는 같은 필터로 조회한다 (WD-1351)', async ({ authenticatedPage: page }) => {
+    const mock = await mockApiFailable(page, 'GET', PATH, createAuditPage([createAuditLog()]), { message: '일시 오류' });
+    await page.goto('/audit-logs');
+    await page.getByLabel('행위자').fill('ops');
+    // 디바운스가 끝나 actor=ops 요청이 실제로 나가 실패할 때까지 기다린다 — 초기 실패의 버튼이 남아 있어도 통과하지 않게 한다.
+    await expect.poll(() => mock.requests.at(-1)?.searchParams.get('actor')).toBe('ops');
+    await expect(page.getByRole('button', { name: '다시 시도' })).toBeEnabled();
+
+    mock.setFailing(false);
+    const before = mock.requests.length;
+    await page.getByRole('button', { name: '다시 시도' }).click();
+    // 클릭 뒤에 나간 요청이 같은 필터를 싣고, 행이 그려진다
+    await expect.poll(() => mock.requests.length).toBeGreaterThan(before);
+    expect(mock.requests.slice(before).every((u) => u.searchParams.get('actor') === 'ops')).toBe(true);
+    await expect(page.getByRole('table', { name: '플랫폼 감사 로그' }).getByRole('cell', { name: 'ops@example.com' })).toBeVisible();
   });
 
   test('테넌트 생명주기 행: 액션 라벨·대상(이름·slug)·액션 필터 (WD-12)', async ({ authenticatedPage: page }) => {

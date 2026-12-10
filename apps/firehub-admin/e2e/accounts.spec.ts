@@ -1,8 +1,18 @@
+import type { Page } from '@playwright/test';
+
 import { createAccount, createAccountPage } from './factories/platform.factory';
-import { mockApi } from './fixtures/api-mock';
+import { mockApi, mockApiFailable, revisitWithStaleCache } from './fixtures/api-mock';
 import { expect, loginAs, test } from './fixtures/auth.fixture';
 
 const KIM = createAccount({ id: 10, name: '김소방', username: 'kim@example.com', email: 'kim@example.com', active: true });
+
+/** q 요청이 끝나(이전 쪽 placeholder 해제) 김소방 행이 그려지고 오류 안내가 없는지 — 실패면 오류 행으로 바뀌어 행이 없다(WD-1351) */
+async function expectSearchRowsRendered(page: Page) {
+  const table = page.getByRole('table', { name: '계정 목록' });
+  await expect(table).not.toHaveAttribute('aria-busy', 'true');
+  await expect(table.getByRole('cell', { name: '김소방', exact: true })).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+}
 const LEE = createAccount({ id: 11, name: '이정지', username: 'lee@example.com', email: 'lee@example.com', active: false });
 const OPS = createAccount({ id: 1, name: '김운영', username: 'ops@example.com', email: 'ops@example.com', operator: true });
 
@@ -41,7 +51,7 @@ test.describe('계정 화면 (#784)', () => {
     // 입력란이 서버 상한(100자)에서 잘라 101자째는 들어가지 않는다.
     await expect(search).toHaveValue('a'.repeat(100));
     await expect.poll(() => capture.requests.at(-1)?.searchParams.get('q')).toBe('a'.repeat(100));
-    await expect(page.getByText('데이터를 불러오는 데 실패했습니다.')).toHaveCount(0);
+    await expectSearchRowsRendered(page);
   });
 
   test('한글 조합이 끝난 값이 100자를 넘어도 잘려 q 가 100자로 나간다 (WD-1297)', async ({ authenticatedPage: page }) => {
@@ -61,7 +71,7 @@ test.describe('계정 화면 (#784)', () => {
 
     await expect(search).toHaveValue('가'.repeat(100));
     await expect.poll(() => capture.requests.at(-1)?.searchParams.get('q')).toBe('가'.repeat(100));
-    await expect(page.getByText('데이터를 불러오는 데 실패했습니다.')).toHaveCount(0);
+    await expectSearchRowsRendered(page);
   });
 
   test('아이디와 같은 이메일은 반복하지 않고, 다를 때만 보조 줄로 보인다 (WD-15)', async ({ authenticatedPage: page }) => {
@@ -78,11 +88,30 @@ test.describe('계정 화면 (#784)', () => {
     await expect(table.getByRole('row').filter({ hasText: '최대문' }).getByText(/이메일 /)).toHaveCount(0);
   });
 
-  test('조회 실패는 표 안에 에러 문구를 그린다 (WD-16 안전망)', async ({ authenticatedPage: page }) => {
-    await mockApi(page, 'GET', '/api/platform/accounts', {}, { status: 500 });
+  test('조회 실패는 표 안에 서버 사유와 다시 시도를 그리고, 누르면 회복한다 (WD-16·WD-1351)', async ({ authenticatedPage: page }) => {
+    const mock = await mockApiFailable(page, 'GET', '/api/platform/accounts', createAccountPage([KIM]), { message: '계정 저장소 점검 중' });
     await page.goto('/accounts');
-    await page.getByRole('textbox', { name: '계정 검색' }).fill('kim');
-    await expect(page.getByRole('table', { name: '계정 목록' }).getByText('데이터를 불러오는 데 실패했습니다.')).toBeVisible();
+    const table = page.getByRole('table', { name: '계정 목록' });
+    await expect(table.getByText('계정 저장소 점검 중')).toBeVisible();
+
+    mock.setFailing(false);
+    await table.getByRole('button', { name: '다시 시도' }).click();
+    await expect(table.getByRole('cell', { name: '김소방', exact: true })).toBeVisible();
+    await expect(table.getByText('계정 저장소 점검 중')).toHaveCount(0);
+    await expect(table.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
+  });
+
+  test('서버 사유가 없는 500 은 고정 문구를 보인다 (WD-1351)', async ({ authenticatedPage: page }) => {
+    await mockApiFailable(page, 'GET', '/api/platform/accounts', createAccountPage([KIM]));
+    await page.goto('/accounts');
+    await expect(page.getByRole('table', { name: '계정 목록' }).getByText('계정 목록을 불러오지 못했습니다.')).toBeVisible();
+  });
+
+  test('다시 시도가 또 실패하면 초점이 새 다시 시도 버튼으로 돌아온다 (WD-1351)', async ({ authenticatedPage: page }) => {
+    await mockApiFailable(page, 'GET', '/api/platform/accounts', createAccountPage([KIM]), { message: '계속 실패' });
+    await page.goto('/accounts');
+    await page.getByRole('button', { name: '다시 시도' }).click();
+    await expect(page.getByRole('button', { name: '다시 시도' })).toBeFocused();
   });
 
   test('첫 진입에 검색어 없이 전체 목록을 부르고 소속·생성일 열을 그린다 (WD-47)', async ({ authenticatedPage: page }) => {
@@ -208,6 +237,79 @@ test.describe('계정 화면 (#784)', () => {
     const button = row.getByRole('button', { name: '김운영 계정 비활성화' });
     await expect(button).toBeDisabled();
     await expect(button).toHaveAttribute('title', '운영자 계정은 비활성화할 수 없습니다');
+  });
+
+  test('0건을 받아 둔 목록의 재조회가 실패하면 결과 없음 대신 서버 사유와 다시 시도를 보인다 (WD-1351)', async ({ authenticatedPage: page }) => {
+    const mock = await mockApiFailable(page, 'GET', '/api/platform/accounts', createAccountPage([]), { message: '계정 재조회 실패', failing: false });
+    await page.clock.install({ time: new Date() });
+    await page.goto('/accounts');
+    const table = page.getByRole('table', { name: '계정 목록' });
+    await expect(table.getByText('등록된 계정이 없습니다.')).toBeVisible();
+
+    mock.setFailing(true);
+    await revisitWithStaleCache(page, '테넌트', '계정');
+    await expect(table.getByText('계정 재조회 실패')).toBeVisible();
+    await expect(table.getByText('등록된 계정이 없습니다.')).toHaveCount(0);
+
+    mock.setFailing(false);
+    await table.getByRole('button', { name: '다시 시도' }).click();
+    await expect(table.getByText('등록된 계정이 없습니다.')).toBeVisible();
+    await expect(table.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
+  });
+
+  test('검색 중 이전 결과가 남아 있는 동안 표를 흐리거나 막지 않는다 (WD-1351)', async ({ authenticatedPage: page }) => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let searchSent: () => void = () => {};
+    const searchRequested = new Promise<void>((resolve) => { searchSent = resolve; });
+    await page.route(
+      (url) => url.pathname === '/api/platform/accounts',
+      async (route) => {
+        // 검색 요청만 붙잡아 이전 결과(placeholder)가 화면에 남는 구간을 만든다
+        if (new URL(route.request().url()).searchParams.has('q')) {
+          searchSent();
+          await gate;
+        }
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(createAccountPage([KIM])) });
+      },
+    );
+    await page.goto('/accounts');
+    const table = page.getByRole('table', { name: '계정 목록' });
+    await expect(table.getByRole('cell', { name: '김소방', exact: true })).toBeVisible();
+
+    try {
+      await page.getByRole('textbox', { name: '계정 검색' }).fill('kim');
+      // 검색 요청이 실제로 나가 붙잡힌 뒤에야 단언한다 — 아니면 요청 전 상태를 검사하는 헛통과가 된다
+      await searchRequested;
+      // 검색 응답이 오기 전 — 이전 결과가 그대로 보이되 흐리지도 막지도 않는다
+      await expect(table.getByRole('cell', { name: '김소방', exact: true })).toBeVisible();
+      await expect(table).not.toHaveClass(/opacity-60/);
+      await expect(table).not.toHaveAttribute('aria-busy', /.*/);
+      await expect(table.locator('tbody')).not.toHaveAttribute('inert', /.*/);
+    } finally {
+      release();
+    }
+  });
+
+  test('행이 보이는 채 재조회만 실패하면 행을 지우지 않는다 (WD-1351)', async ({ authenticatedPage: page }) => {
+    // 비활성화 성공 뒤 목록 무효화 재조회가 실패해도, 이미 보이던 행을 오류 행으로 바꾸지 않는다(다시 시도 없이 갇히지 않게)
+    const list = await mockApiFailable(page, 'GET', '/api/platform/accounts', createAccountPage([KIM]), {
+      message: '재조회 실패',
+      failing: false,
+    });
+    await mockApi(page, 'POST', '/api/platform/accounts/10/deactivate', { ...KIM, active: false });
+    await page.goto('/accounts');
+    const table = page.getByRole('table', { name: '계정 목록' });
+    await expect(table.getByRole('cell', { name: '김소방', exact: true })).toBeVisible();
+
+    list.setFailing(true);
+    const before = list.requests.length;
+    await page.getByRole('button', { name: '김소방 계정 비활성화' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: '비활성화' }).click();
+    // 재조회와 그 자동 재시도 1회가 모두 실패할 때까지 기다린다
+    await expect.poll(() => list.requests.length, { timeout: 10_000 }).toBeGreaterThanOrEqual(before + 2);
+    await expect(table.getByRole('cell', { name: '김소방', exact: true })).toBeVisible();
+    await expect(page.getByText('재조회 실패')).toHaveCount(0);
   });
 
   test('409 는 서버 메시지를 토스트로 보여 준다', async ({ authenticatedPage: page }) => {

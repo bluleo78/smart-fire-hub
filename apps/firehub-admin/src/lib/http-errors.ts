@@ -112,3 +112,17 @@ export function isClientError(error: unknown): boolean {
     (error as { response?: { status?: number } }).response?.status;
   return typeof status === 'number' && status >= 400 && status < 500;
 }
+
+/**
+ * 목록 첫 조회 실패 행(TableErrorRow)에 보일 문구 (WD-1351, 웹 listLoadErrorProps 의 문구 부분).
+ * 서버가 사유(`response.data.message`)를 주면 상태와 무관하게 그대로 보이고(예: 500 「DB 연결 실패」), 없거나 비어 있거나
+ * axios 오류가 아니면 「<noun> 목록을 불러오지 못했습니다.」 로 대체한다. 403 은 호출부가 따로 다룬다(isForbidden).
+ * @param noun 목록 대상 이름(예: '테넌트')
+ */
+export function listLoadErrorMessage(error: unknown, noun: string): string {
+  if (axios.isAxiosError(error)) {
+    const message = (error.response?.data as { message?: unknown } | undefined)?.message;
+    if (typeof message === 'string' && message.trim() !== '') return message;
+  }
+  return `${noun} 목록을 불러오지 못했습니다.`;
+}

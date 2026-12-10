@@ -27,9 +27,10 @@ import { TableEmptyRow } from '@/components/ui/table-empty';
 import { TableSkeletonRows } from '@/components/ui/table-skeleton';
 import { useAuth } from '@/hooks/useAuth';
 import { useDebounceValue } from '@/hooks/useDebounceValue';
+import { useListRetryFocus } from '@/hooks/useListRetryFocus';
 import { PLATFORM_USER_SEARCH_KEY } from '@/hooks/usePlatformUserSearch';
 import { formatDateOnly } from '@/lib/formatters';
-import { isForbidden, serverMessage } from '@/lib/http-errors';
+import { isForbidden, listLoadErrorMessage, serverMessage } from '@/lib/http-errors';
 import { MAX_QUERY_LENGTH } from '@/lib/search-limits';
 import type { PlatformAccountResponse } from '@/types/platform';
 
@@ -99,6 +100,18 @@ export default function AccountListPage() {
     queryFn: () => accountsApi.list(params).then((r) => r.data),
     // 페이지 이동 중 이전 결과를 유지해 표·페이지네이션이 사라졌다 나타나지 않게 한다.
     placeholderData: keepPreviousData,
+  });
+
+  // WD-1351: 서버 사유 + 「다시 시도」 와 초점 복귀. keepPreviousData 라 placeholder 여부를 넘긴다.
+  // hasRows: 0건을 받아 둔 채 재조회가 실패하면 data 는 있어도 보일 행이 없으므로 오류 행을 보이게 한다.
+  const { showRetry, tableProps, retryAction } = useListRetryFocus({
+    isPending: query.isPending,
+    isPlaceholderData: query.isPlaceholderData,
+    isError: query.isError,
+    isFetching: query.isFetching,
+    error: query.error,
+    refetch: query.refetch,
+    hasRows: (query.data?.content.length ?? 0) > 0,
   });
 
   // WD-1274: 빈 상태 문구의 검색어는 「지금 검색어의 응답이 도착한 뒤」에만 바꾼다. keepPreviousData 라 검색어를 바꾸면
@@ -174,7 +187,7 @@ export default function AccountListPage() {
       </div>
 
       <div className="rounded-md border">
-        <Table aria-label="계정 목록">
+        <Table aria-label="계정 목록" {...tableProps}>
           <TableHeader>
             <TableRow>
               <TableHead>이름</TableHead>
@@ -188,8 +201,9 @@ export default function AccountListPage() {
           <TableBody>
             {query.isLoading ? (
               <TableSkeletonRows columns={columns} rows={5} />
-            ) : query.isError ? (
-              <TableErrorRow colSpan={columns} />
+            ) : showRetry ? (
+              // 훅의 showRetry(보일 행이 없는 실패, 403 은 위에서 배너로 끝남) 일 때만 오류 행 — 행이 있는 채 재조회만 실패하면 행을 지우지 않는다(WD-1351)
+              <TableErrorRow colSpan={columns} message={listLoadErrorMessage(query.error, '계정')} action={retryAction} announceKey={String(query.errorUpdatedAt)} />
             ) : rows.length > 0 ? (
               rows.map((a) => (
                 <TableRow key={a.id}>

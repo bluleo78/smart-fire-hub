@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { applyServerFieldErrors, errorCode, serverFieldErrors, serverMessage } from './http-errors';
+import { applyServerFieldErrors, errorCode, listLoadErrorMessage, serverFieldErrors, serverMessage } from './http-errors';
 
 /** axios.isAxiosError 가 인정하는 최소 모양. */
 const axiosError = (status: number, message?: string) => ({
@@ -158,5 +158,23 @@ describe('applyServerFieldErrors (WD-654)', () => {
     );
     expect(setError).not.toHaveBeenCalled();
     expect(rest).toBe('호스트를 입력하세요.');
+  });
+});
+
+describe('listLoadErrorMessage (WD-1351)', () => {
+  const fallback = '테넌트 목록을 불러오지 못했습니다.';
+
+  it('서버 사유가 있으면 상태와 무관하게 그대로 돌려준다', () => {
+    expect(listLoadErrorMessage(axiosError(500, 'DB 연결 실패'), '테넌트')).toBe('DB 연결 실패');
+    expect(listLoadErrorMessage(axiosError(404, '없음'), '테넌트')).toBe('없음');
+  });
+
+  it('서버 사유가 비어 있거나 없으면 대체 문구', () => {
+    expect(listLoadErrorMessage(axiosError(500, ''), '테넌트')).toBe(fallback);
+    expect(listLoadErrorMessage(axiosError(500), '테넌트')).toBe(fallback);
+  });
+
+  it('axios 오류가 아니면 대체 문구', () => {
+    expect(listLoadErrorMessage(new Error('x'), '테넌트')).toBe(fallback);
   });
 });
