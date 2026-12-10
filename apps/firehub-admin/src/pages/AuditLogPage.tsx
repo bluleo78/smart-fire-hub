@@ -135,12 +135,25 @@ export default function AuditLogPage() {
   const [editedRange, setEditedRange] = useState<{ from: string; to: string; baseFrom: string; baseTo: string } | null>(null);
   let range = urlRange;
   if (editedRange) {
-    if (editedRange.baseFrom !== urlRange.from || editedRange.baseTo !== urlRange.to) setEditedRange(null);
+    // 기준 범위는 changeDate 가 기억할 때와 같은 live 주소(window.location)에서 읽어 비교한다 — 이 렌더의 urlRange 는 주소 갱신
+    // transition 이 끝나기 전엔 낡아서, 시작일을 바꾼 직후 역전된 종료일을 고르면 기준이 어긋나 편집이 경고 없이 지워진다(WD-1352 후속).
+    // 뒤로가기·링크로 주소가 따로 바뀌면 location 도 바뀌므로 그때는 여전히 편집을 버리고 주소를 따른다.
+    const live = readUrlRange(new URLSearchParams(window.location.search));
+    if (editedRange.baseFrom !== live.from || editedRange.baseTo !== live.to) setEditedRange(null);
     else range = editedRange;
   }
   const { from, to } = range;
-  const debouncedActor = useDebounceValue(actor, 300).trim();
-  const debouncedTarget = useDebounceValue(target, 300).trim();
+  const delayedActor = useDebounceValue(actor, 300).trim();
+  const delayedTarget = useDebounceValue(target, 300).trim();
+  // 검색어(디바운스 반영)가 바뀌면 같은 렌더 안에서 page 를 0 으로 되돌린다 — 이 화면의 입력·초기화가 만든 변경일 때만(WD-1352, useUrlPage).
+  // 액션·기간은 바꿀 때 핸들러가 page 를 함께 쓰므로 여기서 다루지 않는다.
+  // 바깥 주소 변경(뒤로가기·링크)이면 디바운스 없이 주소 검색어를 바로 쓴다 — page 와 어긋난 요청을 막는다(WD-1352 후속).
+  const { terms, effectivePage, markOwn } = useUrlPage(
+    { actor: actor.trim(), target: target.trim() },
+    { actor: delayedActor, target: delayedTarget },
+  );
+  const debouncedActor = terms.actor;
+  const debouncedTarget = terms.target;
   // 날짜 입력은 세그먼트 단위 편집이라 역전 상태가 실제로 생긴다 — 조회를 보류하고 이유를 말한다(서버도 400).
   const inverted = Boolean(from && to && from > to);
   // WD-15: 필터가 하나라도 걸려 있는지 — 빈 결과를 "기록 없음" 과 "조건에 맞는 기록 없음" 으로 구분한다.
@@ -179,9 +192,6 @@ export default function AuditLogPage() {
     }
   };
 
-  // 검색어(디바운스 반영)가 바뀌면 같은 렌더 안에서 page 를 0 으로 되돌린다 — 이 화면의 입력·초기화가 만든 변경일 때만(WD-1352, useUrlPage).
-  // 액션·기간은 바꿀 때 핸들러가 page 를 함께 쓰므로 여기서 다루지 않는다.
-  const { effectivePage, markOwn } = useUrlPage({ actor: debouncedActor, target: debouncedTarget });
   /** 행위자·대상 입력 변경 — 디바운스가 따라오면 page 를 되돌리도록 알리고 주소의 해당 키만 쓴다. */
   const changeText = (key: 'actor' | 'target', value: string) => {
     markOwn({ [key]: value });
@@ -207,7 +217,13 @@ export default function AuditLogPage() {
   });
 
   // 주소의 page 가 마지막 쪽을 넘으면 마지막 쪽으로 고쳐 쓴다(WD-1352) — 조회를 보류한 역전 기간에는 판단하지 않는다.
-  const outOfRange = useClampUrlPage(effectivePage, query.data?.totalPages ?? 0, query.isPlaceholderData, !inverted);
+  const outOfRange = useClampUrlPage(
+    effectivePage,
+    query.data?.totalPages ?? 0,
+    query.isPlaceholderData,
+    !inverted,
+    query.data?.content.length === 0,
+  );
 
   // WD-1269·WD-1274: 빈 상태의 문구(message·필터 초기화 버튼 유무)와 재낭독 키는 「지금 필터의 응답이 도착한 뒤」에만 바꾼다.
   // keepPreviousData 라 필터를 바꾸면 새 응답 전까지 이전 결과가 화면에 남는데, 그 사이 문구·키를 바꾸면

@@ -83,7 +83,7 @@ export default function AccountListPage() {
   const keyword = searchParams.get('q') ?? '';
   // 「검색 초기화」 버튼은 누르면 사라지므로(WD-1270), 초점을 검색 입력으로 되돌릴 대상으로 ref 를 둔다.
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const debounced = useDebounceValue(keyword, 300).trim();
+  const debouncedKeyword = useDebounceValue(keyword, 300).trim();
   const canChange = hasPermission('platform:tenant:suspend');
   const [target, setTarget] = useState<PlatformAccountResponse | null>(null);
   // 계정 생성(WD-46)은 테넌트 생성의 앞단이라 같은 권한을 쓴다(서버 PlatformAccountController#create 주석).
@@ -92,7 +92,9 @@ export default function AccountListPage() {
   const columns = canChange ? 6 : 5;
 
   // 검색어(디바운스 반영)가 바뀌면 같은 렌더 안에서 page 를 0 으로 되돌린다 — 이 화면의 입력이 만든 변경일 때만(WD-1352, useUrlPage).
-  const { effectivePage, markOwn } = useUrlPage({ q: debounced });
+  // 바깥 주소 변경(뒤로가기·링크)이면 디바운스 없이 주소 검색어를 바로 쓴다 — page 와 어긋난 요청을 막는다(WD-1352 후속).
+  const { terms, effectivePage, markOwn } = useUrlPage({ q: keyword.trim() }, { q: debouncedKeyword });
+  const debounced = terms.q;
 
   /** 이 화면의 입력이 검색어를 바꿨다 — 디바운스가 따라오면 page 를 되돌리도록 알리고 주소의 q 만 쓴다. */
   const changeKeyword = (value: string) => {
@@ -109,7 +111,13 @@ export default function AccountListPage() {
   });
 
   // 주소의 page 가 마지막 쪽을 넘으면 마지막 쪽으로 고쳐 쓴다(WD-1352).
-  const outOfRange = useClampUrlPage(effectivePage, query.data?.totalPages ?? 0, query.isPlaceholderData);
+  const outOfRange = useClampUrlPage(
+    effectivePage,
+    query.data?.totalPages ?? 0,
+    query.isPlaceholderData,
+    true,
+    query.data?.content.length === 0,
+  );
 
   // WD-1274: 빈 상태 문구의 검색어는 「지금 검색어의 응답이 도착한 뒤」에만 바꾼다. keepPreviousData 라 검색어를 바꾸면
   // 새 응답 전까지 이전 결과가 남는데, 그 사이 문구를 바꾸면 아직 오지 않은 결과를 "없다"고 낭독하게 된다.
