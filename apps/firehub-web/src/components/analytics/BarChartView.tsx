@@ -37,7 +37,7 @@ export function BarChartView({ config, data, height }: BarChartViewProps) {
   const animate = chartAnimationActive(data.length);
   // WD-1385: 표로 보기에서는 막대가 화면에 없고 표 캡션(「전체 N행 중 처음 100행」)이 잘림을 알리므로 안내를 숨기고,
   // 표 아래 빈칸이 남지 않게 고정 높이도 주지 않는다. 캡션이 잘림을 대신하는 것은 표 상한(chart-a11y.ts
-  // CHART_SR_TABLE_ROW_LIMIT)이 BAR_CHART_MAX_BARS 와 같은 100이기 때문이다 — 둘 중 하나를 바꾸면 이 숨김도 다시 본다.
+  // CHART_SR_TABLE_ROW_LIMIT)이 BAR_CHART_MAX_BARS 와 같은 100이기 때문이다 — chart-styles.test.ts 가 같은 값인지 고정한다.
   const { tableMode } = useContext(ChartFigureContext);
   // WD-1285: 막대 수백~천 개를 SVG 로 그리면 UI 가 멈추므로 결과 순서대로 앞 BAR_CHART_MAX_BARS 개만 그린다.
   // 잘렸을 때 slice 가 매 렌더 새 배열을 만들어 recharts 가 다시 계산하지 않도록 data 가 같으면 결과를 재사용한다.

@@ -19,8 +19,10 @@ import { toPlotNumber } from './numeric-columns';
 /**
  * 스크린리더용 값 대체 표에 넣는 최대 행 수(WD-826).
  * 수천 행을 DOM 에 그대로 넣으면 렌더링이 무거워지고 읽기도 어려워 앞부분만 싣고 캡션으로 알린다.
+ * 막대·워터폴 뷰가 「표로 보기」에서 잘림 안내를 이 캡션에 맡기므로(WD-1385) 두 막대 상한과 같아야 한다 —
+ * chart-styles.test.ts 가 같은 값인지 고정한다.
  */
-const CHART_SR_TABLE_ROW_LIMIT = 100;
+export const CHART_SR_TABLE_ROW_LIMIT = 100;
 
 /** 표 셀 한 칸에 담는 값 문자열의 최대 길이(초과분은 …로 줄인다) */
 const CELL_MAX_LENGTH = 80;
