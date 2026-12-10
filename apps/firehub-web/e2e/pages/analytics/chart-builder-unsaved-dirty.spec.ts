@@ -176,3 +176,45 @@ test('신규 차트에서 저장 창에 쓴 이름은 취소해도 다음에 열
   await page.getByRole('button', { name: '저장', exact: true }).click();
   await expect(dialog.getByLabel('이름')).toHaveValue('지역별 매출');
 });
+
+test('dirty 상태에서 같은 경로·다른 검색 링크를 누르면 이탈 확인이 뜨고, 취소하면 편집이 남는다 (WD-1377 리뷰 1)', async ({
+  authenticatedPage: page,
+}) => {
+  await setupNewChartBuilderMocks(page);
+  await page.goto('/analytics/charts/new?queryId=1');
+  await expect(page.getByRole('combobox', { name: '저장된 쿼리' })).toHaveText('저장 쿼리 1');
+
+  // 차트 타입을 기본값(BAR)에서 바꿔 「미저장 변경사항」 표시를 띄운다 — 같은 타입 재클릭은
+  // markDirty(if (type !== chartType))에 안 걸려 표시 자체가 안 뜬다(WD-1377 리뷰 1).
+  await page.getByRole('button', { name: '히스토그램' }).click();
+  await expect(page.getByText('미저장 변경사항')).toBeVisible();
+
+  // 앱 안에는 아직 같은 경로 링크가 없어 문서 capture 핸들러를 그대로 태우기 어렵다 —
+  // body 에 직접 주입한다(WD-1377 리뷰 1 · 지적 1 + 5-②: <a> 클릭 경로로만 검증 가능).
+  await page.evaluate(() => {
+    const a = document.createElement('a');
+    a.href = '/analytics/charts/new?queryId=2';
+    a.id = 'wd1377-same-path';
+    a.textContent = '쿼리 2';
+    document.body.appendChild(a);
+  });
+
+  // 같은 pathname·다른 search 링크 → 이탈 확인이 뜨고 주소는 그대로여야 한다
+  await page.locator('#wd1377-same-path').click();
+  const alert = page.getByRole('alertdialog');
+  await expect(alert).toBeVisible();
+  await expect(alert).toContainText('저장하지 않은 변경사항');
+  await expect(page).toHaveURL('/analytics/charts/new?queryId=1');
+
+  // 취소하면 편집이 남는다 — 주소 유지 + 미저장 표시 그대로
+  await alert.getByRole('button', { name: '취소' }).click();
+  await expect(page).toHaveURL('/analytics/charts/new?queryId=1');
+  await expect(page.getByText('미저장 변경사항')).toBeVisible();
+
+  // 다시 클릭해 이탈을 확정하면 검색이 바뀌고(래퍼가 다시 마운트) 편집은 버려진다
+  await page.locator('#wd1377-same-path').click();
+  await page.getByRole('alertdialog').getByRole('button', { name: '이탈' }).click();
+  await expect(page).toHaveURL('/analytics/charts/new?queryId=2');
+  await expect(page.getByText('미저장 변경사항')).toHaveCount(0);
+  await expect(page.getByRole('combobox', { name: '저장된 쿼리' })).toHaveText('저장 쿼리 2');
+});

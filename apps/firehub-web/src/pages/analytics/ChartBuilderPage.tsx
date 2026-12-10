@@ -533,8 +533,8 @@ export function AddToDashboardDialog({
       mountedRef.current = false;
     };
   }, []);
-  // (WD-1148) 같은 ChartBuilderPage 가 :id 만 바뀐 채 살아 있으면(라우트에 key 없음) 언마운트로는 떠남을 못 가린다 —
-  // 늦게 온 성공 응답이 차트 B 를 보는 사용자를 대시보드로 끌고 가므로, 최신 chartId 를 ref 로 들고 시작 차트와 비교한다.
+  // (WD-1148) 차트가 바뀌면 래퍼가 다시 마운트하므로(WD-1377) 같은 인스턴스에 id 가 바뀌는 경우는 새 차트 저장 직후(/new → /:id, 래퍼가 예외로 남기는 전환)뿐 —
+  // 그때도 늦은 응답이 이동을 못 하게 최신 chartId 를 ref 로 들고 시작 차트와 비교한다.
   // 렌더 중 ref 대입은 react-hooks/refs 규칙이 막고, 렌더가 버려져도 값이 앞서 바뀌지 않도록 커밋 직후(layout effect)에 갱신한다
   const chartIdRef = useRef(chartId);
   useLayoutEffect(() => {
@@ -882,30 +882,42 @@ const chartSnapshot = (
 ): string => JSON.stringify([chartType, stableStringify(config), selectedQueryId]);
 
 /**
- * 차트 빌더 라우트 래퍼(WD-1371).
+ * 차트 빌더 라우트 래퍼(WD-1371 · WD-1377).
  *
  * 새 차트(/analytics/charts/new)와 기존 차트(/analytics/charts/:id)는 같은 라우트 요소라 React 가 컴포넌트 인스턴스를
- * 재사용한다. 그래서 기존 차트에서 같은 화면의 「새 차트」로 옮기면 앞 차트의 쿼리·저장 창 이름·설명·공유 값이 그대로 남았다.
- * 「기존 차트 → 새 차트」로 바뀌는 순간 key 를 올려 빌더 본문을 다시 마운트해 모든 state 를 처음 값으로 되돌린다.
+ * 재사용한다. 빌더 state 는 「첫 마운트에만 읽는 입력」(initialQueryId 등)과 applyChart 가 덮어쓰지 않는 값(미리보기
+ * 행·열, 표 보기 토글, 잘림 표시, 내보내기 권한)이 섞여 있어, 인스턴스를 재사용하면 앞 화면 값이 다음 화면에 남는다 —
+ * 새 차트 → 기존 차트(저장 없이), 기존 차트 → 다른 기존 차트, /new?queryId 변경이 대표적이다(WD-1377).
  *
- * 반대 방향(새 차트 → :id)은 일부러 다시 마운트하지 않는다 — 새 차트를 저장하면 주소가 /new → /:id 로 바뀌는데,
- * 같은 화면이라 방금 실행한 미리보기·고른 쿼리가 유지되어야 하기 때문이다.
+ * 그래서 **차트 조각(id)이나 검색 문자열이 바뀌는 전환마다** key 를 올려 빌더 본문을 다시 마운트해 모든 state 를
+ * 처음 값으로 되돌린다.
+ *
+ * 예외는 하나뿐이다 — 새 차트를 저장하면 주소가 /new → /:id 로 바뀌는데 같은 화면이라 방금 실행한 미리보기·고른
+ * 쿼리가 유지되어야 한다(WD-1239). Content 는 저장 직후 래퍼에 방금 만든 id 를 알리므로, 래퍼는 그 id 로의 전환일
+ * 때만 key 를 올리지 않는다(알림은 state 로 들고 렌더에서 읽는다 — ref 는 렌더에서 읽지 않는다).
  * 렌더 중 이전 값과 비교해 key 를 올리므로(useEffect 가 아님) 앞 차트 값이 한 프레임도 비치지 않는다.
  */
 export default function ChartBuilderPage() {
   const { id } = useParams<{ id: string }>();
-  const isNew = id === undefined;
-  const [prevIsNew, setPrevIsNew] = useState(isNew);
+  const [searchParams] = useSearchParams();
+  // 같은 차트 조각 + 같은 검색 문자열 = 같은 화면의 같은 입력. 하나라도 다르면 다시 마운트할 이유가 생긴다
+  const routeKey = `${id ?? 'new'}|${searchParams.toString()}`;
+  const [prevRouteKey, setPrevRouteKey] = useState(routeKey);
   const [epoch, setEpoch] = useState(0);
-  if (isNew !== prevIsNew) {
-    setPrevIsNew(isNew);
-    // 기존 차트 → 새 차트일 때만 다시 마운트한다
-    if (isNew) setEpoch((e) => e + 1);
+  // 방금 저장한 새 차트 id — Content 가 저장 직후 적어 두고, 래퍼는 그 전환에서만 다시 마운트를 건너뛴다(WD-1239)
+  const [justCreatedId, setJustCreatedId] = useState<number | null>(null);
+  if (routeKey !== prevRouteKey) {
+    setPrevRouteKey(routeKey);
+    // 새 차트 저장 직후(/new → 그 차트 id)만 다시 마운트하지 않는다. 길이 바뀔 때마다 표식을 비운다 —
+    // 표식은 바로 그 전환 한 번만 유효하다(id 가 없으면 String(justCreatedId) 와 같지 않으므로 별도 검사가 필요 없다).
+    const savedFromNew = justCreatedId !== null && id === String(justCreatedId);
+    setJustCreatedId(null);
+    if (!savedFromNew) setEpoch((e) => e + 1);
   }
-  return <ChartBuilderPageContent key={epoch} />;
+  return <ChartBuilderPageContent key={epoch} onJustCreated={setJustCreatedId} />;
 }
 
-function ChartBuilderPageContent() {
+function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number) => void }) {
   const navigate = useNavigate();
   const { id } = useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
@@ -914,6 +926,16 @@ function ChartBuilderPageContent() {
   const chartId = parseRouteId(id);
   const isInvalidId = chartId === null;
   const isNew = id === undefined;
+
+  // 저장 응답이 늦게 온 사이 사용자가 다른 화면으로 떠나면 이 인스턴스는 이미 언마운트됐다 —
+  // 이 뒤의 onJustCreated·navigate 는 살아 있는 래퍼에 섞여 들어가 저장 직후 예외를 오인시킨다(WD-1377 리뷰 2).
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // 접근성: 라벨↔컨트롤 연결용 id 접두사 (#432). 하드코딩 대신 useId 로 충돌을 원천 차단한다.
   const baseId = useId();
@@ -970,18 +992,16 @@ function ChartBuilderPageContent() {
   }, []);
   // 화면을 떠나면(언마운트) 도는 실행도 대체 처리한다(WD-1244) — 요청을 끊고 순번을 올려, 취소 오류가 catch 의 순번 검사로 조용히 버려지게.
   useEffect(() => invalidateRun, [invalidateRun]);
-  // 새 차트를 저장해 방금 만든 차트 id 로 옮길 때 그 id 를 잠시 들고 있는다(WD-1239 리뷰) — 같은 화면이 주소만 바뀐 것이라
-  // 진행 중이던 실행의 응답을 버리면 안 된다(버리면 미리보기가 빈 채로 남는다).
-  const justCreatedChartIdRef = useRef<number | null>(null);
-  // 새 차트(/new)→저장한 차트(/:id)와 :id→:다른 id 전환은 같은 인스턴스를 재사용한다(라우트에 key 없음 —
-  // 기존→새 차트일 때만 래퍼가 다시 마운트한다, WD-1371). 차트가 바뀌면
-  // 이전 화면에서 고른 타입 표식이 다음 새 차트로 새지 않게 초기화한다(WD-1212 후속).
+  // 래퍼에 알리는 그 id 를 이 인스턴스도 함께 기록한다 — [chartId] 효과가 래퍼 결정을 다시 추측하지 않게(WD-1377 리뷰 3)
+  const justCreatedIdRef = useRef<number | null>(null);
+  // 차트가 바뀌면 이전 화면에서 고른 타입 표식이 다음 차트로 새지 않게 초기화한다(WD-1212 후속).
   // 진행 중이던 실행의 응답도 무효로 만든다 — 옛 응답이 새 화면의 타입·설정을 덮어쓰지 않게(WD-1239). 첫 마운트에 올라가도 무해하다.
-  // 단, 방금 저장한 새 차트로의 전환은 같은 화면이므로 순번을 올리지 않는다.
   useEffect(() => {
     chartTypeUserPickedRef.current = false;
-    const savedFromNew = chartId !== null && chartId === justCreatedChartIdRef.current;
-    justCreatedChartIdRef.current = null;
+    // 저장 직후 전환(/new → 그 id)인지는 방금 onJustCreated 에 넘긴 id 로만 가른다 —
+    // chartId 변화로 다시 추측하면 래퍼 규칙과 어긋난다(WD-1377 리뷰 3).
+    const savedFromNew = justCreatedIdRef.current !== null && chartId === justCreatedIdRef.current;
+    justCreatedIdRef.current = null;
     // 순번만 올리면 옛 실행의 잠금(runningSeq)이 남아 옮겨 간 차트의 「쿼리 실행」이 잠긴다 — 잠금도 함께 푼다(WD-1243).
     if (!savedFromNew) invalidateRun();
   }, [chartId, invalidateRun]);
@@ -1132,7 +1152,7 @@ function ChartBuilderPageContent() {
   // 「대시보드로 가기」 토스트는 고정 id 를 쓴다 — 다시 띄우면 이전 것을 대체해 하나만 남는다.
   // 토스트는 전역 Toaster 에 있어 페이지를 떠나도 남고, 떠난 뒤 눌리면 이 페이지의 낡은 이동 함수가 불려
   // 다음 화면의 미저장 가드를 건너뛰므로 언마운트 때 닫는다(닫힌 토스트는 클릭될 수 없다)
-  // 같은 페이지 인스턴스에서 차트 id 만 바뀔 때도(라우트에 key 없음) 이전 차트의 토스트·기억한 경로를 닫는다
+  // 차트가 바뀌면 래퍼가 다시 마운트하므로(WD-1377) 이 정리는 새 차트 저장 직후 전환과 페이지를 떠날 때만 쓰인다 — 이전 차트의 토스트·기억한 경로를 닫는다
   useEffect(() => {
     return () => {
       toast.dismiss(GUARD_CANCEL_TOAST_ID);
@@ -1140,6 +1160,9 @@ function ChartBuilderPageContent() {
     };
   }, [chartId]);
   const { dialog: unsavedChangesDialog, requestNavigate } = useUnsavedChangesGuard(isDirty, {
+    // (WD-1377 리뷰 1) 같은 pathname 안에서 검색만 바뀌는 이동도 이탈로 본다 —
+    // 래퍼가 검색까지 라우트 키로 다시 마운트하므로(WD-1377) 확인 없이 편집이 버려진다.
+    interceptSamePathSearch: true,
     // (WD-1166) 「이탈」 확정 — 기억해 둔 대시보드 경로를 지운다
     onLeave: () => {
       pendingDashboardPathRef.current = null;
@@ -1548,12 +1571,16 @@ function ChartBuilderPageContent() {
         });
         toast.success(`차트 "${created.name}" 저장 완료`);
         saveDialogRef.current?.close();
+        // 이미 떠난 인스턴스 — 저장은 서버에 성공했으므로 안내(위 toast)까지만 하고 이동·표식은 하지 않는다.
+        if (!mountedRef.current) return;
         // 저장 성공 → dirty 해제 후 신규 차트 상세로 replace
         // (WD-1191) 방금 보낸 내용을 기준으로 다시 잡는다 — 다음 미저장 판정은 여기서 시작한다.
         baselineRef.current = chartSnapshot(chartType, config, selectedQueryId);
         setIsDirty(false);
-        // 같은 화면의 주소만 바뀌는 전환 — [chartId] 효과가 진행 중인 실행 응답을 버리지 않게 표시한다(WD-1239 리뷰)
-        justCreatedChartIdRef.current = created.id;
+        // 같은 화면의 주소만 바뀌는 전환 — 래퍼에 미리 알려 그 전환에서 다시 마운트를 건너뛰게 한다(WD-1239).
+        // 라우터 전환이 먼저 커밋되면 래퍼가 표식을 못 읽을 수 있으므로 navigate 전에 보낸다.
+        justCreatedIdRef.current = created.id;
+        onJustCreated(created.id);
         // 라우터 전환은 transition 으로 늦게 커밋된다 — 그 사이 도착한 응답도 저장된 차트로 보도록 바로 내린다
         isNewRef.current = false;
         navigate(`/analytics/charts/${created.id}`, { replace: true });
