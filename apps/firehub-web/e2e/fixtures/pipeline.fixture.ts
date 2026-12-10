@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 
 import type { PipelineDeleteImpact, PipelineDownstreamChainTrigger } from '../../src/types/pipeline';
 import {
@@ -135,4 +135,14 @@ export async function setupPipelineEditorMocks(page: Page, pipelineId = 1) {
  */
 export async function clickToolbarAddStep(page: Page) {
   await page.getByRole('button', { name: '스텝 추가', exact: true }).click();
+}
+
+/**
+ * 스텝 클릭 뒤 설정 패널이 선택을 따라잡을 때까지 기다린다(WD-1292).
+ * 패널은 지연 렌더라 따라잡기 전에는 inert·aria-busy 가 걸려 클릭·입력이 먹지 않는다.
+ */
+export async function expectStepPanelSettled(page: Page) {
+  const region = page.getByTestId('step-config-panel-region');
+  await expect(region).not.toHaveAttribute('inert', /.*/);
+  await expect(region).not.toHaveAttribute('aria-busy', /.*/);
 }
