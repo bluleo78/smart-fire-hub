@@ -138,7 +138,11 @@ test.describe('워크스페이스 전체 보기 — 관리자 (WD-192)', () => {
 
     await page.goto('/ai-insights/jobs');
     // 기본은 내 작업
-    await expect(page.getByRole('table', { name: '스마트 작업 목록' }).getByText('관리자 본인 작업')).toBeVisible();
+    const personalTable = page.getByRole('table', { name: '스마트 작업 목록' });
+    await expect(personalTable.getByText('관리자 본인 작업')).toBeVisible();
+    const timeHeaderName = /^(마지막 실행|다음 실행)$/;
+    const timeHeaderOrder = ['마지막 실행', '다음 실행'];
+    await expect(personalTable.getByRole('columnheader', { name: timeHeaderName })).toHaveText(timeHeaderOrder);
 
     await page.getByRole('tab', { name: '워크스페이스 전체' }).click();
     await expect(page).toHaveURL(/view=workspace/);
@@ -147,11 +151,13 @@ test.describe('워크스페이스 전체 보기 — 관리자 (WD-192)', () => {
     const table = page.getByRole('table', { name: '워크스페이스 전체 스마트 작업' });
     await expect(table.getByRole('columnheader', { name: '작성자' })).toBeVisible();
     await expect(table.getByRole('columnheader', { name: '실행 자격' })).toBeVisible();
+    await expect(table.getByRole('columnheader', { name: timeHeaderName })).toHaveText(timeHeaderOrder);
     const row10 = page.getByTestId('workspace-job-10');
     await expect(row10).toContainText('권한 잃은 사람 작업');
     await expect(row10).toContainText('홍길동');
     await expect(page.getByTestId('workspace-job-10-ineligible')).toHaveText(NO_PERMISSION_LABEL);
-    await expect(row10).toContainText('실패');
+    await expect(row10.getByRole('cell').nth(3)).toHaveText('실패');
+    await expect(row10.getByRole('cell').nth(4)).toHaveText('-');
     const row11 = page.getByTestId('workspace-job-11');
     await expect(row11).toContainText('김철수');
     await expect(row11).toContainText('정상');
@@ -202,10 +208,10 @@ test.describe('워크스페이스 전체 보기 — 관리자 (WD-192)', () => {
     await page.goto('/ai-insights/jobs?view=workspace');
 
     await expect(page.getByRole('table', { name: '워크스페이스 전체 스마트 작업' })).toBeVisible();
-    // 다음 실행은 네 번째 셀
-    await expect(page.getByTestId('workspace-job-20').getByRole('cell').nth(3)).toHaveText(/09:00 KST$/);
-    await expect(page.getByTestId('workspace-job-21').getByRole('cell').nth(3)).toHaveText(/ E[SD]T$/);
-    await expect(page.getByTestId('workspace-job-22').getByRole('cell').nth(3)).toHaveText(/\d{2}:\d{2} \S+$/);
+    // 다음 실행은 다섯 번째 셀
+    await expect(page.getByTestId('workspace-job-20').getByRole('cell').nth(4)).toHaveText(/09:00 KST$/);
+    await expect(page.getByTestId('workspace-job-21').getByRole('cell').nth(4)).toHaveText(/ E[SD]T$/);
+    await expect(page.getByTestId('workspace-job-22').getByRole('cell').nth(4)).toHaveText(/\d{2}:\d{2} \S+$/);
   });
 
   // WD-1255: 작업 버튼 열 머리글이 비어 있어 스크린리더가 열 이름을 읽지 못했다 — sr-only 이름 「작업」이 머리글(thead)에 정확히 하나 있어야 한다.

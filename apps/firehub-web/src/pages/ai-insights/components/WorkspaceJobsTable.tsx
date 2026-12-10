@@ -95,8 +95,8 @@ export function WorkspaceJobsTable() {
               <TableHead>작업명</TableHead>
               <TableHead>작성자</TableHead>
               <TableHead>실행 자격</TableHead>
-              <TableHead>다음 실행</TableHead>
               <TableHead>마지막 실행</TableHead>
+              <TableHead>다음 실행</TableHead>
               <TableHead>활성</TableHead>
               {/* WD-1255: 작업 열 머리글 — 스크린리더 표 모드에서 열 이름을 읽히게 sr-only 로 이름을 둔다 */}
               <TableHead className="w-[140px]"><span className="sr-only">작업</span></TableHead>
@@ -130,15 +130,15 @@ export function WorkspaceJobsTable() {
                     )}
                   </TableCell>
                   <TableCell className="text-sm text-muted-foreground">
+                    {job.lastExecutionStatus ? LAST_STATUS_LABELS[job.lastExecutionStatus] : '-'}
+                  </TableCell>
+                  <TableCell className="text-sm text-muted-foreground">
                     {/* nextExecuteAt 은 타임존 표기 없는 UTC 벽시계다 — 내 작업 목록과 같은 해석을 쓴다 (#348).
                         WD-1092: 시각 뒤에 작업 시간대 이름표(KST 등)를 붙여 다른 시간대 작업과 헷갈리지 않게 하고,
                         Intl 이 거부하는 시간대 값이 와도 표 전체가 깨지지 않도록 공용 포매터(브라우저 시간대로 대체)를 쓴다 */}
                     {job.enabled && job.nextExecuteAt
                       ? formatNextRunShortWithZone(parseUtcDate(job.nextExecuteAt), job.timezone ?? 'Asia/Seoul', now)
                       : '-'}
-                  </TableCell>
-                  <TableCell className="text-sm text-muted-foreground">
-                    {job.lastExecutionStatus ? LAST_STATUS_LABELS[job.lastExecutionStatus] : '-'}
                   </TableCell>
                   <TableCell>
                     <Badge variant={job.enabled ? 'default' : 'secondary'}>
