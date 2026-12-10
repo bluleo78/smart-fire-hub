@@ -20,13 +20,15 @@ const MAX_NAMES = 3;
  * 언마운트 때 loading 으로 되돌려 다시 열었을 때 이전 결과로 켜진 채 보이지 않게 한다.
  */
 function ReferencesDetails({ connectionId, onStatus }: { connectionId: number; onStatus: (s: Status) => void }) {
-  const { data, isPending, isError } = useApiConnectionReferences(connectionId);
-  const status: Status = isPending ? 'loading' : isError ? 'error' : data && data.totalCount > 0 ? 'blocked' : 'ready';
+  const { data, isPending, isFetching, isError } = useApiConnectionReferences(connectionId);
+  // isFetching: 닫힘 애니메이션 중 다시 열면 이전 결과가 캐시에 남아 있으므로, 새 조회가 끝날 때까지는 그 결과로 판단하지 않는다.
+  const loading = isPending || isFetching;
+  const status: Status = loading ? 'loading' : isError ? 'error' : data && data.totalCount > 0 ? 'blocked' : 'ready';
 
   useEffect(() => onStatus(status), [status, onStatus]);
   useEffect(() => () => onStatus('loading'), [onStatus]);
 
-  if (isPending) {
+  if (loading) {
     return (
       <p role="status" aria-live="polite" className="text-sm text-muted-foreground">
         이 연결을 쓰는 파이프라인을 확인하는 중…
@@ -51,9 +53,10 @@ function ReferencesDetails({ connectionId, onStatus }: { connectionId: number; o
   // 서버는 순서 없이 주므로, 열 때마다 앞 3개가 바뀌지 않게 이름(한글 순)·id 순으로 정렬한 뒤 자른다.
   const sorted = [...data.pipelines].sort((a, b) => a.name.localeCompare(b.name, 'ko') || a.id - b.id);
   const shown = sorted.slice(0, MAX_NAMES);
-  const rest = sorted.length - shown.length;
+  // 막힘 판정(totalCount)과 같은 수를 쓴다 — 서버가 pipelines 를 잘라 주면 목록 길이는 전체보다 작을 수 있다.
+  const rest = data.totalCount - shown.length;
   return (
-    <ReferencesBanner title={`이 연결을 쓰는 파이프라인 ${sorted.length}개`}>
+    <ReferencesBanner alert title={`이 연결을 쓰는 파이프라인 ${data.totalCount}개`}>
       <p>파이프라인 스텝이 이 연결을 쓰고 있어 삭제할 수 없습니다. 스텝에서 다른 연결로 바꾸거나 스텝을 지운 뒤 삭제하세요.</p>
       <p className="mt-1">
         {shown.map((p, i) => (
@@ -72,7 +75,7 @@ function ReferencesDetails({ connectionId, onStatus }: { connectionId: number; o
 }
 
 /** 경고 상자 — 디자인 시스템 인라인 배너(destructive). 삭제가 막히거나 실패할 수 있는 사유라 데이터셋 삭제 창과 같은 모양을 쓴다. */
-function ReferencesBanner({ title, children }: { title: string; children: ReactNode }) {
+function ReferencesBanner({ title, children, alert }: { title: string; children: ReactNode; alert?: boolean }) {
   return (
     <InlineBanner
       variant="destructive"
@@ -80,6 +83,9 @@ function ReferencesBanner({ title, children }: { title: string; children: ReactN
       title={<span className="text-destructive">{title}</span>}
       // break-keep: 한국어 이름 목록이 어절 중간에서 잘리지 않게 한다.
       className="break-keep"
+      // alert: 삭제가 막힌 이유는 AlertDialogDescription 밖에 있어 aria-describedby 로 읽히지 않는다. 조회 뒤에 나타나므로
+      // role=alert 로 나타나는 즉시 낭독시킨다(InlineBanner 기본 status/polite 를 덮어쓴다).
+      {...(alert ? { role: 'alert', 'aria-live': 'assertive' as const } : {})}
       data-testid="api-connection-references"
     >
       {children}
@@ -109,6 +115,9 @@ export function ApiConnectionDeleteConfirmDialog({
   trigger,
 }: ApiConnectionDeleteConfirmDialogProps) {
   const [status, setStatus] = useState<Status>('loading');
+  // 열 때마다 1 씩 올려 ReferencesDetails 를 새로 마운트한다 — 닫힘 애니메이션(~150ms) 중 다시 열면 언마운트되지 않아
+  // 이전 조회 결과로 「삭제」 가 켜질 수 있다.
+  const [openCount, setOpenCount] = useState(0);
   return (
     <DeleteConfirmDialog
       entityName="API 연결"
@@ -116,7 +125,13 @@ export function ApiConnectionDeleteConfirmDialog({
       extraDetail={extraDetail}
       onConfirm={onConfirm}
       trigger={trigger}
-      details={<ReferencesDetails connectionId={connectionId} onStatus={setStatus} />}
+      onOpenChange={(open) => {
+        if (open) {
+          setStatus('loading');
+          setOpenCount((c) => c + 1);
+        }
+      }}
+      details={<ReferencesDetails key={openCount} connectionId={connectionId} onStatus={setStatus} />}
       confirmDisabled={status === 'loading' || status === 'blocked'}
     />
   );

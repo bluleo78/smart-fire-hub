@@ -36,8 +36,9 @@ interface CommonProps {
 // 없이 여는 사용처(OntologyPage — 캔버스/아웃라인 Delete 키, #420)는 open/onOpenChange로 제어한다.
 // DeleteTypeConfirm.tsx와 동일한 판별 유니온(리뷰 M-5)을 재사용해 "trigger도 open도 안 넘긴" 채
 // 컴파일이 통과하는 것을 막는다.
+// (WD-1334) trigger 형은 열림 상태를 내부에 맡기되 onOpenChange 로 열림·닫힘만 알릴 수 있다 — 열 때마다 details 를 새로 마운트하려는 사용처용.
 type DeleteConfirmDialogProps = CommonProps &
-  ({ trigger: ReactNode; open?: never; onOpenChange?: never } | { trigger?: never; open: boolean; onOpenChange: (open: boolean) => void });
+  ({ trigger: ReactNode; open?: never; onOpenChange?: (open: boolean) => void } | { trigger?: never; open: boolean; onOpenChange: (open: boolean) => void });
 
 /**
  * 삭제 확인 버튼 — 창이 한 번 열린 동안 확인(onConfirm)을 한 번만 부른다 (WD-507).
