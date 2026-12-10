@@ -1,5 +1,5 @@
 import { AlertCircle, Boxes, PanelLeft, PanelLeftClose, PenLine, Plus, X } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { type ComponentProps, memo, useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 
 import { PageHeading } from '@/components/PageHeading';
@@ -10,14 +10,18 @@ import { SearchInput } from '@/components/ui/search-input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useCanWriteOntology, useOntologyById, useOntologyGraph, useOntologyList } from '@/hooks/queries/useOntology';
-import { useOntologyElementMutations, useOntologyMappingUsage } from '@/hooks/queries/useOntologyElement';
-import { useDirtyAggregator, useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
+import {
+  type OntologyElementMutations,
+  useOntologyElementMutations,
+  useOntologyMappingUsage,
+} from '@/hooks/queries/useOntologyElement';
+import { type ReportDirty, useDirtyAggregator, useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
 import { GRAPH_READ_RESTRICTED_MESSAGE, isForbiddenError, isGraphReadRestricted } from '@/lib/api-error';
 import { createTypePalette } from '@/lib/ontology-colors';
 import { mappingUsageFor } from '@/lib/ontology-mapping-usage';
 import { affectedRelationsFor, isLastActiveEntityType } from '@/lib/ontology-validation';
 import { cn } from '@/lib/utils';
-import type { GraphNode } from '@/types/ontology';
+import type { GraphNode, OntologySchema, OntologyStatus } from '@/types/ontology';
 
 import InstanceGraph from './components/InstanceGraph';
 import DeleteTypeConfirm from './components/model-editor/DeleteTypeConfirm';
@@ -120,6 +124,162 @@ function GraphEmptyNoOntology({ description, onCreate }: { description: string; 
     </div>
   );
 }
+
+// WD-129·WD-1355: 캔버스 Delete 확인 창이 매핑 사용처를 보여 주고 막는다 — 조회는 창과 함께 마운트될 때만 한다(인스펙터와 같은 캐시 키).
+// 페이지가 이 쿼리를 늘 구독하면 인스펙터가 같은 키를 조회할 때마다 useSyncExternalStore 가 페이지 전체를 동기 재렌더했다.
+function CanvasDeleteEntityDialog({
+  ontologyId,
+  entityTypeId,
+  ...props
+}: Omit<ComponentProps<typeof DeleteTypeConfirm>, 'mappingUsage' | 'open' | 'trigger'> & {
+  ontologyId: number;
+  entityTypeId: number | undefined;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const { data: mappingUsage } = useOntologyMappingUsage(ontologyId);
+  return <DeleteTypeConfirm {...props} mappingUsage={mappingUsageFor(mappingUsage, 'entityType', entityTypeId)} open />;
+}
+
+// 관계 쪽 캔버스 Delete 확인 창 — 위 CanvasDeleteEntityDialog 와 같은 이유로 창과 함께만 조회한다.
+function CanvasDeleteRelationDialog({
+  ontologyId,
+  relationId,
+  ...props
+}: Omit<ComponentProps<typeof DeleteConfirmDialog>, 'details' | 'confirmDisabled' | 'open' | 'trigger'> & {
+  ontologyId: number;
+  relationId: number | undefined;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const { data: mappingUsage } = useOntologyMappingUsage(ontologyId);
+  const relationMappingUsage = mappingUsageFor(mappingUsage, 'relation', relationId);
+  return (
+    <DeleteConfirmDialog
+      {...props}
+      details={<MappingUsageWarning subject="이 관계는" usage={relationMappingUsage} />}
+      confirmDisabled={relationMappingUsage != null}
+      open
+    />
+  );
+}
+
+interface ModelInspectorContentProps {
+  // 스키마가 아직 없으면(첫 로드 등) 인스펙터·생성 폼은 그리지 않고 문구만 둔다 — 원래 분기와 같다.
+  schema: OntologySchema | undefined;
+  // 지연된 인스펙터 상태(선택·생성 폼 여부) — 페이지의 긴급 상태가 아니라 useDeferredValue 결과다(WD-1355).
+  view: { selected: SchemaGraphSelection | null; creatingRelation: boolean; creatingEntity: boolean };
+  // 긴급 상태에 보여 줄 것(선택·생성 폼)이 있는가 — 편집 패널 부착과 같은 값이다. 지연 view 가 아직 못 따라왔을 때의 문구를 정한다.
+  hasContent: boolean;
+  mutations: OntologyElementMutations;
+  status: OntologyStatus | undefined;
+  restoreFocusRef: React.RefObject<HTMLElement | null>;
+  // 삭제 성공 알림 — 지운 요소(kind·id)를 함께 넘긴다. 지연 인스펙터가 더 오래 살아 있어, 삭제 응답이 오기 전에 다른 요소를
+  // 골랐다면 그 새 선택을 지우면 안 되기 때문이다(WD-1355).
+  onDeleted: (kind: 'entity' | 'relation', id: number) => void;
+  onRelationCreated: (id: number) => void;
+  onEntityCreated: (id: number) => void;
+  onCancelRelation: () => void;
+  onCancelEntity: () => void;
+  onEntityDirtyChange: ReportDirty;
+  onRelationDirtyChange: ReportDirty;
+}
+
+// 편집 패널 본문(타입/관계 인스펙터·생성 폼·안내 문구) — memo 로 감싸, 선택 클릭의 긴급 렌더(지연 값은 아직 이전 것)에서는
+// 다시 그려지지 않고 지연 렌더에서만 새 내용을 그리게 한다(WD-1355). 타입·관계 선택 클릭의 긴급 렌더에서는 props 가 바뀌지 않는다
+// (메모된 mutations·useCallback·같은 schema 참조, hasContent 는 선택→선택에서 그대로) — 뮤테이션 때는 당연히 다시 그린다.
+const ModelInspectorContent = memo(function ModelInspectorContent({
+  schema,
+  view,
+  hasContent,
+  mutations,
+  status,
+  restoreFocusRef,
+  onDeleted,
+  onRelationCreated,
+  onEntityCreated,
+  onCancelRelation,
+  onCancelEntity,
+  onEntityDirtyChange,
+  onRelationDirtyChange,
+}: ModelInspectorContentProps) {
+  const { selected } = view;
+  // 지연된 선택이 가리키는 타입/관계 — ModelOutline과 마찬가지로 id 없는 항목은 편집 대상이 될 수 없으므로 걸러낸다
+  // (요소 단위 편집 API가 id로 대화한다). ModelOutline/SchemaGraph가 id 없는 관계를 이미 걸러내 관계는 항상 id를 가진다.
+  const entity =
+    selected?.kind === 'entity'
+      ? schema?.entities.find((e): e is typeof e & { id: number } => e.id === selected.id && e.id != null)
+      : undefined;
+  const relation =
+    selected?.kind === 'relation'
+      ? schema?.relations.find((r): r is typeof r & { id: number } => r.id === selected.id && r.id != null)
+      : undefined;
+  if (entity && schema) {
+    return (
+      <EntityInspector
+        key={entity.id}
+        schema={schema}
+        entity={entity}
+        mutations={mutations}
+        onDeleted={() => onDeleted('entity', entity.id)}
+        restoreFocusRef={restoreFocusRef}
+        status={status}
+        onDirtyChange={onEntityDirtyChange}
+      />
+    );
+  }
+  if (relation && schema) {
+    return (
+      <RelationInspector
+        key={relation.id}
+        schema={schema}
+        relation={relation}
+        mutations={mutations}
+        onDeleted={() => onDeleted('relation', relation.id)}
+        restoreFocusRef={restoreFocusRef}
+        onDirtyChange={onRelationDirtyChange}
+      />
+    );
+  }
+  if (view.creatingRelation && schema) {
+    return (
+      <RelationInspector
+        schema={schema}
+        relation={null}
+        mutations={mutations}
+        onCreated={onRelationCreated}
+        onCancel={onCancelRelation}
+      />
+    );
+  }
+  if (view.creatingEntity && schema) {
+    return (
+      <EntityInspector
+        schema={schema}
+        entity={null}
+        mutations={mutations}
+        onCreated={onEntityCreated}
+        onCancel={onCancelEntity}
+      />
+    );
+  }
+  // 선택된 id가 더 이상 스키마에 없는 경우(동시 편집으로 삭제됨 등) — 어느 종류였는지 구분할 수 없으므로 종류 무관 안내 문구로 대체한다.
+  // 긴급 상태가 비었다면(방금 삭제해 선택이 풀림) 지연 값이 따라오는 중일 뿐이라 「찾을 수 없음」 대신 안내 문구를 둔다.
+  if (selected && hasContent) {
+    return <p className="text-sm text-muted-foreground">선택한 요소를 찾을 수 없습니다.</p>;
+  }
+  return (
+    <p
+      className={cn(
+        'text-sm text-muted-foreground',
+        // 여기서 hasContent 가 참이면 지연 view 가 아직 새 선택·생성 폼을 못 그린 것이다(첫 선택·생성 폼 열기 직후, WD-1355).
+        // 좁은 본문은 긴급 값으로 편집 패널을 이미 붙였으므로 안내 문구를 숨겨 빈 본문으로 둔다. 넓은 본문은 선택 전부터 이 문구가
+        // 떠 있던 자리라 새 내용이 그려질 때까지 그대로 둔다(화면 불변).
+        hasContent && '@max-[856px]/kg-body:hidden',
+      )}
+    >
+      왼쪽에서 타입 또는 관계를 선택하세요.
+    </p>
+  );
+});
 
 // 온톨로지 시각화 페이지 — 풀하이트 에디터 셸(툴바 + 좌측 타입 필터/아웃라인 + 캔버스 + 리사이즈
 // 인스펙터). 인스턴스 탭(그래프 탐색)은 여전히 읽기 전용이지만, 스키마 탭은 이제 이 페이지가 요소
@@ -369,26 +529,24 @@ export default function OntologyPage() {
     [graph],
   );
 
-  // 인스펙터에 내려줄 선택된 엔티티 타입 — ModelOutline과 마찬가지로 id 없는 항목은 편집 대상이 될 수
-  // 없으므로 걸러낸다(요소 단위 편집 API가 id로 대화한다).
-  const selectedEntity =
-    modelSelected?.kind === 'entity'
-      ? selectedSchema?.entities.find(
-          (e): e is typeof e & { id: number } => e.id === modelSelected.id && e.id != null,
-        )
-      : undefined;
-  // 인스펙터에 내려줄 선택된 관계(Task 5) — 위 selectedEntity와 대칭. ModelOutline/SchemaGraph가
-  // id 없는 관계를 이미 걸러내므로 여기서 찾은 관계는 항상 id를 가진다.
-  const selectedRelation =
-    modelSelected?.kind === 'relation'
-      ? selectedSchema?.relations.find(
-          (r): r is typeof r & { id: number } => r.id === modelSelected.id && r.id != null,
-        )
-      : undefined;
+  // 인스펙터가 보여 줄 것(선택·생성 폼 여부)을 한 값으로 묶어 지연시킨다(WD-1355). 인스펙터 마운트(속성 행·Select 들)가
+  // 무거워 클릭과 같은 렌더에서 그리면 클릭 뒤 첫 페인트가 수백 ms 막힌다. 그래서 아웃라인·캔버스·모드 버튼은 긴급 값으로
+  // 곧바로 바뀌고, 인스펙터만 useDeferredValue 로 다음(양보 가능한) 렌더에서 새 내용을 그린다. 셋을 따로 지연시키면
+  // 「생성 폼 → 요소 선택」 사이에 생성 플래그만 먼저 꺼져 안내 문구가 잠깐 비치므로 한 덩어리로 지연시킨다.
+  // 연달아 고르면 지연 렌더는 마지막 값으로 다시 시작하므로 인스펙터는 항상 마지막 선택을 보인다.
+  const inspectorView = useMemo(
+    () => ({ selected: modelSelected, creatingRelation, creatingEntity }),
+    [modelSelected, creatingRelation, creatingEntity],
+  );
+  const deferredInspectorView = useDeferredValue(inspectorView);
+  // 인스펙터가 아직 이전 선택을 보이는 중인가 — 본문 래퍼의 aria-busy 로 쓴다.
+  const inspectorPending = deferredInspectorView !== inspectorView;
 
   // 아웃라인/캔버스에서 요소를 선택하면 "새 관계 만들기"/"새 타입 만들기" 폼이 열려 있어도 닫는다 —
   // 셋을 동시에 보여줄 자리가 없다(인스펙터는 한 번에 하나만 보여준다).
   // 좁은 본문에서는 선택과 함께 펼쳐 둔 목록을 접는다(WD-130) — 편집 패널이 붙을 자리를 내준다.
+  // 선택 상태는 긴급 갱신으로 둔다 — 아웃라인 강조(aria-current)·캔버스 선택처럼 가벼운 소비처는 클릭 직후 첫 페인트에
+  // 바뀌어야 한다(WD-1355). 무거운 인스펙터만 아래 deferredInspectorView(지연 값)로 뒤따라 그린다.
   const selectModelElement = (selection: SchemaGraphSelection) => {
     setCreatingRelation(false);
     setCreatingEntity(false);
@@ -407,6 +565,24 @@ export default function OntologyPage() {
     setCreatingRelation(false);
     setCreatingEntity(false);
   };
+  // 인스펙터(메모 컴포넌트)에 넘기는 콜백 — 매 렌더 새 함수면 메모가 깨져, 선택 클릭의 긴급 렌더가 지연 중인 이전
+  // 인스펙터 전체(속성 행 포함)를 다시 그리게 된다(WD-1355). 상태 setter 만 쓰므로 한 번만 만든다.
+  // 삭제된 요소가 아직 현재 선택일 때만 선택을 푼다 — 삭제 요청이 도는 사이 다른 요소를 골랐다면 그 선택은 남긴다(WD-1355).
+  const clearModelSelection = useCallback(
+    (kind: 'entity' | 'relation', id: number) =>
+      setModelSelected((prev) => (prev?.kind === kind && prev.id === id ? null : prev)),
+    [],
+  );
+  const handleRelationCreated = useCallback((id: number) => {
+    setCreatingRelation(false);
+    setModelSelected({ kind: 'relation', id });
+  }, []);
+  const handleEntityCreated = useCallback((id: number) => {
+    setCreatingEntity(false);
+    setModelSelected({ kind: 'entity', id });
+  }, []);
+  const cancelCreatingRelation = useCallback(() => setCreatingRelation(false), []);
+  const cancelCreatingEntity = useCallback(() => setCreatingEntity(false), []);
 
   // 인스펙터 관계 클릭 → 대상 노드를 인스펙터에 로드하고 캔버스에서 포커싱한다.
   const navigateTo = (key: string) => {
@@ -456,13 +632,6 @@ export default function OntologyPage() {
   // 사라지면 find가 undefined를 내 다이얼로그가 조용히 안 뜬다).
   const canvasDeleteRelation =
     canvasDeleteRelationId != null ? selectedSchema?.relations.find((r) => r.id === canvasDeleteRelationId) : undefined;
-  // WD-129: 캔버스 Delete 키 삭제 확인 창도 데이터셋 매핑 사용처를 보여 주고 막는다. 창이 열릴 때만 묻는다 — 캔버스를 보는 것만으로
-  // 사용처를 조회하지 않게 한다(인스펙터와 같은 캐시 키라 이미 받아 둔 값이 있으면 그대로 쓴다).
-  const { data: mappingUsage } = useOntologyMappingUsage(
-    elementMutations.ontologyId,
-    canvasDeleteEntity != null || canvasDeleteRelation != null,
-  );
-  const canvasDeleteRelationMappingUsage = mappingUsageFor(mappingUsage, 'relation', canvasDeleteRelationId ?? undefined);
 
   // 캔버스에서 Delete로 엔티티 타입 삭제를 요청 — EntityInspector의 isLastActiveType과 같은 조건
   // (isLastActiveEntityType, ontology-validation.ts, 리뷰 M-3)을 선반영한다(서버가 400으로 거부하는
@@ -945,56 +1114,32 @@ export default function OntologyPage() {
                   <X className="h-3.5 w-3.5" />
                 </Button>
               </div>
-              {selectedEntity && selectedSchema ? (
-                <EntityInspector
-                  key={selectedEntity.id}
+              {/* 대기 중(WD-1355) — 인스펙터가 아직 이전 선택(A)의 폼을 보이는 동안은 inert 로 막고 흐리게 한다.
+                  막지 않으면 A 폼에 입력한 값이 A 에 저장되거나, 지연 렌더가 B 의 인스펙터(다른 key)로 갈아끼울 때
+                  blur 저장 없이 사라진다. 아웃라인 항목 클릭은 mousedown 에서 이미 blur 가 일어나 A 의 편집이 저장된 뒤
+                  선택이 바뀌므로 inert 가 그 저장을 막지 않는다. 포커스가 body 로 빠지는 것은 감수한다. */}
+              <div
+                data-testid="model-inspector-content"
+                aria-busy={inspectorPending || undefined}
+                inert={inspectorPending}
+                className="aria-busy:pointer-events-none aria-busy:opacity-60"
+              >
+                <ModelInspectorContent
                   schema={selectedSchema}
-                  entity={selectedEntity}
+                  view={deferredInspectorView}
+                  hasContent={inspectorHasContent}
                   mutations={elementMutations}
-                  onDeleted={() => setModelSelected(null)}
-                  restoreFocusRef={editorFocusRestoreRef}
                   status={selectedOntology?.status}
-                  onDirtyChange={makeModelDirtyReporter('entity')}
-                />
-              ) : selectedRelation && selectedSchema ? (
-                <RelationInspector
-                  key={selectedRelation.id}
-                  schema={selectedSchema}
-                  relation={selectedRelation}
-                  mutations={elementMutations}
-                  onDeleted={() => setModelSelected(null)}
                   restoreFocusRef={editorFocusRestoreRef}
-                  onDirtyChange={makeModelDirtyReporter('relation')}
+                  onDeleted={clearModelSelection}
+                  onRelationCreated={handleRelationCreated}
+                  onEntityCreated={handleEntityCreated}
+                  onCancelRelation={cancelCreatingRelation}
+                  onCancelEntity={cancelCreatingEntity}
+                  onEntityDirtyChange={makeModelDirtyReporter('entity')}
+                  onRelationDirtyChange={makeModelDirtyReporter('relation')}
                 />
-              ) : creatingRelation && selectedSchema ? (
-                <RelationInspector
-                  schema={selectedSchema}
-                  relation={null}
-                  mutations={elementMutations}
-                  onCreated={(id) => {
-                    setCreatingRelation(false);
-                    setModelSelected({ kind: 'relation', id });
-                  }}
-                  onCancel={() => setCreatingRelation(false)}
-                />
-              ) : creatingEntity && selectedSchema ? (
-                <EntityInspector
-                  schema={selectedSchema}
-                  entity={null}
-                  mutations={elementMutations}
-                  onCreated={(id) => {
-                    setCreatingEntity(false);
-                    setModelSelected({ kind: 'entity', id });
-                  }}
-                  onCancel={() => setCreatingEntity(false)}
-                />
-              ) : modelSelected ? (
-                // 선택된 id가 더 이상 스키마에 없는 경우(동시 편집으로 삭제됨 등) — 어느 종류였는지
-                // 구분할 수 없으므로 종류 무관 안내 문구로 대체한다.
-                <p className="text-sm text-muted-foreground">선택한 요소를 찾을 수 없습니다.</p>
-              ) : (
-                <p className="text-sm text-muted-foreground">왼쪽에서 타입 또는 관계를 선택하세요.</p>
-              )}
+              </div>
             </div>
           )}
         </div>
@@ -1005,11 +1150,11 @@ export default function OntologyPage() {
           않으므로 AlertDialog가 open/onOpenChange로만 제어된다(DeleteTypeConfirm.tsx 참고) — Cancel/
           Esc/바깥 클릭도 Radix가 onOpenChange(false)로 알려주므로 여기서 상태만 비우면 된다. */}
       {canvasDeleteEntity && (
-        <DeleteTypeConfirm
+        <CanvasDeleteEntityDialog
+          ontologyId={elementMutations.ontologyId}
+          entityTypeId={canvasDeleteEntityId ?? undefined}
           entity={canvasDeleteEntity}
           affectedRelations={canvasDeleteAffectedRelations}
-          mappingUsage={mappingUsageFor(mappingUsage, 'entityType', canvasDeleteEntityId ?? undefined)}
-          open
           onOpenChange={(o) => {
             if (!o) setCanvasDeleteEntityId(null);
           }}
@@ -1047,12 +1192,11 @@ export default function OntologyPage() {
           넘기지 않으므로 AlertDialog가 open/onOpenChange로만 제어된다 — Cancel/Esc/바깥 클릭도 Radix가
           onOpenChange(false)로 알려주므로 여기서 상태만 비우면 된다. */}
       {canvasDeleteRelation && (
-        <DeleteConfirmDialog
+        <CanvasDeleteRelationDialog
+          ontologyId={elementMutations.ontologyId}
+          relationId={canvasDeleteRelationId ?? undefined}
           entityName="관계"
           itemName={`${canvasDeleteRelation.subject} → ${canvasDeleteRelation.relation} → ${canvasDeleteRelation.object}`}
-          details={<MappingUsageWarning subject="이 관계는" usage={canvasDeleteRelationMappingUsage} />}
-          confirmDisabled={canvasDeleteRelationMappingUsage != null}
-          open
           onOpenChange={(o) => {
             if (!o) setCanvasDeleteRelationId(null);
           }}
