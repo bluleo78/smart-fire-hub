@@ -390,7 +390,20 @@ export default function PipelineEditorPage() {
   // 선택 해제(null)는 지연하지 않는다 — 닫기·삭제 뒤 초점 복귀(focusWhenLost)는 닫기 버튼이 같은 커밋에서 사라져
   // 초점이 body 로 떨어진다는 전제라, 지연하면 inert 가 된 옛 패널의 버튼이 남아 복귀가 일어나지 않는다. 개요 패널은 가벼워 지연 이득도 없다.
   const deferredStepId = useDeferredValue(state.selectedStepId);
-  const panelStepId = state.selectedStepId === null ? null : deferredStepId;
+  // WD-1373: 직전에 커밋된 패널이 개요였는가. 선택 해제 직후 다른 스텝을 고르면 지연 값(deferredStepId)이
+  // 아직 해제 전의 옛 스텝 id 를 들고 있어, 그대로 쓰면 옛 스텝 설정이 잠깐 비친다.
+  // 개요에서 넘어오는 중이면 지연 값이 선택값을 따라잡기 전까지 개요(null)를 유지한다.
+  const panelShownOverviewRef = useRef(true);
+  const panelStepId =
+    state.selectedStepId === null
+      ? null
+      : panelShownOverviewRef.current && deferredStepId !== state.selectedStepId
+        ? null
+        : deferredStepId;
+  // 커밋마다 "지금 패널이 개요인가"를 기록한다 (렌더 중에는 쓰지 않고 레이아웃 이펙트에서 갱신).
+  useLayoutEffect(() => {
+    panelShownOverviewRef.current = panelStepId === null;
+  });
   const panelPending = panelStepId !== state.selectedStepId;
   // 패널이 지연 id 로 커밋된 뒤에야 새 스텝의 이름 입력이 DOM 에 있다 — 부모 effect 는 자식(StepConfigPanel) 커밋 뒤에 돌므로
   // 패널이 따라잡은 커밋(panelStepId === state.selectedStepId)에서 포커스하면 시간 추측(setTimeout) 없이 맞는 입력을 잡는다.

@@ -77,4 +77,31 @@ test.describe('파이프라인 에디터 — 스텝 선택 지연 렌더 (WD-129
     await expect(page.locator('#step-name')).toHaveCount(0);
     await expectStepPanelSettled(page);
   });
+
+  // WD-1373: 선택 해제 직후 다른 스텝을 고르면, 지연 값이 아직 옛 스텝 id 를 들고 있어도 패널은 옛 스텝이 아니라 개요를 보여야 한다
+  test('선택 해제 직후 다른 스텝을 고르면 지연 중에 옛 스텝이 아니라 개요를 보인다', async ({ authenticatedPage: page }) => {
+    await page.locator('.react-flow__node').filter({ hasText: '스텝-A' }).click();
+    await expect(page.locator('#step-name')).toHaveValue('스텝-A');
+
+    // 같은 태스크 안에서 해제 → 재선택을 연달아 일으키고, 마이크로태스크 두 번 뒤(지연 렌더 전)의 패널 상태를 읽는다
+    const snapshot = await page.evaluate(async () => {
+      const pane = document.querySelector('.react-flow__pane') as HTMLElement;
+      pane.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      const nodeB = Array.from(document.querySelectorAll('.react-flow__node')).find((n) =>
+        n.textContent?.includes('스텝-B'),
+      ) as HTMLElement;
+      nodeB.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      const input = document.querySelector('#step-name') as HTMLInputElement | null;
+      return input ? input.value : null;
+    });
+    // 옛 스텝-A 값이 비치면 안 된다 (개요라 #step-name 자체가 없다)
+    expect(snapshot).toBeNull();
+
+    await expect(page.locator('#step-name')).toHaveValue('스텝-B');
+    await expectStepPanelSettled(page);
+  });
 });
