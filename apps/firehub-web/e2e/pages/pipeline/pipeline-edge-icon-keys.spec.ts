@@ -199,9 +199,15 @@ test.describe('연결선 아이콘 버튼 키보드 (WD-1009)', () => {
     await expect(page.locator('.react-flow__node')).toHaveCount(4);
     const newId = (await nodeDataIds(page)).find((id) => !beforeIds.includes(id));
     expect(newId).toBeDefined();
-    await expect
-      .poll(() => page.evaluate(() => document.activeElement?.closest('.react-flow__node')?.getAttribute('data-id') ?? null))
-      .toBe(newId);
+    const focusedNodeId = () =>
+      page.evaluate(() => document.activeElement?.closest('.react-flow__node')?.getAttribute('data-id') ?? null);
+    await expect.poll(focusedNodeId).toBe(newId);
+    // WD-1374: 지연 설정 패널(WD-1292)이 따라잡은 뒤 WD-545 이름 입력 초점 효과가 늦게 초점을 빼앗던 문제 —
+    // 위 poll 은 노드가 초점을 잠깐 쥔 순간만 잡으면 통과하므로, 패널이 새 스텝을 그려 따라잡을 때까지(aria-busy 해제) 기다린 뒤
+    // 이름 입력 초점 효과가 돌 두 프레임을 두고도 초점이 새 노드에 머무는지 다시 확인한다(고정 대기 대신 상태를 기다려 부하와 무관하게)
+    await expect(page.getByTestId('step-config-panel-region')).not.toHaveAttribute('aria-busy', 'true');
+    await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+    expect(await focusedNodeId()).toBe(newId);
     // 삽입 후 바로 다음 동작(계획 Review Focus) — Tab 은 캔버스 밖 body 로 빠지지 않고 다음 초점 가능 요소로 가야 한다
     await page.keyboard.press('Tab');
     expect(await page.evaluate(() => document.activeElement?.tagName ?? '')).not.toBe('BODY');

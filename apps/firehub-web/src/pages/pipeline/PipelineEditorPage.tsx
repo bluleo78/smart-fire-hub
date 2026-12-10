@@ -418,7 +418,13 @@ export default function PipelineEditorPage() {
     pendingNameFocusRef.current = null;
     const selected = state.selectedStepId;
     if (selected && !knownBeforeAdd.has(selected)) {
-      stepNameInputRef.current?.focus();
+      // 키보드 「스텝 삽입」은 캔버스가 새 노드로 초점을 옮기는데(WD-1034), 지연 패널(WD-1292)이 늦게 따라잡으면
+      // 이 효과가 그 뒤에 이름 입력으로 초점을 뺏었다(WD-1374). 초점이 이미 새 스텝 노드에 있으면 그대로 둔다.
+      // 옛 노드(다음 스텝 추가 버튼)·툴바·마우스 경로는 data-id 가 새 스텝과 달라 지금처럼 이름 입력으로 간다.
+      const focusedNodeId = document.activeElement?.closest('.react-flow__node')?.getAttribute('data-id');
+      if (focusedNodeId !== selected) {
+        stepNameInputRef.current?.focus();
+      }
     }
   }, [addRequestSeq, panelPending, state.selectedStepId]);
 
