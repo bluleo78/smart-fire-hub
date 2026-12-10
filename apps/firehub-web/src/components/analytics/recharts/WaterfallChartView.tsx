@@ -1,14 +1,14 @@
 // apps/firehub-web/src/components/analytics/recharts/WaterfallChartView.tsx
 // 누적 증감을 폭포 형태로 표현. config.xAxis = 카테고리, config.yAxis[0] = 변화량(양수/음수 모두 허용).
 // 투명한 base bar + 색상 bar 스택으로 floating bar를 구현한다.
-import { useMemo } from 'react';
+import { useContext, useMemo } from 'react';
 import {
 Bar, CartesianGrid, Cell,   ComposedChart, ReferenceLine,
   ResponsiveContainer, Tooltip,
 XAxis, YAxis, } from 'recharts';
 
 import { limitBarRows, transformWaterfallData, type WaterfallRow } from '../chart-derived-data';
-import { HIDDEN_CHART_ROOT_PROPS } from '../chart-figure-context';
+import { ChartFigureContext, HIDDEN_CHART_ROOT_PROPS } from '../chart-figure-context';
 import {
   chartAnimationActive,
   TOOLTIP_CONTENT_STYLE,
@@ -22,6 +22,10 @@ import { ChartDrawingArea } from '../ChartDrawingArea';
 export function WaterfallChartView({ data, config, height }: ChartViewProps) {
   // WD-826: 누적 계산은 값 대체 표(chart-a11y)와 같은 함수를 쓴다 — 표가 단계별 증감과 누적을 함께 전하게
   const valueKey = config.yAxis[0] ?? '';
+  // WD-1328 리뷰 후속: 표로 보기에서는 그림이 숨고 표 캡션(「전체 N행 중 처음 100행」)이 잘림을 알리므로 안내를 숨기고,
+  // 표 아래 빈칸이 남지 않게 고정 높이도 주지 않는다(막대 차트는 WD-1385 가 같은 처리를 한다). 표 상한(chart-a11y.ts
+  // CHART_SR_TABLE_ROW_LIMIT)과 WATERFALL_CHART_MAX_BARS 가 같은 100이라 캡션이 안내를 대신한다.
+  const { tableMode } = useContext(ChartFigureContext);
   // 누적·넘침 판정은 전체 행으로 한다 — 대체 표(chart-a11y)도 전체 행으로 판정하므로, 101번째 이후에서만 넘치는 결과도
   // 그림과 표가 같은 「넘침」 안내를 보이게 한다(WD-1328 리뷰). 전체 누적 계산은 O(n) 이라 1,000행도 가볍다.
   const { rows: allRows, overflow } = useMemo(
@@ -51,8 +55,12 @@ export function WaterfallChartView({ data, config, height }: ChartViewProps) {
 
   return (
     // 세로 flex 루트 — 안내 줄은 흐름 안 행이고 그림 영역이 남은 높이를 차지한다(BarChartView 와 같은 구조).
-    <div className="flex w-full flex-col" style={{ height: height ?? '100%' }}>
-      {truncated && (
+    <div
+      className="flex w-full flex-col"
+      data-testid="waterfall-chart-root"
+      style={tableMode ? undefined : { height: height ?? '100%' }}
+    >
+      {truncated && !tableMode && (
         // 잘렸다는 안내 — 그림 밖에 두어 스크린리더가 읽는다. 정적 안내라 role=alert 없이 포인터는 통과시킨다.
         <p
           className="pointer-events-none mb-2 shrink-0 truncate text-xs text-muted-foreground"
