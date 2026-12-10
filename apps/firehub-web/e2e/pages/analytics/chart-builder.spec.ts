@@ -1,3 +1,5 @@
+import type { Page } from '@playwright/test';
+
 import { createQueryResult } from '../../factories/analytics.factory';
 import {
   setupChartBuilderMocks,
@@ -171,6 +173,108 @@ test.describe('차트 빌더 페이지', () => {
     // POST payload 검증
     const req = await createCapture.waitForRequest();
     expect(req.payload).toMatchObject({ name: '화재 현황 차트' });
+  });
+
+  // WD-1358 테스트 공용 로케이터 — 툴바 저장 버튼·「저장된 쿼리」 칸·쿼리 필수 오류 줄
+  const toolbarSave = (page: Page) => page.getByRole('button', { name: '저장', exact: true });
+  const queryTrigger = (page: Page) => page.getByRole('combobox', { name: '저장된 쿼리' });
+  const queryRequiredAlert = (page: Page) =>
+    page.getByRole('alert').filter({ hasText: '쿼리를 선택하면 저장할 수 있습니다.' });
+
+  // 회귀 가드(WD-1358): 쿼리 없이 저장을 누르면 저장 창이 열렸다가 만들기에서야 토스트로 쿼리를 고르라고 했다.
+  // 쿼리 칸은 창 뒤에 가려져 어디를 고칠지 안 보이므로, 창을 열지 않고 칸에 포커스·인라인 오류를 낸다.
+  test('새 차트: 쿼리 없이 저장을 누르면 창이 열리지 않고 「저장된 쿼리」 칸에 포커스·오류가 보인다 (WD-1358)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupNewChartBuilderMocks(page);
+    // 차트 생성 POST 가 한 건도 나가지 않는지 확인하기 위해 요청을 센다
+    let chartPostCount = 0;
+    page.on('request', (req) => {
+      if (req.method() === 'POST' && new URL(req.url()).pathname === '/api/v1/analytics/charts') {
+        chartPostCount += 1;
+      }
+    });
+    await page.goto('/analytics/charts/new');
+
+    await toolbarSave(page).click();
+
+    const trigger = queryTrigger(page);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    await expect(trigger).toHaveAttribute('aria-invalid', 'true');
+    await expect(
+      queryRequiredAlert(page),
+    ).toBeVisible();
+    // 토스트로 중복 안내하지 않는다
+    await expect(page.locator('[data-sonner-toast]').filter({ hasText: '쿼리를 선택하세요.' })).toHaveCount(0);
+    expect(chartPostCount).toBe(0);
+  });
+
+  test('새 차트: 오류가 뜬 뒤 쿼리를 고르면 오류가 사라지고 저장 창이 열린다 (WD-1358)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupNewChartBuilderMocks(page);
+    await page.goto('/analytics/charts/new');
+
+    await toolbarSave(page).click();
+    const trigger = queryTrigger(page);
+    const errorAlert = queryRequiredAlert(page);
+    await expect(errorAlert).toBeVisible();
+
+    await trigger.click();
+    await page.getByRole('option', { name: '저장 쿼리 1' }).click();
+    await expect(errorAlert).toHaveCount(0);
+    await expect(trigger).not.toHaveAttribute('aria-invalid', 'true');
+
+    await toolbarSave(page).click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+  });
+
+  test('새 차트: 쿼리 목록 조회가 실패한 채 저장을 누르면 인라인 오류 대신 사유 토스트를 보이고 창은 열리지 않는다 (WD-1358)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupNewChartBuilderMocks(page);
+    // 뒤에 등록한 라우트가 먼저 적용되므로 목록 조회만 500 으로 덮어쓴다
+    await page.route(
+      (url) => url.pathname === '/api/v1/analytics/queries',
+      (route) => {
+        if (route.request().method() !== 'GET') return route.fallback();
+        return route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ status: 500, error: 'Internal Server Error', message: '서버 오류' }),
+        });
+      },
+    );
+    await page.goto('/analytics/charts/new');
+    await expect(page.getByText('저장 쿼리 목록을 불러오지 못했습니다.')).toBeVisible();
+
+    await toolbarSave(page).click();
+
+    await expect(
+      page.locator('[data-sonner-toast]').filter({ hasText: '저장 쿼리 목록을 불러오지 못해 저장할 수 없습니다.' }),
+    ).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    // 고를 수 없는 칸에 「쿼리를 선택하면…」 인라인 오류를 중복으로 띄우지 않는다
+    await expect(
+      queryRequiredAlert(page),
+    ).toHaveCount(0);
+  });
+
+  test('새 차트: 390px 폭에서도 오류를 낸 쿼리 칸이 화면 안에 보인다 (WD-1358)', async ({
+    authenticatedPage: page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await setupNewChartBuilderMocks(page);
+    await page.goto('/analytics/charts/new');
+
+    await toolbarSave(page).click();
+
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(queryTrigger(page)).toBeInViewport();
+    await expect(
+      queryRequiredAlert(page),
+    ).toBeInViewport();
   });
 
   /**

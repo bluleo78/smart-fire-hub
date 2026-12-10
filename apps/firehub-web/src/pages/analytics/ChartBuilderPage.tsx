@@ -845,6 +845,9 @@ export function AddToDashboardDialog({
 
 const NO_QUERY = '__none__';
 
+/** 쿼리 없이 저장을 눌렀을 때 「저장된 쿼리」 칸 아래에 보이는 안내 문구 (WD-1358) */
+const QUERY_REQUIRED_MESSAGE = '쿼리를 선택하면 저장할 수 있습니다.';
+
 /**
  * (WD-1191) 안정 직렬화 — 값이 같으면 늘 같은 문자열이 나오도록 객체 키를 정렬하고, 객체 안에서
  * 값이 null·undefined 인 키는 키가 없는 것과 같게 뺀다. 서버(JSONB)에서 온 config 는 키 순서가 뒤섞여 있고
@@ -986,6 +989,10 @@ export default function ChartBuilderPage() {
   const [exportAllowed, setExportAllowed] = useState(false);
   // 저장 창의 열림·입력값·이름 오류는 SaveDialogHost 안에 있다 — 페이지가 들고 있으면 열기·입력마다 페이지가 다시 그려진다(WD-1359)
   const saveDialogRef = useRef<SaveDialogHostHandle>(null);
+  // 쿼리 없이 저장을 눌렀을 때의 오류(WD-1358) — 저장 창을 열지 않고 「저장된 쿼리」 칸에 바로 보여 주며, 쿼리를 고르면 사라진다
+  const [queryRequiredShown, setQueryRequiredShown] = useState(false);
+  // 오류를 낸 「저장된 쿼리」 칸으로 포커스를 옮기기 위한 ref (디자인 가이드 09 E절: 제출 시 첫 오류 칸 포커스)
+  const savedQueryTriggerRef = useRef<HTMLButtonElement>(null);
   // 대시보드 추가 다이얼로그 상태 (#97)
   const [addToDashboardOpen, setAddToDashboardOpen] = useState(false);
 
@@ -1328,6 +1335,8 @@ export default function ChartBuilderPage() {
   const handleQueryChange = (value: string) => {
     const nextId = value === NO_QUERY ? null : parseInt(value, 10);
     if (nextId !== selectedQueryId) {
+      // 선택이 바뀌면 「쿼리를 선택하면 저장할 수 있습니다」 오류는 더 이상 맞지 않으므로 지운다(WD-1358)
+      setQueryRequiredShown(false);
       markDirty();
       // 쿼리가 바뀌면 진행 중이던 실행의 응답을 무효로 만들고 실행 잠금도 푼다 — 옛 쿼리 결과가 새 선택을 채우지 않게(WD-1239),
       // 옛 응답을 기다리느라 새 쿼리를 실행하지 못하는 일이 없게(WD-1243)
@@ -1340,8 +1349,28 @@ export default function ChartBuilderPage() {
     setExportAllowed(false);
   };
 
+  // 쿼리가 이미 골라져 있으면(서버 버전 다시 불러오기 등으로 선택이 채워진 경우 포함) 옛 오류는 보이지 않는다(WD-1358)
+  const showQueryRequired = queryRequiredShown && !selectedQueryId;
+
   const handleSaveClick = () => {
     if (!canEdit) return; // 남의 차트는 저장 창을 열지 않는다(WD-196)
+    if (!selectedQueryId) {
+      // 쿼리 목록을 불러오는 중이거나 실패했으면 칸이 비활성이라 고를 수도 포커스를 줄 수도 없다 —
+      // 「쿼리를 선택하라」는 인라인 오류 대신 왜 저장할 수 없는지만 토스트로 알린다(실패는 칸 아래 안내도 이미 보인다)
+      if (queriesLoading || queriesError) {
+        toast.error(
+          queriesError
+            ? '저장 쿼리 목록을 불러오지 못해 저장할 수 없습니다.'
+            : '저장 쿼리 목록을 불러오는 중입니다. 잠시 뒤 다시 저장해 주세요.',
+        );
+        return;
+      }
+      // 쿼리 없이는 저장할 수 없다 — 창을 열고 나서야 토스트로 알리면 창 뒤에 가려진 쿼리 칸이 어디인지 안 보이므로,
+      // 창을 열지 않고 칸에 인라인 오류를 내고 포커스를 옮긴다(디자인 가이드 06 인라인 우선·09 E절 첫 오류 칸 포커스)
+      setQueryRequiredShown(true);
+      savedQueryTriggerRef.current?.focus();
+      return;
+    }
     // 입력값 채우기·오류 비우기·열기가 모두 SaveDialogHost 안에서 일어나 페이지는 다시 그려지지 않는다
     saveDialogRef.current?.open(
       existingChart
@@ -1390,6 +1419,7 @@ export default function ChartBuilderPage() {
     const saveForm = saveDialogRef.current?.getForm();
     if (!saveForm || !hasVisibleText(saveForm.name)) return;
     saveDialogRef.current?.setNameError(null);
+    // 방어용 — 저장 창은 쿼리가 있을 때만 열리므로(handleSaveClick, WD-1358) 화면에서는 닿지 않는다
     if (!selectedQueryId) {
       toast.error('쿼리를 선택하세요.');
       return;
@@ -1744,6 +1774,10 @@ export default function ChartBuilderPage() {
                 >
                   <SelectTrigger
                     id={`${baseId}-saved-query`}
+                    ref={savedQueryTriggerRef}
+                    // 쿼리 없이 저장을 눌렀을 때 빨간 테두리·오류 문구 연결(WD-1358)
+                    aria-invalid={showQueryRequired ? true : undefined}
+                    aria-describedby={showQueryRequired ? `${baseId}-saved-query-error` : undefined}
                     size="sm"
                     className="text-sm w-full truncate"
                   >
@@ -1766,6 +1800,11 @@ export default function ChartBuilderPage() {
                       )}
                   </SelectContent>
                 </Select>
+                {showQueryRequired && (
+                  <p id={`${baseId}-saved-query-error`} role="alert" className="text-xs text-destructive">
+                    {QUERY_REQUIRED_MESSAGE}
+                  </p>
+                )}
                 {queriesError && (
                   // 조회 실패를 "쿼리 없음"으로 위장하지 않는다 — 대시보드 추가 다이얼로그와 같은 방식 (#737, #738)
                   <p role="alert" className="text-xs text-destructive">
