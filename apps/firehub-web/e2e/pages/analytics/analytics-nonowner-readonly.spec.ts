@@ -77,7 +77,7 @@ test.describe('대시보드 — 남이 공유한 대시보드는 보기 전용 (
     expect(writes).toEqual([]);
   });
 
-  test('위젯이 없는 남의 대시보드는 「편집 모드」를 권하지 않는다', async ({ authenticatedPage: page }) => {
+  test('위젯이 없는 남의 대시보드는 「편집」을 권하지 않는다', async ({ authenticatedPage: page }) => {
     await setupDashboardEditorMocks(page, 2, {
       name: '빈 공유 현황판',
       isShared: true,
@@ -90,7 +90,9 @@ test.describe('대시보드 — 남이 공유한 대시보드는 보기 전용 (
     await expect(page.getByText('위젯이 없습니다.')).toBeVisible();
     await expect(page.getByText('작성자가 아직 차트를 추가하지 않았습니다.')).toBeVisible();
     await expect(page.getByText('편집 모드에서 차트를 추가하세요.')).toHaveCount(0);
-    await expect(page.getByRole('button', { name: '편집 모드' })).toHaveCount(0);
+    await expect(page.getByText('「편집」을 눌러 차트를 추가하세요.')).toHaveCount(0);
+    await expect(page.getByText('「차트 추가」로 첫 차트를 넣어 보세요.')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '편집', exact: true })).toHaveCount(0);
   });
 
   test('내 대시보드는 지금처럼 편집할 수 있다(양성 대조)', async ({ authenticatedPage: page }) => {

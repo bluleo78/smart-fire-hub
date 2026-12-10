@@ -191,3 +191,11 @@ export async function setupDashboardEditorMocks(
   // 위젯 추가 다이얼로그에서 사용할 차트 목록
   await mockApi(page, 'GET', '/api/v1/analytics/charts', createPageResponse([]));
 }
+
+/**
+ * 대시보드 편집 모드로 진입한다(WD-1360).
+ * 툴바 「편집」과 위젯 0개 빈 상태 「편집」은 같은 handleStartEdit 이라 둘이 함께 보일 수 있다 — 첫 번째를 누른다.
+ */
+export async function enterDashboardEditMode(page: Page) {
+  await page.getByRole('button', { name: '편집', exact: true }).first().click();
+}

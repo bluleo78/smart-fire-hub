@@ -7,7 +7,7 @@
  * 공용 expectLongValueTruncated 로 단언한다(같은 목록의 설명 줄에 쓰인 WD-1003 방식).
  */
 import { createChartListItem } from '../../factories/analytics.factory';
-import { setupDashboardEditorMocks } from '../../fixtures/analytics.fixture';
+import { enterDashboardEditMode, setupDashboardEditorMocks } from '../../fixtures/analytics.fixture';
 import { createPageResponse, mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { expectSingleLine } from '../../fixtures/long-name-layout';
@@ -24,7 +24,7 @@ const LONG_QUERY_NAME = '탐색_' + '주간매출'.repeat(40);
 test('차트 추가 다이얼로그 선택 항목 — 긴 이름·쿼리명이 한 줄로 말줄임되고 title 로 전체가 보인다 (WD-1219)', async ({
   authenticatedPage: page,
 }) => {
-  // 빈 대시보드(위젯 없음)로 모킹 — 이슈 재현 경로(빈 상태의 「편집 모드」 버튼)로 편집에 들어가기 위함
+  // 빈 대시보드(위젯 없음)로 모킹 — 이슈 재현 경로(빈 상태의 「편집」 버튼)로 편집에 들어가기 위함
   await setupDashboardEditorMocks(page, 1, { widgets: [] });
   // 위젯 추가 다이얼로그에 보여줄 차트 목록 — 공용 픽스처의 빈 목록을 긴 이름·쿼리명 1건으로 덮어쓴다
   await mockApi(
@@ -36,7 +36,7 @@ test('차트 추가 다이얼로그 선택 항목 — 긴 이름·쿼리명이 �
 
   await page.goto('/analytics/dashboards/1');
   // 편집 모드 진입 → 머리글 「차트 추가」 → 선택 다이얼로그 열림 (이슈 재현 순서)
-  await page.getByRole('button', { name: '편집 모드' }).click();
+  await enterDashboardEditMode(page);
   await page.getByRole('button', { name: '차트 추가' }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();

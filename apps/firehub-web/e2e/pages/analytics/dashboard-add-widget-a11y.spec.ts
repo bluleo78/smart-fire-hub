@@ -5,7 +5,7 @@
  * 고른 차트가 배경색만이 아니라 aria-pressed 로 노출되는지 검증한다.
  */
 import { createChartListItem, createWidget } from '../../factories/analytics.factory';
-import { setupDashboardEditorMocks } from '../../fixtures/analytics.fixture';
+import { enterDashboardEditMode, setupDashboardEditorMocks } from '../../fixtures/analytics.fixture';
 import { createPageResponse } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 
@@ -32,7 +32,7 @@ test('차트 추가 다이얼로그 — 검색 결과 안내가 status 로 낭�
   );
 
   await page.goto('/analytics/dashboards/1');
-  await page.getByRole('button', { name: '편집 모드' }).click();
+  await enterDashboardEditMode(page);
   await page.getByRole('button', { name: '차트 추가' }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
@@ -74,10 +74,9 @@ test('차트 추가 다이얼로그 — 검색 결과 안내가 status 로 낭�
 // ─── WD-1267: 첫 조회 실패를 빈 목록과 가른다 ───
 
 /** 편집 모드 → 「차트 추가」 대화상자까지 연다 (라우트는 호출 전에 등록해 둔다) */
-async function openAddWidgetDialog(page: import('@playwright/test').Page, editButton = '편집 모드') {
+async function openAddWidgetDialog(page: import('@playwright/test').Page) {
   await page.goto('/analytics/dashboards/1');
-  // 위젯이 있는 대시보드는 버튼 이름이 「편집」, 없으면 「편집 모드」다(editButton 으로 고른다)
-  await page.getByRole('button', { name: editButton, exact: true }).click();
+  await enterDashboardEditMode(page);
   await page.getByRole('button', { name: '차트 추가' }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
@@ -481,7 +480,7 @@ test('차트 추가 — 「추가됨」 차트가 섞인 목록에서 다시 시
   });
   const next = { current: { status: 500, body: { message: '다음 페이지 점검 중' } as object } };
   await mockPagedCharts(page, next);
-  const dialog = await openAddWidgetDialog(page, '편집');
+  const dialog = await openAddWidgetDialog(page);
   await expect(dialog.getByRole('button', { name: /알파/ })).toBeDisabled();
   await dialog.getByRole('button', { name: '더 보기' }).click();
   const retry = dialog.getByRole('button', { name: '다시 시도' });
@@ -549,7 +548,7 @@ test('차트 추가 — 새로 붙은 페이지가 모두 「추가됨」이면 
   });
   const next = { current: { status: 500, body: { message: '다음 페이지 점검 중' } as object } };
   await mockPagedCharts(page, next);
-  const dialog = await openAddWidgetDialog(page, '편집');
+  const dialog = await openAddWidgetDialog(page);
   await dialog.getByRole('button', { name: '더 보기' }).click();
   const retry = dialog.getByRole('button', { name: '다시 시도' });
   await expect(retry).toBeFocused();
