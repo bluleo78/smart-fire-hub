@@ -65,6 +65,56 @@ export function createOntologySchema(overrides?: Partial<OntologySchema>): Ontol
 }
 
 /**
+ * (WD-1355) 실제 운영 크기에 가까운 대형 스키마 — 클릭 INP 측정용.
+ * 기본 팩토리(6타입)는 인스펙터·캔버스가 너무 가벼워 클릭 비용이 드러나지 않으므로, 타입을 늘리고 타입마다
+ * 속성을 채운다. 앞 6개는 기본 CORE 타입(Incident id=1 포함)을 그대로 두어 기존 id 가정이 유지되고,
+ * 나머지는 id 7부터 이어 붙인다. 관계는 기본 6트리플을 유지하고, 마지막 기본 타입(id 6)부터 id 7, 8, … typeCount 를 거쳐
+ * 다시 id 1 로 돌아오는 고리를 더해 캔버스 간선도 늘린다.
+ * typeCount 는 기본 타입 수(6)보다 작게 줄 수 없다 — 더 작으면 6 으로 올린다(기본 타입은 지우지 않는다). 6 이면 고리는 6→1 한 간선이다.
+ */
+export function createLargeOntologySchema(typeCount = 24, propsPerType = 10): OntologySchema {
+  const base = createOntologySchema();
+  // 기본 타입은 지우지 않으므로 그보다 작은 typeCount 는 기본 타입 수로 올린다.
+  const count = Math.max(typeCount, base.entities.length);
+  const dataTypes: Array<Property['dataType']> = ['text', 'number', 'date'];
+  const makeProps = (typeId: number): Property[] =>
+    Array.from({ length: propsPerType }, (_, i) => ({
+      id: typeId * 100 + i,
+      name: `속성${i + 1}`,
+      description: `타입 ${typeId} 의 ${i + 1}번째 속성 설명`,
+      dataType: dataTypes[i % dataTypes.length],
+      unit: i % 3 === 1 ? '원' : null,
+    }));
+  // 기본 타입은 속성이 비었거나 1개뿐이라, propsPerType 만큼 채워 넣는다(Damage 의 기존 속성은 덮어쓴다).
+  const entities: EntityTypeDef[] = base.entities.map((e) => ({ ...e, properties: makeProps(e.id ?? 0) }));
+  for (let id = entities.length + 1; id <= count; id++) {
+    entities.push({
+      id,
+      type: `Type${id}`,
+      description: `대형 스키마용 타입 ${id}`,
+      naming: '본문 표기 보존',
+      resolution: id % 2 === 0 ? 'embedding' : 'exact',
+      properties: makeProps(id),
+    });
+  }
+  const relations: Triple[] = [...base.relations];
+  // 고리: 마지막 기본 타입(id 6) → 7 → … → count → 1.
+  for (let i = base.entities.length; i <= count; i++) {
+    const next = i === count ? 1 : i + 1;
+    relations.push({
+      id: relations.length + 1,
+      subject: entities[i - 1].type,
+      relation: `LINKS_TO_${i}`,
+      object: entities[next - 1].type,
+      description: `타입 ${i} 에서 ${next} 로 이어지는 관계`,
+      subjectTypeId: i,
+      objectTypeId: next,
+    });
+  }
+  return { ...base, entities, relations };
+}
+
+/**
  * 두 번째 온톨로지(id=2, createOntologySummaries 기본값) 스키마.
  *
  * entities를 비워 두는 것이 핵심이다: 픽스처가 id=2도 모킹해야 하는데(#677 이후 타입 필터가

@@ -32,11 +32,11 @@ export const mappingUsageQueryKey = (ontologyId: number) => [MAPPING_USAGE_QUERY
  * 응답이 요소 id 키라 리네임으로는 낡지 않는다. 조회 실패·조회 중에는 막지 않는다 — 최종 판정은 삭제 API 의 409 다.
  * ontologyId 가 -1(미선택 자리값, OntologyPage)이면 묻지 않는다.
  */
-export function useOntologyMappingUsage(ontologyId: number, enabled = true) {
+export function useOntologyMappingUsage(ontologyId: number) {
   return useQuery({
     queryKey: mappingUsageQueryKey(ontologyId),
     queryFn: () => ontologyElementApi.getMappingUsage(ontologyId).then((r) => r.data),
-    enabled: enabled && ontologyId > 0,
+    enabled: ontologyId > 0,
     // 인스펙터·확인 창이 마운트될 때마다 다시 묻는다. 낡은 "사용 중" 은 사용자가 매핑에서 뺀 뒤에도 확인 버튼을 막아 되돌릴 길이
     // 없으므로(서버 409 와 달리 화면이 스스로 풀지 못한다) 캐시를 믿지 않는다. 응답은 요소 id 목록뿐이라 작다.
     staleTime: 0,
@@ -351,24 +351,44 @@ export function useOntologyElementMutations(ontologyId: number) {
     [ontologyId, queryClient, queryKey, runMutation],
   );
 
-  return {
-    // WD-129: 하위 편집기(EntityInspector 등)가 같은 온톨로지의 매핑 사용처를 묻는 데 쓴다 — ontologyId 를 따로 prop 으로
-    // 받으면 mutations 와 다른 id 를 가리킬 수 있어(Task 4 리뷰 M-4) 이 값 하나만 진실의 원천으로 둔다.
-    ontologyId,
-    patchDomain,
-    addEntityType,
-    updateEntityType,
-    deleteEntityType,
-    addProperty,
-    updateProperty,
-    deleteProperty,
-    addRelation,
-    updateRelation,
-    deleteRelation,
-    saveState,
-    retry,
-    canRetry,
-  };
+  // 반환 객체를 메모한다(WD-1355) — 매 렌더 새 객체면 이 값을 prop 으로 받는 메모 컴포넌트(지식 모델 인스펙터)가
+  // 부모가 다시 그려질 때마다 함께 다시 그려진다. 안의 함수들은 이미 useCallback 이라, 실제로 바뀌는 건 저장 상태뿐이다.
+  return useMemo(
+    () => ({
+      // WD-129: 하위 편집기(EntityInspector 등)가 같은 온톨로지의 매핑 사용처를 묻는 데 쓴다 — ontologyId 를 따로 prop 으로
+      // 받으면 mutations 와 다른 id 를 가리킬 수 있어(Task 4 리뷰 M-4) 이 값 하나만 진실의 원천으로 둔다.
+      ontologyId,
+      patchDomain,
+      addEntityType,
+      updateEntityType,
+      deleteEntityType,
+      addProperty,
+      updateProperty,
+      deleteProperty,
+      addRelation,
+      updateRelation,
+      deleteRelation,
+      saveState,
+      retry,
+      canRetry,
+    }),
+    [
+      ontologyId,
+      patchDomain,
+      addEntityType,
+      updateEntityType,
+      deleteEntityType,
+      addProperty,
+      updateProperty,
+      deleteProperty,
+      addRelation,
+      updateRelation,
+      deleteRelation,
+      saveState,
+      retry,
+      canRetry,
+    ],
+  );
 }
 
 // EntityInspector/RelationInspector(Task 4/5)가 이 훅을 직접 호출하지 않고 OntologyPage의 단일

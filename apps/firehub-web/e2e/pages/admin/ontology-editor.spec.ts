@@ -18,6 +18,7 @@ import { mockOntologyGraph, setupAdminAuth, setupOntologyMocks } from '../../fix
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { gotoUntilReady } from '../../fixtures/first-visit'; // WD-903: 첫 진입 직후 클릭은 대상이 보일 때까지 먼저 기다린다
+import { holdRequests } from '../../fixtures/hold-api';
 import { expectWrapped } from '../../fixtures/long-name-layout';
 
 /**
@@ -92,6 +93,160 @@ test.describe('지식 모델 요소 편집기 — 모드 셸', () => {
     });
     await expect(page.getByTestId('outline-entity-3')).toHaveAttribute('aria-current', 'true');
     await expect(page.getByTestId('outline-entity-2')).not.toHaveAttribute('aria-current', 'true');
+    await expect(page.getByLabel('타입 이름')).toHaveValue('Cause');
+  });
+
+  // WD-1355: 인스펙터는 선택의 지연 값(useDeferredValue)으로 그려진다. 인스펙터가 다 그려지기 전에 다음 클릭이 겹쳐도
+  // 마지막 선택(C)만 남아야 한다. Playwright click() 은 클릭마다 실행 가능 여부를 기다려 사실상 순차가 되므로,
+  // B·C 클릭을 페이지 안 한 작업에서 연달아 보내 B 의 인스펙터 렌더가 끝나기 전에 C 가 겹치게 한다.
+  // 지연 렌더가 없어도 최종 상태는 C 이므로 이 테스트는 지연 메커니즘의 증명이 아니라 「마지막 선택이 이긴다」 회귀 방지다 —
+  // 지연(대기) 자체는 아래 aria-current 즉시 표시 테스트가 확인한다.
+  test('수정 모드에서 인스펙터가 그려지기 전에 타입 B·C 를 겹쳐 클릭하면 인스펙터가 C 의 이름을 보인다 (WD-1355)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await openEditMode(page);
+
+    await page.getByTestId('outline-entity-1').click();
+    await expect(page.getByLabel('타입 이름')).toHaveValue('Incident');
+
+    // 한 작업 안에서 B(Building)·C(Cause)를 연달아 클릭한다 — 그 사이에 지연 렌더가 끼어들 틈이 없다.
+    await page.evaluate(() => {
+      document.querySelector<HTMLElement>('[data-testid="outline-entity-2"]')?.click();
+      document.querySelector<HTMLElement>('[data-testid="outline-entity-3"]')?.click();
+    });
+
+    await expect(page.getByLabel('타입 이름')).toHaveValue('Cause');
+    await expect(page.getByTestId('outline-entity-3')).toHaveAttribute('aria-current', 'true');
+    await expect(page.getByTestId('outline-entity-2')).not.toHaveAttribute('aria-current', 'true');
+    await expect(page.getByTestId('model-inspector-content')).not.toHaveAttribute('aria-busy', 'true');
+  });
+
+  // WD-1355: 클릭한 행의 선택 표시(aria-current)는 인스펙터를 기다리지 않고 클릭 직후 첫 커밋에 나와야 한다.
+  // 긴급 갱신(클릭 처리)은 마이크로태스크 안에 커밋되고 지연 렌더는 스케줄러의 다음 매크로태스크에서야 돈다 —
+  // 그래서 클릭과 같은 작업에서 마이크로태스크 몇 개만 흘린 뒤 읽으면 「강조는 새 행, 인스펙터는 아직 이전 타입(대기 중)」이
+  // 결정적으로 관찰된다.
+  test('수정 모드에서 타입을 클릭하면 인스펙터보다 먼저 아웃라인 행에 선택 표시가 붙는다 (WD-1355)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await openEditMode(page);
+
+    await page.getByTestId('outline-entity-1').click();
+    await expect(page.getByLabel('타입 이름')).toHaveValue('Incident');
+
+    const snapshot = await page.evaluate(async () => {
+      document.querySelector<HTMLElement>('[data-testid="outline-entity-2"]')?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      const inspector = document.querySelector('[data-testid="model-inspector-content"]');
+      return {
+        rowCurrent: document.querySelector('[data-testid="outline-entity-2"]')?.getAttribute('aria-current') ?? null,
+        prevRowCurrent: document.querySelector('[data-testid="outline-entity-1"]')?.getAttribute('aria-current') ?? null,
+        inspectorBusy: inspector?.getAttribute('aria-busy') ?? null,
+        // 「타입 이름」 칸은 id 가 entity-type-<id> 다(EntityInspector) — 필수 칸 순서 같은 가정에 기대지 않는다.
+        inspectorName: inspector?.querySelector<HTMLInputElement>('input[id^="entity-type-"]')?.value ?? null,
+      };
+    });
+    // 선택 표시는 이미 새 행(Building)으로 옮겨 갔고, 인스펙터는 아직 이전 타입을 보이며 대기 중(aria-busy)이다.
+    expect(snapshot).toEqual({ rowCurrent: 'true', prevRowCurrent: null, inspectorBusy: 'true', inspectorName: 'Incident' });
+
+    // 지연 렌더가 끝나면 인스펙터가 새 타입을 보이고 대기 표시가 풀린다.
+    await expect(page.getByLabel('타입 이름')).toHaveValue('Building');
+    await expect(page.getByTestId('model-inspector-content')).not.toHaveAttribute('aria-busy', 'true');
+  });
+
+  // WD-1355: 인스펙터가 아직 이전 타입(A)을 보이는 대기 구간에는 A 의 폼이 편집되면 안 된다 — 입력이 A 에 자동 저장되거나,
+  // 지연 렌더가 B 인스펙터로 갈아끼울 때 blur 저장 없이 사라지기 때문이다. 대기 중 래퍼는 inert 이고 끝나면 풀린다.
+  test('수정 모드에서 타입을 바꾸는 대기 중에는 이전 인스펙터가 inert 로 막히고, 끝나면 B 가 보이며 A 로는 저장 요청이 없다 (WD-1355)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await openEditMode(page);
+
+    await page.getByTestId('outline-entity-1').click();
+    await expect(page.getByLabel('타입 이름')).toHaveValue('Incident');
+    const patchA = await mockApi(
+      page,
+      'PATCH',
+      '/api/v1/ontology/1/entity-types/1',
+      createEntityTypeMutation({ id: 1, type: 'X', description: '', naming: '본문 표기 보존', resolution: 'embedding', properties: [] }),
+      { capture: true },
+    );
+
+    // 클릭과 같은 작업에서 마이크로태스크만 흘린 시점 = 인스펙터는 아직 A, 래퍼는 대기 중.
+    const pending = await page.evaluate(async () => {
+      document.querySelector<HTMLElement>('[data-testid="outline-entity-2"]')?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      const wrapper = document.querySelector('[data-testid="model-inspector-content"]');
+      return {
+        inert: wrapper?.hasAttribute('inert') ?? null,
+        busy: wrapper?.getAttribute('aria-busy') ?? null,
+        name: wrapper?.querySelector<HTMLInputElement>('input[id^="entity-type-"]')?.value ?? null,
+      };
+    });
+    expect(pending).toEqual({ inert: true, busy: 'true', name: 'Incident' });
+
+    await expect(page.getByLabel('타입 이름')).toHaveValue('Building');
+    await expect(page.getByTestId('model-inspector-content')).not.toHaveAttribute('inert');
+    expect(patchA.requests).toHaveLength(0);
+  });
+
+  // WD-1355: inert 는 대기 중에만 걸리고, 아웃라인 항목 클릭은 mousedown 에서 이미 blur 가 일어나므로
+  // 편집 중인 A 의 값은 선택이 바뀌기 전에 저장된다.
+  test('타입 이름을 고친 채 아웃라인의 다른 타입을 누르면 A 의 편집이 저장된다 (WD-1355)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await openEditMode(page);
+
+    await page.getByTestId('outline-entity-1').click();
+    await expect(page.getByLabel('타입 이름')).toHaveValue('Incident');
+    const patchA = await mockApi(
+      page,
+      'PATCH',
+      '/api/v1/ontology/1/entity-types/1',
+      createEntityTypeMutation({ id: 1, type: '사고', description: '', naming: '본문 표기 보존', resolution: 'embedding', properties: [] }),
+      { capture: true },
+    );
+
+    await page.getByLabel('타입 이름').fill('사고');
+    await page.getByTestId('outline-entity-2').click();
+
+    const req = await patchA.waitForRequest();
+    expect(req.payload).toEqual({ type: '사고' });
+    await expect(page.getByLabel('타입 이름')).toHaveValue('Building');
+  });
+
+  // WD-1355: 지연 인스펙터(A)가 더 오래 살아 있어, A 삭제 응답이 오기 전에 B 를 골랐다면 응답 뒤에도 B 선택이 남아야 한다.
+  test('타입 A 삭제 응답을 기다리는 사이 B 를 선택하면 응답 뒤에도 B 선택이 유지된다 (WD-1355)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await openEditMode(page);
+
+    await page.getByTestId('outline-entity-2').click();
+    await expect(page.getByLabel('타입 이름')).toHaveValue('Building');
+
+    // DELETE 응답은 원래 모킹이 주되, release 전까지 붙잡는다
+    await mockApi(page, 'DELETE', '/api/v1/ontology/1/entity-types/2', { schemaVersion: 2, deletedRelationIds: [1, 4] });
+    const heldDelete = await holdRequests(page, '/api/v1/ontology/1/entity-types/2', 'DELETE');
+
+    await page.getByTestId('entity-delete-trigger').click();
+    await page.getByTestId('entity-delete-confirm').click();
+    // 삭제 응답이 아직 안 온 사이 Cause(id=3)를 고른다.
+    await page.getByTestId('outline-entity-3').click();
+    await expect(page.getByLabel('타입 이름')).toHaveValue('Cause');
+
+    heldDelete.release();
+    await expect(page.getByTestId('outline-entity-2')).toHaveCount(0);
+    await expect(page.getByTestId('outline-entity-3')).toHaveAttribute('aria-current', 'true');
     await expect(page.getByLabel('타입 이름')).toHaveValue('Cause');
   });
 

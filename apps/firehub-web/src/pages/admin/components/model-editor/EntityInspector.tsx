@@ -1,5 +1,5 @@
 import { Plus, Trash2 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { RequiredMark } from '@/components/RequiredMark';
 import { Button } from '@/components/ui/button';
@@ -61,13 +61,17 @@ interface PropertyRowProps {
   existingNames: string[];
   // 반환값(성공 시 데이터, 실패 시 undefined)을 그대로 되돌려줘야 한다 — useAutosaveText의 commit()이
   // 이 값을 보고 실패한 편집을 dirty로 되돌린다(Task 4 리뷰 C-1). void로 삼켜버리면 실패가 안 보인다.
-  onUpdate: (req: {
-    name?: string;
-    description?: string;
-    dataType?: 'text' | 'number' | 'date';
-    unit?: string;
-  }) => unknown;
-  onDelete: () => void;
+  // 속성 id 를 인자로 받는 하나의 안정 콜백이다(WD-1355) — 행마다 인라인 함수를 만들면 memo 가 매번 깨진다.
+  onUpdate: (
+    propertyId: number,
+    req: {
+      name?: string;
+      description?: string;
+      dataType?: 'text' | 'number' | 'date';
+      unit?: string;
+    },
+  ) => unknown;
+  onDelete: (propertyId: number) => void;
   // WD-129: 이 속성을 쓰는 데이터셋 매핑 — 있으면 삭제 확인 창이 안내하고 삭제를 막는다(서버도 409 로 거부).
   mappingUsage: ElementMappingUsage | null;
   // (#484) 이 행(이름/단위/설명 3필드 OR)의 dirty 상태를 부모(EditEntityForm)의 useDirtyAggregator에
@@ -78,18 +82,30 @@ interface PropertyRowProps {
 // 속성 한 행 — 이름/타입/단위/설명을 각각 독립적으로 자동 저장한다. 배열 안에서 훅을 쓰므로
 // 반드시 별도 컴포넌트로 분리해야 한다(같은 렌더에서 훅 호출 횟수가 배열 길이에 따라 달라지면
 // react-hooks 규칙 위반) — key={property.id}로 속성이 추가/삭제될 때만 마운트/언마운트된다.
-function PropertyRow({ entityType, property, existingNames, onUpdate, onDelete, mappingUsage, onDirtyChange }: PropertyRowProps) {
+// memo 로 감싸 props 가 바뀐 행만 다시 그린다(WD-1355) — 행마다 Radix Select·삭제 확인 창을 들고 있어, 부모(EditEntityForm)가
+// 다른 이유(타입 이름 입력, 매핑 사용처 조회 상태)로 다시 그려질 때 모든 행이 함께 그려지면 클릭 응답이 막힌다.
+const PropertyRow = memo(function PropertyRow({
+  entityType,
+  property,
+  existingNames,
+  onUpdate,
+  onDelete,
+  mappingUsage,
+  onDirtyChange,
+}: PropertyRowProps) {
   const nameField = useAutosaveText(
     property.name,
-    (name) => onUpdate({ name }),
+    (name) => onUpdate(property.id, { name }),
     (name) => validatePropertyName(name, entityType, existingNames, property.name),
     true, // trim(M-1) — 검증(validatePropertyName)의 예약어/중복 비교가 trim된 값 기준이므로 전송도 맞춘다.
   );
   // 단위는 PATCH 3-값 의미론(types/ontology.ts의 UpdatePropertyRequest 주석 참고: null=변경 없음,
   // ''=지우기)이라 빈 문자열을 그대로 커밋해야 "지우기"가 된다 — 다른 텍스트 필드처럼 값 그대로
   // onUpdate에 실어 보낸다.
-  const unitField = useAutosaveText(property.unit ?? '', (unit) => onUpdate({ unit }));
-  const descriptionField = useAutosaveText(property.description, (description) => onUpdate({ description }));
+  const unitField = useAutosaveText(property.unit ?? '', (unit) => onUpdate(property.id, { unit }));
+  const descriptionField = useAutosaveText(property.description, (description) =>
+    onUpdate(property.id, { description }),
+  );
 
   // (#484) 이 행의 세 필드 중 하나라도 dirty면 부모에 OR로 보고한다. property.id가 key라
   // 행이 삭제/재정렬돼도 makeReporter가 안정적으로 같은 슬롯을 갱신한다.
@@ -129,7 +145,7 @@ function PropertyRow({ entityType, property, existingNames, onUpdate, onDelete, 
         <DeleteConfirmDialog
           entityName="속성"
           itemName={`${entityType}.${property.name}`}
-          onConfirm={onDelete}
+          onConfirm={() => onDelete(property.id)}
           details={<MappingUsageWarning subject="이 속성은" usage={mappingUsage} />}
           confirmDisabled={mappingUsage != null}
           trigger={
@@ -147,7 +163,7 @@ function PropertyRow({ entityType, property, existingNames, onUpdate, onDelete, 
       <div className="grid grid-cols-2 gap-1.5">
         <Select
           value={property.dataType ?? 'text'}
-          onValueChange={(v: 'text' | 'number' | 'date') => onUpdate({ dataType: v })}
+          onValueChange={(v: 'text' | 'number' | 'date') => onUpdate(property.id, { dataType: v })}
         >
           <SelectTrigger aria-label={`${entityType} 속성 타입`} className="w-full">
             <SelectValue />
@@ -182,7 +198,7 @@ function PropertyRow({ entityType, property, existingNames, onUpdate, onDelete, 
       )}
     </div>
   );
-}
+});
 
 // 새 엔티티 타입 생성 폼 — RelationInspector의 CreateRelationForm과 대칭. 전체 문서 모달이 유일한
 // 생성 경로였는데(Task 6에서 제거), 그 자리를 대체한다. 관계와 달리 끝점 개념이 없어 필드는 편집
@@ -414,6 +430,31 @@ function EditEntityForm({
   // tabIndex=-1로 프로그램적 포커스만 허용해 안전망으로 둔다.
   const propertiesLabelRef = useRef<HTMLLabelElement>(null);
 
+  // 속성 행(memo)에 넘기는 값·콜백을 안정적으로 둔다(WD-1355) — 매 렌더 새 배열·인라인 함수면 행 memo 가 깨져
+  // 이 폼이 다시 그려질 때마다 모든 행(행마다 Radix Select·삭제 확인 창)이 함께 다시 그려진다.
+  const { updateProperty, deleteProperty } = mutations;
+  const existingPropertyNames = useMemo(() => entity.properties.map((p) => p.name), [entity.properties]);
+  const handleUpdateProperty = useCallback<PropertyRowProps['onUpdate']>(
+    (propertyId, req) => updateProperty(entity.id, propertyId, req),
+    [updateProperty, entity.id],
+  );
+  const handleDeleteProperty = useCallback(
+    (propertyId: number) =>
+      void deleteProperty(entity.id, propertyId).then((result) => {
+        // 삭제 성공 시에만 옮긴다 — 실패하면 행이 그대로 남아 있으므로 포커스를 옮길
+        // 이유가 없다(I-1, S2 최종 리뷰).
+        if (!result) return;
+        // 속성 추가가 진행 중이면 addPropertyButtonRef는 disabled라 focus()가 no-op이다
+        // (N-1) — 그 경우 항상 활성인 propertiesLabelRef로 대신 옮긴다.
+        if (addPropertyButtonRef.current && !addPropertyButtonRef.current.disabled) {
+          addPropertyButtonRef.current.focus();
+        } else {
+          propertiesLabelRef.current?.focus();
+        }
+      }),
+    [deleteProperty, entity.id],
+  );
+
   const handleAddProperty = async () => {
     const name = newProp.name.trim();
     const error = validatePropertyName(name, entity.type, entity.properties.map((p) => p.name));
@@ -545,24 +586,11 @@ function EditEntityForm({
               key={prop.id}
               entityType={entity.type}
               property={prop}
-              existingNames={entity.properties.map((p) => p.name)}
-              onUpdate={(req) => mutations.updateProperty(entity.id, prop.id, req)}
+              existingNames={existingPropertyNames}
+              onUpdate={handleUpdateProperty}
               onDirtyChange={makePropertyReporter(String(prop.id))}
               mappingUsage={mappingUsageFor(mappingUsage, 'property', prop.id)}
-              onDelete={() =>
-                void mutations.deleteProperty(entity.id, prop.id).then((result) => {
-                  // 삭제 성공 시에만 옮긴다 — 실패하면 행이 그대로 남아 있으므로 포커스를 옮길
-                  // 이유가 없다(I-1, S2 최종 리뷰).
-                  if (!result) return;
-                  // 속성 추가가 진행 중이면 addPropertyButtonRef는 disabled라 focus()가 no-op이다
-                  // (N-1) — 그 경우 항상 활성인 propertiesLabelRef로 대신 옮긴다.
-                  if (addPropertyButtonRef.current && !addPropertyButtonRef.current.disabled) {
-                    addPropertyButtonRef.current.focus();
-                  } else {
-                    propertiesLabelRef.current?.focus();
-                  }
-                })
-              }
+              onDelete={handleDeleteProperty}
             />
           ))}
 

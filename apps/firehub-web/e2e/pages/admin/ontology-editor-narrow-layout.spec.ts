@@ -155,6 +155,61 @@ test.describe('지식 모델 편집기 — 좁은 본문 배치 (WD-130)', () =>
     expect(selectedCount).toBe(0);
   });
 
+  // WD-1355: 편집 패널은 긴급 값으로 붙고 본문(인스펙터)은 지연 값으로 그려진다. 좁은 본문에서 첫 선택·생성 폼 열기 직후
+  // 지연 렌더를 기다리는 동안 「왼쪽에서 타입 또는 관계를 선택하세요」가 보이면, 방금 고른 사용자에게 모순된 지시가 된다.
+  // 클릭과 같은 작업에서 마이크로태스크를 흘린 뒤(긴급 커밋 직후, 지연 렌더 전) 한 번 보고, 새 내용이 그려질 때까지 프레임마다
+  // 안내 문구가 화면에 보인 적이 있는지 기록한다 — 패널은 붙어 있되 안내 문구는 한 번도 보이지 않아야 한다.
+  for (const scenario of [
+    { name: '타입 선택', trigger: '[data-testid="outline-entity-2"]', ready: 'entity-inspector' },
+    { name: '타입 추가(생성 폼)', trigger: 'button[aria-label="타입 추가"]', ready: 'entity-inspector-create' },
+  ]) {
+    test(`1024px 창에서 ${scenario.name} 직후 편집 패널에 「왼쪽에서 … 선택하세요」가 비치지 않는다 (WD-1355)`, async ({
+      authenticatedPage: page,
+    }) => {
+      await setupAdminAuth(page);
+      await setupOntologyMocks(page);
+      await page.setViewportSize({ width: 1024, height: 800 });
+      await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('button', { name: '수정 모드' }));
+      await page.getByRole('button', { name: '수정 모드' }).click();
+      await page.getByRole('button', { name: '목록 펼치기' }).click();
+      await expect(page.getByTestId('model-outline')).toBeVisible();
+
+      const result = await page.evaluate(
+        async ({ trigger, ready }) => {
+          const HINT = '왼쪽에서 타입 또는 관계를 선택하세요.';
+          // 안내 문구가 화면에 실제로 보이는가 — DOM 에 있어도 CSS 로 숨겨졌으면 보이지 않는 것으로 친다.
+          const hintVisible = () =>
+            [...document.querySelectorAll('[data-testid="model-inspector"] p')].some(
+              (el) => el.textContent?.trim() === HINT && el.checkVisibility(),
+            );
+          document.querySelector<HTMLElement>(trigger)?.click();
+          await Promise.resolve();
+          await Promise.resolve();
+          const panel = document.querySelector<HTMLElement>('[data-testid="model-inspector"]');
+          const afterClick = { panelVisible: panel?.checkVisibility() ?? false, hintVisible: hintVisible() };
+          // 새 내용이 그려질 때까지 프레임마다 확인한다(최대 5초).
+          let everVisible = afterClick.hintVisible;
+          const deadline = performance.now() + 5000;
+          await new Promise<void>((resolve) => {
+            const check = () => {
+              if (hintVisible()) everVisible = true;
+              if (document.querySelector(`[data-testid="${ready}"]`) || performance.now() > deadline) {
+                resolve();
+                return;
+              }
+              requestAnimationFrame(check);
+            };
+            requestAnimationFrame(check);
+          });
+          return { afterClick, everVisible, ready: document.querySelector(`[data-testid="${ready}"]`) != null };
+        },
+        { trigger: scenario.trigger, ready: scenario.ready },
+      );
+      // 클릭 직후 패널은 이미 붙었지만(긴급) 안내 문구는 보이지 않고, 새 내용이 그려질 때까지도 한 번도 보이지 않았다.
+      expect(result).toEqual({ afterClick: { panelVisible: true, hintVisible: false }, everVisible: false, ready: true });
+    });
+  }
+
   test('1440px 창(넓은 본문)에서는 지금처럼 목록·캔버스·편집 패널 3칸이 함께 보인다', async ({
     authenticatedPage: page,
   }) => {
