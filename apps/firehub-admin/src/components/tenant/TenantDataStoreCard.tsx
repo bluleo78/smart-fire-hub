@@ -3,9 +3,10 @@ import { useState } from 'react';
 import { toast } from 'sonner';
 
 import { tenantsApi } from '@/api/tenants';
+import { CardSectionHeading } from '@/components/CardSectionHeading';
 import { DataStoreScriptDialog } from '@/components/tenant/DataStoreScriptDialog';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { InlineBanner } from '@/components/ui/inline-banner';
 import { Skeleton } from '@/components/ui/skeleton';
 import { StatusBadge } from '@/components/ui/status-badge';
@@ -80,7 +81,7 @@ export function TenantDataStoreCard({
   return (
     <Card data-testid="data-store-card">
       <CardHeader>
-        <CardTitle>데이터셋 저장소</CardTitle>
+        <CardSectionHeading>데이터셋 저장소</CardSectionHeading>
       </CardHeader>
       <CardContent className="space-y-3">
         {query.isLoading ? (

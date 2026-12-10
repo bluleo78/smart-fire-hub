@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 
 import { PLATFORM_ACCOUNTS_KEY } from '@/api/accounts';
 import { TENANT_MEMBERS_KEY, tenantsApi } from '@/api/tenants';
+import { CardSectionHeading } from '@/components/CardSectionHeading';
 import { PermissionDeniedBanner } from '@/components/PermissionDeniedBanner';
 import { AddTenantMemberDialog } from '@/components/tenant/AddTenantMemberDialog';
 import { AssignTenantOwnerDialog } from '@/components/tenant/AssignTenantOwnerDialog';
@@ -24,7 +25,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { InlineBanner } from '@/components/ui/inline-banner';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
@@ -236,7 +237,7 @@ export default function TenantDetailPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle>기본 정보</CardTitle>
+          <CardSectionHeading>기본 정보</CardSectionHeading>
         </CardHeader>
         <CardContent>
           {/* WD-1204: 1fr 은 min-content 아래로 줄지 않아 긴 이름이 카드를 넓힌다 — minmax(0,1fr) + wrap-break-word. */}
@@ -268,7 +269,7 @@ export default function TenantDetailPage() {
 
       <Card>
         <CardHeader className="flex flex-row items-center justify-between gap-2">
-          <CardTitle>멤버 ({tenant.memberCount})</CardTitle>
+          <CardSectionHeading>멤버 ({tenant.memberCount})</CardSectionHeading>
           {/* WD-750: 정지된 테넌트에는 서버가 TENANT_SUSPENDED 로 거절한다 — 누를 수 없는 버튼을 보이지 않는다. */}
           {canAddMember && (
             <Button size="sm" variant="outline" onClick={() => setIsAddMemberOpen(true)}>

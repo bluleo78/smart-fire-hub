@@ -1,8 +1,9 @@
 import { useQuery } from '@tanstack/react-query';
 
 import { tenantsApi } from '@/api/tenants';
+import { CardSectionHeading } from '@/components/CardSectionHeading';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { InlineBanner } from '@/components/ui/inline-banner';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useDedicatedVectorStoreSupported } from '@/hooks/useDedicatedVectorStoreSupported';
@@ -33,7 +34,7 @@ export function TenantVectorStoreCard({ tenantId }: { tenantId: number }) {
   return (
     <Card data-testid="vector-store-card">
       <CardHeader>
-        <CardTitle>벡터 저장소</CardTitle>
+        <CardSectionHeading>벡터 저장소</CardSectionHeading>
       </CardHeader>
       <CardContent className="space-y-3">
         {query.isLoading ? (
