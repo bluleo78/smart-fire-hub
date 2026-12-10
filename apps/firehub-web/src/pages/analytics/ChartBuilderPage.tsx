@@ -787,7 +787,31 @@ const chartSnapshot = (
   selectedQueryId: number | null,
 ): string => JSON.stringify([chartType, stableStringify(config), selectedQueryId]);
 
+/**
+ * 차트 빌더 라우트 래퍼(WD-1371).
+ *
+ * 새 차트(/analytics/charts/new)와 기존 차트(/analytics/charts/:id)는 같은 라우트 요소라 React 가 컴포넌트 인스턴스를
+ * 재사용한다. 그래서 기존 차트에서 같은 화면의 「새 차트」로 옮기면 앞 차트의 쿼리·저장 창 이름·설명·공유 값이 그대로 남았다.
+ * 「기존 차트 → 새 차트」로 바뀌는 순간 key 를 올려 빌더 본문을 다시 마운트해 모든 state 를 처음 값으로 되돌린다.
+ *
+ * 반대 방향(새 차트 → :id)은 일부러 다시 마운트하지 않는다 — 새 차트를 저장하면 주소가 /new → /:id 로 바뀌는데,
+ * 같은 화면이라 방금 실행한 미리보기·고른 쿼리가 유지되어야 하기 때문이다.
+ * 렌더 중 이전 값과 비교해 key 를 올리므로(useEffect 가 아님) 앞 차트 값이 한 프레임도 비치지 않는다.
+ */
 export default function ChartBuilderPage() {
+  const { id } = useParams<{ id: string }>();
+  const isNew = id === undefined;
+  const [prevIsNew, setPrevIsNew] = useState(isNew);
+  const [epoch, setEpoch] = useState(0);
+  if (isNew !== prevIsNew) {
+    setPrevIsNew(isNew);
+    // 기존 차트 → 새 차트일 때만 다시 마운트한다
+    if (isNew) setEpoch((e) => e + 1);
+  }
+  return <ChartBuilderPageContent key={epoch} />;
+}
+
+function ChartBuilderPageContent() {
   const navigate = useNavigate();
   const { id } = useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
@@ -855,7 +879,8 @@ export default function ChartBuilderPage() {
   // 새 차트를 저장해 방금 만든 차트 id 로 옮길 때 그 id 를 잠시 들고 있는다(WD-1239 리뷰) — 같은 화면이 주소만 바뀐 것이라
   // 진행 중이던 실행의 응답을 버리면 안 된다(버리면 미리보기가 빈 채로 남는다).
   const justCreatedChartIdRef = useRef<number | null>(null);
-  // 새 차트(/new)와 기존 차트(/:id)는 같은 컴포넌트 인스턴스를 재사용한다(라우트에 key 없음) — 차트가 바뀌면
+  // 새 차트(/new)→저장한 차트(/:id)와 :id→:다른 id 전환은 같은 인스턴스를 재사용한다(라우트에 key 없음 —
+  // 기존→새 차트일 때만 래퍼가 다시 마운트한다, WD-1371). 차트가 바뀌면
   // 이전 화면에서 고른 타입 표식이 다음 새 차트로 새지 않게 초기화한다(WD-1212 후속).
   // 진행 중이던 실행의 응답도 무효로 만든다 — 옛 응답이 새 화면의 타입·설정을 덮어쓰지 않게(WD-1239). 첫 마운트에 올라가도 무해하다.
   // 단, 방금 저장한 새 차트로의 전환은 같은 화면이므로 순번을 올리지 않는다.

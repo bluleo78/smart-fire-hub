@@ -1,4 +1,4 @@
-import { createQueryResult } from '../../factories/analytics.factory';
+import { createChart, createQueryResult } from '../../factories/analytics.factory';
 import {
   setupChartBuilderMocks,
   setupNewChartBuilderMocks,
@@ -520,6 +520,102 @@ test.describe('차트 빌더 페이지', () => {
 
     // 차트 목록 페이지로 이동되어야 한다
     await expect(page).toHaveURL('/analytics/charts');
+  });
+
+  /**
+   * 회귀 테스트 — WD-1371
+   * 새 차트(/new)와 기존 차트(/:id)는 같은 컴포넌트 인스턴스를 재사용해, 기존 차트에서 같은 화면의 「새 차트」로
+   * 옮기면 앞 차트의 쿼리·저장 창 이름·설명·공유가 남았다. 새 차트로 들어올 때는 빌더를 다시 마운트해 비워야 한다.
+   */
+  test('기존 차트에서 같은 화면의 「새 차트」로 옮기면 쿼리·저장 창 값이 초기화된다 (WD-1371)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupNewChartBuilderMocks(page);
+    await mockApi(
+      page,
+      'GET',
+      '/api/v1/analytics/charts/1',
+      createChart({
+        id: 1,
+        name: '매출 현황',
+        description: '앞 차트 설명',
+        isShared: true,
+        savedQueryId: 2,
+        savedQueryName: '저장 쿼리 2',
+      }),
+    );
+
+    await page.goto('/analytics/charts/1');
+    const queryCombobox = page.getByRole('combobox', { name: '저장된 쿼리' });
+    await expect(queryCombobox).toHaveText('저장 쿼리 2');
+
+    // 같은 컴포넌트 인스턴스를 유지한 채 앱 안 이동으로 새 차트로 간다 (미저장 변경이 없어 이탈 확인 창은 뜨지 않는다)
+    await page.evaluate(() => {
+      history.pushState({}, '', '/analytics/charts/new');
+      dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await expect(page).toHaveURL('/analytics/charts/new');
+
+    // 쿼리 칸은 비어(placeholder) 있어야 한다
+    await expect(queryCombobox).toHaveText('쿼리 선택');
+
+    // 저장 창은 새 차트 기본값이어야 한다 — 이름 「새 차트」, 설명 빔, 공유 꺼짐
+    await page.getByRole('button', { name: '저장' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByText('차트 저장')).toBeVisible();
+    await expect(dialog.getByLabel('이름')).toHaveValue('새 차트');
+    await expect(dialog.getByLabel('설명')).toHaveValue('');
+    await expect(dialog.getByRole('switch', { name: '공유 차트' })).toHaveAttribute('aria-checked', 'false');
+  });
+
+  /**
+   * 회귀 방지 — WD-1371
+   * 새 차트를 저장하면 주소가 /new → /:id 로 바뀐다. 이것은 같은 화면이므로 다시 마운트하면 안 된다
+   * (다시 마운트되면 방금 실행한 미리보기·고른 쿼리가 사라진다). 새 차트 저장 직후 차트 상세를 읽는 동안에는
+   * 로딩 스켈레톤이 잠깐 뜨므로 DOM 노드 표식은 쓸 수 없다 — 대신 컴포넌트 state 에만 있는 실행 결과(미리보기·
+   * 「행 로드됨」)와 고른 쿼리가 저장 뒤에도 남아 있는지로 같은 인스턴스임을 확인한다.
+   */
+  test('새 차트 저장 직후 /:id 로 바뀌어도 화면을 다시 마운트하지 않는다 (WD-1371)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupNewChartBuilderMocks(page);
+    await mockApi(page, 'POST', '/api/v1/analytics/queries/1/execute', createQueryResult());
+    const createCapture = await mockApi(
+      page,
+      'POST',
+      '/api/v1/analytics/charts',
+      { id: 99, name: '새 차트', chartType: 'BAR' },
+      { capture: true },
+    );
+    await mockApi(
+      page,
+      'GET',
+      '/api/v1/analytics/charts/99',
+      createChart({ id: 99, name: '새 차트', savedQueryId: 1, savedQueryName: '저장 쿼리 1' }),
+    );
+
+    await page.goto('/analytics/charts/new');
+    const queryCombobox = page.getByRole('combobox', { name: '저장된 쿼리' });
+    await queryCombobox.click();
+    await page.getByRole('option', { name: '저장 쿼리 1' }).click();
+    const runButton = page.getByRole('button', { name: '쿼리 실행' });
+    await runButton.click();
+    await expect(page.locator('.recharts-surface').first()).toBeVisible();
+
+    await expect(page.getByText(/행 로드됨/).first()).toBeVisible();
+
+    await page.getByRole('button', { name: '저장' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: '만들기' }).click();
+    // 저장 요청이 고른 쿼리·기본 이름으로 나갔는지 — 재마운트 방지가 저장 입력을 흩뜨리지 않았음을 함께 확인한다
+    const createReq = await createCapture.waitForRequest();
+    expect(createReq.payload).toMatchObject({ name: '새 차트', savedQueryId: 1 });
+    await expect(page).toHaveURL('/analytics/charts/99');
+
+    await expect(queryCombobox).toHaveText('저장 쿼리 1');
+    await expect(page.locator('.recharts-surface').first()).toBeVisible();
+    // 실행 결과는 컴포넌트 state 에만 있다 — 다시 마운트됐다면 미리보기는 초기 안내로 돌아가 있다
+    await expect(page.getByText(/행 로드됨/).first()).toBeVisible();
+    await expect(page.getByText('쿼리를 실행하면 차트가 표시됩니다.')).toHaveCount(0);
   });
 
   /**
