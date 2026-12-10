@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 import { createJob,createTemplate, createTemplateSection } from '../../factories/ai-insight.factory';
 import { mockProactivePermissions, setupTemplateDetailMocks } from '../../fixtures/ai-insight.fixture';
@@ -931,6 +931,77 @@ test.describe('리포트 템플릿 — 그룹 하위 섹션 Key 검증 및 삭�
     expect(parsed.sections).toHaveLength(2);
     expect(parsed.sections[0].label).toBe('최상위 요약');
     expect(parsed.sections[1].children ?? []).toHaveLength(0);
+  });
+});
+
+/**
+ * WD-1365 — 읽기 모드 좌우 카드(「섹션 구조」 | 「섹션 구조 미리보기」)의 아래 변을 맞춘다.
+ * 우측 카드만 h-full 이라 우측이 더 높으면 좌측 카드가 짧게 끝나 아래 변이 어긋났다.
+ */
+test.describe('WD-1365 — 읽기 모드 좌우 카드 아래 변', () => {
+  /** 제목(h2) 텍스트로 그 제목이 속한 가장 가까운 카드를 찾는다. */
+  const cardOf = (page: Page, title: string) =>
+    page.getByRole('heading', { name: title, exact: true }).locator('xpath=ancestor::*[@data-slot="card"][1]');
+
+  /** 요소의 아래 변(y+height)을 잰다. */
+  async function bottomOf(locator: Locator) {
+    const box = await locator.boundingBox();
+    expect(box).not.toBeNull();
+    return box!.y + box!.height;
+  }
+
+  /** 1440 폭(lg 이상 = 두 열 배치)으로 상세를 열고 JSON 편집기 내용이 그려질 때까지 기다린다. */
+  async function openReadMode(page: Page, sections: ReturnType<typeof createTemplateSection>[]) {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await setupTemplateDetailMocks(
+      page,
+      1,
+      createTemplate({ id: 1, name: '카드 높이 템플릿', builtin: false, sections }),
+    );
+    await page.goto('/ai-insights/templates/1');
+    await expect(cardOf(page, '섹션 구조 미리보기')).toBeVisible({ timeout: 10000 });
+    // CodeMirror 는 비동기로 그려지므로 내용이 보인 뒤에 잰다 — 렌더 전 높이로 비교하면 흔들린다
+    await expect(page.locator('.cm-content')).toContainText('sections', { timeout: 10000 });
+  }
+
+  /** 두 카드의 아래 변이 1px 이내로 같다. */
+  async function expectBottomsAligned(page: Page) {
+    const left = await bottomOf(cardOf(page, '섹션 구조'));
+    const right = await bottomOf(cardOf(page, '섹션 구조 미리보기'));
+    expect(Math.abs(left - right)).toBeLessThanOrEqual(1);
+  }
+
+  test('읽기 모드 1440 폭 — 우측 미리보기가 더 높아도 좌우 카드 아래 변이 같다 (WD-1365)', async ({
+    authenticatedPage: page,
+  }) => {
+    // 설명 없는 표 타입 섹션 6개라 미리보기 카드(플레이스홀더)가 JSON 카드보다 높아진다
+    const sections = Array.from({ length: 6 }, (_, i) =>
+      createTemplateSection({ key: `tbl_${i}`, type: 'table', label: `표 ${i}`, description: '', instruction: '' }),
+    );
+    await openReadMode(page, sections);
+
+    // 전제 확인 — 미리보기 마지막 섹션 라벨이 JSON 편집기 아래 변보다 아래여야 「우측이 더 높은」 구성이라 고치기 전에 어긋난다
+    const lastLabel = cardOf(page, '섹션 구조 미리보기').getByText('표 5').last();
+    expect(await bottomOf(lastLabel)).toBeGreaterThan(await bottomOf(page.locator('.cm-editor')));
+
+    await expectBottomsAligned(page);
+  });
+
+  test('읽기 모드 1440 폭 — 좌측 JSON 이 더 길어도 좌우 카드 아래 변이 같다 (WD-1365)', async ({
+    authenticatedPage: page,
+  }) => {
+    // 섹션이 적어 미리보기는 낮고 JSON 편집기는 상한(약 500px)까지 길어 좌측이 더 길다 — 우측은 이미 h-full 이라
+    // 고치기 전에도 통과하며, 반대 방향 회귀를 막는 용도다
+    const sections = Array.from({ length: 3 }, (_, i) =>
+      createTemplateSection({ key: `txt_${i}`, type: 'text', label: `텍스트 ${i}`, description: '', instruction: '' }),
+    );
+    await openReadMode(page, sections);
+
+    // 전제 확인 — 좌측 JSON 편집기 아래 변이 미리보기 마지막 섹션 라벨 아래 변보다 아래여야 「좌측이 더 높은」 구성이다
+    const lastLabel = cardOf(page, '섹션 구조 미리보기').getByText('텍스트 2').last();
+    expect(await bottomOf(page.locator('.cm-editor'))).toBeGreaterThan(await bottomOf(lastLabel));
+
+    await expectBottomsAligned(page);
   });
 });
 
