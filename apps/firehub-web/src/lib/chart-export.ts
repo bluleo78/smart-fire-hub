@@ -7,20 +7,36 @@
  *   (이슈 #74)
  *
  * 동작 방식:
- * - SVG 추출: 차트 컨테이너에서 첫 번째 <svg>를 찾아 XMLSerializer로 직렬화 후 Blob 다운로드.
+ * - SVG 추출: 차트 컨테이너에서 본 차트 그림 영역의 <svg>(findChartSvg)를 찾아 XMLSerializer로 직렬화 후 Blob 다운로드.
  * - PNG 변환: 직렬화된 SVG를 data URL로 만들어 Image에 로드하고 Canvas에 그린 뒤 toBlob.
  *   computed style을 inline 스타일로 복사하지 않으면 외부 CSS(Tailwind 토큰 등)가 누락되므로
  *   주요 stroke/fill/font 속성을 수동으로 inline 처리한다.
  */
 import { downloadBlob } from './download';
 
-/** 컨테이너에서 차트 SVG 엘리먼트를 찾는다 (recharts/nivo 모두 SVG 기반). */
+/** 범례 wrapper 셀렉터 — svg 제외 판정과 성공 토스트의 범례 한계 안내가 같은 기준을 쓰도록 한 곳에 둔다 (WD-1378). */
+const LEGEND_SELECTOR = '.recharts-legend-wrapper';
+
+/** 컨테이너에 범례가 화면에 있는지. 범례는 내보낸 파일에 포함되지 않아 안내 문구 여부에 쓴다. */
+export function hasChartLegend(container: HTMLElement | null): boolean {
+  return !!container?.querySelector(LEGEND_SELECTOR);
+}
+
+/**
+ * 컨테이너에서 「본 차트 그리기 면」 svg 를 찾는다. 없으면 null (WD-1378).
+ *
+ * 왜 이렇게 판정하나: 표(정렬 아이콘)·지도(컨트롤)·누락 컬럼 안내(경고 아이콘)에도 작은 아이콘 svg 가 있어
+ * 「첫 svg」 폴백을 쓰면 20px 아이콘이 성공 토스트와 함께 내려갔다. 아이콘 클래스 블랙리스트는 라이브러리가
+ * 늘면 새므로 쓰지 않고, 15개 차트 뷰(recharts·nivo·직접 그린 박스플롯/캔들)가 모두 두르는
+ * ChartDrawingArea([data-chart-drawing]) 안의 svg 만 인정한다. 그 안에서도 범례 아이콘(.recharts-legend-wrapper,
+ * 파이는 본 차트보다 앞에 놓임)은 제외하고, 게이지처럼 오버레이 svg 가 섞인 경우 recharts 면을 우선한다.
+ */
 export function findChartSvg(container: HTMLElement | null): SVGSVGElement | null {
   if (!container) return null;
-  // 범례 아이콘도 작은 <svg> 라서(파이 차트는 범례가 본 차트보다 앞에 놓인다) 첫 <svg> 를 그대로 쓰면
-  // 14x14 범례 아이콘이 내보내진다 — 범례 안의 <svg> 는 건너뛰고 본 차트를 찾는다. 없으면 첫 <svg> 로 되돌린다.
-  const all = Array.from(container.querySelectorAll('svg'));
-  return all.find((el) => !el.closest('.recharts-legend-wrapper')) ?? all[0] ?? null;
+  const candidates = Array.from(
+    container.querySelectorAll<SVGSVGElement>('[data-chart-drawing] svg'),
+  ).filter((el) => !el.closest(LEGEND_SELECTOR));
+  return candidates.find((el) => el.classList.contains('recharts-surface')) ?? candidates[0] ?? null;
 }
 
 /**

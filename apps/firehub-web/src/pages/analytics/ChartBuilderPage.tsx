@@ -76,6 +76,7 @@ import {
   exportChartAsPng,
   exportChartAsSvg,
   findChartSvg,
+  hasChartLegend,
   sanitizeFilename,
 } from '../../lib/chart-export';
 import { MAX_WIDGET_POSITION_Y } from '../../lib/dashboard-grid-limits';
@@ -1414,28 +1415,37 @@ function ChartBuilderPageContent() {
     );
   };
 
+  // WD-1378: 표·지도·표 보기에는 내보낼 차트 그림이 없어 메뉴 항목을 미리 비활성화한다(그 밖의 그림 없음은 핸들러가 안내)
+  const downloadItemsDisabled =
+    previewPending || deferredChartType === 'TABLE' || deferredChartType === 'MAP' || tableView;
+
   /**
    * 차트 미리보기를 SVG/PNG로 내보낸다 (이슈 #74).
-   * - SVG: recharts/nivo가 렌더한 <svg>를 그대로 직렬화하여 다운로드 (벡터, 무손실).
+   * - SVG: 본 차트 그림 영역의 <svg>를 그대로 직렬화하여 다운로드 (벡터, 무손실).
    * - PNG: SVG를 Canvas에 그려 래스터 변환 (보고서 첨부용, 2배 해상도).
-   * 쿼리 미실행 등으로 SVG가 없으면 토스트로 안내하고 종료.
+   * 본 차트 그림이 없으면(쿼리 미실행·표·지도·누락 컬럼 안내 등) 파일 없이 토스트로 안내하고 종료.
    */
   const handleDownloadChart = async (format: 'svg' | 'png') => {
     // WD-1359: 지연 미리보기가 칩·축 변경을 아직 그리지 않았으면 옛 차트가 담기므로 내보내지 않는다(메뉴 항목도 비활성).
     if (previewPending) return;
     const svg = findChartSvg(previewContainerRef.current);
     if (!svg) {
-      toast.error('다운로드할 차트가 없습니다. 먼저 쿼리를 실행해 주세요.');
+      // WD-1378: 그림이 없는 화면(표·지도·누락 컬럼 안내 등)에서는 파일 없이 안내만 띄운다
+      toast.error('다운로드할 차트가 없습니다. 차트 화면(표·지도 제외)에서 쿼리를 실행한 뒤 시도해 주세요.');
       return;
     }
+    // 범례는 파일에 들어가지 않으므로 범례가 화면에 있으면 성공 토스트에 한계를 알린다
+    const legendNote = hasChartLegend(previewContainerRef.current)
+      ? ' (범례는 파일에 포함되지 않습니다)'
+      : '';
     const baseName = sanitizeFilename(existingChart?.name ?? '차트');
     try {
       if (format === 'svg') {
         exportChartAsSvg(svg, baseName);
-        toast.success('SVG 파일을 다운로드했습니다.');
+        toast.success(`SVG 파일을 다운로드했습니다.${legendNote}`);
       } else {
         await exportChartAsPng(svg, baseName);
-        toast.success('PNG 파일을 다운로드했습니다.');
+        toast.success(`PNG 파일을 다운로드했습니다.${legendNote}`);
       }
     } catch (e) {
       toast.error(
@@ -1727,11 +1737,11 @@ function ChartBuilderPageContent() {
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem disabled={previewPending} onSelect={() => void handleDownloadChart('png')}>
+                <DropdownMenuItem disabled={downloadItemsDisabled} onSelect={() => void handleDownloadChart('png')}>
                   <FileImage className="h-4 w-4" />
                   PNG 이미지로 저장
                 </DropdownMenuItem>
-                <DropdownMenuItem disabled={previewPending} onSelect={() => void handleDownloadChart('svg')}>
+                <DropdownMenuItem disabled={downloadItemsDisabled} onSelect={() => void handleDownloadChart('svg')}>
                   <FileType className="h-4 w-4" />
                   SVG 벡터로 저장
                 </DropdownMenuItem>
