@@ -17,11 +17,12 @@ import {
 import { TableEmptyRow, TableErrorRow } from '@/components/ui/table-empty';
 import { TableSkeletonRows } from '@/components/ui/table-skeleton';
 import { useCanWriteProactive,useProactiveJobs, useReports } from '@/hooks/queries/useProactiveMessages';
+import { useListRetryFocus } from '@/hooks/useListRetryFocus';
 import { useLoadMoreAnnounce } from '@/hooks/useLoadMoreAnnounce';
 import { useLoadMoreLimit } from '@/hooks/useLoadMoreLimit';
 import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { downloadReportPdf } from '@/hooks/useReportActions';
-import { isForbiddenError } from '@/lib/api-error';
+import { isForbiddenError, isRetryableLoadError, listLoadErrorProps } from '@/lib/api-error';
 import { timeAgo } from '@/lib/formatters';
 import { formatInstantInZone } from '@/lib/next-run';
 
@@ -47,12 +48,14 @@ export default function ReportListTab() {
   const {
     data: reportsData,
     isLoading,
+    isPending,
     isFetching,
     isPaused,
     isError,
     isSuccess,
     isPlaceholderData,
     error,
+    refetch,
   } = useReports({ limit, offset: 0 });
   const reports = reportsData ?? [];
   // 데이터 없이 paused(오프라인·재시도 멈춤)면 「리포트가 없습니다」 대신 연결 대기로 그린다(WD-971)
@@ -83,6 +86,9 @@ export default function ReportListTab() {
     noneMessage: '더 불러올 리포트가 없습니다.',
     findRowTarget: findReportRowLink,
   });
+  // 「다시 시도」 포커스(WD-1347): 실패한 목록에서 누르면 표로 초점을 옮겼다가 다시 실패하면 버튼으로 되돌린다.
+  // 훅이라 403 조기 반환보다 앞에서 부른다. 403 은 권한 안내로 빠지므로 버튼이 없다.
+  const { tableProps, retryAction } = useListRetryFocus({ isPending, isError, isFetching, data: reportsData, error, refetch });
   // 조회 실패를 빈 목록으로 그리지 않는다 (WD-137) — 403 이면 권한 안내, 그 밖은 불러오기 실패 안내.
   const isForbidden = isError && isForbiddenError(error);
   // 빈 상태를 "잡이 없음" / "잡은 있으나 리포트 없음" 으로 가르기 위해 잡 목록도 본다.
@@ -119,7 +125,7 @@ export default function ReportListTab() {
     // 대신 최대 높이만 제한해 목록이 길어지면 내부 스크롤이 생기게 한다.
     <div className="flex flex-col">
       <div ref={tableWrapRef} className="max-h-[calc(100vh-280px)] overflow-auto border rounded-md">
-        <Table>
+        <Table {...tableProps}>
           <TableHeader>
             <TableRow>
               {/* 제목 칸에 최소 폭을 둔다 — 없으면 좁은 화면에서 고정 폭 칸들에 밀려 40px 로 줄어 제목이 0px 이 됐다(WD-334).
@@ -214,7 +220,14 @@ export default function ReportListTab() {
               ))
             ) : isError ? (
               // 같은 키 재조회 실패면 이전 행이 남아 위 분기가 그대로 그린다. 「더 보기」(키가 바뀜) 실패는 보던 limit 으로 되돌려 이 갈래로 오지 않고 아래 「다시 시도」 안내로 알린다.
-              <TableErrorRow colSpan={4} className="py-12" message="리포트 목록을 불러오지 못했습니다." />
+              // WD-1347: 고정 문장 대신 서버 사유를 보이고, 일시 오류(5xx·네트워크)일 때만 「다시 시도」를 둔다.
+              // 4xx·사용자 전환 오류는 다시 해도 같은 결과라 버튼을 두지 않는다(isRetryableLoadError). 403 은 위에서 권한 안내로 빠진다.
+              <TableErrorRow
+                colSpan={4}
+                className="py-12"
+                {...listLoadErrorProps(error, '리포트')}
+                action={isRetryableLoadError(error) ? retryAction : undefined}
+              />
             ) : (
               <TableEmptyRow colSpan={4} message={emptyMessage} emptyAction={emptyAction} />
             )}
