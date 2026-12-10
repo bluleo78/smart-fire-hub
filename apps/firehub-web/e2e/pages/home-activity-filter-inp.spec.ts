@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 import type { ActivityFeedResponse, ActivityItem } from '../../src/types/dashboard';
 import { createActivityFeedResponse, createActivityItem } from '../factories/dashboard.factory';
@@ -70,7 +70,14 @@ async function installCommitProbe(page: Page) {
         // 행이 memo 컴포넌트면 props 가 같을 때 건너뛰어 0, 행이 카드 안 인라인이면 카드(또는 CardContent)가 렌더하므로 행 수만큼 센다.
         const scroll = document.querySelector('[data-testid="activity-feed-scroll"]');
         if (scroll) {
-          const targets = new Set<unknown>(Array.from(scroll.children).filter((c) => c.classList.contains('row-divider')));
+          // __rowLimit: 앞쪽 N행만 센다 — 방금 새로 마운트된 행은 fiber 의 return 포인터·플래그가 한동안 낡아 있을 수 있어
+          // 「기존 행이 다시 렌더됐는가」를 볼 때는 이미 자리 잡은 앞쪽 행으로 제한한다 (WD-1392 리뷰 후속)
+          const limit = (w.__rowLimit as number | undefined) ?? Infinity;
+          const targets = new Set<unknown>(
+            Array.from(scroll.children)
+              .filter((c) => c.classList.contains('row-divider'))
+              .slice(0, limit),
+          );
           const stack: FiberLike[] = [root.current];
           let found = 0;
           while (stack.length && found < targets.size) {
@@ -231,6 +238,8 @@ async function mockActivityByFilter(
   page: Page,
   respond: (q: ActivityQuery) => ActivityFeedResponse | null,
   delayMs?: (q: ActivityQuery) => number,
+  /** 돌려준 Promise 가 풀릴 때까지 응답을 붙잡는다 (고정 지연 대신 테스트가 직접 풀어 주는 게이트) */
+  gateFor?: (q: ActivityQuery) => Promise<void> | undefined,
 ): Promise<ActivityQuery[]> {
   const requests: ActivityQuery[] = [];
   await page.route(
@@ -247,6 +256,7 @@ async function mockActivityByFilter(
       requests.push(q);
       const wait = delayMs?.(q) ?? 0;
       if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      await gateFor?.(q);
       const body = respond(q);
       if (!body) return route.fulfill({ status: 500, contentType: 'application/json', body: '{"message":"fail"}' });
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
@@ -257,6 +267,14 @@ async function mockActivityByFilter(
 
 /** 두 조건에 공통으로 들어가는 항목(같은 키 DATASET-7) — 필터를 바꿔도 행 DOM 이 살아남는지 본다 */
 const commonItem = () => createActivityItem({ id: 7, entityId: 7, entityType: 'DATASET', title: '공통 활동' });
+
+/** 로케이터 중앙으로 마우스를 옮겨 휠을 굴린다 — 실제 사용자의 휠 스크롤(포인터 위치 기준) 재현 */
+async function wheelOver(page: Page, locator: Locator, dy: number) {
+  const box = await locator.boundingBox();
+  if (!box) throw new Error('휠을 굴릴 영역의 위치를 얻지 못했다');
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, dy);
+}
 
 /** 제목이 `${prefix} ${n}` 이고 id 가 base+n 인 항목 n 개 */
 function itemsOf(prefix: string, base: number, count: number): ActivityItem[] {
@@ -656,5 +674,191 @@ test.describe('홈 활동 피드 — 재조회 때 상대 시간 갱신 (WD-1392
     await page.context().setOffline(false);
     await expect.poll(() => requests.length).toBeGreaterThan(before);
     await expect(row.getByText('10분 전')).toBeVisible();
+  });
+});
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * 리뷰 후속 (WD-1392): 흐린 목록 스크롤·다음 쪽 추가 시 기존 행 렌더·다음 쪽 실패 안내
+ * ─────────────────────────────────────────────────────────────────────────── */
+
+test.describe('홈 활동 피드 — 리뷰 후속 (WD-1392)', () => {
+  // 구분: 흐린 목록에 pointer-events-none 이 걸려 있으면 휠이 목록 아래 요소로 가 스크롤이 멈춘다
+  test('새 조건을 불러오는 동안 흐린 이전 목록도 휠로 스크롤된다 (WD-1392)', async ({
+    authenticatedPage: page,
+  }) => {
+    // 새 조건(데이터셋) 응답을 테스트가 풀어 줄 때까지 붙잡아 「불러오는 중」 상태를 유지한다
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const requests = await mockActivityByFilter(
+      page,
+      multiPageRespond,
+      undefined,
+      (q) => (q.type === 'DATASET' ? gate : undefined),
+    );
+    await loadThreePages(page, requests);
+    const feedScroll = page.getByTestId('activity-feed-scroll');
+
+    await page.getByRole('button', { name: '데이터셋', exact: true }).click();
+    await expect(feedScroll).toHaveAttribute('aria-busy', 'true');
+    expect(await feedScroll.evaluate((el) => el.scrollTop)).toBe(0); // 필터 변경은 맨 위로 되돌린다
+
+    await wheelOver(page, feedScroll, 300);
+    await expect.poll(() => feedScroll.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    await expect(feedScroll).toHaveAttribute('aria-busy', 'true'); // 아직 새 조건 응답 전이다
+    release(); // 대기 중인 응답을 풀어 테스트 종료 전에 요청이 남지 않게 한다
+  });
+
+  // 구분: 다음 쪽을 붙일 때마다 tick 이 바뀌면 기존 20행이 다시 렌더돼 새 행 20 + 기존 20 = 40 이 된다
+  test('다음 쪽을 붙일 때 이미 그려진 행은 다시 렌더되지 않는다 (WD-1392)', async ({
+    authenticatedPage: page,
+  }) => {
+    const requests = await mockActivityByFilter(page, multiPageRespond);
+    await installCommitProbe(page);
+    await page.goto('/');
+    await expect(page.getByText('전체 활동 1', { exact: true })).toBeVisible();
+    await waitForHomeQuiet(page);
+    const feedScroll = page.getByTestId('activity-feed-scroll');
+
+    // 처음 20행(기존 행)만 센다
+    await page.evaluate(() => {
+      (window as unknown as { __rowLimit: number }).__rowLimit = 20;
+    });
+    const before = await readLog(page);
+    await feedScroll.evaluate((el) => (el.scrollTop = el.scrollHeight));
+    await expect.poll(() => requests.filter((r) => r.type === null && r.page === 1).length).toBe(1);
+    await expect(page.getByText('전체 활동 40', { exact: true })).toBeAttached();
+    await waitForHomeQuiet(page);
+    const after = await readLog(page);
+
+    expect(after.commits - before.commits).toBeGreaterThan(0);
+    // 다음 쪽이 붙어도 기존 20행은 건너뛴다
+    expect(after.rowsRendered - before.rowsRendered).toBe(0);
+  });
+
+  // 구분: 옛 코드는 다음 쪽 실패 때 안내 없이 sentinel 이 재시도를 되풀이한다
+  test('다음 쪽 조회가 실패하면 기존 행을 남긴 채 안내와 「다시 시도」가 보이고, 누르면 이어 받는다 (WD-1392)', async ({
+    authenticatedPage: page,
+  }) => {
+    let failPage1 = true;
+    const requests = await mockActivityByFilter(page, (q) =>
+      q.page === 1 && failPage1 ? null : multiPageRespond(q),
+    );
+    await page.goto('/');
+    await expect(page.getByText('전체 활동 1', { exact: true })).toBeVisible();
+    const feedScroll = page.getByTestId('activity-feed-scroll');
+    await feedScroll.evaluate((el) => (el.scrollTop = el.scrollHeight));
+
+    const alert = page.getByRole('alert').filter({ hasText: '다음 목록을 불러오지 못했습니다' });
+    await expect(alert).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText('전체 활동 20', { exact: true })).toBeAttached(); // 받은 행은 남는다
+    await expect(page.getByText('활동 내역을 불러오지 못했습니다.')).toHaveCount(0); // 목록 오류 화면으로 바뀌지 않는다
+
+    // 자동 재시도가 없다 — 안내가 뜬 뒤 page=1 요청 수가 늘지 않는다
+    const settled = requests.filter((r) => r.page === 1).length;
+    await waitTwoFrames(page);
+    await feedScroll.evaluate((el) => (el.scrollTop = el.scrollHeight));
+    await waitTwoFrames(page);
+    expect(requests.filter((r) => r.page === 1).length).toBe(settled);
+
+    failPage1 = false;
+    await page.getByRole('button', { name: '다시 시도' }).click();
+    await expect(page.getByText('전체 활동 40', { exact: true })).toBeAttached();
+    await expect(alert).toHaveCount(0);
+  });
+  // 구분: 흐린 이전 목록을 휠로 내린 채 새 조건 응답이 오면, applyFilter 의 맨 위 되돌림이 무효가 돼 새 행이 중간부터 열린다
+  test('새 조건 응답 전에 흐린 목록을 내려도 새 행은 맨 위에서 열리고 page=1 을 부르지 않는다 (WD-1392)', async ({
+    authenticatedPage: page,
+  }) => {
+    // 데이터셋 page=0 응답을 테스트가 풀어 줄 때까지 붙잡는다 (hasMore=true 라 응답 뒤 page=1 오호출 가드가 의미를 가진다)
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const requests = await mockActivityByFilter(
+      page,
+      (q) =>
+        q.type === 'DATASET'
+          ? createActivityFeedResponse(itemsOf('데이터셋 활동', 2000, 20), { hasMore: true, totalCount: 40 })
+          : multiPageRespond(q),
+      undefined,
+      (q) => (q.type === 'DATASET' && q.page === 0 ? gate : undefined),
+    );
+    await openHomeWith(page);
+    const feedScroll = page.getByTestId('activity-feed-scroll');
+
+    await page.getByRole('button', { name: '데이터셋', exact: true }).click();
+    await expect(feedScroll).toHaveAttribute('aria-busy', 'true');
+    await wheelOver(page, feedScroll, 400);
+    await expect.poll(() => feedScroll.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    release(); // 흐린 목록을 내린 뒤에 새 조건 응답을 도착시킨다
+
+    await expect(page.getByText('데이터셋 활동 1', { exact: true })).toBeVisible();
+    await expect(feedScroll).not.toHaveAttribute('aria-busy', 'true');
+    expect(await feedScroll.evaluate((el) => el.scrollTop)).toBe(0);
+    await waitTwoFrames(page);
+    expect(requests.some((r) => r.type === 'DATASET' && r.page === 1)).toBe(false);
+  });
+
+  // 회귀 가드(잠금 자체의 증명은 아니다): react-query 는 재조회가 시작되면 fetchMeta 를 갈아 끼워 isFetchNextPageError 가 꺼지므로
+  // 재조회 중에는 「다시 시도」 버튼이 사라진다 — 그래서 이 테스트는 잠금을 직접 증명하지 못하고(수정 전에도 통과),
+  // 「다음 쪽 실패 뒤 재조회가 도는 동안 page=1 을 부르지 않는다」는 동작만 고정한다. 실제 잠금(retryLocked)은 방어용이다.
+  test('다음 쪽 실패 뒤 다른 조회가 도는 동안에는 page=1 을 부르지 않는다 — 회귀 가드 (WD-1392)', async ({
+    authenticatedPage: page,
+  }) => {
+    let page0Calls = 0;
+    // 재조회(두 번째 이후 page=0)는 테스트가 풀어 줄 때까지 붙잡는다
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const requests = await mockActivityByFilter(
+      page,
+      (q) => {
+        if (q.page === 0) page0Calls += 1;
+        return q.page === 1 ? null : multiPageRespond(q);
+      },
+      undefined,
+      (q) => (q.page === 0 && page0Calls >= 1 ? gate : undefined),
+    );
+    await page.goto('/');
+    await expect(page.getByText('전체 활동 1', { exact: true })).toBeVisible();
+    const feedScroll = page.getByTestId('activity-feed-scroll');
+    await feedScroll.evaluate((el) => (el.scrollTop = el.scrollHeight));
+    const retry = page.getByRole('button', { name: '다시 시도' });
+    await expect(retry).toBeVisible({ timeout: 30_000 });
+
+    // 연결이 끊겼다 돌아올 때의 자동 재조회를 일으킨다(응답은 게이트가 풀릴 때까지 늦춰진다)
+    const page0Before = requests.filter((r) => r.page === 0).length;
+    const page1Before = requests.filter((r) => r.page === 1).length;
+    await page.context().setOffline(true);
+    await page.context().setOffline(false);
+    await expect.poll(() => requests.filter((r) => r.page === 0).length).toBeGreaterThan(page0Before);
+
+    // 재조회가 도는 동안 page=1 요청이 나가지 않는다
+    await waitTwoFrames(page);
+    expect(requests.filter((r) => r.page === 1).length).toBe(page1Before);
+    release();
+  });
+
+  // 구분: 오프라인에서 「다시 시도」를 누르면 버튼이 설명 없이 잠긴 채 남는다
+  test('오프라인에서 「다시 시도」를 누르면 연결 대기 안내가 보이고, 연결되면 이어 받는다 (WD-1392)', async ({
+    authenticatedPage: page,
+    context,
+  }) => {
+    let failPage1 = true;
+    await mockActivityByFilter(page, (q) => (q.page === 1 && failPage1 ? null : multiPageRespond(q)));
+    await page.goto('/');
+    await expect(page.getByText('전체 활동 1', { exact: true })).toBeVisible();
+    const feedScroll = page.getByTestId('activity-feed-scroll');
+    await feedScroll.evaluate((el) => (el.scrollTop = el.scrollHeight));
+    const retry = page.getByRole('button', { name: '다시 시도' });
+    await expect(retry).toBeVisible({ timeout: 30_000 });
+
+    failPage1 = false;
+    await context.setOffline(true);
+    await retry.click();
+    const offlineText = '인터넷 연결이 없어 활동 목록을 불러오지 못하고 있습니다. 연결되면 자동으로 다시 불러옵니다.';
+    await expect(page.getByRole('status').filter({ hasText: offlineText })).toBeVisible();
+    await expect(retry).toHaveAttribute('aria-disabled', 'true');
+
+    await context.setOffline(false);
+    await expect(page.getByText('전체 활동 40', { exact: true })).toBeAttached();
+    await expect(page.getByText(offlineText)).toHaveCount(0);
   });
 });
