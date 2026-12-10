@@ -42,6 +42,7 @@ import {
 import { useDatasetPermissions, useDatasets } from '../hooks/queries/useDatasets';
 import { usePipelinePermissions } from '../hooks/queries/usePipelines';
 import { useAuth } from '../hooks/useAuth';
+import { isFocusDropped } from '../lib/focus-lost';
 import { getOriginTypeLabel, getStatusBadgeVariant, getStatusLabel, getStorageTypeLabel, timeAgo } from '../lib/formatters';
 import { cn } from '../lib/utils';
 
@@ -202,6 +203,42 @@ export default function HomePage() {
   // 골격으로 바꾸면 누른 「다시 시도」 버튼이 사라져 진행 표시(「다시 시도 중…」)와 포커스를 잃는다.
   const isPermissionsPendingForHealth =
     isPermissionsLoading && !isPermissionsOfflinePaused && !isPermissionsFailedUnknown;
+
+  // 권한 「다시 시도」를 사용자가 눌렀는지 — 성공하면 눌렀던 버튼이 사라지므로 초점을 파이프라인 요약으로 옮기기 위한 표지(WD-1375).
+  // 첫 진입 등 사용자가 누르지 않은 경우에는 초점을 가져가지 않는다.
+  const permissionRetryFocusRef = useRef(false);
+  const pipelineSummaryButtonRef = useRef<HTMLButtonElement>(null);
+  // 요약이 없을 때(권한 없음·건강 상태 실패) 초점을 받을 자리 — tabIndex=-1 로 프로그램 초점만 받는다
+  const healthSectionRef = useRef<HTMLElement>(null);
+
+  // 권한 「다시 시도」 클릭 — 성공 뒤 초점 이동 표지를 세우고 재조회한다
+  const handlePermissionRetry = () => {
+    permissionRetryFocusRef.current = true;
+    void refetchPermissions();
+  };
+
+  // 다시 시도가 끝나면 사라진 「다시 시도」 버튼 대신 파이프라인 요약(없으면 건강 상태 영역)으로 초점을 옮긴다 —
+  // 안 옮기면 초점이 body 로 떨어진다. 단, 초점이 아직 버튼에 있거나 사라졌을 때(body)만 옮긴다:
+  // 그사이 사용자가 다른 곳으로 옮겼으면(느린 망·오프라인 뒤 늦게 성공) 가로채지 않고 표지만 거둔다.
+  useEffect(() => {
+    if (!permissionRetryFocusRef.current) return;
+    // 초점을 잃었는지는 공용 판정(isFocusDropped — body·없음)을 쓴다. 본문 바로가기로 main 에 둔 초점은 가로채지 않는다(WD-1039)
+    const active = document.activeElement;
+    const focusLost = isFocusDropped(active);
+    // 초점이 제자리(잃었거나 아직 「다시 시도」 버튼 등 건강 상태 영역 안)인가 — 아니면 사용자가 옮긴 것이라 가로채지 않는다
+    const onTarget = focusLost || !!(active && healthSectionRef.current?.contains(active));
+    // 아직 결과를 기다리는 중(재조회·오프라인 대기·건강 상태 로딩)이고 초점이 제자리면 기다린다
+    const waiting = isPermissionsLoading || isPermissionsOfflinePaused || isHealthLoading;
+    if (waiting && onTarget) return;
+    // 재조회가 또 실패해 버튼이 남아 있으면 초점을 잃었을 때만 옮긴다(버튼에 있으면 그대로 둔다)
+    const canMove = isPermissionsFailedUnknown ? focusLost : onTarget;
+    permissionRetryFocusRef.current = false;
+    if (!waiting && canMove) {
+      // 권한이 없거나(요약 없음) 건강 상태 조회가 실패해 요약이 없으면 건강 상태 영역 자체로 옮긴다
+      (pipelineSummaryButtonRef.current ?? healthSectionRef.current)?.focus();
+    }
+    // canReadPipeline — 요약 버튼이 나타나는 렌더에 다시 돌아 그 버튼으로 옮기기 위해 둔다
+  }, [canReadPipeline, isPermissionsLoading, isPermissionsOfflinePaused, isPermissionsFailedUnknown, isHealthLoading]);
   // 재조회가 진행 중이거나 오프라인으로 멈춰 기다리는 중 — isFetching 은 멈춤(paused)에서 거짓이라 쓰지 않는다
   const isStatsFetchPending = statsFetchStatus !== 'idle';
 
@@ -340,7 +377,12 @@ export default function HomePage() {
 
       {/* ZONE 1 — 시스템 건강 상태바 (컴팩트 인라인) */}
       {/* SR 네비게이션을 위한 sr-only 헤딩 — 시각 디자인은 유지 */}
-      <section aria-labelledby="home-system-health-heading" className="rounded-lg border bg-card px-6 py-3">
+      <section
+        ref={healthSectionRef}
+        tabIndex={-1}
+        aria-labelledby="home-system-health-heading"
+        className="rounded-lg border bg-card px-6 py-3 focus-visible:outline-none"
+      >
         <h2 id="home-system-health-heading" className="sr-only">시스템 건강 상태</h2>
         {/* 권한을 불러오는 동안도 스켈레톤 — 파이프라인 요약이 늦게 끼어들며 줄이 밀리지 않게(WD-272) */}
         {/* 권한 조회가 오프라인으로 멈춘 동안은 골격으로 막지 않는다 — 건강 상태줄은 그대로 보이고 파이프라인 요약만 권한을 알 때까지 숨는다(WD-1234) */}
@@ -362,7 +404,7 @@ export default function HomePage() {
                 <HomeLoadError
                   message="권한을 불러오지 못했습니다."
                   retrying={isPermissionsLoading}
-                  onRetry={() => void refetchPermissions()}
+                  onRetry={handlePermissionRetry}
                 />
                 <div className="h-4 w-px bg-border" />
               </>
@@ -371,6 +413,7 @@ export default function HomePage() {
             {canReadPipeline && (
               <>
                 <button
+                  ref={pipelineSummaryButtonRef}
                   type="button"
                   className={HEALTH_METRIC_BUTTON_CLASS}
                   onClick={() => navigate('/pipelines')}
