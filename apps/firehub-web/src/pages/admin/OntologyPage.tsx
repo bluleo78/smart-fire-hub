@@ -273,13 +273,16 @@ export default function OntologyPage() {
   // 그래프가 없어 눌려도 반응 없는 컨트롤(이름 검색·타입 묶기·타입 필터·접기 토글)을 숨기는 판정.
   // 로딩은 여기서 뺀다 — 로딩은 "숨김"이 아니라 "자리 유지"다(WD-1041): 로딩 중 토글·패널이 없었다가
   // 응답과 함께 생기면 토글 등장이 제목을, 패널 등장이 그래프 영역을 밀어 진입 레이아웃 시프트가 났다.
-  // 사유: 목록 게이트의 확정 상태(두 탭, WD-894·WD-915) / 인스턴스 탭의 읽기 제한·조회 실패(WD-870, 재시도 중 isError 가 유지되는 동안도 숨김).
+  // 사유: 목록 게이트의 확정 상태(두 탭, WD-894·WD-915) / 인스턴스 탭의 읽기 제한·조회 실패(WD-870, 재시도 중 isError 가 유지되는 동안도 숨김) / 인스턴스 탭의 그래프 0건(WD-1354).
   // 본문 분기(renderInstanceTab)는 제한/오류를 계속 구분하므로 graphRestricted 는 그대로 두고 컨트롤 숨김 판정에만 이 값을 쓴다.
+  // 적재 그래프 0건 — 응답이 온 뒤(graph 존재)에만 판정해 로딩 중 깜빡임을 막는다.
+  // 원본 graph.nodes 기준이라 검색·필터로 걸러진 0건(WD-1127)과는 무관하다.
+  const graphEmpty = tab === 'instance' && !!graph && graph.nodes.length === 0;
   const graphUnavailable =
-    ontologyListSettled || (tab === 'instance' && (graphRestricted || isGraphError));
+    ontologyListSettled || (tab === 'instance' && (graphRestricted || isGraphError || graphEmpty));
   // 목록 응답을 기다리는 동안만 — 확정으로 숨길 상태가 아닐 때 자리만 잡는다.
   const reservingControlSpace = isOntologyListLoading && !graphUnavailable;
-  // 인스턴스 탭 그래프 도구(검색·타입 묶기)를 그릴지 — 목록 게이트(WD-894)·읽기 제한·조회 실패(WD-870)이면 숨긴다(위 사유).
+  // 인스턴스 탭 그래프 도구(검색·타입 묶기)를 그릴지 — 목록 게이트(WD-894)·숨김 사유는 graphUnavailable 주석 참고.
   // 로딩 중에도 그대로 숨는다(기존과 같은 결과 — 이슈 범위 밖): 그래프가 없어 이름 검색·타입 묶기는
   // 로딩 구간에도 살려 두지 않고, 자리만 토글·패널이 잡는다(새 계약 WD-1041).
   const showGraphTools = tab === 'instance' && !graphUnavailable && !isOntologyListLoading;
@@ -583,7 +586,7 @@ export default function OntologyPage() {
             받지 않아, 편집 모드에서 이 버튼을 누르면 aria-pressed만 바뀌고 화면은 그대로였다(무력한 컨트롤).
             (#414) sm(640px) 미만에서는 TypeFilterPanel 자체가 collapsed 상태와 무관하게 항상 숨으므로
             이 토글도 함께 숨긴다 — 안 그러면 눌러도 아무 효과가 없는 죽은 컨트롤이 된다.
-            목록 게이트의 확정 상태(WD-894·WD-915)·읽기 제한·조회 실패(WD-870)에서도 그래프가 없어 눌러도 소용없으니 숨긴다.
+            그래프가 없는 상태(graphUnavailable 주석 참고)에서도 눌러도 소용없으니 숨긴다.
             로딩 구간(WD-1041)에는 숨기지 않고 자리만 잡으려고 비활성으로 그린다 — 응답과 함께 토글이
             새로 생기면 그 등장이 제목 h1 을 밀어 진입 레이아웃 시프트가 났다. */}
         {!showEditor && !graphUnavailable && (
@@ -730,11 +733,11 @@ export default function OntologyPage() {
             railButtonRef={outlineRailButtonRef}
           />
         ) : graphUnavailable ? null : reservingControlSpace ? (
-          // 목록 게이트·읽기 제한·조회 실패면 숨기고, 로딩 중에는 자리만 스켈레톤으로 잡는다(WD-1041) —
+          // graphUnavailable(사유는 그 주석 참고)이면 숨기고, 로딩 중에는 자리만 스켈레톤으로 잡는다(WD-1041) —
           // 패널이 응답과 함께 새로 생기면 그 등장이 오른쪽 그래프 영역을 밀어 진입 레이아웃 시프트가 났다.
           <TypeFilterPanelSkeleton collapsed={filterCollapsed} />
         ) : (
-          // 목록 게이트(WD-894)·읽기 제한·조회 실패(WD-870)이면 그래프가 없어 필터가 무의미하므로 그리지 않는다.
+          // 숨김 사유(graphUnavailable 주석 참고)가 없을 때만 그린다.
           <TypeFilterPanel
             entities={filterEntities}
             graph={graph}
