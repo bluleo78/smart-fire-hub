@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const getMock = vi.fn();
 vi.mock('./client', () => ({ client: { get: (...args: unknown[]) => getMock(...args) } }));
 
+import { extractApiError, isRetryableLoadError, ListLimitExceededError } from '../lib/api-error';
 import { proactiveApi } from './proactive';
 
 /** n 건의 양식 요약(이름만 의미 있음)을 만든다. */
@@ -184,5 +185,14 @@ describe('proactiveApi.getAllTemplates (WD-1321)', () => {
       Promise.resolve({ data: items(200, (cfg?.params.page ?? 0) * 200) }));
     await expect(proactiveApi.getAllTemplates()).rejects.toThrow('20000건');
     expect(getMock).toHaveBeenCalledTimes(100);
+  });
+
+  it('상한 초과는 전용 오류라 문구를 그대로 보이고 「다시 시도」 대상이 아니다 (WD-1321 리뷰 후속)', async () => {
+    getMock.mockImplementation((_u: string, cfg?: { params: { page: number } }) =>
+      Promise.resolve({ data: items(200, (cfg?.params.page ?? 0) * 200) }));
+    const err = await proactiveApi.getAllTemplates().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ListLimitExceededError);
+    expect(extractApiError(err, '일반 실패')).toBe('리포트 양식이 20000건을 넘어 목록을 모두 불러오지 못했습니다');
+    expect(isRetryableLoadError(err)).toBe(false);
   });
 });

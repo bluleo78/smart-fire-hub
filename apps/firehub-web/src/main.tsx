@@ -10,7 +10,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 
 import App from './App.tsx'
-import { isEmptyResponseError, isForbiddenError, isTooManyRequestsError, isUnauthorizedError, isUserSwitchedError } from './lib/api-error'
+import { isEmptyResponseError, isForbiddenError, isTooManyRequestsError, isUnauthorizedError, isUserSwitchedError, ListLimitExceededError } from './lib/api-error'
 import { installScrollbarAutoHide } from './lib/scrollbar-autohide'
 import { installPopstateGuardInterceptor } from './lib/unsaved-changes-guard-registry'
 
@@ -36,8 +36,10 @@ const queryClient = new QueryClient({
       // 떠나기 확인을 취소한 사용자에게 확인 창을 다시 띄웠다.
       // 다른 사용자 전환(UserSwitchedError, 그것을 감싼 TokenRefreshError)도 재시도하지 않는다 (WD-1122) —
       // 이미 홈으로 하드 이동 중이고, 재시도는 같은 거절만 되풀이하며 이동을 한 번 더 건다.
+      // 목록 상한 초과(ListLimitExceededError)도 다시 읽으면 같은 상한까지 쪽을 또 읽을 뿐이라 재시도하지 않는다 (WD-1321).
       // 그 밖은 1회 재시도.
       retry: (failureCount, error) =>
+        !(error instanceof ListLimitExceededError) &&
         !isForbiddenError(error) &&
         !isTooManyRequestsError(error) &&
         !isEmptyResponseError(error) &&

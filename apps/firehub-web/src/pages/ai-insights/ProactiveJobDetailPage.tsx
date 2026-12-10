@@ -138,11 +138,34 @@ export default function ProactiveJobDetailPage() {
   const activeTab = resolveTabParam(searchParams.get('tab'), isNew ? NEW_JOB_TABS : JOB_TABS, 'overview');
 
   const { data: job, isLoading, isError, error } = useProactiveJob(jobId);
-  const { data: templatesData, isPaused: isTemplatesPaused } = useProactiveTemplates();
+  const {
+    data: templatesData,
+    isPaused: isTemplatesPaused,
+    isError: isTemplatesError,
+    error: templatesError,
+    isFetching: isTemplatesFetching,
+    refetch: refetchTemplates,
+  } = useProactiveTemplates();
   // 기본값 없이 받아 「목록 없음」과 「빈 목록」을 구분한다 — 오프라인으로 멈춘 채 데이터가 없으면 양식 고르기가
   // 「기본」 하나뿐인 것이 진짜 없는 것처럼 보이므로 JobOverviewTab 이 비활성 + 연결 대기 안내를 그린다 (WD-1198)
   const templates = templatesData ?? [];
   const templatesPaused = useOfflinePaused({ data: templatesData, isPaused: isTemplatesPaused });
+  // 목록을 한 번도 받지 못한 채 실패했을 때만 고르기에 실패 안내·「다시 시도」를 넘긴다 (WD-1321 리뷰 후속)
+  // 데이터 없는 쿼리는 재조회 때 status 가 pending(error=null)으로 돌아가 isError 가 풀린다. 그대로면 「다시 시도」를 누르는 순간
+  // 실패 줄과 버튼이 사라지고 고르기가 「기본」만 든 채 다시 켜진다 — 마지막으로 본 오류를 들고 재조회 중에도 실패 줄을 유지한다
+  // (ReportTemplatesTab 의 WD-1250 lastError 와 같은 렌더 중 파생 패턴)
+  const [lastTemplatesError, setLastTemplatesError] = useState<unknown>(null);
+  if (isTemplatesError && templatesData === undefined && templatesError !== lastTemplatesError) {
+    setLastTemplatesError(templatesError);
+  }
+  if (templatesData !== undefined && lastTemplatesError !== null) setLastTemplatesError(null);
+  const templatesLoadError = templatesData === undefined && (isTemplatesError || lastTemplatesError !== null)
+    ? {
+        error: isTemplatesError ? templatesError : lastTemplatesError,
+        retrying: isTemplatesFetching,
+        onRetry: () => { void refetchTemplates(); },
+      }
+    : null;
   // 생성·수정·삭제·복제·지금 실행은 서버가 proactive:write 로 막는다 — 권한이 없으면 폼을 다 채운 뒤에야 403 을 받던
   // 진입점을 숨기고 조회 전용으로 보인다(WD-133). 최종 판정은 서버이고 여기는 노출 결정용이다.
   const { canWrite, isLoading: isPermissionsLoading, isOfflinePaused: isPermissionsOfflinePaused } = useCanWriteProactive();
@@ -945,6 +968,7 @@ export default function ProactiveJobDetailPage() {
             form={form}
             templates={templates}
             templatesPaused={templatesPaused}
+            templatesLoadError={templatesLoadError}
             onChange={markDirty}
             customCronValue={customCronValue}
             onCustomCronValueChange={setCustomCronValue}
