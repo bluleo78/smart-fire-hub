@@ -1,7 +1,13 @@
 import { Archive, ArrowLeft, Boxes, Database, FileText, Shuffle } from 'lucide-react';
 import { useState } from 'react';
 
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../../../components/ui/dialog';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '../../../components/ui/dialog';
 
 export interface DatasetTypeSelection {
   storageType: 'TABLE' | 'DOCUMENT' | 'FILE';
@@ -48,6 +54,13 @@ export function DatasetTypeModal({ open, onOpenChange, onSelect }: DatasetTypeMo
       <DialogContent className="sm:max-w-[480px]">
         <DialogHeader>
           <DialogTitle>{step === 1 ? '어떤 데이터셋을 만드시나요?' : '출처를 선택하세요'}</DialogTitle>
+          {/* WD-1368: 설명이 없으면 Radix 가 존재하지 않는 ID 를 aria-describedby 로 가리키고 콘솔에 Missing Description 경고를 낸다.
+              화면은 그대로 두고(sr-only) 단계마다 스크린리더용 설명을 연결한다. */}
+          <DialogDescription className="sr-only">
+            {step === 1
+              ? '만들 데이터셋의 저장 방식을 테이블·문서·파일 중에서 고릅니다.'
+              : '테이블 데이터셋이 직접 수집한 원본인지, 다른 데이터를 가공한 파생인지 고릅니다.'}
+          </DialogDescription>
         </DialogHeader>
 
         {step === 1 ? (
