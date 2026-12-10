@@ -213,7 +213,8 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   const isWaitingPaused = noTemplateByPause && (pausedDirect.waiting || pausedList.waiting);
   // 실제 오프라인 — 연결 대기 안내를 그린다
   const isOfflinePaused = noTemplateByPause && (pausedDirect.offline || pausedList.offline);
-  const isLoading = isLoadingDirect || isLoadingList || isWaitingPaused;
+  // 단건 조회가 이미 왔으면 전체 목록(양식이 많으면 여러 페이지 — WD-1321)을 기다리지 않는다. 목록은 단건이 없을 때의 요약 폴백에만 쓰인다.
+  const isLoading = isLoadingDirect || (isLoadingList && !templateDirect) || isWaitingPaused;
 
   // 존재하지 않는 템플릿 ID 접근 시 에러 처리 — toast + 목록 페이지로 이동 (#38)
   // useEffect를 훅 순서 보장을 위해 조건부 return 이전에 배치한다

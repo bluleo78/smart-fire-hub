@@ -569,7 +569,9 @@ export function useMarkAllAsRead() {
 export function useProactiveTemplates() {
   return useQuery({
     queryKey: KEYS.templates,
-    queryFn: () => proactiveApi.getTemplates().then((r) => r.data),
+    // 서버 기본 size=50 에서 잘리지 않게 모든 페이지를 읽는다(WD-1321)
+    // 화면을 떠나거나 무효화로 다시 읽을 때 남은 페이지 요청을 끊도록 signal 을 넘긴다
+    queryFn: ({ signal }) => proactiveApi.getAllTemplates(signal),
   });
 }
 

@@ -102,18 +102,21 @@ test.describe('이름 중복 409 — 스마트 작업·리포트 양식 (WD-824)
     // 「<작업> 양식」~「(20)」은 이미 있다 — 서버는 그 이름 모두에 409 를 낸다
     const used = ['주간 화재 추이 양식', ...Array.from({ length: 19 }, (_, i) => `주간 화재 추이 양식 (${i + 2})`)];
     let listReads = 0;
+    // POST 를 받는 순간의 목록 읽기 수 — 화면 목록 재조회는 생성 성공 뒤에만 나므로, 첫 POST(409)와 둘째 POST 사이의 읽기는 이름 읽기뿐이다
+    const readsAtPost: number[] = [];
     const templateNames: string[] = [];
     await page.route(
       (url) => url.pathname === '/api/v1/proactive/templates',
       (route) => {
         const req = route.request();
         if (req.method() === 'GET') {
-          // 화면 자신의 목록 조회(기본 크기)와 이름 읽기(size=200)를 가른다 — 후자만 센다
-          if (new URL(req.url()).searchParams.get('size') === '200') listReads += 1;
+          // 화면 목록과 이름 읽기는 같은 요청이다(WD-1321) — 그래서 모두 세고 POST 사이의 읽기 수로 이름 읽기를 가른다
+          listReads += 1;
           return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(used.map((name, i) => createTemplate({ id: 100 + i, name }))) });
         }
         const name = (req.postDataJSON() as { name: string }).name;
         templateNames.push(name);
+        readsAtPost.push(listReads);
         return used.includes(name)
           ? route.fulfill({ status: 409, contentType: 'application/json', body: duplicateBody(TEMPLATE_MSG) })
           : route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(createTemplate({ id: 78 })) });
@@ -130,7 +133,8 @@ test.describe('이름 중복 409 — 스마트 작업·리포트 양식 (WD-824)
     await expect.poll(() => jobBodies.length).toBe(1);
     // 첫 409 뒤 목록을 한 번 읽고 비어 있는 가장 작은 번호(21)로 바로 간다 — 2 부터 20 까지 순차로 두드리지 않는다
     expect(templateNames).toEqual(['주간 화재 추이 양식', '주간 화재 추이 양식 (21)']);
-    expect(listReads).toBe(1);
+    // 첫 409 와 다음 POST 사이에 이름 읽기는 정확히 한 번
+    expect(readsAtPost[1] - readsAtPost[0]).toBe(1);
     expect(jobBodies[0]).toMatchObject({ templateId: 78 });
   });
 
