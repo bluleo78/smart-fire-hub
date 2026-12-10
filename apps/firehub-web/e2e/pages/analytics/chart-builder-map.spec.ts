@@ -94,7 +94,7 @@ test.describe('차트 빌더 — MAP 차트 타입', () => {
 
     // 비공간 컬럼이 공간 컬럼으로 자동 선택된 상태에서 저장 시도
     await page.getByRole('button', { name: '저장' }).click();
-    await expect(page.getByRole('heading', { name: '차트 저장' })).toBeVisible();
+    await expect(page.getByRole('dialog').getByRole('heading', { name: '새 차트' })).toBeVisible();
     await page.getByRole('button', { name: '만들기', exact: true }).last().click();
 
     // 에러 토스트가 표시되고 POST /charts 는 호출되지 않아야 한다
@@ -159,7 +159,7 @@ test.describe('차트 빌더 — MAP 차트 타입', () => {
 
     // 저장
     await page.getByRole('button', { name: '저장' }).click();
-    await expect(page.getByRole('heading', { name: '차트 저장' })).toBeVisible();
+    await expect(page.getByRole('dialog').getByRole('heading', { name: '새 차트' })).toBeVisible();
 
     await page.getByRole('textbox', { name: '이름', exact: true }).fill('화재 지도');
     await page.getByRole('button', { name: '만들기', exact: true }).last().click();

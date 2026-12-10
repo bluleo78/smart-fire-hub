@@ -160,7 +160,7 @@ test.describe('차트 빌더 페이지', () => {
     // 저장 버튼 클릭 → 저장 다이얼로그 열기
     await page.getByRole('button', { name: '저장' }).click();
     await expect(page.getByRole('dialog')).toBeVisible();
-    await expect(page.getByText('차트 저장')).toBeVisible();
+    await expect(page.getByRole('dialog').getByRole('heading', { name: '새 차트' })).toBeVisible();
 
     // 차트 이름 입력
     await page.getByPlaceholder('차트 이름을 입력하세요').fill('화재 현황 차트');
@@ -171,6 +171,37 @@ test.describe('차트 빌더 페이지', () => {
     // POST payload 검증
     const req = await createCapture.waitForRequest();
     expect(req.payload).toMatchObject({ name: '화재 현황 차트' });
+  });
+
+  /**
+   * WD-1357 — 새 차트 저장 창은 제출 버튼 「만들기」·WD-516 표와 같은 동사로 제목 「새 차트」·설명 「만듭니다」를 쓴다.
+   */
+  test('새 차트 저장 창 — 제목 「새 차트」·설명 「만듭니다」·제출 「만들기」 (WD-1357)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupNewChartBuilderMocks(page);
+    await page.goto('/analytics/charts/new');
+    await expect(page.getByText('쿼리를 실행하면 차트가 표시됩니다.')).toBeVisible();
+
+    await page.getByRole('button', { name: '저장' }).click();
+    const dialog = page.getByRole('dialog', { name: '새 차트' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText('차트 이름과 설정을 입력하여 만듭니다.')).toBeAttached();
+    await expect(dialog.getByRole('button', { name: '만들기' })).toBeVisible();
+  });
+
+  test('기존 차트 저장 창 — 제목 「차트 수정」·제출 「저장」 유지 (WD-1357)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupChartBuilderMocks(page, 1);
+    await page.goto('/analytics/charts/1');
+    await expect(page.getByText('테스트 차트')).toBeVisible();
+
+    await page.getByRole('button', { name: '저장' }).click();
+    const dialog = page.getByRole('dialog', { name: '차트 수정' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText('차트 설정을 수정하여 저장합니다.')).toBeAttached();
+    await expect(dialog.getByRole('button', { name: '저장' })).toBeVisible();
   });
 
   /**

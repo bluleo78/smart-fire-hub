@@ -141,7 +141,7 @@ test.describe('차트 빌더 인터랙티브 흐름', () => {
     // 툴바의 "저장" 버튼 클릭 → SaveDialog 열림
     await page.getByRole('button', { name: '저장' }).click();
     // 다이얼로그 제목
-    await expect(page.getByRole('heading', { name: '차트 저장' })).toBeVisible();
+    await expect(page.getByRole('dialog').getByRole('heading', { name: '새 차트' })).toBeVisible();
 
     // 이름 입력
     const nameInput = page.getByRole('textbox', { name: '이름', exact: true });

@@ -23,7 +23,7 @@ async function openNewSaveDialog(page: Page) {
   await page.getByRole('button', { name: '쿼리 실행' }).click();
   await expect(page.getByText(/행 로드됨/).first()).toBeVisible();
   await page.getByRole('button', { name: '저장', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: '차트 저장' });
+  const dialog = page.getByRole('dialog', { name: '새 차트' });
   await expect(dialog).toBeVisible();
   return dialog;
 }

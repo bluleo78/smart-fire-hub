@@ -297,7 +297,7 @@ test.describe('쿼리 에디터 페이지', () => {
 
     // 다이얼로그가 열려야 한다
     await expect(page.getByRole('dialog')).toBeVisible();
-    await expect(page.getByRole('heading', { name: '쿼리 저장' })).toBeVisible();
+    await expect(page.getByRole('dialog').getByRole('heading', { name: '새 쿼리' })).toBeVisible();
 
     // 이름 입력란에 기본값 "새 쿼리"가 채워져 있어야 한다
     const nameInput = page.getByRole('textbox', { name: '이름', exact: true });
@@ -319,6 +319,37 @@ test.describe('쿼리 에디터 페이지', () => {
       name: '내 새 쿼리',
       isShared: true,
     });
+  });
+
+  /**
+   * WD-1357 — 새 쿼리 저장 창은 제출 버튼 「만들기」·WD-516 표와 같은 동사로 제목 「새 쿼리」·설명 「만듭니다」를 쓴다.
+   */
+  test('새 쿼리 저장 창 — 제목 「새 쿼리」·설명 「만듭니다」·제출 「만들기」 (WD-1357)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupNewQueryEditorMocks(page);
+    await page.goto('/analytics/queries/new?sql=' + encodeURIComponent('SELECT 1'));
+
+    await page.getByRole('button', { name: '저장', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: '새 쿼리' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText('쿼리 이름과 설정을 입력하여 만듭니다.')).toBeAttached();
+    await expect(dialog.getByRole('button', { name: '만들기' })).toBeVisible();
+  });
+
+  test('기존 쿼리 저장 창 — 제목 「쿼리 수정」·제출 「저장」 유지 (WD-1357)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupQueryEditorMocks(page, 1);
+    await page.goto('/analytics/queries/1');
+    // 저장된 쿼리를 불러온 뒤에 눌러야 수정 모드로 열린다(불러오기 전에는 새 쿼리 상태)
+    await expect(page.getByText('테스트 쿼리')).toBeVisible();
+
+    await page.getByRole('button', { name: '저장', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: '쿼리 수정' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText('쿼리 설정을 수정하여 저장합니다.')).toBeAttached();
+    await expect(dialog.getByRole('button', { name: '저장', exact: true })).toBeVisible();
   });
 
   test('기존 쿼리 수정 다이얼로그 — 수정 버튼 클릭 시 PUT API가 호출된다', async ({
