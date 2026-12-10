@@ -743,7 +743,7 @@ export default function AuditLogListPage() {
   const { waiting, offline } = useOfflinePaused({ data: logs, isPaused, isPlaceholderData });
 
   // 복구 버튼이 사라질 때 표에 초점을 남기고, 오프라인 대기에는 쪽 이동 중의 흐림·inert 를 적용하지 않는다.
-  const { tableProps, bodyProps, retryAction, tableActionRef, focusTableForRefetch } = useListRetryFocus({
+  const { tableProps, bodyProps, retryAction, recurringActionRef, focusTableForRefetch } = useListRetryFocus({
     isPending,
     isPlaceholderData: isPlaceholderData && !offline,
     isError: hasVisibleLoadError,
@@ -760,7 +760,8 @@ export default function AuditLogListPage() {
   const hasResettablePagination = hasVisibleLoadError && (page !== 0 || pageSize !== DEFAULT_PAGE_SIZE);
   const resetFiltersAction = (hasAnyFilter || hasResettablePagination) && !isForbiddenError(logsError) ? (
     <Button
-      ref={tableActionRef}
+      // 오류 행과 빈 행에 따로 그려지므로, 초점을 가진 채 행이 바뀌면 새 버튼으로 초점이 넘어간다(WD-1349 리뷰 후속)
+      ref={recurringActionRef}
       variant="outline"
       size="sm"
       onClick={() => {

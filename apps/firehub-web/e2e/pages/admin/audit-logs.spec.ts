@@ -1272,6 +1272,29 @@ test.describe('감사 로그 조회 실패 안내 (WD-930)', () => {
     await expect(table).toBeFocused();
   });
 
+  test('재연결로 오류 행이 0건 빈 행으로 바뀌면 초점이 빈 행의 필터 초기화로 옮겨 간다 (WD-1349 리뷰 후속)', async ({ authenticatedPage: page }) => {
+    await setupAdminAuth(page);
+    const { setOutcome } = await enterWithListError(page, {
+      apiPath: '/api/v1/admin/audit-logs',
+      pagePath: '/admin/audit-logs?action=LOGIN',
+    });
+    const table = page.getByRole('table', { name: '감사 로그' });
+    const resetButton = table.getByRole('button', { name: '필터 초기화' });
+    await table.getByRole('button', { name: '다시 시도' }).press('Tab');
+    await expect(resetButton).toBeFocused();
+
+    // 다시 연결되면 저절로 재조회되고, 필터에 맞는 결과가 0건이면 같은 「필터 초기화」 가 빈 행에 새로 그려진다.
+    setOutcome({ status: 200, body: createPageResponse([]) });
+    await page.context().setOffline(true);
+    await page.context().setOffline(false);
+
+    await expect(table.getByText('조건에 맞는 감사 로그가 없습니다.')).toBeVisible();
+    await expect(table.getByRole('alert')).toHaveCount(0);
+    await expect(resetButton).toHaveCount(1);
+    await expect(resetButton).toBeFocused();
+    await expect(page).toHaveURL(/\/admin\/audit-logs\?action=LOGIN$/);
+  });
+
   test('필터가 적용된 감사 로그 목록 400 은 필터 초기화만 표시한다 (WD-1349)', async ({ authenticatedPage: page }) => {
     await setupAdminAuth(page);
     const message = '감사 로그 조회 조건이 올바르지 않습니다.';
