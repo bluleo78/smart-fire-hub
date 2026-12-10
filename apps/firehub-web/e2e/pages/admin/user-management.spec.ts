@@ -1030,7 +1030,8 @@ test.describe('사용자 목록 조회 실패 안내 (WD-930)', () => {
     await mockApi(page, 'GET', '/api/v1/users', { message: '서버 오류 테스트' }, { status: 500 });
     await page.goto('/admin/users');
 
-    await expectTableErrorAlert(page, '서버 오류 테스트');
+    // 5xx 라 「다시 시도」 버튼이 함께 노출된다 (WD-1348)
+    await expectTableErrorAlert(page, '서버 오류 테스트', { action: '다시 시도' });
   });
 
   test('사용자 목록 403 은 권한 안내 (WD-990)', async ({ authenticatedPage: page }) => {

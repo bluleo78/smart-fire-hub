@@ -10,8 +10,9 @@ import { TableSkeletonRows } from '@/components/ui/table-skeleton';
 import { TruncatedText } from '@/components/ui/truncated-text';
 import { useDebounceValue } from '@/hooks/useDebounceValue';
 import { useLastPageInfo } from '@/hooks/useLastPageInfo';
+import { useListRetryFocus } from '@/hooks/useListRetryFocus';
 import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
-import { listLoadErrorProps } from '@/lib/api-error';
+import { isRetryableLoadError, listLoadErrorProps } from '@/lib/api-error';
 import { membershipRoleLabel } from '@/lib/membership-role';
 import { parseNonNegativeInt } from '@/lib/pagination';
 
@@ -80,11 +81,30 @@ export default function UserListPage() {
     page,
     size: pageSize,
   };
-  const { data: users, isLoading, isError, error: usersError, isPlaceholderData, isPaused } = useUsers(userParams);
+  const {
+    data: users,
+    isLoading,
+    isPending,
+    isFetching,
+    isError,
+    error: usersError,
+    isPlaceholderData,
+    isPaused,
+    refetch,
+  } = useUsers(userParams);
   // 오프라인 멈춤 판정(공용 useOfflinePaused, WD-966·WD-982·WD-971): 받은 목록 없음 또는 쪽 이동 placeholder + paused 가 실제 오프라인이면 offline(안내),
   // 데이터 없이 온라인인데 paused(탭 숨김으로 재시도 멈춤)면 waiting(스켈레톤). offline 이면 흐림·inert 없이 안내를 보인다
   const { waiting, offline } = useOfflinePaused({ data: users, isPaused, isPlaceholderData });
-  const isTransitioning = isPlaceholderData && !offline;
+  // WD-1348: 쪽 이동 중 표 흐림·aria-busy·inert 와 재시도 후 포커스 처리는 공용 훅이 맡는다(오프라인 안내 중에는 placeholder 로 보지 않는다)
+  const { tableProps, bodyProps, retryAction } = useListRetryFocus({
+    isPending,
+    isPlaceholderData: isPlaceholderData && !offline,
+    isError,
+    isFetching,
+    data: users,
+    error: usersError,
+    refetch,
+  });
 
   const { totalPages, totalElements } = useLastPageInfo(users, userParams);
 
@@ -119,12 +139,8 @@ export default function UserListPage() {
 
       {/* WD-634: 긴 값 상한 = (표 폭 100cqw − --k) × 몫. --k = 짧은 칸 선언 폭(상태) + 긴 값 칸 여백 */}
       <div className="@container [--k:calc(6rem_+_3rem)] rounded-md border">
-        {/* WD-982: 쪽 이동 중 이전 행은 흐리게 하고 누를 수 없게 한다(감사 로그와 같은 방식) */}
-        <Table
-          aria-label="사용자 목록"
-          aria-busy={isTransitioning || undefined}
-          className={isTransitioning ? 'pointer-events-none opacity-60' : undefined}
-        >
+        {/* WD-982: 쪽 이동 중 이전 행은 흐리게·누를 수 없게(키보드 포함, tbody inert) 한다 — WD-1348 부터 useListRetryFocus 의 tableProps/bodyProps 가 담당 */}
+        <Table aria-label="사용자 목록" {...tableProps}>
           <TableHeader>
             <TableRow>
               <TableHead>이름</TableHead>
@@ -133,16 +149,21 @@ export default function UserListPage() {
               <TableHead className="w-[6rem]">상태</TableHead>
             </TableRow>
           </TableHeader>
-          {/* inert: 이동 중 낡은 행을 키보드로도 열 수 없게 한다 (WD-982) */}
-          <TableBody inert={isTransitioning}>
+          <TableBody {...bodyProps}>
             {isLoading || waiting || pageOutOfRange ? (
               <TableSkeletonRows columns={4} rows={5} />
             ) : offline ? (
               // 오프라인 쪽 이동 대기는 흐림·inert 없이 안내를 보인다(WD-982, useOfflinePaused)
               <TableEmptyRow colSpan={4} message={offlineListMessage('사용자')} />
-            ) : isError ? (
+            ) : isError && !users ? (
+              // 받아 둔 목록이 있으면(배경 재조회 실패) 행을 그대로 두고, 데이터 없는 실패만 오류 행으로 보인다 — 다른 목록과 같은 규칙(WD-1348)
               // 403 은 권한 안내, 그 밖은 서버 사유·기본 문구 — 다른 목록과 같은 공용 규칙(WD-990).
-              <TableErrorRow colSpan={4} {...listLoadErrorProps(usersError, '사용자')} />
+              // 5xx·네트워크 실패만 「다시 시도」를 둔다. 4xx·사용자 전환 오류는 다시 해도 같아 두지 않는다 (WD-1348)
+              <TableErrorRow
+                colSpan={4}
+                {...listLoadErrorProps(usersError, '사용자')}
+                action={isRetryableLoadError(usersError) ? retryAction : undefined}
+              />
             ) : users && users.content.length > 0 ? (
               users.content.map((u) => (
                 <TableRow
