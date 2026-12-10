@@ -37,7 +37,8 @@ const ALLOWLIST: { file: string; util: string; reason: string }[] = [
     reason: 'cursor-not-allowed 비활성 항목 — SC 1.4.3 명시적 예외',
   },
   {
-    file: 'pages/HomePage.tsx',
+    // WD-1392: 활동 피드를 HomePage 에서 ActivityFeedCard 로 옮겨 예외도 따라 옮겼다
+    file: 'pages/home/ActivityFeedCard.tsx',
     util: 'text-muted-foreground/50',
     reason: 'aria-hidden Activity 빈 상태 일러스트 — 순수 장식',
   },

@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
 
 import { dashboardApi } from '../../api/dashboard';
 import type { ActivityFeedParams, ActivityFeedResponse, ActivityItem } from '../../types/dashboard';
@@ -48,6 +48,9 @@ export function useActivityFeed(params: Omit<ActivityFeedParams, 'page'>) {
     initialPageParam: 0,
     getNextPageParam: (lastPage: ActivityFeedResponse, allPages) =>
       lastPage.hasMore ? allPages.length : undefined,
+    // 필터를 바꿔 새 조건을 처음 불러오는 동안 이전 조건의 목록을 placeholder 로 남긴다 — Skeleton 으로 갈아 끼우며
+    // 행을 통째로 다시 마운트하던 비용을 없앤다. 호출처는 isPlaceholderData 로 이 상태를 구분해야 한다 (WD-1392)
+    placeholderData: keepPreviousData,
   });
 }
 

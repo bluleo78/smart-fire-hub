@@ -1,0 +1,393 @@
+import {
+  Activity,
+  AlertTriangle,
+  CheckCircle2,
+  Circle,
+  Clock,
+  Terminal,
+  XCircle,
+} from 'lucide-react';
+import { memo, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+
+import { Badge } from '../../components/ui/badge';
+import { Button } from '../../components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/card';
+import { Label } from '../../components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../components/ui/select';
+import { Separator } from '../../components/ui/separator';
+import { Skeleton } from '../../components/ui/skeleton';
+import { DelayedStatus } from '../../components/ui/table-empty';
+import { activityItemKey, flattenActivityPages, hasActivityFeedDrift, useActivityFeed } from '../../hooks/queries/useDashboard';
+import { offlineListMessage, useOfflinePaused } from '../../hooks/useOnlineStatus';
+import { timeAgo } from '../../lib/formatters';
+import { cn } from '../../lib/utils';
+import type { ActivityItem } from '../../types/dashboard';
+import { HomeLoadError } from './HomeLoadError';
+
+/**
+ * 활동 이벤트 유형(eventType) 문자열에 따라 행 앞 아이콘·색을 고른다 — 실패·경고·성공·실행 중은 색으로, 그 밖은 중립 점으로 구분한다.
+ * 홈 분리(WD-1392) 때 HomePage 에서 이 카드로 옮겼고 동작은 그대로다.
+ */
+function ActivityIcon({ eventType }: { eventType: string }) {
+  const t = eventType.toUpperCase();
+  if (t.includes('FAIL') || t.includes('ERROR')) return <XCircle className="h-4 w-4 text-destructive shrink-0" />;
+  if (t.includes('WARN')) return <AlertTriangle className="h-4 w-4 text-warning shrink-0" />;
+  if (t.includes('SUCCESS') || t.includes('COMPLETED')) return <CheckCircle2 className="h-4 w-4 text-success shrink-0" />;
+  if (t.includes('RUN') || t.includes('START')) return <Terminal className="h-4 w-4 text-info shrink-0" />;
+  return <Circle className="h-4 w-4 text-muted-foreground shrink-0" />;
+}
+
+/**
+ * 활동 피드 한 행 — memo. props 는 item(서버 응답 객체, 같은 항목이면 참조가 같다) 하나뿐이라
+ * 필터 클릭·placeholder 전환·흐림 처리로 카드가 다시 렌더돼도 이미 그려진 행은 건너뛴다 (WD-1392).
+ * 흐림(opacity)·클릭 차단은 행이 아니라 부모 래퍼에만 걸어 행 props 가 바뀌지 않게 한다.
+ */
+const ActivityRow = memo(function ActivityRow({ item }: { item: ActivityItem; tick: number }) {
+  // 상대 시간(「방금 전」·「3분 전」)은 렌더 때 현재 시각으로 계산한다. 재조회가 같은 응답이면 item 참조가 그대로(structural sharing)라
+  // memo 가 행을 건너뛰어 시간이 굳는다 — 재조회 때만 바뀌는 tick prop(본문에서는 안 쓰고 memo 비교용)으로 그때 다시 렌더시킨다.
+  const relativeTime = timeAgo(item.occurredAt);
+  return (
+    <div
+      // WD-755: 행 아래 선은 row-divider(design-tokens §1-7)
+      className={`flex items-start gap-2.5 py-2 row-divider row-hover ${
+        !item.isResolved ? 'border-l-2 border-l-destructive pl-2.5' : 'pl-[12px]'
+      }`}
+    >
+      <div className="mt-0.5">
+        <ActivityIcon eventType={item.eventType} />
+      </div>
+      <div className="flex-1 min-w-0">
+        <p className="text-sm leading-tight break-words">{item.title}</p>
+        {item.description && (
+          // 말줄임된 설명을 마우스 올리면 전체로 볼 수 있게 title 부여(WD-1003)
+          <p className="text-xs text-muted-foreground mt-0.5 truncate" title={item.description}>{item.description}</p>
+        )}
+        <div className="flex items-center gap-2 mt-1">
+          {!item.isResolved && (
+            <Badge variant="destructive" className="text-xs h-4 px-1.5">미해결</Badge>
+          )}
+          <span className="text-[11px] text-muted-foreground flex items-center gap-1">
+            <Clock className="h-3 w-3" />
+            {relativeTime}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+});
+
+/**
+ * 홈의 활동 피드 카드(ZONE 5) — 필터 state·조회·무한 스크롤을 이 카드 안에 가둔다 (WD-1392).
+ * 이전에는 필터 state 가 HomePage 에 있어 유형 칩·상태 선택을 누를 때마다 홈 전체(건강 상태·최근 카드 등 수천 노드)가
+ * 다시 렌더돼 4x CPU 제한에서 INP 가 나빠졌다. 이제 클릭은 이 카드만 다시 그린다.
+ * memo: 부모(HomePage)가 다른 이유로 다시 렌더돼도 props(권한 두 개)가 같으면 카드는 건너뛴다.
+ * 동작·DOM 은 분리 전과 같다.
+ */
+export const ActivityFeedCard = memo(function ActivityFeedCard({
+  canReadPipeline,
+  canExecutePipeline,
+}: {
+  canReadPipeline: boolean;
+  canExecutePipeline: boolean;
+}) {
+  // 「파이프라인 실행하기」 빈 상태 버튼 이동용 — 카드가 navigate 를 직접 쓴다(부모에서 함수를 받으면 memo 가 깨진다)
+  const navigate = useNavigate();
+
+  // 활동 피드: 필터 상태만 보관. 페이지는 useInfiniteQuery가 내부적으로 관리한다 (이슈 #226).
+  const [selectedTypeFilter, setTypeFilter] = useState('');
+  // 「파이프라인」 필터는 조회 권한이 있을 때만 있다 — 권한이 빠진 뒤 남은 선택값은 「전체」로 본다(WD-272)
+  const typeFilter = selectedTypeFilter === 'PIPELINE' && !canReadPipeline ? '' : selectedTypeFilter;
+  const [severityFilter, setSeverityFilter] = useState('');
+  // 활동 피드 필터의 이름 연결용 id — 하드코딩 id 는 충돌할 수 있어 useId 로 만든다(WD-339)
+  const activityFilterId = useId();
+  const {
+    data: activityFeedPages,
+    isLoading: isActivityLoading,
+    isError: isActivityError,
+    refetch: refetchActivity,
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+    isFetching: isActivityFetching,
+    isPaused: isActivityPaused,
+    // 새 조건을 처음 불러오는 동안 이전 조건 목록이 placeholder 로 남아 있는 상태 (WD-1392)
+    isPlaceholderData,
+    dataUpdatedAt: activityUpdatedAt,
+  } = useActivityFeed({
+    size: 20,
+    type: typeFilter || undefined,
+    severity: severityFilter || undefined,
+  });
+
+  // 오프라인(재시도 멈춤)에서 필터를 바꾸면 새 조건 조회가 paused 인 채 이전 조건 행만 placeholder 로 남는다 —
+  // 안내 없이 흐린 비활성 행이 영원히 보이지 않도록 연결 대기 안내로 바꾼다. 연결되면 자동 재조회로 풀린다 (WD-1392)
+  const { offline: activityOffline } = useOfflinePaused({
+    data: activityFeedPages,
+    isPaused: isActivityPaused,
+    isPlaceholderData,
+  });
+
+  // 모든 페이지의 items를 평탄화 — 서버가 오프셋 페이징이라 페이지 사이에 새 활동이 끼면 경계 항목이
+  // 다음 페이지에 다시 오므로 키(eventType-id) 중복은 첫 등장만 남긴다 (WD-1312)
+  const activityItems = useMemo(
+    () => flattenActivityPages(activityFeedPages?.pages ?? []),
+    [activityFeedPages],
+  );
+  // 목록(행)은 한 박자 늦게 따라가게 한다 — 캐시된 여러 페이지 조건으로 돌아갈 때 클릭 commit 이 수십 행을 새로 그리면
+  // INP 가 길어진다. 클릭 commit 은 칩(aria-pressed)만 바꾸고, 행 교체는 뒤따르는 낮은 우선순위 렌더에서 한다 (WD-1392)
+  const deferredItems = useDeferredValue(activityItems);
+  // 목록이 아직 이전 「필터」의 것인 구간 — placeholder 와 똑같이 취급한다. 같은 필터에서 다음 페이지가 붙는 지연은 해당 없다
+  // (그 동안 흐림·aria-busy 가 깜빡이지 않게 목록 참조가 아니라 필터 키로 비교한다)
+  const filterKey = `${typeFilter}|${severityFilter}`;
+  const listFilterKey = useDeferredValue(filterKey);
+  const listLagging = listFilterKey !== filterKey;
+  // 필터가 바뀌어 뒤처진 동안에만 이전 목록을 보이고, 같은 필터의 첫 로드·다음 페이지 추가는 즉시 반영한다
+  // (첫 로드에 deferred 빈 목록이 보여 「활동 내역이 없습니다」가 깜빡이거나 sentinel 이 늦게 붙는 일을 막는다)
+  const listItems = listLagging ? deferredItems : activityItems;
+  // 「총 N건」은 가장 최근에 받은 페이지의 값 — 첫 페이지 값은 새 활동이 끼면 옛 값이 된다 (WD-1312)
+  const activityTotalCount = activityFeedPages?.pages.at(-1)?.totalCount;
+
+  // 페이지 사이에 목록이 바뀌었으면(드리프트) 모든 페이지를 한 시점 기준으로 다시 불러온다.
+  // 다시 불러온 뒤에도 계속 어긋나거나(서버가 계속 바뀜) 다시 불러오기가 실패해도 무한 반복하지 않도록,
+  // 시도했을 때의 페이지 수를 기억해 같은 페이지 수에서는 한 번만 시도한다. 사용자가 다음 페이지를 더 불러
+  // 페이지 수가 늘면 그 페이지로 다시 어긋날 수 있으니 한 번 더 시도하고, 일치로 돌아오면 기록을 지운다 (WD-1312 리뷰 후속)
+  // 드리프트 판정은 페이지 데이터가 바뀔 때만 한다 — isFetching 만 바뀐 재실행에서 다시 훑지 않게 (WD-1312 리뷰 후속)
+  const activityPageCount = activityFeedPages?.pages.length ?? 0;
+  const activityFeedDrift = useMemo(
+    () => !!activityFeedPages && hasActivityFeedDrift(activityFeedPages.pages),
+    [activityFeedPages],
+  );
+  // 0 = 아직 시도 안 함(페이지 수는 늘 1 이상)
+  const driftRefetchedAtPagesRef = useRef(0);
+  useEffect(() => {
+    if (!activityFeedDrift) {
+      driftRefetchedAtPagesRef.current = 0;
+      return;
+    }
+    // 다른 fetch(알림 무효화 등)가 도는 중이면 끝난 뒤 다시 본다 — isFetching 이 의존성이라 끝나면 재실행된다 (WD-1312)
+    // placeholder(이전 조건 목록)는 새 조건의 드리프트가 아니다 — 새 조건 응답이 오면 그때 판정한다 (WD-1392)
+    if (isActivityFetching || isPlaceholderData) return;
+    if (activityPageCount <= driftRefetchedAtPagesRef.current) return;
+    driftRefetchedAtPagesRef.current = activityPageCount;
+    void refetchActivity();
+  }, [activityFeedDrift, activityPageCount, isActivityFetching, isPlaceholderData, refetchActivity]);
+
+  // 유형·상태 필터가 하나라도 걸려 있는지 — 0건일 때 「데이터 자체가 없음」과 「필터 때문에 비었음」을 구분한다(WD-875)
+  const activityFiltersActive = !!typeFilter || !!severityFilter;
+
+  // 필터를 바꾸면 스크롤을 맨 위로 되돌린다 — 이전 조건 목록을 남겨 둔 채 새 목록으로 바뀌므로, 아래로 스크롤한 위치가
+  // 그대로 남으면 새 조건의 중간부터 보이거나 곧바로 다음 페이지 감지가 걸린다. 같은 핸들러에서 해야 한 번의 커밋에 반영된다 (WD-1392)
+  const activityScrollRef = useRef<HTMLDivElement>(null);
+
+  function applyFilter(type: string, severity: string) {
+    if (type !== typeFilter || severity !== severityFilter) {
+      if (activityScrollRef.current) activityScrollRef.current.scrollTop = 0;
+    }
+    setTypeFilter(type);
+    setSeverityFilter(severity);
+  }
+
+  const feedStale = isPlaceholderData || listLagging;
+
+  // 행 상대 시간 갱신용 tick — 「같은 필터를 다시 조회한 응답」이 올 때만 바뀐다 (WD-1392 리뷰).
+  // 필터를 바꿀 때(placeholder·캐시 복귀)는 dataUpdatedAt 이 달라져도 tick 을 건드리지 않아, 클릭 때 기존 행이 다시 렌더되지 않는다.
+  // seen = 마지막으로 본 dataUpdatedAt. 필터 전환 렌더에서는 seen 만 따라가고 tick 은 그대로 둔다. 렌더 중 setState 는 React 공식 파생 패턴.
+  const [timeTick, setTimeTick] = useState({ key: filterKey, seen: activityUpdatedAt, tick: activityUpdatedAt });
+  if (!isPlaceholderData && activityFeedPages) {
+    if (timeTick.key !== filterKey) {
+      setTimeTick({ key: filterKey, seen: activityUpdatedAt, tick: timeTick.tick });
+    } else if (timeTick.seen !== activityUpdatedAt) {
+      setTimeTick({ key: filterKey, seen: activityUpdatedAt, tick: activityUpdatedAt });
+    }
+  }
+
+  // sentinel 감지: 하단 sentinel이 시야에 들어오면 다음 페이지 자동 fetch.
+  // 컨테이너 내부 스크롤(`h-[32rem]`)이므로 root를 스크롤 컨테이너로 지정해야 한다.
+  const activitySentinelRef = useRef<HTMLDivElement>(null);
+  // 「필터 초기화」 후 포커스를 옮길 유형 「전체」 버튼 (WD-875)
+  const typeAllButtonRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const sentinel = activitySentinelRef.current;
+    const root = activityScrollRef.current;
+    // 어떤 fetch(다음 페이지·드리프트 다시 불러오기 등)든 도는 중에는 다음 페이지를 부르지 않는다 —
+    // fetchNextPage 가 진행 중인 refetch 를 취소해 낡은 페이지 위에 이어 붙이지 않게 (WD-1312)
+    // placeholder 동안은 이전 조건의 hasNextPage 라 새 조건 page=1 을 잘못 부르게 된다 — 새 조건 page=0 이 온 뒤에만 관찰한다 (WD-1392)
+    if (!sentinel || !root || !hasNextPage || isActivityFetching || feedStale) return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          fetchNextPage();
+        }
+      },
+      { root, rootMargin: '100px' },
+    );
+    io.observe(sentinel);
+    return () => io.disconnect();
+  }, [hasNextPage, isActivityFetching, feedStale, fetchNextPage, activityItems.length]);
+
+  // 본문 분기 조건에 이름을 붙인다 — 동작은 그대로, 아래 삼항이 이름으로 읽히게 한다 (WD-1392)
+  // 새 조건의 placeholder 가 0건인 상태: 응답 전에 「조건에 맞는 활동이 없습니다」를 잘못 알리지 않도록 Skeleton 으로 가린다
+  // feedStale: 화면의 목록이 현재 필터의 것이 아닌 모든 구간(placeholder 이거나 deferred 로 아직 이전 목록).
+  // 이 동안은 총 건수·끝 안내·sentinel 을 새 조건의 것처럼 보이지 않게 숨기고 목록은 흐리게 둔다
+  const isStaleEmpty = feedStale && listItems.length === 0;
+  const showSkeleton = isActivityLoading || isStaleEmpty;
+  // 새 조건 조회가 실패했거나 보여줄 이전 데이터가 없을 때만 오류 화면 (낡은 placeholder 위에 오류를 얹지 않는다)
+  const showError = isActivityError && (!activityFeedPages || isPlaceholderData);
+
+  return (
+    <Card className="lg:col-span-2 py-2 gap-1 flex flex-col card-hover">
+      <CardHeader className="px-3 pb-0">
+        <div className="flex items-center justify-between">
+          <CardTitle className="text-sm font-semibold flex items-center gap-2">
+            <Activity className="h-4 w-4 text-muted-foreground" />
+            {/* h2: ZONE 5 활동 피드 (페이지 1단계 섹션) */}
+            <h2 className="text-sm font-semibold m-0">활동 피드</h2>
+          </CardTitle>
+          {/* placeholder 동안의 총 건수는 이전 조건의 값이라 숨긴다 (WD-1392) */}
+          {activityTotalCount != null && !feedStale && (
+            <span className="text-xs text-muted-foreground">총 {activityTotalCount}건</span>
+          )}
+        </div>
+        {/* Filters */}
+        <div className="flex flex-wrap items-center gap-3 pt-1">
+          {/* WD-339: 유형 버튼은 그룹 이름 「유형」과 aria-pressed 로 선택 상태를 알린다 — 색만으로는 스크린리더가
+              지금 어떤 유형으로 걸렀는지 알 수 없었다. */}
+          <div role="group" aria-labelledby={`${activityFilterId}-type`} className="flex items-center gap-1.5">
+            <span id={`${activityFilterId}-type`} className="text-xs text-muted-foreground">유형</span>
+            {[
+              { label: '전체', value: '' },
+              // 파이프라인 필터는 조회 권한이 있을 때만 — 없으면 서버가 파이프라인 이벤트를 싣지 않아 늘 빈 결과다(WD-272)
+              ...(canReadPipeline ? [{ label: '파이프라인', value: 'PIPELINE' }] : []),
+              { label: '데이터셋', value: 'DATASET' },
+            ].map((opt) => (
+              <Button
+                key={opt.value}
+                ref={opt.value === '' ? typeAllButtonRef : undefined}
+                variant={typeFilter === opt.value ? 'default' : 'outline'}
+                aria-pressed={typeFilter === opt.value}
+                size="sm"
+                // WD-897: h-6(24px)을 뺀다 — size="sm" 규칙이 32px 를 주므로 최소 히트 영역을 채우고 상태 선택 상자와 높이가 같아진다.
+                className="text-xs px-2"
+                onClick={() => applyFilter(opt.value, severityFilter)}
+              >
+                {opt.label}
+              </Button>
+            ))}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <Label htmlFor={`${activityFilterId}-severity`} className="text-xs font-normal text-muted-foreground">
+              상태
+            </Label>
+            <Select
+              value={severityFilter || 'ALL'}
+              onValueChange={(v) => applyFilter(typeFilter, v === 'ALL' ? '' : v)}
+            >
+              {/* WD-339: 옆 「상태」 레이블과 연결 — 없으면 이름 없는 콤보박스(값 「전체」만)로 읽혔다 */}
+              {/* WD-897: className h-6 은 shadcn 의 data-[size=default]:h-9 에 져서 36px 가 됐다 —
+                  size="sm"(data-[size=sm]:h-8 = 32px)으로 유형 칩과 높이를 맞추고 h-6 은 뺀다. */}
+              <SelectTrigger id={`${activityFilterId}-severity`} size="sm" className="text-xs w-[80px] px-2">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="ALL">전체</SelectItem>
+                <SelectItem value="CRITICAL">실패</SelectItem>
+                <SelectItem value="WARNING">경고</SelectItem>
+                <SelectItem value="INFO">정보</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+      </CardHeader>
+      <Separator />
+      <CardContent className="px-3 pt-1 pb-2">
+        {activityOffline ? (
+          // 실패가 아닌 중립 대기 상태라 role=status 로 알린다. Skeleton·흐린 이전 행보다 먼저 본다 (WD-1392)
+          <DelayedStatus className="py-8 text-center text-sm text-muted-foreground">{offlineListMessage('활동')}</DelayedStatus>
+        ) : showSkeleton ? (
+          // placeholder 가 0건이면 새 조건 응답 전에 「조건에 맞는 활동이 없습니다」를 잘못 알리지 않도록 Skeleton 을 보인다 (WD-1392)
+          <div className="space-y-1.5">
+            {[...Array(5)].map((_, i) => (
+              <Skeleton key={i} className="h-10 w-full" />
+            ))}
+          </div>
+        ) : showError ? (
+          <HomeLoadError message="활동 내역을 불러오지 못했습니다." onRetry={() => void refetchActivity()} className="justify-center py-8" />
+        ) : listItems.length > 0 ? (
+          <div
+            ref={activityScrollRef}
+            data-testid="activity-feed-scroll"
+            // 새 조건을 불러오는 중에는 이전 행을 흐리게 두고 조작을 막는다 — 낡은 행을 눌러 이동하는 일을 막고 로딩임을 알린다 (WD-1392)
+            aria-busy={feedStale ? 'true' : undefined}
+            /*
+             * 높이를 뷰포트에 연동한다. `h-[32rem]`(512px)은 화면 크기와 무관한 고정값이라
+             * 홈에서 main(457px 오버플로)·이 피드(604px)·다른 카드(191px)가 동시에 스크롤됐고,
+             * 화면이 낮을수록 나빠졌다(피드 하나가 뷰포트보다 커지는 구간이 생긴다).
+             * 내부 스크롤 자체는 #225에서 확정된 설계라 유지하고, 높이 산정만 고친다.
+             */
+            className={cn(
+              'overflow-y-auto overscroll-contain max-h-[min(32rem,50dvh)] pr-2',
+              feedStale && 'opacity-60 pointer-events-none',
+            )}
+          >
+            {listItems.map((item) => (
+              <ActivityRow key={activityItemKey(item)} item={item} tick={timeTick.tick} />
+            ))}
+            {/* sentinel: 시야에 들어오면 IntersectionObserver가 fetchNextPage 호출 */}
+            {hasNextPage && !feedStale && (
+              <div
+                ref={activitySentinelRef}
+                data-testid="activity-feed-sentinel"
+                className="py-2 text-center text-xs text-muted-foreground"
+              >
+                {isFetchingNextPage ? '불러오는 중...' : ''}
+              </div>
+            )}
+            {/* 끝 도달 안내 — 두 번째 페이지 이상 로드 후 더 이상 없을 때만 표시 (단일 페이지에서는 노이즈) */}
+            {!hasNextPage && !feedStale && activityPageCount > 1 && (
+              <div className="py-2 text-center text-xs text-muted-foreground">
+                더 이상 항목이 없습니다.
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="flex flex-col items-center gap-2 py-8 text-center">
+            <Activity className="h-8 w-8 text-muted-foreground/50" />
+            {/* 필터 때문에 비었으면 원인을 알리고 필터를 풀 수단을 준다(WD-875).
+                DelayedStatus: 스크린리더가 빈 상태 문구를 낭독하도록 한다(공용 TableEmptyRow 와 동일) */}
+            {/* announceKey 에 필터 값을 넣어, 캐시된 0건 필터 사이를 오갈 때(A→B)도 새 노드로 갈아 끼워 다시 낭독한다 */}
+            <DelayedStatus
+              announceKey={activityFiltersActive ? `filtered:${typeFilter}:${severityFilter}` : 'empty'}
+            >
+              <p className="text-sm text-muted-foreground">
+                {activityFiltersActive ? '조건에 맞는 활동이 없습니다.' : '활동 내역이 없습니다.'}
+              </p>
+            </DelayedStatus>
+            {activityFiltersActive ? (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  applyFilter('', '');
+                  // 눌린 버튼이 사라지면 포커스가 body 로 떨어지므로, 항상 렌더되는 유형 「전체」로 옮겨
+                  // 키보드·스크린리더 사용자가 자리를 잃지 않게 한다(WD-875)
+                  typeAllButtonRef.current?.focus();
+                }}
+              >
+                필터 초기화
+              </Button>
+            ) : (
+              // 파이프라인 목록(조회)으로 가서 실행하므로 조회·실행 권한이 모두 있을 때만 보인다(WD-272)
+              canReadPipeline &&
+              canExecutePipeline && (
+                <Button variant="outline" size="sm" onClick={() => navigate('/pipelines')}>
+                  파이프라인 실행하기
+                </Button>
+              )
+            )}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+});
