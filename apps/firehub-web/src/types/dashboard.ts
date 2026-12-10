@@ -69,6 +69,8 @@ export interface ActivityFeedResponse {
   items: ActivityItem[];
   totalCount: number;
   hasMore: boolean;
+  /** 자르기 전 전체 목록의 지문 — 쪽마다 다르면 쪽 사이에 목록이 바뀐 것. 옛 서버 응답엔 없다 (WD-1391) */
+  listVersion?: string;
 }
 
 export interface ActivityFeedParams {

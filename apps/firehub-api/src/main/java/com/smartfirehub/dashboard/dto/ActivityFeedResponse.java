@@ -3,7 +3,14 @@ package com.smartfirehub.dashboard.dto;
 import java.time.LocalDateTime;
 import java.util.List;
 
-public record ActivityFeedResponse(List<ActivityItem> items, int totalCount, boolean hasMore) {
+/**
+ * 활동 피드 응답.
+ *
+ * <p>listVersion 은 페이지로 자르기 전 필터·정렬이 끝난 전체 목록의 지문(16자 소문자 hex)이다. 화면이 페이지를 이어 붙이는 동안 목록이 바뀌었는지(앞쪽
+ * 추가·삭제로 항목이 밀리거나 중복·누락이 생겼는지) 판정하는 데 쓴다(WD-1391).
+ */
+public record ActivityFeedResponse(
+    List<ActivityItem> items, int totalCount, boolean hasMore, String listVersion) {
 
   public record ActivityItem(
       Long id,

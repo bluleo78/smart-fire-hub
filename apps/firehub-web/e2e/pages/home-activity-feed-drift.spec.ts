@@ -166,3 +166,90 @@ test.describe('홈 활동 피드 — 페이지 경계 중복 (WD-1312)', () => {
     expect(calls.filter((p) => p === 0).length).toBe(count);
   });
 });
+
+/** 홈을 열고 활동 피드를 바닥까지 스크롤해 다음 쪽을 부른다 */
+async function openHomeAndScrollFeed(page: Page) {
+  await page.goto('/');
+  await expect(page.getByText('활동 1', { exact: true })).toBeVisible();
+  await page.getByTestId('activity-feed-scroll').evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+}
+
+test.describe('홈 활동 피드 — 목록 버전 드리프트 (WD-1391)', () => {
+  test('총 건수가 같아도 목록 버전이 다르면 다시 불러와 새 활동이 보이고 지운 활동이 사라진다 (WD-1391)', async ({
+    authenticatedPage: page,
+  }) => {
+    // 활동 하나가 생기고 다른 하나가 지워져 총 건수는 25 로 그대로지만 목록은 바뀐 상황
+    const calls = await mockActivity(page, (pageParam, callIndex) => {
+      if (pageParam === 0) {
+        return callIndex === 0
+          ? createActivityFeedResponse(items(1, 20), { totalCount: 25, hasMore: true, listVersion: 'a' })
+          : createActivityFeedResponse(
+              [createActivityItem({ id: 0, entityId: 0, title: '새 활동' }), ...items(1, 4), ...items(6, 20)],
+              { totalCount: 25, hasMore: true, listVersion: 'c' },
+            );
+      }
+      return callIndex === 0
+        ? createActivityFeedResponse(items(21, 25), { totalCount: 25, hasMore: false, listVersion: 'b' })
+        : createActivityFeedResponse(items(21, 25), { totalCount: 25, hasMore: false, listVersion: 'c' });
+    });
+
+    await openHomeAndScrollFeed(page);
+
+    await expect(page.getByText('새 활동', { exact: true })).toBeVisible({ timeout: 5000 });
+    await expect(page.getByText('활동 5', { exact: true })).toHaveCount(0);
+    await expect(page.getByText('활동 25', { exact: true })).toBeVisible();
+    expect(calls.filter((p) => p === 0)).toHaveLength(2);
+  });
+
+  test('모든 쪽 목록 버전이 같으면 다시 불러오지 않는다 (WD-1391)', async ({
+    authenticatedPage: page,
+  }) => {
+    const calls = await mockActivity(page, (pageParam) =>
+      pageParam === 0
+        ? createActivityFeedResponse(items(1, 20), { totalCount: 25, hasMore: true, listVersion: 'a' })
+        : createActivityFeedResponse(items(21, 25), { totalCount: 25, hasMore: false, listVersion: 'a' }),
+    );
+
+    await openHomeAndScrollFeed(page);
+
+    await expect(page.getByText('활동 25', { exact: true })).toBeVisible({ timeout: 5000 });
+    await expect.poll(() => calls.filter((p) => p === 1).length).toBeGreaterThanOrEqual(1);
+    expect(calls.filter((p) => p === 0)).toHaveLength(1);
+  });
+
+  test('listVersion 없는 응답(옛 서버)은 총 건수로만 판정한다 (WD-1391)', async ({
+    authenticatedPage: page,
+  }) => {
+    // 팩토리 기본 listVersion 을 undefined 로 덮어써 JSON 에서 빠지게 한다
+    const calls = await mockActivity(page, (pageParam) =>
+      pageParam === 0
+        ? createActivityFeedResponse(items(1, 20), { totalCount: 25, hasMore: true, listVersion: undefined })
+        : createActivityFeedResponse(items(21, 25), { totalCount: 25, hasMore: false, listVersion: undefined }),
+    );
+
+    await openHomeAndScrollFeed(page);
+
+    await expect(page.getByText('활동 25', { exact: true })).toBeVisible({ timeout: 5000 });
+    expect(calls.filter((p) => p === 0)).toHaveLength(1);
+  });
+
+  test('목록 버전이 계속 어긋나도 다시 불러오기는 한 번만 한다 (WD-1391)', async ({
+    authenticatedPage: page,
+  }) => {
+    // 실행 중→완료처럼 지속되는 변화 — page 0 은 항상 'a', page 1 은 항상 'b'. 오류 응답이 없어 TanStack 재시도도 없다.
+    const calls = await mockActivity(page, (pageParam) =>
+      pageParam === 0
+        ? createActivityFeedResponse(items(1, 20), { totalCount: 25, hasMore: true, listVersion: 'a' })
+        : createActivityFeedResponse(items(21, 25), { totalCount: 25, hasMore: false, listVersion: 'b' }),
+    );
+
+    await openHomeAndScrollFeed(page);
+
+    // 다시 불러오기가 page 1 까지 받을 때까지 요청 수로 기다린다
+    await expect.poll(() => calls.filter((p) => p === 1).length).toBe(2);
+    await expect(page.getByText('활동 25', { exact: true })).toBeVisible();
+    expect(calls.filter((p) => p === 0)).toHaveLength(2);
+  });
+});

@@ -96,7 +96,7 @@ class DashboardControllerTest {
   /** GET /activity — 활동 피드 반환 */
   @Test
   void getActivityFeed_withPermission_returnsOk() throws Exception {
-    ActivityFeedResponse feed = new ActivityFeedResponse(List.of(), 0, false);
+    ActivityFeedResponse feed = new ActivityFeedResponse(List.of(), 0, false, "e3b0c44298fc1c14");
     when(dashboardService.getActivityFeed(null, null, 0, 20)).thenReturn(feed);
 
     mockMvc

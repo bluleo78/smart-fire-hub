@@ -71,9 +71,17 @@ export function flattenActivityPages(pages: ActivityFeedResponse[]): ActivityIte
 }
 
 /**
- * 불러온 페이지들의 totalCount 가 서로 다르면 페이지 사이에 목록이 바뀐 것(드리프트)이다 (WD-1312).
+ * 불러온 페이지들 사이에 목록이 바뀐 것(드리프트)인지 판정한다 (WD-1312/WD-1391).
+ * totalCount 가 다르거나, 양쪽 다 listVersion 이 있는데 서로 다르면 드리프트다.
+ * 하나라도 listVersion 이 없거나 null 이면(api 가 아직 안 올라간 혼합 배포) totalCount 로만 판정한다.
  * 페이지가 1개뿐이면 자기 자신과만 비교하므로 false.
  */
 export function hasActivityFeedDrift(pages: ActivityFeedResponse[]): boolean {
-  return pages.some((p) => p.totalCount !== pages[0].totalCount);
+  const first = pages[0];
+  const firstVersion = first.listVersion;
+  return pages.some(
+    (p) =>
+      p.totalCount !== first.totalCount ||
+      (firstVersion != null && p.listVersion != null && p.listVersion !== firstVersion),
+  );
 }
