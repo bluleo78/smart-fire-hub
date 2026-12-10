@@ -183,4 +183,37 @@ test.describe('데이터셋 생성 — 2단계 유형 선택 모달 플로우', 
       await expect(card).not.toContainText('🔀');
     }
   });
+
+  // WD-1368: 유형 선택 대화상자에 DialogDescription 이 없으면 Radix 가 존재하지 않는 ID 를 aria-describedby 로 가리키고
+  // 콘솔에 Missing `Description` 경고를 낸다. 단계마다 설명이 접근 가능한 설명으로 연결되는지 검증한다.
+  test('유형 선택 대화상자는 단계마다 설명을 가지고 Missing Description 경고가 없다 (WD-1368)', async ({
+    authenticatedPage: page,
+  }) => {
+    const warnings: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.text().includes('Missing `Description`')) warnings.push(msg.text());
+    });
+    const step1 = '만들 데이터셋의 저장 방식을 테이블·문서·파일 중에서 고릅니다.';
+    const step2 = '테이블 데이터셋이 직접 수집한 원본인지, 다른 데이터를 가공한 파생인지 고릅니다.';
+
+    await setupDatasetMocks(page);
+    await page.goto('/data/datasets');
+    await page.getByRole('button', { name: '새 데이터셋' }).click();
+
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toHaveAccessibleDescription(step1);
+
+    await dialog.getByRole('button', { name: /테이블/ }).click();
+    await expect(dialog).toHaveAccessibleDescription(step2);
+
+    await dialog.getByRole('button', { name: /이전/ }).click();
+    await expect(dialog).toHaveAccessibleDescription(step1);
+
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await page.getByRole('button', { name: '새 데이터셋' }).click();
+    await expect(page.getByRole('dialog')).toHaveAccessibleDescription(step1);
+
+    expect(warnings).toEqual([]);
+  });
 });
