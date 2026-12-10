@@ -487,6 +487,36 @@ test.describe('테넌트 상세', () => {
       await expect(page.getByTestId('data-store-card')).toBeVisible();
     }
 
+    // WD-1367: 카드 제목이 div(CardTitle) 라 스크린리더 제목 목록에 섹션이 잡히지 않았다 — h2 로 바꾸되 모양은 그대로여야 한다.
+    test('카드 섹션 제목은 h2 제목이고 모양은 그대로다 (WD-1367)', async ({ authenticatedPage: page }) => {
+      await openDetail(page, true, { dedicated: false, host: null, grpcPort: null, tls: null });
+      await expect(page.getByTestId('vector-store-card')).toBeVisible();
+
+      for (const name of ['기본 정보', '멤버 (12)', '데이터셋 저장소', '벡터 저장소']) {
+        const heading = page.getByRole('heading', { level: 2, name });
+        await expect(heading).toBeVisible();
+        // 모양 유지: 굵기 600, 크기·줄간격은 같은 카드 본문 크기와 같다 (브라우저 기본 h2 크기로 커지거나 leading-none 이 빠지지 않았다).
+        await expect(heading).toHaveCSS('font-weight', '600');
+        const card = page.locator('[data-slot="card"]').filter({ has: heading });
+        const bodySize = await card.locator('[data-slot="card-content"]').first().evaluate((el) => getComputedStyle(el).fontSize);
+        await expect(heading).toHaveCSS('font-size', bodySize);
+        // leading-none(line-height: 1) 이면 줄 높이가 글자 크기와 같다 — 빠지면 줄이 커져 카드 머리 높이가 달라진다.
+        await expect(heading).toHaveCSS('line-height', bodySize);
+      }
+
+      // 멤버 제목과 「멤버 추가」 버튼은 헤더 안에서 같은 줄에 남는다 (CardHeader flex-row 유지).
+      const memberHeading = page.getByRole('heading', { level: 2, name: '멤버 (12)' });
+      const addButton = page.getByRole('button', { name: '멤버 추가' });
+      await expect(addButton).toBeVisible();
+      const headingBox = await memberHeading.boundingBox();
+      const buttonBox = await addButton.boundingBox();
+      expect(headingBox).not.toBeNull();
+      expect(buttonBox).not.toBeNull();
+      // 위쪽 모서리(y)가 아니라 세로 중심을 비교한다 — 제목(leading-none, 약 16px)과 버튼(약 32px)은 items-center 로 중심이 맞고, 키가 달라 위쪽 모서리는 어긋난다.
+      const centerGap = Math.abs(headingBox!.y + headingBox!.height / 2 - (buttonBox!.y + buttonBox!.height / 2));
+      expect(centerGap).toBeLessThan(3);
+    });
+
     test('전용 Qdrant 테넌트는 접속 정보와 TLS 여부를 보인다', async ({ authenticatedPage: page }) => {
       await openDetail(page, true, { dedicated: true, host: 'qdrant.tenant-a.internal', grpcPort: 6334, tls: true });
       const card = page.getByTestId('vector-store-card');
