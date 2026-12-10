@@ -1,15 +1,32 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useMemo, useRef } from 'react';
 
-import { CELL_MAX_PX, CELL_PAD_PX, cellText, cellWidth, displayWidth, WIDTH_SCAN_LIMIT } from '../../lib/table-cell-width';
-
-/** 행 높이 추정값(px) — text-sm 한 줄 + py-1.5 + border 기준. 실제 높이는 measureElement 가 보정한다 */
-const ROW_ESTIMATE_PX = 33;
+import {
+  CELL_MAX_PX,
+  CELL_PAD_PX,
+  cellText,
+  cellWidth,
+  displayWidth,
+  ROW_ESTIMATE_PX,
+  WIDTH_SCAN_LIMIT,
+} from '../../lib/table-cell-width';
 
 interface TableViewProps {
   columns: string[];
   data: Record<string, unknown>[];
   height?: number;
+}
+
+/**
+ * 머리글 글자 폭(px)을 실제 머리글 글꼴(text-xs·font-semibold)로 잰다 — 칸 값용 ch 어림(라틴 글자 1.6칸, 14px 기준)으로
+ * 12px 머리글의 영문 식별자를 재면 실제의 약 2배로 넓게 잡혀, 긴 열 이름 하나가 위젯 폭을 다 차지한다.
+ * canvas 를 쓸 수 없으면 null — 호출부가 ch 어림으로 돌아간다.
+ */
+function measureHeaderPx(texts: string[]): number[] | null {
+  const ctx = document.createElement('canvas').getContext('2d');
+  if (!ctx) return null;
+  ctx.font = `600 12px ${getComputedStyle(document.body).fontFamily}`;
+  return texts.map((t) => Math.ceil(ctx.measureText(t).width));
 }
 
 /**
@@ -23,15 +40,19 @@ export function TableView({ columns, data, height }: TableViewProps) {
   // 쿼리 편집기 결과 표와 같은 폭 규칙(table-cell-width)을 쓰고, ch 는 col 이 상속하는 table 글꼴(text-sm = 본문) 기준이다.
   const columnWidths = useMemo(() => {
     const widths: Record<string, string> = {};
-    for (const col of columns) {
-      let n = displayWidth(col, WIDTH_SCAN_LIMIT);
+    const headerPx = measureHeaderPx(columns);
+    columns.forEach((col, i) => {
+      // 칸 값 폭: 상한(CELL_MAX_PX)은 표본 칸 값에만 적용한다
+      let n = 0;
       for (const row of data) {
         // 이미 상한이면 남은 행은 볼 필요가 없다
         if (n >= WIDTH_SCAN_LIMIT) break;
         n = Math.max(n, cellWidth(row[col], undefined, WIDTH_SCAN_LIMIT));
       }
-      widths[col] = `min(calc(${n}ch + ${CELL_PAD_PX}px), ${CELL_MAX_PX}px)`;
-    }
+      // 머리글 폭은 칸 값 상한과 무관하게 최소 폭에 반영한다 — table-fixed 라 모자라면 긴 열 이름이 말줄임된다
+      const header = headerPx ? `${headerPx[i]}px` : `${displayWidth(col, Infinity)}ch`;
+      widths[col] = `max(min(calc(${n}ch + ${CELL_PAD_PX}px), ${CELL_MAX_PX}px), calc(${header} + ${CELL_PAD_PX}px))`;
+    });
     return widths;
   }, [columns, data]);
 

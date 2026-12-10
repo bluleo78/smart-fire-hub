@@ -82,3 +82,6 @@ export const CELL_MAX_PX = 200;
  * 1ch(숫자 0 폭)는 14px 글자에서 약 7~8px 라 (200-24)px 는 약 23칸이다. 좁은 글꼴(1ch≈4.4px)에서도 상한에 닿도록 넉넉히 40 으로 둔다.
  */
 export const WIDTH_SCAN_LIMIT = 40;
+
+/** 행 높이 추정값(px) — text-sm 한 줄 + py-1.5 + border 기준. 렌더 뒤 measureElement 로 실제 높이로 보정된다(쿼리 편집기·표 차트 공용). */
+export const ROW_ESTIMATE_PX = 33;
