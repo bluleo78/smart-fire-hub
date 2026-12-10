@@ -178,6 +178,13 @@ function groupNodeData(type: string, count: number, color: string) {
 /** (WD-1282) 호버 강조가 붙이는 cytoscape 클래스 묶음 — 해제 지점(호버 mouseout·필터 반영)이 같은 문자열을 쓰도록 한곳에 둔다. */
 const HOVER_CLASSES = 'faded spotlight';
 
+/** (WD-1282) 호버 스포트라이트 — 노드의 닫힌 이웃(자신+인접 노드/엣지) 외 요소를 흐리게 하고 노드 자신을 강조한다. mouseover 와 필터 반영이 함께 쓴다. */
+function applyHoverHighlight(node: cytoscape.NodeSingular): void {
+  const cy = node.cy();
+  cy.elements().difference(node.closedNeighborhood()).addClass('faded');
+  node.addClass('spotlight');
+}
+
 /**
  * (WD-1282) 평탄 모드 필터 반영 — 요소를 지우고 다시 만들지 않고 숨김 클래스만 바꾼다.
  * 노드는 보일 키 집합에 없으면 숨기고, 엣지는 양 끝 중 하나라도 숨으면 숨긴다(걸러진 쪽 관계가 허공에 남지 않게).
@@ -195,7 +202,10 @@ function applyFlatFilter(cy: cytoscape.Core, visibleKeys: Set<string>): void {
     // (WD-1282) 요소를 다시 만들지 않으므로 이전 요소 교체가 자연스럽게 지워 주던 상태를 직접 정리한다.
     // - 호버 faded/spotlight: 숨은 노드는 mouseout 을 못 받아 흐림이 남을 수 있다.
     // - 숨은 채 선택(:selected) 유지: 다시 보일 때 선택된 채로 나타나는 것을 막는다(요소 재생성 시 선택이 풀리던 기존 동작과 동일).
+    // 호버 노드가 아직 보이면 강조를 다시 건다 — 포인터는 그 자리에 있어 mouseout 이 오지 않으므로 지우기만 하면 강조가 사라진 채 남는다.
+    const hovered = cy.nodes('.spotlight').first();
     cy.elements('.faded, .spotlight').removeClass(HOVER_CLASSES);
+    if (hovered.nonempty() && !hovered.hasClass(FILTERED_OUT)) applyHoverHighlight(hovered);
     cy.$(':selected').filter(`.${FILTERED_OUT}`).unselect();
   });
 }
@@ -327,6 +337,8 @@ export default function InstanceGraph(props: Props) {
   // 검색 입력값·칩 pressed 상태는 부모가 props 원본으로 즉시 그리므로 여기서는 캔버스·0건 안내만 지연값을 쓴다.
   const deferredSearch = useDeferredValue(search);
   const deferredActiveTypes = useDeferredValue(activeTypes);
+  // 지연 필터 반영을 기다리는 포커스 요청(아래 포커스 effect 에서 설명).
+  const pendingFocusRef = useRef<{ key: string; activeTypes: Set<string>; search: string } | null>(null);
   // 검색어 앞뒤 공백을 한 번만 걷어 필터·0건 안내가 같이 쓴다(WD-1127)
   const q = deferredSearch.trim();
   // 「검색 초기화」 콜백과 초점 ref 는 타입상 짝이라 갈라 넘기지 않고 한 객체로 묶는다(WD-1127)
@@ -443,13 +455,12 @@ export default function InstanceGraph(props: Props) {
     // 노드 tap → 원본 GraphNode를 찾아 상세 드로어 오픈 위임(최신 값은 ref에서).
     cy.on('tap', 'node', (evt) => {
       const raw = nodeMapRef.current.get(evt.target.id());
+      pendingFocusRef.current = null; // 사용자가 직접 노드를 눌렀으면 대기 중인 포커스 요청은 버린다.
       if (raw) onSelectRef.current(raw);
     });
     // hover 스포트라이트 — 호버 노드의 닫힌 이웃(자신+인접 노드/엣지) 외 요소를 흐리게 한다.
     cy.on('mouseover', 'node', (evt) => {
-      const keep = evt.target.closedNeighborhood();
-      cy.elements().difference(keep).addClass('faded');
-      evt.target.addClass('spotlight');
+      applyHoverHighlight(evt.target);
     });
     cy.on('mouseout', 'node', () => {
       cy.elements().removeClass(HOVER_CLASSES);
@@ -761,19 +772,40 @@ export default function InstanceGraph(props: Props) {
 
   // 관계 내비게이션 포커스 — focusKey 변경 시 해당 노드를 선택하고 화면 중앙으로 이동한다.
   // getElementById는 셀렉터 파싱이 없어 콜론(:) 포함 키도 안전하다(cy.$('#..')는 이스케이프 필요).
-  // 이전 선택 해제를 노드 존재 가드보다 먼저 한다 — 타입 필터 등으로 대상 노드가 캔버스에 없어도 서랍은 그 노드로
-  // 바뀌므로, 해제하지 않으면 캔버스에는 이전 노드가 선택된 채 남아 서랍과 어긋난다 (WD-1397).
+  // (WD-1282) 필터는 useDeferredValue 로 한 렌더 늦게 캔버스에 닿는다 — 칩으로 드러낸 노드로 지연 반영 전에 바로 이동하면
+  // focusKey 가 바뀌는 시점엔 아직 숨어 있어 건너뛴다. 그래서 지연 반영이 따라잡는 동안에만 한 번 더 시도한다.
+  // pendingFocusRef 는 focusKey 요청 시점의 「라이브」 필터(activeTypes·search)를 기록해 두고,
+  // 지연 값이 그 값에 도달하면(적용됐든 숨어서 못 했든) 요청을 버린다. 그래야 필터로 숨은 노드 요청이
+  // 나중의 필터 변경 때 뒤늦게 선택·이동하지 않는다. 사용자가 노드를 탭해도 대기 요청을 버린다.
+  const lastFocusKeyRef = useRef<string | null>(null);
   useEffect(() => {
     const cy = cyRef.current;
-    if (!cy || !focusKey) return;
-    cy.$(':selected').unselect();
-    const node = cy.getElementById(focusKey);
+    // focusKey 가 바뀌면 새 요청을 기록한다(A→B→A 로 돌아와도 다시 적용돼야 한다).
+    if (lastFocusKeyRef.current !== (focusKey ?? null)) {
+      lastFocusKeyRef.current = focusKey ?? null;
+      pendingFocusRef.current = focusKey ? { key: focusKey, activeTypes, search } : null;
+      // 이전 선택 해제를 노드 존재 가드보다 먼저 한다 — 타입 필터 등으로 대상 노드가 캔버스에 없어도 서랍은 그 노드로
+      // 바뀌므로, 해제하지 않으면 캔버스에는 이전 노드가 선택된 채 남아 서랍과 어긋난다 (WD-1397).
+      // 새 요청이 들어온 때 한 번만 푼다 — 지연 필터를 기다리며 다시 도는 회차에는 사용자가 그사이 고른 선택을 건드리지 않는다.
+      if (cy && focusKey) cy.$(':selected').unselect();
+    }
+    const pending = pendingFocusRef.current;
+    if (!cy || !pending) return;
+    // 지연 필터가 요청 시점의 라이브 필터에 도달했는가 — 도달했다면 이번 시도가 마지막이다.
+    const caughtUp = deferredActiveTypes === pending.activeTypes && deferredSearch === pending.search;
+    const node = cy.getElementById(pending.key);
     // (WD-1282) 필터로 숨은 노드는 선택·이동하지 않는다(보이지 않는 노드가 선택 상태로 남는 것을 막는다).
-    // 이전 선택은 위에서 이미 풀었으므로 숨은 노드로 이동해도 서랍과 캔버스가 어긋나지 않는다 (WD-1397).
-    if (node.empty() || node.hasClass(FILTERED_OUT)) return;
+    // 이전 선택은 요청이 들어온 때 이미 풀었으므로 숨은 노드로 이동해도 서랍과 캔버스가 어긋나지 않는다 (WD-1397).
+    if (node.empty() || node.hasClass(FILTERED_OUT)) {
+      if (caughtUp) pendingFocusRef.current = null;
+      return;
+    }
+    pendingFocusRef.current = null;
+    cy.$(':selected').unselect();
     node.select();
     cy.animate({ center: { eles: node }, zoom: Math.max(cy.zoom(), 1) }, { duration: 300 });
-  }, [focusKey]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- activeTypes·search 는 focusKey 변경 시점 기록용이라 의존성에서 뺀다
+  }, [focusKey, filteredNodes, deferredActiveTypes, deferredSearch]);
 
   return (
     <div className="relative h-full w-full" data-testid="instance-graph" data-node-count={filteredNodes.length}>
