@@ -7,9 +7,14 @@ Bar, CartesianGrid, Cell,   ComposedChart, ReferenceLine,
   ResponsiveContainer, Tooltip,
 XAxis, YAxis, } from 'recharts';
 
-import { transformWaterfallData, type WaterfallRow } from '../chart-derived-data';
+import { limitBarRows, transformWaterfallData, type WaterfallRow } from '../chart-derived-data';
 import { HIDDEN_CHART_ROOT_PROPS } from '../chart-figure-context';
-import { chartAnimationActive, TOOLTIP_CONTENT_STYLE, TOOLTIP_ITEM_STYLE } from '../chart-styles';
+import {
+  chartAnimationActive,
+  TOOLTIP_CONTENT_STYLE,
+  TOOLTIP_ITEM_STYLE,
+  WATERFALL_CHART_MAX_BARS,
+} from '../chart-styles';
 import type { ChartViewProps } from '../chart-view-props';
 import { ChartDrawingArea } from '../ChartDrawingArea';
 
@@ -17,10 +22,15 @@ import { ChartDrawingArea } from '../ChartDrawingArea';
 export function WaterfallChartView({ data, config, height }: ChartViewProps) {
   // WD-826: 누적 계산은 값 대체 표(chart-a11y)와 같은 함수를 쓴다 — 표가 단계별 증감과 누적을 함께 전하게
   const valueKey = config.yAxis[0] ?? '';
-  const { rows, overflow } = useMemo(
+  // 누적·넘침 판정은 전체 행으로 한다 — 대체 표(chart-a11y)도 전체 행으로 판정하므로, 101번째 이후에서만 넘치는 결과도
+  // 그림과 표가 같은 「넘침」 안내를 보이게 한다(WD-1328 리뷰). 전체 누적 계산은 O(n) 이라 1,000행도 가볍다.
+  const { rows: allRows, overflow } = useMemo(
     () => transformWaterfallData(data, config.xAxis, valueKey),
     [data, config.xAxis, valueKey],
   );
+  // WD-1328: 단계가 수백~천 개면 SVG 로 다 그리다 UI 가 멈추므로 앞 WATERFALL_CHART_MAX_BARS 개만 그린다.
+  // 누적은 앞에서부터 쌓이므로 앞 N개의 누적은 자르기 전과 같다. data 가 같으면 결과를 재사용한다.
+  const { rows, total, truncated } = useMemo(() => limitBarRows(allRows, WATERFALL_CHART_MAX_BARS), [allRows]);
 
   // WD-844: 누적이 유한하지 않으면 Infinity 막대·축 대신 안내만 보인다(파이 pie-empty-notice 와 같은 모양).
   // 그림이 없으므로 ChartDrawingArea 밖에 두어 스크린리더가 읽게 한다.
@@ -36,36 +46,51 @@ export function WaterfallChartView({ data, config, height }: ChartViewProps) {
     );
   }
 
-  const animate = chartAnimationActive(rows.length);
+  // 애니메이션 여부는 원래 행 수 기준 — 잘라 그려도 큰 결과는 애니메이션을 켜지 않는다(WD-1072).
+  const animate = chartAnimationActive(data.length);
 
   return (
-    <ChartDrawingArea>
-      {/* WD-826: 그림은 숨기고 대체 표가 값을 전한다 */}
-      <ResponsiveContainer width="100%" height={height ?? '100%'}>
-        <ComposedChart {...HIDDEN_CHART_ROOT_PROPS} data={rows} barCategoryGap="30%">
-          <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
-          <XAxis dataKey="name" tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }} />
-          <YAxis tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }} />
-          <ReferenceLine y={0} stroke="var(--border)" />
-          <Tooltip
-            contentStyle={TOOLTIP_CONTENT_STYLE}
-            itemStyle={TOOLTIP_ITEM_STYLE}
-            formatter={(_: unknown, __: string | undefined, props: { payload?: WaterfallRow }) => [
-              props.payload?.value?.toLocaleString() ?? '', config.yAxis[0] ?? '',
-            ] as [string, string]}
-          />
-          {/* 투명 spacer */}
-          <Bar dataKey="base" stackId="wf" fill="transparent" isAnimationActive={animate} />
-          {/* 양수 bar (녹색) */}
-          <Bar dataKey="positive" stackId="wf" radius={[2, 2, 0, 0]} isAnimationActive={animate}>
-            {rows.map((_, i) => <Cell key={i} fill="var(--success)" />)}
-          </Bar>
-          {/* 음수 bar (빨간색) */}
-          <Bar dataKey="negative" stackId="wf" radius={[2, 2, 0, 0]} isAnimationActive={animate}>
-            {rows.map((_, i) => <Cell key={i} fill="var(--destructive)" />)}
-          </Bar>
-        </ComposedChart>
-      </ResponsiveContainer>
-    </ChartDrawingArea>
+    // 세로 flex 루트 — 안내 줄은 흐름 안 행이고 그림 영역이 남은 높이를 차지한다(BarChartView 와 같은 구조).
+    <div className="flex w-full flex-col" style={{ height: height ?? '100%' }}>
+      {truncated && (
+        // 잘렸다는 안내 — 그림 밖에 두어 스크린리더가 읽는다. 정적 안내라 role=alert 없이 포인터는 통과시킨다.
+        <p
+          className="pointer-events-none mb-2 shrink-0 truncate text-xs text-muted-foreground"
+          data-testid="waterfall-truncation-notice"
+        >
+          {`단계 ${total.toLocaleString('ko-KR')}개 중 앞 ${WATERFALL_CHART_MAX_BARS}개만 표시`}
+        </p>
+      )}
+      <div className="min-h-0 flex-1">
+        <ChartDrawingArea>
+          {/* WD-826: 그림은 숨기고 대체 표가 값을 전한다 */}
+          <ResponsiveContainer width="100%" height="100%">
+            <ComposedChart {...HIDDEN_CHART_ROOT_PROPS} data={rows} barCategoryGap="30%">
+              <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
+              <XAxis dataKey="name" tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }} />
+              <YAxis tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }} />
+              <ReferenceLine y={0} stroke="var(--border)" />
+              <Tooltip
+                contentStyle={TOOLTIP_CONTENT_STYLE}
+                itemStyle={TOOLTIP_ITEM_STYLE}
+                formatter={(_: unknown, __: string | undefined, props: { payload?: WaterfallRow }) => [
+                  props.payload?.value?.toLocaleString() ?? '', config.yAxis[0] ?? '',
+                ] as [string, string]}
+              />
+              {/* 투명 spacer */}
+              <Bar dataKey="base" stackId="wf" fill="transparent" isAnimationActive={animate} />
+              {/* 양수 bar (녹색) */}
+              <Bar dataKey="positive" stackId="wf" radius={[2, 2, 0, 0]} isAnimationActive={animate}>
+                {rows.map((_, i) => <Cell key={i} fill="var(--success)" />)}
+              </Bar>
+              {/* 음수 bar (빨간색) */}
+              <Bar dataKey="negative" stackId="wf" radius={[2, 2, 0, 0]} isAnimationActive={animate}>
+                {rows.map((_, i) => <Cell key={i} fill="var(--destructive)" />)}
+              </Bar>
+            </ComposedChart>
+          </ResponsiveContainer>
+        </ChartDrawingArea>
+      </div>
+    </div>
   );
 }

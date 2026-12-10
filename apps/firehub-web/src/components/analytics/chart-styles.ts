@@ -106,6 +106,12 @@ export const CHART_ANIMATION_MAX_ROWS = 100;
  */
 export const BAR_CHART_MAX_BARS = 100;
 
+/** 워터폴 차트가 그리는 최대 단계(막대) 수 — 이보다 많으면 앞에서부터 이만큼만 그린다(WD-1328) */
+export const WATERFALL_CHART_MAX_BARS = 100;
+
+/** 퍼널 차트가 그리는 최대 단계 수 — 이보다 많으면 앞에서부터 이만큼만 그린다(WD-1328) */
+export const FUNNEL_CHART_MAX_STAGES = 20;
+
 /**
  * 그리는 데이터 행(또는 점) 수가 기준 이하일 때만 시리즈 애니메이션을 켠다 (WD-1072).
  * BoxPlot·Candlestick 은 직접 그린 SVG 라 애니메이션이 없고 Heatmap(nivo)은 animate={false} — 적용 대상 아님(WD-1113).
