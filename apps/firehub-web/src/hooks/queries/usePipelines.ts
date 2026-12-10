@@ -19,7 +19,7 @@ import { useMyPermissions } from './useMyPermissions';
  * 권한을 불러오는 동안은 빈 집합이라 모두 false — 버튼이 나타났다 사라지는 깜빡임이 없다. 최종 판정은 서버이고 여기는 노출 결정용이다.
  */
 export function usePipelinePermissions() {
-  const { permissions, isLoading, isOfflinePaused, isFailedUnknown } = useMyPermissions();
+  const { permissions, isLoading, isOfflinePaused, isFailedUnknown, refetch } = useMyPermissions();
   return {
     /** 파이프라인 목록·상세·실행 이력 조회(GET /pipelines…) — pipeline:read. 홈의 파이프라인 요약·바로가기도 이것으로 가린다(WD-272) */
     canReadPipeline: permissions.has('pipeline:read'),
@@ -38,6 +38,8 @@ export function usePipelinePermissions() {
     isOfflinePaused,
     /** 권한을 한 번도 받지 못한 채 조회가 실패함 — 「없음」이 아니라 「모름」이다(WD-1337) */
     isFailedUnknown,
+    /** 권한 조회를 다시 시도 — 홈 건강 상태줄의 「권한을 불러오지 못했습니다」 다시 시도용(WD-1375) */
+    refetchPermissions: refetch,
   };
 }
 
