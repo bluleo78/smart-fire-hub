@@ -39,8 +39,9 @@ import { useUsers } from '@/hooks/queries/useUsers';
 import { useAuth } from '@/hooks/useAuth';
 import { useDebounceValue } from '@/hooks/useDebounceValue';
 import { useLastPageInfo } from '@/hooks/useLastPageInfo';
+import { useListRetryFocus } from '@/hooks/useListRetryFocus';
 import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
-import { listLoadErrorProps } from '@/lib/api-error';
+import { isForbiddenError, isRetryableLoadError, listLoadErrorProps } from '@/lib/api-error';
 import { formatDateTime, formatIpAddress } from '@/lib/formatters';
 import { parseNonNegativeInt } from '@/lib/pagination';
 import { MAX_SEARCH_QUERY_LENGTH } from '@/lib/validations/search-query';
@@ -597,6 +598,13 @@ export default function AuditLogListPage() {
   /** 검색 입력칸은 주소 값에 바로 묶고(로컬 상태와 어긋나지 않게), 조회만 디바운스한다. 서버 상한(WD-1111)으로 자른다 */
   const search = (searchParams.get('q') ?? '').slice(0, MAX_SEARCH_QUERY_LENGTH);
   const debouncedSearch = useDebounceValue(search, 300);
+  // 확정 검색어: 비우기는 즉시 반영하고, 새 검색어는 디바운스 값이 입력을 따라온 뒤에만 확정한다.
+  // (초기화 직후 옛 디바운스 값이 다시 조회에 쓰이지 않게 하며, 입력 중에는 직전 조회·목록을 그대로 둔다.)
+  const [confirmedSearch, setConfirmedSearch] = useState(search);
+  const querySearch = !search ? '' : debouncedSearch === search ? search : confirmedSearch;
+  if (querySearch !== confirmedSearch) setConfirmedSearch(querySearch); // 렌더 중 상태 보정
+  /** 입력값이 아직 조회에 반영되지 않은 디바운스 대기 구간 */
+  const isSearchPending = search !== querySearch;
   /**
    * 사용자 필터 (#89): 빈 문자열이면 전체, 양의 정수 문자열이면 해당 user_id 정확 일치.
    * Select value는 string 만 허용하므로 number 변환은 API 호출 시 수행.
@@ -659,12 +667,16 @@ export default function AuditLogListPage() {
   const effectiveUserId = canReadUsers ? userId : '';
 
   // WD-15: 결과에 실제로 반영된 조건 기준 — 검색어는 디바운스된 값으로 본다(입력 중 300ms 동안 문구가 앞서가지 않게).
-  const hasAnyFilter = Boolean(debouncedSearch || effectiveUserId || actionType || resource || result || startDate || endDate);
-  /** 모든 필터를 비우고 첫 페이지로 — 빈 결과의 "필터 초기화" 가 쓴다. 입력 중인 원본 검색어도 지운다. */
-  const resetAllFilters = () => {
+  const hasAnyFilter = Boolean(querySearch || effectiveUserId || actionType || resource || result || startDate || endDate);
+  /** 필터와 쪽을 초기화한다. 빈 결과에서는 사용자가 고른 페이지 크기를 유지한다. */
+  const resetAllFilters = (resetPageSize: boolean) => {
     // 화면에서 만든 범위 기억도 비운다 — 안 비우면 뒤에 같은 역전 주소로 돌아왔을 때 기본(빈 값) 대신 안내로 읽힌다
     rememberEditedRange(null);
-    patchParams({ q: '', userId: '', action: '', resource: '', result: '', from: '', to: '', page: 0 });
+    patchParams({
+      q: '', userId: '', action: '', resource: '', result: '', from: '', to: '',
+      page: 0,
+      ...(resetPageSize && { size: DEFAULT_PAGE_SIZE }),
+    });
   };
 
   /** 검색어 변경 — 첫 쪽으로 되돌린다 */
@@ -681,7 +693,7 @@ export default function AuditLogListPage() {
   const isDateRangeInverted = isInvertedRange(startDate, endDate);
 
   const auditParams = {
-    search: debouncedSearch || undefined,
+    search: querySearch || undefined,
     // userId 필터 (#89): "all"/'' → undefined, 숫자 문자열은 number 변환
     userId: effectiveUserId ? Number(effectiveUserId) : undefined,
     actionType: actionType || undefined,
@@ -692,17 +704,58 @@ export default function AuditLogListPage() {
     endDate: endDate ? toIsoDateTime(endDate, true) : undefined,
     size: pageSize,
   };
-  const { data: logs, isLoading, isError, error: logsError, isPlaceholderData, isPaused } = useAuditLogs({
+  const {
+    data: logs,
+    isLoading,
+    isPending,
+    isError,
+    isFetching,
+    isPaused,
+    error: logsError,
+    isPlaceholderData,
+    refetch,
+  } = useAuditLogs({
     ...auditParams,
     page,
     // 날짜 범위가 역전된 상태에서는 무의미한 조회이므로 API 호출 자체를 보류한다
     enabled: !isDateRangeInverted,
   });
+  // 디바운스 대기 중에는 이전 검색어의 낡은 오류를 숨긴다.
+  const hasVisibleLoadError = isError && !isSearchPending;
   // 오프라인 멈춤 판정(공용 useOfflinePaused, WD-966·WD-982·WD-971): 받은 목록 없음 또는 쪽 이동 placeholder + paused 가 실제 오프라인이면 offline(안내),
   // 데이터 없이 온라인인데 paused(탭 숨김으로 재시도 멈춤)면 waiting(스켈레톤). offline 이면 흐림·inert 없이 안내를 보인다
   const { waiting, offline } = useOfflinePaused({ data: logs, isPaused, isPlaceholderData });
 
-  const isTransitioning = isPlaceholderData && !offline;
+  // 복구 버튼이 사라질 때 표에 초점을 남기고, 오프라인 대기에는 쪽 이동 중의 흐림·inert 를 적용하지 않는다.
+  const { tableProps, bodyProps, retryAction, tableActionRef, focusTableForRefetch } = useListRetryFocus({
+    isPending,
+    isPlaceholderData: isPlaceholderData && !offline,
+    isError: hasVisibleLoadError,
+    isFetching,
+    isPaused,
+    // 이 표는 재조회 실패 시 캐시된 행 대신 오류 행을 그리므로 재시도도 열어 둔다.
+    data: hasVisibleLoadError ? undefined : logs,
+    hasCachedData: Boolean(logs),
+    error: logsError,
+    refetch,
+  });
+  const loadRetryAction = isRetryableLoadError(logsError) ? retryAction : undefined;
+  // 필터를 걸지 않았어도 기본값과 다른 페이지나 크기로 조회에 실패했다면 초기화할 수 있다.
+  const hasResettablePagination = hasVisibleLoadError && (page !== 0 || pageSize !== DEFAULT_PAGE_SIZE);
+  const resetFiltersAction = (hasAnyFilter || hasResettablePagination) && !isForbiddenError(logsError) ? (
+    <Button
+      ref={tableActionRef}
+      variant="outline"
+      size="sm"
+      onClick={() => {
+        // 초기화로 버튼이 사라지기 전에 초점을 표로 옮긴다.
+        focusTableForRefetch();
+        resetAllFilters(isError);
+      }}
+    >
+      필터 초기화
+    </Button>
+  ) : undefined;
 
   // 크기(size)는 기억 초기화 키에서 뺀다 (WD-1025): 크기만 바뀌면 쪽 정보 기억을 남겨 SimplePagination 이 사라졌다 다시 마운트되지 않게 한다
   // (크기 선택의 초점 보존). 전체 건수는 크기와 무관하다. 다른 조회 조건이 바뀌면 기존대로 비운다.
@@ -738,7 +791,7 @@ export default function AuditLogListPage() {
    *   잠깐이라도 「감사 로그가 없습니다」로 그려지면 안 된다 — 되돌아온 쪽의 새 결과가 올 때까지 스켈레톤.
    *   자리표시자에 든 총 건수는 범위 밖 응답이 준 값이라 이미 줄어든 뒤 값이므로 낭독돼도 낡지 않다.
    */
-  const showSkeleton = isLoading || pageOutOfRange || (!!logs && isPlaceholderData && logs.content.length === 0);
+  const showSkeleton = (isError && isSearchPending) || isLoading || pageOutOfRange || (!!logs && isPlaceholderData && logs.content.length === 0);
 
   /**
    * 사용자 dropdown 옵션 로드 (#89)
@@ -893,13 +946,7 @@ export default function AuditLogListPage() {
       )}
 
       <div className="rounded-md border">
-        {/* WD-932: 페이지 이동 중에는 이전 페이지 행(placeholderData)이 남아 있다 — aria-busy 로 갱신 중임을 알리고,
-            흐리게 하며 행 클릭(상세 열기)을 막아 낡은 행을 누르지 못하게 한다(키보드는 tbody inert). 페이지네이션 nav 는 표 밖이라 막히지 않아 포커스가 유지된다. */}
-        <Table
-          aria-label="감사 로그"
-          aria-busy={isTransitioning || undefined}
-          className={isTransitioning ? 'pointer-events-none opacity-60' : undefined}
-        >
+        <Table aria-label="감사 로그" {...tableProps}>
           <TableHeader>
             <TableRow>
               <TableHead>시간</TableHead>
@@ -913,7 +960,7 @@ export default function AuditLogListPage() {
           </TableHeader>
           {/* inert: 이동 중 낡은 행은 마우스뿐 아니라 키보드(Tab·Enter)로도 상세를 열 수 없게 한다.
               포커스는 nav 버튼에서 이동을 시작하므로 inert 영역 안에 있지 않아 포커스가 빠지지 않는다. */}
-          <TableBody inert={isTransitioning}>
+          <TableBody {...bodyProps}>
             {isDateRangeInverted ? (
               // 날짜 범위 역전 상태 — "결과 없음"과 구분되는 전용 메시지 (#541)
               <TableEmptyRow colSpan={7} message="날짜 범위가 올바르지 않아 조회할 수 없습니다." />
@@ -922,9 +969,18 @@ export default function AuditLogListPage() {
             ) : offline ? (
               // 오프라인 쪽 이동 대기는 흐림·inert 없이 안내를 보인다(WD-982, useOfflinePaused)
               <TableEmptyRow colSpan={7} message={offlineListMessage('감사 로그')} />
-            ) : isError ? (
+            ) : hasVisibleLoadError ? (
               // 403 은 권한 안내, 그 밖은 서버 사유·기본 문구 — 다른 목록과 같은 공용 규칙(WD-990).
-              <TableErrorRow colSpan={7} {...listLoadErrorProps(logsError, '감사 로그')} />
+              <TableErrorRow
+                colSpan={7}
+                {...listLoadErrorProps(logsError, '감사 로그')}
+                action={(loadRetryAction || resetFiltersAction) && (
+                  <div className="flex flex-wrap justify-center gap-x-2 [&>button]:mt-3">
+                    {loadRetryAction}
+                    {resetFiltersAction}
+                  </div>
+                )}
+              />
             ) : logs && logs.content.length > 0 ? (
               logs.content.map((log) => (
                 // 행 클릭 시 상세 보기 다이얼로그를 열어 truncate된 description 전문을 표시한다
@@ -975,13 +1031,7 @@ export default function AuditLogListPage() {
               <TableEmptyRow
                 colSpan={7}
                 message={hasAnyFilter ? '조건에 맞는 감사 로그가 없습니다.' : '감사 로그가 없습니다.'}
-                emptyAction={
-                  hasAnyFilter ? (
-                    <Button variant="outline" size="sm" onClick={resetAllFilters}>
-                      필터 초기화
-                    </Button>
-                  ) : undefined
-                }
+                emptyAction={resetFiltersAction}
               />
             )}
           </TableBody>

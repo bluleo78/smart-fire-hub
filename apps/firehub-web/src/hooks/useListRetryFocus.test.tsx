@@ -6,7 +6,7 @@
  */
 import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { AxiosError, type AxiosResponse } from 'axios';
-import { StrictMode } from 'react';
+import { StrictMode, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -17,6 +17,8 @@ interface Props {
   isPending: boolean;
   isError: boolean;
   isFetching: boolean;
+  isPaused?: boolean;
+  hasCachedData?: boolean;
   data: unknown;
   error: unknown;
   refetch: () => unknown;
@@ -24,8 +26,17 @@ interface Props {
 
 // 훅을 표·버튼·바깥 입력에 연결하는 시험용 컴포넌트 — 실제 페이지처럼 tableProps·retryAction 을 그대로 펼쳐 단다
 // rowKey 를 바꾸면 버튼을 감싼 요소가 다시 마운트된다(부모가 오류 행을 새로 그리는 경우 시늉)
-function Harness({ rowKey = 'a', ...props }: Props & { rowKey?: string }) {
-  const { tableProps, retryAction } = useListRetryFocus(props);
+function Harness({
+  rowKey = 'a',
+  apiRef,
+  ...props
+}: Props & { rowKey?: string; apiRef?: { current: ReturnType<typeof useListRetryFocus> | null } }) {
+  const api = useListRetryFocus(props);
+  // 렌더 중 ref 쓰기를 피해 effect 에서 훅 반환값을 노출한다
+  useEffect(() => {
+    if (apiRef) apiRef.current = api;
+  });
+  const { tableProps, retryAction } = api;
   return (
     <div>
       <table aria-label="표" {...tableProps}>
@@ -71,6 +82,18 @@ describe('useListRetryFocus', () => {
     const table = screen.getByRole('table');
     expect(document.activeElement).toBe(table);
     expect(table.getAttribute('tabindex')).toBe('-1');
+    expect(refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('캐시 데이터가 남은 재조회에서는 버튼 초점을 유지한다', () => {
+    const refetch = vi.fn();
+    render(<Harness {...failed(refetch)} hasCachedData />);
+    const retryButton = screen.getByRole('button', { name: '다시 시도' });
+    retryButton.focus();
+
+    fireEvent.click(retryButton);
+
+    expect(document.activeElement).toBe(retryButton);
     expect(refetch).toHaveBeenCalledTimes(1);
   });
 
@@ -241,6 +264,92 @@ describe('useListRetryFocus', () => {
     const { result } = renderHook(() => useListRetryFocus({ ...failed(), error: forbidden() }));
     expect(result.current.showRetry).toBe(false);
     expect(result.current.retryAction).toBeUndefined();
+  });
+
+  it('조회가 paused 면 재시도를 막고 버튼 초점을 유지한다', () => {
+    const refetch = vi.fn();
+    render(<Harness {...failed(refetch)} isPaused />);
+    const retryButton = screen.getByRole('button', { name: '다시 시도' });
+    retryButton.focus();
+
+    fireEvent.click(retryButton);
+
+    expect(retryButton).toHaveAttribute('aria-disabled', 'true');
+    expect(document.activeElement).toBe(retryButton);
+    expect(refetch).not.toHaveBeenCalled();
+  });
+
+  it('focusTableForRefetch 뒤 새 조회가 다시 실패하면 재시도 버튼으로 초점', () => {
+    const p = failed();
+    const apiRef: { current: ReturnType<typeof useListRetryFocus> | null } = { current: null };
+    const { rerender } = render(<Harness {...p} apiRef={apiRef} />);
+    // 버튼을 거치지 않는 재조회(예: 필터 초기화) 직전에 호출 — 표로 초점을 옮기고 결과를 기다린다
+    act(() => apiRef.current!.focusTableForRefetch());
+    expect(document.activeElement).toBe(screen.getByRole('table'));
+    rerender(<Harness {...p} {...PENDING} apiRef={apiRef} />);
+    rerender(<Harness {...p} error={new Error('y')} apiRef={apiRef} />);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: '다시 시도' }));
+  });
+
+  it('결과 대기 표시를 세운 뒤 조회가 시작되지 않으면 거둬, 나중의 무관한 실패가 초점을 끌지 않는다', () => {
+    vi.useFakeTimers();
+    try {
+      const p = failed();
+      const apiRef: { current: ReturnType<typeof useListRetryFocus> | null } = { current: null };
+      const { rerender } = render(<Harness {...p} apiRef={apiRef} />);
+      // 신선한 캐시로 바로 그려지는 초기화처럼 조회 없이 표시만 선 경우
+      act(() => apiRef.current!.focusTableForRefetch());
+      const table = screen.getByRole('table');
+      expect(document.activeElement).toBe(table);
+      act(() => vi.advanceTimersByTime(300));
+      // 한참 뒤 무관한 재조회가 실패해도 표에 있던 초점을 버튼으로 옮기지 않는다
+      rerender(<Harness {...p} {...PENDING} apiRef={apiRef} />);
+      rerender(<Harness {...p} error={new Error('later')} apiRef={apiRef} />);
+      expect(document.activeElement).toBe(table);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('결과 대기 표시 뒤 조회가 시작됐으면 시간이 지나도 결과를 기다린다', () => {
+    vi.useFakeTimers();
+    try {
+      const p = failed();
+      const apiRef: { current: ReturnType<typeof useListRetryFocus> | null } = { current: null };
+      const { rerender } = render(<Harness {...p} apiRef={apiRef} />);
+      act(() => apiRef.current!.focusTableForRefetch());
+      rerender(<Harness {...p} {...PENDING} apiRef={apiRef} />);
+      // 느린 응답 — 기다리는 시간이 지나도 시작된 조회의 결과는 기다린다
+      act(() => vi.advanceTimersByTime(5_000));
+      rerender(<Harness {...p} error={new Error('slow')} apiRef={apiRef} />);
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: '다시 시도' }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('같은 틱의 연속 클릭은 refetch 를 한 번만 부른다', () => {
+    const refetch = vi.fn();
+    render(<Harness {...failed(refetch)} />);
+    const button = screen.getByRole('button', { name: '다시 시도' });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('재조회 표시가 남은 채 쿼리가 비활성이 돼도 다음 다시 시도는 refetch 한다', async () => {
+    const refetch = vi.fn();
+    const p = failed(refetch);
+    const { rerender } = render(<Harness {...p} />);
+    fireEvent.click(screen.getByRole('button', { name: '다시 시도' }));
+    expect(refetch).toHaveBeenCalledTimes(1);
+    // 같은 틱 연속 입력 가드가 풀리는 시점(별개의 사용자 입력)까지 기다린다
+    await flushMicrotasks();
+    // 비활성 쿼리 — pending 이지만 조회(isFetching)는 일어나지 않는다
+    rerender(<Harness {...p} isPending isError={false} isFetching={false} error={null} />);
+    rerender(<Harness {...p} error={new Error('z')} />);
+    fireEvent.click(screen.getByRole('button', { name: '다시 시도' }));
+    expect(refetch).toHaveBeenCalledTimes(2);
   });
 
   describe('표 mousedown', () => {
