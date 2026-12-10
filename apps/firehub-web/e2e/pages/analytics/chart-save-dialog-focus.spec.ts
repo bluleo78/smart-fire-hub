@@ -28,7 +28,7 @@ test.describe('차트 저장 다이얼로그 — 초점 복귀 (WD-1359)', () =>
     await prepare(page);
     const saveBtn = page.getByRole('button', { name: '저장', exact: true });
     await saveBtn.click();
-    const dialog = page.getByRole('dialog', { name: '차트 저장' });
+    const dialog = page.getByRole('dialog', { name: '새 차트' });
     await expect(dialog).toBeVisible();
 
     await dialog.getByRole('button', { name: '취소' }).click();
@@ -40,7 +40,7 @@ test.describe('차트 저장 다이얼로그 — 초점 복귀 (WD-1359)', () =>
     await prepare(page);
     const saveBtn = page.getByRole('button', { name: '저장', exact: true });
     await saveBtn.click();
-    const dialog = page.getByRole('dialog', { name: '차트 저장' });
+    const dialog = page.getByRole('dialog', { name: '새 차트' });
     await expect(dialog).toBeVisible();
 
     await page.keyboard.press('Escape');
