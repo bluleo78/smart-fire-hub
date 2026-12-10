@@ -4,7 +4,7 @@ import expandCollapse from 'cytoscape-expand-collapse';
 import fcose from 'cytoscape-fcose';
 import { Loader2, Network, SearchX } from 'lucide-react';
 import { useTheme } from 'next-themes';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 
 import { Button } from '@/components/ui/button';
@@ -15,7 +15,7 @@ import type { TypePalette } from '@/lib/ontology-colors';
 import type { GraphData, GraphNode } from '@/types/ontology';
 
 import GraphKeyboardList from './GraphKeyboardList';
-import { buildStylesheet } from './instance-graph-stylesheet';
+import { buildStylesheet, FILTERED_OUT } from './instance-graph-stylesheet';
 
 // 레이아웃 2종(euler/fcose) + expand-collapse(타입 묶기) 확장을 모듈 로드 시 1회 등록
 // (중복 등록은 cytoscape가 무시). 둘을 모두 쓰는 이유는 아래 FCOSE_GROUPED_LAYOUT 주석 참고.
@@ -175,12 +175,61 @@ function groupNodeData(type: string, count: number, color: string) {
   return { id: `grp:${type}`, label: `${type} (${count.toLocaleString()})`, type, isGroup: true, color };
 }
 
+/** (WD-1282) 호버 강조가 붙이는 cytoscape 클래스 묶음 — 해제 지점(호버 mouseout·필터 반영)이 같은 문자열을 쓰도록 한곳에 둔다. */
+const HOVER_CLASSES = 'faded spotlight';
+
+/**
+ * (WD-1282) 평탄 모드 필터 반영 — 요소를 지우고 다시 만들지 않고 숨김 클래스만 바꾼다.
+ * 노드는 보일 키 집합에 없으면 숨기고, 엣지는 양 끝 중 하나라도 숨으면 숨긴다(걸러진 쪽 관계가 허공에 남지 않게).
+ * batch 로 묶어 요소마다 스타일 재계산이 일어나지 않게 한다. 되돌릴 때도 같은 함수로 클래스를 뗀다.
+ */
+function applyFlatFilter(cy: cytoscape.Core, visibleKeys: Set<string>): void {
+  cy.batch(() => {
+    cy.nodes().forEach((n) => {
+      n.toggleClass(FILTERED_OUT, !visibleKeys.has(n.id()));
+    });
+    cy.edges().forEach((e) => {
+      // 노드 id 는 key 와 같으므로 보일 키 집합으로 바로 판정한다(엣지마다 source()/target() 컬렉션을 만들지 않는다).
+      e.toggleClass(FILTERED_OUT, !(visibleKeys.has(e.data('source')) && visibleKeys.has(e.data('target'))));
+    });
+    // (WD-1282) 요소를 다시 만들지 않으므로 이전 요소 교체가 자연스럽게 지워 주던 상태를 직접 정리한다.
+    // - 호버 faded/spotlight: 숨은 노드는 mouseout 을 못 받아 흐림이 남을 수 있다.
+    // - 숨은 채 선택(:selected) 유지: 다시 보일 때 선택된 채로 나타나는 것을 막는다(요소 재생성 시 선택이 풀리던 기존 동작과 동일).
+    cy.elements('.faded, .spotlight').removeClass(HOVER_CLASSES);
+    cy.$(':selected').filter(`.${FILTERED_OUT}`).unselect();
+  });
+}
+
+/**
+ * (WD-1282) 보이는(숨김 클래스 없는) 요소에만 평탄 레이아웃을 돌린다. 좌표 캐시에 있는 노드는 잠가 제자리에 두므로
+ * 결과적으로 캐시에 없던 새 노드만 배치된다(#496 partial-layout). 끝나면 잠금을 풀고 보이는 노드 좌표를 캐시에 담아,
+ * 다음 필터 변경이 "새로 나타난 노드 없음"을 정확히 판정해 fast path 를 타게 한다.
+ * (#508) randomize:false라 spectral 초기 배치를 타지 않는다 — 복원한 기존 좌표(또는 흩뿌림 좌표)에서 힘-기반 리파인만 한다.
+ * 평탄 모드(euler)는 4초 하드 캡이 있어 즉시 동기 실행한다.
+ */
+function layoutVisiblePartially(cy: cytoscape.Core, cache: Map<string, { x: number; y: number }>) {
+  cy.nodes().forEach((n) => {
+    if (cache.has(n.id())) n.lock();
+  });
+  const layout = cy.elements().not(`.${FILTERED_OUT}`).layout(EULER_LAYOUT);
+  layout.one('layoutstop', () => {
+    cy.nodes().unlock();
+    cy.nodes().not(`.${FILTERED_OUT}`).forEach((n) => {
+      cache.set(n.id(), { x: n.position('x'), y: n.position('y') });
+    });
+  });
+  layout.run();
+}
+
 // 캔버스에 보이는 실제 노드 좌표를 캐시에 담는다(묶기 부모 grp:* 자체는 제외).
 // 접힌 메타노드의 자식은 그래프에서 빠져 collapsedChildren에 보관되고 좌표는 접기 직전 값 그대로다 —
 // 접은 뒤 메타노드가 움직였다면(드래그) 그 이동량만큼 자식 좌표도 옮겨 담아야 다시 그릴 때 그 자리를
 // 지킨다(expand-collapse가 펼칠 때 쓰는 보정과 동일: 현재 위치 - position-before-collapse).
 function captureCanvasPositions(cy: cytoscape.Core, cache: Map<string, { x: number; y: number }>) {
   cy.nodes().forEach((n) => {
+    // (WD-1282) 필터로 숨은 노드는 건너뛴다 — 숨은 동안의 좌표는 레이아웃 전의 흩뿌림 값일 수 있어 캐시를 더럽히면 안 된다.
+    // 캐시에서 지우지는 않는다(다시 보일 때 예전 좌표로 돌아와야 한다).
+    if (n.hasClass(FILTERED_OUT)) return;
     if (!n.data('isGroup')) {
       cache.set(n.id(), { x: n.position('x'), y: n.position('y') });
       return;
@@ -273,8 +322,13 @@ const FIT_PADDING = 40;
 // 캔버스는 DOM 노드가 없으므로 테스트/디버그를 위해 컨테이너에 data-node-count를 노출하고, dev에서 cy 인스턴스를 window에 싣는다.
 export default function InstanceGraph(props: Props) {
   const { graph, activeTypes, search, onNodeSelect, focusKey, grouped, palette, onResetTypes, resetFocusRef, onOpenModel } = props;
+  // (WD-1282) 캔버스 갱신은 입력 커밋 뒤로 미룬다. discrete 입력(키 입력·칩 클릭)이 일으킨 커밋의 effect 는 paint 전에
+  // 동기로 비워져 입력 직후 프레임을 cytoscape 필터 작업이 막는다. 지연값의 커밋은 non-discrete lane 이라 paint 뒤에 돈다.
+  // 검색 입력값·칩 pressed 상태는 부모가 props 원본으로 즉시 그리므로 여기서는 캔버스·0건 안내만 지연값을 쓴다.
+  const deferredSearch = useDeferredValue(search);
+  const deferredActiveTypes = useDeferredValue(activeTypes);
   // 검색어 앞뒤 공백을 한 번만 걷어 필터·0건 안내가 같이 쓴다(WD-1127)
-  const q = search.trim();
+  const q = deferredSearch.trim();
   // 「검색 초기화」 콜백과 초점 ref 는 타입상 짝이라 갈라 넘기지 않고 한 객체로 묶는다(WD-1127)
   const resetProps: SearchResetProps = props.onResetSearch
     ? { onResetSearch: props.onResetSearch, resetFocusRef: props.resetFocusRef }
@@ -312,6 +366,11 @@ export default function InstanceGraph(props: Props) {
   // 캔버스의 묶기 화면이 요약 노드 화면(큰 그래프, GROUPED_FULL_LAYOUT_MAX_NODES 주석)인지. 요약 화면에는 자식이
   // 없으므로 좌표 캐시도 요약 노드(grp:<타입>) 단위로 따로 둔다 — 드래그로 옮긴 요약 노드 자리를 필터 변경에도 지킨다.
   const canvasSummaryRef = useRef(false);
+  // (WD-1282) 캔버스 요소를 만들 때 쓴 팔레트 — 팔레트가 바뀌면 노드 색(data.color)을 다시 칠해야 하므로 fast path 를 못 탄다.
+  const canvasPaletteRef = useRef<TypePalette | null>(null);
+  // (WD-1282) cy 가 막 만들어져 아직 한 번도 화면을 맞추지 않았는지 — 개발 StrictMode 재마운트처럼 캐시 좌표는 다 있는데
+  // cy 만 새것인 경우 배치(=화면 맞춤)가 생략되면 캔버스가 프레임 없이 뜨므로, 이 표식이 있으면 한 번은 배치·맞춤을 한다.
+  const cyFreshRef = useRef(true);
   const bundlePositionsRef = useRef<Map<string, { x: number; y: number }>>(new Map());
   // (WD-378) 묶기 레이아웃 진행 표시 — 묶기 배치는 메인 스레드를 동기로 점유하므로, 시작 전에 프레임을 양보해
   // 이 표시를 먼저 그린 뒤 배치한다(그렇지 않으면 탭이 멈춘 채 아무 안내도 없다).
@@ -329,10 +388,10 @@ export default function InstanceGraph(props: Props) {
     const { nodes, edges } = filterGraphByNode(graph, (n) => {
       const nameMatches = lower === '' || n.name.toLowerCase().includes(lower);
       if (nameMatches) hasMatch = true;
-      return (activeTypes.size === 0 || activeTypes.has(n.type)) && nameMatches;
+      return (deferredActiveTypes.size === 0 || deferredActiveTypes.has(n.type)) && nameMatches;
     });
     return { filteredNodes: nodes, filteredEdges: edges, searchHasMatch: hasMatch };
-  }, [graph, activeTypes, q]);
+  }, [graph, deferredActiveTypes, q]);
 
   const nodeMap = useMemo(() => new Map(filteredNodes.map((n) => [n.key, n])), [filteredNodes]);
 
@@ -393,9 +452,17 @@ export default function InstanceGraph(props: Props) {
       evt.target.addClass('spotlight');
     });
     cy.on('mouseout', 'node', () => {
-      cy.elements().removeClass('faded spotlight');
+      cy.elements().removeClass(HOVER_CLASSES);
     });
     cyRef.current = cy;
+    // (WD-1282) 새 cy 는 비어 있다 — 개발 StrictMode 의 마운트→해제→재마운트처럼 cy 가 다시 만들어지면 이전 cy 에 그렸던
+    // "캔버스 상태" 표식이 거짓이 되므로 지운다(안 지우면 요소를 다시 그리지 않고 숨김 클래스만 바꾸는 fast path 를 잘못 타 빈 화면이 된다).
+    // 좌표 캐시(positionsRef 등)는 cy 와 무관하게 유지한다.
+    canvasGraphRef.current = null;
+    canvasGroupedRef.current = false;
+    canvasSummaryRef.current = false;
+    canvasPaletteRef.current = null;
+    cyFreshRef.current = true;
     // 타입 묶기(compound 접기/펼치기) API 초기화 — layoutBy null로 접을 때 자동 재배치는 하지 않는다(위치 유지).
     expandCollapseRef.current = (cy as CyWithExpandCollapse).expandCollapse({
       layoutBy: null,
@@ -425,7 +492,9 @@ export default function InstanceGraph(props: Props) {
       clearTimeout(fitTimer);
       // 잦은 리사이즈 이벤트를 디바운스한 뒤 여백을 포함해 다시 맞춘다.
       fitTimer = setTimeout(() => {
-        if (c.elements().length > 0) c.fit(undefined, FIT_PADDING);
+        // (WD-1282) 숨은 요소는 빼고 보이는 요소에만 맞춘다. 보이는 게 없으면 맞추지 않는다.
+        const visible = c.elements().not(`.${FILTERED_OUT}`);
+        if (visible.length > 0) c.fit(visible, FIT_PADDING);
       }, 150);
     });
     ro.observe(container);
@@ -473,6 +542,29 @@ export default function InstanceGraph(props: Props) {
       }
     }
 
+    // (WD-1282) fast path — 캔버스에 같은 그래프의 평탄 화면이 이미 떠 있고 팔레트도 같으면, 요소는 그대로 두고
+    // 숨김 클래스만 바꾼다(검색·타입 칩 변경마다 요소 수천 개를 지우고 다시 만들던 비용을 없앤다).
+    // 위치 캡처 블록 "뒤"에 둔다: 캡처는 숨은 노드를 빼고 보이는 노드의 현재 좌표(드래그 포함)만 캐시에 담으므로,
+    // 앞에 두면 드래그한 뒤 칩 끄기→묶기 켜기→끄기→칩 켜기 순서에서 드래그 전 좌표로 돌아간다.
+    // cyFreshRef 가 켜져 있으면(새 cy 가 아직 한 번도 프레임에 맞춰지지 않음) fast path 를 타지 않는다 — 아래 일반 경로가 배치·fit 을 보장한다.
+    // (WD-1282) fast path·재배치 판정·요소 재구성이 같은 값을 쓰도록 한 번만 계산한다(노드 수천 개를 반복 순회하지 않는다).
+    const visibleKeys = new Set(filteredNodes.map((n) => n.key));
+    const hasUncachedNode = filteredNodes.some((n) => !positionsRef.current.has(n.key));
+    if (
+      !grouped &&
+      !canvasGroupedRef.current &&
+      !cyFreshRef.current &&
+      canvasGraphRef.current === graph &&
+      canvasPaletteRef.current === palette
+    ) {
+      applyFlatFilter(cy, visibleKeys);
+      // 숨은 채 들어와 좌표 캐시에 없던 노드가 이번에 보이게 됐으면 그 노드만 부분 배치한다. 없으면 배치·화면 맞춤 없이 끝낸다.
+      if (hasUncachedNode) {
+        layoutVisiblePartially(cy, positionsRef.current);
+      }
+      return;
+    }
+
     // 이번에 그릴 화면 종류와 재배치 필요 여부를 정한다.
     // - 평탄: 평탄 캐시에 없던(=새로 나타난) 노드가 있을 때만 배치(#496).
     // - 묶기(같은 그래프의 묶기 화면이 이미 떠 있음): 화면 종류를 유지하고, 그 캐시에 없는 노드(요약 화면은 새 타입)가
@@ -485,7 +577,8 @@ export default function InstanceGraph(props: Props) {
     let summary = false;
     let needsLayout: boolean;
     if (!grouped) {
-      needsLayout = hasNodes && (isNewGraph || filteredNodes.some((n) => !positionsRef.current.has(n.key)));
+      needsLayout =
+        hasNodes && (isNewGraph || cyFreshRef.current || hasUncachedNode);
     } else if (groupedCanvasShown && canvasSummaryRef.current) {
       summary = true;
       needsLayout = hasNodes && filteredNodes.some((n) => !bundlePositionsRef.current.has(`grp:${n.type}`));
@@ -522,7 +615,25 @@ export default function InstanceGraph(props: Props) {
         const parents = [...typeCounts.entries()].map(([type, count]) => ({
           data: groupNodeData(type, count, palette.color(type)),
         }));
-        const modeCache = grouped ? groupedPositionsRef.current : positionsRef.current;
+        if (!grouped) {
+          // (WD-1282) 평탄 화면 — 필터 결과가 아니라 "전체" 그래프를 올리고 걸러진 것은 숨김 클래스로 가린다.
+          // 이래야 이후 필터 변경이 요소 재생성 없이 클래스 토글만으로 끝난다. 엣지 id 는 전체 배열의 인덱스다.
+          // 좌표는 캐시에 있으면 그 값, 없으면(숨은 채 들어온 노드 포함) 흩뿌림 좌표다 — 보일 때 부분 배치된다.
+          const full = filterGraphByNode(graph, () => true);
+          cy.add([
+            ...full.nodes.map((n) => ({
+              data: { id: n.key, label: n.name, type: n.type, color: palette.color(n.type) },
+              // 흩뿌림 크기는 전체 노드 수 기준이다 — 숨은 채 들어온 노드가 보이는 수만큼의 좁은 상자에서 시작하면 드러날 때 배치가 나쁘다.
+              position: positionsRef.current.get(n.key) ?? randomScatterPosition(full.nodes.length),
+            })),
+            ...full.edges.map((e, i) => ({
+              data: { id: `e${i}`, source: e.subjectKey, target: e.objectKey, label: e.type },
+            })),
+          ]);
+          applyFlatFilter(cy, visibleKeys);
+          return;
+        }
+        const modeCache = groupedPositionsRef.current;
         cy.add([
           ...parents,
           ...filteredNodes.map((n) => ({
@@ -531,14 +642,14 @@ export default function InstanceGraph(props: Props) {
               label: n.name,
               type: n.type,
               color: palette.color(n.type),
-              parent: grouped ? `grp:${n.type}` : undefined,
+              parent: `grp:${n.type}`,
             },
             // 캐시된 좌표가 있으면 그 자리에 다시 배치 — 없으면(새로 나타난 노드) (#508) 원점에 겹쳐
             // 놓지 않고 랜덤 흩뿌림 좌표에서 시작시켜, 아래 레이아웃(힘 기반 리파인)이 대칭
             // 붕괴 없이 빈 자리를 찾아가게 한다. 묶기 모드는 묶기 좌표가 없으면 평탄 좌표에서 출발한다.
             position:
               modeCache.get(n.key) ??
-              (grouped ? positionsRef.current.get(n.key) : undefined) ??
+              positionsRef.current.get(n.key) ??
               randomScatterPosition(filteredNodes.length),
           })),
           ...filteredEdges.map((e, i) => ({
@@ -549,8 +660,10 @@ export default function InstanceGraph(props: Props) {
       canvasGraphRef.current = graph;
       canvasGroupedRef.current = !!grouped;
       canvasSummaryRef.current = summary;
+      canvasPaletteRef.current = palette;
+      // (WD-1282) 보이는 노드가 하나도 없으면 맞출 화면이 없었으므로 fresh 표식을 유지한다 — 나중에 처음 노드가 보일 때 배치·fit 을 받게 한다.
+      if (hasNodes) cyFreshRef.current = false;
     };
-
     if (!needsLayout) {
       renderElements();
       // 재배치 없이 좌표만 복원한 묶기(compound) 화면 — 레이아웃 종료 콜백을 타지 않으므로 여기서 직접 다시 접는다.
@@ -561,19 +674,9 @@ export default function InstanceGraph(props: Props) {
 
     if (!grouped) {
       renderElements();
-      if (!isNewGraph) {
-        // 기존 위치가 있던 노드는 잠가 레이아웃이 건드리지 못하게 한다 — 결과적으로 새 노드만
-        // 배치 대상이 되는 partial-layout이 되어, 드래그로 옮긴 위치가 유지된다(#496).
-        cy.nodes().forEach((n) => {
-          if (positionsRef.current.has(n.id())) n.lock();
-        });
-      }
-      // (#508) randomize:false라 spectral 초기 배치를 타지 않는다 — 위에서 복원한 기존 좌표(또는 신규 노드의
-      // 흩뿌림 좌표)를 시작점으로 삼아 힘-기반 리파인만 수행한다. 평탄 모드(euler)는 4초 하드 캡이 있어
-      // 기존처럼 즉시 동기 실행한다.
-      const layout = cy.layout(EULER_LAYOUT);
-      layout.one('layoutstop', () => cy.nodes().unlock());
-      layout.run();
+      // 기존 위치가 있던 노드는 잠가 레이아웃이 건드리지 못하게 한다 — 결과적으로 새 노드만
+      // 배치 대상이 되는 partial-layout이 되어, 드래그로 옮긴 위치가 유지된다(#496). 배치는 보이는 요소에만 돈다.
+      layoutVisiblePartially(cy, positionsRef.current);
       return;
     }
 
@@ -662,7 +765,8 @@ export default function InstanceGraph(props: Props) {
     const cy = cyRef.current;
     if (!cy || !focusKey) return;
     const node = cy.getElementById(focusKey);
-    if (node.empty()) return;
+    // (WD-1282) 필터로 숨은 노드는 선택·이동하지 않는다(보이지 않는 노드가 선택 상태로 남는 것을 막는다).
+    if (node.empty() || node.hasClass(FILTERED_OUT)) return;
     cy.$(':selected').unselect();
     node.select();
     cy.animate({ center: { eles: node }, zoom: Math.max(cy.zoom(), 1) }, { duration: 300 });
@@ -746,7 +850,7 @@ export default function InstanceGraph(props: Props) {
             <>
               <SearchX className="h-10 w-10 text-muted-foreground" />
               {/* 0건인 채 다른 타입 조합으로 바뀌어도 다시 낭독되도록 선택 타입 집합을 key 로 */}
-              <DelayedStatus announceKey={[...activeTypes].sort().join(',')}>
+              <DelayedStatus announceKey={[...deferredActiveTypes].sort().join(',')}>
                 <p className="text-sm font-medium">선택한 타입에 맞는 노드가 없습니다.</p>
               </DelayedStatus>
               {onResetTypes && (
