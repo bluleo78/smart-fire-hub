@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 
-import { createTenant } from './factories/platform.factory';
+import { createAccountPage, createAuditPage, createTenant } from './factories/platform.factory';
 import { mockApi } from './fixtures/api-mock';
 import { expect, loginAs, test } from './fixtures/auth.fixture';
 
@@ -62,6 +62,9 @@ test.describe('본문으로 건너뛰기 링크 (WD-1390)', () => {
   test('/accounts·/audit-logs 에서도 첫 Tab 이 건너뛰기 링크다', async ({
     authenticatedPage: page,
   }) => {
+    // 목록 API 를 모킹해 셸·본문이 안정되게 그려진 뒤 Tab 을 누른다(모킹하지 않으면 오류·로딩 상태에 따라 첫 Tab 대상이 흔들린다)
+    await mockApi(page, 'GET', '/api/platform/accounts', createAccountPage([]));
+    await mockApi(page, 'GET', '/api/platform/audit-logs', createAuditPage([]));
     for (const path of ['/accounts', '/audit-logs']) {
       await page.goto(path);
       await expect(skipLink(page)).toHaveCount(1); // 셸이 그려진 뒤에 Tab 을 누른다
@@ -94,8 +97,12 @@ test.describe('본문으로 건너뛰기 링크 (WD-1390)', () => {
       const box = (await main.boundingBox())!;
       await page.mouse.click(box.x + box.width - 5, box.y + box.height - 5);
     };
+    // 시작 포커스가 body 면 변경 없이도 통과하므로, 본문 안 실제 요소(테넌트 행 링크)에 포커스를 둔 뒤 여백을 누른다
+    await page.getByRole('main').getByRole('link').first().focus();
     await clickMainMargin();
+    // 누름으로 포커스가 링크를 떠나 body 로 간다(main 이 가져가지 않는다)
     expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+    await expect(main).not.toHaveAttribute('tabindex', /.*/);
 
     // 건너뛰기로 tabindex=-1 이 붙고
     await page.reload();
