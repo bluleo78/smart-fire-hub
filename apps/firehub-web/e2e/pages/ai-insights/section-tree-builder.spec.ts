@@ -98,6 +98,8 @@ test.describe('리포트 템플릿 섹션 트리 빌더', () => {
     await page.goto('/ai-insights/templates/10');
     await expect(page.getByRole('heading', { name: '섹션 트리 편집 템플릿' })).toBeVisible({ timeout: 10000 });
     await page.getByRole('button', { name: '편집' }).click();
+    // WD-1403: 「편집」은 전환으로 그려져 클릭 직후엔 읽기 모드 미리보기가 남아 있다 — 편집 폼이 뜬 뒤에 트리를 누른다
+    await expect(page.locator('#tpl-name')).toBeVisible();
 
     // 트리에서 "요약 섹션" 클릭 → selectedRowId = 요약 섹션 행
     await page.getByText('요약 섹션', { exact: true }).first().click();
@@ -273,6 +275,8 @@ test.describe('리포트 템플릿 섹션 트리 빌더', () => {
     await page.goto('/ai-insights/templates/10');
     await expect(page.getByRole('heading', { name: '섹션 트리 편집 템플릿' })).toBeVisible({ timeout: 10000 });
     await page.getByRole('button', { name: '편집' }).click();
+    // WD-1403: 「편집」은 전환으로 그려져 클릭 직후엔 읽기 모드 미리보기가 남아 있다 — 편집 폼이 뜬 뒤에 트리를 누른다
+    await expect(page.locator('#tpl-name')).toBeVisible();
 
     // 트리에서 "요약 섹션" 클릭 → selectedRowId = 요약 섹션 행
     await page.getByText('요약 섹션', { exact: true }).first().click();
