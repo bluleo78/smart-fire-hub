@@ -1,4 +1,4 @@
-import { ChevronDown, Sparkles } from 'lucide-react';
+import { CalendarClock, ChevronDown, Sparkles } from 'lucide-react';
 import { useCallback, useId, useMemo, useRef, useState } from 'react';
 import { type UseFormReturn, useWatch } from 'react-hook-form';
 
@@ -852,9 +852,9 @@ export default function JobOverviewTab({
         </div>
       )}
 
-      {/* 다음 실행 시간 — ANOMALY 전용 트리거에서는 불필요 (#38) */}
+      {/* 다음 실행 시간 — ANOMALY 전용 트리거에서는 불필요 (#38). 아이콘 슬롯은 다른 InlineBanner 처럼 lucide 아이콘을 쓴다 (글자 이모지는 규격·색 토큰이 어긋남, WD-1363) */}
       {watch('triggerType') !== 'ANOMALY' && nextRunInfo && (
-        <InlineBanner variant="info" icon={<span>📅</span>}>
+        <InlineBanner variant="info" icon={<CalendarClock />}>
           다음 실행: <strong>{nextRunInfo}</strong>
         </InlineBanner>
       )}
