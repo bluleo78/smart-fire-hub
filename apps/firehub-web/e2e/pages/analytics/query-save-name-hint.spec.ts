@@ -18,7 +18,7 @@ async function openNewSaveDialog(page: Page) {
   await page.locator('.cm-content').click();
   await page.keyboard.type('SELECT 1');
   await page.getByRole('button', { name: '저장', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: '쿼리 저장' });
+  const dialog = page.getByRole('dialog', { name: '새 쿼리' });
   await expect(dialog).toBeVisible();
   return dialog;
 }

@@ -365,7 +365,7 @@ test.describe('차트 빌더 — 늦게 온 쿼리 실행 응답 (WD-1239)', () 
     await page.getByRole('button', { name: '쿼리 실행' }).click();
     await held2.arrived;
     await page.getByRole('button', { name: '저장', exact: true }).click();
-    await page.getByRole('dialog', { name: '차트 저장' }).getByRole('button', { name: '만들기' }).click();
+    await page.getByRole('dialog', { name: '새 차트' }).getByRole('button', { name: '만들기' }).click();
     await expect(page).toHaveURL(/\/analytics\/charts\/99$/);
 
     const sawLoaded = await watchToast(page, '3행 로드됨');

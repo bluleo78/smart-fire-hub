@@ -45,7 +45,7 @@ test.describe('설명 길이 상한 (WD-520)', () => {
     await page.goto('/analytics/queries/new?sql=' + encodeURIComponent('SELECT 1'));
     await page.getByRole('button', { name: '저장' }).click();
     const dialog = page.getByRole('dialog');
-    await expect(dialog.getByRole('heading', { name: '쿼리 저장' })).toBeVisible();
+    await expect(dialog.getByRole('heading', { name: '새 쿼리' })).toBeVisible();
 
     const description = dialog.getByLabel('설명');
     await expectCappedAt(description);

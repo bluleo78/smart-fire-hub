@@ -406,9 +406,10 @@ function SaveDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>{isEdit ? '쿼리 수정' : '쿼리 저장'}</DialogTitle>
+          {/* 새 쿼리 창은 제출 버튼 「만들기」·WD-516 표와 같은 동사(「새 X」·「만듭니다」)로 맞춘다(WD-1357) */}
+          <DialogTitle>{isEdit ? '쿼리 수정' : '새 쿼리'}</DialogTitle>
           <DialogDescription className="sr-only">
-            {isEdit ? '쿼리 설정을 수정하여 저장합니다.' : '쿼리 이름과 설정을 입력하여 저장합니다.'}
+            {isEdit ? '쿼리 설정을 수정하여 저장합니다.' : '쿼리 이름과 설정을 입력하여 만듭니다.'}
           </DialogDescription>
         </DialogHeader>
         {/* 저장 실패 오류 메시지 인라인 표시 — 사용자가 다이얼로그 내에서 원인을 즉시 인지하도록 (이슈 #195) */}

@@ -290,13 +290,14 @@ function SaveDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>{isEdit ? '차트 수정' : '차트 저장'}</DialogTitle>
+          {/* 새 차트 창은 제출 버튼 「만들기」·WD-516 표와 같은 동사(「새 X」·「만듭니다」)로 맞춘다(WD-1357) */}
+          <DialogTitle>{isEdit ? '차트 수정' : '새 차트'}</DialogTitle>
           {configWithheld ? (
             // 잠금 상태에서는 설정이 저장되지 않는다는 점을 눈에 보이게 알린다(WD-31②)
             <DialogDescription>차트 설정은 잠겨 있어 이름·설명·공유만 바꿀 수 있습니다.</DialogDescription>
           ) : (
             <DialogDescription className="sr-only">
-              {isEdit ? '차트 설정을 수정하여 저장합니다.' : '차트 이름과 설정을 입력하여 저장합니다.'}
+              {isEdit ? '차트 설정을 수정하여 저장합니다.' : '차트 이름과 설정을 입력하여 만듭니다.'}
             </DialogDescription>
           )}
         </DialogHeader>
