@@ -30,6 +30,15 @@ async function openEditor(page: Page) {
   await expect(page.locator('.react-flow__edge')).toHaveCount(2);
 }
 
+// 설정 패널이 새로 고른 스텝을 따라잡을 때까지 기다린다(WD-1374) — 지연 렌더(WD-1292)가 끝나면 패널 영역의 aria-busy 가 풀리고
+// 선택된 새 스텝의 이름 입력이 보인다(새 스텝의 이름은 비어 있어 값으로는 가를 수 없다 — aria-busy 해제가 「패널이 선택 스텝을 그렸다」는 신호다).
+// 따라잡은 커밋에서 이름 입력 초점 효과가 돌므로, 그 효과가 도는 두 프레임까지 두어 결과를 안정적으로 읽는다.
+async function waitForPanelCaughtUp(page: Page) {
+  await expect(page.getByTestId('step-config-panel-region')).not.toHaveAttribute('aria-busy', 'true');
+  await expect(page.locator('#step-name')).toBeVisible();
+  await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+}
+
 const edge = (page: Page, i: number) => page.locator('.react-flow__edge').nth(i);
 const plus = (page: Page, i: number) => edge(page, i).getByRole('button', { name: '스텝 삽입' });
 const cut = (page: Page, i: number) => edge(page, i).getByRole('button', { name: '연결 끊기' });
@@ -199,12 +208,66 @@ test.describe('연결선 아이콘 버튼 키보드 (WD-1009)', () => {
     await expect(page.locator('.react-flow__node')).toHaveCount(4);
     const newId = (await nodeDataIds(page)).find((id) => !beforeIds.includes(id));
     expect(newId).toBeDefined();
-    await expect
-      .poll(() => page.evaluate(() => document.activeElement?.closest('.react-flow__node')?.getAttribute('data-id') ?? null))
-      .toBe(newId);
+    const focusedNodeId = () =>
+      page.evaluate(() => document.activeElement?.closest('.react-flow__node')?.getAttribute('data-id') ?? null);
+    await expect.poll(focusedNodeId).toBe(newId);
+    // WD-1374: 지연 설정 패널(WD-1292)이 따라잡은 뒤 WD-545 이름 입력 초점 효과가 늦게 초점을 빼앗던 문제 —
+    // 위 poll 은 노드가 초점을 잠깐 쥔 순간만 잡으면 통과하므로, 패널이 새 스텝을 그려 따라잡을 때까지(aria-busy 해제,
+    // 이름 입력에 새 스텝 이름이 보임) 기다린 뒤에도 초점이 새 노드에 머무는지 다시 확인한다(고정 대기 대신 상태를 기다려 부하와 무관하게)
+    await waitForPanelCaughtUp(page);
+    expect(await focusedNodeId()).toBe(newId);
     // 삽입 후 바로 다음 동작(계획 Review Focus) — Tab 은 캔버스 밖 body 로 빠지지 않고 다음 초점 가능 요소로 가야 한다
     await page.keyboard.press('Tab');
     expect(await page.evaluate(() => document.activeElement?.tagName ?? '')).not.toBe('BODY');
+  });
+
+  // WD-1374 리뷰 후속: 효과가 돌 때의 초점 위치로 건너뛸지 가르면, 패널이 따라잡기 전에 사용자가 Tab 으로 초점을 옮겼을 때
+  // 판정이 거짓이 되어 이름 입력이 초점을 다시 뺏는다. CPU 를 늦춰 패널이 확실히 뒤따르게 한 채, 노드에 초점이 간 직후
+  // (패널이 아직 따라오는 중 — aria-busy) 다른 노드로 옮기고, 패널이 따라잡은 뒤에도 초점이 옮긴 자리에 남는지 본다.
+  test('「+」 삽입 직후 패널이 따라오는 중 다른 노드로 옮긴 초점을 이름 입력이 뺏지 않는다', async ({
+    authenticatedPage: page,
+  }) => {
+    await openEditor(page);
+    const beforeIds = await nodeDataIds(page);
+    await plus(page, 0).focus();
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Emulation.setCPUThrottlingRate', { rate: 8 });
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.react-flow__node')).toHaveCount(4);
+    const newId = (await nodeDataIds(page)).find((id) => !beforeIds.includes(id));
+    expect(newId).toBeDefined();
+    // 새 노드에 초점이 가는 프레임에 같은 동기 구간에서 사용자가 다른 노드로 초점을 옮긴다(방향키·Tab 으로 캔버스를 둘러보는 것과 같다 —
+    // Tab 은 새 노드 안의 버튼으로 가 새 노드 판정이 유지되므로 직접 옮긴다). 초점 이동과 「패널이 아직 따라오는 중(aria-busy)」 확인을
+    // 한 번에 해, 둘 사이의 왕복 동안 패널이 먼저 따라잡아 이 테스트가 그 경로를 못 덮는 일을 줄인다.
+    const busyWhenMoved = await page.evaluate(
+      ([newNodeId, otherNodeId]) =>
+        new Promise<string | null>((resolve) => {
+          const tick = () => {
+            const focusedId = document.activeElement?.closest('.react-flow__node')?.getAttribute('data-id');
+            if (focusedId === newNodeId) {
+              document.querySelector<HTMLElement>(`.react-flow__node[data-id="${otherNodeId}"]`)?.focus();
+              resolve(document.querySelector('[data-testid="step-config-panel-region"]')?.getAttribute('aria-busy') ?? null);
+              return;
+            }
+            requestAnimationFrame(tick);
+          };
+          tick();
+        }),
+      [newId!, beforeIds[0]],
+    );
+    // 이 시점에 패널이 아직 따라오는 중이어야 이 테스트가 그 경로를 덮는다
+    expect(busyWhenMoved).toBe('true');
+    await page.evaluate(() => {
+      (window as unknown as { __movedTo: Element | null }).__movedTo = document.activeElement;
+    });
+    await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+    await waitForPanelCaughtUp(page);
+    await expect(page.locator('#step-name')).not.toBeFocused();
+    expect(
+      await page.evaluate(
+        () => document.activeElement === (window as unknown as { __movedTo: Element | null }).__movedTo,
+      ),
+    ).toBe(true);
   });
 
   test('마우스로 「+」 를 눌러도 초점 이동 예약이 생기지 않는다', async ({ authenticatedPage: page }) => {

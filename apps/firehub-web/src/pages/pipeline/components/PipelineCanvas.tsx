@@ -288,7 +288,15 @@ export function PipelineCanvas({
       if (isKeyboardActivation(detail)) {
         pendingInsertRef.current = { beforeSteps: state.steps, targetId };
       }
-      dispatch({ type: 'INSERT_STEP_BETWEEN', payload: { sourceTempId: sourceId, targetTempId: targetId } });
+      dispatch({
+        type: 'INSERT_STEP_BETWEEN',
+        payload: {
+          sourceTempId: sourceId,
+          targetTempId: targetId,
+          // 위 예약과 같은 판정 — 페이지의 이름 입력 초점 효과가 이 삽입에서는 캔버스의 노드 초점을 뺏지 않게 알린다(WD-1374)
+          ...(isKeyboardActivation(detail) ? { fromKeyboard: true } : {}),
+        },
+      });
     },
     [dispatch, state.steps],
   );
@@ -324,6 +332,8 @@ export function PipelineCanvas({
     // 새 노드는 xyflow 가 치수를 측정하기 전 visibility: hidden 이라(위) 한 번에 안 되고,
     // 스텝 삽입 시 이름 입력에 초점을 주는 기존 효과(WD-545, 부모 effect)보다 뒤에 초점을 옮겨야 초점이 노드로 남는다
     // (effect 는 다음 훅에 이어 즉시, rAF 는 그보다 뒤에 — 그래서 프레임 단위 재시도가 그 뒤를 따른다).
+    // 단 WD-1292 뒤 설정 패널이 지연 렌더라 그 부모 효과가 이 체인보다 늦게 돌 수 있다 — 그 순서는 부모 쪽이
+    // 「초점이 이미 새 노드에 있으면 이름 입력으로 옮기지 않는다」로 받는다(PipelineEditorPage, WD-1374).
     const attempt = () => {
       // 세대가 바뀌었으면(더 새 effect 가 체인을 띄웠거나 unmount 로 취소됐으면) 이 체인은 끝 —
       // 초점을 건드리지도 않고 물러난다. 오래된 체인의 초점 이동이 곧 이 결함이므로 맨 앞에서 끊는다.
