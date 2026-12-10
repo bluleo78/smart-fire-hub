@@ -1,5 +1,15 @@
 import { AlertCircle, Boxes, PanelLeft, PanelLeftClose, PenLine, Plus, X } from 'lucide-react';
-import { type ComponentProps, memo, useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
+import {
+  type ComponentProps,
+  memo,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 
 import { PageHeading } from '@/components/PageHeading';
@@ -15,8 +25,10 @@ import {
   useOntologyElementMutations,
   useOntologyMappingUsage,
 } from '@/hooks/queries/useOntologyElement';
+import { focusFirstEditField } from '@/hooks/useEditModeFocus';
 import { type ReportDirty, useDirtyAggregator, useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
 import { GRAPH_READ_RESTRICTED_MESSAGE, isForbiddenError, isGraphReadRestricted } from '@/lib/api-error';
+import { isFocusLost } from '@/lib/focus-lost';
 import { createTypePalette } from '@/lib/ontology-colors';
 import { mappingUsageFor } from '@/lib/ontology-mapping-usage';
 import { affectedRelationsFor, isLastActiveEntityType } from '@/lib/ontology-validation';
@@ -554,6 +566,27 @@ export default function OntologyPage() {
   const deferredInspectorView = useDeferredValue(inspectorView);
   // 인스펙터가 아직 이전 선택을 보이는 중인가 — 본문 래퍼의 aria-busy 로 쓴다.
   const inspectorPending = deferredInspectorView !== inspectorView;
+
+  // 대기 중 inert 가 떨어뜨린 초점을 따라잡은 뒤 새 인스펙터로 옮긴다(WD-1355 리뷰 후속).
+  // inert 는 래퍼 안에 있던 초점을 body 로 떨어뜨리는데, 그대로 두면 키보드 사용자는 탭 순서 처음부터 다시 와야 한다.
+  // 인스펙터 안에서 선택이 바뀌는 경로(새 타입·관계 폼을 Enter 로 만들기 등)가 여기에 든다 — 아웃라인·캔버스를 마우스로
+  // 누르면 mousedown 에서 이미 초점이 인스펙터 밖으로 나가므로 해당하지 않는다.
+  // 대기가 켜진 커밋의 layout effect 는 브라우저가 inert 로 초점을 빼기(focus fixup) 전에 돌므로, 그때 초점이
+  // 래퍼 안인지만 본다 — 지난 초점을 따로 기억하지 않아 오래된 기록으로 엉뚱하게 초점을 끌어오지 않는다.
+  const inspectorContentRef = useRef<HTMLDivElement>(null);
+  const inspectorFocusDroppedRef = useRef(false);
+  useLayoutEffect(() => {
+    if (!inspectorPending) return;
+    const active = document.activeElement;
+    inspectorFocusDroppedRef.current = !!active && !!inspectorContentRef.current?.contains(active);
+  }, [inspectorPending]);
+  useEffect(() => {
+    if (inspectorPending || !inspectorFocusDroppedRef.current) return;
+    inspectorFocusDroppedRef.current = false;
+    // 그사이 사용자가 다른 곳에 초점을 줬으면 빼앗지 않는다.
+    if (!isFocusLost()) return;
+    focusFirstEditField(inspectorContentRef.current);
+  }, [inspectorPending]);
 
   // 아웃라인/캔버스에서 요소를 선택하면 "새 관계 만들기"/"새 타입 만들기" 폼이 열려 있어도 닫는다 —
   // 셋을 동시에 보여줄 자리가 없다(인스펙터는 한 번에 하나만 보여준다).
@@ -1142,9 +1175,10 @@ export default function OntologyPage() {
               {/* 대기 중(WD-1355) — 인스펙터가 아직 이전 선택(A)의 폼을 보이는 동안은 inert 로 막고 흐리게 한다.
                   막지 않으면 A 폼에 입력한 값이 A 에 저장되거나, 지연 렌더가 B 의 인스펙터(다른 key)로 갈아끼울 때
                   blur 저장 없이 사라진다. 아웃라인 항목 클릭은 mousedown 에서 이미 blur 가 일어나 A 의 편집이 저장된 뒤
-                  선택이 바뀌므로 inert 가 그 저장을 막지 않는다. 포커스가 body 로 빠지는 것은 감수한다. */}
+                  선택이 바뀌므로 inert 가 그 저장을 막지 않는다. inert 로 빠진 초점은 따라잡은 뒤 새 인스펙터로 옮긴다(위 effect). */}
               <div
                 data-testid="model-inspector-content"
+                ref={inspectorContentRef}
                 aria-busy={inspectorPending || undefined}
                 inert={inspectorPending}
                 className="aria-busy:pointer-events-none aria-busy:opacity-60"
