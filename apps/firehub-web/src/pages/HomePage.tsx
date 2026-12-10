@@ -118,7 +118,7 @@ export default function HomePage() {
     isError: isHealthError,
     refetch: refetchHealth,
   } = useSystemHealth();
-  const { data: stats } = useDashboardStats();
+  const { data: stats, isError: isStatsError, refetch: refetchStats } = useDashboardStats();
   const {
     data: attentionItems,
     isError: isAttentionError,
@@ -165,6 +165,8 @@ export default function HomePage() {
     isLoading: isPermissionsLoading,
     isOfflinePaused: isPermissionsOfflinePaused,
   } = usePipelinePermissions();
+  // 권한을 아직 모른다 — 오프라인으로 권한 조회가 멈춘 동안은 기다리지 않는다(WD-1234). 건강 상태줄과 통계 실패 카드가 같은 규칙을 쓴다(WD-1337)
+  const isPermissionsPending = isPermissionsLoading && !isPermissionsOfflinePaused;
 
   // 활동 피드: 필터 상태만 보관. 페이지는 useInfiniteQuery가 내부적으로 관리한다 (이슈 #226).
   const [selectedTypeFilter, setTypeFilter] = useState('');
@@ -237,6 +239,15 @@ export default function HomePage() {
   // WD-1116: 「최근 사용」은 대시보드·데이터셋 카드가 항상 있고 임포트·실행 카드는 데이터가 있을 때만 그려진다.
   // 정확히 3장이면 sm 이상 2열 그리드의 오른쪽 아래 칸이 비므로, 마지막 카드(임포트 또는 실행)가 두 칸을 채운다.
   // 2장·4장이거나 모바일(1열)이면 그대로 둔다.
+  // WD-1337: 통계 조회가 이전 데이터 없이 실패하면 임포트·실행 카드가 조용히 사라져 「데이터 없음」과 구분되지 않는다.
+  // WD-333 규칙대로 실패 안내와 「다시 시도」를 보인다(stats 는 한 요청이라 실패 카드도 하나).
+  // 권한을 불러오는 동안은 그리지 않는다 — 그동안 canReadPipeline 이 false 라 권한 있는 사용자에게
+  // 「최근 임포트를 …」 알림이 먼저 떴다가 「최근 임포트·실행을 …」으로 바뀌어 낭독이 틀린다.
+  // 오프라인으로 권한 조회가 멈췄으면 기다리지 않는다(건강 상태줄과 같은 규칙, WD-1234).
+  const statsFailed = isStatsError && !stats && !isPermissionsPending;
+  // 실패 카드 제목 — pipeline:read 가 없으면 서버가 실행 정보를 주지 않으므로 임포트만 말한다.
+  // 안내 문구는 조사(을/를)가 달라 제목에서 만들지 않고 따로 적는다
+  const recentActivityLabel = canReadPipeline ? '최근 임포트·실행' : '최근 임포트';
   const showImportsCard = !!stats && stats.recentImports.length > 0;
   const showExecutionsCard = canReadPipeline && !!stats && stats.recentExecutions.length > 0;
   const lastCardSpansTwo = showImportsCard !== showExecutionsCard;
@@ -255,7 +266,7 @@ export default function HomePage() {
         <h2 id="home-system-health-heading" className="sr-only">시스템 건강 상태</h2>
         {/* 권한을 불러오는 동안도 스켈레톤 — 파이프라인 요약이 늦게 끼어들며 줄이 밀리지 않게(WD-272) */}
         {/* 권한 조회가 오프라인으로 멈춘 동안은 골격으로 막지 않는다 — 건강 상태줄은 그대로 보이고 파이프라인 요약만 권한을 알 때까지 숨는다(WD-1234) */}
-        {isHealthLoading || (isPermissionsLoading && !isPermissionsOfflinePaused) ? (
+        {isHealthLoading || isPermissionsPending ? (
           <div className="flex gap-4">
             <Skeleton className="h-5 w-48" />
             <Skeleton className="h-5 w-48" />
@@ -637,6 +648,31 @@ export default function HomePage() {
               )}
             </CardContent>
           </Card>
+
+          {/* WD-1337: 통계 조회 실패 — 최근 임포트·실행 카드 자리에 실패 안내(WD-333 규칙).
+              pipeline:read 가 없으면 서버가 실행 정보를 주지 않으므로 「최근 임포트」만 말한다. */}
+          {statsFailed && (
+            <Card className="py-2 gap-1 flex flex-col card-hover sm:col-span-2">
+              <CardHeader className="px-3 pb-0">
+                <div className="flex items-center justify-between">
+                  <CardTitle className="text-sm font-semibold flex items-center gap-2">
+                    <Upload className="h-4 w-4 text-muted-foreground" />
+                    <h3 className="text-sm font-semibold m-0">
+                      {recentActivityLabel}
+                    </h3>
+                  </CardTitle>
+                </div>
+              </CardHeader>
+              <Separator />
+              <CardContent className="px-3 pt-1 pb-2">
+                <HomeLoadError
+                  message={canReadPipeline ? '최근 임포트·실행을 불러오지 못했습니다.' : '최근 임포트를 불러오지 못했습니다.'}
+                  onRetry={() => void refetchStats()}
+                  className="py-1.5"
+                />
+              </CardContent>
+            </Card>
+          )}
 
           {/* 최근 임포트 */}
           {showImportsCard && (
