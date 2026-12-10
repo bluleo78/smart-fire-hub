@@ -186,7 +186,7 @@ test.describe('usePipelineValidation — 스텝 수준 유효성 검사', () => 
 
     // 백엔드 SQL 가드 검증 실패 응답을 모킹 — 스키마 없는 테이블 참조 오류
     const guardMessage =
-      '테이블 참조에 스키마가 없습니다: \'some_table\'. data."some_table" 형식으로 명시하세요.';
+      '테이블 참조에 스키마가 없습니다: \'some_table\'. 쿼리는 data 스키마에 등록된 데이터셋 테이블만 참조할 수 있습니다 — 데이터셋 테이블이면 data."some_table" 형식으로 명시하세요.';
     await mockApi(
       page,
       'POST',

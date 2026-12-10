@@ -888,6 +888,25 @@ class SqlValidatorTest {
   }
 
   /**
+   * WD-1332 — 미한정 테이블 400 안내는 "등록된 데이터셋 테이블만 참조 가능"이라는 조건을 먼저 알려야 한다. 조건 없이 형식만 권하면 데이터셋이 아닌 내부
+   * 테이블에 스키마를 붙여 재시도하다 403 존재 은닉에 막히는 사다리가 생긴다.
+   */
+  @Test
+  void unqualifiedTable_guidanceStatesRegisteredDatasetCondition_WD1332() {
+    SqlValidator strict = new SqlValidator();
+    String schema = DataSchema.current();
+
+    assertThatThrownBy(() -> strict.validate("SELECT id FROM dataset_category"))
+        .isInstanceOf(UnsafeSqlException.class)
+        .hasMessage(
+            "테이블 참조에 스키마가 없습니다: 'dataset_category'. 쿼리는 "
+                + schema
+                + " 스키마에 등록된 데이터셋 테이블만 참조할 수 있습니다 — 데이터셋 테이블이면 "
+                + schema
+                + ".\"dataset_category\" 형식으로 명시하세요.");
+  }
+
+  /**
    * m5 후속 — 미한정 이름 자체에 점이 포함된 경우({@code "my.table"})는 "스키마 없음" 메시지로 거부돼야 한다("허용되지 않는 스키마 참조"가 아니라).
    * {@code indexOf('.')}가 따옴표 안의 점을 스키마 구분자로 오인해 엉뚱한 메시지를 냈던 결함(수정 전)을 고정한다.
    */

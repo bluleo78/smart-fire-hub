@@ -1194,10 +1194,13 @@ public class SqlValidator {
           throw new TiberoUnqualifiedTableException(
               tiberoUnqualifiedTableMessage(allowedSchema, name));
         }
+        // 참조 조건(등록된 데이터셋 테이블만)을 먼저 알려 403 재시도 사다리를 막는다 — 이름의 존재 여부는 말하지 않는다(은닉 유지).
         throw new UnsafeSqlException(
             "테이블 참조에 스키마가 없습니다: '"
                 + name
-                + "'. "
+                + "'. 쿼리는 "
+                + allowedSchema
+                + " 스키마에 등록된 데이터셋 테이블만 참조할 수 있습니다 — 데이터셋 테이블이면 "
                 + allowedSchema
                 + ".\""
                 + name
