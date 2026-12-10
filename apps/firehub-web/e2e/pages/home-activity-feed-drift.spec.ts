@@ -55,6 +55,22 @@ async function mockActivity(
   return calls;
 }
 
+/** page 번호의 요청 수 */
+function callsOf(calls: number[], pageParam: number) {
+  return calls.filter((p) => p === pageParam).length;
+}
+
+/** 홈을 열어 첫 페이지가 보이면 활동 피드를 맨 아래로 내려 다음 페이지를 부른다 */
+async function openHomeAndScrollFeed(page: Page) {
+  await page.goto('/');
+  await expect(page.getByText('활동 1', { exact: true })).toBeVisible();
+  const feed = page.getByTestId('activity-feed-scroll');
+  await feed.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  return feed;
+}
+
 test.describe('홈 활동 피드 — 페이지 경계 중복 (WD-1312)', () => {
   test('페이지 사이 새 활동이 끼면 경계 항목이 한 번만 보이고 다시 불러와 총 건수가 맞는다 (WD-1312)', async ({
     authenticatedPage: page,
@@ -71,17 +87,12 @@ test.describe('홈 활동 피드 — 페이지 경계 중복 (WD-1312)', () => {
       });
     });
 
-    await page.goto('/');
-    await expect(page.getByText('활동 1', { exact: true })).toBeVisible();
-
-    await page.getByTestId('activity-feed-scroll').evaluate((el) => {
-      el.scrollTop = el.scrollHeight;
-    });
+    await openHomeAndScrollFeed(page);
 
     await expect(page.getByText('새 활동', { exact: true })).toBeVisible({ timeout: 5000 });
     await expect(page.getByText('총 26건')).toBeVisible();
     await expect(page.getByText('활동 20', { exact: true })).toHaveCount(1);
-    expect(calls.filter((p) => p === 0).length).toBeLessThanOrEqual(2);
+    expect(callsOf(calls, 0)).toBeLessThanOrEqual(2);
     expect(consoleMessages.filter((m) => m.includes('same key'))).toHaveLength(0);
   });
 
@@ -98,12 +109,7 @@ test.describe('홈 활동 피드 — 페이지 경계 중복 (WD-1312)', () => {
       return createActivityFeedResponse(items(40, 45), { totalCount: 46, hasMore: false });
     }, (pageParam, callIndex) => (pageParam === 0 && callIndex === 1 ? 1500 : 0));
 
-    await page.goto('/');
-    await expect(page.getByText('활동 1', { exact: true })).toBeVisible();
-    const feed = page.getByTestId('activity-feed-scroll');
-    await feed.evaluate((el) => {
-      el.scrollTop = el.scrollHeight;
-    });
+    const feed = await openHomeAndScrollFeed(page);
     await expect(page.getByText('활동 39', { exact: true })).toBeVisible();
     // 바닥에 머문 채 — 다시 불러오기가 끝나야 새 활동이 맨 앞에 보이고 총 건수가 맞는다
     await feed.evaluate((el) => {
@@ -112,28 +118,100 @@ test.describe('홈 활동 피드 — 페이지 경계 중복 (WD-1312)', () => {
     await expect(page.getByText('새 활동', { exact: true })).toBeVisible({ timeout: 5000 });
     await expect(page.getByText('총 46건')).toBeVisible();
     await expect(page.getByText('활동 20', { exact: true })).toHaveCount(1);
-    expect(calls.filter((p) => p === 0).length).toBe(2);
+    expect(callsOf(calls, 0)).toBe(2);
   });
 
-  test('총 건수가 같아도 경계 항목이 겹치면 한 번만 보인다 (WD-1312)', async ({
+  // WD-1312 리뷰 후속: 앞쪽에 1건 추가·뒤쪽에 1건 삭제가 함께 일어나면 총 건수는 같은데 오프셋이 밀려 경계가 겹치고
+  // 새 항목이 빠진다. 키 겹침도 드리프트로 보아 다시 불러와 빠진 항목(활동 0)을 채워야 한다.
+  test('총 건수가 같아도 경계 항목이 겹치면 다시 불러와 빠진 항목까지 한 번씩 보인다 (WD-1312)', async ({
     authenticatedPage: page,
   }) => {
-    const calls = await mockActivity(page, (pageParam) =>
-      pageParam === 0
-        ? createActivityFeedResponse(items(1, 20), { totalCount: 25, hasMore: true })
-        : createActivityFeedResponse(items(20, 24), { totalCount: 25, hasMore: false }),
-    );
-
-    await page.goto('/');
-    await expect(page.getByText('활동 1', { exact: true })).toBeVisible();
-    await page.getByTestId('activity-feed-scroll').evaluate((el) => {
-      el.scrollTop = el.scrollHeight;
+    // 옛 목록 1~25 → 새 목록 0~21·23~25(활동 0 추가, 활동 22 삭제 — 총 25건 그대로)
+    const newPage1 = [...items(20, 21), ...items(23, 25)];
+    const calls = await mockActivity(page, (pageParam, callIndex) => {
+      if (pageParam === 0) {
+        return callIndex === 0
+          ? createActivityFeedResponse(items(1, 20), { totalCount: 25, hasMore: true })
+          : createActivityFeedResponse(items(0, 19), { totalCount: 25, hasMore: true });
+      }
+      return createActivityFeedResponse(newPage1, { totalCount: 25, hasMore: false });
     });
 
-    await expect(page.getByText('활동 24', { exact: true })).toBeVisible({ timeout: 5000 });
+    await openHomeAndScrollFeed(page);
+
+    // 겹침(활동 20)을 드리프트로 보고 다시 불러와, 빠졌던 활동 0 이 나타난다
+    await expect(page.getByText('활동 0', { exact: true })).toBeVisible({ timeout: 5000 });
+    await expect(page.getByText('활동 25', { exact: true })).toBeVisible();
     await expect(page.getByText('활동 20', { exact: true })).toHaveCount(1);
+    await expect(page.getByText('활동 22', { exact: true })).toHaveCount(0);
     await expect(page.getByText('총 25건')).toBeVisible();
-    expect(calls.filter((p) => p === 0)).toHaveLength(1);
+    expect(callsOf(calls, 0)).toBeGreaterThanOrEqual(2);
+  });
+
+  // WD-1312 리뷰 후속: 파이프라인 항목은 실행 상태에 따라 eventType 이 바뀐다(RUNNING → COMPLETED). 페이지 사이에 실행이
+  // 끝나면 같은 실행이 두 페이지에 다른 eventType 으로 오는데, 이것도 같은 항목의 겹침으로 보아 한 줄만 그리고 다시 불러와야 한다.
+  test('페이지 사이에 파이프라인 실행 상태가 바뀌어도 같은 실행은 한 줄만 보이고 다시 불러온다 (WD-1312)', async ({
+    authenticatedPage: page,
+  }) => {
+    const run = (eventType: string, title: string) =>
+      createActivityItem({ id: 500, entityType: 'PIPELINE', entityId: 9, eventType, title });
+    const calls = await mockActivity(page, (pageParam, callIndex) => {
+      if (pageParam === 0) {
+        // 첫 호출: 실행 500 이 맨 끝에 「실행 중」. 다시 불러오면 새 활동(활동 0)이 앞에 끼고 실행 500 은 「완료」로 다음 페이지에 있다.
+        return callIndex === 0
+          ? createActivityFeedResponse([...items(1, 19), run('PIPELINE_RUNNING', '파이프라인 실행 중')], {
+              totalCount: 25,
+              hasMore: true,
+            })
+          : createActivityFeedResponse(items(0, 19), { totalCount: 25, hasMore: true });
+      }
+      return createActivityFeedResponse([run('PIPELINE_COMPLETED', '파이프라인 실행 완료'), ...items(21, 24)], {
+        totalCount: 25,
+        hasMore: false,
+      });
+    });
+
+    await openHomeAndScrollFeed(page);
+
+    // 다시 불러와 빠졌던 활동 0 이 나타나고, 실행 500 은 최신 상태(완료) 한 줄만 남는다
+    await expect(page.getByText('활동 0', { exact: true })).toBeVisible({ timeout: 5000 });
+    await expect(page.getByText('파이프라인 실행 완료', { exact: true })).toHaveCount(1);
+    await expect(page.getByText('파이프라인 실행 중', { exact: true })).toHaveCount(0);
+    expect(callsOf(calls, 0)).toBeGreaterThanOrEqual(2);
+  });
+
+  // WD-1312 리뷰 후속: 드리프트 다시 불러오기가 실패한 뒤 사용자가 다음 페이지를 더 불러오면 한 번 더 시도한다.
+  test('드리프트 다시 불러오기가 실패해도 다음 페이지를 더 불러오면 다시 시도해 총 건수가 맞는다 (WD-1312)', async ({
+    authenticatedPage: page,
+  }) => {
+    // page=0: 첫 호출 총 40, 두 번째·세 번째(드리프트 다시 불러오기와 TanStack 재시도)는 500, 그 뒤로는 총 41
+    // page=1·2: 늘 총 41 — page=1 을 받으면 드리프트가 생긴다
+    let failPage0 = true;
+    const calls = await mockActivity(page, (pageParam, callIndex) => {
+      if (pageParam === 0) {
+        if (callIndex === 0) return createActivityFeedResponse(items(1, 20), { totalCount: 40, hasMore: true });
+        if (failPage0) return null;
+        return createActivityFeedResponse(items(1, 20), { totalCount: 41, hasMore: true });
+      }
+      if (pageParam === 1) return createActivityFeedResponse(items(21, 40), { totalCount: 41, hasMore: true });
+      return createActivityFeedResponse(items(41, 41), { totalCount: 41, hasMore: false });
+    });
+
+    const scroll = await openHomeAndScrollFeed(page);
+    await expect(page.getByText('활동 40', { exact: true })).toBeVisible({ timeout: 5000 });
+    // 드리프트 다시 불러오기가 실패한다(재시도 포함) — 그 뒤 같은 페이지 수에서는 더 시도하지 않는다
+    await expect.poll(() => callsOf(calls, 0)).toBeGreaterThanOrEqual(2);
+    await page.waitForTimeout(2500);
+    const failedCount = callsOf(calls, 0);
+
+    // 서버가 회복된 뒤 사용자가 다음 페이지를 더 불러오면 다시 시도해 총 건수가 맞춰진다
+    failPage0 = false;
+    await scroll.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    await expect(page.getByText('활동 41', { exact: true })).toBeVisible({ timeout: 5000 });
+    await expect.poll(() => callsOf(calls, 0)).toBeGreaterThan(failedCount);
+    await expect(page.getByText('총 41건')).toBeVisible();
   });
 
   test('드리프트가 계속되거나 다시 불러오기가 실패해도 무한 반복하지 않는다 (WD-1312)', async ({
@@ -147,22 +225,18 @@ test.describe('홈 활동 피드 — 페이지 경계 중복 (WD-1312)', () => {
         : createActivityFeedResponse(items(20, 24), { totalCount: 26, hasMore: false });
     });
 
-    await page.goto('/');
-    await expect(page.getByText('활동 1', { exact: true })).toBeVisible();
-    await page.getByTestId('activity-feed-scroll').evaluate((el) => {
-      el.scrollTop = el.scrollHeight;
-    });
+    await openHomeAndScrollFeed(page);
     await expect(page.getByText('활동 24', { exact: true })).toBeVisible({ timeout: 5000 });
     // 드리프트 다시 불러오기(실패)가 나갈 때까지 기다린다
-    await expect.poll(() => calls.filter((p) => p === 0).length).toBeGreaterThanOrEqual(2);
+    await expect.poll(() => callsOf(calls, 0)).toBeGreaterThanOrEqual(2);
 
     // 최초 1회 + 드리프트 refetch 1회 + 실패한 refetch 에 대한 TanStack 자체 재시도 1회 = 3회까지.
     // 재시도는 약 1초 뒤에 나가므로 그 지연이 지난 뒤에 센다 — 2회째 직후에 세면 재시도를 「늘어남」으로 잘못 본다.
     await page.waitForTimeout(2500);
-    const count = calls.filter((p) => p === 0).length;
+    const count = callsOf(calls, 0);
     expect(count).toBeLessThanOrEqual(3);
     // 그 뒤로는 늘어나지 않아야 한다(무한 반복 아님)
     await page.waitForTimeout(1500);
-    expect(calls.filter((p) => p === 0).length).toBe(count);
+    expect(callsOf(calls, 0)).toBe(count);
   });
 });
