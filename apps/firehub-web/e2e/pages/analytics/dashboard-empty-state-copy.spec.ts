@@ -19,8 +19,9 @@ test.describe('대시보드 빈 상태 문구 (WD-1360)', () => {
     await expect(page.getByText('「편집」을 눌러 차트를 추가하세요.')).toBeVisible();
     await expect(page.getByText('편집 모드에서 차트를 추가하세요.')).toHaveCount(0);
     await expect(page.getByRole('button', { name: '편집 모드' })).toHaveCount(0);
-    // 툴바 「편집」과 빈 상태 「편집」 — 같은 동작이라 같은 라벨 둘
-    await expect(page.getByRole('button', { name: '편집', exact: true })).toHaveCount(2);
+    // 툴바 「편집」과 빈 상태 「편집」 — 같은 동작이라 같은 라벨을 자리마다 하나씩 둔다
+    await expect(page.getByTestId('dashboard-toolbar').getByRole('button', { name: '편집', exact: true })).toHaveCount(1);
+    await expect(page.getByTestId('dashboard-empty-state').getByRole('button', { name: '편집', exact: true })).toHaveCount(1);
   });
 
   test('편집 모드 — 이미 하는 일을 권하지 않고 「차트 추가」를 가리킨다', async ({ authenticatedPage: page }) => {
@@ -36,6 +37,10 @@ test.describe('대시보드 빈 상태 문구 (WD-1360)', () => {
 
     await expect(page.getByText('「차트 추가」로 차트를 넣어 보세요.')).toBeVisible();
     await expect(page.getByText('편집 모드에서 차트를 추가하세요.')).toHaveCount(0);
-    await expect(page.getByRole('button', { name: '차트 추가' })).toBeVisible();
+    // 안내가 가리키는 「차트 추가」를 누르면 실제로 차트 추가 창이 열린다
+    await page.getByRole('button', { name: '차트 추가' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole('heading', { name: '차트 추가' })).toBeVisible();
   });
 });
