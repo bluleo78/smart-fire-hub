@@ -7,6 +7,7 @@ import { useTheme } from 'next-themes';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 
+import { Button } from '@/components/ui/button';
 import { DelayedStatus, ResetButton, SearchNoResult, type SearchResetProps } from '@/components/ui/table-empty';
 import { useCanvasBackground } from '@/hooks/useCanvasBackground';
 import { filterGraphByNode } from '@/lib/graph-scope';
@@ -41,6 +42,9 @@ type Props = SearchResetProps & {
   palette: TypePalette;
   // (WD-1127) 0건 오버레이의 타입 필터 되돌리기(「타입 필터 초기화」). 검색 쪽은 SearchResetProps(초점 ref 는 둘이 함께 쓴다).
   onResetTypes?: () => void;
+  // (WD-1353) 0건 빈 오버레이의 「지식 모델로 이동」 액션 — 그래프가 비는 원인(모델에 타입·인스턴스 없음)을 고치는 곳으로
+  // 보내는 길. 넘기지 않으면 버튼 없이 제목·설명만 보인다.
+  onOpenModel?: () => void;
 };
 
 // 평탄(묶기 OFF) 모드의 레이아웃 옵션 — 코어 타입에 euler 옵션이 없어 단언(cast)으로 전달한다.
@@ -268,7 +272,7 @@ const FIT_PADDING = 40;
 // activeTypes(빈 Set이면 전체)·search(이름 부분일치, 대소문자 무시)로 필터링하며, 노드 tap 시 상세 드로어 오픈을 위임한다.
 // 캔버스는 DOM 노드가 없으므로 테스트/디버그를 위해 컨테이너에 data-node-count를 노출하고, dev에서 cy 인스턴스를 window에 싣는다.
 export default function InstanceGraph(props: Props) {
-  const { graph, activeTypes, search, onNodeSelect, focusKey, grouped, palette, onResetTypes, resetFocusRef } = props;
+  const { graph, activeTypes, search, onNodeSelect, focusKey, grouped, palette, onResetTypes, resetFocusRef, onOpenModel } = props;
   // 검색어 앞뒤 공백을 한 번만 걷어 필터·0건 안내가 같이 쓴다(WD-1127)
   const q = search.trim();
   // 「검색 초기화」 콜백과 초점 ref 는 타입상 짝이라 갈라 넘기지 않고 한 객체로 묶는다(WD-1127)
@@ -706,14 +710,22 @@ export default function InstanceGraph(props: Props) {
         </div>
       )}
 
-      {/* 적재된 그래프가 아예 없는 빈 상태(하우스 empty 패턴). */}
+      {/* 적재된 그래프가 아예 없는 빈 상태 — 디자인 시스템 빈 상태 규격(아이콘+제목+설명+액션, WD-1353). */}
       {graph.nodes.length === 0 && (
         <div
-          className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-background text-center"
+          className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-background px-4 text-center"
           data-testid="instance-graph-empty"
         >
-          <Network className="h-10 w-10 text-muted-foreground" />
-          <p className="text-sm font-medium">적재된 그래프가 없습니다.</p>
+          <Network className="h-10 w-10 text-muted-foreground" aria-hidden="true" />
+          <div className="space-y-1">
+            <p className="text-sm font-medium">적재된 그래프가 없습니다</p>
+            <p className="max-w-sm text-xs text-muted-foreground">
+              지식 모델에 연결한 데이터가 적재되면 이곳에 그래프가 표시됩니다.
+            </p>
+          </div>
+          {onOpenModel && (
+            <Button onClick={onOpenModel}>지식 모델로 이동</Button>
+          )}
         </div>
       )}
 

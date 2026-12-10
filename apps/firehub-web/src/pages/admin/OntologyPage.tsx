@@ -562,6 +562,9 @@ export default function OntologyPage() {
         onResetSearch={() => setSearch('')}
         onResetTypes={() => setActiveTypes(new Set())}
         resetFocusRef={searchInputRef}
+        // (WD-1353) 그래프는 지식 모델에 연결한 데이터가 적재돼야 채워진다 — 0건 빈 상태에서
+        // 지금 할 수 있는 다음 행동이 지식 모델 탭이므로 그쪽으로 보내는 버튼을 연결한다.
+        onOpenModel={() => setTab('schema')}
       />
     );
   };
