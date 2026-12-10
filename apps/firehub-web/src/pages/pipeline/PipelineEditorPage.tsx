@@ -428,7 +428,10 @@ export default function PipelineEditorPage() {
     // 키보드 「스텝 삽입」은 캔버스가 새 노드로 초점을 옮기는데(WD-1034), 지연 패널(WD-1292)이 늦게 따라잡으면
     // 이 효과가 그 뒤에 이름 입력으로 초점을 뺏었다(WD-1374). 그 삽입에서는 초점을 캔버스에 맡긴다 —
     // 패널이 따라잡기 전에 사용자가 초점을 옮겼어도 뺏지 않는다. 툴바·「다음 스텝 추가」·마우스 「+」 경로는 지금처럼 이름 입력으로 간다.
-    if (selected && !knownBeforeAdd.has(selected) && !canvasKeepsFocus) {
+    // 단 초점이 이미 갈 곳을 잃었으면(body — 눌렀던 「+」 가 사라졌는데 캔버스 체인이 아직 못 옮겼거나 포기한 경우) 맡길 초점이 없으므로
+    // 이름 입력으로 돌려 키보드 사용자가 자리를 잃지 않게 한다(WD-1374 리뷰 후속). 캔버스 체인이 뒤에 성공하면 노드가 이긴다.
+    const leaveToCanvas = canvasKeepsFocus && !isFocusLost();
+    if (selected && !knownBeforeAdd.has(selected) && !leaveToCanvas) {
       stepNameInputRef.current?.focus();
     }
   }, [addRequestSeq, panelPending, state.selectedStepId]);

@@ -32,7 +32,7 @@ async function openEditor(page: Page) {
 
 // 설정 패널이 새로 고른 스텝을 따라잡을 때까지 기다린다(WD-1374) — 지연 렌더(WD-1292)가 끝나면 패널 영역의 aria-busy 가 풀리고
 // 선택된 새 스텝의 이름 입력이 보인다(새 스텝의 이름은 비어 있어 값으로는 가를 수 없다 — aria-busy 해제가 「패널이 선택 스텝을 그렸다」는 신호다).
-// 따라잡은 커밋에서 이름 입력 초점 효과가 돌므로, 그 효과가 도는 두 프레임까지 두어 결과를 안정적으로 읽는다.
+// 따라잡은 뒤에는 그 커밋의 이름 입력 초점 효과(passive effect)가 비워지도록 두 프레임을 더 둔다 — 시간 추측이 아니라 이미 따라잡은 뒤의 여유다.
 async function waitForPanelCaughtUp(page: Page) {
   await expect(page.getByTestId('step-config-panel-region')).not.toHaveAttribute('aria-busy', 'true');
   await expect(page.locator('#step-name')).toBeVisible();
@@ -242,7 +242,13 @@ test.describe('연결선 아이콘 버튼 키보드 (WD-1009)', () => {
     const busyWhenMoved = await page.evaluate(
       ([newNodeId, otherNodeId]) =>
         new Promise<string | null>((resolve) => {
+          // 프레임 상한 — 초점이 새 노드에 끝내 안 가면(회귀) 30초 시간 초과 대신 값 'never-focused' 로 바로 실패한다
+          let frames = 0;
           const tick = () => {
+            if (++frames > 600) {
+              resolve('never-focused');
+              return;
+            }
             const focusedId = document.activeElement?.closest('.react-flow__node')?.getAttribute('data-id');
             if (focusedId === newNodeId) {
               document.querySelector<HTMLElement>(`.react-flow__node[data-id="${otherNodeId}"]`)?.focus();
