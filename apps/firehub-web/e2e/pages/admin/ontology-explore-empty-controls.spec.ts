@@ -1,6 +1,5 @@
 import type { Page } from '@playwright/test';
 
-import type { GraphData } from '../../../src/types/ontology';
 import { createOntologyGraph } from '../../factories/ontology.factory';
 import { mockOntologyGraph, setupAdminAuth, setupOntologyMocks } from '../../fixtures/admin.fixture';
 import { expect, test } from '../../fixtures/auth.fixture';
@@ -18,9 +17,9 @@ async function openExplore(page: Page, graph: Parameters<typeof mockOntologyGrap
  * 공용 holdApi 를 쓴다. 나중에 건 라우트가 먼저 잡으므로 setupOntologyMocks 의 기본 그래프 응답보다 이 라우트가 이긴다.
  * 기본 선택 온톨로지(첫 활성)는 id 1 이다.
  */
-async function openExploreHeld(page: Page, graph: GraphData) {
+async function openExploreHeld(page: Page, graph: unknown, status = 200) {
   await setupOntologyMocks(page);
-  const { release } = await holdApi(page, 'GET', '/api/v1/ontology/1/graph', 200, graph);
+  const { release } = await holdApi(page, 'GET', '/api/v1/ontology/1/graph', status, graph);
   await page.goto('/knowledge-graph/explore');
   return release;
 }
@@ -105,6 +104,53 @@ test.describe('그래프 탐색 0건 컨트롤 숨김 (WD-1354)', () => {
 
     expect(after).toEqual(before);
   });
+
+  // (WD-1372) 조회 실패(5xx)·읽기 제한(403)도 0건처럼 응답 전에 그려진 컨트롤이 지워지며 레이아웃이 밀리면 안 된다.
+  for (const c of [
+    {
+      name: '조회 실패(500)',
+      status: 500,
+      body: { status: 500, error: 'Internal Server Error', message: '그래프를 불러오지 못했습니다.' },
+      expectBody: async (page: Page) =>
+        expect(page.getByRole('alert').filter({ hasText: '그래프를 불러오지 못했습니다.' }).first()).toBeVisible({
+          timeout: 30_000,
+        }),
+    },
+    {
+      name: '읽기 제한(403)',
+      status: 403,
+      body: {
+        status: 403,
+        error: 'Forbidden',
+        code: 'GRAPH_READ_RESTRICTED',
+        message: '이 그래프를 볼 권한이 없습니다.',
+      },
+      expectBody: async (page: Page) =>
+        expect(page.getByTestId('graph-read-restricted')).toBeVisible({ timeout: 30_000 }),
+    },
+  ]) {
+    test(`그래프 응답 전·후 레이아웃이 같다 — ${c.name} 응답에도 컨트롤 자리를 지킨다 (WD-1372)`, async ({
+      authenticatedPage: page,
+    }) => {
+      const release = await openExploreHeld(page, c.body, c.status);
+
+      await expect(page.getByTestId('graph-loading')).toBeVisible({ timeout: 20_000 });
+      await expect(page.getByTestId('type-filter-panel')).toBeVisible();
+      await expect(page.getByPlaceholder('이름 검색')).toBeVisible();
+      const before = await layoutBoxes(page);
+
+      release();
+      await c.expectBody(page);
+      await expect(page.getByTestId('type-filter-panel')).toHaveCount(0);
+      await expect(page.getByTestId('type-filter-panel-empty-slot')).toHaveAttribute('aria-hidden', 'true');
+      await expect(page.getByPlaceholder('이름 검색')).toBeHidden();
+      await expect(page.getByRole('button', { name: '타입 묶기' })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: /^타입 필터 (접기|펼치기)$/ })).toHaveCount(0);
+      const after = await layoutBoxes(page);
+
+      expect(after).toEqual(before);
+    });
+  }
 
   test('노드가 있는 그래프의 검색 0건에서는 이름 검색이 남는다', async ({ authenticatedPage: page }) => {
     await openExplore(page, createOntologyGraph());
