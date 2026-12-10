@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 
 import { dashboardApi } from '../../api/dashboard';
-import type { ActivityFeedParams, ActivityFeedResponse } from '../../types/dashboard';
+import type { ActivityFeedParams, ActivityFeedResponse, ActivityItem } from '../../types/dashboard';
 
 export function useDashboardStats() {
   return useQuery({
@@ -49,4 +49,31 @@ export function useActivityFeed(params: Omit<ActivityFeedParams, 'page'>) {
     getNextPageParam: (lastPage: ActivityFeedResponse, allPages) =>
       lastPage.hasMore ? allPages.length : undefined,
   });
+}
+
+/**
+ * 무한 쿼리 페이지들을 한 목록으로 평탄화하되 `${eventType}-${id}` 키가 같은 항목은 첫 등장만 남긴다.
+ * 서버가 오프셋 페이징이라 페이지 사이에 새 활동이 생기면 경계 항목이 다음 페이지에 다시 오고,
+ * 그대로 그리면 같은 항목이 두 번 보이며 React 중복 key 경고가 난다 (WD-1312).
+ */
+export function flattenActivityPages(pages: ActivityFeedResponse[]): ActivityItem[] {
+  const seen = new Set<string>();
+  const result: ActivityItem[] = [];
+  for (const page of pages) {
+    for (const item of page.items) {
+      const key = `${item.eventType}-${item.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push(item);
+    }
+  }
+  return result;
+}
+
+/**
+ * 불러온 페이지들의 totalCount 가 서로 다르면 페이지 사이에 목록이 바뀐 것(드리프트)이다 (WD-1312).
+ * 페이지가 1개뿐이면 자기 자신과만 비교하므로 false.
+ */
+export function hasActivityFeedDrift(pages: ActivityFeedResponse[]): boolean {
+  return pages.some((p) => p.totalCount !== pages[0].totalCount);
 }
