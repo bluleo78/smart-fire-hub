@@ -2,7 +2,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import axios from 'axios';
 import { ArrowLeft, BarChart2, Download, FileImage, FileType,LayoutDashboard,Loader2, Lock, Play,Save } from 'lucide-react';
 import { type FormEvent, memo, type Ref, useCallback,useDeferredValue, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 
 import { analyticsApi } from '../../api/analytics';
@@ -847,6 +847,8 @@ const NO_QUERY = '__none__';
 
 /** 쿼리 없이 저장을 눌렀을 때 「저장된 쿼리」 칸 아래에 보이는 안내 문구 (WD-1358) */
 const QUERY_REQUIRED_MESSAGE = '쿼리를 선택하면 저장할 수 있습니다.';
+/** 저장된 쿼리가 하나도 없을 때 같은 자리에 보이는 안내 문구 — 뒤에 쿼리 만들기 링크가 붙는다 (WD-1358 후속) */
+const NO_SAVED_QUERY_MESSAGE = '저장된 쿼리가 없습니다. 쿼리를 만들어 저장하면 차트를 저장할 수 있습니다.';
 
 /**
  * (WD-1191) 안정 직렬화 — 값이 같으면 늘 같은 문자열이 나오도록 객체 키를 정렬하고, 객체 안에서
@@ -1015,7 +1017,9 @@ function ChartBuilderPageContent() {
   // 저장 창의 열림·입력값·이름 오류는 SaveDialogHost 안에 있다 — 페이지가 들고 있으면 열기·입력마다 페이지가 다시 그려진다(WD-1359)
   const saveDialogRef = useRef<SaveDialogHostHandle>(null);
   // 쿼리 없이 저장을 눌렀을 때의 오류(WD-1358) — 저장 창을 열지 않고 「저장된 쿼리」 칸에 바로 보여 주며, 쿼리를 고르면 사라진다
-  const [queryRequiredShown, setQueryRequiredShown] = useState(false);
+  // 저장을 누른 횟수를 세어 두는 값이다(0 = 아직 안 눌렀거나 선택으로 지움) — 눌릴 때마다 오류 줄을 다시 마운트해(key)
+  // 스크린리더가 두 번째 저장에서도 role="alert" 를 다시 읽게 한다. 같은 글자의 오류 줄이 그대로 있으면 다시 읽히지 않는다.
+  const [queryRequiredAttempt, setQueryRequiredAttempt] = useState(0);
   // 오류를 낸 「저장된 쿼리」 칸으로 포커스를 옮기기 위한 ref (디자인 가이드 09 E절: 제출 시 첫 오류 칸 포커스)
   const savedQueryTriggerRef = useRef<HTMLButtonElement>(null);
   // 대시보드 추가 다이얼로그 상태 (#97)
@@ -1361,7 +1365,7 @@ function ChartBuilderPageContent() {
     const nextId = value === NO_QUERY ? null : parseInt(value, 10);
     if (nextId !== selectedQueryId) {
       // 선택이 바뀌면 「쿼리를 선택하면 저장할 수 있습니다」 오류는 더 이상 맞지 않으므로 지운다(WD-1358)
-      setQueryRequiredShown(false);
+      setQueryRequiredAttempt(0);
       markDirty();
       // 쿼리가 바뀌면 진행 중이던 실행의 응답을 무효로 만들고 실행 잠금도 푼다 — 옛 쿼리 결과가 새 선택을 채우지 않게(WD-1239),
       // 옛 응답을 기다리느라 새 쿼리를 실행하지 못하는 일이 없게(WD-1243)
@@ -1375,24 +1379,26 @@ function ChartBuilderPageContent() {
   };
 
   // 쿼리가 이미 골라져 있으면(서버 버전 다시 불러오기 등으로 선택이 채워진 경우 포함) 옛 오류는 보이지 않는다(WD-1358)
-  const showQueryRequired = queryRequiredShown && !selectedQueryId;
+  const showQueryRequired = queryRequiredAttempt > 0 && !selectedQueryId;
 
   const handleSaveClick = () => {
     if (!canEdit) return; // 남의 차트는 저장 창을 열지 않는다(WD-196)
     if (!selectedQueryId) {
-      // 쿼리 목록을 불러오는 중이거나 실패했으면 칸이 비활성이라 고를 수도 포커스를 줄 수도 없다 —
+      // 쿼리 목록을 불러오는 중이거나 실패했거나 설정이 잠긴 차트면 칸이 비활성이라 고를 수도 포커스를 줄 수도 없다 —
       // 「쿼리를 선택하라」는 인라인 오류 대신 왜 저장할 수 없는지만 토스트로 알린다(실패는 칸 아래 안내도 이미 보인다)
-      if (queriesLoading || queriesError) {
+      if (queriesLoading || queriesError || configWithheld) {
         toast.error(
           queriesError
             ? '저장 쿼리 목록을 불러오지 못해 저장할 수 없습니다.'
-            : '저장 쿼리 목록을 불러오는 중입니다. 잠시 뒤 다시 저장해 주세요.',
+            : queriesLoading
+              ? '저장 쿼리 목록을 불러오는 중입니다. 잠시 뒤 다시 저장해 주세요.'
+              : '설정이 잠긴 차트는 쿼리를 고를 수 없어 저장할 수 없습니다.',
         );
         return;
       }
       // 쿼리 없이는 저장할 수 없다 — 창을 열고 나서야 토스트로 알리면 창 뒤에 가려진 쿼리 칸이 어디인지 안 보이므로,
       // 창을 열지 않고 칸에 인라인 오류를 내고 포커스를 옮긴다(디자인 가이드 06 인라인 우선·09 E절 첫 오류 칸 포커스)
-      setQueryRequiredShown(true);
+      setQueryRequiredAttempt((n) => n + 1);
       savedQueryTriggerRef.current?.focus();
       return;
     }
@@ -1826,8 +1832,24 @@ function ChartBuilderPageContent() {
                   </SelectContent>
                 </Select>
                 {showQueryRequired && (
-                  <p id={`${baseId}-saved-query-error`} role="alert" className="text-xs text-destructive">
-                    {QUERY_REQUIRED_MESSAGE}
+                  // key — 저장을 누를 때마다 다시 마운트해 두 번째 저장에서도 스크린리더가 오류를 읽게 한다
+                  <p
+                    key={queryRequiredAttempt}
+                    id={`${baseId}-saved-query-error`}
+                    role="alert"
+                    className="text-xs text-destructive"
+                  >
+                    {queries.length === 0 ? (
+                      // 저장된 쿼리가 하나도 없으면 「쿼리를 선택」은 고를 것이 없는 막다른 안내다 — 쿼리를 만들 곳으로 안내한다
+                      <>
+                        {NO_SAVED_QUERY_MESSAGE}{' '}
+                        <Link to="/analytics/queries/new" className="underline underline-offset-2">
+                          쿼리 만들기
+                        </Link>
+                      </>
+                    ) : (
+                      QUERY_REQUIRED_MESSAGE
+                    )}
                   </p>
                 )}
                 {queriesError && (
