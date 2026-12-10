@@ -32,6 +32,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import { REVEAL_BATCH, useProgressiveReveal } from '@/hooks/useProgressiveReveal';
+import { isFocusLost } from '@/lib/focus-lost';
 import type { ExecutionDetailResponse } from '@/types/pipeline';
 
 import type { EditorAction,PipelineEditorState } from '../hooks/usePipelineEditor';
@@ -74,7 +75,21 @@ interface PendingNodeFocus {
    * 상한이 무력화되어 예약이 오래 남아 뒤에 엉뚱한 초점 이동이 일어난다.
    */
   attempts: number;
+  /**
+   * 키보드 「스텝 삽입」이 만든 예약인가(WD-1374) — 이 예약만 끝났을 때(성공·포기·사용자가 옮김) 부모에게 알린다.
+   * 부모(PipelineEditorPage)는 그 알림을 받기 전까지 이름 입력 초점 효과를 미뤄 두어 초점이 노드와 이름 입력 사이를 오가지 않게 한다.
+   */
+  fromInsert?: boolean;
+  /**
+   * 예약을 만든 순간 초점이 있던 요소(WD-1374) — 누른 「+」·「연결 끊기」 버튼처럼 곧 사라질 요소다. 체인의 첫 프레임까지는
+   * xyflow 가 아직 그 버튼을 지우지 않아 초점이 거기 남아 있을 수 있으므로, 「사용자가 옮겼다」는 초점이 이 요소도 아니고 잃은 상태도
+   * 대상 노드도 아닐 때만 본다.
+   */
+  origin: Element | null;
 }
+
+/** 삽입 초점 예약이 끝난 까닭(WD-1374) — focused: 새 노드에 초점이 갔다 · moved: 사용자가 그 사이 초점을 옮겼다 · gaveUp: 끝내 못 옮겼다 */
+export type InsertFocusOutcome = 'focused' | 'moved' | 'gaveUp';
 
 /**
  * 초점 이동(WD-1034, WCAG 2.4.3) — 예약한 노드를 data-id 로 찾아 초점을 옮기고, 실제로 옮겨갔는지 돌려준다.
@@ -117,6 +132,11 @@ interface PipelineCanvasProps {
   dispatch: React.Dispatch<EditorAction>;
   readOnly: boolean;
   executionData?: ExecutionDetailResponse;
+  /**
+   * 키보드 「스텝 삽입」의 초점 예약이 끝났을 때 불린다(WD-1374) — 부모가 이름 입력 초점을 뺏지 않고 기다리다가,
+   * 캔버스가 초점을 끝내 못 옮긴 경우(gaveUp)에만 이름 입력으로 돌릴 수 있게 한다.
+   */
+  onInsertFocusSettled?: (outcome: InsertFocusOutcome) => void;
 }
 
 export function PipelineCanvas({
@@ -124,6 +144,7 @@ export function PipelineCanvas({
   dispatch,
   readOnly,
   executionData,
+  onInsertFocusSettled,
 }: PipelineCanvasProps) {
   const { resolvedTheme } = useTheme();
   // 삭제 확인을 기다리는 스텝 — X 버튼은 즉시 지우지 않고 확인을 거쳐 실수 삭제를 막는다(#536).
@@ -252,13 +273,23 @@ export function PipelineCanvas({
    * 무엇이 새로 생겼는지 대조할 원본 steps 와 기준이 되는 targetId 를 함께 보관한다.
    * (설계 접근 2번: 새 노드는 커밋 이후에야 DOM 에 존재한다.)
    */
-  const pendingInsertRef = useRef<{ beforeSteps: PipelineEditorState['steps']; targetId: string } | null>(null);
+  const pendingInsertRef = useRef<{
+    beforeSteps: PipelineEditorState['steps'];
+    targetId: string;
+    /** 삽입을 누른 순간의 초점 요소(눌린 「+」) — 초점 예약의 origin 이 된다(WD-1374) */
+    origin: Element | null;
+  } | null>(null);
   /**
    * 초점 재시도 체인의 세대(WD-1034) — steps 가 바뀔 때마다 새 체인을 띄우는데, 이전 체인이 살아 있으면
    * 오래된 예약으로 초점이 다시 움직인다. 체인마다 번호를 하나씩 받아 두고, 매 프레임 그 번호가 최신인지
    * 확인해 오래된 체인은 스스로 멈춘다 — 사용자가 그 사이에 옮긴 초점을 되찾지 않게 하려는 것이다.
    */
   const focusChainSeqRef = useRef(0);
+  /** 최신 onInsertFocusSettled — 초점 체인 effect 가 이 콜백 때문에 다시 돌지 않게 ref 로 읽는다(WD-1374) */
+  const onInsertFocusSettledRef = useRef(onInsertFocusSettled);
+  useLayoutEffect(() => {
+    onInsertFocusSettledRef.current = onInsertFocusSettled;
+  });
   /**
    * 노드 점진 공개(아래 useProgressiveReveal)가 끝났는지 — 초점 재시도 체인이 읽는다(WD-1293 리뷰 후속).
    * 되돌리기 등으로 노드가 묶음보다 많이 한꺼번에 늘면 초점 대상이 아직 공개 전이라 DOM 에 없을 수 있다.
@@ -268,7 +299,7 @@ export function PipelineCanvas({
 
   /** 초점을 노드로 옮기게 예약한다 — 키보드 경로에서만 불린다(isKeyboardActivation 참고, WD-1034) */
   const queueNodeFocus = useCallback((tempId: string) => {
-    pendingFocusRef.current = { id: tempId, attempts: 0 };
+    pendingFocusRef.current = { id: tempId, attempts: 0, origin: document.activeElement };
   }, []);
 
   /** 연결 끊기 — 연결선의 「연결 끊기」 버튼과 키보드 삭제가 같은 동작을 쓴다 */
@@ -286,7 +317,7 @@ export function PipelineCanvas({
       // 새 스텝 노드는 이 dispatch 다음 렌더에야 존재하므로, 원본 steps 를 예약해 두고 effect 에서
       // 새로 생긴 tempId 를 찾아 초점을 옮긴다(설계 접근 2번 — pendingInsertRef 선언부).
       if (isKeyboardActivation(detail)) {
-        pendingInsertRef.current = { beforeSteps: state.steps, targetId };
+        pendingInsertRef.current = { beforeSteps: state.steps, targetId, origin: document.activeElement };
       }
       dispatch({
         type: 'INSERT_STEP_BETWEEN',
@@ -317,7 +348,12 @@ export function PipelineCanvas({
       const target = state.steps.find((s) => s.tempId === insert.targetId);
       const newStep =
         added.length === 1 && target?.dependsOnTempIds.includes(added[0].tempId) ? added[0] : null;
-      if (newStep) pendingFocusRef.current = { id: newStep.tempId, attempts: 0 };
+      if (newStep) {
+        pendingFocusRef.current = { id: newStep.tempId, attempts: 0, fromInsert: true, origin: insert.origin };
+      } else {
+        // 새 스텝을 가려내지 못했다(추가가 1개가 아니거나 대상 의존이 풀림) — 예약할 초점이 없으니 바로 포기를 알린다(WD-1374)
+        onInsertFocusSettledRef.current?.('gaveUp');
+      }
     }
 
     const pending = pendingFocusRef.current;
@@ -332,12 +368,24 @@ export function PipelineCanvas({
     // 새 노드는 xyflow 가 치수를 측정하기 전 visibility: hidden 이라(위) 한 번에 안 되고,
     // 스텝 삽입 시 이름 입력에 초점을 주는 기존 효과(WD-545, 부모 effect)보다 뒤에 초점을 옮겨야 초점이 노드로 남는다
     // (effect 는 다음 훅에 이어 즉시, rAF 는 그보다 뒤에 — 그래서 프레임 단위 재시도가 그 뒤를 따른다).
-    // 단 WD-1292 뒤 설정 패널이 지연 렌더라 그 부모 효과가 이 체인보다 늦게 돌 수 있다 — 그 순서는 부모 쪽이
-    // 「초점이 이미 새 노드에 있으면 이름 입력으로 옮기지 않는다」로 받는다(PipelineEditorPage, WD-1374).
+    // 단 WD-1292 뒤 설정 패널이 지연 렌더라 그 부모 효과가 이 체인보다 늦게 돌 수 있다 — 그 순서는 부모 쪽이 받는다:
+    // 키보드 삽입(INSERT_STEP_BETWEEN 의 fromKeyboard 표지)이면 부모는 이 체인이 끝났다는 알림(onInsertFocusSettled)을 받을 때까지
+    // 이름 입력 초점을 미루고, 체인이 끝내 못 옮겼을 때(gaveUp)만 이름 입력으로 돌린다(PipelineEditorPage, WD-1374).
     const attempt = () => {
       // 세대가 바뀌었으면(더 새 effect 가 체인을 띄웠거나 unmount 로 취소됐으면) 이 체인은 끝 —
       // 초점을 건드리지도 않고 물러난다. 오래된 체인의 초점 이동이 곧 이 결함이므로 맨 앞에서 끊는다.
       if (seq !== focusChainSeqRef.current) return;
+      // 초점이 예약 때의 요소(곧 사라질 버튼)도, 잃은 상태(body·main)도, 대상 노드(또는 그 안)도 아니면
+      // 사용자가 그 사이 다른 곳으로 옮긴 것이다 — 다시 빼앗지 않고 예약을 비우고 멈춘다(WD-1374).
+      const active = document.activeElement;
+      const targetEl = document.querySelector(`.react-flow__node[data-id="${CSS.escape(pending.id)}"]`);
+      if (active !== pending.origin && !isFocusLost(active) && !targetEl?.contains(active)) {
+        if (pendingFocusRef.current === pending) {
+          pendingFocusRef.current = null;
+          if (pending.fromInsert) onInsertFocusSettledRef.current?.('moved');
+        }
+        return;
+      }
       // 대상 노드가 아직 공개 전(DOM 에 없음)이고 공개가 진행 중이면 상한에 세지 않고 다음 프레임에 다시 본다(WD-1293 리뷰 후속)
       if (
         !revealDoneRef.current &&
@@ -351,13 +399,17 @@ export function PipelineCanvas({
       pending.attempts += 1;
       if (focusNodeById(pending.id)) {
         // 초점 이동 성공 — 예약을 비운다(이미 다른 예약이 들어왔다면 그 쪽은 지우지 않는다)
-        if (pendingFocusRef.current === pending) pendingFocusRef.current = null;
+        if (pendingFocusRef.current === pending) {
+          pendingFocusRef.current = null;
+          if (pending.fromInsert) onInsertFocusSettledRef.current?.('focused');
+        }
       } else if (pending.attempts < MAX_FOCUS_ATTEMPTS) {
         // 아직 그려지지 않았거나 안 보여서 초점이 먹지 않았다 — 한 프레임 뒤 다시 시도한다
         frame = requestAnimationFrame(attempt);
       } else if (pendingFocusRef.current === pending) {
         // 한계까지 시도해도 못 옮겼다 — 예약을 비운다(남겨 두면 나중에 엉뚱한 초점 이동이 일어난다)
         pendingFocusRef.current = null;
+        if (pending.fromInsert) onInsertFocusSettledRef.current?.('gaveUp');
       }
     };
     attempt();

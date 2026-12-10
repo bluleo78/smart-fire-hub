@@ -49,7 +49,7 @@ import type { PipelineExecutionResponse } from '@/types/pipeline';
 import { CancelExecutionDialog } from './components/CancelExecutionDialog';
 import { EditorHeader } from './components/EditorHeader';
 import { ExecutionStepPanel } from './components/ExecutionStepPanel';
-import { PipelineCanvas } from './components/PipelineCanvas';
+import { type InsertFocusOutcome, PipelineCanvas } from './components/PipelineCanvas';
 import { preloadScriptEditor } from './components/script-editor-loader';
 import StepConfigPanel from './components/StepConfigPanel';
 import TriggerTab from './components/TriggerTab';
@@ -375,21 +375,39 @@ export default function PipelineEditorPage() {
   const setStepNameInput = useCallback((el: HTMLInputElement | null) => {
     stepNameInputRef.current = el;
   }, []);
-  // 이번 추가가 캔버스의 키보드 「스텝 삽입」이라 초점을 캔버스(새 노드)가 맡는가(WD-1374) — 이 경우 아래 이름 입력 초점 효과는
-  // 초점을 건드리지 않는다. 효과가 돌 때의 activeElement 를 보고 가르면(초점이 새 노드에 있나) 패널이 따라잡기 전에
-  // 사용자가 Tab·방향키로 초점을 옮긴 경우 판정이 거짓이 되어 이름 입력이 다시 초점을 뺏으므로, 추가가 어떻게 시작됐는지로 가른다.
-  const canvasKeepsFocusRef = useRef(false);
+  // 캔버스가 키보드 「스텝 삽입」의 초점(새 노드)을 아직 쥐고 있는가(WD-1374) — 쥐고 있는 동안 아래 이름 입력 초점 효과는
+  // 초점을 건드리지 않고 기다린다. 효과가 돌 때의 activeElement 를 보고 가르면 「+」 가 사라져 새 노드가 그려지기 전의 초점(body)과
+  // 구별되지 않아, 지연 패널이 먼저 따라잡을 때 이름 입력이 초점을 받았다가 다음 프레임에 캔버스 체인이 노드로 다시 옮기는 깜빡임이 생긴다.
+  // 그래서 추가가 어떻게 시작됐는지(표지)와 캔버스의 「초점 예약이 끝났다」 알림(handleInsertFocusSettled)으로 가른다.
+  const canvasHoldsFocusRef = useRef(false);
+  // 캔버스가 초점을 끝내 못 옮겨 이름 입력이 넘겨받는 경우(WD-1374) — 넘겨받는 시점에도 초점이 여전히 잃은 상태일 때만 옮긴다
+  // (그 사이 사용자가 다른 곳으로 옮겼으면 뺏지 않는다)
+  const nameFocusIfLostOnlyRef = useRef(false);
   const editorDispatch = useCallback(
     (action: EditorAction) => {
       if (action.type === 'ADD_STEP' || action.type === 'ADD_STEP_AFTER' || action.type === 'INSERT_STEP_BETWEEN') {
         pendingNameFocusRef.current = new Set(committedStepsRef.current.map((s) => s.tempId));
-        canvasKeepsFocusRef.current = action.type === 'INSERT_STEP_BETWEEN' && action.payload.fromKeyboard === true;
+        canvasHoldsFocusRef.current = action.type === 'INSERT_STEP_BETWEEN' && action.payload.fromKeyboard === true;
+        nameFocusIfLostOnlyRef.current = false;
         setAddRequestSeq((n) => n + 1);
       }
       dispatch(action);
     },
     [dispatch],
   );
+  // 캔버스의 삽입 초점 예약이 끝났다는 알림(WD-1374) — 노드에 초점이 갔거나(focused) 사용자가 옮겼으면(moved) 이름 입력이 할 일은 없다.
+  // 캔버스가 끝내 못 옮겼고(gaveUp) 초점이 여전히 갈 곳을 잃은 상태면 키보드 사용자가 자리를 잃지 않게 이름 입력으로 돌린다 —
+  // 이름 입력 초점 효과를 다시 돌려(요청 번호 증가) 패널이 따라잡았으면 바로, 아직이면 따라잡는 커밋에서 옮기게 한다.
+  const handleInsertFocusSettled = useCallback((outcome: InsertFocusOutcome) => {
+    if (!canvasHoldsFocusRef.current) return;
+    canvasHoldsFocusRef.current = false;
+    if (outcome === 'gaveUp' && isFocusLost()) {
+      nameFocusIfLostOnlyRef.current = true;
+      setAddRequestSeq((n) => n + 1);
+    } else {
+      pendingNameFocusRef.current = null;
+    }
+  }, []);
   // 설정 패널이 따라가는 선택 id(WD-1292) — 캔버스 강조는 state.selectedStepId 로 즉시 커밋하고, 큰 패널은 이 지연 값으로
   // 뒤따르는(중단 가능한) 렌더에서 그린다. 둘이 다르면 패널은 아직 이전 스텝을 보여주는 중이다.
   // 선택 해제(null)는 지연하지 않는다 — 닫기·삭제 뒤 초점 복귀(focusWhenLost)는 닫기 버튼이 같은 커밋에서 사라져
@@ -419,16 +437,17 @@ export default function PipelineEditorPage() {
     if (!knownBeforeAdd) return;
     // 패널이 아직 지연 id 를 그리는 중이면 표시를 남기고 다음 커밋(따라잡은 커밋)에서 다시 판정한다
     if (panelPending) return;
+    // 키보드 「스텝 삽입」은 캔버스가 새 노드로 초점을 옮기는데(WD-1034), 지연 패널(WD-1292)이 늦게 따라잡으면
+    // 이 효과가 그 사이에 이름 입력으로 초점을 뺏었다(WD-1374). 캔버스가 초점을 쥐고 있는 동안에는 표시를 남긴 채 기다린다 —
+    // 캔버스가 끝나면 handleInsertFocusSettled 가 표시를 지우거나(노드에 초점이 갔음·사용자가 옮김), 끝내 못 옮겼을 때만 이 효과를 다시 돌린다.
+    // 툴바·「다음 스텝 추가」·마우스 「+」 경로는 쥐는 쪽이 없어 지금처럼 바로 이름 입력으로 간다.
+    if (canvasHoldsFocusRef.current) return;
     // 추가가 반영됐든 무시됐든 한 번만 쓴다 — 남겨 두면 나중 선택 변경이 포커스를 뺏는다
     pendingNameFocusRef.current = null;
-    // 표지도 한 번만 쓴다(같은 이유 — 남기면 다음 추가·선택이 영향을 받는다)
-    const canvasKeepsFocus = canvasKeepsFocusRef.current;
-    canvasKeepsFocusRef.current = false;
+    const onlyIfLost = nameFocusIfLostOnlyRef.current;
+    nameFocusIfLostOnlyRef.current = false;
     const selected = state.selectedStepId;
-    // 키보드 「스텝 삽입」은 캔버스가 새 노드로 초점을 옮기는데(WD-1034), 지연 패널(WD-1292)이 늦게 따라잡으면
-    // 이 효과가 그 뒤에 이름 입력으로 초점을 뺏었다(WD-1374). 그 삽입에서는 초점을 캔버스에 맡긴다 —
-    // 패널이 따라잡기 전에 사용자가 초점을 옮겼어도 뺏지 않는다. 툴바·「다음 스텝 추가」·마우스 「+」 경로는 지금처럼 이름 입력으로 간다.
-    if (selected && !knownBeforeAdd.has(selected) && !canvasKeepsFocus) {
+    if (selected && !knownBeforeAdd.has(selected) && (!onlyIfLost || isFocusLost())) {
       stepNameInputRef.current?.focus();
     }
   }, [addRequestSeq, panelPending, state.selectedStepId]);
@@ -806,6 +825,7 @@ export default function PipelineEditorPage() {
           state={state}
           dispatch={editorDispatch}
           readOnly={editLocked}
+          onInsertFocusSettled={handleInsertFocusSettled}
         />
       </div>
 

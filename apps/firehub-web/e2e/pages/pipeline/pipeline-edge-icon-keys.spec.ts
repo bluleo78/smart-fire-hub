@@ -32,7 +32,7 @@ async function openEditor(page: Page) {
 
 // 설정 패널이 새로 고른 스텝을 따라잡을 때까지 기다린다(WD-1374) — 지연 렌더(WD-1292)가 끝나면 패널 영역의 aria-busy 가 풀리고
 // 선택된 새 스텝의 이름 입력이 보인다(새 스텝의 이름은 비어 있어 값으로는 가를 수 없다 — aria-busy 해제가 「패널이 선택 스텝을 그렸다」는 신호다).
-// 따라잡은 커밋에서 이름 입력 초점 효과가 돌므로, 그 효과가 도는 두 프레임까지 두어 결과를 안정적으로 읽는다.
+// 따라잡은 뒤에는 그 커밋의 이름 입력 초점 효과(passive effect)가 비워지도록 두 프레임을 더 둔다 — 시간 추측이 아니라 이미 따라잡은 뒤의 여유다.
 async function waitForPanelCaughtUp(page: Page) {
   await expect(page.getByTestId('step-config-panel-region')).not.toHaveAttribute('aria-busy', 'true');
   await expect(page.locator('#step-name')).toBeVisible();
@@ -242,7 +242,13 @@ test.describe('연결선 아이콘 버튼 키보드 (WD-1009)', () => {
     const busyWhenMoved = await page.evaluate(
       ([newNodeId, otherNodeId]) =>
         new Promise<string | null>((resolve) => {
+          // 프레임 상한 — 초점이 새 노드에 끝내 안 가면(회귀) 30초 시간 초과 대신 값 'never-focused' 로 바로 실패한다
+          let frames = 0;
           const tick = () => {
+            if (++frames > 600) {
+              resolve('never-focused');
+              return;
+            }
             const focusedId = document.activeElement?.closest('.react-flow__node')?.getAttribute('data-id');
             if (focusedId === newNodeId) {
               document.querySelector<HTMLElement>(`.react-flow__node[data-id="${otherNodeId}"]`)?.focus();
@@ -268,6 +274,74 @@ test.describe('연결선 아이콘 버튼 키보드 (WD-1009)', () => {
         () => document.activeElement === (window as unknown as { __movedTo: Element | null }).__movedTo,
       ),
     ).toBe(true);
+  });
+
+  // WD-1374 리뷰 후속: 정상 키보드 삽입에서 지연 패널(WD-1292)이 캔버스 체인보다 먼저 따라잡아도 이름 입력(#step-name)이 중간에
+  // 초점을 받았다 놓치면 안 된다 — 「+」 가 사라진 뒤 새 노드가 xyflow 측정을 마치기 전의 초점은 body 라, 그 사이 패널이 따라잡으면
+  // 이름 입력이 초점을 받고 다음 프레임에 체인이 노드로 다시 옮겨 초점이 깜빡이고(스크린리더가 둘을 잇달아 읽음) 좁은 화면에서는 패널로 스크롤된다.
+  // 최종 위치만 보면 못 잡으므로 focusin 을 전부 기록한다. 노드를 숨겨 두었다가(visibility: hidden — 새 노드가 측정 전인 상태를 재현)
+  // 패널이 따라잡은 프레임에 드러내, 「패널이 먼저·초점은 아직 body」 순서를 부하와 무관하게 만든다(체인 상한 30프레임 안에서).
+  test('「+」 키보드 삽입에서 패널이 먼저 따라잡아도 이름 입력은 초점을 받지 않고 새 노드가 초점을 갖는다', async ({
+    authenticatedPage: page,
+  }) => {
+    await openEditor(page);
+    const beforeIds = await nodeDataIds(page);
+    await plus(page, 0).focus();
+    await page.evaluate(() => {
+      const w = window as unknown as { __focusIn: string[] };
+      w.__focusIn = [];
+      document.addEventListener('focusin', (e) => {
+        const t = e.target as HTMLElement;
+        w.__focusIn.push(t.id === 'step-name' ? 'step-name' : (t.closest('.react-flow__node')?.getAttribute('data-id') ?? t.tagName));
+      });
+      const style = document.createElement('style');
+      style.id = '__hide-nodes';
+      style.textContent = '.react-flow__node { visibility: hidden !important; }';
+      document.head.appendChild(style);
+    });
+    await page.keyboard.press('Enter');
+    // 패널이 새 스텝을 그려 따라잡는 프레임(aria-busy 해제 + 이름 입력 보임)에 노드를 드러낸다 — 프레임 상한으로 회귀 때 바로 실패
+    const revealed = await page.evaluate(
+      () =>
+        new Promise<boolean>((resolve) => {
+          let frames = 0;
+          const tick = () => {
+            if (++frames > 600) return resolve(false);
+            const busy = document.querySelector('[data-testid="step-config-panel-region"]')?.getAttribute('aria-busy');
+            if (document.querySelector('#step-name') && busy !== 'true') {
+              document.getElementById('__hide-nodes')?.remove();
+              return resolve(true);
+            }
+            requestAnimationFrame(tick);
+          };
+          tick();
+        }),
+    );
+    expect(revealed).toBe(true);
+    await expect(page.locator('.react-flow__node')).toHaveCount(4);
+    const newId = (await nodeDataIds(page)).find((id) => !beforeIds.includes(id));
+    expect(newId).toBeDefined();
+    await expect
+      .poll(() => page.evaluate(() => document.activeElement?.closest('.react-flow__node')?.getAttribute('data-id') ?? null))
+      .toBe(newId);
+    await waitForPanelCaughtUp(page);
+    expect(
+      await page.evaluate(() => document.activeElement?.closest('.react-flow__node')?.getAttribute('data-id') ?? null),
+    ).toBe(newId);
+    expect(await page.evaluate(() => (window as unknown as { __focusIn: string[] }).__focusIn)).not.toContain('step-name');
+  });
+
+  // WD-1374 리뷰 후속: 캔버스 체인이 새 노드에 초점을 끝내 못 옮기면(노드가 계속 숨겨진 경우) 키보드 사용자가 자리를 잃지 않게
+  // 지연 패널이 따라잡은 뒤 이름 입력이 초점을 넘겨받는다. 새 노드를 계속 숨겨(visibility: hidden) 체인이 30프레임을 다 쓰고 포기하게 만든다.
+  test('「+」 삽입 뒤 캔버스가 새 노드에 초점을 못 옮기고 포기하면 이름 입력이 초점을 받는다', async ({
+    authenticatedPage: page,
+  }) => {
+    await openEditor(page);
+    await plus(page, 0).focus();
+    await page.addStyleTag({ content: '.react-flow__node { visibility: hidden !important; }' });
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#step-name')).toBeFocused();
+    expect(await page.evaluate(() => document.activeElement?.closest('.react-flow__node') ?? null)).toBeNull();
   });
 
   test('마우스로 「+」 를 눌러도 초점 이동 예약이 생기지 않는다', async ({ authenticatedPage: page }) => {
