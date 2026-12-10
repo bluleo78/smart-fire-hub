@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 import type { Page } from '@playwright/test';
 
 import { createQueryResult } from '../../factories/analytics.factory';
@@ -62,5 +64,36 @@ test.describe('차트 빌더 미리보기 지연 렌더 (WD-1359)', () => {
 
     const req = await createCapture.waitForRequest();
     expect(req.payload).toMatchObject({ chartType: 'DONUT' });
+  });
+
+  test('미리보기가 따라온 뒤에는 PNG·SVG 내보내기가 켜지고 고른 차트 타입으로 내려받는다', async ({
+    authenticatedPage: page,
+  }) => {
+    await openNewChartWithResult(page);
+
+    const group = page.getByRole('group', { name: '차트 타입' });
+    await group.getByRole('button', { name: '막대 차트' }).click();
+    await expect(page.locator('.recharts-bar-rectangle').first()).toBeVisible();
+    // 파이로 바꾸고 미리보기가 따라올 때까지 기다린다 — previewPending 이 풀리지 않으면 아래 메뉴가 계속 꺼져 있어 실패한다
+    await group.getByRole('button', { name: '파이 차트' }).click();
+    const preview = page.getByTestId('chart-builder-preview');
+    await expect(preview.locator('.recharts-pie')).toBeVisible();
+    await expect(preview.locator('.recharts-bar-rectangle')).toHaveCount(0);
+
+    await page.getByRole('button', { name: '차트 다운로드' }).click();
+    await expect(page.getByRole('menuitem', { name: 'PNG 이미지로 저장' })).toBeEnabled();
+    const svgItem = page.getByRole('menuitem', { name: 'SVG 벡터로 저장' });
+    await expect(svgItem).toBeEnabled();
+
+    const downloadPromise = page.waitForEvent('download');
+    await svgItem.click();
+    const download = await downloadPromise;
+    expect(download.suggestedFilename()).toMatch(/\.svg$/);
+
+    // 내려받은 SVG 가 옛 타입(막대)이 아니라 고른 타입(파이)의 차트인지 본다
+    const path = await download.path();
+    const svg = readFileSync(path, 'utf-8');
+    expect(svg).toContain('recharts-pie');
+    expect(svg).not.toContain('recharts-bar-rectangle');
   });
 });

@@ -17,7 +17,10 @@ import { downloadBlob } from './download';
 /** 컨테이너에서 차트 SVG 엘리먼트를 찾는다 (recharts/nivo 모두 SVG 기반). */
 export function findChartSvg(container: HTMLElement | null): SVGSVGElement | null {
   if (!container) return null;
-  return container.querySelector('svg');
+  // 범례 아이콘도 작은 <svg> 라서(파이 차트는 범례가 본 차트보다 앞에 놓인다) 첫 <svg> 를 그대로 쓰면
+  // 14x14 범례 아이콘이 내보내진다 — 범례 안의 <svg> 는 건너뛰고 본 차트를 찾는다. 없으면 첫 <svg> 로 되돌린다.
+  const all = Array.from(container.querySelectorAll('svg'));
+  return all.find((el) => !el.closest('.recharts-legend-wrapper')) ?? all[0] ?? null;
 }
 
 /**
