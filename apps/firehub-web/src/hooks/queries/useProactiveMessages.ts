@@ -95,6 +95,14 @@ function isRunInFlight(job: ProactiveJob): boolean {
   return job.lastExecution?.status === 'RUNNING';
 }
 
+/**
+ * 목록에 실행 중인 작업이 하나라도 있는가 — 5초 폴링 여부와, 숨겨 둔 「내 작업」 탭으로 돌아올 때
+ * 폴링이 꺼져 있던 사이의 상태 변화를 따라잡으려 다시 부를지(WD-1401 리뷰 후속) 판단에 같이 쓴다.
+ */
+export function hasRunInFlight(jobs: ProactiveJob[] | undefined): boolean {
+  return jobs?.some((job) => isRunInFlight(job)) ?? false;
+}
+
 /** 작업 목록 읽기 — 목록 화면과 복제의 이름 읽기(fetchQuery)가 같은 캐시 데이터 모양을 쓰게 한곳에 둔다(WD-837). */
 const fetchJobs = () => proactiveApi.getJobs().then((r) => r.data);
 
@@ -103,8 +111,8 @@ const fetchJobs = () => proactiveApi.getJobs().then((r) => r.data);
  *
  * options.enabled 로 조회를 미룰 수 있다 — 리포트 목록처럼 "잡이 하나라도 있는가"를
  * 빈 상태에서만 알면 되는 화면이 불필요한 요청을 내지 않도록.
- * options.polling 이 false 면 실행 중 작업이 있어도 5초 폴링을 하지 않는다 — 숨겨 둔 탭 패널이 백그라운드에서
- * 요청을 보내지 않게 한다(WD-1401). 기본은 true.
+ * options.polling 이 false 면 실행 중 작업이 있어도 5초 폴링만 하지 않는다 — 숨겨 둔 탭 패널이 5초마다 다시
+ * 부르지 않게 한다(WD-1401). 재연결 때의 기본 재조회는 그대로 돈다(창 포커스 재조회는 앱 전체에서 꺼져 있다). 기본은 true.
  */
 export function useProactiveJobs(options?: { enabled?: boolean; polling?: boolean }) {
   return useQuery({
@@ -112,7 +120,7 @@ export function useProactiveJobs(options?: { enabled?: boolean; polling?: boolea
     queryFn: fetchJobs,
     enabled: options?.enabled ?? true,
     refetchInterval: (query) =>
-      (options?.polling ?? true) && query.state.data?.some((job) => isRunInFlight(job)) ? RUN_POLL_MS : false,
+      (options?.polling ?? true) && hasRunInFlight(query.state.data) ? RUN_POLL_MS : false,
   });
 }
 

@@ -1,4 +1,4 @@
-import { createAdminJobRow, createJob } from '../../factories/ai-insight.factory';
+import { createAdminJobRow, createJob, createJobExecution } from '../../factories/ai-insight.factory';
 import { mockProactiveAdminPermissions, setupJobListMocks } from '../../fixtures/ai-insight.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
@@ -138,5 +138,51 @@ test.describe('스마트 작업 탭 마운트 유지 (WD-1401)', () => {
     await page.clock.fastForward(35_000);
     await page.getByRole('tab', { name: '내 작업' }).click();
     await expect.poll(() => myListCalls).toBe(before + 1);
+  });
+
+  test('숨긴 동안 내 작업 5초 폴링을 멈추고, 실행 중 작업이 있으면 복귀 때 다시 요청한 뒤 폴링을 이어 간다 (WD-1401 리뷰 후속)', async ({
+    authenticatedPage: page,
+  }) => {
+    // 시계를 설치해 5초 폴링 간격을 흉내 낸다 — 모두 staleTime(30초) 안이라 stale 재조회와 섞이지 않는다
+    await page.clock.install({ time: 1_775_865_600_000 }); // 2026-04-11T00:00:00Z (epoch ms)
+    await setupJobListMocks(page, [
+      createJob({ id: 1, name: '잡 1', lastExecution: createJobExecution({ id: 501, jobId: 1, status: 'RUNNING' }) }),
+      createJob({ id: 2, name: '잡 2' }),
+    ]);
+    await mockWorkspaceRows(page);
+    await mockProactiveAdminPermissions(page);
+    let myListCalls = 0;
+    await page.route(
+      (url) => url.pathname === '/api/v1/proactive/jobs',
+      (route) => {
+        myListCalls += 1;
+        return route.fallback();
+      },
+    );
+
+    await page.goto('/ai-insights/jobs');
+    await expect(page.getByRole('tab', { name: '워크스페이스 전체' })).toBeVisible();
+    await expect(page.getByRole('link', { name: '잡 1', exact: true })).toBeVisible();
+
+    // 보이는 동안에는 실행 중 작업 때문에 5초마다 다시 부른다(폴링이 켜져 있다는 기준선)
+    const visibleBase = myListCalls;
+    await page.clock.fastForward(5_500);
+    await expect.poll(() => myListCalls).toBeGreaterThan(visibleBase);
+
+    // 워크스페이스 탭으로 옮기면 숨은 내 작업 패널은 5초가 지나도 다시 부르지 않는다
+    await page.getByRole('tab', { name: '워크스페이스 전체' }).click();
+    await expect(page.getByTestId('workspace-job-10')).toBeVisible();
+    await page.waitForTimeout(300);
+    const hiddenBase = myListCalls;
+    await page.clock.fastForward(6_000);
+    await page.waitForTimeout(500);
+    expect(myListCalls).toBe(hiddenBase);
+
+    // 복귀하면 신선해도 실행 중 작업이 있어 바로 한 번 다시 부르고(숨긴 사이 끝났을 수 있다), 그 뒤 폴링도 다시 돈다.
+    // install 한 시계는 실제 시간도 흐르므로, 다시 켜진 5초 폴링이 아니라 복귀 재조회임을 가르려고 1.5초 안에 와야 한다고 본다.
+    await page.getByRole('tab', { name: '내 작업' }).click();
+    await expect.poll(() => myListCalls, { timeout: 1_500 }).toBe(hiddenBase + 1);
+    await page.clock.fastForward(5_500);
+    await expect.poll(() => myListCalls).toBeGreaterThan(hiddenBase + 1);
   });
 });
