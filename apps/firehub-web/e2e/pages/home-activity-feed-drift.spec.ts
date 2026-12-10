@@ -241,14 +241,7 @@ test.describe('홈 활동 피드 — 페이지 경계 중복 (WD-1312)', () => {
   });
 });
 
-/** 홈을 열고 활동 피드를 바닥까지 스크롤해 다음 쪽을 부른다 */
-async function openHomeAndScrollFeed(page: Page) {
-  await page.goto('/');
-  await expect(page.getByText('활동 1', { exact: true })).toBeVisible();
-  await page.getByTestId('activity-feed-scroll').evaluate((el) => {
-    el.scrollTop = el.scrollHeight;
-  });
-}
+// openHomeAndScrollFeed 는 파일 위(WD-1312 블록 앞)에 한 번만 둔다 — WD-1391 머지로 같은 이름이 두 번 선언돼 spec 이 문법 오류로 깨졌다
 
 test.describe('홈 활동 피드 — 목록 버전 드리프트 (WD-1391)', () => {
   test('총 건수가 같아도 목록 버전이 다르면 다시 불러와 새 활동이 보이고 지운 활동이 사라진다 (WD-1391)', async ({
