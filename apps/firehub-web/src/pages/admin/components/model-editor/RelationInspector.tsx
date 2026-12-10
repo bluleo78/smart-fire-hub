@@ -453,16 +453,17 @@ function EditRelationForm({
         itemName={`${relation.subject} → ${relation.relation} → ${relation.object}`}
         details={<MappingUsageWarning subject="이 관계는" usage={mappingUsage} />}
         confirmDisabled={mappingUsage != null}
+        // 닫힘 시 자동 복귀의 폴백 대상(use-dialog-focus-restore — 트리거가 닫힘과 함께 사라진 경우) —
+        // 성공 핸들러의 무조건 focus() 는 부모의 조건부 복귀로 옮겼어도(WD-1376) 이 안전망은 그대로 쓴다
+        // (EntityInspector의 DeleteTypeConfirm이 이미 이 ref 를 대화상자에 넘기는 것과 동일하다).
+        restoreFocusRef={restoreFocusRef}
         onConfirm={() =>
           void mutations.deleteRelation(relation.id).then((result) => {
-            // 포커스를 먼저 옮긴 뒤 onDeleted를 호출한다(I-1, S2 최종 리뷰) — EntityInspector의
-            // 타입 삭제(#328류, restoreFocusRef)와 동일한 순서. onDeleted가 먼저 실행되면 부모가
-            // 선택을 비워 이 버튼 자신이 즉시 언마운트되고, 그 뒤에 focus()를 불러도 대상이 이미
-            // 사라져 포커스가 <body>로 떨어진다.
-            if (result) {
-              restoreFocusRef?.current?.focus();
-              onDeleted?.();
-            }
+            if (!result) return;
+            // 포커스 복귀는 부모가 한다(WD-1376) — 여기서 늘 focus() 를 불러도, 삭제 응답을 기다리는 사이
+            // 다른 요소를 골라 입력 중이면 그 초점을 빼앗는다. 부모의 clearModelSelection 이 "지운 요소가 아직
+            // 현재 선택일 때만" 초점을 옮기고 선택을 푼다(#328류 <body> 유실 회피 순서도 거기서 지킨다).
+            onDeleted?.();
           })
         }
         trigger={
