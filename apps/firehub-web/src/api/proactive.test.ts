@@ -114,3 +114,75 @@ describe('proactiveApi.getAllTemplateNames (WD-837·WD-842)', () => {
     expect([...requestedPages()].sort((a, b) => a - b)).toEqual(Array.from({ length: 20 }, (_, i) => i));
   });
 });
+
+describe('proactiveApi.getAllTemplates (WD-1321)', () => {
+  beforeEach(() => getMock.mockReset());
+
+  /** id 가 start 부터 이어지는 n 건 */
+  const items = (n: number, start: number) => Array.from({ length: n }, (_, i) => ({ id: start + i, name: `t${start + i}` }));
+
+  it('첫 페이지가 200건 미만이면 요청 1번, params 는 page 0 size 200', async () => {
+    getMock.mockResolvedValue({ data: items(63, 0) });
+    const all = await proactiveApi.getAllTemplates();
+    expect(all).toHaveLength(63);
+    expect(getMock).toHaveBeenCalledTimes(1);
+    expect(getMock.mock.calls[0][1]).toEqual({ params: { page: 0, size: 200 }, signal: undefined });
+  });
+
+  it('200건 + 5건이면 205건, 요청 2번', async () => {
+    getMock.mockImplementation((_u: string, cfg?: { params: { page: number } }) =>
+      Promise.resolve({ data: cfg?.params.page === 0 ? items(200, 0) : items(5, 200) }));
+    const all = await proactiveApi.getAllTemplates();
+    expect(all).toHaveLength(205);
+    expect(requestedPages()).toEqual([0, 1]);
+  });
+
+  it('200건 + 빈 배열이면 200건, 요청 2번', async () => {
+    getMock.mockImplementation((_u: string, cfg?: { params: { page: number } }) =>
+      Promise.resolve({ data: cfg?.params.page === 0 ? items(200, 0) : [] }));
+    const all = await proactiveApi.getAllTemplates();
+    expect(all).toHaveLength(200);
+    expect(getMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('page 1 이 실패하면 reject 한다(부분 결과 없음)', async () => {
+    getMock.mockImplementation((_u: string, cfg?: { params: { page: number } }) =>
+      // 정리 단계에서 인자 없이 불려도 reject 가 새지 않게 한다
+      !cfg ? undefined : cfg.params.page === 0 ? Promise.resolve({ data: items(200, 0) }) : Promise.reject(new Error('boom')));
+    await expect(proactiveApi.getAllTemplates()).rejects.toThrow('boom');
+  });
+
+  it('페이지 경계에서 같은 id 가 겹치면 한 번만 담는다', async () => {
+    getMock.mockImplementation((_u: string, cfg?: { params: { page: number } }) =>
+      Promise.resolve({ data: cfg?.params.page === 0 ? items(200, 0) : items(3, 199) }));
+    const all = await proactiveApi.getAllTemplates();
+    expect(all.filter((t) => t.id === 199)).toHaveLength(1);
+    expect(all).toHaveLength(202);
+  });
+
+  it('page 2 부터는 4페이지씩 병렬로 읽고 짧은 페이지에서 멈춘다(그 뒤 페이지는 버림)', async () => {
+    // page 0~3 가득, page 4 는 7건, page 5 는 같은 묶음이라 요청되지만 결과에 넣지 않는다
+    getMock.mockImplementation((_u: string, cfg?: { params: { page: number } }) => {
+      const page = cfg?.params.page ?? 0;
+      return Promise.resolve({ data: page < 4 ? items(200, page * 200) : page === 4 ? items(7, 800) : items(200, 5000) });
+    });
+    const all = await proactiveApi.getAllTemplates();
+    expect(all).toHaveLength(807);
+    expect([...requestedPages()].sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4, 5]);
+  });
+
+  it('signal 을 모든 페이지 요청에 넘긴다', async () => {
+    const controller = new AbortController();
+    getMock.mockImplementation((_u: string, cfg?: { params: { page: number } }) =>
+      Promise.resolve({ data: cfg?.params.page === 0 ? items(200, 0) : items(1, 200) }));
+    await proactiveApi.getAllTemplates(controller.signal);
+    expect(getMock.mock.calls.every((c) => (c[1] as { signal?: AbortSignal }).signal === controller.signal)).toBe(true);
+  });
+
+  it('100페이지가 모두 가득 차면 잘린 목록 대신 reject 한다', async () => {
+    getMock.mockImplementation((_u: string, cfg?: { params: { page: number } }) =>
+      Promise.resolve({ data: items(200, (cfg?.params.page ?? 0) * 200) }));
+    await expect(proactiveApi.getAllTemplates()).rejects.toThrow('20000건');
+    expect(getMock).toHaveBeenCalledTimes(100);
+  });
+});

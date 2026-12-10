@@ -319,6 +319,43 @@ export interface ReportListItem {
   securityLevel?: SecurityLevelSummary | null;
 }
 
+/** 양식 목록 한 페이지 크기 — 서버가 받는 최대값(200) */
+const TEMPLATE_PAGE_SIZE = 200;
+
+/**
+ * 양식 목록(GET /proactive/templates)을 짧은 페이지가 올 때까지 읽는다 — 서버는 전체 건수를 주지 않아 200건보다 짧은 페이지를 끝으로 본다.
+ * page 0·1 은 하나씩(201건이면 요청 2건 — WD-842), 그 뒤는 4페이지씩 병렬로 읽는다(WD-837). 같은 묶음에서 짧은 페이지 뒤의 결과는 버린다.
+ * strict: 한 페이지라도 실패하면 reject, 상한(maxPages)에 닿고도 마지막 페이지가 가득 차면 잘린 목록을 전체처럼 보이지 않게 reject(WD-1321).
+ * strict 가 아니면 page 0 실패만 reject 하고, 실패가 있던 묶음까지 읽은 것을 돌려준다(이름 힌트용).
+ */
+async function readTemplatePages(options: { maxPages: number; strict: boolean; signal?: AbortSignal }): Promise<ReportTemplateSummary[]> {
+  const { maxPages, strict, signal } = options;
+  const fetchPage = async (page: number) => {
+    const { data } = await client.get<ReportTemplateSummary[]>('/proactive/templates', { params: { page, size: TEMPLATE_PAGE_SIZE }, signal });
+    return data;
+  };
+  const all: ReportTemplateSummary[] = [];
+  for (let start = 0; start < maxPages; ) {
+    const width = start < 2 ? 1 : Math.min(4, maxPages - start);
+    const pages = Array.from({ length: width }, (_, i) => start + i);
+    start += width;
+    let failed = false;
+    const results = await Promise.allSettled(pages.map(fetchPage));
+    for (const [i, result] of results.entries()) {
+      if (result.status === 'rejected') {
+        if (strict || pages[i] === 0) throw result.reason;
+        failed = true;
+        continue;
+      }
+      all.push(...result.value);
+      if (result.value.length < TEMPLATE_PAGE_SIZE) return all;
+    }
+    if (failed) return all;
+  }
+  if (strict) throw new Error(`리포트 양식이 ${maxPages * TEMPLATE_PAGE_SIZE}건을 넘어 목록을 모두 불러오지 못했습니다`);
+  return all;
+}
+
 export const proactiveApi = {
   // Jobs (6 methods)
   getJobs: () => client.get<ProactiveJob[]>('/proactive/jobs'),
@@ -372,46 +409,28 @@ export const proactiveApi = {
 
   // Templates (4 methods)
   // #632: 목록 조회 응답이 요약(ReportTemplateSummary[], sections/style 제외)으로 축소됐다.
-  // page/size 미지정 시 서버 기본값(size=50)이 적용되어 현재 UI(전체 목록 렌더링)와 호환된다.
+  // page/size 미지정 시 서버 기본값(size=50)이 적용되어 첫 50건만 돌아온다 — 전체 목록이 필요하면 getAllTemplates 를 쓴다(WD-1321).
   // 응답 자체는 기존과 동일하게 바로 배열이다(엔벨로프 아님).
   getTemplates: (params?: { page?: number; size?: number }) =>
     client.get<ReportTemplateSummary[]>('/proactive/templates', { params }),
   /**
+   * 양식 전체 목록(WD-1321) — 서버 기본 size=50 에서 잘리지 않도록 모든 페이지를 읽는다(최대 100페이지 = 2만 건).
+   * 화면에 그대로 보이는 목록이라 부분 실패를 허용하지 않는다 — 한 페이지라도 실패하거나 상한에 닿으면 reject.
+   * 응답이 겹쳐 와도 같은 양식이 두 번 그려지지 않게 id 로 한 번만 남긴다(방어 — 읽는 도중 앞쪽이 지워지면 한 건이 밀려 빠질 수 있고, 다음 재조회 때 바로잡힌다).
+   * signal 은 react-query 가 쿼리를 취소할 때(화면 이탈·무효화) 남은 요청을 끊는다.
+   */
+  getAllTemplates: async (signal?: AbortSignal): Promise<ReportTemplateSummary[]> => {
+    const all = await readTemplatePages({ maxPages: 100, strict: true, signal });
+    const seen = new Set<number>();
+    return all.filter((t) => !seen.has(t.id) && seen.add(t.id));
+  },
+  /**
    * 양식 이름 전체(WD-834) — 이름 번호 재시도가 이미 쓰인 번호를 건너뛰는 데 쓴다.
    * 범위는 서버 중복 판정과 같다(본인 + 기본 양식, user_id NULL) — 그래서 목록에 있는 이름은 모두 서버도 겹침으로 본다.
-   * 한 번에 최대 200건이라 짧은 페이지가 올 때까지, 최대 20페이지(page 0~19) 읽는다. page 0·1 은 하나씩(201건이면 요청 2건 — WD-842),
-   * 그 뒤는 4페이지씩 병렬로 읽는다(WD-837). 부분 실패에도 읽은 이름은 돌려준다 — page 0 실패만 reject(호출부 makeFreeNumberPicker 가 [] 로 바꾼다).
+   * 최대 20페이지(page 0~19). 이름은 순서 없는 힌트라 부분 실패에도 읽은 이름은 돌려준다 — page 0 실패만 reject(호출부 makeFreeNumberPicker 가 [] 로 바꾼다).
    */
-  getAllTemplateNames: async (): Promise<string[]> => {
-    const pageSize = 200;
-    const maxPages = 20;
-    const parallel = 4;
-    const fetchPage = async (page: number) => {
-      const { data } = await client.get<ReportTemplateSummary[]>('/proactive/templates', { params: { page, size: pageSize } });
-      return data;
-    };
-    const first = await fetchPage(0);
-    const names = first.map((t) => t.name);
-    if (first.length < pageSize) return names;
-    // page 1 은 너비 1 묶음, 그 뒤는 너비 4 묶음 — 같은 규칙으로 본다
-    for (let start = 1; start < maxPages; ) {
-      const width = start === 1 ? 1 : Math.min(parallel, maxPages - start);
-      const pages = Array.from({ length: width }, (_, i) => start + i);
-      start += width;
-      // 이름은 순서 없는 힌트라 실패한 페이지만 빼고 담는다. 짧은 페이지(그 이름까지)에서 끝내고, 실패가 있던 묶음 뒤로는 더 읽지 않는다.
-      let failed = false;
-      for (const result of await Promise.allSettled(pages.map(fetchPage))) {
-        if (result.status === 'rejected') {
-          failed = true;
-          continue;
-        }
-        names.push(...result.value.map((t) => t.name));
-        if (result.value.length < pageSize) return names;
-      }
-      if (failed) return names;
-    }
-    return names;
-  },
+  getAllTemplateNames: async (): Promise<string[]> =>
+    (await readTemplatePages({ maxPages: 20, strict: false })).map((t) => t.name),
   getTemplate: (id: number) =>
     client.get<ReportTemplate>(`/proactive/templates/${id}`),
   createTemplate: (data: CreateReportTemplateRequest) =>
