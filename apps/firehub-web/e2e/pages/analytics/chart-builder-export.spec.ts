@@ -1,3 +1,5 @@
+import { readFileSync, statSync } from 'node:fs';
+
 import { createChart, createQueryResult } from '../../factories/analytics.factory';
 import { setupChartBuilderMocks, setupNewChartBuilderMocks } from '../../fixtures/analytics.fixture';
 import { mockApi } from '../../fixtures/api-mock';
@@ -200,5 +202,67 @@ test.describe('차트 빌더 — 차트 이미지 다운로드', () => {
     await page.getByRole('menuitem', { name: 'SVG 벡터로 저장' }).click();
     await downloadPromise;
     await expect(page.getByText('SVG 파일을 다운로드했습니다.', { exact: true })).toBeVisible();
+  });
+
+  // WD-1381: 게이지는 호만 recharts 면이고 바늘·값·범위 글자는 겹친 오버레이 svg 라, 예전엔 파일에 호만 담겼다
+  test('게이지 차트 SVG 는 호와 함께 바늘·값·범위 글자를 담는다 (WD-1381)', async ({ authenticatedPage: page }) => {
+    await setupNewChartBuilderMocks(page);
+    await mockApi(page, 'POST', '/api/v1/analytics/queries/1/execute', queryResult);
+    await page.goto('/analytics/charts/new');
+    await runQuery(page);
+    await page.getByRole('group', { name: '차트 타입' }).getByRole('button', { name: '게이지' }).click();
+    // 값 컬럼을 amount 로 둔다 — 호(recharts 면)와 바늘(오버레이 line)이 화면에 보여야 한다
+    const yGroup = page.getByRole('group', { name: 'Y축 (다중 선택)' });
+    const amountBox = yGroup.getByRole('checkbox', { name: 'amount' });
+    if ((await amountBox.getAttribute('aria-checked')) !== 'true') await amountBox.click();
+    const preview = page.getByTestId('chart-builder-preview');
+    await expect(preview.locator('.recharts-surface').first()).toBeVisible();
+    await expect(preview.locator('svg line')).toBeVisible();
+    // 호는 recharts 가 조각을 그린 뒤에야 path 가 생긴다 — 그 전에 내려받으면 호 없는 파일이 된다
+    await expect(preview.locator('.recharts-pie-sector path').first()).toBeAttached();
+
+    // 화면의 값·범위 글자 — 파일에도 같은 문자열이 있어야 한다
+    const overlayTexts = await preview.locator('svg:has(line) text').allTextContents();
+    const valueText = overlayTexts[0];
+    const rangeText = overlayTexts.find((t) => t.includes('~'));
+    expect(valueText).toBeTruthy();
+    expect(rangeText).toBeTruthy();
+
+    const svgDownload = page.waitForEvent('download');
+    await page.getByRole('button', { name: '차트 다운로드' }).click();
+    await page.getByRole('menuitem', { name: 'SVG 벡터로 저장' }).click();
+    const download = await svgDownload;
+    expect(download.suggestedFilename()).toMatch(/\.svg$/);
+    const text = readFileSync((await download.path())!, 'utf-8');
+    expect(text).toContain('<path'); // 호
+    expect(text).toContain('<line'); // 바늘
+    expect(text).toContain('<circle'); // 가운데 점
+    expect(text).toContain(`>${valueText}</text>`); // 값 글자
+    expect(text).toContain(rangeText!); // 범위 글자
+    // 본 면 + 오버레이가 바깥 svg 하나 안에 중첩된다
+    expect((text.match(/<svg/g) ?? []).length).toBe(3);
+
+    // PNG 도 내려가고 비어 있지 않다
+    const pngDownload = page.waitForEvent('download');
+    await page.getByRole('button', { name: '차트 다운로드' }).click();
+    await page.getByRole('menuitem', { name: 'PNG 이미지로 저장' }).click();
+    const png = await pngDownload;
+    expect(png.suggestedFilename()).toMatch(/\.png$/);
+    expect(statSync((await png.path())!).size).toBeGreaterThan(0);
+  });
+
+  test('막대 차트 SVG 에는 중첩 svg 가 없다 (WD-1381)', async ({ authenticatedPage: page }) => {
+    await setupNewChartBuilderMocks(page);
+    await mockApi(page, 'POST', '/api/v1/analytics/queries/1/execute', queryResult);
+    await page.goto('/analytics/charts/new');
+    await runQuery(page);
+    await expect(page.locator('.recharts-surface').first()).toBeVisible();
+
+    const downloadPromise = page.waitForEvent('download');
+    await page.getByRole('button', { name: '차트 다운로드' }).click();
+    await page.getByRole('menuitem', { name: 'SVG 벡터로 저장' }).click();
+    const download = await downloadPromise;
+    const text = readFileSync((await download.path())!, 'utf-8');
+    expect((text.match(/<svg/g) ?? []).length).toBe(1);
   });
 });
