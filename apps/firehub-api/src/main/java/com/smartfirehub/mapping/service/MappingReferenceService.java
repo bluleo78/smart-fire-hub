@@ -426,6 +426,10 @@ public class MappingReferenceService {
     // 쥐었으므로 매핑의 온톨로지는 더 바뀌지 않는다(저장은 이 행의 SHARE 가 필요하다) — 다시 읽어 다르면 그 온톨로지도 공유 잠금한다.
     // 순서가 데이터셋 → 온톨로지로 뒤집히지만 교착은 없다: 아직 매핑 행을 쥐지 않았고, 온톨로지를 배타로 쥘 수 있는 요소 편집은 데이터셋 행을
     // 기다리지 않는다.
+    // Tibero 주의(WD-1419 리뷰 후속): 위 「교착 없음」은 PG 기준이다. Tibero 에는 공유 잠금이 없어 lockForShare 가 FOR
+    // UPDATE(배타)라,
+    // 같은 데이터셋을 동시에 재연결(DatasetOntologyService.bind)하는 쪽이 새 온톨로지 행을 쥔 채 데이터셋 행을 기다리고 이쪽이 데이터셋 행을
+    // 쥔 채 그 온톨로지 행을 기다리는 3중 경합에서는 교착이 날 수 있다. 확률이 매우 낮아 허용하고(DB 교착 감지가 한쪽을 중단시킨다), 코드로 막지는 않는다.
     Long current = mappedOntologyId(datasetId);
     if (current != null && !current.equals(ontologyId)) {
       ontologyRepository.lockForShare(current);

@@ -3,6 +3,7 @@ package com.smartfirehub.ontology;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -29,6 +30,8 @@ import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
 import org.junit.jupiter.api.*;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.reactive.function.client.WebClientException;
@@ -419,6 +422,52 @@ class OntologyServiceTest {
     service.changeStatus(7L, "active");
 
     verify(repository).updateStatus(7L, "active");
+  }
+
+  /** 복귀 테스트용 — 활성화 게이트를 통과하는 최소 스키마(엔티티 타입 1개). */
+  private OntologyResponse minimalComplete() {
+    return new OntologyResponse(
+        "d",
+        1,
+        List.of(new OntologyResponse.EntityType("사람", "a", "n", "exact", List.of())),
+        List.of());
+  }
+
+  // WD-1419 리뷰 후속: 복귀 중 도메인 부분 유니크 인덱스 위반(DuplicateKeyException)만 기존 선점 문구로 번역한다.
+  @Test
+  void changeStatus_restoreDuplicateKey_isTranslatedToDomainConflict() {
+    when(repository.lockAndFindStatus(7L)).thenReturn("archived");
+    when(repository.findById(7L)).thenReturn(minimalComplete());
+    when(repository.existsLiveDomain("d")).thenReturn(false);
+    doThrow(new DuplicateKeyException("dup")).when(repository).updateStatus(7L, "active");
+
+    assertThatThrownBy(() -> service.changeStatus(7L, "active"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageStartingWith("같은 도메인의 온톨로지가 이미 있어 복귀시킬 수 없습니다")
+        .hasMessageContaining("d");
+  }
+
+  // 유니크가 아닌 다른 무결성 위반(FK·체크·NOT NULL)은 도메인 충돌이 아니므로 번역하지 않고 그대로 던진다 — 원인이 가려지지 않게.
+  @Test
+  void changeStatus_restoreOtherIntegrityViolation_isRethrownUntranslated() {
+    when(repository.lockAndFindStatus(7L)).thenReturn("archived");
+    when(repository.findById(7L)).thenReturn(minimalComplete());
+    when(repository.existsLiveDomain("d")).thenReturn(false);
+    DataIntegrityViolationException fk = new DataIntegrityViolationException("fk violation");
+    doThrow(fk).when(repository).updateStatus(7L, "active");
+
+    assertThatThrownBy(() -> service.changeStatus(7L, "active")).isSameAs(fk);
+  }
+
+  // 복귀가 아닌 전이(draft→active)의 유니크 위반은 「복귀시킬 수 없다」 문구로 번역하지 않는다.
+  @Test
+  void changeStatus_nonRestoreDuplicateKey_isRethrownUntranslated() {
+    when(repository.lockAndFindStatus(8L)).thenReturn("draft");
+    when(repository.findById(8L)).thenReturn(minimalComplete());
+    DuplicateKeyException dup = new DuplicateKeyException("dup");
+    doThrow(dup).when(repository).updateStatus(8L, "active");
+
+    assertThatThrownBy(() -> service.changeStatus(8L, "active")).isSameAs(dup);
   }
 
   // 초안은 편집으로 이름을 줄일 수 있으므로 활성화 게이트는 상한을 그대로 본다.

@@ -25,7 +25,7 @@ import java.util.Objects;
 import java.util.Set;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -278,10 +278,13 @@ public class OntologyService {
 
     try {
       ontologyRepository.updateStatus(ontologyId, target);
-    } catch (DataIntegrityViolationException e) {
+    } catch (DuplicateKeyException e) {
       // WD-1419: 같은 도메인의 은퇴 온톨로지 둘이 동시에 복귀하면 둘 다 위 선점 검사(existsLiveDomain)를 통과한 뒤
       // 부분 유니크 인덱스가 최종 판정한다 — 진 쪽이 영문 DB 문구(500)로 새지 않도록 같은 선점 문구의 409 로 번역한다.
-      // 복귀(archived→active)만 번역하고 그 밖의 무결성 위반은 가리지 않고 그대로 던진다.
+      // 번역은 도메인 부분 유니크 인덱스 위반(DuplicateKeyException)이면서 복귀(archived→active)일 때만 한다 — FK·체크·NOT NULL
+      // 같은 다른 무결성
+      // 위반(DataIntegrityViolationException)은 도메인 충돌이 아니므로 잡지 않고 그대로 던져 원인이 가려지지 않게 한다(WD-1419 리뷰
+      // 후속).
       // 도메인은 active 블록에서 미리 읽어 둔 값을 쓴다 — PG 는 유니크 위반 뒤 같은 트랜잭션이 중단돼 여기서 다시 읽을 수 없다.
       if ("archived".equals(current) && "active".equals(target)) {
         throw new IllegalStateException("같은 도메인의 온톨로지가 이미 있어 복귀시킬 수 없습니다(초안 포함): " + restoreDomain);
