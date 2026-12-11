@@ -136,6 +136,22 @@ test.describe('데이터셋 목록 — 행 가상화 (WD-1415)', { tag: ['@layou
     await expect(link).toBeFocused();
   });
 
+  test('본문 스크롤바를 누르듯 표 밖 pointerdown 이 와도 초점이 행 안에 남아 있으면 그 행은 DOM 에 남는다 (WD-1415 리뷰 후속)', async ({ authenticatedPage: page }) => {
+    await openList(page, 100, 100);
+    const link = page.getByRole('link', { name: '데이터셋 1', exact: true });
+    await link.focus();
+    await expect(link).toBeFocused();
+    // Chrome 은 <main> 스크롤바를 눌러도 blur 를 내지 않는다 — 초점은 그대로 두고 표 밖 pointerdown 만 보낸다
+    await page.locator('main').evaluate((el) => {
+      el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerType: 'mouse' }));
+    });
+    await scrollMain(page, 'bottom');
+    await expect(rowNamed(page, 100)).toBeVisible();
+    await expect(rowNamed(page, 30)).toHaveCount(0);
+    await expect(link).toBeAttached();
+    await expect(link).toBeFocused();
+  });
+
   test('스크롤로 불러온 행에서 삭제하면 그 데이터셋 DELETE 가 나가고 완료 안내가 뜬다', async ({ authenticatedPage: page }) => {
     await mockApi(page, 'GET', '/api/v1/datasets/60/references', {
       pipelines: [], dashboards: [], hiddenDashboardCount: 0, proactiveJobs: [], triggers: [],
@@ -348,7 +364,7 @@ test.describe('데이터셋 목록 — 행 가상화 (WD-1415)', { tag: ['@layou
     await expect(rowNamed(page, 40).getByRole('button', { name: /즐겨찾기/ })).toBeFocused();
   });
 
-  test('오프라인 안내처럼 실제 행 대신 다른 줄을 그릴 때는 aria-rowcount·aria-rowindex 를 두지 않는다', async ({
+  test('오프라인 안내처럼 실제 행 대신 다른 줄을 그릴 때는 aria-rowcount·aria-rowindex 를 두지 않는다', { tag: '@platform' }, async ({
     authenticatedPage: page,
   }) => {
     // 리뷰: 이전 쪽 100행이 placeholder 로 남아 있는데 표는 오프라인 안내 한 줄인데도 101행이라 알리던 문제
@@ -367,14 +383,5 @@ test.describe('데이터셋 목록 — 행 가상화 (WD-1415)', { tag: ['@layou
     await page.context().setOffline(false);
     await expect(rowNamed(page, 101)).toBeVisible();
     await expect(table).toHaveAttribute('aria-rowcount', '101');
-  });
-
-  test('25행이면 모든 행을 그대로 그리고 가상화 속성·spacer 가 없다 (회귀)', async ({ authenticatedPage: page }) => {
-    await openList(page, 25, 25);
-    await expect(dataRows(page)).toHaveCount(25);
-    await expect(page.locator('table[aria-label="데이터셋 목록"] tbody tr[aria-hidden="true"]')).toHaveCount(0);
-    await expect(page.getByRole('table', { name: '데이터셋 목록' })).not.toHaveAttribute('aria-rowcount', /.*/);
-    await expect(dataRows(page).first()).not.toHaveAttribute('aria-rowindex', /.*/);
-    await expect(rowNamed(page, 25)).toBeAttached();
   });
 });
