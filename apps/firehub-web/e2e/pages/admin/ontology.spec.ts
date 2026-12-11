@@ -109,6 +109,65 @@ test.describe('지식그래프 시각화 페이지', () => {
   const expectNodeCount = (page: import('@playwright/test').Page, count: number) =>
     expect(page.getByTestId('instance-graph')).toHaveAttribute('data-node-count', String(count));
 
+  // 실제 포인터 탭 대용(WD-1398) — cytoscape 는 포인터 입력 경로에서만 단일 선택(selectionType 기본 'single')을
+  // 정리하고 tap 핸들러(InstanceGraph)는 선택을 건드리지 않는다. emit 만으로는 서랍만 바뀌고, select 만으로는
+  // 기존 선택이 남아 누적되므로 셋을 함께 해야 실제 탭과 같다.
+  // (WD-1398 지적 6) 노드 찾기는 `cy.$(`#${k}`)` 대신 `getElementById` — 셀렉터 파싱이 없어 콜론(:) 등
+  // 특수문자가 든 키도 이스케이프 없이 안전하다(InstanceGraph 의 동기화와 같은 방식).
+  const clickNode = async (page: Page, key: string) => {
+    await page.evaluate((k) => {
+      const cy = (window as unknown as {
+        __ontologyCy: {
+          $: (s: string) => { select(): void; unselect(): void };
+          getElementById: (id: string) => { select(): void; unselect(): void; emit(e: string): void };
+        };
+      }).__ontologyCy;
+      cy.$(':selected').unselect(); // ① 기존 선택 해제 — 실제 단일 선택 탭이 하는 일
+      const node = cy.getElementById(k);
+      node.select(); // ② 캔버스 선택
+      node.emit('tap'); // ③ tap → 캔버스 핸들러 → 서랍 열기
+    }, key);
+  };
+
+  // (WD-1282 평탄 모드) 타입 필터로 숨긴 노드는 캔버스에서 없어지지 않고 filtered-out(display:none)만 받는다 —
+  // "아직 안 그려졌다"는 이 클래스로 본다(node.empty() 는 더이상 이 시점에 참이 아니다).
+  const isNodeHidden = (page: Page, key: string) =>
+    page.evaluate((id) => {
+      const cy = (window as unknown as {
+        __ontologyCy?: { getElementById: (k: string) => { empty(): boolean; hasClass: (c: string) => boolean } };
+      }).__ontologyCy;
+      if (!cy) return true;
+      const node = cy.getElementById(id);
+      return node.empty() || node.hasClass('filtered-out');
+    }, key);
+
+  // 캔버스 뷰포트 중앙과 대상 노드의 렌더 좌표 사이 거리(px) — 대상이 아직 안 그려져 있으면 Infinity.
+  // 중앙 이동 애니메이션(300ms)이 끝날 때까지 expect.poll 로 기다려 단언한다(WD-1398 지적 5).
+  const centerDistance = (page: Page, key: string) =>
+    page.evaluate((id) => {
+      const cy = (window as unknown as {
+        __ontologyCy?: {
+          getElementById: (k: string) => { empty(): boolean; renderedPosition(): { x: number; y: number } };
+          width(): number;
+          height(): number;
+        };
+      }).__ontologyCy;
+      if (!cy) return Number.POSITIVE_INFINITY;
+      const node = cy.getElementById(id);
+      if (node.empty()) return Number.POSITIVE_INFINITY;
+      const p = node.renderedPosition();
+      return Math.hypot(p.x - cy.width() / 2, p.y - cy.height() / 2);
+    }, key);
+
+  // 캔버스에서 선택된 노드들의 id 배열 — 개수와 대상을 함께 단언해 남은 선택이 없음을 검증한다.
+  const selectedNodeIds = (page: Page) =>
+    page.evaluate(() => {
+      const cy = (window as unknown as {
+        __ontologyCy: { $: (s: string) => { length: number; map: (f: (e: { id(): string }) => string) => string[] } };
+      }).__ontologyCy;
+      return cy.$('node:selected').map((e) => e.id());
+    });
+
   test(
     '범례 6타입 + 스키마 탭 6노드가 렌더링된다',
     { tag: '@smoke' },
@@ -362,6 +421,184 @@ test.describe('지식그래프 시각화 페이지', () => {
     expect(await countSelectedNodes()).toBe(0);
   });
 
+  test('같은 노드로 되돌아오면 캔버스 선택도 다시 그 노드가 된다 (WD-1398 1)', async ({ authenticatedPage: page }) => {
+    const graph = createOntologyGraph();
+    const building = graph.nodes.find((n) => n.type === 'Building')!;
+    const equipment = graph.nodes.find((n) => n.name === '스프링클러설비')!;
+    await setupOntologyMocks(page);
+    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('tab', { name: '그래프 탐색' }));
+    await page.getByRole('tab', { name: '그래프 탐색' }).click();
+    await expectNodeCount(page, graph.nodes.length);
+
+    // 캔버스의 선택 전체를 id 배열로 읽는다 — 개수(===1)와 대상을 함께 단언해 남은 선택이 없음을 검증한다.
+    const selectedIds = async () =>
+      page.evaluate(() => {
+        const cy = (window as unknown as {
+          __ontologyCy: { $: (s: string) => { length: number; map: (f: (e: { id(): string }) => string) => string[] } };
+        }).__ontologyCy;
+        return cy.$('node:selected').map((e) => e.id());
+      });
+
+    const drawer = page.getByTestId('node-detail-drawer');
+    // (1) 캔버스에서 강남타워 클릭 — 서랍과 캔버스 선택이 함께 building 을 가리킨다.
+    await clickNode(page, building.key);
+    await expect(drawer).toContainText(building.name);
+    expect(await selectedIds()).toEqual([building.key]);
+
+    // (2) 서랍 관계로 Equipment 로 이동 — 서랍이 바뀌면 캔버스 선택도 Equipment 로 따라간다.
+    await drawer.getByRole('button', { name: '스프링클러설비' }).click();
+    await expect(drawer.getByRole('heading')).toContainText('Equipment');
+    expect(await selectedIds()).toEqual([equipment.key]);
+
+    // (3) 캔버스에서 강남타워를 다시 클릭 — 서랍과 캔버스 선택이 함께 building 으로 돌아온다.
+    await clickNode(page, building.key);
+    await expect(drawer).toContainText(building.name);
+    expect(await selectedIds()).toEqual([building.key]);
+
+    // (4) 서랍의 관계로 다시 Equipment 로 되돌아오기 — 같은 대상으로 되돌아와도 서랍과 캔버스 선택이 다시 맞는다.
+    await drawer.getByRole('button', { name: '스프링클러설비' }).click();
+    await expect(drawer.getByRole('heading')).toContainText('Equipment');
+    expect(await selectedIds()).toEqual([equipment.key]);
+  });
+
+  test('숨겼던 타입이 다시 보이면 서랍이 가리키던 노드가 캔버스에 선택된다 (WD-1398 2)', async ({ authenticatedPage: page }) => {
+    const graph = createOntologyGraph();
+    const building = graph.nodes.find((n) => n.type === 'Building')!;
+    const equipment = graph.nodes.find((n) => n.name === '스프링클러설비')!;
+    await setupOntologyMocks(page);
+    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('tab', { name: '그래프 탐색' }));
+    await page.getByRole('tab', { name: '그래프 탐색' }).click();
+    await expectNodeCount(page, graph.nodes.length);
+
+    const drawer = page.getByTestId('node-detail-drawer');
+    await clickNode(page, building.key);
+    await expect(drawer).toContainText(building.name);
+
+    // Equipment 타입을 숨긴다 — 기존 타입 필터 테스트와 같은 셀렉터.
+    await page.getByTestId('type-filter-list').getByRole('button', { name: /^Equipment/ }).click();
+    await expectNodeCount(page, graph.nodes.length - 1);
+
+    // 숨은 상태에서 서랍 관계로 Equipment 노드로 이동 — 캔버스에는 아직 없다.
+    await drawer.getByRole('button', { name: '스프링클러설비' }).click();
+    await expect(drawer.getByRole('heading')).toContainText('Equipment');
+
+    // (리뷰 소소) 기준선 — 중앙 이동 전에 뷰포트를 옮겨 둬, 중앙 이동이 일어나지 않았을 때도
+    // 노드가 우연히 중앙 근처라 통과해 버리는 일을 막는다(중앙 이동이 이 옮긴 값을 되돌린다).
+    await page.evaluate(() => {
+      const cy = (window as unknown as {
+        __ontologyCy: { pan(): { x: number; y: number }; pan(p: { x: number; y: number }): void };
+      }).__ontologyCy;
+      const before = cy.pan();
+      cy.pan({ x: before.x + 300, y: before.y + 200 });
+    });
+
+    // 다시 켜면 선택·중앙 이동이 된다.
+    await page.getByTestId('type-filter-list').getByRole('button', { name: /^Equipment/ }).click();
+    await expect(page.getByTestId('instance-graph')).toHaveAttribute(
+      'data-node-count', String(graph.nodes.length),
+    );
+    expect(await selectedNodeIds(page)).toEqual([equipment.key]);
+
+    // (WD-1398 지적 5) 완료 기준 2의 「중앙 이동」까지 단언한다 — 선택만 단언하면 배치(layout) 전에
+    // 중앙으로 옮겼다가 레이아웃이 덮어써도 통과했을 것이다. 중앙 이동 애니메이션(300ms)이 끝날 때까지
+    // 대상 노드의 렌더 좌표가 뷰포트 중앙 근처인지를 폴링한다.
+    await expect.poll(() => centerDistance(page, equipment.key), { timeout: 5000 }).toBeLessThan(50);
+  });
+
+  // (리뷰 중요 3) 배치(layout)가 다시 도는 경로의 중앙 이동 — 앞의 WD-1398 2 는 좌표 캐시가 남아
+  // 늘 배치 없는 경로만 지나, 「배치 전에 옮겼다가 fit 이 덮으면 중앙이 사라지는가」(지적 1)는 잡지 못한다.
+  // 온톨로지 콤보박스를 왕복해 InstanceGraph 가 재마운트되면 좌표 캐시가 비어(첫 배치에는 숨은 노드가 없다)
+  // 다시 보이는 순간 needsLayout=true 로 배치를 다시 돌리게 해, 그 뒤의 중앙 이동을 검증한다.
+  test('숨었던 노드를 다시 보일 때 배치를 다시 돌려도 중앙으로 옮겨진다 (WD-1398 배치 경로)', async ({
+    authenticatedPage: page,
+  }) => {
+    const graph = createOntologyGraph();
+    const building = graph.nodes.find((n) => n.type === 'Building')!;
+    const equipment = graph.nodes.find((n) => n.name === '스프링클러설비')!;
+    await setupOntologyMocks(page);
+    // id=2 스키마를 id=1 과 같은 타입 목록으로 덮어쓴다 — 왕복 중 #412 타입 자동 동기화가 타입
+    // 목록을 "전혀 새로 등장한 타입"으로 오판해 숨긴 Equipment 를 다시 켜는 것을 막는다.
+    await mockApi(page, 'GET', '/api/v1/ontology/2', createOntologySchema());
+    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('tab', { name: '그래프 탐색' }));
+    await page.getByRole('tab', { name: '그래프 탐색' }).click();
+    await expectNodeCount(page, graph.nodes.length);
+
+    const selector = page.getByRole('combobox', { name: '온톨로지 선택' });
+    // (예열) 온톨로지를 한 번 왕복해 id=2 그래프·스키마 쿼리 캐시를 미리 채운다 — 지금 activeTypes 가
+    // 빈 Set(전체 표시)이라 #412 자동 동기화의 add 가 막혀 있는 틈에 캐시를 채워, 뒤의 본 왕복에서는
+    // 스키마 로딩 공백(undefined → [])이 없어 숨긴 Equipment 가 다시 켜지지 않게 한다.
+    await selector.click();
+    await page.getByRole('option', { name: '건축물 대장' }).click();
+    await expect(selector).toContainText('건축물 대장');
+    await expectNodeCount(page, graph.nodes.length);
+    await selector.click();
+    await page.getByRole('option', { name: '화재조사 보고서' }).click();
+    await expect(selector).toContainText('화재조사 보고서');
+    await expectNodeCount(page, graph.nodes.length);
+
+    const drawer = page.getByTestId('node-detail-drawer');
+    await clickNode(page, building.key);
+    await expect(drawer).toContainText(building.name);
+
+    // Equipment 를 숨긴다 — 이후 캔버스에 없는 동안 좌표 캐시에서 빠지게 한다.
+    await page.getByTestId('type-filter-list').getByRole('button', { name: /^Equipment/ }).click();
+    await expectNodeCount(page, graph.nodes.length - 1);
+
+    // 온톨로지를 id=2 로 갔다가 되돌린다(예열된 캐시라 로딩 공백 없음 — 숨긴 Equipment 유지).
+    // 그래프 쿼리 키가 바뀌면 InstanceGraph 는 좌표 캐시를 비우고 다시 배치한다(isNewGraph) —
+    // 이때 숨은 Equipment 는 안 그려져 좌표도 비어, 뒤에 다시 보이면 배치를 또 돌려야 한다.
+    // 서랍은 탭을 바꾸지 않아 그대로 남아 요소가 흔들리지 않는다.
+    await selector.click();
+    await page.getByRole('option', { name: '건축물 대장' }).click();
+    await expect(selector).toContainText('건축물 대장');
+    await expectNodeCount(page, graph.nodes.length - 1);
+    await selector.click();
+    await page.getByRole('option', { name: '화재조사 보고서' }).click();
+    await expect(selector).toContainText('화재조사 보고서');
+    await expectNodeCount(page, graph.nodes.length - 1);
+
+    // 왕복 뒤에도 숨김이 유지됐는지 확인한다 — #412 가 다시 켜면 배치 경로 검증이 무의미하다.
+    await expect(page.getByTestId('type-filter-list').getByRole('button', { name: /^Equipment/ })).toHaveAttribute(
+      'aria-pressed', 'false',
+    );
+
+    // 왕복 뒤 서랍 관계로 숨은 노드로 이동 — 아직은 안 그려져 있고(중앙 이동 대기가 남는 시점) 선택도 없다.
+    await expect(drawer.getByRole('heading')).toContainText('Building');
+    await expect(drawer.getByRole('button', { name: '스프링클러설비' })).toBeVisible();
+    await drawer.getByRole('button', { name: '스프링클러설비' }).click();
+    await expect(drawer.getByRole('heading')).toContainText('Equipment');
+    expect(await isNodeHidden(page, equipment.key)).toBe(true);
+    expect(await selectedNodeIds(page)).toEqual([]);
+
+    // 다시 켜면 배치를 다시 돌린 뒤(플랫 euler 는 layoutstop 에서 마감) 중앙으로 옮겨진다.
+    await page.getByTestId('type-filter-list').getByRole('button', { name: /^Equipment/ }).click();
+    await expectNodeCount(page, graph.nodes.length);
+    expect(await selectedNodeIds(page)).toEqual([equipment.key]);
+    await expect.poll(() => centerDistance(page, equipment.key), { timeout: 5000 }).toBeLessThan(50);
+  });
+
+  test('서랍을 닫으면 캔버스 선택도 풀린다 (WD-1398 3)', async ({ authenticatedPage: page }) => {
+    const graph = createOntologyGraph();
+    const building = graph.nodes.find((n) => n.type === 'Building')!;
+    await setupOntologyMocks(page);
+    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('tab', { name: '그래프 탐색' }));
+    await page.getByRole('tab', { name: '그래프 탐색' }).click();
+    await expectNodeCount(page, graph.nodes.length);
+
+    await clickNode(page, building.key);
+    const drawer = page.getByTestId('node-detail-drawer');
+    await expect(drawer).toContainText(building.name);
+
+    await drawer.getByRole('button', { name: '닫기' }).click();
+    await expect(drawer).toHaveCount(0);
+
+    const selectedCount = await page.evaluate(() => {
+      const cy = (window as unknown as { __ontologyCy: { $: (s: string) => { length: number } } }).__ontologyCy;
+      return cy.$('node:selected').length;
+    });
+    expect(selectedCount).toBe(0);
+  });
+
   test('인스펙터 좌측 핸들 드래그로 폭을 조절한다', async ({ authenticatedPage: page }) => {
     const graph = createOntologyGraph();
     const building = graph.nodes.find((n) => n.type === 'Building')!;
@@ -484,6 +721,99 @@ test.describe('지식그래프 시각화 페이지', () => {
       () => (window as unknown as { __ontologyCy: IsGroupCy }).__ontologyCy.nodes().length,
     );
     expect(flatTotal).toBe(graph.nodes.length);
+  });
+
+  // (리뷰 중요 1) 묶기 모드에서 부모(번들)를 선택해도 확장 큐(+)가 그려진다 — 캔버스 선택을 서랍에
+  // 재동성화하는 리스너가 큐 대상 선택까지 서랍 노드로 되돌리면 큐가 사라져 번들을 펼칠 수 없다.
+  // 큐 캔버스(pixels > 0) 존재 여부가 곧 "큐 대상 선택이 유지됐는가"다.
+  test('묶기 모드에서 부모를 선택하면 확장 큐가 유지된다 (WD-1398 큐)', async ({ authenticatedPage: page }) => {
+    const graph = createOntologyGraph();
+    await setupOntologyMocks(page);
+    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('tab', { name: '그래프 탐색' }));
+    await page.getByRole('tab', { name: '그래프 탐색' }).click();
+    await expectNodeCount(page, graph.nodes.length);
+
+    // 서랍을 하나 연다 — 재동성화 리스너는 서랍 노드(selectedKey)를 기준으로 캔버스를 다시 맞춘다.
+    const drawer = page.getByTestId('node-detail-drawer');
+    await clickNode(page, graph.nodes.find((n) => n.type === 'Building')!.key);
+    await expect(drawer).toContainText('강남타워');
+
+    // 타입 묶기 ON → 접힌 메타노드(부모)가 생길 때까지.
+    await page.getByRole('button', { name: '타입 묶기' }).click();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => (window as unknown as { __ontologyCy: { nodes(s: string): { length: number } } }).__ontologyCy
+            .nodes('.cy-expand-collapse-collapsed-node').length,
+        ),
+      )
+      .toBeGreaterThan(0);
+
+    // 큐 캔버스의 불투명 픽셀 수 — 큐가 그려져 있으면 0보다 크다.
+    const cuePixels = () =>
+      page.evaluate(() => {
+        const canvas = document.querySelector('canvas.expand-collapse-canvas') as HTMLCanvasElement | null;
+        if (!canvas) return 0;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return 0;
+        const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+        let opaque = 0;
+        for (let i = 3; i < data.length; i += 4) if (data[i] !== 0) opaque += 1;
+        return opaque;
+      });
+
+    // 부모를 실제 마우스 클릭으로 선택한다 — 서랍은 강남타워(Building 실노드)를 가리키고 있어,
+    // 재동성화 리스너는 부모 선택을 되돌리려 한다. 되돌리면 큐가 그려지지 않는다(리뷰 지적 1의 회귀).
+    // 플러그인 tap 핸들러는 실제 이벤트 좌표를 읽으므로 이벤트 직접 emit 대신 렌더 좌표로 클릭한다.
+    // 서랍에 가려진 부모는 클릭이 서랍으로 빠지므로, 캔버스에 실제로 닿는 부모를 찾아 클릭한다.
+    const parentPoint = await page.evaluate(() => {
+      const cy = (window as unknown as {
+        __ontologyCy: {
+          nodes: (s: string) => { each(fn: (n: { renderedPosition(): { x: number; y: number } }) => void): void };
+          container: () => { getBoundingClientRect(): { left: number; top: number; width: number; height: number } };
+        };
+      }).__ontologyCy;
+      const box = cy.container().getBoundingClientRect();
+      const hits: { x: number; y: number }[] = [];
+      cy.nodes('.cy-expand-collapse-collapsed-node').each((n) => {
+        const r = n.renderedPosition();
+        const x = box.left + r.x;
+        const y = box.top + r.y;
+        const el = document.elementFromPoint(x, y);
+        if (el && el.closest('[data-testid="instance-graph"]')) hits.push({ x, y });
+      });
+      if (hits.length === 0) throw new Error('캔버스에 닿는 부모 노드가 없다');
+      return hits[0];
+    });
+    await page.mouse.click(parentPoint.x, parentPoint.y);
+    // ① 클릭 뒤에도 선택이 접힘 부모 하나여야 한다 — 서랍(강남타워)으로 되돌리면 이 단언이 깨진다
+    //    (부모는 서랍 노드가 아니므로 재동성화는 예외 큐 대상만 남긴다).
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const cy = (window as unknown as { __ontologyCy: { $: (s: string) => Array<{ hasClass(c: string): boolean }> } }).__ontologyCy;
+          const sel = cy.$(':selected');
+          return { n: sel.length, collapsed: sel.length > 0 && sel[0].hasClass('cy-expand-collapse-collapsed-node') };
+        }),
+      )
+      .toEqual({ n: 1, collapsed: true });
+    // ② 선택이 유지된 상태로 큐가 그려진다 — 리스너가 선택을 되돌리면(큐 대상 예외 없음)
+    //    강남타워도 모델에서 사라진(번들 안) 상태라 선택이 비어 큐가 그려지지 않는다.
+    //    클릭 직후 돌아가는 컨테이너 재측정·맞춤(큐 캔버스를 지운다)이 끝날 때까지 기다린 뒤 다시 고른다.
+    await page.waitForTimeout(700);
+    await page.evaluate(() => {
+      const cy = (window as unknown as {
+        __ontologyCy: { $: (s: string) => Array<{ unselect(): void; select(): void }>; nodes(s: string): Array<{ select(): void }> };
+      }).__ontologyCy;
+      const parent = cy.$(':selected')[0];
+      if (parent) {
+        parent.unselect();
+        parent.select();
+      } else {
+        cy.nodes('.cy-expand-collapse-collapsed-node')[0].select();
+      }
+    });
+    await expect.poll(cuePixels, { timeout: 5000 }).toBeGreaterThan(0);
   });
 
   // 묶기 모드의 레이아웃이 compound를 인지하지 못하면 타입 덩어리들이 한 점에 포개져, 접어도

@@ -34,8 +34,10 @@ type Props = SearchResetProps & {
   activeTypes: Set<string>;
   search: string;
   onNodeSelect: (n: GraphNode) => void;
-  // 인스펙터의 관계 클릭 내비게이션 대상 — 값이 바뀌면 해당 노드를 선택+센터로 포커싱한다.
-  focusKey?: string | null;
+  // 서랍이 보여 주는 노드 키 — 캔버스 선택의 단일 원본(WD-1398). null 이면 선택을 모두 푼다(서랍 닫힘).
+  selectedKey?: string | null;
+  // 관계 클릭 이동 순번 — 값이 오른 변경만 "이동"으로 보고 화면 중앙으로 옮긴다(같은 키 재이동 포함).
+  focusSeq?: number;
   // 타입 묶기 — true면 타입별 compound 부모로 묶고 접어(bundle) hairball을 줄인다.
   grouped?: boolean;
   // (#396) 타입 색 팔레트 — OntologyPage가 현재 온톨로지 타입 목록으로 한 번 만들어 내려준다.
@@ -216,8 +218,10 @@ function applyFlatFilter(cy: cytoscape.Core, visibleKeys: Set<string>): void {
  * 다음 필터 변경이 "새로 나타난 노드 없음"을 정확히 판정해 fast path 를 타게 한다.
  * (#508) randomize:false라 spectral 초기 배치를 타지 않는다 — 복원한 기존 좌표(또는 흩뿌림 좌표)에서 힘-기반 리파인만 한다.
  * 평탄 모드(euler)는 4초 하드 캡이 있어 즉시 동기 실행한다.
+ * (WD-1398) onStop — 배치가 끝난 뒤에 부를 일(중앙 이동 마감)을 넘긴다. layoutstop 이 즉시 오든 몇 프레임
+ * 뒤에 오든 배치가 완전히 끝난 시점에 한 번 부른다.
  */
-function layoutVisiblePartially(cy: cytoscape.Core, cache: Map<string, { x: number; y: number }>) {
+function layoutVisiblePartially(cy: cytoscape.Core, cache: Map<string, { x: number; y: number }>, onStop?: () => void) {
   cy.nodes().forEach((n) => {
     if (cache.has(n.id())) n.lock();
   });
@@ -227,6 +231,7 @@ function layoutVisiblePartially(cy: cytoscape.Core, cache: Map<string, { x: numb
     cy.nodes().not(`.${FILTERED_OUT}`).forEach((n) => {
       cache.set(n.id(), { x: n.position('x'), y: n.position('y') });
     });
+    onStop?.();
   });
   layout.run();
 }
@@ -331,14 +336,12 @@ const FIT_PADDING = 40;
 // activeTypes(빈 Set이면 전체)·search(이름 부분일치, 대소문자 무시)로 필터링하며, 노드 tap 시 상세 드로어 오픈을 위임한다.
 // 캔버스는 DOM 노드가 없으므로 테스트/디버그를 위해 컨테이너에 data-node-count를 노출하고, dev에서 cy 인스턴스를 window에 싣는다.
 export default function InstanceGraph(props: Props) {
-  const { graph, activeTypes, search, onNodeSelect, focusKey, grouped, palette, onResetTypes, resetFocusRef, onOpenModel } = props;
+  const { graph, activeTypes, search, onNodeSelect, selectedKey, focusSeq = 0, grouped, palette, onResetTypes, resetFocusRef, onOpenModel } = props;
   // (WD-1282) 캔버스 갱신은 입력 커밋 뒤로 미룬다. discrete 입력(키 입력·칩 클릭)이 일으킨 커밋의 effect 는 paint 전에
   // 동기로 비워져 입력 직후 프레임을 cytoscape 필터 작업이 막는다. 지연값의 커밋은 non-discrete lane 이라 paint 뒤에 돈다.
   // 검색 입력값·칩 pressed 상태는 부모가 props 원본으로 즉시 그리므로 여기서는 캔버스·0건 안내만 지연값을 쓴다.
   const deferredSearch = useDeferredValue(search);
   const deferredActiveTypes = useDeferredValue(activeTypes);
-  // 지연 필터 반영을 기다리는 포커스 요청(아래 포커스 effect 에서 설명).
-  const pendingFocusRef = useRef<{ key: string; activeTypes: Set<string>; search: string } | null>(null);
   // 검색어 앞뒤 공백을 한 번만 걷어 필터·0건 안내가 같이 쓴다(WD-1127)
   const q = deferredSearch.trim();
   // 「검색 초기화」 콜백과 초점 ref 는 타입상 짝이라 갈라 넘기지 않고 한 객체로 묶는다(WD-1127)
@@ -387,6 +390,82 @@ export default function InstanceGraph(props: Props) {
   // (WD-378) 묶기 레이아웃 진행 표시 — 묶기 배치는 메인 스레드를 동기로 점유하므로, 시작 전에 프레임을 양보해
   // 이 표시를 먼저 그린 뒤 배치한다(그렇지 않으면 탭이 멈춘 채 아무 안내도 없다).
   const [layingOut, setLayingOut] = useState(false);
+
+  // (WD-1398) 서랍 상태 → 캔버스 선택 동기화용 값 ref — effect 밖(renderElements 끝)에서도 최신 값을
+  // 읽어야 하므로 ref 로 두고 매 렌더 갱신한다.
+  const selectedKeyRef = useRef(selectedKey);
+  const focusSeqRef = useRef(focusSeq);
+  // (WD-1398 지적 4) syncCanvasSelection 이 만드는 select/unselect 이벤트인지 가려낸다 — 캔버스 자체
+  // 선택 리스너가 자기가 만든 이벤트에 다시 반응하면 재귀로 되풀이된다.
+  const syncingSelectionRef = useRef(false);
+  // 중앙 이동을 아직 못한 이동의 focusSeq — 요소가 아직 안 그려져 대기를 유지한 이동이면 그 순번,
+  // 대기 중인 이동이 없으면 -1. 중앙으로 옮겼거나 서랍이 닫히면 -1로 되돌린다.
+  const pendingCenterSeqRef = useRef(-1);
+  // 직전에 "이동"으로 본 focusSeq — 캔버스 탭·서랍 닫기는 순번을 바꾸지 않으므로 이 값 비교로 가른다.
+  // (WD-1398 지적 3) 마운트 시점의 focusSeq 로 시작한다 — 0으로 시작하면 그래프 탭을 떠났다가
+  // 돌아와 InstanceGraph 가 재마운트될 때 focusSeq(부모 상태에 남아 있음)와 달라 첫 effect 를
+  // "이동"으로 오인해, 화면 맞춤(fit)을 덮고 옛 노드로 확대해 버린다.
+  const prevFocusSeqRef = useRef(focusSeq);
+  // (WD-1398 지적 1) 묶기 배치는 rAF·setTimeout 뒤에 도착하는 비동기 재그리기다 — 그동안 선택 effect 는
+  // 중앙 이동을 미루고, 배치 끝(layoutstop)에서 접기·fit 이후 중앙으로 옮기게 한다.
+  const asyncRedrawRef = useRef(false);
+  selectedKeyRef.current = selectedKey;
+  focusSeqRef.current = focusSeq;
+
+  // 서랍이 보여 주는 노드(selectedKey)를 캔버스 선택의 단일 원본으로 맞춘다.
+  // 1) 대상이 없으면 선택을 모두 푼다(서랍 닫힘) 2) 아직 안 그려졌으면 선택만 미루고(중앙 이동은
+  // consumePendingCenter 가 재그리기 끝에서 마감) 3) 그려졌으면 선택한다 — 중앙 이동은 이 함수가
+  // 담당하지 않는다(WD-1398 지적 1: 배치(layout) 전에 옮기면 euler·fcose 와 fit 이 덮어버린다).
+  // getElementById는 셀렉터 파싱이 없어 콜론(:) 포함 키도 안전하다(cy.$('#..')는 이스케이프 필요).
+  const syncCanvasSelection = () => {
+    const cy = cyRef.current;
+    if (!cy) return;
+    syncingSelectionRef.current = true;
+    try {
+      const key = selectedKeyRef.current;
+      if (!key) {
+        cy.$(':selected').unselect();
+        pendingCenterSeqRef.current = -1;
+        return;
+      }
+      const node = cy.getElementById(key);
+      // (WD-1282) 평탄 화면은 전체 그래프를 올리고 필터로 숨긴다 — 없거나 숨은 노드는 선택할 수 없다.
+      if (node.empty() || node.hasClass(FILTERED_OUT)) {
+        // 서랍 노드가 캔버스에 없으면(숨은 대상·아직 안 그려진 요소) 선택할 수 없다 — 남은 선택을
+        // 비워 서랍과 어긋나게 두지 않는다. 요소가 다시 보이면 재그리기 끝의 재시도가 다시 맞춘다
+        // (중앙 이동 대기(pendingCenterSeqRef)는 살려야 "다시 보일 때 옮긴다"가 유지된다).
+        cy.$(':selected').unselect();
+        return;
+      }
+      // 불변식은 "캔버스 선택 == {selectedKey}" — 선택 가드를 두면 시프트-박스 선택 등으로 남은 노드가
+      // 그대로 남아 서랍과 어긋난다. 옛 코드처럼 무조건 교체하고, 선택 리스너는 위 표시로 건너뛴다.
+      cy.$(':selected').unselect();
+      node.select();
+    } finally {
+      syncingSelectionRef.current = false;
+    }
+  };
+
+  // 대기 중인 중앙 이동을 마감한다 — 배치가 있으면 그 끝(layoutstop)에서, 없으면 요소를 그린 직후에 부른다.
+  // dropIfEmpty: 재그리기 끝에서 부를 때 true — 지금 그릴 수 없는 대상이면 대기를 버린다(WD-1398 지적 2:
+  // 이동 뒤 첫 재그리기에서만 대기를 존중해, 나중의 무관한 재그리기(검색 글자·필터 토글)에서 갑자기
+  // 그 노드로 이동·확대하지 않는다). 선택 effect 에서 부를 때는 false — 아직 한 번도 재그리기가 없어
+  // "첫 재그리기"를 기다리는 상태라 대기를 유지한다(숨은 대상 이동 → 다시 보이면 그때 옮긴다).
+  const consumePendingCenter = (dropIfEmpty: boolean) => {
+    if (pendingCenterSeqRef.current !== focusSeqRef.current) return; // 대기 중인 이동 없음
+    const cy = cyRef.current;
+    const key = selectedKeyRef.current;
+    const node = cy && key ? cy.getElementById(key) : null;
+    // 필터로 숨은 노드는 화면에 없으므로 중앙으로 옮길 수 없다 — 이 경로의 재그리기가 "첫 재그리기"다.
+    if (!cy || !node || node.empty() || node.hasClass(FILTERED_OUT)) {
+      if (dropIfEmpty) pendingCenterSeqRef.current = -1;
+      return;
+    }
+    cy.animate({ center: { eles: node }, zoom: Math.max(cy.zoom(), 1) }, { duration: 300 });
+    pendingCenterSeqRef.current = -1;
+  };
+  // 이 함수는 ref 만 읽으므로 값이 늘 최신이다 — effect 와 renderElements() 는 자신이 만든 닫힘으로
+  // 불러도 결과가 같아, 같은 함수를 가리키는 ref 를 따로 둘 필요가 없다(WD-1398).
 
   // 타입 토글·검색 필터 적용(activeTypes 비어 있으면 전체 표시).
   // (WD-1127) searchHasMatch — 검색어가 타입 필터와 무관하게 전체 노드 중 하나라도 맞는지(검색어가 비면 true).
@@ -455,7 +534,10 @@ export default function InstanceGraph(props: Props) {
     // 노드 tap → 원본 GraphNode를 찾아 상세 드로어 오픈 위임(최신 값은 ref에서).
     cy.on('tap', 'node', (evt) => {
       const raw = nodeMapRef.current.get(evt.target.id());
-      pendingFocusRef.current = null; // 사용자가 직접 노드를 눌렀으면 대기 중인 포커스 요청은 버린다.
+      // 사용자가 캔버스에서 직접 노드를 누르면 관계 이동 대기(pendingCenterSeqRef)를 버린다 — 서랍 선택이
+      // 바뀌어 effect 가 순번 없이 다시 돌기 전에, 무관한 재그리기가 그 대기를 소비해 옛 노드로 이동하지 않는다
+      // (WD-1282 의 pendingFocusRef 를 대체하는 자리).
+      pendingCenterSeqRef.current = -1;
       if (raw) onSelectRef.current(raw);
     });
     // hover 스포트라이트 — 호버 노드의 닫힌 이웃(자신+인접 노드/엣지) 외 요소를 흐리게 한다.
@@ -464,6 +546,52 @@ export default function InstanceGraph(props: Props) {
     });
     cy.on('mouseout', 'node', () => {
       cy.elements().removeClass(HOVER_CLASSES);
+    });
+    // (WD-1398 지적 4) 캔버스 자체 선택이 바뀌면(빈 곳 탭으로 전 선택이 풀림·간선 탭·시프트-박스 선택)
+    // 서랍과 어긋난다 — 어긋난 선택은 다음 재그리기에서 조용히 서랍 쪽으로 되돌아와 사용자가 한 선택이
+    // 사라진다. 그래서 서랍(selectedKey)을 단일 원본으로 삼아 캔버스를 다시 맞춘다(뷰포트는 건드리지 않는다).
+    // autounselectify 는 쓸 수 없다 — cytoscape 는 그 옵션이 켜지면 프로그래밍 select() 까지 막는다.
+    cy.on('select unselect', () => {
+      if (syncingSelectionRef.current) return; // syncCanvasSelection 이 만든 이벤트 — 재귀 방지
+      // 묶기 bulk 접기 도중 플러그인이 자식을 unselect 한다 — 그 자식 가운데 서랍 노드가 있으면 리스너가
+      // 되살려, 그 노드가 selected 상태로 collapsedChildren 에 들어갈 수 있다. 접기 중에는 개입하지 않는다.
+      if (cy.scratch(BULK_COLLAPSE_SCRATCH)) return;
+      // 플러그인 확장 큐(펼치기·접기 버튼)는 "선택이 정확히 1개이고 그 노드가 부모/접힘"일 때만 그린다 —
+      // 큐는 묶기 모드에서 번들을 여는 유일한 경로라, 큐 대상이 선택돼 있으면 그 노드만 남기고 서랍
+      // 재매칭을 건너뛴다. 그 선택은 서랍이 아니라 캔버스 도구 상태다.
+      const selected = cy.nodes(':selected');
+      const cueTargets = selected.filter((n) => n.isParent() || n.hasClass('cy-expand-collapse-collapsed-node'));
+      if (cueTargets.length > 0) {
+        const cueTarget = cueTargets[0];
+        if (selected.length > 1) {
+          syncingSelectionRef.current = true;
+          try {
+            selected.difference(cueTarget).unselect(); // 큐 조건 = 정확히 1개 선택
+          } finally {
+            syncingSelectionRef.current = false;
+          }
+        }
+        return;
+      }
+      const key = selectedKeyRef.current;
+      const target = key ? cy.getElementById(key) : null;
+      if (key && target && !target.empty()) {
+        // 캔버스 선택이 서랍 노드 하나뿐이면(간선까지 포함한 전체 선택) 건너뛴다 — 박스 선택처럼
+        // 이벤트가 요소마다 한 번씩 오면 N 번 재동기화 대신 한 번으로 줄어든다(재동기화는
+        // O(그래프 크기) 셀렉터를 쓴다). 간선이 하나라도 더 선택돼 있으면 뒤의 재매칭으로 비운다.
+        const allSelected = cy.$(':selected');
+        if (allSelected.length === 1 && allSelected[0].id() === key) return;
+        syncCanvasSelection(); // 서랍이 가리키는 노드로 다시 맞춘다
+        return;
+      }
+      // 서랍이 가리키는 노드가 지금 캔버스에 없거나(숨은 대상) 서랍이 닫혀 있으면 맞출 대상이 없다 —
+      // 캔버스에 남은 선택을 비워 서랍 상태와 어긋나지 않게 한다.
+      syncingSelectionRef.current = true;
+      try {
+        cy.$(':selected').unselect();
+      } finally {
+        syncingSelectionRef.current = false;
+      }
     });
     cyRef.current = cy;
     // (WD-1282) 새 cy 는 비어 있다 — 개발 StrictMode 의 마운트→해제→재마운트처럼 cy 가 다시 만들어지면 이전 cy 에 그렸던
@@ -569,9 +697,14 @@ export default function InstanceGraph(props: Props) {
       canvasPaletteRef.current === palette
     ) {
       applyFlatFilter(cy, visibleKeys);
+      // (WD-1398) 이 경로는 renderElements() 를 건너뛴다(WD-1282 fast path) — 필터로 다시 보이게 된 대상을
+      // 서랍과 맞추고 대기 중이던 중앙 이동을 마감한다. 숨겼던 대상이 다시 보일 때 선택·이동이 되는 길이다.
+      syncCanvasSelection();
       // 숨은 채 들어와 좌표 캐시에 없던 노드가 이번에 보이게 됐으면 그 노드만 부분 배치한다. 없으면 배치·화면 맞춤 없이 끝낸다.
       if (hasUncachedNode) {
-        layoutVisiblePartially(cy, positionsRef.current);
+        layoutVisiblePartially(cy, positionsRef.current, () => consumePendingCenter(true));
+      } else {
+        consumePendingCenter(true);
       }
       return;
     }
@@ -674,12 +807,18 @@ export default function InstanceGraph(props: Props) {
       canvasPaletteRef.current = palette;
       // (WD-1282) 보이는 노드가 하나도 없으면 맞출 화면이 없었으므로 fresh 표식을 유지한다 — 나중에 처음 노드가 보일 때 배치·fit 을 받게 한다.
       if (hasNodes) cyFreshRef.current = false;
+      // 요소를 다시 그린 뒤에는 서랍 선택을 다시 맞춘다 — 숨겼던 노드가 다시 보이면 지금이 처음
+      // 선택될 때다(묶기 모드는 배치를 미뤄 여기가 유일하게 요소가 다 그려진 자리다).
+      syncCanvasSelection();
     };
     if (!needsLayout) {
       renderElements();
       // 재배치 없이 좌표만 복원한 묶기(compound) 화면 — 레이아웃 종료 콜백을 타지 않으므로 여기서 직접 다시 접는다.
       // 화면 맞춤(fit)은 하지 않는다: 평탄 모드의 필터 변경과 같이 사용자가 보던 뷰포트를 유지한다.
       if (grouped && !summary && hasNodes) collapseAllGroups(cy, expandCollapseRef.current);
+      // 배치가 없는 경로라 여기서 중앙 이동을 마감한다 — 접기 뒤에 부른다(접혀 안 보이는 대상은
+      // 대기를 버린다). 배치가 있는 경로는 각 layoutstop 에서 마감한다(WD-1398 지적 1).
+      consumePendingCenter(true);
       return;
     }
 
@@ -687,7 +826,9 @@ export default function InstanceGraph(props: Props) {
       renderElements();
       // 기존 위치가 있던 노드는 잠가 레이아웃이 건드리지 못하게 한다 — 결과적으로 새 노드만
       // 배치 대상이 되는 partial-layout이 되어, 드래그로 옮긴 위치가 유지된다(#496). 배치는 보이는 요소에만 돈다.
-      layoutVisiblePartially(cy, positionsRef.current);
+      // (WD-1398 지적 1) 중앙 이동은 배치가 끝난 뒤에 — 배치 전에 옮기면 euler 가 노드를 다시 배치해
+      // 옮긴 자리가 보장되지 않는다. onStop 은 배치가 동기든 비동기든 layoutstop 에서 한 번 부른다.
+      layoutVisiblePartially(cy, positionsRef.current, () => consumePendingCenter(true));
       return;
     }
 
@@ -715,6 +856,8 @@ export default function InstanceGraph(props: Props) {
           cy.nodes().forEach((n) => {
             bundlePositionsRef.current.set(n.id(), { x: n.position('x'), y: n.position('y') });
           });
+          // (WD-1398 지적 1) 원 배치·화면 맞춤이 끝난 뒤에 중앙 이동을 마감한다.
+          consumePendingCenter(true);
         });
         layout.run();
         return;
@@ -727,6 +870,8 @@ export default function InstanceGraph(props: Props) {
         // 배치 완료 후 모든 타입 부모를 접어 번들(메타노드)로 축약한다.
         collapseAllGroups(cy, expandCollapseRef.current);
         cy.fit(undefined, FIT_PADDING);
+        // (WD-1398 지적 1) 접기·화면 맞춤 뒤에 중앙 이동을 마감한다 — 배치 전에 옮겼다면 이 fit 이 덮어버린다.
+        consumePendingCenter(true);
       });
       layout.run();
     };
@@ -742,6 +887,8 @@ export default function InstanceGraph(props: Props) {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let raf2 = 0;
+    // (WD-1398 지적 1) 비동기 재그리기가 예약됐다 — 선택 effect 는 이 표시를 보고 중앙 이동을 미룬다.
+    asyncRedrawRef.current = true;
     const raf1 = requestAnimationFrame(() => {
       flushSync(() => setLayingOut(true));
       raf2 = requestAnimationFrame(() => {
@@ -751,6 +898,8 @@ export default function InstanceGraph(props: Props) {
             runGroupedLayout();
           } finally {
             // 레이아웃 종료 콜백(접기·화면 맞춤 포함)은 run() 안에서 동기로 끝나므로 여기서 표시를 내린다.
+            // 중앙 이동도 그 안에서 마감되었으니 비동기 재그리기 대기 표시를 내린다.
+            asyncRedrawRef.current = false;
             setLayingOut(false);
           }
         }, 0);
@@ -758,6 +907,7 @@ export default function InstanceGraph(props: Props) {
     });
     return () => {
       cancelled = true;
+      asyncRedrawRef.current = false;
       cancelAnimationFrame(raf1);
       cancelAnimationFrame(raf2);
       clearTimeout(timer);
@@ -770,42 +920,30 @@ export default function InstanceGraph(props: Props) {
     cyRef.current?.style(buildStylesheet(resolvedTheme === 'dark', palette, canvasBackground));
   }, [resolvedTheme, palette, canvasBackground]);
 
-  // 관계 내비게이션 포커스 — focusKey 변경 시 해당 노드를 선택하고 화면 중앙으로 이동한다.
-  // getElementById는 셀렉터 파싱이 없어 콜론(:) 포함 키도 안전하다(cy.$('#..')는 이스케이프 필요).
-  // (WD-1282) 필터는 useDeferredValue 로 한 렌더 늦게 캔버스에 닿는다 — 칩으로 드러낸 노드로 지연 반영 전에 바로 이동하면
-  // focusKey 가 바뀌는 시점엔 아직 숨어 있어 건너뛴다. 그래서 지연 반영이 따라잡는 동안에만 한 번 더 시도한다.
-  // pendingFocusRef 는 focusKey 요청 시점의 「라이브」 필터(activeTypes·search)를 기록해 두고,
-  // 지연 값이 그 값에 도달하면(적용됐든 숨어서 못 했든) 요청을 버린다. 그래야 필터로 숨은 노드 요청이
-  // 나중의 필터 변경 때 뒤늦게 선택·이동하지 않는다. 사용자가 노드를 탭해도 대기 요청을 버린다.
-  const lastFocusKeyRef = useRef<string | null>(null);
+  // 서랍 선택/닫힘·이동 순번이 바뀌면 캔버스 선택을 서랍과 맞춘다(WD-1398 단일 원본).
+  // (WD-1282) 필터는 useDeferredValue 로 한 렌더 늦게 캔버스에 닿는다 — 지연 반영 전에는 대상이 숨어 있을 수 있어
+  // 이 effect 는 선택만 맞추고 중앙 이동 대기(pendingCenterSeqRef)를 남긴다. 지연 반영이 끝나면 그 렌더의
+  // 재그리기(fast path 또는 renderElements) 끝에서 syncCanvasSelection 이 다시 맞추고 consumePendingCenter 가
+  // 대기를 마감(또는 첫 재그리기에서 대상을 못 그리면 버림)한다 — 지연 값이 따라잡기 전에 한 번 더 시도하는
+  // 별도 대기 기록(pendingFocusRef)이 필요 없는 이유다. 숨은 노드로의 "다시 보일 때 이동"도 같은 경로를 쓴다.
   useEffect(() => {
-    const cy = cyRef.current;
-    // focusKey 가 바뀌면 새 요청을 기록한다(A→B→A 로 돌아와도 다시 적용돼야 한다).
-    if (lastFocusKeyRef.current !== (focusKey ?? null)) {
-      lastFocusKeyRef.current = focusKey ?? null;
-      pendingFocusRef.current = focusKey ? { key: focusKey, activeTypes, search } : null;
-      // 이전 선택 해제를 노드 존재 가드보다 먼저 한다 — 타입 필터 등으로 대상 노드가 캔버스에 없어도 서랍은 그 노드로
-      // 바뀌므로, 해제하지 않으면 캔버스에는 이전 노드가 선택된 채 남아 서랍과 어긋난다 (WD-1397).
-      // 새 요청이 들어온 때 한 번만 푼다 — 지연 필터를 기다리며 다시 도는 회차에는 사용자가 그사이 고른 선택을 건드리지 않는다.
-      if (cy && focusKey) cy.$(':selected').unselect();
+    // 이동 순번이 오른 이번 변경만 "이동"으로 본다 — 캔버스 탭·닫기는 순번을 바꾸지 않는다.
+    if (focusSeq !== prevFocusSeqRef.current) {
+      prevFocusSeqRef.current = focusSeq;
+      pendingCenterSeqRef.current = focusSeq;
+    } else {
+      // 순번 없이 선택만 바뀐 것은 캔버스 탭이다 — 아직 안 그려진 곳으로의 남은 이동 대기를
+      // 이 탭에 소비되지 않게 버린다(숨은 대상 이동은 순번이 오른 지점에 남아 재그리기를 기다린다).
+      pendingCenterSeqRef.current = -1;
     }
-    const pending = pendingFocusRef.current;
-    if (!cy || !pending) return;
-    // 지연 필터가 요청 시점의 라이브 필터에 도달했는가 — 도달했다면 이번 시도가 마지막이다.
-    const caughtUp = deferredActiveTypes === pending.activeTypes && deferredSearch === pending.search;
-    const node = cy.getElementById(pending.key);
-    // (WD-1282) 필터로 숨은 노드는 선택·이동하지 않는다(보이지 않는 노드가 선택 상태로 남는 것을 막는다).
-    // 이전 선택은 요청이 들어온 때 이미 풀었으므로 숨은 노드로 이동해도 서랍과 캔버스가 어긋나지 않는다 (WD-1397).
-    if (node.empty() || node.hasClass(FILTERED_OUT)) {
-      if (caughtUp) pendingFocusRef.current = null;
-      return;
-    }
-    pendingFocusRef.current = null;
-    cy.$(':selected').unselect();
-    node.select();
-    cy.animate({ center: { eles: node }, zoom: Math.max(cy.zoom(), 1) }, { duration: 300 });
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- activeTypes·search 는 focusKey 변경 시점 기록용이라 의존성에서 뺀다
-  }, [focusKey, filteredNodes, deferredActiveTypes, deferredSearch]);
+    syncCanvasSelection();
+    // (WD-1398 지적 1) 묶기 배치(비동기 재그리기)가 예약돼 있으면 중앙 이동은 그 끝(layoutstop)에서
+    // 마감한다 — 지금 옮겨도 그 뒤의 배치·접기·fit 이 덮어버린다.
+    if (asyncRedrawRef.current) return;
+    // (WD-1398 지적 2) 대상이 아직 안 그려졌으면 첫 재그리기까지 대기를 유지한다(그 재그리기 끝에서
+    // 없으면 대기를 버린다). 그려졌으면 여기서 바로 중앙으로 옮긴다.
+    consumePendingCenter(false);
+  }, [selectedKey, focusSeq]);
 
   return (
     <div className="relative h-full w-full" data-testid="instance-graph" data-node-count={filteredNodes.length}>
