@@ -130,6 +130,11 @@
           <span th:utext="${summary}">리포트 요약</span>
         </div>
 
+        <!-- 리포트 전문 생략 안내(WD-1421): 보안 등급 정책(또는 등급 확인 실패)으로 PDF 첨부·본문 섹션을 싣지 않은 경우에만 표시. th:text 로 이스케이프한다 -->
+        <div th:if="${contentNotice != null and !#strings.isEmpty(contentNotice)}"
+             style="background:#fff8e1;border:1px solid #ffe082;border-radius:6px;padding:10px 14px;margin-bottom:20px;font-size:13px;color:#5d4037;"
+             th:text="${contentNotice}">리포트 전문 생략 안내</div>
+
         <!-- 웹에서 보기 링크: appBaseUrl이 설정된 경우에만 표시 -->
         <div th:if="${reportUrl != null and !#strings.isEmpty(reportUrl)}"
              style="text-align:center;margin-bottom:20px;">

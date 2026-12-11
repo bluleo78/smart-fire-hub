@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -14,10 +15,14 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.util.StringUtils.countOccurrencesOf;
 
+import com.smartfirehub.proactive.dto.ProactiveJobExecutionResponse;
 import com.smartfirehub.proactive.dto.ProactiveJobResponse;
 import com.smartfirehub.proactive.dto.ProactiveResult;
+import com.smartfirehub.proactive.repository.ProactiveJobExecutionRepository;
 import com.smartfirehub.proactive.service.PdfExportService;
+import com.smartfirehub.proactive.service.ProactiveReportExportPolicy;
 import com.smartfirehub.proactive.service.ReportRenderUtils;
+import com.smartfirehub.securitylevel.dto.SecurityLevelSummary;
 import com.smartfirehub.settings.service.SettingsService;
 import com.smartfirehub.settings.service.SmtpFailureMessages;
 import com.smartfirehub.settings.service.SmtpFailureMessages.MaskedSmtpException;
@@ -26,17 +31,20 @@ import com.smartfirehub.user.dto.UserResponse;
 import jakarta.mail.MessagingException;
 import jakarta.mail.Session;
 import jakarta.mail.internet.MimeMessage;
+import java.io.ByteArrayOutputStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Properties;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
@@ -47,6 +55,7 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.mail.MailSendException;
 import org.springframework.mail.javamail.JavaMailSenderImpl;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.thymeleaf.context.IContext;
 import org.thymeleaf.spring6.SpringTemplateEngine;
 
@@ -63,6 +72,8 @@ class EmailDeliveryChannelTest {
   @Mock private SpringTemplateEngine templateEngine;
   @Mock private ReportRenderUtils reportRenderUtils;
   @Mock private PdfExportService pdfExportService;
+  @Mock private ProactiveJobExecutionRepository executionRepository;
+  @Mock private ProactiveReportExportPolicy exportPolicy;
 
   @InjectMocks private EmailDeliveryChannel emailDeliveryChannel;
 
@@ -337,6 +348,7 @@ class EmailDeliveryChannelTest {
     when(templateEngine.process(anyString(), any(IContext.class))).thenReturn("<html/>");
     when(pdfExportService.generatePdf(any(ProactiveResult.class), anyString()))
         .thenReturn(new byte[] {1, 2, 3});
+    stubExecution(null);
 
     Map<String, Object> config =
         Map.of(
@@ -382,9 +394,174 @@ class EmailDeliveryChannelTest {
                     false)));
     ProactiveJobResponse job = makeJob(99L, config);
 
-    emailDeliveryChannel.deliver(job, 1L, makeResult());
+    // HTML 리포트 + 첨부 없음 = 요약만 나가는 메일 — 내보낼 전문이 없어 등급 판정(실행 행 조회)도 하지 않는다(WD-1421).
+    emailDeliveryChannel.deliver(job, 1L, makeHtmlResult());
 
     verify(pdfExportService, never()).generatePdf(any(), anyString());
+    verify(executionRepository, never()).findById(any());
+  }
+
+  /** HTML 리포트가 있는 결과 — 본문에는 요약만, 전문은 PDF·웹으로 가는 경로다. */
+  private ProactiveResult makeHtmlResult() {
+    return new ProactiveResult("Test Report", List.of(), null, "<html>report</html>", "요약", null);
+  }
+
+  /**
+   * 첨부를 끈 메일이라도 HTML 리포트가 없으면 섹션 전문이 본문에 실린다 — 정책에 막히면 본문에서도 섹션을 빼고 안내한다(WD-1421 /code-review 지적).
+   */
+  @Test
+  void deliver_noHtmlAndBlocked_omitsSectionsEvenWithoutAttachPdf() {
+    when(settingsService.getSmtpConfig()).thenReturn(SMTP);
+    when(templateEngine.process(anyString(), any(IContext.class))).thenReturn("<html/>");
+    SecurityLevelSummary lv = mock(SecurityLevelSummary.class);
+    stubExecution(lv);
+    when(exportPolicy.findBlockReason(lv, 99L)).thenReturn(Optional.of("'기밀' 등급 데이터는 내보낼 수 없습니다."));
+    ProactiveJobResponse job = emailJob(false);
+
+    emailDeliveryChannel.deliver(job, 1L, makeResult());
+
+    verify(reportRenderUtils, never()).buildTemplateSections(any());
+    verify(pdfExportService, never()).generatePdf(any(), anyString());
+    assertThat(capturedContentNotice())
+        .isEqualTo("보안 등급 정책에 따라 리포트 전문(PDF 첨부·본문 상세)을 메일에 싣지 않았습니다 — '기밀' 등급 데이터는 내보낼 수 없습니다.");
+  }
+
+  /** 「웹에서 보기」 링크가 있을 때만(app.base-url 설정) 안내 끝에 웹 확인 문장을 붙인다. */
+  @Test
+  void deliver_blockedWithBaseUrl_noticeMentionsWeb() {
+    ReflectionTestUtils.setField(emailDeliveryChannel, "appBaseUrl", "https://hub.example.com");
+    when(settingsService.getSmtpConfig()).thenReturn(SMTP);
+    when(templateEngine.process(anyString(), any(IContext.class))).thenReturn("<html/>");
+    SecurityLevelSummary lv = mock(SecurityLevelSummary.class);
+    stubExecution(lv);
+    when(exportPolicy.findBlockReason(lv, 99L)).thenReturn(Optional.of("'기밀' 등급 데이터는 내보낼 수 없습니다."));
+
+    emailDeliveryChannel.deliver(emailJob(true), 1L, makeResult());
+
+    assertThat(capturedContentNotice())
+        .isEqualTo(
+            "보안 등급 정책에 따라 리포트 전문(PDF 첨부·본문 상세)을 메일에 싣지 않았습니다 — '기밀' 등급 데이터는 내보낼 수 없습니다. 웹에서 전체 리포트를 확인하세요.");
+  }
+
+  // ── WD-1421: PDF 첨부에 내보내기 정책 적용 ─────────────────────────────────────────
+
+  /** 실행 행을 돌려주도록 stub 한다(securityLevel 만 의미 있음). */
+  private void stubExecution(SecurityLevelSummary level) {
+    ProactiveJobExecutionResponse exec = mock(ProactiveJobExecutionResponse.class);
+    when(exec.securityLevel()).thenReturn(level);
+    when(executionRepository.findById(1L)).thenReturn(Optional.of(exec));
+  }
+
+  /** EMAIL 채널 하나만 가진 스마트 작업을 만든다(첨부 여부만 다르다). 내보내기 정책 판정 테스트의 공통 입력이다. */
+  private ProactiveJobResponse emailJob(boolean attachPdf) {
+    return makeJob(
+        99L,
+        Map.of(
+            "channels",
+            List.of(
+                Map.of(
+                    "type",
+                    "EMAIL",
+                    "recipientUserIds",
+                    List.of(),
+                    "recipientEmails",
+                    List.of("pdf@example.com"),
+                    "attachPdf",
+                    attachPdf))));
+  }
+
+  /** 보낸 MimeMessage 에 application/pdf 첨부가 있는지 본다. */
+  private boolean sentWithPdf() throws Exception {
+    ArgumentCaptor<MimeMessage> cap = ArgumentCaptor.forClass(MimeMessage.class);
+    verify(mailSender).send(cap.capture());
+    cap.getValue().saveChanges();
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    cap.getValue().writeTo(out);
+    return out.toString(StandardCharsets.ISO_8859_1).contains("application/pdf");
+  }
+
+  /** 메일 본문 템플릿에 전달된 contentNotice 변수를 캡처해 돌려준다. 리포트 전문 생략 안내 문구 검증용이다. */
+  private String capturedContentNotice() {
+    ArgumentCaptor<IContext> cap = ArgumentCaptor.forClass(IContext.class);
+    verify(templateEngine).process(anyString(), cap.capture());
+    return (String) cap.getValue().getVariable("contentNotice");
+  }
+
+  @Test
+  void deliver_denyLevel_skipsPdfAndAddsNotice() throws Exception {
+    when(settingsService.getSmtpConfig()).thenReturn(SMTP);
+    when(templateEngine.process(anyString(), any(IContext.class))).thenReturn("<html/>");
+    SecurityLevelSummary lv = mock(SecurityLevelSummary.class);
+    stubExecution(lv);
+    when(exportPolicy.findBlockReason(lv, 99L)).thenReturn(Optional.of("'기밀' 등급 데이터는 내보낼 수 없습니다."));
+
+    emailDeliveryChannel.deliver(emailJob(true), 1L, makeResult());
+
+    verify(pdfExportService, never()).generatePdf(any(), anyString());
+    assertThat(sentWithPdf()).isFalse();
+    assertThat(capturedContentNotice())
+        .isEqualTo("보안 등급 정책에 따라 리포트 전문(PDF 첨부·본문 상세)을 메일에 싣지 않았습니다 — '기밀' 등급 데이터는 내보낼 수 없습니다.");
+  }
+
+  /** 사유가 마침표로 끝나지 않아도(열람 차단 문구) 문장이 깔끔히 이어진다. */
+  @Test
+  void deliver_reasonWithoutPeriod_appendsPeriod() {
+    when(settingsService.getSmtpConfig()).thenReturn(SMTP);
+    when(templateEngine.process(anyString(), any(IContext.class))).thenReturn("<html/>");
+    SecurityLevelSummary lv = mock(SecurityLevelSummary.class);
+    stubExecution(lv);
+    when(exportPolicy.findBlockReason(lv, 99L)).thenReturn(Optional.of("열람 권한이 없는 등급입니다"));
+
+    emailDeliveryChannel.deliver(emailJob(true), 1L, makeResult());
+
+    assertThat(capturedContentNotice())
+        .isEqualTo("보안 등급 정책에 따라 리포트 전문(PDF 첨부·본문 상세)을 메일에 싣지 않았습니다 — 열람 권한이 없는 등급입니다.");
+  }
+
+  @Test
+  void deliver_allowedLevel_attachesPdf() throws Exception {
+    when(settingsService.getSmtpConfig()).thenReturn(SMTP);
+    when(templateEngine.process(anyString(), any(IContext.class))).thenReturn("<html/>");
+    when(pdfExportService.generatePdf(any(ProactiveResult.class), anyString()))
+        .thenReturn(new byte[] {1, 2, 3});
+    SecurityLevelSummary lv = mock(SecurityLevelSummary.class);
+    stubExecution(lv);
+    when(exportPolicy.findBlockReason(lv, 99L)).thenReturn(Optional.empty());
+
+    emailDeliveryChannel.deliver(emailJob(true), 1L, makeResult());
+
+    verify(pdfExportService).generatePdf(any(ProactiveResult.class), anyString());
+    assertThat(sentWithPdf()).isTrue();
+    assertThat(capturedContentNotice()).isNull();
+  }
+
+  @Test
+  void deliver_executionMissing_skipsPdf() {
+    when(settingsService.getSmtpConfig()).thenReturn(SMTP);
+    when(templateEngine.process(anyString(), any(IContext.class))).thenReturn("<html/>");
+    when(executionRepository.findById(1L)).thenReturn(Optional.empty());
+
+    emailDeliveryChannel.deliver(emailJob(true), 1L, makeResult());
+
+    verify(pdfExportService, never()).generatePdf(any(), anyString());
+    verify(exportPolicy, never()).findBlockReason(any(), anyLong());
+    verify(mailSender, times(1)).send(any(MimeMessage.class));
+    assertThat(capturedContentNotice())
+        .isEqualTo("리포트 보안 등급을 확인하지 못해 리포트 전문(PDF 첨부·본문 상세)을 메일에 싣지 않았습니다.");
+  }
+
+  @Test
+  void deliver_policyThrows_skipsPdfButSends() {
+    when(settingsService.getSmtpConfig()).thenReturn(SMTP);
+    when(templateEngine.process(anyString(), any(IContext.class))).thenReturn("<html/>");
+    SecurityLevelSummary lv = mock(SecurityLevelSummary.class);
+    stubExecution(lv);
+    when(exportPolicy.findBlockReason(lv, 99L)).thenThrow(new IllegalStateException("boom"));
+
+    emailDeliveryChannel.deliver(emailJob(true), 1L, makeResult());
+
+    verify(pdfExportService, never()).generatePdf(any(), anyString());
+    verify(mailSender, times(1)).send(any(MimeMessage.class));
   }
 
   /** 대소문자만 다른 외부 이메일은 한 사람이다 — 한 번만 보낸다(WD-299). 먼저 나온 표기를 쓴다. */

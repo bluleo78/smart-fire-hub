@@ -699,10 +699,8 @@ public class ProactiveJobService {
     if (DatasetAccessPolicy.exportPolicyAllows(policy, c.permissions())) {
       return;
     }
-    String message =
-        policy == LevelPolicy.ExportPolicy.PERMISSION
-            ? "'" + level.name() + "' 등급 데이터를 내보내려면 제한 데이터 내보내기 권한이 필요합니다."
-            : "'" + level.name() + "' 등급 데이터는 내보낼 수 없습니다.";
+    // 차단 문구는 이메일 첨부 판정과 공유하는 ProactiveReportExportPolicy 에서 만든다(WD-1421).
+    String message = ProactiveReportExportPolicy.exportBlockedMessage(level);
     throw new CodedApiException(
         HttpStatus.FORBIDDEN,
         PolicyBlockedException.CODE,
