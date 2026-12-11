@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.smartfirehub.analytics.dto.AnalyticsQueryResponse;
 import com.smartfirehub.global.datastore.DataStoreDb;
+import com.smartfirehub.global.tenant.DataSchema;
 import com.smartfirehub.support.IntegrationTestBase;
 import org.jooq.DSLContext;
 import org.junit.jupiter.api.AfterAll;
@@ -119,6 +120,25 @@ class AnalyticsQueryGuardTest extends IntegrationTestBase {
     AnalyticsQueryResponse response = executionService.execute("SELECT * FROM role", 10, false);
 
     assertThat(response.error()).isNotNull();
+  }
+
+  /**
+   * WD-1369 — 미한정 테이블 400 안내는 "등록된 데이터셋 테이블만 참조 가능"이라는 조건을 먼저 알려야 한다(WD-1332 SqlValidator 와 같은 문구).
+   * 조건 없이 형식만 권하면 데이터셋이 아닌 내부 테이블에 스키마를 붙여 재시도하다 403 존재 은닉에 막힌다.
+   */
+  @Test
+  void
+      execute_unqualifiedNameShadowedByPublicOnlyTable_guidanceStatesRegisteredDatasetCondition_WD1369() {
+    AnalyticsQueryResponse response = executionService.execute("SELECT * FROM role", 10, false);
+
+    String schema = DataSchema.current();
+    assertThat(response.error())
+        .isEqualTo(
+            "테이블 참조에 스키마가 없습니다: 'role'. 쿼리는 "
+                + schema
+                + " 스키마에 등록된 데이터셋 테이블만 참조할 수 있습니다 — 데이터셋 테이블이면 "
+                + DataSchema.qualify("role")
+                + " 형식으로 명시하세요.");
   }
 
   /**
