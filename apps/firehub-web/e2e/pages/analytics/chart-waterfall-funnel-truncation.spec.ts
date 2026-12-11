@@ -4,6 +4,7 @@ import { createChart, createDashboard, createQueryResult, createWidget } from '.
 import { setupNewChartBuilderMocks } from '../../fixtures/analytics.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
+import { waitForGridSettled } from '../../fixtures/frames';
 
 /**
  * 워터폴·퍼널 차트 행 상한 자르기·안내 E2E (WD-1328)
@@ -48,12 +49,13 @@ function positiveBars(page: Page) {
   return page.locator('.recharts-bar-rectangle path[fill="var(--success)"]');
 }
 
-/** 위젯 하나(chartType)가 든 대시보드를 모킹하고 연다. rows 는 차트 데이터 응답으로 그대로 쓴다 — 워터폴·퍼널이 함께 쓴다 */
+/** 위젯 하나(chartType)가 든 대시보드를 모킹하고 연다. rows 는 차트 데이터 응답으로 그대로 쓴다 — 워터폴·퍼널이 함께 쓴다. settleGrid 는 격자 카드 전환 대기 여부 */
 async function openChartDashboard(
   page: Page,
   chartType: 'WATERFALL' | 'FUNNEL',
   rows: { name: string; value: number | string }[],
   widgetHeight = 4,
+  settleGrid = true,
 ) {
   const widget = createWidget({ id: 1, chartId: 1, chartName: '많은 단계', chartType, width: 6, height: widgetHeight });
   const chart = createChart({ id: 1, name: '많은 단계', chartType, config: { xAxis: 'name', yAxis: ['value'] } });
@@ -65,6 +67,9 @@ async function openChartDashboard(
   await mockApi(page, 'GET', '/api/v1/analytics/charts/1', chart);
   await mockApi(page, 'GET', '/api/v1/analytics/charts', { content: [], page: 0, size: 20, totalElements: 0, totalPages: 0 });
   await page.goto('/analytics/dashboards/1');
+  // WD-1396: 처음 폭 1280 배치 뒤 실제 폭으로 줄어드는 카드 폭 전환(200ms)이 끝난 뒤에 위치를 읽게 한다.
+  // 390px 처럼 격자 항목이 없는 좁은 화면에서는 기다릴 대상이 없어 settleGrid=false 로 건너뛴다.
+  if (settleGrid) await waitForGridSettled(page);
 }
 
 /** 안내와 그림이 모두 그 안내가 든 위젯 카드(.react-grid-item) 밖으로 넘치지 않는지 본다 */
@@ -196,7 +201,7 @@ test.describe('퍼널 앞 20단계 자르기 (WD-1328)', () => {
 
   test('390px 폭에서 안내가 한 줄로 잘려 보인다', async ({ authenticatedPage: page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await openChartDashboard(page, 'FUNNEL', makeRows(1000));
+    await openChartDashboard(page, 'FUNNEL', makeRows(1000), 4, false);
     const notice = page.getByTestId('funnel-truncation-notice');
     await expect(notice).toBeVisible();
     // 좁은 폭에서는 그리드 항목 클래스가 없을 수 있어 위젯 차트 영역(카드 안쪽)을 경계로 삼는다
