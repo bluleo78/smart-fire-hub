@@ -2476,6 +2476,93 @@ class ApiCallExecutorTest {
     verify(dataTableService, never()).createTempTable(anyString());
   }
 
+  /** 페이지네이션만 바꾼 사본(WD-1455). */
+  private static ApiCallConfig withPagination(
+      ApiCallConfig base, ApiCallConfig.PaginationConfig pagination) {
+    return new ApiCallConfig(
+        base.url(),
+        base.method(),
+        base.headers(),
+        base.queryParams(),
+        base.body(),
+        base.responseFormat(),
+        base.dataPath(),
+        base.fieldMappings(),
+        base.sourceTimezone(),
+        pagination,
+        base.retry(),
+        base.timeoutMs(),
+        base.maxDurationMs(),
+        base.maxResponseSizeMb(),
+        base.inlineAuth(),
+        base.apiConnectionId(),
+        base.path(),
+        base.customUrl());
+  }
+
+  /**
+   * WD-1455 — OFFSET 이고 pageSize 가 1 미만(0·음수)이면 첫 호출 전에 한국어 ApiCallException 으로 막는다. 막지 않으면 offset
+   * 이 늘지 않아 같은 페이지만 받고 끝나거나(외부 실행기는 100 으로 몰래 보정) 한다. type 은 대소문자를 구분하지 않는다. REPLACE 라도 임시 테이블이
+   * 만들어지지 않아 정리할 것이 남지 않는다.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"OFFSET", "offset"})
+  void execute_offsetPageSizeZeroOrNegative_rejectedBeforeAnyCall(String type) {
+    for (int size : new int[] {0, -1}) {
+      ApiCallConfig config =
+          withPagination(
+              simpleGetConfig("/api/items"),
+              new ApiCallConfig.PaginationConfig(type, size, "offset", "limit", null));
+
+      assertThatThrownBy(() -> executor.execute(config, "out_table", null, "REPLACE", null))
+          .isInstanceOf(ApiCallException.class)
+          .hasMessage(ApiCallErrorMessages.pageSizeOutOfRange());
+    }
+
+    assertThat(wireMock.getAllServeEvents()).isEmpty();
+    verify(dataTableService, never()).createTempTable(anyString());
+  }
+
+  /** WD-1455 — OFFSET 이 아닌 페이지네이션(NONE)은 pageSize 가 0 이어도 영향 없이 한 번 호출한다. */
+  @Test
+  void execute_nonOffsetWithPageSizeZero_unaffected() {
+    wireMock.stubFor(
+        get(urlEqualTo("/api/items"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody("{\"items\":[{\"name\":\"a\",\"age\":1}]}")));
+    ApiCallConfig config =
+        withPagination(
+            simpleGetConfig("/api/items"),
+            new ApiCallConfig.PaginationConfig("NONE", 0, null, null, null));
+
+    executor.execute(config, "t", null, "APPEND", null);
+
+    wireMock.verify(1, getRequestedFor(urlEqualTo("/api/items")));
+  }
+
+  /** WD-1455 — pageSize 1 은 막히지 않고 첫 호출까지 간다(경계값). */
+  @Test
+  void execute_offsetPageSizeOne_proceedsToCall() {
+    wireMock.stubFor(
+        get(urlPathEqualTo("/api/items"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody("{\"items\":[]}")));
+    ApiCallConfig config =
+        withPagination(
+            simpleGetConfig("/api/items"),
+            new ApiCallConfig.PaginationConfig("OFFSET", 1, "offset", "limit", null));
+
+    executor.execute(config, "t", null, "APPEND", null);
+
+    wireMock.verify(1, getRequestedFor(urlPathEqualTo("/api/items")));
+  }
+
   // -------------------------------------------------------------------------
   // WD-969: 받은 메서드를 그대로 보낸다 (PUT·DELETE)
   // -------------------------------------------------------------------------

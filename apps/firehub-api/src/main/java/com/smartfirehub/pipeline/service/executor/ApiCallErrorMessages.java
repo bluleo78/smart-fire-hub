@@ -175,6 +175,20 @@ public final class ApiCallErrorMessages {
         + "MB 를 씁니다 — AI 어시스턴트에게 이 스텝의 응답 크기 한도를 고쳐 달라고 요청하세요.";
   }
 
+  /**
+   * 돌 수 없는 OFFSET 페이지 크기(pageSize &lt; 1) 문구(WD-1455) — 실행기가 첫 호출 전에 막을 때 실행 기록에 남긴다. 최솟값·기본값은 실행기
+   * 상수에서 가져온다.
+   */
+  public static String pageSizeOutOfRange() {
+    return "페이지 크기(pageSize)가 잘못되었습니다. "
+        + ApiCallExecutor.MIN_PAGE_SIZE
+        + "~"
+        + ApiCallExecutor.MAX_PAGE_SIZE
+        + " 사이의 정수로 고치거나 지우면 기본 "
+        + ApiCallExecutor.DEFAULT_PAGE_SIZE
+        + " 을 씁니다 — AI 어시스턴트에게 이 스텝의 페이지 크기를 고쳐 달라고 요청하세요.";
+  }
+
   /** 한도 값을 모르는 경로(미리보기 등)용. */
   public static String responseTooLarge() {
     return "응답 크기가 너무 큽니다 — 페이지 크기를 줄여 보세요";

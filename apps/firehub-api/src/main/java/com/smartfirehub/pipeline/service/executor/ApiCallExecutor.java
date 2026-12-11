@@ -35,7 +35,32 @@ public class ApiCallExecutor {
   private static final int DEFAULT_MAX_RETRIES = 3;
   private static final int DEFAULT_INITIAL_BACKOFF = 1_000;
   private static final int DEFAULT_MAX_BACKOFF = 30_000;
-  private static final int DEFAULT_PAGE_SIZE = 100;
+
+  /**
+   * OFFSET 페이지 크기 기본값 — 설정이 비었을 때 쓴다(문구 {@link ApiCallErrorMessages#pageSizeOutOfRange()} 도 참조).
+   */
+  static final int DEFAULT_PAGE_SIZE = 100;
+
+  /**
+   * OFFSET 페이지 크기 최솟값(WD-1455) — 1 미만이면 offset 이 늘지 않아 같은 페이지만 가져오고, 외부(Python) 실행기는 기본값으로 몰래 보정한다.
+   */
+  public static final int MIN_PAGE_SIZE = 1;
+
+  /**
+   * OFFSET 페이지 크기 최댓값 — 저장 검증(PipelineService)과 실행 오류 안내가 같은 범위를 말하도록 한 곳에 둔다(응답 크기 한도 상수와 같은 방식).
+   */
+  public static final int MAX_PAGE_SIZE = 10_000;
+
+  /**
+   * 돌 수 있는 페이지네이션 설정인지(WD-1455) — OFFSET 이고 pageSize 가 정해져 있는데 1 미만이면 false. type 은 루프 분기와 같이 대소문자를
+   * 구분하지 않고, pageSize 가 비면 기본값이라 통과시킨다. 러너(외부 실행기 경로)와 실행기가 같은 판정을 쓰도록 한 곳에 둔다.
+   */
+  public static boolean isRunnablePageSize(ApiCallConfig.PaginationConfig pagination) {
+    return pagination == null
+        || !"OFFSET".equalsIgnoreCase(pagination.type())
+        || pagination.pageSize() == null
+        || pagination.pageSize() >= MIN_PAGE_SIZE;
+  }
 
   /** 응답 크기 한도 기본값(MB) — 설정이 비었을 때 쓴다. 저장 검증(PipelineService)도 같은 값을 쓴다. */
   public static final int DEFAULT_MAX_RESPONSE_SIZE_MB = 10;
@@ -140,6 +165,12 @@ public class ApiCallExecutor {
             : DEFAULT_MAX_RESPONSE_SIZE_MB;
     if (!isRunnableMaxResponseSizeMb(maxResponseSizeMb)) {
       throw new ApiCallException(ApiCallErrorMessages.maxResponseSizeOutOfRange());
+    }
+
+    // 0-1. OFFSET 페이지 크기(WD-1455) — 1 미만이면 임시 테이블·클라이언트 생성·첫 호출보다 먼저 재시도 없는
+    // ApiCallException 으로 막는다. 러너는 외부(Python) 실행기 경로에서도 같은 판정(isRunnablePageSize)으로 먼저 막는다.
+    if (!isRunnablePageSize(config.pagination())) {
+      throw new ApiCallException(ApiCallErrorMessages.pageSizeOutOfRange());
     }
 
     // 1. URL 결정: apiConnectionId → baseUrl+path, customUrl, 또는 레거시 url 순으로 해석

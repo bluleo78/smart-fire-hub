@@ -510,6 +510,14 @@ public class PipelineAsyncRunner {
           if ("maxResponseSizeMb".equals(field)) {
             throw new ScriptExecutionException(ApiCallErrorMessages.maxResponseSizeOutOfRange());
           }
+          // WD-1455: 정수가 아니거나 int 를 넘는 pageSize("abc" 등)도 Jackson 영문 원문 대신 고칠 방법을 알린다.
+          // pagination.pageSize 만 해당한다(같은 이름의 다른 칸 오인 방지).
+          int pn = je.getPath().size();
+          if ("pageSize".equals(field)
+              && pn >= 2
+              && "pagination".equals(je.getPath().get(pn - 2).getPropertyName())) {
+            throw new ScriptExecutionException(ApiCallErrorMessages.pageSizeOutOfRange());
+          }
           break;
         }
       }
@@ -1228,6 +1236,12 @@ public class PipelineAsyncRunner {
             && apiCallConfig.maxResponseSizeMb() != null
             && !ApiCallExecutor.isRunnableMaxResponseSizeMb(apiCallConfig.maxResponseSizeMb())) {
           throw new ScriptExecutionException(ApiCallErrorMessages.maxResponseSizeOutOfRange());
+        }
+        // WD-1455: 1 미만 OFFSET 페이지 크기는 호출 전에 막는다 — 외부(Python) 실행기는 이 값을 조용히 100 으로 보정해 사용자가 모르는 채
+        // 다른 limit 로 호출하고, Java 실행기는 같은 페이지만 가져오고 끝난다. 두 경로를 같은 실패로 맞춘다.
+        if (apiCallConfig != null
+            && !ApiCallExecutor.isRunnablePageSize(apiCallConfig.pagination())) {
+          throw new ScriptExecutionException(ApiCallErrorMessages.pageSizeOutOfRange());
         }
         // WD-986: 잘못된 메서드를 임시 테이블을 만든 뒤에 알아채지 않도록 호출 전에 막는다 — 외부(Python) 실행기는 요청 직전까지 진행돼 임시
         // 테이블을 만든 뒤에야 실패했다. 문구는 저장 검증(같은 ApiCallErrorMessages)과 같아 사용자가 고칠 곳을 같은 말로 듣는다. 표준이

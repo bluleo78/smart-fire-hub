@@ -1154,6 +1154,55 @@ class PipelineAsyncRunnerTest {
     verifyNoExternalCall();
   }
 
+  /** pagination.pageSize 처럼 부모 칸까지 경로에 든 변환 실패(WD-1455). */
+  private static tools.jackson.databind.DatabindException nestedConversionFailure(
+      String parent, String field) {
+    tools.jackson.databind.DatabindException failure = conversionFailureAt(field);
+    failure.prependPath(new Object(), parent);
+    return failure;
+  }
+
+  /** WD-1455 — 변환 자체가 pageSize 때문에 실패하면(숫자 아님·int 초과) Jackson 원문 대신 고칠 방법을 한국어로 남기고 호출 전에 실패한다. */
+  @Test
+  void executeStep_apiCallPageSizeUnconvertible_failsWithKoreanMessage() {
+    when(objectMapper.convertValue(any(), eq(ApiCallConfig.class)))
+        .thenThrow(nestedConversionFailure("pagination", "pageSize"));
+
+    String status =
+        runner.executeStep(316L, apiStepWithMaxResponseSize(10), 21L, "TestPipeline", 2L, true);
+
+    assertThat(status).isEqualTo("FAILED");
+    verify(executionRepository, times(1))
+        .updateStepExecution(
+            eq(316L),
+            eq("FAILED"),
+            isNull(),
+            isNull(),
+            eq(ApiCallErrorMessages.pageSizeOutOfRange()),
+            isNull(),
+            any());
+    verifyNoExternalCall();
+  }
+
+  /** WD-1455 — 이름만 pageSize 인 다른 칸의 변환 실패는 페이지 크기 문구로 바꾸지 않는다. */
+  @Test
+  void executeStep_apiCallOtherPageSizeNamedField_notReportedAsPageSize() {
+    when(objectMapper.convertValue(any(), eq(ApiCallConfig.class)))
+        .thenThrow(nestedConversionFailure("queryParams", "pageSize"));
+
+    runner.executeStep(316L, apiStepWithMaxResponseSize(10), 21L, "TestPipeline", 2L, true);
+
+    verify(executionRepository, never())
+        .updateStepExecution(
+            eq(316L),
+            eq("FAILED"),
+            isNull(),
+            isNull(),
+            eq(ApiCallErrorMessages.pageSizeOutOfRange()),
+            isNull(),
+            any());
+  }
+
   /** WD-810 — 다른 필드 때문에 변환이 실패하면 예전과 같게 처리한다(한국어 한도 문구를 남기지 않는다). */
   @Test
   void executeStep_apiCallOtherFieldConversionFailure_notReportedAsMaxResponseSize() {
@@ -1199,6 +1248,55 @@ class PipelineAsyncRunnerTest {
         org.junit.jupiter.params.provider.Arguments.of("  ", null),
         org.junit.jupiter.params.provider.Arguments.of(101, 101),
         org.junit.jupiter.params.provider.Arguments.of(2047, 2047));
+  }
+
+  /** WD-1455 — 변환 결과의 pagination 만 지정한 API_CALL 설정(나머지는 최소 설정). */
+  private ApiCallConfig apiConfigWithPagination(ApiCallConfig.PaginationConfig pagination) {
+    ApiCallConfig base = minimalApiConfig();
+    return new ApiCallConfig(
+        base.url(),
+        base.method(),
+        null,
+        null,
+        null,
+        null,
+        base.dataPath(),
+        base.fieldMappings(),
+        null,
+        pagination,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null);
+  }
+
+  /** WD-1455 — 외부 실행기 경로(운영 기본값)에서도 1 미만 OFFSET 페이지 크기는 호출 전에 실패한다. */
+  @ParameterizedTest
+  @ValueSource(ints = {0, -1, -5})
+  void executeStep_apiCallOffsetPageSizeBelowOne_failsBeforeCall(int pageSize) {
+    when(objectMapper.convertValue(any(), eq(ApiCallConfig.class)))
+        .thenReturn(
+            apiConfigWithPagination(
+                new ApiCallConfig.PaginationConfig("offset", pageSize, null, null, null)));
+
+    String status =
+        runner.executeStep(315L, apiStepWithMaxResponseSize(10), 21L, "TestPipeline", 2L, true);
+
+    assertThat(status).isEqualTo("FAILED");
+    verify(executionRepository, times(1))
+        .updateStepExecution(
+            eq(315L),
+            eq("FAILED"),
+            isNull(),
+            isNull(),
+            eq(ApiCallErrorMessages.pageSizeOutOfRange()),
+            isNull(),
+            any());
+    verifyNoExternalCall();
   }
 
   /** WD-810 — 실행 기록에 남는 문구의 실제 텍스트(문구가 의도한 문장과 같은지). */

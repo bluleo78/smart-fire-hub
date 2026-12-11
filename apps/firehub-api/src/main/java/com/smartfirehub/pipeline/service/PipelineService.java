@@ -2213,9 +2213,9 @@ public class PipelineService {
   }
 
   /** API_CALL OFFSET 페이지네이션 페이지 크기 허용 범위(WD-362) — 화면 PAGE_SIZE_RANGE 와 같다. */
-  static final int MIN_PAGE_SIZE = 1;
+  static final int MIN_PAGE_SIZE = ApiCallExecutor.MIN_PAGE_SIZE;
 
-  static final int MAX_PAGE_SIZE = 10_000;
+  static final int MAX_PAGE_SIZE = ApiCallExecutor.MAX_PAGE_SIZE;
 
   static final String PAGE_SIZE_RANGE_MESSAGE =
       "페이지 크기는 " + MIN_PAGE_SIZE + "~" + MAX_PAGE_SIZE + " 사이의 정수여야 합니다";
