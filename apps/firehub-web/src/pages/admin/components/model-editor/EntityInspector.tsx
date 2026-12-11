@@ -36,13 +36,17 @@ interface Props {
   // 호출하면 saveState가 갈라져 툴바 칩이 조용히 멈춘다(Task 4 리뷰 IMP-1).
   mutations: OntologyElementMutations;
   // 타입 삭제 성공 시 호출 — 부모가 선택 상태를 비워 더 이상 존재하지 않는 타입을 계속 지목하지 않게 한다.
-  onDeleted?: () => void;
+  // 서버가 이 타입의 관계(FK CASCADE)도 함께 지우므로 삭제 결과의 지운 관계 id 를 함께 넘긴다 — 부모가
+  // 기다리는 사이 그 관계를 골랐으면 같이 풀어야 한다(WD-1376 리뷰 후속 ②).
+  onDeleted?: (removedRelationIds?: number[]) => void;
   // 생성 성공 시 호출 — 부모가 새로 만들어진 타입을 선택 상태로 전환한다(RelationInspector와 대칭).
   onCreated?: (entityTypeId: number) => void;
   // 생성 폼을 취소했을 때 호출 — 부모가 "생성 중" 상태를 끈다.
   onCancel?: () => void;
-  // 타입 삭제 확인 다이얼로그를 닫을 때 포커스를 돌려받을 대상(M-2, Task 6 리뷰) — 삭제 트리거
-  // 자신이 삭제 성공과 함께 사라지므로 DeleteTypeConfirm.tsx로 그대로 전달한다.
+  // 타입 삭제 확인 다이얼로그 닫힘 시 포커스 복귀 폴백 대상(M-2, Task 6 리뷰) — 트리거가 닫힘과 함께
+  // 사라질 수 있어 DeleteTypeConfirm.tsx로 그대로 전달한다. 삭제 성공 때의 초점 복귀는 부모의
+  // clearModelSelection 이 "지운 요소가 아직 현재 선택일 때만" 조건부로 한다(WD-1376) — 이 ref 는
+  // 대화상자 닫힘 폴백에만 쓰인다.
   restoreFocusRef?: React.RefObject<HTMLElement | null>;
   // 선택된 온톨로지의 생명주기 상태(M-4.2, S2 최종 리뷰) — active 온톨로지의 마지막 엔티티 타입은
   // 서버(OntologyElementService.deleteEntityType)가 "엔티티 타입은 최소 1개 이상이어야 합니다."
@@ -378,7 +382,7 @@ function EditEntityForm({
   schema: OntologySchema;
   entity: EntityTypeDef & { id: number };
   mutations: OntologyElementMutations;
-  onDeleted?: () => void;
+  onDeleted?: (removedRelationIds?: number[]) => void;
   restoreFocusRef?: React.RefObject<HTMLElement | null>;
   status?: OntologyStatus;
   onDirtyChange?: ReportDirty;
@@ -660,7 +664,9 @@ function EditEntityForm({
             // 포커스 복귀는 부모가 한다(WD-1376) — 여기서 늘 focus() 를 불러도, 삭제 응답을 기다리는 사이
             // 다른 요소를 골라 입력 중이면 그 초점을 빼앗는다. 부모의 clearModelSelection 이 "지운 요소가 아직
             // 현재 선택일 때만" 초점을 옮기고 선택을 푼다(#328류 <body> 유실 회피 순서도 거기서 지킨다).
-            onDeleted?.();
+            // 서버가 함께 지운 관계(FK CASCADE) id 도 넘겨, 기다리는 사이 그 관계를 골랐으면 같이 푼다
+            // (WD-1376 리뷰 후속 ②).
+            onDeleted?.(result.deletedRelationIds);
           });
         }}
         trigger={
