@@ -4,7 +4,10 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
 
-/** URL 결합 유틸 테스트. baseUrl 끝 슬래시 제거, path 앞 슬래시 정규화, null/blank path 처리를 검증한다. 쿼리·프래그먼트가 있는 baseUrl 과 path 자체 쿼리의 결합 규칙(WD-1416)도 함께 검증한다. */
+/**
+ * URL 결합 유틸 테스트. baseUrl 끝 슬래시 제거, path 앞 슬래시 정규화, null/blank path 처리를 검증한다. 쿼리·프래그먼트가 있는 baseUrl 과
+ * path 자체 쿼리의 결합 규칙(WD-1416)도 함께 검증한다. path 쪽 쿼리·프래그먼트를 나눠 결합하고(WD-1418) 프래그먼트는 결과에서 빠진다.
+ */
 class UrlUtilsTest {
 
   @Test
@@ -58,12 +61,11 @@ class UrlUtilsTest {
         "https://a.com/h?x=2&a=1", UrlUtils.joinUrl("https://a.com/?a=1", "/h?x=2"));
   }
 
-  /** 프래그먼트는 맨 뒤에 남는다 — path 를 쿼리·프래그먼트 앞에 붙인다. */
+  /** (WD-1416·WD-1418) 프래그먼트는 뒤에 남지 않고 요청 URL 에서 빠진다 — 쿼리는 그대로 뒤에 남는다. */
   @Test
-  void joinUrl_fragmentInBaseUrl_staysLast() {
-    assertEquals(
-        "https://a.com/p/h?a=1#f", UrlUtils.joinUrl("https://a.com/p?a=1#f", "/h"));
-    assertEquals("https://a.com/p/h#f", UrlUtils.joinUrl("https://a.com/p#f", "/h"));
+  void joinUrl_fragmentInBaseUrl_dropped() {
+    assertEquals("https://a.com/p/h?a=1", UrlUtils.joinUrl("https://a.com/p?a=1#f", "/h"));
+    assertEquals("https://a.com/p/h", UrlUtils.joinUrl("https://a.com/p#f", "/h"));
   }
 
   /** path 를 무시하는 분기(null/blank/"/")는 쿼리가 있어도 기존과 같은 값을 돌려준다. */
@@ -72,5 +74,45 @@ class UrlUtilsTest {
     assertEquals("https://a.com/?a=1", UrlUtils.joinUrl("https://a.com/?a=1", "/"));
     assertEquals("https://a.com/?a=1", UrlUtils.joinUrl("https://a.com/?a=1", null));
     assertEquals("https://a.com/?a=1", UrlUtils.joinUrl("https://a.com/?a=1", ""));
+  }
+
+  /** (WD-1418) 쿼리만 있는 path 는 경로 자리에 붙는다 — 끝 슬래시를 만들지 않는다. */
+  @Test
+  void joinUrl_queryOnlyPath_noLeadingSlash() {
+    assertEquals(
+        "https://h/getWthrDataList?pageNo=1&serviceKey=K",
+        UrlUtils.joinUrl("https://h/getWthrDataList?serviceKey=K", "?pageNo=1"));
+    assertEquals(
+        "https://h/getWthrDataList?pageNo=1",
+        UrlUtils.joinUrl("https://h/getWthrDataList", "?pageNo=1"));
+    assertEquals("https://a.com?x=1&a=1", UrlUtils.joinUrl("https://a.com/?a=1", "?x=1"));
+    assertEquals("https://a.com?x=1", UrlUtils.joinUrl("https://a.com", "?x=1"));
+  }
+
+  /** (WD-1418) path 의 프래그먼트 뒤로 base 쿼리가 밀리지 않는다 — 쿼리는 프래그먼트 앞, 프래그먼트는 버린다. */
+  @Test
+  void joinUrl_fragmentInPath_queryBeforeFragmentAndFragmentDropped() {
+    assertEquals(
+        "https://api.x.com/v1/items?serviceKey=K",
+        UrlUtils.joinUrl("https://api.x.com/v1?serviceKey=K", "/items#top"));
+    assertEquals(
+        "https://api.x.com/v1/items", UrlUtils.joinUrl("https://api.x.com/v1", "/items#top"));
+    assertEquals("https://a.com/h?x=1", UrlUtils.joinUrl("https://a.com", "/h?x=1#top"));
+  }
+
+  /** (WD-1418) 프래그먼트는 요청에 전송되지 않으므로 어느 쪽에 있어도 결과에서 빠진다. */
+  @Test
+  void joinUrl_fragmentDropped_inBaseUrlAndPathAndEarlyReturn() {
+    assertEquals("https://a.com/p/h?a=1", UrlUtils.joinUrl("https://a.com/p?a=1#f", "/h"));
+    assertEquals("https://a.com/p/h", UrlUtils.joinUrl("https://a.com/p#f", "/h"));
+    assertEquals("https://a.com/p", UrlUtils.joinUrl("https://a.com/p#f", "/"));
+    assertEquals("https://a.com/p", UrlUtils.joinUrl("https://a.com/p#f", null));
+  }
+
+  /** (WD-1418) path 에 프래그먼트만 있으면 경로·쿼리가 없으므로 "/" 분기와 같은 값을 준다. */
+  @Test
+  void joinUrl_pathFragmentOnly_returnsBaseWithoutFragment() {
+    assertEquals("https://a.com/p?a=1", UrlUtils.joinUrl("https://a.com/p?a=1#f", "#top"));
+    assertEquals("https://a.com/p", UrlUtils.joinUrl("https://a.com/p#f", "#top"));
   }
 }
