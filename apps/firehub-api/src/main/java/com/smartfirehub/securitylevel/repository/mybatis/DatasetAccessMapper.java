@@ -48,4 +48,11 @@ public interface DatasetAccessMapper {
   /** 여러 사용자(조각)의 자격 원자료 행 — {@link #selectClearanceRows} 와 같은 조인. */
   List<ClearanceRoleRow> selectClearanceRowsByUsers(
       @Param("chunks") List<List<Long>> chunks, @Param("tenantId") long tenantId);
+
+  /** 주어진 역할(조각)을 가진 사용자의 자격 원자료 행 — {@link #selectClearanceRows} 와 같은 조인(WD-1410). */
+  List<ClearanceRoleRow> selectClearanceRowsByRoles(
+      @Param("chunks") List<List<Long>> chunks, @Param("tenantId") long tenantId);
+
+  /** 시스템 ADMIN 역할(이름 ADMIN + is_system)을 가진 사용자의 자격 원자료 행 — 같은 조인(WD-1410). */
+  List<ClearanceRoleRow> selectClearanceRowsSystemAdmins(@Param("tenantId") long tenantId);
 }

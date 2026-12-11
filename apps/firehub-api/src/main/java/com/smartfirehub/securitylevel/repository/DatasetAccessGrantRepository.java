@@ -112,23 +112,20 @@ public interface DatasetAccessGrantRepository {
   int copy(long fromDatasetId, long toDatasetId, Long grantedBy);
 
   /**
-   * 이 역할이 허용 항목으로 걸린 데이터셋 행을 id 오름차순으로 {@code FOR UPDATE} 잠근다(후속 F4 — 역할 삭제 경합).
+   * 허용 항목에 주어진 사용자 또는 역할이 걸린 데이터셋 id(WD-1410). 사용자 항목과 역할 항목 어느 쪽이든 걸리면 포함한다. 데이터셋 등급과 무관하게 돌려준다 —
+   * 지금은 일반 등급이어도 동시에 허용 목록 필수 등급으로 올라가는 중일 수 있어 잠금 대상에서 빼면 경합 틈이 생긴다. 둘 다 비면 빈 집합.
+   */
+  Set<Long> findDatasetIdsGrantedTo(Collection<Long> userIds, Collection<Long> roleIds);
+
+  /**
+   * 주어진 데이터셋 행을 id 오름차순으로 {@code FOR UPDATE} 잠그고 잠근 id 를 돌려준다(WD-1410). 허용 목록 항목을 줄이는 쪽(항목 제거·역할
+   * 삭제·사용자 변경)이 같은 순서로 잠가 서로 직렬화하고 교착을 피한다. 없는 id 는 무시한다. 빈 입력은 빈 목록.
    *
-   * <p>왜: 역할 삭제의 "유일한 허용 항목" 검사가 잠금 없이 돌면, 같은 데이터셋의 다른 항목 제거({@code
-   * DatasetSecurityService.removeGrant})와 동시에 진행될 때 서로의 미커밋 삭제를 못 보고 둘 다 통과해 데이터셋이 고아가 된다. 항목 제거는
-   * 이미 같은 데이터셋 행을 {@code FOR UPDATE} 로 잠그므로, 역할 삭제도 같은 행을 먼저 잠가 둘을 직렬화한다. 항목 제거는 행 1개만 잠그고 여기는 id
-   * 오름차순으로 잠그므로 잠금 순서가 엇갈려 교착할 일이 없다(역할 삭제끼리도 같은 순서). 등급과 무관하게 잠근다 — 등급 변경({@code changeLevel})도 같은
-   * 행을 UPDATE 하므로, 허용 목록 등급으로 올리는 중인 데이터셋도 새 등급으로 검사된다. 조인 없이 dataset 행만 잠근다.
-   *
-   * <p>검사({@link #datasetsWhereRoleIsSoleGrantOnAllowlistLevel})는 반드시 이 잠금이 돌아온 <b>뒤의 별도 문장</b>으로
-   * 한다 — READ COMMITTED 는 문장 시작 시점 스냅샷을 보므로, 잠금 대기 뒤 새 문장이어야 상대의 커밋된 제거가 보인다.
+   * <p>검사는 반드시 이 잠금이 돌아온 <b>뒤의 별도 문장</b>으로 한다(READ COMMITTED 는 문장 시작 시점 스냅샷을 본다).
    *
    * @return 잠근 데이터셋 id(오름차순)
    */
-  List<Long> lockDatasetsGrantedToRole(long roleId);
-
-  /** 이 역할이 "유일한 허용 항목"인 allowlist_required 데이터셋 — 역할 삭제가 고아 데이터셋을 만들지 않게 하는 검사용(판단 사항 14). */
-  List<Long> datasetsWhereRoleIsSoleGrantOnAllowlistLevel(long roleId);
+  List<Long> lockDatasetRows(Collection<Long> datasetIds);
 
   /**
    * 이 등급에 속하면서 허용 항목이 하나도 없는 데이터셋 id. 허용 목록 시드와 영향 수 계산이 같은 정의를 쓰도록 한 곳에 둔다.

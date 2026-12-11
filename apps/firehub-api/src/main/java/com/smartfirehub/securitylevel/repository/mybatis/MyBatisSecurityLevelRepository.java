@@ -8,6 +8,7 @@ import com.smartfirehub.securitylevel.access.LevelPolicy;
 import com.smartfirehub.securitylevel.dto.SecurityLevelRequest;
 import com.smartfirehub.securitylevel.repository.SecurityLevelRepository;
 import com.smartfirehub.securitylevel.repository.SystemAdminRole;
+import com.smartfirehub.securitylevel.repository.mybatis.SecurityLevelRows.DatasetLevelId;
 import com.smartfirehub.securitylevel.repository.mybatis.SecurityLevelRows.LevelCount;
 import com.smartfirehub.securitylevel.repository.mybatis.SecurityLevelRows.LevelRoleCount;
 import com.smartfirehub.securitylevel.repository.mybatis.SecurityLevelRows.RankEntry;
@@ -239,6 +240,19 @@ public class MyBatisSecurityLevelRepository implements SecurityLevelRepository {
       return new HashSet<>();
     }
     return new HashSet<>(mapper.selectDistinctLevelIds(InChunks.of(datasetIds)));
+  }
+
+  /** 빈 입력은 빈 맵(jOOQ 와 같다), id 는 500 개씩 청크. */
+  @Override
+  public Map<Long, Long> findDatasetLevelIds(Collection<Long> datasetIds) {
+    Map<Long, Long> result = new HashMap<>();
+    if (datasetIds.isEmpty()) {
+      return result;
+    }
+    for (DatasetLevelId r : mapper.selectDatasetLevelIds(InChunks.of(datasetIds))) {
+      result.put(r.datasetId(), r.levelId());
+    }
+    return result;
   }
 
   @Override

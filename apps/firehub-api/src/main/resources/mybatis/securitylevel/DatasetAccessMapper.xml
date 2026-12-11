@@ -118,4 +118,20 @@
        AND ur.tenant_id = #{tenantId}
   </select>
 
+  <!-- 주어진 역할(조각)을 가진 사용자 — 같은 자격 조인(WD-1410). -->
+  <select id="selectClearanceRowsByRoles" resultMap="clearanceRoleRow">
+    <include refid="clearanceJoin"/>
+     WHERE <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.inChunks"><property name="col" value="ur.role_id"/></include>
+       AND ur.tenant_id = #{tenantId}
+  </select>
+
+  <!-- 시스템 ADMIN 역할 보유자 — SystemAdminRole.matches 와 같은 규칙(이름 ADMIN + is_system)(WD-1410).
+       아래 r.name = 'ADMIN' 은 SystemAdminRole.NAME 과 같아야 한다 — 상수가 바뀌면 이 문장도 함께 고친다(SQL 에는 상수를 넘길 수 없어 리터럴로 중복해 둔다). -->
+  <select id="selectClearanceRowsSystemAdmins" resultMap="clearanceRoleRow">
+    <include refid="clearanceJoin"/>
+     WHERE r.name = 'ADMIN'
+       AND r.is_system = <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.sqlTrue"/>
+       AND ur.tenant_id = #{tenantId}
+  </select>
+
 </mapper>

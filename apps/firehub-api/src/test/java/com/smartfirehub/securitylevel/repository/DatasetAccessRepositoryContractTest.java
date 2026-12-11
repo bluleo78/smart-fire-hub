@@ -7,6 +7,7 @@ import com.smartfirehub.securitylevel.access.Clearance;
 import com.smartfirehub.securitylevel.access.DatasetVisibility;
 import com.smartfirehub.securitylevel.access.LevelPolicy;
 import com.smartfirehub.securitylevel.repository.DatasetAccessRepository.AccessFacts;
+import com.smartfirehub.securitylevel.repository.DatasetAccessRepository.ClearanceRoleRow;
 import com.smartfirehub.securitylevel.repository.DatasetAccessRepository.ClearanceRow;
 import com.smartfirehub.user.repository.TenantPairContractBase;
 import java.util.ArrayList;
@@ -422,5 +423,125 @@ public abstract class DatasetAccessRepositoryContractTest extends TenantPairCont
     }
     assertThat(inA(() -> repository().findMaxRanksByUser(ids, tenantA)))
         .isEqualTo(Map.of(u1, 5, u2, 3));
+  }
+
+  // ------------------------------------------------------------------ 자격 원자료 단순 조회(WD-1410)
+
+  @Test
+  @DisplayName(
+      "findClearanceRoleRows — ACTIVE 멤버·활성 계정의 이 테넌트 역할만 (사용자, 역할, rank) 행으로 돌려주고 역할이 여럿이면 행도 여럿이다")
+  void findClearanceRoleRows_activeOnly() {
+    long l3 = level(tenantA, "l3", 3, false, false);
+    long l5 = level(tenantA, "l5", 5, false, false);
+    long u1 = member("u1");
+    long r3 = roleFor(u1, "r3", l3);
+    long r5 = roleFor(u1, "r5", l5);
+    long u2 = member("u2");
+    long r23 = roleFor(u2, "r23", l3);
+    // 걸러져야 하는 사용자 — 정지 멤버, 비활성 계정, 다른 테넌트에만 멤버.
+    long suspended = fx.createUser(prefix + "-susp", null);
+    fx.createMembership(suspended, tenantA, "SUSPENDED");
+    roleFor(suspended, "rs", l5);
+    long inactive = member("inact");
+    roleFor(inactive, "ri", l5);
+    fx.setUserActive(inactive, false);
+    long onlyB = fx.createUser(prefix + "-onlyb", null);
+    fx.createMembership(onlyB, tenantB, "ACTIVE");
+    roleFor(onlyB, "rb", l5);
+
+    List<ClearanceRoleRow> rows =
+        inA(
+            () ->
+                repository()
+                    .findClearanceRoleRows(List.of(u1, u2, suspended, inactive, onlyB), tenantA));
+
+    assertThat(rows)
+        .containsExactlyInAnyOrder(
+            new ClearanceRoleRow(u1, r3, prefix + "-r3", false, 3),
+            new ClearanceRoleRow(u1, r5, prefix + "-r5", false, 5),
+            new ClearanceRoleRow(u2, r23, prefix + "-r23", false, 3));
+    assertThat(inA(() -> repository().findClearanceRoleRows(List.of(), tenantA))).isEmpty();
+    // 인자 테넌트가 다르면 A 의 역할을 세지 않는다.
+    assertThat(inA(() -> repository().findClearanceRoleRows(List.of(u1, u2), tenantB))).isEmpty();
+  }
+
+  @Test
+  @DisplayName("findClearanceRoleRows — 사용자 id 1001 개(Tibero IN 1000 개 상한)도 조각을 넘나들며 돌려준다")
+  void findClearanceRoleRows_1001Ids() {
+    long l3 = level(tenantA, "l3", 3, false, false);
+    long u1 = member("u1");
+    roleFor(u1, "r1", l3);
+    long u2 = member("u2");
+    roleFor(u2, "r2", l3);
+    List<Long> ids = new ArrayList<>();
+    ids.add(u1);
+    for (long i = 1; ids.size() < 700; i++) {
+      ids.add(-i);
+    }
+    ids.add(u2);
+    for (long i = 1000; ids.size() < 1001; i++) {
+      ids.add(-i);
+    }
+
+    assertThat(inA(() -> repository().findClearanceRoleRows(ids, tenantA)))
+        .extracting(ClearanceRoleRow::userId)
+        .containsExactlyInAnyOrder(u1, u2);
+  }
+
+  @Test
+  @DisplayName(
+      "findActiveMemberUserIdsByRoleIds — 그 역할을 가진 ACTIVE 멤버·활성 계정의 사용자 id 만 돌려주고 정지 멤버·비활성 계정·다른 역할은 뺀다")
+  void findActiveMemberUserIdsByRoleIds() {
+    long l3 = level(tenantA, "l3", 3, false, false);
+    long u1 = member("u1");
+    long r1 = roleFor(u1, "r1", l3);
+    long u2 = member("u2");
+    long r2 = roleFor(u2, "r2", l3);
+    fx.grantRole(tenantA, u1, r2);
+    long suspended = fx.createUser(prefix + "-susp", null);
+    fx.createMembership(suspended, tenantA, "SUSPENDED");
+    fx.grantRole(tenantA, suspended, r1);
+    long inactive = member("inact");
+    fx.grantRole(tenantA, inactive, r1);
+    fx.setUserActive(inactive, false);
+    long otherRoleUser = member("other");
+    long rOther = roleFor(otherRoleUser, "rother", l3);
+
+    assertThat(inA(() -> repository().findActiveMemberUserIdsByRoleIds(List.of(r1), tenantA)))
+        .containsExactly(u1);
+    assertThat(inA(() -> repository().findActiveMemberUserIdsByRoleIds(List.of(r1, r2), tenantA)))
+        .containsExactlyInAnyOrder(u1, u2);
+    assertThat(inA(() -> repository().findActiveMemberUserIdsByRoleIds(List.of(rOther), tenantA)))
+        .containsExactly(otherRoleUser);
+    assertThat(inA(() -> repository().findActiveMemberUserIdsByRoleIds(List.of(), tenantA)))
+        .isEmpty();
+    assertThat(inA(() -> repository().findActiveMemberUserIdsByRoleIds(List.of(r1, r2), tenantB)))
+        .isEmpty();
+  }
+
+  @Test
+  @DisplayName(
+      "findActiveSystemAdminUserIds — 시스템 ADMIN 역할을 가진 ACTIVE 멤버·활성 계정만 돌려주고 정지 멤버·비활성 계정·이름만 ADMIN 인 역할은 뺀다")
+  void findActiveSystemAdminUserIds() {
+    fx.provisionDefaults(tenantA);
+    long admin = fx.roleIdByName(tenantA, SystemAdminRole.NAME);
+    long adm = member("adm");
+    fx.grantRole(tenantA, adm, admin);
+    long suspended = fx.createUser(prefix + "-susp", null);
+    fx.createMembership(suspended, tenantA, "SUSPENDED");
+    fx.grantRole(tenantA, suspended, admin);
+    long inactive = member("inact");
+    fx.grantRole(tenantA, inactive, admin);
+    fx.setUserActive(inactive, false);
+    // 시스템 역할이 아니라 이름만 ADMIN 인 역할(다른 테넌트) — 이 판정에서 ADMIN 이 아니다.
+    long fake = fx.createUser(prefix + "-fake", null);
+    fx.createMembership(fake, tenantB, "ACTIVE");
+    long fakeRole = fx.createRole(tenantB, SystemAdminRole.NAME, null);
+    fx.grantRole(tenantB, fake, fakeRole);
+    // 일반 역할만 가진 사용자.
+    member("plain");
+
+    assertThat(inA(() -> repository().findActiveSystemAdminUserIds(tenantA))).containsExactly(adm);
+    assertThat(inB(() -> repository().findActiveSystemAdminUserIds(tenantB))).isEmpty();
   }
 }

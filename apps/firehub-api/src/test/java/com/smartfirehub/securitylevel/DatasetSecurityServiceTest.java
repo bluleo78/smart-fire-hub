@@ -11,6 +11,8 @@ import com.smartfirehub.global.tenant.TenantProvisioningService;
 import com.smartfirehub.jooq.Tables;
 import com.smartfirehub.securitylevel.access.Clearance;
 import com.smartfirehub.securitylevel.access.ClearanceResolver;
+import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
+import com.smartfirehub.securitylevel.access.DatasetAction;
 import com.smartfirehub.securitylevel.dto.AddAccessGrantRequest;
 import com.smartfirehub.securitylevel.dto.ChangeDatasetLevelRequest;
 import com.smartfirehub.securitylevel.repository.DatasetAccessGrantRepository;
@@ -99,6 +101,7 @@ class DatasetSecurityServiceTest extends IntegrationTestBase {
   }
 
   @Autowired private ClearanceResolver clearanceResolver;
+  @Autowired private DatasetAccessGuard accessGuard;
   @Autowired private TenantProvisioningService provisioning;
 
   /** 지정 등급 자격 + 등급 변경·허용 목록 권한을 가진 사용자의 열람 자격. */
@@ -266,6 +269,142 @@ class DatasetSecurityServiceTest extends IntegrationTestBase {
     var left = service.listGrants(ds);
     assertThat(left).hasSize(1);
     assertThat(left.get(0).subjectId()).isEqualTo(other);
+  }
+
+  /** 주어진 등급 자격의 역할(권한 없음) — 구성원은 따로 배정한다. */
+  private long plainRole(String level) {
+    long rid = fx.createRole("dss_pr_" + System.nanoTime(), fx.levelId(level));
+    roles.add(rid);
+    return rid;
+  }
+
+  /** 기본 USER 역할을 뗀 사용자 — 자격이 지정한 역할들로만 정해진다. */
+  private long userHaving(long... roleIds) {
+    long uid = fx.createUser("dss_m");
+    users.add(uid);
+    fx.removeUserRole(uid);
+    for (long r : roleIds) {
+      fx.assignRole(uid, r);
+    }
+    return uid;
+  }
+
+  /** WD-1410 기준 1 — 구성원 0명인 역할 항목은 열람자가 아니므로, 사용자 A 를 지우면 열람자가 0명이 되어 거부된다. 목록은 그대로. */
+  @Test
+  void removeGrant_emptyRoleEntryDoesNotCountAsViewer() {
+    var caller = userWithLevel("기밀");
+    long ds = dataset("기밀");
+    long a = userHaving(plainRole("기밀"));
+    long emptyRole = plainRole("기밀"); // 구성원 0명
+    fx.grantUser(ds, a);
+    fx.grantRole(ds, emptyRole);
+    long grantA = grantIdOfUser(ds, a);
+    assertThatThrownBy(() -> service.removeGrant(ds, grantA, caller.userId()))
+        .isInstanceOf(CodedApiException.class)
+        .extracting(this::codeOf)
+        .isEqualTo("ALLOWLIST_LAST_SUFFICIENT_ENTRY");
+    assertThat(service.listGrants(ds)).hasSize(2);
+  }
+
+  /**
+   * WD-1410 기준 2 — 항목 역할(내부 등급)의 구성원 M 이 다른 기밀 역할도 가졌다면 M 은 열람자다. 사용자 A 를 지워도 M 이 열람할 수 있으므로 허용되고,
+   * 지운 뒤 M 이 실제로 데이터셋을 연다(VIEW 허용).
+   */
+  @Test
+  void removeGrant_lowRoleWithOtherTopRoleMember_isAllowed() {
+    var caller = userWithLevel("기밀");
+    long ds = dataset("기밀");
+    long secretRole = plainRole("기밀");
+    long a = userHaving(secretRole);
+    long lowRole = plainRole("내부");
+    long m = userHaving(lowRole, secretRole);
+    fx.grantUser(ds, a);
+    fx.grantRole(ds, lowRole);
+    service.removeGrant(ds, grantIdOfUser(ds, a), caller.userId());
+    assertThat(service.listGrants(ds)).hasSize(1);
+    assertThat(
+            accessGuard.check(clearanceResolver.resolve(m), ds, DatasetAction.VIEW, null).allowed())
+        .isTrue();
+  }
+
+  /** WD-1410 기준 3 — 비활성 계정 항목은 열람자가 아니므로, 활성 사용자 A 를 지우면 열람자가 0명이 되어 거부된다. */
+  @Test
+  void removeGrant_inactiveUserEntryDoesNotCount() {
+    var caller = userWithLevel("기밀");
+    long ds = dataset("기밀");
+    long secretRole = plainRole("기밀");
+    long a = userHaving(secretRole);
+    long b = userHaving(secretRole);
+    inTenantFixture(
+        () ->
+            dsl.update(Tables.USER)
+                .set(Tables.USER.IS_ACTIVE, false)
+                .where(Tables.USER.ID.eq(b))
+                .execute());
+    fx.grantUser(ds, a);
+    fx.grantUser(ds, b);
+    long grantA = grantIdOfUser(ds, a);
+    assertThatThrownBy(() -> service.removeGrant(ds, grantA, caller.userId()))
+        .isInstanceOf(CodedApiException.class)
+        .extracting(this::codeOf)
+        .isEqualTo("ALLOWLIST_LAST_SUFFICIENT_ENTRY");
+    assertThat(service.listGrants(ds)).hasSize(2);
+  }
+
+  /**
+   * WD-1410 기준 4 — 이미 열람자가 0명인(구성원 없는 역할 + 비활성 사용자뿐) 데이터셋에서도 열람자 수가 줄지 않는 항목은 정리할 수 있고, 마지막 1개는 기존
+   * 규칙(ALLOWLIST_LAST_ENTRY)으로 막힌다.
+   */
+  @Test
+  void removeGrant_alreadyNoViewer_allowsCleanupButNotLastEntry() {
+    var caller = userWithLevel("기밀");
+    long ds = dataset("기밀");
+    long b = userHaving(plainRole("기밀"));
+    inTenantFixture(
+        () ->
+            dsl.update(Tables.USER)
+                .set(Tables.USER.IS_ACTIVE, false)
+                .where(Tables.USER.ID.eq(b))
+                .execute());
+    long emptyRole = plainRole("기밀");
+    fx.grantUser(ds, b);
+    fx.grantRole(ds, emptyRole);
+    // 열람자가 이미 0명 — 어느 쪽을 지워도 이번 삭제 탓에 0명이 되는 것이 아니다.
+    service.removeGrant(ds, grantIdOfUser(ds, b), caller.userId());
+    long last = service.listGrants(ds).get(0).id();
+    assertThatThrownBy(() -> service.removeGrant(ds, last, caller.userId()))
+        .isInstanceOf(CodedApiException.class)
+        .extracting(this::codeOf)
+        .isEqualTo("ALLOWLIST_LAST_ENTRY");
+    assertThat(service.listGrants(ds)).hasSize(1);
+  }
+
+  /** WD-1410 기준 5 — 등급이 ADMIN 우회면 시스템 ADMIN 도 열람자다. 유일하게 열람 가능한 사용자 A 항목을 지워도 ADMIN 이 있으므로 허용된다. */
+  @Test
+  void removeGrant_adminBypassWithSystemAdmin_isAllowed() {
+    var caller = userWithLevel("기밀");
+    long secretLevel = fx.levelId("기밀");
+    long ds = dataset("기밀");
+    long a = userHaving(plainRole("기밀"));
+    long low = insufficientUser();
+    long adminRoleId =
+        inTenantFixture(
+            () ->
+                dsl.select(Tables.ROLE.ID)
+                    .from(Tables.ROLE)
+                    .where(Tables.ROLE.NAME.eq("ADMIN").and(Tables.ROLE.IS_SYSTEM.isTrue()))
+                    .fetchSingle(Tables.ROLE.ID));
+    userHaving(adminRoleId);
+    fx.grantUser(ds, a);
+    fx.grantUser(ds, low);
+    long grantA = grantIdOfUser(ds, a);
+    fx.setLevelFlags(secretLevel, true, true);
+    try {
+      service.removeGrant(ds, grantA, caller.userId());
+    } finally {
+      fx.setLevelFlags(secretLevel, true, false); // V133 시드값으로 원복
+    }
+    assertThat(service.listGrants(ds)).hasSize(1);
   }
 
   /**

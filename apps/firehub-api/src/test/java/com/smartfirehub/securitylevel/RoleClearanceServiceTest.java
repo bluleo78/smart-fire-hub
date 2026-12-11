@@ -14,6 +14,10 @@ import com.smartfirehub.securitylevel.access.ClearanceResolver;
 import com.smartfirehub.securitylevel.service.DatasetSecurityService;
 import com.smartfirehub.securitylevel.service.RoleClearanceService;
 import com.smartfirehub.support.PausedTransactionRace;
+import com.smartfirehub.support.TestUsers;
+import java.util.ArrayList;
+import java.util.List;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 
@@ -24,6 +28,8 @@ class RoleClearanceServiceTest extends SecurityLevelServiceTest {
   @Autowired private ClearanceResolver clearanceResolver;
   @Autowired private RoleService roleService;
   @Autowired private DatasetSecurityService datasetSecurityService;
+
+  private final List<Long> extraUsers = new ArrayList<>();
 
   private long role(String level) {
     return inTenantFixture(
@@ -45,6 +51,43 @@ class RoleClearanceServiceTest extends SecurityLevelServiceTest {
                 .set(USER_ROLE.USER_ID, actor)
                 .set(USER_ROLE.ROLE_ID, roleId)
                 .execute());
+  }
+
+  /** 지정 역할만 가진 활성 멤버를 만든다 — 열람자 판정에서 이 역할의 구성원이 열람자로 잡히게 한다. 정리는 {@link #tearDownMembers}. */
+  private long member(long roleId) {
+    String u = "rcm" + System.nanoTime() + "@example.com";
+    long uid =
+        TestUsers.createMember(
+                dsl, fixtureTransactionTemplate, encoder, u, u, "Password123", "m", tenantId)
+            .id();
+    extraUsers.add(uid);
+    inTenantFixture(
+        tenantId,
+        () ->
+            dsl.deleteFrom(USER_ROLE)
+                .where(
+                    USER_ROLE
+                        .USER_ID
+                        .eq(uid)
+                        .and(
+                            USER_ROLE.ROLE_ID.in(
+                                dsl.select(ROLE.ID).from(ROLE).where(ROLE.NAME.eq("USER")))))
+                .execute());
+    inTenantFixture(
+        tenantId,
+        () ->
+            dsl.insertInto(USER_ROLE)
+                .set(USER_ROLE.USER_ID, uid)
+                .set(USER_ROLE.ROLE_ID, roleId)
+                .execute());
+    return uid;
+  }
+
+  @AfterEach
+  void tearDownMembers() {
+    for (long uid : extraUsers) {
+      TestUsers.cleanup(dsl, fixtureTransactionTemplate, uid, tenantId);
+    }
   }
 
   private Clearance caller() {
@@ -160,6 +203,7 @@ class RoleClearanceServiceTest extends SecurityLevelServiceTest {
     // 역할 삭제는 행위자 범위 안이어야 한다(WD-141) — 이 테스트는 유일 허용 항목·잠금 판정이 대상이므로 행위자를 ADMIN 으로 만들어 범위 403 을 비킨다.
     assign(adminRoleId());
     long r = role("기밀");
+    member(r); // WD-1410: 구성원이 없는 역할 항목은 열람자가 아니므로 구성원이 있어야 「유일한 열람 경로」 가 된다.
     long ds = insertDataset("기밀");
     inTenantFixture(
         tenantId,
@@ -207,6 +251,7 @@ class RoleClearanceServiceTest extends SecurityLevelServiceTest {
     // 역할 삭제는 행위자 범위 안이어야 한다(WD-141) — 이 테스트는 유일 허용 항목·잠금 판정이 대상이므로 행위자를 ADMIN 으로 만들어 범위 403 을 비킨다.
     assign(adminRoleId());
     long r = role("기밀");
+    member(r); // WD-1410: R 의 구성원이 열람자로 남아야 사용자 항목(actor) 제거·R 삭제가 각각 단독으로는 통과한다.
     long ds = insertDataset("기밀");
     grant(ds, null, r);
     long userGrant = grant(ds, actor, null);
@@ -238,6 +283,7 @@ class RoleClearanceServiceTest extends SecurityLevelServiceTest {
     // 역할 삭제는 행위자 범위 안이어야 한다(WD-141) — 이 테스트는 유일 허용 항목·잠금 판정이 대상이므로 행위자를 ADMIN 으로 만들어 범위 403 을 비킨다.
     assign(adminRoleId());
     long r = role("기밀");
+    member(r); // WD-1410: R 의 구성원이 열람자로 남아야 사용자 항목(actor) 제거·R 삭제가 각각 단독으로는 통과한다.
     long ds = insertDataset("기밀");
     grant(ds, null, r);
     long userGrant = grant(ds, actor, null);

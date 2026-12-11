@@ -11,6 +11,8 @@ import com.smartfirehub.securitylevel.dto.RoleClearanceResponse;
 import com.smartfirehub.securitylevel.repository.SecurityLevelRepository;
 import com.smartfirehub.securitylevel.repository.SecurityLevelRepository.RoleClearanceRow;
 import com.smartfirehub.securitylevel.repository.SystemAdminRole;
+import com.smartfirehub.securitylevel.service.DatasetViewerService.ViewerAssumption;
+import java.util.List;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -26,6 +28,7 @@ public class RoleClearanceService {
   private final DatasetAccessGuard guard;
   private final SecurityAuditRecorder audit;
   private final RoleGrantGuard roleGrantGuard;
+  private final DatasetViewerService viewerService;
 
   /** 역할 편집 화면용 현재 자격 조회. */
   @Transactional(readOnly = true)
@@ -97,6 +100,22 @@ public class RoleClearanceService {
     if (topLevelRoleCountAfter(roleId, levelId, levelRepository.rankById()) == 0) {
       throw new CodedApiException(
           HttpStatus.CONFLICT, "TOP_LEVEL_ROLE_REQUIRED", "최상위 등급을 열람할 수 있는 역할이 최소 1개 필요합니다.");
+    }
+    // WD-1410: 등급을 낮추면(새 rank < 현재 rank) 이 역할 구성원이 허용 목록 데이터셋을 못 보게 돼 열람자가 0명이 될 수 있다. 올리기·같은 등급은
+    // 열람자를 줄이지 않으므로 검사·잠금을 하지 않는다. 판정 전에 영향 데이터셋을 id 오름차순으로 잠가 항목 제거 등 동시 변경과 직렬화하고, 판정은 잠금 뒤의
+    // 새 읽기로 한다. 이미 열람자가 없던 데이터셋은 이번 변경 탓이 아니라 세지 않는다.
+    if (to.rank() < currentRank) {
+      List<Long> locked = viewerService.lockAffectedDatasets(roleId);
+      int orphaned =
+          viewerService.countOrphaned(locked, ViewerAssumption.roleLevel(roleId, levelId));
+      if (orphaned > 0) {
+        throw new CodedApiException(
+            HttpStatus.CONFLICT,
+            "ROLE_CLEARANCE_ORPHANS_ALLOWLIST",
+            "이 역할의 등급을 낮추면 열람할 수 있는 사람이 없어지는 허용 목록 데이터셋이 "
+                + orphaned
+                + "개 있습니다. 먼저 그 데이터셋의 허용 목록에 다른 대상을 추가하세요.");
+      }
     }
     Long from = role.maxSecurityLevelId();
     levelRepository.updateRoleMaxLevel(roleId, levelId);

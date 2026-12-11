@@ -274,9 +274,17 @@ public abstract class SecurityLevelRepositoryContractTest extends TenantPairCont
     assertThat(inA(() -> repository().findDistinctLevelIds(List.of(d1, d2, d3, d1))))
         .containsExactlyInAnyOrder(def.id(), audited, allow);
     assertThat(inA(() -> repository().findDistinctLevelIds(List.of()))).isEmpty();
+    // 데이터셋 → 등급 id 맵(WD-1410 배치 판정용) — 없는 id 는 키가 없고 빈 입력은 빈 맵.
+    assertThat(inA(() -> repository().findDatasetLevelIds(List.of(d1, d2, d3, -1L))))
+        .containsOnly(
+            org.assertj.core.api.Assertions.entry(d1, def.id()),
+            org.assertj.core.api.Assertions.entry(d2, audited),
+            org.assertj.core.api.Assertions.entry(d3, allow));
+    assertThat(inA(() -> repository().findDatasetLevelIds(List.of()))).isEmpty();
     // 다른 테넌트 컨텍스트에서는 A 의 데이터셋이 보이지 않는다.
     assertThat(inB(() -> repository().findAuditedDatasetIds(all))).isEmpty();
     assertThat(inB(() -> repository().findDistinctLevelIds(all))).isEmpty();
+    assertThat(inB(() -> repository().findDatasetLevelIds(all))).isEmpty();
   }
 
   @Test
@@ -304,6 +312,8 @@ public abstract class SecurityLevelRepositoryContractTest extends TenantPairCont
     assertThat(inA(() -> repository().findAuditedDatasetIds(ids))).containsExactly(d);
     assertThat(inA(() -> repository().findAllowlistRequiredDatasetIds(ids))).containsExactly(d);
     assertThat(inA(() -> repository().findDistinctLevelIds(ids))).containsExactly(audited);
+    assertThat(inA(() -> repository().findDatasetLevelIds(ids)))
+        .containsOnly(org.assertj.core.api.Assertions.entry(d, audited));
     assertThat(inA(() -> repository().findRoleLevelIds(ids))).isEmpty();
   }
 

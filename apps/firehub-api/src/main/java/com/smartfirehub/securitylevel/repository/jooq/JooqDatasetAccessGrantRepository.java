@@ -3,10 +3,9 @@ package com.smartfirehub.securitylevel.repository.jooq;
 import static com.smartfirehub.jooq.Tables.DATASET;
 import static com.smartfirehub.jooq.Tables.DATASET_ACCESS_GRANT;
 import static com.smartfirehub.jooq.Tables.ROLE;
-import static com.smartfirehub.jooq.Tables.SECURITY_LEVEL;
 import static com.smartfirehub.jooq.Tables.USER;
+import static org.jooq.impl.DSL.falseCondition;
 import static org.jooq.impl.DSL.notExists;
-import static org.jooq.impl.DSL.selectCount;
 import static org.jooq.impl.DSL.selectOne;
 
 import com.smartfirehub.global.platformdb.ConditionalOnPostgresPlatformDb;
@@ -209,33 +208,38 @@ public class JooqDatasetAccessGrantRepository implements DatasetAccessGrantRepos
   }
 
   @Override
-  public List<Long> lockDatasetsGrantedToRole(long roleId) {
-    return dsl.select(DATASET.ID)
-        .from(DATASET)
-        .where(
-            DATASET.ID.in(
-                dsl.select(DATASET_ACCESS_GRANT.DATASET_ID)
-                    .from(DATASET_ACCESS_GRANT)
-                    .where(DATASET_ACCESS_GRANT.ROLE_ID.eq(roleId))))
-        .orderBy(DATASET.ID.asc())
-        .forUpdate()
-        .fetch(DATASET.ID);
+  public Set<Long> findDatasetIdsGrantedTo(Collection<Long> userIds, Collection<Long> roleIds) {
+    if (userIds.isEmpty() && roleIds.isEmpty()) {
+      return Set.of();
+    }
+    // 사용자 항목 또는 역할 항목 — 비어 있는 쪽은 조건에서 뺀다(빈 IN 은 항상 거짓이지만 의도를 분명히 한다).
+    Condition subject = falseCondition();
+    if (!userIds.isEmpty()) {
+      subject = subject.or(DATASET_ACCESS_GRANT.USER_ID.in(userIds));
+    }
+    if (!roleIds.isEmpty()) {
+      subject = subject.or(DATASET_ACCESS_GRANT.ROLE_ID.in(roleIds));
+    }
+    return dsl.selectDistinct(DATASET_ACCESS_GRANT.DATASET_ID)
+        .from(DATASET_ACCESS_GRANT)
+        .join(DATASET)
+        .on(DATASET.ID.eq(DATASET_ACCESS_GRANT.DATASET_ID))
+        .where(subject)
+        .fetchSet(DATASET_ACCESS_GRANT.DATASET_ID);
   }
 
   @Override
-  public List<Long> datasetsWhereRoleIsSoleGrantOnAllowlistLevel(long roleId) {
-    var g = DATASET_ACCESS_GRANT;
-    var other = DATASET_ACCESS_GRANT.as("other_g");
-    return dsl.select(g.DATASET_ID)
-        .from(g)
-        .join(DATASET)
-        .on(DATASET.ID.eq(g.DATASET_ID))
-        .join(SECURITY_LEVEL)
-        .on(SECURITY_LEVEL.ID.eq(DATASET.SECURITY_LEVEL_ID))
-        .where(g.ROLE_ID.eq(roleId))
-        .and(SECURITY_LEVEL.ALLOWLIST_REQUIRED.isTrue())
-        .and(selectCount().from(other).where(other.DATASET_ID.eq(g.DATASET_ID)).asField().eq(1))
-        .fetch(g.DATASET_ID);
+  public List<Long> lockDatasetRows(Collection<Long> datasetIds) {
+    if (datasetIds.isEmpty()) {
+      return List.of();
+    }
+    // 조인 없이 dataset 행만 id 오름차순으로 잠근다 — 잠금 순서가 호출자마다 같아야 교착하지 않는다.
+    return dsl.select(DATASET.ID)
+        .from(DATASET)
+        .where(DATASET.ID.in(datasetIds))
+        .orderBy(DATASET.ID.asc())
+        .forUpdate()
+        .fetch(DATASET.ID);
   }
 
   @Override

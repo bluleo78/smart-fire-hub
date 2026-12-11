@@ -172,23 +172,28 @@
     SELECT COUNT(*) FROM dataset_access_grant g WHERE g.dataset_id = #{datasetId} AND g.user_id = #{userId}
   </select>
 
-  <!-- 조인 없이 dataset 행만 id 오름차순으로 잠근다. FOR UPDATE 는 두 벤더 공통. -->
-  <select id="lockDatasetsGrantedToRole" resultType="java.lang.Long">
-    SELECT d.id
-      FROM dataset d
-     WHERE d.id IN (SELECT g.dataset_id FROM dataset_access_grant g WHERE g.role_id = #{roleId})
-     ORDER BY d.id ASC
-     FOR UPDATE
-  </select>
-
-  <select id="selectDatasetsWhereRoleIsSoleGrantOnAllowlistLevel" resultType="java.lang.Long">
-    SELECT g.dataset_id
+  <!-- 사용자·역할이 항목에 걸린 데이터셋 id(WD-1410) — 등급과 무관하다(동시에 허용 목록 필수 등급으로 올라가는 중인 데이터셋도 잠가야 하므로). 중복은 DISTINCT 로 걷는다. -->
+  <select id="selectDatasetIdsGrantedToUsers" resultType="java.lang.Long">
+    SELECT DISTINCT g.dataset_id
       FROM dataset_access_grant g
       JOIN dataset d ON d.id = g.dataset_id
-      JOIN security_level sl ON sl.id = d.security_level_id
-     WHERE g.role_id = #{roleId}
-       AND sl.allowlist_required = <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.sqlTrue"/>
-       AND (SELECT COUNT(*) FROM dataset_access_grant other_g WHERE other_g.dataset_id = g.dataset_id) = 1
+     WHERE <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.inChunks"><property name="col" value="g.user_id"/></include>
+  </select>
+
+  <select id="selectDatasetIdsGrantedToRoles" resultType="java.lang.Long">
+    SELECT DISTINCT g.dataset_id
+      FROM dataset_access_grant g
+      JOIN dataset d ON d.id = g.dataset_id
+     WHERE <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.inChunks"><property name="col" value="g.role_id"/></include>
+  </select>
+
+  <!-- 호출자가 500 개 이하 오름차순 조각을 넘긴다. dataset 행만 id 오름차순으로 잠근다. FOR UPDATE 는 두 벤더 공통. -->
+  <select id="lockDatasetRows" resultType="java.lang.Long">
+    SELECT d.id
+      FROM dataset d
+     WHERE d.id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+     ORDER BY d.id ASC
+     FOR UPDATE
   </select>
 
   <select id="selectDatasetIdsWithoutAllowlist" resultType="java.lang.Long">
