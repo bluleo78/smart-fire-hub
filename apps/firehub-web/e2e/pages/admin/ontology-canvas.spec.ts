@@ -14,6 +14,46 @@ import { mockOntologyGraph, setupAdminAuth, setupOntologyMocks } from '../../fix
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { gotoUntilReady } from '../../fixtures/first-visit'; // WD-903: 첫 진입 직후 클릭은 대상이 보일 때까지 먼저 기다린다
+import { holdRequests } from '../../fixtures/hold-api';
+
+/**
+ * 요청마다 따로 풀 수 있는 홀더 (WD-1420 판정 1 — 경로 2용).
+ *
+ * 왜: holdRequests 는 release() 한 번에 게이트가 전부 풀려, "앞 응답만 먼저 풀어 두 선택
+ * 중 무엇을 덮는지"를 따지는 시나리오에 쓸 수 없다. 도착 순서대로 각 요청의 해제 스레드를
+ * gates 배열에 보관하고, releaseFirst() 는 가장 오래된 게이트 하나만, releaseRest() 는 남은
+ * 게이트를 전부 푼다.
+ * 계약: mockApi 모킹을 "먼저" 등록하고 이 헬퍼를 "나중에" 등록해야 한다 — 나중 등록한 route 가
+ * 먼저 받으므로, 게이트 통과 후 route.fallback() 이 선등록 mockApi 로 넘어간다(holdRequests 와 동일).
+ */
+async function createRequestGates(page: Page, method: string, pathname: string) {
+  // 게이트가 열리기를 기다리는 각 요청의 resolve — 인덱스가 아니라 shift 로 뽑아야
+  // "가장 오래된 요청부터" 푸는 의미가 유지된다.
+  const gates: Array<() => void> = [];
+  let seen = 0;
+  await page.route(
+    (url) => url.pathname === pathname,
+    (route) => {
+      if (route.request().method() !== method) return route.fallback();
+      seen += 1;
+      // 게이트가 풀릴 때까지 이 요청을 붙잡고, 풀린 뒤에는 선등록 mockApi 로 응답을 넘긴다.
+      return new Promise<void>((resolve) => {
+        gates.push(resolve);
+      }).then(() => route.fallback());
+    },
+  );
+  return {
+    count: () => seen,
+    // 가장 오래된 게이트 하나만 — "첫 응답만 먼저 푼다"(판정 1 6번 / 판정 2 4번).
+    releaseFirst: () => {
+      gates.shift()?.();
+    },
+    // 남은 게이트 전부 — 칩 saved 게이트는 두 개를 다 푼 "뒤"에만 쓴다(공유 saveState 카운터).
+    releaseRest: () => {
+      while (gates.length > 0) gates.shift()?.();
+    },
+  };
+}
 
 // 캔버스 뷰포트(zoom/pan)가 실제로 멈출 때까지 기다린다 — "몇 ms 지났는가"가 아니라 "더 이상 안
 // 움직인다"는 사실 자체를 관측한다.
@@ -727,6 +767,322 @@ test.describe('SchemaGraph — 캔버스 인라인 리네임 + 빈 곳 더블클
     await expect(page.getByTestId('entity-inspector')).toBeVisible();
     await expect(page.getByLabel('타입 이름')).toHaveValue('Sensor');
     await expect(page.getByTestId('schema-graph')).toHaveAttribute('data-node-count', String(Number(before) + 1));
+  });
+
+  // WD-1420: 캔버스 생성 POST 응답이 대기 중인 사이 다른 타입을 골랐으면, 응답이 그 선택과 초점을 덮지 않는다.
+  // (형식이 아니라 완료 기준 1 그 자체 — ontology-editor.spec.ts 의 WD-1420 테스트와 같은 게이트를 캔버스 경로에 적용)
+  test('캔버스 더블클릭 생성 POST가 진행 중 다른 타입을 선택하면 응답 뒤에도 그 선택이 유지된다 (WD-1420)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await page.goto('/knowledge-graph/model');
+    await enterEditMode(page);
+    await waitForCanvasIdle(page);
+
+    // 빈 곳 좌표 — 같은 describe 의 "빈 캔버스를 더블클릭해 타입을 만들면…" 테스트와 같은 방식
+    const containerBox = await page.getByTestId('schema-graph').boundingBox();
+    if (!containerBox) throw new Error('schema-graph 컨테이너를 찾을 수 없습니다.');
+    const bgX = containerBox.x + 12;
+    const bgY = containerBox.y + 12;
+
+    // POST /entity-types 응답을 등록 후 붙잡는다 — ontology-editor.spec.ts WD-1420 테스트와 같은 패턴
+    await mockApi(page, 'POST', '/api/v1/ontology/1/entity-types',
+      createEntityTypeMutation({ id: 7, type: 'Sensor', description: '', naming: '', resolution: 'embedding', properties: [] }));
+    const held = await holdRequests(page, '/api/v1/ontology/1/entity-types', 'POST');
+    // 더블클릭 → 이름 입력 → Enter 제출(응답은 붙잡힌 채 진행 중)
+    await dblclickAt(page, bgX, bgY);
+    const input = page.getByTestId('canvas-create-input');
+    await expect(input).toBeVisible();
+    await input.fill('Sensor');
+    await input.press('Enter');
+    // 요청이 실제로 붙잡혔을 때만 "응답 대기 중" 시나리오가 성립한다(시나리오 게이트 — editor 테스트와 동일)
+    await expect.poll(() => held.count()).toBeGreaterThanOrEqual(1);
+    // 진행 중 아웃라인의 Building 선택 → Building 인스펙터, 그 이름 칸에 초점.
+    // exact 콤보박스 필수 — 캔버스 인라인 입력(aria-label "새 타입 이름")이 아직 열려 있어
+    // getByLabel('타입 이름')은 부분 일치로 두 개를 잡는다(위 strict mode 위반 재현).
+    await page.getByTestId('outline-entity-2').click();
+    const nameInput = page.getByRole('textbox', { name: '타입 이름', exact: true });
+    await expect(nameInput).toHaveValue('Building');
+    await nameInput.focus();
+    // 응답 해제 — 저장 칩 saving→saved 커밋에 선택 갱신까지 함께 실린다(editor WD-1420 테스트와 같은 게이트)
+    held.release();
+    await expect(page.getByTestId('save-status-chip')).toHaveAttribute('data-state', 'saved');
+    // 가드: 선택·초점이 그대로 Building 에 남는다 — 응답이 온 뒤에도 덮지 않는다
+    await expect(page.getByTestId('outline-entity-2')).toHaveAttribute('aria-current', 'true');
+    await expect(nameInput).toHaveValue('Building');
+    await expect(nameInput).toBeFocused();
+    // 가드에 걸려도 인라인 입력은 닫힌다 — 서버엔 생성됐고 커밋 응답의 캐시 갱신으로 노드는 그려지는데,
+    // 입력만 열려 있으면 사용자가 같은 이름으로 재제출할 수 있기 때문이다(선택만 바꾸지 않는다).
+    await expect(input).toHaveCount(0);
+  });
+
+  // WD-1420 판정 1(경로 2 — 리뷰 2항, 가장 핵심 시나리오): 아웃라인 타입 폼 POST가 붙잡힌 사이
+  // 선택을 Building 으로 바꾸고 캔버스로 같은 종류 타입을 하나 더 만들면, 먼저 도착하는 "앞
+  // 응답"이 그 Building 선택을 덮으면 안 된다. 두 제출이 같은 종류 자격(1차 가드의
+  // entityCreationLiveRef)을 나눠 쓰면, 앞 응답이 처리되는 순간 뒤 쪽 제출이 잡은 자격까지
+  // 소진해 선택이 제출 순서와 무관하게 되살아난다 — 응답 자격은 제출마다 잡은 카운터(토큰)와
+  // 현재 값의 비교로 판정돼야 한다. 완료 기준: 앞 응답 도착 뒤에도 Building 선택·값·초점이
+  // 유지되고(가드 1 = RED 지점), 남은 응답이 도착한 뒤엔 캔버스에서 만든 새 타입이 선택된다
+  // (가드 2 = 우리 수정이 캔버스 응답까지 무효화하지 않는지를 잡는다 — 둘 다 PASS 여야 한다).
+  // (파일 위치: 이 테스트가 쓰는 enterEditMode·waitForCanvasIdle·dblclickAt 은 이 스펙 파일의
+  // 내부 함수라 ontology-editor.spec.ts 에서 import 할 수 없다 — Ruling 1에 따라 여기에 둔다)
+  test('타입 폼 POST 대기 중 선택을 바꾸고 캔버스로 만들면 앞 응답이 그 선택을 덮지 않는다 (WD-1420)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await page.goto('/knowledge-graph/model');
+    await enterEditMode(page);
+
+    // 응답 mock 을 먼저, 요청별 게이트를 나중에 등록한다 — gate → fallback → mockApi 계약(위 주석).
+    // entity-types POST 는 두 건(아웃라인 폼·캔버스) 모두 이 게이트를 통과한다.
+    await mockApi(page, 'POST', '/api/v1/ontology/1/entity-types',
+      createEntityTypeMutation({ id: 7, type: 'Sensor', description: '', naming: '', resolution: 'embedding', properties: [] }));
+    const gate = await createRequestGates(page, 'POST', '/api/v1/ontology/1/entity-types');
+
+    // 아웃라인 「타입 추가」 → Sensor 제출 → 게이트 1개 확보(응답은 붙잡힌 채 진행 중)
+    await page.getByRole('button', { name: '타입 추가' }).click();
+    await expect(page.getByTestId('entity-inspector-create')).toBeVisible();
+    await page.getByLabel('타입 이름').fill('Sensor');
+    await page.getByLabel('타입 이름').press('Enter');
+    await expect.poll(() => gate.count()).toBeGreaterThanOrEqual(1);
+
+    // 아웃라인 outline-entity-2(Building) 클릭 → Building 선택·생성 폼 닫힘 확인(중간 상태 —
+    // selectModelElement 가 종류별 자격을 초기화하는 지점)
+    await page.getByTestId('outline-entity-2').click();
+    await expect(page.getByTestId('entity-inspector-create')).toHaveCount(0);
+    // 캔버스 인라인 입력(aria-label "새 타입 이름")이 뒤에 열리므로 exact 콤보박스로 두 개를 잡지 않는다
+    const nameInput = page.getByRole('textbox', { name: '타입 이름', exact: true });
+    await expect(nameInput).toHaveValue('Building');
+
+    // 캔버스 빈 곳 더블클릭 → 이름 입력 → Enter → 게이트 2개 확보(같은 종류의 두 번째 제출).
+    // 더블클릭 좌표는 뷰포트를 안정시킨 뒤 잰다 — 아웃라인 패널 전환의 fit() 이 남아 있으면
+    // 좌표가 어긋나 노드 위를 더블클릭해 리네임 입력이 뜨는 우연이 생기기 때문이다.
+    await waitForCanvasIdle(page);
+    const containerBox = await page.getByTestId('schema-graph').boundingBox();
+    if (!containerBox) throw new Error('schema-graph 컨테이너를 찾을 수 없습니다.');
+    await dblclickAt(page, containerBox.x + 12, containerBox.y + 12);
+    const input = page.getByTestId('canvas-create-input');
+    await expect(input).toBeVisible();
+    await input.fill('Sensor');
+    await input.press('Enter');
+    await expect.poll(() => gate.count()).toBeGreaterThanOrEqual(2);
+
+    // Building 이름 칸에 초점 — 앞 응답이 도착해도 이 값·초점이 빼앗기지 않아야 한다
+    // (기존 WD-1420 테스트와 같은 단언 스타일)
+    await nameInput.focus();
+
+    // 첫 응답만 풀기(releaseFirst) → 응답 신호 + 두 번 requestAnimationFrame 으로 React 커밋을
+    // 마친 뒤 가드를 읽는다 — 커밋 전에 읽으면 "아직 안 바뀐 상태"로 우연히 통과하는 희박한 패스가 생긴다.
+    const firstResponse = page.waitForResponse(
+      (res) => res.request().method() === 'POST' && res.url().includes('/api/v1/ontology/1/entity-types'),
+    );
+    gate.releaseFirst();
+    await firstResponse;
+    await page.evaluate(() =>
+      new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+    );
+    // 가드 1(RED 지점): 앞 응답이 Building 선택·값·초점을 덮지 않는다 — 현재 코드에서는 앞 응답이
+    // handleEntityCreated 를 다시 불러 Building 이 밀려나므로 여기서 FAIL.
+    await expect(page.getByTestId('outline-entity-2')).toHaveAttribute('aria-current', 'true');
+    await expect(nameInput).toHaveValue('Building');
+    await expect(nameInput).toBeFocused();
+
+    // 나머지 응답 풀기(releaseRest) — 두 개를 다 푼 뒤에만 칩 saved 게이트를 쓴다(공유 saveState
+    // 카운터: 하나가 더 남아 있으면 절대 safe 에서 벗어나지 않는다).
+    gate.releaseRest();
+    await expect(page.getByTestId('save-status-chip')).toHaveAttribute('data-state', 'saved');
+    // 가드 2: 캔버스에서 만든 새 타입(Sensor)이 선택된다 — 우리가 앞 응답만 무효화하도록 고쳐도
+    // 캔버스 응답까지 함께 무효화하지는 않는지를 잡는다(인스펙터 값 — 프로브 실측: 두 응답이 같은
+    // mock 본문(id:7)이라 아웃라인의 outline-entity-7 이 두 개 생겨 aria-current 단언은 strict mode
+    // 위반으로 녹색을 못 가므로, 판정이 허용한 "인스펙터 값"으로 판정한다. 캔버스 자체는 중복 ID
+    // 에서도 크래시 없이 살아 있음이 프로브로 확인됨).
+    await expect(page.getByTestId('entity-inspector')).toBeVisible();
+    await expect(page.getByRole('textbox', { name: '타입 이름', exact: true })).toHaveValue('Sensor');
+    // 가드 2 부수 단언: 선택이 Building 쪽으로 되돌아가지 않는다(인스펙터가 Sensor 인스펙터 = 선택 전환 완료)
+    await expect(page.getByTestId('outline-entity-2')).not.toHaveAttribute('aria-current', 'true');
+    await expect(input).toHaveCount(0);
+  });
+
+  // WD-1420 판정 2(경로 4 — 리뷰 4항, 반대 종류): 관계 폼 POST가 붙잡힌 사이 캔버스에서 타입을
+  // 만들고, 관계 응답만 먼저 풀면 — 관계 응답이 관계 자격으로 생성 폼을 닫고 선택을 관계로
+  // 빼앗지 않는다. 끝 상태는 1차 가드의 selectModelElement 가 양쪽 자격을 지워 이미 막혀 있으므로,
+  // 자격이 아직 살아 있는 "중간 상태"(관계 응답 도착 + 타입 응답 대기)에서 검증한다 — 현재 코드는
+  // 이 중간 상태에서 폼을 닫고 관계를 선택하므로 RED. 완료 기준: 중간 상태에서 폼이 열린 채 선택이
+  // 안 바뀌고(가드 1), 남은 타입 응답이 도착한 뒤엔 캔버스에서 만든 타입이 선택된다(가드 2).
+  test('관계 폼 POST 대기 중 캔버스에서 타입을 만들면 관계 응답이 폼을 닫고 선택을 빼앗지 않는다 (WD-1420)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await page.goto('/knowledge-graph/model');
+    await enterEditMode(page);
+
+    // 두 엔드포인트에 요청별 게이트를 각각 건다 — mockApi 를 먼저, 게이트를 나중에 등록해
+    // gate → fallback → mockApi 계약을 맞춘다(위 헬퍼 주석과 같은 근거).
+    await mockApi(page, 'POST', '/api/v1/ontology/1/relations',
+      createRelationMutation({ id: 7, subject: 'Damage', relation: 'REQUIRES', object: 'Regulation', description: '', subjectTypeId: 4, objectTypeId: 6 }));
+    await mockApi(page, 'POST', '/api/v1/ontology/1/entity-types',
+      createEntityTypeMutation({ id: 7, type: 'NewSensor', description: '', naming: '', resolution: 'embedding', properties: [] }));
+    const relGate = await createRequestGates(page, 'POST', '/api/v1/ontology/1/relations');
+    const entGate = await createRequestGates(page, 'POST', '/api/v1/ontology/1/entity-types');
+
+    // 아웃라인 「관계 추가」 → 주어/목적어/관계명 채우고 제출 → 관계 게이트 1개 확보.
+    // Damage→Regulation REQUIRES 는 factory 6트리플에 없는 조합이라 로컬 중복 검사를 통과한다.
+    await page.getByRole('button', { name: '관계 추가' }).click();
+    await expect(page.getByTestId('relation-inspector-create')).toBeVisible();
+    await page.getByLabel('주어 타입').click();
+    await page.getByRole('option', { name: 'Damage' }).click();
+    await page.getByLabel('목적어 타입').click();
+    await page.getByRole('option', { name: 'Regulation' }).click();
+    await page.getByLabel('관계명').fill('REQUIRES');
+    await page.getByRole('button', { name: '관계 만들기' }).click();
+    await expect.poll(() => relGate.count()).toBeGreaterThanOrEqual(1);
+
+    // 캔버스 빈 곳 더블클릭 → NewSensor 입력 → Enter → 타입 게이트 1개 확보(관계 응답은 아직 붙잡힌 채).
+    await waitForCanvasIdle(page);
+    const containerBox = await page.getByTestId('schema-graph').boundingBox();
+    if (!containerBox) throw new Error('schema-graph 컨테이너를 찾을 수 없습니다.');
+    await dblclickAt(page, containerBox.x + 12, containerBox.y + 12);
+    const input = page.getByTestId('canvas-create-input');
+    await expect(input).toBeVisible();
+    await input.fill('NewSensor');
+    await input.press('Enter');
+    await expect.poll(() => entGate.count()).toBeGreaterThanOrEqual(1);
+
+    // 관계 응답만 풀기 → 응답 신호 + 두 번 rAF 로 React 커밋을 마친 뒤 가드를 읽는다.
+    // (칩 게이트는 여기에 쓰지 않는다 — 타입 POST 가 아직 붙잡혀 칩은 saving 에서 벗어나지 않는다.)
+    const relResponse = page.waitForResponse(
+      (res) => res.request().method() === 'POST' && res.url().includes('/api/v1/ontology/1/relations'),
+    );
+    relGate.releaseFirst();
+    await relResponse;
+    await page.evaluate(() =>
+      new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+    );
+    // 가드 1(RED 지점): 관계 생성 폼이 열린 채 남아 있고 선택이 관계로 바뀌지 않는다 — 현재 코드에서는
+    // 관계 자격이 살아 있어 폼이 닫히고 관계(관계 응답의 id 7)가 선택되므로 여기서 FAIL.
+    await expect(page.getByTestId('relation-inspector-create')).toBeVisible();
+    await expect(page.getByTestId('relation-endpoint-subject')).toHaveCount(0);
+    // 관계 7 은 응답 목록에는 들어와야(존재 단언) 하면서 선택만 아니어야 한다 — not.toHaveAttribute
+    // 만 쓰면 요소가 아예 없어도 공집으로 통과해 가드가 허수 단언이 된다(WD-1420 6번 리뷰).
+    await expect(page.getByTestId('outline-relation-7')).toHaveCount(1);
+    await expect(page.getByTestId('outline-relation-7')).not.toHaveAttribute('aria-current', 'true');
+
+    // 나머지(타입) 응답 풀기 — 두 게이트를 다 푼 뒤에만 칩 saved 게이트(공유 saveState 카운터).
+    entGate.releaseRest();
+    await expect(page.getByTestId('save-status-chip')).toHaveAttribute('data-state', 'saved');
+    // 가드 2: 캔버스에서 만든 타입이 선택된다 — 관계 응답 무효화가 캔버스 응답까지 멀리 미치지 않음을 확인.
+    await expect(page.getByTestId('entity-inspector')).toBeVisible();
+    await expect(page.getByRole('textbox', { name: '타입 이름', exact: true })).toHaveValue('NewSensor');
+    await expect(page.getByTestId('outline-entity-7')).toHaveAttribute('aria-current', 'true');
+  });
+
+  // WD-1420 리뷰 fix r1(경로 3-확장): 종류별 단일 토큰 ref 는 "2차 제출 전까지 도착"한 응답만
+  // 막는다 — 같은 종류 폼을 닫았다가 다시 열어 제출2 가 토큰을 갱신하면, 그 뒤에 도착하는 제출1 의
+  // 응답이 `entitySubmitTokenRef === creationEpochRef` 를 지나 새 폼을 닫고 입력값을 버린다.
+  // 응답이 자기 제출 때 잡은 토큰을 그대로 되돌려 줘야(응답별 스레딩) 이 창이 없어진다.
+  // ✕ 로 닫는 건 무효화하지 않는 경로(#1798)라, 닫기 자체가 이 창을 막아 주지 않음을 함께 확인한다.
+  // 좁은 본문(1024px)에서만 시나리오가 성립한다 — ✕(편집 패널 닫기)는 본문 856px 미만에서만 보이고,
+  // 넓은 본문에서 대체하는 폼의 「취소」 는 제출 중(disabled)이라 같은 닫기를 할 수 없다.
+  test('같은 종류 폼을 ✕로 닫고 다시 제출하면 앞 응답이 새 폼을 닫지 않는다 (WD-1420)', async ({ authenticatedPage: page }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await page.setViewportSize({ width: 1024, height: 800 });
+    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('button', { name: '수정 모드' }));
+    await expect(page.getByTestId('schema-graph')).toHaveAttribute('data-node-count', '6');
+    await page.getByRole('button', { name: '수정 모드' }).click();
+    await waitForCanvasIdle(page);
+
+    // 응답 mock: "요청 본문 그대로 돌려주되 id 는 순번(7, 8)" — 두 제출이 서로 다른 결과를 받도록
+    // mockApi 대신 에코 라우트를 먼저 등록한다(게이트 fallback 이 이 라우트로 넘어간다 — 위 헬퍼 계약).
+    // 같은 본문을 쓰면 아웃라인에 outline-entity-7 이 두 개 생겨 aria-current 단언이 strict mode
+    // 위반으로 깨진다(테스트 B 프로브 실측) — id 를 갈라 그 문제도 피한다.
+    let echoSeen = 0;
+    await page.route(
+      (url) => url.pathname === '/api/v1/ontology/1/entity-types',
+      (route) => {
+        if (route.request().method() !== 'POST') return route.fallback();
+        echoSeen += 1;
+        const payload = route.request().postDataJSON() as {
+          type: string;
+          description: string;
+          naming: string;
+          resolution: 'embedding' | 'exact';
+        };
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(
+            createEntityTypeMutation({
+              id: 6 + echoSeen,
+              type: payload.type,
+              description: payload.description,
+              naming: payload.naming,
+              resolution: payload.resolution,
+              properties: [],
+            }),
+          ),
+        });
+      },
+    );
+    const gate = await createRequestGates(page, 'POST', '/api/v1/ontology/1/entity-types');
+
+    // 1차 제출 — 좁은 본문이라 목록이 접힌 상태에서 「목록 펼치기」를 거쳐야 「타입 추가」가 보인다.
+    await page.getByRole('button', { name: '목록 펼치기' }).click();
+    await page.getByRole('button', { name: '타입 추가' }).click();
+    // 폼이 열리면 목록은 다시 접히고(좁은 본문 규칙 WD-130) 편집 패널이 붙는다
+    const createForm = page.getByTestId('entity-inspector-create');
+    await expect(createForm).toBeVisible();
+    await page.getByLabel('타입 이름').fill('SensorA');
+    await page.getByLabel('타입 이름').press('Enter');
+    await expect.poll(() => gate.count()).toBeGreaterThanOrEqual(1);
+
+    // ✕(편집 패널 닫기)로 폼 닫기 — closeInspector 는 카운터를 올리지 않는다(#1798). 이때 폼의
+    // 「취소」 는 제출 중이라 disabled 이므로, 무효화 없는 닫기는 이 ✕ 뿐이다.
+    await page.getByRole('button', { name: '편집 패널 닫기' }).click();
+    await expect(page.getByTestId('model-inspector')).toBeHidden();
+
+    // 같은 종류의 새 폼 다시 열기 → SensorB 입력 → 제출(게이트 2 확보 — 요청별 게이트라 따로 풀 수 있다)
+    await page.getByRole('button', { name: '목록 펼치기' }).click();
+    await page.getByRole('button', { name: '타입 추가' }).click();
+    await expect(createForm).toBeVisible();
+    const sensorBInput = createForm.getByLabel('타입 이름');
+    await sensorBInput.fill('SensorB');
+    await sensorBInput.press('Enter');
+    await expect.poll(() => gate.count()).toBeGreaterThanOrEqual(2);
+
+    // 1차 응답만 풀기 → 응답 신호 + 두 번 requestAnimationFrame 으로 React 커밋을 마친 뒤 가드를
+    // 읽는다(테스트 B·C 와 같은 근거 — 커밋 전 읽기는 "아직 안 바뀐 상태"로 우연히 통과한다).
+    const firstResponse = page.waitForResponse(
+      (res) => res.request().method() === 'POST' && res.url().includes('/api/v1/ontology/1/entity-types'),
+    );
+    gate.releaseFirst();
+    await firstResponse;
+    await page.evaluate(() =>
+      new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+    );
+    // 가드(RED — 공유 ref 현재 코드): 제출1 응답이 제출2 가 갱신한 토큰을 지나 새 폼을 닫는다
+    await expect(createForm).toBeVisible();
+    await expect(sensorBInput).toHaveValue('SensorB');
+    // 선택이 바뀌지 않았다 — 캔버스 :selected 가 비어 있어야 한다(1차 응답이 id 7 을 선택하면 안 된다)
+    const selectedCount = await page.evaluate(() => {
+      const cy = (window as unknown as { __ontologySchemaCy?: { $(sel: string): { length: number } } })
+        .__ontologySchemaCy;
+      return cy ? cy.$(':selected').length : -1;
+    });
+    expect(selectedCount).toBe(0);
+
+    // 2차 응답 풀기 → 칩 saved(두 응답 모두 처리됨) → 가드: 2차 결과(SensorB, id 8)가 선택된다
+    gate.releaseRest();
+    await expect(page.getByTestId('save-status-chip')).toHaveAttribute('data-state', 'saved');
+    await expect(createForm).toHaveCount(0);
+    await expect(page.getByRole('textbox', { name: '타입 이름', exact: true })).toHaveValue('SensorB');
+    // 아웃라인에서도 확정 — 펼쳐서 두 결과의 선택 표시를 나란히 확인한다(선택은 오직 2차 결과에게)
+    await page.getByRole('button', { name: '목록 펼치기' }).click();
+    await expect(page.getByTestId('outline-entity-8')).toHaveAttribute('aria-current', 'true');
+    await expect(page.getByTestId('outline-entity-7')).not.toHaveAttribute('aria-current', 'true');
   });
 
   test('읽기 모드에서는 노드 더블클릭도 빈 곳 더블클릭도 아무 입력도 열지 않는다', async ({ authenticatedPage: page }) => {

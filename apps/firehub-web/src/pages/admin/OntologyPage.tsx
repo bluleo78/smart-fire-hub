@@ -187,8 +187,13 @@ interface ModelInspectorContentProps {
   // 삭제 성공 알림 — 지운 요소(kind·id)를 함께 넘긴다. 지연 인스펙터가 더 오래 살아 있어, 삭제 응답이 오기 전에 다른 요소를
   // 골랐다면 그 새 선택을 지우면 안 되기 때문이다(WD-1355).
   onDeleted: (kind: 'entity' | 'relation', id: number) => void;
-  onRelationCreated: (id: number) => void;
-  onEntityCreated: (id: number) => void;
+  // 생성 성공 — 응답별 제출 토큰을 함께 받는다(fix r1). 페이지 핸들러가 현재 카운터와 비교해
+  // 같은 맥락의 응답인지 판정한다. 토큰이 undefined 면 실패-세이프로 무시된다.
+  onRelationCreated: (id: number, submitToken?: number) => void;
+  onEntityCreated: (id: number, submitToken?: number) => void;
+  // 생성 폼 제출 직전 — 카운터를 한 칸 올린 그 제출 전용 토큰을 반환한다(useCallback 안정 참조).
+  onRelationSubmitStart: () => number;
+  onEntitySubmitStart: () => number;
   onCancelRelation: () => void;
   onCancelEntity: () => void;
   onEntityDirtyChange: ReportDirty;
@@ -208,6 +213,8 @@ const ModelInspectorContent = memo(function ModelInspectorContent({
   onDeleted,
   onRelationCreated,
   onEntityCreated,
+  onRelationSubmitStart,
+  onEntitySubmitStart,
   onCancelRelation,
   onCancelEntity,
   onEntityDirtyChange,
@@ -258,6 +265,7 @@ const ModelInspectorContent = memo(function ModelInspectorContent({
         relation={null}
         mutations={mutations}
         onCreated={onRelationCreated}
+        onSubmitStart={onRelationSubmitStart}
         onCancel={onCancelRelation}
       />
     );
@@ -269,6 +277,7 @@ const ModelInspectorContent = memo(function ModelInspectorContent({
         entity={null}
         mutations={mutations}
         onCreated={onEntityCreated}
+        onSubmitStart={onEntitySubmitStart}
         onCancel={onCancelEntity}
       />
     );
@@ -323,8 +332,40 @@ export default function OntologyPage() {
   const { view } = useParams<{ view?: string }>();
   const navigate = useNavigate();
   const tab = view === 'model' ? 'schema' : 'instance';
+  // 생성 응답 가드 — 카운터 + 응답별 토큰 스레딩(WD-1420 리뷰 2·fix r1). 예전의 종류별 boolean
+  // 자격(entityCreationLiveRef·relationCreationLiveRef)은 같은 종류 폼을 다시 열거나 캔버스로 또
+  // 만들 때 그 자격을 다시 살려, 다른 맥락이 이미 무효로 만든 앞 응답이 새 폼을 닫고 선택을
+  // 갈아끼웠다 — 새 요청이 앞 응답을 되살리는 구조적 결함이라 카운터로 바꿨다. 그리고 종류별
+  // 단일 토큰 ref 는 "2차 제출 전까지 도착"한 응답만 막는 공백이 남아(fix r1) — 제출2 가 토큰을
+  // 갱신하면 그 뒤에 도착하는 제출1 응답이 통과해 새 폼을 닫았다. 그래서 공유 ref 를 없애고,
+  // 제출마다 카운터를 한 칸 올린 그 값을 폼이 들고 있다가 onCreated 로 되돌려 주게 했다 — 응답은
+  // "자기 제출 토큰 === 현재 카운터"일 때만 같은 맥락으로 판정한다(캔버스 경로는 이미 클로저
+  // 로컬 토큰으로 같은 원리). 취소·✕로 폼을 닫아도 카운터는 오르지 않으므로 응답이 오면 다시
+  // 여는 기존 동작(#1798)은 그대로 유지된다.
+  const creationEpochRef = useRef(0);
+  // 폼 제출 직전 호출(생성 폼의 onSubmitStart) — 카운터를 한 칸 올린 뒤 그 값을 제출 토큰으로
+  // 반환한다. 토큰은 공유 ref 가 아니라 폼이 자기 제출 전용으로 들고, 응답에 되돌려 준다.
+  // ModelInspectorContent 메모(WD-1355)를 위해 useCallback([])로 안정 참조 — 렌더마다 새 참조면
+  // 메모가 깨진다. entity·relation 두 제출 경로가 하는 일이 같아 하나로 모았다(종류별 분리는
+  // prop 이름 대칭뿐 — 로직은 공유 카운터 하나).
+  const beginSubmit = useCallback((): number => {
+    creationEpochRef.current += 1;
+    return creationEpochRef.current;
+  }, []);
+  // 맥락 변경용 단일 진입점 — 요소 선택·온톨로지 전환·수정 모드 초기화·반대 폼 열기·스키마 탭
+  // 이탈에서 호출해 진행 중인 모든 생성 응답을 한 번에 무효화한다(값은 반환하지 않는 제출과 동일
+  // 증가 — beginSubmit 위임).
+  const invalidateCreations = () => {
+    beginSubmit();
+  };
   // 탭 클릭 → 해당 뷰 URL로 이동. 동일 라우트(:view 파라미터만 변경)이므로 리마운트 없이 필터/선택 state가 보존된다.
-  const setTab = (next: string) => navigate(`/knowledge-graph/${next === 'schema' ? 'model' : 'explore'}`);
+  const setTab = (next: string) => {
+    // 스키마 탭을 떠날 때만 맥락을 무효화한다(WD-1420 리뷰 6) — 떠나는 순간까지 진행 중이던 생성
+    // 응답은 남은 화면(인스턴스 탭)의 선택·초점을 덮을 자격을 잃는다. 반대로 탭으로 들어오기
+    // (setTab('schema'))는 같은 맥락의 이동이라 무효화하지 않는다 — 스키마 안 이동도 마찬가지다.
+    if (tab === 'schema' && next !== 'schema') invalidateCreations();
+    navigate(`/knowledge-graph/${next === 'schema' ? 'model' : 'explore'}`);
+  };
   const [activeTypes, setActiveTypes] = useState<Set<string>>(new Set()); // 빈 Set = 전체
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<GraphNode | null>(null);
@@ -428,6 +469,10 @@ export default function OntologyPage() {
   // 저장 버튼/인스펙터는 그 시점엔 어차피 렌더되지 않아 무해하다.
   const elementMutations = useOntologyElementMutations(effectiveOntologyId ?? -1);
   const { saveState, retry, canRetry } = elementMutations;
+  // (fix r1) 생성 제출 가드는 응답별 토큰 스레딩으로 — 래퍼(guardedMutations) 대신 자식에
+  // elementMutations 를 그대로 넘기고, 제출 토큰은 onSubmitStart(beginSubmit)로 잡아
+  // 폼 → onCreated 경로를 되돌려 받는다. 공용 래퍼의 공유 ref 는
+  // 같은 종류 2차 제출이 앞 응답의 통과를 대신하는 공백이었다(fix r1).
   // 3-pane 요소 편집기가 실제로 보여야 하는지 — 스키마 탭 + 토글 켜짐 + 권한까지 모두 갖춰야 한다.
   // canEdit이 꺼지면(예: 관리 다이얼로그에서 archived로 전이) 토글 state와 무관하게 즉시 닫혀야 하므로
   // modelEditMode를 곱해 파생시킨다(별도 effect로 끄는 대신).
@@ -510,6 +555,9 @@ export default function OntologyPage() {
   // §상호작용) 응답을 기다리는 내내 아무 모달 가드도 없다. 두 경우 모두 응답 대기 중 같은 대상에
   // 대한 재요청은 조용히 무시한다 — 키를 굳이 auto-repeat 없이 두 번 눌러도 마찬가지다.
   const deletingElementKeysRef = useRef<Set<string>>(new Set());
+  // 인스펙터 초점 복구 표식 — 아래 온톨로지 전환 블록이 이전 온톨로지의 표식을 지워야 하므로
+  // 그 블록보다 먼저 선언한다(선언을 블록 뒤에 두면 렌더 중 접근 시 TDZ 오류가 난다 — WD-1420).
+  const inspectorFocusDroppedRef = useRef(false);
   const prevOntologyIdRef = useRef(effectiveOntologyId);
   if (prevOntologyIdRef.current !== effectiveOntologyId) {
     prevOntologyIdRef.current = effectiveOntologyId;
@@ -520,6 +568,10 @@ export default function OntologyPage() {
     if (outlineExpanded) setOutlineExpanded(false);
     if (canvasDeleteEntityId != null) setCanvasDeleteEntityId(null);
     if (canvasDeleteRelationId != null) setCanvasDeleteRelationId(null);
+    // 온톨로지가 바뀌었다 — 진행 중이던 생성 POST 응답은 이전 온톨로지의 선택을 되살릴 자격이 없다(WD-1420).
+    invalidateCreations();
+    // 이전 온톨로지의 복구 표식을 지운다 — 남아 있으면 다음 대기 사이클이 훔칠 수 있다(WD-1420)
+    inspectorFocusDroppedRef.current = false;
   }
 
   // (#412) activeTypes 자동 동기화 — TypeFilterPanel이 실제로 렌더링하는 스키마(탭에 따라
@@ -583,7 +635,8 @@ export default function OntologyPage() {
   // 대기가 켜진 커밋의 layout effect 는 브라우저가 inert 로 초점을 빼기(focus fixup) 전에 돌므로, 그때 초점이
   // 래퍼 안인지만 본다 — 지난 초점을 따로 기억하지 않아 오래된 기록으로 엉뚱하게 초점을 끌어오지 않는다.
   const inspectorContentRef = useRef<HTMLDivElement>(null);
-  const inspectorFocusDroppedRef = useRef(false);
+  // inspectorFocusDroppedRef 선언은 온톨로지 전환 블록(prevOntologyIdRef 부근)으로 옮겼다 —
+  // 전환 블록이 표식을 지워야 하는데 선언 위치가 뒤면 렌더 중 TDZ 오류가 나기 때문이다(WD-1420).
   useLayoutEffect(() => {
     if (!inspectorPending) return;
     const active = document.activeElement;
@@ -603,6 +656,8 @@ export default function OntologyPage() {
   // 선택 상태는 긴급 갱신으로 둔다 — 아웃라인 강조(aria-current)·캔버스 선택처럼 가벼운 소비처는 클릭 직후 첫 페인트에
   // 바뀌어야 한다(WD-1355). 무거운 인스펙터만 아래 deferredInspectorView(지연 값)로 뒤따라 그린다.
   const selectModelElement = (selection: SchemaGraphSelection) => {
+    // 요소 선택 = 맥락 변경 — 그 사이에 날아온 생성 POST 응답은 이 선택·초점을 덮을 자격이 없다(WD-1420)
+    invalidateCreations();
     setCreatingRelation(false);
     setCreatingEntity(false);
     setOutlineExpanded(false);
@@ -616,6 +671,7 @@ export default function OntologyPage() {
   // 편집 패널은 늘 "지금 선택된 것"을 보여주는 자리라, 선택을 남긴 채 패널만 닫으면 캔버스엔 선택 표시가
   // 남았는데 편집할 곳은 없는 어중간한 상태가 된다. 다시 열려면 타입/관계를 다시 고르면 된다.
   const closeInspector = () => {
+    // ✕·취소는 무효화하지 않는다 — 응답이 오면 다시 여는 기존 동작(#1798) 유지(WD-1420)
     setModelSelected(null);
     setCreatingRelation(false);
     setCreatingEntity(false);
@@ -639,14 +695,27 @@ export default function OntologyPage() {
     // editorFocusRestoreRef 는 useMemo(..., []) 안정값 — identity 가 바뀌지 않으므로 exhaustive-deps 경고 제거용으로만 명시한다.
     [editorFocusRestoreRef],
   );
-  const handleRelationCreated = useCallback((id: number) => {
+  const handleRelationCreated = useCallback((id: number, submitToken?: number) => {
+    // 응답에 실려 온 제출 토큰과 현재 카운터를 비교한다 — 토큰은 제출 때 폼이 잡아 응답에 되돌려
+    // 준 "그 제출 전용" 값이라, 같은 종류 2차 제출이 앞 응답의 통과를 대신할 수 없다
+    // (WD-1420 리뷰 fix r1 — 공유 ref 방식의 공백). 맥락이 바뀌어(요소 선택·온톨로지 변경 등)
+    // 카운터가 오르면 이 응답은 무시한다 — 뒤의 선택·초점을 덮지 않는다. 토큰이 없는 응답
+    // (호출처가 못 준 경우)은 실패-세이프로 무시한다.
+    if (submitToken == null || submitToken !== creationEpochRef.current) return;
     setCreatingRelation(false);
     setModelSelected({ kind: 'relation', id });
   }, []);
-  const handleEntityCreated = useCallback((id: number) => {
+  const handleEntityCreated = useCallback((id: number, submitToken?: number) => {
+    // 응답에 실려 온 제출 토큰과 현재 카운터를 비교한다 — 토큰은 제출 때 폼이 잡아 응답에 되돌려
+    // 준 "그 제출 전용" 값이라, 같은 종류 2차 제출이 앞 응답의 통과를 대신할 수 없다
+    // (WD-1420 리뷰 fix r1 — 공유 ref 방식의 공백). 맥락이 바뀌어(요소 선택·온톨로지 변경 등)
+    // 카운터가 오르면 이 응답은 무시한다 — 뒤의 선택·초점을 덮지 않는다. 토큰이 없는 응답
+    // (호출처가 못 준 경우)은 실패-세이프로 무시한다.
+    if (submitToken == null || submitToken !== creationEpochRef.current) return;
     setCreatingEntity(false);
     setModelSelected({ kind: 'entity', id });
   }, []);
+  // ✕(closeInspector)·취소(cancelCreating*)는 무효화하지 않는다 — 응답이 오면 다시 여는 기존 동작(#1798) 유지
   const cancelCreatingRelation = useCallback(() => setCreatingRelation(false), []);
   const cancelCreatingEntity = useCallback(() => setCreatingEntity(false), []);
 
@@ -890,6 +959,8 @@ export default function OntologyPage() {
                 setCreatingRelation(false);
                 setCreatingEntity(false);
                 setOutlineExpanded(false);
+                // 초기화 경로라 응답 자격도 함께 잃는다 — 카운터를 올려 진행 중인 생성 응답을 무효화(WD-1420)
+                invalidateCreations();
               }}
               aria-pressed={modelEditMode}
             >
@@ -952,17 +1023,26 @@ export default function OntologyPage() {
             schema={selectedSchema}
             selected={modelSelected}
             onSelect={selectModelElement}
+            // elementMutations 를 그대로 넘긴다 — 제출 토큰은 래퍼가 아니라 폼의 onSubmitStart
+            // 경로로 잡으므로 공용 래퍼는 없다(fix r1).
             mutations={elementMutations}
             // 생성 폼을 열 때도 좁은 본문의 펼친 목록을 접어 편집 패널 자리를 내준다(WD-130, selectModelElement와 같은 규칙).
             onAddRelation={() => {
               setModelSelected(null);
               setCreatingEntity(false);
+              // 반대 폼 열기 = 맥락 변경 — 진행 중이던 entity 생성 응답의 자격을 잃는다(WD-1420).
+              // 새 폼의 자격은 제출할 때 beginSubmit이 잡는다 — 열기에서 잡지 않는다
+              // (열기에서 살리면 앞 응답이 새 폼을 덮는 결함이 그대로다, 리뷰 2).
+              invalidateCreations();
               setOutlineExpanded(false);
               setCreatingRelation(true);
             }}
             onAddEntityType={() => {
               setModelSelected(null);
               setCreatingRelation(false);
+              // 반대 폼 열기 = 맥락 변경 — 진행 중이던 relation 생성 응답의 자격을 잃는다(WD-1420).
+              // 자격은 제출 때만 잡는다(onAddRelation과 대칭).
+              invalidateCreations();
               setOutlineExpanded(false);
               setCreatingEntity(true);
             }}
@@ -1074,6 +1154,10 @@ export default function OntologyPage() {
                             ? () => {
                                 setModelEditMode(true);
                                 setOutlineExpanded(false);
+                                // 반대 폼 열기와 같은 규칙 — 맥락을 무효화하고 자격은 제출 때만
+                                // 잡는다(대칭 — 빈 스키마라 사실상 도달하지 않아도 CTA 가 비대칭으로
+                                // 남으면 나중에 깨지기 쉽다)(WD-1420)
+                                invalidateCreations();
                                 setCreatingEntity(true);
                               }
                             : undefined
@@ -1099,13 +1183,21 @@ export default function OntologyPage() {
                         // description은 빈 문자열로 시작한다(캔버스 드래그는 이름만 빠르게 정하는
                         // 경로라 브리프가 그렇게 설계했다) — 필요하면 선택된 인스펙터에서 이어 쓴다.
                         onConnect={async (subjectTypeId, objectTypeId, relationName) => {
+                          // 캔버스 경로도 같은 가드를 쓴다 — 제출 직전 카운터를 한 칸 올려 토큰으로
+                          // 잡고, 응답 시점의 카운터와 비교해 맥락이 바뀌었으면 선택을 덮지 않는다(WD-1420)
+                          const token = beginSubmit();
                           const result = await elementMutations.addRelation({
                             subjectTypeId,
                             relation: relationName,
                             objectTypeId,
                             description: '',
                           });
+                          // 실패하면 그냥 끝 — 남는 자격 상태가 없다. 토큰은 이 클로저에만 있고 공용
+                          // 자격을 켜두지 않으므로, 실패한 요청이 다음 맥락의 응답을 살려주지 않는다(리뷰 5).
                           if (result?.relation.id == null) return false;
+                          // 대기 중 요소 선택·온톨로지 변경·새 생성 제출로 카운터가 오르면 선택만
+                          // 바꾸지 않는다 — 인라인 입력은 닫고(true) 기존 선택·초점을 그대로 둔다(WD-1420)
+                          if (token !== creationEpochRef.current) return true;
                           // selectModelElement가 creatingRelation/creatingEntity/기존 modelSelected를
                           // 함께 정리해 준다 — 아웃라인·캔버스 클릭 선택과 동일한 사후 정리.
                           selectModelElement({ kind: 'relation', id: result.relation.id });
@@ -1125,13 +1217,21 @@ export default function OntologyPage() {
                         // 'embedding' 기본값은 CreateEntityTypeForm(EntityInspector.tsx)과 동일해야 한다는
                         // 브리프 설계 노트를 그대로 따른다(두 생성 경로가 다른 기본값을 쓰면 안 된다).
                         onCreateEntityAt={async (name) => {
+                          // 캔버스 경로도 같은 가드를 쓴다 — 제출 직전 카운터를 한 칸 올려 토큰으로
+                          // 잡고, 응답 시점의 카운터와 비교해 맥락이 바뀌었으면 선택을 덮지 않는다(WD-1420)
+                          const token = beginSubmit();
                           const result = await elementMutations.addEntityType({
                             type: name,
                             description: '',
                             naming: '',
                             resolution: 'embedding',
                           });
+                          // 실패하면 그냥 끝 — 남는 자격 상태가 없다. 토큰은 이 클로저에만 있고 공용
+                          // 자격을 켜두지 않으므로, 실패한 요청이 다음 맥락의 응답을 살려주지 않는다(리뷰 5).
                           if (result?.entityType.id == null) return false;
+                          // 대기 중 요소 선택·온톨로지 변경·새 생성 제출로 카운터가 오르면 선택만
+                          // 바꾸지 않는다 — 인라인 입력은 닫고(true) 기존 선택·초점을 그대로 둔다(WD-1420)
+                          if (token !== creationEpochRef.current) return true;
                           selectModelElement({ kind: 'entity', id: result.entityType.id });
                           return true;
                         }}
@@ -1211,12 +1311,16 @@ export default function OntologyPage() {
                   schema={selectedSchema}
                   view={deferredInspectorView}
                   hasContent={inspectorHasContent}
+                  // elementMutations 를 그대로 넘긴다 — 제출 토큰 스레딩(fix r1)은
+                  // onSubmitStart/onEntityCreated·onRelationCreated 경로가 맡는다.
                   mutations={elementMutations}
                   status={selectedOntology?.status}
                   restoreFocusRef={editorFocusRestoreRef}
                   onDeleted={clearModelSelection}
                   onRelationCreated={handleRelationCreated}
                   onEntityCreated={handleEntityCreated}
+                  onRelationSubmitStart={beginSubmit}
+                  onEntitySubmitStart={beginSubmit}
                   onCancelRelation={cancelCreatingRelation}
                   onCancelEntity={cancelCreatingEntity}
                   onEntityDirtyChange={makeModelDirtyReporter('entity')}

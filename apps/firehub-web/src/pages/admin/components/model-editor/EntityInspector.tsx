@@ -38,7 +38,12 @@ interface Props {
   // 타입 삭제 성공 시 호출 — 부모가 선택 상태를 비워 더 이상 존재하지 않는 타입을 계속 지목하지 않게 한다.
   onDeleted?: () => void;
   // 생성 성공 시 호출 — 부모가 새로 만들어진 타입을 선택 상태로 전환한다(RelationInspector와 대칭).
-  onCreated?: (entityTypeId: number) => void;
+  // submitToken 읔 제출 직전 onSubmitStart 가 반환한 "그 제출 전용" 토큰 — 응답에 실어 부모가
+  // 현재 카운터와 비교하게 한다(공유 ref 는 같은 종류 2차 제출이 앞 응답을 살려 버린다, WD-1420 fix r1).
+  onCreated?: (entityTypeId: number, submitToken?: number) => void;
+  // 생성 폼 제출 직전 호출 — 카운터를 한 칸 올린 그 제출의 토큰을 반환한다(useCallback 안정 참조,
+  // 미전달 시 토큰 없이 제출 → 응답이 실패-세이프로 무시되므로 생성 폼이 뜨는 곳은 반드시 넘긴다).
+  onSubmitStart?: () => number;
   // 생성 폼을 취소했을 때 호출 — 부모가 "생성 중" 상태를 끈다.
   onCancel?: () => void;
   // 타입 삭제 확인 다이얼로그를 닫을 때 포커스를 돌려받을 대상(M-2, Task 6 리뷰) — 삭제 트리거
@@ -208,11 +213,13 @@ function CreateEntityTypeForm({
   schema,
   mutations,
   onCreated,
+  onSubmitStart,
   onCancel,
 }: {
   schema: OntologySchema;
   mutations: OntologyElementMutations;
-  onCreated?: (entityTypeId: number) => void;
+  onCreated?: (entityTypeId: number, submitToken?: number) => void;
+  onSubmitStart?: () => number;
   onCancel?: () => void;
 }) {
   const existingTypeNames = schema.entities.map((e) => e.type);
@@ -236,10 +243,14 @@ function CreateEntityTypeForm({
       return;
     }
     setSubmitting(true);
+    // 제출 토큰을 이 요청 전용으로 잡는다 — 검증을 통과해 실제로 POST 가 나가는 순간에만 잡는다.
+    // 응답이 이 토큰을 그대로 되돌려 주므로, 사이에 다른 맥락 변경·재제출이 있어도 응답이 자기
+    // 제출의 자리로만 인정된다(공유 ref 방식의 공백 차단, WD-1420 fix r1).
+    const submitToken = onSubmitStart?.();
     try {
       const result = await mutations.addEntityType({ type: trimmedType, description, naming, resolution });
       if (result?.entityType.id != null) {
-        onCreated?.(result.entityType.id);
+        onCreated?.(result.entityType.id, submitToken);
       }
     } finally {
       setSubmitting(false);
@@ -342,13 +353,22 @@ export default function EntityInspector({
   mutations,
   onDeleted,
   onCreated,
+  onSubmitStart,
   onCancel,
   restoreFocusRef,
   status,
   onDirtyChange,
 }: Props) {
   if (entity === null) {
-    return <CreateEntityTypeForm schema={schema} mutations={mutations} onCreated={onCreated} onCancel={onCancel} />;
+    return (
+      <CreateEntityTypeForm
+        schema={schema}
+        mutations={mutations}
+        onCreated={onCreated}
+        onSubmitStart={onSubmitStart}
+        onCancel={onCancel}
+      />
+    );
   }
   return (
     <EditEntityForm
