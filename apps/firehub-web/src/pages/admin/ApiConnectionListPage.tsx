@@ -100,6 +100,7 @@ export default function ApiConnectionListPage() {
     isFetching,
     isError,
     error: connectionsError,
+    errorUpdatedAt,
     refetch,
   } = useApiConnections();
   // 데이터 없이 paused(오프라인·재시도 멈춤)면 빈 목록 안내 대신 연결 대기로 그린다(WD-971)
@@ -107,12 +108,14 @@ export default function ApiConnectionListPage() {
 
   // 「다시 시도」 포커스(WD-987): 실패한 목록에서 누르면 표로 초점을 옮겼다가 다시 실패하면 버튼으로 되돌린다.
   // 403 은 다시 해도 같으므로 버튼을 두지 않는다
-  const { tableProps, retryAction } = useListRetryFocus({
+  const { tableProps, retryAction, staleBanner } = useListRetryFocus({
     isPending,
     isError,
     isFetching,
+    isPaused,
     data: connections,
     error: connectionsError,
+    errorUpdatedAt,
     refetch,
   });
   const createMutation = useCreateApiConnection();
@@ -675,6 +678,8 @@ export default function ApiConnectionListPage() {
         )}
       </div>
 
+      {/* WD-1393: 받아 둔 행이 보이는 채 재조회가 실패하면 표 위에 낡은 목록 배너 */}
+      {staleBanner}
       {/* WD-634: 긴 값 상한 = (표 폭 100cqw − --k) × 몫. --k = 짧은 칸 선언 폭(인증 유형·상태·생성일·삭제) + 긴 값 칸 여백
           WD-650: 상태 칸은 가장 넓은 배지가 들어가도록 둔다 — WD-753 부터 헬스체크 경로 없는 연결의 「점검 안 함」(배지+칸 여백 약 84px)이
           가장 넓어 4.5rem(「미확인」 기준)에서 5.25rem 으로 넓혔다 */}

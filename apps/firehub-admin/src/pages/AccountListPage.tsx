@@ -122,12 +122,14 @@ export default function AccountListPage() {
 
   // WD-1351: 서버 사유 + 「다시 시도」 와 초점 복귀. keepPreviousData 라 placeholder 여부를 넘긴다.
   // hasRows: 0건을 받아 둔 채 재조회가 실패하면 data 는 있어도 보일 행이 없으므로 오류 행을 보이게 한다.
-  const { showRetry, tableProps, retryAction } = useListRetryFocus({
+  const { showRetry, tableProps, retryAction, staleBanner } = useListRetryFocus({
     isPending: query.isPending,
     isPlaceholderData: query.isPlaceholderData,
     isError: query.isError,
     isFetching: query.isFetching,
+    isPaused: query.isPaused,
     error: query.error,
+    errorUpdatedAt: query.errorUpdatedAt,
     refetch: query.refetch,
     hasRows: (query.data?.content.length ?? 0) > 0,
   });
@@ -203,6 +205,9 @@ export default function AccountListPage() {
           onChange={changeKeyword}
         />
       </div>
+
+      {/* 행이 보이는 채 재조회가 실패하면 표 위에서 알린다 (WD-1393) */}
+      {staleBanner}
 
       <div className="rounded-md border">
         <Table aria-label="계정 목록" {...tableProps}>

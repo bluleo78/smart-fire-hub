@@ -88,6 +88,7 @@ export default function UserListPage() {
     isFetching,
     isError,
     error: usersError,
+    errorUpdatedAt,
     isPlaceholderData,
     isPaused,
     refetch,
@@ -96,13 +97,15 @@ export default function UserListPage() {
   // 데이터 없이 온라인인데 paused(탭 숨김으로 재시도 멈춤)면 waiting(스켈레톤). offline 이면 흐림·inert 없이 안내를 보인다
   const { waiting, offline } = useOfflinePaused({ data: users, isPaused, isPlaceholderData });
   // WD-1348: 쪽 이동 중 표 흐림·aria-busy·inert 와 재시도 후 포커스 처리는 공용 훅이 맡는다(오프라인 안내 중에는 placeholder 로 보지 않는다)
-  const { tableProps, bodyProps, retryAction } = useListRetryFocus({
+  const { tableProps, bodyProps, retryAction, staleBanner } = useListRetryFocus({
     isPending,
     isPlaceholderData: isPlaceholderData && !offline,
     isError,
     isFetching,
+    isPaused,
     data: users,
     error: usersError,
+    errorUpdatedAt,
     refetch,
   });
 
@@ -137,6 +140,8 @@ export default function UserListPage() {
         onChange={handleSearchChange}
       />
 
+      {/* WD-1393: 받아 둔 행이 보이는 채 재조회가 실패하면 표 위에 낡은 목록 배너 */}
+      {staleBanner}
       {/* WD-634: 긴 값 상한 = (표 폭 100cqw − --k) × 몫. --k = 짧은 칸 선언 폭(상태) + 긴 값 칸 여백 */}
       <div className="@container [--k:calc(6rem_+_3rem)] rounded-md border">
         {/* WD-982: 쪽 이동 중 이전 행은 흐리게·누를 수 없게(키보드 포함, tbody inert) 한다 — WD-1348 부터 useListRetryFocus 의 tableProps/bodyProps 가 담당 */}

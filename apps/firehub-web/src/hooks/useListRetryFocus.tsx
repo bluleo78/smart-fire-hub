@@ -1,6 +1,8 @@
+import { AlertTriangle } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 
 import { Button } from '../components/ui/button';
+import { InlineBanner } from '../components/ui/inline-banner';
 import { isForbiddenError } from '../lib/api-error';
 import { ARIA_DISABLED_CLASS } from '../lib/ariaDisabled';
 import { isFocusDropped, isFocusLost } from '../lib/focus-lost';
@@ -15,6 +17,18 @@ const REFOCUS_FETCH_GRACE_MS = 250;
  */
 export const TABLE_FOCUS_RETURN_CLASS =
   'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring';
+
+/**
+ * 받아 둔 목록 데이터에 보이는 행이 있는지 — 배열이면 길이, 쪽 응답({ content })이면 content 길이로 본다.
+ * 그 밖의 모양은 값이 있으면 행이 있다고 본다(기존 Boolean(data) 와 같음) (WD-1393).
+ */
+function hasVisibleRows(data: unknown): boolean {
+  if (Array.isArray(data)) return data.length > 0;
+  if (data && typeof data === 'object' && Array.isArray((data as { content?: unknown }).content)) {
+    return (data as { content: unknown[] }).content.length > 0;
+  }
+  return Boolean(data);
+}
 
 /**
  * 목록 「다시 시도」 버튼의 키보드 초점 관리 훅 (WD-957, WD-987 에서 공용화).
@@ -43,6 +57,7 @@ export function useListRetryFocus({
   data,
   hasCachedData = Boolean(data),
   error,
+  errorUpdatedAt,
   refetch,
   tableClassName,
 }: {
@@ -66,6 +81,11 @@ export function useListRetryFocus({
   hasCachedData?: boolean;
   /** 현재 쿼리 오류 — 403 판단과, 재조회가 다시 실패했을 때 effect 를 다시 돌리는 의존값 */
   error: unknown;
+  /**
+   * 쿼리의 errorUpdatedAt (선택) — 같은 오류가 연달아 나도 재조회가 다시 실패했음을 결과 판단 effect 가 알아채게 하는 의존값.
+   * 넘기지 않으면 기존 동작과 같다 (WD-1393).
+   */
+  errorUpdatedAt?: number;
   /** 재조회 함수 */
   refetch: () => unknown;
   /** 표에 더할 className — 포커스 링 className 과 cn() 으로 합친다 */
@@ -75,6 +95,12 @@ export function useListRetryFocus({
   const isPending = isPendingProp || isPlaceholderData;
   // 데이터 없는 실패일 때만 버튼을 둔다. 403 은 다시 해도 같으므로 두지 않는다 (WD-137 선례)
   const showRetry = isError && !data && !isForbiddenError(error);
+  // 행이 보이는 채 재조회가 실패한 「낡은 목록」 — 오류 행 대신 표 위 배너로 알린다 (WD-1393).
+  // 403 은 다시 해도 같으므로 제외한다. 오프라인으로 멈춘(isPaused) 동안에도 배너는 남긴다 — 행이 보이는 화면엔 다른 오프라인 안내가 없어
+  // 배너가 사라지면 낡은 행이 최신처럼 보이기 때문이다(멈춘 동안 버튼은 retryBlocked 로 aria-disabled).
+  // !isPlaceholderData 는 방어용 가드다 — React Query v5 는 오류가 나면 placeholder 를 버려 data 가 undefined 가 되므로 실제로는 거의 닿지 않는다.
+  // 빈 목록([]·content 가 빈 쪽 응답)은 보이는 행이 없어 「보이는 내용이 낡았다」가 맞지 않으므로 배너를 띄우지 않는다.
+  const staleError = isError && hasVisibleRows(data) && !isForbiddenError(error) && !isPlaceholderData;
   const tableRef = useRef<HTMLTableElement>(null);
   const retryButtonRef = useRef<HTMLButtonElement | null>(null);
   // 재조회 결과를 기다리는 중인지 표시 — 끝나서 다시 실패하면 버튼으로 초점을 되돌린다
@@ -212,6 +238,16 @@ export function useListRetryFocus({
     [armRefocus, focusAfterActionRemoval, focusTable],
   );
 
+  // 배너 「다시 시도」 버튼 ref — 재조회가 성공해 배너가 사라질 때 버튼이 초점을 가졌다면 표로 옮긴다(body 로 떨어지지 않게).
+  // 다시 실패하면 배너·버튼이 그대로 남아 초점도 그대로다.
+  const staleRetryRef = useCallback(
+    (node: HTMLButtonElement | null) => {
+      if (!node) return;
+      return () => focusAfterActionRemoval(node, focusTable);
+    },
+    [focusAfterActionRemoval, focusTable],
+  );
+
   // tabindex 는 blur 가 아니라, 포커스가 떠난 표를 마우스로 누를 때 뗀다 — blur 에 떼면 다른 창·대화상자에서 돌아올 자리가
   // 없어져 body 로 떨어지고, 늘 두면 표 빈 곳 클릭이 포커스를 가져간다.
   // 표 안 행의 삭제 대화상자 같은 포털 안 클릭은 합성 이벤트로 여기까지 버블링되므로, 실제 DOM 상 표 안에서 난 누름만 처리한다.
@@ -231,7 +267,7 @@ export function useListRetryFocus({
     refocusRetryRef.current = false;
     // 사용자가 그 사이 옮긴 포커스는 빼앗지 않는다 — 표에 그대로 있을 때만 버튼으로 돌린다
     if (showRetry && document.activeElement === tableRef.current) retryButtonRef.current?.focus();
-  }, [isPending, isFetching, isPaused, showRetry, error]);
+  }, [isPending, isFetching, isPaused, showRetry, error, errorUpdatedAt]);
 
   // 표에 펼쳐 달 props — 초점 대상 ref, tabindex 해제 핸들러, 키보드 초점 링
   const tableProps = {
@@ -264,5 +300,26 @@ export function useListRetryFocus({
     </Button>
   ) : undefined;
 
-  return { showRetry, tableProps, bodyProps, retryAction, tableActionRef, recurringActionRef, focusTableForRefetch };
+  // 표 위에 둘 「낡은 목록」 배너 (조건이 아니면 null). 버튼은 오류 행의 「다시 시도」와 같은 가드로 클릭만 막는다.
+  const staleBanner = staleError ? (
+    <InlineBanner
+      variant="warning"
+      icon={<AlertTriangle />}
+      title="목록을 새로 불러오지 못했습니다. 보이는 내용이 최신이 아닐 수 있습니다."
+      actions={
+        <Button
+          ref={staleRetryRef}
+          size="sm"
+          variant="outline"
+          className={ARIA_DISABLED_CLASS}
+          aria-disabled={retryBlocked || undefined}
+          onClick={retryList}
+        >
+          다시 시도
+        </Button>
+      }
+    />
+  ) : null;
+
+  return { showRetry, tableProps, bodyProps, retryAction, staleBanner, tableActionRef, recurringActionRef, focusTableForRefetch };
 }

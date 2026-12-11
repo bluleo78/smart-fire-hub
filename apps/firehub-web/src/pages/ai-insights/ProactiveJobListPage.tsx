@@ -34,7 +34,7 @@ import { ProactiveWriteNotice } from './components/ProactiveWriteNotice';
  */
 export default function ProactiveJobListPage({ active = true }: { active?: boolean } = {}) {
   const navigate = useNavigate();
-  const { data: jobsData, isLoading, isPending, isFetching, isError, error, isPaused, refetch } = useProactiveJobs({ polling: active });
+  const { data: jobsData, isLoading, isPending, isFetching, isError, error, errorUpdatedAt, isPaused, refetch } = useProactiveJobs({ polling: active });
   const jobs = jobsData ?? [];
   // 행을 25개씩 나눠 공개한다(WD-1298). 120건을 한 번에 그리면 진입에서 긴 작업이 601ms(CPU 4x) 걸려 화면이 멈춘다.
   // 가상화가 아닌 이유: 가상화는 화면 밖 행을 DOM 에서 빼 Tab 이동·브라우저 찾기·표 행 의미를 깨뜨리지만,
@@ -61,7 +61,16 @@ export default function ProactiveJobListPage({ active = true }: { active?: boole
     retryPressedRef.current = true;
     return refetch();
   };
-  const { tableProps, retryAction } = useListRetryFocus({ isPending, isError, isFetching, data: jobsData, error, refetch: pressedRefetch });
+  const { tableProps, retryAction, staleBanner } = useListRetryFocus({
+    isPending,
+    isError,
+    isFetching,
+    isPaused,
+    data: jobsData,
+    error,
+    errorUpdatedAt,
+    refetch: pressedRefetch,
+  });
   // 받아 둔 목록 없이 조회가 실패했는가 — 403 조기 반환·빈 상태·표 안 실패 행이 같은 조건을 쓴다
   const loadFailed = isError && !jobsData;
   // 빈 상태 문구 — 눌린 재시도가 빈 목록으로 끝났을 때 초점을 받는다
@@ -218,6 +227,8 @@ export default function ProactiveJobListPage({ active = true }: { active?: boole
       </div>
       {readonlyNotice}
 
+      {/* WD-1393: 받아 둔 행이 보이는 채 재조회가 실패하면 표 위에 낡은 목록 배너 */}
+      {staleBanner}
       <div className="rounded-md border">
         {/* TooltipProvider 는 행마다 두지 않고 표 전체에 하나만 둔다(WD-1298) — 행마다 두면 120행에서 Provider 가 수백 개 생긴다 */}
         <TooltipProvider>

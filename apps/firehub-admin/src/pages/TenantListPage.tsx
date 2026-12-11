@@ -108,7 +108,7 @@ export default function TenantListPage() {
     } else if (action === 'new-tab') window.open(tenantPath(id), '_blank', 'noopener');
   };
 
-  const { data, isLoading, isPending, isError, isFetching, error, errorUpdatedAt, refetch } = useQuery({
+  const { data, isLoading, isPending, isError, isFetching, isPaused, error, errorUpdatedAt, refetch } = useQuery({
     queryKey: ['platform-tenants'],
     queryFn: () => tenantsApi.list().then((r) => r.data),
   });
@@ -134,11 +134,13 @@ export default function TenantListPage() {
   // WD-1351: 보일 행이 없는 실패일 때 서버 사유 + 「다시 시도」 와 초점 복귀를 맡는다(placeholder 를 쓰지 않는 목록).
   // hasRows: 0건을 받아 둔 채 재조회가 실패하면 data 는 있어도 보일 행이 없으므로 오류 행을 보이게 한다.
   // 기준은 필터 전 서버 목록(data) 이다 — 받아 둔 테넌트가 있는데 검색·상태 필터가 다 가렸을 뿐이면 「검색 결과 없음」을 그대로 둔다.
-  const { showRetry, tableProps, retryAction } = useListRetryFocus({
+  const { showRetry, tableProps, retryAction, staleBanner } = useListRetryFocus({
     isPending,
     isError,
     isFetching,
+    isPaused,
     error,
+    errorUpdatedAt,
     refetch,
     hasRows: (data?.length ?? 0) > 0,
   });
@@ -208,6 +210,9 @@ export default function TenantListPage() {
           </span>
         )}
       </div>
+
+      {/* 행이 보이는 채 재조회가 실패하면 표 위에서 알린다 (WD-1393) */}
+      {staleBanner}
 
       <div className="rounded-md border">
         <Table aria-label="테넌트 목록" {...tableProps}>

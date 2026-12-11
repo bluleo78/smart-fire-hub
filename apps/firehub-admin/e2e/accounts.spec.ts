@@ -19,6 +19,10 @@ const OPS = createAccount({ id: 1, name: '김운영', username: 'ops@example.com
 const DEACTIVATE_COPY =
   '"김소방"(kim@example.com) 계정을 비활성화합니다. 모든 워크스페이스에서 로그인할 수 없고, 권한이 필요한 작업은 즉시 거부됩니다. 이미 열린 화면은 최대 30분간 일부 보일 수 있습니다. 재활성화하면 다시 로그인해 쓸 수 있습니다.';
 
+/** WD-1393 낡은 목록 배너 — 행이 보이는 채 재조회가 실패하면 표 위에 뜬다 */
+const staleBanner = (page: Page) =>
+  page.getByRole('status').filter({ hasText: '목록을 새로 불러오지 못했습니다. 보이는 내용이 최신이 아닐 수 있습니다.' });
+
 test.describe('계정 화면 (#784)', () => {
   test('검색어 → GET /accounts?q= → 표에 이름·아이디·상태를 그린다', { tag: '@smoke' }, async ({ authenticatedPage: page }) => {
     const capture = await mockApi(page, 'GET', '/api/platform/accounts', createAccountPage([KIM, LEE, OPS]), { capture: true });
@@ -310,6 +314,142 @@ test.describe('계정 화면 (#784)', () => {
     await expect.poll(() => list.requests.length, { timeout: 10_000 }).toBeGreaterThanOrEqual(before + 2);
     await expect(table.getByRole('cell', { name: '김소방', exact: true })).toBeVisible();
     await expect(page.getByText('재조회 실패')).toHaveCount(0);
+  });
+
+  test('행이 보이는 채 재조회가 실패하면 표 위 배너로 알리고, 다시 시도가 성공하면 배너가 사라지며 초점이 표로 간다 (WD-1393)', async ({ authenticatedPage: page }) => {
+    const list = await mockApiFailable(page, 'GET', '/api/platform/accounts', createAccountPage([KIM]), { failing: false });
+    await mockApi(page, 'POST', '/api/platform/accounts/10/deactivate', { ...KIM, active: false });
+    await page.goto('/accounts');
+    const table = page.getByRole('table', { name: '계정 목록' });
+    await expect(table.getByRole('cell', { name: '김소방', exact: true })).toBeVisible();
+
+    list.setFailing(true);
+    const before = list.requests.length;
+    await page.getByRole('button', { name: '김소방 계정 비활성화' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: '비활성화' }).click();
+    // 재조회와 앱의 자동 재시도 1회가 모두 실패할 때까지 기다린다
+    await expect.poll(() => list.requests.length, { timeout: 10_000 }).toBeGreaterThanOrEqual(before + 2);
+
+    const banner = staleBanner(page);
+    await expect(banner).toBeVisible();
+    // 행은 그대로 남고 오류 행(다시 시도 버튼이 표 안에 생기는 것)은 만들어지지 않는다
+    await expect(table.getByRole('cell', { name: '김소방', exact: true })).toBeVisible();
+    await expect(table.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
+    // 행이 있는 실패는 표 안 오류 행 문구를 만들지 않는다
+    await expect(table.getByText('계정 목록을 불러오지 못했습니다.')).toHaveCount(0);
+
+    list.setFailing(false);
+    const retry = banner.getByRole('button', { name: '다시 시도' });
+    await retry.focus();
+    await retry.click();
+    await expect(banner).toHaveCount(0);
+    await expect(table).toBeFocused();
+  });
+
+  test('배너 다시 시도가 또 실패하면 배너와 그 버튼의 초점이 그대로다 (WD-1393)', async ({ authenticatedPage: page }) => {
+    const list = await mockApiFailable(page, 'GET', '/api/platform/accounts', createAccountPage([KIM]), { failing: false });
+    await mockApi(page, 'POST', '/api/platform/accounts/10/deactivate', { ...KIM, active: false });
+    await page.goto('/accounts');
+    const table = page.getByRole('table', { name: '계정 목록' });
+    await expect(table.getByRole('cell', { name: '김소방', exact: true })).toBeVisible();
+
+    list.setFailing(true);
+    await page.getByRole('button', { name: '김소방 계정 비활성화' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: '비활성화' }).click();
+    const banner = staleBanner(page);
+    await expect(banner).toBeVisible();
+
+    // 재시도 요청이 실제로 나가 두 번(첫 시도+앱의 자동 재시도) 실패할 때까지 요청 횟수로 기다린다
+    const retry = banner.getByRole('button', { name: '다시 시도' });
+    await retry.focus();
+    const before = list.requests.length;
+    await page.keyboard.press('Enter');
+    await expect.poll(() => list.requests.length, { timeout: 10_000 }).toBeGreaterThanOrEqual(before + 2);
+    await expect(retry).not.toHaveAttribute('aria-disabled', 'true');
+
+    await expect(banner).toBeVisible();
+    await expect(retry).toBeFocused();
+  });
+
+  test('오프라인에서 배너 다시 시도를 눌러 조회가 멈춰도 배너가 남고 버튼은 aria-disabled 다 (WD-1393)', async ({ authenticatedPage: page }) => {
+    const list = await mockApiFailable(page, 'GET', '/api/platform/accounts', createAccountPage([KIM]), { failing: false });
+    await mockApi(page, 'POST', '/api/platform/accounts/10/deactivate', { ...KIM, active: false });
+    await page.goto('/accounts');
+    const table = page.getByRole('table', { name: '계정 목록' });
+    await expect(table.getByRole('cell', { name: '김소방', exact: true })).toBeVisible();
+
+    list.setFailing(true);
+    await page.getByRole('button', { name: '김소방 계정 비활성화' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: '비활성화' }).click();
+    const banner = staleBanner(page);
+    await expect(banner).toBeVisible();
+
+    // 오프라인에서 다시 시도 → 조회가 멈춰도(paused) 낡은 행이 최신처럼 보이지 않게 배너가 남아야 한다
+    await page.context().setOffline(true);
+    const retry = banner.getByRole('button', { name: '다시 시도' });
+    await retry.click();
+    await expect(retry).toHaveAttribute('aria-disabled', 'true');
+    await expect(banner).toBeVisible();
+    await expect(table.getByRole('cell', { name: '김소방', exact: true })).toBeVisible();
+    await page.context().setOffline(false);
+  });
+
+  test('재조회가 403 으로 실패하면 배너도 다시 시도 버튼도 없다 (WD-1393)', async ({ authenticatedPage: page }) => {
+    let forbidden = false;
+    await page.route(
+      (url) => url.pathname === '/api/platform/accounts',
+      (route) => {
+        if (route.request().method() !== 'GET') return route.fallback();
+        if (forbidden) {
+          return route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ status: 403, error: 'Forbidden' }) });
+        }
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(createAccountPage([KIM])) });
+      },
+    );
+    await mockApi(page, 'POST', '/api/platform/accounts/10/deactivate', { ...KIM, active: false });
+    await page.goto('/accounts');
+    const table = page.getByRole('table', { name: '계정 목록' });
+    await expect(table.getByRole('cell', { name: '김소방', exact: true })).toBeVisible();
+
+    forbidden = true;
+    await page.getByRole('button', { name: '김소방 계정 비활성화' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: '비활성화' }).click();
+    // 403 은 앱이 재시도하지 않고 바로 오류가 된다 — 권한 안내가 뜬 뒤(재조회 실패 확인)에 낡은 목록 배너가 없는지 본다
+    await expect(page.getByText('이 작업을 수행할 권한이 없습니다.')).toBeVisible();
+    await expect(page.getByText('목록을 새로 불러오지 못했습니다.')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
+  });
+
+  test('보일 행이 없는 실패의 다시 시도는 재조회 중 disabled 가 아니라 aria-disabled 다 (WD-1393)', async ({ authenticatedPage: page }) => {
+    const mock = await mockApiFailable(page, 'GET', '/api/platform/accounts', createAccountPage([]), { message: '계정 재조회 실패', failing: false });
+    await page.clock.install({ time: new Date() });
+    await page.goto('/accounts');
+    const table = page.getByRole('table', { name: '계정 목록' });
+    await expect(table.getByText('등록된 계정이 없습니다.')).toBeVisible();
+
+    mock.setFailing(true);
+    await revisitWithStaleCache(page, '테넌트', '계정');
+    const retry = table.getByRole('button', { name: '다시 시도' });
+    await expect(retry).toBeVisible();
+
+    // 재조회 응답을 붙잡아 조회 중인 구간을 만든다 — 나중에 등록한 route 가 먼저 처리된다
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    await page.route(
+      (url) => url.pathname === '/api/platform/accounts',
+      async (route) => {
+        await gate;
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(createAccountPage([])) });
+      },
+    );
+    try {
+      await retry.click();
+      await expect(retry).toHaveAttribute('aria-disabled', 'true');
+      await expect(retry).not.toHaveAttribute('disabled', /.*/);
+    } finally {
+      release();
+    }
+    await expect(table.getByText('등록된 계정이 없습니다.')).toBeVisible();
   });
 
   test('409 는 서버 메시지를 토스트로 보여 준다', async ({ authenticatedPage: page }) => {
