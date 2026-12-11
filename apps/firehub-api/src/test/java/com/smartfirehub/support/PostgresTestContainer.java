@@ -81,7 +81,32 @@ public final class PostgresTestContainer {
         .withDatabaseName(databaseName)
         .withUsername("app")
         .withPassword("app")
-        .withCommand("postgres", "-c", "max_connections=200")
+        // 시험 DB 는 어차피 버리는 데이터라 내구성 쓰기를 모두 끈다(WD-1424, smart-workplace WP-1028 이식):
+        // fsync·synchronous_commit·full_page_writes 를 꺼 디스크 동기 쓰기를 없앤다. 크래시 뒤 복구는 필요 없다(컨테이너는 JVM 이 끝나면 버려진다).
+        .withCommand(
+            "postgres",
+            "-c",
+            "max_connections=200",
+            "-c",
+            "fsync=off",
+            "-c",
+            "synchronous_commit=off",
+            "-c",
+            "full_page_writes=off",
+            // WAL 상한(WD-1424): PG16 기본 max_wal_size=1GB 면 5분 안에 쓰기가 몰릴 때 WAL 만으로 tmpfs 를 채워
+            // 「No space left」PANIC 으로 그 포크 시험이 한꺼번에 실패할 수 있다. 256MB 로 줄여 WAL 몫을 닫는다.
+            "-c",
+            "max_wal_size=256MB")
+        // 데이터 디렉터리(PGDATA=/var/lib/postgresql/data — 이 저장소 시험 이미지는 PG16 이라 이 경로)를 메모리(tmpfs)에
+        // 둔다(WD-1424). tmpfs 는 기본이 root 소유라 initdb 가 chmod 를 거부당한다(첫 측정이 이것으로 전부 실패) —
+        // postgres 사용자(uid/gid 999)·0700 으로 마운트한다.
+        // size=3g: tmpfs 는 상한이 없으면 호스트 메모리를 끝없이 먹는다. 20초 간격 표본(전체 실행 최고 168MB)은 짧게 솟는 값을 놓쳤다 —
+        // PipelineExecutionCancelIntegrationTest 의 generate_series(1, 80000000) 가 임시 파일을 약 1.2GB(1초 간격 표본 1182MB)까지 쓰고,
+        // 상한을 512m 로 두면 「No space left on device」로 그 시험이 실패했다. 실측 최고의 약 2.5배를 상한으로 건다(쓴 만큼만 메모리를 차지한다). uid 999·PGDATA 경로는 debian 계열 베이스
+        // 이미지(imresamu/postgis) 전제다 — alpine 으로 바꾸면 postgres uid 가 70 이라 다시 맞춰야 한다.
+        // 이 메서드를 공유하는 분리 모드 두 번째 컨테이너(DataStorePostgresTestContainer)에도 같이 적용된다(최악 메모리 = 컨테이너 수 × 3GB).
+        // 디스크 I/O 가 시험 시간을 늘리지 않게 하려는 것이다. 컨테이너가 사라지면 데이터도 사라지는 것이 이 시험 DB 의 용도다.
+        .withTmpFs(java.util.Map.of("/var/lib/postgresql/data", "rw,uid=999,gid=999,mode=0700,size=3g"))
         // 기동 대기 상한을 기본 60초에서 5분으로 늘린다(WD-784). 여러 세션이 한 호스트를 나눠 쓰는 push 게이트(load 10~15)에서
         // PostGIS 초기화가 60초를 넘겨 「ready to accept connections」 대기가 끝나면, 그 포크의 시험 전체(약 6천 건)가 한꺼번에
         // 실패했다. 정상일 때는 몇 초 안에 떠 상한이 늘어도 시간이 더 들지 않는다.

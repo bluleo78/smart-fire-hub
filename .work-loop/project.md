@@ -147,15 +147,18 @@ work-loop 는 아래 명령을 기다리지 않고 백그라운드(`bg-job`)로 
 
 | 명령 | 예상 시간 | 근거 |
 |---|---|---|
-| `pnpm test:full`(push 게이트) — 전체(web vitest·E2E + api gradle) | 60분 | 아래 둘의 합 |
+| `pnpm test:full`(push 게이트) — 전체(web vitest·E2E + api gradle) | 37분 | 아래 둘의 합(web E2E 25분 + api 12분, WD-1424 로 api 가 35분 → 12분) |
 | 풀테스트(3절 「풀테스트」 명령, green 워크트리 — 검토자) — web 만 바뀐 회차 | 25분 | 아래 web 만 범위와 같은 단계 |
-| 풀테스트 — api·공유 영역이 바뀐 회차(전체) | 60분 | 전체 게이트와 같은 단계 |
+| 풀테스트 — api·공유 영역이 바뀐 회차(전체) | 37분 | 전체 게이트와 같은 단계 |
 | `pnpm test:full` — web 만 바꾼 범위(gradle 빠짐) | 25분 | 기차 `integ/developer2-29` 게이트, E2E 2951건 24.1분(2026-11-17) |
 | web E2E 전체(`apps/firehub-web`, `PW_PORT=<빈 포트> pnpm exec playwright test`) | 24분 | 위 게이트의 E2E 단계, WD-772 커밋 훅 2939건 23.2분 |
-| `./gradlew test`(api 전체, `apps/firehub-api`) — 기본 포크 2 | 35분 | WD-764 실측 2070초(12,9xx건, 실패 0, 2026-11-17) |
-| `./gradlew test -PtestForks=1`(api 전체, 포크 1) | 43분 | WD-764 같은 커밋 실측 2571초(실패 1 — 포크 2 에서는 통과) |
+| `./gradlew test`(api 전체, `apps/firehub-api`) — 기본 포크 2 | 12분 | WD-1424 같은 날 연속 측정(2026-12-11, 모두 14,602건·skip 1,149·실패 0): 바꾸기 전(origin/green) 2524초(42분4초, load 앞 2.7→뒤 4.8) → 변경 1 710초(11분50초, load 앞 8.5→뒤 4.0) → 최종 코드(tmpfs size=3g·max_wal_size=256MB) 678초(11분18초, load 앞 4.8→뒤 2.9) |
+| `./gradlew test -PtestForks=1`(api 전체, 포크 1) | 미측정 | WD-1424 변경 후 실측 없음(참고: 변경 전 WD-764 실측 2571초 = 43분) |
 
+- lazy-initialization(`SPRING_MAIN_LAZY_INITIALIZATION=true`)은 채택하지 않았다(WD-1424): 같은 시각대 측정에서 651초로 710초보다 59초 빨랐지만 ProactiveExecutorConfigTest 2건·SlackInboundExecutorConfigTest 1건이 실패했다(시작 시 빈 생성을 확인하는 시험).
+- 시험 이미지 빌드가 AI 파드 MTU 문제로 막히면 `FIREHUB_TEST_IMAGE_BUILD_NETWORK=host` 를 주고 돌린다(없으면 기본 브리지 — 맥·일반 CI 는 그대로).
 - 포크 2 는 포크 1 보다 남은 메모리(`free` available 최저)가 13.3GB → 11.5GB 로 1.8GB 줄었고 스왑 사용은 늘지 않았다(31GB 호스트). 메모리가 작은 환경은 `FIREHUB_TEST_FORKS=1`.
+- 시험 DB 는 tmpfs(`size=3g`)·`max_wal_size=256MB` 라 컨테이너 하나가 최악 3GB 까지 메모리를 쓴다(전체 실행 20초 표본 최고 168MB, 가장 큰 순간은 PipelineExecutionCancelIntegrationTest 의 임시 파일 약 1.2GB — 512m 로 두면 이 시험이 「No space left」로 실패한다)(분리 모드 `separateDataStoreTest` 는 컨테이너 2개). WD-1424 측정(tmpfs 포함, 포크 2)의 남은 메모리 최저는 11.6GB 로 위 값과 같아 tmpfs 가 메모리를 더 늘리지 않았다.
 - 한 번에 `test:full` 하나만 돈다. 락은 AI 폴더(`GENIA_WORKS_AGENT_DIR`)가 있으면 그 폴더에 하나라 **같은 AI 의 모든 저장소·워크트리·세션**이 공유하고(없으면 git common dir 의 `firehub-test-gate.lock` — 한 클론 안만), 다른 AI 와는 락이 아니라 CPU·메모리를 나눠 쓴다. 내 이슈의 커밋 훅·풀테스트·측정을 한꺼번에 띄우면 서로 락을 기다리느라 그만큼 늦게 끝난다.
 - api 전체(`./gradlew test`)·web E2E 전체를 게이트 밖에서 직접 돌릴 때는 `-PtestForks`(또는 `FIREHUB_TEST_FORKS`)를 2 넘게 주지 않는다.
 
