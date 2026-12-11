@@ -452,9 +452,9 @@ public class PipelineService {
         ls = parsed.get();
       } else if (isMaskedLegacyLoadStrategyRoundTrip(
           restoredScriptIndexes, i, stepRequest, strategy, existingSteps)) {
-        // WD-1316 리뷰 후속: 되채운 가린 SQL·PYTHON 스텝이 해석할 수 없는 레거시 저장값(예: upsert)을 받은 그대로 돌려보낸 것이면
-        // 거부하지 않는다 — 화면 선택이 잠겨 있어, 거부하면 원문을 못 보는 편집자는 그 파이프라인을 영영 저장할 수 없다.
-        // 운영 러너의 해석과 같은 값으로 정규화해 저장한다(runnerLoadStrategy — SQL 은 REPLACE, PYTHON 은 APPEND).
+        // WD-1316 리뷰 후속: 되채운 가린 SQL·PYTHON·AI_CLASSIFY(WD-1450) 스텝이 해석할 수 없는 레거시 저장값(예: upsert)을
+        // 받은 그대로 돌려보낸 것이면 거부하지 않는다 — 화면 선택이 잠겨 있어, 거부하면 원문을 못 보는 편집자는 그 파이프라인을
+        // 영영 저장할 수 없다. 운영 러너의 해석과 같은 값으로 판정한다(runnerLoadStrategy — SQL 은 REPLACE, 그 밖은 APPEND).
         // 저장값과 다른 해석 불가 문자열(오타 등)은 아래에서 그대로 거부한다.
         ls = runnerLoadStrategy(strategy, stepRequest.scriptType());
       } else {
@@ -463,17 +463,28 @@ public class PipelineService {
       // 증분 스텝은 REPLACE 와 양립할 수 없다 — REPLACE 는 매 실행 출력을 비우므로, 변경분만 읽는
       // SELECT 와 합치면 출력에 "이번에 바뀐 행"만 남고 나머지가 전부 사라진다(조용한 데이터 손실).
       // MERGE(권장) 또는 APPEND 를 쓰게 한다.
+      // 예외(WD-1450): 되채운 가린 스텝의 로드 전략이 저장본과 실행 동작이 같으면(예: 저장값 upsert 를 받은 그대로 돌려보냄) 새 결정이
+      // 아니다 — 실행 시점(PipelineAsyncRunner)이 같은 조합을 거부해 데이터는 안전하고, 막으면 원문을 못 보는 편집자는 그 파이프라인을
+      // 저장할 수 없다(WD-585 「새·바뀐 스텝만 거부」). 저장값이 REPLACE 로 해석되는 레거시(해석 불가) 값일 때만 푼다 — 저장값이 정식 REPLACE 인
+      // 증분 스텝은 규칙이 있는 저장본이라 지금처럼 거부한다. 동작이 바뀌는 변경(MERGE→APPEND, 추가→교체)과 보이는 스텝은 지금처럼 거부한다.
+      // WD-1450: 증분 예외로 통과한 되채운 가린 스텝은 저장값(레거시 문자열)을 정규화하지 않고 그대로 저장한다 — REPLACE 로
+      // 정규화하면 다음 저장부터 「저장값이 정식 REPLACE 인 증분 스텝」으로 보여 다시 막힌다(실행기 해석은 같아 실행 동작은 그대로).
+      boolean keepStoredLegacyStrategy = false;
       if (ls == LoadStrategy.REPLACE
           && LastRunAtPlaceholder.isIncrementalStep(
               stepRequest.scriptType(), stepRequest.scriptContent())) {
-        // WD-1316: 되채운 가린 스텝이면 증분 여부(원문 단서)를 싣지 않는 문구로 바꾼다.
-        throw new IllegalArgumentException(
-            maskIfRestored(
-                restoredScriptIndexes,
-                i,
-                stepRequest.name(),
-                "{{last_run_at}} 은 REPLACE 와 함께 쓸 수 없습니다(매 실행 출력이 변경분만 남습니다). MERGE 를 사용하세요: "
-                    + stepRequest.name()));
+        keepStoredLegacyStrategy =
+            isUnchangedMaskedLegacyStrategy(restoredScriptIndexes, i, storedStep, stepRequest);
+        if (!keepStoredLegacyStrategy) {
+          // WD-1316: 되채운 가린 스텝이면 증분 여부(원문 단서)를 싣지 않는 문구로 바꾼다.
+          throw new IllegalArgumentException(
+              maskIfRestored(
+                  restoredScriptIndexes,
+                  i,
+                  stepRequest.name(),
+                  "{{last_run_at}} 은 REPLACE 와 함께 쓸 수 없습니다(매 실행 출력이 변경분만 남습니다). MERGE 를 사용하세요: "
+                      + stepRequest.name()));
+        }
       }
       // REPLACE 가 비울 출력을 SQL 이 스스로 읽거나 고치는가(WD-426, 규칙은 OutputSelfReference — 실행 시점도 같은 판정으로 2차
       // 방어한다). 새 스텝이거나 SQL·출력 방식·출력이 바뀐 스텝만 본다 — 규칙 전에 저장된 스텝이 그대로 남았다고 다른 스텝만 고친 저장까지
@@ -539,8 +550,10 @@ public class PipelineService {
       // 검증은 위에서 두 경우 모두 똑같이 끝났다.
       // WD-934: 저장된 연결을 쓰는 스텝이면 직접 입력 인증(inlineAuth)은 실행에 쓰이지 않으니 저장 직전에 뺀다(검증은 위에서 원본으로 끝났다).
       // WD-1327: 적재 방식은 대문자 enum 이름으로 정규화해 저장한다 — 소문자 레거시 행이 이 저장으로 바로잡힌다.
+      // WD-1450: 증분 예외로 통과한 스텝은 저장값(레거시 문자열)을 그대로 둔다(위 keepStoredLegacyStrategy).
       PipelineStepRequest storedRequest =
-          withoutStaleInlineAuth(stepRequest).withLoadStrategy(ls.name());
+          withoutStaleInlineAuth(stepRequest)
+              .withLoadStrategy(keepStoredLegacyStrategy ? storedStep.loadStrategy() : ls.name());
       Long stepId;
       if (existingStepId != null) {
         stepRepository.updateStep(pipelineId, existingStepId, storedRequest, i);
@@ -2014,9 +2027,9 @@ public class PipelineService {
   }
 
   /**
-   * 저장본과 입력 데이터셋 집합(순서 무관)·출력·적재 방식(loadStrategy — 둘 다 아는 같은 값, {@link
-   * #sameKnownLoadStrategy})·aiConfig 가 같은 AI_CLASSIFY 스텝인가(WD-1318). 이름·의존 스텝(dependsOnStepNames)은
-   * 비교하지 않는다 — 읽는 데이터셋·쓰는 곳·쓰는 방식이 아니어서 입력 게이트의 판정 대상이 아니다.
+   * 저장본과 입력 데이터셋 집합(순서 무관)·출력·적재 방식(loadStrategy — 실행기 해석이 같은 값, {@link
+   * #sameRequestedLoadStrategy}; WD-1450)·aiConfig 가 같은 AI_CLASSIFY 스텝인가(WD-1318). 이름·의존
+   * 스텝(dependsOnStepNames)은 비교하지 않는다 — 읽는 데이터셋·쓰는 곳·쓰는 방식이 아니어서 입력 게이트의 판정 대상이 아니다.
    *
    * <p>WD-1313 이 볼 수 없는 데이터셋을 다루는 스텝의 aiConfig 를 가리고 저장 때 되채우므로, 낮은 등급 편집자가 가린 스텝을 그대로 두고 다른 스텝만
    * 고쳐도 숨은 입력이 입력 게이트에 걸려 저장이 막혔다. 호출자는 서버가 되채운 스텝에만 이 판정을 쓴다(saveSteps 의 AI_CLASSIFY 입력 게이트). 바뀐
@@ -2034,30 +2047,16 @@ public class PipelineService {
         && "AI_CLASSIFY".equals(storedStep.scriptType())
         && sameInputs(request, storedStep)
         && sameOutput(request, storedStep)
-        && sameKnownLoadStrategy(request.loadStrategy(), storedStep.loadStrategy())
+        && sameRequestedLoadStrategy(
+            request.loadStrategy(), storedStep.loadStrategy(), "AI_CLASSIFY")
         && Objects.equals(request.aiConfig(), storedStep.aiConfig());
   }
 
   /**
-   * 요청과 저장본의 적재 방식이 둘 다 아는 값이고 같은가(null 은 REPLACE, 대소문자 무시 — 러너의 {@link LoadStrategy#parse}). 해석할 수
-   * 없는 레거시 저장값은 어떤 요청과도 같다고 보지 않는다 — 러너는 그런 값을 REPLACE 로 폴백하지만 AiClassifyExecutor 는 원본 문자열로
-   * 추가(APPEND)로 돌려, 실제 동작을 하나로 정할 수 없기 때문이다. 그때는 바뀐 스텝으로 보아 입력 게이트를 돈다(보수적). MERGE 는 비SQL 스텝에서 러너가
-   * 실행을 거부하므로 APPEND 와 다른 값으로 남는다 — MERGE 저장본을 APPEND 로 보내면 돌지 않던 스텝이 숨은 입력을 읽게 되므로 게이트를 건너뛰면 안
-   * 된다(WD-1318 리뷰 후속).
-   */
-  private static boolean sameKnownLoadStrategy(String requested, String stored) {
-    Optional<LoadStrategy> req =
-        requested == null ? Optional.of(LoadStrategy.REPLACE) : LoadStrategy.parse(requested);
-    Optional<LoadStrategy> sto =
-        stored == null ? Optional.of(LoadStrategy.REPLACE) : LoadStrategy.parse(stored);
-    return req.isPresent() && req.equals(sto);
-  }
-
-  /**
    * 요청과 저장본의 로드 전략이 러너 해석으로 같은가(WD-1316) — 대소문자 무시, null·해석할 수 없는 값은 {@link #runnerLoadStrategy} 로
-   * 해석한다. {@link #sameKnownLoadStrategy} 를 쓰지 않는 까닭: 그것은 해석할 수 없는 레거시 값을 어떤 요청과도 다르다고 보므로, 그 값을 받은
-   * 그대로 되돌려 보낸 왕복 저장까지 막게 된다. 해석 불가 저장값(upsert 등)을 화면이 러너 해석대로 보여 그 값으로 돌려보내도 같다고 본다(리뷰 후속 — 실제 동작이
-   * 같다).
+   * 해석한다. WD-1450: 가린 AI_CLASSIFY 스텝의 적재 방식 비교도 이것을 쓴다 — 해석 불가 레거시 값을 어떤 요청과도 다르다고 보면 받은 그대로 되돌려 보낸
+   * 왕복 저장까지 막히기 때문이다. MERGE 는 해석값이 MERGE 라 APPEND 와 여전히 다르다(돌지 않던 스텝이 숨은 입력을 읽게 되면 게이트를 돈다). 해석 불가
+   * 저장값(upsert 등)을 화면이 러너 해석대로 보여 그 값으로 돌려보내도 같다고 본다(리뷰 후속 — 실제 동작이 같다).
    */
   private static boolean sameRequestedLoadStrategy(
       String requested, String stored, String scriptType) {
@@ -2066,21 +2065,39 @@ public class PipelineService {
 
   /**
    * 운영 러너(실행기 켬)가 실행할 적재 방식(WD-1316 리뷰 후속) — null 은 REPLACE. 해석할 수 없는 값은 스텝 종류마다 다르다: SQL 은 REPLACE
-   * 로 폴백하고(PipelineAsyncRunner 의 enum 해석), PYTHON 은 원문이 "REPLACE" 일 때만 맞바꾸므로 추가(APPEND)로 돈다. 실행기를 끈
-   * 로컬 경로의 PYTHON 은 REPLACE 로 돌아 다르지만(WD-1447) 운영 경로에 맞춘다 — 다르게 저장하면 설명만 바꾼 저장 한 번에 쌓인 출력이 교체로
-   * 지워진다.
+   * 로 폴백하고(PipelineAsyncRunner 의 enum 해석), PYTHON·API_CALL·AI_CLASSIFY 실행기는 원문이 "REPLACE" 일 때만
+   * 맞바꾸므로 추가(APPEND)로 돈다(WD-1450 — API_CALL·AI_CLASSIFY 도 실행기와 맞춘다). 실행기를 끈 로컬 경로의 PYTHON 은 REPLACE
+   * 로 돌아 다르지만(WD-1447) 운영 경로에 맞춘다 — 다르게 저장하면 설명만 바꾼 저장 한 번에 쌓인 출력이 교체로 지워진다.
    */
   private static LoadStrategy runnerLoadStrategy(String value, String scriptType) {
     if (value == null) {
       return LoadStrategy.REPLACE;
     }
     return LoadStrategy.parse(value)
-        .orElse("PYTHON".equals(scriptType) ? LoadStrategy.APPEND : LoadStrategy.REPLACE);
+        .orElse("SQL".equals(scriptType) ? LoadStrategy.REPLACE : LoadStrategy.APPEND);
   }
 
   /**
-   * 되채운 가린 SQL·PYTHON 스텝이 해석할 수 없는 레거시 저장값을 받은 그대로(대소문자 무시) 돌려보냈는가(WD-1316 리뷰 후속). 저장값이 아닌 해석 불가
-   * 문자열(오타 등)은 왕복이 아니므로 false — 보통 스텝처럼 「알 수 없는 로드 전략」으로 거부되게 한다.
+   * 되채운 가린 스텝의 로드 전략이 저장본과 실행 동작이 같은 해석 불가 레거시 값인가(WD-1450) — 증분 스텝의 「증분+REPLACE」 거부를 풀어도 되는
+   * 경우다. 저장값이 정식 값(REPLACE 등)이면 규칙이 있는 저장본이라 false, 바뀐 스텝·보이는 스텝·새 스텝도 false 다. 종류는 요청이 아닌 저장본
+   * 기준으로 비교한다.
+   */
+  private static boolean isUnchangedMaskedLegacyStrategy(
+      Set<Integer> restoredScriptIndexes,
+      int index,
+      PipelineStepResponse storedStep,
+      PipelineStepRequest request) {
+    return restoredScriptIndexes.contains(index)
+        && storedStep != null
+        && storedStep.loadStrategy() != null
+        && LoadStrategy.parse(storedStep.loadStrategy()).isEmpty()
+        && sameRequestedLoadStrategy(
+            request.loadStrategy(), storedStep.loadStrategy(), storedStep.scriptType());
+  }
+
+  /**
+   * 되채운 가린 SQL·PYTHON·AI_CLASSIFY 스텝이 해석할 수 없는 레거시 저장값을 받은 그대로(대소문자 무시) 돌려보냈는가(WD-1316 리뷰 후속). 저장값이
+   * 아닌 해석 불가 문자열(오타 등)은 왕복이 아니므로 false — 보통 스텝처럼 「알 수 없는 로드 전략」으로 거부되게 한다.
    */
   private static boolean isMaskedLegacyLoadStrategyRoundTrip(
       Set<Integer> restoredScriptIndexes,
@@ -2094,7 +2111,9 @@ public class PipelineService {
         || existingSteps.get(index) == null) {
       return false;
     }
-    if (!"SQL".equals(request.scriptType()) && !"PYTHON".equals(request.scriptType())) {
+    if (!"SQL".equals(request.scriptType())
+        && !"PYTHON".equals(request.scriptType())
+        && !"AI_CLASSIFY".equals(request.scriptType())) {
       return false;
     }
     return requestedStrategy.equalsIgnoreCase(existingSteps.get(index).loadStrategy());
