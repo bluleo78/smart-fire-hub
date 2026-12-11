@@ -2,6 +2,8 @@ import java.io.File
 import java.security.MessageDigest
 import java.time.Duration
 import java.util.Properties
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 
 buildscript {
     repositories { mavenCentral() }
@@ -201,6 +203,14 @@ val testPostgresDockerfile: File = rootProject.projectDir.toPath()
     .normalize()
     .toFile()
 
+// 시험용 이미지 고정 파일(WD-1433) — Dockerfile 옆 test-image.properties. 운영 레지스트리 이미지 digest 와 그 Dockerfile 해시를 담는다.
+val testPostgresPinFile: File = testPostgresDockerfile.resolveSibling("test-image.properties")
+
+// 속성 testPostgresImage=build 면 고정 이미지를 받지 않고 늘 직접 빌드한다(오프라인·레지스트리 장애용 탈출구).
+// 값 검사는 여기(구성 단계)가 아니라 이미지가 실제로 필요할 때(TestPostgresImage.prepare) 한다 — 오타 하나가 compileJava·bootRun 처럼
+// 이미지가 필요 없는 태스크까지 막지 않게(WD-1433 리뷰). 여기서는 원래 값만 읽어 넘긴다.
+val testPostgresImageOverride: String? = providers.gradleProperty("testPostgresImage").orNull
+
 /**
  * 시험용 PostgreSQL 이미지를 준비하는 한 곳(WD-798). 이름 규칙·빌드 인자·빌드 여부 판단을 여기에만 둔다 —
  * 예전(WD-794)에는 PostgresTestContainer 와 generateJooq 가 같은 규칙을 따로 들고 있었고, 시험 JVM 포크마다 빌드를 불렀다.
@@ -208,6 +218,8 @@ val testPostgresDockerfile: File = rootProject.projectDir.toPath()
  * - 이름: `firehub-test-postgres:<Dockerfile SHA-256 앞 12자>` — Dockerfile 이 같은 동안 이미지를 다시 쓰고, 바뀌면 새 이름으로 새로 빌드한다.
  * - 빌드 인자 OS_PATCH=skip: 시험 이미지는 apt upgrade(~15분)를 건너뛴다. Dockerfile 기본값은 「패치함」이라 운영·손 빌드는 upgrade 한다.
  * - 이미 있으면 빌드하지 않는다: 층 캐시로도 빌드 컨텍스트 전송·층 확인에 몇 초가 드는데, 이름이 내용 해시라 있으면 같은 이미지다.
+ *
+ * WD-1433: 운영 레지스트리 이미지를 digest 로 받는 것이 기본이고, Dockerfile 이 고정값과 다를 때만 위 규칙으로 빌드한다(prepare 참고).
  *
  * 구성 캐시(--configuration-cache)에서 태스크 액션이 스크립트 객체를 잡지 않도록 스크립트 함수가 아니라 object 로 두고,
  * 호출하는 쪽은 지역 변수(경로·API 버전)만 넘긴다. Docker 는 이 함수가 불릴 때(generateJooq·Test 실행)만 쓰여, compileJava 같은
@@ -218,15 +230,150 @@ object TestPostgresImage {
     private val BUILD_ARGS = mapOf("OS_PATCH" to "skip")
 
     /**
-     * 이미지를 준비하고(없으면 빌드) 이름을 돌려준다. Docker 데몬에 닿을 수 없으면 null — 부르는 쪽이 「Docker 없음」
-     * (Test 는 경고만, generateJooq 는 실패)을 정한다. Docker 는 있는데 빌드가 실패하면 예외를 그대로 던진다.
+     * 이미지를 준비하고 컨테이너에 쓸 이미지 이름을 돌려준다(WD-1433). Docker 데몬에 닿을 수 없으면 null — 부르는 쪽이
+     * 「Docker 없음」(Test 는 경고만, generateJooq 는 실패)을 정한다.
+     *
+     * - 고정 파일(test-image.properties)의 dockerfileSha256 이 지금 Dockerfile 의 SHA-256 과 같으면 운영 레지스트리 이미지를
+     *   digest 로 받는다(로컬에 있으면 건너뜀) — 빌드 중 네트워크(github clone 등)에 걸리지 않게 하려는 것이다.
+     * - 다르면(Dockerfile 을 바꾼 브랜치) 지금처럼 직접 빌드한다. imageOverride 가 build(-PtestPostgresImage=build)면 늘 빌드한다.
+     * - 받기 실패는 조용히 빌드로 넘어가지 않고 원인이 보이는 GradleException 으로 멈춘다(같은 네트워크 문제에 다시 걸리지 않게).
      */
-    fun prepare(dockerfile: File, dockerApiVersion: String, logger: org.gradle.api.logging.Logger): String? {
+    fun prepare(
+        dockerfile: File,
+        pinFile: File,
+        imageOverride: String?,
+        dockerApiVersion: String,
+        logger: org.gradle.api.logging.Logger,
+    ): String? {
+        // -PtestPostgresImage 값은 이미지가 필요한 이때 검사한다(WD-1433 리뷰) — build 외의 값은 오타로 보고 멈춘다.
+        // Docker 가 없어도 먼저 알린다: 그래야 단위 시험만 도는 곳에서도 오타가 경고 속에 묻히지 않는다.
+        if (imageOverride != null && imageOverride != "build") {
+            throw GradleException("-PtestPostgresImage 는 build 만 받습니다(받은 값: $imageOverride) — 값을 고치거나 속성을 빼세요")
+        }
+        val forceBuild = imageOverride == "build"
         // Gradle 데몬 안의 Testcontainers 가 데몬이 받는 API 버전으로 요청하게 한다(WD-762).
         System.setProperty("api.version", dockerApiVersion)
         configureOrbStackSocket()
         if (!org.testcontainers.DockerClientFactory.instance().isDockerAvailable) return null
 
+        if (forceBuild) {
+            logger.lifecycle("-PtestPostgresImage=build 라 시험용 PostgreSQL 이미지를 직접 빌드합니다")
+            return build(dockerfile, logger)
+        }
+
+        // 고정 파일이 없거나 키가 빠지면 어느 이미지를 받을지 알 수 없다 — 파일·키·탈출구를 알려 멈춘다.
+        if (!pinFile.exists()) {
+            throw GradleException("시험용 PostgreSQL 고정 파일이 없습니다: $pinFile — 복구하거나 -PtestPostgresImage=build 로 직접 빌드하세요")
+        }
+        val pins = Properties()
+        pinFile.inputStream().use { pins.load(it) }
+        val image = pins.getProperty("image")?.trim().orEmpty()
+        val pinnedSha = pins.getProperty("dockerfileSha256")?.trim().orEmpty()
+        for ((key, value) in listOf("image" to image, "dockerfileSha256" to pinnedSha)) {
+            if (value.isEmpty()) {
+                throw GradleException("시험용 PostgreSQL 고정 파일 $pinFile 에 $key 값이 없습니다 — 채우거나 -PtestPostgresImage=build 로 직접 빌드하세요")
+            }
+        }
+        // image 는 태그가 아니라 불변 digest 여야 한다(WD-1433 리뷰) — 오타가 docker-java 스택트레이스로 나오지 않게, 또 태그로 바꿔
+        // 적어 내용이 몰래 바뀌는 일이 없게 읽을 때 형식을 검사한다.
+        if (!PINNED_IMAGE.matches(image)) {
+            throw GradleException(
+                "시험용 PostgreSQL 고정 파일 $pinFile 의 image 값이 <이름>@sha256:<64자리 16진수> 형식이 아닙니다(값: $image) — " +
+                    "고치거나 -PtestPostgresImage=build 로 직접 빌드하세요",
+            )
+        }
+
+        // 지금 Dockerfile 이 고정값을 만든 것과 같은지 SHA-256(sha256sum 과 같은 값)으로 판단한다 — git·원격 없이 어디서나 같다.
+        val currentSha = MessageDigest.getInstance("SHA-256").digest(dockerfile.readBytes())
+            .joinToString("") { "%02x".format(it) }
+        if (!currentSha.equals(pinnedSha, ignoreCase = true)) {
+            logger.lifecycle("Dockerfile 이 고정값(test-image.properties)과 달라 시험용 이미지를 직접 빌드합니다")
+            return build(dockerfile, logger)
+        }
+
+        val client = org.testcontainers.DockerClientFactory.instance().client()
+        if (pinnedImageExists(client, image, pinFile)) {
+            logger.lifecycle("시험용 PostgreSQL 이미지 $image 이 이미 있어 받기를 건너뜁니다")
+            return image
+        }
+
+        logger.lifecycle("시험용 PostgreSQL 이미지 $image 을 받습니다")
+        val started = System.nanoTime()
+        // 시간 초과 때 받기를 멈출 수 있게 콜백을 직접 쥔다. 받기 시작부터 실패해도 같은 안내(탈출구 포함)로 알린다.
+        // docker 는 레이어 받기·검증 실패, 일부 인증·manifest 오류를 HTTP 200 스트림 안의 오류 항목으로 알리고 그때도
+        // awaitCompletion 이 true 를 돌려주는 경우가 있다(WD-1433 리뷰 — 결함 주입으로 확인). 그래서 오류 항목을 모아 두었다가 끝난 뒤 이미지가 실제로 있는지 확인한다.
+        val streamErrors = CopyOnWriteArrayList<String>()
+        val callback = try {
+            client.pullImageCmd(image).exec(
+                // PullImageResultCallback 을 쓰지 않는다 — 그 onNext 는 status 가 null 인 오류 항목에서 NPE 를 내(결함 주입으로 확인)
+                // 진짜 원인 대신 「Cannot invoke String.matches」 로 알리게 된다. 성공 판단은 끝난 뒤 inspect 로 하므로 단순 Adapter 로 충분하다.
+                object : com.github.dockerjava.api.async.ResultCallback.Adapter<com.github.dockerjava.api.model.PullResponseItem>() {
+                    override fun onNext(item: com.github.dockerjava.api.model.PullResponseItem) {
+                        // 오류 항목의 문구를 원인 안내에 쓰려고 모은다 — errorDetail.message 가 비면 낡은 error 필드로 대신한다.
+                        (item.errorDetail?.message ?: item.error)?.let { streamErrors.add(it) }
+                    }
+                },
+            )
+        } catch (e: Exception) {
+            throw pullFailed(image, e)
+        }
+        try {
+            val finished = callback.awaitCompletion(10, TimeUnit.MINUTES)
+            if (!finished) {
+                // 받기가 계속 도는 채 남지 않도록 닫고 나서 실패시킨다. 닫기 오류가 「시간 초과」 안내를 덮지 않게 삼킨다.
+                runCatching { callback.close() }
+                throw IllegalStateException("10분 안에 받기가 끝나지 않았습니다(시간 초과)")
+            }
+        } catch (e: InterruptedException) {
+            // 중단 요청을 삼키지 않는다: 받기를 멈추고 인터럽트 플래그를 되살린 뒤 원인으로 달아 던진다.
+            Thread.currentThread().interrupt()
+            runCatching { callback.close() }
+            throw GradleException("시험용 PostgreSQL 이미지 $image 받기가 중단되었습니다", e)
+        } catch (e: Exception) {
+            throw pullFailed(image, e)
+        }
+        // 스트림이 「끝났다」는 것만으로는 받기 성공이 아니다 — 이미지가 로컬에 실제로 있어야 성공으로 본다(WD-1433 리뷰).
+        // 없으면 스트림의 오류 항목(있으면)을 원인으로 붙여 탈출구 안내와 함께 멈춘다. 시험 JVM 의 「No such image」 로 미루지 않는다.
+        if (!pinnedImageExists(client, image, pinFile)) {
+            val cause = if (streamErrors.isEmpty()) "받기 스트림은 끝났지만 이미지가 로컬에 없습니다" else streamErrors.joinToString("; ")
+            throw pullFailed(image, IllegalStateException(cause))
+        }
+        logger.lifecycle("시험용 PostgreSQL 이미지 $image 받기 완료(${(System.nanoTime() - started) / 1_000_000}ms)")
+        return image
+    }
+
+    /**
+     * 고정 파일 image 값의 형식 — 불변 digest(@sha256:64자리)를 반드시 요구한다(WD-1433 리뷰).
+     * 이름 부분의 `:` 는 레지스트리 포트(host:5000/…)를 위해 허용한다 — name:tag@digest 도 통과하지만 digest 로 고정되므로 불변성은 같다.
+     */
+    private val PINNED_IMAGE = Regex("[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}")
+
+    /**
+     * 고정 이미지가 로컬 데몬에 있는지 본다(WD-1433). 없음(NotFoundException)만 false 이고, 그 밖의 예외(데몬 오류·잘못된 참조 등)는
+     * 고정 파일 경로와 탈출구를 적은 GradleException 으로 감싼다 — 안내 없는 docker-java 스택트레이스로 끝나지 않게(리뷰 5).
+     */
+    private fun pinnedImageExists(client: com.github.dockerjava.api.DockerClient, image: String, pinFile: File): Boolean =
+        try {
+            client.inspectImageCmd(image).exec()
+            true
+        } catch (e: com.github.dockerjava.api.exception.NotFoundException) {
+            false
+        } catch (e: Exception) {
+            throw GradleException(
+                "시험용 PostgreSQL 이미지 $image(고정 파일 $pinFile)를 확인하지 못했습니다: ${e.message} — " +
+                    "Docker 데몬·고정 파일 값을 확인하거나 -PtestPostgresImage=build 로 직접 빌드하세요",
+                e,
+            )
+        }
+
+    /** 받기 실패를 원인과 탈출구(-PtestPostgresImage=build)가 보이는 오류로 바꾼다 — 조용히 빌드로 넘어가지 않게(WD-1433). */
+    private fun pullFailed(image: String, e: Exception) = GradleException(
+        "시험용 PostgreSQL 이미지 $image 를 받지 못했습니다: ${e.message} — 네트워크·레지스트리를 확인하거나, 오프라인이면 -PtestPostgresImage=build 로 직접 빌드하세요",
+        e,
+    )
+
+    /** Dockerfile 을 빌드해(이미 같은 해시 이름이 있으면 건너뛰고) 이미지 이름을 돌려준다 — 받기 대신 쓰는 기존 경로(WD-798). */
+    private fun build(dockerfile: File, logger: org.gradle.api.logging.Logger): String {
         // 해시 입력에 빌드 인자도 넣는다 — 인자만 바꿔도(예: OS_PATCH 값) 이름이 바뀌어, 다르게 빌드된 옛 이미지를 그대로 믿지 않는다.
         val digest = MessageDigest.getInstance("SHA-256")
         digest.update(dockerfile.readBytes())
@@ -291,15 +438,20 @@ tasks.register("generateJooq") {
     val outputDir = layout.projectDirectory.dir("src/main/generated").asFile.absolutePath
     // 구성 캐시가 스크립트 객체를 직렬화하지 못하므로, doLast 가 스크립트 수준 val 대신 지역 변수를 읽게 복사한다.
     val postgresDockerfile = testPostgresDockerfile
+    val postgresPinFile = testPostgresPinFile
+    val postgresImageOverride = testPostgresImageOverride
     val dockerApiVersion = testcontainersDockerApiVersion
     inputs.dir(migrationDir)
     inputs.file(postgresDockerfile)
+    // 고정 파일이 바뀌면 받을 이미지가 달라지므로 다시 생성한다(WD-1433).
+    // files 로 받아 -PtestPostgresImage=build 처럼 고정 파일이 없어도 구성이 실패하지 않게 한다(Test 작업과 같음).
+    inputs.files(postgresPinFile)
     inputs.property("jooqCodegenVersion", "3.21.9")
     outputs.dir(outputDir)
 
     doLast {
         // 시험과 같은 이미지(같은 이름·빌드 인자)를 쓴다 — 이미 있으면 빌드하지 않는다(WD-798, TestPostgresImage).
-        val imageName = TestPostgresImage.prepare(postgresDockerfile, dockerApiVersion, logger)
+        val imageName = TestPostgresImage.prepare(postgresDockerfile, postgresPinFile, postgresImageOverride, dockerApiVersion, logger)
             ?: throw GradleException("Docker 를 쓸 수 없어 jOOQ 생성용 PostgreSQL 이미지를 준비하지 못했습니다 — Docker 데몬을 켜세요")
         val container = org.testcontainers.containers.PostgreSQLContainer(
             org.testcontainers.utility.DockerImageName.parse(imageName).asCompatibleSubstituteFor("postgres")
@@ -388,12 +540,16 @@ tasks.withType<Test> {
     // Dockerfile 을 입력에 넣어, 바뀌면 시험이 다시 돈다(이미지 이름도 바뀐다).
     // doFirst 는 구성 캐시가 스크립트 객체를 잡지 않게 지역 변수만 읽는다(generateJooq 와 같은 방식).
     val postgresDockerfile = testPostgresDockerfile
+    val postgresPinFile = testPostgresPinFile
+    val postgresImageOverride = testPostgresImageOverride
     val dockerApiVersion = testcontainersDockerApiVersion
     // 저장소 밖에서 앱 폴더만 쓰는 곳(api 이미지 빌드 컨텍스트 등)에는 ../../docker 가 없다 — 없는 파일을 입력으로 걸면
     // 태스크 검증이 실패하므로 있을 때만 건다.
     val hasPostgresDockerfile = postgresDockerfile.exists()
     if (hasPostgresDockerfile) {
         inputs.file(postgresDockerfile)
+        // 고정 파일이 바뀌면(받을 이미지가 바뀌면) 시험을 다시 돈다(WD-1433). 없으면 prepare 가 오류로 알린다.
+        inputs.files(postgresPinFile)
     }
     doFirst {
         // Docker 를 쓸 수 없거나 Dockerfile 이 없으면 태스크 전체를 멈추지 않고 경고만 낸다 — DB 가 필요 없는 단위 시험
@@ -401,7 +557,7 @@ tasks.withType<Test> {
         // Docker 는 있는데 빌드가 실패하면(네트워크·PGDG 판 내려감 등) 삼키지 않고 태스크를 실패시킨다 — 경고 한 줄로 바꾸면
         // 진짜 원인이 수천 건의 「속성 없음」 시험 실패에 묻힌다.
         val imageName =
-            if (hasPostgresDockerfile) TestPostgresImage.prepare(postgresDockerfile, dockerApiVersion, logger) else null
+            if (hasPostgresDockerfile) TestPostgresImage.prepare(postgresDockerfile, postgresPinFile, postgresImageOverride, dockerApiVersion, logger) else null
         if (imageName != null) {
             (this as Test).systemProperty("smartfirehub.testPostgresImage", imageName)
         } else {
