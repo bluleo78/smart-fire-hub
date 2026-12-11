@@ -36,5 +36,8 @@ public interface PlatformTenantMapper {
 
   int updateStatus(@Param("tenantId") Long tenantId, @Param("status") String status);
 
+  /** 테넌트 status 를 공유 잠금으로 읽는다. 없으면 null (WD-1326). */
+  String lockStatus(@Param("tenantId") Long tenantId);
+
   List<TenantMemberResponse> selectMembers(@Param("tenantId") Long tenantId);
 }

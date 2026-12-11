@@ -8,6 +8,7 @@ import com.smartfirehub.platform.dto.TenantSummaryResponse;
 import com.smartfirehub.user.repository.AccessContractBase;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.DisplayName;
@@ -230,6 +231,17 @@ public abstract class PlatformTenantRepositoryContractTest extends AccessContrac
     assertThat(call(() -> repository().updateStatus(a, "SUSPENDED"))).isZero();
     assertThat(call(() -> repository().updateStatus(-1L, "ACTIVE"))).isZero();
     assertThat(call(() -> repository().updateStatus(a, "ACTIVE"))).isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("lockStatus 는 공유 잠금으로 status 를 읽고 없는 테넌트는 empty (WD-1326)")
+  void lockStatus_readsStatus_emptyWhenMissing() {
+    long a = fx.createTenant();
+
+    assertThat(call(() -> repository().lockStatus(a))).isEqualTo(Optional.of("ACTIVE"));
+    call(() -> repository().updateStatus(a, "SUSPENDED"));
+    assertThat(call(() -> repository().lockStatus(a))).isEqualTo(Optional.of("SUSPENDED"));
+    assertThat(call(() -> repository().lockStatus(-1L))).isEmpty();
   }
 
   @Test

@@ -1,16 +1,15 @@
 package com.smartfirehub.platform.service;
 
-import com.smartfirehub.global.exception.CodedApiException;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.platform.dto.PlatformAddMemberRequest;
 import com.smartfirehub.platform.dto.TenantOwnerAssignRequest;
 import com.smartfirehub.platform.dto.TenantSummaryResponse;
 import com.smartfirehub.platform.exception.TenantNotFoundException;
+import com.smartfirehub.platform.exception.TenantSuspendedForMemberAddException;
 import com.smartfirehub.platform.repository.PlatformTenantRepository;
 import com.smartfirehub.user.dto.AddMemberResponse;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 /**
@@ -49,8 +48,8 @@ public class PlatformTenantMemberService {
             .orElseThrow(() -> new TenantNotFoundException("테넌트를 찾을 수 없습니다: " + tenantId));
     if ("SUSPENDED".equals(tenant.status())) {
       // 정지된 테넌트의 멤버는 어차피 들어갈 수 없다 — 조용히 추가하면 운영자가 「추가했는데 왜 못 들어가나」를 겪는다. 먼저 재개하게 한다.
-      throw new CodedApiException(
-          HttpStatus.CONFLICT, "TENANT_SUSPENDED", "정지된 테넌트에는 멤버를 추가할 수 없습니다. 먼저 재개하세요");
+      // 흔한 순차 경우의 빠른 거절이다. 경합은 트랜잭션 안 잠금 재판단이 막는다(WD-1326).
+      throw new TenantSuspendedForMemberAddException();
     }
     // 이메일 정규화(trim·소문자)는 TenantMemberAdder 가 한 곳에서 한다 — 요청은 그대로 넘긴다.
     // 범위를 먼저 잡고 그 안에서 트랜잭션을 연다 — 역할 조회·부여가 대상 테넌트로만 간다(클래스 Javadoc 참고).

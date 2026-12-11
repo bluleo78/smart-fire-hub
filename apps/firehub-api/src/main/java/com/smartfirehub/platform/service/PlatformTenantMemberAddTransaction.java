@@ -2,6 +2,9 @@ package com.smartfirehub.platform.service;
 
 import com.smartfirehub.global.exception.CodedApiException;
 import com.smartfirehub.platform.dto.PlatformAddMemberRequest;
+import com.smartfirehub.platform.exception.TenantNotFoundException;
+import com.smartfirehub.platform.exception.TenantSuspendedForMemberAddException;
+import com.smartfirehub.platform.repository.PlatformTenantRepository;
 import com.smartfirehub.role.dto.RoleResponse;
 import com.smartfirehub.role.exception.RoleNotFoundException;
 import com.smartfirehub.role.repository.RoleRepository;
@@ -30,6 +33,7 @@ public class PlatformTenantMemberAddTransaction {
   private final RoleRepository roleRepository;
   private final TenantMemberAdder tenantMemberAdder;
   private final UserRepository userRepository;
+  private final PlatformTenantRepository tenantRepository;
 
   /**
    * 트랜잭션 결과.
@@ -49,6 +53,14 @@ public class PlatformTenantMemberAddTransaction {
    */
   @Transactional
   public Added execute(long tenantId, PlatformAddMemberRequest request) {
+    // WD-1326: 정지 경합 방지 — 잠그지 않은 사전 확인 뒤 정지가 커밋될 수 있어 공유 잠금으로 다시 판단한다(이유는 lockStatus Javadoc).
+    String status =
+        tenantRepository
+            .lockStatus(tenantId)
+            .orElseThrow(() -> new TenantNotFoundException("테넌트를 찾을 수 없습니다: " + tenantId));
+    if ("SUSPENDED".equals(status)) {
+      throw new TenantSuspendedForMemberAddException();
+    }
     // USER 는 모든 멤버의 기본 역할이다 — 권한이 하나도 없는 멤버를 만들지 않는다(웹 멤버 추가와 같은 규칙).
     // ADMIN 은 요청했을 때만 조회한다. 역할 id(부여용)와 이름(감사용)을 한 번의 순회로 함께 만든다.
     List<RoleResponse> roles =

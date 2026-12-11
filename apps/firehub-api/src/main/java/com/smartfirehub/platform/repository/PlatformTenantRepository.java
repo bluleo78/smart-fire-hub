@@ -53,6 +53,16 @@ public interface PlatformTenantRepository {
   int updateStatus(long tenantId, String status);
 
   /**
+   * 호출 트랜잭션 안에서 테넌트 행을 공유 잠금으로 읽어 status 를 돌려준다. 없으면 empty (WD-1326).
+   *
+   * <p>멤버 추가가 "정지되지 않았다"는 판단을 커밋까지 유지하게 하려는 것이다. 공유 잠금({@code FOR SHARE})은 정지 UPDATE 의 행 잠금과 서로
+   * 충돌해 둘 중 하나가 상대 커밋을 기다리므로 정지-후-추가 경합이 사라진다. 한편 공유 잠금끼리는 PostgreSQL 에서 충돌하지 않아 같은 테넌트에 대한
+   * 동시 멤버 추가는 서로 막지 않는다. Tibero 는 공유 잠금이 없어 {@code FOR UPDATE} 로 대신한다. 트랜잭션 밖에서 부르면 잠금이 즉시 풀려
+   * 의미가 없으므로 반드시 쓰기 트랜잭션 안에서 호출한다.
+   */
+  Optional<String> lockStatus(long tenantId);
+
+  /**
    * 테넌트의 멤버 목록.
    *
    * <p>{@code "user"} 는 예약어라 인용이 필요하다. 도메인 권한(테넌트 평면 role)은 읽지 않는다 — 그것은 RLS 아래에 있고 운영자에게는 컨텍스트가
