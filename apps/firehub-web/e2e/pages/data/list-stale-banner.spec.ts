@@ -64,7 +64,8 @@ async function settleRender(page: Page) {
   await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
 }
 
-const banner = (page: Page) => page.getByRole('status').filter({ hasText: BANNER_TEXT });
+/** 낡은 목록 배너 — 기본은 재조회 실패 문구, 403 은 권한 안내 문구로 찾는다 */
+const banner = (page: Page, text = BANNER_TEXT) => page.getByRole('status').filter({ hasText: text });
 
 test.beforeEach(async ({ authenticatedPage: page }) => {
   await grantDatasetPermissions(page);
@@ -110,7 +111,7 @@ test.describe('낡은 목록 배너 (WD-1393)', () => {
     await expect(retry).toBeFocused();
   });
 
-  test('403 재조회 실패는 배너를 띄우지 않는다', async ({ authenticatedPage: page }) => {
+  test('403 재조회 실패는 다시 시도 없이 권한 안내 배너로 남는다', async ({ authenticatedPage: page }) => {
     const { setMode } = await mockCategories(page);
     await page.goto('/data/categories');
     await expect(page.getByRole('cell', { name: '소방 데이터', exact: true })).toBeVisible();
@@ -121,8 +122,10 @@ test.describe('낡은 목록 배너 (WD-1393)', () => {
     );
     await createCategoryViaDialog(page);
     await forbidden;
-    // 행이 있는 403 은 화면에 오류 표시가 없어 기다릴 신호가 없다
-    await settleRender(page);
+    // 403 은 다시 해도 같으므로 「다시 시도」 없이 권한 안내만 남긴다 — 낡은 행이 최신처럼 보이지 않게
+    const forbiddenBanner = banner(page, '목록을 새로 불러올 권한이 없습니다.');
+    await expect(forbiddenBanner).toBeVisible({ timeout: 10_000 });
+    await expect(forbiddenBanner.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
     await expect(banner(page)).toHaveCount(0);
     await expect(page.getByRole('cell', { name: '소방 데이터', exact: true })).toBeVisible();
   });
@@ -133,10 +136,19 @@ test.describe('낡은 목록 배너 (WD-1393)', () => {
     await page.goto('/data/categories');
     await expect(page.getByText('카테고리가 없습니다.')).toBeVisible();
     setMode(500);
+    // 마지막 500 응답(재조회 + 자동 재시도 1회(main.tsx retry) = 두 번째 실패)을 기다린다 — 트리거 전에 대기를 걸어 둔다
+    let failures = 0;
+    const lastFailure = page.waitForResponse(
+      (r) =>
+        new URL(r.url()).pathname === '/api/v1/dataset-categories' &&
+        r.request().method() === 'GET' &&
+        r.status() === 500 &&
+        ++failures >= 2,
+    );
     await createCategoryViaDialog(page);
-    // 재조회 + 자동 재시도 1회(main.tsx retry)까지 끝난 뒤 단언한다
-    await expect.poll(getCount, { timeout: 10_000 }).toBeGreaterThanOrEqual(3);
-    await page.waitForTimeout(100);
+    await lastFailure;
+    expect(getCount()).toBeGreaterThanOrEqual(3);
+    // 마지막 실패를 그린 뒤 단언한다
     await settleRender(page);
     await expect(banner(page)).toHaveCount(0);
   });
