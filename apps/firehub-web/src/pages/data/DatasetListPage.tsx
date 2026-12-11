@@ -53,6 +53,7 @@ import {
   type TypeLabelInfo,
 } from '../../lib/formatters';
 import { getPageAfterDelete, parseNonNegativeInt } from '../../lib/pagination';
+import { rowClickProps } from '../../lib/row-click';
 import { cn, iGa } from '../../lib/utils';
 import type { CategoryResponse, DatasetResponse } from '../../types/dataset';
 import { DatasetCategoryChips } from './components/DatasetCategoryChips';
@@ -712,10 +713,16 @@ export default function DatasetListPage() {
                 <TableRow
                   key={dataset.id}
                   className="row-hover cursor-pointer hover:bg-muted/50 transition-colors group relative"
-                  onClick={() => navigate(`/data/datasets/${dataset.id}`)}
+                  // 행 클릭은 글자 선택·Shift 는 무시, Ctrl/Cmd/가운데는 새 탭 — 판정은 row-click.ts(WD-1290)
+                  {...rowClickProps(`/data/datasets/${dataset.id}`, navigate)}
                 >
                   {/* Favorite star */}
-                  <TableCell onClick={(e) => e.stopPropagation()} className="pr-0">
+                  {/* 칸 여백의 가운데 클릭(auxclick)도 행까지 올라가 새 탭이 열리지 않도록 click 과 함께 막는다(WD-1290) */}
+                  <TableCell
+                    onClick={(e) => e.stopPropagation()}
+                    onAuxClick={(e) => e.stopPropagation()}
+                    className="pr-0"
+                  >
                     <button
                       type="button"
                       // WD-880: 최소 클릭 대상 32×32 — p-2(아이콘 16 + 16 = 32)로 상자를 넓히고 -m-1 로 레이아웃 차지는 기존(24)과 같게 유지해 행 높이가 변하지 않는다

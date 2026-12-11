@@ -44,6 +44,7 @@ import { focusFirstInvalidInteger } from '@/lib/focus-invalid-integer';
 import { isFocusLost } from '@/lib/focus-lost';
 import { formatDate, getStatusBadgeVariant, getStatusLabel, parseUtcDate } from '@/lib/formatters';
 import { parseRouteId } from '@/lib/route-id';
+import { rowClickProps } from '@/lib/row-click';
 import type { PipelineExecutionResponse } from '@/types/pipeline';
 
 import { CancelExecutionDialog } from './components/CancelExecutionDialog';
@@ -1067,7 +1068,8 @@ export default function PipelineEditorPage() {
                       <TableRow
                         key={exec.id}
                         className="cursor-pointer hover:bg-muted/50"
-                        onClick={() => navigate(`/pipelines/${state.pipelineId}/executions/${exec.id}`)}
+                        // 행 클릭은 글자 선택·Shift 는 무시, Ctrl/Cmd/가운데는 새 탭 — 판정은 row-click.ts(WD-1290)
+                        {...rowClickProps(`/pipelines/${state.pipelineId}/executions/${exec.id}`, navigate)}
                       >
                         <TableCell className="font-mono text-xs">
                           {/* 키보드 접근성(WD-436): 행 클릭은 마우스로만 열리므로 실행 번호를 실행 상세 링크로 둔다 — Tab 으로 닿고

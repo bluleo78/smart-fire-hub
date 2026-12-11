@@ -63,6 +63,7 @@ import { useSubmitGuard } from '../../hooks/useSubmitGuard';
 import { extractApiError, handleApiError, isDuplicateName, isEditConflict, listLoadErrorProps } from '../../lib/api-error';
 import { formatDateShort, formatRelativeTime } from '../../lib/formatters';
 import { getPageAfterDelete } from '../../lib/pagination';
+import { rowClickProps } from '../../lib/row-click';
 import { isIntegerSyntax } from '../../lib/settings-number';
 import { hasVisibleText } from '../../lib/text-rules';
 import { iGa } from '../../lib/utils';
@@ -696,7 +697,8 @@ export default function DashboardListPage() {
                         <TableRow
                           key={dashboard.id}
                           className="cursor-pointer hover:bg-muted/50 transition-colors group row-hover"
-                          onClick={() => navigate(`/analytics/dashboards/${dashboard.id}`)}
+                          // 행 클릭은 글자 선택·Shift 는 무시, Ctrl/Cmd/가운데는 새 탭 — 판정은 row-click.ts(WD-1290)
+                          {...rowClickProps(`/analytics/dashboards/${dashboard.id}`, navigate)}
                         >
                           <TableCell className="font-medium">
                             <div className="flex items-center gap-2">
