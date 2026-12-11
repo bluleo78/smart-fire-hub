@@ -199,6 +199,44 @@ class SqlAccessGuardTest extends IntegrationTestBase {
         .hasMessage("'민감' 데이터를 더 낮은 등급 데이터셋에 쓸 수 없습니다");
   }
 
+  /** WD-1409: 열람 전용 판정은 쓰기 하향 DML 도 두 테이블을 모두 볼 수 있으면 열람 가능으로 본다(실행 판정은 거부). */
+  @Test
+  void canViewSqlReferences_writeDowngradeDml_isViewable() {
+    Clearance c = userAt("민감");
+    String downgrade = "INSERT INTO " + pub + " (a) SELECT a FROM " + high;
+    assertDenied(c, downgrade, "SQL_WRITE_DOWNGRADE");
+    assertThat(guard.canViewSqlReferences(c, downgrade)).isTrue();
+  }
+
+  /** WD-1409: 볼 수 없는 테이블을 참조하면 읽기든 쓰기 대상이든 열람 불가. */
+  @Test
+  void canViewSqlReferences_hiddenTable_false() {
+    Clearance c = userAt("공개");
+    assertThat(guard.canViewSqlReferences(c, "SELECT * FROM " + hidden)).isFalse();
+    assertThat(guard.canViewSqlReferences(c, "INSERT INTO " + hidden + " (a) SELECT 1")).isFalse();
+    assertThat(guard.canViewSqlReferences(c, "SELECT * FROM " + pub)).isTrue();
+  }
+
+  /** WD-1409: Tibero 테넌트의 미한정 이름은 열람 전용 판정에서 테넌트 스키마의 이름으로 보고 VIEW 판정한다(실행 판정은 400). */
+  @Test
+  void canViewSqlReferences_tiberoUnqualifiedName_judgedAsTenantSchemaName() {
+    asTiberoTenant();
+    Clearance c = userAt("민감"); // 기밀(hidden)은 못 보고 민감(high)은 본다
+    assertThat(guard.canViewSqlReferences(c, "SELECT * FROM " + high)).isTrue();
+    assertThat(guard.canViewSqlReferences(c, "SELECT * FROM " + hidden)).isFalse();
+    assertThat(guard.canViewSqlReferences(c, "SELECT * FROM nomap_" + System.nanoTime())).isFalse();
+    // 실행 판정은 그대로 미한정 이름을 400 으로 막는다.
+    assertThatThrownBy(() -> guard.checkSql(c, "SELECT * FROM " + high, SqlAccessMode.INTERACTIVE))
+        .isInstanceOf(TiberoUnqualifiedTableException.class);
+  }
+
+  /** WD-1409: 데이터셋에 매핑되지 않는 테이블은 열람 불가(fail-closed). */
+  @Test
+  void canViewSqlReferences_unmappedTable_false() {
+    Clearance c = userAt("민감");
+    assertThat(guard.canViewSqlReferences(c, "SELECT * FROM nomap_" + System.nanoTime())).isFalse();
+  }
+
   /**
    * S4 — 쓰기 하향 거부는 대화형만. PIPELINE_RUN 은 허용하고 실효 등급·쓰기 대상을 돌려준다(게이트가 자동 상향, 스펙 §4.5), PIPELINE_SAVE
    * 는 VIEW 만 본다(판단 사항 4).

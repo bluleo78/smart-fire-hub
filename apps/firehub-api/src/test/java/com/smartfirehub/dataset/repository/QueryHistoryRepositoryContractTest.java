@@ -59,6 +59,9 @@ public abstract class QueryHistoryRepositoryContractTest extends TenantPairContr
     assertThat(ok.affectedRows()).isEqualTo(7);
     assertThat(ok.executionTimeMs()).isEqualTo(123L);
     assertThat(ok.id()).isNotNull();
+    // 저장소는 가림 없이 원문을 돌려준다(가림 판정은 서비스 몫) — jOOQ·Tibero 공용 계약
+    assertThat(ok.sqlHidden()).isFalse();
+    assertThat(failed.sqlHidden()).isFalse();
     assertThat(ok.executedAt()).isCloseTo(LocalDateTime.now(), within(3, ChronoUnit.MINUTES));
   }
 

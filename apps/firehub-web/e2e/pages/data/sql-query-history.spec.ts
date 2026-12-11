@@ -17,7 +17,8 @@ const DATASET_ID = 1;
 function makeHistory(overrides: {
   id?: number;
   queryType: string;
-  sql: string;
+  sql: string | null;
+  sqlHidden?: boolean;
   success?: boolean;
   affectedRows?: number;
   executionTimeMs?: number;
@@ -28,6 +29,7 @@ function makeHistory(overrides: {
     id: overrides.id ?? 1,
     queryType: overrides.queryType,
     sql: overrides.sql,
+    sqlHidden: overrides.sqlHidden ?? false,
     success: overrides.success ?? true,
     affectedRows: overrides.affectedRows ?? 0,
     executionTimeMs: overrides.executionTimeMs ?? 10,
@@ -184,5 +186,38 @@ test.describe('SqlQueryHistory — 쿼리 이력 팝오버', () => {
 
     // 팝오버가 닫히고 에디터에 SQL이 반영된다
     await expect(page.getByText('쿼리 이력')).not.toBeVisible({ timeout: 3000 });
+  });
+
+  // WD-1409: 서버가 열람 권한 없는 데이터셋 참조 SQL 을 null 로 가린 행은 안내 문구만 보이고 선택되지 않는다.
+  test('열람 권한 없는 쿼리 이력 행은 SQL 대신 안내를 보이고 클릭해도 에디터를 채우지 않는다 (WD-1409)', async ({ authenticatedPage: page }) => {
+    await setupDatasetDetailMocks(page, DATASET_ID);
+    await mockApi(
+      page,
+      'GET',
+      `/api/v1/datasets/${DATASET_ID}/queries`,
+      pageOf([
+        makeHistory({ id: 1, queryType: 'SELECT', sql: null, error: null, sqlHidden: true, success: false }),
+        makeHistory({ id: 2, queryType: 'SELECT', sql: 'SELECT 1' }),
+      ]),
+    );
+
+    await openHistoryPopover(page);
+
+    await expect(page.getByText('열람 권한이 없는 데이터를 참조한 쿼리입니다')).toBeVisible();
+    await expect(page.getByText('실패')).toBeVisible();
+    const hiddenRow = page.getByRole('button').filter({ hasText: '열람 권한이 없는 데이터를 참조한 쿼리입니다' });
+    await expect(hiddenRow).toBeDisabled();
+
+    // 가린 행을 강제로 클릭해도 onSelect 가 불리지 않아 에디터 내용이 그대로여야 한다(null·빈 값 주입 방지)
+    const editor = page.locator('.cm-content');
+    const before = await editor.innerText();
+    await hiddenRow.click({ force: true });
+    expect(await editor.innerText()).toBe(before);
+    expect(before).not.toContain('SELECT 1');
+
+    // 보이는 행은 그대로 선택된다 → 팝오버가 닫히고 에디터에 SQL 이 들어간다
+    await page.getByText('SELECT 1').click();
+    await expect(page.getByText('쿼리 이력')).not.toBeVisible({ timeout: 3000 });
+    await expect(editor).toContainText('SELECT 1');
   });
 });

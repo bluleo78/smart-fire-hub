@@ -103,6 +103,8 @@ public class JooqQueryHistoryRepository implements QueryHistoryRepository {
         r.get(QH_EXECUTION_TIME_MS) != null ? r.get(QH_EXECUTION_TIME_MS) : 0L,
         Boolean.TRUE.equals(r.get(QH_SUCCESS)),
         r.get(QH_ERROR_MESSAGE),
-        r.get(QH_EXECUTED_AT));
+        r.get(QH_EXECUTED_AT),
+        // 가림 여부는 보는 사람 자격이 정하므로 서비스가 채운다(WD-1409) — 저장소는 항상 원문.
+        false);
   }
 }

@@ -8,10 +8,12 @@ import com.smartfirehub.global.datastore.DataStoreDb;
 import com.smartfirehub.global.security.JwtTokenProvider;
 import com.smartfirehub.global.tenant.DataSchema;
 import com.smartfirehub.global.tenant.TenantContext;
+import com.smartfirehub.securitylevel.repository.DatasetAccessRepository;
 import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.SecurityFixture;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import org.jooq.DSLContext;
 import org.junit.jupiter.api.AfterEach;
@@ -19,8 +21,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.http.MediaType;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import tools.jackson.databind.JsonNode;
@@ -45,6 +49,10 @@ class SqlPathsAccessTest extends IntegrationTestBase {
   private static final String PUB_VALUE = "pub_wd689";
 
   @Autowired private MockMvc mockMvc;
+
+  /** 판정의 DB 조회(findFactsByTableNames)를 특정 테이블에서만 실패시키는 스파이 — 실제 호출은 그대로 위임한다. */
+  @MockitoSpyBean private DatasetAccessRepository accessRepositorySpy;
+
   @Autowired private DSLContext dsl;
 
   /** 물리 테이블을 만들고 지우는 데이터 저장소 — 질의는 여기서 돈다. 분리 모드에서는 플랫폼 DB 와 다른 서버다(WD-705). */
@@ -303,5 +311,181 @@ class SqlPathsAccessTest extends IntegrationTestBase {
     MvcResult r = postJson("/api/v1/analytics/queries/execute", tokenAt("공개"), sqlBody("SELEC 1"));
     assertThat(r.getResponse().getStatus()).isEqualTo(200);
     assertThat(json(r).get("error").isNull()).isFalse();
+  }
+
+  /** 쿼리 이력 조회 응답. */
+  private JsonNode queryHistory(String token) throws Exception {
+    MvcResult r =
+        mockMvc
+            .perform(
+                get("/api/v1/datasets/" + pubId + "/queries?page=0&size=50")
+                    .header("Authorization", token))
+            .andReturn();
+    assertThat(r.getResponse().getStatus()).isEqualTo(200);
+    return json(r);
+  }
+
+  /** 지정 토큰으로 해당 표를 조회하는 /query 를 실행해 이력 행을 만든다(200 확인). */
+  private void runQuery(String token, String table) throws Exception {
+    MvcResult r =
+        postJson("/api/v1/datasets/" + pubId + "/query", token, sqlBody("SELECT v FROM " + table));
+    assertThat(r.getResponse().getStatus()).isEqualTo(200);
+  }
+
+  /** WD-1409: 이력은 보는 사람이 실행할 수 없는 SQL 의 텍스트·오류를 가린다. */
+  @Test
+  void queryHistory_hidesSqlOfRowsTheViewerCannotQuery() throws Exception {
+    String high = tokenAt("민감");
+    runQuery(high, secTable);
+    runQuery(high, pubTable);
+
+    MvcResult lowRes =
+        mockMvc
+            .perform(
+                get("/api/v1/datasets/" + pubId + "/queries?page=0&size=50")
+                    .header("Authorization", tokenAt("공개")))
+            .andReturn();
+    assertThat(lowRes.getResponse().getStatus()).isEqualTo(200);
+    assertThat(lowRes.getResponse().getContentAsString()).doesNotContain(secTable);
+    JsonNode content = json(lowRes).get("content");
+    assertThat(content).hasSize(2);
+    int hidden = 0;
+    int visible = 0;
+    for (JsonNode row : content) {
+      if (row.get("sqlHidden").asBoolean()) {
+        hidden++;
+        assertThat(row.get("sql").isNull()).isTrue();
+        assertThat(row.get("error").isNull()).isTrue();
+      } else {
+        visible++;
+        assertThat(row.get("sql").asText()).contains(pubTable);
+      }
+    }
+    assertThat(hidden).isEqualTo(1);
+    assertThat(visible).isEqualTo(1);
+
+    // 양성 대조: 민감 자격은 두 행 모두 SQL 이 보인다.
+    JsonNode highContent = queryHistory(high).get("content");
+    assertThat(highContent).hasSize(2);
+    boolean sawSec = false;
+    for (JsonNode row : highContent) {
+      assertThat(row.get("sqlHidden").asBoolean()).isFalse();
+      sawSec |= row.get("sql").asText().contains(secTable);
+    }
+    assertThat(sawSec).isTrue();
+  }
+
+  /** WD-1409: 이력 가림 판정은 거부 감사를 남기지 않는다(과거 행을 훑는 조회이므로). */
+  @Test
+  void queryHistory_doesNotRecordDenialAudit() throws Exception {
+    String high = tokenAt("민감");
+    runQuery(high, secTable);
+    runQuery(high, pubTable);
+    String low = tokenAt("공개");
+
+    awaitSecurityAudit();
+    long before = denialAuditRows();
+    JsonNode content = queryHistory(low).get("content");
+    assertThat(content).hasSize(2);
+    awaitSecurityAudit();
+    assertThat(denialAuditRows()).isEqualTo(before);
+  }
+
+  private long denialAuditRows() {
+    return TenantRlsTestSupport.runInTenantTransaction(
+        fixtureTransactionTemplate,
+        DEFAULT_TEST_TENANT_ID,
+        () ->
+            dsl.fetchOne(
+                    "select count(*) from audit_log where action_type = 'DATASET_ACCESS_DENIED'")
+                .get(0, Long.class));
+  }
+
+  /** WD-1409: 실행은 막히는 쓰기 하향 DML 이라도 두 데이터셋을 모두 볼 수 있는 사용자에게는 이력 SQL 이 보인다. */
+  @Test
+  void queryHistory_writeDowngradeDml_visibleToViewerWhoCanViewBothTables() throws Exception {
+    String downgrade = "INSERT INTO " + pubTable + " (v) SELECT v FROM " + secTable;
+    TenantRlsTestSupport.runInTenantTransaction(
+        fixtureTransactionTemplate,
+        DEFAULT_TEST_TENANT_ID,
+        () ->
+            dsl.execute(
+                "insert into query_history (dataset_id, user_id, sql_text, query_type, affected_rows,"
+                    + " execution_time_ms, success, error_message) values (?, ?, ?, 'INSERT', 0, 1,"
+                    + " true, null)",
+                pubId,
+                owner,
+                downgrade));
+    JsonNode content = queryHistory(tokenAt("민감")).get("content");
+    assertThat(content).hasSize(1);
+    assertThat(content.get(0).get("sqlHidden").asBoolean()).isFalse();
+    assertThat(content.get(0).get("sql").asText()).contains(secTable);
+    // 양성 대조: 민감 테이블을 못 보는 공개 자격에는 가려진다.
+    assertThat(queryHistory(tokenAt("공개")).get("content").get(0).get("sqlHidden").asBoolean())
+        .isTrue();
+  }
+
+  /** WD-1409: 한 행의 판정 DB 조회가 실패해도 목록 전체가 500 이 되지 않고 그 행만 가려진다(읽기 트랜잭션 rollback-only 방지). */
+  @Test
+  void queryHistory_factsLookupFails_hidesOnlyThatRow() throws Exception {
+    for (String table : List.of(secTable, pubTable)) {
+      TenantRlsTestSupport.runInTenantTransaction(
+          fixtureTransactionTemplate,
+          DEFAULT_TEST_TENANT_ID,
+          () ->
+              dsl.execute(
+                  "insert into query_history (dataset_id, user_id, sql_text, query_type,"
+                      + " affected_rows, execution_time_ms, success, error_message) values (?, ?,"
+                      + " ?, 'SELECT', 0, 1, true, null)",
+                  pubId,
+                  owner,
+                  "SELECT v FROM " + table));
+    }
+    org.mockito.Mockito.doAnswer(
+            inv -> {
+              Collection<?> names = inv.getArgument(0);
+              if (names.contains(secTable)) {
+                throw new DataAccessResourceFailureException("boom");
+              }
+              return inv.callRealMethod();
+            })
+        .when(accessRepositorySpy)
+        .findFactsByTableNames(
+            org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+
+    JsonNode content = queryHistory(tokenAt("민감")).get("content");
+    assertThat(content).hasSize(2);
+    int hidden = 0;
+    for (JsonNode row : content) {
+      if (row.get("sqlHidden").asBoolean()) {
+        hidden++;
+        assertThat(row.get("sql").isNull()).isTrue();
+      } else {
+        assertThat(row.get("sql").asText()).contains(pubTable);
+      }
+    }
+    assertThat(hidden).isEqualTo(1);
+  }
+
+  /** WD-1409: 판정이 안 되는(파싱 불가) 이력 행은 실패가 아니라 가림으로 처리한다. */
+  @Test
+  void queryHistory_unparseableRow_isHiddenNotFailing() throws Exception {
+    TenantRlsTestSupport.runInTenantTransaction(
+        fixtureTransactionTemplate,
+        DEFAULT_TEST_TENANT_ID,
+        () ->
+            dsl.execute(
+                "insert into query_history (dataset_id, user_id, sql_text, query_type, affected_rows,"
+                    + " execution_time_ms, success, error_message) values (?, ?, ?, 'SELECT', 0, 1,"
+                    + " false, 'boom')",
+                pubId,
+                owner,
+                "SELEC broken"));
+    JsonNode content = queryHistory(tokenAt("공개")).get("content");
+    assertThat(content).hasSize(1);
+    assertThat(content.get(0).get("sqlHidden").asBoolean()).isTrue();
+    assertThat(content.get(0).get("sql").isNull()).isTrue();
+    // 가린 행은 error_message('boom')에 SQL 조각이 섞여 샐 수 있어 오류문도 함께 지워져야 한다
+    assertThat(content.get(0).get("error").isNull()).isTrue();
   }
 }

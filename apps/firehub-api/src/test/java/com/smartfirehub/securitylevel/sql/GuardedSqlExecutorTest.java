@@ -759,4 +759,52 @@ class GuardedSqlExecutorTest extends IntegrationTestBase {
     verify(t.tibero(), never()).run(anyString(), anyInt());
     verifyNoInteractions(t.dbExecutorClient());
   }
+
+  // ---------------------------------------------------------------------------------------------
+  // 쿼리 이력 행 판정(WD-1409) — 데이터를 읽지 않는 값 판정이라 INTERACTIVE_SAVE 로 묻고(리포트 등급 기록·AI 정책 판정 없음),
+  // 판정 중 예상 밖 예외가 나도 이력 전체를 깨지 않고 그 행만 가린다(fail-closed).
+  // ---------------------------------------------------------------------------------------------
+
+  /** 목 가드로 이력 판정만 보는 관문을 만든다 — 실행 협력자는 쓰지 않는다. */
+  private static GuardedSqlExecutor historyGate(DatasetAccessGuard guard) {
+    return new GuardedSqlExecutor(
+        guard,
+        mock(DataTableQueryService.class),
+        mock(AnalyticsQueryExecutionService.class),
+        mock(ExecutorClient.class),
+        mock(SecurityAuditRecorder.class),
+        mock(TiberoQueryService.class),
+        new AnalyticsQueryConcurrencyGate(0, 0));
+  }
+
+  /** 이력 판정은 열람 전용 판정(canViewSqlReferences)으로 묻는다 — 실행 판정(judgeSql)을 부르면 쓰기 하향 DML 행까지 가려진다. */
+  @Test
+  void allowsDatasetQuery_usesViewOnlyJudgment_notExecutionJudgment() {
+    DatasetAccessGuard guard = mock(DatasetAccessGuard.class);
+    when(guard.canViewSqlReferences(any(), anyString())).thenReturn(true);
+
+    assertThat(historyGate(guard).allowsDatasetQuery(viewer, "SELECT v FROM data.t")).isTrue();
+    verify(guard).canViewSqlReferences(any(), anyString());
+    verify(guard, never()).judgeSql(any(), anyString(), any());
+  }
+
+  /** 판정 중 예상 밖 예외(파서 내부 오류 등)는 그 행을 가린다(false) — 던지면 이력 목록 전체가 500 이 된다. */
+  @Test
+  void allowsDatasetQuery_unexpectedException_hidesRowInsteadOfThrowing() {
+    DatasetAccessGuard guard = mock(DatasetAccessGuard.class);
+    when(guard.canViewSqlReferences(any(), anyString()))
+        .thenThrow(new IllegalStateException("파서 내부 오류"));
+
+    assertThat(historyGate(guard).allowsDatasetQuery(viewer, "SELECT v FROM data.t")).isFalse();
+  }
+
+  /** 어휘·파싱 예외(UnsafeSqlException)도 그 행만 가린다. */
+  @Test
+  void allowsDatasetQuery_unsafeSql_hidesRow() {
+    DatasetAccessGuard guard = mock(DatasetAccessGuard.class);
+    when(guard.canViewSqlReferences(any(), anyString()))
+        .thenThrow(new com.smartfirehub.pipeline.exception.UnsafeSqlException("x"));
+
+    assertThat(historyGate(guard).allowsDatasetQuery(viewer, "SELECT v FROM data.t")).isFalse();
+  }
 }

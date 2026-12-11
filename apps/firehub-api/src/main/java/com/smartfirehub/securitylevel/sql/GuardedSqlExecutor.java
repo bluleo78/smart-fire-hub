@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.function.Consumer;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
@@ -38,6 +39,7 @@ import org.springframework.stereotype.Service;
  * <p><b>트랜잭션.</b> 이 클래스와 가드에는 {@code @Transactional} 이 없다 — 판정 거부(403)가 {@code @Transactional} 프록시
  * 안에서 던져지면 호출자의 바깥 트랜잭션이 rollback-only 로 오염된다(판단 사항 19). 판정은 실행 서비스 프록시에 들어가기 <b>전</b>에 끝난다.
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class GuardedSqlExecutor {
@@ -108,6 +110,25 @@ public class GuardedSqlExecutor {
     NormalizedSql normalized = NormalizedSql.of(sql);
     SqlAccessResult r = guard.requireSql(c, normalized.text(), SqlAccessMode.INTERACTIVE);
     return new DatasetQueryJudgment(normalized, r, c);
+  }
+
+  /**
+   * 이 자격이 이 SQL 이 참조하는 테이블을 모두 열람(VIEW)할 수 있는지 값으로만 묻는다(WD-1409) — 쿼리 이력이 행마다 SQL 텍스트를 보여 줄지 정하는 데
+   * 쓴다. 실행 판정({@link #judgeDatasetQuery})과 같은 정규화를 거치되 열람 규칙({@link
+   * DatasetAccessGuard#canViewSqlReferences})만 본다 — 쓰기 하향 금지 같은 실행 전용 규칙은 보지 않는다(이미 실행된 과거 SQL 을 보는
+   * 것이므로). 거부를 던지지도 감사하지도 않고 리포트 등급 기록(noteRead)도 하지 않는다. 정규화·파싱·어휘 문제는 물론 그 밖의 예외로 판정 자체가 안 되는 SQL
+   * 도 열람 불가(false)로 본다 — 읽을 수 있음을 증명하지 못하면 가리고, 옛 SQL 한 행이 이력 전체를 500 으로 만들지 않게 한다(fail-closed).
+   */
+  public boolean allowsDatasetQuery(Clearance c, String sql) {
+    try {
+      return guard.canViewSqlReferences(c, NormalizedSql.of(sql).text());
+    } catch (SqlQueryException | UnsafeSqlException e) {
+      return false;
+    } catch (RuntimeException e) {
+      // 예상 밖 예외(파서 내부 오류 등)도 가림으로 처리하되 원인을 남긴다. 옛 행이 많이 걸리면 쪽을 열 때마다 반복되므로 debug 한 줄로 남긴다.
+      log.debug("쿼리 이력 행 판정 실패 — 가림으로 처리: {}", e.toString());
+      return false;
+    }
   }
 
   /**

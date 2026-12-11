@@ -61,8 +61,12 @@ export function SqlQueryHistory({ datasetId, open, onOpenChange, onSelect }: Sql
               {items.map((item) => (
                 <button
                   key={item.id}
-                  className="w-full text-left px-3 py-2 hover:bg-muted/50 transition-colors"
-                  onClick={() => onSelect(item.sql)}
+                  className="w-full text-left px-3 py-2 hover:bg-muted/50 transition-colors disabled:hover:bg-transparent disabled:cursor-not-allowed"
+                  // WD-1409: 서버가 SQL 을 가린 행(열람 권한 없는 데이터셋 참조)은 선택할 수 없다
+                  disabled={item.sqlHidden}
+                  onClick={() => {
+                    if (item.sql) onSelect(item.sql);
+                  }}
                 >
                   <div className="flex items-center gap-2 mb-1">
                     <Badge variant={queryTypeBadgeVariant(item.queryType) as 'default' | 'secondary' | 'destructive' | 'outline'} className="text-xs px-1.5 py-0">
@@ -79,10 +83,17 @@ export function SqlQueryHistory({ datasetId, open, onOpenChange, onSelect }: Sql
                       {formatDate(item.executedAt)}
                     </span>
                   </div>
-                  <p className="text-xs font-mono text-muted-foreground truncate">
-                    {item.sql}
-                  </p>
-                  {item.error && (
+                  {item.sqlHidden ? (
+                    // 가린 행은 SQL·오류문 대신 안내만 보인다 (실패 표시는 위에서 그대로 유지)
+                    <p className="text-xs text-muted-foreground italic">
+                      열람 권한이 없는 데이터를 참조한 쿼리입니다
+                    </p>
+                  ) : (
+                    <p className="text-xs font-mono text-muted-foreground truncate">
+                      {item.sql}
+                    </p>
+                  )}
+                  {!item.sqlHidden && item.error && (
                     <p className="text-xs text-destructive truncate mt-0.5">{item.error}</p>
                   )}
                 </button>

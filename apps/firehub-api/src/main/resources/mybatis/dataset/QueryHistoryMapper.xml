@@ -20,6 +20,8 @@
       <arg column="success" javaType="_boolean"/>
       <arg column="error_message" javaType="java.lang.String"/>
       <arg column="executed_at" javaType="java.time.LocalDateTime"/>
+      <!-- 가림 여부는 보는 사람 자격이 정하므로 서비스가 채운다(WD-1409) — 저장소는 항상 원문(상수 0 = false, PG·Tibero 공통). -->
+      <arg column="sql_hidden" javaType="_boolean"/>
     </constructor>
   </resultMap>
 
@@ -35,7 +37,7 @@
     SELECT q.id, q.sql_text, q.query_type,
            COALESCE(q.affected_rows, 0) AS affected_rows,
            COALESCE(q.execution_time_ms, 0) AS execution_time_ms,
-           q.success, q.error_message, q.executed_at
+           q.success, q.error_message, q.executed_at, 0 AS sql_hidden
       FROM query_history q
      WHERE q.dataset_id = #{datasetId}
      ORDER BY q.executed_at DESC, q.id DESC
