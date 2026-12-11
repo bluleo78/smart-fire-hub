@@ -132,6 +132,51 @@ async function overlappingNodePairs(page: Page, selector = '.cy-expand-collapse-
   return pairs;
 }
 
+/**
+ * 실제 포인터 탭 대용(WD-1398) — cytoscape 는 포인터 입력 경로에서만 단일 선택을 정리하고 tap 핸들러는
+ * 선택을 건드리지 않는다. emit 만으로는 서랍만 바뀌고, select 만으로는 기존 선택이 남아 누적되므로
+ * 셋을 함께 해야 실제 탭과 같다. key 는 요약 노드(grp:*)를 포함하므로 셀렉터 파싱 없이 getElementById 로 찾는다.
+ */
+const clickNode = async (page: Page, key: string) => {
+  await page.evaluate((k) => {
+    const cy = (window as unknown as {
+      __ontologyCy: {
+        $: (s: string) => { select(): void; unselect(): void };
+        getElementById: (id: string) => { select(): void; unselect(): void; emit(e: string): void };
+      };
+    }).__ontologyCy;
+    cy.$(':selected').unselect();
+    const node = cy.getElementById(k);
+    node.select();
+    node.emit('tap');
+  }, key);
+};
+
+/** 캔버스에서 선택된 노드들의 id 배열 — 요약 노드(grp:*) 선택이 유지되는지 단언할 때 쓴다. */
+const selectedNodeIds = (page: Page) =>
+  page.evaluate(() =>
+    (
+      window as unknown as {
+        __ontologyCy: { $: (s: string) => { map: (f: (e: { id(): string }) => string) => string[] } };
+      }
+    ).__ontologyCy.$('node:selected').map((e) => e.id()),
+  );
+
+/** expand-collapse 플러그인 API로 묶기 번들(메타노드)을 펼치거나 접는다 — 캔버스라 큐 아이콘을 누를 수 없다. */
+const toggleGroup = (page: Page, id: string, action: 'expand' | 'collapse') =>
+  page.evaluate(
+    ({ groupId, act }) => {
+      const cy = (window as unknown as {
+        __ontologyCy: {
+          expandCollapse(get: 'get'): Record<'expand' | 'collapse', (n: unknown) => void>;
+          getElementById(id: string): unknown;
+        };
+      }).__ontologyCy;
+      cy.expandCollapse('get')[act](cy.getElementById(groupId));
+    },
+    { groupId: id, act: action },
+  );
+
 test.describe('지식그래프 타입 묶기 레이아웃 (WD-378)', () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await setupAdminAuth(page);
@@ -398,5 +443,102 @@ test.describe('지식그래프 타입 묶기 — 같은 관계 합치기 (WD-377
     await page.getByRole('button', { name: '타입 묶기' }).click();
     await expect.poll(() => groupCount(page)).toBe(0);
     expect(await page.evaluate(() => (window as unknown as TestWindow).__ontologyCy.edges().length)).toBe(18);
+  });
+});
+
+/**
+ * (WD-1398 리뷰 후속) 묶기 화면의 선택 동기화 회귀.
+ *
+ * - 지적 2: 요약 화면의 요약 노드(grp:*)·간선에는 서랍 항목이 없어, 재동기화가 무조건 되돌리면 사용자가
+ *   고른 것을 고를 수 없다(고르자마자 선택이 비어 버린다).
+ * - 지적 4: 묶기에서 자식을 고른 채 재그리기가 접기를 다시 하면 접힌 자식이 selected 로 남아, 번들을
+ *   펼쳤을 때 서랍과 어긋난 선택이 드러난다 — 선택 맞춤은 접기가 끝난 뒤에 해야 한다.
+ */
+test.describe('지식그래프 묶기 선택 동기화 (WD-1398 리뷰 후속)', () => {
+  test.beforeEach(async ({ authenticatedPage: page }) => {
+    await setupAdminAuth(page);
+  });
+
+  // 판정 태그: 묶기 배치(fcose)·지연 재그리기와 캔버스 선택 상태 — happy-dom 에서 cytoscape 레이아웃을 돌릴 수 없다.
+  test('요약 화면에서 요약 노드를 고르면 서랍 재동기화가 되돌리지 않는다 (지적 2)', { tag: ['@layout'] }, async ({
+    authenticatedPage: page,
+  }) => {
+    test.setTimeout(90_000);
+    // 요약 화면(500노드 초과) — 요약 노드에는 서랍 항목이 없어 "서랍 없는 요소만 선택" 예외가 걸리는 자리다.
+    const graph = createLargeOntologyGraph(0.35);
+    await openExplore(page, graph);
+
+    // 서랍을 미리 열어 둔다 — 요약 화면에는 개별 노드가 없어 서랍을 새로 열 수 없다.
+    const drawer = page.getByTestId('node-detail-drawer');
+    const first = graph.nodes[0];
+    await clickNode(page, first.key);
+    await expect(drawer).toContainText(first.name);
+
+    await page.getByRole('button', { name: '타입 묶기' }).click();
+    await expect.poll(() => groupCount(page), { timeout: 30_000 }).toBe(6);
+    await expect(page.getByTestId('instance-graph-laying-out')).toHaveCount(0);
+
+    // 요약 노드 하나를 고른다 — 서랍은 그대로 개별 노드를 가리키고 캔버스 선택만 바뀐 상태.
+    const summaryId = await page.evaluate(() =>
+      (
+        window as unknown as {
+          __ontologyCy: {
+            nodes(sel: string): { map<T>(f: (n: { data(k: string): string }) => T): T[] };
+          };
+        }
+      )
+        .__ontologyCy.nodes('[?isGroup]')
+        .map((n) => n.data('id'))[0],
+    );
+    await clickNode(page, summaryId);
+    expect(await selectedNodeIds(page)).toEqual([summaryId]);
+    // 재동기화(선택 리스너·지연 재그리기)가 한 번 더 돈 뒤에도 남아 있어야 한다 — 되돌리면 비어 있다.
+    await waitPastDeferredLayout(page);
+    expect(await selectedNodeIds(page), '요약 노드 선택이 재동기화에서 되돌려졌다').toEqual([summaryId]);
+    // 서랍은 요약 노드를 열지 않는다(서랍 항목이 없는 요소) — 서랍은 개별 노드를 그대로 가리킨다.
+    await expect(drawer).toContainText(first.name);
+  });
+
+  // 판정 태그: expand-collapse 접기·펼치기와 캔버스 선택 상태 — happy-dom 에서 cytoscape 플러그인을 돌릴 수 없다.
+  test('묶기에서 자식을 고른 뒤 다시 접으면 선택이 남지 않고 펼쳐도 되살아나지 않는다 (지적 4)', { tag: ['@layout'] }, async ({
+    authenticatedPage: page,
+  }) => {
+    test.setTimeout(60_000);
+    const graph = createBundleGraph();
+    await openExplore(page, graph);
+    const drawer = page.getByTestId('node-detail-drawer');
+    const child = graph.nodes.find((n) => n.key === 'bundle-0-0')!;
+
+    await clickNode(page, child.key);
+    await expect(drawer).toContainText(child.name);
+
+    // 묶기 — fcose 배치가 끝나면 6개 타입이 전부 접힌다.
+    await page.getByRole('button', { name: '타입 묶기' }).click();
+    await expect.poll(() => collapsedCount(page), { timeout: 30_000 }).toBe(6);
+    await expect(page.getByTestId('instance-graph-laying-out')).toHaveCount(0);
+
+    // Incident 번들을 펼쳐 자식을 고른다 — 이 시점의 캔버스 선택은 서랍과 같은 자식이다.
+    await toggleGroup(page, 'grp:Incident', 'expand');
+    await clickNode(page, child.key);
+    await expect.poll(() => selectedNodeIds(page)).toEqual([child.key]);
+
+    // 재그리기(요소 다시 그리기 + 접기)를 배치 없이 한 번 돈다 — 타입 필터로 Cause 를 끈다.
+    // 남은 노드는 모두 묶기 좌표에 있어 needsLayout 이 거짓이고, "요소를 그린 뒤 접기 → 그 뒤 선택 맞추기" 경로다.
+    await page.getByTestId('type-filter-list').getByRole('button', { name: /^Cause/ }).click();
+    await expect(page.getByTestId('instance-graph')).toHaveAttribute(
+      'data-node-count',
+      String(graph.nodes.filter((n) => n.type !== 'Cause').length),
+    );
+    await expect.poll(() => collapsedCount(page)).toBe(5);
+
+    // 다시 펼쳐도 접기 전에 고른 자식 선택이 되살아나면 안 된다 — 지적 4 의 "접힌 뒤에도 selected 로 남는" 회귀.
+    await toggleGroup(page, 'grp:Incident', 'expand');
+    await waitPastDeferredLayout(page);
+    // 단언이 [] 인 까닭: 펼친 뒤 서랍 노드를 다시 하이라이트하는 재동기화(afterexpand)는 이번 범위 밖이다
+    // (PR 본문 「남은 위험」·후속 WD-1452 구분). 재동기화가 있었다면 서랍 자식이 선택돼 있어야 할 자리라,
+    // 지금은 "접기 전 선택이 되살아나지 않는다"만 단언한다 — 되살아남이 회귀, 안 남음이 정상이다.
+    expect(await selectedNodeIds(page), '접기 전 자식 선택이 펼치고 나서 되살아났다').toEqual([]);
+    // 서랍은 자식을 그대로 가리키고 있다 — 서랍 상태와 캔버스 선택이 어긋나 있지 않은지 함께 확인한다.
+    await expect(drawer).toContainText(child.name);
   });
 });
