@@ -62,7 +62,7 @@
   "e2e/pages/admin/ontology-schema-filter-perf.spec.ts": 9,
   "e2e/pages/admin/ontology-type-colors.spec.ts": 4,
   "e2e/pages/admin/ontology-type-filter-no-result.spec.ts": 5,
-  "e2e/pages/admin/ontology.spec.ts": 69,
+  "e2e/pages/admin/ontology.spec.ts": 68,
   "e2e/pages/admin/role-clearance.spec.ts": 9,
   "e2e/pages/admin/role-deleted.spec.ts": 8,
   "e2e/pages/admin/role-detail-descriptions.spec.ts": 4,

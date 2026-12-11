@@ -159,6 +159,45 @@ test.describe('지식그래프 시각화 페이지', () => {
       return Math.hypot(p.x - cy.width() / 2, p.y - cy.height() / 2);
     }, key);
 
+  // (리뷰 후속 7) 대상 노드와 "그래프 전체 중심"이 각각 뷰포트 중앙에서 얼마나 떨어져 있는지(px) —
+  // fit(화면 맞춤)만 마지막에 일어나면 그래프 중심이 중앙에 오므로, 대상만 중앙 단언을 하면 fit 이
+  // 중앙 이동을 대신한 경우와 구분되지 않는다. 두 값을 함께 봐야 "중앙 이동이 따로 끝까지 살아 있었다"가
+  // 성립한다. 대상이 아직 안 그려져 있으면 target 은 Infinity.
+  const centerOffsets = (page: Page, key: string) =>
+    page.evaluate((id) => {
+      const cy = (window as unknown as {
+        __ontologyCy?: {
+          getElementById: (k: string) => { empty(): boolean; renderedPosition(): { x: number; y: number } };
+          elements: () => {
+            not: (s: string) => {
+              renderedBoundingBox: (o?: Record<string, boolean>) => { x1: number; y1: number; w: number; h: number };
+            };
+          };
+          width: () => number;
+          height: () => number;
+        };
+      }).__ontologyCy;
+      if (!cy) return { target: Number.POSITIVE_INFINITY, graphCenter: Number.POSITIVE_INFINITY };
+      const node = cy.getElementById(id);
+      if (node.empty()) return { target: Number.POSITIVE_INFINITY, graphCenter: Number.POSITIVE_INFINITY };
+      const bb = cy.elements().not('.filtered-out').renderedBoundingBox({ includeLabels: false });
+      const p = node.renderedPosition();
+      return {
+        target: Math.hypot(p.x - cy.width() / 2, p.y - cy.height() / 2),
+        graphCenter: Math.hypot(bb.x1 + bb.w / 2 - cy.width() / 2, bb.y1 + bb.h / 2 - cy.height() / 2),
+      };
+    }, key);
+
+  // 탭 전환: 탭 값은 URL 에서 나오므로 앞 탭의 이동이 끝나야 다음 탭이 먹는다. 전환 직후 툴바가 다시
+  // 그려지는 순간에는 누른 요소가 자리를 바꿔 클릭이 새어 나갈 수 있어, 이동이 확인될 때까지 다시
+  // 눌러 본다(같은 탭을 다시 눌러도 이동은 한 번이다).
+  const switchTab = async (page: Page, name: string, url: RegExp) => {
+    await expect(async () => {
+      await page.getByRole('tab', { name }).click();
+      await expect(page).toHaveURL(url);
+    }).toPass({ timeout: 15000 });
+  };
+
   // 캔버스에서 선택된 노드들의 id 배열 — 개수와 대상을 함께 단언해 남은 선택이 없음을 검증한다.
   const selectedNodeIds = (page: Page) =>
     page.evaluate(() => {
@@ -505,11 +544,15 @@ test.describe('지식그래프 시각화 페이지', () => {
     await expect.poll(() => centerDistance(page, equipment.key), { timeout: 5000 }).toBeLessThan(50);
   });
 
-  // (리뷰 중요 3) 배치(layout)가 다시 도는 경로의 중앙 이동 — 앞의 WD-1398 2 는 좌표 캐시가 남아
-  // 늘 배치 없는 경로만 지나, 「배치 전에 옮겼다가 fit 이 덮으면 중앙이 사라지는가」(지적 1)는 잡지 못한다.
-  // 온톨로지 콤보박스를 왕복해 InstanceGraph 가 재마운트되면 좌표 캐시가 비어(첫 배치에는 숨은 노드가 없다)
-  // 다시 보이는 순간 needsLayout=true 로 배치를 다시 돌리게 해, 그 뒤의 중앙 이동을 검증한다.
-  test('숨었던 노드를 다시 보일 때 배치를 다시 돌려도 중앙으로 옮겨진다 (WD-1398 배치 경로)', async ({
+  // (리뷰 중요 3 → 리뷰 후속 7) 「숨었다가 다시 보이면」의 선택·중앙 이동 — 앞의 WD-1398 2 는 좌표 캐시가
+  // 남아 레이아웃 없이 끝나므로, 이 사례는 온톨로지 콤보박스 왕복으로 그래프 참조를 바꿔 보려 했다.
+  // 왕복 자체는 isNewGraph 로 좌표 캐시를 비우고 다시 배치하지만(아래 주석), "다시 보이는 순간"에는
+  // 캔버스가 같은 그래프의 평탄 화면을 그대로 들고 있어 빠른 경로(fast path — 요소를 지우지 않고 숨김
+  // 클래스만 토글, 왕복 때 캐시에서 빠진 노드만 부분 배치)를 지난다. 그래서 이 사례는 "빠른 경로에서
+  // 다시 보이면 선택·중앙 이동이 유지되는지"를 확인하고, 요소를 아예 지웠다 다시 만드는 전체 배치 경로는
+  // 바로 아래 「검색으로 전부 숨긴 뒤」 사례가 맡는다.
+  // 판정 태그: 캔버스 좌표(중앙 이동 거리) 단언 — happy-dom 은 cytoscape 렌더 좌표를 잴 수 없다.
+  test('숨었던 노드를 다시 보일 때 빠른 경로여도 선택·중앙 이동이 유지된다 (WD-1398 빠른 경로)', { tag: ['@layout'] }, async ({
     authenticatedPage: page,
   }) => {
     const graph = createOntologyGraph();
@@ -545,8 +588,8 @@ test.describe('지식그래프 시각화 페이지', () => {
     await expectNodeCount(page, graph.nodes.length - 1);
 
     // 온톨로지를 id=2 로 갔다가 되돌린다(예열된 캐시라 로딩 공백 없음 — 숨긴 Equipment 유지).
-    // 그래프 쿼리 키가 바뀌면 InstanceGraph 는 좌표 캐시를 비우고 다시 배치한다(isNewGraph) —
-    // 이때 숨은 Equipment 는 안 그려져 좌표도 비어, 뒤에 다시 보이면 배치를 또 돌려야 한다.
+    // 두 이동 모두 isNewGraph 다 — prevGraphRef 는 직전에 그린 그래프를 들고 있어, id=1 로 돌아와도
+    // 참조는 방금 그린 id=2 그래프와 다르다. 그래서 돌아오는 이동도 좌표 캐시를 비우고 다시 배치하고,
     // 서랍은 탭을 바꾸지 않아 그대로 남아 요소가 흔들리지 않는다.
     await selector.click();
     await page.getByRole('option', { name: '건축물 대장' }).click();
@@ -570,11 +613,76 @@ test.describe('지식그래프 시각화 페이지', () => {
     expect(await isNodeHidden(page, equipment.key)).toBe(true);
     expect(await selectedNodeIds(page)).toEqual([]);
 
-    // 다시 켜면 배치를 다시 돌린 뒤(플랫 euler 는 layoutstop 에서 마감) 중앙으로 옮겨진다.
+    // 다시 켜면 빠른 경로로 다시 보인다 — 캔버스에 같은 그래프의 평탄 화면이 남아 있어(재마운트 없음)
+    // 요소는 지우지 않고 숨김 클래스만 토글하고, 왕복 때 캐시에서 빠진 Equipment 만 부분 배치를 받는다.
+    // 요소를 지웠다 다시 만드는 전체 배치의 끝 중앙 이동은 아래 사례가 맡는다.
     await page.getByTestId('type-filter-list').getByRole('button', { name: /^Equipment/ }).click();
     await expectNodeCount(page, graph.nodes.length);
     expect(await selectedNodeIds(page)).toEqual([equipment.key]);
     await expect.poll(() => centerDistance(page, equipment.key), { timeout: 5000 }).toBeLessThan(50);
+  });
+
+  // (리뷰 후속 7) 레이아웃을 실제로 도는 **비-빠른** 평탄 경로의 중앙 이동 — 위 사례는 재마운트 없이
+  // 캔버스가 같은 그래프의 평탄 화면을 그대로 들고 있어 빠른 경로(fast path)만 지나므로, 「배치 전에
+  // 옮겼다가 fit 이 덮으면 중앙이 사라지는가」(지적 1)를 잡지 못한다. 렌더 이펙트는 캔버스 상태
+  // (canvasGraphRef·palette·묶기 표식)와 prop 이 어긋날 때만 요소를 다시 그리는 경로로 가고, 새 cy 를 만든
+  // 뒤(탭 왕복 = InstanceGraph 재마운트) "보이는 노드가 하나도 없는 동안"엔 fresh 표식이 꺼지지 않는다
+  // (보이는 노드가 있어야 첫 배치에서 꺼진다). 그래서 이름 검색으로 전부 숨긴 채 탭을 왕복하고, 그 뒤
+  // 서랍이 가리키는 노드를 다시 보이게 해 요소 재생성 → 전체 레이아웃 → 배치 끝의 중앙 이동 순서가
+  // 실제로 도는지 단언한다.
+  // 판정 태그: 뷰포트 좌표(대상·그래프 중심) 단언 + 탭 실제 전환 — happy-dom 은 cytoscape 기하와 실제 탭 입력을 재지 못한다.
+  test('검색으로 전부 숨긴 뒤 다시 보이면 전체 배치가 끝난 뒤 중앙으로 이동한다 (WD-1398 비-빠른 배치)', { tag: ['@layout', '@input'] }, async ({
+    authenticatedPage: page,
+  }) => {
+    const graph = createOntologyGraph();
+    const building = graph.nodes.find((n) => n.type === 'Building')!;
+    const equipment = graph.nodes.find((n) => n.name === '스프링클러설비')!;
+    await setupOntologyMocks(page);
+    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('tab', { name: '그래프 탐색' }));
+    await page.getByRole('tab', { name: '그래프 탐색' }).click();
+    await expectNodeCount(page, graph.nodes.length);
+
+    const drawer = page.getByTestId('node-detail-drawer');
+    await clickNode(page, building.key);
+    await expect(drawer).toContainText(building.name);
+
+    // 이름 검색으로 노드를 하나도 보이지 않게 한다 — 보이는 노드가 0 이어야 재마운트된 cy 가
+    // fresh 표식을 지우지 않고(표식은 보이는 노드가 있을 때의 배치에서만 꺼진다) 다음 렌더가
+    // 빠른 경로를 건너뛴다.
+    const search = page.getByPlaceholder('이름 검색');
+    await search.fill('존재하지 않는 노드 이름');
+    await expectNodeCount(page, 0);
+
+    // 지식 모델 탭으로 갔다가 돌아온다 — 라우트(:view)는 그대로라 페이지 상태(서랍·검색)는 유지되고,
+    // 탭 안의 InstanceGraph 만 언마운트/재마운트된다.
+    await switchTab(page, '지식 모델', /\/knowledge-graph\/model$/);
+    await switchTab(page, '그래프 탐색', /\/knowledge-graph\/explore$/);
+    await expectNodeCount(page, 0);
+
+    // 돌아온 뒤 서랍 관계가 다시 그려질 때까지 기다렸다 누른다 — 재마운트 직후 서랍이 다시 그려지는
+    // 도중에는 관계 버튼이 잠깐 없다.
+    const relation = drawer.getByRole('button', { name: '스프링클러설비' });
+    await expect(drawer.getByRole('heading')).toContainText('Building');
+    await expect(relation).toBeVisible({ timeout: 20000 });
+    await relation.click();
+    await expect(drawer.getByRole('heading')).toContainText('Equipment');
+    expect(await isNodeHidden(page, equipment.key)).toBe(true);
+    expect(await selectedNodeIds(page)).toEqual([]);
+
+    // 검색을 지운다 — 보이는 노드가 생기는 이 렌더가 요소 재생성 + 전체 레이아웃을 도는 비-빠른 경로다.
+    await search.fill('');
+    await expectNodeCount(page, graph.nodes.length);
+    await expect.poll(async () => selectedNodeIds(page), { timeout: 5000 }).toEqual([equipment.key]);
+    // 배치·화면 맞춤(fit)이 중앙 이동을 덮지 않는지 — 배치가 끝난 뒤(layoutstop)에 옮기는지 단언한다.
+    // fit 만 일어났다면 뷰포트 중앙에는 "그래프 전체의 중심"이 오고, 대상 노드는 우연히 중앙 근처에
+    // 있을 수도 있다 — 그래서 두 값을 함께 본다. 대상이 중앙이면서 **그래프 중심은 중앙에서 떨어져**
+    // 있어야 "중앙 이동이 따로 끝까지 살아 있었다"가 성립하고, fit 이 마지막이라면 그래프 중심 쪽이
+    // 0 에 가까워 이 단언이 깨진다(대상 단언 하나만으로는 배치·맞춤만으로도 통과할 수 있다).
+    await expect.poll(async () => (await centerOffsets(page, equipment.key)).target, { timeout: 5000 }).toBeLessThan(
+      50,
+    );
+    const offsets = await centerOffsets(page, equipment.key);
+    expect(offsets.graphCenter, '그래프 중심이 중앙에 있으면 fit 만으로 통과하는 단언이다').toBeGreaterThan(50);
   });
 
   test('서랍을 닫으면 캔버스 선택도 풀린다 (WD-1398 3)', async ({ authenticatedPage: page }) => {
@@ -799,21 +907,27 @@ test.describe('지식그래프 시각화 페이지', () => {
       .toEqual({ n: 1, collapsed: true });
     // ② 선택이 유지된 상태로 큐가 그려진다 — 리스너가 선택을 되돌리면(큐 대상 예외 없음)
     //    강남타워도 모델에서 사라진(번들 안) 상태라 선택이 비어 큐가 그려지지 않는다.
-    //    클릭 직후 돌아가는 컨테이너 재측정·맞춤(큐 캔버스를 지운다)이 끝날 때까지 기다린 뒤 다시 고른다.
-    await page.waitForTimeout(700);
-    await page.evaluate(() => {
-      const cy = (window as unknown as {
-        __ontologyCy: { $: (s: string) => Array<{ unselect(): void; select(): void }>; nodes(s: string): Array<{ select(): void }> };
-      }).__ontologyCy;
-      const parent = cy.$(':selected')[0];
-      if (parent) {
-        parent.unselect();
-        parent.select();
-      } else {
-        cy.nodes('.cy-expand-collapse-collapsed-node')[0].select();
-      }
-    });
-    await expect.poll(cuePixels, { timeout: 5000 }).toBeGreaterThan(0);
+    //    클릭 직후 돌아가는 컨테이너 재측정·맞춤(큐 캔버스를 지운다)은 언제 끝나는지 확신이 없어
+    //    고정 시간으로 기다리지 않는다 — 매 시도마다 선택을 다시 걸어 플러그인이 다시 그리게 하고,
+    //    큐 픽셀이 생길 때까지 expect.poll 로 조건으로만 돈다.
+    await expect
+      .poll(async () => {
+        await page.evaluate(() => {
+          const cy = (window as unknown as {
+            __ontologyCy: { $: (s: string) => Array<{ unselect(): void; select(): void }>; nodes(s: string): Array<{ select(): void }> };
+          }).__ontologyCy;
+          const parent = cy.$(':selected')[0];
+          if (parent) {
+            parent.unselect();
+            parent.select();
+          } else {
+            const collapsed = cy.nodes('.cy-expand-collapse-collapsed-node')[0];
+            if (collapsed) collapsed.select();
+          }
+        });
+        return cuePixels();
+      }, { timeout: 5000 })
+      .toBeGreaterThan(0);
   });
 
   // 묶기 모드의 레이아웃이 compound를 인지하지 못하면 타입 덩어리들이 한 점에 포개져, 접어도
