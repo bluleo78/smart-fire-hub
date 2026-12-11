@@ -32,6 +32,9 @@ public final class UrlUtils {
     int pathQueryAt = path.indexOf('?');
     String pathSegment = pathQueryAt >= 0 ? path.substring(0, pathQueryAt) : path;
     String pathQuery = pathQueryAt >= 0 ? path.substring(pathQueryAt + 1) : "";
+    // 슬래시로만 이루어진 pathSegment(예: "/?pageNo=1") 도 경로 조각이 없다 — 위 "?pageNo=1" 분기와 같은
+    // 끝 슬래시 404 를 막으려면 슬래시를 붙이지 않고 빈 경로처럼 다뤄야 한다(WD-1418 리뷰 후속).
+    if (pathSegment.trim().equals("/")) pathSegment = "";
     int baseQueryAt = base.indexOf('?');
     String head = baseQueryAt >= 0 ? base.substring(0, baseQueryAt) : base;
     String baseQuery = baseQueryAt >= 0 ? base.substring(baseQueryAt + 1) : "";
