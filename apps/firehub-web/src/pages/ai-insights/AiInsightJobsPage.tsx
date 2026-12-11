@@ -3,9 +3,10 @@ import { Zap } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 
+import type { ProactiveJob } from '@/api/proactive';
 import { PageHeading } from '@/components/PageHeading';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { proactiveJobListKeys, useCanAdminProactive } from '@/hooks/queries/useProactiveMessages';
+import { hasRunInFlight, proactiveJobListKeys, useCanAdminProactive } from '@/hooks/queries/useProactiveMessages';
 
 import { WorkspaceJobsTable } from './components/WorkspaceJobsTable';
 import ProactiveJobListPage from './ProactiveJobListPage';
@@ -38,7 +39,9 @@ export default function AiInsightJobsPage() {
 
   // 숨겨 둔 탭으로 돌아오면 재마운트 재조회가 없다 — 그 탭 목록이 (a) 실패로 비어 있거나 (b) staleTime 이 지났으면 그때 다시 부른다(WD-1401).
   // 예전에는 탭 전환 재마운트가 이 재조회를 해 줬다(a: 오프라인이면 연결 대기 안내 WD-971, b: 오래된 목록 갱신).
-  // 신선한 데이터는 다시 부르지 않는다(탭 전환 성능 이득 유지). 이미 요청 중(fetchStatus !== 'idle')이면 겹쳐 부르지 않는다 —
+  // (c) 「내 작업」 목록에 실행 중 작업이 있으면 신선해도 다시 부른다 — 숨긴 동안 5초 폴링이 꺼져 있어, 그사이 끝난 실행이
+  // 복귀 뒤 최대 5초 더 「실행 중」으로 보이지 않게 한다(WD-1401 리뷰 후속).
+  // 그 밖의 신선한 데이터는 다시 부르지 않는다(탭 전환 성능 이득 유지). 이미 요청 중(fetchStatus !== 'idle')이면 겹쳐 부르지 않는다 —
   // 처음 마운트 때는 자식 쿼리가 먼저 요청을 시작해 여기서 중복 요청이 나가지 않는다.
   const queryClient = useQueryClient();
   useEffect(() => {
@@ -47,7 +50,8 @@ export default function AiInsightJobsPage() {
     if (!state || state.fetchStatus !== 'idle') return;
     const failedEmpty = state.status === 'error' && state.data === undefined;
     const stale = queryClient.getQueryCache().find({ queryKey: key, exact: true })?.isStale() ?? false;
-    if (failedEmpty || stale) {
+    const runningMine = view !== WORKSPACE_VIEW && hasRunInFlight(state.data as ProactiveJob[] | undefined);
+    if (failedEmpty || stale || runningMine) {
       void queryClient.refetchQueries({ queryKey: key, exact: true, type: 'active' });
     }
   }, [view, queryClient]);
