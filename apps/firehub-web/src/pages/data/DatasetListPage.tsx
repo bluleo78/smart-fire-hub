@@ -340,7 +340,7 @@ export default function DatasetListPage() {
     sortBy: activeSort?.by,
     sortDir: activeSort?.dir,
   };
-  const { data: datasetsData, isLoading, isPending, isPaused, isError, isPlaceholderData, error: datasetsError, refetch: refetchDatasets, isFetching } = useDatasets(datasetParams);
+  const { data: datasetsData, isLoading, isPending, isPaused, isError, isPlaceholderData, error: datasetsError, errorUpdatedAt, refetch: refetchDatasets, isFetching } = useDatasets(datasetParams);
 
   /**
    * 화면의 행이 실제로 받은 정렬 — 정렬만 바뀐 조회는 응답이 오는 동안 이전 행을 placeholder 로 둔다(WD-1186).
@@ -360,15 +360,17 @@ export default function DatasetListPage() {
   const { waiting, offline } = useOfflinePaused({ data: datasetsData, isPaused, isPlaceholderData });
 
   // 「다시 시도」 포커스(WD-957, 공용 훅 WD-987): 실패한 목록에서 누르면 표로 초점을 옮겼다가 다시 실패하면 버튼으로 되돌린다
-  const { tableProps, bodyProps, retryAction } = useListRetryFocus({
+  const { tableProps, bodyProps, retryAction, staleBanner } = useListRetryFocus({
     isPending,
     // WD-982: 쪽 이동 중 이전 쪽 행 처리(pending 판정·흐림·inert)는 훅이 맡는다
     // 오프라인 쪽 이동 대기는 흐림·inert 없이 안내를 보인다(WD-982, useOfflinePaused)
     isPlaceholderData: isPlaceholderData && !offline,
     isError,
     isFetching,
+    isPaused,
     data: datasetsData,
     error: datasetsError,
+    errorUpdatedAt,
     refetch: refetchDatasets,
   });
 
@@ -653,6 +655,8 @@ export default function DatasetListPage() {
         />
       </div>
 
+      {/* WD-1393: 받아 둔 행이 보이는 채 재조회가 실패하면 표 위에 낡은 목록 배너 */}
+      {staleBanner}
       {/* WD-634·WD-658: --k = 헤더 선언 폭 합 + 선언 폭 없는 칸(이름) 1rem 여백. 남는 폭 R = 100cqw − --k 은 태그가 0.35 몫, 나머지는 이름이 쓴다. */}
       <div className="@container [--k:calc(2rem_+_6.25rem_+_5rem_+_7rem_+_6rem_+_6.75rem_+_3.75rem_+_1rem)] rounded-md border">
         <Table

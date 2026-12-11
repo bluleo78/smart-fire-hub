@@ -572,6 +572,7 @@ export default function DashboardListPage() {
     isPaused,
     isPlaceholderData,
     error: dashboardsError,
+    errorUpdatedAt,
     refetch,
   } = useDashboards(dashboardParams);
 
@@ -581,15 +582,17 @@ export default function DashboardListPage() {
 
   // 「다시 시도」 포커스(WD-987): 실패한 목록에서 누르면 표로 초점을 옮겼다가 다시 실패하면 버튼으로 되돌린다.
   // 403 은 다시 해도 같으므로 버튼을 두지 않는다
-  const { tableProps, bodyProps, retryAction } = useListRetryFocus({
+  const { tableProps, bodyProps, retryAction, staleBanner } = useListRetryFocus({
     isPending,
     // WD-982: 쪽 이동 중 이전 쪽 행 처리(pending 판정·흐림·inert)는 훅이 맡는다
     // 오프라인 쪽 이동 대기는 흐림·inert 없이 안내를 보인다(WD-982, useOfflinePaused)
     isPlaceholderData: isPlaceholderData && !offline,
     isError,
     isFetching,
+    isPaused,
     data: dashboardsData,
     error: dashboardsError,
+    errorUpdatedAt,
     refetch,
   });
 
@@ -658,6 +661,8 @@ export default function DashboardListPage() {
                 />
               </div>
 
+              {/* WD-1393: 받아 둔 행이 보이는 채 재조회가 실패하면 표 위에 낡은 목록 배너 */}
+              {staleBanner}
               <div className="rounded-md border">
                 <Table
                   aria-label="대시보드 목록"

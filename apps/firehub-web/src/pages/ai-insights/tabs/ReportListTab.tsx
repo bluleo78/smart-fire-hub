@@ -55,6 +55,7 @@ export default function ReportListTab() {
     isSuccess,
     isPlaceholderData,
     error,
+    errorUpdatedAt,
     refetch,
   } = useReports({ limit, offset: 0 });
   const reports = reportsData ?? [];
@@ -88,7 +89,16 @@ export default function ReportListTab() {
   });
   // 「다시 시도」 포커스(WD-1347): 실패한 목록에서 누르면 표로 초점을 옮겼다가 다시 실패하면 버튼으로 되돌린다.
   // 훅이라 403 조기 반환보다 앞에서 부른다. 403 은 권한 안내로 빠지므로 버튼이 없다.
-  const { tableProps, retryAction } = useListRetryFocus({ isPending, isError, isFetching, data: reportsData, error, refetch });
+  const { tableProps, retryAction, staleBanner } = useListRetryFocus({
+    isPending,
+    isError,
+    isFetching,
+    isPaused,
+    data: reportsData,
+    error,
+    errorUpdatedAt,
+    refetch,
+  });
   // 조회 실패를 빈 목록으로 그리지 않는다 (WD-137) — 403 이면 권한 안내, 그 밖은 불러오기 실패 안내.
   const isForbidden = isError && isForbiddenError(error);
   // 빈 상태를 "잡이 없음" / "잡은 있으나 리포트 없음" 으로 가르기 위해 잡 목록도 본다.
@@ -124,6 +134,9 @@ export default function ReportListTab() {
     // 높이를 뷰포트에 고정하지 않는다 — 리포트가 몇 건뿐일 때 거대한 빈 상자가 남는다.
     // 대신 최대 높이만 제한해 목록이 길어지면 내부 스크롤이 생기게 한다.
     <div className="flex flex-col">
+      {/* WD-1393: 받아 둔 행이 보이는 채 재조회가 실패하면 표 위에 낡은 목록 배너 */}
+      {/* 이 래퍼는 flex-col 이고 간격 클래스가 없어 배너 아래 여백을 직접 둔다 */}
+      {staleBanner && <div className="mb-4">{staleBanner}</div>}
       <div ref={tableWrapRef} className="max-h-[calc(100vh-280px)] overflow-auto border rounded-md">
         <Table {...tableProps}>
           <TableHeader>

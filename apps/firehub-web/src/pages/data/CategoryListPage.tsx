@@ -113,18 +113,21 @@ export default function CategoryListPage() {
     isFetching,
     isPaused,
     error,
+    errorUpdatedAt,
     refetch,
   } = useCategories();
   // 데이터 없이 paused(오프라인·재시도 멈춤)면 「카테고리가 없습니다」 대신 연결 대기로 그린다(WD-971)
   const { waiting, offline } = useOfflinePaused({ data: categories, isPaused });
 
   // 「다시 시도」 포커스(WD-1035): 실패한 목록에서 누르면 표로 초점을 옮겼다가 다시 실패하면 버튼으로 되돌린다. 403 은 버튼을 두지 않는다
-  const { tableProps, retryAction } = useListRetryFocus({
+  const { tableProps, retryAction, staleBanner } = useListRetryFocus({
     isPending,
     isError,
     isFetching,
+    isPaused,
     data: categories,
     error,
+    errorUpdatedAt,
     refetch,
   });
 
@@ -330,6 +333,8 @@ export default function CategoryListPage() {
         </div>
       </div>
 
+      {/* WD-1393: 받아 둔 행이 보이는 채 재조회가 실패하면 표 위에 낡은 목록 배너 */}
+      {staleBanner}
       {/* WD-634: 긴 값 상한 = (표 폭 100cqw − --k) × 몫. --k = 짧은 칸 선언 폭(작업) + 긴 값 칸 여백
           WD-650: 작업 열은 쓰기·삭제 권한이 있을 때만 그리므로, 없을 때 그 폭(7.5rem)을 빼면 긴 값이 쓸 폭이 그만큼 줄어 필요 이상으로 잘린다.
           Tailwind 는 소스의 문자열 그대로만 클래스를 만들므로 두 값을 온전한 클래스 문자열로 둔다. */}

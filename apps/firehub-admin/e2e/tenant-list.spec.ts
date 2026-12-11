@@ -453,6 +453,26 @@ test.describe('테넌트 목록', () => {
     await expect(page.getByText(/^총 0개$/)).toBeVisible();
   });
 
+  test('검색이 모든 행을 가린 채 재조회가 실패하면 검색 결과 없음과 낡은 목록 배너가 함께 보인다 (WD-1393)', async ({ authenticatedPage: page }) => {
+    const mock = await mockApiFailable(page, 'GET', '/api/platform/tenants', TENANTS, { failing: false });
+    await page.clock.install({ time: new Date() });
+    await page.goto('/tenants');
+    const table = page.getByRole('table', { name: '테넌트 목록' });
+    await expect(table.getByRole('cell', { name: '한빛소방서' })).toBeVisible();
+
+    mock.setFailing(true);
+    const before = mock.requests.length;
+    await revisitWithStaleCache(page, '계정', '테넌트');
+    await page.clock.runFor(1500);
+    await expect.poll(() => mock.requests.length).toBeGreaterThanOrEqual(before + 2);
+
+    await page.getByPlaceholder('이름 또는 식별자로 검색...').fill('없는이름');
+    await page.clock.runFor(400);
+    await expect(page.getByText("'없는이름'에 대한 결과가 없습니다.")).toBeVisible();
+    const banner = page.getByRole('status').filter({ hasText: '목록을 새로 불러오지 못했습니다. 보이는 내용이 최신이 아닐 수 있습니다.' });
+    await expect(banner).toBeVisible();
+  });
+
   test('서버 사유가 없는 500 은 고정 문구를 보인다 (WD-1351)', async ({ authenticatedPage: page }) => {
     await mockApiFailable(page, 'GET', '/api/platform/tenants', TENANTS);
     await page.goto('/tenants');

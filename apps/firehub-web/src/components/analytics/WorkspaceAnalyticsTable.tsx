@@ -119,7 +119,7 @@ export function WorkspaceAnalyticsTable({ kind }: { kind: AnalyticsAdminKind }) 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const copy = COPY[kind];
   const impactKind = IMPACT_KIND[kind];
-  const { data: itemsData, isLoading, isPending, isFetching, isError, error, isPaused, refetch } = useWorkspaceAnalyticsItems(kind);
+  const { data: itemsData, isLoading, isPending, isFetching, isError, error, errorUpdatedAt, isPaused, refetch } = useWorkspaceAnalyticsItems(kind);
   // WD-1345 리뷰 후속: 받은 목록 없이 paused(오프라인·재시도 멈춤)면 isLoading·isError 가 모두 false 라 「워크스페이스에 ○○이(가) 없습니다」
   // 빈 상태로 오인된다 — 「내 ○○」 탭·WorkspaceJobsTable 과 같이 공용 useOfflinePaused 로 오프라인 안내(offline)·스켈레톤(waiting)을 따로 그린다
   const { waiting, offline } = useOfflinePaused({ data: itemsData, isPaused });
@@ -127,12 +127,14 @@ export function WorkspaceAnalyticsTable({ kind }: { kind: AnalyticsAdminKind }) 
   // 이미 받아 둔 목록이 있으면 재조회만 실패해도 그 목록을 유지한다(다른 목록과 같은 규칙).
   const loadFailed = isError && !itemsData;
   // 「다시 시도」 버튼과 그 뒤 키보드 초점 복귀를 공용 훅이 맡는다 — 표에 tableProps 를 펼치고 실패 행에 retryAction 을 넘긴다
-  const { tableProps, retryAction } = useListRetryFocus({
+  const { tableProps, retryAction, staleBanner } = useListRetryFocus({
     isPending,
     isError,
     isFetching,
+    isPaused,
     data: itemsData,
     error,
+    errorUpdatedAt,
     refetch,
   });
   const unshareMutation = useAdminUnshareAnalyticsItem(kind);
@@ -172,6 +174,8 @@ export function WorkspaceAnalyticsTable({ kind }: { kind: AnalyticsAdminKind }) 
         {/* WD-815: 0건 안내가 라이브 리전이라 글자마다 다시 읽히지 않도록 다른 검색 화면처럼 300ms 디바운스(SearchInput 이 onChange 호출 자체를 늦춤) */}
         <SearchInput inputRef={searchInputRef} placeholder="이름·작성자 검색..." value={search} onChange={setSearch} debounceMs={300} />
       </div>
+      {/* WD-1393: 받아 둔 행이 보이는 채 재조회가 실패하면 표 위에 낡은 목록 배너 */}
+      {staleBanner}
       <div className="rounded-md border">
         <Table aria-label={copy.tableLabel} {...tableProps}>
           <TableHeader>
