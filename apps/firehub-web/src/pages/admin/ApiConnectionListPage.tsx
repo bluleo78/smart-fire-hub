@@ -1,16 +1,12 @@
-import { CheckCircle2, Plus, Trash2, XCircle } from 'lucide-react';
-import { useEffect, useId, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { CheckCircle2, Plus, XCircle } from 'lucide-react';
+import { useCallback, useEffect, useId, useState } from 'react';
 import { toast } from 'sonner';
 
 import { apiConnectionsApi } from '@/api/api-connections';
-import { StatusBadge } from '@/components/api-connection/StatusBadge';
 import { PageHeading } from '@/components/PageHeading';
-import { TruncatedLink } from '@/components/TruncatedLink';
 import { FormField } from '@/components/ui/form-field';
 import { TableEmptyRow, TableErrorRow } from '@/components/ui/table-empty';
 import { TableSkeletonRows } from '@/components/ui/table-skeleton';
-import { TruncatedText } from '@/components/ui/truncated-text';
 import {
   type ExtraHeaderRow,
   extraHeaderRowErrors,
@@ -24,8 +20,6 @@ import {
   AUTH_TYPE_LABEL,
   AUTH_TYPE_OPTIONS,
   authNameError,
-  authTypeBadgeVariant,
-  authTypeLabel,
   baseUrlError,
   basicUsernameError,
   connectionNameError,
@@ -38,12 +32,11 @@ import {
 } from '@/lib/api-connection-form';
 import { missingSecretMessage } from '@/lib/api-connection-secret';
 import { handleApiError, listLoadErrorProps } from '@/lib/api-error';
-import { formatDateShort } from '@/lib/formatters';
+import { useE2ERenderCount } from '@/lib/e2e-render-count';
 import { hasVisibleText } from '@/lib/text-rules';
 import { MAX_DESCRIPTION_LENGTH } from '@/lib/validations/description';
 import type { ApiConnectionAuthType, TestConnectionResponse } from '@/types/api-connection';
 
-import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
 import {
   Dialog,
@@ -65,7 +58,6 @@ import {
 import {
   Table,
   TableBody,
-  TableCell,
   TableHead,
   TableHeader,
   TableRow,
@@ -82,7 +74,7 @@ import { useCloseGeneration } from '../../hooks/useCloseGeneration';
 import { useListRetryFocus } from '../../hooks/useListRetryFocus';
 import { offlineListMessage, useOfflinePaused } from '../../hooks/useOnlineStatus';
 import type { CreateApiConnectionRequest } from '../../types/api-connection';
-import { ApiConnectionDeleteConfirmDialog } from './components/ApiConnectionDeleteConfirmDialog';
+import { ApiConnectionRow } from './components/ApiConnectionRow';
 import { BasicAuthFields } from './components/BasicAuthFields';
 import { ExtraHeadersFields } from './components/ExtraHeadersFields';
 
@@ -93,7 +85,8 @@ type CreateFieldErrors = FieldErrors<CreateFieldKey>;
 
 /** API 연결 목록 페이지 — 생성/삭제/상태 확인 기능 포함 */
 export default function ApiConnectionListPage() {
-  const navigate = useNavigate();
+  // E2E 전용 — 페이지 본문이 커밋된 횟수를 센다(WD-1296, 운영 빌드에서는 빈 함수)
+  useE2ERenderCount('__wd1296Commits', 'page');
   // 새 연결·연결 테스트·전체 갱신 = apiconnection:write, 삭제 = apiconnection:delete — 서버가 막는 진입점은 숨긴다(WD-121).
   // 일반 USER 도 조회(apiconnection:read)는 가지므로 이 화면에 들어온다. 서버에 관리자 우회가 없어 권한 코드만 본다.
   const { permissions } = useMyPermissions();
@@ -123,7 +116,7 @@ export default function ApiConnectionListPage() {
     refetch,
   });
   const createMutation = useCreateApiConnection();
-  const deleteMutation = useDeleteApiConnection();
+  const { mutateAsync: deleteConnection } = useDeleteApiConnection();
   const refreshAllMutation = useRefreshAllApiConnections();
   // (#548) 전체 갱신은 백엔드에서 비동기 Job으로 실행된다 — 트리거 응답의 jobId를
   // useApiConnectionsRefreshJob으로 추적해 완료/실패 시점에 목록을 다시 반영한다.
@@ -389,14 +382,19 @@ export default function ApiConnectionListPage() {
     }
   };
 
-  const handleDelete = async (id: number, connName: string) => {
-    try {
-      await deleteMutation.mutateAsync(id);
-      toast.success(`"${connName}" 연결이 삭제되었습니다.`);
-    } catch (error) {
-      handleApiError(error, 'API 연결 삭제에 실패했습니다.');
-    }
-  };
+  // 행(memo)에 넘기므로 useCallback 으로 참조를 고정한다 — 새 함수가 매번 만들어지면 memo 가 무력해진다(WD-1296).
+  // mutateAsync 는 react-query 가 안정된 참조를 주므로 mutation 객체 대신 이것만 의존성에 둔다.
+  const handleDelete = useCallback(
+    async (id: number, connName: string) => {
+      try {
+        await deleteConnection(id);
+        toast.success(`"${connName}" 연결이 삭제되었습니다.`);
+      } catch (error) {
+        handleApiError(error, 'API 연결 삭제에 실패했습니다.');
+      }
+    },
+    [deleteConnection],
+  );
 
   const handleRefreshAll = async () => {
     try {
@@ -714,52 +712,7 @@ export default function ApiConnectionListPage() {
               />
             ) : connections && connections.length > 0 ? (
               connections.map((conn) => (
-                <TableRow
-                  key={conn.id}
-                  className="cursor-pointer hover:bg-muted/50 transition-colors"
-                  onClick={() => navigate(`/admin/api-connections/${conn.id}`)}
-                >
-                  {/* WD-559·WD-634: 긴 값은 표 컨테이너 비례 상한(cqw)으로 말줄임 — 이유는 TruncatedText 설명 */}
-                  <TableCell className="font-medium">
-                    {/* 키보드 접근성(WD-396): 행 클릭은 마우스 전용이라 이름을 상세 링크로 둔다 */}
-                    <TruncatedLink to={`/admin/api-connections/${conn.id}`} value={conn.name} className="max-w-[min(16rem,calc((100cqw_-_var(--k))_*_0.3))]" />
-                  </TableCell>
-                  <TableCell>
-                    {/* 배지 문구는 공용 표 — 모르는 값(OAUTH2 등)은 서버 값을 그대로 보인다(WD-681) */}
-                    <Badge variant={authTypeBadgeVariant(conn.authType)}>
-                      {authTypeLabel(conn.authType, 'badge')}
-                    </Badge>
-                  </TableCell>
-                  <TableCell className="text-muted-foreground text-sm font-mono">
-                    <TruncatedText value={conn.baseUrl} className="max-w-[min(24rem,calc((100cqw_-_var(--k))_*_0.47))]" />
-                  </TableCell>
-                  <TableCell>
-                    <StatusBadge status={conn.lastStatus} checkedAt={conn.lastCheckedAt} healthCheckPath={conn.healthCheckPath} />
-                  </TableCell>
-                  <TableCell className="text-muted-foreground">
-                    <TruncatedText value={conn.description} className="max-w-[min(14rem,calc((100cqw_-_var(--k))_*_0.23))]" />
-                  </TableCell>
-                  <TableCell className="text-muted-foreground text-sm">
-                    {formatDateShort(conn.createdAt)}
-                  </TableCell>
-                  <TableCell onClick={(e) => e.stopPropagation()}>
-                    {canDelete && (
-                      <ApiConnectionDeleteConfirmDialog
-                        connectionId={conn.id}
-                        itemName={conn.name}
-                        // (#647) 이름이 같은 다른 연결과 혼동해 잘못 삭제하지 않도록 ID/Base URL을 함께 표시
-                        extraDetail={`ID: ${conn.id} · ${conn.baseUrl}`}
-                        onConfirm={() => handleDelete(conn.id, conn.name)}
-                        trigger={
-                          // 아이콘뿐인 버튼이라 이름을 준다(WD-396) — 없으면 스크린리더가 이름 없는 「버튼」으로만 읽는다.
-                          <Button variant="outline" size="sm" aria-label={`${conn.name} 삭제`}>
-                            <Trash2 className="h-4 w-4" />
-                          </Button>
-                        }
-                      />
-                    )}
-                  </TableCell>
-                </TableRow>
+                <ApiConnectionRow key={conn.id} conn={conn} canDelete={canDelete} onDelete={handleDelete} />
               ))
             ) : (
               <TableEmptyRow
