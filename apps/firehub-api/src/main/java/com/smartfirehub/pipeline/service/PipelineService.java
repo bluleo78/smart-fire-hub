@@ -432,9 +432,20 @@ public class PipelineService {
       // 출력 방식 검증 — 문자열로만 저장되던 값을 enum 으로 고정한다(알 수 없는 값이 REPLACE 로 조용히 폴백되던 경로 차단).
       String strategy = stepRequest.loadStrategy() != null ? stepRequest.loadStrategy() : "REPLACE";
       // WD-1327: 러너와 같은 대소문자 무시 해석(소문자 레거시 값 허용). 공백은 다듬지 않는다.
-      LoadStrategy ls =
-          LoadStrategy.parse(strategy)
-              .orElseThrow(() -> new IllegalArgumentException("알 수 없는 로드 전략입니다: " + strategy));
+      Optional<LoadStrategy> parsed = LoadStrategy.parse(strategy);
+      LoadStrategy ls;
+      if (parsed.isPresent()) {
+        ls = parsed.get();
+      } else if (isMaskedLegacyLoadStrategyRoundTrip(
+          restoredScriptIndexes, i, stepRequest, strategy, existingSteps)) {
+        // WD-1316 리뷰 후속: 되채운 가린 SQL·PYTHON 스텝이 해석할 수 없는 레거시 저장값(예: upsert)을 받은 그대로 돌려보낸 것이면
+        // 거부하지 않는다 — 화면 선택이 잠겨 있어, 거부하면 원문을 못 보는 편집자는 그 파이프라인을 영영 저장할 수 없다.
+        // 운영 러너의 해석과 같은 값으로 정규화해 저장한다(runnerLoadStrategy — SQL 은 REPLACE, PYTHON 은 APPEND).
+        // 저장값과 다른 해석 불가 문자열(오타 등)은 아래에서 그대로 거부한다.
+        ls = runnerLoadStrategy(strategy, stepRequest.scriptType());
+      } else {
+        throw new IllegalArgumentException("알 수 없는 로드 전략입니다: " + strategy);
+      }
       // 증분 스텝은 REPLACE 와 양립할 수 없다 — REPLACE 는 매 실행 출력을 비우므로, 변경분만 읽는
       // SELECT 와 합치면 출력에 "이번에 바뀐 행"만 남고 나머지가 전부 사라진다(조용한 데이터 손실).
       // MERGE(권장) 또는 APPEND 를 쓰게 한다.
@@ -1074,7 +1085,8 @@ public class PipelineService {
     // 거부한다.
     // AI_CLASSIFY 는 WD-1318 입력 게이트가 다루고, 설정 유형(API_CALL)의 로드 전략 문구에는 원문 단서가 없어 SQL·PYTHON 만 본다.
     if (("SQL".equals(match.scriptType()) || "PYTHON".equals(match.scriptType()))
-        && !sameRequestedLoadStrategy(req.loadStrategy(), match.loadStrategy())) {
+        && !sameRequestedLoadStrategy(
+            req.loadStrategy(), match.loadStrategy(), match.scriptType())) {
       throw new IllegalArgumentException(MASKED_LOAD_STRATEGY_CHANGE_MESSAGE + req.name());
     }
   }
@@ -2028,12 +2040,50 @@ public class PipelineService {
   }
 
   /**
-   * 요청과 저장본의 로드 전략 문자열이 같은가(null 은 REPLACE, 대소문자 무시)(WD-1316). {@link #sameKnownLoadStrategy} 를 쓰지
-   * 않는 까닭: 그것은 해석할 수 없는 레거시 값을 어떤 요청과도 다르다고 보므로, 그 값을 받은 그대로 되돌려 보낸 왕복 저장까지 막게 된다.
+   * 요청과 저장본의 로드 전략이 러너 해석으로 같은가(WD-1316) — 대소문자 무시, null·해석할 수 없는 값은 {@link #runnerLoadStrategy} 로
+   * 해석한다. {@link #sameKnownLoadStrategy} 를 쓰지 않는 까닭: 그것은 해석할 수 없는 레거시 값을 어떤 요청과도 다르다고 보므로, 그 값을 받은
+   * 그대로 되돌려 보낸 왕복 저장까지 막게 된다. 해석 불가 저장값(upsert 등)을 화면이 러너 해석대로 보여 그 값으로 돌려보내도 같다고 본다(리뷰 후속 — 실제 동작이
+   * 같다).
    */
-  private static boolean sameRequestedLoadStrategy(String requested, String stored) {
-    return (requested == null ? "REPLACE" : requested)
-        .equalsIgnoreCase(stored == null ? "REPLACE" : stored);
+  private static boolean sameRequestedLoadStrategy(
+      String requested, String stored, String scriptType) {
+    return runnerLoadStrategy(requested, scriptType) == runnerLoadStrategy(stored, scriptType);
+  }
+
+  /**
+   * 운영 러너(실행기 켬)가 실행할 적재 방식(WD-1316 리뷰 후속) — null 은 REPLACE. 해석할 수 없는 값은 스텝 종류마다 다르다: SQL 은 REPLACE
+   * 로 폴백하고(PipelineAsyncRunner 의 enum 해석), PYTHON 은 원문이 "REPLACE" 일 때만 맞바꾸므로 추가(APPEND)로 돈다. 실행기를 끈
+   * 로컬 경로의 PYTHON 은 REPLACE 로 돌아 다르지만(WD-1447) 운영 경로에 맞춘다 — 다르게 저장하면 설명만 바꾼 저장 한 번에 쌓인 출력이 교체로
+   * 지워진다.
+   */
+  private static LoadStrategy runnerLoadStrategy(String value, String scriptType) {
+    if (value == null) {
+      return LoadStrategy.REPLACE;
+    }
+    return LoadStrategy.parse(value)
+        .orElse("PYTHON".equals(scriptType) ? LoadStrategy.APPEND : LoadStrategy.REPLACE);
+  }
+
+  /**
+   * 되채운 가린 SQL·PYTHON 스텝이 해석할 수 없는 레거시 저장값을 받은 그대로(대소문자 무시) 돌려보냈는가(WD-1316 리뷰 후속). 저장값이 아닌 해석 불가
+   * 문자열(오타 등)은 왕복이 아니므로 false — 보통 스텝처럼 「알 수 없는 로드 전략」으로 거부되게 한다.
+   */
+  private static boolean isMaskedLegacyLoadStrategyRoundTrip(
+      Set<Integer> restoredScriptIndexes,
+      int index,
+      PipelineStepRequest request,
+      String requestedStrategy,
+      List<PipelineStepResponse> existingSteps) {
+    if (!restoredScriptIndexes.contains(index)
+        || existingSteps == null
+        || index >= existingSteps.size()
+        || existingSteps.get(index) == null) {
+      return false;
+    }
+    if (!"SQL".equals(request.scriptType()) && !"PYTHON".equals(request.scriptType())) {
+      return false;
+    }
+    return requestedStrategy.equalsIgnoreCase(existingSteps.get(index).loadStrategy());
   }
 
   /** 짝지은 기존 스텝이 이미 빈 스크립트로 저장된 PYTHON 스텝인가 — 그렇다면 빈 채로 되돌려 보낸 저장은 "바뀌지 않은 스텝"이다(WD-585). */
