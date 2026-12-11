@@ -251,7 +251,8 @@ public class EmailDeliveryChannel implements DeliveryChannel {
           }
 
           if (finalPdfBytes != null) {
-            String pdfName = result.effectiveTitle(job.name()) + ".pdf";
+            // 첨부 파일 이름도 위에서 구한 title 을 쓴다 — 발송 경로는 reportTitle 한 입구만 부른다.
+            String pdfName = title + ".pdf";
             helper.addAttachment(pdfName, new ByteArrayResource(finalPdfBytes), "application/pdf");
           }
 
