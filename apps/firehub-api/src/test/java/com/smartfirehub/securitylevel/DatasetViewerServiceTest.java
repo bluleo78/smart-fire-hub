@@ -99,6 +99,84 @@ class DatasetViewerServiceTest extends IntegrationTestBase {
         .isFalse();
   }
 
+  /** 항목 제거 판정(WD-1410 리뷰 후속) — 한 스냅샷으로 「지금 있음 + 제거 뒤 없음」일 때만 true. */
+  @Test
+  void removalOrphans_onlyWhenRemovalMakesNewOrphan() {
+    long secret = role("기밀");
+    long a = user(secret);
+    long b = user(secret);
+    long empty = role("기밀"); // 구성원 0명인 역할
+    long ds = dataset("기밀");
+    fx.grantUser(ds, a);
+    fx.grantRole(ds, empty);
+    long grantA = grantIdOfUser(ds, a);
+
+    // a 가 유일한 열람자 — 빼면 새 고아
+    assertThat(service.removalOrphans(ds, grantA)).isTrue();
+
+    // 다른 열람자 b 가 있으면 a 를 빼도 고아가 아니다
+    fx.grantUser(ds, b);
+    assertThat(service.removalOrphans(ds, grantA)).isFalse();
+  }
+
+  /** 항목 제거 판정은 hasViewer 두 번 판정과 같다 — ADMIN 우회 등급·직접 항목과 역할 항목을 함께 가진 사용자. */
+  @Test
+  void removalOrphans_matchesHasViewerPair_adminBypassAndDualGrant() {
+    long secretLevel = fx.levelId("기밀");
+    long secret = role("기밀");
+    long a = user(secret);
+    long dual = user(secret);
+    long adminRoleId =
+        inTenantFixture(
+            () ->
+                dsl.select(ROLE.ID)
+                    .from(ROLE)
+                    .where(ROLE.NAME.eq("ADMIN").and(ROLE.IS_SYSTEM.isTrue()))
+                    .fetchSingle(ROLE.ID));
+    user(adminRoleId);
+    long ds = dataset("기밀");
+    fx.grantUser(ds, a);
+    long grantA = grantIdOfUser(ds, a);
+
+    // ADMIN 우회가 켜지면 시스템 ADMIN 이 남아 a 를 빼도 고아가 아니다 — hasViewer 두 번 판정과 같은 답.
+    fx.setLevelFlags(secretLevel, true, true);
+    try {
+      assertThat(service.removalOrphans(ds, grantA))
+          .isEqualTo(
+              !service.hasViewer(ds, ViewerAssumption.withoutGrant(grantA))
+                  && service.hasViewer(ds, ViewerAssumption.none()))
+          .isFalse();
+    } finally {
+      fx.setLevelFlags(secretLevel, true, false); // V133 시드값으로 원복
+    }
+
+    // dual 은 직접 항목과 역할 항목을 함께 가진다 — 직접 항목만 빼도 역할 항목으로 계속 본다.
+    long ds2 = dataset("기밀");
+    fx.grantUser(ds2, dual);
+    fx.grantRole(ds2, secret);
+    long grantDual = grantIdOfUser(ds2, dual);
+    assertThat(service.removalOrphans(ds2, grantDual))
+        .isEqualTo(
+            !service.hasViewer(ds2, ViewerAssumption.withoutGrant(grantDual))
+                && service.hasViewer(ds2, ViewerAssumption.none()))
+        .isFalse();
+  }
+
+  /** 이미 열람자가 없는(고아) 데이터셋의 정리 삭제는 이번 제거 탓이 아니라 false. 허용 목록 필수가 아니면 항상 false. */
+  @Test
+  void removalOrphans_alreadyOrphanOrNotAllowlist_isFalse() {
+    long empty = role("기밀");
+    long other = role("기밀");
+    long ds = dataset("기밀");
+    fx.grantRole(ds, empty);
+    fx.grantRole(ds, other);
+    long grantId = grantRepository.findByDataset(ds).get(0).id();
+    assertThat(service.removalOrphans(ds, grantId)).isFalse();
+
+    long plain = dataset("내부");
+    assertThat(service.removalOrphans(plain, 0L)).isFalse();
+  }
+
   @Test
   void hasViewer_roleMemberWithLowRoleButOtherTopRole_isViewer() {
     long secret = role("기밀");
@@ -233,8 +311,8 @@ class DatasetViewerServiceTest extends IntegrationTestBase {
   }
 
   /**
-   * 역할 삭제로 막히는 데이터셋 = (새로 열람자 0명) ∪ (이 역할이 마지막 항목). 열람자는 남지만 다른 항목이 있는 데이터셋·일반 등급은 막지 않고, 두 조건을 모두 만족하는
-   * 데이터셋은 한 번만 센다.
+   * 역할 삭제로 막히는 데이터셋 = (새로 열람자 0명) ∪ (이 역할이 마지막 항목). 열람자는 남지만 다른 항목이 있는 데이터셋·일반 등급은 막지 않고, 두 조건을 모두
+   * 만족하는 데이터셋은 한 번만 센다.
    */
   @Test
   void findBlockedByRoleDeletion_unionOfNewOrphanAndLastEntry() {
@@ -284,8 +362,8 @@ class DatasetViewerServiceTest extends IntegrationTestBase {
   }
 
   /**
-   * 배치 판정(countOrphaned)이 데이터셋마다 단일 경로(hasViewer)로 판정한 결과와 같다 — 일반 등급 다수 + 허용 목록 필수 몇 개가 섞인 영향 집합에서 역할 삭제·등급
-   * 낮추기 두 가정 모두.
+   * 배치 판정(countOrphaned)이 데이터셋마다 단일 경로(hasViewer)로 판정한 결과와 같다 — 일반 등급 다수 + 허용 목록 필수 몇 개가 섞인 영향 집합에서
+   * 역할 삭제·등급 낮추기 두 가정 모두.
    */
   @Test
   void countOrphaned_batchMatchesPerDatasetJudgement_withManyGeneralLevelDatasets() {
@@ -317,9 +395,7 @@ class DatasetViewerServiceTest extends IntegrationTestBase {
       long expected =
           ids.stream()
               .filter(
-                  id ->
-                      !service.hasViewer(id, a)
-                          && service.hasViewer(id, ViewerAssumption.none()))
+                  id -> !service.hasViewer(id, a) && service.hasViewer(id, ViewerAssumption.none()))
               .count();
       assertThat(service.countOrphaned(ids, a)).as(a.toString()).isEqualTo((int) expected);
     }

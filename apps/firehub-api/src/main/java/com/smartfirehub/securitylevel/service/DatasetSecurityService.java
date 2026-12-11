@@ -16,7 +16,6 @@ import com.smartfirehub.securitylevel.repository.DatasetAccessGrantRepository;
 import com.smartfirehub.securitylevel.repository.DatasetAccessGrantRepository.GrantSubject;
 import com.smartfirehub.securitylevel.repository.DatasetAccessRepository;
 import com.smartfirehub.securitylevel.repository.SecurityLevelRepository;
-import com.smartfirehub.securitylevel.service.DatasetViewerService.ViewerAssumption;
 import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.HashMap;
@@ -563,9 +562,10 @@ public class DatasetSecurityService {
    * 누구도 그 데이터셋을 보거나 허용 목록·등급을 고칠 수 없다(고아). 관리 작업과 열람 자격의 분리·등급 변경 경로의 같은 종류 고아 방지는 분류가 정한 범위 밖이다.
    *
    * <p>WD-1410 — 그 "자격 충분 항목" 수도 아직 충분하지 않다: 구성원이 0명인 역할 항목, 비활성 계정 항목, 항목 역할 등급은 낮지만 구성원이 다른 높은
-   * 역할로 열람하는 경우를 항목 단위 rank 비교는 잘못 센다. 그래서 {@link DatasetViewerService#hasViewer} 로 「삭제 전에는 열람자가
-   * 있고(이미 고아면 정리 삭제는 막지 않는다) 이 항목이 없다고 가정하면 0명」일 때 {@code ALLOWLIST_LAST_SUFFICIENT_ENTRY} 로 거부한다 —
-   * 강제 경로가 쓰는 열람 규칙({@code DatasetAccessPolicy#canView})을 후보 사용자마다 그대로 돌려 판정한다.
+   * 역할로 열람하는 경우를 항목 단위 rank 비교는 잘못 센다. 그래서 {@link DatasetViewerService#removalOrphans} 로 한 번 읽은
+   * 스냅샷에서 「삭제 전에는 열람자가 있고(이미 고아면 정리 삭제는 막지 않는다) 이 항목이 없으면 0명」일 때 {@code
+   * ALLOWLIST_LAST_SUFFICIENT_ENTRY} 로 거부한다 — 강제 경로가 쓰는 열람 규칙({@code DatasetAccessPolicy#canView})을
+   * 후보 사용자마다 그대로 돌려 판정한다.
    *
    * <p>코드리뷰 CR4 — "개수 확인 → 삭제"는 READ COMMITTED 에서 경합한다: 항목이 2개일 때 두 요청이 동시에 서로 다른 항목을 지우면 둘 다 상대의
    * (미커밋) 삭제를 못 보고 개수 2 를 읽어 통과해 목록이 비었다. 그래서 먼저 데이터셋 행을 {@code FOR UPDATE} 로 잠가 같은 데이터셋의 제거를 직렬화한다
@@ -591,10 +591,8 @@ public class DatasetSecurityService {
           HttpStatus.CONFLICT, "ALLOWLIST_LAST_ENTRY", "마지막 허용 목록 항목은 제거할 수 없습니다.");
     }
     // WD-1410: 위 FOR UPDATE 잠금 뒤의 새 읽기로 판정하므로 동시 제거와 직렬화된 최신 상태를 본다. 이미 열람자가 없는(고아) 데이터셋의
-    // 정리 삭제는 이번 삭제 탓이 아니라 막지 않는다 — 삭제 전엔 열람자가 있고 삭제 후엔 없을 때만 거부한다.
-    if (allowlistLevel
-        && !viewerService.hasViewer(datasetId, ViewerAssumption.withoutGrant(grantId))
-        && viewerService.hasViewer(datasetId, ViewerAssumption.none())) {
+    // 정리 삭제는 이번 삭제 탓이 아니라 막지 않는다 — 삭제 전엔 열람자가 있고 삭제 후엔 없을 때만 거부한다. 두 판정은 한 번 읽은 스냅샷으로 한다.
+    if (allowlistLevel && viewerService.removalOrphans(datasetId, grantId)) {
       throw new CodedApiException(
           HttpStatus.CONFLICT,
           "ALLOWLIST_LAST_SUFFICIENT_ENTRY",

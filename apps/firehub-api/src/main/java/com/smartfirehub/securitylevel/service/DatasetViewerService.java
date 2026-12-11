@@ -81,8 +81,9 @@ public class DatasetViewerService {
    * <p>허용 목록 필수 등급이 아니면 열람이 항목이 아니라 등급만으로 정해지므로 항상 true 다. 그 외에는 후보(직접 항목 사용자 ∪ 항목 역할의 구성원 ∪ 등급이
    * ADMIN 우회면 시스템 ADMIN)마다 {@code canView} 를 돌린다. 판정은 호출 시점의 새 읽기다(캐시 금지 — 잠금 뒤 커밋된 변경이 보여야 한다).
    *
-   * <p>단일 데이터셋 경로(removeGrant 등)다. 판정 본체는 배치 경로({@link #countOrphaned})와 같은 {@link #evaluate} 를 쓰므로 규칙이 두 벌이
-   * 아니다. 이 경로만 {@code excludedGrantId} 가정을 지원한다 — 항목 id 가 필요해 {@code findByDataset} 로 읽는다.
+   * <p>단일 데이터셋 경로다(항목 제거 판정은 한 스냅샷으로 두 상태를 보는 {@link #removalOrphans} 가 맡는다). 판정 본체는 배치 경로({@link
+   * #countOrphaned})와 같은 {@link #evaluate} 를 쓰므로 규칙이 두 벌이 아니다. 이 경로만 {@code excludedGrantId} 가정을
+   * 지원한다 — 항목 id 가 필요해 {@code findByDataset} 로 읽는다.
    */
   public boolean hasViewer(long datasetId, ViewerAssumption a) {
     LevelPolicy level = readLevel(datasetId);
@@ -90,10 +91,51 @@ public class DatasetViewerService {
       return true;
     }
     // 제외 항목은 읽을 때 걸러 낸다 — 배치 스냅샷은 항목 id 를 갖지 않으므로 이 가정은 단일 경로에서만 적용된다.
+    DatasetState state =
+        stateOf(level, grantRepository.findByDataset(datasetId), a.excludedGrantId());
+    Snapshot snap = loadSnapshot(Map.of(datasetId, state), levelRepository.findAll());
+    return evaluate(snap, datasetId, a);
+  }
+
+  /**
+   * 이 허용 항목을 지우면 열람자가 새로 0명이 되는가 — 지금은 볼 사람이 있는데 항목을 빼면 없어질 때만 true(이미 고아면 false, WD-1410).
+   *
+   * <p>예전에는 {@link #hasViewer} 를 가정 있음·없음으로 두 번 불러 등급·항목·구성원·역할 행을 두 번 읽었다(WD-1410 리뷰 후속). 한 번 읽은
+   * 항목으로 「항목 포함」·「항목 제외」 두 상태를 만들고 판정 재료(구성원·ADMIN·역할 행)도 한 번만 읽어 두 판정이 반드시 같은 스냅샷을 보게 한다 — 배치 경로
+   * {@link #newlyOrphaned} 와 같은 방식이다. 제외 상태의 후보는 포함 상태 후보의 부분집합이라 포함 상태로 읽은 재료를 그대로 쓴다. 잠금 뒤에 불러야
+   * 한다.
+   */
+  public boolean removalOrphans(long datasetId, long grantId) {
+    LevelPolicy level = readLevel(datasetId);
+    if (!level.allowlistRequired()) {
+      return false; // 등급만으로 열람이 정해져 항목을 지워도 열람자는 그대로다.
+    }
+    // 항목은 한 번만 읽고 「지금」·「이 항목 제거 뒤」 두 상태를 만든다.
+    List<GrantRow> grants = grantRepository.findByDataset(datasetId);
+    Snapshot current =
+        loadSnapshot(Map.of(datasetId, stateOf(level, grants, null)), levelRepository.findAll());
+    Snapshot afterRemoval = current.withStates(Map.of(datasetId, stateOf(level, grants, grantId)));
+    ViewerAssumption none = ViewerAssumption.none();
+    // 보통은 제거 뒤에도 열람자가 남으므로 제거 뒤 판정을 먼저 한다.
+    return !evaluate(afterRemoval, datasetId, none) && evaluate(current, datasetId, none);
+  }
+
+  /** 데이터셋의 현재 등급 정의를 새로 읽는다. */
+  private LevelPolicy readLevel(long datasetId) {
+    Long levelId = levelRepository.findDatasetLevelId(datasetId);
+    return levelRepository.findById(levelId).orElseThrow();
+  }
+
+  /**
+   * 허용 항목 행을 판정 상태(사용자 id·역할 id)로 나눈다. {@code excludedGrantId} 항목은 없는 셈 친다(null 이면 모두 포함) — 단일 데이터셋
+   * 경로({@link #hasViewer}·{@link #removalOrphans})가 같은 규칙으로 상태를 만들게 한 곳에 둔다.
+   */
+  private static DatasetState stateOf(
+      LevelPolicy level, List<GrantRow> grants, Long excludedGrantId) {
     Set<Long> users = new HashSet<>();
     Set<Long> roleIds = new HashSet<>();
-    for (GrantRow g : grantRepository.findByDataset(datasetId)) {
-      if (a.excludedGrantId() != null && a.excludedGrantId() == g.id()) {
+    for (GrantRow g : grants) {
+      if (excludedGrantId != null && excludedGrantId == g.id()) {
         continue;
       }
       if (g.userId() != null) {
@@ -102,16 +144,7 @@ public class DatasetViewerService {
         roleIds.add(g.roleId());
       }
     }
-    Snapshot snap =
-        loadSnapshot(
-            Map.of(datasetId, new DatasetState(level, users, roleIds)), levelRepository.findAll());
-    return evaluate(snap, datasetId, a);
-  }
-
-  /** 데이터셋의 현재 등급 정의를 새로 읽는다. */
-  private LevelPolicy readLevel(long datasetId) {
-    Long levelId = levelRepository.findDatasetLevelId(datasetId);
-    return levelRepository.findById(levelId).orElseThrow();
+    return new DatasetState(level, users, roleIds);
   }
 
   /** 판정 대상 데이터셋 하나의 상태 — 등급 정의와 (가정 적용 전) 허용 항목의 사용자 id·역할 id. */
@@ -122,7 +155,8 @@ public class DatasetViewerService {
    *
    * @param states 허용 목록 필수 등급 데이터셋별 상태(일반 등급은 판정에서 빠진다)
    * @param rowsByUser 후보 사용자별 (역할·rank) 행 — 가정 적용 전 원본
-   * @param usersByRole 역할 id → 그 역할 행을 가진 사용자(= 활성 구성원. {@code findActiveMemberUserIdsByRoleIds} 와 같은 조인에서 나온다)
+   * @param usersByRole 역할 id → 그 역할 행을 가진 사용자(= 활성 구성원. {@code findActiveMemberUserIdsByRoleIds} 와
+   *     같은 조인에서 나온다)
    * @param admins 시스템 ADMIN 사용자(어느 등급이든 ADMIN 우회면 후보)
    * @param rankById 등급 id → rank
    */
@@ -131,7 +165,13 @@ public class DatasetViewerService {
       Map<Long, List<ClearanceRoleRow>> rowsByUser,
       Map<Long, Set<Long>> usersByRole,
       Set<Long> admins,
-      Map<Long, Integer> rankById) {}
+      Map<Long, Integer> rankById) {
+
+    /** 판정 재료(역할 행·구성원·ADMIN·rank)는 그대로 두고 데이터셋 상태만 바꾼 사본 — 같은 읽기로 다른 가정 상태를 판정할 때 쓴다. */
+    Snapshot withStates(Map<Long, DatasetState> newStates) {
+      return new Snapshot(newStates, rowsByUser, usersByRole, admins, rankById);
+    }
+  }
 
   /**
    * 판정 재료를 읽는다 — 후보 조회는 데이터셋 수와 무관하게 구성원·ADMIN·역할 행 각 한 번이다.
@@ -241,8 +281,8 @@ public class DatasetViewerService {
   }
 
   /**
-   * 잠근 데이터셋 중 허용 목록 필수 등급인 것만 골라 배치 스냅샷을 만든다. 조회 개수는 데이터셋 수와 무관하다(필수 등급 필터·등급 id·등급 정의·항목·구성원·ADMIN·역할
-   * 행 각 한 번). 일반 등급은 항상 열람 가능이라 첫 필터에서 빠져 이후 조회 대상이 아니다.
+   * 잠근 데이터셋 중 허용 목록 필수 등급인 것만 골라 배치 스냅샷을 만든다. 조회 개수는 데이터셋 수와 무관하다(필수 등급 필터·등급 id·등급
+   * 정의·항목·구성원·ADMIN·역할 행 각 한 번). 일반 등급은 항상 열람 가능이라 첫 필터에서 빠져 이후 조회 대상이 아니다.
    */
   private Snapshot loadBatchSnapshot(Collection<Long> datasetIds) {
     Set<Long> requiredIds = levelRepository.findAllowlistRequiredDatasetIds(datasetIds);
@@ -330,8 +370,8 @@ public class DatasetViewerService {
    * 이 역할을 지우면 막아야 하는 데이터셋 id — (새로 열람자가 0명이 되는 것) ∪ (이 역할이 허용 목록의 마지막 항목인 것).
    *
    * <p>뒤쪽은 열람자 판정과 별개의 불변식이다. 구성원 0명인 역할이 유일한 항목이면 데이터셋은 이미 고아라 앞쪽 판정에 걸리지 않지만, 삭제는 CASCADE 로 마지막
-   * 항목을 지워 허용 목록을 비운다 — removeGrant 가 {@code ALLOWLIST_LAST_ENTRY} 로 막는 상태와 같다. 허용 목록 필수 등급이고 항목이 이 역할 하나뿐일 때만
-   * 해당한다. 한 번의 스냅샷으로 둘을 계산한다. 잠금 뒤에 불러야 한다.
+   * 항목을 지워 허용 목록을 비운다 — removeGrant 가 {@code ALLOWLIST_LAST_ENTRY} 로 막는 상태와 같다. 허용 목록 필수 등급이고 항목이 이
+   * 역할 하나뿐일 때만 해당한다. 한 번의 스냅샷으로 둘을 계산한다. 잠금 뒤에 불러야 한다.
    */
   public Set<Long> findBlockedByRoleDeletion(Collection<Long> lockedDatasetIds, long roleId) {
     if (lockedDatasetIds.isEmpty()) {
