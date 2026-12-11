@@ -8,6 +8,8 @@ WORKDIR /app
 
 # 워크스페이스 설정·락파일·npmrc(shamefully-hoist=true) 먼저 복사 — 레이어 캐시 극대화
 COPY pnpm-lock.yaml pnpm-workspace.yaml package.json .npmrc ./
+# WD-1427: pnpm-workspace.yaml 의 patchedDependencies — frozen install 이 lockfile 의 patch 해시를 patch 파일로 검증하므로 patches/ 가 필요하다
+COPY patches ./patches
 COPY apps/firehub-admin/package.json ./apps/firehub-admin/
 
 # 의존성 설치 (admin 및 그 워크스페이스 의존성만 필터링)

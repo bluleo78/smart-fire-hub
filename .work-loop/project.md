@@ -148,10 +148,10 @@ work-loop 는 아래 명령을 기다리지 않고 백그라운드(`bg-job`)로 
 | 명령 | 예상 시간 | 근거 |
 |---|---|---|
 | `pnpm test:full`(push 게이트) — 전체(web vitest·E2E + api gradle) | 60분 | 아래 둘의 합 |
-| 풀테스트(3절 「풀테스트」 명령, green 워크트리 — 검토자) — web 만 바뀐 회차 | 25분 | 아래 web 만 범위와 같은 단계 |
+| 풀테스트(3절 「풀테스트」 명령, green 워크트리 — 검토자) — web 만 바뀐 회차 | 30분 | 아래 web 만 범위와 같은 단계 |
 | 풀테스트 — api·공유 영역이 바뀐 회차(전체) | 60분 | 전체 게이트와 같은 단계 |
-| `pnpm test:full` — web 만 바꾼 범위(gradle 빠짐) | 25분 | 기차 `integ/developer2-29` 게이트, E2E 2951건 24.1분(2026-11-17) |
-| web E2E 전체(`apps/firehub-web`, `PW_PORT=<빈 포트> pnpm exec playwright test`) | 24분 | 위 게이트의 E2E 단계, WD-772 커밋 훅 2939건 23.2분 |
+| `pnpm test:full` — web 만 바꾼 범위(gradle 빠짐) | 30분 | 아래 web E2E 전체 + vitest·빌드 몇 분 (예전: 기차 `integ/developer2-29` 게이트, E2E 2951건 24.1분, 2026-11-17) |
+| web E2E 전체(`apps/firehub-web`, `PW_PORT=<빈 포트> pnpm exec playwright test`) | 28분 | WD-1427 실측(2026-12-11, 5102건·preview·워커 3, load 4~5, E2E 세션 락 대기 뺀 첫 테스트~마지막 끝): playwright-core 재시도 간격 patch 뒤 1693초 — patch 전 같은 커밋 1934초 |
 | `./gradlew test`(api 전체, `apps/firehub-api`) — 기본 포크 2 | 35분 | WD-764 실측 2070초(12,9xx건, 실패 0, 2026-11-17) |
 | `./gradlew test -PtestForks=1`(api 전체, 포크 1) | 43분 | WD-764 같은 커밋 실측 2571초(실패 1 — 포크 2 에서는 통과) |
 

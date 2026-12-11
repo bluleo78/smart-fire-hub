@@ -3,6 +3,7 @@ import { join } from 'node:path';
 
 import { defineConfig, devices } from '@playwright/test';
 
+import { assertPlaywrightPatched } from '../../patches/assert-playwright-patch.mjs';
 import { HARDWARE_GL, USE_HARDWARE_GL } from './e2e/gpu-launch';
 
 /**
@@ -24,6 +25,9 @@ if (!CI && !process.env.PW_PORT) {
 }
 const PW_PORT = process.env.PW_PORT ?? '5173';
 const BASE_URL = `http://localhost:${PW_PORT}`;
+
+// WD-1427: playwright-core 재시도 간격 patch 가 설치본에 걸렸는지 확인한다(빠졌으면 여기서 멈춘다).
+assertPlaywrightPatched(import.meta.url);
 
 // E2E 서버 모드(E2E_SERVER=preview 로 선택, 기본 dev).
 // - dev: Vite dev 서버. 요청마다 온디맨드 트랜스폼이고, 테스트마다 새 브라우저 컨텍스트가 번들 안 된 모듈 수백 개를
