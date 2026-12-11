@@ -14,6 +14,7 @@ import {
   formatDateTimeMinute,
   type TypeLabelInfo,
 } from '../../../lib/formatters';
+import { rowClickProps } from '../../../lib/row-click';
 import { cn } from '../../../lib/utils';
 import type { DatasetResponse } from '../../../types/dataset';
 import { DatasetDeleteConfirmDialog } from './DatasetDeleteConfirmDialog';
@@ -72,10 +73,17 @@ export const DatasetListRow = memo(function DatasetListRow({
   return (
     <TableRow
       className="row-hover cursor-pointer hover:bg-muted/50 transition-colors group relative"
-      onClick={() => onOpen(dataset.id)}
+      // 행 클릭은 글자 선택·Shift 는 무시, Ctrl/Cmd/가운데는 새 탭 — 판정은 row-click.ts(WD-1290).
+      // 같은 탭 이동은 페이지가 넘긴 onOpen 으로 해 memo 행의 콜백 참조를 그대로 둔다(WD-1394)
+      {...rowClickProps(`/data/datasets/${dataset.id}`, () => onOpen(dataset.id))}
     >
       {/* Favorite star */}
-      <TableCell onClick={(e) => e.stopPropagation()} className="pr-0">
+      {/* 칸 여백의 가운데 클릭(auxclick)도 행까지 올라가 새 탭이 열리지 않도록 click 과 함께 막는다(WD-1290) */}
+      <TableCell
+        onClick={(e) => e.stopPropagation()}
+        onAuxClick={(e) => e.stopPropagation()}
+        className="pr-0"
+      >
         <button
           type="button"
           // WD-880: 최소 클릭 대상 32×32 — p-2(아이콘 16 + 16 = 32)로 상자를 넓히고 -m-1 로 레이아웃 차지는 기존(24)과 같게 유지해 행 높이가 변하지 않는다

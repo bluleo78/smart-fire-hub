@@ -36,6 +36,7 @@ import { offlineListMessage, useOfflinePaused } from '../../hooks/useOnlineStatu
 import { handleApiError, listLoadErrorProps } from '../../lib/api-error';
 import { formatDateShort, formatRelativeTime } from '../../lib/formatters';
 import { getPageAfterDelete } from '../../lib/pagination';
+import { rowClickProps } from '../../lib/row-click';
 import { iGa } from '../../lib/utils';
 
 /** 목록 보기 — 「워크스페이스 전체」는 analytics:admin 에게만 보인다(WD-199). */
@@ -213,7 +214,8 @@ export default function ChartListPage() {
                         <TableRow
                           key={chart.id}
                           className="cursor-pointer hover:bg-muted/50 transition-colors group row-hover"
-                          onClick={() => navigate(`/analytics/charts/${chart.id}`)}
+                          // 행 클릭은 글자 선택·Shift 는 무시, Ctrl/Cmd/가운데는 새 탭 — 판정은 row-click.ts(WD-1290)
+                          {...rowClickProps(`/analytics/charts/${chart.id}`, navigate)}
                         >
                           <TableCell className="font-medium">
                             <div className="flex items-center gap-2">

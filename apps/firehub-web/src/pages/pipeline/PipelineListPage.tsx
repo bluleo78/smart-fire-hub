@@ -11,6 +11,7 @@ import { TableEmptyRow, TableErrorRow } from '@/components/ui/table-empty';
 import { TableSkeletonRows } from '@/components/ui/table-skeleton';
 import { TruncatedText } from '@/components/ui/truncated-text';
 import { handleApiError, isForbiddenError, listLoadErrorProps } from '@/lib/api-error';
+import { rowClickProps } from '@/lib/row-click';
 import { iGa } from '@/lib/utils';
 
 import { Badge } from '../../components/ui/badge';
@@ -200,7 +201,8 @@ export default function PipelineListPage() {
                 <TableRow
                   key={pipeline.id}
                   className="cursor-pointer hover:bg-muted/50 transition-colors row-hover"
-                  onClick={() => navigate(`/pipelines/${pipeline.id}`)}
+                  // 행 클릭은 글자 선택·Shift 는 무시, Ctrl/Cmd/가운데는 새 탭 — 판정은 row-click.ts(WD-1290)
+                  {...rowClickProps(`/pipelines/${pipeline.id}`, navigate)}
                 >
                   {/* WD-559·WD-634: 긴 값은 표 컨테이너 비례 상한(cqw)으로 말줄임 — 이유는 TruncatedText 설명 */}
                   <TableCell className="font-medium">
