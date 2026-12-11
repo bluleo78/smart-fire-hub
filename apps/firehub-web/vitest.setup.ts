@@ -7,9 +7,9 @@ import { cleanup } from '@testing-library/react';
 import { afterEach } from 'vitest';
 
 /**
- * Node 25+ 는 `--localstorage-file` 없이 뜨면 전역 `localStorage` 를 쓸 수 없는 객체로 둔다. 그 전역이 jsdom 의
+ * Node 25+ 는 `--localstorage-file` 없이 뜨면 전역 `localStorage` 를 쓸 수 없는 객체로 둔다. 그 전역이 jsdom·happy-dom 의
  * Storage 를 가려 `localStorage.removeItem` 이 TypeError 를 낸다(Node 26 에서 client.refresh 테스트가 그렇게 깨졌다).
- * 쓸 수 없을 때만 메모리 Storage 로 채운다 — 정상 환경(jsdom Storage 가 보이는 Node)에서는 아무것도 바꾸지 않는다.
+ * 쓸 수 없을 때만 메모리 Storage 로 채운다 — 정상 환경(환경의 Storage 가 보이는 Node)에서는 아무것도 바꾸지 않는다.
  */
 function installMemoryStorageIfBroken(name: 'localStorage' | 'sessionStorage') {
   const current = (globalThis as Record<string, unknown>)[name] as Storage | undefined;

@@ -13,7 +13,7 @@ import { createTypePalette } from '@/lib/ontology-colors';
 
 import NodeDetailDrawer from './NodeDetailDrawer';
 
-// (WD-372) jsdom 에는 matchMedia 가 없어 기본은 도킹 패널이다. 좁은 화면(모달) 분기를 보려고 import 전에 matchMedia 를 심고,
+// (WD-372) 시험 환경의 기본 matchMedia 는 뷰포트(happy-dom 은 1024px 폭)를 따르거나 아예 없어(jsdom) 결과가 환경에 달린다. 좁은 화면(모달) 분기를 보려고 import 전에 matchMedia 를 심어 덮고,
 // 테스트마다 넓은 화면 여부를 바꾼다. useMediaQuery 는 matchMedia 존재 여부를 모듈 로드 때 한 번 보므로 hoisted 로 먼저 심는다.
 const media = vi.hoisted(() => {
   const state = { wide: true };

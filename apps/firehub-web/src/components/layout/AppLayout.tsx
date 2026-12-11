@@ -279,7 +279,7 @@ function AppLayoutInner() {
   // 서랍 모드(WD-508) — lg(1024px) 미만에서 사이드바는 화면 밖으로 밀려나는 서랍이다. CSS 이동(-translate-x-full)만으로는
   // 닫힌 서랍의 링크 24개가 Tab 순서·화면 읽기에 그대로 남아, 첫 Tab 부터 보이지 않는 곳으로 포커스가 갔다.
   // 그래서 닫힌 서랍은 inert 로 빼고, 열린 서랍은 대화상자(role=dialog·aria-modal)로 두고 뒤 본문을 inert 로 막아 포커스를 가둔다.
-  // matchMedia 가 없는 환경(jsdom)은 데스크톱으로 본다 — 사이드바가 늘 보이는 기존 배치 그대로.
+  // matchMedia 가 없는 환경(SSR·matchMedia 를 두지 않는 시험 환경)은 데스크톱으로 본다 — 사이드바가 늘 보이는 기존 배치 그대로.
   const isDesktop = useMediaQuery('(min-width: 1024px)', true);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const asideRef = useRef<HTMLElement>(null);

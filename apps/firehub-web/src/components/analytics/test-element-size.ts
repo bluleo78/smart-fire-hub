@@ -1,7 +1,7 @@
 /**
  * 차트 단위 시험용 크기 대역 (WD-826·WD-846)
  *
- * jsdom 에는 ResizeObserver 가 없고 요소 크기도 0 이라, recharts·nivo(ResponsiveWrapper)가 아무것도 그리지 않는다.
+ * jsdom 에는 ResizeObserver 가 없고(happy-dom 은 빈 구현이 있다) 요소 크기도 0 이라, recharts·nivo(ResponsiveWrapper)가 아무것도 그리지 않는다.
  * 여러 시험 파일이 같은 대역을 따로 두면 서로 어긋나므로 여기 한 곳에 둔다.
  */
 import { vi } from 'vitest';

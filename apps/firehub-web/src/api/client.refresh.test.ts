@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+// WD-1426: SecurityError 시험이 happy-dom 에서 시간 초과로 실패해 jsdom 으로 고정한다.
 /**
  * 공유 토큰 갱신(refreshAccessToken)·fetch 래퍼(authedFetch) 단위 테스트 (WD-631)
  *

@@ -9,7 +9,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { SearchableSelect } from './searchable-select';
 
-// jsdom 에는 cmdk 가 쓰는 ResizeObserver·scrollIntoView 가 없어 이 파일 안에서만 최소 스텁을 둔다
+// cmdk 가 쓰는 ResizeObserver·scrollIntoView 가 환경에 따라 없을 수 있어(jsdom 에는 없고 happy-dom 은 빈 구현이 있다) 없을 때만(??=) 이 파일 안에서 최소 스텁을 둔다
 beforeAll(() => {
   globalThis.ResizeObserver ??= class {
     observe() {}

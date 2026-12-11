@@ -9,8 +9,9 @@ const HAS_MATCH_MEDIA = typeof window !== 'undefined' && typeof window.matchMedi
  * matchMedia + useSyncExternalStore 조합으로 창 크기 변경 시 즉시 다시 렌더한다 — useState+useEffect
  * 방식과 달리 첫 렌더부터 실제 값을 쓰므로 "데스크톱으로 그렸다가 모바일로 다시 그리는" 깜빡임이 없다.
  *
- * matchMedia가 없는 환경(jsdom 단위 테스트·SSR)에서는 `fallback`을 돌려준다 — 기존 화면(데스크톱
- * 배치)을 기준으로 작성된 테스트가 그대로 통과하도록 호출부가 기본값을 고른다.
+ * matchMedia가 없는 환경(SSR·jsdom 에 고정한 단위 테스트)에서는 `fallback`을 돌려준다.
+ * 기존 화면(데스크톱 배치)을 기준으로 작성된 테스트가 그대로 통과하도록 호출부가 기본값을 고른다.
+ * 참고: happy-dom 단위 테스트에는 matchMedia 가 있어 기본 뷰포트(1024px 폭)로 실제 판정한다.
  */
 export function useMediaQuery(query: string, fallback = false): boolean {
   // 구독 함수는 query가 바뀔 때만 새로 만든다 — 매 렌더 재구독을 막기 위함.

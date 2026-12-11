@@ -18,7 +18,7 @@ import { createResizeObserverStub, mockElementSize } from './test-element-size';
 const TABBABLE = '[tabindex]:not([tabindex="-1"]), button, a[href], input, select, textarea';
 
 beforeAll(() => {
-  // recharts ResponsiveContainer·커스텀 뷰가 마운트되도록 빈 구현을 둔다
+  // recharts ResponsiveContainer·커스텀 뷰가 마운트되도록 빈 구현이 필요하다 — jsdom 에는 없어 대역을 두고, 이미 있는 환경(happy-dom 은 빈 구현을 갖는다)은 그대로 쓴다
   if (!('ResizeObserver' in globalThis)) {
     Object.defineProperty(globalThis, 'ResizeObserver', { value: createResizeObserverStub(), configurable: true });
   }

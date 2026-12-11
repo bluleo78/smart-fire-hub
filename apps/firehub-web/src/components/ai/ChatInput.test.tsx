@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+// WD-1426: tabindex=-1 인 main 의 초점 유지·이동을 단언하는데 happy-dom 의 focus() 는 tabindex 를 따지지 않아 회귀를 못 잡으므로 jsdom 으로 고정한다.
 /**
  * ChatInput 열림 포커스 단위 테스트 (WD-579)
  *
