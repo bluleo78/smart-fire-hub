@@ -103,33 +103,33 @@ public class GeometryColumns extends TableImpl<GeometryColumnsRecord> {
            LEFT JOIN ( SELECT s.connamespace,
                   s.conrelid,
                   s.conkey,
-                  (regexp_match(s.consrc, 'geometrytype(w+)s*=s*(w+)'::text, 'i'::text))[1] AS type
+                  (regexp_match(s.consrc, 'geometrytype\\(\\w+\\)\\s*=\\s*''(\\w+)'''::text, 'i'::text))[1] AS type
                  FROM ( SELECT pg_constraint.connamespace,
                           pg_constraint.conrelid,
                           pg_constraint.conkey,
                           pg_get_constraintdef(pg_constraint.oid) AS consrc
                          FROM pg_constraint) s
-                WHERE (s.consrc ~* 'geometrytype(w+)s*=s*w+'::text)) st ON (((st.connamespace = n.oid) AND (st.conrelid = c.oid) AND (a.attnum = ANY (st.conkey)))))
+                WHERE (s.consrc ~* 'geometrytype\\(\\w+\\)\\s*=\\s*''\\w+'''::text)) st ON (((st.connamespace = n.oid) AND (st.conrelid = c.oid) AND (a.attnum = ANY (st.conkey)))))
            LEFT JOIN ( SELECT s.connamespace,
                   s.conrelid,
                   s.conkey,
-                  ((regexp_match(s.consrc, 'ndims(w+)s*=s*(d+)'::text, 'i'::text))[1])::integer AS ndims
+                  ((regexp_match(s.consrc, 'ndims\\(\\w+\\)\\s*=\\s*(\\d+)'::text, 'i'::text))[1])::integer AS ndims
                  FROM ( SELECT pg_constraint.connamespace,
                           pg_constraint.conrelid,
                           pg_constraint.conkey,
                           pg_get_constraintdef(pg_constraint.oid) AS consrc
                          FROM pg_constraint) s
-                WHERE (s.consrc ~* 'ndims(w+)s*=s*d+'::text)) sn ON (((sn.connamespace = n.oid) AND (sn.conrelid = c.oid) AND (a.attnum = ANY (sn.conkey)))))
+                WHERE (s.consrc ~* 'ndims\\(\\w+\\)\\s*=\\s*\\d+'::text)) sn ON (((sn.connamespace = n.oid) AND (sn.conrelid = c.oid) AND (a.attnum = ANY (sn.conkey)))))
            LEFT JOIN ( SELECT s.connamespace,
                   s.conrelid,
                   s.conkey,
-                  ((regexp_match(s.consrc, 'srid(w+)s*=s*(d+)'::text, 'i'::text))[1])::integer AS srid
+                  ((regexp_match(s.consrc, 'srid\\(\\w+\\)\\s*=\\s*(\\d+)'::text, 'i'::text))[1])::integer AS srid
                  FROM ( SELECT pg_constraint.connamespace,
                           pg_constraint.conrelid,
                           pg_constraint.conkey,
                           pg_get_constraintdef(pg_constraint.oid) AS consrc
                          FROM pg_constraint) s
-                WHERE (s.consrc ~* 'srid(w+)s*=s*d+'::text)) sr ON (((sr.connamespace = n.oid) AND (sr.conrelid = c.oid) AND (a.attnum = ANY (sr.conkey)))))
+                WHERE (s.consrc ~* 'srid\\(\\w+\\)\\s*=\\s*\\d+'::text)) sr ON (((sr.connamespace = n.oid) AND (sr.conrelid = c.oid) AND (a.attnum = ANY (sr.conkey)))))
         WHERE ((c.relkind = ANY (ARRAY['r'::"char", 'v'::"char", 'm'::"char", 'f'::"char", 'p'::"char"])) AND (NOT (c.relname = 'raster_columns'::name)) AND (t.typname = 'geometry'::name) AND (NOT pg_is_other_temp_schema(c.relnamespace)) AND has_table_privilege(c.oid, 'SELECT'::text));
         """), where);
     }

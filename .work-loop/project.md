@@ -35,7 +35,7 @@ pnpm install                      # 루트에서 1회 — 모든 Node 앱 의존
 ## 3. 바뀐 범위별 테스트 명령
 
 ### firehub-api (`apps/firehub-api`)
-통합 테스트는 JVM 당 Testcontainers PostgreSQL 하나를 쓴다(Docker 데몬 필요, `pnpm db:up` 불필요).
+통합 테스트는 JVM 당 Testcontainers PostgreSQL 하나를 쓴다(Docker 데몬 필요, `pnpm db:up` 불필요). 시험용 Postgres 이미지는 레지스트리에서 digest 로 받는다(`docker/postgres/test-image.properties`, Dockerfile 을 바꾼 브랜치만 빌드 — deploy.md 「Docker 빌드 규칙」). `ghcr.io/bluleo78/smart-fire-hub/postgres` 는 공개 패키지라 `docker login` 없이 받는다(2026-12-11 익명 토큰 manifest 조회로 확인). 오프라인·레지스트리 장애면 `./gradlew test -PtestPostgresImage=build …` 로 직접 빌드한다(그때는 github.com·proxy.golang.org 에 닿아야 함).
 ```bash
 cd apps/firehub-api
 ./gradlew test --tests "com.smartfirehub.auth.service.AuthServiceTest"      # 단일 클래스
