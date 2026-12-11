@@ -759,4 +759,45 @@ class GuardedSqlExecutorTest extends IntegrationTestBase {
     verify(t.tibero(), never()).run(anyString(), anyInt());
     verifyNoInteractions(t.dbExecutorClient());
   }
+
+  // ---------------------------------------------------------------------------------------------
+  // 쿼리 이력 행 판정(WD-1409) — 데이터를 읽지 않는 값 판정이라 INTERACTIVE_SAVE 로 묻고(리포트 등급 기록·AI 정책 판정 없음),
+  // 판정 중 예상 밖 예외가 나도 이력 전체를 깨지 않고 그 행만 가린다(fail-closed).
+  // ---------------------------------------------------------------------------------------------
+
+  /** 목 가드로 이력 판정만 보는 관문을 만든다 — 실행 협력자는 쓰지 않는다. */
+  private static GuardedSqlExecutor historyGate(DatasetAccessGuard guard) {
+    return new GuardedSqlExecutor(
+        guard,
+        mock(DataTableQueryService.class),
+        mock(AnalyticsQueryExecutionService.class),
+        mock(ExecutorClient.class),
+        mock(SecurityAuditRecorder.class),
+        mock(TiberoQueryService.class),
+        new AnalyticsQueryConcurrencyGate(0, 0));
+  }
+
+  /** 이력 판정은 INTERACTIVE_SAVE 로 묻는다 — INTERACTIVE 면 이력을 보기만 해도 데이터를 읽은 것으로 기록된다. */
+  @Test
+  void allowsDatasetQuery_judgesWithInteractiveSaveMode() {
+    DatasetAccessGuard guard = mock(DatasetAccessGuard.class);
+    when(guard.judgeSql(any(), anyString(), eq(SqlAccessMode.INTERACTIVE_SAVE)))
+        .thenReturn(
+            new DatasetAccessGuard.SqlVerdict(
+                new SqlAccessResult(true, null, null, null, Set.of(), Set.of(), true), null));
+
+    assertThat(historyGate(guard).allowsDatasetQuery(viewer, "SELECT v FROM data.t")).isTrue();
+    verify(guard).judgeSql(any(), anyString(), eq(SqlAccessMode.INTERACTIVE_SAVE));
+    verify(guard, never()).judgeSql(any(), anyString(), eq(SqlAccessMode.INTERACTIVE));
+  }
+
+  /** 판정 중 예상 밖 예외(파서 내부 오류 등)는 그 행을 가린다(false) — 던지면 이력 목록 전체가 500 이 된다. */
+  @Test
+  void allowsDatasetQuery_unexpectedException_hidesRowInsteadOfThrowing() {
+    DatasetAccessGuard guard = mock(DatasetAccessGuard.class);
+    when(guard.judgeSql(any(), anyString(), any()))
+        .thenThrow(new IllegalStateException("파서 내부 오류"));
+
+    assertThat(historyGate(guard).allowsDatasetQuery(viewer, "SELECT v FROM data.t")).isFalse();
+  }
 }

@@ -184,7 +184,10 @@ export interface SqlQueryResponse {
 
 export interface QueryHistoryResponse {
   id: number;
-  sql: string;
+  /** WD-1409: 열람 권한 없는 데이터셋을 참조해 서버가 가린 행은 null */
+  sql: string | null;
+  /** WD-1409: true 면 sql·error 를 서버가 가렸다 */
+  sqlHidden: boolean;
   queryType: string;
   affectedRows: number;
   executionTimeMs: number;

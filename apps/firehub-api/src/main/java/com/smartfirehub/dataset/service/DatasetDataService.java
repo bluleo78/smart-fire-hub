@@ -25,6 +25,7 @@ import com.smartfirehub.dataset.storage.DataStoreBackend;
 import com.smartfirehub.global.dto.PageResponse;
 import com.smartfirehub.pipeline.service.PipelineDataSchema;
 import com.smartfirehub.pipeline.service.StoreTransactions;
+import com.smartfirehub.securitylevel.access.Clearance;
 import com.smartfirehub.securitylevel.access.ClearanceResolver;
 import com.smartfirehub.securitylevel.sql.GuardedSqlExecutor;
 import java.math.BigDecimal;
@@ -333,8 +334,20 @@ public class DatasetDataService {
   public PageResponse<QueryHistoryResponse> getQueryHistory(Long datasetId, int page, int size) {
     datasetRepository.findById(datasetId).orElseThrow(() -> new DatasetNotFoundException());
 
+    // WD-1409: 이력의 SQL 은 경로 데이터셋이 아니라 SQL 이 참조한 테이블들의 열람 권한으로 보인다 — 실행(/query)과 같은 판정으로
+    // 보는 사람이 못 읽는 SQL 은 텍스트·오류를 가린다. 자격은 한 번만 푼다. 이력에는 같은 SQL 을 다시 돌린 행이 많아, 한 쪽 안에서는 같은
+    // SQL 텍스트를 한 번만 판정한다(판정은 파싱·테이블 매핑 조회라 행마다 하면 쪽 크기만큼 반복된다 — 자격이 고정이라 캐시가 유효하다).
+    Clearance clearance = clearanceResolver.current();
+    Map<String, Boolean> allowedBySql = new HashMap<>();
     List<QueryHistoryResponse> content =
-        queryHistoryRepository.findByDatasetId(datasetId, page, size);
+        queryHistoryRepository.findByDatasetId(datasetId, page, size).stream()
+            .map(
+                row ->
+                    allowedBySql.computeIfAbsent(
+                            row.sql(), sql -> guardedSqlExecutor.allowsDatasetQuery(clearance, sql))
+                        ? row
+                        : row.hidden())
+            .toList();
     long totalElements = queryHistoryRepository.countByDatasetId(datasetId);
     int totalPages = (int) Math.ceil((double) totalElements / size);
     return new PageResponse<>(content, page, size, totalElements, totalPages);
