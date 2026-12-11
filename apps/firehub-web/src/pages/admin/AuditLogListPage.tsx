@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { startTransition, useCallback, useEffect, useRef, useState } from 'react';
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 
 import { PageHeading } from '@/components/PageHeading';
@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { SearchInput } from '@/components/ui/search-input';
+import { SearchableSelect, type SearchableSelectOption } from '@/components/ui/searchable-select';
 import {
   Select,
   SelectContent,
@@ -815,9 +816,31 @@ export default function AuditLogListPage() {
    * 사용자 dropdown 옵션 로드 (#89)
    * - GET /users 는 user:read — 감사 로그 화면은 audit:read 만으로 열리므로(WD-121) 권한이 있을 때만 읽고,
    *   없으면 필터 자체를 숨긴다(고를 사용자가 없는 드롭다운은 쓸모가 없고, 확실히 403 일 요청도 보내지 않는다).
-   * - 한 페이지당 100명까지 노출. 더 많은 사용자가 있으면 향후 검색 가능한 Combobox로 확장 고려.
+   * - 한 페이지당 100명까지 불러온다(WD-1404: 목록은 검색형 선택이 걸러 보임). 100명을 넘는 사용자는 서버 검색 연동이 필요해 이번 범위 밖.
    */
   const { data: usersPage } = useUsers({ size: 100 }, { enabled: canReadUsers });
+
+  /**
+   * 사용자 필터 옵션 (WD-1404): 「전체 사용자」 + 주소의 userId 가 불러온 목록 밖이면 「사용자 #<id>」 + 사용자 목록.
+   * 빈 칸 대신 걸린 필터를 알 수 있게 하고, 매 렌더 새 배열이 만들어지지 않게 useMemo 로 묶는다.
+   */
+  const userOptions = useMemo(() => {
+    const users = usersPage?.content ?? [];
+    const opts: SearchableSelectOption[] = [{ value: 'all', label: '전체 사용자' }];
+    // 목록을 아직 못 받았거나(로딩·실패) 목록 밖이면 「사용자 #<id>」 — 걸린 필터가 「전체 사용자」로 보이지 않게(WD-1404 리뷰)
+    if (userId && !users.some((u) => String(u.id) === userId)) {
+      opts.push({ value: userId, label: `사용자 #${userId}` });
+    }
+    for (const u of users) {
+      // 라벨은 숨은 글자를 \uXXXX 로 보이고(WD-1056), 검색은 원래 이름·아이디로도 되게 keywords 로 넘긴다(WD-1404 리뷰)
+      opts.push({
+        value: String(u.id),
+        label: `${escapeInvisibleInText(u.name)} (${escapeInvisibleInText(u.username)})`,
+        keywords: [u.name, u.username],
+      });
+    }
+    return opts;
+  }, [usersPage, userId]);
 
   /** 드롭다운 필터 변경 — 'all' 은 미지정('')으로 바꾸고 첫 쪽으로 되돌린다 */
   const handleFilterChange = (key: 'userId' | 'action' | 'resource' | 'result') => (value: string) => {
@@ -857,29 +880,26 @@ export default function AuditLogListPage() {
         />
 
         {/*
-          사용자 필터 dropdown (#89)
+          사용자 필터 (#89, WD-1404)
           - free-text 검색은 username 부분 일치라 동명이인/오타 노이즈 발생 → user_id 정확 일치 필터 추가.
-          - 옵션은 GET /users 결과(최대 100명) 기반. SelectValue placeholder로 "전체 사용자" 표시.
+          - WD-1404: Radix Select 는 닫혀 있어도 항목을 모두 그리고 열 때 항목마다 위치를 재어, 옵션 수(최대 100명)에 비례해 열기·선택이 멈췄다.
+            앱의 검색형 선택(SearchableSelect, cmdk)으로 바꿨다 — 열 때 그리는 항목 수는 같지만 항목이 가벼워 운영 빌드 4x 측정에서
+            옵션 3개짜리 「결과」 필터와 같은 수준이 됐다. 이름·아이디로 걸러 찾을 수 있고 동명이인도 아이디로 구분한다.
           - aria-label로 스크린리더 사용자가 필터 의도를 알 수 있도록 한다.
         */}
         {canReadUsers && (
-          <Select value={userId || 'all'} onValueChange={handleFilterChange('userId')}>
-            <SelectTrigger className="w-[180px]" aria-label="사용자 필터">
-              <SelectValue placeholder="전체 사용자" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">전체 사용자</SelectItem>
-              {/* 주소의 userId 가 불러온 목록(최대 100명) 밖이면 빈 칸 대신 「사용자 #<id>」로 보여 걸린 필터를 알 수 있게 한다 */}
-              {userId && usersPage && !usersPage.content.some((u) => String(u.id) === userId) && (
-                <SelectItem value={userId}>사용자 #{userId}</SelectItem>
-              )}
-              {usersPage?.content.map((u) => (
-                <SelectItem key={u.id} value={String(u.id)}>
-                  {escapeInvisibleInText(u.name)} ({escapeInvisibleInText(u.username)})
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <SearchableSelect
+            value={userId || 'all'}
+            onChange={(v) => handleFilterChange('userId')(v ?? 'all')}
+            options={userOptions}
+            aria-label="사용자 필터"
+            label="사용자 필터"
+            placeholder="전체 사용자"
+            searchPlaceholder="이름·아이디로 검색..."
+            emptyText="일치하는 사용자가 없습니다."
+            className="w-[180px]"
+            contentClassName="w-80"
+          />
         )}
 
         <Select value={actionType || 'all'} onValueChange={handleFilterChange('action')}>

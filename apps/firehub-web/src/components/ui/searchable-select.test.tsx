@@ -1,0 +1,88 @@
+/**
+ * SearchableSelect 단위 테스트 (WD-1404)
+ *
+ * 감사 로그 사용자 필터가 이 컴포넌트를 쓰도록 바꾸기 위해 더한 aria-label·contentClassName·라벨 한 줄 자르기를 고정한다.
+ */
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+
+import { SearchableSelect } from './searchable-select';
+
+// jsdom 에는 cmdk 가 쓰는 ResizeObserver·scrollIntoView 가 없어 이 파일 안에서만 최소 스텁을 둔다
+beforeAll(() => {
+  globalThis.ResizeObserver ??= class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+  Element.prototype.scrollIntoView ??= () => {};
+});
+
+const OPTIONS = [
+  { value: 'a', label: '가' },
+  { value: 'b', label: '나' },
+];
+
+describe('SearchableSelect (WD-1404)', () => {
+  it('aria-label 을 트리거 combobox 이름으로 쓴다', () => {
+    render(<SearchableSelect aria-label="사용자 필터" options={OPTIONS} value="a" onChange={vi.fn()} />);
+    expect(screen.getByRole('combobox', { name: '사용자 필터' })).toBeInTheDocument();
+  });
+
+  it('aria-label 이 없으면 트리거에 aria-label 속성이 없다', () => {
+    render(<SearchableSelect options={OPTIONS} value="a" onChange={vi.fn()} />);
+    expect(screen.getByRole('combobox')).not.toHaveAttribute('aria-label');
+  });
+
+  it('선택 라벨을 한 줄로 자른다', () => {
+    render(<SearchableSelect options={OPTIONS} value="a" onChange={vi.fn()} />);
+    expect(screen.getByRole('combobox').querySelector('span')).toHaveTextContent('가');
+    expect(screen.getByText('가')).toHaveClass('truncate');
+  });
+
+  it('contentClassName 을 팝업에 붙인다', async () => {
+    const user = userEvent.setup();
+    render(<SearchableSelect contentClassName="w-80" options={OPTIONS} value="a" onChange={vi.fn()} />);
+    await user.click(screen.getByRole('combobox'));
+    expect(screen.getByRole('dialog')).toHaveClass('w-80');
+  });
+
+  it('열 때 지금 고른 항목을 강조한다(리뷰 후속)', async () => {
+    const user = userEvent.setup();
+    render(<SearchableSelect options={OPTIONS} value="b" onChange={vi.fn()} />);
+    await user.click(screen.getByRole('combobox'));
+    expect(screen.getByRole('option', { name: '나' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('option', { name: '가' })).toHaveAttribute('aria-selected', 'false');
+  });
+
+  it('keywords 로도 검색된다(리뷰 후속)', async () => {
+    const user = userEvent.setup();
+    render(<SearchableSelect options={[{ value: 'x', label: '표시 이름', keywords: ['hidden-key'] }, { value: 'y', label: '다른 것' }]} onChange={vi.fn()} />);
+    await user.click(screen.getByRole('combobox'));
+    await user.type(screen.getByRole('combobox', { name: /검색/ }), 'hidden-key');
+    expect(screen.getByRole('option', { name: '표시 이름' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: '다른 것' })).not.toBeInTheDocument();
+  });
+
+  it('이미 고른 값을 다시 고르면 onChange 없이 닫힌다', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<SearchableSelect options={OPTIONS} value="a" onChange={onChange} />);
+    await user.click(screen.getByRole('combobox'));
+    await user.click(screen.getByRole('option', { name: '가' }));
+    expect(onChange).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('옵션을 고르면 onChange 에 값을 넘기고 닫힌다', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<SearchableSelect options={OPTIONS} value="a" onChange={onChange} />);
+    await user.click(screen.getByRole('combobox'));
+    await user.click(screen.getByText('나'));
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenCalledWith('b');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+});
