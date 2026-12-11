@@ -1,5 +1,6 @@
+import { defaultFilter } from 'cmdk';
 import { Check, ChevronsUpDown } from 'lucide-react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import {
@@ -20,6 +21,7 @@ import { cn } from '@/lib/utils';
  * - 옵션 수가 5개 미만인 경우는 기존 native/shadcn Select 유지 권장
  */
 export interface SearchableSelectOption {
+  /** 옵션 값 — 목록 안에서 고유해야 한다(cmdk 항목 값·React key 로 쓰여, 겹치면 함께 강조된다) */
   value: string;
   label: string;
   /**
@@ -58,6 +60,11 @@ interface SearchableSelectProps {
   contentClassName?: string;
 }
 
+/**
+ * 「선택 안 함」 항목의 cmdk 값(WD-1404 리뷰 후속) — 옵션 값(고유 id)과 겹치지 않게 따로 둔다.
+ */
+const CLEAR_ITEM_VALUE = '__searchable-select-clear__';
+
 export function SearchableSelect({
   value,
   onChange,
@@ -80,6 +87,18 @@ export function SearchableSelect({
 
   // 현재 선택된 옵션의 라벨 — 트리거 버튼에 표시
   const selectedLabel = options.find((o) => o.value === value)?.label;
+
+  /**
+   * cmdk 검색 판정(WD-1404 리뷰 후속) — 항목 value 는 고유 옵션 값(id)이라 검색 문구로 쓰지 않고, 값→라벨 표로 라벨을 찾아
+   * 주 문구로 점수를 매긴다(keywords 는 보조 낱말 그대로). id 숫자로 엉뚱한 항목이 걸리지 않게.
+   * cmdk 는 항목 value 를 trim 해 넘기므로 표의 키도 trim 한다.
+   */
+  const filterByLabel = useMemo(() => {
+    const labelByValue = new Map(options.map((o) => [o.value.trim(), o.label]));
+    labelByValue.set(CLEAR_ITEM_VALUE, clearLabel);
+    return (itemValue: string, search: string, keywords?: string[]) =>
+      defaultFilter(labelByValue.get(itemValue) ?? '', search, keywords);
+  }, [options, clearLabel]);
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -106,17 +125,19 @@ export function SearchableSelect({
         align="start"
         aria-label={searchName}
       >
-        {/* WD-1404: 열 때 지금 고른 항목을 강조해 시작한다(cmdk 기본은 첫 항목) — 고른 값이 없으면 기본 동작 */}
-        <Command label={searchName} defaultValue={selectedLabel}>
+        {/* WD-1404: 열 때 지금 고른 항목을 강조해 시작한다(cmdk 기본은 첫 항목) — 고른 값이 없으면 기본 동작.
+            리뷰 후속: 항목 value 를 고유 옵션 값으로 둬, 라벨이 같거나 앞뒤 공백이 있어도 고른 항목 하나만 강조된다 */}
+        <Command label={searchName} defaultValue={value?.trim() /* cmdk 가 항목 value 를 trim 하므로 맞춘다 */} filter={filterByLabel}>
           <CommandInput placeholder={searchPlaceholder} />
           <CommandList>
             <CommandEmpty>{emptyText}</CommandEmpty>
             <CommandGroup>
               {allowClear && (
                 <CommandItem
-                  value={clearLabel}
+                  value={CLEAR_ITEM_VALUE}
                   onSelect={() => {
-                    onChange(undefined);
+                    // 리뷰 후속: 이미 비어 있으면 닫기만 한다 — 옵션 재선택과 같이 값이 바뀔 때만 알린다
+                    if (value !== undefined) onChange(undefined);
                     setOpen(false);
                   }}
                 >
@@ -132,7 +153,7 @@ export function SearchableSelect({
               {options.map((opt) => (
                 <CommandItem
                   key={opt.value}
-                  value={opt.label}
+                  value={opt.value}
                   keywords={opt.keywords}
                   onSelect={() => {
                     // WD-1404: 이미 고른 값을 다시 고르면 닫기만 한다 — Radix Select(onValueChange)처럼 값이 바뀔 때만 알린다.
