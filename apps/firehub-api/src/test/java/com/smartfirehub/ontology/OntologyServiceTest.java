@@ -595,11 +595,13 @@ class OntologyServiceTest {
   @Test
   void deleteOntology_id1도_참조없으면_삭제된다() {
     // id=1이라도 countReferences가 0이면 더 이상 특별 취급하지 않는다.
-    when(repository.findStatusById(1L)).thenReturn("active");
+    // WD-1419: 삭제는 행 잠금(lockAndFindStatus)으로 시작해 참조 수 확인과 삭제를 같은 잠금 아래 둔다.
+    when(repository.lockAndFindStatus(1L)).thenReturn("active");
     when(repository.countReferences(1L)).thenReturn(0);
 
     service.deleteOntology(1L);
 
+    verify(repository).lockAndFindStatus(1L);
     verify(repository).deleteOntology(1L);
   }
 

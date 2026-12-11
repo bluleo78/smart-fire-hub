@@ -33,14 +33,22 @@ public class DatasetOntologyService {
   // 「…에 없는 속성」으로 실패하며 ③ 옛 모델의 사용처(findLiveByOntology)·참조 수(countReferences)가 이 데이터셋을 계속 센다.
   // 같은 모델로 다시 연결하거나 처음 연결하면 매핑은 그대로다. 옛 모델 그래프(Neo4j)에 이미 적재된 노드는 지우지 않는다.
   //
-  // 동시성(잠금 순서 온톨로지 행 → 데이터셋 행 → 매핑 행): 먼저 데이터셋 행을 NO KEY UPDATE 로 잡는다. 매핑 저장·활성화
-  // (MappingService.validate)는 같은 행을 FOR SHARE 로 잡은 뒤 연결 모델을 다시 읽으므로, 재연결이 커밋되기 전에 옛 모델로 검증한
-  // 매핑이 재연결 뒤에 끼어 저장되는 일이 없다. 이전 연결도 이 잠금을 쥔 뒤에 읽어야 동시 재연결끼리 어긋나지 않는다. 온톨로지 행은
-  // 잡지 않는다(스키마를 읽지 않음) — 데이터셋 행 → 매핑 행은 규약의 부분 순서라 교착이 없다.
+  // 동시성(잠금 순서 온톨로지 행 → 데이터셋 행 → 매핑 행, MappingService.validate 와 같다): 먼저 온톨로지 행을
+  // FOR SHARE 로 잡고(WD-1419) 이어서 데이터셋 행을 NO KEY UPDATE 로 잡는다. 매핑 저장·활성화
+  // (MappingService.validate)는 같은 행을 FOR SHARE 로 잡은 뒤 연결 모델을 다시 읽으므로, 재연결이 커밋되기 전에 옛 모델로
+  // 검증한 매핑이 재연결 뒤에 끼어 저장되는 일이 없다. 이전 연결도 이 잠금을 쥔 뒤에 읽어야 동시 재연결끼리 어긋나지 않는다.
+  // 온톨로지 행 잠금은 스키마를 읽으려는 게 아니라 상태 판정과 연결 삽입 사이에 은퇴·삭제가 끼어들지 못하게 하려는 것이다.
+  // 세 잠금이 모두 같은 순서라 교착이 없다.
   @Transactional
   public BindOntologyResponse bind(long datasetId, long ontologyId, Long userId) {
+    // WD-1419: 온톨로지 행을 FOR SHARE 로 먼저 잡는다 — 아래 상태 판정(active) 뒤 연결 삽입 전에 은퇴(changeStatus)·
+    // 삭제(deleteOntology)가 끼어들면 은퇴한 온톨로지에 묶이거나 영어 FK 위반이 새기 때문이다. dataset_ontology 삽입의
+    // FK 검사는 KEY SHARE 뿐이라 상태 UPDATE(NO KEY UPDATE)와 충돌하지 않으므로 FOR SHARE 를 명시한다. 공유 잠금끼리는
+    // 호환돼 동시 바인딩은 막지 않는다. 없는 id 는 조용히 지나가고 아래 existsById 가 400 으로 끝내며, 삭제가 먼저
+    // 커밋됐다면 깨어난 뒤 같은 400 이 된다.
+    ontologyRepository.lockForShare(ontologyId);
     // WD-1329: 데이터셋 존재 확인(잠금)을 온톨로지 검사보다 먼저 한다 — 없는/삭제된 데이터셋이 온톨로지 검사의 400 에 가려지지 않게 404 로
-    // 끝낸다. bind 는 온톨로지 행 잠금을 잡지 않으므로 순서를 바꿔도 잠금 순서(데이터셋 → 매핑)는 그대로다. 잠금 뒤 0행 = 기다리는 사이
+    // 끝낸다. 온톨로지 행 잠금(위)은 이미 첫 문장에서 잡았으므로 잠금 순서(온톨로지 → 데이터셋 → 매핑)는 그대로다. 잠금 뒤 0행 = 기다리는 사이
     // 삭제·커밋됐다 — 그대로 진행하면 dataset_id 에 FK 가 없는 dataset_ontology 에 고아 연결이 생긴다.
     if (!datasetRepository.lockForOntologyRebind(datasetId)) {
       throw new DatasetNotFoundException();

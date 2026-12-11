@@ -483,7 +483,8 @@ public class JooqDatasetRepository implements DatasetRepository {
   // 기준 매핑 삭제"를 한 덩어리로 해야 하는데, 매핑 저장·활성화(MappingService.validate — 이 행을 FOR SHARE 로 잡는다)와 직렬화하지
   // 않으면 옛 모델로 검증한 매핑이 재연결 뒤에 저장돼 고아 매핑이 다시 생긴다.
   // NO KEY UPDATE 인 이유: 매핑 저장의 SHARE 와는 충돌해 줄 서고, 키를 바꾸지 않으므로 FK 참조 삽입·데이터 쓰기(KEY SHARE)는 막지 않는다.
-  // 잠금 순서: 데이터셋 행 → 매핑 행(온톨로지 행은 잡지 않는다) — 온톨로지 행 → 데이터셋 행 → 매핑 행 규약의 부분 순서다.
+  // 잠금 순서: 데이터셋 행 → 매핑 행(이 메서드는 온톨로지 행을 잡지 않는다 — 호출자 bind 가 먼저 온톨로지 행을 FOR SHARE 로 잡는다, WD-1419)
+  // — 온톨로지 행 → 데이터셋 행 → 매핑 행 규약의 부분 순서다.
   @Override
   public boolean lockForOntologyRebind(Long id) {
     return !dsl.select(DS_ID).from(DATASET).where(DS_ID.eq(id)).forNoKeyUpdate().fetch().isEmpty();
