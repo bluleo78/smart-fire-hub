@@ -62,7 +62,7 @@ export function SqlQueryHistory({ datasetId, open, onOpenChange, onSelect }: Sql
                 <button
                   key={item.id}
                   className="w-full text-left px-3 py-2 hover:bg-muted/50 transition-colors disabled:hover:bg-transparent disabled:cursor-not-allowed"
-                  // WD-1409: 서버가 SQL 을 가린 행(열람 권한 없는 데이터셋 참조)은 선택할 수 없다
+                  // WD-1409: 서버가 SQL 을 가린 행(참조 데이터를 열람할 수 없거나 판정할 수 없는 쿼리)은 선택할 수 없다
                   disabled={item.sqlHidden}
                   onClick={() => {
                     if (item.sql) onSelect(item.sql);
@@ -72,21 +72,22 @@ export function SqlQueryHistory({ datasetId, open, onOpenChange, onSelect }: Sql
                     <Badge variant={queryTypeBadgeVariant(item.queryType) as 'default' | 'secondary' | 'destructive' | 'outline'} className="text-xs px-1.5 py-0">
                       {item.queryType}
                     </Badge>
-                    {item.success ? (
+                    {/* 가린 행은 처리 행 수·소요 시간을 그리지 않는다 — 서버도 0 으로 지워 보낸다(WD-1409) */}
+                    {item.success && !item.sqlHidden && (
                       <span className="text-xs text-muted-foreground">
                         {item.affectedRows}행 | {item.executionTimeMs}ms
                       </span>
-                    ) : (
-                      <span className="text-xs text-destructive">실패</span>
                     )}
+                    {!item.success && <span className="text-xs text-destructive">실패</span>}
                     <span className="text-xs text-muted-foreground ml-auto">
                       {formatDate(item.executedAt)}
                     </span>
                   </div>
                   {item.sqlHidden ? (
-                    // 가린 행은 SQL·오류문 대신 안내만 보인다 (실패 표시는 위에서 그대로 유지)
+                    // 가린 행은 SQL·오류문 대신 안내만 보인다 (실패 표시는 위에서 그대로 유지). 가리는 까닭이 권한만이 아니어서
+                    // (파싱 불가·데이터셋 삭제·판정 조회 실패도 가림) 까닭을 단정하지 않는 문구를 쓴다(리뷰 후속)
                     <p className="text-xs text-muted-foreground italic">
-                      열람 권한이 없는 데이터를 참조한 쿼리입니다
+                      표시할 수 없는 쿼리입니다
                     </p>
                   ) : (
                     <p className="text-xs font-mono text-muted-foreground truncate">

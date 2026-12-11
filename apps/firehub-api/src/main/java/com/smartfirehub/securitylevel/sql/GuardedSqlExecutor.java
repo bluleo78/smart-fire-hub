@@ -125,8 +125,10 @@ public class GuardedSqlExecutor {
     } catch (SqlQueryException | UnsafeSqlException e) {
       return false;
     } catch (RuntimeException e) {
-      // 예상 밖 예외(파서 내부 오류 등)도 가림으로 처리하되 원인을 남긴다. 옛 행이 많이 걸리면 쪽을 열 때마다 반복되므로 debug 한 줄로 남긴다.
-      log.debug("쿼리 이력 행 판정 실패 — 가림으로 처리: {}", e.toString());
+      // 예상 밖 예외(파서 내부 오류·판정 조회 실패 등)도 가림으로 처리하되 warn 으로 남긴다 — debug 면 판정 조회가 통째로 실패할 때
+      // 모든 행이 말없이 가려져 원인을 찾을 수 없다(리뷰 후속). 쪽을 열 때마다 반복될 수 있어 스택 없이 한 줄로 남긴다.
+      // 예상한 거부(SqlQueryException·UnsafeSqlException — 파싱 불가·허용 밖 구문)는 위에서 로그 없이 가린다.
+      log.warn("쿼리 이력 행 판정 실패 — 가림으로 처리: {}", e.toString());
       return false;
     }
   }

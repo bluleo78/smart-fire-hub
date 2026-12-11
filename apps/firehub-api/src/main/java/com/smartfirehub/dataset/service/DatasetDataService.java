@@ -28,7 +28,6 @@ import com.smartfirehub.pipeline.service.StoreTransactions;
 import com.smartfirehub.securitylevel.access.Clearance;
 import com.smartfirehub.securitylevel.access.ClearanceResolver;
 import com.smartfirehub.securitylevel.sql.GuardedSqlExecutor;
-import jakarta.annotation.PostConstruct;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -39,7 +38,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.TransactionDefinition;
@@ -48,7 +46,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class DatasetDataService {
 
   private final DatasetRepository datasetRepository;
@@ -65,14 +62,11 @@ public class DatasetDataService {
   /** 실행 구간을 코드로 나누는 트랜잭션 템플릿(쓰기 기본값) — Tibero 실행을 PG 트랜잭션 밖에 두려고 쓴다(WD-207). */
   private final TransactionTemplate tx;
 
-  /** 이력 행 열람 판정용 세이브포인트 템플릿(PROPAGATION_NESTED) — 판정마다 만들지 않게 기동 때 한 번 만든다(WD-1409). */
-  private TransactionTemplate historySavepoint;
-
-  @PostConstruct
-  void initHistorySavepoint() {
-    historySavepoint = new TransactionTemplate(tx.getTransactionManager());
-    historySavepoint.setPropagationBehavior(TransactionDefinition.PROPAGATION_NESTED);
-  }
+  /**
+   * 이력 행 열람 판정용 세이브포인트 템플릿(PROPAGATION_NESTED) — 판정마다 만들지 않게 생성자에서 한 번 만든다(WD-1409). 생성자에서 만드는 까닭:
+   * 시험처럼 손으로 만든 서비스에도 늘 있게(@PostConstruct 는 스프링 빈에서만 불린다, 리뷰 후속).
+   */
+  private final TransactionTemplate historySavepoint;
 
   /** 테넌트 저장소 판정 — Tibero 인지에 따라 실행 구간을 나눈다. */
   private final PipelineDataSchema pipelineDataSchema;
@@ -82,6 +76,36 @@ public class DatasetDataService {
 
   /** 화면 쿼리 동시 실행 상한(WD-599) — 트랜잭션·커넥션을 열기 전에 허가를 얻어, 기다리는 동안 풀을 쥐지 않는다. */
   private final InteractiveQueryConcurrencyGate interactiveQueryGate;
+
+  /** 주입 생성자 — 필드를 그대로 받고, 이력 판정용 세이브포인트 템플릿만 쓰기 템플릿의 트랜잭션 매니저로 만든다. */
+  public DatasetDataService(
+      DatasetRepository datasetRepository,
+      DatasetColumnRepository columnRepository,
+      DataTableService dataTableService,
+      DataTableRowService dataTableRowService,
+      GuardedSqlExecutor guardedSqlExecutor,
+      ClearanceResolver clearanceResolver,
+      QueryHistoryRepository queryHistoryRepository,
+      DatasetDataWriteLock writeLock,
+      TransactionTemplate tx,
+      PipelineDataSchema pipelineDataSchema,
+      DatasetAuditRecorder datasetAuditRecorder,
+      InteractiveQueryConcurrencyGate interactiveQueryGate) {
+    this.datasetRepository = datasetRepository;
+    this.columnRepository = columnRepository;
+    this.dataTableService = dataTableService;
+    this.dataTableRowService = dataTableRowService;
+    this.guardedSqlExecutor = guardedSqlExecutor;
+    this.clearanceResolver = clearanceResolver;
+    this.queryHistoryRepository = queryHistoryRepository;
+    this.writeLock = writeLock;
+    this.tx = tx;
+    this.pipelineDataSchema = pipelineDataSchema;
+    this.datasetAuditRecorder = datasetAuditRecorder;
+    this.interactiveQueryGate = interactiveQueryGate;
+    this.historySavepoint = new TransactionTemplate(tx.getTransactionManager());
+    this.historySavepoint.setPropagationBehavior(TransactionDefinition.PROPAGATION_NESTED);
+  }
 
   // DOCUMENT 데이터셋은 data.<table> 동적 테이블이 없고 데이터가 document_chunk 에 저장된다.
   private static final String DOCUMENT_TYPE = "DOCUMENT";
@@ -385,7 +409,8 @@ public class DatasetDataService {
                 return guardedSqlExecutor.allowsDatasetQuery(clearance, sql);
               }));
     } catch (RuntimeException e) {
-      log.debug("쿼리 이력 열람 판정 실패 — 행을 가린다", e);
+      // 세이브포인트를 만들거나 되돌리지 못한 경우 — 모든 행이 말없이 가려지지 않게 원인을 warn 한 줄로 남긴다(리뷰 후속).
+      log.warn("쿼리 이력 열람 판정 실패 — 행을 가린다: {}", e.toString());
       return false;
     }
   }
