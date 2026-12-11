@@ -1,5 +1,5 @@
 import { AlertTriangle, EyeOff, GripVertical, Loader2, Lock, X } from 'lucide-react';
-import { type ComponentProps, type KeyboardEvent, type ReactNode, useCallback, useId, useMemo, useRef, useState } from 'react';
+import { type ComponentProps, type KeyboardEvent, memo, type ReactNode, useCallback, useId, useMemo, useRef, useState } from 'react';
 
 import { useChart, useChartData } from '../../hooks/queries/useAnalytics';
 import { useWidgetVisibility } from '../../hooks/useWidgetVisibility';
@@ -263,8 +263,13 @@ function InaccessibleWidgetContent() {
  * 데이터는 위젯별 단건 쿼리에서 왔다. 그래서 새로고침이 화면 데이터를 바꾸지 않으면서 "방금"으로 표시되고,
  * 일괄 요청 하나가 500 이면 정상 위젯까지 "새로고침 실패"가 붙었다. 이제 표시 데이터·신선도·새로고침이
  * 모두 이 위젯의 단건 쿼리 하나를 보므로, "방금"은 실제 재조회 성공 시각이고 실패도 이 위젯에만 표시된다.
+ *
+ * 왜 memo 인가(WD-1396): 편집 중 끌기·크기 조절을 놓으면 페이지가 localLayouts 로 다시 그려져
+ * 카드 20개·recharts 20개가 한 커밋에 다시 계산되어 화면이 멈췄다. props 가 그대로면 카드를 다시 그리지 않는다.
+ * 부모는 props 를 안정 참조로 넘긴다 — 인라인 함수·객체를 넘기면 memo 가 깨진다.
+ * 회귀는 dashboard-drag-rerender.spec.ts 가 잡는다.
  */
-export function DashboardWidgetCard({
+export const DashboardWidgetCard = memo(function DashboardWidgetCard({
   widget,
   isEditing,
   onRemove,
@@ -431,4 +436,4 @@ export function DashboardWidgetCard({
       )}
     </Card>
   );
-}
+});

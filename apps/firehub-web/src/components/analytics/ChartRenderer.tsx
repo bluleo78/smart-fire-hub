@@ -1,6 +1,7 @@
 import { AlertTriangle } from 'lucide-react';
 import { memo, useMemo } from 'react';
 
+import { useE2ERenderCount } from '../../lib/e2e-render-count';
 import type { ChartConfig, ChartType } from '../../types/analytics';
 import { AreaChartView } from './AreaChartView';
 import { BarChartView } from './BarChartView';
@@ -138,6 +139,9 @@ export function ChartRenderer({
   title,
   view = 'chart',
 }: ChartRendererProps) {
+  // E2E 전용(WD-1396): 위젯 이름별 차트 본문 커밋 횟수 — 끌기·크기 조절 뒤 불필요한 재렌더 회귀를 잡는다. 운영 빌드에서는 빈 함수.
+  useE2ERenderCount('__chartRenders', title ?? '(제목 없음)');
+
   // WD-88: 원본 쿼리의 컬럼 이름이 바뀌면 저장된 축 설정이 없는 컬럼을 가리켜, 차트가 빈 격자·범례만 그린 채
   // 아무 안내도 하지 않았다. 설정 컬럼이 하나라도 결과에 없으면 틀린 그림 대신 원인과 해결 방법을 보여 준다.
   // 자동 추론한 값은 columns 에서 온 것이라 검사 대상이 아니므로 원본(rawConfig)으로 판단한다.
