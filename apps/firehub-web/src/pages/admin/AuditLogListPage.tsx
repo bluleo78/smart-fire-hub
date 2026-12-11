@@ -15,13 +15,6 @@ import {
 import { Input } from '@/components/ui/input';
 import { SearchInput } from '@/components/ui/search-input';
 import { SearchableSelect, type SearchableSelectOption } from '@/components/ui/searchable-select';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
 import { SimplePagination } from '@/components/ui/simple-pagination';
 import {
   Table,
