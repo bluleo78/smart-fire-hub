@@ -187,8 +187,10 @@
      WHERE <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.inChunks"><property name="col" value="g.role_id"/></include>
   </select>
 
-  <!-- 호출자가 500 개 이하 오름차순 조각을 넘긴다. dataset 행만 id 오름차순으로 잠근다. FOR UPDATE 는 두 벤더 공통. -->
-  <select id="lockDatasetRows" resultType="java.lang.Long">
+  <!-- 호출자가 500 개 이하 오름차순 조각을 넘긴다. dataset 행만 id 오름차순으로 잠근다. FOR UPDATE 는 두 벤더 공통.
+       세션 1차 캐시가 같은 트랜잭션 안의 앞선 같은 질의 결과를 돌려주면 FOR UPDATE 가 DB 에 가지 않아 잠금이 빠진다(Tibero 경로, WD-1410 리뷰 후속) —
+       lockForDecision(WD-428)처럼 캐시를 끈다. -->
+  <select id="lockDatasetRows" resultType="java.lang.Long" flushCache="true" useCache="false">
     SELECT d.id
       FROM dataset d
      WHERE d.id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>

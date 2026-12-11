@@ -276,7 +276,8 @@
      WHERE id = #{datasetId} AND security_level_auto_raised_at IS NULL
   </update>
 
-  <select id="lockDatasetAndSelectLevelId" resultType="java.lang.Long">
+  <!-- 데이터셋 행 잠금(removeGrant·changeLevel 직렬화). 세션 1차 캐시가 잠금 질의를 건너뛰지 않도록 캐시를 끈다(WD-1410 리뷰 후속, lockDatasetRows 와 같은 이유). -->
+  <select id="lockDatasetAndSelectLevelId" resultType="java.lang.Long" flushCache="true" useCache="false">
     SELECT d.security_level_id FROM dataset d WHERE d.id = #{datasetId} FOR UPDATE
   </select>
 
