@@ -6,6 +6,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.smartfirehub.proactive.service.ProactiveReportExportPolicy.BlockReason;
+import com.smartfirehub.proactive.service.ProactiveReportExportPolicy.Kind;
 import com.smartfirehub.securitylevel.access.Clearance;
 import com.smartfirehub.securitylevel.access.ClearanceResolver;
 import com.smartfirehub.securitylevel.access.DatasetAccessPolicy;
@@ -51,14 +53,14 @@ class ProactiveReportExportPolicyTest {
     when(clearanceResolver.resolve(OWNER))
         .thenReturn(clearance(4, Set.of("data:export_restricted")));
     assertThat(policy.findBlockReason(level("기밀", 4, "DENY"), OWNER))
-        .contains("'기밀' 등급 데이터는 내보낼 수 없습니다.");
+        .contains(new BlockReason(Kind.POLICY, "'기밀' 등급 데이터는 내보낼 수 없습니다."));
   }
 
   @Test
   void permissionPolicy_withoutPermission_blocks() {
     when(clearanceResolver.resolve(OWNER)).thenReturn(clearance(3, Set.of()));
     assertThat(policy.findBlockReason(level("민감", 3, "PERMISSION"), OWNER))
-        .contains("'민감' 등급 데이터를 내보내려면 제한 데이터 내보내기 권한이 필요합니다.");
+        .contains(new BlockReason(Kind.POLICY, "'민감' 등급 데이터를 내보내려면 제한 데이터 내보내기 권한이 필요합니다."));
   }
 
   @Test
@@ -72,6 +74,6 @@ class ProactiveReportExportPolicyTest {
   void rankBelowLevel_blocks_withViewMessage() {
     when(clearanceResolver.resolve(OWNER)).thenReturn(clearance(2, Set.of()));
     assertThat(policy.findBlockReason(level("민감", 3, "ALLOW"), OWNER))
-        .contains(ProactiveJobService.REPORT_LEVEL_BLOCKED_MESSAGE);
+        .contains(new BlockReason(Kind.LEVEL, ProactiveJobService.REPORT_LEVEL_BLOCKED_MESSAGE));
   }
 }

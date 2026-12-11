@@ -4,8 +4,8 @@ import com.smartfirehub.proactive.dto.ProactiveJobResponse;
 import com.smartfirehub.proactive.dto.ProactiveResult;
 import com.smartfirehub.proactive.repository.ProactiveJobExecutionRepository;
 import com.smartfirehub.proactive.service.PdfExportService;
-import com.smartfirehub.proactive.service.ProactiveJobService;
 import com.smartfirehub.proactive.service.ProactiveReportExportPolicy;
+import com.smartfirehub.proactive.service.ProactiveReportExportPolicy.BlockReason;
 import com.smartfirehub.proactive.service.ReportRenderUtils;
 import com.smartfirehub.proactive.service.ReportRenderUtils.ChartImage;
 import com.smartfirehub.proactive.util.ProactiveConfigParser;
@@ -176,13 +176,14 @@ public class EmailDeliveryChannel implements DeliveryChannel {
       // API PDF 내려받기(requireReportExportable)와 같은 export_policy 기준이다. 요약만 나가는 메일(HTML 리포트 + 첨부 없음)은
       // 내보낼 전문이 없어 실행 행을 읽지 않는다.
       boolean fullContentGoesOut = attachPdfRequested || !hasHtmlReport;
-      // 열 수 없는 리포트(BLOCKED·UNKNOWN, WD-1423)는 작업 소유자의 현재 등급 판정이 이미 끝난 값이다 — 요약·전문 모두 싣지 않고 고정 안내
-      // 한 줄만 둔다. export_policy 조회(checkContentExport)는 같은 사실을 다른 문구로 한 번 더 말하게 되므로 아예 부르지 않는다.
+      // 열람 판정(BLOCKED·UNKNOWN, WD-1423)이 이미 끝난 리포트는 요약·전문 모두 싣지 않고 안내 한 줄만 둔다. 안내는 이번 메일에서 실제로 뺀 것만
+      // 적는다(WD-1449) — 요약만 빠지면 「리포트 요약」, 전문도 빠지면 뺀 이름을 덧붙인다. export_policy 조회(checkContentExport)는
+      // 같은 사실을 다른 문구로 한 번 더 말하게 되므로 아예 부르지 않는다.
       // 웹 확인 문장은 export_policy 로 막힌 경우에만 붙는다 — 열람 자체가 막힌 리포트(BLOCKED)는 웹도 403 이라 안내가 막힌 길로
       // 이끈다(WD-1421 리뷰 후속).
       Optional<String> contentNotice =
           !access.visible()
-              ? Optional.of(access.emailNotice())
+              ? Optional.of(access.emailNotice(omittedContent(attachPdfRequested, hasHtmlReport)))
               : fullContentGoesOut
                   ? contentNotice(
                       checkContentExport(job, executionId),
@@ -191,6 +192,7 @@ public class EmailDeliveryChannel implements DeliveryChannel {
       if (hasHtmlReport || contentNotice.isPresent()) {
         // 요약은 Thymeleaf 템플릿의 summary 박스에 이미 표시되므로 sections는 비운다.
         // HTML 리포트면 전체 리포트는 PDF 첨부 + "웹에서 보기" 링크로 제공하고, 정책에 막혔으면 섹션 전문도 본문에 싣지 않는다.
+        // (열 수 없는 BLOCKED 리포트는 PDF·링크 모두 없다)
         templateSections = List.of();
         chartImages = List.of();
       } else {
@@ -336,13 +338,15 @@ public class EmailDeliveryChannel implements DeliveryChannel {
       return new ContentCheck(Kind.UNKNOWN, null);
     }
 
-    /** 차단 사유 문구로 종류를 가른다 — 열람 차단 문구({@code REPORT_LEVEL_BLOCKED_MESSAGE})는 한 곳(서비스 상수)에서만 나온다. */
-    static ContentCheck blocked(String reason) {
-      return new ContentCheck(
-          ProactiveJobService.REPORT_LEVEL_BLOCKED_MESSAGE.equals(reason)
-              ? Kind.LEVEL_BLOCKED
-              : Kind.POLICY_BLOCKED,
-          reason);
+    /** 차단 사유의 종류로 판정 종류를 정한다 — 문구를 비교하지 않으므로 문구가 바뀌어도 분기는 그대로다(WD-1449). */
+    static ContentCheck blocked(BlockReason reason) {
+      // switch 식이라 정책 쪽 종류가 늘면 여기서 컴파일 오류가 나 새 종류가 조용히 정책 차단으로 취급되지 않는다
+      Kind kind =
+          switch (reason.kind()) {
+            case LEVEL -> Kind.LEVEL_BLOCKED;
+            case POLICY -> Kind.POLICY_BLOCKED;
+          };
+      return new ContentCheck(kind, reason.message());
     }
   }
 
@@ -392,12 +396,15 @@ public class EmailDeliveryChannel implements DeliveryChannel {
   }
 
   /**
-   * 이번 메일에서 정책 때문에 실제로 빠지는 것의 이름. HTML 리포트가 있으면 본문에는 요약만 실리므로 PDF 첨부만, 없으면 본문 섹션 전문이 실리므로 첨부 여부와
-   * 상관없이 본문 상세가 빠진다.
+   * 이번 메일에서 요약 말고 실제로 빠지는 전문의 이름(WD-1449). HTML 리포트가 있으면 본문에는 요약만 실리므로 PDF 첨부만 전문이고(첨부도 없으면 빠질 전문이
+   * 없어 빈 문자열), HTML 리포트가 없으면 본문 섹션 전문(본문 상세)이 실리므로 첨부 여부와 상관없이 본문 상세가 빠지고 첨부를 요청했으면 PDF 첨부도 더해진다.
+   *
+   * <p>빈 문자열은 열람 판정(BLOCKED·UNKNOWN)에서만 나온다 — 요약만 빠지는 메일이다. export_policy 갈래는 전문이 나갈 때만 이 값을 쓰므로 빈
+   * 문자열이 되지 않는다.
    */
   private static String omittedContent(boolean attachPdfRequested, boolean hasHtmlReport) {
-    if (!attachPdfRequested) return "본문 상세";
-    return hasHtmlReport ? "PDF 첨부" : "PDF 첨부·본문 상세";
+    if (attachPdfRequested) return hasHtmlReport ? "PDF 첨부" : "PDF 첨부·본문 상세";
+    return hasHtmlReport ? "" : "본문 상세";
   }
 
   /** 「웹에서 확인」 문장은 본문에 「웹에서 보기」 링크가 있을 때만 붙인다 — 링크 없는 안내가 되지 않게. */
@@ -414,7 +421,7 @@ public class EmailDeliveryChannel implements DeliveryChannel {
    * 이메일 본문 HTML을 Thymeleaf 템플릿으로 렌더링한다.
    *
    * <p>summary 텍스트를 본문 상단에 표시하고, "웹에서 보기" 링크(reportUrl)를 포함한다. reportUrl은 appBaseUrl이 설정된 경우에만
-   * 생성된다.
+   * 생성되며, 열 수 없는 리포트(BLOCKED)에는 appBaseUrl 이 있어도 비운다(WD-1449).
    */
   private String renderTemplate(
       ProactiveJobResponse job,
@@ -424,8 +431,11 @@ public class EmailDeliveryChannel implements DeliveryChannel {
       String contentNotice,
       ReportDeliveryAccess access) {
     // "웹에서 보기" URL 구성: baseUrl이 없으면 빈 문자열(템플릿에서 조건부 표시)
+    // BLOCKED 는 링크도 비운다(WD-1449) — 웹 리포트는 작업 소유자만 열 수 있고 그 소유자가 requireReportViewable 에서
+    // 403 이라 누구에게도 열리지 않는다(열 수 없는 링크는 막힌 길로 이끈다).
+    // UNKNOWN 은 링크를 남긴다 — 판정 실패는 대개 일시 장애이고 웹이 열 때 다시 판정한다.
     String reportUrl = "";
-    if (hasWebLink()) {
+    if (hasWebLink() && access != ReportDeliveryAccess.BLOCKED) {
       reportUrl =
           appBaseUrl + "/ai-insights/jobs/" + job.id() + "/executions/" + executionId + "/report";
     }

@@ -91,16 +91,32 @@ class ReportDeliveryAccessResolverTest {
 
   @Test
   void notices_matchSpecVerbatim() {
-    assertThat(ReportDeliveryAccess.BLOCKED.emailNotice())
-        .isEqualTo(
-            "보안 등급 정책에 따라 리포트 요약과 전문(PDF 첨부·본문 상세)을 메일에 싣지 않았습니다 — 작업 소유자의 현재 보안 등급으로 열 수 없는 리포트입니다.");
-    assertThat(ReportDeliveryAccess.UNKNOWN.emailNotice())
-        .isEqualTo("리포트 보안 등급을 확인하지 못해 리포트 요약과 전문(PDF 첨부·본문 상세)을 메일에 싣지 않았습니다.");
+    // 메일 안내는 이번 메일에서 실제로 뺀 것(omitted)만 적는다 — 요약만 빠지면 빈 문자열, 아니면 뺀 전문의 이름(WD-1449).
+    String blockedTail = "을 메일에 싣지 않았습니다 — 작업 소유자의 현재 보안 등급으로 열 수 없는 리포트입니다.";
+    assertThat(ReportDeliveryAccess.BLOCKED.emailNotice(""))
+        .isEqualTo("보안 등급 정책에 따라 리포트 요약" + blockedTail);
+    assertThat(ReportDeliveryAccess.BLOCKED.emailNotice("PDF 첨부"))
+        .isEqualTo("보안 등급 정책에 따라 리포트 요약과 전문(PDF 첨부)" + blockedTail);
+    assertThat(ReportDeliveryAccess.BLOCKED.emailNotice("본문 상세"))
+        .isEqualTo("보안 등급 정책에 따라 리포트 요약과 전문(본문 상세)" + blockedTail);
+    assertThat(ReportDeliveryAccess.BLOCKED.emailNotice("PDF 첨부·본문 상세"))
+        .isEqualTo("보안 등급 정책에 따라 리포트 요약과 전문(PDF 첨부·본문 상세)" + blockedTail);
+    String unknownHead = "리포트 보안 등급을 확인하지 못해 ";
+    String unknownTail = "을 메일에 싣지 않았습니다.";
+    assertThat(ReportDeliveryAccess.UNKNOWN.emailNotice(""))
+        .isEqualTo(unknownHead + "리포트 요약" + unknownTail);
+    assertThat(ReportDeliveryAccess.UNKNOWN.emailNotice("PDF 첨부"))
+        .isEqualTo(unknownHead + "리포트 요약과 전문(PDF 첨부)" + unknownTail);
+    assertThat(ReportDeliveryAccess.UNKNOWN.emailNotice("본문 상세"))
+        .isEqualTo(unknownHead + "리포트 요약과 전문(본문 상세)" + unknownTail);
+    assertThat(ReportDeliveryAccess.UNKNOWN.emailNotice("PDF 첨부·본문 상세"))
+        .isEqualTo(unknownHead + "리포트 요약과 전문(PDF 첨부·본문 상세)" + unknownTail);
     assertThat(ReportDeliveryAccess.BLOCKED.shortNotice())
         .isEqualTo("보안 등급 정책에 따라 리포트 요약을 싣지 않았습니다.");
     assertThat(ReportDeliveryAccess.UNKNOWN.shortNotice())
         .isEqualTo("리포트 보안 등급을 확인하지 못해 리포트 요약을 싣지 않았습니다.");
-    assertThat(ReportDeliveryAccess.VISIBLE.emailNotice()).isNull();
+    assertThat(ReportDeliveryAccess.VISIBLE.emailNotice("")).isNull();
+    assertThat(ReportDeliveryAccess.VISIBLE.emailNotice("PDF 첨부")).isNull();
     assertThat(ReportDeliveryAccess.VISIBLE.shortNotice()).isNull();
     assertThat(ReportDeliveryAccess.VISIBLE.visible()).isTrue();
     assertThat(ReportDeliveryAccess.BLOCKED.visible()).isFalse();
