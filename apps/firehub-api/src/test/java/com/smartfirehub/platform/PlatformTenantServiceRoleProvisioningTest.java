@@ -1,5 +1,6 @@
 package com.smartfirehub.platform;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyMap;
@@ -13,6 +14,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.smartfirehub.dataset.storage.external.DataStoreProvisioningException;
+import com.smartfirehub.global.exception.FieldValidationException;
 import com.smartfirehub.global.tenant.TenantPipelineRoleProvisioner;
 import com.smartfirehub.global.tenant.TenantProvisioningService;
 import com.smartfirehub.notification.service.SseEmitterRegistry;
@@ -24,6 +26,7 @@ import com.smartfirehub.platform.service.PlatformTenantService;
 import com.smartfirehub.platform.service.TenantDataStoreSetupService;
 import com.smartfirehub.platform.service.TenantDataStoreSetupService.SetupOutcome;
 import com.smartfirehub.platform.service.TenantScheduleResumer;
+import com.smartfirehub.user.dto.UserResponse;
 import com.smartfirehub.user.repository.UserRepository;
 import java.time.LocalDateTime;
 import java.util.Optional;
@@ -61,8 +64,10 @@ class PlatformTenantServiceRoleProvisioningTest {
   private static final CreateTenantRequest REQUEST = new CreateTenantRequest("jeonju", "전주시", 7L);
 
   private void givenValidRequest() {
-    // WD-1324: Owner 의 존재·활성은 행을 잠그며 읽는 lockActiveFlag 하나로 판단한다.
-    when(userRepository.lockActiveFlag(7L)).thenReturn(Optional.of(true));
+    // WD-1324: 잠그지 않은 사전 확인(findById)으로 흔한 잘못된 요청을 먼저 거르고, 외부 저장소 설정 뒤 잠근 재확인
+    // (lockActiveFlag)이 최종 판단한다. 외부 생성 실패 시나리오는 잠근 재확인에 닿지 않으므로 lenient 로 둔다.
+    when(userRepository.findById(7L)).thenReturn(Optional.of(activeOwner()));
+    lenient().when(userRepository.lockActiveFlag(7L)).thenReturn(Optional.of(true));
     when(tenantRepository.slugExists("jeonju")).thenReturn(false);
     when(tenantRepository.insertTenant("jeonju", "전주시")).thenReturn(42L);
     // 저장소 선택이 없는 요청 — 저장소 설정은 아무 일도 하지 않는다(WD-73). 실패 시나리오에서는 setUp 에
@@ -149,7 +154,7 @@ class PlatformTenantServiceRoleProvisioningTest {
   /** 입력 검증에서 막히면 DB 롤을 만들지 않는다 — 고아 롤을 남길 이유가 없다. */
   @Test
   void create_withUnknownOwner_doesNotTouchRoleProvisioner() {
-    when(userRepository.lockActiveFlag(anyLong())).thenReturn(Optional.empty());
+    when(userRepository.findById(anyLong())).thenReturn(Optional.empty());
 
     assertThatThrownBy(() -> service.create(REQUEST, 1L))
         .isInstanceOf(IllegalArgumentException.class);
@@ -157,6 +162,34 @@ class PlatformTenantServiceRoleProvisioningTest {
     verifyNoInteractions(pipelineRoleProvisioner);
     verify(tenantRepository, Mockito.never())
         .insertTenant(ArgumentMatchers.anyString(), ArgumentMatchers.anyString());
+  }
+
+  /**
+   * 잠그지 않은 사전 확인은 통과했지만 외부 저장소 설정 사이 정지가 커밋돼, 잠근 재확인이 비활성을 읽으면 거절한다(WD-1324 리뷰 후속).
+   * 감사·파이프라인 롤 생성(별도 커밋) 전에 막혀 고아 롤이 남지 않고, 외부 계정은 롤백 보상이 지운다.
+   */
+  @Test
+  void create_ownerDeactivatedDuringSetUp_rejectsBeforeAuditAndRoles() {
+    givenValidRequest();
+    when(userRepository.lockActiveFlag(7L)).thenReturn(Optional.of(false));
+
+    assertThatThrownBy(() -> service.create(REQUEST, 1L))
+        .isInstanceOfSatisfying(
+            FieldValidationException.class,
+            e -> {
+              assertThat(e.getField()).isEqualTo("ownerUserId");
+              assertThat(e.getMessage()).contains("비활성화된 계정은 초기 Owner 로 지정할 수 없습니다").contains("owner7");
+            });
+
+    // 잠근 재확인은 외부 저장소 설정 뒤에 온다 — 고객 DB 호출 동안 Owner 행을 잠그지 않는다.
+    var order = inOrder(dataStoreSetupService, userRepository);
+    order.verify(dataStoreSetupService).setUp(42L, null);
+    order.verify(userRepository).lockActiveFlag(7L);
+    verifyNoInteractions(pipelineRoleProvisioner, auditRecorder);
+  }
+
+  private static UserResponse activeOwner() {
+    return new UserResponse(7L, "owner7", "owner7@example.com", "소유자", true, LocalDateTime.now());
   }
 
   private static TenantSummaryResponse tenantIn(String status) {
