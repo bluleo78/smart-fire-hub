@@ -3,10 +3,10 @@ package com.smartfirehub.proactive.repository.mybatis;
 import com.smartfirehub.global.platformdb.mybatis.PlatformMyBatisRepository;
 import com.smartfirehub.proactive.dto.ProactiveMessageResponse;
 import com.smartfirehub.proactive.repository.ProactiveMessageRepository;
+import com.smartfirehub.proactive.util.ProactiveReportMasking;
 import com.smartfirehub.proactive.util.ProactiveTime;
 import com.smartfirehub.securitylevel.access.ClearanceResolver;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.springframework.transaction.annotation.Transactional;
@@ -117,19 +117,16 @@ public class MyBatisProactiveMessageRepository implements ProactiveMessageReposi
               ? objectMapper.readValue(r.contentJson(), new TypeReference<>() {})
               : Map.of();
       if (levelBlocked) {
-        // 요약(리포트 본문 일부)만 지운다 — 제목·작업 이름·시각은 남겨 「등급 때문에 볼 수 없는 알림」임을 알 수 있게 한다.
-        Map<String, Object> masked = new HashMap<>(content);
-        masked.remove("summary");
-        masked.remove("sections");
-        masked.remove("rawText");
-        content = masked;
+        // 요약·본문 조각을 지우고 AI 제목(title, content.title)도 작업 이름으로 가린다(WD-1442).
+        // AI 제목에는 리포트 내용이 담길 수 있어서다. 작업 이름·시각은 남겨 등급 때문에 볼 수 없는 알림임을 알린다.
+        content = ProactiveReportMasking.maskBlockedContent(content, r.jobName());
       }
       return new ProactiveMessageResponse(
           r.id(),
           r.userId(),
           r.jobId(),
           r.executionId(),
-          r.title(),
+          levelBlocked ? ProactiveReportMasking.fallbackTitle(r.jobName()) : r.title(),
           content,
           r.messageType(),
           r.read(),

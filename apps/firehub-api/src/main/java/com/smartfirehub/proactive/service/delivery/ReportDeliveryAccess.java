@@ -1,5 +1,8 @@
 package com.smartfirehub.proactive.service.delivery;
 
+import com.smartfirehub.proactive.dto.ProactiveResult;
+import com.smartfirehub.proactive.util.ProactiveReportMasking;
+
 /**
  * 발송 직전 리포트 열람 판정 결과(WD-1423) — 작업 소유자가 현재 보안 등급으로 이 리포트를 볼 수 있는지.
  *
@@ -43,6 +46,25 @@ public enum ReportDeliveryAccess {
    */
   public String summaryOr(String originalSummary) {
     return visible() ? originalSummary : shortNotice;
+  }
+
+  /**
+   * 채널에 실을 제목 — 열 수 있으면 원래(AI) 제목, 아니면 작업 이름(없으면 "AI 리포트")(WD-1442).
+   *
+   * <p>왜 여기 두나: AI 제목에는 리포트 내용이 담길 수 있어 요약과 같이 가려야 한다. 채널마다 따로 분기하면 빠뜨려 샌다.
+   */
+  public String titleOr(String originalTitle, String jobName) {
+    return visible() ? originalTitle : ProactiveReportMasking.fallbackTitle(jobName);
+  }
+
+  /**
+   * 채널에 실을 리포트 제목 — AI 제목(비면 작업 이름)을 정하고 열람 판정으로 가린다(WD-1442).
+   *
+   * <p>왜 여기 두나: 채널마다 {@code result.effectiveTitle} 을 직접 부르면 새 채널이 가림을 빠뜨려 AI 제목이 샌다. 발송
+   * 경로는 이 한 메서드만 부른다.
+   */
+  public String reportTitle(ProactiveResult result, String jobName) {
+    return titleOr(result.effectiveTitle(jobName), jobName);
   }
 
   /** 요약·전문을 그대로 실어도 되는지. */

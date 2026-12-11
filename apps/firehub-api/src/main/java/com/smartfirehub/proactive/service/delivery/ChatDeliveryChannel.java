@@ -61,7 +61,7 @@ public class ChatDeliveryChannel implements DeliveryChannel {
       // 대신 summary 텍스트만 저장하고, executionId를 메타데이터로 포함해
       // 프론트엔드에서 "리포트 보기" 링크를 생성할 수 있도록 한다.
       // 채팅 메시지에 저장할 내용: summary + 메타데이터 (htmlContent는 제외)
-      String title = result.effectiveTitle(job.name());
+      String title = access.reportTitle(result, job.name());
       Map<String, Object> contentMap = new HashMap<>();
       contentMap.put("title", title);
       // 열 수 없는 리포트(WD-1423)는 요약 원문 대신 고정 짧은 안내를 저장한다 — 채팅 메시지는 수신자가 언제든 다시 읽는 저장본이라 한 번 실리면

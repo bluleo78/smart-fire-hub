@@ -99,7 +99,7 @@ public final class ProactiveJobNotificationMapper {
       Long executionId,
       ProactiveResult result,
       ReportDeliveryAccess access) {
-    String title = result.effectiveTitle(job.name());
+    String title = access.reportTitle(result, job.name());
     // 열 수 없는 리포트(WD-1423)는 모든 수신 채널이 같은 payload 를 쓰므로 여기서 한 번에 요약을 짧은 안내로 바꾼다 — 아웃박스에 저장되는
     // 시점에 원문(경고 줄 포함)이 남지 않는다.
     String summary = access.summaryOr(result.notificationSummary());

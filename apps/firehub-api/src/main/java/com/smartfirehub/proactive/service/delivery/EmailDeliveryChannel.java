@@ -208,9 +208,17 @@ public class EmailDeliveryChannel implements DeliveryChannel {
             executionId,
             contentNotice.get());
       }
+      // 제목은 한 번만 계산해 subject·로그·본문이 같이 쓴다 — 열 수 없으면 AI 제목 대신 작업 이름(WD-1442).
+      String title = access.reportTitle(result, job.name());
       String html =
           renderTemplate(
-              job, executionId, result, templateSections, contentNotice.orElse(null), access);
+              job,
+              executionId,
+              result,
+              templateSections,
+              contentNotice.orElse(null),
+              access,
+              title);
       String fromAddress = smtp.getOrDefault("smtp.from_address", DEFAULT_FROM);
       if (fromAddress.isBlank()) fromAddress = DEFAULT_FROM;
 
@@ -234,7 +242,7 @@ public class EmailDeliveryChannel implements DeliveryChannel {
           MimeMessageHelper helper = new MimeMessageHelper(message, multipart, "UTF-8");
           helper.setFrom(fromAddress);
           helper.setTo(toAddress);
-          helper.setSubject("[" + brandName + "] " + result.effectiveTitle(job.name()));
+          helper.setSubject("[" + brandName + "] " + title);
           helper.setText(html, true);
 
           for (ChartImage chart : chartImages) {
@@ -253,7 +261,7 @@ public class EmailDeliveryChannel implements DeliveryChannel {
           SmtpFailureLog.info(
               log,
               "EmailDeliveryChannel sent report '{}' to {} for job {}",
-              result.effectiveTitle(job.name()),
+              title,
               toAddress,
               job.id());
         } catch (Exception e) {
@@ -422,7 +430,8 @@ public class EmailDeliveryChannel implements DeliveryChannel {
       ProactiveResult result,
       List<Map<String, Object>> templateSections,
       String contentNotice,
-      ReportDeliveryAccess access) {
+      ReportDeliveryAccess access,
+      String title) {
     // "웹에서 보기" URL 구성: baseUrl이 없으면 빈 문자열(템플릿에서 조건부 표시)
     String reportUrl = "";
     if (hasWebLink()) {
@@ -431,7 +440,7 @@ public class EmailDeliveryChannel implements DeliveryChannel {
     }
 
     Context ctx = new Context();
-    ctx.setVariable("title", result.effectiveTitle(job.name()));
+    ctx.setVariable("title", title);
     ctx.setVariable("jobName", job.name());
     ctx.setVariable("generatedAt", LocalDateTime.now().format(DISPLAY_FORMATTER));
     ctx.setVariable("sections", templateSections);
