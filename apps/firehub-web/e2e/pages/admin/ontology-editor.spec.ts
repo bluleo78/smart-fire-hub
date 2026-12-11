@@ -386,6 +386,75 @@ test.describe('지식 모델 요소 편집기 — 모드 셸', () => {
     expect(focusInInspector).toBe(false);
   });
 
+  // WD-1384 리뷰 후속: 생성 POST 가 응답을 기다리는 동안 캔버스 노드를 누르면, 제출 순간에 남긴 복구
+  // 표식이 그 선택의 대기 사이클에서 소비돼 초점을 인스펙터로 빼앗고, 그 소비 때문에 이어지는 생성 성공의
+  // 복구까지 굶었다(표식을 생성 요청 토큰에 묶어 함께 고침). 위 실패 두 테스트는 응답이 이미 끝난 뒤에
+  // 선택하므로 이 경로를 잡지 못한다 — 응답이 붙잡힌 "진행 중"에 선택해야 표식이 남아 있는 순간이 드러난다.
+  test('수정 모드에서 타입 만들기 POST가 진행 중인 동안 캔버스 노드를 눌러도 초점이 인스펙터로 빼앗기지 않는다 (WD-1384)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await openEditMode(page);
+    await page.getByRole('button', { name: '타입 추가' }).click();
+    await expect(page.getByTestId('entity-inspector-create')).toBeVisible();
+    // 성공 응답을 먼저 등록하고 그 위에 요청을 붙잡는다 — 나중에 등록한 route 가 먼저 받으므로
+    // release() 시 아래 mockApi 성공 응답으로 흘러간다.
+    await mockApi(
+      page,
+      'POST',
+      '/api/v1/ontology/1/entity-types',
+      createEntityTypeMutation({
+        id: 7,
+        type: 'Sensor',
+        description: '',
+        naming: '',
+        resolution: 'embedding',
+        properties: [],
+      }),
+    );
+    const held = await holdRequests(page, '/api/v1/ontology/1/entity-types', 'POST');
+
+    await page.getByLabel('타입 이름').fill('Sensor');
+    const submit = page.getByRole('button', { name: '타입 만들기' });
+    await submit.focus();
+    await page.keyboard.press('Enter');
+    // 응답이 붙잡혀 POST 가 진행 중인 동안임을 먼저 확인한다(즉시 단언은 응답이 먼저 풀릴 수 있다).
+    await expect.poll(() => held.count()).toBeGreaterThanOrEqual(1);
+    await expect(page.getByTestId('entity-inspector-create')).toBeVisible();
+
+    // POST 진행 중 캔버스 노드 탭(Building) — 초점을 받지 않는 노드라 표식이 남아 있으면 이 선택의
+    // 대기 사이클이 소비해 초점을 인스펙터 첫 편집 칸으로 빼앗는다.
+    await page.evaluate(() => {
+      (window as unknown as { __ontologySchemaCy: { nodes(sel: string): { emit(e: string): void } } }).__ontologySchemaCy
+        .nodes('[label = "Building"]')
+        .emit('tap');
+    });
+    // 선택이 실제로 바뀌었다 — 대기 사이클이 돌았다는 뜻이다(인스펙터가 Building 편집 폼으로 갈아치워짐).
+    await expect(page.getByTestId('outline-entity-2')).toHaveAttribute('aria-current', 'true');
+    await expect(page.getByTestId('model-inspector-content')).not.toHaveAttribute('aria-busy', 'true');
+    // 소비 effect(포커스 복구)는 커밋 뒤 패시브 단계에서 돌므로 두 프레임을 흘려 보낸 뒤 단언한다.
+    await waitTwoFrames(page);
+
+    await expect(page.getByLabel('타입 이름')).not.toBeFocused();
+    const focusInInspector = await page.evaluate(() => {
+      const content = document.querySelector('[data-testid="model-inspector-content"]');
+      return !!content && content.contains(document.activeElement);
+    });
+    expect(focusInInspector).toBe(false);
+
+    // 응답을 풀어 성공으로 끝낸다 — 표식의 주인인 요청이 끝났으므로 성공 복구가 살아 있어야 한다.
+    // (선택이 방금 Building 으로 바뀌었어도 성공이 새 타입 인스펙터로 전환하며 초점을 되돌린다.)
+    held.release();
+    // 성공 반영 게이트 — entity-inspector testid 는 Building 인스펙터와 공유하므로 이름 값으로 가른다
+    // (aria-busy 해제는 캔버스 탭 뒤로 이미 충족이라 이것만으로는 성공을 말하지 않는다).
+    await expect(page.getByLabel('타입 이름')).toHaveValue('Sensor');
+    await expect(page.getByTestId('model-inspector-content')).not.toHaveAttribute('aria-busy', 'true');
+    // 소비 effect(포커스 복구)는 커밋 뒤 패시브 단계에서 돌므로 두 프레임을 흘려 보낸 뒤 단언한다.
+    await waitTwoFrames(page);
+    await expect(page.getByLabel('타입 이름')).toBeFocused();
+  });
+
   // WD-1355 리뷰 후속: 사용자가 아웃라인 항목을 눌러 초점을 옮긴 경우에는 따라잡은 뒤에도 초점을 빼앗지 않는다.
   test('수정 모드에서 아웃라인 항목을 눌러 타입을 바꾸면 초점은 누른 항목에 남는다 (WD-1355)', async ({
     authenticatedPage: page,
