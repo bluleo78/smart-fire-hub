@@ -340,6 +340,9 @@ test.describe('파이프라인 실행 취소 (WD-153)', () => {
     await expect(row(11).getByRole('button', { name: '실행 #11 실행 취소' })).toBeEnabled();
     await expect(row(12).getByRole('button', { name: '실행 #12 실행 취소' })).toBeEnabled();
     await expect(row(13).getByRole('button', { name: '실행 #13 취소 요청됨' })).toBeDisabled();
+    // 커서(WD-1441 리뷰 후속): 비활성 버튼 칸만 화살표 커서이고, 활성 「실행 취소」 칸은 cursor-default 를 달지 않는다
+    await expect(row(13).getByRole('button', { name: '실행 #13 취소 요청됨' }).locator('..')).toHaveCSS('cursor', 'default');
+    await expect(row(12).getByRole('button', { name: '실행 #12 실행 취소' }).locator('..')).not.toHaveCSS('cursor', 'default');
     for (const id of [14, 15, 16]) {
       await expect(row(id).getByRole('button')).toHaveCount(0);
     }
@@ -418,32 +421,36 @@ test.describe('파이프라인 실행 취소 (WD-153)', () => {
     );
     const { openedPages, navigatedUrls } = trackNavigation(page);
 
-    await page.goto(`/pipelines/${PIPELINE_ID}`);
-    await page.getByRole('tab', { name: '실행 이력' }).click();
+    // 앞 단언이 실패해도 붙잡힌 cancel 응답이 풀리고 라우트가 정리되도록 try/finally 로 감싼다(WD-1441 리뷰 후속)
+    try {
+      await page.goto(`/pipelines/${PIPELINE_ID}`);
+      await page.getByRole('tab', { name: '실행 이력' }).click();
 
-    const row = (id: number) => page.getByRole('row').filter({ has: page.getByRole('cell', { name: String(id), exact: true }) });
-    await row(11).getByRole('button', { name: '실행 #11 실행 취소' }).click();
-    await page.getByRole('alertdialog').getByRole('button', { name: '실행 취소', exact: true }).click();
-    await expect.poll(() => cancelRequested).toBe(true);
-    // 확인 창이 닫힌 뒤에 눌러야 한다 — 닫히는 동안 Radix 가 body 를 pointer-events:none 으로 막아 클릭이 칸에 닿지 않는다
-    await expect(page.getByRole('alertdialog')).toBeHidden();
+      const row = (id: number) => page.getByRole('row').filter({ has: page.getByRole('cell', { name: String(id), exact: true }) });
+      await row(11).getByRole('button', { name: '실행 #11 실행 취소' }).click();
+      await page.getByRole('alertdialog').getByRole('button', { name: '실행 취소', exact: true }).click();
+      await expect.poll(() => cancelRequested).toBe(true);
+      // 확인 창이 닫힌 뒤에 눌러야 한다 — 닫히는 동안 Radix 가 body 를 pointer-events:none 으로 막아 클릭이 칸에 닿지 않는다
+      await expect(page.getByRole('alertdialog')).toBeHidden();
 
-    // 응답이 붙잡힌 동안 버튼은 「취소 중…」 비활성이다
-    const btn = page.getByRole('button', { name: '실행 #11 취소 중' });
-    await expect(btn).toBeDisabled();
+      // 응답이 붙잡힌 동안 버튼은 「취소 중…」 비활성이다
+      const btn = page.getByRole('button', { name: '실행 #11 취소 중' });
+      await expect(btn).toBeDisabled();
 
-    // 비활성 버튼은 actionability 검사에 걸리므로 force 로 실제 좌표 클릭을 보낸다.
-    // 이벤트가 버튼 아래 칸·행으로 새면 상세로 이동한다.
-    await btn.click({ force: true });
-    await btn.click({ button: 'middle', force: true });
-    // 이동·새 탭이 비동기로 일어날 시간을 준 뒤에도 그대로여야 한다(가운데 클릭 단언은 위 테스트처럼 예방용)
-    await page.waitForTimeout(500);
-    await expect(page).toHaveURL(new RegExp(`/pipelines/${PIPELINE_ID}$`));
-    expect(openedPages).toHaveLength(0);
-    expect(navigatedUrls.filter((url) => url.includes('/executions/'))).toEqual([]);
-
-    // 붙잡은 cancel 응답을 풀어 준다
-    releaseCancel();
+      // 비활성 버튼은 actionability 검사에 걸리므로 force 로 실제 좌표 클릭을 보낸다.
+      // 이벤트가 버튼 아래 칸·행으로 새면 상세로 이동한다.
+      await btn.click({ force: true });
+      await btn.click({ button: 'middle', force: true });
+      // 이동·새 탭이 비동기로 일어날 시간을 준 뒤에도 그대로여야 한다(가운데 클릭 단언은 위 테스트처럼 예방용)
+      await page.waitForTimeout(500);
+      await expect(page).toHaveURL(new RegExp(`/pipelines/${PIPELINE_ID}$`));
+      expect(openedPages).toHaveLength(0);
+      expect(navigatedUrls.filter((url) => url.includes('/executions/'))).toEqual([]);
+    } finally {
+      // 붙잡은 cancel 응답을 풀어 주고, 남은 핸들러가 테스트 종료 뒤 오류를 내지 않게 라우트를 걷는다
+      releaseCancel();
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+    }
   });
 
   test('취소된 스텝은 오류가 아니라 취소 내용으로, 취소로 건너뛴 스텝은 취소 사유로 보인다', async ({ authenticatedPage: page }) => {

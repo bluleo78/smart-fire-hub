@@ -1156,16 +1156,18 @@ function ExecutionRowCancelButton({
   onClick: () => void;
 }) {
   if (state === 'hidden') return null;
+  const disabled = state === 'requested' || pending;
   return (
     // WD-1441: 비활성 버튼은 disabled:pointer-events-none 이라 클릭이 버튼이 아니라 아래 칸·행에 닿아 상세로 이동했다.
     // 이벤트가 닿는 바깥 span 에서 왼쪽 클릭(onClick)을 끊어 행 이동을 막는다. onAuxClick 은 예방용이다 — 지금 행은 click 만 듣지만
     // 가운데 클릭을 새 탭으로 여는 행 클릭 판정(WD-1290)이 들어오면 같은 누수가 생기므로 미리 막는다. cursor-default 는 행의
-    // cursor-pointer 가 상속돼 눌러도 아무 일 없는 비활성 버튼 위에서 손가락 모양이 뜨지 않게 한다.
-    <span className="inline-flex cursor-default" onClick={(e) => e.stopPropagation()} onAuxClick={(e) => e.stopPropagation()}>
+    // cursor-pointer 가 상속돼 눌러도 아무 일 없는 비활성 버튼 위에서 손가락 모양이 뜨지 않게 한다 — 활성 버튼은 Button 자체
+    // 커서(손가락)를 그대로 쓰도록 비활성일 때만 붙인다(WD-1441 리뷰 후속).
+    <span className={disabled ? 'inline-flex cursor-default' : 'inline-flex'} onClick={(e) => e.stopPropagation()} onAuxClick={(e) => e.stopPropagation()}>
       <Button
         variant="outline"
         size="sm"
-        disabled={state === 'requested' || pending}
+        disabled={disabled}
         aria-label={
           state === 'requested'
             ? `실행 #${executionId} 취소 요청됨`
