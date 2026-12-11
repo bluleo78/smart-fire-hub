@@ -17,6 +17,9 @@ public final class SecurityLevelRows {
   /** 역할 id → 역할 최대 열람 등급 id. */
   public record RoleLevelId(Long roleId, Long levelId) {}
 
+  /** 데이터셋 id → 데이터셋 등급 id. */
+  public record DatasetLevelId(Long datasetId, Long levelId) {}
+
   /** 역할 한 행(시스템 ADMIN 판정은 리포지토리가 SystemAdminRole.matches 로 한다). */
   public record RoleRow(Long id, String name, Long levelId, Boolean isSystem) {}
 

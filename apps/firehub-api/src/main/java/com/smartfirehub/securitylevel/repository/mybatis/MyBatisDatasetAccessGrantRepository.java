@@ -6,6 +6,7 @@ import com.smartfirehub.global.platformdb.mybatis.PlatformRetries;
 import com.smartfirehub.securitylevel.repository.DatasetAccessGrantRepository;
 import com.smartfirehub.securitylevel.repository.mybatis.DatasetAccessGrantRows.GrantInsert;
 import com.smartfirehub.securitylevel.repository.mybatis.DatasetAccessGrantRows.SubjectRow;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -152,13 +153,28 @@ public class MyBatisDatasetAccessGrantRepository implements DatasetAccessGrantRe
   }
 
   @Override
-  public List<Long> lockDatasetsGrantedToRole(long roleId) {
-    return mapper.lockDatasetsGrantedToRole(roleId);
+  public Set<Long> findDatasetIdsGrantedTo(Collection<Long> userIds, Collection<Long> roleIds) {
+    // 사용자·역할 각각 IN 조각으로 따로 묻고 합집합 — 한 문장에 두 IN 을 OR 로 묶으면 조각 곱이 생긴다.
+    Set<Long> out = new HashSet<>();
+    if (!userIds.isEmpty()) {
+      out.addAll(mapper.selectDatasetIdsGrantedToUsers(InChunks.of(userIds)));
+    }
+    if (!roleIds.isEmpty()) {
+      out.addAll(mapper.selectDatasetIdsGrantedToRoles(InChunks.of(roleIds)));
+    }
+    return out;
   }
 
   @Override
-  public List<Long> datasetsWhereRoleIsSoleGrantOnAllowlistLevel(long roleId) {
-    return mapper.selectDatasetsWhereRoleIsSoleGrantOnAllowlistLevel(roleId);
+  public List<Long> lockDatasetRows(Collection<Long> datasetIds) {
+    // 전체를 id 오름차순으로 정렬해 500 개씩 자른 뒤 조각을 차례로 잠근다 — 조각 안(ORDER BY)과 조각 사이 모두 오름차순이라 전체가 오름차순이다.
+    List<Long> sorted = datasetIds.stream().distinct().sorted().toList();
+    List<Long> locked = new ArrayList<>();
+    for (int i = 0; i < sorted.size(); i += InChunks.SIZE) {
+      locked.addAll(
+          mapper.lockDatasetRows(sorted.subList(i, Math.min(i + InChunks.SIZE, sorted.size()))));
+    }
+    return locked;
   }
 
   @Override

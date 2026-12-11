@@ -4,6 +4,7 @@ import com.smartfirehub.securitylevel.access.Clearance;
 import com.smartfirehub.securitylevel.access.DatasetVisibility;
 import com.smartfirehub.securitylevel.access.LevelPolicy;
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -36,6 +37,12 @@ public interface DatasetAccessRepository {
 
   /** 자격 계산 원자료. maxRank 가 null 이면 역할이 없다. */
   record ClearanceRow(Integer maxRank, Set<Long> roleIds, boolean tenantAdmin) {}
+
+  /**
+   * 자격 계산 공통 조인 한 행 — (사용자, 역할, 역할 이름·시스템 여부, 역할 최대 등급 rank). 허용 목록 열람자 판정(WD-1410)이 사용자별 역할·등급을 한
+   * 번에 읽는 데 쓴다.
+   */
+  record ClearanceRoleRow(long userId, long roleId, String roleName, boolean isSystem, int rank) {}
 
   Map<Long, AccessFacts> findFactsByDatasetIds(Collection<Long> ids, Clearance c);
 
@@ -71,4 +78,23 @@ public interface DatasetAccessRepository {
    * @return userId → 최대 rank. 역할이 없는(정지·비활성 포함) 사용자는 키가 없다 — 어떤 등급도 못 보는 자격(NO_RANK)
    */
   Map<Long, Integer> findMaxRanksByUser(Collection<Long> userIds, long tenantId);
+
+  /**
+   * 여러 사용자의 (사용자, 역할, rank) 행을 그대로 읽는다(WD-1410). {@link #findClearanceRow}·{@link
+   * #findMaxRanksByUser} 와 같은 조인 — ACTIVE 멤버십 + 활성 계정의 이 테넌트 역할만 남긴다. 역할이 여럿이면 행도 여럿이고, 자격 없는 사용자는
+   * 행이 없다. 빈 입력은 빈 목록.
+   */
+  List<ClearanceRoleRow> findClearanceRoleRows(Collection<Long> userIds, long tenantId);
+
+  /**
+   * 주어진 역할 중 하나라도 가진 사용자 id(WD-1410). {@link #findClearanceRow} 와 같은 기준 — ACTIVE 멤버십 + 활성 계정 + 이
+   * 테넌트 역할만 센다(정지 멤버·비활성 계정은 열람자가 아니다). 빈 입력은 빈 집합.
+   */
+  Set<Long> findActiveMemberUserIdsByRoleIds(Collection<Long> roleIds, long tenantId);
+
+  /**
+   * 시스템 ADMIN 역할({@link SystemAdminRole#matches})을 가진 사용자 id(WD-1410). {@link #findClearanceRow} 와
+   * 같은 기준 — ACTIVE 멤버십 + 활성 계정 + 이 테넌트 역할.
+   */
+  Set<Long> findActiveSystemAdminUserIds(long tenantId);
 }

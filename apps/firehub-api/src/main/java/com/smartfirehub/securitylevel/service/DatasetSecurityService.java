@@ -16,6 +16,7 @@ import com.smartfirehub.securitylevel.repository.DatasetAccessGrantRepository;
 import com.smartfirehub.securitylevel.repository.DatasetAccessGrantRepository.GrantSubject;
 import com.smartfirehub.securitylevel.repository.DatasetAccessRepository;
 import com.smartfirehub.securitylevel.repository.SecurityLevelRepository;
+import com.smartfirehub.securitylevel.service.DatasetViewerService.ViewerAssumption;
 import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.HashMap;
@@ -38,6 +39,9 @@ public class DatasetSecurityService {
   private final SecurityAuditRecorder audit;
   private final SecurityLevelRepository levelRepository;
   private final DatasetAccessGuard guard;
+
+  /** 허용 목록 열람자 판정(WD-1410) — 항목 제거가 열람자를 0명으로 만드는지 본다. */
+  private final DatasetViewerService viewerService;
 
   /** 허용 목록 대상의 유효 열람 등급 계산용(WD-292) — 판정 경로(ClearanceResolver)와 같은 조인을 쓴다. */
   private final DatasetAccessRepository accessRepository;
@@ -401,13 +405,6 @@ public class DatasetSecurityService {
     return rows.stream().map(g -> toResponse(g, ctx)).toList();
   }
 
-  /** 허용 항목 대상의 열람 자격이 충분한가 — {@link #toResponse} 와 같은 사용자/역할 분기(WD-1408). */
-  private static boolean grantSufficient(
-      DatasetAccessGrantRepository.GrantRow g, SubjectClearanceContext ctx) {
-    SubjectClearance c = g.userId() != null ? ctx.forUser(g.userId()) : ctx.forRole(g.roleId());
-    return ctx.sufficient(c);
-  }
-
   /** 항목 1개 응답 — 추가 응답도 목록과 같은 필드를 갖게 한다(WD-292). */
   private AccessGrantResponse toResponse(DatasetAccessGrantRepository.GrantRow g) {
     return toResponse(g, subjectClearanceContext(g.datasetId(), List.of(g)));
@@ -563,11 +560,12 @@ public class DatasetSecurityService {
    *
    * <p>WD-1408 — 항목 수만 보면 "열람 자격이 충분한 항목이 0개"가 되는 삭제를 못 막는다. 남는 항목이 모두 자격 미달(대상 rank &lt; 데이터셋 등급
    * rank)이면 {@code DatasetAccessInterceptor} 가 모든 {@code /datasets/{id}/**} 앞에서 VIEW 를 강제하므로 관리자 포함
-   * 누구도 그 데이터셋을 보거나 허용 목록·등급을 고칠 수 없다(고아). 그래서 지우려는 항목이 자격 충분이고 남는 항목 중 자격 충분한 것이 없으면 {@code
-   * ALLOWLIST_LAST_SUFFICIENT_ENTRY} 로 거부한다. 지우려는 항목 자신이 자격 미달이면 충분 항목 수가 줄지 않으므로(이미 고아인 데이터셋의 미달
-   * 항목 정리 포함) 막지 않는다. 판정은 허용 목록 조회({@link #listGrants})의 "효과 판단"({@code
-   * SubjectClearanceContext#sufficient})과 같은 기준이다. 관리 작업과 열람 자격의 분리·등급 변경 경로의 같은 종류 고아 방지는 분류가 정한
-   * 범위 밖이다.
+   * 누구도 그 데이터셋을 보거나 허용 목록·등급을 고칠 수 없다(고아). 관리 작업과 열람 자격의 분리·등급 변경 경로의 같은 종류 고아 방지는 분류가 정한 범위 밖이다.
+   *
+   * <p>WD-1410 — 그 "자격 충분 항목" 수도 아직 충분하지 않다: 구성원이 0명인 역할 항목, 비활성 계정 항목, 항목 역할 등급은 낮지만 구성원이 다른 높은
+   * 역할로 열람하는 경우를 항목 단위 rank 비교는 잘못 센다. 그래서 {@link DatasetViewerService#hasViewer} 로 「삭제 전에는 열람자가
+   * 있고(이미 고아면 정리 삭제는 막지 않는다) 이 항목이 없다고 가정하면 0명」일 때 {@code ALLOWLIST_LAST_SUFFICIENT_ENTRY} 로 거부한다 —
+   * 강제 경로가 쓰는 열람 규칙({@code DatasetAccessPolicy#canView})을 후보 사용자마다 그대로 돌려 판정한다.
    *
    * <p>코드리뷰 CR4 — "개수 확인 → 삭제"는 READ COMMITTED 에서 경합한다: 항목이 2개일 때 두 요청이 동시에 서로 다른 항목을 지우면 둘 다 상대의
    * (미커밋) 삭제를 못 보고 개수 2 를 읽어 통과해 목록이 비었다. 그래서 먼저 데이터셋 행을 {@code FOR UPDATE} 로 잠가 같은 데이터셋의 제거를 직렬화한다
@@ -592,19 +590,15 @@ public class DatasetSecurityService {
       throw new CodedApiException(
           HttpStatus.CONFLICT, "ALLOWLIST_LAST_ENTRY", "마지막 허용 목록 항목은 제거할 수 없습니다.");
     }
-    if (allowlistLevel) {
-      // WD-1408: 위 FOR UPDATE 잠금 뒤에 읽으므로 동시 제거와 직렬화된 최신 목록으로 판단한다.
-      var rows = grantRepository.findByDataset(datasetId);
-      var ctx = subjectClearanceContext(datasetId, rows);
-      boolean removingSufficient = grantSufficient(grant, ctx);
-      boolean otherSufficient =
-          rows.stream().filter(r -> r.id() != grantId).anyMatch(r -> grantSufficient(r, ctx));
-      if (removingSufficient && !otherSufficient) {
-        throw new CodedApiException(
-            HttpStatus.CONFLICT,
-            "ALLOWLIST_LAST_SUFFICIENT_ENTRY",
-            "열람 자격이 충분한 마지막 허용 목록 항목은 제거할 수 없습니다. 먼저 자격이 충분한 다른 대상을 추가해 주세요.");
-      }
+    // WD-1410: 위 FOR UPDATE 잠금 뒤의 새 읽기로 판정하므로 동시 제거와 직렬화된 최신 상태를 본다. 이미 열람자가 없는(고아) 데이터셋의
+    // 정리 삭제는 이번 삭제 탓이 아니라 막지 않는다 — 삭제 전엔 열람자가 있고 삭제 후엔 없을 때만 거부한다.
+    if (allowlistLevel
+        && !viewerService.hasViewer(datasetId, ViewerAssumption.withoutGrant(grantId))
+        && viewerService.hasViewer(datasetId, ViewerAssumption.none())) {
+      throw new CodedApiException(
+          HttpStatus.CONFLICT,
+          "ALLOWLIST_LAST_SUFFICIENT_ENTRY",
+          "열람 자격이 충분한 마지막 허용 목록 항목은 제거할 수 없습니다. 먼저 자격이 충분한 다른 대상을 추가해 주세요.");
     }
     grantRepository.delete(grantId);
     audit.record(

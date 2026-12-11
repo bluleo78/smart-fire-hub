@@ -20,6 +20,7 @@ import com.smartfirehub.securitylevel.repository.SystemAdminRole;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
@@ -153,6 +154,51 @@ public class JooqDatasetAccessRepository implements DatasetAccessRepository {
       out.merge(r.get(USER_ROLE.USER_ID), r.get(SECURITY_LEVEL.RANK), Math::max);
     }
     return out;
+  }
+
+  @Override
+  public List<ClearanceRoleRow> findClearanceRoleRows(Collection<Long> userIds, long tenantId) {
+    if (userIds.isEmpty()) {
+      return List.of();
+    }
+    return clearanceRoleRows(USER_ROLE.USER_ID.in(userIds), tenantId).stream()
+        .map(JooqDatasetAccessRepository::toRoleRow)
+        .toList();
+  }
+
+  @Override
+  public Set<Long> findActiveMemberUserIdsByRoleIds(Collection<Long> roleIds, long tenantId) {
+    if (roleIds.isEmpty()) {
+      return Set.of();
+    }
+    Set<Long> out = new HashSet<>();
+    for (var r : clearanceRoleRows(USER_ROLE.ROLE_ID.in(roleIds), tenantId)) {
+      out.add(r.get(USER_ROLE.USER_ID));
+    }
+    return out;
+  }
+
+  @Override
+  public Set<Long> findActiveSystemAdminUserIds(long tenantId) {
+    // 같은 자격 조인에 시스템 ADMIN 조건(SystemAdminRole.matches 와 같은 규칙 — 이름 + is_system)만 더한다.
+    Set<Long> out = new HashSet<>();
+    for (var r :
+        clearanceRoleRows(
+            ROLE.NAME.eq(SystemAdminRole.NAME).and(ROLE.IS_SYSTEM.isTrue()), tenantId)) {
+      out.add(r.get(USER_ROLE.USER_ID));
+    }
+    return out;
+  }
+
+  /** 자격 조인 레코드를 인터페이스 행 값으로 옮긴다. */
+  private static ClearanceRoleRow toRoleRow(
+      org.jooq.Record5<Long, Long, String, Boolean, Integer> r) {
+    return new ClearanceRoleRow(
+        r.get(USER_ROLE.USER_ID),
+        r.get(ROLE.ID),
+        r.get(ROLE.NAME),
+        Boolean.TRUE.equals(r.get(ROLE.IS_SYSTEM)),
+        r.get(SECURITY_LEVEL.RANK));
   }
 
   /**

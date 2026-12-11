@@ -49,6 +49,13 @@
     </constructor>
   </resultMap>
 
+  <resultMap id="datasetLevelId" type="com.smartfirehub.securitylevel.repository.mybatis.SecurityLevelRows$DatasetLevelId">
+    <constructor>
+      <arg column="id" javaType="java.lang.Long"/>
+      <arg column="security_level_id" javaType="java.lang.Long"/>
+    </constructor>
+  </resultMap>
+
   <resultMap id="roleRow" type="com.smartfirehub.securitylevel.repository.mybatis.SecurityLevelRows$RoleRow">
     <constructor>
       <arg column="id" javaType="java.lang.Long"/>
@@ -223,6 +230,11 @@
 
   <select id="selectDistinctLevelIds" resultType="java.lang.Long">
     SELECT DISTINCT d.security_level_id FROM dataset d
+     WHERE <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.inChunks"><property name="col" value="d.id"/></include>
+  </select>
+
+  <select id="selectDatasetLevelIds" resultMap="datasetLevelId">
+    SELECT d.id, d.security_level_id FROM dataset d
      WHERE <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.inChunks"><property name="col" value="d.id"/></include>
   </select>
 

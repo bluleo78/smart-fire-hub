@@ -6,6 +6,7 @@ import com.smartfirehub.securitylevel.repository.SecurityLevelRepository.Candida
 import com.smartfirehub.securitylevel.repository.SecurityLevelRepository.CandidateUser;
 import com.smartfirehub.securitylevel.repository.SecurityLevelRepository.RoleClearanceRow;
 import com.smartfirehub.securitylevel.repository.mybatis.MyBatisDatasetVisibility.VisibilityParams;
+import com.smartfirehub.securitylevel.repository.mybatis.SecurityLevelRows.DatasetLevelId;
 import com.smartfirehub.securitylevel.repository.mybatis.SecurityLevelRows.LevelCount;
 import com.smartfirehub.securitylevel.repository.mybatis.SecurityLevelRows.LevelRoleCount;
 import com.smartfirehub.securitylevel.repository.mybatis.SecurityLevelRows.RankEntry;
@@ -106,6 +107,9 @@ public interface SecurityLevelMapper {
 
   /** 주어진 데이터셋(청크)의 등급 id(중복 제거). */
   List<Long> selectDistinctLevelIds(@Param("chunks") List<List<Long>> chunks);
+
+  /** 주어진 데이터셋(청크)의 (데이터셋 id, 등급 id) 쌍 — 이 테넌트(RLS)에 있는 데이터셋만 나온다. */
+  List<DatasetLevelId> selectDatasetLevelIds(@Param("chunks") List<List<Long>> chunks);
 
   /** TEMP 데이터셋 수(stepId 가 있으면 그 스텝이 만든 것만). */
   long countTempDataset(@Param("datasetId") long datasetId, @Param("stepId") Long stepId);

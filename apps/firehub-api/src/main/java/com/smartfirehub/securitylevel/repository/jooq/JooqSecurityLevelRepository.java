@@ -18,6 +18,7 @@ import com.smartfirehub.securitylevel.repository.SecurityLevelRepository;
 import com.smartfirehub.securitylevel.repository.SystemAdminRole;
 import java.time.LocalDateTime;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -274,6 +275,17 @@ public class JooqSecurityLevelRepository implements SecurityLevelRepository {
         .from(DATASET)
         .where(DATASET.ID.in(datasetIds))
         .fetchSet(DATASET.SECURITY_LEVEL_ID);
+  }
+
+  @Override
+  public Map<Long, Long> findDatasetLevelIds(Collection<Long> datasetIds) {
+    if (datasetIds.isEmpty()) {
+      return new HashMap<>();
+    }
+    return dsl.select(DATASET.ID, DATASET.SECURITY_LEVEL_ID)
+        .from(DATASET)
+        .where(DATASET.ID.in(datasetIds))
+        .fetchMap(DATASET.ID, DATASET.SECURITY_LEVEL_ID);
   }
 
   @Override

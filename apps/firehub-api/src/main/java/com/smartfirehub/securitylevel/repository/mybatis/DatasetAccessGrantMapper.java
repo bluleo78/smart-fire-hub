@@ -70,10 +70,14 @@ public interface DatasetAccessGrantMapper {
 
   int countUser(@Param("datasetId") long datasetId, @Param("userId") long userId);
 
-  /** 이 역할이 걸린 데이터셋 행을 id 오름차순으로 FOR UPDATE 잠그고 id 를 돌려준다. */
-  List<Long> lockDatasetsGrantedToRole(@Param("roleId") long roleId);
+  /** 사용자 조각의 항목이 걸린 데이터셋 id — 등급 무관(WD-1410). */
+  List<Long> selectDatasetIdsGrantedToUsers(@Param("chunks") List<List<Long>> chunks);
 
-  List<Long> selectDatasetsWhereRoleIsSoleGrantOnAllowlistLevel(@Param("roleId") long roleId);
+  /** 역할 조각의 항목이 걸린 데이터셋 id — 등급 무관(WD-1410). */
+  List<Long> selectDatasetIdsGrantedToRoles(@Param("chunks") List<List<Long>> chunks);
+
+  /** 데이터셋 id 조각(오름차순)의 행을 id 오름차순으로 FOR UPDATE 잠그고 id 를 돌려준다(WD-1410). */
+  List<Long> lockDatasetRows(@Param("ids") List<Long> ids);
 
   List<Long> selectDatasetIdsWithoutAllowlist(@Param("levelId") long levelId);
 }

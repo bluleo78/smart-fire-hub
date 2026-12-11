@@ -366,47 +366,6 @@ public abstract class DatasetAccessGrantRepositoryContractTest extends TenantPai
         .containsOnlyNulls();
   }
 
-  // ------------------------------------------------------------------ 역할 삭제 보호
-
-  @Test
-  @DisplayName("lockDatasetsGrantedToRole — 이 역할이 걸린 데이터셋 id 를 오름차순으로 돌려주고 다른 역할의 데이터셋은 뺀다")
-  void lockDatasetsGrantedToRole() {
-    long r = role("r");
-    long other = role("other");
-    long d1 = dataset("d1");
-    long d2 = dataset("d2");
-    long d3 = dataset("d3");
-    fx.grantDatasetAccess(tenantA, d2, r, null);
-    fx.grantDatasetAccess(tenantA, d1, r, null);
-    fx.grantDatasetAccess(tenantA, d3, other, null);
-
-    List<Long> locked = inA(() -> repository().lockDatasetsGrantedToRole(r));
-
-    assertThat(locked).containsExactly(Math.min(d1, d2), Math.max(d1, d2));
-    assertThat(inA(() -> repository().lockDatasetsGrantedToRole(role("none")))).isEmpty();
-  }
-
-  @Test
-  @DisplayName("datasetsWhereRoleIsSoleGrantOnAllowlistLevel — 허용 목록 필요 등급에서 이 역할 하나뿐인 데이터셋만 돌려준다")
-  void datasetsWhereRoleIsSoleGrantOnAllowlistLevel() {
-    long allow = level("allow", 5, true);
-    long plain = level("plain", 6, false);
-    long r = role("r");
-    long u = user("u");
-    long sole = fx.createDataset(tenantA, creator, "t_" + prefix + "_sole", allow);
-    long shared = fx.createDataset(tenantA, creator, "t_" + prefix + "_shared", allow);
-    long plainDs = fx.createDataset(tenantA, creator, "t_" + prefix + "_plain", plain);
-    fx.grantDatasetAccess(tenantA, sole, r, null);
-    fx.grantDatasetAccess(tenantA, shared, r, null);
-    fx.grantDatasetAccess(tenantA, shared, null, u);
-    fx.grantDatasetAccess(tenantA, plainDs, r, null);
-
-    assertThat(inA(() -> repository().datasetsWhereRoleIsSoleGrantOnAllowlistLevel(r)))
-        .containsExactly(sole);
-    assertThat(inA(() -> repository().datasetsWhereRoleIsSoleGrantOnAllowlistLevel(role("x"))))
-        .isEmpty();
-  }
-
   @Test
   @DisplayName("findDatasetIdsWithoutAllowlist — 그 등급에 속하면서 허용 항목이 없는 데이터셋만 돌려준다")
   void findDatasetIdsWithoutAllowlist() {
@@ -420,5 +379,104 @@ public abstract class DatasetAccessGrantRepositoryContractTest extends TenantPai
 
     assertThat(inA(() -> repository().findDatasetIdsWithoutAllowlist(lv))).containsExactly(empty);
     assertThat(inB(() -> repository().findDatasetIdsWithoutAllowlist(lv))).isEmpty();
+  }
+
+  // ------------------------------------------------------------------ 허용 목록 열람자 판정용 조회(WD-1410)
+
+  @Test
+  @DisplayName(
+      "findDatasetIdsGrantedTo — 그 사용자 또는 역할이 항목에 걸린 데이터셋 id 를 등급과 무관하게(일반 등급 포함) 돌려주고 다른 대상은 뺀다")
+  void findDatasetIdsGrantedTo() {
+    long allow = level("allow", 5, true);
+    long plain = level("plain", 6, false);
+    long u = user("u");
+    long uOther = user("uother");
+    long r = role("r");
+    long rOther = role("rother");
+    long byUser = fx.createDataset(tenantA, creator, "t_" + prefix + "_byuser", allow);
+    long byRole = fx.createDataset(tenantA, creator, "t_" + prefix + "_byrole", allow);
+    long both = fx.createDataset(tenantA, creator, "t_" + prefix + "_both", allow);
+    long otherSubject = fx.createDataset(tenantA, creator, "t_" + prefix + "_othersubj", allow);
+    long plainDs = fx.createDataset(tenantA, creator, "t_" + prefix + "_plain", plain);
+    fx.grantDatasetAccess(tenantA, byUser, null, u);
+    fx.grantDatasetAccess(tenantA, byRole, r, null);
+    fx.grantDatasetAccess(tenantA, both, null, u);
+    fx.grantDatasetAccess(tenantA, both, r, null);
+    fx.grantDatasetAccess(tenantA, otherSubject, null, uOther);
+    fx.grantDatasetAccess(tenantA, otherSubject, rOther, null);
+    // 허용 목록 필수가 아닌 등급의 항목도 돌려준다 — 동시에 허용 목록 필수 등급으로 올라가는 중인 데이터셋도 잠가야 하므로 등급으로 거르지 않는다.
+    fx.grantDatasetAccess(tenantA, plainDs, null, u);
+    fx.grantDatasetAccess(tenantA, plainDs, r, null);
+
+    assertThat(inA(() -> repository().findDatasetIdsGrantedTo(List.of(u), List.of())))
+        .containsExactlyInAnyOrder(byUser, both, plainDs);
+    assertThat(inA(() -> repository().findDatasetIdsGrantedTo(List.of(), List.of(r))))
+        .containsExactlyInAnyOrder(byRole, both, plainDs);
+    assertThat(inA(() -> repository().findDatasetIdsGrantedTo(List.of(u), List.of(r))))
+        .containsExactlyInAnyOrder(byUser, byRole, both, plainDs);
+    assertThat(inA(() -> repository().findDatasetIdsGrantedTo(List.of(uOther), List.of(rOther))))
+        .containsExactly(otherSubject);
+    // 둘 다 비면 빈 집합, 다른 테넌트 컨텍스트에서는 A 의 항목이 보이지 않는다.
+    assertThat(inA(() -> repository().findDatasetIdsGrantedTo(List.of(), List.of()))).isEmpty();
+    assertThat(inB(() -> repository().findDatasetIdsGrantedTo(List.of(u), List.of(r)))).isEmpty();
+  }
+
+  @Test
+  @DisplayName("findDatasetIdsGrantedTo — 사용자 id 1001 개(Tibero IN 1000 개 상한)도 조각을 넘나들며 합집합으로 돌려준다")
+  void findDatasetIdsGrantedTo_1001Ids() {
+    long allow = level("allow", 5, true);
+    long u1 = user("u1");
+    long u2 = user("u2");
+    long d1 = fx.createDataset(tenantA, creator, "t_" + prefix + "_d1", allow);
+    long d2 = fx.createDataset(tenantA, creator, "t_" + prefix + "_d2", allow);
+    fx.grantDatasetAccess(tenantA, d1, null, u1);
+    fx.grantDatasetAccess(tenantA, d2, null, u2);
+    List<Long> ids = new ArrayList<>();
+    ids.add(u1);
+    for (long i = 1; ids.size() < 700; i++) {
+      ids.add(-i);
+    }
+    ids.add(u2);
+    for (long i = 1000; ids.size() < 1001; i++) {
+      ids.add(-i);
+    }
+
+    assertThat(inA(() -> repository().findDatasetIdsGrantedTo(ids, List.of())))
+        .containsExactlyInAnyOrder(d1, d2);
+  }
+
+  @Test
+  @DisplayName("lockDatasetRows — 주어진 데이터셋 행을 id 오름차순으로 잠가 돌려주고 없는 id·다른 테넌트 id·빈 입력은 무시한다")
+  void lockDatasetRows() {
+    long d1 = dataset("d1");
+    long d2 = dataset("d2");
+    long d3 = dataset("d3");
+    long dOther = fx.createDataset(tenantB, creator, "t_" + prefix + "_other", null);
+
+    // 입력 순서와 무관하게 id 오름차순이다.
+    List<Long> locked =
+        inA(() -> repository().lockDatasetRows(List.of(d3, d1, -1L, dOther, d2, d1)));
+
+    assertThat(locked).containsExactly(d1, d2, d3);
+    assertThat(inA(() -> repository().lockDatasetRows(List.of()))).isEmpty();
+  }
+
+  @Test
+  @DisplayName("lockDatasetRows — id 1001 개(청크 500 개 경계)도 전부 오름차순으로 잠근다")
+  void lockDatasetRows_1001Ids() {
+    long first = dataset("first");
+    long late = dataset("late");
+    List<Long> ids = new ArrayList<>();
+    ids.add(late);
+    for (long i = 1; ids.size() < 700; i++) {
+      ids.add(-i);
+    }
+    ids.add(first);
+    for (long i = 1000; ids.size() < 1001; i++) {
+      ids.add(-i);
+    }
+
+    assertThat(inA(() -> repository().lockDatasetRows(ids)))
+        .containsExactly(Math.min(first, late), Math.max(first, late));
   }
 }

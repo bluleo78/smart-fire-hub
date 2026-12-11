@@ -9,7 +9,6 @@ import com.smartfirehub.securitylevel.access.DatasetVisibility;
 import com.smartfirehub.securitylevel.access.LevelPolicy;
 import com.smartfirehub.securitylevel.repository.DatasetAccessRepository;
 import com.smartfirehub.securitylevel.repository.SystemAdminRole;
-import com.smartfirehub.securitylevel.repository.mybatis.DatasetAccessRows.ClearanceRoleRow;
 import com.smartfirehub.securitylevel.repository.mybatis.DatasetAccessRows.FactRow;
 import java.util.Collection;
 import java.util.HashMap;
@@ -83,7 +82,7 @@ public class MyBatisDatasetAccessRepository implements DatasetAccessRepository {
     Integer max = null;
     Set<Long> roleIds = new HashSet<>();
     boolean admin = false;
-    for (ClearanceRoleRow r : mapper.selectClearanceRows(userId, tenantId)) {
+    for (DatasetAccessRows.ClearanceRoleRow r : mapper.selectClearanceRows(userId, tenantId)) {
       roleIds.add(r.roleId());
       int rank = r.rank();
       max = max == null ? rank : Math.max(max, rank);
@@ -98,10 +97,49 @@ public class MyBatisDatasetAccessRepository implements DatasetAccessRepository {
       return Map.of();
     }
     Map<Long, Integer> out = new HashMap<>();
-    for (ClearanceRoleRow r : mapper.selectClearanceRowsByUsers(InChunks.of(userIds), tenantId)) {
+    for (DatasetAccessRows.ClearanceRoleRow r :
+        mapper.selectClearanceRowsByUsers(InChunks.of(userIds), tenantId)) {
       out.merge(r.userId(), r.rank(), Math::max);
     }
     return out;
+  }
+
+  @Override
+  public List<ClearanceRoleRow> findClearanceRoleRows(Collection<Long> userIds, long tenantId) {
+    if (userIds.isEmpty()) {
+      return List.of();
+    }
+    return mapper.selectClearanceRowsByUsers(InChunks.of(userIds), tenantId).stream()
+        .map(MyBatisDatasetAccessRepository::toRoleRow)
+        .toList();
+  }
+
+  @Override
+  public Set<Long> findActiveMemberUserIdsByRoleIds(Collection<Long> roleIds, long tenantId) {
+    if (roleIds.isEmpty()) {
+      return Set.of();
+    }
+    Set<Long> out = new HashSet<>();
+    for (DatasetAccessRows.ClearanceRoleRow r :
+        mapper.selectClearanceRowsByRoles(InChunks.of(roleIds), tenantId)) {
+      out.add(r.userId());
+    }
+    return out;
+  }
+
+  @Override
+  public Set<Long> findActiveSystemAdminUserIds(long tenantId) {
+    Set<Long> out = new HashSet<>();
+    for (DatasetAccessRows.ClearanceRoleRow r : mapper.selectClearanceRowsSystemAdmins(tenantId)) {
+      out.add(r.userId());
+    }
+    return out;
+  }
+
+  /** 매퍼 행(박싱 타입 — Tibero NUMBER 대응)을 인터페이스 행 값으로 옮긴다. */
+  private static ClearanceRoleRow toRoleRow(DatasetAccessRows.ClearanceRoleRow r) {
+    return new ClearanceRoleRow(
+        r.userId(), r.roleId(), r.roleName(), Boolean.TRUE.equals(r.isSystem()), r.rank());
   }
 
   /** 자격의 보유 역할 — 매퍼 foreach 용 목록(비면 역할 IN 절을 렌더하지 않는다). */

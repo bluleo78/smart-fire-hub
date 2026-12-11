@@ -106,6 +106,12 @@ public interface SecurityLevelRepository {
   /** 주어진 데이터셋들이 속한 등급 id 의 집합(중복 제거). */
   Set<Long> findDistinctLevelIds(Collection<Long> datasetIds);
 
+  /**
+   * 주어진 데이터셋의 등급 id(데이터셋 id → 등급 id). 허용 목록 열람자 판정(WD-1410)이 데이터셋마다 {@link #findDatasetLevelId} 를 부르지 않고 한 번에
+   * 읽으려는 배치 조회다. 이 테넌트에 없는 데이터셋은 키가 없고, 빈 입력은 빈 맵.
+   */
+  Map<Long, Long> findDatasetLevelIds(Collection<Long> datasetIds);
+
   /** 데이터셋이 러너가 만든 TEMP(origin_type='TEMP') 인가. */
   boolean isTempDataset(long datasetId);
 

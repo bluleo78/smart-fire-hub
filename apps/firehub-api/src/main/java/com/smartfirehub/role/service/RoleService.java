@@ -12,7 +12,7 @@ import com.smartfirehub.role.dto.RoleResponse;
 import com.smartfirehub.role.exception.RoleNotFoundException;
 import com.smartfirehub.role.exception.SystemRoleModificationException;
 import com.smartfirehub.role.repository.RoleRepository;
-import com.smartfirehub.securitylevel.repository.DatasetAccessGrantRepository;
+import com.smartfirehub.securitylevel.service.DatasetViewerService;
 import com.smartfirehub.user.dto.UserResponse;
 import com.smartfirehub.user.repository.UserRepository;
 import java.time.LocalDateTime;
@@ -41,7 +41,7 @@ public class RoleService {
 
   private final RoleRepository roleRepository;
   private final PermissionRepository permissionRepository;
-  private final DatasetAccessGrantRepository grantRepository;
+  private final DatasetViewerService viewerService;
   private final UserRepository userRepository;
   private final AuditLogService auditLogService;
   private final RoleGrantGuard roleGrantGuard;
@@ -186,16 +186,24 @@ public class RoleService {
     // WD-141: role:delete 만 위임받은 사용자가 자기보다 높은 역할을 지워 보유자 전원에게서 빼앗지 못하게 — 회수와 같은 범위 검사를 쓰기 전에 한다.
     roleGrantGuard.assertCanDeleteRole(callerId, id);
 
-    // 판단 사항 14: 이 역할이 어떤 허용 목록 필요 데이터셋의 유일한 항목이면, 삭제(ON DELETE CASCADE)가 그 데이터셋을 아무도 못 보게 만든다.
-    // 후속 F4: 검사 전에 이 역할이 걸린 데이터셋 행을 잠가 같은 데이터셋의 허용 항목 제거(removeGrant — 같은 행 FOR UPDATE)와 직렬화한다.
-    // 잠금 없이 검사하면 동시 제거의 미커밋 삭제를 못 보고 통과해 데이터셋이 고아가 된다. 검사는 잠금 뒤 별도 문장이어야 상대의 커밋이 보인다.
-    grantRepository.lockDatasetsGrantedToRole(id);
-    var orphaned = grantRepository.datasetsWhereRoleIsSoleGrantOnAllowlistLevel(id);
-    if (!orphaned.isEmpty()) {
+    // 판단 사항 14 / WD-1410: 이 역할을 지우면(ON DELETE CASCADE 로 항목·구성원 연결이 함께 사라진다) 허용 목록 필요 데이터셋을 볼 수 있는
+    // 사람이 한 명도 없게 되는지를 항목 개수가 아니라 열람자 판정으로 본다. 구성원 0명인 역할 항목은 열람자가 아니고, 이 역할이 항목이 아니어도
+    // 구성원의 기밀 자격이 이 역할에서 왔다면 삭제로 열람자가 사라진다.
+    // 후속 F4: 판정 전에 영향 데이터셋(이 역할·구성원 본인·구성원의 다른 역할이 항목으로 걸린 것, 등급 무관)을 id 오름차순으로 잠가, 같은 데이터셋의
+    // 허용 항목 제거(removeGrant — 같은 행 FOR UPDATE)·등급 변경·다른 역할 경로의 변경과 직렬화한다. 잠금 없이 판정하면 동시 변경의 미커밋 결과를
+    // 못 봐 둘 다 통과해 데이터셋이 고아가 된다. 판정(findBlockedByRoleDeletion)은 잠금 뒤의 새 문장이라야 상대의 커밋이 보인다. 이미 열람자가
+    // 없던 데이터셋은 이번 삭제 탓이 아니라 세지 않되, 이 역할이 마지막 항목이면 센다.
+    List<Long> locked = viewerService.lockAffectedDatasets(id);
+    // 열람자 판정 외에, 이 역할이 허용 목록의 마지막 항목인 데이터셋(이미 열람자 0명이어도)도 막는다 — 삭제의 CASCADE 가 마지막 항목을 지워 허용 목록을
+    // 비우기 때문이며 removeGrant 의 ALLOWLIST_LAST_ENTRY 불변식과 같다. 둘의 합집합을 한 번의 스냅샷 읽기로 계산한다.
+    int blocked = viewerService.findBlockedByRoleDeletion(locked, id).size();
+    if (blocked > 0) {
       throw new CodedApiException(
           HttpStatus.CONFLICT,
           "ROLE_SOLE_ALLOWLIST_ENTRY",
-          "이 역할이 유일한 허용 항목인 데이터셋이 " + orphaned.size() + "개 있어 삭제할 수 없습니다. 먼저 허용 목록에 다른 항목을 추가하세요.");
+          "이 역할을 지우면 열람할 수 있는 사람이 없어지거나 허용 목록이 비는 데이터셋이 "
+              + blocked
+              + "개 있어 삭제할 수 없습니다. 먼저 허용 목록에 열람할 수 있는 다른 항목을 추가하세요.");
     }
 
     // 삭제는 role_permission·user_role 을 CASCADE 로 함께 지운다 — 누가 어떤 권한을 잃었는지 재구성할 수 있게 지우기 전에 권한과 사용자를
