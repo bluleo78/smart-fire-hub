@@ -12,6 +12,7 @@ import { useCanWriteProactive,useProactiveTemplates } from '@/hooks/queries/useP
 import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { extractApiError, isForbiddenError, isRetryableLoadError } from '@/lib/api-error';
 import { isFocusDropped } from '@/lib/focus-lost';
+import { rowClickProps } from '@/lib/row-click';
 
 import { CustomTemplateCard } from '../components/CustomTemplateCard';
 import { ProactiveReadForbiddenNotice } from '../components/ProactiveReadForbiddenNotice';
@@ -176,7 +177,8 @@ export default function ReportTemplatesTab() {
             <Card
               key={t.id}
               className="border-dashed cursor-pointer hover:bg-muted transition-colors flex flex-col"
-              onClick={() => navigate(`/ai-insights/templates/${t.id}`)}
+              // 행 클릭은 글자 선택·Shift 는 무시, Ctrl/Cmd/가운데는 새 탭 — 판정은 row-click.ts(WD-1290·WD-1291)
+              {...rowClickProps(`/ai-insights/templates/${t.id}`, navigate)}
             >
               <CardHeader className="pb-2 flex-shrink-0">
                 <div className="flex items-start justify-between gap-2">

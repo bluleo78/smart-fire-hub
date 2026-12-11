@@ -22,6 +22,7 @@ import { useListRetryFocus } from '@/hooks/useListRetryFocus';
 import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { useGuardedSubmit } from '@/hooks/useSubmitGuard';
 import { extractApiError, handleApiError, isBadRequestError, isNotFoundError, isRetryableLoadError, listLoadErrorProps, mapFieldErrors } from '@/lib/api-error';
+import { rowClickProps } from '@/lib/row-click';
 import { iGa } from '@/lib/utils';
 
 import { ROLE_LIST_KEY, rolesApi } from '../../api/roles';
@@ -326,7 +327,8 @@ export default function RoleListPage() {
                 <TableRow
                   key={role.id}
                   className="cursor-pointer hover:bg-muted/50 transition-colors row-hover"
-                  onClick={() => navigate(`/admin/roles/${role.id}`)}
+                  // 행 클릭은 글자 선택·Shift 는 무시, Ctrl/Cmd/가운데는 새 탭 — 판정은 row-click.ts(WD-1290·WD-1291)
+                  {...rowClickProps(`/admin/roles/${role.id}`, navigate)}
                 >
                   {/* WD-559·WD-634: 긴 값은 표 컨테이너 비례 상한(cqw)으로 말줄임 — 이유는 TruncatedText 설명 */}
                   <TableCell className="font-medium">

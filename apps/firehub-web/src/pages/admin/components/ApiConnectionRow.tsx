@@ -8,6 +8,7 @@ import { TruncatedText } from '@/components/ui/truncated-text';
 import { authTypeBadgeVariant, authTypeLabel } from '@/lib/api-connection-form';
 import { useE2ERenderCount } from '@/lib/e2e-render-count';
 import { formatDateShort } from '@/lib/formatters';
+import { rowClickProps } from '@/lib/row-click';
 import type { ApiConnectionResponse } from '@/types/api-connection';
 
 import { Badge } from '../../../components/ui/badge';
@@ -37,7 +38,8 @@ export const ApiConnectionRow = memo(function ApiConnectionRow({
   return (
     <TableRow
       className="cursor-pointer hover:bg-muted/50 transition-colors"
-      onClick={() => navigate(`/admin/api-connections/${conn.id}`)}
+      // 행 클릭은 글자 선택·Shift 는 무시, Ctrl/Cmd/가운데는 새 탭 — 판정은 row-click.ts(WD-1290·WD-1291)
+      {...rowClickProps(`/admin/api-connections/${conn.id}`, navigate)}
     >
       {/* WD-559·WD-634: 긴 값은 표 컨테이너 비례 상한(cqw)으로 말줄임 — 이유는 TruncatedText 설명 */}
       <TableCell className="font-medium">
@@ -62,7 +64,8 @@ export const ApiConnectionRow = memo(function ApiConnectionRow({
       <TableCell className="text-muted-foreground text-sm">
         {formatDateShort(conn.createdAt)}
       </TableCell>
-      <TableCell onClick={(e) => e.stopPropagation()}>
+      {/* 가운데 클릭은 click 이 아니라 auxclick 이라 onClick 막기로는 행에 닿는다 — 삭제 칸 여백에서 새 탭이 열리지 않게 따로 막는다(WD-1291). */}
+      <TableCell onClick={(e) => e.stopPropagation()} onAuxClick={(e) => e.stopPropagation()}>
         {canDelete && (
           <ApiConnectionDeleteConfirmDialog
             connectionId={conn.id}

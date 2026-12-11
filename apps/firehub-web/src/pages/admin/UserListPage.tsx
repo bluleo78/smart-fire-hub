@@ -15,6 +15,7 @@ import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { isRetryableLoadError, listLoadErrorProps } from '@/lib/api-error';
 import { membershipRoleLabel } from '@/lib/membership-role';
 import { parseNonNegativeInt } from '@/lib/pagination';
+import { rowClickProps } from '@/lib/row-click';
 
 import { Badge } from '../../components/ui/badge';
 import {
@@ -176,7 +177,9 @@ export default function UserListPage() {
                   // 행은 표 행 의미(열 머리글 연동)를 지키려고 button 역할·tabIndex 를 주지 않는다(WD-816).
                   // 키보드·보조기기 진입점은 이름 칸의 링크이고, 행 onClick 은 마우스 편의로만 남긴다.
                   className="cursor-pointer hover:bg-muted/50 transition-colors row-hover"
-                  onClick={() => openUser(u.id)}
+                  // 일반 클릭은 목록 위치 state 를 싣는 openUser 로 이동하고, Ctrl/Cmd/가운데 새 탭은 state 없이 주소만 연다.
+                  // 글자 선택·Shift 는 무시 — 판정은 row-click.ts(WD-1290·WD-1291)
+                  {...rowClickProps(`/admin/users/${u.id}`, () => openUser(u.id))}
                 >
                   {/* WD-15: 주 식별자(이름)만 굵게 — 보조 식별자(아이디)가 더 굵으면 시선이 역전된다(02 §4.1).
                       역할 라벨은 공용 매핑(lib/membership-role)으로 admin 콘솔과 같은 용어 "소유자". */}
