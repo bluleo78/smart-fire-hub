@@ -21,6 +21,7 @@ import com.smartfirehub.proactive.dto.ProactiveJobResponse;
 import com.smartfirehub.proactive.dto.ProactiveResult;
 import com.smartfirehub.proactive.repository.ProactiveJobExecutionRepository;
 import com.smartfirehub.proactive.service.PdfExportService;
+import com.smartfirehub.proactive.service.ProactiveJobService;
 import com.smartfirehub.proactive.service.ProactiveReportExportPolicy;
 import com.smartfirehub.proactive.service.ReportRenderUtils;
 import com.smartfirehub.securitylevel.dto.SecurityLevelSummary;
@@ -425,8 +426,57 @@ class EmailDeliveryChannelTest {
 
     verify(reportRenderUtils, never()).buildTemplateSections(any());
     verify(pdfExportService, never()).generatePdf(any(), anyString());
+    // 첨부를 끈 메일이라 받지 않은 PDF 를 뺐다고 쓰지 않는다 — 실제로 뺀 본문 상세만 적는다(WD-1421 리뷰 후속).
     assertThat(capturedContentNotice())
-        .isEqualTo("보안 등급 정책에 따라 리포트 전문(PDF 첨부·본문 상세)을 메일에 싣지 않았습니다 — '기밀' 등급 데이터는 내보낼 수 없습니다.");
+        .isEqualTo("보안 등급 정책에 따라 리포트 전문(본문 상세)을 메일에 싣지 않았습니다 — '기밀' 등급 데이터는 내보낼 수 없습니다.");
+  }
+
+  /** HTML 리포트 + 첨부 요청이면 본문에는 요약만 실리므로 빠지는 것은 PDF 첨부뿐이다 — 문구에 본문 상세를 적지 않는다. */
+  @Test
+  void deliver_htmlReportWithAttach_noticeNamesOnlyPdf() {
+    when(settingsService.getSmtpConfig()).thenReturn(SMTP);
+    when(templateEngine.process(anyString(), any(IContext.class))).thenReturn("<html/>");
+    SecurityLevelSummary lv = mock(SecurityLevelSummary.class);
+    stubExecution(lv);
+    when(exportPolicy.findBlockReason(lv, 99L)).thenReturn(Optional.of("'기밀' 등급 데이터는 내보낼 수 없습니다."));
+
+    emailDeliveryChannel.deliver(
+        emailJob(true), 1L, makeHtmlResult(), ReportDeliveryAccess.VISIBLE);
+
+    assertThat(capturedContentNotice())
+        .isEqualTo("보안 등급 정책에 따라 리포트 전문(PDF 첨부)을 메일에 싣지 않았습니다 — '기밀' 등급 데이터는 내보낼 수 없습니다.");
+  }
+
+  /** 열람 자체가 막힌 등급이면 웹 열람도 막히므로, 웹 링크가 있어도 「웹에서 확인」 문장을 붙이지 않는다(WD-1421 리뷰 후속). */
+  @Test
+  void deliver_levelBlockedWithBaseUrl_noticeDoesNotMentionWeb() {
+    ReflectionTestUtils.setField(emailDeliveryChannel, "appBaseUrl", "https://hub.example.com");
+    when(settingsService.getSmtpConfig()).thenReturn(SMTP);
+    when(templateEngine.process(anyString(), any(IContext.class))).thenReturn("<html/>");
+    SecurityLevelSummary lv = mock(SecurityLevelSummary.class);
+    stubExecution(lv);
+    when(exportPolicy.findBlockReason(lv, 99L))
+        .thenReturn(Optional.of(ProactiveJobService.REPORT_LEVEL_BLOCKED_MESSAGE));
+
+    emailDeliveryChannel.deliver(emailJob(true), 1L, makeResult(), ReportDeliveryAccess.VISIBLE);
+
+    assertThat(capturedContentNotice())
+        .isEqualTo("보안 등급 정책에 따라 리포트 전문(PDF 첨부·본문 상세)을 메일에 싣지 않았습니다 — 현재 보안 등급으로 열 수 없는 리포트입니다.");
+  }
+
+  /** 등급을 확인하지 못했을 때도 웹에서 볼 수 있다고 단정하지 않는다 — 웹 문장 없이 확인 실패만 알린다. */
+  @Test
+  void deliver_unknownLevelWithBaseUrl_noticeDoesNotMentionWeb() {
+    ReflectionTestUtils.setField(emailDeliveryChannel, "appBaseUrl", "https://hub.example.com");
+    when(settingsService.getSmtpConfig()).thenReturn(SMTP);
+    when(templateEngine.process(anyString(), any(IContext.class))).thenReturn("<html/>");
+    when(executionRepository.findById(1L)).thenReturn(Optional.empty());
+
+    emailDeliveryChannel.deliver(
+        emailJob(true), 1L, makeHtmlResult(), ReportDeliveryAccess.VISIBLE);
+
+    assertThat(capturedContentNotice())
+        .isEqualTo("리포트 보안 등급을 확인하지 못해 리포트 전문(PDF 첨부)을 메일에 싣지 않았습니다.");
   }
 
   /** 「웹에서 보기」 링크가 있을 때만(app.base-url 설정) 안내 끝에 웹 확인 문장을 붙인다. */
@@ -623,7 +673,8 @@ class EmailDeliveryChannelTest {
     IContext ctx = capturedContext();
     assertThat(ctx.getVariable("summary")).isEqualTo("");
     assertThat((String) ctx.getVariable("summary")).doesNotContain(SECRET_SUMMARY);
-    assertThat(ctx.getVariable("contentNotice")).isEqualTo(BLOCKED_MAIL + " 웹에서 전체 리포트를 확인하세요.");
+    // 열람 자체가 막힌 리포트라 웹 확인 문장은 붙지 않는다(웹도 403). 「웹에서 보기」 링크 변수만 유지된다.
+    assertThat(ctx.getVariable("contentNotice")).isEqualTo(BLOCKED_MAIL);
     assertThat((String) ctx.getVariable("reportUrl")).contains("/executions/1/report");
     assertThat(ctx.getVariable("sections")).isEqualTo(List.of());
   }

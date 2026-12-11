@@ -4,6 +4,7 @@ import com.smartfirehub.proactive.dto.ProactiveJobResponse;
 import com.smartfirehub.proactive.dto.ProactiveResult;
 import com.smartfirehub.proactive.repository.ProactiveJobExecutionRepository;
 import com.smartfirehub.proactive.service.PdfExportService;
+import com.smartfirehub.proactive.service.ProactiveJobService;
 import com.smartfirehub.proactive.service.ProactiveReportExportPolicy;
 import com.smartfirehub.proactive.service.ReportRenderUtils;
 import com.smartfirehub.proactive.service.ReportRenderUtils.ChartImage;
@@ -52,10 +53,6 @@ public class EmailDeliveryChannel implements DeliveryChannel {
   // ProactiveJobService 에는 의존하지 않는다(빈 순환 방지) — 실행 행은 리포지토리에서 직접 읽는다.
   private final ProactiveJobExecutionRepository executionRepository;
   private final ProactiveReportExportPolicy exportPolicy;
-
-  /** 정책 판정에 필요한 실행 행·등급을 확인하지 못했을 때의 본문 안내(fail-closed, WD-1421). */
-  private static final String UNKNOWN_LEVEL_NOTICE =
-      "리포트 보안 등급을 확인하지 못해 리포트 전문(PDF 첨부·본문 상세)을 메일에 싣지 않았습니다.";
 
   /** 이메일 내 "웹에서 보기" 링크 생성에 사용할 앱 기본 URL. application.yml에서 app.base-url로 설정하며, 없으면 빈 링크로 처리한다. */
   @Value("${app.base-url:}")
@@ -180,11 +177,17 @@ public class EmailDeliveryChannel implements DeliveryChannel {
       // 내보낼 전문이 없어 실행 행을 읽지 않는다.
       boolean fullContentGoesOut = attachPdfRequested || !hasHtmlReport;
       // 열 수 없는 리포트(BLOCKED·UNKNOWN, WD-1423)는 작업 소유자의 현재 등급 판정이 이미 끝난 값이다 — 요약·전문 모두 싣지 않고 고정 안내
-      // 한 줄만 둔다. export_policy 조회(contentBlockNotice)는 같은 사실을 다른 문구로 한 번 더 말하게 되므로 아예 부르지 않는다.
+      // 한 줄만 둔다. export_policy 조회(checkContentExport)는 같은 사실을 다른 문구로 한 번 더 말하게 되므로 아예 부르지 않는다.
+      // 웹 확인 문장은 export_policy 로 막힌 경우에만 붙는다 — 열람 자체가 막힌 리포트(BLOCKED)는 웹도 403 이라 안내가 막힌 길로
+      // 이끈다(WD-1421 리뷰 후속).
       Optional<String> contentNotice =
           !access.visible()
-              ? Optional.of(withWebHint(access.emailNotice()))
-              : fullContentGoesOut ? contentBlockNotice(job, executionId) : Optional.empty();
+              ? Optional.of(access.emailNotice())
+              : fullContentGoesOut
+                  ? contentNotice(
+                      checkContentExport(job, executionId),
+                      omittedContent(attachPdfRequested, hasHtmlReport))
+                  : Optional.empty();
       if (hasHtmlReport || contentNotice.isPresent()) {
         // 요약은 Thymeleaf 템플릿의 summary 박스에 이미 표시되므로 sections는 비운다.
         // HTML 리포트면 전체 리포트는 PDF 첨부 + "웹에서 보기" 링크로 제공하고, 정책에 막혔으면 섹션 전문도 본문에 싣지 않는다.
@@ -304,19 +307,58 @@ public class EmailDeliveryChannel implements DeliveryChannel {
   }
 
   /**
-   * 리포트 전문(PDF 첨부·본문 섹션)을 메일에 싣지 말아야 하면 본문 안내 문구를 돌려준다(비어 있으면 허용, WD-1421).
+   * 리포트 전문 내보내기 판정 결과(WD-1421). 「허용」·「정책 차단」·「열람 차단」·「확인 불가」 네 가지를 이름으로 구분한다.
+   *
+   * <p>왜 별도 타입인가: 예전에는 {@code Optional<String>} 의 null 을 「모름」 세 번째 상태로 쓰고, 안내 문구도 차단 종류와 상관없이 같은
+   * 문장에 웹 안내를 붙였다. 종류를 이름으로 두면 (1) null Optional 함정이 없고 (2) 웹 안내를 웹에서 실제로 볼 수 있는 종류(정책 차단)에만 붙일 수
+   * 있다.
+   *
+   * @param kind 판정 종류
+   * @param reason 차단 사유 문구 — 정책 차단·열람 차단일 때만 있다(그 밖은 null)
+   */
+  private record ContentCheck(Kind kind, String reason) {
+    private enum Kind {
+      /** 내보내도 된다(등급 없음 포함). */
+      ALLOWED,
+      /** export_policy 가 막는다 — 웹 열람은 되므로 웹 확인 안내를 붙일 수 있다. */
+      POLICY_BLOCKED,
+      /** 작업 소유자의 자격으로 열 수 없는 등급 — 웹 열람도 막혀 웹 확인 안내를 붙이지 않는다. */
+      LEVEL_BLOCKED,
+      /** 실행 행이 없거나 판정이 실패해 등급을 모른다(fail-closed). */
+      UNKNOWN
+    }
+
+    static ContentCheck allowed() {
+      return new ContentCheck(Kind.ALLOWED, null);
+    }
+
+    static ContentCheck unknown() {
+      return new ContentCheck(Kind.UNKNOWN, null);
+    }
+
+    /** 차단 사유 문구로 종류를 가른다 — 열람 차단 문구({@code REPORT_LEVEL_BLOCKED_MESSAGE})는 한 곳(서비스 상수)에서만 나온다. */
+    static ContentCheck blocked(String reason) {
+      return new ContentCheck(
+          ProactiveJobService.REPORT_LEVEL_BLOCKED_MESSAGE.equals(reason)
+              ? Kind.LEVEL_BLOCKED
+              : Kind.POLICY_BLOCKED,
+          reason);
+    }
+  }
+
+  /**
+   * 리포트 전문(PDF 첨부·본문 섹션)을 메일에 실어도 되는지 판정한다(WD-1421).
    *
    * <p>실행 행이 없거나 판정이 예외를 던지면 등급을 확인할 수 없으므로 안전하게 싣지 않는다(fail-closed) — 이때 안내는 「정책이 막았다」가 아니라 「확인하지
    * 못했다」로 쓴다. 메일 자체는 계속 나간다 — 판정 실패가 리포트 알림을 막아서는 안 된다.
    */
-  private Optional<String> contentBlockNotice(ProactiveJobResponse job, Long executionId) {
-    Optional<String> reason;
+  private ContentCheck checkContentExport(ProactiveJobResponse job, Long executionId) {
     try {
-      reason =
-          executionRepository
-              .findById(executionId)
-              .map(exec -> exportPolicy.findBlockReason(exec.securityLevel(), job.userId()))
-              .orElse(null);
+      return executionRepository
+          .findById(executionId)
+          .map(exec -> exportPolicy.findBlockReason(exec.securityLevel(), job.userId()))
+          .map(reason -> reason.map(ContentCheck::blocked).orElseGet(ContentCheck::allowed))
+          .orElseGet(ContentCheck::unknown); // 실행 행 없음 — 등급을 모른다.
     } catch (Exception e) {
       // 메일 코드는 Logger 를 직접 부르지 않는다(WD-693, SmtpFailureLog).
       SmtpFailureLog.warn(
@@ -325,17 +367,37 @@ public class EmailDeliveryChannel implements DeliveryChannel {
           job.id(),
           executionId,
           e.getMessage());
-      reason = null;
+      return ContentCheck.unknown();
     }
-    if (reason == null) {
-      // 실행 행 없음·판정 실패 — 등급을 모른다.
-      return Optional.of(withWebHint(UNKNOWN_LEVEL_NOTICE));
-    }
-    return reason.map(
-        r ->
-            withWebHint(
-                "보안 등급 정책에 따라 리포트 전문(PDF 첨부·본문 상세)을 메일에 싣지 않았습니다 — "
-                    + (r.endsWith(".") ? r : r + ".")));
+  }
+
+  /**
+   * 판정 결과를 본문 안내 문구로 바꾼다(허용이면 비어 있음). 문구에는 이번 메일에서 실제로 뺀 것({@code omitted})만 적는다 — 첨부를 끈 메일에 받지 않은
+   * PDF 를 뺐다고 쓰지 않게. 웹 확인 문장은 웹 열람이 되는 정책 차단에만 붙인다.
+   */
+  private Optional<String> contentNotice(ContentCheck check, String omitted) {
+    return switch (check.kind()) {
+      case ALLOWED -> Optional.empty();
+      case UNKNOWN -> Optional.of("리포트 보안 등급을 확인하지 못해 리포트 전문(" + omitted + ")을 메일에 싣지 않았습니다.");
+      case LEVEL_BLOCKED -> Optional.of(blockedNotice(omitted, check.reason()));
+      case POLICY_BLOCKED -> Optional.of(withWebHint(blockedNotice(omitted, check.reason())));
+    };
+  }
+
+  private static String blockedNotice(String omitted, String reason) {
+    return "보안 등급 정책에 따라 리포트 전문("
+        + omitted
+        + ")을 메일에 싣지 않았습니다 — "
+        + (reason.endsWith(".") ? reason : reason + ".");
+  }
+
+  /**
+   * 이번 메일에서 정책 때문에 실제로 빠지는 것의 이름. HTML 리포트가 있으면 본문에는 요약만 실리므로 PDF 첨부만, 없으면 본문 섹션 전문이 실리므로 첨부 여부와
+   * 상관없이 본문 상세가 빠진다.
+   */
+  private static String omittedContent(boolean attachPdfRequested, boolean hasHtmlReport) {
+    if (!attachPdfRequested) return "본문 상세";
+    return hasHtmlReport ? "PDF 첨부" : "PDF 첨부·본문 상세";
   }
 
   /** 「웹에서 확인」 문장은 본문에 「웹에서 보기」 링크가 있을 때만 붙인다 — 링크 없는 안내가 되지 않게. */
