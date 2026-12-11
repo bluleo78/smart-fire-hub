@@ -1,5 +1,5 @@
 import { History, Hourglass, Loader2, Plus, Star } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 
@@ -44,13 +44,14 @@ import {
 } from '../../lib/formatters';
 import { getPageAfterDelete, parseNonNegativeInt } from '../../lib/pagination';
 import { iGa } from '../../lib/utils';
-import type { CategoryResponse } from '../../types/dataset';
+import type { CategoryResponse, DatasetResponse } from '../../types/dataset';
 import { DatasetCategoryChips } from './components/DatasetCategoryChips';
-import { DatasetListRow } from './components/DatasetListRow';
+import { DatasetListRow, type DatasetListRowProps } from './components/DatasetListRow';
 import { DatasetPreviewSheet } from './components/DatasetPreviewSheet';
 import { DatasetTypeModal, type DatasetTypeSelection } from './components/DatasetTypeModal';
 import { ExportDialog } from './components/ExportDialog';
 import { DATASET_SEARCH_DEBOUNCE_MS } from './dataset-list-search';
+import { useWindowedRows, VIRTUALIZE_THRESHOLD } from './useWindowedRows';
 
 type SortKey = 'name' | 'createdAt';
 
@@ -80,6 +81,79 @@ function parseCategoryId(raw: string | null): number | undefined {
 /** 정렬 방향 파싱 — 잘못된 값은 none */
 function parseSortOrder(raw: string | null): SortDirection {
   return raw === 'asc' || raw === 'desc' ? raw : 'none';
+}
+
+/**
+ * 데이터셋 행 목록(WD-1415) — 행이 30개를 넘으면 스크롤 화면 근처 행만 그리고 위아래·사이를 빈 줄로 채운다.
+ * 가상화 상태(보이는 범위·스크롤 중 여부)가 바뀌면 이 컴포넌트만 다시 그려지고, 이미 그린 행은 memo 로 건너뛴다.
+ */
+function DatasetRowsWindow({
+  datasets,
+  tbody,
+  pinnedIds,
+  canDelete,
+  onOpen,
+  onToggleFavorite,
+  onPreview,
+  onProfile,
+  onExport,
+  onDelete,
+}: {
+  datasets: DatasetResponse[];
+  tbody: HTMLTableSectionElement | null;
+  /** 시트를 연 행 — 화면 밖이어도 그려 둔다 */
+  pinnedIds: readonly number[];
+  canDelete: boolean;
+  onOpen: DatasetListRowProps['onOpen'];
+  onToggleFavorite: DatasetListRowProps['onToggleFavorite'];
+  onPreview: DatasetListRowProps['onPreview'];
+  onProfile: DatasetListRowProps['onProfile'];
+  onExport: DatasetListRowProps['onExport'];
+  onDelete: DatasetListRowProps['onDelete'];
+}) {
+  // 행 키를 데이터셋 id 로 — 정렬·필터로 순서가 바뀌어도 잰 높이가 그 행을 따라간다
+  const getItemKey = useCallback((i: number) => datasets[i]?.id ?? i, [datasets]);
+  const windowed = useWindowedRows(datasets.length, tbody, getItemKey, pinnedIds);
+  return (
+    <>
+      {/* 첫 그린 행 위의 높이를 채운다 — 스크롤 길이·위치를 전체 행이 있을 때와 같게 유지 */}
+      {windowed.padTop > 0 && <WindowSpacerRow height={windowed.padTop} />}
+      {windowed.items.flatMap(({ index, gapBefore }) => {
+        const dataset = datasets[index];
+        return [
+          // 초점 행을 범위 밖에 남긴 경우에만 그 사이 높이를 채운다
+          gapBefore > 0 && <WindowSpacerRow key={`gap-${dataset.id}`} height={gapBefore} />,
+          <DatasetListRow
+            key={dataset.id}
+            dataset={dataset}
+            canDelete={canDelete}
+            onOpen={onOpen}
+            onToggleFavorite={onToggleFavorite}
+            onPreview={onPreview}
+            onProfile={onProfile}
+            onExport={onExport}
+            onDelete={onDelete}
+            // 가상화 중에만 행 번호·실제 높이 측정을 붙인다(30행 이하는 지금과 같은 DOM)
+            windowIndex={windowed.virtual ? index : undefined}
+            measureRow={windowed.virtual ? windowed.measureRow : undefined}
+          />,
+        ];
+      })}
+      {windowed.padBottom > 0 && <WindowSpacerRow height={windowed.padBottom} />}
+    </>
+  );
+}
+
+/**
+ * 행 가상화 빈 줄(WD-1415) — 그리지 않은 행들이 차지할 높이를 채워 스크롤 길이와 행 위치를 그대로 둔다.
+ * 내용이 없는 자리 표시라 보조기술에는 숨기고(aria-hidden), 칸 여백·테두리 없이 높이만 갖는다.
+ */
+function WindowSpacerRow({ height }: { height: number }) {
+  return (
+    <tr aria-hidden="true">
+      <td colSpan={8} style={{ height, padding: 0, border: 0 }} />
+    </tr>
+  );
 }
 
 /**
@@ -356,6 +430,11 @@ export default function DatasetListPage() {
   const categories = categoriesData ?? EMPTY_CATEGORIES;
   // 정렬은 서버가 전체 목록에 적용한다(WD-1186) — 현재 쪽 안에서 다시 정렬하면 2쪽 이상에서 순서가 어긋난다
   const datasets = datasetsData?.content || [];
+  // WD-1415: 행이 많으면(?size=100) 본문 스크롤 화면 근처 행만 그린다 — 모달·필터를 열 때 문서 전체 스타일 재계산이 행 수에 비례해 느려지던 문제.
+  // 30행 이하는 virtual=false 라 지금과 똑같이 모든 행을 그린다.
+  // tbody 요소를 상태로 둔다(callback ref) — 행 목록(DatasetRowsWindow)이 tbody 와 같은 커밋에 마운트되면 자식 layout effect 가
+  // ref 객체가 채워지기 전에 돌아 스크롤 상자를 못 찾는다(뒤로 가기·캐시된 목록, WD-1415 리뷰). 요소가 붙으면 한 번 다시 그려 넘긴다.
+  const [tbodyEl, setTbodyEl] = useState<HTMLTableSectionElement | null>(null);
   // 목록을 받으면 「최근 접근」에 저장된 옛 이름·테이블명을 서버의 현재 값으로 고친다 (WD-390)
   useEffect(() => {
     if (datasetsData?.content) syncRecents(datasetsData.content);
@@ -478,6 +557,19 @@ export default function DatasetListPage() {
     setExportDatasetName(name);
     setExportOpen(true);
   }, []);
+
+  // WD-1415: 미리보기·내보내기 시트를 연 행은 화면 밖으로 스크롤해도 그려 둔다 — 닫을 때 초점이 그 행 버튼으로 돌아가야 한다(리뷰)
+  const pinnedRowIds = useMemo(() => {
+    const ids: number[] = [];
+    if (previewOpen && previewDatasetId !== null) ids.push(previewDatasetId);
+    if (exportOpen && exportDatasetId !== null) ids.push(exportDatasetId);
+    return ids;
+  }, [previewOpen, previewDatasetId, exportOpen, exportDatasetId]);
+  // 실제 행 목록을 그리는지 — 아래 tbody 갈래와 같은 조건. 스켈레톤·오프라인·오류 줄일 때(이전 쪽 행이 placeholder 로 남아 있어도)
+  // 전체 행 수를 알리면 보조기술이 없는 행을 세므로, 이때는 aria-rowcount·aria-rowindex 를 두지 않는다(리뷰)
+  const showingRows = !(isLoading || pageOutOfRange || waiting) && !offline && !(isError && !datasetsData) && datasets.length > 0;
+  const virtualRows = showingRows && datasets.length > VIRTUALIZE_THRESHOLD;
+
 
   return (
     <div className="space-y-6">
@@ -665,10 +757,12 @@ export default function DatasetListPage() {
       <div className="@container [--k:calc(2rem_+_6.25rem_+_5rem_+_7rem_+_6rem_+_6.75rem_+_3.75rem_+_1rem)] rounded-md border">
         <Table
           aria-label="데이터셋 목록"
+          // WD-1415: 가상화 중에는 DOM 에 일부 행만 있으므로 전체 행 수(머리 행 포함)를 보조기술에 알린다
+          aria-rowcount={virtualRows ? datasets.length + 1 : undefined}
           {...tableProps}
         >
           <TableHeader>
-            <TableRow>
+            <TableRow aria-rowindex={virtualRows ? 1 : undefined}>
               {/* WD-1255: 즐겨찾기 열 머리글 — 스크린리더 표 모드에서 열 이름을 읽히게 sr-only 로 이름을 둔다 */}
               <TableHead className="w-[2rem]"><span className="sr-only">즐겨찾기</span></TableHead>
               <SortableHeader
@@ -694,7 +788,7 @@ export default function DatasetListPage() {
               <TableHead className="w-[3.75rem]"><span className="sr-only">작업</span></TableHead>
             </TableRow>
           </TableHeader>
-          <tbody {...bodyProps}>
+          <tbody ref={setTbodyEl} {...bodyProps}>
             {isLoading || pageOutOfRange || waiting ? (
               <TableSkeletonRows columns={8} rows={5} />
             ) : offline ? (
@@ -716,19 +810,20 @@ export default function DatasetListPage() {
                 action={retryAction}
               />
             ) : datasets.length > 0 ? (
-              datasets.map((dataset) => (
-                <DatasetListRow
-                  key={dataset.id}
-                  dataset={dataset}
-                  canDelete={canDeleteDataset}
-                  onOpen={handleOpen}
-                  onToggleFavorite={handleToggleFavorite}
-                  onPreview={handlePreview}
-                  onProfile={handleProfile}
-                  onExport={handleExport}
-                  onDelete={handleDelete}
-                />
-              ))
+              // WD-1415: 행 목록은 따로 그린다 — 스크롤로 보이는 범위가 바뀔 때 페이지 전체가 아니라 이 목록만 다시 그려지게.
+              // 인쇄도 화면 근처 행만 나온다(가상화 중, 30행 초과일 때) — 리뷰에서 받아들인 제약.
+              <DatasetRowsWindow
+                datasets={datasets}
+                tbody={tbodyEl}
+                canDelete={canDeleteDataset}
+                pinnedIds={pinnedRowIds}
+                onOpen={handleOpen}
+                onToggleFavorite={handleToggleFavorite}
+                onPreview={handlePreview}
+                onProfile={handleProfile}
+                onExport={handleExport}
+                onDelete={handleDelete}
+              />
             ) : (
               <TableEmptyRow
                 colSpan={8}
