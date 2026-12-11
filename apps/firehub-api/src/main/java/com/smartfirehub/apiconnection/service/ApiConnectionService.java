@@ -13,6 +13,7 @@ import com.smartfirehub.apiconnection.repository.ApiConnectionRepository;
 import com.smartfirehub.apiconnection.repository.ApiConnectionRepository.ApiConnectionRow;
 import com.smartfirehub.apiconnection.repository.ApiConnectionRepository.HealthCheckTarget;
 import com.smartfirehub.audit.service.AuditLogService;
+import com.smartfirehub.global.exception.EditConflictException;
 import com.smartfirehub.global.exception.SerializationException;
 import com.smartfirehub.global.naming.ResourceKind;
 import com.smartfirehub.global.naming.ResourceNameGuard;
@@ -214,6 +215,10 @@ public class ApiConnectionService {
     repository.findNameForUpdate(id).orElseThrow(() -> new ApiConnectionNotFoundException(id));
     ApiConnectionRow existing =
         repository.findById(id).orElseThrow(() -> new ApiConnectionNotFoundException(id));
+    // 편집 충돌(WD-1446) — 잠금을 잡은 뒤 읽은 현재 수정 시각과 비교한다. 입력 검증·이름 중복(409)보다 먼저 봐야 오래된 화면의 저장이 다른 사유로
+    // 가려지지 않고, 잠금 아래라야 같은 기준의 동시 저장 둘 중 하나만 통과한다. expectedUpdatedAt 이 없으면 비교하지 않는다.
+    EditConflictException.check(
+        request.expectedUpdatedAt(), existing.updatedAt(), EDIT_CONFLICT_MESSAGE);
     String currentAuthType = existing.authType();
 
     // 입력 검증(인증 방식·인증 정보·기준 URL, 400)은 이름 중복(409)보다 먼저 — 입력 자체가 틀린 요청은 400 으로 답한다.
@@ -912,6 +917,10 @@ public class ApiConnectionService {
           "baseUrl 형식이 올바르지 않습니다 — http(s)://호스트[:포트]/경로 형태로 입력하세요");
     }
   }
+
+  /** 편집을 시작한 뒤 다른 곳에서 먼저 바뀐 연결을 저장하려 할 때의 409 EDIT_CONFLICT 메시지(WD-1446). */
+  public static final String EDIT_CONFLICT_MESSAGE =
+      "이 API 연결은 편집을 시작한 뒤 다른 곳에서 변경되었습니다. 다시 불러온 뒤 저장하세요.";
 
   /** API_KEY·BEARER 인데 baseUrl 에 사용자 정보가 새로 들어왔을 때의 안내(WD-681). */
   static final String USERINFO_NEEDS_BASIC_MESSAGE =
