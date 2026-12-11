@@ -85,31 +85,15 @@ public class PlatformTenantService {
    */
   @Transactional
   public TenantCreatedResponse create(CreateTenantRequest request, long operatorId) {
-    // WD-1324: Owner 의 존재·활성은 Owner 행을 잠그며(PG: FOR NO KEY UPDATE, Tibero: FOR UPDATE) 읽은 값 하나로 판단한다.
-    // 잠그지 않으면 "활성 확인 → 운영자 정지 커밋 → 멤버십 삽입" 순서로 비활성 Owner 의 테넌트가 생긴다.
-    // 정지(PlatformAccountService.deactivate)의 조건부 UPDATE 도 같은 행을 잠그므로 두 요청은 순차 실행과 같은 결과가 된다
-    // (생성이 먼저면 정지가 기다렸다 적용, 정지가 먼저면 생성이 기다렸다 비활성을 읽고 거절). 잠금은 이 트랜잭션 끝까지 유지된다.
-    // 잠그지 않은 조회(findById)의 활성 값은 낡을 수 있어 판단에 쓰지 않는다 — 거절 문구의 username 을 얻을 때만 쓴다.
-    boolean ownerActive =
+    // 먼저 잠그지 않고 Owner 의 존재·활성을 본다 — 흔한 잘못된 요청(없는 사용자·이미 비활성)은 테넌트 행·외부 계정 같은
+    // 부수효과 없이 바로 거절한다. 이 값은 낡을 수 있으므로 최종 판단은 외부 저장소 설정 뒤의 잠근 재확인(WD-1324)이 한다.
+    UserResponse owner =
         userRepository
-            .lockActiveFlag(request.ownerUserId())
+            .findById(request.ownerUserId())
             // Owner 없는 테넌트는 아무도 들어갈 수 없다 — 만들기 전에 막는다.
-            .orElseThrow(
-                () ->
-                    new FieldValidationException(
-                        "ownerUserId", "존재하지 않는 사용자입니다: " + request.ownerUserId()));
-    if (!ownerActive) {
-      // 비활성 계정은 로그인할 수 없다 — Owner 로 두면 아무도 들어갈 수 없는 테넌트가 만들어진다(WD-316).
-      // 화면의 Owner 검색은 비활성 계정을 빼지만, 고른 뒤 비활성화되는 경합·API 직접 호출은 서버만 막을 수 있다.
-      // 필드 단위 400 — 화면이 Owner 칸에 오류를 달 수 있게 한다(WD-1200). 행은 잠겨 있어 username 조회는 늘 성공한다.
-      String ownerName =
-          userRepository
-              .findById(request.ownerUserId())
-              .map(UserResponse::username)
-              .orElse(String.valueOf(request.ownerUserId()));
-      throw new FieldValidationException(
-          "ownerUserId",
-          "비활성화된 계정은 초기 Owner 로 지정할 수 없습니다. 계정을 다시 활성화하거나 다른 사용자를 선택하세요: " + ownerName);
+            .orElseThrow(() -> ownerNotFound(request.ownerUserId()));
+    if (!owner.isActive()) {
+      throw inactiveOwner(owner.username());
     }
     if (tenantRepository.slugExists(request.slug())) {
       // UNIQUE 위반을 500 으로 흘리지 않고 400 으로 알려준다.
@@ -138,6 +122,7 @@ public class PlatformTenantService {
     auditDetails.putAll(dataStore.auditDetails());
     // 전용 벡터 저장소 행 저장(같은 트랜잭션, 외부 부수효과 없음) — 감사에는 주소만(키 제외).
     auditDetails.putAll(vectorStoreSetupService.setUp(tenantId, request.vectorStore()));
+    lockOwnerAndRequireActive(request.ownerUserId(), owner.username());
     auditRecorder.record(
         operatorId,
         "TENANT_CREATE",
@@ -165,6 +150,42 @@ public class PlatformTenantService {
             .findById(tenantId)
             .orElseThrow(() -> new IllegalStateException("생성한 테넌트를 다시 읽지 못했다: " + tenantId));
     return new TenantCreatedResponse(tenant, dataStore.setupScript().orElse(null));
+  }
+
+  /**
+   * Owner 행을 잠그며(PG: FOR NO KEY UPDATE, Tibero: FOR UPDATE) 다시 읽어 활성이 아니면 거절한다(WD-1324).
+   *
+   * <p>앞의 잠그지 않은 확인 뒤 운영자 정지가 커밋되면 비활성 Owner 의 테넌트가 생긴다. 정지(PlatformAccountService.deactivate)의
+   * 조건부 UPDATE 도 같은 행을 잠그므로, 이 잠근 읽기로 두 요청은 순차 실행과 같은 결과가 된다 — 정지가 먼저 커밋됐으면 여기서 비활성을 읽고
+   * 거절(롤백·외부 계정 보상 DROP), 생성이 먼저 잠갔으면 정지가 이 트랜잭션 커밋까지 기다렸다 적용된다. 잠금은 커밋까지 유지된다.
+   *
+   * <p><b>일부러 외부 저장소 설정(DBA_AUTO 외부 계정 생성) 뒤, 감사·파이프라인 롤 생성 앞에 둔다</b>(WD-1324 리뷰 후속). 앞에 두면 고객 DB
+   * 호출이 도는 내내 Owner 의 비밀번호 변경·정지가 기다린다. 앞서 넣은 OWNER 멤버십의 FK 는 사용자 행에 키 공유 잠금만 걸어 정지의 UPDATE 를
+   * 막지 않는다. 롤 생성(별도 커밋)보다 앞이어야 거절돼도 고아 롤이 남지 않는다.
+   */
+  private void lockOwnerAndRequireActive(long ownerUserId, String ownerName) {
+    // 사용자 삭제는 없지만, 잠근 읽기에서 사라졌다면 Owner 없는 테넌트가 되므로 같은 400 으로 막는다.
+    boolean active =
+        userRepository.lockActiveFlag(ownerUserId).orElseThrow(() -> ownerNotFound(ownerUserId));
+    if (!active) {
+      // 거절 문구의 이름은 사전 확인에서 읽은 username 을 쓴다 — 잠근 값은 활성 여부만 돌려준다.
+      throw inactiveOwner(ownerName);
+    }
+  }
+
+  /** Owner 로 지정한 사용자가 없을 때의 필드 단위 400 — Owner 없는 테넌트는 아무도 들어갈 수 없어 만들기 전에 막는다. */
+  private static FieldValidationException ownerNotFound(long ownerUserId) {
+    return new FieldValidationException("ownerUserId", "존재하지 않는 사용자입니다: " + ownerUserId);
+  }
+
+  /**
+   * 비활성 Owner 거절. 비활성 계정은 로그인할 수 없어 Owner 로 두면 아무도 들어갈 수 없는 테넌트가 만들어진다(WD-316). 화면의 Owner 검색은
+   * 비활성 계정을 빼지만, 고른 뒤 비활성화되는 경합·API 직접 호출은 서버만 막을 수 있다. 필드 단위 400 — 화면이 Owner 칸에 오류를 단다(WD-1200).
+   */
+  private static FieldValidationException inactiveOwner(String ownerName) {
+    return new FieldValidationException(
+        "ownerUserId",
+        "비활성화된 계정은 초기 Owner 로 지정할 수 없습니다. 계정을 다시 활성화하거나 다른 사용자를 선택하세요: " + ownerName);
   }
 
   @Transactional(readOnly = true)

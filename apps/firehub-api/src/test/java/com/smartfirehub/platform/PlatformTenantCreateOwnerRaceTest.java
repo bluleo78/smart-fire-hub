@@ -1,21 +1,37 @@
 package com.smartfirehub.platform;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.smartfirehub.global.exception.FieldValidationException;
 import com.smartfirehub.platform.dto.CreateTenantRequest;
+import com.smartfirehub.global.tenant.TenantPipelineRoleProvisioner;
+import com.smartfirehub.global.tenant.TenantProvisioningService;
+import com.smartfirehub.notification.service.SseEmitterRegistry;
+import com.smartfirehub.platform.repository.PlatformTenantRepository;
 import com.smartfirehub.platform.service.PlatformAccountService;
+import com.smartfirehub.platform.service.PlatformAuditRecorder;
 import com.smartfirehub.platform.service.PlatformTenantService;
+import com.smartfirehub.platform.service.TenantDataStoreSetupService;
+import com.smartfirehub.platform.service.TenantDataStoreSetupService.SetupOutcome;
+import com.smartfirehub.platform.service.TenantScheduleResumer;
+import com.smartfirehub.platform.service.TenantVectorStoreSetupService;
+import com.smartfirehub.user.repository.UserRepository;
 import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.PausedTransactionRace;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import com.smartfirehub.support.TestUsers;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import org.jooq.DSLContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
 
 /**
@@ -31,6 +47,15 @@ class PlatformTenantCreateOwnerRaceTest extends IntegrationTestBase {
   @Autowired private DSLContext dsl;
   @Autowired private PlatformTenantService tenantService;
   @Autowired private PlatformAccountService accountService;
+  // 외부 저장소 설정 창을 붙잡은 서비스를 직접 조립할 때 쓰는 실제 협력자들(WD-1324 리뷰 후속)
+  @Autowired private PlatformTenantRepository tenantRepository;
+  @Autowired private TenantProvisioningService provisioningService;
+  @Autowired private UserRepository userRepository;
+  @Autowired private TenantPipelineRoleProvisioner pipelineRoleProvisioner;
+  @Autowired private PlatformAuditRecorder auditRecorder;
+  @Autowired private TenantVectorStoreSetupService vectorStoreSetupService;
+  @Autowired private TenantScheduleResumer scheduleResumer;
+  @Autowired private SseEmitterRegistry sseEmitterRegistry;
 
   private String marker;
   private long operator;
@@ -131,5 +156,62 @@ class PlatformTenantCreateOwnerRaceTest extends IntegrationTestBase {
         .as("생성된 테넌트 1개")
         .isEqualTo(1);
     assertThat(ownerActive()).isFalse();
+  }
+
+  /**
+   * WD-1324 리뷰 후속: 외부 저장소 설정(DBA_AUTO 면 고객 DB 계정 생성)이 도는 동안에는 Owner 행을 잠그지 않는다 — 그 사이 정지는 기다리지 않고
+   * 바로 커밋된다. 설정이 끝난 뒤의 잠근 재확인이 커밋된 비활성을 읽어 생성을 거절하고, 테넌트는 남지 않는다(외부 계정은 롤백 보상이 지운다).
+   *
+   * <p>로컬에 고객 DB 가 없으므로 저장소 설정만 래치로 붙잡는 가짜로 바꿔 서비스를 직접 조립한다. 나머지 협력자와 트랜잭션은 실제다.
+   */
+  @Test
+  void deactivateDuringExternalSetUp_doesNotWait_andCreateIsRejected() throws Exception {
+    CountDownLatch inSetUp = new CountDownLatch(1);
+    CountDownLatch releaseSetUp = new CountDownLatch(1);
+    TenantDataStoreSetupService blockingSetUp = Mockito.mock(TenantDataStoreSetupService.class);
+    Mockito.when(blockingSetUp.setUp(Mockito.anyLong(), Mockito.any()))
+        .thenAnswer(
+            invocation -> {
+              inSetUp.countDown();
+              // 외부 계정 생성이 오래 걸리는 상황 — 정지가 끝날 때까지 붙잡는다(최대 30초).
+              releaseSetUp.await(30, TimeUnit.SECONDS);
+              return SetupOutcome.none();
+            });
+    PlatformTenantService service =
+        new PlatformTenantService(
+            tenantRepository,
+            provisioningService,
+            userRepository,
+            pipelineRoleProvisioner,
+            auditRecorder,
+            blockingSetUp,
+            vectorStoreSetupService,
+            scheduleResumer,
+            sseEmitterRegistry);
+
+    // 생성의 실패는 future 가 담는다 — 아래에서 원인 예외로 꺼내 본다.
+    CompletableFuture<Void> create =
+        CompletableFuture.runAsync(
+            () ->
+                TenantRlsTestSupport.runInTenantTransaction(
+                    fixtureTransactionTemplate, null, () -> service.create(ownerRequest(), operator)));
+    try {
+      assertThat(inSetUp.await(30, TimeUnit.SECONDS)).as("생성이 외부 저장소 설정에 들어갔다").isTrue();
+
+      // 생성 트랜잭션이 외부 설정에 멈춰 있는 동안 정지 — Owner 행이 잠겨 있지 않으므로 바로 끝나야 한다.
+      CompletableFuture<Void> deactivate =
+          CompletableFuture.runAsync(() -> accountService.deactivate(owner, operator));
+      deactivate.get(10, TimeUnit.SECONDS);
+      assertThat(ownerActive()).as("정지가 외부 설정을 기다리지 않고 커밋됐다").isFalse();
+    } finally {
+      releaseSetUp.countDown();
+    }
+
+    assertThatThrownBy(() -> create.get(30, TimeUnit.SECONDS))
+        .isInstanceOf(ExecutionException.class)
+        .cause()
+        .isInstanceOfSatisfying(
+            FieldValidationException.class, e -> assertThat(e.getField()).isEqualTo("ownerUserId"));
+    assertThat(tenantIdBySlug()).as("비활성 Owner 의 테넌트는 만들어지지 않는다").isNull();
   }
 }
