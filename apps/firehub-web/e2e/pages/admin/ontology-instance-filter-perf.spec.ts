@@ -340,20 +340,20 @@ test.describe('그래프 탐색 필터 — 요소를 다시 만들지 않고 숨
     expect(selected).not.toContain(KEYS.equipment);
   });
 
-  test('숨겨진 노드의 선택은 풀리고, 다시 보여도 선택된 채 나타나지 않는다', async ({ authenticatedPage: page }) => {
+  // (WD-1398 뒤) 캔버스 선택은 서랍이 가리키는 노드 하나로만 맞춰진다 — 서랍 없이 cy.select() 로 고른 선택은
+  // 리스너가 곧바로 되돌리므로, 서랍을 연 탭으로 선택을 만든다. 숨기면 선택이 풀리고(WD-1282), 다시 보이면
+  // 서랍이 가리키는 그 노드만 선택된다(WD-1398 2) — 숨기 전 선택이 따로 되살아나 여러 개가 되지 않는다.
+  test('숨겨진 노드의 선택은 풀리고, 다시 보이면 서랍이 가리키는 노드만 선택된다', async ({ authenticatedPage: page }) => {
     await openExplore(page);
-    await page.evaluate((k) => {
-      (window as unknown as { __ontologyCy: { getElementById(id: string): { select(): void } } }).__ontologyCy
-        .getElementById(k)
-        .select();
-    }, KEYS.equipment);
-    expect(await evalCy(page, (cy) => cy.nodes(':selected').length)).toBe(1);
+    await tapNode(page, KEYS.equipment);
+    const selectedIds = () => evalCy(page, (cy) => cy.$('node:selected').map((n: { id(): string }) => n.id()));
+    await expect.poll(selectedIds).toEqual([KEYS.equipment]);
     await chip(page, 'Equipment').click();
     await nodeCount(page, 6);
     await expect.poll(() => evalCy(page, (cy) => cy.nodes('.filtered-out:selected').length)).toBe(0);
     await chip(page, 'Equipment').click();
     await nodeCount(page, 7);
-    await expect.poll(() => evalCy(page, (cy) => cy.nodes(':selected').length)).toBe(0);
+    await expect.poll(selectedIds).toEqual([KEYS.equipment]);
   });
 
   test('첫 진입 직후 캔버스가 프레임에 맞춰져 모든 노드가 컨테이너 안에 보인다(StrictMode 재마운트 가드)', async ({
