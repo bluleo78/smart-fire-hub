@@ -47,6 +47,22 @@ public final class PausedTransactionRace {
   public static <T> Outcome<T> run(
       TransactionTemplate transactionTemplate, Long tenantId, Runnable first, Supplier<T> second)
       throws Exception {
+    return run(transactionTemplate, tenantId, tenantId, first, second);
+  }
+
+  /**
+   * tx1·tx2 의 테넌트 컨텍스트를 따로 정해 경합을 재현한다 — 운영 경로에서 두 요청의 컨텍스트가 다를 때 쓴다.
+   *
+   * @param firstTenantId tx1 의 테넌트 컨텍스트(null 이면 컨텍스트 없음)
+   * @param secondTenantId tx2 의 테넌트 컨텍스트(null 이면 컨텍스트 없음)
+   */
+  public static <T> Outcome<T> run(
+      TransactionTemplate transactionTemplate,
+      Long firstTenantId,
+      Long secondTenantId,
+      Runnable first,
+      Supplier<T> second)
+      throws Exception {
     CountDownLatch firstDone = new CountDownLatch(1);
     CountDownLatch release = new CountDownLatch(1);
     ExecutorService pool = Executors.newFixedThreadPool(2);
@@ -56,7 +72,7 @@ public final class PausedTransactionRace {
               () -> {
                 TenantRlsTestSupport.runInTenantTransaction(
                     transactionTemplate,
-                    tenantId,
+                    firstTenantId,
                     () -> {
                       try {
                         first.run();
@@ -85,8 +101,8 @@ public final class PausedTransactionRace {
       Future<Outcome<T>> tx2 =
           pool.submit(
               () -> {
-                if (tenantId != null) {
-                  TenantContext.set(tenantId);
+                if (secondTenantId != null) {
+                  TenantContext.set(secondTenantId);
                 }
                 try {
                   return new Outcome<>(false, second.get(), null);
