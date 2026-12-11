@@ -97,7 +97,7 @@ export function usePipelineValidation(
         outputDatasetId: step.outputDatasetId,
         inputDatasetIds: step.inputDatasetIds,
         // 레거시 소문자 저장값(append 등)이 enum 검증에 막히지 않게 표준 이름으로 검증한다(저장 payload 와 같은 규칙, WD-1316 리뷰)
-        loadStrategy: normalizeLoadStrategy(step.loadStrategy),
+        loadStrategy: normalizeLoadStrategy(step.loadStrategy, step.scriptType),
         apiConfig: step.apiConfig,
         apiConnectionId: step.apiConnectionId,
       });

@@ -516,7 +516,7 @@ function StepConfigPanelInner({
   // 주므로). 설정을 가린 API_CALL·AI_CLASSIFY 스텝은 로드 전략 검증에 단서가 없어 서버가 받아 주므로 여기서도 막지 않는다.
   const loadStrategyMasked = !readOnly && !!step.scriptMasked && !isConfigMasked(step);
   // 레거시 소문자 저장값(append 등)도 선택·도움말이 맞게 보이도록 표준 이름으로 본다(저장·검증과 같은 규칙, WD-1316 리뷰)
-  const loadStrategyDisplay = normalizeLoadStrategy(step.loadStrategy);
+  const loadStrategyDisplay = normalizeLoadStrategy(step.loadStrategy, step.scriptType);
 
   return (
     /* 모바일: 전체 너비 + 상단 보더, 높이는 내용만큼(바깥 탭이 스크롤 — WD-456), lg+: 고정 400px 너비 + 좌측 보더 + 안쪽 스크롤 */
@@ -884,7 +884,7 @@ function StepConfigPanelInner({
                 원문을 볼 수 없는 스텝이라 로드 전략을 바꿀 수 없습니다
               </p>
             )}
-            {step.loadStrategy === 'MERGE' && hasPk && (
+            {loadStrategyDisplay === 'MERGE' && hasPk && (
               <p className="text-xs text-muted-foreground">PK: {pkNames.join(', ')}</p>
             )}
             {mergeApplicable && outputHidden && (

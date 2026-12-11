@@ -84,7 +84,7 @@ export function usePipelineSave({
         .map((tempId) => state.steps.find((s) => s.tempId === tempId)?.name.trim())
         .filter((name): name is string => !!name),
       // 레거시 소문자 저장값(append 등)도 표준 이름으로 보낸다(WD-1316 리뷰 — 규칙은 normalizeLoadStrategy 참고)
-      loadStrategy: normalizeLoadStrategy(step.loadStrategy),
+      loadStrategy: normalizeLoadStrategy(step.loadStrategy, step.scriptType),
       // 설정을 가린 API_CALL·AI_CLASSIFY 스텝(WD-1313)은 null 로 보낸다 — 서버가 같은 id·유형의 null 설정을 「저장된 설정 유지」로 해석한다.
       // 가린 SQL·PYTHON 스텝은 서버가 스크립트만 되채우므로 설정은 받은 그대로 둔다.
       apiConfig: isConfigMasked(step) ? null : trimCustomUrl(step, stripKvRows(step.apiConfig)),

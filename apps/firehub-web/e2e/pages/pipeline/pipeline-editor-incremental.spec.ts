@@ -49,6 +49,107 @@ test.describe('파이프라인 SQL 스텝 증분 처리', () => {
     await grantPipelinePermissions(page);
   });
 
+  // WD-1316 리뷰 후속: 레거시 소문자 저장값(merge)도 선택이 「병합」이면 PK 안내가 나와야 한다(원값이 아니라 표준 이름으로 판정)
+  test('레거시 소문자 merge 저장값이어도 PK 안내가 보인다', async ({ authenticatedPage: page }) => {
+    const step = createStep({
+      id: 5,
+      scriptContent: SQL,
+      loadStrategy: 'merge',
+      outputDatasetId: OUTPUT_DATASET_ID,
+      outputDatasetName: '출력 데이터셋',
+    });
+    await setupMocks(page, step, [
+      createColumn({ id: 1, columnName: 'code', isPrimaryKey: true, columnOrder: 0 }),
+    ]);
+    await page.goto('/pipelines/1');
+    await page.getByRole('button', { name: '수정' }).click();
+    await page.locator('.react-flow__node').first().click();
+
+    await expect(page.getByRole('combobox', { name: '로드 전략' })).toContainText('병합 (Merge)');
+    await expect(page.getByText('PK: code')).toBeVisible();
+  });
+
+  // WD-1316 리뷰 후속: 세 값이 아닌 레거시 저장값(upsert)은 러너와 같게 REPLACE 로 보이고 저장도 REPLACE 로 보낸다
+  test('해석할 수 없는 레거시 저장값(upsert)은 전체 교체로 보이고 PUT 은 REPLACE 다', async ({
+    authenticatedPage: page,
+  }) => {
+    const step = createStep({
+      id: 5,
+      scriptContent: 'SELECT 1',
+      loadStrategy: 'upsert',
+      outputDatasetId: OUTPUT_DATASET_ID,
+      outputDatasetName: '출력 데이터셋',
+    });
+    await setupMocks(page, step, []);
+    const putCapture = await mockApi(page, 'PUT', '/api/v1/pipelines/1', {}, { capture: true });
+    await page.goto('/pipelines/1');
+    await page.getByRole('button', { name: '수정' }).click();
+    await page.locator('.react-flow__node').first().click();
+
+    await expect(page.getByRole('combobox', { name: '로드 전략' })).toContainText('교체 (Replace)');
+    await expect(page.getByText('출력 테이블을 비운 후 새로 생성합니다')).toBeVisible();
+
+    await page.locator('#step-description').fill('설명만 바꿈');
+    await page.getByRole('button', { name: '저장', exact: true }).click();
+    const payload = (await putCapture.waitForRequest()).payload as { steps: Array<{ loadStrategy: string }> };
+    expect(payload.steps[0].loadStrategy).toBe('REPLACE');
+  });
+
+  // WD-1316 리뷰 후속: API_CALL 실행기는 「REPLACE 가 아니면 추가」라 해석할 수 없는 저장값(upsert)을 APPEND 로 돌린다.
+  // 화면·저장도 실행기와 같게 APPEND 여야 설명만 바꾼 저장 한 번에 쌓인 출력이 교체로 지워지지 않는다
+  test('API_CALL 스텝의 해석할 수 없는 레거시 저장값(upsert)은 추가로 보이고 PUT 은 APPEND 다', async ({
+    authenticatedPage: page,
+  }) => {
+    const step = createStep({
+      id: 5,
+      scriptType: 'API_CALL',
+      scriptContent: undefined,
+      loadStrategy: 'upsert',
+      outputDatasetId: OUTPUT_DATASET_ID,
+      outputDatasetName: '출력 데이터셋',
+      apiConfig: { customUrl: 'https://example.com/api', method: 'GET', fieldMappings: [{ sourceField: 'a', targetColumn: 'code' }] },
+    });
+    await setupMocks(page, step, [createColumn({ id: 1, columnName: 'code', isPrimaryKey: false, columnOrder: 0 })]);
+    const putCapture = await mockApi(page, 'PUT', '/api/v1/pipelines/1', {}, { capture: true });
+    await page.goto('/pipelines/1');
+    await page.getByRole('button', { name: '수정' }).click();
+    await page.locator('.react-flow__node').first().click();
+
+    await expect(page.getByRole('combobox', { name: '로드 전략' })).toContainText('추가 (Append)');
+
+    await page.locator('#step-description').fill('설명만 바꿈');
+    await page.getByRole('button', { name: '저장', exact: true }).click();
+    const payload = (await putCapture.waitForRequest()).payload as { steps: Array<{ loadStrategy: string }> };
+    expect(payload.steps[0].loadStrategy).toBe('APPEND');
+  });
+
+  // WD-1316 리뷰 후속: 운영 PYTHON 러너(실행기 켬)는 원문이 REPLACE 일 때만 맞바꾸므로 해석할 수 없는 저장값(upsert)은 추가로 돈다.
+  // 화면·저장도 APPEND 여야 설명만 바꾼 저장 한 번에 쌓인 출력이 교체로 지워지지 않는다
+  test('PYTHON 스텝의 해석할 수 없는 레거시 저장값(upsert)은 추가로 보이고 PUT 은 APPEND 다', async ({
+    authenticatedPage: page,
+  }) => {
+    const step = createStep({
+      id: 5,
+      scriptType: 'PYTHON',
+      scriptContent: "print('[]')",
+      loadStrategy: 'upsert',
+      outputDatasetId: OUTPUT_DATASET_ID,
+      outputDatasetName: '출력 데이터셋',
+    });
+    await setupMocks(page, step, []);
+    const putCapture = await mockApi(page, 'PUT', '/api/v1/pipelines/1', {}, { capture: true });
+    await page.goto('/pipelines/1');
+    await page.getByRole('button', { name: '수정' }).click();
+    await page.locator('.react-flow__node').first().click();
+
+    await expect(page.getByRole('combobox', { name: '로드 전략' })).toContainText('추가 (Append)');
+
+    await page.locator('#step-description').fill('설명만 바꿈');
+    await page.getByRole('button', { name: '저장', exact: true }).click();
+    const payload = (await putCapture.waitForRequest()).payload as { steps: Array<{ loadStrategy: string }> };
+    expect(payload.steps[0].loadStrategy).toBe('APPEND');
+  });
+
   test('PK가 있는 출력이면 MERGE를 고를 수 있고 PK가 표시되며 저장 payload에 반영된다', async ({
     authenticatedPage: page,
   }) => {

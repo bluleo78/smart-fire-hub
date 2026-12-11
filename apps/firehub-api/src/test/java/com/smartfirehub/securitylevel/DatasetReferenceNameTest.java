@@ -1955,6 +1955,136 @@ class DatasetReferenceNameTest extends IntegrationTestBase {
     assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(200);
   }
 
+  @Test
+  void update_maskedStepStoredUnparseableLegacyStrategyResentAsIs_savesAsReplace()
+      throws Exception {
+    // WD-1316 리뷰 후속: 저장값이 세 전략 어느 것도 아닌 레거시 문자열(upsert)이어도, 받은 그대로 돌려보낸 저장은 막히지 않는다 —
+    // 러너와 같게 REPLACE 로 보고 정규화해 저장한다.
+    long p = createPipelineAsHigh(hiddenId);
+    assertThat(step(p, lowToken).get("scriptMasked").asBoolean()).isTrue();
+    Map<String, Object> s = maskedStepResent(p, null);
+    setStoredLoadStrategy(((Number) s.get("id")).longValue(), "upsert");
+    s.put("loadStrategy", "upsert");
+    MockHttpServletResponse r = putAsLow(p, s);
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(200);
+    assertThat(storedLoadStrategy(p)).isEqualTo("REPLACE");
+  }
+
+  @Test
+  void update_maskedStepStoredUnparseableLegacyStrategyResentAsReplace_saves() throws Exception {
+    // 화면은 해석 불가 저장값을 러너처럼 REPLACE 로 보여 REPLACE 로 보낸다 — 실제 동작이 같으므로 바꾸기로 보지 않는다.
+    long p = createPipelineAsHigh(hiddenId);
+    Map<String, Object> s = maskedStepResent(p, null);
+    setStoredLoadStrategy(((Number) s.get("id")).longValue(), "upsert");
+    s.put("loadStrategy", "REPLACE");
+    MockHttpServletResponse r = putAsLow(p, s);
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(200);
+    assertThat(storedLoadStrategy(p)).isEqualTo("REPLACE");
+  }
+
+  @Test
+  void update_maskedStepStoredUnparseableLegacyStrategyChanged_stillRejected() throws Exception {
+    // 실제 동작이 달라지는 값(APPEND)으로 바꿔 보내면 해석 불가 레거시여도 바꾸기 거부 문구로 막힌다.
+    long p = createPipelineAsHigh(hiddenId);
+    Map<String, Object> s = maskedStepResent(p, null);
+    setStoredLoadStrategy(((Number) s.get("id")).longValue(), "upsert");
+    s.put("loadStrategy", "APPEND");
+    MockHttpServletResponse r = putAsLow(p, s);
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
+    assertThat(r.getContentAsString()).contains("받은 loadStrategy 를 그대로 보내세요");
+    assertThat(storedLoadStrategy(p)).isEqualTo("upsert");
+  }
+
+  @Test
+  void update_visibleStepUnparseableLegacyStrategy_stillRejected() throws Exception {
+    // 원문을 볼 수 있는 편집자는 선택을 바꿀 수 있으므로 해석 불가 값은 그대로 거부한다(완화는 되채운 가린 스텝만).
+    long p = createPipelineAsHigh(hiddenId);
+    JsonNode high = step(p, highToken);
+    Map<String, Object> s = maskedStepResent(p, null);
+    s.put("scriptContent", high.get("scriptContent").asText());
+    setStoredLoadStrategy(((Number) s.get("id")).longValue(), "upsert");
+    s.put("loadStrategy", "upsert");
+    MockHttpServletResponse r =
+        send(put("/api/v1/pipelines/" + p), highToken, pipelineBody("v2", List.of(s)));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
+    assertThat(r.getContentAsString()).contains("알 수 없는 로드 전략입니다");
+  }
+
+  @Test
+  void update_maskedStepTypoStrategyNotStoredValue_rejectedAsUnknown() throws Exception {
+    // WD-1316 리뷰 후속: 완화는 저장된 레거시 값을 그대로 돌려보낸 왕복만이다. 저장값(REPLACE)과 다른 해석 불가 문자열(오타)은
+    // 러너 해석이 같아도 받지 않고 보통 스텝처럼 거부한다 — 오타가 REPLACE 로 조용히 저장되지 않게.
+    long p = createPipelineAsHigh(hiddenId);
+    Map<String, Object> s = maskedStepResent(p, null);
+    s.put("loadStrategy", "APPNED");
+    MockHttpServletResponse r = putAsLow(p, s);
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
+    assertThat(r.getContentAsString()).contains("알 수 없는 로드 전략입니다");
+    assertThat(storedLoadStrategy(p)).isEqualTo("REPLACE");
+  }
+
+  @Test
+  void update_maskedPythonStepStoredUnparseableLegacyStrategyResentAsIs_savesAsAppend()
+      throws Exception {
+    // WD-1316 리뷰 후속: 운영 PYTHON 러너는 원문이 REPLACE 일 때만 맞바꾸므로 해석 불가 값(upsert)은 추가로 돈다. 받은 그대로 돌려보낸
+    // 저장은 그 동작과 같은 APPEND 로 정규화한다(REPLACE 로 저장하면 다음 실행부터 쌓인 출력이 지워진다).
+    long p = createMaskedPythonPipelineAsHigh();
+    Map<String, Object> s = maskedPythonStepResent(p);
+    setStoredLoadStrategy(((Number) s.get("id")).longValue(), "upsert");
+    s.put("loadStrategy", "upsert");
+    MockHttpServletResponse r = putAsLow(p, s);
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(200);
+    assertThat(storedLoadStrategy(p)).isEqualTo("APPEND");
+  }
+
+  @Test
+  void update_maskedPythonStepStoredUnparseableLegacyStrategyChangedToReplace_stillRejected()
+      throws Exception {
+    // 같은 PYTHON 스텝을 REPLACE 로 보내면 실제 동작(추가 → 교체)이 바뀌므로 바꾸기 거부 문구로 막힌다.
+    long p = createMaskedPythonPipelineAsHigh();
+    Map<String, Object> s = maskedPythonStepResent(p);
+    setStoredLoadStrategy(((Number) s.get("id")).longValue(), "upsert");
+    s.put("loadStrategy", "REPLACE");
+    MockHttpServletResponse r = putAsLow(p, s);
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
+    assertThat(r.getContentAsString()).contains("받은 loadStrategy 를 그대로 보내세요");
+    assertThat(storedLoadStrategy(p)).isEqualTo("upsert");
+  }
+
+  /**
+   * 가린 PYTHON 스텝 파이프라인을 높은 등급으로 만든다 — 숨긴 출력은 PYTHON 저장 게이트가 따로 막으므로(403) 출력은 보이고 입력이 숨겨진 스텝으로 만든 뒤
+   * DB 에서 유형·원문을 PYTHON 으로 바꾼다(update_maskedPythonStepRestoredButBlocked_rejectedWithoutReason 과 같은
+   * 방식).
+   */
+  private long createMaskedPythonPipelineAsHigh() throws Exception {
+    Map<String, Object> created = sqlStep("s1", visibleId);
+    created.put("inputDatasetIds", List.of(hiddenId));
+    MockHttpServletResponse c =
+        send(post("/api/v1/pipelines"), highToken, pipelineBody("v1", List.of(created)));
+    assertThat(c.getStatus()).as(c.getContentAsString()).isEqualTo(201);
+    long p = json(c).get("id").asLong();
+    pipelines.add(p);
+    TenantRlsTestSupport.runInTenantTransaction(
+        fixtureTransactionTemplate,
+        DEFAULT_TEST_TENANT_ID,
+        () ->
+            dsl.execute(
+                "update pipeline_step set script_type = 'PYTHON', script_content = ?"
+                    + " where pipeline_id = ?",
+                "print('[]')",
+                p));
+    assertThat(step(p, lowToken).get("scriptMasked").asBoolean()).isTrue();
+    return p;
+  }
+
+  /** 낮은 등급이 받은 가린 PYTHON 스텝을 원문 없이 그대로 되돌려 보낼 요청. */
+  private Map<String, Object> maskedPythonStepResent(long p) throws Exception {
+    Map<String, Object> s = maskedStepResent(p, null);
+    s.put("scriptType", "PYTHON");
+    s.put("inputDatasetIds", List.of(hiddenId));
+    return s;
+  }
+
   /** 가린 API_CALL 파이프라인(저장 로드 전략 REPLACE)을 높은 등급으로 만든다. */
   private long createMaskedApiCallPipelineAsHigh() throws Exception {
     long p =
@@ -1977,8 +2107,7 @@ class DatasetReferenceNameTest extends IntegrationTestBase {
   }
 
   @Test
-  void update_maskedApiCallStepLowercaseDifferentFromStored_savedAsStandardName()
-      throws Exception {
+  void update_maskedApiCallStepLowercaseDifferentFromStored_savedAsStandardName() throws Exception {
     // 가린 API_CALL 스텝의 로드 전략은 변경 검사 대상이 아니다(단서가 없다). 소문자 값은 일반 스텝과 같이 대소문자 무시로
     // 해석해(WD-1327) 표준 이름으로 저장한다 — 비표준 값이 새로 저장되지 않는다(WD-1316 리뷰, 손 머지에서 WD-1327 규칙에 맞춤).
     long p = createMaskedApiCallPipelineAsHigh();

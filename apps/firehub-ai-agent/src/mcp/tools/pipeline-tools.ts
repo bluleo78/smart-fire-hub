@@ -219,7 +219,7 @@ export function registerPipelineTools(
 
     safeTool(
       'update_pipeline',
-      '파이프라인을 수정합니다. steps를 제공하면 전체 스텝이 교체됩니다. 현재 스텝을 유지하려면 steps를 생략해야 하며, 빈 목록([])은 보낼 수 없습니다(최소 1개). get_pipeline 이 돌려준 스텝 중 scriptMasked 가 true 인 스텝(조회자가 볼 수 없는 데이터셋을 다뤄 원문이 가려진 스텝)은 id·scriptType 을 그대로 두고 scriptContent 를 비워(null 또는 생략) 보내세요 — 서버가 저장된 원문을 유지합니다. 새 SQL 로 덮어쓰지 마세요. scriptMasked 스텝은 loadStrategy 도 get_pipeline 이 준 값을 대문자로만 바꿔 그대로 보내세요(예: append → APPEND — 서버가 저장값과 대소문자 없이 비교해 저장값을 유지합니다. 생략하면 REPLACE 로 보아 저장값과 다르면 거부될 수 있습니다). 그 스텝의 outputDatasetId·inputDatasetIds 도 get_pipeline 이 준 값 그대로 보내야 합니다(바꾸면 서버가 거부합니다). AI_CLASSIFY·API_CALL 스텝이 scriptMasked 면 aiConfig·apiConfig 를 비워(null) 보내면 서버가 저장 설정을 유지합니다(apiConnectionId 도 그대로 보내야 하며 바꾸면 거부됩니다).',
+      '파이프라인을 수정합니다. steps를 제공하면 전체 스텝이 교체됩니다. 현재 스텝을 유지하려면 steps를 생략해야 하며, 빈 목록([])은 보낼 수 없습니다(최소 1개). get_pipeline 이 돌려준 스텝 중 scriptMasked 가 true 인 스텝(조회자가 볼 수 없는 데이터셋을 다뤄 원문이 가려진 스텝)은 id·scriptType 을 그대로 두고 scriptContent 를 비워(null 또는 생략) 보내세요 — 서버가 저장된 원문을 유지합니다. 새 SQL 로 덮어쓰지 마세요. scriptMasked 스텝은 loadStrategy 도 get_pipeline 이 준 값을 대문자로만 바꿔 그대로 보내세요(예: append → APPEND — 서버가 표준 이름으로 저장합니다. REPLACE·APPEND·MERGE 가 아닌 레거시 값은 실행기가 해석하는 대로 SQL 스텝이면 REPLACE, PYTHON·API_CALL·AI_CLASSIFY 스텝이면 APPEND 로 보내세요. 생략하면 REPLACE 로 보아 저장값과 다르면 거부될 수 있습니다). 그 스텝의 outputDatasetId·inputDatasetIds 도 get_pipeline 이 준 값 그대로 보내야 합니다(바꾸면 서버가 거부합니다). AI_CLASSIFY·API_CALL 스텝이 scriptMasked 면 aiConfig·apiConfig 를 비워(null) 보내면 서버가 저장 설정을 유지합니다(apiConnectionId 도 그대로 보내야 하며 바꾸면 거부됩니다).',
       {
         id: z.number().describe('파이프라인 ID'),
         name: z.string().describe('파이프라인 이름 (필수)'),
