@@ -94,7 +94,11 @@ public class EmailDeliveryChannel implements DeliveryChannel {
    * 기록</b>을 남겼다 — 같은 결함의 두 번째 서식지라 함께 닫는다.
    */
   @Override
-  public void deliver(ProactiveJobResponse job, Long executionId, ProactiveResult result) {
+  public void deliver(
+      ProactiveJobResponse job,
+      Long executionId,
+      ProactiveResult result,
+      ReportDeliveryAccess access) {
     Map<String, String> smtp = settingsService.getSmtpConfig();
     String host = smtp.getOrDefault("smtp.host", "");
     if (host.isBlank()) {
@@ -175,8 +179,12 @@ public class EmailDeliveryChannel implements DeliveryChannel {
       // API PDF 내려받기(requireReportExportable)와 같은 export_policy 기준이다. 요약만 나가는 메일(HTML 리포트 + 첨부 없음)은
       // 내보낼 전문이 없어 실행 행을 읽지 않는다.
       boolean fullContentGoesOut = attachPdfRequested || !hasHtmlReport;
+      // 열 수 없는 리포트(BLOCKED·UNKNOWN, WD-1423)는 작업 소유자의 현재 등급 판정이 이미 끝난 값이다 — 요약·전문 모두 싣지 않고 고정 안내
+      // 한 줄만 둔다. export_policy 조회(contentBlockNotice)는 같은 사실을 다른 문구로 한 번 더 말하게 되므로 아예 부르지 않는다.
       Optional<String> contentNotice =
-          fullContentGoesOut ? contentBlockNotice(job, executionId) : Optional.empty();
+          !access.visible()
+              ? Optional.of(withWebHint(access.emailNotice()))
+              : fullContentGoesOut ? contentBlockNotice(job, executionId) : Optional.empty();
       if (hasHtmlReport || contentNotice.isPresent()) {
         // 요약은 Thymeleaf 템플릿의 summary 박스에 이미 표시되므로 sections는 비운다.
         // HTML 리포트면 전체 리포트는 PDF 첨부 + "웹에서 보기" 링크로 제공하고, 정책에 막혔으면 섹션 전문도 본문에 싣지 않는다.
@@ -198,7 +206,8 @@ public class EmailDeliveryChannel implements DeliveryChannel {
             contentNotice.get());
       }
       String html =
-          renderTemplate(job, executionId, result, templateSections, contentNotice.orElse(null));
+          renderTemplate(
+              job, executionId, result, templateSections, contentNotice.orElse(null), access);
       String fromAddress = smtp.getOrDefault("smtp.from_address", DEFAULT_FROM);
       if (fromAddress.isBlank()) fromAddress = DEFAULT_FROM;
 
@@ -350,7 +359,8 @@ public class EmailDeliveryChannel implements DeliveryChannel {
       Long executionId,
       ProactiveResult result,
       List<Map<String, Object>> templateSections,
-      String contentNotice) {
+      String contentNotice,
+      ReportDeliveryAccess access) {
     // "웹에서 보기" URL 구성: baseUrl이 없으면 빈 문자열(템플릿에서 조건부 표시)
     String reportUrl = "";
     if (hasWebLink()) {
@@ -364,7 +374,11 @@ public class EmailDeliveryChannel implements DeliveryChannel {
     ctx.setVariable("generatedAt", LocalDateTime.now().format(DISPLAY_FORMATTER));
     ctx.setVariable("sections", templateSections);
     // summary 마크다운을 HTML로 변환하여 이메일에서 굵게, 목록 등이 렌더링되도록 한다
-    ctx.setVariable("summary", reportRenderUtils.markdownToHtml(result.notificationSummary()));
+    // 열 수 없는 리포트면 요약을 만들지 않는다(notificationSummary 도 부르지 않아 출처 미확인 수치 경고 줄도 빠진다) — 빈 문자열이면 요약 박스가
+    // 그려지지 않는다(WD-1423).
+    ctx.setVariable(
+        "summary",
+        access.visible() ? reportRenderUtils.markdownToHtml(result.notificationSummary()) : "");
     ctx.setVariable("reportUrl", reportUrl);
     // 정책(또는 등급 확인 실패)으로 리포트 전문을 싣지 않은 경우의 안내 문구(아니면 null) — 템플릿에서 th:text 로만 출력한다(WD-1421)
     ctx.setVariable("contentNotice", contentNotice);

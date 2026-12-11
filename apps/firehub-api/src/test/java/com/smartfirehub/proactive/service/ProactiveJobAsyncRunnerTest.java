@@ -17,6 +17,8 @@ import com.smartfirehub.proactive.repository.ProactiveJobExecutionRepository;
 import com.smartfirehub.proactive.repository.ProactiveJobRepository;
 import com.smartfirehub.proactive.repository.ReportTemplateRepository;
 import com.smartfirehub.proactive.service.delivery.DeliveryChannel;
+import com.smartfirehub.proactive.service.delivery.ReportDeliveryAccess;
+import com.smartfirehub.proactive.service.delivery.ReportDeliveryAccessResolver;
 import com.smartfirehub.settings.model.AiBehaviorDefaults;
 import com.smartfirehub.settings.model.AiCredential;
 import com.smartfirehub.settings.model.UnknownAgentTypeException;
@@ -62,6 +64,7 @@ class ProactiveJobAsyncRunnerTest {
   @Mock DeliveryChannel chatChannel;
   @Mock TenantRepository tenantRepository;
   @Mock MetricSqlAccessChecker metricSqlAccessChecker;
+  @Mock ReportDeliveryAccessResolver reportDeliveryAccessResolver;
   private final ProactiveExecutionRegistry executionRegistry = new ProactiveExecutionRegistry();
 
   /** 실행 테넌트(WD-174 워크스페이스 정지 확인이 컨텍스트에서 읽는다). */
@@ -136,13 +139,18 @@ class ProactiveJobAsyncRunnerTest {
             tenantRepository,
             new ProactiveReportLevelRecorder(executionRepository),
             metricSqlAccessChecker,
-            executionRegistry);
+            executionRegistry,
+            reportDeliveryAccessResolver);
     // 운영에서는 스케줄러·요청이 테넌트 컨텍스트를 세운 채 실행기를 부른다 — 기본은 ACTIVE 워크스페이스(WD-174)
     TenantContext.set(TENANT_ID);
     lenient().when(tenantRepository.isActive(TENANT_ID)).thenReturn(true);
     // 기본은 자격 있는 주인(WD-166) — 건너뜀 테스트만 사유를 돌려주게 바꾼다
     lenient().when(ownerEligibility.findIneligibilityReason(USER_ID)).thenReturn(Optional.empty());
     lenient().when(chatChannel.type()).thenReturn("CHAT");
+    // 기본은 열 수 있는 리포트(VISIBLE) — 기존 테스트가 판정 도입 전 동작 그대로 통과하게 한다(WD-1423)
+    lenient()
+        .when(reportDeliveryAccessResolver.resolve(any(), any()))
+        .thenReturn(ReportDeliveryAccess.VISIBLE);
 
     ProactiveJobResponse job =
         new ProactiveJobResponse(
@@ -517,7 +525,7 @@ class ProactiveJobAsyncRunnerTest {
       verify(proactiveJobRepository).updateLastExecuted(eq(JOB_ID), notNull(), any(), any());
     }
     verifyNoInteractions(contextCollector, aiClient, aiCredentialService, notificationDispatcher);
-    verify(chatChannel, never()).deliver(any(), any(), any());
+    verify(chatChannel, never()).deliver(any(), any(), any(), any());
   }
 
   /**
@@ -535,7 +543,7 @@ class ProactiveJobAsyncRunnerTest {
     verify(executionRepository, never()).updateResult(any(), any(), any(), any());
     verifyNoInteractions(
         ownerEligibility, contextCollector, aiClient, aiCredentialService, notificationDispatcher);
-    verify(chatChannel, never()).deliver(any(), any(), any());
+    verify(chatChannel, never()).deliver(any(), any(), any(), any());
   }
 
   /** [WD-166] 양성 대조 — 자격 있는 주인의 작업은 그대로 실행되고 전달된다. */
@@ -556,7 +564,7 @@ class ProactiveJobAsyncRunnerTest {
 
     verify(ownerEligibility).findIneligibilityReason(USER_ID);
     verify(executionRepository).updateResult(eq(EXECUTION_ID), eq("COMPLETED"), any(), any());
-    verify(chatChannel).deliver(any(), eq(EXECUTION_ID), any());
+    verify(chatChannel).deliver(any(), eq(EXECUTION_ID), any(), any());
   }
 
   /** 정리기가 먼저 FAILED 로 닫았다면 늦은 AI 결과를 사용자에게 발송하지 않는다(WD-258). */
@@ -574,9 +582,77 @@ class ProactiveJobAsyncRunnerTest {
 
     runner.executeJob(JOB_ID, USER_ID, null);
 
-    verify(chatChannel, never()).deliver(any(), any(), any());
+    verify(chatChannel, never()).deliver(any(), any(), any(), any());
     verifyNoInteractions(notificationDispatcher);
     assertThat(executionRegistry.snapshot()).isEmpty();
+  }
+
+  // ---------- WD-1423: 발송 직전 리포트 등급 판정 ----------
+
+  private void stubResultForDelivery() {
+    when(aiCredentialService.resolve()).thenReturn(new AiCredential.Sdk("", "sk-test"));
+    when(aiClient.execute(any(), any(), any(), any(), any(), any(), any(), any()))
+        .thenReturn(new ProactiveResult("리포트", List.of(), null, null, "요약 내용", null));
+  }
+
+  /** 직접 경로 — 판정 결과(BLOCKED)가 각 채널 deliver 에 그대로 넘어가고 deliveredChannels 는 지금처럼 기록된다. */
+  @Test
+  void execute_directPath_passesResolvedAccessToChannels() {
+    stubResultForDelivery();
+    when(reportDeliveryAccessResolver.resolve(EXECUTION_ID, USER_ID))
+        .thenReturn(ReportDeliveryAccess.BLOCKED);
+
+    runner.executeJob(JOB_ID, USER_ID, null);
+
+    verify(chatChannel).deliver(any(), eq(EXECUTION_ID), any(), eq(ReportDeliveryAccess.BLOCKED));
+    verify(executionRepository).updateDeliveredChannels(EXECUTION_ID, List.of("CHAT"));
+    // 채널마다 다시 판정하지 않는다 — 실행당 한 번
+    verify(reportDeliveryAccessResolver, times(1)).resolve(any(), any());
+  }
+
+  /** 아웃박스 경로 — enqueue 전에 한 번 판정한 값이 매퍼에 쓰여 Payload 요약이 짧은 BLOCKED 문구가 된다. */
+  @Test
+  void execute_outboxPath_passesResolvedAccessToMapper() {
+    stubResultForDelivery();
+    org.springframework.test.util.ReflectionTestUtils.setField(
+        runner, "notificationOutboxEnabled", true);
+    when(reportDeliveryAccessResolver.resolve(EXECUTION_ID, USER_ID))
+        .thenReturn(ReportDeliveryAccess.BLOCKED);
+
+    runner.executeJob(JOB_ID, USER_ID, null);
+
+    ArgumentCaptor<com.smartfirehub.notification.NotificationRequest> captor =
+        ArgumentCaptor.forClass(com.smartfirehub.notification.NotificationRequest.class);
+    verify(notificationDispatcher).enqueue(captor.capture());
+    assertThat(captor.getValue().standardPayload().summary())
+        .isEqualTo(ReportDeliveryAccess.BLOCKED.shortNotice());
+    verify(reportDeliveryAccessResolver, times(1)).resolve(any(), any());
+    verify(chatChannel, never()).deliver(any(), any(), any(), any());
+  }
+
+  /** 판정을 못 해 UNKNOWN 이어도 발송은 막지 않는다 — 채널은 호출되고 deliveredChannels 도 기록된다. */
+  @Test
+  void execute_resolverUnknown_stillDelivers() {
+    stubResultForDelivery();
+    when(reportDeliveryAccessResolver.resolve(EXECUTION_ID, USER_ID))
+        .thenReturn(ReportDeliveryAccess.UNKNOWN);
+
+    runner.executeJob(JOB_ID, USER_ID, null);
+
+    verify(chatChannel).deliver(any(), eq(EXECUTION_ID), any(), eq(ReportDeliveryAccess.UNKNOWN));
+    verify(executionRepository).updateDeliveredChannels(EXECUTION_ID, List.of("CHAT"));
+  }
+
+  /** 정리기와의 경합에서 져 return 하면 판정(등급 조회)도 하지 않는다 — 발송하지 않을 결과에 쿼리를 쓰지 않는다. */
+  @Test
+  void execute_lostRace_noResolve() {
+    stubResultForDelivery();
+    when(executionRepository.updateResult(eq(EXECUTION_ID), eq("COMPLETED"), any(), any()))
+        .thenReturn(false);
+
+    runner.executeJob(JOB_ID, USER_ID, null);
+
+    verifyNoInteractions(reportDeliveryAccessResolver);
   }
 
   // ---------- 실패 기록이 0행일 때의 로그 구분(WD-258 최종 리뷰) ----------

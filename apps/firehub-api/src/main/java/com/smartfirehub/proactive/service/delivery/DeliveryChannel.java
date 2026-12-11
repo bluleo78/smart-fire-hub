@@ -7,5 +7,9 @@ public interface DeliveryChannel {
 
   String type();
 
-  void deliver(ProactiveJobResponse job, Long executionId, ProactiveResult result);
+  void deliver(
+      ProactiveJobResponse job,
+      Long executionId,
+      ProactiveResult result,
+      ReportDeliveryAccess access);
 }

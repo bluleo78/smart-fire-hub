@@ -12,6 +12,7 @@ import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.util.StringUtils.countOccurrencesOf;
 
@@ -152,7 +153,8 @@ class EmailDeliveryChannelTest {
     Map<String, Object> config = Map.of("channels", List.of("EMAIL"));
     ProactiveJobResponse job = makeJob(1L, config);
 
-    assertThatThrownBy(() -> emailDeliveryChannel.deliver(job, 1L, makeResult()))
+    assertThatThrownBy(
+            () -> emailDeliveryChannel.deliver(job, 1L, makeResult(), ReportDeliveryAccess.VISIBLE))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("SMTP 서버가 설정되지 않아")
         .hasMessageContaining("관리 › 설정 › 이메일 탭");
@@ -184,7 +186,7 @@ class EmailDeliveryChannelTest {
     ProactiveJobResponse job = makeJob(1L, config);
 
     // mock sender 로 보낸다(WD-676 — 실제 SMTP 실패를 삼키던 동작에 기대지 않는다)
-    emailDeliveryChannel.deliver(job, 1L, makeResult());
+    emailDeliveryChannel.deliver(job, 1L, makeResult(), ReportDeliveryAccess.VISIBLE);
 
     // Verify owner email was resolved
     verify(recipientResolver).activeUsers(List.of(1L));
@@ -219,7 +221,7 @@ class EmailDeliveryChannelTest {
             "요약",
             new ProactiveResult.NumberCheck(true, List.of(), 3));
 
-    emailDeliveryChannel.deliver(makeJob(1L, config), 1L, result);
+    emailDeliveryChannel.deliver(makeJob(1L, config), 1L, result, ReportDeliveryAccess.VISIBLE);
 
     verify(reportRenderUtils).markdownToHtml("⚠ 출처를 확인하지 못한 수치 3개가 있습니다 — 실행 결과 화면에서 확인하세요.\n\n요약");
   }
@@ -249,7 +251,7 @@ class EmailDeliveryChannelTest {
     ProactiveJobResponse job = makeJob(99L, config);
 
     // mock sender 로 두 사람에게 보낸다
-    emailDeliveryChannel.deliver(job, 1L, makeResult());
+    emailDeliveryChannel.deliver(job, 1L, makeResult(), ReportDeliveryAccess.VISIBLE);
     verify(mailSender, times(2)).send(any(MimeMessage.class));
 
     verify(recipientResolver).activeUsers(List.of(10L, 20L));
@@ -276,7 +278,7 @@ class EmailDeliveryChannelTest {
                     "recipientEmails", List.of("external@example.com"))));
     ProactiveJobResponse job = makeJob(99L, config);
 
-    emailDeliveryChannel.deliver(job, 1L, makeResult());
+    emailDeliveryChannel.deliver(job, 1L, makeResult(), ReportDeliveryAccess.VISIBLE);
 
     // 외부 메일만 지정 — 작업 주인으로 대체하지 않는다
     verify(recipientResolver, never()).activeUsers(List.of(99L));
@@ -302,7 +304,8 @@ class EmailDeliveryChannelTest {
                     "recipientEmails", List.of())));
     ProactiveJobResponse job = makeJob(99L, config);
 
-    assertThatThrownBy(() -> emailDeliveryChannel.deliver(job, 1L, makeResult()))
+    assertThatThrownBy(
+            () -> emailDeliveryChannel.deliver(job, 1L, makeResult(), ReportDeliveryAccess.VISIBLE))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("받을 수 있는 수신자가 없습니다");
     verify(recipientResolver, never()).activeUsers(List.of(99L));
@@ -330,7 +333,7 @@ class EmailDeliveryChannelTest {
                     "recipientEmails", List.of("external@example.com"))));
     ProactiveJobResponse job = makeJob(99L, config);
 
-    emailDeliveryChannel.deliver(job, 1L, makeResult());
+    emailDeliveryChannel.deliver(job, 1L, makeResult(), ReportDeliveryAccess.VISIBLE);
 
     // Registered user resolved
     verify(recipientResolver).activeUsers(List.of(10L));
@@ -365,7 +368,7 @@ class EmailDeliveryChannelTest {
                     true)));
     ProactiveJobResponse job = makeJob(99L, config);
 
-    emailDeliveryChannel.deliver(job, 1L, makeResult());
+    emailDeliveryChannel.deliver(job, 1L, makeResult(), ReportDeliveryAccess.VISIBLE);
 
     verify(pdfExportService).generatePdf(any(ProactiveResult.class), anyString());
   }
@@ -395,7 +398,7 @@ class EmailDeliveryChannelTest {
     ProactiveJobResponse job = makeJob(99L, config);
 
     // HTML 리포트 + 첨부 없음 = 요약만 나가는 메일 — 내보낼 전문이 없어 등급 판정(실행 행 조회)도 하지 않는다(WD-1421).
-    emailDeliveryChannel.deliver(job, 1L, makeHtmlResult());
+    emailDeliveryChannel.deliver(job, 1L, makeHtmlResult(), ReportDeliveryAccess.VISIBLE);
 
     verify(pdfExportService, never()).generatePdf(any(), anyString());
     verify(executionRepository, never()).findById(any());
@@ -418,7 +421,7 @@ class EmailDeliveryChannelTest {
     when(exportPolicy.findBlockReason(lv, 99L)).thenReturn(Optional.of("'기밀' 등급 데이터는 내보낼 수 없습니다."));
     ProactiveJobResponse job = emailJob(false);
 
-    emailDeliveryChannel.deliver(job, 1L, makeResult());
+    emailDeliveryChannel.deliver(job, 1L, makeResult(), ReportDeliveryAccess.VISIBLE);
 
     verify(reportRenderUtils, never()).buildTemplateSections(any());
     verify(pdfExportService, never()).generatePdf(any(), anyString());
@@ -436,7 +439,7 @@ class EmailDeliveryChannelTest {
     stubExecution(lv);
     when(exportPolicy.findBlockReason(lv, 99L)).thenReturn(Optional.of("'기밀' 등급 데이터는 내보낼 수 없습니다."));
 
-    emailDeliveryChannel.deliver(emailJob(true), 1L, makeResult());
+    emailDeliveryChannel.deliver(emailJob(true), 1L, makeResult(), ReportDeliveryAccess.VISIBLE);
 
     assertThat(capturedContentNotice())
         .isEqualTo(
@@ -495,7 +498,7 @@ class EmailDeliveryChannelTest {
     stubExecution(lv);
     when(exportPolicy.findBlockReason(lv, 99L)).thenReturn(Optional.of("'기밀' 등급 데이터는 내보낼 수 없습니다."));
 
-    emailDeliveryChannel.deliver(emailJob(true), 1L, makeResult());
+    emailDeliveryChannel.deliver(emailJob(true), 1L, makeResult(), ReportDeliveryAccess.VISIBLE);
 
     verify(pdfExportService, never()).generatePdf(any(), anyString());
     assertThat(sentWithPdf()).isFalse();
@@ -512,7 +515,7 @@ class EmailDeliveryChannelTest {
     stubExecution(lv);
     when(exportPolicy.findBlockReason(lv, 99L)).thenReturn(Optional.of("열람 권한이 없는 등급입니다"));
 
-    emailDeliveryChannel.deliver(emailJob(true), 1L, makeResult());
+    emailDeliveryChannel.deliver(emailJob(true), 1L, makeResult(), ReportDeliveryAccess.VISIBLE);
 
     assertThat(capturedContentNotice())
         .isEqualTo("보안 등급 정책에 따라 리포트 전문(PDF 첨부·본문 상세)을 메일에 싣지 않았습니다 — 열람 권한이 없는 등급입니다.");
@@ -528,7 +531,7 @@ class EmailDeliveryChannelTest {
     stubExecution(lv);
     when(exportPolicy.findBlockReason(lv, 99L)).thenReturn(Optional.empty());
 
-    emailDeliveryChannel.deliver(emailJob(true), 1L, makeResult());
+    emailDeliveryChannel.deliver(emailJob(true), 1L, makeResult(), ReportDeliveryAccess.VISIBLE);
 
     verify(pdfExportService).generatePdf(any(ProactiveResult.class), anyString());
     assertThat(sentWithPdf()).isTrue();
@@ -541,7 +544,7 @@ class EmailDeliveryChannelTest {
     when(templateEngine.process(anyString(), any(IContext.class))).thenReturn("<html/>");
     when(executionRepository.findById(1L)).thenReturn(Optional.empty());
 
-    emailDeliveryChannel.deliver(emailJob(true), 1L, makeResult());
+    emailDeliveryChannel.deliver(emailJob(true), 1L, makeResult(), ReportDeliveryAccess.VISIBLE);
 
     verify(pdfExportService, never()).generatePdf(any(), anyString());
     verify(exportPolicy, never()).findBlockReason(any(), anyLong());
@@ -558,10 +561,149 @@ class EmailDeliveryChannelTest {
     stubExecution(lv);
     when(exportPolicy.findBlockReason(lv, 99L)).thenThrow(new IllegalStateException("boom"));
 
-    emailDeliveryChannel.deliver(emailJob(true), 1L, makeResult());
+    emailDeliveryChannel.deliver(emailJob(true), 1L, makeResult(), ReportDeliveryAccess.VISIBLE);
 
     verify(pdfExportService, never()).generatePdf(any(), anyString());
     verify(mailSender, times(1)).send(any(MimeMessage.class));
+  }
+
+  // ── WD-1423: 열 수 없는 리포트는 요약 대신 고정 안내를 싣는다 ─────────────────────────
+
+  private static final String BLOCKED_MAIL =
+      "보안 등급 정책에 따라 리포트 요약과 전문(PDF 첨부·본문 상세)을 메일에 싣지 않았습니다 — 작업 소유자의 현재 보안 등급으로 열 수 없는 리포트입니다.";
+  private static final String UNKNOWN_MAIL =
+      "리포트 보안 등급을 확인하지 못해 리포트 요약과 전문(PDF 첨부·본문 상세)을 메일에 싣지 않았습니다.";
+  private static final String SECRET_SUMMARY = "비밀요약원문-XYZ";
+
+  /** 요약 원문과 출처 미확인 수치 경고 줄이 붙는 HTML 리포트 결과. */
+  private ProactiveResult makeSecretHtmlResult() {
+    return new ProactiveResult(
+        "Test Report",
+        List.of(),
+        null,
+        "<html>report</html>",
+        SECRET_SUMMARY,
+        new ProactiveResult.NumberCheck(true, List.of(), 3));
+  }
+
+  /** 섹션만 있고 HTML 리포트가 없는 결과 — 섹션 전문이 본문에 실리는 경로다. */
+  private ProactiveResult makeSecretSectionResult() {
+    return new ProactiveResult(
+        "Test Report",
+        List.of(new ProactiveResult.Section("s1", "상세섹션", "상세내용-ABC", "text", null)),
+        null,
+        null,
+        SECRET_SUMMARY,
+        null);
+  }
+
+  /** 템플릿에 넘어간 컨텍스트를 캡처한다. */
+  private IContext capturedContext() {
+    ArgumentCaptor<IContext> cap = ArgumentCaptor.forClass(IContext.class);
+    verify(templateEngine).process(anyString(), cap.capture());
+    return cap.getValue();
+  }
+
+  private void stubBlockedEnv() {
+    when(settingsService.getSmtpConfig()).thenReturn(SMTP);
+    when(templateEngine.process(anyString(), any(IContext.class))).thenReturn("<html/>");
+    when(reportRenderUtils.markdownToHtml(any()))
+        .thenAnswer(inv -> inv.getArgument(0) == null ? "" : "<p>" + inv.getArgument(0) + "</p>");
+  }
+
+  /** 기준 1: BLOCKED + HTML 리포트 — 요약 박스 없이 안내 한 줄, 웹에서 보기 링크는 유지. */
+  @Test
+  void deliver_blocked_htmlReport_noSummaryBoxOneNotice() {
+    ReflectionTestUtils.setField(emailDeliveryChannel, "appBaseUrl", "https://hub.example.com");
+    stubBlockedEnv();
+
+    emailDeliveryChannel.deliver(
+        emailJob(false), 1L, makeSecretHtmlResult(), ReportDeliveryAccess.BLOCKED);
+
+    IContext ctx = capturedContext();
+    assertThat(ctx.getVariable("summary")).isEqualTo("");
+    assertThat((String) ctx.getVariable("summary")).doesNotContain(SECRET_SUMMARY);
+    assertThat(ctx.getVariable("contentNotice")).isEqualTo(BLOCKED_MAIL + " 웹에서 전체 리포트를 확인하세요.");
+    assertThat((String) ctx.getVariable("reportUrl")).contains("/executions/1/report");
+    assertThat(ctx.getVariable("sections")).isEqualTo(List.of());
+  }
+
+  /** 기준 2: BLOCKED + PDF 첨부 요청 — PDF 없음, #1802 정책 안내 문구 없음, export_policy 조회도 없음. */
+  @Test
+  void deliver_blocked_attachPdf_noPdfNoPolicyNotice() throws Exception {
+    stubBlockedEnv();
+
+    emailDeliveryChannel.deliver(
+        emailJob(true), 1L, makeSecretHtmlResult(), ReportDeliveryAccess.BLOCKED);
+
+    verify(pdfExportService, never()).generatePdf(any(), anyString());
+    assertThat(sentWithPdf()).isFalse();
+    assertThat(capturedContentNotice())
+        .isEqualTo(BLOCKED_MAIL)
+        .doesNotContain("보안 등급 정책에 따라 리포트 전문(PDF 첨부·본문 상세)을");
+    verifyNoInteractions(exportPolicy);
+    verify(executionRepository, never()).findById(any());
+  }
+
+  /** 기준 2: BLOCKED + HTML 리포트 없음 — 섹션을 본문에 싣지 않는다. */
+  @Test
+  void deliver_blocked_noHtml_sectionsOmitted() {
+    stubBlockedEnv();
+
+    emailDeliveryChannel.deliver(
+        emailJob(false), 1L, makeSecretSectionResult(), ReportDeliveryAccess.BLOCKED);
+
+    verify(reportRenderUtils, never()).buildTemplateSections(any());
+    verify(reportRenderUtils, never()).renderChartImages(any());
+    IContext ctx = capturedContext();
+    assertThat(ctx.getVariable("sections")).isEqualTo(List.of());
+    assertThat(ctx.getVariable("summary")).isEqualTo("");
+    assertThat(ctx.getVariable("contentNotice")).isEqualTo(BLOCKED_MAIL);
+    verifyNoInteractions(exportPolicy);
+  }
+
+  /** 기준 5: 출처 미확인 수치 경고 줄은 요약과 함께 빠진다 — 요약 조립 자체를 하지 않는다. */
+  @Test
+  void deliver_blocked_unverifiedNumbers_noWarningLine() {
+    stubBlockedEnv();
+
+    emailDeliveryChannel.deliver(
+        emailJob(false), 1L, makeSecretHtmlResult(), ReportDeliveryAccess.BLOCKED);
+
+    verify(reportRenderUtils, never()).markdownToHtml(any());
+    IContext ctx = capturedContext();
+    assertThat((String) ctx.getVariable("summary")).doesNotContain("출처를 확인하지 못한 수치");
+    assertThat((String) ctx.getVariable("contentNotice")).doesNotContain("출처를 확인하지 못한 수치");
+  }
+
+  /** 기준 7: UNKNOWN — 확인 실패 메일 문구, 그래도 메일은 나간다. */
+  @Test
+  void deliver_unknown_unknownMailNotice() {
+    stubBlockedEnv();
+
+    emailDeliveryChannel.deliver(
+        emailJob(true), 1L, makeSecretHtmlResult(), ReportDeliveryAccess.UNKNOWN);
+
+    IContext ctx = capturedContext();
+    assertThat(ctx.getVariable("contentNotice")).isEqualTo(UNKNOWN_MAIL);
+    assertThat(ctx.getVariable("summary")).isEqualTo("");
+    verify(pdfExportService, never()).generatePdf(any(), anyString());
+    verify(mailSender, times(1)).send(any(MimeMessage.class));
+  }
+
+  /** 기준 6: VISIBLE — 요약 원문과 경고 줄이 그대로 실린다. */
+  @Test
+  void deliver_visible_unchanged() {
+    stubBlockedEnv();
+
+    emailDeliveryChannel.deliver(
+        emailJob(false), 1L, makeSecretHtmlResult(), ReportDeliveryAccess.VISIBLE);
+
+    IContext ctx = capturedContext();
+    assertThat((String) ctx.getVariable("summary"))
+        .contains(SECRET_SUMMARY)
+        .contains("출처를 확인하지 못한 수치");
+    assertThat(ctx.getVariable("contentNotice")).isNull();
   }
 
   /** 대소문자만 다른 외부 이메일은 한 사람이다 — 한 번만 보낸다(WD-299). 먼저 나온 표기를 쓴다. */
@@ -615,7 +757,10 @@ class EmailDeliveryChannelTest {
     assertThatThrownBy(
             () ->
                 emailDeliveryChannel.deliver(
-                    jobWithExternal("a@example.com", "b@example.com"), 1L, makeResult()))
+                    jobWithExternal("a@example.com", "b@example.com"),
+                    1L,
+                    makeResult(),
+                    ReportDeliveryAccess.VISIBLE))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("STARTTLS")
         .hasMessageContaining(SmtpFailureMessages.SETTINGS_PLACE)
@@ -634,7 +779,10 @@ class EmailDeliveryChannelTest {
         .send(any(MimeMessage.class));
 
     emailDeliveryChannel.deliver(
-        jobWithExternal("bad@example.com", "ok@example.com"), 1L, makeResult());
+        jobWithExternal("bad@example.com", "ok@example.com"),
+        1L,
+        makeResult(),
+        ReportDeliveryAccess.VISIBLE);
 
     verify(mailSender, times(2)).send(any(MimeMessage.class));
   }
@@ -648,7 +796,12 @@ class EmailDeliveryChannelTest {
         .thenThrow(new NumberFormatException("For input string: \"smtp\""));
 
     assertThatThrownBy(
-            () -> emailDeliveryChannel.deliver(jobWithExternal("a@example.com"), 1L, makeResult()))
+            () ->
+                emailDeliveryChannel.deliver(
+                    jobWithExternal("a@example.com"),
+                    1L,
+                    makeResult(),
+                    ReportDeliveryAccess.VISIBLE))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("포트")
         .hasMessageContaining(SmtpFailureMessages.SETTINGS_PLACE);
@@ -710,7 +863,10 @@ class EmailDeliveryChannelTest {
         catchThrowable(
             () ->
                 emailDeliveryChannel.deliver(
-                    jobWithExternal("a@example.com", "b@example.com"), 1L, makeResult()));
+                    jobWithExternal("a@example.com", "b@example.com"),
+                    1L,
+                    makeResult(),
+                    ReportDeliveryAccess.VISIBLE));
 
     assertThat(thrown).isInstanceOf(IllegalStateException.class);
     assertThat(stackOf(thrown))
@@ -756,7 +912,12 @@ class EmailDeliveryChannelTest {
 
     Throwable thrown =
         catchThrowable(
-            () -> emailDeliveryChannel.deliver(jobWithExternal("a@example.com"), 1L, makeResult()));
+            () ->
+                emailDeliveryChannel.deliver(
+                    jobWithExternal("a@example.com"),
+                    1L,
+                    makeResult(),
+                    ReportDeliveryAccess.VISIBLE));
 
     assertThat(thrown).isInstanceOf(IllegalStateException.class);
     assertThat(output.getAll())

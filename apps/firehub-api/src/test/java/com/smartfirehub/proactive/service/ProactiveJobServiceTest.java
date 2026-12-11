@@ -472,32 +472,29 @@ class ProactiveJobServiceTest extends IntegrationTestBase {
   }
 
   /**
-   * [WD-993 반려 ③] ANOMALY 전용이어도 cron 형식 검사는 그대로 한다 — 파서가 읽지 못하는 값을 그대로 넣으면 정기 실행으로
-   * 되돌렸을 때 어디서 깨질지 알 수 없고, 이 검사는 이슈 이전부터 모든 트리거에 걸리던 것이다(이슈의 400 은 「1분보다 짧게」 간격
-   * 검사였다).
+   * [WD-993 반려 ③] ANOMALY 전용이어도 cron 형식 검사는 그대로 한다 — 파서가 읽지 못하는 값을 그대로 넣으면 정기 실행으로 되돌렸을 때 어디서 깨질지 알
+   * 수 없고, 이 검사는 이슈 이전부터 모든 트리거에 걸리던 것이다(이슈의 400 은 「1분보다 짧게」 간격 검사였다).
    */
   @Test
   void createJob_anomalyWithMalformedCron_rejected() {
     assertThatThrownBy(
             () ->
                 proactiveJobService.createJob(
-                    createRequest("이상 탐지 깨진 주기", "0 9 * *", "Asia/Seoul", "ANOMALY"),
-                    testUserId))
+                    createRequest("이상 탐지 깨진 주기", "0 9 * *", "Asia/Seoul", "ANOMALY"), testUserId))
         .isInstanceOf(ProactiveJobException.class)
         .hasMessageStartingWith("유효하지 않은 cron 표현식입니다");
   }
 
   /**
-   * [WD-993 반려 ③ 대조] 같은 깨진 주기가 정기 실행에서도 그대로 400 이다 — 두 검사(형식·간격)가 한 가드로 묶여 있으면
-   * 한쪽만 열어도 전체 스위트가 통과해 버려, ANOMALY 쪽만 검사가 사라지는 회귀를 잡지 못한다.
+   * [WD-993 반려 ③ 대조] 같은 깨진 주기가 정기 실행에서도 그대로 400 이다 — 두 검사(형식·간격)가 한 가드로 묶여 있으면 한쪽만 열어도 전체 스위트가 통과해
+   * 버려, ANOMALY 쪽만 검사가 사라지는 회귀를 잡지 못한다.
    */
   @Test
   void createJob_scheduleWithMalformedCron_rejected() {
     assertThatThrownBy(
             () ->
                 proactiveJobService.createJob(
-                    createRequest("정기 깨진 주기", "0 9 * *", "Asia/Seoul", "SCHEDULE"),
-                    testUserId))
+                    createRequest("정기 깨진 주기", "0 9 * *", "Asia/Seoul", "SCHEDULE"), testUserId))
         .isInstanceOf(ProactiveJobException.class)
         .hasMessageStartingWith("유효하지 않은 cron 표현식입니다");
   }
@@ -567,9 +564,9 @@ class ProactiveJobServiceTest extends IntegrationTestBase {
   }
 
   /**
-   * [WD-993 반려 ②] 트리거를 이상 탐지로 바꾸는 요청은 깨진 저장 주기에 막히지 않는다 — ANOMALY 는 그 주기를 쓰지 않아, 이 자리에서 다시
-   * 검사하면 사용자가 보이지도 않는 숨은 주기 칸의 옛 값에 갇혀 트리거를 바꿀 수 없다(이슈가 겪은 막힘과 같은 막힘이다). 깨진 주기는 형식
-   * 검사 이전에 저장됐거나 다른 경로로 남은 행이라, DB 를 직접 갱신해 흉내 낸다.
+   * [WD-993 반려 ②] 트리거를 이상 탐지로 바꾸는 요청은 깨진 저장 주기에 막히지 않는다 — ANOMALY 는 그 주기를 쓰지 않아, 이 자리에서 다시 검사하면
+   * 사용자가 보이지도 않는 숨은 주기 칸의 옛 값에 갇혀 트리거를 바꿀 수 없다(이슈가 겪은 막힘과 같은 막힘이다). 깨진 주기는 형식 검사 이전에 저장됐거나 다른 경로로
+   * 남은 행이라, DB 를 직접 갱신해 흉내 낸다.
    */
   @Test
   void updateJob_switchingToAnomalyWithMalformedStoredCron_accepted() {
@@ -593,15 +590,14 @@ class ProactiveJobServiceTest extends IntegrationTestBase {
   }
 
   /**
-   * [WD-993 반려 ② 대조] 같은 깨진 저장 주기로 정기 실행(SCHEDULE)을 켜면 여전히 400 이다 — 재검사를 없애 버리면 깨진 주기의 행이 정기
-   * 실행으로 바뀌어 스케줄러가 조용히 예약을 건너뛰는 좀비 작업이 된다(WD-993 이 막으려던 바로 그 상태).
+   * [WD-993 반려 ② 대조] 같은 깨진 저장 주기로 정기 실행(SCHEDULE)을 켜면 여전히 400 이다 — 재검사를 없애 버리면 깨진 주기의 행이 정기 실행으로
+   * 바뀌어 스케줄러가 조용히 예약을 건너뛰는 좀비 작업이 된다(WD-993 이 막으려던 바로 그 상태).
    */
   @Test
   void updateJob_switchingToScheduleWithMalformedStoredCron_rejected() {
     ProactiveJobResponse created =
         proactiveJobService.createJob(
-            createRequest("깨진 주기를 가진 이상 탐지 작업", "0 9 * * *", "Asia/Seoul", "ANOMALY"),
-            testUserId);
+            createRequest("깨진 주기를 가진 이상 탐지 작업", "0 9 * * *", "Asia/Seoul", "ANOMALY"), testUserId);
     dsl.update(PROACTIVE_JOB)
         .set(PROACTIVE_JOB.CRON_EXPRESSION, "0 9 * *")
         .where(PROACTIVE_JOB.ID.eq(created.id()))
@@ -611,7 +607,8 @@ class ProactiveJobServiceTest extends IntegrationTestBase {
             () ->
                 proactiveJobService.updateJob(
                     created.id(),
-                    new UpdateProactiveJobRequest(null, null, null, null, null, null, "SCHEDULE", null),
+                    new UpdateProactiveJobRequest(
+                        null, null, null, null, null, null, "SCHEDULE", null),
                     testUserId))
         .isInstanceOf(ProactiveJobException.class)
         .hasMessageStartingWith("유효하지 않은 cron 표현식입니다");
@@ -1405,7 +1402,7 @@ class ProactiveJobServiceTest extends IntegrationTestBase {
         .doesNotContain("Invalid bearer token")
         .contains("AI 인증 정보");
     // 실패 결과는 어떤 채널로도 발송되지 않아야 한다
-    verify(chatDeliveryChannel, never()).deliver(any(), anyLong(), any());
+    verify(chatDeliveryChannel, never()).deliver(any(), anyLong(), any(), any());
   }
 
   // ── DeliveryChannel ───────────────────────────────────────────────────────────
@@ -1426,7 +1423,7 @@ class ProactiveJobServiceTest extends IntegrationTestBase {
     rawAsyncRunner.executeJob(created.id(), testUserId, null);
 
     // then: ChatDeliveryChannel.deliver() was called once
-    verify(chatDeliveryChannel, times(1)).deliver(any(), anyLong(), any());
+    verify(chatDeliveryChannel, times(1)).deliver(any(), anyLong(), any(), any());
   }
 
   @Test
@@ -1442,7 +1439,7 @@ class ProactiveJobServiceTest extends IntegrationTestBase {
     when(chatDeliveryChannel.type()).thenReturn("CHAT");
     doThrow(new RuntimeException("채널 오류"))
         .when(chatDeliveryChannel)
-        .deliver(any(), anyLong(), any());
+        .deliver(any(), anyLong(), any(), any());
 
     // when — @Async 프록시를 우회한 raw 빈으로 직접 호출 (이슈 #192)
     rawAsyncRunner.executeJob(created.id(), testUserId, null);
@@ -1635,7 +1632,7 @@ class ProactiveJobServiceTest extends IntegrationTestBase {
     verify(proactiveContextCollector, never()).collectContext(any(), any(), any());
     verify(proactiveAiClient, never())
         .execute(anyLong(), anyString(), anyString(), any(), any(), any(), any(), any());
-    verify(chatDeliveryChannel, never()).deliver(any(), anyLong(), any());
+    verify(chatDeliveryChannel, never()).deliver(any(), anyLong(), any(), any());
     // 실행 시도 기록은 그대로 돈다. 작업은 켜진 채이고 다음 실행도 예정돼 있다
     ProactiveJobResponse afterSkip = proactiveJobService.getJob(created.id(), testUserId);
     assertThat(afterSkip.lastExecutedAt()).isNotNull();
@@ -1651,7 +1648,7 @@ class ProactiveJobServiceTest extends IntegrationTestBase {
     assertThat(resumed.get(0).status()).isEqualTo("COMPLETED");
     verify(proactiveAiClient, times(1))
         .execute(anyLong(), anyString(), anyString(), any(), any(), any(), any(), any());
-    verify(chatDeliveryChannel, times(1)).deliver(any(), anyLong(), any());
+    verify(chatDeliveryChannel, times(1)).deliver(any(), anyLong(), any(), any());
   }
 
   private void setOwnerAccountActive(boolean active) {
@@ -1700,7 +1697,7 @@ class ProactiveJobServiceTest extends IntegrationTestBase {
     var executions = executionRepository.findByJobId(created.id(), 10, 0);
     assertThat(executions).hasSize(1);
     assertThat(executions.get(0).status()).isEqualTo("COMPLETED");
-    verify(chatDeliveryChannel, times(1)).deliver(any(), anyLong(), any());
+    verify(chatDeliveryChannel, times(1)).deliver(any(), anyLong(), any(), any());
   }
 
   /** [WD-166] 운영자가 주인 계정을 비활성화(users.is_active=false)하면 건너뛰고, 다시 활성화하면 재개한다. */
@@ -1804,6 +1801,6 @@ class ProactiveJobServiceTest extends IntegrationTestBase {
         .isEqualTo(ProactiveOwnerEligibility.REASON_OWNER_NO_PERMISSION);
     verify(proactiveAiClient, never())
         .execute(anyLong(), anyString(), anyString(), any(), any(), any(), any(), any());
-    verify(chatDeliveryChannel, never()).deliver(any(), anyLong(), any());
+    verify(chatDeliveryChannel, never()).deliver(any(), anyLong(), any(), any());
   }
 }

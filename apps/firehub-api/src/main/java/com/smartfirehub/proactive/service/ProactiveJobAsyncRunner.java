@@ -12,6 +12,8 @@ import com.smartfirehub.proactive.repository.ProactiveJobExecutionRepository;
 import com.smartfirehub.proactive.repository.ProactiveJobRepository;
 import com.smartfirehub.proactive.repository.ReportTemplateRepository;
 import com.smartfirehub.proactive.service.delivery.DeliveryChannel;
+import com.smartfirehub.proactive.service.delivery.ReportDeliveryAccess;
+import com.smartfirehub.proactive.service.delivery.ReportDeliveryAccessResolver;
 import com.smartfirehub.proactive.util.ProactiveConfigParser;
 import com.smartfirehub.proactive.util.ProactiveCron;
 import com.smartfirehub.proactive.util.ProactiveTime;
@@ -66,6 +68,8 @@ public class ProactiveJobAsyncRunner {
   // 이상 탐지 실행이면 이상을 일으킨 지표 SQL 의 등급을 리포트 등급에 넣는다(WD-198)
   private final MetricSqlAccessChecker metricSqlAccessChecker;
   private final ProactiveExecutionRegistry executionRegistry;
+  // 발송 직전 작업 소유자의 현재 보안 등급으로 이 리포트를 열 수 있는지 판정한다(WD-1423)
+  private final ReportDeliveryAccessResolver reportDeliveryAccessResolver;
 
   /** 워크스페이스(테넌트)가 정지돼 실행하지 않은 사유(WD-174). 실행 이력의 오류 메시지로 남는다. */
   public static final String REASON_TENANT_SUSPENDED = "워크스페이스가 정지되어 실행하지 않았습니다";
@@ -258,6 +262,12 @@ public class ProactiveJobAsyncRunner {
           return;
         }
 
+        // 리포트 열람 등급 판정(WD-1423) — 실행당 한 번, 결과 저장 직후·발송 직전에 한다.
+        // 경합에 져 위에서 return 했다면 발송하지 않을 결과이므로 판정(DB 조회)도 하지 않는다.
+        // 판정은 예외를 던지지 않고(실패 시 UNKNOWN) 아웃박스·직접 경로가 같은 값을 쓴다.
+        ReportDeliveryAccess access =
+            reportDeliveryAccessResolver.resolve(executionId, job.userId());
+
         // DeliveryChannel 호출 (config.channels 필터링)
         List<String> configChannels = ProactiveConfigParser.getChannelTypes(job.config());
         // notification.outbox.enabled=true → 새 Dispatcher 경로 (비동기 Outbox + Worker).
@@ -266,7 +276,7 @@ public class ProactiveJobAsyncRunner {
         if (notificationOutboxEnabled) {
           try {
             com.smartfirehub.notification.NotificationRequest notifRequest =
-                ProactiveJobNotificationMapper.toRequest(job, executionId, result);
+                ProactiveJobNotificationMapper.toRequest(job, executionId, result, access);
             notificationDispatcher.enqueue(notifRequest);
             // Outbox 경로에서는 즉시 발송 전이라 deliveredChannels를 확정할 수 없음.
             // 실제 성공 채널 집계는 outbox status aggregation view(Task 13 이후)로 대체.
@@ -279,7 +289,7 @@ public class ProactiveJobAsyncRunner {
           for (DeliveryChannel channel : deliveryChannels) {
             if (configChannels.isEmpty() || configChannels.contains(channel.type())) {
               try {
-                channel.deliver(job, executionId, result);
+                channel.deliver(job, executionId, result, access);
                 deliveredChannels.add(channel.type());
               } catch (Exception e) {
                 log.warn(
