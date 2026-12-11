@@ -40,10 +40,11 @@ interface Props {
   onCreateFailed?: () => void;
   // 삭제 성공 시 호출 — 부모가 선택 상태를 비워 더 이상 존재하지 않는 관계를 계속 지목하지 않게 한다.
   onDeleted?: () => void;
-  // 삭제 성공 시 포커스를 돌려받을 대상(I-1, S2 최종 리뷰) — 삭제 트리거(relation-delete-trigger)
-  // 자신이 onDeleted로 인스펙터가 갈아치워지며 함께 사라진다. EntityInspector의 타입 삭제가 이미
-  // 같은 문제를 겪었고(#328류, restoreFocusRef) 이 컴포넌트만 그 대응이 빠져 있었다 — OntologyPage가
-  // ModelOutline의 "타입 추가" 버튼을 그대로 내려준다(타입 삭제와 동일한 대체 대상).
+  // 삭제 성공 시 포커스 복귀 폴백 대상(I-1, S2 최종 리뷰) — 닫히는 대화상자의 트리거가 onDeleted 로
+  // 인스펙터가 갈아치워지며 함께 사라질 수 있어, 대화상자가 current 를 읽어 폴백으로 돌려준다.
+  // 삭제 성공 때의 초점 복귀는 부모의 clearModelSelection 이 "지운 요소가 아직 현재 선택일 때만" 조건부로
+  // 한다(WD-1376) — 이 ref 는 대화상자 닫힘 폴백에만 쓰인다. OntologyPage가 ModelOutline의 "타입 추가"
+  // 버튼을 그대로 내려준다(타입 삭제와 동일한 대체 대상).
   restoreFocusRef?: React.RefObject<HTMLElement | null>;
   // (#484) 이름/설명 필드 중 하나라도 dirty면 알려준다 — OntologyPage가 useDirtyAggregator로
   // 다른 인스펙터/아웃라인과 OR-합산해 useUnsavedChangesGuard에 연결한다. relation===null(생성 폼)은

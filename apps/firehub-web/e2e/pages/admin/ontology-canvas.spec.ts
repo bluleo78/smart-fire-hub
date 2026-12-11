@@ -1414,14 +1414,18 @@ test.describe('SchemaGraph — 캔버스 Delete 키 삭제', () => {
   });
 
   // 삭제 후 포커스 복귀(#328류 회피, S2 Task 6 리뷰가 EntityInspector의 트리거 기반 삭제에 세운 규칙과
-  // 동일) — 캔버스는 포커스 대상이 아니므로(aria-hidden canvas) 남아 있는 컨트롤(아웃라인의 "타입
-  // 추가" 버튼)로 명시적으로 옮긴다. 응답을 지연시켜 Playwright의 자동 재시도(toBeFocused)가 그 사이의
-  // <body> 유실 구간을 가리지 못하게 하고, 단발 page.evaluate()로 "그 즉시"의 activeElement를 확인한다.
+  // 동일) — 캔버스는 포커스 대상이 아니므로(aria-hidden canvas) 남아 있는 컨트롤로 남겨야 한다. 응답을
+  // 지연시켜 Playwright의 자동 재시도(toBeFocused)가 그 사이의 <body> 유실 구간을 가리지 못하게 하고,
+  // 단발 page.evaluate()로 "그 즉시"의 activeElement를 확인한다.
   // (리뷰 M-2) 이 테스트는 브리프가 요구한 결과(<body> 유실 없음)는 검증하지만, 그 결과를 만드는
-  // 메커니즘(OntologyPage의 onConfirm 성공 콜백 안 명시적 focus() 호출)을 단독으로 판별하진 못한다 —
-  // AlertDialogContent의 restoreFocusRef(닫힘 시점 자동 복귀)가 이미 같은 버튼을 겨냥하고 있어, 그
-  // 명시적 focus() 호출을 지워도 이 테스트는 통과할 가능성이 높다. 결과 자체(브리프 요구사항)는
-  // 지키고 있으므로 테스트를 다시 설계하지는 않는다.
+  // 메커니즘(OntologyPage의 onConfirm 성공 콜백 안 명시적 focus() 호출)을 단독으로 판별하진 못한다.
+  // (리뷰 후속 ③, WD-1376 PR #1765 재리뷰) 성공 콜백의 초점 이동은 이제 "초점이 사라졌거나 인스펙터
+  // 안일 때만" 한다 — 기다리는 사이 다른 자리(「이름 검색」 등)로 옮긴 초점을 빼앗지 않기 위해서다.
+  // 이 시나리오에서는 확인 클릭 직후 Radix가 대화상자를 닫으며 초점을 열기 전 자리(「수정 모드」 토글)
+  // 로 되돌리고, 그 초점이 살아 있으므로 응답 처리는 건드리지 않는다(「타입 추가」로 밀어 넣지 않는다).
+  // 그래서 단정을 "특정 한 버튼"에서 "가능한 두 자리(대화상자 복귀 자리, 아니면 복구 가드의 「타입
+  // 추가」)"로 바꿨다 — 브리프 요구(유실 없음)는 그대로이고, 유실됐을 때의 복귀(「타입 추가」)는 삭제
+  // 응답 중 초점이 떨어지는 경로를 재현한 ontology-delete-response-race.spec.ts 테스트 7·9가 증명한다.
   test('삭제 후 포커스가 <body>로 유실되지 않는다(지연 응답, 단발 확인)', async ({ authenticatedPage: page }) => {
     await setupAdminAuth(page);
     await setupOntologyMocks(page);
@@ -1450,11 +1454,22 @@ test.describe('SchemaGraph — 캔버스 Delete 키 삭제', () => {
     await page.getByTestId('entity-delete-confirm').click();
     await expect(page.getByText('왼쪽에서 타입 또는 관계를 선택하세요.')).toBeVisible();
 
-    const activeElement = await page.evaluate(() => ({
-      tag: document.activeElement?.tagName,
-      label: document.activeElement?.getAttribute('aria-label'),
-    }));
-    expect(activeElement).toEqual({ tag: 'BUTTON', label: '타입 추가' });
+    const activeElement = await page.evaluate(() => {
+      const el = document.activeElement;
+      return {
+        tag: el?.tagName,
+        // 접근 가능한 이름으로 본다(리뷰 참고) — 「타입 추가」 버튼은 아이콘만 있는 요소라
+        // textContent 는 비어 있어, 초점이 그곳에 있으면 단정이 빈 문자열을 놓고 실패해
+        // 무엇이 잘못됐는지 가리지 못한다. aria-label 은 그 버튼의 실제 이름이다.
+        name: el ? (el.getAttribute('aria-label') || el.textContent || '').trim() : '',
+      };
+    });
+    // <body>·본문(main)은 "잃은" 초점이다(focus-lost.ts 와 같은 기준) — 둘 중 하나면 유실로 본다.
+    expect(activeElement.tag).not.toMatch(/^(BODY|MAIN|HTML)$/);
+    // 남아 있어야 할 자리는 둘 중 하나다: ③ 이후엔 대화상자 닫힘의 복귀 자리(「수정 모드」 토글)가
+    // 그대로이고(건드리지 않는 것이 ③), 초점이 떨어진 경로였다면 복구 가드가 「타입 추가」로 되돌린다.
+    // 그 밖의 버튼에 남으면 "유실은 아니다"만 확인하는 셈이라, 가능한 두 자리로 좁혀 단정한다.
+    expect(['수정 모드', '타입 추가']).toContain(activeElement.name);
   });
 });
 

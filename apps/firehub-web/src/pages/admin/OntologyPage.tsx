@@ -185,8 +185,9 @@ interface ModelInspectorContentProps {
   status: OntologyStatus | undefined;
   restoreFocusRef: React.RefObject<HTMLElement | null>;
   // 삭제 성공 알림 — 지운 요소(kind·id)를 함께 넘긴다. 지연 인스펙터가 더 오래 살아 있어, 삭제 응답이 오기 전에 다른 요소를
-  // 골랐다면 그 새 선택을 지우면 안 되기 때문이다(WD-1355).
-  onDeleted: (kind: 'entity' | 'relation', id: number) => void;
+  // 골랐다면 그 새 선택을 지우면 안 되기 때문이다(WD-1355). 타입 삭제는 서버가 관계(FK CASCADE)도 함께 지우므로
+  // 삭제 결과의 지운 관계 id 도 함께 넘긴다 — 기다리는 사이 그 관계를 골랐으면 같이 풀어야 한다(WD-1376 리뷰 후속 ②).
+  onDeleted: (kind: 'entity' | 'relation', id: number, removedRelationIds?: number[]) => void;
   onRelationCreated: (id: number) => void;
   onEntityCreated: (id: number) => void;
   onCancelRelation: () => void;
@@ -241,7 +242,7 @@ const ModelInspectorContent = memo(function ModelInspectorContent({
         schema={schema}
         entity={entity}
         mutations={mutations}
-        onDeleted={() => onDeleted('entity', entity.id)}
+        onDeleted={(removedRelationIds) => onDeleted('entity', entity.id, removedRelationIds)}
         restoreFocusRef={restoreFocusRef}
         status={status}
         onDirtyChange={onEntityDirtyChange}
@@ -352,9 +353,19 @@ export default function OntologyPage() {
   const [modelSelected, setModelSelected] = useState<SchemaGraphSelection | null>(null);
   // WD-1376: 삭제 응답은 비동기라 그 시점의 "현재 선택"을 알아야 한다 — 확인 누른 렌더에 잡아 둔
   // modelSelected 클로저와 비교하면 그 사이에 고른 다른 요소의 선택까지 지운다(WD-1355 와 같은 기준을
-  // 캔버스 경로에도 적용). 렌더 중 단순 대입만 허용된다(react-hooks/refs — 같은 파일 prevOntologyIdRef 와 동일한 취지).
-  const modelSelectedRef = useRef(modelSelected);
-  modelSelectedRef.current = modelSelected;
+  // 캔버스 경로에도 적용).
+  // (리뷰 후속 ①·④) 렌더마다 ref 에 대입하면 버려진 렌더(동시성 렌더에서 확정되지 않은 렌더)의 값이
+  // ref 에 남아, React 밖 이벤트(cytoscape tap)의 갱신이 반영되기 전에 삭제 응답이 오면 옛 선택으로
+  // 판정한다. 그래서 ref 는 setModelSelected 를 부르는 모든 곳을 applyModelSelection 하나로 통일해
+  // 상태와 같은 값으로 같이 쓴다. 렌더 단계에서 대입하는 유일한 곳은 아래 온톨로지 교체 리셋
+  // (effectiveOntologyId 가 바뀐 그 순간)인데, 거기서는 렌더의 state 를 ref 로 옮기는 것이 아니라 prop
+  // 변화를 봤을 때 "선택을 푼다"는 값을 명시적으로 쓰므로 ①·④ 의 버려진 렌더 값 오염과는 무관하다.
+  const modelSelectedRef = useRef<SchemaGraphSelection | null>(null);
+  // 선택을 바꾸는 유일한 통로 — ref 와 state 를 항상 한 값으로 쓴다(WD-1376 리뷰 후속 ①·④).
+  const applyModelSelection = useCallback((next: SchemaGraphSelection | null) => {
+    modelSelectedRef.current = next;
+    setModelSelected(next);
+  }, []);
   // "새 관계 만들기" 폼이 열려 있는지(Task 5) — 새 관계는 끝점(주어/목적어)을 생성 시점에 정해야 해서
   // 기존 요소를 지목하는 modelSelected(항상 실존하는 id)와 같은 모델에 담을 수 없다. ModelOutline의
   // "관계 추가" 버튼이 이 state를 켠다.
@@ -545,7 +556,7 @@ export default function OntologyPage() {
   if (prevOntologyIdRef.current !== effectiveOntologyId) {
     prevOntologyIdRef.current = effectiveOntologyId;
     if (modelEditMode) setModelEditMode(false);
-    if (modelSelected) setModelSelected(null);
+    if (modelSelected) applyModelSelection(null);
     if (creatingRelation) setCreatingRelation(false);
     if (creatingEntity) setCreatingEntity(false);
     if (outlineExpanded) setOutlineExpanded(false);
@@ -645,7 +656,7 @@ export default function OntologyPage() {
     setCreatingRelation(false);
     setCreatingEntity(false);
     setOutlineExpanded(false);
-    setModelSelected(selection);
+    applyModelSelection(selection);
   };
 
   // 편집 패널(인스펙터)에 보여줄 것이 있는가(WD-130) — 선택(사라진 요소의 안내 포함)이나 생성 폼.
@@ -655,37 +666,112 @@ export default function OntologyPage() {
   // 편집 패널은 늘 "지금 선택된 것"을 보여주는 자리라, 선택을 남긴 채 패널만 닫으면 캔버스엔 선택 표시가
   // 남았는데 편집할 곳은 없는 어중간한 상태가 된다. 다시 열려면 타입/관계를 다시 고르면 된다.
   const closeInspector = () => {
-    setModelSelected(null);
+    applyModelSelection(null);
     setCreatingRelation(false);
     setCreatingEntity(false);
   };
   // 인스펙터(메모 컴포넌트)에 넘기는 콜백 — 매 렌더 새 함수면 메모가 깨져, 선택 클릭의 긴급 렌더가 지연 중인 이전
   // 인스펙터 전체(속성 행 포함)를 다시 그리게 된다(WD-1355). 상태 setter 와 안정적인 ref 만 쓰므로 한 번만 만든다.
+  // 지워질 요소를 가리키던 자리(아웃라인 줄·인스펙터 트리거 등)가 스키마 캐시 갱신으로 DOM에서
+  // 사라지면 초점은 갈 곳 없이 <body> 로 떨어진다(#328 류). 살아 있는 요소의 초점은 빼앗지 않되
+  // (아래 프리 체크), 떨어진 뒤에만 복귀 대상(「타입 추가」↔「목록 펼치기」)으로 옮긴다 — 리뷰 후속 C-1.
+  // focusWhenLost(focus-lost.ts) 와 같은 매 프레임 재시도이나, 그 함수는 CSS 선택자로 대상을 찾는
+  // 반면 여기 대상은 "읽는 순간 보이는 쪽"을 고르는 ref getter 라 선택자 대신 쓴다.
+  // 판정 순서: 초점을 한 번도 잃지 않았으면(사용자가 다른 곳에 둔 것) 개입하지 않고 기한만 넘긴다.
+  // 한 번 떨어진 뒤에는 복귀 대상이 뜰 때까지 되풀이해 되돌리고, 그 사이 사용자가 직접 다시 잡으면
+  // 빼앗지 않고 멈춘다. 루치(latch) 방식이라 건 뒤 초점을 잃지 않으면 아무것도 하지 않는다.
+  // 감시를 거는 시점(WD-1376 리뷰 지적 1): 이미 떨어진 초점에는 아예 걸지 않는다 — 캔버스 tap 은
+  // DOM 초점을 옮기지 않아 캔버스 작업 중 초점은 거의 늘 <body> 이고, 그 상태에서 감시를 걸면 첫
+  // 프레임에 곧장 「잃음」으로 잡아 「타입 추가」로 초점을 끌어당긴다. 방금 고른 다른 요소에서 초점을
+  // 빼앗는 것이라, 그 뒤 Space·Enter 는 새 타입 폼을 연다. 살아 있는 자리에서 떨어지는 경우(곧 지워질
+  // 아웃라인 줄에 초점이 있던 C-1)에만 개입한다.
+  // 그 성립 전제: 이 호출이 스키마 캐시 갱신(setQueryData) 이후에 오지만 그 렌더(아웃라인 줄 제거)가
+  // 아직 플러시되기 전이라는 순서다 — useOntologyElement.runMutation 이 onSuccess(캐시 갱신)를 반환
+  // 전에 부르고, .then 의 clearModelSelection 은 마이크로태스크라 React 렌더(매크로태스크)보다 먼저다.
+  // 이 순서가 바뀌면 감시를 거는 순간 이미 줄이 사라져 C-1 복구가 못 걸린다.
+  // 기한은 유실이 관측된 순간부터 센다 — 감시를 건 때(응답 처리 시점) 기준으로 500ms 를 걸어 두면
+  // 저사양에서 아웃라인 줄 제거가 늦게 끝날 때 C-1 복구를 놓친다(리뷰 참고). 유실이 오지 않아도
+  // rAF 가 영원히 돌지 않게 감시 자체에는 준비 기한을 둔다.
+  const restoreEditorFocusIfDropped = useCallback(() => {
+    if (isFocusLost()) return;
+    const armDeadline = performance.now() + 1000;
+    let dropped = false;
+    let deadline = 0;
+    const attempt = () => {
+      const lost = isFocusLost();
+      if (lost && !dropped) {
+        dropped = true;
+        deadline = performance.now() + 500;
+      }
+      // 떨어뜨린 뒤 누가 다시 잡은 것(직접 클릭·탭 이동) — 개입을 멈춘다.
+      if (dropped && !lost) return;
+      if (dropped) {
+        const target = editorFocusRestoreRef.current;
+        if (target) {
+          target.focus({ preventScroll: true });
+          if (document.activeElement === target) return;
+        }
+        if (performance.now() >= deadline) return;
+      } else if (performance.now() >= armDeadline) {
+        return;
+      }
+      requestAnimationFrame(attempt);
+    };
+    requestAnimationFrame(attempt);
+  }, [editorFocusRestoreRef]);
   // 삭제된 요소가 아직 현재 선택일 때만 초점을 돌려주고 선택을 푼다 — 삭제 요청이 도는 사이 다른 요소를
   // 골랐다면 그 선택과 초점을 그대로 둔다(WD-1355 · WD-1376). 초점 복귀를 여기로 옮긴 까닭: 인스펙터는
   // "현재 선택"을 모르므로 무조건 focus() 를 불러 다른 요소의 입력에서 초점을 빼앗았다.
   const clearModelSelection = useCallback(
-    (kind: 'entity' | 'relation', id: number) => {
+    (kind: 'entity' | 'relation', id: number, removedRelationIds: number[] = []) => {
+      // 유실 감시를 가장 먼저 건다(리뷰 후속 C-1) — 아래 "지운 요소가 지금 선택이 아니다" 조기 return
+      // 에서도 지운 요소의 아웃라인 줄은 스키마 캐시에서 빠지며 사라지기 때문이다(선택과 무관하다).
+      // 초점을 그 줄에 두고 있으면(예: 클릭 없이 Tab 으로만 표를 건넌 경우) activeElement 가 <body> 로
+      // 떨어지는데, 감시 없이는 아무것도 되돌리지 않는다. 루치 방식이라 초점을 잃지 않으면 개입하지
+      // 않으므로, 다른 선택을 지키느라 return 하는 경로에 두어도 초점을 빼앗지 않는다.
+      // 다만 감시를 거는 순간 이미 떨어져 있으면(캔버스 작업 중 <body>) 아예 걸지 않는다 — 그 초점은
+      // 지우는 중에 떨어진 게 아니라 원래 거기 있던 자리라 되돌릴 것이 없다(WD-1376 리뷰 지적 1).
+      restoreEditorFocusIfDropped();
       const current = modelSelectedRef.current;
-      if (current?.kind === kind && current.id === id) {
+      // 서버는 타입 삭제와 함께 그 타입의 관계(FK CASCADE)도 지운다 — 기다리는 사이 그 관계를 골랐으면
+      // 선택이 남아 인스펙터가 「선택한 요소를 찾을 수 없습니다」 를 보이고 초점이 <body> 로 떨어진다.
+      // 삭제 결과가 알려 준 지운 관계면 같은 규칙으로 함께 푼다(WD-1376 리뷰 후속 ②).
+      const isDeletedElement = current?.kind === kind && current.id === id;
+      const isCascadeRemovedRelation =
+        kind === 'entity' && current?.kind === 'relation' && removedRelationIds.includes(current.id);
+      if (!isDeletedElement && !isCascadeRemovedRelation) return;
+      // 초점은 기다리는 사이 다른 곳(툴바 「이름 검색」 등)으로 옮겼으면 빼앗지 않는다 — 초점이 갈 곳
+      // 없이 떨어졌거나(inert·대화상자 닫힘으로 인한 유실) 인스펙터 안(곧 지워질 대상)에 있을 때만
+      // 복귀 대상으로 옮긴다(WD-1376 리뷰 후속 ③).
+      // (③ 지문의 「대화상자 안」) 확인 창은 확인 클릭과 같은 순간에 닫히므로 응답이 올 때는 이미 닫혀
+      // 초점이 남아 있지 않다 — 설령 남아 있더라도 그 창이 곧 닫히며 초점이 떨어질 수 있는데, 아래
+      // restoreEditorFocusIfDropped 가 그 유실을 500ms 동안 보고 되돌린다. 그 밖의 대화상자를 사용자가
+      // 따로 연 경우에는 옮기지 않는 편이 ③의 취지(연 자리 건드리지 않기)에 맞다.
+      const active = document.activeElement;
+      const activeInInspector = !!active && !!inspectorContentRef.current?.contains(active);
+      if (isFocusLost(active) || activeInInspector) {
         // 초점을 먼저 옮긴 뒤 선택을 푼다 — 선택이 풀리면 인스펙터·트리거가 즉시 언마운트돼
         // 그 뒤의 focus() 는 대상을 찾지 못한다(#328류 <body> 유실). React 18 자동 배칭이라
         // 아래 setState 는 이 핸들러가 끝난 뒤 적용된다.
         editorFocusRestoreRef.current?.focus();
-        setModelSelected(null);
       }
+      applyModelSelection(null);
+      // 위 프리 체크가 잡지 못한 한 갈래(초점이 아직 살아 있는 아웃라인 줄에 있을 때)는, 지운 요소의
+      // 줄이 스키마 캐시 갱신으로 빠지며 초점이 떨어지는 것을 함수 맨 위에 건 감시가 되돌린다(C-1) —
+      // 그때까지 초점을 잃지 않았다면 사용자의 자리라 개입하지 않는다.
     },
-    // editorFocusRestoreRef 는 useMemo(..., []) 안정값 — identity 가 바뀌지 않으므로 exhaustive-deps 경고 제거용으로만 명시한다.
-    [editorFocusRestoreRef],
+    // editorFocusRestoreRef 는 useMemo(..., []) 안정값, inspectorContentRef 는 ref — identity 가
+    // 바뀌지 않으므로 exhaustive-deps 경고 제거용으로만 명시한다.
+    [editorFocusRestoreRef, inspectorContentRef, applyModelSelection, restoreEditorFocusIfDropped],
   );
   const handleRelationCreated = useCallback((id: number) => {
     setCreatingRelation(false);
-    setModelSelected({ kind: 'relation', id });
-  }, []);
+    applyModelSelection({ kind: 'relation', id });
+  }, [applyModelSelection]);
   const handleEntityCreated = useCallback((id: number) => {
     setCreatingEntity(false);
-    setModelSelected({ kind: 'entity', id });
-  }, []);
+    applyModelSelection({ kind: 'entity', id });
+  }, [applyModelSelection]);
   // 복구 표식을 지운다(WD-1384 리뷰) — 성공한 대기 사이클 밖에서 표식을 비울 때 쓴다: 끝나지 않은 생성
   // (onCreateFailed, POST 실패)과 취소(아래 cancelCreating*)가 그 두 경로다.
   const clearInspectorFocusMark = useCallback(() => {
@@ -950,7 +1036,7 @@ export default function OntologyPage() {
                 // 껐다 다시 켰을 때 이전 세션의 선택이 새어 나오지 않도록 토글 자체에서 초기화한다
                 // (온톨로지 전환 리셋과 별개 경로 — 저건 effectiveOntologyId가 바뀔 때만 돈다).
                 setModelEditMode((v) => !v);
-                setModelSelected(null);
+                applyModelSelection(null);
                 setCreatingRelation(false);
                 setCreatingEntity(false);
                 setOutlineExpanded(false);
@@ -1019,13 +1105,13 @@ export default function OntologyPage() {
             mutations={elementMutations}
             // 생성 폼을 열 때도 좁은 본문의 펼친 목록을 접어 편집 패널 자리를 내준다(WD-130, selectModelElement와 같은 규칙).
             onAddRelation={() => {
-              setModelSelected(null);
+              applyModelSelection(null);
               setCreatingEntity(false);
               setOutlineExpanded(false);
               setCreatingRelation(true);
             }}
             onAddEntityType={() => {
-              setModelSelected(null);
+              applyModelSelection(null);
               setCreatingRelation(false);
               setOutlineExpanded(false);
               setCreatingEntity(true);
@@ -1327,7 +1413,9 @@ export default function OntologyPage() {
               if (!result) return;
               setCanvasDeleteEntityId(null);
               // 선택 판정은 clearModelSelection 한 곳에서만 한다(WD-1376) — 여기선 클로저를 비교하지 않는다.
-              clearModelSelection('entity', entityTypeId);
+              // 삭제 결과의 deletedRelationIds 를 함께 넘겨, 기다리는 사이 지워진 관계를 골랐으면 그것도
+              // 함께 푼다(WD-1376 리뷰 후속 ②).
+              clearModelSelection('entity', entityTypeId, result.deletedRelationIds);
             }).finally(() => {
               deletingElementKeysRef.current.delete(key);
             });
