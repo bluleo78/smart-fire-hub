@@ -316,6 +316,9 @@ function RoleDetailView() {
         description: data.description || undefined,
         ...(overwrite ? {} : { expectedUpdatedAt: roleInfoBaselineUpdatedAt }),
       });
+      // 목록(같은 ROLE_LIST_KEY 캐시)의 이름·설명이 30초 동안 옛 값으로 남지 않게 낡음 표시한다 (WD-1350).
+      // isMounted 검사보다 앞에 둔다 — 응답이 오기 전에 목록으로 돌아가면 isMounted 가 거짓이라 건너뛰어 옛 이름이 남는다.
+      void queryClient.invalidateQueries({ queryKey: ROLE_LIST_KEY });
       if (!isMounted()) return;
       setRoleInfoConflictOpen(false);
       // 저장한 값을 폼의 새 기준값으로 삼는다 (WD-119) — 안 하면 isDirty 가 true 로 남아 저장 직후 이동에도
