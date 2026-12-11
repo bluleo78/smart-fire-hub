@@ -153,4 +153,22 @@ public record PipelineStepRequest(
         apiConnectionId,
         id);
   }
+
+  /** loadStrategy 만 바꾼 복사본 — 다른 필드·id 는 그대로 둔다(저장 전 대문자 정규화용, WD-1327). */
+  public PipelineStepRequest withLoadStrategy(String newLoadStrategy) {
+    return new PipelineStepRequest(
+        name,
+        description,
+        scriptType,
+        scriptContent,
+        outputDatasetId,
+        inputDatasetIds,
+        dependsOnStepNames,
+        newLoadStrategy,
+        apiConfig,
+        aiConfig,
+        pythonConfig,
+        apiConnectionId,
+        id);
+  }
 }
