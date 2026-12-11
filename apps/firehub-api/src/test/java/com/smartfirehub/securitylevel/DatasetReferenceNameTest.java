@@ -1019,6 +1019,26 @@ class DatasetReferenceNameTest extends IntegrationTestBase {
     return s;
   }
 
+  /**
+   * 설정을 볼 수 있는 등급이 가린 API_CALL 스텝(출력 visibleId, 입력 hiddenId)을 받은 그대로(apiConfig 포함) 되돌려 저장한 응답 — 가린
+   * 등급과 문구를 대조하는 테스트가 함께 쓴다(WD-1445).
+   */
+  private MockHttpServletResponse putApiStepResentAsHigh(long pipelineId) throws Exception {
+    JsonNode high = step(pipelineId, highToken);
+    Map<String, Object> s = new LinkedHashMap<>();
+    s.put("id", high.get("id").asLong());
+    s.put("name", high.get("name").asText());
+    s.put("scriptType", "API_CALL");
+    s.put("outputDatasetId", visibleId);
+    s.put("inputDatasetIds", List.of(hiddenId));
+    s.put("loadStrategy", "REPLACE");
+    s.put(
+        "apiConfig",
+        new com.fasterxml.jackson.databind.ObjectMapper()
+            .readValue(high.get("apiConfig").toString(), Map.class));
+    return send(put("/api/v1/pipelines/" + pipelineId), highToken, pipelineBody("v2", List.of(s)));
+  }
+
   /** 가린 API_CALL 스텝을 편집기가 하는 그대로(apiConfig=null, id·출력·입력 유지) 되돌려 보내는 스텝 본문. */
   private Map<String, Object> maskedApiStepResent(long pipelineId, List<Long> inputs)
       throws Exception {
@@ -2206,20 +2226,7 @@ class DatasetReferenceNameTest extends IntegrationTestBase {
         .doesNotContain("secret_marker_col");
 
     // 대조: 설정을 볼 수 있는 등급이 그대로 보내면 컬럼 이름이 담긴 상세 문구를 받는다.
-    JsonNode high = step(p, highToken);
-    Map<String, Object> s = new LinkedHashMap<>();
-    s.put("id", high.get("id").asLong());
-    s.put("name", high.get("name").asText());
-    s.put("scriptType", "API_CALL");
-    s.put("outputDatasetId", visibleId);
-    s.put("inputDatasetIds", List.of(hiddenId));
-    s.put("loadStrategy", "REPLACE");
-    s.put(
-        "apiConfig",
-        new com.fasterxml.jackson.databind.ObjectMapper()
-            .readValue(high.get("apiConfig").toString(), Map.class));
-    MockHttpServletResponse hr =
-        send(put("/api/v1/pipelines/" + p), highToken, pipelineBody("v2", List.of(s)));
+    MockHttpServletResponse hr = putApiStepResentAsHigh(p);
     assertThat(hr.getStatus()).as(hr.getContentAsString()).isEqualTo(400);
     assertThat(hr.getContentAsString()).contains("출력 데이터셋에 없는 컬럼입니다: secret_marker_col");
   }
@@ -2247,6 +2254,59 @@ class DatasetReferenceNameTest extends IntegrationTestBase {
     assertThat(r.getContentAsString())
         .contains(MASKED_INVALID_CLAUSE)
         .doesNotContain("secret_dup_col");
+  }
+
+  @Test
+  void update_maskedApiCallStepStoredInvalidPageSize_unchangedResend_rejectedWithoutConfigClue()
+      throws Exception {
+    // WD-1445: 이미 잘못(pageSize 0) 저장된 가린 API_CALL 설정을 그대로 보내도 페이지 크기 안내 문구(원문 단서)가 실리지 않는다.
+    long p =
+        createMaskedApiPipelineWithStoredConfig(
+            "{\"pagination\":{\"type\":\"OFFSET\",\"pageSize\":0}}");
+    MockHttpServletResponse r = putAsLow(p, maskedApiStepResent(p, List.of(hiddenId)));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
+    assertThat(r.getContentAsString()).contains(MASKED_INVALID_CLAUSE).doesNotContain("페이지 크기");
+  }
+
+  @Test
+  void
+      update_maskedApiCallStepStoredOutOfRangeResponseLimit_unchangedResend_rejectedWithoutConfigClue()
+          throws Exception {
+    // WD-1445: 실행도 안 되는 값(0 — 101~2047 은 옛 실행 가능 값이라 재저장 예외로 통과)으로 저장된 가린 API_CALL 설정을 그대로 보내도 응답
+    // 크기 한도 안내 문구가 실리지 않는다.
+    long p = createMaskedApiPipelineWithStoredConfig("{\"maxResponseSizeMb\":0}");
+    MockHttpServletResponse r = putAsLow(p, maskedApiStepResent(p, List.of(hiddenId)));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
+    assertThat(r.getContentAsString()).contains(MASKED_INVALID_CLAUSE).doesNotContain("응답 크기 한도");
+  }
+
+  @Test
+  void update_visibleApiCallStepInvalidPageSize_highUser_keepsDetailedMessage() throws Exception {
+    // WD-1445 대조: 설정을 볼 수 있는 등급이 같은 저장본을 그대로 보내면 상세 문구를 받는다.
+    long p =
+        createMaskedApiPipelineWithStoredConfig(
+            "{\"pagination\":{\"type\":\"OFFSET\",\"pageSize\":0}}");
+    MockHttpServletResponse hr = putApiStepResentAsHigh(p);
+    assertThat(hr.getStatus()).as(hr.getContentAsString()).isEqualTo(400);
+    assertThat(hr.getContentAsString()).contains("페이지 크기는 1~10000 사이의 정수여야 합니다");
+  }
+
+  /** WD-1445: 가린 API_CALL 스텝 파이프라인을 만들고 저장본 api_config 에 잘못된 조각을 jsonb 로 더한다. */
+  private long createMaskedApiPipelineWithStoredConfig(String configJson) throws Exception {
+    long p =
+        createScriptPipelineAsHigh(
+            apiCallStep("api", visibleId, List.of(hiddenId), "https://example.com/data"));
+    TenantRlsTestSupport.runInTenantTransaction(
+        fixtureTransactionTemplate,
+        DEFAULT_TEST_TENANT_ID,
+        () ->
+            dsl.execute(
+                "update pipeline_step set api_config = api_config || ?::jsonb"
+                    + " where pipeline_id = ?",
+                configJson,
+                p));
+    assertThat(step(p, lowToken).get("scriptMasked").asBoolean()).isTrue();
+    return p;
   }
 
   @Test
