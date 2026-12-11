@@ -19,9 +19,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.smartfirehub.global.config.SecurityConfig;
 import com.smartfirehub.global.exception.CodedApiException;
-import com.smartfirehub.global.security.JwtAuthenticationFilter;
 import com.smartfirehub.global.security.JwtProperties;
 import com.smartfirehub.global.security.JwtTokenProvider;
 import com.smartfirehub.permission.service.PermissionService;
@@ -35,6 +33,7 @@ import com.smartfirehub.proactive.exception.ProactiveJobAlreadyRunningException;
 import com.smartfirehub.proactive.service.PdfExportService;
 import com.smartfirehub.proactive.service.ProactiveJobService;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
+import com.smartfirehub.support.WebMvcSliceTestBase;
 import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -47,11 +46,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
-import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import tools.jackson.databind.ObjectMapper;
 
@@ -59,22 +55,20 @@ import tools.jackson.databind.ObjectMapper;
  * ProactiveJobController WebMvcTest — JaCoCo LINE 커버리지 보강용. 각 엔드포인트의 성공 경로 + 일부 에러 분기를 커버한다.
  * PermissionInterceptor가 유효 토큰 + 권한 Set을 검증하도록 JwtTokenProvider/PermissionService를 mock 처리한다.
  */
-@WebMvcTest(ProactiveJobController.class)
-@Import({SecurityConfig.class, JwtAuthenticationFilter.class})
-class ProactiveJobControllerTest {
+class ProactiveJobControllerTest extends WebMvcSliceTestBase {
 
   // WebMvcConfig 가 DatasetAccessInterceptor(→DatasetAccessGuard)를 등록하므로 슬라이스에도 빈이 있어야 한다.
   // 목은 아무것도 던지지 않아 숨김 판정은 통과 처리된다(실제 판정은 DatasetRouteHidingTest 가 검증).
-  @MockitoBean private DatasetAccessGuard datasetAccessGuard;
+  @Autowired private DatasetAccessGuard datasetAccessGuard;
 
   @Autowired private MockMvc mockMvc;
   @Autowired private ObjectMapper objectMapper;
 
-  @MockitoBean private ProactiveJobService proactiveJobService;
-  @MockitoBean private PdfExportService pdfExportService;
-  @MockitoBean private PermissionService permissionService;
-  @MockitoBean private JwtTokenProvider jwtTokenProvider;
-  @MockitoBean private JwtProperties jwtProperties;
+  @Autowired private ProactiveJobService proactiveJobService;
+  @Autowired private PdfExportService pdfExportService;
+  @Autowired private PermissionService permissionService;
+  @Autowired private JwtTokenProvider jwtTokenProvider;
+  @Autowired private JwtProperties jwtProperties;
 
   /** 인증 mock — 유효 토큰 + 주어진 권한 세트를 PermissionInterceptor가 허용하도록 세팅한다. */
   private void mockAuth(String... permissions) {

@@ -8,8 +8,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.smartfirehub.dataset.repository.DatasetRepository;
-import com.smartfirehub.global.config.SecurityConfig;
-import com.smartfirehub.global.security.JwtAuthenticationFilter;
 import com.smartfirehub.global.security.JwtProperties;
 import com.smartfirehub.global.security.JwtTokenProvider;
 import com.smartfirehub.mapping.repository.MappingRepository;
@@ -18,38 +16,34 @@ import com.smartfirehub.ontology.repository.DatasetOntologyRepository;
 import com.smartfirehub.ontology.repository.OntologyRepository;
 import com.smartfirehub.permission.service.PermissionService;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
+import com.smartfirehub.support.WebMvcSliceTestBase;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
-import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 // 바인딩 엔드포인트 — OntologyControllerTest와 동일하게 @WebMvcTest + 실제 SecurityConfig/서비스 Import,
 // 리포지토리는 @MockitoBean. 인증은 Bearer valid-token + jwt/permission 목.
-@WebMvcTest(DatasetOntologyController.class)
-@Import({SecurityConfig.class, JwtAuthenticationFilter.class, DatasetOntologyService.class})
-class DatasetOntologyControllerTest {
+class DatasetOntologyControllerTest extends WebMvcSliceTestBase {
 
   // WebMvcConfig 가 DatasetAccessInterceptor(→DatasetAccessGuard)를 등록하므로 슬라이스에도 빈이 있어야 한다.
   // 목은 아무것도 던지지 않아 숨김 판정은 통과 처리된다(실제 판정은 DatasetRouteHidingTest 가 검증).
-  @MockitoBean private DatasetAccessGuard datasetAccessGuard;
+  @Autowired private DatasetAccessGuard datasetAccessGuard;
 
   @Autowired private MockMvc mockMvc;
 
-  @MockitoBean private DatasetOntologyRepository bindingRepository;
-  @MockitoBean private OntologyRepository ontologyRepository;
+  @Autowired private DatasetOntologyRepository bindingRepository;
+  @Autowired private OntologyRepository ontologyRepository;
   // WD-184: bind 가 재연결 시 옛 모델 기준 매핑을 지우고 데이터셋 행을 잠근다 — 이 슬라이스 전용 컨텍스트의 목.
-  @MockitoBean private MappingRepository mappingRepository;
-  @MockitoBean private DatasetRepository datasetRepository;
-  @MockitoBean private PermissionService permissionService;
-  @MockitoBean private JwtTokenProvider jwtTokenProvider;
-  @MockitoBean private JwtProperties jwtProperties;
+  @Autowired private MappingRepository mappingRepository;
+  @Autowired private DatasetRepository datasetRepository;
+  @Autowired private PermissionService permissionService;
+  @Autowired private JwtTokenProvider jwtTokenProvider;
+  @Autowired private JwtProperties jwtProperties;
 
   @BeforeEach
   void setUp() {

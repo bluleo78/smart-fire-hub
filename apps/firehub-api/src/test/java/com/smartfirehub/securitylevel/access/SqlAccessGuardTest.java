@@ -23,7 +23,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 /** 스펙 §4.1 requireSql: 참조 테이블 → 데이터셋 매핑 → 판정, fail-closed, 쓰기 하향 금지. */
 class SqlAccessGuardTest extends IntegrationTestBase {
@@ -36,7 +35,7 @@ class SqlAccessGuardTest extends IntegrationTestBase {
   /**
    * Tibero 테넌트 판정(WD-77) 테스트만 백엔드를 TIBERO 로 바꾼다. 스파이라 다른 테스트에서는 실제 해석(PG)을 그대로 쓰고, 스텁은 테스트마다 초기화된다.
    */
-  @MockitoSpyBean private DataStoreResolver dataStoreResolver;
+  @Autowired private DataStoreResolver dataStoreResolver;
 
   /** PG 파이프라인 실행 검증기 빈(WD-232 — 판정 파서와 같은 규칙인지 대조). */
   @Autowired private SqlValidator pipelineValidator;

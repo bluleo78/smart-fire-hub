@@ -8,17 +8,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.smartfirehub.audit.service.AuditLogService;
-import com.smartfirehub.global.config.SecurityConfig;
-import com.smartfirehub.global.security.JwtAuthenticationFilter;
 import com.smartfirehub.global.security.JwtProperties;
 import com.smartfirehub.global.security.JwtTokenProvider;
-import com.smartfirehub.ontology.controller.OntologyController;
 import com.smartfirehub.ontology.dto.OntologyResponse;
 import com.smartfirehub.ontology.dto.OntologySummary;
 import com.smartfirehub.ontology.repository.OntologyRepository;
-import com.smartfirehub.ontology.service.OntologyService;
 import com.smartfirehub.permission.service.PermissionService;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
+import com.smartfirehub.support.WebMvcSliceTestBase;
 import com.smartfirehub.user.repository.UserRepository;
 import java.util.List;
 import java.util.Optional;
@@ -26,10 +23,7 @@ import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
-import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import tools.jackson.databind.ObjectMapper;
 
@@ -40,30 +34,28 @@ import tools.jackson.databind.ObjectMapper;
 // 이어받는다. (Task 7 리뷰 I-4 정정) 버전 충돌(409)은 이어받은 것이 아니라 개념 자체가 사라졌다 — 요소
 // 단위 편집은 요소 하나만 바꾸므로 낙관적 잠금이 필요 없고(OntologyElementService 클래스 주석 참조),
 // 어떤 요소 요청 DTO에도 baseVersion 필드가 없다.
-@WebMvcTest(OntologyController.class)
-@Import({SecurityConfig.class, JwtAuthenticationFilter.class, OntologyService.class})
-class OntologyControllerTest {
+class OntologyControllerTest extends WebMvcSliceTestBase {
 
   // WebMvcConfig 가 DatasetAccessInterceptor(→DatasetAccessGuard)를 등록하므로 슬라이스에도 빈이 있어야 한다.
   // 목은 아무것도 던지지 않아 숨김 판정은 통과 처리된다(실제 판정은 DatasetRouteHidingTest 가 검증).
-  @MockitoBean private DatasetAccessGuard datasetAccessGuard;
+  @Autowired private DatasetAccessGuard datasetAccessGuard;
 
   @Autowired private MockMvc mockMvc;
   @Autowired private ObjectMapper objectMapper;
 
-  @MockitoBean private OntologyRepository ontologyRepository;
-  @MockitoBean private AuditLogService auditLogService;
-  @MockitoBean private UserRepository userRepository;
-  @MockitoBean private PermissionService permissionService;
-  @MockitoBean private JwtTokenProvider jwtTokenProvider;
-  @MockitoBean private JwtProperties jwtProperties;
+  @Autowired private OntologyRepository ontologyRepository;
+  @Autowired private AuditLogService auditLogService;
+  @Autowired private UserRepository userRepository;
+  @Autowired private PermissionService permissionService;
+  @Autowired private JwtTokenProvider jwtTokenProvider;
+  @Autowired private JwtProperties jwtProperties;
   // OntologyService 생성자 주입용(WD-28) — 판정은 GraphReadGateTest 가 실제 DB 로 검증한다.
-  @MockitoBean private com.smartfirehub.ontology.graphread.GraphReadGate graphReadGate;
+  @Autowired private com.smartfirehub.ontology.graphread.GraphReadGate graphReadGate;
   // OntologyService 생성자 주입용(WD-31⑤ 출처 판정·기록) — 판정은 OntologySourceDatasetsTest 가 실제 DB 로 검증한다.
-  @MockitoBean private com.smartfirehub.securitylevel.access.ClearanceResolver clearanceResolver;
-  @MockitoBean private com.smartfirehub.securitylevel.ai.AiHostingResolver aiHostingResolver;
+  @Autowired private com.smartfirehub.securitylevel.access.ClearanceResolver clearanceResolver;
+  @Autowired private com.smartfirehub.securitylevel.ai.AiHostingResolver aiHostingResolver;
 
-  @MockitoBean
+  @Autowired
   private com.smartfirehub.ontology.repository.GraphOntologySourceRepository sourceRepository;
 
   @BeforeEach

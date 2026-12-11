@@ -17,15 +17,13 @@ import com.smartfirehub.dataimport.dto.ExportFormat;
 import com.smartfirehub.dataimport.dto.ExportRequest;
 import com.smartfirehub.dataimport.dto.ExportResult;
 import com.smartfirehub.dataimport.service.DataExportService;
-import com.smartfirehub.global.config.SecurityConfig;
-import com.smartfirehub.global.security.JwtAuthenticationFilter;
 import com.smartfirehub.global.security.JwtProperties;
 import com.smartfirehub.global.security.JwtTokenProvider;
-import com.smartfirehub.global.util.ClientIpExtractor;
 import com.smartfirehub.job.dto.AsyncJobStatusResponse;
 import com.smartfirehub.job.service.AsyncJobService;
 import com.smartfirehub.permission.service.PermissionService;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
+import com.smartfirehub.support.WebMvcSliceTestBase;
 import com.smartfirehub.user.dto.UserResponse;
 import com.smartfirehub.user.repository.UserRepository;
 import java.nio.file.Files;
@@ -37,10 +35,7 @@ import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
-import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 import tools.jackson.databind.ObjectMapper;
@@ -49,25 +44,23 @@ import tools.jackson.databind.ObjectMapper;
  * DataExportController WebMvcTest — JaCoCo LINE 커버리지 보강용. 4개 엔드포인트(estimate / export / download /
  * query-result export) 각각의 성공 분기 및 핵심 buildContentDisposition 경로를 커버한다.
  */
-@WebMvcTest(DataExportController.class)
-@Import({SecurityConfig.class, JwtAuthenticationFilter.class, ClientIpExtractor.class})
-class DataExportControllerTest {
+class DataExportControllerTest extends WebMvcSliceTestBase {
 
   // WebMvcConfig 가 DatasetAccessInterceptor(→DatasetAccessGuard)를 등록하므로 슬라이스에도 빈이 있어야 한다.
   // 목은 아무것도 던지지 않아 숨김 판정은 통과 처리된다(실제 판정은 DatasetRouteHidingTest 가 검증).
-  @MockitoBean private DatasetAccessGuard datasetAccessGuard;
+  @Autowired private DatasetAccessGuard datasetAccessGuard;
 
   @Autowired private MockMvc mockMvc;
   @Autowired private ObjectMapper objectMapper;
 
-  @MockitoBean private DataExportService exportService;
-  @MockitoBean private AsyncJobService asyncJobService;
+  @Autowired private DataExportService exportService;
+  @Autowired private AsyncJobService asyncJobService;
   // 다운로드 시점 재판정용 조회(목은 빈 값 → 재판정 생략). 실제 재판정은 DataExportPolicyTest 가 검증.
-  @MockitoBean private com.smartfirehub.job.repository.AsyncJobRepository asyncJobRepository;
-  @MockitoBean private UserRepository userRepository;
-  @MockitoBean private PermissionService permissionService;
-  @MockitoBean private JwtTokenProvider jwtTokenProvider;
-  @MockitoBean private JwtProperties jwtProperties;
+  @Autowired private com.smartfirehub.job.repository.AsyncJobRepository asyncJobRepository;
+  @Autowired private UserRepository userRepository;
+  @Autowired private PermissionService permissionService;
+  @Autowired private JwtTokenProvider jwtTokenProvider;
+  @Autowired private JwtProperties jwtProperties;
 
   /** 인증 mock — 유효 토큰 + data:export 권한 부여. */
   private void mockAuth() {

@@ -30,7 +30,6 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import tools.jackson.databind.ObjectMapper;
 
@@ -53,7 +52,7 @@ class SignupClosureTest extends IntegrationTestBase {
   /** 판정 직후(삽입 전) 지연 시간. 0 이면 지연 없음. 동시성 테스트만 켠다. */
   private volatile long decisionDelayMs = 0;
 
-  @MockitoSpyBean private UserRepository userRepository;
+  @Autowired private UserRepository userRepository;
   @Autowired private AuthService authService;
   @Autowired private MembershipRepository membershipRepository;
   @Autowired private DSLContext dsl;

@@ -1,13 +1,29 @@
 package com.smartfirehub.support;
 
+import com.smartfirehub.audit.service.AuditLogService;
+import com.smartfirehub.dataimport.service.DataValidationService;
+import com.smartfirehub.dataset.repository.DatasetColumnRepository;
+import com.smartfirehub.dataset.service.DataTableRowService;
+import com.smartfirehub.dataset.storage.DataStoreResolver;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.global.tenant.TenantPipelineRoleBootstrap;
+import com.smartfirehub.job.service.AsyncJobService;
+import com.smartfirehub.notification.service.NotificationService;
+import com.smartfirehub.notification.service.SseEmitterRegistry;
+import com.smartfirehub.pipeline.service.PipelineDataSchema;
+import com.smartfirehub.platform.service.PlatformAuditRecorder;
 import com.smartfirehub.securitylevel.pythonread.PythonReadSessionTerminator;
 import com.smartfirehub.securitylevel.pythonread.PythonReadSyncExecutor;
+import com.smartfirehub.securitylevel.repository.DatasetAccessRepository;
 import com.smartfirehub.securitylevel.service.SecurityAuditRecorder;
+import com.smartfirehub.user.repository.UserRepository;
+import com.smartfirehub.user.service.TenantMemberAdder;
+import com.smartfirehub.vectorstore.ChunkVectorIndex;
+import com.smartfirehub.vectorstore.DatasetVectorIndex;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
+import org.jobrunr.storage.StorageProvider;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.extension.AfterTestExecutionCallback;
@@ -17,6 +33,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
 import org.springframework.test.context.transaction.BeforeTransaction;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -204,4 +221,29 @@ public abstract class IntegrationTestBase {
     return TenantRlsTestSupport.runInTenantTransaction(
         fixtureTransactionTemplate, tenantId, action);
   }
+
+  // ---- 공통 spy (WD-1428) ----
+  /*
+   * spy 조합이 다르면 Spring 테스트 컨텍스트 캐시 키가 갈려 컨텍스트를 새로 띄우므로, spy 만 쓰던 시험들의 spy 를 여기 한 벌로
+   * 모아 기본 컨텍스트를 함께 쓰게 한다. spy 는 실제 빈에 위임하므로 스터빙하지 않는 다른 시험의 동작은 바뀌지 않고, 시험이
+   * 끝날 때마다 스터빙·호출 기록이 자동으로 reset 된다. 하위 시험은 같은 타입을 @Autowired 로 받아 쓰면 이미 spy 로 감싸진
+   * 빈이다(스터빙은 doReturn/doAnswer 계열로 한다).
+   * 이름 끝의 Spy 는 하위 클래스의 같은 이름 필드와 겹치지 않게 하려는 것이다.
+   */
+  @MockitoSpyBean protected DatasetVectorIndex datasetVectorIndexSpy;
+  @MockitoSpyBean protected ChunkVectorIndex chunkVectorIndexSpy;
+  @MockitoSpyBean protected UserRepository userRepositorySpy;
+  @MockitoSpyBean protected AsyncJobService asyncJobServiceSpy;
+  @MockitoSpyBean protected SseEmitterRegistry sseEmitterRegistrySpy;
+  @MockitoSpyBean protected DataValidationService dataValidationServiceSpy;
+  @MockitoSpyBean protected AuditLogService auditLogServiceSpy;
+  @MockitoSpyBean protected PlatformAuditRecorder platformAuditRecorderSpy;
+  @MockitoSpyBean protected DatasetColumnRepository datasetColumnRepositorySpy;
+  @MockitoSpyBean protected TenantMemberAdder tenantMemberAdderSpy;
+  @MockitoSpyBean protected DataTableRowService dataTableRowServiceSpy;
+  @MockitoSpyBean protected StorageProvider storageProviderSpy;
+  @MockitoSpyBean protected DatasetAccessRepository datasetAccessRepositorySpy;
+  @MockitoSpyBean protected DataStoreResolver dataStoreResolverSpy;
+  @MockitoSpyBean protected NotificationService notificationServiceSpy;
+  @MockitoSpyBean protected PipelineDataSchema pipelineDataSchemaSpy;
 }

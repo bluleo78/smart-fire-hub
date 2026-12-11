@@ -24,7 +24,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -47,7 +46,7 @@ class PlatformTenantOwnerAssignTest extends IntegrationTestBase {
   @Autowired private PlatformTransactionManager transactionManager;
   @Autowired private ObjectMapper objectMapper;
   // 감사 기록 실패를 흉내 내는 데 쓴다(소유자 변경과 감사가 한 트랜잭션인지 — WD-1132 리뷰)
-  @MockitoSpyBean private PlatformAuditRecorder auditRecorder;
+  @Autowired private PlatformAuditRecorder auditRecorder;
 
   private TransactionTemplate tx;
   private String token;

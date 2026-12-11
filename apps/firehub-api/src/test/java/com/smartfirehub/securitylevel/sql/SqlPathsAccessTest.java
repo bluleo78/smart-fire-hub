@@ -24,7 +24,6 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.http.MediaType;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import tools.jackson.databind.JsonNode;
@@ -51,7 +50,7 @@ class SqlPathsAccessTest extends IntegrationTestBase {
   @Autowired private MockMvc mockMvc;
 
   /** 판정의 DB 조회(findFactsByTableNames)를 특정 테이블에서만 실패시키는 스파이 — 실제 호출은 그대로 위임한다. */
-  @MockitoSpyBean private DatasetAccessRepository accessRepositorySpy;
+  @Autowired private DatasetAccessRepository accessRepositorySpy;
 
   @Autowired private DSLContext dsl;
 

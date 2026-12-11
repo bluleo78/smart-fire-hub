@@ -12,8 +12,6 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.smartfirehub.global.config.SecurityConfig;
-import com.smartfirehub.global.security.JwtAuthenticationFilter;
 import com.smartfirehub.global.security.JwtProperties;
 import com.smartfirehub.global.security.JwtTokenProvider;
 import com.smartfirehub.permission.service.PermissionService;
@@ -27,6 +25,7 @@ import com.smartfirehub.settings.service.OpencodeProbeService;
 import com.smartfirehub.settings.service.OpencodeProbeService.ProbeResult;
 import com.smartfirehub.settings.service.OpencodeProbeService.ProbeResult.Reason;
 import com.smartfirehub.settings.service.SettingsService;
+import com.smartfirehub.support.WebMvcSliceTestBase;
 import com.smartfirehub.tenant.repository.MembershipRepository;
 import java.util.List;
 import java.util.Map;
@@ -35,10 +34,7 @@ import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
-import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import tools.jackson.databind.ObjectMapper;
 
@@ -52,30 +48,28 @@ import tools.jackson.databind.ObjectMapper;
  * Reason 을 진짜로 그 상태 코드로 응답하는가"를 확인해, {@link OpencodeCredentialValidation#statusFor} 가 실제로 컨트롤러에서
  * 호출되고 있다는 배선을 증명한다(순수 유닛 테스트만으로는 그 호출부가 실제로 연결됐는지 보장하지 못한다).
  */
-@WebMvcTest(AiCredentialController.class)
 // OpencodePutValidator 는 @Component 라 @WebMvcTest 슬라이스에 자동으로 잡히지 않는다 — 실제 검증기를
 // 올려(mock 한 OpencodeProbeService 위에서) 채팅 PUT 이 공용 검증기를 거치는 배선까지 확인한다(#707).
-@Import({SecurityConfig.class, JwtAuthenticationFilter.class, OpencodePutValidator.class})
-class AiCredentialProbeStatusMappingTest {
+class AiCredentialProbeStatusMappingTest extends WebMvcSliceTestBase {
 
   // WebMvcConfig 가 DatasetAccessInterceptor(→DatasetAccessGuard)를 등록하므로 슬라이스에도 빈이 있어야 한다.
   // 목은 아무것도 던지지 않아 숨김 판정은 통과 처리된다(실제 판정은 DatasetRouteHidingTest 가 검증).
-  @MockitoBean private DatasetAccessGuard datasetAccessGuard;
+  @Autowired private DatasetAccessGuard datasetAccessGuard;
 
   @Autowired private MockMvc mockMvc;
   @Autowired private ObjectMapper objectMapper;
 
-  @MockitoBean private AiCredentialService aiCredentialService;
+  @Autowired private AiCredentialService aiCredentialService;
   // 컨트롤러 PUT 이 호스팅 선언 판정·감사(S3)를 부른다 — 이 슬라이스는 매핑만 보므로 목으로 둔다.
-  @MockitoBean private HostingDeclarationPolicy hostingDeclarationPolicy;
-  @MockitoBean private HostingChangeAuditor hostingChangeAuditor;
-  @MockitoBean private OpencodeProbeService opencodeProbeService;
-  @MockitoBean private SettingsService settingsService;
-  @MockitoBean private PermissionService permissionService;
-  @MockitoBean private PlatformRoleRepository platformRoleRepository;
-  @MockitoBean private MembershipRepository membershipRepository;
-  @MockitoBean private JwtTokenProvider jwtTokenProvider;
-  @MockitoBean private JwtProperties jwtProperties;
+  @Autowired private HostingDeclarationPolicy hostingDeclarationPolicy;
+  @Autowired private HostingChangeAuditor hostingChangeAuditor;
+  @Autowired private OpencodeProbeService opencodeProbeService;
+  @Autowired private SettingsService settingsService;
+  @Autowired private PermissionService permissionService;
+  @Autowired private PlatformRoleRepository platformRoleRepository;
+  @Autowired private MembershipRepository membershipRepository;
+  @Autowired private JwtTokenProvider jwtTokenProvider;
+  @Autowired private JwtProperties jwtProperties;
 
   /**
    * 보안 리뷰 Fix1 — {@code validateOpencode} 가 이제 apiKey 유무와 무관하게 {@code

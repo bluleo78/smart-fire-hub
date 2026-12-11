@@ -22,7 +22,6 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -48,13 +47,13 @@ class DataImportFailureNotificationTest extends IntegrationTestBase {
 
   @Autowired private DSLContext dsl;
 
-  @MockitoSpyBean private AsyncJobService asyncJobService;
+  @Autowired private AsyncJobService asyncJobService;
 
-  @MockitoSpyBean private SseEmitterRegistry sseEmitterRegistry;
+  @Autowired private SseEmitterRegistry sseEmitterRegistry;
 
-  @MockitoSpyBean private DataValidationService validationService;
+  @Autowired private DataValidationService validationService;
 
-  @MockitoSpyBean private AuditLogService auditLogService;
+  @Autowired private AuditLogService auditLogService;
 
   private Long testUserId;
 

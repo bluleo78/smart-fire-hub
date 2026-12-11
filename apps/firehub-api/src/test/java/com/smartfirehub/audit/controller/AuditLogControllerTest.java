@@ -11,10 +11,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.smartfirehub.audit.dto.AuditLogResponse;
 import com.smartfirehub.audit.service.AuditLogService;
-import com.smartfirehub.global.config.SecurityConfig;
 import com.smartfirehub.global.dto.PageResponse;
-import com.smartfirehub.global.exception.GlobalExceptionHandler;
-import com.smartfirehub.global.security.JwtAuthenticationFilter;
 import com.smartfirehub.global.security.JwtProperties;
 import com.smartfirehub.global.security.JwtTokenProvider;
 import com.smartfirehub.global.validation.SearchQueryLimits;
@@ -22,6 +19,7 @@ import com.smartfirehub.permission.service.PermissionService;
 import com.smartfirehub.securitylevel.access.Clearance;
 import com.smartfirehub.securitylevel.access.ClearanceResolver;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
+import com.smartfirehub.support.WebMvcSliceTestBase;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -30,35 +28,30 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
-import org.springframework.context.annotation.Import;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 @SuppressWarnings("null")
-@WebMvcTest(AuditLogController.class)
 // WD-1111: 파라미터 검증 실패가 errors 맵 JSON 400 으로 번역되는지 보려고 전역 예외 처리기를 함께 올린다.
-@Import({SecurityConfig.class, JwtAuthenticationFilter.class, GlobalExceptionHandler.class})
-class AuditLogControllerTest {
+class AuditLogControllerTest extends WebMvcSliceTestBase {
 
   // WebMvcConfig 가 DatasetAccessInterceptor(→DatasetAccessGuard)를 등록하므로 슬라이스에도 빈이 있어야 한다.
   // 목은 아무것도 던지지 않아 숨김 판정은 통과 처리된다(실제 판정은 DatasetRouteHidingTest 가 검증).
-  @MockitoBean private DatasetAccessGuard datasetAccessGuard;
+  @Autowired private DatasetAccessGuard datasetAccessGuard;
 
   @Autowired private MockMvc mockMvc;
 
-  @MockitoBean private AuditLogService auditLogService;
+  @Autowired private AuditLogService auditLogService;
 
   /** 컨트롤러가 요청 사용자의 열람 자격을 서비스로 넘기는지(WD-289) 보려고 고정 자격을 돌려준다. */
-  @MockitoBean private ClearanceResolver clearanceResolver;
+  @Autowired private ClearanceResolver clearanceResolver;
 
   private static final Clearance VIEWER = new Clearance(1L, 1L, 1, Set.of(), false, Set.of());
 
-  @MockitoBean private JwtTokenProvider jwtTokenProvider;
+  @Autowired private JwtTokenProvider jwtTokenProvider;
 
-  @MockitoBean private JwtProperties jwtProperties;
+  @Autowired private JwtProperties jwtProperties;
 
-  @MockitoBean private PermissionService permissionService;
+  @Autowired private PermissionService permissionService;
 
   private void mockAuthentication(String... permissions) {
     when(jwtTokenProvider.parseAccessToken("valid-token"))

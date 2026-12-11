@@ -25,7 +25,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 /**
  * 멤버 추가(WD-2) 서비스 계약. 비트랜잭션 — 새 테넌트 A·B 를 만들어 테넌트 경계를 실제 RLS 로 검증한다. 프로덕션 호출은 {@code
@@ -44,7 +43,7 @@ class MemberAddServiceTest extends IntegrationTestBase {
    * 스파이 — 조회와 추가 사이에 계정이 생기는 경합(WD-771)을 재현하려고 첫 계정 조회만 「없음」으로 돌린다. 다른 테스트에서는 실제 메서드를 그대로
    * 부른다(MembershipLifecycleServiceTest 와 같은 스파이라 스프링 컨텍스트도 함께 쓴다).
    */
-  @MockitoSpyBean private UserRepository userRepository;
+  @Autowired private UserRepository userRepository;
 
   @Autowired private MembershipRepository membershipRepository;
   @Autowired private TenantProvisioningService provisioningService;

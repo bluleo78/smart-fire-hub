@@ -24,14 +24,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /** 운영자 콘솔 로그인 감사 기록기(WD-1311) — 행 모양, 1분 합침, 기록 실패 격리를 확인한다. */
 class PlatformLoginAuditorTest extends IntegrationTestBase {
 
   @Autowired private PlatformLoginAuditor auditor;
-  @MockitoSpyBean private AuditLogService auditLogService;
+  @Autowired private AuditLogService auditLogService;
   @Autowired private DSLContext dsl;
   @Autowired private PasswordEncoder passwordEncoder;
 

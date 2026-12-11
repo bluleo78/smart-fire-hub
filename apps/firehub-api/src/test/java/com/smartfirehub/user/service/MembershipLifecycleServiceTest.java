@@ -31,7 +31,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -51,7 +50,7 @@ class MembershipLifecycleServiceTest extends IntegrationTestBase {
    * 스파이 — 동시성 테스트에서 {@code countActiveAdmins} 판정 직후 지연을 넣어 두 트랜잭션을 확실히 겹치게 한다(SignupClosureTest 와
    * 같은 기법). 다른 테스트에서는 실제 메서드를 그대로 호출한다.
    */
-  @MockitoSpyBean private UserRepository userRepository;
+  @Autowired private UserRepository userRepository;
 
   @Autowired private MembershipRepository membershipRepository;
   @Autowired private AuthService authService;

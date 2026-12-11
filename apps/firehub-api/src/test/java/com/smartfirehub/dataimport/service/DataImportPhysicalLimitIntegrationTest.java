@@ -38,7 +38,6 @@ import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessException;
 import org.springframework.mock.web.MockMultipartFile;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
@@ -71,7 +70,7 @@ class DataImportPhysicalLimitIntegrationTest extends IntegrationTestBase {
 
   @Autowired private ObjectMapper objectMapper;
 
-  @MockitoSpyBean private AsyncJobService asyncJobService;
+  @Autowired private AsyncJobService asyncJobService;
 
   private Long userId;
   private Long datasetId;

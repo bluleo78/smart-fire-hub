@@ -15,7 +15,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 /**
  * 데이터셋·문서를 지우는 경로가 벡터 저장소 포트의 「전부 지우기」를 부르는지 확인한다(ADR 0002 결정 6 — 명시 삭제).
@@ -25,8 +24,8 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
  */
 class VectorIndexExplicitDeleteTest extends IntegrationTestBase {
 
-  @MockitoSpyBean private DatasetVectorIndex datasetVectorIndex;
-  @MockitoSpyBean private ChunkVectorIndex chunkVectorIndex;
+  @Autowired private DatasetVectorIndex datasetVectorIndex;
+  @Autowired private ChunkVectorIndex chunkVectorIndex;
 
   @Autowired private DSLContext dsl;
   @Autowired private DatasetService datasetService;

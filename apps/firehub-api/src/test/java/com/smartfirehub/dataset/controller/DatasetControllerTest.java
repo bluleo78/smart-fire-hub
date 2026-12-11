@@ -18,10 +18,8 @@ import com.smartfirehub.dataset.service.DatasetDataService;
 import com.smartfirehub.dataset.service.DatasetFavoriteService;
 import com.smartfirehub.dataset.service.DatasetService;
 import com.smartfirehub.dataset.service.DatasetTagService;
-import com.smartfirehub.global.config.SecurityConfig;
 import com.smartfirehub.global.dto.PageResponse;
 import com.smartfirehub.global.exception.GlobalExceptionHandler;
-import com.smartfirehub.global.security.JwtAuthenticationFilter;
 import com.smartfirehub.global.security.JwtProperties;
 import com.smartfirehub.global.security.JwtTokenProvider;
 import com.smartfirehub.global.security.PermissionInterceptor;
@@ -30,6 +28,7 @@ import com.smartfirehub.global.validation.SearchQueryLimits;
 import com.smartfirehub.permission.service.PermissionService;
 import com.smartfirehub.securitylevel.access.ClearanceResolver;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
+import com.smartfirehub.support.WebMvcSliceTestBase;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
@@ -38,53 +37,48 @@ import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
-import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.security.access.AccessDeniedException;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import tools.jackson.databind.ObjectMapper;
 
 @SuppressWarnings("null")
-@WebMvcTest(DatasetController.class)
-@Import({SecurityConfig.class, JwtAuthenticationFilter.class})
-class DatasetControllerTest {
+class DatasetControllerTest extends WebMvcSliceTestBase {
 
   // WebMvcConfig 가 DatasetAccessInterceptor(→DatasetAccessGuard)를 등록하므로 슬라이스에도 빈이 있어야 한다.
   // 목은 아무것도 던지지 않아 숨김 판정은 통과 처리된다(실제 판정은 DatasetRouteHidingTest 가 검증).
-  @MockitoBean private DatasetAccessGuard datasetAccessGuard;
+  @Autowired private DatasetAccessGuard datasetAccessGuard;
 
   // 컨트롤러가 검색 가시성 자격을 위해 ClearanceResolver 를 주입받는다 — 슬라이스에선 목(서비스도 목이라 값은 쓰이지 않는다).
-  @MockitoBean private ClearanceResolver clearanceResolver;
+  @Autowired private ClearanceResolver clearanceResolver;
 
   // 행 조회 감사(스펙 §4.6) — DatasetController 의존성이라 슬라이스 컨텍스트에 mock 등록
-  @MockitoBean
+  @Autowired
   private com.smartfirehub.securitylevel.service.SecurityAuditRecorder securityAuditRecorder;
 
   @Autowired private MockMvc mockMvc;
 
   @Autowired private ObjectMapper objectMapper;
 
-  @MockitoBean private DatasetService datasetService;
+  @Autowired private DatasetService datasetService;
 
-  @MockitoBean private DatasetDataService datasetDataService;
+  @Autowired private DatasetDataService datasetDataService;
 
-  @MockitoBean private DatasetFavoriteService datasetFavoriteService;
+  @Autowired private DatasetFavoriteService datasetFavoriteService;
 
-  @MockitoBean private DatasetTagService datasetTagService;
+  @Autowired private DatasetTagService datasetTagService;
 
-  @MockitoBean private ApiImportService apiImportService;
+  @Autowired private ApiImportService apiImportService;
 
-  @MockitoBean private DatasetSearchService datasetSearchService;
+  @Autowired private DatasetSearchService datasetSearchService;
 
-  @MockitoBean private DatasetEmbeddingBackfillService datasetEmbeddingBackfillService;
+  @Autowired private DatasetEmbeddingBackfillService datasetEmbeddingBackfillService;
 
-  @MockitoBean private JwtTokenProvider jwtTokenProvider;
+  @Autowired private JwtTokenProvider jwtTokenProvider;
 
-  @MockitoBean private JwtProperties jwtProperties;
+  @Autowired private JwtProperties jwtProperties;
 
-  @MockitoBean private PermissionService permissionService;
+  @Autowired private PermissionService permissionService;
 
   @BeforeEach
   void setUp() {

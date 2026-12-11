@@ -6,15 +6,14 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.smartfirehub.global.config.SecurityConfig;
 import com.smartfirehub.global.exception.CodedApiException;
-import com.smartfirehub.global.security.JwtAuthenticationFilter;
 import com.smartfirehub.global.security.JwtProperties;
 import com.smartfirehub.global.security.JwtTokenProvider;
 import com.smartfirehub.mapping.dto.OntologyMappingUsage;
 import com.smartfirehub.mapping.service.MappingReferenceService;
 import com.smartfirehub.permission.service.PermissionService;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
+import com.smartfirehub.support.WebMvcSliceTestBase;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -22,30 +21,25 @@ import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
-import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpStatus;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 /**
  * WD-129: 매핑 사용처 조회·삭제 차단 409 의 HTTP 계약. 웹은 이 JSON 모양(요소 id 문자열 키, 볼 수 없는 데이터셋의 null 이름, 409 의
  * code·errors)에 기대므로, 서비스 단위 테스트가 못 보는 직렬화·권한 배선을 여기서 고정한다.
  */
-@WebMvcTest(OntologyElementController.class)
-@Import({SecurityConfig.class, JwtAuthenticationFilter.class})
-class OntologyElementControllerMappingUsageTest {
+class OntologyElementControllerMappingUsageTest extends WebMvcSliceTestBase {
 
   // WebMvcConfig 가 DatasetAccessInterceptor(→DatasetAccessGuard)를 등록하므로 슬라이스에도 빈이 있어야 한다.
-  @MockitoBean private DatasetAccessGuard datasetAccessGuard;
+  @Autowired private DatasetAccessGuard datasetAccessGuard;
 
   @Autowired private MockMvc mockMvc;
 
-  @MockitoBean private OntologyElementService elementService;
-  @MockitoBean private MappingReferenceService mappingReferences;
-  @MockitoBean private PermissionService permissionService;
-  @MockitoBean private JwtTokenProvider jwtTokenProvider;
-  @MockitoBean private JwtProperties jwtProperties;
+  @Autowired private OntologyElementService elementService;
+  @Autowired private MappingReferenceService mappingReferences;
+  @Autowired private PermissionService permissionService;
+  @Autowired private JwtTokenProvider jwtTokenProvider;
+  @Autowired private JwtProperties jwtProperties;
 
   @BeforeEach
   void setUp() {

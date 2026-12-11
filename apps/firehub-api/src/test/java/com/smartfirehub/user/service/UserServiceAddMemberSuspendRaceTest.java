@@ -36,7 +36,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 /**
  * 웹 멤버 추가와 테넌트 정지의 경합(WD-1417). 비트랜잭션 — 각 요청이 실제처럼 자기 트랜잭션으로 커밋해야 서로의 잠금을 기다린다.
@@ -67,7 +66,7 @@ class UserServiceAddMemberSuspendRaceTest extends IntegrationTestBase {
   @Autowired private TenantProvisioningService provisioningService;
 
   /** 시나리오 ③ 에서 addMember 가 테넌트 행 잠금을 쥔 채 멈추는 지점 — 잠금 뒤에 부르는 멤버 추가 단계를 가로챈다. */
-  @MockitoSpyBean private TenantMemberAdder tenantMemberAdder;
+  @Autowired private TenantMemberAdder tenantMemberAdder;
 
   private long tenantA;
   private long callerId;
