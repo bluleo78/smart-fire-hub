@@ -91,6 +91,7 @@
     "eslint-plugin-react-refresh": "^0.4.24",
     "eslint-plugin-simple-import-sort": "^12.1.1",
     "globals": "^16.5.0",
+    "happy-dom": "20.14.5",
     "jsdom": "^29.0.2",
     "monocart-coverage-reports": "^2.12.9",
     "rollup-plugin-visualizer": "^7.0.0",

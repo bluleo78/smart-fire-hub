@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+// WD-1426: 문서 스크롤 target 의 instanceof Document 판정이 happy-dom 에서는 문서가 전역 Document 의 인스턴스로 잡히지 않는 환경 차이로 달라(제품 영향 없음) jsdom 으로 고정한다.
 /**
  * 스크롤바 자동 강조 전역 리스너 테스트
  *

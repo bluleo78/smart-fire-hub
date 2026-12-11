@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+// WD-1426: 표·main 같은 비네이티브 요소의 초점(tabindex=-1)을 activeElement 로 단언하는데 happy-dom 의 focus() 는 tabindex 를 따지지 않아 회귀를 못 잡으므로 jsdom 으로 고정한다.
 /**
  * useListRetryFocus 단위 테스트 (WD-987)
  *

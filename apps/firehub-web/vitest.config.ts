@@ -15,7 +15,11 @@ export default defineConfig({
   },
   test: {
     globals: true,
-    environment: 'jsdom',
+    // WD-1426: happy-dom 이 jsdom 보다 빨라 시험 시간이 줄어든다.
+    // 환경 차이로 깨지는 파일은 각 파일 머리의 @vitest-environment 로 jsdom 에 고정한다.
+    // 주의: happy-dom 의 focus() 는 tabindex 를 따지지 않는다(jsdom 은 포커스 불가 요소의 focus() 를 무시) — main·table·div 같은
+    // 비네이티브 요소의 초점 시험은 activeElement 만 보지 말고 tabindex 속성도 함께 단언하거나 jsdom 에 고정한다.
+    environment: 'happy-dom',
     // KST 고정 — UTC 러너에서는 타임존 버그가 있어도 테스트가 통과한다 (#691).
     env: { TZ: 'Asia/Seoul' },
     include: ['src/**/*.test.{ts,tsx}'],

@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+// WD-1426: tabindex=-1 인 main 에 초점이 가는지를 단언하는데 happy-dom 의 focus() 는 tabindex 를 따지지 않아 회귀를 못 잡으므로 jsdom 으로 고정한다.
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { focusMainContent, isFocusDropped, isFocusLost, isMainContent } from './focus-lost';

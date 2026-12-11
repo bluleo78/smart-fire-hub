@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+// WD-1426: 포커스 복귀 동작이 happy-dom 의 포커스 모델과 달라 jsdom 으로 고정한다.
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useRef, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
