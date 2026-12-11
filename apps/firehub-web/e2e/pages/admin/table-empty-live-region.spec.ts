@@ -190,7 +190,8 @@ test.describe('WD-931 목록 건수 라이브 리전', () => {
 
   /** 결과 필터 드롭다운에서 옵션(예: 「실패」)을 고른다 */
   async function selectResult(page: Page, name: string) {
-    await page.getByLabel('결과 필터').click();
+    // 팝업(listbox)에도 같은 이름이 붙어 getByLabel 은 닫히는 중인 목록까지 잡는다(WD-1414) — 트리거만 역할로 집는다
+    await page.getByRole('combobox', { name: '결과 필터' }).click();
     await page.getByRole('option', { name }).click();
   }
 

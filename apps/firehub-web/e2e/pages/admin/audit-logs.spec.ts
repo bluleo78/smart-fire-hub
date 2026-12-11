@@ -1419,3 +1419,167 @@ test.describe('감사 로그 검색어 길이 상한 (WD-1111)', () => {
     await expectTableErrorAlert(page, '검색어는 최대 1,000자까지 입력할 수 있습니다.');
   });
 });
+
+/**
+ * 감사 로그 필터 열기 가볍게(WD-1414) — Radix Select(모달)는 열 때 body 에 pointer-events:none 을 걸어
+ * 문서 전체 스타일을 다시 계산해 저사양에서 200ms 를 넘겼다. 비모달 FilterSelect 로 바꾼 뒤에도 같은 의미(접근성·키보드)를 지키는지 본다.
+ */
+test.describe('감사 로그 필터 — 가벼운 선택 (WD-1414)', () => {
+  test.beforeEach(async ({ authenticatedPage: page }) => {
+    await setupAdminAuth(page);
+    await setupAuditLogMocks(page, 5);
+  });
+
+  test('필터를 열어도 body 에 pointer-events:none 을 걸지 않고, 고르면 결과 쿼리가 실린다', async ({ authenticatedPage: page }) => {
+    await page.goto('/admin/audit-logs');
+    await expect(page.getByRole('row').nth(1)).toBeVisible();
+
+    const trigger = page.getByRole('combobox', { name: '결과 필터' });
+    await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    await trigger.click();
+    await expect(page.getByRole('listbox', { name: '결과 필터' })).toBeVisible();
+    await expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    // 문서 전체 스타일 무효화(상속 속성)를 일으키는 전역 잠금이 없어야 한다
+    expect(await page.evaluate(() => document.body.style.pointerEvents)).not.toBe('none');
+    // 전체 결과가 고른 상태로 표시된다
+    await expect(page.getByRole('option', { name: '전체 결과' })).toHaveAttribute('aria-selected', 'true');
+
+    const req = page.waitForRequest(
+      (r) =>
+        new URL(r.url()).pathname === '/api/v1/admin/audit-logs' &&
+        new URL(r.url()).searchParams.get('result') === 'FAILURE',
+    );
+    await page.getByRole('option', { name: '실패' }).click();
+    await req;
+    await expect(page.getByRole('listbox')).toHaveCount(0);
+    await expect(trigger).toHaveText('실패');
+  });
+
+  test('URL 의 리소스·결과 값이 옵션에 없으면 전체 항목이 보이고 빈 칸이 아니다', async ({ authenticatedPage: page }) => {
+    // 알 수 없는 값은 페이지가 '전체'로 정규화하므로 트리거는 빈 칸이 아니라 전체 라벨을 보여야 한다
+    await page.goto('/admin/audit-logs?resource=zzz&result=zzz');
+    await expect(page.getByRole('row').nth(1)).toBeVisible();
+    await expect(page.getByRole('combobox', { name: '리소스 필터' })).toHaveText('전체 리소스');
+    await expect(page.getByRole('combobox', { name: '결과 필터' })).toHaveText('전체 결과');
+  });
+
+  test('키보드: 열면 고른 항목에 초점, ↓·Enter 로 고르고 Esc 는 트리거로 초점을 돌려준다', async ({ authenticatedPage: page }) => {
+    await page.goto('/admin/audit-logs');
+    await expect(page.getByRole('row').nth(1)).toBeVisible();
+
+    const trigger = page.getByRole('combobox', { name: '결과 필터' });
+    await trigger.focus();
+    await page.keyboard.press('Enter');
+    // 열릴 때 고른 항목(전체 결과)에 초점이 있다
+    await expect(page.getByRole('option', { name: '전체 결과' })).toBeFocused();
+
+    // Esc — 닫히고 초점이 트리거로 돌아온다
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('listbox')).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+
+    // ↓ 로 다음 항목으로 이동해 Enter 로 고른다
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('option', { name: '전체 결과' })).toBeFocused();
+    const req = page.waitForRequest(
+      (r) =>
+        new URL(r.url()).pathname === '/api/v1/admin/audit-logs' &&
+        new URL(r.url()).searchParams.get('result') !== null,
+    );
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    await req;
+    await expect(page.getByRole('listbox')).toHaveCount(0);
+    await expect(trigger).not.toHaveText('전체 결과');
+  });
+
+  test('같은 값을 다시 고르면 조회를 다시 하지 않고 닫기만 한다(쪽 유지) — Select 와 같게', async ({ authenticatedPage: page }) => {
+    await page.goto('/admin/audit-logs');
+    await expect(page.getByRole('row').nth(1)).toBeVisible();
+
+    let calls = 0;
+    page.on('request', (r) => {
+      if (new URL(r.url()).pathname === '/api/v1/admin/audit-logs') calls++;
+    });
+    const trigger = page.getByRole('combobox', { name: '결과 필터' });
+    await trigger.click();
+    await page.getByRole('option', { name: '전체 결과' }).click(); // 이미 고른 값
+    await expect(page.getByRole('listbox')).toHaveCount(0);
+    await page.waitForTimeout(300);
+    expect(calls).toBe(0);
+  });
+
+  test('접근성: 트리거 aria-controls 가 목록을 가리키고 이름 없는 대화상자가 없으며, Tab 은 옵션을 돌지 않고 목록을 벗어나며 닫는다', async ({ authenticatedPage: page }) => {
+    await page.goto('/admin/audit-logs');
+    await expect(page.getByRole('row').nth(1)).toBeVisible();
+
+    const trigger = page.getByRole('combobox', { name: '결과 필터' });
+    await trigger.click();
+    const listbox = page.getByRole('listbox', { name: '결과 필터' });
+    await expect(listbox).toBeVisible();
+    const listId = await listbox.getAttribute('id');
+    await expect(trigger).toHaveAttribute('aria-controls', listId!);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    // 탭 정지는 한 칸(고른 항목)뿐이다
+    await expect(page.locator('[role="option"][tabindex="0"]')).toHaveCount(1);
+    await expect(page.getByRole('option', { name: '전체 결과' })).toBeFocused();
+
+    await page.keyboard.press('Tab');
+    await expect(page.getByRole('listbox')).toHaveCount(0);
+    // 옵션 사이를 돌지 않고 닫히며 초점은 트리거로 돌아온다
+    await expect(trigger).toBeFocused();
+  });
+
+  test('첫 글자로 이동한다(typeahead) — 「a」→「AI 호스팅 위치 변경」', async ({ authenticatedPage: page }) => {
+    await page.goto('/admin/audit-logs');
+    await expect(page.getByRole('row').nth(1)).toBeVisible();
+
+    await page.getByRole('combobox', { name: '액션 유형 필터' }).click();
+    await expect(page.getByRole('option', { name: '전체 액션' })).toBeFocused();
+    // 한글 글자는 keyboard.press 가 못 보내 영문 첫 글자로 확인한다 — 「AI 호스팅 위치 변경」 이 A 로 시작하는 유일한 항목
+    await page.keyboard.press('a');
+    await expect(page.getByRole('option', { name: 'AI 호스팅 위치 변경' })).toBeFocused();
+  });
+  test('main 을 끝까지 내린 채 필터를 열어도 main 스크롤 위치가 그대로다 (WD-1414 리뷰 후속)', async ({ authenticatedPage: page }) => {
+    // 앱 셸은 h-dvh overflow-hidden 이라 window 가 아니라 <main> 이 스크롤 상자다 — 낮은 뷰포트에서 main 을 내린 뒤
+    // 필터를 열기 전후 main.scrollTop 이 같은지 본다(window.scrollY 는 항상 0 이라 검증이 안 된다).
+    // 참고: 이 목(mock) 레이아웃에선 preventScroll 을 빼도 튀지 않아 회귀 방지용은 아니고, 스크롤 상자를 올바르게 재는 안전망이다
+    await page.setViewportSize({ width: 1280, height: 300 });
+    await page.goto('/admin/audit-logs');
+    await expect(page.getByRole('row').nth(1)).toBeVisible();
+
+    const trigger = page.getByRole('combobox', { name: '결과 필터' });
+    const main = page.locator('main').first();
+    const max = await main.evaluate((el) => el.scrollHeight - el.clientHeight);
+    expect(max).toBeGreaterThan(40); // main 이 실제로 스크롤 가능해야 이 테스트가 의미가 있다
+    await main.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    const before = await main.evaluate((el) => el.scrollTop);
+    expect(before).toBeGreaterThan(0);
+    // click() 은 Playwright 가 트리거를 화면 안으로 스크롤해 버려 측정이 흐려지므로, 스크롤 없이 초점만 주고 키보드로 연다
+    await trigger.evaluate((el) => (el as HTMLElement).focus({ preventScroll: true }));
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('option', { name: '전체 결과' })).toBeFocused();
+    // 초점 이동 뒤 rAF 보정까지 지나게 두 프레임 기다린다
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    expect(await main.evaluate((el) => el.scrollTop)).toBe(before);
+  });
+
+  test('닫았다 다시 열면 typeahead 글자가 이어지지 않는다 (WD-1414 리뷰 후속)', async ({ authenticatedPage: page }) => {
+    await page.goto('/admin/audit-logs');
+    await expect(page.getByRole('row').nth(1)).toBeVisible();
+
+    const trigger = page.getByRole('combobox', { name: '리소스 필터' });
+    await trigger.click();
+    await expect(page.getByRole('option', { name: '전체 리소스' })).toBeFocused();
+    await page.keyboard.press('a');
+    await expect(page.getByRole('option', { name: 'API 연결' })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('listbox')).toHaveCount(0);
+
+    // 0.5초 안에 다시 연다 — 버퍼가 남아 있으면 'as' 로 찾아 어디에도 가지 못한다. 비워졌다면 's' 로 SMTP 설정에 간다
+    await trigger.click();
+    await expect(page.getByRole('option', { name: '전체 리소스' })).toBeFocused();
+    await page.keyboard.press('s');
+    await expect(page.getByRole('option', { name: 'SMTP 설정' })).toBeFocused();
+  });
+});
