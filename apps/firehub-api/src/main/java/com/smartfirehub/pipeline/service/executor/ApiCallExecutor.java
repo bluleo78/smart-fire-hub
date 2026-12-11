@@ -35,7 +35,14 @@ public class ApiCallExecutor {
   private static final int DEFAULT_MAX_RETRIES = 3;
   private static final int DEFAULT_INITIAL_BACKOFF = 1_000;
   private static final int DEFAULT_MAX_BACKOFF = 30_000;
-  private static final int DEFAULT_PAGE_SIZE = 100;
+
+  /**
+   * OFFSET 페이지 크기 기본값 — 설정이 비었을 때 쓴다(문구 {@link ApiCallErrorMessages#pageSizeOutOfRange()} 도 참조).
+   */
+  static final int DEFAULT_PAGE_SIZE = 100;
+
+  /** OFFSET 페이지 크기 최솟값(WD-1455) — 1 미만이면 받은 행 수 < 페이지 크기 판정이 서지 않아 같은 호출을 끝없이 되풀이한다. */
+  static final int MIN_PAGE_SIZE = 1;
 
   /** 응답 크기 한도 기본값(MB) — 설정이 비었을 때 쓴다. 저장 검증(PipelineService)도 같은 값을 쓴다. */
   public static final int DEFAULT_MAX_RESPONSE_SIZE_MB = 10;
@@ -140,6 +147,17 @@ public class ApiCallExecutor {
             : DEFAULT_MAX_RESPONSE_SIZE_MB;
     if (!isRunnableMaxResponseSizeMb(maxResponseSizeMb)) {
       throw new ApiCallException(ApiCallErrorMessages.maxResponseSizeOutOfRange());
+    }
+
+    // 0-1. OFFSET 페이지 크기(WD-1455) — 0·음수면 offset 이 늘지 않고 「받은 행 수 < 페이지 크기」도 참이 되지 않아 외부 API 를 최대 1만 번
+    // 반복 호출한다. 이미 저장된 스텝도 실행되므로 임시 테이블·클라이언트 생성·첫 호출보다 먼저 재시도 없는 ApiCallException 으로 막는다.
+    // type 은 아래 루프 분기와 같이 대소문자를 구분하지 않고, pageSize 가 비면 기본값이라 통과시킨다.
+    ApiCallConfig.PaginationConfig pagCheck = config.pagination();
+    if (pagCheck != null
+        && "OFFSET".equalsIgnoreCase(pagCheck.type())
+        && pagCheck.pageSize() != null
+        && pagCheck.pageSize() < MIN_PAGE_SIZE) {
+      throw new ApiCallException(ApiCallErrorMessages.pageSizeOutOfRange());
     }
 
     // 1. URL 결정: apiConnectionId → baseUrl+path, customUrl, 또는 레거시 url 순으로 해석
