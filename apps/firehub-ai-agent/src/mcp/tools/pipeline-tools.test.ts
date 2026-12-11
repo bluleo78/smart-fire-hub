@@ -263,6 +263,25 @@ describe('Pipeline MCP Tools', () => {
     });
   });
 
+  describe('scriptMasked 스텝 loadStrategy 안내 (WD-1316)', () => {
+    it('update_pipeline 도구 설명이 가린 스텝에 loadStrategy 를 대문자로 바꿔 그대로 보내라고 안내한다', () => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const entry = (server.instance as any)._registeredTools['update_pipeline'];
+      expect(entry.description).toContain('loadStrategy');
+      expect(entry.description).toContain('get_pipeline 이 준 값을 대문자로만 바꿔 그대로');
+      expect(entry.description).toContain('append → APPEND');
+      expect(entry.description).toContain('REPLACE');
+    });
+
+    it('update_pipeline loadStrategy 스키마 설명이 대문자로 바꿔 그대로 보내라고 안내한다', () => {
+      const schema = getInputSchema(server, 'update_pipeline');
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const stepShape = (schema as any).shape.steps.unwrap().element.shape;
+      expect(stepShape.loadStrategy.description).toContain('scriptMasked');
+      expect(stepShape.loadStrategy.description).toContain('대문자로만 바꿔 그대로 보낸다');
+    });
+  });
+
   describe('get_execution_status', () => {
     it('calls apiClient.getExecutionStatus with pipelineId and executionId', async () => {
       const result = await invokeTool(server, 'get_execution_status', { pipelineId: 1, executionId: 42 });
