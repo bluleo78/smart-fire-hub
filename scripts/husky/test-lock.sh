@@ -4,7 +4,7 @@
 # - 여러 워크트리/세션이 동시에 게이트를 돌리면 CPU 가 초과 구독돼 타임아웃성 flaky 와 시스템 전체
 #   부하를 낳는다. Playwright globalSetup 락(e2e/global-setup.ts)은 webServer 기동·preview 빌드보다
 #   늦게 잡히고 vitest·gradle 은 덮지 못하므로, 게이트 단계 전체를 여기서 한 번 더 감싼다.
-# - 락 파일은 git common dir 에 둬 모든 워크트리가 같은 락을 공유한다.
+# - 락 파일 위치는 AI 폴더 → git common dir → (git 밖) HOME/TMPDIR 순으로 정한다(아래). 기본인 git common dir 락은 모든 워크트리가 공유한다.
 # - 락 경로 규칙은 플러그인 gw-test-lock 과 AI 폴더·git 밖 경로가 글자까지 같다(git common dir 락만 이 저장소는 firehub-test-gate.lock, 플러그인은 workplace-test-gate.lock 이라 서로 막지 않는다): AI 폴더 → git common dir → (git 밖) 쓸 수 있는 HOME 의 .genia-works-test-gate.lock,
 #   HOME 을 못 쓰면 TMPDIR(없으면 /tmp)의 .genia-works-test-gate-<uid>.lock(WP-2426).
 # - AI 폴더(GENIA_WORKS_AGENT_DIR)가 있으면 락이 저장소를 넘어 AI 폴더에 하나다 — 플러그인 gw-test-lock 과 같은 파일(WP-2414).

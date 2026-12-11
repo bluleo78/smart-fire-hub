@@ -10,6 +10,9 @@ REPO_ROOT=$(cd "$HOOK_DIR/../.." && pwd)
 PASS=0
 FAIL=0
 
+# 이 시험이 게이트 락 안(상속된 TEST_GATE_LOCK_HELD=1)에서 돌아도 caffeinate·락 시험이 같은 결과를 내도록 재진입 표시를 비운다.
+unset TEST_GATE_LOCK_HELD TEST_GATE_LOCK_HELD_PATH
+
 # check <이름> <기대 부분 문자열> <실제 출력> — 출력에 기대 문자열이 있으면 통과.
 check() {
   case "$3" in
