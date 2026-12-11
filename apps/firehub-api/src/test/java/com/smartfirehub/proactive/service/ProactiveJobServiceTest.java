@@ -58,7 +58,9 @@ class ProactiveJobServiceTest extends IntegrationTestBase {
   @MockitoBean
   private com.smartfirehub.proactive.repository.AnomalyEventRepository anomalyEventRepository;
 
-  @MockitoBean private com.smartfirehub.notification.service.SseEmitterRegistry sseEmitterRegistry;
+  // SSE 알림 전송은 기반(IntegrationTestBase)의 공통 spy sseEmitterRegistrySpy 로 검증한다(WD-1428).
+  // 여기서 다시 목으로 두면 기반 spy 필드가 목을 쥐고 컨텍스트가 갈린다.
+  // 테스트 사용자에게 열린 SSE 연결이 없어 실제 전송은 아무 일도 하지 않는다.
 
   private Long testUserId;
   // 작업 주인 역할(proactive:read·write) — WD-166 권한 회수 테스트가 이 역할에서 권한을 뺀다
@@ -1506,7 +1508,7 @@ class ProactiveJobServiceTest extends IntegrationTestBase {
     rawJobService.onAnomalyDetected(event);
 
     verify(anomalyEventRepository).save(event);
-    verify(sseEmitterRegistry)
+    verify(sseEmitterRegistrySpy)
         .broadcast(
             org.mockito.ArgumentMatchers.eq(testUserId),
             org.mockito.ArgumentMatchers.argThat(
@@ -1540,7 +1542,7 @@ class ProactiveJobServiceTest extends IntegrationTestBase {
     rawJobService.onAnomalyDetected(event);
 
     verify(anomalyEventRepository, times(1)).save(event);
-    verify(sseEmitterRegistry, times(1)).broadcast(anyLong(), any());
+    verify(sseEmitterRegistrySpy, times(1)).broadcast(anyLong(), any());
   }
 
   /**
