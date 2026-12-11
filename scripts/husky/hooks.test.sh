@@ -59,7 +59,7 @@ check_not ".agents 스킬 메모는 비코드 (WD-764)" ".agents/" "$out"
 # ── 2) 범위 판정·통과 기록·pre-push 생략 (임시 저장소) ─────────────
 R="$TMP/repo"
 mkdir -p "$R/scripts/husky" "$R/apps/firehub-web/src" "$R/apps/firehub-api/src" "$R/docs"
-cp "$HOOK_DIR/noncode.sh" "$HOOK_DIR/gate-scope.sh" "$HOOK_DIR/verified-trees.sh" "$HOOK_DIR/pre-push.sh" "$HOOK_DIR/full-regression.sh" "$R/scripts/husky/"
+cp "$HOOK_DIR/noncode.sh" "$HOOK_DIR/gate-scope.sh" "$HOOK_DIR/verified-trees.sh" "$HOOK_DIR/pre-push.sh" "$HOOK_DIR/full-regression.sh" "$HOOK_DIR/stage-record.sh" "$R/scripts/husky/"
 cd "$R"
 git init -q -b main
 git config user.email t@example.com
