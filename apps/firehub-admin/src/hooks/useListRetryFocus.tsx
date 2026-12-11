@@ -72,10 +72,13 @@ export function useListRetryFocus({
   // 보일 행이 없는 실패일 때만 버튼을 둔다(행이 있으면 재조회만 실패해도 목록을 유지). 403 은 다시 해도 같으므로 두지 않는다
   const showRetry = isError && !hasRows && !isForbidden(error);
   // 행이 보이는 채 재조회가 실패한 「낡은 목록」 — 오류 행 대신 표 위 배너로 알린다 (WD-1393).
-  // 403 은 다시 해도 같으므로 제외한다. 오프라인으로 멈춘(isPaused) 동안에도 배너는 남긴다 — 행이 보이는 화면엔 다른 오프라인 안내가 없어
+  // 403 도 배너는 남긴다(staleForbidden) — 지우면 낡은 행이 최신처럼 보인다. 다시 해도 같으므로 「다시 시도」 버튼만 뺀다.
+  // 오프라인으로 멈춘(isPaused) 동안에도 배너는 남긴다 — 행이 보이는 화면엔 다른 오프라인 안내가 없어
   // 배너가 사라지면 낡은 행이 최신처럼 보이기 때문이다(멈춘 동안 버튼은 retryBlocked 로 aria-disabled).
   // !isPlaceholderData 는 방어용 가드다 — React Query v5 는 오류가 나면 placeholder 를 버려 data 가 undefined 가 되므로 실제로는 거의 닿지 않는다.
-  const staleError = isError && hasRows && !isForbidden(error) && !isPlaceholderData;
+  const staleError = isError && hasRows && !isPlaceholderData;
+  // 낡은 목록인데 재조회가 403 — 권한 안내 배너로 남기고 「다시 시도」는 두지 않는다
+  const staleForbidden = staleError && isForbidden(error);
   const tableRef = useRef<HTMLTableElement>(null);
   const retryButtonRef = useRef<HTMLButtonElement | null>(null);
   // 재조회 결과를 기다리는 중인지 표시 — 끝나서 다시 실패하면 버튼으로 초점을 되돌린다
@@ -226,23 +229,29 @@ export function useListRetryFocus({
   ) : undefined;
 
   // 표 위에 둘 「낡은 목록」 배너 (조건이 아니면 null). 버튼은 오류 행의 「다시 시도」와 같은 가드로 클릭만 막는다 (WD-1393)
+  // 403 이면 버튼만 뺀다 — 버튼이 초점을 가진 채 사라져도 staleRetryRef 정리 함수가 초점을 표로 옮긴다(body 로 떨어지지 않게)
+  const staleRetryButton = staleForbidden ? undefined : (
+    <Button
+      ref={staleRetryRef}
+      size="sm"
+      variant="outline"
+      className={ARIA_DISABLED_CLASS}
+      aria-disabled={retryBlocked || undefined}
+      onClick={retryList}
+    >
+      다시 시도
+    </Button>
+  );
   const staleBanner = staleError ? (
     <InlineBanner
       variant="warning"
       icon={<AlertTriangle />}
-      title="목록을 새로 불러오지 못했습니다. 보이는 내용이 최신이 아닐 수 있습니다."
-      actions={
-        <Button
-          ref={staleRetryRef}
-          size="sm"
-          variant="outline"
-          className={ARIA_DISABLED_CLASS}
-          aria-disabled={retryBlocked || undefined}
-          onClick={retryList}
-        >
-          다시 시도
-        </Button>
+      title={
+        staleForbidden
+          ? '목록을 새로 불러올 권한이 없습니다. 보이는 내용이 최신이 아닐 수 있습니다.'
+          : '목록을 새로 불러오지 못했습니다. 보이는 내용이 최신이 아닐 수 있습니다.'
       }
+      actions={staleRetryButton}
     />
   ) : null;
 

@@ -25,9 +25,10 @@ interface Props {
 // 훅을 표·버튼·바깥 입력에 연결하는 시험용 컴포넌트 — 실제 페이지처럼 tableProps·retryAction 을 그대로 펼쳐 단다
 // rowKey 를 바꾸면 버튼을 감싼 요소가 다시 마운트된다(부모가 오류 행을 새로 그리는 경우 시늉)
 function Harness({ rowKey = 'a', ...props }: Props & { rowKey?: string }) {
-  const { tableProps, retryAction } = useListRetryFocus(props);
+  const { tableProps, retryAction, staleBanner } = useListRetryFocus(props);
   return (
     <div>
+      {staleBanner}
       <table aria-label="표" {...tableProps}>
         <tbody>
           <tr>
@@ -254,6 +255,33 @@ describe('useListRetryFocus', () => {
     const { result } = renderHook(() => useListRetryFocus({ ...failed(), error: forbidden() }));
     expect(result.current.showRetry).toBe(false);
     expect(result.current.retryAction).toBeUndefined();
+  });
+
+  describe('낡은 목록 배너 (WD-1393)', () => {
+    // 행이 보이는 채 재조회가 실패한 상태
+    const stale = (error: unknown): Props => ({ ...failed(), hasRows: true, error });
+
+    it('non-403 이면 기본 제목과 「다시 시도」 버튼을 보인다', () => {
+      render(<Harness {...stale(new Error('x'))} />);
+      expect(screen.getByText('목록을 새로 불러오지 못했습니다. 보이는 내용이 최신이 아닐 수 있습니다.')).toBeTruthy();
+      expect(screen.getByRole('button', { name: '다시 시도' })).toBeTruthy();
+    });
+
+    it('403 이면 배너를 권한 안내 제목으로 남기고 「다시 시도」 버튼은 두지 않는다', () => {
+      render(<Harness {...stale(forbidden())} />);
+      expect(screen.getByRole('status').textContent).toContain('목록을 새로 불러올 권한이 없습니다.');
+      expect(screen.queryByRole('button', { name: '다시 시도' })).toBeNull();
+    });
+
+    it('초점을 가진 배너 「다시 시도」 가 403 으로 사라져도 초점이 body 가 아니라 표로 간다', async () => {
+      const { rerender } = render(<Harness {...stale(new Error('x'))} />);
+      screen.getByRole('button', { name: '다시 시도' }).focus();
+      rerender(<Harness {...stale(forbidden())} />);
+      await flushMicrotasks();
+      expect(screen.queryByRole('button', { name: '다시 시도' })).toBeNull();
+      expect(screen.getByRole('status')).toBeTruthy();
+      expect(document.activeElement).toBe(screen.getByRole('table'));
+    });
   });
 
   describe('표 mousedown', () => {
