@@ -2,7 +2,9 @@ package com.smartfirehub.proactive.service.delivery;
 
 import com.smartfirehub.proactive.dto.ProactiveJobResponse;
 import com.smartfirehub.proactive.dto.ProactiveResult;
+import com.smartfirehub.proactive.repository.ProactiveJobExecutionRepository;
 import com.smartfirehub.proactive.service.PdfExportService;
+import com.smartfirehub.proactive.service.ProactiveReportExportPolicy;
 import com.smartfirehub.proactive.service.ReportRenderUtils;
 import com.smartfirehub.proactive.service.ReportRenderUtils.ChartImage;
 import com.smartfirehub.proactive.util.ProactiveConfigParser;
@@ -46,6 +48,14 @@ public class EmailDeliveryChannel implements DeliveryChannel {
   private final PdfExportService pdfExportService;
   // 정지·제거된 멤버를 수신자에서 거른다(WD-172) — 전역 user 조회는 멤버십·계정 활성을 보지 않는다.
   private final ActiveRecipientResolver recipientResolver;
+  // PDF 첨부 전 보안 등급 내보내기 정책을 적용한다(WD-1421) — API PDF 다운로드와 같은 판정을 쓴다.
+  // ProactiveJobService 에는 의존하지 않는다(빈 순환 방지) — 실행 행은 리포지토리에서 직접 읽는다.
+  private final ProactiveJobExecutionRepository executionRepository;
+  private final ProactiveReportExportPolicy exportPolicy;
+
+  /** 정책 판정에 필요한 실행 행·등급을 확인하지 못했을 때의 본문 안내(fail-closed, WD-1421). */
+  private static final String UNKNOWN_LEVEL_NOTICE =
+      "리포트 보안 등급을 확인하지 못해 리포트 전문(PDF 첨부·본문 상세)을 메일에 싣지 않았습니다.";
 
   /** 이메일 내 "웹에서 보기" 링크 생성에 사용할 앱 기본 URL. application.yml에서 app.base-url로 설정하며, 없으면 빈 링크로 처리한다. */
   @Value("${app.base-url:}")
@@ -160,9 +170,16 @@ public class EmailDeliveryChannel implements DeliveryChannel {
       List<ChartImage> chartImages;
 
       boolean hasHtmlReport = result.htmlContent() != null && !result.htmlContent().isBlank();
-      if (hasHtmlReport) {
-        // 요약은 Thymeleaf 템플릿의 summary 박스에 이미 표시되므로 sections는 비운다
-        // 전체 리포트는 PDF 첨부 + "웹에서 보기" 링크로 제공
+      boolean attachPdfRequested = emailConfig.map(ChannelConfig::attachPdf).orElse(false);
+      // 등급 판정(WD-1421) — 리포트 전문이 메일에 실릴 때만 한다: PDF 첨부를 요청했거나, HTML 리포트가 없어 섹션 전문이 본문에 실릴 때.
+      // API PDF 내려받기(requireReportExportable)와 같은 export_policy 기준이다. 요약만 나가는 메일(HTML 리포트 + 첨부 없음)은
+      // 내보낼 전문이 없어 실행 행을 읽지 않는다.
+      boolean fullContentGoesOut = attachPdfRequested || !hasHtmlReport;
+      Optional<String> contentNotice =
+          fullContentGoesOut ? contentBlockNotice(job, executionId) : Optional.empty();
+      if (hasHtmlReport || contentNotice.isPresent()) {
+        // 요약은 Thymeleaf 템플릿의 summary 박스에 이미 표시되므로 sections는 비운다.
+        // HTML 리포트면 전체 리포트는 PDF 첨부 + "웹에서 보기" 링크로 제공하고, 정책에 막혔으면 섹션 전문도 본문에 싣지 않는다.
         templateSections = List.of();
         chartImages = List.of();
       } else {
@@ -170,12 +187,22 @@ public class EmailDeliveryChannel implements DeliveryChannel {
         templateSections = reportRenderUtils.buildTemplateSections(result.sections());
         chartImages = reportRenderUtils.renderChartImages(templateSections);
       }
-      String html = renderTemplate(job, executionId, result, templateSections);
+      boolean shouldAttachPdf = attachPdfRequested && contentNotice.isEmpty();
+      if (contentNotice.isPresent()) {
+        // 메일 코드는 Logger 를 직접 부르지 않는다(WD-693, SmtpFailureLog). 수신자 주소는 로그에 남기지 않는다.
+        SmtpFailureLog.info(
+            log,
+            "EmailDeliveryChannel 리포트 전문 생략 — job {}, execution {}: {}",
+            job.id(),
+            executionId,
+            contentNotice.get());
+      }
+      String html =
+          renderTemplate(job, executionId, result, templateSections, contentNotice.orElse(null));
       String fromAddress = smtp.getOrDefault("smtp.from_address", DEFAULT_FROM);
       if (fromAddress.isBlank()) fromAddress = DEFAULT_FROM;
 
-      // PDF 첨부 여부 확인 및 생성
-      boolean shouldAttachPdf = emailConfig.map(ChannelConfig::attachPdf).orElse(false);
+      // PDF 생성(위에서 첨부가 허용된 경우에만)
       byte[] pdfBytes = null;
       if (shouldAttachPdf) {
         try {
@@ -268,6 +295,51 @@ public class EmailDeliveryChannel implements DeliveryChannel {
   }
 
   /**
+   * 리포트 전문(PDF 첨부·본문 섹션)을 메일에 싣지 말아야 하면 본문 안내 문구를 돌려준다(비어 있으면 허용, WD-1421).
+   *
+   * <p>실행 행이 없거나 판정이 예외를 던지면 등급을 확인할 수 없으므로 안전하게 싣지 않는다(fail-closed) — 이때 안내는 「정책이 막았다」가 아니라 「확인하지
+   * 못했다」로 쓴다. 메일 자체는 계속 나간다 — 판정 실패가 리포트 알림을 막아서는 안 된다.
+   */
+  private Optional<String> contentBlockNotice(ProactiveJobResponse job, Long executionId) {
+    Optional<String> reason;
+    try {
+      reason =
+          executionRepository
+              .findById(executionId)
+              .map(exec -> exportPolicy.findBlockReason(exec.securityLevel(), job.userId()))
+              .orElse(null);
+    } catch (Exception e) {
+      // 메일 코드는 Logger 를 직접 부르지 않는다(WD-693, SmtpFailureLog).
+      SmtpFailureLog.warn(
+          log,
+          "EmailDeliveryChannel 등급 판정 실패 — job {}, execution {}: {}",
+          job.id(),
+          executionId,
+          e.getMessage());
+      reason = null;
+    }
+    if (reason == null) {
+      // 실행 행 없음·판정 실패 — 등급을 모른다.
+      return Optional.of(withWebHint(UNKNOWN_LEVEL_NOTICE));
+    }
+    return reason.map(
+        r ->
+            withWebHint(
+                "보안 등급 정책에 따라 리포트 전문(PDF 첨부·본문 상세)을 메일에 싣지 않았습니다 — "
+                    + (r.endsWith(".") ? r : r + ".")));
+  }
+
+  /** 「웹에서 확인」 문장은 본문에 「웹에서 보기」 링크가 있을 때만 붙인다 — 링크 없는 안내가 되지 않게. */
+  private String withWebHint(String notice) {
+    return hasWebLink() ? notice + " 웹에서 전체 리포트를 확인하세요." : notice;
+  }
+
+  /** 「웹에서 보기」 링크를 만들 수 있는지(app.base-url 설정 여부). */
+  private boolean hasWebLink() {
+    return appBaseUrl != null && !appBaseUrl.isBlank();
+  }
+
+  /**
    * 이메일 본문 HTML을 Thymeleaf 템플릿으로 렌더링한다.
    *
    * <p>summary 텍스트를 본문 상단에 표시하고, "웹에서 보기" 링크(reportUrl)를 포함한다. reportUrl은 appBaseUrl이 설정된 경우에만
@@ -277,10 +349,11 @@ public class EmailDeliveryChannel implements DeliveryChannel {
       ProactiveJobResponse job,
       Long executionId,
       ProactiveResult result,
-      List<Map<String, Object>> templateSections) {
+      List<Map<String, Object>> templateSections,
+      String contentNotice) {
     // "웹에서 보기" URL 구성: baseUrl이 없으면 빈 문자열(템플릿에서 조건부 표시)
     String reportUrl = "";
-    if (appBaseUrl != null && !appBaseUrl.isBlank()) {
+    if (hasWebLink()) {
       reportUrl =
           appBaseUrl + "/ai-insights/jobs/" + job.id() + "/executions/" + executionId + "/report";
     }
@@ -293,6 +366,8 @@ public class EmailDeliveryChannel implements DeliveryChannel {
     // summary 마크다운을 HTML로 변환하여 이메일에서 굵게, 목록 등이 렌더링되도록 한다
     ctx.setVariable("summary", reportRenderUtils.markdownToHtml(result.notificationSummary()));
     ctx.setVariable("reportUrl", reportUrl);
+    // 정책(또는 등급 확인 실패)으로 리포트 전문을 싣지 않은 경우의 안내 문구(아니면 null) — 템플릿에서 th:text 로만 출력한다(WD-1421)
+    ctx.setVariable("contentNotice", contentNotice);
     // 화이트라벨링: 템플릿 푸터의 브랜드명 표기에 사용
     ctx.setVariable("brandName", brandName);
     return templateEngine.process("proactive-report", ctx);
