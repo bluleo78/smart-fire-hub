@@ -1346,8 +1346,8 @@ class DatasetReferenceNameTest extends IntegrationTestBase {
   }
 
   /**
-   * 저장본의 적재 방식이 해석 불가 레거시 값이면 실제 동작(러너는 REPLACE 폴백, 실행기는 추가)을 하나로 정할 수 없어 어떤 요청과도 같다고 보지 않는다 —
-   * REPLACE 로 보내도 바뀐 스텝이라 막혀야 한다(WD-1318 리뷰 후속).
+   * 저장본의 적재 방식이 해석 불가 레거시 값이면 실행기는 그것을 추가(APPEND)로 돌린다 — REPLACE 로 보내면 교체로 바뀌므로 바뀐 스텝이라 막혀야 한다
+   * (WD-1318 리뷰 후속, WD-1450 에서 「해석 불가 = 실행기 해석(APPEND)」 로 판정 기준을 바꿨다).
    */
   @Test
   void update_maskedAiClassifyStepLegacyLoadStrategyResentAsReplace_stillRejected()
@@ -1357,10 +1357,87 @@ class DatasetReferenceNameTest extends IntegrationTestBase {
           long p = createHiddenAiPipelineAsHigh();
           setStoredLoadStrategy(step(p, highToken).get("id").asLong(), "LEGACY");
           Map<String, Object> s = maskedAiStepResent(p, List.of(hiddenId));
+          s.put("loadStrategy", "REPLACE");
           MockHttpServletResponse r =
               send(put("/api/v1/pipelines/" + p), lowToken, pipelineBody("v2", List.of(s)));
           assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(403);
           assertThat(step(p, highToken).get("loadStrategy").asText()).isEqualTo("LEGACY");
+        });
+  }
+
+  /**
+   * 저장값이 해석 불가(upsert)인 가린 AI 스텝을 받은 그대로 되돌려 보내면 실행 동작(APPEND)이 같아 저장된다 — 값은 APPEND 로 정규화(WD-1450).
+   */
+  @Test
+  void update_maskedAiClassifyStepLegacyLoadStrategyResentAsIs_saves() throws Exception {
+    assertMaskedLegacyRoundTripSaves("upsert");
+  }
+
+  /** 저장값이 해석 불가(upsert)인 가린 AI 스텝을 화면이 보여 주는 실행기 해석값(APPEND)으로 보내도 저장된다(WD-1450). */
+  @Test
+  void update_maskedAiClassifyStepLegacyLoadStrategyResentAsAppend_saves() throws Exception {
+    assertMaskedLegacyRoundTripSaves("APPEND");
+  }
+
+  /** 저장값 upsert 인 가린 AI 스텝을 requested 로 보낸 저장이 200 이고 저장값이 APPEND 가 되는지 확인한다(WD-1450). */
+  private void assertMaskedLegacyRoundTripSaves(String requested) throws Exception {
+    withSelfHostedAiPolicy(
+        () -> {
+          long p = createHiddenAiPipelineAsHigh();
+          setStoredLoadStrategy(step(p, highToken).get("id").asLong(), "upsert");
+          Map<String, Object> s = maskedAiStepResent(p, List.of(hiddenId));
+          s.put("loadStrategy", requested);
+          JsonNode low2 = stepAt(p, lowToken, 1);
+          Map<String, Object> second = apiCallStep("api2", null, null, "https://example.com/y");
+          second.put("id", low2.get("id").asLong());
+          MockHttpServletResponse r =
+              send(put("/api/v1/pipelines/" + p), lowToken, pipelineBody("v2", List.of(s, second)));
+          assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(200);
+          assertThat(step(p, highToken).get("loadStrategy").asText()).isEqualTo("APPEND");
+        });
+  }
+
+  /** 저장값 upsert 인 가린 AI 스텝을 두 번 연속 저장해도 두 번 다 200 이다 — 정규화된 APPEND 가 다음 저장에도 같다(WD-1450 최종 리뷰). */
+  @Test
+  void update_maskedAiClassifyStepLegacyLoadStrategySavedTwice_bothSave() throws Exception {
+    withSelfHostedAiPolicy(
+        () -> {
+          long p = createHiddenAiPipelineAsHigh();
+          setStoredLoadStrategy(step(p, highToken).get("id").asLong(), "upsert");
+          String requested = "upsert";
+          for (int round = 0; round < 2; round++) {
+            Map<String, Object> s = maskedAiStepResent(p, List.of(hiddenId));
+            s.put("loadStrategy", requested);
+            JsonNode low2 = stepAt(p, lowToken, 1);
+            Map<String, Object> second = apiCallStep("api2", null, null, "https://example.com/y");
+            second.put("id", low2.get("id").asLong());
+            MockHttpServletResponse r =
+                send(
+                    put("/api/v1/pipelines/" + p),
+                    lowToken,
+                    pipelineBody("v2", List.of(s, second)));
+            assertThat(r.getStatus()).as("round " + round + ": " + r.getContentAsString()).isEqualTo(200);
+            // 첫 저장 뒤 저장값은 APPEND 로 정규화돼 있어 화면이 보여 주는 값(APPEND)을 보내는 두 번째 저장도 통과해야 한다.
+            requested = "APPEND";
+          }
+          assertThat(step(p, highToken).get("loadStrategy").asText()).isEqualTo("APPEND");
+        });
+  }
+
+  /** 저장값 upsert 인 가린 AI 스텝에 저장값과 다른 해석 불가 오타를 보내면 400 「알 수 없는 로드 전략」이다(WD-1450 최종 리뷰). */
+  @Test
+  void update_maskedAiClassifyStepLegacyLoadStrategyTypo_rejectedAsUnknown() throws Exception {
+    withSelfHostedAiPolicy(
+        () -> {
+          long p = createHiddenAiPipelineAsHigh();
+          setStoredLoadStrategy(step(p, highToken).get("id").asLong(), "upsert");
+          Map<String, Object> s = maskedAiStepResent(p, List.of(hiddenId));
+          s.put("loadStrategy", "upsrt");
+          MockHttpServletResponse r =
+              send(put("/api/v1/pipelines/" + p), lowToken, pipelineBody("v2", List.of(s)));
+          assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
+          assertThat(r.getContentAsString()).contains("알 수 없는 로드 전략");
+          assertThat(step(p, highToken).get("loadStrategy").asText()).isEqualTo("upsert");
         });
   }
 
@@ -2160,6 +2237,62 @@ class DatasetReferenceNameTest extends IntegrationTestBase {
         send(put("/api/v1/pipelines/" + p), highToken, pipelineBody("v2", List.of(s)));
     assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
     assertThat(r.getContentAsString()).contains("{{last_run_at}} 은 REPLACE 와 함께 쓸 수 없습니다");
+  }
+
+  /** 증분 가린 스텝의 저장 로드 전략을 레거시 값으로 바꿔 두고 주어진 값으로 되돌려 보낸다(WD-1450). */
+  private MockHttpServletResponse resendMaskedIncrementalStoredUpsertAs(long p, String requested)
+      throws Exception {
+    Map<String, Object> s = maskedStepResent(p, null);
+    setStoredLoadStrategy(((Number) s.get("id")).longValue(), "upsert");
+    s.put("loadStrategy", requested);
+    return putAsLow(p, s);
+  }
+
+  @Test
+  void update_maskedIncrementalStepStoredUpsertResentAsIs_saves() throws Exception {
+    // WD-1450: 저장값 upsert 는 러너가 REPLACE 로 해석한다 — 받은 그대로 돌려보낸 저장이 증분+REPLACE 검사에 막히면 안 된다.
+    long p = createIncrementalAppendPipelineAsHigh();
+    MockHttpServletResponse r = resendMaskedIncrementalStoredUpsertAs(p, "upsert");
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(200);
+    // 저장값은 정규화하지 않고 레거시 문자열 그대로 둔다 — 정규화하면 다음 저장부터 다시 막힌다(WD-1450).
+    assertThat(storedLoadStrategy(p)).isEqualTo("upsert");
+    assertThat(storedScript(p)).isEqualTo(INCREMENTAL_SQL);
+  }
+
+  /** 같은 편집자가 두 번 연속 저장해도 두 번 다 200 이고 저장값이 레거시 문자열 그대로다(WD-1450 최종 리뷰). */
+  @Test
+  void update_maskedIncrementalStepStoredUpsertSavedTwice_bothSaveAndKeepStoredValue()
+      throws Exception {
+    long p = createIncrementalAppendPipelineAsHigh();
+    MockHttpServletResponse first = resendMaskedIncrementalStoredUpsertAs(p, "upsert");
+    assertThat(first.getStatus()).as(first.getContentAsString()).isEqualTo(200);
+    Map<String, Object> again = maskedStepResent(p, null);
+    again.put("loadStrategy", "upsert");
+    MockHttpServletResponse second = putAsLow(p, again);
+    assertThat(second.getStatus()).as(second.getContentAsString()).isEqualTo(200);
+    assertThat(storedLoadStrategy(p)).isEqualTo("upsert");
+    assertThat(storedScript(p)).isEqualTo(INCREMENTAL_SQL);
+  }
+
+  @Test
+  void update_maskedIncrementalStepStoredUpsertResentAsReplace_saves() throws Exception {
+    long p = createIncrementalAppendPipelineAsHigh();
+    MockHttpServletResponse r = resendMaskedIncrementalStoredUpsertAs(p, "REPLACE");
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(200);
+    // WD-1450: 저장값 upsert 는 실행기 해석(REPLACE)이 같아 그대로 둔다 — REPLACE 로 바꿔 저장하면 다음 저장이 막힌다.
+    assertThat(storedLoadStrategy(p)).isEqualTo("upsert");
+  }
+
+  @Test
+  void update_maskedIncrementalStepStoredUpsertChangedToAppend_rejectedWithoutIncrementalClue()
+      throws Exception {
+    long p = createIncrementalAppendPipelineAsHigh();
+    MockHttpServletResponse r = resendMaskedIncrementalStoredUpsertAs(p, "APPEND");
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
+    assertThat(r.getContentAsString())
+        .contains(LOAD_STRATEGY_CHANGE_CLAUSE)
+        .doesNotContain("last_run_at");
+    assertThat(storedLoadStrategy(p)).isEqualTo("upsert");
   }
 
   @Test
