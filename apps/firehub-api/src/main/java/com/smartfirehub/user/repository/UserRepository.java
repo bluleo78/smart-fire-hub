@@ -114,6 +114,16 @@ public interface UserRepository {
   int setActive(Long id, boolean active);
 
   /**
+   * 사용자 행의 활성 플래그를 행 잠금으로 잠가 읽는다 (WD-1324). PG 는 {@code SELECT … FOR NO KEY UPDATE}(jOOQ·MyBatis 모두), Tibero 는 {@code FOR UPDATE}.
+   *
+   * <p>호출자 트랜잭션이 끝날 때까지 그 행을 잠가, 동시 계정 정지({@link #setActive})가 이 트랜잭션 뒤로 직렬화된다. 따라서 트랜잭션 안에서만
+   * 의미 있다 — 자동 커밋이면 읽자마자 잠금이 풀린다.
+   *
+   * @return 행이 있으면 {@code is_active} 값, 없으면 empty
+   */
+  Optional<Boolean> lockActiveFlag(long id);
+
+  /**
    * 이 테넌트의 "활성 ADMIN" 수 — 잠금 방지(마지막 ADMIN 정지·제거 금지) 판정용 (#146, WD-2).
    *
    * <p>활성 = 이 테넌트 멤버십 ACTIVE + 이 테넌트 ADMIN 역할 + 전역 계정 활성. 예전 구현은 전역 {@code user.is_active} 만 봐서, 이

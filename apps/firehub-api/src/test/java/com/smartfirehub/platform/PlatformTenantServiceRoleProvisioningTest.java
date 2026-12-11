@@ -24,7 +24,6 @@ import com.smartfirehub.platform.service.PlatformTenantService;
 import com.smartfirehub.platform.service.TenantDataStoreSetupService;
 import com.smartfirehub.platform.service.TenantDataStoreSetupService.SetupOutcome;
 import com.smartfirehub.platform.service.TenantScheduleResumer;
-import com.smartfirehub.user.dto.UserResponse;
 import com.smartfirehub.user.repository.UserRepository;
 import java.time.LocalDateTime;
 import java.util.Optional;
@@ -61,12 +60,9 @@ class PlatformTenantServiceRoleProvisioningTest {
 
   private static final CreateTenantRequest REQUEST = new CreateTenantRequest("jeonju", "전주시", 7L);
 
-  /** 소유자 존재 확인만 통과하면 되므로 내용은 보지 않는다(레코드라 목이 아니라 실물을 쓴다). */
-  private static final UserResponse OWNER =
-      new UserResponse(7L, "owner", "owner@example.com", "소유자", true, LocalDateTime.now());
-
   private void givenValidRequest() {
-    when(userRepository.findById(7L)).thenReturn(Optional.of(OWNER));
+    // WD-1324: Owner 의 존재·활성은 행을 잠그며 읽는 lockActiveFlag 하나로 판단한다.
+    when(userRepository.lockActiveFlag(7L)).thenReturn(Optional.of(true));
     when(tenantRepository.slugExists("jeonju")).thenReturn(false);
     when(tenantRepository.insertTenant("jeonju", "전주시")).thenReturn(42L);
     // 저장소 선택이 없는 요청 — 저장소 설정은 아무 일도 하지 않는다(WD-73). 실패 시나리오에서는 setUp 에
@@ -153,7 +149,7 @@ class PlatformTenantServiceRoleProvisioningTest {
   /** 입력 검증에서 막히면 DB 롤을 만들지 않는다 — 고아 롤을 남길 이유가 없다. */
   @Test
   void create_withUnknownOwner_doesNotTouchRoleProvisioner() {
-    when(userRepository.findById(anyLong())).thenReturn(Optional.empty());
+    when(userRepository.lockActiveFlag(anyLong())).thenReturn(Optional.empty());
 
     assertThatThrownBy(() -> service.create(REQUEST, 1L))
         .isInstanceOf(IllegalArgumentException.class);

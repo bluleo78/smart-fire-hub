@@ -8,6 +8,7 @@ import com.smartfirehub.user.dto.UserResponse;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -250,6 +251,23 @@ abstract class UserRepositoryContractTest extends AccessContractBase {
     assertThat(login(() -> repository().findById(saved.id())).orElseThrow().isActive()).isFalse();
     assertThat(login(() -> repository().setActive(saved.id(), true))).isEqualTo(1);
     assertThat(login(() -> repository().findById(saved.id())).orElseThrow().isActive()).isTrue();
+  }
+
+  /** 활성 플래그를 행 잠금으로 읽는다 — 현재 값을 그대로 돌려준다(WD-1324). */
+  @Test
+  void lockActiveFlag_returnsCurrentFlag() {
+    UserResponse saved = login(() -> repository().save(prefix + "-l", null, "p", "n"));
+    track(saved.id());
+
+    assertThat(login(() -> repository().lockActiveFlag(saved.id()))).isEqualTo(Optional.of(true));
+    login(() -> repository().setActive(saved.id(), false));
+    assertThat(login(() -> repository().lockActiveFlag(saved.id()))).isEqualTo(Optional.of(false));
+  }
+
+  /** 없는 사용자는 empty — 호출자가 NotFound 로 처리한다. */
+  @Test
+  void lockActiveFlag_missingUser_isEmpty() {
+    assertThat(login(() -> repository().lockActiveFlag(Long.MAX_VALUE - 7))).isEmpty();
   }
 
   // ── 목록·검색·페이지 ───────────────────────────────────────

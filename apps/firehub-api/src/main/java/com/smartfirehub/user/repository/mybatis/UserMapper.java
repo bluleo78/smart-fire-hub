@@ -60,6 +60,9 @@ public interface UserMapper {
   /** 이미 비활성이면 0 행. */
   int deactivate(@Param("id") Long id, @Param("now") LocalDateTime now);
 
+  /** 활성 플래그를 행 잠금(lockNoKeyUpdate — PG 는 FOR NO KEY UPDATE, Tibero 는 FOR UPDATE)으로 읽는다. 행이 없으면 null (WD-1324). */
+  Boolean lockActiveFlag(@Param("id") Long id);
+
   int countActiveAdmins(@Param("tenantId") Long tenantId);
 
   List<Long> selectActiveAdminIds(@Param("tenantId") Long tenantId);

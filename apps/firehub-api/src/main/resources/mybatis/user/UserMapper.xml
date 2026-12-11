@@ -129,6 +129,15 @@
      WHERE id = #{id} AND is_active = <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.sqlTrue"/>
   </update>
 
+  <!-- 활성 플래그 잠금 조회(WD-1324): 동시 계정 정지와 직렬화하려고 행을 잠근다. 잠금 모드는 lockNoKeyUpdate(PG 는 FOR NO KEY UPDATE,
+       Tibero 는 FOR UPDATE) — PG 에서 FOR UPDATE 를 쓰면 FK 검사의 KEY SHARE 와도 부딪혀, 테넌트 생성이 커밋될 때까지 이 사용자를 참조하는
+       다른 INSERT(로그인 refresh_token 등)가 막힌다. jOOQ 판(forNoKeyUpdate)과 같은 모드다. -->
+  <select id="lockActiveFlag" resultType="java.lang.Boolean">
+    SELECT is_active FROM <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.userTable"/>
+     WHERE id = #{id}
+       <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.lockNoKeyUpdate"/>
+  </select>
+
   <!-- 활성 ADMIN: 이 테넌트 ADMIN 역할 + 이 테넌트 멤버십 ACTIVE + 전역 계정 활성. tenant_id 를 명시한다(membership 은 RLS 없음). -->
   <sql id="activeAdminJoin">
     <include refid="fromUser"/>
