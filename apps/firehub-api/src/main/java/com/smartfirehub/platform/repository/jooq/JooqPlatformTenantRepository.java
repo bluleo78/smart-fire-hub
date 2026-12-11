@@ -115,6 +115,13 @@ public class JooqPlatformTenantRepository implements PlatformTenantRepository {
         "update tenant set status = ? where id = ? and status <> ?", status, tenantId, status);
   }
 
+  /** 테넌트 status 를 {@code FOR SHARE} 로 읽는다 — 정지 UPDATE 와 충돌하되 동시 멤버 추가끼리는 막지 않는다(WD-1326). */
+  @Override
+  public Optional<String> lockStatus(long tenantId) {
+    return dsl.fetchOptional("select status from tenant where id = ? for share", tenantId)
+        .map(r -> r.get(0, String.class));
+  }
+
   @Override
   public List<TenantMemberResponse> findMembers(long tenantId) {
     return dsl.fetch(

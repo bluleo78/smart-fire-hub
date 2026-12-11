@@ -94,6 +94,11 @@
      WHERE id = #{tenantId} AND status &lt;&gt; #{status,jdbcType=VARCHAR}
   </update>
 
+  <!-- 멤버 추가 트랜잭션이 정지 여부를 커밋까지 유지하도록 행을 공유 잠금으로 읽는다(WD-1326). 정지 UPDATE 와 충돌한다. -->
+  <select id="lockStatus" resultType="java.lang.String">
+    SELECT status FROM tenant WHERE id = #{tenantId} <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.lockShare"/>
+  </select>
+
   <!-- 테넌트 평면 role 은 읽지 않는다(정책 테이블 — 운영자에게 컨텍스트가 없다). membership.role 은 표시용 라벨이다. -->
   <select id="selectMembers" resultMap="tenantMember">
     SELECT u.id AS user_id, u.username, u.email, m.role, m.status, u.is_active

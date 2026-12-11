@@ -80,6 +80,12 @@ public class MyBatisPlatformTenantRepository implements PlatformTenantRepository
     return mapper.updateStatus(tenantId, status);
   }
 
+  /** 공용 lockShare 조각으로 status 를 공유 잠금 읽기한다(WD-1326). */
+  @Override
+  public Optional<String> lockStatus(long tenantId) {
+    return Optional.ofNullable(mapper.lockStatus(tenantId));
+  }
+
   @Override
   public List<TenantMemberResponse> findMembers(long tenantId) {
     return mapper.selectMembers(tenantId);
