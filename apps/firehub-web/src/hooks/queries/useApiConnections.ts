@@ -3,7 +3,7 @@ import { useEffect } from 'react';
 
 import { apiConnectionsApi } from '../../api/api-connections';
 import { isValidId } from '../../lib/route-id';
-import type { CreateApiConnectionRequest, UpdateApiConnectionRequest } from '../../types/api-connection';
+import type { ApiConnectionResponse, CreateApiConnectionRequest, UpdateApiConnectionRequest } from '../../types/api-connection';
 import type { JobProgress } from '../../types/job';
 import { useJobProgress } from './useJobProgress';
 
@@ -71,7 +71,13 @@ export function useUpdateApiConnection() {
   return useMutation({
     mutationFn: ({ id, data }: { id: number; data: UpdateApiConnectionRequest }) =>
       apiConnectionsApi.update(id, data).then(r => r.data),
-    onSuccess: (_data, variables) => {
+    onSuccess: (data, variables) => {
+      // WD-1446 리뷰 후속: 저장 응답을 상세 캐시에 먼저 쓴다 — 아래 재조회가 오기 전이나 실패한 뒤에도 화면이 저장한 값·기준 시각을 본다.
+      // 무효화만 하면 그동안 캐시는 저장 전 값이라, 인증 편집을 다시 열 때 옛 칸·옛 기준으로 채워 거짓 충돌이 나거나 내 변경을 되돌린다.
+      // 서버가 시각을 올렸을 때만 쓴다 — 시각이 같으면 캐시와 바뀐 것이 없다(시각을 올리지 않는 응답은 캐시를 건드리지 않는다).
+      queryClient.setQueryData<ApiConnectionResponse>([QUERY_KEY, variables.id], (old) =>
+        old && data?.updatedAt && old.updatedAt !== data.updatedAt ? data : old,
+      );
       // WD-1173: cancelRefetch 로 저장 전에 떠난 상세 재조회(접두 [QUERY_KEY] 가 상세 키도 덮는다)의 결과를 버리고 새로 조회한다 —
       // 옛 응답이 저장 뒤 도착하면 상세 화면 칸별 병합(WD-777)이 저장한 이름을 되돌린다. e2e 「WD-1173 저장 전에 떠난 재조회」가 지킨다.
       queryClient.invalidateQueries({ queryKey: [QUERY_KEY] }, { cancelRefetch: true });
