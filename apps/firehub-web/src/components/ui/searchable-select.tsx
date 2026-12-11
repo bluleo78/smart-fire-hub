@@ -58,6 +58,27 @@ interface SearchableSelectProps {
    * cn(tailwind-merge) 으로 기본값 뒤에 붙으므로 뒤에 오는 폭 클래스가 이긴다.
    */
   contentClassName?: string;
+  /**
+   * 검색 칸 값이 바뀔 때마다 알린다(WD-1413) — 호출부가 입력한 검색어로 서버에서 옵션을 다시 불러오는 「서버 검색」용.
+   * 팝업이 닫혀 검색 칸이 비워질 때도 `''` 로 알린다. 안 주면 기존처럼 cmdk 가 옵션을 라벨·keywords 로만 걸러낸다.
+   * 걸러내기는 끄지 않으므로 서버 결과도 라벨·keywords 로 한 번 더 걸러진다(호출부가 keywords 를 알아서 맞춘다).
+   */
+  onSearchChange?: (search: string) => void;
+  /** 검색 칸 입력 길이 상한(WD-1413 리뷰) — 서버 검색어가 서버 상한을 넘어 400 이 되지 않게 호출부가 건다. 안 주면 제한 없음 */
+  searchMaxLength?: number;
+  /** true 면 일치 항목이 없을 때 emptyText 대신 loadingText 를 보인다(WD-1413) — 서버 검색 중에 「항목 없음」으로 오해하지 않게 */
+  loading?: boolean;
+  /** loading 일 때 빈 목록 자리에 보일 문구(기본 「검색 중...」) */
+  loadingText?: string;
+  /**
+   * true 면 옵션을 불러오지 못한 것(WD-1413 리뷰) — 빈 목록 문구(emptyText) 대신 errorText 와 「다시 시도」를 보인다.
+   * 서버 검색 실패가 「항목 없음」처럼 보이지 않게. loading 이 함께 true 면(다시 불러오는 중) loadingText 가 먼저다.
+   */
+  error?: boolean;
+  /** error 일 때 보일 문구(기본 「목록을 불러오지 못했습니다.」) */
+  errorText?: string;
+  /** error 일 때 「다시 시도」를 누르면 부른다 — 없으면 버튼을 그리지 않는다 */
+  onRetry?: () => void;
 }
 
 /**
@@ -80,8 +101,29 @@ export function SearchableSelect({
   label,
   'aria-label': ariaLabel,
   contentClassName,
+  onSearchChange,
+  searchMaxLength,
+  loading = false,
+  loadingText = '검색 중...',
+  error = false,
+  errorText = '목록을 불러오지 못했습니다.',
+  onRetry,
 }: SearchableSelectProps) {
   const [open, setOpen] = useState(false);
+  // WD-1413: 검색 칸 값을 직접 쥔다 — 닫을 때 비우고 호출부에 알리기 위해(PopoverContent 는 닫히면 사라져 cmdk 내부 값만으로는 알 수 없다)
+  const [search, setSearch] = useState('');
+
+  // 검색 칸 입력 — 내부 값을 갱신하고 호출부에 알린다
+  const handleSearchChange = (next: string) => {
+    setSearch(next);
+    onSearchChange?.(next);
+  };
+
+  // 팝업 열림 상태 변경 — 닫힐 때 검색어를 비워 다시 열면 처음 목록이 보이게 하고, 비워졌음을 호출부에 알린다
+  const handleOpenChange = (next: boolean) => {
+    setOpen(next);
+    if (!next && search !== '') handleSearchChange('');
+  };
   // WD-1256: 팝업(role=dialog)과 cmdk 검색 칸(aria-labelledby ← Command label)에 같은 한국어 이름을 준다
   const searchName = `${label ?? placeholder} 검색`;
 
@@ -101,7 +143,7 @@ export function SearchableSelect({
   }, [options, clearLabel]);
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <Button
           id={id}
@@ -128,9 +170,21 @@ export function SearchableSelect({
         {/* WD-1404: 열 때 지금 고른 항목을 강조해 시작한다(cmdk 기본은 첫 항목) — 고른 값이 없으면 기본 동작.
             리뷰 후속: 항목 value 를 고유 옵션 값으로 둬, 라벨이 같거나 앞뒤 공백이 있어도 고른 항목 하나만 강조된다 */}
         <Command label={searchName} defaultValue={value?.trim() /* cmdk 가 항목 value 를 trim 하므로 맞춘다 */} filter={filterByLabel}>
-          <CommandInput placeholder={searchPlaceholder} />
+          <CommandInput placeholder={searchPlaceholder} value={search} onValueChange={handleSearchChange} maxLength={searchMaxLength} />
           <CommandList>
-            <CommandEmpty>{emptyText}</CommandEmpty>
+            {/* WD-1413 리뷰: 불러오기 실패는 남은 항목이 있어도(「전체」 등) 목록 위에 알리고, 빈 목록 문구로 덮지 않는다 */}
+            {error && !loading ? (
+              <div role="alert" className="py-4 text-center text-sm">
+                <p className="text-destructive">{errorText}</p>
+                {onRetry && (
+                  <Button type="button" variant="link" size="sm" onClick={onRetry}>
+                    다시 시도
+                  </Button>
+                )}
+              </div>
+            ) : (
+              <CommandEmpty>{loading ? loadingText : emptyText}</CommandEmpty>
+            )}
             <CommandGroup>
               {allowClear && (
                 <CommandItem
@@ -138,7 +192,7 @@ export function SearchableSelect({
                   onSelect={() => {
                     // 리뷰 후속: 이미 비어 있으면 닫기만 한다 — 옵션 재선택과 같이 값이 바뀔 때만 알린다
                     if (value !== undefined) onChange(undefined);
-                    setOpen(false);
+                    handleOpenChange(false);
                   }}
                 >
                   <Check
@@ -159,7 +213,7 @@ export function SearchableSelect({
                     // WD-1404: 이미 고른 값을 다시 고르면 닫기만 한다 — Radix Select(onValueChange)처럼 값이 바뀔 때만 알린다.
                     // 호출부가 바뀜에 기대는 부수효과(첫 쪽으로 되돌리기 등)를 같은 값 재선택에서 일으키지 않게.
                     if (opt.value !== value) onChange(opt.value);
-                    setOpen(false);
+                    handleOpenChange(false);
                   }}
                 >
                   <Check

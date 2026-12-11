@@ -964,6 +964,58 @@ test.describe('감사 로그 페이지', () => {
     });
   });
 
+  /**
+   * WD-1413: 사용자 필터가 검색어를 서버(GET /users?search=)로 보내 첫 100명 밖 사용자도 고를 수 있다.
+   * 로딩·빈 결과·실패·닫으면 초기화·라벨 유지 같은 상태·문구 확인은 vitest(AuditLogListPage.userSearch.test.tsx)로 옮겼고,
+   * 여기에는 브라우저 배선(서버 검색 → 고르기 → userId 쿼리) 1건만 남긴다.
+   * 모킹은 search 쿼리에 따라 다른 응답을 준다 — 기본(검색어 없음)은 첫 100명, 검색은 101번째 이후 사용자 1명.
+   */
+  test.describe('사용자 필터 서버 검색 (WD-1413)', () => {
+    test('첫 100명 밖 사용자를 검색해 고르면 userId 로 다시 조회한다', { tag: ['@wiring'] }, async ({ authenticatedPage: page }) => {
+      await setupAuditLogMocks(page);
+      const firstUsers = Array.from({ length: 100 }, (_, k) => {
+        const n = String(k + 1).padStart(3, '0');
+        return createUser({ id: 100 + k + 1, name: `사용자${n}`, username: `user${n}` });
+      });
+      const outside = createUser({ id: 500, name: '밖의사용자', username: 'outside500', email: 'outside500@example.com' });
+      const userRequests: (string | null)[] = [];
+      await page.route(
+        (url) => url.pathname === '/api/v1/users',
+        async (route) => {
+          if (route.request().method() !== 'GET') return route.fallback();
+          const search = new URL(route.request().url()).searchParams.get('search');
+          userRequests.push(search);
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify(createPageResponse(search === null ? firstUsers : [outside])),
+          });
+        },
+      );
+      const logs = await mockApi(
+        page,
+        'GET',
+        '/api/v1/admin/audit-logs',
+        createPageResponse([createAuditLog({ id: 1 })]),
+        { capture: true },
+      );
+      await page.goto('/admin/audit-logs');
+      await logs.waitForRequest();
+
+      await page.getByRole('combobox', { name: '사용자 필터', exact: true }).click();
+      await page.getByPlaceholder('이름·아이디로 검색...').fill('밖의');
+      // 입력이 멈춘 뒤 서버에 검색어가 간다
+      await expect.poll(() => userRequests.includes('밖의')).toBe(true);
+      const option = page.getByRole('option', { name: '밖의사용자 (outside500)' });
+      await expect(option).toBeVisible();
+      await option.click();
+
+      await expect.poll(() => logs.lastRequest()?.searchParams.get('userId')).toBe('500');
+      await expect(page).toHaveURL(/[?&]userId=500(&|$)/);
+      await expect(page.getByRole('combobox', { name: '사용자 필터', exact: true })).toHaveText('밖의사용자 (outside500)');
+    });
+  });
+
   test('검색창 placeholder가 "설명으로 검색..."으로 변경되었다 (#89)', async ({ authenticatedPage: page }) => {
     await setupAuditLogMocks(page);
     await page.goto('/admin/audit-logs');

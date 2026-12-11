@@ -37,10 +37,24 @@ import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { isForbiddenError, isRetryableLoadError, listLoadErrorProps } from '@/lib/api-error';
 import { formatDateTime, formatIpAddress } from '@/lib/formatters';
 import { parseNonNegativeInt } from '@/lib/pagination';
-import { MAX_SEARCH_QUERY_LENGTH } from '@/lib/validations/search-query';
+import { clampToMaxLength, MAX_SEARCH_QUERY_LENGTH } from '@/lib/validations/search-query';
 import type { AuditLogResponse } from '@/types/auditLog';
+import type { UserResponse } from '@/types/auth';
 
 import { escapeInvisibleForDisplay, escapeInvisibleInText } from './audit-metadata-display';
+
+/**
+ * 사용자 → 사용자 필터 옵션 (WD-1404·WD-1413).
+ * 라벨은 숨은 글자를 \uXXXX 로 보이고(WD-1056), 검색은 원래 이름·아이디로도 되게 keywords 로 넘긴다(WD-1404 리뷰).
+ * 서버는 이름·아이디·이메일로 찾지만 cmdk 가 라벨·keywords 로 한 번 더 걸러내므로 이메일도 keywords 에 넣는다(WD-1413).
+ */
+function toUserOption(u: UserResponse): SearchableSelectOption {
+  return {
+    value: String(u.id),
+    label: `${escapeInvisibleInText(u.name)} (${escapeInvisibleInText(u.username)})`,
+    keywords: [u.name, u.username, u.email ?? ''],
+  };
+}
 
 /**
  * 액션 유형 옵션 목록
@@ -811,12 +825,61 @@ export default function AuditLogListPage() {
   const showSkeleton = (isError && isSearchPending) || isLoading || pageOutOfRange || (!!logs && isPlaceholderData && logs.content.length === 0);
 
   /**
-   * 사용자 dropdown 옵션 로드 (#89)
+   * 사용자 필터 검색 상태 (WD-1413)
+   * - userSearch: 팝업 검색 칸에 친 값. 팝업이 닫히면 SearchableSelect 가 '' 로 알려 와 다시 열면 처음 목록(첫 100명)이 보인다.
+   * - 서버 검색은 입력이 멈춘 뒤(300ms)에만 보낸다 — 글자마다 GET /users 를 쏘지 않게(UserCombobox 와 같은 값).
+   *   trim 한 값을 디바운스한다 — 공백만 친 입력은 질의가 그대로라 「검색 중...」도 요청도 만들지 않는다.
+   * - 검색 칸이 비면(팝업을 닫거나 다 지움) 디바운스를 기다리지 않고 질의도 바로 비운다(WD-1413 리뷰) —
+   *   공용 useDebounceValue 는 옛 값을 300ms 쥐고 있어, 닫았다 곧바로 열어 다른 말을 치면 앞 검색어 결과가 잠깐 보였다.
+   * - knownUser: 주소의 userId 사용자로 마지막에 본 항목(라벨·keywords 포함). 직접 고른 사용자든 주소로 들어온 사용자(?userId=5)든
+   *   목록에서 한 번 보았으면 기억해, 검색어를 바꿔 결과 밖으로 밀려나도(새 검색 로딩 중 포함) 칸 라벨이 「사용자 #id」로 바뀌지 않게 한다.
+   */
+  const [userSearch, setUserSearch] = useState('');
+  const [debouncedUserSearch, setDebouncedUserSearch] = useState('');
+  useEffect(() => {
+    const q = userSearch.trim();
+    if (q === '') return;
+    const timer = setTimeout(() => setDebouncedUserSearch(q), 300);
+    return () => clearTimeout(timer);
+  }, [userSearch]);
+  /** 검색 칸 입력 — 비었으면 디바운스된 질의도 바로 비워 첫 100명 조회로 돌아간다 */
+  const handleUserSearchChange = (rawNext: string) => {
+    // WD-1413 리뷰: 서버가 1,000자 초과 검색어를 400 으로 거절하고 아주 긴 붙여넣기는 URL 길이 초과로도 실패하므로 같은 상한으로 자른다
+    // (입력 칸 maxLength 는 IME 조합 종료·붙여넣기 경로에서 지켜지지 않을 수 있어 여기서도 자른다)
+    const next = clampToMaxLength(rawNext, MAX_SEARCH_QUERY_LENGTH);
+    setUserSearch(next);
+    if (next.trim() === '') setDebouncedUserSearch('');
+  };
+  const [knownUser, setKnownUser] = useState<SearchableSelectOption | null>(null);
+
+  /**
+   * 사용자 필터 dropdown 옵션 로드 (#89)
    * - GET /users 는 user:read — 감사 로그 화면은 audit:read 만으로 열리므로(WD-121) 권한이 있을 때만 읽고,
    *   없으면 필터 자체를 숨긴다(고를 사용자가 없는 드롭다운은 쓸모가 없고, 확실히 403 일 요청도 보내지 않는다).
-   * - 한 페이지당 100명까지 불러온다(WD-1404: 목록은 검색형 선택이 걸러 보임). 100명을 넘는 사용자는 서버 검색 연동이 필요해 이번 범위 밖.
+   * - 한 번에 100명까지 불러온다(WD-1404: 목록은 검색형 선택이 걸러 보임). 검색어가 없으면 첫 100명이고,
+   *   검색어를 치면 서버가 이름·아이디·이메일 부분 일치로 찾은 100명까지를 돌려줘 100명을 넘는 사용자도 고를 수 있다(WD-1413).
    */
-  const { data: usersPage } = useUsers({ size: 100 }, { enabled: canReadUsers });
+  const userQuery = debouncedUserSearch;
+  const {
+    data: usersPage,
+    isFetching: usersFetching,
+    isError: usersError,
+    refetch: refetchUsers,
+  } = useUsers(
+    { search: userQuery || undefined, size: 100 },
+    // WD-1413 리뷰: 검색어를 더 칠 때마다 직전 결과를 새 결과가 올 때까지 보여 옵션이 비었다 차는 깜빡임을 막는다.
+    // 검색어를 비운(첫 100명) 조회에는 쓰지 않는다 — 닫았다 열었을 때 앞 검색어 결과가 처음 목록 자리에 보이면 안 된다.
+    { enabled: canReadUsers, keepPreviousResults: userQuery !== '' },
+  );
+  /** 서버 검색 중 — 입력이 디바운스를 기다리거나 요청이 진행 중이면 빈 목록 자리에 「검색 중...」을 보인다 */
+  const userSearching = userSearch.trim() !== userQuery || usersFetching;
+
+  // 주소의 userId 사용자가 지금 목록에 있으면 그 항목을 기억한다(WD-1413 리뷰) — 렌더 중 상태 맞추기(React 권장 패턴):
+  // 값이 같으면 다시 넣지 않아 한 번만 다시 그린다. 주소로 들어온 사용자도 첫 목록에서 본 라벨을 검색 중에 잃지 않는다.
+  const listedUser = userId ? usersPage?.content.find((u) => String(u.id) === userId) : undefined;
+  if (listedUser && knownUser?.value !== userId) {
+    setKnownUser(toUserOption(listedUser));
+  }
 
   /**
    * 사용자 필터 옵션 (WD-1404): 「전체 사용자」 + 주소의 userId 가 불러온 목록 밖이면 「사용자 #<id>」 + 사용자 목록.
@@ -825,24 +888,29 @@ export default function AuditLogListPage() {
   const userOptions = useMemo(() => {
     const users = usersPage?.content ?? [];
     const opts: SearchableSelectOption[] = [{ value: 'all', label: '전체 사용자' }];
-    // 목록을 아직 못 받았거나(로딩·실패) 목록 밖이면 「사용자 #<id>」 — 걸린 필터가 「전체 사용자」로 보이지 않게(WD-1404 리뷰)
+    // 목록을 아직 못 받았거나(로딩·실패) 목록 밖이면 걸린 필터가 「전체 사용자」로 보이지 않게 항목을 따로 넣는다(WD-1404 리뷰).
+    // WD-1413: 고르거나 목록에서 본 적 있는 사용자면 그 라벨을 그대로 쓴다(검색어를 바꿔 결과 밖으로 밀려나도 칸 라벨 유지) —
+    // 한 번도 보지 못한 userId(첫 100명 밖 사용자로 주소를 직접 연 경우)만 「사용자 #<id>」.
     if (userId && !users.some((u) => String(u.id) === userId)) {
-      opts.push({ value: userId, label: `사용자 #${userId}` });
+      opts.push(knownUser?.value === userId ? knownUser : { value: userId, label: `사용자 #${userId}` });
     }
-    for (const u of users) {
-      // 라벨은 숨은 글자를 \uXXXX 로 보이고(WD-1056), 검색은 원래 이름·아이디로도 되게 keywords 로 넘긴다(WD-1404 리뷰)
-      opts.push({
-        value: String(u.id),
-        label: `${escapeInvisibleInText(u.name)} (${escapeInvisibleInText(u.username)})`,
-        keywords: [u.name, u.username],
-      });
-    }
+    for (const u of users) opts.push(toUserOption(u));
     return opts;
-  }, [usersPage, userId]);
+  }, [usersPage, userId, knownUser]);
 
   /** 드롭다운 필터 변경 — 'all' 은 미지정('')으로 바꾸고 첫 쪽으로 되돌린다 */
   const handleFilterChange = (key: 'userId' | 'action' | 'resource' | 'result') => (value: string) => {
     patchParams({ [key]: value === 'all' ? '' : value, page: 0 });
+  };
+
+  /**
+   * 사용자 필터 선택 — 고른 항목을 knownUser 로 기억한다('all' 은 기억을 비운다)(WD-1413). 주소 갱신은 handleFilterChange 가 한다.
+   * 고르면 팝업이 닫혀 질의가 첫 100명으로 바로 돌아가므로, 검색 결과에서 고른 사용자는 여기서 기억해야 라벨을 잃지 않는다.
+   */
+  const handleUserChange = (value: string | undefined) => {
+    const next = value ?? 'all';
+    setKnownUser(next === 'all' ? null : (userOptions.find((o) => o.value === next) ?? null));
+    handleFilterChange('userId')(next);
   };
 
   /**
@@ -888,12 +956,21 @@ export default function AuditLogListPage() {
         {canReadUsers && (
           <SearchableSelect
             value={userId || 'all'}
-            onChange={(v) => handleFilterChange('userId')(v ?? 'all')}
+            onChange={handleUserChange}
             options={userOptions}
+            // WD-1413: 검색어를 서버로 보내 100명 밖 사용자도 찾는다(걸러내기는 cmdk 가 한 번 더 한다)
+            onSearchChange={handleUserSearchChange}
+            loading={userSearching}
+            // WD-1413 리뷰: 검색 실패(네트워크·5xx)를 「일치하는 사용자가 없습니다」로 보이지 않고 오류·다시 시도로 알린다
+            error={usersError}
+            errorText="사용자 목록을 불러오지 못했습니다."
+            onRetry={() => void refetchUsers()}
             aria-label="사용자 필터"
             label="사용자 필터"
             placeholder="전체 사용자"
             searchPlaceholder="이름·아이디로 검색..."
+            // WD-1413 리뷰: 검색 칸에도 서버 검색어 상한을 건다
+            searchMaxLength={MAX_SEARCH_QUERY_LENGTH}
             emptyText="일치하는 사용자가 없습니다."
             className="w-[180px]"
             contentClassName="w-80"

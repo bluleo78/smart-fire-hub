@@ -157,3 +157,70 @@ describe('SearchableSelect (WD-1404)', () => {
     expect(onChange).toHaveBeenCalledWith(undefined);
   });
 });
+
+describe('SearchableSelect 서버 검색 알림 (WD-1413)', () => {
+  it('검색 칸에 입력하면 onSearchChange 로 입력값을 알린다', async () => {
+    const user = userEvent.setup();
+    const onSearchChange = vi.fn();
+    render(<SearchableSelect options={OPTIONS} onChange={vi.fn()} onSearchChange={onSearchChange} />);
+    await user.click(screen.getByRole('combobox'));
+    await user.type(screen.getByRole('combobox', { name: /검색/ }), '김');
+    expect(onSearchChange).toHaveBeenCalledWith('김');
+  });
+
+  it('입력 후 팝업을 닫으면 onSearchChange("") 로 알리고, 다시 열면 입력 칸이 비어 있다', async () => {
+    const user = userEvent.setup();
+    const onSearchChange = vi.fn();
+    render(<SearchableSelect options={OPTIONS} onChange={vi.fn()} onSearchChange={onSearchChange} />);
+    await user.click(screen.getByRole('combobox'));
+    await user.type(screen.getByRole('combobox', { name: /검색/ }), '김');
+    onSearchChange.mockClear();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(onSearchChange).toHaveBeenCalledWith('');
+    await user.click(screen.getByRole('combobox'));
+    expect(screen.getByRole('combobox', { name: /검색/ })).toHaveValue('');
+  });
+
+  it('loading 이고 일치 항목이 없으면 「검색 중...」, loading 이 아니면 emptyText 를 보인다', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<SearchableSelect loading options={[]} onChange={vi.fn()} emptyText="결과 없음" />);
+    await user.click(screen.getByRole('combobox'));
+    expect(screen.getByText('검색 중...')).toBeInTheDocument();
+    expect(screen.queryByText('결과 없음')).not.toBeInTheDocument();
+    rerender(<SearchableSelect options={[]} onChange={vi.fn()} emptyText="결과 없음" />);
+    expect(screen.getByText('결과 없음')).toBeInTheDocument();
+    expect(screen.queryByText('검색 중...')).not.toBeInTheDocument();
+  });
+
+  it('error 면 빈 목록 문구 대신 errorText 와 「다시 시도」를 보이고, 누르면 onRetry 를 부른다(리뷰)', async () => {
+    const user = userEvent.setup();
+    const onRetry = vi.fn();
+    render(
+      <SearchableSelect error errorText="불러오지 못함" onRetry={onRetry} options={[]} onChange={vi.fn()} emptyText="결과 없음" />,
+    );
+    await user.click(screen.getByRole('combobox'));
+    expect(screen.getByRole('alert')).toHaveTextContent('불러오지 못함');
+    expect(screen.queryByText('결과 없음')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '다시 시도' }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it('error 이면서 loading 이면(다시 불러오는 중) 「검색 중...」이 먼저다(리뷰)', async () => {
+    const user = userEvent.setup();
+    render(<SearchableSelect error loading options={[]} onChange={vi.fn()} />);
+    await user.click(screen.getByRole('combobox'));
+    expect(screen.getByText('검색 중...')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('onRetry 가 없으면 「다시 시도」 버튼을 그리지 않는다(리뷰)', async () => {
+    const user = userEvent.setup();
+    render(<SearchableSelect error options={[{ value: 'a', label: '가' }]} onChange={vi.fn()} />);
+    await user.click(screen.getByRole('combobox'));
+    // 남은 항목이 있어도 실패를 알린다
+    expect(screen.getByRole('alert')).toHaveTextContent('목록을 불러오지 못했습니다.');
+    expect(screen.getByRole('option', { name: '가' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '다시 시도' })).not.toBeInTheDocument();
+  });
+});
