@@ -1,13 +1,15 @@
 import { Download, Folder } from 'lucide-react';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 
+import { PendingButton } from '../../../components/PendingButton';
 import { Button } from '../../../components/ui/button';
 import { InlineBanner } from '../../../components/ui/inline-banner';
 import { SearchInput } from '../../../components/ui/search-input';
 import { useDatasetPermissions } from '../../../hooks/queries/useDatasets';
 import { type UploadResult, useObjectList, useUploadObjects } from '../../../hooks/queries/useObjects';
 import { extractApiError } from '../../../lib/api-error';
+import { isFocusDropped } from '../../../lib/focus-lost';
 import {
   folderBreadcrumbs,
   folderDisplayName,
@@ -109,6 +111,16 @@ export function DatasetObjectsTab({ datasetId, exportAllowed }: { datasetId: num
     refetch,
     isRefetching,
   } = useObjectList(datasetId, isSearch ? { q } : { path });
+  // WD-1443 리뷰 후속: 빈 캐시 위 재조회 실패 상자의 「다시 불러오기」 초점 복구.
+  // 버튼은 PendingButton(aria-disabled)이라 재조회 중·재실패에도 초점을 지킨다. 성공해 상자가 사라져 초점이 body 로 떨어졌을 때만
+  // 결과 영역(빈 안내·목록)으로 옮기고, 사용자가 그 사이 다른 곳에 둔 초점은 빼앗지 않는다. 누르지 않은 재조회는 건드리지 않는다.
+  const retryPressedRef = useRef(false);
+  const resultRegionRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!retryPressedRef.current || isRefetching) return;
+    retryPressedRef.current = false;
+    if (!isError && isFocusDropped()) resultRegionRef.current?.focus({ preventScroll: true });
+  }, [isRefetching, isError]);
   const upload = useUploadObjects(datasetId, path);
   const inputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
@@ -351,19 +363,29 @@ export function DatasetObjectsTab({ datasetId, exportAllowed }: { datasetId: num
           {/* 받아 둔 쪽(data)이 있을 때만(빈 캐시 위 재조회 실패) 다시 불러오기를 둔다 — 첫 조회 실패 화면은 그대로 둔다. */}
           {data && (
             <div className="mt-2">
-              <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={isRefetching}>
+              <PendingButton
+                variant="outline"
+                size="sm"
+                pending={isRefetching}
+                onClick={() => {
+                  retryPressedRef.current = true;
+                  void refetch();
+                }}
+              >
                 {isRefetching ? '불러오는 중…' : '다시 불러오기'}
-              </Button>
+              </PendingButton>
             </div>
           )}
         </div>
       ) : !hasRows ? (
-        <div className="p-6 text-muted-foreground">{emptyMessage}</div>
+        <div ref={resultRegionRef} tabIndex={-1} className="p-6 text-muted-foreground focus-visible:outline-none">
+          {emptyMessage}
+        </div>
       ) : (
         <>
           {/* S3 스타일 목록: 이름 / 크기 / 수정일 / 다운로드. 폴더 행이 먼저, 그다음 파일 행.
               차단이어도 4번째 칸은 비워 둔다 — 행마다 열 폭이 달라져 크기·수정일 정렬이 흔들리지 않게. */}
-          <div data-testid="object-list" className="overflow-hidden rounded-md border">
+          <div ref={resultRegionRef} tabIndex={-1} data-testid="object-list" className="overflow-hidden rounded-md border focus-visible:outline-none">
             <div className={`grid gap-4 border-b bg-muted px-4 py-2 text-xs font-medium text-muted-foreground ${ROW_GRID}`}>
               <span>이름</span>
               <span className="text-right">크기</span>

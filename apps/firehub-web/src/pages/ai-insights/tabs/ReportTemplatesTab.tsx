@@ -69,6 +69,8 @@ export default function ReportTemplatesTab() {
   const customs = useMemo(() => templates.filter((t) => !t.builtin), [templates]);
   // 커스텀 0건 여부 — 머리글 CTA 숨김과 빈 상태 카드 분기가 같은 조건을 쓰도록 한 곳에서 정한다(WD-1251)
   const isCustomEmpty = customs.length === 0;
+  // WD-1443 리뷰 후속: 기본 템플릿은 있으나 재조회 실패로 커스텀 자리가 오류 상자인 상태 — 쓰기 권한자의 「새 템플릿」 진입을 막지 않는다
+  const isCustomLoadFailed = isCustomEmpty && isError;
   // 이름 기준 대소문자 무시 부분 일치 필터링. 검색어가 없으면 전체 표시.
   // 목록은 서버가 200건씩 모두 읽어 와 최대 2만 건까지 올 수 있고(WD-1321), 글자마다 수백 건을 다시 거르고 그리면 저사양에서 멈추므로(WD-1402)
   // customs·검색어가 바뀔 때만 계산한다. 훅이라 아래 early return 보다 앞에 둔다.
@@ -214,7 +216,7 @@ export default function ReportTemplatesTab() {
             <p className="text-sm text-muted-foreground mt-1">직접 만든 리포트 템플릿입니다.</p>
           </div>
           {/* 빈 상태에서는 카드 안 CTA 하나만 둔다 — ProactiveJobListPage 와 같은 규칙(WD-1251) */}
-          {canWrite && !isCustomEmpty && (
+          {canWrite && (!isCustomEmpty || isCustomLoadFailed) && (
             <Button size="sm" onClick={() => navigate('/ai-insights/templates/new')}>
               <Plus className="h-4 w-4" />
               새 템플릿
@@ -227,12 +229,18 @@ export default function ReportTemplatesTab() {
           <ProactiveWriteNotice subject="리포트 양식" testId="templates-readonly-notice" />
         )}
 
-        {isCustomEmpty && isError ? (
+        {isCustomLoadFailed && isForbiddenError(error) ? (
+          // WD-1443 리뷰 후속: 403 은 다시 해도 같으므로 전체 화면 분기와 같게 권한 안내로 알린다(눌렀던 버튼이 사라지면 안내가 초점을 가져간다)
+          <ProactiveReadForbiddenNotice subject="리포트 양식" testId="templates-custom-forbidden" focusOnMountIfDroppedRef={retryPressedRef} />
+        ) : isCustomLoadFailed ? (
           // WD-1443: 기본 템플릿은 보이는데(받아 둔 목록이 있어 위 전체 실패 상자는 아니다) 재조회가 실패했고 커스텀은 0건으로 받아 둔 상태 —
           // 「커스텀 템플릿 없음」만 두면 실패를 거짓 안내하므로 이 자리에 서버 사유와 「다시 시도」를 둔다. 기본 템플릿 목록은 그대로 유지한다.
           // 눌렀을 때의 초점 복구는 위 retryPressedRef effect 가 맡는다(성공하면 첫 섹션 제목으로).
+          // 리뷰 후속: 다시 시도 뒤 4xx 로 버튼이 사라지면 초점이 body 로 떨어지므로 상자가 받는다(위 effect 가 errorBoxRef 로 옮긴다 — 전체 실패 상자와는 동시에 그려지지 않는다)
           <div
-            className="rounded-lg border border-dashed flex flex-col items-center justify-center py-12 gap-3 text-center"
+            ref={errorBoxRef}
+            tabIndex={-1}
+            className="rounded-lg border border-dashed flex flex-col items-center justify-center py-12 gap-3 text-center focus-visible:outline-none"
             data-testid="templates-custom-error"
           >
             <FileText className="h-10 w-10 text-muted-foreground" />
