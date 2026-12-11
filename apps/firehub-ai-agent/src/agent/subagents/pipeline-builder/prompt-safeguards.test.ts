@@ -464,7 +464,11 @@ describe('pipeline-builder 미한정 테이블 오류 — 등록 데이터셋 �
     expect(t).toContain('등록된 데이터셋 테이블만');
     expect(t).toContain('`get_data_schema`(datasetIds 필수');
     expect(t).toContain('응답에서 찾지 못했으면 스키마를 붙여 재시도하지 않는다');
-    expect(t).toContain('사용자에게 보고한다');
+    // 사용자 없는 예약 실행에서도 맞게 읽히도록 보고 대상이 「결과」까지 일반화돼 있어야 한다
+    expect(t).toContain('사용자(예약 실행처럼 사용자가 없으면 결과)에게 보고한다');
+    // pipeline-builder 에는 find_datasets 가 없다 — ID 를 모를 때는 허용된 list_datasets 로 찾으라고 해야 한다
+    expect(t).toContain('ID 를 모르면 `list_datasets` 로 테이블 이름을 먼저 찾아');
+    expect(t).not.toContain('`find_datasets` 로 테이블 이름을 먼저 찾아');
   });
 
   it.each(cases)('%s 는 get_data_schema 에 없다고 데이터셋이 아니라고 단정하지 않는다', (_n, read) => {

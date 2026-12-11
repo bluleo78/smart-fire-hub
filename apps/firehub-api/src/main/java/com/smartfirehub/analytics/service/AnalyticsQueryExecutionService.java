@@ -540,14 +540,15 @@ public class AnalyticsQueryExecutionService {
 
     for (String name : unqualified) {
       if (!inData.contains(name) && inPublic.contains(name)) {
-        // 사용자 노출 메시지의 스키마명도 파생시킨다 — 리터럴로 두면 개명 뒤 "존재하지 않는
-        // 스키마를 쓰라고 안내하는" 틀린 문장이 된다.
+        // WD-1369 — 「등록된 데이터셋 테이블만 참조 가능」이라는 조건을 먼저 알린다(WD-1332 SqlValidator 와 같은 문구).
+        // 조건 없이 형식만 권하면 데이터셋이 아닌 내부 테이블에 스키마를 붙여 재시도하다 403(존재 은닉)에 막힌다.
+        // public 에 존재한다는 사실은 말하지 않는다(존재 은닉 유지). 스키마명은 리터럴이 아니라 파생시킨다.
         throw new UnsafeSqlException(
             "테이블 참조에 스키마가 없습니다: '"
                 + name
-                + "'. "
+                + "'. 쿼리는 "
                 + dataSchema
-                + " 스키마에 존재하지 않아 public 스키마로 해석될 수 있어 거부합니다. "
+                + " 스키마에 등록된 데이터셋 테이블만 참조할 수 있습니다 — 데이터셋 테이블이면 "
                 + DataSchema.qualify(name)
                 + " 형식으로 명시하세요.");
       }

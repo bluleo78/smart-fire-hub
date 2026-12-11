@@ -199,3 +199,37 @@ describe('data-analyst 사실 질문 규칙 (WD-759)', () => {
     expect(md).toContain('**조회 없이 데이터 내용의 있음/없음을 단정하지 않는다 (WD-759)**');
   });
 });
+
+// WD-1369: 「스키마가 없습니다」 400 을 따라 스키마만 붙이면 403(존재 은닉)으로 막힌다. 두 방언 규칙 모두 get_data_schema 로 먼저
+// 확인하고, 없으면 재시도하지 않고 보고하되 "데이터셋이 아니다"라고 단정하지 않아야 한다(응답은 요청 ID·열람 권한으로 걸러진다).
+describe('data-analyst 미한정 테이블 오류 — 등록 데이터셋 확인 규칙 (WD-1369)', () => {
+  const cases: Array<[string, () => string]> = [
+    ['rules.md', () => readPg('rules.md')],
+    ['tibero/rules.md', () => readTibero('rules.md')],
+  ];
+
+  it.each(cases)('%s 는 get_data_schema 로 확인하고 없으면 재시도 없이 보고하라고 한다', (_n, read) => {
+    const t = read();
+    expect(t).toContain('등록된 데이터셋 테이블만');
+    expect(t).toContain('`get_data_schema`(datasetIds 필수');
+    expect(t).toContain('응답에서 찾지 못했으면 스키마를 붙여 재시도하지 않는다');
+    expect(t).toContain('등록된 데이터셋에서 찾지 못했습니다');
+  });
+
+  // 0.5절 11번·1.5절 표의 한 줄 요약도 같은 절차를 말해야 한다 — 빠지면 옛 「schema 를 붙인다」로 되돌아간다
+  it('tibero/rules.md 의 오류 목록 줄은 응답에 있을 때만 schema 를 붙이고 없으면 재시도 없이 보고한다', () => {
+    const t = readTibero('rules.md');
+    expect(t).toContain('응답에 그 테이블이 있으면 `schema` 를 붙인다. 없으면 재시도하지 않고');
+  });
+
+  // 오류 표(PG)·목록(Tibero)에도 같은 줄이 있어야 표만 보고 옛 방식(스키마만 붙이기)으로 돌아가지 않는다
+  it('PG rules.md 의 SQLState 오류 표에 「스키마가 없습니다」 줄이 있고 사용자 없는 실행도 다룬다', () => {
+    const t = readPg('rules.md');
+    expect(t).toContain('| "테이블 참조에 스키마가 없습니다" (400 — SQLState 없음) |');
+    expect(t).toContain('사용자(예약 실행처럼 사용자가 없으면 결과)에게 보고한다');
+  });
+
+  it.each(cases)('%s 는 get_data_schema 에 없다고 데이터셋이 아니라고 단정하지 않는다', (_n, read) => {
+    expect(read()).toContain('응답에 없다고 데이터셋이 아니라고 단정하지 않는다');
+  });
+});
