@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { eulReul, euroRo, iGa, waGwa } from './utils';
+import { eulReul, eunNeun, euroRo, iGa, waGwa } from './utils';
 
 describe('eulReul (WD-15)', () => {
   it('한글 음절: 받침 유무', () => {
@@ -64,6 +64,28 @@ describe('iGa (WD-1179)', () => {
     expect(iGa('漢')).toBe('이(가)');
     expect(iGa('')).toBe('이(가)');
     expect(iGa('   ')).toBe('이(가)');
+  });
+});
+
+describe('eunNeun (WD-1444)', () => {
+  it('한글 음절: 받침 있으면 은, 없으면 는', () => {
+    expect(eunNeun('쿼리')).toBe('는');
+    expect(eunNeun('데이터셋')).toBe('은');
+    expect(eunNeun('역할')).toBe('은');
+    expect(eunNeun('사용자의 역할')).toBe('은');
+  });
+  it('끝 공백을 건너뛴다', () => {
+    expect(eunNeun('쿼리 ')).toBe('는');
+  });
+  it('숫자: 받침 있는 읽기(1)는 은 / 없는 읽기(2)는 는', () => {
+    expect(eunNeun('데이터셋 1')).toBe('은');
+    expect(eunNeun('데이터셋 2')).toBe('는');
+  });
+  it('영문·빈 값·공백뿐·한자: 병기', () => {
+    expect(eunNeun('abc')).toBe('은(는)');
+    expect(eunNeun('')).toBe('은(는)');
+    expect(eunNeun('  ')).toBe('은(는)');
+    expect(eunNeun('漢')).toBe('은(는)');
   });
 });
 

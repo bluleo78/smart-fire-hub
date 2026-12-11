@@ -68,6 +68,17 @@ const reloadButton = () => screen.getByRole('button', { name: '다시 불러오�
 const overwriteButton = () => screen.getByRole('button', { name: '내 변경으로 덮어쓰기' });
 
 describe('EditConflictDialog', () => {
+  // WD-1444: 안내 문구의 조사는 리소스 라벨의 받침에 맞춘다(「쿼리은(는)」 병기 고정 → 「쿼리는」)
+  it.each([
+    ['쿼리', '이 쿼리는 편집을 시작한 뒤'],
+    ['데이터셋', '이 데이터셋은 편집을 시작한 뒤'],
+    ['사용자의 역할', '이 사용자의 역할은 편집을 시작한 뒤'],
+  ])('라벨 「%s」 의 받침에 맞는 조사로 안내한다', (resourceLabel, expected) => {
+    renderDialog({ resourceLabel });
+    expect(screen.getByText(new RegExp(expected))).toBeInTheDocument();
+    expect(screen.queryByText(/은\(는\)/)).not.toBeInTheDocument();
+  });
+
   it('진행 중이면 세 버튼이 disabled 가 아니라 aria-disabled="true" 로 잠긴다', () => {
     renderDialog({ pending: true });
     for (const button of [cancelButton(), reloadButton(), overwriteButton()]) {

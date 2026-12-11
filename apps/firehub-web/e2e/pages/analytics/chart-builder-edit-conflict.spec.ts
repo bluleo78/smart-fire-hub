@@ -115,7 +115,7 @@ test.describe('차트 편집 — 동시 편집 충돌 (WD-364)', () => {
     await saveDialog(page).getByRole('button', { name: '저장' }).click();
 
     await expect(conflictDialog(page)).toBeVisible();
-    await expect(conflictDialog(page)).toContainText('이 차트은(는) 편집을 시작한 뒤 다른 사용자 또는 다른 탭에서 변경되었습니다');
+    await expect(conflictDialog(page)).toContainText('이 차트는 편집을 시작한 뒤 다른 사용자 또는 다른 탭에서 변경되었습니다');
     expect(server.puts[0].expectedUpdatedAt).toBe(V1);
     // 아직 아무것도 덮어쓰지 않았다 — 먼저 저장된 변경이 남아 있다
     expect(server.description()).toBe('other-tab');

@@ -134,7 +134,7 @@ test.describe('리포트 양식 편집 — 동시 편집 충돌 (WD-364)', () =>
     await saveButton(page).click();
 
     await expect(conflictDialog(page)).toBeVisible();
-    await expect(conflictDialog(page)).toContainText('이 리포트 양식은(는) 편집을 시작한 뒤 다른 사용자 또는 다른 탭에서 변경되었습니다');
+    await expect(conflictDialog(page)).toContainText('이 리포트 양식은 편집을 시작한 뒤 다른 사용자 또는 다른 탭에서 변경되었습니다');
     expect(server.puts[0].expectedUpdatedAt).toBe(V1);
     expect(server.description()).toBe('other-tab');
     // 편집 모드는 그대로 — 내 변경이 화면에 남아 있다
