@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import type { ReportTemplateSummary } from '@/api/proactive';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { formatDateTimeMinute } from '@/lib/formatters';
+import { rowClickProps } from '@/lib/row-click';
 
 interface CustomTemplateCardProps {
   template: ReportTemplateSummary;
@@ -18,7 +19,12 @@ interface CustomTemplateCardProps {
  */
 export const CustomTemplateCard = memo(function CustomTemplateCard({ template: t, onOpen }: CustomTemplateCardProps) {
   return (
-    <Card className="card-hover cursor-pointer flex flex-col" onClick={() => onOpen(t.id)}>
+    <Card
+      className="card-hover cursor-pointer flex flex-col"
+      // 행 클릭은 글자 선택·Shift 는 무시, Ctrl/Cmd/가운데는 새 탭 — 판정은 row-click.ts(WD-1290·WD-1291)
+      // 같은 탭 이동은 부모가 넘긴 onOpen 으로 해 memo 카드의 props 를 그대로 둔다
+      {...rowClickProps(`/ai-insights/templates/${t.id}`, () => onOpen(t.id))}
+    >
       <CardHeader className="pb-2 flex-shrink-0">
         <div className="flex items-start justify-between gap-2">
           <CardTitle className="text-sm font-medium">

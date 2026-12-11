@@ -30,6 +30,7 @@ import { isForbiddenError } from '@/lib/api-error';
 import { getExecutionDisplayStatus } from '@/lib/error-classifier';
 import { formatDuration, getExecutionStatusType, getStatusLabel, timeAgo } from '@/lib/formatters';
 import { formatInstantInZone } from '@/lib/next-run';
+import { rowClickProps } from '@/lib/row-click';
 
 import { ProactiveReadForbiddenNotice } from '../components/ProactiveReadForbiddenNotice';
 
@@ -132,7 +133,8 @@ export default function JobExecutionsTab({ jobId, timezone }: JobExecutionsTabPr
                 <TableRow
                   key={exec.id}
                   className="cursor-pointer hover:bg-muted/50"
-                  onClick={() => navigate(`/ai-insights/jobs/${jobId}/executions/${exec.id}`)}
+                  // 행 클릭은 글자 선택·Shift 는 무시, Ctrl/Cmd/가운데는 새 탭 — 판정은 row-click.ts(WD-1290·WD-1291)
+                  {...rowClickProps(`/ai-insights/jobs/${jobId}/executions/${exec.id}`, navigate)}
                 >
                   <TableCell className="text-sm">
                     <div className="flex items-center gap-2">

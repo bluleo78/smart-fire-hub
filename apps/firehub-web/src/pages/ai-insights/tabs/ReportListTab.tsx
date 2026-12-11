@@ -25,6 +25,7 @@ import { downloadReportPdf } from '@/hooks/useReportActions';
 import { isForbiddenError, isRetryableLoadError, listLoadErrorProps } from '@/lib/api-error';
 import { timeAgo } from '@/lib/formatters';
 import { formatInstantInZone } from '@/lib/next-run';
+import { rowClickProps } from '@/lib/row-click';
 
 import { ProactiveReadForbiddenNotice } from '../components/ProactiveReadForbiddenNotice';
 
@@ -161,11 +162,11 @@ export default function ReportListTab() {
                 <TableRow
                   key={report.executionId}
                   className="cursor-pointer hover:bg-muted/50"
-                  onClick={() =>
-                    navigate(
-                      `/ai-insights/jobs/${report.jobId}/executions/${report.executionId}/report`,
-                    )
-                  }
+                  // 행 클릭은 글자 선택·Shift 는 무시, Ctrl/Cmd/가운데는 새 탭 — 판정은 row-click.ts(WD-1290·WD-1291)
+                  {...rowClickProps(
+                    `/ai-insights/jobs/${report.jobId}/executions/${report.executionId}/report`,
+                    navigate,
+                  )}
                 >
                   {/* 제목 셀은 유동 폭 — 픽셀 고정 대신 셀 폭을 따라 truncate 되게 한다 */}
                   <TableCell className="max-w-0 min-w-[180px]">

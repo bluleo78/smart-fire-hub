@@ -12,6 +12,7 @@ import { cronToLabel } from '@/lib/cron-label';
 import { getExecutionDisplayStatus } from '@/lib/error-classifier';
 import { parseUtcDate, timeAgo } from '@/lib/formatters';
 import { formatNextRunShortWithZone, isUnscheduledJob } from '@/lib/next-run';
+import { rowClickProps } from '@/lib/row-click';
 import { CHANNEL_TYPE_LABELS, channelTypeLabel } from '@/lib/validations/proactive-job';
 
 import { OwnerIneligibleBadge } from './OwnerIneligibleBadge';
@@ -93,7 +94,8 @@ export const JobRow = memo(function JobRow({
   return (
     <TableRow
       className="cursor-pointer hover:bg-muted/50 transition-colors"
-      onClick={() => navigate(`/ai-insights/jobs/${job.id}`)}
+      // 행 클릭은 글자 선택·Shift 는 무시, Ctrl/Cmd/가운데는 새 탭 — 판정은 row-click.ts(WD-1290·WD-1291)
+      {...rowClickProps(`/ai-insights/jobs/${job.id}`, navigate)}
     >
       {/* 작업명 셀은 유동 폭 — 공백 없는 긴 이름(최대 200자)이 칸을 수천 px 로 늘려
           실행 주기·활성 칸을 화면 밖으로 밀지 않도록 셀 폭을 고정한다 (WD-558).
@@ -190,7 +192,8 @@ export const JobRow = memo(function JobRow({
         {/* 활성 여부는 상태 정보라 권한이 없어도 보인다(WD-133). 쓰기 권한이 없으면 켜기는 막고 끄기만 허용한다 —
             쓰기 권한을 잃은 작성자가 자기 작업을 정리할 수 있어야 하기 때문이다(WD-192).
             비활성 스위치를 눌렀을 때 클릭이 행으로 새어 상세로 이동하지 않도록 감싼 span 에서 막는다. */}
-        <span className="inline-flex" onClick={(e) => e.stopPropagation()}>
+        {/* 가운데 클릭은 click 이 아니라 auxclick 이라 onClick 막기로는 행에 닿는다 — 새 탭이 열리지 않게 따로 막는다(WD-1291). */}
+        <span className="inline-flex" onClick={(e) => e.stopPropagation()} onAuxClick={(e) => e.stopPropagation()}>
           {/* 전환 요청이 진행 중이면 요청한 값을 바로 보이고 잠근다(WD-511) — 낡은 checked 로 다시 눌려 중복 요청이 나가지 않게. */}
           <Switch
             checked={requestedEnabled ?? job.enabled}
