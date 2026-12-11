@@ -1024,6 +1024,13 @@ class DatasetReferenceNameTest extends IntegrationTestBase {
    * 등급과 문구를 대조하는 테스트가 함께 쓴다(WD-1445).
    */
   private MockHttpServletResponse putApiStepResentAsHigh(long pipelineId) throws Exception {
+    return putApiStepResentAsHigh(pipelineId, config -> {});
+  }
+
+  /** 위와 같되 보내기 전에 apiConfig 를 고치는 변형을 받는다 — 되보내기가 아니라 값을 바꿔 보내는 대조용(WD-1454). */
+  private MockHttpServletResponse putApiStepResentAsHigh(
+      long pipelineId, java.util.function.Consumer<Map<String, Object>> tweakConfig)
+      throws Exception {
     JsonNode high = step(pipelineId, highToken);
     Map<String, Object> s = new LinkedHashMap<>();
     s.put("id", high.get("id").asLong());
@@ -1032,10 +1039,12 @@ class DatasetReferenceNameTest extends IntegrationTestBase {
     s.put("outputDatasetId", visibleId);
     s.put("inputDatasetIds", List.of(hiddenId));
     s.put("loadStrategy", "REPLACE");
-    s.put(
-        "apiConfig",
+    @SuppressWarnings("unchecked")
+    Map<String, Object> config =
         new com.fasterxml.jackson.databind.ObjectMapper()
-            .readValue(high.get("apiConfig").toString(), Map.class));
+            .readValue(high.get("apiConfig").toString(), Map.class);
+    tweakConfig.accept(config);
+    s.put("apiConfig", config);
     return send(put("/api/v1/pipelines/" + pipelineId), highToken, pipelineBody("v2", List.of(s)));
   }
 
@@ -2257,15 +2266,17 @@ class DatasetReferenceNameTest extends IntegrationTestBase {
   }
 
   @Test
-  void update_maskedApiCallStepStoredInvalidPageSize_unchangedResend_rejectedWithoutConfigClue()
+  void update_maskedApiCallStepStoredInvalidPageSize_unchangedResend_succeedsWithoutConfigClue()
       throws Exception {
-    // WD-1445: 이미 잘못(pageSize 0) 저장된 가린 API_CALL 설정을 그대로 보내도 페이지 크기 안내 문구(원문 단서)가 실리지 않는다.
+    // WD-1445 → WD-1454: 이미 잘못(pageSize 0) 저장된 가린 API_CALL 설정을 그대로 보내는 저장은 재저장 예외로 통과한다 — 막으면 가린
+    // 등급이
+    // 설명만 고쳐도 저장할 수 없다. 통과해도 응답에 원문 단서(페이지 크기 안내 문구)가 실리지 않는다.
     long p =
         createMaskedApiPipelineWithStoredConfig(
             "{\"pagination\":{\"type\":\"OFFSET\",\"pageSize\":0}}");
     MockHttpServletResponse r = putAsLow(p, maskedApiStepResent(p, List.of(hiddenId)));
-    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
-    assertThat(r.getContentAsString()).contains(MASKED_INVALID_CLAUSE).doesNotContain("페이지 크기");
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(200);
+    assertThat(r.getContentAsString()).doesNotContain("페이지 크기");
   }
 
   @Test
@@ -2282,11 +2293,14 @@ class DatasetReferenceNameTest extends IntegrationTestBase {
 
   @Test
   void update_visibleApiCallStepInvalidPageSize_highUser_keepsDetailedMessage() throws Exception {
-    // WD-1445 대조: 설정을 볼 수 있는 등급이 같은 저장본을 그대로 보내면 상세 문구를 받는다.
+    // WD-1445 대조(WD-1454 로 되보내기는 통과하므로 값을 다른 범위 밖 값으로 바꿔 보낸다): 설정을 볼 수 있는 등급이 바뀐 범위 밖 값을 보내면
+    // 상세 문구를 받는다.
     long p =
         createMaskedApiPipelineWithStoredConfig(
             "{\"pagination\":{\"type\":\"OFFSET\",\"pageSize\":0}}");
-    MockHttpServletResponse hr = putApiStepResentAsHigh(p);
+    MockHttpServletResponse hr =
+        putApiStepResentAsHigh(
+            p, config -> ((Map<String, Object>) config.get("pagination")).put("pageSize", -5));
     assertThat(hr.getStatus()).as(hr.getContentAsString()).isEqualTo(400);
     assertThat(hr.getContentAsString()).contains("페이지 크기는 1~10000 사이의 정수여야 합니다");
   }

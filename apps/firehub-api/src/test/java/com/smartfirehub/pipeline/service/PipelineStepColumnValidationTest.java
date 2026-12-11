@@ -712,4 +712,137 @@ class PipelineStepColumnValidationTest extends IntegrationTestBase {
     assertThat(saved.description()).isEqualTo("설명 수정");
     assertThat(saved.steps().get(0).apiConfig().get("maxResponseSizeMb")).isEqualTo(150);
   }
+
+  /**
+   * 저장된 페이지네이션을 DB 에 직접 심는다 — 저장 검증을 우회해 범위 밖 옛 값을 만든다(WD-1454). paginationJson 은 pagination 객체의
+   * JSON 리터럴이다.
+   */
+  private PipelineDetailResponse createStepWithStoredPagination(
+      String name, String paginationJson) {
+    PipelineDetailResponse created =
+        pipelineService.createPipeline(
+            new CreatePipelineRequest(name, null, List.of(apiStepWithMaxResponseSize(10))), userId);
+    dsl.execute(
+        "UPDATE pipeline_step SET api_config = jsonb_set(api_config, '{pagination}', ?::jsonb) WHERE pipeline_id = ?",
+        paginationJson,
+        created.id());
+    return created;
+  }
+
+  /** 페이지 크기 pageSize 의 OFFSET 스텝으로 파이프라인을 저장한다(WD-1454). */
+  private void updateWithPageSize(PipelineDetailResponse created, Object pageSize) {
+    pipelineService.updatePipeline(
+        created.id(),
+        new UpdatePipelineRequest("WD1454", "설명", true, List.of(apiStepWithPageSize(pageSize))),
+        userId);
+  }
+
+  /** 바뀐(범위 밖) pageSize 로 저장하면 페이지 크기 범위 안내(400)로 거부되는지 단언한다(WD-1454). */
+  private void assertPageSizeUpdateRejected(PipelineDetailResponse created, Object pageSize) {
+    assertThatThrownBy(() -> updateWithPageSize(created, pageSize))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage(PAGE_SIZE_ERROR);
+  }
+
+  /** 저장된 범위 밖 pageSize(0)를 그대로 되보내는 저장은 통과한다(WD-1454 핵심). */
+  @Test
+  void update_storedOutOfRangePageSize_resent_succeeds() {
+    PipelineDetailResponse created =
+        createStepWithStoredPagination("WD1454 재저장", "{\"type\":\"OFFSET\",\"pageSize\":0}");
+    updateWithPageSize(created, 0);
+    assertThat(pipelineService.getPipelineById(created.id()).description()).isEqualTo("설명");
+  }
+
+  /** 저장값이 0 이어도 다른 범위 밖 값으로 바꿔 보내면 막는다(WD-1454). */
+  @ParameterizedTest(name = "저장 0 → 요청 {0} 거부")
+  @ValueSource(ints = {-5, 20_000})
+  void update_storedOutOfRangePageSize_changedToOtherInvalid_fails(int sent) {
+    PipelineDetailResponse created =
+        createStepWithStoredPagination("WD1454 바꿈", "{\"type\":\"OFFSET\",\"pageSize\":0}");
+    assertPageSizeUpdateRejected(created, sent);
+  }
+
+  /** 저장값 0 을 범위 안(1)으로 고쳐 보내면 통과한다(WD-1454). */
+  @Test
+  void update_storedOutOfRangePageSize_fixedToValid_succeeds() {
+    PipelineDetailResponse created =
+        createStepWithStoredPagination("WD1454 고침", "{\"type\":\"OFFSET\",\"pageSize\":0}");
+    updateWithPageSize(created, 1);
+    assertThat(pipelineService.getPipelineById(created.id()).description()).isEqualTo("설명");
+  }
+
+  /** jsonb 가 0.0 으로 돌려준 저장값을 0 으로 되보내도 같은 값이다(WD-1454). */
+  @Test
+  void update_storedPageSizeDecimalZero_resentAsZero_succeeds() {
+    PipelineDetailResponse created =
+        createStepWithStoredPagination("WD1454 소수 0", "{\"type\":\"OFFSET\",\"pageSize\":0.0}");
+    updateWithPageSize(created, 0);
+    assertThat(pipelineService.getPipelineById(created.id()).description()).isEqualTo("설명");
+  }
+
+  /** pageSize 와 총 건수 경로(totalPath)를 함께 가진 OFFSET 스텝 — pagination 칸 전체 비교 시험용(WD-1454). */
+  @SuppressWarnings("unchecked")
+  private static PipelineStepRequest apiStepWithPageSizeAndTotalPath(
+      Object pageSize, String totalPath) {
+    PipelineStepRequest step = apiStepWithPageSize(pageSize);
+    ((Map<String, Object>) step.apiConfig().get("pagination")).put("totalPath", totalPath);
+    return step;
+  }
+
+  /** 저장된 pagination 전체(pageSize 0 + 총 건수 경로)를 그대로 되보내는 저장은 통과한다(WD-1454). */
+  @Test
+  void update_storedPaginationWithTotalPath_resentWhole_succeeds() {
+    PipelineDetailResponse created =
+        createStepWithStoredPagination(
+            "WD1454 전체 같음", "{\"type\":\"OFFSET\",\"pageSize\":0,\"totalPath\":\"$.total\"}");
+    pipelineService.updatePipeline(
+        created.id(),
+        new UpdatePipelineRequest(
+            "WD1454", "설명", true, List.of(apiStepWithPageSizeAndTotalPath(0, "$.total"))),
+        userId);
+    assertThat(pipelineService.getPipelineById(created.id()).description()).isEqualTo("설명");
+  }
+
+  /**
+   * 저장 pageSize 0 을 그대로 두고 총 건수 경로만 지우면 막는다(WD-1454 리뷰) — pageSize 만 같다고 통과시키면 총 건수 경로 없이 pageSize
+   * 0 이 되어 끝없는 페이지 넘김이 새로 생긴다.
+   */
+  @Test
+  void update_storedPageSizeZero_totalPathRemoved_fails() {
+    PipelineDetailResponse created =
+        createStepWithStoredPagination(
+            "WD1454 총 건수 경로 삭제", "{\"type\":\"OFFSET\",\"pageSize\":0,\"totalPath\":\"$.total\"}");
+    assertPageSizeUpdateRejected(created, 0);
+  }
+
+  /** 새 스텝(저장본 없음)의 범위 밖 값은 계속 막는다(WD-1454). */
+  @Test
+  void create_outOfRangePageSize_stillFails() {
+    assertThatThrownBy(
+            () ->
+                pipelineService.createPipeline(
+                    new CreatePipelineRequest("WD1454 새 스텝", null, List.of(apiStepWithPageSize(0))),
+                    userId))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage(PAGE_SIZE_ERROR);
+  }
+
+  /** 저장본에 pagination 이 없으면 같은 값이 없으므로 pageSize 0 은 막는다(WD-1454). */
+  @Test
+  void update_storedWithoutPagination_pageSizeZero_fails() {
+    PipelineDetailResponse created =
+        pipelineService.createPipeline(
+            new CreatePipelineRequest(
+                "WD1454 pagination 없음", null, List.of(apiStepWithMaxResponseSize(10))),
+            userId);
+    assertPageSizeUpdateRejected(created, 0);
+  }
+
+  /** 저장 type 이 OFFSET 이 아니었다가 OFFSET+pageSize 0 으로 바뀌면 막는다(WD-1454). */
+  @Test
+  void update_storedNonOffsetType_toOffsetPageSizeZero_fails() {
+    PipelineDetailResponse created =
+        createStepWithStoredPagination("WD1454 타입 바뀜", "{\"type\":\"CURSOR\",\"pageSize\":0}");
+    assertPageSizeUpdateRejected(created, 0);
+  }
 }
