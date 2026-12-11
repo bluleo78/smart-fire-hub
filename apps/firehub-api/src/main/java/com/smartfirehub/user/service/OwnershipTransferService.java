@@ -46,7 +46,7 @@ public class OwnershipTransferService {
    * 비활성 409, 이미 유일한 소유자 409 ({@link IllegalStateException}).
    *
    * <p>정지·제거·역할 변경 가드와 같은 테넌트 잠금 아래에서 한 트랜잭션으로 판정하고 쓴다 — 이전과 동시에 소유자를 정지하거나 ADMIN 을 빼는 요청이 낡은 소유자
-   * 상태를 보고 통과하지 못하게 한다.
+   * 상태를 보고 통과하지 못하게 한다. 대상 계정 활성은 행 잠금으로 읽어 동시 정지와 순차 결과가 되게 한다(WD-1325).
    */
   @Transactional
   public OwnershipTransferResult transfer(long tenantId, Long targetUserId, String confirmName) {
@@ -79,8 +79,10 @@ public class OwnershipTransferService {
         membershipRepository
             .findInTenant(targetUserId, tenantId)
             .orElseThrow(UserNotFoundException::notInWorkspace);
-    boolean accountActive =
-        userRepository.findById(targetUserId).map(u -> u.isActive()).orElse(false);
+    // WD-1325: 대상 계정 활성을 행 잠금으로 읽어 동시 정지와 순차 실행 결과가 되게 한다(정지 먼저 → 409,
+    // 이전 먼저 → 정지가 커밋까지 기다림). 계정이 없으면 비활성(같은 409).
+    // 잠금 순서는 테넌트 잠금 → 사용자 행이고, 정지는 사용자 행만 잡아 교착이 없다. 이전에는 외부 호출이 없어 잠금이 짧다.
+    boolean accountActive = userRepository.lockActiveFlag(targetUserId).orElse(false);
     if (!target.isActive() || !accountActive) {
       throw new IllegalStateException("정지되었거나 비활성화된 멤버에게는 소유권을 넘길 수 없습니다");
     }
