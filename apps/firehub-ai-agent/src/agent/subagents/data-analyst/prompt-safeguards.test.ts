@@ -227,6 +227,14 @@ describe('data-analyst 미한정 테이블 오류 — 등록 데이터셋 확인
     const t = readPg('rules.md');
     expect(t).toContain('| "테이블 참조에 스키마가 없습니다" (400 — SQLState 없음) |');
     expect(t).toContain('사용자(예약 실행처럼 사용자가 없으면 결과)에게 보고한다');
+    // 「그 외」 줄도 사용자 없는 실행에서 확인을 기다리지 않아야 한다
+    expect(t).toContain('| 그 외 | 사용자(예약 실행이면 결과)에게 실패 원인을 한 줄로 보고하고, 사용자가 있으면 다음 행동 확인 |');
+  });
+
+  it('Tibero rules.md 의 오류 목록에도 「스키마가 없습니다」 줄이 있고 「그 외」 줄이 사용자 없는 실행을 다룬다', () => {
+    const t = readTibero('rules.md');
+    expect(t).toContain('| "테이블 참조에 스키마가 없습니다" |');
+    expect(t).toContain('| 그 외 | 사용자(예약 실행이면 결과)에게 실패 원인을 한 줄로 보고하고, 사용자가 있으면 다음 행동 확인 |');
   });
 
   it.each(cases)('%s 는 get_data_schema 에 없다고 데이터셋이 아니라고 단정하지 않는다', (_n, read) => {
