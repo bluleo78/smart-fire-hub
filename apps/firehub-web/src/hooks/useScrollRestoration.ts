@@ -91,7 +91,7 @@ export function useScrollRestoration(ref: React.RefObject<HTMLElement | null>) {
   }, [ref, location.key, navigationType]);
 }
 
-/** 테스트 전용 — 위치 저장소를 비운다. */
-export function __resetScrollPositions() {
+/** 테스트 전용 — 위치 저장소를 비운다(E2E 앱 이어 쓰기 WD-1431 도 다시 띄울 때 부른다). */
+export function resetScrollPositionsForTest() {
   positions.clear();
 }

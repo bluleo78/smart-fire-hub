@@ -23,9 +23,21 @@ import { AuthContext } from './auth-context-value';
 let pendingRefresh: Promise<{ data: TokenResponse }> | null = null;
 function deduplicatedRefresh() {
   if (!pendingRefresh) {
-    pendingRefresh = authApi.refresh().finally(() => { pendingRefresh = null; });
+    // 끝난 갱신이 **자기 자리일 때만** 비운다 — E2E 이어 쓰기(WD-1431)에서 앞 테스트의 부팅 갱신이 다시 띄우기 뒤에 끝나면
+    // 새 테스트가 이미 넣어 둔 부팅 갱신을 지워 중복 요청을 만든다. 운영에서는 늘 자기 자리라 동작이 같다.
+    const refresh: Promise<{ data: TokenResponse }> = authApi.refresh().finally(() => {
+      if (pendingRefresh === refresh) pendingRefresh = null;
+    });
+    pendingRefresh = refresh;
   }
   return pendingRefresh;
+}
+
+/** E2E 앱 이어 쓰기 전용(WD-1431) — 앞 테스트의 부팅 refresh 가 모듈 변수에 남아 다음 테스트의 부팅이 그 결과를 재사용하지 않게 비운다. */
+// 시험·E2E 전용 비컴포넌트 export — 컴포넌트 파일에 모듈 변수가 있어 같은 파일에 둔다(fast refresh 는 개발 중 편의일 뿐).
+// eslint-disable-next-line react-refresh/only-export-components
+export function resetPendingRefreshForTest(): void {
+  pendingRefresh = null;
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {

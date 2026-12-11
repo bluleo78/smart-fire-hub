@@ -12,11 +12,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UserSwitchedError } from '../lib/api-error';
 import { SESSION_EXPIRED_NOTICE, takeLoginNotice } from '../lib/login-notice';
 import { hasActiveLeaveGuard } from '../lib/unsaved-changes-guard-registry';
-import { authedFetch, claimSessionEndRenavigation, claimUserLogout, clearSessionExpiredError, endSessionAndReloadToLogin, getAccessToken, hasSessionEndedMarker, hasSessionEndStarted, isOtherSessionUser, postRefresh, readTokenSubject, REFRESH_RACE_RECHECK_WINDOW_MS, REFRESH_ROTATED_KEY, refreshAccessToken, refreshAccessTokenBestEffort, refreshSession, resetNoticeOwnerForTest, resetSessionUserForTest, setAccessToken, TokenRefreshError } from './client';
+import { authedFetch, claimSessionEndRenavigation, claimUserLogout, clearSessionExpiredError, endSessionAndReloadToLogin, getAccessToken, hasSessionEndedMarker, hasSessionEndStarted, isOtherSessionUser, postRefresh, readTokenSubject, REFRESH_RACE_RECHECK_WINDOW_MS, REFRESH_ROTATED_KEY, refreshAccessToken, refreshAccessTokenBestEffort, refreshSession, resetClientStateForTest, resetNoticeOwnerForTest, resetSessionUserForTest, setAccessToken, TokenRefreshError } from './client';
+import { withCrossTabRefreshLock } from './refresh-lock';
 import { publishTenantSession } from './tenant-session';
 
+// vi.fn 으로 감싸 한 시험에서만 잠금 대기를 흉내 낼 수 있게 한다 — 기본은 곧바로 실행.
 vi.mock('./refresh-lock', () => ({
-  withCrossTabRefreshLock: <T,>(fn: () => Promise<T>) => fn(),
+  withCrossTabRefreshLock: vi.fn(<T,>(fn: () => Promise<T>) => fn()),
 }));
 vi.mock('../lib/unsaved-changes-guard-registry', () => ({ hasActiveLeaveGuard: vi.fn(() => false) }));
 vi.mock('./tenant-session', () => ({ publishTenantSession: vi.fn() }));
@@ -602,6 +604,148 @@ describe('refreshAccessTokenBestEffort (WD-1132)', () => {
         expect(getAccessToken()).toBe('rechecked');
       });
     });
+  });
+});
+
+/**
+ * E2E 앱 이어 쓰기(WD-1431 셀프 리뷰 1) — 앞 테스트가 끝날 때 날아가던 갱신이 다시 띄우기(resetClientStateForTest) 뒤에 끝나도
+ * 새 테스트의 토큰·잠금·대기열·세션을 건드리지 않고, 시작한 쪽에만 거절로 돌아가는지 본다.
+ */
+describe('resetClientStateForTest 뒤에 끝난 갱신 (WD-1431)', () => {
+  const replace = vi.fn();
+
+  /** 부를 때마다 따로 풀 수 있는 refresh 응답을 하나씩 돌려준다 */
+  function deferredPosts() {
+    const pending: Array<{ resolve: (v: unknown) => void; reject: (e: unknown) => void }> = [];
+    vi.spyOn(axios, 'post').mockImplementation(
+      () =>
+        new Promise((resolve, reject) => {
+          pending.push({ resolve, reject });
+        }) as never,
+    );
+    return pending;
+  }
+
+  beforeEach(() => {
+    resetClientStateForTest();
+    resetSessionUserForTest();
+    vi.mocked(hasActiveLeaveGuard).mockReturnValue(false);
+    vi.stubGlobal('location', { ...window.location, replace });
+  });
+  afterEach(() => {
+    resetClientStateForTest();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    replace.mockReset();
+  });
+
+  it('앞 갱신의 성공은 새 테스트의 토큰·진행 중인 갱신을 건드리지 않는다', async () => {
+    const posts = deferredPosts();
+    const stale = refreshAccessToken();
+    resetClientStateForTest();
+    // 새 테스트의 갱신 — 앞 갱신의 잠금이 풀렸으니 새로 보낸다
+    const fresh = refreshAccessToken();
+    const joined = refreshAccessToken();
+    expect(axios.post).toHaveBeenCalledTimes(2);
+
+    posts[0].resolve({ data: { accessToken: 'stale', activeTenantId: 1, memberships: [] } });
+    await expect(stale).rejects.toMatchObject({ name: 'StaleRefreshError' });
+    expect(getAccessToken()).toBeNull();
+    // 새 테스트의 잠금이 풀리지 않아 다음 호출도 진행 중인 갱신에 합류한다(요청을 더 보내지 않는다)
+    const another = refreshAccessToken();
+    expect(axios.post).toHaveBeenCalledTimes(2);
+
+    posts[1].resolve({ data: { accessToken: 'fresh', activeTenantId: 1, memberships: [] } });
+    await expect(fresh).resolves.toEqual({ token: 'fresh' });
+    await expect(joined).resolves.toEqual({ token: 'fresh' });
+    await expect(another).resolves.toEqual({ token: 'fresh' });
+    expect(getAccessToken()).toBe('fresh');
+  });
+
+  it('앞 갱신의 401 실패는 세션을 끝내지 않고 만료 표식도 켜지 않는다', async () => {
+    const posts = deferredPosts();
+    const stale = refreshAccessToken();
+    resetClientStateForTest();
+
+    posts[0].reject(expiredRefreshError());
+    await expect(stale).rejects.toBeTruthy();
+    expect(replace).not.toHaveBeenCalled();
+    expect(hasSessionEndStarted()).toBe(false);
+    // 만료 표식이 없으니 다음 갱신은 HTTP 요청을 다시 보낸다
+    const next = refreshAccessToken();
+    expect(axios.post).toHaveBeenCalledTimes(2);
+    posts[1].resolve({ data: { accessToken: 'next', activeTenantId: 1, memberships: [] } });
+    await expect(next).resolves.toEqual({ token: 'next' });
+  });
+
+  // WD-1431 리뷰 4: 다시 띄우기는 저장소를 새 테스트의 시작 값으로 갈아 끼운다 — 앞 갱신이 그 뒤에 끝나며 회전 표식을 쓰면
+  // 새 테스트 저장소에 앞 테스트의 표식이 남는다.
+  it('앞 갱신(인터셉터 길)이 다시 띄우기 뒤에 끝나면 회전 표식을 새 저장소에 쓰지 않는다', async () => {
+    localStorage.removeItem(REFRESH_ROTATED_KEY);
+    const posts = deferredPosts();
+    const stale = refreshAccessToken();
+    resetClientStateForTest();
+
+    posts[0].resolve({ data: { accessToken: 'stale', activeTenantId: 1, memberships: [] } });
+    await expect(stale).rejects.toMatchObject({ name: 'StaleRefreshError' });
+    expect(localStorage.getItem(REFRESH_ROTATED_KEY)).toBeNull();
+  });
+
+  it('앞 부팅 갱신(postRefresh 직접 — AuthContext 길)이 다시 띄우기 뒤에 끝나도 표식을 쓰지 않고, 새 갱신은 쓴다', async () => {
+    localStorage.removeItem(REFRESH_ROTATED_KEY);
+    const posts = deferredPosts();
+    const staleBoot = postRefresh();
+    resetClientStateForTest();
+
+    posts[0].resolve({ data: { accessToken: 'stale', activeTenantId: 1, memberships: [] } });
+    // 부팅 갱신 호출자(앞 테스트의 언마운트된 AuthProvider)에게는 응답 그대로 돌아간다 — 표식만 건너뛴다
+    await expect(staleBoot).resolves.toMatchObject({ data: { accessToken: 'stale' } });
+    expect(localStorage.getItem(REFRESH_ROTATED_KEY)).toBeNull();
+
+    // 다시 띄운 뒤 시작한 갱신은 같은 세대라 예전처럼 표식을 쓴다(운영 동작과 같음)
+    const fresh = postRefresh();
+    posts[1].resolve({ data: { accessToken: 'fresh', activeTenantId: 1, memberships: [] } });
+    await fresh;
+    expect(localStorage.getItem(REFRESH_ROTATED_KEY)).not.toBeNull();
+    localStorage.removeItem(REFRESH_ROTATED_KEY);
+  });
+
+  // WD-1431 리뷰 3: 교차 탭 잠금을 기다리는 사이 앱을 다시 띄웠으면, 잠금을 얻은 뒤 실제 /auth/refresh 를 보내지 않는다.
+  it('잠금을 기다리다 다시 띄우기를 맞은 갱신은 요청을 보내지 않고 거절된다', async () => {
+    const post = vi.spyOn(axios, 'post');
+    let openLock: () => void = () => {};
+    const gate = new Promise<void>((resolve) => { openLock = resolve; });
+    vi.mocked(withCrossTabRefreshLock).mockImplementationOnce(async (fn) => {
+      await gate; // 다른 탭(앞 테스트의 문서)이 쥔 잠금이 풀리길 기다린다
+      return fn();
+    });
+    const stale = postRefresh();
+    resetClientStateForTest();
+    openLock();
+
+    await expect(stale).rejects.toMatchObject({ name: 'StaleRefreshError' });
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  // 다시 띄운 뒤 401 로 끝난 앞 갱신은 새 테스트 저장소를 읽어 재확인(재전송)하지 않고 첫 401 을 그대로 던진다(WD-1431 /simplify).
+  it('앞 갱신이 다시 띄우기 뒤에 401 로 끝나면 재확인하지 않고 바로 거절한다', async () => {
+    let rejectPost: (error: unknown) => void = () => {};
+    const post = vi.spyOn(axios, 'post').mockImplementationOnce(
+      () => new Promise((_, reject) => { rejectPost = reject; }),
+    );
+    // 새 테스트 저장소는 세션이 있고 회전 표식도 있다 — 예전에는 이 표식을 「다른 탭이 회전함」으로 읽어 재전송했다
+    localStorage.setItem('hasSession', 'true');
+    localStorage.removeItem(REFRESH_ROTATED_KEY);
+    const stale = postRefresh();
+    resetClientStateForTest();
+    localStorage.setItem(REFRESH_ROTATED_KEY, String(Date.now()));
+
+    const expired = expiredRefreshError();
+    rejectPost(expired);
+    await expect(stale).rejects.toBe(expired);
+    expect(post).toHaveBeenCalledTimes(1);
+    localStorage.removeItem('hasSession');
+    localStorage.removeItem(REFRESH_ROTATED_KEY);
   });
 });
 

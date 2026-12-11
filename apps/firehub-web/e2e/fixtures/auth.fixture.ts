@@ -1,4 +1,4 @@
-import { type Page,test as base } from '@playwright/test';
+import { type Page } from '@playwright/test';
 import MCR from 'monocart-coverage-reports';
 
 import type { TokenResponse, UserResponse } from '../../src/types/auth';
@@ -7,8 +7,9 @@ import type { MembershipResponse } from '../../src/types/tenant';
 import type { UserDetailResponse } from '../../src/types/user';
 import { coverageOptions } from '../coverage-config';
 import { mockApi } from './api-mock';
-import { setupHomeMocks } from './base.fixture';
+import { base, setupHomeMocks } from './base.fixture';
 import { JOB_CRON_PREVIEW_PATH, mockCronPreview, TRIGGER_CRON_PREVIEW_PATH } from './cron-preview.fixture';
+import { isReusedPage, setReusedStorage } from './reuse-app';
 
 /**
  * 인증 모킹 테스트 fixture
@@ -109,6 +110,13 @@ async function setupAuthMocks(page: Page) {
  * 통해 토큰을 획득하여 UI 로그인 플로우 없이 인증 상태 진입이 가능하다.
  */
 export async function seedSessionOnce(page: Page) {
+  // 이어 쓰는 page(WD-1431)는 시작 스크립트 대신 테스트의 첫 goto 에서 저장소 시작 값으로 넣는다 — addInitScript 는 더럽힘이라
+  // 그대로 두면 모든 인증 테스트가 문서를 새로 열어 이어 쓰기 효과가 없다. 다시 띄우기·새로 열기 모두 첫 이동에만 넣고
+  // 두 번째부터(로그아웃 뒤 /login 하드 리로드 포함)는 넣지 않으므로 아래 「탭마다 한 번」과 같은 뜻이다(WD-276).
+  if (isReusedPage(page)) {
+    await setReusedStorage(page, 'hasSession', 'true', 'local');
+    return;
+  }
   await page.addInitScript(() => {
     // 탭(sessionStorage)마다 처음 한 번만 심는다 — 로그아웃은 플래그를 지우고 /login 으로 하드 리로드하므로(WD-276),
     // 매 로드마다 다시 심으면 리로드 뒤 다시 로그인된 상태가 되어 로그아웃을 검증할 수 없다.
@@ -145,6 +153,7 @@ type AuthFixtures = {
  * - authenticatedPage: 로그인까지 완료 (인증이 필요한 페이지 테스트용)
  */
 /* eslint-disable react-hooks/rules-of-hooks -- Playwright fixture의 use()는 React Hook이 아님 */
+// base 는 E2E_REUSE_APP=1 일 때만 page·context 를 워커 안에서 이어 쓰는 test 다(WD-1431, reuse-app.ts). 기본은 Playwright 기본(테스트마다 새 컨텍스트).
 export const test = base.extend<AuthFixtures>({
   authMockedPage: async ({ page }, use) => {
     await setupAuthMocks(page);
@@ -166,6 +175,7 @@ export const test = base.extend<AuthFixtures>({
    */
   autoCoverage: [
     async ({ page, browserName }, use) => {
+      // 커버리지를 켜면 이어 쓰기(REUSE_APP, WD-1431)는 늘 꺼진다 — 테스트마다 새 page 에서 수집하는 지금 경로 그대로다.
       const coverageEnabled = process.env.E2E_COVERAGE === '1';
       const isChromium = browserName === 'chromium';
       const collect = coverageEnabled && isChromium;

@@ -198,7 +198,8 @@ function enqueueRawGrantForTest(grant: () => void): () => void {
 /**
  * 시험 전용 API 묶음. 운영 빌드에서만 빠진다 — vitest 를 다른 mode 로 돌려도 있다.
  * markRendering 은 훅 없이 렌더 시작 시점을 정해 두려고 그대로 내보낸다(capOverdue 해제 시험용).
+ * E2E 앱 이어 쓰기(WD-1431)는 preview(PROD=true) 번들에서 reset 을 불러야 하므로 `__E2E__` 일 때도 연다.
  * Vite 가 import.meta.env.PROD 를 빌드 시 상수로 바꿔 운영 번들에서는 undefined 로 굳고 위 함수들도 죽은 코드로 제거된다.
  */
 export const __widgetRenderQueueTestApi =
-  !import.meta.env.PROD ? { reset: resetForTest, enqueueRawGrant: enqueueRawGrantForTest, markRendering } : undefined;
+  !import.meta.env.PROD || __E2E__ ? { reset: resetForTest, enqueueRawGrant: enqueueRawGrantForTest, markRendering } : undefined;

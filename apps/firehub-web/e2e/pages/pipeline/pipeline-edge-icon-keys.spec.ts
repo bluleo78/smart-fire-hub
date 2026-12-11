@@ -4,6 +4,7 @@ import { createPipelineDetail, createStep } from '../../factories/pipeline.facto
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { grantPipelinePermissions, setupPipelineEditorMocks } from '../../fixtures/pipeline.fixture';
+import { markReusedPageDirty } from '../../fixtures/reuse-app';
 
 /**
  * 연결선 가운데 아이콘 버튼(「+」·「연결 끊기」) 키보드 회귀 (WD-1009).
@@ -227,6 +228,10 @@ test.describe('연결선 아이콘 버튼 키보드 (WD-1009)', () => {
   test('「+」 삽입 직후 패널이 따라오는 중 다른 노드로 옮긴 초점을 이름 입력이 뺏지 않는다', async ({
     authenticatedPage: page,
   }) => {
+    // 전제(초점을 옮기는 순간 패널이 아직 aria-busy)는 이 문서에서 설정 패널을 처음 그릴 때의 비용에 기댄다 — 앞 테스트들이 패널과
+    // 그 지연 청크(스크립트 편집기 등)를 이미 받아 둔 이어 쓰는 문서에서는 CPU 를 늦춰도 패널이 먼저 따라잡아 전제가 깨진다(WD-1431).
+    // 모듈 캐시는 되돌릴 수 없으니 새 문서에서 연다.
+    markReusedPageDirty(page);
     await openEditor(page);
     const beforeIds = await nodeDataIds(page);
     await plus(page, 0).focus();

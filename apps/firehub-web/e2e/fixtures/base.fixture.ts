@@ -1,7 +1,8 @@
-import { type Locator, type Page, test as base } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 import { createDashboardHealth, createDashboardStats } from '../factories/dashboard.factory';
 import { mockApi } from './api-mock';
+import { withReuse } from './reuse-app';
 
 /**
  * 한글 조합이 끝나는 순간 maxlength 를 넘긴 값이 들어오는 상황을 흉내 낸다 (WD-1131).
@@ -78,4 +79,8 @@ export async function setupHomeMocks(page: Page) {
   );
 }
 
-export { base };
+/**
+ * 공통 기본 test — E2E_REUSE_APP=1 일 때만 워커 안에서 문서를 이어 쓰는 page 를 준다(기본은 끔, WD-1431, reuse-app.ts).
+ * auth.fixture 의 test 도 이것을 바탕으로 해 같은 이어 쓰기 page 를 쓴다. 꺼져 있으면 Playwright 기본 test 그대로다.
+ */
+export const base = withReuse;

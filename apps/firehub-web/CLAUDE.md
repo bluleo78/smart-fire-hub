@@ -196,6 +196,30 @@ pnpm exec playwright test --project=chromium  # 직접 실행
 - 산출물: `apps/firehub-web/coverage/`.
 - pre-commit 훅에서는 항상 off.
 
+## E2E 앱 이어 쓰기 (WD-1431)
+- 기본 끔, `E2E_REUSE_APP=1` 로 켠다(옵트인): 켜면 같은 워커의 테스트는 브라우저 문서를 새로 열지 않고 React 앱만 다시 띄운다(`e2e/fixtures/reuse-app.ts`, `src/main.tsx` 의 `__e2eRemount`).
+  - 왜 기본이 아닌가: 같은 커밋(2cb809dfd)에서 웹 E2E 전체를 끔/켬으로 다시 쟀더니 켬은 1202초·flaky 11, 끔은 1684초·flaky 7(-29%)이었다. 켬에서만 흔들린 것이 `api-connections:4917`·`ai-insights/hit-area:80`·`ai-session-switcher-keyboard:436` 이라, 「켬이 flaky 를 늘리면 기본으로 켜지 않는다」는 이슈 기준에 따라 기본을 끔으로 뒀다. 이 셋의 원인을 고쳐 같은 조건 끔/켬 재측정에서 켬 flaky 가 끔 이하임을 보이면 기본을 켬으로 바꾼다.
+  - 테스트마다 되돌리는 것:
+    - 쿼리 캐시
+    - localStorage·sessionStorage(시작 값을 다시 넣는다)
+    - body·html 의 style·data 속성과 #root 밖 노드
+    - 주소
+    - `src/lib/e2e-reuse.ts` 의 `resetAppStateForE2E` 가 부르는 것: `navigator.onLine`·`visibilityState` 덮어쓰기, onlineManager·focusManager, `__schemaRowRenders`, 그리고 api client·AuthContext 갱신 큐·app-history·스크롤 위치·미저장 가드·위젯 렌더 큐·다이얼로그 초점 복원의 `reset…ForTest`.
+  - 그 밖의 모듈 수준 변수(새 싱글턴·캐시·플래그)는 같은 워커의 다음 테스트로 그대로 넘어간다.
+  - 새로 만들면 그 모듈에 `reset…ForTest` 를 export 하고 `resetAppStateForE2E` 의 동적 import 목록에 넣는다.
+- 켜기: `E2E_REUSE_APP=1 pnpm test:e2e`. `E2E_COVERAGE=1` 이면 켜도 늘 꺼진다. 원인 확인: `E2E_REUSE_DEBUG=1` 이면 더럽힘 원인·새로 연 수를 찍는다.
+- 「더럽힘」 = 다시 띄우기로 되돌릴 수 없는 일을 한 테스트. 그 테스트는 문서를 실제로 새로 열고, 끝나면 컨텍스트를 버린다.
+  - 자동: `page.addInitScript`·`exposeFunction/Binding`·`emulateMedia`·`setExtraHTTPHeaders`·`routeWebSocket`·`addStyleTag`·`addScriptTag`, `page.clock` 의 시계 조작, `context` 의 시작 스크립트·쿠키·권한·`route`·오프라인·위치·`newPage`·`newCDPSession`. `page.route` 가 앞 테스트들이 받아 둔 청크(script·stylesheet)를 겨누거나 핸들러가 청크 요청을 받으면 더럽힘이다.
+  - 감싸기 밖이라 직접 표시하는 도우미: `setBrowserOnline`·`setTabVisible`(permissions-offline.fixture), `mockBrandingConfig`(branding.fixture).
+  - `page.evaluate` 로 window·document·html·body 에 단 리스너는 테스트 끝에 저절로 뗀다(`reuse-app-state-leak.spec.ts` 카나리가 지킨다).
+- `markReusedPageDirty(page)` 를 **첫 goto 전에** 부를 때: evaluate 로 문서 전역을 바꾸는 경우(`navigator.onLine`·`visibilityState`·프로토타입 등), 그리고 단언이 「이 문서가 지연 청크·패널을 처음 받는 순간」에 기대는 경우(Suspense 자리표시, 첫 렌더 비용 — MB-09, edge-icon-keys 「+ 삽입 직후 패널이 따라오는 중」).
+- 화면을 이미 만진 뒤(클릭·키·입력) `page.route` 로 받아 둔 청크를 겨누면 문서를 몰래 새로 열지 않고 오류를 던진다 — 그 테스트 맨 앞에 `markReusedPageDirty(page)` 를 둔다. 만지기 전(beforeEach 의 goto 뿐)이면 저절로 새로 연다.
+- 앱 출처 밖(`data:`·`about:`·다른 출처)에서 끝난 테스트도 더럽힘이다 — 그 문서에서는 앱 출처 저장소를 비울 수 없어 컨텍스트를 버린다(`reuse-app-replaced-document.spec.ts` 가 지킨다).
+- 한계(새 탭과 다른 점):
+  - 다시 띄우기로 처리한 `page.goto` 는 응답 대신 `null` 을 돌리고, `waitUntil`·`timeout`·`referer` 옵션을 무시한다. 응답·상태 코드를 보는 테스트는 `markReusedPageDirty(page)` 를 먼저 부른다.
+  - 「이번 테스트의 첫 항목」을 지키는 것은 `page.goBack` 감싸기뿐이다. 화면의 `history.back()`·Alt+Left 는 그 항목을 지나 앞 테스트의 화면으로 갈 수 있다.
+  - 시작 정리가 마우스를 `(0, 0)` 으로 옮긴다(앞 테스트의 호버 지우기). 그 자리에 호버로 반응하는 요소가 있으면 시작부터 호버 상태다.
+
 ## Smoke 분류 (#257)
 
 pre-commit 단계에서 핵심 회귀를 빠르게 검증하기 위해 `@smoke` 태그를 사용한다. 분류는 의미 기반 — 정규식·키워드가 아니라 다음 기준으로 사람/AI가 판단한다.
