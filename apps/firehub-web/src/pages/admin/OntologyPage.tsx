@@ -625,7 +625,15 @@ export default function OntologyPage() {
   // 대기가 켜진 커밋의 layout effect 는 브라우저가 inert 로 초점을 빼기(focus fixup) 전에 돌므로, 그때 초점이
   // 래퍼 안인지만 본다 — 지난 초점을 따로 기억하지 않아 오래된 기록으로 엉뚱하게 초점을 끌어오지 않는다.
   const inspectorContentRef = useRef<HTMLDivElement>(null);
+  // 복구 표식 — "인스펙터 안 초점을 다시 옮겨 줄 차례"가 있다는 표시(WD-1384). 생성 제출이 남기거나,
+  // 대기 사이클이 시작할 때 초점이 인스펙터 안에 있으면 기록한다(후자는 WD-1355 의 초점 따라잡기).
   const inspectorFocusDroppedRef = useRef(false);
+  // 표식의 주인이 지금 만든 생성인지 — 그 생성의 응답을 기다리는 중이라는 뜻(WD-1384 리뷰 후속).
+  // 생성이 주인이면 소비를 그 생성이 끝난 대기 사이클로 미룬다: 그 전에 다른 선택(POST 진행 중의 캔버스
+  // 노드 클릭 등)이 만든 대기 사이클이 소비하면 초점을 인스펙터로 빼앗고, 그 소비 때문에 이어지는 성공
+  // 복구가 굶는다. 대기 시작 때 기록한 표식(주인 없는 표식)은 바로 소비한다 — 표식과 짝이라 한쪽만
+  // 남기지 않도록 생성 성공은 여기를 내려 소비를 열고, 실패·취소(clearInspectorFocusMark)는 둘 다 지운다.
+  const createMarkPendingRef = useRef(false);
   useLayoutEffect(() => {
     if (!inspectorPending) return;
     // 생성 시작 때 이미 기억해 둔 초점이 있으면 덮지 않는다(WD-1384) — 그 사이 버튼이 disabled 되며
@@ -633,14 +641,18 @@ export default function OntologyPage() {
     if (inspectorFocusDroppedRef.current) return;
     const active = document.activeElement;
     inspectorFocusDroppedRef.current = !!active && !!inspectorContentRef.current?.contains(active);
+    // 이 표식의 주인은 지금 도는 대기 사이클이다 — 생성의 것이라면 위에서 이미 덧써져 여기까지 오지 않는다.
+    createMarkPendingRef.current = false;
   }, [inspectorPending]);
   // 표식 소멸 경로(WD-1384 리뷰): 성공 경로에서는 아래 복구 effect(소비)가 표식을 지우고, 생성 POST 가
   // 실패하면 폼이 onCreateFailed 콜백으로 표식을 지운다(리뷰 지적 1). 표식을 실패 때 지우는 것이 본질적인
   // 방어다 — 소비 effect 의 isFocusLost() 게이트는 사용자가 이미 초점을 옮긴 경우(아웃라인 행처럼 초점을
   // 받는 곳)의 빼앗기만 막을 뿐, 초점이 body 에 남은 경로(캔버스 노드·빈 곳)는 막지 못한다. 그 경로에서
   // 표식이 남아 있으면 다음 선택의 대기 사이클이 초점을 인스펙터 첫 편집 칸으로 빼앗는다(WD-1355 재발).
+  // 표식의 주인이 생성이면(createMarkPendingRef) 그 생성이 끝난 대기 사이클에서만 소비한다(WD-1384 리뷰
+  // 후속) — 진행 중인 다른 선택이 만든 대기 사이클이 소비해 두 증상(초점 훔침·성공 복구 소실)이 났다.
   useEffect(() => {
-    if (inspectorPending || !inspectorFocusDroppedRef.current) return;
+    if (inspectorPending || !inspectorFocusDroppedRef.current || createMarkPendingRef.current) return;
     inspectorFocusDroppedRef.current = false;
     // 그사이 사용자가 다른 곳에 초점을 줬으면 빼앗지 않는다.
     if (!isFocusLost()) return;
@@ -665,6 +677,8 @@ export default function OntologyPage() {
   // 좁은 본문의 편집 패널 ✕(WD-130) — 패널만 따로 숨기는 상태를 두지 않고 선택·생성 폼을 함께 푼다.
   // 편집 패널은 늘 "지금 선택된 것"을 보여주는 자리라, 선택을 남긴 채 패널만 닫으면 캔버스엔 선택 표시가
   // 남았는데 편집할 곳은 없는 어중간한 상태가 된다. 다시 열려면 타입/관계를 다시 고르면 된다.
+  // 복구 표식은 지우지 않는다(취소 cancelCreating* 와의 차이) — ✕ 뒤에도 생성 응답은 그대로 와 성공이
+  // 요소를 다시 여는 동작을 그대로 두기 때문이다(WD-1384 이전부터 같음). 표식도 성공이 지우므로 남지 않는다.
   const closeInspector = () => {
     applyModelSelection(null);
     setCreatingRelation(false);
@@ -765,17 +779,24 @@ export default function OntologyPage() {
     [editorFocusRestoreRef, inspectorContentRef, applyModelSelection, restoreEditorFocusIfDropped],
   );
   const handleRelationCreated = useCallback((id: number) => {
+    // 표식의 주인인 생성이 성공으로 끝났다 — 이제 그 표식을 이 대기 사이클에서 소비할 수 있다.
+    // 표식 없이도 내려도 무방하다(createMarkPendingRef 는 표식이 있을 때만 켜져 있다).
+    createMarkPendingRef.current = false;
     setCreatingRelation(false);
     applyModelSelection({ kind: 'relation', id });
   }, [applyModelSelection]);
   const handleEntityCreated = useCallback((id: number) => {
+    // 위 handleRelationCreated 와 같은 이유(WD-1384 리뷰 후속).
+    createMarkPendingRef.current = false;
     setCreatingEntity(false);
     applyModelSelection({ kind: 'entity', id });
   }, [applyModelSelection]);
   // 복구 표식을 지운다(WD-1384 리뷰) — 성공한 대기 사이클 밖에서 표식을 비울 때 쓴다: 끝나지 않은 생성
-  // (onCreateFailed, POST 실패)과 취소(아래 cancelCreating*)가 그 두 경로다.
+  // (onCreateFailed, POST 실패)과 취소(아래 cancelCreating*)가 그 두 경로다. 표식의 주인 표시도 함께
+  // 비운다 — 표식과 짝이라 한쪽만 남으면 다음 생성의 성공이 아닌 곳에서 소비될 수 있다.
   const clearInspectorFocusMark = useCallback(() => {
     inspectorFocusDroppedRef.current = false;
+    createMarkPendingRef.current = false;
   }, []);
   // 취소하면 폼이 사라지며 초점이 body 로 떨어진다(WD-1384) — 폼을 연 트리거로 바로 돌려준다.
   // 동기로 옮기는 까닭: 취소로 인스펙터가 갈아치워지는 대기 사이클의 소비 effect 가 표식이 남아 있으면
@@ -794,10 +815,13 @@ export default function OntologyPage() {
     editorFocusRestoreRef.current?.focus();
   }, [clearInspectorFocusMark, editorFocusRestoreRef]);
   // 생성을 시작하는 순간 초점이 인스펙터 안에 있었는지 기억한다(WD-1384) — 제출 버튼이 disabled 되며
-  // 브라우저가 초점을 body 로 먼저 빼기 전이라 이 시점에만 정확히 읽힌다.
+  // 브라우저가 초점을 body 로 먼저 빼기 전이라 이 시점에만 정확히 읽힌다. 표식의 주인도 이 생성으로
+  // 못박는다(createMarkPendingRef) — 그 생성이 끝난 대기 사이클에서만 소비되도록(WD-1384 리뷰 후속).
   const rememberInspectorFocus = useCallback(() => {
     const active = document.activeElement;
-    if (active && inspectorContentRef.current?.contains(active)) inspectorFocusDroppedRef.current = true;
+    if (!active || !inspectorContentRef.current?.contains(active)) return;
+    inspectorFocusDroppedRef.current = true;
+    createMarkPendingRef.current = true;
   }, []);
 
   // 인스펙터 관계 클릭 → 대상 노드를 인스펙터에 로드하고 캔버스에서 포커싱한다.
