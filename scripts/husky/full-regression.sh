@@ -120,6 +120,8 @@ else
       # 건너뛰기 결정은 락 밖에서 HEAD_AT_START 기준으로 냈다 — 그 뒤 트리가 바뀌었으면 결정이 낡았으니 돈다.
       _rs_same=0
       same_tree && _rs_same=1
+      # 락을 기다리는 동안 다른 워크트리가 같은 커밋으로 이 단계를 fail 로 기록했을 수 있다 — 건너뛰기로 정해졌어도 락 안에서 기록을 다시 보고, 이제 필요하면 돈다.
+      if [ "$_rs_go" = 0 ] && [ "$_rs_same" = 1 ] && stage_needed "$_rs_name" "$HEAD_AT_START"; then _rs_go=1; fi
       if [ "$_rs_go" = 0 ] && [ "$_rs_same" = 1 ]; then echo "[full-regression] 건너뜀: $_rs_name (앞 회차에 통과, 입력 불변)"; return 0; fi
       _rs_rc=0
       "$@" || _rs_rc=$?

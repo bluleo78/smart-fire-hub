@@ -192,25 +192,31 @@ export HEAD_AT_START
 ok_stage() { return 0; }
 dirty_stage() { echo b >> a.txt; return 0; }
 fail_stage() { return 3; }
-run_stage s1 ok_stage
+run_stage web-vitest ok_stage
 run_stage s2 dirty_stage
 git checkout -q a.txt
 rc=0; run_stage s3 fail_stage || rc=\$?
 echo "rc3=\$rc"
-STAGE_RUN_S1=0 run_stage s1 ok_stage
+STAGE_RUN_WEB_VITEST=0 run_stage web-vitest ok_stage
 echo b >> a.txt
-STAGE_RUN_S1=0 run_stage s1 ok_stage
+STAGE_RUN_WEB_VITEST=0 run_stage web-vitest ok_stage
 echo "끝"
+# 락을 기다리는 동안 같은 커밋으로 fail 이 기록됐으면 건너뛰기로 정해졌어도 돈다(WD-1425 리뷰 후속)
+git checkout -q a.txt
+stale_stage() { echo "STALE-RAN"; return 0; }
+stage_record fail web-vitest "\$HEAD_AT_START"
+STAGE_RUN_WEB_VITEST=0 run_stage web-vitest stale_stage
 RSEOF
 rs_out=$(sh "$RS_TMP/run.sh" 2>&1)
 rs_rec=$(cat "$RS_TMP/stages")
-check "run_stage: 통과한 단계는 pass 기록" "$rs_rec" "pass s1 "
-check "run_stage: 도중 트리가 바뀐 단계는 기록하지 않음" "$rs_rec" "pass s1 " "s2 "
+check "run_stage: 통과한 단계는 pass 기록" "$rs_rec" "pass web-vitest "
+check "run_stage: 도중 트리가 바뀐 단계는 기록하지 않음" "$rs_rec" "pass web-vitest " "s2 "
 check "run_stage: 실패는 fail 기록과 같은 종료 코드" "$rs_rec" "fail s3 "
 check "run_stage: 실패 종료 코드 전달" "$rs_out" "rc3=3"
-check "run_stage: 입력 불변 단계는 건너뜀 안내" "$rs_out" "건너뜀: s1"
-rs_skips=$(printf '%s\n' "$rs_out" | grep -c '건너뜀: s1' || true)
+check "run_stage: 입력 불변 단계는 건너뜀 안내" "$rs_out" "건너뜀: web-vitest"
+rs_skips=$(printf '%s\n' "$rs_out" | grep -c '건너뜀: web-vitest' || true)
 check "run_stage: 더러운 트리에서는 건너뛰지 않음(건너뜀 안내 한 번뿐)" "$rs_skips" "1"
+check "run_stage: 락 대기 중 fail 이 기록되면 건너뛰기를 거두고 돈다" "$rs_out" "STALE-RAN"
 rm -rf "$RS_TMP"
 
 finish
