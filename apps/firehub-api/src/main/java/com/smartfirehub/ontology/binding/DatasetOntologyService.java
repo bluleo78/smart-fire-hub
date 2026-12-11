@@ -39,6 +39,12 @@ public class DatasetOntologyService {
   // 검증한 매핑이 재연결 뒤에 끼어 저장되는 일이 없다. 이전 연결도 이 잠금을 쥔 뒤에 읽어야 동시 재연결끼리 어긋나지 않는다.
   // 온톨로지 행 잠금은 스키마를 읽으려는 게 아니라 상태 판정과 연결 삽입 사이에 은퇴·삭제가 끼어들지 못하게 하려는 것이다.
   // 세 잠금이 모두 같은 순서라 교착이 없다.
+  // Tibero 주의(WD-1419 리뷰 후속): 이 「교착 없음」은 PG 기준이다. Tibero 에는 공유 잠금이 없어 lockForShare 가 FOR
+  // UPDATE(배타)라,
+  // 이쪽이 새 온톨로지 행을 쥔 채 데이터셋 행을 기다리고
+  // MappingService.validate·MappingReferenceService.lockForColumnChange 가 데이터셋 행을
+  // 쥔 채 재연결로 바뀐 그 온톨로지 행을 기다리는 3중 경합에서는 교착이 날 수 있다. 확률이 매우 낮아 허용하고(DB 교착 감지가 한쪽을 중단시킨다),
+  // 코드로 막지는 않는다.
   @Transactional
   public BindOntologyResponse bind(long datasetId, long ontologyId, Long userId) {
     // WD-1419: 온톨로지 행을 FOR SHARE 로 먼저 잡는다 — 아래 상태 판정(active) 뒤 연결 삽입 전에 은퇴(changeStatus)·
