@@ -23,6 +23,7 @@ import com.smartfirehub.user.dto.UserDetailResponse;
 import com.smartfirehub.user.dto.UserListResponse;
 import com.smartfirehub.user.dto.UserResponse;
 import com.smartfirehub.user.exception.SameAsCurrentPasswordException;
+import com.smartfirehub.user.exception.TenantSuspendedForWebMemberAddException;
 import com.smartfirehub.user.exception.UserNotFoundException;
 import com.smartfirehub.user.exception.WrongCurrentPasswordException;
 import com.smartfirehub.user.repository.UserRepository;
@@ -349,9 +350,26 @@ public class UserService {
     chosen.remove(userRoleId);
     roleGrantGuard.assertCanChangeRoles(callerId, chosen);
 
+    // WD-1417: 테넌트 정지와 겹치는 경합을 막으려고 첫 쓰기(계정·멤버십 생성) 전에 테넌트 행을 공유 잠금(FOR SHARE)으로 읽어 재판단한다.
+    // 요청 진입 시점의 ACTIVE 판정만으로는 부족하다 — 멤버십 INSERT 의 외래 키 검사는 테넌트 행에 KEY SHARE 만 잡아 status 열을 바꾸는 정지
+    // UPDATE 와 충돌하지 않으므로, 정지가 커밋된 뒤에도 멤버가 붙을 수 있었다. FOR SHARE 는 그 UPDATE 와 충돌한다: 정지가 먼저면 여기서
+    // 커밋을 기다렸다 SUSPENDED 를 보고 거부되고, 이 요청이 먼저면 정지 UPDATE 가 이 트랜잭션 커밋까지 기다린다. 공유 잠금끼리는 충돌하지 않아
+    // 동시 멤버 추가는 서로 막지 않는다(Tibero 는 PlatformSql.lockShare 가 FOR UPDATE 로 대체한다). 거부되면 아직 아무것도 쓰지 않았다.
+    String tenantStatus =
+        tenantRepository
+            .lockStatus(tenantId)
+            .orElseThrow(
+                () ->
+                    new CodedApiException(
+                        HttpStatus.NOT_FOUND, "TENANT_NOT_FOUND", "워크스페이스를 찾을 수 없습니다"));
+    if (!"ACTIVE".equals(tenantStatus)) {
+      throw new TenantSuspendedForWebMemberAddException();
+    }
+
     // 계정 확보·멤버십·역할·중복 409 번역은 운영자 콘솔 경로와 공유하는 TenantMemberAdder 가 맡는다(WD-750). 같은 트랜잭션에 합류한다.
     // 새 계정일 때만 이름·임시 비밀번호가 필요하다(WD-751) — 기존 계정이면 둘 다 쓰지 않으므로 DTO 는 선택값으로 받고, 계정 유무를 먼저
-    // 갈라 새 계정 경로에서만 계정을 만들기 전에 막는다. 모든 경로의 판정 순서는 하나다(WD-779): 역할 검증 → 역할 범위 → 이미 멤버(409) →
+    // 갈라 새 계정 경로에서만 계정을 만들기 전에 막는다. 모든 경로의 판정 순서는 하나다(WD-779): 역할 검증 → 역할 범위 → 테넌트 정지(409, WD-1417)
+    // → 이미 멤버(409) →
     // 비활성(409) → 새 계정 필드(400) → 생성. 멤버십 조회는 addExisting 안에서 한 번만 한다(여기서 따로 조회하지 않는다).
     // 비활성 계정은 웹 경로에서도 거부한다(WD-771): 로그인할 수 없는 계정을 붙여도 들어가지 못하고, 워크스페이스 관리자는 플랫폼 계정을 활성화할 수
     // 없어 화면에서 풀 방법이 없다 — 그래서 웹 전용 문구(플랫폼 운영자에게 요청)를 쓴다.

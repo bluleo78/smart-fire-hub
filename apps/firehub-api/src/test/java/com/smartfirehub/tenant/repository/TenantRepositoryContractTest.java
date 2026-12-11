@@ -59,6 +59,21 @@ public abstract class TenantRepositoryContractTest extends AccessContractBase {
   }
 
   @Test
+  @DisplayName("lockStatus 는 트랜잭션 안에서 status 를 읽고(ACTIVE·SUSPENDED), 없는 id 는 빈 값이다 — WD-1417")
+  void lockStatus_readsStatus_emptyWhenMissing() {
+    assertThat(fx.inTenant(active, () -> repository().lockStatus(active))).contains("ACTIVE");
+    assertThat(fx.inTenant(active, () -> repository().lockStatus(suspended))).contains("SUSPENDED");
+    assertThat(fx.inTenant(active, () -> repository().lockStatus(-1L))).isEmpty();
+  }
+
+  @Test
+  @DisplayName("lockStatus 는 트랜잭션 밖에서 부르면 스스로 열지 않고 거부한다(MANDATORY) — WD-1417")
+  void lockStatus_outsideTransaction_rejected() {
+    assertThatThrownBy(() -> fx.noTenant(() -> repository().lockStatus(active)))
+        .isInstanceOf(IllegalTransactionStateException.class);
+  }
+
+  @Test
   @DisplayName("기본값 시드는 원본 테넌트의 시스템 역할·권한을 복제하고 기본 등급·분류·OWNER 의 ADMIN 을 만들며, 다시 불러도 늘지 않는다")
   void provisionDefaults_copiesSourceSystemRoles_idempotent() {
     // OWNER 멤버는 시드가 그 테넌트의 ADMIN 을 배정한다(V121, Tibero V156.1). MEMBER 는 아무 역할도 받지 않는다.

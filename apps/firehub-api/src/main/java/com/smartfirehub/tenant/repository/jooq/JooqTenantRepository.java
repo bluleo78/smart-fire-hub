@@ -56,6 +56,17 @@ public class JooqTenantRepository implements TenantRepository {
         .fetchOptional(field(name("tenant", "name"), String.class));
   }
 
+  /** WD-1417: 정지 UPDATE 와 충돌하는 FOR SHARE 로 status 를 읽는다. 잠금이 트랜잭션 끝까지 가야 하므로 MANDATORY. */
+  @Override
+  @Transactional(propagation = Propagation.MANDATORY)
+  public java.util.Optional<String> lockStatus(long tenantId) {
+    return dsl.select(field(name("tenant", "status"), String.class))
+        .from(table(name("tenant")))
+        .where(field(name("tenant", "id"), Long.class).eq(tenantId))
+        .forShare()
+        .fetchOptional(field(name("tenant", "status"), String.class));
+  }
+
   @Override
   @Transactional(propagation = Propagation.MANDATORY)
   public void provisionDefaults(long tenantId) {

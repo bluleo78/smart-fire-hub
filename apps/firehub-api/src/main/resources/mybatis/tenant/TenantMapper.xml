@@ -20,6 +20,11 @@
     SELECT name FROM tenant WHERE id = #{tenantId}
   </select>
 
+  <!-- WD-1417: 정지 UPDATE 와 충돌하는 공유 잠금으로 status 를 읽는다(웹 멤버 추가의 정지 경합 방어). PG 는 FOR SHARE, Tibero 는 FOR UPDATE(PlatformSql.lockShare). -->
+  <select id="lockStatus" resultType="java.lang.String">
+    SELECT status FROM tenant WHERE id = #{tenantId} <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.lockShare"/>
+  </select>
+
   <!-- PG: void 함수를 SELECT 로 부른다(서비스·jOOQ 에 있던 문장 그대로). MyBatis 의 갱신 실행은 execute() 라 결과 집합을 돌려줘도 된다. -->
   <update id="provisionDefaults" databaseId="postgresql">
     SELECT provision_tenant_defaults(#{tenantId})

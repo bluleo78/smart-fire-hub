@@ -20,6 +20,9 @@ public interface TenantMapper {
   /** 그 id 테넌트의 이름(없으면 null). */
   String selectName(@Param("tenantId") Long tenantId);
 
+  /** WD-1417: 그 id 테넌트의 status 를 공유 잠금으로 읽는다(없으면 null). PG FOR SHARE, Tibero FOR UPDATE. */
+  String lockStatus(@Param("tenantId") Long tenantId);
+
   /** 기본 역할·권한매핑·양식·분류·등급 시드 루틴을 부른다(PG 함수, Tibero FH_TENANT 패키지 프로시저). */
   void provisionDefaults(@Param("tenantId") Long tenantId);
 }

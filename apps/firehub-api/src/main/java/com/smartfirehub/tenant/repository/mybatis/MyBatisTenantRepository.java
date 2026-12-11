@@ -39,6 +39,13 @@ public class MyBatisTenantRepository implements TenantRepository {
     return java.util.Optional.ofNullable(mapper.selectName(tenantId));
   }
 
+  /** WD-1417: 호출 트랜잭션에 합류해 status 를 공유 잠금으로 읽는다(jOOQ 구현과 같은 의미, 밖에서 부르면 거부). */
+  @Override
+  @Transactional(propagation = Propagation.MANDATORY)
+  public java.util.Optional<String> lockStatus(long tenantId) {
+    return java.util.Optional.ofNullable(mapper.lockStatus(tenantId));
+  }
+
   @Override
   @Transactional(propagation = Propagation.MANDATORY)
   public void provisionDefaults(long tenantId) {
