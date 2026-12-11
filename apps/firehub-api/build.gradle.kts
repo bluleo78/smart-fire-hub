@@ -254,6 +254,15 @@ object TestPostgresImage {
         org.testcontainers.images.builder.ImageFromDockerfile(imageName, false)
             .withDockerfile(dockerfile.toPath())
             .withBuildArgs(BUILD_ARGS)
+            // 빌드 중 RUN 단계(gosu git clone 등)의 네트워크를 환경변수로 고른다(WD-1424).
+            // AI 파드의 dind 브리지 MTU(1500)가 파드 네트워크(1450)보다 커서 브리지로는 큰 응답이 끊기고
+            // git clone 이 「Connection reset」으로 실패한다. 그런 환경에서만 FIREHUB_TEST_IMAGE_BUILD_NETWORK=host 로 켠다.
+            // 없거나 다른 값이면 기본(브리지)이라 맥(OrbStack)·일반 CI 의 동작은 바뀌지 않는다. 이미지 태그 해시에는 넣지 않는다.
+            .apply {
+                if (System.getenv("FIREHUB_TEST_IMAGE_BUILD_NETWORK") == "host") {
+                    withBuildImageCmdModifier { it.withNetworkMode("host") }
+                }
+            }
             .get()
         logger.lifecycle("시험용 PostgreSQL 이미지 $imageName 빌드 완료(${(System.nanoTime() - started) / 1_000_000}ms)")
         return imageName
