@@ -603,79 +603,14 @@ public class DatasetAccessGuard {
    * 싣는다.
    */
   public SqlVerdict judgeSql(Clearance c, String sql, SqlAccessMode mode) {
-    if (sql == null || sql.isBlank()) {
-      throw new UnsafeSqlException("SQL 이 비어 있습니다.");
+    ViewScan scan = scanViewable(c, sql, mode, false);
+    if (scan.denied() != null) {
+      return scan.denied();
     }
-    // 판정은 SQL 이 실행될 곳의 규칙을 따른다(§5.4). Tibero 테넌트의 SQL 은 모드와 무관하게 Tibero 에서 실행된다.
-    // 파이프라인 SQL 단계(PIPELINE_SAVE·PIPELINE_RUN)는 러너가, 대화형·분석·지표 SQL(INTERACTIVE)은 WD-76 부터
-    // 관문 뒤 세 진입점(분석 실행·데이터셋 화면·지표 수집)이 db-executor 읽기 전용 조회로 실행한다. 그래서 Tibero 어휘 규칙과
-    // 테넌트 스키마(GENIA_T{id})로 판정해야 한다 — PG 규칙(data_t{id})으로 보면 판정이 본 스키마와 실행되는 스키마가 갈라진다.
-    // 전제: Tibero 테넌트의 INTERACTIVE 판정 뒤 실행은 반드시 그 세 진입점의 Tibero 분기로 간다. PG 에서 실행하는 INTERACTIVE
-    // 호출자가 새로 생기면 이 판정은 안전하지 않다(PG 어휘 검사를 건너뛴 판정으로 PG 에서 실행된다).
-    // PG 테넌트는 모드와 무관하게 PG 규칙 그대로다.
-    boolean tibero = pipelineDataSchema.isTibero();
-    Set<String> readNames = new LinkedHashSet<>();
-    Set<String> writeNames = new LinkedHashSet<>();
-    // 어휘 검사: 받은 문자열 그대로 먼저 거부한다(위 Javadoc). PG 는 PG·JSqlParser 어휘가 갈리는 표기, Tibero 는 Tibero 어휘 규칙(대체
-    // 따옴표·닫히지 않은 리터럴·JSqlParser 전용 표기 — SqlValidator#requireTiberoLexicallyUnambiguous)이다.
-    if (tibero) {
-      SqlValidator.requireTiberoLexicallyUnambiguous(sql);
-    } else {
-      PgLexicalAmbiguityCheck.requireUnambiguous(sql);
-    }
-    // 끝 세미콜론(뒤 공백 포함)만 뗀다 — 그 외 정규화는 판정 문자열과 실행 문자열을 어긋나게 한다(위 Javadoc).
-    String exact = SqlValidationUtils.removeTrailingSemicolon(sql.strip());
-    // 참조 추출·데이터 스키마도 실행될 곳의 규칙을 따른다 — Tibero 는 테넌트 Tibero 검증기(따옴표 없으면 대문자 접기)·GENIA_T{id}.
-    SqlValidator tiberoValidator = tibero ? pipelineDataSchema.validator() : null;
-    // 참조 추출 파서 선택(스펙 §4.2: 판정 파서 = 실행 검증 파서). Tibero 는 모드와 무관하게 Tibero 검증기, PG 는 대화형(INTERACTIVE)만
-    // 대화형 파서(sqlParser)로 두고, PG 파이프라인 모드(PIPELINE_SAVE·PIPELINE_RUN)는 실행 때 쓰는 파이프라인 검증기로 참조를 뽑는다.
-    // 판정이 허용한 SQL 을 실행 검증기가 다르게 해석하면 판정과 실행의 참조 집합이 갈라지기 때문이다. 미한정 이름은 여기서 거부하지 않는다 —
-    // referencedTables 는 스키마 null 로 돌려줄 뿐이고, 실행 시점의 validate 가 같은 400(UnsafeSqlException)으로 거부한다.
-    SqlValidator.ReferencedTables refs;
-    if (tibero) {
-      refs = tiberoValidator.referencedTables(exact);
-    } else if (mode.interactiveRules()) {
-      refs = sqlParser.referencedTables(exact);
-    } else {
-      refs = pipelineDataSchema.validator().referencedTables(exact);
-    }
-    // Tibero 대화형(WD-76)은 읽기 전용 계정 세션에서 실행돼 미한정 이름이 테넌트 스키마로 해석되지 않는다. 이는 등급 거부가 아니라 문법
-    // 요구라 403 이 아니라 실행 경로 검증기와 같은 문구의 UnsafeSqlException(400)으로 거부한다 — 숨김·허용 테이블에 똑같이 나오므로
-    // 존재를 드러내지 않고, 감사(거부 기록)에도 남지 않는다(requireSql 은 판정 거부만 감사한다). 미한정 DUAL 은 통과.
-    // 던져지는 TiberoUnqualifiedTableException 하위 타입은 그대로 전파한다(지표 SQL 저장 선검사가 구분한다).
-    if (tibero && mode.interactiveRules()) {
-      tiberoValidator.requireQualifiedTables(exact);
-    }
-    String dataSchema = tibero ? pipelineDataSchema.current() : DataSchema.current();
-
-    // 1) 스키마 검사 + 이름 수집. 다른 스키마 참조는 매핑을 볼 것도 없이 거부.
-    for (SqlValidator.TableName t : refs.reads()) {
-      SqlVerdict denied = collect(t, dataSchema, mode, readNames, tibero, false);
-      if (denied != null) {
-        return denied;
-      }
-    }
-    for (SqlValidator.TableName t : refs.writes()) {
-      SqlVerdict denied = collect(t, dataSchema, mode, writeNames, tibero, true);
-      if (denied != null) {
-        return denied;
-      }
-    }
-
-    // 2) 읽기 ∪ 쓰기 전부 VIEW 판정. 데이터셋에 매핑되지 않는 이름(f == null)도 같은 거부 — fail-closed.
-    Set<String> all = new HashSet<>(readNames);
-    all.addAll(writeNames);
-    Map<String, AccessFacts> facts = accessRepository.findFactsByTableNames(all, c);
-    for (String name : all) {
-      AccessFacts f = facts.get(name);
-      if (f == null) {
-        return deniedVerdict("SQL_UNMAPPED_TABLE", null, name);
-      }
-      Decision d = decide(c, f, DatasetAction.VIEW, null);
-      if (!d.allowed()) {
-        return deniedVerdict(d.reasonCode(), f.datasetId(), name);
-      }
-    }
+    Set<String> readNames = scan.readNames();
+    Set<String> writeNames = scan.writeNames();
+    Set<String> all = scan.all();
+    Map<String, AccessFacts> facts = scan.facts();
 
     // 2-1) AI 대행 대화형 SQL(MCP 쿼리·차트·대시보드 위젯): 결과가 LLM 으로 가므로 읽기·쓰기 대상 전부 AI(+SHARE). VIEW 를 전부 통과한
     //      뒤에만 오므로 숨김 테이블은 위의 구분 불가 거부가 먼저다(존재 은닉). 파이프라인 모드는 제외 — 파이프라인 SQL 은 LLM 으로 가지 않고,
@@ -737,6 +672,114 @@ public class DatasetAccessGuard {
         new SqlAccessResult(true, null, null, effective, readIds, writeIds, exportAllowed), null);
   }
 
+  /**
+   * {@link #judgeSql} 과 {@link #canViewSqlReferences} 가 함께 쓰는 1~2단계 — 어휘 검사·참조 추출·스키마 검사·VIEW 판정. 두
+   * 판정의 열람 규칙이 갈라지지 않게 한 곳에 둔다. 거부면 {@link ViewScan#denied} 가 채워진다.
+   *
+   * @param viewOnly 열람 전용 판정이면 true — Tibero 미한정 이름을 400 으로 막지도, 백스톱으로 거부하지도 않고 테넌트 데이터 스키마의 이름으로
+   *     보고 매핑·VIEW 판정한다(실행 판정은 읽기 전용 세션이 미한정 이름을 다른 스키마로 해석해 막지만, 이미 실행된 SQL 을 보는 이력 열람에는 해당이 없다)
+   */
+  private ViewScan scanViewable(Clearance c, String sql, SqlAccessMode mode, boolean viewOnly) {
+    if (sql == null || sql.isBlank()) {
+      throw new UnsafeSqlException("SQL 이 비어 있습니다.");
+    }
+    // 판정은 SQL 이 실행될 곳의 규칙을 따른다(§5.4). Tibero 테넌트의 SQL 은 모드와 무관하게 Tibero 에서 실행된다.
+    // 파이프라인 SQL 단계(PIPELINE_SAVE·PIPELINE_RUN)는 러너가, 대화형·분석·지표 SQL(INTERACTIVE)은 WD-76 부터
+    // 관문 뒤 세 진입점(분석 실행·데이터셋 화면·지표 수집)이 db-executor 읽기 전용 조회로 실행한다. 그래서 Tibero 어휘 규칙과
+    // 테넌트 스키마(GENIA_T{id})로 판정해야 한다 — PG 규칙(data_t{id})으로 보면 판정이 본 스키마와 실행되는 스키마가 갈라진다.
+    // 전제: Tibero 테넌트의 INTERACTIVE 판정 뒤 실행은 반드시 그 세 진입점의 Tibero 분기로 간다. PG 에서 실행하는 INTERACTIVE
+    // 호출자가 새로 생기면 이 판정은 안전하지 않다(PG 어휘 검사를 건너뛴 판정으로 PG 에서 실행된다).
+    // PG 테넌트는 모드와 무관하게 PG 규칙 그대로다.
+    boolean tibero = pipelineDataSchema.isTibero();
+    Set<String> readNames = new LinkedHashSet<>();
+    Set<String> writeNames = new LinkedHashSet<>();
+    // 어휘 검사: 받은 문자열 그대로 먼저 거부한다(위 Javadoc). PG 는 PG·JSqlParser 어휘가 갈리는 표기, Tibero 는 Tibero 어휘 규칙(대체
+    // 따옴표·닫히지 않은 리터럴·JSqlParser 전용 표기 — SqlValidator#requireTiberoLexicallyUnambiguous)이다.
+    if (tibero) {
+      SqlValidator.requireTiberoLexicallyUnambiguous(sql);
+    } else {
+      PgLexicalAmbiguityCheck.requireUnambiguous(sql);
+    }
+    // 끝 세미콜론(뒤 공백 포함)만 뗀다 — 그 외 정규화는 판정 문자열과 실행 문자열을 어긋나게 한다(위 Javadoc).
+    String exact = SqlValidationUtils.removeTrailingSemicolon(sql.strip());
+    // 참조 추출·데이터 스키마도 실행될 곳의 규칙을 따른다 — Tibero 는 테넌트 Tibero 검증기(따옴표 없으면 대문자 접기)·GENIA_T{id}.
+    SqlValidator tiberoValidator = tibero ? pipelineDataSchema.validator() : null;
+    // 참조 추출 파서 선택(스펙 §4.2: 판정 파서 = 실행 검증 파서). Tibero 는 모드와 무관하게 Tibero 검증기, PG 는 대화형(INTERACTIVE)만
+    // 대화형 파서(sqlParser)로 두고, PG 파이프라인 모드(PIPELINE_SAVE·PIPELINE_RUN)는 실행 때 쓰는 파이프라인 검증기로 참조를 뽑는다.
+    // 판정이 허용한 SQL 을 실행 검증기가 다르게 해석하면 판정과 실행의 참조 집합이 갈라지기 때문이다. 미한정 이름은 여기서 거부하지 않는다 —
+    // referencedTables 는 스키마 null 로 돌려줄 뿐이고, 실행 시점의 validate 가 같은 400(UnsafeSqlException)으로 거부한다.
+    SqlValidator.ReferencedTables refs;
+    if (tibero) {
+      refs = tiberoValidator.referencedTables(exact);
+    } else if (mode.interactiveRules()) {
+      refs = sqlParser.referencedTables(exact);
+    } else {
+      refs = pipelineDataSchema.validator().referencedTables(exact);
+    }
+    // Tibero 대화형(WD-76)은 읽기 전용 계정 세션에서 실행돼 미한정 이름이 테넌트 스키마로 해석되지 않는다. 이는 등급 거부가 아니라 문법
+    // 요구라 403 이 아니라 실행 경로 검증기와 같은 문구의 UnsafeSqlException(400)으로 거부한다 — 숨김·허용 테이블에 똑같이 나오므로
+    // 존재를 드러내지 않고, 감사(거부 기록)에도 남지 않는다(requireSql 은 판정 거부만 감사한다). 미한정 DUAL 은 통과.
+    // 던져지는 TiberoUnqualifiedTableException 하위 타입은 그대로 전파한다(지표 SQL 저장 선검사가 구분한다).
+    if (tibero && !viewOnly && mode.interactiveRules()) {
+      tiberoValidator.requireQualifiedTables(exact);
+    }
+    String dataSchema = tibero ? pipelineDataSchema.current() : DataSchema.current();
+
+    // 1) 스키마 검사 + 이름 수집. 다른 스키마 참조는 매핑을 볼 것도 없이 거부.
+    for (SqlValidator.TableName t : refs.reads()) {
+      SqlVerdict denied = collect(t, dataSchema, mode, readNames, tibero, false, viewOnly);
+      if (denied != null) {
+        return ViewScan.denied(denied);
+      }
+    }
+    for (SqlValidator.TableName t : refs.writes()) {
+      SqlVerdict denied = collect(t, dataSchema, mode, writeNames, tibero, true, viewOnly);
+      if (denied != null) {
+        return ViewScan.denied(denied);
+      }
+    }
+
+    // 2) 읽기 ∪ 쓰기 전부 VIEW 판정. 데이터셋에 매핑되지 않는 이름(f == null)도 같은 거부 — fail-closed.
+    Set<String> all = new HashSet<>(readNames);
+    all.addAll(writeNames);
+    Map<String, AccessFacts> facts = accessRepository.findFactsByTableNames(all, c);
+    for (String name : all) {
+      AccessFacts f = facts.get(name);
+      if (f == null) {
+        return ViewScan.denied(deniedVerdict("SQL_UNMAPPED_TABLE", null, name));
+      }
+      Decision d = decide(c, f, DatasetAction.VIEW, null);
+      if (!d.allowed()) {
+        return ViewScan.denied(deniedVerdict(d.reasonCode(), f.datasetId(), name));
+      }
+    }
+    return new ViewScan(null, readNames, writeNames, all, facts);
+  }
+
+  /** {@link #scanViewable} 결과 — 거부 판정(있으면 나머지는 null) 또는 읽기·쓰기 이름과 매핑 사실. */
+  private record ViewScan(
+      SqlVerdict denied,
+      Set<String> readNames,
+      Set<String> writeNames,
+      Set<String> all,
+      Map<String, AccessFacts> facts) {
+    static ViewScan denied(SqlVerdict v) {
+      return new ViewScan(v, null, null, null, null);
+    }
+  }
+
+  /**
+   * 이 자격이 SQL 이 참조하는 테이블(읽기·쓰기 대상 전부)을 모두 열람(VIEW)할 수 있는지 값으로만 묻는다(WD-1409) — 쿼리 이력이 행마다 SQL 텍스트를
+   * 보여 줄지 정하는 데 쓴다. 실행 판정({@link #judgeSql})의 어휘 검사·참조 추출·스키마 검사·VIEW 규칙만 따르고, AI 정책·쓰기 하향 금지·리포트
+   * 등급 기록(noteRead)·감사는 하지 않는다. Tibero 미한정 이름은 막지 않고 테넌트 데이터 스키마의 이름으로 보고 판정한다. 이력은 과거에 실행된 SQL 을
+   * 훑는 열람이라, 실행 규칙(하향 DML 거부 등)으로 가리면 두 데이터셋을 다 볼 수 있는 사람의 이력까지 가려진다. 파서는 대화형 파서(PG {@code
+   * sqlParser}, Tibero 테넌트 검증기)다. 빈 SQL·어휘/파싱 예외({@link UnsafeSqlException}·SQL 쿼리 예외)는 던진다 — 호출자가
+   * 가림으로 처리한다.
+   */
+  public boolean canViewSqlReferences(Clearance c, String sql) {
+    return scanViewable(c, sql, SqlAccessMode.INTERACTIVE_SAVE, true).denied() == null;
+  }
+
   /** VIEW 계열 거부 — 사유(숨김·매핑 없음·없는 테이블·다른 스키마)를 구분하지 않는 단일 결과. */
   private static SqlAccessResult accessDenied() {
     return SqlAccessResult.denied(SQL_ACCESS_DENIED_CODE, SQL_ACCESS_DENIED_MESSAGE);
@@ -764,6 +807,7 @@ public class DatasetAccessGuard {
    *
    * @param tibero Tibero 테넌트의 파이프라인 SQL(Tibero 에서 실행될 SQL)인지
    * @param write 쓰기 대상인지(Tibero DUAL 규칙에만 쓴다)
+   * @param viewOnly 열람 전용 판정인지 — Tibero 미한정 이름 백스톱을 건너뛰고 테넌트 스키마 이름으로 본다
    */
   private static SqlVerdict collect(
       SqlValidator.TableName t,
@@ -771,7 +815,8 @@ public class DatasetAccessGuard {
       SqlAccessMode mode,
       Set<String> out,
       boolean tibero,
-      boolean write) {
+      boolean write,
+      boolean viewOnly) {
     if (t.schema() != null && !t.schema().equals(dataSchema)) {
       return deniedVerdict("SQL_OTHER_SCHEMA", null, t.schema() + "." + t.name());
     }
@@ -786,7 +831,7 @@ public class DatasetAccessGuard {
       // 대화형(WD-76)의 미한정 이름은 judgeSql 이 requireQualifiedTables 로 먼저 400 으로 막는다. 여기는 그 검사와 이 루프의 대상
       // 집합이 어긋날 때를 위한 백스톱이다(fail-closed, 위 DUAL 만 예외) — 미한정 이름이 판정에 들어가면 판정이 본 테이블(GENIA_T{id}.X)과
       // 읽기 전용 세션이 해석하는 테이블이 다르다. 파이프라인 모드는 OWNER 세션이라 미한정 이름이 테넌트 스키마로 해석되므로 그대로 둔다.
-      if (t.schema() == null && mode.interactiveRules()) {
+      if (t.schema() == null && mode.interactiveRules() && !viewOnly) {
         return deniedVerdict("SQL_OTHER_SCHEMA", null, t.name());
       }
       metadataName = t.name().toLowerCase(Locale.ROOT);

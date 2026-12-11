@@ -113,26 +113,20 @@ public class GuardedSqlExecutor {
   }
 
   /**
-   * 이 자격이 데이터셋 /query 로 이 SQL 을 실행할 수 있는지 값으로만 묻는다(WD-1409) — 쿼리 이력이 행마다 SQL 텍스트를 보여 줄지 정하는 데 쓴다.
-   * 실행 판정({@link #judgeDatasetQuery})과 같은 정규화·같은 대화형 규칙(파서·VIEW·쓰기 하향)을 쓰되, 거부를 던지지도 감사하지도 않는다(이력
-   * 조회는 과거 행을 훑는 것이라 거부 감사를 쏟아내면 안 된다). 모드는 INTERACTIVE_SAVE — 데이터를 읽지 않으므로 리포트 등급 기록(noteRead)·AI
-   * 정책 판정을 하지 않는다(INTERACTIVE 로 판정하면 이력을 보기만 해도 데이터를 읽은 것으로 기록된다). 정규화·파싱·어휘 문제는 물론 그 밖의 예외로 판정 자체가
-   * 안 되는 SQL 도 열람 불가(false)로 본다 — 읽을 수 있음을 증명하지 못하면 가리고, 옛 SQL 한 행이 이력 전체를 500 으로 만들지 않게 한다
-   * (fail-closed).
+   * 이 자격이 이 SQL 이 참조하는 테이블을 모두 열람(VIEW)할 수 있는지 값으로만 묻는다(WD-1409) — 쿼리 이력이 행마다 SQL 텍스트를 보여 줄지 정하는 데
+   * 쓴다. 실행 판정({@link #judgeDatasetQuery})과 같은 정규화를 거치되 열람 규칙({@link
+   * DatasetAccessGuard#canViewSqlReferences})만 본다 — 쓰기 하향 금지 같은 실행 전용 규칙은 보지 않는다(이미 실행된 과거 SQL 을 보는
+   * 것이므로). 거부를 던지지도 감사하지도 않고 리포트 등급 기록(noteRead)도 하지 않는다. 정규화·파싱·어휘 문제는 물론 그 밖의 예외로 판정 자체가 안 되는 SQL
+   * 도 열람 불가(false)로 본다 — 읽을 수 있음을 증명하지 못하면 가리고, 옛 SQL 한 행이 이력 전체를 500 으로 만들지 않게 한다(fail-closed).
    */
   public boolean allowsDatasetQuery(Clearance c, String sql) {
     try {
-      NormalizedSql normalized = NormalizedSql.of(sql);
-      return guard
-          .judgeSql(c, normalized.text(), SqlAccessMode.INTERACTIVE_SAVE)
-          .result()
-          .allowed();
+      return guard.canViewSqlReferences(c, NormalizedSql.of(sql).text());
     } catch (SqlQueryException | UnsafeSqlException e) {
       return false;
     } catch (RuntimeException e) {
-      // 예상 밖 예외(파서 내부 오류 등)도 가림으로 처리하되 원인을 남긴다 — 조용히 삼키면 판정 버그를 못 본다.
-      // 옛 행이 많이 걸리면 쪽을 열 때마다 반복되므로 스택 없이 한 줄로 남긴다.
-      log.warn("쿼리 이력 행 판정 실패 — 가림으로 처리: {}", e.toString());
+      // 예상 밖 예외(파서 내부 오류 등)도 가림으로 처리하되 원인을 남긴다. 옛 행이 많이 걸리면 쪽을 열 때마다 반복되므로 debug 한 줄로 남긴다.
+      log.debug("쿼리 이력 행 판정 실패 — 가림으로 처리: {}", e.toString());
       return false;
     }
   }

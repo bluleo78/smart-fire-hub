@@ -777,26 +777,33 @@ class GuardedSqlExecutorTest extends IntegrationTestBase {
         new AnalyticsQueryConcurrencyGate(0, 0));
   }
 
-  /** 이력 판정은 INTERACTIVE_SAVE 로 묻는다 — INTERACTIVE 면 이력을 보기만 해도 데이터를 읽은 것으로 기록된다. */
+  /** 이력 판정은 열람 전용 판정(canViewSqlReferences)으로 묻는다 — 실행 판정(judgeSql)을 부르면 쓰기 하향 DML 행까지 가려진다. */
   @Test
-  void allowsDatasetQuery_judgesWithInteractiveSaveMode() {
+  void allowsDatasetQuery_usesViewOnlyJudgment_notExecutionJudgment() {
     DatasetAccessGuard guard = mock(DatasetAccessGuard.class);
-    when(guard.judgeSql(any(), anyString(), eq(SqlAccessMode.INTERACTIVE_SAVE)))
-        .thenReturn(
-            new DatasetAccessGuard.SqlVerdict(
-                new SqlAccessResult(true, null, null, null, Set.of(), Set.of(), true), null));
+    when(guard.canViewSqlReferences(any(), anyString())).thenReturn(true);
 
     assertThat(historyGate(guard).allowsDatasetQuery(viewer, "SELECT v FROM data.t")).isTrue();
-    verify(guard).judgeSql(any(), anyString(), eq(SqlAccessMode.INTERACTIVE_SAVE));
-    verify(guard, never()).judgeSql(any(), anyString(), eq(SqlAccessMode.INTERACTIVE));
+    verify(guard).canViewSqlReferences(any(), anyString());
+    verify(guard, never()).judgeSql(any(), anyString(), any());
   }
 
   /** 판정 중 예상 밖 예외(파서 내부 오류 등)는 그 행을 가린다(false) — 던지면 이력 목록 전체가 500 이 된다. */
   @Test
   void allowsDatasetQuery_unexpectedException_hidesRowInsteadOfThrowing() {
     DatasetAccessGuard guard = mock(DatasetAccessGuard.class);
-    when(guard.judgeSql(any(), anyString(), any()))
+    when(guard.canViewSqlReferences(any(), anyString()))
         .thenThrow(new IllegalStateException("파서 내부 오류"));
+
+    assertThat(historyGate(guard).allowsDatasetQuery(viewer, "SELECT v FROM data.t")).isFalse();
+  }
+
+  /** 어휘·파싱 예외(UnsafeSqlException)도 그 행만 가린다. */
+  @Test
+  void allowsDatasetQuery_unsafeSql_hidesRow() {
+    DatasetAccessGuard guard = mock(DatasetAccessGuard.class);
+    when(guard.canViewSqlReferences(any(), anyString()))
+        .thenThrow(new com.smartfirehub.pipeline.exception.UnsafeSqlException("x"));
 
     assertThat(historyGate(guard).allowsDatasetQuery(viewer, "SELECT v FROM data.t")).isFalse();
   }

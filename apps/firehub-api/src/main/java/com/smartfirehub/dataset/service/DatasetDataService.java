@@ -28,6 +28,7 @@ import com.smartfirehub.pipeline.service.StoreTransactions;
 import com.smartfirehub.securitylevel.access.Clearance;
 import com.smartfirehub.securitylevel.access.ClearanceResolver;
 import com.smartfirehub.securitylevel.sql.GuardedSqlExecutor;
+import jakarta.annotation.PostConstruct;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -41,6 +42,7 @@ import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -62,6 +64,15 @@ public class DatasetDataService {
 
   /** 실행 구간을 코드로 나누는 트랜잭션 템플릿(쓰기 기본값) — Tibero 실행을 PG 트랜잭션 밖에 두려고 쓴다(WD-207). */
   private final TransactionTemplate tx;
+
+  /** 이력 행 열람 판정용 세이브포인트 템플릿(PROPAGATION_NESTED) — 판정마다 만들지 않게 기동 때 한 번 만든다(WD-1409). */
+  private TransactionTemplate historySavepoint;
+
+  @PostConstruct
+  void initHistorySavepoint() {
+    historySavepoint = new TransactionTemplate(tx.getTransactionManager());
+    historySavepoint.setPropagationBehavior(TransactionDefinition.PROPAGATION_NESTED);
+  }
 
   /** 테넌트 저장소 판정 — Tibero 인지에 따라 실행 구간을 나눈다. */
   private final PipelineDataSchema pipelineDataSchema;
@@ -330,6 +341,11 @@ public class DatasetDataService {
         response.error());
   }
 
+  /**
+   * 데이터셋 쿼리 이력 한 쪽. 읽기 트랜잭션은 그대로 둔다 — 테넌트 RLS 문맥이 트랜잭션에 실려 있어, 빼면 이력 행이 보이지 않는다. 행마다의 열람 판정은 {@link
+   * #allowsInSavepoint} 로 세이브포인트 안에서 돌린다(WD-1409 리뷰): 판정의 DB 조회(참조 테이블 매핑)가 실패해도 바깥 읽기 트랜잭션이
+   * rollback-only·중단 상태가 되지 않아 그 행만 가려지고 목록은 그대로 온다.
+   */
   @Transactional(readOnly = true)
   public PageResponse<QueryHistoryResponse> getQueryHistory(Long datasetId, int page, int size) {
     datasetRepository.findById(datasetId).orElseThrow(() -> new DatasetNotFoundException());
@@ -344,13 +360,34 @@ public class DatasetDataService {
             .map(
                 row ->
                     allowedBySql.computeIfAbsent(
-                            row.sql(), sql -> guardedSqlExecutor.allowsDatasetQuery(clearance, sql))
+                            row.sql(), sql -> allowsInSavepoint(clearance, sql))
                         ? row
                         : row.hidden())
             .toList();
     long totalElements = queryHistoryRepository.countByDatasetId(datasetId);
     int totalPages = (int) Math.ceil((double) totalElements / size);
     return new PageResponse<>(content, page, size, totalElements, totalPages);
+  }
+
+  /**
+   * 이력 한 행의 열람 판정을 세이브포인트(PROPAGATION_NESTED) 안에서 한다. 판정 안의 조회가 실패하면 참여 트랜잭션이 연결을 rollback-only 로
+   * 표시하고 PG 트랜잭션도 중단 상태가 되는데, 세이브포인트로 되돌리면 두 표시가 모두 풀린다. 되돌린 뒤 템플릿이 던지는 UnexpectedRollbackException
+   * 을 포함해 어떤 실패도 「못 본다」(false)로 닫는다(fail-closed — PlatformLoginAuditor.inSavepoint 와 같은 형태).
+   */
+  private boolean allowsInSavepoint(Clearance clearance, String sql) {
+    try {
+      return Boolean.TRUE.equals(
+          historySavepoint.execute(
+              s -> {
+                // 판정은 아무것도 쓰지 않으므로 세이브포인트를 늘 되돌린다 — 판정 경로에 @Transactional 을 거치지 않는 조회가
+                // 새로 들어와 실패해도 PG 중단 상태가 바깥 읽기 트랜잭션에 남지 않게(최종 리뷰 Minor 1).
+                s.setRollbackOnly();
+                return guardedSqlExecutor.allowsDatasetQuery(clearance, sql);
+              }));
+    } catch (RuntimeException e) {
+      log.debug("쿼리 이력 열람 판정 실패 — 행을 가린다", e);
+      return false;
+    }
   }
 
   /** 행위자 없는 내부·테스트 경로 — 감사는 행위자 "system" 으로 남는다. 사용자 요청은 userId 를 받는 오버로드로 들어온다. */
