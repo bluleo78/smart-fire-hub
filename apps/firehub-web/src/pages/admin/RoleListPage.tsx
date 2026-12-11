@@ -119,12 +119,14 @@ export default function RoleListPage() {
   const { data: roles, isLoading, isPending, isFetching, isError, error: rolesError, errorUpdatedAt, isPaused, refetch } = useRoles();
   // 오프라인 멈춤 판정·재시도 뒤 초점 처리는 다른 관리 목록(사용자 관리)과 같은 공용 훅이 맡는다(WD-966·WD-1348)
   const { waiting, offline } = useOfflinePaused({ data: roles, isPaused, isPlaceholderData: false });
+  // 받아 둔 목록이 빈 배열([])이면 「보이는 행이 없는」 캐시라 재조회 실패는 데이터 없는 실패와 같게 다룬다 — 훅이 「다시 시도」를
+  // 두려면 data 가 비어 있어야 하므로(!data) 빈 배열은 undefined 로 넘긴다. 아니면 오류 행은 보이는데 버튼이 없다(WD-1350 리뷰 후속).
   const { tableProps, bodyProps, retryAction, staleBanner } = useListRetryFocus({
     isPending,
     isError,
     isFetching,
     isPaused,
-    data: roles,
+    data: roles && roles.length > 0 ? roles : undefined,
     error: rolesError,
     errorUpdatedAt,
     refetch,
@@ -310,8 +312,9 @@ export default function RoleListPage() {
               <TableSkeletonRows columns={4} rows={3} />
             ) : offline ? (
               <TableEmptyRow colSpan={4} message={offlineListMessage('역할')} />
-            ) : isError && !roles ? (
-              // 받아 둔 목록이 있으면(배경 재조회 실패) 행을 그대로 두고 배너로 알리고, 데이터 없는 실패만 오류 행으로 보인다 — 「역할이 없습니다.」는 실제 0건일 때만 (WD-1350).
+            ) : isError && (!roles || roles.length === 0) ? (
+              // 받아 둔 목록에 행이 있으면(배경 재조회 실패) 행을 그대로 두고 배너로 알리고, 보여 줄 행이 없는 실패는 오류 행으로 보인다 — 「역할이 없습니다.」는 실제 0건일 때만 (WD-1350).
+              // 캐시가 빈 배열([])이어도 같다: 비어 있던 목록 위에서 재조회가 실패하면 「없음」이 아니라 「읽지 못함」이다(WD-1350 리뷰 후속).
               // 403 은 권한 안내, 그 밖은 서버 사유·기본 문구. 5xx·네트워크 실패만 「다시 시도」를 둔다(다른 관리 목록과 같은 규칙, WD-990·WD-1348).
               <TableErrorRow
                 colSpan={4}

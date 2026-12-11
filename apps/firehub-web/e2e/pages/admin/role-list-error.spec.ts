@@ -229,3 +229,26 @@ test('목록을 다시 열면 30초 안에도 서버에서 다시 읽는다 (WD-
   await expect(page.getByRole('link', { name: 'VIEWER', exact: true })).toBeVisible();
   await expect(page.getByRole('link', { name: 'EDITOR', exact: true })).toHaveCount(0);
 });
+
+test('받아 둔 목록이 비어 있어도 다시 열 때 재조회가 실패하면 「역할이 없습니다.」 대신 오류 행을 보인다 (WD-1350 리뷰 후속)', async ({ authenticatedPage: page }) => {
+  await setupAdminAuth(page);
+  const mock = await mockRoles(page, { status: 200, body: [] });
+  await setupRoleDetailMocks(page, 3, false);
+  await page.goto('/admin/roles');
+  // 처음에는 실제 0건 — 빈 목록 문구가 맞다
+  await expect(page.getByText('역할이 없습니다.')).toBeVisible();
+
+  // 목록 캐시([])를 둔 채 상세로 갔다가 돌아온다(SPA 이동 — 새로고침하면 캐시가 사라진다). 그사이 서버가 실패한다.
+  await page.evaluate(() => {
+    window.history.pushState({}, '', '/admin/roles/3');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
+  await expect(page.getByRole('heading', { name: '역할 상세' })).toBeVisible();
+  mock.set({ status: 500, body: { message: '역할 목록 서버 오류' } });
+  await page.getByRole('button', { name: '목록으로 돌아가기' }).click();
+
+  // 재조회 실패인데 캐시가 빈 배열이라고 「없음」으로 거짓 안내하지 않는다 — 오류 행과 「다시 시도」
+  await expect(page.getByRole('alert')).toContainText('역할 목록 서버 오류');
+  await expect(page.getByText('역할이 없습니다.')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '다시 시도' })).toBeVisible();
+});
