@@ -133,7 +133,7 @@ test.describe('대시보드 설정 — 동시 편집 충돌 (WD-364)', () => {
     await page.goto('/analytics/dashboards');
 
     await openConflictDialog(page, server);
-    await expect(conflictDialog(page)).toContainText('이 대시보드은(는) 편집을 시작한 뒤 다른 사용자 또는 다른 탭에서 변경되었습니다');
+    await expect(conflictDialog(page)).toContainText('이 대시보드는 편집을 시작한 뒤 다른 사용자 또는 다른 탭에서 변경되었습니다');
     expect(server.puts[0].expectedUpdatedAt).toBe(V1);
     expect(server.description()).toBe('other-tab');
 

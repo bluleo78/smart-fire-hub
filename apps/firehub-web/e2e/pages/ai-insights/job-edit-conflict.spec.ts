@@ -136,7 +136,7 @@ test.describe('스마트 작업 편집 — 동시 편집 충돌 (WD-364)', () =>
     await saveButton(page).click();
 
     await expect(conflictDialog(page)).toBeVisible();
-    await expect(conflictDialog(page)).toContainText('이 작업은(는) 편집을 시작한 뒤 다른 사용자 또는 다른 탭에서 변경되었습니다');
+    await expect(conflictDialog(page)).toContainText('이 작업은 편집을 시작한 뒤 다른 사용자 또는 다른 탭에서 변경되었습니다');
     expect(server.puts[0].expectedUpdatedAt).toBe(V1);
     expect(server.name()).toBe('다른 탭 이름');
     await expect(page.locator('#job-name')).toHaveValue('내 이름');

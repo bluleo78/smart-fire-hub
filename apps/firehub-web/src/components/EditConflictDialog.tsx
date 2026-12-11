@@ -9,6 +9,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
+import { eunNeun } from '@/lib/utils';
 
 import { PendingButton } from './PendingButton';
 
@@ -36,6 +37,7 @@ interface EditConflictDialogProps {
  * 편집을 시작한 뒤 다른 사람(또는 다른 탭)이 먼저 저장했다는 사실을 알리고 두 길을 준다.
  * 예전에는 경고 없이 나중 저장이 먼저 저장된 변경을 되돌렸다 — 이제 사용자가 어느 쪽을 남길지 고른다.
  * 리소스마다 같은 창을 쓰도록 문구는 resourceLabel 로만 바꾼다(isEditConflict 와 짝).
+ * 안내 문구의 조사(은/는)는 라벨 받침에 맞춰 eunNeun 으로 고른다 — 「쿼리은(는)」 같은 병기 고정을 피한다(WD-1444).
  * 닫기(계속 편집)를 고르면 내 변경은 화면에 남고, 다시 저장하면 같은 충돌이 다시 난다.
  *
  * 진행 중 잠금(WD-678): 세 버튼은 `disabled` 대신 aria-disabled(PendingButton)로 잠가 키보드로 누른 버튼에 포커스를 남긴다.
@@ -75,7 +77,7 @@ export function EditConflictDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>다른 곳에서 먼저 변경되었습니다</AlertDialogTitle>
           <AlertDialogDescription>
-            이 {resourceLabel}은(는) 편집을 시작한 뒤 다른 사용자 또는 다른 탭에서 변경되었습니다.
+            이 {resourceLabel}{eunNeun(resourceLabel)} 편집을 시작한 뒤 다른 사용자 또는 다른 탭에서 변경되었습니다.
             「다시 불러오기」는 최신 내용을 불러오고 내 변경을 버립니다. 「내 변경으로 덮어쓰기」는 먼저 저장된 변경을 내 변경으로 바꿉니다.
           </AlertDialogDescription>
         </AlertDialogHeader>

@@ -118,7 +118,7 @@ test.describe('저장 쿼리 편집 — 동시 편집 충돌 (WD-364)', () => {
     await saveDialog(page).getByRole('button', { name: '저장' }).click();
 
     await expect(conflictDialog(page)).toBeVisible();
-    await expect(conflictDialog(page)).toContainText('이 쿼리은(는) 편집을 시작한 뒤 다른 사용자 또는 다른 탭에서 변경되었습니다');
+    await expect(conflictDialog(page)).toContainText('이 쿼리는 편집을 시작한 뒤 다른 사용자 또는 다른 탭에서 변경되었습니다');
     // 충돌은 저장 창의 인라인 오류로 띄우지 않는다
     await expect(saveDialog(page).getByText('다른 곳에서 변경되었습니다')).toHaveCount(0);
     expect(server.puts[0].expectedUpdatedAt).toBe(V1);

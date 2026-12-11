@@ -2413,7 +2413,7 @@ test.describe('트리거 편집 — 편집 충돌(WD-576)', () => {
 
     const conflict = page.getByRole('alertdialog');
     await expect(conflict.getByText('다른 곳에서 먼저 변경되었습니다')).toBeVisible();
-    await expect(conflict.getByText(/이 트리거은\(는\) 편집을 시작한 뒤/)).toBeVisible();
+    await expect(conflict.getByText(/이 트리거는 편집을 시작한 뒤/)).toBeVisible();
     // 충돌은 토스트(서버 문구)가 아니라 안내 창으로 알린다
     await expect(page.getByText(EDIT_CONFLICT_BODY.message)).toHaveCount(0);
     expect(putPayloads[0]).toMatchObject({ expectedUpdatedAt: BASE_VERSION });

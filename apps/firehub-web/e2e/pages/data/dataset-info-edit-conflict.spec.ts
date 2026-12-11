@@ -122,8 +122,9 @@ test.describe('데이터셋 기본 정보 — 동시 편집 충돌 (WD-575)', ()
     });
     // 먼저 바꾼 이름이 옛 이름으로 되돌려지지 않았다
     expect(server.state().name).toBe('A 가 바꾼 이름');
-    // 충돌은 토스트(서버 문구)가 아니라 안내 창으로만 알린다
-    await expect(page.getByText('이 데이터셋은 편집을 시작한 뒤')).toBeHidden();
+    // 충돌은 토스트(서버 문구)가 아니라 안내 창으로만 알린다 — 안내 창 문구도 이제 「이 데이터셋은 편집을 시작한 뒤」로 시작하므로(WD-1444)
+    // 창에는 없고 서버 문구에만 있는 끝 문장으로 토스트 노출을 가린다
+    await expect(page.getByText('다시 불러온 뒤 저장하세요')).toBeHidden();
 
     await conflictDialog(page).getByRole('button', { name: '다시 불러오기' }).click();
     await expect(conflictDialog(page)).toBeHidden();

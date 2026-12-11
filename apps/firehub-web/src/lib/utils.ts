@@ -81,3 +81,19 @@ export function iGa(word: string): '이' | '가' | '이(가)' {
   if (last >= '0' && last <= '9') return DIGITS_WITH_BATCHIM.includes(last) ? '이' : '가';
   return '이(가)';
 }
+
+/**
+ * 보조사 "은"/"는"(WD-1444).
+ * - 한글 음절: 마지막 음절 받침이 있으면 "은", 없으면 "는"
+ * - 숫자: 읽기 끝소리가 받침 있는 숫자(DIGITS_WITH_BATCHIM)면 "은", 아니면 "는"
+ * - 그 밖(영문·기호·빈 값·한자 등): 발음을 철자로 정할 수 없어 "은(는)" 병기 — iGa·eulReul 과 같은 이유
+ * 호출부가 마지막 글자만 보고 조사를 직접 고르면 끝 공백·숫자 이름에서 틀리므로 이 헬퍼를 공유한다.
+ */
+export function eunNeun(word: string): '은' | '는' | '은(는)' {
+  const last = lastChar(word);
+  if (last === '') return '은(는)';
+  const code = last.charCodeAt(0);
+  if (code >= 0xac00 && code <= 0xd7a3) return (code - 0xac00) % 28 > 0 ? '은' : '는';
+  if (last >= '0' && last <= '9') return DIGITS_WITH_BATCHIM.includes(last) ? '은' : '는';
+  return '은(는)';
+}
