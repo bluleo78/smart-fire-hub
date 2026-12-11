@@ -311,7 +311,7 @@ test.describe('계정 화면 (#784)', () => {
     await page.getByRole('button', { name: '김소방 계정 비활성화' }).click();
     await page.getByRole('alertdialog').getByRole('button', { name: '비활성화' }).click();
     // 재조회와 그 자동 재시도 1회가 모두 실패할 때까지 기다린다
-    await expect.poll(() => list.requests.length, { timeout: 10_000 }).toBeGreaterThanOrEqual(before + 2);
+    await expect.poll(() => list.requests.length).toBeGreaterThanOrEqual(before + 2);
     await expect(table.getByRole('cell', { name: '김소방', exact: true })).toBeVisible();
     await expect(page.getByText('재조회 실패')).toHaveCount(0);
   });
@@ -328,7 +328,7 @@ test.describe('계정 화면 (#784)', () => {
     await page.getByRole('button', { name: '김소방 계정 비활성화' }).click();
     await page.getByRole('alertdialog').getByRole('button', { name: '비활성화' }).click();
     // 재조회와 앱의 자동 재시도 1회가 모두 실패할 때까지 기다린다
-    await expect.poll(() => list.requests.length, { timeout: 10_000 }).toBeGreaterThanOrEqual(before + 2);
+    await expect.poll(() => list.requests.length).toBeGreaterThanOrEqual(before + 2);
 
     const banner = staleBanner(page);
     await expect(banner).toBeVisible();
@@ -364,7 +364,7 @@ test.describe('계정 화면 (#784)', () => {
     await retry.focus();
     const before = list.requests.length;
     await page.keyboard.press('Enter');
-    await expect.poll(() => list.requests.length, { timeout: 10_000 }).toBeGreaterThanOrEqual(before + 2);
+    await expect.poll(() => list.requests.length).toBeGreaterThanOrEqual(before + 2);
     await expect(retry).not.toHaveAttribute('aria-disabled', 'true');
 
     await expect(banner).toBeVisible();

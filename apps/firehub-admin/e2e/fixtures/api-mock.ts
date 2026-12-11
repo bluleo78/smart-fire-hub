@@ -2,6 +2,8 @@
 // PageResponse 헬퍼는 제거했다 — 플랫폼 평면 엔드포인트는 페이징 래퍼 없이 List<T> 를 준다.
 import { expect, type Page } from '@playwright/test';
 
+import { EXPECT_TIMEOUT_MS } from './timeouts';
+
 type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH';
 
 /** 캡처된 요청 정보 */
@@ -109,11 +111,11 @@ export async function mockApi(
         }
         return new Promise<CapturedRequest>((resolve, reject) => {
           resolveWaiter = resolve;
-          // 10초 타임아웃
+          // expect 기본과 같은 상한 — 부하에서 expect 만 늘고 이 대기만 먼저 깨지지 않게(WD-1411 리뷰 후속)
           setTimeout(() => {
             resolveWaiter = null;
             reject(new Error(`mockApi capture timeout: ${method} ${path}`));
-          }, 10_000);
+          }, EXPECT_TIMEOUT_MS);
         });
       },
     };
