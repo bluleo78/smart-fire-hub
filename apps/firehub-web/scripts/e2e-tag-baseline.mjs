@@ -46,9 +46,20 @@ const total = Object.values(sorted).reduce((a, b) => a + b, 0)
 const next = JSON.stringify(sorted, null, 2) + '\n'
 
 if (process.argv.includes('--check')) {
-  const same = fs.readFileSync(baselinePath, 'utf8') === next
-  console.log(same ? `기준선 일치 — 태그 없는 E2E ${total}건` : '기준선이 지금과 다릅니다 — pnpm e2e:tag-baseline 으로 갱신하세요')
-  process.exit(same ? 0 : 1)
+  const savedText = fs.readFileSync(baselinePath, 'utf8')
+  if (savedText === next) {
+    console.log(`기준선 일치 — 태그 없는 E2E ${total}건`)
+    process.exit(0)
+  }
+  // 다른 키를 이름으로 알린다 — 특히 지워지거나 이름이 바뀐 spec 의 키는 lint 가 보지 않아,
+  // 남겨 두면 같은 경로에 새로 생긴 파일이 그만큼 태그 없이 통과한다(WD-1429 리뷰 후속).
+  const saved = JSON.parse(savedText)
+  const diffs = [...new Set([...Object.keys(saved), ...Object.keys(sorted)])]
+    .filter((k) => saved[k] !== sorted[k])
+    .sort()
+    .map((k) => `  ${k}: 기준선 ${saved[k] ?? 0} → 지금 ${sorted[k] ?? 0}${fs.existsSync(path.join(root, k)) ? '' : ' (파일 없음)'}`)
+  console.error(['기준선이 지금과 다릅니다 — pnpm e2e:tag-baseline 으로 갱신하세요:', ...diffs].join('\n'))
+  process.exit(1)
 }
 fs.writeFileSync(baselinePath, next)
 console.log(`e2e/untagged-baseline.json 갱신 — ${Object.keys(sorted).length}개 파일, 태그 없는 E2E ${total}건`)

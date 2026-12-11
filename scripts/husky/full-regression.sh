@@ -99,6 +99,9 @@ else
   # lockfile 만 읽어 1초 안에 끝나므로 락 밖에서 늘 돈다.
   # E2E 판정 태그 규칙 시험도 같이 돈다 — 규칙이 깨진 채 올라오면 풀테스트가 잡는다 (WD-1429).
   node --test scripts/check-zod-single-version.test.mjs apps/firehub-web/eslint-rules/require-e2e-reason-tag.test.mjs apps/firehub-web/scripts/e2e-tag-baseline.test.mjs
+  # E2E 태그 기준선이 지금 spec 들과 같은지 본다 — 지워지거나 이름이 바뀐 spec 의 키는 lint 가 보지 않아,
+  # 남겨 두면 같은 경로에 새로 생긴 파일이 그만큼 태그 없이 통과한다 (WD-1429 리뷰 후속). e2e/ lint 한 번이라 락 밖에서 돈다.
+  (cd apps/firehub-web && node scripts/e2e-tag-baseline.mjs --check)
   # 게이트 전체를 락 하나로 감싼다 — 워크트리 간(AI 폴더가 있으면 저장소 간) 동시 실행이 겹치면 여기서 대기 (WD-257·WD-1425).
   # 단계별로 락을 잡으면 사이사이 다른 세션이 끼어들어 한 게이트가 길게 늘어지므로 통째로 잡는다.
   . "$HOOK_DIR/test-lock.sh"
