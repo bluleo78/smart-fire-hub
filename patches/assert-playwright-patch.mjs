@@ -31,8 +31,9 @@ export function assertPlaywrightPatched(configUrl) {
     if (found !== count) {
       throw new Error(
         `${coreDir}/${file} 에 재시도 간격 patch 자리(${needle})가 ${count}곳이어야 하는데 ${found}곳이다 — ` +
-          // 흔한 원인은 풀 뒤 pnpm install 을 안 해 patch 전 설치본이 남은 것 — 그것부터 안내한다.
-          '먼저 저장소 루트에서 `pnpm install` 을 다시 한다. Playwright 판을 올린 경우에만 ' +
+          // 흔한 원인은 patch 를 들이기 전에 설치한 node_modules 가 남은 것 — 일반 pnpm install 로는 바뀌지 않아 --force 를 안내한다.
+          '먼저 저장소 루트에서 `pnpm install --force` 로 다시 설치한다(patch 전 설치본은 일반 `pnpm install` 로 바뀌지 않는다). ' +
+          'Playwright 판을 올린 경우에만 ' +
           '새 판으로 `pnpm patch` 해 patches/ 와 pnpm-workspace.yaml 을 다시 만든다 (WD-1427)',
       );
     }
