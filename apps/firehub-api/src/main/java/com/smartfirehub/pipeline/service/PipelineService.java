@@ -283,17 +283,19 @@ public class PipelineService {
         // 아래 출력 판정 뒤에 본다(존재 오라클 방지).
         try {
           validateApiCallFieldMappings(stepRequest);
+          validateApiCallPagination(stepRequest);
+          validateApiCallMaxResponseSize(stepRequest, storedStep);
+          // WD-986 ①: 표준이 아닌 HTTP 메서드는 실행 시점이 아니라 저장 때 막는다 — 안내 문구는 실행기와 같다. 이미 잘못 저장된 스텝을
+          // 같은 값으로 되돌려 보내는 저장은 재저장 예외로 통과시킨다(아래 메서드 주석).
+          validateApiCallHttpMethod(stepRequest, storedStep);
         } catch (IllegalArgumentException e) {
           // WD-1316 최종 리뷰: 되채운(가린) API_CALL 설정이 이미 잘못 저장돼 있으면 중복·형식 문구에 숨긴 대상 컬럼 이름이 실린다 —
           // 원문을 못 보는 편집자에게는 단서 없는 문구로 바꾼다(아래 validateApiCallTargetsExist 와 같은 방식).
+          // WD-1445: 페이지네이션·응답 크기 한도·HTTP 메서드 문구도 숨긴 설정 값(범위·메서드 이름)의 단서가 되므로 같은 try 로 감싼다.
+          // apiConfig 를 읽는 검증을 더할 때는 이 try 안에 둔다 — 밖에 두면 되채운 설정 값이 문구로 다시 새어 나간다.
           String masked = maskedScriptError(restoredScriptIndexes, i, stepRequest.name());
           throw masked == null ? e : new IllegalArgumentException(masked);
         }
-        validateApiCallPagination(stepRequest);
-        validateApiCallMaxResponseSize(stepRequest, storedStep);
-        // WD-986 ①: 표준이 아닌 HTTP 메서드는 실행 시점이 아니라 저장 때 막는다 — 안내 문구는 실행기와 같다. 이미 잘못 저장된 스텝을
-        // 같은 값으로 되돌려 보내는 저장은 재저장 예외로 통과시킨다(아래 메서드 주석).
-        validateApiCallHttpMethod(stepRequest, storedStep);
       }
 
       // Validate AI_CLASSIFY step requirements
