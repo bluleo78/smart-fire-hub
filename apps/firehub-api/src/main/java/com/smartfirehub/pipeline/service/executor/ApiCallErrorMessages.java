@@ -182,7 +182,9 @@ public final class ApiCallErrorMessages {
   public static String pageSizeOutOfRange() {
     return "페이지 크기(pageSize)가 잘못되었습니다. "
         + ApiCallExecutor.MIN_PAGE_SIZE
-        + " 이상의 정수로 고치거나 지우면 기본 "
+        + "~"
+        + ApiCallExecutor.MAX_PAGE_SIZE
+        + " 사이의 정수로 고치거나 지우면 기본 "
         + ApiCallExecutor.DEFAULT_PAGE_SIZE
         + " 을 씁니다 — AI 어시스턴트에게 이 스텝의 페이지 크기를 고쳐 달라고 요청하세요.";
   }

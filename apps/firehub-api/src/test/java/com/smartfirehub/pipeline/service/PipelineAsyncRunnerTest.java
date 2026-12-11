@@ -1154,6 +1154,28 @@ class PipelineAsyncRunnerTest {
     verifyNoExternalCall();
   }
 
+  /** WD-1455 — 변환 자체가 pageSize 때문에 실패하면(숫자 아님·int 초과) Jackson 원문 대신 고칠 방법을 한국어로 남기고 호출 전에 실패한다. */
+  @Test
+  void executeStep_apiCallPageSizeUnconvertible_failsWithKoreanMessage() {
+    when(objectMapper.convertValue(any(), eq(ApiCallConfig.class)))
+        .thenThrow(conversionFailureAt("pageSize"));
+
+    String status =
+        runner.executeStep(316L, apiStepWithMaxResponseSize(10), 21L, "TestPipeline", 2L, true);
+
+    assertThat(status).isEqualTo("FAILED");
+    verify(executionRepository, times(1))
+        .updateStepExecution(
+            eq(316L),
+            eq("FAILED"),
+            isNull(),
+            isNull(),
+            eq(ApiCallErrorMessages.pageSizeOutOfRange()),
+            isNull(),
+            any());
+    verifyNoExternalCall();
+  }
+
   /** WD-810 — 다른 필드 때문에 변환이 실패하면 예전과 같게 처리한다(한국어 한도 문구를 남기지 않는다). */
   @Test
   void executeStep_apiCallOtherFieldConversionFailure_notReportedAsMaxResponseSize() {

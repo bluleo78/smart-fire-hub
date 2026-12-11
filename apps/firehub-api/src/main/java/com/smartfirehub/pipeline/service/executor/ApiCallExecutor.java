@@ -44,7 +44,12 @@ public class ApiCallExecutor {
   /**
    * OFFSET 페이지 크기 최솟값(WD-1455) — 1 미만이면 offset 이 늘지 않아 같은 페이지만 가져오고, 외부(Python) 실행기는 기본값으로 몰래 보정한다.
    */
-  static final int MIN_PAGE_SIZE = 1;
+  public static final int MIN_PAGE_SIZE = 1;
+
+  /**
+   * OFFSET 페이지 크기 최댓값 — 저장 검증(PipelineService)과 실행 오류 안내가 같은 범위를 말하도록 한 곳에 둔다(응답 크기 한도 상수와 같은 방식).
+   */
+  public static final int MAX_PAGE_SIZE = 10_000;
 
   /**
    * 돌 수 있는 페이지네이션 설정인지(WD-1455) — OFFSET 이고 pageSize 가 정해져 있는데 1 미만이면 false. type 은 루프 분기와 같이 대소문자를

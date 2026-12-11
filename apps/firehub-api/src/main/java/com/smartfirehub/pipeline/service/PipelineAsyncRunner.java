@@ -510,6 +510,10 @@ public class PipelineAsyncRunner {
           if ("maxResponseSizeMb".equals(field)) {
             throw new ScriptExecutionException(ApiCallErrorMessages.maxResponseSizeOutOfRange());
           }
+          // WD-1455: 정수가 아니거나 int 를 넘는 pageSize("abc" 등)도 Jackson 영문 원문 대신 고칠 방법을 알린다.
+          if ("pageSize".equals(field)) {
+            throw new ScriptExecutionException(ApiCallErrorMessages.pageSizeOutOfRange());
+          }
           break;
         }
       }
