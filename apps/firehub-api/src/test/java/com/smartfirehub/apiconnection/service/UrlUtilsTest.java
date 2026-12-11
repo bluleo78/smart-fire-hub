@@ -89,6 +89,22 @@ class UrlUtilsTest {
     assertEquals("https://a.com?x=1", UrlUtils.joinUrl("https://a.com", "?x=1"));
   }
 
+  /** (WD-1418 리뷰 후속) 슬래시로 시작하는 쿼리 path(예: "/?pageNo=1") 도 끝 슬래시를 만들지 않는다. */
+  @Test
+  void joinUrl_slashPrefixedQueryPath_noTrailingSlash() {
+    assertEquals(
+        "https://h/getWthrDataList?pageNo=1&serviceKey=K",
+        UrlUtils.joinUrl("https://h/getWthrDataList?serviceKey=K", "/?pageNo=1"));
+    assertEquals(
+        "https://h/getWthrDataList?pageNo=1",
+        UrlUtils.joinUrl("https://h/getWthrDataList", "/?pageNo=1"));
+    assertEquals("https://a.com?x=1&a=1", UrlUtils.joinUrl("https://a.com/?a=1", "/?x=1"));
+    // 프래그먼트는 pathSegment 판정 전에 잘리므로 ("/" + 쿼리)와 같은 결과가 나와야 한다.
+    assertEquals(
+        "https://h/getWthrDataList?pageNo=1&serviceKey=K",
+        UrlUtils.joinUrl("https://h/getWthrDataList?serviceKey=K", "/?pageNo=1#top"));
+  }
+
   /** (WD-1418) path 의 프래그먼트 뒤로 base 쿼리가 밀리지 않는다 — 쿼리는 프래그먼트 앞, 프래그먼트는 버린다. */
   @Test
   void joinUrl_fragmentInPath_queryBeforeFragmentAndFragmentDropped() {
