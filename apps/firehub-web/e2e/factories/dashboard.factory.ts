@@ -32,3 +32,24 @@ export function createActivityFeedResponse(
 ): ActivityFeedResponse {
   return { items, totalCount: items.length, hasMore: false, listVersion: 'v1', ...overrides };
 }
+
+/** 홈 대시보드 통계 응답 — E2E setupHomeMocks 와 vitest MSW 기본 핸들러가 같은 본문을 쓴다. */
+export function createDashboardStats() {
+  return {
+    totalDatasets: 10,
+    sourceDatasets: 6,
+    derivedDatasets: 4,
+    totalPipelines: 5,
+    activePipelines: 3,
+    recentImports: [],
+    recentExecutions: [],
+  };
+}
+
+/** 홈 대시보드 헬스 응답 — 파이프라인·데이터셋 상태 요약과 추이. */
+export function createDashboardHealth() {
+  return {
+    pipelineHealth: { total: 5, healthy: 3, failing: 1, running: 0, disabled: 1, trend: [1, 3, 2, 4, 1, 2, 3] },
+    datasetHealth: { total: 10, fresh: 8, stale: 1, empty: 1, trend: [2, 1, 3, 2, 4, 1, 2] },
+  };
+}

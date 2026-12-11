@@ -24,3 +24,18 @@ export function createLevelSummary(name: '공개' | '내부' | '민감' | '기�
     auditAccess: level.auditAccess,
   };
 }
+
+/** 등급별 사용량(데이터셋·역할 수) — 기본 4등급에 맞춘 고정값. */
+export function createLevelUsage() {
+  return [
+    { levelId: 1, datasetCount: 41, roleCount: 0 },
+    { levelId: 2, datasetCount: 230, roleCount: 4 },
+    { levelId: 3, datasetCount: 12, roleCount: 2 },
+    { levelId: 4, datasetCount: 5, roleCount: 1 },
+  ];
+}
+
+/** 내 등급 응답 — rank 에 해당하는 기본 등급 id(없으면 null). */
+export function createMyClearance(rank: number) {
+  return { rank, levelId: createLevels().find((l) => l.rank === rank)?.id ?? null };
+}

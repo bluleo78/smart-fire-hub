@@ -165,6 +165,7 @@ check "graphrag 페이지는 @smoke + 도메인 한정" '--grep "@smoke|pages/(g
 check "web 만 커밋은 gradle 생략" "firehub-api 변경 없음 — gradle skip" "$out"
 check_not "도메인 변경은 짝 없음 안내가 없다" "도메인·spec 에 짝이 없는 web 변경" "$out"
 check "도메인 페이지 변경은 vitest 도 돈다" "web 단위 테스트(vitest)" "$out"
+check "커밋 훅 vitest 는 화면·페이지 테스트를 뺀다" "화면·페이지 테스트(renderScreen·renderPage)는 빼고" "$out"
 # 공유 영역·매핑 밖 페이지·e2e 헬퍼는 짝지을 spec 이 없어 @smoke 만 돌고 push 게이트를 안내한다.
 for f in apps/firehub-web/src/lib/x.ts apps/firehub-web/src/pages/zz-none/X.tsx apps/firehub-web/e2e/fixtures/x.ts; do
   out=$(precommit "$f")

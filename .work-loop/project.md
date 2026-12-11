@@ -17,7 +17,7 @@ pnpm(10.11) + turbo 모노레포. 앱 목록:
 | `apps/firehub-executor` | Python(파이프라인 실행기) | 8000 | local 프로필은 `app.executor.enabled=false`(직접 실행)라 라이브 스택에 불필요 |
 
 앱별 상세 규칙: `apps/firehub-api/CLAUDE.md`, `apps/firehub-web/CLAUDE.md`, `apps/firehub-ai-agent/CLAUDE.md`.
-루트 `CLAUDE.md` 규칙(한국어 주석 필수, backend/ai-agent 는 TC, frontend 는 Playwright E2E 필수)을 따른다.
+루트 `CLAUDE.md` 규칙(한국어 주석 필수, backend/ai-agent 는 TC, frontend 는 vitest 기본, E2E 는 판정 태그 이유가 있을 때(`apps/firehub-web/CLAUDE.md` 「테스트 종류 판정」))을 따른다.
 
 ## 2. 의존성 설치 (워크트리 생성 직후)
 

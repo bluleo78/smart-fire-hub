@@ -534,6 +534,9 @@ importers:
       monocart-coverage-reports:
         specifier: ^2.12.9
         version: 2.12.9
+      msw:
+        specifier: ^2.12.10
+        version: 2.12.10(@types/node@24.10.13)(typescript@5.9.3)
       rollup-plugin-visualizer:
         specifier: ^7.0.0
         version: 7.0.0(rollup@4.57.1)

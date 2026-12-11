@@ -4,7 +4,7 @@
 import '@testing-library/jest-dom/vitest';
 
 import { cleanup } from '@testing-library/react';
-import { afterEach } from 'vitest';
+import { afterAll, afterEach } from 'vitest';
 
 /**
  * Node 25+ 는 `--localstorage-file` 없이 뜨면 전역 `localStorage` 를 쓸 수 없는 객체로 둔다. 그 전역이 jsdom·happy-dom 의
@@ -30,6 +30,23 @@ function installMemoryStorageIfBroken(name: 'localStorage' | 'sessionStorage') {
 installMemoryStorageIfBroken('localStorage');
 installMemoryStorageIfBroken('sessionStorage');
 
+/** server.ts 가 listen 할 때 남기는 표식 — 이 파일은 msw 를 import 하지 않고 표식만 읽는다(안 쓰는 테스트의 로딩 비용 0). */
+type FirehubMsw = { server: { resetHandlers(): void; close(): void }; unhandledRequests: string[] };
+const getMsw = () => (globalThis as { __firehubMsw?: FirehubMsw }).__firehubMsw;
+
 afterEach(() => {
   cleanup();
+  const m = getMsw();
+  // MSW 를 켠 테스트만 해당 — 미처리 요청 목록을 비우면서 읽고, 핸들러·저장소를 초기화한 뒤 누출이 있었으면 실패시킨다.
+  if (!m) return;
+  const leaked = m.unhandledRequests.splice(0);
+  m.server.resetHandlers();
+  localStorage.clear();
+  if (leaked.length !== 0) {
+    throw new Error(`MSW 핸들러가 없는 요청: ${leaked.join(', ')}`);
+  }
+});
+
+afterAll(() => {
+  getMsw()?.server.close();
 });

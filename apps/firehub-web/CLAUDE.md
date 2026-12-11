@@ -17,9 +17,31 @@ pnpm test:e2e:headed  # 브라우저 창을 띄워서 E2E 테스트 실행
 pnpm test:e2e:ui      # Playwright UI 모드 (인터랙티브 디버깅)
 ```
 
+### 테스트 종류 판정 (WD-1429)
+
+**새 테스트의 기본은 vitest 이다.** E2E 는 happy-dom 이 재지 못하는 이유가 있을 때만 남기고, 그 이유를 판정 태그로 단다(`e2e/require-reason-tag` lint 가 새 E2E 에 태그를 강제한다).
+
+| vitest 로 갈 것 | 파일 |
+|---|---|
+| 순수 로직 | `*.test.ts` |
+| payload, 4xx/5xx 안내, 권한, 조건부 렌더, 유효성, 빈/로딩/실패 상태, 문구, 캐시 갱신, URL 상태 | `*.test.tsx` + MSW |
+
+| 태그 | E2E 로 남기는 이유 |
+|---|---|
+| `@layout` | 폭·겹침·넘침·스크롤·정렬·sticky·반응형 등, happy-dom/jsdom 이 재지 못하는 기하 |
+| `@input` | 포커스 이동·복원, IME, 드래그, 길게 누르기, 호버, 붙여넣기, 파일 드롭, 키보드 탐색 |
+| `@platform` | 다운로드, 클립보드, 실제 SSE/스트림, PDF·인쇄·미디어, 새로고침 뒤 유지, 하드 이동(`window.location.replace/assign`)·세션 만료·사용자 전환, 오프라인 전환 |
+| `@wiring` | 화면당 1건. 라우트 → 페이지 → API → 화면의 대표 정상 흐름 |
+| `@flow` | 여러 화면을 넘나드는 흐름 |
+
+- `@smoke` 는 판정 태그가 아니다. 함께 단다: `test('…', { tag: ['@wiring', '@smoke'] }, …)`
+- 태그는 제목 문자열 안의 `@태그`, 두 번째 인자의 `tag`, 감싸는 `test.describe` 의 같은 두 자리에서 읽는다.
+- 애매할 때 던질 질문: **「happy-dom 에서 이 단언이 거짓 통과하거나 잴 수 없는가 → E2E」**
+- E2E 를 vitest 로 옮길 때: ① 결함 주입으로 새 테스트가 실제로 깨지는지 확인한다 ② 화면당 `@wiring` 1건은 E2E 에 남긴다 ③ 옮긴 뒤 `pnpm e2e:tag-baseline` 으로 기준선(`e2e/untagged-baseline.json`)을 낮춘다.
+
 ### E2E 테스트 (Playwright)
 
-- 설정: `playwright.config.ts`, 테스트 디렉토리: `e2e/`, 176개 테스트
+- 설정: `playwright.config.ts`, 테스트 디렉토리: `e2e/`
 - API 모킹 기반 — `page.route()`로 백엔드 API를 모킹하므로 백엔드(Spring Boot + PostgreSQL) 불필요
 - 모킹 데이터는 `src/types/`의 타입을 적용하여 API 스펙 변경 시 컴파일 에러로 감지
 - 타입 체크: `npx tsc -p tsconfig.e2e.json --noEmit`
@@ -32,7 +54,7 @@ pnpm test:e2e:ui      # Playwright UI 모드 (인터랙티브 디버깅)
 
 #### E2E 테스트 작성 의무 (중요)
 
-**프론트엔드 코드를 수정하거나 새 기능을 추가할 때, 반드시 해당 UI 및 로직에 대한 E2E 회귀 테스트를 함께 작성한다.** 테스트 없는 프론트엔드 변경은 완료로 간주하지 않는다.
+**프론트엔드 코드를 수정하거나 새 기능을 추가할 때, 반드시 회귀 테스트를 함께 작성한다 — 위 「테스트 종류 판정」으로 vitest 또는 판정 태그를 단 E2E.** 테스트 없는 프론트엔드 변경은 완료로 간주하지 않는다.
 
 #### 테스트 품질 기준 — "요소가 보이는가?"만으로는 부족하다
 
@@ -152,6 +174,14 @@ pnpm test:e2e                      # E2E 전체
 pnpm exec playwright test --project=chromium  # 직접 실행
 # 리포트: coverage/e2e/index.html
 ```
+
+### 단위·화면 테스트 (vitest + MSW)
+
+- `renderScreen` 이 기본이다. `renderPage` 는 다른 라우트로 이동한 뒤의 화면, 앱 셸, 권한 라우트 가드, 여러 화면에 걸친 경우에만 쓴다.
+- 처리하지 않은 요청(핸들러 없음)은 실패다.
+- 오류 시험에는 401 대신 403/404/409/500 을 쓴다(401 은 토큰 갱신·로그아웃 흐름을 탄다).
+- 테스트 파일을 잘게 나누지 않는다 — 화면 테스트는 파일마다 모듈 로딩에 수 초가 든다.
+- 커밋 훅(`pre-commit`)은 `VITEST_SKIP_PAGE_TESTS=1` 로 화면·페이지 테스트를 빼고 돈다. 전부는 push 게이트가 돈다.
 
 ### 커버리지 현황 (2026-04-14)
 
