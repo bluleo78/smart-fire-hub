@@ -164,6 +164,10 @@ function infoSnapshotFrom(conn: ApiConnectionResponse) {
   };
 }
 
+/** 연결을 불러오지 못했을 때의 안내(목록 이동·재조회 실패 공통). 재조회 실패는 배경 재조회와 「다시 불러오기」가 같은 id 를 써 토스트 하나로 합친다(WD-1446). */
+const LOAD_FAILED_MESSAGE = '연결 정보를 불러오는 데 실패했습니다.';
+const REFETCH_FAILED_TOAST_ID = 'api-connection-refetch-failed';
+
 /**
  * 연결을 더 보여 줄 수 없는 오류인지(WD-1446) — 다른 곳에서 지워졌거나(404) 권한이 사라졌으면(403) 목록으로 옮긴다.
  * 목록 이동 효과와 충돌 창 다시 불러오기가 같은 기준을 쓰게 한 곳에 둔다.
@@ -497,7 +501,8 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
     if (!connection) return;
     applyAuthSeed(connection);
     // 칸을 지금 연결 값으로 다시 채우니 인증 기준도 그 값에 맞춘다(WD-1446) — 안 그러면 이전 편집 중 재조회가 가져온 남의 변경을
-    // 칸은 보여 주면서 기준은 옛 값이라, 그대로 저장해도 가짜 충돌이 난다.
+    // 칸은 보여 주면서 기준은 옛 값이라, 그대로 저장해도 가짜 충돌이 난다. 내 저장 뒤 재조회 전·실패여도 캐시는 저장 응답이다
+    // (useUpdateApiConnection 이 응답을 캐시에 쓴다, WD-1446 리뷰 후속) — 칸과 기준이 같은 응답에서 온다.
     setAuthBase(connection.updatedAt);
     setIsEditingAuth(true);
   };
@@ -537,9 +542,15 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
   const hasConnection = connection !== undefined;
   const isGone = isGoneError(loadError);
   useEffect(() => {
+    // 보여 줄 연결이 있는데 재조회가 404·403 이 아닌 이유(5xx·네트워크)로 실패하면 옮기지 않고 알리기만 한다(WD-1446 리뷰 후속) —
+    // 예전엔 이 경우 아무 신호가 없었다. 다시 불러오기 경로도 같은 id 로 알려 토스트가 겹치지 않는다.
+    if (!isInvalidId && isError && hasConnection && !isGone) {
+      toast.error(LOAD_FAILED_MESSAGE, { id: REFETCH_FAILED_TOAST_ID });
+      return;
+    }
     if (!isInvalidId && !(isError && (!hasConnection || isGone))) return;
     // 숫자가 아닌 id 는 마운트 즉시 알린다 — 개발 모드 StrictMode 의 이중 실행에도 토스트가 하나만 남게 id 를 준다
-    toast.error('연결 정보를 불러오는 데 실패했습니다.', { id: 'api-connection-not-found' });
+    toast.error(LOAD_FAILED_MESSAGE, { id: 'api-connection-not-found' });
     navigate('/admin/api-connections');
   }, [isError, hasConnection, isGone, isInvalidId, navigate]);
 
@@ -947,7 +958,7 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
       return;
     }
     if (result.isError || !fresh || !section) {
-      toast.error('연결 정보를 불러오는 데 실패했습니다.');
+      toast.error(LOAD_FAILED_MESSAGE, { id: REFETCH_FAILED_TOAST_ID });
       return;
     }
     // 다시 불러온 섹션의 칸과 기준만 바꾼다 — 다른 섹션은 아직 서버 값과 맞춰지지 않았을 수 있다(WD-1446)
