@@ -11,7 +11,6 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.smartfirehub.notification.service.SseEmitterRegistry;
 import com.smartfirehub.proactive.dto.ProactiveJobResponse;
 import com.smartfirehub.proactive.dto.ProactiveResult;
 import com.smartfirehub.proactive.repository.ProactiveMessageRepository;
@@ -30,7 +29,9 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
   @Autowired private ChatDeliveryChannel chatDeliveryChannel;
 
   @MockitoBean private ProactiveMessageRepository messageRepository;
-  @MockitoBean private SseEmitterRegistry sseRegistry;
+  // SSE 알림 전송은 기반(IntegrationTestBase)의 공통 spy sseEmitterRegistrySpy 로 검증한다(WD-1428).
+  // 여기서 다시 목으로 두면 기반 spy 필드가 목을 쥐고 컨텍스트가 갈린다.
+  // 테스트 수신자에게 열린 SSE 연결이 없어 실제 전송은 아무 일도 하지 않는다.
   @MockitoBean private ActiveRecipientResolver recipientResolver;
 
   /** 기본: 지정한 수신자가 모두 받을 수 있다(해석기를 통과시킨다). 거르는 경우는 해당 테스트가 따로 스텁한다. */
@@ -65,7 +66,7 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
 
     verify(messageRepository).create(eq(10L), eq(1L), anyString(), any(), anyString());
     verify(messageRepository, never()).create(eq(20L), anyLong(), anyString(), any(), anyString());
-    verify(sseRegistry, never()).broadcast(eq(20L), any());
+    verify(sseEmitterRegistrySpy, never()).broadcast(eq(20L), any());
   }
 
   /** WD-172: 받을 사람이 아무도 없으면 던진다 — 정상 반환이면 실행 기록에 「채팅으로 전달됨」이 거짓으로 남는다. */
@@ -171,11 +172,11 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
 
     // 3 messages created, each to the correct userId
     verify(messageRepository, times(3)).create(anyLong(), eq(1L), anyString(), any(), anyString());
-    verify(sseRegistry).broadcast(eq(10L), any());
-    verify(sseRegistry).broadcast(eq(20L), any());
-    verify(sseRegistry).broadcast(eq(30L), any());
+    verify(sseEmitterRegistrySpy).broadcast(eq(10L), any());
+    verify(sseEmitterRegistrySpy).broadcast(eq(20L), any());
+    verify(sseEmitterRegistrySpy).broadcast(eq(30L), any());
     // job owner (99) must NOT receive directly
-    verify(sseRegistry, never()).broadcast(eq(99L), any());
+    verify(sseEmitterRegistrySpy, never()).broadcast(eq(99L), any());
   }
 
   @Test
@@ -197,7 +198,7 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
     chatDeliveryChannel.deliver(job, 1L, makeResult(), ReportDeliveryAccess.VISIBLE);
 
     verify(messageRepository, times(1)).create(eq(99L), eq(1L), anyString(), any(), anyString());
-    verify(sseRegistry).broadcast(eq(99L), any());
+    verify(sseEmitterRegistrySpy).broadcast(eq(99L), any());
   }
 
   @Test
@@ -213,7 +214,7 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
 
     // old format -> recipientUserIds empty -> falls back to job owner
     verify(messageRepository, times(1)).create(eq(99L), eq(1L), anyString(), any(), anyString());
-    verify(sseRegistry).broadcast(eq(99L), any());
+    verify(sseEmitterRegistrySpy).broadcast(eq(99L), any());
   }
 
   // ── WD-1423: 열 수 없는 리포트는 채팅 메시지에도 요약 대신 짧은 안내만 저장한다 ──────────

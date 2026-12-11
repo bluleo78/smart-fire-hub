@@ -8,7 +8,6 @@ import static org.mockito.Mockito.*;
 
 import com.opencsv.CSVReader;
 import com.opencsv.CSVReaderBuilder;
-import com.smartfirehub.audit.service.AuditLogService;
 import com.smartfirehub.dataimport.dto.ExportColumnInfo;
 import com.smartfirehub.dataimport.dto.ExportEstimate;
 import com.smartfirehub.dataimport.dto.ExportFormat;
@@ -16,11 +15,9 @@ import com.smartfirehub.dataimport.dto.ExportRequest;
 import com.smartfirehub.dataimport.dto.ExportResult;
 import com.smartfirehub.dataset.dto.CreateDatasetRequest;
 import com.smartfirehub.dataset.dto.DatasetColumnRequest;
-import com.smartfirehub.dataset.service.DataTableRowService;
 import com.smartfirehub.dataset.service.DatasetService;
 import com.smartfirehub.job.dto.AsyncJobStatusResponse;
 import com.smartfirehub.job.repository.AsyncJobRepository;
-import com.smartfirehub.job.service.AsyncJobService;
 import com.smartfirehub.support.IntegrationTestBase;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -53,13 +50,15 @@ class DataExportServiceTest extends IntegrationTestBase {
 
   @Autowired private DSLContext dsl;
 
-  @MockitoBean private DataTableRowService dataTableRowService;
+  /*
+   * DataTableRowService·AuditLogService 는 기반(IntegrationTestBase)의 공통 spy(dataTableRowServiceSpy·auditLogServiceSpy)를
+   * 쓴다(WD-1428). 여기서 다시 @MockitoBean 으로 두면 기반 spy 필드가 조용히 목을 쥐고 이 클래스만 따로 컨텍스트를 띄운다. spy 에
+   * when(...) 은 실제 메서드를 먼저 부르므로 스텁은 doReturn 으로 한다. 감사 기록은 실제로 쓰이지만 클래스가 @Transactional 이라
+   * 시험 끝에 함께 롤백된다. AsyncJobService 는 이 시험의 동기 경로·속도 제한 경로가 부르지 않아 따로 두지 않는다.
+   */
 
-  @MockitoBean private AsyncJobService asyncJobService;
-
+  /** 작업 상태 행을 시험마다 원하는 값으로 꾸며야 해 목으로 둔다 — 기반이 spy 하지 않는 타입이라 공통 spy 와 겹치지 않는다. */
   @MockitoBean private AsyncJobRepository asyncJobRepository;
-
-  @MockitoBean private AuditLogService auditLogService;
 
   /** 비동기 Export 실행 위임 빈 — 테스트에서는 mock으로 대체하여 실제 비동기 실행 없이 동작 */
   @MockitoBean private DataExportAsyncRunner asyncRunner;
@@ -118,9 +117,15 @@ class DataExportServiceTest extends IntegrationTestBase {
             .id();
 
     // Default mocks
-    when(dataTableRowService.countRows(anyString(), anyList(), any(), anyMap())).thenReturn(10L);
+    doReturn(10L).when(dataTableRowServiceSpy).countRows(anyString(), anyList(), any(), anyMap());
 
-    when(dataTableRowService.queryData(
+    doReturn(
+            List.of(
+                Map.<String, Object>of("name", "테스트1", "value", 100),
+                Map.<String, Object>of("name", "테스트2", "value", 200)),
+            List.of())
+        .when(dataTableRowServiceSpy)
+        .queryData(
             eq("test_exp_data"),
             anyList(),
             anyList(),
@@ -129,14 +134,20 @@ class DataExportServiceTest extends IntegrationTestBase {
             anyInt(),
             any(),
             any(),
-            anyMap()))
-        .thenReturn(
-            List.of(
-                Map.<String, Object>of("name", "테스트1", "value", 100),
-                Map.<String, Object>of("name", "테스트2", "value", 200)))
-        .thenReturn(List.of());
+            anyMap());
 
-    when(dataTableRowService.queryData(
+    doReturn(
+            List.of(
+                Map.<String, Object>of(
+                    "label", "서울시청", "geom", "{\"type\":\"Point\",\"coordinates\":[126.97,37.56]}"),
+                Map.<String, Object>of(
+                    "label",
+                    "부산시청",
+                    "geom",
+                    "{\"type\":\"Point\",\"coordinates\":[129.07,35.18]}")),
+            List.of())
+        .when(dataTableRowServiceSpy)
+        .queryData(
             eq("test_geo_exp"),
             anyList(),
             anyList(),
@@ -145,17 +156,7 @@ class DataExportServiceTest extends IntegrationTestBase {
             anyInt(),
             any(),
             any(),
-            anyMap()))
-        .thenReturn(
-            List.of(
-                Map.<String, Object>of(
-                    "label", "서울시청", "geom", "{\"type\":\"Point\",\"coordinates\":[126.97,37.56]}"),
-                Map.<String, Object>of(
-                    "label",
-                    "부산시청",
-                    "geom",
-                    "{\"type\":\"Point\",\"coordinates\":[129.07,35.18]}")))
-        .thenReturn(List.of());
+            anyMap());
 
     when(asyncJobRepository.findActiveByUserAndJobType(anyLong(), anyString()))
         .thenReturn(List.of());
@@ -247,7 +248,9 @@ class DataExportServiceTest extends IntegrationTestBase {
 
   @Test
   void exportDataset_withColumnSelection_usesSelectedColumns() throws Exception {
-    when(dataTableRowService.queryData(
+    doReturn(List.of(Map.<String, Object>of("name", "선택테스트")), List.of())
+        .when(dataTableRowServiceSpy)
+        .queryData(
             eq("test_exp_data"),
             eq(List.of("name")),
             anyList(),
@@ -256,9 +259,7 @@ class DataExportServiceTest extends IntegrationTestBase {
             anyInt(),
             any(),
             any(),
-            anyMap()))
-        .thenReturn(List.of(Map.<String, Object>of("name", "선택테스트")))
-        .thenReturn(List.of());
+            anyMap());
 
     ExportRequest request = new ExportRequest(ExportFormat.CSV, List.of("name"), null, null);
     ExportResult result =
@@ -275,9 +276,12 @@ class DataExportServiceTest extends IntegrationTestBase {
 
   @Test
   void exportDataset_withSearch_passesSearchToQuery() throws Exception {
-    when(dataTableRowService.countRows(eq("test_exp_data"), anyList(), eq("검색어"), anyMap()))
-        .thenReturn(5L);
-    when(dataTableRowService.queryData(
+    doReturn(5L)
+        .when(dataTableRowServiceSpy)
+        .countRows(eq("test_exp_data"), anyList(), eq("검색어"), anyMap());
+    doReturn(List.of(Map.<String, Object>of("name", "결과", "value", 1)), List.of())
+        .when(dataTableRowServiceSpy)
+        .queryData(
             eq("test_exp_data"),
             anyList(),
             anyList(),
@@ -286,9 +290,7 @@ class DataExportServiceTest extends IntegrationTestBase {
             anyInt(),
             any(),
             any(),
-            anyMap()))
-        .thenReturn(List.of(Map.<String, Object>of("name", "결과", "value", 1)))
-        .thenReturn(List.of());
+            anyMap());
 
     ExportRequest request = new ExportRequest(ExportFormat.CSV, null, "검색어", null);
     ExportResult result =
@@ -297,12 +299,12 @@ class DataExportServiceTest extends IntegrationTestBase {
 
     assertThat(result.streamingBody()).isNotNull();
     // countRows is called eagerly in exportDataset, queryData is lazy inside StreamingResponseBody
-    verify(dataTableRowService).countRows(eq("test_exp_data"), anyList(), eq("검색어"), anyMap());
+    verify(dataTableRowServiceSpy).countRows(eq("test_exp_data"), anyList(), eq("검색어"), anyMap());
 
     // Verify queryData is called with search when body is written
     byte[] bytes = writeToBytes(result.streamingBody());
     assertThat(bytes).isNotEmpty();
-    verify(dataTableRowService, atLeastOnce())
+    verify(dataTableRowServiceSpy, atLeastOnce())
         .queryData(
             eq("test_exp_data"),
             anyList(),
@@ -332,8 +334,9 @@ class DataExportServiceTest extends IntegrationTestBase {
 
   @Test
   void exportDataset_rateLimitExceeded_throwsException() {
-    when(dataTableRowService.countRows(anyString(), anyList(), any(), anyMap()))
-        .thenReturn(100_000L);
+    doReturn(100_000L)
+        .when(dataTableRowServiceSpy)
+        .countRows(anyString(), anyList(), any(), anyMap());
     when(asyncJobRepository.findActiveByUserAndJobType(userId, "DATA_EXPORT"))
         .thenReturn(
             List.of(
@@ -404,7 +407,9 @@ class DataExportServiceTest extends IntegrationTestBase {
                     null),
                 userId)
             .id();
-    when(dataTableRowService.queryData(
+    doReturn(injectionRows(), List.of())
+        .when(dataTableRowServiceSpy)
+        .queryData(
             eq("test_inj_exp"),
             anyList(),
             anyList(),
@@ -413,9 +418,7 @@ class DataExportServiceTest extends IntegrationTestBase {
             anyInt(),
             any(),
             any(),
-            anyMap()))
-        .thenReturn(injectionRows())
-        .thenReturn(List.of());
+            anyMap());
     return id;
   }
 
@@ -598,7 +601,7 @@ class DataExportServiceTest extends IntegrationTestBase {
     dataExportService.exportDataset(
         datasetId, request, userId, "exporttest", "127.0.0.1", "test-agent");
 
-    verify(auditLogService)
+    verify(auditLogServiceSpy)
         .log(
             eq(userId),
             eq("exporttest"),

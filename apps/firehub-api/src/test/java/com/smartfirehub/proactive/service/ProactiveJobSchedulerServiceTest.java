@@ -44,7 +44,8 @@ class ProactiveJobSchedulerServiceTest extends IntegrationTestBase {
   @MockitoBean
   private com.smartfirehub.proactive.repository.AnomalyEventRepository anomalyEventRepository;
 
-  @MockitoBean private com.smartfirehub.notification.service.SseEmitterRegistry sseEmitterRegistry;
+  // SseEmitterRegistry 는 이 시험에서 쓰지 않아 목을 두지 않는다 — 기반(IntegrationTestBase)이 이미 공통 spy 로 두므로 여기서 다시
+  // 목으로 두면 기반 spy 필드가 목을 쥐고 컨텍스트만 갈린다(WD-1428).
 
   private Long testUserId;
 

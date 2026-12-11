@@ -6,7 +6,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
-import com.smartfirehub.audit.service.AuditLogService;
 import com.smartfirehub.dataimport.dto.ExportFormat;
 import com.smartfirehub.dataimport.dto.ExportRequest;
 import com.smartfirehub.dataimport.dto.ExportResult;
@@ -15,11 +14,9 @@ import com.smartfirehub.dataset.dto.CreateDatasetRequest;
 import com.smartfirehub.dataset.dto.DatasetColumnRequest;
 import com.smartfirehub.dataset.dto.DatasetResponse;
 import com.smartfirehub.dataset.exception.DatasetNotFoundException;
-import com.smartfirehub.dataset.service.DataTableRowService;
 import com.smartfirehub.dataset.service.DatasetService;
 import com.smartfirehub.job.dto.AsyncJobStatusResponse;
 import com.smartfirehub.job.repository.AsyncJobRepository;
-import com.smartfirehub.job.service.AsyncJobService;
 import com.smartfirehub.support.IntegrationTestBase;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
@@ -49,10 +46,15 @@ class DataExportServiceExtTest extends IntegrationTestBase {
   @Autowired private DatasetService datasetService;
   @Autowired private DSLContext dsl;
 
-  @MockitoBean private DataTableRowService dataTableRowService;
-  @MockitoBean private AsyncJobService asyncJobService;
+  /*
+   * DataTableRowService·AsyncJobService·AuditLogService 는 기반(IntegrationTestBase)의 공통 spy(dataTableRowServiceSpy·
+   * asyncJobServiceSpy·auditLogServiceSpy)를 쓴다(WD-1428). 여기서 다시 @MockitoBean 으로 두면 기반 spy 필드가 조용히 목을 쥐고
+   * 이 클래스만 따로 컨텍스트를 띄운다. spy 에 when(...) 은 실제 메서드를 먼저 부르므로 스텁은 doReturn 으로 한다. 이 시험들은 감사
+   * 기록 경로(동기 내보내기)를 타지 않아 감사 spy 는 스텁하지 않는다.
+   */
+
+  /** 작업 상태 행을 시험마다 원하는 값으로 꾸며야 해 목으로 둔다 — 기반이 spy 하지 않는 타입이라 공통 spy 와 겹치지 않는다. */
   @MockitoBean private AsyncJobRepository asyncJobRepository;
-  @MockitoBean private AuditLogService auditLogService;
 
   /** 비동기 Export 실행을 DataExportService로부터 위임받는 별도 빈 — mock으로 실제 비동기 실행 없이 위임 여부만 검증 */
   @MockitoBean private DataExportAsyncRunner asyncRunner;
@@ -89,11 +91,11 @@ class DataExportServiceExtTest extends IntegrationTestBase {
                 userId)
             .id();
 
-    when(dataTableRowService.countRows(anyString(), anyList(), any(), anyMap())).thenReturn(5L);
-    when(dataTableRowService.queryData(
-            anyString(), anyList(), anyList(), any(), anyInt(), anyInt(), any(), any(), anyMap()))
-        .thenReturn(List.of(Map.<String, Object>of("name", "홍길동", "age", 30)))
-        .thenReturn(List.of());
+    doReturn(5L).when(dataTableRowServiceSpy).countRows(anyString(), anyList(), any(), anyMap());
+    doReturn(List.of(Map.<String, Object>of("name", "홍길동", "age", 30)), List.of())
+        .when(dataTableRowServiceSpy)
+        .queryData(
+            anyString(), anyList(), anyList(), any(), anyInt(), anyInt(), any(), any(), anyMap());
     when(asyncJobRepository.findActiveByUserAndJobType(anyLong(), anyString()))
         .thenReturn(List.of());
   }
@@ -362,11 +364,14 @@ class DataExportServiceExtTest extends IntegrationTestBase {
   @Test
   void exportDataset_largeDataset_delegatesToAsyncRunner() {
     // SYNC_THRESHOLD(50,000)보다 큰 row count → async 경로
-    when(dataTableRowService.countRows(anyString(), anyList(), any(), anyMap()))
-        .thenReturn(DataExportService.SYNC_THRESHOLD + 1L);
+    doReturn(DataExportService.SYNC_THRESHOLD + 1L)
+        .when(dataTableRowServiceSpy)
+        .countRows(anyString(), anyList(), any(), anyMap());
     when(asyncJobRepository.findActiveByUserAndJobType(userId, "DATA_EXPORT"))
         .thenReturn(List.of());
-    when(asyncJobService.createJob(any(), any(), any(), any(), any())).thenReturn("async-job-id-1");
+    doReturn("async-job-id-1")
+        .when(asyncJobServiceSpy)
+        .createJob(any(), any(), any(), any(), any());
 
     ExportRequest request = new ExportRequest(ExportFormat.CSV, null, null, null);
     ExportResult result =
