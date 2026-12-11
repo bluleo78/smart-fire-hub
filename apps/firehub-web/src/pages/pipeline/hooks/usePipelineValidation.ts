@@ -11,6 +11,7 @@ import { iGa } from '@/lib/utils';
 import { editorPipelineSchema } from '@/lib/validations/pipeline';
 import type { DatasetResponse } from '@/types/dataset';
 
+import { normalizeLoadStrategy } from '../utils/load-strategy';
 import type { EditorAction, PipelineEditorState, ValidationError } from './pipelineEditorReducer';
 import {
   AI_OUTPUT_COLUMNS_FIELD,
@@ -95,7 +96,8 @@ export function usePipelineValidation(
         scriptMasked: step.scriptMasked,
         outputDatasetId: step.outputDatasetId,
         inputDatasetIds: step.inputDatasetIds,
-        loadStrategy: step.loadStrategy,
+        // 레거시 소문자 저장값(append 등)이 enum 검증에 막히지 않게 표준 이름으로 검증한다(저장 payload 와 같은 규칙, WD-1316 리뷰)
+        loadStrategy: normalizeLoadStrategy(step.loadStrategy),
         apiConfig: step.apiConfig,
         apiConnectionId: step.apiConnectionId,
       });

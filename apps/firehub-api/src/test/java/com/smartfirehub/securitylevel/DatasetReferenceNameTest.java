@@ -1842,4 +1842,291 @@ class DatasetReferenceNameTest extends IntegrationTestBase {
     assertThat(stepAt(p, highToken, 1).get("aiConfig").get("prompt").asText())
         .isEqualTo("숨은 분류 기준");
   }
+
+  // ---------------------------------------------------------------- WD-1316: 가린 스텝의 로드 전략
+
+  private static final String INCREMENTAL_SQL =
+      "SELECT * FROM {{#1}} WHERE updated_at > {{last_run_at}}";
+  private static final String LOAD_STRATEGY_CHANGE_CLAUSE = "원문을 볼 수 없는 스텝의 로드 전략은 바꿀 수 없습니다";
+  private static final String MASKED_INVALID_CLAUSE = "원문을 볼 수 없는 스텝의 스크립트가 지금 저장 규칙을 통과하지 못합니다";
+
+  /** 숨긴 출력에 증분 SQL(APPEND)을 가진 가린 스텝 파이프라인을 높은 등급으로 만든다 — 낮은 등급에는 원문이 가려진다. */
+  private long createIncrementalAppendPipelineAsHigh() throws Exception {
+    Map<String, Object> s = sqlStep("s1", hiddenId);
+    s.put("scriptContent", INCREMENTAL_SQL);
+    s.put("loadStrategy", "APPEND");
+    return createScriptPipelineAsHigh(s);
+  }
+
+  /** 파이프라인 첫 스텝의 저장 로드 전략을 DB 에서 직접 읽는다. */
+  private String storedLoadStrategy(long pipelineId) {
+    return TenantRlsTestSupport.runInTenantTransaction(
+        fixtureTransactionTemplate,
+        DEFAULT_TEST_TENANT_ID,
+        (Supplier<String>)
+            () ->
+                dsl.fetchValue(
+                        "select load_strategy from pipeline_step where pipeline_id = ? order by"
+                            + " step_order limit 1",
+                        pipelineId)
+                    .toString());
+  }
+
+  private MockHttpServletResponse putAsLow(long p, Map<String, Object> step) throws Exception {
+    return send(put("/api/v1/pipelines/" + p), lowToken, pipelineBody("v2", List.of(step)));
+  }
+
+  @Test
+  void update_maskedStepLoadStrategyChangedToReplace_rejectedWithoutIncrementalClue()
+      throws Exception {
+    long p = createIncrementalAppendPipelineAsHigh();
+    assertThat(step(p, lowToken).get("scriptMasked").asBoolean()).isTrue();
+    Map<String, Object> s = maskedStepResent(p, null);
+    s.put("loadStrategy", "REPLACE");
+    MockHttpServletResponse r = putAsLow(p, s);
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
+    assertThat(r.getContentAsString())
+        .contains(LOAD_STRATEGY_CHANGE_CLAUSE)
+        .doesNotContain("last_run_at")
+        .doesNotContain("REPLACE 와 함께");
+    assertThat(storedLoadStrategy(p)).isEqualTo("APPEND");
+    assertThat(storedScript(p)).isEqualTo(INCREMENTAL_SQL);
+  }
+
+  @Test
+  void update_maskedStepLoadStrategyChangedToMerge_rejectedWithoutPkClue() throws Exception {
+    long p = createIncrementalAppendPipelineAsHigh();
+    assertThat(step(p, lowToken).get("scriptMasked").asBoolean()).isTrue();
+    Map<String, Object> s = maskedStepResent(p, null);
+    s.put("loadStrategy", "MERGE");
+    MockHttpServletResponse r = putAsLow(p, s);
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
+    assertThat(r.getContentAsString())
+        .contains(LOAD_STRATEGY_CHANGE_CLAUSE)
+        .doesNotContain("PK")
+        .doesNotContain("SELECT 스텝에만");
+    assertThat(storedLoadStrategy(p)).isEqualTo("APPEND");
+  }
+
+  @Test
+  void update_maskedStepLoadStrategyUnchanged_saves() throws Exception {
+    long p = createIncrementalAppendPipelineAsHigh();
+    assertThat(step(p, lowToken).get("scriptMasked").asBoolean()).isTrue();
+    Map<String, Object> s = maskedStepResent(p, null);
+    s.put("loadStrategy", "APPEND");
+    MockHttpServletResponse r = putAsLow(p, s);
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(200);
+    assertThat(storedLoadStrategy(p)).isEqualTo("APPEND");
+    assertThat(storedScript(p)).isEqualTo(INCREMENTAL_SQL);
+  }
+
+  @Test
+  void update_maskedStepLoadStrategyOmittedButStoredAppend_rejected() throws Exception {
+    long p = createIncrementalAppendPipelineAsHigh();
+    assertThat(step(p, lowToken).get("scriptMasked").asBoolean()).isTrue();
+    Map<String, Object> s = maskedStepResent(p, null);
+    s.remove("loadStrategy");
+    MockHttpServletResponse r = putAsLow(p, s);
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
+    assertThat(r.getContentAsString()).contains("받은 loadStrategy 를 그대로 보내세요");
+    assertThat(storedLoadStrategy(p)).isEqualTo("APPEND");
+  }
+
+  @Test
+  void update_maskedStepStoredLowercaseAppendResentAsIs_saves() throws Exception {
+    // WD-1316 리뷰: 화면은 선택을 잠그고 받은 값(레거시 소문자 append)을 그대로 돌려보낸다 — 그래도 저장돼야 한다.
+    long p = createIncrementalAppendPipelineAsHigh();
+    assertThat(step(p, lowToken).get("scriptMasked").asBoolean()).isTrue();
+    Map<String, Object> s = maskedStepResent(p, null);
+    setStoredLoadStrategy(((Number) s.get("id")).longValue(), "append");
+    s.put("loadStrategy", "append");
+    MockHttpServletResponse r = putAsLow(p, s);
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(200);
+  }
+
+  @Test
+  void update_maskedStepStoredLowercaseAppendResentAsAppend_saves() throws Exception {
+    long p = createIncrementalAppendPipelineAsHigh();
+    assertThat(step(p, lowToken).get("scriptMasked").asBoolean()).isTrue();
+    Map<String, Object> s = maskedStepResent(p, null);
+    setStoredLoadStrategy(((Number) s.get("id")).longValue(), "append");
+    s.put("loadStrategy", "APPEND");
+    MockHttpServletResponse r = putAsLow(p, s);
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(200);
+  }
+
+  /** 가린 API_CALL 파이프라인(저장 로드 전략 REPLACE)을 높은 등급으로 만든다. */
+  private long createMaskedApiCallPipelineAsHigh() throws Exception {
+    long p =
+        createScriptPipelineAsHigh(
+            apiCallStep("api", visibleId, List.of(hiddenId), "https://example.com/data"));
+    assertThat(step(p, lowToken).get("scriptMasked").asBoolean()).isTrue();
+    return p;
+  }
+
+  @Test
+  void update_maskedApiCallStepLowercaseResendOfStoredValue_storesStoredValueNotNewLowercase()
+      throws Exception {
+    // WD-1316 리뷰: 저장값(REPLACE)과 대소문자만 다른 새 값 "replace" 는 받아도 비표준 값으로 저장하지 않는다.
+    long p = createMaskedApiCallPipelineAsHigh();
+    Map<String, Object> s = maskedApiStepResent(p, List.of(hiddenId));
+    s.put("loadStrategy", "replace");
+    MockHttpServletResponse r = putAsLow(p, s);
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(200);
+    assertThat(storedLoadStrategy(p)).isEqualTo("REPLACE");
+  }
+
+  @Test
+  void update_maskedApiCallStepLowercaseDifferentFromStored_rejectedAndNotStored()
+      throws Exception {
+    // 저장값과 다른 소문자 값은 일반 스텝처럼 엄격히 거부한다.
+    long p = createMaskedApiCallPipelineAsHigh();
+    Map<String, Object> s = maskedApiStepResent(p, List.of(hiddenId));
+    s.put("loadStrategy", "append");
+    MockHttpServletResponse r = putAsLow(p, s);
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
+    assertThat(storedLoadStrategy(p)).isEqualTo("REPLACE");
+  }
+
+  @Test
+  void update_maskedApiCallStepLegacyLowercaseStoredRoundTrip_keepsLegacyValue() throws Exception {
+    // 레거시 소문자 저장값을 그대로 왕복하는 저장은 계속 통과하고 값은 그대로 남는다.
+    long p = createMaskedApiCallPipelineAsHigh();
+    setStoredLoadStrategy(step(p, highToken).get("id").asLong(), "append");
+    Map<String, Object> s = maskedApiStepResent(p, List.of(hiddenId));
+    s.put("loadStrategy", "append");
+    MockHttpServletResponse r = putAsLow(p, s);
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(200);
+    assertThat(storedLoadStrategy(p)).isEqualTo("append");
+  }
+
+  @Test
+  void update_highClearanceChangesLoadStrategyOfSameStep_saves() throws Exception {
+    // 양성 대조: 원문을 볼 수 있는 등급은 로드 전략을 바꿀 수 있다.
+    long p = createPipelineAsHigh(hiddenId);
+    JsonNode got = step(p, highToken);
+    assertThat(got.get("scriptMasked").asBoolean()).isFalse();
+    Map<String, Object> s = sqlStep(got.get("name").asText(), hiddenId);
+    s.put("id", got.get("id").asLong());
+    s.put("scriptContent", got.get("scriptContent").asText());
+    s.put("loadStrategy", "APPEND");
+    MockHttpServletResponse r =
+        send(put("/api/v1/pipelines/" + p), highToken, pipelineBody("v2", List.of(s)));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(200);
+    assertThat(storedLoadStrategy(p)).isEqualTo("APPEND");
+  }
+
+  @Test
+  void update_highClearanceIncrementalToReplace_stillGetsDetailedMessage() throws Exception {
+    // 대조: 문구 치환은 원문을 못 보는 편집자에게만 걸린다.
+    long p = createIncrementalAppendPipelineAsHigh();
+    JsonNode got = step(p, highToken);
+    Map<String, Object> s = sqlStep(got.get("name").asText(), hiddenId);
+    s.put("id", got.get("id").asLong());
+    s.put("scriptContent", got.get("scriptContent").asText());
+    s.put("loadStrategy", "REPLACE");
+    MockHttpServletResponse r =
+        send(put("/api/v1/pipelines/" + p), highToken, pipelineBody("v2", List.of(s)));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
+    assertThat(r.getContentAsString()).contains("{{last_run_at}} 은 REPLACE 와 함께 쓸 수 없습니다");
+  }
+
+  @Test
+  void update_maskedStepStoredReplaceWithIncremental_unchangedResend_rejectedWithoutClue()
+      throws Exception {
+    long p = createPipelineAsHigh(hiddenId);
+    TenantRlsTestSupport.runInTenantTransaction(
+        fixtureTransactionTemplate,
+        DEFAULT_TEST_TENANT_ID,
+        () ->
+            dsl.execute(
+                "update pipeline_step set script_content = ?, load_strategy = 'REPLACE'"
+                    + " where pipeline_id = ?",
+                INCREMENTAL_SQL,
+                p));
+    MockHttpServletResponse r = putAsLow(p, maskedStepResent(p, null));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
+    assertThat(r.getContentAsString())
+        .contains(MASKED_INVALID_CLAUSE)
+        .doesNotContain("last_run_at");
+  }
+
+  @Test
+  void
+      update_maskedApiCallStepStoredMappingToMissingColumn_unchangedResend_rejectedWithoutColumnClue()
+          throws Exception {
+    long p =
+        createScriptPipelineAsHigh(
+            apiCallStep("api", visibleId, List.of(hiddenId), "https://example.com/data"));
+    TenantRlsTestSupport.runInTenantTransaction(
+        fixtureTransactionTemplate,
+        DEFAULT_TEST_TENANT_ID,
+        () ->
+            dsl.execute(
+                "update pipeline_step set api_config = api_config ||"
+                    + " '{\"fieldMappings\":[{\"sourceField\":\"a\",\"targetColumn\":\"secret_marker_col\"}]}'::jsonb"
+                    + " where pipeline_id = ?",
+                p));
+    assertThat(step(p, lowToken).get("scriptMasked").asBoolean()).isTrue();
+    MockHttpServletResponse r = putAsLow(p, maskedApiStepResent(p, List.of(hiddenId)));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
+    assertThat(r.getContentAsString())
+        .contains(MASKED_INVALID_CLAUSE)
+        .doesNotContain("secret_marker_col");
+
+    // 대조: 설정을 볼 수 있는 등급이 그대로 보내면 컬럼 이름이 담긴 상세 문구를 받는다.
+    JsonNode high = step(p, highToken);
+    Map<String, Object> s = new LinkedHashMap<>();
+    s.put("id", high.get("id").asLong());
+    s.put("name", high.get("name").asText());
+    s.put("scriptType", "API_CALL");
+    s.put("outputDatasetId", visibleId);
+    s.put("inputDatasetIds", List.of(hiddenId));
+    s.put("loadStrategy", "REPLACE");
+    s.put(
+        "apiConfig",
+        new com.fasterxml.jackson.databind.ObjectMapper()
+            .readValue(high.get("apiConfig").toString(), Map.class));
+    MockHttpServletResponse hr =
+        send(put("/api/v1/pipelines/" + p), highToken, pipelineBody("v2", List.of(s)));
+    assertThat(hr.getStatus()).as(hr.getContentAsString()).isEqualTo(400);
+    assertThat(hr.getContentAsString()).contains("출력 데이터셋에 없는 컬럼입니다: secret_marker_col");
+  }
+
+  @Test
+  void update_maskedApiCallStepStoredDuplicateMapping_unchangedResend_rejectedWithoutColumnClue()
+      throws Exception {
+    // WD-1316 최종 리뷰: 이미 잘못(대상 컬럼 중복) 저장된 가린 API_CALL 설정을 그대로 보내도 중복 컬럼 이름이 문구에 실리지 않는다.
+    long p =
+        createScriptPipelineAsHigh(
+            apiCallStep("api", visibleId, List.of(hiddenId), "https://example.com/data"));
+    TenantRlsTestSupport.runInTenantTransaction(
+        fixtureTransactionTemplate,
+        DEFAULT_TEST_TENANT_ID,
+        () ->
+            dsl.execute(
+                "update pipeline_step set api_config = api_config ||"
+                    + " '{\"fieldMappings\":[{\"sourceField\":\"a\",\"targetColumn\":\"secret_dup_col\"},"
+                    + "{\"sourceField\":\"b\",\"targetColumn\":\"secret_dup_col\"}]}'::jsonb"
+                    + " where pipeline_id = ?",
+                p));
+    assertThat(step(p, lowToken).get("scriptMasked").asBoolean()).isTrue();
+    MockHttpServletResponse r = putAsLow(p, maskedApiStepResent(p, List.of(hiddenId)));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
+    assertThat(r.getContentAsString())
+        .contains(MASKED_INVALID_CLAUSE)
+        .doesNotContain("secret_dup_col");
+  }
+
+  @Test
+  void update_maskedStepStoredMergeOutputWithoutPk_unchangedResend_rejectedWithoutPkClue()
+      throws Exception {
+    long p = createPipelineAsHigh(hiddenId);
+    Map<String, Object> s = maskedStepResent(p, null);
+    setStoredLoadStrategy(((Number) s.get("id")).longValue(), "MERGE");
+    s.put("loadStrategy", "MERGE");
+    MockHttpServletResponse r = putAsLow(p, s);
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
+    assertThat(r.getContentAsString()).contains(MASKED_INVALID_CLAUSE).doesNotContain("PK");
+  }
 }

@@ -118,6 +118,24 @@ public record PipelineStepRequest(
         id);
   }
 
+  /** loadStrategy 만 바꾼 복사본 — 다른 필드는 그대로 둔다(가린 스텝의 저장 값 정규화용, WD-1316). */
+  public PipelineStepRequest withLoadStrategy(String newLoadStrategy) {
+    return new PipelineStepRequest(
+        name,
+        description,
+        scriptType,
+        scriptContent,
+        outputDatasetId,
+        inputDatasetIds,
+        dependsOnStepNames,
+        newLoadStrategy,
+        apiConfig,
+        aiConfig,
+        pythonConfig,
+        apiConnectionId,
+        id);
+  }
+
   /** aiConfig 만 바꾼 복사본 — 다른 필드는 그대로 둔다(가린 AI_CLASSIFY 스텝 설정 되채움용, WD-1313). */
   public PipelineStepRequest withAiConfig(Map<String, Object> newAiConfig) {
     return new PipelineStepRequest(

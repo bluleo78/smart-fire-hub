@@ -281,7 +281,14 @@ public class PipelineService {
         }
         // 응답 필드 매핑의 빈 행·형식·중복은 데이터를 보지 않는 검사라 보안 판정 전에 둔다(WD-154). 출력 데이터셋에 컬럼이 있는지는
         // 아래 출력 판정 뒤에 본다(존재 오라클 방지).
-        validateApiCallFieldMappings(stepRequest);
+        try {
+          validateApiCallFieldMappings(stepRequest);
+        } catch (IllegalArgumentException e) {
+          // WD-1316 최종 리뷰: 되채운(가린) API_CALL 설정이 이미 잘못 저장돼 있으면 중복·형식 문구에 숨긴 대상 컬럼 이름이 실린다 —
+          // 원문을 못 보는 편집자에게는 단서 없는 문구로 바꾼다(아래 validateApiCallTargetsExist 와 같은 방식).
+          String masked = maskedScriptError(restoredScriptIndexes, i, stepRequest.name());
+          throw masked == null ? e : new IllegalArgumentException(masked);
+        }
         validateApiCallPagination(stepRequest);
         validateApiCallMaxResponseSize(stepRequest, storedStep);
         // WD-986 ①: 표준이 아닌 HTTP 메서드는 실행 시점이 아니라 저장 때 막는다 — 안내 문구는 실행기와 같다. 이미 잘못 저장된 스텝을
@@ -372,7 +379,13 @@ public class PipelineService {
       // WD-154: API_CALL 매핑의 대상 컬럼이 지정 출력 데이터셋에 실제로 있는지 — 출력·입력 보안 판정을 모두 지난 뒤에만 본다. 앞에 두면 볼
       // 수 없는(또는 없는) 데이터셋 id 로 컬럼 이름을 떠보는 존재 오라클이 된다.
       if ("API_CALL".equals(stepRequest.scriptType())) {
-        validateApiCallTargetsExist(stepRequest, editorUserId);
+        try {
+          validateApiCallTargetsExist(stepRequest, editorUserId);
+        } catch (IllegalArgumentException e) {
+          // WD-1316: 되채운(가린) API_CALL 설정의 매핑 대상 컬럼 이름이 문구에 실려 원문을 못 보는 편집자에게 드러나지 않게 치환한다.
+          String masked = maskedScriptError(restoredScriptIndexes, i, stepRequest.name());
+          throw masked == null ? e : new IllegalArgumentException(masked);
+        }
       }
 
       // PYTHON 스텝 escalation 코드(shell/동적실행 등) 차단 — pythonConfig 유무와 무관하게 항상 검증 (#270)
@@ -419,10 +432,27 @@ public class PipelineService {
       // 출력 방식 검증 — 문자열로만 저장되던 값을 enum 으로 고정한다(알 수 없는 값이 REPLACE 로 조용히 폴백되던 경로 차단).
       String strategy = stepRequest.loadStrategy() != null ? stepRequest.loadStrategy() : "REPLACE";
       LoadStrategy ls;
-      try {
-        ls = LoadStrategy.valueOf(strategy);
-      } catch (IllegalArgumentException e) {
-        throw new IllegalArgumentException("알 수 없는 로드 전략입니다: " + strategy);
+      // WD-1316 리뷰: 되채운 가린 스텝은 저장값과 대소문자만 다른 경우에만 느슨하게 받는다 — 저장값이 레거시 소문자(append 등)여도
+      // 화면·AI 는 그 값을 대문자로 돌려보내므로, 대소문자까지 가리면 원문을 못 보는 편집자는 영영 저장할 수 없다. 저장값과 다른 값(새
+      // 소문자 값 포함)은 일반 스텝과 같이 엄격히 검증하고, 같은 경우에도 받은 문자열이 아니라 저장값을 그대로 저장해 레거시 값을 유지한다.
+      // storedStrategy: 되채운 스텝의 저장값(없으면 기본 REPLACE) — 비교와 저장 모두 이 값 하나로 한다. 되채운 스텝이 아니면 null.
+      String storedStrategy = null;
+      if (restoredScriptIndexes.contains(i) && existingSteps != null && i < existingSteps.size()) {
+        String raw = existingSteps.get(i).loadStrategy();
+        storedStrategy = raw != null ? raw : "REPLACE";
+      }
+      boolean sameAsStoredIgnoringCase =
+          storedStrategy != null && strategy.equalsIgnoreCase(storedStrategy);
+      if (sameAsStoredIgnoringCase) {
+        ls =
+            LoadStrategy.parse(strategy)
+                .orElseThrow(() -> new IllegalArgumentException("알 수 없는 로드 전략입니다: " + strategy));
+      } else {
+        try {
+          ls = LoadStrategy.valueOf(strategy);
+        } catch (IllegalArgumentException e) {
+          throw new IllegalArgumentException("알 수 없는 로드 전략입니다: " + strategy);
+        }
       }
       // 증분 스텝은 REPLACE 와 양립할 수 없다 — REPLACE 는 매 실행 출력을 비우므로, 변경분만 읽는
       // SELECT 와 합치면 출력에 "이번에 바뀐 행"만 남고 나머지가 전부 사라진다(조용한 데이터 손실).
@@ -430,9 +460,14 @@ public class PipelineService {
       if (ls == LoadStrategy.REPLACE
           && LastRunAtPlaceholder.isIncrementalStep(
               stepRequest.scriptType(), stepRequest.scriptContent())) {
+        // WD-1316: 되채운 가린 스텝이면 증분 여부(원문 단서)를 싣지 않는 문구로 바꾼다.
         throw new IllegalArgumentException(
-            "{{last_run_at}} 은 REPLACE 와 함께 쓸 수 없습니다(매 실행 출력이 변경분만 남습니다). MERGE 를 사용하세요: "
-                + stepRequest.name());
+            maskIfRestored(
+                restoredScriptIndexes,
+                i,
+                stepRequest.name(),
+                "{{last_run_at}} 은 REPLACE 와 함께 쓸 수 없습니다(매 실행 출력이 변경분만 남습니다). MERGE 를 사용하세요: "
+                    + stepRequest.name()));
       }
       // REPLACE 가 비울 출력을 SQL 이 스스로 읽거나 고치는가(WD-426, 규칙은 OutputSelfReference — 실행 시점도 같은 판정으로 2차
       // 방어한다). 새 스텝이거나 SQL·출력 방식·출력이 바뀐 스텝만 본다 — 규칙 전에 저장된 스텝이 그대로 남았다고 다른 스텝만 고친 저장까지
@@ -448,7 +483,13 @@ public class PipelineService {
                 () -> sqlValidator.isUpdateOrDelete(substituted),
                 stepRequest.outputDatasetId());
         if (selfReference.rejected()) {
-          throw new IllegalArgumentException(selfReference.message() + ": " + stepRequest.name());
+          // WD-1316: 되채운 가린 스텝이면 SQL 이 출력을 읽는다는 단서를 싣지 않는다.
+          throw new IllegalArgumentException(
+              maskIfRestored(
+                  restoredScriptIndexes,
+                  i,
+                  stepRequest.name(),
+                  selfReference.message() + ": " + stepRequest.name()));
         }
       }
 
@@ -462,9 +503,14 @@ public class PipelineService {
         // 조용히 아무 의미도 없는 채로 사용자 SQL 이 그대로 실행된다 — PK 없음과 같은 무동작 부류라 저장
         // 시점에 막는다.
         if (!sqlStepIsQuery) {
+          // WD-1316: 되채운 가린 스텝이면 SELECT 여부(원문 단서)를 싣지 않는다.
           throw new IllegalArgumentException(
-              "MERGE 로드 전략은 SELECT 스텝에만 사용할 수 있습니다(INSERT/UPDATE/DELETE 는 지원하지 않습니다): "
-                  + stepRequest.name());
+              maskIfRestored(
+                  restoredScriptIndexes,
+                  i,
+                  stepRequest.name(),
+                  "MERGE 로드 전략은 SELECT 스텝에만 사용할 수 있습니다(INSERT/UPDATE/DELETE 는 지원하지 않습니다): "
+                      + stepRequest.name()));
         }
         if (stepRequest.outputDatasetId() == null) {
           throw new IllegalArgumentException("MERGE 로드 전략에는 출력 데이터셋이 필요합니다: " + stepRequest.name());
@@ -473,15 +519,25 @@ public class PipelineService {
             columnRepository.findByDatasetId(stepRequest.outputDatasetId()).stream()
                 .anyMatch(DatasetColumnResponse::isPrimaryKey);
         if (!hasPk) {
+          // WD-1316: 되채운 가린 스텝이면 숨긴 출력의 PK 유무를 싣지 않는다.
           throw new IllegalArgumentException(
-              "MERGE 로드 전략에는 출력 데이터셋의 PK 컬럼이 필요합니다: " + stepRequest.name());
+              maskIfRestored(
+                  restoredScriptIndexes,
+                  i,
+                  stepRequest.name(),
+                  "MERGE 로드 전략에는 출력 데이터셋의 PK 컬럼이 필요합니다: " + stepRequest.name()));
         }
       }
 
       // Save step — 기존 스텝이면 id 를 유지한 채 제자리 갱신하고(과거 실행 기록·러너 TEMP 연결 유지, WD-108), 새 스텝만 INSERT 한다.
       // 검증은 위에서 두 경우 모두 똑같이 끝났다.
       // WD-934: 저장된 연결을 쓰는 스텝이면 직접 입력 인증(inlineAuth)은 실행에 쓰이지 않으니 저장 직전에 뺀다(검증은 위에서 원본으로 끝났다).
-      PipelineStepRequest storedRequest = withoutStaleInlineAuth(stepRequest);
+      // 저장값과 대소문자만 다른 되채운 스텝은 받은 문자열 대신 저장값을 저장한다(비표준 값이 새로 저장되지 않게).
+      PipelineStepRequest storedRequest =
+          withoutStaleInlineAuth(
+              sameAsStoredIgnoringCase
+                  ? stepRequest.withLoadStrategy(storedStrategy)
+                  : stepRequest);
       Long stepId;
       if (existingStepId != null) {
         stepRepository.updateStep(pipelineId, existingStepId, storedRequest, i);
@@ -958,6 +1014,15 @@ public class PipelineService {
         : null;
   }
 
+  /**
+   * 되채운 가린 스텝이면 원문 없는 문구, 아니면 원래 검증 문구 — 로드 전략 검증(증분·자기 출력·MERGE)이 문구를 고르는 같은 분기를 한 곳에 둔다(WD-1316).
+   */
+  private static String maskIfRestored(
+      Set<Integer> restoredIndexes, int index, String stepName, String original) {
+    String masked = maskedScriptError(restoredIndexes, index, stepName);
+    return masked != null ? masked : original;
+  }
+
   /** 가린 스텝의 판정 근거(출력·입력)를 바꾼 저장을 거부할 때의 문구 — 뒤에 스텝 이름을 붙인다. */
   private static final String MASKED_STEP_CHANGE_MESSAGE =
       "원문을 볼 수 없는 스텝의 출력·입력 데이터셋(또는 그 스텝이 참조하는 스텝의 출력)은 바꿀 수 없습니다: ";
@@ -965,6 +1030,13 @@ public class PipelineService {
   /** 가린 API_CALL 스텝의 API 연결을 바꾼(또는 빠뜨린) 저장을 거부할 때의 문구 — 뒤에 스텝 이름을 붙인다(WD-1313). */
   private static final String MASKED_CONNECTION_CHANGE_MESSAGE =
       "설정을 볼 수 없는 API 호출 스텝의 API 연결은 바꿀 수 없습니다 — 받은 apiConnectionId 를 그대로 보내세요: ";
+
+  /**
+   * 가린 스텝의 로드 전략을 바꾼(또는 빠뜨린) 저장을 거부할 때의 문구 — 뒤에 스텝 이름을 붙인다(WD-1316). 가린 스텝의 로드 전략 검증(증분·MERGE PK
+   * 등)이 원문·숨긴 출력을 판정하므로, 바꿔 보내 거부 문구로 그 내용을 떠보지 못하게 바꾸는 것 자체를 막는다.
+   */
+  static final String MASKED_LOAD_STRATEGY_CHANGE_MESSAGE =
+      "원문을 볼 수 없는 스텝의 로드 전략은 바꿀 수 없습니다 — 받은 loadStrategy 를 그대로 보내세요: ";
 
   /**
    * 가린 AI_CLASSIFY 스텝의 의존(입력이 되는 앞 스텝)을 바꾼(또는 빠뜨린) 저장을 거부할 때의 문구 — 뒤에 스텝 이름을 붙인다(WD-1313 리뷰 후속).
@@ -1019,6 +1091,13 @@ public class PipelineService {
     }
     if (changed) {
       throw new IllegalArgumentException(MASKED_STEP_CHANGE_MESSAGE + req.name());
+    }
+    // WD-1316: SQL·PYTHON 은 로드 전략 검증(증분 {{last_run_at}}·MERGE PK)이 가린 원문·숨긴 출력을 판정하므로 로드 전략을 바꾼 저장을
+    // 거부한다.
+    // AI_CLASSIFY 는 WD-1318 입력 게이트가 다루고, 설정 유형(API_CALL)의 로드 전략 문구에는 원문 단서가 없어 SQL·PYTHON 만 본다.
+    if (("SQL".equals(match.scriptType()) || "PYTHON".equals(match.scriptType()))
+        && !sameRequestedLoadStrategy(req.loadStrategy(), match.loadStrategy())) {
+      throw new IllegalArgumentException(MASKED_LOAD_STRATEGY_CHANGE_MESSAGE + req.name());
     }
   }
 
@@ -1968,6 +2047,15 @@ public class PipelineService {
     Optional<LoadStrategy> sto =
         stored == null ? Optional.of(LoadStrategy.REPLACE) : LoadStrategy.parse(stored);
     return req.isPresent() && req.equals(sto);
+  }
+
+  /**
+   * 요청과 저장본의 로드 전략 문자열이 같은가(null 은 REPLACE, 대소문자 무시)(WD-1316). {@link #sameKnownLoadStrategy} 를 쓰지
+   * 않는 까닭: 그것은 해석할 수 없는 레거시 값을 어떤 요청과도 다르다고 보므로, 그 값을 받은 그대로 되돌려 보낸 왕복 저장까지 막게 된다.
+   */
+  private static boolean sameRequestedLoadStrategy(String requested, String stored) {
+    return (requested == null ? "REPLACE" : requested)
+        .equalsIgnoreCase(stored == null ? "REPLACE" : stored);
   }
 
   /** 짝지은 기존 스텝이 이미 빈 스크립트로 저장된 PYTHON 스텝인가 — 그렇다면 빈 채로 되돌려 보낸 저장은 "바뀌지 않은 스텝"이다(WD-585). */

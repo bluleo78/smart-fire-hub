@@ -40,6 +40,7 @@ import type { PipelineStepResponse } from '@/types/pipeline';
 import { useErrorFieldFocus } from '../hooks/useErrorFieldFocus';
 import type { EditorAction, EditorStep,PipelineEditorState } from '../hooks/usePipelineEditor';
 import { isConfigMasked } from '../utils/config-mask';
+import { normalizeLoadStrategy } from '../utils/load-strategy';
 import { isUnnamedStep, stepDisplayName } from '../utils/step-display-name';
 import { collectAncestorTempIds, collectDescendantTempIds } from '../utils/step-graph';
 import DatasetCombobox from './DatasetCombobox';
@@ -238,6 +239,7 @@ function StepConfigPanelInner({
   const outputDatasetForeignTempId = `${baseId}-output-dataset-foreign-temp`;
   const loadStrategyId = `${baseId}-load-strategy`;
   const loadStrategyHelpId = `${baseId}-load-strategy-help`;
+  const loadStrategyMaskedId = `${baseId}-load-strategy-masked`;
   const dependenciesLabelId = `${baseId}-dependencies-label`;
 
   // WD-1074 — 스텝마다 datasets.find 하던 O(스텝×데이터셋)을 id→데이터셋 Map 한 번 조회로 줄인다.
@@ -507,8 +509,14 @@ function StepConfigPanelInner({
   const scriptContentError = getFieldError('scriptContent');
   const outputDatasetIdError = getFieldError('outputDatasetId');
   // WD-1306: 가린 스텝은 원문을 못 본 채 판정 근거(유형·출력·입력)를 바꿀 수 없다 — 유형을 바꾸면 서버가 원문을 되채우지 않아 옛 스크립트가
-  // 버려지고, 출력·입력을 바꾸면 서버가 저장을 거부한다(원문 노출 우회 방지). 세 선택이 같은 규칙으로 잠기게 한 곳에서 정한다.
+  // 버려지고, 출력·입력을 바꾸면 서버가 저장을 거부한다(원문 노출 우회 방지). 유형·출력·입력 선택이 같은 규칙으로 잠기게 한 곳에서 정한다.
+  // 로드 전략 잠금은 아래 loadStrategyMasked 가 따로 정한다(WD-1316).
   const lockedByMask = readOnly || !!step.scriptMasked;
+  // WD-1316: 로드 전략은 스크립트를 가린 SQL·PYTHON 스텝만 잠근다 — 서버도 그 스텝만 변경을 거부한다(검증 문구가 원문·숨긴 출력의 단서를
+  // 주므로). 설정을 가린 API_CALL·AI_CLASSIFY 스텝은 로드 전략 검증에 단서가 없어 서버가 받아 주므로 여기서도 막지 않는다.
+  const loadStrategyMasked = !readOnly && !!step.scriptMasked && !isConfigMasked(step);
+  // 레거시 소문자 저장값(append 등)도 선택·도움말이 맞게 보이도록 표준 이름으로 본다(저장·검증과 같은 규칙, WD-1316 리뷰)
+  const loadStrategyDisplay = normalizeLoadStrategy(step.loadStrategy);
 
   return (
     /* 모바일: 전체 너비 + 상단 보더, 높이는 내용만큼(바깥 탭이 스크롤 — WD-456), lg+: 고정 400px 너비 + 좌측 보더 + 안쪽 스크롤 */
@@ -836,14 +844,19 @@ function StepConfigPanelInner({
           <div className="space-y-1.5">
             <Label htmlFor={loadStrategyId}>로드 전략</Label>
             <Select
-              value={step.loadStrategy ?? 'REPLACE'}
-              disabled={readOnly}
+              value={loadStrategyDisplay}
+              disabled={readOnly || loadStrategyMasked}
               onValueChange={(value) => handleUpdateStep({ loadStrategy: value })}
             >
               <SelectTrigger
                 id={loadStrategyId}
                 className="w-full"
-                aria-describedby={loadStrategyHelpId}
+                aria-describedby={[
+                  loadStrategyHelpId,
+                  loadStrategyMasked ? loadStrategyMaskedId : null,
+                ]
+                  .filter(Boolean)
+                  .join(' ')}
               >
                 <SelectValue />
               </SelectTrigger>
@@ -856,15 +869,21 @@ function StepConfigPanelInner({
                 */}
                 <SelectItem
                   value="MERGE"
-                  disabled={outputHidden ? step.loadStrategy !== 'MERGE' : !pkStatusPending && !hasPk}
+                  disabled={outputHidden ? loadStrategyDisplay !== 'MERGE' : !pkStatusPending && !hasPk}
                 >
                   병합 (Merge)
                 </SelectItem>
               </SelectContent>
             </Select>
             <p id={loadStrategyHelpId} className="text-xs text-muted-foreground">
-              {LOAD_STRATEGY_HELP[step.loadStrategy ?? 'REPLACE'] ?? LOAD_STRATEGY_HELP.REPLACE}
+              {LOAD_STRATEGY_HELP[loadStrategyDisplay] ?? LOAD_STRATEGY_HELP.REPLACE}
             </p>
+            {/* WD-1316: 스크립트를 가린 스텝만 잠금 이유를 보인다(설정을 가린 스텝은 「설정을 숨겼습니다」 안내가 따로 있어 문구가 맞지 않는다) */}
+            {loadStrategyMasked && (
+              <p id={loadStrategyMaskedId} className="text-xs text-muted-foreground">
+                원문을 볼 수 없는 스텝이라 로드 전략을 바꿀 수 없습니다
+              </p>
+            )}
             {step.loadStrategy === 'MERGE' && hasPk && (
               <p className="text-xs text-muted-foreground">PK: {pkNames.join(', ')}</p>
             )}
