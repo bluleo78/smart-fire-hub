@@ -18,6 +18,11 @@ export default defineConfig({
   outputDir: '../../test-results/e2e-admin',
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
+  // 무엇을: expect 기본 타임아웃을 5초에서 20초로 늘린다.
+  // 왜: 다른 빌드가 CPU 를 쓰는 부하에서는 Vite dev 서버의 비번들 모듈 수백 개를 테스트마다 새 브라우저가
+  //     받아 렌더하는 시간이 5초를 넘겨 첫 단언이 깨졌다(WD-1411, 부하 재현 23/48 실패 → 20초에서 0).
+  // 비용: 통과하는 단언은 지연이 없고, 틀린 단언만 상한만큼 늦게 실패한다.
+  expect: { timeout: 20_000 },
   retries: process.env.CI ? 2 : 0,
   workers: process.env.CI ? 1 : '80%',
   reporter: 'html',
