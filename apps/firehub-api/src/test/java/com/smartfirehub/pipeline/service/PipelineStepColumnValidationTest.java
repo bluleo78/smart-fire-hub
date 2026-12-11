@@ -771,6 +771,17 @@ class PipelineStepColumnValidationTest extends IntegrationTestBase {
     assertThat(pipelineService.getPipelineById(created.id()).description()).isEqualTo("설명");
   }
 
+  /**
+   * 저장 type 이 소문자('offset')여도 'OFFSET' 으로 되보낸 같은 값은 통과한다 — 검증이 대소문자를 가리지 않는 것과 같다(WD-1454 리뷰 ②).
+   */
+  @Test
+  void update_storedLowercaseOffsetType_resentUppercase_succeeds() {
+    PipelineDetailResponse created =
+        createStepWithStoredPagination("WD1454 대소문자", "{\"type\":\"offset\",\"pageSize\":0}");
+    updateWithPageSize(created, 0);
+    assertThat(pipelineService.getPipelineById(created.id()).description()).isEqualTo("설명");
+  }
+
   /** jsonb 가 0.0 으로 돌려준 저장값을 0 으로 되보내도 같은 값이다(WD-1454). */
   @Test
   void update_storedPageSizeDecimalZero_resentAsZero_succeeds() {

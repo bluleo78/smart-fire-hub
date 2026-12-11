@@ -2269,8 +2269,7 @@ class DatasetReferenceNameTest extends IntegrationTestBase {
   void update_maskedApiCallStepStoredInvalidPageSize_unchangedResend_succeedsWithoutConfigClue()
       throws Exception {
     // WD-1445 → WD-1454: 이미 잘못(pageSize 0) 저장된 가린 API_CALL 설정을 그대로 보내는 저장은 재저장 예외로 통과한다 — 막으면 가린
-    // 등급이
-    // 설명만 고쳐도 저장할 수 없다. 통과해도 응답에 원문 단서(페이지 크기 안내 문구)가 실리지 않는다.
+    // 등급이 설명만 고쳐도 저장할 수 없다. 통과해도 응답에 원문 단서(페이지 크기 안내 문구)가 실리지 않는다.
     long p =
         createMaskedApiPipelineWithStoredConfig(
             "{\"pagination\":{\"type\":\"OFFSET\",\"pageSize\":0}}");
@@ -2292,6 +2291,39 @@ class DatasetReferenceNameTest extends IntegrationTestBase {
   }
 
   @Test
+  void update_maskedApiCallStepDirectPagination_sameOrDifferentFromStored_sameResponse()
+      throws Exception {
+    // WD-1454 리뷰 ①: 가린 스텝에 편집자가 apiConfig 를 직접 보내면(되채움 아님) 저장본과 같아도 재저장 예외를 주지 않는다 — 같으면 200·
+    // 다르면 400 으로 갈리면 숨은 pagination 을 맞혀 보는 오라클이 된다. 같은 값·다른 값 모두 같은 400 이다.
+    long p =
+        createMaskedApiPipelineWithStoredConfig(
+            "{\"pagination\":{\"type\":\"OFFSET\",\"pageSize\":0}}");
+    JsonNode stored = step(p, highToken).get("apiConfig");
+    MockHttpServletResponse same = putMaskedApiWithDirectConfig(p, stored, 0);
+    MockHttpServletResponse different = putMaskedApiWithDirectConfig(p, stored, -5);
+    assertThat(same.getStatus()).as(same.getContentAsString()).isEqualTo(400);
+    assertThat(different.getStatus()).as(different.getContentAsString()).isEqualTo(400);
+    assertThat(same.getContentAsString()).contains("페이지 크기는 1~10000 사이의 정수여야 합니다");
+    assertThat(different.getContentAsString()).contains("페이지 크기는 1~10000 사이의 정수여야 합니다");
+  }
+
+  /** 낮은 등급이 가린 API_CALL 스텝에 저장 설정을 직접 실어(pageSize 만 바꿔) 보내는 저장(WD-1454). */
+  private MockHttpServletResponse putMaskedApiWithDirectConfig(
+      long pipelineId, JsonNode storedConfig, int pageSize) throws Exception {
+    Map<String, Object> s = maskedApiStepResent(pipelineId, List.of(hiddenId));
+    @SuppressWarnings("unchecked")
+    Map<String, Object> config =
+        new com.fasterxml.jackson.databind.ObjectMapper()
+            .readValue(storedConfig.toString(), Map.class);
+    @SuppressWarnings("unchecked")
+    Map<String, Object> pagination = (Map<String, Object>) config.get("pagination");
+    pagination.put("pageSize", pageSize);
+    s.put("apiConfig", config);
+    return putAsLow(pipelineId, s);
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
   void update_visibleApiCallStepInvalidPageSize_highUser_keepsDetailedMessage() throws Exception {
     // WD-1445 대조(WD-1454 로 되보내기는 통과하므로 값을 다른 범위 밖 값으로 바꿔 보낸다): 설정을 볼 수 있는 등급이 바뀐 범위 밖 값을 보내면
     // 상세 문구를 받는다.

@@ -283,7 +283,19 @@ public class PipelineService {
         // 아래 출력 판정 뒤에 본다(존재 오라클 방지).
         try {
           validateApiCallFieldMappings(stepRequest);
-          validateApiCallPagination(stepRequest, storedStep);
+          // 재저장 예외는 되채운(가린) 스텝이거나 설정을 볼 수 있는 편집자의 스텝에만 준다 — 가린 스텝에 직접 보낸 pagination 이 저장본과
+          // 같으면 통과·다르면 400 이 되어 숨은 pagination(총 건수 경로 등)을 맞혀 보는 오라클이 되기 때문이다(WD-1454 리뷰 ①, WD-1318
+          // 과 같은 규칙).
+          // 판정이 비싸므로 비교가 같을 때만 부르도록 지연 평가로 넘긴다.
+          final PipelineStepResponse storedForPagination = storedStep;
+          final int stepIndex = i;
+          validateApiCallPagination(
+              stepRequest,
+              storedStep,
+              () ->
+                  restoredScriptIndexes.contains(stepIndex)
+                      || canSeeStepScript(
+                          clearanceResolver.current(), storedForPagination, existingSteps, true));
           validateApiCallMaxResponseSize(stepRequest, storedStep);
           // WD-986 ①: 표준이 아닌 HTTP 메서드는 실행 시점이 아니라 저장 때 막는다 — 안내 문구는 실행기와 같다. 이미 잘못 저장된 스텝을
           // 같은 값으로 되돌려 보내는 저장은 재저장 예외로 통과시킨다(아래 메서드 주석).
@@ -2221,9 +2233,13 @@ public class PipelineService {
    * 생긴다(WD-1454 리뷰). 값이 바뀌었거나 저장본이 없거나 저장본이 OFFSET 페이지네이션이 아니면 새 값 기준으로 지금처럼 검증한다.
    *
    * @param storedStep 제자리 갱신할 기존 스텝(새 스텝이면 null) — 재저장 예외 비교용
+   * @param mayResave 이 스텝에 재저장 예외를 줘도 되는지(되채운 가린 스텝이거나 설정을 볼 수 있는 편집자) — 가린 스텝에 직접 보낸 값에 예외를 주면
+   *     같음·다름이 응답으로 갈려 숨은 설정을 맞혀 보는 오라클이 되므로 예외를 주지 않고 새 값 기준 검증(같은 400)으로 간다
    */
   private static void validateApiCallPagination(
-      PipelineStepRequest step, PipelineStepResponse storedStep) {
+      PipelineStepRequest step,
+      PipelineStepResponse storedStep,
+      java.util.function.BooleanSupplier mayResave) {
     if (!(step.apiConfig().get("pagination") instanceof Map<?, ?> pagination)) {
       return;
     }
@@ -2236,7 +2252,8 @@ public class PipelineService {
         && storedStep.apiConfig().get("pagination") instanceof Map<?, ?> storedPagination
         && storedPagination.get("type") instanceof String storedType
         && "OFFSET".equalsIgnoreCase(storedType)
-        && isUnchangedPagination(pagination, storedPagination)) {
+        && isUnchangedPagination(pagination, storedPagination)
+        && mayResave.getAsBoolean()) {
       return;
     }
     // 정수 범위 검사는 트리거 설정과 같은 해석을 쓴다 — 비어 있으면 통과(실행기 기본값), 소수·숫자 아님·범위 밖은 400.
@@ -2257,6 +2274,15 @@ public class PipelineService {
     java.util.Set<Object> keys = new java.util.HashSet<>(requested.keySet());
     keys.addAll(stored.keySet());
     for (Object key : keys) {
+      // type 은 검증처럼 대소문자를 가리지 않는다 — 저장 'offset' 을 편집기가 'OFFSET' 으로 되보내도 같은 값이다(WD-1454 리뷰 ②).
+      if ("type".equals(key)
+          && requested.get(key) instanceof String rt
+          && stored.get(key) instanceof String st) {
+        if (!rt.trim().equalsIgnoreCase(st.trim())) {
+          return false;
+        }
+        continue;
+      }
       if (!isSamePaginationValue(requested.get(key), stored.get(key))) {
         return false;
       }
