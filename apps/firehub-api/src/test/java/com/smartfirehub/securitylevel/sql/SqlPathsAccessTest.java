@@ -356,6 +356,9 @@ class SqlPathsAccessTest extends IntegrationTestBase {
         hidden++;
         assertThat(row.get("sql").isNull()).isTrue();
         assertThat(row.get("error").isNull()).isTrue();
+        // 리뷰 후속: 가린 행은 처리 행 수·소요 시간도 지운다(가린 데이터셋의 실행 규모 노출 방지)
+        assertThat(row.get("affectedRows").asInt()).isZero();
+        assertThat(row.get("executionTimeMs").asLong()).isZero();
       } else {
         visible++;
         assertThat(row.get("sql").asText()).contains(pubTable);

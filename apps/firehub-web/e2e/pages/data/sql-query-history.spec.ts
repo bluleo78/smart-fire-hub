@@ -188,8 +188,8 @@ test.describe('SqlQueryHistory — 쿼리 이력 팝오버', () => {
     await expect(page.getByText('쿼리 이력')).not.toBeVisible({ timeout: 3000 });
   });
 
-  // WD-1409: 서버가 열람 권한 없는 데이터셋 참조 SQL 을 null 로 가린 행은 안내 문구만 보이고 선택되지 않는다.
-  test('열람 권한 없는 쿼리 이력 행은 SQL 대신 안내를 보이고 클릭해도 에디터를 채우지 않는다 (WD-1409)', async ({ authenticatedPage: page }) => {
+  // WD-1409: 서버가 SQL 을 null 로 가린 행(열람 불가·판정 불가)은 중립 안내만 보이고 선택되지 않는다.
+  test('가린 쿼리 이력 행은 SQL 대신 안내를 보이고 클릭해도 에디터를 채우지 않는다 (WD-1409)', async ({ authenticatedPage: page }) => {
     await setupDatasetDetailMocks(page, DATASET_ID);
     await mockApi(
       page,
@@ -203,9 +203,11 @@ test.describe('SqlQueryHistory — 쿼리 이력 팝오버', () => {
 
     await openHistoryPopover(page);
 
-    await expect(page.getByText('열람 권한이 없는 데이터를 참조한 쿼리입니다')).toBeVisible();
+    await expect(page.getByText('표시할 수 없는 쿼리입니다')).toBeVisible();
+    // 가리는 까닭을 권한으로 단정하지 않는다(파싱 불가·판정 조회 실패도 가림 — 리뷰 후속)
+    await expect(page.getByText('열람 권한이 없는 데이터를 참조한 쿼리입니다')).toHaveCount(0);
     await expect(page.getByText('실패')).toBeVisible();
-    const hiddenRow = page.getByRole('button').filter({ hasText: '열람 권한이 없는 데이터를 참조한 쿼리입니다' });
+    const hiddenRow = page.getByRole('button').filter({ hasText: '표시할 수 없는 쿼리입니다' });
     await expect(hiddenRow).toBeDisabled();
 
     // 가린 행을 강제로 클릭해도 onSelect 가 불리지 않아 에디터 내용이 그대로여야 한다(null·빈 값 주입 방지)
@@ -219,5 +221,29 @@ test.describe('SqlQueryHistory — 쿼리 이력 팝오버', () => {
     await page.getByText('SELECT 1').click();
     await expect(page.getByText('쿼리 이력')).not.toBeVisible({ timeout: 3000 });
     await expect(editor).toContainText('SELECT 1');
+  });
+
+  // WD-1409 리뷰 후속: 성공한 가린 행에도 「N행 | Nms」 실행 규모를 그리지 않는다(가린 데이터셋에 몇 행을 건드렸는지 노출 방지).
+  test('성공한 가린 이력 행은 처리 행 수·소요 시간을 보이지 않는다 (WD-1409)', async ({ authenticatedPage: page }) => {
+    await setupDatasetDetailMocks(page, DATASET_ID);
+    await mockApi(
+      page,
+      'GET',
+      `/api/v1/datasets/${DATASET_ID}/queries`,
+      pageOf([
+        // 서버는 0 으로 지워 보내지만, 옛 서버 응답(값이 남은 경우)에서도 그리지 않는지 보려고 값을 넣는다
+        makeHistory({ id: 1, queryType: 'INSERT', sql: null, error: null, sqlHidden: true, success: true, affectedRows: 523, executionTimeMs: 12 }),
+        makeHistory({ id: 2, queryType: 'SELECT', sql: 'SELECT 1', affectedRows: 7, executionTimeMs: 3 }),
+      ]),
+    );
+
+    await openHistoryPopover(page);
+
+    const hiddenRow = page.getByRole('button').filter({ hasText: '표시할 수 없는 쿼리입니다' });
+    await expect(hiddenRow).toBeVisible();
+    await expect(hiddenRow).not.toContainText('523행');
+    await expect(hiddenRow).not.toContainText('12ms');
+    // 보이는 행의 규모는 그대로
+    await expect(page.getByRole('button').filter({ hasText: 'SELECT 1' })).toContainText('7행 | 3ms');
   });
 });
