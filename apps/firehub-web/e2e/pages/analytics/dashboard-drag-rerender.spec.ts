@@ -128,6 +128,9 @@ async function resizeRight(page: Page, name: string, cols: number) {
   await expect.poll(async () => (await item.boundingBox())?.width ?? initialWidth).toBeGreaterThan(initialWidth + pitch);
   await page.mouse.up();
   await expect(item).not.toHaveClass(/\bresizing\b/);
+  // 놓은 뒤 카드가 칸에 맞춰 폭 전환(200ms)을 마치고 자리가 멈출 때까지 기다린다 —
+  // 두 프레임만 기다리면 전환 끝에 오는 늦은 커밋(다른 카드 재렌더 회귀)을 읽기 전에 놓친다 (WD-1396 리뷰 후속)
+  await waitForGridSettled(page);
   await waitTwoFrames(page);
 }
 
@@ -165,6 +168,25 @@ test.describe('대시보드 편집 — 위젯 끌기·크기 조절 때 차트�
   // 위젯 20개 렌더·끌기·저장을 한 테스트에서 하므로 기본 제한 시간보다 길게 잡는다
   test.describe.configure({ timeout: 90_000 });
 
+  test('격자 측정 표시는 실제 폭을 잰 뒤에야 붙는다 (WD-1396 리뷰)', async ({ authenticatedPage: page }) => {
+    await setupDragDashboard(page);
+    // 표시가 처음부터 붙어 있으면 「붙는」 속성 변경 기록이 생기지 않는다 — 없던 표시가 나중에 붙은 기록을 모은다
+    await page.addInitScript(() => {
+      const added: string[] = [];
+      (window as unknown as { __measuredAdds: string[] }).__measuredAdds = added;
+      new MutationObserver((records) => {
+        for (const r of records) {
+          if (r.type === 'attributes' && r.oldValue === null) added.push(r.attributeName ?? '');
+        }
+      }).observe(document, { subtree: true, attributes: true, attributeOldValue: true, attributeFilter: ['data-grid-measured'] });
+    });
+    await page.goto('/analytics/dashboards/1');
+    await expect(page.locator('[data-grid-measured]')).toHaveCount(1);
+    expect(await page.evaluate(() => (window as unknown as { __measuredAdds: string[] }).__measuredAdds)).toEqual([
+      'data-grid-measured',
+    ]);
+  });
+
   test('위젯을 끌어 놓아도 차트 본문을 다시 그리지 않는다', async ({ authenticatedPage: page }) => {
     await setupDragDashboard(page);
     const before = await enterEditAndBaseline(page);
@@ -186,7 +208,19 @@ test.describe('대시보드 편집 — 위젯 끌기·크기 조절 때 차트�
     await setupDragDashboard(page);
     const before = await enterEditAndBaseline(page);
 
+    // 크기 조절 커밋이 차트까지 흘러왔음을 확인할 신호 — 위젯 20 의 차트 SVG 폭이 늘어나야 한다.
+    // (ChartRenderer 커밋 수는 ResponsiveContainer 가 안에서 폭을 맞춰 늘지 않으므로 SVG 폭을 신호로 쓴다)
+    // 처음 SVG 는 카드보다 넓은 최소 폭이라 「카드 폭을 따라감」만으로는 조절 전에도 참이다 — 조절 전 폭보다 커졌는지 본다
+    const resizedSurface = gridItem(page, '위젯 20').locator(`[data-chart-drawing] ${CHART_SURFACE}`);
+    const surfaceBefore = (await resizedSurface.boundingBox())!.width;
+    const pitch = await columnPitch(page);
+
     await resizeRight(page, '위젯 20', 2);
+    // 이 신호 없이 바로 읽으면 커밋이 아직 오지 않아 다른 카드의 재렌더 회귀도 0 으로 보여 통과할 수 있다 (WD-1396 리뷰 후속)
+    await expect
+      .poll(async () => (await resizedSurface.boundingBox())?.width ?? 0)
+      .toBeGreaterThan(surfaceBefore + pitch * 0.5);
+    await waitTwoFrames(page);
 
     // 크기를 바꾼 위젯 20 자신은 판정에서 뺀다
     expect(changedCharts(before, await readChartRenders(page)).filter((n) => n !== '위젯 20')).toEqual([]);
