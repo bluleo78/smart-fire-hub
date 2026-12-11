@@ -1,7 +1,7 @@
 # smart-fire-hub — work-loop 프로젝트 설정
 
 genia-works work-loop 이 이 저장소의 이슈를 무인 처리할 때 참고하는 저장소별 설정이다(`process-issue.md` 2·6·8·9번과 「PR 리뷰·머지」·「풀테스트·green (검토자)」, `SKILL.md` 「이슈 만들기·담당 바꾸기」·「검토자」).
-경로는 모두 워크트리 루트 기준이다. 흐름은 smart-workplace `.work-loop/project.md` 를 따라간다 — 그쪽이 바뀌면 이 파일도 맞춘다(마지막 맞춤: WP-1959·WP-1999·WP-2003(풀테스트 green 기준 범위 99edd2a6b 까지), 2026-11-22).
+경로는 모두 워크트리 루트 기준이다. 흐름은 smart-workplace `.work-loop/project.md` 를 따라간다 — 그쪽이 바뀌면 이 파일도 맞춘다(마지막 맞춤: WP-1959·WP-1999·WP-2003(풀테스트 green 기준 범위 99edd2a6b)·WP-2417(풀테스트 통과 단계 건너뛰기 360fc159b·a6bb75486)·WP-1811·WP-2414·WP-2426(AI 폴더 단위 테스트 잠금 7a1afd831·fe59086a5·64d358280·086703201), 2026-12-11).
 
 ## 1. 개요
 
@@ -105,7 +105,8 @@ WP-2003 뒤 이 저장소는 검토자가 있어 개발자가 push 게이트를 
   - **통과 기록**: 끝까지 통과하고 작업 트리가 커밋과 같으면 그 트리를 git common dir 의 `firehub-prepush-verified-trees` 에 기록한다(모든 워크트리 공유).
   - **pre-push 생략**: 새 커밋 없음·삭제·비코드만·이미 통과한 트리(필요 범위를 덮을 때)면 회귀를 건너뛴다 — `[pre-push] 회귀 생략 — …`.
   - **미리 돌리기**: 커밋한 상태에서 `pnpm test:full` 을 bg-job 으로 띄우면, 통과한 뒤의 `git push` 는 회귀 없이 끝난다. 지금 HEAD 트리가 기록됐는지는 워크트리에서 `sh -c '. scripts/husky/noncode.sh && . scripts/husky/gate-scope.sh && . scripts/husky/verified-trees.sh && is_verified_head'`(성공이면 기록됨 — 다시 돌리지 않는다). rebase 하면 트리가 바뀌어 다시 돌아야 한다.
-  - 게이트는 저장소 전역 락(`firehub-test-gate.lock`)으로 한 번에 하나만 돈다 — 락 파일을 지우거나 다른 세션의 게이트를 끝내지 않는다.
+  - 게이트는 락 하나로 한 번에 하나만 돈다 — 락 파일을 지우거나 다른 세션의 게이트를 끝내지 않는다. 락 경로(`scripts/husky/test-lock.sh` — AI 폴더·git 밖 경로는 플러그인 `gw-test-lock` 과 글자까지 같다. git common dir 락만 이름이 달라(이 저장소 `firehub-test-gate.lock`, 플러그인 `workplace-test-gate.lock`) AI 폴더 없이 플러그인 `gw-test-lock` 으로 감싼 명령과는 서로 막지 않는다): `GENIA_WORKS_AGENT_DIR` 가 있으면 `$GENIA_WORKS_AGENT_DIR/.test-gate.lock`(AI 폴더 하나 — smart-workplace 등 같은 AI 의 다른 저장소 게이트와도 직렬화), 없으면 git common dir 의 `firehub-test-gate.lock`, git 밖이면 HOME(쓸 수 있을 때)의 `.genia-works-test-gate.lock` → TMPDIR 의 `.genia-works-test-gate-<uid>.lock`. 훅 밖에서 무거운 명령을 손으로 돌릴 때는 `sh scripts/husky/run-locked.sh <명령…>` 로 같은 락을 잡는다(이미 락 안이면 다시 잡지 않는다).
+  - **단계 건너뛰기**(WD-1425, WP-2417): 풀테스트가 실패해 고친 뒤 다시 돌 때, 앞 회차에 통과했고 입력이 안 바뀐 단계는 건너뛴다. 단계 키는 `web-vitest`·`web-e2e`·`api-gradle` 이고 기록은 git common dir 의 `firehub-fullregression-stages`(`FULL_REGRESSION_STAGES_FILE` 로 바꿈, `scripts/husky/stage-record.sh`). HEAD 의 조상 커밋의 마지막 기록만 믿고, 실패 기록·그 뒤 입력 파일이 바뀐 단계·작업 트리가 커밋과 다를 때·`FULL_REGRESSION_SCOPE` 강제는 늘 돈다(pre-push 는 범위를 그 값으로 넘겨 부르므로 `git push` 게이트에서는 건너뛰기가 꺼진다 — `pnpm test:full`·검토자 풀테스트에서만 건너뛴다). 입력: web 단계는 api 테스트(`apps/firehub-api/src/test/`)를 뺀 모든 코드 파일, api-gradle 은 `apps/firehub-web/` 밖 코드 파일. 둘째 줄 `[full-regression] 단계: …` 와 단계 시작 때 `건너뜀: <단계>` 가 찍힌다.
 
 ### 풀테스트 (WP-2003 — 검토자, `process-issue.md` 「풀테스트·green (검토자)」)
 
@@ -155,7 +156,7 @@ work-loop 는 아래 명령을 기다리지 않고 백그라운드(`bg-job`)로 
 | `./gradlew test -PtestForks=1`(api 전체, 포크 1) | 43분 | WD-764 같은 커밋 실측 2571초(실패 1 — 포크 2 에서는 통과) |
 
 - 포크 2 는 포크 1 보다 남은 메모리(`free` available 최저)가 13.3GB → 11.5GB 로 1.8GB 줄었고 스왑 사용은 늘지 않았다(31GB 호스트). 메모리가 작은 환경은 `FIREHUB_TEST_FORKS=1`.
-- 한 번에 `test:full` 하나만 돈다. 락(`firehub-test-gate.lock`)은 git common dir 에 있어 **한 클론(= AI 하나) 안의 워크트리·세션끼리만** 공유한다 — 다른 AI 의 클론과는 락이 아니라 CPU·메모리를 나눠 쓴다. 내 이슈의 커밋 훅·풀테스트·측정을 한꺼번에 띄우면 서로 락을 기다리느라 그만큼 늦게 끝난다.
+- 한 번에 `test:full` 하나만 돈다. 락은 AI 폴더(`GENIA_WORKS_AGENT_DIR`)가 있으면 그 폴더에 하나라 **같은 AI 의 모든 저장소·워크트리·세션**이 공유하고(없으면 git common dir 의 `firehub-test-gate.lock` — 한 클론 안만), 다른 AI 와는 락이 아니라 CPU·메모리를 나눠 쓴다. 내 이슈의 커밋 훅·풀테스트·측정을 한꺼번에 띄우면 서로 락을 기다리느라 그만큼 늦게 끝난다.
 - api 전체(`./gradlew test`)·web E2E 전체를 게이트 밖에서 직접 돌릴 때는 `-PtestForks`(또는 `FIREHUB_TEST_FORKS`)를 2 넘게 주지 않는다.
 
 ## 4. 격리 라이브 스택
