@@ -112,6 +112,22 @@ async function mockList(page: Page, get: () => PipelineExecutionResponse[]) {
  */
 const headerCancelButton = (page: Page) => page.getByRole('button', { name: '실행 취소', exact: true });
 
+/**
+ * 클릭이 이동·새 탭을 만들었는지 기록한다(WD-1441) — 실행 상세 목업이 없으면 앱이 목록으로 되돌려 순간 URL 만으로는 이동을 놓치므로
+ * 메인 프레임 이동 자체(navigatedUrls)와 컨텍스트에 새로 열린 페이지(openedPages)를 모은다. 새 탭 단언은 예방용이다 — 지금 main 의
+ * 행은 click 만 듣고 있어 가운데 클릭은 원래 새 탭을 열지 않는다(가운데 클릭을 새 탭으로 여는 WD-1290 이 들어와도 막혀 있는지 고정).
+ * 왼쪽 클릭 이동 단언이 실제 회귀 잠금이다.
+ */
+function trackNavigation(page: Page) {
+  const openedPages: string[] = [];
+  page.context().on('page', (p) => openedPages.push(p.url()));
+  const navigatedUrls: string[] = [];
+  page.on('framenavigated', (frame) => {
+    if (frame === page.mainFrame()) navigatedUrls.push(frame.url());
+  });
+  return { openedPages, navigatedUrls };
+}
+
 test.describe('파이프라인 실행 취소 (WD-153)', () => {
   // 실행·수정·트리거 편집 버튼은 권한이 있을 때만 보인다(WD-219) — 기본 인증 fixture 는 권한이 비어 있어 모든 쓰기 권한을 준다.
   test.beforeEach(async ({ authenticatedPage: page }) => {
@@ -345,6 +361,89 @@ test.describe('파이프라인 실행 취소 (WD-153)', () => {
     await expect(row(11).getByRole('button')).toHaveCount(0);
     // 확정 클릭이 행 이동으로 번지지 않았다
     await expect(page).toHaveURL(new RegExp(`/pipelines/${PIPELINE_ID}$`));
+  });
+
+  test('실행 이력 목록: 비활성 「취소 요청됨」 버튼을 왼쪽·가운데 클릭해도 실행 상세로 이동하거나 새 탭이 열리지 않는다 (WD-1441)', async ({ authenticatedPage: page }) => {
+    await setupPipelineEditorMocks(page, PIPELINE_ID);
+    await mockList(page, () => [
+      createExecution({ id: 13, status: 'RUNNING', completedAt: null, cancelRequestedAt: '2024-01-01T00:00:30Z' }),
+      createExecution({ id: 14, status: 'COMPLETED' }),
+    ]);
+    const { openedPages, navigatedUrls } = trackNavigation(page);
+
+    await page.goto(`/pipelines/${PIPELINE_ID}`);
+    await page.getByRole('tab', { name: '실행 이력' }).click();
+
+    const row = (id: number) => page.getByRole('row').filter({ has: page.getByRole('cell', { name: String(id), exact: true }) });
+    const btn = row(13).getByRole('button', { name: '실행 #13 취소 요청됨' });
+    await expect(btn).toBeDisabled();
+
+    // 비활성 버튼은 actionability 검사에 걸리므로 force 로 실제 좌표 클릭을 보낸다.
+    // disabled:pointer-events-none 이라 이벤트가 버튼 아래 칸·행으로 새면 상세로 이동한다.
+    await btn.click({ force: true });
+    await btn.click({ button: 'middle', force: true });
+    // 이동·새 탭이 비동기로 일어날 시간을 준 뒤에도 그대로여야 한다
+    await page.waitForTimeout(500);
+    await expect(page).toHaveURL(new RegExp(`/pipelines/${PIPELINE_ID}$`));
+    expect(openedPages).toHaveLength(0);
+    expect(navigatedUrls.filter((url) => url.includes('/executions/'))).toEqual([]);
+
+    // 회귀: 끝난 실행 행(버튼 없음)을 누르면 상세 이동은 그대로 동작한다 — 상세 목업이 없어 앱이 목록으로 되돌릴 수 있으므로
+    // 순간 URL 대신 기록한 이동으로 본다.
+    await row(14).locator('[data-slot="badge"]').click();
+    await expect.poll(() => navigatedUrls.some((url) => url.endsWith(`/pipelines/${PIPELINE_ID}/executions/14`))).toBe(true);
+  });
+
+  test('실행 이력 목록: 「취소 중…」 비활성 버튼을 눌러도 실행 상세로 이동하지 않는다 (WD-1441)', async ({ authenticatedPage: page }) => {
+    await setupPipelineEditorMocks(page, PIPELINE_ID);
+    // 요청 기록이 없는 RUNNING 행 — 취소 확정 직후 mutation 이 pending 인 동안 「취소 중…」 버튼이 된다
+    await mockList(page, () => [createExecution({ id: 11, status: 'RUNNING', completedAt: null })]);
+    // cancel POST 응답을 붙잡아 mutation 을 pending 으로 유지한다 — 테스트 끝에서 풀어 준다
+    let releaseCancel: () => void = () => {};
+    const cancelHeld = new Promise<void>((resolve) => {
+      releaseCancel = resolve;
+    });
+    let cancelRequested = false;
+    await page.route(
+      (url) => new RegExp(`/api/v1/pipelines/${PIPELINE_ID}/executions/\\d+/cancel$`).test(url.pathname),
+      async (route) => {
+        cancelRequested = true;
+        await cancelHeld;
+        await route.fulfill({
+          status: 202,
+          contentType: 'application/json',
+          body: JSON.stringify({ executionId: 11, status: 'RUNNING', cancelRequestedAt: '2024-01-01T00:00:30Z' }),
+        });
+      },
+    );
+    const { openedPages, navigatedUrls } = trackNavigation(page);
+
+    await page.goto(`/pipelines/${PIPELINE_ID}`);
+    await page.getByRole('tab', { name: '실행 이력' }).click();
+
+    const row = (id: number) => page.getByRole('row').filter({ has: page.getByRole('cell', { name: String(id), exact: true }) });
+    await row(11).getByRole('button', { name: '실행 #11 실행 취소' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: '실행 취소', exact: true }).click();
+    await expect.poll(() => cancelRequested).toBe(true);
+    // 확인 창이 닫힌 뒤에 눌러야 한다 — 닫히는 동안 Radix 가 body 를 pointer-events:none 으로 막아 클릭이 칸에 닿지 않는다
+    await expect(page.getByRole('alertdialog')).toBeHidden();
+
+    // 응답이 붙잡힌 동안 버튼은 「취소 중…」 비활성이다
+    const btn = page.getByRole('button', { name: '실행 #11 취소 중' });
+    await expect(btn).toBeDisabled();
+
+    // 비활성 버튼은 actionability 검사에 걸리므로 force 로 실제 좌표 클릭을 보낸다.
+    // 이벤트가 버튼 아래 칸·행으로 새면 상세로 이동한다.
+    await btn.click({ force: true });
+    await btn.click({ button: 'middle', force: true });
+    // 이동·새 탭이 비동기로 일어날 시간을 준 뒤에도 그대로여야 한다(가운데 클릭 단언은 위 테스트처럼 예방용)
+    await page.waitForTimeout(500);
+    await expect(page).toHaveURL(new RegExp(`/pipelines/${PIPELINE_ID}$`));
+    expect(openedPages).toHaveLength(0);
+    expect(navigatedUrls.filter((url) => url.includes('/executions/'))).toEqual([]);
+
+    // 붙잡은 cancel 응답을 풀어 준다
+    releaseCancel();
   });
 
   test('취소된 스텝은 오류가 아니라 취소 내용으로, 취소로 건너뛴 스텝은 취소 사유로 보인다', async ({ authenticatedPage: page }) => {

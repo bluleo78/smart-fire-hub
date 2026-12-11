@@ -1142,6 +1142,7 @@ export default function PipelineEditorPage() {
  * 실행 이력 행의 「실행 취소」 버튼(WD-153) — 진행 중(PENDING/RUNNING) 실행에만 보인다.
  * 행 전체가 상세 이동 링크라 클릭 전파를 막아야 버튼을 눌렀을 때 상세로 넘어가지 않는다.
  * 취소 요청이 이미 기록됐으면 「취소 요청됨」으로 비활성 표시한다(실행기가 멈출 때까지 다시 보내지 않게).
+ * 비활성(「취소 요청됨」·「취소 중…」) 상태의 클릭이 행으로 번져 상세로 이동하지 않게 버튼을 span 으로 감싼다(WD-1441).
  */
 function ExecutionRowCancelButton({
   state,
@@ -1156,24 +1157,30 @@ function ExecutionRowCancelButton({
 }) {
   if (state === 'hidden') return null;
   return (
-    <Button
-      variant="outline"
-      size="sm"
-      disabled={state === 'requested' || pending}
-      aria-label={
-        state === 'requested'
-          ? `실행 #${executionId} 취소 요청됨`
-          : pending
-            ? `실행 #${executionId} 취소 중`
-            : `실행 #${executionId} 실행 취소`
-      }
-      onClick={(e) => {
-        e.stopPropagation();
-        onClick();
-      }}
-    >
-      <Ban className="h-3.5 w-3.5" />
-      {state === 'requested' ? '취소 요청됨' : pending ? '취소 중…' : '실행 취소'}
-    </Button>
+    // WD-1441: 비활성 버튼은 disabled:pointer-events-none 이라 클릭이 버튼이 아니라 아래 칸·행에 닿아 상세로 이동했다.
+    // 이벤트가 닿는 바깥 span 에서 왼쪽 클릭(onClick)을 끊어 행 이동을 막는다. onAuxClick 은 예방용이다 — 지금 행은 click 만 듣지만
+    // 가운데 클릭을 새 탭으로 여는 행 클릭 판정(WD-1290)이 들어오면 같은 누수가 생기므로 미리 막는다. cursor-default 는 행의
+    // cursor-pointer 가 상속돼 눌러도 아무 일 없는 비활성 버튼 위에서 손가락 모양이 뜨지 않게 한다.
+    <span className="inline-flex cursor-default" onClick={(e) => e.stopPropagation()} onAuxClick={(e) => e.stopPropagation()}>
+      <Button
+        variant="outline"
+        size="sm"
+        disabled={state === 'requested' || pending}
+        aria-label={
+          state === 'requested'
+            ? `실행 #${executionId} 취소 요청됨`
+            : pending
+              ? `실행 #${executionId} 취소 중`
+              : `실행 #${executionId} 실행 취소`
+        }
+        onClick={(e) => {
+          e.stopPropagation();
+          onClick();
+        }}
+      >
+        <Ban className="h-3.5 w-3.5" />
+        {state === 'requested' ? '취소 요청됨' : pending ? '취소 중…' : '실행 취소'}
+      </Button>
+    </span>
   );
 }
