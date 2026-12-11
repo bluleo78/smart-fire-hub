@@ -25,6 +25,15 @@ public class PermissionInterceptor implements HandlerInterceptor {
   /** 운영자가 전역 계정을 비활성화한 사용자의 권한 필요 요청 — 권한 요청 대신 계정 상태를 알린다(WD-315). */
   public static final String ACCOUNT_DEACTIVATED = "ACCOUNT_DEACTIVATED";
 
+  /**
+   * 테넌트를 고르지 않은 토큰의 권한 필요 요청 — 권한 요청 대신 워크스페이스 선택을 안내한다(WD-1412). {@code @RequirePermission} 거절 경로만
+   * 해당하며, UserController·DatasetAccessGuard 가 직접 만드는 403 은 범위 밖이다.
+   */
+  public static final String TENANT_NOT_SELECTED = "TENANT_NOT_SELECTED";
+
+  /** 필터가 tenant 클레임 없는 사용자 평면 토큰에 세우는 요청 속성. 권한 부족 거절 때 원인을 구분하는 데 쓴다(WD-1412). */
+  public static final String TENANT_NOT_SELECTED_ATTR = "firehub.tenantNotSelected";
+
   /** 워크스페이스 관리자가 멤버십을 정지한 사용자의 권한 필요 요청(WD-315). */
   public static final String MEMBERSHIP_SUSPENDED = "MEMBERSHIP_SUSPENDED";
 
@@ -86,7 +95,7 @@ public class PermissionInterceptor implements HandlerInterceptor {
 
     for (String requiredPermission : annotation.value()) {
       if (!userPermissions.contains(requiredPermission)) {
-        rejectInactiveAccess(authentication);
+        rejectWithSpecificCause(request, authentication);
         throw new AccessDeniedException(missingPermissionMessage(requiredPermission));
       }
     }
@@ -95,17 +104,22 @@ public class PermissionInterceptor implements HandlerInterceptor {
   }
 
   /**
-   * 권한이 비어 거부된 까닭이 계정 비활성·멤버십 정지면 그 사유로 403 을 던진다(WD-315).
+   * 권한이 비어 거부된 까닭이 계정 비활성·멤버십 정지·테넌트 미선택이면 그 사유로 403 을 던진다(WD-315, WD-1412). 판정 순서는 계정 비활성 → 멤버십
+   * 정지(테넌트가 선 경우) → 테넌트 미선택이다.
    *
    * <p>필터가 싣는 권한은 ACTIVE 멤버십·활성 계정에서만 나오므로({@code
    * PermissionRepository#findPermissionCodesByUserId}), 열린 화면에서 비활성화·정지된 사용자는 소유자여도 권한이 0 이 되어
    * 「관리자에게 권한을 요청하세요」를 받았다 — 요청할 대상이 없거나 역할 문제로 오해한다. 거부 경로에서만 조회하므로 정상 요청에는 비용이 없다. 운영자 평면은 멤버십·계정
    * 활성과 무관한 권한이라 보지 않는다.
    *
+   * <p>테넌트 미선택(WD-1412)은 권한이 0 이라 「권한을 요청하세요」로 거부돼 원인을 알 수 없던 경우다. 필터가 세운 요청 속성이 있고 고를 수 있는 워크스페이스가
+   * 남아 있을 때만(로그인 memberships 와 같은 findActiveByUser) select-tenant 를 안내한다 — 멤버십 0개·전부 정지면 안내해도 소용없어
+   * 기존 문구를 유지한다.
+   *
    * <p>멤버십 사유는 TenantContext 가 선 요청(웹 세션)에서만 낸다. 내부 위임 요청(AI 등)은 정지된 멤버십이면 필터가 테넌트를 세우지 않으므로 계정
    * 비활성만 가리고, 나머지는 지금처럼 권한 안내로 거부된다(fail-closed 는 같다). 워크스페이스 정지는 권한을 0 으로 만들지 않아 여기로 오지 않는다.
    */
-  private void rejectInactiveAccess(Authentication authentication) {
+  private void rejectWithSpecificCause(HttpServletRequest request, Authentication authentication) {
     if (authentication instanceof PlatformAuthentication
         || !(authentication.getPrincipal() instanceof Long userId)) {
       return;
@@ -126,6 +140,13 @@ public class PermissionInterceptor implements HandlerInterceptor {
           HttpStatus.FORBIDDEN,
           MEMBERSHIP_SUSPENDED,
           "이 워크스페이스의 멤버십이 정지되어 이 작업을 할 수 없습니다. 워크스페이스 관리자에게 문의하세요.");
+    }
+    if (Boolean.TRUE.equals(request.getAttribute(TENANT_NOT_SELECTED_ATTR))
+        && !memberships.findActiveByUser(userId).isEmpty()) {
+      throw new CodedApiException(
+          HttpStatus.FORBIDDEN,
+          TENANT_NOT_SELECTED,
+          "워크스페이스를 선택해야 이 작업을 할 수 있습니다. 워크스페이스를 고른 뒤 다시 시도하세요. (API: POST /api/v1/auth/select-tenant)");
     }
   }
 }

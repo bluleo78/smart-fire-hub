@@ -118,6 +118,10 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
               // 클레임이 없으면 테넌트 미선택 토큰 — GUC 미설정으로 RLS 가 fail-closed 한다.
               TenantContext.set(principal.tenantId());
               setSecurityContext(principal.userId());
+              // 테넌트 미선택 표시(WD-1412): 권한 부족 거절 때 PermissionInterceptor 가 원인을 구분한다.
+              if (principal.tenantId() == null) {
+                request.setAttribute(PermissionInterceptor.TENANT_NOT_SELECTED_ATTR, Boolean.TRUE);
+              }
               // 비밀번호 변경 강제(WD-2): 판정은 핸들러가 정해진 뒤 PasswordChangeInterceptor 가 한다.
               // 여기서 바로 403 을 쓰지 않는 이유 — 필터 단계에서는 허용 핸들러를 알 수 없다.
               if (principal.mustChangePassword()) {
