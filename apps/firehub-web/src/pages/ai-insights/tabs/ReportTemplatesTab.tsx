@@ -80,11 +80,14 @@ export default function ReportTemplatesTab() {
   // 카드 클릭 이동 — 참조를 고정해 CustomTemplateCard(memo)가 부모 재렌더로 다시 그려지지 않게 한다(WD-1402)
   const openTemplate = useCallback((id: number) => navigate(`/ai-insights/templates/${id}`), [navigate]);
 
-  // 받아 둔 목록이 없을 때만 실패 상자를 쓴다 — 배경 재조회만 실패하면 받은 목록을 유지한다(WD-146 규칙).
+  // 보여 줄 행이 없을 때(받아 둔 목록이 없거나 빈 배열일 때)만 전체 실패 상자를 쓴다 — 배경 재조회만 실패하면 받은 목록을 유지한다(WD-146 규칙).
   // 재조회 중(쿼리가 pending 으로 돌아가 isError 가 풀려도)에는 마지막 오류로 실패 상자를 유지한다.
   // WD-1250 리뷰: 오프라인으로 재조회가 멈춘(paused) 동안은 isFetching 이 거짓이라 isPaused 도 재조회 중으로 본다 — 아니면 상자가 연결 대기 안내로 바뀐다
   // 데이터가 없고 마지막 오류가 남아 있으면(재조회 중·paused·취소/리셋으로 pending 에 멈춘 경우 포함) 빈 목록이 아니라 실패 상자를 보인다
-  const showError = !data && (isError || lastError !== null);
+  // WD-1443: 「행 없음」은 data 가 없을 때뿐 아니라 받아 둔 목록이 빈 배열일 때도 포함한다 — 캐시된 [] 위 재조회가 실패하면 빈 상태만 보여 실패를 거짓 안내했다.
+  // 데이터가 있으면 재조회 중에도 status 가 error 로 유지되므로 isError 로 충분하다(lastError 보조는 data 없는 경우 전용).
+  const noRows = !data || data.length === 0;
+  const showError = noRows && (isError || (!data && lastError !== null));
   const shownError = isError ? error : lastError;
 
   // WD-1250 리뷰: 실패 상자(403 안내 포함)가 보이는 중에는 오프라인으로 paused(waiting)여도 로딩 문구로 바꾸지 않는다 — 눌렀던 「다시 시도」가
@@ -224,7 +227,36 @@ export default function ReportTemplatesTab() {
           <ProactiveWriteNotice subject="리포트 양식" testId="templates-readonly-notice" />
         )}
 
-        {isCustomEmpty ? (
+        {isCustomEmpty && isError ? (
+          // WD-1443: 기본 템플릿은 보이는데(받아 둔 목록이 있어 위 전체 실패 상자는 아니다) 재조회가 실패했고 커스텀은 0건으로 받아 둔 상태 —
+          // 「커스텀 템플릿 없음」만 두면 실패를 거짓 안내하므로 이 자리에 서버 사유와 「다시 시도」를 둔다. 기본 템플릿 목록은 그대로 유지한다.
+          // 눌렀을 때의 초점 복구는 위 retryPressedRef effect 가 맡는다(성공하면 첫 섹션 제목으로).
+          <div
+            className="rounded-lg border border-dashed flex flex-col items-center justify-center py-12 gap-3 text-center"
+            data-testid="templates-custom-error"
+          >
+            <FileText className="h-10 w-10 text-muted-foreground" />
+            <div>
+              <p className="text-sm font-medium">커스텀 템플릿을 새로 불러오지 못했습니다</p>
+              <DelayedStatus role="alert" announceKey={String(errorUpdatedAt)} className="text-xs text-muted-foreground mt-1">
+                {extractApiError(error, '잠시 후 다시 시도해 주세요.')}
+              </DelayedStatus>
+            </div>
+            {isRetryableLoadError(error) && (
+              <PendingButton
+                pending={isFetching || isPaused}
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  retryPressedRef.current = true;
+                  refetch();
+                }}
+              >
+                다시 시도
+              </PendingButton>
+            )}
+          </div>
+        ) : isCustomEmpty ? (
           <div
             className="rounded-lg border border-dashed flex flex-col items-center justify-center py-12 gap-3 text-center"
             data-testid="templates-empty"

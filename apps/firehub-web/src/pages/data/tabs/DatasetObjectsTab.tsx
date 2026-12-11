@@ -202,6 +202,9 @@ export function DatasetObjectsTab({ datasetId, exportAllowed }: { datasetId: num
   // 폴더 행은 검색 모드에 없다. 예전 응답(folders 없음)도 받도록 기본값을 준다. 불러온 폴더를 모두 파일보다 먼저 보인다.
   const folders = isSearch ? [] : pages.flatMap((p) => p.folders ?? []);
   const items = pages.flatMap((p) => p.objects);
+  // WD-1443: 「보이는 행이 있는가」 — 받아 둔 목록이 비어 있어도 data 는 있으므로, 오류 분기는 data 가 아니라 행 유무로 판정한다.
+  // (캐시된 빈 목록 위 재조회가 실패했을 때 「없음」만 보여 실패를 거짓 안내하던 문제를 막는다.)
+  const hasRows = folders.length + items.length > 0;
   // 검색이 요청당 훑는 상한에 닿아 일부만 찾았다 — 서버가 이어 보기(hasMore)를 끄므로 안내로 알린다.
   const truncated = isSearch && pages.some((p) => p.truncated ?? false);
 
@@ -339,13 +342,22 @@ export function DatasetObjectsTab({ datasetId, exportAllowed }: { datasetId: num
 
       {isLoading ? (
         <div className="p-6 text-muted-foreground">불러오는 중…</div>
-      ) : isError && !data ? (
+      ) : isError && !hasRows ? (
+        // 보이는 행이 없는데 조회가 실패했다(첫 조회 실패 또는 WD-1443 빈 캐시 위 재조회 실패).
         // 서버가 폴더 경로를 거부(400, 손으로 고친 ?path=../ 등)하거나 조회가 실패했다 — 빈 목록으로 오인시키지 않고 서버 문구를 보인다.
         // 경로 표시는 그대로 있어 「전체」로 빠져나올 수 있다.
         <div role="alert" className="p-6 text-sm text-destructive">
           {extractApiError(error, '파일 목록을 불러오지 못했습니다.')}
+          {/* 받아 둔 쪽(data)이 있을 때만(빈 캐시 위 재조회 실패) 다시 불러오기를 둔다 — 첫 조회 실패 화면은 그대로 둔다. */}
+          {data && (
+            <div className="mt-2">
+              <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={isRefetching}>
+                {isRefetching ? '불러오는 중…' : '다시 불러오기'}
+              </Button>
+            </div>
+          )}
         </div>
-      ) : folders.length === 0 && items.length === 0 ? (
+      ) : !hasRows ? (
         <div className="p-6 text-muted-foreground">{emptyMessage}</div>
       ) : (
         <>
