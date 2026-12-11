@@ -51,6 +51,10 @@ export interface DatasetListRowProps {
   onProfile: (id: number) => void;
   onExport: (id: number, name: string) => void;
   onDelete: (id: number, name: string) => void;
+  /** 가상화 중 전체 목록 안 위치(0부터) — aria-rowindex·data-index 에 쓴다. 가상화하지 않으면 비워 지금과 같은 DOM 을 둔다(WD-1415) */
+  windowIndex?: number;
+  /** 가상화 중 실제 행 높이를 재는 ref 콜백(참조가 바뀌지 않아 memo 를 깨지 않는다, WD-1415) */
+  measureRow?: (el: Element | null) => void;
 }
 
 /**
@@ -68,10 +72,16 @@ export const DatasetListRow = memo(function DatasetListRow({
   onProfile,
   onExport,
   onDelete,
+  windowIndex,
+  measureRow,
 }: DatasetListRowProps) {
   const statusBadge = STATUS_BADGES[dataset.status];
   return (
     <TableRow
+      // WD-1415: 가상화 중에만 행 번호(헤더 줄이 1이라 +2)·실제 높이 측정을 붙인다
+      data-index={windowIndex}
+      aria-rowindex={windowIndex === undefined ? undefined : windowIndex + 2}
+      ref={measureRow}
       className="row-hover cursor-pointer hover:bg-muted/50 transition-colors group relative"
       // 행 클릭은 글자 선택·Shift 는 무시, Ctrl/Cmd/가운데는 새 탭 — 판정은 row-click.ts(WD-1290).
       // 같은 탭 이동은 페이지가 넘긴 onOpen 으로 해 memo 행의 콜백 참조를 그대로 둔다(WD-1394)
