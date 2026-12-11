@@ -1229,6 +1229,12 @@ public class PipelineAsyncRunner {
             && !ApiCallExecutor.isRunnableMaxResponseSizeMb(apiCallConfig.maxResponseSizeMb())) {
           throw new ScriptExecutionException(ApiCallErrorMessages.maxResponseSizeOutOfRange());
         }
+        // WD-1455: 1 미만 OFFSET 페이지 크기는 호출 전에 막는다 — 외부(Python) 실행기는 이 값을 조용히 100 으로 보정해 사용자가 모르는 채
+        // 다른 limit 로 호출하고, Java 실행기는 같은 페이지만 가져오고 끝난다. 두 경로를 같은 실패로 맞춘다.
+        if (apiCallConfig != null
+            && !ApiCallExecutor.isRunnablePageSize(apiCallConfig.pagination())) {
+          throw new ScriptExecutionException(ApiCallErrorMessages.pageSizeOutOfRange());
+        }
         // WD-986: 잘못된 메서드를 임시 테이블을 만든 뒤에 알아채지 않도록 호출 전에 막는다 — 외부(Python) 실행기는 요청 직전까지 진행돼 임시
         // 테이블을 만든 뒤에야 실패했다. 문구는 저장 검증(같은 ApiCallErrorMessages)과 같아 사용자가 고칠 곳을 같은 말로 듣는다. 표준이
         // 아니면 RedirectFollower.resolveMethod 가 ApiCallException 으로 거절하고, 그 안내를 실행 기록에 남기도록 다시 던진다.

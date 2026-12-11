@@ -41,8 +41,21 @@ public class ApiCallExecutor {
    */
   static final int DEFAULT_PAGE_SIZE = 100;
 
-  /** OFFSET 페이지 크기 최솟값(WD-1455) — 1 미만이면 받은 행 수 < 페이지 크기 판정이 서지 않아 같은 호출을 끝없이 되풀이한다. */
+  /**
+   * OFFSET 페이지 크기 최솟값(WD-1455) — 1 미만이면 offset 이 늘지 않아 같은 페이지만 가져오고, 외부(Python) 실행기는 기본값으로 몰래 보정한다.
+   */
   static final int MIN_PAGE_SIZE = 1;
+
+  /**
+   * 돌 수 있는 페이지네이션 설정인지(WD-1455) — OFFSET 이고 pageSize 가 정해져 있는데 1 미만이면 false. type 은 루프 분기와 같이 대소문자를
+   * 구분하지 않고, pageSize 가 비면 기본값이라 통과시킨다. 러너(외부 실행기 경로)와 실행기가 같은 판정을 쓰도록 한 곳에 둔다.
+   */
+  public static boolean isRunnablePageSize(ApiCallConfig.PaginationConfig pagination) {
+    return pagination == null
+        || !"OFFSET".equalsIgnoreCase(pagination.type())
+        || pagination.pageSize() == null
+        || pagination.pageSize() >= MIN_PAGE_SIZE;
+  }
 
   /** 응답 크기 한도 기본값(MB) — 설정이 비었을 때 쓴다. 저장 검증(PipelineService)도 같은 값을 쓴다. */
   public static final int DEFAULT_MAX_RESPONSE_SIZE_MB = 10;
@@ -149,14 +162,10 @@ public class ApiCallExecutor {
       throw new ApiCallException(ApiCallErrorMessages.maxResponseSizeOutOfRange());
     }
 
-    // 0-1. OFFSET 페이지 크기(WD-1455) — 0·음수면 offset 이 늘지 않고 「받은 행 수 < 페이지 크기」도 참이 되지 않아 외부 API 를 최대 1만 번
-    // 반복 호출한다. 이미 저장된 스텝도 실행되므로 임시 테이블·클라이언트 생성·첫 호출보다 먼저 재시도 없는 ApiCallException 으로 막는다.
-    // type 은 아래 루프 분기와 같이 대소문자를 구분하지 않고, pageSize 가 비면 기본값이라 통과시킨다.
-    ApiCallConfig.PaginationConfig pagCheck = config.pagination();
-    if (pagCheck != null
-        && "OFFSET".equalsIgnoreCase(pagCheck.type())
-        && pagCheck.pageSize() != null
-        && pagCheck.pageSize() < MIN_PAGE_SIZE) {
+    // 0-1. OFFSET 페이지 크기(WD-1455) — 1 미만이면 임시 테이블·클라이언트 생성·첫 호출보다 먼저 재시도 없는 ApiCallException 으로
+    // 막는다.
+    // 러너는 외부(Python) 실행기 경로에서도 같은 판정(isRunnablePageSize)으로 먼저 막는다.
+    if (!isRunnablePageSize(config.pagination())) {
       throw new ApiCallException(ApiCallErrorMessages.pageSizeOutOfRange());
     }
 

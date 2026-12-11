@@ -1201,6 +1201,55 @@ class PipelineAsyncRunnerTest {
         org.junit.jupiter.params.provider.Arguments.of(2047, 2047));
   }
 
+  /** WD-1455 — 변환 결과의 pagination 만 지정한 API_CALL 설정(나머지는 최소 설정). */
+  private ApiCallConfig apiConfigWithPagination(ApiCallConfig.PaginationConfig pagination) {
+    ApiCallConfig base = minimalApiConfig();
+    return new ApiCallConfig(
+        base.url(),
+        base.method(),
+        null,
+        null,
+        null,
+        null,
+        base.dataPath(),
+        base.fieldMappings(),
+        null,
+        pagination,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null);
+  }
+
+  /** WD-1455 — 외부 실행기 경로(운영 기본값)에서도 1 미만 OFFSET 페이지 크기는 호출 전에 실패한다. */
+  @ParameterizedTest
+  @ValueSource(ints = {0, -1, -5})
+  void executeStep_apiCallOffsetPageSizeBelowOne_failsBeforeCall(int pageSize) {
+    when(objectMapper.convertValue(any(), eq(ApiCallConfig.class)))
+        .thenReturn(
+            apiConfigWithPagination(
+                new ApiCallConfig.PaginationConfig("offset", pageSize, null, null, null)));
+
+    String status =
+        runner.executeStep(315L, apiStepWithMaxResponseSize(10), 21L, "TestPipeline", 2L, true);
+
+    assertThat(status).isEqualTo("FAILED");
+    verify(executionRepository, times(1))
+        .updateStepExecution(
+            eq(315L),
+            eq("FAILED"),
+            isNull(),
+            isNull(),
+            eq(ApiCallErrorMessages.pageSizeOutOfRange()),
+            isNull(),
+            any());
+    verifyNoExternalCall();
+  }
+
   /** WD-810 — 실행 기록에 남는 문구의 실제 텍스트(문구가 의도한 문장과 같은지). */
   @Test
   void maxResponseSizeRunMessage_text() {

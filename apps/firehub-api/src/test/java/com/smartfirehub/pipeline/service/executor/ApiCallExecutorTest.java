@@ -2501,9 +2501,9 @@ class ApiCallExecutorTest {
   }
 
   /**
-   * WD-1455 — OFFSET 이고 pageSize 가 1 미만(0·음수)이면 첫 호출 전에 한국어 ApiCallException 으로 막는다. 막지 않으면 받은 행 수
-   * &lt; 페이지 크기 판정이 참이 되지 않고 offset 이 늘지 않아 같은 외부 API 를 최대 1만 번 반복 호출한다. type 은 대소문자를 구분하지 않는다.
-   * REPLACE 라도 임시 테이블이 만들어지지 않아 정리할 것이 남지 않는다.
+   * WD-1455 — OFFSET 이고 pageSize 가 1 미만(0·음수)이면 첫 호출 전에 한국어 ApiCallException 으로 막는다. 막지 않으면 offset
+   * 이 늘지 않아 같은 페이지만 받고 끝나거나(외부 실행기는 100 으로 몰래 보정) 한다. type 은 대소문자를 구분하지 않는다. REPLACE 라도 임시 테이블이
+   * 만들어지지 않아 정리할 것이 남지 않는다.
    */
   @ParameterizedTest
   @ValueSource(strings = {"OFFSET", "offset"})
