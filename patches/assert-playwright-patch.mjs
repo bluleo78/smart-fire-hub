@@ -17,7 +17,7 @@ const PATCHED = [
 
 /**
  * 부른 설정 파일(import.meta.url)에서 @playwright/test → playwright → playwright-core 순으로 설치본을 찾아
- * patch 자리가 모두 있는지 본다. 하나라도 없으면 patch 를 다시 만들라는 오류로 E2E 를 멈춘다.
+ * patch 자리가 모두 있는지 본다. 하나라도 없으면 다시 설치(또는 판을 올렸으면 patch 재생성)하라는 오류로 E2E 를 멈춘다.
  * @param {string} configUrl 부르는 playwright.config.ts 의 import.meta.url
  */
 export function assertPlaywrightPatched(configUrl) {
@@ -31,7 +31,9 @@ export function assertPlaywrightPatched(configUrl) {
     if (found !== count) {
       throw new Error(
         `${coreDir}/${file} 에 재시도 간격 patch 자리(${needle})가 ${count}곳이어야 하는데 ${found}곳이다 — ` +
-          '설치된 판으로 `pnpm patch` 해 patches/ 와 pnpm-workspace.yaml 을 다시 만든다 (WD-1427)',
+          // 흔한 원인은 풀 뒤 pnpm install 을 안 해 patch 전 설치본이 남은 것 — 그것부터 안내한다.
+          '먼저 저장소 루트에서 `pnpm install` 을 다시 한다. Playwright 판을 올린 경우에만 ' +
+          '새 판으로 `pnpm patch` 해 patches/ 와 pnpm-workspace.yaml 을 다시 만든다 (WD-1427)',
       );
     }
   }
