@@ -1,6 +1,7 @@
 import { zodResolver } from '@hookform/resolvers/zod';
+import { useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, Plus, Trash2 } from 'lucide-react';
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -11,16 +12,19 @@ import { TruncatedLink } from '@/components/TruncatedLink';
 import { DeleteConfirmDialog } from '@/components/ui/delete-confirm-dialog';
 import { FormField } from '@/components/ui/form-field';
 import { InlineBanner } from '@/components/ui/inline-banner';
-import { TableEmptyRow } from '@/components/ui/table-empty';
+import { TableEmptyRow, TableErrorRow } from '@/components/ui/table-empty';
 import { TableSkeletonRows } from '@/components/ui/table-skeleton';
 import { TruncatedText } from '@/components/ui/truncated-text';
+import { useRoles } from '@/hooks/queries/useRoles';
 import { useRoleClearance } from '@/hooks/queries/useSecurityLevels';
 import { useCloseGeneration } from '@/hooks/useCloseGeneration';
+import { useListRetryFocus } from '@/hooks/useListRetryFocus';
+import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { useGuardedSubmit } from '@/hooks/useSubmitGuard';
-import { extractApiError, handleApiError, isBadRequestError, isNotFoundError, mapFieldErrors } from '@/lib/api-error';
+import { extractApiError, handleApiError, isBadRequestError, isNotFoundError, isRetryableLoadError, listLoadErrorProps, mapFieldErrors } from '@/lib/api-error';
 import { iGa } from '@/lib/utils';
 
-import { rolesApi } from '../../api/roles';
+import { ROLE_LIST_KEY, rolesApi } from '../../api/roles';
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
 import {
@@ -111,8 +115,20 @@ export default function RoleListPage() {
   const { permissions } = useMyPermissions();
   const canWriteRole = permissions.has('role:write');
   const canDeleteRole = permissions.has('role:delete');
-  const [roles, setRoles] = useState<RoleResponse[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  // 역할 목록 조회(WD-1350): 실패를 「역할이 없습니다.」 빈 목록과 구분하려고 TanStack Query 로 읽는다 — 오류 행·「다시 시도」를 붙이는 근거(isError)가 필요하다.
+  const { data: roles, isLoading, isPending, isFetching, isError, error: rolesError, errorUpdatedAt, isPaused, refetch } = useRoles();
+  // 오프라인 멈춤 판정·재시도 뒤 초점 처리는 다른 관리 목록(사용자 관리)과 같은 공용 훅이 맡는다(WD-966·WD-1348)
+  const { waiting, offline } = useOfflinePaused({ data: roles, isPaused, isPlaceholderData: false });
+  const { tableProps, bodyProps, retryAction, staleBanner } = useListRetryFocus({
+    isPending,
+    isError,
+    isFetching,
+    isPaused,
+    data: roles,
+    error: rolesError,
+    errorUpdatedAt,
+    refetch,
+  });
   const [dialogOpen, setDialogOpen] = useState(false);
   // 생성 실패 서버 오류 — 이름 칸 오류(400: 이름 중복 등, 칸에 이어 읽힘)와 이름과 무관한 폼 오류(그 밖, 폼 문단 알림)는
   // 동시에 나지 않으므로 한 상태에 field 로 구분해 담는다. 지울 때는 안정적인 setter 하나만 부르면 된다.
@@ -126,21 +142,11 @@ export default function RoleListPage() {
     },
   });
 
-  const fetchRoles = useCallback(async () => {
-    setIsLoading(true);
-    try {
-      const { data } = await rolesApi.getRoles();
-      setRoles(data);
-    } catch {
-      toast.error('역할 목록을 불러오는 데 실패했습니다.');
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchRoles();
-  }, [fetchRoles]);
+  // 생성·삭제 뒤 목록을 다시 읽는다 — refetch 가 아니라 공용 키를 무효화해, 같은 캐시를 보는 멤버 추가 창 등도 함께 낡음 표시가 되게 한다
+  const queryClient = useQueryClient();
+  const fetchRoles = () => {
+    void queryClient.invalidateQueries({ queryKey: ROLE_LIST_KEY });
+  };
 
   // 역할 이름 입력값이 바뀌면 이전 서버 중복 에러를 지운다.
   // (제출 시에만 초기화하면, 값만 고치고 아직 제출 전인 상태에서 stale 에러가 남는 문제가 있었다 - #558)
@@ -285,9 +291,11 @@ export default function RoleListPage() {
         )}
       </div>
 
+      {/* WD-1393: 받아 둔 행이 보이는 채 재조회가 실패하면 표 위에 낡은 목록 배너 */}
+      {staleBanner}
       {/* WD-634: 긴 값 상한 = (표 폭 100cqw − --k) × 몫. --k = 짧은 칸 선언 폭(유형·삭제) + 긴 값 칸 여백 */}
       <div className="@container [--k:calc(6rem_+_3.75rem_+_2rem)] rounded-md border">
-        <Table aria-label="역할 목록">
+        <Table aria-label="역할 목록" {...tableProps}>
           <TableHeader>
             <TableRow>
               <TableHead>이름</TableHead>
@@ -297,10 +305,20 @@ export default function RoleListPage() {
               <TableHead className="w-[3.75rem]"><span className="sr-only">작업</span></TableHead>
             </TableRow>
           </TableHeader>
-          <TableBody>
-            {isLoading ? (
+          <TableBody {...bodyProps}>
+            {isLoading || waiting ? (
               <TableSkeletonRows columns={4} rows={3} />
-            ) : roles.length > 0 ? (
+            ) : offline ? (
+              <TableEmptyRow colSpan={4} message={offlineListMessage('역할')} />
+            ) : isError && !roles ? (
+              // 받아 둔 목록이 있으면(배경 재조회 실패) 행을 그대로 두고 배너로 알리고, 데이터 없는 실패만 오류 행으로 보인다 — 「역할이 없습니다.」는 실제 0건일 때만 (WD-1350).
+              // 403 은 권한 안내, 그 밖은 서버 사유·기본 문구. 5xx·네트워크 실패만 「다시 시도」를 둔다(다른 관리 목록과 같은 규칙, WD-990·WD-1348).
+              <TableErrorRow
+                colSpan={4}
+                {...listLoadErrorProps(rolesError, '역할')}
+                action={isRetryableLoadError(rolesError) ? retryAction : undefined}
+              />
+            ) : roles && roles.length > 0 ? (
               roles.map((role) => (
                 <TableRow
                   key={role.id}
