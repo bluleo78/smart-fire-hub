@@ -30,6 +30,16 @@ public interface TenantRepository {
    */
   void provisionDefaults(long tenantId);
 
+  /**
+   * 호출 트랜잭션 안에서 테넌트 행을 공유 잠금(PG FOR SHARE, Tibero FOR UPDATE)으로 읽어 status 를 돌려준다. 행이 없으면 빈
+   * 값(WD-1417).
+   *
+   * <p>웹 멤버 추가가 「ACTIVE 확인 → 멤버십 INSERT」 사이에 운영자의 정지 UPDATE 가 끼어들어 정지된 테넌트에 멤버가 붙는 경합을 막는다. 공유 잠금은
+   * 정지 UPDATE(배타 잠금)와는 충돌하지만 동시 멤버 추가끼리는 막지 않는다. 잠금은 트랜잭션이 끝날 때까지 유지돼야 의미가 있으므로 호출자의 트랜잭션에 합류해야
+   * 하고(MANDATORY), 밖에서 부르면 스스로 열지 않고 예외로 거부한다.
+   */
+  java.util.Optional<String> lockStatus(long tenantId);
+
   /** 그 id 테넌트의 이름(WD-1132 소유권 이전의 확인 이름 대조·상세 표시용). 없으면 빈 값. */
   java.util.Optional<String> findName(long tenantId);
 }
