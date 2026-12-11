@@ -41,12 +41,13 @@ import {
   withoutKeys,
 } from '@/lib/api-connection-form';
 import { missingSecretMessage } from '@/lib/api-connection-secret';
-import { handleApiError } from '@/lib/api-error';
+import { handleApiError, isEditConflict, isForbiddenError, isNotFoundError } from '@/lib/api-error';
 import { formatDate } from '@/lib/formatters';
 import { parseRouteId } from '@/lib/route-id';
 import { stripEdgeSpace } from '@/lib/text-rules';
 import { MAX_DESCRIPTION_LENGTH } from '@/lib/validations/description';
 
+import { EditConflictDialog } from '../../components/EditConflictDialog';
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
 import { Card, CardContent, CardHeader } from '../../components/ui/card';
@@ -149,6 +150,26 @@ function authSeedFrom(connection: ApiConnectionResponse): AuthSeed {
     maskedPassword: connection.authType === 'BASIC' ? mc.password || undefined : undefined,
     maskedToken: connection.authType === 'BEARER' ? mc.token || undefined : undefined,
   };
+}
+
+/**
+ * 연결 응답에서 기본 정보 칸 값(빈 값은 '')을 뽑는다 — 재조회 병합과 충돌 창 다시 불러오기가 같은 모양을 쓰게(WD-1446).
+ */
+function infoSnapshotFrom(conn: ApiConnectionResponse) {
+  return {
+    name: conn.name,
+    description: conn.description ?? '',
+    baseUrl: conn.baseUrl,
+    healthCheckPath: conn.healthCheckPath ?? '',
+  };
+}
+
+/**
+ * 연결을 더 보여 줄 수 없는 오류인지(WD-1446) — 다른 곳에서 지워졌거나(404) 권한이 사라졌으면(403) 목록으로 옮긴다.
+ * 목록 이동 효과와 충돌 창 다시 불러오기가 같은 기준을 쓰게 한 곳에 둔다.
+ */
+function isGoneError(error: unknown): boolean {
+  return isNotFoundError(error) || isForbiddenError(error);
 }
 
 /**
@@ -325,7 +346,7 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
   const navigate = useNavigate();
   // 숫자가 아닌 id(WD-434)는 조회가 꺼져 로딩·오류·데이터가 모두 없는 빈 화면이 됐다 — 없는 id 와 같게 안내한다
   const isInvalidId = connectionId == null;
-  const { data: connection, isLoading, isError } = useApiConnection(connectionId);
+  const { data: connection, error: loadError, isLoading, isError, refetch } = useApiConnection(connectionId);
   const updateMutation = useUpdateApiConnection();
   const deleteMutation = useDeleteApiConnection();
   const testMutation = useTestApiConnection();
@@ -345,6 +366,20 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
   // 하드코딩 대신 useId() 를 써서 같은 폼이 여러 번 렌더돼도 id 충돌이 없게 한다.
   // 조기 return(로딩/미존재) 이 아래에 있으므로 반드시 훅 구간 최상단에서 호출한다.
   const baseId = useId();
+
+  /**
+   * 편집 기준 시각(WD-1446) — 섹션(기본 정보·인증)마다 따로 둔 낙관적 잠금 기준. 저장 요청에 expectedUpdatedAt 으로 싣는다.
+   * 한 기준을 같이 쓰면, 한 섹션을 서버 값으로 다시 불러올 때 아직 고치는 중인 다른 섹션의 기준까지 앞서 가서
+   * 그 사이 다른 사람이 바꾼 값을 조용히 덮어쓰게 된다 — 그래서 각 섹션은 자기 폼이 서버 값과 맞춰질 때만 자기 기준을 올린다.
+   * - 불러올 때 connection.updatedAt, 재조회 값은 그 섹션을 고치는 중이 아닐 때만 받는다(adoptBaseline).
+   * - 내 저장이 성공하면 내 섹션 기준은 응답 값으로 올리고, 다른 섹션은 내가 보낸 기준과 같았을 때만 올린다(applySavedBaseline)
+   *   — 그 사이 다른 사람의 변경이 없었다는 뜻이므로 내 연속 저장끼리는 충돌하지 않는다.
+   * 서버가 준 문자열 그대로 둔다(Date 로 바꾸면 마이크로초가 잘려 매번 충돌한다).
+   */
+  const [infoBase, setInfoBase] = useState<string | null>(null);
+  const [authBase, setAuthBase] = useState<string | null>(null);
+  /** 충돌 창이 가리키는 섹션 — null 이면 창이 닫혀 있다. 다시 불러오기·덮어쓰기가 이 섹션만 다룬다. */
+  const [conflictSection, setConflictSection] = useState<'info' | 'auth' | null>(null);
 
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -461,6 +496,9 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
   const startAuthEdit = () => {
     if (!connection) return;
     applyAuthSeed(connection);
+    // 칸을 지금 연결 값으로 다시 채우니 인증 기준도 그 값에 맞춘다(WD-1446) — 안 그러면 이전 편집 중 재조회가 가져온 남의 변경을
+    // 칸은 보여 주면서 기준은 옛 값이라, 그대로 저장해도 가짜 충돌이 난다.
+    setAuthBase(connection.updatedAt);
     setIsEditingAuth(true);
   };
 
@@ -490,13 +528,20 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
     healthCheckPath: string;
   } | null>(null);
 
-  /** 404 등 오류 응답 시 목록으로 리다이렉트 — UserDetailPage와 동일 패턴 */
+  /**
+   * 404 등 오류 응답 시 목록으로 리다이렉트 — UserDetailPage와 동일 패턴.
+   * 이미 보여 줄 연결이 있으면(충돌 창의 다시 불러오기 재조회가 5xx·네트워크 오류로 실패한 경우 등) 옮기지 않는다 —
+   * 고치던 입력이 사라지고 토스트가 겹친다(WD-1446). 다만 다른 곳에서 지워졌거나(404) 권한이 사라진(403) 연결은
+   * 캐시가 있어도 더 보여 줄 수 없으니 옮긴다.
+   */
+  const hasConnection = connection !== undefined;
+  const isGone = isGoneError(loadError);
   useEffect(() => {
-    if (!isError && !isInvalidId) return;
+    if (!isInvalidId && !(isError && (!hasConnection || isGone))) return;
     // 숫자가 아닌 id 는 마운트 즉시 알린다 — 개발 모드 StrictMode 의 이중 실행에도 토스트가 하나만 남게 id 를 준다
     toast.error('연결 정보를 불러오는 데 실패했습니다.', { id: 'api-connection-not-found' });
     navigate('/admin/api-connections');
-  }, [isError, isInvalidId, navigate]);
+  }, [isError, hasConnection, isGone, isInvalidId, navigate]);
 
   /**
    * 연결 응답을 기본 정보 칸에 칸별로 병합한다(WD-777) — 효과 안에서 부르는 effect event 라 늘 지금 칸 값·기준(initialInfo)을 읽는다.
@@ -508,12 +553,7 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
    * - 저장 전에 떠난 옛 응답은 여기로 오지 않는다 — 저장 성공 무효화(cancelRefetch)가 버린다(useUpdateApiConnection, WD-1173).
    */
   const mergeInfoFields = useEffectEvent((conn: ApiConnectionResponse) => {
-    const next = {
-      name: conn.name,
-      description: conn.description ?? '',
-      baseUrl: conn.baseUrl,
-      healthCheckPath: conn.healthCheckPath ?? '',
-    };
+    const next = infoSnapshotFrom(conn);
     // 기준이 없으면(첫 응답) 모든 칸을 채운다 — mergeField 가 prev 없음을 「새 값으로 채움」으로 본다
     const prev = initialInfo ?? undefined;
     // 새 값으로 바꾼(값이 실제로 달라진) 칸 — 그 칸 오류만 지운다
@@ -533,12 +573,39 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
   });
 
   /**
+   * 재조회한 연결의 updatedAt 을 편집 기준으로 받는다(WD-1446) — 첫 응답이거나, 기본 정보·인증 어느 쪽도 고치는 중이 아닐 때만.
+   * 고치는 중(미저장 변경이 있거나 인증 편집이 열림)이면 옛 기준을 지켜, 그동안 다른 사람이 저장했으면 저장 때 충돌로 드러나게 한다.
+   * effect event 라 늘 지금 렌더의 dirty·편집 상태를 읽는다.
+   */
+  const adoptBaseline = useEffectEvent((conn: ApiConnectionResponse) => {
+    if (infoBase === null || !isInfoDirty) setInfoBase(conn.updatedAt);
+    if (authBase === null || !isEditingAuth) setAuthBase(conn.updatedAt);
+  });
+
+  /**
+   * 내 저장이 성공했을 때 기준을 올린다(WD-1446). sent 는 그 저장이 보낸 기준(덮어쓰기면 undefined), saved 는 응답의 updatedAt.
+   * 내 섹션은 응답 값으로, 다른 섹션은 sent 와 같았을 때만(그 사이 남의 변경이 없었을 때만) 응답 값으로 올린다.
+   */
+  const applySavedBaseline = (section: 'info' | 'auth', sent: string | undefined, saved: string | undefined) => {
+    if (!saved) return;
+    const follow = (cur: string | null) => (sent !== undefined && cur === sent ? saved : cur);
+    if (section === 'info') {
+      setInfoBase(saved);
+      setAuthBase(follow);
+    } else {
+      setAuthBase(saved);
+      setInfoBase(follow);
+    }
+  };
+
+  /**
    * 연결 응답이 새로 오면(첫 조회·재조회) 기본 정보를 칸별로 병합한다(WD-777). connection 참조는 TanStack Query 가 같은 응답이면 공유하므로
    * 실제로는 첫 조회·재조회 때만 실행된다. 인증 칸은 여기서 채우지 않는다(WD-763) — 편집을 열 때와 편집 중 재조회 때(아래 효과)만 채운다.
    */
   useEffect(() => {
     if (!connection) return;
     mergeInfoFields(connection);
+    adoptBaseline(connection);
   }, [connection]);
 
   // 기본 정보 폼이 로드된 초기값과 달라졌는지 여부 (#551)
@@ -682,7 +749,7 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
    * 기본 정보(이름/설명/baseUrl/healthCheckPath) 저장.
    * (WD-561) 이름·Base URL·헬스체크 경로(WD-937)를 한꺼번에 검사해 칸마다 인라인 오류를 달고, 첫 오류 칸으로 포커스를 옮긴다.
    */
-  const handleSaveInfo = async () => {
+  const handleSaveInfo = async (overwrite = false) => {
     // 숫자만으로 된 주소 id(connectionId)로만 저장한다(WD-628) — 화면도 그 id 로 조회했다
     if (connectionId == null) return;
     const nextErrors: FieldErrors<InfoFieldKey> = {
@@ -695,7 +762,13 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
       healthCheckPath: healthCheckPathError(healthCheckPath),
     };
     setInfoErrors(nextErrors);
-    if (focusFirstError(INFO_FIELD_ORDER, nextErrors, infoFieldId)) return;
+    if (focusFirstError(INFO_FIELD_ORDER, nextErrors, infoFieldId)) {
+      // 덮어쓰기 중이면 충돌 창이 칸 오류를 가리지 않게 닫는다
+      setConflictSection(null);
+      return;
+    }
+    // 이 저장이 보내는 기준(덮어쓰기는 없음) — 성공 때 다른 섹션 기준을 따라 올릴지 가르는 데 쓴다
+    const sentBase = overwrite || infoBase === null ? undefined : infoBase;
     setSavingSection('info');
     // WD-1162: 이름을 안 고쳤으면 저장 이름을 그대로 보내 서버가 이름을 건드리지 않게 하고, 고쳤으면 서버와 같은 유니코드 공백 기준으로 다듬는다.
     const sentName = name === initialInfo?.name ? name : stripEdgeSpace(name);
@@ -708,8 +781,13 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
           baseUrl: baseUrl.trim(),
           // 빈 문자열도 그대로 전달해야 backend 가 명시적 clear 로 인식한다 (#115)
           healthCheckPath: healthCheckPath.trim(),
+          // 편집 기준 시각(WD-1446) — 덮어쓰기는 키를 빼서 서버가 비교하지 않게 한다
+          ...(sentBase === undefined ? {} : { expectedUpdatedAt: sentBase }),
         },
       });
+      setConflictSection(null);
+      // 내 저장이 서버 기준을 올렸다 — 이어지는 저장(인증 포함)이 자기 저장과 충돌하지 않게 응답 값으로 맞춘다
+      applySavedBaseline('info', sentBase, saved?.updatedAt);
       toast.success('연결 정보가 업데이트되었습니다.');
       // WD-1333 리뷰 후속: 서버가 지금 Base URL 을 받아들였으니 인증 저장이 받은 Base URL 오류는 낡았다 — 성공일 때만 지운다
       // (요청 전 검증 실패·실패 응답에는 서버가 다시 판정하지 않았을 수 있다).
@@ -731,6 +809,13 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
       setName((current) => (current === name ? savedName : current));
       setInitialInfo({ name: savedName, description, baseUrl, healthCheckPath });
     } catch (error) {
+      // 편집 충돌(409 EDIT_CONFLICT, WD-1446)은 토스트·칸 오류 없이 충돌 창으로 알린다
+      if (isEditConflict(error)) {
+        setConflictSection('info');
+        return;
+      }
+      // 덮어쓰기 재시도가 다른 이유로 실패하면 창을 닫아 그 오류(토스트·칸 오류)가 보이게 한다
+      setConflictSection(null);
       // WD-1333: 서버가 칸을 지목한 400(errors.baseUrl 등)은 토스트가 아니라 그 칸의 인라인 오류·포커스로 보인다
       // (목록 대화상자 WD-1249 와 같은 규칙). 화면이 모르는 칸이 섞였거나 errors 가 없으면 null → 기존대로 토스트.
       // 칸 오류는 그 칸을 고치면 입력 핸들러가 지운다.
@@ -750,7 +835,7 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
    * 인증 설정 저장.
    * (WD-561) 지금 보이는 인증 칸을 한꺼번에 검사해 칸마다 인라인 오류를 달고, 첫 오류 칸으로 포커스를 옮긴다.
    */
-  const handleSaveAuth = async () => {
+  const handleSaveAuth = async (overwrite = false) => {
     if (connectionId == null) return;
 
     const nextErrors: FieldErrors<AuthFieldKey> = {};
@@ -792,21 +877,35 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
     const nextExtraErrors = extraHeaderRowErrors(extraHeaders);
     setAuthErrors(nextErrors);
     setExtraHeaderErrors(nextExtraErrors);
-    if (focusFirstError(AUTH_FIELD_KEYS, nextErrors, authFieldId)) return;
-    if (focusFirstExtraHeaderError(extraHeaders, nextExtraErrors)) return;
+    if (focusFirstError(AUTH_FIELD_KEYS, nextErrors, authFieldId) || focusFirstExtraHeaderError(extraHeaders, nextExtraErrors)) {
+      // 덮어쓰기 중이면 충돌 창이 칸 오류를 가리지 않게 닫는다
+      setConflictSection(null);
+      return;
+    }
+    const sentBase = overwrite || authBase === null ? undefined : authBase;
 
     // 서버는 authConfig 를 통째로 바꿔 저장하므로 추가 헤더 조각을 반드시 함께 싣는다 — 빼면 저장된 추가 헤더가 지워진다.
     // 값을 비운 저장 행은 가린 값을 보내 서버가 저장 원문을 유지한다(방식을 바꾸는 저장도 같다).
     const data: UpdateApiConnectionRequest = {
       authType,
       authConfig: { ...authConfig, ...extraHeadersToConfig(extraHeaders) },
+      // 편집 기준 시각(WD-1446) — 덮어쓰기는 키를 빼서 서버가 비교하지 않게 한다
+      ...(sentBase === undefined ? {} : { expectedUpdatedAt: sentBase }),
     };
     setSavingSection('auth');
     try {
-      await updateMutation.mutateAsync({ id: connectionId, data });
+      const saved = await updateMutation.mutateAsync({ id: connectionId, data });
+      setConflictSection(null);
+      applySavedBaseline('auth', sentBase, saved?.updatedAt);
       toast.success('인증 정보가 업데이트되었습니다.');
       closeAuthEdit();
     } catch (error) {
+      // 편집 충돌(409 EDIT_CONFLICT, WD-1446)은 토스트·칸 오류 없이 충돌 창으로 알린다 — 인증 편집과 입력값은 그대로 둔다
+      if (isEditConflict(error)) {
+        setConflictSection('auth');
+        return;
+      }
+      setConflictSection(null);
       // WD-1333: 서버가 칸을 지목한 400 은 토스트 대신 그 칸의 인라인 오류·포커스로 보인다. baseUrl 은 기본 정보 칸이라
       // 따로 떼어 infoErrors 로 보내고 나머지는 인증 칸(authErrors)으로 보낸다. 화면이 모르는 칸이 섞였거나 errors 가
       // 없으면 null → 기존대로 토스트. 인증 편집은 그대로 열어 두어 입력값을 지키고, 칸 오류는 그 칸을 고치면 지워진다.
@@ -830,6 +929,45 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
     } finally {
       setSavingSection(null);
     }
+  };
+
+  /**
+   * 충돌 창의 「다시 불러오기」(WD-1446) — 상세를 다시 받아 충돌한 섹션만 서버 값으로 되돌리고 기준 시각을 맞춘 뒤 창을 닫는다.
+   * 다른 섹션의 입력은 건드리지 않는다. 돌려준 Promise 로 창이 불러오는 동안 잠긴다(WD-678). 실패하면 창을 열어 둔 채 알린다.
+   */
+  const reloadConflictSection = async () => {
+    const section = conflictSection;
+    const result = await refetch();
+    // 재조회가 실패하면 TanStack 은 이전 데이터를 그대로 두므로 data 유무로는 실패를 못 가린다 — isError 로 본다.
+    // 실패하면 입력·창을 그대로 두고 여기서 토스트 한 번만 띄운다(데이터가 있으면 위 목록 이동 효과는 움직이지 않는다).
+    const fresh = result.data;
+    // 지워졌거나(404) 권한이 없으면(403) 창을 닫고 목록 이동은 위 효과에 맡긴다(토스트도 거기서 한 번)
+    if (result.isError && isGoneError(result.error)) {
+      setConflictSection(null);
+      return;
+    }
+    if (result.isError || !fresh || !section) {
+      toast.error('연결 정보를 불러오는 데 실패했습니다.');
+      return;
+    }
+    // 다시 불러온 섹션의 칸과 기준만 바꾼다 — 다른 섹션은 아직 서버 값과 맞춰지지 않았을 수 있다(WD-1446)
+    setAuthSaveBaseUrlError(undefined);
+    if (section === 'info') {
+      const next = infoSnapshotFrom(fresh);
+      setName(next.name);
+      setDescription(next.description);
+      setBaseUrl(next.baseUrl);
+      setHealthCheckPath(next.healthCheckPath);
+      setInitialInfo(next);
+      setInfoErrors({});
+      setInfoBase(fresh.updatedAt);
+    } else {
+      // 인증 칸·스냅샷·행을 서버 값으로 다시 채우고 입력한 비밀은 비운다 — 편집은 열어 둔다
+      applyAuthSeed(fresh);
+      clearSecretInputs();
+      setAuthBase(fresh.updatedAt);
+    }
+    setConflictSection(null);
   };
 
   /** 연결 즉시 테스트 */
@@ -915,6 +1053,17 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
       <DetailPageTitle name={connection.name} />
       {/* 미저장 변경사항 이탈 가드 다이얼로그 (#551) */}
       {unsavedChangesDialog}
+      {/* 동시 수정 충돌 안내(WD-1446) — 다시 불러오기는 충돌한 섹션을 서버 값으로 되돌리고, 덮어쓰기는 같은 내용을 기준 시각 없이 다시 저장한다 */}
+      <EditConflictDialog
+        open={conflictSection !== null}
+        onOpenChange={(open) => {
+          if (!open) setConflictSection(null);
+        }}
+        resourceLabel="API 연결"
+        pending={updateMutation.isPending}
+        onReload={reloadConflictSection}
+        onOverwrite={() => (conflictSection === 'auth' ? handleSaveAuth(true) : handleSaveInfo(true))}
+      />
       <div className="flex items-center gap-4">
         {/* API 연결 목록으로 돌아가는 뒤로가기 버튼 — 접근성 보강 (#102)
             (#634) navigate() 직접 호출 대신 requestNavigate 사용 — dirty 상태면 이탈 가드 다이얼로그를 띄운다 */}
@@ -1144,7 +1293,7 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
             // (WD-1048) 저장 중에도 초점이 남도록 disabled 대신 aria-disabled(PendingButton)로 잠근다.
             // 두 저장 버튼이 같은 mutation 을 쓰므로 잠금은 함께 걸리되, 「저장 중...」 문구는 누른 쪽에만 보인다
             // (인증 저장만 data.authType 을 싣는다).
-            <PendingButton onClick={handleSaveInfo} pending={updateMutation.isPending}>
+            <PendingButton onClick={() => handleSaveInfo()} pending={updateMutation.isPending}>
               {updateMutation.isPending && savingSection === 'info' ? '저장 중...' : '저장'}
             </PendingButton>
           )}
@@ -1429,7 +1578,7 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
 
               <div className="flex gap-2">
                 {/* (WD-1048) aria-disabled 로 잠가 초점을 지킨다. 문구는 인증 저장 중일 때만 「저장 중...」 */}
-                <PendingButton onClick={handleSaveAuth} pending={updateMutation.isPending}>
+                <PendingButton onClick={() => handleSaveAuth()} pending={updateMutation.isPending}>
                   {updateMutation.isPending && savingSection === 'auth' ? '저장 중...' : '인증 저장'}
                 </PendingButton>
                 {/* (WD-1048) 저장 중엔 취소를 잠근다 — 취소로 닫힌 뒤 늦게 끝난 저장이 closeAuthEdit 를 또 불러 다시 연 편집을 닫고 비밀을 지우는 것을 막는다 */}

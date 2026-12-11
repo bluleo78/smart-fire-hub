@@ -77,6 +77,11 @@ export interface UpdateApiConnectionRequest {
   authConfig?: Record<string, string>;
   baseUrl?: string;
   healthCheckPath?: string;
+  /**
+   * 편집 기준 시각(WD-1446) — 화면이 불러온 updatedAt 을 문자열 그대로 보낸다(마이크로초가 잘리지 않게 Date 로 바꾸지 않는다).
+   * 서버가 저장된 값과 다르면 409 EDIT_CONFLICT 로 거부한다. 키를 빼면(내 변경으로 덮어쓰기) 비교하지 않는다.
+   */
+  expectedUpdatedAt?: string | null;
 }
 
 /**

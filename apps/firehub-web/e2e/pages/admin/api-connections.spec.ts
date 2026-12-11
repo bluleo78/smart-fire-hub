@@ -4153,6 +4153,8 @@ test.describe('WD-788 재조회 병합 후속', () => {
     expect(capture.requests[1].payload).toEqual({
       authType: 'BASIC',
       authConfig: { authType: 'BASIC', username: 'svc-user', password: '****' },
+      // 편집 기준 시각(WD-1446) — 저장은 늘 expectedUpdatedAt 을 함께 보낸다
+      expectedUpdatedAt: '2024-01-01T00:00:00Z',
     });
   });
 
