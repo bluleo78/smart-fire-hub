@@ -79,9 +79,12 @@ function renderPage() {
   return client;
 }
 
-/** 재조회까지 모두 끝나 렌더가 다 모이기를 기다린다 — 고정 시간 대기는 느린 러너에서 렌더보다 먼저 단언할 수 있다 */
-async function waitSettled(client: QueryClient) {
-  await waitFor(() => expect(proactiveApi.getJobs).toHaveBeenCalledTimes(2));
+/**
+ * 재조회까지 모두 끝나 렌더가 다 모이기를 기다린다 — 고정 시간 대기는 느린 러너에서 렌더보다 먼저 단언할 수 있다
+ * @param getJobsCalls - 기다릴 getJobs 호출 횟수(최초 조회 + 토글마다 무효화 재조회)
+ */
+async function waitSettled(client: QueryClient, getJobsCalls = 2) {
+  await waitFor(() => expect(proactiveApi.getJobs).toHaveBeenCalledTimes(getJobsCalls));
   await waitFor(() => expect(client.isFetching() + client.isMutating()).toBe(0));
 }
 
@@ -135,7 +138,7 @@ describe('ProactiveJobListPage 행 렌더 (WD-1400)', () => {
     expect([...new Set(renders)]).toEqual(['작업 1 활성화']);
   }, TEST_TIMEOUT);
 
-  it('두 행을 차례로 토글하면 그 두 행의 스위치만 다시 그린다 (WD-1400)', async () => {
+  it('앞 요청이 끝나기 전에 다른 행을 토글해 두 요청이 겹쳐도 그 두 행의 스위치만 다시 그린다 (WD-1400)', async () => {
     // 재조회는 토글할 때마다 서버에 저장된 값을 새 객체 배열로 돌려준다 — 구조 공유로 바뀌지 않은 98행은 같은 참조가 된다
     vi.mocked(proactiveApi.getJobs)
       .mockResolvedValueOnce({ data: makeJobs() } as never)
@@ -144,13 +147,31 @@ describe('ProactiveJobListPage 행 렌더 (WD-1400)', () => {
     const client = renderPage();
     await waitAllRowsThenReset();
 
+    // 1번 요청을 붙잡아 2번 클릭 시점에 두 요청이 실제로 겹치게 한다
+    let releaseFirst: () => void = () => {};
+    vi.mocked(proactiveApi.updateJob).mockReset();
+    vi.mocked(proactiveApi.updateJob)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            releaseFirst = () => resolve({ data: { updatedAt: '2026-12-11T00:00:00' } } as never);
+          }),
+      )
+      .mockResolvedValue({ data: { updatedAt: '2026-12-11T00:00:00' } } as never);
+
     await userEvent.click(screen.getByRole('switch', { name: '작업 1 활성화' }));
     await userEvent.click(screen.getByRole('switch', { name: '작업 2 활성화' }));
 
+    // 겹친 상태 — 두 요청이 나갔고 1번은 아직 응답 전이라 재조회(getJobs 2회째)도 시작 전이어야 한다
     await waitFor(() => expect(proactiveApi.updateJob).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(client.isFetching() + client.isMutating()).toBe(0));
-
+    expect(proactiveApi.updateJob).toHaveBeenNthCalledWith(1, 1, { enabled: true });
     expect(proactiveApi.updateJob).toHaveBeenNthCalledWith(2, 2, { enabled: true });
+
+    releaseFirst();
+    // 최초 1 + 토글 2회 재조회 = 3회, 그리고 두 스위치가 켜진 뒤에 렌더 수를 단언한다
+    await waitSettled(client, 3);
+    expect(screen.getByRole('switch', { name: '작업 1 활성화' })).toBeChecked();
+    expect(screen.getByRole('switch', { name: '작업 2 활성화' })).toBeChecked();
     expect([...new Set(renders)].sort()).toEqual(['작업 1 활성화', '작업 2 활성화']);
   }, TEST_TIMEOUT);
 });
