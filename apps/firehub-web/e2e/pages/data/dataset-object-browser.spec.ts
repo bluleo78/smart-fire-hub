@@ -734,4 +734,54 @@ test.describe('FILE 오브젝트 탭 — 폴더 이름 보존·파일별 업로�
     await expect(page.getByRole('alert')).toHaveCount(0);
     await expect(list.getByRole('button', { name: 'readme.txt' })).toBeVisible();
   });
+
+  // WD-1443: 받아 둔 목록이 비어 있을 때 재조회가 실패하면 「없음」이 아니라 오류 + 다시 불러오기로 알린다.
+  test('캐시된 빈 목록 위 재조회가 실패하면 오류와 「다시 불러오기」를 보이고(「없음」 없이), 성공으로 바꿔 누르면 목록이 보인다 (WD-1443)', async ({
+    authenticatedPage: page,
+  }) => {
+    // 루트를 비운 채로 시작한다(첫 조회는 성공 + 빈 목록).
+    await setupFileDataset(page, { tree: { '': folderPage([], []) } });
+    await mockUploadUrls(page);
+    // failList 동안 목록 GET 은 서버 사유가 담긴 500 — 끄면 fallback 으로 정상 모킹이 받는다.
+    let failList = false;
+    let filled = false;
+    await page.route(
+      (url) => url.pathname === `/api/v1/datasets/${DATASET_ID}/objects`,
+      (route) => {
+        if (route.request().method() !== 'GET') return route.fallback();
+        if (failList) {
+          return route.fulfill({
+            status: 500,
+            contentType: 'application/json',
+            body: JSON.stringify({ status: 500, message: '저장소 점검 중' }),
+          });
+        }
+        return filled
+          ? route.fulfill({
+              status: 200,
+              contentType: 'application/json',
+              body: JSON.stringify(folderPage([], [file('new.txt', 10)])),
+            })
+          : route.fallback();
+      },
+    );
+    await page.goto(`/data/datasets/${DATASET_ID}?tab=objects`);
+    await expect(page.getByText('오브젝트가 없습니다.')).toBeVisible();
+
+    // 업로드 성공 → 목록 무효화 → 빈 캐시 위에서 재조회가 실패한다.
+    failList = true;
+    await chooseFiles(page, { name: 'new.txt', mimeType: 'text/plain', buffer: Buffer.from('n') });
+
+    const alert = page.getByRole('alert');
+    await expect(alert).toContainText('저장소 점검 중', { timeout: 10_000 });
+    await expect(page.getByRole('button', { name: '다시 불러오기' })).toBeVisible();
+    // 오류 상자와 「없음」 문구가 동시에 보이지 않는다.
+    await expect(page.getByText('오브젝트가 없습니다.')).toHaveCount(0);
+
+    failList = false;
+    filled = true;
+    await page.getByRole('button', { name: '다시 불러오기' }).click();
+    await expect(objectList(page).getByRole('button', { name: 'new.txt' })).toBeVisible();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+  });
 });
