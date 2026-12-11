@@ -343,7 +343,8 @@ export default function OntologyPage() {
   const [activeTypes, setActiveTypes] = useState<Set<string>>(new Set()); // 빈 Set = 전체
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<GraphNode | null>(null);
-  const [focusKey, setFocusKey] = useState<string | null>(null); // 관계 클릭 내비게이션 포커스 대상
+  // 관계 클릭으로 옮길 때마다 오르는 이동 순번 — 같은 키 재이동도 effect 가 다시 돌게 한다(WD-1398).
+  const [focusSeq, setFocusSeq] = useState(0);
   const [filterCollapsed, setFilterCollapsed] = useState(false); // 좌측 타입 필터 패널 접기
   const [grouped, setGrouped] = useState(false); // 타입 묶기(compound 번들)
   // 요소 단위 편집기(모드 토글) — 3-pane(아웃라인/캔버스/인스펙터) 편집 셸을 켠다. 전체 문서를
@@ -829,7 +830,7 @@ export default function OntologyPage() {
     const target = nodesByKey.get(key);
     if (!target) return;
     setSelected(target);
-    setFocusKey(key);
+    setFocusSeq((n) => n + 1);
   };
 
   // 범례 클릭 → 타입 필터 토글.
@@ -969,7 +970,9 @@ export default function OntologyPage() {
         activeTypes={activeTypes}
         search={search}
         onNodeSelect={setSelected}
-        focusKey={focusKey}
+        // (WD-1398) 서랍이 보여 주는 노드(selected)가 캔버스 선택의 단일 원본 — 서랍 닫힘은 null 로 표현된다.
+        selectedKey={selected?.key ?? null}
+        focusSeq={focusSeq}
         grouped={grouped}
         palette={typePalette}
         onResetSearch={() => setSearch('')}
