@@ -32,6 +32,12 @@ interface Props {
   onCreated?: (relationId: number) => void;
   // 생성 폼을 취소했을 때 호출 — 부모가 "생성 중" 상태를 끈다.
   onCancel?: () => void;
+  // 생성 요청이 시작되는 순간 호출(WD-1384) — 제출 버튼이 disabled 되며 초점이 body 로 떨어지기 전에
+  // 부모(OntologyPage)가 인스펙터 안 초점을 기억해 두고, 지연 인스펙터 전환 뒤 그 초점으로 복구한다.
+  onCreateRequestStart?: () => void;
+  // 생성 요청이 실패해 끝나지 않았을 때 호출(WD-1384 리뷰 지적 1) — 기억한 복구 표식은 성공한 onCreated 가
+  // 여는 대기 사이클에서만 쓰이는 것이므로 실패하면 부모가 지운다(EntityInspector 와 같은 규칙).
+  onCreateFailed?: () => void;
   // 삭제 성공 시 호출 — 부모가 선택 상태를 비워 더 이상 존재하지 않는 관계를 계속 지목하지 않게 한다.
   onDeleted?: () => void;
   // 삭제 성공 시 포커스를 돌려받을 대상(I-1, S2 최종 리뷰) — 삭제 트리거(relation-delete-trigger)
@@ -116,11 +122,15 @@ function CreateRelationForm({
   mutations,
   onCreated,
   onCancel,
+  onCreateRequestStart,
+  onCreateFailed,
 }: {
   schema: OntologySchema;
   mutations: OntologyElementMutations;
   onCreated?: (relationId: number) => void;
   onCancel?: () => void;
+  onCreateRequestStart?: () => void;
+  onCreateFailed?: () => void;
 }) {
   const entities = schema.entities.filter((e): e is typeof e & { id: number } => e.id != null);
   // 기본값을 entities[0]으로 미리 채우지 않는다(리뷰 M-2) — 그러면 주어=목적어=첫 타입인 자기 루프가
@@ -177,6 +187,9 @@ function CreateRelationForm({
       setNameError(duplicateError);
       return;
     }
+    // 제출 버튼이 disabled 되기 전 순간에만 인스펙터 안 초점을 읽을 수 있다(WD-1384) — setSubmitting(true)
+    // 뒤에는 브라우저가 비활성화된 버튼의 초점을 body 로 빼가 기록이 불가능하다.
+    onCreateRequestStart?.();
     setSubmitting(true);
     try {
       const result = await mutations.addRelation({
@@ -188,6 +201,10 @@ function CreateRelationForm({
       // relation.id는 타입상 optional(Triple)이지만 서버가 방금 생성한 관계라 항상 채워져 온다.
       if (result?.relation.id != null) {
         onCreated?.(result.relation.id);
+      } else {
+        // 실패 응답(400 등) — 뮤테이션 공통 실행기가 오류를 삼켜 여기까지 undefined 로 온다. 생성이 끝나지
+        // 않았으니 제출 순간 남긴 복구 표식을 함께 지운다(WD-1384 리뷰 지적 1, EntityInspector 와 동일).
+        onCreateFailed?.();
       }
     } finally {
       setSubmitting(false);
@@ -308,13 +325,24 @@ export default function RelationInspector({
   mutations,
   onCreated,
   onCancel,
+  onCreateRequestStart,
+  onCreateFailed,
   onDeleted,
   restoreFocusRef,
   onDirtyChange,
 }: Props) {
   // relation === null: ModelOutline의 "관계 추가" 버튼으로 진입한 생성 폼.
   if (relation === null) {
-    return <CreateRelationForm schema={schema} mutations={mutations} onCreated={onCreated} onCancel={onCancel} />;
+    return (
+      <CreateRelationForm
+        schema={schema}
+        mutations={mutations}
+        onCreated={onCreated}
+        onCancel={onCancel}
+        onCreateRequestStart={onCreateRequestStart}
+        onCreateFailed={onCreateFailed}
+      />
+    );
   }
 
   return (

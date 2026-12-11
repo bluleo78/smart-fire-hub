@@ -41,6 +41,13 @@ interface Props {
   onCreated?: (entityTypeId: number) => void;
   // 생성 폼을 취소했을 때 호출 — 부모가 "생성 중" 상태를 끈다.
   onCancel?: () => void;
+  // 생성 요청이 시작되는 순간 호출(WD-1384) — 제출 버튼이 disabled 되며 초점이 body 로 떨어지기 전에
+  // 부모(OntologyPage)가 인스펙터 안 초점을 기억해 두고, 지연 인스펙터 전환 뒤 그 초점으로 복구한다.
+  onCreateRequestStart?: () => void;
+  // 생성 요청이 실패해 끝나지 않았을 때 호출(WD-1384 리뷰 지적 1) — 기억한 복구 표식은 성공한 onCreated 가
+  // 여는 대기 사이클에서만 쓰이는 것이므로 실패하면 부모가 지운다. 남겨 두면 다음 선택의 대기 사이클이 그 표식을
+  // 복구 근거로 읽어, 초점을 받지 않는 곳(캔버스 노드 등)을 눌렀는데도 초점을 인스펙터로 빼앗는다.
+  onCreateFailed?: () => void;
   // 타입 삭제 확인 다이얼로그를 닫을 때 포커스를 돌려받을 대상(M-2, Task 6 리뷰) — 삭제 트리거
   // 자신이 삭제 성공과 함께 사라지므로 DeleteTypeConfirm.tsx로 그대로 전달한다.
   restoreFocusRef?: React.RefObject<HTMLElement | null>;
@@ -209,11 +216,15 @@ function CreateEntityTypeForm({
   mutations,
   onCreated,
   onCancel,
+  onCreateRequestStart,
+  onCreateFailed,
 }: {
   schema: OntologySchema;
   mutations: OntologyElementMutations;
   onCreated?: (entityTypeId: number) => void;
   onCancel?: () => void;
+  onCreateRequestStart?: () => void;
+  onCreateFailed?: () => void;
 }) {
   const existingTypeNames = schema.entities.map((e) => e.type);
   const [type, setType] = useState('');
@@ -235,11 +246,19 @@ function CreateEntityTypeForm({
       setNameError(error);
       return;
     }
+    // 제출 버튼이 disabled 되기 전 순간에만 인스펙터 안 초점을 읽을 수 있다(WD-1384) — setSubmitting(true)
+    // 뒤에는 브라우저가 비활성화된 버튼의 초점을 body 로 빼가 기록이 불가능하다.
+    onCreateRequestStart?.();
     setSubmitting(true);
     try {
       const result = await mutations.addEntityType({ type: trimmedType, description, naming, resolution });
       if (result?.entityType.id != null) {
         onCreated?.(result.entityType.id);
+      } else {
+        // 실패 응답(400 등) — 뮤테이션 공통 실행기가 오류를 삼켜 여기까지 undefined 로 온다. 생성이 끝나지
+        // 않았으니 제출 순간 남긴 복구 표식을 함께 지운다(WD-1384 리뷰 지적 1) — 성공 경로의 대기 사이클이
+        // 돌지 않아 표식이 남고, 다음 선택 때 초점을 인스펙터로 빼앗기기 때문이다.
+        onCreateFailed?.();
       }
     } finally {
       setSubmitting(false);
@@ -343,12 +362,23 @@ export default function EntityInspector({
   onDeleted,
   onCreated,
   onCancel,
+  onCreateRequestStart,
+  onCreateFailed,
   restoreFocusRef,
   status,
   onDirtyChange,
 }: Props) {
   if (entity === null) {
-    return <CreateEntityTypeForm schema={schema} mutations={mutations} onCreated={onCreated} onCancel={onCancel} />;
+    return (
+      <CreateEntityTypeForm
+        schema={schema}
+        mutations={mutations}
+        onCreated={onCreated}
+        onCancel={onCancel}
+        onCreateRequestStart={onCreateRequestStart}
+        onCreateFailed={onCreateFailed}
+      />
+    );
   }
   return (
     <EditEntityForm

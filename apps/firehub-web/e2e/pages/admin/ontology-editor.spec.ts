@@ -18,6 +18,7 @@ import { mockOntologyGraph, setupAdminAuth, setupOntologyMocks } from '../../fix
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { gotoUntilReady } from '../../fixtures/first-visit'; // WD-903: 첫 진입 직후 클릭은 대상이 보일 때까지 먼저 기다린다
+import { waitTwoFrames } from '../../fixtures/frames';
 import { holdRequests } from '../../fixtures/hold-api';
 import { expectWrapped } from '../../fixtures/long-name-layout';
 
@@ -158,6 +159,231 @@ test.describe('지식 모델 요소 편집기 — 모드 셸', () => {
     await expect(page.getByTestId('model-inspector-content')).not.toHaveAttribute('aria-busy', 'true');
     // 초점이 body 에 남지 않고 새 타입 인스펙터의 이름 칸에 있다.
     await expect(nameInput).toBeFocused();
+  });
+
+  // WD-1384: 「타입 만들기」 버튼으로 제출하면 버튼이 disabled 되며 초점이 body 로 먼저 떨어진다 —
+  // 인스펙터 대기가 켜질 때 초점이 이미 래퍼 밖이라 WD-1355 의 복구가 걸리지 않는다.
+  test('수정 모드에서 「타입 만들기」 버튼으로 만들면 초점이 새 타입 인스펙터의 이름 칸으로 옮겨 간다 (WD-1384)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await openEditMode(page);
+    await page.getByRole('button', { name: '타입 추가' }).click();
+    await expect(page.getByTestId('entity-inspector-create')).toBeVisible();
+    await mockApi(
+      page,
+      'POST',
+      '/api/v1/ontology/1/entity-types',
+      createEntityTypeMutation({ id: 7, type: 'Sensor', description: '', naming: '', resolution: 'embedding', properties: [] }),
+    );
+
+    await page.getByLabel('타입 이름').fill('Sensor');
+    const submit = page.getByRole('button', { name: '타입 만들기' });
+    await submit.focus();
+    await page.keyboard.press('Enter');
+
+    await expect(page.getByTestId('entity-inspector')).toBeVisible();
+    await expect(page.getByTestId('model-inspector-content')).not.toHaveAttribute('aria-busy', 'true');
+    await expect(page.getByLabel('타입 이름')).toBeFocused();
+  });
+
+  // WD-1384: 관계 폼의 「관계 만들기」 버튼도 같은 경로다.
+  test('수정 모드에서 「관계 만들기」 버튼으로 만들면 초점이 새 관계 인스펙터의 관계명 칸으로 옮겨 간다 (WD-1384)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await openEditMode(page);
+    await page.getByRole('button', { name: '관계 추가' }).click();
+    await expect(page.getByTestId('relation-inspector-create')).toBeVisible();
+    await mockApi(
+      page,
+      'POST',
+      '/api/v1/ontology/1/relations',
+      createRelationMutation({ id: 7, subject: 'Damage', relation: 'REQUIRES', object: 'Regulation', description: '', subjectTypeId: 4, objectTypeId: 6 }),
+    );
+
+    await page.getByLabel('주어 타입').click();
+    await page.getByRole('option', { name: 'Damage' }).click();
+    await page.getByLabel('목적어 타입').click();
+    await page.getByRole('option', { name: 'Regulation' }).click();
+    await page.getByLabel('관계명').fill('REQUIRES');
+    const submit = page.getByRole('button', { name: '관계 만들기' });
+    await submit.focus();
+    await page.keyboard.press('Enter');
+
+    await expect(page.getByTestId('relation-inspector')).toBeVisible();
+    await expect(page.getByTestId('model-inspector-content')).not.toHaveAttribute('aria-busy', 'true');
+    // 관계 편집 폼의 첫 포커스 대상 — 끝점은 읽기 전용 <p> 라 첫 칸은 관계명이다.
+    await expect(page.getByLabel('관계명')).toBeFocused();
+  });
+
+  // WD-1384: 취소하면 폼이 사라지며 초점이 갈 곳 없이 body 로 떨어진다 — 폼을 연 트리거로 돌아가야 한다.
+  test('수정 모드에서 새 타입 폼을 취소하면 초점이 「타입 추가」 버튼으로 돌아간다 (WD-1384)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await openEditMode(page);
+    await page.getByRole('button', { name: '타입 추가' }).click();
+    await expect(page.getByTestId('entity-inspector-create')).toBeVisible();
+
+    const cancel = page.getByRole('button', { name: '취소' });
+    await cancel.focus();
+    await page.keyboard.press('Enter');
+
+    await expect(page.getByTestId('entity-inspector-create')).toBeHidden();
+    await expect(page.getByRole('button', { name: '타입 추가' })).toBeFocused();
+  });
+
+  test('수정 모드에서 새 관계 폼을 취소하면 초점이 「관계 추가」 버튼으로 돌아간다 (WD-1384)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await openEditMode(page);
+    await page.getByRole('button', { name: '관계 추가' }).click();
+    await expect(page.getByTestId('relation-inspector-create')).toBeVisible();
+
+    const cancel = page.getByRole('button', { name: '취소' });
+    await cancel.focus();
+    await page.keyboard.press('Enter');
+
+    await expect(page.getByTestId('relation-inspector-create')).toBeHidden();
+    await expect(page.getByRole('button', { name: '관계 추가' })).toBeFocused();
+  });
+
+  // WD-1384: 생성 POST 가 400 으로 실패하면 성공 경로의 대기→소비 사이클이 돌지 않아, 제출 순간
+  // rememberInspectorFocus 가 남긴 복구 표식이 다음 대기 사이클까지 살아남을 수 있다(수정은 실패 때
+  // 표식을 지우는 onCreateFailed — 리뷰 지적 1). 이 테스트는 그 결과로 다음 선택에서 초점이 인스펙터로
+  // 빼앗기지 않는 것을 고정한다 — 초점을 받지 않는 캔버스 노드 경로는 아래 테스트가 따로 잡는다.
+  test('수정 모드에서 타입 만들기가 실패해도 다음 선택에서 초점이 인스펙터로 빼앗기지 않는다 (WD-1384)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await openEditMode(page);
+    await page.getByRole('button', { name: '타입 추가' }).click();
+    await expect(page.getByTestId('entity-inspector-create')).toBeVisible();
+    // 실패 응답 — mockApi 는 상태 코드를 options 로 받으므로 ErrorResponse 모양의 본문과 함께 400 으로 모킹한다.
+    await mockApi(
+      page,
+      'POST',
+      '/api/v1/ontology/1/entity-types',
+      { status: 400, error: 'Bad Request', message: '이미 존재하는 타입 이름입니다.', code: 'ENTITY_TYPE_DUPLICATE' },
+      { status: 400 },
+    );
+
+    await page.getByLabel('타입 이름').fill('Sensor');
+    const submit = page.getByRole('button', { name: '타입 만들기' });
+    await submit.focus();
+    await page.keyboard.press('Enter');
+
+    // POST 실패가 처리됐다는 신호(실패 토스트)를 먼저 기다려, 그 뒤 단언이 실패 응답 이전 상태를 읽지 않게 한다.
+    await expect(page.getByText('이미 존재하는 타입 이름입니다.')).toBeVisible();
+    // 실패해도 생성 폼은 그대로이고 새(편집) 인스펙터는 뜨지 않는다 — 모킹한 id=7 타입은 화면에 추가되지 않았다.
+    await expect(page.getByTestId('entity-inspector-create')).toBeVisible();
+    await expect(page.getByTestId('entity-inspector')).toHaveCount(0);
+
+    // 다음 선택 — 남은 복구 표식이 이때 인스펙터로 초점을 빼앗으면 안 된다.
+    await page.getByTestId('outline-entity-1').click();
+    await expect(page.getByTestId('outline-entity-1')).toBeFocused();
+    await expect(page.getByTestId('model-inspector-content')).not.toHaveAttribute('aria-busy', 'true');
+  });
+
+  // WD-1384 리뷰 지적 1: 위 테스트는 아웃라인 행(초점을 받는 버튼)을 눌러 다음 선택을 만들기 때문에
+  // 복구 표식이 남아 있어도 isFocusLost() 게이트가 빼앗기를 막는다 — 이 경로는 회귀를 잡지 못한다.
+  // 초점을 받지 않는 캔버스 노드를 눌러야, 남은 표식이 인스펙터로 초점을 빼앗는 실제 경로가 드러난다.
+  test('수정 모드에서 타입 만들기가 실패한 뒤 캔버스 노드를 눌러도 초점이 인스펙터로 빼앗기지 않는다 (WD-1384)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await openEditMode(page);
+    await page.getByRole('button', { name: '타입 추가' }).click();
+    await expect(page.getByTestId('entity-inspector-create')).toBeVisible();
+    await mockApi(
+      page,
+      'POST',
+      '/api/v1/ontology/1/entity-types',
+      { status: 400, error: 'Bad Request', message: '이미 존재하는 타입 이름입니다.', code: 'ENTITY_TYPE_DUPLICATE' },
+      { status: 400 },
+    );
+
+    await page.getByLabel('타입 이름').fill('Sensor');
+    const submit = page.getByRole('button', { name: '타입 만들기' });
+    await submit.focus();
+    await page.keyboard.press('Enter');
+    // 실패 응답이 처리됐다는 신호 — 그 뒤 단언이 실패 이전 상태를 읽지 않게 한다.
+    await expect(page.getByText('이미 존재하는 타입 이름입니다.')).toBeVisible();
+
+    // 캔버스 노드 탭(Building) — 이벤트를 흘려보내 초점은 그대로 body 에 남는다(실제 마우스 클릭과 같게
+    // 캔버스 노드 자체는 초점을 받지 않는다). 선택이 바뀌며 인스펙터 대기 사이클이 돌고, 표식이 남아 있으면
+    // 이 사이클의 소비 effect 가 초점을 인스펙터 첫 편집 칸으로 빼앗는다.
+    await page.evaluate(() => {
+      (window as unknown as { __ontologySchemaCy: { nodes(sel: string): { emit(e: string): void } } }).__ontologySchemaCy
+        .nodes('[label = "Building"]')
+        .emit('tap');
+    });
+    // 선택이 실제로 바뀌었다 — 대기 사이클이 돌았다는 뜻이다(인스펙터가 Building 편집 폼으로 갈아치워짐).
+    await expect(page.getByTestId('outline-entity-2')).toHaveAttribute('aria-current', 'true');
+    await expect(page.getByTestId('model-inspector-content')).not.toHaveAttribute('aria-busy', 'true');
+    // 소비 effect(포커스 복구)는 커밋 뒤 패시브 단계에서 돌므로 두 프레임을 흘려 보낸 뒤 단언한다.
+    await waitTwoFrames(page);
+
+    // 초점이 인스펙터(방금 그려진 타입 편집 폼)로 빼앗기지 않았다 — 표식이 남아 있으면 여기서 실패한다.
+    await expect(page.getByLabel('타입 이름')).not.toBeFocused();
+    const focusInInspector = await page.evaluate(() => {
+      const content = document.querySelector('[data-testid="model-inspector-content"]');
+      return !!content && content.contains(document.activeElement);
+    });
+    expect(focusInInspector).toBe(false);
+  });
+
+  // 같은 회귀를 관계 생성 폼 쪽에도 고정한다 — onCreateFailed 는 두 폼에 똑같이 물려 있어야 하고,
+  // 어느 한쪽의 배선이 빠지면 이 테스트가 막는다(타입 폼만으로는 관계 쪽 plumbing 을 확인할 수 없다).
+  test('수정 모드에서 관계 만들기가 실패한 뒤 캔버스 노드를 눌러도 초점이 인스펙터로 빼앗기지 않는다 (WD-1384)', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await openEditMode(page);
+    await page.getByRole('button', { name: '관계 추가' }).click();
+    await expect(page.getByTestId('relation-inspector-create')).toBeVisible();
+    await mockApi(
+      page,
+      'POST',
+      '/api/v1/ontology/1/relations',
+      { status: 400, error: 'Bad Request', message: '이미 존재하는 관계입니다.', code: 'RELATION_DUPLICATE' },
+      { status: 400 },
+    );
+
+    await page.getByLabel('주어 타입').click();
+    await page.getByRole('option', { name: 'Damage' }).click();
+    await page.getByLabel('목적어 타입').click();
+    await page.getByRole('option', { name: 'Regulation' }).click();
+    await page.getByLabel('관계명').fill('REQUIRES');
+    const submit = page.getByRole('button', { name: '관계 만들기' });
+    await submit.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByText('이미 존재하는 관계입니다.')).toBeVisible();
+
+    await page.evaluate(() => {
+      (window as unknown as { __ontologySchemaCy: { nodes(sel: string): { emit(e: string): void } } }).__ontologySchemaCy
+        .nodes('[label = "Building"]')
+        .emit('tap');
+    });
+    await expect(page.getByTestId('outline-entity-2')).toHaveAttribute('aria-current', 'true');
+    await expect(page.getByTestId('model-inspector-content')).not.toHaveAttribute('aria-busy', 'true');
+    await waitTwoFrames(page);
+
+    await expect(page.getByLabel('타입 이름')).not.toBeFocused();
+    const focusInInspector = await page.evaluate(() => {
+      const content = document.querySelector('[data-testid="model-inspector-content"]');
+      return !!content && content.contains(document.activeElement);
+    });
+    expect(focusInInspector).toBe(false);
   });
 
   // WD-1355 리뷰 후속: 사용자가 아웃라인 항목을 눌러 초점을 옮긴 경우에는 따라잡은 뒤에도 초점을 빼앗지 않는다.
