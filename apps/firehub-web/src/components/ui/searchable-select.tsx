@@ -171,20 +171,21 @@ export function SearchableSelect({
             리뷰 후속: 항목 value 를 고유 옵션 값으로 둬, 라벨이 같거나 앞뒤 공백이 있어도 고른 항목 하나만 강조된다 */}
         <Command label={searchName} defaultValue={value?.trim() /* cmdk 가 항목 value 를 trim 하므로 맞춘다 */} filter={filterByLabel}>
           <CommandInput placeholder={searchPlaceholder} value={search} onValueChange={handleSearchChange} maxLength={searchMaxLength} />
+          {/* WD-1413 리뷰 후속: 불러오기 실패 알림(role=alert)과 「다시 시도」 버튼은 listbox(option·group 만 허용) 밖 — 검색 칸과
+              목록 사이에 둔다. 목록 안에 두면 화면 읽기 프로그램이 건너뛰거나 키보드 순서가 어색해진다.
+              남은 항목(「전체」 등)이 있어도 알리고, 빈 목록 문구로 덮지 않는다 */}
+          {error && !loading && (
+            <div role="alert" className="py-4 text-center text-sm">
+              <p className="text-destructive">{errorText}</p>
+              {onRetry && (
+                <Button type="button" variant="link" size="sm" onClick={onRetry}>
+                  다시 시도
+                </Button>
+              )}
+            </div>
+          )}
           <CommandList>
-            {/* WD-1413 리뷰: 불러오기 실패는 남은 항목이 있어도(「전체」 등) 목록 위에 알리고, 빈 목록 문구로 덮지 않는다 */}
-            {error && !loading ? (
-              <div role="alert" className="py-4 text-center text-sm">
-                <p className="text-destructive">{errorText}</p>
-                {onRetry && (
-                  <Button type="button" variant="link" size="sm" onClick={onRetry}>
-                    다시 시도
-                  </Button>
-                )}
-              </div>
-            ) : (
-              <CommandEmpty>{loading ? loadingText : emptyText}</CommandEmpty>
-            )}
+            {!(error && !loading) && <CommandEmpty>{loading ? loadingText : emptyText}</CommandEmpty>}
             <CommandGroup>
               {allowClear && (
                 <CommandItem
