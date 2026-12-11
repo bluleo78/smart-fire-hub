@@ -1,6 +1,6 @@
 import { expect, test } from '../../fixtures/auth.fixture';
 import { grantDatasetPermissions, setupDatasetDetailMocks, setupDatasetMocks } from '../../fixtures/dataset.fixture';
-import { dragSelect, readOpened, selectCellText, spyWindowOpen } from '../../fixtures/row-click';
+import { dragSelect, readOpened, selectCellText, spyWindowOpen, waitForAuxClick } from '../../fixtures/row-click';
 
 /**
  * 데이터셋 목록 행 클릭 판정 (WD-1290)
@@ -112,6 +112,7 @@ test.describe('데이터셋 목록 행 클릭 (WD-1290)', () => {
     await spyWindowOpen(page);
     await page.goto(LIST_URL);
     await page.getByRole('row').nth(1).getByRole('link').first().click({ button: 'middle' });
+    await waitForAuxClick(page);
     expect(await readOpened(page)).toEqual([]);
     await expect(page).toHaveURL(LIST_URL);
   });
@@ -122,6 +123,7 @@ test.describe('데이터셋 목록 행 클릭 (WD-1290)', () => {
     await spyWindowOpen(page);
     await page.goto(LIST_URL);
     await page.getByRole('button', { name: /즐겨찾기/ }).first().click({ button: 'middle' });
+    await waitForAuxClick(page);
     expect(await readOpened(page)).toEqual([]);
     await expect(page).toHaveURL(LIST_URL);
   });
@@ -138,7 +140,7 @@ test.describe('데이터셋 목록 행 클릭 (WD-1290)', () => {
     if (!box) throw new Error('즐겨찾기 칸 위치를 알 수 없다');
     // 버튼이 아닌 칸 왼쪽 여백을 가운데 클릭한다.
     await page.mouse.click(box.x + 2, box.y + box.height / 2, { button: 'middle' });
-    await page.waitForTimeout(300);
+    await waitForAuxClick(page);
     expect(await readOpened(page)).toEqual([]);
     await expect(page).toHaveURL(LIST_URL);
   });
