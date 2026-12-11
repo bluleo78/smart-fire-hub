@@ -228,15 +228,21 @@ public class OntologyService {
     // 남은 경우는 to="active" — draft→active(활성화), archived→active(복귀) 모두 허용.
   }
 
-  // 상태 전이 전용 경로 — 스키마를 건드리지 않으므로 schema_version을 올리지 않고, 단일 UPDATE라
-  // 원자적이며, 감사 로그도 편집이 아닌 상태 변경으로 남는다. 전이는 이 메서드로만 가능하다
+  // 상태 전이 전용 경로 — 스키마를 건드리지 않으므로 schema_version을 올리지 않고, 행 잠금 + UPDATE 를
+  // 한 트랜잭션으로 묶어 원자적이며, 감사 로그도 편집이 아닌 상태 변경으로 남는다. 전이는 이 메서드로만 가능하다
   // (PUT은 더 이상 status를 받지 않는다) — 두 경로를 남겨두면 낡은 경로로 위 문제들이 되살아난다.
+  @Transactional
   public void changeStatus(long ontologyId, String target) {
     if (target == null || !VALID_STATUSES.contains(target)) {
       throw new IllegalArgumentException("알 수 없는 상태입니다: " + target);
     }
+    // WD-1317: 잠그고 판정한다(ReviewItemService.approve 와 같은 패턴). 요소 편집의 assertEditable 과 같은
+    // NO KEY UPDATE 행 잠금이라, 진행 중인 마지막 엔티티 타입 삭제가 커밋된 뒤에야 이 문장이 풀려 완전성을 다시 본다
+    // (잠금 없이 읽으면 삭제 전 스냅샷으로 통과해 타입 0개 active 가 된다). FOR SHARE 가 아닌 이유: 같은 행을
+    // 곧 UPDATE 하므로 공유→배타 승격 교착이 난다. 온톨로지 행만 잠가 잠금 순서 규약(온톨로지 → 데이터셋 → 매핑)을
+    // 지킨다. @Transactional 이 없으면 잠금이 문장 직후 풀리고, 이 호출 앞에 다른 조회를 두면 잠금 전 스냅샷을 쓰게 된다.
     // 존재하지 않는 id는 여기서 400으로 떨어진다.
-    String current = ontologyRepository.findStatusById(ontologyId);
+    String current = ontologyRepository.lockAndFindStatus(ontologyId);
     if (target.equals(current)) {
       return; // 멱등 — 같은 상태로의 요청은 성공으로 흘려보낸다.
     }
