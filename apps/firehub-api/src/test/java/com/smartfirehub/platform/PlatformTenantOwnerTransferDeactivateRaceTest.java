@@ -20,10 +20,11 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 
 /**
- * WD-1325: 소유권 이전(assignOwner)과 대상 계정 정지가 겹쳐도 비활성 계정이 OWNER 가 되지 않는다.
+ * WD-1325: 소유권 이전(assignOwner)과 대상 계정 정지가 겹쳐도 결과는 두 요청을 차례로 실행한 결과 중 하나다.
  *
- * <p>이전이 대상 계정 활성을 잠그지 않고 읽으면 "활성 확인 → 정지 커밋 → OWNER 승격" 순서로 비활성 OWNER 가 생긴다. 두 테스트 모두 뒤 요청이 앞 요청의 행
- * 잠금에서 기다렸는지({@code secondBlocked})까지 단언해 경합 구간을 실제로 지났음을 보장한다.
+ * <p>이전이 대상 계정 활성을 잠그지 않고 읽으면 정지된 계정이 검사를 통과해 OWNER 가 된다(어느 순차 실행에도 없는 결과). 이전 → 정지 순서의 비활성
+ * OWNER 는 순차 실행 결과라 막는 대상이 아니다. 두 테스트 모두 뒤 요청이 앞 요청의 행 잠금에서 기다렸는지({@code secondBlocked})까지 단언해 경합
+ * 구간을 실제로 지났음을 보장한다.
  *
  * <p>클래스 레벨 {@code @Transactional} 을 쓰지 않는다 — 두 요청이 각자 트랜잭션을 세우고 커밋돼야 경합이 재현된다.
  */
@@ -76,7 +77,9 @@ class PlatformTenantOwnerTransferDeactivateRaceTest extends IntegrationTestBase 
     // 사용자는 두 테넌트 범위의 감사·역할 행을 지운 뒤에야 FK 로 삭제된다.
     for (long id : List.of(operator, owner, target)) {
       steps.add(
-          () -> TestUsers.cleanup(dsl, fixtureTransactionTemplate, id, tenantId, DEFAULT_TEST_TENANT_ID));
+          () ->
+              TestUsers.cleanup(
+                  dsl, fixtureTransactionTemplate, id, tenantId, DEFAULT_TEST_TENANT_ID));
     }
     TenantRlsTestSupport.cleanupAll(steps.toArray(Runnable[]::new));
   }
@@ -109,8 +112,7 @@ class PlatformTenantOwnerTransferDeactivateRaceTest extends IntegrationTestBase 
 
     assertThat(race.secondBlocked()).as("이전이 정지의 대상 행 잠금에서 기다렸다").isTrue();
     assertThat(race.secondError()).isInstanceOf(IllegalStateException.class);
-    assertThat(race.secondError().getMessage())
-        .contains("정지되었거나 비활성화된 멤버에게는 소유권을 넘길 수 없습니다");
+    assertThat(race.secondError().getMessage()).contains("정지되었거나 비활성화된 멤버에게는 소유권을 넘길 수 없습니다");
     assertThat(membershipRole(target)).isNotEqualTo("OWNER");
     assertThat(membershipRole(owner)).isEqualTo("OWNER");
   }
@@ -121,7 +123,8 @@ class PlatformTenantOwnerTransferDeactivateRaceTest extends IntegrationTestBase 
     var race =
         PausedTransactionRace.run(
             fixtureTransactionTemplate,
-            tenantId, // 역할 테이블 RLS — tx1 이 이미 열린 뒤 runScoped 가 걸려서는 늦으므로 테넌트 범위로 연다
+            tenantId, // tx1(이전): 역할 테이블 RLS — tx1 이 이미 열린 뒤 runScoped 가 걸려서는 늦으므로 테넌트 범위로 연다
+            null, // tx2(정지): 운영 경로처럼 테넌트 컨텍스트 없이(운영자 평면) 실행한다
             () ->
                 memberService.assignOwner(
                     tenantId, new TenantOwnerAssignRequest(target, tenantName), operator),
