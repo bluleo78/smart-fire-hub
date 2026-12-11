@@ -123,6 +123,29 @@ test.describe('감사 로그 주소 상태 (WD-1252)', () => {
     await expect.poll(() => queries.at(-1)?.get('userId')).toBe('250');
   });
 
+  // WD-1404 리뷰 후속: 숨은 글자 표기로 서로 다른 두 사용자의 라벨이 같아져도 고른 사용자 한 행만 강조된다(항목 값=사용자 id)
+  test('라벨이 같은 두 사용자 중 고른 사용자만 강조된다 (WD-1404 리뷰 후속)', async ({ authenticatedPage: page }) => {
+    // 7번 이름의 숨은 글자(U+200B)는 「\u200B」 로 보이므로 8번 이름(글자 그대로 \u200B)과 라벨이 같다
+    const twins = [
+      createUserDetail({ id: 7, name: 'kim\u200b', username: 'kim@example.com' }),
+      createUserDetail({ id: 8, name: 'kim\\u200B', username: 'kim@example.com' }),
+    ];
+    await mockApi(page, 'GET', '/api/v1/users', createPageResponse(twins));
+    const queries = await captureAuditQueries(page);
+    await page.goto('/admin/audit-logs?userId=8');
+    await expect.poll(() => queries.at(-1)?.get('userId')).toBe('8');
+
+    await page.getByRole('combobox', { name: '사용자 필터' }).click();
+    const twinOptions = page.getByRole('option', { name: 'kim\\u200B (kim@example.com)' });
+    await expect(twinOptions).toHaveCount(2);
+    await expect(twinOptions.nth(0)).toHaveAttribute('aria-selected', 'false');
+    await expect(twinOptions.nth(1)).toHaveAttribute('aria-selected', 'true');
+
+    // 강조되지 않은 7번을 고르면 7번으로 필터가 바뀐다 — 같은 라벨이어도 값으로 고른다
+    await twinOptions.nth(0).click();
+    await expect.poll(() => queries.at(-1)?.get('userId')).toBe('7');
+  });
+
   test('필터를 바꾸면 page 가 지워진다', async ({ authenticatedPage: page }) => {
     await captureAuditQueries(page);
     await page.goto('/admin/audit-logs?page=1');

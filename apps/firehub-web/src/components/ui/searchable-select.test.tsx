@@ -85,4 +85,75 @@ describe('SearchableSelect (WD-1404)', () => {
     expect(onChange).toHaveBeenCalledWith('b');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
+
+  it('라벨이 같은 두 항목이어도 고른 항목 하나만 강조한다(리뷰 후속)', async () => {
+    const user = userEvent.setup();
+    render(
+      <SearchableSelect
+        options={[
+          { value: '1', label: '홍길동' },
+          { value: '2', label: '홍길동' },
+        ]}
+        value="2"
+        onChange={vi.fn()}
+      />,
+    );
+    await user.click(screen.getByRole('combobox'));
+    const [first, second] = screen.getAllByRole('option', { name: '홍길동' });
+    expect(first).toHaveAttribute('aria-selected', 'false');
+    expect(second).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('앞뒤 공백이 있는 라벨도 열 때 강조한다(리뷰 후속)', async () => {
+    const user = userEvent.setup();
+    render(
+      <SearchableSelect
+        options={[
+          { value: 'a', label: '가' },
+          { value: 'b', label: ' 나 ' },
+        ]}
+        value="b"
+        onChange={vi.fn()}
+      />,
+    );
+    await user.click(screen.getByRole('combobox'));
+    expect(screen.getByRole('option', { name: '나' })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('옵션 값(id)이 아니라 라벨로 검색한다(리뷰 후속)', async () => {
+    const user = userEvent.setup();
+    render(
+      <SearchableSelect
+        options={[
+          { value: '42', label: '가' },
+          { value: 'b', label: '나 42호' },
+        ]}
+        onChange={vi.fn()}
+      />,
+    );
+    await user.click(screen.getByRole('combobox'));
+    await user.type(screen.getByRole('combobox', { name: /검색/ }), '42');
+    expect(screen.getByRole('option', { name: '나 42호' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: '가' })).not.toBeInTheDocument();
+  });
+
+  it('이미 비어 있을 때 「선택 안 함」을 고르면 onChange 없이 닫힌다(리뷰 후속)', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<SearchableSelect allowClear options={OPTIONS} onChange={onChange} />);
+    await user.click(screen.getByRole('combobox'));
+    await user.click(screen.getByRole('option', { name: '선택 안 함' }));
+    expect(onChange).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('값이 있을 때 「선택 안 함」을 고르면 onChange(undefined)', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<SearchableSelect allowClear options={OPTIONS} value="a" onChange={onChange} />);
+    await user.click(screen.getByRole('combobox'));
+    await user.click(screen.getByRole('option', { name: '선택 안 함' }));
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenCalledWith(undefined);
+  });
 });
