@@ -412,6 +412,7 @@ test.describe('리포트 양식 목록 페이지', () => {
   async function enterWithCachedEmptyTemplates(page: import('@playwright/test').Page, firstBody: unknown[] = []) {
     await page.clock.install();
     let failing = false;
+    let failStatus = 500;
     let calls = 0;
     await page.route(
       (url) => url.pathname === '/api/v1/proactive/templates',
@@ -419,7 +420,7 @@ test.describe('리포트 양식 목록 페이지', () => {
         if (route.request().method() !== 'GET') return route.fallback();
         calls += 1;
         return failing
-          ? route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ message: '양식 저장소 점검 중' }) })
+          ? route.fulfill({ status: failStatus, contentType: 'application/json', body: JSON.stringify({ message: '양식 저장소 점검 중' }) })
           : route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(firstBody) });
       },
     );
@@ -435,7 +436,8 @@ test.describe('리포트 양식 목록 페이지', () => {
     // 재조회 + 앱의 1회 재시도까지 모두 실패 응답을 받은 뒤에 확인한다
     await expect.poll(() => calls, { timeout: 15_000 }).toBeGreaterThanOrEqual(before + 2);
     await page.clock.runFor(5_000);
-    return { setFailing: (v: boolean) => { failing = v; } };
+    // status: 실패 응답 코드(기본 500) — 403·4xx 분기 시험용
+    return { setFailing: (v: boolean, status = 500) => { failing = v; failStatus = status; } };
   }
 
   test('캐시된 빈 양식 목록 위 재조회가 500 이면 오류 상자와 「다시 시도」를 보이고 「없음」은 보이지 않는다 (WD-1443)', async ({
@@ -472,10 +474,39 @@ test.describe('리포트 양식 목록 페이지', () => {
     await expect(page.getByText('유지 기본 양식', { exact: true })).toBeVisible();
     await expect(page.getByText('커스텀 템플릿 없음')).toHaveCount(0);
     await expect(page.getByTestId('templates-error')).toHaveCount(0);
+    // 리뷰 후속: 쓰기 권한자는 커스텀 자리가 오류 상자여도 머리글의 「새 템플릿」으로 만들 수 있다
+    await expect(page.getByRole('button', { name: '새 템플릿' })).toBeVisible();
     ctl.setFailing(false);
     await box.getByRole('button', { name: '다시 시도' }).click();
     await expect(page.getByText('커스텀 템플릿 없음')).toBeVisible();
     await expect(box).toHaveCount(0);
+    await expect(page.getByText('유지 기본 양식', { exact: true })).toBeVisible();
+  });
+
+  // 리뷰 후속(WD-1443): 커스텀 자리 오류 상자도 눌린 재시도가 4xx 로 끝나 버튼이 사라지면 초점을 받는다
+  test('기본 템플릿만 받아 둔 채 재조회 실패 → 다시 시도 → 400 이면 「다시 시도」가 사라지고 초점이 오류 상자로 옮겨진다 (WD-1443)', async ({
+    authenticatedPage: page,
+  }) => {
+    const ctl = await enterWithCachedEmptyTemplates(page, [createTemplate({ id: 1, name: '유지 기본 양식', builtin: true })]);
+    const box = page.getByTestId('templates-custom-error');
+    await expect(box).toBeVisible();
+    ctl.setFailing(true, 400);
+    await box.getByRole('button', { name: '다시 시도' }).click();
+    await expect(box.getByRole('button', { name: '다시 시도' })).toHaveCount(0, { timeout: 15_000 });
+    await expect(box).toBeFocused();
+  });
+
+  // 리뷰 후속(WD-1443): 같은 분기의 403 은 서버 문구가 아니라 권한 안내로 알린다
+  test('기본 템플릿만 받아 둔 채 재조회가 403 이면 커스텀 자리에 권한 안내를 보이고 오류 상자·다시 시도는 없다 (WD-1443)', async ({
+    authenticatedPage: page,
+  }) => {
+    const ctl = await enterWithCachedEmptyTemplates(page, [createTemplate({ id: 1, name: '유지 기본 양식', builtin: true })]);
+    await expect(page.getByTestId('templates-custom-error')).toBeVisible();
+    ctl.setFailing(true, 403);
+    await page.getByRole('button', { name: '다시 시도' }).click();
+    await expect(page.getByTestId('templates-custom-forbidden')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('templates-custom-error')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
     await expect(page.getByText('유지 기본 양식', { exact: true })).toBeVisible();
   });
 

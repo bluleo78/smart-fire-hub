@@ -783,5 +783,50 @@ test.describe('FILE 오브젝트 탭 — 폴더 이름 보존·파일별 업로�
     await page.getByRole('button', { name: '다시 불러오기' }).click();
     await expect(objectList(page).getByRole('button', { name: 'new.txt' })).toBeVisible();
     await expect(page.getByRole('alert')).toHaveCount(0);
+    // 리뷰 후속: 눌렀던 버튼이 사라져도 초점이 body 로 떨어지지 않고 결과 영역으로 옮겨진다
+    await expect(objectList(page)).toBeFocused();
+  });
+
+  // 리뷰 후속(WD-1443): 「다시 불러오기」는 진행 중에도 disabled 가 아니라 aria-disabled 라 눌렀던 버튼이 초점을 지킨다
+  test('「다시 불러오기」를 눌러 재조회가 진행·재실패하는 동안 버튼이 초점을 유지한다 (WD-1443)', async ({ authenticatedPage: page }) => {
+    await setupFileDataset(page, { tree: { '': folderPage([], []) } });
+    await mockUploadUrls(page);
+    let failList = false;
+    let gate: (() => void) | null = null;
+    let gated = false;
+    await page.route(
+      (url) => url.pathname === `/api/v1/datasets/${DATASET_ID}/objects`,
+      async (route) => {
+        if (route.request().method() !== 'GET') return route.fallback();
+        if (!failList) return route.fallback();
+        if (gated) await new Promise<void>((resolve) => { gate = resolve; });
+        return route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ status: 500, message: '저장소 점검 중' }),
+        });
+      },
+    );
+    await page.goto(`/data/datasets/${DATASET_ID}?tab=objects`);
+    await expect(page.getByText('오브젝트가 없습니다.')).toBeVisible();
+    failList = true;
+    await chooseFiles(page, { name: 'new.txt', mimeType: 'text/plain', buffer: Buffer.from('n') });
+    const retry = page.getByRole('button', { name: '다시 불러오기' });
+    await expect(retry).toBeVisible({ timeout: 10_000 });
+
+    gated = true;
+    await retry.focus();
+    await retry.click();
+    // 진행 중: 같은 버튼이 aria-disabled 로 남고(disabled 아님) 초점을 지킨다
+    const busy = page.getByRole('button', { name: '불러오는 중…' });
+    await expect(busy).toHaveAttribute('aria-disabled', 'true');
+    // Playwright 의 toBeDisabled 는 aria-disabled 도 비활성으로 보므로 네이티브 disabled 속성만 따로 본다
+    await expect(busy).toHaveJSProperty('disabled', false);
+    await expect(busy).toBeFocused();
+    gated = false;
+    await expect.poll(() => gate !== null).toBe(true);
+    gate!();
+    // 재실패 뒤에도 같은 버튼이 초점을 유지한다
+    await expect(page.getByRole('button', { name: '다시 불러오기' })).toBeFocused({ timeout: 15_000 });
   });
 });
