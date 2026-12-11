@@ -2303,6 +2303,12 @@ class DatasetReferenceNameTest extends IntegrationTestBase {
     assertThat(storedScript(p)).isEqualTo(INCREMENTAL_SQL);
   }
 
+  /**
+   * 원문을 가린 증분 SQL 스텝의 저장값 upsert 를 화면이 보여 주는 실행기 해석값 REPLACE 로 보내도 저장되는지 본다(WD-1450).
+   *
+   * <p>실행기는 해석 불가 SQL 값을 REPLACE 로 돌리므로 실행 동작이 바뀌지 않는 저장이다. 저장값은 정규화하지 않고 upsert 로
+   * 남아야 한다 — REPLACE 로 바꿔 두면 다음 저장이 증분+REPLACE 검사에 막힌다.
+   */
   @Test
   void update_maskedIncrementalStepStoredUpsertResentAsReplace_saves() throws Exception {
     long p = createIncrementalAppendPipelineAsHigh();
@@ -2312,6 +2318,12 @@ class DatasetReferenceNameTest extends IntegrationTestBase {
     assertThat(storedLoadStrategy(p)).isEqualTo("upsert");
   }
 
+  /**
+   * 원문을 가린 증분 SQL 스텝의 저장값 upsert 를 APPEND 로 바꿔 보내면 지금처럼 거부되는지 본다(WD-1450).
+   *
+   * <p>실행기 해석(REPLACE)과 다른 값이라 실행 동작이 바뀌는 저장이므로 「원문을 볼 수 없는 스텝의 로드 전략은 바꿀 수 없습니다」로
+   * 막혀야 하고, 거부 문구에 증분 단서({@code last_run_at})가 없어 가린 원문의 성격을 드러내지 않아야 한다.
+   */
   @Test
   void update_maskedIncrementalStepStoredUpsertChangedToAppend_rejectedWithoutIncrementalClue()
       throws Exception {
