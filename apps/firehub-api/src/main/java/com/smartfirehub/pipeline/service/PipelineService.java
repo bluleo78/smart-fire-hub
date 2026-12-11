@@ -283,7 +283,19 @@ public class PipelineService {
         // 아래 출력 판정 뒤에 본다(존재 오라클 방지).
         try {
           validateApiCallFieldMappings(stepRequest);
-          validateApiCallPagination(stepRequest);
+          // 재저장 예외는 되채운(가린) 스텝이거나 설정을 볼 수 있는 편집자의 스텝에만 준다 — 가린 스텝에 직접 보낸 pagination 이 저장본과
+          // 같으면 통과·다르면 400 이 되어 숨은 pagination(총 건수 경로 등)을 맞혀 보는 오라클이 되기 때문이다(WD-1454 리뷰 ①, WD-1318
+          // 과 같은 규칙).
+          // 판정이 비싸므로 비교가 같을 때만 부르도록 지연 평가로 넘긴다.
+          final PipelineStepResponse storedForPagination = storedStep;
+          final int stepIndex = i;
+          validateApiCallPagination(
+              stepRequest,
+              storedStep,
+              () ->
+                  restoredScriptIndexes.contains(stepIndex)
+                      || canSeeStepScript(
+                          clearanceResolver.current(), storedForPagination, existingSteps, true));
           validateApiCallMaxResponseSize(stepRequest, storedStep);
           // WD-986 ①: 표준이 아닌 HTTP 메서드는 실행 시점이 아니라 저장 때 막는다 — 안내 문구는 실행기와 같다. 이미 잘못 저장된 스텝을
           // 같은 값으로 되돌려 보내는 저장은 재저장 예외로 통과시킨다(아래 메서드 주석).
@@ -2214,12 +2226,34 @@ public class PipelineService {
    *
    * <p>왜 저장에서 막나: 0 이하 페이지 크기는 실행기의 「다음 페이지 없음」 판정(받은 행 수 &lt; 페이지 크기)이 결코 참이 되지 않아, 총 건수 경로가 없으면
    * offset 을 0, -5, -10… 으로 줄이며 최대 1만 페이지·최대 실행 시간까지 외부 API 를 반복 호출했다.
+   *
+   * <p>재저장 예외(WD-1454): 이미 범위 밖 페이지 크기로 저장된 스텝을 저장본과 같은 값으로 되돌려 보내는 저장은 막지 않는다 — 막으면 설명만 고쳐도 파이프라인을
+   * 저장할 수 없다(WD-426·WD-810·WD-986 의 "바뀌지 않은 스텝"과 같은 이유). 단 pagination 객체 전체가 저장본과 같을 때만 통과한다 —
+   * pageSize 만 보면 같은 요청에서 총 건수 경로 등 다른 칸을 바꿔도 범위 밖 pageSize 가 검증 없이 지나, 총 건수 경로만 지우면 끝없는 페이지 넘김이 새로
+   * 생긴다(WD-1454 리뷰). 값이 바뀌었거나 저장본이 없거나 저장본이 OFFSET 페이지네이션이 아니면 새 값 기준으로 지금처럼 검증한다.
+   *
+   * @param storedStep 제자리 갱신할 기존 스텝(새 스텝이면 null) — 재저장 예외 비교용
+   * @param mayResave 이 스텝에 재저장 예외를 줘도 되는지(되채운 가린 스텝이거나 설정을 볼 수 있는 편집자) — 가린 스텝에 직접 보낸 값에 예외를 주면
+   *     같음·다름이 응답으로 갈려 숨은 설정을 맞혀 보는 오라클이 되므로 예외를 주지 않고 새 값 기준 검증(같은 400)으로 간다
    */
-  private static void validateApiCallPagination(PipelineStepRequest step) {
+  private static void validateApiCallPagination(
+      PipelineStepRequest step,
+      PipelineStepResponse storedStep,
+      java.util.function.BooleanSupplier mayResave) {
     if (!(step.apiConfig().get("pagination") instanceof Map<?, ?> pagination)) {
       return;
     }
     if (!(pagination.get("type") instanceof String type) || !"OFFSET".equalsIgnoreCase(type)) {
+      return;
+    }
+    // 저장본도 OFFSET 페이지네이션이고 pagination 객체 전체가 같으면 재저장 예외로 통과한다(WD-1454).
+    if (storedStep != null
+        && storedStep.apiConfig() != null
+        && storedStep.apiConfig().get("pagination") instanceof Map<?, ?> storedPagination
+        && storedPagination.get("type") instanceof String storedType
+        && "OFFSET".equalsIgnoreCase(storedType)
+        && isUnchangedPagination(pagination, storedPagination)
+        && mayResave.getAsBoolean()) {
       return;
     }
     // 정수 범위 검사는 트리거 설정과 같은 해석을 쓴다 — 비어 있으면 통과(실행기 기본값), 소수·숫자 아님·범위 밖은 400.
@@ -2229,6 +2263,56 @@ public class PipelineService {
         MIN_PAGE_SIZE,
         MAX_PAGE_SIZE,
         stepError(step.name(), PAGE_SIZE_RANGE_MESSAGE));
+  }
+
+  /**
+   * 요청·저장 pagination 객체가 칸 전체로 같은지(WD-1454). 칸 이름 집합이 같고 칸마다 값이 같아야 한다 — pageSize 만 보면 다른 칸(총 건수 경로
+   * 등)을 바꾼 요청이 범위 밖 pageSize 를 검증 없이 통과시킨다. 값은 숫자로 읽히면 숫자 값으로 비교하고(jsonb 가 0.0 으로 돌려준 저장값을 편집기가 0
+   * 으로 되보내도 같은 값), 아니면 equals 로 비교한다. pageSize 는 null 과 빈 문자열을 둘 다 「비어 있음」으로 같게 본다(칸이 없는 것과도 같다).
+   */
+  private static boolean isUnchangedPagination(Map<?, ?> requested, Map<?, ?> stored) {
+    java.util.Set<Object> keys = new java.util.HashSet<>(requested.keySet());
+    keys.addAll(stored.keySet());
+    for (Object key : keys) {
+      // type 은 검증처럼 대소문자를 가리지 않는다 — 저장 'offset' 을 편집기가 'OFFSET' 으로 되보내도 같은 값이다(WD-1454 리뷰 ②).
+      if ("type".equals(key)
+          && requested.get(key) instanceof String rt
+          && stored.get(key) instanceof String st) {
+        if (!rt.trim().equalsIgnoreCase(st.trim())) {
+          return false;
+        }
+        continue;
+      }
+      if (!isSamePaginationValue(requested.get(key), stored.get(key))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** pagination 칸 하나의 값이 같은지 — null 과 공백 문자열은 「비어 있음」으로 같고, 숫자로 읽히면 숫자 값으로 비교한다(WD-1454). */
+  private static boolean isSamePaginationValue(Object requested, Object stored) {
+    boolean requestedEmpty = requested == null || requested.toString().isBlank();
+    boolean storedEmpty = stored == null || stored.toString().isBlank();
+    if (requestedEmpty || storedEmpty) {
+      return requestedEmpty && storedEmpty;
+    }
+    if (requested instanceof Map<?, ?>
+        || requested instanceof Iterable<?>
+        || stored instanceof Map<?, ?>
+        || stored instanceof Iterable<?>) {
+      return requested.equals(stored);
+    }
+    String a = requested.toString().trim();
+    String b = stored.toString().trim();
+    if (a.equals(b)) {
+      return true;
+    }
+    try {
+      return new java.math.BigDecimal(a).compareTo(new java.math.BigDecimal(b)) == 0;
+    } catch (NumberFormatException e) {
+      return false;
+    }
   }
 
   /** API_CALL 응답 크기 한도 허용 범위 안내(WD-810) — 범위는 실행기 상수와 같다. */
