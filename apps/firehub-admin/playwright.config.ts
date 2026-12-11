@@ -1,5 +1,10 @@
 import { defineConfig, devices } from '@playwright/test';
 
+import { assertPlaywrightPatched } from '../../patches/assert-playwright-patch.mjs';
+
+// WD-1427: playwright-core 재시도 간격 patch 가 설치본에 걸렸는지 확인한다(빠졌으면 여기서 멈춘다).
+assertPlaywrightPatched(import.meta.url);
+
 /**
  * Playwright E2E 설정 (firehub-admin)
  * - API 는 page.route() 로 모킹하므로 백엔드 서버가 필요 없다.

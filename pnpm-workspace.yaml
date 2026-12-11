@@ -1,3 +1,13 @@
 packages:
   - apps/*
   - packages/*
+
+# WD-1427: Playwright 재시도 간격을 줄여 E2E 의 헛대기를 없앤다 — expect 폴링 [100,250,500,1000] → [100,100,100,100](배열 전체),
+#   액션 재시도·셀렉터 대기 3곳은 끝값 500 → 100. 설정 옵션이 없어 playwright-core 를 patch 한다(smart-workplace WP-113 이식).
+# 주의: Playwright 를 올리면 이 patch 가 적용되지 않는다 — 새 판 기준으로 `pnpm patch` 로 다시 만든다.
+#   allowUnusedPatches 때문에 설치는 조용히 넘어가므로, web·admin playwright.config.ts 가 patches/assert-playwright-patch.mjs 로 patch 가 걸렸는지 확인해 E2E 를 멈춘다.
+patchedDependencies:
+  playwright-core@1.59.1: patches/playwright-core@1.59.1.patch
+
+# 이미지의 `--filter`·`--prod` 설치에는 playwright 가 없어 미사용 patch 오류(ERR_PNPM_UNUSED_PATCH)가 나므로 허용한다.
+allowUnusedPatches: true

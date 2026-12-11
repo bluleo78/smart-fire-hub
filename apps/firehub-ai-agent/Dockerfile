@@ -21,6 +21,8 @@ WORKDIR /app
 
 # 워크스페이스 설정·lockfile·npmrc(shamefully-hoist=true)와 ai-agent 의 package.json 만 먼저 복사해 설치 층을 캐시한다
 COPY pnpm-lock.yaml pnpm-workspace.yaml package.json .npmrc ./
+# WD-1427: pnpm-workspace.yaml 의 patchedDependencies — frozen install 이 lockfile 의 patch 해시를 patch 파일로 검증하므로 patches/ 가 필요하다
+COPY patches ./patches
 COPY apps/firehub-ai-agent/package.json ./apps/firehub-ai-agent/
 
 # === prod-deps: 런타임에 실을 운영 의존성 — WD-802 ===

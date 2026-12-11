@@ -7,6 +7,8 @@ WORKDIR /app
 
 # Copy workspace config, lockfile, and npmrc (shamefully-hoist=true)
 COPY pnpm-lock.yaml pnpm-workspace.yaml package.json .npmrc ./
+# WD-1427: pnpm-workspace.yaml 의 patchedDependencies — frozen install 이 lockfile 의 patch 해시를 patch 파일로 검증하므로 patches/ 가 필요하다
+COPY patches ./patches
 COPY apps/firehub-web/package.json ./apps/firehub-web/
 
 # Install dependencies

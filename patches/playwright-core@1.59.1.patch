@@ -1,0 +1,53 @@
+diff --git a/lib/server/dom.js b/lib/server/dom.js
+index 56b561df61a95d0779133468595db0f6e022f8fe..7e604b474825e45fad5f8f1e2f26fb3b77474ee6 100644
+--- a/lib/server/dom.js
++++ b/lib/server/dom.js
+@@ -259,7 +259,7 @@ class ElementHandle extends js.JSHandle {
+   }
+   async _retryAction(progress, actionName, action, options) {
+     let retry = 0;
+-    const waitTime = [0, 20, 100, 100, 500];
++    const waitTime = [0, 20, 100, 100, 100];
+     const noAutoWaiting = options.__testHookNoAutoWaiting ?? options.noAutoWaiting;
+     while (true) {
+       if (retry) {
+diff --git a/lib/server/frames.js b/lib/server/frames.js
+index 42e99fbb0cc4a6b970b2ed840ec96d59cd48b06e..34b6d236505d7512d3fc7661ec9352cc2fdf2cfb 100644
+--- a/lib/server/frames.js
++++ b/lib/server/frames.js
+@@ -617,7 +617,7 @@ class Frame extends import_instrumentation.SdkObject {
+       throw new Error(`state: expected one of (attached|detached|visible|hidden)`);
+     if (performActionPreChecksAndLog)
+       progress.log(`waiting for ${this._asLocator(selector)}${state === "attached" ? "" : " to be " + state}`);
+-    const promise = this.retryWithProgressAndTimeouts(progress, [0, 20, 50, 100, 100, 500], async (continuePolling) => {
++    const promise = this.retryWithProgressAndTimeouts(progress, [0, 20, 50, 100, 100, 100], async (continuePolling) => {
+       if (performActionPreChecksAndLog)
+         await this._page.performActionPreChecks(progress);
+       const resolved = await progress.race(this.selectors.resolveInjectedForSelector(selector, options, scope));
+@@ -910,7 +910,7 @@ class Frame extends import_instrumentation.SdkObject {
+     progress.log(`waiting for ${this._asLocator(selector)}`);
+     const noAutoWaiting = options.__testHookNoAutoWaiting ?? options.noAutoWaiting;
+     const performActionPreChecks = (options.performActionPreChecks ?? !options.force) && !noAutoWaiting;
+-    return this.retryWithProgressAndTimeouts(progress, [0, 20, 50, 100, 100, 500], async (continuePolling) => {
++    return this.retryWithProgressAndTimeouts(progress, [0, 20, 50, 100, 100, 100], async (continuePolling) => {
+       if (performActionPreChecks)
+         await this._page.performActionPreChecks(progress);
+       const resolved = await progress.race(this.selectors.resolveInjectedForSelector(selector, { strict: options.strict }));
+@@ -1164,7 +1164,7 @@ class Frame extends import_instrumentation.SdkObject {
+         if (options.noAutoWaiting || this.isNonRetriableError(e))
+           throw e;
+       }
+-      const result = await this.retryWithProgressAndTimeouts(progress, [100, 250, 500, 1e3], async (continuePolling) => {
++      const result = await this.retryWithProgressAndTimeouts(progress, [100, 100, 100, 100], async (continuePolling) => {
+         if (!options.noAutoWaiting)
+           await this._page.performActionPreChecks(progress);
+         const { matches, received } = await this._expectInternal(progress, selector, options, lastIntermediateResult, false);
+@@ -1343,7 +1343,7 @@ class Frame extends import_instrumentation.SdkObject {
+   async _callOnElementOnceMatches(progress, selector, body, taskData, options, scope) {
+     const callbackText = body.toString();
+     progress.log(`waiting for ${this._asLocator(selector)}`);
+-    const promise = this.retryWithProgressAndTimeouts(progress, [0, 20, 50, 100, 100, 500], async (continuePolling) => {
++    const promise = this.retryWithProgressAndTimeouts(progress, [0, 20, 50, 100, 100, 100], async (continuePolling) => {
+       const resolved = await progress.race(this.selectors.resolveInjectedForSelector(selector, options, scope));
+       if (!resolved)
+         return continuePolling;
