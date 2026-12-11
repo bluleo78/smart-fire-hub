@@ -418,12 +418,10 @@ public class PipelineService {
 
       // 출력 방식 검증 — 문자열로만 저장되던 값을 enum 으로 고정한다(알 수 없는 값이 REPLACE 로 조용히 폴백되던 경로 차단).
       String strategy = stepRequest.loadStrategy() != null ? stepRequest.loadStrategy() : "REPLACE";
-      LoadStrategy ls;
-      try {
-        ls = LoadStrategy.valueOf(strategy);
-      } catch (IllegalArgumentException e) {
-        throw new IllegalArgumentException("알 수 없는 로드 전략입니다: " + strategy);
-      }
+      // WD-1327: 러너와 같은 대소문자 무시 해석(소문자 레거시 값 허용). 공백은 다듬지 않는다.
+      LoadStrategy ls =
+          LoadStrategy.parse(strategy)
+              .orElseThrow(() -> new IllegalArgumentException("알 수 없는 로드 전략입니다: " + strategy));
       // 증분 스텝은 REPLACE 와 양립할 수 없다 — REPLACE 는 매 실행 출력을 비우므로, 변경분만 읽는
       // SELECT 와 합치면 출력에 "이번에 바뀐 행"만 남고 나머지가 전부 사라진다(조용한 데이터 손실).
       // MERGE(권장) 또는 APPEND 를 쓰게 한다.
@@ -481,7 +479,9 @@ public class PipelineService {
       // Save step — 기존 스텝이면 id 를 유지한 채 제자리 갱신하고(과거 실행 기록·러너 TEMP 연결 유지, WD-108), 새 스텝만 INSERT 한다.
       // 검증은 위에서 두 경우 모두 똑같이 끝났다.
       // WD-934: 저장된 연결을 쓰는 스텝이면 직접 입력 인증(inlineAuth)은 실행에 쓰이지 않으니 저장 직전에 뺀다(검증은 위에서 원본으로 끝났다).
-      PipelineStepRequest storedRequest = withoutStaleInlineAuth(stepRequest);
+      // WD-1327: 적재 방식은 대문자 enum 이름으로 정규화해 저장한다 — 소문자 레거시 행이 이 저장으로 바로잡힌다.
+      PipelineStepRequest storedRequest =
+          withoutStaleInlineAuth(stepRequest).withLoadStrategy(ls.name());
       Long stepId;
       if (existingStepId != null) {
         stepRepository.updateStep(pipelineId, existingStepId, storedRequest, i);

@@ -274,6 +274,122 @@ class PipelineServiceTest extends IntegrationTestBase {
         .hasMessageContaining("멀티");
   }
 
+  // --- 적재 방식 대소문자 무시 저장 (WD-1327) ---
+
+  /** 소문자 적재 방식도 러너처럼 받아들이고, 저장은 대문자로 정규화한다(WD-1327). */
+  @Test
+  void createPipeline_lowercaseLoadStrategy_isNormalizedToUppercase() {
+    List<PipelineStepRequest> steps =
+        List.of(
+            new PipelineStepRequest(
+                "step1",
+                "lowercase append",
+                "SQL",
+                "SELECT 1 as code",
+                null,
+                null,
+                null,
+                "append"));
+
+    PipelineDetailResponse created =
+        pipelineService.createPipeline(
+            new CreatePipelineRequest("Lowercase Strategy Pipeline", "test", steps), testUserId);
+
+    assertThat(pipelineService.getPipelineById(created.id()).steps().get(0).loadStrategy())
+        .isEqualTo("APPEND");
+  }
+
+  /** 레거시 소문자 행을 응답 그대로 되돌려 보내는 다른 스텝 수정 저장이 막히지 않고, 그 행이 대문자로 바로잡힌다(WD-1327). */
+  @Test
+  void updatePipeline_legacyLowercaseStoredStrategy_otherStepEdit_succeeds() {
+    PipelineDetailResponse created =
+        pipelineService.createPipeline(
+            new CreatePipelineRequest(
+                "Legacy Lowercase Pipeline",
+                "test",
+                List.of(
+                    new PipelineStepRequest(
+                        "first", "d1", "SQL", "SELECT 1 as code", null, null, null, "APPEND"),
+                    new PipelineStepRequest(
+                        "second", "d2", "SQL", "SELECT 2 as code", null, null, null, "REPLACE"))),
+            testUserId);
+    Long firstId = created.steps().get(0).id();
+    // 검증 전에 저장된 레거시 행을 흉내 낸다 — 저장 검증을 거치지 않고 소문자로 바꿔 둔다.
+    dsl.update(PIPELINE_STEP)
+        .set(PIPELINE_STEP.LOAD_STRATEGY, "append")
+        .where(PIPELINE_STEP.ID.eq(firstId))
+        .execute();
+
+    PipelineDetailResponse loaded = pipelineService.getPipelineById(created.id());
+    List<PipelineStepRequest> echoed =
+        loaded.steps().stream()
+            .map(
+                s ->
+                    new PipelineStepRequest(
+                        s.name(),
+                        s.name().equals("second") ? "changed" : s.description(),
+                        s.scriptType(),
+                        s.scriptContent(),
+                        null,
+                        s.inputDatasetIds(),
+                        s.dependsOnStepNames(),
+                        s.loadStrategy(),
+                        s.apiConfig(),
+                        s.aiConfig(),
+                        s.pythonConfig(),
+                        s.apiConnectionId(),
+                        s.id()))
+            .toList();
+
+    pipelineService.updatePipeline(
+        created.id(),
+        new UpdatePipelineRequest("Legacy Lowercase Pipeline", "test", null, echoed),
+        testUserId);
+
+    assertThat(pipelineService.getPipelineById(created.id()).steps().get(0).loadStrategy())
+        .isEqualTo("APPEND");
+  }
+
+  /** 알 수 없는 값은 그대로 거부하고, 앞뒤 공백은 다듬지 않는다(WD-1327). */
+  @Test
+  void createPipeline_unknownOrPaddedLoadStrategy_isRejectedVerbatim() {
+    for (String bad : List.of("foo", " APPEND")) {
+      List<PipelineStepRequest> steps =
+          List.of(
+              new PipelineStepRequest(
+                  "step1", "bad strategy", "SQL", "SELECT 1 as code", null, null, null, bad));
+      CreatePipelineRequest request =
+          new CreatePipelineRequest(
+              "Unknown Strategy Pipeline [" + bad.trim() + "]", "test", steps);
+
+      assertThatThrownBy(() -> pipelineService.createPipeline(request, testUserId))
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessage("알 수 없는 로드 전략입니다: " + bad);
+    }
+  }
+
+  /** 소문자 merge 도 정규화된 값으로 MERGE 검증(SQL 스텝만)을 받는다(WD-1327). */
+  @Test
+  void createPipeline_lowercaseMergeOnNonSqlStep_isRejected() {
+    List<PipelineStepRequest> steps =
+        List.of(
+            new PipelineStepRequest(
+                "step1",
+                "python with merge",
+                "PYTHON",
+                "print('hi')",
+                pkOutputDatasetId,
+                null,
+                null,
+                "merge"));
+    CreatePipelineRequest request =
+        new CreatePipelineRequest("Lowercase Merge Non-SQL Pipeline", "test", steps);
+
+    assertThatThrownBy(() -> pipelineService.createPipeline(request, testUserId))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("SQL");
+  }
+
   // --- MERGE 로드 전략 저장 시점 검증 (Task 5) ---
 
   @Test
