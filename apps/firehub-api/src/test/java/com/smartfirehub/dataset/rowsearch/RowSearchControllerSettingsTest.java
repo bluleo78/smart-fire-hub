@@ -9,42 +9,36 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 import com.smartfirehub.dataset.rowsearch.dto.SearchIndexStatusResponse;
-import com.smartfirehub.global.config.SecurityConfig;
-import com.smartfirehub.global.security.JwtAuthenticationFilter;
 import com.smartfirehub.global.security.JwtProperties;
 import com.smartfirehub.global.security.JwtTokenProvider;
 import com.smartfirehub.permission.service.PermissionService;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
+import com.smartfirehub.support.WebMvcSliceTestBase;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
-import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 /** 검색 설정 엔드포인트: 권한·검증·위임. */
 @SuppressWarnings("null")
-@WebMvcTest(RowSearchController.class)
-@Import({SecurityConfig.class, JwtAuthenticationFilter.class})
-class RowSearchControllerSettingsTest {
+class RowSearchControllerSettingsTest extends WebMvcSliceTestBase {
 
   // WebMvcConfig 가 DatasetAccessInterceptor(→DatasetAccessGuard)를 등록하므로 슬라이스에도 빈이 있어야 한다.
   // 목은 아무것도 던지지 않아 숨김 판정은 통과 처리된다(실제 판정은 DatasetRouteHidingTest 가 검증).
-  @MockitoBean private DatasetAccessGuard datasetAccessGuard;
+  @Autowired private DatasetAccessGuard datasetAccessGuard;
 
   @Autowired private MockMvc mockMvc;
-  @MockitoBean private SearchIndexSettingsService settingsService;
-  @MockitoBean private RowSearchService rowSearchService;
+  @Autowired private SearchIndexSettingsService settingsService;
+  @Autowired private RowSearchService rowSearchService;
   // Tibero 차단 관문은 RowSearchTiberoTest 가 검증 — 여기서는 PG 처럼 통과시킨다.
-  @MockitoBean private RowSearchBackendGuard backendGuard;
-  @MockitoBean private JwtTokenProvider jwtTokenProvider;
-  @MockitoBean private JwtProperties jwtProperties;
-  @MockitoBean private PermissionService permissionService;
+  @Autowired private RowSearchBackendGuard backendGuard;
+  @Autowired private JwtTokenProvider jwtTokenProvider;
+  @Autowired private JwtProperties jwtProperties;
+  @Autowired private PermissionService permissionService;
 
   @BeforeEach
   void setUp() {

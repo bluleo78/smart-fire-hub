@@ -10,16 +10,14 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.smartfirehub.global.config.SecurityConfig;
-import com.smartfirehub.global.security.JwtAuthenticationFilter;
 import com.smartfirehub.global.security.JwtProperties;
 import com.smartfirehub.global.security.JwtTokenProvider;
 import com.smartfirehub.notification.auth.OAuthStateService;
 import com.smartfirehub.notification.auth.SlackOAuthService;
-import com.smartfirehub.notification.auth.controller.SlackOAuthController;
 import com.smartfirehub.notification.repository.NotificationOutboxRepository;
 import com.smartfirehub.permission.service.PermissionService;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
+import com.smartfirehub.support.WebMvcSliceTestBase;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -28,9 +26,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
-import org.springframework.context.annotation.Import;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 /**
@@ -39,21 +34,19 @@ import org.springframework.test.web.servlet.MockMvc;
  * <p>예전에는 {@code @PreAuthorize("hasRole('ADMIN')")} 가 붙어 있었지만 메서드 보안이 켜져 있지 않아 평가되지 않았고, 로그인한 누구나
  * 남의 알림 내용을 보고 다시 보낼 수 있었다. 권한이 없으면 403 이면서 리포지토리·서비스에 손대지 않아야 한다(판정이 실행보다 먼저).
  */
-@WebMvcTest({NotificationAdminController.class, SlackOAuthController.class})
-@Import({SecurityConfig.class, JwtAuthenticationFilter.class})
-class NotificationAdminAccessTest {
+class NotificationAdminAccessTest extends WebMvcSliceTestBase {
 
   // WebMvcConfig 가 DatasetAccessInterceptor(→DatasetAccessGuard)를 등록하므로 슬라이스에도 빈이 있어야 한다.
-  @MockitoBean private DatasetAccessGuard datasetAccessGuard;
+  @Autowired private DatasetAccessGuard datasetAccessGuard;
 
   @Autowired private MockMvc mockMvc;
 
-  @MockitoBean private NotificationOutboxRepository outboxRepo;
-  @MockitoBean private SlackOAuthService slackOAuthService;
-  @MockitoBean private OAuthStateService oAuthStateService;
-  @MockitoBean private PermissionService permissionService;
-  @MockitoBean private JwtTokenProvider jwtTokenProvider;
-  @MockitoBean private JwtProperties jwtProperties;
+  @Autowired private NotificationOutboxRepository outboxRepo;
+  @Autowired private SlackOAuthService slackOAuthService;
+  @Autowired private OAuthStateService oAuthStateService;
+  @Autowired private PermissionService permissionService;
+  @Autowired private JwtTokenProvider jwtTokenProvider;
+  @Autowired private JwtProperties jwtProperties;
 
   private static final String AUTH = "Bearer test-token";
 

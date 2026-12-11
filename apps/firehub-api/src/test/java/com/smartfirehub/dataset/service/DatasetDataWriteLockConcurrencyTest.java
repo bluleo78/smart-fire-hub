@@ -36,7 +36,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
@@ -57,7 +56,7 @@ class DatasetDataWriteLockConcurrencyTest extends IntegrationTestBase {
   @Autowired private PasswordEncoder encoder;
 
   /** 쓰기를 세워 두는 스파이 — 테스트가 고른 테이블의 insertBatch 만 세운다. */
-  @MockitoSpyBean private DataTableRowService dataTableRowService;
+  @Autowired private DataTableRowService dataTableRowService;
 
   private Long userId;
   private final List<Long> createdDatasetIds = new ArrayList<>();

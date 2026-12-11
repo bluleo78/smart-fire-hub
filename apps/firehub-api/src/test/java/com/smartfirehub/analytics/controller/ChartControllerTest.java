@@ -22,15 +22,14 @@ import com.smartfirehub.analytics.dto.CreateChartRequest;
 import com.smartfirehub.analytics.dto.DeleteImpactResponse;
 import com.smartfirehub.analytics.dto.UpdateChartRequest;
 import com.smartfirehub.analytics.service.ChartService;
-import com.smartfirehub.global.config.SecurityConfig;
 import com.smartfirehub.global.dto.PageResponse;
-import com.smartfirehub.global.security.JwtAuthenticationFilter;
 import com.smartfirehub.global.security.JwtProperties;
 import com.smartfirehub.global.security.JwtTokenProvider;
 import com.smartfirehub.global.validation.DescriptionLimits;
 import com.smartfirehub.global.validation.TextRules;
 import com.smartfirehub.permission.service.PermissionService;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
+import com.smartfirehub.support.WebMvcSliceTestBase;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -38,29 +37,24 @@ import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
-import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import tools.jackson.databind.ObjectMapper;
 
 /** ChartController WebMvcTest — 전체 엔드포인트의 성공 경로만 커버한다. */
-@WebMvcTest(ChartController.class)
-@Import({SecurityConfig.class, JwtAuthenticationFilter.class})
-class ChartControllerTest {
+class ChartControllerTest extends WebMvcSliceTestBase {
 
   // WebMvcConfig 가 DatasetAccessInterceptor(→DatasetAccessGuard)를 등록하므로 슬라이스에도 빈이 있어야 한다.
   // 목은 아무것도 던지지 않아 숨김 판정은 통과 처리된다(실제 판정은 DatasetRouteHidingTest 가 검증).
-  @MockitoBean private DatasetAccessGuard datasetAccessGuard;
+  @Autowired private DatasetAccessGuard datasetAccessGuard;
 
   @Autowired private MockMvc mockMvc;
   @Autowired private ObjectMapper objectMapper;
 
-  @MockitoBean private ChartService chartService;
-  @MockitoBean private PermissionService permissionService;
-  @MockitoBean private JwtTokenProvider jwtTokenProvider;
-  @MockitoBean private JwtProperties jwtProperties;
+  @Autowired private ChartService chartService;
+  @Autowired private PermissionService permissionService;
+  @Autowired private JwtTokenProvider jwtTokenProvider;
+  @Autowired private JwtProperties jwtProperties;
 
   private void mockAuth(String... permissions) {
     when(jwtTokenProvider.parseAccessToken("valid-token"))
@@ -424,8 +418,7 @@ class ChartControllerTest {
 
   /**
    * WD-1081: 만들기도 수정(WD-1079)과 같이 빈 값·전각 공백·NBSP 만인 이름을 400 으로 거른다. 앞뒤에 전각 공백이 낀 정상 이름은 201 — 서비스는
-   * 400 일 때 부르지 않는다. 빈 값·ASCII 공백·U+3000·NBSP 류 모두 같은 문구("이름을 비울 수 없습니다.")로
-   * 400 이다(WD-1114).
+   * 400 일 때 부르지 않는다. 빈 값·ASCII 공백·U+3000·NBSP 류 모두 같은 문구("이름을 비울 수 없습니다.")로 400 이다(WD-1114).
    */
   @Test
   void createChart_blankName_returns400_paddedOk() throws Exception {
@@ -540,8 +533,8 @@ class ChartControllerTest {
   }
 
   /**
-   * WD-1125: 이름·설명에 NUL(U+0000)이 섞이면 만들기·수정 모두 400 필드 오류({@code errors.name}·{@code errors.description})이고
-   * 서비스는 부르지 않는다 — PG text 가 0x00 을 거부해 DB 에서야 칸 모르는 400 이 나던 것을 검증 단계로 당긴다.
+   * WD-1125: 이름·설명에 NUL(U+0000)이 섞이면 만들기·수정 모두 400 필드 오류({@code errors.name}·{@code
+   * errors.description})이고 서비스는 부르지 않는다 — PG text 가 0x00 을 거부해 DB 에서야 칸 모르는 400 이 나던 것을 검증 단계로 당긴다.
    */
   @Test
   void chart_nulInNameOrDescription_returns400FieldError() throws Exception {

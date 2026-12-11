@@ -17,15 +17,14 @@ import com.smartfirehub.dataset.service.DatasetDataService;
 import com.smartfirehub.dataset.service.DatasetFavoriteService;
 import com.smartfirehub.dataset.service.DatasetService;
 import com.smartfirehub.dataset.service.DatasetTagService;
-import com.smartfirehub.global.config.SecurityConfig;
 import com.smartfirehub.global.dto.PageResponse;
-import com.smartfirehub.global.security.JwtAuthenticationFilter;
 import com.smartfirehub.global.security.JwtProperties;
 import com.smartfirehub.global.security.JwtTokenProvider;
 import com.smartfirehub.global.validation.DescriptionLimits;
 import com.smartfirehub.permission.service.PermissionService;
 import com.smartfirehub.securitylevel.access.ClearanceResolver;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
+import com.smartfirehub.support.WebMvcSliceTestBase;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.time.LocalDateTime;
@@ -42,44 +41,39 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
-import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import tools.jackson.databind.ObjectMapper;
 
 /** DatasetController 추가 엔드포인트 커버리지 보강 테스트. 컬럼 관리, 데이터 조회/수정/삭제, 태그, 즐겨찾기, 상태 변경 등을 커버한다. */
 @SuppressWarnings("null")
-@WebMvcTest(DatasetController.class)
-@Import({SecurityConfig.class, JwtAuthenticationFilter.class})
-class DatasetControllerExtendedTest {
+class DatasetControllerExtendedTest extends WebMvcSliceTestBase {
 
   // WebMvcConfig 가 DatasetAccessInterceptor(→DatasetAccessGuard)를 등록하므로 슬라이스에도 빈이 있어야 한다.
   // 목은 아무것도 던지지 않아 숨김 판정은 통과 처리된다(실제 판정은 DatasetRouteHidingTest 가 검증).
-  @MockitoBean private DatasetAccessGuard datasetAccessGuard;
+  @Autowired private DatasetAccessGuard datasetAccessGuard;
 
   // 컨트롤러가 검색 가시성 자격을 위해 ClearanceResolver 를 주입받는다 — 슬라이스에선 목(서비스도 목이라 값은 쓰이지 않는다).
-  @MockitoBean private ClearanceResolver clearanceResolver;
+  @Autowired private ClearanceResolver clearanceResolver;
 
   // 행 조회 감사(스펙 §4.6) — DatasetController 의존성이라 슬라이스 컨텍스트에 mock 등록
-  @MockitoBean
+  @Autowired
   private com.smartfirehub.securitylevel.service.SecurityAuditRecorder securityAuditRecorder;
 
   @Autowired private MockMvc mockMvc;
   @Autowired private ObjectMapper objectMapper;
 
-  @MockitoBean private DatasetService datasetService;
-  @MockitoBean private DatasetDataService datasetDataService;
-  @MockitoBean private DatasetFavoriteService datasetFavoriteService;
-  @MockitoBean private DatasetTagService datasetTagService;
-  @MockitoBean private ApiImportService apiImportService;
-  // 검색/임베딩 백필 서비스도 DatasetController 의존성이므로 @WebMvcTest 컨텍스트에 mock 등록 필요
-  @MockitoBean private DatasetSearchService datasetSearchService;
-  @MockitoBean private DatasetEmbeddingBackfillService datasetEmbeddingBackfillService;
-  @MockitoBean private JwtTokenProvider jwtTokenProvider;
-  @MockitoBean private JwtProperties jwtProperties;
-  @MockitoBean private PermissionService permissionService;
+  @Autowired private DatasetService datasetService;
+  @Autowired private DatasetDataService datasetDataService;
+  @Autowired private DatasetFavoriteService datasetFavoriteService;
+  @Autowired private DatasetTagService datasetTagService;
+  @Autowired private ApiImportService apiImportService;
+  // 검색/임베딩 백필 서비스도 DatasetController 의존성인데, 그 mock 은 WebMvcSliceTestBase 가 이미 제공한다
+  @Autowired private DatasetSearchService datasetSearchService;
+  @Autowired private DatasetEmbeddingBackfillService datasetEmbeddingBackfillService;
+  @Autowired private JwtTokenProvider jwtTokenProvider;
+  @Autowired private JwtProperties jwtProperties;
+  @Autowired private PermissionService permissionService;
 
   @BeforeEach
   void setUp() {

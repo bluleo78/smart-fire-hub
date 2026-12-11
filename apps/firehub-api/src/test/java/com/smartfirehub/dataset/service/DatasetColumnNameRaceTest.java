@@ -19,7 +19,6 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -32,7 +31,7 @@ class DatasetColumnNameRaceTest extends IntegrationTestBase {
   @Autowired private DatasetService datasetService;
   @Autowired private DSLContext dsl;
   @Autowired private PasswordEncoder encoder;
-  @MockitoSpyBean private DatasetColumnRepository columnRepository;
+  @Autowired private DatasetColumnRepository columnRepository;
 
   private Long userId;
 

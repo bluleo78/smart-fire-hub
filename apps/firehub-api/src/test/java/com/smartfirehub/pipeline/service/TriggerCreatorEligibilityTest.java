@@ -36,7 +36,6 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 /**
  * WD-169: 트리거를 만든 사람이 정지·제거되면 「권한 없음」과 다른 사유로 건너뛰고, 자격 문제로 처음 건너뛸 때 파이프라인 주인과 워크스페이스 관리자에게 한 번만
@@ -52,7 +51,7 @@ class TriggerCreatorEligibilityTest extends IntegrationTestBase {
   @Autowired private TriggerService triggerService;
   @Autowired private PipelineService pipelineService;
   // 실제 전송(SSE)은 그대로 두고 호출 인자만 기록한다
-  @MockitoSpyBean private NotificationService notificationService;
+  @Autowired private NotificationService notificationService;
 
   private SecurityFixture fx;
   private long creator;

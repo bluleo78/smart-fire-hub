@@ -20,7 +20,6 @@ import org.jooq.DSLContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -40,7 +39,7 @@ class PipelineServiceReplaceSelfReadTiberoTest extends IntegrationTestBase {
   @Autowired private DSLContext dsl;
 
   /** 저장 검증이 보는 테넌트 백엔드 — 각 테스트가 backend() 만 TIBERO 로 바꾼다(나머지 메서드는 실제 동작). */
-  @MockitoSpyBean private PipelineDataSchema pipelineDataSchema;
+  @Autowired private PipelineDataSchema pipelineDataSchema;
 
   private Long userId;
   private Long outputDatasetId;

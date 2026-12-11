@@ -22,7 +22,6 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -42,7 +41,7 @@ class DataImportServiceProcessTest extends IntegrationTestBase {
   /** 데이터 저장소(data 스키마) 테이블 조작·검사용 — 분리 모드에서는 플랫폼 DB 와 다른 DB 다(WD-494). */
   @Autowired @DataStoreDb private DSLContext dataDsl;
 
-  @MockitoSpyBean private AsyncJobService asyncJobService;
+  @Autowired private AsyncJobService asyncJobService;
 
   private Long testUserId;
 

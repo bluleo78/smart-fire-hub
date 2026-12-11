@@ -32,7 +32,6 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.context.event.ApplicationEvents;
 import org.springframework.test.context.event.RecordApplicationEvents;
 
@@ -54,7 +53,7 @@ class PipelineExecutionSweeperTest extends IntegrationTestBase {
   @Autowired private ApplicationEventPublisher eventPublisher;
 
   /** 알림 브로드캐스트만 관찰한다(실제 동작은 유지). */
-  @MockitoSpyBean private SseEmitterRegistry sseRegistry;
+  @Autowired private SseEmitterRegistry sseRegistry;
 
   private Long userId;
   private Long pipelineId;

@@ -19,7 +19,6 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -46,13 +45,13 @@ class StagingTableCleanupServiceTest extends IntegrationTestBase {
   /**
    * DROP 호출 <b>사이</b>에 개입하기 위한 스파이. 기본 동작은 실제 메서드 위임이라 다른 테스트는 영향을 받지 않고, 스텁은 필요한 테스트 안에서만 설치한다.
    */
-  @MockitoSpyBean private DataTableRowService dataTableRowService;
+  @Autowired private DataTableRowService dataTableRowService;
 
   /** 생성 규칙(stg_import_ + 32자리 hex)을 만족하는 결정적 staging 테이블명. */
   private static final String STAGING_TABLE = "stg_import_0123456789abcdef0123456789abcdef";
 
   /** 게이트가 묻는 JobRunr 저장소 — getJobStats 만 이 트랜잭션 기준 값으로 바꾸고 나머지는 실제 동작에 위임한다. */
-  @MockitoSpyBean private StorageProvider storageProvider;
+  @Autowired private StorageProvider storageProvider;
 
   @BeforeEach
   void clearActiveJobs() {

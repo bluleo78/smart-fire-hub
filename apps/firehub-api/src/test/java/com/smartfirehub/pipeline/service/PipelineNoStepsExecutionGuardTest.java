@@ -29,7 +29,6 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 /**
  * 스텝 0개 파이프라인 실행 가드(WD-1185).
@@ -49,8 +48,11 @@ class PipelineNoStepsExecutionGuardTest extends IntegrationTestBase {
   @Autowired private TriggerEventRepository triggerEventRepository;
   @Autowired private DSLContext dsl;
 
-  /** WD-1188: 건너뜀 알림 호출을 관찰하기 위한 스파이(실제 알림 로직은 그대로 동작). */
-  @MockitoSpyBean private NotificationService notificationService;
+  /**
+   * WD-1188: 건너뜀 알림 호출을 관찰하기 위한 스파이(실제 알림 로직은 그대로 동작). IntegrationTestBase 공통 spy 를 그대로 받는다 —
+   * 여기서 다시 선언하면 같은 빈에 스파이가 겹쳐 컨텍스트를 따로 띄운다(WD-1428).
+   */
+  @Autowired private NotificationService notificationService;
 
   /** 러너가 돌지 않게 대체한다 — 가드가 빠지면 실행 행이 남아 단언이 실패한다. */
   @MockitoBean private PipelineAsyncRunner asyncRunner;

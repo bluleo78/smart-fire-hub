@@ -11,9 +11,7 @@ import com.smartfirehub.analytics.service.AnalyticsQueryExecutionService;
 import com.smartfirehub.analytics.service.AnalyticsQueryRunRegistry;
 import com.smartfirehub.analytics.service.QueryResultExportService;
 import com.smartfirehub.analytics.service.SavedQueryService;
-import com.smartfirehub.global.config.SecurityConfig;
 import com.smartfirehub.global.dto.PageResponse;
-import com.smartfirehub.global.security.JwtAuthenticationFilter;
 import com.smartfirehub.global.security.JwtProperties;
 import com.smartfirehub.global.security.JwtTokenProvider;
 import com.smartfirehub.global.validation.DescriptionLimits;
@@ -25,6 +23,7 @@ import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
 import com.smartfirehub.securitylevel.access.DatasetVisibility;
 import com.smartfirehub.securitylevel.ai.AiCallContext;
 import com.smartfirehub.securitylevel.sql.GuardedSqlExecutor;
+import com.smartfirehub.support.WebMvcSliceTestBase;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
@@ -34,40 +33,35 @@ import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
-import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import tools.jackson.databind.ObjectMapper;
 
 /** SavedQueryController WebMvc 슬라이스 테스트 — 인증/권한 체계 및 HTTP 응답 코드 검증. */
 @SuppressWarnings("null")
-@WebMvcTest(SavedQueryController.class)
-@Import({SecurityConfig.class, JwtAuthenticationFilter.class})
-class SavedQueryControllerTest {
+class SavedQueryControllerTest extends WebMvcSliceTestBase {
 
   // WebMvcConfig 가 DatasetAccessInterceptor(→DatasetAccessGuard)를 등록하므로 슬라이스에도 빈이 있어야 한다.
   // 목은 아무것도 던지지 않아 숨김 판정은 통과 처리된다(실제 판정은 DatasetRouteHidingTest 가 검증).
-  @MockitoBean private DatasetAccessGuard datasetAccessGuard;
+  @Autowired private DatasetAccessGuard datasetAccessGuard;
 
   @Autowired private MockMvc mockMvc;
   @Autowired private ObjectMapper objectMapper;
 
-  @MockitoBean private SavedQueryService savedQueryService;
-  @MockitoBean private AnalyticsQueryExecutionService executionService;
+  @Autowired private SavedQueryService savedQueryService;
+  @Autowired private AnalyticsQueryExecutionService executionService;
   // 보안 등급(S2): 애드혹 실행은 관문(GuardedSqlExecutor)을 실행자 자격(ClearanceResolver.current())으로 부른다. 판정 자체는
   // GuardedSqlExecutorTest 가 실제 DB 로 검증하고, 여기서는 컨트롤러 배선(관문 호출·readOnly 강제)만 본다.
-  @MockitoBean private GuardedSqlExecutor guardedSqlExecutor;
-  @MockitoBean private ClearanceResolver clearanceResolver;
-  @MockitoBean private JwtTokenProvider jwtTokenProvider;
-  @MockitoBean private JwtProperties jwtProperties;
-  @MockitoBean private PermissionService permissionService;
+  @Autowired private GuardedSqlExecutor guardedSqlExecutor;
+  @Autowired private ClearanceResolver clearanceResolver;
+  @Autowired private JwtTokenProvider jwtTokenProvider;
+  @Autowired private JwtProperties jwtProperties;
+  @Autowired private PermissionService permissionService;
   // 쿼리 결과 내보내기(V136): 실행 기록 부착(attachRun)·내보내기 재판정은 서비스가 맡는다(실제 동작은 QueryResultExportTest).
-  @MockitoBean private QueryResultExportService queryResultExportService;
-  @MockitoBean private AiCallContext aiCallContext;
+  @Autowired private QueryResultExportService queryResultExportService;
+  @Autowired private AiCallContext aiCallContext;
   // 저장 쿼리 실행 취소(WD-1245): 실행 키 헤더가 있으면 등록부 구간으로 실행을 감싸고, 취소 엔드포인트는 등록부에 취소를 위임한다.
-  @MockitoBean private AnalyticsQueryRunRegistry runRegistry;
+  @Autowired private AnalyticsQueryRunRegistry runRegistry;
 
   @BeforeEach
   void setUp() {

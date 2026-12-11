@@ -6,18 +6,15 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.smartfirehub.global.config.SecurityConfig;
-import com.smartfirehub.global.security.JwtAuthenticationFilter;
 import com.smartfirehub.global.security.JwtProperties;
 import com.smartfirehub.global.security.JwtTokenProvider;
-import com.smartfirehub.graphingest.controller.GraphIngestController;
 import com.smartfirehub.graphingest.dto.GraphIngestRecord;
 import com.smartfirehub.graphingest.dto.GraphIngestRecord.StaleRow;
 import com.smartfirehub.graphingest.dto.RecordGraphIngestRequest;
 import com.smartfirehub.graphingest.repository.GraphIngestRepository;
-import com.smartfirehub.graphingest.service.GraphIngestService;
 import com.smartfirehub.permission.service.PermissionService;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
+import com.smartfirehub.support.WebMvcSliceTestBase;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -25,10 +22,7 @@ import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
-import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import tools.jackson.databind.ObjectMapper;
 
@@ -40,25 +34,23 @@ import tools.jackson.databind.ObjectMapper;
  * 리포지토리(GraphIngestRepository)만 mock하여, 컨트롤러→서비스의 매핑 로직(예: LocalDateTime→문자열 변환, stale 필터링)까지 포함한
  * 입력=출력 왕복을 검증한다.
  */
-@WebMvcTest(GraphIngestController.class)
-@Import({SecurityConfig.class, JwtAuthenticationFilter.class, GraphIngestService.class})
-class GraphIngestControllerTest {
+class GraphIngestControllerTest extends WebMvcSliceTestBase {
 
   // WebMvcConfig 가 DatasetAccessInterceptor(→DatasetAccessGuard)를 등록하므로 슬라이스에도 빈이 있어야 한다.
   // 목은 아무것도 던지지 않아 숨김 판정은 통과 처리된다(실제 판정은 DatasetRouteHidingTest 가 검증).
-  @MockitoBean private DatasetAccessGuard datasetAccessGuard;
+  @Autowired private DatasetAccessGuard datasetAccessGuard;
 
   @Autowired private MockMvc mockMvc;
 
   @Autowired private ObjectMapper objectMapper;
 
-  @MockitoBean private GraphIngestRepository graphIngestRepository;
+  @Autowired private GraphIngestRepository graphIngestRepository;
 
-  @MockitoBean private PermissionService permissionService;
+  @Autowired private PermissionService permissionService;
 
-  @MockitoBean private JwtTokenProvider jwtTokenProvider;
+  @Autowired private JwtTokenProvider jwtTokenProvider;
 
-  @MockitoBean private JwtProperties jwtProperties;
+  @Autowired private JwtProperties jwtProperties;
 
   @BeforeEach
   void setUp() {

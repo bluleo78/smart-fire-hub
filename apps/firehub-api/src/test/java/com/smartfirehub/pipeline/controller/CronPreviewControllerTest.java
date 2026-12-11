@@ -5,15 +5,13 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.smartfirehub.global.config.SecurityConfig;
-import com.smartfirehub.global.security.JwtAuthenticationFilter;
 import com.smartfirehub.global.security.JwtProperties;
 import com.smartfirehub.global.security.JwtTokenProvider;
 import com.smartfirehub.permission.service.PermissionService;
-import com.smartfirehub.proactive.controller.ProactiveJobController;
 import com.smartfirehub.proactive.service.PdfExportService;
 import com.smartfirehub.proactive.service.ProactiveJobService;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
+import com.smartfirehub.support.WebMvcSliceTestBase;
 import java.util.Optional;
 import java.util.Set;
 import org.hamcrest.Matchers;
@@ -21,9 +19,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
-import org.springframework.context.annotation.Import;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 /**
@@ -33,20 +28,18 @@ import org.springframework.test.web.servlet.MockMvc;
  * <p>서머타임 계산 자체는 {@code DstAwareCronTest}·{@code CronPreviewTest} 가 고정 시각으로 검증한다. 여기서는 지금 시각 기준이라
  * 서머타임 없는 Asia/Seoul 로 값을 확인한다.
  */
-@WebMvcTest({TriggerCronPreviewController.class, ProactiveJobController.class})
-@Import({SecurityConfig.class, JwtAuthenticationFilter.class})
-class CronPreviewControllerTest {
+class CronPreviewControllerTest extends WebMvcSliceTestBase {
 
   private static final String TRIGGER_URL = "/api/v1/triggers/cron-preview";
   private static final String PROACTIVE_URL = "/api/v1/proactive/jobs/cron-preview";
 
   // WebMvcConfig 가 DatasetAccessInterceptor(→DatasetAccessGuard)를 등록하므로 슬라이스에도 빈이 있어야 한다.
-  @MockitoBean private DatasetAccessGuard datasetAccessGuard;
-  @MockitoBean private ProactiveJobService proactiveJobService;
-  @MockitoBean private PdfExportService pdfExportService;
-  @MockitoBean private PermissionService permissionService;
-  @MockitoBean private JwtTokenProvider jwtTokenProvider;
-  @MockitoBean private JwtProperties jwtProperties;
+  @Autowired private DatasetAccessGuard datasetAccessGuard;
+  @Autowired private ProactiveJobService proactiveJobService;
+  @Autowired private PdfExportService pdfExportService;
+  @Autowired private PermissionService permissionService;
+  @Autowired private JwtTokenProvider jwtTokenProvider;
+  @Autowired private JwtProperties jwtProperties;
 
   @Autowired private MockMvc mockMvc;
 

@@ -29,7 +29,6 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -59,7 +58,7 @@ class DataImportDatasetGoneFlowTest extends IntegrationTestBase {
   @Autowired @DataStoreDb private DSLContext dataDsl;
 
   /** 진행률 갱신 시점을 삭제 계기로 쓰고 실패 사유를 잡는 스파이 — 다른 가져오기 테스트와 같은 조합(컨텍스트 공유). */
-  @MockitoSpyBean private AsyncJobService asyncJobService;
+  @Autowired private AsyncJobService asyncJobService;
 
   private Long userId;
   private final List<Long> datasetIds = new ArrayList<>();

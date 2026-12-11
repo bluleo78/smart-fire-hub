@@ -20,6 +20,7 @@ import org.jooq.JSONB;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockingDetails;
 import org.mockito.Mockito;
 import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -315,6 +316,21 @@ class BackgroundPathTransactionTest extends IntegrationTestBase {
   }
 
   /**
+   * 빈의 실제 클래스 — 스파이(@MockitoSpyBean)면 Mockito 가 만든 하위 클래스 대신 스파이한 원래 타입을 돌려준다.
+   *
+   * <p>트랜잭션 프록시를 둔 리포지토리를 스파이하면 컨텍스트의 빈은 그대로 트랜잭션 프록시이고 그 대상만 스파이로 바뀐다(Spring 의
+   * Mockito MockResolver 가 프록시를 풀어 스파이로 판정한다). 그래서 프록시 여부는 빈 그대로 보고, 이름·애노테이션만 원래 타입으로
+   * 읽어 공통 spy 가 없을 때와 같은 판정을 하게 한다(WD-1428).
+   */
+  private static Class<?> productionClass(Object bean) {
+    MockingDetails details = Mockito.mockingDetails(bean);
+    if (details.isSpy()) {
+      return details.getMockCreationSettings().getTypeToMock();
+    }
+    return AopUtils.getTargetClass(bean);
+  }
+
+  /**
    * 컨텍스트의 <b>모든</b> {@code @Repository} 빈이 클래스 레벨 @Transactional 을 유지하는지.
    *
    * <p>허용목록에 사유와 함께 등재된 것만 예외다. 새 리포지토리가 애노테이션 없이 들어오면 자동으로 빨개진다 — 손 등재 시절의 구조적 구멍(옵트인)이 이 뒤집기로
@@ -331,9 +347,14 @@ class BackgroundPathTransactionTest extends IntegrationTestBase {
     // 섞이는 일은 없다 — 이 필터가 발화하는 경우는 **이 클래스나 IntegrationTestBase 에 리포지토리
     // 목이 추가될 때뿐**이다(그때 AopUtils.getTargetClass 가 Mockito 생성 클래스를 돌려준다).
     // 이름 패턴 매칭은 취약하니 Mockito 의 공개 API 로 판별한다.
+    // 스파이(@MockitoSpyBean — IntegrationTestBase 공통 spy, WD-1428)는 실제 빈을 감싼 것이라 프로덕션 배선의
+    // 증거로 그대로 본다 — 이름·애노테이션은 원래 타입(productionClass)으로 읽고, 순수 목만 뺀다. 스파이까지 빼면
+    // 공통 spy 를 둔 리포지토리가 이 가드에서 조용히 빠진다.
     List<Object> realRepositoryBeans =
         applicationContext.getBeansWithAnnotation(Repository.class).values().stream()
-            .filter(bean -> !Mockito.mockingDetails(bean).isMock())
+            .filter(
+                bean ->
+                    !Mockito.mockingDetails(bean).isMock() || Mockito.mockingDetails(bean).isSpy())
             .toList();
 
     // ★ 발견 개수 단언이 먼저다 — 발견이 0건이면 아래 isSubsetOf 가 공허하게 통과한다.
@@ -346,8 +367,8 @@ class BackgroundPathTransactionTest extends IntegrationTestBase {
             .filter(
                 bean ->
                     !AnnotatedElementUtils.hasAnnotation(
-                        AopUtils.getTargetClass(bean), Transactional.class))
-            .map(bean -> AopUtils.getTargetClass(bean).getSimpleName())
+                        productionClass(bean), Transactional.class))
+            .map(bean -> productionClass(bean).getSimpleName())
             .sorted()
             .toList();
 
@@ -357,9 +378,9 @@ class BackgroundPathTransactionTest extends IntegrationTestBase {
             .filter(
                 bean ->
                     AnnotatedElementUtils.hasAnnotation(
-                        AopUtils.getTargetClass(bean), Transactional.class))
+                        productionClass(bean), Transactional.class))
             .filter(bean -> !AopUtils.isAopProxy(bean))
-            .map(bean -> AopUtils.getTargetClass(bean).getSimpleName())
+            .map(bean -> productionClass(bean).getSimpleName())
             .sorted()
             .toList();
     assertThat(annotatedButNotProxied)

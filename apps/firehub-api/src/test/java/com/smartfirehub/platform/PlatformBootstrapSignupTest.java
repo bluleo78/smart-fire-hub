@@ -31,7 +31,6 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import tools.jackson.databind.JsonNode;
@@ -53,7 +52,7 @@ class PlatformBootstrapSignupTest extends IntegrationTestBase {
   /** 판정 직후(삽입 전) 지연 시간 — 동시성 시험만 켜서 두 트랜잭션이 확실히 겹치게 한다. */
   private volatile long decisionDelayMs = 0;
 
-  @MockitoSpyBean private UserRepository userRepository;
+  @Autowired private UserRepository userRepository;
   @Autowired private DSLContext dsl;
   @Autowired private PasswordEncoder passwordEncoder;
   @Autowired private MockMvc mockMvc;

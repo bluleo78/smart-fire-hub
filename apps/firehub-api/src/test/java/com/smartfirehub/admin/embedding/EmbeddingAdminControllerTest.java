@@ -13,49 +13,43 @@ import com.smartfirehub.embedding.EmbeddingProvider;
 import com.smartfirehub.embedding.EmbeddingProviderFactory;
 import com.smartfirehub.embedding.config.dto.EmbeddingImpact;
 import com.smartfirehub.embedding.reembed.TenantReembedJob;
-import com.smartfirehub.global.config.SecurityConfig;
 import com.smartfirehub.global.exception.GlobalExceptionHandler;
-import com.smartfirehub.global.security.JwtAuthenticationFilter;
 import com.smartfirehub.global.security.JwtProperties;
 import com.smartfirehub.global.security.JwtTokenProvider;
 import com.smartfirehub.permission.service.PermissionService;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
+import com.smartfirehub.support.WebMvcSliceTestBase;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
-import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 @SuppressWarnings("null")
-@WebMvcTest(EmbeddingAdminController.class)
-@Import({SecurityConfig.class, JwtAuthenticationFilter.class})
-class EmbeddingAdminControllerTest {
+class EmbeddingAdminControllerTest extends WebMvcSliceTestBase {
 
   // WebMvcConfig 가 DatasetAccessInterceptor(→DatasetAccessGuard)를 등록하므로 슬라이스에도 빈이 있어야 한다.
   // 목은 아무것도 던지지 않아 숨김 판정은 통과 처리된다(실제 판정은 DatasetRouteHidingTest 가 검증).
-  @MockitoBean private DatasetAccessGuard datasetAccessGuard;
+  @Autowired private DatasetAccessGuard datasetAccessGuard;
 
   @Autowired private MockMvc mockMvc;
 
   // 컨트롤러가 의존하는 3개 빈 — 모두 mock 으로 대체해 컨트롤러 매핑/권한만 검증
-  @MockitoBean private EmbeddingStatusService embeddingStatusService;
+  @Autowired private EmbeddingStatusService embeddingStatusService;
 
-  @MockitoBean private TenantReembedJob tenantReembedJob;
+  @Autowired private TenantReembedJob tenantReembedJob;
 
-  @MockitoBean private EmbeddingProviderFactory embeddingProviderFactory;
+  @Autowired private EmbeddingProviderFactory embeddingProviderFactory;
 
   // SecurityConfig/JwtAuthenticationFilter 가 요구하는 인증·권한 빈
-  @MockitoBean private JwtTokenProvider jwtTokenProvider;
+  @Autowired private JwtTokenProvider jwtTokenProvider;
 
-  @MockitoBean private JwtProperties jwtProperties;
+  @Autowired private JwtProperties jwtProperties;
 
-  @MockitoBean private PermissionService permissionService;
+  @Autowired private PermissionService permissionService;
 
   @BeforeEach
   void setUp() {

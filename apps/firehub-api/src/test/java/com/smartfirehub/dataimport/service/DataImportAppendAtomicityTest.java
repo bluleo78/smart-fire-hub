@@ -40,7 +40,6 @@ import org.postgresql.util.PSQLException;
 import org.postgresql.util.ServerErrorMessage;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -72,7 +71,7 @@ class DataImportAppendAtomicityTest extends IntegrationTestBase {
 
   @Autowired private AsyncJobRepository asyncJobRepository;
 
-  @MockitoSpyBean private AsyncJobService asyncJobService;
+  @Autowired private AsyncJobService asyncJobService;
 
   private Long userId;
   private final List<Long> datasetIds = new ArrayList<>();

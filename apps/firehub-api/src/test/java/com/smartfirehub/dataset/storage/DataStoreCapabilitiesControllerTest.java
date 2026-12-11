@@ -5,38 +5,27 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.smartfirehub.global.config.SecurityConfig;
-import com.smartfirehub.global.security.JwtAuthenticationFilter;
 import com.smartfirehub.global.security.JwtProperties;
 import com.smartfirehub.global.security.JwtTokenProvider;
 import com.smartfirehub.permission.service.PermissionService;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
-import com.smartfirehub.vectorstore.pg.PgVectorStoreFeatures;
+import com.smartfirehub.support.WebMvcSliceTestBase;
 import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
-import org.springframework.context.annotation.Import;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 /** 저장소 기능 응답: 백엔드별 값과 "인증만 요구"(권한이 하나도 없어도 조회 가능)를 검증한다(WD-80). */
 @SuppressWarnings("null")
-@WebMvcTest(DataStoreCapabilitiesController.class)
-@Import({
-  SecurityConfig.class,
-  JwtAuthenticationFilter.class,
-  PgVectorStoreFeatures.class // 행 검색 판정(ADR 0002 결정 3) — platform 조합의 실제 규칙
-})
-class DataStoreCapabilitiesControllerTest {
+class DataStoreCapabilitiesControllerTest extends WebMvcSliceTestBase {
 
-  @MockitoBean private DatasetAccessGuard datasetAccessGuard;
-  @MockitoBean private DataStoreResolver dataStoreResolver;
-  @MockitoBean private JwtTokenProvider jwtTokenProvider;
-  @MockitoBean private JwtProperties jwtProperties;
-  @MockitoBean private PermissionService permissionService;
+  @Autowired private DatasetAccessGuard datasetAccessGuard;
+  @Autowired private DataStoreResolver dataStoreResolver;
+  @Autowired private JwtTokenProvider jwtTokenProvider;
+  @Autowired private JwtProperties jwtProperties;
+  @Autowired private PermissionService permissionService;
   @Autowired private MockMvc mockMvc;
 
   @BeforeEach
