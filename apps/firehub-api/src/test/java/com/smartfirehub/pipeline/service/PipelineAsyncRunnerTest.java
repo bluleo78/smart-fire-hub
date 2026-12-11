@@ -1187,11 +1187,16 @@ class PipelineAsyncRunnerTest {
   /** WD-1455 — 이름만 pageSize 인 다른 칸의 변환 실패는 페이지 크기 문구로 바꾸지 않는다. */
   @Test
   void executeStep_apiCallOtherPageSizeNamedField_notReportedAsPageSize() {
-    when(objectMapper.convertValue(any(), eq(ApiCallConfig.class)))
-        .thenThrow(nestedConversionFailure("queryParams", "pageSize"));
+    tools.jackson.databind.DatabindException original =
+        nestedConversionFailure("queryParams", "pageSize");
+    when(objectMapper.convertValue(any(), eq(ApiCallConfig.class))).thenThrow(original);
 
-    runner.executeStep(316L, apiStepWithMaxResponseSize(10), 21L, "TestPipeline", 2L, true);
+    String status =
+        runner.executeStep(316L, apiStepWithMaxResponseSize(10), 21L, "TestPipeline", 2L, true);
 
+    // 페이지 크기 문구로 바꾸지 않고(WD-810 의 다른 필드 시험과 같게) 예전처럼 원래 예외를 그대로 던져 스텝이 실패하고,
+    // 실행 기록에는 그 원래 예외의 메시지가 남는다 — 문구만 안 남는 것으로는 상태·원래 예외 보존을 보지 못한다(WD-1455 리뷰 후속).
+    assertThat(status).isEqualTo("FAILED");
     verify(executionRepository, never())
         .updateStepExecution(
             eq(316L),
@@ -1201,6 +1206,16 @@ class PipelineAsyncRunnerTest {
             eq(ApiCallErrorMessages.pageSizeOutOfRange()),
             isNull(),
             any());
+    verify(executionRepository, times(1))
+        .updateStepExecution(
+            eq(316L),
+            eq("FAILED"),
+            isNull(),
+            isNull(),
+            eq(original.getMessage()),
+            isNull(),
+            any());
+    verifyNoExternalCall();
   }
 
   /** WD-810 — 다른 필드 때문에 변환이 실패하면 예전과 같게 처리한다(한국어 한도 문구를 남기지 않는다). */
