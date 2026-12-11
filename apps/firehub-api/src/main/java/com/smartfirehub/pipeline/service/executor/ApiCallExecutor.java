@@ -167,9 +167,8 @@ public class ApiCallExecutor {
       throw new ApiCallException(ApiCallErrorMessages.maxResponseSizeOutOfRange());
     }
 
-    // 0-1. OFFSET 페이지 크기(WD-1455) — 1 미만이면 임시 테이블·클라이언트 생성·첫 호출보다 먼저 재시도 없는 ApiCallException 으로
-    // 막는다.
-    // 러너는 외부(Python) 실행기 경로에서도 같은 판정(isRunnablePageSize)으로 먼저 막는다.
+    // 0-1. OFFSET 페이지 크기(WD-1455) — 1 미만이면 임시 테이블·클라이언트 생성·첫 호출보다 먼저 재시도 없는
+    // ApiCallException 으로 막는다. 러너는 외부(Python) 실행기 경로에서도 같은 판정(isRunnablePageSize)으로 먼저 막는다.
     if (!isRunnablePageSize(config.pagination())) {
       throw new ApiCallException(ApiCallErrorMessages.pageSizeOutOfRange());
     }

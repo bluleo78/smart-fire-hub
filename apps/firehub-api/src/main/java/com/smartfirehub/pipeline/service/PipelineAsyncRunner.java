@@ -511,7 +511,11 @@ public class PipelineAsyncRunner {
             throw new ScriptExecutionException(ApiCallErrorMessages.maxResponseSizeOutOfRange());
           }
           // WD-1455: 정수가 아니거나 int 를 넘는 pageSize("abc" 등)도 Jackson 영문 원문 대신 고칠 방법을 알린다.
-          if ("pageSize".equals(field)) {
+          // pagination.pageSize 만 해당한다(같은 이름의 다른 칸 오인 방지).
+          int pn = je.getPath().size();
+          if ("pageSize".equals(field)
+              && pn >= 2
+              && "pagination".equals(je.getPath().get(pn - 2).getPropertyName())) {
             throw new ScriptExecutionException(ApiCallErrorMessages.pageSizeOutOfRange());
           }
           break;

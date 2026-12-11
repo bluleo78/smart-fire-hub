@@ -1154,11 +1154,19 @@ class PipelineAsyncRunnerTest {
     verifyNoExternalCall();
   }
 
+  /** pagination.pageSize 처럼 부모 칸까지 경로에 든 변환 실패(WD-1455). */
+  private static tools.jackson.databind.DatabindException nestedConversionFailure(
+      String parent, String field) {
+    tools.jackson.databind.DatabindException failure = conversionFailureAt(field);
+    failure.prependPath(new Object(), parent);
+    return failure;
+  }
+
   /** WD-1455 — 변환 자체가 pageSize 때문에 실패하면(숫자 아님·int 초과) Jackson 원문 대신 고칠 방법을 한국어로 남기고 호출 전에 실패한다. */
   @Test
   void executeStep_apiCallPageSizeUnconvertible_failsWithKoreanMessage() {
     when(objectMapper.convertValue(any(), eq(ApiCallConfig.class)))
-        .thenThrow(conversionFailureAt("pageSize"));
+        .thenThrow(nestedConversionFailure("pagination", "pageSize"));
 
     String status =
         runner.executeStep(316L, apiStepWithMaxResponseSize(10), 21L, "TestPipeline", 2L, true);
@@ -1174,6 +1182,25 @@ class PipelineAsyncRunnerTest {
             isNull(),
             any());
     verifyNoExternalCall();
+  }
+
+  /** WD-1455 — 이름만 pageSize 인 다른 칸의 변환 실패는 페이지 크기 문구로 바꾸지 않는다. */
+  @Test
+  void executeStep_apiCallOtherPageSizeNamedField_notReportedAsPageSize() {
+    when(objectMapper.convertValue(any(), eq(ApiCallConfig.class)))
+        .thenThrow(nestedConversionFailure("queryParams", "pageSize"));
+
+    runner.executeStep(316L, apiStepWithMaxResponseSize(10), 21L, "TestPipeline", 2L, true);
+
+    verify(executionRepository, never())
+        .updateStepExecution(
+            eq(316L),
+            eq("FAILED"),
+            isNull(),
+            isNull(),
+            eq(ApiCallErrorMessages.pageSizeOutOfRange()),
+            isNull(),
+            any());
   }
 
   /** WD-810 — 다른 필드 때문에 변환이 실패하면 예전과 같게 처리한다(한국어 한도 문구를 남기지 않는다). */
