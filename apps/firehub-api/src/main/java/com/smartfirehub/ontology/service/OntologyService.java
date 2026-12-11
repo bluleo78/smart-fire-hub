@@ -25,6 +25,7 @@ import java.util.Objects;
 import java.util.Set;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -248,10 +249,14 @@ public class OntologyService {
     }
     assertTransitionAllowed(ontologyId, current, target);
 
+    // WD-1419: 복귀 때 유니크 위반 문구에 쓸 도메인 — active 블록에서 읽은 값을 catch 까지 들고 간다(PG 는 위반 뒤 같은
+    // 트랜잭션이 중단돼 catch 안에서 다시 조회할 수 없다).
+    String restoreDomain = null;
     if ("active".equals(target)) {
       // active 진입은 완전성 게이트다. PUT 경로에서는 요청 본문을 검사했지만 이 경로엔 본문이 없다 —
       // 저장된 스키마를 읽어 검사하지 않으면 엔티티 0개짜리 빈 초안이 그대로 활성화된다.
       OntologyResponse persisted = ontologyRepository.findById(ontologyId);
+      restoreDomain = persisted.domain();
       // 보관 온톨로지 복귀(archived→active)는 이름 길이 상한을 다시 보지 않는다(WD-1187 리뷰 후속) — 보관 중에는
       // 편집이 막혀(assertEditable) 상한 전에 저장된 긴 이름을 줄일 수 없어 복귀도 못 하는 막다른 상태가 된다.
       // 초안 활성화는 편집으로 이름을 줄일 수 있으므로 상한을 그대로 본다.
@@ -271,7 +276,18 @@ public class OntologyService {
       }
     }
 
-    ontologyRepository.updateStatus(ontologyId, target);
+    try {
+      ontologyRepository.updateStatus(ontologyId, target);
+    } catch (DataIntegrityViolationException e) {
+      // WD-1419: 같은 도메인의 은퇴 온톨로지 둘이 동시에 복귀하면 둘 다 위 선점 검사(existsLiveDomain)를 통과한 뒤
+      // 부분 유니크 인덱스가 최종 판정한다 — 진 쪽이 영문 DB 문구(500)로 새지 않도록 같은 선점 문구의 409 로 번역한다.
+      // 복귀(archived→active)만 번역하고 그 밖의 무결성 위반은 가리지 않고 그대로 던진다.
+      // 도메인은 active 블록에서 미리 읽어 둔 값을 쓴다 — PG 는 유니크 위반 뒤 같은 트랜잭션이 중단돼 여기서 다시 읽을 수 없다.
+      if ("archived".equals(current) && "active".equals(target)) {
+        throw new IllegalStateException("같은 도메인의 온톨로지가 이미 있어 복귀시킬 수 없습니다(초안 포함): " + restoreDomain);
+      }
+      throw e;
+    }
 
     // 감사 로그 — 스키마 편집(ONTOLOGY_UPDATE)과 구분되는 별도 액션으로 남긴다.
     var auth = SecurityContextHolder.getContext().getAuthentication();
@@ -296,9 +312,14 @@ public class OntologyService {
   }
 
   // 온톨로지 삭제. 참조 중이면 거부하고, 은퇴(archived)로 물러나게 안내한다.
+  // WD-1419: @Transactional — 잠금(lockAndFindStatus)과 참조 수 확인·삭제가 한 트랜잭션이어야 잠금이 삭제까지 이어진다.
+  @Transactional
   public void deleteOntology(long ontologyId) {
-    // 존재 확인 — 없으면 400(IllegalArgumentException)으로 떨어진다.
-    ontologyRepository.findStatusById(ontologyId);
+    // 존재 확인 + 행 잠금(NO KEY UPDATE) — 없으면 400(IllegalArgumentException)으로 떨어진다.
+    // 잠그는 이유: 참조 수를 센 뒤 바인딩이 끼어들면 DELETE 의 ON DELETE CASCADE 가 그 바인딩을
+    // 조용히 지운다. 바인딩(DatasetOntologyService.bind)의 FOR SHARE 와 충돌시켜 직렬화하면,
+    // 먼저 커밋된 바인딩은 아래 countReferences 가 세어 거부하고 나중 바인딩은 삭제 뒤 400 으로 끝난다.
+    ontologyRepository.lockAndFindStatus(ontologyId);
 
     int references = ontologyRepository.countReferences(ontologyId);
     if (references > 0) {
