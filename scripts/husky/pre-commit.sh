@@ -59,10 +59,12 @@ fi
 WEB_CODE=$(printf '%s\n' "$NEEDS_REGRESSION" | grep -E '^apps/firehub-web/' || true)
 
 # firehub-web 코드를 바꿨으면 web 단위 테스트(vitest)도 — 디자인·알파 게이트가 정적 검사라 E2E 로는 못 잡는다(WD-668).
-# 전체가 10초 안쪽이라 관련 파일만 고르지 않고 다 돈다. e2e/ 만 바꾼 커밋(spec·e2e 헬퍼)은 vitest 대상이 아니라 건너뛴다.
+# 관련 파일만 고르지 않고 다 돌되, 화면 테스트(renderScreen·renderPage)는 뺀다 — 파일마다 모듈 로딩에 수 초가 들어
+# 커밋마다 돌리면 훅이 길어진다. push 게이트(full-regression.sh)가 전부 돈다 (WD-1429, 원본 WP-995).
+# e2e/ 만 바꾼 커밋(spec·e2e 헬퍼)은 vitest 대상이 아니라 건너뛴다.
 if printf '%s\n' "$WEB_CODE" | grep -vE '^apps/firehub-web/e2e/' | grep -q .; then
-  echo "[pre-commit] firehub-web 변경 — web 단위 테스트(vitest) 실행"
-  [ -n "$PRECOMMIT_DRY_RUN" ] || (cd apps/firehub-web && pnpm exec vitest run)
+  echo "[pre-commit] firehub-web 변경 — web 단위 테스트(vitest) 실행 — 화면·페이지 테스트(renderScreen·renderPage)는 빼고, 전체는 push 게이트"
+  [ -n "$PRECOMMIT_DRY_RUN" ] || (cd apps/firehub-web && VITEST_SKIP_PAGE_TESTS=1 pnpm exec vitest run)
 fi
 
 # 3) web E2E — 커밋 때는 전체를 돌지 않고 @smoke + 바꾼 도메인 + 바꾼 spec 만 한 번에 (WD-764)

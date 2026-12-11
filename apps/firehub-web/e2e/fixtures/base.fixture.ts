@@ -1,5 +1,6 @@
 import { type Locator, type Page, test as base } from '@playwright/test';
 
+import { createDashboardHealth, createDashboardStats } from '../factories/dashboard.factory';
 import { mockApi } from './api-mock';
 
 /**
@@ -26,34 +27,10 @@ export async function simulateOverlongCompositionEnd(locator: Locator, text: str
  */
 export async function setupHomeMocks(page: Page) {
   // 대시보드 통계 — 전체 데이터셋/파이프라인 요약 수치
-  await mockApi(page, 'GET', '/api/v1/dashboard/stats', {
-    totalDatasets: 10,
-    sourceDatasets: 6,
-    derivedDatasets: 4,
-    totalPipelines: 5,
-    activePipelines: 3,
-    recentImports: [],
-    recentExecutions: [],
-  });
+  await mockApi(page, 'GET', '/api/v1/dashboard/stats', createDashboardStats());
 
   // 대시보드 헬스 — 파이프라인/데이터셋 상태 요약
-  await mockApi(page, 'GET', '/api/v1/dashboard/health', {
-    pipelineHealth: {
-      total: 5,
-      healthy: 3,
-      failing: 1,
-      running: 0,
-      disabled: 1,
-      trend: [1, 3, 2, 4, 1, 2, 3],
-    },
-    datasetHealth: {
-      total: 10,
-      fresh: 8,
-      stale: 1,
-      empty: 1,
-      trend: [2, 1, 3, 2, 4, 1, 2],
-    },
-  });
+  await mockApi(page, 'GET', '/api/v1/dashboard/health', createDashboardHealth());
 
   // 주의 필요 항목 목록 (빈 배열로 모킹)
   await mockApi(page, 'GET', '/api/v1/dashboard/attention', []);

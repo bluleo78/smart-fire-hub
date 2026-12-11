@@ -6,6 +6,9 @@ import simpleImportSort from 'eslint-plugin-simple-import-sort'
 import tseslint from 'typescript-eslint'
 import { defineConfig, globalIgnores } from 'eslint/config'
 
+import untaggedBaseline from './e2e/untagged-baseline.json' with { type: 'json' }
+import requireE2eReasonTag, { E2E_FILES } from './eslint-rules/require-e2e-reason-tag.js'
+
 export default defineConfig([
   // 'coverage' 를 반드시 무시한다: vitest 커버리지 리포터가 생성하는 istanbul 자산
   // (block-navigation.js/prettify.js/sorter.js)에 eslint-disable 지시자가 들어 있어,
@@ -51,5 +54,14 @@ export default defineConfig([
     // 패턴이 루트 기준으로 해석돼 'src/lib/formatters.ts' 로는 이 예외가 적용되지 않았다.
     files: ['**/src/lib/formatters.ts', '**/*.test.ts', '**/*.test.tsx'],
     rules: { 'no-restricted-syntax': 'off' },
+  },
+  {
+    // E2E 판정 태그 강제(WD-1429) — 테스트마다 브라우저가 필요한 이유 태그를 단다. 이관 전 테스트는 파일별 기준선만큼 허용.
+    // (#770) 경로는 `**/` 로 시작해야 한다 — lint-staged 는 저장소 루트에서 `--config` 로 실행하므로
+    // 패턴이 루트 기준으로 해석돼 'e2e/**/*.ts' 로는 이 규칙이 적용되지 않았다.
+    // root 는 이 파일의 폴더다 — 기준선 키(e2e/pages/…)를 실행 위치(cwd)와 무관하게 같은 상대 경로로 계산하려고 넘긴다.
+    files: [E2E_FILES],
+    plugins: { e2e: { rules: { 'require-reason-tag': requireE2eReasonTag } } },
+    rules: { 'e2e/require-reason-tag': ['error', { baseline: untaggedBaseline, root: import.meta.dirname }] },
   },
 ])

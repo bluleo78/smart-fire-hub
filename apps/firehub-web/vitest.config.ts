@@ -1,6 +1,17 @@
 import react from '@vitejs/plugin-react';
+import fs from 'fs';
 import path from 'path';
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
+
+/**
+ * 화면·페이지 테스트 파일 목록 — `@/test/renderScreen`·`@/test/renderPage` 를 import 하는 *.test.tsx.
+ * 지역 헬퍼 이름(renderPage 등)만으로 고르면 기존 단위 테스트가 섞여 걸리므로 import 경로로만 판정한다.
+ */
+function pageTestFiles(): string[] {
+  return fs
+    .globSync('src/**/*.test.tsx', { cwd: __dirname })
+    .filter((f) => /from ['"]@\/test\/render(Page|Screen)['"]/.test(fs.readFileSync(path.join(__dirname, f), 'utf8')));
+}
 
 // Vitest 단위 테스트 + v8 커버리지 설정 — 로컬 리포트 전용 (CI 연동 없음)
 // E2E는 Playwright 소관이므로 여기서는 단위 테스트만 다룬다.
@@ -23,6 +34,10 @@ export default defineConfig({
     // KST 고정 — UTC 러너에서는 타임존 버그가 있어도 테스트가 통과한다 (#691).
     env: { TZ: 'Asia/Seoul' },
     include: ['src/**/*.test.{ts,tsx}'],
+    // 커밋 훅은 느린 화면 테스트를 빼고(VITEST_SKIP_PAGE_TESTS=1), push 게이트와 풀테스트는 전부 돈다(WD-1429, 원본 WP-995).
+    exclude: process.env.VITEST_SKIP_PAGE_TESTS === '1' ? [...configDefaults.exclude, ...pageTestFiles()] : configDefaults.exclude,
+    // lazy 라우트 첫 로드가 느려 기본 5초로는 부족하다.
+    testTimeout: 30_000,
     setupFiles: ['./vitest.setup.ts'],
     passWithNoTests: true,
     coverage: {
