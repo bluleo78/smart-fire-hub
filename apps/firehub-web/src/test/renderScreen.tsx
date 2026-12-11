@@ -14,17 +14,22 @@ import { Toaster } from '@/components/ui/sonner';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { AuthContext, type AuthContextValue } from '@/hooks/auth-context-value';
 
-import { server, startMswServer } from './msw/server';
+import { server, startMswServer, trackQueryClient } from './msw/server';
 import { testAuthValue } from './testAuthValue';
 
-/** 두 헬퍼 공통 QueryClient — main.tsx 의 재시도 규칙은 시험하지 않으므로 재시도를 끈다. */
+/**
+ * 두 헬퍼 공통 QueryClient — main.tsx 의 재시도 규칙은 시험하지 않으므로 재시도를 끈다.
+ * 만들면서 MSW 서버에 등록해, 테스트가 끝날 때 진행 중 쿼리를 settle() 이 끝내게 한다(WD-1429 리뷰 후속).
+ */
 export function createTestQueryClient(): QueryClient {
-  return new QueryClient({
+  const client = new QueryClient({
     defaultOptions: {
       queries: { retry: false, staleTime: 30_000, refetchOnWindowFocus: false },
       mutations: { retry: false, networkMode: 'always' },
     },
   });
+  trackQueryClient(client);
+  return client;
 }
 
 /** 라우터 안의 현재 주소를 콜백으로 알린다 — 시험이 location() 으로 읽는다. */

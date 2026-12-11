@@ -3,6 +3,7 @@
  * vitest.setup.ts 는 msw 를 import 하지 않고 `globalThis.__firehubMsw` 표식만 읽는다.
  * 그래야 MSW 를 쓰지 않는 단위 테스트가 msw 로딩 비용을 내지 않는다.
  */
+import type { QueryClient } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 
@@ -26,10 +27,42 @@ export const server = setupServer(unhandledFallback);
 
 let started = false;
 
+/** 이 테스트에서 만든 QueryClient — settle() 이 진행 중 쿼리를 끝내려고 모은다. */
+const trackedClients = new Set<QueryClient>();
+
+/** mountWithQueryClient 가 만든 클라이언트를 등록한다 — afterEach 의 settle() 대상이 된다. */
+export function trackQueryClient(client: QueryClient): void {
+  trackedClients.add(client);
+}
+
+/** 모듈을 읽을 때의 진짜 setTimeout — 테스트가 vi.useFakeTimers() 를 켠 채 끝나도 settle() 이 멈추지 않게 한다. */
+const realSetTimeout = globalThis.setTimeout;
+const flushMacrotask = () => new Promise<void>((resolve) => realSetTimeout(resolve, 0));
+
+/**
+ * 테스트가 남긴 요청을 마무리한다(WD-1429 리뷰 후속).
+ * cleanup() 뒤에도 lazy 라우트·refetchOnMount·재연결 요청이 늦게 나가면, 미처리 목록을 바로 읽을 때 놓쳤다가
+ * 다음(무관한) 테스트에서 실패로 터진다. 그래서
+ *  1) 매크로태스크 한 번을 먼저 흘려 이미 나간 요청이 마지막 받이에 닿아 기록되게 하고
+ *     (먼저 취소하면 요청이 받이에 닿기 전에 끊겨 누출이 숨는다),
+ *  2) 진행 중 쿼리를 취소·비워 그 뒤로 새 요청이 나가지 않게 한 다음
+ *  3) 한 번 더 흘려 취소 처리까지 끝낸 뒤 afterEach 가 목록을 읽게 한다.
+ */
+export async function settle(): Promise<void> {
+  await flushMacrotask();
+  const clients = [...trackedClients];
+  trackedClients.clear();
+  // 등록된 클라이언트가 없으면(대부분의 단위 시험) 취소할 것도 없으니 두 번째 흘림을 건너뛴다.
+  if (clients.length === 0) return;
+  await Promise.all(clients.map((c) => c.cancelQueries()));
+  for (const c of clients) c.clear();
+  await flushMacrotask();
+}
+
 /** 서버를 한 번만 켠다(워커 하나당 한 번). 미처리 요청은 unhandledFallback 이 모으고 막는다. */
 export function startMswServer(): void {
   if (started) return;
   started = true;
   server.listen({ onUnhandledRequest: 'bypass' });
-  (globalThis as Record<string, unknown>).__firehubMsw = { server, unhandledRequests };
+  (globalThis as Record<string, unknown>).__firehubMsw = { server, unhandledRequests, settle };
 }

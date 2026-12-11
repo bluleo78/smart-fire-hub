@@ -53,3 +53,18 @@ test('fatal 이 없으면 태그 없는 수를 기준선에 쓴다', () => {
   const written = JSON.parse(fs.readFileSync(path.join(tmp, 'e2e/untagged-baseline.json'), 'utf8'))
   assert.deepEqual(written, { 'e2e/ok.spec.ts': 1 })
 })
+
+test('지워진 spec 의 키가 기준선에 남아 있으면 --check 가 exit 1·그 키를 「파일 없음」으로 알린다', () => {
+  const tmp = makeRoot({ 'ok.spec.ts': "import { test } from '@playwright/test'\ntest('a', { tag: '@input' }, async () => {})\n" })
+  fs.writeFileSync(path.join(tmp, 'e2e/untagged-baseline.json'), JSON.stringify({ 'e2e/gone.spec.ts': 3 }, null, 2) + '\n')
+  const r = run(tmp, '--check')
+  assert.equal(r.status, 1)
+  assert.match(r.stderr, /e2e\/gone\.spec\.ts: 기준선 3 → 지금 0 \(파일 없음\)/)
+})
+
+test('기준선과 같으면 --check 가 exit 0', () => {
+  const tmp = makeRoot({ 'ok.spec.ts': "import { test } from '@playwright/test'\ntest('a', async () => {})\n" })
+  fs.writeFileSync(path.join(tmp, 'e2e/untagged-baseline.json'), JSON.stringify({ 'e2e/ok.spec.ts': 1 }, null, 2) + '\n')
+  const r = run(tmp, '--check')
+  assert.equal(r.status, 0, r.stderr)
+})

@@ -31,22 +31,42 @@ installMemoryStorageIfBroken('localStorage');
 installMemoryStorageIfBroken('sessionStorage');
 
 /** server.ts 가 listen 할 때 남기는 표식 — 이 파일은 msw 를 import 하지 않고 표식만 읽는다(안 쓰는 테스트의 로딩 비용 0). */
-type FirehubMsw = { server: { resetHandlers(): void; close(): void }; unhandledRequests: string[] };
+type FirehubMsw = {
+  server: { resetHandlers(): void; close(): void };
+  unhandledRequests: string[];
+  /** 진행 중 쿼리를 끝내고 늦게 나간 요청이 마지막 받이에 닿게 한다(server.ts). */
+  settle(): Promise<void>;
+};
 const getMsw = () => (globalThis as { __firehubMsw?: FirehubMsw }).__firehubMsw;
 
-afterEach(() => {
-  cleanup();
-  const m = getMsw();
-  // MSW 를 켠 테스트만 해당 — 미처리 요청 목록을 비우면서 읽고, 핸들러·저장소를 초기화한 뒤 누출이 있었으면 실패시킨다.
-  if (!m) return;
+/** 모인 미처리 요청을 비우면서, 있으면 실패시킨다. */
+function failOnLeaked(m: FirehubMsw) {
   const leaked = m.unhandledRequests.splice(0);
-  m.server.resetHandlers();
-  localStorage.clear();
   if (leaked.length !== 0) {
     throw new Error(`MSW 핸들러가 없는 요청: ${leaked.join(', ')}`);
   }
+}
+
+afterEach(async () => {
+  cleanup();
+  const m = getMsw();
+  // MSW 를 켠 테스트만 해당 — 진행 중 요청을 마무리한 뒤 미처리 요청을 읽어야, cleanup 뒤 늦게 나간 요청이
+  // 다음(무관한) 테스트를 실패시키지 않고 이 테스트에서 잡힌다(WD-1429 리뷰 후속).
+  if (!m) return;
+  await m.settle();
+  m.server.resetHandlers();
+  localStorage.clear();
+  failOnLeaked(m);
 });
 
-afterAll(() => {
-  getMsw()?.server.close();
+afterAll(async () => {
+  const m = getMsw();
+  if (!m) return;
+  // 파일 마지막 테스트 뒤에 나간 요청도 닫기 전에 한 번 더 확인한다.
+  await m.settle();
+  try {
+    failOnLeaked(m);
+  } finally {
+    m.server.close();
+  }
 });
