@@ -33,7 +33,11 @@ public class ChatDeliveryChannel implements DeliveryChannel {
   }
 
   @Override
-  public void deliver(ProactiveJobResponse job, Long executionId, ProactiveResult result) {
+  public void deliver(
+      ProactiveJobResponse job,
+      Long executionId,
+      ProactiveResult result,
+      ReportDeliveryAccess access) {
     try {
       // config에서 CHAT 채널의 recipientUserIds 추출
       Optional<ChannelConfig> chatConfig =
@@ -60,7 +64,9 @@ public class ChatDeliveryChannel implements DeliveryChannel {
       String title = result.effectiveTitle(job.name());
       Map<String, Object> contentMap = new HashMap<>();
       contentMap.put("title", title);
-      contentMap.put("summary", result.notificationSummary());
+      // 열 수 없는 리포트(WD-1423)는 요약 원문 대신 고정 짧은 안내를 저장한다 — 채팅 메시지는 수신자가 언제든 다시 읽는 저장본이라 한 번 실리면
+      // 회수할 수 없다. 요약 원문(출처 미확인 수치 경고 줄 포함)은 실리지 않는다.
+      contentMap.put("summary", access.summaryOr(result.notificationSummary()));
       contentMap.put("executionId", String.valueOf(executionId));
       contentMap.put("jobId", String.valueOf(job.id()));
 

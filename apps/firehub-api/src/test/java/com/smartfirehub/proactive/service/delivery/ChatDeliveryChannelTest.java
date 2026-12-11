@@ -60,7 +60,8 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
     when(messageRepository.create(anyLong(), anyLong(), anyString(), any(), anyString()))
         .thenReturn(100L);
 
-    chatDeliveryChannel.deliver(makeJob(99L, config), 1L, makeResult());
+    chatDeliveryChannel.deliver(
+        makeJob(99L, config), 1L, makeResult(), ReportDeliveryAccess.VISIBLE);
 
     verify(messageRepository).create(eq(10L), eq(1L), anyString(), any(), anyString());
     verify(messageRepository, never()).create(eq(20L), anyLong(), anyString(), any(), anyString());
@@ -80,7 +81,10 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
                     "recipientEmails", List.of())));
     when(recipientResolver.activeUsers(List.of(20L))).thenReturn(List.of());
 
-    assertThatThrownBy(() -> chatDeliveryChannel.deliver(makeJob(99L, config), 1L, makeResult()))
+    assertThatThrownBy(
+            () ->
+                chatDeliveryChannel.deliver(
+                    makeJob(99L, config), 1L, makeResult(), ReportDeliveryAccess.VISIBLE))
         .hasMessageContaining("받을 수 있는 수신자가 없습니다");
     verify(messageRepository, never())
         .create(anyLong(), anyLong(), anyString(), any(), anyString());
@@ -109,7 +113,7 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
             "요약",
             new ProactiveResult.NumberCheck(true, List.of(), 3));
 
-    chatDeliveryChannel.deliver(makeJob(99L, config), 1L, result);
+    chatDeliveryChannel.deliver(makeJob(99L, config), 1L, result, ReportDeliveryAccess.VISIBLE);
 
     ArgumentCaptor<Map<String, Object>> content = ArgumentCaptor.forClass(Map.class);
     verify(messageRepository).create(eq(10L), eq(1L), anyString(), content.capture(), anyString());
@@ -163,7 +167,7 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
         .thenReturn(101L)
         .thenReturn(102L);
 
-    chatDeliveryChannel.deliver(job, 1L, makeResult());
+    chatDeliveryChannel.deliver(job, 1L, makeResult(), ReportDeliveryAccess.VISIBLE);
 
     // 3 messages created, each to the correct userId
     verify(messageRepository, times(3)).create(anyLong(), eq(1L), anyString(), any(), anyString());
@@ -190,7 +194,7 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
     when(messageRepository.create(anyLong(), anyLong(), anyString(), any(), anyString()))
         .thenReturn(100L);
 
-    chatDeliveryChannel.deliver(job, 1L, makeResult());
+    chatDeliveryChannel.deliver(job, 1L, makeResult(), ReportDeliveryAccess.VISIBLE);
 
     verify(messageRepository, times(1)).create(eq(99L), eq(1L), anyString(), any(), anyString());
     verify(sseRegistry).broadcast(eq(99L), any());
@@ -205,10 +209,71 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
     when(messageRepository.create(anyLong(), anyLong(), anyString(), any(), anyString()))
         .thenReturn(100L);
 
-    chatDeliveryChannel.deliver(job, 1L, makeResult());
+    chatDeliveryChannel.deliver(job, 1L, makeResult(), ReportDeliveryAccess.VISIBLE);
 
     // old format -> recipientUserIds empty -> falls back to job owner
     verify(messageRepository, times(1)).create(eq(99L), eq(1L), anyString(), any(), anyString());
     verify(sseRegistry).broadcast(eq(99L), any());
+  }
+
+  // ── WD-1423: 열 수 없는 리포트는 채팅 메시지에도 요약 대신 짧은 안내만 저장한다 ──────────
+
+  private ProactiveJobResponse chatJobToUser10() {
+    return makeJob(
+        99L,
+        Map.of(
+            "channels",
+            List.of(
+                Map.of(
+                    "type", "CHAT",
+                    "recipientUserIds", List.of(10),
+                    "recipientEmails", List.of()))));
+  }
+
+  /** 요약 원문과 경고 줄이 붙는 결과. */
+  private ProactiveResult secretResult() {
+    return new ProactiveResult(
+        "Test Report",
+        List.of(),
+        null,
+        null,
+        "비밀요약원문-XYZ",
+        new ProactiveResult.NumberCheck(true, List.of(), 3));
+  }
+
+  @SuppressWarnings("unchecked")
+  private String storedSummary() {
+    ArgumentCaptor<Map<String, Object>> content = ArgumentCaptor.forClass(Map.class);
+    verify(messageRepository).create(eq(10L), eq(1L), anyString(), content.capture(), anyString());
+    return (String) content.getValue().get("summary");
+  }
+
+  /** 기준 3: BLOCKED — 저장 summary 는 짧은 BLOCKED 문구, 원문·경고 줄 없음. */
+  @Test
+  void deliver_blocked_storesShortNotice() {
+    when(messageRepository.create(anyLong(), anyLong(), anyString(), any(), anyString()))
+        .thenReturn(100L);
+
+    chatDeliveryChannel.deliver(
+        chatJobToUser10(), 1L, secretResult(), ReportDeliveryAccess.BLOCKED);
+
+    assertThat(storedSummary())
+        .isEqualTo("보안 등급 정책에 따라 리포트 요약을 싣지 않았습니다.")
+        .doesNotContain("비밀요약원문")
+        .doesNotContain("출처를 확인하지 못한 수치");
+  }
+
+  @Test
+  void deliver_unknown_storesUnknownShortNotice() {
+    when(messageRepository.create(anyLong(), anyLong(), anyString(), any(), anyString()))
+        .thenReturn(100L);
+
+    chatDeliveryChannel.deliver(
+        chatJobToUser10(), 1L, secretResult(), ReportDeliveryAccess.UNKNOWN);
+
+    assertThat(storedSummary())
+        .isEqualTo("리포트 보안 등급을 확인하지 못해 리포트 요약을 싣지 않았습니다.")
+        .doesNotContain("비밀요약원문")
+        .doesNotContain("출처를 확인하지 못한 수치");
   }
 }

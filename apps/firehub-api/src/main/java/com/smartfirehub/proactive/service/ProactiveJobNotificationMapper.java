@@ -7,6 +7,7 @@ import com.smartfirehub.notification.Recipient;
 import com.smartfirehub.proactive.dto.ProactiveJobResponse;
 import com.smartfirehub.proactive.dto.ProactiveResult;
 import com.smartfirehub.proactive.service.delivery.EmailDeliveryChannel;
+import com.smartfirehub.proactive.service.delivery.ReportDeliveryAccess;
 import com.smartfirehub.proactive.util.ProactiveConfigParser;
 import com.smartfirehub.proactive.util.ProactiveConfigParser.ChannelConfig;
 import java.util.ArrayList;
@@ -29,7 +30,10 @@ public final class ProactiveJobNotificationMapper {
   private ProactiveJobNotificationMapper() {}
 
   public static NotificationRequest toRequest(
-      ProactiveJobResponse job, Long executionId, ProactiveResult result) {
+      ProactiveJobResponse job,
+      Long executionId,
+      ProactiveResult result,
+      ReportDeliveryAccess access) {
     // 채널 설정 파싱 → 사용자별로 수신 채널 집합 묶기
     List<ChannelConfig> configs = ProactiveConfigParser.parseChannels(job.config());
 
@@ -67,7 +71,7 @@ public final class ProactiveJobNotificationMapper {
     }
     recipients.addAll(externalRecipients);
 
-    Payload payload = buildPayload(job, executionId, result);
+    Payload payload = buildPayload(job, executionId, result, access);
 
     return new NotificationRequest(
         "PROACTIVE_RESULT",
@@ -91,9 +95,14 @@ public final class ProactiveJobNotificationMapper {
 
   /** Proactive 결과를 Standard Payload로 변환. metadata에 execution/job 정보를 싣는다. */
   private static Payload buildPayload(
-      ProactiveJobResponse job, Long executionId, ProactiveResult result) {
+      ProactiveJobResponse job,
+      Long executionId,
+      ProactiveResult result,
+      ReportDeliveryAccess access) {
     String title = result.effectiveTitle(job.name());
-    String summary = result.notificationSummary();
+    // 열 수 없는 리포트(WD-1423)는 모든 수신 채널이 같은 payload 를 쓰므로 여기서 한 번에 요약을 짧은 안내로 바꾼다 — 아웃박스에 저장되는
+    // 시점에 원문(경고 줄 포함)이 남지 않는다.
+    String summary = access.summaryOr(result.notificationSummary());
 
     Map<String, Object> metadata = new HashMap<>();
     metadata.put("executionId", executionId);

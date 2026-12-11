@@ -7,6 +7,7 @@ import com.smartfirehub.notification.NotificationRequest;
 import com.smartfirehub.notification.Recipient;
 import com.smartfirehub.proactive.dto.ProactiveJobResponse;
 import com.smartfirehub.proactive.dto.ProactiveResult;
+import com.smartfirehub.proactive.service.delivery.ReportDeliveryAccess;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
@@ -38,7 +39,8 @@ class ProactiveJobNotificationMapperTest {
     ProactiveJobResponse job = sampleJob(config, 99L);
     ProactiveResult result = sampleResult();
 
-    NotificationRequest req = ProactiveJobNotificationMapper.toRequest(job, 100L, result);
+    NotificationRequest req =
+        ProactiveJobNotificationMapper.toRequest(job, 100L, result, ReportDeliveryAccess.VISIBLE);
 
     assertThat(req.eventType()).isEqualTo("PROACTIVE_RESULT");
     assertThat(req.eventSourceId()).isEqualTo(100L);
@@ -65,7 +67,9 @@ class ProactiveJobNotificationMapperTest {
                     List.of("external@example.com"))));
     ProactiveJobResponse job = sampleJob(config, 99L);
 
-    NotificationRequest req = ProactiveJobNotificationMapper.toRequest(job, 100L, sampleResult());
+    NotificationRequest req =
+        ProactiveJobNotificationMapper.toRequest(
+            job, 100L, sampleResult(), ReportDeliveryAccess.VISIBLE);
 
     assertThat(req.recipients()).hasSize(2);
     // 첫 번째: user id 10, EMAIL
@@ -92,7 +96,9 @@ class ProactiveJobNotificationMapperTest {
                     List.of("QA@Example.COM", "qa@example.com"))));
     ProactiveJobResponse job = sampleJob(config, 99L);
 
-    NotificationRequest req = ProactiveJobNotificationMapper.toRequest(job, 100L, sampleResult());
+    NotificationRequest req =
+        ProactiveJobNotificationMapper.toRequest(
+            job, 100L, sampleResult(), ReportDeliveryAccess.VISIBLE);
 
     assertThat(req.recipients()).hasSize(2);
     assertThat(req.recipients().get(1).externalAddressIfAny()).isEqualTo("QA@Example.COM");
@@ -104,7 +110,9 @@ class ProactiveJobNotificationMapperTest {
     Map<String, Object> config = Map.of("channels", List.of("CHAT", "EMAIL"));
     ProactiveJobResponse job = sampleJob(config, 99L);
 
-    NotificationRequest req = ProactiveJobNotificationMapper.toRequest(job, 100L, sampleResult());
+    NotificationRequest req =
+        ProactiveJobNotificationMapper.toRequest(
+            job, 100L, sampleResult(), ReportDeliveryAccess.VISIBLE);
 
     assertThat(req.recipients()).hasSize(1);
     assertThat(req.recipients().get(0).userId()).isEqualTo(99L); // job owner
@@ -117,7 +125,9 @@ class ProactiveJobNotificationMapperTest {
     Map<String, Object> config = Map.of("channels", List.of("CHAT"));
     ProactiveJobResponse job = sampleJob(config, 99L);
 
-    NotificationRequest req = ProactiveJobNotificationMapper.toRequest(job, 555L, sampleResult());
+    NotificationRequest req =
+        ProactiveJobNotificationMapper.toRequest(
+            job, 555L, sampleResult(), ReportDeliveryAccess.VISIBLE);
 
     assertThat(req.payloadRef()).isNotNull();
     assertThat(req.payloadRef().type()).isEqualTo("PROACTIVE_EXECUTION");
@@ -129,7 +139,9 @@ class ProactiveJobNotificationMapperTest {
     Map<String, Object> config = Map.of("channels", List.of("CHAT"));
     ProactiveJobResponse job = sampleJob(config, 99L);
 
-    NotificationRequest req = ProactiveJobNotificationMapper.toRequest(job, 555L, sampleResult());
+    NotificationRequest req =
+        ProactiveJobNotificationMapper.toRequest(
+            job, 555L, sampleResult(), ReportDeliveryAccess.VISIBLE);
 
     assertThat(req.standardPayload().metadata())
         .containsEntry("executionId", 555L)
@@ -145,7 +157,47 @@ class ProactiveJobNotificationMapperTest {
         new ProactiveResult(
             "제목", List.of(), null, null, "요약", new ProactiveResult.NumberCheck(true, List.of(), 3));
 
-    NotificationRequest req = ProactiveJobNotificationMapper.toRequest(job, 555L, result);
+    NotificationRequest req =
+        ProactiveJobNotificationMapper.toRequest(job, 555L, result, ReportDeliveryAccess.VISIBLE);
+
+    assertThat(req.standardPayload().summary())
+        .isEqualTo("⚠ 출처를 확인하지 못한 수치 3개가 있습니다 — 실행 결과 화면에서 확인하세요.\n\n요약");
+  }
+
+  /** 기준 4: BLOCKED — 알림 payload summary 는 짧은 BLOCKED 문구(모든 수신 채널 공통), 경고 줄 없음. */
+  @Test
+  void toRequest_blocked_payloadSummaryShortNotice() {
+    ProactiveJobResponse job = sampleJob(Map.of("channels", List.of("CHAT")), 99L);
+    ProactiveResult result =
+        new ProactiveResult(
+            "제목", List.of(), null, null, "요약", new ProactiveResult.NumberCheck(true, List.of(), 3));
+
+    NotificationRequest req =
+        ProactiveJobNotificationMapper.toRequest(job, 555L, result, ReportDeliveryAccess.BLOCKED);
+
+    assertThat(req.standardPayload().summary()).isEqualTo("보안 등급 정책에 따라 리포트 요약을 싣지 않았습니다.");
+  }
+
+  @Test
+  void toRequest_unknown_payloadSummaryUnknownNotice() {
+    ProactiveJobResponse job = sampleJob(Map.of("channels", List.of("CHAT")), 99L);
+
+    NotificationRequest req =
+        ProactiveJobNotificationMapper.toRequest(
+            job, 555L, sampleResult(), ReportDeliveryAccess.UNKNOWN);
+
+    assertThat(req.standardPayload().summary()).isEqualTo("리포트 보안 등급을 확인하지 못해 리포트 요약을 싣지 않았습니다.");
+  }
+
+  @Test
+  void toRequest_visible_unchanged() {
+    ProactiveJobResponse job = sampleJob(Map.of("channels", List.of("CHAT")), 99L);
+    ProactiveResult result =
+        new ProactiveResult(
+            "제목", List.of(), null, null, "요약", new ProactiveResult.NumberCheck(true, List.of(), 3));
+
+    NotificationRequest req =
+        ProactiveJobNotificationMapper.toRequest(job, 555L, result, ReportDeliveryAccess.VISIBLE);
 
     assertThat(req.standardPayload().summary())
         .isEqualTo("⚠ 출처를 확인하지 못한 수치 3개가 있습니다 — 실행 결과 화면에서 확인하세요.\n\n요약");
