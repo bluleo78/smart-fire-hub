@@ -121,7 +121,12 @@ function GridArea({
   locked = false,
   autoRefreshSeconds,
 }: GridAreaProps) {
-  const { width, containerRef: gridRef } = useContainerWidth({ initialWidth: 1280 });
+  // measureBeforeMount: mounted 를 false 로 시작해 실제 폭을 처음 잰 때 true 로 바꾼다 — 주지 않으면 첫 렌더부터 true 라
+  // data-grid-measured 가 측정 전에도 붙는다(WD-1396 리뷰). 격자 그리기는 mounted 를 보지 않아 그대로다.
+  const { width, mounted: gridMeasured, containerRef: gridRef } = useContainerWidth({
+    initialWidth: 1280,
+    measureBeforeMount: true,
+  });
   // 마우스 끌기·크기 조절을 받을지 — 편집 중이고 저장 중이 아닐 때만(WD-823)
   const pointerLayoutEnabled = isEditing && !locked;
 
@@ -136,7 +141,13 @@ function GridArea({
 
   // 인쇄(WD-424): 편집 중 react-grid-layout 이 붙이는 모서리 크기 조절 손잡이는 종이에 의미가 없으므로 숨긴다
   return (
-    <div ref={gridRef} className="print:[&_.react-resizable-handle]:hidden">
+    // data-grid-measured: 실제 폭을 한 번이라도 잰 뒤에만 붙는다 — 처음 1280 배치 뒤 측정 폭으로 다시 배치하므로, 자리를 읽는 쪽(E2E
+    // waitForGridSettled)이 측정 전의 임시 배치를 「멈춘 자리」로 오인하지 않게 하는 표시다(WD-1396 리뷰 후속).
+    <div
+      ref={gridRef}
+      className="print:[&_.react-resizable-handle]:hidden"
+      data-grid-measured={gridMeasured ? '' : undefined}
+    >
       {stacked ? (
         <div className="flex flex-col gap-2" data-testid="dashboard-stacked">
           {ordered.map((widget) => (
