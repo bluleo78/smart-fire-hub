@@ -1,15 +1,28 @@
-import type { Locator, Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 
 /**
  * 목록 행 클릭 E2E 공용 도우미 (WD-1290)
  * 데이터·파이프라인·분석 목록 행 클릭 spec 이 같은 스파이·끌어 고르기 도우미를 쓰도록 한 곳에 둔다.
  */
 
-/** window.open 호출을 기록하는 스파이를 심는다(새 탭이 실제로 열리는지와 별개로 인자를 검증하기 위함). */
+/**
+ * window.open 호출을 기록하는 스파이를 심는다(새 탭이 실제로 열리는지와 별개로 인자를 검증하기 위함).
+ * auxclick 이 앱 핸들러까지 다 돈 횟수도 센다 — 「새 탭을 열지 않는다」 단언이 클릭 처리 전에 확인되지 않게 waitForAuxClick 이 기다린다.
+ */
 export async function spyWindowOpen(page: Page) {
   await page.addInitScript(() => {
-    const w = window as unknown as { __opened: unknown[][] };
+    const w = window as unknown as { __opened: unknown[][]; __auxclicks: number };
     w.__opened = [];
+    w.__auxclicks = 0;
+    // 캡처 단계에서 센다 — 칸이 stopPropagation 으로 막아도 빠지지 않는다. 앱 핸들러는 같은 이벤트 처리 안에서 동기로 돌므로,
+    // 나중 page.evaluate 가 이 카운터를 읽었을 때는 그 auxclick 의 행 처리(window.open 여부)가 이미 끝나 있다.
+    window.addEventListener(
+      'auxclick',
+      () => {
+        w.__auxclicks += 1;
+      },
+      true,
+    );
     const orig = window.open.bind(window);
     window.open = (...args: Parameters<typeof window.open>) => {
       w.__opened.push(args);
@@ -19,8 +32,19 @@ export async function spyWindowOpen(page: Page) {
   });
 }
 
+/** 스파이가 기록한 window.open 호출 인자 목록을 읽는다(호출이 없으면 빈 배열). spyWindowOpen 을 먼저 심어야 한다. */
 export async function readOpened(page: Page) {
   return page.evaluate(() => (window as unknown as { __opened: unknown[][] }).__opened);
+}
+
+/** auxclick 이 count 번 앱 핸들러까지 처리될 때까지 기다린다(가운데 클릭 뒤 「열리지 않음」 단언 전에 쓴다). */
+export async function waitForAuxClick(page: Page, count = 1) {
+  await expect
+    .poll(
+      () => page.evaluate(() => (window as unknown as { __auxclicks?: number }).__auxclicks ?? -1),
+      { message: 'auxclick 횟수(-1 이면 spyWindowOpen 을 먼저 심지 않은 것)' },
+    )
+    .toBe(count);
 }
 
 /** 같은 칸 안에서 왼쪽 끝 → 오른쪽 끝으로 끌어 글자를 고른다. */
