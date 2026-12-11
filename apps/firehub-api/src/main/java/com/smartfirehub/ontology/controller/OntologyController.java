@@ -65,7 +65,8 @@ public class OntologyController {
   }
 
   // 상태 전이(활성화/은퇴/복귀, ADMIN 특권). 스키마 편집(PUT)과 분리된 전용 경로 —
-  // 전이가 schema_version을 올리지 않고, 단일 UPDATE라 원자적이며, 호출부가 본문을 먼저 조회할 필요가 없다.
+  // 전이가 schema_version을 올리지 않고, 호출부가 본문을 먼저 조회할 필요가 없다. 동시 삭제와의 경합 처리는
+  // OntologyService.changeStatus 주석 참고(WD-1317).
   // 허용되지 않는 전이는 409, 알 수 없는 상태·미완성 스키마 활성화는 400.
   @PatchMapping("/ontology/{id}/status")
   @RequirePermission("ontology:write")

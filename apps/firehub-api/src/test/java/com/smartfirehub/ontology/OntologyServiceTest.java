@@ -412,7 +412,7 @@ class OntologyServiceTest {
 
   @Test
   void changeStatus_archivedWithStoredLongNames_canBeRestored() {
-    when(repository.findStatusById(7L)).thenReturn("archived");
+    when(repository.lockAndFindStatus(7L)).thenReturn("archived");
     when(repository.findById(7L)).thenReturn(storedWithLongNames());
     when(repository.existsLiveDomain("d")).thenReturn(false);
 
@@ -424,7 +424,7 @@ class OntologyServiceTest {
   // 초안은 편집으로 이름을 줄일 수 있으므로 활성화 게이트는 상한을 그대로 본다.
   @Test
   void changeStatus_draftWithStoredLongNames_isRejected() {
-    when(repository.findStatusById(8L)).thenReturn("draft");
+    when(repository.lockAndFindStatus(8L)).thenReturn("draft");
     when(repository.findById(8L)).thenReturn(storedWithLongNames());
 
     assertThatThrownBy(() -> service.changeStatus(8L, "active"))
@@ -606,7 +606,7 @@ class OntologyServiceTest {
   // Task 1: id=1이어도 참조 없으면 상태 전이 가능해야 한다.
   @Test
   void changeStatus_id1도_참조없으면_archived로_전이된다() {
-    when(repository.findStatusById(1L)).thenReturn("active");
+    when(repository.lockAndFindStatus(1L)).thenReturn("active");
 
     service.changeStatus(1L, "archived");
 
