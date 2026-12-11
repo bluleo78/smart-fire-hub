@@ -2,6 +2,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 
+import { FilterSelect } from '@/components/FilterSelect';
 import { PageHeading } from '@/components/PageHeading';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -17,9 +18,7 @@ import { SearchableSelect, type SearchableSelectOption } from '@/components/ui/s
 import {
   Select,
   SelectContent,
-  SelectGroup,
   SelectItem,
-  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
@@ -192,6 +191,12 @@ const ACTION_GROUPS = [
 
 /** 전체 액션 유형(평면) — 라벨 매핑용 */
 const ACTION_TYPES = ACTION_GROUPS.flatMap((g) => g.items);
+
+/** 액션 필터 옵션 — 「전체 액션」 + 그룹별 항목(그룹 제목은 FilterSelect 가 그룹이 바뀔 때 한 번 그린다). 모듈 상수라 렌더마다 새로 만들지 않는다 */
+const ACTION_FILTER_OPTIONS = [
+  { value: 'all', label: '전체 액션' },
+  ...ACTION_GROUPS.flatMap((g) => g.items.map((t) => ({ ...t, group: g.label }))),
+];
 
 /**
  * 접근 거부·감사 등급 접근 metadata 값 → 한글 라벨(WD-44).
@@ -902,47 +907,36 @@ export default function AuditLogListPage() {
           />
         )}
 
-        <Select value={actionType || 'all'} onValueChange={handleFilterChange('action')}>
-          {/* 폭 180px — '감사 등급 데이터 접근' 같은 긴 라벨이 잘리지 않게. 그래도 잘리면 title 로 전체 라벨을 보인다 */}
-          <SelectTrigger className="w-[180px]" aria-label="액션 유형 필터">
-            <SelectValue placeholder="액션 유형" title={actionType ? formatAuditAction(actionType) : '전체 액션'} />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">전체 액션</SelectItem>
-            {ACTION_GROUPS.map((g) => (
-              <SelectGroup key={g.label}>
-                <SelectLabel>{g.label}</SelectLabel>
-                {g.items.map((t) => (
-                  <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>
-                ))}
-              </SelectGroup>
-            ))}
-          </SelectContent>
-        </Select>
+        {/* 폭 180px — '감사 등급 데이터 접근' 같은 긴 라벨이 잘리지 않게. 그래도 잘리면 title 로 전체 라벨을 보인다 */}
+        <FilterSelect
+          value={actionType || 'all'}
+          onValueChange={handleFilterChange('action')}
+          aria-label="액션 유형 필터"
+          placeholder="액션 유형"
+          title={actionType ? formatAuditAction(actionType) : '전체 액션'}
+          className="w-[180px]"
+          options={ACTION_FILTER_OPTIONS}
+        />
 
-        <Select value={resource || 'all'} onValueChange={handleFilterChange('resource')}>
-          <SelectTrigger className="w-[140px]" aria-label="리소스 필터">
-            <SelectValue placeholder="리소스" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">전체 리소스</SelectItem>
-            {RESOURCES.map((r) => (
-              <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <FilterSelect
+          value={resource || 'all'}
+          onValueChange={handleFilterChange('resource')}
+          aria-label="리소스 필터"
+          // 방어용 대체 문구 — URL 의 알 수 없는 값은 '전체 …' 로 정규화돼 보통 보이지 않는다
+          placeholder="리소스"
+          className="w-[140px]"
+          options={[{ value: 'all', label: '전체 리소스' }, ...RESOURCES]}
+        />
 
-        <Select value={result || 'all'} onValueChange={handleFilterChange('result')}>
-          <SelectTrigger className="w-[120px]" aria-label="결과 필터">
-            <SelectValue placeholder="결과" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">전체 결과</SelectItem>
-            {RESULTS.map((r) => (
-              <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <FilterSelect
+          value={result || 'all'}
+          onValueChange={handleFilterChange('result')}
+          aria-label="결과 필터"
+          // 방어용 대체 문구 — URL 의 알 수 없는 값은 '전체 …' 로 정규화돼 보통 보이지 않는다
+          placeholder="결과"
+          className="w-[120px]"
+          options={[{ value: 'all', label: '전체 결과' }, ...RESULTS]}
+        />
 
         {/*
           날짜 범위 필터: 시작일 ~ 종료일
