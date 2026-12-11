@@ -24,6 +24,7 @@ import com.smartfirehub.proactive.repository.ProactiveJobExecutionRepository;
 import com.smartfirehub.proactive.repository.ProactiveJobRepository;
 import com.smartfirehub.proactive.repository.ReportTemplateRepository;
 import com.smartfirehub.proactive.util.ProactiveCron;
+import com.smartfirehub.proactive.util.ProactiveReportMasking;
 import com.smartfirehub.proactive.util.ProactiveTime;
 import com.smartfirehub.securitylevel.access.Clearance;
 import com.smartfirehub.securitylevel.access.ClearanceResolver;
@@ -717,8 +718,8 @@ public class ProactiveJobService {
   public List<ReportListItemResponse> getReports(Long userId, int limit, int offset) {
     List<ReportListItemResponse> reports =
         executionRepository.findReportsByUserId(userId, limit, offset);
-    // 목록의 한 줄 요약도 리포트 본문의 일부다(WD-198) — 작성자의 현재 등급으로 열 수 없는 리포트는 요약을 비운다. 제목·등급 배지는 남겨 「등급 때문에
-    // 열 수 없는 리포트가 있다」는 것은 알 수 있게 한다. 등급 있는 리포트가 없으면 자격 계산도 하지 않는다.
+    // 목록의 한 줄 요약도 리포트 본문의 일부다(WD-198) — 작성자의 현재 등급으로 열 수 없는 리포트는 요약을 비우고 AI 제목(제목에 내용이 담길 수 있다, WD-1442)은 작업 이름으로
+    // 가린다. 등급 배지는 남겨 「등급 때문에 열 수 없는 리포트가 있다」는 것은 알 수 있게 한다. 등급 있는 리포트가 없으면 자격 계산도 하지 않는다.
     if (reports.stream().noneMatch(r -> r.securityLevel() != null)) {
       return reports;
     }
@@ -732,7 +733,7 @@ public class ProactiveJobService {
                         r.jobId(),
                         r.jobName(),
                         r.jobTimezone(),
-                        r.title(),
+                        ProactiveReportMasking.fallbackTitle(r.jobName()),
                         null,
                         r.completedAt(),
                         r.securityLevel())

@@ -497,4 +497,44 @@ abstract class ProactiveMessageRepositoryContractTest extends IntegrationTestBas
     assertThat(lowered.canViewReport()).isFalse();
     assertThat(lowered.reportLevelBlocked()).isTrue();
   }
+
+  /**
+   * 열 수 없는 메시지는 AI 제목(title·content.title)이 작업 이름으로 바뀌어 나간다(WD-1442). 두 조회 경로가 같고, 열 수 있는 메시지(등급
+   * 없음)는 제목 그대로다. 작업 이름이 null 로 오는 경우(작업 삭제)는 FK 로 막혀 만들 수 없어 {@code ProactiveReportMaskingTest} 의
+   * 도우미 단위 테스트가 맡는다.
+   */
+  @Test
+  void reportLevelAboveRecipient_masksTitleWithJobName_onBothQueries_openTitleUnchanged() {
+    Long recipientId = createOtherUser("pmrepo_lv_title");
+    giveLevel(recipientId, "공개");
+    Long leveled = createOwnedReportExecution();
+    setReportLevel(leveled, "민감");
+    Long legacy = createOwnedReportExecution();
+
+    repository()
+        .create(
+            recipientId,
+            leveled,
+            "민감 리포트",
+            Map.of("title", "민감 리포트", "summary", "민감 요약"),
+            "REPORT");
+    repository()
+        .create(
+            recipientId, legacy, "이전 리포트", Map.of("title", "이전 리포트", "summary", "이전 요약"), "REPORT");
+
+    for (List<ProactiveMessageResponse> list :
+        List.of(
+            repository().findByUserId(recipientId, 20, 0, false),
+            repository().findUnreadByUserId(recipientId))) {
+      ProactiveMessageResponse blocked =
+          list.stream().filter(m -> leveled.equals(m.executionId())).findFirst().orElseThrow();
+      assertThat(blocked.title()).isEqualTo("주간 현황");
+      assertThat(blocked.content()).containsEntry("title", "주간 현황");
+      assertThat(blocked.toString()).doesNotContain("민감 리포트");
+      ProactiveMessageResponse open =
+          list.stream().filter(m -> legacy.equals(m.executionId())).findFirst().orElseThrow();
+      assertThat(open.title()).isEqualTo("이전 리포트");
+      assertThat(open.content()).containsEntry("title", "이전 리포트");
+    }
+  }
 }

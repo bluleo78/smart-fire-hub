@@ -11,6 +11,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.smartfirehub.notification.dto.NotificationEvent;
 import com.smartfirehub.proactive.dto.ProactiveJobResponse;
 import com.smartfirehub.proactive.dto.ProactiveResult;
 import com.smartfirehub.proactive.repository.ProactiveMessageRepository;
@@ -276,5 +277,52 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
         .isEqualTo("리포트 보안 등급을 확인하지 못해 리포트 요약을 싣지 않았습니다.")
         .doesNotContain("비밀요약원문")
         .doesNotContain("출처를 확인하지 못한 수치");
+  }
+
+  /** 저장 title 인자·contentMap title·SSE title 을 한꺼번에 확인한다(WD-1442). */
+  @SuppressWarnings("unchecked")
+  private void assertAllTitlesAre(String expected) {
+    ArgumentCaptor<String> titleArg = ArgumentCaptor.forClass(String.class);
+    ArgumentCaptor<Map<String, Object>> content = ArgumentCaptor.forClass(Map.class);
+    verify(messageRepository)
+        .create(eq(10L), eq(1L), titleArg.capture(), content.capture(), anyString());
+    assertThat(titleArg.getValue()).isEqualTo(expected);
+    assertThat(content.getValue().get("title")).isEqualTo(expected);
+    ArgumentCaptor<NotificationEvent> event = ArgumentCaptor.forClass(NotificationEvent.class);
+    verify(sseEmitterRegistrySpy).broadcast(eq(10L), event.capture());
+    assertThat(event.getValue().title()).isEqualTo(expected);
+  }
+
+  @Test
+  void deliver_blocked_titleIsJobName() {
+    when(messageRepository.create(anyLong(), anyLong(), anyString(), any(), anyString()))
+        .thenReturn(100L);
+
+    chatDeliveryChannel.deliver(
+        chatJobToUser10(), 1L, secretResult(), ReportDeliveryAccess.BLOCKED);
+
+    assertAllTitlesAre(chatJobToUser10().name());
+  }
+
+  @Test
+  void deliver_unknown_titleIsJobName() {
+    when(messageRepository.create(anyLong(), anyLong(), anyString(), any(), anyString()))
+        .thenReturn(100L);
+
+    chatDeliveryChannel.deliver(
+        chatJobToUser10(), 1L, secretResult(), ReportDeliveryAccess.UNKNOWN);
+
+    assertAllTitlesAre(chatJobToUser10().name());
+  }
+
+  @Test
+  void deliver_visible_titleIsAiTitle() {
+    when(messageRepository.create(anyLong(), anyLong(), anyString(), any(), anyString()))
+        .thenReturn(100L);
+
+    chatDeliveryChannel.deliver(
+        chatJobToUser10(), 1L, secretResult(), ReportDeliveryAccess.VISIBLE);
+
+    assertAllTitlesAre("Test Report");
   }
 }

@@ -5,10 +5,10 @@ import static org.jooq.impl.DSL.*;
 import com.smartfirehub.global.platformdb.ConditionalOnPostgresPlatformDb;
 import com.smartfirehub.proactive.dto.ProactiveMessageResponse;
 import com.smartfirehub.proactive.repository.ProactiveMessageRepository;
+import com.smartfirehub.proactive.util.ProactiveReportMasking;
 import com.smartfirehub.proactive.util.ProactiveTime;
 import com.smartfirehub.securitylevel.access.ClearanceResolver;
 import java.time.LocalDateTime;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
@@ -240,19 +240,16 @@ public class JooqProactiveMessageRepository implements ProactiveMessageRepositor
               ? objectMapper.readValue(contentJsonb.data(), new TypeReference<>() {})
               : Map.of();
       if (levelBlocked) {
-        // 요약(리포트 본문 일부)만 지운다 — 제목·작업 이름·시각은 남겨 「등급 때문에 볼 수 없는 알림」임을 알 수 있게 한다.
-        Map<String, Object> masked = new HashMap<>(content);
-        masked.remove("summary");
-        masked.remove("sections");
-        masked.remove("rawText");
-        content = masked;
+        // 요약·본문 조각을 지우고 AI 제목(title, content.title)도 작업 이름으로 가린다(WD-1442).
+        // AI 제목에는 리포트 내용이 담길 수 있어서다. 작업 이름·시각은 남겨 등급 때문에 볼 수 없는 알림임을 알린다.
+        content = ProactiveReportMasking.maskBlockedContent(content, r.get(PJ_NAME));
       }
       return new ProactiveMessageResponse(
           r.get(PM_ID),
           r.get(PM_USER_ID),
           r.get(PJE_JOB_ID), // execution JOIN을 통해 상위 잡 ID 포함
           r.get(PM_EXECUTION_ID),
-          r.get(PM_TITLE),
+          levelBlocked ? ProactiveReportMasking.fallbackTitle(r.get(PJ_NAME)) : r.get(PM_TITLE),
           content,
           r.get(PM_MESSAGE_TYPE),
           r.get(PM_READ),

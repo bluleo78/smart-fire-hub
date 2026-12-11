@@ -679,6 +679,51 @@ class EmailDeliveryChannelTest {
     assertThat(ctx.getVariable("sections")).isEqualTo(List.of());
   }
 
+  /** 보낸 MimeMessage 의 subject. */
+  private String sentSubject() throws Exception {
+    ArgumentCaptor<MimeMessage> cap = ArgumentCaptor.forClass(MimeMessage.class);
+    verify(mailSender).send(cap.capture());
+    return cap.getValue().getSubject();
+  }
+
+  /** WD-1442: BLOCKED — subject·본문 title 모두 AI 제목 대신 작업 이름. */
+  @Test
+  void deliver_blocked_titleIsJobName() throws Exception {
+    stubBlockedEnv();
+
+    emailDeliveryChannel.deliver(
+        emailJob(false), 1L, makeSecretHtmlResult(), ReportDeliveryAccess.BLOCKED);
+
+    String jobName = emailJob(false).name();
+    assertThat(capturedContext().getVariable("title")).isEqualTo(jobName);
+    assertThat(sentSubject()).endsWith("] " + jobName).doesNotContain("Test Report");
+  }
+
+  /** WD-1442: UNKNOWN(fail-closed) 도 BLOCKED 와 같이 작업 이름. */
+  @Test
+  void deliver_unknown_titleIsJobName() throws Exception {
+    stubBlockedEnv();
+
+    emailDeliveryChannel.deliver(
+        emailJob(false), 1L, makeSecretHtmlResult(), ReportDeliveryAccess.UNKNOWN);
+
+    String jobName = emailJob(false).name();
+    assertThat(capturedContext().getVariable("title")).isEqualTo(jobName);
+    assertThat(sentSubject()).endsWith("] " + jobName).doesNotContain("Test Report");
+  }
+
+  /** WD-1442: VISIBLE — 기존대로 AI 제목. */
+  @Test
+  void deliver_visible_titleIsAiTitle() throws Exception {
+    stubBlockedEnv();
+
+    emailDeliveryChannel.deliver(
+        emailJob(false), 1L, makeSecretHtmlResult(), ReportDeliveryAccess.VISIBLE);
+
+    assertThat(capturedContext().getVariable("title")).isEqualTo("Test Report");
+    assertThat(sentSubject()).endsWith("] Test Report");
+  }
+
   /** 기준 2: BLOCKED + PDF 첨부 요청 — PDF 없음, #1802 정책 안내 문구 없음, export_policy 조회도 없음. */
   @Test
   void deliver_blocked_attachPdf_noPdfNoPolicyNotice() throws Exception {

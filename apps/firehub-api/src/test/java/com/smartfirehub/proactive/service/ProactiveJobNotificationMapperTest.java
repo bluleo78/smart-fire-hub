@@ -203,6 +203,30 @@ class ProactiveJobNotificationMapperTest {
         .isEqualTo("⚠ 출처를 확인하지 못한 수치 3개가 있습니다 — 실행 결과 화면에서 확인하세요.\n\n요약");
   }
 
+  /** WD-1442: BLOCKED·UNKNOWN 은 알림 payload 제목도 AI 제목 대신 작업 이름, VISIBLE 은 그대로. */
+  @Test
+  void toRequest_blockedAndUnknown_payloadTitleIsJobName() {
+    ProactiveJobResponse job = sampleJob(Map.of("channels", List.of("CHAT")), 99L);
+
+    for (ReportDeliveryAccess access :
+        List.of(ReportDeliveryAccess.BLOCKED, ReportDeliveryAccess.UNKNOWN)) {
+      NotificationRequest req =
+          ProactiveJobNotificationMapper.toRequest(job, 555L, sampleResult(), access);
+      assertThat(req.standardPayload().title()).isEqualTo(job.name());
+    }
+  }
+
+  @Test
+  void toRequest_visible_payloadTitleIsAiTitle() {
+    ProactiveJobResponse job = sampleJob(Map.of("channels", List.of("CHAT")), 99L);
+
+    NotificationRequest req =
+        ProactiveJobNotificationMapper.toRequest(
+            job, 555L, sampleResult(), ReportDeliveryAccess.VISIBLE);
+
+    assertThat(req.standardPayload().title()).isEqualTo("제목");
+  }
+
   private ProactiveJobResponse sampleJob(Map<String, Object> config, long ownerUserId) {
     return new ProactiveJobResponse(
         42L,
