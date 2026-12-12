@@ -27,6 +27,17 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 class ChatDeliveryChannelTest extends IntegrationTestBase {
 
+  /*
+   * 이 시험만 쓰는 수신자·작업 주인 ID(WD-1457). 공통 spy(sseEmitterRegistrySpy)는 같은 컨텍스트의 앞 시험이 남긴 @Async 알림도
+   * 기록하므로, 10·20·30·99 같은 흔한 ID 로 broadcast 를 검증하면 남의 호출이 섞여 times(1)·never() 가 흔들릴 수 있다.
+   * 시험 안의 모든 사용자 id(등급 판정 audience 키·저장소 목 검증 포함)를 시드·픽스처가 쓰지 않는 큰 값으로 고정한다(수신자 해석기·메시지
+   * 저장소는 목이라 실제 사용자일 필요가 없다).
+   */
+  private static final long USER_10 = 9_457_010L;
+  private static final long USER_20 = 9_457_020L;
+  private static final long USER_30 = 9_457_030L;
+  private static final long OWNER_99 = 9_457_099L;
+
   @Autowired private ChatDeliveryChannel chatDeliveryChannel;
 
   @MockitoBean private ProactiveMessageRepository messageRepository;
@@ -55,19 +66,23 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
             List.of(
                 Map.of(
                     "type", "CHAT",
-                    "recipientUserIds", List.of(10, 20),
+                    "recipientUserIds", List.of((int) USER_10, (int) USER_20),
                     "recipientEmails", List.of())));
-    when(recipientResolver.activeUsers(List.of(10L, 20L)))
-        .thenReturn(List.of(new UserResponse(10L, "u10", null, "u10", true, null)));
+    when(recipientResolver.activeUsers(List.of(USER_10, USER_20)))
+        .thenReturn(List.of(new UserResponse(USER_10, "u10", null, "u10", true, null)));
     when(messageRepository.create(anyLong(), anyLong(), anyString(), any(), anyString()))
         .thenReturn(100L);
 
     chatDeliveryChannel.deliver(
-        makeJob(99L, config), 1L, makeResult(), DeliveryAudienceFixtures.visibleFor(99L, 10L, 20L));
+        makeJob(OWNER_99, config),
+        1L,
+        makeResult(),
+        DeliveryAudienceFixtures.visibleFor(OWNER_99, USER_10, USER_20));
 
-    verify(messageRepository).create(eq(10L), eq(1L), anyString(), any(), anyString());
-    verify(messageRepository, never()).create(eq(20L), anyLong(), anyString(), any(), anyString());
-    verify(sseEmitterRegistrySpy, never()).broadcast(eq(20L), any());
+    verify(messageRepository).create(eq(USER_10), eq(1L), anyString(), any(), anyString());
+    verify(messageRepository, never())
+        .create(eq(USER_20), anyLong(), anyString(), any(), anyString());
+    verify(sseEmitterRegistrySpy, never()).broadcast(eq(USER_20), any());
   }
 
   /** WD-172: 받을 사람이 아무도 없으면 던진다 — 정상 반환이면 실행 기록에 「채팅으로 전달됨」이 거짓으로 남는다. */
@@ -79,17 +94,17 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
             List.of(
                 Map.of(
                     "type", "CHAT",
-                    "recipientUserIds", List.of(20),
+                    "recipientUserIds", List.of((int) USER_20),
                     "recipientEmails", List.of())));
-    when(recipientResolver.activeUsers(List.of(20L))).thenReturn(List.of());
+    when(recipientResolver.activeUsers(List.of(USER_20))).thenReturn(List.of());
 
     assertThatThrownBy(
             () ->
                 chatDeliveryChannel.deliver(
-                    makeJob(99L, config),
+                    makeJob(OWNER_99, config),
                     1L,
                     makeResult(),
-                    DeliveryAudienceFixtures.visibleFor(99L, 20L)))
+                    DeliveryAudienceFixtures.visibleFor(OWNER_99, USER_20)))
         .hasMessageContaining("받을 수 있는 수신자가 없습니다");
     verify(messageRepository, never())
         .create(anyLong(), anyLong(), anyString(), any(), anyString());
@@ -105,7 +120,7 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
             List.of(
                 Map.of(
                     "type", "CHAT",
-                    "recipientUserIds", List.of(10),
+                    "recipientUserIds", List.of((int) USER_10),
                     "recipientEmails", List.of())));
     when(messageRepository.create(anyLong(), anyLong(), anyString(), any(), anyString()))
         .thenReturn(100L);
@@ -119,10 +134,14 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
             new ProactiveResult.NumberCheck(true, List.of(), 3));
 
     chatDeliveryChannel.deliver(
-        makeJob(99L, config), 1L, result, DeliveryAudienceFixtures.visibleFor(99L, 10L));
+        makeJob(OWNER_99, config),
+        1L,
+        result,
+        DeliveryAudienceFixtures.visibleFor(OWNER_99, USER_10));
 
     ArgumentCaptor<Map<String, Object>> content = ArgumentCaptor.forClass(Map.class);
-    verify(messageRepository).create(eq(10L), eq(1L), anyString(), content.capture(), anyString());
+    verify(messageRepository)
+        .create(eq(USER_10), eq(1L), anyString(), content.capture(), anyString());
     assertThat(content.getValue().get("summary"))
         .isEqualTo("⚠ 출처를 확인하지 못한 수치 3개가 있습니다 — 실행 결과 화면에서 확인하세요.\n\n요약");
   }
@@ -164,9 +183,9 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
             List.of(
                 Map.of(
                     "type", "CHAT",
-                    "recipientUserIds", List.of(10, 20, 30),
+                    "recipientUserIds", List.of((int) USER_10, (int) USER_20, (int) USER_30),
                     "recipientEmails", List.of())));
-    ProactiveJobResponse job = makeJob(99L, config);
+    ProactiveJobResponse job = makeJob(OWNER_99, config);
 
     when(messageRepository.create(anyLong(), anyLong(), anyString(), any(), anyString()))
         .thenReturn(100L)
@@ -174,15 +193,18 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
         .thenReturn(102L);
 
     chatDeliveryChannel.deliver(
-        job, 1L, makeResult(), DeliveryAudienceFixtures.visibleFor(99L, 10L, 20L, 30L));
+        job,
+        1L,
+        makeResult(),
+        DeliveryAudienceFixtures.visibleFor(OWNER_99, USER_10, USER_20, USER_30));
 
     // 3 messages created, each to the correct userId
     verify(messageRepository, times(3)).create(anyLong(), eq(1L), anyString(), any(), anyString());
-    verify(sseEmitterRegistrySpy).broadcast(eq(10L), any());
-    verify(sseEmitterRegistrySpy).broadcast(eq(20L), any());
-    verify(sseEmitterRegistrySpy).broadcast(eq(30L), any());
-    // job owner (99) must NOT receive directly
-    verify(sseEmitterRegistrySpy, never()).broadcast(eq(99L), any());
+    verify(sseEmitterRegistrySpy).broadcast(eq(USER_10), any());
+    verify(sseEmitterRegistrySpy).broadcast(eq(USER_20), any());
+    verify(sseEmitterRegistrySpy).broadcast(eq(USER_30), any());
+    // 작업 주인(OWNER_99)에게는 직접 전달되면 안 된다
+    verify(sseEmitterRegistrySpy, never()).broadcast(eq(OWNER_99), any());
   }
 
   @Test
@@ -196,44 +218,48 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
                     "type", "CHAT",
                     "recipientUserIds", List.of(),
                     "recipientEmails", List.of())));
-    ProactiveJobResponse job = makeJob(99L, config);
+    ProactiveJobResponse job = makeJob(OWNER_99, config);
 
     when(messageRepository.create(anyLong(), anyLong(), anyString(), any(), anyString()))
         .thenReturn(100L);
 
-    chatDeliveryChannel.deliver(job, 1L, makeResult(), DeliveryAudienceFixtures.visibleFor(99L));
+    chatDeliveryChannel.deliver(
+        job, 1L, makeResult(), DeliveryAudienceFixtures.visibleFor(OWNER_99));
 
-    verify(messageRepository, times(1)).create(eq(99L), eq(1L), anyString(), any(), anyString());
-    verify(sseEmitterRegistrySpy).broadcast(eq(99L), any());
+    verify(messageRepository, times(1))
+        .create(eq(OWNER_99), eq(1L), anyString(), any(), anyString());
+    verify(sseEmitterRegistrySpy).broadcast(eq(OWNER_99), any());
   }
 
   @Test
   void deliver_withOldConfig_defaultsToJobOwner() {
     // old-format config: channels as string list
     Map<String, Object> config = Map.of("channels", List.of("CHAT"), "targets", "ALL");
-    ProactiveJobResponse job = makeJob(99L, config);
+    ProactiveJobResponse job = makeJob(OWNER_99, config);
 
     when(messageRepository.create(anyLong(), anyLong(), anyString(), any(), anyString()))
         .thenReturn(100L);
 
-    chatDeliveryChannel.deliver(job, 1L, makeResult(), DeliveryAudienceFixtures.visibleFor(99L));
+    chatDeliveryChannel.deliver(
+        job, 1L, makeResult(), DeliveryAudienceFixtures.visibleFor(OWNER_99));
 
     // old format -> recipientUserIds empty -> falls back to job owner
-    verify(messageRepository, times(1)).create(eq(99L), eq(1L), anyString(), any(), anyString());
-    verify(sseEmitterRegistrySpy).broadcast(eq(99L), any());
+    verify(messageRepository, times(1))
+        .create(eq(OWNER_99), eq(1L), anyString(), any(), anyString());
+    verify(sseEmitterRegistrySpy).broadcast(eq(OWNER_99), any());
   }
 
   // ── WD-1423: 열 수 없는 리포트는 채팅 메시지에도 요약 대신 짧은 안내만 저장한다 ──────────
 
   private ProactiveJobResponse chatJobToUser10() {
     return makeJob(
-        99L,
+        OWNER_99,
         Map.of(
             "channels",
             List.of(
                 Map.of(
                     "type", "CHAT",
-                    "recipientUserIds", List.of(10),
+                    "recipientUserIds", List.of((int) USER_10),
                     "recipientEmails", List.of()))));
   }
 
@@ -251,7 +277,8 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
   @SuppressWarnings("unchecked")
   private String storedSummary() {
     ArgumentCaptor<Map<String, Object>> content = ArgumentCaptor.forClass(Map.class);
-    verify(messageRepository).create(eq(10L), eq(1L), anyString(), content.capture(), anyString());
+    verify(messageRepository)
+        .create(eq(USER_10), eq(1L), anyString(), content.capture(), anyString());
     return (String) content.getValue().get("summary");
   }
 
@@ -296,11 +323,11 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
     ArgumentCaptor<String> titleArg = ArgumentCaptor.forClass(String.class);
     ArgumentCaptor<Map<String, Object>> content = ArgumentCaptor.forClass(Map.class);
     verify(messageRepository)
-        .create(eq(10L), eq(1L), titleArg.capture(), content.capture(), anyString());
+        .create(eq(USER_10), eq(1L), titleArg.capture(), content.capture(), anyString());
     assertThat(titleArg.getValue()).isEqualTo(expected);
     assertThat(content.getValue().get("title")).isEqualTo(expected);
     ArgumentCaptor<NotificationEvent> event = ArgumentCaptor.forClass(NotificationEvent.class);
-    verify(sseEmitterRegistrySpy).broadcast(eq(10L), event.capture());
+    verify(sseEmitterRegistrySpy).broadcast(eq(USER_10), event.capture());
     assertThat(event.getValue().title()).isEqualTo(expected);
   }
 
@@ -338,7 +365,10 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
         .thenReturn(100L);
 
     chatDeliveryChannel.deliver(
-        chatJobToUser10(), 1L, secretResult(), DeliveryAudienceFixtures.visibleFor(99L, 10L));
+        chatJobToUser10(),
+        1L,
+        secretResult(),
+        DeliveryAudienceFixtures.visibleFor(OWNER_99, USER_10));
 
     assertAllTitlesAre("Test Report");
   }
@@ -347,7 +377,7 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
 
   private ProactiveJobResponse chatJobToUsers(Integer... ids) {
     return makeJob(
-        99L,
+        OWNER_99,
         Map.of(
             "channels",
             List.of(
@@ -394,23 +424,24 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
         .thenReturn(100L);
     DeliveryAudience audience =
         new DeliveryAudience(
-            99L,
+            OWNER_99,
             ReportDeliveryAccess.VISIBLE,
             Map.of(
-                99L, ReportDeliveryAccess.VISIBLE,
-                10L, ReportDeliveryAccess.BLOCKED));
+                OWNER_99, ReportDeliveryAccess.VISIBLE,
+                USER_10, ReportDeliveryAccess.BLOCKED));
 
-    chatDeliveryChannel.deliver(chatJobToUsers(99, 10), 1L, secretResult(), audience);
+    chatDeliveryChannel.deliver(
+        chatJobToUsers((int) OWNER_99, (int) USER_10), 1L, secretResult(), audience);
 
     Map<Long, String[]> stored = storedByRecipient(2);
-    assertThat(stored.get(99L)[0]).isEqualTo("Test Report");
-    assertThat(stored.get(99L)[1]).contains("비밀요약원문-XYZ");
-    assertThat(stored.get(10L)[0]).isEqualTo("Test Job");
-    assertThat(stored.get(10L)[1])
+    assertThat(stored.get(OWNER_99)[0]).isEqualTo("Test Report");
+    assertThat(stored.get(OWNER_99)[1]).contains("비밀요약원문-XYZ");
+    assertThat(stored.get(USER_10)[0]).isEqualTo("Test Job");
+    assertThat(stored.get(USER_10)[1])
         .isEqualTo(ReportDeliveryAccess.BLOCKED.shortNotice())
         .doesNotContain("비밀요약원문");
-    assertThat(sseTitleOf(99L)).isEqualTo("Test Report");
-    assertThat(sseTitleOf(10L)).isEqualTo("Test Job");
+    assertThat(sseTitleOf(OWNER_99)).isEqualTo("Test Report");
+    assertThat(sseTitleOf(USER_10)).isEqualTo("Test Job");
   }
 
   /** 주인이 못 보는 리포트는 수신자가 볼 수 있어도 모두에게 가린다(주인 판정이 상한). */
@@ -420,13 +451,13 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
         .thenReturn(100L);
 
     chatDeliveryChannel.deliver(
-        chatJobToUsers(99, 10),
+        chatJobToUsers((int) OWNER_99, (int) USER_10),
         1L,
         secretResult(),
         DeliveryAudience.ofOwner(ReportDeliveryAccess.BLOCKED));
 
     Map<Long, String[]> stored = storedByRecipient(2);
-    for (Long id : List.of(99L, 10L)) {
+    for (Long id : List.of(OWNER_99, USER_10)) {
       assertThat(stored.get(id)[0]).isEqualTo("Test Job");
       assertThat(stored.get(id)[1]).isEqualTo(ReportDeliveryAccess.BLOCKED.shortNotice());
       assertThat(sseTitleOf(id)).isEqualTo("Test Job");
@@ -440,20 +471,21 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
         .thenReturn(100L);
     DeliveryAudience audience =
         new DeliveryAudience(
-            99L,
+            OWNER_99,
             ReportDeliveryAccess.VISIBLE,
             Map.of(
-                99L, ReportDeliveryAccess.VISIBLE,
-                10L, ReportDeliveryAccess.UNKNOWN,
-                20L, ReportDeliveryAccess.VISIBLE));
+                OWNER_99, ReportDeliveryAccess.VISIBLE,
+                USER_10, ReportDeliveryAccess.UNKNOWN,
+                USER_20, ReportDeliveryAccess.VISIBLE));
 
-    chatDeliveryChannel.deliver(chatJobToUsers(99, 10, 20), 1L, secretResult(), audience);
+    chatDeliveryChannel.deliver(
+        chatJobToUsers((int) OWNER_99, (int) USER_10, (int) USER_20), 1L, secretResult(), audience);
 
     Map<Long, String[]> stored = storedByRecipient(3);
-    assertThat(stored.get(10L)[0]).isEqualTo("Test Job");
-    assertThat(stored.get(10L)[1]).isEqualTo(ReportDeliveryAccess.UNKNOWN.shortNotice());
-    assertThat(stored.get(99L)[0]).isEqualTo("Test Report");
-    assertThat(stored.get(20L)[0]).isEqualTo("Test Report");
-    assertThat(stored.get(20L)[1]).contains("비밀요약원문-XYZ");
+    assertThat(stored.get(USER_10)[0]).isEqualTo("Test Job");
+    assertThat(stored.get(USER_10)[1]).isEqualTo(ReportDeliveryAccess.UNKNOWN.shortNotice());
+    assertThat(stored.get(OWNER_99)[0]).isEqualTo("Test Report");
+    assertThat(stored.get(USER_20)[0]).isEqualTo("Test Report");
+    assertThat(stored.get(USER_20)[1]).contains("비밀요약원문-XYZ");
   }
 }
