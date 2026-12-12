@@ -6,6 +6,8 @@ import {
   aiOutputColumnNameField,
   API_PAGE_SIZE_MESSAGE,
   apiPageSizeError,
+  autoMappingTargetColumns,
+  columnNameError,
   EMPTY_MAPPING_ROW_MESSAGE,
   kvRowField,
   mappingRowField,
@@ -77,6 +79,52 @@ describe('validateApiFieldMappings', () => {
     ]);
     // 컬럼을 모르면(볼 수 없음·조회 실패) 건너뛴다 — 서버가 판정한다
     expect(validateApiFieldMappings(rows, false, null)).toEqual([]);
+  });
+});
+
+// WD-1464 — 자동 채움이 만드는 대상 컬럼이 저장 검증(columnNameError)과 같은 기준을 만족해야 한다
+describe('autoMappingTargetColumns', () => {
+  it('camelCase 를 밑줄로 바꾸고 이미 유효한 이름은 그대로 둔다', () => {
+    expect(autoMappingTargetColumns(['userId', 'title', 'item_id'], true)).toEqual([
+      'user_id', 'title', 'item_id',
+    ]);
+  });
+
+  it('자동 생성(TEMP)일 때만 시스템 예약어를 피해 간다', () => {
+    expect(autoMappingTargetColumns(['id', 'import_id'], true)).toEqual(['id_1', 'import_id_1']);
+    expect(autoMappingTargetColumns(['id'], false)).toEqual(['id']);
+  });
+
+  it('같은 배치에서 이름이 겹치면 접미사를 붙인다', () => {
+    expect(autoMappingTargetColumns(['userId', 'user_id'], true)).toEqual(['user_id', 'user_id_1']);
+  });
+
+  it('저장 검증을 이미 통과하는 이름은 정규화하지 않고 원본을 그대로 둔다', () => {
+    // 지정 출력 데이터셋의 컬럼명(a__b)을 치환하면「출력 데이터셋에 없는 컬럼」으로 저장이 막힌다
+    expect(autoMappingTargetColumns(['a__b', 'abc_'], false)).toEqual(['a__b', 'abc_']);
+    // 자동 생성(TEMP) 출력에서도 형식 통과·예약어가 아니면 원본이 곧 그대로 저장되는 값이다
+    expect(autoMappingTargetColumns(['a__b', 'abc_'], true)).toEqual(['a__b', 'abc_']);
+  });
+
+  it('허용 밖 문자·숫자 시작·빈 이름·긴 이름을 규칙에 맞춘다', () => {
+    expect(autoMappingTargetColumns(['2fa token'], true)).toEqual(['c_2fa_token']);
+    expect(autoMappingTargetColumns(['  '], true)).toEqual(['field']);
+    expect(autoMappingTargetColumns(['a'.repeat(70)], true)).toEqual(['a'.repeat(63)]);
+  });
+
+  it('접미사를 붙여도 결과가 63자 상한을 넘지 않아 저장 검증을 그대로 통과한다', () => {
+    // 62자로 정규화되는 두 입력이 배치에서 겹치면 접미사로 64자가 되던 결함 재현(WD-1464)
+    const outputs = autoMappingTargetColumns([`${'x'.repeat(62)}!`, `${'x'.repeat(62)}-`], true);
+    expect(new Set(outputs).size).toBe(outputs.length);
+    for (const name of outputs) {
+      expect(name.length).toBeLessThanOrEqual(63);
+      expect(columnNameError(name, true)).toBeUndefined();
+    }
+    // 예약어 회피 접미사도 상한 안에 머문다
+    const suffixed = autoMappingTargetColumns(['id'], true);
+    expect(suffixed).toEqual(['id_1']);
+    expect(suffixed[0].length).toBeLessThanOrEqual(63);
+    expect(columnNameError(suffixed[0], true)).toBeUndefined();
   });
 });
 

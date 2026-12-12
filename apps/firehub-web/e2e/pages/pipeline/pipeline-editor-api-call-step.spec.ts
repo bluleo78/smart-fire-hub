@@ -1108,8 +1108,20 @@ test.describe('테스트 호출 중 고친 설정 (WD-935)', () => {
     await setupEditorMocks(page);
   });
 
+  /** 미리보기 성공 응답 본문 — 필드명 오탈자를 typecheck 가 잡게 `typeof PREVIEW_OK` 로 쓴다(WD-1464) */
+  type PreviewOkBody = {
+    success: boolean;
+    rawJson: string;
+    /** 응답 컬럼마다 키가 달라(지정 컬럼 확인용) 넓은 형태로 둔다 */
+    rows: Array<Record<string, string>>;
+    columns: string[];
+    totalExtractedRows: number;
+    errorMessage: string | null;
+    resolvedUrl: string;
+  };
+
   /** holdApi 로 붙잡을 미리보기 성공 응답 */
-  const PREVIEW_OK = {
+  const PREVIEW_OK: PreviewOkBody = {
     success: true,
     rawJson: '{"items":[{"item_id":1,"name":"a"}]}',
     rows: [{ item_id: '1', name: 'a' }],
@@ -1127,10 +1139,13 @@ test.describe('테스트 호출 중 고친 설정 (WD-935)', () => {
     fieldMappings?: Array<{ sourceField: string; targetColumn: string }>;
   };
 
-  /** URL 을 채우고 테스트 호출을 눌러 응답이 게이트에 걸린 상태까지 간다 */
-  async function startGatedPreview(page: import('@playwright/test').Page) {
+  /** URL 을 채우고 테스트 호출을 눌러 응답이 게이트에 걸린 상태까지 간다 — 다른 컬럼으로 시험할 때는 preview 로 응답을 바꾼다(WD-1464) */
+  async function startGatedPreview(
+    page: import('@playwright/test').Page,
+    preview: typeof PREVIEW_OK = PREVIEW_OK,
+  ) {
     // 응답을 붙잡는다 — 시간 지연 대신 테스트가 입력을 고친 뒤 풀어 결정적으로 재현한다
-    const gate = await holdApi(page, 'POST', '/api/v1/pipelines/api-call/preview', 200, PREVIEW_OK);
+    const gate = await holdApi(page, 'POST', '/api/v1/pipelines/api-call/preview', 200, preview);
     const capture = await mockApi(page, 'POST', '/api/v1/pipelines', { id: 99, name: 'x', steps: [] }, { capture: true });
     await addAndOpenApiCallStep(page);
     await page.getByPlaceholder(API_FULL_URL_PLACEHOLDER, { exact: true }).fill('https://example.com/old');
@@ -1237,5 +1252,32 @@ test.describe('테스트 호출 중 고친 설정 (WD-935)', () => {
     const cfg = steps.find((s) => s.scriptType === 'API_CALL')?.apiConfig;
     expect(cfg?.dataPath).toBe('$.edited');
     expect(cfg?.fieldMappings ?? []).toEqual([]);
+  });
+
+  /**
+   * WD-1464: 테스트 호출이 채우는 대상 컬럼이 저장 검증(이름 형식·예약어·중복)과 같은 규칙을 쓴다 —
+   * 시스템이 채운 값이라 사용자가 아무것도 고치지 않고도 그대로 저장이 통과해야 한다.
+   * 라우트 → 페이지 → 미리보기 API → 자동 채움 → 저장 API 흐름이라 @wiring (판정 태그 — 기준선은 새 테스트에 태그를 단다).
+   */
+  test('테스트 호출 자동 채움이 대상 컬럼을 저장 규칙에 맞게 정규화한다 (WD-1464)', { tag: ['@wiring'] }, async ({
+    authenticatedPage: page,
+  }) => {
+    const preview = {
+      success: true,
+      rawJson: '{"items":[{"userId":1,"id":7,"title":"a"}]}',
+      rows: [{ userId: '1', id: '7', title: 'a' }],
+      columns: ['userId', 'id', 'title'],
+      totalExtractedRows: 1,
+      errorMessage: null,
+      resolvedUrl: 'https://example.com/todos',
+    };
+    const { gate, capture } = await startGatedPreview(page, preview);
+    // 요청을 받아야 저장이 검증을 통과한 것이다 — 검증에 막히면 waitForRequest 가 넘지 않는다
+    const cfg = await releaseAndSave(page, gate, capture);
+    expect(cfg.fieldMappings).toEqual([
+      { sourceField: 'userId', targetColumn: 'user_id' },
+      { sourceField: 'id', targetColumn: 'id_1' },
+      { sourceField: 'title', targetColumn: 'title' },
+    ]);
   });
 });

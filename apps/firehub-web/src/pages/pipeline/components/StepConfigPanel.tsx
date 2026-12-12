@@ -631,6 +631,8 @@ function StepConfigPanelInner({
                     onChange={(config) => handleUpdateStep({ apiConfig: config })}
                     onConnectionChange={(id) => handleUpdateStep({ apiConnectionId: id })}
                     readOnly={readOnly}
+                    // 출력 데이터셋 미지정 = 자동 생성(TEMP) — 자동 채움이 시스템 예약어를 피해 만들도록(WD-1464)
+                    autoOutput={step.outputDatasetId == null}
                     fieldError={getFieldError}
                     errorFields={stepErrors.map((e) => e.field)}
                     errorFocusRequest={state.focusRequest}

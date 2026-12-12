@@ -59,6 +59,7 @@ import {
   API_PATH_FIELD,
   API_PATH_REQUIRED_MESSAGE,
   apiPageSizeError,
+  autoMappingTargetColumns,
   KV_ROWS_KEYS,
   kvRowField,
   mappingRowField,
@@ -105,6 +106,8 @@ interface ApiCallStepConfigProps {
   onChange: (config: Record<string, unknown>) => void;
   onConnectionChange: (id: number | null) => void;
   readOnly: boolean;
+  /** 출력 데이터셋 자동 생성(TEMP) 여부 — 자동 채움이 예약어를 피해 갈지 정한다(WD-1464) */
+  autoOutput: boolean;
   /**
    * 저장 시 검증 오류 조회(usePipelineValidation 이 채운 이 스텝의 오류, 키는 stepColumnValidation 의 mapping*Field).
    * 매핑 행 아래 인라인 문구와 입력의 aria-invalid 에 쓴다(WD-154).
@@ -412,6 +415,7 @@ export default function ApiCallStepConfig({
   onChange,
   onConnectionChange,
   readOnly,
+  autoOutput,
   fieldError,
   errorFields = [],
   errorFocusRequest = null,
@@ -440,11 +444,13 @@ export default function ApiCallStepConfig({
 
   // 항상 가장 최근에 렌더된 설정 — await 이후(미리보기 응답)에 부르는 콜백은 호출을 시작한 렌더의 클로저를 쥐고 있어
   // 그 사이 사용자가 고친 값을 옛 값으로 덮어쓴다(WD-935). 응답 시점에는 이 ref 로 최신 값을 읽는다.
+  // autoOutput(출력 데이터셋 자동 생성 여부)도 함께 담는다 — 미리보기 도중 출력 데이터셋을 바꾸면
+  // 예약어 회피 정책이 갈리는데, 옛 클로저 값을 쓰면 저장 검증(WD-1464)과 다른 기준으로 채워져 저장이 다시 막힌다.
   // 렌더 중 ref 대입은 린트(react-hooks) 규칙에 어긋나므로 layout effect 로 갱신한다(페인트 전에 반영).
-  const latestRef = useRef({ apiConfig, apiConnectionId });
+  const latestRef = useRef({ apiConfig, apiConnectionId, autoOutput });
   useLayoutEffect(() => {
-    latestRef.current = { apiConfig, apiConnectionId };
-  }, [apiConfig, apiConnectionId]);
+    latestRef.current = { apiConfig, apiConnectionId, autoOutput };
+  }, [apiConfig, apiConnectionId, autoOutput]);
   // 마운트 여부 — 이 패널은 스텝마다 key 로 재마운트되므로, 호출 중 다른 스텝에 갔다 오면 옛 인스턴스의 응답 처리기가
   // 새 인스턴스에서 고친 값을 덮을 수 있다. 언마운트된 인스턴스는 응답 뒤 쓰기를 하지 않는다(WD-935).
   const isMounted = useIsMounted();
@@ -598,9 +604,12 @@ export default function ApiCallStepConfig({
         latestMappings.every((m) => !m.sourceField) &&
         previewRequestKey(latest.apiConfig, latest.apiConnectionId) === requestKey
       ) {
-        const autoMappings: FieldMapping[] = data.columns.map((col) => ({
+        // 대상 컬럼은 저장 검증과 같은 규칙으로 정규화해 채운다 — 시스템이 채운 값이라 사용자가 고치지 않아도 그대로 저장되도록(WD-1464).
+        // 예약어 회피 여부(autoOutput)도 응답 시점 최신 설정 기준 — 호출 도중 출력 데이터셋을 바꿨으면 지금 정책으로 판단한다.
+        const targets = autoMappingTargetColumns(data.columns, latest.autoOutput);
+        const autoMappings: FieldMapping[] = data.columns.map((col, i) => ({
           sourceField: col,
-          targetColumn: col,
+          targetColumn: targets[i],
         }));
         onChange({ ...latest.apiConfig, fieldMappings: autoMappings });
       }
