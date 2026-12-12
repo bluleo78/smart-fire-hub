@@ -1,7 +1,7 @@
 /**
  * 파이프라인 폼 필수 칸 접근성 E2E (WD-964)
  *
- * 트리거 추가·수정 대화상자의 이름 칸, API 호출 스텝의 직접 입력 모드 URL 칸(연결 모드 URL 칸은 표시 전용이라 제외), AI 분류 스텝의 프롬프트 칸이
+ * 트리거 추가·수정 대화상자의 이름 칸, API 호출 스텝의 직접 입력 모드 URL 칸과 연결 모드 추가 경로 칸(연결 모드 URL 칸은 표시 전용이라 제외), AI 분류 스텝의 프롬프트 칸이
  * 별표 글자 대신 aria-required="true" 로 필수를 알리고, 별표는 aria-hidden 으로 접근 이름에서 빠지는지 고정한다.
  * 조건부로 보이는 URL 칸은 보이는 칸에만 aria-required 가 있어야 한다. native required 는 쓰지 않는다(WD-908·928).
  */
@@ -72,7 +72,7 @@ test.describe('파이프라인 폼 필수 칸 aria-required (WD-964)', () => {
     await expectRequiredField(dialog.getByRole('textbox', { name: '이름', exact: true }), '이름');
   });
 
-  test('API 호출 스텝 — 직접 입력/연결 모드에서 보이는 URL 칸만 aria-required', async ({ authenticatedPage: page }) => {
+  test('API 호출 스텝 — 직접 입력은 URL 칸, 연결 모드는 추가 경로 칸이 aria-required (연결 URL 칸은 표시 전용이라 제외)', async ({ authenticatedPage: page }) => {
     await openNewEditorWithTypedStep(page, 'API 호출');
     // 직접 입력 모드(기본): URL 칸만 있다
     const customUrl = page.getByRole('textbox', { name: 'URL', exact: true });
@@ -89,7 +89,8 @@ test.describe('파이프라인 폼 필수 칸 aria-required (WD-964)', () => {
     await expect(baseUrl).not.toHaveAttribute('aria-required', 'true');
     await expect(page.locator('label[for$="-base-url"] [aria-hidden="true"]')).toHaveCount(0);
     await expect(page.getByPlaceholder(API_FULL_URL_PLACEHOLDER, { exact: true })).toHaveCount(0);
-    await expect(page.getByRole('textbox', { name: '추가 경로' })).not.toHaveAttribute('aria-required', 'true');
+    // 연결 모드의 추가 경로 칸은 서버·실행기가 필수로 보는 값이라 필수로 알린다(WD-1465) — 별표는 aria-hidden, 접근 이름은 라벨 글자 그대로
+    await expectRequiredField(page.getByRole('textbox', { name: '추가 경로' }), '추가 경로');
   });
 
   // 읽기 전용(보기 모드)에서 잠긴 칸은 입력할 수 없으므로 필수로 알리지 않는다 — 스텝 종류별 케이스 표

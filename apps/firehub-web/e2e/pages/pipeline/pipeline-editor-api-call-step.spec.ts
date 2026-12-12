@@ -215,8 +215,8 @@ test.describe('파이프라인 에디터 — API_CALL 스텝 설정', () => {
     await expect(page.getByText('공공 데이터 API')).toBeVisible({ timeout: 5000 });
     await page.getByRole('option', { name: /공공 데이터 API/ }).click();
 
-    // '추가 경로' placeholder "/v1/data (선택)"인 입력 필드 확인
-    const pathInput = page.getByPlaceholder('/v1/data (선택)');
+    // '추가 경로' placeholder "/v1/data"인 입력 필드 확인(필수 칸이라 「(선택)」이 없다, WD-1465)
+    const pathInput = page.getByPlaceholder('/v1/data', { exact: true });
     await expect(pathInput).toBeVisible();
     await expect(pathInput).toBeEnabled();
 
@@ -252,7 +252,7 @@ test.describe('파이프라인 에디터 — API_CALL 스텝 설정', () => {
     await page.getByRole('option', { name: /공공 데이터 API/ }).click();
 
     // 경로 입력
-    const pathInput = page.getByPlaceholder('/v1/data (선택)');
+    const pathInput = page.getByPlaceholder('/v1/data', { exact: true });
     await pathInput.fill('/v1/data/items');
 
     // 테스트 호출 버튼 클릭
@@ -455,7 +455,7 @@ test.describe('파이프라인 에디터 — API_CALL 스텝 설정', () => {
     // 저장된 연결 선택 → 추가 경로 입력
     await clickConnectionCombobox(page);
     await page.getByRole('option', { name: /공공 데이터 API/ }).click();
-    await page.getByPlaceholder('/v1/data (선택)').fill('/data');
+    await page.getByPlaceholder('/v1/data', { exact: true }).fill('/data');
 
     await saveApiCallPipeline(page, 'API 파이프라인');
     const req = await capture.waitForRequest();
@@ -526,7 +526,7 @@ test.describe('파이프라인 에디터 — API_CALL 스텝 설정', () => {
     await page.getByRole('option', { name: /공공 데이터 API/ }).click();
 
     // path 입력
-    const pathInput = page.getByPlaceholder('/v1/data (선택)');
+    const pathInput = page.getByPlaceholder('/v1/data', { exact: true });
     await pathInput.fill('/v1/data');
 
     // 스텝 이름 입력 (저장 validation 필수)
