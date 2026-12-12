@@ -223,4 +223,21 @@ describe('ProactiveJobDetailPage 개요 탭 기본 전달 채널 (WD-1485)', () 
     expect(await screen.findByText('설정된 채널이 없습니다.')).toBeInTheDocument();
     expect(screen.queryByText('채널 미설정 — 기본값')).not.toBeInTheDocument();
   });
+  it('channels 에 null 항목만 있어도 개요는 「설정된 채널이 없습니다.」이고 편집을 열어도 화면이 유지되며 체크된 채널이 없다 (WD-1487)', async () => {
+    const { user } = renderDetail(createJob({ id: 1, name: 'null 채널 작업', triggerType: 'SCHEDULE', cronExpression: '0 9 * * *', config: { channels: [null] } }));
+    expect(await screen.findByRole('heading', { name: 'null 채널 작업' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '전달 채널' })).toBeInTheDocument();
+    expect(screen.getByText('설정된 채널이 없습니다.')).toBeInTheDocument();
+    expect(screen.queryByText('채널 미설정 — 기본값')).not.toBeInTheDocument();
+
+    // 편집 모드 — 폼 기본값 계산이 던지지 않아 화면이 유지되고, 선택된(체크된) 채널은 없다
+    await user.click(screen.getByRole('button', { name: '편집' }));
+    const editor = (await screen.findByText('전달 채널 및 수신자')).parentElement as HTMLElement;
+    const boxes = within(editor).getAllByRole('checkbox');
+    expect(boxes.length).toBeGreaterThan(0);
+    // 채팅은 항상 켜져 있는(비활성·고정) 칸이라 선택 여부와 무관하다 — 그 밖의 채널은 하나도 체크되지 않아야 한다
+    const selectable = boxes.filter((box) => !box.getAttribute('aria-label')?.includes('항상 활성화'));
+    expect(selectable.length).toBeGreaterThan(0);
+    selectable.forEach((box) => expect(box).not.toBeChecked());
+  });
 });
