@@ -19,6 +19,7 @@ import {
   API_CUSTOM_URL_FIELD,
   API_PAGE_SIZE_FIELD,
   API_PATH_FIELD,
+  API_PATH_REQUIRED_MESSAGE,
   apiPageSizeError,
   KV_ROWS_KEYS,
   validateAiOutputColumns,
@@ -118,7 +119,8 @@ export function usePipelineValidation(
           errors.push({
             stepTempId: step.tempId,
             field: connectionId !== null ? API_PATH_FIELD : API_CUSTOM_URL_FIELD,
-            message: 'URL을 입력하세요',
+            // 연결 모드는 「추가 경로」 칸이라 그 칸 이름의 문구를, 직접 입력은 기존 URL 문구를 쓴다(WD-1465)
+            message: connectionId !== null ? API_PATH_REQUIRED_MESSAGE : 'URL을 입력하세요',
           });
         } else if (connectionId === null) {
           const formatMessage = httpUrlError(urlValue);

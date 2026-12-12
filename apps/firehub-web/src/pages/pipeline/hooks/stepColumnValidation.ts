@@ -33,6 +33,11 @@ export const missingOutputColumnMessage = (name: string) => `출력 데이터셋
 /** 단일 칸 오류 키 — 검증·칸 표시·포커스 순서(errorFieldOrder)가 같은 상수를 쓴다(WD-633) */
 export const API_CUSTOM_URL_FIELD = 'apiConfig.customUrl';
 export const API_PATH_FIELD = 'apiConfig.path';
+/**
+ * 연결 모드 「추가 경로」 비었을 때의 문구 — 저장 검증(usePipelineValidation)과 「테스트 호출」 토스트가 같은 문장을 쓴다(WD-1465).
+ * 서버·실행기가 연결 모드의 path 를 필수로 보므로, 칸 표시와 문구가 어긋나면 어느 칸을 채울지 알 수 없다.
+ */
+export const API_PATH_REQUIRED_MESSAGE = '추가 경로를 입력하세요';
 export const AI_PROMPT_FIELD = 'aiConfig.prompt';
 export const AI_OUTPUT_COLUMNS_FIELD = 'aiConfig.outputColumns';
 

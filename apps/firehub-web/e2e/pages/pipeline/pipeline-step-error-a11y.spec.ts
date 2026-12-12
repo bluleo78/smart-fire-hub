@@ -453,7 +453,8 @@ test.describe('파이프라인 스텝 검증 오류 접근성 (WD-560)', () => {
     await expect(pathInput).toBeFocused();
     await expect(pathInput).toHaveAttribute('aria-invalid', 'true');
     const pathError = await describedByTarget(page, pathInput);
-    await expect(pathError).toHaveText('URL을 입력하세요');
+    // 연결 모드는 「추가 경로」 칸의 오류라 칸 이름의 통일 문구를 쓴다(WD-1465) — 직접 입력의 「URL을 입력하세요」와 다르다
+    await expect(pathError).toHaveText('추가 경로를 입력하세요');
     expect(await liveRegionKind(pathError)).toBeNull();
   });
 
@@ -632,7 +633,7 @@ test.describe('파이프라인 스텝 검증 오류 접근성 (WD-560)', () => {
 
     await page.locator('[role="combobox"]:has-text("직접 입력")').click();
     await page.getByRole('option', { name: /공공 데이터 API/ }).click();
-    await page.getByPlaceholder('/v1/data (선택)').fill('/v1/data');
+    await page.getByPlaceholder('/v1/data', { exact: true }).fill('/v1/data');
     await expect(page.getByText(URL_SCHEME_MESSAGE)).toHaveCount(0);
 
     await saveButton(page).click();

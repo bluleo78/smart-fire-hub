@@ -57,6 +57,7 @@ import {
   API_PAGE_SIZE_FIELD,
   API_PAGE_SIZE_RANGE,
   API_PATH_FIELD,
+  API_PATH_REQUIRED_MESSAGE,
   apiPageSizeError,
   KV_ROWS_KEYS,
   kvRowField,
@@ -555,13 +556,14 @@ export default function ApiCallStepConfig({
 
   const handlePreview = async () => {
     // saved 모드: path 필요, inline 모드: customUrl 필요
-    if (apiConnectionId !== null && !path) {
-      toast.error('경로(Path)를 입력하세요.');
+    // 이전 성공 결과가 새 오류(연결 모드 경로 토스트·직접 모드 URL 오류) 옆에 남지 않게 검증 전에 먼저 비운다
+    setPreviewResult(null);
+    // 공백뿐인 경로도 빈 값으로 본다(저장 검증의 trim 과 같게) — 문구도 저장 검증과 같은 상수(WD-1465)
+    if (apiConnectionId !== null && !path.trim()) {
+      toast.error(API_PATH_REQUIRED_MESSAGE);
       return;
     }
     // 직접 모드는 빈 값·형식 오류를 토스트 대신 URL 칸 오류로 안내하고 그 칸으로 포커스한다(WD-909) — 저장 검증과 같은 함수·문구
-    // 이전 성공 결과가 새 URL 오류 옆에 남지 않게 검증 전에 먼저 비운다
-    setPreviewResult(null);
     const directUrl = customUrl.trim();
     if (apiConnectionId === null) {
       const message = directUrl ? httpUrlError(directUrl) : 'URL을 입력하세요';
@@ -658,10 +660,15 @@ export default function ApiCallStepConfig({
               </div>
             )}
             <div className="space-y-1.5">
-              <Label htmlFor={`${baseId}-path`} className="text-xs">추가 경로</Label>
+              {/* 서버·실행기가 필수로 보는 값이라 직접 입력 URL 칸처럼 별표(aria-hidden)와 aria-required 로 알린다(WD-1465) */}
+              <Label htmlFor={`${baseId}-path`} className="text-xs">
+                <span>추가 경로 <RequiredMark /></span>
+              </Label>
               <Input
                 id={`${baseId}-path`}
-                placeholder="/v1/data (선택)"
+                // 잠긴(readOnly) 칸에는 필수를 알리지 않는다 — 별표 겉모양만 남긴다(WD-964)
+                aria-required={readOnly ? undefined : 'true'}
+                placeholder="/v1/data"
                 value={path}
                 disabled={readOnly}
                 data-error-field={API_PATH_FIELD}
