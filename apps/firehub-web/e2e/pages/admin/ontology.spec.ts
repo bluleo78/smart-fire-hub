@@ -816,6 +816,286 @@ test.describe('지식그래프 시각화 페이지', () => {
     await expect.poll(cuePixels, { timeout: 5000 }).toBeGreaterThan(0);
   });
 
+  // (WD-1452) 캔버스 노드를 실제 포인터 좌표로 탭한다 — 이벤트 직접 emit 대신, WD-1398 큐 그림 테스트의
+  // parentPoint 와 같은 경로: getElementById(key) 의 렌더 좌표를 컨테이너 바운딩 박스에 더해 뷰포트 좌표를
+  // 만들고, 그 좌표를 실제로 가리는 요소가 그래프인지 확인한 뒤 page.mouse.click 로 누른다.
+  // 플러그인 tap 핸들러는 실제 이벤트 좌표를 읽고, cytoscape 의 단일 선택 정리(기존 선택 해제)도
+  // 포인터 입력 경로에서만 일어나므로 emit·select 조합보다 실제 탭에 가깝다.
+  const tapNodeAt = async (page: Page, key: string) => {
+    const point = await page.evaluate((k) => {
+      const cy = (window as unknown as {
+        __ontologyCy?: {
+          getElementById: (id: string) => { empty(): boolean; renderedPosition(): { x: number; y: number } };
+          container: () => { getBoundingClientRect(): { left: number; top: number } };
+        };
+      }).__ontologyCy;
+      if (!cy) throw new Error('cy 인스턴스가 노출되어 있지 않다');
+      const node = cy.getElementById(k);
+      if (node.empty()) throw new Error(`캔버스에 노드가 없다: ${k}`);
+      const box = cy.container().getBoundingClientRect();
+      const r = node.renderedPosition();
+      const x = box.left + r.x;
+      const y = box.top + r.y;
+      // 뷰포트 밖이거나 서랍·패널에 가려진 좌표를 클릭하면 다른 요소로 빠진다 — 확인 후에 클릭한다.
+      const el = document.elementFromPoint(x, y);
+      if (!el || !el.closest('[data-testid="instance-graph"]')) {
+        throw new Error(`노드 좌표(${Math.round(x)},${Math.round(y)})를 그래프 밖 요소가 가린다: ${el?.tagName ?? 'null'}`);
+      }
+      return { x, y };
+    }, key);
+    await page.mouse.click(point.x, point.y);
+  };
+
+  // (WD-1452) 묶기 큐 접기 회귀 — 번들 안 자식 A 를 고른 채 그 번들을 접으면, 서랍을 다른 노드(B)로
+  // 옮긴 뒤 재펼침해도 A 의 선택이 collapsedChildren 에 남아 되살아난다. syncCanvasSelection 의
+  // cy.$(':selected') 는 그래프 밖(접힌 자식)에 닿지 않기 때문 — 접기 직전(beforecollapse)에 자식
+  // 선택을 비워 원천 차단하고, 서랍(B)과 캔버스 선택이 어긋나지 않는지 함께 단언한다. 같은 번들을
+  // 서랍 이동 없이 재펼침해도 서랍(A)과 캔버스가 다시 일치하는지(플랜 Review Focus #3)도 같은 테스트로
+  // 함께 단언한다.
+  // 판정 태그: expand-collapse 플러그인 접기·펼침과 캔버스 선택 상태는 happy-dom 이 재지 못한다
+  // (실제 포인터 좌표 탭으로 선택·큐 조건을 만드는 입력 경로 — @layout 이 아니라 @input, 리뷰 3).
+  test(
+    '번들 안 자식을 고른 채 큐로 접고 서랍을 옮긴 뒤 재펼침해도 옛 자식이 되살아나지 않는다 (WD-1452 큐 접기)',
+    { tag: ['@input'] },
+    async ({ authenticatedPage: page }) => {
+      const graph = createOntologyGraph();
+      await setupOntologyMocks(page);
+      await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('tab', { name: '그래프 탐색' }));
+      await page.getByRole('tab', { name: '그래프 탐색' }).click();
+      await expectNodeCount(page, graph.nodes.length);
+
+      const drawer = page.getByTestId('node-detail-drawer');
+      const a = graph.nodes.find((n) => n.type === 'Building')!; // 자식 A — 강남타워
+      const b = graph.nodes.find((n) => n.name === '스프링클러설비')!; // 서랍 이동 목표 B
+
+      // 확장 큐 아이콘 클릭과 같은 플러그인 API — 지금 선택은 자식 A 라 큐 자체가 그려지지 않아
+      // 좌표로 누를 수 없다(아래 2) 주석). 형제 테스트(ontology-grouped-layout WD-377)와 같은 경로.
+      const toggleBundle = (groupId: string, action: 'expand' | 'collapse') =>
+        page.evaluate(
+          ({ id, act }) => {
+            const cy = (window as unknown as {
+              __ontologyCy: {
+                expandCollapse(get: 'get'): Record<'expand' | 'collapse', (n: unknown) => void>;
+                getElementById(id: string): unknown;
+              };
+            }).__ontologyCy;
+            cy.expandCollapse('get')[act](cy.getElementById(id));
+          },
+          { id: groupId, act: action },
+        );
+
+      // 접힌 번들(메타노드) 수 — 묶기 배치가 끝나 모두 접힐 때까지 기다린다.
+      const collapsedCount = () =>
+        page.evaluate(() => {
+          const cy = (window as unknown as { __ontologyCy: { nodes(s: string): { length: number } } }).__ontologyCy;
+          return cy.nodes('.cy-expand-collapse-collapsed-node').length;
+        });
+
+      // 재펼침 뒤 특정 노드의 선택 여부 — 옛 자식 A 가 되살아나는지 단언할 때 쓴다.
+      const isNodeSelected = (key: string) =>
+        page.evaluate((k) => {
+          const cy = (window as unknown as {
+            __ontologyCy: { getElementById(id: string): { selected(): boolean } };
+          }).__ontologyCy;
+          return cy.getElementById(k).selected();
+        }, key);
+
+      // 접힘 완료 지점: 그래프에서 없어진 A 는 cy.$('#A').selected() === false 이다.
+      const aIsGone = () =>
+        page.evaluate((k) => {
+          const cy = (window as unknown as {
+            __ontologyCy: { getElementById(id: string): { empty(): boolean; selected(): boolean } };
+          }).__ontologyCy;
+          const node = cy.getElementById(k);
+          return node.empty() || !node.selected();
+        }, a.key);
+
+      // 1) 묶기 모드 → 자식 A 가 속한 Building 번들과 서랍 목표 B 가 속한 Equipment 번들을 펼쳐
+      //    자식 A 탭(서랍 = A, 캔버스 선택 = A).
+      await page.getByRole('button', { name: '타입 묶기' }).click();
+      await expect.poll(collapsedCount).toBe(6);
+      await expect(page.getByTestId('instance-graph-laying-out')).toHaveCount(0);
+      await toggleBundle('grp:Building', 'expand');
+      await toggleBundle('grp:Equipment', 'expand');
+      await tapNodeAt(page, a.key); // 실제 포인터 탭으로 A 선택(emit 대신 렌더 좌표 클릭)
+      await expect(drawer).toContainText(a.name);
+      await expect.poll(() => selectedNodeIds(page)).toEqual([a.key]);
+
+      // 2) 큐와 같은 플러그인 단일 collapse 경로로 접기 — 서랍 = A, 캔버스 선택 = A 인 채로 접는다.
+      //    실제 확장 큐 아이콘을 좌표로 누를 수 없는 이유: 큐는 "선택이 정확히 1개이고 그 노드가 부모/접힘"일
+      //    때만 그려진다(근거: InstanceGraph.tsx:559-564) — 지금 선택은 자식 A 하나라 큐는 그려지지 않고,
+      //    부모(번들)를 고르려면 A 선택이 먼저 풀려 시나리오(서랍 = A 인 채 접기)가 깨진다.
+      await toggleBundle('grp:Building', 'collapse');
+      await expect.poll(aIsGone).toBe(true);
+
+      // 2-1) 서랍 유지 재펼침(플랜 Review Focus #3) — 서랍 이동 없이 접었다가 다시 펼치면 캔버스 선택도
+      //      A 로 되돌아와야 한다. 재펼침 직후 서랍·캔버스 재동기화가 없으면 A 는 비어 있고 서랍만 A 를
+      //      가리키는 어긋난 상태로 남는다. 서랍은 B 로 옮기지 않는 것이 이 단계의 핵심 조건이다.
+      await toggleBundle('grp:Building', 'expand');
+      expect(await isNodeSelected(a.key), '서랍 유지 재펼침 후 캔버스 선택이 A 로 되돌아오지 않았다').toBe(true);
+      await expect.poll(() => selectedNodeIds(page)).toEqual([a.key]);
+      await expect(drawer).toContainText(a.name); // 서랍 이동 없음 — 여전히 A
+      // 뒤의 서랍 이동·재펼침 단계를 위해 다시 접는다(위 2)와 같은 단일 collapse 경로.
+      await toggleBundle('grp:Building', 'collapse');
+      await expect.poll(aIsGone).toBe(true);
+
+      // 3) 서랍에서 관계로 B 이동(selectedKey = B) — B 는 펼쳐 있는 Equipment 번들 안이라 캔버스 선택도 B 로 맞는다.
+      await drawer.getByRole('button', { name: b.name }).click();
+      await expect(drawer.getByRole('heading')).toContainText('Equipment');
+      await expect.poll(() => selectedNodeIds(page)).toEqual([b.key]);
+
+      // 4) 같은 번들 재펼침 → 단언: 옛 자식 A 는 선택되지 않았고, 캔버스 선택은 서랍(B)과 일치한다.
+      await toggleBundle('grp:Building', 'expand');
+      expect(await isNodeSelected(a.key), '재펼침 후 옛 자식 A 가 선택된 채 되살아났다').toBe(false);
+      await expect.poll(() => selectedNodeIds(page)).toEqual([b.key]);
+    },
+  );
+
+  // (WD-1452 리뷰 1·2) 큐 아이콘으로 번들을 펼친 직후에도 접기 큐 조건(선택 1개 + 부모/접힘)이 남아야
+  // 한다 — 재펼침 직후 syncCanvasSelection 이 큐로 고른 번들 선택을 지우면, 펼치자마자 접기 버튼이
+  // 사라져 큐로 다시 접할 수 없다. 세 재현 조건을 함께 잡는다: ① 서랍이 곧 펼칠 번들 안 노드를 가리킬
+  // 때(큐로 펼쳤다는 뜻은 그 번들 자신이 선택돼 있다는 것 — 그 선택으로 동기화를 건너뛴다),
+  // ② 서랍이 다른 번들 안 노드를 가리킬 때(비후손이면 동기화를 건너뛴다), ③ 서랍이 닫혀 있을 때
+  // (아무것도 하지 않는다). 도달성 — 큐로 펼치는 경로는 번들 자신이 선택돼 있어 ① 의 가드에서 먼저
+  // 걸러지므로, ②·③ 은 가드가 하나도 없을 때만 깨지는 결과 단언이다(남겨 두는 것은 앞으로 생길 비큐
+  // 펼침에서도 같은 결과를 지키기 위함 — InstanceGraph afterexpand 주석의 도달성 참고).
+  // 기존 E2E 는 플러그인 API 로 펼쳐 이 경로를 잡지 못했으므로 큐 아이콘을 실제 좌표로 눌러 재현한다.
+  // 판정 태그: 플러그인 큐의 좌표 히트테스트와 캔버스 선택 상태는 실제 포인터 입력 경로에서만 재현된다(@input).
+  test(
+    '큐로 번들을 펼친 직후에도 접기 큐 조건이 남는다 (WD-1452 큐 펼침)',
+    { tag: ['@input'] },
+    async ({ authenticatedPage: page }) => {
+      const graph = createOntologyGraph();
+      await setupOntologyMocks(page);
+      await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('tab', { name: '그래프 탐색' }));
+      await page.getByRole('tab', { name: '그래프 탐색' }).click();
+      await expectNodeCount(page, graph.nodes.length);
+      const drawer = page.getByTestId('node-detail-drawer');
+
+      const collapsedCount = () =>
+        page.evaluate(() => {
+          const cy = (window as unknown as { __ontologyCy: { nodes(s: string): { length: number } } }).__ontologyCy;
+          return cy.nodes('.cy-expand-collapse-collapsed-node').length;
+        });
+
+      // 큐 캔버스의 불투명 픽셀 수 — 큐가 그려져 있으면 0보다 크다(WD-1398 큐 테스트와 같은 방식).
+      const cuePixels = () =>
+        page.evaluate(() => {
+          const canvas = document.querySelector('canvas.expand-collapse-canvas') as HTMLCanvasElement | null;
+          if (!canvas) return 0;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return 0;
+          const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+          let opaque = 0;
+          for (let i = 3; i < data.length; i += 4) if (data[i] !== 0) opaque += 1;
+          return opaque;
+        });
+
+      // 큐 아이콘을 실제 좌표로 누른다 — 플러그인이 노드 data 에 남긴 큐 시작 좌표(렌더 기준)와 크기를
+      // 컨테이너 바운딩 박스에 더해 뷰포트 좌표로 바꾼다. 히트 영역은 큐 사각형 그 자체다.
+      const clickCue = async (id: string) => {
+        const cuePoint = await page.evaluate((k) => {
+          const cy = (window as unknown as {
+            __ontologyCy: {
+              getElementById(id: string): { data(k: string): number };
+              container: () => { getBoundingClientRect(): { left: number; top: number } };
+            };
+          }).__ontologyCy;
+          const node = cy.getElementById(k);
+          const x = node.data('expandcollapseRenderedStartX');
+          const y = node.data('expandcollapseRenderedStartY');
+          const size = node.data('expandcollapseRenderedCueSize');
+          if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(size)) {
+            throw new Error('큐 좌표가 아직 그려지지 않았다');
+          }
+          const box = cy.container().getBoundingClientRect();
+          const px = box.left + x + size / 2;
+          const py = box.top + y + size / 2;
+          // 무엇이 덮었는지 바로 보이게 — tapNodeAt 와 같은 elementFromPoint 가림 확인.
+          const el = document.elementFromPoint(px, py);
+          if (!el || !el.closest('[data-testid="instance-graph"]')) {
+            throw new Error(`큐 좌표(${Math.round(px)},${Math.round(py)})를 그래프 밖 요소가 가린다: ${el?.tagName ?? 'null'}`);
+          }
+          return { x: px, y: py };
+        }, id);
+        await page.mouse.click(cuePoint.x, cuePoint.y);
+      };
+
+      // 큐가 그려질 때까지 — 클릭 직후 돌아가는 컨테이너 재측정·맞춤(큐 캔버스를 지운다)이 끝난 뒤
+      // 선택을 한 번 다시 건드려 재드로우를 유도한다(WD-1398 큐 테스트와 같은 방식의 700ms 고정 지연).
+      // 폴 타임아웃 5초는 재드로우(100ms 디바운스 + 레이아웃)보다 넉넉히 크게 잡은 의도적 값이다.
+      const ensureCue = async () => {
+        await page.waitForTimeout(700);
+        await page.evaluate(() => {
+          const cy = (window as unknown as {
+            __ontologyCy: { $: (s: string) => Array<{ unselect(): void; select(): void }> };
+          }).__ontologyCy;
+          const first = cy.$(':selected')[0];
+          if (first) {
+            first.unselect();
+            first.select();
+          }
+        });
+        await expect.poll(cuePixels, { timeout: 5000 }).toBeGreaterThan(0);
+      };
+
+      // ① 서랍 열기 — 다른 번들(Equipment) 안의 실노드를 눌러 연다. 평탄 모드에서만 보인다.
+      const b = graph.nodes.find((n) => n.name === '스프링클러설비')!;
+      await tapNodeAt(page, b.key);
+      await expect(drawer).toContainText(b.name);
+
+      // ② 묶기 → 여섯 번들이 전부 접힌다. 서랍은 b 를 가리킨 채로 남는다(선택과 무관한 상태).
+      await page.getByRole('button', { name: '타입 묶기' }).click();
+      await expect.poll(collapsedCount).toBe(6);
+      await expect(page.getByTestId('instance-graph-laying-out')).toHaveCount(0);
+
+      // ③ Building 번들만 큐 조건(선택 1개 + 접힘)으로 고른다 — 서랍은 b 그대로 유지된다(큐 대상
+      //    조기 반환 덕에 재동기화가 선택을 되돌리지 않는다).
+      await tapNodeAt(page, 'grp:Building');
+      await expect.poll(() => selectedNodeIds(page)).toEqual(['grp:Building']);
+      await expect(drawer).toContainText(b.name);
+      await ensureCue();
+
+      // ④ 큐로 펼친다 — 조건 ②(서랍이 다른 번들 안 노드)의 결과를 단언한다. 실제 펼침 경로는 큐라
+      //    번들 자신이 선택돼 있고(가드 1) 그 선택이 지켜져야 한다 — 리스너 가드가 하나도 없이 sync 가
+      //    돌면 캔버스에 없는 서랍 노드(b)로 맞추며 선택이 비어 큐 조건이 깨진다. (가드 3의 비후손
+      //    건너뛰기는 가드 1 뒤라 이 경로에서는 갈리지 않는다 — 위 헤더 주석의 도달성 참고.)
+      await clickCue('grp:Building');
+      await expect.poll(collapsedCount).toBe(5);
+      await expect.poll(() => selectedNodeIds(page)).toEqual(['grp:Building']);
+      await expect(drawer).toContainText(b.name); // 서랍은 b 그대로
+      await expect.poll(cuePixels, { timeout: 5000 }).toBeGreaterThan(0); // 접기 큐가 그려졌다
+
+      // ⑤ 조건 ①(2차 반려 comment 28342) — 서랍(b)이 곧 큐로 펼칠 Equipment 번들 안 노드다. sync 가
+      //    돌면 선택이 번들에서 b 로 옮겨가 큐 조건(선택 1개 + 부모/접힘)이 깨지고 접기 큐가 사라진다.
+      //    큐로 펼치면 펼친 번들 자신이 선택돼 있으므로(위 ③) 그 선택으로 동기화를 건너뛰어야 한다.
+      await tapNodeAt(page, 'grp:Equipment'); // 메타노드 탭 — 서랍은 b 그대로 유지된다
+      await expect.poll(() => selectedNodeIds(page)).toEqual(['grp:Equipment']);
+      await expect(drawer).toContainText(b.name);
+      await ensureCue();
+      await clickCue('grp:Equipment');
+      await expect.poll(collapsedCount).toBe(4);
+      await expect.poll(() => selectedNodeIds(page)).toEqual(['grp:Equipment']); // sync 면 [b] 로 바뀐다
+      await expect(drawer).toContainText(b.name); // 서랍은 b 그대로
+      await expect.poll(cuePixels, { timeout: 5000 }).toBeGreaterThan(0);
+
+      // ⑥ 서랍을 닫아 "서랍 닫힘" 조건(가드 2)을 만든 뒤, 아직 접힌 Incident 번들에서 같은 경로를
+      //    다시 재현한다 — 큐로 펼치는 경로는 가드 1 에서 먼저 건너가므로(헤더 주석의 도달성) 이 조건도
+      //    오늘날은 방어성이다. 가드가 전부 없으면 !key 분기가 선택을 통째로 비워 단언이 깨진다.
+      await drawer.getByRole('button', { name: '닫기' }).click();
+      await expect(drawer).toHaveCount(0); // 커밋·효과가 끝나고 나서 선택해야 한다
+      await tapNodeAt(page, 'grp:Incident');
+      await expect.poll(() => selectedNodeIds(page)).toEqual(['grp:Incident']);
+      await expect(drawer).toHaveCount(0); // 메타노드 탭이라 서랍은 닫힌 채
+      await ensureCue();
+      await clickCue('grp:Incident');
+      await expect.poll(collapsedCount).toBe(3);
+      await expect.poll(() => selectedNodeIds(page)).toEqual(['grp:Incident']);
+      await expect(drawer).toHaveCount(0); // 서랍 없이도 선택이 남아야 한다 — sync 하면 빈 선택이 된다
+      await expect.poll(cuePixels, { timeout: 5000 }).toBeGreaterThan(0);
+    },
+  );
+
   // 묶기 모드의 레이아웃이 compound를 인지하지 못하면 타입 덩어리들이 한 점에 포개져, 접어도
   // "어느 덩어리가 어느 타입인지" 구분할 수 없게 된다(평탄 모드용 euler로 묶기까지 처리했을 때
   // 실제로 발생: 메타노드 최소 중심간 거리 47px, 타입 박스 21쌍이 전부 절반 이상 겹침).
