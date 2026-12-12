@@ -328,9 +328,7 @@ class ProactiveConfigParserTest {
     Map<String, Object> nullType = new HashMap<>();
     nullType.put("type", null);
     List<Map<String, Object>> noType = List.of(Map.of("recipientUserIds", List.of(10)));
-    // 첫 원소 형식과 다른 원소만 남는 경우([{type 없음}, "CHAT"]은 첫 원소 형식(Map)에 맞는 항목이 없어 자리 항목이 된다)도 포함
-    List<Object> mixedUnreadable = List.of(Map.of("recipientUserIds", List.of(1)), "CHAT");
-    for (Object channels : List.of(noType, List.of(nullType), List.of(123), mixedUnreadable)) {
+    for (Object channels : List.of(noType, List.of(nullType), List.of(123))) {
       Map<String, Object> config = Map.of("channels", channels);
       assertThat(ProactiveConfigParser.getChannelTypes(config)).containsExactly("");
       assertThat(ProactiveConfigParser.parseChannels(config)).hasSize(1);
@@ -344,6 +342,33 @@ class ProactiveConfigParserTest {
         .containsExactly("CHAT");
     assertThat(ProactiveConfigParser.getChannelTypes(Map.of())).isEmpty();
     assertThat(ProactiveConfigParser.getChannelTypes(Map.of("channels", List.of()))).isEmpty();
+  }
+
+  /** WD-1479: 목록이 아닌 channels 는 필터 없음이 아니라 type "" 자리 항목이고, 섞인 형식 목록은 원소마다 읽는다. */
+  @Test
+  void parse_nonListAndMixedFormats() {
+    assertThat(ProactiveConfigParser.getChannelTypes(Map.of("channels", "EMAIL")))
+        .containsExactly("");
+    assertThat(ProactiveConfigParser.getChannelTypes(Map.of("channels", Map.of("type", "CHAT"))))
+        .containsExactly("");
+    assertThat(
+            ProactiveConfigParser.getChannelTypes(
+                Map.of("channels", List.of(Map.of("type", "EMAIL"), "CHAT"))))
+        .containsExactly("EMAIL", "CHAT");
+    assertThat(
+            ProactiveConfigParser.getChannelTypes(
+                Map.of("channels", List.of("CHAT", Map.of("type", "EMAIL")))))
+        .containsExactly("CHAT", "EMAIL");
+    // 읽을 수 없는 원소가 섞여도 읽을 수 있는 것은 남는다
+    assertThat(
+            ProactiveConfigParser.getChannelTypes(
+                Map.of("channels", List.of(Map.of("recipientUserIds", List.of(1)), "CHAT"))))
+        .containsExactly("CHAT");
+    // channels 키 없음·null·빈 목록은 필터 없음(빈 목록)
+    Map<String, Object> nullChannels = new HashMap<>();
+    nullChannels.put("channels", null);
+    assertThat(ProactiveConfigParser.getChannelTypes(nullChannels)).isEmpty();
+    assertThat(ProactiveConfigParser.getChannelTypes(Map.of())).isEmpty();
   }
 
   /** WD-1471: 쓰기 검증은 원문으로 한다 — 소문자·빈·공백 type 은 거부하고 정식 표기는 통과한다(읽기만 정규화). */

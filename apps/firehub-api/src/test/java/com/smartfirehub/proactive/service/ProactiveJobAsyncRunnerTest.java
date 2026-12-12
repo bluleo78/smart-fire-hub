@@ -645,6 +645,17 @@ class ProactiveJobAsyncRunnerTest {
     verify(chatChannel, never()).deliver(any(), any(), any(), any());
   }
 
+  /** WD-1479: 목록이 아닌 channels 도 필터 없음이 아니라 어느 채널에도 안 맞는다 — 직접 경로가 아무 채널도 부르지 않는다. */
+  @Test
+  void execute_directPath_nonListChannels_deliversToNoChannel() {
+    stubResultForDelivery();
+    stubJobWithConfig(Map.of("channels", "EMAIL"));
+
+    runner.executeJob(JOB_ID, USER_ID, null);
+
+    verify(chatChannel, never()).deliver(any(), any(), any(), any());
+  }
+
   /** 직접 경로 — 판정 결과(BLOCKED)가 각 채널 deliver 에 그대로 넘어가고 deliveredChannels 는 지금처럼 기록된다. */
   @Test
   void execute_directPath_passesResolvedAccessToChannels() {
