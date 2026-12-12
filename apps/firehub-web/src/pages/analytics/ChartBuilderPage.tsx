@@ -1220,6 +1220,8 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
     // 같은 쿼리면 그대로 둬, 백그라운드 재조회가 정상 실행 결과를 버리지 않게 한다.
     // 순번만 올리면 대체된 실행의 잠금이 남으므로 invalidateRun 으로 잠금도 함께 푼다(WD-1243).
     if (chart.savedQueryId !== selectedQueryIdRef.current) invalidateRun();
+    // 서버 차트로 설정을 통째로 바꾸므로 지도 진입 전에 맡겨 둔 옛 설정은 버린다(WD-1501 리뷰 후속)
+    nonMapConfigRef.current = null;
     setSelectedQueryId(chart.savedQueryId);
     setChartType(chart.chartType);
     // 가려진 차트는 config 가 null 이다 — 기본 config 를 그대로 둬 렌더러가 null 에서 깨지지 않게 한다(WD-31②).
@@ -1366,16 +1368,18 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
       nonMapConfigRef.current = config;
     }
     // 지도에서 나갈 때 맡겨 둔 설정이 있고 그 컬럼이 지금 쿼리 결과에 그대로 있으면 되살린다 — 아니면(쿼리·컬럼이 바뀜) 기본값으로 리빌드
-    if (chartType === 'MAP' && type !== 'MAP' && queryColumns.length > 0) {
+    // 맡겨 둔 설정은 지도를 나가는 순간 컬럼 유무와 상관없이 늘 비운다 — 오래된 설정이 나중에 되살아나지 않게.
+    if (chartType === 'MAP' && type !== 'MAP') {
       const saved = nonMapConfigRef.current;
       nonMapConfigRef.current = null;
-      const usable =
+      // 되살릴지는 돌아갈 타입이 실제로 읽는 컬럼(Y축뿐 아니라 groupBy·valueColumn·시가/고가/저가/종가 등)이
+      // 모두 지금 쿼리 결과에 있는지로 판정한다. 히스토그램처럼 Y축을 안 쓰는 타입도 범례·격자·bins 를 이어 받는다.
+      if (
         saved &&
+        queryColumns.length > 0 &&
         saved.xAxis &&
-        queryColumns.includes(saved.xAxis) &&
-        saved.yAxis.length > 0 &&
-        saved.yAxis.every((col) => queryColumns.includes(col));
-      if (saved && usable) {
+        findMissingChartColumns(type, saved, queryColumns, queryRows).length === 0
+      ) {
         applyTypeToConfig(saved, type);
         return;
       }
@@ -1425,6 +1429,8 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
       // 옛 응답을 기다리느라 새 쿼리를 실행하지 못하는 일이 없게(WD-1243)
       invalidateRun();
     }
+    // 쿼리가 바뀌면 지도 진입 전에 맡겨 둔 설정의 컬럼이 더는 맞지 않는다 — 버린다(WD-1501 리뷰 후속)
+    nonMapConfigRef.current = null;
     setSelectedQueryId(nextId);
     setQueryColumns([]);
     setQueryRows([]);
