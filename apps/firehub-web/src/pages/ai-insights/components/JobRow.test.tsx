@@ -126,6 +126,20 @@ describe('JobRow (WD-1401)', () => {
       expect(screen.getByTestId('channel-summary')).toHaveTextContent(/^-$/);
     });
 
+    // WD-1489: 모르는 type 은 서버가 어디에도 안 보내므로 숨기고, 목록 아닌 수신자 필드는 수에 세지 않는다
+    it.each([
+      ['모르는 type 문자열', { channels: ['SMS'] }],
+      ['모르는 type 객체', { channels: [{ type: 'SMS' }] }],
+    ])('%s 뿐이면 「-」', (_name, config) => {
+      render(<Parent row={withConfig(config)} />);
+      expect(screen.getByTestId('channel-summary')).toHaveTextContent(/^-$/);
+    });
+
+    it('문자열 recipientUserIds 는 수신자 수에 세지 않아 라벨만 「채팅」이다', () => {
+      render(<Parent row={withConfig({ channels: [{ type: 'CHAT', recipientUserIds: '12' }] })} />);
+      expect(screen.getByTestId('channel-summary')).toHaveTextContent(/^채팅$/);
+    });
+
     it('기존 문자열·객체 형식 표시는 그대로다', () => {
       render(<Parent row={withConfig({ channels: [{ type: 'CHAT', recipientUserIds: [1, 2], recipientEmails: [] }] })} />);
       expect(screen.getByText('채팅 2')).toBeInTheDocument();

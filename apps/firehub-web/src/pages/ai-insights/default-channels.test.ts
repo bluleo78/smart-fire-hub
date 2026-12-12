@@ -40,6 +40,31 @@ describe('resolveChannelList (WD-1485)', () => {
     expect(resolveChannelList({ channels: [[]] })).toEqual({ channels: [], isDefault: false });
   });
 
+  // WD-1489: 서버는 모르는 type 을 어느 채널로도 보내지 않으므로 화면도 숨긴다
+  it('모르는 type(문자열·객체)은 버리고, 모르는 type 뿐이면 채널 없음(기본값 아님)이다', () => {
+    expect(resolveChannelList({ channels: ['SMS'] })).toEqual({ channels: [], isDefault: false });
+    expect(resolveChannelList({ channels: [{ type: 'SMS' }] })).toEqual({ channels: [], isDefault: false });
+    expect(resolveChannelList({ channels: ['SMS', 'chat'] }).channels).toEqual(['CHAT']);
+    // Object 프로토타입 키도 모르는 type 이다
+    expect(resolveChannelList({ channels: ['constructor', { type: 'toString' }] }).channels).toEqual([]);
+  });
+
+  it('목록 아닌 recipientUserIds·recipientEmails 는 빈 목록으로 읽는다', () => {
+    expect(resolveChannelList({ channels: [{ type: 'CHAT', recipientUserIds: '12' }] }).channels).toEqual([
+      { type: 'CHAT', recipientUserIds: [] },
+    ]);
+    expect(resolveChannelList({ channels: [{ type: 'EMAIL', recipientEmails: { a: 1 } }] }).channels).toEqual([
+      { type: 'EMAIL', recipientEmails: [] },
+    ]);
+  });
+
+  it('수신자 목록은 userIds 는 숫자만, emails 는 문자열만 남기고 다른 속성은 유지한다', () => {
+    const { channels } = resolveChannelList({
+      channels: [{ type: 'EMAIL', recipientUserIds: [1, 'a', null], recipientEmails: ['a@b.c', 3], attachPdf: true }],
+    });
+    expect(channels).toEqual([{ type: 'EMAIL', recipientUserIds: [1], recipientEmails: ['a@b.c'], attachPdf: true }]);
+  });
+
   it('배열이 아닌 값(문자열·맵)은 기본값으로 보지 않고 빈 목록으로 읽는다', () => {
     expect(resolveChannelList({ channels: 'CHAT' })).toEqual({ channels: [], isDefault: false });
     expect(resolveChannelList({ channels: { type: 'CHAT' } })).toEqual({ channels: [], isDefault: false });
