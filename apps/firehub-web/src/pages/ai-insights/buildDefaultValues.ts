@@ -25,7 +25,7 @@ export function buildDefaultValues(job?: {
     };
   }
 
-  // Normalize config.channels to new format
+  // 저장된 config.channels 를 새 형식(객체 목록)으로 보정한다 — 옛 형식(문자열 목록)도 읽는다
   const rawChannels = Array.isArray(job.config?.channels) ? job.config.channels : [];
   const channels = rawChannels.map((ch) => {
     if (typeof ch === 'string') {
@@ -42,19 +42,21 @@ export function buildDefaultValues(job?: {
     } as ChannelConfigValues;
   });
 
-  // Normalize anomaly config
+  // 이상 탐지 설정을 폼 모양으로 보정한다
   const rawAnomaly = job.config?.anomaly as Record<string, unknown> | undefined;
-  const anomaly = rawAnomaly
-    ? {
-        // WD-1475: enabled 키 없음은 서버가 트리거 유형(ANOMALY·BOTH)만으로 계속 폴링하므로 폼도 유형을 따라 채운다(false 로 저장되면 폴링이 꺼진다).
-        enabled:
-          (rawAnomaly.enabled as boolean | undefined) ??
-          (job.triggerType === 'ANOMALY' || job.triggerType === 'BOTH'),
-        metrics: Array.isArray(rawAnomaly.metrics) ? rawAnomaly.metrics : [],
-        sensitivity: ((rawAnomaly.sensitivity as string) ?? 'medium') as 'low' | 'medium' | 'high',
-        cooldownMinutes: (rawAnomaly.cooldownMinutes as number) ?? 30,
-      }
-    : undefined;
+  const isAnomalyTrigger = job.triggerType === 'ANOMALY' || job.triggerType === 'BOTH';
+  // WD-1475: config.anomaly 가 아예 없어도 트리거가 ANOMALY·BOTH 면 기본 설정(켜짐)을 채운다 — 비워 두면 폼이 anomaly 를 저장하지 않아
+  // 서버가 그 작업을 폴링하지 않는 채로 화면만 켜진 것처럼 보이기 때문이다.
+  const anomaly =
+    rawAnomaly || isAnomalyTrigger
+      ? {
+          // enabled 키 없음은 서버가 트리거 유형(ANOMALY·BOTH)만으로 계속 폴링하므로 폼도 유형을 따라 채운다(false 로 저장되면 폴링이 꺼진다).
+          enabled: (rawAnomaly?.enabled as boolean | undefined) ?? isAnomalyTrigger,
+          metrics: Array.isArray(rawAnomaly?.metrics) ? rawAnomaly.metrics : [],
+          sensitivity: ((rawAnomaly?.sensitivity as string) ?? 'medium') as 'low' | 'medium' | 'high',
+          cooldownMinutes: (rawAnomaly?.cooldownMinutes as number) ?? 30,
+        }
+      : undefined;
 
   return {
     name: job.name,

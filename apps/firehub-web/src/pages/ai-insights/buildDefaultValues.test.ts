@@ -25,6 +25,18 @@ describe('buildDefaultValues anomaly.enabled', () => {
     expect(buildDefaultValues(job(triggerType, { metrics: [] })).config.anomaly?.enabled).toBe(expected);
   });
 
+  it.each([
+    ['ANOMALY', true],
+    ['BOTH', true],
+    ['SCHEDULE', false],
+  ])('anomaly 객체가 없고 트리거가 %s 면 기본 설정을 채운다(%s)', (triggerType, filled) => {
+    const values = buildDefaultValues({ ...job(triggerType, {}), config: { channels: ['CHAT'] } });
+    expect(values.config.anomaly !== undefined).toBe(filled);
+    if (filled) {
+      expect(values.config.anomaly).toMatchObject({ enabled: true, metrics: [], sensitivity: 'medium', cooldownMinutes: 30 });
+    }
+  });
+
   it('명시된 false 는 트리거와 상관없이 그대로 둔다', () => {
     expect(buildDefaultValues(job('ANOMALY', { enabled: false, metrics: [] })).config.anomaly?.enabled).toBe(false);
   });
