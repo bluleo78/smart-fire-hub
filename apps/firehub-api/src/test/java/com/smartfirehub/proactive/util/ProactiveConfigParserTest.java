@@ -3,6 +3,8 @@ package com.smartfirehub.proactive.util;
 import static org.assertj.core.api.Assertions.*;
 
 import com.smartfirehub.proactive.util.ProactiveConfigParser.ChannelConfig;
+import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -485,6 +487,128 @@ class ProactiveConfigParserTest {
               ProactiveConfigParser.validateConfigChannelTypes(Map.of());
               ProactiveConfigParser.validateConfigChannelTypes(Map.of("channels", List.of()));
               ProactiveConfigParser.validateConfigChannelTypes(null);
+            })
+        .doesNotThrowAnyException();
+  }
+
+  // ---------------------------------------------------------------------------
+  // WD-1476: validateConfigRecipientShapes — 받는 사람 필드 모양 검증
+  // ---------------------------------------------------------------------------
+
+  /** WD-1476: recipient 필드가 목록이 아니면 읽기가 없는 것으로 보아 수신자가 조용히 빠지므로(그 전에는 500) 저장 때 400 으로 거부한다. */
+  @Test
+  void validateConfigRecipientShapes_rejectsNonListFields() {
+    // recipientEmails 가 목록이 아닌 문자열
+    Map<String, Object> stringEmails = new HashMap<>();
+    stringEmails.put("type", "EMAIL");
+    stringEmails.put("recipientEmails", "a@b.com");
+    assertThatThrownBy(
+            () ->
+                ProactiveConfigParser.validateConfigRecipientShapes(
+                    Map.of("channels", List.of(stringEmails))))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("목록");
+
+    // recipientUserIds 가 목록이 아닌 숫자(7)
+    Map<String, Object> numericIds = new HashMap<>();
+    numericIds.put("type", "CHAT");
+    numericIds.put("recipientUserIds", 7);
+    assertThatThrownBy(
+            () ->
+                ProactiveConfigParser.validateConfigRecipientShapes(
+                    Map.of("channels", List.of(numericIds))))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("목록");
+  }
+
+  /** WD-1476: 목록 원소 타입이 틀리면 읽기가 원소를 조용히 버려 실행 때 수신자가 빠진다 — 저장 때 400 으로 거부한다. */
+  @Test
+  void validateConfigRecipientShapes_rejectsWrongElementTypes() {
+    // recipientEmails 목록의 원소가 숫자(123)
+    Map<String, Object> numericEmails = new HashMap<>();
+    numericEmails.put("type", "EMAIL");
+    numericEmails.put("recipientEmails", List.of(123));
+    assertThatThrownBy(
+            () ->
+                ProactiveConfigParser.validateConfigRecipientShapes(
+                    Map.of("channels", List.of(numericEmails))))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("원소");
+
+    // recipientUserIds 목록의 원소가 문자열("5")
+    Map<String, Object> stringIds = new HashMap<>();
+    stringIds.put("type", "CHAT");
+    stringIds.put("recipientUserIds", List.of("5"));
+    assertThatThrownBy(
+            () ->
+                ProactiveConfigParser.validateConfigRecipientShapes(
+                    Map.of("channels", List.of(stringIds))))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("원소");
+
+    // recipientUserIds 경계 — 실수(읽기가 1 로 잘라 다른 사용자가 된다)·불리언·null 원소·long 밖 큰 수·섞인 목록
+    List<List<Object>> badIds = new ArrayList<>();
+    badIds.add(List.of(1.5));
+    badIds.add(List.of(true));
+    badIds.add(Arrays.asList((Object) null));
+    badIds.add(List.of(new BigInteger("99999999999999999999")));
+    badIds.add(List.of(1, "2"));
+    for (List<Object> ids : badIds) {
+      Map<String, Object> channel = new HashMap<>();
+      channel.put("type", "CHAT");
+      channel.put("recipientUserIds", ids);
+      assertThatThrownBy(
+              () ->
+                  ProactiveConfigParser.validateConfigRecipientShapes(
+                      Map.of("channels", List.of(channel))))
+          .as("recipientUserIds=%s", ids)
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessageContaining("원소");
+    }
+  }
+
+  /** WD-1476: 필드 부재·명시적 null·빈 목록·구 형식 채널·config/channels 없음·올바른 형태는 기존대로 통과한다. */
+  @Test
+  void validateConfigRecipientShapes_acceptsAbsentNullAndEmpty() {
+    assertThatCode(
+            () -> {
+              // 필드 없음
+              Map<String, Object> absent = new HashMap<>();
+              absent.put("type", "CHAT");
+              ProactiveConfigParser.validateConfigRecipientShapes(
+                  Map.of("channels", List.of(absent)));
+
+              // 명시적 null — Map.of 는 null 값을 거부해 가변 맵으로 만든다
+              Map<String, Object> nullField = new HashMap<>();
+              nullField.put("type", "EMAIL");
+              nullField.put("recipientUserIds", null);
+              nullField.put("recipientEmails", null);
+              ProactiveConfigParser.validateConfigRecipientShapes(
+                  Map.of("channels", List.of(nullField)));
+
+              // 빈 목록
+              Map<String, Object> emptyLists = new HashMap<>();
+              emptyLists.put("type", "EMAIL");
+              emptyLists.put("recipientUserIds", List.of());
+              emptyLists.put("recipientEmails", List.of());
+              ProactiveConfigParser.validateConfigRecipientShapes(
+                  Map.of("channels", List.of(emptyLists)));
+
+              // 구 형식(문자열 목록) 채널 — 받는 사람 필드가 없다
+              ProactiveConfigParser.validateConfigRecipientShapes(
+                  Map.of("channels", List.of("CHAT")));
+
+              // config null / channels 없음
+              ProactiveConfigParser.validateConfigRecipientShapes(null);
+              ProactiveConfigParser.validateConfigRecipientShapes(Map.of());
+
+              // 올바른 형태: recipientUserIds=List.of(1,2), recipientEmails=List.of("a@b.com")
+              Map<String, Object> valid = new HashMap<>();
+              valid.put("type", "CHAT");
+              valid.put("recipientUserIds", List.of(1, 2L));
+              valid.put("recipientEmails", List.of("a@b.com"));
+              ProactiveConfigParser.validateConfigRecipientShapes(
+                  Map.of("channels", List.of(valid)));
             })
         .doesNotThrowAnyException();
   }

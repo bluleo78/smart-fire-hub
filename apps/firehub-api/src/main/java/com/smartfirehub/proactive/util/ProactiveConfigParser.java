@@ -7,6 +7,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 /**
@@ -106,6 +107,85 @@ public class ProactiveConfigParser {
           "channels 는 문자열 목록이거나 객체 목록이어야 하며 두 형식을 섞을 수 없습니다: " + list);
     }
     validateChannelTypes(types);
+  }
+
+  /**
+   * 저장 요청 config 의 검증 진입점 — 만들기·수정이 함께 쓴다(WD-1476).
+   *
+   * <p>순서가 뜻을 가진다: 원문 그대로 채널 type(WD-1471·1474) → 받는 사람 필드 모양 → 그 뒤에야 파싱해 이메일 형식을 본다. 모양 검사를
+   * 파싱 뒤로 미루면 읽기가 틀린 값을 조용히 버린 뒤라 잡지 못한다.
+   */
+  public static void validateConfigForSave(Map<String, Object> config) {
+    validateConfigChannelTypes(config);
+    validateConfigRecipientShapes(config);
+    parseChannels(config).stream()
+        .flatMap(ch -> ch.recipientEmails().stream())
+        .forEach(ProactiveConfigParser::validateEmail);
+  }
+
+  /**
+   * 저장 요청 검증: 신 형식 채널 항목의 받는 사람 필드({@code recipientUserIds}·{@code recipientEmails}) 모양을
+   * 본다(WD-1476).
+   *
+   * <p>읽기({@link #parseRaw})는 목록이 아닌 받는 사람 필드를 없는 것으로, 틀린 원소를 건너뛰어 읽으므로(WD-1479) 그런 값이 저장되면 실행 때
+   * 지정한 수신자가 조용히 빠진다(그 전에는 캐스트 예외로 500) — 저장 때 400 으로 막는다. 필드 부재·명시적 null·빈 목록·구 형식(문자열) 채널은 기존대로
+   * 통과한다. 채널 type 검증({@link #validateConfigChannelTypes})과 관심사가 달라 메서드를 나누고, {@link #validateConfigForSave} 가 둘을 연달아 부른다.
+   */
+  public static void validateConfigRecipientShapes(Map<String, Object> config) {
+    if (config == null) return;
+    Object channelsObj = config.get("channels");
+    if (channelsObj == null) return;
+    // 목록이 아니면 validateConfigChannelTypes 가 이미 거부한다 — 중복 메시지를 피하러 여기서는 넘긴다
+    if (!(channelsObj instanceof List<?> list)) return;
+    for (Object element : list) {
+      // 구 형식(문자열) 항목에는 받는 사람 필드가 없다
+      if (!(element instanceof Map<?, ?> channel)) continue;
+      // 사용자 id 는 정수만 — 1.5 같은 실수는 읽기(longValue)가 잘라 엉뚱한 사용자에게 보낸다
+      validateRecipientShape(channel, "recipientUserIds", ProactiveConfigParser::isIntegralId);
+      validateRecipientShape(channel, "recipientEmails", String.class::isInstance);
+    }
+  }
+
+  /**
+   * 받는 사람 필드 하나의 모양 검사(WD-1476).
+   *
+   * <p>null·부재는 허용(기존 동작), 목록이 아니면 「목록」 예외, 원소가 기대 모양({@code validElement})이 아니면 「원소」 예외를 던진다 —
+   * 메시지 단어는 각 시험의 {@code hasMessageContaining} 이 잡는다.
+   */
+  private static void validateRecipientShape(
+      Map<?, ?> channel, String field, Predicate<Object> validElement) {
+    Object value = channel.get(field);
+    if (value == null) return;
+    if (!(value instanceof List<?> items)) {
+      // 메시지에는 값 대신 형식만 담는다 — 큰 입력이 응답·로그에 그대로 실리지 않게
+      throw new IllegalArgumentException(
+          "받는 사람 필드는 목록이어야 합니다: " + field + " (받은 형식: " + typeName(value) + ")");
+    }
+    for (Object item : items) {
+      // 원소가 틀리면 읽기가 조용히 버리므로(수신자 누락) 저장 때 즉시 거부한다
+      if (!validElement.test(item)) {
+        throw new IllegalArgumentException(
+            "받는 사람 필드 목록의 원소 형식이 틀립니다: " + field + " (받은 형식: " + typeName(item) + ")");
+      }
+    }
+  }
+
+  /** 오류 메시지용 값 형식 이름 — null 이면 "null". */
+  private static String typeName(Object value) {
+    return value == null ? "null" : value.getClass().getSimpleName();
+  }
+
+  /**
+   * 사용자 id 원소로 받을 값인지 — JSON 정수가 역직렬화된 정수 타입(Integer·Long·Short·Byte)만 받는다(WD-1476).
+   *
+   * <p>실수(1.5)나 long 범위를 넘는 큰 수(BigInteger)는 읽기의 {@code longValue()} 가 값을 바꿔 다른 사용자 id 가 되므로 거부한다. 읽기
+   * 규칙({@link #parseUserIds})을 바꾸면 이 판정도 함께 맞춘다.
+   */
+  private static boolean isIntegralId(Object item) {
+    return item instanceof Integer
+        || item instanceof Long
+        || item instanceof Short
+        || item instanceof Byte;
   }
 
   /**

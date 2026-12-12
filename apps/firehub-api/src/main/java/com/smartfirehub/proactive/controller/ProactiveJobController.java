@@ -81,11 +81,8 @@ public class ProactiveJobController {
   public ResponseEntity<ProactiveJobResponse> createJob(
       @Valid @RequestBody CreateProactiveJobRequest request, Authentication authentication) {
     Long userId = (Long) authentication.getPrincipal();
-    // 저장은 정식(대문자) 표기만 받는다 — 원문으로 검증한다(WD-1471)
-    ProactiveConfigParser.validateConfigChannelTypes(request.config());
-    ProactiveConfigParser.parseChannels(request.config()).stream()
-        .flatMap(ch -> ch.recipientEmails().stream())
-        .forEach(ProactiveConfigParser::validateEmail);
+    // 저장 검증(채널 type·받는 사람 필드 모양·이메일)을 한 진입점으로 — 만들기·수정이 같은 순서를 쓰게(WD-1471·1476)
+    ProactiveConfigParser.validateConfigForSave(request.config());
     ProactiveJobResponse response = proactiveJobService.createJob(request, userId);
     return ResponseEntity.status(HttpStatus.CREATED).body(response);
   }
@@ -102,10 +99,8 @@ public class ProactiveJobController {
       Authentication authentication) {
     Long userId = (Long) authentication.getPrincipal();
     if (request.config() != null) {
-      ProactiveConfigParser.validateConfigChannelTypes(request.config());
-      ProactiveConfigParser.parseChannels(request.config()).stream()
-          .flatMap(ch -> ch.recipientEmails().stream())
-          .forEach(ProactiveConfigParser::validateEmail);
+      // 만들기와 같은 저장 검증(WD-1476)
+      ProactiveConfigParser.validateConfigForSave(request.config());
     }
     // 새 수정 시각을 돌려준다 — 웹이 다음 저장의 낙관적 잠금 기준으로 쓴다(WD-364). 예전에는 204 였다.
     return ResponseEntity.ok(
