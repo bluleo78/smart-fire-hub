@@ -696,4 +696,49 @@ class ProactiveConfigParserTest {
     assertThatThrownBy(() -> ProactiveConfigParser.validateChannelTypes(List.of("SMS")))
         .hasMessageContaining("SMS");
   }
+
+  /** WD-1494: 이메일 오류 메시지는 긴 값을 40자 + "…" 로 줄여 싣고(30KB 도 상한 이내), 짧은 값은 그대로 싣는다. */
+  @Test
+  void validateEmail_긴_값은_메시지에서_줄이고_짧은_값은_그대로_싣는다() {
+    String huge = "SECRET_".repeat(5000);
+    assertThatThrownBy(() -> ProactiveConfigParser.validateEmail(huge))
+        .isInstanceOf(IllegalArgumentException.class)
+        .satisfies(e -> assertThat(e.getMessage().length()).isLessThan(200))
+        .hasMessageContaining("…")
+        .hasMessageNotContaining("SECRET_".repeat(7));
+    assertThatThrownBy(() -> ProactiveConfigParser.validateEmail("not-an-email"))
+        .hasMessageContaining("not-an-email");
+  }
+
+  /** WD-1494: 저장 검증 경유(recipientEmails)에서도 이메일 값이 줄고 제어문자는 이스케이프된다. */
+  @Test
+  void validateConfigForSave_이메일_오류는_줄이고_제어문자를_이스케이프한다() {
+    Map<String, Object> channel =
+        Map.of(
+            "type", "EMAIL", "recipientEmails", List.of("a\nb\u001b[31m\u2028" + "Z".repeat(3000)));
+    assertThatThrownBy(
+            () -> ProactiveConfigParser.validateConfigForSave(Map.of("channels", List.of(channel))))
+        .isInstanceOf(IllegalArgumentException.class)
+        .satisfies(
+            e -> {
+              String m = e.getMessage();
+              assertThat(m.length()).isLessThan(200);
+              assertThat(m).doesNotContain("\n", "\u001b", "\u2028");
+              assertThat(m).contains("\\n", "\\u001b", "\\u2028");
+            });
+  }
+
+  /** WD-1494: 채널 type 의 줄바꿈·ESC·U+2028 은 실제 문자가 아니라 이스케이프 표기로 메시지에 실린다. */
+  @Test
+  void validateChannelTypes_제어문자는_이스케이프해서_싣는다() {
+    assertThatThrownBy(
+            () -> ProactiveConfigParser.validateChannelTypes(List.of("S\nM\r\tS\u001b[0m\u2028")))
+        .isInstanceOf(IllegalArgumentException.class)
+        .satisfies(
+            e -> {
+              String m = e.getMessage();
+              assertThat(m).doesNotContain("\n", "\r", "\t", "\u001b", "\u2028");
+              assertThat(m).contains("S\\nM\\r\\tS\\u001b[0m\\u2028");
+            });
+  }
 }
