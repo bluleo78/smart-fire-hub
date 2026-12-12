@@ -63,6 +63,16 @@ public class NotificationDispatcher {
 
     for (Recipient recipient : request.recipients()) {
       ResolvedRouting routing = routingResolver.resolve(recipient);
+      // 보낼 채널이 하나도 없으면(외부 주소에 EMAIL 이 없거나 주소가 비어 있는 경우 등) 알림이 조용히 사라지므로 사유를 남긴다
+      if (routing.resolvedChannels().isEmpty()) {
+        log.warn(
+            "no deliverable channel for recipient — event={} correlationId={} userId={} externalAddress={} skipped={}",
+            request.eventType(),
+            correlationId,
+            recipient.userId(),
+            maskAddress(recipient.externalAddressIfAny()),
+            routing.skippedReasons());
+      }
       for (ChannelType channel : routing.resolvedChannels()) {
         outboxRepo.insertIfAbsent(
             buildRow(request, recipient, channel, correlationId, request.standardPayload()));
@@ -77,13 +87,22 @@ public class NotificationDispatcher {
     notifier.notifyOutboxNew();
   }
 
+  /** 로그에 남길 외부 주소를 가린다(개인정보 최소화) — 어느 수신자가 빠졌는지 알 수 있게 앞 글자만 남긴다. */
+  private static String maskAddress(String address) {
+    if (address == null || address.isBlank()) {
+      return null;
+    }
+    int at = address.indexOf('@');
+    return at > 1 ? address.charAt(0) + "***" + address.substring(at) : "***";
+  }
+
   private NotificationOutboxRow buildRow(
       NotificationRequest req, Recipient r, ChannelType ch, UUID correlationId, Payload payload) {
     try {
       String json = objectMapper.writeValueAsString(payload);
       return new NotificationOutboxRow(
           null,
-          keyGen.generate(correlationId, ch, r.userId()),
+          keyGen.generate(correlationId, ch, r.userId(), r.externalAddressIfAny()),
           correlationId,
           req.eventType(),
           req.eventSourceId(),
@@ -102,6 +121,10 @@ public class NotificationDispatcher {
     }
   }
 
+  /**
+   * advisory(채널 안내) 행을 만든다. 안내는 채널 폴백이 걸린 내부 사용자 전용이라 {@code r.userId()} 가 null 일 수 없다 — 외부 주소 수신자는
+   * 폴백·안내 없이 EMAIL 만 통과하므로(RoutingResolver) 여기까지 오지 않는다.
+   */
   private NotificationOutboxRow buildAdvisoryRow(
       NotificationRequest req, Recipient r, UUID correlationId, Map<ChannelType, String> reasons) {
     Payload advisory = AdvisoryPayloadFactory.build(reasons);

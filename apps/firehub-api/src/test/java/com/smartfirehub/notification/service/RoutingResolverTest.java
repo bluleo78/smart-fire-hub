@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.smartfirehub.notification.ChannelType;
@@ -106,6 +107,59 @@ class RoutingResolverTest {
 
     assertThat(result.resolvedChannels())
         .containsExactlyInAnyOrder(ChannelType.CHAT, ChannelType.EMAIL);
+  }
+
+  /** 외부 수신자(userId 없음)는 EMAIL 만 통과하고 저장소를 전혀 조회하지 않는다 — long 언박싱 NPE 방지. */
+  @Test
+  void externalRecipient_emailOnly_resolvesEmailWithoutRepoAccess() {
+    Recipient r = new Recipient(null, "a@b.com", EnumSet.of(ChannelType.EMAIL));
+
+    ResolvedRouting result = resolver.resolve(r);
+
+    assertThat(result.resolvedChannels()).containsExactly(ChannelType.EMAIL);
+    assertThat(result.forcedChatFallback()).isFalse();
+    verifyNoInteractions(preferenceRepo, bindingRepo);
+  }
+
+  /** 외부 수신자의 주소가 비어 있으면 EMAIL 도 보낼 곳이 없어 skip 된다(리뷰). */
+  @Test
+  void externalRecipient_blankAddress_skipsEmail() {
+    Recipient r = new Recipient(null, "  ", EnumSet.of(ChannelType.EMAIL));
+
+    ResolvedRouting result = resolver.resolve(r);
+
+    assertThat(result.resolvedChannels()).isEmpty();
+    assertThat(result.skippedReasons())
+        .containsEntry(ChannelType.EMAIL, "EXTERNAL_ADDRESS_MISSING");
+    assertThat(result.forcedChatFallback()).isFalse();
+  }
+
+  /** 외부 수신자에게 SLACK·CHAT 은 대상이 없어 EXTERNAL_ONLY_EMAIL 로 skip 된다. */
+  @Test
+  void externalRecipient_mixedChannels_skipsNonEmail() {
+    Recipient r =
+        new Recipient(
+            null, "a@b.com", EnumSet.of(ChannelType.EMAIL, ChannelType.SLACK, ChannelType.CHAT));
+
+    ResolvedRouting result = resolver.resolve(r);
+
+    assertThat(result.resolvedChannels()).containsExactly(ChannelType.EMAIL);
+    assertThat(result.skippedReasons())
+        .containsEntry(ChannelType.SLACK, "EXTERNAL_ONLY_EMAIL")
+        .containsEntry(ChannelType.CHAT, "EXTERNAL_ONLY_EMAIL");
+  }
+
+  /** 외부 수신자가 EMAIL 없이 SLACK 만 요청하면 CHAT 폴백 없이 빈 결과가 된다. */
+  @Test
+  void externalRecipient_slackOnly_noChatFallback() {
+    Recipient r = new Recipient(null, "a@b.com", EnumSet.of(ChannelType.SLACK));
+
+    ResolvedRouting result = resolver.resolve(r);
+
+    assertThat(result.resolvedChannels()).isEmpty();
+    assertThat(result.skippedReasons()).containsEntry(ChannelType.SLACK, "EXTERNAL_ONLY_EMAIL");
+    assertThat(result.forcedChatFallback()).isFalse();
+    verifyNoInteractions(preferenceRepo, bindingRepo);
   }
 
   private UserChannelBinding stubBinding(ChannelType ch) {
