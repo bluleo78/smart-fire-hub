@@ -879,9 +879,12 @@ class ProactiveJobAsyncRunnerTest {
     verify(executionRepository).updateDeliveredChannels(EXECUTION_ID, List.of("EMAIL"));
   }
 
-  /** WD-1469: 받을 수 있는지 판정이 실패하면 정지 여부를 모르는 사람에게 보내지 않는다 — enqueue·전달 기록 없음(fail-closed). */
+  /**
+   * WD-1469·WD-1504: 받을 수 있는지 판정이 실패하면 정지 여부를 모르는 사람에게 보내지 않는다(fail-closed) — enqueue·전달 기록 없이, 실행은
+   * COMPLETED 가 아니라 사용자용 문구로 FAILED 가 된다(예전에는 COMPLETED 로 남아 화면이 성공으로 보였다).
+   */
   @Test
-  void execute_outboxPath_receivableLookupFails_skipsEnqueue() {
+  void execute_outboxPath_receivableLookupFails_recordsFailed() {
     stubResultForDelivery();
     org.springframework.test.util.ReflectionTestUtils.setField(
         runner, "notificationOutboxEnabled", true);
@@ -889,10 +892,42 @@ class ProactiveJobAsyncRunnerTest {
         Map.of("channels", List.of(Map.of("type", "EMAIL", "recipientUserIds", List.of(10)))));
     when(recipientResolver.activeUsers(anyList())).thenThrow(new IllegalStateException("db down"));
 
-    runner.executeJob(JOB_ID, USER_ID, null);
+    assertThatThrownBy(() -> runner.executeJob(JOB_ID, USER_ID, null))
+        .isInstanceOf(ProactiveJobException.class);
 
+    verify(executionRepository)
+        .updateError(EXECUTION_ID, ProactiveJobAsyncRunner.REASON_RECIPIENTS_UNRESOLVED);
+    verify(executionRepository, never()).updateResult(any(), eq("COMPLETED"), any(), any());
     verify(notificationDispatcher, never()).enqueue(any());
     verify(executionRepository, never()).updateDeliveredChannels(any(), any());
+  }
+
+  /**
+   * WD-1504 리뷰: 받는 사람 조회 밖의 요청 만들기 실패(결과·설정 모양 등)는 「받는 사람 확인 실패·다시 실행」이 아니라 재시도를 권하지 않는 사유로 FAILED
+   * 가 된다 — 다시 해도 같을 실패에 다시 실행을 권하지 않게.
+   */
+  @Test
+  void execute_outboxPath_requestBuildFailsOtherwise_recordsNotPrepared() {
+    stubResultForDelivery();
+    org.springframework.test.util.ReflectionTestUtils.setField(
+        runner, "notificationOutboxEnabled", true);
+    try (org.mockito.MockedStatic<ProactiveJobNotificationMapper> mapper =
+        mockStatic(ProactiveJobNotificationMapper.class)) {
+      mapper
+          .when(
+              () ->
+                  ProactiveJobNotificationMapper.toRequestsByActiveUsers(
+                      any(), any(), any(), any(), any()))
+          .thenThrow(new IllegalStateException("payload"));
+
+      assertThatThrownBy(() -> runner.executeJob(JOB_ID, USER_ID, null))
+          .isInstanceOf(ProactiveJobException.class);
+    }
+
+    verify(executionRepository)
+        .updateError(EXECUTION_ID, ProactiveJobAsyncRunner.REASON_DELIVERY_NOT_PREPARED);
+    verify(executionRepository, never()).updateResult(any(), eq("COMPLETED"), any(), any());
+    verify(notificationDispatcher, never()).enqueue(any());
   }
 
   /**
@@ -1385,16 +1420,35 @@ class ProactiveJobAsyncRunnerTest {
     verify(executionRepository).updateDeliveredChannels(EXECUTION_ID, List.of("CHAT"));
   }
 
-  /** 정리기와의 경합에서 져 return 하면 판정(등급 조회)도 하지 않는다 — 발송하지 않을 결과에 쿼리를 쓰지 않는다. */
+  /**
+   * 판정은 저장 앞에서 하지만 정리기와의 경합에 지면 enqueue·발송·전달 기록이 없다(WD-1504). 발송하지 않을 결과를 내보내면 DB 의 FAILED 와 실제
+   * 알림이 갈라진다.
+   */
   @Test
-  void execute_lostRace_noResolve() {
+  void execute_lostRace_noDelivery() {
+    stubResultForDelivery();
+    org.springframework.test.util.ReflectionTestUtils.setField(
+        runner, "notificationOutboxEnabled", true);
+    when(executionRepository.updateResult(eq(EXECUTION_ID), eq("COMPLETED"), any(), any()))
+        .thenReturn(false);
+
+    runner.executeJob(JOB_ID, USER_ID, null);
+
+    verify(notificationDispatcher, never()).enqueue(any());
+    verify(executionRepository, never()).updateDeliveredChannels(any(), any());
+  }
+
+  /** WD-1504 리뷰: 직접 경로(아웃박스 끔)도 경합에 지면 채널 발송·전달 기록이 없다. */
+  @Test
+  void execute_directPath_lostRace_noDelivery() {
     stubResultForDelivery();
     when(executionRepository.updateResult(eq(EXECUTION_ID), eq("COMPLETED"), any(), any()))
         .thenReturn(false);
 
     runner.executeJob(JOB_ID, USER_ID, null);
 
-    verifyNoInteractions(reportDeliveryAccessResolver);
+    verify(chatChannel, never()).deliver(any(), any(), any(), any());
+    verify(executionRepository, never()).updateDeliveredChannels(any(), any());
   }
 
   // ---------- 실패 기록이 0행일 때의 로그 구분(WD-258 최종 리뷰) ----------
