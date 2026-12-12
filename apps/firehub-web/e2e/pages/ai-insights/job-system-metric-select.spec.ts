@@ -101,6 +101,12 @@ test.describe('시스템 메트릭 추가 콤보 — 목록 배치 (WD-1335)', (
     await enterMonitoringTab(page);
     await openAddMetric(page);
     await expect(page.getByRole('listbox')).toBeVisible();
+    // 바깥 누름을 듣기 시작할 때까지 기다린다(WD-1431 반려 2) — Radix DismissableLayer 는 열린 뒤 effect 에서 페이지 잠금
+    // (body pointer-events: none)을 걸고, 바깥 pointerdown 리스너는 그보다 먼저 건 setTimeout(0) 안에서야 단다. 목록이 보이자마자
+    // (열고 ~4ms) 누르면 리스너가 아직 없어 닫히지 않는다 — 사람은 이렇게 빨리 누를 수 없고, 이어 쓰기 켬·끔 모두에서 재현됐다
+    // (반복 24회 중 켬 3·끔 1). 잠금이 걸린 것을 본 뒤 타이머 한 바퀴를 돌리면 그 앞에 예약된 리스너 달기가 먼저 끝난다.
+    await expect.poll(() => page.evaluate(() => document.body.style.pointerEvents)).toBe('none');
+    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
 
     await page.mouse.click(5, 5);
     await expect(page.getByRole('listbox')).toBeHidden();

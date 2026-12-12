@@ -286,6 +286,59 @@ let failedQueue: Array<{
 const MAX_QUEUE_SIZE = 100;
 
 /**
+ * 갱신 세대(WD-1431) — E2E 앱 이어 쓰기가 앱을 다시 띄울 때만 {@link resetClientStateForTest} 가 올린다.
+ *
+ * <p>왜: 앞 테스트가 끝날 때 아직 날아가던 갱신이 다음 테스트 안에서 끝나면, 그 정산이 새 테스트의 잠금(isRefreshing)을 풀고
+ * 새 대기열을 앞 테스트의 토큰·오류로 정산하고, setAccessToken 하거나 실패면 로그인 화면으로 하드 리로드까지 한다.
+ * 갱신을 시작할 때의 세대를 잡아 두고, 끝났을 때 세대가 바뀌었으면 이 모듈의 상태를 하나도 건드리지 않고 거절만 한다.
+ * 운영에서는 아무도 올리지 않아 늘 0 이라 판정이 언제나 「같은 세대」다 — 동작이 바뀌지 않는다. 그래도 판정·오류 클래스를 운영 번들에
+ * 싣지 않게 빌드 상수({@link REFRESH_GENERATION_GUARD})로 막는다 — 운영 빌드에서는 false 로 접혀 통째로 빠진다.
+ */
+let refreshGeneration = 0;
+
+/** 세대 판정을 켜는가 — E2E 빌드(__E2E__)와 단위 테스트(vitest 의 MODE 'test')에서만. 운영·일반 개발 빌드는 false 로 접힌다(WD-1431). */
+// import.meta.env 타입은 앱 tsconfig 에만 있다 — e2e tsconfig 도 이 파일을 읽으므로 모양만 적어 둔다(빌드는 TS 를 걷은 뒤 그대로 치환한다).
+const REFRESH_GENERATION_GUARD = __E2E__ || (import.meta as ImportMeta & { env: { MODE: string } }).env.MODE === 'test';
+
+/** 시작할 때 잡은 세대가 지금과 다른가 — 다시 띄우기 뒤에 끝난 갱신이다(WD-1431). */
+function isStaleRefresh(generation: number): boolean {
+  return REFRESH_GENERATION_GUARD && generation !== refreshGeneration;
+}
+
+/** 다시 띄우기 전에 시작된 갱신이 끝났다는 표시 — 호출자(앞 테스트의 언마운트된 화면)에게 거절로만 돌아간다(WD-1431). */
+class StaleRefreshError extends Error {
+  constructor() {
+    super('Refresh settled after E2E app reset');
+    this.name = 'StaleRefreshError';
+  }
+}
+
+/**
+ * E2E 앱 이어 쓰기 전용(WD-1431) — 문서를 새로 열지 않고 앱만 다시 띄울 때, 이 모듈에 남은 상태를 새 문서처럼 비운다.
+ * 원본(WP e2e 이어 쓰기)은 setAccessToken(null) 만 비웠지만, WD 는 토큰 외에도 사용자 id·안내 주인·만료 표식·
+ * 갱신 잠금·대기 큐가 모듈 변수로 남아 앞 테스트의 만료/갱신 상태가 다음 테스트로 샌다. 갱신 중이던 요청의 대기자는
+ * 영원히 안 풀리면 안 되므로 reject 로 정산한다(잠금 대기자는 resolve — 잠금 해제 뒤 새 갱신을 시작하게).
+ * 운영 번들에서는 호출하는 곳이 `__E2E__` 블록뿐이라 죽은 코드로 제거된다.
+ */
+export function resetClientStateForTest(): void {
+  // 날아가던 앞 테스트의 갱신이 끝나도 이 모듈 상태를 건드리지 못하게 세대를 올린다(runRefresh·doRefresh 가 본다).
+  refreshGeneration += 1;
+  accessToken = null;
+  sessionUserId = null;
+  noticeOwner = null;
+  sessionExpiredError = null;
+  sessionEndStarted = false;
+  expiredNavPath = null;
+  isRefreshing = false;
+  const queue = failedQueue;
+  failedQueue = [];
+  queue.forEach(({ reject }) => reject(new Error('E2E reset')));
+  const waiters = refreshIdleWaiters;
+  refreshIdleWaiters = [];
+  waiters.forEach((resolve) => resolve());
+}
+
+/**
  * 갱신이 끝나기를 기다리는 대기자 — `refreshSession`(비밀번호 변경 직후 갱신)이 갱신 중이던 중에 합류하지 않게 한다(WD-1141 리뷰 3).
  *
  * <p>왜 합류하면 안 되는가: 비밀번호를 바꾼 **뒤**에는 변경 **전**에 시작된 갱신의 응답을 쓸 수 없다 —
@@ -404,24 +457,30 @@ type Settlement =
  */
 async function runRefresh(options: { bestEffort?: boolean } = {}): Promise<RefreshOutcome> {
   isRefreshing = true;
+  // 시작할 때의 세대 — 끝났을 때 달라졌으면 다시 띄우기 뒤라 새 테스트의 잠금·대기열을 건드리지 않는다(WD-1431).
+  const generation = refreshGeneration;
   let settled: Settlement;
   try {
-    settled = { ok: true, outcome: await doRefresh(options) };
+    settled = { ok: true, outcome: await doRefresh(options, generation) };
   } catch (error) {
     settled = { ok: false, error, waitersError: error };
     if (
       options.bestEffort &&
+      // 다시 띄우기 뒤라면 구제 재시도로 새 갱신을 또 보내지 않는다(WD-1431)
+      !isStaleRefresh(generation) &&
       !(error instanceof UserSwitchedError) &&
       !isUnauthorizedError(error) &&
       failedQueue.length > 0
     ) {
       try {
-        settled = { ok: true, outcome: await doRefresh(options) };
+        settled = { ok: true, outcome: await doRefresh(options, generation) };
       } catch (retryError) {
         settled = { ok: false, error, waitersError: retryError };
       }
     }
   }
+  // 다시 띄우기(E2E 이어 쓰기) 뒤에 끝난 갱신 — 잠금·대기열은 리셋이 이미 비웠고 지금 것은 새 테스트의 것이다(WD-1431).
+  if (isStaleRefresh(generation)) throw new StaleRefreshError();
   // 아래 구간은 await 없이 이어진다 — 잠금을 풀고 대기열을 정산한다.
   const waiters = failedQueue;
   failedQueue = [];
@@ -444,13 +503,18 @@ async function runRefresh(options: { bestEffort?: boolean } = {}): Promise<Refre
  * <p>성공은 **자기 갱신의 토큰 응답까지 실은** {@link RefreshOutcome} 으로 돌린다 — refreshSession 이 자기 갱신의
  * memberships·mustChangePassword 를 잃지 않게(WD-1141 리뷰 4).
  */
-async function doRefresh(options: { bestEffort?: boolean } = {}): Promise<RefreshOutcome> {
+async function doRefresh(
+  options: { bestEffort?: boolean } = {},
+  generation: number = refreshGeneration,
+): Promise<RefreshOutcome> {
   let data: TokenResponse;
   let tenantId: number | null;
   try {
     // 회전 경쟁의 패자 401 을 곧바로 세션 종료로 넘겨 이긴 탭까지 로그아웃시키지 않도록,
     // 탭 사이 잠금(WD-438)과 401 재확인(WD-1141)까지 postRefresh 가 맡는다.
-    ({ data } = await postRefresh());
+    ({ data } = await postRefresh(generation));
+    // 응답을 기다리는 사이 앱을 다시 띄웠으면(E2E 이어 쓰기) 앞 테스트의 토큰을 새 테스트에 넣지 않는다(WD-1431).
+    if (isStaleRefresh(generation)) throw new StaleRefreshError();
 
     // 다른 사용자의 토큰이면 새 토큰을 쓰지 않는다(WD-1122) — 저장·테넌트 게시·대기 요청 재개보다 먼저 판정한다.
     // 둘 다 디코드된 때만 비교하고, 로그아웃(hasSession 삭제)은 하지 않고 `/` 로 하드 이동해 캐시·폼을 폐기한다.
@@ -471,6 +535,8 @@ async function doRefresh(options: { bestEffort?: boolean } = {}): Promise<Refres
       unavailableWorkspaces: data.unavailableWorkspaces ?? [],
     });
   } catch (refreshError) {
+    // 다시 띄우기 뒤에 끝난 갱신은 성공이든 실패든 만료 표식·세션 종료(하드 리로드)를 하지 않고 거절만 한다(WD-1431).
+    if (isStaleRefresh(generation)) throw refreshError;
     // 다른 사용자 감지는 위에서 이미 큐·표식·이동을 끝냈다 — 로그아웃 경로(hasSession 삭제)로 흘리지 않는다(WD-1122)
     if (refreshError instanceof UserSwitchedError) throw refreshError;
     // 401 만료인지 한 번 판정해 표식과 안내에 함께 쓴다 — 같은 오류를 두 번 판정하지 않게.
@@ -556,10 +622,13 @@ const ROTATION_POLL_MS = 50;
  * 잼에 반영된 뒤라야 다른 탭이 재전송을 시작할 수 있기 때문이다(WD-1141). 표식을 못 쓰는 환경(사생활 보호 모드 등)은
  * 표식 없이 진행한다 — 그 환경의 이 탭 갱신은 그대로이고, 영향을 받는 건 다른 탭의 재확인뿐이다.
  */
-async function postRefreshOnce(): Promise<{ data: TokenResponse }> {
+async function postRefreshOnce(generation: number): Promise<{ data: TokenResponse }> {
   const response = await axios.post<TokenResponse>('/api/v1/auth/refresh', null, {
     withCredentials: true,
   });
+  // 응답을 기다리는 사이 E2E 이어 쓰기가 앱을 다시 띄웠으면(세대가 바뀜) 표식을 쓰지 않는다 — 다시 띄우기가 저장소를 새 테스트의
+  // 시작 값으로 갈아 끼운 뒤라, 앞 테스트의 갱신이 새 테스트 저장소에 회전 표식을 남기게 된다(WD-1431 리뷰 4). 운영은 세대가 늘 같다.
+  if (isStaleRefresh(generation)) return response;
   try {
     localStorage.setItem(REFRESH_ROTATED_KEY, String(Date.now()));
   } catch {
@@ -641,15 +710,21 @@ function hasCrossTabRefreshLock(): boolean {
  * 세션 종료(표식·이동)는 호출자(doRefresh)가 맡는다.
  * 대기 중 다른 탭이 `hasSession` 을 지우면 그 탭이 이미 세션을 끝낸 것이므로 재전송하지 않는다.
  */
-export async function postRefresh(): Promise<{ data: TokenResponse }> {
+export async function postRefresh(generation: number = refreshGeneration): Promise<{ data: TokenResponse }> {
+  // generation: 이 갱신을 시작할 때의 세대(WD-1431) — 기본값은 부른 시점의 세대라 AuthContext 부팅 갱신(authApi.refresh)도 저절로 잡힌다.
   return withCrossTabRefreshLock(async () => {
+    // 교차 탭 잠금을 기다리는 사이 앱을 다시 띄웠으면(세대가 바뀜) 보내지 않는다 — 응답 뒤에만 낡음을 보면 새 테스트가 실제 /auth/refresh 를
+    // 한 번 더 받는다(WD-1431 리뷰). 운영은 세대가 늘 같다.
+    if (isStaleRefresh(generation)) throw new StaleRefreshError();
     // 재전송 안전 판정의 기준 — 보낼 그 시점의 표식과 다르면 다른 탭이 방금 회전했다는 뜻이다
     let seen = readRotatedAt();
     try {
-      return await postRefreshOnce();
+      return await postRefreshOnce(generation);
     } catch (error) {
       // 재전송은 401 에만 한다 — 네트워크·서버 오류는 재전송으로 늘리지 않는다
       if (!isUnauthorizedError(error)) throw error;
+      // 그사이 E2E 이어 쓰기가 앱을 다시 띄웠으면(세대가 바뀜) 새 테스트의 저장소를 읽거나 재전송하지 않는다(WD-1431). 운영은 세대가 늘 같다.
+      if (isStaleRefresh(generation)) throw error;
       if (hasCrossTabRefreshLock()) throw error;
       if (!readAuthFlag()) throw error; // 이미 세션 종료 (표식 읽기 실패도 여기서 끊는다 — WD-1141 반려 3차 6)
       const deadline = Date.now() + REFRESH_RACE_RECHECK_WINDOW_MS;
@@ -657,10 +732,11 @@ export async function postRefresh(): Promise<{ data: TokenResponse }> {
         // 이긴 탭이 회전 표식을 쓸 때까지 기다린다 — 표식이 안 바뀌면(진짜 세션 종료) 재전송하지 않는다
         const rotated = await waitForRotation(seen, deadline);
         if (!rotated) break;
+        if (isStaleRefresh(generation)) break; // 기다리는 사이 앱을 다시 띄움(WD-1431) — 위와 같은 까닭
         if (!readAuthFlag()) break; // 대기 중 다른 탭이 세션을 끝냄
         seen = readRotatedAt(); // 이번 재전송 시점의 표식 — 다음 회전을 이 값과 비교한다
         try {
-          return await postRefreshOnce();
+          return await postRefreshOnce(generation);
         } catch (recheckError) {
           // 다른 패자가 방금 먼저 회전시켰다는 뜻 → 표식이 다시 바뀔 때를 기다렸다 한 번 더(재확인 창 안에서만)
           if (!isUnauthorizedError(recheckError)) break;

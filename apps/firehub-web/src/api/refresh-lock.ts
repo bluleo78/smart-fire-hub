@@ -11,7 +11,8 @@
  *
  * <p>Web Locks 가 없는 환경(보안 컨텍스트가 아닌 http 등)에서는 예전처럼 잠금 없이 갱신한다.
  */
-const REFRESH_LOCK_NAME = 'firehub-auth-refresh';
+// E2E fixture(reuse-app.ts)도 테스트 끝에 이 잠금이 남았는지 보므로 export 한다 — 이 파일은 import 가 없어 fixture 가 읽어도 안전하다(WD-1431).
+export const REFRESH_LOCK_NAME = 'firehub-auth-refresh';
 
 /** fn(토큰 갱신 요청)을 탭 사이 잠금 안에서 실행한다. 잠금을 쓸 수 없으면 그대로 실행한다. */
 export function withCrossTabRefreshLock<T>(fn: () => Promise<T>): Promise<T> {

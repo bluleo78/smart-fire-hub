@@ -37,6 +37,12 @@ export function recordNavigation(key: string, kind: NavigationKind): void {
   currentKey = key;
 }
 
+/** E2E 앱 이어 쓰기 전용(WD-1431) — 앞 테스트의 이동 깊이 기록이 다음 테스트의 useGoBack 판정에 남지 않게 비운다. */
+export function resetAppHistoryForTest(): void {
+  depthByKey.clear();
+  currentKey = null;
+}
+
 /** 이 위치에서 뒤로 가면 앱 안의 이전 화면이 나오는가 */
 export function hasInAppHistory(key: string): boolean {
   return (depthByKey.get(key) ?? 0) > 0;

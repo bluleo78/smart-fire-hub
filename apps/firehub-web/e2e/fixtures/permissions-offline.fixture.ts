@@ -1,6 +1,7 @@
 import type { Page, Route } from '@playwright/test';
 
 import { expect } from './auth.fixture';
+import { markReusedPageDirty } from './reuse-app';
 
 /**
  * WD-1234: 권한 조회(GET /auth/me/permissions)가 오프라인으로 멈춘(pending + paused) 상태를 만드는 공용 헬퍼.
@@ -13,6 +14,8 @@ import { expect } from './auth.fixture';
  * 실제 네트워크를 끊지 않아 lazy 라우트 청크는 그대로 받아진다.
  */
 export async function setBrowserOnline(page: Page, online: boolean) {
+  // evaluate 로 navigator.onLine 을 덮어쓰는 것은 E2E 이어 쓰기의 API 감싸기로 잡히지 않는다 — 더럽힘으로 직접 표시해 끝나면 컨텍스트를 버린다(WD-1431).
+  markReusedPageDirty(page);
   await page.evaluate((value) => {
     Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => value });
     window.dispatchEvent(new Event(value ? 'online' : 'offline'));
@@ -27,6 +30,8 @@ export const PAUSE_SETTLE_MS = 1500;
  * 숨긴 동안 TanStack Query 의 재시도는 온라인이어도 멈춘다(paused) — WD-1234 리뷰 후속 재현용.
  */
 export async function setTabVisible(page: Page, visible: boolean) {
+  // document.visibilityState 를 evaluate 로 덮어쓰므로 위 setBrowserOnline 과 같이 더럽힘으로 표시한다(WD-1431).
+  markReusedPageDirty(page);
   await page.evaluate((value) => {
     Object.defineProperty(document, 'visibilityState', {
       configurable: true,

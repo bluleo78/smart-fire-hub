@@ -85,6 +85,11 @@ if (typeof document !== "undefined") {
   )
 }
 
+/** E2E 앱 이어 쓰기 전용(WD-1431) — 앞 테스트의 포인터 대상이 다음 테스트의 대화상자 트리거 추정에 쓰이지 않게 비운다. */
+export function resetDialogFocusRestoreForTest(): void {
+  lastPointer = null
+}
+
 // 누른 요소가 아이콘 등 자식일 때 실제 조작 요소(버튼·링크 등)로 올려 잡는다.
 const INTERACTIVE_SELECTOR = 'button, a[href], [tabindex], input, select, textarea, [role="button"]'
 

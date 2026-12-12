@@ -13,6 +13,7 @@ import type { Page } from '@playwright/test';
 
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
+import { markReusedPageDirty } from '../../fixtures/reuse-app';
 
 /** SSE 이벤트 직렬화 */
 function sseEvent(data: Record<string, unknown>): string {
@@ -365,6 +366,10 @@ test.describe('MessageBubble — navigate_to tool (navigate 경로)', () => {
    * TOOL_LABELS['navigate_to'], formatToolDetail: input.prompt 경로
    */
   test('MB-09: navigate_to tool → 페이지 이동 라벨 표시', async ({ authenticatedPage: page }) => {
+    // 「페이지 이동」 은 지연 위젯(NavigateToWidget) 청크가 오는 동안의 Suspense 자리표시(WidgetSkeleton) 라벨이다 — 문서가 그 청크를
+    // 이미 받아 두었으면 자리표시 없이 위젯이 바로 그려진다. 이어 쓰는 문서는 앞 테스트(같은 테스트의 반복 포함)가 받은 청크를 모듈
+    // 캐시에 들고 있어 되돌릴 수 없으므로 새 문서에서 연다(WD-1431).
+    markReusedPageDirty(page);
     await mockAiSessions(page, 'mb-09-session');
 
     await page.route(

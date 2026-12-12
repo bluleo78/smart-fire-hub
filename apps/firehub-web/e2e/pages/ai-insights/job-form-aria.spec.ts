@@ -28,6 +28,9 @@ const presetSelect = (page: Page) => page.locator('#job-cron-preset');
 async function chooseCustom(page: Page) {
   await presetSelect(page).click();
   await page.getByRole('option', { name: '직접 입력' }).click();
+  // 목록이 닫히며 초점이 선택 칸으로 돌아올 때까지 기다린다 — 그 복귀보다 먼저 Cron 칸에 치면 복귀가 초점을 빼앗아 공백이 목록을
+  // 다시 연다(job-cron-custom-input.spec.ts 의 같은 도우미와 같은 까닭, WD-1431 Task 4 리뷰).
+  await expect(presetSelect(page)).toBeFocused();
 }
 
 /** 기존 작업 상세를 지정한 cron 으로 띄운다(나중 등록 라우트가 이긴다). */

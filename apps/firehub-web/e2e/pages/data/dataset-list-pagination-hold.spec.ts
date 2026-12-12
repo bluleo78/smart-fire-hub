@@ -6,6 +6,7 @@ import { expect, test } from '../../fixtures/auth.fixture';
 import { grantDatasetPermissions } from '../../fixtures/dataset.fixture';
 import { failPageRequests, holdRequests } from '../../fixtures/hold-api';
 import { expectOfflineNoticeExposed, isUnderInert } from '../../fixtures/inert-a11y';
+import { markReusedPageDirty } from '../../fixtures/reuse-app';
 
 /**
  * 데이터셋 목록 쪽 이동 유지 (WD-982)
@@ -208,6 +209,8 @@ test('온라인에서 다음 쪽 재시도가 멈춰도(탭 숨김) 오프라인
   // 2쪽(page=1)을 계속 500 으로 — 재시도(1회, 지연) 동안 대기 상태가 된다
   await failPageRequests(page, API, 1);
   // 문서를 숨김으로 만든다 — TanStack focusManager 는 document.visibilityState 를 보고, 숨김이면 재시도를 멈춰 paused 가 된다
+  // evaluate 로 문서 전역을 덮어쓰는 것은 E2E 이어 쓰기의 API 감싸기로 잡히지 않는다 — 더럽힘으로 표시해 끝나면 컨텍스트를 버린다(WD-1431)
+  markReusedPageDirty(page);
   await page.evaluate(() => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });

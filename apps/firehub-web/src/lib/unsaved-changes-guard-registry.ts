@@ -157,6 +157,16 @@ export function bypassNextPopstateGuard(): () => void {
 }
 
 /**
+ * E2E 앱 이어 쓰기 전용(WD-1431) — 앞 테스트가 남긴 우회 표시·가드·차단 조건을 비운다.
+ * installed 와 popstate 리스너는 그대로 둔다 — 문서당 한 번, BrowserRouter 보다 먼저 등록돼야 하므로 다시 설치하지 않는다.
+ */
+export function resetGuardRegistryForTest(): void {
+  bypassNextPop = false;
+  activeGuards.clear();
+  leaveBlockers.clear();
+}
+
+/**
  * 전역 popstate 인터셉터를 설치한다. 앱 부팅 시(React 렌더 이전) 1회만 호출해야
  * `BrowserRouter`가 자신의 리스너를 등록하기 전에 우리 리스너가 먼저 등록되도록
  * 보장할 수 있다. 여러 번 호출해도 안전하다(idempotent).

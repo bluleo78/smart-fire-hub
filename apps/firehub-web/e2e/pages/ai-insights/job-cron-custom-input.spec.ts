@@ -34,16 +34,23 @@ const UNSET = '실행 주기를 설정하세요';
 const EMPTY_CREATE = 'Cron 표현식이 비어 있어 만들 수 없습니다.';
 const EMPTY_SAVE = 'Cron 표현식이 비어 있어 저장할 수 없습니다.';
 
-/** 실행 주기에서 「직접 입력」을 고른다. */
+/**
+ * 실행 주기에서 「직접 입력」을 고른다.
+ * 고른 뒤 목록이 닫히며 초점이 선택 칸(트리거)으로 돌아올 때까지 기다린다(WD-1431 Task 4 리뷰 I3). 그 복귀보다 먼저 다음 동작이
+ * Cron 칸에 치기 시작하면 복귀가 초점을 빼앗아, 이어 치는 공백이 트리거의 목록을 다시 열고 남은 글자·클릭이 열린 목록으로 갔다
+ * (실패 순간 스냅샷: #job-cron-preset data-state=open). 이어 쓰기 켬·끔 모두 부하에서 드물게 났다.
+ */
 async function chooseCustom(page: Page) {
   await presetSelect(page).click();
   await page.getByRole('option', { name: '직접 입력' }).click();
+  await expect(presetSelect(page)).toBeFocused();
 }
 
-/** 트리거 유형을 고른다. */
+/** 트리거 유형을 고른다 — 「직접 입력」과 같은 까닭으로 초점이 선택 칸으로 돌아올 때까지 기다린다. */
 async function chooseTrigger(page: Page, label: string) {
   await page.locator('#job-trigger-type').click();
   await page.getByRole('option', { name: label }).click();
+  await expect(page.locator('#job-trigger-type')).toBeFocused();
 }
 
 /** 기존 작업 상세를 지정한 cron 으로 띄운다(나중 등록 라우트가 이긴다). */
