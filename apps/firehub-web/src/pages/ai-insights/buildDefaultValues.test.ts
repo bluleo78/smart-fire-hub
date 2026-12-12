@@ -36,6 +36,24 @@ describe('buildDefaultValues channels 기본값 (WD-1485)', () => {
   });
 });
 
+/** WD-1489: 편집 폼도 서버처럼 목록 아닌 수신자 필드는 빈 목록, 목록이면 숫자·문자열만 읽는다. */
+describe('buildDefaultValues 수신자 필드 (WD-1489)', () => {
+  const channelsOf = (channel: Record<string, unknown>) =>
+    buildDefaultValues({ ...job('SCHEDULE', {}), config: { channels: [channel] } }).config.channels;
+
+  it('목록 아닌 recipientUserIds·recipientEmails(문자열·숫자)는 빈 목록으로 채운다', () => {
+    expect(channelsOf({ type: 'CHAT', recipientUserIds: '12', recipientEmails: 7 })).toEqual([
+      { type: 'CHAT', recipientUserIds: [], recipientEmails: [] },
+    ]);
+  });
+
+  it('목록이면 userIds 는 숫자만, emails 는 문자열만 남긴다', () => {
+    expect(channelsOf({ type: 'EMAIL', recipientUserIds: [1, 'a', null], recipientEmails: ['a@b.c', 3] })).toEqual([
+      expect.objectContaining({ recipientUserIds: [1], recipientEmails: ['a@b.c'] }),
+    ]);
+  });
+});
+
 describe('buildDefaultValues anomaly.enabled', () => {
   it.each([
     ['ANOMALY', true],

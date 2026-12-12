@@ -1,6 +1,18 @@
+import { CHANNEL_TYPE_LABELS } from '@/lib/validations/proactive-job';
+
 /** 호출마다 새 객체를 만든다 — 중첩 배열까지 공유되어 한 화면의 변경이 다른 화면으로 번지는 일을 막기 위해서다. */
 function defaultChannels(): unknown[] {
   return [{ type: 'CHAT', recipientUserIds: [], recipientEmails: [] }];
+}
+
+/** 알려진 채널 type 인지 — Object 프로토타입 키(constructor 등)는 제외하려고 hasOwn 을 쓴다. */
+function isKnownType(type: string): boolean {
+  return Object.hasOwn(CHANNEL_TYPE_LABELS, type);
+}
+
+/** 목록이면 지정한 타입의 원소만 남기고, 목록이 아니면 빈 목록을 돌려준다. */
+function pickList(value: unknown, kind: 'number' | 'string'): unknown[] {
+  return Array.isArray(value) ? value.filter((v) => typeof v === kind) : [];
 }
 
 /**
@@ -10,14 +22,20 @@ function defaultChannels(): unknown[] {
 function normalizeChannelItem(item: unknown): unknown[] {
   if (typeof item === 'string') {
     const type = item.trim().toUpperCase();
-    return type ? [type] : [];
+    // 모르는 type 은 서버가 어느 채널로도 보내지 않으므로 숨긴다 (WD-1489)
+    return isKnownType(type) ? [type] : [];
   }
   if (item && typeof item === 'object' && !Array.isArray(item)) {
     const rawType = (item as { type?: unknown }).type;
     // 서버는 type 이 null 이 아니면 문자열로 바꿔 읽는다(맵 항목)
     if (rawType === undefined || rawType === null) return [];
     const type = String(rawType).trim().toUpperCase();
-    return type ? [{ ...(item as object), type }] : [];
+    if (!isKnownType(type)) return [];
+    const normalized: Record<string, unknown> = { ...(item as object), type };
+    // 수신자 필드는 서버 parseUserIds·parseEmails 처럼 — 목록이 아니면 빈 목록, 목록이면 숫자·문자열만 (WD-1489)
+    if ('recipientUserIds' in normalized) normalized.recipientUserIds = pickList(normalized.recipientUserIds, 'number');
+    if ('recipientEmails' in normalized) normalized.recipientEmails = pickList(normalized.recipientEmails, 'string');
+    return [normalized];
   }
   return [];
 }
