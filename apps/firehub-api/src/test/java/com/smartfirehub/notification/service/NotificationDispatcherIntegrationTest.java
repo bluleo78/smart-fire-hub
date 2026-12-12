@@ -139,6 +139,40 @@ class NotificationDispatcherIntegrationTest extends IntegrationTestBase {
         .noneMatch(r -> r.channelType() == ChannelType.CHAT);
   }
 
+  /** 외부 메일 주소 둘이 실제 DB 에 주소마다 한 행씩 적재된다(WD-1461 — 같은 키로 뭉쳐 첫 주소만 남던 문제). */
+  @Test
+  void enqueue_twoExternalEmails_persistsOneRowEach() {
+    UUID corr = UUID.randomUUID();
+    NotificationRequest req =
+        new NotificationRequest(
+            "TEST_EXTERNAL",
+            null,
+            null,
+            corr,
+            new Payload(
+                Payload.PayloadType.STANDARD,
+                "t",
+                "s",
+                List.of(),
+                List.of(),
+                List.of(),
+                Map.of(),
+                Map.of()),
+            null,
+            List.of(
+                new Recipient(null, "a@x.com", EnumSet.of(ChannelType.EMAIL)),
+                new Recipient(null, "b@x.com", EnumSet.of(ChannelType.EMAIL))));
+
+    dispatcher.enqueue(req);
+    dispatcher.enqueue(req); // 같은 요청 재시도는 주소별로 한 번만
+
+    var rows = repo.findByCorrelation(corr);
+    assertThat(rows)
+        .extracting(NotificationOutboxRepository.NotificationOutboxRow::recipientAddress)
+        .containsExactlyInAnyOrder("a@x.com", "b@x.com");
+    assertThat(rows).allMatch(r -> r.channelType() == ChannelType.EMAIL);
+  }
+
   /** 위 테스트용 — 수신자가 SLACK 만 요청한다(바인딩이 없으면 CHAT 폴백으로 떨어지는 형태). */
   private NotificationRequest slackRequest(UUID corr) {
     return new NotificationRequest(
@@ -175,6 +209,7 @@ class NotificationDispatcherIntegrationTest extends IntegrationTestBase {
             Map.of(),
             Map.of()),
         null,
-        List.of(new Recipient(null, null, EnumSet.of(ChannelType.CHAT))));
+        // 외부 수신자(userId 없음)는 CHAT 수신함이 없어 라우팅에서 빠진다(WD-1461) — 내부 사용자로 CHAT 을 요청한다.
+        List.of(new Recipient(userId, null, EnumSet.of(ChannelType.CHAT))));
   }
 }

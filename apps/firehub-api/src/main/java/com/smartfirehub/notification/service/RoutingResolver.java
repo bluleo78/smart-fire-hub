@@ -15,6 +15,8 @@ import org.springframework.stereotype.Component;
  * DB CHECK로 항상 enabled
  *
  * <p>authStrategy는 {@link ChannelType} enum 자체에서 읽어 Channel Bean 유무와 무관하게 판단.
+ *
+ * <p>외부 수신자(userId 없음)는 선호·바인딩·CHAT 수신함이 없으므로 EMAIL 만 통과하고, 폴백·안내 없이 비어 있을 수 있다(WD-1461).
  */
 @Component
 public class RoutingResolver {
@@ -41,6 +43,26 @@ public class RoutingResolver {
   public ResolvedRouting resolve(Recipient recipient) {
     List<ChannelType> resolved = new ArrayList<>();
     Map<ChannelType, String> skipped = new EnumMap<>(ChannelType.class);
+
+    // 외부 수신자(userId 없음): 사용자 선호·바인딩·CHAT 수신함이 없으므로 저장소를 조회하지 않는다.
+    // (조회하면 Long → long 언박싱에서 NPE). 주소로 직접 보낼 수 있는 EMAIL 만 통과시키고
+    // 나머지는 skip 한다. CHAT 폴백도 더하지 않는다 — 외부 주소에는 채팅 수신함이 없다.
+    if (recipient.userId() == null) {
+      for (ChannelType ch : recipient.requestedChannels()) {
+        if (ch == ChannelType.EMAIL) {
+          // 주소가 없으면 보낼 곳이 없다 — 행을 만들어 봐야 발송이 실패·재시도만 반복하고, 주소 없는 수신자끼리 같은 키로 뭉친다(리뷰)
+          String addr = recipient.externalAddressIfAny();
+          if (addr == null || addr.isBlank()) {
+            skipped.put(ch, "EXTERNAL_ADDRESS_MISSING");
+          } else {
+            resolved.add(ch);
+          }
+        } else {
+          skipped.put(ch, "EXTERNAL_ONLY_EMAIL");
+        }
+      }
+      return new ResolvedRouting(resolved, skipped, false);
+    }
 
     for (ChannelType ch : recipient.requestedChannels()) {
       // CHAT은 opt-out 불가 (DB CHECK로 보장되지만 방어적으로도 건너뛰지 않음)

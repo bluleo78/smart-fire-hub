@@ -13,6 +13,8 @@ import com.smartfirehub.notification.Payload;
 import com.smartfirehub.notification.Recipient;
 import com.smartfirehub.notification.repository.NotificationOutboxRepository;
 import com.smartfirehub.notification.repository.NotificationOutboxRepository.NotificationOutboxRow;
+import com.smartfirehub.notification.repository.UserChannelBindingRepository;
+import com.smartfirehub.notification.repository.UserChannelPreferenceRepository;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
@@ -118,6 +120,44 @@ class NotificationDispatcherTest {
     enabled().enqueue(req);
 
     verify(outboxRepo, never()).insertIfAbsent(any());
+  }
+
+  // 외부 수신자 둘(userId=null)이 실제 RoutingResolver 를 거쳐도 EMAIL 행 둘이 서로 다른 키로 적재돼야 한다.
+  // 모킹된 resolver 로는 실제 NPE(저장소 조회 시 userId 언박싱)를 못 잡으므로 저장소만 모킹하고 호출 금지를 검증한다 (WD-1461).
+  @Test
+  void enqueue_externalRecipients_realResolver_insertsDistinctEmailRows() {
+    UserChannelPreferenceRepository prefRepo =
+        org.mockito.Mockito.mock(UserChannelPreferenceRepository.class);
+    UserChannelBindingRepository bindingRepo =
+        org.mockito.Mockito.mock(UserChannelBindingRepository.class);
+    NotificationDispatcher dispatcher =
+        new NotificationDispatcher(
+            new RoutingResolver(prefRepo, bindingRepo),
+            outboxRepo,
+            keyGen,
+            notifier,
+            objectMapper,
+            true);
+    Recipient a = new Recipient(null, "a@x.com", EnumSet.of(ChannelType.EMAIL));
+    Recipient b = new Recipient(null, "b@x.com", EnumSet.of(ChannelType.EMAIL));
+    NotificationRequest req =
+        new NotificationRequest(
+            "TEST_EVENT", null, 99L, UUID.randomUUID(), samplePayload(), null, List.of(a, b));
+
+    dispatcher.enqueue(req);
+
+    ArgumentCaptor<NotificationOutboxRow> captor =
+        ArgumentCaptor.forClass(NotificationOutboxRow.class);
+    verify(outboxRepo, times(2)).insertIfAbsent(captor.capture());
+    assertThat(captor.getAllValues())
+        .extracting(NotificationOutboxRow::idempotencyKey)
+        .doesNotHaveDuplicates();
+    // CHAT·ADVISORY 행 없이 EMAIL 만 적재된다
+    assertThat(captor.getAllValues())
+        .extracting(NotificationOutboxRow::channelType)
+        .containsExactly(ChannelType.EMAIL, ChannelType.EMAIL);
+    // 외부 수신자는 선호·바인딩 저장소를 조회하지 않는다
+    org.mockito.Mockito.verifyNoInteractions(prefRepo, bindingRepo);
   }
 
   @Test
