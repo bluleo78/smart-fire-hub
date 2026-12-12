@@ -10,10 +10,12 @@ import com.smartfirehub.proactive.dto.ProactiveResult;
 import com.smartfirehub.proactive.service.delivery.DeliveryAudience;
 import com.smartfirehub.proactive.service.delivery.DeliveryAudienceFixtures;
 import com.smartfirehub.proactive.service.delivery.ReportDeliveryAccess;
+import com.smartfirehub.user.dto.UserResponse;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.function.UnaryOperator;
 import org.junit.jupiter.api.Test;
 
@@ -446,7 +448,8 @@ class ProactiveJobNotificationMapperTest {
             false);
 
     List<NotificationRequest> requests =
-        ProactiveJobNotificationMapper.toRequests(job, 100L, sampleResult(), audience, ALL_RECEIVABLE);
+        ProactiveJobNotificationMapper.toRequests(
+            job, 100L, sampleResult(), audience, ALL_RECEIVABLE);
 
     assertThat(requests).hasSize(2);
     NotificationRequest open = requests.get(0);
@@ -672,5 +675,103 @@ class ProactiveJobNotificationMapperTest {
 
   private ProactiveResult sampleResult() {
     return new ProactiveResult("제목", List.of(), null, null, "요약", null);
+  }
+
+  /** 채널 하나짜리 config — 수신자 id·외부 주소만 바꿔 쓴다. */
+  private static Map<String, Object> channelConfig(
+      String type, List<Integer> userIds, List<String> emails) {
+    return Map.of(
+        "channels",
+        List.of(Map.of("type", type, "recipientUserIds", userIds, "recipientEmails", emails)));
+  }
+
+  private static UserResponse user(long id, String email) {
+    return new UserResponse(id, "u" + id, email, "이름" + id, true, LocalDateTime.now(), false);
+  }
+
+  /** 6인자 toRequests 로 만든 요청들의 수신자를 모두 펼친다 — 판정 묶음이 갈려도 주소 거르기를 한 번에 본다(WD-1463). */
+  private List<Recipient> recipientsOf(
+      ProactiveJobResponse job, Function<List<Long>, List<UserResponse>> activeUsers) {
+    return ProactiveJobNotificationMapper.toRequests(
+            job,
+            100L,
+            sampleResult(),
+            DeliveryAudienceFixtures.visibleFor(99L, 20L),
+            ALL_RECEIVABLE,
+            activeUsers)
+        .stream()
+        .flatMap(r -> r.recipients().stream())
+        .toList();
+  }
+
+  @Test
+  void externalEmailSameAsRegisteredUser_isNotDuplicated() {
+    ProactiveJobResponse job =
+        sampleJob(channelConfig("EMAIL", List.of(20), List.of("B@X.com")), 99L);
+
+    List<Recipient> recipients = recipientsOf(job, ids -> List.of(user(20L, "b@x.com")));
+
+    // 등록 사용자 20 하나뿐 — 같은 주소의 외부 수신자는 만들지 않는다(직접 발송 경로 WD-299 와 같게)
+    assertThat(recipients).hasSize(1);
+    assertThat(recipients.get(0).userId()).isEqualTo(20L);
+  }
+
+  @Test
+  void externalEmailSameAsChatOnlyUser_isKept() {
+    Map<String, Object> config =
+        Map.of(
+            "channels",
+            List.of(
+                Map.of(
+                    "type", "CHAT", "recipientUserIds", List.of(20), "recipientEmails", List.of()),
+                Map.of(
+                    "type",
+                    "EMAIL",
+                    "recipientUserIds",
+                    List.of(),
+                    "recipientEmails",
+                    List.of("b@x.com"))));
+    // EMAIL 채널의 사용자 목록이 비면 작업 주인(99)이 받는다 — 20 은 CHAT 만
+    ProactiveJobResponse job = sampleJob(config, 99L);
+
+    // 실제 리졸버처럼 요청한 id 만 돌려준다 — EMAIL 수신자는 주인(99)뿐이라 20 은 해석 대상이 아니다
+    List<Recipient> recipients =
+        recipientsOf(job, ids -> ids.contains(20L) ? List.of(user(20L, "b@x.com")) : List.of());
+
+    assertThat(recipients).anyMatch(r -> r.userId() == null);
+  }
+
+  @Test
+  void externalEmailOfInactiveUser_isKept() {
+    ProactiveJobResponse job =
+        sampleJob(channelConfig("EMAIL", List.of(20), List.of("b@x.com")), 99L);
+
+    // 정지·제거돼 activeUsers 가 못 찾은 사용자의 주소는 외부 수신자로 그대로 간다
+    assertThat(recipientsOf(job, ids -> List.of())).anyMatch(r -> r.userId() == null);
+  }
+
+  /** 주소 해석(DB 조회)이 실패해도 알림 전체를 잃지 않는다 — 거르지 않고 외부 수신자를 그대로 둔다(fail-open). */
+  @Test
+  void externalEmailLookupFailure_keepsExternalAndDoesNotThrow() {
+    ProactiveJobResponse job =
+        sampleJob(channelConfig("EMAIL", List.of(20), List.of("b@x.com")), 99L);
+
+    List<Recipient> recipients =
+        recipientsOf(
+            job,
+            ids -> {
+              throw new IllegalStateException("db down");
+            });
+
+    assertThat(recipients).hasSize(2);
+    assertThat(recipients).anyMatch(r -> r.userId() == null);
+  }
+
+  @Test
+  void externalEmailDifferentFromUser_isKept() {
+    ProactiveJobResponse job =
+        sampleJob(channelConfig("EMAIL", List.of(20), List.of("other@x.com")), 99L);
+
+    assertThat(recipientsOf(job, ids -> List.of(user(20L, "b@x.com")))).hasSize(2);
   }
 }

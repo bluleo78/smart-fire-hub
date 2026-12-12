@@ -11,16 +11,22 @@ import com.smartfirehub.proactive.service.delivery.EmailDeliveryChannel;
 import com.smartfirehub.proactive.service.delivery.ReportDeliveryAccess;
 import com.smartfirehub.proactive.util.ProactiveConfigParser;
 import com.smartfirehub.proactive.util.ProactiveConfigParser.ChannelConfig;
+import com.smartfirehub.user.dto.UserResponse;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.UnaryOperator;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * ProactiveJob 실행 결과를 NotificationDispatcher가 받는 {@link NotificationRequest}로 변환.
@@ -38,6 +44,8 @@ import java.util.function.UnaryOperator;
  * 필터 대상이 아니다.
  */
 public final class ProactiveJobNotificationMapper {
+
+  private static final Logger log = LoggerFactory.getLogger(ProactiveJobNotificationMapper.class);
 
   private ProactiveJobNotificationMapper() {}
 
@@ -61,7 +69,30 @@ public final class ProactiveJobNotificationMapper {
       ProactiveResult result,
       DeliveryAudience audience,
       UnaryOperator<List<Long>> receivableUsers) {
+    // 주소 해석 함수 없음 — 등록 수신자 주소와 같은 외부 주소를 거르지 않는 형태(실제 발송 경로는 6인자를 쓴다)
+    return toRequests(job, executionId, result, audience, receivableUsers, ids -> List.of());
+  }
+
+  /**
+   * {@link #toRequests(ProactiveJobResponse, Long, ProactiveResult, DeliveryAudience,
+   * UnaryOperator)} 에 더해, 등록 수신자와 같은 메일 주소로 적힌 외부 주소를 거른다(WD-1463).
+   *
+   * <p>직접 발송 경로(WD-299)는 등록 수신자 주소와 같은 외부 주소를 한 사람으로 본다. 아웃박스 경로도 같게 해 같은 리포트가 두 번 가지 않게 한다. 판정별로
+   * 묶기 전에 거르므로 걸러진 주소는 어느 묶음에도 들어가지 않는다. 메일 수신을 끈(opt-out) 사용자의 주소도 거른다 — 그 사용자는 다른 채널로 받으므로 외부 칸으로
+   * 수신 거부를 우회하지 않게 한다. 정지·제거 사용자는 {@code activeUsers} 가 돌려주지 않아 그 주소는 외부 수신자로 남는다.
+   *
+   * @param activeUsers 사용자 id 목록 → 지금 받을 수 있는 사용자(주소 포함). 실패하면 거르지 않고 진행한다(fail-open — 최악이 예전처럼 중복
+   *     한 통)
+   */
+  public static List<NotificationRequest> toRequests(
+      ProactiveJobResponse job,
+      Long executionId,
+      ProactiveResult result,
+      DeliveryAudience audience,
+      UnaryOperator<List<Long>> receivableUsers,
+      Function<List<Long>, List<UserResponse>> activeUsers) {
     Objects.requireNonNull(receivableUsers, "receivableUsers");
+    Objects.requireNonNull(activeUsers, "activeUsers");
     // 채널 설정 파싱 → 사용자별로 수신 채널 집합 묶기
     List<ChannelConfig> configs = ProactiveConfigParser.parseChannels(job.config());
 
@@ -69,6 +100,8 @@ public final class ProactiveJobNotificationMapper {
     Map<Long, EnumSet<ChannelType>> userChannels = new LinkedHashMap<>();
     // 외부 이메일 주소 (user id 없이 발송)
     List<Recipient> externalRecipients = new ArrayList<>();
+    // EMAIL 채널로 받는 등록 사용자 id — 이들의 주소와 같은 외부 주소를 뒤에서 걸러 낸다
+    Set<Long> emailUserIds = new LinkedHashSet<>();
 
     for (ChannelConfig cfg : configs) {
       ChannelType channelType = mapChannelType(cfg.type());
@@ -82,6 +115,7 @@ public final class ProactiveJobNotificationMapper {
       }
       for (Long uid : userIds) {
         userChannels.computeIfAbsent(uid, k -> EnumSet.noneOf(ChannelType.class)).add(channelType);
+        if (channelType == ChannelType.EMAIL) emailUserIds.add(uid);
       }
 
       // 외부 이메일 (EMAIL 채널에만 해당)
@@ -91,6 +125,26 @@ public final class ProactiveJobNotificationMapper {
           externalRecipients.add(new Recipient(null, email, EnumSet.of(ChannelType.EMAIL)));
         }
       }
+    }
+
+    // 등록 사용자 주소와 같은 외부 이메일은 한 사람이다 — 판정별로 묶기 전에 걸러 같은 리포트가 두 번 가지 않게 한다(WD-1463)
+    if (!externalRecipients.isEmpty() && !emailUserIds.isEmpty()) {
+      Set<String> registered = new HashSet<>();
+      try {
+        for (UserResponse u : activeUsers.apply(new ArrayList<>(emailUserIds))) {
+          if (u.email() != null && !u.email().isBlank()) {
+            registered.add(u.email().trim().toLowerCase(Locale.ROOT));
+          }
+        }
+      } catch (RuntimeException e) {
+        // 주소 해석(DB 조회)이 실패해도 알림 전체를 잃지 않는다 — 거르지 않고 진행하면 최악의 경우 예전처럼 중복 한 통이 갈 뿐이다.
+        registered.clear();
+        log.warn("등록 수신자 주소를 해석하지 못해 외부 이메일 중복 거르기를 건너뜁니다", e);
+      }
+      externalRecipients.removeIf(
+          r ->
+              r.externalAddressIfAny() != null
+                  && registered.contains(r.externalAddressIfAny().trim().toLowerCase(Locale.ROOT)));
     }
 
     // 받을 수 없는 사용자(정지·제거·비활성)는 판정별로 묶기 전에 뺀다 — 필터는 한 번만 부르고, 순서는 userChannels(설정 순서)를 따른다(WD-1469)

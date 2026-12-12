@@ -302,7 +302,9 @@ public class ProactiveJobAsyncRunner {
                     result,
                     audience,
                     // 정지·제거된 멤버·비활성 계정에게 리포트가 나가지 않게 아웃박스에 넣기 전에 거른다(WD-1469)
-                    ids -> receivableUserIds(ids, receivableExecutionId));
+                    ids -> receivableUserIds(ids, receivableExecutionId),
+                    // 등록 수신자 주소와 같은 외부 메일 주소는 따로 적재하지 않는다(WD-1463)
+                    recipientResolver::activeUsers);
           } catch (Exception e) {
             log.warn(
                 "NotificationDispatcher request build failed for job {}: {}",
