@@ -254,6 +254,51 @@ class ProactiveJobControllerTest extends WebMvcSliceTestBase {
         .andExpect(status().isBadRequest());
   }
 
+  /** WD-1476: 받는 사람 필드가 목록이 아니면 저장 검증에서 400 — 수정 전에는 저장돼 실행 때 수신자가 빠졌다(그 전에는 500). */
+  @Test
+  void createJob_nonListRecipientFields_returns400() throws Exception {
+    mockAuth("proactive:write");
+    Map<String, Object> channel = new HashMap<>();
+    channel.put("type", "EMAIL");
+    channel.put("recipientEmails", "a@b.com");
+    Map<String, Object> config = new HashMap<>();
+    config.put("channels", List.of(channel));
+    CreateProactiveJobRequest req =
+        new CreateProactiveJobRequest(
+            "daily", "요약해줘", null, "0 0 9 * * *", "Asia/Seoul", null, "SCHEDULE", config);
+
+    mockMvc
+        .perform(
+            post("/api/v1/proactive/jobs")
+                .header("Authorization", "Bearer valid-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(req)))
+        .andExpect(status().isBadRequest());
+    verify(proactiveJobService, never()).createJob(any(), anyLong());
+  }
+
+  /** WD-1476: 수정(PUT) 경로도 같은 검증 — config 가 있을 때 목록 아닌 받는 사람 필드는 400. */
+  @Test
+  void updateJob_nonListRecipientFields_returns400() throws Exception {
+    mockAuth("proactive:write");
+    Map<String, Object> channel = new HashMap<>();
+    channel.put("type", "EMAIL");
+    channel.put("recipientEmails", "a@b.com");
+    Map<String, Object> config = new HashMap<>();
+    config.put("channels", List.of(channel));
+    UpdateProactiveJobRequest req =
+        new UpdateProactiveJobRequest(null, null, null, null, null, null, null, config);
+
+    mockMvc
+        .perform(
+            put("/api/v1/proactive/jobs/10")
+                .header("Authorization", "Bearer valid-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(req)))
+        .andExpect(status().isBadRequest());
+    verify(proactiveJobService, never()).updateJob(anyLong(), any(), anyLong());
+  }
+
   /** 수정은 200 + 새 수정 시각 — 웹이 다음 저장의 낙관적 잠금 기준으로 쓴다(WD-364, 예전에는 204). */
   @Test
   void updateJob_withNullConfig_returnsSavedUpdatedAt() throws Exception {
