@@ -220,9 +220,11 @@
     UPDATE role SET max_security_level_id = #{levelId} WHERE id = #{roleId}
   </update>
 
+  <!-- WD-1484: 임시(TEMP) 데이터셋은 뺀다 — 목록 숨김(WD-754)·홈 통계(WD-1482)와 같은 기준. 이 수는 역할 열람 등급 미리보기의 「잃는 데이터셋」으로 보인다. origin_type 은 NOT NULL. -->
   <select id="countVisibleDatasets" resultType="_long">
     SELECT COUNT(*) FROM dataset d
-     WHERE <include refid="com.smartfirehub.securitylevel.repository.mybatis.DatasetVisibility.visible">
+     WHERE d.origin_type &lt;&gt; 'TEMP'
+       AND <include refid="com.smartfirehub.securitylevel.repository.mybatis.DatasetVisibility.visible">
              <property name="idCol" value="d.id"/>
              <property name="levelCol" value="d.security_level_id"/>
            </include>

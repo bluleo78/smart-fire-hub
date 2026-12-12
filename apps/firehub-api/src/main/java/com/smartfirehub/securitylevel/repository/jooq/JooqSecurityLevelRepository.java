@@ -263,10 +263,16 @@ public class JooqSecurityLevelRepository implements SecurityLevelRepository {
     dsl.update(ROLE).set(ROLE.MAX_SECURITY_LEVEL_ID, levelId).where(ROLE.ID.eq(roleId)).execute();
   }
 
+  /**
+   * 보이는 데이터셋 수. 임시(TEMP) 데이터셋은 뺀다(WD-1484) — 파이프라인 중간 산출물이라 사용자가 만든 데이터셋이 아니고, 목록의 숨김 기준(WD-754)·홈
+   * 통계(WD-1482)와 맞춘다. 이 수는 역할 열람 등급 미리보기의 「잃는 데이터셋」으로 사용자에게 보인다. origin_type 은 NOT NULL 이라 단순 비교.
+   */
   @Override
   public long countDatasets(DatasetVisibility v) {
     return dsl.fetchCount(
-        DATASET, JooqDatasetVisibility.condition(v, DATASET.ID, DATASET.SECURITY_LEVEL_ID));
+        DATASET,
+        JooqDatasetVisibility.condition(v, DATASET.ID, DATASET.SECURITY_LEVEL_ID)
+            .and(DATASET.ORIGIN_TYPE.ne("TEMP")));
   }
 
   @Override

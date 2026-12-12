@@ -99,7 +99,7 @@ public interface SecurityLevelRepository {
 
   /**
    * 주어진 가시성으로 볼 수 있는 데이터셋 수. 가시성 술어는 데이터셋 테이블의 생성 컬럼(id·security_level_id)에 걸어 렌더한다 — 서비스가 생성 테이블을
-   * 직접 참조하지 않도록 컬럼 선택은 이 메서드가 맡는다(WD-485).
+   * 직접 참조하지 않도록 컬럼 선택은 이 메서드가 맡는다(WD-485). 임시(TEMP) 데이터셋은 세지 않는다(WD-1484) — 목록 숨김(WD-754)과 같은 기준.
    */
   long countDatasets(DatasetVisibility v);
 

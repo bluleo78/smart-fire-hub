@@ -133,7 +133,7 @@ public class RoleClearanceService {
         HttpStatus.BAD_REQUEST, "SECURITY_LEVEL_NOT_FOUND", "보안 등급을 찾을 수 없습니다.");
   }
 
-  /** 주어진 자격으로 볼 수 있는 데이터셋 수. */
+  /** 주어진 자격으로 볼 수 있는 데이터셋 수(임시 TEMP 제외 — 목록과 같은 기준, WD-1484). */
   private long visibleCount(Clearance c) {
     return levelRepository.countDatasets(guard.visibility(c));
   }
