@@ -477,7 +477,7 @@ test.describe('데이터셋 생성 페이지 — 미저장 입력 이탈 가드 
 
     await startCreateThenOpenPrompt(page, hold, '실패 데이터셋', 'fail_dataset');
     hold.release(500, { status: 500, message: '서버 내부 오류입니다.' });
-    await expect(page.getByText('서버 내부 오류입니다.')).toBeVisible();
+    await expect(page.locator('[data-sonner-toast]').getByText('서버 내부 오류입니다.')).toBeVisible();
     await expect(page.getByRole('alertdialog')).toBeVisible();
 
     await page.getByRole('alertdialog').getByRole('button', { name: '취소' }).click();

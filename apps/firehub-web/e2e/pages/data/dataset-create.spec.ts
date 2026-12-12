@@ -115,7 +115,9 @@ test.describe('데이터셋 생성 페이지', () => {
     await page.getByRole('button', { name: '만들기' }).click();
 
     // handleApiError가 표시하는 정확한 서버 에러 메시지 확인 (Sonner 토스트)
-    await expect(page.getByText('이미 존재하는 테이블명입니다.')).toBeVisible();
+    await expect(page.locator('[data-sonner-toast]').getByText('이미 존재하는 테이블명입니다.')).toBeVisible();
+    // WD-1491: 토스트와 별개로 같은 사유가 폼 안(role=alert)에도 남는다
+    await expect(page.getByRole('alert').filter({ hasText: '이미 존재하는 테이블명입니다.' })).toBeVisible();
   });
 
   test('폼 입력 후 정상 생성 시 상세 페이지로 이동한다', { tag: '@smoke' }, async ({ authenticatedPage: page }) => {

@@ -289,7 +289,7 @@ test.describe('DatasetCreatePage — 에러 처리 (useCreateDataset 에러)', (
 
     // handleApiError → extractApiError → errData.message (백엔드 메시지 우선)
     await expect(
-      page.getByText('이미 존재하는 테이블명입니다.'),
+      page.locator('[data-sonner-toast]').getByText('이미 존재하는 테이블명입니다.'),
     ).toBeVisible({ timeout: 3000 });
   });
 
@@ -318,7 +318,7 @@ test.describe('DatasetCreatePage — 에러 처리 (useCreateDataset 에러)', (
 
     // handleApiError → extractApiError → errData.message (백엔드 메시지 우선)
     await expect(
-      page.getByText('서버 내부 오류가 발생했습니다.'),
+      page.locator('[data-sonner-toast]').getByText('서버 내부 오류가 발생했습니다.'),
     ).toBeVisible({ timeout: 3000 });
   });
 });
