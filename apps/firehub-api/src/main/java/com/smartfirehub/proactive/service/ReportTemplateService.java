@@ -24,6 +24,12 @@ import org.springframework.transaction.annotation.Transactional;
 @RequiredArgsConstructor
 public class ReportTemplateService {
 
+  /**
+   * 리포트 양식을 찾을 수 없을 때(404·400 공통) 사용자에게 보이는 안내(WD-1496). 내부 용어(템플릿)·원시 ID 를 노출하지 않으려고 한 곳에서 정의해 모든
+   * 던지는 곳이 같은 문구를 쓴다.
+   */
+  public static final String TEMPLATE_NOT_FOUND_MESSAGE = "리포트 양식을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.";
+
   private final ReportTemplateRepository reportTemplateRepository;
 
   /** 작성자 본인의 생성·수정·삭제 감사(WD-464). */
@@ -54,7 +60,7 @@ public class ReportTemplateService {
   public ReportTemplateResponse getTemplate(Long id, Long userId) {
     return reportTemplateRepository
         .findVisibleTo(id, userId)
-        .orElseThrow(() -> new ProactiveJobNotFoundException("템플릿을 찾을 수 없습니다: " + id));
+        .orElseThrow(() -> new ProactiveJobNotFoundException(TEMPLATE_NOT_FOUND_MESSAGE));
   }
 
   @Transactional
@@ -107,7 +113,7 @@ public class ReportTemplateService {
     LocalDateTime currentUpdatedAt =
         reportTemplateRepository
             .lockUpdatedAtById(id)
-            .orElseThrow(() -> new ProactiveJobNotFoundException("템플릿을 찾을 수 없습니다: " + id))
+            .orElseThrow(() -> new ProactiveJobNotFoundException(TEMPLATE_NOT_FOUND_MESSAGE))
             .updatedAt();
     EditConflictException.check(
         request.expectedUpdatedAt(), currentUpdatedAt, EDIT_CONFLICT_MESSAGE);
@@ -161,7 +167,7 @@ public class ReportTemplateService {
     // 동시 삭제(WD-584) — 위 조회는 먼저 지운 쪽이 커밋하기 전이면 통과한다. 진 쪽 DELETE 는 그 커밋을 기다린 뒤 0 행이므로, 순차 두 번째
     // 삭제(getTemplate)와 같은 404·문구로 끝내고 감사를 남기지 않는다.
     if (reportTemplateRepository.delete(id, userId) == 0) {
-      throw new ProactiveJobNotFoundException("템플릿을 찾을 수 없습니다: " + id);
+      throw new ProactiveJobNotFoundException(TEMPLATE_NOT_FOUND_MESSAGE);
     }
     // 감사(WD-464) — 이름은 지우기 전에 읽은 값(위 getTemplate)을 쓴다. 실제로 지운 요청만 남긴다(WD-584).
     auditRecorder.deleted(
