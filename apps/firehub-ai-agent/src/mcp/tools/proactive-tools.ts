@@ -54,7 +54,7 @@ export function registerProactiveTools(
         config: z
           .record(z.string(), z.unknown())
           .optional()
-          .describe('JSON 설정 (channels, advancedOptions 등). 채널은 channels 인자로 주면 config.channels 로 저장된다 — 둘을 함께 주면 config.channels 가 우선하고 channels 인자는 무시된다. 생략 시 빈 객체로 전송됨'),
+          .describe('JSON 설정 (channels, advancedOptions 등). 채널은 channels 인자로 주면 config.channels 로 저장된다 — 둘을 함께 주면 config.channels 가 우선하고 channels 인자는 무시된다. 생략하면 기본 채널 CHAT 만 담은 config(channels: CHAT)로 전송됨'),
       },
       async (args: {
         name: string;
