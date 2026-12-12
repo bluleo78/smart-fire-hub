@@ -436,8 +436,26 @@ describe('온톨로지 편집기 — 새 관계 만들기', () => {
 });
 
 describe('온톨로지 편집기 — 자동저장 이탈 가드(#484)', () => {
-  /** 디바운스가 PATCH 를 내보내도 응답을 붙잡아 둔다 — 요청 중도 dirty 로 보는 것이 가드의 핵심이다(미등록 PATCH 방지용) */
-  const heldPatch = () => captureOntologyWrite('patch', '/api/v1/ontology/1/entity-types/2', { body: {}, gate: createGate().promise }).handler;
+  const PATCH_PATH = '/api/v1/ontology/1/entity-types/2';
+  /** 설명을 「변경된 설명」으로 저장한 뒤의 서버 응답 — 붙잡았다 푸는 PATCH 와 clean 대비군이 함께 쓴다 */
+  const SAVED_BUILDING = createEntityTypeMutation({ id: 2, type: 'Building', description: '변경된 설명', naming: '본문 표기 보존', resolution: 'embedding', properties: [] });
+  /**
+   * 디바운스가 PATCH 를 내보내도 응답을 붙잡아 둔다 — 요청 중도 dirty 로 보는 것이 가드의 핵심이다(미등록 PATCH 방지용).
+   * 시험이 실패해도 붙잡은 응답이 남지 않게 release 를 돌려주고, 각 시험이 finally 에서 푼다(WD-1435 리뷰 후속).
+   */
+  function heldPatch() {
+    const gate = createGate();
+    // 풀린 응답이 실패 토스트·오류 칩을 남기지 않게 실제 응답 모양으로 준다(빈 본문이면 캐시 갱신이 던져 「저장에 실패했습니다.」가 뜬다)
+    const patch = captureOntologyWrite('patch', PATCH_PATH, { body: SAVED_BUILDING, gate: gate.promise });
+    /** 게이트를 풀고 저장이 끝날 때까지(칩이 saving 이 아니거나 편집기가 사라질 때까지) 기다린다 — 시험 끝 뒤로 응답이 새지 않게 */
+    const release = async () => {
+      await act(async () => {
+        gate.release();
+      });
+      await waitFor(() => expect(screen.queryByTestId('save-status-chip')?.getAttribute('data-state')).not.toBe('saving'));
+    };
+    return { ...patch, release };
+  }
 
   /** 사이드바 링크 자리 — 가드는 document click 캡처로 `<a href>` 클릭을 가로채므로 링크 하나를 둔다(사이드바 자체는 E2E) */
   function addSidebarLink() {
@@ -448,63 +466,88 @@ describe('온톨로지 편집기 — 자동저장 이탈 가드(#484)', () => {
     return a;
   }
 
-  it('설명 칸을 blur/응답 전에 두고 이동하면 이탈 다이얼로그가 뜨고 URL 은 그대로다', async () => {
-    // PATCH 응답을 끝까지 붙잡는다 — #484 핵심: commit() 이 committed 를 응답 전에 전진시켜도 in-flight 를 dirty 로 본다
-    const gate = createGate();
-    const patch = captureOntologyWrite('patch', '/api/v1/ontology/1/entity-types/2', { body: {}, gate: gate.promise });
-    const { user, location } = await openEntity(2, [patch.handler]);
-    await fill(user, screen.getByRole('textbox', { name: '설명' }), '변경된 설명');
+  /** 붙잡은 PATCH 와 사이드바 링크를 run 에 넘기고, 단언이 실패해도 finally 에서 응답을 풀고 링크를 뗀다 — 시험마다 정리를 손으로 짜지 않게(WD-1435 리뷰 후속) */
+  async function withHeldGuard(run: (patch: ReturnType<typeof heldPatch>, link: HTMLAnchorElement) => Promise<void>) {
+    const patch = heldPatch();
     const link = addSidebarLink();
-    await user.click(link);
-    expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
-    expect(screen.getByText('저장하지 않은 변경사항이 있습니다. 이탈하시겠습니까?')).toBeInTheDocument();
-    expect(location()).toBe('/knowledge-graph/model');
-    act(() => gate.release());
-    link.remove();
+    try {
+      await run(patch, link);
+    } finally {
+      await patch.release();
+      link.remove();
+    }
+  }
+
+  it('설명 칸을 blur/응답 전에 두고 이동하면 이탈 다이얼로그가 뜨고 URL 은 그대로다', async () => {
+    // 디바운스가 PATCH 를 내보내기 전(입력만 바뀐 dirty draft) 경로다 — 요청이 나간 뒤(in-flight) 경로는 다음 시험이 잰다.
+    // 디바운스가 먼저 돌아 PATCH 가 나가도 응답은 붙잡혀 있어 어느 쪽이든 dirty 여야 한다
+    await withHeldGuard(async (patch, link) => {
+      const { user, location } = await openEntity(2, [patch.handler]);
+      await fill(user, screen.getByRole('textbox', { name: '설명' }), '변경된 설명');
+      await user.click(link);
+      expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
+      expect(screen.getByText('저장하지 않은 변경사항이 있습니다. 이탈하시겠습니까?')).toBeInTheDocument();
+      expect(location()).toBe('/knowledge-graph/model');
+    });
+  });
+
+  it('PATCH 가 나가 응답을 기다리는 중(in-flight)에 이동해도 이탈 다이얼로그가 뜬다(#484)', async () => {
+    // 디바운스 전 입력 상태가 아니라, 요청이 실제로 나간 뒤 응답 전 경로를 잰다 — commit() 이 committed 를 먼저 전진시켜도 dirty 여야 한다
+    await withHeldGuard(async (patch, link) => {
+      const { user, location } = await openEntity(2, [patch.handler]);
+      await fill(user, screen.getByRole('textbox', { name: '설명' }), '변경된 설명');
+      await user.tab();
+      await waitFor(() => expect(patch.requests).toHaveLength(1));
+      expect(saveChip()).toHaveAttribute('data-state', 'saving');
+      await user.click(link);
+      expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
+      expect(location()).toBe('/knowledge-graph/model');
+    });
   });
 
   it('이탈 다이얼로그에서 취소하면 페이지에 머무르고 입력값이 보존된다', async () => {
-    const { user, location } = await openEntity(2, [heldPatch()]);
-    await fill(user, screen.getByRole('textbox', { name: '설명' }), '변경된 설명');
-    const link = addSidebarLink();
-    await user.click(link);
-    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '취소' }));
-    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
-    expect(location()).toBe('/knowledge-graph/model');
-    expect(screen.getByRole('textbox', { name: '설명' })).toHaveValue('변경된 설명');
-    link.remove();
+    await withHeldGuard(async (patch, link) => {
+      const { user, location } = await openEntity(2, [patch.handler]);
+      await fill(user, screen.getByRole('textbox', { name: '설명' }), '변경된 설명');
+      await user.click(link);
+      await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '취소' }));
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+      expect(location()).toBe('/knowledge-graph/model');
+      expect(screen.getByRole('textbox', { name: '설명' })).toHaveValue('변경된 설명');
+    });
   });
 
   it('이탈을 확정하면 변경값을 버리고 다른 탭으로 이동한다', async () => {
-    const { user, location } = await openEntity(2, [heldPatch()]);
-    await fill(user, screen.getByRole('textbox', { name: '설명' }), '변경된 설명');
-    const link = addSidebarLink();
-    await user.click(link);
-    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '이탈' }));
-    await waitFor(() => expect(location()).toBe('/knowledge-graph/explore'));
-    link.remove();
+    await withHeldGuard(async (patch, link) => {
+      const { user, location } = await openEntity(2, [patch.handler]);
+      await fill(user, screen.getByRole('textbox', { name: '설명' }), '변경된 설명');
+      await user.click(link);
+      await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '이탈' }));
+      await waitFor(() => expect(location()).toBe('/knowledge-graph/explore'));
+    });
   });
 
   it('저장 완료(clean) 상태에서는 이동이 다이얼로그 없이 즉시 된다(대비군)', async () => {
-    const patch = captureOntologyWrite('patch', '/api/v1/ontology/1/entity-types/2', {
-      body: createEntityTypeMutation({ id: 2, type: 'Building', description: '변경된 설명', naming: '본문 표기 보존', resolution: 'embedding', properties: [] }),
-    });
-    const { user } = await openEntity(2, [patch.handler]);
-    await fill(user, screen.getByRole('textbox', { name: '설명' }), '변경된 설명');
-    await user.tab();
-    // 저장이 끝나(칩 saved) committed 와 draft 가 같아져야 가드가 걸리지 않는다
-    await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'saved'));
+    const patch = captureOntologyWrite('patch', PATCH_PATH, { body: SAVED_BUILDING });
     const link = addSidebarLink();
     // 가드는 이동을 가로챌 때 click 의 기본 동작을 막는다 — clean 이면 막지 않고(링크가 평소처럼 동작) 대화상자도 없다
     let prevented: boolean | null = null;
     const probe = (e: Event) => {
       prevented = e.defaultPrevented;
     };
-    window.addEventListener('click', probe);
-    await user.click(link);
-    window.removeEventListener('click', probe);
-    expect(prevented).toBe(false);
-    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
-    link.remove();
+    try {
+      const { user } = await openEntity(2, [patch.handler]);
+      await fill(user, screen.getByRole('textbox', { name: '설명' }), '변경된 설명');
+      await user.tab();
+      // 저장이 끝나(칩 saved) committed 와 draft 가 같아져야 가드가 걸리지 않는다
+      await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'saved'));
+      window.addEventListener('click', probe);
+      await user.click(link);
+      expect(prevented).toBe(false);
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    } finally {
+      window.removeEventListener('click', probe);
+      link.remove();
+    }
   });
 });
