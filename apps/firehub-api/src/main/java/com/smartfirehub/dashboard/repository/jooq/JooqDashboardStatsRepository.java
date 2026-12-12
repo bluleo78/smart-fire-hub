@@ -58,6 +58,8 @@ public class JooqDashboardStatsRepository implements DashboardStatsRepository {
       field(name("dataset", "storage_type"), String.class);
   private static final Field<String> D_ORIGIN_TYPE =
       field(name("dataset", "origin_type"), String.class);
+  // 임시(TEMP) 데이터셋 제외 조건 — DatasetMapper.xml 의 목록 숨김(WD-754)과 같은 기준. origin_type 은 NOT NULL 이라 단순 비교.
+  private static final Condition NOT_TEMP = D_ORIGIN_TYPE.ne("TEMP");
   private static final Field<LocalDateTime> D_CREATED_AT =
       field(name("dataset", "created_at"), LocalDateTime.class);
 
@@ -97,10 +99,13 @@ public class JooqDashboardStatsRepository implements DashboardStatsRepository {
 
   // ---- 통계(getStats) ----
 
-  /** 조회자가 볼 수 있는 데이터셋 수(통계 카드·건강도 공용). */
+  /**
+   * 조회자가 볼 수 있는 데이터셋 수(통계 카드·건강도 공용). 임시(TEMP) 데이터셋은 뺀다(WD-1482) — 파이프라인 실행 중간 산출물이라 사용자가 만든 데이터셋이
+   * 아니고, 데이터셋 목록이 이미 숨기는 기준(WD-754)과 맞춰 홈 숫자와 목록 건수가 어긋나지 않게 한다.
+   */
   @Override
   public long countDatasets(DatasetVisibility visibility) {
-    Condition visible = JooqDatasetVisibility.condition(visibility);
+    Condition visible = JooqDatasetVisibility.condition(visibility).and(NOT_TEMP);
     return dsl.selectCount().from(DATASET).where(visible).fetchOne(0, Long.class);
   }
 
@@ -110,7 +115,8 @@ public class JooqDashboardStatsRepository implements DashboardStatsRepository {
    */
   @Override
   public DatasetCounts countDatasetsByKind(DatasetVisibility visibility) {
-    Condition visible = JooqDatasetVisibility.condition(visibility);
+    // 임시(TEMP) 제외(WD-1482) — 전체 수에서도 빠지도록 공통 WHERE 에 둔다
+    Condition visible = JooqDatasetVisibility.condition(visibility).and(NOT_TEMP);
     Field<Integer> source =
         count().filterWhere(D_STORAGE_TYPE.eq("TABLE").and(D_ORIGIN_TYPE.eq("SOURCE")));
     Field<Integer> derived =
@@ -332,7 +338,8 @@ public class JooqDashboardStatsRepository implements DashboardStatsRepository {
    */
   @Override
   public List<String> findTableDatasetNames(DatasetVisibility visibility) {
-    Condition visible = JooqDatasetVisibility.condition(visibility);
+    // 임시(TEMP) 제외(WD-1482) — 임시 표는 비어 있기 쉬워 「빈 데이터셋」 건강도 수를 부풀린다
+    Condition visible = JooqDatasetVisibility.condition(visibility).and(NOT_TEMP);
     return dsl.select(D_TABLE_NAME)
         .from(DATASET)
         .where(D_STORAGE_TYPE.eq("TABLE").and(visible))

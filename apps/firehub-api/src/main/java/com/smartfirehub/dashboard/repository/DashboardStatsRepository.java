@@ -59,7 +59,7 @@ public interface DashboardStatsRepository {
       String datasetName,
       Long datasetId) {}
 
-  /** 조회자가 볼 수 있는 데이터셋 수(통계 카드·건강도 공용). */
+  /** 조회자가 볼 수 있는 데이터셋 수(통계 카드·건강도 공용). 임시(TEMP) 데이터셋은 제외한다(WD-1482). */
   long countDatasets(DatasetVisibility visibility);
 
   /**
@@ -74,7 +74,7 @@ public interface DashboardStatsRepository {
   /** 파이프라인 수 한 묶음(WD-733) — 통계 카드가 {@code pipeline} 표를 두 번 훑지 않고 한 번에 센다. */
   record PipelineCounts(long total, long active) {}
 
-  /** 조회자가 볼 수 있는 데이터셋의 전체·원천·파생 수를 한 번에 센다(통계 카드). 가시성 조건은 세 수에 공통이다. */
+  /** 조회자가 볼 수 있는 데이터셋의 전체·원천·파생 수를 한 번에 센다(통계 카드). 가시성 조건은 세 수에 공통이다. 임시(TEMP)는 전체 수에서도 뺀다(WD-1482). */
   DatasetCounts countDatasetsByKind(DatasetVisibility visibility);
 
   /** 전체 파이프라인 수(건강도용 — 통계 카드는 {@link #countPipelineStats}). */
@@ -116,7 +116,7 @@ public interface DashboardStatsRepository {
    * 조회자가 볼 수 있는 표(TABLE) 데이터셋의 테이블 이름. 비어 있는지는 호출자가 테넌트 저장소로 판정한다(WD-80).
    *
    * <p>DOCUMENT/FILE 은 물리 테이블이 없어 판정 대상이 아니다 — 예전 pg_stat_user_tables 조인도 이들을 (테이블이 없어) 뺐으므로 PG 결과는
-   * 같고, Tibero 는 없는 테이블에 대한 원격 질의를 하지 않는다.
+   * 같고, Tibero 는 없는 테이블에 대한 원격 질의를 하지 않는다. 임시(TEMP) 데이터셋도 뺀다(WD-1482).
    */
   List<String> findTableDatasetNames(DatasetVisibility visibility);
 

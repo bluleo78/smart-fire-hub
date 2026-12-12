@@ -144,8 +144,9 @@
 
   <!-- ===== 통계(getStats) ===== -->
 
+  <!-- WD-1482: 세 문장(countDatasets·countDatasetsByKind·selectTableDatasetNames)은 임시(TEMP) 데이터셋을 뺀다 — 목록 숨김(WD-754, DatasetMapper.xml)과 같은 기준이라 홈 숫자와 목록 건수가 맞는다. origin_type 은 NOT NULL. -->
   <select id="countDatasets" resultType="_long">
-    SELECT COUNT(*) FROM dataset WHERE <include refid="visible"/>
+    SELECT COUNT(*) FROM dataset WHERE <include refid="visible"/> AND dataset.origin_type &lt;&gt; 'TEMP'
   </select>
 
   <!--
@@ -159,6 +160,7 @@
            COALESCE(SUM(CASE WHEN <include refid="tableDerived"/> THEN 1 ELSE 0 END), 0) AS derived_count
       FROM dataset
      WHERE <include refid="visible"/>
+       AND dataset.origin_type &lt;&gt; 'TEMP'
   </select>
 
   <select id="countPipelines" resultType="_long">
@@ -275,7 +277,7 @@
 
   <!-- 표(TABLE) 데이터셋 이름만 — DOCUMENT/FILE 은 물리 테이블이 없어 빈 테이블 판정 대상이 아니다. -->
   <select id="selectTableDatasetNames" resultType="java.lang.String">
-    SELECT dataset.table_name FROM dataset WHERE dataset.storage_type = 'TABLE' AND <include refid="visible"/>
+    SELECT dataset.table_name FROM dataset WHERE dataset.storage_type = 'TABLE' AND dataset.origin_type &lt;&gt; 'TEMP' AND <include refid="visible"/>
   </select>
 
   <!-- 숨김 데이터셋 이력은 빼고, 데이터셋 행이 없는 이력(삭제·숫자 아님)은 센다(dataset.id IS NULL). -->

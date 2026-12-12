@@ -139,4 +139,16 @@ abstract class SystemMetricRepositoryContractTest extends TenantPairContractBase
     // 다른 테넌트에서는 이 데이터셋이 전혀 보이지 않는다.
     assertThat(inB(() -> repository().countDatasets(DatasetVisibility.UNRESTRICTED))).isZero();
   }
+
+  @Test
+  @DisplayName("countDatasets 는 임시(TEMP) 데이터셋을 세지 않는다 (WD-1482)")
+  void countDatasets_excludesTemp() {
+    long creator = fx.datasetCreator();
+    // 원천 1 + 임시 1 — 임시는 파이프라인 중간 산출물이라 지표 값에서 빠져야 한다.
+    fx.createDataset(tenantA, creator, "t_" + prefix + "_src", null);
+    long temp = fx.createDataset(tenantA, creator, "t_" + prefix + "_tmp", null);
+    fx.setDatasetField(temp, "origin_type", "TEMP");
+
+    assertThat(inA(() -> repository().countDatasets(DatasetVisibility.UNRESTRICTED))).isEqualTo(1);
+  }
 }

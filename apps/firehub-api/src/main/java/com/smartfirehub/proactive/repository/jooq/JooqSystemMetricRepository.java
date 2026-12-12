@@ -71,10 +71,15 @@ public class JooqSystemMetricRepository implements SystemMetricRepository {
         .fetchOne(0, int.class);
   }
 
-  /** 가시성을 만족하는 데이터셋 수 — 가시성은 호출자가 DatasetAccessGuard 로 캡처해 넘기고, 여기서 "dataset" 이름 관례로 렌더한다. */
+  /**
+   * 가시성을 만족하는 데이터셋 수 — 가시성은 호출자가 DatasetAccessGuard 로 캡처해 넘기고, 여기서 "dataset" 이름 관례로 렌더한다. 임시(TEMP)
+   * 데이터셋은 뺀다(WD-1482) — 파이프라인 중간 산출물이라 사용자 데이터셋이 아니고, 홈 대시보드 stats.totalDatasets 와 같은 규칙이다.
+   */
   @Override
   public int countDatasets(DatasetVisibility visibility) {
-    Condition visible = JooqDatasetVisibility.condition(visibility);
+    // origin_type 은 NOT NULL 이라 단순 비교 — 목록 숨김(WD-754)과 같은 기준
+    Condition visible =
+        JooqDatasetVisibility.condition(visibility).and(DATASET.ORIGIN_TYPE.ne("TEMP"));
     return dsl.selectCount().from(DATASET).where(visible).fetchOne(0, int.class);
   }
 

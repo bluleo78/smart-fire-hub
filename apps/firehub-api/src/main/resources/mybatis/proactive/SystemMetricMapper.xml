@@ -4,7 +4,7 @@
   이상탐지 폴러 조회 문장(WD-709) — JooqSystemMetricRepository 와 같은 의미. 두 DB 같은 문장이라 databaseId 가 없다.
   proactive_job·dataset·pipeline_execution 은 RLS 테이블이라 tenant_id 를 술어로 쓰지 않는다(호출자 트랜잭션 컨텍스트가 거른다).
   enabled 는 공용 sqlTrue(PG TRUE, Tibero 1). config(jsonb/JSON)는 jsonText 로 문자열로 읽는다.
-  countDatasets: 공용 가시성 조각(visible)을 dataset 이름 관례(별칭 없음)로 건다.
+  countDatasets: 공용 가시성 조각(visible)을 dataset 이름 관례(별칭 없음)로 건다. 임시(TEMP) 데이터셋은 뺀다(WD-1482) — 홈 대시보드 stats 와 같은 규칙.
   since 는 자바 UTC 벽시계 값(jOOQ 와 같다).
 -->
 <mapper namespace="com.smartfirehub.proactive.repository.mybatis.SystemMetricMapper">
@@ -35,7 +35,8 @@
 
   <select id="countDatasets" resultType="int">
     SELECT COUNT(*) FROM dataset
-     WHERE <include refid="com.smartfirehub.securitylevel.repository.mybatis.DatasetVisibility.visible">
+     WHERE dataset.origin_type &lt;&gt; 'TEMP'
+       AND <include refid="com.smartfirehub.securitylevel.repository.mybatis.DatasetVisibility.visible">
              <property name="idCol" value="dataset.id"/>
              <property name="levelCol" value="dataset.security_level_id"/>
            </include>
