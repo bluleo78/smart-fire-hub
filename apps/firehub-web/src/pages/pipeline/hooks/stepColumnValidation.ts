@@ -1,4 +1,9 @@
-import { columnNameLengthError, RESERVED_COLUMN_NAME_MESSAGE, SYSTEM_COLUMN_NAMES } from '@/lib/validations/dataset';
+import {
+  columnNameLengthError,
+  MAX_COLUMN_NAME_LENGTH,
+  RESERVED_COLUMN_NAME_MESSAGE,
+  SYSTEM_COLUMN_NAMES,
+} from '@/lib/validations/dataset';
 
 /**
  * 스텝 출력 컬럼(API_CALL 응답 필드 매핑·AI_CLASSIFY·PYTHON 출력 컬럼) 저장 시점 검증 (WD-154, PYTHON 은 WD-352).
@@ -82,6 +87,66 @@ export function columnNameError(name: string, autoOutput: boolean): string | und
   if (!COLUMN_NAME_PATTERN.test(name)) return invalidColumnNameMessage(name);
   // 63자를 넘으면 TEMP 생성이 실행 시점에 거부한다 — 저장 전에 같은 상한으로 막는다(WD-352)
   return columnNameLengthError(name);
+}
+
+/**
+ * 저장 검증(`columnNameError`)에 걸린 자동 채움 대상 컬럼을 같은 기준으로 고친다(WD-1464) —
+ * 규칙이 갈라지지 않게 형식·예약어·길이 상한은 같은 상수를 쓴다. 이미 통과하는 이름은 건드리지 않는다
+ * (`autoMappingTargetColumns` 에서 원본을 그대로 남기는 쪽이 먼저다).
+ *
+ * 치환 규칙(순서 고정): trim → 케이스 경계에 밑줄 → 소문자 → 허용 밖 문자는 `_` 로 치환·연속 `_` 정리·앞뒤 `_` 제거
+ * → 빈 결과는 `field` → 첫 글자가 영문 소문자가 아니면 `c_` 접두 → 63자(MAX_COLUMN_NAME_LENGTH)로 자른다.
+ */
+function normalizeTargetColumnName(raw: string): string {
+  let name = raw.trim();
+  // 케이스 경계에 밑줄: 소문자·숫자 다음 대문자(userId, a9A)와 대문자 2개 이상 다음 소문자(ABcd)
+  name = name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/([A-Z]{2,})([a-z])/g, '$1_$2');
+  name = name.toLowerCase();
+  // 허용 밖 문자([a-z0-9_] 가 아니면)는 밑줄로 치환하고 연속·앞뒤 밑줄을 정리한다
+  name = name.replace(/[^a-z0-9_]/g, '_').replace(/_+/g, '_').replace(/^_+|_+$/g, '');
+  // 빈 결과는 대체 이름을, 첫 글자가 소문자 영문이 아니면 패턴(^[a-z]…)에 걸리므로 c_ 접두
+  if (!name) name = 'field';
+  if (!/^[a-z]/.test(name)) name = `c_${name}`;
+  // 63자를 넘으면 저장 검증(길이 상한)에 막힌다 — 같은 상한으로 자른다
+  if (name.length > MAX_COLUMN_NAME_LENGTH) name = name.slice(0, MAX_COLUMN_NAME_LENGTH);
+  return name;
+}
+
+/**
+ * API 호출 스텝 자동 채움(응답 컬럼 → 필드 매핑)이 만들 대상 컬럼 이름들(WD-1464).
+ * 입력과 같은 길이·같은 순서로 돌려주며, 각 값은 `columnNameError(그 값, autoOutput)` 를 통과하고 서로 다르다.
+ *
+ * 이미 저장 검증을 통과하는 이름은 원본을 그대로 남긴다 — 지정 출력 데이터셋에서는 응답 필드명과
+ * 데이터셋 컬럼명이 정확히 일치해야 적재·매핑이 성립하므로(예: `a__b` 를 `a_b` 로 바꾸면
+ * 「출력 데이터셋에 없는 컬럼」으로 저장이 막힌다). 통과하지 못하는 이름만 저장 검증과 같은 기준으로 정규화한다.
+ *
+ * 회피 루프: 자동 생성(TEMP) 출력일 때만 시스템 예약어를, 그리고 같은 배치에서 앞 행이 쓴 이름을
+ * `_1`, `_2` … 접미사로 피한다(서버 TEMP 컬럼 별칭 `id_1` 과 같은 모양). 지정 출력 데이터셋에서는
+ * 시스템 컬럼(`id` 등)에 그대로 적재할 수 있으므로 예약어를 피하지 않는다.
+ *
+ * @param columns 자동 채움할 원본 응답 컬럼 이름들(소스 필드는 건드리지 않는다 — 매핑은 원본 이름이어야 성립)
+ * @param autoOutput 출력 데이터셋 미지정(자동 생성) 여부 — `columnNameError` 와 같은 기준
+ */
+export function autoMappingTargetColumns(columns: readonly string[], autoOutput: boolean): string[] {
+  const taken = new Set<string>();
+  return columns.map((column) => {
+    // 저장 검증(columnNameError)을 그대로 통과하는 이름은 원본 문자열을 쓴다 — 지정 출력에서
+    // 응답 필드명과 데이터셋 컬럼명이 정확히 일치해야 하므로 치환하면 적재 대상과 어긋난다.
+    // 통과하지 못하는 이름만 정규화(위 치환 규칙)를 적용한다.
+    const base = columnNameError(column, autoOutput) === undefined ? column : normalizeTargetColumnName(column);
+    let name = base;
+    let n = 1;
+    // 예약어(자동 생성일 때만)이거나 이미 쓰인 이름이면 접미사를 붙여 다시 정한다
+    while ((autoOutput && isSystemColumn(name)) || taken.has(name)) {
+      const suffix = `_${n}`;
+      // 접미사를 붙여도 결과가 63자(MAX_COLUMN_NAME_LENGTH)를 넘지 않게 base 를 남긴 자리만큼 자른다 —
+      // 규칙 4의 절단은 base 계산 단계에서만 일어나 접미사까지 더한 값이 저장 검증(길이 상한)에 걸리지 않게(WD-1464)
+      name = `${base.slice(0, MAX_COLUMN_NAME_LENGTH - suffix.length)}${suffix}`;
+      n += 1;
+    }
+    taken.add(name);
+    return name;
+  });
 }
 
 function asText(value: unknown): string {
