@@ -199,6 +199,7 @@ class ProactiveJobControllerTest extends WebMvcSliceTestBase {
         .andExpect(status().isBadRequest());
   }
 
+  /** WD-1471: 수정 API 도 생성과 같게 소문자 채널 type 을 400 으로 거부한다. */
   @Test
   void updateJob_lowercaseChannelType_returnsBadRequest() throws Exception {
     mockAuth("proactive:write");

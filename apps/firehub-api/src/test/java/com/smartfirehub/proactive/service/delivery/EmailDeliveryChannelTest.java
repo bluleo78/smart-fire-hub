@@ -318,6 +318,8 @@ class EmailDeliveryChannelTest {
 
     // 소문자 type 이어도 설정을 찾으므로 작업 주인(99)으로 대체하지 않는다
     verify(recipientResolver, never()).activeUsers(List.of(99L));
+    // 외부 주소 한 곳으로 실제로 한 통이 나갔는지(대체 없음만으로는 발송 여부를 알 수 없다)
+    verify(mailSender, times(1)).send(any(MimeMessage.class));
   }
 
   /**
