@@ -38,6 +38,7 @@ import java.time.DateTimeException;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -262,6 +263,41 @@ public class ProactiveJobService {
   }
 
   /**
+   * 저장될 트리거가 정확히 SCHEDULE(미지정·빈 값 포함 — ANOMALY·BOTH 가 아님)이면 config.anomaly.enabled 를 끈 새 config 를
+   * 돌려준다 (WD-1470).
+   *
+   * <p>이유: 이상 탐지 폴러는 trigger_type 이 ANOMALY·BOTH 인 행만 훑는다. SCHEDULE 작업에 enabled=true 가 남으면 화면은
+   * 「활성」인데 탐지는 한 번도 돌지 않는 거짓 활성이 된다. 메트릭·민감도·쿨다운 등 나머지 anomaly 설정은 그대로 두어, 나중에 BOTH 로 되돌리면 다시 켤 수
+   * 있게 한다.
+   *
+   * <p>바꿀 게 없으면(config 없음, anomaly 없음·맵 아님, 이미 꺼짐, 폴러 대상 트리거) 받은 config 를 같은 참조로 돌려준다 — 호출부가 참조 비교로
+   * 「변경 없음」을 판정한다. 받은 맵은 수정하지 않고 복사본을 돌려준다.
+   *
+   * @param effectiveTriggerType 저장 후 적용될 트리거(요청값, 없으면 저장값·기본값)
+   * @param config 저장할 설정(null 가능)
+   */
+  static Map<String, Object> disableAnomalyIfScheduleOnly(
+      String effectiveTriggerType, Map<String, Object> config) {
+    if (config == null) {
+      return null;
+    }
+    if (ProactiveJobRepository.TRIGGER_ANOMALY.equals(effectiveTriggerType)
+        || ProactiveJobRepository.TRIGGER_BOTH.equals(effectiveTriggerType)) {
+      return config;
+    }
+    if (!(config.get("anomaly") instanceof Map<?, ?> anomaly)
+        || !Boolean.TRUE.equals(anomaly.get("enabled"))) {
+      return config;
+    }
+    Map<String, Object> disabledAnomaly = new LinkedHashMap<>();
+    anomaly.forEach((key, value) -> disabledAnomaly.put(String.valueOf(key), value));
+    disabledAnomaly.put("enabled", false);
+    Map<String, Object> disabledConfig = new LinkedHashMap<>(config);
+    disabledConfig.put("anomaly", disabledAnomaly);
+    return disabledConfig;
+  }
+
+  /**
    * 수정 요청이 정기 실행을 실제로 바꿀 때만 주기 필수를 확인한다(WD-607).
    *
    * <p>부분 수정이라 null 은 「안 바꿈」이다 — 판정은 저장 후 적용될 트리거·cron(요청값, 없으면 저장값)으로 한다. 요청 cron 의 빈 값·공백은
@@ -429,7 +465,9 @@ public class ProactiveJobService {
             request.timezone(),
             request.enabled(),
             request.triggerType(),
-            request.config());
+            // 폴러가 trigger_type 만 봐서 SCHEDULE 에 남은 enabled=true 는 거짓 활성이 된다 — 저장 전에 끈다(WD-1470).
+            disableAnomalyIfScheduleOnly(
+                effectiveTrigger(request.triggerType(), null), request.config()));
     ProactiveJobResponse job =
         proactiveJobRepository
             .findById(id, userId)
@@ -509,6 +547,17 @@ public class ProactiveJobService {
         proactiveJobRepository.nameComparison(),
         () -> proactiveJobRepository.existsByOwnerAndName(userId, name, id));
 
+    // 폴러가 trigger_type 만 봐서 SCHEDULE 에 남은 anomaly.enabled=true 는 거짓 활성이 된다(WD-1470). 저장 후 트리거가
+    // SCHEDULE 이면 대상 config(요청값, 없으면 저장값)의 anomaly 를 끈다 — 트리거만 바꾸거나 이름만 고치는 저장도, 이미 어긋난 옛 행도
+    // 정리된다. 요청이 config 를 안 보냈고 바꿀 게 없으면(같은 참조) 기존대로 null 을 넘겨 config 를 건드리지 않는다.
+    Map<String, Object> targetConfig =
+        request.config() != null ? request.config() : before.config();
+    Map<String, Object> configToSave =
+        disableAnomalyIfScheduleOnly(
+            effectiveTrigger(request.triggerType(), before.triggerType()), targetConfig);
+    if (request.config() == null && configToSave == before.config()) {
+      configToSave = null;
+    }
     LocalDateTime savedUpdatedAt =
         proactiveJobRepository.update(
             id,
@@ -521,7 +570,7 @@ public class ProactiveJobService {
             request.timezone(),
             request.enabled(),
             request.triggerType(),
-            request.config());
+            configToSave);
     ProactiveJobResponse updated = proactiveJobRepository.findById(id, userId).orElse(null);
     if (updated != null) {
       schedulerService.rescheduleJob(updated);

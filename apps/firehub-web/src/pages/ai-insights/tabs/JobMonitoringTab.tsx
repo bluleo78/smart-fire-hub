@@ -15,6 +15,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { InlineBanner } from '@/components/ui/inline-banner';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import {
@@ -39,6 +40,8 @@ import { useAnomalyEvents } from '@/hooks/queries/useProactiveMessages';
 import { useIntegerFieldsValidity } from '@/hooks/useIntegerFieldsValidity';
 import { parseUtcDate } from '@/lib/formatters';
 import type { ProactiveJobFormValues } from '@/lib/validations/proactive-job';
+
+import { isAnomalyTrigger } from '../anomaly-trigger';
 
 const SENSITIVITY_OPTIONS: { value: Sensitivity; label: string; description: string }[] = [
   { value: 'low', label: '낮음', description: '큰 변동만 감지' },
@@ -149,6 +152,13 @@ export default function JobMonitoringTab({ form, isEditing, jobId = 0, onChange,
   const { watch, setValue } = form;
   const anomalyConfig: AnomalyConfig = (watch('config.anomaly') as AnomalyConfig | undefined) ?? DEFAULT_ANOMALY_CONFIG;
 
+  // 트리거 유형 — 서버 폴러는 trigger_type IN ('ANOMALY','BOTH') 인 작업만 폴링한다(WD-1470).
+  // SCHEDULE 작업에 옛 행의 config.anomaly.enabled=true 가 남아도 실제로는 감시되지 않으므로,
+  // 읽기 화면은 enabled 만 보지 않고 트리거까지 만족할 때만 「활성」으로 본다.
+  const triggerType = watch('triggerType');
+  const anomalyTriggered = isAnomalyTrigger(triggerType);
+  const anomalyOn = anomalyConfig.enabled && anomalyTriggered;
+
   // 접근성: 라벨↔입력 연결용 id 접두사 (#432).
   // 이 탭은 작업 상세/신규에서 재사용되므로 하드코딩 id 대신 useId()로 충돌을 막는다.
   // (이미 하드코딩 id 로 E2E 가 의존하는 sensitivity·cooldown·custom-* 은 그대로 둔다)
@@ -251,7 +261,10 @@ export default function JobMonitoringTab({ form, isEditing, jobId = 0, onChange,
      '활성' 배지만 보고 감시가 되고 있다고 믿는 조용한 오설정이므로, #354의 '미등록'과 같은 방식으로
      파생 신호(활성 + 메트릭 0개)를 그대로 노출한다. 저장 자체는 막지 않는다 —
      작업을 먼저 만들고 메트릭을 나중에 추가하는 흐름이 정당하고, 이미 저장된 행에는 차단이 아무 도움이 안 된다. */
-  const anomalyIdle = anomalyConfig.enabled && anomalyConfig.metrics.length === 0;
+  // 편집 폼은 토글·미동작 경고의 기존 흐름을 보존해 enabled 만 본다(편집 중에는 트리거를 곧 바꿀 수 있다).
+  const anomalyFormIdle = anomalyConfig.enabled && anomalyConfig.metrics.length === 0;
+  // 읽기 화면은 같은 판정에 트리거(ANOMALY·BOTH)를 더한다 — 스케줄 작업은 폴러 대상이 아니라 「미동작」이 아니라 꺼진 것이다 (WD-1470).
+  const anomalyIdle = anomalyFormIdle && anomalyTriggered;
 
   // Read-only view
   if (!isEditing) {
@@ -266,14 +279,14 @@ export default function JobMonitoringTab({ form, isEditing, jobId = 0, onChange,
               이상 탐지
             </h2>
             <Badge
-              variant={anomalyIdle ? 'destructive' : anomalyConfig.enabled ? 'default' : 'secondary'}
+              variant={anomalyIdle ? 'destructive' : anomalyOn ? 'default' : 'secondary'}
               data-testid={anomalyIdle ? 'anomaly-idle-badge' : undefined}
             >
-              {anomalyIdle ? '미동작 — 메트릭 없음' : anomalyConfig.enabled ? '활성' : '비활성'}
+              {anomalyIdle ? '미동작 — 메트릭 없음' : anomalyOn ? '활성' : '비활성'}
             </Badge>
           </div>
 
-          {anomalyConfig.enabled && (
+          {anomalyOn && (
             <>
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-1">
@@ -346,6 +359,14 @@ export default function JobMonitoringTab({ form, isEditing, jobId = 0, onChange,
             onCheckedChange={(checked) => updateAnomaly({ enabled: checked })}
           />
         </div>
+
+        {/* 토글은 그대로 두되(편집 흐름 보존), 트리거가 스케줄이면 켜도 저장 때 꺼진다는 것을 미리 알린다.
+            서버 폴러는 trigger_type 만 보고 SCHEDULE 작업의 config.anomaly.enabled 는 저장 시 꺼진다 (WD-1470). */}
+        {anomalyConfig.enabled && !anomalyTriggered && (
+          <InlineBanner variant="warning" data-testid="anomaly-schedule-hint">
+            트리거 유형이 스케줄이라 저장하면 이상 탐지는 꺼집니다 — 개요 탭에서 트리거 유형을 이상 탐지로 바꾸세요
+          </InlineBanner>
+        )}
 
         {anomalyConfig.enabled && (
           <div className="space-y-4 pt-2 border-t">
@@ -440,11 +461,11 @@ export default function JobMonitoringTab({ form, isEditing, jobId = 0, onChange,
                    저장 전에 알린다. 켜져 있을 때만 경고색으로 — 꺼진 상태의 빈 목록은 정상이다. */
                 <div
                   className={`text-center py-6 text-sm border rounded-lg border-dashed ${
-                    anomalyIdle ? 'text-destructive border-destructive/50' : 'text-muted-foreground'
+                    anomalyFormIdle ? 'text-destructive border-destructive/50' : 'text-muted-foreground'
                   }`}
-                  data-testid={anomalyIdle ? 'anomaly-idle-form-hint' : undefined}
+                  data-testid={anomalyFormIdle ? 'anomaly-idle-form-hint' : undefined}
                 >
-                  {anomalyIdle
+                  {anomalyFormIdle
                     ? '메트릭이 없으면 이상 탐지가 실행되지 않습니다 — 모니터링할 메트릭을 추가하세요'
                     : '모니터링할 메트릭을 추가하세요'}
                 </div>

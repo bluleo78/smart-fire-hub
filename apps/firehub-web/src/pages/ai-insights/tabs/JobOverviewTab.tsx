@@ -48,6 +48,7 @@ import {
   UNSUPPORTED_DELIVERY_CHANNELS,
 } from '@/lib/validations/proactive-job';
 
+import { isAnomalyTrigger } from '../anomaly-trigger';
 import ChannelRecipientEditor from '../components/ChannelRecipientEditor';
 import { SectionPreview } from '../components/SectionPreview';
 
@@ -720,7 +721,9 @@ export default function JobOverviewTab({
             // 건드리지 않아, 모니터링 탭을 방문하지 않고 저장하면 상단 배지는 "활성"인데
             // 실제로는 폴러 대상에서 제외돼 영원히 발화하지 않는 모순 상태가 됐다 (#655).
             // 트리거 유형 선택 시점에 anomaly.enabled를 함께 켜서 폼 상태를 동기화한다.
-            if (triggerType === 'ANOMALY' || triggerType === 'BOTH') {
+            // 짝(WD-1470): 반대로 SCHEDULE 로 되돌릴 때 enabled 를 끄지 않으면 저장 payload 가
+            // 「스케줄 작업인데 이상 탐지 켜짐」 모순이 된다(서버도 SCHEDULE 저장 시 끈다). 아래 SCHEDULE 분기가 짝이다.
+            if (isAnomalyTrigger(triggerType)) {
               const currentAnomaly = getValues('config.anomaly');
               setValue(
                 'config.anomaly',
@@ -732,6 +735,13 @@ export default function JobOverviewTab({
                 },
                 { shouldValidate: true },
               );
+            } else if (triggerType === 'SCHEDULE') {
+              // 스케줄로 되돌리면 이상 탐지만 끈다 — 메트릭·민감도·쿨다운은 남겨, 다시 이상 탐지로 바꿀 때 설정을 잃지 않게 한다.
+              // 설정이 아예 없던 작업은 만들 것이 없으므로 건드리지 않는다.
+              const currentAnomaly = getValues('config.anomaly');
+              if (currentAnomaly) {
+                setValue('config.anomaly', { ...currentAnomaly, enabled: false }, { shouldValidate: true });
+              }
             }
           }}
         >

@@ -339,6 +339,217 @@ class ProactiveJobServiceTest extends IntegrationTestBase {
     assertThat(updated.triggerType()).isEqualTo("ANOMALY");
   }
 
+  /** 이상 탐지가 켜진(enabled=true) 메트릭 1개짜리 config — WD-1470 테스트가 트리거만 바꿔 쓴다. */
+  private static Map<String, Object> anomalyEnabledConfig() {
+    return Map.of(
+        "channels",
+        List.of("CHAT"),
+        "anomaly",
+        Map.of(
+            "enabled",
+            true,
+            "metrics",
+            List.of(Map.of("id", "m1")),
+            "sensitivity",
+            "medium",
+            "cooldownMinutes",
+            30));
+  }
+
+  /** 응답 config 에서 anomaly 맵을 꺼낸다. */
+  @SuppressWarnings("unchecked")
+  private static Map<String, Object> anomalyOf(ProactiveJobResponse job) {
+    return (Map<String, Object>) job.config().get("anomaly");
+  }
+
+  /**
+   * [WD-1470] SCHEDULE 로 저장되는 작업은 config.anomaly.enabled 가 꺼진다 — 폴러는 trigger_type 이 ANOMALY·BOTH 인
+   * 행만 훑으므로 SCHEDULE 에 남은 enabled=true 는 화면만 「활성」인 거짓 활성이다. 메트릭·민감도·쿨다운은 보존한다.
+   */
+  @Test
+  void createJob_scheduleTriggerWithAnomalyEnabled_savesAnomalyDisabled() {
+    CreateProactiveJobRequest req =
+        new CreateProactiveJobRequest(
+            "SCHEDULE 이상 탐지 끄기",
+            "프롬프트",
+            null,
+            "0 0 9 * * *",
+            "Asia/Seoul",
+            true,
+            "SCHEDULE",
+            anomalyEnabledConfig());
+
+    ProactiveJobResponse created = proactiveJobService.createJob(req, testUserId);
+
+    Map<String, Object> anomaly = anomalyOf(created);
+    assertThat(anomaly.get("enabled")).isEqualTo(false);
+    assertThat((List<?>) anomaly.get("metrics")).hasSize(1);
+    assertThat(anomaly.get("cooldownMinutes")).isEqualTo(30);
+  }
+
+  /** [WD-1470] BOTH 는 폴러가 훑는 트리거라 이상 탐지 켜짐을 그대로 둔다. */
+  @Test
+  void createJob_bothTriggerKeepsAnomalyEnabled() {
+    CreateProactiveJobRequest req =
+        new CreateProactiveJobRequest(
+            "BOTH 이상 탐지 유지",
+            "프롬프트",
+            null,
+            "0 0 9 * * *",
+            "Asia/Seoul",
+            true,
+            "BOTH",
+            anomalyEnabledConfig());
+
+    ProactiveJobResponse created = proactiveJobService.createJob(req, testUserId);
+
+    assertThat(anomalyOf(created).get("enabled")).isEqualTo(true);
+  }
+
+  /** [WD-1470] 저장된 config 가 있는 ANOMALY 작업을 config 없이 SCHEDULE 로 바꿔도 저장된 anomaly 가 꺼진다. */
+  @Test
+  void updateJob_changingToScheduleWithoutConfig_disablesStoredAnomaly() {
+    CreateProactiveJobRequest req =
+        new CreateProactiveJobRequest(
+            "ANOMALY 에서 SCHEDULE 로",
+            "프롬프트",
+            null,
+            null,
+            "Asia/Seoul",
+            true,
+            "ANOMALY",
+            anomalyEnabledConfig());
+    ProactiveJobResponse created = proactiveJobService.createJob(req, testUserId);
+    assertThat(anomalyOf(created).get("enabled")).isEqualTo(true);
+
+    proactiveJobService.updateJob(
+        created.id(),
+        new UpdateProactiveJobRequest(
+            null, null, null, "0 0 9 * * *", null, null, "SCHEDULE", null),
+        testUserId);
+
+    ProactiveJobResponse updated = proactiveJobService.getJob(created.id(), testUserId);
+    assertThat(updated.triggerType()).isEqualTo("SCHEDULE");
+    Map<String, Object> anomaly = anomalyOf(updated);
+    assertThat(anomaly.get("enabled")).isEqualTo(false);
+    assertThat((List<?>) anomaly.get("metrics")).hasSize(1);
+  }
+
+  /**
+   * [WD-1470] 웹이 실제로 보내는 모양 — 명시 config(anomaly.enabled=true)와 triggerType=SCHEDULE 을 함께 보내도 저장된 anomaly 는
+   * 꺼지고 메트릭·민감도·쿨다운은 보존된다. {@code request.config() != null} 분기를 타는 경로를 고정한다.
+   */
+  @Test
+  void updateJob_explicitConfigWithSchedule_disablesAnomalyKeepsMetrics() {
+    CreateProactiveJobRequest req =
+        new CreateProactiveJobRequest(
+            "명시 config 와 SCHEDULE",
+            "프롬프트",
+            null,
+            null,
+            "Asia/Seoul",
+            true,
+            "ANOMALY",
+            anomalyEnabledConfig());
+    ProactiveJobResponse created = proactiveJobService.createJob(req, testUserId);
+    assertThat(anomalyOf(created).get("enabled")).isEqualTo(true);
+
+    proactiveJobService.updateJob(
+        created.id(),
+        new UpdateProactiveJobRequest(
+            null, null, null, "0 0 9 * * *", null, null, "SCHEDULE", anomalyEnabledConfig()),
+        testUserId);
+
+    ProactiveJobResponse updated = proactiveJobService.getJob(created.id(), testUserId);
+    assertThat(updated.triggerType()).isEqualTo("SCHEDULE");
+    Map<String, Object> anomaly = anomalyOf(updated);
+    assertThat(anomaly.get("enabled")).isEqualTo(false);
+    assertThat((List<?>) anomaly.get("metrics")).hasSize(1);
+    assertThat(anomaly.get("sensitivity")).isEqualTo("medium");
+    assertThat(anomaly.get("cooldownMinutes")).isEqualTo(30);
+  }
+
+  /**
+   * [WD-1470] 이름만 고치는 갱신(triggerType·config 모두 null)이 저장된 트리거(BOTH/ANOMALY)를 기준으로 판정하는지 확인한다. 새 정리 로직이
+   * effectiveTrigger(null, 저장값) 을 SCHEDULE 로 잘못 읽으면 실제 감시가 꺼지기 때문이다.
+   */
+  private void assertNameOnlyUpdateKeepsAnomaly(String triggerType, String cron) {
+    CreateProactiveJobRequest req =
+        new CreateProactiveJobRequest(
+            triggerType + " 이름만 변경",
+            "프롬프트",
+            null,
+            cron,
+            "Asia/Seoul",
+            true,
+            triggerType,
+            anomalyEnabledConfig());
+    ProactiveJobResponse created = proactiveJobService.createJob(req, testUserId);
+    assertThat(anomalyOf(created).get("enabled")).isEqualTo(true);
+
+    proactiveJobService.updateJob(
+        created.id(),
+        new UpdateProactiveJobRequest(
+            triggerType + " 이름만 변경 후", null, null, null, null, null, null, null),
+        testUserId);
+
+    ProactiveJobResponse updated = proactiveJobService.getJob(created.id(), testUserId);
+    assertThat(updated.triggerType()).isEqualTo(triggerType);
+    Map<String, Object> anomaly = anomalyOf(updated);
+    assertThat(anomaly.get("enabled")).isEqualTo(true);
+    assertThat((List<?>) anomaly.get("metrics")).hasSize(1);
+  }
+
+  /** [WD-1470] BOTH 행의 이름만 고치는 갱신은 이상 탐지 켜짐과 메트릭을 그대로 둔다. */
+  @Test
+  void updateJob_nameOnlyOnBothRow_keepsAnomalyEnabledAndConfig() {
+    assertNameOnlyUpdateKeepsAnomaly("BOTH", "0 0 9 * * *");
+  }
+
+  /** [WD-1470] ANOMALY 행의 이름만 고치는 갱신도 이상 탐지 켜짐과 메트릭을 그대로 둔다. */
+  @Test
+  void updateJob_nameOnlyOnAnomalyRow_keepsAnomalyEnabledAndConfig() {
+    assertNameOnlyUpdateKeepsAnomaly("ANOMALY", null);
+  }
+
+  /** [WD-1470] 이미 어긋난 옛 행(SCHEDULE 인데 anomaly.enabled=true)은 이름만 고치는 저장에서도 정리된다. */
+  @Test
+  void updateJob_renameOnLegacyInconsistentRow_cleansAnomaly() {
+    ProactiveJobResponse created =
+        proactiveJobService.createJob(buildCreateRequest("어긋난 옛 행"), testUserId);
+    dsl.update(PROACTIVE_JOB)
+        .set(
+            PROACTIVE_JOB.CONFIG,
+            org.jooq.JSONB.valueOf(
+                "{\"channels\":[\"CHAT\"],\"anomaly\":{\"enabled\":true,\"metrics\":[{\"id\":\"m1\"}]}}"))
+        .where(PROACTIVE_JOB.ID.eq(created.id()))
+        .execute();
+    assertThat(anomalyOf(proactiveJobService.getJob(created.id(), testUserId)).get("enabled"))
+        .isEqualTo(true);
+
+    proactiveJobService.updateJob(
+        created.id(),
+        new UpdateProactiveJobRequest("어긋난 옛 행 개명", null, null, null, null, null, null, null),
+        testUserId);
+
+    assertThat(anomalyOf(proactiveJobService.getJob(created.id(), testUserId)).get("enabled"))
+        .isEqualTo(false);
+  }
+
+  /** [WD-1470] helper — config 가 없거나 anomaly 가 없음·맵 아님이면 받은 객체를 그대로(같은 참조) 돌려준다. */
+  @Test
+  void disableAnomalyIfScheduleOnly_noAnomalyOrNonMap_returnsSameInstance() {
+    assertThat(ProactiveJobService.disableAnomalyIfScheduleOnly("SCHEDULE", null)).isNull();
+
+    Map<String, Object> noAnomaly = Map.of("channels", List.of("CHAT"));
+    assertThat(ProactiveJobService.disableAnomalyIfScheduleOnly("SCHEDULE", noAnomaly))
+        .isSameAs(noAnomaly);
+
+    Map<String, Object> stringAnomaly = Map.of("anomaly", "oops");
+    assertThat(ProactiveJobService.disableAnomalyIfScheduleOnly("SCHEDULE", stringAnomaly))
+        .isSameAs(stringAnomaly);
+  }
+
   /**
    * [WD-136] 리포트 템플릿을 「기본 (선택 안 함)」으로 되돌리면(clearTemplate) 템플릿이 해제되고, 플래그 없이 다른 필드만 보내면 그대로 남는다.
    *

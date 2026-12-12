@@ -1,0 +1,176 @@
+/**
+ * ProactiveJobDetailPage — 트리거를 이상 탐지로 바꿨다가 스케줄로 되돌려 저장하는 흐름 (WD-1470)
+ *
+ * 편집 폼은 트리거를 ANOMALY/BOTH 로 고르면 config.anomaly.enabled 를 켠다(#655). 그런데 SCHEDULE 로 되돌려도
+ * enabled 가 true 로 남아, 저장 payload 가 「스케줄 작업인데 이상 탐지 켜짐」 모순이 됐다.
+ * 이 시험은 그 되돌림의 저장 payload 를 실제 요청(MSW)으로 잡아 enabled=false·메트릭 유지를 고정한다.
+ */
+import { screen, waitFor, within } from '@testing-library/react';
+import { http, HttpResponse } from 'msw';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { authHandlers } from '@/test/msw/baseHandlers';
+import { renderScreen } from '@/test/renderScreen';
+
+import { createJob, createTemplates } from '../../../e2e/factories/ai-insight.factory';
+import { createCronPreview } from '../../../e2e/factories/cron-preview.factory';
+import { createPageResponse } from '../../../e2e/fixtures/api-mock';
+import ProactiveJobDetailPage from './ProactiveJobDetailPage';
+
+const API = '/api/v1';
+
+/** 저장된 작업 — SCHEDULE 이고 이상 탐지는 꺼져 있되 시스템 메트릭 1개가 설정돼 있다 */
+const savedJob = createJob({
+  id: 1,
+  triggerType: 'SCHEDULE',
+  cronExpression: '0 9 * * *',
+  config: {
+    channels: [{ type: 'CHAT', recipientUserIds: [], recipientEmails: [] }],
+    anomaly: {
+      enabled: false,
+      metrics: [
+        { id: 'm-1', name: '데이터셋 수', source: 'system', metricKey: 'dataset_count', pollingInterval: 300 },
+      ],
+      sensitivity: 'medium',
+      cooldownMinutes: 30,
+    },
+  },
+});
+
+/** 상세 화면을 주어진 작업으로 띄운다 — 이 파일의 두 묶음이 같은 MSW 구성을 쓴다 */
+function renderDetail(job: ReturnType<typeof createJob>, onPut?: (body: Record<string, unknown>) => void) {
+  return renderScreen(<ProactiveJobDetailPage />, {
+    path: '/ai-insights/jobs/1',
+    route: '/ai-insights/jobs/:id',
+    handlers: [
+      // 쓰기 권한 — 편집 버튼이 보이려면 proactive:write 가 있어야 한다
+      ...authHandlers({ permissions: ['proactive:read', 'proactive:write'] }),
+      http.get(`${API}/proactive/jobs/1`, () => HttpResponse.json(job)),
+      http.get(`${API}/proactive/jobs/1/executions`, () => HttpResponse.json([])),
+      http.get(`${API}/proactive/jobs/1/anomaly-events`, () => HttpResponse.json([])),
+      http.get(`${API}/proactive/templates`, () => HttpResponse.json(createTemplates())),
+      http.get(`${API}/proactive/jobs`, () => HttpResponse.json([job])),
+      // 개요 탭의 다음 실행 미리보기와 모니터링 탭의 커스텀 메트릭용 데이터셋 목록
+      http.get(`${API}/proactive/jobs/cron-preview`, () => HttpResponse.json(createCronPreview())),
+      http.get(`${API}/datasets`, () => HttpResponse.json(createPageResponse([]))),
+      http.put(`${API}/proactive/jobs/1`, async ({ request }) => {
+        onPut?.((await request.json()) as Record<string, unknown>);
+        return HttpResponse.json({ updatedAt: '2026-12-12T00:00:00' });
+      }),
+    ],
+  });
+}
+
+/** 옛 행 모양 — enabled=true 가 남은 작업(메트릭 1개). 트리거만 바꿔 쓴다 */
+function legacyAnomalyJob(triggerType: 'SCHEDULE' | 'ANOMALY' | 'BOTH') {
+  return createJob({
+    id: 1,
+    triggerType,
+    cronExpression: '0 9 * * *',
+    config: {
+      channels: [{ type: 'CHAT', recipientUserIds: [], recipientEmails: [] }],
+      anomaly: {
+        enabled: true,
+        metrics: [
+          { id: 'm-1', name: '데이터셋 수', source: 'system', metricKey: 'dataset_count', pollingInterval: 300 },
+        ],
+        sensitivity: 'high',
+        cooldownMinutes: 45,
+      },
+    },
+  });
+}
+
+/** 모니터링 탭 패널 — 이 탭은 forceMount 라 다른 탭에서도 DOM 에 있으므로 패널 안으로 범위를 좁힌다 */
+async function openMonitoringPanel(user: ReturnType<typeof renderScreen>['user']) {
+  await user.click(await screen.findByRole('tab', { name: /모니터링/ }));
+  return within(await screen.findByRole('tabpanel', { name: /모니터링/ }));
+}
+
+describe('ProactiveJobDetailPage 트리거 되돌림 (WD-1470)', () => {
+  beforeEach(() => {
+    // jsdom 계열에 없는 브라우저 API — Radix Select·표 넘침 감지가 쓴다
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    window.HTMLElement.prototype.scrollIntoView = vi.fn();
+    window.HTMLElement.prototype.hasPointerCapture = vi.fn(() => false);
+    window.HTMLElement.prototype.releasePointerCapture = vi.fn();
+  });
+
+  it('트리거를 이상 탐지로 바꿨다가 스케줄로 되돌려 저장하면 payload 의 config.anomaly.enabled 는 false 이고 메트릭은 남는다', async () => {
+    let captured: Record<string, unknown> | undefined;
+    const { user } = renderDetail(savedJob, (body) => {
+      captured = body;
+    });
+
+    await user.click(await screen.findByRole('button', { name: '편집' }));
+
+    // 트리거 유형을 이상 탐지로 바꿨다가 스케줄로 되돌린다
+    const trigger = await screen.findByRole('combobox', { name: '트리거 유형' });
+    await user.click(trigger);
+    await user.click(await screen.findByRole('option', { name: '이상 탐지 (이벤트 기반)' }));
+    await user.click(screen.getByRole('combobox', { name: '트리거 유형' }));
+    await user.click(await screen.findByRole('option', { name: '스케줄 (정기 실행)' }));
+    expect(screen.getByText('설정된 스케줄에 따라 정기적으로 실행됩니다.')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '저장' }));
+
+    await waitFor(() => expect(captured).toBeDefined());
+    const body = captured as {
+      triggerType: string;
+      config: { anomaly: { enabled: boolean; metrics: unknown[]; sensitivity: string; cooldownMinutes: number } };
+    };
+    expect(body.triggerType).toBe('SCHEDULE');
+    expect(body.config.anomaly.enabled).toBe(false);
+    expect(body.config.anomaly.metrics).toHaveLength(1);
+    // 끄기만 하고 민감도·쿨다운 설정은 잃지 않는다 — 다시 이상 탐지로 바꿀 때 값이 남아 있어야 한다
+    expect(body.config.anomaly.sensitivity).toBe('medium');
+    expect(body.config.anomaly.cooldownMinutes).toBe(30);
+  });
+
+  // 서버 폴러는 trigger_type 이 ANOMALY/BOTH 인 작업만 폴링한다 — SCHEDULE 에 enabled=true 가 남은 옛 행은 「활성」이 아니다
+  it('읽기 모니터링 탭: SCHEDULE 작업은 enabled=true·메트릭이 있어도 「비활성」이고 민감도·쿨다운을 보이지 않는다', async () => {
+    const { user } = renderDetail(legacyAnomalyJob('SCHEDULE'));
+    const panel = await openMonitoringPanel(user);
+
+    expect(panel.getByText('비활성')).toBeInTheDocument();
+    expect(panel.queryByText('활성')).not.toBeInTheDocument();
+    expect(panel.queryByText('민감도')).not.toBeInTheDocument();
+    expect(panel.queryByText('쿨다운')).not.toBeInTheDocument();
+  });
+
+  it('읽기 모니터링 탭: BOTH 작업은 같은 config 에서 「활성」이고 세부를 보인다', async () => {
+    const { user } = renderDetail(legacyAnomalyJob('BOTH'));
+    const panel = await openMonitoringPanel(user);
+
+    expect(panel.getByText('활성')).toBeInTheDocument();
+    expect(panel.queryByText('비활성')).not.toBeInTheDocument();
+    expect(panel.getByText('쿨다운')).toBeInTheDocument();
+    expect(panel.getByText('45분')).toBeInTheDocument();
+  });
+
+  it('편집 모니터링 탭: SCHEDULE 에서 이상 탐지 토글이 켜져 있으면 저장 시 꺼진다는 안내가 보인다', async () => {
+    const { user } = renderDetail(legacyAnomalyJob('SCHEDULE'));
+    await user.click(await screen.findByRole('button', { name: '편집' }));
+    const panel = await openMonitoringPanel(user);
+
+    expect(panel.getByTestId('anomaly-schedule-hint')).toHaveTextContent(
+      '트리거 유형이 스케줄이라 저장하면 이상 탐지는 꺼집니다 — 개요 탭에서 트리거 유형을 이상 탐지로 바꾸세요',
+    );
+  });
+
+  it('편집 모니터링 탭: ANOMALY 작업은 토글이 켜져 있어도 그 안내가 없다', async () => {
+    const { user } = renderDetail(legacyAnomalyJob('ANOMALY'));
+    await user.click(await screen.findByRole('button', { name: '편집' }));
+    const panel = await openMonitoringPanel(user);
+
+    expect(panel.getByRole('switch')).toBeChecked();
+    expect(panel.queryByTestId('anomaly-schedule-hint')).not.toBeInTheDocument();
+  });
+});
