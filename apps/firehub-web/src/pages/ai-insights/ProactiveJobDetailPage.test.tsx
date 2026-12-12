@@ -9,6 +9,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { UNSUPPORTED_CHANNEL_SAVE_MESSAGE } from '@/lib/validations/proactive-job';
 import { authHandlers } from '@/test/msw/baseHandlers';
 import { renderScreen } from '@/test/renderScreen';
 
@@ -239,6 +240,75 @@ describe('ProactiveJobDetailPage 개요 탭 기본 전달 채널 (WD-1485)', () 
     const selectable = boxes.filter((box) => !box.getAttribute('aria-label')?.includes('항상 활성화'));
     expect(selectable.length).toBeGreaterThan(0);
     selectable.forEach((box) => expect(box).not.toBeChecked());
+  });
+});
+
+describe('ProactiveJobDetailPage 전달 안 되는 채널 (WD-1492)', () => {
+  const BANNER = '저장된 전달 채널 없음 — 저장하면 채팅으로 전달';
+  const HINT = 'Slack·카카오는 해제해야 저장됩니다.';
+  beforeEach(() => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+  });
+  const slackJob = (channels: unknown) =>
+    createJob({ id: 1, name: '채널 작업', triggerType: 'SCHEDULE', cronExpression: '0 9 * * *', config: channels === undefined ? {} : { channels } });
+
+  it('Slack 만 있는 작업의 개요는 「Slack」 배지와 「전달 안 됨」을 보인다', async () => {
+    renderDetail(slackJob(['SLACK']));
+    expect(await screen.findByText('Slack')).toBeInTheDocument();
+    expect(screen.getByText('전달 안 됨')).toBeInTheDocument();
+    expect(screen.queryByText('본인에게만 전달')).not.toBeInTheDocument();
+  });
+
+  it('카카오 객체 형식도 개요에 「전달 안 됨」을 보인다', async () => {
+    renderDetail(slackJob([{ type: 'KAKAO' }]));
+    expect(await screen.findByText('카카오 알림톡')).toBeInTheDocument();
+    expect(screen.getByText('전달 안 됨')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['모르는 type', ['SMS']],
+    ['빈 객체', [{}]],
+    ['웹훅 객체', [{ type: 'WEBHOOK' }]],
+  ])('%s 만 저장된 작업은 편집을 열면 기본 경고 배너만 보이고 저장 버튼은 막히지 않는다', async (_n, channels) => {
+    const { user } = renderDetail(slackJob(channels));
+    await user.click(await screen.findByRole('button', { name: '편집' }));
+    expect(await screen.findByText(BANNER)).toBeInTheDocument();
+    expect(screen.queryByText(new RegExp(HINT))).not.toBeInTheDocument();
+    expect(screen.getByText('전달 채널 및 수신자')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '저장' })).toBeEnabled();
+  });
+
+  // Slack·카카오는 기존 저장 막기(WD-805)가 해제할 때까지 저장을 거절하므로 배너가 그 사실을 덧붙인다
+  it.each([
+    ['Slack 문자열', ['SLACK']],
+    ['카카오 객체', [{ type: 'KAKAO' }]],
+  ])('%s 만 저장된 작업은 배너에 「해제해야 저장됩니다」가 덧붙고 저장 버튼이 막힌다', async (_n, channels) => {
+    const { user } = renderDetail(slackJob(channels));
+    await user.click(await screen.findByRole('button', { name: '편집' }));
+    expect(await screen.findByText(new RegExp(HINT))).toBeInTheDocument();
+    expect(screen.getByText(new RegExp(BANNER))).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    expect(screen.getByText(UNSUPPORTED_CHANNEL_SAVE_MESSAGE)).toBeInTheDocument();
+  });
+
+  it.each([
+    ['channels 없음', undefined],
+    ['빈 목록', []],
+    ['채팅', ['CHAT']],
+    ['이메일 객체', [{ type: 'EMAIL' }]],
+    ['채팅 + Slack', ['CHAT', 'SLACK']],
+  ])('%s 작업은 편집을 열어도 배너가 없다', async (_n, channels) => {
+    const { user } = renderDetail(slackJob(channels));
+    await user.click(await screen.findByRole('button', { name: '편집' }));
+    await screen.findByText('전달 채널 및 수신자');
+    expect(screen.queryByText(BANNER)).not.toBeInTheDocument();
   });
 });
 

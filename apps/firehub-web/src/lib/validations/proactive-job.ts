@@ -43,6 +43,15 @@ export function channelTypeLabel(type: string | undefined): string {
 export const UNSUPPORTED_DELIVERY_CHANNELS: ReadonlySet<z.infer<typeof channelConfigSchema>['type']> =
   new Set(['KAKAO', 'SLACK']);
 
+/**
+ * 서버가 실제로는 보내지 않는 전달 채널 (WD-1492) — 목록·개요가 「전달 안 됨」으로 표시한다.
+ * 웹훅(WD-994)에 더해 Slack·카카오도 발송기가 없어 저장돼 있어도 어디로도 가지 않는다.
+ * 기본 경로(서버 notification.outbox.enabled=false) 기준이다 — outbox 를 켜면 Slack·카카오도 나갈 수 있으나
+ * (ProactiveJobNotificationMapper·NotificationDispatcher) 설정별 표시는 범위 밖이라 항상 「전달 안 됨」으로 본다.
+ * UNSUPPORTED_DELIVERY_CHANNELS(켜기·저장 막기)와는 목적이 달라 섞지 않는다 — 웹훅은 저장은 되지만 전달은 안 된다.
+ */
+export const NON_DELIVERING_CHANNELS: ReadonlySet<string> = new Set(['WEBHOOK', 'KAKAO', 'SLACK']);
+
 /** 예전 설정에 미지원 채널이 남은 채 저장하려 할 때 보이는 문구 (WD-805) */
 export const UNSUPPORTED_CHANNEL_SAVE_MESSAGE =
   '이 채널은 아직 지원하지 않아 저장할 수 없습니다 — 체크를 해제하세요.';

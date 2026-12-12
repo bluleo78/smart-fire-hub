@@ -44,6 +44,7 @@ import {
   CRON_REQUIRED_MESSAGE,
   goalTemplateName,
   MAX_JOB_PROMPT_LENGTH,
+  NON_DELIVERING_CHANNELS,
   type ProactiveJobFormValues,
   UNSUPPORTED_DELIVERY_CHANNELS,
 } from '@/lib/validations/proactive-job';
@@ -51,7 +52,7 @@ import {
 import { isAnomalyTrigger } from '../anomaly-trigger';
 import ChannelRecipientEditor from '../components/ChannelRecipientEditor';
 import { SectionPreview } from '../components/SectionPreview';
-import { resolveChannelList } from '../default-channels';
+import { hasNoDeliverableChannel, resolveChannelList } from '../default-channels';
 
 type CreationMode = 'manual' | 'goal';
 
@@ -416,14 +417,14 @@ export default function JobOverviewTab({
                     <div key={idx} className="flex items-center gap-2">
                       <Badge variant="outline">{channelTypeLabel(ch)}</Badge>
                       {/* WD-994 리뷰 후속: 구 형식 문자열 'WEBHOOK' 도 객체 형식처럼 「전달 안 됨」을 알린다 */}
-                      {ch === 'WEBHOOK' && <span className="text-xs text-muted-foreground">전달 안 됨</span>}
+                      {NON_DELIVERING_CHANNELS.has(ch) && <span className="text-xs text-muted-foreground">전달 안 됨</span>}
                     </div>
                   );
                 }
                 const c = ch as { type?: string; recipientUserIds?: unknown[]; recipientEmails?: unknown[] };
                 // WD-994: 웹훅·Slack·카카오도 한글 라벨로 보인다
                 const label = channelTypeLabel(c.type);
-                const isWebhook = c.type === 'WEBHOOK';
+                const isWebhook = c.type !== undefined && NON_DELIVERING_CHANNELS.has(c.type);
                 const userCount = c.recipientUserIds?.length ?? 0;
                 const emailCount = c.recipientEmails?.length ?? 0;
                 return (
@@ -919,6 +920,18 @@ export default function JobOverviewTab({
         {/* 채널 편집기는 체크박스 여러 개의 묶음이라 대응하는 단일 입력이 없다 —
             각 채널 체크박스가 자체 라벨을 갖고 있으므로 여기는 섹션 제목 span 으로 둔다 (#432) */}
         <span className="block text-sm leading-none font-medium">전달 채널 및 수신자</span>
+        {/* WD-1492: 저장된 채널에 채팅·이메일이 하나도 없으면 서버는 어디로도 보내지 않는데, 저장하면 채팅 보정(WD-1488)으로
+            채팅이 붙는다 — 그 사실을 미리 알린다. 안내일 뿐이라 저장 버튼은 막지 않는다(막기는 기존 미지원 채널 검증이 맡음). */}
+        {/* 저장값에 Slack·카카오가 있으면 기존 저장 막기(WD-805)가 해제할 때까지 저장을 거절하므로 그 사실을 문구에 덧붙인다 */}
+        {!isNew && job && hasNoDeliverableChannel(job.config) && (
+          <InlineBanner variant="warning">
+            저장된 전달 채널 없음 — 저장하면 채팅으로 전달
+            {resolveChannelList(job.config).channels.some((ch) => {
+              const t = typeof ch === 'string' ? ch : (ch as { type?: unknown } | null)?.type;
+              return typeof t === 'string' && (UNSUPPORTED_DELIVERY_CHANNELS as ReadonlySet<string>).has(t);
+            }) && ' Slack·카카오는 해제해야 저장됩니다.'}
+          </InlineBanner>
+        )}
         <ChannelRecipientEditor
           channels={channels}
           onChange={(updated) => {
