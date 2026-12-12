@@ -795,8 +795,8 @@ test.describe('쿼리 목록 페이지', () => {
     const searchBox = page.getByPlaceholder('쿼리 검색...');
     await searchBox.fill('fail');
     await expectTableErrorAlert(page, '서버 오류', { action: '다시 시도' });
-    // 검색 0건 안내·검색 초기화는 아니다
-    await expect(page.getByRole('button', { name: '검색 초기화' })).toHaveCount(0);
+    // 오류 행은 검색 0건 안내가 아니다 — WD-1422 로 오류 행에도 「검색 초기화」가 붙지만, 0건 안내 문구는 없다
+    await expect(page.getByRole('button', { name: '검색 초기화' })).toBeVisible();
     await expect(page.getByText('저장된 쿼리가 없습니다.')).toHaveCount(0);
     await expect(searchBox).toBeEnabled();
 

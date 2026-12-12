@@ -34,10 +34,10 @@ import {
 } from '../../hooks/queries/useDatasets';
 import { useSecurityLevels } from '../../hooks/queries/useSecurityLevels';
 import { useLastPageInfo } from '../../hooks/useLastPageInfo';
-import { useListRetryFocus } from '../../hooks/useListRetryFocus';
+import { hasVisibleRows, useListRetryFocus } from '../../hooks/useListRetryFocus';
 import { offlineListMessage, useOfflinePaused } from '../../hooks/useOnlineStatus';
 import { useRecentDatasets } from '../../hooks/useRecentDatasets';
-import { handleApiError, listLoadErrorProps } from '../../lib/api-error';
+import { handleApiError, isForbiddenError, listLoadErrorProps } from '../../lib/api-error';
 import {
   formatRelativeTime,
   STORAGE_TYPE_OPTIONS,
@@ -405,7 +405,7 @@ export default function DatasetListPage() {
   const { waiting, offline } = useOfflinePaused({ data: datasetsData, isPaused, isPlaceholderData });
 
   // 「다시 시도」 포커스(WD-957, 공용 훅 WD-987): 실패한 목록에서 누르면 표로 초점을 옮겼다가 다시 실패하면 버튼으로 되돌린다
-  const { tableProps, bodyProps, retryAction, staleBanner } = useListRetryFocus({
+  const { tableProps, bodyProps, retryAction, staleBanner, recurringActionRef, focusTableForRefetch } = useListRetryFocus({
     isPending,
     // WD-982: 쪽 이동 중 이전 쪽 행 처리(pending 판정·흐림·inert)는 훅이 맡는다
     // 오프라인 쪽 이동 대기는 흐림·inert 없이 안내를 보인다(WD-982, useOfflinePaused)
@@ -491,6 +491,31 @@ export default function DatasetListPage() {
   };
 
   /**
+   * 오류 행의 초기화 (WD-1422 반려 지적 ④) — 필터·검색이 걸린 채 재조회가 실패하면 오류 행만 남아
+   * 목록을 벗어날 길이 없으므로 초기화 버튼을 오류 행에도 둔다 (빈 행의 초기화와 같은 조건·함수).
+   * 403 은 다시 해도 같으므로 초기화도 두지 않는다 — AuditLogListPage 와 같은 규칙.
+   */
+  const resetFiltersAction = (filtersActive || Boolean(search)) && !isForbiddenError(datasetsError) ? (
+    <Button
+      // 오류 행 버튼에만 단다 — 초점을 가진 채 오류 행이 사라지면 표로 옮겼다가 오류 행이 다시 생기면 그 버튼으로 되돌린다(WD-1349 리뷰 후속).
+      // 빈 행의 초기화 버튼은 화면마다 고유 초점 규칙(검색 입력·폴더 상자 등)을 따르므로 여기 ref 를 얹지 않는다(WD-1422 리뷰 후속).
+      ref={recurringActionRef}
+      variant="outline"
+      size="sm"
+      onClick={() => {
+        // 초기화로 버튼이 사라지기 전에 초점을 표로 옮긴다.
+        focusTableForRefetch();
+        // 이름과 동작을 빈 행과 1:1 로 맞춘다 — 「필터 초기화」는 여섯 필터·쪽만, 「검색 초기화」는 검색어·쪽만 비운다.
+        // 필터가 걸린 채 검색도 걸렸으면 빈 행이 필터 버튼을 숨기듯 여기도 필터만 푼다(라벨이 검색까지 지우면 어긋난다).
+        if (filtersActive) resetFilters();
+        else if (search) patchParams({ q: null, page: null });
+      }}
+    >
+      {filtersActive ? '필터 초기화' : '검색 초기화'}
+    </Button>
+  ) : undefined;
+
+  /**
    * 삭제 처리기가 읽는 「마지막으로 commit 된 렌더」의 값 (WD-1394).
    * 왜: handleDelete 를 useCallback([]) 로 고정해 행(memo)이 페이지 재렌더 때 다시 그려지지 않게 하려면, 렌더마다 바뀌는 값
    * (datasets.length·page·searchParams·patchParams·removeRecent)을 클로저로 잡을 수 없다. 대신 ref 로 읽는다.
@@ -572,7 +597,8 @@ export default function DatasetListPage() {
       ? 'loading'
       : offline
         ? 'offline'
-        : isError && !datasetsData
+        // WD-1422: 캐시된 빈 목록 위 재조회 실패도 오류로 본다 — `!datasetsData` 는 빈 배열도 data 로 쳐 「데이터셋이 없습니다」만 그리던 자리다
+        : isError && !hasVisibleRows(datasetsData)
           ? 'error'
           : datasets.length > 0
             ? 'rows'
@@ -811,13 +837,18 @@ export default function DatasetListPage() {
               <TableEmptyRow colSpan={8} message={offlineListMessage('데이터셋')} />
             ) : bodyState === 'error' ? (
               // 조회 실패를 「데이터셋이 없습니다」로 그리지 않는다 — 서버·권한 오류를 데이터가 없다고 오해하게 된다(WD-146).
-              // 이전 데이터가 있는 재조회 실패는 위 분기가 그 데이터를 그대로 보인다.
+              // 보이는 행이 있는 재조회 실패는 이 분기를 지나 아래 목록 분기가 그 데이터를 그대로 그린다(WD-1422).
               <TableErrorRow
                 colSpan={8}
                 className="py-12 font-medium"
                 // 문구·tone(403 은 muted 권한 안내)은 다른 목록과 같은 공용 규칙으로 정한다(WD-990).
                 {...listLoadErrorProps(datasetsError, '데이터셋')}
-                action={retryAction}
+                action={(retryAction || resetFiltersAction) && (
+                  <div className="flex flex-wrap justify-center gap-x-2 [&>button]:mt-3">
+                    {retryAction}
+                    {resetFiltersAction}
+                  </div>
+                )}
               />
             ) : bodyState === 'rows' ? (
               // WD-1415: 행 목록은 따로 그린다 — 스크롤로 보이는 범위가 바뀔 때 페이지 전체가 아니라 이 목록만 다시 그려지게.

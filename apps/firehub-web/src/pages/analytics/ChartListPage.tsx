@@ -31,9 +31,9 @@ import { Tabs, TabsControlsContent, TabsList, TabsTrigger } from '../../componen
 import { useCanAdminAnalytics, useCharts, useDeleteChart } from '../../hooks/queries/useAnalytics';
 import { useIsOwner } from '../../hooks/useIsOwner';
 import { useLastPageInfo } from '../../hooks/useLastPageInfo';
-import { useListRetryFocus } from '../../hooks/useListRetryFocus';
+import { hasVisibleRows, useListRetryFocus } from '../../hooks/useListRetryFocus';
 import { offlineListMessage, useOfflinePaused } from '../../hooks/useOnlineStatus';
-import { handleApiError, listLoadErrorProps } from '../../lib/api-error';
+import { handleApiError, isForbiddenError, listLoadErrorProps } from '../../lib/api-error';
 import { formatDateShort, formatRelativeTime } from '../../lib/formatters';
 import { getPageAfterDelete } from '../../lib/pagination';
 import { rowClickProps } from '../../lib/row-click';
@@ -94,7 +94,7 @@ export default function ChartListPage() {
 
   // 「다시 시도」 포커스(WD-987): 실패한 목록에서 누르면 표로 초점을 옮겼다가 다시 실패하면 버튼으로 되돌린다.
   // 403 은 다시 해도 같으므로 버튼을 두지 않는다
-  const { tableProps, bodyProps, retryAction, staleBanner } = useListRetryFocus({
+  const { tableProps, bodyProps, retryAction, staleBanner, recurringActionRef, focusTableForRefetch } = useListRetryFocus({
     isPending,
     // WD-982: 쪽 이동 중 이전 쪽 행 처리(pending 판정·흐림·inert)는 훅이 맡는다
     // 오프라인 쪽 이동 대기는 흐림·inert 없이 안내를 보인다(WD-982, useOfflinePaused)
@@ -107,6 +107,29 @@ export default function ChartListPage() {
     errorUpdatedAt,
     refetch,
   });
+
+  /**
+   * 오류 행의 초기화 (WD-1422 반려 지적 ④) — 검색어만으로 목록이 빈 오류 행으로 비면
+   * 목록을 벗어날 길이 없으므로 초기화 버튼을 오류 행에도 둔다.
+   * 403 은 다시 해도 같으므로 초기화도 두지 않는다 — AuditLogListPage 와 같은 규칙.
+   */
+  const resetFiltersAction = Boolean(search) && !isForbiddenError(chartsError) ? (
+    <Button
+      // 오류 행 버튼에만 단다 — 초점을 가진 채 오류 행이 사라지면 표로 옮겼다가 오류 행이 다시 생기면 그 버튼으로 되돌린다(WD-1349 리뷰 후속).
+      // 빈 행의 초기화 버튼은 화면마다 고유 초점 규칙을 따르므로 여기 ref 를 얹지 않는다(WD-1422 리뷰 후속).
+      ref={recurringActionRef}
+      variant="outline"
+      size="sm"
+      onClick={() => {
+        // 초기화로 버튼이 사라지기 전에 초점을 표로 옮긴다.
+        focusTableForRefetch();
+        setSearch('');
+        setPage(0);
+      }}
+    >
+      검색 초기화
+    </Button>
+  ) : undefined;
 
   const deleteChart = useDeleteChart();
   // 남이 공유한 차트 줄에서는 편집·삭제를 숨긴다 — 서버가 작성자 외 요청을 404 로 거절한다(WD-196). 줄 클릭으로 보기는 그대로.
@@ -201,13 +224,18 @@ export default function ChartListPage() {
                     ) : offline ? (
                       // 오프라인 쪽 이동 대기는 흐림·inert 없이 안내를 보인다(WD-982, useOfflinePaused)
                       <TableEmptyRow colSpan={5} message={offlineListMessage('차트')} />
-                    ) : isError && !chartsData ? (
-                      // 목록 조회 실패 — 0건 안내로 오해되지 않게 실패 안내를 보인다. 받아 둔 목록이 있으면 재조회 실패여도 유지한다 (WD-978)
+                    ) : isError && !hasVisibleRows(chartsData) ? (
+                      // 목록 조회 실패 — 0건 안내로 오해되지 않게 실패 안내를 보인다. 보이는 행이 있는 재조회 실패는 이 분기를 지나 아래 목록 분기가 그대로 그린다 (WD-978·WD-1422)
                       <TableErrorRow
                         colSpan={5}
                         // 403 은 권한 안내(흐린 톤), 그 밖은 서버 사유 — 권한 문제를 일시 장애처럼 보이지 않게 한다 (WD-978 리뷰 후속)
                         {...listLoadErrorProps(chartsError, '차트')}
-                        action={retryAction}
+                        action={(retryAction || resetFiltersAction) && (
+                          <div className="flex flex-wrap justify-center gap-x-2 [&>button]:mt-3">
+                            {retryAction}
+                            {resetFiltersAction}
+                          </div>
+                        )}
                       />
                     ) : charts.length > 0 ? (
                       charts.map((chart) => (

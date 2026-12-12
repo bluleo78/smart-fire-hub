@@ -151,6 +151,15 @@ test.describe('낡은 목록 배너 (WD-1393)', () => {
     // 마지막 실패를 그린 뒤 단언한다
     await settleRender(page);
     await expect(banner(page)).toHaveCount(0);
+    // WD-1422: 배너는 없지만 오류 행이 빈 상태 문구를 대신한다 — 「없습니다」만 남으면 0건으로 오해된다
+    await expectTableErrorAlert(page, '실패', { action: '다시 시도' });
+    await expect(page.getByText('카테고리가 없습니다.')).toHaveCount(0);
+
+    // 「다시 시도」를 누르면 실제로 목록 GET 이 한 번 더 나간다 — 버튼이 장식이 아님(WD-1422)
+    const before = getCount();
+    await page.getByRole('button', { name: '다시 시도' }).click();
+    await expect.poll(getCount, { timeout: 10_000 }).toBeGreaterThan(before);
+    await expectTableErrorAlert(page, '실패', { action: '다시 시도' });
   });
 
   test('오프라인에서 다시 시도로 조회가 멈춰도 배너가 남고, 연결이 돌아와 성공하면 사라진다', async ({ authenticatedPage: page }) => {

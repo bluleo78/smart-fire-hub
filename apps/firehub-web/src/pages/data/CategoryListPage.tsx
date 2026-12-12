@@ -45,7 +45,7 @@ import {
   useDeleteCategory,
   useUpdateCategory,
 } from '../../hooks/queries/useDatasets';
-import { useListRetryFocus } from '../../hooks/useListRetryFocus';
+import { hasVisibleRows, useListRetryFocus } from '../../hooks/useListRetryFocus';
 import { offlineListMessage, useOfflinePaused } from '../../hooks/useOnlineStatus';
 import { handleApiError, isConflictError, listLoadErrorProps } from '../../lib/api-error';
 import { iGa } from '../../lib/utils';
@@ -355,8 +355,9 @@ export default function CategoryListPage() {
             ) : offline ? (
               // 실패가 아닌 중립 대기 상태라 role=status(polite)로 알린다. 연결되면 자동 재조회하므로 버튼은 두지 않는다(WD-971).
               <TableEmptyRow colSpan={showActions ? 3 : 2} message={offlineListMessage('카테고리')} />
-            ) : isError && !categories ? (
-              // 목록 조회 실패 — 0건 안내로 오해되지 않게 실패 안내를 보인다. 받아 둔 목록이 있으면 재조회 실패여도 유지한다 (WD-1035)
+            ) : isError && !hasVisibleRows(categories) ? (
+              // 목록 조회 실패 — 0건 안내로 오해되지 않게 실패 안내를 보인다. 보이는 행이 있는 재조회 실패는 이 분기를 지나 유지한다 (WD-1035·WD-1422).
+              // 캐시된 빈 목록([])도 보이는 행이 없으므로 오류 행 — 훅 showRetry 와 같은 보이는 행 기준이라 빈 목록 재조회 실패에 「다시 시도」가 보인다 (WD-1422)
               <TableErrorRow
                 colSpan={showActions ? 3 : 2}
                 {...listLoadErrorProps(error, '카테고리')}

@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 
 import { PageHeading } from '@/components/PageHeading';
 import { TruncatedLink } from '@/components/TruncatedLink';
+import { Button } from '@/components/ui/button';
 import { SearchInput } from '@/components/ui/search-input';
 import { SimplePagination } from '@/components/ui/simple-pagination';
 import { TableEmptyRow, TableErrorRow } from '@/components/ui/table-empty';
@@ -10,9 +11,9 @@ import { TableSkeletonRows } from '@/components/ui/table-skeleton';
 import { TruncatedText } from '@/components/ui/truncated-text';
 import { useDebounceValue } from '@/hooks/useDebounceValue';
 import { useLastPageInfo } from '@/hooks/useLastPageInfo';
-import { useListRetryFocus } from '@/hooks/useListRetryFocus';
+import { hasVisibleRows, useListRetryFocus } from '@/hooks/useListRetryFocus';
 import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
-import { isRetryableLoadError, listLoadErrorProps } from '@/lib/api-error';
+import { isForbiddenError, isRetryableLoadError, listLoadErrorProps } from '@/lib/api-error';
 import { membershipRoleLabel } from '@/lib/membership-role';
 import { parseNonNegativeInt } from '@/lib/pagination';
 import { rowClickProps } from '@/lib/row-click';
@@ -98,7 +99,7 @@ export default function UserListPage() {
   // 데이터 없이 온라인인데 paused(탭 숨김으로 재시도 멈춤)면 waiting(스켈레톤). offline 이면 흐림·inert 없이 안내를 보인다
   const { waiting, offline } = useOfflinePaused({ data: users, isPaused, isPlaceholderData });
   // WD-1348: 쪽 이동 중 표 흐림·aria-busy·inert 와 재시도 후 포커스 처리는 공용 훅이 맡는다(오프라인 안내 중에는 placeholder 로 보지 않는다)
-  const { tableProps, bodyProps, retryAction, staleBanner } = useListRetryFocus({
+  const { tableProps, bodyProps, retryAction, staleBanner, recurringActionRef, focusTableForRefetch } = useListRetryFocus({
     isPending,
     isPlaceholderData: isPlaceholderData && !offline,
     isError,
@@ -109,6 +110,30 @@ export default function UserListPage() {
     errorUpdatedAt,
     refetch,
   });
+
+  // 5xx·네트워크 실패만 「다시 시도」를 둔다 (WD-1348) — 오류 행의 동작 자리에만 쓴다
+  const loadRetryAction = isRetryableLoadError(usersError) ? retryAction : undefined;
+  /**
+   * 오류 행의 초기화 (WD-1422 반려 지적 ④) — 검색어만으로 목록이 빈 오류 행으로 비면
+   * 목록을 벗어날 길이 없으므로 초기화 버튼을 오류 행에도 둔다.
+   * 「다시 시도」의 isRetryableLoadError 조건과는 무관하게 붙이고, 403 만 막는다 — AuditLogListPage 와 같은 규칙.
+   */
+  const resetFiltersAction = Boolean(search) && !isForbiddenError(usersError) ? (
+    <Button
+      // 오류 행 버튼에만 단다 — 초점을 가진 채 오류 행이 사라지면 표로 옮겼다가 오류 행이 다시 생기면 그 버튼으로 되돌린다(WD-1349 리뷰 후속).
+      // 빈 행의 초기화 버튼은 화면마다 고유 초점 규칙을 따르므로 여기 ref 를 얹지 않는다(WD-1422 리뷰 후속).
+      ref={recurringActionRef}
+      variant="outline"
+      size="sm"
+      onClick={() => {
+        // 초기화로 버튼이 사라지기 전에 초점을 표로 옮긴다.
+        focusTableForRefetch();
+        patchParams({ q: '', page: 0 });
+      }}
+    >
+      검색 초기화
+    </Button>
+  ) : undefined;
 
   const { totalPages, totalElements } = useLastPageInfo(users, userParams);
 
@@ -161,14 +186,19 @@ export default function UserListPage() {
             ) : offline ? (
               // 오프라인 쪽 이동 대기는 흐림·inert 없이 안내를 보인다(WD-982, useOfflinePaused)
               <TableEmptyRow colSpan={4} message={offlineListMessage('사용자')} />
-            ) : isError && !users ? (
-              // 받아 둔 목록이 있으면(배경 재조회 실패) 행을 그대로 두고, 데이터 없는 실패만 오류 행으로 보인다 — 다른 목록과 같은 규칙(WD-1348)
+            ) : isError && !hasVisibleRows(users) ? (
+              // 보이는 행이 있으면(배경 재조회 실패) 그 행을 그대로 두고, 보이는 행이 없는 실패만 오류 행으로 보인다 — 다른 목록과 같은 규칙(WD-1348, 빈 목록 재조회 실패도 오류 행 WD-1422)
               // 403 은 권한 안내, 그 밖은 서버 사유·기본 문구 — 다른 목록과 같은 공용 규칙(WD-990).
               // 5xx·네트워크 실패만 「다시 시도」를 둔다. 4xx·사용자 전환 오류는 다시 해도 같아 두지 않는다 (WD-1348)
               <TableErrorRow
                 colSpan={4}
                 {...listLoadErrorProps(usersError, '사용자')}
-                action={isRetryableLoadError(usersError) ? retryAction : undefined}
+                action={(loadRetryAction || resetFiltersAction) && (
+                  <div className="flex flex-wrap justify-center gap-x-2 [&>button]:mt-3">
+                    {loadRetryAction}
+                    {resetFiltersAction}
+                  </div>
+                )}
               />
             ) : users && users.content.length > 0 ? (
               users.content.map((u) => (

@@ -428,4 +428,31 @@ describe('사용자 목록 — 조회 실패 안내와 「다시 시도」 (WD-9
     expect(screen.getByText(SUCCESS_NAME, { exact: true })).toBeInTheDocument();
     expect(screen.queryByText('배경 재조회 실패')).not.toBeInTheDocument();
   });
+
+  it('검색이 걸린 오류 행의 「검색 초기화」를 누르면 검색이 풀리고 목록이 다시 조회한다 (WD-1422)', async () => {
+    const mock = mockUsers({ status: 500, body: { message: '사용자 목록 서버 오류' } });
+    const { user } = renderList('/admin/users?q=kim', [mock.handler]);
+    // 검색어가 걸리면 오류 행에 초기화가 붙는다 — 검색어만으로 목록이 비면 갇히지 않게 (WD-1422 반려 지적 ④)
+    const reset = await screen.findByRole('button', { name: '검색 초기화' });
+    const before = mock.urls.length;
+    mock.set(SUCCESS);
+    await user.click(reset);
+
+    // 검색이 주소·입력칸에서 풀렸다 — 초기화는 주소 쿼리(단일 진실 소스)를 지우고 입력칸은 그 주소를 그대로 그린다
+    expect(window.location.search).not.toMatch(/[?&]q=/);
+    expect(screen.getByPlaceholderText(SEARCH_PLACEHOLDER)).toHaveValue('');
+    // 성공 응답을 받아 오류 행 대신 행이 보인다 — 재조회(디바운스 뒤 검색어 없는 조회)가 없이는 나올 수 없다
+    expect(await screen.findByText(SUCCESS_NAME, { exact: true })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '검색 초기화' })).not.toBeInTheDocument();
+    expect(mock.urls.length).toBeGreaterThan(before);
+  });
+
+  it('403 오류 행에는 「검색 초기화」도 두지 않는다 (WD-1422)', async () => {
+    renderList('/admin/users?q=kim', [mockUsers({ status: 403, body: { message: '권한이 없습니다' } }).handler]);
+    // 검색어는 그대로 걸려 있으나(입력칸 확인), 403 은 다시 해도 같으므로 초기화도 없다 — 권한 안내만 남는다 (AuditLogListPage 와 같은 규칙)
+    expect(await screen.findByText('사용자 목록을 볼 권한이 없습니다. 관리자에게 권한을 요청하세요.')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(SEARCH_PLACEHOLDER)).toHaveValue('kim');
+    expect(screen.queryByRole('button', { name: '검색 초기화' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '다시 시도' })).not.toBeInTheDocument();
+  });
 });
