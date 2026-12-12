@@ -11,8 +11,10 @@ import com.smartfirehub.proactive.service.delivery.DeliveryAudience;
 import com.smartfirehub.proactive.service.delivery.DeliveryAudienceFixtures;
 import com.smartfirehub.proactive.service.delivery.ReportDeliveryAccess;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.UnaryOperator;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -27,11 +29,14 @@ class ProactiveJobNotificationMapperTest {
   private static final DeliveryAudience ALL_VISIBLE =
       DeliveryAudienceFixtures.visibleFor(99L, 10L, 99L);
 
+  /** 모든 사용자를 받을 수 있는 것으로 보는 필터 — 수신자 거르기(WD-1469)와 무관한 기존 시험의 기본 전제. */
+  private static final UnaryOperator<List<Long>> ALL_RECEIVABLE = UnaryOperator.identity();
+
   /** 판정이 하나뿐이라 요청이 정확히 하나여야 하는 시험용 — 요청 수도 함께 검증한다. */
   private static NotificationRequest single(
       ProactiveJobResponse job, Long executionId, ProactiveResult result, DeliveryAudience a) {
     List<NotificationRequest> requests =
-        ProactiveJobNotificationMapper.toRequests(job, executionId, result, a);
+        ProactiveJobNotificationMapper.toRequests(job, executionId, result, a, ALL_RECEIVABLE);
     assertThat(requests).hasSize(1);
     return requests.get(0);
   }
@@ -252,7 +257,8 @@ class ProactiveJobNotificationMapperTest {
                 99L, ReportDeliveryAccess.VISIBLE));
 
     List<NotificationRequest> requests =
-        ProactiveJobNotificationMapper.toRequests(job, 100L, sampleResult(), audience);
+        ProactiveJobNotificationMapper.toRequests(
+            job, 100L, sampleResult(), audience, ALL_RECEIVABLE);
 
     assertThat(requests).hasSize(2);
     NotificationRequest open = requests.get(0);
@@ -287,7 +293,11 @@ class ProactiveJobNotificationMapperTest {
 
     List<NotificationRequest> requests =
         ProactiveJobNotificationMapper.toRequests(
-            job, 100L, sampleResult(), DeliveryAudience.ofOwner(ReportDeliveryAccess.BLOCKED));
+            job,
+            100L,
+            sampleResult(),
+            DeliveryAudience.ofOwner(ReportDeliveryAccess.BLOCKED),
+            ALL_RECEIVABLE);
 
     assertThat(requests).hasSize(1);
     assertThat(requests.get(0).standardPayload().title()).isEqualTo("Test Job");
@@ -302,7 +312,8 @@ class ProactiveJobNotificationMapperTest {
     ProactiveJobResponse job = sampleJob(chatEmailConfig(List.of(10), List.of()), 99L);
 
     List<NotificationRequest> requests =
-        ProactiveJobNotificationMapper.toRequests(job, 100L, sampleResult(), ALL_VISIBLE);
+        ProactiveJobNotificationMapper.toRequests(
+            job, 100L, sampleResult(), ALL_VISIBLE, ALL_RECEIVABLE);
 
     assertThat(requests).hasSize(1);
     assertThat(requests.get(0).recipients()).hasSize(1);
@@ -321,7 +332,8 @@ class ProactiveJobNotificationMapperTest {
             Map.of(10L, ReportDeliveryAccess.VISIBLE, 99L, ReportDeliveryAccess.VISIBLE));
 
     List<NotificationRequest> requests =
-        ProactiveJobNotificationMapper.toRequests(job, 100L, sampleResult(), audience);
+        ProactiveJobNotificationMapper.toRequests(
+            job, 100L, sampleResult(), audience, ALL_RECEIVABLE);
 
     assertThat(requests).hasSize(2);
     assertThat(requests.get(1).standardPayload().title()).isEqualTo("Test Job");
@@ -348,7 +360,8 @@ class ProactiveJobNotificationMapperTest {
             false);
 
     List<NotificationRequest> requests =
-        ProactiveJobNotificationMapper.toRequests(job, 100L, sampleResult(), audience);
+        ProactiveJobNotificationMapper.toRequests(
+            job, 100L, sampleResult(), audience, ALL_RECEIVABLE);
 
     assertThat(requests).hasSize(2);
     NotificationRequest open = requests.get(0);
@@ -377,7 +390,8 @@ class ProactiveJobNotificationMapperTest {
             Map.of(20L, ReportDeliveryAccess.BLOCKED, 99L, ReportDeliveryAccess.VISIBLE));
 
     List<NotificationRequest> requests =
-        ProactiveJobNotificationMapper.toRequests(job, 100L, sampleResult(), audience);
+        ProactiveJobNotificationMapper.toRequests(
+            job, 100L, sampleResult(), audience, ALL_RECEIVABLE);
 
     // 묶음 순서는 사용자 먼저(20 BLOCKED), 외부 나중(소유자 판정 VISIBLE)
     assertThat(requests).hasSize(2);
@@ -402,7 +416,8 @@ class ProactiveJobNotificationMapperTest {
             true);
 
     List<NotificationRequest> requests =
-        ProactiveJobNotificationMapper.toRequests(job, 100L, sampleResult(), audience);
+        ProactiveJobNotificationMapper.toRequests(
+            job, 100L, sampleResult(), audience, ALL_RECEIVABLE);
 
     assertThat(requests).hasSize(2);
     assertThat(requests.get(0).standardPayload().title()).isEqualTo("제목");
@@ -431,7 +446,7 @@ class ProactiveJobNotificationMapperTest {
             false);
 
     List<NotificationRequest> requests =
-        ProactiveJobNotificationMapper.toRequests(job, 100L, sampleResult(), audience);
+        ProactiveJobNotificationMapper.toRequests(job, 100L, sampleResult(), audience, ALL_RECEIVABLE);
 
     assertThat(requests).hasSize(2);
     NotificationRequest open = requests.get(0);
@@ -542,8 +557,97 @@ class ProactiveJobNotificationMapperTest {
   void toRequests_noRecipients_emptyList() {
     ProactiveJobResponse job = sampleJob(Map.of("channels", List.of()), 99L);
 
-    assertThat(ProactiveJobNotificationMapper.toRequests(job, 100L, sampleResult(), ALL_VISIBLE))
+    assertThat(
+            ProactiveJobNotificationMapper.toRequests(
+                job, 100L, sampleResult(), ALL_VISIBLE, ALL_RECEIVABLE))
         .isEmpty();
+  }
+
+  /** WD-1469: 받을 수 없는 사용자(정지·제거·비활성)는 CHAT·EMAIL 어느 채널에서도 수신자가 되지 않는다. */
+  @Test
+  void toRequests_unreceivableUser_droppedFromAllChannels() {
+    Map<String, Object> config =
+        Map.of(
+            "channels",
+            List.of(
+                Map.of("type", "CHAT", "recipientUserIds", List.of(10, 20)),
+                Map.of("type", "EMAIL", "recipientUserIds", List.of(10, 20))));
+    ProactiveJobResponse job = sampleJob(config, 99L);
+    DeliveryAudience audience = DeliveryAudienceFixtures.visibleFor(99L, 10L, 20L, 99L);
+
+    List<NotificationRequest> requests =
+        ProactiveJobNotificationMapper.toRequests(
+            job,
+            100L,
+            sampleResult(),
+            audience,
+            ids -> ids.stream().filter(id -> id != 20L).toList());
+
+    assertThat(requests).hasSize(1);
+    assertThat(requests.get(0).recipients()).extracting(Recipient::userId).containsExactly(10L);
+    assertThat(requests.get(0).recipients().get(0).requestedChannels())
+        .containsExactlyInAnyOrder(ChannelType.CHAT, ChannelType.EMAIL);
+  }
+
+  /** WD-1469: 수신자를 비워 기본값이 된 작업 주인도 받을 수 없으면 빠지고, 받을 사람이 없으니 요청도 없다. */
+  @Test
+  void toRequests_ownerDefaultNotReceivable_noRequest() {
+    Map<String, Object> config =
+        Map.of("channels", List.of(Map.of("type", "EMAIL", "recipientUserIds", List.of())));
+    ProactiveJobResponse job = sampleJob(config, 99L);
+
+    assertThat(
+            ProactiveJobNotificationMapper.toRequests(
+                job, 100L, sampleResult(), ALL_VISIBLE, ids -> List.of()))
+        .isEmpty();
+  }
+
+  /** WD-1469: 외부 이메일 주소는 사용자 필터 대상이 아니다 — 사용자가 모두 걸러져도 외부 주소 요청은 남는다. */
+  @Test
+  void toRequests_externalEmail_keptWhenAllUsersFiltered() {
+    ProactiveJobResponse job =
+        sampleJob(chatEmailConfig(List.of(10), List.of("ext@example.com")), 99L);
+
+    List<NotificationRequest> requests =
+        ProactiveJobNotificationMapper.toRequests(
+            job, 100L, sampleResult(), ALL_VISIBLE, ids -> List.of());
+
+    assertThat(requests).hasSize(1);
+    assertThat(requests.get(0).recipients())
+        .extracting(Recipient::externalAddressIfAny)
+        .containsExactly("ext@example.com");
+    assertThat(requests.get(0).recipients()).extracting(Recipient::userId).containsOnlyNulls();
+  }
+
+  /** WD-1469: 필터는 설정 순서의 중복 없는 사용자 id 목록으로 정확히 한 번 불리고, 수신자 순서가 유지된다. */
+  @Test
+  void toRequests_filterCalledOnceWithDistinctIdsInOrder() {
+    Map<String, Object> config =
+        Map.of(
+            "channels",
+            List.of(
+                Map.of("type", "CHAT", "recipientUserIds", List.of(30, 10)),
+                Map.of("type", "EMAIL", "recipientUserIds", List.of(10, 40))));
+    ProactiveJobResponse job = sampleJob(config, 99L);
+    DeliveryAudience audience = DeliveryAudienceFixtures.visibleFor(99L, 30L, 10L, 40L, 99L);
+    List<List<Long>> calls = new ArrayList<>();
+
+    List<NotificationRequest> requests =
+        ProactiveJobNotificationMapper.toRequests(
+            job,
+            100L,
+            sampleResult(),
+            audience,
+            ids -> {
+              calls.add(new ArrayList<>(ids));
+              return ids;
+            });
+
+    assertThat(calls).containsExactly(List.of(30L, 10L, 40L));
+    assertThat(requests).hasSize(1);
+    assertThat(requests.get(0).recipients())
+        .extracting(Recipient::userId)
+        .containsExactly(30L, 10L, 40L);
   }
 
   private ProactiveJobResponse sampleJob(Map<String, Object> config, long ownerUserId) {
