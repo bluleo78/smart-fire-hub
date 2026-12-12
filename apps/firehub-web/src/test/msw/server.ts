@@ -1,7 +1,8 @@
 /**
- * MSW 서버(WD-1429) — 화면 테스트가 네트워크 대신 쓰는 가짜 서버.
- * vitest.setup.ts 는 msw 를 import 하지 않고 `globalThis.__firehubMsw` 표식만 읽는다.
- * 그래야 MSW 를 쓰지 않는 단위 테스트가 msw 로딩 비용을 내지 않는다.
+ * MSW 서버(WD-1429) — 화면·컴포넌트 테스트가 네트워크 대신 쓰는 가짜 서버.
+ * renderScreen·renderPage 가 켜고, 그 밖의 *.test.tsx 는 vitest.setup.ts 의 beforeAll 이 자동으로 켠다(WD-1473).
+ * vitest.setup.ts 는 이 모듈을 정적으로 import 하지 않고 `globalThis.__firehubMsw` 표식만 읽는다.
+ * 그래야 *.test.ts 같이 MSW 를 안 켜는 단위 테스트가 msw 로딩 비용을 내지 않는다.
  */
 import type { QueryClient } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
@@ -63,6 +64,8 @@ export async function settle(): Promise<void> {
 export function startMswServer(): void {
   if (started) return;
   started = true;
-  server.listen({ onUnhandledRequest: 'bypass' });
+  // 평소에는 마지막 받이(unhandledFallback)가 먼저 가로채 이 값에 닿지 않는다. 받이가 빠지는 실수가 생겨도 조용히 실제 네트워크로
+  // 나가지 않고(bypass) 오류가 나게 'error' 로 둔다(WD-1473). 미처리 요청을 시험 실패로 만드는 것은 받이 + afterEach 가 맡는다.
+  server.listen({ onUnhandledRequest: 'error' });
   (globalThis as Record<string, unknown>).__firehubMsw = { server, unhandledRequests, settle };
 }
