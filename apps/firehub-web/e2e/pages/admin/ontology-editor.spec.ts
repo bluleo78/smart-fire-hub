@@ -387,9 +387,11 @@ test.describe('지식 모델 요소 편집기 — 모드 셸', () => {
   });
 
   // WD-1384 리뷰 후속: 생성 POST 가 응답을 기다리는 동안 캔버스 노드를 누르면, 제출 순간에 남긴 복구
-  // 표식이 그 선택의 대기 사이클에서 소비돼 초점을 인스펙터로 빼앗고, 그 소비 때문에 이어지는 생성 성공의
-  // 복구까지 굶었다(표식을 생성 요청 토큰에 묶어 함께 고침). 위 실패 두 테스트는 응답이 이미 끝난 뒤에
-  // 선택하므로 이 경로를 잡지 못한다 — 응답이 붙잡힌 "진행 중"에 선택해야 표식이 남아 있는 순간이 드러난다.
+  // 표식이 그 선택의 대기 사이클에서 소비돼 초점을 인스펙터로 빼앗았다(표식을 생성 요청 토큰에 묶어 고침).
+  // 위 실패 두 테스트는 응답이 이미 끝난 뒤에 선택하므로 이 경로를 잡지 못한다 — 응답이 붙잡힌 "진행 중"에
+  // 선택해야 표식이 남아 있는 순간이 드러난다.
+  // WD-1420 뒤로는 진행 중에 고른 선택을 성공 응답이 덮지 않는다 — 응답 뒤에도 Building 선택이 남고
+  // 초점도 인스펙터로 빼앗기지 않아야 한다(아웃라인 경로는 아래 WD-1420 테스트가 지킨다).
   test('수정 모드에서 타입 만들기 POST가 진행 중인 동안 캔버스 노드를 눌러도 초점이 인스펙터로 빼앗기지 않는다 (WD-1384)', async ({
     authenticatedPage: page,
   }) => {
@@ -443,16 +445,22 @@ test.describe('지식 모델 요소 편집기 — 모드 셸', () => {
     });
     expect(focusInInspector).toBe(false);
 
-    // 응답을 풀어 성공으로 끝낸다 — 표식의 주인인 요청이 끝났으므로 성공 복구가 살아 있어야 한다.
-    // (선택이 방금 Building 으로 바뀌었어도 성공이 새 타입 인스펙터로 전환하며 초점을 되돌린다.)
+    // 응답을 풀어 성공으로 끝낸다 — 진행 중에 사용자가 Building 을 골랐으므로 성공 응답이 그 선택과
+    // 초점을 덮지 않는다(WD-1420).
     held.release();
-    // 성공 반영 게이트 — entity-inspector testid 는 Building 인스펙터와 공유하므로 이름 값으로 가른다
-    // (aria-busy 해제는 캔버스 탭 뒤로 이미 충족이라 이것만으로는 성공을 말하지 않는다).
-    await expect(page.getByLabel('타입 이름')).toHaveValue('Sensor');
+    // 응답 처리 완료 게이트 — 저장 상태 칩이 saved 로 바뀌는 커밋에 onCreated 의 선택 처리까지 함께 실린다
+    // (WD-1420 테스트 주석 참고). 이 게이트 없이 단언하면 응답 처리 전을 읽어 우연히 통과할 수 있다.
+    await expect(page.getByTestId('save-status-chip')).toHaveAttribute('data-state', 'saved');
     await expect(page.getByTestId('model-inspector-content')).not.toHaveAttribute('aria-busy', 'true');
     // 소비 effect(포커스 복구)는 커밋 뒤 패시브 단계에서 돌므로 두 프레임을 흘려 보낸 뒤 단언한다.
     await waitTwoFrames(page);
-    await expect(page.getByLabel('타입 이름')).toBeFocused();
+    await expect(page.getByTestId('outline-entity-2')).toHaveAttribute('aria-current', 'true');
+    await expect(page.getByLabel('타입 이름')).toHaveValue('Building');
+    const focusInInspectorAfter = await page.evaluate(() => {
+      const content = document.querySelector('[data-testid="model-inspector-content"]');
+      return !!content && content.contains(document.activeElement);
+    });
+    expect(focusInInspectorAfter).toBe(false);
   });
 
   // WD-1355 리뷰 후속: 사용자가 아웃라인 항목을 눌러 초점을 옮긴 경우에는 따라잡은 뒤에도 초점을 빼앗지 않는다.
