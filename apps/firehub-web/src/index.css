@@ -722,7 +722,7 @@
  * 고대비에서는 box-shadow ring 이 안 그려지므로 모든 :focus-visible 에 시스템 색 outline 을 준다.
  * @layer 밖(unlayered)에 둬서 utilities 의 outline-none 을 이긴다. 바깥 outline 은 offset 을 두지 않는다(각 요소 값 유지).
  * 제외 대상은 프로그램 초점만 받는 컨테이너(tabindex=-1 인 menu·listbox·dialog·alertdialog·tabpanel, main, 알림 영역, cmdk)이며
- * :where() 로 감싸 특이도를 낮게 유지한다. 안쪽 offset(-2px)은 overflow 에 잘리는 복귀 지점 표지 data-focus-return 일 때만 준다.
+ * :where() 로 감싸 특이도를 낮게 유지한다. (단 DialogContent 는 WD-1120 부터 컴포넌트가 직접 focus-visible outline 을 그린다 — dialog.tsx) 안쪽 offset(-2px)은 overflow 에 잘리는 복귀 지점 표지 data-focus-return 일 때만 준다.
  *
  * WD-1020 보강: 전역 규칙은 특이도 (0,1,0) 이라 라이브러리 CSS(레이어 밖)의 outline:none 이 이겨 키보드 초점이 사라진다.
  *  - xyflow 노드 `.react-flow__node.selectable:focus-visible` (0,3,0), 연결선 `.react-flow__edge:focus-visible` (0,2,0)

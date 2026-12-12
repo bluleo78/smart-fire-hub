@@ -85,6 +85,21 @@ function isScrollable(el: HTMLElement): boolean {
   return el.scrollHeight > el.clientHeight
 }
 
+/**
+ * target 이 Content 안쪽 스크롤 영역(target 과 content 사이 — 둘 다 제외 — 의 가장 가까운 세로 스크롤 조상)에 잘려 그 영역 밖 자리에 있으면 true.
+ * overflow-y 가 auto·scroll·overlay 이고 실제로 넘치는 것만 스크롤 영역으로 센다(overflow-hidden 은 사용자가 스크롤할 수 없어 세지 않는다 — useWindowedRows 의 판정과 같다).
+ * target 자신은 세지 않는다 — 스크롤 영역 자체(예: Metadata 상자, tabIndex 0)에 초점이 가면 그 상자의 위치는 Content 스크롤이 정하므로 보정 대상이다.
+ */
+function isClippedByInnerScroller(target: HTMLElement, content: HTMLElement): boolean {
+  for (let el = target.parentElement; el && el !== content; el = el.parentElement) {
+    const { overflowY } = getComputedStyle(el)
+    if ((overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") && isScrollable(el)) {
+      return isOutsideScrollport(target, el)
+    }
+  }
+  return false
+}
+
 function DialogContent({
   className,
   children,
@@ -140,6 +155,8 @@ function DialogContent({
   // 헤더 높이는 대화상자마다 달라 고정 scroll-padding 으로 못 맞추므로, 초점이 들어온 뒤 실제 겹침을 재서 그만큼(+여유) 위로 되돌린다.
   // 브라우저의 초점 스크롤이 이 이벤트 뒤에 일어날 수 있어 다음 프레임에 잰다.
   // 헤더 자신(과 그 안 요소)·닫기 X 는 가려지지 않으므로 프레임을 예약하기 전에 동기로 걸러 내고, 스크롤이 없으면 가려질 일도 없어 예약하지 않는다.
+  // 안쪽 스크롤 영역에 잘려 안 보이는 요소는 보정하지 않는다 — 그 요소의 자리는 안쪽 영역의 스크롤이 정하므로, 헤더와 겹쳐 보여도 바깥을 움직이면 엉뚱하게 튄다(WD-1120 리뷰 후속).
+  // 안쪽 영역 안에서 보이는 요소는 그대로 보정한다 — 안쪽 영역 윗부분이 헤더 밑에 깔리면 그 요소도 가려지기 때문이다.
   const handleFocusCapture = (event: React.FocusEvent<HTMLDivElement>) => {
     onFocusCapture?.(event)
     const content = event.currentTarget
@@ -152,7 +169,8 @@ function DialogContent({
     requestAnimationFrame(() => {
       if (!content.isConnected || !content.contains(target) || getComputedStyle(header).position !== "sticky") return
       const overlap = header.getBoundingClientRect().bottom - target.getBoundingClientRect().top
-      if (overlap > 0) content.scrollTop -= overlap + FOCUS_SCROLL_MARGIN_PX
+      // 조상 훑기(getComputedStyle)는 겹칠 때만 — 대부분의 초점 이동은 겹치지 않는다.
+      if (overlap > 0 && !isClippedByInnerScroller(target, content)) content.scrollTop -= overlap + FOCUS_SCROLL_MARGIN_PX
     })
   }
 
@@ -195,8 +213,13 @@ function DialogContent({
         //  - flex-col 이어야 닫기 X 앵커(h-0 + 음수 마진)가 레이아웃을 밀지 않고 order-first 로 맨 위에 놓인다(grid 는 암묵 행이 생겨 안 맞는다).
         //  - 헤더는 top-0(sticky 기준은 패딩 안쪽이라 원래 자리 = 위 패딩 24px 아래)에 붙이고, 그 위 24px 띠는 배경 그림자로 가려 스크롤된 글자가 비치지 않게 한다.
         //  - 헤더 z-10 < 닫기 앵커 z-20 — X 가 헤더 배경 위에 그려진다.
+        // WD-1120 리뷰 후속: 열 때 보정으로 Content 자체에 초점이 가면 outline-none 이라 초점이 보이지 않았다 — focus-visible 링(테두리 밖 box-shadow, 고정 헤더에 가리지 않는다)으로 보인다.
+        //  링은 focus-visible 에만 — 닫기 X(WD-901)와 같이, 마우스로 열거나 본문 빈 곳을 눌러 Content 에 초점이 갈 때는 링을 그리지 않는다.
+        //  투명 outline 을 함께 둔다 — 고대비(forced-colors) 모드는 box-shadow 링을 지우지만 outline 은 시스템 색으로 그린다.
+        //  outline-solid 가 꼭 있어야 한다 — 같은 class 의 outline-none 이 Tailwind 4 에서 --tw-outline-style: none 을 두고
+        //  focus-visible:outline-2 는 outline-style: var(--tw-outline-style) 만 쓰므로, 없으면 고대비에서도 outline 이 그려지지 않는다(WD-1120 리뷰).
         className={cn(
-          "wrap-break-word bg-background data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 fixed top-[50%] left-[50%] z-50 flex flex-col w-full max-w-[calc(100%-2rem)] max-h-[calc(100dvh-4rem)] overflow-y-auto translate-x-[-50%] translate-y-[-50%] gap-4 rounded-lg border p-6 shadow-lg duration-200 outline-none sm:max-w-lg",
+          "wrap-break-word bg-background data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 fixed top-[50%] left-[50%] z-50 flex flex-col w-full max-w-[calc(100%-2rem)] max-h-[calc(100dvh-4rem)] overflow-y-auto translate-x-[-50%] translate-y-[-50%] gap-4 rounded-lg border p-6 shadow-lg duration-200 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-transparent sm:max-w-lg",
           // WD-9: 닫기 X(아이콘 우측 16~32px, 클릭 상자 8~40px — WD-901)가 있을 때만 후손 헤더에 X 폭만큼 우측 여백을 준다 — 긴 제목이 X 와 겹치지 않게.
           // 헤더 자체에 박지 않는 이유: X 가 없는 다이얼로그(ReportModal 툴바 헤더 등)까지 여백이 생긴다.
           showCloseButton && "[&_[data-slot=dialog-header]]:pr-6",

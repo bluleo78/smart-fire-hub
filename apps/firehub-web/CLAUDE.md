@@ -154,6 +154,7 @@ src/
   - 예외: `command.tsx` 의 `CommandList` 기본 `label` 「검색 결과」(cmdk 기본 「Suggestions」 대체, WD-1256) — shadcn 으로 다시 만들면 이 기본값을 다시 넣는다
   - 예외: `dialog.tsx` 의 `DialogContent`·`alert-dialog.tsx` 의 `AlertDialogContent` 기본 `aria-modal="true"`(Radix 가 달지 않음 — ARIA APG Dialog, WD-1388)·`Dialog` 의 `DialogModalContext`(Root `modal={false}` 면 aria-modal 을 달지 않음, WD-1388 리뷰 후속) — shadcn 으로 다시 만들면 다시 넣는다. admin 복사본(`apps/firehub-admin/src/components/ui/`)도 같다
   - 예외: `tabs.tsx` 의 `TabsTrigger` 는 `flex-1` 대신 `flex-[1_0_auto]`(긴 라벨이 칸 밖으로 넘치지 않게, WD-1356)·`max-sm:grow-0`(줄바꿈된 탭이 줄 전체로 늘지 않게, WD-1356 리뷰 후속)·`min-h-8`(WD-883) — shadcn 으로 다시 만들면 이 셋을 다시 넣는다
+  - 예외: `dialog.tsx` 의 `DialogContent` 는 높이 제한·세로 스크롤(WD-1110), 제목·닫기 X sticky 고정과 열 때·초점 이동 때의 초점 보정·대화상자 자체 focus-visible 링(WD-1120), 배경 inert(WD-1387)를 직접 고쳤다 — shadcn 으로 다시 만들면 이 동작들과 `dialog.test.tsx`·`e2e/pages/admin/audit-logs.spec.ts` 의 시험을 다시 맞춘다
 - shadcn config: new-york style, neutral base color, Lucide icons, CSS variables enabled
 - Theming via `next-themes` (dark/light/system)
 - Toast notifications via Sonner (`toast.success()`, `toast.error()`)

@@ -219,6 +219,115 @@ test.describe('감사 로그 페이지', () => {
   });
 
   /**
+   * WD-1120 리뷰 후속 1: 고정 헤더 보정은 안쪽 스크롤 영역에 잘린(안쪽에서 안 보이는) 요소에는 하지 않는다.
+   * 안쪽 스크롤 영역에 잘려 헤더 위 자리에 있는 요소에 초점이 가도 바깥 대화상자 스크롤은 그대로여야 한다(전에는 겹침만큼 위로 튀었다).
+   * 안쪽 영역 안에서 보이는 요소가 헤더 밑에 깔린 경우는 여전히 보정한다(코드 리뷰 — 건너뛰기를 넓게 걸면 WCAG 2.4.11 회귀).
+   */
+  test('안쪽 스크롤 영역에 잘린 요소에 초점이 가도 바깥 대화상자가 튀지 않고, 안쪽에서 보이는 요소는 헤더 아래로 보정한다 (WD-1120)', { tag: ['@layout', '@input'] }, async ({ authenticatedPage: page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const dialog = await openLongAuditDialog(page);
+    // 헤더 바로 아래에 높이 120px 짜리 안쪽 스크롤 영역을 끼우고, 맨 위에 버튼, 아래에 긴 여백을 둔다.
+    // 바깥은 안쪽 영역 윗변이 헤더 아랫변에 오도록, 안쪽은 400px 내려 버튼이 안쪽 영역 위로 잘려 헤더 위 자리에 있게 한다.
+    const before = await dialog.evaluate((el) => {
+      const header = el.querySelector('[data-slot="dialog-header"]')!;
+      const inner = document.createElement('div');
+      inner.id = 'wd1120-inner';
+      inner.style.cssText = 'height:120px;overflow-y:auto;flex-shrink:0';
+      const b = document.createElement('button');
+      b.id = 'wd1120-inner-btn';
+      b.textContent = '안쪽 대상';
+      const spacer = document.createElement('div');
+      spacer.style.height = '1000px';
+      inner.append(b, spacer);
+      // 설명 앞이 아니라 설명 뒤에 둬 바깥을 아래로 스크롤한 상태에서 시험한다(헤더가 sticky 로 붙어 있어야 겹침이 생긴다).
+      // 안쪽 영역 뒤에 바깥 여백을 둔다 — 대화상자 끝에 끼우면 바깥 스크롤이 끝에 막혀 안쪽 윗변을 헤더 아랫변까지 올릴 수 없다.
+      const outerSpacer = document.createElement('div');
+      outerSpacer.style.cssText = 'height:1000px;flex-shrink:0';
+      el.lastElementChild!.before(inner, outerSpacer);
+      const headerBottom = header.getBoundingClientRect().bottom;
+      el.scrollTop += inner.getBoundingClientRect().top - headerBottom;
+      inner.scrollTop = 400;
+      return { outer: el.scrollTop, btnTop: b.getBoundingClientRect().top, headerBottom: header.getBoundingClientRect().bottom };
+    });
+    // 전제: 바깥이 실제로 스크롤됐고 버튼이 헤더 아랫변 위(겹침 자리)에 있다 — 고치기 전 코드는 여기서 바깥을 겹침만큼 올렸다.
+    expect(before.outer).toBeGreaterThan(0);
+    expect(before.btnTop).toBeLessThan(before.headerBottom);
+    // 브라우저 초점 스크롤 없이 초점만 준다 — 보정 핸들러(focus 캡처 + 다음 프레임)만 남는 조건.
+    await page.locator('#wd1120-inner-btn').evaluate((b) => (b as HTMLElement).focus({ preventScroll: true }));
+    await expect(page.locator('#wd1120-inner-btn')).toBeFocused();
+    // 보정이 도는 다음 프레임 뒤까지 기다린 뒤 바깥 스크롤이 그대로인지 본다.
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    expect(await dialog.evaluate((el) => el.scrollTop)).toBe(before.outer);
+
+    // 반대로 안쪽 영역 안에서 보이는 요소(안쪽 스크롤 0)가 헤더 밑에 깔리면 여전히 보정해 헤더 아래로 내려 보인다.
+    await page.locator('#wd1120-inner-btn').evaluate((b) => (b as HTMLElement).blur());
+    const under = await dialog.evaluate((el) => {
+      const header = el.querySelector('[data-slot="dialog-header"]')!.getBoundingClientRect();
+      const inner = document.getElementById('wd1120-inner')!;
+      inner.scrollTop = 0;
+      // 안쪽 영역 윗변을 헤더 높이 절반만큼 헤더 밑으로 넣는다 — 버튼이 안쪽에서는 보이지만 헤더에 가린다.
+      el.scrollTop += inner.getBoundingClientRect().top - (header.bottom - header.height / 2);
+      const b = document.getElementById('wd1120-inner-btn')!.getBoundingClientRect();
+      return { btnTop: b.top, headerBottom: header.bottom };
+    });
+    expect(under.btnTop).toBeLessThan(under.headerBottom);
+    await page.locator('#wd1120-inner-btn').evaluate((b) => (b as HTMLElement).focus({ preventScroll: true }));
+    await expect.poll(() => dialog.evaluate((el) => {
+      const h = el.querySelector('[data-slot="dialog-header"]')!.getBoundingClientRect();
+      return document.getElementById('wd1120-inner-btn')!.getBoundingClientRect().top >= h.bottom;
+    })).toBe(true);
+  });
+
+  /**
+   * WD-1120 리뷰 후속 2: 열 때 보정으로 대화상자 자체에 초점이 가면, 키보드로 연 경우 초점 링이 보인다.
+   * 마우스로 연 경우는 닫기 X(WD-901)와 같이 링을 그리지 않는다(:focus-visible 아님).
+   */
+  test('키보드로 열어 대화상자 자체에 초점이 가면 초점 링이 보이고, 마우스로 열면 그리지 않는다 (WD-1120)', { tag: ['@input'] }, async ({ authenticatedPage: page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    // 링은 Tailwind v4 의 --tw-ring-shadow 로 그려진다 — focus-visible 이 아니면 초기값(0 0 #0000)이다.
+    // 고대비(forced-colors)용 투명 outline 은 계산된 outline-style·width 로 본다 — outline-none 과 함께 쓰면 style 이 none 으로 남아
+    // 고대비에서 초점이 안 보인다(WD-1120 리뷰 지적 1).
+    const ringOf = (el: Element) => ({
+      self: document.activeElement === el,
+      visible: el.matches(':focus-visible'),
+      ring: getComputedStyle(el).getPropertyValue('--tw-ring-shadow'),
+      outlineStyle: getComputedStyle(el).outlineStyle,
+      outlineWidth: getComputedStyle(el).outlineWidth,
+    });
+
+    // 마우스로 연 경우를 먼저 본다 — Chromium 은 스크립트 초점의 :focus-visible 을 직전 초점 이동 방식으로 정한다.
+    // 키보드(Escape)로 닫은 직후이거나, 초점을 받지 못하는 행(tr)을 눌러 열면(마우스 초점 이동이 기록되지 않는다) Radix 첫 초점부터
+    // :focus-visible 이 되어 이 코드와 무관하게 링이 보인다(브라우저 휴리스틱). 그래서 초점을 받는 「상세 보기」 버튼을 마우스로 눌러 연다.
+    await openLongAuditDialog(page);
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toBeHidden();
+    await page.getByRole('row').nth(1).getByRole('button', { name: /상세 보기$/ }).click();
+    const mouseDialog = page.getByRole('dialog');
+    await expect(mouseDialog).toBeVisible();
+    await expect.poll(() => mouseDialog.evaluate((el) => document.activeElement === el)).toBe(true);
+    const mouse = await mouseDialog.evaluate(ringOf);
+    expect(mouse.visible).toBe(false);
+    expect(mouse.ring).not.toMatch(/2px/);
+    expect(mouse.outlineStyle).toBe('none');
+
+    // 마우스로 닫고 키보드로 다시 연다.
+    await page.mouse.click(5, 5);
+    await expect(mouseDialog).toBeHidden();
+
+    await page.getByRole('row').nth(1).getByRole('button', { name: /상세 보기$/ }).focus();
+    await page.keyboard.press('Enter');
+    const kbDialog = page.getByRole('dialog');
+    await expect(kbDialog).toBeVisible();
+    await expect.poll(() => kbDialog.evaluate((el) => document.activeElement === el)).toBe(true);
+    const kb = await kbDialog.evaluate(ringOf);
+    expect(kb.visible, '키보드로 열었는데 대화상자 자체 초점이 :focus-visible 이 아니다').toBe(true);
+    expect(kb.ring).toMatch(/2px/);
+    expect(kb.outlineStyle, '고대비 모드용 outline 이 그려지지 않는다(outline-style)').toBe('solid');
+    // DialogContent 의 duration-200 이 outline-width 도 전환한다(medium 3px → 2px) — 전환이 끝날 때까지 기다린다.
+    await expect.poll(() => kbDialog.evaluate((el) => getComputedStyle(el).outlineWidth)).toBe('2px');
+  });
+
+  /**
    * WD-416: 높이가 잘려 스크롤되는 Metadata 상자는 키보드로도 닿는다.
    * - Tab 으로 상자(이름 「변경 내용(Metadata)」)에 포커스가 가고, ↓·PageDown 으로 잘린 아래쪽이 보인다.
    * - 창의 aria-describedby 는 존재하지 않는 id 를 가리키지 않는다(설명이 없으면 속성 자체가 없다).
