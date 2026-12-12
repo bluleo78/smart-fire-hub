@@ -19,7 +19,7 @@ import { ProactiveReadForbiddenNotice } from '../components/ProactiveReadForbidd
 import { ProactiveWriteNotice } from '../components/ProactiveWriteNotice';
 
 /**
- * 리포트 양식(템플릿) 목록 탭 — 기본 템플릿과 커스텀 템플릿을 나눠 보여준다.
+ * 리포트 양식(템플릿) 목록 탭 — 기본 리포트 양식과 커스텀 리포트 양식을 나눠 보여준다.
  * 생성은 서버가 proactive:write 로 막으므로 권한이 없으면 생성 진입점을 숨기고 안내 한 줄만 둔다(WD-133).
  */
 export default function ReportTemplatesTab() {
@@ -31,7 +31,7 @@ export default function ReportTemplatesTab() {
   const navigate = useNavigate();
   // 노출 결정용 — 최종 판정은 서버. 권한을 불러오는 중에는 버튼도 안내도 보이지 않는다.
   const { canWrite, isLoading: isPermissionsLoading } = useCanWriteProactive();
-  // 커스텀 템플릿 이름 검색어. 템플릿이 늘어날수록(#547) 스크롤만으로는
+  // 커스텀 리포트 양식 이름 검색어. 템플릿이 늘어날수록(#547) 스크롤만으로는
   // 원하는 항목을 찾기 어려워 클라이언트 사이드 필터를 둔다.
   const [customSearch, setCustomSearch] = useState('');
 
@@ -70,7 +70,7 @@ export default function ReportTemplatesTab() {
   const customs = useMemo(() => templates.filter((t) => !t.builtin), [templates]);
   // 커스텀 0건 여부 — 머리글 CTA 숨김과 빈 상태 카드 분기가 같은 조건을 쓰도록 한 곳에서 정한다(WD-1251)
   const isCustomEmpty = customs.length === 0;
-  // WD-1443 리뷰 후속: 기본 템플릿은 있으나 재조회 실패로 커스텀 자리가 오류 상자인 상태 — 쓰기 권한자의 「새 템플릿」 진입을 막지 않는다
+  // WD-1443 리뷰 후속: 기본 리포트 양식은 있으나 재조회 실패로 커스텀 자리가 오류 상자인 상태 — 쓰기 권한자의 「새 리포트 양식」 진입을 막지 않는다
   const isCustomLoadFailed = isCustomEmpty && isError;
   // 이름 기준 대소문자 무시 부분 일치 필터링. 검색어가 없으면 전체 표시.
   // 목록은 서버가 200건씩 모두 읽어 와 최대 2만 건까지 올 수 있고(WD-1321), 글자마다 수백 건을 다시 거르고 그리면 저사양에서 멈추므로(WD-1402)
@@ -101,7 +101,7 @@ export default function ReportTemplatesTab() {
     return <div className="py-8 text-center text-muted-foreground text-sm">불러오는 중...</div>;
   }
 
-  // 오프라인이라 받은 양식이 없을 때 「기본 템플릿 0개 + 커스텀 템플릿 없음 + 만들기 버튼」을 그리면 정말 비어 있는 것으로 오인된다(WD-1196).
+  // 오프라인이라 받은 양식이 없을 때 「기본 리포트 양식 0개 + 커스텀 리포트 양식 없음 + 만들기 버튼」을 그리면 정말 비어 있는 것으로 오인된다(WD-1196).
   // 연결 대기 안내만 보이고, 연결되면 TanStack Query 가 자동 재조회해 채운다.
   // WD-1250 리뷰: 실패 상자가 있으면(오프라인 재시도 포함) 연결 대기 안내보다 실패 상자를 우선한다
   if (offline && !showError) {
@@ -116,7 +116,7 @@ export default function ReportTemplatesTab() {
     );
   }
 
-  // 조회 실패를 「기본 템플릿 0개 + 커스텀 템플릿 없음」으로 그리지 않는다 (WD-137).
+  // 조회 실패를 「기본 리포트 양식 0개 + 커스텀 리포트 양식 없음」으로 그리지 않는다 (WD-137).
   // 403 이면 권한 안내만 보인다 — 쓰기 안내·추가 버튼까지 함께 두면 무엇이 막혔는지 헷갈린다.
   // WD-1250 리뷰: 403 은 재조회 중(쿼리가 pending 으로 돌아가 isError 가 풀림)에도 마지막 오류(shownError)로 판정해 안내를 유지한다 —
   // isError 만 보면 재조회 동안 일반 실패 상자로 바뀌었다가 되돌아온다.
@@ -166,12 +166,12 @@ export default function ReportTemplatesTab() {
       <div className="space-y-4">
         <div>
           {/* WD-892: 페이지 h1 바로 아래 위계가 h3 로 건너뛰지 않도록 h2 로 둔다(같은 화면군 JobOverviewTab 과 동일 크기) */}
-          <h2 ref={firstHeadingRef} tabIndex={-1} className="text-xl leading-7 font-semibold focus-visible:outline-none">기본 템플릿</h2>
-          <p className="text-sm text-muted-foreground mt-1">시스템에서 제공하는 기본 리포트 템플릿입니다.</p>
+          <h2 ref={firstHeadingRef} tabIndex={-1} className="text-xl leading-7 font-semibold focus-visible:outline-none">기본 리포트 양식</h2>
+          <p className="text-sm text-muted-foreground mt-1">시스템에서 제공하는 기본 리포트 양식입니다.</p>
         </div>
         {/* 동일 행의 카드 높이를 균일하게 맞추기 위해 items-stretch(기본값) 유지 */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {/* WD-755: 기본 템플릿은 점선 외곽선으로 표시하고 면은 card 그대로 — bg-muted 로 깔면 안의 「기본」 secondary 배지가
+          {/* WD-755: 기본 리포트 양식은 점선 외곽선으로 표시하고 면은 card 그대로 — bg-muted 로 깔면 안의 「기본」 secondary 배지가
               라이트에서 muted 와 같은 값이라 사라진다. hover 는 단색 — design-tokens §1-7 */}
           {builtins.map((t) => (
             <Card
@@ -214,14 +214,14 @@ export default function ReportTemplatesTab() {
       <div className="space-y-4">
         <div className="flex items-center justify-between">
           <div>
-            <h2 className="text-xl leading-7 font-semibold">커스텀 템플릿</h2>
-            <p className="text-sm text-muted-foreground mt-1">직접 만든 리포트 템플릿입니다.</p>
+            <h2 className="text-xl leading-7 font-semibold">커스텀 리포트 양식</h2>
+            <p className="text-sm text-muted-foreground mt-1">직접 만든 리포트 양식입니다.</p>
           </div>
           {/* 빈 상태에서는 카드 안 CTA 하나만 둔다 — ProactiveJobListPage 와 같은 규칙(WD-1251) */}
           {canWrite && (!isCustomEmpty || isCustomLoadFailed) && (
             <Button size="sm" onClick={() => navigate('/ai-insights/templates/new')}>
               <Plus className="h-4 w-4" />
-              새 템플릿
+              새 리포트 양식
             </Button>
           )}
         </div>
@@ -235,8 +235,8 @@ export default function ReportTemplatesTab() {
           // WD-1443 리뷰 후속: 403 은 다시 해도 같으므로 전체 화면 분기와 같게 권한 안내로 알린다(눌렀던 버튼이 사라지면 안내가 초점을 가져간다)
           <ProactiveReadForbiddenNotice subject="리포트 양식" testId="templates-custom-forbidden" focusOnMountIfDroppedRef={retryPressedRef} />
         ) : isCustomLoadFailed ? (
-          // WD-1443: 기본 템플릿은 보이는데(받아 둔 목록이 있어 위 전체 실패 상자는 아니다) 재조회가 실패했고 커스텀은 0건으로 받아 둔 상태 —
-          // 「커스텀 템플릿 없음」만 두면 실패를 거짓 안내하므로 이 자리에 서버 사유와 「다시 시도」를 둔다. 기본 템플릿 목록은 그대로 유지한다.
+          // WD-1443: 기본 리포트 양식은 보이는데(받아 둔 목록이 있어 위 전체 실패 상자는 아니다) 재조회가 실패했고 커스텀은 0건으로 받아 둔 상태 —
+          // 「커스텀 리포트 양식 없음」만 두면 실패를 거짓 안내하므로 이 자리에 서버 사유와 「다시 시도」를 둔다. 기본 리포트 양식 목록은 그대로 유지한다.
           // 눌렀을 때의 초점 복구는 위 retryPressedRef effect 가 맡는다(성공하면 첫 섹션 제목으로).
           // 리뷰 후속: 다시 시도 뒤 4xx 로 버튼이 사라지면 초점이 body 로 떨어지므로 상자가 받는다(위 effect 가 errorBoxRef 로 옮긴다 — 전체 실패 상자와는 동시에 그려지지 않는다)
           <div
@@ -247,7 +247,7 @@ export default function ReportTemplatesTab() {
           >
             <FileText className="h-10 w-10 text-muted-foreground" />
             <div>
-              <p className="text-sm font-medium">커스텀 템플릿을 새로 불러오지 못했습니다</p>
+              <p className="text-sm font-medium">커스텀 리포트 양식을 새로 불러오지 못했습니다</p>
               <DelayedStatus role="alert" announceKey={String(errorUpdatedAt)} className="text-xs text-muted-foreground mt-1">
                 {extractApiError(error, '잠시 후 다시 시도해 주세요.')}
               </DelayedStatus>
@@ -273,7 +273,7 @@ export default function ReportTemplatesTab() {
           >
             <FileText className="h-10 w-10 text-muted-foreground" />
             <div>
-              <p className="text-sm font-medium">커스텀 템플릿 없음</p>
+              <p className="text-sm font-medium">커스텀 리포트 양식 없음</p>
               <p className="text-xs text-muted-foreground mt-1">
                 나만의 리포트 구조를 만들어 스마트 작업에 사용하세요.
               </p>
@@ -281,14 +281,14 @@ export default function ReportTemplatesTab() {
             {canWrite && (
               <Button size="sm" variant="outline" onClick={() => navigate('/ai-insights/templates/new')}>
                 <Plus className="h-4 w-4" />
-                새 템플릿
+                새 리포트 양식
               </Button>
             )}
           </div>
         ) : (
           <>
             <SearchInput
-              placeholder="템플릿 이름으로 검색..."
+              placeholder="리포트 양식 이름으로 검색..."
               value={customSearch}
               onChange={setCustomSearch}
               // 입력이 멈춘 뒤 한 번만 필터·재렌더한다(WD-1402)
@@ -299,7 +299,7 @@ export default function ReportTemplatesTab() {
                 <FileText className="h-8 w-8 text-muted-foreground" />
                 <p className="text-sm font-medium">검색 결과 없음</p>
                 <p className="text-xs text-muted-foreground">
-                  &apos;{customSearch}&apos;와(과) 일치하는 커스텀 템플릿이 없습니다.
+                  &apos;{customSearch}&apos;와(과) 일치하는 커스텀 리포트 양식이 없습니다.
                 </p>
               </div>
             ) : (

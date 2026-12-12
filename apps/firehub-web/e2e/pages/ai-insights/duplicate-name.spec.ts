@@ -85,7 +85,7 @@ test.describe('이름 중복 409 — 스마트 작업·리포트 양식 (WD-824)
 
     await page.locator('#mode-goal').click();
     await page.getByLabel('비즈니스 질문').fill('주간 화재 추이');
-    await page.getByRole('button', { name: '템플릿 자동 생성' }).click();
+    await page.getByRole('button', { name: '리포트 양식 자동 생성' }).click();
     await page.getByRole('button', { name: '만들기', exact: true }).click();
 
     await expect.poll(() => templateBodies.length).toBe(2);
@@ -127,7 +127,7 @@ test.describe('이름 중복 409 — 스마트 작업·리포트 양식 (WD-824)
 
     await page.locator('#mode-goal').click();
     await page.getByLabel('비즈니스 질문').fill('주간 화재 추이');
-    await page.getByRole('button', { name: '템플릿 자동 생성' }).click();
+    await page.getByRole('button', { name: '리포트 양식 자동 생성' }).click();
     await page.getByRole('button', { name: '만들기', exact: true }).click();
 
     await expect.poll(() => jobBodies.length).toBe(1);
@@ -180,7 +180,7 @@ test.describe('이름 중복 409 — 스마트 작업·리포트 양식 (WD-824)
 
     await page.locator('#mode-goal').click();
     await page.getByLabel('비즈니스 질문').fill('주간 화재 추이');
-    await page.getByRole('button', { name: '템플릿 자동 생성' }).click();
+    await page.getByRole('button', { name: '리포트 양식 자동 생성' }).click();
     await page.getByRole('button', { name: '만들기', exact: true }).click();
 
     await expect.poll(() => jobBodies.length).toBe(1);
@@ -201,7 +201,7 @@ test.describe('이름 중복 409 — 스마트 작업·리포트 양식 (WD-824)
 
     await page.locator('#mode-goal').click();
     await page.getByLabel('비즈니스 질문').fill('주간 화재 추이');
-    await page.getByRole('button', { name: '템플릿 자동 생성' }).click();
+    await page.getByRole('button', { name: '리포트 양식 자동 생성' }).click();
     await page.getByRole('button', { name: '만들기', exact: true }).click();
 
     await expect(

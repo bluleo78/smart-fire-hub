@@ -201,12 +201,12 @@ export default function JobOverviewTab({
   const [businessQuestion, setBusinessQuestion] = useState('');
   const [autoSections, setAutoSections] = useState<TemplateSection[] | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
-  // 목표 모드는 프롬프트가 「템플릿 자동 생성」으로 채워진다 — 채워지기 전까지 질문 칸 아래에 안내한다.
+  // 목표 모드는 프롬프트가 「리포트 양식 자동 생성」으로 채워진다 — 채워지기 전까지 질문 칸 아래에 안내한다.
   // 생성 중에는 이미 누른 뒤라 「누르면 만들 수 있습니다」가 맞지 않으므로 감춘다(WD-812).
   const isGoalNew = isNew && creationMode === 'goal';
   const showGoalHint = isGoalNew && promptEmpty && !isGenerating;
   // 이름 안내는 목표 모드에서 프롬프트가 채워지기 전·생성 중에 감춘다(WD-812) — 목표 모드에서는 이름만 써도
-  // 「만들기」가 켜지지 않고 「템플릿 자동 생성」이 이름도 채워 주므로, 이름 안내가 「이름만 쓰면 된다」는 오해를 부른다.
+  // 「만들기」가 켜지지 않고 「리포트 양식 자동 생성」이 이름도 채워 주므로, 이름 안내가 「이름만 쓰면 된다」는 오해를 부른다.
   // 생성 중(목표 안내도 감춤)에도 이름 안내가 되살아나지 않게 showGoalHint 가 아니라 모드·생성 상태로 판단한다.
   const showNameHint = isNew && nameEmpty && !errors.name && !(isGoalNew && (promptEmpty || isGenerating));
   const [previewOpen, setPreviewOpen] = useState(true);
@@ -327,7 +327,7 @@ export default function JobOverviewTab({
           <div className="grid grid-cols-2 gap-4">
             <ReadonlyCard label="작업명" value={job.name} />
             <ReadonlyCard
-              label="템플릿"
+              label="리포트 양식"
               // 템플릿 미지정(또는 템플릿 삭제로 NULL이 된 경우)은 "없음"이 아니라
               // 실제 동작인 "기본 형식"으로 명시한다 (#364)
               value={job.templateName ?? <span className="text-muted-foreground">기본 형식</span>}
@@ -532,7 +532,7 @@ export default function JobOverviewTab({
           </RadioGroup>
           <p className="text-xs text-muted-foreground">
             {creationMode === 'manual'
-              ? '템플릿과 프롬프트를 직접 구성합니다.'
+              ? '리포트 양식과 프롬프트를 직접 구성합니다.'
               : 'AI가 비즈니스 질문에 맞는 리포트 섹션 구성을 만듭니다. 작업을 생성하면 이 구성이 리포트 양식으로 함께 저장됩니다.'}
           </p>
         </div>
@@ -553,7 +553,7 @@ export default function JobOverviewTab({
               value={businessQuestion}
               onChange={(e) => {
                 setBusinessQuestion(e.target.value);
-                // 만든 뒤 질문을 고치면 이전 질문의 구성·프롬프트가 양식으로 저장되지 않게 비운다 — 다시 「템플릿 자동 생성」을 눌러야 한다(WD-297).
+                // 만든 뒤 질문을 고치면 이전 질문의 구성·프롬프트가 양식으로 저장되지 않게 비운다 — 다시 「리포트 양식 자동 생성」을 눌러야 한다(WD-297).
                 // 생성 중에 고쳐도 늦게 온 응답이 이전 질문의 구성을 채우지 않게 함께 무효로 한다(WD-455).
                 if (autoSections || isGenerating) {
                   discardGenerated();
@@ -564,7 +564,7 @@ export default function JobOverviewTab({
             />
             {showGoalHint && (
               <p id="business-question-hint" className="text-xs text-muted-foreground">
-                비즈니스 질문을 쓰고 「템플릿 자동 생성」을 누르면 만들 수 있습니다.
+                비즈니스 질문을 쓰고 「리포트 양식 자동 생성」을 누르면 만들 수 있습니다.
               </p>
             )}
           </div>
@@ -577,7 +577,7 @@ export default function JobOverviewTab({
             disabled={!hasVisibleText(businessQuestion) || isGenerating}
           >
             <Sparkles className="h-3.5 w-3.5" />
-            {isGenerating ? '생성 중...' : '템플릿 자동 생성'}
+            {isGenerating ? '생성 중...' : '리포트 양식 자동 생성'}
           </Button>
 
           {/* 생성 중 스켈레톤 */}
@@ -603,7 +603,7 @@ export default function JobOverviewTab({
                   <ChevronDown
                     className={`h-4 w-4 transition-transform ${previewOpen ? '' : '-rotate-90'}`}
                   />
-                  자동 생성된 템플릿 ({autoSections.length}개 섹션)
+                  자동 생성된 리포트 양식 ({autoSections.length}개 섹션)
                 </Button>
               </CollapsibleTrigger>
               <CollapsibleContent>
@@ -657,7 +657,7 @@ export default function JobOverviewTab({
         <>
           {/* 템플릿 */}
           <div className="space-y-2">
-            <Label htmlFor="job-template">리포트 템플릿 (선택)</Label>
+            <Label htmlFor="job-template">리포트 양식 (선택)</Label>
             <Select
               value={watch('templateId') ? String(watch('templateId')) : 'none'}
               onValueChange={(v) => {
@@ -669,7 +669,7 @@ export default function JobOverviewTab({
               disabled={templatesPaused.offline || templatesPaused.waiting || !!templatesLoadError}
             >
               <SelectTrigger id="job-template">
-                <SelectValue placeholder="템플릿 선택 (없으면 기본)" />
+                <SelectValue placeholder="리포트 양식 선택 (없으면 기본)" />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="none">기본 (선택 안 함)</SelectItem>

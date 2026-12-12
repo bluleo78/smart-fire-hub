@@ -380,8 +380,8 @@ test('리포트 양식 — 처음 여는 순간 오프라인이면 빈 목록·�
 
   await page.context().setOffline(true);
   await page.getByRole('tab', { name: '리포트 양식', exact: true }).click();
-  const text = await expectOfflineWaiting(page, '리포트 양식', '커스텀 템플릿 없음');
-  await expect(page.getByRole('button', { name: /새 템플릿/ })).toHaveCount(0);
+  const text = await expectOfflineWaiting(page, '리포트 양식', '커스텀 리포트 양식 없음');
+  await expect(page.getByRole('button', { name: /새 리포트 양식/ })).toHaveCount(0);
 
   await page.context().setOffline(false);
   await expect(page.getByText('기본 양식 A')).toBeVisible();

@@ -125,7 +125,7 @@ test.describe('스마트 작업 — 상세 ↔ 새 작업 화면 재사용 (WD-9
     await setupNewJobMocks(page);
     await setupJobDetailMocks(page, 1);
     await mockApi(page, 'POST', '/api/v1/proactive/templates', createTemplate({ id: 77 }));
-    // 템플릿 자동 생성 API — 정해진 섹션 구성으로 응답한다
+    // 리포트 양식 자동 생성 API — 정해진 섹션 구성으로 응답한다
     await mockApi(page, 'POST', '/api/v1/proactive/templates/generate', { sections: [createTemplateSection()] });
     const unmocked: string[] = [];
     // 모킹 안 된 /api 요청은 dev 서버 프록시가 5xx 로 돌려준다 — 그런 응답이 없는지 끝에서 확인한다
@@ -138,7 +138,7 @@ test.describe('스마트 작업 — 상세 ↔ 새 작업 화면 재사용 (WD-9
     await page.locator('#mode-goal').click();
     await expect(page.locator('#mode-goal')).toBeChecked();
     await page.locator('#business-question').fill('이번 주 화재 현황은 어떤가요');
-    await page.getByRole('button', { name: '템플릿 자동 생성' }).click();
+    await page.getByRole('button', { name: '리포트 양식 자동 생성' }).click();
     await page.getByRole('button', { name: '만들기', exact: true }).click();
     await expect(page).toHaveURL(/\/ai-insights\/jobs\/1$/);
     // 상세가 실제로 그려진 뒤에 뒤로 간다 — URL 만 바뀐 채 곧바로 돌아가면 화면은 상세를 거치지 않아 재사용 상황이 아니다

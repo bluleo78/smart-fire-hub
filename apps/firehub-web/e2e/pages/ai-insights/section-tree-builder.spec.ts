@@ -18,7 +18,7 @@ test.beforeEach(async ({ authenticatedPage: page }) => {
 });
 
 test.describe('리포트 템플릿 섹션 트리 빌더', () => {
-  /** 공통 모킹 헬퍼 — 커스텀 템플릿 + 업데이트 API 캡처 */
+  /** 공통 모킹 헬퍼 — 커스텀 리포트 양식 + 업데이트 API 캡처 */
   async function setupEditableTemplate(page: Page) {
     const template = createTemplate({
       id: 10,

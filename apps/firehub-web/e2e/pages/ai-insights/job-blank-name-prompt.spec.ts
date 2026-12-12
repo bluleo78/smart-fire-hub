@@ -141,7 +141,7 @@ test.describe('스마트 작업 — 공백만 입력한 이름·프롬프트 (WD
     await page.locator('#job-name').fill('   ');
     await page.locator('#mode-goal').click();
     await page.getByLabel('비즈니스 질문').fill('지난주 대비 화재 건수 변화는?');
-    await page.getByRole('button', { name: '템플릿 자동 생성' }).click();
+    await page.getByRole('button', { name: '리포트 양식 자동 생성' }).click();
 
     // 공백만 이름은 자동 이름으로 바뀌고 문구 없이 「생성」이 켜진다(전에는 공백이 남아 자동 이름을 건너뛰었다)
     await expect(page.locator('#job-name')).toHaveValue('지난주 대비 화재 건수 변화는?');
