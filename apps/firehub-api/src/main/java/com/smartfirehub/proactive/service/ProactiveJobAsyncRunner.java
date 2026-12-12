@@ -104,7 +104,7 @@ public class ProactiveJobAsyncRunner {
   }
 
   /**
-   * Proactive Job을 비동기로 실행한다.
+   * 스마트 작업을 비동기로 실행한다.
    *
    * <p>전용 풀({@link com.smartfirehub.global.config.AsyncConfig#proactiveExecutor})에서 돌아 이벤트 리스너·HTTP
    * 요청 스레드를 블록하지 않는다. AI 호출, 컨텍스트 수집, 결과 저장, 알림 발송을 순차 수행한다.

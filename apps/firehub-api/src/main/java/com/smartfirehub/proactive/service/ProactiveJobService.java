@@ -155,8 +155,8 @@ public class ProactiveJobService {
   }
 
   /**
-   * 스케줄러에 정기 예약되는 작업인지 — 정기 실행 트리거(SCHEDULE·BOTH·null)이고 cron 이 비어 있지 않다.
-   * 스케줄러 재예약과 관리자 목록(다음 실행 표시, WD-1167)이 같은 기준을 쓰도록 한곳에 둔다.
+   * 스케줄러에 정기 예약되는 작업인지 — 정기 실행 트리거(SCHEDULE·BOTH·null)이고 cron 이 비어 있지 않다. 스케줄러 재예약과 관리자 목록(다음 실행
+   * 표시, WD-1167)이 같은 기준을 쓰도록 한곳에 둔다.
    *
    * @param triggerType 트리거 문자열(null 은 정기 실행)
    * @param cronExpression cron 식(null·공백이면 예약하지 않는다)
@@ -168,18 +168,18 @@ public class ProactiveJobService {
   /**
    * cronExpression / timezone 값을 Spring 스케줄러가 실제로 사용하는 파서로 사전 검증한다.
    *
-   * <p>cron 형식 검사는 트리거와 무관하게 한다(WD-993 반려) — 파서가 읽지 못하는 값을 그대로 DB 에 넣으면 정기 실행으로
-   * 되돌렸을 때 어디서 깨질지 알 수 없고, 이 검사는 이슈 이전부터 모든 트리거에 걸리던 것이다(WD-993 이 400 으로 막힌 것은
-   * 「1분보다 짧게」 간격 검사였다). ANOMALY 전용이 건너뛰는 것은 최소 실행 간격 검사뿐이다.
+   * <p>cron 형식 검사는 트리거와 무관하게 한다(WD-993 반려) — 파서가 읽지 못하는 값을 그대로 DB 에 넣으면 정기 실행으로 되돌렸을 때 어디서 깨질지 알 수
+   * 없고, 이 검사는 이슈 이전부터 모든 트리거에 걸리던 것이다(WD-993 이 400 으로 막힌 것은 「1분보다 짧게」 간격 검사였다). ANOMALY 전용이 건너뛰는 것은
+   * 최소 실행 간격 검사뿐이다.
    *
    * <p>둘 다 null 이면 「생략」이라 통과한다(생성은 기본값, 수정은 그대로). cron 이 빈 값·공백이면 형식 검사를 건너뛴다 — 정기 실행의 주기 필수는
    * {@link #requireCronForScheduledTrigger} 가 따로 판정한다. timezone 의 빈 값·공백은 400 이다(WD-607) — 예전엔 수정
    * 요청의 빈 시간대가 그대로 저장됐다(Tibero 에서는 NOT NULL 위반 500). 값이 들어 있으면 다음 조건을 만족해야 한다.
    *
    * <ul>
-   *   <li>{@code cronExpression}: {@link CronExpression#parse} 통과 (6필드: 초 분 시 일 월 요일)</li>
-   *   <li>{@code cronExpression} 최소 실행 간격(정기 실행 트리거에서만): 1분보다 잦지 않을 것(WD-366)</li>
-   *   <li>{@code timezone}: {@link ZoneId#of} 통과 (IANA zone)</li>
+   *   <li>{@code cronExpression}: {@link CronExpression#parse} 통과 (6필드: 초 분 시 일 월 요일)
+   *   <li>{@code cronExpression} 최소 실행 간격(정기 실행 트리거에서만): 1분보다 잦지 않을 것(WD-366)
+   *   <li>{@code timezone}: {@link ZoneId#of} 통과 (IANA zone)
    * </ul>
    *
    * 실패 시 {@link ProactiveJobException} 을 던지며, {@code GlobalExceptionHandler} 가 400 으로 매핑한다. 기존 동작은
@@ -315,8 +315,8 @@ public class ProactiveJobService {
    * 를 ANOMALY 로 바꾸며 cron 을 비우는 요청은 정기 실행이 없어지므로 통과한다.
    *
    * <p>정기 실행 트리거로 바뀌는 경우 effective 주기의 형식·최소 간격도 함께 검사한다(WD-993) — 요청이 cron 을 실어 보내지 않아도 저장 주기가 그대로
-   * 정기 실행에 쓰이므로, 검사하지 않으면 매초 주기의 ANOMALY 행이 정기 실행으로 바뀌며 스케줄러가 조용히 예약을 건너뛰는 좀비 작업이 된다.
-   * 재검사는 effective 트리거가 정기 실행일 때만 한다(WD-993 반려 ②) — ANOMALY 로 바꾸는 요청은 쓰이지 않을 주기에 막히지 않는다.
+   * 정기 실행에 쓰이므로, 검사하지 않으면 매초 주기의 ANOMALY 행이 정기 실행으로 바뀌며 스케줄러가 조용히 예약을 건너뛰는 좀비 작업이 된다. 재검사는
+   * effective 트리거가 정기 실행일 때만 한다(WD-993 반려 ②) — ANOMALY 로 바꾸는 요청은 쓰이지 않을 주기에 막히지 않는다.
    */
   private static void requireCronIfSchedulingTouched(
       UpdateProactiveJobRequest request, ProactiveJobResponse before) {
@@ -392,7 +392,7 @@ public class ProactiveJobService {
   @Transactional(readOnly = true)
   public void requireOwnJob(Long id, Long userId) {
     if (proactiveJobRepository.findById(id, userId).isEmpty()) {
-      throw new ProactiveJobNotFoundException("Proactive Job을 찾을 수 없습니다: " + id);
+      throw new ProactiveJobNotFoundException();
     }
   }
 
@@ -402,8 +402,7 @@ public class ProactiveJobService {
     ProactiveJobResponse job =
         proactiveJobRepository
             .findById(id, userId)
-            .orElseThrow(
-                () -> new ProactiveJobNotFoundException("Proactive Job을 찾을 수 없습니다: " + id));
+            .orElseThrow(() -> new ProactiveJobNotFoundException());
     return withOwnerEligibility(withLastExecutions(List.of(job)), userId).get(0);
   }
 
@@ -509,7 +508,7 @@ public class ProactiveJobService {
     LocalDateTime currentUpdatedAt =
         proactiveJobRepository
             .lockUpdatedAtById(id)
-            .orElseThrow(() -> new ProactiveJobNotFoundException("Proactive Job을 찾을 수 없습니다: " + id))
+            .orElseThrow(() -> new ProactiveJobNotFoundException())
             .updatedAt();
     EditConflictException.check(
         request.expectedUpdatedAt(), currentUpdatedAt, EDIT_CONFLICT_MESSAGE);
@@ -518,8 +517,7 @@ public class ProactiveJobService {
     ProactiveJobResponse before =
         proactiveJobRepository
             .findById(id, userId)
-            .orElseThrow(
-                () -> new ProactiveJobNotFoundException("Proactive Job을 찾을 수 없습니다: " + id));
+            .orElseThrow(() -> new ProactiveJobNotFoundException());
     // 업데이트 요청에 포함된 cronExpression / timezone 도 동일하게 사전 검증한다 (#221). 시간대는 저장값과 같으면 「안 바꿈」이라 건너뛴다
     // (WD-607) — 예전 수정 경로가 빈 시간대를 저장해 둔 옛 행은 웹이 그 값을 그대로 다시 보내므로, 검사하면 이름만 고쳐도 400 이 났다.
     String changedTimezone =
@@ -624,13 +622,12 @@ public class ProactiveJobService {
     ProactiveJobResponse target =
         proactiveJobRepository
             .findById(id, userId)
-            .orElseThrow(
-                () -> new ProactiveJobNotFoundException("Proactive Job을 찾을 수 없습니다: " + id));
+            .orElseThrow(() -> new ProactiveJobNotFoundException());
     // 동시 삭제(WD-584) — 위 확인은 먼저 지운 쪽이 커밋하기 전이면 통과한다. 진 쪽 DELETE 는 그 커밋을 기다린 뒤 0 행이므로, 순차 두 번째
     // 삭제(requireOwnJob)와 같은 404·문구로 끝내고 예약 해제·감사를 되풀이하지 않는다. 예약 해제는 삭제 앞에서 커밋 뒤로 옮겼다 — 감사
     // 실패 등으로 롤백되면 행은 남는데 예약만 풀리던 문제도 함께 막는다.
     if (proactiveJobRepository.delete(id, userId) == 0) {
-      throw new ProactiveJobNotFoundException("Proactive Job을 찾을 수 없습니다: " + id);
+      throw new ProactiveJobNotFoundException();
     }
     schedulerService.unregisterScheduleAfterCommit(id);
     auditRecorder.deleted(
@@ -687,7 +684,7 @@ public class ProactiveJobService {
     // job 소유권 확인 — 실행 이력 탭이 실행 중 5초마다 부르므로 최근 실행까지 붙이는 getJob 대신 잡 행만 확인한다
     proactiveJobRepository
         .findById(jobId, userId)
-        .orElseThrow(() -> new ProactiveJobNotFoundException("Proactive Job을 찾을 수 없습니다: " + jobId));
+        .orElseThrow(() -> new ProactiveJobNotFoundException());
     // 목록은 경량 뷰(result 미포함)를 반환한다 — 리포트 본문은 get_execution(단건)으로 조회 (#604)
     return executionRepository.findSummariesByJobId(jobId, limit, offset);
   }
@@ -767,7 +764,8 @@ public class ProactiveJobService {
   public List<ReportListItemResponse> getReports(Long userId, int limit, int offset) {
     List<ReportListItemResponse> reports =
         executionRepository.findReportsByUserId(userId, limit, offset);
-    // 목록의 한 줄 요약도 리포트 본문의 일부다(WD-198) — 작성자의 현재 등급으로 열 수 없는 리포트는 요약을 비우고 AI 제목(제목에 내용이 담길 수 있다, WD-1442)은 작업 이름으로
+    // 목록의 한 줄 요약도 리포트 본문의 일부다(WD-198) — 작성자의 현재 등급으로 열 수 없는 리포트는 요약을 비우고 AI 제목(제목에 내용이 담길 수 있다,
+    // WD-1442)은 작업 이름으로
     // 가린다. 등급 배지는 남겨 「등급 때문에 열 수 없는 리포트가 있다」는 것은 알 수 있게 한다. 등급 있는 리포트가 없으면 자격 계산도 하지 않는다.
     if (reports.stream().noneMatch(r -> r.securityLevel() != null)) {
       return reports;

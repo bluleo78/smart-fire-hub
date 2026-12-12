@@ -21,7 +21,11 @@ import { expectNoOuterScroll } from '../../fixtures/dialog.fixture';
 const OWNER_ONLY_NOTICE = '이 리포트 전문은 작업을 만든 사람만 열 수 있습니다.';
 const REPORT_NOT_FOUND = '리포트를 찾을 수 없습니다. 리포트 전문은 작업을 만든 사람만 열 수 있습니다.';
 const EXECUTION_NOT_FOUND = '실행 정보를 찾을 수 없습니다. 실행 결과는 작업을 만든 사람만 열 수 있습니다.';
-const NOT_FOUND_BODY = { status: 404, error: 'Not Found', message: 'Proactive Job을 찾을 수 없습니다: 7' };
+const NOT_FOUND_BODY = {
+  status: 404,
+  error: 'Not Found',
+  message: '스마트 작업을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.',
+};
 const SERVER_ERROR_BODY = { status: 500, error: 'Internal Server Error', message: '서버 오류' };
 
 const SUMMARY = '이번 주 화재 출동은 지난주보다 12% 늘었습니다.';

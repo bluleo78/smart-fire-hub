@@ -1426,7 +1426,7 @@ class ProactiveJobServiceTest extends IntegrationTestBase {
     // 삭제된 Job 조회 시 ProactiveJobNotFoundException(404) 발생 (#41)
     assertThatThrownBy(() -> proactiveJobService.getJob(id, testUserId))
         .isInstanceOf(ProactiveJobNotFoundException.class)
-        .hasMessageContaining("Proactive Job을 찾을 수 없습니다");
+        .hasMessageContaining("스마트 작업을 찾을 수 없습니다");
   }
 
   // ── 중복 실행 방지 슬롯 ───────────────────────────────────────────────────────────

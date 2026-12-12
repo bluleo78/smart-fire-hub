@@ -48,7 +48,7 @@ public interface ProactiveJobRepository {
   List<ProactiveJobResponse> findAllEnabled(long tenantId);
 
   /**
-   * Proactive Job을 새로 생성한다.
+   * 스마트 작업을 새로 생성한다.
    *
    * <p>{@code enabled}가 null이면 기본값 {@code true}를 적용한다. 호출자가 {@code false}를 명시하면 비활성 상태로 저장된다
    * (#220).

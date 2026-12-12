@@ -140,7 +140,11 @@ class ProactiveConcurrentDeleteTest extends IntegrationTestBase {
     assertThat(out.secondBlocked()).isTrue();
     assertThat(out.secondError())
         .isInstanceOf(ProactiveJobNotFoundException.class)
-        .hasMessage("Proactive Job을 찾을 수 없습니다: " + job.id());
+        .hasMessage("스마트 작업을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.");
+    // WD-1448: 안내에 내부 영문 용어·원시 ID 가 섞이지 않는지 명시적으로 고정한다
+    assertThat(out.secondError().getMessage())
+        .doesNotContain("Proactive Job")
+        .doesNotContain(String.valueOf(job.id()));
     assertThat(deleteAudits("proactive_job", job.id())).isEqualTo(1);
     verify(schedulerService, times(1)).unregisterScheduleAfterCommit(job.id());
   }
@@ -201,7 +205,7 @@ class ProactiveConcurrentDeleteTest extends IntegrationTestBase {
     assertThat(out.secondBlocked()).isTrue();
     assertThat(out.secondError())
         .isInstanceOf(ProactiveJobNotFoundException.class)
-        .hasMessage("Proactive Job을 찾을 수 없습니다: " + job.id());
+        .hasMessage("스마트 작업을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.");
     assertThat(adminDeleteAudits(job.id())).isEqualTo(1);
     verify(schedulerService, times(1)).unregisterScheduleAfterCommit(job.id());
   }
