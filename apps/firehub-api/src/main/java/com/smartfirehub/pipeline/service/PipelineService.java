@@ -51,6 +51,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -286,20 +287,19 @@ public class PipelineService {
           // 재저장 예외는 되채운(가린) 스텝이거나 설정을 볼 수 있는 편집자의 스텝에만 준다 — 가린 스텝에 직접 보낸 pagination 이 저장본과
           // 같으면 통과·다르면 400 이 되어 숨은 pagination(총 건수 경로 등)을 맞혀 보는 오라클이 되기 때문이다(WD-1454 리뷰 ①, WD-1318
           // 과 같은 규칙).
-          // 판정이 비싸므로 비교가 같을 때만 부르도록 지연 평가로 넘긴다.
-          final PipelineStepResponse storedForPagination = storedStep;
+          // 판정이 비싸므로 비교가 같을 때만 부르도록 지연 평가로 넘긴다. 같은 규칙을 응답 크기 한도(WD-1456)도 쓰므로 한 변수로 공유한다.
+          final PipelineStepResponse storedForResave = storedStep;
           final int stepIndex = i;
-          validateApiCallPagination(
-              stepRequest,
-              storedStep,
+          final BooleanSupplier mayResave =
               () ->
                   restoredScriptIndexes.contains(stepIndex)
                       || canSeeStepScript(
-                          clearanceResolver.current(), storedForPagination, existingSteps, true));
-          validateApiCallMaxResponseSize(stepRequest, storedStep);
+                          clearanceResolver.current(), storedForResave, existingSteps, true);
+          validateApiCallPagination(stepRequest, storedStep, mayResave);
+          validateApiCallMaxResponseSize(stepRequest, storedStep, mayResave);
           // WD-986 ①: 표준이 아닌 HTTP 메서드는 실행 시점이 아니라 저장 때 막는다 — 안내 문구는 실행기와 같다. 이미 잘못 저장된 스텝을
           // 같은 값으로 되돌려 보내는 저장은 재저장 예외로 통과시킨다(아래 메서드 주석).
-          validateApiCallHttpMethod(stepRequest, storedStep);
+          validateApiCallHttpMethod(stepRequest, storedStep, mayResave);
         } catch (IllegalArgumentException e) {
           // WD-1316 최종 리뷰: 되채운(가린) API_CALL 설정이 이미 잘못 저장돼 있으면 중복·형식 문구에 숨긴 대상 컬럼 이름이 실린다 —
           // 원문을 못 보는 편집자에게는 단서 없는 문구로 바꾼다(아래 validateApiCallTargetsExist 와 같은 방식).
@@ -2251,18 +2251,17 @@ public class PipelineService {
    * pageSize 만 보면 같은 요청에서 총 건수 경로 등 다른 칸을 바꿔도 범위 밖 pageSize 가 검증 없이 지나, 총 건수 경로만 지우면 끝없는 페이지 넘김이 새로
    * 생긴다(WD-1454 리뷰). 값이 바뀌었거나 저장본이 없거나 저장본이 OFFSET 페이지네이션이 아니면 새 값 기준으로 지금처럼 검증한다.
    *
-   * <p>예외가 열리는 조건(mayResave): 위 비교가 같더라도 {@code mayResave} 가 참일 때만 통과한다 — 되채운(가린 원문을 서버가 되돌려 채운) 스텝이거나 스텝 설정을
-   * 볼 수 있는 편집자({@code canSeeStepScript}, WD-1306)일 때다. 그렇지 않은 가린 스텝에 직접 보낸 값은 저장본과 같아도 예외를 주지 않고 새 값 기준 검증(같은
-   * 400)으로 보낸다 — 같음·다름이 응답으로 갈리면 숨은 설정을 맞혀 보는 오라클이 되기 때문이다. 판정은 비교가 같을 때만 지연 평가한다.
+   * <p>예외가 열리는 조건(mayResave): 위 비교가 같더라도 {@code mayResave} 가 참일 때만 통과한다 — 되채운(가린 원문을 서버가 되돌려 채운)
+   * 스텝이거나 스텝 설정을 볼 수 있는 편집자({@code canSeeStepScript}, WD-1306)일 때다. 그렇지 않은 가린 스텝에 직접 보낸 값은 저장본과 같아도
+   * 예외를 주지 않고 새 값 기준 검증(같은 400)으로 보낸다 — 같음·다름이 응답으로 갈리면 숨은 설정을 맞혀 보는 오라클이 되기 때문이다. 판정은 비교가 같을 때만 지연
+   * 평가한다.
    *
    * @param storedStep 제자리 갱신할 기존 스텝(새 스텝이면 null) — 재저장 예외 비교용
    * @param mayResave 이 스텝에 재저장 예외를 줘도 되는지(되채운 가린 스텝이거나 설정을 볼 수 있는 편집자) — 가린 스텝에 직접 보낸 값에 예외를 주면
    *     같음·다름이 응답으로 갈려 숨은 설정을 맞혀 보는 오라클이 되므로 예외를 주지 않고 새 값 기준 검증(같은 400)으로 간다
    */
   private static void validateApiCallPagination(
-      PipelineStepRequest step,
-      PipelineStepResponse storedStep,
-      java.util.function.BooleanSupplier mayResave) {
+      PipelineStepRequest step, PipelineStepResponse storedStep, BooleanSupplier mayResave) {
     if (!(step.apiConfig().get("pagination") instanceof Map<?, ?> pagination)) {
       return;
     }
@@ -2350,14 +2349,21 @@ public class PipelineService {
    * API_CALL 응답 크기 한도(maxResponseSizeMb)의 저장 검증(WD-810) — 비어 있으면 실행기 기본값을 쓰므로 허용하고, 값이 있으면 1~100 의
    * 정수만 받는다. 상한을 저장에서 막는 근거는 {@link ApiCallExecutor#isRunnableMaxResponseSizeMb}. 단 저장본과 같은 값을 그대로
    * 되돌려 보내는 저장은 통과시킨다.
+   *
+   * <p>예외가 열리는 조건(mayResave, WD-1456): 저장본과 같더라도 {@code mayResave} 가 참일 때만 통과한다 — 되채운(가린 원문을 서버가
+   * 되돌려 채운) 스텝이거나 스텝 설정을 볼 수 있는 편집자의 스텝일 때다. 가린 스텝에 직접 보낸 값에 예외를 주면 같으면 200·다르면 400 이 되어 숨은 응답 크기
+   * 한도를 맞혀 보는 오라클이 된다(pagination 의 WD-1454 와 같은 규칙).
+   *
+   * @param mayResave 이 스텝에 재저장 예외를 줘도 되는지 — 비용이 있어 비교가 같을 때만 평가하도록 지연 평가로 받는다
    */
   private void validateApiCallMaxResponseSize(
-      PipelineStepRequest step, PipelineStepResponse storedStep) {
+      PipelineStepRequest step, PipelineStepResponse storedStep, BooleanSupplier mayResave) {
     Object requested = step.apiConfig().get("maxResponseSizeMb");
     if (storedStep != null
         && storedStep.apiConfig() != null
         && isUnchangedRunnableMaxResponseSize(
-            requested, storedStep.apiConfig().get("maxResponseSizeMb"))) {
+            requested, storedStep.apiConfig().get("maxResponseSizeMb"))
+        && mayResave.getAsBoolean()) {
       return;
     }
     // 정수 범위 검사는 페이지 크기·트리거 설정과 같은 해석을 쓴다 — 반환값은 쓰지 않고 범위 밖·소수·숫자 아님만 400 으로 막는다.
@@ -2378,11 +2384,16 @@ public class PipelineService {
    * <p>재저장 예외: 이미 잘못 저장된 스텝을 저장본과 같은 값으로 되돌려 보내는 저장은 막지 않는다 — 막으면 설명만 고쳐도 파이프라인을 저장할 수
    * 없다(WD-426·WD-810 의 "바뀌지 않은 스텝"과 같은 이유). 값이 바뀌면 새 값 기준으로 다시 판정한다.
    *
+   * <p>예외가 열리는 조건(mayResave, WD-1456): 저장본과 같더라도 {@code mayResave} 가 참일 때만 통과한다 — 되채운(가린 원문을 서버가
+   * 되돌려 채운) 스텝이거나 스텝 설정을 볼 수 있는 편집자일 때다. 가린 스텝에 직접 보낸 메서드가 저장본과 같으면 통과·다르면 400 이 되어 숨은 메서드를 맞혀 보는
+   * 오라클이 되기 때문이다(pagination·응답 크기 한도와 같은 규칙).
+   *
    * @param step 요청 스텝 — apiConfig null 은 앞의 빈 설정 판정이 이미 막는다(그 검사가 먼저 throw), 여기서는 방어만 한다
    * @param storedStep 제자리 갱신할 기존 스텝(새 스텝이면 null) — 재저장 예외 비교용
+   * @param mayResave 이 스텝에 재저장 예외를 줘도 되는지 — 비용이 있어 비교가 같을 때만 평가하도록 지연 평가로 받는다
    */
   private void validateApiCallHttpMethod(
-      PipelineStepRequest step, PipelineStepResponse storedStep) {
+      PipelineStepRequest step, PipelineStepResponse storedStep, BooleanSupplier mayResave) {
     Map<String, Object> config = step.apiConfig();
     if (config == null) {
       return;
@@ -2396,7 +2407,7 @@ public class PipelineService {
     if (storedStep != null && storedStep.apiConfig() != null) {
       Object stored = storedStep.apiConfig().get("method");
       String storedText = stored == null ? "" : stored.toString().trim();
-      if (requested.toString().trim().equals(storedText)) {
+      if (requested.toString().trim().equals(storedText) && mayResave.getAsBoolean()) {
         return;
       }
     }

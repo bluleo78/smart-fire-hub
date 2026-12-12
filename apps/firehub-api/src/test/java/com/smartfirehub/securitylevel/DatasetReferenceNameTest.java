@@ -2468,6 +2468,96 @@ class DatasetReferenceNameTest extends IntegrationTestBase {
   }
 
   @Test
+  void update_maskedApiCallStepDirectMaxResponseSize_sameOrDifferentFromStored_sameResponse()
+      throws Exception {
+    // WD-1456: 가린 스텝에 편집자가 apiConfig 를 직접 보내면(되채움 아님) 저장본과 같은 응답 크기 한도여도 재저장 예외를 주지 않는다 —
+    // 같으면 200·다르면 400 으로 갈리면 숨은 한도 값을 맞혀 보는 오라클이 된다. 저장본 500(옛 실행 가능 값)과 같은 값·다른 값 모두 같은 400 이다.
+    long p = createMaskedApiPipelineWithStoredConfig("{\"maxResponseSizeMb\":500}");
+    JsonNode stored = step(p, highToken).get("apiConfig");
+    MockHttpServletResponse same =
+        putMaskedApiWithDirectConfigValue(p, stored, "maxResponseSizeMb", 500);
+    MockHttpServletResponse different =
+        putMaskedApiWithDirectConfigValue(p, stored, "maxResponseSizeMb", 600);
+    assertThat(same.getStatus()).as(same.getContentAsString()).isEqualTo(400);
+    assertThat(different.getStatus()).as(different.getContentAsString()).isEqualTo(400);
+    // 응답 본문은 timestamp 가 달라 통째로 비교할 수 없다 — 안내 문구(message)가 같은지 본다.
+    assertThat(json(same).get("message").asText())
+        .isEqualTo(json(different).get("message").asText())
+        .contains("응답 크기 한도는 1~100MB 사이의 정수여야 합니다");
+  }
+
+  /**
+   * 낮은 등급이 가린 API_CALL 스텝에 저장 설정을 직접 실어(최상위 키 하나만 바꿔) 보내는 저장(WD-1456) — 응답 크기 한도·HTTP 메서드처럼 되채움이 아닌
+   * 직접 전송을 같은 모양으로 만든다.
+   */
+  private MockHttpServletResponse putMaskedApiWithDirectConfigValue(
+      long pipelineId, JsonNode storedConfig, String key, Object value) throws Exception {
+    Map<String, Object> s = maskedApiStepResent(pipelineId, List.of(hiddenId));
+    @SuppressWarnings("unchecked")
+    Map<String, Object> config = om.readValue(storedConfig.toString(), Map.class);
+    config.put(key, value);
+    s.put("apiConfig", config);
+    return putAsLow(pipelineId, s);
+  }
+
+  @Test
+  void update_maskedApiCallStepDirectHttpMethod_sameOrDifferentFromStored_sameResponse()
+      throws Exception {
+    // WD-1456: 가린 스텝에 편집자가 apiConfig 를 직접 보내면(되채움 아님) 저장본과 같은 HTTP 메서드여도 재저장 예외를 주지 않는다 —
+    // 같으면 200·다르면 400 으로 갈리면 숨은 메서드를 맞혀 보는 오라클이 된다. 저장본 PROPFIND 와 같은 값·다른 값(MKCOL) 모두 400 이다.
+    long p = createMaskedApiPipelineWithStoredConfig("{\"method\":\"PROPFIND\"}");
+    JsonNode stored = step(p, highToken).get("apiConfig");
+    MockHttpServletResponse same =
+        putMaskedApiWithDirectConfigValue(p, stored, "method", "PROPFIND");
+    MockHttpServletResponse different =
+        putMaskedApiWithDirectConfigValue(p, stored, "method", "MKCOL");
+    assertThat(same.getStatus()).as(same.getContentAsString()).isEqualTo(400);
+    assertThat(different.getStatus()).as(different.getContentAsString()).isEqualTo(400);
+    // 안내 문구는 보낸 메서드 이름을 되비추므로(보낸 쪽이 아는 값) 그 이름만 같은 자리표시자로 바꿔 두 문구가 같은지 본다.
+    String sameMessage = json(same).get("message").asText();
+    String differentMessage = json(different).get("message").asText();
+    assertThat(sameMessage).contains("지원하지 않는 HTTP 메서드입니다: PROPFIND");
+    assertThat(differentMessage).contains("지원하지 않는 HTTP 메서드입니다: MKCOL");
+    assertThat(sameMessage.replace("PROPFIND", "<m>"))
+        .isEqualTo(differentMessage.replace("MKCOL", "<m>"));
+  }
+
+  @Test
+  void update_visibleApiCallStepSameMaxResponseSize_highUser_resaveStillPasses() throws Exception {
+    // WD-1456 대조: 설정을 볼 수 있는 등급이 저장본(옛 실행 가능 값 500MB)을 받은 그대로 되보내면 재저장 예외로 통과한다.
+    long p = createMaskedApiPipelineWithStoredConfig("{\"maxResponseSizeMb\":500}");
+    MockHttpServletResponse hr = putApiStepResentAsHigh(p);
+    assertThat(hr.getStatus()).as(hr.getContentAsString()).isEqualTo(200);
+  }
+
+  @Test
+  void update_maskedApiCallStepStoredMaxResponseSize_unchangedResend_succeeds() throws Exception {
+    // WD-1456: 되채운 경로(apiConfig=null 로 되보내 서버가 저장본을 채움)는 저장본 500MB 가 그대로여도 재저장 예외로 통과한다.
+    long p = createMaskedApiPipelineWithStoredConfig("{\"maxResponseSizeMb\":500}");
+    MockHttpServletResponse r = putAsLow(p, maskedApiStepResent(p, List.of(hiddenId)));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(200);
+  }
+
+  @Test
+  void update_visibleApiCallStepSameHttpMethod_highUser_resaveStillPasses() throws Exception {
+    // WD-1456 대조: 설정을 볼 수 있는 등급이 저장본(PROPFIND)을 받은 그대로 되보내면 재저장 예외로 통과한다 — 막으면 설명만 고쳐도 저장할 수 없다.
+    long p = createMaskedApiPipelineWithStoredConfig("{\"method\":\"PROPFIND\"}");
+    MockHttpServletResponse hr = putApiStepResentAsHigh(p);
+    assertThat(hr.getStatus()).as(hr.getContentAsString()).isEqualTo(200);
+  }
+
+  @Test
+  void update_maskedApiCallStepStoredHttpMethod_unchangedResend_succeedsWithoutMethodClue()
+      throws Exception {
+    // WD-1456: 되채운 경로(apiConfig=null 로 되보내 서버가 저장본을 채움)는 저장본 PROPFIND 가 그대로여도 재저장 예외로 통과하고,
+    // 응답에 숨은 메서드 이름이 실리지 않는다.
+    long p = createMaskedApiPipelineWithStoredConfig("{\"method\":\"PROPFIND\"}");
+    MockHttpServletResponse r = putAsLow(p, maskedApiStepResent(p, List.of(hiddenId)));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(200);
+    assertThat(r.getContentAsString()).doesNotContain("PROPFIND");
+  }
+
+  @Test
   @SuppressWarnings("unchecked")
   void update_visibleApiCallStepInvalidPageSize_highUser_keepsDetailedMessage() throws Exception {
     // WD-1445 대조(WD-1454 로 되보내기는 통과하므로 값을 다른 범위 밖 값으로 바꿔 보낸다): 설정을 볼 수 있는 등급이 바뀐 범위 밖 값을 보내면
