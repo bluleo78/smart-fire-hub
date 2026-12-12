@@ -4303,6 +4303,37 @@ class PipelineAsyncRunnerTest {
             eq(stepExecId), eq("FAILED"), isNull(), isNull(), contains("MERGE"), isNull(), any());
   }
 
+  /**
+   * 해석할 수 없는 저장값(오타·과거 값)은 REPLACE 로 폴백되지만, 증분 스텝에서는 그 폴백이 만든 「REPLACE 와 함께 쓸 수 없다」 오류가 원인을
+   * 잘못 가리킨다(WD-1483). 오류는 실제 저장값을 밝히고 REPLACE 를 탓하지 않아야 한다.
+   */
+  @Test
+  void 해석할수없는_로드전략과_증분_조합은_저장값을_밝혀_실패한다() {
+    Long stepId = 706L;
+    Long stepExecId = 806L;
+    Long outputDatasetId = 96L;
+
+    PipelineStepResponse step = incrementalMergeStep(stepId, outputDatasetId, "upsert");
+    when(datasetRepository.findTableNameById(outputDatasetId))
+        .thenReturn(Optional.of("incremental_out"));
+
+    String status = runner.executeStep(stepExecId, step, 76L, "P", 1L, false);
+
+    assertThat(status).isEqualTo("FAILED");
+    verify(stepRepository, never()).advanceCursor(any(), any(), anyBoolean(), any());
+    ArgumentCaptor<String> messageCaptor = ArgumentCaptor.forClass(String.class);
+    verify(executionRepository)
+        .updateStepExecution(
+            eq(stepExecId),
+            eq("FAILED"),
+            isNull(),
+            isNull(),
+            messageCaptor.capture(),
+            isNull(),
+            any());
+    assertThat(messageCaptor.getValue()).contains("'upsert'").doesNotContain("REPLACE");
+  }
+
   // ------------------------------------------------------------------ //
   // 증분 스텝 겹침 직렬화(WD-223)
   // ------------------------------------------------------------------ //
