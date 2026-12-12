@@ -185,7 +185,11 @@ class ReportTemplateServiceTest extends IntegrationTestBase {
     // then: not found
     assertThatThrownBy(() -> reportTemplateService.getTemplate(id, testUserId))
         .isInstanceOf(ProactiveJobNotFoundException.class)
-        .hasMessageContaining("템플릿을 찾을 수 없습니다");
+        .hasMessage(ReportTemplateService.TEMPLATE_NOT_FOUND_MESSAGE);
+    // WD-1496: 안내에 원시 ID 가 섞이지 않아야 한다
+    assertThatThrownBy(() -> reportTemplateService.getTemplate(id, testUserId))
+        .message()
+        .doesNotContain(String.valueOf(id));
   }
 
   @Test

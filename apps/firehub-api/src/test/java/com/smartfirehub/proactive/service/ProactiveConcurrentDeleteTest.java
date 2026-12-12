@@ -241,7 +241,9 @@ class ProactiveConcurrentDeleteTest extends IntegrationTestBase {
     assertThat(out.secondBlocked()).isTrue();
     assertThat(out.secondError())
         .isInstanceOf(ProactiveJobNotFoundException.class)
-        .hasMessage("템플릿을 찾을 수 없습니다: " + template.id());
+        .hasMessage(ReportTemplateService.TEMPLATE_NOT_FOUND_MESSAGE);
+    // WD-1496: 안내에 원시 ID 가 섞이지 않아야 한다
+    assertThat(out.secondError().getMessage()).doesNotContain(String.valueOf(template.id()));
     assertThat(deleteAudits("report_template", template.id())).isEqualTo(1);
   }
 

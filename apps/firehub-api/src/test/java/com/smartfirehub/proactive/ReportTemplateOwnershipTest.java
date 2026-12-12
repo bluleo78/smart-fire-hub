@@ -11,6 +11,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 
 import com.smartfirehub.global.security.JwtTokenProvider;
 import com.smartfirehub.global.tenant.TenantContext;
+import com.smartfirehub.proactive.service.ReportTemplateService;
 import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.SecurityFixture;
 import com.smartfirehub.support.TenantRlsTestSupport;
@@ -159,7 +160,10 @@ class ReportTemplateOwnershipTest extends IntegrationTestBase {
     MockHttpServletResponse denied =
         send(post("/api/v1/proactive/jobs"), otherToken, jobBody(ownerTemplateId));
     assertThat(denied.getStatus()).isEqualTo(400);
-    assertThat(denied.getContentAsString()).contains("리포트 양식을 찾을 수 없습니다");
+    assertThat(denied.getContentAsString())
+        .contains(ReportTemplateService.TEMPLATE_NOT_FOUND_MESSAGE);
+    // WD-1496: 안내에 양식 ID 를 붙이지 않는다
+    assertThat(denied.getContentAsString()).doesNotContain("찾을 수 없습니다:");
 
     // 남은 기본 양식으로 만든 뒤, 수정으로 주인 양식을 끼워 넣을 수도 없다
     long builtin = builtinTemplateId(otherToken);

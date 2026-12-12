@@ -426,7 +426,7 @@ public class ProactiveJobService {
   private void requireUsableTemplate(Long templateId, Long userId) {
     if (templateId != null
         && reportTemplateRepository.findVisibleTo(templateId, userId).isEmpty()) {
-      throw new ProactiveJobException("리포트 양식을 찾을 수 없습니다: " + templateId);
+      throw new ProactiveJobException(ReportTemplateService.TEMPLATE_NOT_FOUND_MESSAGE);
     }
   }
 
