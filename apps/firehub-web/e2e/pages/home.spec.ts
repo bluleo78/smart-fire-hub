@@ -8,7 +8,7 @@ import { holdApi } from '../fixtures/hold-api';
 import { gotoWithPermissions } from '../fixtures/permission-nav';
 import { grantPipelinePermissions } from '../fixtures/pipeline.fixture';
 
-/** 홈의 파이프라인 요약·바로가기를 보는 권한(WD-272) — 조회 + 「파이프라인 실행하기」 빈 상태 버튼용 실행 */
+/** 홈의 파이프라인 요약·바로가기를 보는 권한(WD-272) — 조회 + 실행(WD-1506 뒤 빈 상태 버튼은 조회·쓰기로 갈린다) */
 const HOME_PIPELINE_PERMISSIONS = ['pipeline:read', 'pipeline:execute'];
 
 /**
@@ -48,7 +48,7 @@ test.describe('홈 페이지', () => {
 
     // 퀵 액션 버튼 4개 존재 확인
     await expect(page.getByRole('button', { name: /새 데이터셋/ })).toBeVisible();
-    await expect(page.getByRole('button', { name: /파이프라인 목록/ })).toBeVisible();
+    await expect(page.getByLabel('퀵 액션').getByRole('button', { name: /파이프라인 목록/ })).toBeVisible();
     await expect(page.getByRole('button', { name: /쿼리 목록/ })).toBeVisible();
     await expect(page.getByRole('button', { name: /대시보드 목록/ })).toBeVisible();
     // WD-1339: 옛 라벨(「SQL 편집기」·「대시보드 관리」)은 더 이상 없다 — 사이드바 용어와 맞춘 새 라벨만 남는다
@@ -420,7 +420,7 @@ test.describe('홈 페이지', () => {
     await page.waitForURL('/');
 
     // "파이프라인 목록" → /pipelines
-    await page.getByRole('button', { name: /파이프라인 목록/ }).click();
+    await page.getByLabel('퀵 액션').getByRole('button', { name: /파이프라인 목록/ }).click();
     await expect(page).toHaveURL('/pipelines');
 
     await page.goBack();
@@ -497,8 +497,12 @@ test.describe('홈 페이지', () => {
     // 빈 상태 텍스트 확인
     await expect(page.getByText('활동 내역이 없습니다.')).toBeVisible();
 
-    // "파이프라인 실행하기" CTA 버튼 확인
-    await expect(page.getByRole('button', { name: '파이프라인 실행하기' })).toBeVisible();
+    // 기본 모킹은 파이프라인이 5개 — 빈 상태 버튼은 「파이프라인 목록」이고 옛 「파이프라인 실행하기」는 없다(WD-1506)
+    // 같은 이름의 퀵 액션 버튼이 따로 있어 둘이 보인다 — 빈 상태 쪽은 퀵 액션 밖의 버튼이다
+    await expect(page.getByRole('button', { name: '파이프라인 목록', exact: true })).toHaveCount(2);
+    await expect(page.getByLabel('퀵 액션').getByRole('button', { name: '파이프라인 목록' })).toHaveCount(1);
+    await expect(page.getByRole('button', { name: '새 파이프라인', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '파이프라인 실행하기' })).toHaveCount(0);
   });
 
   /**
@@ -1294,7 +1298,7 @@ test.describe('홈 페이지', () => {
   });
 
   /**
-   * 회귀: WD-875 — 활동 피드에서 유형·상태 필터로 0건이 되어도 「활동 내역이 없습니다.」와 「파이프라인 실행하기」만
+   * 회귀: WD-875 — 활동 피드에서 유형·상태 필터로 0건이 되어도 「활동 내역이 없습니다.」와 파이프라인 버튼만
    * 보여, 필터 때문에 비었다는 사실도 풀 방법도 알 수 없었다. 필터 0건이면 별도 문구와 「필터 초기화」를 준다.
    */
   async function mockActivityFilteredEmpty(
@@ -1362,7 +1366,9 @@ test.describe('홈 페이지', () => {
     await page.getByRole('button', { name: '파이프라인', exact: true }).click();
     await expect(page.getByText('조건에 맞는 활동이 없습니다.')).toBeVisible();
     await expect(page.getByText('활동 내역이 없습니다.')).toHaveCount(0);
-    await expect(page.getByRole('button', { name: '파이프라인 실행하기' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '새 파이프라인', exact: true })).toHaveCount(0);
+    // 빈 상태의 「파이프라인 목록」도 없어야 한다 — 같은 이름은 퀵 액션 1개뿐
+    await expect(page.getByRole('button', { name: '파이프라인 목록', exact: true })).toHaveCount(1);
 
     // 무필터 캐시를 stale 로 만든 뒤 초기화 — 새 요청이 나가야 하고, 그 요청엔 type/severity 가 없어야 한다
     await page.clock.fastForward(31_000);
@@ -1390,7 +1396,9 @@ test.describe('홈 페이지', () => {
     await expect(page.getByText('조건에 맞는 활동이 없습니다.')).toBeVisible();
     await expect(page.getByRole('button', { name: '필터 초기화' })).toBeVisible();
     await expect(page.getByText('활동 내역이 없습니다.')).toHaveCount(0);
-    await expect(page.getByRole('button', { name: '파이프라인 실행하기' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '새 파이프라인', exact: true })).toHaveCount(0);
+    // 빈 상태의 「파이프라인 목록」도 없어야 한다 — 같은 이름은 퀵 액션 1개뿐
+    await expect(page.getByRole('button', { name: '파이프라인 목록', exact: true })).toHaveCount(1);
 
     await page.getByRole('button', { name: '필터 초기화' }).click();
     await expect(page.getByText('데이터셋 생성 항목')).toBeVisible();
@@ -1542,7 +1550,7 @@ test.describe('홈 — 파이프라인 조회 권한 없음 (WD-272)', () => {
     await expect(page.getByText('인사 급여 비밀 집계 파이프라인')).toHaveCount(0);
   });
 
-  test('활동 피드 「유형」 필터에 「파이프라인」이 없고, 빈 상태에 「파이프라인 실행하기」가 없다', async ({ authenticatedPage: page }) => {
+  test('활동 피드 「유형」 필터에 「파이프라인」이 없고, 빈 상태에 파이프라인 버튼 2종이 없다', async ({ authenticatedPage: page }) => {
     await grantDatasetPermissions(page, DATASET_ONLY);
     await gotoWithPermissions(page, '/');
 
@@ -1550,7 +1558,8 @@ test.describe('홈 — 파이프라인 조회 권한 없음 (WD-272)', () => {
     // 같은 필터 묶음의 「데이터셋」 버튼이 그려진 뒤 판정
     await expect(page.getByRole('button', { name: '데이터셋', exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: '파이프라인', exact: true })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: '파이프라인 실행하기' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '새 파이프라인', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '파이프라인 목록', exact: true })).toHaveCount(0);
   });
 
   test('파이프라인을 볼 수 없으면 데이터셋이 모두 정상이어도 「모든 시스템 정상」을 띄우지 않는다', async ({ authenticatedPage: page }) => {
@@ -1567,13 +1576,15 @@ test.describe('홈 — 파이프라인 조회 권한 없음 (WD-272)', () => {
     await expect(page.getByText('모든 시스템 정상')).toHaveCount(0);
   });
 
-  test('조회만 있고 실행 권한이 없으면 「파이프라인 목록」은 보이지만 「파이프라인 실행하기」는 없다', async ({ authenticatedPage: page }) => {
+  test('조회만 있으면 「파이프라인 목록」은 보이지만 「새 파이프라인」은 없다', async ({ authenticatedPage: page }) => {
     await grantDatasetPermissions(page, [...DATASET_ONLY, 'pipeline:read']);
     await page.goto('/');
 
-    await expect(page.getByRole('button', { name: /파이프라인 목록/ })).toBeVisible();
+    // 퀵 액션 + 빈 상태 버튼 두 개
+    await expect(page.getByRole('button', { name: '파이프라인 목록', exact: true })).toHaveCount(2);
     await expect(page.getByRole('button', { name: '파이프라인', exact: true })).toBeVisible();
     await expect(page.getByText('활동 내역이 없습니다.')).toBeVisible();
+    await expect(page.getByRole('button', { name: '새 파이프라인', exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: '파이프라인 실행하기' })).toHaveCount(0);
   });
 });

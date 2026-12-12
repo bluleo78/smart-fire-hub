@@ -84,17 +84,21 @@ const ActivityRow = memo(function ActivityRow({ item }: { item: ActivityItem; ti
  * 홈의 활동 피드 카드(ZONE 5) — 필터 state·조회·무한 스크롤을 이 카드 안에 가둔다 (WD-1392).
  * 이전에는 필터 state 가 HomePage 에 있어 유형 칩·상태 선택을 누를 때마다 홈 전체(건강 상태·최근 카드 등 수천 노드)가
  * 다시 렌더돼 4x CPU 제한에서 INP 가 나빠졌다. 이제 클릭은 이 카드만 다시 그린다.
- * memo: 부모(HomePage)가 다른 이유로 다시 렌더돼도 props(권한 두 개)가 같으면 카드는 건너뛴다.
+ * memo: 부모(HomePage)가 다른 이유로 다시 렌더돼도 props(권한 둘·파이프라인 개수)가 같으면 카드는 건너뛴다.
  * 동작·DOM 은 분리 전과 같다.
  */
 export const ActivityFeedCard = memo(function ActivityFeedCard({
   canReadPipeline,
-  canExecutePipeline,
+  canWritePipeline,
+  pipelineTotal,
 }: {
   canReadPipeline: boolean;
-  canExecutePipeline: boolean;
+  /** 파이프라인 생성 권한 — 「새 파이프라인」 버튼(/pipelines/new)은 쓰기 권한이 있을 때만 */
+  canWritePipeline: boolean;
+  /** 홈 건강 상태의 파이프라인 총 개수 — 0 이면 아직 만든 게 없는 것, undefined 는 모름(목록으로 안내) */
+  pipelineTotal: number | undefined;
 }) {
-  // 「파이프라인 실행하기」 빈 상태 버튼 이동용 — 카드가 navigate 를 직접 쓴다(부모에서 함수를 받으면 memo 가 깨진다)
+  // 빈 상태 버튼(「새 파이프라인」·「파이프라인 목록」) 이동용 — 카드가 navigate 를 직접 쓴다(부모에서 함수를 받으면 memo 가 깨진다)
   const navigate = useNavigate();
 
   // 활동 피드: 필터 상태만 보관. 페이지는 useInfiniteQuery가 내부적으로 관리한다 (이슈 #226).
@@ -426,13 +430,20 @@ export const ActivityFeedCard = memo(function ActivityFeedCard({
                 필터 초기화
               </Button>
             ) : (
-              // 파이프라인 목록(조회)으로 가서 실행하므로 조회·실행 권한이 모두 있을 때만 보인다(WD-272)
+              // 파이프라인이 하나도 없으면 「실행하기」가 헛되므로 만들기로 안내하고(쓰기 권한 필요),
+              // 있거나 개수를 모르면 목록으로 보낸다. 두 경우 모두 조회 권한이 전제다(WD-272, WD-1506)
               canReadPipeline &&
-              canExecutePipeline && (
+              (pipelineTotal === 0 ? (
+                canWritePipeline && (
+                  <Button variant="outline" size="sm" onClick={() => navigate('/pipelines/new')}>
+                    새 파이프라인
+                  </Button>
+                )
+              ) : (
                 <Button variant="outline" size="sm" onClick={() => navigate('/pipelines')}>
-                  파이프라인 실행하기
+                  파이프라인 목록
                 </Button>
-              )
+              ))
             )}
           </div>
         )}
