@@ -263,6 +263,7 @@ class ProactiveConfigParserTest {
   // WD-1471: type 정규화
   // ---------------------------------------------------------------------------
 
+  /** WD-1471: 신 형식의 소문자·앞뒤 공백 type 은 읽을 때 대문자로 정규화한다. */
   @Test
   void parseNewFormat_lowercaseAndPaddedType_isNormalized() {
     Map<String, Object> config =
@@ -276,6 +277,7 @@ class ProactiveConfigParserTest {
     assertThat(result.get(0).recipientEmails()).containsExactly("a@b.com");
   }
 
+  /** WD-1471: 구 형식(문자열 목록)의 소문자 type 도 같은 규칙으로 정규화한다. */
   @Test
   void parseOldFormat_lowercaseType_isNormalized() {
     Map<String, Object> config = Map.of("channels", List.of("chat", "Email"));
@@ -285,6 +287,7 @@ class ProactiveConfigParserTest {
         .containsExactly("CHAT", "EMAIL");
   }
 
+  /** WD-1471: 소문자로 저장된 설정도 대문자 type 으로 찾는다 — 직접 발송 경로가 설정을 놓치지 않게. */
   @Test
   void getChannelConfig_findsLowercaseConfigByUppercaseType() {
     Map<String, Object> config =
@@ -296,6 +299,7 @@ class ProactiveConfigParserTest {
     assertThat(found.get().recipientEmails()).containsExactly("a@b.com");
   }
 
+  /** WD-1471: 실행기가 쓰는 type 목록도 정규화된 값을 돌려준다. */
   @Test
   void getChannelTypes_returnsNormalized() {
     Map<String, Object> config = Map.of("channels", List.of(Map.of("type", "chat")));
@@ -303,6 +307,7 @@ class ProactiveConfigParserTest {
     assertThat(ProactiveConfigParser.getChannelTypes(config)).containsExactly("CHAT");
   }
 
+  /** WD-1471: 공백뿐인 type 은 정규화 뒤 비어 채널로 보지 않는다. */
   @Test
   void parseNewFormat_blankType_isSkipped() {
     Map<String, Object> config = Map.of("channels", List.of(Map.of("type", "  ")));
@@ -311,6 +316,7 @@ class ProactiveConfigParserTest {
   }
 
   /** WD-1471: 쓰기 검증은 원문으로 한다 — 소문자·빈·공백 type 은 거부하고 정식 표기는 통과한다(읽기만 정규화). */
+  /** WD-1471: 저장 검증은 정규화하지 않은 원문으로 대조한다 — 소문자·공백뿐인 type 은 거부, 대문자 정식 표기는 통과. */
   @Test
   void validateConfigChannelTypes_checksRawTypes() {
     Map<String, Object> lower =
