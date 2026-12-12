@@ -35,8 +35,9 @@ import { createWithNumberedName } from '@/lib/clone-name';
 import { focusFirstInvalidInteger } from '@/lib/focus-invalid-integer';
 import { parseRouteId } from '@/lib/route-id';
 import { resolveTabParam } from '@/lib/tab-param';
-import { type ChannelConfigValues, createProactiveJobSchema, numberedGoalTemplateName, type ProactiveJobFormValues, proactiveJobSchema } from '@/lib/validations/proactive-job';
+import { createProactiveJobSchema, numberedGoalTemplateName, type ProactiveJobFormValues, proactiveJobSchema } from '@/lib/validations/proactive-job';
 
+import { buildDefaultValues } from './buildDefaultValues';
 import { OwnerIneligibleBadge } from './components/OwnerIneligibleBadge';
 import { ProactiveReadForbiddenNotice } from './components/ProactiveReadForbiddenNotice';
 import { ProactiveWriteNotice } from './components/ProactiveWriteNotice';
@@ -44,66 +45,6 @@ import { navLocationKey } from './nav-location';
 import JobExecutionsTab from './tabs/JobExecutionsTab';
 import JobMonitoringTab from './tabs/JobMonitoringTab';
 import JobOverviewTab from './tabs/JobOverviewTab';
-
-function buildDefaultValues(job?: {
-  name: string;
-  prompt: string;
-  templateId: number | null;
-  cronExpression: string | null;
-  timezone: string;
-  triggerType?: string;
-  config: Record<string, unknown>;
-}): ProactiveJobFormValues {
-  if (!job) {
-    return {
-      name: '',
-      prompt: '',
-      templateId: null,
-      cronExpression: '0 9 * * *',
-      timezone: 'Asia/Seoul',
-      triggerType: 'SCHEDULE',
-      config: { channels: [{ type: 'CHAT', recipientUserIds: [], recipientEmails: [] }] },
-    };
-  }
-
-  // Normalize config.channels to new format
-  const rawChannels = Array.isArray(job.config?.channels) ? job.config.channels : [];
-  const channels = rawChannels.map((ch) => {
-    if (typeof ch === 'string') {
-      return { type: ch as ChannelConfigValues['type'], recipientUserIds: [], recipientEmails: [] };
-    }
-    const c = ch as { type?: string; recipientUserIds?: number[]; recipientEmails?: string[] };
-    // WD-994: 받은 객체를 통째로 펼쳐 화면이 모르는 키(웹훅 url·secret, attachPdf 등)를 잃지 않게 한다 —
-    // 스키마가 passthrough 라 저장 때 그대로 나간다. 배열 필드와 type 만 보정한다.
-    return {
-      ...(ch as Record<string, unknown>),
-      type: (c.type ?? 'CHAT') as ChannelConfigValues['type'],
-      recipientUserIds: c.recipientUserIds ?? [],
-      recipientEmails: c.recipientEmails ?? [],
-    } as ChannelConfigValues;
-  });
-
-  // Normalize anomaly config
-  const rawAnomaly = job.config?.anomaly as Record<string, unknown> | undefined;
-  const anomaly = rawAnomaly
-    ? {
-        enabled: (rawAnomaly.enabled as boolean) ?? false,
-        metrics: Array.isArray(rawAnomaly.metrics) ? rawAnomaly.metrics : [],
-        sensitivity: ((rawAnomaly.sensitivity as string) ?? 'medium') as 'low' | 'medium' | 'high',
-        cooldownMinutes: (rawAnomaly.cooldownMinutes as number) ?? 30,
-      }
-    : undefined;
-
-  return {
-    name: job.name,
-    prompt: job.prompt,
-    templateId: job.templateId ?? null,
-    cronExpression: job.cronExpression ?? '',
-    timezone: job.timezone ?? 'Asia/Seoul',
-    triggerType: (job.triggerType as 'SCHEDULE' | 'ANOMALY' | 'BOTH') ?? 'SCHEDULE',
-    config: { channels, anomaly },
-  };
-}
 
 /** ReportBuilderWidget 저장 버튼으로부터 전달된 프리필 데이터 타입 */
 interface ReportPrefillState {
