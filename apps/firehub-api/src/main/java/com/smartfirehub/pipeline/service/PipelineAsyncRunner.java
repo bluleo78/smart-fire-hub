@@ -687,6 +687,17 @@ public class PipelineAsyncRunner {
         if (incrementalStep) {
           // 저장 시점(PipelineService.saveSteps)이 이미 REPLACE+증분을 거부하지만, 그 검증을 우회해
           // 저장된 레거시 행에 대한 2차 방어를 둔다 — REPLACE 로 돌면 매 실행 출력에 변경분만 남는다.
+          // 해석할 수 없는 저장값(오타·과거 값)은 위에서 REPLACE 로 폴백돼 있어, 그대로 두면 아래 REPLACE 거부가
+          // 「REPLACE 와 함께 쓸 수 없다」 로 원인을 잘못 가리킨다(실제 저장값은 REPLACE 가 아니다). 그래서 폴백이 아닌
+          // 원래 저장값을 밝혀 먼저 실패시킨다(WD-1483).
+          if (LoadStrategy.parse(loadStrategy).isEmpty()) {
+            throw new ScriptExecutionException(
+                "저장된 로드 전략 '"
+                    + loadStrategy
+                    + "' 를 해석할 수 없습니다 — MERGE 로 다시 저장하세요 "
+                    + "(저장을 바꿀 수 없으면 파이프라인 소유자에게 문의). "
+                    + "{{last_run_at}} 증분 스텝은 이 값으로 실행할 수 없습니다.");
+          }
           if (strategy == LoadStrategy.REPLACE) {
             throw new ScriptExecutionException(
                 "{{last_run_at}} 은 REPLACE 와 함께 쓸 수 없습니다(매 실행 출력이 변경분만 남습니다). MERGE 를 사용하세요.");
