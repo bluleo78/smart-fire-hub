@@ -819,12 +819,11 @@ test.describe('SchemaGraph — 캔버스 인라인 리네임 + 빈 곳 더블클
 
   // WD-1420 판정 1(경로 2 — 리뷰 2항, 가장 핵심 시나리오): 아웃라인 타입 폼 POST가 붙잡힌 사이
   // 선택을 Building 으로 바꾸고 캔버스로 같은 종류 타입을 하나 더 만들면, 먼저 도착하는 "앞
-  // 응답"이 그 Building 선택을 덮으면 안 된다. 두 제출이 같은 종류 자격(1차 가드의
-  // entityCreationLiveRef)을 나눠 쓰면, 앞 응답이 처리되는 순간 뒤 쪽 제출이 잡은 자격까지
-  // 소진해 선택이 제출 순서와 무관하게 되살아난다 — 응답 자격은 제출마다 잡은 카운터(토큰)와
-  // 현재 값의 비교로 판정돼야 한다. 완료 기준: 앞 응답 도착 뒤에도 Building 선택·값·초점이
-  // 유지되고(가드 1 = RED 지점), 남은 응답이 도착한 뒤엔 캔버스에서 만든 새 타입이 선택된다
-  // (가드 2 = 우리 수정이 캔버스 응답까지 무효화하지 않는지를 잡는다 — 둘 다 PASS 여야 한다).
+  // 응답"이 그 Building 선택을 덮으면 안 된다. 응답은 자기 제출이 잡은 토큰(제출 때 카운터를 한 칸
+  // 올린 값)이 현재 카운터와 같을 때만 같은 맥락으로 인정된다 — 맥락이 바뀌어 카운터가 오른 뒤
+  // 도착한 앞 응답은 무시돼 선택을 덮지 못한다. 완료 기준: 앞 응답 도착 뒤에도 Building 선택·값·
+  // 초점이 유지되고(가드 1), 남은 응답이 도착한 뒤엔 캔버스에서 만든 새 타입이 선택된다
+  // (가드 2 = 무효화가 캔버스 응답까지 멀리 미치지 않음을 잡는다 — 둘 다 PASS 여야 한다).
   // (파일 위치: 이 테스트가 쓰는 enterEditMode·waitForCanvasIdle·dblclickAt 은 이 스펙 파일의
   // 내부 함수라 ontology-editor.spec.ts 에서 import 할 수 없다 — Ruling 1에 따라 여기에 둔다)
   test('타입 폼 POST 대기 중 선택을 바꾸고 캔버스로 만들면 앞 응답이 그 선택을 덮지 않는다 (WD-1420)', { tag: '@input' }, async ({
@@ -979,14 +978,20 @@ test.describe('SchemaGraph — 캔버스 인라인 리네임 + 빈 곳 더블클
     await expect(page.getByTestId('outline-entity-7')).toHaveAttribute('aria-current', 'true');
   });
 
-  // WD-1420 리뷰 fix r1(경로 3-확장): 종류별 단일 토큰 ref 는 "2차 제출 전까지 도착"한 응답만
-  // 막는다 — 같은 종류 폼을 닫았다가 다시 열어 제출2 가 토큰을 갱신하면, 그 뒤에 도착하는 제출1 의
-  // 응답이 `entitySubmitTokenRef === creationEpochRef` 를 지나 새 폼을 닫고 입력값을 버린다.
-  // 응답이 자기 제출 때 잡은 토큰을 그대로 되돌려 줘야(응답별 스레딩) 이 창이 없어진다.
+  // WD-1420(경로 3-확장): 응답은 자기 제출 토큰을 그대로 되돌려 받는다(응답별 스레딩) — 제출1 의
+  // 응답은 제출1 의 토큰으로만 판정돼, 제출2 가 이미 잡은 카운터와 비교해 무시된다. 그래서 같은
+  // 종류 폼을 ✕로 닫았다가 다시 열어 제출2 를 해도, 늦게 도착한 제출1 응답이 새 폼을 닫거나
+  // 입력값을 버리지 않는다.
   // ✕ 로 닫는 건 무효화하지 않는 경로(#1798)라, 닫기 자체가 이 창을 막아 주지 않음을 함께 확인한다.
   // 좁은 본문(1024px)에서만 시나리오가 성립한다 — ✕(편집 패널 닫기)는 본문 856px 미만에서만 보이고,
   // 넓은 본문에서 대체하는 폼의 「취소」 는 제출 중(disabled)이라 같은 닫기를 할 수 없다.
-  test('같은 종류 폼을 ✕로 닫고 다시 제출하면 앞 응답이 새 폼을 닫지 않는다 (WD-1420)', async ({ authenticatedPage: page }) => {
+  // E2E 로 남긴 이유(WD-1429 판정 — 「happy-dom 에서 이 단언이 거짓 통과하거나 잴 수 없는가」):
+  // ① ✕ 가 보이려는 본문 폭 자체가 반응형 기하라 happy-dom 이 재지 못하고(@layout),
+  // ② 마지막 가드가 캔버스 cy.$(':selected') 인데 cytoscape 는 happy-dom 에서 그리지 않는다 —
+  // 「선택이 바뀌지 않는다」를 화면(캔버스) 단위로 확인하는 이 대표 경로는 vitest 이관 대상이 아니다.
+  // 같은 시나리오의 폼/입력값/아웃라인 선택 가드는 vitest+MSW 로 옮겨 있다
+  // (src/pages/admin/OntologyPage.create-race.test.tsx — 대응 E2E 는 ontology-editor 에서 제거).
+  test('같은 종류 폼을 ✕로 닫고 다시 제출하면 앞 응답이 새 폼을 닫지 않는다 (WD-1420)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
     await setupAdminAuth(page);
     await setupOntologyMocks(page);
     await page.setViewportSize({ width: 1024, height: 800 });
@@ -1063,7 +1068,7 @@ test.describe('SchemaGraph — 캔버스 인라인 리네임 + 빈 곳 더블클
     await page.evaluate(() =>
       new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
     );
-    // 가드(RED — 공유 ref 현재 코드): 제출1 응답이 제출2 가 갱신한 토큰을 지나 새 폼을 닫는다
+    // 가드: 제출1 응답은 자기 토큰과 현재 카운터가 달라 무시된다 — 새 폼(제출2)은 그대로 남는다
     await expect(createForm).toBeVisible();
     await expect(sensorBInput).toHaveValue('SensorB');
     // 선택이 바뀌지 않았다 — 캔버스 :selected 가 비어 있어야 한다(1차 응답이 id 7 을 선택하면 안 된다)

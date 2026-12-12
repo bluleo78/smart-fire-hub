@@ -40,8 +40,8 @@ interface Props {
   // 기다리는 사이 그 관계를 골랐으면 같이 풀어야 한다(WD-1376 리뷰 후속 ②).
   onDeleted?: (removedRelationIds?: number[]) => void;
   // 생성 성공 시 호출 — 부모가 새로 만들어진 타입을 선택 상태로 전환한다(RelationInspector와 대칭).
-  // submitToken 읔 제출 직전 onSubmitStart 가 반환한 "그 제출 전용" 토큰 — 응답에 실어 부모가
-  // 현재 카운터와 비교하게 한다(공유 ref 는 같은 종류 2차 제출이 앞 응답을 살려 버린다, WD-1420 fix r1).
+  // 제출 직전 onSubmitStart 가 반환한 "그 제출 전용" 토큰을 함께 넘긴다 — 응답에 실려 오면 부모가
+  // 현재 카운터와 비교해 같은 맥락의 응답인지 판정한다(맥락이 바뀌면 무시 — WD-1420).
   onCreated?: (entityTypeId: number, submitToken?: number) => void;
   // 생성 폼 제출 직전 호출 — 카운터를 한 칸 올린 그 제출의 토큰을 반환한다(useCallback 안정 참조,
   // 미전달 시 토큰 없이 제출 → 응답이 실패-세이프로 무시되므로 생성 폼이 뜨는 곳은 반드시 넘긴다).
@@ -262,8 +262,8 @@ function CreateEntityTypeForm({
     onCreateRequestStart?.();
     setSubmitting(true);
     // 제출 토큰을 이 요청 전용으로 잡는다 — 검증을 통과해 실제로 POST 가 나가는 순간에만 잡는다.
-    // 응답이 이 토큰을 그대로 되돌려 주므로, 사이에 다른 맥락 변경·재제출이 있어도 응답이 자기
-    // 제출의 자리로만 인정된다(공유 ref 방식의 공백 차단, WD-1420 fix r1).
+    // 응답이 이 토큰을 그대로 되돌려 주므로, 제출 사이에 맥락이 바뀌어도 응답은 자기 제출의 자리에서만
+    // 인정된다(공유 자격을 나눠 쓰지 않고 제출마다 새 토큰을 준다 — WD-1420).
     const submitToken = onSubmitStart?.();
     try {
       const result = await mutations.addEntityType({ type: trimmedType, description, naming, resolution });
