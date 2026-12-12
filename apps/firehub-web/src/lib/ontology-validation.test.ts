@@ -99,6 +99,13 @@ describe('validateDomain', () => {
   it('문제 없는 도메인명은 null을 반환한다', () => {
     expect(validateDomain('화재조사 보고서')).toBeNull();
   });
+
+  // WD-1495: 도메인명도 100자 상한 — 서버 OntologyRules.validateDomainLength 와 짝(trim 한 길이).
+  it('100자는 통과, 101자는 거부, 앞뒤 공백은 세지 않는다(trim 기준)', () => {
+    expect(validateDomain('가'.repeat(100))).toBeNull();
+    expect(validateDomain('가'.repeat(101))).toBe('도메인명은 100자 이하여야 합니다.');
+    expect(validateDomain(`  ${'가'.repeat(100)}  `)).toBeNull();
+  });
 });
 
 // WD-1187: 이름 100자 상한 — 서버 OntologyRules.NAME_MAX_LENGTH 와 짝(trim 한 길이). blank 다음, 예약어·중복 전.

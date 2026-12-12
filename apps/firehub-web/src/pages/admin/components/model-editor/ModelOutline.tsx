@@ -9,7 +9,7 @@ import { SearchNoResult } from '@/components/ui/table-empty';
 import type { OntologyElementMutations } from '@/hooks/queries/useOntologyElement';
 import type { ReportDirty } from '@/hooks/useUnsavedChangesGuard';
 import { isFocusLost } from '@/lib/focus-lost';
-import { validateDomain } from '@/lib/ontology-validation';
+import { ONTOLOGY_NAME_MAX_LENGTH, validateDomain } from '@/lib/ontology-validation';
 import { cn } from '@/lib/utils';
 import type { OntologySchema } from '@/types/ontology';
 
@@ -228,6 +228,8 @@ export default function ModelOutline({
           className="h-8 text-sm font-medium"
           aria-invalid={domainField.error ? true : undefined}
           aria-describedby={domainField.error ? 'model-outline-domain-error' : undefined}
+          // 도메인명 100자 상한(WD-1495) — 타입·속성·관계 이름 입력 칸과 같다. 서버가 최종 방어선.
+          maxLength={ONTOLOGY_NAME_MAX_LENGTH}
           value={domainField.value}
           onChange={(e) => domainField.onChange(e.target.value)}
           onBlur={domainField.onBlur}

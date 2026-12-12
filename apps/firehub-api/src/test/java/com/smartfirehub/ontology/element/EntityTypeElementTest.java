@@ -64,6 +64,41 @@ class EntityTypeElementTest extends OntologyElementTestSupport {
     assertThat(ontologyRepository.findById(ontologyId).domain()).isEqualTo("새 도메인");
   }
 
+  // WD-1495: 도메인 이름 바꾸기도 101자는 거부하고 저장된 값은 그대로 둔다.
+  @Test
+  void 도메인을_101자로_패치하면_거부되고_저장된_도메인은_그대로다() {
+    String before = ontologyRepository.findById(ontologyId).domain();
+
+    assertThatThrownBy(
+            () -> elementService.patchDomain(ontologyId, new PatchOntologyRequest("가".repeat(101))))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("도메인 이름은 100자 이하여야 합니다: 「" + "가".repeat(20) + "…」");
+    assertThat(ontologyRepository.findById(ontologyId).domain()).isEqualTo(before);
+  }
+
+  // WD-1495: 상한 전에 100자 넘게 저장된 도메인을 같은 값으로 다시 보내는 것(자동 저장 재제출)은 막지 않는다 — 이름을 바꿀 때만 줄이게 한다.
+  @Test
+  void 상한_전에_저장된_긴_도메인을_그대로_재제출하면_성공한다() {
+    String legacy = "긴".repeat(120);
+    // 테넌트 RLS 가 행을 가리므로 기본 테넌트 트랜잭션 안에서 바꾼다(그렇지 않으면 0행 갱신으로 조용히 건너뛴다).
+    TenantRlsTestSupport.runInTenantTransaction(
+        tx,
+        DEFAULT_TEST_TENANT_ID,
+        () ->
+            dsl.update(table(name("ontology")))
+                .set(field(name("domain"), String.class), legacy)
+                .where(field(name("id"), Long.class).eq(ontologyId))
+                .execute());
+
+    var result = elementService.patchDomain(ontologyId, new PatchOntologyRequest(legacy));
+
+    assertThat(result.schemaVersion()).isPositive();
+    assertThat(ontologyRepository.findById(ontologyId).domain()).isEqualTo(legacy);
+    assertThatThrownBy(
+            () -> elementService.patchDomain(ontologyId, new PatchOntologyRequest("긴".repeat(121))))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
   // 새 값이 현재 도메인과 같은 재제출(no-op)은 existsLiveDomain이 자기 자신과 충돌시키지 않도록
   // 예외 처리돼야 한다 — 안 그러면 화면을 그대로 다시 저장하기만 해도 409가 난다.
   @Test

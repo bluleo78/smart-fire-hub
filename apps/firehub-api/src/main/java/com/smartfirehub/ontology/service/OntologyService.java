@@ -375,6 +375,8 @@ public class OntologyService {
     if (domain == null || domain.isBlank()) {
       throw new IllegalArgumentException("domain은 비어 있을 수 없습니다.");
     }
+    // 도메인명도 형제 이름과 같은 길이 상한(WD-1495) — 복귀처럼 저장된 문서를 다시 보는 경로는 checkNameLength=false.
+    OntologyRules.validateDomainLength(domain, checkNameLength);
     if (entities == null) {
       throw new IllegalArgumentException("entities는 null일 수 없습니다.");
     }

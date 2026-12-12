@@ -395,6 +395,39 @@ class OntologyServiceTest {
     verify(repository, never()).createOntology(any());
   }
 
+  // WD-1495: 도메인명도 101자는 생성에서 거부한다 — 형제 이름(타입·속성·관계)과 같은 상한.
+  @Test
+  void createOntology_domain101_rejected() {
+    var bad =
+        new com.smartfirehub.ontology.dto.CreateOntologyRequest(
+            "가".repeat(101),
+            List.of(new OntologyResponse.EntityType("사람", "a", "n", "exact", List.of())),
+            List.of());
+    assertThatThrownBy(() -> service.createOntology(bad))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("도메인 이름은 100자 이하여야 합니다: 「" + "가".repeat(20) + "…」");
+    verify(repository, never()).createOntology(any());
+  }
+
+  // WD-1495: 상한 전에 100자 넘게 저장된 도메인이 있어도 보관 온톨로지 복귀는 막히지 않는다(WD-1187 과 같은 방식).
+  @Test
+  void changeStatus_archivedWithStoredLongDomain_canBeRestored() {
+    String longDomain = "도".repeat(101);
+    when(repository.lockAndFindStatus(7L)).thenReturn("archived");
+    when(repository.findById(7L))
+        .thenReturn(
+            new OntologyResponse(
+                longDomain,
+                1,
+                List.of(new OntologyResponse.EntityType("사람", "a", "n", "exact", List.of())),
+                List.of()));
+    when(repository.existsLiveDomain(longDomain)).thenReturn(false);
+
+    service.changeStatus(7L, "active");
+
+    verify(repository).updateStatus(7L, "active");
+  }
+
   // WD-1187 리뷰 후속: 상한 전에 100자 넘게 저장된 이름이 있어도 보관 온톨로지 복귀는 막히지 않는다 —
   // 보관 중에는 편집이 막혀 이름을 줄일 수 없기 때문이다.
   private OntologyResponse storedWithLongNames() {

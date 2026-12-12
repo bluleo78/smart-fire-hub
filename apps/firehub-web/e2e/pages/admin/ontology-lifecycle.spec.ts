@@ -83,6 +83,28 @@ test.describe('온톨로지 생명주기', () => {
     expect(capture.requests).toHaveLength(0);
   });
 
+  // WD-1495: 도메인명은 타입·속성·관계 이름과 같은 100자 상한 — 생성 다이얼로그 칸이 maxlength=100 이라 150자를 넣어도 100자만 들어가
+  // 만들기 요청에 100자가 실린다(500자 이름이 그대로 저장돼 콤보박스·표에서 잘려 보이던 결함).
+  test(
+    '생성 다이얼로그 도메인 칸은 150자를 넣어도 100자에서 멈추고 요청에도 100자만 실린다 (WD-1495)',
+    { tag: '@input' },
+    async ({ authenticatedPage: page }) => {
+      const capture = await mockApi(page, 'POST', '/api/v1/ontologies', 5, { status: 201, capture: true });
+      await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('button', { name: '새 온톨로지' }));
+
+      await page.getByRole('button', { name: '새 온톨로지' }).click();
+      const dialog = page.getByTestId('ontology-create-dialog');
+      const input = dialog.locator('#ontology-domain');
+      await expect(input).toHaveAttribute('maxlength', '100');
+      await input.fill('가'.repeat(150));
+      await expect(input).toHaveValue('가'.repeat(100));
+
+      await dialog.getByRole('button', { name: '만들기' }).click();
+      const req = await capture.waitForRequest();
+      expect((req.payload as { domain: string }).domain).toBe('가'.repeat(100));
+    },
+  );
+
   // WD-818: 빈 값·서버 오류가 나면 스크린리더가 바로 읽도록 오류 문구가 role=alert 이고, 포커스는 「만들기」 버튼에
   // 남지 않고 고칠 도메인 칸으로 돌아간다(로그인·프로필 폼과 같은 동작).
   test('빈 도메인 제출 시 오류가 알림되고 포커스가 도메인 칸으로 간다 (WD-818)', async ({
