@@ -31,7 +31,7 @@ export function buildDefaultValues(job?: {
   // WD-1485: 채널이 없음·null·빈 목록이면 서버가 채팅으로 보내므로 읽기 보기(개요 탭)와 같이 채팅을 채운다 —
   // 비워 두면 편집을 눌렀을 때 아무 채널도 체크되지 않아 보이는 것과 다르고, 그대로 저장하면 기본값이 사라진다.
   const rawChannels = resolveChannelList(job.config).channels;
-  const channels = rawChannels.map((ch) => {
+  const normalized = rawChannels.map((ch) => {
     if (typeof ch === 'string') {
       return { type: ch as ChannelConfigValues['type'], recipientUserIds: [], recipientEmails: [] };
     }
@@ -45,6 +45,12 @@ export function buildDefaultValues(job?: {
       recipientEmails: c.recipientEmails ?? [],
     } as ChannelConfigValues;
   });
+
+  // WD-1488: 편집기는 채팅을 항상 켜 보이므로(해제 불가) 폼 값에도 채팅이 항상 들어 있어야 저장 값과 어긋나지 않는다.
+  // 채팅이 하나도 없으면 맨 앞에 더하고, 이미 있으면(옛 문자열 형식 포함 — 위에서 정규화됨) 순서·수신자를 그대로 둬 중복을 막는다.
+  const channels = normalized.some((c) => c.type === 'CHAT')
+    ? normalized
+    : [{ type: 'CHAT', recipientUserIds: [], recipientEmails: [] } as ChannelConfigValues, ...normalized];
 
   // 이상 탐지 설정을 폼 모양으로 보정한다
   const rawAnomaly = job.config?.anomaly as Record<string, unknown> | undefined;

@@ -224,3 +224,37 @@ describe('ProactiveJobDetailPage 개요 탭 기본 전달 채널 (WD-1485)', () 
     expect(screen.queryByText('채널 미설정 — 기본값')).not.toBeInTheDocument();
   });
 });
+
+describe('ProactiveJobDetailPage 편집 저장 채팅 보정 (WD-1488)', () => {
+  beforeEach(() => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+  });
+
+  // channels 키 없음·빈 목록 작업은 아무것도 바꾸지 않고 저장해도 채팅 하나가 요청 본문에 실려야 한다
+  it.each([
+    ['키 없음', {}],
+    ['빈 목록', { channels: [] }],
+  ])('channels %s 작업을 그대로 저장하면 config.channels 는 채팅 하나다', async (_name, config) => {
+    let captured: Record<string, unknown> | undefined;
+    const { user } = renderDetail(
+      createJob({ id: 1, triggerType: 'SCHEDULE', cronExpression: '0 9 * * *', config }),
+      (body) => {
+        captured = body;
+      },
+    );
+    await user.click(await screen.findByRole('button', { name: '편집' }));
+    expect(await screen.findByText('수신자를 지정하지 않으면 본인에게만 전달됩니다')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(captured).toBeDefined());
+    expect((captured as { config: { channels: unknown } }).config.channels).toEqual([
+      { type: 'CHAT', recipientUserIds: [], recipientEmails: [] },
+    ]);
+  });
+});
