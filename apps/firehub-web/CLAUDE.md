@@ -178,7 +178,7 @@ pnpm exec playwright test --project=chromium  # 직접 실행
 ### 단위·화면 테스트 (vitest + MSW)
 
 - `renderScreen` 이 기본이다. `renderPage` 는 다른 라우트로 이동한 뒤의 화면, 앱 셸, 권한 라우트 가드, 여러 화면에 걸친 경우에만 쓴다.
-- 처리하지 않은 요청(핸들러 없음)은 실패다.
+- 모든 `*.test.tsx` 에서 MSW 가 자동으로 켜지고, 핸들러 없는 요청은 그 시험을 실패시킨다. `*.test.ts` 는 MSW 를 켜지 않으니 네트워크가 필요한 시험(예: 실제 API 모듈을 쓰는 renderHook)은 `.test.tsx` 로 쓰거나 `startMswServer()` 를 부른다.
 - 오류 시험에는 401 대신 403/404/409/500 을 쓴다(401 은 토큰 갱신·로그아웃 흐름을 탄다).
 - 테스트 파일을 잘게 나누지 않는다 — 화면 테스트는 파일마다 모듈 로딩에 수 초가 든다.
 - 커밋 훅(`pre-commit`)은 `VITEST_SKIP_PAGE_TESTS=1` 로 화면·페이지 테스트를 빼고 돈다. 전부는 push 게이트가 돈다.
