@@ -1084,6 +1084,27 @@ test.describe('스마트 작업 상세 페이지', () => {
     expect(jobCalls).toBeGreaterThanOrEqual(2);
   });
 
+  test('channels 에 null 항목만 있어도 개요가 「설정된 채널이 없습니다.」로 그려지고 편집을 눌러도 화면이 유지된다 (WD-1487)', { tag: '@wiring' }, async ({ authenticatedPage: page }) => {
+    const pageErrors: Error[] = [];
+    page.on('pageerror', (e) => pageErrors.push(e));
+    const nullChannelJob = createJob({ id: 1, name: 'null 채널 작업', config: { channels: [null] } });
+    await mockApi(page, 'GET', '/api/v1/proactive/jobs/1', nullChannelJob);
+    await mockApi(page, 'GET', '/api/v1/proactive/jobs/1/executions', []);
+    await mockApi(page, 'GET', '/api/v1/proactive/templates', createTemplates());
+    await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
+    await mockApi(page, 'GET', '/api/v1/proactive/jobs/1/anomaly-events', []);
+
+    await page.goto('/ai-insights/jobs/1');
+    await expect(page.getByRole('heading', { name: 'null 채널 작업' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '전달 채널' })).toBeVisible();
+    await expect(page.getByText('설정된 채널이 없습니다.')).toBeVisible();
+
+    // 편집 모드로 들어가도 폼 기본값 계산이 던지지 않아 화면이 유지된다
+    await page.getByRole('button', { name: '편집' }).click();
+    await expect(page.getByText('전달 채널 및 수신자')).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
+
   test('편집 모드 — 트리거 유형 ANOMALY 선택 시 설명 텍스트가 변경된다', async ({ authenticatedPage: page }) => {
     await setupJobDetailMocks(page, 1);
 

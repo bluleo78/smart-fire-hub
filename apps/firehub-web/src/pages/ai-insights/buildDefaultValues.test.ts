@@ -36,6 +36,23 @@ describe('buildDefaultValues channels 기본값 (WD-1485)', () => {
   });
 });
 
+/** WD-1487: null·비객체 항목이 섞인 옛 channels 도 편집 폼 기본값이 던지지 않고 읽을 수 있는 항목만 남긴다. */
+describe('buildDefaultValues channels 의 읽을 수 없는 항목 (WD-1487)', () => {
+  it.each([
+    ['[null]', [null], []],
+    ['[null, "CHAT"]', [null, 'CHAT'], ['CHAT']],
+    ['[42]', [42], []],
+    ['[[]]', [[]], []],
+  ])('channels 가 %s 이면 던지지 않고 읽을 수 있는 항목만 남긴다', (_name, channels, expectedTypes) => {
+    const result = buildDefaultValues({ ...job('SCHEDULE', {}), config: { channels } }).config.channels;
+    expect(result.map((c) => c.type)).toEqual(expectedTypes);
+    for (const c of result) {
+      expect(c.recipientUserIds).toEqual([]);
+      expect(c.recipientEmails).toEqual([]);
+    }
+  });
+});
+
 describe('buildDefaultValues anomaly.enabled', () => {
   it.each([
     ['ANOMALY', true],
