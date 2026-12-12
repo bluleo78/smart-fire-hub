@@ -13,11 +13,26 @@ describe('resolveChannelList (WD-1485)', () => {
     expect(resolveChannelList({ channels: [] })).toEqual({ channels: DEFAULT_CHANNELS, isDefault: true });
   });
 
-  it('비어 있지 않은 배열은 그대로, isDefault=false 로 돌려준다', () => {
+  it('읽을 수 있는 배열은 항목을 그대로(type 만 정규화) 돌려주고 isDefault=false 이다', () => {
     const channels = ['CHAT', { type: 'EMAIL', recipientEmails: ['a@b.c'] }];
-    const result = resolveChannelList({ channels });
-    expect(result.channels).toBe(channels);
-    expect(result.isDefault).toBe(false);
+    expect(resolveChannelList({ channels })).toEqual({ channels, isDefault: false });
+  });
+
+  it('type 은 trim·대문자로 읽는다(서버 normalizeType 과 같게, WD-1486)', () => {
+    expect(resolveChannelList({ channels: ['webhook', ' chat '] }).channels).toEqual(['WEBHOOK', 'CHAT']);
+    expect(resolveChannelList({ channels: [{ type: ' email ', recipientEmails: ['a@b.c'] }] }).channels).toEqual([
+      { type: 'EMAIL', recipientEmails: ['a@b.c'] },
+    ]);
+  });
+
+  it('읽을 항목이 하나도 없는 비어 있지 않은 목록은 채널 없음(기본값 아님)이다 — 서버는 아무 데도 보내지 않는다', () => {
+    for (const channels of [[{}], [{ type: null }], [{ recipientUserIds: [] }], [42], [null], [''], [' '], [{ type: ' ' }]]) {
+      expect(resolveChannelList({ channels })).toEqual({ channels: [], isDefault: false });
+    }
+  });
+
+  it('읽을 수 없는 항목은 버리고 읽을 수 있는 항목만 남긴다', () => {
+    expect(resolveChannelList({ channels: [{}, 'email', 7, { type: 'chat' }] }).channels).toEqual(['EMAIL', { type: 'CHAT' }]);
   });
 
   it('배열이 아닌 값(문자열·맵)은 기본값으로 보지 않고 빈 목록으로 읽는다', () => {

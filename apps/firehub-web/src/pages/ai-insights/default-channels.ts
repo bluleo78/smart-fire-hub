@@ -1,3 +1,27 @@
+/** 호출마다 새 객체를 만든다 — 중첩 배열까지 공유되어 한 화면의 변경이 다른 화면으로 번지는 일을 막기 위해서다. */
+function defaultChannels(): unknown[] {
+  return [{ type: 'CHAT', recipientUserIds: [], recipientEmails: [] }];
+}
+
+/**
+ * 채널 항목 하나를 서버 `ProactiveConfigParser` 처럼 읽는다 — 문자열(구 형식)·type 을 가진 객체(신 형식)만 읽고,
+ * type 은 trim·대문자로 정규화한다. 읽을 수 없거나 type 이 빈 항목은 빈 배열(= 버림)을 돌려준다.
+ */
+function normalizeChannelItem(item: unknown): unknown[] {
+  if (typeof item === 'string') {
+    const type = item.trim().toUpperCase();
+    return type ? [type] : [];
+  }
+  if (item && typeof item === 'object' && !Array.isArray(item)) {
+    const rawType = (item as { type?: unknown }).type;
+    // 서버는 type 이 null 이 아니면 문자열로 바꿔 읽는다(맵 항목)
+    if (rawType === undefined || rawType === null) return [];
+    const type = String(rawType).trim().toUpperCase();
+    return type ? [{ ...(item as object), type }] : [];
+  }
+  return [];
+}
+
 /**
  * 스마트 작업의 전달 채널 목록을 화면 표시용으로 읽는다 (WD-1485).
  *
@@ -5,14 +29,12 @@
  * 반면 배열이 아닌 값(문자열·맵)은 서버가 필터 없음으로 읽는 형식 오류라 기본값으로 보지 않는다(WD-1479).
  * 화면도 같은 판정을 써야 「실제로 어디로 가는가」가 목록·상세·편집 폼에 그대로 보이므로 한 곳에 모은다.
  *
+ * <p>비어 있지 않은 목록은 서버 읽기 규칙(WD-1471·1478·1479)대로 정규화한다 — type 은 trim 후 대문자로 읽고,
+ * type 이 없거나 문자열·객체가 아닌 항목, type 이 빈 항목은 읽을 항목이 아니라 버린다. 남는 항목이 하나도 없으면 서버가
+ * 어느 채널에도 보내지 않으므로(WD-1478) 「채널 없음」(빈 목록, 기본값 아님)이다 — 채팅 기본값으로 채우지 않는다.
+ *
  * @returns channels 는 화면이 그릴 채널 목록, isDefault 는 서버 기본값으로 채웠는지 여부
  */
-/** 호출마다 새 객체를 만든다 — 중첩 배열까지 공유되어 한 화면의 변경이 다른 화면으로 번지는 일을 막기 위해서다. */
-function defaultChannels(): unknown[] {
-  return [{ type: 'CHAT', recipientUserIds: [], recipientEmails: [] }];
-}
-
-/** 설정(config)에서 전달 채널을 읽어 표시용 목록과 기본값 여부를 돌려준다. */
 export function resolveChannelList(config: Record<string, unknown> | null | undefined): {
   channels: unknown[];
   isDefault: boolean;
@@ -22,7 +44,7 @@ export function resolveChannelList(config: Record<string, unknown> | null | unde
   if (raw === undefined || raw === null || (Array.isArray(raw) && raw.length === 0)) {
     return { channels: defaultChannels(), isDefault: true };
   }
-  if (Array.isArray(raw)) return { channels: raw, isDefault: false };
+  if (Array.isArray(raw)) return { channels: raw.flatMap(normalizeChannelItem), isDefault: false };
   // 배열이 아닌 값은 표시할 채널이 없는 것으로 읽는다
   return { channels: [], isDefault: false };
 }
