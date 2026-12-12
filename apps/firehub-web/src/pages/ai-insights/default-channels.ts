@@ -1,4 +1,4 @@
-import { CHANNEL_TYPE_LABELS } from '@/lib/validations/proactive-job';
+import { CHANNEL_TYPE_LABELS, UNSUPPORTED_DELIVERY_CHANNELS } from '@/lib/validations/proactive-job';
 
 /** 호출마다 새 객체를 만든다 — 중첩 배열까지 공유되어 한 화면의 변경이 다른 화면으로 번지는 일을 막기 위해서다. */
 function defaultChannels(): unknown[] {
@@ -88,7 +88,25 @@ export function hasNoDeliverableChannel(config: Record<string, unknown> | null |
   const { channels, isDefault } = resolveChannelList(config);
   if (isDefault) return false;
   return !channels.some((ch) => {
-    const type = typeof ch === 'string' ? ch : (ch as { type?: unknown } | null)?.type;
+    const type = channelTypeOf(ch);
     return type === 'CHAT' || type === 'EMAIL';
   });
+}
+
+/**
+ * 저장된 채널에 Slack·카카오(저장 검증이 막는 미지원 채널)가 하나라도 있는지 판정한다 (WD-1492 리뷰 후속).
+ *
+ * <p>배너 문구가 「해제해야 저장됩니다」를 덧붙일지 정하는 근거다. 채널 type 추출을 hasNoDeliverableChannel 과
+ * 같은 channelTypeOf 로 해 배너가 type 추출을 복사하지 않고 이 도우미를 부르게 한 곳에 모은다.
+ */
+export function hasUnsupportedChannel(config: Record<string, unknown> | null | undefined): boolean {
+  return resolveChannelList(config).channels.some((ch) => {
+    const type = channelTypeOf(ch);
+    return typeof type === 'string' && (UNSUPPORTED_DELIVERY_CHANNELS as ReadonlySet<string>).has(type);
+  });
+}
+
+/** 채널 항목(구 형식 문자열·신 형식 객체)에서 type 을 꺼낸다 — 읽을 수 없으면 undefined. */
+function channelTypeOf(ch: unknown): unknown {
+  return typeof ch === 'string' ? ch : (ch as { type?: unknown } | null)?.type;
 }
