@@ -194,7 +194,7 @@ export function createProactiveApi(client: AxiosInstance) {
       config?: Record<string, unknown>;
     }): Promise<unknown> {
       // 서버 CreateProactiveJobRequest.config는 @NotNull이므로 누락 시 400 발생.
-      // MCP 도구 호출 측에서 config를 생략해도 빈 객체를 기본값으로 주입한다 (#244).
+      // MCP 도구 호출 측에서 config를 생략해도 객체를 기본값으로 주입한다 (#244 — 아래 channels 처리로 최소 {channels:['CHAT']}).
       // WD-1480: 서버 요청에는 최상위 channels 칸이 없어 그대로 보내면 버려지고 config 가 {} 로 저장돼
       // 서버가 「채널 없음」으로 읽는다. 그래서 channels 인자를 config.channels 로 옮기고 최상위에서는 뺀다.
       // config.channels 가 이미 있으면 호출자가 직접 정한 값이므로 덮어쓰지 않고, 둘 다 없으면 기본 CHAT 을 넣는다.
