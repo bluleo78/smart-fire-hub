@@ -201,7 +201,7 @@ class ReportTemplateServiceTest extends IntegrationTestBase {
 
     assertThatThrownBy(() -> reportTemplateService.deleteTemplate(builtin.id(), testUserId))
         .isInstanceOf(ProactiveJobException.class)
-        .hasMessageContaining("빌트인 템플릿은 삭제할 수 없습니다");
+        .hasMessageContaining("기본 리포트 양식은 삭제할 수 없습니다");
   }
 
   @Test
@@ -217,7 +217,7 @@ class ReportTemplateServiceTest extends IntegrationTestBase {
     assertThatThrownBy(
             () -> reportTemplateService.updateTemplate(builtin.id(), updateReq, testUserId))
         .isInstanceOf(ProactiveJobException.class)
-        .hasMessageContaining("빌트인 템플릿은 수정할 수 없습니다");
+        .hasMessageContaining("기본 리포트 양식은 수정할 수 없습니다");
   }
 
   // ── WD-298: 섹션 서버 검증 — 화면 밖(API·AI 도구)에서 들어온 깨진 섹션을 400(ProactiveJobException)으로 거절 ──

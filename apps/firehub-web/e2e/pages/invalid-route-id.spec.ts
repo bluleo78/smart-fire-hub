@@ -201,7 +201,7 @@ test.describe('숫자만이 아닌 주소 id — 남은 상세 화면 (WD-628)',
       expect(hit.urls).toEqual([]);
     });
 
-    test(`리포트 양식 상세 /ai-insights/templates/${raw} — 조회 없이 「존재하지 않는 템플릿」 후 목록`, async ({
+    test(`리포트 양식 상세 /ai-insights/templates/${raw} — 조회 없이 「리포트 양식을 찾을 수 없습니다」 후 목록`, async ({
       authenticatedPage: page,
     }) => {
       // 이동해 가는 리포트 양식 목록 화면이 부르는 API 까지 모두 모킹한다(WD-652) — 네트워크 실패로 다른 오류 토스트가 끼면
@@ -223,7 +223,7 @@ test.describe('숫자만이 아닌 주소 id — 남은 상세 화면 (WD-628)',
       // 안내 토스트는 정확히 하나 — 실패 토스트가 따로 뜨지 않는다
       const toasts = page.locator('[data-sonner-toast]');
       await expect(toasts).toHaveCount(1);
-      await expect(toasts).toHaveText(/존재하지 않는 템플릿입니다\./);
+      await expect(toasts).toHaveText(/리포트 양식을 찾을 수 없습니다\. 이미 삭제되었을 수 있습니다\./);
       expect(hit.urls).toEqual([]);
     });
 
