@@ -10,7 +10,7 @@ import {
   Settings2,
   Trash2,
 } from 'lucide-react';
-import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import { client } from '@/api/client';
@@ -60,6 +60,7 @@ import {
   API_PATH_REQUIRED_MESSAGE,
   apiPageSizeError,
   autoMappingTargetColumns,
+  claimTargetColumnName,
   KV_ROWS_KEYS,
   kvRowField,
   mappingRowField,
@@ -480,6 +481,46 @@ export default function ApiCallStepConfig({
   const fieldMappings = getConfig<FieldMapping[]>(apiConfig, 'fieldMappings', []);
   const headersRecord = getConfig<Record<string, string>>(apiConfig, 'headers', {});
   const queryParamsRecord = getConfig<Record<string, string>>(apiConfig, 'queryParams', {});
+
+  // 자동 채움이 만든(사용자가 고치지 않은) 대상 컬럼은 출력 정책(autoOutput)이 바뀌면 그 정책으로 다시 계산한다 —
+  // 테스트 호출 때 자동 생성(TEMP) 출력이라 예약어를 피해 id → id_1 로 채워 뒀는데, 나중에 id 컬럼이 있는
+  // 지정 출력 데이터셋을 고르면 id_1 이 남아 저장이 막힌다(WD-1464 리뷰 후속 2).
+  // - 정책이 실제로 바뀐 순간에만 돈다(ref) — 편집 중 값이 반대 정책 결과와 우연히 맞아도 되돌리지 않는다.
+  // - 행 단위로 판정한다 — 각 행이 「바뀌기 직전 정책(autoOutput 반대)으로 자동 채움한 값」과 같으면 그 행은
+  //   미수정이고, 다르면 사용자가 고친 행이라 그대로 둔다. 소스가 빈 행(새로 추가한 행)도 건드리지 않는다.
+  //   사용자가 지킨 값은 먼저 점유하고, 미수정 행의 새 값만 그 위에 얹어 겹치면 접미사로 비킨다.
+  const prevAutoOutputRef = useRef(autoOutput);
+  useEffect(() => {
+    if (prevAutoOutputRef.current === autoOutput) return;
+    prevAutoOutputRef.current = autoOutput;
+    if (readOnly) return;
+    const entries = fieldMappings
+      .map((row, index) => ({ row, index }))
+      .filter(({ row }) => row.sourceField !== '');
+    if (entries.length === 0) return;
+    const sources = entries.map(({ row }) => row.sourceField);
+    const previousTargets = autoMappingTargetColumns(sources, !autoOutput);
+    const nextTargets = autoMappingTargetColumns(sources, autoOutput);
+    // 사용자가 지켜 둔 값(자동 채움 값과 다른 것)이 먼저 그 자리를 차지한다
+    const taken = new Set<string>();
+    entries.forEach(({ row }, i) => {
+      if (row.targetColumn !== previousTargets[i]) taken.add(row.targetColumn);
+    });
+    const updates = new Map<number, string>();
+    entries.forEach(({ row, index }, i) => {
+      if (row.targetColumn !== previousTargets[i]) return;
+      const name = claimTargetColumnName(nextTargets[i], taken, false);
+      if (name !== row.targetColumn) updates.set(index, name);
+    });
+    if (updates.size === 0) return;
+    onChange({
+      ...apiConfig,
+      fieldMappings: fieldMappings.map((row, index) => {
+        const targetColumn = updates.get(index);
+        return targetColumn === undefined ? row : { ...row, targetColumn };
+      }),
+    });
+  }, [autoOutput, apiConfig, fieldMappings, onChange, readOnly]);
 
   // URL 칸 저장 오류(usePipelineValidation: 빈 값 #44·형식 오류 WD-909) — 칸 아래 문구로 보이고 입력과 연결한다(WD-633)
   // 저장 오류가 있으면 그것을 먼저 보인다 — 같은 칸에 문구가 둘 뜨지 않게 한다(WD-909)

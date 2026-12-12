@@ -104,8 +104,9 @@ export function columnNameError(name: string, autoOutput: boolean): string | und
  */
 function normalizeTargetColumnName(raw: string): string {
   let name = raw.trim();
-  // 케이스 경계에 밑줄: 소문자·숫자 다음 대문자(userId, a9A)와 대문자 2개 이상 다음 소문자(ABcd)
-  name = name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/([A-Z]{2,})([a-z])/g, '$1_$2');
+  // 케이스 경계에 밑줄: 소문자·숫자 다음 대문자(userId, a9A)와 연속 대문자 끝의 어간 다음 소문자
+  // (HTMLParser → HTML_Parser, JSONData → JSON_Data — 앞 대문자를 끝까지 끌어오면 HTMLP_arser 로 끊어진다)
+  name = name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2');
   name = name.toLowerCase();
   // 허용 밖 문자([a-z0-9_] 가 아니면)는 밑줄로 치환하고 연속·앞뒤 밑줄을 정리한다
   name = name.replace(/[^a-z0-9_]/g, '_').replace(/_+/g, '_').replace(/^_+|_+$/g, '');
@@ -118,12 +119,36 @@ function normalizeTargetColumnName(raw: string): string {
 }
 
 /**
+ * 이미 쓰인 이름이랑 겹치면(자동 생성 출력이고 시스템 예약어면) `_1`, `_2` … 접미사로 비켜 최종 대상 컬럼
+ * 이름을 정해 점유 목록에 넣는다 — 접미사를 붙여도 63자(MAX_COLUMN_NAME_LENGTH)를 넘지 않는다.
+ * 자동 채움 배치(아래 `autoMappingTargetColumns`)와 출력 정책 재계산(ApiCallStepConfig)이 같은 규칙을 쓰게
+ * 한 곳에 둔다(WD-1464 리뷰 후속 2).
+ *
+ * @param base 정규화를 마친 기본 이름
+ * @param taken 이미 점유된 이름들(호출 쪽 목록 — 이 안에 추가한다)
+ * @param avoidReserved 자동 생성(TEMP) 출력에서 시스템 예약어도 피할지 — 지정 출력에서는 시스템 컬럼을 그대로 쓴다
+ */
+export function claimTargetColumnName(base: string, taken: Set<string>, avoidReserved: boolean): string {
+  let name = base;
+  let n = 1;
+  while ((avoidReserved && isSystemColumn(name)) || taken.has(name)) {
+    const suffix = `_${n}`;
+    name = `${base.slice(0, MAX_COLUMN_NAME_LENGTH - suffix.length)}${suffix}`;
+    n += 1;
+  }
+  taken.add(name);
+  return name;
+}
+
+/**
  * API 호출 스텝 자동 채움(응답 컬럼 → 필드 매핑)이 만들 대상 컬럼 이름들(WD-1464).
  * 입력과 같은 길이·같은 순서로 돌려주며, 각 값은 `columnNameError(그 값, autoOutput)` 를 통과하고 서로 다르다.
  *
  * 이미 저장 검증을 통과하는 이름은 원본을 그대로 남긴다 — 지정 출력 데이터셋에서는 응답 필드명과
  * 데이터셋 컬럼명이 정확히 일치해야 적재·매핑이 성립하므로(예: `a__b` 를 `a_b` 로 바꾸면
  * 「출력 데이터셋에 없는 컬럼」으로 저장이 막힌다). 통과하지 못하는 이름만 저장 검증과 같은 기준으로 정규화한다.
+ * 원본을 먼저 점유하는 두 번 돌기라서(1차 점유 → 2차 정규화), 앞 항목의 정규화 결과가 뒤의 유효한 원본을
+ * 빼앗아 자리를 바꾸지 않는다(예: `['userId', 'user_id']` → `['user_id_1', 'user_id']`).
  *
  * 회피 루프: 자동 생성(TEMP) 출력일 때만 시스템 예약어를, 그리고 같은 배치에서 앞 행이 쓴 이름을
  * `_1`, `_2` … 접미사로 피한다(서버 TEMP 컬럼 별칭 `id_1` 과 같은 모양). 지정 출력 데이터셋에서는
@@ -134,23 +159,17 @@ function normalizeTargetColumnName(raw: string): string {
  */
 export function autoMappingTargetColumns(columns: readonly string[], autoOutput: boolean): string[] {
   const taken = new Set<string>();
-  return columns.map((column) => {
-    // 저장 검증(columnNameError)을 그대로 통과하는 이름은 원본 문자열을 쓴다 — 지정 출력에서
-    // 응답 필드명과 데이터셋 컬럼명이 정확히 일치해야 하므로 치환하면 적재 대상과 어긋난다.
-    // 통과하지 못하는 이름만 정규화(위 치환 규칙)를 적용한다.
-    const base = columnNameError(column, autoOutput) === undefined ? column : normalizeTargetColumnName(column);
-    let name = base;
-    let n = 1;
-    // 예약어(자동 생성일 때만)이거나 이미 쓰인 이름이면 접미사를 붙여 다시 정한다
-    while ((autoOutput && isSystemColumn(name)) || taken.has(name)) {
-      const suffix = `_${n}`;
-      // 접미사를 붙여도 결과가 63자(MAX_COLUMN_NAME_LENGTH)를 넘지 않게 base 를 남긴 자리만큼 자른다 —
-      // 규칙 4의 절단은 base 계산 단계에서만 일어나 접미사까지 더한 값이 저장 검증(길이 상한)에 걸리지 않게(WD-1464)
-      name = `${base.slice(0, MAX_COLUMN_NAME_LENGTH - suffix.length)}${suffix}`;
-      n += 1;
-    }
-    taken.add(name);
-    return name;
+  // 1차(점유): 저장 검증(columnNameError)을 이미 통과하는 이름을 먼저 자리를 잡는다 — 뒤의 정규화 결과가
+  // 앞 항목의 유효한 원본(user_id)을 빼앗아 원본만 user_id_1 로 밀리는 일을 막는다(리뷰 후속 1).
+  const holdsOriginal = columns.map((column) => {
+    if (columnNameError(column, autoOutput) !== undefined || taken.has(column)) return false;
+    taken.add(column);
+    return true;
+  });
+  // 2차(정규화): 1차에서 비운 자리에 남은 이름을 저장 검증과 같은 기준으로 정규화·접미사로 채운다.
+  return columns.map((column, index) => {
+    if (holdsOriginal[index]) return column;
+    return claimTargetColumnName(normalizeTargetColumnName(column), taken, autoOutput);
   });
 }
 
