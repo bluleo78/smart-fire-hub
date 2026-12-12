@@ -869,15 +869,35 @@ test.describe('지식그래프 시각화 페이지', () => {
           return cy.getElementById(k).selected();
         }, key);
 
-      // 접힘 완료 지점: 그래프에서 없어진 A 는 cy.$('#A').selected() === false 이다.
-      const aIsGone = () =>
-        page.evaluate((k) => {
-          const cy = (window as unknown as {
-            __ontologyCy: { getElementById(id: string): { empty(): boolean; selected(): boolean } };
-          }).__ontologyCy;
-          const node = cy.getElementById(k);
-          return node.empty() || !node.selected();
-        }, a.key);
+      // 접힘 완료 + 원천 차단 확인: ① A 가 그래프에서 없어졌는지(접힘 대기)와 ② 접히는 순간 플러그인이
+      // 숨긴 번들 collapsedChildren 안의 A 가 선택에서 풀렸는지(beforecollapse unselect)를 함께 본다.
+      // A 는 접힌 뒤 그래프 밖이라 cy.$('#A').empty() 는 beforecollapse 를 지워도 늘 참 — ② 만이 결함
+      // (숨긴 채 선택이 남았다가 재펼침 때 되살아남)의 직접 증거다(리뷰 1). A 가 숨김 목록에 없으면
+      // 이 단언은 아무것도 말하지 않으므로 실패로 본다.
+      const collapseDoneAndAUnselected = () =>
+        page.evaluate(
+          ({ id, key }) => {
+            type CollapsedChild = { id(): string; selected(): boolean };
+            type CollapsedHidden = {
+              length: number;
+              filter(fn: (el: CollapsedChild) => boolean): CollapsedHidden;
+            };
+            const cy = (window as unknown as {
+              __ontologyCy: {
+                getElementById(id: string): {
+                  empty(): boolean;
+                  data(field: string): CollapsedHidden | null | undefined;
+                };
+              };
+            }).__ontologyCy;
+            if (!cy.getElementById(key).empty()) return false; // 아직 그래프에 남아 있다 — 접힘 대기
+            const hidden = cy.getElementById(id).data('collapsedChildren');
+            if (!hidden) return false; // 접힘 정보가 없다 — 구조 확인 실패(동기 접힘 정상이라면 이미 있어야 함)
+            const hiddenA = hidden.filter((el) => el.id() === key);
+            return hiddenA.length > 0 && hiddenA.filter((el) => el.selected()).length === 0;
+          },
+          { id: 'grp:Building', key: a.key },
+        );
 
       // 1) 묶기 모드 → 자식 A 가 속한 Building 번들과 서랍 목표 B 가 속한 Equipment 번들을 펼쳐
       //    자식 A 탭(서랍 = A, 캔버스 선택 = A).
@@ -892,10 +912,13 @@ test.describe('지식그래프 시각화 페이지', () => {
 
       // 2) 큐와 같은 플러그인 단일 collapse 경로로 접기 — 서랍 = A, 캔버스 선택 = A 인 채로 접는다.
       //    실제 확장 큐 아이콘을 좌표로 누를 수 없는 이유: 큐는 "선택이 정확히 1개이고 그 노드가 부모/접힘"일
-      //    때만 그려진다(근거: InstanceGraph.tsx:559-564) — 지금 선택은 자식 A 하나라 큐는 그려지지 않고,
-      //    부모(번들)를 고르려면 A 선택이 먼저 풀려 시나리오(서랍 = A 인 채 접기)가 깨진다.
+      //    때만 그려진다(근거: InstanceGraph select/unselect 리스너의 cueTargets 검사) — 지금 선택은 자식 A
+      //    하나라 큐는 그려지지 않고, 부모(번들)를 고르려면 A 선택이 먼저 풀려 시나리오(서랍 = A 인 채
+      //    접기)가 깨진다.
       await toggleBundle('grp:Building', 'collapse');
-      await expect.poll(aIsGone).toBe(true);
+      await expect
+        .poll(collapseDoneAndAUnselected, { message: '1차 접힘 확인 실패 — collapsedChildren 안 A 미선택을 못 봤다' })
+        .toBe(true);
 
       // 2-1) 서랍 유지 재펼침(플랜 Review Focus #3) — 서랍 이동 없이 접었다가 다시 펼치면 캔버스 선택도
       //      A 로 되돌아와야 한다. 재펼침 직후 서랍·캔버스 재동기화가 없으면 A 는 비어 있고 서랍만 A 를
@@ -906,7 +929,9 @@ test.describe('지식그래프 시각화 페이지', () => {
       await expect(drawer).toContainText(a.name); // 서랍 이동 없음 — 여전히 A
       // 뒤의 서랍 이동·재펼침 단계를 위해 다시 접는다(위 2)와 같은 단일 collapse 경로.
       await toggleBundle('grp:Building', 'collapse');
-      await expect.poll(aIsGone).toBe(true);
+      await expect
+        .poll(collapseDoneAndAUnselected, { message: '재접힘 확인 실패 — collapsedChildren 안 A 미선택을 못 봤다' })
+        .toBe(true);
 
       // 3) 서랍에서 관계로 B 이동(selectedKey = B) — B 는 펼쳐 있는 Equipment 번들 안이라 캔버스 선택도 B 로 맞는다.
       await drawer.getByRole('button', { name: b.name }).click();
