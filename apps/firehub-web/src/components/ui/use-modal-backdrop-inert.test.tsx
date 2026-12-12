@@ -1,0 +1,119 @@
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { AlertDialog, AlertDialogContent, AlertDialogTitle } from './alert-dialog';
+import { Dialog, DialogContent, DialogTitle } from './dialog';
+import { resetModalBackdropInertForTest } from './use-modal-backdrop-inert';
+
+/**
+ * WD-1387 — 모달이 열리면 #root 직계 자식(앱 본문)이 inert 가 되고 닫히면 풀린다.
+ * 본문 안에 aria-live 영역이 있어도(Radix aria-hidden 이 그 가지를 숨기지 않는다) 배경이 접근성 트리에서 빠져야 한다.
+ */
+function App({ kind }: { kind: 'dialog' | 'alert' }) {
+  const [open, setOpen] = useState(true);
+  return (
+    <>
+      <main>
+        <div role="status" aria-live="polite">배경 안내</div>
+        <button onClick={() => setOpen(true)}>열기</button>
+      </main>
+      <section aria-live="polite" data-testid="toaster">토스트</section>
+      {kind === 'dialog' ? (
+        <Dialog open={open} onOpenChange={setOpen}>
+          <DialogContent><DialogTitle>제목</DialogTitle></DialogContent>
+        </Dialog>
+      ) : (
+        <AlertDialog open={open} onOpenChange={setOpen}>
+          <AlertDialogContent><AlertDialogTitle>제목</AlertDialogTitle></AlertDialogContent>
+        </AlertDialog>
+      )}
+    </>
+  );
+}
+
+/** 모달 둘을 독립적으로 여닫는 앱 — 겹침(참조 수) 검증용. */
+function TwoModals() {
+  const [a, setA] = useState(true);
+  const [b, setB] = useState(true);
+  return (
+    <>
+      <main>본문</main>
+      <Dialog open={a} onOpenChange={setA}>
+        <DialogContent><DialogTitle>A</DialogTitle></DialogContent>
+      </Dialog>
+      <Dialog open={b} onOpenChange={setB}>
+        <DialogContent><DialogTitle>B</DialogTitle></DialogContent>
+      </Dialog>
+      <button data-testid="close-a" onClick={() => setA(false)} />
+      <button data-testid="close-b" onClick={() => setB(false)} />
+    </>
+  );
+}
+
+function makeRoot() {
+  const root = document.createElement('div');
+  root.id = 'root';
+  document.body.appendChild(root);
+  return root;
+}
+
+afterEach(() => {
+  resetModalBackdropInertForTest();
+  document.getElementById('root')?.remove();
+});
+
+describe('모달 열림 중 배경 inert (WD-1387)', () => {
+  it.each(['dialog', 'alert'] as const)('%s: 열려 있는 동안 본문 컨테이너가 inert, 라이브 토스트 영역은 그대로', (kind) => {
+    const root = makeRoot();
+    const { unmount } = render(<App kind={kind} />, { container: root });
+    expect(root.querySelector('main')?.hasAttribute('inert')).toBe(true);
+    expect(root.querySelector('main')?.getAttribute('aria-hidden')).toBe('true');
+    expect(screen.getByTestId('toaster').hasAttribute('inert')).toBe(false);
+    unmount();
+  });
+
+  it('닫힌 모달 래퍼가 마운트돼 있어도 본문을 inert 로 만들지 않는다', () => {
+    const root = makeRoot();
+    const { unmount } = render(
+      <>
+        <main>본문</main>
+        <AlertDialog open={false}>
+          <AlertDialogContent><AlertDialogTitle>제목</AlertDialogTitle></AlertDialogContent>
+        </AlertDialog>
+      </>,
+      { container: root },
+    );
+    expect(root.querySelector('main')?.hasAttribute('inert')).toBe(false);
+    unmount();
+  });
+
+  it('Escape 로 닫으면 inert·aria-hidden 을 푼다', async () => {
+    const root = makeRoot();
+    const { unmount } = render(<App kind="alert" />, { container: root });
+    const main = root.querySelector('main')!;
+    expect(main.hasAttribute('inert')).toBe(true);
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(main.hasAttribute('inert')).toBe(false);
+    expect(main.hasAttribute('aria-hidden')).toBe(false);
+    unmount();
+  });
+
+  it('모달이 겹치면 하나를 닫아도 inert 를 유지하고 둘 다 닫아야 푼다', async () => {
+    const root = makeRoot();
+    const { unmount } = render(<TwoModals />, { container: root });
+    const main = root.querySelector('main')!;
+    expect(main.hasAttribute('inert')).toBe(true);
+    // 모달이 열리면 바깥 버튼은 pointer-events 가 막히므로 DOM 클릭으로 닫는다.
+    (screen.getByTestId('close-a') as HTMLButtonElement).click();
+    await waitFor(() => expect(screen.queryByText('A')).toBeNull());
+    expect(main.hasAttribute('inert')).toBe(true);
+    (screen.getByTestId('close-b') as HTMLButtonElement).click();
+    await waitFor(() => expect(screen.queryByText('B')).toBeNull());
+    expect(main.hasAttribute('inert')).toBe(false);
+    expect(main.hasAttribute('aria-hidden')).toBe(false);
+    unmount();
+  });
+});

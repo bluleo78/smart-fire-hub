@@ -31,7 +31,7 @@ export async function resetAppStateForE2E(queryClient: QueryClient): Promise<voi
   // __ontologyCy·__ontologySchemaCy 는 그래프가 언마운트 때 스스로 지운다.
   Reflect.deleteProperty(window, '__schemaRowRenders');
 
-  const [client, authContext, appHistory, scroll, guardRegistry, widgetQueue, dialogFocus] = await Promise.all([
+  const [client, authContext, appHistory, scroll, guardRegistry, widgetQueue, dialogFocus, modalInert] = await Promise.all([
     import('../api/client'),
     import('../hooks/AuthContext'),
     import('./app-history'),
@@ -39,6 +39,7 @@ export async function resetAppStateForE2E(queryClient: QueryClient): Promise<voi
     import('./unsaved-changes-guard-registry'),
     import('./widget-render-queue'),
     import('../components/ui/use-dialog-focus-restore'),
+    import('../components/ui/use-modal-backdrop-inert'),
   ]);
   client.resetClientStateForTest();
   authContext.resetPendingRefreshForTest();
@@ -47,4 +48,5 @@ export async function resetAppStateForE2E(queryClient: QueryClient): Promise<voi
   guardRegistry.resetGuardRegistryForTest();
   widgetQueue.__widgetRenderQueueTestApi?.reset();
   dialogFocus.resetDialogFocusRestoreForTest();
+  modalInert.resetModalBackdropInertForTest();
 }

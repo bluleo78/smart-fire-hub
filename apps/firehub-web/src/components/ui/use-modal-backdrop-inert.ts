@@ -1,0 +1,70 @@
+import { useEffect } from 'react';
+
+/**
+ * 모달(Dialog·AlertDialog)이 열린 동안 앱 본문(#root 의 직계 자식)을 inert 로 만든다 (WD-1387).
+ *
+ * 왜: Radix 는 모달을 열면 aria-hidden 패키지(hideOthers)로 배경을 접근성 트리에서 숨기지만,
+ * 이 패키지는 `[aria-live]` 라이브 리전이 있는 가지는 낭독이 끊기지 않게 숨기지 않고 안으로 들어간다.
+ * 그래서 `main` 안에 InlineBanner(role=status + aria-live) 같은 라이브 리전이 하나라도 있으면
+ * `main` 전체가 접근성 트리에 남아 스크린리더가 모달 위에서 배경을 먼저 읽는다.
+ * inert 는 라이브 리전과 무관하게 서브트리 전체를 접근성 트리·포커스·클릭에서 뺀다.
+ *
+ * 토스트(Sonner 의 aria-live 섹션)는 모달 위에서도 낭독돼야 하므로 라이브 리전인 직계 자식은 건드리지 않는다.
+ * 모달이 겹쳐 열릴 수 있어 요소별 참조 수를 세고, 이 훅이 직접 inert 를 건 요소만 마지막 모달이 닫힐 때 푼다
+ * (다른 곳에서 이미 건 inert 는 그대로 둔다).
+ */
+const holds = new Map<Element, number>();
+
+/** 이 훅이 건 inert 를 모두 되돌린다 — E2E 앱 이어 쓰기(resetAppStateForE2E)와 시험 정리용. */
+export function resetModalBackdropInertForTest(): void {
+  for (const el of holds.keys()) {
+    el.removeAttribute('inert');
+    el.removeAttribute('aria-hidden');
+  }
+  holds.clear();
+}
+
+function useModalBackdropInert(): void {
+  useEffect(() => {
+    const root = document.getElementById('root');
+    if (!root) return;
+    const targets = Array.from(root.children).filter(
+      (el) => !el.hasAttribute('aria-live') && !el.hasAttribute('data-sonner-toaster'),
+    );
+    const mine: Element[] = [];
+    for (const el of targets) {
+      const n = holds.get(el) ?? 0;
+      if (n === 0) {
+        // 처음 거는 쪽이 inert 의 주인 — 이미 다른 곳에서 inert/aria-hidden 인 요소는 건드리지도 세지도 않는다.
+        if (el.hasAttribute('inert') || el.hasAttribute('aria-hidden')) continue;
+        el.setAttribute('inert', '');
+        // Playwright ariaSnapshot·일부 보조기기는 inert 만으로는 접근성 트리에서 빼지 않으므로 aria-hidden 도 함께 건다(포커스는 inert 가 막는다).
+        el.setAttribute('aria-hidden', 'true');
+      }
+      holds.set(el, n + 1);
+      mine.push(el);
+    }
+    return () => {
+      for (const el of mine) {
+        const n = holds.get(el);
+        if (!n) continue; // reset 이 먼저 비운 경우
+        if (n === 1) {
+          holds.delete(el);
+          el.removeAttribute('inert');
+          el.removeAttribute('aria-hidden');
+        } else {
+          holds.set(el, n - 1);
+        }
+      }
+    };
+  }, []);
+}
+
+/**
+ * 훅을 Portal 안쪽에서 돌리기 위한 렌더 없는 컴포넌트.
+ * DialogContent 래퍼는 닫힌 동안에도 마운트돼 있으므로(Radix Portal 만 열릴 때 자식을 마운트한다) 훅을 래퍼에서 부르면 안 된다.
+ */
+export function ModalBackdropInert(): null {
+  useModalBackdropInert();
+  return null;
+}
