@@ -63,6 +63,8 @@ type Slot = {
   firstEntryKey: string | null;
   /** 이번 테스트가 단 page 이벤트 리스너 — 끝나면 뗀다. */
   listeners: Array<[string, (...args: unknown[]) => void]>;
+  /** 이번 테스트가 context 에 단 이벤트 리스너(context.on('page') 등) — page 리스너처럼 끝나면 뗀다(WD-1431 리뷰 후속). */
+  contextListeners: Array<[string, (...args: unknown[]) => void]>;
   viewport: { width: number; height: number } | null;
   /** 터치 기기 컨텍스트인가(hasTouch) — 호버 자리 비우기를 건너뛰고 핀치 확대를 되돌린다(원본 그대로, 지금 이 저장소 사용 0건). */
   hasTouch: boolean;
@@ -224,6 +226,20 @@ const DIRTY_CONTEXT_METHODS = [
   'newCDPSession',
 ] as const;
 
+/**
+ * on·once·addListener 로 단 리스너를 store() 가 돌려주는 목록에 모은다 — 테스트 끝에 그 목록대로 떼기 위해서다.
+ * 목록은 테스트마다 새 배열로 바뀌므로(beginReusedTest·endReusedTest) 배열을 그대로 받지 않고 부를 때마다 읽는다.
+ */
+function trackListeners(target: Page | BrowserContext, store: () => Array<[string, (...args: unknown[]) => void]>) {
+  for (const name of ['on', 'once', 'addListener'] as const) {
+    const original = target[name].bind(target) as (event: string, fn: (...args: unknown[]) => void) => unknown;
+    (target as unknown as Record<string, unknown>)[name] = (event: string, fn: (...args: unknown[]) => void) => {
+      store().push([event, fn]);
+      return original(event, fn);
+    };
+  }
+}
+
 /** 워커당(옵션 조합당) 컨텍스트·page 하나를 만들고 API 를 감싼다. */
 async function createSlot(browser: PlaywrightWorkerArgs['browser'], options: BrowserContextOptions, stats: SlotStats): Promise<Slot> {
   const context = await browser.newContext(options);
@@ -237,6 +253,7 @@ async function createSlot(browser: PlaywrightWorkerArgs['browser'], options: Bro
     navigated: false,
     firstEntryKey: null,
     listeners: [],
+    contextListeners: [],
     viewport: page.viewportSize(),
     hasTouch: !!options.hasTouch,
     stats,
@@ -324,13 +341,9 @@ async function createSlot(browser: PlaywrightWorkerArgs['browser'], options: Bro
   });
 
   // 이벤트 리스너는 이번 테스트 것만 모아 두었다가 끝에 뗀다(다음 테스트의 요청·대화상자를 엿듣지 않게).
-  for (const name of ['on', 'once', 'addListener'] as const) {
-    const original = page[name].bind(page) as (event: string, fn: (...args: unknown[]) => void) => Page;
-    (page as unknown as Record<string, unknown>)[name] = (event: string, fn: (...args: unknown[]) => void) => {
-      slot.listeners.push([event, fn]);
-      return original(event, fn);
-    };
-  }
+  // context 리스너(context.on('page') 등)도 같다 — 떼지 않으면 다음 테스트의 새 탭·팝업에도 앞 테스트의 콜백이 불린다(WD-1431 리뷰 후속).
+  trackListeners(page, () => slot.listeners);
+  trackListeners(context, () => slot.contextListeners);
 
   // goto — 앱이 이미 뜬 문서면 다시 띄우기, 아니면(첫 테스트·더럽힘) 실제로 연다.
   // 앞 테스트가 setContent·document.write 로 문서를 덮었거나 data:·다른 출처로 이동했으면 다시 띄울 앱이 없다(원본 WP-1516) —
@@ -536,6 +549,7 @@ async function beginReusedTest(slot: Slot) {
   slot.firstEntryKey = null;
   slot.storage = emptyStorage();
   slot.listeners = [];
+  slot.contextListeners = [];
   // 지금까지 이 문서가 받은 스크립트·스타일시트는 모두 앞 테스트들 몫이다 — 이번 테스트의 page.route 가 이것을 겨누면 문서를 새로 연다(WD-1431).
   for (const asset of slot.loadedAssets) slot.inheritedAssets.add(asset);
   await slot.page.unrouteAll({ behavior: 'ignoreErrors' });
@@ -575,20 +589,15 @@ async function beginReusedTest(slot: Slot) {
 async function endReusedTest(slot: Slot, testInfo: TestInfo, discard: (slot: Slot) => Promise<void>) {
   for (const [event, fn] of slot.listeners) slot.page.off(event as 'request', fn);
   slot.listeners = [];
+  // context 리스너도 뗀다 — 감싸기로 모은 것만 뗀다(fixture 는 context 에 리스너를 달지 않는다).
+  for (const [event, fn] of slot.contextListeners) slot.context.off(event as 'page', fn);
+  slot.contextListeners = [];
   const failed = testInfo.status !== testInfo.expectedStatus;
-  // 토큰 갱신 잠금(Web Lock)은 문서가 쥔다 — 이 테스트가 /auth/refresh 를 붙잡은 채 끝나면 잠금이 풀리지 않아, 같은 문서에서
-  // 다시 띄운 다음 테스트의 부팅 갱신이 잠금을 영원히 기다린다. 쥐었거나 기다리는 요청이 있으면 문서를 버린다(WD-1431 셀프 리뷰 3).
-  if (!slot.dirty && !failed && !slot.page.isClosed() && slot.booted) {
-    const refreshLockBusy = await slot.page
-      .evaluate(async (name) => {
-        const state = await navigator.locks?.query();
-        return Boolean(state && [...(state.held ?? []), ...(state.pending ?? [])].some((lock) => lock.name === name));
-      }, REFRESH_LOCK_NAME)
-      .catch(() => false); // 앱 밖 주소(about:blank 등)는 잠금을 쓸 문서가 아니다
-    if (refreshLockBusy) {
-      console.log(`[e2e reuse] dirty by ${REFRESH_LOCK_NAME} lock still held at test end — discarding context`);
-      slot.dirty = true;
-    }
+  // 앱이 연 팝업(window.open·target=_blank)·context.newPage 로 연 탭이 남아 있으면 버린다 — 다음 테스트는 page 하나만 이어 쓴다고 보고
+  // 시작하므로, 남은 탭은 다음 테스트의 새 탭·팝업 대기에 섞인다(WD-1431 리뷰 후속).
+  if (!slot.dirty && !failed && !slot.page.isClosed() && slot.context.pages().filter((p) => !p.isClosed()).length > 1) {
+    if (DEBUG) console.log('[e2e reuse] dirty by extra pages left open at test end — discarding context');
+    slot.dirty = true;
   }
   // 앱을 띄운 문서가 앱 출처 밖(data:·about:·다른 출처)에서 끝났으면 버린다 — 다음 테스트의 시작 정리(저장소 비우기)는 그 문서에서
   // 앱 출처 저장소에 닿지 못하고(data: 는 localStorage 접근이 던진다), goto 도 앱 출처일 때만 비워, 다음 테스트가 앞 테스트들의
@@ -610,14 +619,24 @@ async function endReusedTest(slot: Slot, testInfo: TestInfo, discard: (slot: Slo
   // 라우트를 걷기 전에 앱을 내린다 — 언마운트 정리가 보내는 요청(SSE 끊기 등)이 이 테스트의 목에서 끝나고,
   // 다음 테스트의 요청 추적에 섞이지 않는다. 짧은 지연은 정리가 건 0초 타이머까지 돌게 한다.
   if (slot.booted) {
-    await slot.page
-      .evaluate(async () => {
+    // 토큰 갱신 잠금(Web Lock)은 문서가 쥔다 — 이 테스트가 /auth/refresh 를 붙잡은 채 끝나면 잠금이 풀리지 않아, 같은 문서에서
+    // 다시 띄운 다음 테스트의 부팅 갱신이 잠금을 영원히 기다린다. 언마운트 정리 요청이 401 을 받아 갱신을 새로 시작할 수도 있으므로
+    // 확인은 앱을 내리고 기다린 뒤에(같은 evaluate 안에서) 한다 — 쥐었거나 기다리는 요청이 있으면 문서를 버린다(WD-1431 셀프 리뷰 3·리뷰 후속).
+    const refreshLockBusy = await slot.page
+      .evaluate(async (name) => {
         window.__e2eUnmount?.();
         // 이 테스트가 evaluate 로 window·document 에 단 리스너를 뗀다(createSlot 의 시작 스크립트, WD-1431).
         window.__e2eDropTestListeners?.();
         await new Promise((r) => setTimeout(r, 50));
-      })
-      .catch(() => {}); // 앱 밖 주소(about:blank 등)면 내릴 앱이 없다
+        const state = await navigator.locks?.query();
+        return Boolean(state && [...(state.held ?? []), ...(state.pending ?? [])].some((lock) => lock.name === name));
+      }, REFRESH_LOCK_NAME)
+      .catch(() => false); // 앱 밖 주소(about:blank 등)면 내릴 앱도 확인할 잠금도 없다
+    if (refreshLockBusy) {
+      if (DEBUG) console.log(`[e2e reuse] dirty by ${REFRESH_LOCK_NAME} lock still held after unmount — discarding context`);
+      await discard(slot);
+      return;
+    }
   }
   await slot.page.unrouteAll({ behavior: 'ignoreErrors' });
 }

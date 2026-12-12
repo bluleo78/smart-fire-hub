@@ -119,6 +119,52 @@ test.describe('토큰 갱신을 붙잡은 채 끝난 다음 테스트', { tag: '
   });
 });
 
+// WD-1431 리뷰 후속 1: 앱이 연 팝업(window.open)이 끝난 뒤에도 남아 있으면 이어 쓰는 컨텍스트에 탭이 둘 이상 쌓여, 다음 테스트의
+// 새 탭·팝업 대기에 섞인다 — endReusedTest 가 남은 탭을 보고 컨텍스트를 버려야 한다. context 에 단 이벤트 리스너(context.on('page'))도
+// page 리스너처럼 끝에 떼어야 다음 테스트의 팝업에 앞 테스트의 콜백이 불리지 않는다.
+test.describe('팝업·context 리스너를 남긴 채 끝난 다음 테스트', { tag: '@platform' }, () => {
+  /** 앞 테스트가 context 에 단 'page' 리스너가 불린 횟수 — 다음 테스트에서 늘면 리스너가 새고 있다. */
+  let contextPageEvents = 0;
+
+  /** 앱 문서에서 팝업을 연다 — page.context().newPage 와 달리 API 감싸기가 더럽힘으로 보지 않는 길이다. */
+  async function openPopup(page: Page) {
+    const [popup] = await Promise.all([
+      page.waitForEvent('popup'),
+      page.evaluate(() => {
+        window.open('about:blank');
+      }),
+    ]);
+    return popup;
+  }
+
+  test('context 리스너를 달고 팝업을 열었다 닫은 채 끝낸다', async ({ authenticatedPage: page }) => {
+    // 재시도로 다시 돌아도 정확한 횟수를 보도록 첫 테스트에서 센다 — 앞 시도가 올려 둔 값을 비운다.
+    contextPageEvents = 0;
+    await page.goto('/no-such-page');
+    page.context().on('page', () => {
+      contextPageEvents += 1;
+    });
+    const popup = await openPopup(page);
+    await popup.close();
+    // 전제: 리스너가 실제로 불렸다(공허한 통과 방지)
+    expect(contextPageEvents).toBe(1);
+  });
+
+  test('다음 테스트의 팝업에 앞 테스트의 context 리스너가 불리지 않는다', async ({ authenticatedPage: page }) => {
+    await page.goto('/no-such-page');
+    const popup = await openPopup(page);
+    await popup.close();
+    expect(contextPageEvents, '앞 테스트가 단 context 리스너가 불리면 늘어난다').toBe(1);
+    // 팝업을 연 채 끝낸다 — 다음 테스트가 탭 하나로 시작하는지 본다
+    await openPopup(page);
+  });
+
+  test('팝업을 연 채 끝난 다음 테스트는 탭 하나로 시작한다', async ({ authenticatedPage: page }) => {
+    await page.goto('/no-such-page');
+    expect(page.context().pages(), '앞 테스트의 팝업이 남아 있으면 탭이 둘이다').toHaveLength(1);
+  });
+});
+
 // WD-1431 셀프 리뷰 2: 테스트의 첫 이동을 실제로 연(더럽힘) 같은 탭에는 앞 테스트들의 히스토리 항목이 남는다 — 첫 항목에서
 // 「뒤로」가 앞 테스트의 화면이 아니라 새 탭처럼 about:blank 로 나가야 한다.
 test.describe('더럽힘으로 새로 연 첫 항목에서 뒤로', { tag: '@platform' }, () => {
