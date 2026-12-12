@@ -162,6 +162,12 @@ const endInput = () => screen.getByLabelText('종료 날짜');
 const setDate = (input: HTMLElement, value: string) => fireEvent.change(input, { target: { value } });
 const searchInput = () => screen.getByPlaceholderText('설명으로 검색...');
 
+/**
+ * 재조회가 부하에 밀릴 수 있는 단언의 대기 한도(WD-1481) — 전체 vitest 병렬 실행에서는 필터 변경 뒤 재조회·렌더가 기본 1초를 넘겨
+ * 가끔 실패했다. 한도만 늘릴 뿐 통과하는 즉시 끝나므로 평소 시험 시간은 그대로고(실제 회귀면 단언당 최대 5초 — 시험 한도 30초 안에 원인 단언이 보고되게 5초로 정했다), 문구·쿼리 값 단언은 그대로 정확하다.
+ */
+const SLOW_FIND = { timeout: 5_000 };
+
 /** 모든 감사 로그 조회 쿼리 중 마지막이 어떤 값인지 기다려 확인한다(디바운스·재조회 도착 대기) */
 const expectLastQuery = (queries: URLSearchParams[], key: string, value: string | null) =>
   waitFor(() => expect(queries.at(-1)?.get(key) ?? null).toBe(value));
@@ -210,15 +216,17 @@ describe('감사 로그 — 목록·검색·날짜 필터', () => {
 
     // 날짜만 건 경우 — 예전에는 검색어가 없으면 되돌릴 버튼이 아예 없었다
     setDate(startInput(), '2026-09-01');
-    expect(await screen.findByText('조건에 맞는 감사 로그가 없습니다.')).toBeInTheDocument();
+    expect(await screen.findByText('조건에 맞는 감사 로그가 없습니다.', {}, SLOW_FIND)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '필터 초기화' }));
-    await waitFor(() => expect(startInput()).toHaveValue(''));
-    expect(await screen.findByText('감사 로그가 없습니다.')).toBeInTheDocument();
+    await waitFor(() => expect(startInput()).toHaveValue(''), SLOW_FIND);
+    // 입력칸이 비워진 것과 빈 목록 문구의 화면 반영은 별개다 — 초기화 뒤 화면 상태 갱신은 전환(startTransition)이라 전체 병렬 실행의 부하에서는
+    // 기본 대기(1초)를 넘길 수 있다(WD-1481). 같은 조건의 목록은 캐시에서 다시 쓰여 새 요청이 없을 수 있으므로 요청 수가 아니라 문구를 넉넉히 기다린다.
+    expect(await screen.findByText('감사 로그가 없습니다.', {}, SLOW_FIND)).toBeInTheDocument();
 
     // 검색어를 넣은 경우에도 같은 문구·같은 버튼 — 「검색 초기화」 로 갈리지 않는다(admin 과 통일)
     fireEvent.change(searchInput(), { target: { value: '없는설명' } });
-    expect(await screen.findByRole('button', { name: '필터 초기화' })).toBeInTheDocument();
-    expect(await screen.findByText('조건에 맞는 감사 로그가 없습니다.')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '필터 초기화' }, SLOW_FIND)).toBeInTheDocument();
+    expect(await screen.findByText('조건에 맞는 감사 로그가 없습니다.', {}, SLOW_FIND)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '검색 초기화' })).toBeNull();
   });
 
