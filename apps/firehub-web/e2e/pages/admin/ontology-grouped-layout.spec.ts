@@ -162,6 +162,67 @@ const selectedNodeIds = (page: Page) =>
     ).__ontologyCy.$('node:selected').map((e) => e.id()),
   );
 
+/**
+ * 캔버스에서 선택된 요소(노드·간선 모두)의 id — 요약 노드와 합친 간선(agg:*)이 함께 남았는지 단언할 때 쓴다.
+ * id 만 보므로 순서 차이를 없애기 위해 정렬해 돌려준다.
+ */
+const selectedElementIds = (page: Page) =>
+  page.evaluate(() =>
+    (
+      window as unknown as {
+        __ontologyCy: { $: (s: string) => { map<T>(f: (e: { id(): string }) => T): T[] } };
+      }
+    )
+      .__ontologyCy.$(':selected')
+      .map((e) => e.id())
+      .sort(),
+  );
+
+/** 요약·묶기 화면의 첫 요약 노드(grp:*) id — 서랍이 가리킬 수 없는 요소를 고를 때 쓴다. */
+const summaryNodeId = (page: Page) =>
+  page.evaluate(() =>
+    (
+      window as unknown as {
+        __ontologyCy: { nodes(sel: string): { map<T>(f: (n: { data(k: string): string }) => T): T[] } };
+      }
+    )
+      .__ontologyCy.nodes('[?isGroup]')
+      .map((n) => n.data('id'))[0],
+  );
+
+/** 첫 합친 간선(agg:*) id — 요약 화면에서 서랍이 가리킬 수 없는 간선을 고를 때 쓴다. */
+const firstAggEdgeId = (page: Page) =>
+  page.evaluate(() =>
+    (window as unknown as { __ontologyCy: { edges(): { map<T>(f: (e: { id(): string }) => T): T[] } } })
+      .__ontologyCy.edges()
+      .map((e) => e.id())[0],
+  );
+
+/** 간선 하나를 기존 선택을 지운 뒤 탭한다 — 단일 선택 포인터 탭과 같은 경로. */
+const tapEdge = (page: Page, id: string) =>
+  page.evaluate((edgeId) => {
+    const cy = (window as unknown as {
+      __ontologyCy: {
+        $: (s: string) => { unselect(): void };
+        getElementById(id: string): { select(): void; emit(e: string): void };
+      };
+    }).__ontologyCy;
+    cy.$(':selected').unselect();
+    const edge = cy.getElementById(edgeId);
+    edge.select();
+    edge.emit('tap');
+  }, id);
+
+/** 기존 선택을 그대로 두고 간선 하나를 덧선택한다 — 여러 요소가 함께 남는지 볼 때 쓴다. */
+const tapEdgeKeepingSelection = (page: Page, id: string) =>
+  page.evaluate((edgeId) => {
+    const edge = (window as unknown as {
+      __ontologyCy: { getElementById(id: string): { select(): void; emit(e: string): void } };
+    }).__ontologyCy.getElementById(edgeId);
+    edge.select();
+    edge.emit('tap');
+  }, id);
+
 /** expand-collapse 플러그인 API로 묶기 번들(메타노드)을 펼치거나 접는다 — 캔버스라 큐 아이콘을 누를 수 없다. */
 const toggleGroup = (page: Page, id: string, action: 'expand' | 'collapse') =>
   page.evaluate(
@@ -479,23 +540,58 @@ test.describe('지식그래프 묶기 선택 동기화 (WD-1398 리뷰 후속)',
     await expect(page.getByTestId('instance-graph-laying-out')).toHaveCount(0);
 
     // 요약 노드 하나를 고른다 — 서랍은 그대로 개별 노드를 가리키고 캔버스 선택만 바뀐 상태.
-    const summaryId = await page.evaluate(() =>
-      (
-        window as unknown as {
-          __ontologyCy: {
-            nodes(sel: string): { map<T>(f: (n: { data(k: string): string }) => T): T[] };
-          };
-        }
-      )
-        .__ontologyCy.nodes('[?isGroup]')
-        .map((n) => n.data('id'))[0],
-    );
+    const summaryId = await summaryNodeId(page);
     await clickNode(page, summaryId);
     expect(await selectedNodeIds(page)).toEqual([summaryId]);
     // 재동기화(선택 리스너·지연 재그리기)가 한 번 더 돈 뒤에도 남아 있어야 한다 — 되돌리면 비어 있다.
     await waitPastDeferredLayout(page);
     expect(await selectedNodeIds(page), '요약 노드 선택이 재동기화에서 되돌려졌다').toEqual([summaryId]);
     // 서랍은 요약 노드를 열지 않는다(서랍 항목이 없는 요소) — 서랍은 개별 노드를 그대로 가리킨다.
+    await expect(drawer).toContainText(first.name);
+  });
+
+  // 판정 태그: 요약 배치와 캔버스 선택 상태 — happy-dom 에서 cytoscape 레이아웃·선택을 돌릴 수 없다.
+  test('요약 화면에서 요약 노드와 합친 간선을 함께 고르면 선택이 남는다 (WD-1453 리뷰 지적 1)', { tag: ['@layout'] }, async ({
+    authenticatedPage: page,
+  }) => {
+    test.setTimeout(90_000);
+    // 요약 화면(500노드 초과) — 요약 노드(grp:*)와 합친 간선(agg:*) 은 둘 다 서랍 항목 없는 요소다.
+    const graph = createLargeOntologyGraph(0.35);
+    await openExplore(page, graph);
+
+    // 서랍을 미리 열어 둔다 — 요약 화면에는 개별 노드가 없어 서랍을 새로 열 수 없다.
+    const drawer = page.getByTestId('node-detail-drawer');
+    const first = graph.nodes[0];
+    await clickNode(page, first.key);
+    await expect(drawer).toContainText(first.name);
+
+    await page.getByRole('button', { name: '타입 묶기' }).click();
+    await expect.poll(() => groupCount(page), { timeout: 30_000 }).toBe(6);
+    await expect(page.getByTestId('instance-graph-laying-out')).toHaveCount(0);
+
+    const summaryId = await summaryNodeId(page);
+    await clickNode(page, summaryId);
+
+    // 요약 노드를 고른 채 합친 간선 하나를 덧선택한다 — 기존 선택을 지우지 않고 탭 경로만 부른다.
+    // 요약·묶기에서 간선을 서랍 대상이 아닌 것으로 세면(= WD-1453 지적 1 식으로 고치면) 재동기화가
+    // 둘 다 되돌려 선택이 비어 버린다.
+    const aggId = await firstAggEdgeId(page);
+    expect(aggId.startsWith('agg:'), '요약 화면의 합친 간선이어야 한다').toBe(true);
+    await tapEdgeKeepingSelection(page, aggId);
+    const both = [aggId, summaryId].sort();
+    expect(await selectedElementIds(page), '요약 노드+합친 간선 선택이 재동기화에서 되돌려졌다').toEqual(both);
+
+    // 재동기화(선택 리스너·지연 재그리기)가 한 번 더 돈 뒤에도 남아 있어야 한다.
+    await waitPastDeferredLayout(page);
+    expect(await selectedElementIds(page), '재동기화 뒤에도 요약 노드+합친 간선 선택이 남아야 한다').toEqual(both);
+    // 서랍은 요약 노드도 합친 간선도 열지 않는다 — 서랍은 개별 노드를 그대로 가리켜야 한다.
+    await expect(drawer).toContainText(first.name);
+
+    // 두 번째 시나리오(리뷰 지적 1 문면) — 합친 간선 하나만 탭해도 재동기화가 되돌리지 않는다.
+    // 선택을 비운 뒤 간선만 골라, 간선 단독이 서랍 대상으로 취급돼 선택이 사라지는지 본다.
+    await tapEdge(page, aggId);
+    await waitPastDeferredLayout(page);
+    expect(await selectedElementIds(page), '합친 간선 단독 선택이 재동기화에서 되돌려졌다').toEqual([aggId]);
     await expect(drawer).toContainText(first.name);
   });
 
