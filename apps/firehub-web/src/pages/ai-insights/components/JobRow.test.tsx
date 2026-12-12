@@ -86,6 +86,34 @@ describe('JobRow (WD-1401)', () => {
     expect(linkRender).toHaveBeenCalledTimes(2);
   });
 
+  // WD-1485 — 채널이 없는 작업은 서버가 채팅으로 보내므로 목록 「전달 채널」 칸에도 채팅으로 보인다
+  describe('전달 채널 칸 (WD-1485)', () => {
+    const withConfig = (config: unknown) => ({ ...job, config }) as unknown as ProactiveJob;
+
+    it.each([
+      ['빈 config', {}],
+      ['channels null', { channels: null }],
+      ['channels 빈 배열', { channels: [] }],
+    ])('%s 이면 기본값인 「채팅」을 보인다', (_name, config) => {
+      render(<Parent row={withConfig(config)} />);
+      expect(screen.getByTestId('channel-summary')).toHaveTextContent(/^채팅$/);
+    });
+
+    it.each([
+      ['문자열', { channels: 'CHAT' }],
+      ['맵', { channels: {} }],
+    ])('channels 가 %s 이면 「-」', (_name, config) => {
+      render(<Parent row={withConfig(config)} />);
+      expect(screen.queryByText('채팅')).not.toBeInTheDocument();
+      expect(screen.getByTestId('channel-summary')).toHaveTextContent(/^-$/);
+    });
+
+    it('기존 문자열·객체 형식 표시는 그대로다', () => {
+      render(<Parent row={withConfig({ channels: [{ type: 'CHAT', recipientUserIds: [1, 2], recipientEmails: [] }] })} />);
+      expect(screen.getByText('채팅 2')).toBeInTheDocument();
+    });
+  });
+
   // WD-1470 — 폴러는 trigger_type ANOMALY/BOTH 만 폴링한다. SCHEDULE 에 옛 enabled=true 가 남아도 「미동작」 안내는 거짓이다.
   describe('이상 탐지 미동작 안내 (WD-1470)', () => {
     const withAnomaly = (triggerType: string): ProactiveJob =>

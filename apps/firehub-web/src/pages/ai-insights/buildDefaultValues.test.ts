@@ -16,6 +16,26 @@ const job = (triggerType: string, anomaly: Record<string, unknown>) => ({
   config: { channels: ['CHAT'], anomaly },
 });
 
+/** WD-1485: 채널이 없는 작업의 편집 폼은 읽기 보기와 같이 서버 기본값(채팅)을 채운다. */
+describe('buildDefaultValues channels 기본값 (WD-1485)', () => {
+  const chatDefault = [{ type: 'CHAT', recipientUserIds: [], recipientEmails: [] }];
+
+  it.each([
+    ['키 없음', {}],
+    ['null', { channels: null }],
+    ['빈 목록', { channels: [] }],
+  ])('channels %s 이면 채팅 한 칸을 채운다', (_name, config) => {
+    expect(buildDefaultValues({ ...job('SCHEDULE', {}), config }).config.channels).toEqual(chatDefault);
+  });
+
+  it.each([
+    ['문자열', { channels: 'CHAT' }],
+    ['맵', { channels: {} }],
+  ])('channels 가 %s 이면 기본값을 채우지 않는다', (_name, config) => {
+    expect(buildDefaultValues({ ...job('SCHEDULE', {}), config }).config.channels).toEqual([]);
+  });
+});
+
 describe('buildDefaultValues anomaly.enabled', () => {
   it.each([
     ['ANOMALY', true],
