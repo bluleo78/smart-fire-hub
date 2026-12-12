@@ -562,7 +562,7 @@ export default function InstanceGraph(props: Props) {
     // 사라진다. 그래서 서랍(selectedKey)을 단일 원본으로 삼아 캔버스를 다시 맞춘다(뷰포트는 건드리지 않는다).
     // autounselectify 는 쓸 수 없다 — cytoscape 는 그 옵션이 켜지면 프로그래밍 select() 까지 막는다.
     cy.on('select unselect', () => {
-      if (syncingSelectionRef.current) return; // syncCanvasSelection 이 만든 이벤트 — 재귀 방지
+      if (syncingSelectionRef.current) return; // 프로그램적 선택 조작(syncCanvasSelection·beforecollapse 자식 해제)이 만든 이벤트 — 재귀 방지
       // 묶기 bulk 접기 도중 플러그인이 자식을 unselect 한다 — 그 자식 가운데 서랍 노드가 있으면 리스너가
       // 되살려, 그 노드가 selected 상태로 collapsedChildren 에 들어갈 수 있다. 접기 중에는 개입하지 않는다.
       if (cy.scratch(BULK_COLLAPSE_SCRATCH)) return;
@@ -637,7 +637,57 @@ export default function InstanceGraph(props: Props) {
       if (!cy.scratch(BULK_COLLAPSE_SCRATCH)) fn(cy);
     };
     cy.on('expandcollapse.beforeexpand expandcollapse.beforecollapse', 'node', singleToggle(unmergeAllEdges));
+    // (WD-1452) 접히는 순간 자식 선택을 비운다 — collapsedChildren 에 남은 선택은
+    // syncCanvasSelection 의 cy.$(':selected') 가 닿지 않아 재펼침 때 되살아난다.
+    // syncingSelectionRef 로 가려야 한다 — 이 unselect 로 쏘는 select/unselect 이벤트를 캔버스 선택
+    // 리스너가 받아들이면 서랍이 그 자식을 가리키는 중이라 syncCanvasSelection 이 곧바로 되살려,
+    // 제거된 뒤 selected 로 남는다. 실제로 마스크가 쓰이는 곳은 서랍 자식이 캔버스에서 선택된 채
+    // 접힐 때(플러그인 API 접기·bulk 접기)다 — 순수 큐 접기는 고른 자식이 번들 하나뿐이라 자식이
+    // 선택돼 있지 않다. bulk 접기(collapseAllGroups)도 같은 이벤트를 타므로 리스너 자체엔 가드를
+    // 두지 않는다 — unselect 는 멱등하고, 리스너는 BULK_COLLAPSE_SCRATCH·큐 대상 조기 반환에서 건너뛴다.
+    cy.on('expandcollapse.beforecollapse', 'node', (evt) => {
+      // (WD-1452 리뷰 2) 이미 동기화 중이면 끝날 때 그 상태로 되돌린다 — syncCanvasSelection 은 지금
+      // 전부 동기라 진행 중 접기가 들어오지는 않지만, 혹시 마스크가 켜진 채 접기가 와도 바깥의 마스크를
+      // 일찍 풀지 않게 한다(밑의 finally 도 같은 뜻의 방어다).
+      const prev = syncingSelectionRef.current;
+      syncingSelectionRef.current = true;
+      try {
+        evt.target.descendants().unselect();
+      } finally {
+        syncingSelectionRef.current = prev;
+      }
+    });
     cy.on('expandcollapse.afterexpand expandcollapse.aftercollapse', 'node', singleToggle(mergeCollapsedEdges));
+    // (WD-1452) 재펼침 직후 서랍과 캔버스를 다시 맞춘다 — 서랍이 A 를 가리킨 채 접었다가 다시 펼치면
+    // beforecollapse 에서 비운 자식 선택이 그대로 남아 캔버스만 비고 서랍과 어긋난다(서랍 유지 재펼침에서
+    // 선택이 사라지지 않게). 서랍을 옮긴 WD-1452 원 결함에서는 sync 가 옛 자식을 되살리지 않는다 —
+    // 대상은 지금 서랍 노드뿐이고, 옛 자식 선택은 beforecollapse 에서 이미 비워 두었다.
+    // 다만 다음 셋에서는 동기화를 건너뛴다 — syncCanvasSelection 은 불변식이 "캔버스 선택 == 서랍 노드"라
+    // 그 선택이 지금의 큐 조건(「선택 1개 + 부모/접힘」)을 깨 접기 버튼이 곧 사라진다:
+    // 1) 큐로 펼친 경우(리뷰 2) — 큐는 그 번들 자신이 선택돼 있을 때만 그려지므로, 번들 선택을 지킨다.
+    //    서랍 유지 재펼침의 A 복원은 번들이 선택되지 않은 채(플러그인 API 재펼침) 펼친 경우에만 남는다.
+    // 2) 서랍이 닫힌 경우(리뷰 1) — !key 분기는 선택을 통째로 비운다.
+    // 3) 서랍이 펼친 번들 밖을 가리키는 경우(리뷰 1) — 비후손이면 캔버스에 없는(또는 어긋난) 서랍
+    //    노드로 맞추며 선택이 비거나 옮겨간다.
+    // 도달성(리뷰 재검): 지금 화면의 단일 번들 펼침은 큐뿐이라 실행 경로는 1번에서 대부분 끝난다 —
+    // 2·3 은 앞으로 생길 비큐 펼침(플러그인 API·새 기능)을 막는 방어다. 3번의 sync 쪽(서랍이 번들 안,
+    // 번들 미선택)만 플러그인 API 재펼침에서 실제로 돈다(E2E 큐 접기 테스트 2-1).
+    // bulk 접기는 singleToggle 가드와 같은 조건으로 건너뛴다(대량 접기의 빈 캔버스는 범위 밖).
+    cy.on('expandcollapse.afterexpand', 'node', (evt) => {
+      if (cy.scratch(BULK_COLLAPSE_SCRATCH)) return;
+      const bundle = evt.target as cytoscape.NodeSingular;
+      if (bundle.selected()) return; // 1) 큐로 펼침 — 펼친 번들 자신이 선택돼 있다(위 주석 1)
+      const key = selectedKeyRef.current;
+      // 2) 서랍 닫힘 — 아래 syncCanvasSelection 의 !key 분기는 선택을 통째로 비운다(위 주석 2).
+      if (!key) return;
+      const drawerNode = cy.getElementById(key);
+      if (drawerNode.empty()) return;
+      // 3) 서랍 노드가 방금 펼친 번들 안일 때만 — 그 밖의 동기화는 큐 조건을 깬다(위 주석 3).
+      // id 동등 분기는 번들 자신을 서랍이 가리킬 경우(미래 대비) — 지금은 서랍 키가 항상 실노드다.
+      if (drawerNode.id() === bundle.id() || drawerNode.ancestors().contains(bundle)) {
+        syncCanvasSelection();
+      }
+    });
     // 테스트/디버그용: canvas라 DOM 셀렉터가 없으므로 dev 서버와 E2E 빌드(preview 포함)에서만 cy를 노출한다(WD-257).
     if (import.meta.env.DEV || __E2E__) {
       (window as unknown as { __ontologyCy?: cytoscape.Core }).__ontologyCy = cy;
