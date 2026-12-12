@@ -1,6 +1,6 @@
 import { defaultFilter } from 'cmdk';
 import { Check, ChevronsUpDown } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import {
@@ -112,6 +112,15 @@ export function SearchableSelect({
   const [open, setOpen] = useState(false);
   // WD-1413: 검색 칸 값을 직접 쥔다 — 닫을 때 비우고 호출부에 알리기 위해(PopoverContent 는 닫히면 사라져 cmdk 내부 값만으로는 알 수 없다)
   const [search, setSearch] = useState('');
+  // WD-1462: 「다시 시도」 후 초점을 되돌릴 검색 칸 — 검색 칸은 loading 으로 바뀌어도 남아 있다
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  // 「다시 시도」 — 다시 불러오기를 시작하고 초점을 검색 칸으로 옮긴다.
+  // 왜: loading 으로 바뀌면 버튼이 언마운트돼 초점이 body 로 빠져, 키보드 사용자가 팝업 안에서 이어 쓸 수 없다.
+  const handleRetry = () => {
+    onRetry?.();
+    inputRef.current?.focus();
+  };
 
   // 검색 칸 입력 — 내부 값을 갱신하고 호출부에 알린다
   const handleSearchChange = (next: string) => {
@@ -170,7 +179,7 @@ export function SearchableSelect({
         {/* WD-1404: 열 때 지금 고른 항목을 강조해 시작한다(cmdk 기본은 첫 항목) — 고른 값이 없으면 기본 동작.
             리뷰 후속: 항목 value 를 고유 옵션 값으로 둬, 라벨이 같거나 앞뒤 공백이 있어도 고른 항목 하나만 강조된다 */}
         <Command label={searchName} defaultValue={value?.trim() /* cmdk 가 항목 value 를 trim 하므로 맞춘다 */} filter={filterByLabel}>
-          <CommandInput placeholder={searchPlaceholder} value={search} onValueChange={handleSearchChange} maxLength={searchMaxLength} />
+          <CommandInput ref={inputRef} placeholder={searchPlaceholder} value={search} onValueChange={handleSearchChange} maxLength={searchMaxLength} />
           {/* WD-1413 리뷰 후속: 불러오기 실패 알림(role=alert)과 「다시 시도」 버튼은 listbox(option·group 만 허용) 밖 — 검색 칸과
               목록 사이에 둔다. 목록 안에 두면 화면 읽기 프로그램이 건너뛰거나 키보드 순서가 어색해진다.
               남은 항목(「전체」 등)이 있어도 알리고, 빈 목록 문구로 덮지 않는다 */}
@@ -178,7 +187,18 @@ export function SearchableSelect({
             <div role="alert" className="py-4 text-center text-sm">
               <p className="text-destructive">{errorText}</p>
               {onRetry && (
-                <Button type="button" variant="link" size="sm" onClick={onRetry}>
+                <Button
+                  type="button"
+                  variant="link"
+                  size="sm"
+                  onClick={handleRetry}
+                  // cmdk 루트가 Enter 를 가로채 선택된 항목을 고르고 버튼 기본 동작(click)을 막는다(WD-1462).
+                  // 화살표·Home·End 도 보이지 않는 강조 항목을 옮긴다. 그래서 키가 cmdk 까지 올라가지 않게 막되,
+                  // Tab(초점 이동)·Escape(팝업 닫기)는 필요하므로 통과시킨다.
+                  onKeyDown={(e) => {
+                    if (e.key !== 'Tab' && e.key !== 'Escape') e.stopPropagation();
+                  }}
+                >
                   다시 시도
                 </Button>
               )}
