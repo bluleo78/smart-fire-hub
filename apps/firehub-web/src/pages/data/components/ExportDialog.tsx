@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { Download, FileSpreadsheet, FileText, MapPin } from 'lucide-react';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import { exportsApi } from '../../../api/exports';
@@ -59,11 +59,16 @@ export function ExportDialog({
 
   // 다이얼로그가 열릴 때(또는 다른 데이터셋으로 열 때)만 이전 선택·포맷을 버린다 — 남아 있으면 이유 없이 0개로 막힌 채 열린다.
   // 닫히는 순간(open=false)에는 초기화하지 않는다: 닫힘 애니메이션 동안 형식이 CSV 로 바뀌고 모든 컬럼이 다시 체크되는 모습이 보였다(리뷰 지적).
-  useEffect(() => {
-    if (!open) return;
-    setSelectedColumns(null);
-    setFormat('CSV');
-  }, [open, datasetId]);
+  // 렌더 중 초기화(리뷰 후속 WD-1341): useEffect 는 열린 첫 프레임을 옛 선택으로 그린 뒤에야 고쳐 0개로 닫았다 다시 열면 빨간 안내·비활성 버튼이 번쩍였다.
+  // 열림 전환·데이터셋 변경을 렌더 도중 감지해 같은 렌더 패스에서 state 를 갈아 끼우면 옛 선택이 화면에 그려지지 않는다.
+  const [prevOpenKey, setPrevOpenKey] = useState({ open, datasetId });
+  if (prevOpenKey.open !== open || prevOpenKey.datasetId !== datasetId) {
+    setPrevOpenKey({ open, datasetId });
+    if (open) {
+      setSelectedColumns(null);
+      setFormat('CSV');
+    }
+  }
 
   const { data: estimate, isLoading } = useQuery({
     queryKey: ['export-estimate', datasetId, search],
@@ -96,12 +101,18 @@ export function ExportDialog({
     setSelectedColumns(allSelected ? [] : null);
   };
 
-  /** 개별 컬럼 토글 — 현재 파생 선택(selected)을 기준으로 계산해 0개 상태도 그대로 유지한다. */
+  /**
+   * 개별 컬럼 토글 — 함수형 갱신으로 직전 state 를 기준으로 계산한다(리뷰 후속 WD-1341).
+   * 렌더 시점 selected 로 next 를 만들면 한 렌더 안의 두 토글 중 하나가 사라질 수 있다. null(전체)은 allNames 로 펼쳐 시작하고 0개 상태도 그대로 유지한다.
+   */
   const handleToggleColumn = (columnName: string) => {
-    const next = selected.includes(columnName)
-      ? selected.filter((n) => n !== columnName)
-      : [...selected, columnName];
-    setSelectedColumns(next);
+    setSelectedColumns((prev) => {
+      // 현재 estimate 에 없는 옛 컬럼명은 거른다 — 파생 선택(selected)과 같은 기준
+      const base = (prev ?? allNames).filter((n) => allNames.includes(n));
+      return base.includes(columnName)
+        ? base.filter((n) => n !== columnName)
+        : [...base, columnName];
+    });
   };
 
   const handleExport = async () => {
@@ -219,46 +230,49 @@ export function ExportDialog({
             </div>
 
             {/* Column selection */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <p className="text-sm font-medium">컬럼 선택</p>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="text-xs"
-                  onClick={handleToggleAll}
-                >
-                  {allSelected ? '선택 해제' : '전체 선택'}
-                </Button>
-              </div>
-              <div className="max-h-48 space-y-1 overflow-y-auto rounded-md border p-2">
-                {estimate.columns.map((col) => {
-                  const checked = selected.includes(col.columnName);
-                  return (
-                    <label
-                      key={col.columnName}
-                      className="flex items-center gap-2 rounded px-2 py-1 text-sm hover:bg-muted/50 cursor-pointer"
-                    >
-                      <Checkbox
-                        checked={checked}
-                        onCheckedChange={() =>
-                          handleToggleColumn(col.columnName)
-                        }
-                      />
-                      <span>
-                        {col.displayName || col.columnName}
-                        {col.isGeometry && (
-                          <span className="ml-1 text-xs text-muted-foreground">
-                            (GEOMETRY)
-                          </span>
-                        )}
-                      </span>
-                    </label>
-                  );
-                })}
+            <div>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <p className="text-sm font-medium">컬럼 선택</p>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="text-xs"
+                    onClick={handleToggleAll}
+                  >
+                    {allSelected ? '선택 해제' : '전체 선택'}
+                  </Button>
+                </div>
+                <div className="max-h-48 space-y-1 overflow-y-auto rounded-md border p-2">
+                  {estimate.columns.map((col) => {
+                    const checked = selected.includes(col.columnName);
+                    return (
+                      <label
+                        key={col.columnName}
+                        className="flex items-center gap-2 rounded px-2 py-1 text-sm hover:bg-muted/50 cursor-pointer"
+                      >
+                        <Checkbox
+                          checked={checked}
+                          onCheckedChange={() =>
+                            handleToggleColumn(col.columnName)
+                          }
+                        />
+                        <span>
+                          {col.displayName || col.columnName}
+                          {col.isGeometry && (
+                            <span className="ml-1 text-xs text-muted-foreground">
+                              (GEOMETRY)
+                            </span>
+                          )}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
               </div>
               {/* 알림 영역은 늘 그려 두고 문구만 바꾼다 — 나타나는 순간에 만들어지면 화면낭독기가 못 읽는 경우가 있다 */}
-              <p id={reasonId} role="status" className="text-xs text-destructive">
+              {/* 간격은 문구가 있을 때만 준다(empty:mt-0) — space-y 안에 두면 비어 있어도 목록 아래 8px 빈칸이 생겼다(리뷰 후속) */}
+              <p id={reasonId} role="status" className="mt-2 text-xs text-destructive empty:mt-0">
                 {exportBlockReason}
               </p>
             </div>
