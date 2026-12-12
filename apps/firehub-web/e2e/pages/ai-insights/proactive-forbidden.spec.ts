@@ -7,7 +7,7 @@ import { expectTableErrorAlert } from '../../fixtures/table-error-alert';
 
 /**
  * 스마트 작업 조회 권한(proactive:read)이 없는 사용자 E2E (WD-137).
- * - 서버는 리포트·양식·작업 조회를 proactive:read 로 막아 403 을 준다. 예전 화면은 이를 「리포트 없음」·「커스텀 템플릿 없음」·
+ * - 서버는 리포트·양식·작업 조회를 proactive:read 로 막아 403 을 준다. 예전 화면은 이를 「리포트 없음」·「커스텀 리포트 양식 없음」·
  *   「잠시 후 다시 시도」·「작업을 찾을 수 없습니다」로 그려 사용자가 권한 문제인 줄 몰랐다.
  * - 이제 403 이면 자물쇠 권한 안내만 보이고, 오해를 부르는 문구·생성 CTA·쓰기 안내는 보이지 않아야 한다.
  * - 기본 인증 fixture 가 권한을 [] 로 모킹하므로 proactive:* 가 하나도 없는 사용자다(mockProactivePermissions 불필요).
@@ -62,15 +62,15 @@ test.describe('스마트 작업 — 조회 권한 없는 사용자 (WD-137)', ()
     await expectNoWriteNotice(page);
   });
 
-  test('리포트 양식 탭은 「커스텀 템플릿 없음」 대신 권한 안내만 보인다', async ({ authenticatedPage: page }) => {
+  test('리포트 양식 탭은 「커스텀 리포트 양식 없음」 대신 권한 안내만 보인다', async ({ authenticatedPage: page }) => {
     await forbidProactiveReads(page, ['/api/v1/proactive/templates']);
 
     await page.goto('/ai-insights/reports?tab=templates');
 
     await expect(page.getByTestId('templates-forbidden')).toHaveText(notice('리포트 양식을'));
-    await expect(page.getByText('커스텀 템플릿 없음')).toHaveCount(0);
-    await expect(page.getByText('기본 템플릿', { exact: true })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: '새 템플릿' })).toHaveCount(0);
+    await expect(page.getByText('커스텀 리포트 양식 없음')).toHaveCount(0);
+    await expect(page.getByText('기본 리포트 양식', { exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '새 리포트 양식' })).toHaveCount(0);
     await expectNoWriteNotice(page);
   });
 
@@ -176,7 +176,7 @@ test.describe('리포트·실행 이력 — 403 이 아닌 조회 실패 (WD-137
     expect(jobsCapture.requests).toHaveLength(0);
   });
 
-  test('리포트 양식 탭은 서버 오류를 「커스텀 템플릿 없음」이 아닌 불러오기 실패로 보인다', async ({
+  test('리포트 양식 탭은 서버 오류를 「커스텀 리포트 양식 없음」이 아닌 불러오기 실패로 보인다', async ({
     authenticatedPage: page,
   }) => {
     await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
@@ -187,7 +187,7 @@ test.describe('리포트·실행 이력 — 403 이 아닌 조회 실패 (WD-137
     await expect(page.getByTestId('templates-error')).toContainText('리포트 양식을 불러오지 못했습니다', {
       timeout: 10_000,
     });
-    await expect(page.getByText('커스텀 템플릿 없음')).toHaveCount(0);
+    await expect(page.getByText('커스텀 리포트 양식 없음')).toHaveCount(0);
     await expect(page.getByTestId('templates-forbidden')).toHaveCount(0);
   });
 

@@ -5,7 +5,7 @@ import { expect, test } from '../../fixtures/auth.fixture';
 
 /**
  * 리포트 양식(Template) 목록 페이지 E2E 테스트
- * - 기본/커스텀 템플릿 구분, 빈 상태, 새 템플릿 버튼을 검증한다.
+ * - 기본/커스텀 리포트 양식 구분, 빈 상태, 새 템플릿 버튼을 검증한다.
  */
 
 // 생성·편집·삭제·복제·실행 버튼은 proactive:write 가 있어야 보인다(WD-133) — 이 spec 은 쓰기 권한 사용자를 전제로 한다.
@@ -22,25 +22,25 @@ test.describe('리포트 양식 목록 페이지', () => {
     await page.goto('/ai-insights/templates');
 
     // 리다이렉트 후 리포트 화면의 h1 + 양식 탭 활성 상태를 확인한다
-    await expect(page.getByRole('heading', { name: '리포트' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '리포트', exact: true })).toBeVisible();
     await expect(page.getByRole('tab', { name: '리포트 양식' })).toHaveAttribute(
       'data-state',
       'active',
     );
 
-    // 기본 템플릿 섹션 확인
-    await expect(page.getByText('기본 템플릿')).toBeVisible();
+    // 기본 리포트 양식 섹션 확인
+    await expect(page.getByText('기본 리포트 양식', { exact: true })).toBeVisible();
 
-    // 커스텀 템플릿 섹션 확인
-    await expect(page.getByText('커스텀 템플릿')).toBeVisible();
+    // 커스텀 리포트 양식 섹션 확인
+    await expect(page.getByText('커스텀 리포트 양식', { exact: true })).toBeVisible();
 
-    // 기본 템플릿에 "기본" 뱃지 확인 (createTemplates()의 첫 번째 항목: builtin: true)
+    // 기본 리포트 양식에 "기본" 뱃지 확인 (createTemplates()의 첫 번째 항목: builtin: true)
     await expect(page.locator('[data-slot="badge"]').filter({ hasText: '기본' })).toBeVisible();
 
-    // createTemplates() 팩토리 실제 이름 확인 — 기본 템플릿 이름
+    // createTemplates() 팩토리 실제 이름 확인 — 기본 리포트 양식 이름
     await expect(page.getByText('일일 현황 리포트')).toBeVisible();
 
-    // createTemplates() 팩토리 실제 이름 확인 — 커스텀 템플릿 이름
+    // createTemplates() 팩토리 실제 이름 확인 — 커스텀 리포트 양식 이름
     await expect(page.getByText('주간 통계 리포트')).toBeVisible();
   });
 
@@ -69,8 +69,8 @@ test.describe('리포트 양식 목록 페이지', () => {
     await expect(page).toHaveURL(/\/ai-insights\/templates\/2$/);
   });
 
-  test('커스텀 템플릿이 없을 때 빈 상태 메시지와 생성 버튼 하나만 표시한다 (WD-1251)', async ({ authenticatedPage: page }) => {
-    // 기본 템플릿만 있고 커스텀 없는 상태로 모킹
+  test('커스텀 리포트 양식이 없을 때 빈 상태 메시지와 생성 버튼 하나만 표시한다 (WD-1251)', async ({ authenticatedPage: page }) => {
+    // 기본 리포트 양식만 있고 커스텀 없는 상태로 모킹
     await mockApi(page, 'GET', '/api/v1/proactive/templates', [
       createTemplate({ id: 1, name: '일일 현황 리포트', builtin: true }),
     ]);
@@ -79,23 +79,23 @@ test.describe('리포트 양식 목록 페이지', () => {
     await page.goto('/ai-insights/templates');
 
     // 빈 상태 메시지 확인
-    await expect(page.getByText('커스텀 템플릿 없음')).toBeVisible();
+    await expect(page.getByText('커스텀 리포트 양식 없음')).toBeVisible();
 
     // 생성 CTA 는 빈 상태 카드 안의 「새 템플릿」 하나뿐 (머리글 버튼 중복 제거, WD-1251)
-    await expect(page.getByRole('button', { name: '새 템플릿' })).toHaveCount(1);
+    await expect(page.getByRole('button', { name: '새 리포트 양식' })).toHaveCount(1);
     await expect(page.getByRole('button', { name: '첫 템플릿 만들기' })).toHaveCount(0);
     const card = page.getByTestId('templates-empty');
-    await expect(card.getByRole('button', { name: '새 템플릿' })).toHaveCount(1);
+    await expect(card.getByRole('button', { name: '새 리포트 양식' })).toHaveCount(1);
 
-    await card.getByRole('button', { name: '새 템플릿' }).click();
+    await card.getByRole('button', { name: '새 리포트 양식' }).click();
     await expect(page).toHaveURL('/ai-insights/templates/new');
   });
 
-  test('커스텀 템플릿이 있으면 머리글에 「새 템플릿」이 하나 보인다 (WD-1251)', async ({ authenticatedPage: page }) => {
+  test('커스텀 리포트 양식이 있으면 머리글에 「새 템플릿」이 하나 보인다 (WD-1251)', async ({ authenticatedPage: page }) => {
     await setupTemplateListMocks(page);
     await page.goto('/ai-insights/templates');
 
-    await expect(page.getByRole('button', { name: '새 템플릿' })).toHaveCount(1);
+    await expect(page.getByRole('button', { name: '새 리포트 양식' })).toHaveCount(1);
   });
 
   // 20px·h3 없음 = h1 다음 h2 위계 사다리 회복 확인 (WD-892)
@@ -103,7 +103,7 @@ test.describe('리포트 양식 목록 페이지', () => {
     await setupTemplateListMocks(page);
     await page.goto('/ai-insights/templates');
 
-    for (const name of ['기본 템플릿', '커스텀 템플릿']) {
+    for (const name of ['기본 리포트 양식', '커스텀 리포트 양식']) {
       const h2 = page.getByRole('heading', { level: 2, name });
       await expect(h2).toBeVisible();
       expect(await h2.evaluate((el) => getComputedStyle(el).fontSize)).toBe('20px');
@@ -112,14 +112,14 @@ test.describe('리포트 양식 목록 페이지', () => {
   });
 
   // 빈 커스텀 목록에서도 섹션 제목이 h2 로 남는지 확인 — 빈 상태 분기 누락 방지 (WD-892)
-  test('커스텀 목록이 비어도 「커스텀 템플릿」 h2 가 보인다 (WD-892)', async ({ authenticatedPage: page }) => {
+  test('커스텀 목록이 비어도 「커스텀 리포트 양식」 h2 가 보인다 (WD-892)', async ({ authenticatedPage: page }) => {
     await mockApi(page, 'GET', '/api/v1/proactive/templates', [
       createTemplate({ id: 1, name: '일일 현황 리포트', builtin: true }),
     ]);
     await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
     await page.goto('/ai-insights/templates');
 
-    await expect(page.getByRole('heading', { level: 2, name: '커스텀 템플릿' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 2, name: '커스텀 리포트 양식' })).toBeVisible();
   });
 
   // 20px 로 커진 h2 가 좁은 화면에서 「새 템플릿」 버튼과 겹치거나 화면 밖으로 밀리지 않는지 확인 (WD-892)
@@ -128,10 +128,10 @@ test.describe('리포트 양식 목록 페이지', () => {
     await setupTemplateListMocks(page);
     await page.goto('/ai-insights/templates');
 
-    const heading = page.getByRole('heading', { level: 2, name: '커스텀 템플릿' });
+    const heading = page.getByRole('heading', { level: 2, name: '커스텀 리포트 양식' });
     await expect(heading).toBeVisible();
     const h2 = await heading.boundingBox();
-    const btn = await page.getByRole('button', { name: '새 템플릿' }).boundingBox();
+    const btn = await page.getByRole('button', { name: '새 리포트 양식' }).boundingBox();
     expect(h2).not.toBeNull();
     expect(btn).not.toBeNull();
     // 제목이 뷰포트 안에 온전히 들어온다
@@ -156,13 +156,13 @@ test.describe('리포트 양식 목록 페이지', () => {
     await page.goto('/ai-insights/templates');
 
     // "템플릿 추가" 버튼 클릭
-    await page.getByRole('button', { name: '새 템플릿' }).click();
+    await page.getByRole('button', { name: '새 리포트 양식' }).click();
 
     // 새 템플릿 페이지로 이동 확인
     await expect(page).toHaveURL('/ai-insights/templates/new');
   });
 
-  test('긴 설명을 가진 커스텀 템플릿 카드가 같은 행의 다른 카드와 동일한 높이를 가진다', async ({ authenticatedPage: page }) => {
+  test('긴 설명을 가진 커스텀 리포트 양식 카드가 같은 행의 다른 카드와 동일한 높이를 가진다', async ({ authenticatedPage: page }) => {
     // 긴 설명(line-clamp-2 적용)과 짧은 설명을 가진 카드가 같은 행에 표시될 때 높이 균일 검증
     // Card에 flex flex-col, CardContent에 flex-1 적용으로 CSS Grid stretch 동작 보장
     await mockApi(page, 'GET', '/api/v1/proactive/templates', [
@@ -203,8 +203,8 @@ test.describe('리포트 양식 목록 페이지', () => {
     expect(maxHeight).toBe(minHeight);
   });
 
-  test('검색어로 커스텀 템플릿 목록을 필터링한다 (#547)', async ({ authenticatedPage: page }) => {
-    // 이름이 겹치는 케이스를 포함해 커스텀 템플릿 3개를 모킹한다.
+  test('검색어로 커스텀 리포트 양식 목록을 필터링한다 (#547)', async ({ authenticatedPage: page }) => {
+    // 이름이 겹치는 케이스를 포함해 커스텀 리포트 양식 3개를 모킹한다.
     await mockApi(page, 'GET', '/api/v1/proactive/templates', [
       createTemplate({ id: 1, name: '기본 리포트 템플릿', builtin: true }),
       createTemplate({ id: 2, name: '일간 요약 리포트', builtin: false }),
@@ -215,20 +215,20 @@ test.describe('리포트 양식 목록 페이지', () => {
 
     await page.goto('/ai-insights/templates');
 
-    // 초기 상태: 커스텀 템플릿 3개 모두 노출
+    // 초기 상태: 커스텀 리포트 양식 3개 모두 노출
     await expect(page.getByText('일간 요약 리포트', { exact: true })).toBeVisible();
     await expect(page.getByText('일간 요약 리포트 (사본)')).toBeVisible();
     await expect(page.getByText('주간 통계 리포트')).toBeVisible();
 
     // 검색어 입력 → "주간"과 일치하는 항목만 남고 나머지는 사라짐
-    const searchInput = page.getByPlaceholder('템플릿 이름으로 검색...');
+    const searchInput = page.getByPlaceholder('리포트 양식 이름으로 검색...');
     await searchInput.fill('주간');
 
     await expect(page.getByText('주간 통계 리포트')).toBeVisible();
     await expect(page.getByText('일간 요약 리포트', { exact: true })).not.toBeVisible();
     await expect(page.getByText('일간 요약 리포트 (사본)')).not.toBeVisible();
 
-    // 기본 템플릿 섹션은 검색과 무관하게 항상 노출되어야 함
+    // 기본 리포트 양식 섹션은 검색과 무관하게 항상 노출되어야 함
     await expect(page.getByText('기본 리포트 템플릿', { exact: true })).toBeVisible();
 
     // 일치하는 항목이 없는 검색어 → 빈 결과 메시지 노출
@@ -252,7 +252,7 @@ test.describe('리포트 양식 목록 페이지', () => {
     await page.clock.pauseAt(Date.now() + 60_000);
 
     // 글자 단위로 입력 — 아직 300ms 가 지나지 않았으므로 목록은 그대로 3건이다(글자마다 거르지 않는다)
-    const searchInput = page.getByPlaceholder('템플릿 이름으로 검색...');
+    const searchInput = page.getByPlaceholder('리포트 양식 이름으로 검색...');
     await searchInput.pressSequentially('주간');
     await expect(searchInput).toHaveValue('주간');
     await expect(page.getByText('일간 요약 리포트')).toBeVisible();
@@ -273,8 +273,8 @@ test.describe('리포트 양식 목록 페이지', () => {
     await expect(page.getByText('주간 통계 리포트')).toBeVisible();
   });
 
-  test('커스텀 템플릿 카드 클릭 시 템플릿 상세 페이지로 이동한다', { tag: '@smoke' }, async ({ authenticatedPage: page }) => {
-    // 커스텀 템플릿 포함 목록 모킹
+  test('커스텀 리포트 양식 카드 클릭 시 템플릿 상세 페이지로 이동한다', { tag: '@smoke' }, async ({ authenticatedPage: page }) => {
+    // 커스텀 리포트 양식 포함 목록 모킹
     await mockApi(page, 'GET', '/api/v1/proactive/templates', [
       createTemplate({ id: 2, name: '주간 통계 리포트', builtin: false }),
     ]);
@@ -289,7 +289,7 @@ test.describe('리포트 양식 목록 페이지', () => {
 
     await page.goto('/ai-insights/templates');
 
-    // 커스텀 템플릿 카드 클릭
+    // 커스텀 리포트 양식 카드 클릭
     await page.getByText('주간 통계 리포트').click();
 
     // 상세 페이지로 이동 확인
@@ -336,7 +336,7 @@ test.describe('리포트 양식 목록 페이지', () => {
     await expect(box.getByRole('alert')).toContainText('요청을 처리하지 못했습니다');
     await expect(box.getByRole('button', { name: '다시 시도' })).toBeVisible();
     // 빈 상태로 오인되지 않는다 — 실패 안내가 보이는 것을 확인한 뒤이므로 경합이 없다
-    await expect(page.getByText('커스텀 템플릿 없음')).toHaveCount(0);
+    await expect(page.getByText('커스텀 리포트 양식 없음')).toHaveCount(0);
   });
 
   test('양식 조회 500 → 다시 시도 → 성공하면 양식 목록이 보인다 (WD-1250)', async ({
@@ -352,7 +352,7 @@ test.describe('리포트 양식 목록 페이지', () => {
     await expect(page.getByText('복구된 기본 양식')).toBeVisible();
     await expect(page.getByTestId('templates-error')).toHaveCount(0);
     // 누른 버튼이 사라져도 초점이 body 로 떨어지지 않고 첫 섹션 제목으로 옮겨진다
-    await expect(page.getByRole('heading', { name: '기본 템플릿' })).toBeFocused();
+    await expect(page.getByRole('heading', { name: '기본 리포트 양식' })).toBeFocused();
   });
 
   test('양식 조회 500 → 다시 시도 → 또 500 이면 초점이 「다시 시도」 버튼에 남는다 (WD-1250)', async ({
@@ -426,7 +426,7 @@ test.describe('리포트 양식 목록 페이지', () => {
     );
     await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
     await page.goto('/ai-insights/reports?tab=templates');
-    await expect(page.getByText('커스텀 템플릿 없음')).toBeVisible();
+    await expect(page.getByText('커스텀 리포트 양식 없음')).toBeVisible();
 
     await page.clock.fastForward(31_000);
     const before = calls;
@@ -447,7 +447,7 @@ test.describe('리포트 양식 목록 페이지', () => {
     const box = page.getByTestId('templates-error');
     await expect(box).toContainText('양식 저장소 점검 중');
     await expect(box.getByRole('button', { name: '다시 시도' })).toBeVisible();
-    await expect(page.getByText('커스텀 템플릿 없음')).toHaveCount(0);
+    await expect(page.getByText('커스텀 리포트 양식 없음')).toHaveCount(0);
   });
 
   test('캐시된 빈 양식 목록 위 재조회 실패 → 다시 시도 → 성공(여전히 빈)이면 빈 상태로 돌아오고 오류 상자가 사라진다 (WD-1443)', async ({
@@ -457,34 +457,34 @@ test.describe('리포트 양식 목록 페이지', () => {
     await expect(page.getByTestId('templates-error')).toBeVisible();
     ctl.setFailing(false);
     await page.getByRole('button', { name: '다시 시도' }).click();
-    await expect(page.getByText('커스텀 템플릿 없음')).toBeVisible();
+    await expect(page.getByText('커스텀 리포트 양식 없음')).toBeVisible();
     await expect(page.getByTestId('templates-error')).toHaveCount(0);
     // 눌렀던 버튼이 사라져도 초점이 body 로 떨어지지 않고 첫 섹션 제목으로 옮겨진다
-    await expect(page.getByRole('heading', { name: '기본 템플릿' })).toBeFocused();
+    await expect(page.getByRole('heading', { name: '기본 리포트 양식' })).toBeFocused();
   });
 
-  // 운영에서는 기본 템플릿이 항상 응답에 섞여 오므로 실제 경로는 「기본 템플릿 있음 + 커스텀 0건 + 재조회 실패」다 —
-  // 기본 템플릿 목록은 그대로 두고 커스텀 자리에만 오류와 「다시 시도」를 보인다.
-  test('기본 템플릿만 받아 둔 채 재조회가 500 이면 기본 템플릿은 유지하고 커스텀 자리에 오류와 「다시 시도」를 보인다 (WD-1443)', async ({
+  // 운영에서는 기본 리포트 양식이 항상 응답에 섞여 오므로 실제 경로는 「기본 리포트 양식 있음 + 커스텀 0건 + 재조회 실패」다 —
+  // 기본 리포트 양식 목록은 그대로 두고 커스텀 자리에만 오류와 「다시 시도」를 보인다.
+  test('기본 리포트 양식만 받아 둔 채 재조회가 500 이면 기본 리포트 양식은 유지하고 커스텀 자리에 오류와 「다시 시도」를 보인다 (WD-1443)', async ({
     authenticatedPage: page,
   }) => {
     const ctl = await enterWithCachedEmptyTemplates(page, [createTemplate({ id: 1, name: '유지 기본 양식', builtin: true })]);
     const box = page.getByTestId('templates-custom-error');
     await expect(box).toContainText('양식 저장소 점검 중');
     await expect(page.getByText('유지 기본 양식', { exact: true })).toBeVisible();
-    await expect(page.getByText('커스텀 템플릿 없음')).toHaveCount(0);
+    await expect(page.getByText('커스텀 리포트 양식 없음')).toHaveCount(0);
     await expect(page.getByTestId('templates-error')).toHaveCount(0);
     // 리뷰 후속: 쓰기 권한자는 커스텀 자리가 오류 상자여도 머리글의 「새 템플릿」으로 만들 수 있다
-    await expect(page.getByRole('button', { name: '새 템플릿' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '새 리포트 양식' })).toBeVisible();
     ctl.setFailing(false);
     await box.getByRole('button', { name: '다시 시도' }).click();
-    await expect(page.getByText('커스텀 템플릿 없음')).toBeVisible();
+    await expect(page.getByText('커스텀 리포트 양식 없음')).toBeVisible();
     await expect(box).toHaveCount(0);
     await expect(page.getByText('유지 기본 양식', { exact: true })).toBeVisible();
   });
 
   // 리뷰 후속(WD-1443): 커스텀 자리 오류 상자도 눌린 재시도가 4xx 로 끝나 버튼이 사라지면 초점을 받는다
-  test('기본 템플릿만 받아 둔 채 재조회 실패 → 다시 시도 → 400 이면 「다시 시도」가 사라지고 초점이 오류 상자로 옮겨진다 (WD-1443)', async ({
+  test('기본 리포트 양식만 받아 둔 채 재조회 실패 → 다시 시도 → 400 이면 「다시 시도」가 사라지고 초점이 오류 상자로 옮겨진다 (WD-1443)', async ({
     authenticatedPage: page,
   }) => {
     const ctl = await enterWithCachedEmptyTemplates(page, [createTemplate({ id: 1, name: '유지 기본 양식', builtin: true })]);
@@ -497,7 +497,7 @@ test.describe('리포트 양식 목록 페이지', () => {
   });
 
   // 리뷰 후속(WD-1443): 같은 분기의 403 은 서버 문구가 아니라 권한 안내로 알린다
-  test('기본 템플릿만 받아 둔 채 재조회가 403 이면 커스텀 자리에 권한 안내를 보이고 오류 상자·다시 시도는 없다 (WD-1443)', async ({
+  test('기본 리포트 양식만 받아 둔 채 재조회가 403 이면 커스텀 자리에 권한 안내를 보이고 오류 상자·다시 시도는 없다 (WD-1443)', async ({
     authenticatedPage: page,
   }) => {
     const ctl = await enterWithCachedEmptyTemplates(page, [createTemplate({ id: 1, name: '유지 기본 양식', builtin: true })]);
@@ -644,7 +644,7 @@ test.describe('리포트 양식 목록 페이지', () => {
     await page.evaluate(() => window.dispatchEvent(new Event('online')));
 
     await expect(page.getByText('복구된 기본 양식')).toBeVisible({ timeout: 15_000 });
-    await expect(page.getByRole('heading', { name: '기본 템플릿' })).toBeFocused();
+    await expect(page.getByRole('heading', { name: '기본 리포트 양식' })).toBeFocused();
   });
 
   test('오프라인에서 다시 시도 → 다시 연결돼 403 이면 권한 안내에 초점이 간다 (WD-1250)', async ({

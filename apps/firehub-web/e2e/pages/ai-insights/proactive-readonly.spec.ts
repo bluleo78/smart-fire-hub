@@ -156,7 +156,7 @@ test.describe('리포트 양식 — 쓰기 권한 없는 사용자 (WD-133)', ()
     await expect(page.getByText('일일 현황 리포트')).toBeVisible();
     await expect(page.getByText('주간 통계 리포트')).toBeVisible();
     await expect(page.getByTestId('templates-readonly-notice')).toHaveText(TEMPLATES_NOTICE);
-    await expect(page.getByRole('button', { name: '새 템플릿' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '새 리포트 양식' })).toHaveCount(0);
   });
 
   test('커스텀 양식이 없을 때 빈 상태에도 「새 템플릿」을 보이지 않는다 (WD-1251)', async ({ authenticatedPage: page }) => {
@@ -166,8 +166,8 @@ test.describe('리포트 양식 — 쓰기 권한 없는 사용자 (WD-133)', ()
 
     await page.goto('/ai-insights/reports?tab=templates');
 
-    await expect(page.getByText('커스텀 템플릿 없음')).toBeVisible();
-    await expect(page.getByRole('button', { name: '새 템플릿' })).toHaveCount(0);
+    await expect(page.getByText('커스텀 리포트 양식 없음')).toBeVisible();
+    await expect(page.getByRole('button', { name: '새 리포트 양식' })).toHaveCount(0);
   });
 
   test('커스텀 양식 상세에서 복제·편집·삭제가 숨고 안내가 보인다', async ({ authenticatedPage: page }) => {
@@ -236,7 +236,7 @@ test.describe('쓰기 권한 있는 사용자 (WD-133 대조군)', () => {
     await mockProactivePermissions(page, { canWrite: true });
 
     await page.goto('/ai-insights/reports?tab=templates');
-    await expect(page.getByRole('button', { name: '새 템플릿' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '새 리포트 양식' })).toBeVisible();
     await expect(page.getByTestId('templates-readonly-notice')).toHaveCount(0);
 
     await page.goto('/ai-insights/templates/2');

@@ -70,7 +70,7 @@ test.describe('리포트 양식 50건 초과 (WD-1321)', () => {
     // 51번째 이후(서버 기본 50건 밖) 양식이 카드로 보인다
     await expect(page.getByRole('link', { name: 'zzcap259' })).toBeVisible();
 
-    await page.getByPlaceholder('템플릿 이름으로 검색...').fill('zzcap259');
+    await page.getByPlaceholder('리포트 양식 이름으로 검색...').fill('zzcap259');
     await expect(page.getByRole('link', { name: 'zzcap259' })).toBeVisible();
     await expect(page.getByRole('link', { name: 'zzcap258' })).toHaveCount(0);
 
@@ -81,7 +81,7 @@ test.describe('리포트 양식 50건 초과 (WD-1321)', () => {
     ]);
   });
 
-  test('새 작업의 「리포트 템플릿 (선택)」에서 51번째 이후 양식을 고를 수 있다', async ({ authenticatedPage: page }) => {
+  test('새 작업의 「리포트 양식 (선택)」에서 51번째 이후 양식을 고를 수 있다', async ({ authenticatedPage: page }) => {
     await routeTemplates(page);
     await page.goto('/ai-insights/jobs/new');
 

@@ -166,15 +166,15 @@ test.describe('스마트 작업 상세 페이지', () => {
     await expect(page.getByLabel('비즈니스 질문')).toBeVisible();
     await expect(page.locator('#job-prompt')).toHaveCount(0);
 
-    // 3. 비즈니스 질문을 비워둔 채(템플릿 자동 생성 클릭 안 함) — stale prompt가 여전히 폼에
+    // 3. 비즈니스 질문을 비워둔 채(리포트 양식 자동 생성 클릭 안 함) — stale prompt가 여전히 폼에
     //    남아 생성 버튼이 활성화되는 것이 이슈 #523의 근본 원인이었다.
     //    수정 후에는 모드 전환 시 prompt가 초기화되어 생성 버튼이 비활성화되어야 한다.
     await expect(createBtn).toBeDisabled();
 
-    // 4. 비즈니스 질문 입력 후 "템플릿 자동 생성"을 클릭하면 prompt가 채워지며
+    // 4. 비즈니스 질문 입력 후 "리포트 양식 자동 생성"을 클릭하면 prompt가 채워지며
     //    생성 버튼이 다시 활성화되어야 한다.
     await page.getByLabel('비즈니스 질문').fill('이번 달 매출 하락 원인 분석');
-    await page.getByRole('button', { name: '템플릿 자동 생성' }).click();
+    await page.getByRole('button', { name: '리포트 양식 자동 생성' }).click();
     await expect(createBtn).toBeEnabled();
 
     // 5. 실제 제출된 payload의 prompt가 목표 기반 모드의 비즈니스 질문이며,
@@ -201,10 +201,10 @@ test.describe('스마트 작업 상세 페이지', () => {
 
     await page.goto('/ai-insights/jobs/new');
 
-    // 이름을 입력하지 않고 바로 목표 기반 모드로 질문 → 템플릿 자동 생성
+    // 이름을 입력하지 않고 바로 목표 기반 모드로 질문 → 리포트 양식 자동 생성
     await page.locator('#mode-goal').click();
     await page.getByLabel('비즈니스 질문').fill('지난주 대비 화재 건수 변화는?');
-    await page.getByRole('button', { name: '템플릿 자동 생성' }).click();
+    await page.getByRole('button', { name: '리포트 양식 자동 생성' }).click();
 
     // 이름 칸이 질문으로 채워지고, 다른 입력 없이 "생성"이 활성화되어야 한다(수정 전에는 비활성으로 남았다)
     await expect(page.locator('#job-name')).toHaveValue('지난주 대비 화재 건수 변화는?');
@@ -249,7 +249,7 @@ test.describe('스마트 작업 상세 페이지', () => {
     await page.goto('/ai-insights/jobs/new');
     await page.locator('#mode-goal').click();
     await page.getByLabel('비즈니스 질문').fill('주간 화재 추이');
-    await page.getByRole('button', { name: '템플릿 자동 생성' }).click();
+    await page.getByRole('button', { name: '리포트 양식 자동 생성' }).click();
     await page.getByRole('button', { name: '만들기', exact: true }).click();
 
     await expect(page.getByText('양식 저장 중 오류')).toBeVisible();
@@ -266,7 +266,7 @@ test.describe('스마트 작업 상세 페이지', () => {
     await page.goto('/ai-insights/jobs/new');
     await page.locator('#mode-goal').click();
     await page.getByLabel('비즈니스 질문').fill('주간 화재 추이');
-    await page.getByRole('button', { name: '템플릿 자동 생성' }).click();
+    await page.getByRole('button', { name: '리포트 양식 자동 생성' }).click();
     await page.getByRole('button', { name: '만들기', exact: true }).click();
 
     await expect(page.getByText('작업 생성 거부')).toBeVisible();
@@ -286,9 +286,9 @@ test.describe('스마트 작업 상세 페이지', () => {
     await page.goto('/ai-insights/jobs/new');
     await page.locator('#mode-goal').click();
     await page.getByLabel('비즈니스 질문').fill('주간 화재 추이');
-    await page.getByRole('button', { name: '템플릿 자동 생성' }).click();
+    await page.getByRole('button', { name: '리포트 양식 자동 생성' }).click();
     // 구성이 만들어진 뒤(미리보기가 보인 뒤) 모드를 바꾼다 — 생성 중 전환은 이 테스트의 관심사가 아니다
-    await expect(page.getByText('자동 생성된 템플릿 (4개 섹션)')).toBeVisible();
+    await expect(page.getByText('자동 생성된 리포트 양식 (4개 섹션)')).toBeVisible();
 
     await page.locator('#mode-manual').click();
     await page.locator('#job-prompt').fill('직접 쓴 프롬프트');
@@ -312,7 +312,7 @@ test.describe('스마트 작업 상세 페이지', () => {
     await page.goto('/ai-insights/jobs/new');
     await page.locator('#mode-goal').click();
     await page.getByLabel('비즈니스 질문').fill('주간 화재 추이');
-    await page.getByRole('button', { name: '템플릿 자동 생성' }).click();
+    await page.getByRole('button', { name: '리포트 양식 자동 생성' }).click();
     await page.getByRole('button', { name: '만들기', exact: true }).click();
 
     await expect(page.getByText('작업 생성에 실패했습니다.')).toBeVisible();
@@ -323,12 +323,12 @@ test.describe('스마트 작업 상세 페이지', () => {
     await setupNewJobMocks(page);
     await page.goto('/ai-insights/jobs/new');
     await page.locator('#mode-goal').click();
-    const preview = page.getByText('자동 생성된 템플릿 (4개 섹션)');
+    const preview = page.getByText('자동 생성된 리포트 양식 (4개 섹션)');
     const createBtn = page.getByRole('button', { name: '만들기', exact: true });
 
     // 1) 「직접 설정」으로 갔다 돌아오면 미리보기도 비워진다(구성은 이미 비워졌으므로 안내가 남으면 거짓이다)
     await page.getByLabel('비즈니스 질문').fill('주간 화재 추이');
-    await page.getByRole('button', { name: '템플릿 자동 생성' }).click();
+    await page.getByRole('button', { name: '리포트 양식 자동 생성' }).click();
     await expect(preview).toBeVisible();
     await page.locator('#mode-manual').click();
     await page.locator('#mode-goal').click();
@@ -336,7 +336,7 @@ test.describe('스마트 작업 상세 페이지', () => {
     await expect(createBtn).toBeDisabled();
 
     // 2) 만든 뒤 질문을 고치면 이전 질문의 구성으로 저장되지 않게 미리보기가 사라지고 생성이 막힌다
-    await page.getByRole('button', { name: '템플릿 자동 생성' }).click();
+    await page.getByRole('button', { name: '리포트 양식 자동 생성' }).click();
     await expect(preview).toBeVisible();
     await expect(createBtn).toBeEnabled();
     await page.getByLabel('비즈니스 질문').fill('월간 화재 추이');
@@ -344,7 +344,7 @@ test.describe('스마트 작업 상세 페이지', () => {
     await expect(createBtn).toBeDisabled();
   });
 
-  test('목표 기반 — 「템플릿 자동 생성」은 AI 가 만든 섹션 구성을 보여 주고, 그 구성이 리포트 양식으로 저장된다 (WD-455)', async ({ authenticatedPage: page }) => {
+  test('목표 기반 — 「리포트 양식 자동 생성」은 AI 가 만든 섹션 구성을 보여 주고, 그 구성이 리포트 양식으로 저장된다 (WD-455)', async ({ authenticatedPage: page }) => {
     await setupNewJobMocks(page);
     // setupNewJobMocks 의 기본 실패 모킹보다 나중에 등록해 성공 응답이 우선한다
     const aiSections = [
@@ -367,14 +367,14 @@ test.describe('스마트 작업 상세 페이지', () => {
     await page.goto('/ai-insights/jobs/new');
     await page.locator('#mode-goal').click();
     await page.getByLabel('비즈니스 질문').fill('지난주 대비 화재 건수 변화는?');
-    await page.getByRole('button', { name: '템플릿 자동 생성' }).click();
+    await page.getByRole('button', { name: '리포트 양식 자동 생성' }).click();
 
     // 1) 질문이 그대로 생성 API 로 간다
     const generateReq = await generateCapture.waitForRequest();
     expect(generateReq.payload).toEqual({ question: '지난주 대비 화재 건수 변화는?' });
 
     // 2) AI 구성(5개)이 미리보기에 보이고, 실패 안내는 없다
-    await expect(page.getByText('자동 생성된 템플릿 (5개 섹션)')).toBeVisible();
+    await expect(page.getByText('자동 생성된 리포트 양식 (5개 섹션)')).toBeVisible();
     await expect(page.getByText('전주 대비 변화')).toBeVisible();
     await expect(page.getByText('위험 경보')).toBeVisible();
     await expect(page.getByText('AI 생성에 실패해 기본 구성(4개 섹션)으로 만들었습니다.')).toHaveCount(0);
@@ -405,10 +405,10 @@ test.describe('스마트 작업 상세 페이지', () => {
     await page.goto('/ai-insights/jobs/new');
     await page.locator('#mode-goal').click();
     await page.getByLabel('비즈니스 질문').fill('주간 화재 추이');
-    await page.getByRole('button', { name: '템플릿 자동 생성' }).click();
+    await page.getByRole('button', { name: '리포트 양식 자동 생성' }).click();
 
     // 고정 구성 미리보기 + 대체 안내
-    await expect(page.getByText('자동 생성된 템플릿 (4개 섹션)')).toBeVisible();
+    await expect(page.getByText('자동 생성된 리포트 양식 (4개 섹션)')).toBeVisible();
     await expect(page.getByText('AI 생성에 실패해 기본 구성(4개 섹션)으로 만들었습니다.')).toBeVisible();
 
     // 대체 구성으로도 작업을 만들 수 있고, 그 4개 섹션이 양식으로 저장된다

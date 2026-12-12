@@ -12,7 +12,7 @@ import { expect, test } from '../../fixtures/auth.fixture';
 
 const NAME_HINT = '작업 이름을 입력하면 만들 수 있습니다.';
 const PROMPT_HINT = '분석 프롬프트를 입력하면 만들 수 있습니다.';
-const GOAL_HINT = '비즈니스 질문을 쓰고 「템플릿 자동 생성」을 누르면 만들 수 있습니다.';
+const GOAL_HINT = '비즈니스 질문을 쓰고 「리포트 양식 자동 생성」을 누르면 만들 수 있습니다.';
 const NAME_REQUIRED = '작업 이름을 입력하세요';
 
 test.describe('스마트 작업 새 폼 — 「만들기」 비활성 안내 (WD-812)', () => {
@@ -69,7 +69,7 @@ test.describe('스마트 작업 새 폼 — 「만들기」 비활성 안내 (WD
     await expect(page.getByText(NAME_HINT)).toHaveCount(0);
   });
 
-  test('새 작업 목표 모드: 「템플릿 자동 생성」 뒤에는 안내가 모두 사라지고 만들기가 켜진다', async ({
+  test('새 작업 목표 모드: 「리포트 양식 자동 생성」 뒤에는 안내가 모두 사라지고 만들기가 켜진다', async ({
     authenticatedPage: page,
   }) => {
     await setupNewJobMocks(page);
@@ -80,9 +80,9 @@ test.describe('스마트 작업 새 폼 — 「만들기」 비활성 안내 (WD
 
     await page.locator('#mode-goal').click();
     await page.locator('#business-question').fill('지난주 대비 화재 건수 변화는?');
-    await page.getByRole('button', { name: '템플릿 자동 생성' }).click();
+    await page.getByRole('button', { name: '리포트 양식 자동 생성' }).click();
 
-    await expect(page.getByText('자동 생성된 템플릿 (1개 섹션)')).toBeVisible();
+    await expect(page.getByText('자동 생성된 리포트 양식 (1개 섹션)')).toBeVisible();
     await expect(page.getByText(GOAL_HINT)).toHaveCount(0);
     await expect(page.getByText(NAME_HINT)).toHaveCount(0);
     await expect(page.getByRole('button', { name: '만들기', exact: true })).toBeEnabled();
@@ -110,14 +110,14 @@ test.describe('스마트 작업 새 폼 — 「만들기」 비활성 안내 (WD
 
     await page.locator('#mode-goal').click();
     await page.locator('#business-question').fill('지난주 대비 화재 건수 변화는?');
-    await page.getByRole('button', { name: '템플릿 자동 생성' }).click();
+    await page.getByRole('button', { name: '리포트 양식 자동 생성' }).click();
 
     // 생성 중 — 버튼이 「생성 중...」으로 꺼지고 목표 안내·이름 안내는 모두 감춰진다
     await expect(page.getByRole('button', { name: '생성 중...' })).toBeDisabled();
     await expect(page.getByText(GOAL_HINT)).toHaveCount(0);
     await expect(page.getByText(NAME_HINT)).toHaveCount(0);
 
-    await expect(page.getByText('자동 생성된 템플릿 (1개 섹션)')).toBeVisible();
+    await expect(page.getByText('자동 생성된 리포트 양식 (1개 섹션)')).toBeVisible();
   });
 
   test('기존 작업 수정 화면에는 안내가 없다', async ({ authenticatedPage: page }) => {

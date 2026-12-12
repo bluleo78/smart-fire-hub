@@ -52,33 +52,33 @@ test.describe('AI 인사이트 플로우', () => {
     await expect(page.getByText('기본 리포트 템플릿')).toBeVisible();
   });
 
-  test('템플릿 목록에서 기본/커스텀 템플릿을 확인한다', async ({ authenticatedPage: page }) => {
-    // 기본 + 커스텀 템플릿 포함 목록 모킹
+  test('템플릿 목록에서 기본/커스텀 리포트 양식을 확인한다', async ({ authenticatedPage: page }) => {
+    // 기본 + 커스텀 리포트 양식 포함 목록 모킹
     // createTemplates() → [{id:1, name:'일일 현황 리포트', builtin:true}, {id:2, name:'주간 통계 리포트', builtin:false}]
     await setupTemplateListMocks(page);
 
     await page.goto('/ai-insights/templates');
 
     // 리다이렉트 후 리포트 화면의 h1 + 양식 탭 활성 상태를 확인한다
-    await expect(page.getByRole('heading', { name: '리포트' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '리포트', exact: true })).toBeVisible();
     await expect(page.getByRole('tab', { name: '리포트 양식' })).toHaveAttribute(
       'data-state',
       'active',
     );
 
-    // 기본 템플릿 섹션 확인
-    await expect(page.getByText('기본 템플릿')).toBeVisible();
+    // 기본 리포트 양식 섹션 확인
+    await expect(page.getByText('기본 리포트 양식', { exact: true })).toBeVisible();
 
-    // 커스텀 템플릿 섹션 확인
-    await expect(page.getByText('커스텀 템플릿')).toBeVisible();
+    // 커스텀 리포트 양식 섹션 확인
+    await expect(page.getByText('커스텀 리포트 양식', { exact: true })).toBeVisible();
 
-    // 기본 템플릿의 "기본" 뱃지 확인
+    // 기본 리포트 양식의 "기본" 뱃지 확인
     await expect(page.locator('[data-slot="badge"]').filter({ hasText: '기본' })).toBeVisible();
 
-    // createTemplates() 팩토리 실제 이름 확인 — 기본 템플릿
+    // createTemplates() 팩토리 실제 이름 확인 — 기본 리포트 양식
     await expect(page.getByText('일일 현황 리포트')).toBeVisible();
 
-    // createTemplates() 팩토리 실제 이름 확인 — 커스텀 템플릿
+    // createTemplates() 팩토리 실제 이름 확인 — 커스텀 리포트 양식
     await expect(page.getByText('주간 통계 리포트')).toBeVisible();
   });
 
