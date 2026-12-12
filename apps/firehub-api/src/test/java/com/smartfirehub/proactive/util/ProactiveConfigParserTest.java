@@ -710,6 +710,20 @@ class ProactiveConfigParserTest {
         .hasMessageContaining("not-an-email");
   }
 
+  /** WD-1490·1494 리뷰 후속: 40 은 코드 포인트 기준이라, 40번째에 이모지(서로게이트 쌍)가 걸려도 쌍을 가르지 않는다. */
+  @Test
+  void validateEmail_줄임_경계의_서로게이트_쌍을_가르지_않는다() {
+    // 앞 39자 + 이모지(char 2개) → UTF-16 40 번째에서 자르면 짝 없는 상위 서로게이트가 남는다
+    String value = "a".repeat(39) + "\uD83D\uDE00" + "b".repeat(10);
+    assertThatThrownBy(() -> ProactiveConfigParser.validateEmail(value))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("a".repeat(39) + "\uD83D\uDE00…")
+        .satisfies(
+            e ->
+                assertThat(e.getMessage().chars().filter(c -> Character.isSurrogate((char) c)).count())
+                    .isEqualTo(2));
+  }
+
   /** WD-1494: 저장 검증 경유(recipientEmails)에서도 이메일 값이 줄고 제어문자는 이스케이프된다. */
   @Test
   void validateConfigForSave_이메일_오류는_줄이고_제어문자를_이스케이프한다() {
