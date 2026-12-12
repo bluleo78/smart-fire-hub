@@ -33,6 +33,8 @@ function renderSaved(opts: { path?: string; readOnly?: boolean; extraHandlers?: 
       onChange={() => {}}
       onConnectionChange={() => {}}
       readOnly={opts.readOnly ?? false}
+      // WD-1464 가 필수로 만든 출력 자동 생성 여부 — 이 시험은 연결 모드 표시만 보므로 지정 출력(false)으로 둔다
+      autoOutput={false}
     />,
     {
       handlers: [
