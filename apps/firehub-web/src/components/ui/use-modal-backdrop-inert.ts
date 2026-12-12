@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useLayoutEffect } from 'react';
 
 /**
  * 모달(Dialog·AlertDialog)이 열린 동안 앱 본문(#root 의 직계 자식)을 inert 로 만든다 (WD-1387).
@@ -13,19 +13,30 @@ import { useEffect } from 'react';
  * 모달이 겹쳐 열릴 수 있어 요소별 참조 수를 세고, 이 훅이 직접 inert 를 건 요소만 마지막 모달이 닫힐 때 푼다
  * (다른 곳에서 이미 건 inert 는 그대로 둔다).
  */
-const holds = new Map<Element, number>();
+// 요소별 보유 상태 — n: 이 훅을 쓰는 열린 모달 수, prevHidden: 처음 걸기 전 aria-hidden 값(null 이면 없었다).
+const holds = new Map<Element, { n: number; prevHidden: string | null }>();
+
+/**
+ * 마지막 모달이 닫힐 때 inert 를 풀고 aria-hidden 을 정리한다.
+ * 처음 값이 "false" 였으면 그것만 되돌리고, 없었거나 "true" 였으면 지운다 — "true" 는 퇴장 중인 다른 Radix 레이어(DropdownMenu 등)가
+ * 남긴 것일 수 있어 그 레이어의 정리가 먼저 지운 뒤에 우리가 되살리면 본문이 영영 숨겨진다(리뷰 지적).
+ */
+function release(el: Element, prevHidden: string | null): void {
+  el.removeAttribute('inert');
+  if (prevHidden === 'false') el.setAttribute('aria-hidden', 'false');
+  else el.removeAttribute('aria-hidden');
+}
 
 /** 이 훅이 건 inert 를 모두 되돌린다 — E2E 앱 이어 쓰기(resetAppStateForE2E)와 시험 정리용. */
 export function resetModalBackdropInertForTest(): void {
-  for (const el of holds.keys()) {
-    el.removeAttribute('inert');
-    el.removeAttribute('aria-hidden');
-  }
+  for (const [el, h] of holds) release(el, h.prevHidden);
   holds.clear();
 }
 
 function useModalBackdropInert(): void {
-  useEffect(() => {
+  // useLayoutEffect: 해제가 커밋과 같은 동기 구간에서 일어나야 한다 — 모달을 닫는 같은 렌더에서 본문 라이브 영역의 상태 문구가
+  // 갱신될 때 아직 aria-hidden 인 조상 아래에 쓰여 보조기기가 놓치지 않게 한다(passive effect 는 페인트 뒤에 돈다).
+  useLayoutEffect(() => {
     const root = document.getElementById('root');
     if (!root) return;
     const targets = Array.from(root.children).filter(
@@ -33,27 +44,30 @@ function useModalBackdropInert(): void {
     );
     const mine: Element[] = [];
     for (const el of targets) {
-      const n = holds.get(el) ?? 0;
-      if (n === 0) {
-        // 처음 거는 쪽이 inert 의 주인 — 이미 다른 곳에서 inert/aria-hidden 인 요소는 건드리지도 세지도 않는다.
-        if (el.hasAttribute('inert') || el.hasAttribute('aria-hidden')) continue;
+      const held = holds.get(el);
+      if (held) {
+        held.n += 1;
+      } else {
+        // 처음 거는 쪽이 inert 의 주인 — 이미 다른 곳에서 inert 를 건 요소는 건드리지도 세지도 않는다.
+        // aria-hidden 은 판정에 쓰지 않는다: 퇴장 중인 다른 Radix 레이어가 남긴 aria-hidden="true"(또는 "false")가 있어도
+        // 그 레이어가 풀린 뒤 배경이 다시 노출되지 않게 inert 를 건다. 걸기 전 값은 기억해 풀 때 되돌린다.
+        if (el.hasAttribute('inert')) continue;
+        const prevHidden = el.getAttribute('aria-hidden');
         el.setAttribute('inert', '');
         // Playwright ariaSnapshot·일부 보조기기는 inert 만으로는 접근성 트리에서 빼지 않으므로 aria-hidden 도 함께 건다(포커스는 inert 가 막는다).
         el.setAttribute('aria-hidden', 'true');
+        holds.set(el, { n: 1, prevHidden });
       }
-      holds.set(el, n + 1);
       mine.push(el);
     }
     return () => {
       for (const el of mine) {
-        const n = holds.get(el);
-        if (!n) continue; // reset 이 먼저 비운 경우
-        if (n === 1) {
+        const held = holds.get(el);
+        if (!held) continue; // reset 이 먼저 비운 경우
+        held.n -= 1;
+        if (held.n === 0) {
           holds.delete(el);
-          el.removeAttribute('inert');
-          el.removeAttribute('aria-hidden');
-        } else {
-          holds.set(el, n - 1);
+          release(el, held.prevHidden);
         }
       }
     };
