@@ -10,10 +10,22 @@ import { ModalBackdropInert } from "@/components/ui/use-modal-backdrop-inert"
 import { scrollportRange } from "@/lib/scroll-into-view-nearest"
 import { cn } from "@/lib/utils"
 
+/**
+ * WD-1388 리뷰 후속: Root 의 modal 값을 Content 로 넘기는 컨텍스트.
+ * aria-modal 을 Root modal 과 묶어, 비모달(modal={false}) 대화상자에 aria-modal="true" 가 붙지 않게 한다
+ * (호출처 주석 약속에 기대지 않고, CommandDialog 처럼 안쪽 Content 에 값을 넘길 길이 없는 래퍼도 따라오게).
+ */
+const DialogModalContext = React.createContext(true)
+
 function Dialog({
+  modal = true,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Root>) {
-  return <DialogPrimitive.Root data-slot="dialog" {...props} />
+  return (
+    <DialogModalContext.Provider value={modal}>
+      <DialogPrimitive.Root data-slot="dialog" modal={modal} {...props} />
+    </DialogModalContext.Provider>
+  )
 }
 
 function DialogTrigger({
@@ -94,6 +106,8 @@ function DialogContent({
     onCloseAutoFocus,
     restoreFocusRef,
   })
+  // WD-1388: Root 가 비모달이면 aria-modal 을 달지 않는다.
+  const modal = React.useContext(DialogModalContext)
 
   // WD-1120: 열 때 Radix 의 focusFirst 는 첫 탭 대상에 preventScroll 로 초점을 준다.
   // 첫 탭 대상이 긴 본문 아래(폴드 밖)에 있으면 스크롤 없이 초점만 화면 밖에 머물러 키보드 사용자가 현재 위치를 잃는다.
@@ -163,6 +177,10 @@ function DialogContent({
       <DialogOverlay />
       <DialogPrimitive.Content
         data-slot="dialog-content"
+        // WD-1388: ARIA APG Dialog 패턴은 모달에 aria-modal="true" 를 요구하는데 Radix Content 는 달지 않는다(배경은 hideOthers 로만 숨김).
+        // Root 의 modal 값(DialogModalContext)을 따른다 — 비모달이면 달지 않는다. {...props} 앞에 둬 호출처가 덮어쓸 수 있다.
+        // 대화상자 밖으로 포털되는 Select 목록·토스트 영역은 Chromium 접근성 트리에서 그대로 보인다(라이브 확인, PR #1930).
+        aria-modal={modal ? "true" : undefined}
         {...focusRestore}
         onOpenAutoFocus={handleOpenAutoFocus}
         onFocusCapture={handleFocusCapture}
