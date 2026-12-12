@@ -35,6 +35,11 @@ describe('resolveChannelList (WD-1485)', () => {
     expect(resolveChannelList({ channels: [{}, 'email', 7, { type: 'chat' }] }).channels).toEqual(['EMAIL', { type: 'CHAT' }]);
   });
 
+  it('null·빈 배열 항목이 섞여도 던지지 않고 읽을 수 있는 항목만 남긴다 (WD-1487)', () => {
+    expect(resolveChannelList({ channels: [null, 'chat'] })).toEqual({ channels: ['CHAT'], isDefault: false });
+    expect(resolveChannelList({ channels: [[]] })).toEqual({ channels: [], isDefault: false });
+  });
+
   it('배열이 아닌 값(문자열·맵)은 기본값으로 보지 않고 빈 목록으로 읽는다', () => {
     expect(resolveChannelList({ channels: 'CHAT' })).toEqual({ channels: [], isDefault: false });
     expect(resolveChannelList({ channels: { type: 'CHAT' } })).toEqual({ channels: [], isDefault: false });
