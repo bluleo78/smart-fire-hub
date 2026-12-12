@@ -601,6 +601,141 @@ test.describe('지식 모델 요소 편집기 — 모드 셸', () => {
     await expect(page.getByLabel('타입 이름')).toHaveValue('Cause');
   });
 
+  // WD-1420: 생성 POST 응답이 대기 중인 사이 다른 타입을 골랐으면, 응답이 그 선택과 초점을 덮지 않는다.
+  test('수정 모드에서 새 타입 POST가 진행 중 다른 타입을 선택하면 응답 뒤에도 그 선택이 유지되고 초점도 빼앗기지 않는다 (WD-1420)', async ({ authenticatedPage: page }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await openEditMode(page);
+    // POST /entity-types 응답을 등록 후 붙잡는다
+    await mockApi(page, 'POST', '/api/v1/ontology/1/entity-types',
+      createEntityTypeMutation({ id: 7, type: 'Sensor', description: '', naming: '', resolution: 'embedding', properties: [] }));
+    const held = await holdRequests(page, '/api/v1/ontology/1/entity-types', 'POST');
+    // 생성 폼 열고 제출(응답 대기)
+    await page.getByRole('button', { name: '타입 추가' }).click();
+    await page.getByLabel('타입 이름').fill('Sensor');
+    await page.getByLabel('타입 이름').press('Enter');
+    // 요청이 실제로 붙잡혔을 때만 "응답 대기 중" 시나리오가 성립한다 — 이 확인이 없으면 아직 요청이
+    // 안 나간 사이에 진행 중 흐름을 밟아 테스트가 의미 없이 지나갈 수 있다.
+    await expect.poll(() => held.count()).toBeGreaterThanOrEqual(1);
+    // 진행 중 아웃라인의 Building 선택 → Building 인스펙터로, 그 이름 칸에 초점
+    await page.getByTestId('outline-entity-2').click();
+    const nameInput = page.getByLabel('타입 이름');
+    await expect(nameInput).toHaveValue('Building');
+    await nameInput.focus();
+    // 응답 해제
+    held.release();
+    // 응답 처리 완료 게이트 — 처리 전에 단언을 읽으면 셋 다 즉시 통과해 결함을 놓치는 희박한 패스가
+    // 생긴다. 저장 상태 칩이 saving→saved로 바뀌는 커밋에는, finish() 다음 마이크로태스크에서 실행된
+    // onCreated의 선택 갱신까지 함께 실린다(React 렌더는 매크로태스크라 그 사이에 끼지 못한다) —
+    // 그래서 칩이 saved로 확인된 시점은 선택·초점 덮어쓰기가 끝난 시점이다.
+    await expect(page.getByTestId('save-status-chip')).toHaveAttribute('data-state', 'saved');
+    // 가드: 선택·초점이 그대로 Building 에 남는다
+    await expect(page.getByTestId('outline-entity-2')).toHaveAttribute('aria-current', 'true');
+    await expect(nameInput).toHaveValue('Building');
+    await expect(nameInput).toBeFocused();
+  });
+
+  // WD-1420: 생성 POST가 대기 중인 사이 온톨로지를 바꿨으면, 응답이 이전 온톨로지의 선택을 되살려
+  // 새 화면의 인스펙터에 「선택한 요소를 찾을 수 없습니다」를 띄우거나 초점을 빼앗지 않는다.
+  test('수정 모드에서 새 타입 POST가 진행 중 온톨로지를 바꾸면 응답이 이전 온톨로지의 선택을 되살리지 않는다 (WD-1420)', async ({ authenticatedPage: page }) => {
+    await setupAdminAuth(page);
+    // 온톨로지 1·2 모킹 — 「온톨로지를 전환하면 편집 모드가 꺼지고 선택이 초기화된다」 테스트와 같은 4줄 패턴
+    const otherSchema = createOntologySchema({ domain: '건축물 대장', schemaVersion: 3 });
+    await mockApi(page, 'GET', '/api/v1/ontology', createOntologySchema());
+    await mockApi(page, 'GET', '/api/v1/ontology/1', createOntologySchema());
+    await mockApi(page, 'GET', '/api/v1/ontology/2', otherSchema);
+    await mockApi(page, 'GET', '/api/v1/ontologies', createOntologySummaries());
+    const toggle = await openEditMode(page);
+    // POST /entity-types 응답을 등록 후 붙잡는다(시나리오 1과 같은 방식)
+    await mockApi(page, 'POST', '/api/v1/ontology/1/entity-types',
+      createEntityTypeMutation({ id: 7, type: 'Sensor', description: '', naming: '', resolution: 'embedding', properties: [] }));
+    const held = await holdRequests(page, '/api/v1/ontology/1/entity-types', 'POST');
+    // 생성 폼 열고 'Sensor' 입력 후 Enter 제출 — 응답은 붙잡힌 채 진행 중
+    await page.getByRole('button', { name: '타입 추가' }).click();
+    await page.getByLabel('타입 이름').fill('Sensor');
+    await page.getByLabel('타입 이름').press('Enter');
+    await expect.poll(() => held.count()).toBeGreaterThanOrEqual(1);
+    // 다른 온톨로지(건축물 대장, id=2)로 전환 — 편집 모드는 자동으로 꺼지고 선택이 초기화된다.
+    // 전환이 실제로 반영됐는지(토글이 꺼짐) 확인한 뒤에 응답을 푼다 — 전환 적용 전에 응답이 먼저
+    // 처리되면 "전환 후 도착하는 응답"이라는 시나리오 자체가 성립하지 않는다.
+    await page.getByRole('combobox', { name: '온톨로지 선택' }).click();
+    await page.getByRole('option', { name: '건축물 대장' }).click();
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    // 수정 모드 토글 다시 켬 — 사용자의 변경(전환 + 모드 재켜기)이 모두 끝난 뒤 응답이 도착해야
+    // "사용자가 바꾼 선택을 응답이 덮어쓴다"는 결함이 드러난다(응답이 재켜기 전에 오면 토글이
+    // 그때마다 선택을 비워 결함이 가려진다 — OntologyPage 토글 onClick의 초기화 경로).
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    // 응답 해제
+    held.release();
+    // 응답 처리 완료 게이트 — 칩이 saved로 바뀌는 커밋에 onCreated의 선택 복원까지 함께 실린다(시나리오 1 주석 참고)
+    await expect(page.getByTestId('save-status-chip')).toHaveAttribute('data-state', 'saved');
+    // 지연 렌더(useDeferredValue)가 따라잡을 때까지 기다린다 — 인스펙터는 deferred 값으로 그려지므로
+    // 칩이 saved인 커밋에서는 아직 이전(빈 안내) 내용을 보이고 한 프레임 뒤에 「찾을 수 없음」이 교체된다.
+    // 이 게이트가 없으면 단언 셋이 모두 교체 전을 읽어 우연히 통과하는 희박한 패스가 생긴다.
+    // (고정 코드에서는 선택이 바뀌지 않아 지연이 생기지 않으므로 즉시 통과한다.)
+    await expect(page.getByTestId('model-inspector-content')).not.toHaveAttribute('aria-busy', 'true');
+    // 가드: 이전 온톨로지의 선택이 되살아나 빈 안내 대신 「찾을 수 없음」이 뜨지 않는다
+    const inspector = page.getByTestId('model-inspector');
+    await expect(inspector).toContainText('왼쪽에서 타입 또는 관계를 선택하세요.');
+    await expect(inspector).not.toContainText('선택한 요소를 찾을 수 없습니다');
+    // 복구 표식 소거·초점 미탈환 검증 — document.activeElement가 인스펙터 본문 안에 없어야 한다
+    const focusInInspector = await page.evaluate(() => {
+      const active = document.activeElement;
+      const root = document.querySelector('[data-testid="model-inspector-content"]');
+      return active != null && root != null && root.contains(active);
+    });
+    expect(focusInInspector).toBe(false);
+  });
+
+  // WD-1420: 생성 POST가 진행 중인 사이 같은 종류(타입) 폼을 닫았다가 다시 열었으면, 앞 응답이 새
+  // 폼을 닫고 입력값을 버려서는 안 된다(리뷰 3항 — 대표 경로 3). 응답 자격은 "제출 시점에 잡은
+  // 카운터 === 현재 카운터"로 판정해야 폼을 다시 여는 순간 앞 제출이 무효가 된다 — 종류별 boolean
+  // 가드는 폼 열기마다 자격을 다시 줘 앞 응답을 되살리므로, 이 시나리오에서 새 폼이 닫히고 입력이
+  // 사라진다. 완료 기준: 앞 응답이 도착해도 새 폼·입력값·선택(아웃라인)이 그대로 남는다.
+  test('새 타입 POST 진행 중 같은 종류 폼을 다시 열면 앞 응답이 새 폼을 닫지 않는다 (WD-1420)', async ({ authenticatedPage: page }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await openEditMode(page);
+    // POST /entity-types 응답을 등록 후 붙잡는다(위 두 WD-1420 테스트와 같은 패턴 — 나중 등록한
+    // holdRequests route 가 먼저 받고, release 시 fallback 으로 mockApi 응답이 나간다)
+    await mockApi(page, 'POST', '/api/v1/ontology/1/entity-types',
+      createEntityTypeMutation({ id: 7, type: 'Sensor', description: '', naming: '', resolution: 'embedding', properties: [] }));
+    const held = await holdRequests(page, '/api/v1/ontology/1/entity-types', 'POST');
+    // 생성 폼 열고 'Sensor' 입력 후 Enter 제출 — 응답은 붙잡힌 채 진행 중
+    await page.getByRole('button', { name: '타입 추가' }).click();
+    await expect(page.getByTestId('entity-inspector-create')).toBeVisible();
+    await page.getByLabel('타입 이름').fill('Sensor');
+    await page.getByLabel('타입 이름').press('Enter');
+    // 요청이 실제로 붙잡혔을 때만 "응답 대기 중" 시나리오가 성립한다(위 테스트와 같은 게이트)
+    await expect.poll(() => held.count()).toBeGreaterThanOrEqual(1);
+    // 아웃라인의 Building 클릭으로 생성 폼을 닫는다 — 맥락이 "요소 선택"으로 바뀌고 선택이 Building
+    // 으로 간다(중간 상태 확인 — 이 둘은 가드와 무관하게 어느 쪽이든 성립해야 시나리오 자체가 맞다)
+    await page.getByTestId('outline-entity-2').click();
+    await expect(page.getByTestId('entity-inspector-create')).toHaveCount(0);
+    await expect(page.getByLabel('타입 이름')).toHaveValue('Building');
+    // 같은 종류의 「타입 추가」 폼을 다시 열고 다른 이름(Dup)을 입력 — 앞 응답과 무관하게 새 폼이
+    // 살아 있어야 한다(값 확인까지 해야 "폼만 겉으로 남고 입력이 버려진" 결함도 잡는다)
+    await page.getByRole('button', { name: '타입 추가' }).click();
+    const createForm = page.getByTestId('entity-inspector-create');
+    await expect(createForm).toBeVisible();
+    const dupInput = createForm.getByLabel('타입 이름');
+    await dupInput.fill('Dup');
+    await expect(dupInput).toHaveValue('Dup');
+    // 응답 해제 — 저장 칩 saving→saved 커밋에는 앞 응답의 선택 갱신(onCreated)까지 함께 실린다
+    // (위 첫 WD-1420 테스트의 게이트 주석과 같은 근거 — 처리 전에 단언을 읽으면 우연히 통과하는
+    // 희박한 패스가 생긴다)
+    held.release();
+    await expect(page.getByTestId('save-status-chip')).toHaveAttribute('data-state', 'saved');
+    // 가드 1: 앞 응답이 새 폼을 닫지 않는다 — 생성 폼이 그대로 남아 있어야 한다
+    await expect(createForm).toBeVisible();
+    // 가드 2: 새 폼에 입력한 Dup 값이 유지된다(응답이 Sensor 선택으로 갈아끼우지 않는다)
+    await expect(dupInput).toHaveValue('Dup');
+    // 가드 3: 선택이 바뀌지 않는다 — 아웃라인의 Building에는 선택 표시가 없어야 한다
+    // (새 폼이 선택 자리에 있음 — Building 으로 옮겨 가면 앞 응답이 뒤의 맥락을 덮은 것이다)
+    await expect(page.getByTestId('outline-entity-2')).not.toHaveAttribute('aria-current', 'true');
+  });
+
   test('편집 모드에서 관계 선택도 아웃라인 선택과 양방향으로 동기화된다', async ({ authenticatedPage: page }) => {
     await setupAdminAuth(page);
     await setupOntologyMocks(page);

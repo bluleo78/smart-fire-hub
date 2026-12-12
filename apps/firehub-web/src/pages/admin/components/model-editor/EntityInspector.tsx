@@ -40,7 +40,12 @@ interface Props {
   // 기다리는 사이 그 관계를 골랐으면 같이 풀어야 한다(WD-1376 리뷰 후속 ②).
   onDeleted?: (removedRelationIds?: number[]) => void;
   // 생성 성공 시 호출 — 부모가 새로 만들어진 타입을 선택 상태로 전환한다(RelationInspector와 대칭).
-  onCreated?: (entityTypeId: number) => void;
+  // submitToken 읔 제출 직전 onSubmitStart 가 반환한 "그 제출 전용" 토큰 — 응답에 실어 부모가
+  // 현재 카운터와 비교하게 한다(공유 ref 는 같은 종류 2차 제출이 앞 응답을 살려 버린다, WD-1420 fix r1).
+  onCreated?: (entityTypeId: number, submitToken?: number) => void;
+  // 생성 폼 제출 직전 호출 — 카운터를 한 칸 올린 그 제출의 토큰을 반환한다(useCallback 안정 참조,
+  // 미전달 시 토큰 없이 제출 → 응답이 실패-세이프로 무시되므로 생성 폼이 뜨는 곳은 반드시 넘긴다).
+  onSubmitStart?: () => number;
   // 생성 폼을 취소했을 때 호출 — 부모가 "생성 중" 상태를 끈다.
   onCancel?: () => void;
   // 생성 요청이 시작되는 순간 호출(WD-1384) — 제출 버튼이 disabled 되며 초점이 body 로 떨어지기 전에
@@ -219,13 +224,15 @@ function CreateEntityTypeForm({
   schema,
   mutations,
   onCreated,
+  onSubmitStart,
   onCancel,
   onCreateRequestStart,
   onCreateFailed,
 }: {
   schema: OntologySchema;
   mutations: OntologyElementMutations;
-  onCreated?: (entityTypeId: number) => void;
+  onCreated?: (entityTypeId: number, submitToken?: number) => void;
+  onSubmitStart?: () => number;
   onCancel?: () => void;
   onCreateRequestStart?: () => void;
   onCreateFailed?: () => void;
@@ -254,10 +261,14 @@ function CreateEntityTypeForm({
     // 뒤에는 브라우저가 비활성화된 버튼의 초점을 body 로 빼가 기록이 불가능하다.
     onCreateRequestStart?.();
     setSubmitting(true);
+    // 제출 토큰을 이 요청 전용으로 잡는다 — 검증을 통과해 실제로 POST 가 나가는 순간에만 잡는다.
+    // 응답이 이 토큰을 그대로 되돌려 주므로, 사이에 다른 맥락 변경·재제출이 있어도 응답이 자기
+    // 제출의 자리로만 인정된다(공유 ref 방식의 공백 차단, WD-1420 fix r1).
+    const submitToken = onSubmitStart?.();
     try {
       const result = await mutations.addEntityType({ type: trimmedType, description, naming, resolution });
       if (result?.entityType.id != null) {
-        onCreated?.(result.entityType.id);
+        onCreated?.(result.entityType.id, submitToken);
       } else {
         // 실패 응답(400 등) — 뮤테이션 공통 실행기가 오류를 삼켜 여기까지 undefined 로 온다. 생성이 끝나지
         // 않았으니 제출 순간 남긴 복구 표식을 함께 지운다(WD-1384 리뷰 지적 1) — 성공 경로의 대기 사이클이
@@ -365,6 +376,7 @@ export default function EntityInspector({
   mutations,
   onDeleted,
   onCreated,
+  onSubmitStart,
   onCancel,
   onCreateRequestStart,
   onCreateFailed,
@@ -378,6 +390,7 @@ export default function EntityInspector({
         schema={schema}
         mutations={mutations}
         onCreated={onCreated}
+        onSubmitStart={onSubmitStart}
         onCancel={onCancel}
         onCreateRequestStart={onCreateRequestStart}
         onCreateFailed={onCreateFailed}
