@@ -10,10 +10,22 @@ import { Button } from "@/components/ui/button"
 import { useDialogFocusRestore } from "@/components/ui/use-dialog-focus-restore"
 import { cn } from "@/lib/utils"
 
+/**
+ * WD-1388 리뷰 후속: Root 의 modal 값을 Content 로 넘기는 컨텍스트.
+ * aria-modal 을 Root modal 과 묶어, 비모달(modal={false}) 대화상자에 aria-modal="true" 가 붙지 않게 한다
+ * (호출처 주석 약속에 기대지 않고, CommandDialog 처럼 안쪽 Content 에 값을 넘길 길이 없는 래퍼도 따라오게).
+ */
+const DialogModalContext = React.createContext(true)
+
 function Dialog({
+  modal = true,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Root>) {
-  return <DialogPrimitive.Root data-slot="dialog" {...props} />
+  return (
+    <DialogModalContext.Provider value={modal}>
+      <DialogPrimitive.Root data-slot="dialog" modal={modal} {...props} />
+    </DialogModalContext.Provider>
+  )
 }
 
 function DialogTrigger({
@@ -69,12 +81,17 @@ function DialogContent({
     onCloseAutoFocus,
     restoreFocusRef,
   })
+  // WD-1388: Root 가 비모달이면 aria-modal 을 달지 않는다.
+  const modal = React.useContext(DialogModalContext)
 
   return (
     <DialogPortal data-slot="dialog-portal">
       <DialogOverlay />
       <DialogPrimitive.Content
         data-slot="dialog-content"
+        // WD-1388(web 과 같은 변경): ARIA APG Dialog 패턴은 모달에 aria-modal="true" 를 요구하는데 Radix Content 는 달지 않는다.
+        // Root 의 modal 값(DialogModalContext)을 따른다 — 비모달이면 달지 않는다. {...props} 앞에 둬 호출처가 덮어쓸 수 있다.
+        aria-modal={modal ? "true" : undefined}
         {...focusRestore}
         // WD-1199: grid-cols-[minmax(0,1fr)] wrap-break-word — 긴 이름이 창을 넓히지 않게 하는 AlertDialogContent 와 같은 처리.
         // 근거·감수한 점은 alert-dialog.tsx 주석 (WD-632, WD-648, WD-660).

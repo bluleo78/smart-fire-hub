@@ -72,6 +72,8 @@ function AlertDialogContent({
       <AlertDialogPrimitive.Content
         data-slot="alert-dialog-content"
         data-size={size}
+        // WD-1388: 기본 aria-modal="true"(호출처가 덮어쓸 수 있게 {...props} 앞) — 근거·주의는 dialog.tsx 주석.
+        aria-modal="true"
         {...focusRestore}
         // WD-1199: web 의 WD-632/WD-648/WD-660 과 같은 가로 폭 묶기를 옮겼다(세로 max-h·overflow 는 범위 밖).
         // grid-cols-[minmax(0,1fr)]: 암시적 auto 칸은 자식의 최소 내용 폭까지 늘어나, 공백 없는 긴 테넌트 이름이
