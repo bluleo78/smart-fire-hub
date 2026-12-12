@@ -261,10 +261,9 @@ export default function JobMonitoringTab({ form, isEditing, jobId = 0, onChange,
      '활성' 배지만 보고 감시가 되고 있다고 믿는 조용한 오설정이므로, #354의 '미등록'과 같은 방식으로
      파생 신호(활성 + 메트릭 0개)를 그대로 노출한다. 저장 자체는 막지 않는다 —
      작업을 먼저 만들고 메트릭을 나중에 추가하는 흐름이 정당하고, 이미 저장된 행에는 차단이 아무 도움이 안 된다. */
-  // 편집 폼은 토글·미동작 경고의 기존 흐름을 보존해 enabled 만 본다(편집 중에는 트리거를 곧 바꿀 수 있다).
-  const anomalyFormIdle = anomalyConfig.enabled && anomalyConfig.metrics.length === 0;
-  // 읽기 화면은 같은 판정에 트리거(ANOMALY·BOTH)를 더한다 — 스케줄 작업은 폴러 대상이 아니라 「미동작」이 아니라 꺼진 것이다 (WD-1470).
-  const anomalyIdle = anomalyFormIdle && anomalyTriggered;
+  // 켜짐 + 메트릭 0개 + 폴러 대상 트리거(ANOMALY·BOTH) — 스케줄 작업은 폴러 대상이 아니라 「미동작」이 아니라 꺼진 것이다 (WD-1470).
+  // 편집 폼도 같은 판정을 쓴다: 스케줄이면 위의 노란 「저장하면 꺼집니다」 안내가 이미 이유를 알리므로 빨간 경고를 겹쳐 띄우지 않는다(리뷰 후속).
+  const anomalyIdle = anomalyOn && anomalyConfig.metrics.length === 0;
 
   // Read-only view
   if (!isEditing) {
@@ -461,11 +460,11 @@ export default function JobMonitoringTab({ form, isEditing, jobId = 0, onChange,
                    저장 전에 알린다. 켜져 있을 때만 경고색으로 — 꺼진 상태의 빈 목록은 정상이다. */
                 <div
                   className={`text-center py-6 text-sm border rounded-lg border-dashed ${
-                    anomalyFormIdle ? 'text-destructive border-destructive/50' : 'text-muted-foreground'
+                    anomalyIdle ? 'text-destructive border-destructive/50' : 'text-muted-foreground'
                   }`}
-                  data-testid={anomalyFormIdle ? 'anomaly-idle-form-hint' : undefined}
+                  data-testid={anomalyIdle ? 'anomaly-idle-form-hint' : undefined}
                 >
-                  {anomalyFormIdle
+                  {anomalyIdle
                     ? '메트릭이 없으면 이상 탐지가 실행되지 않습니다 — 모니터링할 메트릭을 추가하세요'
                     : '모니터링할 메트릭을 추가하세요'}
                 </div>

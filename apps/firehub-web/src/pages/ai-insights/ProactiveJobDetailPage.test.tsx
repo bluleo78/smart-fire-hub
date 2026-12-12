@@ -61,8 +61,8 @@ function renderDetail(job: ReturnType<typeof createJob>, onPut?: (body: Record<s
   });
 }
 
-/** 옛 행 모양 — enabled=true 가 남은 작업(메트릭 1개). 트리거만 바꿔 쓴다 */
-function legacyAnomalyJob(triggerType: 'SCHEDULE' | 'ANOMALY' | 'BOTH') {
+/** 옛 행 모양 — enabled=true 가 남은 작업(기본은 메트릭 1개, withMetrics=false 면 0개). 트리거만 바꿔 쓴다 */
+function legacyAnomalyJob(triggerType: 'SCHEDULE' | 'ANOMALY' | 'BOTH', withMetrics = true) {
   return createJob({
     id: 1,
     triggerType,
@@ -71,9 +71,9 @@ function legacyAnomalyJob(triggerType: 'SCHEDULE' | 'ANOMALY' | 'BOTH') {
       channels: [{ type: 'CHAT', recipientUserIds: [], recipientEmails: [] }],
       anomaly: {
         enabled: true,
-        metrics: [
-          { id: 'm-1', name: '데이터셋 수', source: 'system', metricKey: 'dataset_count', pollingInterval: 300 },
-        ],
+        metrics: withMetrics
+          ? [{ id: 'm-1', name: '데이터셋 수', source: 'system', metricKey: 'dataset_count', pollingInterval: 300 }]
+          : [],
         sensitivity: 'high',
         cooldownMinutes: 45,
       },
@@ -171,6 +171,29 @@ describe('ProactiveJobDetailPage 트리거 되돌림 (WD-1470)', () => {
     const panel = await openMonitoringPanel(user);
 
     expect(panel.getByRole('switch')).toBeChecked();
+    expect(panel.queryByTestId('anomaly-schedule-hint')).not.toBeInTheDocument();
+  });
+
+  // 리뷰 후속(WD-1470): 스케줄 트리거는 저장 때 이상 탐지가 꺼지므로 「메트릭이 없으면 실행되지 않는다」는 빨간 경고를 함께 띄우면
+  // 노란 「저장하면 꺼집니다」 안내와 어긋난다 — 빨간 경고는 폴러 대상인 트리거(ANOMALY·BOTH)에서만 보인다
+  it('편집 모니터링 탭: SCHEDULE 에서 메트릭이 0개여도 「꺼집니다」 안내만 보이고 빨간 메트릭 없음 경고는 없다', async () => {
+    const { user } = renderDetail(legacyAnomalyJob('SCHEDULE', false));
+    await user.click(await screen.findByRole('button', { name: '편집' }));
+    const panel = await openMonitoringPanel(user);
+
+    expect(panel.getByTestId('anomaly-schedule-hint')).toBeInTheDocument();
+    expect(panel.queryByTestId('anomaly-idle-form-hint')).not.toBeInTheDocument();
+    expect(panel.getByText('모니터링할 메트릭을 추가하세요')).toBeInTheDocument();
+  });
+
+  it('편집 모니터링 탭: ANOMALY 에서 메트릭이 0개면 빨간 메트릭 없음 경고가 보이고 「꺼집니다」 안내는 없다', async () => {
+    const { user } = renderDetail(legacyAnomalyJob('ANOMALY', false));
+    await user.click(await screen.findByRole('button', { name: '편집' }));
+    const panel = await openMonitoringPanel(user);
+
+    expect(panel.getByTestId('anomaly-idle-form-hint')).toHaveTextContent(
+      '메트릭이 없으면 이상 탐지가 실행되지 않습니다',
+    );
     expect(panel.queryByTestId('anomaly-schedule-hint')).not.toBeInTheDocument();
   });
 });
