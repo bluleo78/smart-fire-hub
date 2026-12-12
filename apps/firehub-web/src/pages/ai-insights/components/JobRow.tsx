@@ -15,6 +15,7 @@ import { formatNextRunShortWithZone, isUnscheduledJob } from '@/lib/next-run';
 import { rowClickProps } from '@/lib/row-click';
 import { CHANNEL_TYPE_LABELS, channelTypeLabel } from '@/lib/validations/proactive-job';
 
+import { isAnomalyTrigger } from '../anomaly-trigger';
 import { OwnerIneligibleBadge } from './OwnerIneligibleBadge';
 
 function channelSummary(config: Record<string, unknown>): string {
@@ -51,7 +52,10 @@ function channelSummary(config: Record<string, unknown>): string {
  * 목록에도 같은 신호를 노출해, 상세를 열어보지 않고는 알 수 없던 조용한 오설정을 드러낸다.
  * config는 임의 JSON이라 모든 단계를 옵셔널 체이닝으로 방어한다 — 예상과 다른 모양의 행 하나가
  * 목록 전체를 백지로 만든 전례가 있다(94fe44b4). */
-function isAnomalyIdle(config: Record<string, unknown>): boolean {
+function isAnomalyIdle(config: Record<string, unknown>, triggerType: string | null | undefined): boolean {
+  // 폴러는 trigger_type 이 ANOMALY/BOTH 인 작업만 폴링한다 — SCHEDULE 작업에 옛 enabled=true 가 남아도
+  // 「이상 탐지 미동작」 안내는 틀린 정보이므로 보이지 않는다 (WD-1470).
+  if (!isAnomalyTrigger(triggerType)) return false;
   const anomaly = config?.anomaly as { enabled?: unknown; metrics?: unknown } | undefined;
   if (!anomaly || anomaly.enabled !== true) return false;
   return !Array.isArray(anomaly.metrics) || anomaly.metrics.length === 0;
@@ -117,7 +121,7 @@ export const JobRow = memo(function JobRow({
           {job.ownerEligible === false && (
             <OwnerIneligibleBadge reason={job.ownerIneligibleReason} variant="inline" />
           )}
-          {isAnomalyIdle(job.config) && (
+          {isAnomalyIdle(job.config, job.triggerType) && (
             <span
               className="text-xs text-destructive font-medium"
               data-testid="anomaly-idle"

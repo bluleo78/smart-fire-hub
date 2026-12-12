@@ -38,7 +38,7 @@ const job = {
 const handlers = { onToggle: vi.fn(), onClone: vi.fn(), onExecute: vi.fn() };
 
 /** 행과 무관한 부모 상태만 바꿔 다시 그리게 하는 래퍼 — 렌더마다 새 JobRow element 를 만든다 */
-function Parent({ requestedEnabled }: { requestedEnabled?: boolean }) {
+function Parent({ requestedEnabled, row = job }: { requestedEnabled?: boolean; row?: ProactiveJob }) {
   const [count, setCount] = useState(0);
   return (
     <MemoryRouter>
@@ -47,7 +47,7 @@ function Parent({ requestedEnabled }: { requestedEnabled?: boolean }) {
         <Table>
           <TableBody>
             <JobRow
-              job={job}
+              job={row}
               now={FIXED_NOW}
               canWrite
               requestedEnabled={requestedEnabled}
@@ -84,5 +84,26 @@ describe('JobRow (WD-1401)', () => {
     const { rerender } = render(<Parent />);
     rerender(<Parent requestedEnabled={false} />);
     expect(linkRender).toHaveBeenCalledTimes(2);
+  });
+
+  // WD-1470 — 폴러는 trigger_type ANOMALY/BOTH 만 폴링한다. SCHEDULE 에 옛 enabled=true 가 남아도 「미동작」 안내는 거짓이다.
+  describe('이상 탐지 미동작 안내 (WD-1470)', () => {
+    const withAnomaly = (triggerType: string): ProactiveJob =>
+      ({
+        ...job,
+        triggerType,
+        config: { channels: ['CHAT'], anomaly: { enabled: true, metrics: [] } },
+      }) as unknown as ProactiveJob;
+
+    it('SCHEDULE 작업은 enabled=true·메트릭 0개여도 안내를 보이지 않는다', () => {
+      render(<Parent row={withAnomaly('SCHEDULE')} />);
+      expect(screen.getByText('일일 리포트')).toBeInTheDocument();
+      expect(screen.queryByTestId('anomaly-idle')).not.toBeInTheDocument();
+    });
+
+    it('ANOMALY 작업은 enabled=true·메트릭 0개면 안내를 보인다', () => {
+      render(<Parent row={withAnomaly('ANOMALY')} />);
+      expect(screen.getByTestId('anomaly-idle')).toBeInTheDocument();
+    });
   });
 });

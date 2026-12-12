@@ -35,7 +35,8 @@ async function setupJobWithConfig(
   page: Parameters<typeof mockApi>[0],
   config: Record<string, unknown>,
 ) {
-  const job = createJob({ id: 1, name: 'ZZ-이상탐지-작업', config });
+  // 폴러는 trigger_type ANOMALY/BOTH 만 폴링하므로 이상 탐지 시나리오는 ANOMALY 트리거여야 한다 (WD-1470)
+  const job = createJob({ id: 1, name: 'ZZ-이상탐지-작업', triggerType: 'ANOMALY', config });
   await mockApi(page, 'GET', '/api/v1/proactive/jobs/1', job);
   await mockApi(page, 'GET', '/api/v1/proactive/jobs/1/executions', []);
   await mockApi(page, 'GET', '/api/v1/proactive/jobs/1/anomaly-events', []);
@@ -100,10 +101,16 @@ test.describe('스마트 작업 — 메트릭 0개 이상 탐지 (#362)', () => 
   test('목록에서도 메트릭 0개 이상 탐지 작업을 구별할 수 있다', async ({
     authenticatedPage: page,
   }) => {
-    const idle = createJob({ id: 1, name: 'ZZ-메트릭없음', config: anomalyConfig([]) });
+    const idle = createJob({
+      id: 1,
+      name: 'ZZ-메트릭없음',
+      triggerType: 'ANOMALY',
+      config: anomalyConfig([]),
+    });
     const healthy = createJob({
       id: 2,
       name: 'ZZ-메트릭있음',
+      triggerType: 'ANOMALY',
       config: anomalyConfig([SYSTEM_METRIC]),
     });
     // config가 비어 있는 일반 스케줄 작업 — 옵셔널 체이닝 가드가 뚫리면 여기서 목록이 깨진다
@@ -138,6 +145,7 @@ test.describe('스마트 작업 — 메트릭 0개 이상 탐지 (#362)', () => 
     const nullMetrics = createJob({
       id: 2,
       name: 'ZZ-metrics널',
+      triggerType: 'ANOMALY',
       config: { anomaly: { enabled: true } },
     });
 
