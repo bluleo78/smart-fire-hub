@@ -73,6 +73,9 @@ function DialogContent({
       <DialogOverlay />
       <DialogPrimitive.Content
         data-slot="dialog-content"
+        // WD-1388: ARIA APG Dialog 패턴은 모달에 aria-modal="true" 를 요구하는데 Radix Content 는 달지 않는다(배경은 hideOthers 로만 숨김).
+        // 기본 true 를 {...props} 앞에 둬 호출처가 덮어쓸 수 있다 — Root 에 modal={false} 를 주는 곳은 aria-modal={false} 도 함께 넘긴다.
+        aria-modal="true"
         {...focusRestore}
         // grid-cols-[minmax(0,1fr)] wrap-break-word: 긴 이름이 창을 넓히지 않게 하는 AlertDialogContent 와 같은 처리 — 근거·감수한 점은 alert-dialog.tsx 주석 (WD-632, WD-648)
         // 일반 Dialog 에서 break-word 상속은 예전과 다른 새 동작이다(WD-660): 기존 pre-wrap 블록은 일부러 감기게 만든 것이고(break-words·break-all·wrapLongLines), whitespace-pre 블록은 영향이 없다.

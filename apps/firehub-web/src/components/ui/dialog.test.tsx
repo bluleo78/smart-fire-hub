@@ -53,3 +53,33 @@ describe('DialogContent — 높이 제한·세로 스크롤 (WD-1110)', () => {
     expect(onClick).toHaveBeenCalledTimes(1);
   });
 });
+
+/**
+ * 공용 DialogContent aria-modal 단위 테스트(WD-1388).
+ *
+ * Radix Content 는 aria-modal 을 달지 않아, 스크린리더가 뒤쪽 내용을 계속 탐색 대상으로 본다.
+ * 기본값 "true" 와 호출처 덮어쓰기(`{...props}` 가 뒤에 오는 순서)를 고정한다.
+ */
+describe('DialogContent — aria-modal (WD-1388)', () => {
+  it('열린 대화상자는 aria-modal="true" 를 갖는다', () => {
+    render(
+      <Dialog open>
+        <DialogContent showCloseButton={false} aria-describedby={undefined}>
+          <DialogTitle>제목</DialogTitle>
+        </DialogContent>
+      </Dialog>,
+    );
+    expect(screen.getByRole('dialog').getAttribute('aria-modal')).toBe('true');
+  });
+
+  it('호출처가 aria-modal={false} 를 주면 그 값을 쓴다', () => {
+    render(
+      <Dialog open>
+        <DialogContent showCloseButton={false} aria-describedby={undefined} aria-modal={false}>
+          <DialogTitle>제목</DialogTitle>
+        </DialogContent>
+      </Dialog>,
+    );
+    expect(screen.getByRole('dialog').getAttribute('aria-modal')).toBe('false');
+  });
+});
