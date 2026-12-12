@@ -5,6 +5,7 @@
  */
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { SearchableSelect } from './searchable-select';
@@ -18,6 +19,8 @@ beforeAll(() => {
   };
   Element.prototype.scrollIntoView ??= () => {};
 });
+
+type User = ReturnType<typeof userEvent.setup>;
 
 const OPTIONS = [
   { value: 'a', label: '가' },
@@ -204,6 +207,92 @@ describe('SearchableSelect 서버 검색 알림 (WD-1413)', () => {
     expect(screen.queryByText('결과 없음')).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '다시 시도' }));
     expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  // Space 는 cmdk 루트가 다루지 않아 가드 없이도 통과하는 회귀 방지용이고, Enter 가 가드의 실제 대상이다(WD-1462)
+  it.each([
+    ['Enter', '{Enter}'],
+    ['Space', ' '],
+  ])('「다시 시도」에 포커스를 두고 %s 를 누르면 onRetry 만 부르고 항목은 선택되지 않는다(WD-1462)', async (_name, key) => {
+    const user = userEvent.setup();
+    const onRetry = vi.fn();
+    const onChange = vi.fn();
+    render(
+      <SearchableSelect error onRetry={onRetry} allowClear options={[{ value: 'a', label: '가' }]} onChange={onChange} />,
+    );
+    await user.click(screen.getByRole('combobox'));
+    // 키보드로 「다시 시도」에 포커스를 둔 채 키를 누른다 — cmdk 가 키를 가로채 선택 항목을 고르면 안 된다
+    screen.getByRole('button', { name: '다시 시도' }).focus();
+    await user.keyboard(key);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  /** onRetry 에서 loading 으로 바뀌어 「다시 시도」 버튼이 언마운트되는 부모를 흉내 낸다(WD-1462) */
+  function RetryHarness({ onRetry }: { onRetry: () => void }) {
+    const [loading, setLoading] = useState(false);
+    return (
+      <SearchableSelect
+        error
+        loading={loading}
+        onRetry={() => {
+          onRetry();
+          setLoading(true);
+        }}
+        options={OPTIONS}
+        onChange={vi.fn()}
+      />
+    );
+  }
+
+  // 버튼이 사라지면 브라우저 초점이 body 로 빠지므로, 검색 칸으로 되돌려 키보드 사용자가 이어서 쓸 수 있어야 한다
+  it.each([
+    ['Enter 키', async (user: User, retry: HTMLElement) => {
+      retry.focus();
+      await user.keyboard('{Enter}');
+    }],
+    ['마우스 클릭', async (user: User, retry: HTMLElement) => {
+      await user.click(retry);
+    }],
+  ])('「다시 시도」를 %s 로 누르면 onRetry 를 부르고, 버튼이 사라져도 초점이 검색 칸으로 돌아간다(WD-1462)', async (_name, act) => {
+    const user = userEvent.setup();
+    const onRetry = vi.fn();
+    render(<RetryHarness onRetry={onRetry} />);
+    await user.click(screen.getByRole('combobox'));
+    const retry = screen.getByRole('button', { name: '다시 시도' });
+    await act(user, retry);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    // 버튼이 실제로 언마운트됐는지 — 아니면 초점 단언이 헛시험이 된다
+    expect(screen.queryByRole('button', { name: '다시 시도' })).not.toBeInTheDocument();
+    expect(screen.getByPlaceholderText('검색...')).toHaveFocus();
+  });
+
+  it('「다시 시도」 버튼 초점 중 ArrowDown·ArrowUp·Home·End 는 cmdk 강조 항목을 옮기지 않는다(WD-1462)', async () => {
+    const user = userEvent.setup();
+    const options = [
+      { value: 'a', label: '가' },
+      { value: 'b', label: '나' },
+      { value: 'c', label: '다' },
+    ];
+    render(<SearchableSelect error onRetry={vi.fn()} options={options} onChange={vi.fn()} />);
+    await user.click(screen.getByRole('combobox'));
+    const selected = () => screen.getAllByRole('option').find((o) => o.getAttribute('aria-selected') === 'true')?.textContent;
+    const first = selected();
+    expect(first).toBe('가');
+    screen.getByRole('button', { name: '다시 시도' }).focus();
+    for (const key of ['{ArrowDown}', '{ArrowDown}', '{ArrowUp}', '{End}', '{Home}']) {
+      await user.keyboard(key);
+      expect(selected()).toBe(first);
+    }
+  });
+
+  it('「다시 시도」 버튼 초점에서 Escape 는 막지 않아 팝업이 닫힌다(WD-1462)', async () => {
+    const user = userEvent.setup();
+    render(<SearchableSelect error onRetry={vi.fn()} options={OPTIONS} onChange={vi.fn()} />);
+    await user.click(screen.getByRole('combobox'));
+    screen.getByRole('button', { name: '다시 시도' }).focus();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
   it('error 이면서 loading 이면(다시 불러오는 중) 「검색 중...」이 먼저다(리뷰)', async () => {
