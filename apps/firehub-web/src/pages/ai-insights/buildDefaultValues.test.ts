@@ -28,11 +28,45 @@ describe('buildDefaultValues channels 기본값 (WD-1485)', () => {
     expect(buildDefaultValues({ ...job('SCHEDULE', {}), config }).config.channels).toEqual(chatDefault);
   });
 
+  // WD-1488: 옛 기대는 「목록이 아닌 값이면 빈 목록」이었으나, 편집기가 채팅을 항상 켜 보이므로 폼 값에도 채팅을 보정한다.
   it.each([
     ['문자열', { channels: 'CHAT' }],
     ['맵', { channels: {} }],
-  ])('channels 가 %s 이면 기본값을 채우지 않는다', (_name, config) => {
-    expect(buildDefaultValues({ ...job('SCHEDULE', {}), config }).config.channels).toEqual([]);
+  ])('channels 가 %s 이면 채팅만 채운다(WD-1488)', (_name, config) => {
+    expect(buildDefaultValues({ ...job('SCHEDULE', {}), config }).config.channels).toEqual(chatDefault);
+  });
+});
+
+/** WD-1488: 편집기는 채팅을 항상 켜 보이므로 폼 값에도 채팅이 항상 들어 있어야 저장 값과 어긋나지 않는다. */
+describe('buildDefaultValues 채팅 보정 (WD-1488)', () => {
+  const chat = { type: 'CHAT', recipientUserIds: [], recipientEmails: [] };
+  const build = (channels: unknown) =>
+    buildDefaultValues({ ...job('SCHEDULE', {}), config: { channels } }).config.channels;
+
+  it('이메일만 있으면 채팅을 맨 앞에 더하고 이메일의 수신자·모르는 키는 보존한다', () => {
+    const email = { type: 'EMAIL', recipientUserIds: [3], recipientEmails: ['a@b.c'], attachPdf: true };
+    expect(build([email])).toEqual([chat, email]);
+  });
+
+  it('채팅이 이미 있으면(옛 문자열 형식 포함) 중복 없이 그대로 둔다', () => {
+    expect(build(['CHAT'])).toEqual([chat]);
+    expect(build([' chat '])).toEqual([chat]);
+    const c = { type: 'CHAT', recipientUserIds: [7], recipientEmails: [] };
+    expect(build([c])).toEqual([c]);
+  });
+
+  it('채팅이 뒤쪽에 있으면 순서를 유지하고 앞에 더하지 않는다', () => {
+    const email = { type: 'EMAIL', recipientUserIds: [], recipientEmails: [] };
+    const c = { type: 'CHAT', recipientUserIds: [7], recipientEmails: [] };
+    expect(build([email, c])).toEqual([email, c]);
+  });
+
+  it('모르는 type 만 있어 정규화 뒤 빈 목록이면 채팅만 남는다', () => {
+    expect(build([{ foo: 1 }, 5])).toEqual([chat]);
+  });
+
+  it('새 작업 기본값은 그대로 채팅 하나다', () => {
+    expect(buildDefaultValues().config.channels).toEqual([chat]);
   });
 });
 
