@@ -4,13 +4,16 @@ import com.smartfirehub.global.platformdb.PlatformLocks;
 import com.smartfirehub.global.platformdb.mybatis.InChunks;
 import com.smartfirehub.global.platformdb.mybatis.PlatformMyBatisRepository;
 import com.smartfirehub.global.platformdb.mybatis.PlatformText;
+import com.smartfirehub.global.util.LikePatternUtils;
 import com.smartfirehub.user.dto.UserResponse;
 import com.smartfirehub.user.repository.UserRepository;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -138,6 +141,28 @@ public class MyBatisUserRepository implements UserRepository {
       result.addAll(mapper.selectActiveMembersByIds(tenantId, chunk));
     }
     return result;
+  }
+
+  /**
+   * 주소가 포함된 구성원 후보(WD-1459) — 정확한 대조는 호출자가 자바 규칙으로 한다(인터페이스 설명 참고). 주소마다 {@link
+   * LikePatternUtils#containsPattern} 으로 이스케이프한 포함 패턴을 만들어 IN 한도 단위로 나눠 조회하고, 여러 묶음에 걸려 나온 같은 구성원은
+   * 한 번만 남긴다.
+   */
+  @Override
+  public List<UserResponse> findMemberCandidatesByEmails(
+      long tenantId, Collection<String> normalizedEmails) {
+    if (normalizedEmails == null || normalizedEmails.isEmpty()) {
+      return List.of();
+    }
+    List<String> patterns =
+        normalizedEmails.stream().distinct().map(LikePatternUtils::containsPattern).toList();
+    Map<Long, UserResponse> result = new LinkedHashMap<>();
+    for (List<String> chunk : InChunks.of(patterns)) {
+      for (UserResponse user : mapper.selectMemberCandidatesByEmailPatterns(tenantId, chunk)) {
+        result.putIfAbsent(user.id(), user);
+      }
+    }
+    return new ArrayList<>(result.values());
   }
 
   @Override

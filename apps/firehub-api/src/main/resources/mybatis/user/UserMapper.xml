@@ -99,6 +99,14 @@
        AND u.id IN <foreach collection="ids" item="i" open="(" separator="," close=")">#{i}</foreach>
   </select>
 
+  <!-- 메일 주소 후보(WD-1459): 포함 패턴(이스케이프 끝난 값)에 하나라도 맞는 구성원. SQL TRIM 은 공백만 지워 자바 trim 과 어긋나므로
+       정확 일치 대신 넓게 고르고, 정확한 대조는 서비스가 한다. -->
+  <select id="selectMemberCandidatesByEmailPatterns" resultMap="userRow">
+    SELECT <include refid="userColumns"/> <include refid="fromUser"/>
+     WHERE <include refid="inTenant"/>
+       AND <foreach collection="patterns" item="p" open="(" separator=" OR " close=")">LOWER(u.email) LIKE LOWER(#{p}) ESCAPE '\'</foreach>
+  </select>
+
   <select id="countInTenant" resultType="long">
     SELECT COUNT(*) <include refid="fromUser"/> WHERE <include refid="inTenant"/> <include refid="searchFilter"/>
   </select>

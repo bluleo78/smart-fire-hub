@@ -27,6 +27,7 @@ import org.jooq.Field;
 import org.jooq.Record;
 import org.jooq.SelectField;
 import org.jooq.Table;
+import org.jooq.impl.DSL;
 import org.springframework.stereotype.Repository;
 
 /** UserRepository 의 jOOQ(PostgreSQL) 구현 — WD-485. */
@@ -242,6 +243,26 @@ public class JooqUserRepository implements UserRepository {
       return List.of();
     }
     Condition condition = memberOfTenant(tenantId).and(USER.ID.in(ids));
+    return dsl.select(USER_FIELDS).from(USER).where(condition).fetch(this::mapToUserResponse);
+  }
+
+  /**
+   * 주소가 포함된 구성원 후보(WD-1459) — 정확한 대조는 호출자가 자바 규칙으로 한다(인터페이스 설명 참고). 와일드카드는 {@link
+   * LikePatternUtils#containsPattern} 으로 이스케이프하고, 주소마다 조건을 OR 로 묶는다. 한 행은 한 번만 나온다.
+   */
+  @Override
+  public List<UserResponse> findMemberCandidatesByEmails(
+      long tenantId, Collection<String> normalizedEmails) {
+    if (normalizedEmails == null || normalizedEmails.isEmpty()) {
+      return List.of();
+    }
+    Condition anyAddress =
+        DSL.or(
+            normalizedEmails.stream()
+                .distinct()
+                .map(e -> USER.EMAIL.likeIgnoreCase(LikePatternUtils.containsPattern(e), '\\'))
+                .toList());
+    Condition condition = inTenant(tenantId).and(anyAddress);
     return dsl.select(USER_FIELDS).from(USER).where(condition).fetch(this::mapToUserResponse);
   }
 

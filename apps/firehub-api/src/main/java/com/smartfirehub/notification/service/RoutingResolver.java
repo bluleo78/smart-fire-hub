@@ -56,7 +56,8 @@ public class RoutingResolver {
     }
 
     boolean forced = false;
-    if (resolved.isEmpty()) {
+    // 폴백을 막은 수신자(다른 Recipient 로 이미 앱 알림을 받는 사용자)는 빈 채널 목록 그대로 — 행도 안내도 만들지 않는다(WD-1459).
+    if (resolved.isEmpty() && !recipient.suppressChatFallback()) {
       resolved.add(ChannelType.CHAT);
       forced = true;
     }

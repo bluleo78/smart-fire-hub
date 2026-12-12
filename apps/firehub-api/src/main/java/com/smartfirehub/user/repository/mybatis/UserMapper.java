@@ -43,6 +43,13 @@ public interface UserMapper {
   List<UserResponse> selectActiveMembersByIds(
       @Param("tenantId") Long tenantId, @Param("ids") List<Long> ids);
 
+  /**
+   * 테넌트 구성원(ACTIVE·SUSPENDED) 중 {@code LOWER(email)} 이 포함 패턴 하나라도 맞는 후보(WD-1459). 패턴은 호출자가 와일드카드를
+   * 이스케이프해 만든다({@code ESCAPE '\'}) — 정확한 대조는 서비스가 자바 규칙으로 한다.
+   */
+  List<UserResponse> selectMemberCandidatesByEmailPatterns(
+      @Param("tenantId") Long tenantId, @Param("patterns") List<String> patterns);
+
   long countInTenant(@Param("tenantId") Long tenantId, @Param("pattern") String pattern);
 
   int update(

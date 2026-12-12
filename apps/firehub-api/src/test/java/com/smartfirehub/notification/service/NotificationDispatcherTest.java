@@ -105,6 +105,21 @@ class NotificationDispatcherTest {
     assertThat(captor.getValue().channelType()).isEqualTo(ChannelType.CHAT);
   }
 
+  /** WD-1459: 라우팅이 빈 채널 목록(폴백 억제)을 돌려주면 outbox 행도 안내도 만들지 않는다. */
+  @Test
+  void enqueue_emptyResolvedWithoutForcedFallback_insertsNothing() {
+    Recipient r = new Recipient(1L, null, EnumSet.of(ChannelType.EMAIL), true);
+    NotificationRequest req =
+        new NotificationRequest(
+            "TEST_EVENT", null, 99L, UUID.randomUUID(), samplePayload(), null, List.of(r));
+    when(routingResolver.resolve(r))
+        .thenReturn(new ResolvedRouting(List.of(), Map.of(ChannelType.EMAIL, "OPTED_OUT"), false));
+
+    enabled().enqueue(req);
+
+    verify(outboxRepo, never()).insertIfAbsent(any());
+  }
+
   @Test
   void enqueue_disabledFlag_doesNothing() {
     Recipient r = new Recipient(1L, null, EnumSet.of(ChannelType.CHAT));

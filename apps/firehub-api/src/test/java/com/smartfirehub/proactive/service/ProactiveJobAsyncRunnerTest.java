@@ -841,13 +841,29 @@ class ProactiveJobAsyncRunnerTest {
     assertThat(request.recipients()).hasSize(2);
   }
 
-  /** WD-1459 리뷰: 외부 주소 → 구성원 조회가 실패하면 외부 주소는 UNKNOWN 으로 닫는다(원문을 싣지 않는다). */
+  /**
+   * WD-1459 리뷰: 메일 주소 → 구성원 조회가 실패하면 공유 여부를 알 수 없으므로 외부 주소와 등록 수신자의 <b>메일</b>은 UNKNOWN 으로 닫는다. 리뷰
+   * 후속: 사용자 id 로 가는 CHAT 은 주소와 무관하므로 가리지 않는다 — 수신자 20 의 CHAT 은 원문 요청, EMAIL 과 외부 주소는 가린 요청으로 정확히 두
+   * 요청이 나간다.
+   */
   @Test
-  void outbox_recipientEmailLookupFails_externalFailsClosed() {
+  void outbox_recipientEmailLookupFails_emailFailsClosed_chatUnmasked() {
     stubResultForDelivery();
     org.springframework.test.util.ReflectionTestUtils.setField(
         runner, "notificationOutboxEnabled", true);
-    stubJobWithConfig(emailConfigWithExternal());
+    stubJobWithConfig(
+        Map.of(
+            "channels",
+            List.of(
+                Map.of(
+                    "type", "CHAT", "recipientUserIds", List.of(20), "recipientEmails", List.of()),
+                Map.of(
+                    "type",
+                    "EMAIL",
+                    "recipientUserIds",
+                    List.of(20),
+                    "recipientEmails",
+                    List.of("B@X.com")))));
     when(reportDeliveryAccessResolver.resolveRecipients(eq(EXECUTION_ID), any()))
         .thenReturn(
             Map.of(USER_ID, ReportDeliveryAccess.VISIBLE, 20L, ReportDeliveryAccess.VISIBLE));
@@ -858,14 +874,36 @@ class ProactiveJobAsyncRunnerTest {
     ArgumentCaptor<com.smartfirehub.notification.NotificationRequest> captor =
         ArgumentCaptor.forClass(com.smartfirehub.notification.NotificationRequest.class);
     verify(notificationDispatcher, times(2)).enqueue(captor.capture());
-    com.smartfirehub.notification.NotificationRequest external =
-        captor.getAllValues().stream()
-            .filter(r -> r.recipients().stream().anyMatch(rc -> rc.userId() == null))
-            .findFirst()
-            .orElseThrow();
-    assertThat(external.standardPayload().title()).isEqualTo("테스트 잡");
-    assertThat(external.standardPayload().summary())
+    com.smartfirehub.notification.NotificationRequest chat = captor.getAllValues().get(0);
+    com.smartfirehub.notification.NotificationRequest mail = captor.getAllValues().get(1);
+    // CHAT: 원문 그대로
+    assertThat(chat.standardPayload().title()).isEqualTo("리포트");
+    assertThat(chat.standardPayload().summary()).isEqualTo("요약 내용");
+    assertThat(chat.recipients())
+        .singleElement()
+        .satisfies(
+            rc -> {
+              assertThat(rc.userId()).isEqualTo(20L);
+              assertThat(rc.requestedChannels())
+                  .containsExactly(com.smartfirehub.notification.ChannelType.CHAT);
+            });
+    // EMAIL: 등록 수신자(20)의 메일과 외부 주소 모두 UNKNOWN 으로 가린다
+    assertThat(mail.standardPayload().title()).isEqualTo("테스트 잡");
+    assertThat(mail.standardPayload().summary())
         .isEqualTo(ReportDeliveryAccess.UNKNOWN.shortNotice());
+    assertThat(mail.recipients())
+        .extracting(
+            com.smartfirehub.notification.Recipient::userId,
+            com.smartfirehub.notification.Recipient::externalAddressIfAny)
+        .containsExactly(
+            org.assertj.core.api.Assertions.tuple(20L, null),
+            org.assertj.core.api.Assertions.tuple(null, "B@X.com"));
+    assertThat(mail.recipients())
+        .allSatisfy(
+            rc ->
+                assertThat(rc.requestedChannels())
+                    .containsExactly(com.smartfirehub.notification.ChannelType.EMAIL));
+    verify(executionRepository).updateDeliveredChannels(EXECUTION_ID, List.of("CHAT", "EMAIL"));
   }
 
   /**
@@ -907,6 +945,232 @@ class ProactiveJobAsyncRunnerTest {
             .orElseThrow();
     assertThat(external.standardPayload().summary())
         .isEqualTo(ReportDeliveryAccess.BLOCKED.shortNotice());
+  }
+
+  /** 수신자 20 이 CHAT·EMAIL 로 받고, 그 주소를 수신자가 아닌 BLOCKED 구성원(30)과 함께 쓰는 설정·스텁. */
+  private void stubRecipientSharingAddressWithBlockedMember() {
+    stubJobWithConfig(
+        Map.of(
+            "channels",
+            List.of(
+                Map.of(
+                    "type", "CHAT", "recipientUserIds", List.of(20), "recipientEmails", List.of()),
+                Map.of(
+                    "type",
+                    "EMAIL",
+                    "recipientUserIds",
+                    List.of(20),
+                    "recipientEmails",
+                    List.of()))));
+    when(recipientResolver.activeUsers(any()))
+        .thenReturn(
+            List.of(
+                new com.smartfirehub.user.dto.UserResponse(
+                    20L, "r20", " Shared@X.com ", "수신자", true, null)));
+    when(recipientResolver.membersByEmail(any()))
+        .thenReturn(Map.of("shared@x.com", List.of(20L, 30L)));
+    when(reportDeliveryAccessResolver.resolveRecipients(eq(EXECUTION_ID), any()))
+        .thenReturn(
+            Map.of(
+                USER_ID,
+                ReportDeliveryAccess.VISIBLE,
+                20L,
+                ReportDeliveryAccess.VISIBLE,
+                30L,
+                ReportDeliveryAccess.BLOCKED));
+  }
+
+  /**
+   * WD-1459 리뷰 후속: 등급이 높은 등록 수신자(20, VISIBLE)가 수신자가 아닌 BLOCKED 구성원(30)과 같은 주소를 쓰면, 그 주소로 원문이 나가 30
+   * 도 읽으므로 20 의 <b>메일</b>은 가린 payload 로 나간다 — 공유 구성원도 판정 대상에 들어간다. 20 의 CHAT 은 본인만 보므로 원문
+   * 그대로다(EMAIL 만 떼어 나눈 두 요청).
+   */
+  @Test
+  void outbox_recipientSharesAddressWithBlockedMember_emailMasked_chatUnmasked() {
+    stubResultForDelivery();
+    org.springframework.test.util.ReflectionTestUtils.setField(
+        runner, "notificationOutboxEnabled", true);
+    stubRecipientSharingAddressWithBlockedMember();
+
+    runner.executeJob(JOB_ID, USER_ID, null);
+
+    @SuppressWarnings("unchecked")
+    ArgumentCaptor<java.util.Collection<String>> addresses =
+        ArgumentCaptor.forClass(java.util.Collection.class);
+    verify(recipientResolver).membersByEmail(addresses.capture());
+    assertThat(addresses.getValue()).contains("shared@x.com");
+    @SuppressWarnings("unchecked")
+    ArgumentCaptor<java.util.Collection<Long>> ids =
+        ArgumentCaptor.forClass(java.util.Collection.class);
+    verify(reportDeliveryAccessResolver).resolveRecipients(eq(EXECUTION_ID), ids.capture());
+    assertThat(ids.getValue()).contains(20L, 30L);
+    ArgumentCaptor<com.smartfirehub.notification.NotificationRequest> captor =
+        ArgumentCaptor.forClass(com.smartfirehub.notification.NotificationRequest.class);
+    verify(notificationDispatcher, times(2)).enqueue(captor.capture());
+    com.smartfirehub.notification.NotificationRequest chat = captor.getAllValues().get(0);
+    com.smartfirehub.notification.NotificationRequest mail = captor.getAllValues().get(1);
+    assertThat(chat.standardPayload().summary()).isEqualTo("요약 내용");
+    assertThat(chat.recipients().get(0).requestedChannels())
+        .containsExactly(com.smartfirehub.notification.ChannelType.CHAT);
+    assertThat(mail.standardPayload().summary())
+        .isEqualTo(ReportDeliveryAccess.BLOCKED.shortNotice());
+    assertThat(mail.recipients())
+        .singleElement()
+        .satisfies(
+            rc -> {
+              assertThat(rc.userId()).isEqualTo(20L);
+              assertThat(rc.requestedChannels())
+                  .containsExactly(com.smartfirehub.notification.ChannelType.EMAIL);
+            });
+    verify(executionRepository).updateDeliveredChannels(EXECUTION_ID, List.of("CHAT", "EMAIL"));
+  }
+
+  /** 직접 경로: 같은 상황에서 채널에 넘기는 audience 의 개인 판정(CHAT 용)은 그대로이고 메일 판정만 가려진다. */
+  @Test
+  void direct_recipientSharesAddressWithBlockedMember_onlyEmailVerdictFolded() {
+    stubResultForDelivery();
+    stubRecipientSharingAddressWithBlockedMember();
+
+    runner.executeJob(JOB_ID, USER_ID, null);
+
+    ArgumentCaptor<DeliveryAudience> audience = ArgumentCaptor.forClass(DeliveryAudience.class);
+    verify(chatChannel).deliver(any(), eq(EXECUTION_ID), any(), audience.capture());
+    assertThat(audience.getValue().forUser(20L)).isEqualTo(ReportDeliveryAccess.VISIBLE);
+    assertThat(audience.getValue().forEmailUser(20L)).isEqualTo(ReportDeliveryAccess.BLOCKED);
+    assertThat(audience.getValue().forUser(30L)).isEqualTo(ReportDeliveryAccess.BLOCKED);
+  }
+
+  /**
+   * WD-1459 리뷰 후속: 소유자의 주소도 주소 조회에 들어간다 — 수신자를 비워 소유자에게 보낼 때 그 주소를 BLOCKED 구성원(30)이 함께 쓰면 소유자의
+   * 메일(ownerEmail)은 가리고, 소유자의 CHAT(개인 판정)은 그대로 둔다.
+   */
+  @Test
+  void ownerSharesAddressWithBlockedMember_ownerEmailMasked_ownerChatUnmasked() {
+    stubResultForDelivery();
+    org.springframework.test.util.ReflectionTestUtils.setField(
+        runner, "notificationOutboxEnabled", true);
+    stubJobWithConfig(
+        Map.of(
+            "channels",
+            List.of(
+                Map.of("type", "CHAT", "recipientUserIds", List.of(), "recipientEmails", List.of()),
+                Map.of(
+                    "type",
+                    "EMAIL",
+                    "recipientUserIds",
+                    List.of(),
+                    "recipientEmails",
+                    List.of()))));
+    when(recipientResolver.activeUsers(List.of(USER_ID)))
+        .thenReturn(
+            List.of(
+                new com.smartfirehub.user.dto.UserResponse(
+                    USER_ID, "owner", "Owner@X.com", "주인", true, null)));
+    when(recipientResolver.membersByEmail(any()))
+        .thenReturn(Map.of("owner@x.com", List.of(USER_ID, 30L)));
+    when(reportDeliveryAccessResolver.resolveRecipients(eq(EXECUTION_ID), any()))
+        .thenReturn(Map.of(30L, ReportDeliveryAccess.BLOCKED));
+
+    runner.executeJob(JOB_ID, USER_ID, null);
+
+    @SuppressWarnings("unchecked")
+    ArgumentCaptor<java.util.Collection<String>> addresses =
+        ArgumentCaptor.forClass(java.util.Collection.class);
+    verify(recipientResolver).membersByEmail(addresses.capture());
+    assertThat(addresses.getValue()).containsExactly("owner@x.com");
+    ArgumentCaptor<com.smartfirehub.notification.NotificationRequest> captor =
+        ArgumentCaptor.forClass(com.smartfirehub.notification.NotificationRequest.class);
+    verify(notificationDispatcher, times(2)).enqueue(captor.capture());
+    com.smartfirehub.notification.NotificationRequest chat = captor.getAllValues().get(0);
+    com.smartfirehub.notification.NotificationRequest mail = captor.getAllValues().get(1);
+    assertThat(chat.standardPayload().summary()).isEqualTo("요약 내용");
+    assertThat(chat.recipients())
+        .singleElement()
+        .satisfies(
+            rc -> {
+              assertThat(rc.userId()).isEqualTo(USER_ID);
+              assertThat(rc.requestedChannels())
+                  .containsExactly(com.smartfirehub.notification.ChannelType.CHAT);
+            });
+    assertThat(mail.standardPayload().summary())
+        .isEqualTo(ReportDeliveryAccess.BLOCKED.shortNotice());
+    assertThat(mail.recipients())
+        .singleElement()
+        .satisfies(
+            rc -> {
+              assertThat(rc.userId()).isEqualTo(USER_ID);
+              assertThat(rc.requestedChannels())
+                  .containsExactly(com.smartfirehub.notification.ChannelType.EMAIL);
+            });
+  }
+
+  /** 직접 경로: 소유자 주소 공유 시 audience 의 ownerEmail 만 가려지고 소유자 개인 판정(forUser)은 VISIBLE 이다. */
+  @Test
+  void direct_ownerSharesAddressWithBlockedMember_onlyOwnerEmailFolded() {
+    stubResultForDelivery();
+    stubJobWithConfig(
+        Map.of(
+            "channels",
+            List.of(
+                Map.of("type", "CHAT", "recipientUserIds", List.of(), "recipientEmails", List.of()),
+                Map.of(
+                    "type",
+                    "EMAIL",
+                    "recipientUserIds",
+                    List.of(),
+                    "recipientEmails",
+                    List.of()))));
+    when(recipientResolver.activeUsers(List.of(USER_ID)))
+        .thenReturn(
+            List.of(
+                new com.smartfirehub.user.dto.UserResponse(
+                    USER_ID, "owner", "Owner@X.com", "주인", true, null)));
+    when(recipientResolver.membersByEmail(any()))
+        .thenReturn(Map.of("owner@x.com", List.of(USER_ID, 30L)));
+    when(reportDeliveryAccessResolver.resolveRecipients(eq(EXECUTION_ID), any()))
+        .thenReturn(Map.of(30L, ReportDeliveryAccess.BLOCKED));
+
+    runner.executeJob(JOB_ID, USER_ID, null);
+
+    ArgumentCaptor<DeliveryAudience> audience = ArgumentCaptor.forClass(DeliveryAudience.class);
+    verify(chatChannel).deliver(any(), eq(EXECUTION_ID), any(), audience.capture());
+    assertThat(audience.getValue().forUser(USER_ID)).isEqualTo(ReportDeliveryAccess.VISIBLE);
+    assertThat(audience.getValue().forEmailUser(USER_ID)).isEqualTo(ReportDeliveryAccess.BLOCKED);
+    assertThat(audience.getValue().ownerEmail()).isEqualTo(ReportDeliveryAccess.BLOCKED);
+  }
+
+  /** 직접 경로: 주소 조회가 실패하면 메일 판정(등록 수신자·소유자)만 UNKNOWN 으로 닫고 개인 판정(CHAT)은 그대로다. */
+  @Test
+  void direct_lookupFails_onlyEmailVerdictsUnknown() {
+    stubResultForDelivery();
+    stubJobWithConfig(
+        Map.of(
+            "channels",
+            List.of(
+                Map.of(
+                    "type", "CHAT", "recipientUserIds", List.of(20), "recipientEmails", List.of()),
+                Map.of(
+                    "type",
+                    "EMAIL",
+                    "recipientUserIds",
+                    List.of(20),
+                    "recipientEmails",
+                    List.of()))));
+    when(recipientResolver.membersByEmail(any())).thenThrow(new IllegalStateException("db down"));
+    when(reportDeliveryAccessResolver.resolveRecipients(eq(EXECUTION_ID), any()))
+        .thenReturn(Map.of(20L, ReportDeliveryAccess.VISIBLE));
+
+    runner.executeJob(JOB_ID, USER_ID, null);
+
+    ArgumentCaptor<DeliveryAudience> audience = ArgumentCaptor.forClass(DeliveryAudience.class);
+    verify(chatChannel).deliver(any(), eq(EXECUTION_ID), any(), audience.capture());
+    DeliveryAudience a = audience.getValue();
+    assertThat(a.recipients()).isEqualTo(Map.of(20L, ReportDeliveryAccess.VISIBLE));
+    assertThat(a.forUser(20L)).isEqualTo(ReportDeliveryAccess.VISIBLE);
+    assertThat(a.forUser(USER_ID)).isEqualTo(ReportDeliveryAccess.VISIBLE);
+    assertThat(a.forEmailUser(20L)).isEqualTo(ReportDeliveryAccess.UNKNOWN);
+    assertThat(a.forEmailUser(USER_ID)).isEqualTo(ReportDeliveryAccess.UNKNOWN);
+    assertThat(a.forExternal("x@y.com")).isEqualTo(ReportDeliveryAccess.UNKNOWN);
   }
 
   /**
