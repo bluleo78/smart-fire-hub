@@ -73,6 +73,23 @@ class ProactiveJobNotificationMapperTest {
         .containsExactlyInAnyOrder(ChannelType.CHAT, ChannelType.EMAIL);
   }
 
+  /** WD-1477: type 이 빈 항목뿐인 config 는 어느 채널에도 맞지 않아 수신자 요청이 만들어지지 않는다. */
+  @Test
+  void blankTypeOnlyChannels_producesNoRequests() {
+    Map<String, Object> config =
+        Map.of(
+            "channels",
+            List.of(
+                Map.of("type", "", "recipientUserIds", List.of(10), "recipientEmails", List.of())));
+    ProactiveJobResponse job = sampleJob(config, 99L);
+
+    List<NotificationRequest> requests =
+        ProactiveJobNotificationMapper.toRequests(
+            job, 100L, sampleResult(), ALL_VISIBLE, ALL_RECEIVABLE);
+
+    assertThat(requests).isEmpty();
+  }
+
   @Test
   void newFormat_externalEmail_addedAsSeparateRecipient() {
     Map<String, Object> config =
@@ -471,7 +488,8 @@ class ProactiveJobNotificationMapperTest {
             false);
 
     List<NotificationRequest> requests =
-        ProactiveJobNotificationMapper.toRequests(job, 100L, sampleResult(), audience, ALL_RECEIVABLE);
+        ProactiveJobNotificationMapper.toRequests(
+            job, 100L, sampleResult(), audience, ALL_RECEIVABLE);
 
     assertThat(requests).hasSize(2);
     NotificationRequest open = requests.get(0);
