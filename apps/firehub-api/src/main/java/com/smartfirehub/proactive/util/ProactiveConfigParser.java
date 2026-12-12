@@ -41,6 +41,9 @@ public class ProactiveConfigParser {
    * <p>채널 type 은 읽을 때 trim + 대문자로 정규화한다(저장값은 그대로). 아웃박스 경로(매퍼)는 대소문자를 구분하지 않고 직접 발송 경로는 구분해
    * `"email"` 같은 저장값을 서로 다르게 보던 결함(WD-1471)을, 두 경로가 같은 규칙으로 읽게 해 막는다.
    *
+   * <p>정규화 뒤 빈 type 항목도 type "" 로 그대로 돌려준다(WD-1477) — 항목이 있었는데 빈 목록이 되면 「channels 없음」(필터 없음)과 구별되지
+   * 않기 때문이다.
+   *
    * @param config job.config() 맵
    * @return 채널 설정 목록. config가 null이거나 channels가 없으면 빈 리스트.
    */
@@ -53,8 +56,8 @@ public class ProactiveConfigParser {
                     c.recipientUserIds(),
                     c.recipientEmails(),
                     c.attachPdf()))
-        // 정규화한 뒤 빈 type 은 채널로 보지 않는다
-        .filter(c -> !c.type().isEmpty())
+        // 빈 type 도 걸러내지 않고 "" 항목으로 남긴다(WD-1477). 걸러내면 빈 type 뿐인 config 가 「channels 없음」과
+        // 같아져 runner 가 필터 없음으로 보고 모든 채널에 발송한다 — 빈 type 은 어느 채널에도 맞지 않는 항목이어야 한다.
         .toList();
   }
 

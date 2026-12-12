@@ -309,10 +309,17 @@ class ProactiveConfigParserTest {
 
   /** WD-1471: 공백뿐인 type 은 정규화 뒤 비어 채널로 보지 않는다. */
   @Test
-  void parseNewFormat_blankType_isSkipped() {
+  void parseNewFormat_blankType_isKeptAsEmptyType() {
     Map<String, Object> config = Map.of("channels", List.of(Map.of("type", "  ")));
 
-    assertThat(ProactiveConfigParser.parseChannels(config)).isEmpty();
+    // WD-1477: 빈 type 은 걸러내지 않는다 — 걸러내면 「channels 없음」(필터 없음)으로 오인된다
+    assertThat(ProactiveConfigParser.parseChannels(config))
+        .extracting(ChannelConfig::type)
+        .containsExactly("");
+    assertThat(ProactiveConfigParser.getChannelTypes(config)).containsExactly("");
+    // 구 형식도 같다
+    assertThat(ProactiveConfigParser.getChannelTypes(Map.of("channels", List.of("  "))))
+        .containsExactly("");
   }
 
   /** WD-1471: 쓰기 검증은 원문으로 한다 — 소문자·빈·공백 type 은 거부하고 정식 표기는 통과한다(읽기만 정규화). */
