@@ -26,6 +26,7 @@ import com.smartfirehub.settings.model.UnknownAgentTypeException;
 import com.smartfirehub.settings.service.AiCredentialService;
 import com.smartfirehub.settings.service.SettingsService;
 import com.smartfirehub.tenant.repository.TenantRepository;
+import com.smartfirehub.user.dto.UserResponse;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
@@ -154,6 +155,15 @@ class ProactiveJobAsyncRunnerTest {
     lenient()
         .when(reportDeliveryAccessResolver.resolve(any(), any()))
         .thenReturn(ReportDeliveryAccess.VISIBLE);
+    // 기본은 모든 수신자를 받을 수 있음(WD-1469) — 입력 id 를 그대로 활성 사용자로 돌려줘 기존 아웃박스 시험이 수신자 없는 요청으로 약해지지
+    // 않게 한다. 거르기 시험만 특정 id 로 덮어쓴다.
+    lenient()
+        .when(recipientResolver.activeUsers(anyList()))
+        .thenAnswer(
+            inv -> {
+              List<Long> ids = inv.getArgument(0);
+              return ids.stream().map(ProactiveJobAsyncRunnerTest::activeUser).toList();
+            });
 
     ProactiveJobResponse job =
         new ProactiveJobResponse(
@@ -741,6 +751,85 @@ class ProactiveJobAsyncRunnerTest {
         .isEqualTo(ReportDeliveryAccess.BLOCKED.shortNotice());
     verify(reportDeliveryAccessResolver, times(1)).resolve(any(), any());
     verify(chatChannel, never()).deliver(any(), any(), any(), any());
+  }
+
+  /** 받을 수 있는 사용자 응답 — 아웃박스 수신자 거르기 시험용(WD-1469). */
+  private static UserResponse activeUser(long id) {
+    return new UserResponse(
+        id, "u" + id, "u" + id + "@x.com", "u" + id, true, LocalDateTime.now(), false);
+  }
+
+  /** WD-1469: 아웃박스 경로도 받을 수 없는 사용자(정지·제거·비활성)를 수신자에서 빼고 남은 사용자만 enqueue 한다. */
+  @Test
+  void execute_outboxPath_dropsUnreceivableRecipients() {
+    stubResultForDelivery();
+    org.springframework.test.util.ReflectionTestUtils.setField(
+        runner, "notificationOutboxEnabled", true);
+    stubJobWithConfig(
+        Map.of("channels", List.of(Map.of("type", "EMAIL", "recipientUserIds", List.of(10, 20)))));
+    when(recipientResolver.activeUsers(List.of(10L, 20L))).thenReturn(List.of(activeUser(10)));
+
+    runner.executeJob(JOB_ID, USER_ID, null);
+
+    ArgumentCaptor<com.smartfirehub.notification.NotificationRequest> captor =
+        ArgumentCaptor.forClass(com.smartfirehub.notification.NotificationRequest.class);
+    verify(notificationDispatcher).enqueue(captor.capture());
+    assertThat(captor.getAllValues())
+        .flatExtracting(com.smartfirehub.notification.NotificationRequest::recipients)
+        .extracting("userId")
+        .containsExactly(10L);
+  }
+
+  /** WD-1469: 모두 걸러지면 아웃박스에 넣지 않고 전달 채널도 기록하지 않는다 — 아무도 받지 않은 리포트가 「보냄」으로 남지 않게. */
+  @Test
+  void execute_outboxPath_allFiltered_skipsEnqueueAndDeliveredChannels() {
+    stubResultForDelivery();
+    org.springframework.test.util.ReflectionTestUtils.setField(
+        runner, "notificationOutboxEnabled", true);
+    stubJobWithConfig(
+        Map.of("channels", List.of(Map.of("type", "EMAIL", "recipientUserIds", List.of(10, 20)))));
+    when(recipientResolver.activeUsers(List.of(10L, 20L))).thenReturn(List.of());
+
+    runner.executeJob(JOB_ID, USER_ID, null);
+
+    verify(notificationDispatcher, never()).enqueue(any());
+    verify(executionRepository, never()).updateDeliveredChannels(any(), any());
+  }
+
+  /** WD-1469: 한 채널의 수신자만 모두 걸러지면 그 채널은 전달 채널에서 빠지고 남은 채널만 기록된다. */
+  @Test
+  void execute_outboxPath_channelWithNoReceivableRecipient_notRecordedAsDelivered() {
+    stubResultForDelivery();
+    org.springframework.test.util.ReflectionTestUtils.setField(
+        runner, "notificationOutboxEnabled", true);
+    stubJobWithConfig(
+        Map.of(
+            "channels",
+            List.of(
+                Map.of("type", "CHAT", "recipientUserIds", List.of(20)),
+                Map.of("type", "EMAIL", "recipientUserIds", List.of(10)))));
+    when(recipientResolver.activeUsers(List.of(20L, 10L))).thenReturn(List.of(activeUser(10)));
+
+    runner.executeJob(JOB_ID, USER_ID, null);
+
+    verify(notificationDispatcher).enqueue(any());
+    verify(executionRepository).updateDeliveredChannels(EXECUTION_ID, List.of("EMAIL"));
+  }
+
+  /** WD-1469: 받을 수 있는지 판정이 실패하면 정지 여부를 모르는 사람에게 보내지 않는다 — enqueue·전달 기록 없음(fail-closed). */
+  @Test
+  void execute_outboxPath_receivableLookupFails_skipsEnqueue() {
+    stubResultForDelivery();
+    org.springframework.test.util.ReflectionTestUtils.setField(
+        runner, "notificationOutboxEnabled", true);
+    stubJobWithConfig(
+        Map.of("channels", List.of(Map.of("type", "EMAIL", "recipientUserIds", List.of(10)))));
+    when(recipientResolver.activeUsers(anyList())).thenThrow(new IllegalStateException("db down"));
+
+    runner.executeJob(JOB_ID, USER_ID, null);
+
+    verify(notificationDispatcher, never()).enqueue(any());
+    verify(executionRepository, never()).updateDeliveredChannels(any(), any());
   }
 
   /**

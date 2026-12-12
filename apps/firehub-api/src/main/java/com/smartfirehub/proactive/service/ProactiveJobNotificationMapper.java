@@ -18,7 +18,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 /**
  * ProactiveJob 실행 결과를 NotificationDispatcher가 받는 {@link NotificationRequest}로 변환.
@@ -29,6 +31,11 @@ import java.util.Set;
  * <p>수신자별 열람 등급(WD-1459): 수신자를 판정(VISIBLE·BLOCKED·UNKNOWN)별로 묶어 묶음마다 그 판정의 payload 로 요청을 하나씩 만든다.
  * outbox 행에는 payload 가 요청 단위로 저장되므로, 한 요청에 서로 다른 등급의 수신자를 섞으면 낮은 등급 수신자에게 원문이 새거나 높은 등급 수신자가 불필요하게
  * 가려진다.
+ *
+ * <p>받을 수 있는 수신자(WD-1469): 정지·제거된 구성원과 비활성 계정에게 리포트가 나가지 않도록, 호출자가 넘긴 필터로 "지금 받을 수 있는" 사용자만 수신자로
+ * 만든다 — 직접 발송 경로(채널별 {@code ActiveRecipientResolver#activeUsers})와 같은 기준이다. 판정별로 묶기 전에 거르므로 걸러진
+ * 사용자는 어느 묶음에도 들어가지 않고, 받을 사람이 모두 걸러지면 요청도 없다. 저장된 config 의 id 는 건드리지 않는다. 외부 이메일 주소는 사용자가 아니므로 이
+ * 필터 대상이 아니다.
  */
 public final class ProactiveJobNotificationMapper {
 
@@ -42,13 +49,17 @@ public final class ProactiveJobNotificationMapper {
    * 주소와 같으면 그 구성원 판정과 더 엄격한 쪽 — 수신자로 고르지 않았어도 같다). 묶음 순서는 처음 나온 순서(사용자 먼저, 외부 나중)이고, 한 사용자가 여러 채널을
    * 골라도 한 Recipient 라 한 요청에 남는다. 소유자가 못 열면 모두 같은 판정이라 요청 하나로 나온다. 수신자가 없으면 빈 목록.
    *
+   * @param receivableUsers 사용자 id 목록(설정 순서, 중복 없음)을 받아 그중 지금 받을 수 있는 id 만 돌려주는 필터(WD-1469). 설정 전체에
+   *     대해 정확히 한 번 호출되며 null 일 수 없다 — 거르지 않은 호출이 생기지 않게 필수 인자로 둔다
    * @return 판정 묶음마다 하나씩의 요청(수신자가 없으면 빈 목록)
    */
   public static List<NotificationRequest> toRequests(
       ProactiveJobResponse job,
       Long executionId,
       ProactiveResult result,
-      DeliveryAudience audience) {
+      DeliveryAudience audience,
+      UnaryOperator<List<Long>> receivableUsers) {
+    Objects.requireNonNull(receivableUsers, "receivableUsers");
     // 채널 설정 파싱 → 사용자별로 수신 채널 집합 묶기
     List<ChannelConfig> configs = ProactiveConfigParser.parseChannels(job.config());
 
@@ -80,8 +91,12 @@ public final class ProactiveJobNotificationMapper {
       }
     }
 
+    // 받을 수 없는 사용자(정지·제거·비활성)는 판정별로 묶기 전에 뺀다 — 필터는 한 번만 부르고, 순서는 userChannels(설정 순서)를 따른다(WD-1469)
+    Set<Long> receivable =
+        Set.copyOf(receivableUsers.apply(new ArrayList<>(userChannels.keySet())));
     List<Recipient> recipients = new ArrayList<>();
     for (var entry : userChannels.entrySet()) {
+      if (!receivable.contains(entry.getKey())) continue;
       recipients.add(new Recipient(entry.getKey(), null, (Set<ChannelType>) entry.getValue()));
     }
     recipients.addAll(externalRecipients);

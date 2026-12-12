@@ -23,6 +23,7 @@ import com.smartfirehub.settings.model.AiCredential;
 import com.smartfirehub.settings.service.AiCredentialService;
 import com.smartfirehub.settings.service.SettingsService;
 import com.smartfirehub.tenant.repository.TenantRepository;
+import com.smartfirehub.user.dto.UserResponse;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -75,7 +76,8 @@ public class ProactiveJobAsyncRunner {
   private final ProactiveExecutionRegistry executionRegistry;
   // 발송 직전 작업 소유자의 현재 보안 등급으로 이 리포트를 열 수 있는지 판정한다(WD-1423)
   private final ReportDeliveryAccessResolver reportDeliveryAccessResolver;
-  // 아웃박스 경로에서 외부 메일 주소가 등록 수신자 주소와 같은지 가리려고 수신자 메일 주소를 찾는다(WD-1459)
+  // 아웃박스 경로에서 외부 메일 주소가 등록 수신자 주소와 같은지 가리려고 수신자 메일 주소를 찾고(WD-1459),
+  // 직접 경로(Email/ChatDeliveryChannel)와 같은 판정기로 받을 수 없는 사용자를 거른다(WD-1469)
   private final ActiveRecipientResolver recipientResolver;
 
   /** 워크스페이스(테넌트)가 정지돼 실행하지 않은 사유(WD-174). 실행 이력의 오류 메시지로 남는다. */
@@ -289,9 +291,17 @@ public class ProactiveJobAsyncRunner {
           // Outbox 경로에서는 즉시 발송 전이라 deliveredChannels를 확정할 수 없다 — 적재에 성공한 요청의 채널만 담는다.
           // 실제 성공 채널 집계는 outbox status aggregation view(Task 13 이후)로 대체.
           List<com.smartfirehub.notification.NotificationRequest> notifRequests = List.of();
+          // executionId 는 메서드 안에서 다시 대입되는 지역 변수라 람다가 잡을 수 있게 고정 사본을 둔다(WD-1469)
+          final Long receivableExecutionId = executionId;
           try {
             notifRequests =
-                ProactiveJobNotificationMapper.toRequests(job, executionId, result, audience);
+                ProactiveJobNotificationMapper.toRequests(
+                    job,
+                    executionId,
+                    result,
+                    audience,
+                    // 정지·제거된 멤버·비활성 계정에게 리포트가 나가지 않게 아웃박스에 넣기 전에 거른다(WD-1469)
+                    ids -> receivableUserIds(ids, receivableExecutionId));
           } catch (Exception e) {
             log.warn(
                 "NotificationDispatcher request build failed for job {}: {}",
@@ -354,6 +364,25 @@ public class ProactiveJobAsyncRunner {
       if (job != null) recordAttempt(jobId, job);
       if (executionId != null) executionRegistry.unregister(executionId);
       running.set(false);
+    }
+  }
+
+  /**
+   * 아웃박스 경로의 받을 수 있는 사용자 판정(WD-1469) — 직접 경로와 같은 {@link ActiveRecipientResolver#activeUsers} 로 지금
+   * 받을 수 있는 사용자 id 만 돌려준다(입력 순서 유지).
+   *
+   * <p>판정이 실패하면 경고를 따로 남기고 예외를 다시 던진다 — 호출부가 요청 만들기 실패로 보고 이번 발송을 아웃박스에 넣지 않는다(fail-closed: 정지 여부를
+   * 모르는 사람에게 보내지 않는다). 따로 남기는 까닭은 enqueue·요청 만들기 실패와 원인을 가르기 위해서다. 로그에는 개인정보를 남기지 않는다.
+   */
+  private List<Long> receivableUserIds(List<Long> userIds, Long executionId) {
+    try {
+      return recipientResolver.activeUsers(userIds).stream().map(UserResponse::id).toList();
+    } catch (RuntimeException e) {
+      log.warn(
+          "받을 수 있는 수신자 판정 실패 — 이번 발송은 아웃박스에 넣지 않는다: execution={}, 원인={}",
+          executionId,
+          e.getClass().getSimpleName());
+      throw e;
     }
   }
 
