@@ -3,7 +3,7 @@
  *
  * 감사 로그 사용자 필터가 이 컴포넌트를 쓰도록 바꾸기 위해 더한 aria-label·contentClassName·라벨 한 줄 자르기를 고정한다.
  */
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
@@ -222,5 +222,30 @@ describe('SearchableSelect 서버 검색 알림 (WD-1413)', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('목록을 불러오지 못했습니다.');
     expect(screen.getByRole('option', { name: '가' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '다시 시도' })).not.toBeInTheDocument();
+  });
+
+  it('오류 알림과 「다시 시도」는 listbox 밖(검색 칸과 목록 사이)에 있다(WD-1413 리뷰 후속)', async () => {
+    // listbox 는 option·group 만 허용 — 안에 두면 화면 읽기 프로그램이 알림·버튼을 건너뛸 수 있다
+    const user = userEvent.setup();
+    render(
+      <SearchableSelect
+        error
+        errorText="불러오지 못함"
+        onRetry={vi.fn()}
+        options={[{ value: 'a', label: '가' }]}
+        onChange={vi.fn()}
+      />,
+    );
+    await user.click(screen.getByRole('combobox'));
+    const alert = screen.getByRole('alert');
+    const listbox = screen.getByRole('listbox');
+    expect(listbox).not.toContainElement(alert);
+    expect(listbox).not.toContainElement(screen.getByRole('button', { name: '다시 시도' }));
+    // 검색 칸 뒤, 목록 앞 — 키보드·읽기 순서가 검색 → 알림 → 목록
+    const searchbox = screen.getByRole('combobox', { name: /검색/ });
+    expect(searchbox.compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(alert.compareDocumentPosition(listbox) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // 남은 항목은 그대로 고를 수 있다
+    expect(within(listbox).getByRole('option', { name: '가' })).toBeInTheDocument();
   });
 });
