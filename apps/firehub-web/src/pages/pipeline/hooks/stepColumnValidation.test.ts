@@ -95,8 +95,22 @@ describe('autoMappingTargetColumns', () => {
     expect(autoMappingTargetColumns(['id'], false)).toEqual(['id']);
   });
 
-  it('같은 배치에서 이름이 겹치면 접미사를 붙인다', () => {
-    expect(autoMappingTargetColumns(['userId', 'user_id'], true)).toEqual(['user_id', 'user_id_1']);
+  it('정규화가 필요한 이름은 바꾸고 이미 유효한 이름은 그대로 둔다(고유성 유지)', () => {
+    expect(autoMappingTargetColumns(['userId', 'title'], true)).toEqual(['user_id', 'title']);
+  });
+
+  it('유효한 원본이 정규화 결과에 자리를 빼앗기지 않는다 — 원본을 먼저 점유한다(리뷰 후속 1)', () => {
+    // 앞 항목 userId 가 정규화돼 user_id 를 먼저 쓰면, 원본이 곧 그대로 저장되는 user_id 만 user_id_1 로 밀린다
+    expect(autoMappingTargetColumns(['userId', 'user_id'], true)).toEqual(['user_id_1', 'user_id']);
+    expect(autoMappingTargetColumns(['userId', 'user_id'], false)).toEqual(['user_id_1', 'user_id']);
+    // 원본이 중복이면 뒤의 원본은 점유하지 못하고 정규화·접미사로 간다
+    expect(autoMappingTargetColumns(['user_id', 'user_id'], true)).toEqual(['user_id', 'user_id_1']);
+  });
+
+  it('연속 대문자 끝 어간을 가운데서 끊지 않는다 — HTMLParser → html_parser(리뷰 후속 3)', () => {
+    expect(autoMappingTargetColumns(['HTMLParser'], true)).toEqual(['html_parser']);
+    expect(autoMappingTargetColumns(['JSONData'], true)).toEqual(['json_data']);
+    expect(autoMappingTargetColumns(['IDCard'], true)).toEqual(['id_card']);
   });
 
   it('저장 검증을 이미 통과하는 이름은 정규화하지 않고 원본을 그대로 둔다', () => {
