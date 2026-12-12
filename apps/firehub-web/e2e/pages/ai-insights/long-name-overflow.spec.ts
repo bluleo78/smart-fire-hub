@@ -120,7 +120,7 @@ test.describe('긴 이름 넘침 (WD-632)', () => {
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible();
     // 확인 문구의 템플릿명이 문구 안에서 줄바꿈된다
-    const question = dialog.getByText(`"${LONG_TEMPLATE_NAME}" 템플릿을 삭제하시겠습니까?`, { exact: false });
+    const question = dialog.getByText(`"${LONG_TEMPLATE_NAME}" 리포트 양식을 삭제하시겠습니까?`, { exact: false });
     await expect(question).toBeVisible();
     await expectWrapped(question);
     await expectDialogContained(dialog, dialog.getByRole('button', { name: '삭제', exact: true }));

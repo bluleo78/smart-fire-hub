@@ -32,7 +32,7 @@ async function openNewTemplateWithTextSection(page: Page) {
   await mockApi(page, 'GET', '/api/v1/proactive/templates', []);
   await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
   await page.goto('/ai-insights/templates/new');
-  await expect(page.getByRole('heading', { name: '새 템플릿' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '새 리포트 양식' })).toBeVisible();
   await page.getByRole('button', { name: /섹션 추가/ }).click();
   await page.getByRole('menuitem', { name: /Text/ }).click();
   await expect(page.getByText(/key:\s*text_1/)).toBeVisible();
