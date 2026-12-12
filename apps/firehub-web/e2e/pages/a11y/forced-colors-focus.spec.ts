@@ -582,7 +582,13 @@ test.describe('고대비 모드 전역 초점 표시 (WD-949)', () => {
     await expectContainerNoOutline(listbox);
   });
 
-  test('고대비 모드(실제 컴포넌트): 복제 대화상자 role=dialog 는 tabindex=-1 이고 outline 이 없다', async ({
+  /**
+   * 대화상자(DialogContent)는 전역 규칙의 제외 대상(tabindex=-1 컨테이너)이지만, WD-1120 에서 열 때 보정으로 대화상자 자체에
+   * 초점이 갈 수 있게 되면서 컴포넌트가 직접 focus-visible 링과 고대비용 투명 outline(solid 2px)을 그린다 — 고대비에서
+   * 키보드 초점이 보이지 않으면 WCAG 2.4.7 위반이다(WD-1120 리뷰 지적 1). 그래서 여기서는 「전역 규칙이 그리지 않는다」 대신
+   * 「컴포넌트 자체 outline 이 그려진다」를 본다. 삭제 확인(alertdialog)·메뉴·목록 상자·탭 패널은 그대로 outline 이 없다.
+   */
+  test('고대비 모드(실제 컴포넌트): 복제 대화상자 role=dialog 는 tabindex=-1 이고 키보드 초점이면 자체 outline 을 그린다 (WD-1120)', async ({
     authenticatedPage: page,
   }) => {
     await page.emulateMedia({ forcedColors: 'active' });
@@ -597,7 +603,14 @@ test.describe('고대비 모드 전역 초점 표시 (WD-949)', () => {
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByRole('heading', { name: '데이터셋 복제' })).toBeVisible();
     await page.keyboard.press('Tab');
-    await expectContainerNoOutline(dialog);
+    await expect(dialog).toHaveAttribute('tabindex', '-1');
+    await dialog.evaluate((node) => (node as HTMLElement).focus());
+    await expect(dialog).toBeFocused();
+    const style = await readFocusStyle(dialog);
+    expect(style.focusVisible, '키보드 직후 초점이라 :focus-visible 이어야 한다').toBe(true);
+    expect(style.outlineStyle, '고대비에서 대화상자 자체 초점이 보여야 한다(WD-1120)').toBe('solid');
+    // DialogContent 의 duration-200 이 outline-width 도 전환한다(기본 medium 3px → 2px) — 전환이 끝날 때까지 기다린다.
+    await expect.poll(async () => (await readFocusStyle(dialog)).outlineWidth).toBe('2px');
   });
 
   // 삭제 확인(alertdialog)은 데이터셋 목록의 행 삭제 버튼으로 연다(WD-143 참조 집계 모킹 필요).
