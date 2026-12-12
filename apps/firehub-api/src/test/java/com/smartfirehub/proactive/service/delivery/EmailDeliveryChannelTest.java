@@ -31,8 +31,11 @@ import com.smartfirehub.settings.service.SmtpFailureMessages.MaskedSmtpException
 import com.smartfirehub.settings.service.SmtpMailSenders;
 import com.smartfirehub.user.dto.UserResponse;
 import jakarta.mail.MessagingException;
+import jakarta.mail.Multipart;
+import jakarta.mail.Part;
 import jakarta.mail.Session;
 import jakarta.mail.internet.MimeMessage;
+import jakarta.mail.internet.MimeUtility;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
@@ -374,6 +377,37 @@ class EmailDeliveryChannelTest {
     verify(pdfExportService).generatePdf(any(ProactiveResult.class), anyString());
   }
 
+  /** PDF 첨부 이름에서 /·:·줄바꿈이 정리된다 — 메일 클라이언트가 이름을 자르지 않게 하려는 것이다(WD-1460). */
+  @Test
+  void deliver_pdf_attachment_name_is_sanitized() throws Exception {
+    when(settingsService.getSmtpConfig()).thenReturn(SMTP);
+    when(templateEngine.process(anyString(), any(IContext.class))).thenReturn("<html/>");
+    when(pdfExportService.generatePdf(any(ProactiveResult.class), anyString()))
+        .thenReturn(new byte[] {1, 2, 3});
+    stubExecution(null);
+    ProactiveResult result =
+        new ProactiveResult("매출/비용 분석: 1월\n요약", List.of(), null, null, null, null);
+
+    emailDeliveryChannel.deliver(emailJob(true), 1L, result, ReportDeliveryAccess.VISIBLE);
+
+    assertThat(sentPdfFileName()).isEqualTo("매출_비용 분석_ 1월 요약.pdf");
+  }
+
+  /** 제목이 점뿐이라 정리하면 비면 작업 이름으로 첨부 이름을 만든다(WD-1460). */
+  @Test
+  void deliver_pdf_attachment_name_falls_back_to_job_name() throws Exception {
+    when(settingsService.getSmtpConfig()).thenReturn(SMTP);
+    when(templateEngine.process(anyString(), any(IContext.class))).thenReturn("<html/>");
+    when(pdfExportService.generatePdf(any(ProactiveResult.class), anyString()))
+        .thenReturn(new byte[] {1, 2, 3});
+    stubExecution(null);
+    ProactiveResult result = new ProactiveResult("...", List.of(), null, null, null, null);
+
+    emailDeliveryChannel.deliver(emailJob(true), 1L, result, ReportDeliveryAccess.VISIBLE);
+
+    assertThat(sentPdfFileName()).isEqualTo("Test Job.pdf");
+  }
+
   @Test
   void deliver_skips_pdf_when_attachPdf_is_false() {
     when(settingsService.getSmtpConfig())
@@ -531,6 +565,32 @@ class EmailDeliveryChannelTest {
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     cap.getValue().writeTo(out);
     return out.toString(StandardCharsets.ISO_8859_1).contains("application/pdf");
+  }
+
+  /** 보낸 MimeMessage 의 application/pdf 첨부 파일 이름을 디코드해 돌려준다(없으면 null). */
+  private String sentPdfFileName() throws Exception {
+    ArgumentCaptor<MimeMessage> cap = ArgumentCaptor.forClass(MimeMessage.class);
+    verify(mailSender).send(cap.capture());
+    cap.getValue().saveChanges();
+    return findPdfFileName(cap.getValue());
+  }
+
+  /** 멀티파트를 재귀로 돌며 application/pdf 파트의 파일 이름을 찾는다(inline 이미지 등 중첩 파트 대응). */
+  private String findPdfFileName(Part part) throws Exception {
+    if (part.isMimeType("multipart/*")) {
+      Multipart mp = (Multipart) part.getContent();
+      for (int i = 0; i < mp.getCount(); i++) {
+        String name = findPdfFileName(mp.getBodyPart(i));
+        if (name != null) {
+          return name;
+        }
+      }
+      return null;
+    }
+    if (part.isMimeType("application/pdf") && part.getFileName() != null) {
+      return MimeUtility.decodeText(part.getFileName());
+    }
+    return null;
   }
 
   /** 메일 본문 템플릿에 전달된 contentNotice 변수를 캡처해 돌려준다. 리포트 전문 생략 안내 문구 검증용이다. */

@@ -1,5 +1,6 @@
 package com.smartfirehub.proactive.service.delivery;
 
+import com.smartfirehub.global.util.AttachmentFilenames;
 import com.smartfirehub.proactive.dto.ProactiveJobResponse;
 import com.smartfirehub.proactive.dto.ProactiveResult;
 import com.smartfirehub.proactive.repository.ProactiveJobExecutionRepository;
@@ -251,7 +252,9 @@ public class EmailDeliveryChannel implements DeliveryChannel {
           }
 
           if (finalPdfBytes != null) {
-            String pdfName = result.effectiveTitle(job.name()) + ".pdf";
+            // 제목을 그대로 파일 이름으로 쓰면 /·:·줄바꿈에서 메일 클라이언트가 이름을 자르거나 첨부를 거부하므로,
+            // 파일 이름에 쓸 수 없는 문자를 정리한 이름을 쓴다(제목이 쓸 수 없으면 작업 이름으로 대체).
+            String pdfName = AttachmentFilenames.pdf(result.effectiveTitle(job.name()), job.name());
             helper.addAttachment(pdfName, new ByteArrayResource(finalPdfBytes), "application/pdf");
           }
 
