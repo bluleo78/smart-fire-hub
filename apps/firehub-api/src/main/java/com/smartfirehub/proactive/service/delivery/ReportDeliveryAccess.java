@@ -14,24 +14,39 @@ public enum ReportDeliveryAccess {
   VISIBLE(null, null),
   /** 소유자 등급이 리포트 등급보다 낮음. */
   BLOCKED(
-      "보안 등급 정책에 따라 리포트 요약과 전문(PDF 첨부·본문 상세)을 메일에 싣지 않았습니다 — 작업 소유자의 현재 보안 등급으로 열 수 없는 리포트입니다.",
+      "보안 등급 정책에 따라 %s을 메일에 싣지 않았습니다 — 작업 소유자의 현재 보안 등급으로 열 수 없는 리포트입니다.",
       "보안 등급 정책에 따라 리포트 요약을 싣지 않았습니다."),
   /** 판정하지 못함(실행 없음·예외) — fail-closed 로 BLOCKED 와 같이 숨긴다. */
   UNKNOWN(
-      "리포트 보안 등급을 확인하지 못해 리포트 요약과 전문(PDF 첨부·본문 상세)을 메일에 싣지 않았습니다.",
+      "리포트 보안 등급을 확인하지 못해 %s을 메일에 싣지 않았습니다.",
       "리포트 보안 등급을 확인하지 못해 리포트 요약을 싣지 않았습니다.");
 
-  private final String emailNotice;
+  /** 메일 안내 문구 틀 — {@code %s} 자리에 「싣지 않은 것」이 들어간다. VISIBLE 은 안내가 없어 null. */
+  private final String emailNoticeTemplate;
+
   private final String shortNotice;
 
-  ReportDeliveryAccess(String emailNotice, String shortNotice) {
-    this.emailNotice = emailNotice;
+  ReportDeliveryAccess(String emailNoticeTemplate, String shortNotice) {
+    this.emailNoticeTemplate = emailNoticeTemplate;
     this.shortNotice = shortNotice;
   }
 
-  /** 메일용 안내 문구. VISIBLE 이면 null. */
-  public String emailNotice() {
-    return emailNotice;
+  /**
+   * 메일용 안내 문구. VISIBLE 이면 null.
+   *
+   * <p>왜 인자를 받나: 메일마다 실제로 빠지는 것이 다르다 — 요약만 빠지는 메일(HTML 리포트 + 첨부 없음)에 받지도 않은 PDF 를 뺐다고 쓰면 거짓이다. 그래서
+   * 요약 말고 이번 메일에서 뺀 전문의 이름({@code omitted})만 받아 「리포트 요약」 또는 「리포트 요약과 전문(뺀 것)」으로 적는다. 웹 확인 문장은 붙이지
+   * 않는다.
+   *
+   * @param omitted 요약 말고 이번 메일에서 뺀 것(예: "PDF 첨부"). 요약만 빠지면 빈 문자열
+   */
+  public String emailNotice(String omitted) {
+    if (visible()) {
+      return null;
+    }
+    String omittedWhat =
+        omitted == null || omitted.isEmpty() ? "리포트 요약" : "리포트 요약과 전문(" + omitted + ")";
+    return emailNoticeTemplate.formatted(omittedWhat);
   }
 
   /** 채팅·알림 등 짧은 안내 문구. VISIBLE 이면 null. */

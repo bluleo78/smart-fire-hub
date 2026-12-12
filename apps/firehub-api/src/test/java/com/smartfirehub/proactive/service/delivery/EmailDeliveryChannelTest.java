@@ -23,6 +23,8 @@ import com.smartfirehub.proactive.repository.ProactiveJobExecutionRepository;
 import com.smartfirehub.proactive.service.PdfExportService;
 import com.smartfirehub.proactive.service.ProactiveJobService;
 import com.smartfirehub.proactive.service.ProactiveReportExportPolicy;
+import com.smartfirehub.proactive.service.ProactiveReportExportPolicy.BlockReason;
+import com.smartfirehub.proactive.service.ProactiveReportExportPolicy.Kind;
 import com.smartfirehub.proactive.service.ReportRenderUtils;
 import com.smartfirehub.securitylevel.dto.SecurityLevelSummary;
 import com.smartfirehub.settings.service.SettingsService;
@@ -419,7 +421,8 @@ class EmailDeliveryChannelTest {
     when(templateEngine.process(anyString(), any(IContext.class))).thenReturn("<html/>");
     SecurityLevelSummary lv = mock(SecurityLevelSummary.class);
     stubExecution(lv);
-    when(exportPolicy.findBlockReason(lv, 99L)).thenReturn(Optional.of("'기밀' 등급 데이터는 내보낼 수 없습니다."));
+    when(exportPolicy.findBlockReason(lv, 99L))
+        .thenReturn(Optional.of(new BlockReason(Kind.POLICY, "'기밀' 등급 데이터는 내보낼 수 없습니다.")));
     ProactiveJobResponse job = emailJob(false);
 
     emailDeliveryChannel.deliver(job, 1L, makeResult(), ReportDeliveryAccess.VISIBLE);
@@ -438,7 +441,8 @@ class EmailDeliveryChannelTest {
     when(templateEngine.process(anyString(), any(IContext.class))).thenReturn("<html/>");
     SecurityLevelSummary lv = mock(SecurityLevelSummary.class);
     stubExecution(lv);
-    when(exportPolicy.findBlockReason(lv, 99L)).thenReturn(Optional.of("'기밀' 등급 데이터는 내보낼 수 없습니다."));
+    when(exportPolicy.findBlockReason(lv, 99L))
+        .thenReturn(Optional.of(new BlockReason(Kind.POLICY, "'기밀' 등급 데이터는 내보낼 수 없습니다.")));
 
     emailDeliveryChannel.deliver(
         emailJob(true), 1L, makeHtmlResult(), ReportDeliveryAccess.VISIBLE);
@@ -456,12 +460,52 @@ class EmailDeliveryChannelTest {
     SecurityLevelSummary lv = mock(SecurityLevelSummary.class);
     stubExecution(lv);
     when(exportPolicy.findBlockReason(lv, 99L))
-        .thenReturn(Optional.of(ProactiveJobService.REPORT_LEVEL_BLOCKED_MESSAGE));
+        .thenReturn(
+            Optional.of(
+                new BlockReason(Kind.LEVEL, ProactiveJobService.REPORT_LEVEL_BLOCKED_MESSAGE)));
 
     emailDeliveryChannel.deliver(emailJob(true), 1L, makeResult(), ReportDeliveryAccess.VISIBLE);
 
     assertThat(capturedContentNotice())
         .isEqualTo("보안 등급 정책에 따라 리포트 전문(PDF 첨부·본문 상세)을 메일에 싣지 않았습니다 — 현재 보안 등급으로 열 수 없는 리포트입니다.");
+  }
+
+  /**
+   * 차단 종류는 문구가 아니라 종류 값으로 가른다(WD-1449) — 종류가 LEVEL 이면 문구가 무엇이든 웹 안내를 붙이지 않고, POLICY 면 문구가 열람 차단 문구와
+   * 같아도 웹 안내를 붙인다.
+   */
+  @Test
+  void deliver_levelKindWithArbitraryMessage_noWebHint() {
+    ReflectionTestUtils.setField(emailDeliveryChannel, "appBaseUrl", "https://hub.example.com");
+    when(settingsService.getSmtpConfig()).thenReturn(SMTP);
+    when(templateEngine.process(anyString(), any(IContext.class))).thenReturn("<html/>");
+    SecurityLevelSummary lv = mock(SecurityLevelSummary.class);
+    stubExecution(lv);
+    when(exportPolicy.findBlockReason(lv, 99L))
+        .thenReturn(Optional.of(new BlockReason(Kind.LEVEL, "열람 권한이 없는 등급입니다")));
+
+    emailDeliveryChannel.deliver(emailJob(true), 1L, makeResult(), ReportDeliveryAccess.VISIBLE);
+
+    assertThat(capturedContentNotice())
+        .isEqualTo("보안 등급 정책에 따라 리포트 전문(PDF 첨부·본문 상세)을 메일에 싣지 않았습니다 — 열람 권한이 없는 등급입니다.")
+        .doesNotContain("웹에서 전체 리포트를 확인하세요");
+  }
+
+  @Test
+  void deliver_policyKindWithLevelBlockedMessage_keepsWebHint() {
+    ReflectionTestUtils.setField(emailDeliveryChannel, "appBaseUrl", "https://hub.example.com");
+    when(settingsService.getSmtpConfig()).thenReturn(SMTP);
+    when(templateEngine.process(anyString(), any(IContext.class))).thenReturn("<html/>");
+    SecurityLevelSummary lv = mock(SecurityLevelSummary.class);
+    stubExecution(lv);
+    when(exportPolicy.findBlockReason(lv, 99L))
+        .thenReturn(
+            Optional.of(
+                new BlockReason(Kind.POLICY, ProactiveJobService.REPORT_LEVEL_BLOCKED_MESSAGE)));
+
+    emailDeliveryChannel.deliver(emailJob(true), 1L, makeResult(), ReportDeliveryAccess.VISIBLE);
+
+    assertThat(capturedContentNotice()).contains("웹에서 전체 리포트를 확인하세요");
   }
 
   /** 등급을 확인하지 못했을 때도 웹에서 볼 수 있다고 단정하지 않는다 — 웹 문장 없이 확인 실패만 알린다. */
@@ -487,7 +531,8 @@ class EmailDeliveryChannelTest {
     when(templateEngine.process(anyString(), any(IContext.class))).thenReturn("<html/>");
     SecurityLevelSummary lv = mock(SecurityLevelSummary.class);
     stubExecution(lv);
-    when(exportPolicy.findBlockReason(lv, 99L)).thenReturn(Optional.of("'기밀' 등급 데이터는 내보낼 수 없습니다."));
+    when(exportPolicy.findBlockReason(lv, 99L))
+        .thenReturn(Optional.of(new BlockReason(Kind.POLICY, "'기밀' 등급 데이터는 내보낼 수 없습니다.")));
 
     emailDeliveryChannel.deliver(emailJob(true), 1L, makeResult(), ReportDeliveryAccess.VISIBLE);
 
@@ -546,7 +591,8 @@ class EmailDeliveryChannelTest {
     when(templateEngine.process(anyString(), any(IContext.class))).thenReturn("<html/>");
     SecurityLevelSummary lv = mock(SecurityLevelSummary.class);
     stubExecution(lv);
-    when(exportPolicy.findBlockReason(lv, 99L)).thenReturn(Optional.of("'기밀' 등급 데이터는 내보낼 수 없습니다."));
+    when(exportPolicy.findBlockReason(lv, 99L))
+        .thenReturn(Optional.of(new BlockReason(Kind.POLICY, "'기밀' 등급 데이터는 내보낼 수 없습니다.")));
 
     emailDeliveryChannel.deliver(emailJob(true), 1L, makeResult(), ReportDeliveryAccess.VISIBLE);
 
@@ -563,7 +609,8 @@ class EmailDeliveryChannelTest {
     when(templateEngine.process(anyString(), any(IContext.class))).thenReturn("<html/>");
     SecurityLevelSummary lv = mock(SecurityLevelSummary.class);
     stubExecution(lv);
-    when(exportPolicy.findBlockReason(lv, 99L)).thenReturn(Optional.of("열람 권한이 없는 등급입니다"));
+    when(exportPolicy.findBlockReason(lv, 99L))
+        .thenReturn(Optional.of(new BlockReason(Kind.LEVEL, "열람 권한이 없는 등급입니다")));
 
     emailDeliveryChannel.deliver(emailJob(true), 1L, makeResult(), ReportDeliveryAccess.VISIBLE);
 
@@ -617,12 +664,24 @@ class EmailDeliveryChannelTest {
     verify(mailSender, times(1)).send(any(MimeMessage.class));
   }
 
-  // ── WD-1423: 열 수 없는 리포트는 요약 대신 고정 안내를 싣는다 ─────────────────────────
+  // ── WD-1423: 열 수 없는 리포트는 요약을 싣지 않고 이번 메일에서 뺀 것만 안내한다 ─────────────────────────
 
-  private static final String BLOCKED_MAIL =
-      "보안 등급 정책에 따라 리포트 요약과 전문(PDF 첨부·본문 상세)을 메일에 싣지 않았습니다 — 작업 소유자의 현재 보안 등급으로 열 수 없는 리포트입니다.";
-  private static final String UNKNOWN_MAIL =
-      "리포트 보안 등급을 확인하지 못해 리포트 요약과 전문(PDF 첨부·본문 상세)을 메일에 싣지 않았습니다.";
+  private static final String BASE_URL = "https://hub.example.com";
+
+  /**
+   * BLOCKED 메일 안내 — {@code omitted} 는 요약 말고 이번 메일에서 실제로 뺀 전문(없으면 빈 문자열). 웹 확인 문장은 붙지 않는다(WD-1449).
+   */
+  private static String blockedMail(String omitted) {
+    String x = omitted.isEmpty() ? "리포트 요약" : "리포트 요약과 전문(" + omitted + ")";
+    return "보안 등급 정책에 따라 " + x + "을 메일에 싣지 않았습니다 — 작업 소유자의 현재 보안 등급으로 열 수 없는 리포트입니다.";
+  }
+
+  /** UNKNOWN 메일 안내 — 규칙은 {@link #blockedMail(String)} 와 같다. 웹 확인 문장은 붙지 않는다. */
+  private static String unknownMail(String omitted) {
+    String x = omitted.isEmpty() ? "리포트 요약" : "리포트 요약과 전문(" + omitted + ")";
+    return "리포트 보안 등급을 확인하지 못해 " + x + "을 메일에 싣지 않았습니다.";
+  }
+
   private static final String SECRET_SUMMARY = "비밀요약원문-XYZ";
 
   /** 요약 원문과 출처 미확인 수치 경고 줄이 붙는 HTML 리포트 결과. */
@@ -661,10 +720,10 @@ class EmailDeliveryChannelTest {
         .thenAnswer(inv -> inv.getArgument(0) == null ? "" : "<p>" + inv.getArgument(0) + "</p>");
   }
 
-  /** 기준 1: BLOCKED + HTML 리포트 — 요약 박스 없이 안내 한 줄, 웹에서 보기 링크는 유지. */
+  /** 기준 1: BLOCKED + HTML 리포트(첨부 없음) — 요약 박스 없이 안내 한 줄, 요약만 빠졌다고 쓰고 「웹에서 보기」 링크는 비운다. */
   @Test
   void deliver_blocked_htmlReport_noSummaryBoxOneNotice() {
-    ReflectionTestUtils.setField(emailDeliveryChannel, "appBaseUrl", "https://hub.example.com");
+    ReflectionTestUtils.setField(emailDeliveryChannel, "appBaseUrl", BASE_URL);
     stubBlockedEnv();
 
     emailDeliveryChannel.deliver(
@@ -673,9 +732,9 @@ class EmailDeliveryChannelTest {
     IContext ctx = capturedContext();
     assertThat(ctx.getVariable("summary")).isEqualTo("");
     assertThat((String) ctx.getVariable("summary")).doesNotContain(SECRET_SUMMARY);
-    // 열람 자체가 막힌 리포트라 웹 확인 문장은 붙지 않는다(웹도 403). 「웹에서 보기」 링크 변수만 유지된다.
-    assertThat(ctx.getVariable("contentNotice")).isEqualTo(BLOCKED_MAIL);
-    assertThat((String) ctx.getVariable("reportUrl")).contains("/executions/1/report");
+    // 열람 자체가 막힌 리포트라 웹 확인 문장도, 「웹에서 보기」 링크도 없다 — 웹 리포트는 주인만 열고 주인은 403 이다(WD-1449).
+    assertThat(ctx.getVariable("contentNotice")).isEqualTo(blockedMail(""));
+    assertThat(ctx.getVariable("reportUrl")).isEqualTo("");
     assertThat(ctx.getVariable("sections")).isEqualTo(List.of());
   }
 
@@ -724,9 +783,10 @@ class EmailDeliveryChannelTest {
     assertThat(sentSubject()).endsWith("] Test Report");
   }
 
-  /** 기준 2: BLOCKED + PDF 첨부 요청 — PDF 없음, #1802 정책 안내 문구 없음, export_policy 조회도 없음. */
+  /** 기준 2: BLOCKED + HTML 리포트 + PDF 첨부 요청 — PDF 없음, 정책 안내 문구 없음, export_policy 조회도 없음, 링크 없음. */
   @Test
   void deliver_blocked_attachPdf_noPdfNoPolicyNotice() throws Exception {
+    ReflectionTestUtils.setField(emailDeliveryChannel, "appBaseUrl", BASE_URL);
     stubBlockedEnv();
 
     emailDeliveryChannel.deliver(
@@ -735,15 +795,17 @@ class EmailDeliveryChannelTest {
     verify(pdfExportService, never()).generatePdf(any(), anyString());
     assertThat(sentWithPdf()).isFalse();
     assertThat(capturedContentNotice())
-        .isEqualTo(BLOCKED_MAIL)
-        .doesNotContain("보안 등급 정책에 따라 리포트 전문(PDF 첨부·본문 상세)을");
+        .isEqualTo(blockedMail("PDF 첨부"))
+        .doesNotContain("보안 등급 정책에 따라 리포트 전문(");
+    assertThat(capturedContext().getVariable("reportUrl")).isEqualTo("");
     verifyNoInteractions(exportPolicy);
     verify(executionRepository, never()).findById(any());
   }
 
-  /** 기준 2: BLOCKED + HTML 리포트 없음 — 섹션을 본문에 싣지 않는다. */
+  /** 기준 2: BLOCKED + HTML 리포트 없음(첨부 없음) — 섹션을 본문에 싣지 않고 본문 상세가 빠졌다고 쓴다. */
   @Test
   void deliver_blocked_noHtml_sectionsOmitted() {
+    ReflectionTestUtils.setField(emailDeliveryChannel, "appBaseUrl", BASE_URL);
     stubBlockedEnv();
 
     emailDeliveryChannel.deliver(
@@ -754,8 +816,24 @@ class EmailDeliveryChannelTest {
     IContext ctx = capturedContext();
     assertThat(ctx.getVariable("sections")).isEqualTo(List.of());
     assertThat(ctx.getVariable("summary")).isEqualTo("");
-    assertThat(ctx.getVariable("contentNotice")).isEqualTo(BLOCKED_MAIL);
+    assertThat(ctx.getVariable("contentNotice")).isEqualTo(blockedMail("본문 상세"));
+    assertThat(ctx.getVariable("reportUrl")).isEqualTo("");
     verifyNoInteractions(exportPolicy);
+  }
+
+  /** BLOCKED + HTML 리포트 없음 + PDF 첨부 요청 — 뺀 것은 PDF 첨부와 본문 상세 둘 다, 링크 없음. */
+  @Test
+  void deliver_blocked_noHtml_attachPdf_noticeNamesBoth() {
+    ReflectionTestUtils.setField(emailDeliveryChannel, "appBaseUrl", BASE_URL);
+    stubBlockedEnv();
+
+    emailDeliveryChannel.deliver(
+        emailJob(true), 1L, makeSecretSectionResult(), ReportDeliveryAccess.BLOCKED);
+
+    IContext ctx = capturedContext();
+    assertThat(ctx.getVariable("contentNotice")).isEqualTo(blockedMail("PDF 첨부·본문 상세"));
+    assertThat(ctx.getVariable("reportUrl")).isEqualTo("");
+    assertThat(ctx.getVariable("sections")).isEqualTo(List.of());
   }
 
   /** 기준 5: 출처 미확인 수치 경고 줄은 요약과 함께 빠진다 — 요약 조립 자체를 하지 않는다. */
@@ -772,7 +850,7 @@ class EmailDeliveryChannelTest {
     assertThat((String) ctx.getVariable("contentNotice")).doesNotContain("출처를 확인하지 못한 수치");
   }
 
-  /** 기준 7: UNKNOWN — 확인 실패 메일 문구, 그래도 메일은 나간다. */
+  /** 기준 7: UNKNOWN + HTML 리포트 + PDF 첨부 요청 — 확인 실패 메일 문구, 그래도 메일은 나간다. */
   @Test
   void deliver_unknown_unknownMailNotice() {
     stubBlockedEnv();
@@ -781,10 +859,45 @@ class EmailDeliveryChannelTest {
         emailJob(true), 1L, makeSecretHtmlResult(), ReportDeliveryAccess.UNKNOWN);
 
     IContext ctx = capturedContext();
-    assertThat(ctx.getVariable("contentNotice")).isEqualTo(UNKNOWN_MAIL);
+    assertThat(ctx.getVariable("contentNotice")).isEqualTo(unknownMail("PDF 첨부"));
     assertThat(ctx.getVariable("summary")).isEqualTo("");
+    // app.base-url 이 없으면 UNKNOWN 도 링크를 만들 수 없다 — 빈 문자열(템플릿이 링크 영역을 그리지 않는다)
+    assertThat((String) ctx.getVariable("reportUrl")).isEmpty();
     verify(pdfExportService, never()).generatePdf(any(), anyString());
     verify(mailSender, times(1)).send(any(MimeMessage.class));
+  }
+
+  /**
+   * UNKNOWN + HTML 리포트(첨부 없음) — 요약만 빠졌다고 쓰고, 「웹에서 보기」 링크는 남긴다. 판정 실패는 대개 일시 장애이고 웹이 열 때 다시
+   * 판정한다(WD-1449).
+   */
+  @Test
+  void deliver_unknown_htmlReport_keepsWebLink() {
+    ReflectionTestUtils.setField(emailDeliveryChannel, "appBaseUrl", BASE_URL);
+    stubBlockedEnv();
+
+    emailDeliveryChannel.deliver(
+        emailJob(false), 1L, makeSecretHtmlResult(), ReportDeliveryAccess.UNKNOWN);
+
+    IContext ctx = capturedContext();
+    assertThat(ctx.getVariable("contentNotice")).isEqualTo(unknownMail(""));
+    assertThat((String) ctx.getVariable("reportUrl"))
+        .isEqualTo(BASE_URL + "/ai-insights/jobs/1/executions/1/report");
+  }
+
+  /** UNKNOWN + HTML 리포트 없음 — 뺀 전문의 이름이 조합대로 적히고 링크는 남는다. */
+  @Test
+  void deliver_unknown_noHtml_noticeNamesOmittedAndKeepsLink() {
+    ReflectionTestUtils.setField(emailDeliveryChannel, "appBaseUrl", BASE_URL);
+    stubBlockedEnv();
+
+    emailDeliveryChannel.deliver(
+        emailJob(true), 1L, makeSecretSectionResult(), ReportDeliveryAccess.UNKNOWN);
+
+    IContext ctx = capturedContext();
+    assertThat(ctx.getVariable("contentNotice")).isEqualTo(unknownMail("PDF 첨부·본문 상세"));
+    assertThat((String) ctx.getVariable("reportUrl")).contains("/executions/1/report");
+    assertThat(ctx.getVariable("sections")).isEqualTo(List.of());
   }
 
   /** 기준 6: VISIBLE — 요약 원문과 경고 줄이 그대로 실린다. */
