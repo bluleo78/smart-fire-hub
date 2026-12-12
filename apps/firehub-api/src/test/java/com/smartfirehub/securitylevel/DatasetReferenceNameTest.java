@@ -1031,6 +1031,15 @@ class DatasetReferenceNameTest extends IntegrationTestBase {
   private MockHttpServletResponse putApiStepResentAsHigh(
       long pipelineId, java.util.function.Consumer<Map<String, Object>> tweakConfig)
       throws Exception {
+    return putApiStepResentAsHigh(pipelineId, "REPLACE", tweakConfig);
+  }
+
+  /** 위와 같되 적재 방식도 정해 보낸다 — 보이는 스텝의 레거시 적재 방식 대조용(WD-1458). */
+  private MockHttpServletResponse putApiStepResentAsHigh(
+      long pipelineId,
+      String loadStrategy,
+      java.util.function.Consumer<Map<String, Object>> tweakConfig)
+      throws Exception {
     JsonNode high = step(pipelineId, highToken);
     Map<String, Object> s = new LinkedHashMap<>();
     s.put("id", high.get("id").asLong());
@@ -1038,7 +1047,7 @@ class DatasetReferenceNameTest extends IntegrationTestBase {
     s.put("scriptType", "API_CALL");
     s.put("outputDatasetId", visibleId);
     s.put("inputDatasetIds", List.of(hiddenId));
-    s.put("loadStrategy", "REPLACE");
+    s.put("loadStrategy", loadStrategy);
     @SuppressWarnings("unchecked")
     Map<String, Object> config =
         new com.fasterxml.jackson.databind.ObjectMapper()
@@ -2588,6 +2597,83 @@ class DatasetReferenceNameTest extends IntegrationTestBase {
                 p));
     assertThat(step(p, lowToken).get("scriptMasked").asBoolean()).isTrue();
     return p;
+  }
+
+  /**
+   * WD-1458: 저장값이 해석 불가(upsert)인 가린 API_CALL 스텝을 받은 그대로 되돌려 보내면
+   * SQL·PYTHON(WD-1316)·AI_CLASSIFY(WD-1450)처럼 저장된다 — 실행기 해석(APPEND)과 같은 동작이라 바뀐 스텝이 아니고, 막으면 원문을 못
+   * 보는 편집자는 이 파이프라인을 영영 저장할 수 없다.
+   */
+  @Test
+  void update_maskedApiCallStepLegacyLoadStrategyResentAsIs_saves() throws Exception {
+    assertMaskedApiLegacyRoundTripSaves("upsert");
+  }
+
+  /** WD-1458: 저장값이 해석 불가(upsert)인 가린 API_CALL 스텝을 화면이 보여 주는 실행기 해석값(APPEND)으로 보내도 저장된다. */
+  @Test
+  void update_maskedApiCallStepLegacyLoadStrategyResentAsAppend_saves() throws Exception {
+    assertMaskedApiLegacyRoundTripSaves("APPEND");
+  }
+
+  /** 저장값 upsert 인 가린 API_CALL 스텝을 requested 로 보낸 저장이 200 이고 저장값이 APPEND 로 정규화되는지 확인한다(WD-1458). */
+  private void assertMaskedApiLegacyRoundTripSaves(String requested) throws Exception {
+    long p = createMaskedApiCallPipelineAsHigh();
+    setStoredLoadStrategy(step(p, highToken).get("id").asLong(), "upsert");
+    MockHttpServletResponse r = resendMaskedApiAs(p, requested);
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(200);
+    assertThat(storedLoadStrategy(p)).isEqualTo("APPEND");
+  }
+
+  /** 가린 API_CALL 스텝을 편집기가 하는 그대로 되돌려 보내되 로드 전략만 requested 로 보낸다(WD-1458). */
+  private MockHttpServletResponse resendMaskedApiAs(long p, String requested) throws Exception {
+    Map<String, Object> s = maskedApiStepResent(p, List.of(hiddenId));
+    s.put("loadStrategy", requested);
+    return putAsLow(p, s);
+  }
+
+  /** WD-1458: 저장값 upsert 인 가린 API_CALL 스텝에 저장값과 다른 해석 불가 오타를 보내면 400 「알 수 없는 로드 전략」이고 저장값은 그대로다. */
+  @Test
+  void update_maskedApiCallStepLegacyLoadStrategyTypo_rejectedAsUnknown() throws Exception {
+    long p = createMaskedApiCallPipelineAsHigh();
+    setStoredLoadStrategy(step(p, highToken).get("id").asLong(), "upsert");
+    MockHttpServletResponse r = resendMaskedApiAs(p, "upsrt");
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
+    assertThat(r.getContentAsString()).contains("알 수 없는 로드 전략");
+    assertThat(storedLoadStrategy(p)).isEqualTo("upsert");
+  }
+
+  /** WD-1458: 저장값 upsert 인 가린 API_CALL 스텝을 두 번 연속 저장해도 두 번 다 200 이다 — 정규화된 APPEND 가 다음 저장에도 같다. */
+  @Test
+  void update_maskedApiCallStepLegacyLoadStrategySavedTwice_bothSave() throws Exception {
+    long p = createMaskedApiCallPipelineAsHigh();
+    setStoredLoadStrategy(step(p, highToken).get("id").asLong(), "upsert");
+    String requested = "upsert";
+    for (int round = 0; round < 2; round++) {
+      MockHttpServletResponse r = resendMaskedApiAs(p, requested);
+      assertThat(r.getStatus()).as("round " + round + ": " + r.getContentAsString()).isEqualTo(200);
+      // 첫 저장 뒤 저장값은 APPEND 로 정규화돼 있어 화면이 보여 주는 값(APPEND)을 보내는 두 번째 저장도 통과해야 한다.
+      // 정규화가 빠지면(원문 upsert 가 남으면) 둘째 저장은 APPEND 가 왕복으로 보여 우연히 통과하므로, 첫 저장 직후 값도 본다.
+      assertThat(storedLoadStrategy(p)).isEqualTo("APPEND");
+      requested = "APPEND";
+    }
+  }
+
+  /**
+   * WD-1458 대조: 설정을 볼 수 있는 등급(되채움 경로가 아님)이 보이는 API_CALL 스텝의 저장값 upsert 를 그대로 보내면 기존처럼 400 「알 수 없는
+   * 로드 전략입니다」다. 레거시 왕복 허용은 서버가 숨은 스텝을 되채운 경우에만 적용되므로 보이는 스텝으로 번지면 안 된다(원문을 보는 편집자는 선택을 바꿀 수 있다).
+   */
+  @Test
+  void update_visibleApiCallStepLegacyLoadStrategy_highUser_unchangedBehavior() throws Exception {
+    long p = createMaskedApiCallPipelineAsHigh();
+    setStoredLoadStrategy(step(p, highToken).get("id").asLong(), "upsert");
+    MockHttpServletResponse r = putApiStepResentAsHigh(p, "upsert", config -> {});
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
+    assertThat(r.getContentAsString()).contains("알 수 없는 로드 전략입니다");
+    assertThat(storedLoadStrategy(p)).isEqualTo("upsert");
+    // 같은 본문이라도 로드 전략만 해석 가능한 값으로 바꾸면 저장된다 — 위 400 이 다른 사유가 아니라 로드 전략 때문임을 확인한다.
+    MockHttpServletResponse ok = putApiStepResentAsHigh(p, "APPEND", config -> {});
+    assertThat(ok.getStatus()).as(ok.getContentAsString()).isEqualTo(200);
+    assertThat(storedLoadStrategy(p)).isEqualTo("APPEND");
   }
 
   @Test

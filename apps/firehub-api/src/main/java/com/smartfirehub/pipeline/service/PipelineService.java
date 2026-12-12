@@ -452,9 +452,10 @@ public class PipelineService {
         ls = parsed.get();
       } else if (isMaskedLegacyLoadStrategyRoundTrip(
           restoredScriptIndexes, i, stepRequest, strategy, existingSteps)) {
-        // WD-1316 리뷰 후속: 되채운 가린 SQL·PYTHON·AI_CLASSIFY(WD-1450) 스텝이 해석할 수 없는 레거시 저장값(예: upsert)을
-        // 받은 그대로 돌려보낸 것이면 거부하지 않는다 — 화면 선택이 잠겨 있어, 거부하면 원문을 못 보는 편집자는 그 파이프라인을
-        // 영영 저장할 수 없다. 운영 러너의 해석과 같은 값으로 판정한다(runnerLoadStrategy — SQL 은 REPLACE, 그 밖은 APPEND).
+        // WD-1316 리뷰 후속: 되채운 가린 SQL·PYTHON·AI_CLASSIFY(WD-1450)·API_CALL(WD-1458) 스텝이 해석할 수 없는 레거시
+        // 저장값(예: upsert)을 받은 그대로 돌려보낸 것이면 거부하지 않는다 — 화면 선택이 잠겨 있어, 거부하면 원문을 못 보는
+        // 편집자는 그 파이프라인을 영영 저장할 수 없다. 운영 러너의 해석과 같은 값으로 판정한다(runnerLoadStrategy — SQL 은 REPLACE, 그
+        // 밖은 APPEND).
         // 저장값과 다른 해석 불가 문자열(오타 등)은 아래에서 그대로 거부한다.
         ls = runnerLoadStrategy(strategy, stepRequest.scriptType());
       } else {
@@ -2096,8 +2097,9 @@ public class PipelineService {
   }
 
   /**
-   * 되채운 가린 SQL·PYTHON·AI_CLASSIFY 스텝이 해석할 수 없는 레거시 저장값을 받은 그대로(대소문자 무시) 돌려보냈는가(WD-1316 리뷰 후속). 저장값이
-   * 아닌 해석 불가 문자열(오타 등)은 왕복이 아니므로 false — 보통 스텝처럼 「알 수 없는 로드 전략」으로 거부되게 한다.
+   * 되채운 가린 SQL·PYTHON·AI_CLASSIFY·API_CALL 스텝이 해석할 수 없는 레거시 저장값을 받은 그대로(대소문자 무시) 돌려보냈는가(WD-1316 리뷰
+   * 후속, API_CALL 은 WD-1458). API_CALL 도 가려진 설정(apiConfig)을 되채우는 스텝이라 원문을 못 보는 편집자가 레거시 값 때문에 저장하지
+   * 못하는 문제가 같다. 저장값이 아닌 해석 불가 문자열(오타 등)은 왕복이 아니므로 false — 보통 스텝처럼 「알 수 없는 로드 전략」으로 거부되게 한다.
    */
   private static boolean isMaskedLegacyLoadStrategyRoundTrip(
       Set<Integer> restoredScriptIndexes,
@@ -2113,7 +2115,8 @@ public class PipelineService {
     }
     if (!"SQL".equals(request.scriptType())
         && !"PYTHON".equals(request.scriptType())
-        && !"AI_CLASSIFY".equals(request.scriptType())) {
+        && !"AI_CLASSIFY".equals(request.scriptType())
+        && !"API_CALL".equals(request.scriptType())) {
       return false;
     }
     return requestedStrategy.equalsIgnoreCase(existingSteps.get(index).loadStrategy());
