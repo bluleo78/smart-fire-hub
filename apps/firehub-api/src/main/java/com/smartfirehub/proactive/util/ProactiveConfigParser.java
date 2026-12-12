@@ -84,7 +84,9 @@ public class ProactiveConfigParser {
     // 붙지 않는다) 거부한다.
     if (channelsObj == null) return;
     if (!(channelsObj instanceof List<?> list)) {
-      throw new IllegalArgumentException("channels 는 목록이어야 합니다: " + channelsObj);
+      // 메시지에는 값 대신 형식 이름만 담는다 — 큰 입력이 응답·로그에 그대로 실리지 않게(WD-1490)
+      throw new IllegalArgumentException(
+          "channels 는 목록이어야 합니다 (받은 형식: " + typeName(channelsObj) + ")");
     }
     // 왜: 읽기 경로(parseRaw)는 첫 원소의 모양으로 형식을 고르고 나머지·type 없는 항목을 조용히 건너뛴다.
     // 검증이 같은 규칙을 따라 하면 틀린 항목이 그대로 저장되므로, 여기서는 모든 원소를 직접 보고 형식이 섞인 목록도 거부한다.
@@ -99,12 +101,12 @@ public class ProactiveConfigParser {
         hasMap = true;
         types.add(t);
       } else {
-        throw new IllegalArgumentException("채널 항목은 문자열이거나 문자열 type 을 가진 객체여야 합니다: " + element);
+        throw new IllegalArgumentException(
+            "채널 항목은 문자열이거나 문자열 type 을 가진 객체여야 합니다 (받은 형식: " + typeName(element) + ")");
       }
     }
     if (hasString && hasMap) {
-      throw new IllegalArgumentException(
-          "channels 는 문자열 목록이거나 객체 목록이어야 하며 두 형식을 섞을 수 없습니다: " + list);
+      throw new IllegalArgumentException("channels 는 문자열 목록이거나 객체 목록이어야 하며 두 형식을 섞을 수 없습니다");
     }
     validateChannelTypes(types);
   }
@@ -118,6 +120,7 @@ public class ProactiveConfigParser {
   public static void validateConfigForSave(Map<String, Object> config) {
     validateConfigChannelTypes(config);
     validateConfigRecipientShapes(config);
+    validateConfigAttachPdfShapes(config);
     parseChannels(config).stream()
         .flatMap(ch -> ch.recipientEmails().stream())
         .forEach(ProactiveConfigParser::validateEmail);
@@ -144,6 +147,29 @@ public class ProactiveConfigParser {
       validateRecipientShape(channel, "recipientUserIds", ProactiveConfigParser::isIntegralId);
       validateRecipientShape(channel, "recipientEmails", String.class::isInstance);
     }
+  }
+
+  /**
+   * 저장 요청 검증: 신 형식 채널 항목의 {@code attachPdf} 모양을 본다(WD-1490).
+   *
+   * <p>읽기({@link #parseRaw})는 불리언 true 만 PDF 첨부로 보고 "true"·1 같은 값은 조용히 false 로 읽으므로, 그런 값이 저장되면 PDF
+   * 첨부 요청이 말없이 빠진다 — 저장 때 400 으로 막는다. 키 없음·null 은 통과하고 구 형식(문자열) 항목에는 해당 없다.
+   */
+  public static void validateConfigAttachPdfShapes(Map<String, Object> config) {
+    if (config == null) return;
+    // 목록이 아닌 channels 는 validateConfigChannelTypes 가 이미 거부한다
+    if (!(config.get("channels") instanceof List<?> list)) return;
+    for (Object element : list) {
+      if (element instanceof Map<?, ?> channel) validateAttachPdfShape(channel);
+    }
+  }
+
+  /** 채널 항목 하나의 attachPdf 검사 — null·부재는 허용, 불리언이 아니면 형식 이름만 담아 거부한다. */
+  private static void validateAttachPdfShape(Map<?, ?> channel) {
+    Object value = channel.get("attachPdf");
+    if (value == null || value instanceof Boolean) return;
+    throw new IllegalArgumentException(
+        "attachPdf 는 true 또는 false 여야 합니다 (받은 형식: " + typeName(value) + ")");
   }
 
   /**
@@ -273,12 +299,17 @@ public class ProactiveConfigParser {
       if (type == null || !SUPPORTED_CHANNEL_TYPES.contains(type)) {
         throw new IllegalArgumentException(
             "지원하지 않는 전달 채널입니다: "
-                + type
+                + abbreviate(type)
                 + " (지원 채널: "
                 + String.join(", ", SUPPORTED_CHANNEL_TYPES)
                 + ")");
       }
     }
+  }
+
+  /** 오류 메시지용 값 줄이기 — 40자를 넘으면 앞 40자 + "…" (큰 입력이 응답·로그에 실리지 않게, WD-1490). */
+  private static String abbreviate(String value) {
+    return value != null && value.length() > 40 ? value.substring(0, 40) + "…" : value;
   }
 
   /** 채널 type 정규화: null 은 null, 그 외는 trim 후 대문자(Locale.ROOT — 로케일에 따라 달라지지 않게). */

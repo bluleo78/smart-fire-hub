@@ -299,6 +299,29 @@ class ProactiveJobControllerTest extends WebMvcSliceTestBase {
     verify(proactiveJobService, never()).updateJob(anyLong(), any(), anyLong());
   }
 
+  /** WD-1490: attachPdf 가 불리언이 아니면("true") 저장 검증에서 400 — 수정 전에는 저장돼 PDF 첨부가 조용히 빠졌다. */
+  @Test
+  void createJob_nonBooleanAttachPdf_returns400() throws Exception {
+    mockAuth("proactive:write");
+    Map<String, Object> channel = new HashMap<>();
+    channel.put("type", "EMAIL");
+    channel.put("attachPdf", "true");
+    Map<String, Object> config = new HashMap<>();
+    config.put("channels", List.of(channel));
+    CreateProactiveJobRequest req =
+        new CreateProactiveJobRequest(
+            "daily", "요약해줘", null, "0 0 9 * * *", "Asia/Seoul", null, "SCHEDULE", config);
+
+    mockMvc
+        .perform(
+            post("/api/v1/proactive/jobs")
+                .header("Authorization", "Bearer valid-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(req)))
+        .andExpect(status().isBadRequest());
+    verify(proactiveJobService, never()).createJob(any(), anyLong());
+  }
+
   /** 수정은 200 + 새 수정 시각 — 웹이 다음 저장의 낙관적 잠금 기준으로 쓴다(WD-364, 예전에는 204). */
   @Test
   void updateJob_withNullConfig_returnsSavedUpdatedAt() throws Exception {
