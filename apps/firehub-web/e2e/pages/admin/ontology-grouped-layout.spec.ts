@@ -531,13 +531,15 @@ test.describe('지식그래프 묶기 선택 동기화 (WD-1398 리뷰 후속)',
     );
     await expect.poll(() => collapsedCount(page)).toBe(5);
 
-    // 다시 펼쳐도 접기 전에 고른 자식 선택이 되살아나면 안 된다 — 지적 4 의 "접힌 뒤에도 selected 로 남는" 회귀.
+    // 접는 순간 자식 선택은 비워져야 한다 — 지적 4 의 "접힌 뒤에도 selected 로 남는" 회귀.
+    // (WD-1452) beforecollapse 가 자식 선택을 비우므로, 접힌 동안 캔버스 선택에 자식이 없다.
+    expect(await selectedNodeIds(page), '접힌 번들의 자식이 선택된 채 남았다').not.toContain(child.key);
     await toggleGroup(page, 'grp:Incident', 'expand');
     await waitPastDeferredLayout(page);
-    // 단언이 [] 인 까닭: 펼친 뒤 서랍 노드를 다시 하이라이트하는 재동기화(afterexpand)는 이번 범위 밖이다
-    // (PR 본문 「남은 위험」·후속 WD-1452 구분). 재동기화가 있었다면 서랍 자식이 선택돼 있어야 할 자리라,
-    // 지금은 "접기 전 선택이 되살아나지 않는다"만 단언한다 — 되살아남이 회귀, 안 남음이 정상이다.
-    expect(await selectedNodeIds(page), '접기 전 자식 선택이 펼치고 나서 되살아났다').toEqual([]);
+    // (WD-1452) 플러그인 API 로 다시 펼치면(번들 미선택) afterexpand 재동기화가 서랍 노드를 캔버스에 다시 고른다 —
+    // 서랍이 이 자식을 가리키므로 캔버스 선택도 그 자식 하나여야 서랍과 어긋나지 않는다.
+    // 옛 선택이 그대로 되살아난 것이 아니라 서랍(단일 원본)에서 다시 맞춘 결과다 — 서랍을 옮긴 경우는 ontology.spec.ts(WD-1452)가 지킨다.
+    expect(await selectedNodeIds(page), '다시 펼친 뒤 캔버스 선택이 서랍 노드와 어긋났다').toEqual([child.key]);
     // 서랍은 자식을 그대로 가리키고 있다 — 서랍 상태와 캔버스 선택이 어긋나 있지 않은지 함께 확인한다.
     await expect(drawer).toContainText(child.name);
   });
