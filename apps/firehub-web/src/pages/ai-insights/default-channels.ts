@@ -76,3 +76,19 @@ export function resolveChannelList(config: Record<string, unknown> | null | unde
   // 배열이 아닌 값은 표시할 채널이 없는 것으로 읽는다
   return { channels: [], isDefault: false };
 }
+
+/**
+ * 저장된 채널 중 실제로 보내는 채널(CHAT·EMAIL)이 하나도 없는지 판정한다 (WD-1492).
+ *
+ * <p>기본값(channels 없음·null·빈 목록)은 서버가 채팅으로 보내므로 false 다. 기본값이 아닌데 정규화 후
+ * CHAT·EMAIL 항목이 없으면(Slack·카카오·웹훅뿐이거나 읽을 항목이 없음) 서버가 어느 쪽으로도 보내지 않아 true —
+ * 편집 화면이 「저장하면 채팅으로 전달」 경고 배너를 띄우는 근거다.
+ */
+export function hasNoDeliverableChannel(config: Record<string, unknown> | null | undefined): boolean {
+  const { channels, isDefault } = resolveChannelList(config);
+  if (isDefault) return false;
+  return !channels.some((ch) => {
+    const type = typeof ch === 'string' ? ch : (ch as { type?: unknown } | null)?.type;
+    return type === 'CHAT' || type === 'EMAIL';
+  });
+}

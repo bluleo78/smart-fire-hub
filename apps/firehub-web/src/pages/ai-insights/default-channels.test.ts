@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { resolveChannelList } from './default-channels';
+import { hasNoDeliverableChannel, resolveChannelList } from './default-channels';
 
 const DEFAULT_CHANNELS = [{ type: 'CHAT', recipientUserIds: [], recipientEmails: [] }];
 
@@ -68,5 +68,30 @@ describe('resolveChannelList (WD-1485)', () => {
   it('배열이 아닌 값(문자열·맵)은 기본값으로 보지 않고 빈 목록으로 읽는다', () => {
     expect(resolveChannelList({ channels: 'CHAT' })).toEqual({ channels: [], isDefault: false });
     expect(resolveChannelList({ channels: { type: 'CHAT' } })).toEqual({ channels: [], isDefault: false });
+  });
+});
+
+describe('hasNoDeliverableChannel (WD-1492)', () => {
+  it.each([
+    ['SLACK 만', { channels: ['SLACK'] }],
+    ['모르는 type 만', { channels: ['SMS'] }],
+    ['빈 객체 항목', { channels: [{}] }],
+    ['숫자 항목', { channels: [42] }],
+    ['WEBHOOK 객체', { channels: [{ type: 'WEBHOOK' }] }],
+    ['KAKAO 만', { channels: ['KAKAO'] }],
+  ])('%s 이면 true — 서버가 채팅·이메일 어느 쪽으로도 보내지 않는다', (_n, config) => {
+    expect(hasNoDeliverableChannel(config)).toBe(true);
+  });
+
+  it.each([
+    ['channels 없음', {}],
+    ['빈 목록', { channels: [] }],
+    ['null 설정', null],
+    ['CHAT', { channels: ['CHAT'] }],
+    ['EMAIL', { channels: ['EMAIL'] }],
+    ['CHAT 객체', { channels: [{ type: 'CHAT' }] }],
+    ['소문자 혼합', { channels: ['slack', 'email'] }],
+  ])('%s 이면 false', (_n, config) => {
+    expect(hasNoDeliverableChannel(config as Record<string, unknown> | null)).toBe(false);
   });
 });

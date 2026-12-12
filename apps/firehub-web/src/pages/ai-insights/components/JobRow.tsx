@@ -13,11 +13,16 @@ import { getExecutionDisplayStatus } from '@/lib/error-classifier';
 import { parseUtcDate, timeAgo } from '@/lib/formatters';
 import { formatNextRunShortWithZone, isUnscheduledJob } from '@/lib/next-run';
 import { rowClickProps } from '@/lib/row-click';
-import { CHANNEL_TYPE_LABELS, channelTypeLabel } from '@/lib/validations/proactive-job';
+import { CHANNEL_TYPE_LABELS, channelTypeLabel, NON_DELIVERING_CHANNELS } from '@/lib/validations/proactive-job';
 
 import { isAnomalyTrigger } from '../anomaly-trigger';
 import { resolveChannelList } from '../default-channels';
 import { OwnerIneligibleBadge } from './OwnerIneligibleBadge';
+
+/** 서버가 보내지 않는 채널(웹훅·Slack·카카오) 라벨 뒤에 붙이는 안내 — 그 밖의 채널은 빈 문자열 (WD-1492). */
+function undeliveredSuffix(type: string): string {
+  return NON_DELIVERING_CHANNELS.has(type) ? '(전달 안 됨)' : '';
+}
 
 function channelSummary(config: Record<string, unknown>): string {
   // WD-1485: channels 가 없음·null·빈 배열이면 서버가 채팅으로 보내므로 기본 채널로 채워 보여준다
@@ -30,11 +35,16 @@ function channelSummary(config: Record<string, unknown>): string {
     if (typeof ch === 'string') {
       // 구 형식: channels: ['CHAT', 'EMAIL']
       // WD-994: 라벨이 있는 알려진 타입만 넣는다 — 모르는 타입은 예전처럼 건너뛴다(channelTypeLabel 은 모르면 받은 문자열을 돌려줌)
-      if (Object.hasOwn(CHANNEL_TYPE_LABELS, ch)) parts.push(channelTypeLabel(ch));
+      if (Object.hasOwn(CHANNEL_TYPE_LABELS, ch)) parts.push(channelTypeLabel(ch) + undeliveredSuffix(ch));
     } else if (ch && typeof ch === 'object') {
       // 신 형식: channels: [{ type: 'CHAT', recipientUserIds: [...], recipientEmails: [...] }]
       const c = ch as { type?: string; recipientUserIds?: unknown[]; recipientEmails?: unknown[] };
       const userCount = (c.recipientUserIds?.length ?? 0) + (c.recipientEmails?.length ?? 0);
+      // WD-1492: 서버가 보내지 않는 채널은 수신자 수 대신 「(전달 안 됨)」을 붙인다
+      if (c.type && NON_DELIVERING_CHANNELS.has(c.type)) {
+        parts.push(channelTypeLabel(c.type) + undeliveredSuffix(c.type));
+        continue;
+      }
       const label = channelTypeLabel(c.type);
       if (userCount > 0) {
         parts.push(`${label} ${userCount}`);

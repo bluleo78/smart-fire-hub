@@ -110,7 +110,7 @@ describe('JobRow (WD-1401)', () => {
 
     // WD-1486: 서버 읽기 규칙(type trim·대문자, 읽을 항목 없는 목록은 전달 안 됨)과 같게 보인다
     it.each([
-      ['소문자 문자열', { channels: ['webhook'] }, /^웹훅$/],
+      ['소문자 문자열', { channels: ['webhook'] }, /^웹훅\(전달 안 됨\)$/],
       ['공백·소문자 type 객체', { channels: [{ type: ' email ' }] }, /^이메일$/],
     ])('channels 가 %s 이면 정규화한 라벨을 보인다', (_name, config, label) => {
       render(<Parent row={withConfig(config)} />);
@@ -143,6 +143,25 @@ describe('JobRow (WD-1401)', () => {
     it('기존 문자열·객체 형식 표시는 그대로다', () => {
       render(<Parent row={withConfig({ channels: [{ type: 'CHAT', recipientUserIds: [1, 2], recipientEmails: [] }] })} />);
       expect(screen.getByText('채팅 2')).toBeInTheDocument();
+    });
+  });
+
+  // WD-1492: 서버가 보내지 않는 채널은 라벨 뒤에 「(전달 안 됨)」을 붙인다
+  describe('전달 안 되는 채널 (WD-1492)', () => {
+    const withConfig = (config: unknown) => ({ ...job, config }) as unknown as ProactiveJob;
+    it.each([
+      ['Slack 문자열', { channels: ['SLACK'] }, /^Slack\(전달 안 됨\)$/],
+      ['카카오 문자열', { channels: ['KAKAO'] }, /^카카오 알림톡\(전달 안 됨\)$/],
+      ['카카오 객체', { channels: [{ type: 'KAKAO' }] }, /^카카오 알림톡\(전달 안 됨\)$/],
+      ['웹훅 객체', { channels: [{ type: 'WEBHOOK' }] }, /^웹훅\(전달 안 됨\)$/],
+      [
+        '채팅 + Slack',
+        { channels: [{ type: 'CHAT', recipientUserIds: [2, 3] }, { type: 'SLACK' }] },
+        /^채팅 2 \/ Slack\(전달 안 됨\)$/,
+      ],
+    ])('%s', (_name, config, text) => {
+      render(<Parent row={withConfig(config)} />);
+      expect(screen.getByTestId('channel-summary')).toHaveTextContent(text);
     });
   });
 
