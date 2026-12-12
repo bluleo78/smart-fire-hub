@@ -108,6 +108,24 @@ describe('JobRow (WD-1401)', () => {
       expect(screen.getByTestId('channel-summary')).toHaveTextContent(/^-$/);
     });
 
+    // WD-1486: 서버 읽기 규칙(type trim·대문자, 읽을 항목 없는 목록은 전달 안 됨)과 같게 보인다
+    it.each([
+      ['소문자 문자열', { channels: ['webhook'] }, /^웹훅$/],
+      ['공백·소문자 type 객체', { channels: [{ type: ' email ' }] }, /^이메일$/],
+    ])('channels 가 %s 이면 정규화한 라벨을 보인다', (_name, config, label) => {
+      render(<Parent row={withConfig(config)} />);
+      expect(screen.getByTestId('channel-summary')).toHaveTextContent(label);
+    });
+
+    it.each([
+      ['빈 객체 항목', { channels: [{}] }],
+      ['type null 항목', { channels: [{ type: null }] }],
+      ['숫자 항목', { channels: [42] }],
+    ])('읽을 항목이 없는 목록(%s)은 「-」이고 기본값 채팅으로 채우지 않는다', (_name, config) => {
+      render(<Parent row={withConfig(config)} />);
+      expect(screen.getByTestId('channel-summary')).toHaveTextContent(/^-$/);
+    });
+
     it('기존 문자열·객체 형식 표시는 그대로다', () => {
       render(<Parent row={withConfig({ channels: [{ type: 'CHAT', recipientUserIds: [1, 2], recipientEmails: [] }] })} />);
       expect(screen.getByText('채팅 2')).toBeInTheDocument();
