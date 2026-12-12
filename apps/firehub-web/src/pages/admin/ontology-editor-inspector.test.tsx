@@ -239,8 +239,9 @@ describe('온톨로지 편집기 — 속성 CRUD', () => {
     expect(update.requests[0]).toEqual({ name: '피해액수정' });
 
     await user.click(within(row()).getByLabelText('Damage 속성 삭제'));
-    // #419 — 속성 삭제도 확인 다이얼로그를 거친 뒤에만 요청이 나간다
-    expect(del.requests).toHaveLength(0);
+    // #419 — 속성 삭제도 확인 다이얼로그를 거친 뒤에만 요청이 나간다 — 창이 뜬 뒤 늦게 나가는 요청까지 본다(동기 0건 단언은 늦은 요청을 놓친다)
+    expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
+    await expectNoRequest(del.requests);
     await confirmDelete(user);
     await waitFor(() => expect(del.requests).toHaveLength(1));
     // 요청이 나간 것만으로는 캐시가 properties 에서 걸러냈는지 증명하지 않는다(M-1)

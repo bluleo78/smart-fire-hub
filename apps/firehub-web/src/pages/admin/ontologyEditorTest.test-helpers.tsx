@@ -41,8 +41,8 @@ export async function openRelation(id: number, writes: RequestHandler[] = [], re
   return opened;
 }
 
-/** 인스펙터의 접근 이름 기준 입력 칸 — 필수 별표는 aria-hidden 이라 이름은 「타입 이름」 그대로다 */
 /** 저장 상태 칩(data-state: saving·saved·error) */
 export const saveChip = () => screen.getByTestId('save-status-chip');
 
+/** 인스펙터의 접근 이름 기준 입력 칸 — 필수 별표는 aria-hidden 이라 이름은 「타입 이름」 그대로다 */
 export const field = (name: string) => screen.getByRole('textbox', { name });
