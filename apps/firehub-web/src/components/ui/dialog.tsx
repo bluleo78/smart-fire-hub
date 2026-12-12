@@ -6,6 +6,7 @@ import * as React from "react"
 
 import { Button } from "@/components/ui/button"
 import { useDialogFocusRestore } from "@/components/ui/use-dialog-focus-restore"
+import { ModalBackdropInert } from "@/components/ui/use-modal-backdrop-inert"
 import { cn } from "@/lib/utils"
 
 function Dialog({
@@ -70,6 +71,8 @@ function DialogContent({
 
   return (
     <DialogPortal data-slot="dialog-portal">
+      {/* WD-1387: 본문 안 aria-live 영역 때문에 Radix aria-hidden 이 main 을 못 숨기는 경우를 inert 로 보강한다(열린 동안만 마운트). */}
+      <ModalBackdropInert />
       <DialogOverlay />
       <DialogPrimitive.Content
         data-slot="dialog-content"
