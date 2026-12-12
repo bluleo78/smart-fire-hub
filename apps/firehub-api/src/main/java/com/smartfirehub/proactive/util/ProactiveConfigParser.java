@@ -313,7 +313,11 @@ public class ProactiveConfigParser {
    */
   private static String describeValueForMessage(String value) {
     if (value == null) return null;
-    String cut = value.length() > 40 ? value.substring(0, 40) + "…" : value;
+    // 40 은 UTF-16 단위가 아니라 코드 포인트 기준 — 이모지 같은 보조 평면 문자의 서로게이트 쌍을 가르지 않게 한다
+    String cut =
+        value.codePointCount(0, value.length()) > 40
+            ? value.substring(0, value.offsetByCodePoints(0, 40)) + "…"
+            : value;
     StringBuilder sb = new StringBuilder();
     cut.codePoints()
         .forEach(
