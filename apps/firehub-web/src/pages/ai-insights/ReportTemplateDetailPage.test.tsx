@@ -4,8 +4,10 @@
  * 화면 문구는 「리포트 양식」으로 통일하고, 단건 조회 404 는 「불러오기 실패」가 아니라 없는 양식 안내로 보낸다.
  * 500 같은 그 밖의 실패만 「정보를 불러오는 데 실패」 안내를 쓴다.
  */
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
+import { useEffect } from 'react';
+import { Route, Routes, useNavigationType } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 
 import { authHandlers } from '@/test/msw/baseHandlers';
@@ -51,5 +53,226 @@ describe('ReportTemplateDetailPage 문구·조회 실패 분기 (WD-1498)', () =
     expect(screen.getByPlaceholderText('리포트 양식 이름')).toBeInTheDocument();
     expect(screen.getByPlaceholderText('리포트 양식 설명을 입력하세요')).toBeInTheDocument();
     expect(screen.queryByPlaceholderText(/템플릿/)).not.toBeInTheDocument();
+  });
+});
+
+/**
+ * 편집 중 다른 곳에서 양식이 지워진 경우 (WD-1500)
+ *
+ * 저장·재조회·삭제가 404 를 받으면 일반 실패 안내 대신 「찾을 수 없습니다」로 알리고, 편집 중이던 내용은
+ * 떠나기 확인 없이 사라지지 않게 한다. 「취소」로 남으면 배너가 상태를 알리고 「저장」은 꺼진다.
+ */
+/** 라우터의 마지막 이동 방식(POP·PUSH·REPLACE)을 시험에 알린다 — replace 로 갔는지 push 로 갔는지 가린다 */
+function NavTypeProbe({ onChange }: { onChange: (type: string) => void }) {
+  const type = useNavigationType();
+  useEffect(() => {
+    onChange(type);
+  }, [type, onChange]);
+  return null;
+}
+
+describe('ReportTemplateDetailPage 편집 중 지워진 양식 (WD-1500)', () => {
+  const NOT_FOUND = '리포트 양식을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.';
+  const custom = () => createTemplates()[1];
+
+  /** 단건 조회 응답을 시험 중에 바꿀 수 있게 mode 를 들고 있는 화면 — 편집 가능한 커스텀 양식(id 2) */
+  function renderEditable(extra: ReturnType<typeof http.put>[] = []) {
+    const state = { single: 'ok' as 'ok' | '404' | '500', singleGets: 0, navType: 'POP' };
+    const view = renderScreen(
+      <>
+        <NavTypeProbe onChange={(t) => { state.navType = t; }} />
+        <Routes>
+          <Route path="/ai-insights/templates/:id" element={<ReportTemplateDetailPage />} />
+        </Routes>
+      </>,
+      {
+      path: '/ai-insights/templates/2',
+      handlers: [
+        ...authHandlers({ permissions: ['proactive:read', 'proactive:write'] }),
+        http.get(`${API}/proactive/templates`, () => HttpResponse.json(createTemplates())),
+        http.get(`${API}/proactive/jobs`, () => HttpResponse.json([])),
+        http.get(`${API}/proactive/templates/2`, () => {
+          state.singleGets += 1;
+          if (state.single === '404') return HttpResponse.json({ message: 'not found' }, { status: 404 });
+          if (state.single === '500') return HttpResponse.json({ message: 'boom' }, { status: 500 });
+          return HttpResponse.json(custom());
+        }),
+        ...extra,
+      ],
+    },
+    );
+    return { ...view, state };
+  }
+
+  /** 단건 GET 횟수가 100ms 동안 변하지 않을 때까지 기다린다 — 고정 대기 없이 재조회가 가라앉은 뒤를 본다 */
+  async function waitForStableGets(state: { singleGets: number }) {
+    let last = -1;
+    // 상한을 둔다 — 요청이 끝없이 오면 시험이 멈추지 않고 이어지는 단언이 실패로 알린다
+    for (let i = 0; i < 50 && last !== state.singleGets; i += 1) {
+      last = state.singleGets;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+
+  /** 편집을 열어 이름을 고친다 — 미저장 변경(dirty)을 만든다 */
+  async function startEditing(user: ReturnType<typeof renderEditable>['user']) {
+    await user.click(await screen.findByRole('button', { name: '편집' }));
+    const name = await screen.findByPlaceholderText('리포트 양식 이름');
+    await user.clear(name);
+    await user.type(name, '고치는 중인 이름');
+    return name;
+  }
+
+  it('저장이 404 면 「찾을 수 없습니다」 토스트와 떠나기 확인 창이 뜨고, 취소하면 배너·꺼진 저장·입력값이 남는다', async () => {
+    const view = renderEditable([http.put(`${API}/proactive/templates/2`, () => HttpResponse.json({ message: 'nf' }, { status: 404 }))]);
+    const name = await startEditing(view.user);
+    await view.user.click(screen.getByRole('button', { name: '저장' }));
+
+    expect(await screen.findByText(NOT_FOUND)).toBeInTheDocument();
+    expect(screen.queryByText('리포트 양식 수정에 실패했습니다.')).not.toBeInTheDocument();
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByText('저장하지 않은 변경사항')).toBeInTheDocument();
+
+    await view.user.click(within(dialog).getByRole('button', { name: '취소' }));
+    expect(view.location()).toBe('/ai-insights/templates/2');
+    expect(await screen.findByText(/삭제되었거나 볼 수 없게 되었습니다/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '저장' })).toBeDisabled();
+    expect(name).toHaveValue('고치는 중인 이름');
+  });
+
+  it('저장 404 의 확인 창에서 이탈하면 양식 목록으로 간다', async () => {
+    const view = renderEditable([http.put(`${API}/proactive/templates/2`, () => HttpResponse.json({ message: 'nf' }, { status: 404 }))]);
+    await startEditing(view.user);
+    await view.user.click(screen.getByRole('button', { name: '저장' }));
+    const dialog = await screen.findByRole('alertdialog');
+    await view.user.click(within(dialog).getByRole('button', { name: '이탈' }));
+    await waitFor(() => expect(view.location()).toBe('/ai-insights/templates'));
+  });
+
+  it('배너의 「목록으로」는 편집 중이면 같은 확인 창을 거친다', async () => {
+    const view = renderEditable([http.put(`${API}/proactive/templates/2`, () => HttpResponse.json({ message: 'nf' }, { status: 404 }))]);
+    await startEditing(view.user);
+    await view.user.click(screen.getByRole('button', { name: '저장' }));
+    await view.user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '취소' }));
+    await screen.findByText(/삭제되었거나 볼 수 없게 되었습니다/);
+    // 머리의 뒤로가기(aria-label)도 같은 이름이다 — 배너의 버튼은 화면 순서상 마지막이다
+    const listButtons = screen.getAllByRole('button', { name: '목록으로' });
+    await view.user.click(listButtons[listButtons.length - 1]);
+    expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
+    expect(view.location()).toBe('/ai-insights/templates/2');
+  });
+
+  it('편집 중 재조회가 404 면 확인 없이 목록으로 가지 않는다 — 확인 창을 띄우고 취소하면 배너가 남는다', async () => {
+    const view = renderEditable();
+    const name = await startEditing(view.user);
+    view.state.single = '404';
+    await view.queryClient.invalidateQueries({ queryKey: ['proactive'] });
+
+    expect(await screen.findByText(NOT_FOUND)).toBeInTheDocument();
+    const dialog = await screen.findByRole('alertdialog');
+    expect(view.location()).toBe('/ai-insights/templates/2');
+    await view.user.click(within(dialog).getByRole('button', { name: '취소' }));
+    expect(await screen.findByText(/삭제되었거나 볼 수 없게 되었습니다/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '저장' })).toBeDisabled();
+    expect(name).toHaveValue('고치는 중인 이름');
+  });
+
+  it('편집 중이 아니면 재조회 404 는 확인 창 없이 목록으로 간다', async () => {
+    const view = renderEditable();
+    await screen.findByRole('button', { name: '편집' });
+    view.state.single = '404';
+    await view.queryClient.invalidateQueries({ queryKey: ['proactive'] });
+    await waitFor(() => expect(view.location()).toBe('/ai-insights/templates'));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('깨끗한 폼에서 재조회 404 는 push 가 아니라 replace 로 목록에 간다(WD-661)', async () => {
+    const view = renderEditable();
+    await screen.findByRole('button', { name: '편집' });
+    // replace 여야 뒤로 가기가 지워진 상세로 돌아오지 않는다 — push 면 PUSH 로 읽힌다
+    view.state.single = '404';
+    await view.queryClient.invalidateQueries({ queryKey: ['proactive'] });
+    await waitFor(() => expect(view.location()).toBe('/ai-insights/templates'));
+    expect(view.state.navType).toBe('REPLACE');
+  });
+
+  it('깨끗한 폼에서 재조회 500 도 replace 로 목록에 간다(WD-661)', async () => {
+    const view = renderEditable();
+    await screen.findByRole('button', { name: '편집' });
+    view.state.single = '500';
+    await view.queryClient.invalidateQueries({ queryKey: ['proactive'] });
+    await waitFor(() => expect(view.location()).toBe('/ai-insights/templates'));
+    expect(view.state.navType).toBe('REPLACE');
+  });
+
+  it('저장 404 뒤 상세 단건을 다시 받지 않는다 — 확인 창은 한 번만 뜬다', async () => {
+    const view = renderEditable([http.put(`${API}/proactive/templates/2`, () => HttpResponse.json({ message: 'nf' }, { status: 404 }))]);
+    await startEditing(view.user);
+    const before = view.state.singleGets;
+    await view.user.click(screen.getByRole('button', { name: '저장' }));
+    const dialog = await screen.findByRole('alertdialog');
+    // 목록 재조회가 끝난 뒤에도 단건 GET 이 늘지 않아야 한다(접두 일치로 단건까지 무효화하지 않음)
+    await waitForStableGets(view.state);
+    expect(view.state.singleGets).toBe(before);
+    expect(screen.getAllByRole('alertdialog')).toHaveLength(1);
+    expect(dialog).toBeInTheDocument();
+  });
+
+  it('삭제 404 뒤에도 상세 단건을 다시 받지 않는다', async () => {
+    const view = renderEditable([http.delete(`${API}/proactive/templates/2`, () => HttpResponse.json({ message: 'nf' }, { status: 404 }))]);
+    await screen.findByRole('button', { name: '삭제' });
+    const before = view.state.singleGets;
+    await view.user.click(screen.getByRole('button', { name: '삭제' }));
+    await view.user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '삭제' }));
+    await waitFor(() => expect(view.location()).toBe('/ai-insights/templates'));
+    await waitForStableGets(view.state);
+    expect(view.state.singleGets).toBe(before);
+  });
+
+  it('저장 404 → 확인 창 취소 → 편집 취소 뒤 읽기 화면의 「편집」 버튼이 꺼져 있다', async () => {
+    const view = renderEditable([http.put(`${API}/proactive/templates/2`, () => HttpResponse.json({ message: 'nf' }, { status: 404 }))]);
+    await startEditing(view.user);
+    await view.user.click(screen.getByRole('button', { name: '저장' }));
+    await view.user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '취소' }));
+    await screen.findByText(/삭제되었거나 볼 수 없게 되었습니다/);
+    // 고친 내용이 있어 편집 취소도 떠나기 확인을 거친다 — 「이탈」로 읽기 화면에 돌아간다
+    await view.user.click(screen.getByRole('button', { name: '취소' }));
+    await view.user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '이탈' }));
+    const edit = await screen.findByRole('button', { name: '편집' });
+    expect(edit).toBeDisabled();
+  });
+
+  it('편집 중 재조회가 500 이면 확인 창 → 취소 뒤 「다시 불러오기」 배너가 보이고, 성공하면 사라진다. 재시도가 또 실패해도 다시 묻지 않는다', async () => {
+    const view = renderEditable();
+    await startEditing(view.user);
+    view.state.single = '500';
+    await view.queryClient.invalidateQueries({ queryKey: ['proactive'] });
+
+    const dialog = await screen.findByRole('alertdialog');
+    await view.user.click(within(dialog).getByRole('button', { name: '취소' }));
+    expect(await screen.findByText(/최신 리포트 양식을 불러오지 못했습니다/)).toBeInTheDocument();
+    expect(view.location()).toBe('/ai-insights/templates/2');
+
+    // 같은 실패 구간의 재시도 실패 — 확인 창이 다시 뜨지 않는다
+    await view.user.click(screen.getByRole('button', { name: '다시 불러오기' }));
+    expect(await screen.findByText('리포트 양식을 다시 불러오지 못했습니다. 잠시 후 다시 시도하세요.')).toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+
+    // 서버가 돌아오면 배너가 사라진다. 이때 저장은 켜 둔다(편집 충돌 검사가 지킨다)
+    view.state.single = 'ok';
+    await view.user.click(screen.getByRole('button', { name: '다시 불러오기' }));
+    await waitFor(() => expect(screen.queryByText(/최신 리포트 양식을 불러오지 못했습니다/)).not.toBeInTheDocument());
+    expect(screen.getByRole('button', { name: '저장' })).toBeEnabled();
+  });
+
+  it('삭제가 404 면 「찾을 수 없습니다」 토스트 후 목록으로 가고 삭제 실패 안내는 뜨지 않는다', async () => {
+    const view = renderEditable([http.delete(`${API}/proactive/templates/2`, () => HttpResponse.json({ message: 'nf' }, { status: 404 }))]);
+    await view.user.click(await screen.findByRole('button', { name: '삭제' }));
+    const dialog = await screen.findByRole('dialog');
+    await view.user.click(within(dialog).getByRole('button', { name: '삭제' }));
+
+    expect(await screen.findByText(NOT_FOUND)).toBeInTheDocument();
+    await waitFor(() => expect(view.location()).toBe('/ai-insights/templates'));
+    expect(screen.queryByText('리포트 양식 삭제에 실패했습니다.')).not.toBeInTheDocument();
   });
 });
