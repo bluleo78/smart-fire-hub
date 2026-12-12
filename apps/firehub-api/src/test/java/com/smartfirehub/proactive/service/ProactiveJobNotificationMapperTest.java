@@ -1,6 +1,7 @@
 package com.smartfirehub.proactive.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.smartfirehub.notification.ChannelType;
 import com.smartfirehub.notification.NotificationRequest;
@@ -448,7 +449,8 @@ class ProactiveJobNotificationMapperTest {
             false);
 
     List<NotificationRequest> requests =
-        ProactiveJobNotificationMapper.toRequests(job, 100L, sampleResult(), audience, ALL_RECEIVABLE);
+        ProactiveJobNotificationMapper.toRequests(
+            job, 100L, sampleResult(), audience, ALL_RECEIVABLE);
 
     assertThat(requests).hasSize(2);
     NotificationRequest open = requests.get(0);
@@ -810,16 +812,13 @@ class ProactiveJobNotificationMapperTest {
     return new UserResponse(id, "u" + id, email, "이름" + id, true, LocalDateTime.now(), false);
   }
 
-  /** 6인자 toRequests 로 만든 요청들의 수신자를 모두 펼친다 — 판정 묶음이 갈려도 주소 거르기를 한 번에 본다(WD-1463). */
+  /**
+   * toRequestsByActiveUsers 로 만든 요청들의 수신자를 모두 펼친다 — 판정 묶음이 갈려도 주소 거르기를 한 번에 본다(WD-1463·WD-1472).
+   */
   private List<Recipient> recipientsOf(
       ProactiveJobResponse job, Function<List<Long>, List<UserResponse>> activeUsers) {
-    return ProactiveJobNotificationMapper.toRequests(
-            job,
-            100L,
-            sampleResult(),
-            DeliveryAudienceFixtures.visibleFor(99L, 20L),
-            ALL_RECEIVABLE,
-            activeUsers)
+    return ProactiveJobNotificationMapper.toRequestsByActiveUsers(
+            job, 100L, sampleResult(), DeliveryAudienceFixtures.visibleFor(99L, 20L), activeUsers)
         .stream()
         .flatMap(r -> r.recipients().stream())
         .toList();
@@ -871,21 +870,99 @@ class ProactiveJobNotificationMapperTest {
     assertThat(recipientsOf(job, ids -> List.of())).anyMatch(r -> r.userId() == null);
   }
 
-  /** 주소 해석(DB 조회)이 실패해도 알림 전체를 잃지 않는다 — 거르지 않고 외부 수신자를 그대로 둔다(fail-open). */
+  /**
+   * 사용자 조회(DB)가 실패하면 예외가 그대로 전파되고 요청은 하나도 만들어지지 않는다(WD-1472) — fail-closed. 정지 여부를 모르는 사람에게 보내지
+   * 않는다.
+   */
   @Test
-  void externalEmailLookupFailure_keepsExternalAndDoesNotThrow() {
+  void externalEmailLookupFailure_propagatesAndBuildsNoRequest() {
     ProactiveJobResponse job =
         sampleJob(channelConfig("EMAIL", List.of(20), List.of("b@x.com")), 99L);
+
+    assertThatThrownBy(
+            () ->
+                recipientsOf(
+                    job,
+                    ids -> {
+                      throw new IllegalStateException("db down");
+                    }))
+        .isInstanceOf(IllegalStateException.class);
+  }
+
+  /** 외부 주소의 앞뒤 공백·대소문자가 달라도 등록 사용자 주소와 같은 사람으로 본다 — addressKey 로 대조(WD-1472). */
+  @Test
+  void externalEmail_paddedAndMixedCase_matchesRegisteredUser() {
+    ProactiveJobResponse job =
+        sampleJob(channelConfig("EMAIL", List.of(20), List.of("  B@X.COM ")), 99L);
+
+    List<Recipient> recipients = recipientsOf(job, ids -> List.of(user(20L, "b@x.com")));
+
+    assertThat(recipients).extracting(Recipient::userId).containsExactly(20L);
+  }
+
+  /** 조회는 설정 순서의 중복 없는 사용자 id 목록으로 정확히 한 번만 불린다(WD-1472). */
+  @Test
+  void activeUsers_calledOnceWithDistinctIdsInOrder() {
+    Map<String, Object> config =
+        Map.of(
+            "channels",
+            List.of(
+                Map.of("type", "CHAT", "recipientUserIds", List.of(30, 10)),
+                Map.of(
+                    "type",
+                    "EMAIL",
+                    "recipientUserIds",
+                    List.of(10, 40),
+                    "recipientEmails",
+                    List.of("ext@example.com"))));
+    ProactiveJobResponse job = sampleJob(config, 99L);
+    List<List<Long>> calls = new ArrayList<>();
 
     List<Recipient> recipients =
         recipientsOf(
             job,
             ids -> {
-              throw new IllegalStateException("db down");
+              calls.add(new ArrayList<>(ids));
+              return ids.stream().map(id -> user(id, id + "@x.com")).toList();
             });
 
-    assertThat(recipients).hasSize(2);
-    assertThat(recipients).anyMatch(r -> r.userId() == null);
+    assertThat(calls).isEqualTo(List.of(List.of(30L, 10L, 40L)));
+    assertThat(recipients).extracting(Recipient::userId).containsExactly(30L, 10L, 40L, null);
+    assertThat(recipients.get(3).externalAddressIfAny()).isEqualTo("ext@example.com");
+  }
+
+  /** 조회가 돌려주지 않은(받을 수 없는) 사용자는 모든 채널에서 빠진다(WD-1472). */
+  @Test
+  void activeUsers_notReceivable_droppedFromAllChannels() {
+    Map<String, Object> config =
+        Map.of(
+            "channels",
+            List.of(
+                Map.of("type", "CHAT", "recipientUserIds", List.of(10, 20)),
+                Map.of("type", "EMAIL", "recipientUserIds", List.of(10, 20))));
+    ProactiveJobResponse job = sampleJob(config, 99L);
+
+    List<Recipient> recipients = recipientsOf(job, ids -> List.of(user(10L, "10@x.com")));
+
+    assertThat(recipients).extracting(Recipient::userId).containsExactly(10L);
+  }
+
+  /** 수신 사용자가 없어도 조회는 한 번(빈 id 목록) 불리고 결과는 빈 목록이다(WD-1472). */
+  @Test
+  void activeUsers_calledOnceEvenWithoutUsers() {
+    ProactiveJobResponse job = sampleJob(Map.of("channels", List.of()), 99L);
+    List<List<Long>> calls = new ArrayList<>();
+
+    List<Recipient> recipients =
+        recipientsOf(
+            job,
+            ids -> {
+              calls.add(new ArrayList<>(ids));
+              return List.of();
+            });
+
+    assertThat(calls).isEqualTo(List.of(List.of()));
+    assertThat(recipients).isEmpty();
   }
 
   @Test
