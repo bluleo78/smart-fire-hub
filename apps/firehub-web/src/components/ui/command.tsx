@@ -1,8 +1,7 @@
-import * as React from "react"
 import { Command as CommandPrimitive } from "cmdk"
 import { SearchIcon } from "lucide-react"
+import * as React from "react"
 
-import { cn } from "@/lib/utils"
 import {
   Dialog,
   DialogContent,
@@ -10,6 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
+import { cn } from "@/lib/utils"
 
 function Command({
   className,
@@ -47,7 +47,11 @@ function CommandDialog({
         <DialogDescription>{description}</DialogDescription>
       </DialogHeader>
       <DialogContent
-        className={cn("overflow-hidden p-0", className)}
+        // WD-1120: 닫기 X 앵커(공용 DialogContent)는 p-6 기준 음수 마진·sticky 오프셋을 쓴다. 여기는 p-0 이라 앵커 마진·오프셋을 0 으로 되돌리고 gap-0 으로 앵커 뒤 간격도 없애야 입력창이 안 밀린다. 가로는 X 의 공용 -right-4(p-6 기준 테두리 밖 16px)가 p-0 에서는 overflow-hidden 에 잘리므로 right-2 로 덮어써 X 가 테두리 안 8px 자리에 남게 한다.
+        className={cn(
+          "overflow-hidden p-0 gap-0 [&>[data-slot=dialog-close-anchor]]:top-0 [&>[data-slot=dialog-close-anchor]]:mt-0 [&>[data-slot=dialog-close-anchor]]:mb-0 [&>[data-slot=dialog-close-anchor]>[data-slot=dialog-close]]:right-2",
+          className
+        )}
         showCloseButton={showCloseButton}
       >
         <Command className="[&_[cmdk-group-heading]]:text-muted-foreground **:data-[slot=command-input-wrapper]:h-12 [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group]]:px-2 [&_[cmdk-group]:not([hidden])_~[cmdk-group]]:pt-0 [&_[cmdk-input-wrapper]_svg]:h-5 [&_[cmdk-input-wrapper]_svg]:w-5 [&_[cmdk-input]]:h-12 [&_[cmdk-item]]:px-2 [&_[cmdk-item]]:py-3 [&_[cmdk-item]_svg]:h-5 [&_[cmdk-item]_svg]:w-5">
@@ -176,11 +180,11 @@ function CommandShortcut({
 export {
   Command,
   CommandDialog,
-  CommandInput,
-  CommandList,
   CommandEmpty,
   CommandGroup,
+  CommandInput,
   CommandItem,
-  CommandShortcut,
+  CommandList,
   CommandSeparator,
+  CommandShortcut,
 }
