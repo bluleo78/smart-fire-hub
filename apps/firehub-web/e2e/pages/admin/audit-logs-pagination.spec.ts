@@ -7,6 +7,13 @@ import { expect, test } from '../../fixtures/auth.fixture';
 import { failPageRequests, holdRequests } from '../../fixtures/hold-api';
 import { expectOfflineNoticeExposed, isUnderInert } from '../../fixtures/inert-a11y';
 
+/**
+ * 감사 로그 페이지네이션의 브라우저 전용 검증 (WD-1434)
+ * - 페이지 번호·처음/마지막 점프·페이지당 크기의 요청 쿼리, 0건 응답의 「페이지당」 줄, 첫 로딩·날짜 역순의 「페이지당」 숨김,
+ *   필터 변경 중 이전 행 숨김은 src/pages/admin/AuditLogListPage.test.tsx 가 맡는다.
+ * - 여기에는 포커스 유지(@input)·inert/pointer-events 계산 스타일(@input)·오프라인 전환(@platform)처럼 happy-dom 이 재지 못하는 것만 남긴다.
+ */
+
 /** 대화상자가 「열리지 않는다」를 확인하는 시간(ms) — 양성 대조에서 같은 클릭은 이보다 훨씬 빨리 연다. 중복 요청 창(DUPLICATE_WINDOW_MS)과는 뜻이 달라 따로 둔다 */
 const DIALOG_STAYS_CLOSED_MS = 600;
 
@@ -22,95 +29,6 @@ async function expectStaysClosed(page: Page, dialog: Locator) {
   expect(await dialog.count(), message).toBe(0);
 }
 
-/**
- * 감사 로그 페이지의 강화된 페이지네이션 검증 (이슈 #65)
- * - 페이지 번호 버튼이 노출되는지
- * - 처음/마지막 점프 버튼이 동작하는지
- * - 페이지 사이즈 selector 가 API 파라미터에 반영되는지
- * - 첫 페이지에서 처음/이전 비활성, 마지막에서 다음/마지막 비활성
- */
-test.describe('감사 로그 페이지네이션 - 강화 (이슈 #65)', () => {
-  test.beforeEach(async ({ authenticatedPage: page }) => {
-    await setupAdminAuth(page);
-  });
-
-  test('페이지 번호 버튼이 렌더링되고 클릭 시 page 파라미터가 전달된다', { tag: '@smoke' }, async ({
-    authenticatedPage: page,
-  }) => {
-    // 390건 / 20건/page = 20 페이지
-    const logs = Array.from({ length: 20 }, (_, i) => createAuditLog({ id: i + 1 }));
-    const capture = await mockApi(
-      page,
-      'GET',
-      '/api/v1/admin/audit-logs',
-      createPageResponse(logs, { totalElements: 390, totalPages: 20 }),
-      { capture: true },
-    );
-    await page.goto('/admin/audit-logs');
-
-    // 페이지네이션 nav 노출 확인
-    const nav = page.getByRole('navigation', { name: '페이지네이션' });
-    await expect(nav).toBeVisible();
-
-    // 1 페이지 버튼 (현재) 와 마지막 20 페이지 버튼 둘 다 노출
-    await expect(nav.getByRole('button', { name: '1 페이지' })).toBeVisible();
-    await expect(nav.getByRole('button', { name: '20 페이지' })).toBeVisible();
-
-    // 마지막 페이지 점프 버튼 클릭
-    await nav.getByRole('button', { name: '마지막 페이지' }).click();
-
-    // API 가 page=19 로 호출됐는지 검증 — 재호출될 때까지 기다린다(WD-257)
-    await expect.poll(() => capture.lastRequest()?.searchParams.get('page')).toBe('19');
-  });
-
-  test('페이지 사이즈 selector 변경 시 size 파라미터가 변경되고 page 가 0 으로 리셋된다', async ({
-    authenticatedPage: page,
-  }) => {
-    const logs = Array.from({ length: 20 }, (_, i) => createAuditLog({ id: i + 1 }));
-    const capture = await mockApi(
-      page,
-      'GET',
-      '/api/v1/admin/audit-logs',
-      createPageResponse(logs, { totalElements: 390, totalPages: 20 }),
-      { capture: true },
-    );
-    await page.goto('/admin/audit-logs');
-
-    const nav = page.getByRole('navigation', { name: '페이지네이션' });
-    await expect(nav).toBeVisible();
-
-    // 먼저 마지막 페이지로 점프 (page=19)
-    await nav.getByRole('button', { name: '마지막 페이지' }).click();
-    await expect.poll(() => capture.lastRequest()?.searchParams.get('page')).toBe('19');
-
-    // 페이지 사이즈를 50으로 변경
-    const sizeSelector = page.getByRole('combobox', { name: '페이지당' });
-    await sizeSelector.click();
-    await page.getByRole('option', { name: '50' }).click();
-
-    // size=50 으로 재호출될 때까지 기다린 뒤, 같은 요청에서 page 가 0 으로 리셋됐는지 확인한다(WD-257)
-    await expect.poll(() => capture.lastRequest()?.searchParams.get('size')).toBe('50');
-    expect(capture.lastRequest()?.searchParams.get('page')).toBe('0');
-  });
-
-  test('첫 페이지에서 처음/이전 버튼이 비활성화된다', async ({ authenticatedPage: page }) => {
-    const logs = Array.from({ length: 20 }, (_, i) => createAuditLog({ id: i + 1 }));
-    await mockApi(
-      page,
-      'GET',
-      '/api/v1/admin/audit-logs',
-      createPageResponse(logs, { totalElements: 390, totalPages: 20, page: 0 }),
-    );
-    await page.goto('/admin/audit-logs');
-
-    const nav = page.getByRole('navigation', { name: '페이지네이션' });
-    await expect(nav.getByRole('button', { name: '처음 페이지' })).toBeDisabled();
-    await expect(nav.getByRole('button', { name: '이전 페이지' })).toBeDisabled();
-    // 다음 / 마지막 은 활성
-    await expect(nav.getByRole('button', { name: '다음 페이지' })).toBeEnabled();
-    await expect(nav.getByRole('button', { name: '마지막 페이지' })).toBeEnabled();
-  });
-});
 
 /**
  * 페이지 이동 중에도 목록·페이지네이션을 유지한다 (WD-932)
@@ -121,7 +39,7 @@ test.describe('감사 로그 페이지네이션 — 이동 중에도 목록을 �
     await setupAdminAuth(page);
   });
 
-  test('「다음 페이지」 이동 응답을 기다리는 동안 nav 가 유지되고 포커스가 남는다 (WD-932)', async ({
+  test('「다음 페이지」 이동 응답을 기다리는 동안 nav 가 유지되고 포커스가 남는다 (WD-932)', { tag: '@input' }, async ({
     authenticatedPage: page,
   }) => {
     const capture = await mockApi(
@@ -183,7 +101,7 @@ test.describe('감사 로그 페이지네이션 — 이동 중에도 목록을 �
     expect(await isUnderInert(page.locator('tbody button[aria-haspopup="dialog"]').first())).toBe(false);
   });
 
-  test('다음 쪽이 실패해도 페이지네이션이 남고 이전 쪽으로 돌아간다 (WD-982)', async ({
+  test('다음 쪽이 실패해도 페이지네이션이 남고 이전 쪽으로 돌아간다 (WD-982)', { tag: '@input' }, async ({
     authenticatedPage: page,
   }) => {
     const API = '/api/v1/admin/audit-logs';
@@ -213,7 +131,7 @@ test.describe('감사 로그 페이지네이션 — 이동 중에도 목록을 �
     await expect(page.getByRole('alert')).toHaveCount(0);
   });
 
-  test('오프라인에서 다음 쪽으로 가면 오프라인 안내가 보이고 페이지네이션이 남는다 (WD-982 리뷰 후속)', async ({
+  test('오프라인에서 다음 쪽으로 가면 오프라인 안내가 보이고 페이지네이션이 남는다 (WD-982 리뷰 후속)', { tag: '@platform' }, async ({
     authenticatedPage: page,
   }) => {
     const API = '/api/v1/admin/audit-logs';
@@ -251,63 +169,6 @@ test.describe('감사 로그 페이지네이션 — 이동 중에도 목록을 �
     await expect(page.getByText('감사 로그 2쪽 행', { exact: true })).toBeVisible();
     await expect(page.getByRole('status').filter({ hasText: '인터넷 연결이 없어' })).toHaveCount(0);
     expect(requestedPages).toContain('1');
-  });
-
-  test('검색 결과가 0건이어도 페이지당 선택기가 보이고 바꾸면 size 가 전달된다 (WD-982 리뷰 후속)', async ({
-    authenticatedPage: page,
-  }) => {
-    const API = '/api/v1/admin/audit-logs';
-    const capture = await mockApi(page, 'GET', API, createPageResponse([], { totalElements: 0, totalPages: 0 }), {
-      capture: true,
-    });
-    await page.goto('/admin/audit-logs');
-    // 응답이 0건이어도 받았으므로 「페이지당」 줄은 남아 크기를 바꿀 수 있다
-    await expect(page.getByText('페이지당')).toBeVisible();
-    const sizeSelector = page.getByRole('combobox', { name: '페이지당' });
-    await expect(sizeSelector).toBeVisible();
-    await sizeSelector.click();
-    await page.getByRole('option', { name: '50' }).click();
-    await expect.poll(() => capture.lastRequest()?.searchParams.get('size')).toBe('50');
-  });
-
-  test('기록을 받기 전(첫 로딩 지연)·날짜 역순일 때 페이지당 선택기가 보이지 않는다 (WD-982)', async ({
-    authenticatedPage: page,
-  }) => {
-    const API = '/api/v1/admin/audit-logs';
-    await mockApi(page, 'GET', API, createPageResponse(createAuditLogs(20), { totalElements: 29, totalPages: 2 }));
-    // 첫 로딩 지연 — 기억한 쪽 수가 0 이라 「페이지당」 줄만 홀로 그려지면 안 된다
-    const held = await holdRequests(page, API, 'GET');
-    await page.goto('/admin/audit-logs');
-    await expect.poll(held.count).toBeGreaterThan(0);
-    await expect(page.getByText('페이지당')).toHaveCount(0);
-    held.release();
-    await expect(page.getByText('감사 로그 1', { exact: true })).toBeVisible();
-    await expect(page.getByText('페이지당')).toBeVisible();
-
-    // 날짜 역순 — 조건이 바뀌어 기억이 비고 조회도 보류되므로 마찬가지로 숨는다
-    await page.getByLabel('종료 날짜').fill('2026-09-01');
-    await page.getByLabel('시작 날짜').fill('2026-09-08');
-    await expect(page.getByText('날짜 범위가 올바르지 않아 조회할 수 없습니다.')).toBeVisible();
-    await expect(page.getByText('페이지당')).toHaveCount(0);
-  });
-
-  test('필터(검색어)를 바꾸면 응답 전에 이전 조건의 행이 보이지 않는다 (WD-932)', async ({
-    authenticatedPage: page,
-  }) => {
-    await mockApi(
-      page,
-      'GET',
-      '/api/v1/admin/audit-logs',
-      createPageResponse(createAuditLogs(20), { totalElements: 29, totalPages: 2 }),
-    );
-    await page.goto('/admin/audit-logs');
-    await expect(page.getByText('감사 로그 1', { exact: true })).toBeVisible();
-
-    const held = await holdRequests(page, '/api/v1/admin/audit-logs', 'GET');
-    await page.getByPlaceholder('설명으로 검색...').fill('다른 조건');
-    await expect.poll(held.count).toBeGreaterThan(0);
-    await expect(page.getByText('감사 로그 1', { exact: true })).toHaveCount(0);
-    held.release();
   });
 });
 
@@ -357,7 +218,7 @@ test.describe('감사 로그 페이지네이션 — 크기 변경 중 크기 선
     await page.keyboard.press('Enter');
   }
 
-  test('크기를 바꾸고 응답을 기다리는 동안 크기 선택이 남아 초점을 잃지 않고, 응답 뒤 쪽 수가 새 크기 기준이다 (WD-1025)', async ({
+  test('크기를 바꾸고 응답을 기다리는 동안 크기 선택이 남아 초점을 잃지 않고, 응답 뒤 쪽 수가 새 크기 기준이다 (WD-1025)', { tag: '@input' }, async ({
     authenticatedPage: page,
   }) => {
     await mockTotal45(page);
@@ -383,7 +244,7 @@ test.describe('감사 로그 페이지네이션 — 크기 변경 중 크기 선
     await expect(trigger).toBeFocused();
   });
 
-  test('오프라인에서 크기를 바꾸면 크기 선택이 남고 연결 안내가 보이며 연결되면 새 크기로 채운다 (WD-1025)', async ({
+  test('오프라인에서 크기를 바꾸면 크기 선택이 남고 연결 안내가 보이며 연결되면 새 크기로 채운다 (WD-1025)', { tag: '@platform' }, async ({
     authenticatedPage: page,
   }) => {
     const sizes = await mockTotal45(page);

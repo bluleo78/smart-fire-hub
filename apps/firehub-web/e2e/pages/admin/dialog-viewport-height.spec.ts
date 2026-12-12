@@ -32,8 +32,10 @@ async function openAddMemberDialog(page: Page, opts: { roles?: ReturnType<typeof
  * WD-1123: 대화상자 높이가 보이는 뷰포트(dvh) 안에 머문다.
  * - 호출처가 덮어쓴 max-h-[90vh] 는 모바일 주소창에 가려진 높이까지 포함해 대화상자가 잘렸다.
  * - 안쪽 영역이 스크롤하는 대화상자는 바깥도 overflow-y-auto 라 스크롤 창이 이중으로 생겼다.
+ *
+ * 뷰포트 높이·scrollHeight·clientHeight·휠 스크롤·뷰포트 안 보임(toBeInViewport)은 happy-dom 이 레이아웃을 계산하지 못해 잴 수 없다 — 전부 E2E(@layout)다.
  */
-test.describe('대화상자 높이 — 보이는 뷰포트 기준 (WD-1123)', () => {
+test.describe('대화상자 높이 — 보이는 뷰포트 기준 (WD-1123)', { tag: '@layout' }, () => {
   test('낮은 뷰포트에서 멤버 추가 대화상자는 바깥이 아니라 안쪽 영역만 스크롤한다 (WD-1123)', async ({
     authenticatedPage: page,
   }) => {

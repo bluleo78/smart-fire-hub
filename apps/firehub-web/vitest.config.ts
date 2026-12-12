@@ -6,11 +6,27 @@ import { configDefaults, defineConfig } from 'vitest/config';
 /**
  * 화면·페이지 테스트 파일 목록 — `@/test/renderScreen`·`@/test/renderPage` 를 import 하는 *.test.tsx.
  * 지역 헬퍼 이름(renderPage 등)만으로 고르면 기존 단위 테스트가 섞여 걸리므로 import 경로로만 판정한다.
+ * 화면을 그리는 도구를 `*.test-helpers.ts(x)` 가 대신 import 해 시험 파일은 그 헬퍼만 쓰는 경우(WD-1434 의 adminPermissionGuard.test.tsx 등)도
+ * 같은 화면 테스트라서, `@/test/render…` 를 import 하는 헬퍼를 가져다 쓰는 *.test.tsx 도 포함한다 — 빠지면 커밋 훅
+ * (VITEST_SKIP_PAGE_TESTS=1)에서 앱 전체를 끌어오는 느린 시험이 돈다.
  */
 function pageTestFiles(): string[] {
+  const read = (f: string) => fs.readFileSync(path.join(__dirname, f), 'utf8');
+  const renderImport = /from ['"]@\/test\/render(Page|Screen)['"]/;
+  // 화면 그리는 도구를 import 하는 test-helpers 의 모듈 이름(확장자 뺀 파일명)
+  const helperNames = [
+    ...fs.globSync('src/**/*.test-helpers.ts', { cwd: __dirname }),
+    ...fs.globSync('src/**/*.test-helpers.tsx', { cwd: __dirname }),
+  ]
+    .filter((f) => renderImport.test(read(f)))
+    .map((f) => path.basename(f).replace(/\.tsx?$/, ''));
+  const helperImport = new RegExp(`from ['"][^'"]*/(${helperNames.map((n) => n.replace(/\./g, '\\.')).join('|')})['"]`);
   return fs
     .globSync('src/**/*.test.tsx', { cwd: __dirname })
-    .filter((f) => /from ['"]@\/test\/render(Page|Screen)['"]/.test(fs.readFileSync(path.join(__dirname, f), 'utf8')));
+    .filter((f) => {
+      const src = read(f);
+      return renderImport.test(src) || (helperNames.length > 0 && helperImport.test(src));
+    });
 }
 
 // Vitest 단위 테스트 + v8 커버리지 설정 — 로컬 리포트 전용 (CI 연동 없음)
@@ -51,6 +67,7 @@ export default defineConfig({
         '**/*.test.ts',
         '**/*.test.tsx',
         '**/*.test-helpers.ts',
+        '**/*.test-helpers.tsx',
         '**/*.d.ts',
         'vitest.config.ts',
         'vite.config.ts',

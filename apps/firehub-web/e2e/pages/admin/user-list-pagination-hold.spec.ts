@@ -8,10 +8,9 @@ import { failPageRequests, holdRequests } from '../../fixtures/hold-api';
 import { expectOfflineNoticeExposed, isUnderInert } from '../../fixtures/inert-a11y';
 
 /**
- * 사용자 관리 목록 쪽 이동 유지 (WD-982)
- * - 이동 응답을 기다리는 동안 페이지네이션·키보드 초점이 남고, 이전 행은 흐려지고 눌리지 않는다.
- * - 이동 중 검색어를 바꾸면 이전 조건의 행이 남지 않는다.
- * - 다음 쪽 조회가 실패해도 페이지네이션이 남아 이전 쪽으로 돌아갈 수 있다(기존 isError 행이 안내).
+ * 사용자 관리 목록 쪽 이동 유지 (WD-982) — 브라우저에서만 재는 부분
+ * - 쪽 이동 중·실패 뒤 키보드 초점이 페이지네이션 버튼에 남는다(@input), 오프라인 전환 뒤 안내와 복구(@platform).
+ * - 이동 중 페이지네이션·aria-busy·tbody inert 속성, 이동 중 검색어 변경, 다음 쪽 실패 뒤 이전 쪽 복귀 같은 화면 동작은 vitest(UserListPage.test.tsx)가 맡는다.
  */
 const API = '/api/v1/users';
 const firstRowName = '사용자 1쪽 행';
@@ -33,13 +32,19 @@ async function mockPagedList(page: Page) {
   );
 }
 
-test('쪽 이동 중에도 페이지네이션과 초점이 남는다 (WD-982)', async ({ authenticatedPage: page }) => {
+/** 관리자 인증 + 쪽 목록 모킹으로 목록을 열고 1쪽이 보일 때까지 기다린다 */
+async function openPagedList(page: Page) {
   await setupAdminAuth(page);
   await mockPagedList(page);
   await page.goto('/admin/users');
   const nav = page.getByRole('navigation', { name: '페이지네이션' });
-  const next = nav.getByRole('button', { name: '다음 페이지' });
   await expect(page.getByText(firstRowName, { exact: true })).toBeVisible();
+  return nav;
+}
+
+test('쪽 이동 중에도 페이지네이션과 초점이 남는다 (WD-982)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+  const nav = await openPagedList(page);
+  const next = nav.getByRole('button', { name: '다음 페이지' });
 
   const held = await holdRequests(page, API, 'GET');
   await next.focus();
@@ -59,29 +64,8 @@ test('쪽 이동 중에도 페이지네이션과 초점이 남는다 (WD-982)', 
   await expect(next).toBeFocused();
 });
 
-test('쪽 이동 중 검색어를 바꾸면 이전 행이 남지 않는다 (WD-982)', async ({ authenticatedPage: page }) => {
-  await setupAdminAuth(page);
-  await mockPagedList(page);
-  await page.goto('/admin/users');
-  const nav = page.getByRole('navigation', { name: '페이지네이션' });
-  await expect(page.getByText(firstRowName, { exact: true })).toBeVisible();
-
-  const held = await holdRequests(page, API, 'GET');
-  await nav.getByRole('button', { name: '다음 페이지' }).click();
-  await expect.poll(held.count).toBeGreaterThan(0);
-  const before = held.count();
-  await page.getByPlaceholder('이름 또는 아이디로 검색...').fill('다른 조건');
-  await expect.poll(held.count).toBeGreaterThan(before);
-  await expect(page.getByText(firstRowName, { exact: true })).toHaveCount(0);
-  held.release();
-});
-
-test('다음 쪽이 실패해도 페이지네이션이 남고 이전 쪽으로 돌아간다 (WD-982)', async ({ authenticatedPage: page }) => {
-  await setupAdminAuth(page);
-  await mockPagedList(page);
-  await page.goto('/admin/users');
-  const nav = page.getByRole('navigation', { name: '페이지네이션' });
-  await expect(page.getByText(firstRowName, { exact: true })).toBeVisible();
+test('다음 쪽이 실패해도 페이지네이션이 남고 초점이 유지되며 이전 쪽으로 돌아간다 (WD-982)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+  const nav = await openPagedList(page);
 
   // 2쪽(page=1)만 500 — 나중에 등록한 route 가 먼저 받는다
   await failPageRequests(page, API, 1);
@@ -98,14 +82,10 @@ test('다음 쪽이 실패해도 페이지네이션이 남고 이전 쪽으로 �
   await expect(page.getByRole('alert')).toHaveCount(0);
 });
 
-test('오프라인에서 다음 쪽으로 가면 오프라인 안내가 보이고 페이지네이션이 남는다 (WD-982 리뷰 후속)', async ({
+test('오프라인에서 다음 쪽으로 가면 오프라인 안내가 보이고 페이지네이션이 남는다 (WD-982 리뷰 후속)', { tag: '@platform' }, async ({
   authenticatedPage: page,
 }) => {
-  await setupAdminAuth(page);
-  await mockPagedList(page);
-  await page.goto('/admin/users');
-  const nav = page.getByRole('navigation', { name: '페이지네이션' });
-  await expect(page.getByText(firstRowName, { exact: true })).toBeVisible();
+  const nav = await openPagedList(page);
 
   await page.context().setOffline(true);
   await nav.getByRole('button', { name: '다음 페이지' }).click();

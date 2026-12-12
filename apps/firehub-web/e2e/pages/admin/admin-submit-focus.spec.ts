@@ -12,6 +12,8 @@ import { holdApi, submitAndRetryWhilePending } from '../../fixtures/hold-api';
  * 결함: 멤버 추가·새 역할 다이얼로그의 제출 버튼이 disabled={isSubmitting} 이라, Enter 로 제출하면
  * 포커스가 있던 버튼이 비활성화되며 다이얼로그 밖(body)으로 떨어졌다(WCAG 2.4.3).
  * 이제 PendingSubmitButton(aria-disabled) + useSubmitGuard 로 포커스를 버튼에 두고, 진행 중 재제출은 무시한다.
+ *
+ * 전부 포커스 위치(document.activeElement)·Enter 키 제출이 판정 기준이라 happy-dom 이 거짓 통과할 수 있어 E2E 에 둔다(@input).
  */
 
 /** 포커스가 열린 다이얼로그 안에 있는가 */
@@ -19,7 +21,7 @@ async function focusInsideDialog(page: Page) {
   return page.evaluate(() => !!document.querySelector('[role="dialog"]')?.contains(document.activeElement));
 }
 
-test.describe('멤버 추가 — 제출 중 포커스 (WD-637)', () => {
+test.describe('멤버 추가 — 제출 중 포커스 (WD-637)', { tag: '@input' }, () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await setupAdminAuth(page);
     await mockApi(page, 'GET', '/api/v1/roles', [createRole({ id: 1, name: 'USER', isSystem: true })]);
@@ -71,7 +73,7 @@ test.describe('멤버 추가 — 제출 중 포커스 (WD-637)', () => {
   });
 });
 
-test.describe('새 역할 — 제출 중 포커스 (WD-637)', () => {
+test.describe('새 역할 — 제출 중 포커스 (WD-637)', { tag: '@input' }, () => {
   test('서버 오류: Enter 로 제출해도 포커스가 「만들기」에 남고 요청은 한 번만 간다', async ({ authenticatedPage: page }) => {
     await setupAdminAuth(page);
     await setupRoleListMocks(page);

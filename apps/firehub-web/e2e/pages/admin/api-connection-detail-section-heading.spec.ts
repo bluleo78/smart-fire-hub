@@ -7,7 +7,7 @@ import { expect, test } from '../../fixtures/auth.fixture';
  *   스크린리더 제목 목록으로 섹션을 찾을 수 있는지, 모양은 기존 CardTitle(16px)과 같은지 검증한다.
  */
 test.describe('API 연결 상세 섹션 제목 (WD-1361)', () => {
-  test('API 연결 상세 섹션 제목이 h2 16px 이다', async ({ authenticatedPage: page }) => {
+  test('API 연결 상세 섹션 제목이 h2 16px 이다', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
     await setupAdminAuth(page);
     await setupApiConnectionDetailMocks(page, 1);
     await page.goto('/admin/api-connections/1');
