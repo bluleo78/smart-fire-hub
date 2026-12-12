@@ -612,4 +612,88 @@ class ProactiveConfigParserTest {
             })
         .doesNotThrowAnyException();
   }
+
+  // ---------------------------------------------------------------------------
+  // WD-1490: attachPdf 모양 검증 + 채널 type 검증 오류 메시지는 값 대신 형식 이름만
+  // ---------------------------------------------------------------------------
+
+  /** WD-1490: attachPdf 가 불리언이 아니면("true"·1·목록) 저장 검증이 거부한다 — 조용히 PDF 첨부가 빠지는 것을 막는다. */
+  @Test
+  void validateConfigForSave_rejectsNonBooleanAttachPdf() {
+    for (Object bad : new Object[] {"true", 1, List.of()}) {
+      Map<String, Object> channel = new HashMap<>();
+      channel.put("type", "EMAIL");
+      channel.put("attachPdf", bad);
+      assertThatThrownBy(
+              () ->
+                  ProactiveConfigParser.validateConfigForSave(Map.of("channels", List.of(channel))))
+          .as("attachPdf=%s", bad)
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessageContaining("attachPdf");
+    }
+  }
+
+  /** WD-1490: attachPdf true·false·키 없음·null 은 통과하고, 구 형식(문자열) 항목에는 해당 없다. */
+  @Test
+  void validateConfigForSave_acceptsBooleanAbsentAndNullAttachPdf() {
+    Map<String, Object> nullPdf = new HashMap<>();
+    nullPdf.put("type", "EMAIL");
+    nullPdf.put("attachPdf", null);
+    assertThatCode(
+            () -> {
+              ProactiveConfigParser.validateConfigForSave(
+                  Map.of("channels", List.of(Map.of("type", "EMAIL", "attachPdf", true))));
+              ProactiveConfigParser.validateConfigForSave(
+                  Map.of("channels", List.of(Map.of("type", "EMAIL", "attachPdf", false))));
+              ProactiveConfigParser.validateConfigForSave(
+                  Map.of("channels", List.of(Map.of("type", "EMAIL"))));
+              ProactiveConfigParser.validateConfigForSave(Map.of("channels", List.of(nullPdf)));
+              ProactiveConfigParser.validateConfigForSave(
+                  Map.of("channels", List.of("CHAT", "EMAIL")));
+            })
+        .doesNotThrowAnyException();
+  }
+
+  /** WD-1490: 채널 type 검증 오류 메시지에는 받은 값(아주 긴 문자열·목록·맵)이 실리지 않고 형식 이름만 담긴다. */
+  @Test
+  void validateConfigChannelTypes_messageCarriesTypeNameNotValue() {
+    String huge = "SECRET_PAYLOAD_".repeat(2000);
+    // channels 가 목록이 아닌 값: 문자열·맵
+    for (Object bad : new Object[] {huge, Map.of("k", huge)}) {
+      assertThatThrownBy(
+              () -> ProactiveConfigParser.validateConfigChannelTypes(Map.of("channels", bad)))
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessageNotContaining("SECRET_PAYLOAD_")
+          .hasMessageContaining(bad.getClass().getSimpleName());
+    }
+    // 항목이 문자열도 type 있는 객체도 아님: 긴 목록·긴 맵
+    for (Object bad : new Object[] {List.of(huge), Map.of("x", huge)}) {
+      assertThatThrownBy(
+              () ->
+                  ProactiveConfigParser.validateConfigChannelTypes(
+                      Map.of("channels", List.of(bad))))
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessageNotContaining("SECRET_PAYLOAD_")
+          .hasMessageContaining(bad.getClass().getSimpleName());
+    }
+    // 형식 혼합: 목록 전체가 메시지에 실리지 않는다
+    assertThatThrownBy(
+            () ->
+                ProactiveConfigParser.validateConfigChannelTypes(
+                    Map.of("channels", List.of("CHAT", Map.of("type", "EMAIL", "note", huge)))))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageNotContaining("SECRET_PAYLOAD_");
+  }
+
+  /** WD-1490: 지원하지 않는 채널 type 오류 메시지는 긴 값을 40자 + "…" 로 줄여 싣고, 짧은 값은 그대로 싣는다. */
+  @Test
+  void validateChannelTypes_longUnsupportedTypeIsTruncatedInMessage() {
+    String longType = "X".repeat(5000);
+    assertThatThrownBy(() -> ProactiveConfigParser.validateChannelTypes(List.of(longType)))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("X".repeat(40) + "…")
+        .hasMessageNotContaining("X".repeat(41));
+    assertThatThrownBy(() -> ProactiveConfigParser.validateChannelTypes(List.of("SMS")))
+        .hasMessageContaining("SMS");
+  }
 }
