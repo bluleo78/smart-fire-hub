@@ -11,8 +11,19 @@ import java.util.regex.Pattern;
  */
 public final class AttachmentFilenames {
 
-  /** 확장자를 뺀 이름의 최대 길이(코드포인트 기준) — 긴 제목이 메일 클라이언트의 이름 길이 한도를 넘지 않게 한다. */
-  private static final int MAX_NAME_CODE_POINTS = 100;
+  /**
+   * 확장자를 뺀 이름의 최대 길이(UTF-8 바이트 기준) — 긴 제목이 메일 클라이언트·파일 시스템의 이름 길이 한도(보통 255바이트)를 넘지 않게 한다. 코드포인트 수로
+   * 세면 한글(3바이트)·이모지(4바이트) 제목이 300~400바이트가 되어 한도를 넘으므로 바이트로 센다. {@code .pdf}(4바이트)와 메일 클라이언트가 붙이는
+   * 여유를 두려고 200 으로 잡는다.
+   */
+  private static final int MAX_NAME_UTF8_BYTES = 200;
+
+  /**
+   * Windows 예약 장치 이름(CON·PRN·AUX·NUL·COM1-9·LPT1-9, 대소문자 무관). Windows 는 {@code CON.pdf} 처럼 확장자가 붙어도
+   * 장치로 보아 저장하지 못하므로, 첫 점 앞의 이름이 이것이면 {@code _} 를 앞에 붙여 피한다.
+   */
+  private static final Pattern WINDOWS_RESERVED =
+      Pattern.compile("(?i)^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$");
 
   /**
    * 제어 문자·줄바꿈(\p{Cc}), 서식·방향 제어 문자(\p{Cf}), 모든 유니코드 공백·구분 문자(\p{Z} — 일반 공백, NBSP U+00A0, 전각 공백
@@ -57,12 +68,66 @@ public final class AttachmentFilenames {
     String s = CONTROL_FORMAT_SPACE_RUN.matcher(raw).replaceAll(" ");
     s = FORBIDDEN.matcher(s).replaceAll("_");
     s = EDGE_SPACE_DOT.matcher(s).replaceAll("");
-    if (s.codePointCount(0, s.length()) > MAX_NAME_CODE_POINTS) {
-      // char 단위로 자르면 서로게이트 쌍(이모지)이 깨지므로 코드포인트 경계로 자른다.
-      s = s.substring(0, s.offsetByCodePoints(0, MAX_NAME_CODE_POINTS));
+    if (utf8Length(s) > MAX_NAME_UTF8_BYTES) {
+      // 바이트 한도 안에서 코드포인트 경계로 자른다 — char 단위로 자르면 서로게이트 쌍(이모지)이 깨진다.
+      s = s.substring(0, cutIndexByUtf8Bytes(s, MAX_NAME_UTF8_BYTES));
       // 자른 끝이 공백·점이면 다시 정리한다.
       s = EDGE_SPACE_DOT.matcher(s).replaceAll("");
     }
+    if (isWindowsReserved(s)) {
+      // 정리 뒤 예약 장치 이름이면 `_` 를 앞에 붙여 Windows 에서도 저장되게 한다(자른 뒤에 판정해 자르기로 생긴 이름도 거른다).
+      s = "_" + s;
+    }
     return s;
+  }
+
+  /** 문자열의 UTF-8 바이트 길이 — 코드포인트마다 1~4바이트로 센다(외톨이 서로게이트도 3바이트로 보수적으로 센다). */
+  private static int utf8Length(String s) {
+    int bytes = 0;
+    for (int i = 0; i < s.length(); ) {
+      int cp = s.codePointAt(i);
+      bytes += utf8Bytes(cp);
+      i += Character.charCount(cp);
+    }
+    return bytes;
+  }
+
+  /** UTF-8 바이트 합이 maxBytes 를 넘지 않는 가장 긴 앞부분의 끝 인덱스 — 항상 코드포인트 경계다. */
+  private static int cutIndexByUtf8Bytes(String s, int maxBytes) {
+    int bytes = 0;
+    int i = 0;
+    while (i < s.length()) {
+      int cp = s.codePointAt(i);
+      int next = bytes + utf8Bytes(cp);
+      if (next > maxBytes) {
+        break;
+      }
+      bytes = next;
+      i += Character.charCount(cp);
+    }
+    return i;
+  }
+
+  /** 코드포인트 하나의 UTF-8 바이트 수. */
+  private static int utf8Bytes(int cp) {
+    if (cp < 0x80) {
+      return 1;
+    }
+    if (cp < 0x800) {
+      return 2;
+    }
+    if (cp < 0x10000) {
+      return 3;
+    }
+    return 4;
+  }
+
+  /**
+   * 첫 점 앞의 이름(끝 공백 제외)이 Windows 예약 장치 이름인지 — Windows 는 {@code CON .pdf}·{@code CON.a.pdf} 도 장치로 본다.
+   */
+  private static boolean isWindowsReserved(String s) {
+    int dot = s.indexOf('.');
+    String base = (dot < 0 ? s : s.substring(0, dot)).stripTrailing();
+    return WINDOWS_RESERVED.matcher(base).matches();
   }
 }
