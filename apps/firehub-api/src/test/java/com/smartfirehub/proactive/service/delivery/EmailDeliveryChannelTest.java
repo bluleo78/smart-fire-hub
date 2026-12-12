@@ -493,7 +493,8 @@ class EmailDeliveryChannelTest {
     when(exportPolicy.findBlockReason(lv, 99L))
         .thenReturn(Optional.of(new BlockReason(Kind.LEVEL, "열람 권한이 없는 등급입니다")));
 
-    emailDeliveryChannel.deliver(emailJob(true), 1L, makeResult(), ReportDeliveryAccess.VISIBLE);
+    emailDeliveryChannel.deliver(
+        emailJob(true), 1L, makeResult(), DeliveryAudienceFixtures.visibleFor(1L));
 
     assertThat(capturedContentNotice())
         .isEqualTo("보안 등급 정책에 따라 리포트 전문(PDF 첨부·본문 상세)을 메일에 싣지 않았습니다 — 열람 권한이 없는 등급입니다.")
@@ -512,7 +513,8 @@ class EmailDeliveryChannelTest {
             Optional.of(
                 new BlockReason(Kind.POLICY, ProactiveJobService.REPORT_LEVEL_BLOCKED_MESSAGE)));
 
-    emailDeliveryChannel.deliver(emailJob(true), 1L, makeResult(), ReportDeliveryAccess.VISIBLE);
+    emailDeliveryChannel.deliver(
+        emailJob(true), 1L, makeResult(), DeliveryAudienceFixtures.visibleFor(1L));
 
     assertThat(capturedContentNotice()).contains("웹에서 전체 리포트를 확인하세요");
   }
@@ -858,7 +860,10 @@ class EmailDeliveryChannelTest {
     stubBlockedEnv();
 
     emailDeliveryChannel.deliver(
-        emailJob(true), 1L, makeSecretSectionResult(), ReportDeliveryAccess.BLOCKED);
+        emailJob(true),
+        1L,
+        makeSecretSectionResult(),
+        DeliveryAudience.ofOwner(ReportDeliveryAccess.BLOCKED));
 
     IContext ctx = capturedContext();
     assertThat(ctx.getVariable("contentNotice")).isEqualTo(blockedMail("PDF 첨부·본문 상세"));
@@ -913,7 +918,10 @@ class EmailDeliveryChannelTest {
     stubBlockedEnv();
 
     emailDeliveryChannel.deliver(
-        emailJob(false), 1L, makeSecretHtmlResult(), ReportDeliveryAccess.UNKNOWN);
+        emailJob(false),
+        1L,
+        makeSecretHtmlResult(),
+        DeliveryAudience.ofOwner(ReportDeliveryAccess.UNKNOWN));
 
     IContext ctx = capturedContext();
     assertThat(ctx.getVariable("contentNotice")).isEqualTo(unknownMail(""));
@@ -928,7 +936,10 @@ class EmailDeliveryChannelTest {
     stubBlockedEnv();
 
     emailDeliveryChannel.deliver(
-        emailJob(true), 1L, makeSecretSectionResult(), ReportDeliveryAccess.UNKNOWN);
+        emailJob(true),
+        1L,
+        makeSecretSectionResult(),
+        DeliveryAudience.ofOwner(ReportDeliveryAccess.UNKNOWN));
 
     IContext ctx = capturedContext();
     assertThat(ctx.getVariable("contentNotice")).isEqualTo(unknownMail("PDF 첨부·본문 상세"));
@@ -1281,7 +1292,7 @@ class EmailDeliveryChannelTest {
     IContext masked =
         contexts.stream().filter(c -> c.getVariable("contentNotice") != null).findFirst().get();
     assertThat((String) full.getVariable("summary")).contains(SECRET_SUMMARY);
-    assertThat(masked.getVariable("contentNotice")).isEqualTo(BLOCKED_MAIL);
+    assertThat(masked.getVariable("contentNotice")).isEqualTo(blockedMail("PDF 첨부"));
     assertThat(masked.getVariable("summary")).isEqualTo("");
     assertThat(masked.getVariable("title")).isEqualTo("Test Job");
   }
@@ -1318,7 +1329,8 @@ class EmailDeliveryChannelTest {
     assertThat(sent.keySet()).containsExactly("Shared@Example.com");
     assertThat(sent.get("Shared@Example.com").getSubject()).endsWith("] Test Job");
     assertThat(hasPdf(sent.get("Shared@Example.com"))).isFalse();
-    assertThat(capturedContexts(1).get(0).getVariable("contentNotice")).isEqualTo(BLOCKED_MAIL);
+    assertThat(capturedContexts(1).get(0).getVariable("contentNotice"))
+        .isEqualTo(blockedMail("PDF 첨부"));
     verify(pdfExportService, never()).generatePdf(any(), anyString());
   }
 
@@ -1358,7 +1370,8 @@ class EmailDeliveryChannelTest {
     assertThat(sent.keySet()).containsExactly("Blocked@Example.com");
     assertThat(sent.get("Blocked@Example.com").getSubject()).endsWith("] Test Job");
     assertThat(hasPdf(sent.get("Blocked@Example.com"))).isFalse();
-    assertThat(capturedContexts(1).get(0).getVariable("contentNotice")).isEqualTo(BLOCKED_MAIL);
+    assertThat(capturedContexts(1).get(0).getVariable("contentNotice"))
+        .isEqualTo(blockedMail("PDF 첨부"));
     verify(pdfExportService, never()).generatePdf(any(), anyString());
   }
 
@@ -1383,7 +1396,8 @@ class EmailDeliveryChannelTest {
       assertThat(hasPdf(m)).isFalse();
     }
     // 판정이 같으므로 본문은 한 번만 만든다
-    assertThat(capturedContexts(1).get(0).getVariable("contentNotice")).isEqualTo(BLOCKED_MAIL);
+    assertThat(capturedContexts(1).get(0).getVariable("contentNotice"))
+        .isEqualTo(blockedMail("PDF 첨부"));
     verify(pdfExportService, never()).generatePdf(any(), anyString());
   }
 
@@ -1407,7 +1421,7 @@ class EmailDeliveryChannelTest {
     assertThat(hasPdf(sent.get(ADDR_B))).isFalse();
     List<Object> notices =
         capturedContexts(2).stream().map(c -> c.getVariable("contentNotice")).toList();
-    assertThat(notices).containsExactlyInAnyOrder(null, UNKNOWN_MAIL);
+    assertThat(notices).containsExactlyInAnyOrder(null, unknownMail("PDF 첨부"));
   }
 
   /**
