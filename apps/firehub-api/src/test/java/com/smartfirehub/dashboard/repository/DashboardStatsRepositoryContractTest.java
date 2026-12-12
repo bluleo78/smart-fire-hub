@@ -115,7 +115,7 @@ abstract class DashboardStatsRepositoryContractTest extends TenantPairContractBa
   // ---- 데이터셋 통계·표 이름 ----
 
   @Test
-  @DisplayName("데이터셋 수·원천·파생 수와 표 이름은 보이는 데이터셋만 세고, 안 보이는 등급·문서·다른 테넌트는 빠진다")
+  @DisplayName("데이터셋 수·원천·파생 수와 표 이름은 보이는 데이터셋만 세고, 안 보이는 등급·문서·임시(WD-1482)·다른 테넌트는 빠진다")
   void datasetCounts_andTableNames_respectVisibility() {
     dataset("-src", false);
     long derived = dataset("-der", false);
@@ -129,19 +129,19 @@ abstract class DashboardStatsRepositoryContractTest extends TenantPairContractBa
     fx.setDatasetField(hiddenDerived, "origin_type", "DERIVED");
     fx.createDataset(tenantB, fx.datasetCreator(), prefix + "-bsrc", null);
 
-    assertThat(inA(() -> repository().countDatasets(ALL))).isEqualTo(6);
+    assertThat(inA(() -> repository().countDatasets(ALL))).isEqualTo(5);
     // 묶음 카운트(WD-733) — 개별 단언이던 전체·원천·파생 값과 같아야 한다
     assertThat(inA(() -> repository().countDatasetsByKind(ALL)))
-        .isEqualTo(new DashboardStatsRepository.DatasetCounts(6, 2, 2));
+        .isEqualTo(new DashboardStatsRepository.DatasetCounts(5, 2, 2));
     assertThat(inA(() -> repository().findTableDatasetNames(ALL)))
         .containsExactlyInAnyOrder(
-            prefix + "-src", prefix + "-der", prefix + "-tmp", prefix + "-hsrc", prefix + "-hder");
+            prefix + "-src", prefix + "-der", prefix + "-hsrc", prefix + "-hder");
 
-    assertThat(inA(() -> repository().countDatasets(rank2()))).isEqualTo(4);
+    assertThat(inA(() -> repository().countDatasets(rank2()))).isEqualTo(3);
     assertThat(inA(() -> repository().countDatasetsByKind(rank2())))
-        .isEqualTo(new DashboardStatsRepository.DatasetCounts(4, 1, 1));
+        .isEqualTo(new DashboardStatsRepository.DatasetCounts(3, 1, 1));
     assertThat(inA(() -> repository().findTableDatasetNames(rank2())))
-        .containsExactlyInAnyOrder(prefix + "-src", prefix + "-der", prefix + "-tmp");
+        .containsExactlyInAnyOrder(prefix + "-src", prefix + "-der");
 
     assertThat(inA(() -> repository().countDatasets(none()))).isZero();
     // 행이 하나도 없어도 SUM 이 NULL 이 되지 않고 0 이다
@@ -154,6 +154,18 @@ abstract class DashboardStatsRepositoryContractTest extends TenantPairContractBa
         .isEqualTo(new DashboardStatsRepository.DatasetCounts(1, 1, 0));
     assertThat(inB(() -> repository().findTableDatasetNames(ALL)))
         .containsExactly(prefix + "-bsrc");
+  }
+
+  @Test
+  @DisplayName("임시(TEMP) 데이터셋만 있으면 데이터셋 수·종류별 수는 0, 표 이름은 빈 목록이다 (WD-1482)")
+  void datasetCounts_excludeTempOnly() {
+    long temp = dataset("-tmp", false);
+    fx.setDatasetField(temp, "origin_type", "TEMP");
+
+    assertThat(inA(() -> repository().countDatasets(ALL))).isZero();
+    assertThat(inA(() -> repository().countDatasetsByKind(ALL)))
+        .isEqualTo(new DashboardStatsRepository.DatasetCounts(0, 0, 0));
+    assertThat(inA(() -> repository().findTableDatasetNames(ALL))).isEmpty();
   }
 
   // ---- 파이프라인 수 ----
