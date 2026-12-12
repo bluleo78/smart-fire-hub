@@ -9,10 +9,14 @@ import { configDefaults, defineConfig } from 'vitest/config';
  * 화면을 그리는 도구를 `*.test-helpers.ts(x)` 가 대신 import 해 시험 파일은 그 헬퍼만 쓰는 경우(WD-1434 의 adminPermissionGuard.test.tsx 등)도
  * 같은 화면 테스트라서, `@/test/render…` 를 import 하는 헬퍼를 가져다 쓰는 *.test.tsx 도 포함한다 — 빠지면 커밋 훅
  * (VITEST_SKIP_PAGE_TESTS=1)에서 앱 전체를 끌어오는 느린 시험이 돈다.
+ * - `import type` 은 런타임에 화면을 그리지 않으므로(타입만 가져옴) 화면 테스트로 보지 않는다.
+ * - 헬퍼는 한 단계만 따라간다(시험 파일 → *.test-helpers → render 도구). 헬퍼가 다른 헬퍼를 거쳐 render 도구를 부르는 구조는 잡지 못하니,
+ *   그런 시험은 render 도구를 직접 import 하거나 헬퍼 구조를 한 단계로 맞춘다.
  */
 function pageTestFiles(): string[] {
   const read = (f: string) => fs.readFileSync(path.join(__dirname, f), 'utf8');
-  const renderImport = /from ['"]@\/test\/render(Page|Screen)['"]/;
+  // `import type …` 은 빼고(값 import 만), 여러 줄 import 도 잡도록 세미콜론 전까지 본다
+  const renderImport = /^import\s+(?!type\b)[^;]*?from\s+['"]@\/test\/render(Page|Screen)['"]/m;
   // 화면 그리는 도구를 import 하는 test-helpers 의 모듈 이름(확장자 뺀 파일명)
   const helperNames = [
     ...fs.globSync('src/**/*.test-helpers.ts', { cwd: __dirname }),

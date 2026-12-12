@@ -251,6 +251,8 @@ export function renderGuardedPage(
   opts: { admin?: boolean; handlers?: HttpHandler[]; retryPermissions?: boolean } = {},
 ): ScreenResult {
   const { admin = false, handlers = [], retryPermissions = false } = opts;
+  // 앞 시험의 QueryClient 가 남아 있으면 pausePermissionsQuery 의 재시도 설정 단언이 그것을 보고 거짓 통과한다 — 그릴 때마다 비운다
+  retryClient = null;
   const view = renderPage(path, {
     ...(admin ? { user: createAdminUserDetail(), roles: ADMIN_ROLES } : {}),
     handlers: [perms.handler, ...handlers],
