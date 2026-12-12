@@ -375,6 +375,7 @@ class ProactiveConfigParserTest {
         .doesNotThrowAnyException();
   }
 
+  /** WD-1474: 정상 모양(구·신 형식의 지원 type, channels 없음·빈 목록·null config)은 저장 검증이 거부하지 않는다 — 엄격해진 검증이 정상 설정을 막지 않음을 확인한다. */
   @Test
   void validateConfigChannelTypes_acceptsValidShapes() {
     assertThatCode(
