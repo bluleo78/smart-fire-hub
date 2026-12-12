@@ -37,7 +37,7 @@ public class ChatDeliveryChannel implements DeliveryChannel {
       ProactiveJobResponse job,
       Long executionId,
       ProactiveResult result,
-      ReportDeliveryAccess access) {
+      DeliveryAudience audience) {
     try {
       // config에서 CHAT 채널의 recipientUserIds 추출
       Optional<ChannelConfig> chatConfig =
@@ -60,18 +60,20 @@ public class ChatDeliveryChannel implements DeliveryChannel {
       // htmlContent는 수십 KB일 수 있으므로 채팅 메시지 contentMap에서 제외한다.
       // 대신 summary 텍스트만 저장하고, executionId를 메타데이터로 포함해
       // 프론트엔드에서 "리포트 보기" 링크를 생성할 수 있도록 한다.
-      // 채팅 메시지에 저장할 내용: summary + 메타데이터 (htmlContent는 제외)
-      String title = access.reportTitle(result, job.name());
-      Map<String, Object> contentMap = new HashMap<>();
-      contentMap.put("title", title);
-      // 열 수 없는 리포트(WD-1423)는 요약 원문 대신 고정 짧은 안내를 저장한다 — 채팅 메시지는 수신자가 언제든 다시 읽는 저장본이라 한 번 실리면
-      // 회수할 수 없다. 요약 원문(출처 미확인 수치 경고 줄 포함)은 실리지 않는다.
-      contentMap.put("summary", access.summaryOr(result.notificationSummary()));
-      contentMap.put("executionId", String.valueOf(executionId));
-      contentMap.put("jobId", String.valueOf(job.id()));
-
       for (Long userId : userIds) {
         try {
+          // WD-1459: 제목·요약을 수신자 본인의 등급 판정으로 가린다 — 수신자마다 따로 만들어야 낮은 등급 수신자에게만 가려진다.
+          // 소유자가 못 보는 리포트는 forUser 가 모두에게 소유자 판정을 돌려준다(소유자 판정이 상한).
+          ReportDeliveryAccess access = audience.forUser(userId);
+          String title = access.reportTitle(result, job.name());
+          Map<String, Object> contentMap = new HashMap<>();
+          contentMap.put("title", title);
+          // 열 수 없는 리포트(WD-1423)는 요약 원문 대신 고정 짧은 안내를 저장한다 — 채팅 메시지는 수신자가 언제든 다시 읽는 저장본이라 한 번 실리면
+          // 회수할 수 없다. 요약 원문(출처 미확인 수치 경고 줄 포함)은 실리지 않는다.
+          contentMap.put("summary", access.summaryOr(result.notificationSummary()));
+          contentMap.put("executionId", String.valueOf(executionId));
+          contentMap.put("jobId", String.valueOf(job.id()));
+
           Long messageId =
               messageRepository.create(userId, executionId, title, contentMap, "REPORT");
 

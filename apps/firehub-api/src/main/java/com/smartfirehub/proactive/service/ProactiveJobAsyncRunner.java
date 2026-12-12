@@ -11,6 +11,8 @@ import com.smartfirehub.proactive.exception.ProactiveJobException;
 import com.smartfirehub.proactive.repository.ProactiveJobExecutionRepository;
 import com.smartfirehub.proactive.repository.ProactiveJobRepository;
 import com.smartfirehub.proactive.repository.ReportTemplateRepository;
+import com.smartfirehub.proactive.service.delivery.ActiveRecipientResolver;
+import com.smartfirehub.proactive.service.delivery.DeliveryAudience;
 import com.smartfirehub.proactive.service.delivery.DeliveryChannel;
 import com.smartfirehub.proactive.service.delivery.ReportDeliveryAccess;
 import com.smartfirehub.proactive.service.delivery.ReportDeliveryAccessResolver;
@@ -23,8 +25,11 @@ import com.smartfirehub.settings.service.SettingsService;
 import com.smartfirehub.tenant.repository.TenantRepository;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import lombok.RequiredArgsConstructor;
@@ -70,6 +75,8 @@ public class ProactiveJobAsyncRunner {
   private final ProactiveExecutionRegistry executionRegistry;
   // 발송 직전 작업 소유자의 현재 보안 등급으로 이 리포트를 열 수 있는지 판정한다(WD-1423)
   private final ReportDeliveryAccessResolver reportDeliveryAccessResolver;
+  // 아웃박스 경로에서 외부 메일 주소가 등록 수신자 주소와 같은지 가리려고 수신자 메일 주소를 찾는다(WD-1459)
+  private final ActiveRecipientResolver recipientResolver;
 
   /** 워크스페이스(테넌트)가 정지돼 실행하지 않은 사유(WD-174). 실행 이력의 오류 메시지로 남는다. */
   public static final String REASON_TENANT_SUSPENDED = "워크스페이스가 정지되어 실행하지 않았습니다";
@@ -267,6 +274,9 @@ public class ProactiveJobAsyncRunner {
         // 판정은 예외를 던지지 않고(실패 시 UNKNOWN) 아웃박스·직접 경로가 같은 값을 쓴다.
         ReportDeliveryAccess access =
             reportDeliveryAccessResolver.resolve(executionId, job.userId());
+        // 수신자별 판정(WD-1459) — 소유자 판정이 상한이다. 소유자가 못 보면 수신자 조회 없이 모두에게 소유자 판정을 쓰고,
+        // 볼 수 있으면 수신자 id 를 모아 한 번에 판정한다(실행 행을 사람 수만큼 읽지 않는다). 직접 경로가 같은 audience 를 쓴다.
+        DeliveryAudience audience = buildAudience(job, executionId, access);
 
         // DeliveryChannel 호출 (config.channels 필터링)
         List<String> configChannels = ProactiveConfigParser.getChannelTypes(job.config());
@@ -274,22 +284,46 @@ public class ProactiveJobAsyncRunner {
         // false → 기존 직접 호출 경로 유지 (회귀 안전, Stage 1 마이그레이션 중).
         List<String> deliveredChannels = new ArrayList<>();
         if (notificationOutboxEnabled) {
+          // 수신자 판정(WD-1459)별로 payload 를 나눈 요청을 각각 enqueue 한다 — 못 보는 수신자의 outbox 행에는 원문이 저장되지 않는다.
+          // 요청마다 따로 try 한다: 뒤 묶음이 실패해도 이미 적재된 앞 묶음의 채널은 deliveredChannels 에 남겨야 기록이 거짓이 되지 않는다.
+          // Outbox 경로에서는 즉시 발송 전이라 deliveredChannels를 확정할 수 없다 — 적재에 성공한 요청의 채널만 담는다.
+          // 실제 성공 채널 집계는 outbox status aggregation view(Task 13 이후)로 대체.
+          List<com.smartfirehub.notification.NotificationRequest> notifRequests = List.of();
           try {
-            com.smartfirehub.notification.NotificationRequest notifRequest =
-                ProactiveJobNotificationMapper.toRequest(job, executionId, result, access);
-            notificationDispatcher.enqueue(notifRequest);
-            // Outbox 경로에서는 즉시 발송 전이라 deliveredChannels를 확정할 수 없음.
-            // 실제 성공 채널 집계는 outbox status aggregation view(Task 13 이후)로 대체.
-            for (String t : configChannels) deliveredChannels.add(t);
+            notifRequests =
+                ProactiveJobNotificationMapper.toRequests(job, executionId, result, audience);
           } catch (Exception e) {
             log.warn(
-                "NotificationDispatcher enqueue failed for job {}: {}", jobId, e.getMessage(), e);
+                "NotificationDispatcher request build failed for job {}: {}",
+                jobId,
+                e.getMessage(),
+                e);
+          }
+          for (com.smartfirehub.notification.NotificationRequest notifRequest : notifRequests) {
+            try {
+              notificationDispatcher.enqueue(notifRequest);
+              for (com.smartfirehub.notification.Recipient recipient : notifRequest.recipients()) {
+                for (com.smartfirehub.notification.ChannelType channelType :
+                    recipient.requestedChannels()) {
+                  if (!deliveredChannels.contains(channelType.name())) {
+                    deliveredChannels.add(channelType.name());
+                  }
+                }
+              }
+            } catch (Exception e) {
+              log.warn(
+                  "NotificationDispatcher enqueue failed for job {} (수신자 {}명 묶음 — 이 묶음의 채널은 기록하지 않는다): {}",
+                  jobId,
+                  notifRequest.recipients().size(),
+                  e.getMessage(),
+                  e);
+            }
           }
         } else {
           for (DeliveryChannel channel : deliveryChannels) {
             if (configChannels.isEmpty() || configChannels.contains(channel.type())) {
               try {
-                channel.deliver(job, executionId, result, access);
+                channel.deliver(job, executionId, result, audience);
                 deliveredChannels.add(channel.type());
               } catch (Exception e) {
                 log.warn(
@@ -320,6 +354,73 @@ public class ProactiveJobAsyncRunner {
       if (job != null) recordAttempt(jobId, job);
       if (executionId != null) executionRegistry.unregister(executionId);
       running.set(false);
+    }
+  }
+
+  /**
+   * 설정된 모든 채널의 수신자 사용자 id 를 한데 모은다(WD-1459).
+   *
+   * <p>왜: 수신자별 등급 판정을 한 번에 하려면 발송 전에 받을 사람 전체를 알아야 한다. 채널이 쓰는 {@link ProactiveConfigParser} 와 같은
+   * 설정에서 모으고, 채널의 수신자가 비어 있으면 채널이 쓰는 기본값(작업 소유자)을 따르는데, 소유자는 {@link DeliveryAudience#forUser} 가 판정
+   * 맵을 읽기 전에 소유자 판정을 돌려주므로 맵에 넣지 않는다 — 수신자 목록이 빈 채널은 더 보태는 것이 없다.
+   */
+  private static Set<Long> collectRecipientUserIds(ProactiveJobResponse job) {
+    Set<Long> ids = new LinkedHashSet<>();
+    for (ProactiveConfigParser.ChannelConfig channel :
+        ProactiveConfigParser.parseChannels(job.config())) {
+      ids.addAll(channel.recipientUserIds());
+    }
+    return ids;
+  }
+
+  /** 설정된 모든 채널의 외부 메일 주소를 모은다(WD-1459) — 그 주소가 테넌트 구성원의 것이면 그 구성원 등급도 판정에 넣어야 하기 때문이다. */
+  private static List<String> collectExternalAddresses(ProactiveJobResponse job) {
+    return ProactiveConfigParser.parseChannels(job.config()).stream()
+        .map(ProactiveConfigParser.ChannelConfig::recipientEmails)
+        .filter(Objects::nonNull)
+        .flatMap(List::stream)
+        .toList();
+  }
+
+  /**
+   * 수신자별 판정 묶음을 만든다(WD-1459). 예기치 않은 예외(잘못된 채널 설정 등)로 이미 COMPLETED 로 저장된 결과의 발송 전체가 중단되지 않게, 실패하면
+   * 모두에게 UNKNOWN 을 적용(fail-closed — 전원 가림)한 채 발송을 계속한다. 로그에는 개인정보를 남기지 않는다.
+   *
+   * <p>외부 메일 주소가 테넌트 구성원의 주소와 같으면 그 구성원도 수신자와 함께 한 번에 판정한다 — 수신자로 고르지 않은 낮은 등급 구성원의 주소를 외부 칸에 적어
+   * 원문을 받는 길을 막는다. 주소 → 구성원 조회만 실패하면 외부 주소 전부를 UNKNOWN 과 더 엄격한 쪽으로 닫고 나머지 판정은 그대로 쓴다.
+   */
+  private DeliveryAudience buildAudience(
+      ProactiveJobResponse job, Long executionId, ReportDeliveryAccess access) {
+    if (!access.visible()) {
+      return DeliveryAudience.ofOwner(access);
+    }
+    try {
+      Map<String, List<Long>> externalUsers = Map.of();
+      boolean externalLookupFailed = false;
+      try {
+        externalUsers = recipientResolver.membersByEmail(collectExternalAddresses(job));
+      } catch (RuntimeException e) {
+        externalLookupFailed = true;
+        log.warn(
+            "외부 메일 주소의 구성원 조회 실패 — 외부 주소는 UNKNOWN 으로 가려 보낸다: execution={}, 원인={}",
+            executionId,
+            e.getClass().getSimpleName());
+      }
+      // 복사본에 더한다 — collectRecipientUserIds 의 반환 집합 가변성에 기대지 않는다.
+      Set<Long> toJudge = new LinkedHashSet<>(collectRecipientUserIds(job));
+      externalUsers.values().forEach(toJudge::addAll);
+      return new DeliveryAudience(
+          job.userId(),
+          access,
+          reportDeliveryAccessResolver.resolveRecipients(executionId, toJudge),
+          externalUsers,
+          externalLookupFailed);
+    } catch (RuntimeException e) {
+      log.warn(
+          "수신자별 열람 판정 구성 실패 — 모두에게 UNKNOWN 으로 가려 발송한다: execution={}, 원인={}",
+          executionId,
+          e.getClass().getSimpleName());
+      return DeliveryAudience.ofOwner(ReportDeliveryAccess.UNKNOWN);
     }
   }
 

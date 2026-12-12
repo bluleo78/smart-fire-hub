@@ -21,7 +21,7 @@ import com.smartfirehub.proactive.repository.ProactiveJobExecutionRepository;
 import com.smartfirehub.proactive.repository.ProactiveMessageRepository;
 import com.smartfirehub.proactive.service.delivery.ActiveRecipientResolver;
 import com.smartfirehub.proactive.service.delivery.ChatDeliveryChannel;
-import com.smartfirehub.proactive.service.delivery.ReportDeliveryAccess;
+import com.smartfirehub.proactive.service.delivery.DeliveryAudienceFixtures;
 import com.smartfirehub.user.dto.UserResponse;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -180,7 +180,7 @@ class UserNotificationTenantScopeTest {
                 reportJob(),
                 1L,
                 new ProactiveResult("T1 주간 인사 리포트", List.of(), null, null, null, null),
-                ReportDeliveryAccess.VISIBLE));
+                DeliveryAudienceFixtures.visibleFor(99L, USER)));
 
     assertThat(t1Conn.sent.get()).isEqualTo(1);
     assertThat(t2Conn.sent.get()).isZero();

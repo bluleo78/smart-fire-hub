@@ -19,6 +19,8 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -95,7 +97,7 @@ public class EmailDeliveryChannel implements DeliveryChannel {
       ProactiveJobResponse job,
       Long executionId,
       ProactiveResult result,
-      ReportDeliveryAccess access) {
+      DeliveryAudience audience) {
     Map<String, String> smtp = settingsService.getSmtpConfig();
     String host = smtp.getOrDefault("smtp.host", "");
     if (host.isBlank()) {
@@ -104,9 +106,11 @@ public class EmailDeliveryChannel implements DeliveryChannel {
           "SMTP 서버가 설정되지 않아 이메일 리포트를 발송할 수 없습니다. 관리 › 설정 › 이메일 탭에서 등록하세요");
     }
 
-    // config에서 EMAIL 채널의 수신자 목록 구성 — 아래 try 밖에서 한다: 받을 사람이 없을 때의 예외(WD-172)가 바깥 catch 에
+    // config에서 EMAIL 채널의 수신자 목록 구성 — 발송 try/catch 밖에서 한다: 받을 사람이 없을 때의 예외(WD-172)가 catch 에
     // 삼켜지면 정상 반환이 되어 실행 기록에 「이메일로 전달됨」이 거짓으로 남는다(SMTP 미설정 검사와 같은 이유).
     List<String> toAddresses = new ArrayList<>();
+    // 주소(소문자 키) → 그 주소에 적용할 접근 판정(WD-1459). 같은 주소가 둘 이상이면 더 엄격한 쪽을 남긴다.
+    Map<String, ReportDeliveryAccess> accessByKey = new HashMap<>();
 
     Optional<ChannelConfig> emailConfig =
         ProactiveConfigParser.getChannelConfig(job.config(), "EMAIL");
@@ -114,17 +118,23 @@ public class EmailDeliveryChannel implements DeliveryChannel {
     if (emailConfig.isPresent()) {
       ChannelConfig cfg = emailConfig.get();
 
-      // 등록 사용자 이메일 — 지금 받을 수 있는 멤버만(정지·제거 제외, WD-172)
-      recipientResolver.activeUsers(cfg.recipientUserIds()).stream()
-          .map(UserResponse::email)
-          .filter(e -> e != null && !e.isBlank())
-          .forEach(toAddresses::add);
+      // 등록 사용자 이메일 — 지금 받을 수 있는 멤버만(정지·제거 제외, WD-172). 사용자마다 자기 등급 판정을 쓴다(WD-1459).
+      for (UserResponse user : recipientResolver.activeUsers(cfg.recipientUserIds())) {
+        String email = user.email();
+        if (email == null || email.isBlank()) continue;
+        toAddresses.add(email);
+        mergeAccess(accessByKey, email, audience.forUser(user.id()));
+      }
 
-      // 외부 이메일 추가
-      toAddresses.addAll(cfg.recipientEmails());
+      // 외부 이메일 추가 — 개인 등급이 없어 소유자 판정을 쓰되, 그 주소가 테넌트 구성원의 주소면 그 구성원 판정과 더 엄격한 쪽을 쓴다.
+      for (String external : cfg.recipientEmails()) {
+        toAddresses.add(external);
+        mergeAccess(accessByKey, external, audience.forExternal(external));
+      }
 
       // 같은 사람에게 같은 리포트가 여러 번 가지 않게 주소를 한 번씩만 남긴다(WD-299) — 메일 주소는 대소문자를 가리지 않으므로
       // 「QA@Example.COM」과 「qa@example.com」, 등록 사용자 주소와 같은 외부 이메일은 한 사람이다. 먼저 나온 표기를 쓴다.
+      // 묶음으로 나누기 전에 합쳐야 같은 사람에게 가린 메일과 전문 메일이 둘 다 가지 않는다(WD-1459).
       toAddresses = distinctAddresses(toAddresses);
     }
 
@@ -153,125 +163,58 @@ public class EmailDeliveryChannel implements DeliveryChannel {
         return;
       }
       toAddresses.add(ownerEmail);
+      // 주인 본인에게는 주인 판정을 쓴다(WD-1459).
+      mergeAccess(accessByKey, ownerEmail, audience.forUser(job.userId()));
     }
 
     // 성공한 발송 수와 마지막 실패(WD-676) — 하나도 보내지 못했으면 예외로 알려 실행 기록에 「이메일로 전달됨」이 거짓으로 남지 않게 한다.
+    // 성공 수·실패 기록·SMTP 연결은 묶음 사이에 공유한다 — 한 묶음이라도 보냈으면 정상 반환하고, 모두 실패했을 때만 예외로 알린다.
     int sent = 0;
     SmtpFailureMessages.CredentialMasker masker =
         SmtpFailureMessages.forCredentials(
             host, smtp.get("smtp.username"), smtp.get("smtp.password"));
     Failures failures = new Failures(masker);
-    try {
-      // 이메일 공통 준비 (SMTP, 템플릿) - 루프 밖에서 1회 수행
-      // htmlContent가 있으면 요약(summary) 기반 이메일을 보내고, PDF에 전체 리포트를 첨부한다.
-      // htmlContent가 없으면 기존 sections 기반 전체 내용을 이메일 본문에 포함한다.
-      // 연결 테스트와 같은 팩토리로 만든다(WD-627) — 포트·TLS·타임아웃 해석이 세 발송 경로에서 같다.
-      JavaMailSenderImpl mailSender = SmtpMailSenders.create(smtp);
-      List<Map<String, Object>> templateSections;
-      List<ChartImage> chartImages;
 
-      boolean hasHtmlReport = result.htmlContent() != null && !result.htmlContent().isBlank();
-      boolean attachPdfRequested = emailConfig.map(ChannelConfig::attachPdf).orElse(false);
-      // 등급 판정(WD-1421) — 리포트 전문이 메일에 실릴 때만 한다: PDF 첨부를 요청했거나, HTML 리포트가 없어 섹션 전문이 본문에 실릴 때.
-      // API PDF 내려받기(requireReportExportable)와 같은 export_policy 기준이다. 요약만 나가는 메일(HTML 리포트 + 첨부 없음)은
-      // 내보낼 전문이 없어 실행 행을 읽지 않는다.
-      boolean fullContentGoesOut = attachPdfRequested || !hasHtmlReport;
-      // 열 수 없는 리포트(BLOCKED·UNKNOWN, WD-1423)는 작업 소유자의 현재 등급 판정이 이미 끝난 값이다 — 요약·전문 모두 싣지 않고 고정 안내
-      // 한 줄만 둔다. export_policy 조회(checkContentExport)는 같은 사실을 다른 문구로 한 번 더 말하게 되므로 아예 부르지 않는다.
-      // 웹 확인 문장은 export_policy 로 막힌 경우에만 붙는다 — 열람 자체가 막힌 리포트(BLOCKED)는 웹도 403 이라 안내가 막힌 길로
-      // 이끈다(WD-1421 리뷰 후속).
-      Optional<String> contentNotice =
-          !access.visible()
-              ? Optional.of(access.emailNotice())
-              : fullContentGoesOut
-                  ? contentNotice(
-                      checkContentExport(job, executionId),
-                      omittedContent(attachPdfRequested, hasHtmlReport))
-                  : Optional.empty();
-      if (hasHtmlReport || contentNotice.isPresent()) {
-        // 요약은 Thymeleaf 템플릿의 summary 박스에 이미 표시되므로 sections는 비운다.
-        // HTML 리포트면 전체 리포트는 PDF 첨부 + "웹에서 보기" 링크로 제공하고, 정책에 막혔으면 섹션 전문도 본문에 싣지 않는다.
-        templateSections = List.of();
-        chartImages = List.of();
-      } else {
-        // 기존 경로: sections 전체를 이메일 본문에 포함
-        templateSections = reportRenderUtils.buildTemplateSections(result.sections());
-        chartImages = reportRenderUtils.renderChartImages(templateSections);
-      }
-      boolean shouldAttachPdf = attachPdfRequested && contentNotice.isEmpty();
-      if (contentNotice.isPresent()) {
-        // 메일 코드는 Logger 를 직접 부르지 않는다(WD-693, SmtpFailureLog). 수신자 주소는 로그에 남기지 않는다.
-        SmtpFailureLog.info(
-            log,
-            "EmailDeliveryChannel 리포트 전문 생략 — job {}, execution {}: {}",
-            job.id(),
-            executionId,
-            contentNotice.get());
-      }
-      // 제목은 한 번만 계산해 subject·로그·본문이 같이 쓴다 — 열 수 없으면 AI 제목 대신 작업 이름(WD-1442).
-      String title = access.reportTitle(result, job.name());
-      String html =
-          renderTemplate(
-              job,
-              executionId,
-              result,
-              templateSections,
-              contentNotice.orElse(null),
-              access,
-              title);
+    // 판정별로 주소를 묶는다(VISIBLE·BLOCKED·UNKNOWN 순, 빈 묶음은 건너뜀) — enum 선언 순서가 곧 엄격도 순서다({@link
+    // ReportDeliveryAccess#stricter} 와 같은 기준).
+    Map<ReportDeliveryAccess, List<String>> groups = new EnumMap<>(ReportDeliveryAccess.class);
+    for (String address : toAddresses) {
+      ReportDeliveryAccess access =
+          accessByKey.getOrDefault(addressKey(address), ReportDeliveryAccess.UNKNOWN);
+      groups.computeIfAbsent(access, k -> new ArrayList<>()).add(address);
+    }
+
+    JavaMailSenderImpl mailSender = null;
+    try {
+      // 연결 테스트와 같은 팩토리로 만든다(WD-627) — 포트·TLS·타임아웃 해석이 세 발송 경로에서 같다. 묶음마다 만들지 않고 1회만 만든다.
+      mailSender = SmtpMailSenders.create(smtp);
+    } catch (Exception e) {
+      // sender 생성(옛 포트 형식 등) 실패 — 아무에게도 보내지 못했다.
+      failures.record("delivery failed for job", job.id(), e);
+    }
+    if (mailSender != null) {
       String fromAddress = smtp.getOrDefault("smtp.from_address", DEFAULT_FROM);
       if (fromAddress.isBlank()) fromAddress = DEFAULT_FROM;
-
-      // PDF 생성(위에서 첨부가 허용된 경우에만)
-      byte[] pdfBytes = null;
-      if (shouldAttachPdf) {
+      boolean attachPdfRequested = emailConfig.map(ChannelConfig::attachPdf).orElse(false);
+      for (Map.Entry<ReportDeliveryAccess, List<String>> group : groups.entrySet()) {
         try {
-          pdfBytes = pdfExportService.generatePdf(result, job.name());
+          sent +=
+              deliverGroup(
+                  job,
+                  executionId,
+                  result,
+                  group.getKey(),
+                  group.getValue(),
+                  attachPdfRequested,
+                  mailSender,
+                  fromAddress,
+                  masker,
+                  failures);
         } catch (Exception e) {
-          SmtpFailureLog.warn(
-              log, "PDF generation failed for job {}: {}", job.id(), e.getMessage());
+          // 템플릿 렌더 등 묶음 준비 실패 — 이 묶음은 못 보냈지만 다른 묶음은 이어 간다(WD-1459).
+          failures.record("delivery failed for job", job.id(), e);
         }
       }
-      final byte[] finalPdfBytes = pdfBytes;
-
-      // 각 수신자에게 개별 발송
-      for (String toAddress : toAddresses) {
-        try {
-          var message = mailSender.createMimeMessage();
-          boolean multipart = !chartImages.isEmpty() || finalPdfBytes != null;
-          MimeMessageHelper helper = new MimeMessageHelper(message, multipart, "UTF-8");
-          helper.setFrom(fromAddress);
-          helper.setTo(toAddress);
-          helper.setSubject("[" + brandName + "] " + title);
-          helper.setText(html, true);
-
-          for (ChartImage chart : chartImages) {
-            byte[] imageBytes = Base64.getDecoder().decode(chart.base64());
-            helper.addInline(chart.cid(), new ByteArrayResource(imageBytes), "image/png");
-          }
-
-          if (finalPdfBytes != null) {
-            String pdfName = result.effectiveTitle(job.name()) + ".pdf";
-            helper.addAttachment(pdfName, new ByteArrayResource(finalPdfBytes), "application/pdf");
-          }
-
-          // 발송 실패는 발송 지점에서 가린 실패로 바꾼다(WD-693) — 아래 catch 는 가리지 않은 메일 예외를 쥐지 않는다.
-          masker.callMasked(() -> mailSender.send(message));
-          sent++;
-          SmtpFailureLog.info(
-              log,
-              "EmailDeliveryChannel sent report '{}' to {} for job {}",
-              title,
-              toAddress,
-              job.id());
-        } catch (Exception e) {
-          // 개별 발송 실패는 다른 수신자에게 영향을 주지 않도록 continue
-          failures.record("failed to send to", toAddress, e);
-        }
-      }
-    } catch (Exception e) {
-      // sender 생성(옛 포트 형식 등)·템플릿 실패 — 아무에게도 보내지 못했다.
-      failures.record("delivery failed for job", job.id(), e);
     }
     if (sent == 0 && failures.lastMasked != null) {
       // 하나도 보내지 못했다(WD-676) — 예전에는 로그만 남기고 정상 반환해 실행 기록에 EMAIL 이 「전달됨」으로 남았다(STARTTLS 미지원·인증서
@@ -280,6 +223,136 @@ public class EmailDeliveryChannel implements DeliveryChannel {
       // cause 는 가린 사본이다(WD-686, Failures 참고).
       throw new IllegalStateException(failures.lastDescribed, failures.lastMasked);
     }
+  }
+
+  /**
+   * 같은 접근 판정을 받는 수신자 묶음 하나에 메일을 보낸다(WD-1459). 묶음마다 리포트 내용(요약·전문·PDF·제목)이 달라지므로 내용 준비를 묶음 단위로 한다.
+   *
+   * <p>왜 묶음별인가: 열 수 있는 수신자에게는 AI 제목·요약·PDF 를, 열 수 없는 수신자에게는 작업 이름 제목과 고정 안내만 보내야 한다. 같은 메일을 모두에게
+   * 보내면 낮은 등급 수신자에게 요약이 새거나 높은 등급 수신자가 불필요하게 가려진다.
+   *
+   * @param access 이 묶음에 적용할 접근 판정
+   * @param addresses 이 묶음의 수신 주소(중복 제거 끝남)
+   * @return 이 묶음에서 실제로 발송에 성공한 메일 수
+   */
+  private int deliverGroup(
+      ProactiveJobResponse job,
+      Long executionId,
+      ProactiveResult result,
+      ReportDeliveryAccess access,
+      List<String> addresses,
+      boolean attachPdfRequested,
+      JavaMailSenderImpl mailSender,
+      String fromAddress,
+      SmtpFailureMessages.CredentialMasker masker,
+      Failures failures) {
+    int sent = 0;
+    // 이메일 공통 준비 (템플릿)
+    // htmlContent가 있으면 요약(summary) 기반 이메일을 보내고, PDF에 전체 리포트를 첨부한다.
+    // htmlContent가 없으면 기존 sections 기반 전체 내용을 이메일 본문에 포함한다.
+    List<Map<String, Object>> templateSections;
+    List<ChartImage> chartImages;
+
+    boolean hasHtmlReport = result.htmlContent() != null && !result.htmlContent().isBlank();
+    // 등급 판정(WD-1421) — 리포트 전문이 메일에 실릴 때만 한다: PDF 첨부를 요청했거나, HTML 리포트가 없어 섹션 전문이 본문에 실릴 때.
+    // API PDF 내려받기(requireReportExportable)와 같은 export_policy 기준이다. 요약만 나가는 메일(HTML 리포트 + 첨부 없음)은
+    // 내보낼 전문이 없어 실행 행을 읽지 않는다.
+    boolean fullContentGoesOut = attachPdfRequested || !hasHtmlReport;
+    // 열 수 없는 리포트(BLOCKED·UNKNOWN, WD-1423)는 이 묶음의 현재 등급 판정이 이미 끝난 값이다 — 요약·전문 모두 싣지 않고 고정 안내
+    // 한 줄만 둔다. export_policy 조회(checkContentExport)는 같은 사실을 다른 문구로 한 번 더 말하게 되므로 아예 부르지 않는다.
+    // 웹 확인 문장은 export_policy 로 막힌 경우에만 붙는다 — 열람 자체가 막힌 리포트(BLOCKED)는 웹도 403 이라 안내가 막힌 길로
+    // 이끈다(WD-1421 리뷰 후속).
+    Optional<String> contentNotice =
+        !access.visible()
+            ? Optional.of(access.emailNotice())
+            : fullContentGoesOut
+                ? contentNotice(
+                    checkContentExport(job, executionId),
+                    omittedContent(attachPdfRequested, hasHtmlReport))
+                : Optional.empty();
+    if (hasHtmlReport || contentNotice.isPresent()) {
+      // 요약은 Thymeleaf 템플릿의 summary 박스에 이미 표시되므로 sections는 비운다.
+      // HTML 리포트면 전체 리포트는 PDF 첨부 + "웹에서 보기" 링크로 제공하고, 정책에 막혔으면 섹션 전문도 본문에 싣지 않는다.
+      templateSections = List.of();
+      chartImages = List.of();
+    } else {
+      // 기존 경로: sections 전체를 이메일 본문에 포함
+      templateSections = reportRenderUtils.buildTemplateSections(result.sections());
+      chartImages = reportRenderUtils.renderChartImages(templateSections);
+    }
+    boolean shouldAttachPdf = attachPdfRequested && contentNotice.isEmpty();
+    if (contentNotice.isPresent()) {
+      // 메일 코드는 Logger 를 직접 부르지 않는다(WD-693, SmtpFailureLog). 수신자 주소는 로그에 남기지 않는다.
+      SmtpFailureLog.info(
+          log,
+          "EmailDeliveryChannel 리포트 전문 생략 — job {}, execution {}: {}",
+          job.id(),
+          executionId,
+          contentNotice.get());
+    }
+    // 제목은 한 번만 계산해 subject·로그·본문이 같이 쓴다 — 열 수 없으면 AI 제목 대신 작업 이름(WD-1442).
+    String title = access.reportTitle(result, job.name());
+    String html =
+        renderTemplate(
+            job, executionId, result, templateSections, contentNotice.orElse(null), access, title);
+
+    // PDF 생성(위에서 첨부가 허용된 경우에만)
+    byte[] pdfBytes = null;
+    if (shouldAttachPdf) {
+      try {
+        pdfBytes = pdfExportService.generatePdf(result, job.name());
+      } catch (Exception e) {
+        SmtpFailureLog.warn(log, "PDF generation failed for job {}: {}", job.id(), e.getMessage());
+      }
+    }
+    final byte[] finalPdfBytes = pdfBytes;
+
+    // 각 수신자에게 개별 발송
+    for (String toAddress : addresses) {
+      try {
+        var message = mailSender.createMimeMessage();
+        boolean multipart = !chartImages.isEmpty() || finalPdfBytes != null;
+        MimeMessageHelper helper = new MimeMessageHelper(message, multipart, "UTF-8");
+        helper.setFrom(fromAddress);
+        helper.setTo(toAddress);
+        helper.setSubject("[" + brandName + "] " + title);
+        helper.setText(html, true);
+
+        for (ChartImage chart : chartImages) {
+          byte[] imageBytes = Base64.getDecoder().decode(chart.base64());
+          helper.addInline(chart.cid(), new ByteArrayResource(imageBytes), "image/png");
+        }
+
+        if (finalPdfBytes != null) {
+          String pdfName = result.effectiveTitle(job.name()) + ".pdf";
+          helper.addAttachment(pdfName, new ByteArrayResource(finalPdfBytes), "application/pdf");
+        }
+
+        // 발송 실패는 발송 지점에서 가린 실패로 바꾼다(WD-693) — 아래 catch 는 가리지 않은 메일 예외를 쥐지 않는다.
+        masker.callMasked(() -> mailSender.send(message));
+        sent++;
+        SmtpFailureLog.info(
+            log,
+            "EmailDeliveryChannel sent report '{}' to {} for job {}",
+            title,
+            toAddress,
+            job.id());
+      } catch (Exception e) {
+        // 개별 발송 실패는 다른 수신자에게 영향을 주지 않도록 continue
+        failures.record("failed to send to", toAddress, e);
+      }
+    }
+    return sent;
+  }
+
+  /**
+   * 주소에 접근 판정을 기록한다. 같은 주소(대소문자 무시)가 이미 있으면 더 엄격한 판정을 남긴다(WD-1459) — 사내 사용자 등록과 외부 목록에 같은 주소가 겹쳐도
+   * 가려야 하는 판정이 이긴다.
+   */
+  private static void mergeAccess(
+      Map<String, ReportDeliveryAccess> accessByKey, String address, ReportDeliveryAccess access) {
+    if (address == null || address.isBlank()) return;
+    accessByKey.merge(addressKey(address), access, ReportDeliveryAccess::stricter);
   }
 
   /**
@@ -459,8 +532,18 @@ public class EmailDeliveryChannel implements DeliveryChannel {
   }
 
   /**
+   * 주소 비교 키 — 앞뒤 공백을 떼고 대소문자를 무시한다(WD-299).
+   *
+   * <p>왜 한 곳에 두나: 이 키가 「같은 주소」의 유일한 정의여야 한다. 중복 제거({@link #distinctAddresses})와 주소별 열람 판정 조회, 아웃박스
+   * 경로의 외부 주소 대조가 각자 규칙을 쓰면 서로 어긋나 같은 사람이 다른 판정으로 두 번 받거나 가려야 할 주소가 새 나간다.
+   */
+  public static String addressKey(String address) {
+    return address.trim().toLowerCase(Locale.ROOT);
+  }
+
+  /**
    * 대소문자를 가리지 않고 같은 주소를 하나로 합친다(WD-299). 순서는 처음 나온 순서, 표기는 처음 나온 것을 유지한다. 알림 아웃박스 경로({@code
-   * ProactiveJobNotificationMapper})의 외부 이메일도 같은 규칙으로 합친다.
+   * ProactiveJobNotificationMapper})의 외부 이메일을 합칠 때도 이 메서드를 쓴다.
    *
    * @param addresses 등록 사용자 주소와 외부 이메일을 이은 목록
    * @return 받는 사람마다 한 번씩만 남긴 목록
@@ -470,7 +553,7 @@ public class EmailDeliveryChannel implements DeliveryChannel {
     for (String address : addresses) {
       if (address == null || address.isBlank()) continue;
       String trimmed = address.trim();
-      byKey.putIfAbsent(trimmed.toLowerCase(Locale.ROOT), trimmed);
+      byKey.putIfAbsent(addressKey(trimmed), trimmed);
     }
     return new ArrayList<>(byKey.values());
   }
