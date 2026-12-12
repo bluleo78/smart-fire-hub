@@ -116,4 +116,31 @@ describe('모달 열림 중 배경 inert (WD-1387)', () => {
     expect(main.hasAttribute('aria-hidden')).toBe(false);
     unmount();
   });
+
+  // WD-1387 리뷰 후속 — 이미 aria-hidden 이 있는 본문(퇴장 중인 다른 Radix 레이어가 남긴 것)도 inert 를 걸고, 풀 때 그 값을 그대로 돌려준다.
+  it.each([['true', null], ['false', 'false']])('걸기 전 aria-hidden="%s" 인 본문에도 inert 를 걸고, 닫으면 "false" 만 되돌리고 "true" 는 지운다', async (prev, after) => {
+    const root = makeRoot();
+    const user = userEvent.setup();
+    function Harness() {
+      const [open, setOpen] = useState(true);
+      return (
+        <>
+          <main aria-hidden={prev as 'true' | 'false'}>본문</main>
+          <AlertDialog open={open} onOpenChange={setOpen}>
+            <AlertDialogContent><AlertDialogTitle>제목</AlertDialogTitle></AlertDialogContent>
+          </AlertDialog>
+        </>
+      );
+    }
+    const { unmount } = render(<Harness />, { container: root });
+    const main = root.querySelector('main')!;
+    expect(main.hasAttribute('inert')).toBe(true);
+    expect(main.getAttribute('aria-hidden')).toBe('true');
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(main.hasAttribute('inert')).toBe(false));
+    expect(main.getAttribute('aria-hidden')).toBe(after);
+    unmount();
+    root.remove();
+    resetModalBackdropInertForTest();
+  });
 });
