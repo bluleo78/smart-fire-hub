@@ -1,0 +1,314 @@
+import { act, screen, waitFor, within } from '@testing-library/react';
+import { http, HttpResponse } from 'msw';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('cytoscape', async () => (await import('@/test/cytoscapeFake')).cytoscapeFakeModule);
+vi.mock('cytoscape-euler', async () => (await import('@/test/cytoscapeFake')).pluginFakeModule);
+vi.mock('cytoscape-expand-collapse', async () => (await import('@/test/cytoscapeFake')).pluginFakeModule);
+vi.mock('cytoscape-fcose', async () => (await import('@/test/cytoscapeFake')).pluginFakeModule);
+vi.mock('next-themes', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }));
+vi.mock('@/hooks/useCanvasBackground', () => ({ useCanvasBackground: () => '#ffffff' }));
+
+import { ONTOLOGY_FAIL, ontologyHandlers } from '@/test/msw/ontologyHandlers';
+
+import { createOntologySummaries } from '../../../e2e/factories/mapping.factory';
+import { createEntityTypeMutation, createOntologySchema } from '../../../e2e/factories/ontology.factory';
+import { createGate } from './adminShared.test-helpers';
+import { expectNodeCount, expectTypeFilterControls, renderOntology } from './ontologyTest.test-helpers';
+
+const SCHEMA = createOntologySchema();
+const typeList = () => screen.getByTestId('type-filter-list');
+const typeButtons = () => within(typeList()).queryAllByRole('button');
+const typeButton = (name: RegExp) => within(typeList()).getByRole('button', { name });
+
+describe('온톨로지 — 지식 모델 렌더', () => {
+  it('범례 6타입과 스키마 6노드가 그려지고 대체 타입 목록이 요약·관계 수를 알린다', async () => {
+    renderOntology('model', { handlers: ontologyHandlers() });
+    await expectNodeCount('schema-graph', SCHEMA.entities.length);
+    expect(typeButtons()).toHaveLength(6);
+    const list = screen.getByTestId('schema-graph-type-list');
+    expect(list).toHaveAttribute('aria-label', `지식 모델 타입 ${SCHEMA.entities.length}개, 관계 ${SCHEMA.relations.length}개`);
+    // Incident 는 OCCURRED_AT/CAUSED_BY/RESULTED_IN/VIOLATED 4개 트리플의 주체다
+    expect(list.querySelector('[data-graph-item]')).toHaveTextContent('Incident — 관계 4개');
+  });
+
+  it('스키마 탭에서도 타입 필터를 끄면 캔버스·대체 목록에서 그 타입이 사라지고 다시 켜면 복구된다(#411)', async () => {
+    const { user } = renderOntology('model', { handlers: ontologyHandlers() });
+    await expectNodeCount('schema-graph', 6);
+    const list = screen.getByTestId('schema-graph-type-list');
+    // Building 은 OCCURRED_AT·HAS_EQUIPMENT 2개 트리플의 끝점 — 꺼지면 노드 6→5, 관계 6→4
+    await user.click(typeButton(/^Building/));
+    await expectNodeCount('schema-graph', 5);
+    expect(list).toHaveAttribute('aria-label', '지식 모델 타입 5개, 관계 4개');
+    expect([...list.querySelectorAll('[data-graph-item]')].some((el) => el.textContent?.includes('Building'))).toBe(false);
+    await user.click(typeButton(/^Building/));
+    await expectNodeCount('schema-graph', 6);
+    expect(list).toHaveAttribute('aria-label', '지식 모델 타입 6개, 관계 6개');
+  });
+
+  it('빈 초안 온톨로지로 전환하면 타입 필터 패널에 이전 온톨로지의 타입이 남지 않는다(#407)', async () => {
+    const { user } = renderOntology('model', {
+      handlers: ontologyHandlers({
+        schemas: { 1: createOntologySchema(), 2: createOntologySchema({ domain: '테스트', entities: [], relations: [] }) },
+      }),
+    });
+    await waitFor(() => expect(typeButtons()).toHaveLength(6));
+    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await user.click(await screen.findByRole('option', { name: '건축물 대장' }));
+    await waitFor(() => expect(typeButtons()).toHaveLength(0));
+    expect(within(typeList()).queryByText('Incident')).not.toBeInTheDocument();
+  });
+
+  it('타입 필터가 부분 선택된 상태에서 새 타입을 추가해도 그 타입은 자동으로 숨겨지지 않는다(#412)', async () => {
+    const schemas = { 1: createOntologySchema(), 2: createOntologySchema() };
+    const created = http.post('/api/v1/ontology/1/entity-types', () => {
+      // 서버가 새 타입을 가진 스키마를 돌려주도록 저장소를 갱신한다 — 응답 뒤 재조회가 새 타입을 본다
+      schemas[1] = createOntologySchema({
+        schemaVersion: 2,
+        entities: [...SCHEMA.entities, { id: 7, type: 'Sensor', description: '', naming: '', resolution: 'embedding', properties: [] }],
+      });
+      return HttpResponse.json(createEntityTypeMutation({ id: 7, type: 'Sensor', description: '', naming: '', resolution: 'embedding', properties: [] }));
+    });
+    const { user } = renderOntology('model', { handlers: [created, ...ontologyHandlers({ schemas })] });
+    await waitFor(() => expect(typeButtons()).toHaveLength(6));
+    // Damage 를 꺼서 부분 선택 상태를 만든다(빈 Set 이 아니게)
+    await user.click(typeButton(/^Damage/));
+    expect(typeButton(/^Damage/)).toHaveAttribute('aria-pressed', 'false');
+
+    await user.click(screen.getByRole('button', { name: '수정 모드' }));
+    await user.click(await screen.findByRole('button', { name: '타입 추가' }));
+    await user.type(await screen.findByLabelText(/타입 이름/), 'Sensor');
+    await user.click(screen.getByRole('button', { name: '타입 만들기' }));
+    expect(await screen.findByTestId('outline-entity-7')).toBeInTheDocument();
+    // 수정 모드를 종료해 필터 패널로 돌아온다
+    await user.click(screen.getByRole('button', { name: '수정 모드' }));
+    await waitFor(() => expect(typeButton(/^Sensor/)).toHaveAttribute('aria-pressed', 'true'));
+    expect(typeButton(/^Damage/)).toHaveAttribute('aria-pressed', 'false');
+  });
+});
+
+describe('온톨로지 — 지식 모델 탭 목록 게이트', () => {
+  it('지식 모델이 하나도 없으면 빈 상태와 생성 CTA 를 보이고 CTA 가 생성 대화상자를 연다', async () => {
+    const { user } = renderOntology('model', { handlers: ontologyHandlers({ summaries: [] }) });
+    expect(await screen.findByText('아직 지식 모델이 없습니다')).toBeInTheDocument();
+    // 끝나지 않는 로딩이 아니다 — 스켈레톤은 사라져 있어야 한다
+    expect(screen.queryByTestId('graph-loading')).not.toBeInTheDocument();
+    expectTypeFilterControls(0);
+    expect(screen.queryAllByTestId('type-filter-panel-empty-slot')).toHaveLength(0);
+    await user.click(within(screen.getByTestId('instance-graph-panel')).getByRole('button', { name: '새 온톨로지' }));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('목록 로딩 게이트에서는 타입 필터 자리를 스켈레톤으로 잡고, 풀리면 패널이 된다(WD-915·WD-1041)', async () => {
+    const gate = createGate();
+    const slow = http.get('/api/v1/ontologies', async () => {
+      await gate.promise;
+      return HttpResponse.json(createOntologySummaries());
+    });
+    renderOntology('model', { handlers: [slow, ...ontologyHandlers()] });
+    expect(await screen.findByTestId('graph-loading')).toBeInTheDocument();
+    expect(screen.queryByTestId('type-filter-panel')).not.toBeInTheDocument();
+    expect(screen.getByTestId('type-filter-panel-skeleton')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^타입 필터 (접기|펼치기)$/ })).toBeDisabled();
+    act(() => gate.release());
+    await waitFor(() => expectTypeFilterControls(1));
+  });
+
+  it('목록 오류 게이트에서는 타입 필터 패널·접기 토글을 숨기고, 다시 시도로 회복되면 보인다(WD-915)', async () => {
+    let failing = true;
+    const { user } = renderOntology('model', {
+      handlers: ontologyHandlers({ summaries: () => (failing ? ONTOLOGY_FAIL : createOntologySummaries()) }),
+    });
+    expect(await screen.findByText('지식 모델 목록을 불러오지 못했습니다.')).toBeInTheDocument();
+    expectTypeFilterControls(0);
+    failing = false;
+    await user.click(screen.getByRole('button', { name: '다시 시도' }));
+    await waitFor(() => expectTypeFilterControls(1));
+  });
+
+  /** 「새 온톨로지」 대화상자에서 도메인을 만든다 — 성공이 ['ontologies'] 를 무효화해 목록을 다시 받게 하는 계기다 */
+  async function createOntologyViaDialog(user: ReturnType<typeof renderOntology>['user'], domain: string) {
+    await user.click(screen.getByRole('button', { name: '새 온톨로지' }));
+    const dialog = await screen.findByTestId('ontology-create-dialog');
+    await user.type(within(dialog).getByLabelText(/도메인/), domain);
+    await user.click(within(dialog).getByRole('button', { name: '만들기' }));
+  }
+
+  it('읽기 모드에서 캐시가 있는 채 목록 재조회가 실패하면 타입 필터 패널·접기 토글을 숨기고, 회복되면 보인다(WD-915)', async () => {
+    let failing = false;
+    // 생성 성공 응답의 id 는 지금 선택된 온톨로지와 같게 둬 온톨로지 전환이 끼지 않게 한다
+    const create = http.post('/api/v1/ontologies', () => HttpResponse.json(1, { status: 201 }));
+    const { user } = renderOntology('model', {
+      handlers: [create, ...ontologyHandlers({ summaries: () => (failing ? ONTOLOGY_FAIL : createOntologySummaries()) })],
+    });
+    await waitFor(() => expectTypeFilterControls(1));
+    expect(await screen.findByRole('button', { name: '수정 모드' })).toHaveAttribute('aria-pressed', 'false');
+    failing = true;
+    await createOntologyViaDialog(user, '건축물');
+    expect(await screen.findByText('지식 모델 목록을 불러오지 못했습니다.')).toBeInTheDocument();
+    expectTypeFilterControls(0);
+    failing = false;
+    await user.click(screen.getByRole('button', { name: '다시 시도' }));
+    await waitFor(() => expect(screen.queryByText('지식 모델 목록을 불러오지 못했습니다.')).not.toBeInTheDocument());
+    expectTypeFilterControls(1);
+  });
+
+  it('편집 모드 중 목록 재조회가 실패해도 편집기·초안은 닫히지 않고 타입 필터 패널은 숨는다(WD-915)', async () => {
+    let failing = false;
+    const create = http.post('/api/v1/ontologies', () => HttpResponse.json(1, { status: 201 }));
+    const patched = http.patch('/api/v1/ontology/1/entity-types/2', () =>
+      HttpResponse.json(createEntityTypeMutation({ id: 2, type: 'Building초안', description: '', naming: '', resolution: 'exact', properties: [] })),
+    );
+    const { user } = renderOntology('model', {
+      handlers: [create, patched, ...ontologyHandlers({ summaries: () => (failing ? ONTOLOGY_FAIL : createOntologySummaries()) })],
+    });
+    await user.click(await screen.findByRole('button', { name: '수정 모드' }));
+    expect(await screen.findByTestId('model-outline')).toBeInTheDocument();
+    await user.click(screen.getByTestId('outline-entity-2'));
+    const nameInput = await screen.findByLabelText(/타입 이름/);
+    await waitFor(() => expect(screen.getByLabelText(/타입 이름/)).toHaveValue('Building'));
+    await user.clear(nameInput);
+    await user.type(nameInput, 'Building초안');
+    await user.tab(); // 칸을 벗어날 때 자동 저장된다
+
+    failing = true;
+    await createOntologyViaDialog(user, '건축물');
+    expect(await screen.findByText('지식 모델 목록을 불러오지 못했습니다.')).toBeInTheDocument();
+    // 편집기·편집 모드·초안이 그대로다
+    expect(screen.getByTestId('model-outline')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '수정 모드' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByLabelText(/타입 이름/)).toHaveValue('Building초안');
+    expectTypeFilterControls(0);
+
+    failing = false;
+    await user.click(screen.getByRole('button', { name: '다시 시도' }));
+    await waitFor(() => expect(screen.queryByText('지식 모델 목록을 불러오지 못했습니다.')).not.toBeInTheDocument());
+    expect(screen.getByTestId('model-outline')).toBeInTheDocument();
+    expect(screen.getByLabelText(/타입 이름/)).toHaveValue('Building초안');
+  });
+});
+
+describe('온톨로지 — 빈 상태 CTA', () => {
+  it('타입이 하나도 없으면 예시 트리플과 「첫 타입 만들기」만 보이고(AI 초안 버튼 없음), 누르면 수정 모드와 생성 폼이 열린다', async () => {
+    const empty = createOntologySchema({ entities: [], relations: [] });
+    const { user } = renderOntology('model', { handlers: ontologyHandlers({ schemas: { 1: empty } }) });
+    expect(await screen.findByText('아직 엔티티 타입이 없습니다')).toBeInTheDocument();
+    expect(screen.getByText('지식 모델은 무엇을 추출할지(타입)와 어떻게 이어질지(관계)로 이루어집니다.')).toBeInTheDocument();
+    expect(screen.getByText('Incident → OCCURRED_AT → Building')).toBeInTheDocument();
+    // 배관이 없어 넣지 않은 「AI로 초안 생성」이 실수로 다시 생기지 않게 지킨다
+    expect(screen.queryByRole('button', { name: /AI로 초안 생성/ })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '첫 타입 만들기' }));
+    expect(screen.getByRole('button', { name: '수정 모드' })).toHaveAttribute('aria-pressed', 'true');
+    expect(await screen.findByTestId('entity-inspector-create')).toBeInTheDocument();
+  });
+});
+
+describe('온톨로지 — 타입 필터 검색 0건(WD-1128)', () => {
+  const searchInput = () => within(screen.getByTestId('type-filter-panel')).getByLabelText('타입 검색');
+
+  it('타입 검색 0건이면 검색어를 인용하고 검색 초기화로 되돌린다', async () => {
+    const { user } = renderOntology('model', { handlers: ontologyHandlers() });
+    await waitFor(() => expect(typeButtons()).toHaveLength(6));
+    const panel = screen.getByTestId('type-filter-panel');
+    await user.type(searchInput(), 'zzzznotfound');
+    // 검색어는 따옴표와 함께 span 으로 쪼개져 있어 role=status(스크린리더 안내)의 전체 문구로 단언한다
+    const status = await within(panel).findByRole('status');
+    expect(status).toHaveTextContent("'zzzznotfound'에 대한 결과가 없습니다.");
+    expect(status).toHaveTextContent('다른 키워드로 검색해 보세요.');
+    expect(within(panel).getAllByRole('status')).toHaveLength(1);
+    await user.click(within(panel).getByRole('button', { name: '검색 초기화' }));
+    expect(searchInput()).toHaveValue('');
+    expect(typeButtons()).toHaveLength(6);
+  });
+
+  it('공백뿐인 검색어는 0건 안내 없이 전체 타입을 보인다', async () => {
+    const { user } = renderOntology('model', { handlers: ontologyHandlers() });
+    await waitFor(() => expect(typeButtons()).toHaveLength(6));
+    const panel = screen.getByTestId('type-filter-panel');
+    await user.type(searchInput(), '   ');
+    expect(searchInput()).toHaveValue('   ');
+    expect(typeButtons()).toHaveLength(6);
+    expect(within(panel).queryByRole('button', { name: '검색 초기화' })).not.toBeInTheDocument();
+    expect(within(panel).queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it('대소문자 섞인 부분 검색어는 일치하는 타입을 보이고 0건 안내를 띄우지 않는다', async () => {
+    const { user } = renderOntology('model', { handlers: ontologyHandlers() });
+    await waitFor(() => expect(typeButtons()).toHaveLength(6));
+    const panel = screen.getByTestId('type-filter-panel');
+    await user.type(searchInput(), 'bUILd');
+    await waitFor(() => expect(typeButtons()).toHaveLength(1));
+    expect(typeButton(/Building/)).toBeInTheDocument();
+    expect(within(panel).queryByRole('button', { name: '검색 초기화' })).not.toBeInTheDocument();
+    expect(within(panel).queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it('그래프 탐색 탭: 패널 0건 안내는 캔버스 노드 수를 바꾸지 않고, 검색 초기화로 되돌린다', async () => {
+    const { user } = renderOntology('explore', { handlers: ontologyHandlers() });
+    await waitFor(() => expect(screen.getByTestId('instance-graph')).toHaveAttribute('data-node-count', '7'));
+    await waitFor(() => expect(typeButtons()).toHaveLength(6));
+    await user.type(searchInput(), 'zzzznotfound');
+    const group = await screen.findByRole('group', { name: '타입 검색 결과' });
+    expect(within(group).getByRole('status', { hidden: true })).toHaveTextContent("'zzzznotfound'에 대한 결과가 없습니다.");
+    expect(screen.getByTestId('instance-graph')).toHaveAttribute('data-node-count', '7');
+    await user.click(within(group).getByRole('button', { name: '검색 초기화' }));
+    expect(searchInput()).toHaveValue('');
+    expect(typeButtons()).toHaveLength(6);
+  });
+});
+
+describe('온톨로지 — 타입 색상(#396)', () => {
+  /** 데모 6종과 이름이 전혀 다른 9타입 — 이름 해시(FNV-1a mod 12)가 서로 겹치지 않는 것만 골랐다(#493) */
+  const CUSTOM_TYPE_NAMES = ['FireIncident', 'Facility', 'FireCause', 'District', 'Municipality', 'Ward', 'IncidentStat', 'ResponseMetric', 'SprinklerSystem'];
+  const customSchema = () =>
+    createOntologySchema({
+      domain: '화재안전 통합 v2',
+      entities: CUSTOM_TYPE_NAMES.map((type, i) => ({
+        id: 100 + i,
+        type,
+        description: `${type} 설명`,
+        naming: '본문 표기 보존',
+        resolution: i % 3 === 0 ? ('exact' as const) : ('embedding' as const),
+        properties: [],
+      })),
+      relations: [],
+    });
+  /** 필터 패널 버튼 앞 색상 점의 배경색을 순서대로 모은다 */
+  const dotColors = () => [...typeList().querySelectorAll<HTMLElement>('button > span:first-child')].map((el) => el.style.background);
+
+  async function selectCustomOntology() {
+    const view = renderOntology('model', {
+      handlers: ontologyHandlers({ schemas: { 1: createOntologySchema(), 2: customSchema() } }),
+    });
+    await waitFor(() => expect(typeButtons()).toHaveLength(6));
+    await view.user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await view.user.click(await screen.findByRole('option', { name: '건축물 대장' }));
+    await waitFor(() => expect(typeButtons()).toHaveLength(CUSTOM_TYPE_NAMES.length));
+    return view;
+  }
+
+  it('타입 필터 점이 타입마다 서로 다른 색을 받는다(회색으로 뭉개지지 않는다)', async () => {
+    await selectCustomOntology();
+    const colors = dotColors();
+    expect(colors).toHaveLength(CUSTOM_TYPE_NAMES.length);
+    expect(colors.every((c) => c !== '')).toBe(true);
+    // 9개 타입이 9개 서로 다른 색(팔레트 12색 이내라 순환도 없다)
+    expect(new Set(colors).size).toBe(CUSTOM_TYPE_NAMES.length);
+    // 폴백 회색(#64748b)으로 뭉개지면 안 된다 — 예전 구현은 Damage 를 뺀 8개가 전부 이 색이었다
+    expect(colors.some((c) => /#64748b|rgb\(100,\s*116,\s*139\)/i.test(c))).toBe(false);
+  });
+
+  it('탭을 바꿔도 각 화면 안에서 타입 색은 계속 구분된다', async () => {
+    const { user } = await selectCustomOntology();
+    await user.click(screen.getByRole('tab', { name: '그래프 탐색' }));
+    await waitFor(() => expect(screen.getByTestId('instance-graph')).toBeInTheDocument());
+    expect(typeButtons()).toHaveLength(CUSTOM_TYPE_NAMES.length);
+    const instanceColors = dotColors();
+    expect(new Set(instanceColors).size).toBe(CUSTOM_TYPE_NAMES.length);
+    await user.click(screen.getByRole('tab', { name: '지식 모델' }));
+    await waitFor(() => expect(screen.getByTestId('schema-graph')).toBeInTheDocument());
+    expect(typeButtons()).toHaveLength(CUSTOM_TYPE_NAMES.length);
+    // 되돌아와도 색이 요동치지 않는다
+    expect(dotColors()).toEqual(instanceColors);
+  });
+});

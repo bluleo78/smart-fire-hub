@@ -114,7 +114,8 @@ async function readInspectorReady(page: Page): Promise<number> {
   return page.evaluate(() => (window as unknown as { __wd1355Ready: Promise<number> }).__wd1355Ready);
 }
 
-test('지식 모델 클릭 INP — 수정 모드 진입과 타입 선택', async ({ authenticatedPage: page }) => {
+// 판정 근거(WD-1435): 실제 브라우저의 PerformanceObserver(INP·long task)로 재는 성능 측정이라 happy-dom 에서 잴 수 없다 — E2E 유지(@input).
+test('지식 모델 클릭 INP — 수정 모드 진입과 타입 선택', { tag: '@input' }, async ({ authenticatedPage: page }) => {
   test.setTimeout(180_000);
   await installObservers(page);
   await setupAdminAuth(page);

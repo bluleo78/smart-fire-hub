@@ -1,0 +1,454 @@
+import { act, screen, waitFor, within } from '@testing-library/react';
+import { http, HttpResponse } from 'msw';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('cytoscape', async () => (await import('@/test/cytoscapeFake')).cytoscapeFakeModule);
+vi.mock('cytoscape-euler', async () => (await import('@/test/cytoscapeFake')).pluginFakeModule);
+vi.mock('cytoscape-expand-collapse', async () => (await import('@/test/cytoscapeFake')).pluginFakeModule);
+vi.mock('cytoscape-fcose', async () => (await import('@/test/cytoscapeFake')).pluginFakeModule);
+vi.mock('next-themes', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }));
+vi.mock('@/hooks/useCanvasBackground', () => ({ useCanvasBackground: () => '#ffffff' }));
+
+import { ONTOLOGY_FAIL, ontologyHandlers, type OntologyRecord } from '@/test/msw/ontologyHandlers';
+import type { GraphData } from '@/types/ontology';
+
+import { createDataset } from '../../../e2e/factories/dataset.factory';
+import { createOntologySummaries } from '../../../e2e/factories/mapping.factory';
+import { createOntologyGraph, createOntologySchema } from '../../../e2e/factories/ontology.factory';
+import { createGate } from './adminShared.test-helpers';
+import { expectGraphControls, expectNodeCount, openDrawerOf, renderOntology } from './ontologyTest.test-helpers';
+
+const GRAPH = createOntologyGraph();
+const instanceGraph = () => screen.getByTestId('instance-graph');
+const typeButton = (name: RegExp) => within(screen.getByTestId('type-filter-list')).getByRole('button', { name });
+
+describe('온톨로지 — 그래프 탐색 렌더', () => {
+  it('모킹 그래프의 노드 수만큼 그려지고 타입 필터는 6타입이다', async () => {
+    renderOntology('explore', { handlers: ontologyHandlers() });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    expect(within(screen.getByTestId('type-filter-list')).getAllByRole('button')).toHaveLength(6);
+    expect(screen.getByRole('tab', { name: '그래프 탐색' })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('비관리자(USER)도 그래프 탐색이 렌더된다', async () => {
+    renderOntology('explore', { admin: false, handlers: ontologyHandlers() });
+    expect(await screen.findByTestId('type-filter-panel')).toBeInTheDocument();
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+  });
+
+  it('대체 노드 목록이 전체 노드·관계 수를 접근 가능한 이름으로 노출한다', async () => {
+    renderOntology('explore', { handlers: ontologyHandlers() });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    const list = screen.getByTestId('instance-graph-node-list');
+    expect(list).toHaveAttribute('aria-label', `지식그래프 노드 ${GRAPH.nodes.length}개, 관계 ${GRAPH.edges.length}개`);
+    const items = list.querySelectorAll('[data-graph-item]');
+    expect(items).toHaveLength(GRAPH.nodes.length);
+    // incident-1 은 OCCURRED_AT/CAUSED_BY/RESULTED_IN/VIOLATED 4개 관계를 갖는다
+    expect(items[0]).toHaveTextContent(`${GRAPH.nodes[0].name} (Incident) — 관계 4개`);
+    // roving tabIndex — 탭 스톱은 첫 항목 1개뿐
+    expect(items[0]).toHaveAttribute('tabindex', '0');
+    expect(items[1]).toHaveAttribute('tabindex', '-1');
+    // 캔버스 자체는 대체 텍스트가 없으므로 접근성 트리에서 제외된다
+    expect(instanceGraph().querySelectorAll(':scope > div[aria-hidden="true"]')).toHaveLength(1);
+  });
+});
+
+describe('온톨로지 — 노드 상세 서랍(대체 목록 경로)', () => {
+
+  it('노드를 열면 서랍에 이름과 인접 관계(나가는·들어오는)가 표시된다', async () => {
+    const { user } = renderOntology('explore', { handlers: ontologyHandlers() });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    const drawer = await openDrawerOf(user, '강남타워');
+    expect(drawer).toHaveTextContent('강남타워');
+    expect(drawer).toHaveTextContent('HAS_EQUIPMENT');
+    expect(drawer).toHaveTextContent('스프링클러설비');
+    expect(drawer).toHaveTextContent('OCCURRED_AT');
+  });
+
+  it('서랍 관계를 누르면 인접 노드 상세로 바뀐다', async () => {
+    const { user } = renderOntology('explore', { handlers: ontologyHandlers() });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    const drawer = await openDrawerOf(user, '강남타워');
+    await user.click(within(drawer).getByRole('button', { name: '스프링클러설비' }));
+    expect(within(drawer).getByRole('heading')).toHaveTextContent('Equipment');
+    expect(drawer).toHaveTextContent('스프링클러설비');
+  });
+
+  it('노드의 schemaVersion 이 현재 스키마와 같으면 구버전 표시 없이 버전만 노출된다', async () => {
+    const { user } = renderOntology('explore', { handlers: ontologyHandlers() });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    await openDrawerOf(user, '강남구 오피스텔 화재');
+    const badge = screen.getByTestId('node-schema-version');
+    expect(badge).toHaveTextContent(/^적재 시점 스키마 v1$/);
+    expect(badge).not.toHaveTextContent('구버전');
+  });
+
+  it('노드에 schemaVersion 이 없으면(레거시) 버전 표시가 나타나지 않는다', async () => {
+    const { user } = renderOntology('explore', { handlers: ontologyHandlers() });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    await openDrawerOf(user, '송파구 아파트 화재');
+    expect(screen.queryByTestId('node-schema-version')).not.toBeInTheDocument();
+  });
+
+  it('노드의 schemaVersion 이 현재 스키마보다 낮으면 구버전 표시가 강조된다', async () => {
+    // 구버전 배지 기준은 /ontologies 목록에서 파생한 schemaVersionByOntologyId 맵이다(#678) — id=1 항목을 v2 로 올린다
+    const summaries = createOntologySummaries().map((o) => (o.id === 1 ? { ...o, schemaVersion: 2 } : o));
+    const { user } = renderOntology('explore', {
+      handlers: ontologyHandlers({ summaries, schemas: { 1: createOntologySchema({ schemaVersion: 2 }) } }),
+    });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    await openDrawerOf(user, '강남타워');
+    expect(screen.getByTestId('node-schema-version')).toHaveTextContent('적재 시점 스키마 v1(구버전)');
+  });
+});
+
+describe('온톨로지 — 표 투영 노드 출처·속성(WD-382)', () => {
+  /** 표(데이터셋) 투영 노드 하나를 기본 그래프에 더한다 — 청크가 없고 출처 데이터셋만 있다 */
+  const withTableNode = (extra: Record<string, unknown>) => {
+    const tableNode = { ...GRAPH.nodes[0], key: 'incident-table', name: '표 화재사건8', sourceChunkCount: 0, ...extra };
+    return { nodes: [...GRAPH.nodes, tableNode], edges: GRAPH.edges };
+  };
+
+  it('표 투영 노드는 출처 데이터셋 이름과 적재된 속성을 보이고 「출처 청크 0개」를 보이지 않는다', async () => {
+    const graph = withTableNode({ sourceDatasetIds: [999, 7], properties: { 피해액: 9077284, 원인: '누전' } });
+    const { user } = renderOntology('explore', {
+      handlers: [
+        http.get('/api/v1/datasets/999', () => HttpResponse.json(createDataset({ id: 999, name: 'QA 화재 시각' }))),
+        ...ontologyHandlers({ graph }),
+      ],
+    });
+    await expectNodeCount('instance-graph', graph.nodes.length);
+    const drawer = await openDrawerOf(user, '표 화재사건8');
+    // 데이터셋 이름은 비동기로 채워지므로 이름이 뜰 때까지 기다린 뒤 전체 문구를 본다
+    const provenance = within(drawer).getByTestId('node-source-datasets');
+    await waitFor(() => expect(provenance).toHaveTextContent('출처 데이터셋: QA 화재 시각 외 1개'));
+    expect(within(provenance).getByRole('link', { name: 'QA 화재 시각' })).toHaveAttribute('href', '/data/datasets/999');
+    expect(within(drawer).queryByText(/출처 청크/)).not.toBeInTheDocument();
+    const props = within(drawer).getByTestId('node-properties');
+    expect([...props.querySelectorAll('dt')].map((el) => el.textContent)).toEqual(['피해액', '원인']);
+    expect([...props.querySelectorAll('dd')].map((el) => el.textContent)).toEqual(['9,077,284', '누전']);
+  });
+
+  it('데이터셋 이름을 못 읽으면(권한 없음) id 로 출처를 보인다', async () => {
+    const graph = withTableNode({ sourceDatasetIds: [999] });
+    const { user } = renderOntology('explore', {
+      handlers: [
+        http.get('/api/v1/datasets/999', () => HttpResponse.json({ message: '권한이 없습니다' }, { status: 403 })),
+        ...ontologyHandlers({ graph }),
+      ],
+    });
+    await expectNodeCount('instance-graph', graph.nodes.length);
+    const drawer = await openDrawerOf(user, '표 화재사건8');
+    await waitFor(() => expect(within(drawer).getByTestId('node-source-datasets')).toHaveTextContent(/^출처 데이터셋: 데이터셋 #999$/));
+  });
+
+  it('문서 노드는 지금처럼 청크 수로 출처를 보이고 속성 칸이 없다', async () => {
+    const { user } = renderOntology('explore', { handlers: ontologyHandlers() });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    const docNode = GRAPH.nodes[0];
+    const drawer = await openDrawerOf(user, docNode.name);
+    expect(within(drawer).getByText(`출처 청크 ${docNode.sourceChunkCount}개`)).toBeInTheDocument();
+    expect(within(drawer).queryByTestId('node-source-datasets')).not.toBeInTheDocument();
+    expect(within(drawer).queryByTestId('node-properties')).not.toBeInTheDocument();
+  });
+});
+
+describe('온톨로지 — 타입 필터와 이름 검색', () => {
+  it('기본(전체 표시)에서 타입을 누르면 그 타입만 숨겨지고, 다시 누르면 전체로 돌아온다(#404)', async () => {
+    const { user } = renderOntology('explore', { handlers: ontologyHandlers() });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    const buildings = GRAPH.nodes.filter((n) => n.type === 'Building').length;
+    expect(typeButton(/Building/)).toHaveAttribute('aria-pressed', 'true');
+    await user.click(typeButton(/Building/));
+    expect(typeButton(/Building/)).toHaveAttribute('aria-pressed', 'false');
+    await expectNodeCount('instance-graph', GRAPH.nodes.length - buildings);
+    await user.click(typeButton(/Building/));
+    expect(typeButton(/Building/)).toHaveAttribute('aria-pressed', 'true');
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+  });
+
+  it('resolution 그룹 헤더가 보이고 「전체」 리셋이 필터를 복원한다', async () => {
+    const { user } = renderOntology('explore', { handlers: ontologyHandlers() });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    const panel = screen.getByTestId('type-filter-panel');
+    expect(within(panel).getByText('정확 매칭')).toBeInTheDocument();
+    expect(within(panel).getByText('임베딩 해소')).toBeInTheDocument();
+    expect(within(panel).queryByRole('button', { name: '전체' })).not.toBeInTheDocument();
+    await user.click(typeButton(/Building/));
+    await expectNodeCount('instance-graph', GRAPH.nodes.length - 1);
+    await user.click(within(panel).getByRole('button', { name: '전체' }));
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+  });
+
+  it('대체 노드 목록은 이름 검색·타입 필터 결과와 동기화된다', async () => {
+    const { user } = renderOntology('explore', { handlers: ontologyHandlers() });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    const list = screen.getByTestId('instance-graph-node-list');
+    await user.type(screen.getByPlaceholderText('이름 검색'), '강남');
+    await expectNodeCount('instance-graph', 2);
+    expect(list.querySelectorAll('[data-graph-item]')).toHaveLength(2);
+    expect(list).toHaveAttribute('aria-label', expect.stringMatching(/노드 2개/));
+    // Incident 를 끄면 검색 결과 중 Building 만 남는다(교집합 1건)
+    await user.click(typeButton(/^Incident/));
+    await expectNodeCount('instance-graph', 1);
+    const items = list.querySelectorAll('[data-graph-item]');
+    expect(items).toHaveLength(1);
+    expect(items[0]).toHaveTextContent(/강남타워 \(Building\)/);
+  });
+
+  it('타입별 개수 배지는 이름 검색 결과를 반영한다(#413)', async () => {
+    const { user } = renderOntology('explore', { handlers: ontologyHandlers() });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    expect(typeButton(/^Incident/)).toHaveTextContent('Incident2');
+    expect(typeButton(/^Building/)).toHaveTextContent('Building1');
+    await user.type(screen.getByPlaceholderText('이름 검색'), '존재하지않는이름XYZ123');
+    expect(await screen.findByTestId('instance-graph-no-results')).toHaveTextContent('에 대한 결과가 없습니다.');
+    expect(typeButton(/^Incident/)).toHaveTextContent('Incident0');
+    expect(typeButton(/^Building/)).toHaveTextContent('Building0');
+    await user.clear(screen.getByPlaceholderText('이름 검색'));
+    await user.type(screen.getByPlaceholderText('이름 검색'), '강남');
+    await waitFor(() => expect(typeButton(/^Incident/)).toHaveTextContent('Incident1'));
+    expect(typeButton(/^Building/)).toHaveTextContent('Building1');
+  });
+
+  it('이름 검색으로 상대 노드가 가려져도 관계 수는 실제 값을 유지한다(#405)', async () => {
+    const { user } = renderOntology('explore', { handlers: ontologyHandlers() });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    await user.type(screen.getByPlaceholderText('이름 검색'), '2026-03');
+    await expectNodeCount('instance-graph', 1);
+    const items = screen.getByTestId('instance-graph-node-list').querySelectorAll('[data-graph-item]');
+    expect(items).toHaveLength(1);
+    expect(items[0]).toHaveTextContent(/관계 4개/);
+  });
+
+  it('온톨로지를 바꾸면 그 온톨로지 경로로 그래프를 재조회하고 캔버스·타입 필터가 함께 바뀐다(#677)', async () => {
+    const second = createOntologySchema({
+      domain: '건축물 대장',
+      entities: [
+        { type: 'Zoning', description: '용도지역', naming: '본문 표기 보존', resolution: 'exact', properties: [] },
+        { type: 'Permit', description: '인허가', naming: '본문 표기 보존', resolution: 'embedding', properties: [] },
+      ],
+      relations: [],
+    });
+    const secondGraph: GraphData = {
+      nodes: [
+        { key: 'zoning:1', type: 'Zoning', name: '제1종일반주거', sourceChunkCount: 1, schemaVersion: null, ontologyId: 2 },
+        { key: 'permit:1', type: 'Permit', name: '건축허가', sourceChunkCount: 1, schemaVersion: null, ontologyId: 2 },
+        { key: 'permit:2', type: 'Permit', name: '사용승인', sourceChunkCount: 1, schemaVersion: null, ontologyId: 2 },
+      ],
+      edges: [],
+    };
+    const record: OntologyRecord = { graphPaths: [] };
+    const { user } = renderOntology('explore', {
+      handlers: ontologyHandlers({
+        schemas: { 1: createOntologySchema(), 2: second },
+        graph: (id) => (id === 2 ? secondGraph : GRAPH),
+        record,
+      }),
+    });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    expect(within(screen.getByTestId('type-filter-list')).getAllByRole('button')).toHaveLength(6);
+    expect(record.graphPaths).toEqual(['/api/v1/ontology/1/graph']);
+
+    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await user.click(await screen.findByRole('option', { name: '건축물 대장' }));
+
+    await waitFor(() => expect(within(screen.getByTestId('type-filter-list')).getAllByRole('button')).toHaveLength(2));
+    expect(typeButton(/^Zoning/)).toBeInTheDocument();
+    expect(typeButton(/^Permit/)).toBeInTheDocument();
+    expect(within(screen.getByTestId('type-filter-list')).queryByRole('button', { name: /^Incident/ })).not.toBeInTheDocument();
+    await expectNodeCount('instance-graph', secondGraph.nodes.length);
+    expect(record.graphPaths).toContain('/api/v1/ontology/2/graph');
+  });
+});
+
+describe('온톨로지 — 지식 모델 → 그래프 탐색 드릴다운', () => {
+  /** 지식 모델 탭의 대체 타입 목록에서 두 번째 타입(Building)을 키보드로 드릴다운한다 */
+  async function drillDownBuilding(user: ReturnType<typeof renderOntology>['user']) {
+    await waitFor(() => expect(screen.getByTestId('schema-graph')).toHaveAttribute('data-node-count', '6'));
+    const list = screen.getByTestId('schema-graph-type-list');
+    list.querySelector<HTMLElement>('[data-graph-item]')!.focus();
+    await user.keyboard('{ArrowDown}');
+    expect(list.querySelectorAll('[data-graph-item]')[1]).toHaveFocus();
+    await user.keyboard('{Enter}');
+  }
+
+  it('키보드로 타입을 드릴다운하면 그래프 탐색 탭으로 가 그 타입만 걸러 보인다', async () => {
+    const { user, location } = renderOntology('model', { handlers: ontologyHandlers() });
+    await drillDownBuilding(user);
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/explore'));
+    await expectNodeCount('instance-graph', 1);
+    expect(typeButton(/^Building/)).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('드릴다운으로 걸린 타입 필터를 칩으로 알리고 「전체 보기」로 푼다(WD-384)', async () => {
+    const { user } = renderOntology('model', { handlers: ontologyHandlers() });
+    expect(screen.queryByTestId('active-type-filter-chip')).not.toBeInTheDocument();
+    await drillDownBuilding(user);
+    await expectNodeCount('instance-graph', 1);
+    const chip = screen.getByTestId('active-type-filter-chip');
+    expect(chip).toHaveTextContent('Building 만 보는 중');
+    await user.click(within(chip).getByRole('button', { name: '전체 보기' }));
+    expect(screen.queryByTestId('active-type-filter-chip')).not.toBeInTheDocument();
+    await waitFor(() => expect(instanceGraph()).not.toHaveAttribute('data-node-count', '1'));
+  });
+
+  it('드릴다운 필터가 걸렸어도 그래프 조회가 실패하면 필터 칩을 띄우지 않는다(WD-870)', async () => {
+    const { user } = renderOntology('model', { handlers: ontologyHandlers({ graph: () => ONTOLOGY_FAIL }) });
+    await drillDownBuilding(user);
+    expect(await screen.findByText('그래프를 불러오지 못했습니다.')).toBeInTheDocument();
+    expect(screen.queryByTestId('active-type-filter-chip')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '다시 시도' })).toBeInTheDocument();
+  });
+});
+
+describe('온톨로지 — 목록 게이트(없음·로딩·오류·권한)', () => {
+  it('지식 모델이 하나도 없으면 그래프를 조회하지 않고 빈 상태를 보여준다', async () => {
+    const record: OntologyRecord = { graphPaths: [] };
+    renderOntology('explore', { handlers: ontologyHandlers({ summaries: [], record }) });
+    expect(await screen.findByText('아직 지식 모델이 없습니다')).toBeInTheDocument();
+    expect(screen.queryByTestId('instance-graph')).not.toBeInTheDocument();
+    expectGraphControls(0);
+    // 고를 온톨로지가 없으면 그래프를 물어보지도 않는다 — 화면만 비우면 남의 그래프가 네트워크로 내려온다
+    expect(record.graphPaths).toEqual([]);
+  });
+
+  it('목록이 아직 도착하지 않은 동안에는 「지식 모델 없음」을 단정하지 않는다', async () => {
+    const gate = createGate();
+    const handlers = [
+      http.get('/api/v1/ontologies', async () => {
+        await gate.promise;
+        return HttpResponse.json(createOntologySummaries());
+      }),
+      ...ontologyHandlers(),
+    ];
+    renderOntology('explore', { handlers });
+    // 로딩 상태를 긍정으로 지목한다 — 문구 부재만 보면 렌더 전에 거짓 통과한다
+    expect(await screen.findByTestId('graph-loading')).toBeInTheDocument();
+    expect(screen.queryByText('아직 지식 모델이 없습니다')).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText('이름 검색')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '타입 묶기' })).not.toBeInTheDocument();
+    // 자리 잡기(WD-1041) — 살아 있는 패널은 없고 스켈레톤과 비활성 토글만 있다
+    expect(screen.queryByTestId('type-filter-panel')).not.toBeInTheDocument();
+    expect(screen.getByTestId('type-filter-panel-skeleton')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^타입 필터 (접기|펼치기)$/ })).toBeDisabled();
+
+    act(() => gate.release());
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    expect(screen.queryByText('아직 지식 모델이 없습니다')).not.toBeInTheDocument();
+    expectGraphControls(1);
+  });
+
+  it('목록 조회가 실패하면 「없음」이 아니라 에러와 재시도를 보여주고, 재시도로 회복된다', async () => {
+    let failing = true;
+    const { user } = renderOntology('explore', {
+      handlers: ontologyHandlers({ summaries: () => (failing ? ONTOLOGY_FAIL : createOntologySummaries()) }),
+    });
+    expect(await screen.findByText('지식 모델 목록을 불러오지 못했습니다.')).toBeInTheDocument();
+    expect(screen.queryByText('아직 지식 모델이 없습니다')).not.toBeInTheDocument();
+    expectGraphControls(0);
+    failing = false;
+    await user.click(screen.getByRole('button', { name: '다시 시도' }));
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    expectGraphControls(1);
+  });
+
+  it.each(['explore', 'model'] as const)('목록이 403 이면 %s 탭에 재시도 대신 권한 안내를 보인다(WD-126)', async (view) => {
+    const record: OntologyRecord = {};
+    const forbidden = http.get('/api/v1/ontologies', () => {
+      record.listCalls = (record.listCalls ?? 0) + 1;
+      return HttpResponse.json({ message: 'Missing required permission: dataset:read' }, { status: 403 });
+    });
+    renderOntology(view, { handlers: [forbidden, ...ontologyHandlers()] });
+    expect(await screen.findByTestId('ontology-forbidden')).toHaveTextContent(
+      '지식그래프를 볼 권한이 없습니다. 관리자에게 권한을 요청하세요.',
+    );
+    expect(screen.queryByText('지식 모델 목록을 불러오지 못했습니다.')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '다시 시도' })).not.toBeInTheDocument();
+    expectGraphControls(0);
+    expect(record.listCalls).toBe(1);
+  });
+});
+
+describe('온톨로지 — 그래프 조회 실패·읽기 제한', () => {
+  it('그래프 조회가 실패하면 에러 문구(알림)를 보이고 눌러도 반응 없는 컨트롤은 숨긴다(WD-870)', async () => {
+    const { user } = renderOntology('model', { handlers: ontologyHandlers({ graph: () => ONTOLOGY_FAIL }) });
+    // 스키마는 정상이라 타입 필터는 그대로
+    expect(await screen.findByTestId('type-filter-panel')).toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: '그래프 탐색' }));
+    const message = await screen.findByText('그래프를 불러오지 못했습니다.');
+    // 알림 역할이 문구에만 있다 — 재시도 버튼 이름이 알림에 섞이지 않는다(WD-529)
+    expect(screen.getByRole('alert')).toHaveTextContent(/^그래프를 불러오지 못했습니다\.$/);
+    expect(message).toBe(screen.getByRole('alert'));
+    expect(screen.queryByTestId('instance-graph')).not.toBeInTheDocument();
+    expectGraphControls(0, { slotKept: true });
+    expect(screen.getByRole('combobox', { name: '온톨로지 선택' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '다시 시도' })).toBeInTheDocument();
+    // 지식 모델 탭은 판정 대상이 아니다
+    await user.click(screen.getByRole('tab', { name: '지식 모델' }));
+    expect(await screen.findByTestId('type-filter-panel')).toBeInTheDocument();
+  });
+
+  it('에러 뒤 「다시 시도」를 누르면 그래프를 다시 조회해 정상 렌더한다', async () => {
+    let failing = true;
+    let calls = 0;
+    const { user } = renderOntology('explore', {
+      handlers: ontologyHandlers({
+        graph: () => {
+          calls += 1;
+          return failing ? ONTOLOGY_FAIL : GRAPH;
+        },
+      }),
+    });
+    await screen.findByText('그래프를 불러오지 못했습니다.');
+    expectGraphControls(0, { slotKept: true });
+    const before = calls;
+    failing = false;
+    await user.click(screen.getByRole('button', { name: '다시 시도' }));
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    expect(screen.queryByText('그래프를 불러오지 못했습니다.')).not.toBeInTheDocument();
+    expectGraphControls(1);
+    expect(calls).toBeGreaterThan(before);
+  });
+
+  const RESTRICTED = {
+    status: 403,
+    body: {
+      status: 403,
+      error: 'Forbidden',
+      message: '이 지식그래프에는 열람 권한이 없는 데이터가 포함되어 있어 표시할 수 없습니다.',
+      code: 'GRAPH_READ_RESTRICTED',
+    },
+  };
+
+  it('그래프 읽기가 제한된 온톨로지는 오류 대신 자물쇠 안내를 보여 준다', async () => {
+    const { user } = renderOntology('model', { handlers: ontologyHandlers({ graph: RESTRICTED }) });
+    // 스키마(지식 모델)는 판정 대상이 아니다
+    await waitFor(() => expect(screen.getByTestId('schema-graph')).toHaveAttribute('data-node-count', '6'));
+    await user.click(screen.getByRole('tab', { name: '그래프 탐색' }));
+    const notice = await screen.findByTestId('graph-read-restricted');
+    expect(notice).toHaveTextContent('이 지식그래프에는 열람 권한이 없는 데이터가 포함되어 있어 표시할 수 없습니다.');
+    expect(notice.querySelectorAll('svg.lucide-lock')).toHaveLength(1);
+    expect(notice.className).toContain('bg-muted');
+    expect(notice.className).not.toContain('destructive');
+    expect(screen.queryByTestId('instance-graph')).not.toBeInTheDocument();
+    expect(screen.queryByText('그래프를 불러오지 못했습니다.')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '다시 시도' })).not.toBeInTheDocument();
+    expect(document.querySelector('[data-sonner-toast]')).toBeNull();
+    expectGraphControls(0, { slotKept: true });
+    expect(screen.getByRole('combobox', { name: '온톨로지 선택' })).toBeInTheDocument();
+  });
+
+  it('읽기 제한 온톨로지에서 제한 없는 온톨로지로 바꾸면 그래프 컨트롤이 다시 나타난다', async () => {
+    const { user } = renderOntology('explore', {
+      handlers: ontologyHandlers({ graph: (id) => (id === 1 ? RESTRICTED : GRAPH) }),
+    });
+    expect(await screen.findByTestId('graph-read-restricted')).toBeInTheDocument();
+    expectGraphControls(0, { slotKept: true });
+    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await user.click(await screen.findByRole('option', { name: '건축물 대장' }));
+    await waitFor(() => expect(screen.queryByTestId('graph-read-restricted')).not.toBeInTheDocument());
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    expectGraphControls(1);
+  });
+});

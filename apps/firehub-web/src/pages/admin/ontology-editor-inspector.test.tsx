@@ -1,0 +1,528 @@
+import { act, screen, waitFor, within } from '@testing-library/react';
+import { http, HttpResponse } from 'msw';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('cytoscape', async () => (await import('@/test/cytoscapeFake')).cytoscapeFakeModule);
+vi.mock('cytoscape-euler', async () => (await import('@/test/cytoscapeFake')).pluginFakeModule);
+vi.mock('cytoscape-expand-collapse', async () => (await import('@/test/cytoscapeFake')).pluginFakeModule);
+vi.mock('cytoscape-fcose', async () => (await import('@/test/cytoscapeFake')).pluginFakeModule);
+vi.mock('next-themes', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }));
+vi.mock('@/hooks/useCanvasBackground', () => ({ useCanvasBackground: () => '#ffffff' }));
+
+import {
+  createEntityTypeMutation,
+  createMappingUsage,
+  createOntologySchema,
+  createPropertyMutation,
+  createRelationMutation,
+  createVersionOnly,
+} from '../../../e2e/factories/ontology.factory';
+import { createGate, expectNoRequest, fill, sleep } from './adminShared.test-helpers';
+import { field, openEntity, openRelation, saveChip } from './ontologyEditorTest.test-helpers';
+import { captureOntologyWrite } from './ontologyTest.test-helpers';
+
+const ET = '/api/v1/ontology/1/entity-types';
+const PROP = '/api/v1/ontology/1/entity-types/4/properties';
+const desc = () => screen.getByRole('textbox', { name: '설명' });
+const building = (over: Partial<Parameters<typeof createEntityTypeMutation>[0]> = {}) =>
+  createEntityTypeMutation({ id: 2, type: 'Building', description: '', naming: '본문 표기 보존', resolution: 'embedding', properties: [], ...over });
+
+describe('온톨로지 편집기 — 타입 필드 자동 저장', () => {
+  it('타입 설명을 고치면 PATCH 가 그 필드만 담아 나간다', async () => {
+    const patch = captureOntologyWrite('patch', `${ET}/2`, { body: building({ description: '바뀐 설명' }) });
+    const { user } = await openEntity(2, [patch.handler]);
+    await fill(user, desc(), '바뀐 설명');
+    await user.tab();
+    await waitFor(() => expect(patch.requests).toHaveLength(1));
+    // PATCH 의미론상 null 도 「값 있음」이라 바뀐 필드만 보내야 한다 — toEqual 은 여분 키가 있으면 실패한다
+    expect(patch.requests[0]).toEqual({ description: '바뀐 설명' });
+  });
+
+  it('해상도 정책 Select 를 바꾸면 즉시(디바운스 없이) 그 필드만 담아 PATCH 가 나간다', async () => {
+    const patch = captureOntologyWrite('patch', `${ET}/2`, { body: building({ resolution: 'exact' }) });
+    const { user } = await openEntity(2, [patch.handler]);
+    await user.click(screen.getByRole('combobox', { name: '해상도 정책' }));
+    await user.click(await screen.findByRole('option', { name: '정확 매칭' }));
+    await waitFor(() => expect(patch.requests).toHaveLength(1));
+    expect(patch.requests[0]).toEqual({ resolution: 'exact' });
+  });
+
+  it('타입 이름 칸은 100자에서 입력이 멈춘다(WD-1187)', async () => {
+    const { user } = await openEntity(2);
+    const input = field('타입 이름');
+    expect(input).toHaveAttribute('maxlength', '100');
+    await fill(user, input, '가'.repeat(150));
+    expect((input as HTMLInputElement).value).toHaveLength(100);
+  });
+
+  it('저장 실패(500) 시 SaveStatusChip 이 error 가 되고 재시도로 saved 가 된다', async () => {
+    // 실패는 시도 횟수가 아니라 스위치로 정한다 — 디바운스와 blur 가 PATCH 를 두 번 보내도 흔들리지 않게
+    let failSave = true;
+    let successAfterRecovery = 0;
+    const handler = http.patch(`${ET}/2`, () => {
+      if (failSave) return HttpResponse.json({ message: '저장 실패' }, { status: 500 });
+      successAfterRecovery += 1;
+      return HttpResponse.json(building({ description: '재시도로 저장됨' }));
+    });
+    const { user } = await openEntity(2, [handler]);
+    await fill(user, desc(), '재시도로 저장됨');
+    await user.tab();
+    await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'error'));
+    // 디바운스(400ms) 타이머가 남아 있으면 복구 뒤 그 PATCH 가 성공 횟수를 부풀린다 — 실패 구간이 끝나도록 디바운스 시간을 흘린다
+    await sleep(600);
+    failSave = false;
+    await user.click(screen.getByTestId('save-status-retry'));
+    await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'saved'));
+    // 복구 뒤에는 재시도 한 번만 나가야 한다 — 실패 구간의 PATCH 는 모두 500 으로 끝났다
+    expect(successAfterRecovery).toBe(1);
+  });
+
+  it('인스펙터에서 편집하면 툴바 SaveStatusChip 이 저장 중 → 저장됨으로 전이한다(IMP-1 회귀 가드)', async () => {
+    // 인스펙터가 훅을 따로 부르면 실제 뮤테이션과 칩이 구독하는 상태가 갈라져 칩이 영원히 idle 이다
+    const gate = createGate();
+    const patch = captureOntologyWrite('patch', `${ET}/2`, { body: building({ description: '느린 저장' }), gate: gate.promise });
+    const { user } = await openEntity(2, [patch.handler]);
+    expect(screen.queryByTestId('save-status-chip')).not.toBeInTheDocument(); // idle: 시각 칩은 아직 없다
+    await fill(user, desc(), '느린 저장');
+    await user.tab();
+    await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'saving'));
+    act(() => gate.release());
+    await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'saved'));
+  });
+
+  it('편집 A 실패 후 편집 B 가 성공해도 A 는 서버에 없다 — 유실되지 않고 dirty 로 남아 재시도된다(C-1 회귀 가드)', async () => {
+    let failType = true;
+    let typeAttempts = 0;
+    let typeSuccesses = 0;
+    const handler = http.patch(`${ET}/2`, async ({ request }) => {
+      const payload = (await request.json()) as { type?: string; description?: string };
+      if (payload.type !== undefined) {
+        typeAttempts += 1;
+        if (failType) return HttpResponse.json({ message: '저장 실패' }, { status: 500 });
+        typeSuccesses += 1;
+        return HttpResponse.json(building({ type: '재시도된이름' }));
+      }
+      // 설명(B) 편집은 항상 성공한다
+      return HttpResponse.json(building({ description: payload.description ?? '' }));
+    });
+    const { user } = await openEntity(2, [handler]);
+    // A: 타입 이름 편집 — 실패한다
+    await fill(user, field('타입 이름'), '바뀔뻔한이름');
+    await user.tab();
+    await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'error'));
+    // 실패 PATCH 는 디바운스+blur 로 최대 2번 — 실패한 값이 저절로 계속 재전송되면 여기서 잡힌다
+    expect(typeAttempts).toBeLessThanOrEqual(2);
+    // B: 설명 편집 — 성공한다. 칩은 「저장됨」이어도 A 의 실패를 가리면 안 된다
+    await fill(user, desc(), 'B는 성공');
+    await user.tab();
+    await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'saved'));
+    // A 가 조용히 버려지지 않았다면 포커스했다 벗어나는 것만으로 재전송돼야 한다(committed 가 요청 성공 전에 확정되면 스킵된다)
+    failType = false;
+    await user.click(field('타입 이름'));
+    await user.tab();
+    await waitFor(() => expect(typeSuccesses).toBeGreaterThanOrEqual(1));
+    await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'saved'));
+    // 리네임 뒤에도 화면이 살아 있고 아웃라인 관계가 새 이름으로 갱신된다(C-2)
+    expect(screen.getByTestId('schema-graph')).toBeInTheDocument();
+    expect(screen.getByTestId('outline-entity-2')).toHaveTextContent('재시도된이름');
+    expect(screen.getByTestId('outline-relation-4')).toHaveTextContent('재시도된이름 → HAS_EQUIPMENT → Equipment');
+  });
+
+  it('타입 이름을 바꾸면 캐시의 관계 subject/object 도 새 이름으로 갱신된다(C-2 회귀 가드)', async () => {
+    const patch = captureOntologyWrite('patch', `${ET}/3`, {
+      body: createEntityTypeMutation({ id: 3, type: '원인유형', description: '', naming: '본문 표기 보존', resolution: 'embedding', properties: [] }),
+    });
+    const { user } = await openEntity(3, [patch.handler]);
+    await fill(user, field('타입 이름'), '원인유형');
+    await user.tab();
+    await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'saved'));
+    expect(screen.getByTestId('schema-graph')).toBeInTheDocument();
+    expect(screen.getByTestId('outline-entity-3')).toHaveTextContent('원인유형');
+    // CAUSED_BY(id=2)는 Cause(id=3)가 목적어인 관계
+    expect(screen.getByTestId('outline-relation-2')).toHaveTextContent('Incident → CAUSED_BY → 원인유형');
+    // 리매핑은 「옛 이름과 일치하는 것만」 건드린다
+    expect(screen.getByTestId('outline-relation-4')).toHaveTextContent('Building → HAS_EQUIPMENT → Equipment');
+  });
+
+  it('이미 존재하는 타입 이름으로 리네임을 시도하면 API 호출 없이 로컬에서 막힌다', async () => {
+    const patch = captureOntologyWrite('patch', `${ET}/3`, { body: createEntityTypeMutation({ id: 3, type: 'Building', description: '', naming: '', resolution: 'embedding', properties: [] }) });
+    const { user } = await openEntity(3, [patch.handler]);
+    await fill(user, field('타입 이름'), 'Building'); // 이미 존재하는 타입(id=2)
+    await user.tab();
+    expect(await screen.findByText('이미 존재하는 타입입니다: Building')).toBeInTheDocument();
+    expect(field('타입 이름')).toHaveAttribute('aria-invalid', 'true');
+    await expectNoRequest(patch.requests, 600);
+    // 차단된 리네임이 부분 적용되지 않는다
+    expect(screen.getByTestId('outline-entity-3')).toHaveTextContent('Cause');
+  });
+
+  it('겹친 커밋이 모두 실패해도, 그중 한 값을 다시 입력하면 조용히 스킵되지 않고 재전송된다(N-2 회귀 가드)', async () => {
+    // X 가 응답 전인 상태에서 Y 가 시작되도록 요청마다 게이트를 둔다 — 실제 네트워크 타이밍에 기대지 않는다
+    const gates: Array<() => void> = [];
+    const payloads: string[] = [];
+    const handler = http.patch(`${ET}/2`, async ({ request }) => {
+      const payload = (await request.json()) as { description?: string };
+      payloads.push(payload.description ?? '');
+      await new Promise<void>((resolve) => gates.push(resolve));
+      return HttpResponse.json({ message: '저장 실패' }, { status: 500 });
+    });
+    const { user } = await openEntity(2, [handler]);
+    await fill(user, desc(), 'X값');
+    await user.tab();
+    await waitFor(() => expect(payloads).toHaveLength(1));
+    // Y: X 가 진행 중인 상태에서 커밋 — 낙관적 갱신 덕에 X 와 다른 값이라 즉시 나간다
+    await fill(user, desc(), 'Y값');
+    await user.tab();
+    await waitFor(() => expect(payloads).toHaveLength(2));
+    expect(payloads).toEqual(['X값', 'Y값']);
+    // 되돌림은 값 동일성으로 판단되지 시간 순서로 판단되지 않는다
+    act(() => gates.forEach((release) => release()));
+    await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'error'));
+    // X 를 정확히 다시 입력 — 수정 전이었다면 committed 가 X 로 잘못 돌아가 있어 이 blur 가 「변경 없음」으로 조기 반환된다
+    await fill(user, desc(), 'X값');
+    await user.tab();
+    await waitFor(() => expect(payloads).toHaveLength(3));
+    expect(payloads[2]).toBe('X값');
+    act(() => gates.forEach((release) => release()));
+  });
+
+  it('앞뒤 공백이 있는 타입 이름을 저장하면 trim 된 값이 화면에도 반영되고 더 이상 dirty 로 남지 않는다(N-1 회귀 가드)', async () => {
+    const patch = captureOntologyWrite('patch', `${ET}/2`, { body: building({ type: '새건물' }) });
+    const { user } = await openEntity(2, [patch.handler]);
+    await fill(user, field('타입 이름'), '  새건물  ');
+    await user.tab();
+    await waitFor(() => expect(patch.requests).toHaveLength(1));
+    expect(patch.requests[0]).toEqual({ type: '새건물' }); // trim 된 값으로 전송
+    await waitFor(() => expect(field('타입 이름')).toHaveValue('새건물')); // 화면 draft 도 정리된다
+    // 값 변경 없이 포커스했다 벗어나면 재전송되지 않는다 — draft===committed 이므로 dirty 가 아니다(디바운스 시간까지 감안)
+    await user.click(field('타입 이름'));
+    await user.tab();
+    await sleep(600);
+    expect(patch.requests).toHaveLength(1);
+  });
+
+  it('기존 타입 편집 폼의 타입 이름은 필수 표시(*)와 aria-required 가 있고 선택 칸은 없다(WD-1214)', async () => {
+    await openEntity(1);
+    expect(document.querySelector('label[for="entity-type-1"]')).toHaveTextContent(/^타입 이름\s*\*$/);
+    expect(document.querySelector('#entity-type-1')).toHaveAttribute('aria-required', 'true');
+    // 별표는 aria-hidden 이라 접근 이름은 「타입 이름」 그대로다
+    expect(field('타입 이름')).toHaveAttribute('id', 'entity-type-1');
+    for (const id of ['entity-description-1', 'entity-naming-1']) {
+      expect(document.querySelector(`#${id}`)).not.toHaveAttribute('aria-required', 'true');
+      expect(document.querySelector(`label[for="${id}"]`)).not.toHaveTextContent('*');
+    }
+    expect(document.querySelector('#entity-resolution-label-1')).not.toHaveTextContent('*');
+  });
+});
+
+describe('온톨로지 편집기 — 속성 CRUD', () => {
+  const row = () => screen.getByTestId('property-row-1');
+  const confirmDelete = async (user: Awaited<ReturnType<typeof openEntity>>['user']) =>
+    user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '삭제' }));
+
+  it('속성 추가/수정/삭제가 각각 올바른 요소 엔드포인트로 나가고 삭제한 행은 화면에서도 사라진다', async () => {
+    const add = captureOntologyWrite('post', PROP, { body: createPropertyMutation({ id: 2, name: '진화시간', description: '', dataType: 'number', unit: '분' }) });
+    const update = captureOntologyWrite('patch', `${PROP}/1`, {
+      body: createPropertyMutation({ id: 1, name: '피해액수정', description: '추정 재산 피해액(원)', dataType: 'number', unit: '원' }),
+    });
+    const del = captureOntologyWrite('delete', `${PROP}/1`, { body: createVersionOnly() });
+    const { user } = await openEntity(4, [add.handler, update.handler, del.handler]);
+    await fill(user, screen.getByLabelText('새 속성 이름'), '진화시간');
+    await fill(user, screen.getByLabelText('새 속성 단위'), '분');
+    await user.click(screen.getByRole('button', { name: 'Damage 속성 추가' }));
+    await waitFor(() => expect(add.requests).toHaveLength(1));
+    expect(add.requests[0]).toEqual({ name: '진화시간', description: '', dataType: 'text', unit: '분' });
+
+    await fill(user, within(row()).getByLabelText('Damage 속성 이름'), '피해액수정');
+    await user.tab();
+    await waitFor(() => expect(update.requests).toHaveLength(1));
+    expect(update.requests[0]).toEqual({ name: '피해액수정' });
+
+    await user.click(within(row()).getByLabelText('Damage 속성 삭제'));
+    // #419 — 속성 삭제도 확인 다이얼로그를 거친 뒤에만 요청이 나간다
+    expect(del.requests).toHaveLength(0);
+    await confirmDelete(user);
+    await waitFor(() => expect(del.requests).toHaveLength(1));
+    // 요청이 나간 것만으로는 캐시가 properties 에서 걸러냈는지 증명하지 않는다(M-1)
+    await waitFor(() => expect(screen.queryByTestId('property-row-1')).not.toBeInTheDocument());
+  });
+
+  it('「속성 추가」를 연타해도 두 번째 클릭은 요청을 보내지 않는다(이중 제출 가드)', async () => {
+    // 로컬 중복 검사로는 연타를 막지 못한다 — 두 번째 클릭 시점엔 첫 응답이 캐시를 갱신하기 전이라 검증을 통과한다
+    const gate = createGate();
+    const add = captureOntologyWrite('post', PROP, {
+      body: createPropertyMutation({ id: 2, name: '진화시간', description: '', dataType: 'text', unit: null }),
+      gate: gate.promise,
+    });
+    const { user } = await openEntity(4, [add.handler]);
+    await fill(user, screen.getByLabelText('새 속성 이름'), '진화시간');
+    const addButton = screen.getByRole('button', { name: 'Damage 속성 추가' });
+    await user.click(addButton);
+    await waitFor(() => expect(addButton).toBeDisabled());
+    await user.click(addButton);
+    act(() => gate.release());
+    await waitFor(() => expect(addButton).toBeEnabled());
+    expect(add.requests).toHaveLength(1);
+  });
+
+  it('속성 단위를 비우면 unit: ""가 나간다(null 아님)', async () => {
+    const patch = captureOntologyWrite('patch', `${PROP}/1`, { body: createPropertyMutation({ id: 1, name: '피해액', description: '추정 재산 피해액(원)', dataType: 'number', unit: null }) });
+    const { user } = await openEntity(4, [patch.handler]);
+    await fill(user, within(row()).getByLabelText('Damage 속성 단위'), '');
+    await user.tab();
+    await waitFor(() => expect(patch.requests).toHaveLength(1));
+    // null 이면 PATCH 의미론상 「변경 없음」이라 서버가 지우지 않는다 — 반드시 빈 문자열이어야 한다
+    expect(patch.requests[0]).toEqual({ unit: '' });
+  });
+
+  it('예약어 속성명은 API 호출 없이 로컬에서 차단되고 aria-invalid + aria-describedby 가 붙는다', async () => {
+    const patch = captureOntologyWrite('patch', `${PROP}/1`, { body: createPropertyMutation({ id: 1, name: 'type', description: '', dataType: 'number', unit: null }) });
+    const { user } = await openEntity(4, [patch.handler]);
+    const input = within(row()).getByLabelText('Damage 속성 이름');
+    await fill(user, input, 'type'); // Neo4j 예약 필드
+    await user.tab();
+    await waitFor(() => expect(input).toHaveAttribute('aria-invalid', 'true'));
+    const describedBy = input.getAttribute('aria-describedby');
+    expect(describedBy).toBeTruthy();
+    expect(document.getElementById(describedBy!)).toHaveTextContent('예약어');
+    await expectNoRequest(patch.requests, 600);
+  });
+
+  it('새 속성을 이름 없이 추가하려 하면 API 호출 없이 로컬에서 막히고 aria-invalid 가 붙는다', async () => {
+    const add = captureOntologyWrite('post', PROP, { body: createPropertyMutation({ id: 2, name: '', description: '', dataType: 'text', unit: null }) });
+    const { user } = await openEntity(4, [add.handler]);
+    await user.click(screen.getByRole('button', { name: 'Damage 속성 추가' }));
+    const input = screen.getByLabelText('새 속성 이름');
+    expect(await screen.findByText('속성명을 입력하세요')).toBeInTheDocument();
+    expect(input).toHaveAttribute('aria-invalid', 'true');
+    const errorId = input.getAttribute('aria-describedby');
+    expect(errorId).toBeTruthy();
+    expect(document.getElementById(errorId!)).toHaveTextContent('속성명을 입력하세요');
+    await expectNoRequest(add.requests);
+  });
+});
+
+describe('온톨로지 편집기 — 타입 삭제', () => {
+  it('타입 삭제 확인 후 DELETE 가 나가고 그 타입과 참조 관계가 아웃라인에서 함께 사라진다(초점 복귀는 E2E)', async () => {
+    // Building(id=2)은 OCCURRED_AT(id=1)·HAS_EQUIPMENT(id=4)의 끝점이다
+    const del = captureOntologyWrite('delete', `${ET}/2`, { body: { schemaVersion: 2, deletedRelationIds: [1, 4] } });
+    const { user } = await openEntity(2, [del.handler]);
+    await user.click(screen.getByTestId('entity-delete-trigger'));
+    const affected = screen.getByTestId('delete-type-affected-relations');
+    expect(affected).toHaveTextContent('함께 삭제되는 관계 2개');
+    expect(affected).toHaveTextContent('Incident → OCCURRED_AT → Building');
+    expect(affected).toHaveTextContent('Building → HAS_EQUIPMENT → Equipment');
+    expect(screen.getByTestId('entity-delete-confirm')).toHaveAttribute('data-variant', 'destructive'); // WD-13
+    await user.click(screen.getByTestId('entity-delete-confirm'));
+    // 삭제 성공 → 선택이 비워지고 인스펙터가 빈 안내 문구로 돌아간다
+    expect(await screen.findByText('왼쪽에서 타입 또는 관계를 선택하세요.')).toBeInTheDocument();
+    await waitFor(() => expect(del.requests).toHaveLength(1));
+    expect(screen.queryByTestId('outline-entity-2')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('outline-relation-1')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('outline-relation-4')).not.toBeInTheDocument();
+    // 삭제와 무관한 관계(id=2)는 남는다 — 필터가 과도하게 지우지 않았는지
+    expect(screen.getByTestId('outline-relation-2')).toBeInTheDocument();
+  });
+
+  it('active 온톨로지의 마지막 엔티티 타입은 삭제 트리거가 비활성화되고 이유가 화면에 보인다', async () => {
+    // 서버는 마지막 타입 삭제를 400 으로 거부한다 — 로컬이 모르면 그 서버 문구가 정상 경로에 노출된다
+    const only = createOntologySchema({
+      entities: [{ id: 1, type: 'Incident', description: '사건/이벤트', naming: '문서마다 고유', resolution: 'exact', properties: [] }],
+      relations: [],
+    });
+    await openEntity(1, [], { schemas: { 1: only, 2: createOntologySchema() } });
+    expect(screen.getByTestId('entity-delete-trigger')).toBeDisabled();
+    // disabled 버튼은 hover 툴팁이 안 뜨므로 이유를 눈에 보이는 텍스트로 렌더한다(N-2)
+    expect(screen.getByTestId('entity-delete-disabled-reason')).toHaveTextContent('활성 온톨로지는 엔티티 타입이 최소 1개 있어야 합니다.');
+  });
+});
+
+describe('온톨로지 편집기 — 관계 편집·삭제', () => {
+  const REL = '/api/v1/ontology/1/relations';
+  const happened = (description: string) =>
+    createRelationMutation({ id: 1, subject: 'Incident', relation: 'HAPPENED_AT', object: 'Building', description, subjectTypeId: 1, objectTypeId: 2 });
+
+  it('관계명·설명 수정이 PATCH 로 나가고 끝점은 담기지 않는다', async () => {
+    // 응답이 관계명 PATCH 의 결과이므로 설명은 원래 값 그대로다(같은 값으로 응답하면 뒤 입력이 「변경 없음」이 된다)
+    const patch = captureOntologyWrite('patch', `${REL}/1`, { body: happened('사건이 발생한 장소') });
+    const { user } = await openRelation(1, [patch.handler]);
+    await fill(user, field('관계명'), 'HAPPENED_AT');
+    await user.tab();
+    await waitFor(() => expect(patch.requests).toHaveLength(1));
+    // 관계명만 실린다 — description 은 물론 끝점도 절대 담기지 않는다(끝점은 수정 대상이 아니다)
+    expect(patch.requests[0]).toEqual({ relation: 'HAPPENED_AT' });
+    await fill(user, desc(), '바뀐 설명');
+    await user.tab();
+    await waitFor(() => expect(patch.requests).toHaveLength(2));
+    expect(patch.requests[1]).toEqual({ description: '바뀐 설명' });
+  });
+
+  it('관계명을 비우면 PATCH 없이 로컬에서 막히고 aria-invalid 가 오류 문구에 이어진다', async () => {
+    const patch = captureOntologyWrite('patch', `${REL}/1`, { body: happened('') });
+    const { user } = await openRelation(1, [patch.handler]);
+    const input = field('관계명');
+    await user.clear(input);
+    await user.tab();
+    expect(await screen.findByText('관계명을 입력하세요(Incident → Building)')).toBeInTheDocument();
+    expect(input).toHaveAttribute('aria-invalid', 'true');
+    const errorId = input.getAttribute('aria-describedby');
+    expect(errorId).toBeTruthy();
+    expect(document.getElementById(errorId!)).toHaveTextContent('관계명을 입력하세요(Incident → Building)');
+    await expectNoRequest(patch.requests, 600);
+  });
+
+  it('로컬에서 중복을 막아 API 호출조차 나가지 않는다(리네임) + 자기 자신 제외(excludeId)', async () => {
+    // 기본 6트리플은 끝점 조합이 모두 달라 같은 끝점(Incident→Cause)의 관계 DIFFERENT_NAME(id=7)을 더한다
+    const base = createOntologySchema();
+    const extra = { id: 7, subject: 'Incident', relation: 'DIFFERENT_NAME', object: 'Cause', description: '', subjectTypeId: 1, objectTypeId: 3 };
+    const patch = captureOntologyWrite('patch', `${REL}/2`, { status: 500, body: { message: '도달하면 안 됨' } });
+    const { user } = await openRelation(2, [patch.handler], {
+      schemas: { 1: createOntologySchema({ relations: [...base.relations, extra] }), 2: createOntologySchema() },
+    });
+    // excludeId 가드(먼저): CAUSED_BY(id=2) 자신이 목록에 있어도 건드리지 않은 원래 값은 스스로와 충돌하지 않는다
+    const input = field('관계명');
+    expect(input).not.toHaveAttribute('aria-invalid');
+    await fill(user, input, 'DIFFERENT_NAME');
+    await user.tab();
+    expect(await screen.findByText('중복된 관계: Incident -DIFFERENT_NAME-> Cause')).toBeInTheDocument();
+    await expectNoRequest(patch.requests, 600); // 디바운스까지 감안해도 추가 요청이 없다
+  });
+
+  it('관계 삭제는 확인 다이얼로그를 거친 뒤에만 DELETE 가 나간다(취소 시 요청 없음)', async () => {
+    const del = captureOntologyWrite('delete', `${REL}/4`, { body: createVersionOnly() });
+    const { user } = await openRelation(4, [del.handler]);
+    await user.click(screen.getByTestId('relation-delete-trigger'));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent('Building → HAS_EQUIPMENT → Equipment');
+    // 취소하면 요청이 전혀 안 나간다 — 확인 없이 즉시 삭제되던 원래 결함(#419)의 핵심
+    await user.click(within(dialog).getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    await expectNoRequest(del.requests);
+    await user.click(screen.getByTestId('relation-delete-trigger'));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '삭제' }));
+    await waitFor(() => expect(del.requests).toHaveLength(1));
+    // 삭제 성공 → 빈 안내 문구 + 아웃라인에서도 사라진다
+    expect(await screen.findByText('왼쪽에서 타입 또는 관계를 선택하세요.')).toBeInTheDocument();
+    expect(screen.queryByTestId('outline-relation-4')).not.toBeInTheDocument();
+  });
+
+  it('끝점을 바꾸려 하면 UI 가 삭제 후 재생성으로 안내한다(수정 불가 고지)', async () => {
+    await openRelation(1);
+    // 끝점은 입력창이 아니라 읽기 전용 텍스트다
+    expect(screen.getByTestId('relation-endpoint-subject')).toHaveTextContent('Incident');
+    expect(screen.getByTestId('relation-endpoint-object')).toHaveTextContent('Building');
+    expect(screen.queryByRole('combobox', { name: '주어 타입' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: '목적어 타입' })).not.toBeInTheDocument();
+    expect(screen.getByTestId('relation-endpoint-hint')).toHaveTextContent('삭제하고 새로 만드세요');
+  });
+
+  it('기존 관계 편집 폼의 관계명은 필수 표시(*)와 aria-required 가 있고 관계 설명은 없다(WD-1214)', async () => {
+    await openRelation(1);
+    expect(document.querySelector('label[for="relation-name-1"]')).toHaveTextContent(/^관계명\s*\*$/);
+    expect(document.querySelector('#relation-name-1')).toHaveAttribute('aria-required', 'true');
+    expect(field('관계명')).toHaveAttribute('id', 'relation-name-1');
+    expect(document.querySelector('label[for="relation-description-1"]')).not.toHaveTextContent('*');
+    expect(document.querySelector('#relation-description-1')).not.toHaveAttribute('aria-required', 'true');
+  });
+});
+
+describe('온톨로지 편집기 — 데이터셋 매핑 사용처 삭제 차단(WD-129)', () => {
+  const FIRE = { datasetId: 7, datasetName: '화재사건표' };
+  /** 사용처 조회까지 끝나 화면이 안정될 때까지 기다린다 — 응답 전이면 「모름 = 막지 않음」이라 단언이 공허해진다 */
+  const settled = (view: Awaited<ReturnType<typeof openEntity>>) => waitFor(() => expect(view.queryClient.isFetching()).toBe(0));
+
+  it('매핑이 쓰는 타입은 삭제 확인 창이 데이터셋 이름을 보이고 확인 버튼을 막는다', async () => {
+    const del = captureOntologyWrite('delete', `${ET}/2`, { body: createVersionOnly() });
+    const view = await openEntity(2, [del.handler], { mappingUsage: createMappingUsage({ entityTypes: { '2': { datasets: [FIRE], hiddenCount: 0 } } }) });
+    await settled(view);
+    await view.user.click(screen.getByTestId('entity-delete-trigger'));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByTestId('delete-mapping-usage')).toHaveTextContent(
+      '이 타입은 「화재사건표」 데이터셋 매핑에서 사용 중이라 삭제할 수 없습니다. 매핑에서 먼저 빼 주세요.',
+    );
+    expect(screen.getByTestId('entity-delete-confirm')).toBeDisabled();
+    // 막힌 버튼을 눌러도 DELETE 는 나가지 않는다
+    await view.user.click(screen.getByTestId('entity-delete-confirm'));
+    expect(dialog).toBeInTheDocument();
+    await expectNoRequest(del.requests);
+  });
+
+  it('매핑이 쓰지 않는 타입은 안내 없이 평소처럼 삭제할 수 있다', async () => {
+    // 다른 타입(Building=2)만 쓰는 매핑 — Damage(4)는 막히지 않아야 한다(과잉 차단 방지)
+    const view = await openEntity(4, [], { mappingUsage: createMappingUsage({ entityTypes: { '2': { datasets: [FIRE], hiddenCount: 0 } } }) });
+    await settled(view);
+    await view.user.click(screen.getByTestId('entity-delete-trigger'));
+    expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
+    expect(screen.queryByTestId('delete-mapping-usage')).not.toBeInTheDocument();
+    expect(screen.getByTestId('entity-delete-confirm')).toBeEnabled();
+  });
+
+  it('매핑이 쓰는 속성은 삭제 확인 창이 막고, 볼 수 없는 데이터셋은 개수로 알린다', async () => {
+    const del = captureOntologyWrite('delete', `${PROP}/1`, { body: createVersionOnly() });
+    // 볼 수 없는 데이터셋은 서버가 id·이름 없이 개수로만 준다(존재 은닉)
+    const view = await openEntity(4, [del.handler], {
+      mappingUsage: createMappingUsage({
+        entityTypes: { '4': { datasets: [FIRE], hiddenCount: 1 } },
+        properties: { '1': { datasets: [FIRE], hiddenCount: 1 } },
+      }),
+    });
+    await settled(view);
+    await view.user.click(within(screen.getByTestId('property-row-1')).getByLabelText('Damage 속성 삭제'));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByTestId('delete-mapping-usage')).toHaveTextContent(
+      '이 속성은 「화재사건표」 데이터셋과 볼 수 없는 데이터셋 1개의 매핑에서 사용 중이라 삭제할 수 없습니다. 매핑에서 먼저 빼 주세요.',
+    );
+    expect(within(dialog).getByRole('button', { name: '삭제' })).toBeDisabled();
+    await expectNoRequest(del.requests);
+  });
+
+  it('매핑이 쓰는 관계는 삭제 확인 창이 막는다', async () => {
+    const del = captureOntologyWrite('delete', '/api/v1/ontology/1/relations/4', { body: createVersionOnly() });
+    const view = await openRelation(4, [del.handler], { mappingUsage: createMappingUsage({ relations: { '4': { datasets: [FIRE], hiddenCount: 0 } } }) });
+    await settled(view);
+    await view.user.click(screen.getByTestId('relation-delete-trigger'));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByTestId('delete-mapping-usage')).toHaveTextContent(
+      '이 관계는 「화재사건표」 데이터셋 매핑에서 사용 중이라 삭제할 수 없습니다. 매핑에서 먼저 빼 주세요.',
+    );
+    expect(within(dialog).getByRole('button', { name: '삭제' })).toBeDisabled();
+    await expectNoRequest(del.requests);
+  });
+
+  it('사용처가 낡아 확인을 통과해도 서버 409 문구가 토스트로 뜨고 재시도는 주지 않는다', async () => {
+    // 화면은 「사용처 없음」으로 알지만 그 사이 다른 사람이 매핑에 넣었다 — 서버가 최종 방어선이다
+    const message = '「Damage.피해액」 속성은 「화재사건표」 데이터셋 매핑에서 사용 중이라 삭제할 수 없습니다. 매핑에서 먼저 빼 주세요.';
+    const del = captureOntologyWrite('delete', `${PROP}/1`, {
+      status: 409,
+      body: { status: 409, error: 'Conflict', code: 'ONTOLOGY_ELEMENT_IN_USE_BY_MAPPING', message },
+    });
+    const view = await openEntity(4, [del.handler]);
+    await view.user.click(within(screen.getByTestId('property-row-1')).getByLabelText('Damage 속성 삭제'));
+    await view.user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '삭제' }));
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.getByTestId('property-row-1')).toBeInTheDocument(); // 속성은 그대로 남는다
+    // 매핑에서 빼기 전엔 다시 해도 같은 409 라 재시도 어포던스가 없다
+    await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'error'));
+    expect(screen.queryByTestId('save-status-retry')).not.toBeInTheDocument();
+  });
+
+  it('매핑 연결 컬럼과 맞지 않는 자료형 변경은 서버 409 문구가 토스트로 뜨고 선택 칸이 원래 자료형으로 돌아간다(WD-185)', async () => {
+    const message =
+      '「Damage.피해액」 속성은 「화재사건표」 데이터셋 매핑의 숫자 컬럼 「damage_amount」에 연결되어 있어 날짜로 바꿀 수 없습니다. 매핑에서 연결을 먼저 바꾸세요.';
+    const patch = captureOntologyWrite('patch', `${PROP}/1`, {
+      status: 409,
+      body: { status: 409, error: 'Conflict', code: 'ONTOLOGY_PROPERTY_TYPE_CONFLICTS_WITH_MAPPING', message },
+    });
+    const view = await openEntity(4, [patch.handler]);
+    const typeSelect = within(screen.getByTestId('property-row-1')).getByLabelText('Damage 속성 타입');
+    expect(typeSelect).toHaveTextContent('number');
+    await view.user.click(typeSelect);
+    await view.user.click(await screen.findByRole('option', { name: 'date' }));
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(patch.requests).toEqual([{ dataType: 'date' }]);
+    // 저장되지 않았으므로 화면도 원래 자료형을 보인다
+    await waitFor(() => expect(typeSelect).toHaveTextContent('number'));
+    await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'error'));
+    expect(screen.queryByTestId('save-status-retry')).not.toBeInTheDocument();
+  });
+});

@@ -54,7 +54,7 @@ async function canvasWidth(page: Page) {
     });
 }
 
-test.describe('지식 모델 편집기 — 좁은 본문 배치 (WD-130)', () => {
+test.describe('지식 모델 편집기 — 좁은 본문 배치 (WD-130)', { tag: '@layout' }, () => {
   test('1024px 창의 빈 초안에서 「첫 타입 만들기」가 생성 폼을 실제로 열고, 저장하면 올바른 요청이 나간다', async ({
     authenticatedPage: page,
   }) => {

@@ -179,7 +179,8 @@ const getEdgeCount = (page: Page) =>
  * (3) id가 없는 레거시 관계(엣지 폴백)도, (4) id가 없는 레거시 엔티티(노드 폴백)도 이름 폴백으로 정상
  * 렌더되는지 네 갈래를 증명한다.
  */
-test.describe('SchemaGraph — 캔버스 노드 id 이관', () => {
+// 판정 태그: 포커스·드래그 등 입력이 아니라 실제 cytoscape 인스턴스의 노드 id·add() 예외를 겨눈다 — 가짜 캔버스로는 재현 불가라 @platform.
+test.describe('SchemaGraph — 캔버스 노드 id 이관', { tag: '@platform' }, () => {
   const expectInstanceNodeCount = (page: import('@playwright/test').Page, count: number) =>
     expect(page.getByTestId('instance-graph')).toHaveAttribute('data-node-count', String(count));
 
@@ -329,7 +330,7 @@ test.describe('SchemaGraph — 캔버스 노드 id 이관', () => {
  * 별개인 두 번째 관계 생성 경로. edgehandles를 편집 모드에서만 draw mode로 켜고(SchemaGraph.tsx의
  * [editing] effect), 드롭 시 뜨는 CanvasInlineInput에 이름을 입력해 mutations.addRelation을 부른다.
  */
-test.describe('SchemaGraph — 캔버스 드래그 관계 생성', () => {
+test.describe('SchemaGraph — 캔버스 드래그 관계 생성', { tag: '@input' }, () => {
   test('핸들 드래그로 관계를 만들면 subjectTypeId/objectTypeId가 담긴 POST가 나가고 엣지가 하나 늘어난다', async ({
     authenticatedPage: page,
   }) => {
@@ -618,7 +619,7 @@ test.describe('SchemaGraph — 캔버스 드래그 관계 생성', () => {
  * 250ms) 안에 들어오면 'dbltap'을 추가로 쏜다. page.mouse.click(x, y, { clickCount: 2 })가 그 조건을
  * 만족시킨다(같은 호출 안에서 두 클릭이 연속 발생해 250ms를 넉넉히 밑돈다) — 아래 dblclickAt이 이를 감싼다.
  */
-test.describe('SchemaGraph — 캔버스 인라인 리네임 + 빈 곳 더블클릭 타입 추가', () => {
+test.describe('SchemaGraph — 캔버스 인라인 리네임 + 빈 곳 더블클릭 타입 추가', { tag: '@input' }, () => {
   // clickCount: 2로 실제 더블클릭 DOM 이벤트 시퀀스(mousedown/up ×2)를 만든다 — cytoscape가 자체
   // 타임스탬프로 dbltap을 판정하므로 emit()으로 흉내 내지 않는다(다른 테스트는 tap emit을 쓰지만
   // 그건 단일 tap이라 판정 로직이 없다).
@@ -1281,7 +1282,7 @@ test.describe('SchemaGraph — 캔버스 인라인 리네임 + 빈 곳 더블클
  * 결함의 재현형), 관리 다이얼로그(role="dialog", C-1의 재현형 유지). 셋 다 "무관한 선택 + 무관한
  * 오버레이"로 겨냥해 가드가 실제로 막았는지(선택이 없어서가 아니라)를 증명한다.
  */
-test.describe('SchemaGraph — 캔버스 Delete 키 삭제', () => {
+test.describe('SchemaGraph — 캔버스 Delete 키 삭제', { tag: '@input' }, () => {
   // 노드/엣지를 label로 지목해 편집 모드 선택(tap emit)까지 하는 공통 준비 — 숫자 id를 하드코딩하지
   // 않는다는 이 스펙 파일의 원칙(S3 Task 1 라운드에서 확립)을 선택에도 그대로 지킨다.
   async function selectNodeByLabel(page: Page, label: string) {
@@ -1833,7 +1834,7 @@ test.describe('SchemaGraph — 캔버스 Delete 키 삭제', () => {
  * WD-129: 캔버스 Delete 키 삭제 확인 창(OntologyPage 의 controlled 인스턴스)도 인스펙터 경로와 같이 데이터셋 매핑 사용처를
  * 보여 주고 확인 버튼을 막는다. 이 창은 열릴 때 사용처를 묻는다(useOntologyMappingUsage 의 enabled).
  */
-test.describe('SchemaGraph — 캔버스 Delete 키 삭제의 매핑 사용처 차단(WD-129)', () => {
+test.describe('SchemaGraph — 캔버스 Delete 키 삭제의 매핑 사용처 차단(WD-129)', { tag: '@input' }, () => {
   // 위 describe 의 선택 헬퍼와 같다 — describe 스코프 함수라 다시 둔다.
   async function tap(page: Page, kind: 'nodes' | 'edges', label: string) {
     await page.evaluate(
@@ -1917,38 +1918,5 @@ test.describe('SchemaGraph — 캔버스 Delete 키 삭제의 매핑 사용처 �
     );
     await expect(dialog.getByRole('button', { name: '삭제' })).toBeDisabled();
     expect(deleted.called).toBe(false);
-  });
-});
-
-/**
- * 빈 상태 CTA(S3 Task 4) — 설계 스펙 §빈 상태에 맞춰 예시 트리플과 "첫 타입 만들기" 단일 CTA를
- * 보여준다. CTA는 수정 모드만 켜던 이전과 달리 생성 폼까지 함께 연다(OntologyPage.tsx의 onDefine).
- */
-test.describe('OntologyEmptyState — 예시 트리플 + 첫 타입 만들기 CTA', () => {
-  test('빈 상태가 예시 트리플과 "첫 타입 만들기" CTA를 보여주고, 누르면 생성 폼이 열린다', async ({
-    authenticatedPage: page,
-  }) => {
-    await setupAdminAuth(page);
-    const emptySchema = createOntologySchema({ entities: [], relations: [] });
-    await mockApi(page, 'GET', '/api/v1/ontology', emptySchema);
-    await mockApi(page, 'GET', '/api/v1/ontology/1', emptySchema);
-    await mockOntologyGraph(page, createOntologyGraph());
-    await mockApi(page, 'GET', '/api/v1/ontologies', createOntologySummaries());
-    await page.goto('/knowledge-graph/model');
-
-    await expect(page.getByText('아직 엔티티 타입이 없습니다')).toBeVisible();
-    await expect(
-      page.getByText('지식 모델은 무엇을 추출할지(타입)와 어떻게 이어질지(관계)로 이루어집니다.'),
-    ).toBeVisible();
-    await expect(page.getByText('Incident → OCCURRED_AT → Building')).toBeVisible();
-    // "AI로 초안 생성" 버튼은 배관이 없어 넣지 않는다(OntologyEmptyState.tsx 주석 참고) — 실수로
-    // 다시 추가되지 않는지 이 테스트가 함께 지킨다.
-    await expect(page.getByRole('button', { name: /AI로 초안 생성/ })).toHaveCount(0);
-
-    await page.getByRole('button', { name: '첫 타입 만들기' }).click();
-
-    // 편집 모드가 켜지고 생성 폼까지 곧바로 열린다 — 아웃라인의 "타입 추가"를 다시 찾지 않아도 된다.
-    await expect(page.getByRole('button', { name: '수정 모드' })).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.getByTestId('entity-inspector-create')).toBeVisible();
   });
 });

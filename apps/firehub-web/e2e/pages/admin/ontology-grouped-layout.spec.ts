@@ -177,7 +177,7 @@ const toggleGroup = (page: Page, id: string, action: 'expand' | 'collapse') =>
     { groupId: id, act: action },
   );
 
-test.describe('지식그래프 타입 묶기 레이아웃 (WD-378)', () => {
+test.describe('지식그래프 타입 묶기 레이아웃 (WD-378)', { tag: '@layout' }, () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await setupAdminAuth(page);
   });
@@ -362,7 +362,7 @@ test.describe('지식그래프 타입 묶기 레이아웃 (WD-378)', () => {
   });
 });
 
-test.describe('지식그래프 타입 묶기 — 같은 관계 합치기 (WD-377)', () => {
+test.describe('지식그래프 타입 묶기 — 같은 관계 합치기 (WD-377)', { tag: '@layout' }, () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await setupAdminAuth(page);
   });
@@ -454,13 +454,14 @@ test.describe('지식그래프 타입 묶기 — 같은 관계 합치기 (WD-377
  * - 지적 4: 묶기에서 자식을 고른 채 재그리기가 접기를 다시 하면 접힌 자식이 selected 로 남아, 번들을
  *   펼쳤을 때 서랍과 어긋난 선택이 드러난다 — 선택 맞춤은 접기가 끝난 뒤에 해야 한다.
  */
-test.describe('지식그래프 묶기 선택 동기화 (WD-1398 리뷰 후속)', () => {
+// 판정 태그: 주제가 기하가 아니라 캔버스 선택 상태다 — 실제 cytoscape 인스턴스(fcose 배치·expand-collapse)가 있어야 재현되므로 @platform.
+test.describe('지식그래프 묶기 선택 동기화 (WD-1398 리뷰 후속)', { tag: '@platform' }, () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await setupAdminAuth(page);
   });
 
   // 판정 태그: 묶기 배치(fcose)·지연 재그리기와 캔버스 선택 상태 — happy-dom 에서 cytoscape 레이아웃을 돌릴 수 없다.
-  test('요약 화면에서 요약 노드를 고르면 서랍 재동기화가 되돌리지 않는다 (지적 2)', { tag: ['@layout'] }, async ({
+  test('요약 화면에서 요약 노드를 고르면 서랍 재동기화가 되돌리지 않는다 (지적 2)', async ({
     authenticatedPage: page,
   }) => {
     test.setTimeout(90_000);
@@ -500,7 +501,7 @@ test.describe('지식그래프 묶기 선택 동기화 (WD-1398 리뷰 후속)',
   });
 
   // 판정 태그: expand-collapse 접기·펼치기와 캔버스 선택 상태 — happy-dom 에서 cytoscape 플러그인을 돌릴 수 없다.
-  test('묶기에서 자식을 고른 뒤 다시 접으면 선택이 남지 않고 펼쳐도 되살아나지 않는다 (지적 4)', { tag: ['@layout'] }, async ({
+  test('묶기에서 자식을 고른 뒤 다시 접으면 선택이 남지 않고 펼쳐도 되살아나지 않는다 (지적 4)', async ({
     authenticatedPage: page,
   }) => {
     test.setTimeout(60_000);

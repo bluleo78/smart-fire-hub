@@ -21,6 +21,9 @@ import { setupSecurityLevelMocks } from '../../fixtures/security-level.fixture';
  * - 설정 페이지 각 탭의 카드 제목(모델 설정·시스템 프롬프트·분류 모델 설정·SMTP 서버 설정·
  *   임베딩 provider 설정·재임베딩·보안 등급·일반 설정)이 제목 요소(h2)로 노출되어
  *   스크린리더 제목 목록으로 섹션을 찾을 수 있는지, 모양은 기존 CardTitle(16px/600)과 같은지 검증한다.
+ *
+ * WD-1435 판정: 전부 `@layout` 으로 남긴다 — `toHaveCSS('font-size'…)` 는 <b>계산된 CSS</b> 라
+ * happy-dom(레이아웃 엔진 없음) 에서 재지 못하는 단언이다.
  */
 async function openTab(page: Page, tabName: string) {
   await page.goto('/admin/settings');
@@ -38,7 +41,7 @@ test.describe('설정 탭 섹션 제목 (WD-1069)', () => {
     await mockAiClassifyCredential(page);
   });
 
-  test('AI 에이전트 탭 — 모델 설정·시스템 프롬프트가 h2 이고 입력란 이름은 그대로', async ({
+  test('AI 에이전트 탭 — 모델 설정·시스템 프롬프트가 h2 이고 입력란 이름은 그대로', { tag: '@layout' }, async ({
     authenticatedPage: page,
   }) => {
     await openTab(page, 'AI 에이전트');
@@ -53,7 +56,7 @@ test.describe('설정 탭 섹션 제목 (WD-1069)', () => {
     await expect(model).toHaveAttribute('data-slot', 'card-title');
   });
 
-  test('임베딩 탭 — 임베딩 provider 설정·재임베딩이 따로 h2', async ({ authenticatedPage: page }) => {
+  test('임베딩 탭 — 임베딩 provider 설정·재임베딩이 따로 h2', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
     await setupEmbeddingMocks(page, {
       config: UNCONFIGURED_EMBEDDING,
       status: createEmbeddingStatus({ configured: false, model: null, dimension: null }),
@@ -73,7 +76,7 @@ test.describe('설정 탭 섹션 제목 (WD-1069)', () => {
     { tab: '데이터 보안', name: '보안 등급', setup: setupSecurityLevelMocks },
   ];
   for (const { tab, name, setup } of singleHeadingTabs) {
-    test(`${tab} 탭 — ${name} h2`, async ({ authenticatedPage: page }) => {
+    test(`${tab} 탭 — ${name} h2`, { tag: '@layout' }, async ({ authenticatedPage: page }) => {
       if (setup) await setup(page);
       await openTab(page, tab);
       const h = page.getByRole('heading', { level: 2, name, exact: true });
