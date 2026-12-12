@@ -64,8 +64,15 @@ public final class ProactiveJobNotificationMapper {
       // 수신자 사용자들
       List<Long> userIds = cfg.recipientUserIds();
       if (userIds == null || userIds.isEmpty()) {
-        // 미지정이면 job 생성자 본인
-        userIds = List.of(job.userId());
+        // 미지정이면 job 생성자 본인 — 단, EMAIL 채널에 외부 주소를 적어 두었으면 그 주소만 받는다.
+        // 직접 발송 경로(EmailDeliveryChannel)는 등록 사용자를 비우고 외부 주소만 적으면 작업 주인에게 보내지 않는데,
+        // 아웃박스 경로가 주인을 한 통 더 보내 두 경로 규칙이 갈렸다(WD-1466). 판정은 채널마다 따로 한다.
+        // 직접 경로처럼 걸러내기 전의 원 목록으로 판정한다 — 공백뿐인 주소도 「적어 둔 것」이라 주인 기본값이 붙지 않는다.
+        boolean externalListed =
+            channelType == ChannelType.EMAIL
+                && cfg.recipientEmails() != null
+                && !cfg.recipientEmails().isEmpty();
+        userIds = externalListed ? List.of() : List.of(job.userId());
       }
       for (Long uid : userIds) {
         userChannels.computeIfAbsent(uid, k -> EnumSet.noneOf(ChannelType.class)).add(channelType);

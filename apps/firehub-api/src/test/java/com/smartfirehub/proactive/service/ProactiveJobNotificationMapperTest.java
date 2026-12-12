@@ -422,6 +422,127 @@ class ProactiveJobNotificationMapperTest {
         .isEmpty();
   }
 
+  /** WD-1466: EMAIL 채널에서 등록 사용자를 비우고 외부 주소만 적었다면 작업 주인에게 한 통 더 보내지 않는다 — 직접 발송 경로와 같은 규칙. */
+  @Test
+  void email_noRegisteredUsers_externalOnly_doesNotAddJobOwner() {
+    Map<String, Object> config =
+        Map.of(
+            "channels",
+            List.of(
+                Map.of(
+                    "type",
+                    "EMAIL",
+                    "recipientUserIds",
+                    List.of(),
+                    "recipientEmails",
+                    List.of("ext@x.com"))));
+    ProactiveJobResponse job = sampleJob(config, 99L);
+
+    NotificationRequest req = single(job, 100L, sampleResult(), ALL_VISIBLE);
+
+    assertThat(req.recipients()).hasSize(1);
+    assertThat(req.recipients().get(0).userId()).isNull();
+    assertThat(req.recipients().get(0).externalAddressIfAny()).isEqualTo("ext@x.com");
+  }
+
+  /** WD-1466: 등록 사용자도 외부 주소도 모두 비었을 때만 작업 주인이 기본 수신자다. */
+  @Test
+  void email_noRegisteredUsers_noExternal_defaultsToJobOwner() {
+    Map<String, Object> config =
+        Map.of(
+            "channels",
+            List.of(
+                Map.of(
+                    "type", "EMAIL", "recipientUserIds", List.of(), "recipientEmails", List.of())));
+    ProactiveJobResponse job = sampleJob(config, 99L);
+
+    NotificationRequest req = single(job, 100L, sampleResult(), ALL_VISIBLE);
+
+    assertThat(req.recipients()).hasSize(1);
+    assertThat(req.recipients().get(0).userId()).isEqualTo(99L);
+    assertThat(req.recipients().get(0).requestedChannels()).containsExactly(ChannelType.EMAIL);
+  }
+
+  /**
+   * WD-1466: 공백뿐인 외부 주소도 「적어 둔 것」으로 본다 — 직접 발송(EmailDeliveryChannel)이 원 목록으로 판정해 주인에게 대신 보내지 않고
+   * 「수신자 없음」으로 실패하는 것과 같다. 아웃박스도 주인을 넣지 않아 두 경로가 같은 판정이다(공백 주소는 수신자가 되지 못하므로 요청이 없다).
+   */
+  @Test
+  void email_noRegisteredUsers_blankOnlyExternal_noOwnerDefault() {
+    Map<String, Object> config =
+        Map.of(
+            "channels",
+            List.of(
+                Map.of(
+                    "type",
+                    "EMAIL",
+                    "recipientUserIds",
+                    List.of(),
+                    "recipientEmails",
+                    List.of("  "))));
+    ProactiveJobResponse job = sampleJob(config, 99L);
+
+    List<NotificationRequest> requests =
+        ProactiveJobNotificationMapper.toRequests(job, 100L, sampleResult(), ALL_VISIBLE);
+
+    assertThat(requests).isEmpty();
+  }
+
+  /** WD-1466: 외부 주소 예외는 EMAIL 채널에만 적용된다 — CHAT 채널은 사용자를 비우면 여전히 작업 주인에게 간다. */
+  @Test
+  void chat_noRegisteredUsers_stillDefaultsToJobOwner_whenEmailHasExternal() {
+    Map<String, Object> config =
+        Map.of(
+            "channels",
+            List.of(
+                Map.of("type", "CHAT", "recipientUserIds", List.of(), "recipientEmails", List.of()),
+                Map.of(
+                    "type",
+                    "EMAIL",
+                    "recipientUserIds",
+                    List.of(),
+                    "recipientEmails",
+                    List.of("ext@x.com"))));
+    ProactiveJobResponse job = sampleJob(config, 99L);
+
+    NotificationRequest req = single(job, 100L, sampleResult(), ALL_VISIBLE);
+
+    assertThat(req.recipients()).hasSize(2);
+    Recipient owner = req.recipients().get(0);
+    assertThat(owner.userId()).isEqualTo(99L);
+    assertThat(owner.requestedChannels()).containsExactly(ChannelType.CHAT);
+    Recipient external = req.recipients().get(1);
+    assertThat(external.userId()).isNull();
+    assertThat(external.externalAddressIfAny()).isEqualTo("ext@x.com");
+    assertThat(external.requestedChannels()).containsExactly(ChannelType.EMAIL);
+  }
+
+  /** WD-1466: EMAIL 채널이 둘이면 채널마다 따로 판정한다 — 주소가 빈 두 번째 채널 때문에 주인이 EMAIL 수신자가 된다. */
+  @Test
+  void email_twoChannels_judgedPerChannel() {
+    Map<String, Object> config =
+        Map.of(
+            "channels",
+            List.of(
+                Map.of(
+                    "type",
+                    "EMAIL",
+                    "recipientUserIds",
+                    List.of(),
+                    "recipientEmails",
+                    List.of("a@x.com")),
+                Map.of(
+                    "type", "EMAIL", "recipientUserIds", List.of(), "recipientEmails", List.of())));
+    ProactiveJobResponse job = sampleJob(config, 99L);
+
+    NotificationRequest req = single(job, 100L, sampleResult(), ALL_VISIBLE);
+
+    assertThat(req.recipients()).hasSize(2);
+    assertThat(req.recipients().get(0).userId()).isEqualTo(99L);
+    assertThat(req.recipients().get(0).requestedChannels()).containsExactly(ChannelType.EMAIL);
+    assertThat(req.recipients().get(1).externalAddressIfAny()).isEqualTo("a@x.com");
+  }
+
   private ProactiveJobResponse sampleJob(Map<String, Object> config, long ownerUserId) {
     return new ProactiveJobResponse(
         42L,
