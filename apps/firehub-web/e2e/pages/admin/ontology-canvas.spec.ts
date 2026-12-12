@@ -771,7 +771,7 @@ test.describe('SchemaGraph — 캔버스 인라인 리네임 + 빈 곳 더블클
 
   // WD-1420: 캔버스 생성 POST 응답이 대기 중인 사이 다른 타입을 골랐으면, 응답이 그 선택과 초점을 덮지 않는다.
   // (형식이 아니라 완료 기준 1 그 자체 — ontology-editor.spec.ts 의 WD-1420 테스트와 같은 게이트를 캔버스 경로에 적용)
-  test('캔버스 더블클릭 생성 POST가 진행 중 다른 타입을 선택하면 응답 뒤에도 그 선택이 유지된다 (WD-1420)', async ({
+  test('캔버스 더블클릭 생성 POST가 진행 중 다른 타입을 선택하면 응답 뒤에도 그 선택이 유지된다 (WD-1420)', { tag: '@input' }, async ({
     authenticatedPage: page,
   }) => {
     await setupAdminAuth(page);
@@ -827,7 +827,7 @@ test.describe('SchemaGraph — 캔버스 인라인 리네임 + 빈 곳 더블클
   // (가드 2 = 우리 수정이 캔버스 응답까지 무효화하지 않는지를 잡는다 — 둘 다 PASS 여야 한다).
   // (파일 위치: 이 테스트가 쓰는 enterEditMode·waitForCanvasIdle·dblclickAt 은 이 스펙 파일의
   // 내부 함수라 ontology-editor.spec.ts 에서 import 할 수 없다 — Ruling 1에 따라 여기에 둔다)
-  test('타입 폼 POST 대기 중 선택을 바꾸고 캔버스로 만들면 앞 응답이 그 선택을 덮지 않는다 (WD-1420)', async ({
+  test('타입 폼 POST 대기 중 선택을 바꾸고 캔버스로 만들면 앞 응답이 그 선택을 덮지 않는다 (WD-1420)', { tag: '@input' }, async ({
     authenticatedPage: page,
   }) => {
     await setupAdminAuth(page);
@@ -911,7 +911,7 @@ test.describe('SchemaGraph — 캔버스 인라인 리네임 + 빈 곳 더블클
   // 자격이 아직 살아 있는 "중간 상태"(관계 응답 도착 + 타입 응답 대기)에서 검증한다 — 현재 코드는
   // 이 중간 상태에서 폼을 닫고 관계를 선택하므로 RED. 완료 기준: 중간 상태에서 폼이 열린 채 선택이
   // 안 바뀌고(가드 1), 남은 타입 응답이 도착한 뒤엔 캔버스에서 만든 타입이 선택된다(가드 2).
-  test('관계 폼 POST 대기 중 캔버스에서 타입을 만들면 관계 응답이 폼을 닫고 선택을 빼앗지 않는다 (WD-1420)', async ({
+  test('관계 폼 POST 대기 중 캔버스에서 타입을 만들면 관계 응답이 폼을 닫고 선택을 빼앗지 않는다 (WD-1420)', { tag: '@input' }, async ({
     authenticatedPage: page,
   }) => {
     await setupAdminAuth(page);

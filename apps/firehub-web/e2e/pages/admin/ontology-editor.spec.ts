@@ -602,7 +602,7 @@ test.describe('지식 모델 요소 편집기 — 모드 셸', () => {
   });
 
   // WD-1420: 생성 POST 응답이 대기 중인 사이 다른 타입을 골랐으면, 응답이 그 선택과 초점을 덮지 않는다.
-  test('수정 모드에서 새 타입 POST가 진행 중 다른 타입을 선택하면 응답 뒤에도 그 선택이 유지되고 초점도 빼앗기지 않는다 (WD-1420)', async ({ authenticatedPage: page }) => {
+  test('수정 모드에서 새 타입 POST가 진행 중 다른 타입을 선택하면 응답 뒤에도 그 선택이 유지되고 초점도 빼앗기지 않는다 (WD-1420)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await setupAdminAuth(page);
     await setupOntologyMocks(page);
     await openEditMode(page);
@@ -637,7 +637,7 @@ test.describe('지식 모델 요소 편집기 — 모드 셸', () => {
 
   // WD-1420: 생성 POST가 대기 중인 사이 온톨로지를 바꿨으면, 응답이 이전 온톨로지의 선택을 되살려
   // 새 화면의 인스펙터에 「선택한 요소를 찾을 수 없습니다」를 띄우거나 초점을 빼앗지 않는다.
-  test('수정 모드에서 새 타입 POST가 진행 중 온톨로지를 바꾸면 응답이 이전 온톨로지의 선택을 되살리지 않는다 (WD-1420)', async ({ authenticatedPage: page }) => {
+  test('수정 모드에서 새 타입 POST가 진행 중 온톨로지를 바꾸면 응답이 이전 온톨로지의 선택을 되살리지 않는다 (WD-1420)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await setupAdminAuth(page);
     // 온톨로지 1·2 모킹 — 「온톨로지를 전환하면 편집 모드가 꺼지고 선택이 초기화된다」 테스트와 같은 4줄 패턴
     const otherSchema = createOntologySchema({ domain: '건축물 대장', schemaVersion: 3 });
