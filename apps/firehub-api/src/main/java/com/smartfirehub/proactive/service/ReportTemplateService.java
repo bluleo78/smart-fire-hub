@@ -73,7 +73,7 @@ public class ReportTemplateService {
     ReportTemplateResponse created =
         reportTemplateRepository
             .findById(id)
-            .orElseThrow(() -> new ProactiveJobException("템플릿 생성 실패"));
+            .orElseThrow(() -> new ProactiveJobException("리포트 양식 생성에 실패했습니다."));
     // 감사(WD-464) — 저장이 끝난 뒤 같은 트랜잭션에서 남긴다. 이름만 싣고 섹션 내용은 싣지 않는다.
     auditRecorder.created(
         userId,
@@ -98,7 +98,7 @@ public class ReportTemplateService {
   public LocalDateTime updateTemplate(Long id, UpdateReportTemplateRequest request, Long userId) {
     ReportTemplateResponse template = getTemplate(id, userId);
     if (template.builtin()) {
-      throw new ProactiveJobException("빌트인 템플릿은 수정할 수 없습니다");
+      throw new ProactiveJobException("기본 리포트 양식은 수정할 수 없습니다");
     }
     // 섹션 검증(WD-298) — 섹션을 바꾸는 요청만 검사한다(null 이면 기존 섹션 유지). 소유자·빌트인 확인 뒤라 남의 양식 존재를 드러내지 않는다.
     ReportTemplateSectionValidator.validate(request.sections());
@@ -156,7 +156,7 @@ public class ReportTemplateService {
   public void deleteTemplate(Long id, Long userId) {
     ReportTemplateResponse template = getTemplate(id, userId);
     if (template.builtin()) {
-      throw new ProactiveJobException("빌트인 템플릿은 삭제할 수 없습니다");
+      throw new ProactiveJobException("기본 리포트 양식은 삭제할 수 없습니다");
     }
     // 동시 삭제(WD-584) — 위 조회는 먼저 지운 쪽이 커밋하기 전이면 통과한다. 진 쪽 DELETE 는 그 커밋을 기다린 뒤 0 행이므로, 순차 두 번째
     // 삭제(getTemplate)와 같은 404·문구로 끝내고 감사를 남기지 않는다.

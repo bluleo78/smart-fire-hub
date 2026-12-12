@@ -64,7 +64,7 @@ test.describe('리포트 양식 상세 — 오프라인 대기 (WD-1198)', () =>
     await expect(
       page.getByRole('status').filter({ hasText: '인터넷 연결이 없어 리포트 양식을 불러오지 못하고 있습니다' }),
     ).toBeVisible();
-    await expect(page.getByText('존재하지 않는 템플릿입니다.')).toHaveCount(0);
+    await expect(page.getByText('리포트 양식을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.')).toHaveCount(0);
     await expect(page).toHaveURL(/\/ai-insights\/templates\/2$/);
     await expect(page.getByRole('button', { name: '목록으로' })).toBeVisible();
 
@@ -88,7 +88,7 @@ test.describe('리포트 양식 상세 — 오프라인 대기 (WD-1198)', () =>
     // 단건은 멈췄어도 목록 캐시 요약으로 본문을 그린다 — 안내로 바꾸지 않는다
     await expect(page.getByText('주간 분석 리포트').first()).toBeVisible();
     await expect(page.getByTestId('template-offline')).toHaveCount(0);
-    await expect(page.getByText('존재하지 않는 템플릿입니다.')).toHaveCount(0);
+    await expect(page.getByText('리포트 양식을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.')).toHaveCount(0);
     await expect(page).toHaveURL(/\/ai-insights\/templates\/2$/);
   });
 });

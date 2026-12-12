@@ -93,7 +93,7 @@ export default function ReportTemplateDetailPage() {
   return <ReportTemplateDetailContent key={parsedId} templateId={parsedId} />;
 }
 
-/** 「존재하지 않는 템플릿」 토스트 id — 잘못된 주소 id 와 없는 양식이 같은 id 를 써 StrictMode 이중 실행에도 하나만 뜬다 */
+/** 「리포트 양식을 찾을 수 없습니다」 토스트 id — 잘못된 주소 id 와 없는 양식이 같은 id 를 써 StrictMode 이중 실행에도 하나만 뜬다 */
 const TEMPLATE_NOT_FOUND_TOAST_ID = 'template-not-found';
 
 /** 「불러오는 데 실패」 토스트 id(WD-661) — 같은 실패를 여러 번 알려도(StrictMode 이중 실행 등) 토스트가 하나만 뜬다 */
@@ -102,12 +102,12 @@ const TEMPLATE_LOAD_FAILED_TOAST_ID = 'template-load-failed';
 const TAB_SWITCH_ERROR_TOAST_ID = 'template-tab-switch-error';
 
 /**
- * 「존재하지 않는 템플릿입니다」 안내 후 양식 목록으로 보낸다(WD-652).
+ * 「리포트 양식을 찾을 수 없습니다」 안내 후 양식 목록으로 보낸다(WD-652).
  * 잘못된 주소 id 와 조회 결과 없음(본문의 effect)이 같은 문구·토스트 id·이동을 쓰도록 한곳에 둔다.
  * replace — 뒤로 가기가 다시 없는 양식 주소로 돌아가 같은 안내를 반복하지 않게 한다.
  */
 function notifyTemplateNotFound(navigate: NavigateFunction) {
-  toast.error('존재하지 않는 템플릿입니다.', { id: TEMPLATE_NOT_FOUND_TOAST_ID });
+  toast.error('리포트 양식을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.', { id: TEMPLATE_NOT_FOUND_TOAST_ID });
   navigate('/ai-insights/templates', { replace: true });
 }
 
