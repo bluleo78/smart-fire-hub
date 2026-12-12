@@ -1542,7 +1542,13 @@ class ProactiveJobServiceTest extends IntegrationTestBase {
     rawJobService.onAnomalyDetected(event);
 
     verify(anomalyEventRepository, times(1)).save(event);
-    verify(sseEmitterRegistrySpy, times(1)).broadcast(anyLong(), any());
+    // 쿨다운 시험이 겹치는 다른 알림(다른 사용자·다른 이벤트)에 흔들리지 않도록,
+    // 대상 사용자와 ANOMALY_DETECTED 이벤트로 좁혀 정확히 1회만 전송됐는지 검증한다.
+    verify(sseEmitterRegistrySpy, times(1))
+        .broadcast(
+            org.mockito.ArgumentMatchers.eq(testUserId),
+            org.mockito.ArgumentMatchers.argThat(
+                n -> n != null && "ANOMALY_DETECTED".equals(n.eventType())));
   }
 
   /**
