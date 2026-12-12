@@ -625,13 +625,20 @@ public class PipelineAsyncRunner {
       // 해석 실패는 REPLACE 로 폴백하고 경고를 한 번만 남긴다 — 예전에는 같은 폴백이 비SQL 분기와 SQL
       // 분기에 따로 하나씩 있었다. 대소문자 무시(LoadStrategy.parse)라 소문자 레거시 행("append")도
       // APPEND 로 해석된다.
+      //
+      // 이 폴백한 enum 은 SQL 분기의 적재 판정(비움·증분·자기 출력·출력 등급 넓힘)과 모든 타입의 MERGE 거부에만
+      // 쓰이고, 비SQL 스텝(PYTHON·API_CALL·AI_CLASSIFY)의 적재 판정은 원본 문자열을 본다(WD-1447 — 「명시적
+      // REPLACE 만 교체」). 그래서 경고가 REPLACE 를 약속하면 비SQL 스텝에서는 거짓이 된다 — 어떤 타입에서
+      // 오든 실제 결과를 그대로 적으라(리뷰 후속, PR #1867).
       LoadStrategy strategy =
           LoadStrategy.parse(loadStrategy)
               .orElseGet(
                   () -> {
                     // 미지정(null)은 위에서 이미 "REPLACE" 로 바뀌어 해석에 성공하므로, 여기 오는 값은
                     // 오직 해석할 수 없는 값(오타·과거 값)뿐이다.
-                    log.warn("Unknown load strategy '{}', falling back to REPLACE", loadStrategy);
+                    log.warn(
+                        "Unknown load strategy '{}' — SQL 스텝은 REPLACE 로, 비SQL 스텝은 추가로 적재한다",
+                        loadStrategy);
                     return LoadStrategy.REPLACE;
                   });
 

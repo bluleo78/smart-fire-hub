@@ -5,6 +5,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.smartfirehub.apiconnection.exception.ApiConnectionNotFoundException;
 import com.smartfirehub.apiconnection.service.ApiConnectionService;
 import com.smartfirehub.dataset.dto.DatasetColumnResponse;
@@ -62,6 +66,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
 import tools.jackson.databind.ObjectMapper;
 
@@ -2530,6 +2535,49 @@ class PipelineAsyncRunnerTest {
     ArgumentCaptor<Map<String, Object>> pyRequest = ArgumentCaptor.forClass(Map.class);
     verify(executorClient).executePython(pyRequest.capture(), anyInt());
     assertThat(pyRequest.getValue()).containsEntry("output_table", "out1447_legacy_on");
+  }
+
+  /**
+   * 리뷰 후속(PR #1867): 해석 불가 로드 전략 경고는 비SQL 스텝에도 REPLACE 를 약속하지 않는다 — PYTHON 은 실제로는 추가로 적재하므로, 경고가 실제
+   * 결과와 어긋나면 로그를 보고 잘못 판단한다.
+   */
+  @Test
+  void 해석불가_로드전략_경고는_PYTHON_스텝에_REPLACE_폴백을_약속하지_않는다() {
+    Long outputDatasetId = 743L;
+    Long userId = 1L;
+    PipelineStepResponse step =
+        pythonStepWithStrategy(7430L, "py-legacy-warn", outputDatasetId, "upsert");
+
+    Logger runnerLogger = (Logger) LoggerFactory.getLogger(PipelineAsyncRunner.class);
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    runnerLogger.addAppender(appender);
+    try {
+      when(permissionChecker.hasPermission(userId, "pipeline:python_execute")).thenReturn(true);
+      when(datasetRepository.findTableNameById(outputDatasetId))
+          .thenReturn(Optional.of("out1447_legacy_warn"));
+      when(pythonExecutor.run("print('x')", 2))
+          .thenReturn(new PythonScriptExecutor.RunResult(0, "[{\"v\": 1}]", ""));
+      when(localPythonOutputLoader.load(eq("out1447_legacy_warn"), eq("[{\"v\": 1}]"), any()))
+          .thenReturn(1L);
+
+      String status = runner.executeStep(7433L, step, 74L, "TestPipeline", userId, false);
+
+      assertThat(status).isEqualTo("COMPLETED");
+      List<String> warnings =
+          appender.list.stream()
+              .filter(e -> e.getLevel() == Level.WARN)
+              .map(ILoggingEvent::getFormattedMessage)
+              .filter(m -> m.contains("Unknown load strategy 'upsert'"))
+              .toList();
+      assertThat(warnings).isNotEmpty();
+      // REPLACE 폴백을 약속하는 옛 문구가 남아 있지 않다.
+      assertThat(warnings).allSatisfy(m -> assertThat(m).doesNotContain("falling back to REPLACE"));
+      assertThat(warnings.get(0)).contains("SQL 스텝은 REPLACE 로").contains("비SQL 스텝은 추가로 적재한다");
+    } finally {
+      runnerLogger.detachAppender(appender);
+      appender.stop();
+    }
   }
 
   /**
