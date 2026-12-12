@@ -951,6 +951,8 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
   // 사용자가 차트 타입 버튼을 직접 눌렀는지 — 새 차트에서 쿼리를 다시 실행해도 사용자가 고른 타입을
   // 추천 타입으로 덮어쓰지 않기 위한 표식이다(WD-1212). 렌더에 쓰지 않으므로 state 가 아닌 ref 로 둔다.
   const chartTypeUserPickedRef = useRef(false);
+  // 지도로 전환하기 직전의 비지도 설정 — 지도에서 돌아올 때 되살린다(WD-1501)
+  const nonMapConfigRef = useRef<ChartConfig | null>(null);
   // 쿼리 실행 순번(WD-1239) — handleRunQuery 가 시작할 때 올리고, 쿼리를 바꾸거나 다른 차트로 옮겨도 올린다.
   // 응답이 돌아왔을 때 자기 순번이 최신이 아니면(그사이 쿼리·화면이 바뀜) 결과·토스트·타입 추천을 모두 버린다.
   // 렌더에 쓰지 않으므로 state 가 아닌 ref 로 둔다.
@@ -1358,22 +1360,50 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
     if (type !== chartType) markDirty();
     setChartType(type);
     const switchingToOrFromMap = type === 'MAP' || chartType === 'MAP';
+    // 지도로 들어갈 때 지금 설정(X·Y·범례·격자 등)을 맡겨 둔다 — 지도는 설정 모양이 달라 리빌드하지만,
+    // 되돌아올 때 사용자가 고른 Y축·범례·격자를 잃지 않게 하려는 것(WD-1501)
+    if (type === 'MAP' && chartType !== 'MAP') {
+      nonMapConfigRef.current = config;
+    }
+    // 지도에서 나갈 때 맡겨 둔 설정이 있고 그 컬럼이 지금 쿼리 결과에 그대로 있으면 되살린다 — 아니면(쿼리·컬럼이 바뀜) 기본값으로 리빌드
+    if (chartType === 'MAP' && type !== 'MAP' && queryColumns.length > 0) {
+      const saved = nonMapConfigRef.current;
+      nonMapConfigRef.current = null;
+      const usable =
+        saved &&
+        saved.xAxis &&
+        queryColumns.includes(saved.xAxis) &&
+        saved.yAxis.length > 0 &&
+        saved.yAxis.every((col) => queryColumns.includes(col));
+      if (saved && usable) {
+        applyTypeToConfig(saved, type);
+        return;
+      }
+    }
     if (queryColumns.length > 0 && (!config.xAxis || switchingToOrFromMap)) {
       setConfig(buildDefaultConfig(queryColumns, queryRows, type));
       return;
     }
+    applyTypeToConfig(config, type);
+  };
+
+  // 타입에 맞게 설정을 보정해 반영한다 — base 가 현재 설정과 다르면(되살린 설정) 그것을 반영하고,
+  // 산점도·히스토그램은 X축도 숫자 축이라 문자 X축을 숫자 컬럼으로 바꾼다(WD-308)
+  const applyTypeToConfig = (base: ChartConfig, type: ChartType) => {
+    if (base !== config) setConfig(base);
+    const config_ = base;
     // 산점도·히스토그램은 X축도 숫자 축이다 — 다른 타입에서 고른 문자 X축(예: city)이 남으면 아무것도 그려지지 않으므로,
     // 숫자 컬럼이 있으면 첫 숫자 컬럼으로 바꾼다(WD-308). 숫자 판단은 빈 값을 세지 않는 isWeightColumn 으로 — 드문드문 빈 측정값 컬럼을
     // 문자로 오인해 바꾸지 않게. 숫자 컬럼이 없으면 그대로 두고 미리보기가 안내한다.
-    if (NUMERIC_X_AXIS_TYPES.has(type) && queryColumns.length > 0 && !isWeightColumn(config.xAxis, queryRows)) {
+    if (NUMERIC_X_AXIS_TYPES.has(type) && queryColumns.length > 0 && !isWeightColumn(config_.xAxis, queryRows)) {
       const numericCols = queryColumns.filter((col) => isWeightColumn(col, queryRows));
       const numericX = numericCols[0];
       if (numericX) {
         // 산점도는 Y 도 숫자여야 한다 — X 로 옮긴 컬럼은 Y 에서 빼고, 그래서 Y 가 비면 다음 숫자 컬럼을 Y 로 둔다
-        const restY = config.yAxis.filter((col) => col !== numericX);
+        const restY = config_.yAxis.filter((col) => col !== numericX);
         const yAxis =
           type === 'SCATTER' && restY.length === 0 ? numericCols.slice(1, 2) : restY;
-        setConfig({ ...config, xAxis: numericX, yAxis });
+        setConfig({ ...config_, xAxis: numericX, yAxis });
       }
     }
   };
