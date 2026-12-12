@@ -3,6 +3,7 @@ package com.smartfirehub.proactive.util;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -37,11 +38,39 @@ public class ProactiveConfigParser {
   /**
    * config JSONB에서 채널 설정 목록 파싱.
    *
+   * <p>채널 type 은 읽을 때 trim + 대문자로 정규화한다(저장값은 그대로). 아웃박스 경로(매퍼)는 대소문자를 구분하지 않고 직접 발송 경로는 구분해
+   * `"email"` 같은 저장값을 서로 다르게 보던 결함(WD-1471)을, 두 경로가 같은 규칙으로 읽게 해 막는다.
+   *
    * @param config job.config() 맵
    * @return 채널 설정 목록. config가 null이거나 channels가 없으면 빈 리스트.
    */
-  @SuppressWarnings("unchecked")
   public static List<ChannelConfig> parseChannels(Map<String, Object> config) {
+    return parseRaw(config).stream()
+        .map(
+            c ->
+                new ChannelConfig(
+                    normalizeType(c.type()),
+                    c.recipientUserIds(),
+                    c.recipientEmails(),
+                    c.attachPdf()))
+        // 정규화한 뒤 빈 type 은 채널로 보지 않는다
+        .filter(c -> !c.type().isEmpty())
+        .toList();
+  }
+
+  /**
+   * 저장 요청 검증: config 의 채널 type 을 <b>원문 그대로</b> 화이트리스트에 대조한다(WD-1471).
+   *
+   * <p>읽기는 대소문자를 가리지 않지만 저장은 대문자 정식 표기만 받는다 — "email" 을 그대로 저장하면 웹 편집기(대소문자를 구분하는 enum·비교)가 그 채널을 못
+   * 알아봐 체크가 풀리고 저장 때 검증이 실패하는 등 어긋난다. 호출부가 정규화된 getter 를 잘못 골라 이 검증이 느슨해지지 않게 원문 추출과 검증을 한 곳에 둔다.
+   */
+  public static void validateConfigChannelTypes(Map<String, Object> config) {
+    validateChannelTypes(parseRaw(config).stream().map(ChannelConfig::type).toList());
+  }
+
+  /** type 을 정규화하지 않고 받은 그대로 파싱한다. type 이 없는(null) 항목만 건너뛴다. */
+  @SuppressWarnings("unchecked")
+  private static List<ChannelConfig> parseRaw(Map<String, Object> config) {
     if (config == null) return List.of();
     Object channelsObj = config.get("channels");
     if (!(channelsObj instanceof List<?> list) || list.isEmpty()) return List.of();
@@ -117,6 +146,11 @@ public class ProactiveConfigParser {
                 + ")");
       }
     }
+  }
+
+  /** 채널 type 정규화: null 은 null, 그 외는 trim 후 대문자(Locale.ROOT — 로케일에 따라 달라지지 않게). */
+  private static String normalizeType(String raw) {
+    return raw == null ? null : raw.trim().toUpperCase(Locale.ROOT);
   }
 
   private static List<Long> parseUserIds(List<?> raw) {

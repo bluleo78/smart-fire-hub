@@ -291,6 +291,32 @@ class EmailDeliveryChannelTest {
     verify(recipientResolver, never()).activeUsers(List.of(99L));
   }
 
+  /** WD-1471: 채널 type 이 소문자("email")로 저장돼도 외부 주소 설정을 찾아 작업 주인 대체 없이 그 주소로 보낸다. */
+  @Test
+  void deliver_lowercaseChannelType_sendsToExternalAddress() {
+    when(settingsService.getSmtpConfig())
+        .thenReturn(
+            Map.of(
+                "smtp.host", "smtp.example.com",
+                "smtp.port", "587"));
+    when(templateEngine.process(anyString(), any(IContext.class))).thenReturn("<html/>");
+
+    Map<String, Object> config =
+        Map.of(
+            "channels",
+            List.of(
+                Map.of(
+                    "type", "email",
+                    "recipientUserIds", List.of(),
+                    "recipientEmails", List.of("ext@x.com"))));
+    ProactiveJobResponse job = makeJob(99L, config);
+
+    emailDeliveryChannel.deliver(job, 1L, makeResult(), DeliveryAudienceFixtures.visibleFor(1L));
+
+    // 소문자 type 이어도 설정을 찾으므로 작업 주인(99)으로 대체하지 않는다
+    verify(recipientResolver, never()).activeUsers(List.of(99L));
+  }
+
   /**
    * WD-172: 지정한 사용자 수신자가 모두 정지·제거돼 받을 사람이 없으면, 작업 주인에게 대신 보내지 않고 예외를 던진다 — 정상 반환이면 실행 기록에 「이메일로
    * 전달됨」이 거짓으로 남는다.

@@ -81,8 +81,8 @@ public class ProactiveJobController {
   public ResponseEntity<ProactiveJobResponse> createJob(
       @Valid @RequestBody CreateProactiveJobRequest request, Authentication authentication) {
     Long userId = (Long) authentication.getPrincipal();
-    ProactiveConfigParser.validateChannelTypes(
-        ProactiveConfigParser.getChannelTypes(request.config()));
+    // 저장은 정식(대문자) 표기만 받는다 — 원문으로 검증한다(WD-1471)
+    ProactiveConfigParser.validateConfigChannelTypes(request.config());
     ProactiveConfigParser.parseChannels(request.config()).stream()
         .flatMap(ch -> ch.recipientEmails().stream())
         .forEach(ProactiveConfigParser::validateEmail);
@@ -102,8 +102,7 @@ public class ProactiveJobController {
       Authentication authentication) {
     Long userId = (Long) authentication.getPrincipal();
     if (request.config() != null) {
-      ProactiveConfigParser.validateChannelTypes(
-          ProactiveConfigParser.getChannelTypes(request.config()));
+      ProactiveConfigParser.validateConfigChannelTypes(request.config());
       ProactiveConfigParser.parseChannels(request.config()).stream()
           .flatMap(ch -> ch.recipientEmails().stream())
           .forEach(ProactiveConfigParser::validateEmail);
