@@ -284,7 +284,7 @@ public class ProactiveConfigParser {
   /** 단일 이메일 형식 검증. 잘못된 형식이면 IllegalArgumentException 발생. */
   public static void validateEmail(String email) {
     if (email == null || !EMAIL_PATTERN.matcher(email).matches()) {
-      throw new IllegalArgumentException("잘못된 이메일 형식입니다: " + email);
+      throw new IllegalArgumentException("잘못된 이메일 형식입니다: " + describeValueForMessage(email));
     }
   }
 
@@ -299,7 +299,7 @@ public class ProactiveConfigParser {
       if (type == null || !SUPPORTED_CHANNEL_TYPES.contains(type)) {
         throw new IllegalArgumentException(
             "지원하지 않는 전달 채널입니다: "
-                + abbreviate(type)
+                + describeValueForMessage(type)
                 + " (지원 채널: "
                 + String.join(", ", SUPPORTED_CHANNEL_TYPES)
                 + ")");
@@ -307,9 +307,30 @@ public class ProactiveConfigParser {
     }
   }
 
-  /** 오류 메시지용 값 줄이기 — 40자를 넘으면 앞 40자 + "…" (큰 입력이 응답·로그에 실리지 않게, WD-1490). */
-  private static String abbreviate(String value) {
-    return value != null && value.length() > 40 ? value.substring(0, 40) + "…" : value;
+  /**
+   * 오류 메시지용 값 정리 — 40자를 넘으면 앞 40자 + "…" 로 줄인 뒤(이스케이프 전 원문 기준, 큰 입력이 응답·로그에 실리지 않게, WD-1490),
+   * 제어문자·줄구분 등 출력 불가 문자는 이스케이프해 로그에 가짜 줄이 끼어들지 않게 한다(WD-1494).
+   */
+  private static String describeValueForMessage(String value) {
+    if (value == null) return null;
+    String cut = value.length() > 40 ? value.substring(0, 40) + "…" : value;
+    StringBuilder sb = new StringBuilder();
+    cut.codePoints()
+        .forEach(
+            cp -> {
+              if (cp == '\n') sb.append("\\n");
+              else if (cp == '\r') sb.append("\\r");
+              else if (cp == '\t') sb.append("\\t");
+              else if (Character.isISOControl(cp)
+                  || Character.getType(cp) == Character.LINE_SEPARATOR
+                  || Character.getType(cp) == Character.PARAGRAPH_SEPARATOR
+                  || Character.getType(cp) == Character.FORMAT) {
+                sb.append(String.format("\\u%04x", cp));
+              } else {
+                sb.appendCodePoint(cp);
+              }
+            });
+    return sb.toString();
   }
 
   /** 채널 type 정규화: null 은 null, 그 외는 trim 후 대문자(Locale.ROOT — 로케일에 따라 달라지지 않게). */
