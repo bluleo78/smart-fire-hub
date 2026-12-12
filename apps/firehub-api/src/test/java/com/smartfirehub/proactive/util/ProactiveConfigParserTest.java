@@ -3,6 +3,7 @@ package com.smartfirehub.proactive.util;
 import static org.assertj.core.api.Assertions.*;
 
 import com.smartfirehub.proactive.util.ProactiveConfigParser.ChannelConfig;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -329,6 +330,63 @@ class ProactiveConfigParserTest {
             () ->
                 ProactiveConfigParser.validateConfigChannelTypes(
                     Map.of("channels", List.of("CHAT", "EMAIL"))))
+        .doesNotThrowAnyException();
+  }
+
+  /** WD-1474: 저장 검증은 읽기 경로가 건너뛰는 항목(섞인 형식·type 없음·숫자)도 거부해야 한다 — 조용히 저장되면 안 된다. */
+  @Test
+  void validateConfigChannelTypes_rejectsMalformedElements() {
+    Map<String, Object> noType = new HashMap<>();
+    noType.put("recipientEmails", List.of("a@b.com"));
+    Map<String, Object> nullType = new HashMap<>();
+    nullType.put("type", null);
+    List<List<Object>> bad =
+        List.of(
+            List.of("CHAT", Map.of("type", "SMS")),
+            List.of(noType),
+            Arrays.asList(1, "SMS"),
+            List.of(nullType),
+            List.of(Map.of("type", 123)),
+            Arrays.asList((Object) null),
+            // 지원 type 만으로 섞인 형식 — 읽기에서 둘째 형식의 항목이 조용히 빠진다
+            List.of("CHAT", Map.of("type", "EMAIL", "recipientEmails", List.of("x@y.com"))));
+    for (List<Object> channels : bad) {
+      assertThatThrownBy(
+              () -> ProactiveConfigParser.validateConfigChannelTypes(Map.of("channels", channels)))
+          .as("channels=%s", channels)
+          .isInstanceOf(IllegalArgumentException.class);
+    }
+  }
+
+  /** WD-1474: channels 가 목록이 아니면(문자열·맵) 읽기에서 필터 없음이 되므로 저장에서 거부한다. 키 없음·null 은 통과. */
+  @Test
+  void validateConfigChannelTypes_rejectsNonListChannels() {
+    assertThatThrownBy(
+            () -> ProactiveConfigParser.validateConfigChannelTypes(Map.of("channels", "SMS")))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(
+            () ->
+                ProactiveConfigParser.validateConfigChannelTypes(
+                    Map.of("channels", Map.of("type", "SMS"))))
+        .isInstanceOf(IllegalArgumentException.class);
+    Map<String, Object> nullChannels = new HashMap<>();
+    nullChannels.put("channels", null);
+    assertThatCode(() -> ProactiveConfigParser.validateConfigChannelTypes(nullChannels))
+        .doesNotThrowAnyException();
+  }
+
+  @Test
+  void validateConfigChannelTypes_acceptsValidShapes() {
+    assertThatCode(
+            () -> {
+              ProactiveConfigParser.validateConfigChannelTypes(
+                  Map.of("channels", List.of("CHAT", "EMAIL")));
+              ProactiveConfigParser.validateConfigChannelTypes(
+                  Map.of("channels", List.of(Map.of("type", "CHAT"), Map.of("type", "WEBHOOK"))));
+              ProactiveConfigParser.validateConfigChannelTypes(Map.of());
+              ProactiveConfigParser.validateConfigChannelTypes(Map.of("channels", List.of()));
+              ProactiveConfigParser.validateConfigChannelTypes(null);
+            })
         .doesNotThrowAnyException();
   }
 }

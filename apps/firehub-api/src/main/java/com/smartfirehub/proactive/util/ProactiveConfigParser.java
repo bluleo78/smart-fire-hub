@@ -65,7 +65,33 @@ public class ProactiveConfigParser {
    * 알아봐 체크가 풀리고 저장 때 검증이 실패하는 등 어긋난다. 호출부가 정규화된 getter 를 잘못 골라 이 검증이 느슨해지지 않게 원문 추출과 검증을 한 곳에 둔다.
    */
   public static void validateConfigChannelTypes(Map<String, Object> config) {
-    validateChannelTypes(parseRaw(config).stream().map(ChannelConfig::type).toList());
+    if (config == null) return;
+    Object channelsObj = config.get("channels");
+    // 키가 없거나 null 이면 채널 미지정으로 본다(기존 동작). 그 밖의 목록 아닌 값은 읽기에서 「필터 없음」이 되어 모든 채널로 발송되므로 거부한다.
+    if (channelsObj == null) return;
+    if (!(channelsObj instanceof List<?> list)) {
+      throw new IllegalArgumentException("channels 는 목록이어야 합니다: " + channelsObj);
+    }
+    // 왜: 읽기 경로(parseRaw)는 첫 원소의 모양으로 형식을 고르고 나머지·type 없는 항목을 조용히 건너뛴다.
+    // 검증이 같은 규칙을 따라 하면 틀린 항목이 그대로 저장되므로, 여기서는 모든 원소를 직접 보고 형식이 섞인 목록도 거부한다.
+    List<String> types = new ArrayList<>();
+    boolean hasString = false;
+    boolean hasMap = false;
+    for (Object element : list) {
+      if (element instanceof String s) {
+        hasString = true;
+        types.add(s);
+      } else if (element instanceof Map<?, ?> m && m.get("type") instanceof String t) {
+        hasMap = true;
+        types.add(t);
+      } else {
+        throw new IllegalArgumentException("채널 항목은 문자열이거나 문자열 type 을 가진 객체여야 합니다: " + element);
+      }
+    }
+    if (hasString && hasMap) {
+      throw new IllegalArgumentException("channels 는 문자열 목록이거나 객체 목록이어야 하며 두 형식을 섞을 수 없습니다: " + list);
+    }
+    validateChannelTypes(types);
   }
 
   /** type 을 정규화하지 않고 받은 그대로 파싱한다. type 이 없는(null) 항목만 건너뛴다. */
