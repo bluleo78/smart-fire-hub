@@ -48,11 +48,13 @@ export function registerProactiveTools(
         channels: z
           .array(z.enum(['CHAT', 'EMAIL', 'WEBHOOK']))
           .optional()
-          .describe('전달 채널 목록 (기본: ["CHAT"]). CHAT/EMAIL/WEBHOOK만 지원'),
+          .describe(
+            '전달 채널 목록(미지정 = 작업 주인에게 채팅 CHAT). 서버에는 config.channels 로 저장된다. CHAT/EMAIL/WEBHOOK만 지원',
+          ),
         config: z
           .record(z.string(), z.unknown())
           .optional()
-          .describe('JSON 설정 (deliveryChannels, advancedOptions 등). 생략 시 빈 객체로 전송됨'),
+          .describe('JSON 설정 (channels, advancedOptions 등). 채널은 channels 인자로 주면 config.channels 로 저장된다 — 둘을 함께 주면 config.channels 가 우선하고 channels 인자는 무시된다. 생략 시 빈 객체로 전송됨'),
       },
       async (args: {
         name: string;
@@ -83,12 +85,14 @@ export function registerProactiveTools(
         channels: z
           .array(z.enum(['CHAT', 'EMAIL', 'WEBHOOK']))
           .optional()
-          .describe('전달 채널 목록. CHAT/EMAIL/WEBHOOK만 지원'),
+          .describe(
+            '전달 채널 목록. 주면 기존 설정은 그대로 두고 채널만 바꾼다(config.channels 로 저장). CHAT/EMAIL/WEBHOOK만 지원',
+          ),
         enabled: z.boolean().optional().describe('활성화 여부'),
         config: z
           .record(z.string(), z.unknown())
           .optional()
-          .describe('JSON 설정 (deliveryChannels, advancedOptions 등)'),
+          .describe('JSON 설정 (channels, advancedOptions 등). config 와 channels 를 함께 주면 config.channels 가 우선하고 channels 인자는 무시된다'),
       },
       async (args: {
         id: number;

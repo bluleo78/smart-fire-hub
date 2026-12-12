@@ -15,6 +15,61 @@ function isDuplicateNameError(error: unknown): boolean {
 }
 
 /**
+ * 채널 type 비교용 정규화 — 서버(ProactiveConfigParser.normalizeType)가 읽을 때 쓰는 trim + 대문자와 같은 규칙이다(WD-1480).
+ */
+function normalizeChannelType(type: string): string {
+  return type.trim().toUpperCase();
+}
+
+/**
+ * 채널 항목 하나의 type 을 읽는다 — 문자열이면 그 자체, 객체면 type 문자열, 그 밖이면 undefined.
+ */
+function channelTypeOf(item: unknown): string | undefined {
+  if (typeof item === 'string') return item;
+  const type = (item as { type?: unknown } | null)?.type;
+  return typeof type === 'string' ? type : undefined;
+}
+
+/**
+ * channels 만 바꾸는 갱신에서 기존 config.channels 와 새 문자열 목록을 type 별로 합친다(WD-1480).
+ * 웹 편집기는 항목을 객체({type, recipientUserIds, recipientEmails, attachPdf, webhook 설정 …})로 저장하므로,
+ * 목록을 통째로 문자열로 바꾸면 수신자·첨부·웹훅 설정이 말없이 사라진다. 그래서
+ * - 새 목록에 남은 type 은 기존 항목을 모두 그대로 유지하고(같은 type 이 여럿이면 — url 이 다른 WEBHOOK 둘 등 — 전부),
+ * - 새 목록에 없는 type 은 빼며, 새 type 은 추가한다. 결과 순서는 새 목록 순서다.
+ * - 유지하는 항목의 type 은 서버가 읽을 때 쓰는 정식 이름(trim + 대문자)으로 바꿔 보낸다 — 옛 저장값 「email」·「 EMAIL」을
+ *   그대로 보내면 저장 검증(validateConfigChannelTypes)이 400 으로 거절한다.
+ * - 기존에 객체가 하나라도 있으면 전체를 객체로 통일한다(서버가 섞인 목록을 거부). 같은 type 이 문자열과 객체로 겹치면 객체만 남긴다.
+ * - 기존이 배열이 아니거나 type 있는 항목이 없으면 기존은 무시하고 새 문자열 목록을 그대로 쓴다.
+ */
+function mergeChannelsByType(existing: unknown, next: string[]): unknown[] {
+  if (!Array.isArray(existing)) return next;
+  // 정식 type → 그 type 의 기존 항목들(원래 순서).
+  const byType = new Map<string, unknown[]>();
+  let hasObject = false;
+  for (const item of existing) {
+    const raw = channelTypeOf(item);
+    if (raw === undefined) continue;
+    if (typeof item !== 'string') hasObject = true;
+    const key = normalizeChannelType(raw);
+    byType.set(key, [...(byType.get(key) ?? []), item]);
+  }
+  if (byType.size === 0) return next;
+  const result: unknown[] = [];
+  // 정식 type 으로 중복을 없애되 새 목록의 첫 등장 순서를 지킨다.
+  for (const key of new Set(next.map(normalizeChannelType))) {
+    const items = byType.get(key) ?? [];
+    const objects = items.filter((i) => typeof i !== 'string');
+    if (objects.length > 0) {
+      for (const obj of objects) result.push({ ...(obj as object), type: key });
+    } else {
+      // 기존 항목이 없거나 문자열뿐이다 — 객체 목록이면 {type} 객체로, 아니면 문자열 하나로 둔다.
+      result.push(hasObject ? { type: key } : key);
+    }
+  }
+  return result;
+}
+
+/**
  * 시도 번호별 양식 이름 — 1번째는 그대로, 2번째부터 「이름 (2)」「이름 (3)」 …(WD-824)
  * 200 단위(UTF-16, 서버 @Size 기준 — WD-699)를 넘으면 이름 쪽만 잘라 맞추고, 「 양식」 꼬리와 번호는 항상 남긴다.
  * 길이는 String.length(UTF-16 단위)로 센다. 이모지는 2단위라 코드 포인트로 세면 서버보다 짧게 세어 400 이 난다.
@@ -140,7 +195,13 @@ export function createProactiveApi(client: AxiosInstance) {
     }): Promise<unknown> {
       // 서버 CreateProactiveJobRequest.config는 @NotNull이므로 누락 시 400 발생.
       // MCP 도구 호출 측에서 config를 생략해도 빈 객체를 기본값으로 주입한다 (#244).
-      const payload = { ...data, config: data.config ?? {} };
+      // WD-1480: 서버 요청에는 최상위 channels 칸이 없어 그대로 보내면 버려지고 config 가 {} 로 저장돼
+      // 서버가 「채널 없음」으로 읽는다. 그래서 channels 인자를 config.channels 로 옮기고 최상위에서는 뺀다.
+      // config.channels 가 이미 있으면 호출자가 직접 정한 값이므로 덮어쓰지 않고, 둘 다 없으면 기본 CHAT 을 넣는다.
+      const { channels, ...rest } = data;
+      const config: Record<string, unknown> = { ...(data.config ?? {}) };
+      if (config.channels === undefined) config.channels = channels ?? ['CHAT'];
+      const payload = { ...rest, config };
       const response = await client.post('/proactive/jobs', payload);
       return response.data;
     },
@@ -155,6 +216,8 @@ export function createProactiveApi(client: AxiosInstance) {
         channels?: string[];
         enabled?: boolean;
         config?: Record<string, unknown>;
+        // 편집을 시작할 때 읽은 작업의 updatedAt(WD-364 낙관적 잠금). 주지 않으면 channels 만 바꾸는 갱신이 GET 응답의 값을 쓴다.
+        expectedUpdatedAt?: string;
       },
     ): Promise<unknown> {
       // WD-192: 끄기만 하는 요청은 전용 끄기 API(proactive:read)로 보낸다 — PUT 은 proactive:write 가 필요해, 쓰기 권한을
@@ -165,7 +228,29 @@ export function createProactiveApi(client: AxiosInstance) {
         return { id, enabled: false, success: true };
       }
       // UpdateProactiveJobRequest.config는 nullable이지만, MCP에서 명시적으로 전달된 경우만 보냄.
-      const response = await client.put(`/proactive/jobs/${id}`, data);
+      // WD-1480: 생성과 같은 이유로 최상위 channels 는 서버가 버린다 — 어느 경우에도 보내지 않고 config.channels 로 옮긴다.
+      const { channels, ...rest } = data;
+      if (channels === undefined) {
+        const response = await client.put(`/proactive/jobs/${id}`, rest);
+        return response.data;
+      }
+      let config: Record<string, unknown>;
+      if (rest.config) {
+        // 호출자가 config 를 함께 줬으면 그 config 에 config.channels 가 없을 때만 채운다(GET 불필요).
+        config = { ...rest.config };
+        if (config.channels === undefined) config.channels = channels;
+      } else {
+        // channels 만 오면 서버가 config 를 통째로 교체할 수 있으므로, 기존 config(이상 탐지 설정 등)를 읽어
+        // 채널만 바꿔 보낸다 — 안 읽으면 채널만 바꾸려다 다른 설정이 지워진다.
+        const current = await client.get(`/proactive/jobs/${id}`);
+        const job = current.data as { config?: Record<string, unknown> | null; updatedAt?: string } | null;
+        const existing = job?.config;
+        config = { ...(existing ?? {}), channels: mergeChannelsByType(existing?.channels, channels) };
+        // 읽고-고쳐-쓰는 사이 웹 편집기가 같은 작업을 저장했으면 그 값을 옛 config 로 덮어쓰지 않도록, 읽은 시각을 낙관적 잠금으로 보낸다.
+        // 어긋나면 서버가 409 로 거절하고, 그 메시지가 도구 오류로 에이전트에게 전해진다(에이전트가 다시 읽어 시도한다).
+        rest.expectedUpdatedAt ??= job?.updatedAt;
+      }
+      const response = await client.put(`/proactive/jobs/${id}`, { ...rest, config });
       return response.data;
     },
     async deleteSmartJob(id: number): Promise<unknown> {

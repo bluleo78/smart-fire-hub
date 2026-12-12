@@ -256,3 +256,235 @@ describe('양식 이름 읽기 부분 실패·경계 (WD-842)', () => {
     expect(sent).toEqual(['X 양식', 'X 양식 (431)']);
   });
 });
+
+/**
+ * 스마트 작업 도구의 channels 인자 저장 위치(WD-1480).
+ * 서버 요청 DTO 에는 최상위 channels 칸이 없어 그대로 보내면 버려지고 config 가 {} 로 저장된다 —
+ * 도구가 channels 를 config.channels 로 옮겨 보내는지 요청 본문을 캡처해 확인한다.
+ */
+describe('createSmartJob·updateSmartJob channels → config.channels (WD-1480)', () => {
+  let client: FireHubApiClient;
+  const base = { name: 'J', prompt: 'p', cronExpression: '0 9 * * *' };
+
+  beforeEach(() => {
+    nock.cleanAll();
+    client = new FireHubApiClient(BASE_URL, TOKEN, USER_ID);
+  });
+
+  afterEach(() => {
+    nock.cleanAll();
+  });
+
+  /** 지정한 메서드·경로의 요청 본문을 캡처하는 nock 인터셉터를 건다. */
+  function capture(method: 'post' | 'put', path: string, reply: object = { id: 1 }) {
+    const holder: { body?: Record<string, unknown> } = {};
+    nock(BASE_URL)[method](path, (b: Record<string, unknown>) => {
+      holder.body = b;
+      return true;
+    }).reply(200, reply);
+    return holder;
+  }
+
+  it('createSmartJob 은 channels ["EMAIL"] 을 config.channels 로 보내고 최상위 channels 는 보내지 않는다', async () => {
+    const sent = capture('post', '/proactive/jobs');
+    await client.createSmartJob({ ...base, channels: ['EMAIL'] });
+    expect((sent.body?.config as Record<string, unknown>).channels).toEqual(['EMAIL']);
+    expect('channels' in (sent.body ?? {})).toBe(false);
+  });
+
+  it('createSmartJob 은 channels 도 config.channels 도 없으면 ["CHAT"] 을 넣는다', async () => {
+    const sent = capture('post', '/proactive/jobs');
+    await client.createSmartJob({ ...base });
+    expect(sent.body?.config).toEqual({ channels: ['CHAT'] });
+  });
+
+  it('createSmartJob 은 config.channels 가 이미 있으면 그것을 쓴다', async () => {
+    const sent = capture('post', '/proactive/jobs');
+    await client.createSmartJob({
+      ...base,
+      channels: ['EMAIL'],
+      config: { channels: [{ type: 'WEBHOOK' }] },
+    });
+    expect((sent.body?.config as Record<string, unknown>).channels).toEqual([{ type: 'WEBHOOK' }]);
+    expect('channels' in (sent.body ?? {})).toBe(false);
+  });
+
+  it('createSmartJob 은 다른 config 키를 보존한다', async () => {
+    const sent = capture('post', '/proactive/jobs');
+    await client.createSmartJob({ ...base, channels: ['EMAIL'], config: { advanced: true } });
+    expect(sent.body?.config).toEqual({ advanced: true, channels: ['EMAIL'] });
+  });
+
+  it('updateSmartJob 은 channels 만 오면 GET 으로 읽은 기존 config 에 channels 만 바꿔 PUT 한다', async () => {
+    nock(BASE_URL)
+      .get('/proactive/jobs/7')
+      .reply(200, { id: 7, config: { anomaly: { enabled: true }, channels: ['CHAT'] } });
+    const sent = capture('put', '/proactive/jobs/7', { id: 7 });
+    await client.updateSmartJob(7, { channels: ['EMAIL'] });
+    expect(sent.body?.config).toEqual({ anomaly: { enabled: true }, channels: ['EMAIL'] });
+    expect('channels' in (sent.body ?? {})).toBe(false);
+  });
+
+  /** GET 으로 기존 config 를 돌려주고, channels 만 바꾼 PUT 이 보낸 config 를 돌려준다. */
+  async function putAfterGet(existingConfig: unknown, channels: string[]) {
+    nock(BASE_URL).get('/proactive/jobs/7').reply(200, { id: 7, config: existingConfig });
+    const sent = capture('put', '/proactive/jobs/7', { id: 7 });
+    await client.updateSmartJob(7, { channels });
+    return sent.body?.config;
+  }
+
+  /** 웹 편집기가 저장하는 객체형 channels(수신자·첨부·알 수 없는 키 포함) 예시. */
+  const objectChannels = () => [
+    { type: 'EMAIL', recipientEmails: ['boss@x.com'], attachPdf: true, futureKey: { a: 1 } },
+    { type: 'CHAT', recipientUserIds: [5, 6] },
+  ];
+  const chatObj = { type: 'CHAT', recipientUserIds: [5, 6] };
+  const emailObj = {
+    type: 'EMAIL',
+    recipientEmails: ['boss@x.com'],
+    attachPdf: true,
+    futureKey: { a: 1 },
+  };
+
+  // 기존 config → 새 channels → 기대 config. 합치기 규칙(type 별 유지·제거·추가, 형식 통일)을 한 표로 고정한다.
+  it.each<[string, unknown, string[], unknown]>([
+    [
+      '객체형 기존 channels 를 type 별로 유지한다(수신자·첨부·알 수 없는 키 보존, 새 목록 순서)',
+      { channels: objectChannels() },
+      ['CHAT', 'EMAIL'],
+      { channels: [chatObj, emailObj] },
+    ],
+    [
+      '새 목록에 없는 type 의 객체를 뺀다',
+      { channels: objectChannels() },
+      ['CHAT'],
+      { channels: [chatObj] },
+    ],
+    [
+      '기존이 객체 목록이면 새 type 을 {type} 객체로 붙이고 문자열을 섞지 않는다',
+      { channels: objectChannels() },
+      ['CHAT', 'WEBHOOK'],
+      { channels: [chatObj, { type: 'WEBHOOK' }] },
+    ],
+    [
+      '기존이 객체·문자열 혼합이어도 객체 목록으로 통일한다',
+      { channels: ['CHAT', { type: 'EMAIL', attachPdf: true }] },
+      ['CHAT', 'EMAIL'],
+      { channels: [{ type: 'CHAT' }, { type: 'EMAIL', attachPdf: true }] },
+    ],
+    [
+      '기존이 문자열 목록이면 결과도 문자열 목록이다',
+      { channels: ['CHAT', 'EMAIL'] },
+      ['EMAIL', 'WEBHOOK'],
+      { channels: ['EMAIL', 'WEBHOOK'] },
+    ],
+    [
+      '기존 channels 가 배열이 아니면 새 문자열 목록을 그대로 쓴다',
+      { advanced: true, channels: 'CHAT' },
+      ['EMAIL'],
+      { advanced: true, channels: ['EMAIL'] },
+    ],
+    [
+      'type 없는 기존 항목뿐이면 기존을 무시하고 새 목록을 그대로 쓴다',
+      { channels: [{ foo: 1 }, { type: 3 }] },
+      ['EMAIL', 'CHAT'],
+      { channels: ['EMAIL', 'CHAT'] },
+    ],
+    [
+      '새 channels 의 중복 type 은 한 번만 넣는다(객체 목록일 때 문자열 항목은 객체로 통일)',
+      { channels: ['CHAT', { type: 'EMAIL', recipientEmails: ['a@x.com'] }] },
+      ['EMAIL', 'EMAIL', 'CHAT'],
+      { channels: [{ type: 'EMAIL', recipientEmails: ['a@x.com'] }, { type: 'CHAT' }] },
+    ],
+    [
+      '옛 소문자·공백 type 도 같은 type 으로 봐 수신자 설정을 지키고, 유지하는 항목의 type 은 정식 이름으로 보낸다',
+      { channels: [{ type: ' email', recipientEmails: ['a@x.com'] }] },
+      ['EMAIL'],
+      { channels: [{ type: 'EMAIL', recipientEmails: ['a@x.com'] }] },
+    ],
+    [
+      '같은 type 이 여럿이면(url 이 다른 WEBHOOK 둘) 남는 type 의 항목을 모두 유지한다',
+      {
+        channels: [
+          { type: 'WEBHOOK', url: 'https://a.example/hook' },
+          { type: 'CHAT' },
+          { type: 'webhook', url: 'https://b.example/hook' },
+        ],
+      },
+      ['WEBHOOK', 'EMAIL'],
+      {
+        channels: [
+          { type: 'WEBHOOK', url: 'https://a.example/hook' },
+          { type: 'WEBHOOK', url: 'https://b.example/hook' },
+          { type: 'EMAIL' },
+        ],
+      },
+    ],
+    [
+      '같은 type 이 문자열과 객체로 겹치면 설정이 든 객체를 남긴다',
+      { channels: ['CHAT', { type: 'CHAT', recipientUserIds: [5] }] },
+      ['CHAT'],
+      { channels: [{ type: 'CHAT', recipientUserIds: [5] }] },
+    ],
+    ['기존 config 가 null 이어도 {channels} 로 저장한다', null, ['EMAIL'], { channels: ['EMAIL'] }],
+  ])('updateSmartJob 은 %s', async (_name, existing, channels, expected) => {
+    expect(await putAfterGet(existing, channels)).toEqual(expected);
+  });
+
+  it('updateSmartJob 은 GET 응답의 updatedAt 을 expectedUpdatedAt 으로 보낸다(낙관적 잠금)', async () => {
+    nock(BASE_URL)
+      .get('/proactive/jobs/7')
+      .reply(200, { id: 7, updatedAt: '2026-12-12T06:34:58.292037', config: { channels: ['CHAT'] } });
+    const sent = capture('put', '/proactive/jobs/7', { id: 7 });
+    await client.updateSmartJob(7, { channels: ['EMAIL'] });
+    expect(sent.body?.expectedUpdatedAt).toBe('2026-12-12T06:34:58.292037');
+  });
+
+  it('updateSmartJob 은 호출자가 준 expectedUpdatedAt 을 GET 응답 값보다 우선한다', async () => {
+    nock(BASE_URL)
+      .get('/proactive/jobs/7')
+      .reply(200, { id: 7, updatedAt: '2026-12-12T06:34:58', config: {} });
+    const sent = capture('put', '/proactive/jobs/7', { id: 7 });
+    await client.updateSmartJob(7, { channels: ['EMAIL'], expectedUpdatedAt: '2026-12-12T01:00:00' });
+    expect(sent.body?.expectedUpdatedAt).toBe('2026-12-12T01:00:00');
+  });
+
+  it('updateSmartJob 은 읽은 뒤 다른 곳에서 저장돼 서버가 409 로 거절하면 오류로 알린다', async () => {
+    nock(BASE_URL)
+      .get('/proactive/jobs/7')
+      .reply(200, { id: 7, updatedAt: '2026-12-12T06:34:58', config: {} });
+    nock(BASE_URL)
+      .put('/proactive/jobs/7')
+      .reply(409, { message: '다른 곳에서 먼저 저장했습니다. 새로 고친 뒤 다시 시도하세요' });
+    await expect(client.updateSmartJob(7, { channels: ['EMAIL'] })).rejects.toThrow(/다른 곳에서 먼저 저장/);
+  });
+
+  it('updateSmartJob 은 config 와 channels 가 함께 오면 config.channels 가 없을 때만 채운다(GET 없음)', async () => {
+    // GET 을 등록하지 않았으므로 호출되면 nock 이 연결을 막아 실패한다.
+    const sent1 = capture('put', '/proactive/jobs/7', { id: 7 });
+    await client.updateSmartJob(7, { channels: ['EMAIL'], config: { advanced: true } });
+    expect(sent1.body?.config).toEqual({ advanced: true, channels: ['EMAIL'] });
+    expect('channels' in (sent1.body ?? {})).toBe(false);
+    expect('expectedUpdatedAt' in (sent1.body ?? {})).toBe(false); // GET 이 없으니 낙관적 잠금 값도 없다
+
+    const sent2 = capture('put', '/proactive/jobs/7', { id: 7 });
+    await client.updateSmartJob(7, {
+      channels: ['EMAIL'],
+      config: { channels: [{ type: 'WEBHOOK' }] },
+    });
+    expect(sent2.body?.config).toEqual({ channels: [{ type: 'WEBHOOK' }] });
+  });
+
+  it('updateSmartJob 은 channels 가 없으면 GET 없이 그대로 PUT 한다', async () => {
+    const sent = capture('put', '/proactive/jobs/7', { id: 7 });
+    await client.updateSmartJob(7, { name: 'N' });
+    expect(sent.body).toEqual({ name: 'N' });
+  });
+
+  it('updateSmartJob 은 enabled:false 단독이면 POST /disable 로 보낸다', async () => {
+    const scope = nock(BASE_URL).post('/proactive/jobs/7/disable').reply(200);
+    const result = await client.updateSmartJob(7, { enabled: false });
+    expect(scope.isDone()).toBe(true);
+    expect(result).toEqual({ id: 7, enabled: false, success: true });
+  });
+});

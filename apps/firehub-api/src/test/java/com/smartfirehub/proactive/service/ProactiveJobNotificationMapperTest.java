@@ -471,7 +471,8 @@ class ProactiveJobNotificationMapperTest {
             false);
 
     List<NotificationRequest> requests =
-        ProactiveJobNotificationMapper.toRequests(job, 100L, sampleResult(), audience, ALL_RECEIVABLE);
+        ProactiveJobNotificationMapper.toRequests(
+            job, 100L, sampleResult(), audience, ALL_RECEIVABLE);
 
     assertThat(requests).hasSize(2);
     NotificationRequest open = requests.get(0);
@@ -577,14 +578,30 @@ class ProactiveJobNotificationMapperTest {
     assertThat(req.recipients()).extracting(Recipient::userId).containsExactly(99L);
   }
 
-  /** 수신자가 하나도 없으면(채널 설정이 비면) 요청도 없다. */
+  /** WD-1480: 채널 설정이 없거나 비면 작업 주인에게 채팅만 보낸다 — 읽기 기본값이라 직접 경로와 같은 규칙이다. */
+  @Test
+  void toRequests_noChannelsConfig_defaultsToOwnerChat() {
+    List<Map<String, Object>> configs =
+        List.of(Map.<String, Object>of(), Map.<String, Object>of("channels", List.of()));
+    for (Map<String, Object> config : configs) {
+      ProactiveJobResponse job = sampleJob(config, 99L);
+
+      NotificationRequest req = single(job, 100L, sampleResult(), ALL_VISIBLE);
+
+      assertThat(req.recipients()).hasSize(1);
+      assertThat(req.recipients().get(0).userId()).isEqualTo(99L);
+      assertThat(req.recipients().get(0).requestedChannels()).containsExactly(ChannelType.CHAT);
+    }
+  }
+
+  /** 수신자가 하나도 없으면(받을 수 있는 수신자가 없으면) 요청도 없다. */
   @Test
   void toRequests_noRecipients_emptyList() {
-    ProactiveJobResponse job = sampleJob(Map.of("channels", List.of()), 99L);
+    ProactiveJobResponse job = sampleJob(Map.of("channels", List.of("CHAT")), 99L);
 
     assertThat(
             ProactiveJobNotificationMapper.toRequests(
-                job, 100L, sampleResult(), ALL_VISIBLE, ALL_RECEIVABLE))
+                job, 100L, sampleResult(), ALL_VISIBLE, ids -> List.of()))
         .isEmpty();
   }
 

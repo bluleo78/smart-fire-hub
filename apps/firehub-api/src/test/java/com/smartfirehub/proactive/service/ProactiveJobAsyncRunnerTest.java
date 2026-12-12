@@ -753,6 +753,45 @@ class ProactiveJobAsyncRunnerTest {
     verify(chatChannel, never()).deliver(any(), any(), any(), any());
   }
 
+  /**
+   * WD-1480: 직접 경로 — 채널이 없는 작업(config 비어 있음)은 CHAT 만 보낸다. 예전에는 「필터 없음」이라 등록된 모든 채널(EMAIL 포함)로 갔다.
+   */
+  @Test
+  void execute_directPath_noChannelsConfig_deliversChatOnly() {
+    stubResultForDelivery();
+    DeliveryChannel emailChannel = mock(DeliveryChannel.class);
+    lenient().when(emailChannel.type()).thenReturn("EMAIL");
+    org.springframework.test.util.ReflectionTestUtils.setField(
+        runner, "deliveryChannels", List.of(chatChannel, emailChannel));
+    stubJobWithConfig(Map.of());
+
+    runner.executeJob(JOB_ID, USER_ID, null);
+
+    verify(chatChannel).deliver(any(), eq(EXECUTION_ID), any(), any());
+    verify(emailChannel, never()).deliver(any(), any(), any(), any());
+    verify(executionRepository).updateDeliveredChannels(EXECUTION_ID, List.of("CHAT"));
+  }
+
+  /** WD-1480: 아웃박스 경로 — 채널이 없는 작업도 작업 주인에게 CHAT 요청 하나를 적재한다(예전에는 아무것도 안 보냈다). */
+  @Test
+  void execute_outboxPath_noChannelsConfig_enqueuesOwnerChat() {
+    stubResultForDelivery();
+    org.springframework.test.util.ReflectionTestUtils.setField(
+        runner, "notificationOutboxEnabled", true);
+    stubJobWithConfig(Map.of());
+
+    runner.executeJob(JOB_ID, USER_ID, null);
+
+    ArgumentCaptor<com.smartfirehub.notification.NotificationRequest> captor =
+        ArgumentCaptor.forClass(com.smartfirehub.notification.NotificationRequest.class);
+    verify(notificationDispatcher).enqueue(captor.capture());
+    assertThat(captor.getValue().recipients()).hasSize(1);
+    assertThat(captor.getValue().recipients().get(0).userId()).isEqualTo(USER_ID);
+    assertThat(captor.getValue().recipients().get(0).requestedChannels())
+        .containsExactly(com.smartfirehub.notification.ChannelType.CHAT);
+    verify(executionRepository).updateDeliveredChannels(EXECUTION_ID, List.of("CHAT"));
+  }
+
   /** 받을 수 있는 사용자 응답 — 아웃박스 수신자 거르기 시험용(WD-1469). */
   private static UserResponse activeUser(long id) {
     return new UserResponse(

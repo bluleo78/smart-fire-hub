@@ -78,20 +78,55 @@ class ProactiveConfigParserTest {
   // parseChannels - edge cases
   // ---------------------------------------------------------------------------
 
-  @Test
-  void parseNullConfig_returnsEmpty() {
-    assertThat(ProactiveConfigParser.parseChannels(null)).isEmpty();
+  /** WD-1480: 채널이 없다는 모든 표기(config null·키 없음·null·빈 목록)는 「작업 주인에게 채팅」 하나로 읽는다. */
+  private static void assertDefaultChat(List<ChannelConfig> result) {
+    assertThat(result).hasSize(1);
+    assertThat(result.get(0).type()).isEqualTo("CHAT");
+    assertThat(result.get(0).recipientUserIds()).isEmpty();
+    assertThat(result.get(0).recipientEmails()).isEmpty();
+    assertThat(result.get(0).attachPdf()).isFalse();
   }
 
   @Test
-  void parseEmptyConfig_returnsEmpty() {
-    assertThat(ProactiveConfigParser.parseChannels(Map.of())).isEmpty();
+  void parseNullConfig_defaultsToChat() {
+    assertDefaultChat(ProactiveConfigParser.parseChannels(null));
   }
 
   @Test
-  void parseEmptyChannelsList_returnsEmpty() {
+  void parseEmptyConfig_defaultsToChat() {
+    assertDefaultChat(ProactiveConfigParser.parseChannels(Map.of()));
+  }
+
+  @Test
+  void parseEmptyChannelsList_defaultsToChat() {
     Map<String, Object> config = Map.of("channels", List.of());
+    assertDefaultChat(ProactiveConfigParser.parseChannels(config));
+  }
+
+  @Test
+  void parseNullChannelsValue_defaultsToChat() {
+    Map<String, Object> config = new HashMap<>();
+    config.put("channels", null);
+    assertDefaultChat(ProactiveConfigParser.parseChannels(config));
+  }
+
+  /** 목록이 아닌 값은 기본값을 붙이지 않는다 — 저장 검증이 막는 입력이라 읽기에서는 아무 데도 안 간다. */
+  @Test
+  void parseNonListChannels_staysEmpty() {
+    assertThat(ProactiveConfigParser.parseChannels(Map.of("channels", "CHAT"))).isEmpty();
+  }
+
+  /** type 없는 항목만 있는 목록은 「항목이 있는 목록」이라 기본값이 붙지 않는다. */
+  @Test
+  void parseItemsWithoutType_staysEmpty() {
+    Map<String, Object> config =
+        Map.of("channels", List.of(Map.of("recipientUserIds", List.of(1L))));
     assertThat(ProactiveConfigParser.parseChannels(config)).isEmpty();
+  }
+
+  @Test
+  void getChannelTypes_withoutChannels_isChatOnly() {
+    assertThat(ProactiveConfigParser.getChannelTypes(Map.of())).containsExactly("CHAT");
   }
 
   // ---------------------------------------------------------------------------

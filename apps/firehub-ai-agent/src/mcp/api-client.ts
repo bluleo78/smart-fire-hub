@@ -1095,6 +1095,8 @@ export class FireHubApiClient {
       channels?: string[];
       enabled?: boolean;
       config?: Record<string, unknown>;
+      // 편집을 시작할 때 읽은 작업의 updatedAt(WD-364 낙관적 잠금, WD-1480)
+      expectedUpdatedAt?: string;
     },
   ) {
     return this._proactive.updateSmartJob(id, data);

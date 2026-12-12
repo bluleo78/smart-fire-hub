@@ -34,7 +34,8 @@ describe('proactiveApi (via FireHubApiClient)', () => {
   it('createSmartJob calls POST /proactive/jobs', async () => {
     const body = { name: 'j', prompt: 'p', cronExpression: '0 9 * * *' };
     const mock = { id: 1, ...body };
-    // config 누락 시 자동으로 빈 객체 {}가 주입되어야 한다 (#244)
+    // config 누락 시에도 config 객체가 항상 주입되어야 한다 (#244).
+    // WD-1480: 채널도 없으면 빈 객체가 아니라 기본 채널(CHAT)이 config.channels 로 들어간다.
     nock(BASE_URL)
       .post(
         '/proactive/jobs',
@@ -42,7 +43,7 @@ describe('proactiveApi (via FireHubApiClient)', () => {
           reqBody.name === 'j' &&
           typeof reqBody.config === 'object' &&
           reqBody.config !== null &&
-          Object.keys(reqBody.config as Record<string, unknown>).length === 0,
+          JSON.stringify(reqBody.config) === JSON.stringify({ channels: ['CHAT'] }),
       )
       .reply(201, mock);
     const result = await client.createSmartJob(body);
