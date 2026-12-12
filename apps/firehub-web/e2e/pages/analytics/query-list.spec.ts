@@ -798,6 +798,8 @@ test.describe('쿼리 목록 페이지', () => {
     // 오류 행은 검색 0건 안내가 아니다 — WD-1422 로 오류 행에도 「검색 초기화」가 붙지만, 0건 안내 문구는 없다
     await expect(page.getByRole('button', { name: '검색 초기화' })).toBeVisible();
     await expect(page.getByText('저장된 쿼리가 없습니다.')).toHaveCount(0);
+    // 검색 빈 문구(«'…'에 대한 결과가 없습니다»)도 없다 — 오류 행이 검색 0건 안내 자리를 대신하는지 둘 다 확인한다 (리뷰 후속 ①)
+    await expect(page.getByText(/에 대한 결과가 없습니다/)).toHaveCount(0);
     await expect(searchBox).toBeEnabled();
 
     // 검색어를 바꿔 새 조회가 성공하면 실패 안내가 사라지고 행이 보인다

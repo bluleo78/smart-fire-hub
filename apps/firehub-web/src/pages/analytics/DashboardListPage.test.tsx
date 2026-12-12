@@ -25,11 +25,15 @@ const permissionsHandler = http.get('/api/v1/auth/me/permissions', () => HttpRes
  */
 function listOutcome() {
   let current: { status: number; body: unknown } = { status: 500, body: { message: '서버 오류' } };
-  const handler = http.get('/api/v1/analytics/dashboards', () =>
-    HttpResponse.json(current.body as object, { status: current.status }),
-  );
+  /** 시험 중에 들어온 목록 GET 주소 — 초기화 뒤 재조회가 어떤 파라미터로 갔는지 잡아 보는 기록(리뷰 후속 ②·③) */
+  const seen: string[] = [];
+  const handler = http.get('/api/v1/analytics/dashboards', ({ request }) => {
+    seen.push(request.url);
+    return HttpResponse.json(current.body as object, { status: current.status });
+  });
   return {
     handler,
+    seen,
     setOutcome: (next: { status: number; body: unknown }) => {
       current = next;
     },
@@ -53,6 +57,9 @@ describe('대시보드 목록 — 오류 행 검색 초기화 (WD-1422)', () => 
     await user.type(screen.getByPlaceholderText(SEARCH_PLACEHOLDER), '검색어');
     const reset = await screen.findByRole('button', { name: '검색 초기화' }, { timeout: 5_000 });
 
+    // 걸린 검색어는 목록 요청에도 실렸다 — 주소(q=) 단언은 검색어를 URL 에 안 써서 늘 통과하므로(리뷰 후속 ②) API 로 실려 갔는지로 잡는다
+    await expect.poll(() => list.seen.some((url) => new URL(url).searchParams.get('search') === '검색어'), { timeout: 5_000 }).toBe(true);
+
     // 누르기 전에 다음 응답을 성공으로 바꿔 둔다 — 재조회 없이는 성공 행이 나올 수 없다
     list.setOutcome({
       status: 200,
@@ -65,7 +72,10 @@ describe('대시보드 목록 — 오류 행 검색 초기화 (WD-1422)', () => 
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '검색 초기화' })).not.toBeInTheDocument();
     expect(screen.getByPlaceholderText(SEARCH_PLACEHOLDER)).toHaveValue('');
-    // 검색어·쪽이 주소에 남지 않는다 — 이 목록은 검색어를 component 상태로 두므로 주소는 처음부터 쿼리를 갖지 않는다
-    expect(window.location.search).not.toContain('q=');
+    // 초기화 뒤 재조회는 검색어 없이 간다 — 주소(q=) 단언은 늘 통과한다(리뷰 후속 ②).
+    // 「필터/검색 → API 파라미터 검증」대로 마지막 요청 파라미터로 확인한다(리뷰 후속 ③)
+    const afterReset = new URL(list.seen.at(-1) ?? '');
+    expect(afterReset.searchParams.has('search')).toBe(false);
+    expect(afterReset.searchParams.get('page')).toBe('0');
   });
 });
