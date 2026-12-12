@@ -281,7 +281,7 @@ public class ProactiveJobAsyncRunner {
         // 볼 수 있으면 수신자 id 를 모아 한 번에 판정한다(실행 행을 사람 수만큼 읽지 않는다). 직접 경로가 같은 audience 를 쓴다.
         DeliveryAudience audience = buildAudience(job, executionId, access);
 
-        // DeliveryChannel 호출 (config.channels 필터링)
+        // DeliveryChannel 호출 (config.channels 에 든 채널만)
         List<String> configChannels = ProactiveConfigParser.getChannelTypes(job.config());
         // notification.outbox.enabled=true → 새 Dispatcher 경로 (비동기 Outbox + Worker).
         // false → 기존 직접 호출 경로 유지 (회귀 안전, Stage 1 마이그레이션 중).
@@ -334,7 +334,9 @@ public class ProactiveJobAsyncRunner {
           }
         } else {
           for (DeliveryChannel channel : deliveryChannels) {
-            if (configChannels.isEmpty() || configChannels.contains(channel.type())) {
+            // 채널이 없는 작업(키 없음·null·빈 목록)은 읽기(ProactiveConfigParser)에서 CHAT 하나가 되므로 configChannels 가 비지 않는다.
+            // 비는 경우는 목록이 아닌 값·type 없는 항목뿐일 때이고, 그때는 아무 데도 보내지 않는 게 맞다(예전 「비면 전부」는 아웃박스 경로와 갈렸다).
+            if (configChannels.contains(channel.type())) {
               try {
                 channel.deliver(job, executionId, result, audience);
                 deliveredChannels.add(channel.type());

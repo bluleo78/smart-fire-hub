@@ -35,18 +35,26 @@ public class ProactiveConfigParser {
   public record ChannelConfig(
       String type, List<Long> recipientUserIds, List<String> recipientEmails, boolean attachPdf) {}
 
+  /** 채널이 지정되지 않은 작업의 읽기 기본값 — 수신자 미지정(= 작업 주인)의 채팅 하나(WD-1480). */
+  private static final List<ChannelConfig> DEFAULT_CHANNELS =
+      List.of(new ChannelConfig("CHAT", List.of(), List.of(), false));
+
   /**
    * config JSONB에서 채널 설정 목록 파싱.
    *
    * <p>채널 type 은 읽을 때 trim + 대문자로 정규화한다(저장값은 그대로). 아웃박스 경로(매퍼)는 대소문자를 구분하지 않고 직접 발송 경로는 구분해
    * `"email"` 같은 저장값을 서로 다르게 보던 결함(WD-1471)을, 두 경로가 같은 규칙으로 읽게 해 막는다.
    *
-   * <p>정규화 뒤 빈 type 항목도 type "" 로 그대로 돌려준다(WD-1477) — 항목이 있었는데 빈 목록이 되면 「channels 없음」(필터 없음)과 구별되지
-   * 않기 때문이다.
+   * <p>정규화 뒤 빈 type 항목도 type "" 로 그대로 돌려준다(WD-1477) — 항목이 있었는데 사라지면 「채널 없음」과 구별되지 않기 때문이다.
+   *
+   * <p>채널이 없다는 모든 표기(config null·channels 키 없음·값 null·빈 목록)는 작업 주인에게 채팅({@code CHAT})만 보내는 항목 하나로
+   * 읽는다 (WD-1480). 아웃박스 경로(매퍼)와 직접 발송 경로가 예전에는 「채널 없음」을 각각 「아무 데도 안 보냄」·「모든 채널로 보냄」으로 달리 읽었다 — 한
+   * 곳(읽기)에서 기본값을 정해 두 경로가 같은 규칙을 보게 한다. 목록이 아닌 값이나 읽을 항목이 하나도 없는 목록은 기본값을 붙이지 않고 어느 채널에도 맞지
+   * 않는 type "" 자리 항목 하나로 읽어 아무 데도 보내지 않는다(WD-1478·1479).
    *
    * @param config job.config() 맵
-   * @return 채널 설정 목록. config가 null이거나 channels가 없으면(null·빈 목록 포함) 빈 리스트 = 필터 없음. channels 가 목록이
-   *     아니거나 읽을 항목이 하나도 없으면 어느 채널에도 맞지 않는 type "" 자리 항목 하나(WD-1477·1478·1479).
+   * @return 채널 설정 목록. 채널이 없으면 작업 주인에게 채팅 하나(CHAT). channels 가 목록이 아니거나 읽을 항목이 하나도 없으면 type "" 자리 항목
+   *     하나(WD-1477·1478·1479).
    */
   public static List<ChannelConfig> parseChannels(Map<String, Object> config) {
     return parseRaw(config).stream()
@@ -71,7 +79,8 @@ public class ProactiveConfigParser {
   public static void validateConfigChannelTypes(Map<String, Object> config) {
     if (config == null) return;
     Object channelsObj = config.get("channels");
-    // 키가 없거나 null 이면 채널 미지정으로 본다(기존 동작). 그 밖의 목록 아닌 값은 읽기에서 「필터 없음」이 되어 모든 채널로 발송되므로 거부한다.
+    // 키가 없거나 null 이면 채널 미지정으로 본다(기존 동작). 그 밖의 목록 아닌 값은 읽기에서 채널이 없는 것으로 취급돼 아무 데도 발송되지 않으므로(기본 채팅도
+    // 붙지 않는다) 거부한다.
     if (channelsObj == null) return;
     if (!(channelsObj instanceof List<?> list)) {
       throw new IllegalArgumentException("channels 는 목록이어야 합니다: " + channelsObj);
@@ -103,16 +112,18 @@ public class ProactiveConfigParser {
    * type 을 정규화하지 않고 받은 그대로 파싱한다. 목록은 원소마다 자기 형식(String 구 형식, Map 신 형식)으로 읽는다(WD-1479) — 첫 원소로 형식을
    * 고르면 섞인 목록에서 다른 형식의 채널이 조용히 빠졌다. type 이 없는(null) 항목과 String·Map 이 아닌 원소는 건너뛴다.
    *
-   * <p>channels 키가 없거나 null·빈 목록이면 빈 목록(= 필터 없음). 목록이 아닌 값이거나(WD-1479) 비어 있지 않은 목록인데 읽을 수 있는 항목이
-   * 하나도 없으면(WD-1478) type "" 자리 항목 하나를 돌려줘 「channels 없음」과 구별한다.
+   * <p>config null·channels 키 없음·null·빈 목록이면 작업 주인의 채팅 하나(WD-1480). 목록이 아닌 값이거나(WD-1479) 비어 있지 않은 목록인데 읽을 수
+   * 있는 항목이 하나도 없으면(WD-1478) type "" 자리 항목 하나를 돌려줘 아무 데도 보내지 않는다.
    */
   private static List<ChannelConfig> parseRaw(Map<String, Object> config) {
-    if (config == null) return List.of();
+    // 왜 읽기에서 기본값을 정하나: 채널이 없는 작업을 두 발송 경로가 서로 다르게 읽던 불일치(WD-1480)를 한 규칙으로 없애기 위해서다.
+    if (config == null) return DEFAULT_CHANNELS;
     Object channelsObj = config.get("channels");
-    if (channelsObj == null) return List.of();
-    // 목록이 아닌 값(문자열·맵 등)은 빈 목록으로 읽지 않는다. 빈 목록은 필터 없음 = 모든 채널 발송이라 위험하다(WD-1479).
+    // 키가 없거나 null 이거나 빈 목록이면 작업 주인에게 채팅만 보낸다(WD-1480).
+    if (channelsObj == null) return DEFAULT_CHANNELS;
+    // 목록이 아닌 값(문자열·맵 등)은 기본값을 붙이지 않고 어느 채널에도 맞지 않는 자리 항목으로 읽는다 — 저장 검증(WD-1474)이 막는 입력이다(WD-1479).
     if (!(channelsObj instanceof List<?> list)) return List.of(placeholder());
-    if (list.isEmpty()) return List.of();
+    if (list.isEmpty()) return DEFAULT_CHANNELS;
 
     List<ChannelConfig> result = new ArrayList<>();
     for (Object element : list) {

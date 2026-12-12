@@ -78,20 +78,55 @@ class ProactiveConfigParserTest {
   // parseChannels - edge cases
   // ---------------------------------------------------------------------------
 
-  @Test
-  void parseNullConfig_returnsEmpty() {
-    assertThat(ProactiveConfigParser.parseChannels(null)).isEmpty();
+  /** WD-1480: 채널이 없다는 모든 표기(config null·키 없음·null·빈 목록)는 「작업 주인에게 채팅」 하나로 읽는다. */
+  private static void assertDefaultChat(List<ChannelConfig> result) {
+    assertThat(result).hasSize(1);
+    assertThat(result.get(0).type()).isEqualTo("CHAT");
+    assertThat(result.get(0).recipientUserIds()).isEmpty();
+    assertThat(result.get(0).recipientEmails()).isEmpty();
+    assertThat(result.get(0).attachPdf()).isFalse();
   }
 
   @Test
-  void parseEmptyConfig_returnsEmpty() {
-    assertThat(ProactiveConfigParser.parseChannels(Map.of())).isEmpty();
+  void parseNullConfig_defaultsToChat() {
+    assertDefaultChat(ProactiveConfigParser.parseChannels(null));
   }
 
   @Test
-  void parseEmptyChannelsList_returnsEmpty() {
+  void parseEmptyConfig_defaultsToChat() {
+    assertDefaultChat(ProactiveConfigParser.parseChannels(Map.of()));
+  }
+
+  @Test
+  void parseEmptyChannelsList_defaultsToChat() {
     Map<String, Object> config = Map.of("channels", List.of());
-    assertThat(ProactiveConfigParser.parseChannels(config)).isEmpty();
+    assertDefaultChat(ProactiveConfigParser.parseChannels(config));
+  }
+
+  @Test
+  void parseNullChannelsValue_defaultsToChat() {
+    Map<String, Object> config = new HashMap<>();
+    config.put("channels", null);
+    assertDefaultChat(ProactiveConfigParser.parseChannels(config));
+  }
+
+  /** 목록이 아닌 값은 기본값을 붙이지 않는다 — 저장 검증이 막는 입력이라 읽기에서는 자리 항목(type "")이 되어 아무 데도 안 간다(WD-1479). */
+  @Test
+  void parseNonListChannels_noDefault() {
+    assertThat(ProactiveConfigParser.getChannelTypes(Map.of("channels", "CHAT"))).containsExactly("");
+  }
+
+  /** type 없는 항목만 있는 목록은 「항목이 있는 목록」이라 기본값이 붙지 않고 자리 항목(type "")이 된다(WD-1478). */
+  @Test
+  void parseItemsWithoutType_noDefault() {
+    Map<String, Object> config =
+        Map.of("channels", List.of(Map.of("recipientUserIds", List.of(1L))));
+    assertThat(ProactiveConfigParser.getChannelTypes(config)).containsExactly("");
+  }
+
+  @Test
+  void getChannelTypes_withoutChannels_isChatOnly() {
+    assertThat(ProactiveConfigParser.getChannelTypes(Map.of())).containsExactly("CHAT");
   }
 
   // ---------------------------------------------------------------------------
@@ -333,15 +368,16 @@ class ProactiveConfigParserTest {
       assertThat(ProactiveConfigParser.getChannelTypes(config)).containsExactly("");
       assertThat(ProactiveConfigParser.parseChannels(config)).hasSize(1);
     }
-    // 읽을 수 있는 항목이 있으면 그것만, channels 없음·빈 목록은 그대로
+    // 읽을 수 있는 항목이 있으면 그것만, channels 없음·빈 목록은 작업 주인의 채팅 하나(WD-1480)
     assertThat(
             ProactiveConfigParser.getChannelTypes(
                 Map.of(
                     "channels",
                     List.of(Map.of("type", "CHAT"), Map.of("recipientUserIds", List.of(1))))))
         .containsExactly("CHAT");
-    assertThat(ProactiveConfigParser.getChannelTypes(Map.of())).isEmpty();
-    assertThat(ProactiveConfigParser.getChannelTypes(Map.of("channels", List.of()))).isEmpty();
+    assertThat(ProactiveConfigParser.getChannelTypes(Map.of())).containsExactly("CHAT");
+    assertThat(ProactiveConfigParser.getChannelTypes(Map.of("channels", List.of())))
+        .containsExactly("CHAT");
   }
 
   /** WD-1479: 목록이 아닌 channels 는 필터 없음이 아니라 type "" 자리 항목이고, 섞인 형식 목록은 원소마다 읽는다. */
@@ -364,11 +400,11 @@ class ProactiveConfigParserTest {
             ProactiveConfigParser.getChannelTypes(
                 Map.of("channels", List.of(Map.of("recipientUserIds", List.of(1)), "CHAT"))))
         .containsExactly("CHAT");
-    // channels 키 없음·null·빈 목록은 필터 없음(빈 목록)
+    // channels 키 없음·null 은 작업 주인의 채팅 하나(WD-1480)
     Map<String, Object> nullChannels = new HashMap<>();
     nullChannels.put("channels", null);
-    assertThat(ProactiveConfigParser.getChannelTypes(nullChannels)).isEmpty();
-    assertThat(ProactiveConfigParser.getChannelTypes(Map.of())).isEmpty();
+    assertThat(ProactiveConfigParser.getChannelTypes(nullChannels)).containsExactly("CHAT");
+    assertThat(ProactiveConfigParser.getChannelTypes(Map.of())).containsExactly("CHAT");
   }
 
   /** WD-1471: 쓰기 검증은 원문으로 한다 — 소문자·빈·공백 type 은 거부하고 정식 표기는 통과한다(읽기만 정규화). */
