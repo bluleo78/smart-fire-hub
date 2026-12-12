@@ -2342,6 +2342,83 @@ class PipelineAsyncRunnerTest {
     verifyNoInteractions(outputSwapLock);
   }
 
+  /** 출력 데이터셋이 있는 PYTHON 스텝 픽스처 — 로드 전략만 호출부에서 넘겨 판정 대상(loadStrategy)이 그대로 드러나게 한다. */
+  private PipelineStepResponse pythonStepWithStrategy(
+      Long id, String name, Long outputDatasetId, String loadStrategy) {
+    return new PipelineStepResponse(
+        id,
+        name,
+        null,
+        "PYTHON",
+        "print('x')",
+        outputDatasetId,
+        null,
+        List.of(),
+        List.of(),
+        0,
+        loadStrategy,
+        null,
+        null,
+        null,
+        null);
+  }
+
+  /** WD-1447: 실행기를 끈 로컬 경로도 해석할 수 없는 로드 전략(예: upsert)을 교체로 읽지 않는다 — 운영(실행기 켬)과 같은 「명시적 REPLACE 만 교체」. */
+  @Test
+  void 실행기_꺼진_PYTHON_해석불가_로드전략은_임시테이블없이_출력에_추가한다() {
+    Long outputDatasetId = 741L;
+    Long userId = 1L;
+    PipelineStepResponse step =
+        pythonStepWithStrategy(7410L, "py-legacy", outputDatasetId, "upsert");
+
+    when(permissionChecker.hasPermission(userId, "pipeline:python_execute")).thenReturn(true);
+    when(datasetRepository.findTableNameById(outputDatasetId))
+        .thenReturn(Optional.of("out1447_legacy"));
+    when(pythonExecutor.run("print('x')", 2))
+        .thenReturn(new PythonScriptExecutor.RunResult(0, "[{\"v\": 1}]", ""));
+    when(localPythonOutputLoader.load(eq("out1447_legacy"), eq("[{\"v\": 1}]"), any()))
+        .thenReturn(1L);
+
+    String status = runner.executeStep(7411L, step, 74L, "TestPipeline", userId, false);
+
+    assertThat(status).isEqualTo("COMPLETED");
+    // 교체가 아니다 — 임시 테이블·맞바꿈 없이 출력 테이블에 그대로 적재한다.
+    verify(dataTableService, never()).createTempTable(anyString());
+    verify(dataTableService, never()).finishReplace(anyString(), anyString(), anyLong());
+    verifyNoInteractions(outputSwapLock);
+    verify(localPythonOutputLoader).load(eq("out1447_legacy"), eq("[{\"v\": 1}]"), any());
+  }
+
+  /**
+   * WD-1447: 같은 해석 불가 로드 전략(예: upsert)의 실행기 켠 경로 — 「명시적 REPLACE 만 교체」 판정을 로컬 경로와 같은 파일에서
+   * 고정한다. 교체가 아니면 실행기는 임시 테이블이 아닌 출력 테이블 자체를 적재 대상(output_table)으로 받는다.
+   */
+  @Test
+  void 실행기_켜진_PYTHON_해석불가_로드전략은_임시테이블없이_출력에_적재한다() {
+    Long outputDatasetId = 742L;
+    Long userId = 1L;
+    PipelineStepResponse step =
+        pythonStepWithStrategy(7420L, "py-legacy-on", outputDatasetId, "upsert");
+
+    when(permissionChecker.hasPermission(userId, "pipeline:python_execute")).thenReturn(true);
+    when(datasetRepository.findTableNameById(outputDatasetId))
+        .thenReturn(Optional.of("out1447_legacy_on"));
+    when(executorClient.executePython(anyMap(), anyInt()))
+        .thenReturn(new ExecutorClient.PythonExecuteResult(true, "", 0, null, 1L, 1));
+
+    String status = runner.executeStep(7421L, step, 74L, "TestPipeline", userId, true);
+
+    assertThat(status).isEqualTo("COMPLETED");
+    // 교체가 아니다 — 임시 테이블·맞바꿈 없이 출력 테이블에 그대로 적재한다.
+    verify(dataTableService, never()).createTempTable(anyString());
+    verify(dataTableService, never()).finishReplace(anyString(), anyString(), anyLong());
+    // 실행기 요청의 적재 대상은 임시 테이블(runTemp)이 아니라 출력 테이블 자체다(REPLACE 일 때와 구분되는 한 가지).
+    @SuppressWarnings("unchecked")
+    ArgumentCaptor<Map<String, Object>> pyRequest = ArgumentCaptor.forClass(Map.class);
+    verify(executorClient).executePython(pyRequest.capture(), anyInt());
+    assertThat(pyRequest.getValue()).containsEntry("output_table", "out1447_legacy_on");
+  }
+
   /**
    * 로컬 스크립트가 비정상 종료하면 적재·임시 테이블 없이 실패한다. 오류에는 stderr(traceback)가 실린다(출력 있음 → stderr 만, executor
    * 규칙).
