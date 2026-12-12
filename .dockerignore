@@ -39,9 +39,14 @@ Thumbs.db
 snapshots/
 
 # Test files (not needed in production)
+# 이미지 빌드의 tsc -b 는 tsconfig.test.json 도 검사한다. 테스트 파일만 들어오고 그 도우미(src/test)가
+# 빠지면 TS2307 로 빌드가 멈추므로, 도우미를 쓰는 파일(.test.tsx·web vitest.setup.ts)도 함께 뺀다 (WD-1468)
 **/*.test.ts
+**/*.test.tsx
 **/*.spec.ts
+**/*.spec.tsx
 **/src/test/
+apps/firehub-web/vitest.setup.ts
 
 # Java build artifacts
 **/*.class
