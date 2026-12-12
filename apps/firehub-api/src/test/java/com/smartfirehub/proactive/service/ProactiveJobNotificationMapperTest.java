@@ -1021,10 +1021,14 @@ class ProactiveJobNotificationMapperTest {
     assertThat(recipients).extracting(Recipient::userId).containsExactly(10L);
   }
 
-  /** 수신 사용자가 없어도 조회는 한 번(빈 id 목록) 불리고 결과는 빈 목록이다(WD-1472). */
+  /**
+   * 수신 사용자가 없어도 조회는 한 번(빈 id 목록) 불리고 사용자 수신자는 없다(WD-1472). 채널이 빈 목록이면 소유자 CHAT 이 되므로(WD-1480)
+   * 외부 주소만 적은 EMAIL 채널로 「사용자 없음」을 만든다 — 외부 주소를 적으면 소유자 기본값이 붙지 않는다(WD-1466).
+   */
   @Test
   void activeUsers_calledOnceEvenWithoutUsers() {
-    ProactiveJobResponse job = sampleJob(Map.of("channels", List.of()), 99L);
+    ProactiveJobResponse job =
+        sampleJob(channelConfig("EMAIL", List.of(), List.of("ext@example.com")), 99L);
     List<List<Long>> calls = new ArrayList<>();
 
     List<Recipient> recipients =
@@ -1036,7 +1040,8 @@ class ProactiveJobNotificationMapperTest {
             });
 
     assertThat(calls).isEqualTo(List.of(List.of()));
-    assertThat(recipients).isEmpty();
+    // 남는 것은 외부 주소 수신자 하나뿐이다(사용자 id 없음)
+    assertThat(recipients).extracting(Recipient::userId).containsOnlyNulls().hasSize(1);
   }
 
   @Test
