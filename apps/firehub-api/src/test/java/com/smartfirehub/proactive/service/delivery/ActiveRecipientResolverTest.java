@@ -113,6 +113,29 @@ class ActiveRecipientResolverTest extends IntegrationTestBase {
     assertThat(got.get(suspendedEmail.toLowerCase())).containsExactly(suspended);
   }
 
+  /**
+   * WD-1459 리뷰 후속: 저장된 주소 앞뒤에 탭·줄바꿈이 붙어 있어도(SQL trim 은 공백만 지운다) 발송 규칙(addressKey)과 같게 같은 주소로 찾는다 —
+   * 놓치면 그 구성원의 더 엄격한 판정이 빠져 가리지 않는 쪽으로 열린다. 그 주소를 포함만 하는 더 긴 주소의 구성원은 섞이지 않는다.
+   */
+  @Test
+  void membersByEmail_storedAddressPaddedWithTabNewline_isMatched() {
+    long padded = member("rr_p1");
+    long longer = member("rr_p2");
+    String address = "rr-pad-" + System.nanoTime() + "@example.com";
+    dsl.execute(
+        "update \"user\" set email = ? where id = ?", "\t" + address.toUpperCase() + "\n", padded);
+    dsl.execute("update \"user\" set email = ? where id = ?", "x" + address, longer);
+
+    var got =
+        TenantRlsTestSupport.runInTenantTransaction(
+            fixtureTransactionTemplate,
+            DEFAULT_TEST_TENANT_ID,
+            () -> resolver.membersByEmail(List.of(" " + address + " ")));
+
+    assertThat(got).containsOnlyKeys(address);
+    assertThat(got.get(address)).containsExactly(padded);
+  }
+
   @Test
   void membersByEmail_emptyInput_returnsEmpty() {
     assertThat(resolver.membersByEmail(List.of())).isEmpty();

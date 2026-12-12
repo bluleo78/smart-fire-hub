@@ -1375,6 +1375,94 @@ class EmailDeliveryChannelTest {
     verify(pdfExportService, never()).generatePdf(any(), anyString());
   }
 
+  /**
+   * WD-1459 리뷰 후속: 수신자를 비워 소유자 기본 주소로 보낼 때, 그 주소를 BLOCKED 구성원과 함께 쓰면(ownerEmail=BLOCKED) 소유자 개인 판정이
+   * VISIBLE 이어도 가린 메일이 나간다 — 전문·PDF 가 그 주소로 가지 않는다.
+   */
+  @Test
+  void deliver_ownerDefaultAddressSharedWithBlockedMember_sendsMasked() throws Exception {
+    stubGroupedEnv();
+    when(recipientResolver.activeUsers(List.of(1L)))
+        .thenReturn(List.of(makeUser(1L, "Owner", "Owner@Example.com")));
+    ProactiveJobResponse job =
+        makeJob(
+            1L,
+            Map.of(
+                "channels",
+                List.of(
+                    Map.of(
+                        "type",
+                        "EMAIL",
+                        "recipientUserIds",
+                        List.of(),
+                        "recipientEmails",
+                        List.of(),
+                        "attachPdf",
+                        true))));
+    DeliveryAudience audience =
+        new DeliveryAudience(
+            1L,
+            ReportDeliveryAccess.VISIBLE,
+            Map.of(),
+            Map.of(),
+            ReportDeliveryAccess.BLOCKED,
+            Map.of(),
+            false);
+
+    emailDeliveryChannel.deliver(job, 1L, makeSecretHtmlResult(), audience);
+
+    Map<String, MimeMessage> sent = sentMailsByRecipient(1);
+    assertThat(sent.keySet()).containsExactly("Owner@Example.com");
+    assertThat(sent.get("Owner@Example.com").getSubject()).endsWith("] Test Job");
+    assertThat(hasPdf(sent.get("Owner@Example.com"))).isFalse();
+    assertThat(capturedContexts(1).get(0).getVariable("contentNotice"))
+        .isEqualTo(blockedMail("PDF 첨부"));
+    verify(pdfExportService, never()).generatePdf(any(), anyString());
+  }
+
+  /**
+   * WD-1459 리뷰 후속: 등록 수신자의 메일은 주소 공유를 합친 메일 판정(emailRecipients)을 쓴다 — 개인 판정(CHAT 용)이 VISIBLE 이어도 메일
+   * 판정이 BLOCKED 면 가린 메일이 나간다.
+   */
+  @Test
+  void deliver_registeredRecipientUsesFoldedEmailVerdict() throws Exception {
+    stubGroupedEnv();
+    when(recipientResolver.activeUsers(List.of(10L)))
+        .thenReturn(List.of(makeUser(10L, "A", ADDR_A)));
+    ProactiveJobResponse job =
+        makeJob(
+            1L,
+            Map.of(
+                "channels",
+                List.of(
+                    Map.of(
+                        "type",
+                        "EMAIL",
+                        "recipientUserIds",
+                        List.of(10),
+                        "recipientEmails",
+                        List.of(),
+                        "attachPdf",
+                        true))));
+    DeliveryAudience audience =
+        new DeliveryAudience(
+            1L,
+            ReportDeliveryAccess.VISIBLE,
+            Map.of(10L, ReportDeliveryAccess.VISIBLE),
+            Map.of(10L, ReportDeliveryAccess.BLOCKED),
+            null,
+            Map.of(),
+            false);
+
+    emailDeliveryChannel.deliver(job, 1L, makeSecretHtmlResult(), audience);
+
+    Map<String, MimeMessage> sent = sentMailsByRecipient(1);
+    assertThat(sent.keySet()).containsExactly(ADDR_A);
+    assertThat(sent.get(ADDR_A).getSubject()).endsWith("] Test Job");
+    assertThat(hasPdf(sent.get(ADDR_A))).isFalse();
+    verify(pdfExportService, never()).generatePdf(any(), anyString());
+  }
+
   /** 소유자가 열 수 없으면 외부 주소를 포함해 모든 수신자가 가린 메일 한 묶음을 받는다(예전 동작). */
   @Test
   void deliver_ownerBlocked_allMasked() throws Exception {

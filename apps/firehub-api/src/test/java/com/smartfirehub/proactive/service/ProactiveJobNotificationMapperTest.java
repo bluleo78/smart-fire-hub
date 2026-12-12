@@ -413,6 +413,130 @@ class ProactiveJobNotificationMapperTest {
         .containsExactly("ext@example.com");
   }
 
+  /**
+   * WD-1459 리뷰 후속: 메일 판정(주소 공유를 합친 값)이 개인 판정과 다르면 그 사용자를 EMAIL 만 가진 Recipient(메일 판정 묶음)와 나머지 채널
+   * Recipient(개인 판정 묶음)로 나눈다 — CHAT 은 가리지 않고, 메일에는 원문이 실리지 않는다.
+   */
+  @Test
+  void toRequests_emailVerdictDiffers_splitsEmailFromOtherChannels() {
+    ProactiveJobResponse job = sampleJob(chatEmailConfig(List.of(10), List.of()), 99L);
+    DeliveryAudience audience =
+        new DeliveryAudience(
+            99L,
+            ReportDeliveryAccess.VISIBLE,
+            Map.of(10L, ReportDeliveryAccess.VISIBLE),
+            Map.of(10L, ReportDeliveryAccess.BLOCKED),
+            null,
+            Map.of(),
+            false);
+
+    List<NotificationRequest> requests =
+        ProactiveJobNotificationMapper.toRequests(job, 100L, sampleResult(), audience);
+
+    assertThat(requests).hasSize(2);
+    NotificationRequest open = requests.get(0);
+    NotificationRequest masked = requests.get(1);
+    assertThat(open.standardPayload().title()).isEqualTo("제목");
+    assertThat(open.recipients()).hasSize(1);
+    assertThat(open.recipients().get(0).userId()).isEqualTo(10L);
+    assertThat(open.recipients().get(0).requestedChannels()).containsExactly(ChannelType.CHAT);
+    // 나머지 채널 Recipient 는 기본 폴백 그대로
+    assertThat(open.recipients().get(0).suppressChatFallback()).isFalse();
+    assertThat(masked.standardPayload().summary())
+        .isEqualTo(ReportDeliveryAccess.BLOCKED.shortNotice());
+    assertThat(masked.recipients()).hasSize(1);
+    assertThat(masked.recipients().get(0).userId()).isEqualTo(10L);
+    assertThat(masked.recipients().get(0).requestedChannels()).containsExactly(ChannelType.EMAIL);
+    // 떼어 낸 EMAIL 은 CHAT 폴백을 막는다 — 메일 수신 거부여도 가린 중복 앱 알림이 생기지 않는다
+    assertThat(masked.recipients().get(0).suppressChatFallback()).isTrue();
+  }
+
+  /**
+   * WD-1459: EMAIL 만 받는 사용자는 메일 판정이 개인 판정과 달라도 나누지 않는다 — 메일 판정 묶음의 한 Recipient 이고, CHAT 폴백도 지금처럼
+   * 둔다(더 엄격한 메일 판정 payload 로).
+   */
+  @Test
+  void toRequests_emailOnlyUser_emailVerdictDiffers_noSplit_fallbackKept() {
+    Map<String, Object> config =
+        Map.of(
+            "channels",
+            List.of(
+                Map.of(
+                    "type",
+                    "EMAIL",
+                    "recipientUserIds",
+                    List.of(10),
+                    "recipientEmails",
+                    List.of())));
+    ProactiveJobResponse job = sampleJob(config, 99L);
+    DeliveryAudience audience =
+        new DeliveryAudience(
+            99L,
+            ReportDeliveryAccess.VISIBLE,
+            Map.of(10L, ReportDeliveryAccess.VISIBLE),
+            Map.of(10L, ReportDeliveryAccess.BLOCKED),
+            null,
+            Map.of(),
+            false);
+
+    NotificationRequest req = single(job, 100L, sampleResult(), audience);
+
+    assertThat(req.standardPayload().summary())
+        .isEqualTo(ReportDeliveryAccess.BLOCKED.shortNotice());
+    assertThat(req.recipients()).hasSize(1);
+    assertThat(req.recipients().get(0).requestedChannels()).containsExactly(ChannelType.EMAIL);
+    assertThat(req.recipients().get(0).suppressChatFallback()).isFalse();
+  }
+
+  /** 메일 판정이 개인 판정과 같으면 나누지 않는다 — 한 Recipient 에 채널을 묶은 그대로다. */
+  @Test
+  void toRequests_emailVerdictSame_keepsOneRecipient() {
+    ProactiveJobResponse job = sampleJob(chatEmailConfig(List.of(10), List.of()), 99L);
+    DeliveryAudience audience =
+        new DeliveryAudience(
+            99L,
+            ReportDeliveryAccess.VISIBLE,
+            Map.of(10L, ReportDeliveryAccess.BLOCKED),
+            Map.of(10L, ReportDeliveryAccess.BLOCKED),
+            null,
+            Map.of(),
+            false);
+
+    NotificationRequest req = single(job, 100L, sampleResult(), audience);
+
+    assertThat(req.recipients()).hasSize(1);
+    assertThat(req.recipients().get(0).requestedChannels())
+        .containsExactlyInAnyOrder(ChannelType.CHAT, ChannelType.EMAIL);
+    assertThat(req.recipients().get(0).suppressChatFallback()).isFalse();
+  }
+
+  /** EMAIL 만 받는 사용자는 메일 판정으로 묶이고, 소유자 기본 수신(수신자 미지정)의 메일은 ownerEmail 을 따른다. */
+  @Test
+  void toRequests_emailOnlyUserAndOwnerDefault_useEmailVerdicts() {
+    Map<String, Object> config =
+        Map.of(
+            "channels",
+            List.of(
+                Map.of(
+                    "type", "EMAIL", "recipientUserIds", List.of(), "recipientEmails", List.of())));
+    ProactiveJobResponse job = sampleJob(config, 99L);
+    DeliveryAudience audience =
+        new DeliveryAudience(
+            99L,
+            ReportDeliveryAccess.VISIBLE,
+            Map.of(),
+            Map.of(),
+            ReportDeliveryAccess.BLOCKED,
+            Map.of(),
+            false);
+
+    NotificationRequest req = single(job, 100L, sampleResult(), audience);
+
+    assertThat(req.standardPayload().summary())
+        .isEqualTo(ReportDeliveryAccess.BLOCKED.shortNotice());
+    assertThat(req.recipients()).extracting(Recipient::userId).containsExactly(99L);
+  }
+
   /** 수신자가 하나도 없으면(채널 설정이 비면) 요청도 없다. */
   @Test
   void toRequests_noRecipients_emptyList() {

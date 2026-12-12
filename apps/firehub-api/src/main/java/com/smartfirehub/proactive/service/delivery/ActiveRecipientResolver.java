@@ -6,9 +6,11 @@ import com.smartfirehub.user.repository.UserRepository;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
@@ -41,14 +43,12 @@ public class ActiveRecipientResolver {
     return userIds.stream().distinct().map(receivable::get).filter(Objects::nonNull).toList();
   }
 
-  /** 주소 검색 한 번에 읽는 구성원 수 — 부분 일치라 같은 글자를 포함한 다른 주소도 섞여 오므로 페이지를 넘기며 끝까지 읽는다. */
-  private static final int EMAIL_LOOKUP_PAGE_SIZE = 100;
-
   /**
    * 메일 주소가 같은 <b>테넌트 구성원</b>을 찾는다(WD-1459) — 외부 메일 칸에 적힌 주소가 등록 사용자의 것인지 가려 그 사용자의 열람 등급을 따르게 한다.
    *
    * <p>수신자로 고르지 않았거나 정지·비활성이어도 포함한다: 그 주소로 메일이 나가는 한 같은 사람이므로 판정에서 빠지면 안 되고, 더 넓게 찾는 쪽이 더 많이 가리는
-   * 쪽(안전한 쪽)이다. 비교는 {@link EmailDeliveryChannel#addressKey} 와 같은 규칙(공백 제거·대소문자 무시)이다.
+   * 쪽(안전한 쪽)이다. 비교는 {@link EmailDeliveryChannel#addressKey} 와 같은 규칙(공백 제거·대소문자 무시)이다 — 저장소에서 주소를
+   * 포함하는 후보를 넓게 받아 여기서 그 규칙으로 정확히 대조한다(SQL 의 trim 은 탭·줄바꿈을 지우지 않는다).
    *
    * @return 주소 키 → 그 주소를 쓰는 구성원 id(일치하는 구성원이 없는 주소는 키가 없다)
    */
@@ -57,23 +57,25 @@ public class ActiveRecipientResolver {
       return Map.of();
     }
     long tenantId = TenantContext.require("리포트 수신자 해석");
-    Map<String, List<Long>> result = new HashMap<>();
+    // 주소 키(공백 제거·소문자) 집합으로 후보를 한 번에 넓게 조회한다 — 주소마다 부분 일치 페이지 조회를 되풀이하지 않는다.
+    // DB 는 후보만 고른다: SQL 의 trim·소문자 규칙은 자바 addressKey 와 달라(탭·줄바꿈 등) 정확 일치로 고르면 같은 주소를 놓친다.
+    Set<String> keys = new LinkedHashSet<>();
     for (String address : addresses) {
       if (address == null || address.isBlank()) continue;
-      String key = EmailDeliveryChannel.addressKey(address);
-      if (result.containsKey(key)) continue;
-      List<Long> ids = new ArrayList<>();
-      for (int page = 0; ; page++) {
-        List<UserResponse> found =
-            userRepository.findAllPaginated(tenantId, key, page, EMAIL_LOOKUP_PAGE_SIZE);
-        for (UserResponse user : found) {
-          if (user.email() != null && key.equals(EmailDeliveryChannel.addressKey(user.email()))) {
-            ids.add(user.id());
-          }
-        }
-        if (found.size() < EMAIL_LOOKUP_PAGE_SIZE) break;
+      keys.add(EmailDeliveryChannel.addressKey(address));
+    }
+    if (keys.isEmpty()) {
+      return Map.of();
+    }
+    Map<String, List<Long>> result = new HashMap<>();
+    for (UserResponse user : userRepository.findMemberCandidatesByEmails(tenantId, keys)) {
+      if (user.email() == null) continue;
+      // 정확한 대조는 여기서 발송과 같은 규칙(addressKey)으로 한 번 한다 — 후보 중 다른 주소(포함만 하는 주소)는 버린다.
+      String key = EmailDeliveryChannel.addressKey(user.email());
+      if (keys.contains(key)) {
+        List<Long> ids = result.computeIfAbsent(key, k -> new ArrayList<>());
+        if (!ids.contains(user.id())) ids.add(user.id());
       }
-      if (!ids.isEmpty()) result.put(key, ids);
     }
     return result;
   }

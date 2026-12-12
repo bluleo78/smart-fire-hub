@@ -119,11 +119,12 @@ public class EmailDeliveryChannel implements DeliveryChannel {
       ChannelConfig cfg = emailConfig.get();
 
       // 등록 사용자 이메일 — 지금 받을 수 있는 멤버만(정지·제거 제외, WD-172). 사용자마다 자기 등급 판정을 쓴다(WD-1459).
+      // 메일은 주소로 나가므로 같은 주소를 쓰는 다른 구성원 판정까지 합친 메일 판정(forEmailUser)을 쓴다(WD-1459 리뷰 후속).
       for (UserResponse user : recipientResolver.activeUsers(cfg.recipientUserIds())) {
         String email = user.email();
         if (email == null || email.isBlank()) continue;
         toAddresses.add(email);
-        mergeAccess(accessByKey, email, audience.forUser(user.id()));
+        mergeAccess(accessByKey, email, audience.forEmailUser(user.id()));
       }
 
       // 외부 이메일 추가 — 개인 등급이 없어 소유자 판정을 쓰되, 그 주소가 테넌트 구성원의 주소면 그 구성원 판정과 더 엄격한 쪽을 쓴다.
@@ -163,8 +164,8 @@ public class EmailDeliveryChannel implements DeliveryChannel {
         return;
       }
       toAddresses.add(ownerEmail);
-      // 주인 본인에게는 주인 판정을 쓴다(WD-1459).
-      mergeAccess(accessByKey, ownerEmail, audience.forUser(job.userId()));
+      // 주인 주소에는 주인 판정과 그 주소를 함께 쓰는 다른 구성원 판정 중 더 엄격한 쪽을 쓴다(WD-1459 리뷰 후속).
+      mergeAccess(accessByKey, ownerEmail, audience.forEmailUser(job.userId()));
     }
 
     // 성공한 발송 수와 마지막 실패(WD-676) — 하나도 보내지 못했으면 예외로 알려 실행 기록에 「이메일로 전달됨」이 거짓으로 남지 않게 한다.

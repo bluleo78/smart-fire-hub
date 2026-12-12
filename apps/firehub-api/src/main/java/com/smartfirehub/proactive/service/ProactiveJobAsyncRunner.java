@@ -14,6 +14,7 @@ import com.smartfirehub.proactive.repository.ReportTemplateRepository;
 import com.smartfirehub.proactive.service.delivery.ActiveRecipientResolver;
 import com.smartfirehub.proactive.service.delivery.DeliveryAudience;
 import com.smartfirehub.proactive.service.delivery.DeliveryChannel;
+import com.smartfirehub.proactive.service.delivery.EmailDeliveryChannel;
 import com.smartfirehub.proactive.service.delivery.ReportDeliveryAccess;
 import com.smartfirehub.proactive.service.delivery.ReportDeliveryAccessResolver;
 import com.smartfirehub.proactive.util.ProactiveConfigParser;
@@ -23,6 +24,7 @@ import com.smartfirehub.settings.model.AiCredential;
 import com.smartfirehub.settings.service.AiCredentialService;
 import com.smartfirehub.settings.service.SettingsService;
 import com.smartfirehub.tenant.repository.TenantRepository;
+import com.smartfirehub.user.dto.UserResponse;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -387,7 +389,12 @@ public class ProactiveJobAsyncRunner {
    * 모두에게 UNKNOWN 을 적용(fail-closed — 전원 가림)한 채 발송을 계속한다. 로그에는 개인정보를 남기지 않는다.
    *
    * <p>외부 메일 주소가 테넌트 구성원의 주소와 같으면 그 구성원도 수신자와 함께 한 번에 판정한다 — 수신자로 고르지 않은 낮은 등급 구성원의 주소를 외부 칸에 적어
-   * 원문을 받는 길을 막는다. 주소 → 구성원 조회만 실패하면 외부 주소 전부를 UNKNOWN 과 더 엄격한 쪽으로 닫고 나머지 판정은 그대로 쓴다.
+   * 원문을 받는 길을 막는다.
+   *
+   * <p>메일 판정은 따로 만든다(WD-1459 리뷰 후속): 메일은 주소로 나가므로 등록 수신자와 소유자의 주소를 함께 쓰는 구성원 판정을 더 엄격한 쪽으로 합쳐
+   * {@code emailRecipients}·{@code ownerEmail} 에 담는다. CHAT 처럼 사용자 id 로 가는 채널이 쓰는 {@code recipients}
+   * 는 개인 판정 그대로 둔다 — 합친 판정을 쓰면 볼 수 있는 사람의 채팅까지 가려진다. 주소 → 구성원 조회가 실패하면 외부 주소와 메일 판정(등록 수신자·소유자)만
+   * UNKNOWN 과 더 엄격한 쪽으로 닫고 개인 판정은 그대로 쓴다.
    */
   private DeliveryAudience buildAudience(
       ProactiveJobResponse job, Long executionId, ReportDeliveryAccess access) {
@@ -395,26 +402,61 @@ public class ProactiveJobAsyncRunner {
       return DeliveryAudience.ofOwner(access);
     }
     try {
-      Map<String, List<Long>> externalUsers = Map.of();
-      boolean externalLookupFailed = false;
+      Set<Long> recipientIds = collectRecipientUserIds(job);
+      // 등록 수신자·소유자의 메일 주소 키 — 같은 주소를 쓰는 다른 구성원 판정과 함께 가리기 위해 주소 조회에 같이 넣는다.
+      // 소유자는 메일 수신자가 비었을 때의 기본 주소이자 수신자로 고를 수도 있는 사람이라 함께 찾는다.
+      Map<Long, String> addressKeys = new HashMap<>();
+      Map<String, List<Long>> sharedUsers = Map.of();
+      boolean lookupFailed = false;
       try {
-        externalUsers = recipientResolver.membersByEmail(collectExternalAddresses(job));
+        List<Long> withOwner = new ArrayList<>(recipientIds);
+        withOwner.add(job.userId());
+        for (UserResponse user : recipientResolver.activeUsers(withOwner)) {
+          if (user.email() != null && !user.email().isBlank()) {
+            addressKeys.put(user.id(), EmailDeliveryChannel.addressKey(user.email()));
+          }
+        }
+        Set<String> addresses = new LinkedHashSet<>(collectExternalAddresses(job));
+        addresses.addAll(addressKeys.values());
+        sharedUsers = recipientResolver.membersByEmail(addresses);
       } catch (RuntimeException e) {
-        externalLookupFailed = true;
+        lookupFailed = true;
         log.warn(
-            "외부 메일 주소의 구성원 조회 실패 — 외부 주소는 UNKNOWN 으로 가려 보낸다: execution={}, 원인={}",
+            "메일 주소의 구성원 조회 실패 — 외부 주소와 메일 수신자(등록 수신자·소유자)를 UNKNOWN 이상으로 가려 보낸다: execution={}, 원인={}",
             executionId,
             e.getClass().getSimpleName());
       }
       // 복사본에 더한다 — collectRecipientUserIds 의 반환 집합 가변성에 기대지 않는다.
-      Set<Long> toJudge = new LinkedHashSet<>(collectRecipientUserIds(job));
-      externalUsers.values().forEach(toJudge::addAll);
+      Set<Long> toJudge = new LinkedHashSet<>(recipientIds);
+      sharedUsers.values().forEach(toJudge::addAll);
+      // 소유자 주소도 조회하므로 소유자 id 가 공유 구성원으로 섞여 온다 — 소유자 판정은 이미 있고 forUser 가 먼저 돌려주므로 다시 판정하지 않는다.
+      toJudge.remove(job.userId());
+      Map<Long, ReportDeliveryAccess> verdicts =
+          reportDeliveryAccessResolver.resolveRecipients(executionId, toJudge);
+      // 개인 판정 묶음 — CHAT 등 사용자 id 채널과 공유 구성원 판정 조회(forUser)에 쓴다.
+      DeliveryAudience personal =
+          new DeliveryAudience(job.userId(), access, verdicts, sharedUsers, lookupFailed);
+      Map<Long, ReportDeliveryAccess> emailVerdicts = new HashMap<>(personal.recipients());
+      for (Long id : recipientIds) {
+        if (!emailVerdicts.containsKey(id)) continue; // 판정이 없으면 forEmailUser 가 UNKNOWN 으로 닫는다
+        emailVerdicts.put(
+            id, foldSharedAddress(personal, personal.forUser(id), addressKeys.get(id)));
+      }
+      ReportDeliveryAccess ownerEmail =
+          foldSharedAddress(personal, access, addressKeys.get(job.userId()));
+      if (lookupFailed) {
+        // 공유 여부를 알 수 없으므로 메일 판정만 닫는다 — 개인 판정(CHAT)은 주소와 무관하다.
+        emailVerdicts.replaceAll((id, v) -> v.stricter(ReportDeliveryAccess.UNKNOWN));
+        ownerEmail = ownerEmail.stricter(ReportDeliveryAccess.UNKNOWN);
+      }
       return new DeliveryAudience(
           job.userId(),
           access,
-          reportDeliveryAccessResolver.resolveRecipients(executionId, toJudge),
-          externalUsers,
-          externalLookupFailed);
+          personal.recipients(),
+          emailVerdicts,
+          ownerEmail,
+          sharedUsers,
+          lookupFailed);
     } catch (RuntimeException e) {
       log.warn(
           "수신자별 열람 판정 구성 실패 — 모두에게 UNKNOWN 으로 가려 발송한다: execution={}, 원인={}",
@@ -422,6 +464,27 @@ public class ProactiveJobAsyncRunner {
           e.getClass().getSimpleName());
       return DeliveryAudience.ofOwner(ReportDeliveryAccess.UNKNOWN);
     }
+  }
+
+  /**
+   * 한 주소로 보낼 판정에 「그 주소를 쓰는 구성원」의 개인 판정을 더 엄격한 쪽으로 합친다(WD-1459 리뷰 후속).
+   *
+   * <p>왜: 메일은 사용자 id 가 아니라 주소로 나간다 — 등급이 높은 수신자(또는 소유자)와 낮은 구성원이 같은 주소를 쓰면 그 주소로 원문이 나가 낮은 구성원도
+   * 읽는다. 그래서 주소를 공유하는 모두의 판정 중 가장 엄격한 것을 쓴다(판정이 없는 구성원은 {@link DeliveryAudience#forUser} 가
+   * UNKNOWN).
+   *
+   * @param addressKey 그 사람의 주소 키 — 주소가 없거나 조회하지 못했으면 null(합칠 것이 없다)
+   */
+  private static ReportDeliveryAccess foldSharedAddress(
+      DeliveryAudience personal, ReportDeliveryAccess base, String addressKey) {
+    ReportDeliveryAccess verdict = base;
+    if (addressKey == null) {
+      return verdict;
+    }
+    for (Long sharerId : personal.externalAddressUsers().getOrDefault(addressKey, List.of())) {
+      verdict = verdict.stricter(personal.forUser(sharerId));
+    }
+    return verdict;
   }
 
   /**

@@ -63,6 +63,35 @@ class RoutingResolverTest {
     assertThat(result.skippedReasons()).containsEntry(ChannelType.SLACK, "OPTED_OUT");
   }
 
+  /**
+   * WD-1459: CHAT 폴백을 막은 수신자(같은 사용자가 다른 Recipient 로 이미 앱 알림을 받음)는 EMAIL 이 수신 거부로 빠져도 CHAT 을 강제하지
+   * 않는다 — 빈 채널 목록, forced=false. 건너뛴 사유는 그대로 남는다.
+   */
+  @Test
+  void emailOptedOut_suppressChatFallback_resolvesNothing() {
+    when(preferenceRepo.isEnabled(USER_ID, ChannelType.EMAIL)).thenReturn(false);
+    Recipient r = new Recipient(USER_ID, null, EnumSet.of(ChannelType.EMAIL), true);
+
+    ResolvedRouting result = resolver.resolve(r);
+
+    assertThat(result.resolvedChannels()).isEmpty();
+    assertThat(result.forcedChatFallback()).isFalse();
+    assertThat(result.skippedReasons()).containsEntry(ChannelType.EMAIL, "OPTED_OUT");
+  }
+
+  /** 폴백을 막지 않은(기본) 수신자는 지금처럼 CHAT 으로 폴백한다. */
+  @Test
+  void emailOptedOut_defaultRecipient_stillForcesChatFallback() {
+    when(preferenceRepo.isEnabled(USER_ID, ChannelType.EMAIL)).thenReturn(false);
+    Recipient r = new Recipient(USER_ID, null, EnumSet.of(ChannelType.EMAIL));
+
+    ResolvedRouting result = resolver.resolve(r);
+
+    assertThat(r.suppressChatFallback()).isFalse();
+    assertThat(result.resolvedChannels()).containsExactly(ChannelType.CHAT);
+    assertThat(result.forcedChatFallback()).isTrue();
+  }
+
   @Test
   void slackEnabledWithoutBinding_forcesChatFallback() {
     when(bindingRepo.findActive(USER_ID, ChannelType.SLACK)).thenReturn(Optional.empty());

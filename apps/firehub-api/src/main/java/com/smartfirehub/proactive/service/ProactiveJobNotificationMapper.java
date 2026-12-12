@@ -38,9 +38,11 @@ public final class ProactiveJobNotificationMapper {
    * 실행 결과를 수신자 판정별 알림 요청 목록으로 변환한다.
    *
    * <p>수신자 펼치기(사용자별 채널 집합 + 외부 메일)는 그대로 두고, 펼친 수신자를 판정별로 묶는다 — 사용자는 {@link
-   * DeliveryAudience#forUser}, 외부 주소는 {@link DeliveryAudience#forExternal(String)}(주소가 테넌트 구성원의 메일
-   * 주소와 같으면 그 구성원 판정과 더 엄격한 쪽 — 수신자로 고르지 않았어도 같다). 묶음 순서는 처음 나온 순서(사용자 먼저, 외부 나중)이고, 한 사용자가 여러 채널을
-   * 골라도 한 Recipient 라 한 요청에 남는다. 소유자가 못 열면 모두 같은 판정이라 요청 하나로 나온다. 수신자가 없으면 빈 목록.
+   * DeliveryAudience#forUser}(EMAIL 채널은 {@link DeliveryAudience#forEmailUser} — 둘이 다르면 그 사용자를 EMAIL
+   * 만 가진 Recipient 와 나머지 채널의 Recipient 로 나눈다), 외부 주소는 {@link
+   * DeliveryAudience#forExternal(String)}(주소가 테넌트 구성원의 메일 주소와 같으면 그 구성원 판정과 더 엄격한 쪽 — 수신자로 고르지 않았어도
+   * 같다). 묶음 순서는 처음 나온 순서(사용자 먼저, 외부 나중)이고, 한 사용자가 여러 채널을 골라도 (메일 판정이 다르지 않으면) 한 Recipient 라 한 요청에
+   * 남는다. 소유자가 못 열면 모두 같은 판정이라 요청 하나로 나온다. 수신자가 없으면 빈 목록.
    *
    * @return 판정 묶음마다 하나씩의 요청(수신자가 없으면 빈 목록)
    */
@@ -80,20 +82,46 @@ public final class ProactiveJobNotificationMapper {
       }
     }
 
-    List<Recipient> recipients = new ArrayList<>();
-    for (var entry : userChannels.entrySet()) {
-      recipients.add(new Recipient(entry.getKey(), null, (Set<ChannelType>) entry.getValue()));
-    }
-    recipients.addAll(externalRecipients);
-
     // 수신자를 판정별로 묶는다(등장 순서 유지). 판정이 같은 수신자만 한 payload·한 요청을 공유한다.
     Map<ReportDeliveryAccess, List<Recipient>> byAccess = new LinkedHashMap<>();
-    for (Recipient recipient : recipients) {
-      ReportDeliveryAccess access =
-          recipient.userId() != null
-              ? audience.forUser(recipient.userId())
-              : audience.forExternal(recipient.externalAddressIfAny());
-      byAccess.computeIfAbsent(access, k -> new ArrayList<>()).add(recipient);
+    for (var entry : userChannels.entrySet()) {
+      Long userId = entry.getKey();
+      EnumSet<ChannelType> channels = entry.getValue();
+      ReportDeliveryAccess personal = audience.forUser(userId);
+      // 메일은 주소로 나가 같은 주소를 쓰는 구성원 판정까지 합친 메일 판정을 쓴다(WD-1459 리뷰 후속). 그 판정이 개인 판정과 다르면 EMAIL 만
+      // 떼어 따로 묶는다 — 한 Recipient 에 두면 CHAT 등 사용자 id 채널까지 메일 판정으로 가려지거나, 메일에 원문이 실린다.
+      // EMAIL 만 받는 사용자는 나눌 것이 없으므로 메일 판정 하나로 묶는다(CHAT 폴백도 지금처럼 — 더 엄격한 메일 판정 payload 로).
+      if (channels.contains(ChannelType.EMAIL)) {
+        ReportDeliveryAccess email = audience.forEmailUser(userId);
+        EnumSet<ChannelType> rest = EnumSet.copyOf(channels);
+        rest.remove(ChannelType.EMAIL);
+        if (rest.isEmpty()) {
+          byAccess
+              .computeIfAbsent(email, k -> new ArrayList<>())
+              .add(new Recipient(userId, null, (Set<ChannelType>) channels));
+          continue;
+        }
+        if (email != personal) {
+          byAccess
+              .computeIfAbsent(personal, k -> new ArrayList<>())
+              .add(new Recipient(userId, null, (Set<ChannelType>) rest));
+          // 떼어 낸 EMAIL 은 CHAT 폴백을 막는다: 메일 수신 거부·바인딩 없음으로 EMAIL 이 빠지면 라우팅이 CHAT 을 강제하는데, 이 사용자는 이미
+          // 나머지 채널 Recipient 로 받으므로 가린 payload 의 중복 앱 알림·안내가 생긴다.
+          byAccess
+              .computeIfAbsent(email, k -> new ArrayList<>())
+              .add(new Recipient(userId, null, EnumSet.of(ChannelType.EMAIL), true));
+          continue;
+        }
+      }
+      byAccess
+          .computeIfAbsent(personal, k -> new ArrayList<>())
+          .add(new Recipient(userId, null, (Set<ChannelType>) channels));
+    }
+    for (Recipient recipient : externalRecipients) {
+      byAccess
+          .computeIfAbsent(
+              audience.forExternal(recipient.externalAddressIfAny()), k -> new ArrayList<>())
+          .add(recipient);
     }
 
     List<NotificationRequest> requests = new ArrayList<>();

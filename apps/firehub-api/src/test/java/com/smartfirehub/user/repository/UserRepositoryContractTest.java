@@ -354,6 +354,64 @@ abstract class UserRepositoryContractTest extends AccessContractBase {
     assertThat(login(() -> repository().findAllByIds(null))).isEmpty();
   }
 
+  /**
+   * findMemberCandidatesByEmails(WD-1459): 정규화한 주소를 <b>포함</b>하는 이 테넌트 구성원 후보를(ACTIVE·SUSPENDED 모두)
+   * 넓게 찾는다 — 저장 주소 앞뒤에 탭·줄바꿈이 붙어 있어도(SQL trim 이 못 지우는 문자) 후보로 나와야 서비스의 자바 대조가 놓치지 않는다. 다른 테넌트·빈 입력은
+   * 제외하고, LIKE 와일드카드({@code _})는 글자 그대로 비교한다. jOOQ·MyBatis(Tibero) 두 구현이 같은 결과를 내는지 본다.
+   */
+  @Test
+  void findMemberCandidatesByEmails_containsMatch_includesSuspendedAndPadded_excludesOthers() {
+    long active = member("em-act", tenantA, "ACTIVE");
+    long suspended = member("em-sus", tenantA, "SUSPENDED");
+    long otherTenant = member("em-oth", tenantB, "ACTIVE");
+    String activeEmail = prefix + "-em-act@example.com";
+    String suspendedEmail = prefix + "-em-sus@example.com";
+    String otherEmail = prefix + "-em-oth@example.com";
+    // 탭·줄바꿈이 앞뒤에 붙은 저장 주소 — 자바 trim 은 지우지만 SQL trim 은 공백만 지운다.
+    String paddedEmail = prefix + "-em-pad@example.com";
+    long padded = fx.createUser(prefix + "-em-pad", "\t" + paddedEmail.toUpperCase() + "\n");
+    fx.createMembership(padded, tenantA, "ACTIVE");
+    // 와일드카드 이스케이프 확인용 — 조회 키의 '_' 가 아무 글자와 맞으면 이 구성원이 잘못 나온다.
+    long wildcard = fx.createUser(prefix + "-em-wild", prefix + "-emXwild@example.com");
+    fx.createMembership(wildcard, tenantA, "ACTIVE");
+
+    List<UserResponse> found =
+        login(
+            () ->
+                repository()
+                    .findMemberCandidatesByEmails(
+                        tenantA,
+                        List.of(
+                            activeEmail.toLowerCase(),
+                            suspendedEmail.toLowerCase(),
+                            otherEmail.toLowerCase(),
+                            paddedEmail.toLowerCase(),
+                            (prefix + "-em_wild@example.com").toLowerCase())));
+
+    assertThat(ids(found)).containsExactlyInAnyOrder(active, suspended, padded);
+    assertThat(otherTenant).isNotIn(ids(found));
+    assertThat(wildcard).isNotIn(ids(found));
+    assertThat(login(() -> repository().findMemberCandidatesByEmails(tenantA, List.of())))
+        .isEmpty();
+    assertThat(login(() -> repository().findMemberCandidatesByEmails(tenantA, null))).isEmpty();
+  }
+
+  /** 후보 조회는 넓게 찾는다 — 키를 포함하기만 하는 주소도 후보로 나오고(정확한 대조는 서비스 몫), 한 구성원은 한 번만 나온다. */
+  @Test
+  void findMemberCandidatesByEmails_returnsSupersetCandidates_once() {
+    long longer = member("em-long", tenantA, "ACTIVE");
+    String key = (prefix + "-em-long@example.com").toLowerCase();
+
+    List<UserResponse> found =
+        login(
+            () ->
+                repository()
+                    .findMemberCandidatesByEmails(
+                        tenantA, List.of(key, key.substring(1), key.substring(2))));
+
+    assertThat(ids(found)).containsExactly(longer);
+  }
+
   /** IN 목록이 한도(Tibero 1000)를 넘어도 나눠 조회해 끝쪽 id 까지 찾는다. */
   @Test
   void findByIds_manyIds_areChunked_andFindMemberAtTheEnd() {

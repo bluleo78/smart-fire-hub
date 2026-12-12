@@ -96,6 +96,23 @@ public interface UserRepository {
    */
   List<UserResponse> findAllByIds(Collection<Long> ids);
 
+  /**
+   * 메일 주소가 같을 <b>수도 있는</b> 테넌트 구성원(ACTIVE·SUSPENDED 모두) 후보를 찾는다(WD-1459) — 정확 일치가 아니라 {@code
+   * lower(email)} 에 정규화한 주소가 <b>포함</b>된 구성원을 넓게 돌려준다(LIKE 와일드카드는 이스케이프).
+   *
+   * <p>왜 넓게 찾나: 정확한 비교 규칙은 자바의 {@code EmailDeliveryChannel.addressKey}({@code String.trim()} —
+   * U+0020 이하 문자 모두 제거 — 와 {@code Locale.ROOT} 소문자)다. SQL {@code trim} 은 공백만 지워 탭·줄바꿈이 앞뒤에 붙은 저장
+   * 주소를 놓치고, 놓치면 그 구성원의 더 엄격한 판정이 빠져 <b>가리지 않는 쪽</b>으로 열린다. 그래서 DB 는 후보만 고르고 호출자가 같은 규칙으로 다시 대조해
+   * 정확히 같은 것만 남긴다.
+   *
+   * <p>정지 멤버도 포함하는 까닭: 그 주소로 메일이 나가는 한 같은 사람이므로 리포트 열람 등급 판정에서 빠지면 안 된다. 같은 주소를 쓰는 구성원이 여럿일 수 있다(메일
+   * 주소 유일 제약 없음). 한 구성원은 한 번만 돌려준다.
+   *
+   * @param normalizedEmails 소문자·앞뒤 공백 제거로 정규화한 주소(호출자가 정규화한다)
+   */
+  List<UserResponse> findMemberCandidatesByEmails(
+      long tenantId, Collection<String> normalizedEmails);
+
   /** {@link #findAllPaginated} 의 총건수. 같은 테넌트 술어를 반드시 함께 적용해야 페이지가 맞는다. */
   long countAll(long tenantId, String search);
 
