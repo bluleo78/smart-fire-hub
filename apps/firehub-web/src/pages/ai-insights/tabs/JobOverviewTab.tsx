@@ -52,7 +52,7 @@ import {
 import { isAnomalyTrigger } from '../anomaly-trigger';
 import ChannelRecipientEditor from '../components/ChannelRecipientEditor';
 import { SectionPreview } from '../components/SectionPreview';
-import { hasNoDeliverableChannel, resolveChannelList } from '../default-channels';
+import { hasNoDeliverableChannel, hasUnsupportedChannel, resolveChannelList } from '../default-channels';
 
 type CreationMode = 'manual' | 'goal';
 
@@ -424,14 +424,14 @@ export default function JobOverviewTab({
                 const c = ch as { type?: string; recipientUserIds?: unknown[]; recipientEmails?: unknown[] };
                 // WD-994: 웹훅·Slack·카카오도 한글 라벨로 보인다
                 const label = channelTypeLabel(c.type);
-                const isWebhook = c.type !== undefined && NON_DELIVERING_CHANNELS.has(c.type);
+                const isNonDelivering = c.type !== undefined && NON_DELIVERING_CHANNELS.has(c.type);
                 const userCount = c.recipientUserIds?.length ?? 0;
                 const emailCount = c.recipientEmails?.length ?? 0;
                 return (
                   <div key={idx} className="flex items-center gap-2">
                     <Badge variant="outline">{label}</Badge>
-                    {/* WD-994: 웹훅은 아직 발송하지 않으므로 수신자 요약·「본인에게만 전달」 대신 「전달 안 됨」으로 알린다 */}
-                    {isWebhook ? (
+                    {/* WD-994·WD-1492: 웹훅·Slack·카카오는 서버가 발송하지 않으므로 수신자 요약·「본인에게만 전달」 대신 「전달 안 됨」으로 알린다 */}
+                    {isNonDelivering ? (
                       <span className="text-xs text-muted-foreground">전달 안 됨</span>
                     ) : (
                       <>
@@ -926,10 +926,7 @@ export default function JobOverviewTab({
         {!isNew && job && hasNoDeliverableChannel(job.config) && (
           <InlineBanner variant="warning">
             저장된 전달 채널 없음 — 저장하면 채팅으로 전달
-            {resolveChannelList(job.config).channels.some((ch) => {
-              const t = typeof ch === 'string' ? ch : (ch as { type?: unknown } | null)?.type;
-              return typeof t === 'string' && (UNSUPPORTED_DELIVERY_CHANNELS as ReadonlySet<string>).has(t);
-            }) && ' Slack·카카오는 해제해야 저장됩니다.'}
+            {hasUnsupportedChannel(job.config) && ' Slack·카카오는 해제해야 저장됩니다.'}
           </InlineBanner>
         )}
         <ChannelRecipientEditor

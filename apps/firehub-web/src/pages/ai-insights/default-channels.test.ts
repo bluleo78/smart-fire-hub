@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { hasNoDeliverableChannel, resolveChannelList } from './default-channels';
+import { hasNoDeliverableChannel, hasUnsupportedChannel, resolveChannelList } from './default-channels';
 
 const DEFAULT_CHANNELS = [{ type: 'CHAT', recipientUserIds: [], recipientEmails: [] }];
 
@@ -93,5 +93,26 @@ describe('hasNoDeliverableChannel (WD-1492)', () => {
     ['소문자 혼합', { channels: ['slack', 'email'] }],
   ])('%s 이면 false', (_n, config) => {
     expect(hasNoDeliverableChannel(config as Record<string, unknown> | null)).toBe(false);
+  });
+});
+
+describe('hasUnsupportedChannel (WD-1492 리뷰 후속)', () => {
+  it.each([
+    ['Slack 문자열', { channels: ['SLACK'] }],
+    ['카카오 객체', { channels: [{ type: 'KAKAO' }] }],
+    ['채팅과 섞인 Slack', { channels: [{ type: 'CHAT' }, { type: 'SLACK' }] }],
+    ['소문자 type', { channels: ['kakao'] }],
+  ])('%s 이면 true', (_n, config) => {
+    expect(hasUnsupportedChannel(config as Record<string, unknown>)).toBe(true);
+  });
+
+  it.each([
+    ['config 없음', null],
+    ['channels 없음(기본값 채팅)', {}],
+    ['CHAT·EMAIL', { channels: ['CHAT', { type: 'EMAIL' }] }],
+    ['웹훅만', { channels: [{ type: 'WEBHOOK' }] }],
+    ['읽을 수 없는 항목', { channels: [null, 3, {}] }],
+  ])('%s 이면 false', (_n, config) => {
+    expect(hasUnsupportedChannel(config as Record<string, unknown> | null)).toBe(false);
   });
 });

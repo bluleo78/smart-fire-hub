@@ -41,8 +41,9 @@ function channelSummary(config: Record<string, unknown>): string {
       const c = ch as { type?: string; recipientUserIds?: unknown[]; recipientEmails?: unknown[] };
       const userCount = (c.recipientUserIds?.length ?? 0) + (c.recipientEmails?.length ?? 0);
       // WD-1492: 서버가 보내지 않는 채널은 수신자 수 대신 「(전달 안 됨)」을 붙인다
-      if (c.type && NON_DELIVERING_CHANNELS.has(c.type)) {
-        parts.push(channelTypeLabel(c.type) + undeliveredSuffix(c.type));
+      const suffix = c.type ? undeliveredSuffix(c.type) : '';
+      if (c.type && suffix) {
+        parts.push(channelTypeLabel(c.type) + suffix);
         continue;
       }
       const label = channelTypeLabel(c.type);
