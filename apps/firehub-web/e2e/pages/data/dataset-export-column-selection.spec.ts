@@ -150,4 +150,19 @@ test.describe('내보내기 다이얼로그 — 컬럼 선택', () => {
     await expect(dialog.getByRole('button', { name: '내보내기' })).toBeEnabled();
     await expect(dialog.getByText(HINT)).toHaveCount(0);
   });
+
+  test('(i) 안내 문구가 없을 때 알림 영역은 높이를 차지하지 않고 간격도 만들지 않는다 (WD-1341 리뷰 후속)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
+    const { dialog } = await openDialog(page);
+    const status = dialog.getByRole('status');
+    const box = await status.boundingBox();
+    // 마지막 컬럼 줄이 목록 상자의 맨 아래 — 그 아래 알림 영역이 붙어 있어야 한다
+    const lastRow = await dialog.locator('label').last().boundingBox();
+    if (!box || !lastRow) throw new Error('알림 영역 또는 컬럼 줄의 위치를 잴 수 없다');
+    expect(box.height).toBe(0);
+    // 목록 상자 테두리·패딩(border 1 + p-2 8 = 9px)을 뺀 값이 0 이면 8px 빈칸이 없다
+    const gap = Math.round(box.y - (lastRow.y + lastRow.height));
+    expect(gap).toBeLessThanOrEqual(9);
+    await dialog.getByRole('button', { name: '선택 해제' }).click();
+    await expect(status).toHaveText(HINT);
+  });
 });
