@@ -105,5 +105,18 @@ describe('JobRow (WD-1401)', () => {
       render(<Parent row={withAnomaly('ANOMALY')} />);
       expect(screen.getByTestId('anomaly-idle')).toBeInTheDocument();
     });
+
+    // WD-1475 리뷰 후속 — enabled 키가 없는 기존 설정은 폴러가 트리거 유형만으로 폴링하므로 켜짐으로 보고, 명시적 false 만 꺼짐이다.
+    it('enabled 키가 없는 ANOMALY 작업도 메트릭 0개면 안내를 보인다', () => {
+      const row = { ...withAnomaly('ANOMALY'), config: { channels: ['CHAT'], anomaly: { metrics: [] } } } as unknown as ProactiveJob;
+      render(<Parent row={row} />);
+      expect(screen.getByTestId('anomaly-idle')).toBeInTheDocument();
+    });
+
+    it('enabled=false 인 ANOMALY 작업은 메트릭 0개여도 안내를 보이지 않는다', () => {
+      const row = { ...withAnomaly('ANOMALY'), config: { channels: ['CHAT'], anomaly: { enabled: false, metrics: [] } } } as unknown as ProactiveJob;
+      render(<Parent row={row} />);
+      expect(screen.queryByTestId('anomaly-idle')).not.toBeInTheDocument();
+    });
   });
 });

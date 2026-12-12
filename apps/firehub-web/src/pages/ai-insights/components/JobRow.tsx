@@ -57,7 +57,8 @@ function isAnomalyIdle(config: Record<string, unknown>, triggerType: string | nu
   // 「이상 탐지 미동작」 안내는 틀린 정보이므로 보이지 않는다 (WD-1470).
   if (!isAnomalyTrigger(triggerType)) return false;
   const anomaly = config?.anomaly as { enabled?: unknown; metrics?: unknown } | undefined;
-  if (!anomaly || anomaly.enabled !== true) return false;
+  // enabled 키가 없는 기존 설정은 서버 폴러가 트리거 유형만으로 계속 폴링하므로 켜짐으로 본다 — 명시적 false 만 꺼짐(WD-1475)
+  if (!anomaly || anomaly.enabled === false) return false;
   return !Array.isArray(anomaly.metrics) || anomaly.metrics.length === 0;
 }
 
