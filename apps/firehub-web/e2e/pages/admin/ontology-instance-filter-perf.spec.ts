@@ -97,7 +97,8 @@ const tapNode = (page: Page, key: string) =>
 const collapsedCount = (page: Page) => evalCy(page, (cy) => cy.nodes('.cy-expand-collapse-collapsed-node').length);
 const groupCount = (page: Page) => evalCy(page, (cy) => cy.nodes('[?isGroup]').length);
 
-test.describe('그래프 탐색 필터 — 요소를 다시 만들지 않고 숨긴다 (WD-1282)', () => {
+// 판정 근거(WD-1435): 실제 Cytoscape 인스턴스의 요소 재생성·레이아웃 실행 횟수·좌표·호버 상태·태스크 경계를 재는 측정이라 happy-dom(캔버스 가짜)으로는 거짓 통과한다 — E2E 유지.
+test.describe('그래프 탐색 필터 — 요소를 다시 만들지 않고 숨긴다 (WD-1282)', { tag: ['@layout', '@input'] }, () => {
   test('검색·타입 칩으로 걸러도 노드를 다시 만들지 않고 숨김 클래스만 바뀐다', async ({ authenticatedPage: page }) => {
     await openExplore(page);
     await page.evaluate((k) => {
@@ -377,7 +378,7 @@ test.describe('그래프 탐색 필터 — 요소를 다시 만들지 않고 숨
   });
 });
 
-test.describe('그래프 탐색 필터 — 캔버스 갱신은 입력 처리 뒤로 미룬다 (WD-1282)', () => {
+test.describe('그래프 탐색 필터 — 캔버스 갱신은 입력 처리 뒤로 미룬다 (WD-1282)', { tag: ['@layout', '@input'] }, () => {
   test('검색 입력 이벤트 처리 중에는 캔버스가 아직 바뀌지 않고, 그 뒤에 반영된다', async ({ authenticatedPage: page }) => {
     await openExplore(page);
     // window bubble 단계 리스너는 React 루트 리스너 뒤에 돈다 — 입력이 일으킨 커밋과 동기 effect 가 이미 끝난 시점의 캔버스를 잰다.

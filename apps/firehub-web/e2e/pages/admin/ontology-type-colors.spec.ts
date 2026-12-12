@@ -20,9 +20,6 @@ import { expect, test } from '../../fixtures/auth.fixture';
  *       **색 값 자체를 수집해 서로 다른지**를 검증해야 한다.
  */
 
-/** 폴백 회색(DEFAULT_TYPE_COLOR #64748b)의 computed 표기 — 이 색으로 뭉개지는 것이 곧 결함이다. */
-const FALLBACK_GRAY = 'rgb(100, 116, 139)';
-
 /**
  * 이슈 재현에 쓰인 "화재안전 통합 v2" 초안 온톨로지의 타입 9종.
  * (#493) 색 배정이 정렬 인덱스 대신 이름 해시(FNV-1a mod 12)로 바뀌면서, 해시값이 우연히 겹치는
@@ -58,16 +55,7 @@ function createCustomEntities(): EntityTypeDef[] {
 const customSchema = () =>
   createOntologySchema({ domain: '화재안전 통합 v2', entities: createCustomEntities(), relations: [] });
 
-/** 타입 필터 패널의 각 토글 버튼 앞 색상 점의 computed background-color를 순서대로 수집한다. */
-async function readDotColors(page: import('@playwright/test').Page): Promise<string[]> {
-  return page.getByTestId('type-filter-list').evaluate((list) =>
-    [...list.querySelectorAll('button > span:first-child')].map(
-      (el) => getComputedStyle(el).backgroundColor,
-    ),
-  );
-}
-
-test.describe('#396 엔티티 타입 색상 — 데모 이름과 다른 온톨로지', () => {
+test.describe('#396 엔티티 타입 색상 — 데모 이름과 다른 온톨로지 @layout', () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await setupAdminAuth(page);
     await mockApi(page, 'GET', '/api/v1/ontology', createOntologySchema());
@@ -87,19 +75,6 @@ test.describe('#396 엔티티 타입 색상 — 데모 이름과 다른 온톨�
       CUSTOM_TYPE_NAMES.length,
     );
   }
-
-  test('타입 필터 점이 타입마다 서로 다른 색을 받는다(회색으로 뭉개지지 않는다)', async ({
-    authenticatedPage: page,
-  }) => {
-    await selectCustomOntology(page);
-
-    const colors = await readDotColors(page);
-    expect(colors).toHaveLength(CUSTOM_TYPE_NAMES.length);
-    // 핵심 단언 1 — 9개 타입이 9개 서로 다른 색을 받는다(팔레트 12색 이내라 순환도 없다).
-    expect(new Set(colors).size).toBe(CUSTOM_TYPE_NAMES.length);
-    // 핵심 단언 2 — 폴백 회색이 하나도 나오면 안 된다. 예전 구현에서는 Damage를 뺀 8개가 전부 이 색이었다.
-    expect(colors).not.toContain(FALLBACK_GRAY);
-  });
 
   // 라이트/다크 각각에서 캔버스 윤곽선이 타입마다 갈리는지 확인한다. next-themes는 localStorage의
   // 'theme'를 읽으므로 페이지 로드 **전에** 심어야 한다(로드 후 emulateMedia만으로는 반영되지 않는다 —
@@ -213,25 +188,4 @@ test.describe('#396 엔티티 타입 색상 — 데모 이름과 다른 온톨�
       }).toPass({ timeout: 10_000 });
     });
   }
-
-  test('탭을 바꿔도 각 화면 안에서 타입 색은 계속 구분된다', async ({ authenticatedPage: page }) => {
-    await selectCustomOntology(page);
-
-    // 그래프 탐색(인스턴스) 탭도 지식 모델 탭과 같은 온톨로지 선택을 공유한다(#677 후속) — 탭을
-    // 바꿔도 선택된 온톨로지(초안, 9타입)가 그대로 유지되고 색도 요동치지 않는다.
-    await page.getByRole('tab', { name: '그래프 탐색' }).click();
-    await expect(page.getByTestId('type-filter-list').getByRole('button')).toHaveCount(CUSTOM_TYPE_NAMES.length);
-    const instanceColors = await readDotColors(page);
-    expect(new Set(instanceColors).size).toBe(CUSTOM_TYPE_NAMES.length);
-    expect(instanceColors).not.toContain(FALLBACK_GRAY);
-
-    // 지식 모델 탭으로 되돌아오면 초안 온톨로지의 9색이 그대로 복원된다(색이 요동치지 않는다).
-    await page.getByRole('tab', { name: '지식 모델' }).click();
-    await expect(page.getByTestId('type-filter-list').getByRole('button')).toHaveCount(
-      CUSTOM_TYPE_NAMES.length,
-    );
-    const back = await readDotColors(page);
-    expect(new Set(back).size).toBe(CUSTOM_TYPE_NAMES.length);
-    expect(back).not.toContain(FALLBACK_GRAY);
-  });
 });

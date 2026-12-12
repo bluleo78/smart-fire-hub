@@ -78,7 +78,7 @@ async function edgeRelationId(page: Page, label: string): Promise<number> {
 const getEdgeCount = (page: Page) =>
   page.evaluate(() => (window as unknown as { __ontologySchemaCy: { edges(): { length: number } } }).__ontologySchemaCy.edges().length);
 
-test.describe('캔버스 삭제 응답 대기 — 응답 시점의 현재 선택(WD-1376)', () => {
+test.describe('캔버스 삭제 응답 대기 — 응답 시점의 현재 선택(WD-1376) @input', () => {
   test('캔버스 타입 삭제 응답을 기다리는 사이 다른 타입을 고르면 응답 후에도 그 선택이 남는다', async ({
     authenticatedPage: page,
   }) => {
@@ -153,7 +153,7 @@ test.describe('캔버스 삭제 응답 대기 — 응답 시점의 현재 선택
   });
 });
 
-test.describe('인스펙터 삭제 응답 대기 — 응답 시점의 초점(WD-1376)', () => {
+test.describe('인스펙터 삭제 응답 대기 — 응답 시점의 초점(WD-1376) @input', () => {
   test('인스펙터 타입 삭제 응답을 기다리는 사이 다른 타입을 골라 입력하면 초점이 그 입력에 남는다', async ({
     authenticatedPage: page,
   }) => {
@@ -244,7 +244,7 @@ test.describe('인스펙터 삭제 응답 대기 — 응답 시점의 초점(WD-
 });
 
 // PR #1765 리뷰 후속 ②·③ — 머지한 뒤 같은 이슈에서 고치는 경계 상황(위 네 테스트와 같은 재현 방법).
-test.describe('리뷰 후속 — 함께 지워진 관계와 인스펙터 밖 초점(WD-1376)', () => {
+test.describe('리뷰 후속 — 함께 지워진 관계와 인스펙터 밖 초점(WD-1376) @input', () => {
   test('캔버스 타입 삭제 응답을 기다리는 사이 함께 지워질 관계를 고르면 응답 후 그 선택도 풀린다', async ({
     authenticatedPage: page,
   }) => {
@@ -444,7 +444,7 @@ test.describe('리뷰 후속 — 함께 지워진 관계와 인스펙터 밖 초
 // 이미 떨어진 초점까지 「타입 추가」로 되돌려선 안 된다(WD-1376 리뷰 지적 1). 캔버스 tap 은 DOM 초점을
 // 옮기지 않아 캔버스 작업 중 초점은 거의 늘 <body> 이고, 그 상태에서 감시가 되돌리면 방금 고른 요소를
 // 방해한다 — Space·Enter 는 새 타입 폼을 연다. 살아 있는 초점이 떨어진 때(테스트 7·9)에만 개입해야 한다.
-test.describe('리뷰 반려 — 초점 감시는 살아 있는 초점에서만 개입한다(WD-1376)', () => {
+test.describe('리뷰 반려 — 초점 감시는 살아 있는 초점에서만 개입한다(WD-1376) @input', () => {
   test('초점 <body> 상태에서 다른 요소를 탭하고 응답이 오면 초점이 「타입 추가」로 옮겨지지 않고 그 요소의 Delete 가 듣는다', async ({
     authenticatedPage: page,
   }) => {

@@ -45,7 +45,8 @@ async function addSensorType(page: Page) {
   await page.getByLabel('타입 이름').fill('Sensor');
 }
 
-test.describe('지식 모델 타입 필터 — 요소를 다시 만들지 않고 숨긴다 (WD-1281)', () => {
+// 판정 근거(WD-1435): 실제 Cytoscape 의 요소 재생성·스타일시트 재적용·레이아웃 실행 횟수와 100타입 반응 시간을 재는 측정이라 happy-dom(캔버스 가짜)으로는 잴 수 없다 — E2E 유지.
+test.describe('지식 모델 타입 필터 — 요소를 다시 만들지 않고 숨긴다 (WD-1281)', { tag: '@layout' }, () => {
   test('칩을 끄고 켜도 노드를 다시 만들지 않고 숨김 클래스만 바뀐다', async ({ authenticatedPage: page }) => {
     await setupOntologyMocks(page);
     await page.goto('/knowledge-graph/model');
@@ -376,7 +377,7 @@ async function measureChipToggle(page: Page, chipName: string, expectedVisible: 
   );
 }
 
-test.describe('지식 모델 타입 필터 — 100타입 반응 시간 (WD-1281)', () => {
+test.describe('지식 모델 타입 필터 — 100타입 반응 시간 (WD-1281)', { tag: '@layout' }, () => {
   test('타입 100개·관계 200개 모델에서 칩 끔·켬이 각각 요소 재생성 없이 레이아웃 1회로 반영된다', async ({ authenticatedPage: page }) => {
     // 벽시계 임계값은 병렬 E2E 부하에 흔들리므로 작업량(레이아웃·요소 추가·삭제 횟수)으로 회귀를 잡는다.
     // 고치기 전에는 칩마다 요소를 통째로 지우고 다시 만들어 add/remove 가 100개 단위로 일어났다.

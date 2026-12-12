@@ -74,7 +74,7 @@ export async function fill(user: UserEvent, el: HTMLElement, text: string) {
 }
 
 /** Radix Select 에서 옵션을 고른다 — 트리거(combobox)를 눌러 목록을 연 뒤 이름이 맞는 옵션을 누른다 */
-export async function chooseOption(user: UserEvent, combobox: HTMLElement, optionName: string) {
+export async function chooseOption(user: UserEvent, combobox: HTMLElement, optionName: string | RegExp) {
   await user.click(combobox);
   await user.click(await screen.findByRole('option', { name: optionName }));
 }

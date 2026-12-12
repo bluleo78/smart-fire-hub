@@ -1,0 +1,300 @@
+/**
+ * 설정 데이터 보안 탭 E2E → vitest 이전 (WD-1435 Task 2) — `e2e/pages/admin/security-settings.spec.ts`.
+ *
+ * 판정: 등급 목록 렌더·정책 수정/허용 목록 켜기/순서 변경/삭제의 요청 본문, 확인 창 문구, 409 인라인 오류, 사용량 조회 중·실패 처리,
+ * 권한 게이트(탭 노출)는 happy-dom + MSW 로 재현된다.
+ * E2E 에 남긴 것(`e2e/pages/admin/security-settings.spec.ts`): 화면당 `@wiring` 1건(등급 목록), 폭·넘침·버튼 크기(`@layout` — WD-294·WD-861·WD-902),
+ * 삭제 창을 닫을 때 ⋯ 버튼으로 포커스 복원(`@input` — WD-407).
+ * 기존 `securitySettingsAccess.test.tsx`(가드·탭별 노출)와는 겹치지 않는 시나리오만 이 파일에 둔다.
+ */
+import { screen, waitFor, within } from '@testing-library/react';
+import { http, HttpResponse, type RequestHandler } from 'msw';
+import { describe, expect, it } from 'vitest';
+
+import { createLevels, createLevelUsage, createMyClearance } from '../../../e2e/factories/security-level.factory';
+import { chooseOption, createGate, fill, permissionsHandler } from './adminShared.test-helpers';
+import { LOAD } from './adminTest.test-helpers';
+import { renderSettings } from './settingsTest.test-helpers';
+
+const SECURITY_API = '/api/v1/security-levels';
+
+/** 등급 API 서버 — E2E `setupSecurityLevelMocks` 와 같은 기본 응답 + 변경 요청 캡처 */
+function securityServer(opts: { levels?: ReturnType<typeof createLevels>; usage?: unknown; mutate?: Record<string, { status: number; body: unknown }> } = {}) {
+  const calls = { put: [] as unknown[], post: [] as unknown[], del: [] as unknown[], reorder: [] as unknown[] };
+  const reply = (key: string, fallback: unknown = {}) =>
+    HttpResponse.json((opts.mutate?.[key]?.body ?? fallback) as object, { status: opts.mutate?.[key]?.status ?? 200 });
+  const handlers: RequestHandler[] = [
+    http.get(SECURITY_API, () => HttpResponse.json(opts.levels ?? createLevels())),
+    http.get(`${SECURITY_API}/usage`, () => HttpResponse.json((opts.usage ?? createLevelUsage()) as object)),
+    http.get(`${SECURITY_API}/my-clearance`, () => HttpResponse.json(createMyClearance(4))),
+    http.get(`${SECURITY_API}/3/allowlist-impact`, () => HttpResponse.json({ datasetsWithoutAllowlist: 23 })),
+    http.post(`${SECURITY_API}/reorder/preview`, () =>
+      HttpResponse.json({
+        roles: [
+          { roleId: 7, roleName: '분석가', datasetDelta: 8 },
+          { roleId: 8, roleName: '운영자', datasetDelta: -4 },
+        ],
+      }),
+    ),
+    http.put(`${SECURITY_API}/reorder`, async ({ request }) => {
+      calls.reorder.push(await request.json());
+      return reply('reorder');
+    }),
+    http.put(`${SECURITY_API}/:id`, async ({ request }) => {
+      calls.put.push(await request.json());
+      return reply('put');
+    }),
+    http.post(SECURITY_API, async ({ request }) => {
+      calls.post.push(await request.json());
+      return reply('post');
+    }),
+    http.delete(`${SECURITY_API}/:id`, async ({ request }) => {
+      calls.del.push(await request.json());
+      return reply('del');
+    }),
+  ];
+  return { handlers, calls };
+}
+
+type Server = ReturnType<typeof securityServer>;
+
+/** 데이터 보안 탭을 열고 등급 행 4개가 그려질 때까지 기다린다 */
+async function openSecurity(server: Server, extra: RequestHandler[] = []) {
+  const view = renderSettings({ handlers: [...extra, ...server.handlers] });
+  await view.user.click(await screen.findByRole('tab', { name: '데이터 보안' }, LOAD));
+  await waitFor(() => expect(screen.getAllByTestId('security-level-row')).toHaveLength(4), LOAD);
+  return view;
+}
+
+const deleteDialog = (name: string) => screen.findByRole('dialog', { name: `'${name}' 등급 삭제` });
+
+/** 「<이름> 메뉴」 → 삭제 항목을 눌러 삭제 창을 연다 */
+async function openDelete(view: Awaited<ReturnType<typeof openSecurity>>, name: string) {
+  await view.user.click(screen.getByRole('button', { name: `${name} 메뉴` }));
+  await view.user.click(await screen.findByRole('menuitem', { name: '삭제' }));
+  return deleteDialog(name);
+}
+
+describe('설정 데이터 보안 — 목록·권한', () => {
+  it('등급 목록이 순서·배지·사용량과 함께 보인다', async () => {
+    await openSecurity(securityServer());
+    expect(screen.getByText('등급은 아래로 갈수록 높습니다.', { exact: false })).toBeVisible();
+    const rows = screen.getAllByTestId('security-level-row');
+    expect(rows[0]).toHaveTextContent('공개');
+    expect(rows[1]).toHaveTextContent('기본');
+    await waitFor(() => expect(rows[1]).toHaveTextContent('데이터셋 230 · 역할 4'));
+    expect(within(rows[3]).getByTestId('security-level-badge')).toHaveAttribute('data-tone', 'caution');
+  });
+
+  it('security:settings 없는 ADMIN 에게는 탭이 없다', async () => {
+    renderSettings({ handlers: [permissionsHandler(['user:read']), ...securityServer().handlers] });
+    expect(await screen.findByRole('tab', { name: 'AI 에이전트' }, LOAD)).toBeVisible();
+    expect(screen.queryByRole('tab', { name: '데이터 보안' })).toBeNull();
+  });
+});
+
+describe('설정 데이터 보안 — 정책 수정·허용 목록·순서', () => {
+  it('정책 수정 → PUT payload', async () => {
+    const server = securityServer();
+    const view = await openSecurity(server);
+    await view.user.click(screen.getByRole('button', { name: '민감 펼치기' }));
+    await view.user.click(screen.getAllByRole('radio', { name: '차단' })[0]);
+    await view.user.click(screen.getByRole('button', { name: '저장' }));
+
+    await waitFor(() => expect(server.calls.put).toHaveLength(1));
+    expect(server.calls.put[0]).toMatchObject({
+      name: '민감',
+      exportPolicy: 'DENY',
+      aiPolicy: 'SELF_HOSTED_ONLY',
+      allowlistRequired: false,
+    });
+  });
+
+  it('허용 목록 켜기 — 영향 수 확인 + 시드 기본 체크', async () => {
+    const server = securityServer();
+    const view = await openSecurity(server);
+    await view.user.click(screen.getByRole('button', { name: '민감 펼치기' }));
+    await view.user.click(screen.getByRole('switch', { name: '허용 목록 필요' }));
+    await view.user.click(screen.getByRole('button', { name: '저장' }));
+
+    const dialog = await screen.findByRole('alertdialog', {}, LOAD);
+    expect(dialog).toHaveTextContent('허용 목록을 켤까요?');
+    expect(dialog).toHaveTextContent('이 등급 데이터셋 23개의 허용 목록이 비어 있어 저장 즉시 아무도 볼 수 없게 됩니다.');
+    expect(within(dialog).getByRole('checkbox', { name: '현재 열람 가능한 역할로 허용 목록 채우기' })).toBeChecked();
+    await view.user.click(within(dialog).getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(server.calls.put).toHaveLength(1));
+    expect(server.calls.put[0]).toMatchObject({ allowlistRequired: true, seedAllowlistFromViewers: true });
+  });
+
+  it('순서 변경 — 적용 바 → 영향 확인 → PUT', async () => {
+    const server = securityServer();
+    const view = await openSecurity(server);
+    await view.user.click(screen.getByRole('button', { name: '민감 위로' }));
+    expect(await screen.findByText('저장되지 않은 순서 변경')).toBeVisible();
+    await view.user.click(screen.getByRole('button', { name: '적용' }));
+
+    const dialog = await screen.findByRole('alertdialog', {}, LOAD);
+    expect(dialog).toHaveTextContent('역할 2개의 열람 범위가 달라집니다.');
+    expect(dialog).toHaveTextContent('분석가: 데이터셋 +8');
+    expect(dialog).toHaveTextContent('운영자: 데이터셋 −4');
+    await view.user.click(within(dialog).getByRole('button', { name: '적용' }));
+    await waitFor(() => expect(server.calls.reorder).toHaveLength(1));
+    expect(server.calls.reorder[0]).toEqual({ orderedIds: [1, 3, 2, 4] });
+  });
+
+  it('순서 확인 문구는 역할 단위 수치임을 밝힌다(사용자 수 아님)', async () => {
+    const view = await openSecurity(securityServer());
+    await view.user.click(screen.getByRole('button', { name: '민감 위로' }));
+    await view.user.click(await screen.findByRole('button', { name: '적용' }));
+    const dialog = await screen.findByRole('alertdialog', {}, LOAD);
+    expect(dialog).toHaveTextContent('역할 기준 데이터셋 수 변화입니다.');
+    expect(dialog).toHaveTextContent('사용자 개별 허용은 포함하지 않습니다.');
+  });
+});
+
+describe('설정 데이터 보안 — 등급 삭제', () => {
+  it('등급 삭제 — 하향 이동은 사유 입력 전 삭제 비활성', async () => {
+    const server = securityServer();
+    const view = await openSecurity(server);
+    const dialog = await openDelete(view, '민감');
+    expect(dialog).toHaveTextContent('데이터셋 12개와 역할 2개를 다른 등급으로 옮겨야 삭제할 수 있습니다.');
+    await chooseOption(view.user, within(dialog).getByRole('combobox', { name: '옮길 등급' }), '내부 (하향)');
+    const submit = within(dialog).getByRole('button', { name: '삭제' });
+    expect(submit).toBeDisabled();
+    await fill(view.user, await within(dialog).findByLabelText(/^하향 사유/), '민감 등급 통합 정리');
+    expect(submit).toBeEnabled();
+    await view.user.click(submit);
+
+    await waitFor(() => expect(server.calls.del).toHaveLength(1));
+    expect(server.calls.del[0]).toEqual({ reassignToLevelId: 2, reason: '민감 등급 통합 정리' });
+  });
+
+  // WD-198: 리포트(스마트 작업 실행)만 가리키는 등급도 사용 중이다 — 옮길 등급을 묻고, 고른 값이 DELETE 로 나간다.
+  it('등급 삭제 — 리포트만 쓰는 등급도 옮길 등급을 묻는다', async () => {
+    const server = securityServer({
+      usage: [
+        { levelId: 1, datasetCount: 41, roleCount: 0, reportCount: 0 },
+        { levelId: 2, datasetCount: 230, roleCount: 4, reportCount: 0 },
+        { levelId: 3, datasetCount: 0, roleCount: 0, reportCount: 3 },
+        { levelId: 4, datasetCount: 5, roleCount: 1, reportCount: 0 },
+      ],
+    });
+    const view = await openSecurity(server);
+    const dialog = await openDelete(view, '민감');
+    expect(dialog).toHaveTextContent('데이터셋 0개와 역할 0개, 리포트 3개를 다른 등급으로 옮겨야 삭제할 수 있습니다.');
+    expect(dialog).not.toHaveTextContent('사용 중이 아닌 등급입니다');
+    await view.user.click(within(dialog).getByRole('combobox', { name: '옮길 등급' }));
+    await view.user.click(await screen.findByRole('option', { name: /기밀/ }));
+    await view.user.click(within(dialog).getByRole('button', { name: '삭제' }));
+    await waitFor(() => expect(server.calls.del).toHaveLength(1));
+    expect(server.calls.del[0]).toMatchObject({ reassignToLevelId: 4 });
+  });
+
+  it('기본 등급의 삭제 메뉴는 비활성', async () => {
+    const view = await openSecurity(securityServer());
+    await view.user.click(screen.getByRole('button', { name: '내부 메뉴' }));
+    expect(await screen.findByRole('menuitem', { name: '삭제' })).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByText('다른 등급을 기본으로 지정한 뒤 삭제하세요')).toBeVisible();
+  });
+
+  it('삭제 다이얼로그 — 취소 후 다른 등급을 열면 이전 선택·사유가 남지 않는다', async () => {
+    const view = await openSecurity(securityServer());
+    let dialog = await openDelete(view, '민감');
+    await chooseOption(view.user, within(dialog).getByRole('combobox', { name: '옮길 등급' }), '내부 (하향)');
+    await fill(view.user, await within(dialog).findByLabelText(/^하향 사유/), '민감 등급 통합 정리');
+    await view.user.click(within(dialog).getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    // 기밀(id 4) 삭제 — 선택은 비어 있고 하향 사유란도 없다
+    dialog = await openDelete(view, '기밀');
+    expect(within(dialog).getByRole('combobox', { name: '옮길 등급' })).toHaveTextContent('선택…');
+    expect(within(dialog).queryByLabelText(/^하향 사유/)).toBeNull();
+    expect(within(dialog).getByRole('button', { name: '삭제' })).toBeDisabled();
+  });
+
+  it('삭제 성공 후 다시 열면 입력이 비어 있다', async () => {
+    const server = securityServer();
+    const view = await openSecurity(server);
+    let dialog = await openDelete(view, '민감');
+    await chooseOption(view.user, within(dialog).getByRole('combobox', { name: '옮길 등급' }), '기밀');
+    await view.user.click(within(dialog).getByRole('button', { name: '삭제' }));
+    await waitFor(() => expect(server.calls.del).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    // 모킹 목록은 그대로라 민감 행이 남아 있다 — 다시 열면 깨끗해야 한다
+    dialog = await openDelete(view, '민감');
+    expect(within(dialog).getByRole('combobox', { name: '옮길 등급' })).toHaveTextContent('선택…');
+    expect(within(dialog).getByRole('button', { name: '삭제' })).toBeDisabled();
+  });
+
+  it('사용량 조회 중에는 삭제가 막히고 안내가 보인다', async () => {
+    const gate = createGate();
+    const view = await openSecurity(securityServer(), [
+      http.get(`${SECURITY_API}/usage`, async () => {
+        await gate.promise;
+        return HttpResponse.json([{ levelId: 3, datasetCount: 12, roleCount: 2 }]);
+      }),
+    ]);
+    const dialog = await openDelete(view, '민감');
+    expect(dialog).toHaveTextContent('사용 현황을 불러오는 중입니다');
+    expect(dialog).not.toHaveTextContent('사용 중이 아닌 등급');
+    expect(within(dialog).getByRole('button', { name: '삭제' })).toBeDisabled();
+    gate.release();
+    await waitFor(() => expect(dialog).toHaveTextContent('데이터셋 12개와 역할 2개를'), LOAD);
+  });
+
+  it('사용량 조회 실패 시 삭제 불가 안내', async () => {
+    const view = await openSecurity(securityServer(), [
+      http.get(`${SECURITY_API}/usage`, () => HttpResponse.json({ message: 'boom' }, { status: 500 })),
+    ]);
+    const dialog = await openDelete(view, '민감');
+    await waitFor(() => expect(dialog).toHaveTextContent('사용 현황을 확인하지 못해 삭제할 수 없습니다'), LOAD);
+    expect(within(dialog).getByRole('button', { name: '삭제' })).toBeDisabled();
+  });
+});
+
+describe('설정 데이터 보안 — 이름 중복·등급 추가', () => {
+  const DUPLICATE = {
+    status: 409,
+    body: { code: 'SECURITY_LEVEL_NAME_DUPLICATE', message: '같은 이름의 보안 등급이 이미 있습니다.' },
+  };
+
+  it('이름 중복(409) — 토스트가 아니라 이름 입력란 아래 인라인 오류', async () => {
+    const view = await openSecurity(securityServer({ mutate: { put: DUPLICATE } }));
+    await view.user.click(screen.getByRole('button', { name: '민감 펼치기' }));
+    await fill(view.user, screen.getByLabelText('이름'), '내부');
+    await view.user.click(screen.getByRole('button', { name: '저장' }));
+
+    const alert = await screen.findByRole('alert', {}, LOAD);
+    expect(alert).toHaveTextContent('같은 이름의 보안 등급이 이미 있습니다.');
+    expect(screen.getByLabelText('이름')).toHaveAttribute('aria-invalid', 'true');
+    // 고치기 시작하면 오류가 사라진다
+    await fill(view.user, screen.getByLabelText('이름'), '내부2');
+    await waitFor(() => expect(screen.queryByText(/이미 있습니다/)).toBeNull());
+  });
+
+  it('등급 추가 — 이름 중복(409)은 다이얼로그 안에 인라인 오류', async () => {
+    const server = securityServer({ mutate: { post: DUPLICATE } });
+    const view = await openSecurity(server);
+    await view.user.click(screen.getByRole('button', { name: '등급 추가' }));
+    const dialog = await screen.findByRole('dialog', { name: '등급 추가' });
+    await fill(view.user, within(dialog).getByLabelText('이름'), '기밀');
+    await view.user.click(within(dialog).getByRole('button', { name: '추가' }));
+
+    await waitFor(() => expect(server.calls.post).toHaveLength(1));
+    expect(server.calls.post[0]).toMatchObject({ name: '기밀', allowlistRequired: false });
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('같은 이름의 보안 등급이 이미 있습니다.');
+    expect(dialog).toBeVisible();
+  });
+
+  it('등급 추가 — Enter 로 제출되고 설명이 있다', async () => {
+    const server = securityServer();
+    const view = await openSecurity(server);
+    await view.user.click(screen.getByRole('button', { name: '등급 추가' }));
+    const dialog = await screen.findByRole('dialog', { name: '등급 추가' });
+    expect(dialog).toHaveAccessibleDescription(/가장 높은 등급으로 추가됩니다/);
+    await view.user.type(within(dialog).getByLabelText('이름'), '극비{Enter}');
+    await waitFor(() => expect(server.calls.post).toHaveLength(1));
+    expect(server.calls.post[0]).toMatchObject({ name: '극비' });
+  });
+});

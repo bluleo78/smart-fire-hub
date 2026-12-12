@@ -13,7 +13,7 @@ import { holdApi } from '../../fixtures/hold-api';
  * 아니라 "원인 노드가 이 캔버스인 시프트"만 단언한다 — 목록 로딩에서 패널·토글이 생기며 밀리던
  * 진입 시프트는 같은 describe 안의 WD-1041 시험이 따로 단언한다.
  */
-test.describe('그래프 탐색 CLS', () => {
+test.describe('그래프 탐색 CLS', { tag: '@layout' }, () => {
   test('그래프 탐색 진입 때 타입 묶기 큐 캔버스가 밀려 들어오는 레이아웃 시프트가 없다 (WD-822)', async ({
     authenticatedPage: page,
   }) => {
