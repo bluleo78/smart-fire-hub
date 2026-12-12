@@ -84,6 +84,20 @@ public class ProactiveJobAsyncRunner {
   /** 워크스페이스(테넌트)가 정지돼 실행하지 않은 사유(WD-174). 실행 이력의 오류 메시지로 남는다. */
   public static final String REASON_TENANT_SUSPENDED = "워크스페이스가 정지되어 실행하지 않았습니다";
 
+  /**
+   * 받는 사람 조회(받을 수 있는 사용자 판정·등록 수신자 주소 거르기 — 한 번의 활성 사용자 조회)가 실패해 아웃박스에 넣지 않은 사유(WD-1504). 실행 이력의 오류
+   * 메시지로 남는다. DB 일시 오류 같은 일시 장애라 다시 실행을 권한다. 이 실패에서는 결과를 저장하지 않으므로 「리포트가 남아 있다」는 뜻으로 읽히지 않게 쓴다.
+   */
+  public static final String REASON_RECIPIENTS_UNRESOLVED =
+      "받는 사람을 확인하지 못해 리포트를 보내지 않았습니다. 잠시 뒤 다시 실행해 주세요";
+
+  /**
+   * 받는 사람 조회 밖의 이유로 아웃박스 요청을 만들지 못한 사유(WD-1504) — 결과·설정 모양 때문일 수 있어 다시 실행해도 같을 수 있으므로 재시도를 권하지 않는다.
+   * 내부 원인은 로그에만 남긴다(개인정보 없음).
+   */
+  public static final String REASON_DELIVERY_NOT_PREPARED =
+      "리포트 발송을 준비하지 못해 보내지 않았습니다. 계속되면 관리자에게 알려 주세요";
+
   // notification.outbox.enabled=true면 Dispatcher 경로, false면 기존 DeliveryChannel 직접 호출
   @Value("${notification.outbox.enabled:false}")
   private boolean notificationOutboxEnabled;
@@ -260,6 +274,22 @@ public class ProactiveJobAsyncRunner {
           throw new ProactiveJobException(ProactiveResultValidator.USER_FACING_FAILURE_MESSAGE);
         }
 
+        // 요청 만들기까지 결과 저장 앞에서 한다(WD-1504) — 실패하면 바깥 catch 가 RUNNING→FAILED 로 기록해 화면에 「보내지 못함」이 보인다.
+        // 경합에 지면 enqueue·발송은 없다(판정·조회 비용만 든다).
+        // 리포트 열람 등급 판정(WD-1423) — 실행당 한 번. 판정은 예외를 던지지 않고(실패 시 UNKNOWN) 아웃박스·직접 경로가 같은 값을 쓴다.
+        ReportDeliveryAccess access =
+            reportDeliveryAccessResolver.resolve(executionId, job.userId());
+        // 수신자별 판정(WD-1459) — 소유자 판정이 상한이다. 소유자가 못 보면 수신자 조회 없이 모두에게 소유자 판정을 쓰고,
+        // 볼 수 있으면 수신자 id 를 모아 한 번에 판정한다(실행 행을 사람 수만큼 읽지 않는다). 직접 경로가 같은 audience 를 쓴다.
+        DeliveryAudience audience = buildAudience(job, executionId, access);
+        // config.channels 에 든 채널만 쓴다
+        List<String> configChannels = ProactiveConfigParser.getChannelTypes(job.config());
+        // 아웃박스 경로의 요청(WD-1459 수신자 판정별 묶음). 아웃박스를 끄면 비어 있다.
+        List<com.smartfirehub.notification.NotificationRequest> notifRequests =
+            notificationOutboxEnabled
+                ? buildOutboxRequests(job, executionId, result, audience)
+                : List.of();
+
         // 결과 저장
         Map<String, Object> resultMap =
             JsonConversions.convertValue(objectMapper, result, new TypeReference<>() {});
@@ -272,17 +302,7 @@ public class ProactiveJobAsyncRunner {
           return;
         }
 
-        // 리포트 열람 등급 판정(WD-1423) — 실행당 한 번, 결과 저장 직후·발송 직전에 한다.
-        // 경합에 져 위에서 return 했다면 발송하지 않을 결과이므로 판정(DB 조회)도 하지 않는다.
-        // 판정은 예외를 던지지 않고(실패 시 UNKNOWN) 아웃박스·직접 경로가 같은 값을 쓴다.
-        ReportDeliveryAccess access =
-            reportDeliveryAccessResolver.resolve(executionId, job.userId());
-        // 수신자별 판정(WD-1459) — 소유자 판정이 상한이다. 소유자가 못 보면 수신자 조회 없이 모두에게 소유자 판정을 쓰고,
-        // 볼 수 있으면 수신자 id 를 모아 한 번에 판정한다(실행 행을 사람 수만큼 읽지 않는다). 직접 경로가 같은 audience 를 쓴다.
-        DeliveryAudience audience = buildAudience(job, executionId, access);
-
         // DeliveryChannel 호출 (config.channels 에 든 채널만)
-        List<String> configChannels = ProactiveConfigParser.getChannelTypes(job.config());
         // notification.outbox.enabled=true → 새 Dispatcher 경로 (비동기 Outbox + Worker).
         // false → 기존 직접 호출 경로 유지 (회귀 안전, Stage 1 마이그레이션 중).
         List<String> deliveredChannels = new ArrayList<>();
@@ -291,30 +311,6 @@ public class ProactiveJobAsyncRunner {
           // 요청마다 따로 try 한다: 뒤 묶음이 실패해도 이미 적재된 앞 묶음의 채널은 deliveredChannels 에 남겨야 기록이 거짓이 되지 않는다.
           // Outbox 경로에서는 즉시 발송 전이라 deliveredChannels를 확정할 수 없다 — 적재에 성공한 요청의 채널만 담는다.
           // 실제 성공 채널 집계는 outbox status aggregation view(Task 13 이후)로 대체.
-          List<com.smartfirehub.notification.NotificationRequest> notifRequests = List.of();
-          // executionId 는 메서드 안에서 다시 대입되는 지역 변수라 람다가 잡을 수 있게 고정 사본을 둔다(WD-1469)
-          final Long receivableExecutionId = executionId;
-          try {
-            notifRequests =
-                ProactiveJobNotificationMapper.toRequestsByActiveUsers(
-                    job,
-                    executionId,
-                    result,
-                    audience,
-                    // 한 번 조회한 활성 사용자로 두 가지를 함께 한다(WD-1472) — 받을 수 있는 사용자 판정(WD-1469)과
-                    // 등록 수신자 주소와 같은 외부 주소 거르기(WD-1463)
-                    ids -> activeUsers(ids, receivableExecutionId));
-          } catch (Exception e) {
-            // 사용자 조회 실패(fail-closed)도 여기로 온다 — 예외 객체·메시지에는 개인정보가 섞일 수 있어 클래스명과 실행 id 만 남긴다(WD-1472)
-            // 설정 파싱·NPE 같은 다른 실패도 이 catch 로 오므로, 개인정보가 없는 맨 위 스택 위치(클래스·메서드·줄)를 함께 남겨 원인을 찾게 한다
-            StackTraceElement[] trace = e.getStackTrace();
-            log.warn(
-                "NotificationDispatcher request build failed for job {}: execution={}, 원인={}, 위치={}",
-                jobId,
-                executionId,
-                e.getClass().getSimpleName(),
-                trace.length > 0 ? trace[0] : "unknown");
-          }
           for (com.smartfirehub.notification.NotificationRequest notifRequest : notifRequests) {
             try {
               notificationDispatcher.enqueue(notifRequest);
@@ -337,7 +333,8 @@ public class ProactiveJobAsyncRunner {
           }
         } else {
           for (DeliveryChannel channel : deliveryChannels) {
-            // 채널이 없는 작업(키 없음·null·빈 목록)은 읽기(ProactiveConfigParser)에서 CHAT 하나가 되므로 configChannels 가 비지 않는다.
+            // 채널이 없는 작업(키 없음·null·빈 목록)은 읽기(ProactiveConfigParser)에서 CHAT 하나가 되므로 configChannels 가
+            // 비지 않는다.
             // 비는 경우는 목록이 아닌 값·type 없는 항목뿐일 때이고, 그때는 아무 데도 보내지 않는 게 맞다(예전 「비면 전부」는 아웃박스 경로와 갈렸다).
             if (configChannels.contains(channel.type())) {
               try {
@@ -376,11 +373,49 @@ public class ProactiveJobAsyncRunner {
   }
 
   /**
+   * 아웃박스 요청을 만든다(WD-1459 수신자 판정별 묶음). 결과 저장 앞에서 부른다(WD-1504) — 실패하면 사용자용 사유의 {@link
+   * ProactiveJobException} 을 던져 호출부 바깥 catch 가 실행을 FAILED 로 기록한다. 받는 사람 조회 실패는 {@link #activeUsers}
+   * 가 사유를 정하고, 그 밖의 실패(설정 파싱·NPE 등)는 다시 해도 같을 수 있어 재시도를 권하지 않는 사유로 던진다. 원인은 예외에 붙이지 않는다 — 개인정보가 섞일
+   * 수 있어 클래스명·실행 id·맨 위 스택 위치만 로그에 남긴다(WD-1472).
+   */
+  private List<com.smartfirehub.notification.NotificationRequest> buildOutboxRequests(
+      ProactiveJobResponse job,
+      Long executionId,
+      ProactiveResult result,
+      DeliveryAudience audience) {
+    try {
+      return ProactiveJobNotificationMapper.toRequestsByActiveUsers(
+          job,
+          executionId,
+          result,
+          audience,
+          // 한 번 조회한 활성 사용자로 두 가지를 함께 한다(WD-1472) — 받을 수 있는 사용자 판정(WD-1469)과
+          // 등록 수신자 주소와 같은 외부 주소 거르기(WD-1463)
+          ids -> activeUsers(ids, executionId));
+    } catch (ProactiveJobException e) {
+      // 받는 사람 조회 실패 — activeUsers 가 사유를 정하고 원인을 이미 로그로 남겼다
+      throw e;
+    } catch (Exception e) {
+      // 설정 파싱·NPE 같은 다른 실패 — 개인정보가 없는 맨 위 스택 위치(클래스·메서드·줄)를 함께 남겨 원인을 찾게 한다
+      StackTraceElement[] trace = e.getStackTrace();
+      log.warn(
+          "NotificationDispatcher request build failed for job {}: execution={}, 원인={}, 위치={}",
+          job.id(),
+          executionId,
+          e.getClass().getSimpleName(),
+          trace.length > 0 ? trace[0] : "unknown");
+      throw new ProactiveJobException(REASON_DELIVERY_NOT_PREPARED);
+    }
+  }
+
+  /**
    * 아웃박스 경로의 활성 사용자 조회(WD-1469·WD-1472) — 직접 경로와 같은 {@link ActiveRecipientResolver#activeUsers} 결과를
    * 그대로 돌려준다. 매퍼가 이 한 번의 조회로 받을 수 있는 사용자 판정과 외부 주소 거르기를 함께 한다.
    *
-   * <p>조회 실패는 fail-closed — 호출부가 요청 만들기 실패로 보고 이번 발송을 아웃박스에 넣지 않는다. 주소 거르기도 같은 조회라 실패하면 함께 막힌다(중복 한
-   * 통을 허용하며 진행하는 경로는 없다). 경고를 따로 남기는 까닭은 enqueue·요청 만들기 실패와 원인을 가르기 위해서다. 로그에는 개인정보를 남기지 않는다.
+   * <p>조회 실패는 fail-closed — 이번 발송을 아웃박스에 넣지 않는다. 주소 거르기도 같은 조회라 실패하면 함께 막힌다(중복 한 통을 허용하며 진행하는 경로는
+   * 없다). 실패하면 원인 클래스 이름만 로그에 남기고 「받는 사람을 확인하지 못함」 사유의 {@link ProactiveJobException} 을 원인 없이
+   * 던진다(WD-1504) — 호출부가 다른 요청 만들기 실패와 사유를 가르고, 바깥 catch 의 log.error 가 원인 메시지(SQL·주소가 들 수 있다)를 찍지
+   * 않게.
    */
   private List<UserResponse> activeUsers(List<Long> userIds, Long executionId) {
     try {
@@ -390,7 +425,7 @@ public class ProactiveJobAsyncRunner {
           "받을 수 있는 수신자 판정 실패 — 이번 발송은 아웃박스에 넣지 않는다: execution={}, 원인={}",
           executionId,
           e.getClass().getSimpleName());
-      throw e;
+      throw new ProactiveJobException(REASON_RECIPIENTS_UNRESOLVED);
     }
   }
 
@@ -420,7 +455,7 @@ public class ProactiveJobAsyncRunner {
   }
 
   /**
-   * 수신자별 판정 묶음을 만든다(WD-1459). 예기치 않은 예외(잘못된 채널 설정 등)로 이미 COMPLETED 로 저장된 결과의 발송 전체가 중단되지 않게, 실패하면
+   * 수신자별 판정 묶음을 만든다(WD-1459). 결과 저장 앞에서 부른다(WD-1504). 예기치 않은 예외(잘못된 채널 설정 등)로 발송 전체가 중단되지 않게, 실패하면
    * 모두에게 UNKNOWN 을 적용(fail-closed — 전원 가림)한 채 발송을 계속한다. 로그에는 개인정보를 남기지 않는다.
    *
    * <p>외부 메일 주소가 테넌트 구성원의 주소와 같으면 그 구성원도 수신자와 함께 한 번에 판정한다 — 수신자로 고르지 않은 낮은 등급 구성원의 주소를 외부 칸에 적어
