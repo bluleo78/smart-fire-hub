@@ -107,6 +107,9 @@ export default function DatasetCreatePage() {
   // 공용 useSubmitGuard 로 옮기지 않는 이유(WD-688): 그 훅은 제출이 끝나면 늘 풀리는 잠금이라, 풀지 않는 created 상태와
   // 「이미 만들어졌습니다」 안내·상세 이동을 넣으려면 이 화면 전용 종료 상태를 공용 훅에 더하거나 ref 를 하나 더 둬야 한다.
   const submitLockRef = useRef<'idle' | 'pending' | 'created'>('idle');
+  // 서버가 만들기를 거절한 사유 (WD-1491) — null 이면 실패 없음, 빈 문자열이면 사유 없는 실패(일반 문구만). — 토스트는 몇 초 뒤 사라져 사유를 읽기 전에 놓치므로 폼 안에도 남긴다.
+  // 다음 제출을 시작할 때 비우고, 떠난 화면(stale)의 실패에는 채우지 않는다.
+  const [submitError, setSubmitError] = useState<string | null>(null);
   // 이 화면에서 만든 데이터셋 (WD-662) — 상세 경로, 만들 때 이 생성 화면의 경로,
   // 확인창이 떠 있는 동안 만들어져 「취소」(남기) 때 상세로 보낼지(goOnStay, WD-642 에서 공용 훅에 있던 것을 옮김).
   const createdRef = useRef<{ detailPath: string; formPathname: string; goOnStay: boolean } | null>(null);
@@ -289,6 +292,8 @@ export default function DatasetCreatePage() {
         return;
       }
       handleApiError(error, '데이터셋 생성에 실패했습니다.');
+      // 토스트와 별개로 사유를 폼 안에 남긴다 — 서버 사유가 없으면(네트워크·500) 일반 문구가 남는다 (WD-1491)
+      setSubmitError(extractApiError(error, ''));
     }
   };
 
@@ -323,6 +328,8 @@ export default function DatasetCreatePage() {
       return;
     }
     submitLockRef.current = 'pending';
+    // 이전 거절 사유는 새 제출이 시작되면 먼저 지운다 — 성공하면 남지 않고, 또 실패하면 새 사유로 바뀐다 (WD-1491)
+    setSubmitError(null);
     try {
       await runSubmit(e);
     } catch (error) {
@@ -454,6 +461,13 @@ export default function DatasetCreatePage() {
               <h2 className="text-xl leading-7 font-semibold mb-4">칼럼 정의</h2>
               <SchemaBuilder />
             </Card>
+          )}
+
+          {/* 서버 거절 사유 (WD-1491) — 제출 버튼 바로 위에 두어 스크롤 없이 보이게 하고, role=alert 로 스크린리더가 읽게 한다. */}
+          {submitError !== null && (
+            <p role="alert" className="text-sm text-destructive">
+              데이터셋 생성에 실패했습니다.{submitError ? ` ${submitError}` : ''}
+            </p>
           )}
 
           <div className="flex gap-2">
