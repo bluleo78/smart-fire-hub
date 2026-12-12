@@ -27,6 +27,21 @@ class OntologyRulesNameLengthTest {
         .isInstanceOf(IllegalArgumentException.class);
   }
 
+  /** 도메인명도 100자는 통과하고 101자는 거부한다(WD-1495) — 문구는 타입 이름과 같은 형태이고 checkLength=false 면 길이를 보지 않는다. */
+  @Test
+  void domain_rawLength_isCounted() {
+    String domain100 = "가".repeat(100);
+    assertThatCode(() -> OntologyRules.validateDomainLength(domain100, true))
+        .doesNotThrowAnyException();
+    assertThatThrownBy(() -> OntologyRules.validateDomainLength("가".repeat(101), true))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("도메인 이름은 100자 이하여야 합니다: 「" + "가".repeat(20) + "…」");
+    assertThatThrownBy(() -> OntologyRules.validateDomainLength(PAD + domain100 + PAD, true))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatCode(() -> OntologyRules.validateDomainLength("가".repeat(101), false))
+        .doesNotThrowAnyException();
+  }
+
   /** 문구의 이름 앞부분은 코드 포인트로 잘라 이모지 서로게이트 쌍을 가르지 않는다. */
   @Test
   void hint_doesNotSplitSurrogatePair() {

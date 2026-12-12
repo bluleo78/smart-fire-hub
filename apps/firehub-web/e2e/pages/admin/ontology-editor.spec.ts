@@ -1085,6 +1085,22 @@ test.describe('ModelOutline — 도메인명 자동 저장', () => {
     await expect(page.locator(`#${errorId}`)).toHaveText('도메인명을 입력하세요.');
     expect(called).toBe(false);
   });
+
+  // WD-1495: 도메인명은 타입·속성·관계 이름과 같은 100자 상한 — 수정 칸은 maxlength=100 이라 더 길게 붙여 넣어도 100자에서 잘린다.
+  test(
+    '수정 모드 도메인 칸은 maxlength=100 이라 150자를 넣어도 100자에서 멈춘다 (WD-1495)',
+    { tag: '@input' },
+    async ({ authenticatedPage: page }) => {
+      await setupAdminAuth(page);
+      await setupOntologyMocks(page);
+      await openEditMode(page);
+
+      const domainInput = page.getByLabel('도메인');
+      await expect(domainInput).toHaveAttribute('maxlength', '100');
+      await domainInput.fill('가'.repeat(150));
+      await expect(domainInput).toHaveValue('가'.repeat(100));
+    },
+  );
 });
 
 /**

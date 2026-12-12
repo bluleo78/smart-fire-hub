@@ -59,6 +59,15 @@ public final class OntologyRules {
     return s.substring(0, s.offsetByCodePoints(0, NAME_HINT_LENGTH)) + "…";
   }
 
+  // 도메인명 길이 상한 차단(WD-1495) — 타입·속성·관계 이름과 같은 100자(NAME_MAX_LENGTH)를 쓴다. blank 검사는 호출부가 하고
+  // 여기는 길이만 본다. checkLength=false 는 저장된 도메인을 다시 검사하는 상태 변경용 — 상한 전에 저장된 긴 도메인이
+  // 보관 온톨로지 복귀를 막지 않게(WD-1187 과 같은 방식), 상한은 새로 들어오는 도메인(생성·이름 바꾸기)에만 둔다.
+  public static void validateDomainLength(String domain, boolean checkLength) {
+    if (checkLength) {
+      requireNameLength(domain, "도메인", () -> "");
+    }
+  }
+
   // 엔티티 타입명 blank·길이 상한 차단.
   public static void validateEntityTypeName(String type) {
     validateEntityTypeName(type, true);

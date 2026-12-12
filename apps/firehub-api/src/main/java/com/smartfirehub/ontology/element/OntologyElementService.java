@@ -100,8 +100,13 @@ public class OntologyElementService {
     // 이 온톨로지 자신도 살아있으면 포함해서 세므로, 새 값이 현재 값과 같을 때 검사하면 항상
     // 자기 자신과 충돌해 정상적인 재제출까지 거부하게 된다.
     String currentDomain = ontologyRepository.findById(ontologyId).domain();
-    if (!req.domain().equals(currentDomain) && ontologyRepository.existsLiveDomain(req.domain())) {
-      throw new IllegalStateException("이미 같은 도메인의 온톨로지가 있습니다: " + req.domain());
+    // 도메인 이름 바꾸기도 형제 이름과 같은 길이 상한(WD-1495) — 상한 전에 저장된 긴 도메인은 이름을 바꿀 때 줄이게 한다.
+    // 현재 값 그대로의 재제출(no-op)은 길이·중복 검사를 모두 건너뛴다 — 건드리지 않은 긴 도메인이 자동 저장에서 오류가 되면 안 된다.
+    if (!req.domain().equals(currentDomain)) {
+      OntologyRules.validateDomainLength(req.domain(), true);
+      if (ontologyRepository.existsLiveDomain(req.domain())) {
+        throw new IllegalStateException("이미 같은 도메인의 온톨로지가 있습니다: " + req.domain());
+      }
     }
     elementRepository.updateDomain(ontologyId, req.domain());
     int version = bumpVersion(ontologyId);

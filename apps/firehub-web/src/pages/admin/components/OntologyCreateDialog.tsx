@@ -17,7 +17,7 @@ import { useCloseGeneration } from '@/hooks/useCloseGeneration';
 import { isImeComposing } from '@/hooks/useOverlayEscape';
 import { useSubmitGuard } from '@/hooks/useSubmitGuard';
 import { extractApiError, handleApiError } from '@/lib/api-error';
-import { validateDomain } from '@/lib/ontology-validation';
+import { ONTOLOGY_NAME_MAX_LENGTH, validateDomain } from '@/lib/ontology-validation';
 import { eulReul } from '@/lib/utils';
 
 interface OntologyCreateDialogProps {
@@ -120,6 +120,8 @@ export default function OntologyCreateDialog({ open, onOpenChange, onCreated }: 
             id="ontology-domain"
             ref={domainRef}
             aria-required
+            // 도메인명 100자 상한(WD-1495) — 타입·속성·관계 이름 입력 칸과 같다. 서버가 최종 방어선.
+            maxLength={ONTOLOGY_NAME_MAX_LENGTH}
             value={domain}
             // 입력을 고치면 이전 오류를 바로 지운다(WD-819) — 고친 뒤에도 빨간 오류가 남지 않게
             onChange={(e) => {

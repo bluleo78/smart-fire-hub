@@ -106,8 +106,13 @@ export function validateEntityTypeName(type: string, existing: string[], exclude
  * 방어선으로 남는다.
  */
 export function validateDomain(domain: string): string | null {
-  if (!domain.trim()) {
+  const trimmed = domain.trim();
+  if (!trimmed) {
     return '도메인명을 입력하세요.';
+  }
+  // 도메인명도 타입·속성·관계 이름과 같은 100자 상한(WD-1495) — 서버 OntologyRules.validateDomainLength 와 짝(trim 한 길이).
+  if (trimmed.length > ONTOLOGY_NAME_MAX_LENGTH) {
+    return `도메인명은 ${ONTOLOGY_NAME_MAX_LENGTH}자 이하여야 합니다.`;
   }
   return null;
 }
