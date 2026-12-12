@@ -120,11 +120,15 @@ export function useWindowedRows(
       if (next === null) return;
       focusedKeyRef.current = null;
     };
-    // 표 밖(대화상자 제외)을 누르면 초점 행 기억을 지운다 — 초점이 어디에도 없는(null) 채 남은 행을 계속 그리지 않게
+    // 표 밖(대화상자 제외)을 눌렀는데 초점이 실제로 표를 떠났으면 초점 행 기억을 지운다 — 초점이 어디에도 없는(null) 채 남은 행을 계속 그리지 않게.
+    // 누른 직후가 아니라 브라우저가 초점을 옮긴 뒤(setTimeout 0)에 activeElement 로 판정한다 — <main> 스크롤바를 누르거나 끌 때
+    // Chrome 은 blur 를 내지 않아 초점이 행 안에 그대로 있는데, 무조건 지우면 그 행이 범위에서 빠져 언마운트되고 초점이 body 로 떨어진다(리뷰 후속).
     const onPointerDown = (e: PointerEvent) => {
       const t = e.target;
       if (t instanceof Element && !tbody.contains(t) && !t.closest('[role="dialog"], [role="alertdialog"]')) {
-        focusedKeyRef.current = null;
+        window.setTimeout(() => {
+          if (!tbody.contains(document.activeElement)) focusedKeyRef.current = null;
+        }, 0);
       }
     };
     document.addEventListener('pointerdown', onPointerDown, true);

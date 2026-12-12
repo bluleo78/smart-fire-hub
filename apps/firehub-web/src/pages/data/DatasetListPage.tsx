@@ -565,9 +565,19 @@ export default function DatasetListPage() {
     if (exportOpen && exportDatasetId !== null) ids.push(exportDatasetId);
     return ids;
   }, [previewOpen, previewDatasetId, exportOpen, exportDatasetId]);
-  // 실제 행 목록을 그리는지 — 아래 tbody 갈래와 같은 조건. 스켈레톤·오프라인·오류 줄일 때(이전 쪽 행이 placeholder 로 남아 있어도)
-  // 전체 행 수를 알리면 보조기술이 없는 행을 세므로, 이때는 aria-rowcount·aria-rowindex 를 두지 않는다(리뷰)
-  const showingRows = !(isLoading || pageOutOfRange || waiting) && !offline && !(isError && !datasetsData) && datasets.length > 0;
+  // tbody 가 그릴 갈래 — 아래 tbody 와 aria-rowcount·aria-rowindex 가 이 값 하나를 함께 쓴다(리뷰 후속: 조건을 손으로 베껴 어긋나지 않게).
+  // 스켈레톤·오프라인·오류 줄일 때(이전 쪽 행이 placeholder 로 남아 있어도) 전체 행 수를 알리면 보조기술이 없는 행을 세므로, 'rows' 일 때만 알린다
+  const bodyState: 'loading' | 'offline' | 'error' | 'rows' | 'empty' =
+    isLoading || pageOutOfRange || waiting
+      ? 'loading'
+      : offline
+        ? 'offline'
+        : isError && !datasetsData
+          ? 'error'
+          : datasets.length > 0
+            ? 'rows'
+            : 'empty';
+  const showingRows = bodyState === 'rows';
   const virtualRows = showingRows && datasets.length > VIRTUALIZE_THRESHOLD;
 
 
@@ -789,9 +799,9 @@ export default function DatasetListPage() {
             </TableRow>
           </TableHeader>
           <tbody ref={setTbodyEl} {...bodyProps}>
-            {isLoading || pageOutOfRange || waiting ? (
+            {bodyState === 'loading' ? (
               <TableSkeletonRows columns={8} rows={5} />
-            ) : offline ? (
+            ) : bodyState === 'offline' ? (
               // WD-982: placeholder 갈래는 실제 오프라인일 때만 — 온라인인데 다음 쪽 재시도가 탭 숨김으로 멈춘 paused 에서는 이전 행을 그대로 둔다.
               // WD-982: 오프라인에서 쪽을 옮기면 placeholder 로 datasetsData 가 차 있어도 새 쪽은 못 받는 중이므로 흐린 이전 행 대신 안내를 보인다(페이지네이션은 표 밖이라 남는다).
               // 데이터 없는 paused 쿼리 중 실제 오프라인만 여기로 온다 — 온라인인데 paused(탭 숨김으로 재시도 멈춤)면 위 스켈레톤 분기가 받는다.
@@ -799,7 +809,7 @@ export default function DatasetListPage() {
               // 실패가 아닌 중립 대기 상태라 alert(assertive) 대신 TableEmptyRow 의 role=status(polite)로 알린다.
               // 검색어·emptyAction 은 넘기지 않아 안내 문구만 보이고 버튼은 없다 — 연결되면 자동으로 다시 불러오므로 눌러서 할 일이 없다. 이전 데이터가 있으면 목록을 유지한다.
               <TableEmptyRow colSpan={8} message={offlineListMessage('데이터셋')} />
-            ) : isError && !datasetsData ? (
+            ) : bodyState === 'error' ? (
               // 조회 실패를 「데이터셋이 없습니다」로 그리지 않는다 — 서버·권한 오류를 데이터가 없다고 오해하게 된다(WD-146).
               // 이전 데이터가 있는 재조회 실패는 위 분기가 그 데이터를 그대로 보인다.
               <TableErrorRow
@@ -809,7 +819,7 @@ export default function DatasetListPage() {
                 {...listLoadErrorProps(datasetsError, '데이터셋')}
                 action={retryAction}
               />
-            ) : datasets.length > 0 ? (
+            ) : bodyState === 'rows' ? (
               // WD-1415: 행 목록은 따로 그린다 — 스크롤로 보이는 범위가 바뀔 때 페이지 전체가 아니라 이 목록만 다시 그려지게.
               // 인쇄도 화면 근처 행만 나온다(가상화 중, 30행 초과일 때) — 리뷰에서 받아들인 제약.
               <DatasetRowsWindow
