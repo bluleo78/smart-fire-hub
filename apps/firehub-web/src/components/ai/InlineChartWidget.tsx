@@ -336,7 +336,7 @@ export function InlineChartWidget({
             </DialogDescription>
           </DialogHeader>
           <div
-            className="max-h-[60vh] overflow-auto overscroll-contain rounded-md"
+            className="max-h-[60vh] shrink-0 overflow-auto overscroll-contain rounded-md"
             data-testid="inline-chart-sql-dialog-content"
           >
             <SyntaxHighlighter

@@ -1,4 +1,15 @@
 /**
+ * 컨테이너 스크롤포트(테두리·스크롤바 제외, clientTop/Left + clientWidth/Height)의 화면 좌표 범위.
+ * scroll-padding 은 포함하지 않는다. 화면 밖 판정이 scrollIntoViewNearest 와 같은 기준을 쓰도록 공유한다.
+ */
+export function scrollportRange(container: HTMLElement, axis: 'x' | 'y'): { start: number; end: number } {
+  const c = container.getBoundingClientRect();
+  return axis === 'y'
+    ? { start: c.top + container.clientTop, end: c.top + container.clientTop + container.clientHeight }
+    : { start: c.left + container.clientLeft, end: c.left + container.clientLeft + container.clientWidth };
+}
+
+/**
  * 스크롤 컨테이너 안의 요소를 `scrollIntoView({ block/inline: 'nearest' })` 처럼 보이는 영역으로 끌어온다 — 단, 그 컨테이너만 스크롤한다.
  *
  * 왜 `scrollIntoView` 를 쓰지 않나(WD-530): Chromium 은 `scrollIntoView` 대상 요소로 「순차 포커스 탐색 시작점」을 옮긴다.
@@ -15,7 +26,6 @@
  * @param axis      'y'(세로) 또는 'x'(가로)
  */
 export function scrollIntoViewNearest(container: HTMLElement, el: HTMLElement, axis: 'x' | 'y') {
-  const c = container.getBoundingClientRect();
   const r = el.getBoundingClientRect();
   const style = getComputedStyle(container);
   // scroll-padding 은 auto 이면 0 으로 본다(parseFloat('auto') → NaN)
@@ -23,10 +33,9 @@ export function scrollIntoViewNearest(container: HTMLElement, el: HTMLElement, a
 
   // 축에 따라 시작·끝 변, 스크롤포트 시작(테두리 건너뜀)·크기, scroll-padding, 스크롤 속성을 고른다
   const y = axis === 'y';
-  const viewStart = (y ? c.top + container.clientTop : c.left + container.clientLeft) + pad(y ? style.scrollPaddingTop : style.scrollPaddingLeft);
-  const viewEnd =
-    (y ? c.top + container.clientTop + container.clientHeight : c.left + container.clientLeft + container.clientWidth) -
-    pad(y ? style.scrollPaddingBottom : style.scrollPaddingRight);
+  const range = scrollportRange(container, axis);
+  const viewStart = range.start + pad(y ? style.scrollPaddingTop : style.scrollPaddingLeft);
+  const viewEnd = range.end - pad(y ? style.scrollPaddingBottom : style.scrollPaddingRight);
   const itemStart = y ? r.top : r.left;
   const itemEnd = y ? r.bottom : r.right;
   const prop = y ? 'scrollTop' : 'scrollLeft';

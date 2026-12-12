@@ -1,7 +1,57 @@
-import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { Dialog, DialogContent, DialogTitle } from './dialog';
+
+/**
+ * 공용 DialogContent 구조 단위 테스트(WD-1120).
+ * 스크롤 컨테이너 안에서 닫기 X 를 sticky 로 고정하려면 flex-col 이어야 하고(grid 는 sticky 앵커의 음수 마진이 안 먹는다),
+ * 닫기 X 는 DOM 마지막(자식 뒤)에 있되 order-first 로 시각상 맨 위에 놓인 sticky 앵커 안에 있어야 한다
+ * (DOM 순서를 유지해 기존 탭 순서·초점 동작을 건드리지 않는다).
+ */
+describe('DialogContent — 제목·닫기 X sticky 구조 (WD-1120)', () => {
+  function renderDialog() {
+    render(
+      <Dialog open>
+        <DialogContent aria-describedby={undefined}>
+          <DialogTitle>제목</DialogTitle>
+          <button type="button">본문 버튼</button>
+        </DialogContent>
+      </Dialog>,
+    );
+    return document.querySelector('[data-slot="dialog-content"]') as HTMLElement;
+  }
+
+  it('기본 클래스가 flex-col 이고 grid 가 아니다 (WD-1120)', () => {
+    const content = renderDialog();
+    expect(content.classList.contains('flex')).toBe(true);
+    expect(content.classList.contains('flex-col')).toBe(true);
+    expect(content.classList.contains('grid')).toBe(false);
+  });
+
+  it('닫기 X 는 sticky 앵커 안에 있고 DOM 에서 자식 뒤에 온다 (WD-1120)', () => {
+    const content = renderDialog();
+    const anchor = content.querySelector('[data-slot="dialog-close-anchor"]') as HTMLElement;
+    expect(anchor).not.toBeNull();
+    expect(within(anchor).getByRole('button', { name: '닫기' })).toBeInTheDocument();
+    // 앵커가 Content 의 마지막 자식이고, 본문 버튼은 앵커보다 앞에 있다.
+    expect(content.lastElementChild).toBe(anchor);
+    const bodyButton = screen.getByRole('button', { name: '본문 버튼' });
+    expect(bodyButton.compareDocumentPosition(anchor) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('헤더 sticky 는 직계 첫 자식 헤더만 겨냥하고 높이 상한이 있다 (WD-1120)', () => {
+    const content = renderDialog();
+    const tokens = Array.from(content.classList);
+    const direct = '[&>[data-slot=dialog-header]:first-child]';
+    expect(tokens).toContain(direct + ':sticky');
+    expect(tokens).toContain(direct + ':max-h-[40dvh]');
+    // overflow 를 가진 헤더가 flex 로 찌그러지지 않게 shrink-0 이 반드시 있어야 한다.
+    expect(tokens).toContain(direct + ':shrink-0');
+    // 후손 전체([&_...])에 sticky 를 걸면 중첩·중간 헤더가 고정돼 앞 내용을 가린다.
+    expect(tokens).not.toContain('[&_[data-slot=dialog-header]]:sticky');
+  });
+});
 
 /**
  * 공용 DialogContent 높이 제한·세로 스크롤 단위 테스트(WD-1110).
@@ -51,5 +101,56 @@ describe('DialogContent — 높이 제한·세로 스크롤 (WD-1110)', () => {
     expect(screen.getByText('긴 제목')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '닫기' }));
     expect(onClick).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * 열 때 초점 보정 단위 테스트(WD-1120).
+ * Radix 는 첫 탭 대상에 preventScroll 로 초점을 줘서, 그 대상이 스크롤 영역 밖이면 화면 밖에 초점이 남는다.
+ * jsdom 은 레이아웃이 없으므로 getBoundingClientRect 를 바꿔 「영역 안/밖」을 흉내 낸다.
+ */
+describe('DialogContent — 열 때 화면 밖 초점 보정 (WD-1120)', () => {
+  /**
+   * 대화상자 박스는 0~100(스크롤 영역: scrollHeight 500 > clientHeight 100), 본문 버튼은 buttonTop 에 있다고 가정해 연다.
+   * 스크롤이 없으면 보정이 측정을 건너뛰므로 scrollHeight/clientHeight 도 흉내 낸다.
+   */
+  async function openWith(buttonTop: number, onOpenAutoFocus?: (e: Event) => void) {
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(500);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(100);
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const isContent = this.getAttribute('data-slot') === 'dialog-content';
+      const top = isContent ? 0 : buttonTop;
+      const height = isContent ? 100 : 20;
+      return { top, bottom: top + height, left: 0, right: 10, width: 10, height, x: 0, y: top, toJSON: () => ({}) } as DOMRect;
+    });
+    render(
+      <Dialog open>
+        <DialogContent showCloseButton={false} aria-describedby={undefined} onOpenAutoFocus={onOpenAutoFocus}>
+          <DialogTitle>제목</DialogTitle>
+          <button type="button">본문 버튼</button>
+        </DialogContent>
+      </Dialog>,
+    );
+    // 보정은 다음 프레임에 일어난다.
+    await act(async () => {
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+    });
+  }
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it('첫 탭 대상이 영역 밖이면 대화상자 자체에 초점을 둔다', async () => {
+    await openWith(500);
+    expect(document.activeElement).toBe(document.querySelector('[data-slot="dialog-content"]'));
+  });
+
+  it('첫 탭 대상이 영역 안이면 그대로 둔다', async () => {
+    await openWith(10);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: '본문 버튼' }));
+  });
+
+  it('onOpenAutoFocus 에서 preventDefault 하면 손대지 않는다', async () => {
+    await openWith(500, (e) => e.preventDefault());
+    expect(document.activeElement).not.toBe(document.querySelector('[data-slot="dialog-content"]'));
   });
 });

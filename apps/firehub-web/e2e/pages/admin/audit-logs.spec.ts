@@ -1,9 +1,37 @@
+import type { Page } from '@playwright/test';
+
 import { createAuditLog } from '../../factories/admin.factory';
 import { createUser } from '../../factories/auth.factory';
 import { setupAdminAuth, setupAuditLogMocks } from '../../fixtures/admin.fixture';
 import { createPageResponse, mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { expectTableErrorAlert } from '../../fixtures/table-error-alert';
+
+/**
+ * WD-1110·WD-1120 용: 설명 10,000 자 + metadata 가 있는 감사 로그 한 건을 모킹하고 상세 대화상자를 연 뒤 그 locator 를 돌려준다.
+ * metadata 가 있어야 첫 탭 대상이 설명 아래 폴드의 <pre> 가 되는 시나리오가 재현된다.
+ */
+async function openLongAuditDialog(page: Page) {
+  await mockApi(
+    page,
+    'GET',
+    '/api/v1/admin/audit-logs',
+    createPageResponse([
+      createAuditLog({
+        id: 1,
+        description: 'A'.repeat(10000),
+        username: 'admin',
+        metadata: { before: { name: 'old' }, after: { name: 'new' } },
+      }),
+    ]),
+  );
+  await page.goto('/admin/audit-logs');
+  await expect(page.getByRole('cell', { name: 'admin' })).toBeVisible();
+  await page.getByRole('row').nth(1).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
 
 /**
  * 감사 로그 페이지 E2E 테스트
@@ -365,7 +393,7 @@ test.describe('감사 로그 페이지', () => {
    * - 공용 DialogContent 의 max-h + overflow-y-auto 가 실제 브라우저에서 렌더·스크롤까지 되는지 고정한다
    *   (단위 테스트는 클래스 문자열만 본다 — 여기서는 좌표·스크롤·초점을 직접 잰다).
    */
-  test('긴 설명에서도 대화상자가 뷰포트 안에서 스크롤된다 (WD-1110)', async ({ authenticatedPage: page }) => {
+  test('긴 설명에서도 대화상자가 뷰포트 안에서 스크롤된다 (WD-1110, WD-1120)', async ({ authenticatedPage: page }) => {
     // 이슈 실측과 같은 900px 높이 뷰포트에서 재한다 — 기본 뷰포트(720px)로는 오차가 생긴다.
     await page.setViewportSize({ width: 1440, height: 900 });
 
@@ -373,31 +401,19 @@ test.describe('감사 로그 페이지', () => {
     // metadata 도 조금 넣는다 — 없으면 탭 대상이 닫기 X 하나뿐이라, 이슈가 겪은
     // 「설명 아래 폴드의 metadata <pre> 에서 초점이 시작한다」 시나리오가 재현되지 않는다(수정 전 테스트의 빈틈).
     // 값은 항목 두 개로 작게 둔다 — 아래 3) 의 설명 끝 단언이 <p> 다음에 오는 내용이 짧음을 전제로 하기 때문.
-    await mockApi(
-      page,
-      'GET',
-      '/api/v1/admin/audit-logs',
-      createPageResponse([
-        createAuditLog({
-          id: 1,
-          description: 'A'.repeat(10000),
-          username: 'admin',
-          metadata: { before: { name: 'old' }, after: { name: 'new' } },
-        }),
-      ]),
-    );
-    await page.goto('/admin/audit-logs');
-    await expect(page.getByRole('cell', { name: 'admin' })).toBeVisible();
-
-    // 행 클릭 → 상세 다이얼로그 열기
-    await page.getByRole('row').nth(1).click();
-    const dialog = page.getByRole('dialog');
-    await expect(dialog).toBeVisible();
+    const dialog = await openLongAuditDialog(page);
 
     // 0) 열자마자 맨 위( scrollTop = 0 )여야 한다 — 열 때 맨 위에서 시작해야 제목·닫기 버튼이 보인다.
     //    첫 탭 대상인 폴드 아래 metadata <pre> 에 초점이 가도(위 mock) 컨테이너가 같이 스크롤되지 않아야 한다는 뜻이고,
     //    아래 1) 박스 좌표 단언으로는 이 스크롤 여부를 알 수 없다(박스는 스크롤과 무관한 컨테이너 기하라 항상 통과한다).
     await expect.poll(() => dialog.evaluate((el) => el.scrollTop)).toBe(0);
+    // 0-2) WD-1120: 열자마자(보정 다음 프레임 이후) 초점이 대화상자 안이고 박스가 화면(0~900)과 겹치며 스크롤은 0 이다.
+    //      (수정 전: 초점이 폴드 아래 metadata <pre> 에 있었다.)
+    await expect.poll(() => dialog.evaluate((el) => document.activeElement === el)).toBe(true);
+    await expect.poll(() => dialog.evaluate(() => {
+      const r = (document.activeElement as HTMLElement).getBoundingClientRect();
+      return r.bottom > 0 && r.top < 900;
+    })).toBe(true);
 
     // 1) 뷰포트 안 정렬 — 열린 직후 대화상자 박스가 0~900 안에 들어온다(수정 전: y = -2,736).
     const box = await dialog.boundingBox();
@@ -412,6 +428,9 @@ test.describe('감사 로그 페이지', () => {
       clientHeight: el.clientHeight,
     }));
     expect(scroll.scrollHeight).toBeGreaterThan(scroll.clientHeight);
+    // WD-1120: grid → flex-col 로 바뀌어도 긴 내용이 대화상자를 가로로 넓히지 않는다(폭 방어 WD-632·648 유지).
+    const widths = await dialog.evaluate((el) => ({ scrollWidth: el.scrollWidth, clientWidth: el.clientWidth }));
+    expect(widths.scrollWidth).toBeLessThanOrEqual(widths.clientWidth);
 
     // 3) 끝까지 내리면 설명 마지막 글자가 화면 안에 들어온다.
     const description = dialog.locator('p', { hasText: 'A'.repeat(50) });
@@ -428,11 +447,24 @@ test.describe('감사 로그 페이지', () => {
     expect(descriptionBox!.y + descriptionBox!.height).toBeLessThanOrEqual(900);
     expect(descriptionBox!.y + descriptionBox!.height).toBeGreaterThan(0);
 
-    // 4) 「되돌아오면 다시 보인다」 — 바닥(설명 끝)까지 내려간 상태에서 위로 되돌아오면 닫기 버튼이 다시 화면에 나온다.
-    //    스크롤 중에도 제목·닫기 버튼을 화면에 고정해 두는 것은 별도 구조 변경 범위라 이번 이슈에선 하지 않는다
-    //    (DialogContent 안에 스크롤 컨테이너를 하나 더 두는 일이라 공용 38개 호출처가 미침 — WD-1110 이슈 챗 결정).
-    //    그래서 바닥에서 X 가 화면에 있는지는 고정하지 않고, 위 3) 단계에서 바닥을 밟은 뒤 되돌아오면
-    //    다시 보인다는 것만 고정한다 — 되돌아오는 경로가 깨져 X 에 다시 못 닿으면 이 단계에서 걸린다.
+    // 4) WD-1120: 스크롤 중에도 제목·닫기 X 가 화면에 고정된다 — 바닥(설명 끝)까지 내려간 3) 직후에도
+    //    닫기 버튼과 제목이 뷰포트(0~900) 안에 있고, 제목은 대화상자 박스 위쪽 안(y >= dialog.y)에 붙어 있다.
+    //    (WD-1110 에선 바닥에서 X 가 화면 밖으로 밀렸다 — sticky 앵커·헤더 고정으로 해소.)
+    const stuckClose = await dialog.getByRole('button', { name: '닫기' }).boundingBox();
+    const stuckTitle = await dialog.getByRole('heading').boundingBox();
+    const dialogBoxNow = await dialog.boundingBox();
+    expect(stuckClose, '바닥에서 닫기 버튼이 그려지지 않았다').not.toBeNull();
+    expect(stuckTitle, '바닥에서 제목이 그려지지 않았다').not.toBeNull();
+    expect(stuckClose!.y).toBeGreaterThanOrEqual(0);
+    expect(stuckClose!.y + stuckClose!.height).toBeLessThanOrEqual(900);
+    expect(stuckTitle!.y).toBeGreaterThanOrEqual(0);
+    expect(stuckTitle!.y + stuckTitle!.height).toBeLessThanOrEqual(900);
+    expect(stuckTitle!.y).toBeGreaterThanOrEqual(dialogBoxNow!.y);
+    // 짧은 헤더 + 긴 본문: 헤더가 flex-shrink 로 찌그러지지 않고 제목을 담을 높이를 유지한다(overflow 가진 헤더의 자동 최소 높이 0 회귀 방지).
+    const headerBox = await dialog.locator('[data-slot="dialog-header"]').first().boundingBox();
+    expect(headerBox, '헤더가 그려지지 않았다').not.toBeNull();
+    expect(headerBox!.height).toBeGreaterThanOrEqual(stuckTitle!.height);
+    // 되돌아오기 — scrollTop=0 으로 올려도 다시 보인다.
     await dialog.evaluate((el) => {
       el.scrollTop = 0;
     });
@@ -446,31 +478,14 @@ test.describe('감사 로그 페이지', () => {
 
     // 5) Tab 으로 초점을 옮긴 뒤에도 (5-1) 초점이 대화상자 **안**에 있고, (5-2) 화면 안에 있어야 한다
     //    (수정 전: 초점이 화면 밖 요소에 고정돼 Tab 해도 화면 안으로 들어오지 않았다).
-    // 5-0) 재현의 출발점 — 열자마자 초점이 폴드 아래(뷰포트 900px 바깥) metadata <pre> 에 있어야 한다.
-    //      metadata 가 없으면 탭 대상이 닫기 X 하나뿐이라 Tab 이 맨 위에서만 돌고,
-    //      이슈 본문의 「y=3,539 아래에서 Tab 시작」 경로가 한 번도 겪어지지 않는다(수정 전 테스트의 빈틈).
-    const startFocus = await dialog.evaluate((dialogEl) => {
-      const active = document.activeElement;
-      const pre = dialogEl.querySelector('pre[role="region"]');
-      const rect = active && active !== document.body ? active.getBoundingClientRect() : null;
-      return { isMetadataPre: !!active && !!pre && active === pre, top: rect?.top ?? null };
-    });
-    expect(startFocus.isMetadataPre, '초점이 폴드 아래 metadata <pre> 에서 시작하지 않았다').toBe(true);
-    expect(startFocus.top, '초점 요소가 그려지지 않았다').not.toBeNull();
-    // 900px 뷰포트 바깥(아래)에서 시작해야 「Tab 으면 화면 안으로 들어와야 한다」가 의미를 가진다.
-    // 고의로 고정한 동작이다 — 열 때 초점을 화면 안에 두는 것은 WD-1120(후속)에서 바꿀 일이라,
-    // 그 이슈가 랜드되면 이 단언도 함께 바꾼다(지금은 여기가 막히지 않으면 후속 수정을 놓친다).
-    expect(startFocus.top!).toBeGreaterThanOrEqual(900);
-
     await page.keyboard.press('Tab');
     const focusInfo = await dialog.evaluate((dialogEl) => {
       const active = document.activeElement;
-      const pre = dialogEl.querySelector('pre[role="region"]');
       const inside = !!active && active !== document.body && dialogEl.contains(active);
       const rect = active && active !== document.body ? active.getBoundingClientRect() : null;
       return {
         inside,
-        isMetadataPre: !!active && !!pre && active === pre,
+        isDialog: active === dialogEl,
         top: rect?.top ?? null,
         bottom: rect?.bottom ?? null,
       };
@@ -478,12 +493,45 @@ test.describe('감사 로그 페이지', () => {
     // 5-1) page.getByRole('dialog') 요소의 후손이어야 한다 — 뒤에 깔린 배경 요소(테이블 행 등)에 초점이 나가도
     //      「화면 안에 있다」는 단언만으로는 통과해 버려서 초점 이탈 회귀를 놓친다.
     expect(focusInfo.inside, '초점이 대화상자 밖으로 나갔다').toBe(true);
-    // 5-1-2) 5-0 의 <pre> 가 그대로면 Tab 이 움직이지 않은 것 — 출발점과 도착점이 달라야 재현 경로다.
-    expect(focusInfo.isMetadataPre, 'Tab 후에도 초점이 metadata <pre> 에 머물렀다').toBe(false);
+    // 5-1-2) 대화상자 자체에서 출발했으니 Tab 은 안쪽 요소(첫 탭 대상, 폴드 아래여도 브라우저가 화면 안으로 스크롤)로 가야 한다.
+    expect(focusInfo.isDialog, 'Tab 후에도 초점이 대화상자 자체에 머물렀다').toBe(false);
     expect(focusInfo.top, '초점 요소가 그려지지 않았다').not.toBeNull();
     // 5-2) 초점 요소의 좌표가 뷰포트(0~900) 안에 있어야 한다.
     expect(focusInfo.top!).toBeGreaterThanOrEqual(0);
     expect(focusInfo.bottom!).toBeLessThanOrEqual(900);
+  });
+
+  /**
+   * WD-1120 코드 리뷰: 고정 헤더가 초점 요소를 가리지 않고, 대화상자 자체에서 Shift+Tab 이 순환한다.
+   */
+  test('스크롤한 뒤 Shift+Tab 초점이 고정 헤더에 가려지지 않고, 대화상자 자체의 Shift+Tab 은 닫기 버튼으로 간다 (WD-1120)', async ({ authenticatedPage: page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const dialog = await openLongAuditDialog(page);
+    // 열 때 보정(다음 프레임)으로 초점이 대화상자 자체에 올 때까지 기다린다.
+    await expect.poll(() => dialog.evaluate((el) => document.activeElement === el)).toBe(true);
+
+    // (b) 초점이 대화상자 자체일 때 Shift+Tab → 닫기 버튼.
+    await page.keyboard.press('Shift+Tab');
+    await expect(dialog.getByRole('button', { name: '닫기' })).toBeFocused();
+
+    // (a) 이 화면엔 설명 위쪽 탭 대상이 없어, 헤더 바로 아래(설명 앞)에 버튼 하나를 끼워 위쪽 탭 대상을 만든다.
+    await dialog.evaluate((el) => {
+      const header = el.querySelector('[data-slot="dialog-header"]')!;
+      const b = document.createElement('button');
+      b.id = 'wd1120-above';
+      b.textContent = '위쪽 대상';
+      header.after(b);
+      el.scrollTop = el.scrollHeight;
+    });
+    // 바닥에서 닫기 → (Shift+Tab) metadata → (Shift+Tab) 끼운 버튼 — 브라우저가 이 버튼을 스크롤포트 맨 위에 맞춘다.
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Shift+Tab');
+    await expect(page.locator('#wd1120-above')).toBeFocused();
+    await expect.poll(() => dialog.evaluate((el) => {
+      const h = el.querySelector('[data-slot="dialog-header"]')!.getBoundingClientRect();
+      const t = document.getElementById('wd1120-above')!.getBoundingClientRect();
+      return t.top >= h.bottom;
+    })).toBe(true);
   });
 
   /**
