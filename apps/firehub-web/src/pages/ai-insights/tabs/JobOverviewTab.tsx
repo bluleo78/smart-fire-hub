@@ -51,6 +51,7 @@ import {
 import { isAnomalyTrigger } from '../anomaly-trigger';
 import ChannelRecipientEditor from '../components/ChannelRecipientEditor';
 import { SectionPreview } from '../components/SectionPreview';
+import { resolveChannelList } from '../default-channels';
 
 type CreationMode = 'manual' | 'goal';
 
@@ -313,7 +314,8 @@ export default function JobOverviewTab({
   if (!isEditing && !isNew && job) {
     // Read-only view
     const config = job.config ?? {};
-    const channelList = Array.isArray(config.channels) ? config.channels : [];
+    // WD-1485: 채널이 없으면 서버 기본값(채팅)을 보여주고 기본값임을 안내한다
+    const { channels: channelList, isDefault: isDefaultChannel } = resolveChannelList(config);
 
     return (
       <div className="space-y-6 pt-4">
@@ -442,6 +444,9 @@ export default function JobOverviewTab({
                   </div>
                 );
               })}
+              {isDefaultChannel && (
+                <p className="text-xs text-muted-foreground">채널 미설정 — 기본값</p>
+              )}
             </div>
           )}
         </div>

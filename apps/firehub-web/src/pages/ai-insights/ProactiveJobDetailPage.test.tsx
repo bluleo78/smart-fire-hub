@@ -197,3 +197,30 @@ describe('ProactiveJobDetailPage 트리거 되돌림 (WD-1470)', () => {
     expect(panel.queryByTestId('anomaly-schedule-hint')).not.toBeInTheDocument();
   });
 });
+
+describe('ProactiveJobDetailPage 개요 탭 기본 전달 채널 (WD-1485)', () => {
+  beforeEach(() => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+  });
+
+  it('채널이 없는 작업의 읽기 보기는 기본값인 채팅 배지와 본인 전달·기본값 안내를 보인다', async () => {
+    renderDetail(createJob({ id: 1, triggerType: 'SCHEDULE', cronExpression: '0 9 * * *', config: {} }));
+    expect(await screen.findByText('채널 미설정 — 기본값')).toBeInTheDocument();
+    expect(screen.getByText('채팅')).toBeInTheDocument();
+    expect(screen.getByText('본인에게만 전달')).toBeInTheDocument();
+    expect(screen.queryByText('설정된 채널이 없습니다.')).not.toBeInTheDocument();
+  });
+
+  it('channels 가 문자열이면 기본값으로 보지 않고 「설정된 채널이 없습니다.」', async () => {
+    renderDetail(createJob({ id: 1, triggerType: 'SCHEDULE', cronExpression: '0 9 * * *', config: { channels: 'CHAT' } }));
+    expect(await screen.findByText('설정된 채널이 없습니다.')).toBeInTheDocument();
+    expect(screen.queryByText('채널 미설정 — 기본값')).not.toBeInTheDocument();
+  });
+});

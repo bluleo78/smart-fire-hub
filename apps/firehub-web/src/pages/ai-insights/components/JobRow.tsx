@@ -16,11 +16,13 @@ import { rowClickProps } from '@/lib/row-click';
 import { CHANNEL_TYPE_LABELS, channelTypeLabel } from '@/lib/validations/proactive-job';
 
 import { isAnomalyTrigger } from '../anomaly-trigger';
+import { resolveChannelList } from '../default-channels';
 import { OwnerIneligibleBadge } from './OwnerIneligibleBadge';
 
 function channelSummary(config: Record<string, unknown>): string {
-  const channels = config?.channels;
-  if (!Array.isArray(channels) || channels.length === 0) return '-';
+  // WD-1485: channels 가 없음·null·빈 배열이면 서버가 채팅으로 보내므로 기본 채널로 채워 보여준다
+  const { channels } = resolveChannelList(config);
+  if (channels.length === 0) return '-';
 
   const parts: string[] = [];
 
@@ -111,7 +113,7 @@ export const JobRow = memo(function JobRow({
         <div className="flex flex-col gap-0.5 min-w-0 whitespace-normal break-words">
           {/* 키보드 진입점 링크 — 말줄임·title 은 링크가 맡고, self-start 로 폭을 글자만큼만 둔다 */}
           <TruncatedLink to={`/ai-insights/jobs/${job.id}`} value={job.name} className="self-start" />
-          <span className="text-xs text-muted-foreground">
+          <span className="text-xs text-muted-foreground" data-testid="channel-summary">
             {channelSummary(job.config)}
           </span>
           {/* 이상 탐지가 켜졌지만 메트릭이 0개면 그 사실을 목록에서 바로 보이게 한다 (#362).

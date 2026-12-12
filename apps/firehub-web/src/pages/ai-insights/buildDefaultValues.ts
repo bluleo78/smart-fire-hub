@@ -1,5 +1,7 @@
 import type { ChannelConfigValues, ProactiveJobFormValues } from '@/lib/validations/proactive-job';
 
+import { resolveChannelList } from './default-channels';
+
 /**
  * 상세 폼의 기본값을 만든다(새 작업이면 빈 값, 기존 작업이면 저장된 config 를 폼 모양으로 보정). 페이지 파일은 컴포넌트만 내보내야 해서
  * (react-refresh) 시험에서 직접 부를 수 있게 따로 둔다.
@@ -25,8 +27,10 @@ export function buildDefaultValues(job?: {
     };
   }
 
-  // 저장된 config.channels 를 새 형식(객체 목록)으로 보정한다 — 옛 형식(문자열 목록)도 읽는다
-  const rawChannels = Array.isArray(job.config?.channels) ? job.config.channels : [];
+  // 저장된 config.channels 를 새 형식(객체 목록)으로 보정한다 — 옛 형식(문자열 목록)도 읽는다.
+  // WD-1485: 채널이 없음·null·빈 목록이면 서버가 채팅으로 보내므로 읽기 보기(개요 탭)와 같이 채팅을 채운다 —
+  // 비워 두면 편집을 눌렀을 때 아무 채널도 체크되지 않아 보이는 것과 다르고, 그대로 저장하면 기본값이 사라진다.
+  const rawChannels = resolveChannelList(job.config).channels;
   const channels = rawChannels.map((ch) => {
     if (typeof ch === 'string') {
       return { type: ch as ChannelConfigValues['type'], recipientUserIds: [], recipientEmails: [] };
