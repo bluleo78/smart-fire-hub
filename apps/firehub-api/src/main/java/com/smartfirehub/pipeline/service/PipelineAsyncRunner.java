@@ -1180,9 +1180,11 @@ public class PipelineAsyncRunner {
         } else {
           // 로컬 경로(실행기 끔) — executor 와 같은 계약(R5): 스크립트는 읽기 슬롯 롤로 돌고 stdout 에
           // JSON 행을 내며, 적재는 API 가 앱 연결로 한다(LocalPythonOutputLoader). 실행 로그는 출력
-          // 테이블이 있으면 stderr, 없으면 stdout+stderr(executor 와 동일). REPLACE 판정은 예전 로컬
-          // 경로 그대로 해석된 전략(알 수 없는 값 → REPLACE 폴백)을 쓴다.
-          boolean isReplace = strategy != LoadStrategy.APPEND && pyOutputTable != null;
+          // 테이블이 있으면 stderr, 없으면 stdout+stderr(executor 와 동일).
+          // REPLACE 판정은 실행기 켠 경로와 같다 — 원본 문자열이 명시적으로 "REPLACE" 일 때만 맞바꾼다(WD-1447).
+          // 예전에는 해석된 전략(알 수 없는 값 → REPLACE 폴백)을 써서 upsert 같은 저장값이 운영(추가)과
+          // 다르게 교체로 돌아 로컬 검증과 운영의 적재 결과가 갈렸다. enum 폴백은 SQL 분기에서만 남는다.
+          boolean isReplace = "REPLACE".equalsIgnoreCase(loadStrategy) && pyOutputTable != null;
           // Tibero 는 APPEND 도 스테이징 적재 후 옮긴다(실행기 켠 경로와 같다 — StepDialect#stagesAppend 참고).
           boolean tiberoAppend = dialect.stagesAppend(isReplace, pyOutputTable);
           // 취소 체크포인트(WD-153) — 스크립트 실행 직전.
