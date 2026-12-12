@@ -201,7 +201,7 @@ test.describe('리포트 뷰어 오류 문구 (WD-1096)', () => {
     await openWithError(page, 404, {
       status: 404,
       error: 'Not Found',
-      message: 'Proactive Job을 찾을 수 없습니다: 1',
+      message: '스마트 작업을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.',
     });
     await expect(page.getByTestId('report-not-found').locator('p')).toHaveText(
       '리포트를 찾을 수 없습니다. 리포트 전문은 작업을 만든 사람만 열 수 있습니다.',

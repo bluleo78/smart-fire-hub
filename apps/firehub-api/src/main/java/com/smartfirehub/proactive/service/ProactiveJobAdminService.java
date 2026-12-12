@@ -127,7 +127,7 @@ public class ProactiveJobAdminService {
     // 동시 삭제(WD-584) — 진 쪽 DELETE 는 먼저 지운 쪽 커밋을 기다린 뒤 0 행이므로 순차 두 번째 삭제와 같은 404·문구로 끝내고,
     // 예약 해제·감사를 되풀이하지 않는다. 해제는 커밋 뒤라 감사 실패로 롤백돼도 예약만 풀리지 않는다.
     if (proactiveJobRepository.deleteInTenant(id, tenantId) == 0) {
-      throw new ProactiveJobNotFoundException("Proactive Job을 찾을 수 없습니다: " + id);
+      throw new ProactiveJobNotFoundException();
     }
     schedulerService.unregisterScheduleAfterCommit(id);
     audit(adminUserId, ACTION_ADMIN_DELETE, job, "스마트 작업 관리자 삭제: " + job.name());
@@ -137,7 +137,7 @@ public class ProactiveJobAdminService {
   private WorkspaceJobRow requireWorkspaceJob(Long id, long tenantId) {
     return proactiveJobRepository
         .findWorkspaceRow(id, tenantId)
-        .orElseThrow(() -> new ProactiveJobNotFoundException("Proactive Job을 찾을 수 없습니다: " + id));
+        .orElseThrow(() -> new ProactiveJobNotFoundException());
   }
 
   /**

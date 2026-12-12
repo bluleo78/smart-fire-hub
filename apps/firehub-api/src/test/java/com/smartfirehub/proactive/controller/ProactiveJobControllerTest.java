@@ -735,10 +735,10 @@ class ProactiveJobControllerTest extends WebMvcSliceTestBase {
   void getAnomalyEvents_nonOwner_returnsNotFound() throws Exception {
     // #150: 다른 사용자의 Job ID로 anomaly-events 조회 시 404 — 소유권 검증으로 정보 누출 차단
     mockAuth("proactive:read");
-    when(proactiveJobService.getJob(10L, 1L))
-        .thenThrow(
-            new com.smartfirehub.proactive.exception.ProactiveJobNotFoundException(
-                "Proactive Job을 찾을 수 없습니다: 10"));
+    // WD-1448: 404 안내는 예외 상수의 새 문구만 — 내부 영문 용어·원시 ID 가 메시지에 없는지 고정
+    var notFound = new com.smartfirehub.proactive.exception.ProactiveJobNotFoundException();
+    assertThat(notFound).hasMessageContaining("스마트 작업을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.");
+    when(proactiveJobService.getJob(10L, 1L)).thenThrow(notFound);
 
     mockMvc
         .perform(
