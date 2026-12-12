@@ -1,5 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod';
-import { ArrowLeft, Copy, Pencil, Trash2 } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Copy, Pencil, Trash2 } from 'lucide-react';
 import { type ReactNode, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useForm, useWatch } from 'react-hook-form';
 import { type NavigateFunction, useNavigate, useParams } from 'react-router-dom';
@@ -10,6 +10,7 @@ import { ConnectionWaitingNotice } from '@/components/ConnectionWaitingNotice';
 import { EditConflictDialog } from '@/components/EditConflictDialog';
 import { PageHeading } from '@/components/PageHeading';
 import { DetailPageTitle } from '@/components/PageTitleSync';
+import { PendingButton } from '@/components/PendingButton';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -32,6 +33,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { FormField } from '@/components/ui/form-field';
+import { InlineBanner } from '@/components/ui/inline-banner';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { DelayedStatus } from '@/components/ui/table-empty';
@@ -101,13 +103,18 @@ const TEMPLATE_LOAD_FAILED_TOAST_ID = 'template-load-failed';
 /** 「JSON→빌더」 탭 전환이 막힐 때(JSON 파싱 실패·키 오류)의 토스트 — 한 클릭이 두 번 처리돼도 하나만 뜨게 id 를 고정한다(WD-1403 리뷰 후속) */
 const TAB_SWITCH_ERROR_TOAST_ID = 'template-tab-switch-error';
 
+/** 「리포트 양식을 찾을 수 없습니다」 토스트 — 이동 방식이 다른 호출부(없는 양식·편집 중 지워짐)가 같은 문구·id 를 쓰도록 한곳에 둔다(WD-1500) */
+function toastTemplateNotFound() {
+  toast.error('리포트 양식을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.', { id: TEMPLATE_NOT_FOUND_TOAST_ID });
+}
+
 /**
  * 「리포트 양식을 찾을 수 없습니다」 안내 후 양식 목록으로 보낸다(WD-652).
  * 잘못된 주소 id 와 조회 결과 없음(본문의 effect)이 같은 문구·토스트 id·이동을 쓰도록 한곳에 둔다.
  * replace — 뒤로 가기가 다시 없는 양식 주소로 돌아가 같은 안내를 반복하지 않게 한다.
  */
 function notifyTemplateNotFound(navigate: NavigateFunction) {
-  toast.error('리포트 양식을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.', { id: TEMPLATE_NOT_FOUND_TOAST_ID });
+  toastTemplateNotFound();
   navigate('/ai-insights/templates', { replace: true });
 }
 
@@ -167,7 +174,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   const isNew = templateId == null;
 
   // 새 양식(null)이면 훅이 조회하지 않는다(skipToken) — 잘못된 주소 id 는 바깥에서 이미 걸러졌다
-  const { data: templateDirect, isLoading: isLoadingDirect, isError: isErrorDirect, error: errorDirect, isPaused: isPausedDirect } = useProactiveTemplate(templateId);
+  const { data: templateDirect, isLoading: isLoadingDirect, isError: isErrorDirect, error: errorDirect, isPaused: isPausedDirect, refetch: refetchDirect, isFetching: isFetchingDirect } = useProactiveTemplate(templateId);
   // 조회 권한 부족(403) — 「불러오는 데 실패」 토스트 + 목록 이동 대신 이 화면에 권한 안내를 보이는 기준 (WD-137).
   // 목록으로 보내 봐야 목록도 같은 권한으로 막혀 있어, 사용자는 왜 튕겼는지 모른 채 다른 안내를 보게 된다.
   const isForbiddenDirect = isErrorDirect && isForbiddenError(errorDirect);
@@ -217,25 +224,6 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   const isOfflinePaused = noTemplateByPause && (pausedDirect.offline || pausedList.offline);
   // 단건 조회가 이미 왔으면 전체 목록(양식이 많으면 여러 페이지 — WD-1321)을 기다리지 않는다. 목록은 단건이 없을 때의 요약 폴백에만 쓰인다.
   const isLoading = isLoadingDirect || (isLoadingList && !templateDirect) || isWaitingPaused;
-
-  // 존재하지 않는 템플릿 ID 접근 시 에러 처리 — toast + 목록 페이지로 이동 (#38)
-  // useEffect를 훅 순서 보장을 위해 조건부 return 이전에 배치한다
-  useEffect(() => {
-    if (isNew) return;
-    // 권한 부족은 아래 렌더 분기가 권한 안내로 처리한다 — 토스트·이동을 하지 않는다 (WD-137).
-    if (isForbiddenDirect) return;
-    if (isErrorDirect) {
-      // 단건 조회 404 는 「불러오기 실패」가 아니라 없는 양식 안내다(WD-1498) — 잘못된 주소 id 와 같은 안내·이동을 쓴다.
-      if (isNotFoundError(errorDirect)) {
-        notifyTemplateNotFound(navigate);
-        return;
-      }
-      // 404 경로(notifyTemplateNotFound)와 같게 토스트 id + replace 로 보낸다(WD-661) — push 면 뒤로 가기가 이 실패한 주소로
-      // 돌아와 다시 실패 → 다시 목록으로 push 하는 고리가 되어, 상세 이전 화면으로 돌아갈 수 없었다.
-      toast.error('리포트 양식 정보를 불러오는 데 실패했습니다.', { id: TEMPLATE_LOAD_FAILED_TOAST_ID });
-      navigate('/ai-insights/templates', { replace: true });
-    }
-  }, [errorDirect, isErrorDirect, isForbiddenDirect, isNew, navigate]);
 
   useEffect(() => {
     if (isNew) return;
@@ -365,7 +353,71 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   // - 페이지 내 명시적 "뒤로가기"/"취소" 버튼은 아래 handleBackClick/handleCancelEdit이 별도로 처리한다
   //   (leaveAction으로 back/cancel-edit을 구분해야 하므로 이 공용 훅으로 대체할 수 없음)
   // - 이슈 #58에서 커버하던 beforeunload도 이 훅이 함께 처리하므로 페이지 자체의 중복 리스너는 제거한다
-  const { dialog: unsavedChangesDialog } = useUnsavedChangesGuard(isDirty);
+  const { dialog: unsavedChangesDialog, requestNavigate } = useUnsavedChangesGuard(isDirty);
+
+  // 편집 중 양식이 지워진 것을 알았는가(WD-1500) — 저장·재조회가 404 를 받은 뒤 「취소」로 편집기에 남은 상태다.
+  // 이 동안 「저장」을 끄고 삭제 안내 배너를 보인다(눌러도 다시 404 라서). 재조회 404 는 아래 isRefetchGone 이 같은 상태를 만든다.
+  const [deletedWhileEditing, setDeletedWhileEditing] = useState(false);
+
+  // 이미 양식을 받은 뒤 재조회가 실패한 상태(WD-1500) — 확인 창에서 「취소」해 남았거나 다른 가드가 막아 남은 경우다.
+  // 첫 조회 실패(받은 양식이 없음)는 아래 effect 의 기존 동작(안내 후 목록)이 맡는다. 403 은 권한 안내 분기가 맡는다.
+  const isRefetchFailed = !isNew && isErrorDirect && !!templateDirect && !isForbiddenDirect;
+  // 그중 404 — 다른 곳에서 지워졌다. 다시 불러와도 같으므로 「다시 불러오기」를 두지 않는다.
+  const isRefetchGone = isRefetchFailed && isNotFoundError(errorDirect);
+  // 지워진 양식을 편집기에 붙들고 있는 상태 — 저장 404 와 재조회 404 를 한 안내로 묶는다
+  const isGone = deletedWhileEditing || isRefetchGone;
+
+  /**
+   * 지워졌거나 못 받는 양식에서 목록으로 나간다(WD-1500 리뷰 후속).
+   * 편집 중(dirty)이면 떠나기 가드로 확인을 거친다. 아니면 replace 로 간다(WD-661) — push 면 뒤로 가기가 지워진
+   * 상세 주소로 돌아와 다시 404 → 다시 목록으로 push 하는 고리가 되어 상세 이전 화면으로 돌아갈 수 없다.
+   */
+  const leaveToList = useCallback(() => {
+    if (isDirty) requestNavigate('/ai-insights/templates');
+    else navigate('/ai-insights/templates', { replace: true });
+  }, [isDirty, navigate, requestNavigate]);
+
+  /**
+   * 편집 중 양식이 지워진 것을 알린다(WD-1500) — 저장 404·재조회 404 가 함께 쓴다.
+   * 토스트(id 고정으로 한 번만) 뒤 떠나기 가드로 목록 이동을 요청한다: 편집 중이면 「저장하지 않은 변경사항」 확인 창,
+   * 아니면 바로 목록으로. 「취소」로 남으면 배너가 이 상태를 계속 알리고 「저장」은 꺼진 채라 입력값은 화면에 남는다(복사 가능).
+   */
+  const notifyGoneWhileEditing = useCallback(() => {
+    toastTemplateNotFound();
+    leaveToList();
+  }, [leaveToList]);
+
+  // 조회 실패 처리 — 존재하지 않는 템플릿 ID 접근 시 toast + 목록 페이지로 이동 (#38)
+  // 이미 받은 양식의 재조회 실패(WD-1500)는 가드 없이 직접 navigate 하면 편집 중인 내용이 확인 없이 사라지므로 가드를 거친다.
+  // 같은 실패 구간에서는 토스트·확인 창을 한 번만 띄운다(「취소」 뒤 재시도가 또 실패해도 다시 묻지 않는다 — 데이터셋 상세와 같게).
+  // useEffect를 훅 순서 보장을 위해 조건부 return 이전에 배치한다
+  const refetchFailureNotifiedRef = useRef(false);
+  useEffect(() => {
+    if (isNew) return;
+    // 권한 부족은 아래 렌더 분기가 권한 안내로 처리한다 — 토스트·이동을 하지 않는다 (WD-137).
+    if (isForbiddenDirect) return;
+    if (!isErrorDirect) {
+      // 조회가 성공해 실패가 풀리면 다음 실패를 새로 알린다
+      refetchFailureNotifiedRef.current = false;
+      return;
+    }
+    // 이미 양식을 받은 뒤의 재조회 실패 — 같은 실패 구간에서는 한 번만 알린다(가드 확인 창이 반복되지 않게).
+    // 첫 조회 실패(받은 양식 없음)는 편집 내용이 없으니 이 제한 없이 기존대로 한 번 처리하고 목록으로 나간다.
+    if (templateDirect) {
+      if (refetchFailureNotifiedRef.current) return;
+      refetchFailureNotifiedRef.current = true;
+    }
+    // 404 는 「불러오기 실패」가 아니라 없는 양식 안내다(WD-1498). 받은 양식이 있으면(편집 중일 수 있음) 가드를 거치고, 없으면 바로 보낸다.
+    if (isNotFoundError(errorDirect)) {
+      if (templateDirect) notifyGoneWhileEditing();
+      else notifyTemplateNotFound(navigate);
+      return;
+    }
+    // 그 밖(500·네트워크) — 토스트 id 를 고정하고 leaveToList(깨끗하면 replace)로 보낸다(WD-661): push 면 뒤로 가기가 이 실패한
+    // 주소로 돌아와 다시 실패 → 다시 목록으로 push 하는 고리가 되어 상세 이전 화면으로 돌아갈 수 없었다. 편집 중이면 가드 확인을 거친다.
+    toast.error('리포트 양식 정보를 불러오는 데 실패했습니다.', { id: TEMPLATE_LOAD_FAILED_TOAST_ID });
+    leaveToList();
+  }, [errorDirect, isErrorDirect, isForbiddenDirect, isNew, navigate, leaveToList, notifyGoneWhileEditing, templateDirect]);
 
   // 뒤로가기 버튼 클릭 핸들러 — dirty면 다이얼로그 표시, 아니면 즉시 이동 (이슈 #58)
   const handleBackClick = () => {
@@ -526,6 +578,13 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
               setEditConflict(true);
               return;
             }
+            // 편집 중 다른 곳에서 지워진 양식(WD-1500) — 일반 실패 토스트로는 다시 눌러도 같은 실패만 반복된다.
+            // 찾을 수 없다고 알리고 떠나기 가드로 목록 이동을 묻는다. 「취소」로 남으면 배너·꺼진 저장이 상태를 알린다.
+            if (isNotFoundError(err)) {
+              setDeletedWhileEditing(true);
+              notifyGoneWhileEditing();
+              return;
+            }
             if (applyTemplateFieldErrors(err)) return;
             handleApiError(err, '리포트 양식 수정에 실패했습니다.');
           },
@@ -570,7 +629,15 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
         toast.success('리포트 양식이 삭제되었습니다.');
         navigate('/ai-insights/templates');
       },
-      onError: (err) => handleApiError(err, '리포트 양식 삭제에 실패했습니다.'),
+      onError: (err) => {
+        // 이미 지워진 양식(WD-1500) — 지우려던 대상이 없으니 결과는 같다. 실패가 아니라 「찾을 수 없음」으로 알리고 목록으로 보낸다.
+        // 목록 캐시는 훅이 무효화하므로 지워진 양식이 목록에 다시 보이지 않는다.
+        if (isNotFoundError(err)) {
+          notifyTemplateNotFound(navigate);
+          return;
+        }
+        handleApiError(err, '리포트 양식 삭제에 실패했습니다.');
+      },
     });
     setDeleteDialogOpen(false);
   };
@@ -773,7 +840,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
                       e.currentTarget.setAttribute('aria-busy', 'true');
                       startTransition(() => setIsEditing(true));
                     }}
-                    disabled={isSummaryOnly}
+                    disabled={isSummaryOnly || isGone}
                   >
                     <Pencil className="h-3.5 w-3.5" />
                     편집
@@ -799,13 +866,50 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
                 </Button>
               )}
               {/* isValid: 이름 필드가 비어 있으면 생성/저장 버튼 비활성화 */}
-              <Button variant="default" size="sm" onClick={handleSave} disabled={isSaving || !form.formState.isValid}>
+              <Button variant="default" size="sm" onClick={handleSave} disabled={isSaving || !form.formState.isValid || isGone}>
                 {isSaving ? (isNew ? '만드는 중...' : '저장 중...') : isNew ? '만들기' : '저장'}
               </Button>
             </>
           )}
         </div>
       </header>
+
+      {/* 삭제·재조회 실패 안내(WD-1500) — 편집 중 다른 곳에서 양식이 지워졌거나(404) 최신 내용을 받지 못한(500·네트워크) 뒤 확인 창에서
+          「취소」로 남았을 때 이 상태를 계속 알린다. 404 는 다시 불러와도 같으므로 「다시 불러오기」를 두지 않는다.
+          목록 이동은 편집 중이면 떠나기 확인을 거친다. */}
+      {(isGone || isRefetchFailed) && (
+        <InlineBanner
+          variant="warning"
+          icon={<AlertTriangle />}
+          actions={
+            <>
+              {!isGone && (
+                // 진행 중 잠금은 pending — disabled 면 누른 버튼의 포커스가 body 로 떨어진다(WD-637)
+                <PendingButton
+                  size="sm"
+                  variant="outline"
+                  pending={isFetchingDirect}
+                  // 사용자가 누른 재시도의 실패는 직접 알린다 — 실패 알림은 실패 구간당 한 번이라 effect 가 다시 알리지 않는다
+                  onClick={() =>
+                    void refetchDirect().then((result) => {
+                      if (result.isError) toast.error('리포트 양식을 다시 불러오지 못했습니다. 잠시 후 다시 시도하세요.');
+                    })
+                  }
+                >
+                  다시 불러오기
+                </PendingButton>
+              )}
+              <Button size="sm" variant="outline" onClick={leaveToList}>
+                목록으로
+              </Button>
+            </>
+          }
+        >
+          {isGone
+            ? '이 리포트 양식은 삭제되었거나 볼 수 없게 되었습니다. 화면은 마지막으로 불러온 내용입니다.'
+            : '최신 리포트 양식을 불러오지 못했습니다. 화면이 실제 내용과 다를 수 있습니다.'}
+        </InlineBanner>
+      )}
 
       {/* 요약 폴백 안내(WD-1209) — 섹션·스타일을 아직 못 받아 편집·복제가 꺼진 이유를 알린다. 오프라인이면 연결 안내, 아니면 받는 중 안내.
           옆 연결 대기 안내(template-offline)처럼 DelayedStatus 로 감싸 짧은 끊김에 바로 낭독되지 않게 한다 — 늦추는 것은 낭독뿐이고 문구·점선 칸은 처음부터 보인다. */}

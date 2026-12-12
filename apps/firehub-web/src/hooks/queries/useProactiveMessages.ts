@@ -1,4 +1,4 @@
-import { keepPreviousData, skipToken, useMutation, useQuery, useQueryClient, type UseQueryOptions } from '@tanstack/react-query';
+import { keepPreviousData, type QueryClient, skipToken, useMutation, useQuery, useQueryClient, type UseQueryOptions } from '@tanstack/react-query';
 import { useCallback } from 'react';
 
 import type {
@@ -12,7 +12,7 @@ import type {
   UpdateReportTemplateRequest,
 } from '../../api/proactive';
 import { proactiveApi } from '../../api/proactive';
-import { handleApiError } from '../../lib/api-error';
+import { handleApiError, isNotFoundError } from '../../lib/api-error';
 import { createWithUniqueCloneName } from '../../lib/clone-name';
 import { isValidId } from '../../lib/route-id';
 import { keepPreviousWithinEntity } from './keepPreviousWithinEntity';
@@ -632,6 +632,14 @@ export function useCreateProactiveTemplate() {
   });
 }
 
+/**
+ * 수정·삭제가 404(이미 지워진 양식)로 실패했으면 목록 캐시만 다시 받는다(WD-1500) — 목록에 아직 남은 항목을 없애려는 것이다.
+ * exact 로 목록 키만 무효화한다: 접두 일치면 단건 키(templates/:id)까지 다시 받아 같은 404 로 화면의 재조회 실패 처리를 한 번 더 타기 때문이다.
+ */
+function invalidateTemplateListIfGone(queryClient: QueryClient, err: unknown) {
+  if (isNotFoundError(err)) queryClient.invalidateQueries({ queryKey: KEYS.templates, exact: true });
+}
+
 export function useUpdateProactiveTemplate() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -641,6 +649,7 @@ export function useUpdateProactiveTemplate() {
       queryClient.invalidateQueries({ queryKey: KEYS.templates });
       queryClient.invalidateQueries({ queryKey: KEYS.template(variables.id) });
     },
+    onError: (err) => invalidateTemplateListIfGone(queryClient, err),
   });
 }
 
@@ -651,6 +660,7 @@ export function useDeleteProactiveTemplate() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: KEYS.templates });
     },
+    onError: (err) => invalidateTemplateListIfGone(queryClient, err),
   });
 }
 
