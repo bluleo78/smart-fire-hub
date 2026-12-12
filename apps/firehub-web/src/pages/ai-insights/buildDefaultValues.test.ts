@@ -70,13 +70,16 @@ describe('buildDefaultValues 채팅 보정 (WD-1488)', () => {
   });
 });
 
-/** WD-1487: null·비객체 항목이 섞인 옛 channels 도 편집 폼 기본값이 던지지 않고 읽을 수 있는 항목만 남긴다. */
+/**
+ * WD-1487: null·비객체 항목이 섞인 옛 channels 도 편집 폼 기본값이 던지지 않고 읽을 수 있는 항목만 남긴다.
+ * WD-1488 이후 편집 폼은 채팅이 없으면 채팅을 맨 앞에 더하므로, 읽을 항목이 없는 경우의 기대값은 채팅 하나다.
+ */
 describe('buildDefaultValues channels 의 읽을 수 없는 항목 (WD-1487)', () => {
   it.each([
-    ['[null]', [null], []],
+    ['[null]', [null], ['CHAT']],
     ['[null, "CHAT"]', [null, 'CHAT'], ['CHAT']],
-    ['[42]', [42], []],
-    ['[[]]', [[]], []],
+    ['[42]', [42], ['CHAT']],
+    ['[[]]', [[]], ['CHAT']],
   ])('channels 가 %s 이면 던지지 않고 읽을 수 있는 항목만 남긴다', (_name, channels, expectedTypes) => {
     const result = buildDefaultValues({ ...job('SCHEDULE', {}), config: { channels } }).config.channels;
     expect(result.map((c) => c.type)).toEqual(expectedTypes);
@@ -99,9 +102,11 @@ describe('buildDefaultValues 수신자 필드 (WD-1489)', () => {
   });
 
   it('목록이면 userIds 는 숫자만, emails 는 문자열만 남긴다', () => {
-    expect(channelsOf({ type: 'EMAIL', recipientUserIds: [1, 'a', null], recipientEmails: ['a@b.c', 3] })).toEqual([
-      expect.objectContaining({ recipientUserIds: [1], recipientEmails: ['a@b.c'] }),
-    ]);
+    // WD-1488: 채팅이 없으면 편집 폼이 채팅을 맨 앞에 더하므로 EMAIL 항목만 골라 본다
+    const email = channelsOf({ type: 'EMAIL', recipientUserIds: [1, 'a', null], recipientEmails: ['a@b.c', 3] }).find(
+      (c) => c.type === 'EMAIL',
+    );
+    expect(email).toEqual(expect.objectContaining({ recipientUserIds: [1], recipientEmails: ['a@b.c'] }));
   });
 });
 

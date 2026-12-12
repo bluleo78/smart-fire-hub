@@ -18,6 +18,13 @@ function pickList(value: unknown, kind: 'number' | 'string'): unknown[] {
 /**
  * 채널 항목 하나를 서버 `ProactiveConfigParser` 처럼 읽는다 — 문자열(구 형식)·type 을 가진 객체(신 형식)만 읽고,
  * type 은 trim·대문자로 정규화한다. 읽을 수 없거나 type 이 빈 항목은 빈 배열(= 버림)을 돌려준다.
+ *
+ * <p>WD-1489 규칙 — 서버가 읽는 방식과 같게 맞춰 목록·개요·편집 폼이 「실제로 어디로 가는가」를 똑같이 보이게 한다.
+ * <ul>
+ *   <li>모르는 type(CHANNEL_TYPE_LABELS 에 없는 값)은 서버가 어느 채널로도 보내지 않으므로 버린다.</li>
+ *   <li>수신자 필드(recipientUserIds·recipientEmails)는 서버 parseUserIds·parseEmails 처럼 읽는다 —
+ *       목록이 아니면 빈 목록, 목록이면 숫자(userIds)·문자열(emails) 원소만 남긴다. 목록이 아닌 값을 수신자 수로 세는 일을 막는다.</li>
+ * </ul>
  */
 function normalizeChannelItem(item: unknown): unknown[] {
   if (typeof item === 'string') {
@@ -50,6 +57,9 @@ function normalizeChannelItem(item: unknown): unknown[] {
  * <p>비어 있지 않은 목록은 서버 읽기 규칙(WD-1471·1478·1479)대로 정규화한다 — type 은 trim 후 대문자로 읽고,
  * type 이 없거나 문자열·객체가 아닌 항목, type 이 빈 항목은 읽을 항목이 아니라 버린다. 남는 항목이 하나도 없으면 서버가
  * 어느 채널에도 보내지 않으므로(WD-1478) 「채널 없음」(빈 목록, 기본값 아님)이다 — 채팅 기본값으로 채우지 않는다.
+ *
+ * <p>WD-1489: 모르는 type 의 항목은 서버가 어느 채널로도 보내지 않으므로 버리고, 수신자 필드는 서버가 읽는 방식대로
+ * (목록이 아니면 빈 목록, 목록이면 숫자·문자열 원소만) 정리한다 — 화면이 서버와 다르게 세지 않게 하려는 것이다.
  *
  * @returns channels 는 화면이 그릴 채널 목록, isDefault 는 서버 기본값으로 채웠는지 여부
  */
