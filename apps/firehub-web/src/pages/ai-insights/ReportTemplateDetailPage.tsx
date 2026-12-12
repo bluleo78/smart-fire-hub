@@ -42,7 +42,7 @@ import { useEditModeFocus } from '@/hooks/useEditModeFocus';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { offlineMessage, PERMISSIONS_OFFLINE_MESSAGE, useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
-import { applyDuplicateNameError, applyFieldErrors, handleApiError, isEditConflict, isForbiddenError } from '@/lib/api-error';
+import { applyDuplicateNameError, applyFieldErrors, handleApiError, isEditConflict, isForbiddenError, isNotFoundError } from '@/lib/api-error';
 import { createWithUniqueCloneName } from '@/lib/clone-name';
 import { parseUtcDate } from '@/lib/formatters';
 import { parseRouteId } from '@/lib/route-id';
@@ -225,12 +225,17 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
     // 권한 부족은 아래 렌더 분기가 권한 안내로 처리한다 — 토스트·이동을 하지 않는다 (WD-137).
     if (isForbiddenDirect) return;
     if (isErrorDirect) {
+      // 단건 조회 404 는 「불러오기 실패」가 아니라 없는 양식 안내다(WD-1498) — 잘못된 주소 id 와 같은 안내·이동을 쓴다.
+      if (isNotFoundError(errorDirect)) {
+        notifyTemplateNotFound(navigate);
+        return;
+      }
       // 404 경로(notifyTemplateNotFound)와 같게 토스트 id + replace 로 보낸다(WD-661) — push 면 뒤로 가기가 이 실패한 주소로
       // 돌아와 다시 실패 → 다시 목록으로 push 하는 고리가 되어, 상세 이전 화면으로 돌아갈 수 없었다.
-      toast.error('템플릿 정보를 불러오는 데 실패했습니다.', { id: TEMPLATE_LOAD_FAILED_TOAST_ID });
+      toast.error('리포트 양식 정보를 불러오는 데 실패했습니다.', { id: TEMPLATE_LOAD_FAILED_TOAST_ID });
       navigate('/ai-insights/templates', { replace: true });
     }
-  }, [isErrorDirect, isForbiddenDirect, isNew, navigate]);
+  }, [errorDirect, isErrorDirect, isForbiddenDirect, isNew, navigate]);
 
   useEffect(() => {
     if (isNew) return;
@@ -482,7 +487,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
     if (isNew) {
       createMutation.mutate(payload, {
         onSuccess: (created) => {
-          toast.success('템플릿이 생성되었습니다.');
+          toast.success('리포트 양식이 생성되었습니다.');
           // 저장 성공 → dirty 해제 후 신규 템플릿 상세로 이동 (이슈 #58)
           setIsDirty(false);
           setIsEditing(false);
@@ -490,7 +495,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
         },
         onError: (err) => {
           if (applyTemplateFieldErrors(err)) return;
-          handleApiError(err, '템플릿 생성에 실패했습니다.');
+          handleApiError(err, '리포트 양식 생성에 실패했습니다.');
         },
       });
     } else {
@@ -510,7 +515,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
             // 본문이 없으면(옛 서버·204 모킹) null — 다음 저장은 비교 없이 나간다(자기 충돌보다 안전한 쪽)
             setBaseUpdatedAt(res?.updatedAt ?? null);
             setEditConflict(false);
-            toast.success('템플릿이 수정되었습니다.');
+            toast.success('리포트 양식이 수정되었습니다.');
             // 수정 성공 → dirty 해제 후 읽기 모드로 복귀 (이슈 #58)
             setIsDirty(false);
             setIsEditing(false);
@@ -522,7 +527,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
               return;
             }
             if (applyTemplateFieldErrors(err)) return;
-            handleApiError(err, '템플릿 수정에 실패했습니다.');
+            handleApiError(err, '리포트 양식 수정에 실패했습니다.');
           },
         },
       ).catch(() => undefined);
@@ -562,10 +567,10 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
     if (isNew) return;
     deleteMutation.mutate(templateId, {
       onSuccess: () => {
-        toast.success('템플릿이 삭제되었습니다.');
+        toast.success('리포트 양식이 삭제되었습니다.');
         navigate('/ai-insights/templates');
       },
-      onError: (err) => handleApiError(err, '템플릿 삭제에 실패했습니다.'),
+      onError: (err) => handleApiError(err, '리포트 양식 삭제에 실패했습니다.'),
     });
     setDeleteDialogOpen(false);
   };
@@ -591,10 +596,10 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
         }),
         proactiveApi.getAllTemplateNames,
       );
-      toast.success(`"${created.name}" 템플릿이 복제되었습니다.`);
+      toast.success(`"${created.name}" 리포트 양식이 복제되었습니다.`);
       navigate(`/ai-insights/templates/${created.id}`);
     } catch (err) {
-      handleApiError(err, '템플릿 복제에 실패했습니다.');
+      handleApiError(err, '리포트 양식 복제에 실패했습니다.');
     }
   };
 
@@ -659,7 +664,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   // 권한 조회가 오프라인으로 멈춘 새 양식 화면은 골격이 끝나지 않으므로 연결 대기 안내를 보인다(WD-1234) — 연결되면 자동 재조회로 풀린다.
   if (isNew && isPermissionsLoading && isPermissionsOfflinePaused) {
     return (
-      <TemplateNoticeShell title="새 템플릿" onBack={goToList}>
+      <TemplateNoticeShell title="새 리포트 양식" onBack={goToList}>
         <ConnectionWaitingNotice message={PERMISSIONS_OFFLINE_MESSAGE} data-testid="template-permission-offline" />
       </TemplateNoticeShell>
     );
@@ -696,7 +701,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   // 쓰기 권한 없이 /ai-insights/templates/new 로 직접 들어오면 저장할 수 없는 빌더 대신 안내만 보인다(WD-133).
   if (isNew && !canWrite) {
     return (
-      <TemplateNoticeShell title="새 템플릿" onBack={goToList}>
+      <TemplateNoticeShell title="새 리포트 양식" onBack={goToList}>
         <ProactiveWriteNotice subject="리포트 양식" testId="template-readonly-notice" />
         <Button variant="outline" size="sm" onClick={goToList}>
           <ArrowLeft className="h-4 w-4" />
@@ -726,7 +731,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
           </Button>
           <div className="min-w-0">
             <PageHeading className="break-words">
-              {isNew ? '새 템플릿' : (template?.name ?? '-')}
+              {isNew ? '새 리포트 양식' : (template?.name ?? '-')}
             </PageHeading>
             <div className="flex flex-wrap items-center gap-2 mt-1">
               {!isNew && template && (
@@ -865,7 +870,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
                   {...form.register('name', {
                     onChange: markDirty,
                   })}
-                  placeholder="리포트 템플릿 이름"
+                  placeholder="리포트 양식 이름"
                 />
               </FormField>
               <div className="space-y-2">
@@ -875,7 +880,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
                   {...form.register('description', {
                     onChange: markDirty,
                   })}
-                  placeholder="템플릿 설명을 입력하세요"
+                  placeholder="리포트 양식 설명을 입력하세요"
                 />
                 {form.formState.errors.description && (
                   <p className="text-sm text-destructive">{form.formState.errors.description.message}</p>
@@ -1021,8 +1026,8 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
       <Dialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
         <DialogContent className="sm:max-w-sm">
           <DialogHeader>
-            <DialogTitle>템플릿 삭제</DialogTitle>
-            <DialogDescription className="sr-only">리포트 템플릿을 삭제합니다. 되돌릴 수 없습니다.</DialogDescription>
+            <DialogTitle>리포트 양식 삭제</DialogTitle>
+            <DialogDescription className="sr-only">리포트 양식을 삭제합니다. 되돌릴 수 없습니다.</DialogDescription>
           </DialogHeader>
           {/*
             삭제 영향 범위 고지 (#364) — 삭제를 막지는 않는다(FK가 SET NULL이라 DB도 허용).
@@ -1030,7 +1035,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
           */}
           <div className="space-y-3">
             <p className="text-sm text-muted-foreground">
-              {template?.name ? `"${template.name}" 템플릿을 삭제하시겠습니까? 되돌릴 수 없습니다.` : '이 템플릿을 삭제하시겠습니까? 되돌릴 수 없습니다.'}
+              {template?.name ? `"${template.name}" 리포트 양식을 삭제하시겠습니까? 되돌릴 수 없습니다.` : '이 리포트 양식을 삭제하시겠습니까? 되돌릴 수 없습니다.'}
             </p>
             {affectedJobs.length > 0 && (
               // WD-632·WD-648: inline-block 인 작업명 버튼은 최소 내용 폭까지 넓어지므로 버튼에만 wrap-anywhere 를 준다.

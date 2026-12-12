@@ -108,7 +108,7 @@ test.describe('리포트 양식 편집 — 동시 편집 충돌 (WD-364)', () =>
     await expect.poll(() => server.puts.length).toBe(1);
     // 서버가 준 문자열 그대로(마이크로초 포함) — Date 로 바꾸면 잘려서 매번 충돌한다
     expect(server.puts[0].expectedUpdatedAt).toBe(V1);
-    await expect(page.getByText('템플릿이 수정되었습니다.')).toBeVisible();
+    await expect(page.getByText('리포트 양식이 수정되었습니다.')).toBeVisible();
     await expect(editButton(page)).toBeVisible();
 
     // 바로 다시 고쳐 저장 — 기준은 저장 응답의 새 버전이어야 한다(자기 저장과 충돌하지 않는다)

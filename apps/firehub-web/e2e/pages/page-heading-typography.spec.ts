@@ -127,7 +127,7 @@ const ROUTES: { path: string; name: string; setup?: (page: Page) => Promise<void
   },
   {
     path: '/ai-insights/templates/new',
-    name: '새 템플릿',
+    name: '새 리포트 양식',
     setup: async (page) => {
       await mockProactivePermissions(page);
       await setupTemplateDetailMocks(page);

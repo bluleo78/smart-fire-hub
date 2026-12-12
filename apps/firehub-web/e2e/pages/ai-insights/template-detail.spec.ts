@@ -123,7 +123,7 @@ test.describe('리포트 템플릿 상세 페이지', () => {
     await page.goto('/ai-insights/templates/new');
 
     // "새 템플릿" 헤더 확인
-    await expect(page.getByRole('heading', { name: '새 템플릿' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '새 리포트 양식' })).toBeVisible();
 
     // 이름 입력 필드 확인
     await expect(page.locator('#tpl-name')).toBeVisible();
@@ -428,7 +428,7 @@ test.describe('리포트 템플릿 상세 페이지', () => {
     await page.goto('/ai-insights/templates/99999');
 
     // toast.error 메시지 확인 — Sonner toast는 [data-sonner-toast] 속성으로 렌더링된다
-    await expect(page.locator('[data-sonner-toast]').filter({ hasText: /템플릿/ })).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('[data-sonner-toast]').filter({ hasText: '리포트 양식을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.' })).toBeVisible({ timeout: 10000 });
 
     // 목록 페이지(/ai-insights/templates)는 이제 /ai-insights/reports?tab=templates로 리다이렉트된다
     await expect(page).toHaveURL(/\/ai-insights\/reports\?tab=templates$/, { timeout: 5000 });
@@ -448,7 +448,7 @@ test.describe('리포트 템플릿 상세 페이지', () => {
     await page.goto('/ai-insights/jobs');
     await page.goto('/ai-insights/templates/7');
 
-    await expect(page.locator('[data-sonner-toast]').filter({ hasText: '템플릿 정보를 불러오는 데 실패했습니다.' })).toHaveCount(1, {
+    await expect(page.locator('[data-sonner-toast]').filter({ hasText: '리포트 양식 정보를 불러오는 데 실패했습니다.' })).toHaveCount(1, {
       timeout: 10000,
     });
     await expect(page).toHaveURL(/\/ai-insights\/reports\?tab=templates$/, { timeout: 5000 });
@@ -472,7 +472,7 @@ test.describe('리포트 템플릿 상세 페이지', () => {
       await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
 
       await page.goto('/ai-insights/templates/new');
-      await expect(page.getByRole('heading', { name: '새 템플릿' })).toBeVisible();
+      await expect(page.getByRole('heading', { name: '새 리포트 양식' })).toBeVisible();
 
       // 미저장 표시는 없어야 한다
       await expect(page.getByText('미저장 변경사항')).not.toBeVisible();
@@ -490,7 +490,7 @@ test.describe('리포트 템플릿 상세 페이지', () => {
       await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
 
       await page.goto('/ai-insights/templates/new');
-      await expect(page.getByRole('heading', { name: '새 템플릿' })).toBeVisible();
+      await expect(page.getByRole('heading', { name: '새 리포트 양식' })).toBeVisible();
 
       // 이름 입력 → isDirty=true 트리거
       await page.locator('#tpl-name').fill('테스트 템플릿');
@@ -626,7 +626,7 @@ test.describe('리포트 템플릿 상세 페이지', () => {
       await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
 
       await page.goto('/ai-insights/templates/new');
-      await expect(page.getByRole('heading', { name: '새 템플릿' })).toBeVisible();
+      await expect(page.getByRole('heading', { name: '새 리포트 양식' })).toBeVisible();
 
       // 이름 입력 → isDirty=true 트리거 (뒤로가기 버튼은 건드리지 않는다 — SPA 링크 클릭만으로 재현)
       await page.locator('#tpl-name').fill('PE-TEST-template');
@@ -826,7 +826,7 @@ test.describe('리포트 템플릿 상세 페이지', () => {
 
     await expect.poll(() => putBody).toBeDefined();
     expect(putBody).toMatchObject({ name: '비우기 양식', description: '', style: '' });
-    await expect(page.getByText('템플릿이 수정되었습니다.')).toBeVisible();
+    await expect(page.getByText('리포트 양식이 수정되었습니다.')).toBeVisible();
   });
 
   test('삭제 버튼 클릭 시 삭제 확인 다이얼로그가 열린다', async ({ authenticatedPage: page }) => {
@@ -851,7 +851,7 @@ test.describe('리포트 템플릿 상세 페이지', () => {
 
     // 삭제 확인 다이얼로그 확인
     await expect(page.getByRole('dialog')).toBeVisible();
-    await expect(page.getByText('템플릿 삭제')).toBeVisible();
+    await expect(page.getByText('리포트 양식 삭제')).toBeVisible();
 
     // 다이얼로그 내 확인(삭제) 버튼 클릭 — 역할/텍스트 기반으로 탐색
     const confirmButton = page.getByRole('dialog').getByRole('button', { name: /삭제|확인/ }).last();
@@ -1071,7 +1071,7 @@ test.describe('리포트 템플릿 삭제 영향 고지 (#364)', () => {
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible();
     // 어떤 템플릿인지 이름을 명시한다
-    await expect(dialog.getByText(/"사용 중 템플릿" 템플릿을 삭제하시겠습니까/)).toBeVisible();
+    await expect(dialog.getByText(/"사용 중 템플릿" 리포트 양식을 삭제하시겠습니까/)).toBeVisible();
     // 영향 범위 — 참조 작업 2개(무관한 작업 제외)
     const impact = page.getByTestId('template-delete-impact');
     await expect(impact).toBeVisible();
@@ -1157,7 +1157,7 @@ test.describe('WD-501 — 이름 공백 검증', () => {
     const post = await mockApi(page, 'POST', '/api/v1/proactive/templates', {}, { capture: true });
 
     await page.goto('/ai-insights/templates/new');
-    await expect(page.getByRole('heading', { name: '새 템플릿' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '새 리포트 양식' })).toBeVisible();
     await page.locator('#tpl-name').fill('   ');
 
     await expect(page.getByText('이름을 입력해주세요.')).toBeVisible();

@@ -288,7 +288,7 @@ test.describe('숫자만이 아닌 주소 id — 남은 상세 화면 (WD-628)',
 
     await page.goto('/ai-insights/templates/new');
 
-    await expect(page.getByRole('heading', { level: 1, name: '새 템플릿' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: '새 리포트 양식' })).toBeVisible();
     await expect(page.getByRole('button', { name: '만들기' })).toBeVisible();
     expect(hit.urls).toEqual([]);
   });
