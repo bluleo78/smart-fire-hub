@@ -257,4 +257,78 @@ class ProactiveConfigParserTest {
   void validateChannelTypes_emptyList_noException() {
     assertThatNoException().isThrownBy(() -> ProactiveConfigParser.validateChannelTypes(List.of()));
   }
+
+  // ---------------------------------------------------------------------------
+  // WD-1471: type 정규화
+  // ---------------------------------------------------------------------------
+
+  @Test
+  void parseNewFormat_lowercaseAndPaddedType_isNormalized() {
+    Map<String, Object> config =
+        Map.of(
+            "channels", List.of(Map.of("type", " email ", "recipientEmails", List.of("a@b.com"))));
+
+    List<ChannelConfig> result = ProactiveConfigParser.parseChannels(config);
+
+    assertThat(result).hasSize(1);
+    assertThat(result.get(0).type()).isEqualTo("EMAIL");
+    assertThat(result.get(0).recipientEmails()).containsExactly("a@b.com");
+  }
+
+  @Test
+  void parseOldFormat_lowercaseType_isNormalized() {
+    Map<String, Object> config = Map.of("channels", List.of("chat", "Email"));
+
+    assertThat(ProactiveConfigParser.parseChannels(config))
+        .extracting(ChannelConfig::type)
+        .containsExactly("CHAT", "EMAIL");
+  }
+
+  @Test
+  void getChannelConfig_findsLowercaseConfigByUppercaseType() {
+    Map<String, Object> config =
+        Map.of("channels", List.of(Map.of("type", "email", "recipientEmails", List.of("a@b.com"))));
+
+    Optional<ChannelConfig> found = ProactiveConfigParser.getChannelConfig(config, "EMAIL");
+
+    assertThat(found).isPresent();
+    assertThat(found.get().recipientEmails()).containsExactly("a@b.com");
+  }
+
+  @Test
+  void getChannelTypes_returnsNormalized() {
+    Map<String, Object> config = Map.of("channels", List.of(Map.of("type", "chat")));
+
+    assertThat(ProactiveConfigParser.getChannelTypes(config)).containsExactly("CHAT");
+  }
+
+  @Test
+  void parseNewFormat_blankType_isSkipped() {
+    Map<String, Object> config = Map.of("channels", List.of(Map.of("type", "  ")));
+
+    assertThat(ProactiveConfigParser.parseChannels(config)).isEmpty();
+  }
+
+  /** WD-1471: 쓰기 검증은 원문으로 한다 — 소문자·빈·공백 type 은 거부하고 정식 표기는 통과한다(읽기만 정규화). */
+  @Test
+  void validateConfigChannelTypes_checksRawTypes() {
+    Map<String, Object> lower =
+        Map.of(
+            "channels",
+            List.of(
+                Map.of(
+                    "type", "email", "recipientUserIds", List.of(), "recipientEmails", List.of())));
+    assertThatThrownBy(() -> ProactiveConfigParser.validateConfigChannelTypes(lower))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(
+            () ->
+                ProactiveConfigParser.validateConfigChannelTypes(
+                    Map.of("channels", List.of("CHAT", "  "))))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatCode(
+            () ->
+                ProactiveConfigParser.validateConfigChannelTypes(
+                    Map.of("channels", List.of("CHAT", "EMAIL"))))
+        .doesNotThrowAnyException();
+  }
 }

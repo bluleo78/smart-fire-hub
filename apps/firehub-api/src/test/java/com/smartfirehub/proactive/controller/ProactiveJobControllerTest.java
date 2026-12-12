@@ -177,6 +177,45 @@ class ProactiveJobControllerTest extends WebMvcSliceTestBase {
         .andExpect(status().isBadRequest());
   }
 
+  /** WD-1471: 읽기는 대소문자를 가리지 않지만 저장은 정식(대문자) 표기만 받는다 — 소문자 type 은 웹 편집기와 어긋나므로 400. */
+  @Test
+  void createJob_lowercaseChannelType_returnsBadRequest() throws Exception {
+    mockAuth("proactive:write");
+    Map<String, Object> config = new HashMap<>();
+    config.put(
+        "channels",
+        List.of(
+            Map.of("type", "email", "recipientUserIds", List.of(), "recipientEmails", List.of())));
+    CreateProactiveJobRequest req =
+        new CreateProactiveJobRequest(
+            "daily", "요약해줘", null, "0 0 9 * * *", "Asia/Seoul", null, "SCHEDULE", config);
+
+    mockMvc
+        .perform(
+            post("/api/v1/proactive/jobs")
+                .header("Authorization", "Bearer valid-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(req)))
+        .andExpect(status().isBadRequest());
+  }
+
+  @Test
+  void updateJob_lowercaseChannelType_returnsBadRequest() throws Exception {
+    mockAuth("proactive:write");
+    Map<String, Object> config = new HashMap<>();
+    config.put("channels", List.of("chat"));
+    UpdateProactiveJobRequest req =
+        new UpdateProactiveJobRequest(null, null, null, null, null, null, null, config);
+
+    mockMvc
+        .perform(
+            put("/api/v1/proactive/jobs/10")
+                .header("Authorization", "Bearer valid-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(req)))
+        .andExpect(status().isBadRequest());
+  }
+
   /** 수정은 200 + 새 수정 시각 — 웹이 다음 저장의 낙관적 잠금 기준으로 쓴다(WD-364, 예전에는 204). */
   @Test
   void updateJob_withNullConfig_returnsSavedUpdatedAt() throws Exception {

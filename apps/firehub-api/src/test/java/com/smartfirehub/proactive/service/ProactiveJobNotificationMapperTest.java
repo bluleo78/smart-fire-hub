@@ -99,6 +99,29 @@ class ProactiveJobNotificationMapperTest {
     assertThat(req.recipients().get(1).requestedChannels()).containsExactly(ChannelType.EMAIL);
   }
 
+  /** WD-1471: type 이 소문자("email")여도 외부 주소가 외부 Recipient 로 나온다. */
+  @Test
+  void lowercaseEmailType_externalRecipientIsEmitted() {
+    Map<String, Object> config =
+        Map.of(
+            "channels",
+            List.of(
+                Map.of(
+                    "type",
+                    "email",
+                    "recipientUserIds",
+                    List.of(10),
+                    "recipientEmails",
+                    List.of("external@example.com"))));
+    ProactiveJobResponse job = sampleJob(config, 99L);
+
+    NotificationRequest req = single(job, 100L, sampleResult(), ALL_VISIBLE);
+
+    assertThat(req.recipients())
+        .extracting(Recipient::externalAddressIfAny)
+        .contains("external@example.com");
+  }
+
   /** 대소문자만 다른 외부 이메일은 한 사람이다 — 아웃박스 경로에서도 한 번만 보낸다(WD-299). */
   @Test
   void newFormat_caseOnlyDuplicateExternalEmails_mergedToOneRecipient() {
