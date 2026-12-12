@@ -73,6 +73,8 @@ function AlertDialogContent({
       <AlertDialogPrimitive.Content
         data-slot="alert-dialog-content"
         data-size={size}
+        // WD-1388: 기본 aria-modal="true"(호출처가 덮어쓸 수 있게 {...props} 앞) — 근거·주의는 dialog.tsx 주석.
+        aria-modal="true"
         {...focusRestore}
         // grid-cols-[minmax(0,1fr)] (WD-632): 암시적 auto 칸은 자식의 최소 내용 폭까지 늘어나,
         // 공백 없는 긴 이름(설명·details 영향 목록 등)이 창을 넓혀 「삭제」 버튼을 화면 밖으로 민다. 칸 최소 폭을 0 으로 묶는다.
