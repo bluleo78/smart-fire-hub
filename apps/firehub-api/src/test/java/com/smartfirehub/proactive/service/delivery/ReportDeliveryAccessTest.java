@@ -33,4 +33,15 @@ class ReportDeliveryAccessTest {
     assertThat(ReportDeliveryAccess.VISIBLE.reportTitle(noTitle, "작업")).isEqualTo("작업");
     assertThat(ReportDeliveryAccess.BLOCKED.reportTitle(withTitle, "작업")).isEqualTo("작업");
   }
+
+  /** stricter — 선언 순서(VISIBLE < BLOCKED < UNKNOWN)에서 뒤쪽이 더 엄격하다. */
+  @Test
+  void stricter_picksHigherOrdinal() {
+    assertThat(ReportDeliveryAccess.VISIBLE.stricter(ReportDeliveryAccess.BLOCKED))
+        .isEqualTo(ReportDeliveryAccess.BLOCKED);
+    assertThat(ReportDeliveryAccess.UNKNOWN.stricter(ReportDeliveryAccess.BLOCKED))
+        .isEqualTo(ReportDeliveryAccess.UNKNOWN);
+    assertThat(ReportDeliveryAccess.VISIBLE.stricter(ReportDeliveryAccess.VISIBLE))
+        .isEqualTo(ReportDeliveryAccess.VISIBLE);
+  }
 }

@@ -7,6 +7,8 @@ import com.smartfirehub.notification.NotificationRequest;
 import com.smartfirehub.notification.Recipient;
 import com.smartfirehub.proactive.dto.ProactiveJobResponse;
 import com.smartfirehub.proactive.dto.ProactiveResult;
+import com.smartfirehub.proactive.service.delivery.DeliveryAudience;
+import com.smartfirehub.proactive.service.delivery.DeliveryAudienceFixtures;
 import com.smartfirehub.proactive.service.delivery.ReportDeliveryAccess;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -20,6 +22,19 @@ import org.junit.jupiter.api.Test;
  * 채널은 한 Recipient에 묶이는지, 외부 이메일이 user id 없이 별도 Recipient로 떨어지는지 확인.
  */
 class ProactiveJobNotificationMapperTest {
+
+  /** 주인(99)과 수신자(10)가 모두 열 수 있는 audience — 기존 단일 등급 시험의 기본 전제. */
+  private static final DeliveryAudience ALL_VISIBLE =
+      DeliveryAudienceFixtures.visibleFor(99L, 10L, 99L);
+
+  /** 판정이 하나뿐이라 요청이 정확히 하나여야 하는 시험용 — 요청 수도 함께 검증한다. */
+  private static NotificationRequest single(
+      ProactiveJobResponse job, Long executionId, ProactiveResult result, DeliveryAudience a) {
+    List<NotificationRequest> requests =
+        ProactiveJobNotificationMapper.toRequests(job, executionId, result, a);
+    assertThat(requests).hasSize(1);
+    return requests.get(0);
+  }
 
   @Test
   void newFormat_twoChannels_singleUser_mergedToOneRecipient() {
@@ -39,8 +54,7 @@ class ProactiveJobNotificationMapperTest {
     ProactiveJobResponse job = sampleJob(config, 99L);
     ProactiveResult result = sampleResult();
 
-    NotificationRequest req =
-        ProactiveJobNotificationMapper.toRequest(job, 100L, result, ReportDeliveryAccess.VISIBLE);
+    NotificationRequest req = single(job, 100L, result, ALL_VISIBLE);
 
     assertThat(req.eventType()).isEqualTo("PROACTIVE_RESULT");
     assertThat(req.eventSourceId()).isEqualTo(100L);
@@ -67,9 +81,7 @@ class ProactiveJobNotificationMapperTest {
                     List.of("external@example.com"))));
     ProactiveJobResponse job = sampleJob(config, 99L);
 
-    NotificationRequest req =
-        ProactiveJobNotificationMapper.toRequest(
-            job, 100L, sampleResult(), ReportDeliveryAccess.VISIBLE);
+    NotificationRequest req = single(job, 100L, sampleResult(), ALL_VISIBLE);
 
     assertThat(req.recipients()).hasSize(2);
     // 첫 번째: user id 10, EMAIL
@@ -96,9 +108,7 @@ class ProactiveJobNotificationMapperTest {
                     List.of("QA@Example.COM", "qa@example.com"))));
     ProactiveJobResponse job = sampleJob(config, 99L);
 
-    NotificationRequest req =
-        ProactiveJobNotificationMapper.toRequest(
-            job, 100L, sampleResult(), ReportDeliveryAccess.VISIBLE);
+    NotificationRequest req = single(job, 100L, sampleResult(), ALL_VISIBLE);
 
     assertThat(req.recipients()).hasSize(2);
     assertThat(req.recipients().get(1).externalAddressIfAny()).isEqualTo("QA@Example.COM");
@@ -110,9 +120,7 @@ class ProactiveJobNotificationMapperTest {
     Map<String, Object> config = Map.of("channels", List.of("CHAT", "EMAIL"));
     ProactiveJobResponse job = sampleJob(config, 99L);
 
-    NotificationRequest req =
-        ProactiveJobNotificationMapper.toRequest(
-            job, 100L, sampleResult(), ReportDeliveryAccess.VISIBLE);
+    NotificationRequest req = single(job, 100L, sampleResult(), ALL_VISIBLE);
 
     assertThat(req.recipients()).hasSize(1);
     assertThat(req.recipients().get(0).userId()).isEqualTo(99L); // job owner
@@ -125,9 +133,7 @@ class ProactiveJobNotificationMapperTest {
     Map<String, Object> config = Map.of("channels", List.of("CHAT"));
     ProactiveJobResponse job = sampleJob(config, 99L);
 
-    NotificationRequest req =
-        ProactiveJobNotificationMapper.toRequest(
-            job, 555L, sampleResult(), ReportDeliveryAccess.VISIBLE);
+    NotificationRequest req = single(job, 555L, sampleResult(), ALL_VISIBLE);
 
     assertThat(req.payloadRef()).isNotNull();
     assertThat(req.payloadRef().type()).isEqualTo("PROACTIVE_EXECUTION");
@@ -139,9 +145,7 @@ class ProactiveJobNotificationMapperTest {
     Map<String, Object> config = Map.of("channels", List.of("CHAT"));
     ProactiveJobResponse job = sampleJob(config, 99L);
 
-    NotificationRequest req =
-        ProactiveJobNotificationMapper.toRequest(
-            job, 555L, sampleResult(), ReportDeliveryAccess.VISIBLE);
+    NotificationRequest req = single(job, 555L, sampleResult(), ALL_VISIBLE);
 
     assertThat(req.standardPayload().metadata())
         .containsEntry("executionId", 555L)
@@ -157,8 +161,7 @@ class ProactiveJobNotificationMapperTest {
         new ProactiveResult(
             "제목", List.of(), null, null, "요약", new ProactiveResult.NumberCheck(true, List.of(), 3));
 
-    NotificationRequest req =
-        ProactiveJobNotificationMapper.toRequest(job, 555L, result, ReportDeliveryAccess.VISIBLE);
+    NotificationRequest req = single(job, 555L, result, ALL_VISIBLE);
 
     assertThat(req.standardPayload().summary())
         .isEqualTo("⚠ 출처를 확인하지 못한 수치 3개가 있습니다 — 실행 결과 화면에서 확인하세요.\n\n요약");
@@ -173,7 +176,7 @@ class ProactiveJobNotificationMapperTest {
             "제목", List.of(), null, null, "요약", new ProactiveResult.NumberCheck(true, List.of(), 3));
 
     NotificationRequest req =
-        ProactiveJobNotificationMapper.toRequest(job, 555L, result, ReportDeliveryAccess.BLOCKED);
+        single(job, 555L, result, DeliveryAudience.ofOwner(ReportDeliveryAccess.BLOCKED));
 
     assertThat(req.standardPayload().summary()).isEqualTo("보안 등급 정책에 따라 리포트 요약을 싣지 않았습니다.");
   }
@@ -183,8 +186,7 @@ class ProactiveJobNotificationMapperTest {
     ProactiveJobResponse job = sampleJob(Map.of("channels", List.of("CHAT")), 99L);
 
     NotificationRequest req =
-        ProactiveJobNotificationMapper.toRequest(
-            job, 555L, sampleResult(), ReportDeliveryAccess.UNKNOWN);
+        single(job, 555L, sampleResult(), DeliveryAudience.ofOwner(ReportDeliveryAccess.UNKNOWN));
 
     assertThat(req.standardPayload().summary()).isEqualTo("리포트 보안 등급을 확인하지 못해 리포트 요약을 싣지 않았습니다.");
   }
@@ -196,8 +198,7 @@ class ProactiveJobNotificationMapperTest {
         new ProactiveResult(
             "제목", List.of(), null, null, "요약", new ProactiveResult.NumberCheck(true, List.of(), 3));
 
-    NotificationRequest req =
-        ProactiveJobNotificationMapper.toRequest(job, 555L, result, ReportDeliveryAccess.VISIBLE);
+    NotificationRequest req = single(job, 555L, result, ALL_VISIBLE);
 
     assertThat(req.standardPayload().summary())
         .isEqualTo("⚠ 출처를 확인하지 못한 수치 3개가 있습니다 — 실행 결과 화면에서 확인하세요.\n\n요약");
@@ -210,8 +211,7 @@ class ProactiveJobNotificationMapperTest {
 
     for (ReportDeliveryAccess access :
         List.of(ReportDeliveryAccess.BLOCKED, ReportDeliveryAccess.UNKNOWN)) {
-      NotificationRequest req =
-          ProactiveJobNotificationMapper.toRequest(job, 555L, sampleResult(), access);
+      NotificationRequest req = single(job, 555L, sampleResult(), DeliveryAudience.ofOwner(access));
       assertThat(req.standardPayload().title()).isEqualTo(job.name());
     }
   }
@@ -220,11 +220,206 @@ class ProactiveJobNotificationMapperTest {
   void toRequest_visible_payloadTitleIsAiTitle() {
     ProactiveJobResponse job = sampleJob(Map.of("channels", List.of("CHAT")), 99L);
 
-    NotificationRequest req =
-        ProactiveJobNotificationMapper.toRequest(
-            job, 555L, sampleResult(), ReportDeliveryAccess.VISIBLE);
+    NotificationRequest req = single(job, 555L, sampleResult(), ALL_VISIBLE);
 
     assertThat(req.standardPayload().title()).isEqualTo("제목");
+  }
+
+  // ---------- 수신자 판정별 분리(WD-1459) ----------
+
+  private static Map<String, Object> chatEmailConfig(List<Integer> userIds, List<String> emails) {
+    return Map.of(
+        "channels",
+        List.of(
+            Map.of("type", "CHAT", "recipientUserIds", userIds, "recipientEmails", List.of()),
+            Map.of("type", "EMAIL", "recipientUserIds", userIds, "recipientEmails", emails)));
+  }
+
+  /**
+   * A(VISIBLE)·B(BLOCKED)·외부 주소(주인 판정 VISIBLE) → 요청 2개: A+외부는 원문, B 는 작업 이름·짧은 안내. 수신자 합집합은 그대로.
+   */
+  @Test
+  void toRequests_splitsRecipientsByAccess() {
+    ProactiveJobResponse job =
+        sampleJob(chatEmailConfig(List.of(10, 20), List.of("ext@example.com")), 99L);
+    DeliveryAudience audience =
+        new DeliveryAudience(
+            99L,
+            ReportDeliveryAccess.VISIBLE,
+            Map.of(
+                10L, ReportDeliveryAccess.VISIBLE,
+                20L, ReportDeliveryAccess.BLOCKED,
+                99L, ReportDeliveryAccess.VISIBLE));
+
+    List<NotificationRequest> requests =
+        ProactiveJobNotificationMapper.toRequests(job, 100L, sampleResult(), audience);
+
+    assertThat(requests).hasSize(2);
+    NotificationRequest open = requests.get(0);
+    NotificationRequest masked = requests.get(1);
+    assertThat(open.standardPayload().title()).isEqualTo("제목");
+    assertThat(open.standardPayload().summary()).isEqualTo("요약");
+    assertThat(open.recipients())
+        .extracting(Recipient::userId, Recipient::externalAddressIfAny)
+        .containsExactly(
+            org.assertj.core.api.Assertions.tuple(10L, null),
+            org.assertj.core.api.Assertions.tuple(null, "ext@example.com"));
+    assertThat(masked.standardPayload().title()).isEqualTo("Test Job");
+    assertThat(masked.standardPayload().summary())
+        .isEqualTo(ReportDeliveryAccess.BLOCKED.shortNotice());
+    assertThat(masked.recipients()).extracting(Recipient::userId).containsExactly(20L);
+    // 요청 공통 필드는 묶음과 무관하게 같다
+    for (NotificationRequest r : requests) {
+      assertThat(r.eventType()).isEqualTo("PROACTIVE_RESULT");
+      assertThat(r.eventSourceId()).isEqualTo(100L);
+      assertThat(r.payloadRef().id()).isEqualTo(100L);
+      assertThat(r.standardPayload().metadata()).containsEntry("executionId", 100L);
+    }
+    // 수신자 합집합 == 판정 없이 펼친 원래 수신자(3명)
+    assertThat(requests.stream().flatMap(r -> r.recipients().stream()).toList()).hasSize(3);
+  }
+
+  /** 주인이 못 열면 사용자·외부 가릴 것 없이 요청 하나(가려진 payload). */
+  @Test
+  void toRequests_ownerBlocked_singleMaskedRequest() {
+    ProactiveJobResponse job =
+        sampleJob(chatEmailConfig(List.of(10, 20), List.of("ext@example.com")), 99L);
+
+    List<NotificationRequest> requests =
+        ProactiveJobNotificationMapper.toRequests(
+            job, 100L, sampleResult(), DeliveryAudience.ofOwner(ReportDeliveryAccess.BLOCKED));
+
+    assertThat(requests).hasSize(1);
+    assertThat(requests.get(0).standardPayload().title()).isEqualTo("Test Job");
+    assertThat(requests.get(0).standardPayload().summary())
+        .isEqualTo(ReportDeliveryAccess.BLOCKED.shortNotice());
+    assertThat(requests.get(0).recipients()).hasSize(3);
+  }
+
+  /** 한 사용자가 여러 채널을 골라도 한 Recipient 로 한 요청에 남는다(채널별로 쪼개지지 않는다). */
+  @Test
+  void toRequests_userWithTwoChannels_staysInOneRequest() {
+    ProactiveJobResponse job = sampleJob(chatEmailConfig(List.of(10), List.of()), 99L);
+
+    List<NotificationRequest> requests =
+        ProactiveJobNotificationMapper.toRequests(job, 100L, sampleResult(), ALL_VISIBLE);
+
+    assertThat(requests).hasSize(1);
+    assertThat(requests.get(0).recipients()).hasSize(1);
+    assertThat(requests.get(0).recipients().get(0).requestedChannels())
+        .containsExactlyInAnyOrder(ChannelType.CHAT, ChannelType.EMAIL);
+  }
+
+  /** 판정 맵에 없는 수신자는 UNKNOWN(fail-closed) payload 묶음으로 나간다. */
+  @Test
+  void toRequests_oneRecipientUnknown() {
+    ProactiveJobResponse job = sampleJob(chatEmailConfig(List.of(10, 20), List.of()), 99L);
+    DeliveryAudience audience =
+        new DeliveryAudience(
+            99L,
+            ReportDeliveryAccess.VISIBLE,
+            Map.of(10L, ReportDeliveryAccess.VISIBLE, 99L, ReportDeliveryAccess.VISIBLE));
+
+    List<NotificationRequest> requests =
+        ProactiveJobNotificationMapper.toRequests(job, 100L, sampleResult(), audience);
+
+    assertThat(requests).hasSize(2);
+    assertThat(requests.get(1).standardPayload().title()).isEqualTo("Test Job");
+    assertThat(requests.get(1).standardPayload().summary())
+        .isEqualTo(ReportDeliveryAccess.UNKNOWN.shortNotice());
+    assertThat(requests.get(1).recipients()).extracting(Recipient::userId).containsExactly(20L);
+  }
+
+  /** 외부 주소가 BLOCKED 구성원의 주소와 같으면(대소문자 무시) 그 구성원 판정을 따른다 — 그 구성원을 수신자로 고르지 않았어도 전문이 새지 않는다. */
+  @Test
+  void toRequests_externalSameAsBlockedMemberEmail_followsMemberAccess() {
+    ProactiveJobResponse job =
+        sampleJob(chatEmailConfig(List.of(10), List.of("B@X.com", "other@example.com")), 99L);
+    // 20 은 수신자가 아니다 — 외부 주소 b@x.com 의 주인으로만 판정에 들어왔다.
+    DeliveryAudience audience =
+        new DeliveryAudience(
+            99L,
+            ReportDeliveryAccess.VISIBLE,
+            Map.of(
+                10L, ReportDeliveryAccess.VISIBLE,
+                20L, ReportDeliveryAccess.BLOCKED,
+                99L, ReportDeliveryAccess.VISIBLE),
+            Map.of("b@x.com", List.of(20L)),
+            false);
+
+    List<NotificationRequest> requests =
+        ProactiveJobNotificationMapper.toRequests(job, 100L, sampleResult(), audience);
+
+    assertThat(requests).hasSize(2);
+    NotificationRequest open = requests.get(0);
+    NotificationRequest masked = requests.get(1);
+    assertThat(open.standardPayload().title()).isEqualTo("제목");
+    assertThat(open.recipients())
+        .extracting(Recipient::externalAddressIfAny)
+        .containsExactly(null, "other@example.com");
+    assertThat(masked.standardPayload().title()).isEqualTo("Test Job");
+    assertThat(masked.standardPayload().summary())
+        .isEqualTo(ReportDeliveryAccess.BLOCKED.shortNotice());
+    assertThat(masked.recipients())
+        .extracting(Recipient::userId, Recipient::externalAddressIfAny)
+        .containsExactly(org.assertj.core.api.Assertions.tuple(null, "B@X.com"));
+  }
+
+  /** 어떤 구성원 주소와도 겹치지 않는 외부 주소는 소유자 판정을 따른다. */
+  @Test
+  void toRequests_externalNotMatchingAnyMember_followsOwner() {
+    ProactiveJobResponse job =
+        sampleJob(chatEmailConfig(List.of(20), List.of("nobody@example.com")), 99L);
+    DeliveryAudience audience =
+        new DeliveryAudience(
+            99L,
+            ReportDeliveryAccess.VISIBLE,
+            Map.of(20L, ReportDeliveryAccess.BLOCKED, 99L, ReportDeliveryAccess.VISIBLE));
+
+    List<NotificationRequest> requests =
+        ProactiveJobNotificationMapper.toRequests(job, 100L, sampleResult(), audience);
+
+    // 묶음 순서는 사용자 먼저(20 BLOCKED), 외부 나중(소유자 판정 VISIBLE)
+    assertThat(requests).hasSize(2);
+    assertThat(requests.get(0).recipients()).extracting(Recipient::userId).containsExactly(20L);
+    assertThat(requests.get(1).standardPayload().title()).isEqualTo("제목");
+    assertThat(requests.get(1).recipients())
+        .extracting(Recipient::externalAddressIfAny)
+        .containsExactly("nobody@example.com");
+  }
+
+  /** 외부 주소 → 구성원 조회가 실패했으면 외부 주소는 UNKNOWN 으로 닫고, 사용자는 각자 판정을 따른다. */
+  @Test
+  void toRequests_externalLookupFailed_externalUnknown() {
+    ProactiveJobResponse job =
+        sampleJob(chatEmailConfig(List.of(10), List.of("ext@example.com")), 99L);
+    DeliveryAudience audience =
+        new DeliveryAudience(
+            99L,
+            ReportDeliveryAccess.VISIBLE,
+            Map.of(10L, ReportDeliveryAccess.VISIBLE, 99L, ReportDeliveryAccess.VISIBLE),
+            Map.of(),
+            true);
+
+    List<NotificationRequest> requests =
+        ProactiveJobNotificationMapper.toRequests(job, 100L, sampleResult(), audience);
+
+    assertThat(requests).hasSize(2);
+    assertThat(requests.get(0).standardPayload().title()).isEqualTo("제목");
+    assertThat(requests.get(1).standardPayload().summary())
+        .isEqualTo(ReportDeliveryAccess.UNKNOWN.shortNotice());
+    assertThat(requests.get(1).recipients())
+        .extracting(Recipient::externalAddressIfAny)
+        .containsExactly("ext@example.com");
+  }
+
+  /** 수신자가 하나도 없으면(채널 설정이 비면) 요청도 없다. */
+  @Test
+  void toRequests_noRecipients_emptyList() {
+    ProactiveJobResponse job = sampleJob(Map.of("channels", List.of()), 99L);
+
+    assertThat(ProactiveJobNotificationMapper.toRequests(job, 100L, sampleResult(), ALL_VISIBLE))
+        .isEmpty();
   }
 
   private ProactiveJobResponse sampleJob(Map<String, Object> config, long ownerUserId) {

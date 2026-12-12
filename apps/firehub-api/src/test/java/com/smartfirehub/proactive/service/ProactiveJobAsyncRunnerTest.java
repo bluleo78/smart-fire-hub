@@ -16,6 +16,7 @@ import com.smartfirehub.proactive.exception.ProactiveJobException;
 import com.smartfirehub.proactive.repository.ProactiveJobExecutionRepository;
 import com.smartfirehub.proactive.repository.ProactiveJobRepository;
 import com.smartfirehub.proactive.repository.ReportTemplateRepository;
+import com.smartfirehub.proactive.service.delivery.DeliveryAudience;
 import com.smartfirehub.proactive.service.delivery.DeliveryChannel;
 import com.smartfirehub.proactive.service.delivery.ReportDeliveryAccess;
 import com.smartfirehub.proactive.service.delivery.ReportDeliveryAccessResolver;
@@ -65,6 +66,7 @@ class ProactiveJobAsyncRunnerTest {
   @Mock TenantRepository tenantRepository;
   @Mock MetricSqlAccessChecker metricSqlAccessChecker;
   @Mock ReportDeliveryAccessResolver reportDeliveryAccessResolver;
+  @Mock com.smartfirehub.proactive.service.delivery.ActiveRecipientResolver recipientResolver;
   private final ProactiveExecutionRegistry executionRegistry = new ProactiveExecutionRegistry();
 
   /** 실행 테넌트(WD-174 워크스페이스 정지 확인이 컨텍스트에서 읽는다). */
@@ -140,7 +142,8 @@ class ProactiveJobAsyncRunnerTest {
             new ProactiveReportLevelRecorder(executionRepository),
             metricSqlAccessChecker,
             executionRegistry,
-            reportDeliveryAccessResolver);
+            reportDeliveryAccessResolver,
+            recipientResolver);
     // 운영에서는 스케줄러·요청이 테넌트 컨텍스트를 세운 채 실행기를 부른다 — 기본은 ACTIVE 워크스페이스(WD-174)
     TenantContext.set(TENANT_ID);
     lenient().when(tenantRepository.isActive(TENANT_ID)).thenReturn(true);
@@ -595,6 +598,30 @@ class ProactiveJobAsyncRunnerTest {
         .thenReturn(new ProactiveResult("리포트", List.of(), null, null, "요약 내용", null));
   }
 
+  /** 기본 잡과 같되 config 만 바꿔 조회되게 한다(채널·수신자 시험용). */
+  private void stubJobWithConfig(Map<String, Object> config) {
+    when(proactiveJobRepository.findById(JOB_ID, USER_ID))
+        .thenReturn(
+            Optional.of(
+                new ProactiveJobResponse(
+                    JOB_ID,
+                    USER_ID,
+                    null,
+                    null,
+                    "테스트 잡",
+                    "요약해줘",
+                    "0 0 * * *",
+                    "Asia/Seoul",
+                    true,
+                    "SCHEDULE",
+                    config,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null)));
+  }
+
   /** 직접 경로 — 판정 결과(BLOCKED)가 각 채널 deliver 에 그대로 넘어가고 deliveredChannels 는 지금처럼 기록된다. */
   @Test
   void execute_directPath_passesResolvedAccessToChannels() {
@@ -604,10 +631,94 @@ class ProactiveJobAsyncRunnerTest {
 
     runner.executeJob(JOB_ID, USER_ID, null);
 
-    verify(chatChannel).deliver(any(), eq(EXECUTION_ID), any(), eq(ReportDeliveryAccess.BLOCKED));
+    verify(chatChannel)
+        .deliver(
+            any(),
+            eq(EXECUTION_ID),
+            any(),
+            eq(DeliveryAudience.ofOwner(ReportDeliveryAccess.BLOCKED)));
     verify(executionRepository).updateDeliveredChannels(EXECUTION_ID, List.of("CHAT"));
     // 채널마다 다시 판정하지 않는다 — 실행당 한 번
     verify(reportDeliveryAccessResolver, times(1)).resolve(any(), any());
+  }
+
+  /**
+   * WD-1459: 주인이 VISIBLE 이면 설정된 모든 채널의 수신자 id 를 모아(비면 주인 — forUser 가 주인 판정을 먼저 돌려주므로 맵에는 넣지 않는다)
+   * resolveRecipients 를 실행당 정확히 한 번만 부르고, 그 결과로 만든 audience 를 채널에 넘긴다.
+   */
+  @Test
+  void ownerVisible_resolvesRecipientsOnce_andPassesAudience() {
+    stubResultForDelivery();
+    // CHAT 은 수신자 10·20, EMAIL 은 수신자 비어 있음(주인으로 대체) — 주인은 id 모음에 넣지 않는다
+    Map<String, Object> config =
+        Map.of(
+            "channels",
+            List.of(
+                Map.of(
+                    "type", "CHAT",
+                    "recipientUserIds", List.of(10, 20),
+                    "recipientEmails", List.of()),
+                Map.of(
+                    "type", "EMAIL",
+                    "recipientUserIds", List.of(),
+                    "recipientEmails", List.of("a@example.com"))));
+    when(proactiveJobRepository.findById(JOB_ID, USER_ID))
+        .thenReturn(
+            Optional.of(
+                new ProactiveJobResponse(
+                    JOB_ID,
+                    USER_ID,
+                    null,
+                    null,
+                    "테스트 잡",
+                    "요약해줘",
+                    "0 0 * * *",
+                    "Asia/Seoul",
+                    true,
+                    "SCHEDULE",
+                    config,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null)));
+    Map<Long, ReportDeliveryAccess> recipients =
+        Map.of(
+            USER_ID,
+            ReportDeliveryAccess.VISIBLE,
+            10L,
+            ReportDeliveryAccess.VISIBLE,
+            20L,
+            ReportDeliveryAccess.BLOCKED);
+    when(reportDeliveryAccessResolver.resolveRecipients(eq(EXECUTION_ID), any()))
+        .thenReturn(recipients);
+
+    runner.executeJob(JOB_ID, USER_ID, null);
+
+    @SuppressWarnings("unchecked")
+    ArgumentCaptor<java.util.Collection<Long>> ids =
+        ArgumentCaptor.forClass(java.util.Collection.class);
+    verify(reportDeliveryAccessResolver, times(1))
+        .resolveRecipients(eq(EXECUTION_ID), ids.capture());
+    assertThat(ids.getValue()).containsExactlyInAnyOrder(10L, 20L);
+    verify(chatChannel)
+        .deliver(
+            any(),
+            eq(EXECUTION_ID),
+            any(),
+            eq(new DeliveryAudience(USER_ID, ReportDeliveryAccess.VISIBLE, recipients)));
+  }
+
+  /** WD-1459: 주인이 못 보는 리포트는 수신자 조회를 하지 않는다 — 어차피 모두에게 주인 판정이 적용된다. */
+  @Test
+  void ownerBlocked_doesNotResolveRecipients() {
+    stubResultForDelivery();
+    when(reportDeliveryAccessResolver.resolve(EXECUTION_ID, USER_ID))
+        .thenReturn(ReportDeliveryAccess.BLOCKED);
+
+    runner.executeJob(JOB_ID, USER_ID, null);
+
+    verify(reportDeliveryAccessResolver, never()).resolveRecipients(any(), any());
   }
 
   /** 아웃박스 경로 — enqueue 전에 한 번 판정한 값이 매퍼에 쓰여 Payload 요약이 짧은 BLOCKED 문구가 된다. */
@@ -616,6 +727,8 @@ class ProactiveJobAsyncRunnerTest {
     stubResultForDelivery();
     org.springframework.test.util.ReflectionTestUtils.setField(
         runner, "notificationOutboxEnabled", true);
+    // 수신자가 있어야 요청이 만들어진다(WD-1459 — 수신자 없는 요청은 enqueue 하지 않는다)
+    stubJobWithConfig(Map.of("channels", List.of("CHAT")));
     when(reportDeliveryAccessResolver.resolve(EXECUTION_ID, USER_ID))
         .thenReturn(ReportDeliveryAccess.BLOCKED);
 
@@ -630,6 +743,214 @@ class ProactiveJobAsyncRunnerTest {
     verify(chatChannel, never()).deliver(any(), any(), any(), any());
   }
 
+  /**
+   * WD-1459: 아웃박스 경로 — 수신자 판정(10 VISIBLE, 20 BLOCKED)이 갈리면 판정별로 요청을 나눠 묶음 수만큼 enqueue 하고, 못 보는 묶음의
+   * payload 는 작업 이름 제목 + 짧은 안내다. 직접 발송 채널은 호출되지 않는다.
+   */
+  @Test
+  void execute_outboxPath_enqueuesOneRequestPerAccessGroup() {
+    stubResultForDelivery();
+    org.springframework.test.util.ReflectionTestUtils.setField(
+        runner, "notificationOutboxEnabled", true);
+    Map<String, Object> config =
+        Map.of(
+            "channels",
+            List.of(
+                Map.of(
+                    "type", "CHAT",
+                    "recipientUserIds", List.of(10, 20),
+                    "recipientEmails", List.of())));
+    stubJobWithConfig(config);
+    when(reportDeliveryAccessResolver.resolveRecipients(eq(EXECUTION_ID), any()))
+        .thenReturn(
+            Map.of(
+                USER_ID,
+                ReportDeliveryAccess.VISIBLE,
+                10L,
+                ReportDeliveryAccess.VISIBLE,
+                20L,
+                ReportDeliveryAccess.BLOCKED));
+
+    runner.executeJob(JOB_ID, USER_ID, null);
+
+    ArgumentCaptor<com.smartfirehub.notification.NotificationRequest> captor =
+        ArgumentCaptor.forClass(com.smartfirehub.notification.NotificationRequest.class);
+    verify(notificationDispatcher, times(2)).enqueue(captor.capture());
+    List<com.smartfirehub.notification.NotificationRequest> requests = captor.getAllValues();
+    // 판정 등장 순서: 10(VISIBLE) 묶음 먼저, 20(BLOCKED) 묶음 다음
+    assertThat(requests.get(0).standardPayload().title()).isEqualTo("리포트");
+    assertThat(requests.get(0).standardPayload().summary()).isEqualTo("요약 내용");
+    assertThat(requests.get(0).recipients()).extracting("userId").containsExactly(10L);
+    assertThat(requests.get(1).standardPayload().title()).isEqualTo("테스트 잡");
+    assertThat(requests.get(1).standardPayload().summary())
+        .isEqualTo(ReportDeliveryAccess.BLOCKED.shortNotice());
+    assertThat(requests.get(1).recipients()).extracting("userId").containsExactly(20L);
+    verify(chatChannel, never()).deliver(any(), any(), any(), any());
+  }
+
+  /**
+   * WD-1459 리뷰: 수신자 판정 구성(resolveRecipients)이 예외를 던져도 발송은 계속하되 모두에게 UNKNOWN 으로 가린다(fail-closed).
+   */
+  @Test
+  void audienceBuildFails_fallsBackToUnknownAudienceAndStillDelivers() {
+    stubResultForDelivery();
+    when(reportDeliveryAccessResolver.resolveRecipients(eq(EXECUTION_ID), any()))
+        .thenThrow(new IllegalStateException("db down"));
+
+    runner.executeJob(JOB_ID, USER_ID, null);
+
+    verify(chatChannel)
+        .deliver(
+            any(),
+            eq(EXECUTION_ID),
+            any(),
+            eq(DeliveryAudience.ofOwner(ReportDeliveryAccess.UNKNOWN)));
+    verify(executionRepository).updateDeliveredChannels(EXECUTION_ID, List.of("CHAT"));
+  }
+
+  private static Map<String, Object> emailConfigWithExternal() {
+    return Map.of(
+        "channels",
+        List.of(
+            Map.of(
+                "type", "EMAIL",
+                "recipientUserIds", List.of(20),
+                "recipientEmails", List.of("B@X.com"))));
+  }
+
+  /** WD-1459 리뷰: 외부 주소가 BLOCKED 구성원의 주소와 같으면(대소문자 무시) 그 구성원 판정의 묶음(가린 payload)으로 나간다. */
+  @Test
+  void outbox_externalSameAsBlockedUserEmail_goesToMaskedRequest() {
+    stubResultForDelivery();
+    org.springframework.test.util.ReflectionTestUtils.setField(
+        runner, "notificationOutboxEnabled", true);
+    stubJobWithConfig(emailConfigWithExternal());
+    when(reportDeliveryAccessResolver.resolveRecipients(eq(EXECUTION_ID), any()))
+        .thenReturn(
+            Map.of(USER_ID, ReportDeliveryAccess.VISIBLE, 20L, ReportDeliveryAccess.BLOCKED));
+    when(recipientResolver.membersByEmail(any())).thenReturn(Map.of("b@x.com", List.of(20L)));
+
+    runner.executeJob(JOB_ID, USER_ID, null);
+
+    ArgumentCaptor<com.smartfirehub.notification.NotificationRequest> captor =
+        ArgumentCaptor.forClass(com.smartfirehub.notification.NotificationRequest.class);
+    verify(notificationDispatcher, times(1)).enqueue(captor.capture());
+    com.smartfirehub.notification.NotificationRequest request = captor.getValue();
+    assertThat(request.standardPayload().summary())
+        .isEqualTo(ReportDeliveryAccess.BLOCKED.shortNotice());
+    assertThat(request.recipients()).hasSize(2);
+  }
+
+  /** WD-1459 리뷰: 외부 주소 → 구성원 조회가 실패하면 외부 주소는 UNKNOWN 으로 닫는다(원문을 싣지 않는다). */
+  @Test
+  void outbox_recipientEmailLookupFails_externalFailsClosed() {
+    stubResultForDelivery();
+    org.springframework.test.util.ReflectionTestUtils.setField(
+        runner, "notificationOutboxEnabled", true);
+    stubJobWithConfig(emailConfigWithExternal());
+    when(reportDeliveryAccessResolver.resolveRecipients(eq(EXECUTION_ID), any()))
+        .thenReturn(
+            Map.of(USER_ID, ReportDeliveryAccess.VISIBLE, 20L, ReportDeliveryAccess.VISIBLE));
+    when(recipientResolver.membersByEmail(any())).thenThrow(new IllegalStateException("db down"));
+
+    runner.executeJob(JOB_ID, USER_ID, null);
+
+    ArgumentCaptor<com.smartfirehub.notification.NotificationRequest> captor =
+        ArgumentCaptor.forClass(com.smartfirehub.notification.NotificationRequest.class);
+    verify(notificationDispatcher, times(2)).enqueue(captor.capture());
+    com.smartfirehub.notification.NotificationRequest external =
+        captor.getAllValues().stream()
+            .filter(r -> r.recipients().stream().anyMatch(rc -> rc.userId() == null))
+            .findFirst()
+            .orElseThrow();
+    assertThat(external.standardPayload().title()).isEqualTo("테스트 잡");
+    assertThat(external.standardPayload().summary())
+        .isEqualTo(ReportDeliveryAccess.UNKNOWN.shortNotice());
+  }
+
+  /**
+   * WD-1459 리뷰 수정: 수신자로 고르지 않은 구성원(30, BLOCKED)의 주소를 외부 메일 칸에만 적어도 그 구성원 판정으로 가린다 — 구성원 id 도 수신자와
+   * 함께 한 번에 판정 대상에 들어가고, 외부 주소 요청이 가린 payload 로 나간다.
+   */
+  @Test
+  void outbox_externalIsNonRecipientBlockedMember_maskedAndMemberJudged() {
+    stubResultForDelivery();
+    org.springframework.test.util.ReflectionTestUtils.setField(
+        runner, "notificationOutboxEnabled", true);
+    stubJobWithConfig(
+        Map.of(
+            "channels",
+            List.of(
+                Map.of(
+                    "type", "EMAIL",
+                    "recipientUserIds", List.of(),
+                    "recipientEmails", List.of("B@X.com")))));
+    when(recipientResolver.membersByEmail(any())).thenReturn(Map.of("b@x.com", List.of(30L)));
+    when(reportDeliveryAccessResolver.resolveRecipients(eq(EXECUTION_ID), any()))
+        .thenReturn(
+            Map.of(USER_ID, ReportDeliveryAccess.VISIBLE, 30L, ReportDeliveryAccess.BLOCKED));
+
+    runner.executeJob(JOB_ID, USER_ID, null);
+
+    @SuppressWarnings("unchecked")
+    ArgumentCaptor<java.util.Collection<Long>> ids =
+        ArgumentCaptor.forClass(java.util.Collection.class);
+    verify(reportDeliveryAccessResolver).resolveRecipients(eq(EXECUTION_ID), ids.capture());
+    assertThat(ids.getValue()).contains(30L);
+    ArgumentCaptor<com.smartfirehub.notification.NotificationRequest> captor =
+        ArgumentCaptor.forClass(com.smartfirehub.notification.NotificationRequest.class);
+    verify(notificationDispatcher, atLeastOnce()).enqueue(captor.capture());
+    com.smartfirehub.notification.NotificationRequest external =
+        captor.getAllValues().stream()
+            .filter(r -> r.recipients().stream().anyMatch(rc -> rc.userId() == null))
+            .findFirst()
+            .orElseThrow();
+    assertThat(external.standardPayload().summary())
+        .isEqualTo(ReportDeliveryAccess.BLOCKED.shortNotice());
+  }
+
+  /**
+   * WD-1459 리뷰 수정: 판정 묶음별 요청 중 뒤 묶음의 enqueue 가 실패해도 이미 적재된 앞 묶음의 채널은 deliveredChannels 에 남는다 — 실패한
+   * 묶음의 채널만 빠진다.
+   */
+  @Test
+  void outbox_laterGroupEnqueueFails_earlierGroupChannelStillRecorded() {
+    stubResultForDelivery();
+    org.springframework.test.util.ReflectionTestUtils.setField(
+        runner, "notificationOutboxEnabled", true);
+    stubJobWithConfig(
+        Map.of(
+            "channels",
+            List.of(
+                Map.of(
+                    "type", "CHAT", "recipientUserIds", List.of(10), "recipientEmails", List.of()),
+                Map.of(
+                    "type",
+                    "EMAIL",
+                    "recipientUserIds",
+                    List.of(20),
+                    "recipientEmails",
+                    List.of()))));
+    when(reportDeliveryAccessResolver.resolveRecipients(eq(EXECUTION_ID), any()))
+        .thenReturn(
+            Map.of(
+                USER_ID,
+                ReportDeliveryAccess.VISIBLE,
+                10L,
+                ReportDeliveryAccess.VISIBLE,
+                20L,
+                ReportDeliveryAccess.BLOCKED));
+    doNothing()
+        .doThrow(new IllegalStateException("db down"))
+        .when(notificationDispatcher)
+        .enqueue(any());
+
+    runner.executeJob(JOB_ID, USER_ID, null);
+
+    verify(notificationDispatcher, times(2)).enqueue(any());
+    verify(executionRepository).updateDeliveredChannels(EXECUTION_ID, List.of("CHAT"));
+  }
+
   /** 판정을 못 해 UNKNOWN 이어도 발송은 막지 않는다 — 채널은 호출되고 deliveredChannels 도 기록된다. */
   @Test
   void execute_resolverUnknown_stillDelivers() {
@@ -639,7 +960,12 @@ class ProactiveJobAsyncRunnerTest {
 
     runner.executeJob(JOB_ID, USER_ID, null);
 
-    verify(chatChannel).deliver(any(), eq(EXECUTION_ID), any(), eq(ReportDeliveryAccess.UNKNOWN));
+    verify(chatChannel)
+        .deliver(
+            any(),
+            eq(EXECUTION_ID),
+            any(),
+            eq(DeliveryAudience.ofOwner(ReportDeliveryAccess.UNKNOWN)));
     verify(executionRepository).updateDeliveredChannels(EXECUTION_ID, List.of("CHAT"));
   }
 

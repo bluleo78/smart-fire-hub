@@ -80,4 +80,45 @@ class ActiveRecipientResolverTest extends IntegrationTestBase {
   void emptyInput_returnsEmpty() {
     assertThat(resolver.activeUsers(List.of())).isEmpty();
   }
+
+  /**
+   * WD-1459: 메일 주소로 테넌트 구성원을 찾는다 — 대소문자·앞뒤 공백을 무시하고, 정지된 구성원도 포함하며(그 주소로 메일이 나가는 한 같은 사람), 일치하지 않는
+   * 주소는 결과에 없다. 부분 일치하는 다른 주소는 섞이지 않는다.
+   */
+  @Test
+  void membersByEmail_matchesIgnoringCaseAndWhitespace_includingSuspended() {
+    long active = member("rr_e1");
+    long suspended = member("rr_e2");
+    dsl.execute(
+        "update membership set status = 'SUSPENDED' where user_id = ? and tenant_id = ?",
+        suspended,
+        DEFAULT_TEST_TENANT_ID);
+    String activeEmail = emailOf(active);
+    String suspendedEmail = emailOf(suspended);
+
+    var got =
+        TenantRlsTestSupport.runInTenantTransaction(
+            fixtureTransactionTemplate,
+            DEFAULT_TEST_TENANT_ID,
+            () ->
+                resolver.membersByEmail(
+                    List.of(
+                        "  " + activeEmail.toUpperCase() + " ",
+                        suspendedEmail,
+                        "nobody-" + System.nanoTime() + "@example.com",
+                        "x" + activeEmail)));
+
+    assertThat(got).containsOnlyKeys(activeEmail.toLowerCase(), suspendedEmail.toLowerCase());
+    assertThat(got.get(activeEmail.toLowerCase())).containsExactly(active);
+    assertThat(got.get(suspendedEmail.toLowerCase())).containsExactly(suspended);
+  }
+
+  @Test
+  void membersByEmail_emptyInput_returnsEmpty() {
+    assertThat(resolver.membersByEmail(List.of())).isEmpty();
+  }
+
+  private String emailOf(long userId) {
+    return dsl.fetchValue("select email from \"user\" where id = ?", userId).toString();
+  }
 }

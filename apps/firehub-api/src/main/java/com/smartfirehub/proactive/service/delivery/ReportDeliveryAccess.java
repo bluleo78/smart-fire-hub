@@ -75,11 +75,21 @@ public enum ReportDeliveryAccess {
   /**
    * 채널에 실을 리포트 제목 — AI 제목(비면 작업 이름)을 정하고 열람 판정으로 가린다(WD-1442).
    *
-   * <p>왜 여기 두나: 채널마다 {@code result.effectiveTitle} 을 직접 부르면 새 채널이 가림을 빠뜨려 AI 제목이 샌다. 발송
-   * 경로는 이 한 메서드만 부른다.
+   * <p>왜 여기 두나: 채널마다 {@code result.effectiveTitle} 을 직접 부르면 새 채널이 가림을 빠뜨려 AI 제목이 샌다. 발송 경로는 이 한
+   * 메서드만 부른다.
    */
   public String reportTitle(ProactiveResult result, String jobName) {
     return titleOr(result.effectiveTitle(jobName), jobName);
+  }
+
+  /**
+   * 두 판정 중 더 엄격한 쪽(ordinal 이 큰 쪽).
+   *
+   * <p>엄격도 순서는 선언 순서 VISIBLE &lt; BLOCKED &lt; UNKNOWN 이다. {@code EmailDeliveryChannel} 이 {@code
+   * EnumMap} 으로 묶음을 순회하는 순서도 이 선언 순서에 기대므로 enum 상수 순서를 바꾸지 않는다.
+   */
+  public ReportDeliveryAccess stricter(ReportDeliveryAccess other) {
+    return ordinal() >= other.ordinal() ? this : other;
   }
 
   /** 요약·전문을 그대로 실어도 되는지. */

@@ -3,6 +3,8 @@ package com.smartfirehub.proactive.service.delivery;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.smartfirehub.proactive.dto.ProactiveJobExecutionResponse;
@@ -10,6 +12,8 @@ import com.smartfirehub.proactive.repository.ProactiveJobExecutionRepository;
 import com.smartfirehub.securitylevel.access.Clearance;
 import com.smartfirehub.securitylevel.access.ClearanceResolver;
 import com.smartfirehub.securitylevel.dto.SecurityLevelSummary;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
@@ -87,6 +91,76 @@ class ReportDeliveryAccessResolverTest {
     when(clearanceResolver.resolve(anyLong())).thenThrow(new IllegalStateException("boom"));
 
     assertThat(resolver.resolve(EXEC_ID, OWNER_ID)).isEqualTo(ReportDeliveryAccess.UNKNOWN);
+  }
+
+  // ---- WD-1459: 수신자별 판정 ----
+
+  private static Clearance clearanceOf(long userId, int rank) {
+    return Clearance.none(userId, 1L).withRank(rank);
+  }
+
+  @Test
+  void resolveRecipients_rankBelowBlockedAtOrAboveVisible_readsExecutionOnce() {
+    when(executionRepository.findById(EXEC_ID)).thenReturn(Optional.of(execution(3)));
+    when(clearanceResolver.resolve(8L)).thenReturn(clearanceOf(8L, 2));
+    when(clearanceResolver.resolve(9L)).thenReturn(clearanceOf(9L, 3));
+
+    Map<Long, ReportDeliveryAccess> result = resolver.resolveRecipients(EXEC_ID, List.of(8L, 9L));
+
+    assertThat(result)
+        .containsOnlyKeys(8L, 9L)
+        .containsEntry(8L, ReportDeliveryAccess.BLOCKED)
+        .containsEntry(9L, ReportDeliveryAccess.VISIBLE);
+    verify(executionRepository, times(1)).findById(EXEC_ID);
+  }
+
+  @Test
+  void resolveRecipients_executionMissing_allUnknown() {
+    when(executionRepository.findById(EXEC_ID)).thenReturn(Optional.empty());
+
+    Map<Long, ReportDeliveryAccess> result = resolver.resolveRecipients(EXEC_ID, List.of(8L, 9L));
+
+    assertThat(result)
+        .containsOnlyKeys(8L, 9L)
+        .containsEntry(8L, ReportDeliveryAccess.UNKNOWN)
+        .containsEntry(9L, ReportDeliveryAccess.UNKNOWN);
+  }
+
+  @Test
+  void resolveRecipients_levelNull_allVisible() {
+    when(executionRepository.findById(EXEC_ID)).thenReturn(Optional.of(execution(null)));
+
+    Map<Long, ReportDeliveryAccess> result = resolver.resolveRecipients(EXEC_ID, List.of(8L, 9L));
+
+    assertThat(result)
+        .containsOnlyKeys(8L, 9L)
+        .containsEntry(8L, ReportDeliveryAccess.VISIBLE)
+        .containsEntry(9L, ReportDeliveryAccess.VISIBLE);
+  }
+
+  @Test
+  void resolveRecipients_oneUserThrows_onlyThatUserUnknown() {
+    when(executionRepository.findById(EXEC_ID)).thenReturn(Optional.of(execution(3)));
+    when(clearanceResolver.resolve(8L)).thenThrow(new IllegalStateException("boom"));
+    when(clearanceResolver.resolve(9L)).thenReturn(clearanceOf(9L, 3));
+
+    Map<Long, ReportDeliveryAccess> result = resolver.resolveRecipients(EXEC_ID, List.of(8L, 9L));
+
+    assertThat(result)
+        .containsEntry(8L, ReportDeliveryAccess.UNKNOWN)
+        .containsEntry(9L, ReportDeliveryAccess.VISIBLE);
+  }
+
+  @Test
+  void resolveRecipients_executionLookupThrows_allUnknown() {
+    when(executionRepository.findById(EXEC_ID)).thenThrow(new IllegalStateException("db down"));
+
+    Map<Long, ReportDeliveryAccess> result = resolver.resolveRecipients(EXEC_ID, List.of(8L, 9L));
+
+    assertThat(result)
+        .containsOnlyKeys(8L, 9L)
+        .containsEntry(8L, ReportDeliveryAccess.UNKNOWN)
+        .containsEntry(9L, ReportDeliveryAccess.UNKNOWN);
   }
 
   @Test

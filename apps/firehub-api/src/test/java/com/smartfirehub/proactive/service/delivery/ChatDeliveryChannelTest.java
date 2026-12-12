@@ -63,7 +63,7 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
         .thenReturn(100L);
 
     chatDeliveryChannel.deliver(
-        makeJob(99L, config), 1L, makeResult(), ReportDeliveryAccess.VISIBLE);
+        makeJob(99L, config), 1L, makeResult(), DeliveryAudienceFixtures.visibleFor(99L, 10L, 20L));
 
     verify(messageRepository).create(eq(10L), eq(1L), anyString(), any(), anyString());
     verify(messageRepository, never()).create(eq(20L), anyLong(), anyString(), any(), anyString());
@@ -86,7 +86,10 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
     assertThatThrownBy(
             () ->
                 chatDeliveryChannel.deliver(
-                    makeJob(99L, config), 1L, makeResult(), ReportDeliveryAccess.VISIBLE))
+                    makeJob(99L, config),
+                    1L,
+                    makeResult(),
+                    DeliveryAudienceFixtures.visibleFor(99L, 20L)))
         .hasMessageContaining("받을 수 있는 수신자가 없습니다");
     verify(messageRepository, never())
         .create(anyLong(), anyLong(), anyString(), any(), anyString());
@@ -115,7 +118,8 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
             "요약",
             new ProactiveResult.NumberCheck(true, List.of(), 3));
 
-    chatDeliveryChannel.deliver(makeJob(99L, config), 1L, result, ReportDeliveryAccess.VISIBLE);
+    chatDeliveryChannel.deliver(
+        makeJob(99L, config), 1L, result, DeliveryAudienceFixtures.visibleFor(99L, 10L));
 
     ArgumentCaptor<Map<String, Object>> content = ArgumentCaptor.forClass(Map.class);
     verify(messageRepository).create(eq(10L), eq(1L), anyString(), content.capture(), anyString());
@@ -169,7 +173,8 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
         .thenReturn(101L)
         .thenReturn(102L);
 
-    chatDeliveryChannel.deliver(job, 1L, makeResult(), ReportDeliveryAccess.VISIBLE);
+    chatDeliveryChannel.deliver(
+        job, 1L, makeResult(), DeliveryAudienceFixtures.visibleFor(99L, 10L, 20L, 30L));
 
     // 3 messages created, each to the correct userId
     verify(messageRepository, times(3)).create(anyLong(), eq(1L), anyString(), any(), anyString());
@@ -196,7 +201,7 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
     when(messageRepository.create(anyLong(), anyLong(), anyString(), any(), anyString()))
         .thenReturn(100L);
 
-    chatDeliveryChannel.deliver(job, 1L, makeResult(), ReportDeliveryAccess.VISIBLE);
+    chatDeliveryChannel.deliver(job, 1L, makeResult(), DeliveryAudienceFixtures.visibleFor(99L));
 
     verify(messageRepository, times(1)).create(eq(99L), eq(1L), anyString(), any(), anyString());
     verify(sseEmitterRegistrySpy).broadcast(eq(99L), any());
@@ -211,7 +216,7 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
     when(messageRepository.create(anyLong(), anyLong(), anyString(), any(), anyString()))
         .thenReturn(100L);
 
-    chatDeliveryChannel.deliver(job, 1L, makeResult(), ReportDeliveryAccess.VISIBLE);
+    chatDeliveryChannel.deliver(job, 1L, makeResult(), DeliveryAudienceFixtures.visibleFor(99L));
 
     // old format -> recipientUserIds empty -> falls back to job owner
     verify(messageRepository, times(1)).create(eq(99L), eq(1L), anyString(), any(), anyString());
@@ -257,7 +262,10 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
         .thenReturn(100L);
 
     chatDeliveryChannel.deliver(
-        chatJobToUser10(), 1L, secretResult(), ReportDeliveryAccess.BLOCKED);
+        chatJobToUser10(),
+        1L,
+        secretResult(),
+        DeliveryAudience.ofOwner(ReportDeliveryAccess.BLOCKED));
 
     assertThat(storedSummary())
         .isEqualTo("보안 등급 정책에 따라 리포트 요약을 싣지 않았습니다.")
@@ -271,7 +279,10 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
         .thenReturn(100L);
 
     chatDeliveryChannel.deliver(
-        chatJobToUser10(), 1L, secretResult(), ReportDeliveryAccess.UNKNOWN);
+        chatJobToUser10(),
+        1L,
+        secretResult(),
+        DeliveryAudience.ofOwner(ReportDeliveryAccess.UNKNOWN));
 
     assertThat(storedSummary())
         .isEqualTo("리포트 보안 등급을 확인하지 못해 리포트 요약을 싣지 않았습니다.")
@@ -299,7 +310,10 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
         .thenReturn(100L);
 
     chatDeliveryChannel.deliver(
-        chatJobToUser10(), 1L, secretResult(), ReportDeliveryAccess.BLOCKED);
+        chatJobToUser10(),
+        1L,
+        secretResult(),
+        DeliveryAudience.ofOwner(ReportDeliveryAccess.BLOCKED));
 
     assertAllTitlesAre(chatJobToUser10().name());
   }
@@ -310,7 +324,10 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
         .thenReturn(100L);
 
     chatDeliveryChannel.deliver(
-        chatJobToUser10(), 1L, secretResult(), ReportDeliveryAccess.UNKNOWN);
+        chatJobToUser10(),
+        1L,
+        secretResult(),
+        DeliveryAudience.ofOwner(ReportDeliveryAccess.UNKNOWN));
 
     assertAllTitlesAre(chatJobToUser10().name());
   }
@@ -321,8 +338,122 @@ class ChatDeliveryChannelTest extends IntegrationTestBase {
         .thenReturn(100L);
 
     chatDeliveryChannel.deliver(
-        chatJobToUser10(), 1L, secretResult(), ReportDeliveryAccess.VISIBLE);
+        chatJobToUser10(), 1L, secretResult(), DeliveryAudienceFixtures.visibleFor(99L, 10L));
 
     assertAllTitlesAre("Test Report");
+  }
+
+  // ── WD-1459: 수신자별 등급 판정 — 같은 리포트라도 받는 사람마다 가림이 다르다 ──────────
+
+  private ProactiveJobResponse chatJobToUsers(Integer... ids) {
+    return makeJob(
+        99L,
+        Map.of(
+            "channels",
+            List.of(
+                Map.of(
+                    "type", "CHAT",
+                    "recipientUserIds", List.of(ids),
+                    "recipientEmails", List.of()))));
+  }
+
+  /** 수신자 id → (저장 title 인자, 저장 summary) 를 모아 돌려준다. */
+  @SuppressWarnings("unchecked")
+  private Map<Long, String[]> storedByRecipient(int expectedCount) {
+    ArgumentCaptor<Long> userArg = ArgumentCaptor.forClass(Long.class);
+    ArgumentCaptor<String> titleArg = ArgumentCaptor.forClass(String.class);
+    ArgumentCaptor<Map<String, Object>> content = ArgumentCaptor.forClass(Map.class);
+    verify(messageRepository, times(expectedCount))
+        .create(userArg.capture(), eq(1L), titleArg.capture(), content.capture(), anyString());
+    Map<Long, String[]> stored = new java.util.HashMap<>();
+    for (int i = 0; i < expectedCount; i++) {
+      assertThat(content.getAllValues().get(i).get("title"))
+          .isEqualTo(titleArg.getAllValues().get(i));
+      stored.put(
+          userArg.getAllValues().get(i),
+          new String[] {
+            titleArg.getAllValues().get(i), (String) content.getAllValues().get(i).get("summary")
+          });
+    }
+    return stored;
+  }
+
+  private String sseTitleOf(Long userId) {
+    ArgumentCaptor<NotificationEvent> event = ArgumentCaptor.forClass(NotificationEvent.class);
+    verify(sseEmitterRegistrySpy).broadcast(eq(userId), event.capture());
+    return event.getValue().title();
+  }
+
+  /**
+   * 기준: 주인 VISIBLE, 수신자 A(주인)=VISIBLE · B=BLOCKED — A 는 AI 제목·원문 요약, B 는 작업 이름 제목·짧은 안내만 받는다(저장·SSE
+   * 모두).
+   */
+  @Test
+  void deliver_perRecipientAccess_masksOnlyBlockedRecipient() {
+    when(messageRepository.create(anyLong(), anyLong(), anyString(), any(), anyString()))
+        .thenReturn(100L);
+    DeliveryAudience audience =
+        new DeliveryAudience(
+            99L,
+            ReportDeliveryAccess.VISIBLE,
+            Map.of(
+                99L, ReportDeliveryAccess.VISIBLE,
+                10L, ReportDeliveryAccess.BLOCKED));
+
+    chatDeliveryChannel.deliver(chatJobToUsers(99, 10), 1L, secretResult(), audience);
+
+    Map<Long, String[]> stored = storedByRecipient(2);
+    assertThat(stored.get(99L)[0]).isEqualTo("Test Report");
+    assertThat(stored.get(99L)[1]).contains("비밀요약원문-XYZ");
+    assertThat(stored.get(10L)[0]).isEqualTo("Test Job");
+    assertThat(stored.get(10L)[1])
+        .isEqualTo(ReportDeliveryAccess.BLOCKED.shortNotice())
+        .doesNotContain("비밀요약원문");
+    assertThat(sseTitleOf(99L)).isEqualTo("Test Report");
+    assertThat(sseTitleOf(10L)).isEqualTo("Test Job");
+  }
+
+  /** 주인이 못 보는 리포트는 수신자가 볼 수 있어도 모두에게 가린다(주인 판정이 상한). */
+  @Test
+  void deliver_ownerBlocked_masksEveryone() {
+    when(messageRepository.create(anyLong(), anyLong(), anyString(), any(), anyString()))
+        .thenReturn(100L);
+
+    chatDeliveryChannel.deliver(
+        chatJobToUsers(99, 10),
+        1L,
+        secretResult(),
+        DeliveryAudience.ofOwner(ReportDeliveryAccess.BLOCKED));
+
+    Map<Long, String[]> stored = storedByRecipient(2);
+    for (Long id : List.of(99L, 10L)) {
+      assertThat(stored.get(id)[0]).isEqualTo("Test Job");
+      assertThat(stored.get(id)[1]).isEqualTo(ReportDeliveryAccess.BLOCKED.shortNotice());
+      assertThat(sseTitleOf(id)).isEqualTo("Test Job");
+    }
+  }
+
+  /** 한 수신자의 등급 조회가 실패(UNKNOWN)해도 그 사람만 가려지고 나머지는 그대로 받는다. */
+  @Test
+  void deliver_oneRecipientUnknown_othersStillDelivered() {
+    when(messageRepository.create(anyLong(), anyLong(), anyString(), any(), anyString()))
+        .thenReturn(100L);
+    DeliveryAudience audience =
+        new DeliveryAudience(
+            99L,
+            ReportDeliveryAccess.VISIBLE,
+            Map.of(
+                99L, ReportDeliveryAccess.VISIBLE,
+                10L, ReportDeliveryAccess.UNKNOWN,
+                20L, ReportDeliveryAccess.VISIBLE));
+
+    chatDeliveryChannel.deliver(chatJobToUsers(99, 10, 20), 1L, secretResult(), audience);
+
+    Map<Long, String[]> stored = storedByRecipient(3);
+    assertThat(stored.get(10L)[0]).isEqualTo("Test Job");
+    assertThat(stored.get(10L)[1]).isEqualTo(ReportDeliveryAccess.UNKNOWN.shortNotice());
+    assertThat(stored.get(99L)[0]).isEqualTo("Test Report");
+    assertThat(stored.get(20L)[0]).isEqualTo("Test Report");
+    assertThat(stored.get(20L)[1]).contains("비밀요약원문-XYZ");
   }
 }
