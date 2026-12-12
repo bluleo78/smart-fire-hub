@@ -184,8 +184,8 @@ public class PipelineService {
     PipelineResponse pipeline =
         pipelineRepository.save(request.name(), request.description(), userId);
 
-    // Save steps — 새 파이프라인이므로 요청에 스텝 id 가 와도 무시하고 전부 새로 만든다(existingSteps = 전부 null).
-    saveSteps(pipeline.id(), request.steps(), userId, Set.of(), Set.of(), null, Set.of());
+    // Save steps — 새 파이프라인이므로 요청에 스텝 id 가 와도 무시하고 전부 새로 만든다(matchedSteps = 전부 null).
+    saveSteps(pipeline.id(), request.steps(), userId, Set.of(), Set.of(), null, null, Set.of());
 
     // 감사(WD-462) — 검증·저장이 모두 끝난 뒤 같은 트랜잭션에서 남긴다(스텝 검증 거부면 남지 않는다). 이름·스텝 수만 싣고 스텝 코드는 싣지 않는다.
     int stepCount = request.steps() == null ? 0 : request.steps().size();
@@ -209,8 +209,11 @@ public class PipelineService {
    *     건너뛴다(왕복 보존, 아래 SQL·AI_CLASSIFY 출력 판정 참고). 새 파이프라인은 빈 집합
    * @param previouslySavedInputIds 이 파이프라인에 저장 전부터 있던 입력 데이터셋 id — SQL·PYTHON·API_CALL 입력의 같은 왕복 보존
    *     규칙(WD-21)
-   * @param existingSteps 요청 순서대로, 제자리 갱신할 기존 스텝(새 스텝은 null) — WD-108. null 이면 전부 새 스텝(생성 경로). 저장 전
+   * @param matchedSteps 요청 순서대로, 제자리 갱신할 기존 스텝(새 스텝은 null) — WD-108. null 이면 전부 새 스텝(생성 경로). 저장 전
    *     값은 WD-426 자기 출력 판정이 "바뀐 스텝만" 거부하는 데도 쓴다
+   * @param storedStepsInOrder 저장된 스텝 전체를 저장 순서(step_order)대로 담은 목록 — 재저장 예외 판정(mayResave)이 가림 판정에
+   *     넘긴다 (WD-1493). 판정은 {@code {{#N}}} 을 step_order 의 N 번째 스텝으로 풀므로 요청 순서로 짝지은 {@code
+   *     matchedSteps}(새 스텝 자리는 null)가 아니라 조회·되채움과 같은 이 목록이어야 한다. 생성 경로는 null(저장된 스텝이 없다)
    * @param restoredScriptIndexes 가린 원문을 저장 원문으로 되채운 스텝의 요청 위치(0-기반, WD-1306) — 이 스텝의 스크립트 검증이 실패하면
    *     원문 조각이 실린 검증 문구 대신 원문 없는 문구로 거부한다. 생성 경로는 빈 집합
    */
@@ -220,7 +223,8 @@ public class PipelineService {
       Long editorUserId,
       Set<Long> previouslySavedOutputIds,
       Set<Long> previouslySavedInputIds,
-      List<PipelineStepResponse> existingSteps,
+      List<PipelineStepResponse> matchedSteps,
+      List<PipelineStepResponse> storedStepsInOrder,
       Set<Integer> restoredScriptIndexes) {
     if (stepRequests == null || stepRequests.isEmpty()) {
       return;
@@ -250,7 +254,7 @@ public class PipelineService {
     for (int i = 0; i < stepRequests.size(); i++) {
       PipelineStepRequest stepRequest = stepRequests.get(i);
       // 짝지은 기존 스텝(새 스텝이면 null) — 제자리 갱신 id·자기 TEMP 판정·WD-426 "바뀐 스텝만" 판정이 함께 쓴다.
-      PipelineStepResponse storedStep = existingSteps != null ? existingSteps.get(i) : null;
+      PipelineStepResponse storedStep = matchedSteps != null ? matchedSteps.get(i) : null;
       Long existingStepId = storedStep != null ? storedStep.id() : null;
 
       // WD-585: PYTHON 스텝의 빈(null·공백) 스크립트는 거부한다 — 웹 편집기가 이미 필수로 막는 값이 API·AI 도구로는 저장돼 실행 시점에야
@@ -288,13 +292,15 @@ public class PipelineService {
           // 같으면 통과·다르면 400 이 되어 숨은 pagination(총 건수 경로 등)을 맞혀 보는 오라클이 되기 때문이다(WD-1454 리뷰 ①, WD-1318
           // 과 같은 규칙).
           // 판정이 비싸므로 비교가 같을 때만 부르도록 지연 평가로 넘긴다. 같은 규칙을 응답 크기 한도(WD-1456)도 쓰므로 한 변수로 공유한다.
+          // 가림 판정이 {{#N}} 을 푸는 목록은 요청 순서로 짝지은 matchedSteps(새 스텝 자리는 null)가 아니라 저장 순서 목록이어야 한다 —
+          // 조회·되채움과 같은 목록이어야 판정이 어긋나지 않고(순서를 바꾸면 다른 스텝 출력을 읽는다), 끼운 새 스텝의 null 도 만나지 않는다(WD-1493).
           final PipelineStepResponse storedForResave = storedStep;
           final int stepIndex = i;
           final BooleanSupplier mayResave =
               () ->
                   restoredScriptIndexes.contains(stepIndex)
                       || canSeeStepScript(
-                          clearanceResolver.current(), storedForResave, existingSteps, true);
+                          clearanceResolver.current(), storedForResave, storedStepsInOrder, true);
           validateApiCallPagination(stepRequest, storedStep, mayResave);
           validateApiCallMaxResponseSize(stepRequest, storedStep, mayResave);
           // WD-986 ①: 표준이 아닌 HTTP 메서드는 실행 시점이 아니라 저장 때 막는다 — 안내 문구는 실행기와 같다. 이미 잘못 저장된 스텝을
@@ -451,7 +457,7 @@ public class PipelineService {
       if (parsed.isPresent()) {
         ls = parsed.get();
       } else if (isMaskedLegacyLoadStrategyRoundTrip(
-          restoredScriptIndexes, i, stepRequest, strategy, existingSteps)) {
+          restoredScriptIndexes, i, stepRequest, strategy, matchedSteps)) {
         // WD-1316 리뷰 후속: 되채운 가린 SQL·PYTHON·AI_CLASSIFY(WD-1450)·API_CALL(WD-1458) 스텝이 해석할 수 없는 레거시
         // 저장값(예: upsert)을 받은 그대로 돌려보낸 것이면 거부하지 않는다 — 화면 선택이 잠겨 있어, 거부하면 원문을 못 보는
         // 편집자는 그 파이프라인을 영영 저장할 수 없다. 운영 러너의 해석과 같은 값으로 판정한다(runnerLoadStrategy — SQL 은 REPLACE, 그
@@ -1418,6 +1424,7 @@ public class PipelineService {
           previouslySavedOutputIds,
           previouslySavedInputIds,
           matchedSteps,
+          existingSteps,
           restoredScriptIndexes);
 
       // 6) 남은 스텝의 증분 책갈피 이월 규칙. 스텝 행이 그대로라 책갈피도 그대로 남아 있으므로 "버려야 할 때"만 되돌린다.

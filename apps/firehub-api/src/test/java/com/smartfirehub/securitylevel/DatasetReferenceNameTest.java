@@ -2687,4 +2687,101 @@ class DatasetReferenceNameTest extends IntegrationTestBase {
     assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(400);
     assertThat(r.getContentAsString()).contains(MASKED_INVALID_CLAUSE).doesNotContain("PK");
   }
+
+  // ---------------------------------------------------------------- WD-1493 재저장 예외 판정의 스텝 목록
+
+  /** 저장 때 {@code {{#N}}} 을 읽는 스텝에 심는 옛 API 설정(범위 밖 pageSize 0) — 재저장 예외 판정(mayResave)을 부르는 값이다. */
+  private static Map<String, Object> strayApiConfig() {
+    Map<String, Object> cfg = new LinkedHashMap<>();
+    cfg.put("url", "https://example.com/data");
+    cfg.put("method", "GET");
+    Map<String, Object> pagination = new LinkedHashMap<>();
+    pagination.put("type", "OFFSET");
+    pagination.put("pageSize", 0);
+    cfg.put("pagination", pagination);
+    return cfg;
+  }
+
+  /**
+   * 저장 순서 [s1(SQL, {{#2}} 를 읽는다·공개 출력), s2(SQL, 숨김 출력)] 파이프라인을 높은 등급으로 만들고 s1 에 옛 API 설정을 DB 로 심는다
+   * — 앞서 유형을 바꾸며 설정이 남은 스텝을 만든다(API 로는 SQL 스텝에 설정을 실어도 저장 검증을 지나므로 같은 상태다).
+   */
+  private long createSqlPipelineWithStaleApiConfigAsHigh() throws Exception {
+    Map<String, Object> s1 = sqlStep("s1", visibleId);
+    s1.put("scriptContent", "SELECT * FROM {{#2}}");
+    Map<String, Object> s2 = sqlStep("s2", hiddenId);
+    s2.put("scriptContent", "SELECT 1 AS x");
+    MockHttpServletResponse r =
+        send(post("/api/v1/pipelines"), highToken, pipelineBody("v1", List.of(s1, s2)));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(201);
+    long id = json(r).get("id").asLong();
+    pipelines.add(id);
+    String stale = om.writeValueAsString(strayApiConfig());
+    TenantRlsTestSupport.runInTenantTransaction(
+        fixtureTransactionTemplate,
+        DEFAULT_TEST_TENANT_ID,
+        () ->
+            dsl.execute(
+                "update pipeline_step set api_config = ?::jsonb where pipeline_id = ? and name = 's1'",
+                stale,
+                id));
+    return id;
+  }
+
+  /** s1 을 API_CALL 로 바꿔 옛 API 설정을 그대로(pageSize 0) 되보내는 요청 스텝 — 같은 id 로 짝지어진다. */
+  private Map<String, Object> staleApiStepResent(long pipelineId) throws Exception {
+    Map<String, Object> s = new LinkedHashMap<>();
+    s.put("id", stepAt(pipelineId, highToken, 0).get("id").asLong());
+    s.put("name", "s1");
+    s.put("scriptType", "API_CALL");
+    s.put("outputDatasetId", visibleId);
+    s.put("loadStrategy", "REPLACE");
+    s.put("apiConfig", strayApiConfig());
+    return s;
+  }
+
+  /**
+   * 스텝 순서를 바꾸고 새 스텝을 끼워 저장해도 500 이 나지 않는다(WD-1493) — 요청 순서 짝 목록은 [s1, null, s2] 인데 재저장 예외 판정이 그
+   * 목록으로 {@code {{#2}}} 를 읽으면 null 원소에서 NullPointerException 이 났다. 판정은 저장 순서 목록으로 하므로 {@code
+   * {{#2}}} 는 s2(높은 등급이 볼 수 있는 출력)다.
+   */
+  @Test
+  void update_resaveWithNewStepInserted_judgesMaskByStoredOrder_noServerError() throws Exception {
+    long p = createSqlPipelineWithStaleApiConfigAsHigh();
+    long extraOut = dataset(m + "_extra", "공개");
+    Map<String, Object> inserted = sqlStep("inserted", extraOut);
+    inserted.put("scriptContent", "SELECT 1 AS x");
+    Map<String, Object> s2 = sqlStep("s2", hiddenId);
+    s2.put("id", stepAt(p, highToken, 1).get("id").asLong());
+    s2.put("scriptContent", "SELECT 1 AS x");
+    MockHttpServletResponse r =
+        send(
+            put("/api/v1/pipelines/" + p),
+            highToken,
+            pipelineBody("v2", List.of(staleApiStepResent(p), inserted, s2)));
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(200);
+  }
+
+  /**
+   * 스텝 순서를 바꿔 저장해도 가림 판정이 조회와 같다(WD-1493) — 낮은 등급에는 s1 이 {@code {{#2}}} 가 읽는 숨김 출력 때문에 가려진다. 순서를
+   * [s2, s1] 로 바꿔 보내면 요청 순서 목록의 둘째 자리가 s1 자신(공개 출력)이라, 판정이 「볼 수 있다」로 뒤집혀 숨은 옛 설정(pageSize 0)을 그대로
+   * 보낸 저장이 재저장 예외로 통과했다 — 가린 스텝의 설정이 저장본과 같으면 200·다르면 400 으로 갈리는 오라클이다. 저장 순서 목록으로 판정하면 둘 다 400 이다.
+   */
+  @Test
+  void update_reorderedMaskedStep_resaveJudgmentSameAsView_noOracle() throws Exception {
+    long p = createSqlPipelineWithStaleApiConfigAsHigh();
+    // 조회 시점의 판정: 낮은 등급에는 s1 이 가려져 있다({{#2}} 가 숨김 출력을 읽는다).
+    assertThat(stepAt(p, lowToken, 0).get("scriptMasked").asBoolean()).isTrue();
+    JsonNode lowS2 = stepAt(p, lowToken, 1);
+    Map<String, Object> s2 = sqlStep("s2", hiddenId);
+    s2.put("id", lowS2.get("id").asLong());
+    s2.put("scriptContent", null);
+    MockHttpServletResponse same =
+        send(
+            put("/api/v1/pipelines/" + p),
+            lowToken,
+            pipelineBody("v2", List.of(s2, staleApiStepResent(p))));
+    assertThat(same.getStatus()).as(same.getContentAsString()).isEqualTo(400);
+    assertThat(same.getContentAsString()).contains("페이지 크기는 1~10000 사이의 정수여야 합니다");
+  }
 }
