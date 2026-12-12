@@ -72,48 +72,49 @@ public class ProactiveConfigParser {
   }
 
   /**
-   * type 을 정규화하지 않고 받은 그대로 파싱한다. type 이 없는(null) 항목과 첫 원소 형식에 맞지 않는 원소는 건너뛰되, 목록이 비어 있지 않은데 읽을 수 있는
-   * 항목이 하나도 없으면 type "" 자리 항목 하나를 돌려준다(WD-1478).
+   * type 을 정규화하지 않고 받은 그대로 파싱한다. 목록은 원소마다 자기 형식(String 구 형식, Map 신 형식)으로 읽는다(WD-1479) — 첫 원소로 형식을
+   * 고르면 섞인 목록에서 다른 형식의 채널이 조용히 빠졌다. type 이 없는(null) 항목과 String·Map 이 아닌 원소는 건너뛴다.
+   *
+   * <p>channels 키가 없거나 null·빈 목록이면 빈 목록(= 필터 없음). 목록이 아닌 값이거나(WD-1479) 비어 있지 않은 목록인데 읽을 수 있는 항목이
+   * 하나도 없으면(WD-1478) type "" 자리 항목 하나를 돌려줘 「channels 없음」과 구별한다.
    */
-  @SuppressWarnings("unchecked")
   private static List<ChannelConfig> parseRaw(Map<String, Object> config) {
     if (config == null) return List.of();
     Object channelsObj = config.get("channels");
-    if (!(channelsObj instanceof List<?> list) || list.isEmpty()) return List.of();
+    if (channelsObj == null) return List.of();
+    // 목록이 아닌 값(문자열·맵 등)은 빈 목록으로 읽지 않는다. 빈 목록은 필터 없음 = 모든 채널 발송이라 위험하다(WD-1479).
+    if (!(channelsObj instanceof List<?> list)) return List.of(placeholder());
+    if (list.isEmpty()) return List.of();
 
     List<ChannelConfig> result = new ArrayList<>();
-    Object first = list.get(0);
+    for (Object element : list) {
+      if (element instanceof String type) {
+        // 구 형식: ["CHAT", "EMAIL"]
+        result.add(new ChannelConfig(type, List.of(), List.of(), false));
+      } else if (element instanceof Map<?, ?> map) {
+        // 신 형식: [{ type: "CHAT", recipientUserIds: [...], recipientEmails: [...], attachPdf: true
+        // }]
+        String type = map.get("type") != null ? map.get("type").toString() : null;
+        if (type == null) continue;
 
-    if (first instanceof String) {
-      // 구 형식: ["CHAT", "EMAIL"]
-      for (Object element : list) {
-        if (element instanceof String type) {
-          result.add(new ChannelConfig(type, List.of(), List.of(), false));
-        }
-      }
-    } else if (first instanceof Map) {
-      // 신 형식: [{ type: "CHAT", recipientUserIds: [...], recipientEmails: [...], attachPdf: true }]
-      for (Object element : list) {
-        if (element instanceof Map<?, ?> map) {
-          String type = map.get("type") != null ? map.get("type").toString() : null;
-          if (type == null) continue;
-
-          List<Long> userIds = parseUserIds((List<?>) map.get("recipientUserIds"));
-          List<String> emails = parseEmails((List<?>) map.get("recipientEmails"));
-          boolean attachPdf = Boolean.TRUE.equals(map.get("attachPdf"));
-          result.add(new ChannelConfig(type, userIds, emails, attachPdf));
-        }
+        List<Long> userIds =
+            parseUserIds(map.get("recipientUserIds") instanceof List<?> l ? l : null);
+        List<String> emails =
+            parseEmails(map.get("recipientEmails") instanceof List<?> l ? l : null);
+        boolean attachPdf = Boolean.TRUE.equals(map.get("attachPdf"));
+        result.add(new ChannelConfig(type, userIds, emails, attachPdf));
       }
     }
 
-    // 목록은 있는데 읽을 수 있는 항목이 하나도 없으면(type 없음·null·문자열/맵이 아닌 원소 등) 빈 목록을 돌려주지 않는다.
-    // 왜: 빈 목록은 「channels 없음」= 필터 없음과 같아 runner 가 모든 채널에 발송했다(WD-1478). 어느 채널에도 맞지 않는
-    // type "" 자리 항목 하나를 남겨 아무 데도 보내지 않게 한다.
-    if (result.isEmpty()) {
-      return List.of(new ChannelConfig("", List.of(), List.of(), false));
-    }
+    // 읽을 수 있는 항목이 하나도 없으면 빈 목록 대신 자리 항목을 남겨 아무 데도 보내지 않게 한다(WD-1478).
+    if (result.isEmpty()) return List.of(placeholder());
 
     return Collections.unmodifiableList(result);
+  }
+
+  /** 어느 채널에도 맞지 않는 type "" 자리 항목. */
+  private static ChannelConfig placeholder() {
+    return new ChannelConfig("", List.of(), List.of(), false);
   }
 
   /** 특정 채널 타입의 설정을 반환. 없으면 Optional.empty(). */
