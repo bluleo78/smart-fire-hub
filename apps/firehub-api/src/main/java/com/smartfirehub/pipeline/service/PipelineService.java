@@ -275,8 +275,22 @@ public class PipelineService {
         // WD-934 리뷰 후속: 빈 설정 판정은 저장될 값(연결이 있으면 낡은 inlineAuth 를 뺀 설정) 기준이다. 원본으로 보면 inlineAuth 하나뿐인
         // 연결 스텝이 {} 로 저장·조회된 뒤 그 조회 값을 되돌려 보낸 다음 저장이 막혔다. 다만 이미 그렇게(빈 설정으로) 저장된 스텝을 그대로
         // 되돌려 보낸 저장은 막지 않는다 — 막으면 다른 스텝만 고쳐도 파이프라인을 저장할 수 없다(WD-585 「새·바뀐 스텝만 거부」와 같은 이유).
+        // WD-1467: 빈 설정 재저장 예외도 아래 pagination·크기 한도·메서드와 같은 mayResave 규칙으로 좁힌다 — 가린 스텝에 연결과 빈
+        // 설정({} 또는 inlineAuth 뿐)을 직접 보냈을 때 저장본이 비었으면 200·차 있으면 400 으로 갈려 숨은 설정이 비었는지 드러나는
+        // 오라클이 되기 때문이다. 예외는 되채운 스텝이거나 조회에서 이 편집자에게 가려지지 않는 스텝에만 준다 — 가림 판정은 조회와 같은
+        // isStepTextMaskedFor 를 쓴다(따로 적으면 낡은 inlineAuth 처리처럼 저장·조회 판정이 어긋나 회귀·오라클이 생긴다).
+        // 판정이 비싸므로 지연 평가로 넘기고, 예외 후보(연결·빈 설정 일치)일 때만 부른다.
+        final PipelineStepResponse storedForResave = storedStep;
+        final int stepIndex = i;
+        final BooleanSupplier mayResave =
+            () ->
+                restoredScriptIndexes.contains(stepIndex)
+                    || storedForResave == null
+                    || !isStepTextMaskedFor(
+                        clearanceResolver.current(), storedForResave, existingSteps);
         if (isEmptyApiCallConfig(stepRequest.apiConfig(), stepRequest.apiConnectionId())
-            && !isUnchangedEmptyConnectionStep(storedStep, stepRequest)) {
+            && !(isUnchangedEmptyConnectionStep(storedStep, stepRequest)
+                && mayResave.getAsBoolean())) {
           throw new IllegalArgumentException(
               stepError(stepRequest.name(), "API 호출 설정(apiConfig)이 필요합니다"));
         }
@@ -284,17 +298,12 @@ public class PipelineService {
         // 아래 출력 판정 뒤에 본다(존재 오라클 방지).
         try {
           validateApiCallFieldMappings(stepRequest);
-          // 재저장 예외는 되채운(가린) 스텝이거나 설정을 볼 수 있는 편집자의 스텝에만 준다 — 가린 스텝에 직접 보낸 pagination 이 저장본과
+          // 재저장 예외는 되채운(가린) 스텝, 설정을 볼 수 있는 편집자의 스텝, 가릴 내용이 없어 조회에서 그대로 보이는 스텝(WD-1467)에만
+          // 준다 — 가린 스텝에 직접 보낸 pagination 이 저장본과
           // 같으면 통과·다르면 400 이 되어 숨은 pagination(총 건수 경로 등)을 맞혀 보는 오라클이 되기 때문이다(WD-1454 리뷰 ①, WD-1318
           // 과 같은 규칙).
-          // 판정이 비싸므로 비교가 같을 때만 부르도록 지연 평가로 넘긴다. 같은 규칙을 응답 크기 한도(WD-1456)도 쓰므로 한 변수로 공유한다.
-          final PipelineStepResponse storedForResave = storedStep;
-          final int stepIndex = i;
-          final BooleanSupplier mayResave =
-              () ->
-                  restoredScriptIndexes.contains(stepIndex)
-                      || canSeeStepScript(
-                          clearanceResolver.current(), storedForResave, existingSteps, true);
+          // 판정이 비싸므로 비교가 같을 때만 부르도록 지연 평가로 넘긴다. 같은 규칙(mayResave, 블록 처음에 정의)을 응답 크기 한도
+          // (WD-1456)와 빈 설정 재저장 예외(WD-1467)도 쓴다.
           validateApiCallPagination(stepRequest, storedStep, mayResave);
           validateApiCallMaxResponseSize(stepRequest, storedStep, mayResave);
           // WD-986 ①: 표준이 아닌 HTTP 메서드는 실행 시점이 아니라 저장 때 막는다 — 안내 문구는 실행기와 같다. 이미 잘못 저장된 스텝을
@@ -747,7 +756,7 @@ public class PipelineService {
         orderedSteps.stream()
             .map(
                 step ->
-                    hasMaskableContent(step) && !canSeeStepScript(viewer, step, orderedSteps, true)
+                    isStepTextMaskedFor(viewer, step, orderedSteps)
                         ? step.withScriptMasked()
                         : step)
             .toList();
@@ -953,9 +962,8 @@ public class PipelineService {
       // 이후 조회 판정이 SQL 판정을 건너뛰어 숨긴 테이블명이 드러난다.
       if (match != null
           && isRestoreCandidate(req)
-          && hasMaskableContent(match)
           && Objects.equals(req.scriptType(), match.scriptType())
-          && !canSeeStepScript(viewer, match, stored, true)) {
+          && isStepTextMaskedFor(viewer, match, stored)) {
         rejectIfMaskedJudgmentChanged(req, match, requests, stored, matched, newPosById);
         // 유형별로 가려진 내용을 되채운다 — AI_CLASSIFY/API_CALL 은 설정(WD-1313), 그 외는 스크립트 원문.
         if ("AI_CLASSIFY".equals(match.scriptType())) {
@@ -1011,6 +1019,17 @@ public class PipelineService {
    */
   private static boolean hasMaskableContent(PipelineStepResponse step) {
     return step.scriptContent() != null || hasMaskableConfig(step);
+  }
+
+  /**
+   * 이 스텝의 원문·설정이 조회자에게 가려지는가 — 조회 가림(getPipelineById)·저장 되채움·저장 재저장 예외(mayResave)가 함께 쓰는 한 판정이다
+   * (WD-1467). 가릴 내용은 낡은 inlineAuth 를 뺀 값으로 본다 — 조회 응답이 그 값을 보이므로, 원본으로 보면 inlineAuth 만 남은 옛 행이 조회에선
+   * 보이는데 저장에선 가린 것으로 판정돼 판정이 어긋난다.
+   */
+  private boolean isStepTextMaskedFor(
+      Clearance viewer, PipelineStepResponse step, List<PipelineStepResponse> orderedSteps) {
+    return hasMaskableContent(withoutStaleInlineAuth(step))
+        && !canSeeStepScript(viewer, step, orderedSteps, true);
   }
 
   /**
@@ -1667,6 +1686,8 @@ public class PipelineService {
    * "바뀌지 않은 스텝" 예외). 예전 버전이 남긴 「연결 + inlineAuth 만」 행과, 그 행을 한 번 재저장해 inlineAuth 가 지워진 「연결 + {}」 행이
    * 여기에 든다 — 둘 다 조회에서 {} 로 보이므로 그 값을 그대로 보낸 저장(다른 곳만 고친 저장)을 막지 않는다. 재저장이 inlineAuth 를 지우므로 「연결 +
    * {}」 행도 받아야 두 번째 저장부터 다시 막히지 않는다.
+   *
+   * <p>호출부가 이 판정을 mayResave 로 한 번 더 거른다 — 가린 스텝의 직접 전송에는 예외를 주지 않는다(WD-1467).
    *
    * <p>연결을 빼거나 바꾼 요청, 연결 없이 null·{} 로 저장된 행은 예전처럼 「설정이 필요합니다」로 막는다. 요청 설정이 null 이면 예외로 받지 않는다 — 뒤
    * 검증들이 null 이 아닌 맵을 전제로 해 500 이 났고, 조회 응답은 {} 를 주므로 그대로 되돌려 보낸 저장은 null 이 아니다. 저장된 스텝이 API_CALL 일

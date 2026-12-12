@@ -61,6 +61,7 @@ class DatasetReferenceNameTest extends IntegrationTestBase {
   private final List<Long> roles = new ArrayList<>();
   private final List<Long> datasets = new ArrayList<>();
   private final List<Long> pipelines = new ArrayList<>();
+  private final List<Long> connections = new ArrayList<>();
   private final List<Long> ontologies = new ArrayList<>();
   private String m;
   private long creator;
@@ -151,6 +152,13 @@ class DatasetReferenceNameTest extends IntegrationTestBase {
             dsl.execute("delete from pipeline_step where pipeline_id = ?", p);
             dsl.execute("delete from pipeline where id = ?", p);
           });
+    }
+    // WD-1467: 파이프라인(참조)을 지운 뒤 픽스처로 넣은 API 연결 행을 지운다.
+    for (long c : connections) {
+      TenantRlsTestSupport.runInTenantTransaction(
+          fixtureTransactionTemplate,
+          DEFAULT_TEST_TENANT_ID,
+          () -> dsl.execute("delete from api_connection where id = ?", c));
     }
     datasets.forEach(fx::deleteDatasetRow);
     users.forEach(fx::deleteUser);
@@ -2579,6 +2587,139 @@ class DatasetReferenceNameTest extends IntegrationTestBase {
             p, config -> ((Map<String, Object>) config.get("pagination")).put("pageSize", -5));
     assertThat(hr.getStatus()).as(hr.getContentAsString()).isEqualTo(400);
     assertThat(hr.getContentAsString()).contains("페이지 크기는 1~10000 사이의 정수여야 합니다");
+  }
+
+  /**
+   * WD-1467: 연결을 쓰면서 저장 설정({@code storedConfig})이 비었거나 차 있는 API_CALL 파이프라인(출력 visibleId, 입력 hiddenId)을 만든다.
+   * {@code withScript} 가 true 면 script_content 를 채워 낮은 등급 조회에서 가려지게 하고(가린 스텝 — 설정이 {} 여도 원문이 있어 가려진다),
+   * false 이고 설정이 {}(또는 낡은 inlineAuth 뿐)이면 가릴 내용이 없는 스텝이 되어 낮은 등급에게도 그대로 보인다(설정이 차 있으면 여전히
+   * 가려진다). API 연결 행은 이 클래스에 연결 픽스처가 없어 DB 로 직접 넣는다.
+   */
+  private long createConnectionApiPipeline(String storedConfig, boolean withScript)
+      throws Exception {
+    long p =
+        createScriptPipelineAsHigh(
+            apiCallStep("api", visibleId, List.of(hiddenId), "https://example.com/data"));
+    String connName = "conn_" + m + "_" + System.nanoTime();
+    TenantRlsTestSupport.runInTenantTransaction(
+        fixtureTransactionTemplate,
+        DEFAULT_TEST_TENANT_ID,
+        () -> {
+          long connId =
+              dsl.fetchOne(
+                      "insert into api_connection (name, auth_type, auth_config, base_url,"
+                          + " created_by, tenant_id) values (?, 'BEARER', 'x',"
+                          + " 'https://example.com', ?, ?) returning id",
+                      connName,
+                      creator,
+                      DEFAULT_TEST_TENANT_ID)
+                  .get(0, Long.class);
+          connections.add(connId);
+          // 한 시험이 파이프라인을 둘 만들 수 있어 이름 중복(409)을 피하도록 이름에 연결 번호를 붙인다.
+          dsl.execute("update pipeline set name = name || ? where id = ?", " c" + connId, p);
+          dsl.execute(
+              "update pipeline_step set api_connection_id = ?, api_config = ?::jsonb,"
+                  + " script_content = ? where pipeline_id = ?",
+              connId,
+              storedConfig,
+              withScript ? "-- 숨은 메모" : null,
+              p);
+        });
+    return p;
+  }
+
+  /** WD-1467: 위 픽스처가 만든 연결 번호(스텝에 저장된 값). */
+  private long storedConnectionId(long p) {
+    return TenantRlsTestSupport.runInTenantTransaction(
+        fixtureTransactionTemplate,
+        DEFAULT_TEST_TENANT_ID,
+        () ->
+            dsl.fetchOne("select api_connection_id from pipeline_step where pipeline_id = ?", p)
+                .get(0, Long.class));
+  }
+
+  /**
+   * WD-1467: {@code token} 등급이 조회에서 받은 스텝(id·이름·출력·입력)에 연결 번호와 {@code config} 를 실어 보낸 저장. config 가 null 이면
+   * 편집기의 되채움 경로, {@code withId} 가 false 면 id 를 빼고 이름만 보내는(되채움을 거치지 않는) 경로다.
+   */
+  private MockHttpServletResponse putConnectionStep(
+      long p, String token, boolean withId, Map<String, Object> config) throws Exception {
+    JsonNode got = step(p, token);
+    Map<String, Object> s = new LinkedHashMap<>();
+    if (withId) {
+      s.put("id", got.get("id").asLong());
+    }
+    s.put("name", got.get("name").asText());
+    s.put("scriptType", "API_CALL");
+    s.put("outputDatasetId", visibleId);
+    s.put("inputDatasetIds", List.of(hiddenId));
+    s.put("loadStrategy", "REPLACE");
+    s.put("apiConnectionId", storedConnectionId(p));
+    s.put("apiConfig", config);
+    return send(put("/api/v1/pipelines/" + p), token, pipelineBody("v2", List.of(s)));
+  }
+
+  @Test
+  void update_maskedEmptyConnectionStep_directEmptyConfig_sameResponseAsFilled() throws Exception {
+    // WD-1467: 가린 스텝에 연결과 되채움을 거치지 않는 빈 설정을 직접 보내면 저장본이 비었든 차 있든 같은 400 이다 — 빈 설정 재저장
+    // 예외가 직접 전송에도 열려 있으면 200/400 차이로 숨은 설정이 비었는지 드러난다.
+    long empty = createConnectionApiPipeline("{}", true);
+    long filled =
+        createConnectionApiPipeline(
+            "{\"url\":\"https://example.com/x\",\"method\":\"GET\"}", false);
+    assertThat(step(empty, lowToken).get("scriptMasked").asBoolean()).isTrue();
+    assertThat(step(filled, lowToken).get("scriptMasked").asBoolean()).isTrue();
+    Map<String, Object> inline = Map.of("inlineAuth", Map.of("type", "BEARER", "token", "x"));
+    for (boolean withId : new boolean[] {true, false}) {
+      MockHttpServletResponse a = putConnectionStep(empty, lowToken, withId, inline);
+      MockHttpServletResponse b = putConnectionStep(filled, lowToken, withId, inline);
+      assertThat(a.getStatus()).as(a.getContentAsString()).isEqualTo(400);
+      assertThat(b.getStatus()).as(b.getContentAsString()).isEqualTo(400);
+      assertThat(json(a).get("message").asText())
+          .isEqualTo(json(b).get("message").asText())
+          .contains("API 호출 설정(apiConfig)이 필요합니다");
+    }
+  }
+
+  @Test
+  void update_maskedEmptyConnectionStep_restoredResend_succeeds() throws Exception {
+    // WD-1467: 되채움 경로(낮은 등급이 id 로 apiConfig=null 을 되보냄)는 저장본이 빈 설정이어도 재저장 예외로 통과한다.
+    long p = createConnectionApiPipeline("{}", true);
+    assertThat(step(p, lowToken).get("scriptMasked").asBoolean()).isTrue();
+    MockHttpServletResponse r = putConnectionStep(p, lowToken, true, null);
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(200);
+  }
+
+  @Test
+  void update_emptyConnectionStep_highUser_unchangedResend_succeeds() throws Exception {
+    // WD-1467 대조: 설정을 볼 수 있는 등급이 빈 설정을 받은 그대로 되보내면 통과한다 — 막으면 설명만 고쳐도 저장할 수 없다.
+    long p = createConnectionApiPipeline("{}", true);
+    assertThat(step(p, highToken).get("scriptMasked").asBoolean()).isFalse();
+    MockHttpServletResponse r = putConnectionStep(p, highToken, true, Map.of());
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(200);
+  }
+
+  @Test
+  void update_unmaskedEmptyConnectionStep_lowUser_unchangedResend_succeeds() throws Exception {
+    // WD-1467 회귀 방지: 가릴 내용이 없어 낮은 등급에게도 그대로 보이는 빈 설정 스텝은 받은 그대로 되보내면 통과한다.
+    long p = createConnectionApiPipeline("{}", false);
+    assertThat(step(p, lowToken).get("scriptMasked").asBoolean()).isFalse();
+    MockHttpServletResponse r = putConnectionStep(p, lowToken, true, Map.of());
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(200);
+  }
+
+  @Test
+  void update_unmaskedInlineAuthOnlyConnectionStep_lowUser_nameOnlyResend_succeeds()
+      throws Exception {
+    // WD-1467 리뷰(/code-review): 예전 버전이 연결 스텝에 inlineAuth 만 남긴 행은 조회가 낡은 inlineAuth 를 빼고 판정해 낮은 등급에게도
+    // {} 로 그대로 보인다. 그 값을 이름만으로(AI 도구 경로 — 되채움 없음) 되보낸 저장은 예전처럼 통과해야 한다 — 저장 판정이 원본(inlineAuth
+    // 있음)으로 가림을 보면 400 이 되는 회귀.
+    long p =
+        createConnectionApiPipeline(
+            "{\"inlineAuth\":{\"type\":\"BEARER\",\"token\":\"old\"}}", false);
+    assertThat(step(p, lowToken).get("scriptMasked").asBoolean()).isFalse();
+    MockHttpServletResponse r = putConnectionStep(p, lowToken, false, Map.of());
+    assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(200);
   }
 
   /** WD-1445: 가린 API_CALL 스텝 파이프라인을 만들고 저장본 api_config 에 잘못된 조각을 jsonb 로 더한다. */
