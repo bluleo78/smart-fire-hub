@@ -26,7 +26,7 @@ import {
   useAdminUnshareAnalyticsItem,
   useWorkspaceAnalyticsItems,
 } from '@/hooks/queries/useAnalytics';
-import { useListRetryFocus } from '@/hooks/useListRetryFocus';
+import { hasVisibleRows, useListRetryFocus } from '@/hooks/useListRetryFocus';
 import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { handleApiError, isRetryableLoadError, listLoadErrorProps } from '@/lib/api-error';
 import { formatDateShort, formatRelativeTime } from '@/lib/formatters';
@@ -123,9 +123,9 @@ export function WorkspaceAnalyticsTable({ kind }: { kind: AnalyticsAdminKind }) 
   // WD-1345 리뷰 후속: 받은 목록 없이 paused(오프라인·재시도 멈춤)면 isLoading·isError 가 모두 false 라 「워크스페이스에 ○○이(가) 없습니다」
   // 빈 상태로 오인된다 — 「내 ○○」 탭·WorkspaceJobsTable 과 같이 공용 useOfflinePaused 로 오프라인 안내(offline)·스켈레톤(waiting)을 따로 그린다
   const { waiting, offline } = useOfflinePaused({ data: itemsData, isPaused });
-  // WD-1345: 받아 둔 목록이 없는 조회 실패 — 「내 ○○」 탭과 같이 표 안 실패 행(서버 사유 + 「다시 시도」)으로 그린다.
-  // 이미 받아 둔 목록이 있으면 재조회만 실패해도 그 목록을 유지한다(다른 목록과 같은 규칙).
-  const loadFailed = isError && !itemsData;
+  // WD-1345: 보이는 행이 없는 조회 실패 — 「내 ○○」 탭과 같이 표 안 실패 행(서버 사유 + 「다시 시도」)으로 그린다.
+  // 이미 받아 둔 행이 있으면 재조회만 실패해도 그 목록을 유지한다(다른 목록과 같은 규칙, 빈 목록 재조회 실패는 오류 행 WD-1422).
+  const loadFailed = isError && !hasVisibleRows(itemsData);
   // 「다시 시도」 버튼과 그 뒤 키보드 초점 복귀를 공용 훅이 맡는다 — 표에 tableProps 를 펼치고 실패 행에 retryAction 을 넘긴다
   const { tableProps, retryAction, staleBanner } = useListRetryFocus({
     isPending,

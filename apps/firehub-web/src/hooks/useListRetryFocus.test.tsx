@@ -298,6 +298,40 @@ describe('useListRetryFocus', () => {
     });
   });
 
+  // 빈 목록 재조회 실패도 오류 행을 보이게 — admin 과 같은 보이는 행 기준(!hasVisibleRows) 으로 판단하는지 (WD-1422)
+  it('캐시된 빈 목록([]) 위 재조회 실패면 오류 행과 다시 시도를 준다 (WD-1422)', () => {
+    const { result } = renderHook(() => useListRetryFocus({ ...failed(), data: [] }));
+    expect(result.current.showRetry).toBe(true);
+    expect(result.current.retryAction).toBeDefined();
+    expect(result.current.staleBanner).toBeNull();
+  });
+
+  it('content 가 빈 쪽 응답도 오류 행을 준다 (WD-1422)', () => {
+    const { result } = renderHook(() => useListRetryFocus({ ...failed(), data: { content: [] } }));
+    expect(result.current.showRetry).toBe(true);
+  });
+
+  it('보이는 행이 있는 실패에는 오류 행 대신 배너만 뜬다 (WD-1422)', () => {
+    const { result } = renderHook(() => useListRetryFocus({ ...failed(), data: [{ id: 1 }] }));
+    expect(result.current.showRetry).toBe(false);
+    expect(result.current.staleBanner).not.toBeNull();
+  });
+
+  it('403 실패에는 오류 행이 없다 (WD-1422)', () => {
+    const { result } = renderHook(() => useListRetryFocus({ ...failed(), data: [], error: forbidden() }));
+    expect(result.current.showRetry).toBe(false);
+  });
+
+  // content 외 모양(무한 쪽 목록 InfiniteData 등)은 값이 있으면 행으로 본다 — 페일세이브를 고정해 두고,
+  // 그 형태의 빈 목록 결함은 별도 이슈로 남긴다(DatasetObjectsTab, WD-1422 리뷰 지적)
+  it('content 외 모양(무한 쪽 목록)은 값이 있으면 행으로 본다 (WD-1422)', () => {
+    const { result } = renderHook(() =>
+      useListRetryFocus({ ...failed(), data: { pages: [{ objects: [] }], pageParams: [null] } }),
+    );
+    expect(result.current.showRetry).toBe(false);
+    expect(result.current.staleBanner).not.toBeNull();
+  });
+
   it('조회가 paused 면 재시도를 막고 버튼 초점을 유지한다', () => {
     const refetch = vi.fn();
     render(<Harness {...failed(refetch)} isPaused />);

@@ -71,7 +71,7 @@ import {
 } from '../../hooks/queries/useApiConnections';
 import { useMyPermissions } from '../../hooks/queries/useMyPermissions';
 import { useCloseGeneration } from '../../hooks/useCloseGeneration';
-import { useListRetryFocus } from '../../hooks/useListRetryFocus';
+import { hasVisibleRows, useListRetryFocus } from '../../hooks/useListRetryFocus';
 import { offlineListMessage, useOfflinePaused } from '../../hooks/useOnlineStatus';
 import type { CreateApiConnectionRequest } from '../../types/api-connection';
 import { ApiConnectionRow } from './components/ApiConnectionRow';
@@ -706,9 +706,9 @@ export default function ApiConnectionListPage() {
             ) : offline ? (
               // 실패가 아닌 중립 대기 상태라 TableEmptyRow 의 role=status(polite)로 알린다. 연결되면 자동 재조회하므로 버튼은 두지 않는다(WD-971).
               <TableEmptyRow colSpan={7} message={offlineListMessage('API 연결')} />
-            ) : isError && !connections ? (
+            ) : isError && !hasVisibleRows(connections) ? (
               // WD-978: 첫 조회가 실패하면 빈 목록(「등록된 API 연결이 없습니다.」·만들기 버튼)으로 오인되지 않게 공용 실패 안내를 보인다.
-              // 재조회만 실패해 받아 둔 목록이 있으면 그대로 둔다(WD-146). 쓰기 권한과 무관하게 보인다.
+              // 보이는 행이 있는 재조회 실패는 이 분기를 지나 그대로 두고, 보이는 행 없는 실패만 여기로 온다(WD-146·WD-1422). 쓰기 권한과 무관하게 보인다.
               <TableErrorRow
                 colSpan={7}
                 // 403 은 권한 안내(흐린 톤), 그 밖은 서버 사유 — 권한 문제를 일시 장애처럼 보이지 않게 한다 (WD-978 리뷰 후속)

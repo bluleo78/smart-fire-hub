@@ -21,8 +21,9 @@ export const TABLE_FOCUS_RETURN_CLASS =
 /**
  * 받아 둔 목록 데이터에 보이는 행이 있는지 — 배열이면 길이, 쪽 응답({ content })이면 content 길이로 본다.
  * 그 밖의 모양은 값이 있으면 행이 있다고 본다(기존 Boolean(data) 와 같음) (WD-1393).
+ * 목록 화면의 오류 행 가리개도 이 함수로 판단해 훅 showRetry 와 같은 기준을 쓴다(WD-1422).
  */
-function hasVisibleRows(data: unknown): boolean {
+export function hasVisibleRows(data: unknown): boolean {
   if (Array.isArray(data)) return data.length > 0;
   if (data && typeof data === 'object' && Array.isArray((data as { content?: unknown }).content)) {
     return (data as { content: unknown[] }).content.length > 0;
@@ -75,7 +76,7 @@ export function useListRetryFocus({
   isFetching: boolean;
   /** 네트워크 오프라인 등으로 조회가 멈춰 있는지 */
   isPaused?: boolean;
-  /** 받아 둔 목록 데이터 — 있으면 재조회 실패여도 목록을 유지하므로 버튼을 두지 않는다 */
+  /** 받아 둔 목록 데이터 — 보이는 행이 있으면 재조회 실패여도 목록을 유지하므로 버튼을 두지 않는다(빈 목록은 행이 없어 버튼을 준다, WD-1422) */
   data: unknown;
   /** 오류 행에서 캐시 데이터를 숨겨도 실제 조회 응답이 남아 있는지 */
   hasCachedData?: boolean;
@@ -93,8 +94,9 @@ export function useListRetryFocus({
 }) {
   // placeholder(이전 쪽 행)는 진짜 data 가 아니므로 pending 으로 본다
   const isPending = isPendingProp || isPlaceholderData;
-  // 데이터 없는 실패일 때만 버튼을 둔다. 403 은 다시 해도 같으므로 두지 않는다 (WD-137 선례)
-  const showRetry = isError && !data && !isForbiddenError(error);
+  // 보이는 행이 없는 실패일 때만 버튼을 둔다 — 캐시된 빈 목록([]·content 가 빈 쪽 응답) 위 재조회 실패도 오류 행과 「다시 시도」를 보이게,
+  // admin 과 같은 보이는 행 기준(!hasVisibleRows) 으로 판단한다 (WD-1422). 403 은 다시 해도 같으므로 두지 않는다 (WD-137 선례)
+  const showRetry = isError && !hasVisibleRows(data) && !isForbiddenError(error);
   // 행이 보이는 채 재조회가 실패한 「낡은 목록」 — 오류 행 대신 표 위 배너로 알린다 (WD-1393).
   // 403 도 배너는 남긴다(staleForbidden) — 지우면 낡은 행이 최신처럼 보인다. 다시 해도 같으므로 「다시 시도」 버튼만 뺀다.
   // 오프라인으로 멈춘(isPaused) 동안에도 배너는 남긴다 — 행이 보이는 화면엔 다른 오프라인 안내가 없어

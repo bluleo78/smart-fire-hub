@@ -17,7 +17,7 @@ import { TableSkeletonRows } from '@/components/ui/table-skeleton';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { cloneBlockedReason, cloneSuccessMessage, useCanWriteProactive,useCloneProactiveJob, useDisableProactiveJob, useExecuteProactiveJob, useProactiveJobs, useUpdateProactiveJob } from '@/hooks/queries/useProactiveMessages';
 import { useJobToggleLock } from '@/hooks/useJobToggleLock';
-import { useListRetryFocus } from '@/hooks/useListRetryFocus';
+import { hasVisibleRows, useListRetryFocus } from '@/hooks/useListRetryFocus';
 import { useMinuteNow } from '@/hooks/useNowMs';
 import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { useProgressiveReveal } from '@/hooks/useProgressiveReveal';
@@ -71,11 +71,12 @@ export default function ProactiveJobListPage({ active = true }: { active?: boole
     errorUpdatedAt,
     refetch: pressedRefetch,
   });
-  // 받아 둔 목록 없이 조회가 실패했는가 — 403 조기 반환·빈 상태·표 안 실패 행이 같은 조건을 쓴다
-  const loadFailed = isError && !jobsData;
+  // 보이는 행 없이 조회가 실패했는가 — 403 조기 반환·빈 상태·표 안 실패 행이 같은 조건을 쓴다(빈 목록 재조회 실패 포함, WD-1422)
+  const loadFailed = isError && !hasVisibleRows(jobsData);
   // 빈 상태 문구 — 눌린 재시도가 빈 목록으로 끝났을 때 초점을 받는다
   const emptyTextRef = useRef<HTMLParagraphElement>(null);
-  // 빈 상태가 그려지는 조건(아래 early return 과 같다)
+  // 빈 상태가 그려지는 조건(아래 early return 과 같다) — 실패는 !loadFailed 가 걸러 여기 못 오고,
+  // 보이는 행 없는 403 은 위 조기 반환, 그 밖의 실패는 아래 표 안 실패 행으로 간다(WD-1422)
   const showEmpty = !isLoading && !waiting && !offline && !loadFailed && jobs.length === 0;
   useEffect(() => {
     // 오프라인으로 멈춘(paused) 재조회는 isFetching 이 false 여도 아직 끝나지 않았다 — 다시 연결돼 결과가 올 때까지
@@ -181,13 +182,13 @@ export default function ProactiveJobListPage({ active = true }: { active?: boole
 
   // 조회 권한이 없으면(403) 「잠시 후 다시 시도」는 거짓 안내다 — 다시 시도해도 같으므로 권한 안내만 보인다 (WD-137).
   // 오류 분기보다 먼저 봐야 하고, early return 이라 쓰기 안내(readonlyNotice)도 함께 뜨지 않는다.
-  // 받아 둔 목록이 있으면 배경 재조회가 403 이어도 목록을 유지한다(WD-1250 리뷰, 양식 탭과 같은 규칙)
+  // 보이는 행이 있으면 배경 재조회가 403 이어도 그 목록을 유지하고(이 조기 반환은 못 온다), 캐시된 빈 목록 위 403 은 이 권한 안내로 떨어진다(WD-1250 리뷰·WD-1422)
   if (loadFailed && isForbiddenError(error)) {
     return <ProactiveReadForbiddenNotice subject="스마트 작업" testId="jobs-forbidden" focusOnMountIfDroppedRef={retryPressedRef} />;
   }
 
   // 연결 대기 중에는 빈 화면(첫 작업 만들기 CTA 포함)으로 떨어지지 않고 아래 표의 대기 행으로 그린다(WD-971)
-  // 첫 조회 실패(받아 둔 목록 없음)는 빈 상태가 아니라 아래 표 안 실패 행으로 그린다(WD-1250)
+  // 보이는 행 없는 첫 조회 실패(캐시된 빈 목록 포함)는 빈 상태가 아니라 아래 표 안 실패 행으로 그린다(WD-1250·WD-1422)
   if (showEmpty) {
     return (
       <div className="space-y-4">
@@ -257,7 +258,7 @@ export default function ProactiveJobListPage({ active = true }: { active?: boole
               <TableEmptyRow colSpan={6} message={offlineListMessage('스마트 작업')} />
             ) : loadFailed ? (
               // WD-1250: 첫 조회가 실패하면 서버 사유와 「다시 시도」를 표 안에 보인다(빈 상태·CTA 로 오인 방지).
-              // 재조회만 실패해 받아 둔 목록이 있으면 그대로 둔다. 403 은 위에서 권한 안내로 조기 반환한다.
+              // 보이는 행이 있는 재조회 실패는 이 분기를 지나 그대로 두고, 보이는 행 없는 실패만 여기로 온다(WD-1422). 403 은 위에서 권한 안내로 조기 반환한다.
               <TableErrorRow
                 colSpan={6}
                 {...listLoadErrorProps(error, '스마트 작업')}

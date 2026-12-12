@@ -48,7 +48,7 @@ import {
 } from '../../hooks/queries/useAnalytics';
 import { useIsOwner } from '../../hooks/useIsOwner';
 import { useLastPageInfo } from '../../hooks/useLastPageInfo';
-import { useListRetryFocus } from '../../hooks/useListRetryFocus';
+import { hasVisibleRows, useListRetryFocus } from '../../hooks/useListRetryFocus';
 import { offlineListMessage, useOfflinePaused } from '../../hooks/useOnlineStatus';
 import { handleApiError, isForbiddenError, listLoadErrorProps } from '../../lib/api-error';
 import { formatDateTimeMinute, formatRelativeTime } from '../../lib/formatters';
@@ -115,7 +115,7 @@ export default function QueryListPage() {
 
   // 「다시 시도」 포커스(WD-987): 실패한 목록에서 누르면 표로 초점을 옮겼다가 다시 실패하면 버튼으로 되돌린다.
   // 403 은 다시 해도 같으므로 버튼을 두지 않는다
-  const { tableProps, bodyProps, retryAction, staleBanner } = useListRetryFocus({
+  const { tableProps, bodyProps, retryAction, staleBanner, recurringActionRef, focusTableForRefetch } = useListRetryFocus({
     isPending,
     // WD-982: 쪽 이동 중 이전 쪽 행 처리(pending 판정·흐림·inert)는 훅이 맡는다
     // 오프라인 쪽 이동 대기는 흐림·inert 없이 안내를 보인다(WD-982, useOfflinePaused)
@@ -128,6 +128,35 @@ export default function QueryListPage() {
     errorUpdatedAt,
     refetch,
   });
+
+  // WD-1241: 검색어 없이 폴더만 걸린 상태 — 0건 안내 문구·「필터 초기화」 버튼을 함께 가르는 한 기준.
+  // 오류 행 초기화 이름도 같은 기준으로 쓴다 — 폴더만 걸렸을 때만 「필터 초기화」, 검색어가 있으면 「검색 초기화」(WD-1422 리뷰 후속).
+  const folderOnlyFilter = !search && !!folder;
+
+  /**
+   * 오류 행의 초기화 (WD-1422 반려 지적 ④) — 검색어·폴더가 걸린 채 재조회가 실패하면 오류 행만 남아
+   * 목록을 벗어날 길이 없으므로 초기화 버튼을 오류 행에도 둔다 (빈 행의 초기화와 같은 조건·함수).
+   * 403 은 다시 해도 같으므로 초기화도 두지 않는다 — AuditLogListPage 와 같은 규칙.
+   */
+  const resetFiltersAction = (Boolean(search) || Boolean(folder)) && !isForbiddenError(queriesError) ? (
+    <Button
+      // 오류 행 버튼에만 단다 — 초점을 가진 채 오류 행이 사라지면 표로 옮겼다가 오류 행이 다시 생기면 그 버튼으로 되돌린다(WD-1349 리뷰 후속).
+      // 빈 행의 초기화 버튼은 화면마다 고유 초점 규칙(폴더 필터 상자 등)을 따르므로 여기 ref 를 얹지 않는다(WD-1422 리뷰 후속).
+      ref={recurringActionRef}
+      variant="outline"
+      size="sm"
+      onClick={() => {
+        // 초기화로 버튼이 사라지기 전에 초점을 표로 옮긴다.
+        focusTableForRefetch();
+        // 검색·폴더를 함께 풀고 첫 페이지로 돌아간다 — 둘 중 하나만 걸려 있어도 같은 초기화다(빈 행 WD-1241 와 같음).
+        setSearch('');
+        setFolder('');
+        setPage(0);
+      }}
+    >
+      {folderOnlyFilter ? '필터 초기화' : '검색 초기화'}
+    </Button>
+  ) : undefined;
 
   // 폴더 드롭다운도 목록과 같은 탭 범위 — 「내 쿼리」에서 남의 공유 쿼리에만 있는 폴더를 고르면 늘 빈 결과가 된다(WD-328)
   const {
@@ -147,8 +176,8 @@ export default function QueryListPage() {
   const { totalPages, totalElements } = useLastPageInfo(queriesData, queryParams);
   // 빈/공백 폴더는 useQueryFolders 가 이미 걸러 준다 (WD-889)
   const folders = foldersData ?? [];
-  // WD-1241: 검색어 없이 폴더만 걸린 상태 — 0건 안내 문구와 「필터 초기화」 버튼을 함께 가르는 한 기준
-  const folderOnlyFilter = !search && !!folder;
+  // WD-1241: 검색어 없이 폴더만 걸린 상태 — 0건 안내 문구·「필터 초기화」·오류 행 초기화 이름을 함께 가르는 한 기준.
+  // 위 오류 행 초기화 블록(WD-1422)에서 한 번만 선언한다 — 같은 스코프 중복 선언은 빌드를 깨뜨린다.
   // 폴더 목록 실패 안내 문구 (WD-990) — 실패(데이터 없음)일 때만 값이 있다. 403 은 다시 시도해도 소용없으므로 권한 문구로 구분
   const folderErrorText =
     isFoldersError && !foldersData
@@ -298,13 +327,18 @@ export default function QueryListPage() {
                     ) : offline ? (
                       // 오프라인 쪽 이동 대기는 흐림·inert 없이 안내를 보인다(WD-982, useOfflinePaused)
                       <TableEmptyRow colSpan={6} message={offlineListMessage('쿼리')} />
-                    ) : isError && !queriesData ? (
-                      // 목록 조회 실패 — 0건 안내로 오해되지 않게 실패 안내를 보인다. 받아 둔 목록이 있으면 재조회 실패여도 유지한다 (WD-978)
+                    ) : isError && !hasVisibleRows(queriesData) ? (
+                      // 목록 조회 실패 — 0건 안내로 오해되지 않게 실패 안내를 보인다. 보이는 행이 있는 재조회 실패는 이 분기를 지나 아래 목록 분기가 그대로 그린다 (WD-978·WD-1422)
                       <TableErrorRow
                         colSpan={6}
                         // 403 은 권한 안내(흐린 톤), 그 밖은 서버 사유 — 권한 문제를 일시 장애처럼 보이지 않게 한다 (WD-978 리뷰 후속)
                         {...listLoadErrorProps(queriesError, '쿼리')}
-                        action={retryAction}
+                        action={(retryAction || resetFiltersAction) && (
+                          <div className="flex flex-wrap justify-center gap-x-2 [&>button]:mt-3">
+                            {retryAction}
+                            {resetFiltersAction}
+                          </div>
+                        )}
                       />
                     ) : queries.length > 0 ? (
                       queries.map((query) => (
