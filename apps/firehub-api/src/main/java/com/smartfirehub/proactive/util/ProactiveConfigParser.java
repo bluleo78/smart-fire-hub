@@ -45,7 +45,8 @@ public class ProactiveConfigParser {
    * 않기 때문이다.
    *
    * @param config job.config() 맵
-   * @return 채널 설정 목록. config가 null이거나 channels가 없으면 빈 리스트.
+   * @return 채널 설정 목록. config가 null이거나 channels가 없으면(null·빈 목록 포함) 빈 리스트 = 필터 없음. channels 가 목록이
+   *     아니거나 읽을 항목이 하나도 없으면 어느 채널에도 맞지 않는 type "" 자리 항목 하나(WD-1477·1478·1479).
    */
   public static List<ChannelConfig> parseChannels(Map<String, Object> config) {
     return parseRaw(config).stream()
@@ -92,7 +93,8 @@ public class ProactiveConfigParser {
       }
     }
     if (hasString && hasMap) {
-      throw new IllegalArgumentException("channels 는 문자열 목록이거나 객체 목록이어야 하며 두 형식을 섞을 수 없습니다: " + list);
+      throw new IllegalArgumentException(
+          "channels 는 문자열 목록이거나 객체 목록이어야 하며 두 형식을 섞을 수 없습니다: " + list);
     }
     validateChannelTypes(types);
   }

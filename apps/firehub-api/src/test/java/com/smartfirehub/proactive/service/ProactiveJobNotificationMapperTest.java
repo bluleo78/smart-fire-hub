@@ -90,6 +90,24 @@ class ProactiveJobNotificationMapperTest {
     assertThat(requests).isEmpty();
   }
 
+  /** WD-1479: channels 가 목록이 아니거나(문자열·맵) type 없는 항목뿐이면 자리 항목으로 읽혀 수신자 요청이 만들어지지 않는다. */
+  @Test
+  void placeholderChannels_nonListOrTypeless_producesNoRequests() {
+    List<Map<String, Object>> configs =
+        List.of(
+            Map.of("channels", "EMAIL"),
+            Map.of("channels", Map.of("type", "CHAT")),
+            Map.of("channels", List.of(Map.of("recipientUserIds", List.of(10)))));
+
+    for (Map<String, Object> config : configs) {
+      List<NotificationRequest> requests =
+          ProactiveJobNotificationMapper.toRequests(
+              sampleJob(config, 99L), 100L, sampleResult(), ALL_VISIBLE, ALL_RECEIVABLE);
+
+      assertThat(requests).as("config=%s", config).isEmpty();
+    }
+  }
+
   @Test
   void newFormat_externalEmail_addedAsSeparateRecipient() {
     Map<String, Object> config =
