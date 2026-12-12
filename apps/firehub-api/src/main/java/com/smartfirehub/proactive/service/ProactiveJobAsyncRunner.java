@@ -296,21 +296,24 @@ public class ProactiveJobAsyncRunner {
           final Long receivableExecutionId = executionId;
           try {
             notifRequests =
-                ProactiveJobNotificationMapper.toRequests(
+                ProactiveJobNotificationMapper.toRequestsByActiveUsers(
                     job,
                     executionId,
                     result,
                     audience,
-                    // 정지·제거된 멤버·비활성 계정에게 리포트가 나가지 않게 아웃박스에 넣기 전에 거른다(WD-1469)
-                    ids -> receivableUserIds(ids, receivableExecutionId),
-                    // 등록 수신자 주소와 같은 외부 메일 주소는 따로 적재하지 않는다(WD-1463)
-                    recipientResolver::activeUsers);
+                    // 한 번 조회한 활성 사용자로 두 가지를 함께 한다(WD-1472) — 받을 수 있는 사용자 판정(WD-1469)과
+                    // 등록 수신자 주소와 같은 외부 주소 거르기(WD-1463)
+                    ids -> activeUsers(ids, receivableExecutionId));
           } catch (Exception e) {
+            // 사용자 조회 실패(fail-closed)도 여기로 온다 — 예외 객체·메시지에는 개인정보가 섞일 수 있어 클래스명과 실행 id 만 남긴다(WD-1472)
+            // 설정 파싱·NPE 같은 다른 실패도 이 catch 로 오므로, 개인정보가 없는 맨 위 스택 위치(클래스·메서드·줄)를 함께 남겨 원인을 찾게 한다
+            StackTraceElement[] trace = e.getStackTrace();
             log.warn(
-                "NotificationDispatcher request build failed for job {}: {}",
+                "NotificationDispatcher request build failed for job {}: execution={}, 원인={}, 위치={}",
                 jobId,
-                e.getMessage(),
-                e);
+                executionId,
+                e.getClass().getSimpleName(),
+                trace.length > 0 ? trace[0] : "unknown");
           }
           for (com.smartfirehub.notification.NotificationRequest notifRequest : notifRequests) {
             try {
@@ -373,15 +376,15 @@ public class ProactiveJobAsyncRunner {
   }
 
   /**
-   * 아웃박스 경로의 받을 수 있는 사용자 판정(WD-1469) — 직접 경로와 같은 {@link ActiveRecipientResolver#activeUsers} 로 지금
-   * 받을 수 있는 사용자 id 만 돌려준다(입력 순서 유지).
+   * 아웃박스 경로의 활성 사용자 조회(WD-1469·WD-1472) — 직접 경로와 같은 {@link ActiveRecipientResolver#activeUsers} 결과를
+   * 그대로 돌려준다. 매퍼가 이 한 번의 조회로 받을 수 있는 사용자 판정과 외부 주소 거르기를 함께 한다.
    *
-   * <p>판정이 실패하면 경고를 따로 남기고 예외를 다시 던진다 — 호출부가 요청 만들기 실패로 보고 이번 발송을 아웃박스에 넣지 않는다(fail-closed: 정지 여부를
-   * 모르는 사람에게 보내지 않는다). 따로 남기는 까닭은 enqueue·요청 만들기 실패와 원인을 가르기 위해서다. 로그에는 개인정보를 남기지 않는다.
+   * <p>조회 실패는 fail-closed — 호출부가 요청 만들기 실패로 보고 이번 발송을 아웃박스에 넣지 않는다. 주소 거르기도 같은 조회라 실패하면 함께 막힌다(중복 한
+   * 통을 허용하며 진행하는 경로는 없다). 경고를 따로 남기는 까닭은 enqueue·요청 만들기 실패와 원인을 가르기 위해서다. 로그에는 개인정보를 남기지 않는다.
    */
-  private List<Long> receivableUserIds(List<Long> userIds, Long executionId) {
+  private List<UserResponse> activeUsers(List<Long> userIds, Long executionId) {
     try {
-      return recipientResolver.activeUsers(userIds).stream().map(UserResponse::id).toList();
+      return recipientResolver.activeUsers(userIds);
     } catch (RuntimeException e) {
       log.warn(
           "받을 수 있는 수신자 판정 실패 — 이번 발송은 아웃박스에 넣지 않는다: execution={}, 원인={}",
