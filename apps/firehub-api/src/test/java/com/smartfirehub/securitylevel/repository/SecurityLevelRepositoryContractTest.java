@@ -469,6 +469,21 @@ public abstract class SecurityLevelRepositoryContractTest extends TenantPairCont
     assertThat(d1).isNotEqualTo(d2);
   }
 
+  @Test
+  @DisplayName("countDatasets — 임시(TEMP) 데이터셋은 세지 않는다(WD-1484, 목록 숨김 WD-754 과 같은 기준)")
+  void countDatasets_excludesTemp() {
+    fx.createDataset(tenantA, prefix + " normal");
+    long temp = fx.createDataset(tenantA, prefix + " temp");
+    fx.setDatasetField(temp, "origin_type", "TEMP");
+
+    assertThat(inA(() -> repository().countDatasets(DatasetVisibility.UNRESTRICTED))).isEqualTo(1L);
+
+    // 임시만 남으면 0
+    long other = fx.createDataset(tenantB, prefix + " only-temp");
+    fx.setDatasetField(other, "origin_type", "TEMP");
+    assertThat(inB(() -> repository().countDatasets(DatasetVisibility.UNRESTRICTED))).isZero();
+  }
+
   /** 테넌트 A 의 비AI 자격 가시성. */
   private DatasetVisibility vis(long userId, int rank, Set<Long> roleIds) {
     return new DatasetVisibility(
