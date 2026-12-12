@@ -177,6 +177,43 @@ class ProactiveJobControllerTest extends WebMvcSliceTestBase {
         .andExpect(status().isBadRequest());
   }
 
+  /** WD-1474: 형식이 섞인 channels·type 없는 항목은 저장 전에 400 으로 거부한다. */
+  @Test
+  void createAndUpdateJob_malformedChannels_returnsBadRequest() throws Exception {
+    mockAuth("proactive:write");
+    List<Object> bad =
+        List.of(
+            List.of("CHAT", Map.of("type", "SMS")),
+            List.of(Map.of("recipientEmails", List.of("a@b.com"))),
+            // 지원 type 만으로 섞인 형식
+            List.of("CHAT", Map.of("type", "EMAIL", "recipientEmails", List.of("x@y.com"))),
+            // 목록이 아닌 channels
+            "SMS");
+    for (Object channels : bad) {
+      Map<String, Object> config = new HashMap<>();
+      config.put("channels", channels);
+      CreateProactiveJobRequest create =
+          new CreateProactiveJobRequest(
+              "daily", "요약해줘", null, "0 0 9 * * *", "Asia/Seoul", null, "SCHEDULE", config);
+      mockMvc
+          .perform(
+              post("/api/v1/proactive/jobs")
+                  .header("Authorization", "Bearer valid-token")
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(objectMapper.writeValueAsString(create)))
+          .andExpect(status().isBadRequest());
+      UpdateProactiveJobRequest update =
+          new UpdateProactiveJobRequest(null, null, null, null, null, null, null, config);
+      mockMvc
+          .perform(
+              put("/api/v1/proactive/jobs/10")
+                  .header("Authorization", "Bearer valid-token")
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(objectMapper.writeValueAsString(update)))
+          .andExpect(status().isBadRequest());
+    }
+  }
+
   /** WD-1471: 읽기는 대소문자를 가리지 않지만 저장은 정식(대문자) 표기만 받는다 — 소문자 type 은 웹 편집기와 어긋나므로 400. */
   @Test
   void createJob_lowercaseChannelType_returnsBadRequest() throws Exception {
