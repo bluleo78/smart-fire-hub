@@ -227,7 +227,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
 
   useEffect(() => {
     if (isNew) return;
-    // 에러 케이스는 위 useEffect(isErrorDirect)가 별도 toast/navigate 로 처리한다.
+    // 에러 케이스는 위 조회 실패 useEffect(isErrorDirect)가 별도 toast/navigate 로 처리한다.
     // 둘 다 발화하면 toast 2개가 동시 노출되어 strict-mode locator 검증이 실패하므로 분리.
     if (isErrorDirect) return;
     // 오프라인 멈춤으로 양식이 없는 것은 「없는 양식」이 아니다 — 토스트·이동 없이 안내 분기가 그린다 (WD-1198)
@@ -358,6 +358,10 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   // 편집 중 양식이 지워진 것을 알았는가(WD-1500) — 저장·재조회가 404 를 받은 뒤 「취소」로 편집기에 남은 상태다.
   // 이 동안 「저장」을 끄고 삭제 안내 배너를 보인다(눌러도 다시 404 라서). 재조회 404 는 아래 isRefetchGone 이 같은 상태를 만든다.
   const [deletedWhileEditing, setDeletedWhileEditing] = useState(false);
+  // 편집 중이라 목록 이동 대신 확인 창을 띄운 적이 있는가 — 「취소」로 편집기에 남았을 때만 안내 배너를 보이는 기준(WD-1500 리뷰 후속).
+  const [staysAfterNotice, setStaysAfterNotice] = useState(false);
+  // 같은 실패 구간에서 토스트·확인 창을 한 번만 띄우기 위한 표시 — 아래 조회 실패 effect 와 notifyGoneWhileEditing 이 함께 쓴다.
+  const refetchFailureNotifiedRef = useRef(false);
 
   // 이미 양식을 받은 뒤 재조회가 실패한 상태(WD-1500) — 확인 창에서 「취소」해 남았거나 다른 가드가 막아 남은 경우다.
   // 첫 조회 실패(받은 양식이 없음)는 아래 effect 의 기존 동작(안내 후 목록)이 맡는다. 403 은 권한 안내 분기가 맡는다.
@@ -373,8 +377,10 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
    * 상세 주소로 돌아와 다시 404 → 다시 목록으로 push 하는 고리가 되어 상세 이전 화면으로 돌아갈 수 없다.
    */
   const leaveToList = useCallback(() => {
-    if (isDirty) requestNavigate('/ai-insights/templates');
-    else navigate('/ai-insights/templates', { replace: true });
+    if (isDirty) {
+      // true 일 때만(막을 가드가 있어 확인 창이 떴을 때) 「남음」 표시 — false 면 requestNavigate 가 바로 이동한 것이다
+      if (requestNavigate('/ai-insights/templates')) setStaysAfterNotice(true);
+    } else navigate('/ai-insights/templates', { replace: true });
   }, [isDirty, navigate, requestNavigate]);
 
   /**
@@ -383,6 +389,9 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
    * 아니면 바로 목록으로. 「취소」로 남으면 배너가 이 상태를 계속 알리고 「저장」은 꺼진 채라 입력값은 화면에 남는다(복사 가능).
    */
   const notifyGoneWhileEditing = useCallback(() => {
+    // 재조회 실패 알림도 이미 한 것으로 친다(WD-1500 리뷰 후속) — 안 그러면 저장 404 뒤 「취소」로 남은 상태에서 창 포커스·재연결로
+    // 단건이 다시 받아져 404 가 오면 effect 가 토스트·확인 창을 한 번 더 띄운다. 알림 규칙을 호출처마다 흩지 않으려고 여기서 켠다.
+    refetchFailureNotifiedRef.current = true;
     toastTemplateNotFound();
     leaveToList();
   }, [leaveToList]);
@@ -391,14 +400,22 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   // 이미 받은 양식의 재조회 실패(WD-1500)는 가드 없이 직접 navigate 하면 편집 중인 내용이 확인 없이 사라지므로 가드를 거친다.
   // 같은 실패 구간에서는 토스트·확인 창을 한 번만 띄운다(「취소」 뒤 재시도가 또 실패해도 다시 묻지 않는다 — 데이터셋 상세와 같게).
   // useEffect를 훅 순서 보장을 위해 조건부 return 이전에 배치한다
-  const refetchFailureNotifiedRef = useRef(false);
+  // 직전 실행에서 재조회가 실패 상태였는가 — 실패가 「실제로 풀릴 때」(true→false)만 알림 표시를 되돌리려고 쓴다.
+  // effect 의존성(leaveToList·notifyGoneWhileEditing 은 isDirty 로 바뀐다)이 바뀌어 다시 돌 때마다 되돌리면, 저장 404 로 켠 표시가
+  // 「편집 취소」 같은 폼 변화만으로 지워져 배너가 사라지고 단건 재조회 404 가 오면 토스트·확인 창이 다시 뜬다.
+  const wasErrorDirectRef = useRef(false);
   useEffect(() => {
+    const wasErrorDirect = wasErrorDirectRef.current;
+    wasErrorDirectRef.current = isErrorDirect;
     if (isNew) return;
     // 권한 부족은 아래 렌더 분기가 권한 안내로 처리한다 — 토스트·이동을 하지 않는다 (WD-137).
     if (isForbiddenDirect) return;
     if (!isErrorDirect) {
-      // 조회가 성공해 실패가 풀리면 다음 실패를 새로 알린다
-      refetchFailureNotifiedRef.current = false;
+      if (wasErrorDirect) {
+        // 조회 실패가 풀렸으니 다음 실패를 새로 알리고, 「확인 창을 띄운 뒤 남음」 표시도 지운다(안 지우면 다음 실패의 이동 직전에 배너가 한 프레임 보인다)
+        refetchFailureNotifiedRef.current = false;
+        setStaysAfterNotice(false);
+      }
       return;
     }
     // 이미 양식을 받은 뒤의 재조회 실패 — 같은 실패 구간에서는 한 번만 알린다(가드 확인 창이 반복되지 않게).
@@ -877,7 +894,8 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
       {/* 삭제·재조회 실패 안내(WD-1500) — 편집 중 다른 곳에서 양식이 지워졌거나(404) 최신 내용을 받지 못한(500·네트워크) 뒤 확인 창에서
           「취소」로 남았을 때 이 상태를 계속 알린다. 404 는 다시 불러와도 같으므로 「다시 불러오기」를 두지 않는다.
           목록 이동은 편집 중이면 떠나기 확인을 거친다. */}
-      {(isGone || isRefetchFailed) && (
+      {/* staysAfterNotice·deletedWhileEditing(저장 404 는 편집 중에만 일어나 깨끗한 폼의 이동과 겹치지 않는다): 깨끗한 폼은 replace 로 바로 목록에 가므로 이동 직전 한 프레임 배너가 보이거나 낭독되지 않게, 편집 중이라 확인 창을 띄운 뒤(「취소」로 남은 상태)에만 보인다. */}
+      {(staysAfterNotice || deletedWhileEditing) && (isGone || isRefetchFailed) && (
         <InlineBanner
           variant="warning"
           icon={<AlertTriangle />}
@@ -892,7 +910,10 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
                   // 사용자가 누른 재시도의 실패는 직접 알린다 — 실패 알림은 실패 구간당 한 번이라 effect 가 다시 알리지 않는다
                   onClick={() =>
                     void refetchDirect().then((result) => {
-                      if (result.isError) toast.error('리포트 양식을 다시 불러오지 못했습니다. 잠시 후 다시 시도하세요.');
+                      if (!result.isError) return;
+                      // 그사이 지워진 양식이면(404) 「잠시 후 다시 시도」가 아니라 없는 양식 안내를 한다
+                      if (isNotFoundError(result.error)) toastTemplateNotFound();
+                      else toast.error('리포트 양식을 다시 불러오지 못했습니다. 잠시 후 다시 시도하세요.');
                     })
                   }
                 >

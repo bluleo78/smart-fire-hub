@@ -265,6 +265,68 @@ describe('ReportTemplateDetailPage 편집 중 지워진 양식 (WD-1500)', () =>
     expect(screen.getByRole('button', { name: '저장' })).toBeEnabled();
   });
 
+  it('저장 404 에서 취소로 남은 뒤 단건 재조회가 404 여도 토스트·확인 창을 다시 띄우지 않는다 (WD-1500 리뷰 후속)', async () => {
+    const view = renderEditable([http.put(`${API}/proactive/templates/2`, () => HttpResponse.json({ message: 'nf' }, { status: 404 }))]);
+    await startEditing(view.user);
+    await view.user.click(screen.getByRole('button', { name: '저장' }));
+    await view.user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '취소' }));
+    await screen.findByText(/삭제되었거나 볼 수 없게 되었습니다/);
+
+    // 창 포커스·재연결·다른 변이의 접두 무효화로 단건이 다시 받아져 404 가 오는 경우
+    view.state.single = '404';
+    await view.queryClient.invalidateQueries({ queryKey: ['proactive'] });
+    await waitForStableGets(view.state);
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(screen.getAllByText(NOT_FOUND)).toHaveLength(1);
+  });
+
+  it('저장 404 → 취소 → 편집 취소 뒤에도 배너가 남고, 이어진 단건 재조회 404 는 토스트·확인 창을 다시 띄우지 않는다 (WD-1500 반려)', async () => {
+    const view = renderEditable([http.put(`${API}/proactive/templates/2`, () => HttpResponse.json({ message: 'nf' }, { status: 404 }))]);
+    await startEditing(view.user);
+    await view.user.click(screen.getByRole('button', { name: '저장' }));
+    await view.user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '취소' }));
+    await screen.findByText(/삭제되었거나 볼 수 없게 되었습니다/);
+
+    // 「편집 취소」→「이탈」로 폼이 깨끗해진다 — 알림 표시가 지워지면 안 된다
+    await view.user.click(screen.getByRole('button', { name: '취소' }));
+    await view.user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '이탈' }));
+    expect(await screen.findByText(/삭제되었거나 볼 수 없게 되었습니다/)).toBeInTheDocument();
+
+    view.state.single = '404';
+    await view.queryClient.invalidateQueries({ queryKey: ['proactive'] });
+    await waitForStableGets(view.state);
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(screen.getAllByText(NOT_FOUND)).toHaveLength(1);
+  });
+
+  it('배너의 「다시 불러오기」가 404 를 받으면 「잠시 후 다시 시도」 대신 없는 양식 안내를 띄운다 (WD-1500 리뷰 후속)', async () => {
+    const view = renderEditable();
+    await startEditing(view.user);
+    view.state.single = '500';
+    await view.queryClient.invalidateQueries({ queryKey: ['proactive'] });
+    await view.user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '취소' }));
+
+    view.state.single = '404';
+    await view.user.click(await screen.findByRole('button', { name: '다시 불러오기' }));
+    expect(await screen.findByText(NOT_FOUND)).toBeInTheDocument();
+    expect(screen.queryByText('리포트 양식을 다시 불러오지 못했습니다. 잠시 후 다시 시도하세요.')).not.toBeInTheDocument();
+  });
+
+  it('깨끗한 폼에서 재조회가 실패해 목록으로 replace 이동할 때 삭제·실패 배너가 한 번도 그려지지 않는다 (WD-1500 리뷰 후속)', async () => {
+    const view = renderEditable();
+    await screen.findByRole('button', { name: '편집' });
+    let sawBanner = false;
+    const observer = new MutationObserver(() => {
+      if (/삭제되었거나 볼 수 없게|최신 리포트 양식을 불러오지 못/.test(document.body.textContent ?? '')) sawBanner = true;
+    });
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    view.state.single = '404';
+    await view.queryClient.invalidateQueries({ queryKey: ['proactive'] });
+    await waitFor(() => expect(view.location()).toBe('/ai-insights/templates'));
+    observer.disconnect();
+    expect(sawBanner).toBe(false);
+  });
+
   it('삭제가 404 면 「찾을 수 없습니다」 토스트 후 목록으로 가고 삭제 실패 안내는 뜨지 않는다', async () => {
     const view = renderEditable([http.delete(`${API}/proactive/templates/2`, () => HttpResponse.json({ message: 'nf' }, { status: 404 }))]);
     await view.user.click(await screen.findByRole('button', { name: '삭제' }));
