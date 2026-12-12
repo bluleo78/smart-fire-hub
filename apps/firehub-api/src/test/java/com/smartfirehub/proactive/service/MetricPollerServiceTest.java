@@ -282,6 +282,36 @@ class MetricPollerServiceTest extends IntegrationTestBase {
     verify(executorClient, never()).executeQuery(anyString(), anyInt(), anyBoolean());
   }
 
+  /** WD-1475 — anomaly.enabled=false 로 명시적으로 끈 작업은 메트릭 수집(executor 호출)을 하지 않는다. */
+  @Test
+  void pollMetrics_anomalyDisabled_skipsJob() {
+    String config =
+        "{\"anomaly\": {\"enabled\": false, \"sensitivity\": \"medium\", \"metrics\":"
+            + " [{\"id\": \"m1475d\", \"source\": \"dataset\", \"query\": \"SELECT 1 AS v\"}]}}";
+    insertAnomalyJob(config, "ANOMALY");
+
+    metricPollerService.poll();
+
+    verify(executorClient, never()).executeQuery(anyString(), anyInt(), anyBoolean());
+  }
+
+  /** WD-1475 — enabled=true 는 기존처럼 폴링한다(키가 없는 기존 시험들이 키 없음 회귀 시험이다). */
+  @Test
+  void pollMetrics_anomalyEnabledTrue_polls() {
+    when(executorClient.executeQuery(any(), anyInt(), anyBoolean()))
+        .thenReturn(
+            new QueryExecuteResult(
+                true, "SELECT", List.of("v"), List.of(Map.of("v", 1)), 1, 0, 0L, false, null));
+    String config =
+        "{\"anomaly\": {\"enabled\": true, \"sensitivity\": \"medium\", \"metrics\":"
+            + " [{\"id\": \"m1475e\", \"source\": \"dataset\", \"query\": \"SELECT 1 AS v\"}]}}";
+    insertAnomalyJob(config, "ANOMALY");
+
+    metricPollerService.poll();
+
+    verify(executorClient).executeQuery(eq("SELECT 1 AS v"), eq(1), eq(true));
+  }
+
   // V103 이후 proactive_job.tenant_id 는 NOT NULL + GUC 파생 DEFAULT 다. 픽스처 삽입은
   // 트랜잭션 안에서 GUC 를 공급해야 한다 — 검증 대상인 metricPollerService.poll() 은
   // 여전히 이 경계 밖에서 호출된다(배선 결함을 가리지 않기 위함).

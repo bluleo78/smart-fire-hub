@@ -128,6 +128,12 @@ public class MetricPollerService {
           continue;
         }
 
+        // 화면의 켜짐 표시와 폴러 대상을 맞춘다. enabled 키가 없는 기존 설정은 트리거 유형만으로
+        // 계속 폴링(하위 호환)해야 하므로, 명시적 false 일 때만 건너뛴다.
+        if (Boolean.FALSE.equals(anomalyConfig.get("enabled"))) {
+          continue;
+        }
+
         String sensitivity =
             anomalyConfig.containsKey("sensitivity")
                 ? (String) anomalyConfig.get("sensitivity")
