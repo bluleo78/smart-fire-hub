@@ -71,7 +71,10 @@ public class ProactiveConfigParser {
     validateChannelTypes(parseRaw(config).stream().map(ChannelConfig::type).toList());
   }
 
-  /** type 을 정규화하지 않고 받은 그대로 파싱한다. type 이 없는(null) 항목만 건너뛴다. */
+  /**
+   * type 을 정규화하지 않고 받은 그대로 파싱한다. type 이 없는(null) 항목과 첫 원소 형식에 맞지 않는 원소는 건너뛰되, 목록이 비어 있지 않은데 읽을 수 있는
+   * 항목이 하나도 없으면 type "" 자리 항목 하나를 돌려준다(WD-1478).
+   */
   @SuppressWarnings("unchecked")
   private static List<ChannelConfig> parseRaw(Map<String, Object> config) {
     if (config == null) return List.of();
@@ -101,6 +104,13 @@ public class ProactiveConfigParser {
           result.add(new ChannelConfig(type, userIds, emails, attachPdf));
         }
       }
+    }
+
+    // 목록은 있는데 읽을 수 있는 항목이 하나도 없으면(type 없음·null·문자열/맵이 아닌 원소 등) 빈 목록을 돌려주지 않는다.
+    // 왜: 빈 목록은 「channels 없음」= 필터 없음과 같아 runner 가 모든 채널에 발송했다(WD-1478). 어느 채널에도 맞지 않는
+    // type "" 자리 항목 하나를 남겨 아무 데도 보내지 않게 한다.
+    if (result.isEmpty()) {
+      return List.of(new ChannelConfig("", List.of(), List.of(), false));
     }
 
     return Collections.unmodifiableList(result);

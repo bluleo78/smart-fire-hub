@@ -316,6 +316,30 @@ class ProactiveConfigParserTest {
         .containsExactly("");
   }
 
+  /** WD-1478: 읽을 수 있는 항목이 하나도 없으면 「channels 없음」과 구별되도록 type "" 자리 항목 하나를 남긴다. */
+  @Test
+  void parse_onlyUnreadableEntries_leavesPlaceholder() {
+    Map<String, Object> nullType = new HashMap<>();
+    nullType.put("type", null);
+    List<Map<String, Object>> noType = List.of(Map.of("recipientUserIds", List.of(10)));
+    // 첫 원소 형식과 다른 원소만 남는 경우([{type 없음}, "CHAT"]은 첫 원소 형식(Map)에 맞는 항목이 없어 자리 항목이 된다)도 포함
+    List<Object> mixedUnreadable = List.of(Map.of("recipientUserIds", List.of(1)), "CHAT");
+    for (Object channels : List.of(noType, List.of(nullType), List.of(123), mixedUnreadable)) {
+      Map<String, Object> config = Map.of("channels", channels);
+      assertThat(ProactiveConfigParser.getChannelTypes(config)).containsExactly("");
+      assertThat(ProactiveConfigParser.parseChannels(config)).hasSize(1);
+    }
+    // 읽을 수 있는 항목이 있으면 그것만, channels 없음·빈 목록은 그대로
+    assertThat(
+            ProactiveConfigParser.getChannelTypes(
+                Map.of(
+                    "channels",
+                    List.of(Map.of("type", "CHAT"), Map.of("recipientUserIds", List.of(1))))))
+        .containsExactly("CHAT");
+    assertThat(ProactiveConfigParser.getChannelTypes(Map.of())).isEmpty();
+    assertThat(ProactiveConfigParser.getChannelTypes(Map.of("channels", List.of()))).isEmpty();
+  }
+
   /** WD-1471: 쓰기 검증은 원문으로 한다 — 소문자·빈·공백 type 은 거부하고 정식 표기는 통과한다(읽기만 정규화). */
   @Test
   void validateConfigChannelTypes_checksRawTypes() {
