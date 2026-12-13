@@ -25,7 +25,7 @@ import {
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useDeleteOntology, useOntologyList, useOntologyStatusTransition } from '@/hooks/queries/useOntology';
 import { handleApiError } from '@/lib/api-error';
-import { formatDate } from '@/lib/formatters';
+import { formatDateTime } from '@/lib/formatters';
 import { groupOntologiesByStatus } from '@/lib/ontology-grouping';
 import { ONTOLOGY_STATUS_LABEL, type OntologyStatus, type OntologySummary } from '@/types/ontology';
 
@@ -123,7 +123,8 @@ export default function OntologyManageDialog({ open, onOpenChange, onSelect }: O
                         <TableCell className="text-muted-foreground">
                           {o.datasetCount > 0 ? `${o.datasetCount}개 데이터셋` : '없음'}
                         </TableCell>
-                        <TableCell className="text-muted-foreground">{formatDate(o.updatedAt)}</TableCell>
+                        {/* WD-1523: 관리 영역 공통 표기(zero-pad) — 로케일 점 표기 대신 날짜+시각 공통 포매터로 통일 */}
+                        <TableCell className="text-muted-foreground">{formatDateTime(o.updatedAt)}</TableCell>
                         <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
                           <div className="flex justify-end gap-2">
                             <OntologyLifecycleAction ontology={o} />

@@ -77,6 +77,10 @@ test.describe('API 연결 페이지', () => {
     const rows = page.getByRole('row');
     await expect(rows.filter({ hasText: '공공 데이터 API' }).getByText('API Key')).toBeVisible();
     await expect(rows.filter({ hasText: '내부 서비스 API' }).getByText('Bearer')).toBeVisible();
+
+    // WD-1523: 생성일 칸은 관리 영역 공통 표기(zero-pad YYYY-MM-DD) — 로케일 점 표기(2026. 12. 13.)로 나오면 실패
+    const createdAtCell = rows.filter({ hasText: '공공 데이터 API' }).locator('td').nth(5);
+    await expect(createdAtCell).toHaveText(/^\d{4}-\d{2}-\d{2}$/);
   });
 
   // 회귀 가드(WD-356): 375 폭에서 「전체 갱신」「새 연결」 버튼이 제목을 밀어 「API 연결 관 / 리」처럼 음절 중간에서 끊겼다.
