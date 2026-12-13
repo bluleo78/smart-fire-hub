@@ -2,10 +2,7 @@ package com.smartfirehub.dataset.storage.external;
 
 import com.smartfirehub.dataset.storage.tibero.PlannedAccount;
 import com.smartfirehub.dataset.storage.tibero.ProvisioningStep;
-import com.smartfirehub.dataset.storage.tibero.TiberoAccountPlan;
 import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.SQLNonTransientConnectionException;
 import java.sql.SQLRecoverableException;
@@ -14,8 +11,6 @@ import java.sql.SQLTransientConnectionException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -29,7 +24,7 @@ import org.springframework.stereotype.Service;
  * SQL({@code IDENTIFIED BY} 포함)과 비밀번호는 남기지 않는다.
  *
  * <p><b>보상은 이번 실행이 만든 계정만 지운다.</b> {@code DROP USER … CASCADE} 는 그 계정의 스키마(고객 데이터)까지 지우므로, 플랫폼이 만들지
- * 않은 계정(같은 id 로 앞서 돌린 SCRIPT 모드 계정, 같은 Tibero 를 쓰는 다른 환경의 계정 등)을 건드리면 복구할 수 없다. 그래서
+ * 않은 계정(같은 id 로 앞서 돌린 SCRIPT 모드 계정, 같은 외부 DB 를 쓰는 다른 환경의 계정 등)을 건드리면 복구할 수 없다. 그래서
  *
  * <ul>
  *   <li>DDL 전에 계획한 12개 계정 이름이 이미 있는지 확인하고, 하나라도 있으면 아무것도 만들거나 지우지 않고 실패한다.
@@ -38,13 +33,15 @@ import org.springframework.stereotype.Service;
  * </ul>
  *
  * <p>사전 확인과 실제 생성 사이에 다른 주체가 같은 이름을 만드는 경합은 남지만, 그 경우 {@code CREATE USER} 가 서버 거절로 실패해 보상 대상에 들어가지
- * 않는다. {@code ALL_USERS} 조회는 Oracle 호환을 가정한 것이며 실서버 확인은 WD-71 에서 한다.
+ * 않는다. 단 MySQL 소유 계정은 database 를 만드는 첫 단계에서 이미 보상 대상이 되므로, 그 사이 같은 이름의 계정이 생긴 경우 보상이 그 계정을 지울 수
+ * 있다(좁은 경합이며 database 고아를 막는 쪽을 택했다). 계정 존재 확인 쿼리({@link
+ * ExternalBackendDialect#findExistingAccounts})와 보상 DROP 문장({@link
+ * ExternalAccountPlan#dropStatements})은 백엔드마다 다르다(Tibero 는 {@code ALL_USERS} 조회와 {@code DROP USER …
+ * CASCADE} 한 문장).
  */
 @Slf4j
 @Service
 public class ExternalAccountProvisioner {
-
-  private static final int QUERY_TIMEOUT_SECONDS = 10;
 
   private final ExternalDbConnector connector;
 
@@ -58,8 +55,8 @@ public class ExternalAccountProvisioner {
    * @throws DataStoreProvisioningException 접속 실패 또는 단계 실패(이미 만든 계정은 DROP 한 뒤)
    */
   public List<String> provision(
-      ExternalDbTarget target, String dbaUser, String dbaPassword, TiberoAccountPlan plan) {
-    Connection conn = openOrThrow(target, dbaUser, dbaPassword);
+      ExternalDbTarget target, String dbaUser, String dbaPassword, ExternalAccountPlan plan) {
+    Connection conn = openOrThrow(target.forDba(), dbaUser, dbaPassword);
     List<String> created = new ArrayList<>();
     try (conn) {
       try {
@@ -68,7 +65,7 @@ public class ExternalAccountProvisioner {
         throw new DataStoreProvisioningException("DBA 세션 설정 실패: " + e.getMessage());
       }
       // 이미 있는 계정이 하나라도 있으면 DDL 을 하나도 실행하지 않는다 — 보상 DROP 이 남의 계정을 지우는 일을 원천 차단한다.
-      requireNoExistingAccounts(conn, plan);
+      requireNoExistingAccounts(conn, target, plan);
       for (ProvisioningStep step : plan.provisioningSteps()) {
         try {
           execute(conn, step.sql());
@@ -105,10 +102,10 @@ public class ExternalAccountProvisioner {
       ExternalDbTarget target,
       String dbaUser,
       String dbaPassword,
-      TiberoAccountPlan plan,
+      ExternalAccountPlan plan,
       Collection<String> usernames) {
     try {
-      Connection conn = connector.open(target, dbaUser, dbaPassword);
+      Connection conn = connector.open(target.forDba(), dbaUser, dbaPassword);
       try (conn) {
         dropQuietly(conn, plan, usernames);
       }
@@ -125,23 +122,12 @@ public class ExternalAccountProvisioner {
    * @throws DataStoreProvisioningException 이미 있는 계정이 있음(이름 나열) 또는 확인 쿼리 자체가 실패함 — 확인하지 못한 채로 진행하지
    *     않는다
    */
-  private static void requireNoExistingAccounts(Connection conn, TiberoAccountPlan plan) {
+  private static void requireNoExistingAccounts(
+      Connection conn, ExternalDbTarget target, ExternalAccountPlan plan) {
     List<String> planned = plan.accounts().stream().map(PlannedAccount::username).toList();
-    String sql =
-        "SELECT USERNAME FROM ALL_USERS WHERE USERNAME IN ("
-            + String.join(", ", Collections.nCopies(planned.size(), "?"))
-            + ")";
-    Set<String> existing = new HashSet<>();
-    try (PreparedStatement ps = conn.prepareStatement(sql)) {
-      ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
-      for (int i = 0; i < planned.size(); i++) {
-        ps.setString(i + 1, planned.get(i));
-      }
-      try (ResultSet rs = ps.executeQuery()) {
-        while (rs.next()) {
-          existing.add(rs.getString(1));
-        }
-      }
+    Set<String> existing;
+    try {
+      existing = ExternalBackendDialects.of(target.backend()).findExistingAccounts(conn, planned);
     } catch (SQLException | RuntimeException e) {
       throw new DataStoreProvisioningException(
           "계정 존재 여부를 확인하지 못했습니다: " + scrub(e.getMessage(), plan));
@@ -189,24 +175,31 @@ public class ExternalAccountProvisioner {
   /** 문장 하나를 타임아웃과 함께 실행하고 항상 닫는다. */
   private static void execute(Connection conn, String sql) throws SQLException {
     try (Statement st = conn.createStatement()) {
-      st.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
+      st.setQueryTimeout(ExternalBackendDialects.QUERY_TIMEOUT_SECONDS);
       st.execute(sql);
     }
   }
 
-  /** 보상 DROP. 나중에 만든 계정부터(입력의 역순) 지운다. 각 DROP 이 실패해도 계속하고 실패한 계정 이름만 ERROR 로 남긴다. */
-  private void dropQuietly(Connection conn, TiberoAccountPlan plan, Collection<String> usernames) {
+  /**
+   * 보상 DROP. 나중에 만든 계정부터(입력의 역순) 지운다. 계정마다 계획이 정한 문장들을 차례로 실행하고, 한 문장이 실패해도 그 계정의 나머지 문장과 다음 계정을
+   * 계속한다 — MySQL 은 계정이 아직 만들어지지 않았어도(CREATE USER 거절) 먼저 만든 database 는 지워야 하기 때문이다. 실패한 계정 이름만 ERROR
+   * 로 남긴다.
+   */
+  private void dropQuietly(
+      Connection conn, ExternalAccountPlan plan, Collection<String> usernames) {
     for (String username : new ArrayList<>(usernames).reversed()) {
-      try {
-        execute(conn, plan.dropStatement(username));
-      } catch (SQLException e) {
-        log.error("외부 저장소 계정 보상 삭제 실패: {}", username);
+      for (String statement : plan.dropStatements(username)) {
+        try {
+          execute(conn, statement);
+        } catch (SQLException e) {
+          log.error("외부 저장소 계정 보상 삭제 실패: {}", username);
+        }
       }
     }
   }
 
   /** 드라이버가 SQL 을 되풀이해 보여 줄 가능성에 대비해 계획의 비밀번호를 가린다. */
-  private static String scrub(String message, TiberoAccountPlan plan) {
+  private static String scrub(String message, ExternalAccountPlan plan) {
     String m = message == null ? "알 수 없는 오류" : message;
     for (PlannedAccount a : plan.accounts()) {
       if (a.password() != null && !a.password().isEmpty()) {

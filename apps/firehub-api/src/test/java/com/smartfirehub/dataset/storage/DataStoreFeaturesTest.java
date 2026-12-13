@@ -9,18 +9,20 @@ class DataStoreFeaturesTest {
 
   @Test
   void 플래그가_꺼져_있으면_TIBERO는_사용_불가() {
-    assertThat(new DataStoreFeatures(false).isAvailable(DataStoreBackend.TIBERO)).isFalse();
+    assertThat(new DataStoreFeatures(false, false).isAvailable(DataStoreBackend.TIBERO)).isFalse();
   }
 
   @Test
   void 플래그가_켜져_있으면_TIBERO는_사용_가능() {
-    assertThat(new DataStoreFeatures(true).isAvailable(DataStoreBackend.TIBERO)).isTrue();
+    assertThat(new DataStoreFeatures(true, false).isAvailable(DataStoreBackend.TIBERO)).isTrue();
   }
 
   @Test
-  void MYSQL은_플래그와_무관하게_항상_사용_불가() {
-    assertThat(new DataStoreFeatures(false).isAvailable(DataStoreBackend.MYSQL)).isFalse();
-    assertThat(new DataStoreFeatures(true).isAvailable(DataStoreBackend.MYSQL)).isFalse();
+  void MYSQL은_mysqlEnabled_플래그를_따른다() {
+    // tiberoEnabled 와 독립이어야 한다 — 두 플래그를 서로 어긋나게 줘 어느 쪽이 MYSQL 을 정하는지 가린다.
+    assertThat(new DataStoreFeatures(true, false).isAvailable(DataStoreBackend.MYSQL)).isFalse();
+    assertThat(new DataStoreFeatures(false, true).isAvailable(DataStoreBackend.MYSQL)).isTrue();
+    assertThat(new DataStoreFeatures(false, true).isAvailable(DataStoreBackend.TIBERO)).isFalse();
   }
 
   @Test
@@ -34,7 +36,9 @@ class DataStoreFeaturesTest {
 
   @Test
   void POSTGRESQL은_플래그와_무관하게_항상_사용_가능() {
-    assertThat(new DataStoreFeatures(false).isAvailable(DataStoreBackend.POSTGRESQL)).isTrue();
-    assertThat(new DataStoreFeatures(true).isAvailable(DataStoreBackend.POSTGRESQL)).isTrue();
+    assertThat(new DataStoreFeatures(false, false).isAvailable(DataStoreBackend.POSTGRESQL))
+        .isTrue();
+    assertThat(new DataStoreFeatures(true, false).isAvailable(DataStoreBackend.POSTGRESQL))
+        .isTrue();
   }
 }

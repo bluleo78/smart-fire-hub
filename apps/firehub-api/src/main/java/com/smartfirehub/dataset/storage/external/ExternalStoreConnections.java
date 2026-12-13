@@ -7,8 +7,6 @@ import com.smartfirehub.dataset.storage.DataStoreBackend;
 import com.smartfirehub.dataset.storage.StoredAccount;
 import com.smartfirehub.dataset.storage.TenantDataStoreRow;
 import com.smartfirehub.dataset.storage.TenantDataStoreStatus;
-import com.smartfirehub.dataset.storage.tibero.TiberoDialect;
-import com.smartfirehub.dataset.storage.tibero.TiberoErrors;
 import com.smartfirehub.global.exception.CodedApiException;
 import jakarta.annotation.PreDestroy;
 import java.sql.Connection;
@@ -25,17 +23,14 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DataAccessResourceFailureException;
-import org.springframework.dao.DataIntegrityViolationException;
-import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.UncategorizedSQLException;
-import org.springframework.jdbc.support.SQLErrorCodeSQLExceptionTranslator;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
- * 테넌트별 Tibero 소유 계정 커넥션 풀과, 그 커넥션을 Spring 트랜잭션에 묶는 컴포넌트(WD-74).
+ * 테넌트별 외부 DB(Tibero 등) 소유 계정 커넥션 풀과, 그 커넥션을 Spring 트랜잭션에 묶는 컴포넌트(WD-74).
  *
  * <p><b>왜 묶는가.</b> {@code replaceDatasetData} 는 truncate 후 insert 를 한 {@code @Transactional} 로
  * 실행하고, {@code addRow} 는 insert 뒤 같은 트랜잭션에서 읽는다. 외부 DB 커넥션이 호출마다 따로 열리면 중간 실패 시 기존 행이 사라지고, 방금 쓴 행을
@@ -45,7 +40,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * <p><b>DDL 은 왜 따로.</b> Oracle 계열 DDL 은 암묵적으로 커밋되므로 묶인 커넥션에서 실행하면 진행 중인 DML 이 조용히 확정된다. {@link
  * #withDdl} 은 항상 새 자동 커밋 커넥션을 쓴다 — 그것도 <b>풀이 아닌 단발 직결 커넥션</b>이다. 풀(최대 4)에서 꺼내면, 묶인 DML 커넥션이 대여 중인
  * 트랜잭션 안의 DDL(예: 행 쓰기 뒤 컬럼 추가)과 동시 요청이 겹칠 때 풀이 바닥나 서로를 기다리다 시간 초과로 실패한다. DDL 은 드물어 호출마다 접속해도 된다. 직결
- * 커넥션도 풀 커넥션과 같은 세션 NLS 설정({@link TiberoDialect#SESSION_INIT_SQL})으로 시작한다.
+ * 커넥션도 풀 커넥션과 같은 세션 설정({@link ExternalBackendDialect#sessionInitSql}, Tibero 는 NLS)으로 시작한다.
  *
  * <p><b>풀 관리.</b> {@link com.smartfirehub.global.config.TenantPipelineDataSourceRegistry} 와 같은
  * 규칙이다: LRU, 대여(inUse) 중인 풀은 축출하지 않고(상한을 잠시 넘기고 경고), 종료 시 모두 닫는다. 묶인 커넥션도 {@code afterCompletion}
@@ -80,11 +75,16 @@ public class ExternalStoreConnections {
    */
   private static final class BoundConnection {
     final Connection connection;
+
+    /** 오류 번역에 쓸 이 커넥션 백엔드의 방언 — 커밋 시점 실패도 같은 번역기로 바꾼다. */
+    final ExternalBackendDialect dialect;
+
     boolean committed;
     boolean completed;
 
-    BoundConnection(Connection connection) {
+    BoundConnection(Connection connection, ExternalBackendDialect dialect) {
       this.connection = connection;
+      this.dialect = dialect;
     }
   }
 
@@ -96,6 +96,11 @@ public class ExternalStoreConnections {
   private record TenantPool(DataSource dataSource, OwnerCredentials owner) {
     String schema() {
       return owner.schema();
+    }
+
+    /** 이 테넌트 저장소 백엔드의 방언. */
+    ExternalBackendDialect dialect() {
+      return ExternalBackendDialects.of(owner.target().backend());
     }
   }
 
@@ -198,19 +203,22 @@ public class ExternalStoreConnections {
       // PG 읽기·복호화는 잠금 밖에서 한다(풀 생성 경로와 같은 규칙).
       owner = loadOwner(tenantId);
     }
-    Connection c = openDirect(owner, connectTimeout);
+    ExternalBackendDialect dialect = ExternalBackendDialects.of(owner.target().backend());
+    Connection c = openDirect(owner, dialect, connectTimeout);
     try (c) {
       c.setAutoCommit(true);
       return work.apply(c);
     } catch (SQLException e) {
-      throw wrap(e);
+      throw wrap(dialect, e);
     }
   }
 
   /**
-   * 소유 계정으로 풀 밖의 단발 커넥션을 열고 세션 NLS 설정을 적용한다. 설정이 실패하면 커넥션을 닫고 예외를 던진다(설정 안 된 세션으로 DDL 을 돌리지 않도록).
+   * 소유 계정으로 풀 밖의 단발 커넥션을 열고 세션 설정(Tibero 는 NLS)을 적용한다. 설정이 실패하면 커넥션을 닫고 예외를 던진다(설정 안 된 세션으로 DDL 을
+   * 돌리지 않도록).
    */
-  private Connection openDirect(OwnerCredentials owner, Duration connectTimeout) {
+  private Connection openDirect(
+      OwnerCredentials owner, ExternalBackendDialect dialect, Duration connectTimeout) {
     Connection c;
     try {
       c =
@@ -225,11 +233,11 @@ public class ExternalStoreConnections {
     try {
       // 접속 상한을 받은 경우(커밋 직전 좁히기 — WD-664 6) 로그인 뒤 세션 설정 문장도 같은 상한으로 묶는다.
       // 로그인은 됐지만 서버가 멈춘 경우 이 문장이 상한 없이 커밋 스레드를 붙잡지 않게 한다.
-      initSession(c, connectTimeout == null ? 0 : initTimeoutSeconds(connectTimeout));
+      initSession(c, dialect, connectTimeout == null ? 0 : initTimeoutSeconds(connectTimeout));
       return c;
     } catch (SQLException e) {
       JdbcClose.closeQuietly(c);
-      throw wrap(e);
+      throw wrap(dialect, e);
     }
   }
 
@@ -240,20 +248,17 @@ public class ExternalStoreConnections {
   }
 
   /**
-   * 세션 NLS 설정({@link TiberoDialect#SESSION_INIT_SQL})을 실행한다. 풀 커넥션은 Hikari {@code
-   * connectionInitSql} 로 같은 문장을 실행하므로({@link ExternalStorePoolFactory#create}) 두 경로의 세션이 같아진다.
+   * 백엔드 방언의 세션 초기화 문장({@link ExternalBackendDialect#sessionInitSql}, Tibero 는 NLS)을 실행한다. 풀 커넥션은
+   * Hikari {@code connectionInitSql} 로 같은 문장을 실행하므로({@link ExternalStorePoolFactory#create}) 두 경로의
+   * 세션이 같아진다. 문장에는 queryTimeout(초)을 걸며, 0 이면 상한 없이 실행한다.
    */
-  static void initSession(Connection c) throws SQLException {
-    initSession(c, 0);
-  }
-
-  /** {@link #initSession(Connection)} 와 같되 문장에 queryTimeout(초)을 건다. 0 이면 상한 없이(기존 동작) 실행한다. */
-  static void initSession(Connection c, int queryTimeoutSeconds) throws SQLException {
+  static void initSession(Connection c, ExternalBackendDialect dialect, int queryTimeoutSeconds)
+      throws SQLException {
     try (Statement st = c.createStatement()) {
       if (queryTimeoutSeconds > 0) {
         st.setQueryTimeout(queryTimeoutSeconds);
       }
-      st.execute(TiberoDialect.SESSION_INIT_SQL);
+      st.execute(dialect.sessionInitSql());
     }
   }
 
@@ -315,12 +320,13 @@ public class ExternalStoreConnections {
 
   /** 풀에서 자동 커밋 커넥션을 빌려 작업하고, 끝나면 닫고 대여를 반납한다. */
   private <T> T runAutoCommit(long tenantId, SqlWork<T> work) {
-    DataSource ds = lease(tenantId);
-    try (Connection c = open(ds)) {
+    TenantPool tp = lease(tenantId);
+    ExternalBackendDialect dialect = tp.dialect();
+    try (Connection c = open(tp.dataSource(), dialect)) {
       c.setAutoCommit(true);
       return work.apply(c);
     } catch (SQLException e) {
-      throw wrap(e);
+      throw wrap(dialect, e);
     } finally {
       release(tenantId);
     }
@@ -341,18 +347,19 @@ public class ExternalStoreConnections {
     try {
       return work.apply(bound.connection);
     } catch (SQLException e) {
-      throw wrap(e);
+      throw wrap(bound.dialect, e);
     }
   }
 
   /** 풀에서 커넥션을 꺼내 트랜잭션에 묶고 동기화를 등록한다. 대여는 afterCompletion 까지 유지된다. */
   private BoundConnection bind(long tenantId, BoundKey key) {
-    DataSource ds = lease(tenantId);
+    TenantPool tp = lease(tenantId);
+    ExternalBackendDialect dialect = tp.dialect();
     Connection c = null;
     try {
-      c = open(ds);
+      c = open(tp.dataSource(), dialect);
       c.setAutoCommit(false);
-      BoundConnection bound = new BoundConnection(c);
+      BoundConnection bound = new BoundConnection(c, dialect);
       TransactionSynchronizationManager.bindResource(key, bound);
       try {
         TransactionSynchronizationManager.registerSynchronization(
@@ -367,7 +374,7 @@ public class ExternalStoreConnections {
       JdbcClose.closeQuietly(c);
       release(tenantId);
       if (e instanceof SQLException se) {
-        throw wrap(se);
+        throw wrap(dialect, se);
       }
       throw (RuntimeException) e;
     }
@@ -392,7 +399,7 @@ public class ExternalStoreConnections {
         bound.connection.commit();
         bound.committed = true;
       } catch (SQLException e) {
-        throw wrap(e);
+        throw wrap(bound.dialect, e);
       }
     }
 
@@ -421,8 +428,8 @@ public class ExternalStoreConnections {
       bound.completed = true;
       try {
         if (bound.committed && status != STATUS_COMMITTED) {
-          // Tibero 는 커밋됐는데 PostgreSQL 은 커밋되지 않은 단일 단계 커밋의 틈 — 두 저장소가 어긋났을 수 있다.
-          log.warn("테넌트 {}: Tibero 는 커밋됐으나 PostgreSQL 트랜잭션은 커밋되지 않음(status={})", tenantId, status);
+          // 외부 저장소는 커밋됐는데 PostgreSQL 은 커밋되지 않은 단일 단계 커밋의 틈 — 두 저장소가 어긋났을 수 있다.
+          log.warn("테넌트 {}: 외부 저장소는 커밋됐으나 PostgreSQL 트랜잭션은 커밋되지 않음(status={})", tenantId, status);
         }
         cleanUpBound(tenantId, bound);
       } finally {
@@ -432,11 +439,11 @@ public class ExternalStoreConnections {
     }
   }
 
-  private static Connection open(DataSource ds) {
+  private static Connection open(DataSource ds, ExternalBackendDialect dialect) {
     try {
       return ds.getConnection();
     } catch (SQLException e) {
-      throw wrap(e);
+      throw wrap(dialect, e);
     }
   }
 
@@ -449,32 +456,11 @@ public class ExternalStoreConnections {
    * 데이터 오류(길이 초과·숫자·날짜, PG 의 SQLState 22 에 해당)는 400 + 한국어 사유, 그 밖의 제약 위반(중복·NOT NULL)은 409. {@code
    * DatasetService} 의 NOT NULL 변경 실패 처리(친화 메시지)도 PG 와 똑같이 동작한다.
    */
-  static DataAccessException wrap(SQLException e) {
-    DataAccessException translated = TRANSLATOR.translate("Tibero", null, e);
-    return translated != null ? translated : new UncategorizedSQLException("Tibero", null, e);
+  static DataAccessException wrap(ExternalBackendDialect dialect, SQLException e) {
+    String task = dialect.displayName();
+    DataAccessException translated = dialect.errorTranslator().translate(task, null, e);
+    return translated != null ? translated : new UncategorizedSQLException(task, null, e);
   }
-
-  /**
-   * Tibero 오류 번역기. 먼저 {@link TiberoDialect} 의 명시 매핑(중복 키·NOT NULL 삽입·NOT NULL 켜기 실패·길이 초과·숫자·날짜 데이터
-   * 오류 — 코드 또는 메시지 표기)을 보고, 없으면 Spring 기본 {@code sql-error-codes.xml} 의 Oracle 항목(코드 표)을 쓴다. 그것도 못
-   * 하면 Spring 기본 대체 번역(SQLException 하위 타입 → SQLState) 을 탄다. 실서버의 Tibero 코드는 ORA 와 다른 음수 자체
-   * 코드라(-10007 등) Oracle 표로는 잡히지 않으므로 명시 매핑을 Oracle 표보다 앞에 둔다.
-   */
-  private static final SQLErrorCodeSQLExceptionTranslator TRANSLATOR =
-      new SQLErrorCodeSQLExceptionTranslator("Oracle") {
-        @Override
-        protected DataAccessException customTranslate(String task, String sql, SQLException ex) {
-          String message = buildMessage(task, sql, ex);
-          if (TiberoErrors.hasAnyCode(ex, TiberoDialect.UNIQUE_VIOLATION)) {
-            return new DuplicateKeyException(message, ex);
-          }
-          // 숫자·날짜 데이터 오류(WD-266)도 이 집합에 있다 — PG 의 SQLState 22 처럼 전역 처리기가 400 + 사유로 응답하게 한다.
-          if (TiberoErrors.hasAnyCode(ex, TiberoDialect.INTEGRITY_VIOLATIONS)) {
-            return new DataIntegrityViolationException(message, ex);
-          }
-          return null;
-        }
-      };
 
   /** 풀을 닫는다(Hikari 는 Closeable). 닫기 실패는 클래스 이름만 남긴다({@link JdbcClose}). */
   private static void closePool(DataSource ds) {
@@ -484,8 +470,8 @@ public class ExternalStoreConnections {
   }
 
   /** 풀을 확보하고 대여 카운트를 올린다. 축출은 대여 중인 풀을 건너뛴다. */
-  private DataSource lease(long tenantId) {
-    return pool(tenantId, true).dataSource();
+  private TenantPool lease(long tenantId) {
+    return pool(tenantId, true);
   }
 
   private synchronized void release(long tenantId) {
@@ -546,14 +532,17 @@ public class ExternalStoreConnections {
     return null;
   }
 
-  /** READY 인 Tibero 저장소 행을 읽는다. 없거나 Tibero 가 아니면 {@link IllegalStateException}, READY 가 아니면 409. */
+  /**
+   * READY 인 외부 저장소(Tibero 등) 행을 읽는다. 없거나 외부 저장소가 아니면 {@link IllegalStateException}, READY 가 아니면
+   * 409.
+   */
   private TenantDataStoreRow requireReadyRow(long tenantId) {
     TenantDataStoreRow row =
         repository
             .find(tenantId)
             .orElseThrow(() -> new IllegalStateException("외부 데이터셋 저장소가 없는 테넌트입니다: " + tenantId));
-    if (row.backend() != DataStoreBackend.TIBERO) {
-      throw new IllegalStateException("Tibero 저장소가 아닌 테넌트입니다: " + tenantId);
+    if (row.backend() == DataStoreBackend.POSTGRESQL) {
+      throw new IllegalStateException("외부 저장소가 아닌 테넌트입니다: " + tenantId);
     }
     if (row.status() != TenantDataStoreStatus.READY) {
       throw new CodedApiException(
@@ -570,8 +559,12 @@ public class ExternalStoreConnections {
             .filter(a -> a.role() == DataStoreAccountRole.OWNER)
             .findFirst()
             .orElseThrow(() -> new IllegalStateException("저장소 소유 계정이 없는 테넌트입니다: " + tenantId));
+    // 접속 database 는 백엔드 방언이 정한다 — MySQL 은 소유 database(schemaName), Tibero 는 SID(database 열).
+    String database =
+        ExternalBackendDialects.of(row.backend())
+            .ownerConnectDatabase(row.database(), row.schemaName());
     return new OwnerCredentials(
-        new ExternalDbTarget(row.backend(), row.host(), row.port(), row.database()),
+        new ExternalDbTarget(row.backend(), row.host(), row.port(), database),
         owner.username(),
         encryption.decrypt(owner.encryptedPassword()),
         row.schemaName());

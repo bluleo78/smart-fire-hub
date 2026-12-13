@@ -1,0 +1,76 @@
+package com.smartfirehub.dataset.storage.external;
+
+import com.smartfirehub.dataset.storage.DataStoreBackend;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.util.Collection;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import org.springframework.jdbc.support.SQLExceptionTranslator;
+
+/**
+ * 외부 저장소 백엔드(Tibero·MySQL 등) 하나의 접속·계정 확인 방언(WD-1510).
+ *
+ * <p>접속기·풀 생성기·커넥션 래퍼·계정 생성기·연결 테스트가 백엔드 이름을 직접 알지 않고 이 인터페이스로만 백엔드 차이(드라이버·URL·검증 쿼리·세션 초기화·권한
+ * 조회·계정 존재 확인·오류 번역)를 얻게 한다. 조회는 {@link ExternalBackendDialects#of} 로 한다. 구현은 상태가 없어 스레드 안전해야 한다.
+ */
+public interface ExternalBackendDialect {
+
+  /** 이 방언이 맡는 백엔드. */
+  DataStoreBackend backend();
+
+  /** 사용자에게 보이는 백엔드 이름(예외 메시지의 작업 이름 등). */
+  String displayName();
+
+  /** JDBC 드라이버 클래스명. */
+  String driverClassName();
+
+  /** 드라이버가 클래스패스에 없을 때 사용자에게 보일 한국어 사유. */
+  String driverMissingMessage();
+
+  /** JDBC URL. 호스트·DB 이름은 호출자(요청 검증)가 정규식으로 미리 거른 값이어야 한다. */
+  String jdbcUrl(String host, int port, String database);
+
+  /** 풀 커넥션 유효성 검사 쿼리. */
+  String validationQuery();
+
+  /**
+   * 세션 초기화 문장 — 단일 문장이다. Hikari {@code connectionInitSql}(풀 커넥션)과 DDL 직결 커넥션의 {@code initSession} 이
+   * 같은 문장을 써서 두 경로의 세션이 같아진다.
+   */
+  String sessionInitSql();
+
+  /** Hikari 풀 이름의 앞부분({@code <prefix>-tenant-<id>-owner}). */
+  String poolNamePrefix();
+
+  /** 계정 자동 생성에 필요한 DBA 권한 이름 목록(부족분 안내에 그대로 보인다). */
+  List<String> requiredDbaPrivileges();
+
+  /** DBA 세션이 가진 권한 이름을 대문자 집합으로 읽는다. 조회 실패는 호출자가 처리한다. */
+  Set<String> readDbaPrivileges(Connection c) throws SQLException;
+
+  /**
+   * DBA 접속(계정 생성·연결 테스트)에 쓸 database. 접속 식별자가 필요한 백엔드(Tibero 의 SID)는 요청 값을 그대로, 아직 만들지 않았거나 권한이 없는
+   * database 에 붙으면 접속이 실패하는 백엔드(MySQL)는 빈 문자열(서버에만 접속)을 돌려준다.
+   */
+  String adminDatabase(String requestedDatabase);
+
+  /**
+   * 소유 계정 접속에 쓸 database. 스키마가 접속 뒤 계정 이름으로 정해지는 백엔드(Tibero)는 요청 값(SID)을 그대로, 「스키마 = database」인
+   * 백엔드(MySQL)는 소유 스키마 이름을 돌려준다.
+   */
+  String ownerConnectDatabase(String requestedDatabase, String ownerSchema);
+
+  /** 주어진 계정 이름 중 외부 DB 에 이미 있는 것을 돌려준다. 확인하지 못하면 예외 — 확인 못 한 채 진행하지 않게 한다. */
+  Set<String> findExistingAccounts(Connection c, Collection<String> usernames) throws SQLException;
+
+  /** 계정 접속 가능 여부 확인용 쿼리. */
+  String connectivitySql();
+
+  /** 접속 세션의 기본 스키마를 소유 스키마로 옮기는 문장. 그런 문장이 필요 없으면 비어 있다. */
+  Optional<String> useSchemaSql(String schemaName);
+
+  /** JDBC 오류를 Spring 예외 계층으로 바꾸는 번역기(null 을 돌려주면 분류 못 한 것이다). */
+  SQLExceptionTranslator errorTranslator();
+}

@@ -853,15 +853,80 @@ class TenantDataStoreSetupServiceTest {
             any());
   }
 
+  /** PostgreSQL 은 외부 DBA 연결 테스트 대상이 아니다 — 테스터를 부르지 않고 400 으로 거절한다. */
   @Test
-  void testConnection_nonTibero_400() {
+  void testConnection_postgres_400() {
     assertThatThrownBy(
             () ->
                 service.testConnection(
                     new DataStoreConnectionTestRequest(
-                        DataStoreBackend.MYSQL, "h", 3306, "d", DBA)))
+                        DataStoreBackend.POSTGRESQL, "h", 5432, "d", DBA)))
         .isInstanceOf(IllegalArgumentException.class);
     verifyNoInteractions(tester);
+  }
+
+  /** MySQL 요청도 Tibero 와 같이 테스터에 위임된다(WD-1510). */
+  @Test
+  void testConnection_mysql_delegatesToTester() {
+    when(features.isAvailable(DataStoreBackend.MYSQL)).thenReturn(true);
+    ConnectionTestResult ok = new ConnectionTestResult(true, "8.4.0", List.of(), "연결 성공");
+    when(tester.testDba(any(), eq("sys"), eq("Sup3rSecretDbaPw"))).thenReturn(ok);
+
+    ConnectionTestResult res =
+        service.testConnection(
+            new DataStoreConnectionTestRequest(DataStoreBackend.MYSQL, "h", 3306, "mysql", DBA));
+
+    assertThat(res).isSameAs(ok);
+    verify(tester)
+        .testDba(
+            eq(new ExternalDbTarget(DataStoreBackend.MYSQL, "h", 3306, "mysql")), any(), any());
+  }
+
+  /** MySQL 플래그가 꺼져 있으면 생성 경로와 같이 400 으로 거절하고 테스터는 부르지 않는다. */
+  @Test
+  void testConnection_mysqlDisabled_400_testerNotCalled() {
+    when(features.isAvailable(DataStoreBackend.MYSQL)).thenReturn(false);
+
+    assertThatThrownBy(
+            () ->
+                service.testConnection(
+                    new DataStoreConnectionTestRequest(
+                        DataStoreBackend.MYSQL, "h", 3306, "mysql", DBA)))
+        .isInstanceOfSatisfying(
+            CodedApiException.class,
+            e -> {
+              assertThat(e.status()).isEqualTo(HttpStatus.BAD_REQUEST);
+              assertThat(e.code()).isEqualTo("DATA_STORE_BACKEND_UNAVAILABLE");
+            });
+    verifyNoInteractions(tester);
+  }
+
+  /** MySQL SCRIPT 모드는 MySQL 계획의 스크립트를 돌려주고 테이블스페이스·Tibero 문법은 쓰지 않는다. */
+  @Test
+  void setUp_mysqlScript_returnsMysqlScriptWithoutTablespace() {
+    givenFakeEncryption();
+
+    SetupOutcome outcome =
+        service.setUp(
+            42L,
+            new DataStoreSetupRequest(
+                DataStoreBackend.MYSQL,
+                "h",
+                3306,
+                "mysql",
+                "IGNORED_TS",
+                DataStoreProvisionMode.SCRIPT,
+                null));
+
+    ArgumentCaptor<TenantDataStoreRow> row = ArgumentCaptor.forClass(TenantDataStoreRow.class);
+    verify(repository).insert(row.capture(), any());
+    assertThat(row.getValue().backend()).isEqualTo(DataStoreBackend.MYSQL);
+    assertThat(row.getValue().schemaName()).isEqualTo("GENIA_T42");
+    assertThat(row.getValue().tablespace()).isNull();
+    assertThat(outcome.setupScript().orElseThrow())
+        .contains("CREATE DATABASE `GENIA_T42`", "CREATE USER 'GENIA_T42'@'%'", "GRANT ALL")
+        .doesNotContain("TABLESPACE");
+    verifyNoInteractions(provisioner);
   }
 
   @Test

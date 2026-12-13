@@ -458,6 +458,47 @@ class ExternalStoreConnectionsTest {
     verify(repository, times(1)).find(1);
   }
 
+  /** MySQL 은 행의 database 열(요청 값)이 아니라 schemaName(=소유 database)으로 접속한다(WD-1510). */
+  @Test
+  void mysqlStore_connectsWithSchemaNameAsDatabase() throws Exception {
+    when(repository.find(1))
+        .thenReturn(
+            Optional.of(
+                new TenantDataStoreRow(
+                    1,
+                    DataStoreBackend.MYSQL,
+                    "h",
+                    3306,
+                    "ignored-requested-db",
+                    "GENIA_T1",
+                    null,
+                    DataStoreProvisionMode.DBA_AUTO,
+                    TenantDataStoreStatus.READY)));
+    when(repository.findAccounts(1))
+        .thenReturn(List.of(new StoredAccount(DataStoreAccountRole.OWNER, "GENIA_T1", "enc")));
+    pool(1, mock(Connection.class));
+
+    connections.withDml(1, x -> 1);
+
+    verify(factory)
+        .create(
+            eq(1L),
+            eq(new ExternalDbTarget(DataStoreBackend.MYSQL, "h", 3306, "GENIA_T1")),
+            eq("GENIA_T1"),
+            eq("plain-pw"));
+  }
+
+  /** MySQL 오류도 방언 번역기를 거쳐 중복 키로 바뀌고, 예외 메시지 작업 이름은 방언 표시 이름이다. */
+  @Test
+  void wrap_mysqlDuplicate_isDuplicateKey_withDialectTask() {
+    DataAccessException e =
+        ExternalStoreConnections.wrap(
+            ExternalBackendDialects.of(DataStoreBackend.MYSQL),
+            new SQLException("Duplicate entry", "23000", 1062));
+    assertThat(e).isInstanceOf(org.springframework.dao.DuplicateKeyException.class);
+    assertThat(e.getMessage()).startsWith("MySQL");
+  }
+
   @Test
   void lruEvictsIdlePoolBeyondMax() throws Exception {
     ready(1);
@@ -513,15 +554,15 @@ class ExternalStoreConnectionsTest {
   }
 
   @Test
-  void nonTiberoStore_illegalState() {
+  void postgresStore_illegalState() {
     when(repository.find(1))
         .thenReturn(
             Optional.of(
                 new TenantDataStoreRow(
                     1,
-                    DataStoreBackend.MYSQL,
+                    DataStoreBackend.POSTGRESQL,
                     "h",
-                    3306,
+                    5432,
                     "db",
                     "S",
                     null,
@@ -798,7 +839,9 @@ class ExternalStoreConnectionsTest {
   @ValueSource(ints = {-5074, -5111, -5113, -5114})
   void wrap_tiberoDataErrorCodes_becomeDataIntegrityViolation(int code) {
     DataAccessException e =
-        ExternalStoreConnections.wrap(new SQLException("JDBC" + code + ":", null, code));
+        ExternalStoreConnections.wrap(
+            ExternalBackendDialects.of(DataStoreBackend.TIBERO),
+            new SQLException("JDBC" + code + ":", null, code));
     assertThat(e)
         .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class)
         .isNotInstanceOf(org.springframework.dao.DuplicateKeyException.class);
@@ -813,7 +856,9 @@ class ExternalStoreConnectionsTest {
   @ValueSource(ints = {942, -8033})
   void wrap_tiberoTableNotFound_isUndefinedTable(int code) {
     DataAccessException e =
-        ExternalStoreConnections.wrap(new SQLException("table not found", null, code));
+        ExternalStoreConnections.wrap(
+            ExternalBackendDialects.of(DataStoreBackend.TIBERO),
+            new SQLException("table not found", null, code));
     assertThat(DataExceptionTranslator.isUndefinedTable(e)).isTrue();
   }
 

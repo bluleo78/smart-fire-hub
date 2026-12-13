@@ -1,6 +1,5 @@
 package com.smartfirehub.dataset.storage.external;
 
-import com.smartfirehub.dataset.storage.tibero.TiberoDialect;
 import com.smartfirehub.global.config.HikariTimeoutEvictionOverride;
 import com.zaxxer.hikari.HikariDataSource;
 import java.sql.Connection;
@@ -9,7 +8,7 @@ import javax.sql.DataSource;
 import org.springframework.stereotype.Component;
 
 /**
- * 테넌트 Tibero 소유 계정용 Hikari 풀·단발 커넥션 생성기(WD-74).
+ * 테넌트 외부 DB(Tibero 등) 소유 계정용 Hikari 풀·단발 커넥션 생성기(WD-74).
  *
  * <p>생성을 {@link ExternalStoreConnections} 에서 떼어 낸 이유: 단위 테스트에서 실제 Tibero 드라이버 없이 가짜 {@link
  * DataSource}· 커넥션으로 바꿔 끼우기 위해서다.
@@ -33,8 +32,9 @@ public class ExternalStorePoolFactory {
    */
   public DataSource create(
       long tenantId, ExternalDbTarget target, String username, String password) {
+    ExternalBackendDialect dialect = ExternalBackendDialects.of(target.backend());
     HikariDataSource ds = new HikariDataSource();
-    ds.setDriverClassName(TiberoDialect.DRIVER_CLASS);
+    ds.setDriverClassName(dialect.driverClassName());
     ds.setJdbcUrl(target.jdbcUrl());
     ds.setUsername(username);
     ds.setPassword(password);
@@ -44,12 +44,12 @@ public class ExternalStorePoolFactory {
     ds.setMinimumIdle(0);
     ds.setConnectionTimeout(10_000);
     ds.setIdleTimeout(600_000);
-    ds.setConnectionTestQuery(TiberoDialect.VALIDATION_QUERY);
-    // 커넥션마다 세션 NLS(날짜·타임스탬프 형식, 소수점 문자)를 고정한다 — DB·클라이언트 기본값에 따라 암묵 변환 결과가 달라지지 않게.
+    ds.setConnectionTestQuery(dialect.validationQuery());
+    // 커넥션마다 세션 설정(Tibero 는 NLS: 날짜·타임스탬프 형식, 소수점 문자)을 고정한다 — DB·클라이언트 기본값에 따라 암묵 변환 결과가 달라지지 않게.
     // DDL 직결 커넥션도 같은 문장을 실행한다(ExternalStoreConnections#initSession).
-    ds.setConnectionInitSql(TiberoDialect.SESSION_INIT_SQL);
+    ds.setConnectionInitSql(dialect.sessionInitSql());
     ds.setInitializationFailTimeout(-1);
-    ds.setPoolName("tibero-tenant-" + tenantId + "-owner");
+    ds.setPoolName(dialect.poolNamePrefix() + "-tenant-" + tenantId + "-owner");
     HikariTimeoutEvictionOverride.applyTo(ds);
     return ds;
   }

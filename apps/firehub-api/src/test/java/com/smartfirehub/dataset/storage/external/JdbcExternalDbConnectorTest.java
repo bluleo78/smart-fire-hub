@@ -29,10 +29,71 @@ class JdbcExternalDbConnectorTest {
     assertThat(TARGET.jdbcUrl()).isEqualTo("jdbc:tibero:thin:@192.168.179.80:8629:tibero");
   }
 
+  /** MySQL 타깃도 URL 을 만든다(WD-1510) — 예전에는 Tibero 가 아니면 예외였다. */
   @Test
-  void jdbcUrl_nonTibero_rejected() {
-    ExternalDbTarget mysql = new ExternalDbTarget(DataStoreBackend.MYSQL, "h", 3306, "d");
-    assertThatThrownBy(mysql::jdbcUrl).isInstanceOf(IllegalArgumentException.class);
+  void jdbcUrl_mysql() {
+    ExternalDbTarget mysql = new ExternalDbTarget(DataStoreBackend.MYSQL, "h", 3306, "GENIA_T7");
+    assertThat(mysql.jdbcUrl()).isEqualTo("jdbc:mysql://h:3306/GENIA_T7?connectTimeout=10000");
+  }
+
+  /** PostgreSQL 은 외부 저장소가 아니라 URL 을 만들지 않는다. */
+  @Test
+  void jdbcUrl_postgresql_rejected() {
+    ExternalDbTarget pg = new ExternalDbTarget(DataStoreBackend.POSTGRESQL, "h", 5432, "d");
+    assertThatThrownBy(pg::jdbcUrl).isInstanceOf(IllegalArgumentException.class);
+  }
+
+  /** DBA 용 대상 — MySQL 은 요청의 database 를 버려 서버에만 붙고(…/), Tibero 는 SID 가 필요해 그대로다. */
+  @Test
+  void forDba_mysql_dropsDatabase_tiberoUnchanged() {
+    ExternalDbTarget mysql = new ExternalDbTarget(DataStoreBackend.MYSQL, "h", 3306, "mysql");
+    assertThat(mysql.forDba().jdbcUrl()).isEqualTo("jdbc:mysql://h:3306/?connectTimeout=10000");
+    assertThat(mysql.forDba().database()).isEmpty();
+    assertThat(TARGET.forDba()).isEqualTo(TARGET);
+  }
+
+  /** MySQL 타깃의 접속도 MySQL 방언의 URL 로 접속 함수를 부른다. */
+  @Test
+  void open_mysql_usesMysqlUrl() throws Exception {
+    Connection conn = mock(Connection.class);
+    java.util.concurrent.atomic.AtomicReference<String> seen =
+        new java.util.concurrent.atomic.AtomicReference<>();
+    JdbcExternalDbConnector connector =
+        new JdbcExternalDbConnector(
+            PRESENT_CLASS,
+            Duration.ofSeconds(2),
+            (url, props) -> {
+              seen.set(url);
+              return conn;
+            });
+    try {
+      connector.open(new ExternalDbTarget(DataStoreBackend.MYSQL, "h", 3306, ""), "u", "p");
+      assertThat(seen.get()).isEqualTo("jdbc:mysql://h:3306/?connectTimeout=10000");
+    } finally {
+      connector.shutdown();
+    }
+  }
+
+  /** 드라이버 누락 메시지는 대상 백엔드 방언의 것이다. */
+  @Test
+  void open_mysql_missingDriver_mysqlMessage() {
+    JdbcExternalDbConnector connector =
+        new JdbcExternalDbConnector(
+            "com.smartfirehub.test.NoSuchMysqlDriver",
+            Duration.ofSeconds(2),
+            (url, props) -> {
+              throw new AssertionError("드라이버가 없으면 접속을 시도하지 않아야 한다");
+            });
+    try {
+      assertThatThrownBy(
+              () ->
+                  connector.open(
+                      new ExternalDbTarget(DataStoreBackend.MYSQL, "h", 3306, ""), "u", "p"))
+          .isInstanceOf(ExternalDbConnectionException.class)
+          .hasMessage("MySQL JDBC 드라이버가 설치되지 않았습니다");
+    } finally {
+      connector.shutdown();
+    }
   }
 
   /** 드라이버 없음 — 없는 클래스명을 주입해, 개발 머신에 실제 드라이버 jar 가 있어도 늘 같은 조건으로 검증한다. */

@@ -232,22 +232,6 @@ public final class TiberoDialect {
   /** JDBC 드라이버 클래스(드라이버 jar 는 로컬 libs 에서 선택적으로 가져온다). */
   public static final String DRIVER_CLASS = "com.tmax.tibero.jdbc.TbDriver";
 
-  /**
-   * 드라이버 클래스를 불러온다(초기화 포함 — 드라이버가 {@code DriverManager} 에 스스로 등록된다). 드라이버 jar 는 선택 사항이라 없을 수 있어, 기동
-   * 점검({@code TiberoDriverStartupCheck})과 외부 DB 접속({@code JdbcExternalDbConnector})이 같은 판정을 쓴다.
-   *
-   * @param driverClassName 드라이버 클래스명(운영은 {@link #DRIVER_CLASS}, 테스트는 없는 이름으로 누락을 재현)
-   * @return 불러왔으면 null, 못 불러왔으면 그 오류(없는 클래스·링크 오류)
-   */
-  public static Throwable loadDriver(String driverClassName) {
-    try {
-      Class.forName(driverClassName);
-      return null;
-    } catch (ClassNotFoundException | LinkageError e) {
-      return e;
-    }
-  }
-
   /** 커넥션 유효성 검사 쿼리(FROM 절이 필수라 DUAL 이 필요). */
   public static final String VALIDATION_QUERY = "SELECT 1 FROM DUAL";
 

@@ -100,6 +100,14 @@ class TiberoAccountPlanTest {
     assertThat(plan.dropStatement("GENIA_T5_RO")).isEqualTo("DROP USER \"GENIA_T5_RO\" CASCADE");
   }
 
+  /** 공통 인터페이스의 보상 문장 목록(WD-1510) — Tibero 는 계정 하나에 문장 하나다. */
+  @Test
+  void dropStatements_isSingleStatementList() {
+    TiberoAccountPlan plan = TiberoAccountPlan.of(TENANT, null, accounts());
+
+    assertThat(plan.dropStatements("U")).containsExactly("DROP USER \"U\" CASCADE");
+  }
+
   /** 스크립트 상단의 DROP 주석은 생성의 역순(S10 … RO, OWNER)이다 — 나중에 만든 계정부터 지운다. */
   @Test
   void script_dropHeaderIsReverseCreationOrder() {

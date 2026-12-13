@@ -80,7 +80,7 @@ class PlatformTenantDataStoreControllerTest extends IntegrationTestBase {
     }
   }
 
-  /** 테스트 프로필은 Tibero 플래그가 켜져 있다 — TIBERO 사용 가능, MYSQL 은 항상 불가. 순서도 고정. */
+  /** 테스트 프로필은 Tibero·MySQL 플래그가 모두 켜져 있다 — 둘 다 사용 가능. 순서도 고정. */
   @Test
   void backends_reflectsFeatureFlag() throws Exception {
     MockHttpServletResponse res =
@@ -97,7 +97,7 @@ class PlatformTenantDataStoreControllerTest extends IntegrationTestBase {
     assertThat(json.get(1).get("backend").asText()).isEqualTo("TIBERO");
     assertThat(json.get(1).get("available").asBoolean()).isTrue();
     assertThat(json.get(2).get("backend").asText()).isEqualTo("MYSQL");
-    assertThat(json.get(2).get("available").asBoolean()).isFalse();
+    assertThat(json.get(2).get("available").asBoolean()).isTrue();
   }
 
   /**
@@ -154,17 +154,36 @@ class PlatformTenantDataStoreControllerTest extends IntegrationTestBase {
         .doesNotContain("sslmode");
   }
 
-  /** TIBERO 가 아닌 백엔드는 JDBC URL 을 만들 수 없어 400. */
+  /** PostgreSQL 은 외부 DBA 연결 테스트 대상이 아니라 400 이다. */
   @Test
-  void test_mysqlBackend_400() throws Exception {
+  void test_postgresBackend_400() throws Exception {
     MockHttpServletResponse res =
         postJson(
             "/api/platform/tenants/data-store/test",
-            "{\"backend\":\"MYSQL\",\"host\":\"db.example.com\",\"port\":3306,"
+            "{\"backend\":\"POSTGRESQL\",\"host\":\"db.example.com\",\"port\":5432,"
                 + "\"database\":\"x\",\"credentials\":{\"username\":\"root\","
                 + "\"password\":\"pw\"}}");
 
     assertThat(res.getStatus()).isEqualTo(400);
+  }
+
+  /**
+   * MySQL 도 연결 테스트가 열려 있다(WD-1510) — 닫힌 포트면 500 이 아니라 200 + ok=false 이고 비밀번호는 응답에 없다. 루프백의 닫힌 포트라 DNS·네트워크에
+   * 기대지 않고 바로 거절된다.
+   */
+  @Test
+  void test_mysqlBackend_unreachable_200_okFalse() throws Exception {
+    MockHttpServletResponse res =
+        postJson(
+            "/api/platform/tenants/data-store/test",
+            "{\"backend\":\"MYSQL\",\"host\":\"127.0.0.1\",\"port\":1,"
+                + "\"database\":\"x\",\"credentials\":{\"username\":\"root\","
+                + "\"password\":\"TopSecretDbaPw1\"}}");
+
+    assertThat(res.getStatus()).isEqualTo(200);
+    String body = res.getContentAsString(StandardCharsets.UTF_8);
+    assertThat(objectMapper.readTree(body).get("ok").asBoolean()).isFalse();
+    assertThat(body).doesNotContain("TopSecretDbaPw1");
   }
 
   /** SCRIPT 생성 직후: PENDING, 계정 이름 12개, 응답 JSON 어디에도 password 가 들어간 키도 저장된 암호문 값도 없다. */

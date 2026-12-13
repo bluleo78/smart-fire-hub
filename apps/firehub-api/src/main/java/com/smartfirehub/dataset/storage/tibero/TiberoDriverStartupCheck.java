@@ -1,5 +1,6 @@
 package com.smartfirehub.dataset.storage.tibero;
 
+import com.smartfirehub.dataset.storage.external.ExternalBackendDialects;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -41,8 +42,8 @@ public class TiberoDriverStartupCheck {
     if (!tiberoEnabled) {
       return;
     }
-    // 외부 DB 접속과 같은 판정(TiberoDialect.loadDriver)으로 본다 — 여기서 통과하면 첫 접속에서도 드라이버를 찾는다.
-    Throwable e = TiberoDialect.loadDriver(driverClassName);
+    // 외부 DB 접속과 같은 판정(ExternalBackendDialects.loadDriver)으로 본다 — 여기서 통과하면 첫 접속에서도 드라이버를 찾는다.
+    Throwable e = ExternalBackendDialects.loadDriver(driverClassName);
     if (e != null) {
       log.error(
           "Tibero 저장소가 켜져 있지만 JDBC 드라이버({})가 없습니다 — 이미지의 libs/ 에 tibero jar 를 넣어야 합니다. (원인: {}: {})",

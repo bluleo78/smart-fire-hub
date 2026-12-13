@@ -1,6 +1,5 @@
 package com.smartfirehub.dataset.storage.external;
 
-import com.smartfirehub.dataset.storage.tibero.TiberoDialect;
 import jakarta.annotation.PreDestroy;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -21,9 +20,9 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 /**
- * JDBC 로 외부 DB(현재 Tibero)에 접속하는 구현(WD-73).
+ * JDBC 로 외부 DB(Tibero 등)에 접속하는 구현(WD-73). 드라이버·URL 은 대상 백엔드의 {@link ExternalBackendDialect} 가 정한다.
  *
- * <p>Tibero 드라이버는 클래스패스에 없을 수 있어 접속 전에 {@code Class.forName} 으로 확인하고, 없으면 명확한 한국어 사유를 낸다.
+ * <p>드라이버는 클래스패스에 없을 수 있어(Tibero 는 선택 jar) 접속 전에 {@code Class.forName} 으로 확인하고, 없으면 명확한 한국어 사유를 낸다.
  *
  * <p>접속 시간 제한은 {@code DriverManager.setLoginTimeout} 이 JVM 전역이라 쓰지 않는다. 대신 접속을 전용 데몬 스레드에서 실행하고
  * {@code Future.get(timeout)} 으로 기다린다. 시간이 지나면 작업을 취소(인터럽트)하고, 취소를 무시한 드라이버가 나중에 접속에 성공해도 그 커넥션을 닫아
@@ -38,7 +37,6 @@ import org.springframework.stereotype.Component;
 @Component
 public class JdbcExternalDbConnector implements ExternalDbConnector {
 
-  static final String DEFAULT_DRIVER_CLASS = TiberoDialect.DRIVER_CLASS;
   static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(10);
 
   /** 테스트에서 주입하는 접속 함수. SQLException 을 그대로 던질 수 있다. */
@@ -47,17 +45,19 @@ public class JdbcExternalDbConnector implements ExternalDbConnector {
     Connection connect(String url, Properties props) throws SQLException;
   }
 
+  /** 드라이버 클래스명 강제값. null 이면 대상 백엔드 방언의 드라이버를 쓴다(테스트가 없는 클래스명으로 누락을 재현할 때만 채운다). */
   private final String driverClassName;
+
   private final Duration timeout;
   private final ConnectFunction connect;
   private final ExecutorService executor;
 
-  /** 스프링용 기본 생성자: Tibero 드라이버, 10초, {@code DriverManager.getConnection}. */
+  /** 스프링용 기본 생성자: 백엔드별 드라이버, 10초, {@code DriverManager.getConnection}. */
   public JdbcExternalDbConnector() {
-    this(DEFAULT_DRIVER_CLASS, DEFAULT_TIMEOUT, DriverManager::getConnection);
+    this(null, DEFAULT_TIMEOUT, DriverManager::getConnection);
   }
 
-  /** 테스트용 생성자: 드라이버 클래스명·시간 제한·접속 함수를 주입한다. */
+  /** 테스트용 생성자: 드라이버 클래스명(null 이면 방언 기본)·시간 제한·접속 함수를 주입한다. */
   JdbcExternalDbConnector(String driverClassName, Duration timeout, ConnectFunction connect) {
     this.driverClassName = driverClassName;
     this.timeout = timeout;
@@ -92,16 +92,19 @@ public class JdbcExternalDbConnector implements ExternalDbConnector {
   private Connection openWithin(
       ExternalDbTarget target, String username, String password, Duration limit)
       throws ExternalDbConnectionException {
-    // 드라이버가 없으면 DriverManager 의 모호한 "No suitable driver" 대신 분명한 사유를 낸다.
-    if (TiberoDialect.loadDriver(driverClassName) != null) {
-      throw new ExternalDbConnectionException("Tibero JDBC 드라이버가 설치되지 않았습니다");
-    }
-    final String url;
+    final ExternalBackendDialect dialect;
     try {
-      url = target.jdbcUrl();
+      dialect = ExternalBackendDialects.of(target.backend());
     } catch (IllegalArgumentException e) {
       throw new ExternalDbConnectionException(e.getMessage());
     }
+    // 드라이버가 없으면 DriverManager 의 모호한 "No suitable driver" 대신 분명한 사유를 낸다.
+    String driver = driverClassName != null ? driverClassName : dialect.driverClassName();
+    if (ExternalBackendDialects.loadDriver(driver) != null) {
+      throw new ExternalDbConnectionException(dialect.driverMissingMessage());
+    }
+    // 방언 조회가 이미 외부 저장소 백엔드임을 확인했으므로 URL 생성은 예외 없이 끝난다.
+    final String url = dialect.jdbcUrl(target.host(), target.port(), target.database());
     Properties props = new Properties();
     props.setProperty("user", username);
     props.setProperty("password", password);

@@ -13,10 +13,11 @@ import com.smartfirehub.dataset.storage.TenantDataStoreStatus;
 import com.smartfirehub.dataset.storage.external.AccountCheck;
 import com.smartfirehub.dataset.storage.external.ConnectionTestResult;
 import com.smartfirehub.dataset.storage.external.DataStoreConnectionTester;
+import com.smartfirehub.dataset.storage.external.ExternalAccountPlan;
+import com.smartfirehub.dataset.storage.external.ExternalAccountPlans;
 import com.smartfirehub.dataset.storage.external.ExternalAccountProvisioner;
 import com.smartfirehub.dataset.storage.external.ExternalDbTarget;
 import com.smartfirehub.dataset.storage.tibero.PlannedAccount;
-import com.smartfirehub.dataset.storage.tibero.TiberoAccountPlan;
 import com.smartfirehub.global.exception.CodedApiException;
 import com.smartfirehub.platform.dto.DataStoreBackendOption;
 import com.smartfirehub.platform.dto.DataStoreConnectionTestRequest;
@@ -117,13 +118,8 @@ public class TenantDataStoreSetupService {
     if (request.backend() == DataStoreBackend.POSTGRESQL) {
       return;
     }
-    if (!features.isAvailable(request.backend())) {
-      // 플래그가 꺼진 백엔드나 MYSQL 은 고르지 못하게 막는다(R1).
-      throw new CodedApiException(
-          HttpStatus.BAD_REQUEST,
-          "DATA_STORE_BACKEND_UNAVAILABLE",
-          "사용할 수 없는 저장소 백엔드입니다: " + request.backend());
-    }
+    // 플래그가 꺼진 백엔드는 고르지 못하게 막는다(R1).
+    requireAvailable(request.backend());
     require(request.host() != null && !request.host().isBlank(), "host");
     require(request.port() != null, "port");
     require(request.database() != null && !request.database().isBlank(), "database");
@@ -159,8 +155,9 @@ public class TenantDataStoreSetupService {
     if (request == null || request.backend() == DataStoreBackend.POSTGRESQL) {
       return SetupOutcome.none();
     }
-    TiberoAccountPlan plan =
-        TiberoAccountPlan.generate(tenantId, request.tablespace(), passwordGenerator);
+    ExternalAccountPlan plan =
+        ExternalAccountPlans.generate(
+            request.backend(), tenantId, request.tablespace(), passwordGenerator);
     TenantDataStoreStatus status =
         request.mode() == DataStoreProvisionMode.DBA_AUTO
             ? TenantDataStoreStatus.READY
@@ -221,7 +218,7 @@ public class TenantDataStoreSetupService {
   }
 
   /** 계획의 계정을 저장용으로 바꾼다. 비밀번호는 암호화한 값만 담는다. */
-  private List<StoredAccount> toStoredAccounts(TiberoAccountPlan plan) {
+  private List<StoredAccount> toStoredAccounts(ExternalAccountPlan plan) {
     return plan.accounts().stream()
         .map(
             a -> new StoredAccount(a.role(), a.username(), encryptionService.encrypt(a.password())))
@@ -256,7 +253,7 @@ public class TenantDataStoreSetupService {
     private ExternalDbTarget target;
     private String dbaUsername;
     private String dbaPassword;
-    private TiberoAccountPlan plan;
+    private ExternalAccountPlan plan;
     private List<String> usernames;
 
     RollbackCompensation(
@@ -264,7 +261,7 @@ public class TenantDataStoreSetupService {
         ExternalDbTarget target,
         String dbaUsername,
         String dbaPassword,
-        TiberoAccountPlan plan,
+        ExternalAccountPlan plan,
         List<String> usernames) {
       this.provisioner = provisioner;
       this.target = target;
@@ -322,20 +319,40 @@ public class TenantDataStoreSetupService {
   }
 
   /**
-   * 생성 전 DBA 연결 테스트(R7). 기능 플래그와 무관하게 동작해 운영자가 도달 가능 여부를 먼저 확인할 수 있다.
+   * 생성 전 DBA 연결 테스트(R7). Tibero 는 기능 플래그와 무관하게 동작해 운영자가 도달 가능 여부를 먼저 확인할 수 있다. 그 밖의 외부 저장소(MySQL)는
+   * 생성 경로와 같이 플래그가 꺼져 있으면 사용할 수 없다 — 목록(backends)에서 불가인 백엔드가 연결 테스트만 되면 모순이기 때문이다.
    *
-   * <p>접속 실패는 예외가 아니라 {@code ok=false} 결과로 돌려준다. JDBC URL 을 만들 수 있는 백엔드는 Tibero 뿐이다.
+   * <p>접속 실패는 예외가 아니라 {@code ok=false} 결과로 돌려준다. 외부 저장소 백엔드(Tibero·MySQL)만 대상이며, 백엔드별 권한 확인은 테스터가 방언으로
+   * 처리한다.
    *
-   * @throws IllegalArgumentException Tibero 가 아닌 백엔드(400)
+   * @throws IllegalArgumentException 외부 저장소가 아닌 백엔드(PostgreSQL, 400)
+   * @throws CodedApiException 플래그가 꺼진 MySQL(400, {@code DATA_STORE_BACKEND_UNAVAILABLE})
    */
   public ConnectionTestResult testConnection(DataStoreConnectionTestRequest request) {
-    if (request.backend() != DataStoreBackend.TIBERO) {
+    if (request.backend() == DataStoreBackend.POSTGRESQL) {
       throw new IllegalArgumentException("연결 테스트를 지원하지 않는 저장소 백엔드입니다: " + request.backend());
+    }
+    // Tibero 는 R7 에 따라 플래그와 무관하다. 그 밖의 백엔드는 생성 경로(validate)와 같은 게이트를 건다.
+    if (request.backend() != DataStoreBackend.TIBERO) {
+      requireAvailable(request.backend());
     }
     ExternalDbTarget target =
         new ExternalDbTarget(request.backend(), request.host(), request.port(), request.database());
     DbaCredentials dba = request.credentials();
     return connectionTester.testDba(target, dba.username(), dba.password());
+  }
+
+  /**
+   * 기능 플래그가 꺼져 사용할 수 없는 백엔드면 400({@code DATA_STORE_BACKEND_UNAVAILABLE})으로 막는다. 생성 경로({@link
+   * #validate})와 연결 테스트({@link #testConnection})가 같은 게이트·같은 오류를 쓰게 한다.
+   */
+  private void requireAvailable(DataStoreBackend backend) {
+    if (!features.isAvailable(backend)) {
+      throw new CodedApiException(
+          HttpStatus.BAD_REQUEST,
+          "DATA_STORE_BACKEND_UNAVAILABLE",
+          "사용할 수 없는 저장소 백엔드입니다: " + backend);
+    }
   }
 
   /** 테넌트의 저장소 설정 조회. 행이 없으면 기본 PostgreSQL. 비밀번호·암호문은 싣지 않는다. */
@@ -448,8 +465,8 @@ public class TenantDataStoreSetupService {
           "DATA_STORE_NOT_PENDING",
           "스크립트 재발급은 PENDING 상태의 SCRIPT 모드 저장소에서만 할 수 있습니다");
     }
-    TiberoAccountPlan plan =
-        TiberoAccountPlan.generate(tenantId, row.tablespace(), passwordGenerator);
+    ExternalAccountPlan plan =
+        ExternalAccountPlans.generate(row.backend(), tenantId, row.tablespace(), passwordGenerator);
     repository.replacePasswords(tenantId, toStoredAccounts(plan));
     details.put("dataStoreBackend", row.backend().name());
     auditRecorder.record(
