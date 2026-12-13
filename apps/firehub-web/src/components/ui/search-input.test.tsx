@@ -114,6 +114,18 @@ describe('SearchInput', () => {
     expect(input.value).toBe('');
   });
 
+  it('(WD-1520) 값이 있으면 지우기 버튼은 32×32(h-8 w-8)이고 입력 여백은 pr-10 이다, 없으면 pr-10 이 아니다', () => {
+    const { rerender } = render(<SearchInput value="abc" onChange={() => {}} />);
+    const btn = screen.getByLabelText('검색어 지우기');
+    expect(btn.className).toContain('h-8 w-8');
+    expect(btn.className).not.toContain('h-6 w-6');
+    // WD-1520: 값이 있으면 오른쪽 여백 pr-10(40px = right-2 8 + 버튼 32) — 글자가 버튼 박스·호버 배경에 닿지 않는다
+    expect(screen.getByRole('textbox').className).toContain('pr-10');
+    // 값이 없으면 버튼이 없으니 여백도 pr-10 이 없어야 한다(버튼 자리에 남는 여백 없음)
+    rerender(<SearchInput value="" onChange={() => {}} />);
+    expect(screen.getByRole('textbox').className).not.toContain('pr-10');
+  });
+
   it('부모 초기화는 늦춘 입력을 취소', () => {
     const { calls, input } = setup(300, 'x');
     fireEvent.change(input, { target: { value: 'ab' } });

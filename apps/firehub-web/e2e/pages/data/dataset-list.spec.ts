@@ -422,6 +422,11 @@ test.describe('데이터셋 목록 페이지', () => {
     const clearBtn = page.getByRole('button', { name: '검색어 지우기' });
     await expect(clearBtn).toBeVisible();
 
+    // WD-1520: 지우기 버튼 최소 클릭 타겟 32×32 (디자인 가이드)
+    const rect = await clearBtn.boundingBox();
+    expect(rect!.width).toBeGreaterThanOrEqual(32);
+    expect(rect!.height).toBeGreaterThanOrEqual(32);
+
     // X 버튼 클릭 → input 값이 비워지고 X 버튼도 사라짐
     await clearBtn.click();
     await expect(searchBox).toHaveValue('');

@@ -821,6 +821,28 @@ test.describe('ModelOutline — 타입/관계 검색', () => {
     }
   });
 
+  // WD-1520: 지우기 버튼을 32×32 로 넓힌 뒤에도 h-8(32px) 검색칸 밖으로 세로로 삐져나오지 않는지 재기로 고정한다(WD-1519 로 32px 로 만든 자리).
+  test('지우기 버튼이 32px 검색칸 안에서 넘치지 않는 클릭 영역이다 (WD-1520)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await openEditMode(page);
+
+    // 개요 「타입 검색」에 글자 입력 → X 출현 → 박스·버튼 rect 를 잰다
+    const input = page.getByLabel('타입 검색');
+    await input.fill('build');
+    const clearBtn = page.getByRole('button', { name: '검색어 지우기' });
+    await expect(clearBtn).toBeVisible();
+    // 검색칸은 SearchInput 안에서 포지셔닝 기준이 되는 바깥 래퍼(h-8) — 지우기 버튼은 그 안의 절대 위치 자식이다
+    const box = await input.locator('..').boundingBox();
+    const btn = await clearBtn.boundingBox();
+    expect(box).not.toBeNull();
+    expect(btn).not.toBeNull();
+    // assert: 32×32 최소 타깃(MIN_HIT 헬퍼) + 칸 안 세로 경계
+    await expectMinHitTarget(clearBtn, '지우기 버튼');
+    expect(btn!.y).toBeGreaterThanOrEqual(box!.y - 0.5);
+    expect(btn!.y + btn!.height).toBeLessThanOrEqual(box!.y + box!.height + 0.5);
+  });
+
   // WD-1178: 0건 안내를 공용 SearchNoResult 로 — 검색어 인용 + 「검색 초기화」 + 초점 복귀.
   test('타입 검색 0건이면 검색어를 인용하고 검색 초기화로 되돌린 뒤 초점이 타입 검색에 간다 (WD-1178)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await setupAdminAuth(page);
