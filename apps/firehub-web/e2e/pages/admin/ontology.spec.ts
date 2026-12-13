@@ -80,6 +80,30 @@ test.describe('지식그래프 시각화 페이지', () => {
     }, key);
   };
 
+  // 간선 탭 대용 — 노드 탭(clickNode)과 같은 세 단서(선택 해제 → select → tap).
+  const clickEdge = async (page: Page, index: number) => {
+    await page.evaluate((i) => {
+      const cy = (window as unknown as {
+        __ontologyCy: {
+          $: (s: string) => { select(): void; unselect(): void };
+          edges: () => { eq: (n: number) => { select(): void; emit(e: string): void } };
+        };
+      }).__ontologyCy;
+      cy.$(':selected').unselect();
+      const edge = cy.edges().eq(i);
+      edge.select();
+      edge.emit('tap');
+    }, index);
+  };
+
+  // 캔버스에서 선택된 요소(노드·간선 모두)의 id — 간선 잔존을 확인하는 데 쓴다.
+  const selectedElementIds = (page: Page) =>
+    page.evaluate(() =>
+      (window as unknown as { __ontologyCy: { $: (s: string) => { map<T>(f: (e: { id(): string }) => T): T[] } } })
+        .__ontologyCy.$(':selected')
+        .map((e) => e.id()),
+    );
+
   // (WD-1282 평탄 모드) 타입 필터로 숨긴 노드는 캔버스에서 없어지지 않고 filtered-out(display:none)만 받는다 —
   // "아직 안 그려졌다"는 이 클래스로 본다(node.empty() 는 더이상 이 시점에 참이 아니다).
   const isNodeHidden = (page: Page, key: string) =>
@@ -525,8 +549,48 @@ test.describe('지식그래프 시각화 페이지', () => {
     expect(await selectedNodeIds(page)).toEqual([]);
 
     // 검색을 지운다 — 보이는 노드가 생기는 이 렌더가 요소 재생성 + 전체 레이아웃을 도는 비-빠른 경로다.
+    // (WD-1453 지적 2) 이 evaluate 안에서만 쓰는 최소 타입 — layoutstart 리스너 부착과 대상 고정에
+    // 필요한 메서드(one·boundingBox·getElementById의 empty/position/lock)만 표시한다.
+    type LayoutStartCy = {
+      one: (evt: 'layoutstart', fn: () => void) => void;
+      elements: () => {
+        not: (s: string) => { boundingBox: (o?: Record<string, boolean>) => { x1: number; y1: number; w: number; h: number } };
+      };
+      getElementById: (k: string) => {
+        empty: () => boolean;
+        position: (p: { x: number; y: number }) => void;
+        lock: () => void;
+      };
+    };
+    // (WD-1453 지적 2) 대상 시작 좌표를 고정한다 — 좌표 캐시가 비어 흩뿌림(Math.random)에서 시작하면
+    // 대상이 우연히 그래프 중심 50px 안에 놓여, 제품 동작이 맞아도 graphCenter 단언이 깨진다.
+    // layoutstart 에서 대상을 중심에서 멀리 두고 잠그면(제품은 layoutstop 에 전부 풀고 캐시에 담는다)
+    // fit 은 대상을 중앙에 올 수 없고, 중앙 이동이 살아 있을 때만 두 단언이 모두 통과한다.
+    await page.evaluate((key) => {
+      const w = window as unknown as { __ontologyCy?: LayoutStartCy; __wd1453LayoutStart?: boolean };
+      const cy = w.__ontologyCy;
+      // __ontologyCy 가 없으면 대상 고정이 조용히 빠진다 — 단언 없이 통과해 원인 모를 실패로 흘러,
+      // 대신 여기서 곧바로 실패해 노출한다(E2E 빌드에서만 노출되는 전역이라 없으면 환경 문제다).
+      if (!cy) throw new Error('__ontologyCy 가 없어 layoutstart 리스너를 걸 수 없다');
+      // 한 번만 — 고정·잠금은 레이아웃 한 번(전체 재배치)에만 필요하고, 리스너를 떼지 않으면 다음 배치에서
+      // 잠긴 노드가 다시 흩뿌림 좌표로 밀려 단언이 흔들린다.
+      cy.one('layoutstart', () => {
+        w.__wd1453LayoutStart = true; // 리스너가 실제로 불렸는지 표식 — 안 떠도 조용히 남지 않게(아래 폴링)
+        const bb = cy.elements().not('.filtered-out').boundingBox({ includeLabels: false });
+        const node = cy.getElementById(key);
+        if (node.empty()) return;
+        node.position({ x: bb.x1 + bb.w / 2 + 2000, y: bb.y1 + bb.h / 2 + 1200 });
+        node.lock();
+      });
+    }, equipment.key);
     await search.fill('');
     await expectNodeCount(page, graph.nodes.length);
+    // layoutstart 가 뜨지 않으면 고정이 빠지고 두 단언이 무작위 흩뿌림에 다시 기댄다 — 여기서 먼저 잡는다.
+    await expect
+      .poll(() => page.evaluate(() => (window as unknown as { __wd1453LayoutStart?: boolean }).__wd1453LayoutStart === true), {
+        timeout: 5000,
+      })
+      .toBe(true);
     await expect.poll(async () => selectedNodeIds(page), { timeout: 5000 }).toEqual([equipment.key]);
     // 배치·화면 맞춤(fit)이 중앙 이동을 덮지 않는지 — 배치가 끝난 뒤(layoutstop)에 옮기는지 단언한다.
     // fit 만 일어났다면 뷰포트 중앙에는 "그래프 전체의 중심"이 오고, 대상 노드는 우연히 중앙 근처에
@@ -560,6 +624,42 @@ test.describe('지식그래프 시각화 페이지', () => {
       return cy.$('node:selected').length;
     });
     expect(selectedCount).toBe(0);
+  });
+
+  // (WD-1453 지적 1) 서랍이 가리킬 수 없는 선택의 예외는 요약·묶기 그룹 노드(isGroup)뿐이다 —
+  // 평탄 모드에서 서랍이 닫힌 채(또는 서랍 노드가 필터로 숨은 채) 간선을 탭하면 선택이 풀려야 한다.
+  // 판정 태그: 탭은 page.evaluate 로 cytoscape 탭 경로를 부르는 대용이라 실제 포인터 입력이 없고( @input 아님 ),
+  // 재지 못하는 것은 캔버스 선택 상태다 — 묶기 선택 동기화 형제 테스트(요약 노드·접힌 자식)와 같이 @layout.
+  test('평탄 모드에서 서랍이 닫힌 채(또는 서랍 노드가 숨은 채) 간선을 탭하면 선택이 남지 않는다 (WD-1453 지적 1)', { tag: '@layout' }, async ({
+    authenticatedPage: page,
+  }) => {
+    const graph = createOntologyGraph();
+    const building = graph.nodes.find((n) => n.type === 'Building')!;
+    await setupOntologyMocks(page);
+    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('tab', { name: '그래프 탐색' }));
+    await page.getByRole('tab', { name: '그래프 탐색' }).click();
+    await expectNodeCount(page, graph.nodes.length);
+
+    // ① 서랍 닫힘 — 서랍을 연 뒤 닫아 selectedKey 없는 상태를 만든다.
+    await clickNode(page, building.key);
+    const drawer = page.getByTestId('node-detail-drawer');
+    await expect(drawer).toContainText(building.name);
+    await drawer.getByRole('button', { name: '닫기' }).click();
+    await expect(drawer).toHaveCount(0);
+
+    await clickEdge(page, 0);
+    expect(await selectedElementIds(page), '서랍이 닫힌 채 간선 선택이 남았다').toEqual([]);
+
+    // ② 서랍 노드가 필터로 숨은 채 — 서랍은 building 을 가리키고 캔버스에서는 숨어 있다.
+    await clickNode(page, building.key);
+    await expect(drawer).toContainText(building.name);
+    await page.getByTestId('type-filter-list').getByRole('button', { name: /^Building/ }).click();
+    // (WD-1453 리뷰 지적 2) 필터 반영은 useDeferredValue 로 한 프레임 밀린다 — 한 번만 읽으면 아직 안
+    // 가려진 순간을 잡아 거짓 실패할 수 있어, 숨김이 반영될 때까지 기다린 뒤 간선을 탭한다.
+    await expect.poll(async () => isNodeHidden(page, building.key), { timeout: 5000 }).toBe(true);
+    // 간선 0(incident1→building)은 building 과 함께 숨으므로, 사용자가 볼 수 있는 간선 1(incident1→cause)을 탭한다.
+    await clickEdge(page, 1);
+    expect(await selectedElementIds(page), '서랍 노드가 숨은 채 간선 선택이 남았다').toEqual([]);
   });
 
   test('인스펙터 좌측 핸들 드래그로 폭을 조절한다 @input', async ({ authenticatedPage: page }) => {

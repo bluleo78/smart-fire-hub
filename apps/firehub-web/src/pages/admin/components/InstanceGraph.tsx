@@ -583,15 +583,21 @@ export default function InstanceGraph(props: Props) {
         }
         return;
       }
-      // (WD-1398 지적 2) 서랍이 가리킬 수 없는 요소만 선택돼 있으면 되돌리지 않는다 — 요약 화면의
-      // 그룹 노드(grp:*)·간선에는 서랍 항목이 없어, 재동기화가 계속 되돌리면 사용자가 고른 것을
-      // 고를 수 없다. 단, 평탄 모드에서 서랍이 열린 채 간선을 탭하면 그 전에 일시로 비는 선택에서
-      // 아래 맞춤이 다시 돌아와 서랍 노드를 골라 간선 선택이 풀린다 — 예외로 실제로 남는 것은
-      // 요약 그룹 노드다. 서랍이 가리키는 실제 노드가 하나라도 함께 선택돼 있을 때만 아래 맞춤으로 간다.
+      // (WD-1398 지적 2) 서랍이 가리킬 수 없는 요소만 선택돼 있으면 되돌리지 않는다 — 요약·묶기 화면의
+      // grp:* 요약 노드와 합친 간선(agg:*)에는 서랍 항목이 없어, 재동기화가 계속 되돌리면 사용자가 고른
+      // 것을 고를 수 없다(WD-1453 리뷰 지적 1 — 요약·묶기에서는 WD-1398 지적 2 의 예전 판정을 그대로 둔다).
+      // 평탄 모드에서만 간선을 서랍 대상이 아닌 것으로 세어 WD-1453 지적 1 을 고친다 — 평탄 화면에는
+      // 그룹 노드가 없어 아래 맞춤을 onlyDrawerless 가 막는 일은 없다(서랍이 닫혔거나 서랍 노드가 필터로
+      // 숨은 채 간선을 탭하면 선택이 남아 서랍과 어긋난 표시가 그대로 남던 증상).
       const onlyDrawerless = (() => {
         const sel = cy.$(':selected');
         if (sel.length === 0) return false;
-        return sel.filter((el) => el.isEdge() || !nodeMapRef.current.has(el.id())).length === sel.length;
+        // 요약·묶기 화면 — 간선 또는 nodeMap 에 없는 요소(요약·묶기 그룹 노드)만 고른 것이면 되돌리지 않는다.
+        if (canvasGroupedRef.current) {
+          return sel.filter((el) => el.isEdge() || !nodeMapRef.current.has(el.id())).length === sel.length;
+        }
+        // 평탄 화면 — 예외는 그룹 노드뿐이다(평탄에는 없지만 방어). 간선이 섞였으면 되돌린다.
+        return sel.filter((el) => el.isNode() && el.data('isGroup') === true).length === sel.length;
       })();
       const key = selectedKeyRef.current;
       const target = key ? cy.getElementById(key) : null;
@@ -1031,8 +1037,9 @@ export default function InstanceGraph(props: Props) {
       pendingCenterSeqRef.current = -1;
       return;
     }
-    // (WD-1398 지적 2) 대상이 아직 안 그려졌으면 첫 재그리기까지 대기를 유지한다(그 재그리기 끝에서
-    // 없으면 대기를 버린다). 그려졌으면 여기서 바로 중앙으로 옮긴다.
+    // (WD-1398 지적 2) 여기까지 왔다는 건 대상이 캔버스에 있다는 뜻이다 — 보이면 지금 바로 중앙으로 옮기고,
+    // 필터로 아직 숨어 있으면(요소는 있는데 안 보임) 첫 재그리기까지 대기를 유지한다. 캔버스에 없는
+    // 대상(요약 화면에서의 실제 노드·접힌 번들 안 자식)의 대기는 위 단락에서 이미 버렸다.
     consumePendingCenter(false);
   }, [selectedKey, focusSeq]);
 
