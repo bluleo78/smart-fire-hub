@@ -146,6 +146,17 @@ public class JooqProactiveJobExecutionRepository implements ProactiveJobExecutio
         == 1;
   }
 
+  /** COMPLETED 행에만 발송 실패 메모를 쓴다 — 상태·결과·완료 시각은 그대로 두고, FAILED·진행 중 행은 덮지 않는다(WD-1508). */
+  @Override
+  public boolean updateDeliveryFailure(Long id, String errorMessage) {
+    return dsl.update(PROACTIVE_JOB_EXECUTION)
+            .set(PJE_ERROR_MESSAGE, errorMessage)
+            .where(PJE_ID.eq(id))
+            .and(PJE_STATUS.eq("COMPLETED"))
+            .execute()
+        == 1;
+  }
+
   /** 등록된 활성 실행만 하트비트를 갱신한다. RLS 때문에 호출자는 테넌트 컨텍스트 안에 있어야 한다. */
   @Override
   public int touchHeartbeat(Collection<Long> executionIds, LocalDateTime now) {

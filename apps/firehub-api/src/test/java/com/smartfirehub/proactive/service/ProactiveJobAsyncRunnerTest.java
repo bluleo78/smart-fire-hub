@@ -879,6 +879,173 @@ class ProactiveJobAsyncRunnerTest {
     verify(executionRepository).updateDeliveredChannels(EXECUTION_ID, List.of("EMAIL"));
   }
 
+  // ---------- WD-1508: 보낼 것이 있었는데 하나도 발송되지 않으면 완료 행에 사유를 남긴다 ----------
+
+  /** 아웃박스 경로 — 모든 enqueue 가 실패하면 COMPLETED 는 그대로 두고 사유(채널·첫 예외 메시지)만 기록한다. */
+  @Test
+  void execute_outboxPath_allEnqueueFail_recordsDeliveryFailure() {
+    stubResultForDelivery();
+    org.springframework.test.util.ReflectionTestUtils.setField(
+        runner, "notificationOutboxEnabled", true);
+    stubJobWithConfig(
+        Map.of("channels", List.of(Map.of("type", "CHAT", "recipientUserIds", List.of(10)))));
+    doThrow(new IllegalStateException("redis down")).when(notificationDispatcher).enqueue(any());
+
+    runner.executeJob(JOB_ID, USER_ID, null);
+
+    ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
+    verify(executionRepository, times(1))
+        .updateDeliveryFailure(eq(EXECUTION_ID), message.capture());
+    assertThat(message.getValue()).startsWith("리포트 발송 실패 — 보낼 채널 ");
+    assertThat(message.getValue())
+        .isEqualTo("리포트 발송 실패 — 보낼 채널 1개(CHAT) 모두 실패: redis down");
+    verify(executionRepository, never()).updateDeliveredChannels(any(), any());
+    verify(executionRepository, never()).updateError(any(), any());
+  }
+
+  /** 아웃박스 경로 — 예외에 메시지가 없으면(NPE 등) 사유 끝에 예외 클래스 이름을 넣어 원인이 비지 않게 한다. */
+  @Test
+  void execute_outboxPath_allEnqueueFailWithoutMessage_usesExceptionClassName() {
+    stubResultForDelivery();
+    org.springframework.test.util.ReflectionTestUtils.setField(
+        runner, "notificationOutboxEnabled", true);
+    stubJobWithConfig(
+        Map.of("channels", List.of(Map.of("type", "CHAT", "recipientUserIds", List.of(10)))));
+    doThrow(new NullPointerException()).when(notificationDispatcher).enqueue(any());
+
+    runner.executeJob(JOB_ID, USER_ID, null);
+
+    verify(executionRepository)
+        .updateDeliveryFailure(
+            EXECUTION_ID, "리포트 발송 실패 — 보낼 채널 1개(CHAT) 모두 실패: NullPointerException");
+  }
+
+  /** 아웃박스 경로 — 앞 묶음은 적재되고 뒤 묶음만 실패하면 일부 성공이라 메모 없이 성공 채널만 기록한다. */
+  @Test
+  void execute_outboxPath_partialEnqueueFail_noDeliveryFailure() {
+    stubResultForDelivery();
+    org.springframework.test.util.ReflectionTestUtils.setField(
+        runner, "notificationOutboxEnabled", true);
+    stubJobWithConfig(
+        Map.of(
+            "channels",
+            List.of(
+                Map.of(
+                    "type", "CHAT",
+                    "recipientUserIds", List.of(10, 20),
+                    "recipientEmails", List.of()))));
+    // 수신자 판정이 갈려(10 VISIBLE, 20 BLOCKED) 요청이 두 묶음으로 나뉜다 — 첫 enqueue 는 성공, 둘째는 실패
+    when(reportDeliveryAccessResolver.resolveRecipients(eq(EXECUTION_ID), any()))
+        .thenReturn(
+            Map.of(
+                USER_ID,
+                ReportDeliveryAccess.VISIBLE,
+                10L,
+                ReportDeliveryAccess.VISIBLE,
+                20L,
+                ReportDeliveryAccess.BLOCKED));
+    doNothing()
+        .doThrow(new IllegalStateException("redis down"))
+        .when(notificationDispatcher)
+        .enqueue(any());
+
+    runner.executeJob(JOB_ID, USER_ID, null);
+
+    verify(notificationDispatcher, times(2)).enqueue(any());
+    verify(executionRepository, never()).updateDeliveryFailure(any(), any());
+    verify(executionRepository).updateDeliveredChannels(EXECUTION_ID, List.of("CHAT"));
+  }
+
+  /** 아웃박스 경로 — 보낼 요청이 처음부터 없으면(수신자 모두 걸러짐) 실패가 아니라 기록하지 않는다. */
+  @Test
+  void execute_outboxPath_noRequests_noDeliveryFailure() {
+    stubResultForDelivery();
+    org.springframework.test.util.ReflectionTestUtils.setField(
+        runner, "notificationOutboxEnabled", true);
+    stubJobWithConfig(
+        Map.of("channels", List.of(Map.of("type", "EMAIL", "recipientUserIds", List.of(10, 20)))));
+    when(recipientResolver.activeUsers(List.of(10L, 20L))).thenReturn(List.of());
+
+    runner.executeJob(JOB_ID, USER_ID, null);
+
+    verify(notificationDispatcher, never()).enqueue(any());
+    verify(executionRepository, never()).updateDeliveryFailure(any(), any());
+  }
+
+  /** 직접 경로 — 시도한 채널이 모두 deliver 예외면 채널 수·목록(시도 순서)·첫 예외 메시지로 사유를 기록한다. */
+  @Test
+  void execute_directPath_allDeliverFail_recordsDeliveryFailure() {
+    stubResultForDelivery();
+    DeliveryChannel emailChannel = mock(DeliveryChannel.class);
+    lenient().when(emailChannel.type()).thenReturn("EMAIL");
+    org.springframework.test.util.ReflectionTestUtils.setField(
+        runner, "deliveryChannels", List.of(chatChannel, emailChannel));
+    stubJobWithConfig(Map.of("channels", List.of(Map.of("type", "CHAT"), Map.of("type", "EMAIL"))));
+    doThrow(new IllegalStateException("chat boom"))
+        .when(chatChannel)
+        .deliver(any(), any(), any(), any());
+    doThrow(new IllegalStateException("mail boom"))
+        .when(emailChannel)
+        .deliver(any(), any(), any(), any());
+
+    runner.executeJob(JOB_ID, USER_ID, null);
+
+    verify(executionRepository)
+        .updateDeliveryFailure(
+            EXECUTION_ID, "리포트 발송 실패 — 보낼 채널 2개(CHAT, EMAIL) 모두 실패: chat boom");
+    verify(executionRepository, never()).updateDeliveredChannels(any(), any());
+    verify(executionRepository, never()).updateError(any(), any());
+  }
+
+  /** 직접 경로 — 한 채널이라도 성공하면 메모 없이 성공 채널만 기록한다. */
+  @Test
+  void execute_directPath_partialDeliverFail_noDeliveryFailure() {
+    stubResultForDelivery();
+    DeliveryChannel emailChannel = mock(DeliveryChannel.class);
+    lenient().when(emailChannel.type()).thenReturn("EMAIL");
+    org.springframework.test.util.ReflectionTestUtils.setField(
+        runner, "deliveryChannels", List.of(chatChannel, emailChannel));
+    stubJobWithConfig(Map.of("channels", List.of(Map.of("type", "CHAT"), Map.of("type", "EMAIL"))));
+    doThrow(new IllegalStateException("mail boom"))
+        .when(emailChannel)
+        .deliver(any(), any(), any(), any());
+
+    runner.executeJob(JOB_ID, USER_ID, null);
+
+    verify(executionRepository, never()).updateDeliveryFailure(any(), any());
+    verify(executionRepository).updateDeliveredChannels(EXECUTION_ID, List.of("CHAT"));
+  }
+
+  /** 직접 경로 — config 채널과 맞는 등록 채널이 없으면 시도한 것이 없으니 실패로 기록하지 않는다. */
+  @Test
+  void execute_directPath_noMatchingChannel_noDeliveryFailure() {
+    stubResultForDelivery();
+    stubJobWithConfig(Map.of("channels", List.of(Map.of("type", "EMAIL"))));
+
+    runner.executeJob(JOB_ID, USER_ID, null);
+
+    verify(chatChannel, never()).deliver(any(), any(), any(), any());
+    verify(executionRepository, never()).updateDeliveryFailure(any(), any());
+  }
+
+  /** 메모 쓰기가 예외를 던져도 실행은 COMPLETED 그대로 — 바깥 catch 로 새어 FAILED 가 되면 안 된다. */
+  @Test
+  void execute_deliveryFailureWriteThrows_keepsCompleted() {
+    stubResultForDelivery();
+    stubJobWithConfig(Map.of("channels", List.of(Map.of("type", "CHAT"))));
+    doThrow(new IllegalStateException("chat boom"))
+        .when(chatChannel)
+        .deliver(any(), any(), any(), any());
+    when(executionRepository.updateDeliveryFailure(any(), any()))
+        .thenThrow(new IllegalStateException("db down"));
+
+    runner.executeJob(JOB_ID, USER_ID, null);
+
+    verify(executionRepository).updateDeliveryFailure(eq(EXECUTION_ID), anyString());
+    verify(executionRepository).updateResult(eq(EXECUTION_ID), eq("COMPLETED"), any(), any());
+    verify(executionRepository, never()).updateError(any(), any());
+  }
+
   /**
    * WD-1469·WD-1504: 받을 수 있는지 판정이 실패하면 정지 여부를 모르는 사람에게 보내지 않는다(fail-closed) — enqueue·전달 기록 없이, 실행은
    * COMPLETED 가 아니라 사용자용 문구로 FAILED 가 된다(예전에는 COMPLETED 로 남아 화면이 성공으로 보였다).

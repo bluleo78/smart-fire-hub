@@ -27,11 +27,12 @@ import { useLoadMoreAnnounce } from '@/hooks/useLoadMoreAnnounce';
 import { useLoadMoreLimit } from '@/hooks/useLoadMoreLimit';
 import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { isForbiddenError } from '@/lib/api-error';
-import { getExecutionDisplayStatus } from '@/lib/error-classifier';
+import { getExecutionDisplayStatus, isDeliveryFailed } from '@/lib/error-classifier';
 import { formatDuration, getExecutionStatusType, getStatusLabel, timeAgo } from '@/lib/formatters';
 import { formatInstantInZone } from '@/lib/next-run';
 import { rowClickProps } from '@/lib/row-click';
 
+import { DeliveryFailedBadge } from '../components/DeliveryFailedBadge';
 import { ProactiveReadForbiddenNotice } from '../components/ProactiveReadForbiddenNotice';
 
 interface JobExecutionsTabProps {
@@ -180,6 +181,8 @@ export default function JobExecutionsTab({ jobId, timezone }: JobExecutionsTabPr
                           {ch}
                         </Badge>
                       ))}
+                      {/* 발송 실패(WD-1508): isDeliveryFailed 참고 — 상태 칸은 「완료」 그대로, 이 칸에만 알린다. 사유는 실행 상세에서 본다. */}
+                      {isDeliveryFailed(exec) && <DeliveryFailedBadge className="text-xs" />}
                     </div>
                   </TableCell>
                 </TableRow>

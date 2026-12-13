@@ -34,7 +34,7 @@ import { offlineListMessage, type OfflinePausedState } from '@/hooks/useOnlineSt
 import { extractApiError, isRetryableLoadError } from '@/lib/api-error';
 import { cronTooFrequentMessage } from '@/lib/cron-frequency';
 import { cronToLabel } from '@/lib/cron-label';
-import { getExecutionDisplayStatus } from '@/lib/error-classifier';
+import { getExecutionDisplayStatus, isDeliveryFailed } from '@/lib/error-classifier';
 import { getStatusBadgeVariant, getStatusLabel, parseUtcDate } from '@/lib/formatters';
 import { formatInstantInZone, formatNextRunWithZone, isUnscheduledJob } from '@/lib/next-run';
 import { hasVisibleText } from '@/lib/text-rules';
@@ -51,6 +51,7 @@ import {
 
 import { isAnomalyTrigger } from '../anomaly-trigger';
 import ChannelRecipientEditor from '../components/ChannelRecipientEditor';
+import { DeliveryFailedBadge } from '../components/DeliveryFailedBadge';
 import { SectionPreview } from '../components/SectionPreview';
 import { hasNoDeliverableChannel, hasUnsupportedChannel, resolveChannelList } from '../default-channels';
 
@@ -457,17 +458,26 @@ export default function JobOverviewTab({
           // 의도된 건너뜀(서버는 FAILED 로 남김)은 실행 상세와 같게 회색 「건너뜀」 뱃지 + 중립 톤 사유로 보인다 (WD-191)
           const displayStatus = getExecutionDisplayStatus(job.lastExecution.status, job.lastExecution.errorMessage);
           const isSkipped = displayStatus === 'SKIPPED';
+          // 발송 실패(WD-1508): isDeliveryFailed 참고 — 상태 뱃지는 「완료」 그대로, 사유 글자만 빨강 대신 주황이다.
+          const deliveryFailed = isDeliveryFailed(job.lastExecution);
+          const reasonTone = isSkipped
+            ? 'text-muted-foreground'
+            : deliveryFailed
+              ? 'text-caution'
+              : 'text-destructive';
           return (
             <div className="rounded-lg border p-4 space-y-2">
               {/* 같은 h2 20px 섹션 제목 (WD-811) */}
               <h2 className="text-xl leading-7 font-semibold">마지막 실행 상태</h2>
-              <div className="flex items-center gap-2">
+              {/* flex-wrap + break-words: 모바일(390px)에서 긴 사유가 칸 밖으로 뻗지 않고 줄바꿈되게 한다 */}
+              <div className="flex flex-wrap items-center gap-2">
                 <Badge variant={getStatusBadgeVariant(displayStatus)}>
                   {getStatusLabel(displayStatus)}
                 </Badge>
+                {deliveryFailed && <DeliveryFailedBadge />}
                 {job.lastExecution.errorMessage && (
                   <span
-                    className={isSkipped ? 'text-sm text-muted-foreground' : 'text-sm text-destructive'}
+                    className={`min-w-0 break-words text-sm ${reasonTone}`}
                     data-testid="last-execution-reason"
                   >
                     {job.lastExecution.errorMessage}

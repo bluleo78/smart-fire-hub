@@ -232,6 +232,52 @@ abstract class ProactiveJobExecutionRepositoryContractTest extends TenantPairCon
     assertThat(execution.result()).containsEntry("htmlContent", "<h1>body</h1>");
   }
 
+  /** 발송이 전부 실패한 완료 실행에 메모만 남기고 상태·결과·완료 시각은 그대로 둔다(WD-1508). */
+  @Test
+  @DisplayName("updateDeliveryFailure 는 완료 실행에 오류 메시지만 쓰고 상태·결과·완료 시각은 유지한다")
+  void updateDeliveryFailure_completedRow_writesMessageKeepsStatus() {
+    long id = reportInA(job(tenantA, userA, "발송 실패 잡"), "제목", "요약");
+    ProactiveExecutionStored before = fx.proactiveExecutionStored(id);
+
+    assertThat(inA(() -> repository().updateDeliveryFailure(id, "발송 실패: 수신자 없음"))).isTrue();
+
+    ProactiveJobExecutionResponse execution = inA(() -> repository().findById(id)).orElseThrow();
+    assertThat(execution.status()).isEqualTo("COMPLETED");
+    assertThat(execution.errorMessage()).isEqualTo("발송 실패: 수신자 없음");
+    assertThat(execution.result()).containsEntry("htmlContent", "<h1>body</h1>");
+    ProactiveExecutionStored after = fx.proactiveExecutionStored(id);
+    assertThat(after.completedAt()).as("완료 시각 유지").isEqualTo(before.completedAt());
+    assertThat(inB(() -> repository().updateDeliveryFailure(id, "다른 테넌트"))).as("다른 테넌트").isFalse();
+  }
+
+  /** 정리기가 FAILED 로 닫은 실행을 발송 실패 메모가 덮거나 되살리면 안 된다. */
+  @Test
+  @DisplayName("updateDeliveryFailure 는 이미 FAILED 인 실행을 덮지 않는다")
+  void updateDeliveryFailure_failedRow_doesNotRevive() {
+    long id = createInA(job(tenantA, userA, "실패 행 잡"));
+    runA(() -> repository().updateError(id, "api 가 재시작되어 실행이 중단되었습니다"));
+
+    assertThat(inA(() -> repository().updateDeliveryFailure(id, "발송 실패"))).isFalse();
+
+    ProactiveExecutionStored stored = fx.proactiveExecutionStored(id);
+    assertThat(stored.status()).isEqualTo("FAILED");
+    assertThat(stored.errorMessage()).isEqualTo("api 가 재시작되어 실행이 중단되었습니다");
+  }
+
+  @Test
+  @DisplayName("updateDeliveryFailure 는 진행 중이거나 없는 실행이면 false 이고 아무것도 쓰지 않는다")
+  void updateDeliveryFailure_runningRow_returnsFalse() {
+    long id = createInA(job(tenantA, userA, "진행 중 잡"));
+    assertThat(inA(() -> repository().updateStatus(id, "RUNNING", utcNowMicros(), null))).isTrue();
+
+    assertThat(inA(() -> repository().updateDeliveryFailure(id, "발송 실패"))).isFalse();
+    assertThat(inA(() -> repository().updateDeliveryFailure(-1L, "발송 실패"))).isFalse();
+
+    ProactiveExecutionStored stored = fx.proactiveExecutionStored(id);
+    assertThat(stored.status()).isEqualTo("RUNNING");
+    assertThat(stored.errorMessage()).isNull();
+  }
+
   /** 시스템이 쓰는 오류 열은 Tibero 바이트 한도 때문에 잘릴 수 있다 — 계약은 「원문의 앞부분」이다(jOOQ 는 자르지 않는다). */
   @Test
   @DisplayName("updateError 의 긴 한글 오류 메시지는 원문의 앞부분으로 저장된다")
