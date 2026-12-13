@@ -1,0 +1,77 @@
+/**
+ * JobExecutionsTab — 리포트 발송 실패(WD-1508) 표시.
+ *
+ * 완료됐지만 전달된 채널이 하나도 없고 사유(errorMessage)가 있는 실행은 「전달 채널」 칸에 주황 「보내지 못함」 뱃지를 보인다.
+ * 상태 칸은 「완료」(초록) 그대로다. 채널이 있는 실행·실패·건너뜀은 지금과 같아야 한다.
+ */
+import { screen, within } from '@testing-library/react';
+import { http, HttpResponse } from 'msw';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { authHandlers } from '@/test/msw/baseHandlers';
+import { renderScreen } from '@/test/renderScreen';
+
+import { createJobExecution } from '../../../../e2e/factories/ai-insight.factory';
+import JobExecutionsTab from './JobExecutionsTab';
+
+const API = '/api/v1';
+
+/** 주어진 실행들로 실행 이력 탭을 띄운다 */
+function renderTab(executions: ReturnType<typeof createJobExecution>[]) {
+  return renderScreen(<JobExecutionsTab jobId={1} timezone="Asia/Seoul" />, {
+    path: '/ai-insights/jobs/1',
+    handlers: [
+      ...authHandlers({ permissions: ['proactive:read'] }),
+      http.get(`${API}/proactive/jobs/1/executions`, () => HttpResponse.json(executions)),
+    ],
+  });
+}
+
+/** 실행 id 의 행 — 시작 시각 링크의 주소로 찾는다 */
+async function findRow(id: number) {
+  const link = await screen.findByRole('link', { name: (_, el) => (el as HTMLAnchorElement).href.endsWith(`/executions/${id}`) });
+  return within(link.closest('tr') as HTMLElement);
+}
+
+describe('JobExecutionsTab 발송 실패 표시 (WD-1508)', () => {
+  beforeEach(() => {
+    // Table 래퍼가 넘침 감지에 ResizeObserver 를 쓰는데 jsdom 에는 없다
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  });
+
+  it('채널이 비고 사유가 있는 완료 실행은 「완료」 상태 옆이 아니라 전달 채널 칸에 주황 「보내지 못함」을 보인다', async () => {
+    renderTab([
+      createJobExecution({ id: 11, status: 'COMPLETED', deliveredChannels: [], errorMessage: '이메일 발송 실패: SMTP 연결 거부' }),
+    ]);
+    const row = await findRow(11);
+
+    const badge = row.getByText('보내지 못함');
+    expect(badge).toBeInTheDocument();
+    // 주황 계열(caution 토큰) — 빨강(destructive)이 아니다
+    expect(badge.className).toContain('text-caution');
+    expect(badge.className).not.toContain('text-destructive');
+    // 상태는 그대로 「완료」
+    expect(row.getByText('완료')).toBeInTheDocument();
+  });
+
+  it('채널이 있는 완료 실행은 채널만 보이고 「보내지 못함」이 없다', async () => {
+    renderTab([createJobExecution({ id: 12, status: 'COMPLETED', deliveredChannels: ['EMAIL'], errorMessage: null })]);
+    const row = await findRow(12);
+    expect(row.getByText('EMAIL')).toBeInTheDocument();
+    expect(row.queryByText('보내지 못함')).not.toBeInTheDocument();
+  });
+
+  it('실패·건너뜀 실행은 「보내지 못함」이 없고 상태 뱃지가 그대로다', async () => {
+    renderTab([
+      createJobExecution({ id: 13, status: 'FAILED', deliveredChannels: [], errorMessage: 'AI 호출 실패' }),
+      createJobExecution({ id: 14, status: 'FAILED', deliveredChannels: [], errorMessage: '작업 주인이 정지되어 실행하지 않았습니다.' }),
+    ]);
+    const failed = await findRow(13);
+    expect(failed.queryByText('보내지 못함')).not.toBeInTheDocument();
+    expect(failed.getByText('실패')).toBeInTheDocument();
+
+    const skipped = await findRow(14);
+    expect(skipped.queryByText('보내지 못함')).not.toBeInTheDocument();
+    expect(skipped.getByText('건너뜀')).toBeInTheDocument();
+  });
+});

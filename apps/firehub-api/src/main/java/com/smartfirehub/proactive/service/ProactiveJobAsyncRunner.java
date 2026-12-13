@@ -135,6 +135,26 @@ public class ProactiveJobAsyncRunner {
     runJob(jobId, userId, anomaly);
   }
 
+  /** 요청 수신자들의 requestedChannels 이름을 중복 없이(삽입 순서 유지) {@code into} 에 더한다. */
+  private static void addRequestedChannels(
+      List<String> into, com.smartfirehub.notification.NotificationRequest request) {
+    for (com.smartfirehub.notification.Recipient recipient : request.recipients()) {
+      for (com.smartfirehub.notification.ChannelType channelType : recipient.requestedChannels()) {
+        if (!into.contains(channelType.name())) {
+          into.add(channelType.name());
+        }
+      }
+    }
+  }
+
+  /**
+   * 발송 실패 사유 문구에 넣을 예외 설명 — 메시지가 없는 예외(NPE 등)는 원인이 통째로 사라지지 않게 예외 클래스 이름으로 대신한다.
+   */
+  private static String describeFailure(Exception e) {
+    String message = e.getMessage();
+    return (message == null || message.isBlank()) ? e.getClass().getSimpleName() : message;
+  }
+
   private void runJob(Long jobId, Long userId, AnomalyEvent anomaly) {
     // 슬롯 획득(중복 실행 방지)은 ProactiveJobService.startRun() 이 제출 전에 동기로 한다(WD-778) —
     // @Async 특성상 이 메서드 내부에서 throw한 예외는 호출자에게 전파되지 않기 때문이다.
@@ -306,7 +326,15 @@ public class ProactiveJobAsyncRunner {
         // notification.outbox.enabled=true → 새 Dispatcher 경로 (비동기 Outbox + Worker).
         // false → 기존 직접 호출 경로 유지 (회귀 안전, Stage 1 마이그레이션 중).
         List<String> deliveredChannels = new ArrayList<>();
+        // 발송 실패 판정용(WD-1508) — 보내려고 시도한 채널(중복 없이 시도 순서)과 첫 예외 메시지.
+        // 일부라도 전달되면 기록하지 않고, 시도가 있었는데 전달된 채널이 없을 때만 완료 행에 사유를 남긴다.
+        List<String> attemptedChannels = new ArrayList<>();
+        String firstDeliveryError = null;
         if (notificationOutboxEnabled) {
+          // 시도한 채널 = 모든 요청 수신자의 requestedChannels 합 — 적재가 전부 실패해도 어떤 채널로 보내려 했는지 알려야 한다.
+          for (com.smartfirehub.notification.NotificationRequest notifRequest : notifRequests) {
+            addRequestedChannels(attemptedChannels, notifRequest);
+          }
           // 수신자 판정(WD-1459)별로 payload 를 나눈 요청을 각각 enqueue 한다 — 못 보는 수신자의 outbox 행에는 원문이 저장되지 않는다.
           // 요청마다 따로 try 한다: 뒤 묶음이 실패해도 이미 적재된 앞 묶음의 채널은 deliveredChannels 에 남겨야 기록이 거짓이 되지 않는다.
           // Outbox 경로에서는 즉시 발송 전이라 deliveredChannels를 확정할 수 없다 — 적재에 성공한 요청의 채널만 담는다.
@@ -314,15 +342,11 @@ public class ProactiveJobAsyncRunner {
           for (com.smartfirehub.notification.NotificationRequest notifRequest : notifRequests) {
             try {
               notificationDispatcher.enqueue(notifRequest);
-              for (com.smartfirehub.notification.Recipient recipient : notifRequest.recipients()) {
-                for (com.smartfirehub.notification.ChannelType channelType :
-                    recipient.requestedChannels()) {
-                  if (!deliveredChannels.contains(channelType.name())) {
-                    deliveredChannels.add(channelType.name());
-                  }
-                }
-              }
+              addRequestedChannels(deliveredChannels, notifRequest);
             } catch (Exception e) {
+              if (firstDeliveryError == null) {
+                firstDeliveryError = describeFailure(e);
+              }
               log.warn(
                   "NotificationDispatcher enqueue failed for job {} (수신자 {}명 묶음 — 이 묶음의 채널은 기록하지 않는다): {}",
                   jobId,
@@ -337,10 +361,16 @@ public class ProactiveJobAsyncRunner {
             // 비지 않는다.
             // 비는 경우는 목록이 아닌 값·type 없는 항목뿐일 때이고, 그때는 아무 데도 보내지 않는 게 맞다(예전 「비면 전부」는 아웃박스 경로와 갈렸다).
             if (configChannels.contains(channel.type())) {
+              if (!attemptedChannels.contains(channel.type())) {
+                attemptedChannels.add(channel.type());
+              }
               try {
                 channel.deliver(job, executionId, result, audience);
                 deliveredChannels.add(channel.type());
               } catch (Exception e) {
+                if (firstDeliveryError == null) {
+                  firstDeliveryError = describeFailure(e);
+                }
                 log.warn(
                     "DeliveryChannel {} failed for job {}: {}",
                     channel.type(),
@@ -354,6 +384,12 @@ public class ProactiveJobAsyncRunner {
         // 실제 전달된 채널 목록을 DB에 저장
         if (!deliveredChannels.isEmpty()) {
           executionRepository.updateDeliveredChannels(executionId, deliveredChannels);
+        }
+
+        // 보낼 것이 있었는데(시도한 채널이 있고, 아웃박스면 요청도 있고) 하나도 적재·발송되지 않았으면 실행은 COMPLETED 로 두되 사유를 남긴다(WD-1508).
+        // 아웃박스 경로는 요청이 없으면 attemptedChannels 도 비어 이 조건에 걸리지 않는다.
+        if (!attemptedChannels.isEmpty() && deliveredChannels.isEmpty()) {
+          recordDeliveryFailure(executionId, attemptedChannels, firstDeliveryError);
         }
 
         log.info("Proactive job {} executed successfully", jobId);
@@ -370,6 +406,39 @@ public class ProactiveJobAsyncRunner {
       if (executionId != null) executionRegistry.unregister(executionId);
       running.set(false);
     }
+  }
+
+  /**
+   * 발송이 전부 실패했음을 완료 행의 메모(error_message)로 남긴다(WD-1508). 메모 쓰기가 실패해도 이미 COMPLETED 로 저장된 실행을 FAILED 로 뒤집으면 안
+   * 되므로 예외는 경고 로그만 남기고 삼킨다 — 바깥 catch 로 새면 updateError 가 실행을 FAILED 로 바꾼다.
+   */
+  private void recordDeliveryFailure(
+      Long executionId, List<String> attemptedChannels, String firstError) {
+    try {
+      executionRepository.updateDeliveryFailure(
+          executionId, buildDeliveryFailureMessage(attemptedChannels, firstError));
+    } catch (Exception e) {
+      log.warn(
+          "Failed to record delivery failure for execution {}: {}", executionId, e.getMessage());
+    }
+  }
+
+  /**
+   * 발송 실패 사유 문구를 만든다(WD-1508) — {@code 리포트 발송 실패 — 보낼 채널 n개(A, B) 모두 실패: <첫 예외 메시지>}. 첫 예외 메시지가 없거나 비어
+   * 있으면 {@code : ...} 부분을 뺀다. 화면에 그대로 보이는 문구라 채널 이름과 첫 사유만 담는다.
+   */
+  private static String buildDeliveryFailureMessage(
+      List<String> attemptedChannels, String firstError) {
+    String message =
+        "리포트 발송 실패 — 보낼 채널 "
+            + attemptedChannels.size()
+            + "개("
+            + String.join(", ", attemptedChannels)
+            + ") 모두 실패";
+    if (firstError != null && !firstError.isBlank()) {
+      message += ": " + firstError;
+    }
+    return message;
   }
 
   /**

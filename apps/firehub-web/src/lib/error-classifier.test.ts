@@ -3,7 +3,7 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { classifyError, classifyExecutionOutcome, getExecutionDisplayStatus } from './error-classifier';
+import { classifyError, classifyExecutionOutcome, getExecutionDisplayStatus, isDeliveryFailed } from './error-classifier';
 
 describe('classifyError', () => {
   it('null/undefined/empty → unknown (메시지 없음)', () => {
@@ -152,6 +152,41 @@ describe('classifyError', () => {
       expect(getExecutionDisplayStatus('FAILED', null)).toBe('FAILED');
       expect(getExecutionDisplayStatus('COMPLETED', null)).toBe('COMPLETED');
       expect(getExecutionDisplayStatus('RUNNING', null)).toBe('RUNNING');
+    });
+  });
+
+  describe('isDeliveryFailed (WD-1508)', () => {
+    const REASON = '리포트 발송 실패 — 모든 채널에 전달하지 못했습니다';
+
+    it('완료인데 전달 채널이 비었고 사유가 있으면 발송 실패다', () => {
+      expect(isDeliveryFailed({ status: 'COMPLETED', deliveredChannels: [], errorMessage: REASON })).toBe(true);
+      expect(isDeliveryFailed({ status: 'COMPLETED', deliveredChannels: null, errorMessage: REASON })).toBe(true);
+      expect(isDeliveryFailed({ status: 'COMPLETED', errorMessage: REASON })).toBe(true);
+    });
+
+    it('전달된 채널이 하나라도 있으면 발송 실패가 아니다', () => {
+      expect(isDeliveryFailed({ status: 'COMPLETED', deliveredChannels: ['EMAIL'], errorMessage: REASON })).toBe(false);
+    });
+
+    it('사유가 null·빈 문자열·공백뿐이면 발송 실패가 아니다', () => {
+      expect(isDeliveryFailed({ status: 'COMPLETED', deliveredChannels: [], errorMessage: null })).toBe(false);
+      expect(isDeliveryFailed({ status: 'COMPLETED', deliveredChannels: [], errorMessage: '' })).toBe(false);
+      expect(isDeliveryFailed({ status: 'COMPLETED', deliveredChannels: [], errorMessage: '  \n\t ' })).toBe(false);
+      expect(isDeliveryFailed({ status: 'COMPLETED', deliveredChannels: [] })).toBe(false);
+    });
+
+    it('사유가 폭 없는 문자(U+200B)뿐이면 발송 실패가 아니다', () => {
+      expect(isDeliveryFailed({ status: 'COMPLETED', deliveredChannels: [], errorMessage: '\u200B' })).toBe(false);
+    });
+
+    it('FAILED·SKIPPED 는 사유가 있어도 발송 실패가 아니다(이미 자기 표시가 있다)', () => {
+      expect(isDeliveryFailed({ status: 'FAILED', deliveredChannels: [], errorMessage: REASON })).toBe(false);
+      expect(isDeliveryFailed({ status: 'FAILED', deliveredChannels: null, errorMessage: 'AI 에이전트 호출에 실패했습니다' })).toBe(false);
+      expect(isDeliveryFailed({ status: 'SKIPPED', deliveredChannels: [], errorMessage: '워크스페이스가 정지되어 실행하지 않았습니다' })).toBe(false);
+    });
+
+    it('실행 중이면 발송 실패가 아니다', () => {
+      expect(isDeliveryFailed({ status: 'RUNNING', deliveredChannels: [], errorMessage: REASON })).toBe(false);
     });
   });
 });

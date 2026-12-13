@@ -80,6 +80,13 @@ public class MyBatisProactiveJobExecutionRepository implements ProactiveJobExecu
         == 1;
   }
 
+  /** COMPLETED 행에만 발송 실패 메모를 쓴다(WD-1508) — 오류 열이라 updateError 와 같이 Tibero 길이 한도로 자른다. */
+  @Override
+  public boolean updateDeliveryFailure(Long id, String errorMessage) {
+    return mapper.updateDeliveryFailure(id, TiberoTextLimits.truncateErrorMessage(errorMessage))
+        == 1;
+  }
+
   /** 등록된 활성 실행만 하트비트를 갱신한다. RLS 때문에 호출자는 테넌트 컨텍스트 안에 있어야 한다. */
   @Override
   public int touchHeartbeat(Collection<Long> executionIds, LocalDateTime now) {

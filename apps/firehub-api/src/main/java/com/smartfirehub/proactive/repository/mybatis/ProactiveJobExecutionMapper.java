@@ -41,6 +41,9 @@ public interface ProactiveJobExecutionMapper {
       @Param("errorMessage") String errorMessage,
       @Param("completedAt") LocalDateTime completedAt);
 
+  /** COMPLETED 실행의 error_message 만 바꾼다(WD-1508) — 상태·결과·완료 시각은 건드리지 않는다. */
+  int updateDeliveryFailure(@Param("id") Long id, @Param("errorMessage") String errorMessage);
+
   /** 활성 실행의 하트비트를 갱신한다 — chunks 는 InChunks.of 로 나눈 id 목록. */
   int touchHeartbeat(@Param("chunks") List<List<Long>> chunks, @Param("now") LocalDateTime now);
 

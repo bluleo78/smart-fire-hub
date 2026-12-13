@@ -28,6 +28,20 @@ public interface ProactiveJobExecutionRepository {
 
   boolean updateError(Long id, String errorMessage);
 
+  /**
+   * 완료(COMPLETED) 실행에 발송 실패 메모(error_message)만 쓴다(WD-1508) — 리포트 본문은 만들어졌지만 발송이 전부 실패한 경우 상태는 COMPLETED
+   * 로 두고 이유만 남긴다. status·result·completed_at 은 건드리지 않는다.
+   *
+   * <p>COMPLETED 행에만 쓰는 이유: 정리기가 이미 FAILED 로 닫은 행이나 아직 진행 중인 행에 발송 실패 메모가 덮이면 원래 실패 사유가 사라지거나 진행
+   * 중 실행이 실패처럼 보이기 때문이다.
+   *
+   * <p>이 메서드가 COMPLETED 행의 error_message 를 쓰는 유일한 경로이며, 웹의 {@code isDeliveryFailed}
+   * (apps/firehub-web/src/lib/error-classifier.ts)가 이 전제로 「완료+전달 채널 없음+메모 있음」을 발송 실패로 읽는다.
+   *
+   * @return 한 행을 바꿨으면 true, COMPLETED 가 아니거나(FAILED·RUNNING 등) 없는 id 면 false
+   */
+  boolean updateDeliveryFailure(Long id, String errorMessage);
+
   /** 등록된 활성 실행만 하트비트를 갱신한다. RLS 때문에 호출자는 테넌트 컨텍스트 안에 있어야 한다. */
   int touchHeartbeat(Collection<Long> executionIds, LocalDateTime now);
 

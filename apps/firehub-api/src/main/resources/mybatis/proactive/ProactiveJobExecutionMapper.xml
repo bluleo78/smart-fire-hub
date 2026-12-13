@@ -132,6 +132,13 @@
      WHERE id = #{id} AND <include refid="active"/>
   </update>
 
+  <!-- 발송이 전부 실패한 완료 실행에 메모만 남긴다(WD-1508). COMPLETED 행에만 쓰고 status·result·completed_at 은 건드리지 않는다 — FAILED(정리기)·진행 중 행을 덮지 않는다. -->
+  <update id="updateDeliveryFailure">
+    UPDATE proactive_job_execution
+       SET error_message = #{errorMessage,jdbcType=VARCHAR}
+     WHERE id = #{id} AND status = 'COMPLETED'
+  </update>
+
   <update id="touchHeartbeat">
     UPDATE proactive_job_execution
        SET heartbeat_at = #{now}

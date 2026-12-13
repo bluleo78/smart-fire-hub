@@ -25,13 +25,14 @@ import { useExecution, useExecutionHtml, useProactiveJobTimezone } from '@/hooks
 import { useJobGoBack } from '@/hooks/useGoBack';
 import { useReportActions } from '@/hooks/useReportActions';
 import { isForbiddenError, isNotFoundError, isReportLevelBlocked } from '@/lib/api-error';
-import { classifyExecutionOutcome, getExecutionDisplayStatus } from '@/lib/error-classifier';
+import { classifyExecutionOutcome, getExecutionDisplayStatus, isDeliveryFailed } from '@/lib/error-classifier';
 import { formatDuration, getStatusBadgeVariant, getStatusLabel, timeAgo } from '@/lib/formatters';
 import { formatExecutionStartInZone } from '@/lib/next-run';
 import { EXECUTION_NOT_FOUND_NOTICE, getSections, reportBodyState } from '@/lib/proactive-utils';
 import { parseRouteId } from '@/lib/route-id';
 
 import { BackButton } from './components/BackButton';
+import { DeliveryFailedBadge } from './components/DeliveryFailedBadge';
 import { ProactiveReadForbiddenNotice } from './components/ProactiveReadForbiddenNotice';
 import { ReportLevelBlockedNotice } from './components/ReportLevelBlockedNotice';
 
@@ -191,6 +192,8 @@ function ExecutionDetailContent({ jobIdNum, executionIdNum }: { jobIdNum: number
   const outcome = classifyExecutionOutcome(execution.status, execution.errorMessage);
   const isSkipped = outcome?.type === 'skipped';
   const displayStatus = getExecutionDisplayStatus(execution.status, execution.errorMessage);
+  // 발송 실패(WD-1508): isDeliveryFailed 참고 — 전달 채널 카드의 뱃지와 카드 아래 주황 경고로만 알린다.
+  const deliveryFailed = isDeliveryFailed(execution);
 
   // 「실행 시각」 글자 (WD-1175) — 실행 이력과 같은 작업 시간대+약어. 규칙은 formatExecutionStartInZone 참고
   // (조회 중 '-', 아는 시간대 우선, 모르고 실패면 브라우저 시간대+약어). 본문은 실행 조회만으로 보이던 그대로다.
@@ -257,11 +260,26 @@ function ExecutionDetailContent({ jobIdNum, executionIdNum }: { jobIdNum: number
                     {ch}
                   </Badge>
                 ))
-              : <span className="text-sm text-muted-foreground">-</span>
+              : deliveryFailed
+                ? <DeliveryFailedBadge className="text-xs" />
+                : <span className="text-sm text-muted-foreground">-</span>
             }
           </div>
         </div>
       </div>
+
+      {/* 발송 실패 경고(WD-1508): isDeliveryFailed 참고. InlineBanner 의 role=status 를 그대로 쓴다(끝난 실행의 지속 안내라 alert 아님).
+          사유는 서버 원문이라 길 수 있어 break-words 로 줄바꿈한다. */}
+      {deliveryFailed && (
+        <InlineBanner
+          variant="caution"
+          icon={<AlertTriangle />}
+          title="리포트 발송 실패"
+          data-testid="delivery-failed-warning"
+        >
+          <p className="break-words">{execution.errorMessage}</p>
+        </InlineBanner>
+      )}
 
       {/* 상태별 결과 영역 */}
 

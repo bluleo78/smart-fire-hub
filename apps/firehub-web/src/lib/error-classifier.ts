@@ -1,3 +1,5 @@
+import { hasVisibleText } from './text-rules';
+
 /**
  * 스마트 작업 실행 실패 사유 분류기 — 서버가 남긴 실패 사유(errorMessage)를 보고 제목·조언을 고른다.
  *
@@ -159,4 +161,30 @@ export function classifyExecutionOutcome(
  */
 export function getExecutionDisplayStatus(status: string, errorMessage: string | null | undefined): string {
   return classifyExecutionOutcome(status, errorMessage)?.type === 'skipped' ? 'SKIPPED' : status;
+}
+
+/**
+ * 리포트를 만들었지만 발송 채널 전부로 전달하지 못한 실행인지 판정한다 (WD-1508).
+ *
+ * 서버는 이 경우를 FAILED 가 아니라 `COMPLETED` 로 남기고(리포트 자체는 만들어졌으므로), 전달된 채널 목록(deliveredChannels)을
+ * 비운 채 errorMessage 에 「리포트 발송 실패 — …」 사유를 적는다. 그래서 status 만 보면 「완료」(초록)로 보여 사용자가
+ * 메일이 안 갔다는 걸 모른다 — 세 조건을 모두 만족할 때만 발송 실패로 본다.
+ * - status 가 COMPLETED: FAILED·SKIPPED 는 이미 자기 표시(실패·건너뜀)가 있고, 실행 중은 아직 결과가 정해지지 않았다.
+ * - 전달된 채널이 없음(null·undefined·빈 배열): 하나라도 전달됐으면 일부 성공이라 실패로 보지 않는다.
+ * - errorMessage 에 보이는 글자가 있음(hasVisibleText — 공백·폭 없는 문자뿐이면 비어 있는 것으로 본다): 채널을 아예 설정하지 않은 작업도 채널 목록은 비어 있으므로, 사유가 있어야 「발송을
+ *   시도했다가 실패」와 구분된다.
+ *
+ * 실행 이력·실행 상세·작업 개요 세 화면이 이 한 함수를 함께 쓴다. 화면마다 따로 판정하면 같은 실행이 한 화면에서는 「발송 실패」,
+ * 다른 화면에서는 「완료」로 보여 사용자가 헷갈리기 때문이다(getExecutionDisplayStatus 와 같은 이유).
+ */
+export function isDeliveryFailed(execution: {
+  status: string;
+  deliveredChannels?: string[] | null;
+  errorMessage?: string | null;
+}): boolean {
+  return (
+    execution.status === 'COMPLETED' &&
+    (execution.deliveredChannels?.length ?? 0) === 0 &&
+    hasVisibleText(execution.errorMessage)
+  );
 }
