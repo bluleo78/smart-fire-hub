@@ -127,10 +127,11 @@ test.describe('테넌트 생성', () => {
 
     await page.getByRole('button', { name: '테넌트 생성' }).click();
 
-    // 두 문구가 **동시에** 떠야 한다. Owner 검증이 zod 밖(제출 콜백 안)에 있으면
+    // 세 문구가 **동시에** 떠야 한다. Owner 검증이 zod 밖(제출 콜백 안)에 있으면
     // handleSubmit 이 name/slug 실패 때문에 콜백을 부르지 않아 두 번째 문구가 안 뜬다.
     await expect(page.getByText('이름을 입력하세요.')).toBeVisible();
     await expect(page.getByText('Owner 사용자를 선택하세요.')).toBeVisible();
+    await expect(page.getByText('식별자를 입력하세요.')).toBeVisible();
     await page.waitForTimeout(300);
     expect(capture.lastRequest()).toBeUndefined();
   });
