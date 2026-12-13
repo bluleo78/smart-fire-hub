@@ -218,15 +218,15 @@ describe('지난 시각 「지남」·달력 판정 (WD-1147)', () => {
 
 describe('formatInstantInZone', () => {
   it('서버 UTC 시각을 작업 시간대+약어로 보인다', () => {
-    expect(formatInstantInZone('2026-11-24T16:39:05', 'Asia/Seoul')).toBe('2026. 11. 25. (수) 01:39 KST');
+    expect(formatInstantInZone('2026-11-24T16:39:05', 'Asia/Seoul')).toBe('2026-11-25 (수) 01:39 KST');
   });
   it('시간대가 없거나 비면 Asia/Seoul 로 본다', () => {
-    expect(formatInstantInZone('2026-11-24T16:39:05', null)).toBe('2026. 11. 25. (수) 01:39 KST');
-    expect(formatInstantInZone('2026-11-24T16:39:05', undefined)).toBe('2026. 11. 25. (수) 01:39 KST');
-    expect(formatInstantInZone('2026-11-24T16:39:05', '  ')).toBe('2026. 11. 25. (수) 01:39 KST');
+    expect(formatInstantInZone('2026-11-24T16:39:05', null)).toBe('2026-11-25 (수) 01:39 KST');
+    expect(formatInstantInZone('2026-11-24T16:39:05', undefined)).toBe('2026-11-25 (수) 01:39 KST');
+    expect(formatInstantInZone('2026-11-24T16:39:05', '  ')).toBe('2026-11-25 (수) 01:39 KST');
   });
   it('Z 표기가 있는 시각도 같은 순간으로 읽는다', () => {
-    expect(formatInstantInZone('2026-11-24T16:39:05Z', 'America/New_York')).toBe('2026. 11. 24. (화) 11:39 EST');
+    expect(formatInstantInZone('2026-11-24T16:39:05Z', 'America/New_York')).toBe('2026-11-24 (화) 11:39 EST');
   });
   it('시각이 없거나 깨졌으면 「-」', () => {
     expect(formatInstantInZone(null, 'Asia/Seoul')).toBe('-');
@@ -242,12 +242,12 @@ describe('formatExecutionStartInZone', () => {
   });
   it('재조회가 실패해도 아는 시간대(캐시)를 유지한다', () => {
     expect(formatExecutionStartInZone(ISO, { pending: false, error: true, timezone: 'America/New_York' })).toBe(
-      '2026. 11. 24. (화) 11:39 EST',
+      '2026-11-24 (화) 11:39 EST',
     );
   });
   it('작업을 읽었고 시간대가 null 이면 Asia/Seoul', () => {
     expect(formatExecutionStartInZone(ISO, { pending: false, error: false, timezone: null })).toBe(
-      '2026. 11. 25. (수) 01:39 KST',
+      '2026-11-25 (수) 01:39 KST',
     );
   });
   it('시간대를 모르고 조회가 실패했으면 브라우저 시간대', () => {

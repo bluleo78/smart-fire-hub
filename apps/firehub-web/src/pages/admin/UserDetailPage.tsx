@@ -45,7 +45,7 @@ import {
   isRoleReferenceGone,
   MEMBER_GONE_MESSAGE,
 } from '../../lib/api-error';
-import { formatDateShort } from '../../lib/formatters';
+import { formatDateOnly } from '../../lib/formatters';
 import { parseRouteId } from '../../lib/route-id';
 import type { RoleResponse } from '../../types/role';
 import type { UserDetailResponse } from '../../types/user';
@@ -436,7 +436,8 @@ function UserDetailView() {
             <span className="text-muted-foreground">이메일</span>
             <span>{user.email ?? '-'}</span>
             <span className="text-muted-foreground">가입일</span>
-            <span>{formatDateShort(user.createdAt)}</span>
+            {/* WD-1523: 관리 영역 공통 표기(zero-pad YYYY-MM-DD) — 로케일 점 표기(formatDateShort) 대신 공통 포매터로 통일 */}
+            <span>{formatDateOnly(user.createdAt)}</span>
             <span className="text-muted-foreground">상태</span>
             <span className="inline-flex items-center gap-2">
               {/* 목록과 같은 멤버십 상태 표기(활성/정지, WD-2) + 전역 계정 비활성 배지(WD-3).

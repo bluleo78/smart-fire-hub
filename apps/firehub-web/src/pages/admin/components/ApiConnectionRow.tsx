@@ -7,7 +7,7 @@ import { TruncatedLink } from '@/components/TruncatedLink';
 import { TruncatedText } from '@/components/ui/truncated-text';
 import { authTypeBadgeVariant, authTypeLabel } from '@/lib/api-connection-form';
 import { useE2ERenderCount } from '@/lib/e2e-render-count';
-import { formatDateShort } from '@/lib/formatters';
+import { formatDateOnly } from '@/lib/formatters';
 import { rowClickProps } from '@/lib/row-click';
 import type { ApiConnectionResponse } from '@/types/api-connection';
 
@@ -62,7 +62,8 @@ export const ApiConnectionRow = memo(function ApiConnectionRow({
         <TruncatedText value={conn.description} className="max-w-[min(14rem,calc((100cqw_-_var(--k))_*_0.23))]" />
       </TableCell>
       <TableCell className="text-muted-foreground text-sm">
-        {formatDateShort(conn.createdAt)}
+        {/* WD-1523: 관리 영역 공통 표기(zero-pad YYYY-MM-DD) — 로케일 점 표기(formatDateShort)를 쓰면 화면마다 달라졌다 */}
+        {formatDateOnly(conn.createdAt)}
       </TableCell>
       {/* 가운데 클릭은 click 이 아니라 auxclick 이라 onClick 막기로는 행에 닿는다 — 삭제 칸 여백에서 새 탭이 열리지 않게 따로 막는다(WD-1291). */}
       <TableCell onClick={(e) => e.stopPropagation()} onAuxClick={(e) => e.stopPropagation()}>

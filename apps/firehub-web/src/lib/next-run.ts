@@ -4,13 +4,13 @@ import { describeTimezone } from './timezone-data';
 // 다음 실행 시각 「계산」은 화면에서 하지 않는다 — 서버 미리보기 API(useCronPreview)가 스케줄러와 같은 서머타임 규칙으로
 // 계산한다(WD-391). 이 파일은 받은 시각의 표시 형식만 맡는다.
 
-/** 형식기 종류별 로캘·옵션 — formatNextRunShort 가 쓰는 형식기를 한곳에서 정의한다. 옵션은 예전 toLocale 호출과 같다. */
+/** 형식기 종류별 로캘·옵션 — formatNextRunShort 가 쓰는 형식기를 한곳에서 정의한다.
+ * WD-1523 이후 날짜 조각(nextRunYmd·nextRunWeekday)만 예전 toLocale 옵션이 아니다. */
 const FORMATTER_SPECS = {
-  // formatNextRun 용 날짜(연·월·일·요일) — toLocaleDateString 과 같은 옵션. 시각은 아래 time 과 옵션이 같아 그것을 쓴다
-  nextRunDate: {
-    locale: 'ko-KR',
-    options: { year: 'numeric', month: '2-digit', day: '2-digit', weekday: 'short' },
-  },
+  // formatNextRun 용 날짜 — en-CA 로캘이라 월·일이 2자리 zero-pad(2026-11-25)로 나와 공통 표기와 어긋나지 않는다(WD-1523)
+  nextRunYmd: { locale: 'en-CA', options: { year: 'numeric', month: '2-digit', day: '2-digit' } },
+  // formatNextRun 용 요일 — ko-KR 요일 약어(수)를 따로 뽑아 표기 꼴(수)의 괄호를 붙인다(WD-1523)
+  nextRunWeekday: { locale: 'ko-KR', options: { weekday: 'short' } },
   // 달력 날짜 판정용 숫자 조각 (formatToParts)
   ymd: { locale: 'en-US', options: { year: 'numeric', month: 'numeric', day: 'numeric' } },
   time: { locale: 'ko-KR', options: { hour: '2-digit', minute: '2-digit', hour12: false } },
@@ -36,12 +36,15 @@ function getFormatter(kind: keyof typeof FORMATTER_SPECS, timezone: string): Int
 /**
  * 다음 실행 시간을 사람이 읽기 쉬운 형식으로 포맷한다.
  * 편집 폼용: "2026-04-03 (목) 09:00 KST"
- * 목록 행마다 불리므로 Intl 형식기는 캐시된 것을 쓴다(toLocale*String 과 같은 옵션이라 출력은 같다).
+ * 목록 행마다 불리므로 Intl 형식기는 캐시된 것을 쓴다(WD-1523 이후 날짜 조각은 en-CA zero-pad 로 예전 toLocale 호출과 다르다).
  */
 export function formatNextRun(date: Date, timezone: string): string {
-  const formatted = getFormatter('nextRunDate', timezone).format(date);
+  // WD-1523: 로케일 점 표기가 아니라 공통 zero-pad 표기
+  const ymd = getFormatter('nextRunYmd', timezone).format(date);
+  // ko-KR 요일 약어는 독립 포맷에 괄호가 없어 «수» 만 나오므로 표기 꼴을 위해 괄호를 직접 붙인다
+  const weekday = getFormatter('nextRunWeekday', timezone).format(date);
   const time = getFormatter('time', timezone).format(date);
-  return `${formatted} ${time}`;
+  return `${ymd} (${weekday}) ${time}`;
 }
 
 /**
@@ -147,7 +150,7 @@ function withZoneFallback(
   }
 }
 
-/** 상세·편집 미리보기용: 「2026. 11. 25. (수) 09:00 KST」 (WD-1077). */
+/** 상세·편집 미리보기용: 「2026-11-25 (수) 09:00 KST」 (WD-1077·WD-1523). */
 export function formatNextRunWithZone(date: Date, timezone: string | null | undefined): string {
   return withZoneFallback(date, timezone, formatNextRun);
 }
@@ -170,7 +173,7 @@ export function formatNextRunShortWithZone(
 
 /**
  * 서버가 준 과거·기록 시각(UTC ISO, 시간대 표기 없으면 UTC 로 간주)을 작업 시간대 기준 + 약어로 보인다(WD-1101).
- * 「2026. 11. 25. (수) 01:39 KST」 꼴. 시간대가 비면 Asia/Seoul 로 본다(위 withZoneFallback 의 규칙 하나뿐).
+ * 「2026-11-25 (수) 01:39 KST」 꼴. 시간대가 비면 Asia/Seoul 로 본다(위 withZoneFallback 의 규칙 하나뿐).
  * 값이 없거나 읽을 수 없으면 「-」.
  */
 export function formatInstantInZone(iso: string | null | undefined, timezone: string | null | undefined): string {

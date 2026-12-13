@@ -42,7 +42,7 @@ import {
 } from '@/lib/api-connection-form';
 import { missingSecretMessage } from '@/lib/api-connection-secret';
 import { handleApiError, isEditConflict, isForbiddenError, isNotFoundError } from '@/lib/api-error';
-import { formatDate } from '@/lib/formatters';
+import { formatDateTime } from '@/lib/formatters';
 import { parseRouteId } from '@/lib/route-id';
 import { stripEdgeSpace } from '@/lib/text-rules';
 import { MAX_DESCRIPTION_LENGTH } from '@/lib/validations/description';
@@ -1297,8 +1297,9 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
             />
           </FormField>
           <div className="grid grid-cols-2 gap-4 text-sm text-muted-foreground">
-            <div>생성일: {formatDate(connection.createdAt)}</div>
-            <div>수정일: {formatDate(connection.updatedAt)}</div>
+            {/* WD-1523: 관리 영역 공통 표기(zero-pad) — 같은 기능 안에서 목록(생성일)은 로케일 점 표기, 상세는 날짜+시각으로 갈리던 차이를 없앤다 */}
+            <div>생성일: {formatDateTime(connection.createdAt)}</div>
+            <div>수정일: {formatDateTime(connection.updatedAt)}</div>
           </div>
           {canWrite && (
             // (WD-1048) 저장 중에도 초점이 남도록 disabled 대신 aria-disabled(PendingButton)로 잠근다.
