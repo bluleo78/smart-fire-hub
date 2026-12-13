@@ -233,14 +233,21 @@ test.describe('계정 화면 (#784)', () => {
   });
 
   test('운영자 행은 배지가 붙고 비활성화 버튼이 막혀 있다', async ({ authenticatedPage: page }) => {
-    await mockApi(page, 'GET', '/api/platform/accounts', createAccountPage([OPS]));
+    // WD-1527: 비운영자 행 단언이 실제로 물릴 수 있게 일반 계정(김소방)도 함께 섞는다.
+    await mockApi(page, 'GET', '/api/platform/accounts', createAccountPage([OPS, KIM]));
     await page.goto('/accounts');
     await page.getByRole('textbox', { name: '계정 검색' }).fill('ops');
     const row = page.getByRole('row').filter({ hasText: '김운영' });
     await expect(row.getByText('운영자', { exact: true })).toBeVisible();
     const button = row.getByRole('button', { name: '김운영 계정 비활성화' });
     await expect(button).toBeDisabled();
-    await expect(button).toHaveAttribute('title', '운영자 계정은 비활성화할 수 없습니다');
+    // WD-1527: 꺼진 이유는 화면에 늘 보여야 한다 — 비활성 버튼은 pointer-events: none 이라 title 툴팁이 뜨지 않는다.
+    await expect(row.getByText('운영자 계정은 비활성화할 수 없습니다')).toBeVisible();
+
+    // 비운영자 행에는 그 문구가 없다 — 그 행이 실제로 있는지부터 단언해 두라(행이 0개여도 헛통과가 된다)
+    const normalRow = page.getByRole('row').filter({ hasText: '김소방' });
+    await expect(normalRow).toBeVisible();
+    await expect(normalRow.getByText('운영자 계정은 비활성화할 수 없습니다')).toHaveCount(0);
   });
 
   test('0건을 받아 둔 목록의 재조회가 실패하면 결과 없음 대신 서버 사유와 다시 시도를 보인다 (WD-1351)', async ({ authenticatedPage: page }) => {
