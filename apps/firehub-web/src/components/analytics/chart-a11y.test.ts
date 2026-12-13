@@ -382,9 +382,24 @@ describe('대체 표 — 파이 비율·산점도 거르기·숫자 셀 형식 (
     ]);
   });
 
-  it('산점도: 두 Y 중 숫자 아닌 칸은 빈 칸이다', () => {
+  it('산점도: 두 Y 중 숫자 아닌 칸은 머리글에서 빼고 캡션에 이유를 적는다(WD-1518)', () => {
     const t = table('SCATTER', { xAxis: 'x', yAxis: ['y1', 'y2'] }, [{ x: 1, y1: 2, y2: 'z' }]);
-    expect(t.rows).toEqual([['1', '2', '']]);
+    expect(t.headers).toEqual(['x', 'y1']);
+    expect(t.caption).toBe('차트 데이터 (Y축 y2 표시 안 함 — 숫자 아님)');
+    expect(t.rows).toEqual([['1', '2']]);
+  });
+
+  it('산점도: 한 행만 문자인 Y는 머리글에 그대로 남는다 — 한 행이라도 점이 나오면(WD-1518)', () => {
+    const t = table('SCATTER', { xAxis: 'x', yAxis: ['y1', 'y2'] }, [
+      { x: 1, y1: 2, y2: 'z' },
+      { x: 2, y1: 3, y2: 4 },
+    ]);
+    expect(t.headers).toEqual(['x', 'y1', 'y2']);
+    expect(t.caption).toBe('차트 데이터');
+    expect(t.rows).toEqual([
+      ['1', '2', ''],
+      ['2', '3', '4'],
+    ]);
   });
 
   it('산점도: groupBy 칸은 그대로 싣는다', () => {

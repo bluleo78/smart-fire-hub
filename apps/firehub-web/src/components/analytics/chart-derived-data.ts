@@ -361,6 +361,33 @@ export function getScatterUsedY(config: ChartConfig): string[] {
   return config.groupBy ? config.yAxis.slice(0, 1) : config.yAxis;
 }
 
+/**
+ * 산점도 Y 컬럼을 「점이 한 개 이상 나오는 계열」(drawnY)과 「점이 하나도 안 나오는 계열」(blankY)로 가른다(WD-1518).
+ *
+ * 판정은 ScatterChartView emptyReason 의 Y 절과 완전히 같은 식을 쓴다 — 뷰(안내 줄·범례)와 스크린리더 표(chart-a11y)가
+ * 다른 기준을 쓰면 같은 화면에서 규칙이 또 어긋난다. xs 는 data.map((row) => toPlotNumber(row[xAxis])) 로,
+ * X 가 숫자가 아닌 행은 점이 될 수 없어(Y 값이 숫자여도) 함께 본다(isScatterPoint 와 같은 판정).
+ * data 가 비면 계열을 빼면 범례가 전부 사라지므로 분리하지 않는다 — drawnY = usedY, blankY = [].
+ * 순서는 usedY 원래 순서를 유지한다.
+ */
+export function splitScatterY(
+  data: Record<string, unknown>[],
+  usedY: string[],
+  xs: unknown[],
+): { drawnY: string[]; blankY: string[] } {
+  // 빈 데이터는 분리하지 않는다 — 설정된 계열이 범례에서 사라지지 않게(WD-1518)
+  if (data.length === 0) return { drawnY: usedY, blankY: [] };
+  const drawnY: string[] = [];
+  const blankY: string[] = [];
+  for (const yKey of usedY) {
+    // 점이 한 개 이상 나오는가 — emptyReason(ScatterChartView)의 Y 절과 완전히 같은 식(WD-1518)
+    const hasPoint = data.some((row, i) => xs[i] !== null && toPlotNumber(row[yKey]) !== null);
+    if (hasPoint) drawnY.push(yKey);
+    else blankY.push(yKey);
+  }
+  return { drawnY, blankY };
+}
+
 /** 산점도 그룹(계열) 이름 — 그룹 값이 없으면 'unknown' 계열로 묶는다(뷰 범례와 스크린리더 표가 같은 이름을 쓰게, WD-831) */
 export function getScatterGroupLabel(value: unknown): string {
   return String(value ?? 'unknown');
