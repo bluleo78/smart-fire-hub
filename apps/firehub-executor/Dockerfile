@@ -15,6 +15,8 @@ RUN apt-get update && \
         libcap-dev \
         libseccomp-dev \
         curl \
+        # WD-365: 샌드박스 egress 규칙(iptables-nft 백엔드)용 런타임 도구 — 빌드 도구가 아니므로 purge 하지 않는다
+        iptables \
     && git clone --depth 1 --branch 3.4 https://github.com/google/nsjail.git /tmp/nsjail \
     && cd /tmp/nsjail && make && cp /tmp/nsjail/nsjail /usr/sbin/nsjail \
     && rm -rf /tmp/nsjail \

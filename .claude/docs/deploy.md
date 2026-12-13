@@ -736,6 +736,25 @@ Tibero 테넌트의 파이프라인 SQL 단계는 api 가 새 서비스 `db-exec
 - **k8s**: 운영 Helm 차트(`~/k8s/smart-fire-hub`, 이 저장소 밖)에 db-executor **Deployment + Service(`db-executor:8090`)** 를 추가하고, api 에 환경 변수 `DB_EXECUTOR_BASE_URL` 을 준다. readiness/liveness probe 경로는 정확히 `/actuator/health` 이다. **차트 수정은 사용자 승인 후에** 한다(이 작업에서는 읽지도 고치지도 않았다). 차트에 db-executor 가 없으면 Tibero 테넌트 SQL 단계는 접속 오류로 실패한다.
 - **롤백**: 이미지만 되돌린다. 마이그레이션은 없다.
 
+### Python 샌드박스 egress 차단 (WD-365, 마이그레이션 없음)
+
+executor 는 기동 때 iptables-nft 규칙(체인 `FIREHUB_SBX`·`FIREHUB_SBX_ALLOW`, OUTPUT 에서 `-m owner --uid-owner <샌드박스 uid, 기본 65534>` 로 점프)을 걸어, Python 샌드박스(nsjail)가 사설·루프백·링크로컬 등 내부 주소로 나가지 못하게 한다. `ssrf_protection` 이 막는 대역(루프백, 링크로컬, RFC1918, CGNAT, 예약, 멀티캐스트, IPv6 동등 대역과 NAT64 에 박힌 사설 v4)과 같다. 샌드박스에 허용되는 것은 플랫폼 DB(`EXECUTOR_DB_HOST:PORT`), db-executor(`EXECUTOR_DB_EXECUTOR_BASE_URL` 의 host:port), DNS(conntrack 원래 목적지 기준), 공인 주소다. 규칙을 못 걸면 Python 스텝만 「네트워크 보호 설정이 준비되지 않아 실행할 수 없습니다」로 거절되고 SQL·API 호출 스텝은 계속 돈다.
+
+- **compose**: `docker-compose.prod.yml` 의 executor 에 `cap_add: NET_ADMIN` 을 더했다(기존 `SYS_ADMIN` 유지). 이미지에는 `iptables` 패키지가 들어간다. compose 는 이 파일로 끝이다.
+- **k8s (사람 조치 필수)**: 운영 Helm 차트(`~/k8s/smart-fire-hub`, 이 저장소 밖)의 executor 컨테이너 `securityContext.capabilities.add` 에 `NET_ADMIN` 을 더해야 한다. 빠뜨리면 실행기는 뜨지만 **Python 스텝이 전부 거절**되고 실행기 로그에 ERROR 가 남는다. 차트 수정은 사용자 승인 후에 한다.
+- **확인**:
+  - 기동 로그에 INFO `샌드박스 egress 규칙 도구: iptables-nft <버전>` 줄이 있어야 한다. ERROR 가 있으면 NET_ADMIN 누락을 먼저 의심한다.
+  - `kubectl exec <executor pod> -- iptables-nft -S FIREHUB_SBX` 로 규칙이 걸렸는지 본다.
+  - 샌드박스 Python 스텝에서 사설 주소(예: `10.0.0.1`, `169.254.169.254`)로 연결을 시도하면 타임아웃이 아니라 **바로 거절**돼야 한다.
+- **노드 커널 요구**: 규칙이 `-m owner`(xt_owner)·`-m conntrack`(xt_conntrack)을 nft compat 로 쓴다. 노드 커널이 이 모듈을 주지 않으면 기동 때 ERROR 가 남고 Python 스텝이 거절된다.
+- **샌드박스 자신의 루프백도 막힌다**: `127.0.0.0/8`·`::1` 도 차단 대역이라, 샌드박스 안에서 localhost 로 서버를 띄우고 스스로 접속하는 스크립트는 실패한다(의도된 동작).
+- **허용되는 특수 대역**: `192.88.99.0/24`(6to4 릴레이 애니캐스트)·`fec0::/10`(폐기된 site-local)은 `ssrf_protection` 이 허용하므로 같은 경계를 맞추려고 막지 않는다.
+- **ClusterIP Service 와 kube-proxy**: 허용 규칙(DB·db-executor)과 DNS 허용은 conntrack 의 **원래 목적지**(`--ctorigdst`/`--ctorigdstport`)로 맞춘다. kube-proxy(iptables·ipvs 모드)가 ClusterIP 를 파드 IP 로 DNAT 해도 허용된다. 단 **Cilium kube-proxy replacement(socket-LB)** 는 소켓 단계에서 목적지를 바꿔 conntrack 원래 목적지가 남지 않으므로, Python 스텝의 DB 접속이 거절된다 — 롤아웃 전에 클러스터의 Service 구현을 확인한다.
+- **기동 때 규칙을 못 걸었을 때**: 실행기는 거절 상태로 뜨고, 이후 Python 실행이 올 때 **30초에 한 번** 규칙 걸기를 다시 시도한다(성공하면 그 실행부터 허용). 원인(NET_ADMIN·커널 모듈 등)을 고친 뒤 컨테이너를 재시작해도 된다.
+- **끄는 법(긴급 우회)**: `EXECUTOR_SANDBOX_EGRESS_FILTER=false`(기본 true). 규칙을 걸지 않고 기동 WARNING 을 남긴다. 원인을 고친 뒤 되돌린다.
+- **남는 위험**: 53번 포트 DNS 터널링과 공인 주소로의 데이터 반출은 막지 않는다(이번 범위 밖).
+- **롤백**: 이미지만 되돌린다. 마이그레이션은 없다.
+
 ### 벡터 저장소 Qdrant 설치·점검 (ADR 0002, WD-724 — 기본 꺼짐)
 
 데이터셋·문서 검색의 벡터·키워드 색인을 플랫폼 DB 밖 Qdrant 에 둘 수 있다. Tibero 플랫폼 설치본에서도 이 길로 검색이 켜진다. **기본은 꺼짐**(`firehub.vector-store.type` 미설정 = `platform`)이라 설정을 바꾸지 않은 설치본은 아무것도 달라지지 않는다. V162(`vector_outbox`)는 모든 설치본에 적용되지만 qdrant 를 켜지 않으면 비어 있다.

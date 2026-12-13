@@ -4,7 +4,7 @@ import logging
 import pytest
 
 from app.config import Settings
-from app.main import warn_if_api_base_url_unset
+from app.main import configure_app_logging, warn_if_api_base_url_unset
 from tests.conftest import get_test_settings
 
 _LOGGER = "app.main"
@@ -47,3 +47,29 @@ def test_warning_does_not_leak_url(monkeypatch, caplog):
     with caplog.at_level(logging.WARNING, logger=_LOGGER):
         warn_if_api_base_url_unset(_settings())
     assert all("http://" not in m and "8080" not in m for m in _warnings(caplog))
+
+
+@pytest.fixture
+def clean_app_logger():
+    """app 로거의 처리기·수준을 테스트 전후로 되돌린다 — 다른 테스트의 로그 출력에 섞이지 않게."""
+    app_logger = logging.getLogger("app")
+    saved = (list(app_logger.handlers), app_logger.level)
+    app_logger.handlers.clear()
+    yield app_logger
+    app_logger.handlers[:] = saved[0]
+    app_logger.setLevel(saved[1])
+
+
+def test_configure_app_logging_emits_app_info(clean_app_logger):
+    # uvicorn 은 app 로거를 설정하지 않는다(WD-365) — 규칙 도구 INFO 줄이 기동 로그에 남으려면 처리기·INFO 수준이 있어야 한다.
+    configure_app_logging()
+    assert clean_app_logger.level == logging.INFO
+    assert len(clean_app_logger.handlers) == 1
+    assert clean_app_logger.isEnabledFor(logging.INFO)
+
+
+def test_configure_app_logging_is_idempotent(clean_app_logger):
+    # lifespan 이 여러 번 불려도(테스트 클라이언트·워커) 처리기가 겹쳐 같은 줄이 두 번 찍히지 않는다.
+    configure_app_logging()
+    configure_app_logging()
+    assert len(clean_app_logger.handlers) == 1

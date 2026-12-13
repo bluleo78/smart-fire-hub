@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from app.config import get_settings
 from app.db.connection import init_pool, close_pool, is_pool_ready
 from app.routers import health, sql, python_exec, query, api_call, probe, load
+from app.services import sandbox_egress
 
 logger = logging.getLogger(__name__)
 
@@ -48,11 +49,34 @@ def warn_if_api_base_url_unset(settings) -> None:
         )
 
 
+def configure_app_logging() -> None:
+    """``app.*`` 로거의 INFO 이상을 기동·실행 로그(표준 오류)에 남기게 한다(WD-365).
+
+    uvicorn 은 자기 로거(uvicorn·uvicorn.error·uvicorn.access)만 설정하므로, 그대로 두면 ``app.*`` 의 INFO(샌드박스 egress 규칙 도구·버전 줄,
+    DB 풀 재시도 성공 등)는 버려지고 WARNING 이상만 파이썬 기본 처리기로 형식 없이 나간다. 운영자가 기동 로그로 규칙 도구를 확인해야 하므로
+    ``app`` 로거에 처리기 하나를 붙인다. 이미 처리기가 있으면(워커 재기동·테스트에서 여러 번 불림) 다시 붙이지 않는다 — 같은 줄이 겹쳐 찍히지 않게.
+    전파는 그대로 둔다 — uvicorn 은 루트에 처리기를 달지 않아 겹치지 않고, 테스트의 caplog(루트 처리기)도 그대로 받는다.
+    """
+    app_logger = logging.getLogger("app")
+    if app_logger.handlers:
+        return
+    handler = logging.StreamHandler()
+    # uvicorn 기본 줄 모양(「INFO:     …」)에 로거 이름을 더해 어느 모듈의 줄인지 보이게 한다.
+    handler.setFormatter(logging.Formatter("%(levelname)s:     %(name)s - %(message)s"))
+    app_logger.addHandler(handler)
+    app_logger.setLevel(logging.INFO)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
+    # 규칙 도구 줄 등 app INFO 가 기동 로그에 남도록 먼저 설정한다(WD-365).
+    configure_app_logging()
     # 설정 누락은 경고만 한다 — 로컬·격리 환경 기동(health check 등)을 막지 않는다.
     warn_if_api_base_url_unset(settings)
+    # 샌드박스 egress 규칙은 DB 풀보다 먼저 건다 — 실패해도 기동은 계속하고 Python 실행만 거절한다(예외를 올리지 않는다).
+    # iptables·DNS 호출이 이벤트 루프를 붙잡지 않게 스레드에서 돌린다.
+    await asyncio.to_thread(sandbox_egress.initialize, settings)
     retry_task = None
     try:
         init_pool(settings)
