@@ -477,7 +477,7 @@ abstract class DashboardStatsRepositoryContractTest extends TenantPairContractBa
   // ---- 활동 피드 감사 이벤트 ----
 
   @Test
-  @DisplayName("피드 감사 이벤트는 데이터셋 임포트·생성만 최신순(같으면 id 내림차순)으로, 안 보이는 데이터셋과 데이터셋 행이 없는 이력(삭제·비숫자)은 뺀다")
+  @DisplayName("피드 감사 이벤트는 데이터셋 임포트·생성만 최신순(같으면 id 내림차순)으로, 안 보이는 데이터셋과 데이터셋 행이 없는 이력(삭제·비숫자)은 빼고, 임시(WD-1528) 데이터셋도 뺀다")
   void datasetAuditActivities() {
     long v = dataset("-v", false);
     long h = dataset("-h", true);
@@ -488,12 +488,18 @@ abstract class DashboardStatsRepositoryContractTest extends TenantPairContractBa
     audit("CREATE", "dataset", "999999999999", BASE.plusHours(2));
     audit("IMPORT", "dataset", "abc", BASE.plusHours(3));
     audit("UPDATE", "dataset", String.valueOf(v), BASE.plusHours(4)); // 임포트·생성 아님
+    // WD-1528: 임시(TEMP) 데이터셋의 감사 행은 피드에 싣지 않는다 — 목록(WD-754)·표 이름(WD-1482)과 같은 기준
+    long t = fx.createDataset(tenantA, fx.datasetCreator(), prefix + "-t", null);
+    fx.setDatasetField(t, "origin_type", "TEMP");
+    long tCreate = audit("CREATE", "dataset", String.valueOf(t), BASE.plusHours(5));
+    long tImport = imported(t, BASE.plusHours(6)); // 같은 데이터셋의 임포트 행도 함께 빠진다
     audit("CREATE", "dashboard", String.valueOf(v), BASE.plusHours(4)); // 데이터셋 아님(WD-464)
     long b = fx.createDataset(tenantB, fx.datasetCreator(), prefix + "-b", null);
     audit(tenantB, "IMPORT", "dataset", String.valueOf(b), BASE.plusHours(9), null);
 
     List<AuditActivityRow> visible = inA(() -> repository().findDatasetAuditActivities(rank2()));
     assertThat(visible).extracting(AuditActivityRow::id).containsExactly(vCreate, vImport);
+    assertThat(visible).extracting(AuditActivityRow::id).doesNotContain(tCreate, tImport);
     assertThat(visible.get(0))
         .isEqualTo(
             new AuditActivityRow(
@@ -507,6 +513,7 @@ abstract class DashboardStatsRepositoryContractTest extends TenantPairContractBa
                 prefix + "-v",
                 v));
 
+    // 임시(TEMP) 행이 새면 가장 늦은 시각(+5·+6시)이라 맨 앞에 올라온다 — 이 exact 목록이 WD-1528 제외를 함께 증명한다
     assertThat(inA(() -> repository().findDatasetAuditActivities(ALL)))
         .extracting(AuditActivityRow::id)
         .containsExactly(hImport, vCreate, vImport);

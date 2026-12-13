@@ -532,6 +532,7 @@ public class DashboardService {
     // 피드는 조회자 가시성을 보지 않아 비공개 대시보드를 만든 사실이 모든 사람 피드에 「대시보드 생성됨」으로 보이고
     // 이동할 화면도 없다. 예전 dashboard 분기는 그 행을 쓰는 곳이 없던 죽은 경로였다.
     // 보안 등급: 조회자가 볼 수 없는 데이터셋 유래 활동은 뺀다(조건 위치는 리포지토리 주석 참고).
+    // 임시(TEMP) 데이터셋은 목록과 같은 기준으로 뺀다(WD-1528)
     List<AuditActivityRow> auditItems =
         dashboardStatsRepository.findDatasetAuditActivities(datasetAccessGuard.visibility(viewer));
 
