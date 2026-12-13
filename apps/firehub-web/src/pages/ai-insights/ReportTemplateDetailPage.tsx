@@ -795,6 +795,21 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
     );
   }
 
+  // 제출 버튼 한 벌 — 헤더(기존 양식 편집)와 신규 폼 하단 바가 같은 선언을 쓴다(WD-1524).
+  // 같은 블록을 두 곳에 붙여 그리면 「만들기」가 2개가 되어 Playwright strict mode 단언이 깨진다 —
+  // 선언은 한 번만 두고 isNew 로 렌더 자리를 갈라, 한 화면에 항상 1개만 그린다.
+  // isValid: 이름 필드가 비어 있으면 생성/저장 버튼 비활성화(WD-812)
+  const submitActions = (
+    <Button
+      variant="default"
+      size="sm"
+      onClick={handleSave}
+      disabled={isSaving || !form.formState.isValid || isGone}
+    >
+      {isSaving ? (isNew ? '만드는 중...' : '저장 중...') : isNew ? '만들기' : '저장'}
+    </Button>
+  );
+
   return (
     <div className="space-y-6">
       {/* 탭 제목에 서버에서 불러온 저장된 이름을 붙인다 (WD-534) */}
@@ -875,17 +890,14 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
               )}
             </>
           )}
-          {isEditing && (
+          {/* 신규 폼의 제출은 하단 액션 바가 맡는다(WD-1524) — 신규일 때는 이 자리(헤더)를 그리지 않아
+              「만들기」가 헤더·하단 두 곳에 렌더되지 않는다(중복이면 strict mode 단언이 깨진다). */}
+          {isEditing && !isNew && (
             <>
-              {!isNew && (
-                <Button variant="ghost" size="sm" onClick={handleCancelEdit}>
-                  취소
-                </Button>
-              )}
-              {/* isValid: 이름 필드가 비어 있으면 생성/저장 버튼 비활성화 */}
-              <Button variant="default" size="sm" onClick={handleSave} disabled={isSaving || !form.formState.isValid || isGone}>
-                {isSaving ? (isNew ? '만드는 중...' : '저장 중...') : isNew ? '만들기' : '저장'}
+              <Button variant="ghost" size="sm" onClick={handleCancelEdit}>
+                취소
               </Button>
+              {submitActions}
             </>
           )}
         </div>
@@ -1144,6 +1156,21 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
               </CardContent>
             </Card>
           </div>
+        </div>
+      )}
+
+      {/* 신규 폼 하단 액션 바 — 헤더가 스크롤아웃돼 제출이 불가능하다(WD-1524) — 데이터셋 생성과 같은 하단 버튼 패턴.
+          제출 힌트는 따로 없다(이름 안내는 칸 아래에 있다) — 만들기 한 개만 위 submitActions 를 그대로 그려
+          같은 블록이 두 곳에 렌더되지 않는다.
+          좁은 화면에서 줄바꿈·정렬을 잃지 않게(WD-1524 리뷰 지적) — 스마트 작업 하단 바와 통일. */}
+      {isNew && (
+        <div className="flex flex-wrap items-center gap-2" data-testid="template-create-bottom-action">
+          {submitActions}
+          {/* 취소는 헤더 뒤로가기(aria-label 목록으로)와 같은 handleBackClick — 떠나기 가드를 그대로 지난다.
+              높이는 submitActions 의 만들기(size="sm")와 같도록 sm — 두 버튼이 다른 높이로 나란히 보이지 않게 */}
+          <Button type="button" variant="outline" size="sm" onClick={handleBackClick}>
+            취소
+          </Button>
         </div>
       )}
 
