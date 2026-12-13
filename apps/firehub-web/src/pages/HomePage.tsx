@@ -139,7 +139,7 @@ export default function HomePage() {
   // 서버도 홈 API 에서 파이프라인 정보를 빼고 보낸다(WD-272)
   const {
     canReadPipeline,
-    canExecutePipeline,
+    canWritePipeline,
     isLoading: isPermissionsLoading,
     isOfflinePaused: isPermissionsOfflinePaused,
     isFailedUnknown: isPermissionsFailedUnknown,
@@ -744,7 +744,7 @@ export default function HomePage() {
         </section>
 
         {/* ZONE 5 — 활동 피드 (우측 2cols) */}
-        <ActivityFeedCard canReadPipeline={canReadPipeline} canExecutePipeline={canExecutePipeline} />
+        <ActivityFeedCard canReadPipeline={canReadPipeline} canWritePipeline={canWritePipeline} pipelineTotal={ph?.total} />
       </div>
     </div>
   );
