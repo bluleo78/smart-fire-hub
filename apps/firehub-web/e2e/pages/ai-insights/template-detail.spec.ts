@@ -960,6 +960,8 @@ test.describe('리포트 템플릿 — 그룹 하위 섹션 Key 검증 및 삭�
 
     // 그룹 하위 중복키 행의 삭제 버튼만 클릭
     await page.getByTestId('section-delete').and(page.getByRole('button', { name: '그룹 하위 중복키 섹션 삭제', exact: true })).click();
+    // WD-1382: 삭제는 확인 창을 거친다
+    await page.getByRole('alertdialog').getByRole('button', { name: '삭제', exact: true }).click();
 
     // 트리에서 해당 행만 사라지고 최상위 '최상위 요약'은 유지되어야 한다
     await expect(rows).toHaveCount(2);

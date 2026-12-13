@@ -135,6 +135,8 @@ test.describe('useSectionTree — divider / 중첩 섹션 추가', () => {
       .locator('xpath=ancestor::div[contains(@class,"group")]').first();
     await childRow.hover();
     await childRow.getByRole('button').last().click({ force: true });
+    // WD-1382: 삭제는 확인 창을 거친다
+    await page.getByRole('alertdialog').getByRole('button', { name: '삭제', exact: true }).click();
 
     // 2개로 감소, 자식1 사라짐
     await expect(page.getByText('2개', { exact: true }).first()).toBeVisible();
