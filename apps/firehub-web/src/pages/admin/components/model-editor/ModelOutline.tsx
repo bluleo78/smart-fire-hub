@@ -334,7 +334,8 @@ export default function ModelOutline({
                   aria-current={active ? 'true' : undefined}
                   data-testid={`outline-relation-${r.id}`}
                   className={cn(
-                    'flex w-full items-center rounded px-2 py-1.5 text-left text-xs transition-colors hover:bg-muted',
+                    // WD-1509: text-xs(28px)는 최소 32×32px 클릭 타겟 미달 — 같은 패널 타입 행(text-sm)과 높이·클릭 타겟을 맞춘다
+                    'flex w-full items-center rounded px-2 py-1.5 text-left text-sm transition-colors hover:bg-muted',
                     active && 'bg-accent text-accent-foreground',
                   )}
                 >
