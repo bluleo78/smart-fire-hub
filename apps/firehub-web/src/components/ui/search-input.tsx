@@ -172,14 +172,16 @@ export function SearchInput({ placeholder = '검색...', 'aria-label': ariaLabel
         onChange={handleChange}
         onCompositionStart={handleCompositionStart}
         onCompositionEnd={handleCompositionEnd}
-        className={cn('pl-9', hasValue && 'pr-9')}
+        // WD-1520: 오른쪽 여백 40px = right-2(8px) + 버튼 32px — 글자가 버튼 박스·호버 배경에 닿지 않는다
+        className={cn('pl-9', hasValue && 'pr-10')}
       />
       {hasValue && (
         <button
           type="button"
           onClick={handleClear}
           aria-label="검색어 지우기"
-          className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
+          // WD-1520: 최소 클릭 타겟 32×32(디자인 가이드) — 아이콘 크기는 그대로 두고 클릭 영역만 넓힌다
+          className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
         >
           <X className="h-3.5 w-3.5" />
         </button>
