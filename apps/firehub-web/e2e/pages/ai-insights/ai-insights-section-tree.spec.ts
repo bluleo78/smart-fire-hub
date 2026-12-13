@@ -4,6 +4,7 @@ import { createTemplate, createTemplateSection } from '../../factories/ai-insigh
 import { mockProactivePermissions } from '../../fixtures/ai-insight.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
+import { expectMinHitTarget } from '../../fixtures/hit-target';
 
 /**
  * AI 인사이트 섹션 트리 E2E 테스트
@@ -822,6 +823,28 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
     await expect(handleOf(page, '첫 섹션')).toHaveCSS('opacity', '1');
     // WD-1260 리뷰 후속: 브라우저 기본 outline 이 아니라 focus-visible 링(box-shadow)으로 포커스를 보인다
     await expect(handleOf(page, '첫 섹션')).not.toHaveCSS('box-shadow', 'none');
+  });
+
+  // WD-1383: 손잡이는 16×16(아이콘 크기 그대로)이고 호버 전엔 opacity 0 이라 터치 기기에선 존재를 알 수 없었다.
+  test('끌기 손잡이 클릭 영역은 32×32 이고 호버 없이도 보인다 (WD-1383)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
+    await setupThreeSections(page);
+    await openEditMode(page);
+
+    const handle = handleOf(page, '첫 섹션');
+    await expect(handle).toBeVisible();
+    // 포인터가 행 위에 남아 있으면 group-hover:opacity-100 이 걸려 opacity-0 회귀도 통과한다 — 화면 밖으로 빼 둔다
+    await page.mouse.move(0, 0);
+    const box = await handle.boundingBox();
+    expect(box, '손잡이 박스가 없다 — 요소가 보이지 않는다').not.toBeNull();
+    // 최소 32×32 는 공용 MIN_HIT 로 단다(fixtures/hit-target, WD-1342 — WD-891 히트 영역 시험과 같은 기준)
+    await expectMinHitTarget(handle, '끌기 손잡이');
+    // 본문 높이(32)를 넘으면 행이 44px 를 넘어간다 — 행 높이 유지 조건
+    expect(box!.height, '손잡이가 본문 높이 32 를 넘지 않는다').toBeLessThanOrEqual(32);
+    const rowBox = await rowOf(page, '첫 섹션').boundingBox();
+    expect(rowBox?.height, '행 높이는 44px 그대로여야 한다').toBeLessThanOrEqual(44);
+    // 호버·포커스 없이도 투명(opacity 0)이 아니어야 터치 기기에서 손잡이 존재를 알 수 있다
+    const opacity = Number(await handle.evaluate((el) => getComputedStyle(el).opacity));
+    expect(opacity, '호버 없이도 손잡이가 보여야 한다').toBeGreaterThan(0);
   });
 
   test('행의 접근 이름은 섹션 이름뿐이다 — 안쪽 버튼 이름이 섞이지 않는다 (WD-1260 리뷰 후속)', async ({ authenticatedPage: page }) => {

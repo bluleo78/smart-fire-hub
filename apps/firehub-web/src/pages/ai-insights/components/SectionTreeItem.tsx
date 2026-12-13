@@ -155,7 +155,13 @@ function SectionTreeRow({
       {/* WD-1260: 끌기 손잡이 — 진짜 <button> 이라 포커스·이름·Enter/Space 가 정상 동작한다.
           dnd-kit 의 activator·attributes·포인터/키보드 리스너를 모두 여기에 두어, KeyboardSensor 가
           target===activator 일 때 시작하는 규칙을 행 우회 없이 지킨다. 놓은 뒤 dnd-kit 이 포커스를
-          activator(손잡이)로 돌려준다. 평소엔 숨기고 hover·포커스 때 보인다(WD-412). */}
+          activator(손잡이)로 돌려준다.
+          WD-1383: 아이콘(16px) 크기 그대로는 클릭 영역이 16×16 밖에 안 돼 터치 기기에서 잡기 어려웠다 —
+          `size-8` 로 32×32(디자인 가이드 최소, WCAG 2.5.8 24px 보다 큰 쪽)를 확보하고 아이콘은
+          `flex items-center justify-center` 로 가운데로 모은다(행 높이 44px 안에 들어간다).
+          WD-412 의 「평소엔 숨기고 hover·포커스 때 보인다」는 규칙은 이어 가되, 완전 투명이라 호버 없는
+          화면에선 손잡이가 아예 없어 보였기에 상시 `opacity-50` 반투명 힌트를 남기고 hover·포커스 때만
+          100 으로 올린다(WD-1383). */}
       <button
         type="button"
         ref={setActivatorNodeRef}
@@ -166,7 +172,7 @@ function SectionTreeRow({
         // 손잡이 클릭이 행 고르기(onSelect)로 번지지 않게 한다
         onClick={(e) => e.stopPropagation()}
         // 키보드 포커스 때 브라우저 기본 outline 대신 디자인 토큰의 링을 보인다(WD-1260 리뷰 후속)
-        className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-grab active:cursor-grabbing bg-transparent p-0 border-0 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="size-8 shrink-0 flex items-center justify-center opacity-50 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-grab active:cursor-grabbing bg-transparent p-0 border-0 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
         data-testid="section-tree-handle"
       >
         <GripVertical className="h-4 w-4 text-muted-foreground" />
