@@ -14,6 +14,7 @@ import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { gotoUntilReady } from '../../fixtures/first-visit'; // WD-903: 첫 진입 직후 클릭은 대상이 보일 때까지 먼저 기다린다
 import { waitTwoFrames } from '../../fixtures/frames';
+import { expectMinHitTarget } from '../../fixtures/hit-target';
 import { holdRequests } from '../../fixtures/hold-api';
 import { expectWrapped } from '../../fixtures/long-name-layout';
 
@@ -801,6 +802,25 @@ test.describe('지식 모델 요소 편집기 — 모드 셸', () => {
  * 타입/관계 섹션 각각에 검색 입력을 추가했다 — 검색어 입력 → 목록이 즉시 걸러지는지 검증한다.
  */
 test.describe('ModelOutline — 타입/관계 검색', () => {
+  // WD-1519: 개요의 검색칸은 h-7(28px)이라 최소 클릭 타겟(32px)에 못 미쳤다 — 실제 렌더 높이를 잰다.
+  test('타입·관계 검색칸 높이가 최소 클릭 타겟 32px 이상이다 (WD-1519)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await openEditMode(page);
+
+    for (const label of ['타입 검색', '관계 검색']) {
+      // 검색칸은 타입·관계가 하나 이상 있어야 그려진다 — 없으면 높이 재기 전에 분명한 실패로 알린다
+      const input = page.getByLabel(label);
+      await expect(input).toBeVisible();
+      // className 은 SearchInput 의 바깥 래퍼에만 걸려, 안쪽 Input(h-9=36px)이 래퍼 밖으로 넘쳤다 — 입력칸·래퍼를 모두 잰다
+      const wrapper = input.locator('..');
+      await expectMinHitTarget(input, label);
+      await expectMinHitTarget(wrapper, `${label} 래퍼`);
+      // 입력칸이 래퍼보다 크면 래퍼 밖으로 넘친 것이다
+      expect((await input.boundingBox())!.height).toBeLessThanOrEqual((await wrapper.boundingBox())!.height);
+    }
+  });
+
   // WD-1178: 0건 안내를 공용 SearchNoResult 로 — 검색어 인용 + 「검색 초기화」 + 초점 복귀.
   test('타입 검색 0건이면 검색어를 인용하고 검색 초기화로 되돌린 뒤 초점이 타입 검색에 간다 (WD-1178)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await setupAdminAuth(page);
