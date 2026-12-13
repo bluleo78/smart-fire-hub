@@ -259,17 +259,22 @@ export default function AccountListPage() {
                   {canChange && (
                     <TableCell className="text-right">
                       {a.active ? (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          aria-label={`${a.name} 계정 비활성화`}
-                          // 운영자 계정은 서버가 409 로 막는다 — 누르기 전에 이유를 보여 준다.
-                          disabled={a.operator || deactivateMutation.isPending}
-                          title={a.operator ? '운영자 계정은 비활성화할 수 없습니다' : undefined}
-                          onClick={() => setTarget(a)}
-                        >
-                          비활성화
-                        </Button>
+                        <div className="flex flex-col items-end gap-1">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            aria-label={`${a.name} 계정 비활성화`}
+                            disabled={a.operator || deactivateMutation.isPending}
+                            onClick={() => setTarget(a)}
+                          >
+                            비활성화
+                          </Button>
+                          {/* 운영자 계정은 서버가 409 로 막는다 — 꺼진 이유를 눈에 보이게(WD-1527).
+                              비활성 버튼은 pointer-events: none 이라 title 툴팁이 뜨지 않는다. */}
+                          {a.operator && (
+                            <span className="text-xs text-muted-foreground">운영자 계정은 비활성화할 수 없습니다</span>
+                          )}
+                        </div>
                       ) : (
                         <Button
                           variant="outline"
