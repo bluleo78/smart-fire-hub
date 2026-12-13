@@ -225,7 +225,10 @@ test.describe('파이프라인 편집 — 동시 편집 충돌 (WD-353)', () => 
 
     await editDesc(page, 'mine');
     await saveButton(page).click();
-    await expect(page.getByText('같은 이름의 파이프라인이 이미 있습니다.')).toBeVisible();
+    // 같은 서버 문구가 헤더 아래 안내(WD-1503)에도 남으므로 이 시험이 보려는 곳인 토스트로 한정한다
+    await expect(
+      page.locator('[data-sonner-toast]').filter({ hasText: '같은 이름의 파이프라인이 이미 있습니다.' }),
+    ).toBeVisible();
     await expect(conflictDialog(page)).toHaveCount(0);
   });
 });

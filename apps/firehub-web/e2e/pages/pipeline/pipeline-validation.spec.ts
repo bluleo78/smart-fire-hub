@@ -212,8 +212,11 @@ test.describe('usePipelineValidation — 스텝 수준 유효성 검사', () => 
     await page.getByRole('button', { name: '저장', exact: true }).click();
 
     // 백엔드가 반환한 구체적 메시지가 그대로 토스트에 노출되어야 한다 (일반 문구 아님)
-    await expect(page.getByText(guardMessage)).toBeVisible({ timeout: 5000 });
-    await expect(page.getByText('파이프라인 저장에 실패했습니다.')).not.toBeVisible();
+    // 같은 메시지·일반 문구가 헤더 아래 안내(WD-1503)에도 남으므로 두 단언 모두 토스트로 한정한다
+    await expect(page.locator('[data-sonner-toast]').filter({ hasText: guardMessage })).toBeVisible({
+      timeout: 5000,
+    });
+    await expect(page.locator('[data-sonner-toast]').getByText('파이프라인 저장에 실패했습니다.')).toHaveCount(0);
   });
 
   /**
