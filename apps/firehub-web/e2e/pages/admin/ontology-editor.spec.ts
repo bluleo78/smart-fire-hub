@@ -839,6 +839,34 @@ test.describe('ModelOutline — 타입/관계 검색', () => {
 });
 
 /**
+ * ModelOutline — 클릭 타겟(WD-1509). 관계 행이 text-xs 로 28px(최소 32×32px 클릭 타겟 미달)이라
+ * 같은 패널의 타입 행(32px)과 높이가 어긋났다. 행 높이는 실제 브라우저 기하라 happy-dom 이 재지 못해
+ * E2E 에 남기고 @layout 태그를 단다(「테스트 종류 판정」).
+ */
+test.describe('ModelOutline — 클릭 타겟 (WD-1509)', () => {
+  // 관계 행 6개 전부가 32px 이상이고 타입 행과 높이가 같다는 것을 기하로 고정한다 —
+  // 첫 행만 재고 나머지를 놓치면 부분 회귀가 통과하고, 두 목록 높이가 어긋나도 잡히지 않는다.
+  test('수정 모드 개요의 관계 행은 32px 이상이고 타입 행과 같은 높이다', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await openEditMode(page);
+    // 수정 모드 토글 직후 바로 evaluate 하면 행이 아직 그려지지 않은 채 잴 수 있어(오패일)
+    // 관계 행이 6개 다 뜬 것을 expect 게이트로 먼저 확인한다(기존 시험과 같은 관례).
+    await expect(page.getByTestId('model-outline-relations').getByRole('button')).toHaveCount(6);
+    const sizes = await page.evaluate(() => {
+      const rel = [...document.querySelectorAll('[data-testid^="outline-relation-"]')].map((e) => e.getBoundingClientRect().height);
+      const ent = [...document.querySelectorAll('[data-testid^="outline-entity-"]')].map((e) => e.getBoundingClientRect().height);
+      return { rel, ent };
+    });
+    expect(sizes.rel).toHaveLength(6);
+    expect(sizes.rel.every((h) => h >= 32)).toBe(true);
+    // 두 목록의 행 높이가 전부 같은지 한 집합으로 본다 — 첫 쌍만 비교하면 2~6행이 달라져도 통과한다.
+    expect(sizes.ent.length).toBeGreaterThan(0);
+    expect(new Set([...sizes.rel, ...sizes.ent]).size).toBe(1);
+  });
+});
+
+/**
  * ModelOutline — 도메인명 칸(WD-1495). 자동 저장·빈 값 시험은 브라우저가 필요 없어 vitest(ontology-editor-shell.test.tsx)로 옮겼다(WD-1435).
  */
 test.describe('ModelOutline — 도메인명', () => {
