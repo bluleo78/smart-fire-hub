@@ -81,7 +81,8 @@ async function openAddRowAndFill(page: Page, caps: DataStoreCapabilities, value:
   await expect(page.getByRole('heading', { name: '테스트 데이터셋' })).toBeVisible({ timeout: 10000 });
   await capsLoaded;
   await page.getByRole('tab', { name: '데이터' }).click();
-  await page.getByRole('button', { name: /행 추가/ }).click();
+  // 0행 화면이라 빈 상태 액션(WD-1507)과 같은 이름이 두 개 — 툴바 버튼(DOM 첫 번째)으로 연다
+  await page.getByRole('button', { name: /행 추가/ }).first().click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('heading', { name: '행 추가' })).toBeVisible();
   await page.locator('#add-memo').fill(value);
