@@ -644,6 +644,60 @@ test.describe('차트 추가 다이얼로그 — 선택·검색 초기화 (WD-12
     await expect(addButton).toBeDisabled();
   });
 
+  // @input: 「검색 초기화」 뒤 초점이 검색 입력으로 되돌아오는지(WD-985) — 버튼이 사라지는 순간의 초점은 실제 브라우저에서만 재는다
+  test('검색 0건이면 검색어 인용 안내와 「검색 초기화」 가 뜨고 초기화하면 목록이 돌아온다 (WD-1521)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setup(page);
+    const dialog = page.getByRole('dialog');
+
+    await page.getByRole('button', { name: '차트 추가' }).click();
+    await expect(dialog.getByRole('button', { name: /^막대 차트/ })).toBeVisible();
+
+    // 검색어가 걸려 0건 — 차트가 아예 없는 것으로 오인하지 않도록 검색어 인용 안내와 초기화 버튼이 나온다
+    await dialog.getByPlaceholder('차트 검색...').fill('없는차트');
+    await expect(dialog.getByText(`'없는차트'에 대한 결과가 없습니다.`)).toBeVisible();
+    await expect(dialog.getByRole('button', { name: '검색 초기화' })).toBeVisible();
+    await expect(dialog.getByText('차트가 없습니다.')).toHaveCount(0);
+
+    // 초기화 → 목록이 돌아오고 검색창이 비워지며 초점도 검색 입력으로 돌아간다(WD-985)
+    await dialog.getByRole('button', { name: '검색 초기화' }).click();
+    await expect(dialog.getByRole('button', { name: /^막대 차트/ })).toBeVisible();
+    await expect(dialog.getByPlaceholder('차트 검색...')).toHaveValue('');
+    await expect(dialog.getByPlaceholder('차트 검색...')).toBeFocused();
+  });
+
+  // @input: 검색 0건 → 「검색 초기화」 → 검색어 없는 0건으로 되돌아오는지 초점과 함께 본다 — hasSearch 분기의 양쪽 끝이 한 흐름에서 오간다
+  test('검색어 없는 0건은 여전히 「차트가 없습니다.」 로 안내한다 (WD-1521)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/v1/analytics/dashboards/1', createDashboard({ id: 1, widgets: [] }));
+    // 검색어와 무관하게 항상 0건인 서버 — 검색어 없는 0건 분기를 검색 유무로 마음껏 오갈 수 있게 한다
+    await mockApi(page, 'GET', '/api/v1/analytics/charts', {
+      content: [],
+      page: 0,
+      size: 20,
+      totalElements: 0,
+      totalPages: 0,
+    });
+    await page.goto('/analytics/dashboards/1');
+    await enterDashboardEditMode(page);
+    await page.getByRole('button', { name: '차트 추가' }).click();
+
+    const dialog = page.getByRole('dialog');
+    const search = dialog.getByPlaceholder('차트 검색...');
+    // 검색어 없는 0건 — 「차트가 없습니다.」 와 늘 마운트된 status 문구가 그대로 나온다(WD-1266)
+    await expect(dialog.getByText('차트가 없습니다.')).toBeVisible();
+    await expect(dialog.getByRole('status').filter({ hasText: '표시할 차트가 0건입니다.' })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: '검색 초기화' })).toHaveCount(0);
+
+    // 검색으로 0건이 되었다가 초기화하면 → 검색어 없는 0건 문구가 되살아나고 초점은 검색 입력에 남는다(WD-985)
+    await search.fill('없는차트');
+    await dialog.getByRole('button', { name: '검색 초기화' }).click();
+    await expect(search).toBeFocused();
+    await expect(dialog.getByText('차트가 없습니다.')).toBeVisible();
+    await expect(dialog.getByRole('status').filter({ hasText: '표시할 차트가 0건입니다.' })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: '검색 초기화' })).toHaveCount(0);
+  });
+
   test('지워진 차트(404)가 목록에서 빠지면 선택으로 치지 않아 「추가」 가 꺼진다', async ({ authenticatedPage: page }) => {
     // WD-1227: 선택에 chartType 을 기억하면서 목록과 끊기지 않게 — 404 뒤 목록을 다시 읽어 빠진 차트는 보이지 않으니 추가하지 않는다
     const hidden = new Set<number>();
