@@ -94,7 +94,8 @@ test.describe('그래프 매핑·행 편집·임포트 표 필수 칸 aria-requi
     );
     await page.goto('/data/datasets/1');
     await page.getByRole('tab', { name: '데이터' }).click();
-    await page.getByRole('button', { name: /행 추가/ }).click();
+    // 0행 화면이라 빈 상태 액션(WD-1507)과 같은 이름이 두 개 — 툴바 버튼(DOM 첫 번째)으로 연다
+    await page.getByRole('button', { name: /행 추가/ }).first().click();
     const dialog = page.getByRole('dialog');
 
     // NOT NULL — 필수로 알려지고 라벨의 별표는 aria-hidden 이며 기존 빨간색이 유지된다

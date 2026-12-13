@@ -1,5 +1,5 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { ArrowDown, ArrowUp, ArrowUpDown, Loader2, Pencil } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, Loader2, Pencil, Table2 } from 'lucide-react';
 import React, { lazy, Suspense, useCallback,useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
@@ -16,6 +16,7 @@ import { Button } from '../../../components/ui/button';
 import { Card } from '../../../components/ui/card';
 import { Checkbox } from '../../../components/ui/checkbox';
 import { OnceAlertDialogAction } from '../../../components/ui/once-alert-dialog-action';
+import { DelayedStatus, SearchNoResult } from '../../../components/ui/table-empty';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../../../components/ui/tooltip';
 import { useDatasetData, useDatasetPermissions, useDeleteDataRows } from '../../../hooks/queries/useDatasets';
 import { useColumnStatsMap } from '../../../hooks/useColumnStatsMap';
@@ -55,6 +56,14 @@ interface DatasetDataTabProps {
 // 고정 폭 열 — 선택 열(40px)과 쓰기 권한일 때만 붙는 작업 열(48px). col/th/td 와 열 폭 계산(reservedWidth)이 같은 값을 쓴다(WD-977).
 const SELECT_COL_WIDTH = 40;
 const ACTION_COL_WIDTH = 48;
+
+// WD-1507: 빈 상태 문구 — 컴포넌트 바깥 상수라 화면·시험이 문자열을 따로 적어 어긋나지 않는다.
+// 제목은 기존 E2E 단언(「데이터가 없습니다.」)과 같은 문자열이라 그대로 남는다.
+const EMPTY_TITLE = '데이터가 없습니다.';
+/** 쓰기 권한(data:import)이 있을 때의 안내 — 빈 상태가 곧장 할 수 있는 일을 가리킨다 */
+const EMPTY_DESC_IMPORT = '행 추가·임포트·SQL 로 데이터를 넣어 보세요.';
+/** 쓰기 권한이 없을 때의 안내 — 액션 대신 사유만 알리는 조회자용 문구 */
+const EMPTY_DESC_READONLY = '이 데이터셋에는 아직 행이 없습니다.';
 
 /**
  * 행 끝 「행 N 수정」 버튼 + 툴팁.
@@ -123,6 +132,9 @@ export const DatasetDataTab = React.memo(function DatasetDataTab({
   // 행 id 를 같이 기억해 초점이 돌아오지 못한 경우에도 다른 행 버튼 툴팁은 막지 않는다(WD-977 리뷰, WD-999).
   const suppressEditTooltipRef = useRef<EditTooltipSuppress>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  // WD-1507: 검색 0건의 「검색 초기화」 뒤 초점을 검색 입력으로 되돌리기 위한 ref(WD-985) —
+  // 툴바의 SearchInput(inputRef)에 그대로 물려준다. 비어 있으면 초기화 버튼과 함께 초점이 body 로 떨어진다.
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   const {
     data: infiniteData,
@@ -292,6 +304,10 @@ export const DatasetDataTab = React.memo(function DatasetDataTab({
   const virtualItems = rowVirtualizer.getVirtualItems();
   const totalHeight = rowVirtualizer.getTotalSize();
 
+  // WD-1507: 빈 상태 설명 — 권한별 문구를 한 번만 골라 화면 문구와 announceKey(재난독 키)에 함께 쓴다.
+  // 한 값에서 나오므로 키와 문구가 어긋날 수 없다(WD-815).
+  const emptyDescription = canImportData ? EMPTY_DESC_IMPORT : EMPTY_DESC_READONLY;
+
   return (
     /*
      * 뷰포트를 꽉 채우는 flex 컬럼 — 남는 높이를 전부 테이블에 준다.
@@ -313,6 +329,7 @@ export const DatasetDataTab = React.memo(function DatasetDataTab({
         onExport={() => setExportDialogOpen(true)}
         onApiImport={canApiImport ? () => setApiWizardOpen(true) : undefined}
         exportAllowed={exportAllowed}
+        searchInputRef={searchInputRef}
       />
 
       {sqlEditorOpen && canImportData && (
@@ -527,9 +544,46 @@ export const DatasetDataTab = React.memo(function DatasetDataTab({
         </div>
       ) : (
         <Card className="p-8">
-          <p className="text-center text-muted-foreground">
-            {dataSearch ? '검색 결과가 없습니다.' : '데이터가 없습니다.'}
-          </p>
+          {dataSearch ? (
+            /* WD-1507: 검색어로 걸러진 0건 — 0행 자리와 달리 목록 밖 액션(「행 추가」)은 섞지 않고
+               공용 SearchNoResult(문구 + 「검색 초기화」)만 그린다. 아이콘·DelayedStatus·버튼이
+               Fragment 형제라 감싸는 flex 컬럼은 여기서 맡는다.
+               초기화로 검색어가 사라지면 버튼도 함께 떨어지므로 초점은 resetFocusRef(searchInputRef)로
+               검색 입력이 된다(WD-985). */
+            /* muted 색은 래퍼가 준다 — Card 는 text-card-foreground(근검정)를 주므로, 기존 SearchNoResult
+               호출부 3곳(TypeFilterPanel·ModelOutline·InstanceGraph)과 같이 래퍼에 text-muted-foreground 를 둔다.
+               이전 한 줄 문구(text-center text-muted-foreground)와 같은 톤이라 색이 근검정으로 바뀌지 않는다 */
+            <div className="flex flex-col items-center gap-3 text-center text-muted-foreground">
+              <SearchNoResult
+                searchKeyword={dataSearch}
+                onResetSearch={() => setDataSearch('')}
+                resetFocusRef={searchInputRef}
+                announceKey={dataSearch}
+              />
+            </div>
+          ) : (
+            /* WD-1507: 0행 자리를 디자인 시스템 06 §B EmptyState(아이콘 + 제목 + 설명 + 권한별 액션)로 바꾼다.
+               제목·설명은 DelayedStatus(라이브 리전, WD-815) 안에 두고 아이콘·버튼은 밖에 둔다 —
+               지연 갈아 끼우기로 버튼이 다시 만들어져 초점이 끊기지 않게 하는 table-empty 규칙. */
+            <div className="flex flex-col items-center justify-center gap-3 py-16 text-center">
+              <Table2 className="h-10 w-10 text-muted-foreground" aria-hidden="true" />
+              {/* announceKey: 권한 응답이 지연 낭독(100ms) 뒤에 확정되면 설명 전환이 같은 노드 안 텍스트 교체라
+                  조용히 지나간다 — key 가 바뀌어야 새 노드가 들어와 보조기술에 다시 낭독된다(WD-815). */}
+              <DelayedStatus
+                announceKey={emptyDescription}
+                className="space-y-1"
+              >
+                <p className="text-sm font-medium">{EMPTY_TITLE}</p>
+                <p className="text-xs text-muted-foreground">{emptyDescription}</p>
+              </DelayedStatus>
+              {/* 「행 추가」는 툴바와 같은 동작(setAddRowOpen) — 권한이 없으면 액션 자리에 문구만 남는다 */}
+              {canImportData && (
+                <Button size="sm" onClick={() => setAddRowOpen(true)}>
+                  행 추가
+                </Button>
+              )}
+            </div>
+          )}
         </Card>
       )}
 

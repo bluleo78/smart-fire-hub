@@ -59,7 +59,7 @@ test.describe('데이터셋 데이터 탭 — WD-977 리뷰 후속', () => {
     await expectFilled(page);
     const search = page.getByPlaceholder('데이터 검색...');
     await search.fill('zzz');
-    await expect(page.getByText('검색 결과가 없습니다.')).toBeVisible();
+    await expect(page.getByText("'zzz'에 대한 결과가 없습니다.")).toBeVisible();
     // 표가 없는 사이 창 폭을 바꿔, 새 요소를 관찰하지 않으면 옛 폭이 남게 한다
     await page.setViewportSize({ width: 1000, height: 700 });
     await search.fill('');

@@ -105,8 +105,9 @@ test.describe('데이터셋 상세 — 행 추가/편집', () => {
     // 데이터 탭 전환
     await page.getByRole('tab', { name: '데이터' }).click();
 
-    // 행 추가 버튼 클릭 (DataTableToolbar)
-    await page.getByRole('button', { name: /행 추가/ }).click();
+    // 행 추가 버튼 클릭 (DataTableToolbar) — 0행 화면의 빈 상태 액션(WD-1507)도 같은 이름이라
+    // 툴바 버튼(DOM 첫 번째)으로 고정한다. 둘 다 같은 AddRowDialog 를 연다.
+    await page.getByRole('button', { name: /행 추가/ }).first().click();
 
     // AddRowDialog 표시
     await expect(page.getByRole('dialog').getByRole('heading', { name: '행 추가' })).toBeVisible();
@@ -488,7 +489,7 @@ test.describe('데이터셋 상세 — 행 추가/편집', () => {
     await expect(page.getByRole('heading', { name: '테스트 데이터셋' })).toBeVisible({ timeout: 10000 });
     await page.getByRole('tab', { name: '데이터' }).click();
 
-    await page.getByRole('button', { name: /행 추가/ }).click();
+    await page.getByRole('button', { name: /행 추가/ }).first().click();
     await expect(page.getByRole('dialog').getByRole('heading', { name: '행 추가' })).toBeVisible();
 
     // name(필수, isNullable: false) 미입력 상태로 바로 제출
@@ -577,7 +578,7 @@ test.describe('데이터셋 상세 — 행 추가/편집', () => {
     await expect(page.getByRole('heading', { name: '테스트 데이터셋' })).toBeVisible({ timeout: 10000 });
     await page.getByRole('tab', { name: '데이터' }).click();
 
-    await page.getByRole('button', { name: /행 추가/ }).click();
+    await page.getByRole('button', { name: /행 추가/ }).first().click();
     await expect(page.getByRole('dialog').getByRole('heading', { name: '행 추가' })).toBeVisible();
 
     // (#673) PK(id) 컬럼도 입력 필드로 노출되므로 값 채움
@@ -661,7 +662,7 @@ test.describe('데이터셋 상세 — 행 추가/편집', () => {
     await expect(page.getByRole('heading', { name: '테스트 데이터셋' })).toBeVisible({ timeout: 10000 });
     await page.getByRole('tab', { name: '데이터' }).click();
 
-    await page.getByRole('button', { name: /행 추가/ }).click();
+    await page.getByRole('button', { name: /행 추가/ }).first().click();
     await expect(page.getByRole('dialog').getByRole('heading', { name: '행 추가' })).toBeVisible();
 
     // (#673) PK(id) 컬럼도 입력 필드로 노출되므로 값 채움
@@ -819,7 +820,7 @@ test.describe('데이터셋 상세 — 행 추가/편집', () => {
     await expect(page.getByRole('heading', { name: '테스트 데이터셋' })).toBeVisible({ timeout: 10000 });
     await page.getByRole('tab', { name: '데이터' }).click();
 
-    await page.getByRole('button', { name: /행 추가/ }).click();
+    await page.getByRole('button', { name: /행 추가/ }).first().click();
     await expect(page.getByRole('dialog').getByRole('heading', { name: '행 추가' })).toBeVisible();
 
     // (#673) PK(id) 컬럼도 입력 필드로 노출되므로 값 채움
@@ -888,7 +889,7 @@ test.describe('데이터셋 상세 — 행 추가/편집', () => {
     await expect(page.getByRole('heading', { name: '테스트 데이터셋' })).toBeVisible({ timeout: 10000 });
     await page.getByRole('tab', { name: '데이터' }).click();
 
-    await page.getByRole('button', { name: /행 추가/ }).click();
+    await page.getByRole('button', { name: /행 추가/ }).first().click();
     await expect(page.getByRole('dialog').getByRole('heading', { name: '행 추가' })).toBeVisible();
 
     // (#673) PK(id) 컬럼도 입력 필드로 노출되므로 값 채움
@@ -964,7 +965,7 @@ test.describe('데이터셋 상세 — 행 추가/편집', () => {
     await expect(page.getByRole('heading', { name: '테스트 데이터셋' })).toBeVisible({ timeout: 10000 });
     await page.getByRole('tab', { name: '데이터' }).click();
 
-    await page.getByRole('button', { name: /행 추가/ }).click();
+    await page.getByRole('button', { name: /행 추가/ }).first().click();
     await expect(page.getByRole('dialog').getByRole('heading', { name: '행 추가' })).toBeVisible();
 
     // (#673) PK(id) 컬럼도 입력 필드로 노출되므로 값 채움
@@ -1031,7 +1032,7 @@ test.describe('데이터셋 상세 — 행 추가/편집', () => {
     await page.goto('/data/datasets/3');
     await expect(page.getByRole('heading', { name: '테스트 데이터셋' })).toBeVisible({ timeout: 10000 });
     await page.getByRole('tab', { name: '데이터' }).click();
-    await page.getByRole('button', { name: /행 추가/ }).click();
+    await page.getByRole('button', { name: /행 추가/ }).first().click();
     await page.locator('#add-id').fill('1');
 
     // FeatureCollection — 한 칸에 위치 하나만 들어가므로 서버와 같은 문구로 막고 POST 를 보내지 않는다
@@ -1202,7 +1203,7 @@ test.describe('데이터셋 상세 — 행 추가/편집', () => {
     await expect(page.getByRole('heading', { name: '테스트 데이터셋' })).toBeVisible({ timeout: 10000 });
     await page.getByRole('tab', { name: '데이터' }).click();
 
-    await page.getByRole('button', { name: /행 추가/ }).click();
+    await page.getByRole('button', { name: /행 추가/ }).first().click();
     await expect(page.getByRole('dialog').getByRole('heading', { name: '행 추가' })).toBeVisible();
 
     // PK 컬럼(row_key)이 활성화된 입력 필드로 노출되고 "(기본 키)" 뱃지가 표시된다
@@ -1552,7 +1553,7 @@ test.describe('데이터셋 상세 — 행 추가/편집 소수 자릿수·글�
   }
 
   async function openAddDialog(page: import('@playwright/test').Page) {
-    await page.getByRole('button', { name: /행 추가/ }).click();
+    await page.getByRole('button', { name: /행 추가/ }).first().click();
     await expect(page.getByRole('dialog').getByRole('heading', { name: '행 추가' })).toBeVisible();
     await page.locator('#add-id').fill('2');
   }
@@ -1581,7 +1582,7 @@ test.describe('데이터셋 상세 — 행 추가/편집 소수 자릿수·글�
     authenticatedPage: page,
   }) => {
     const writes = await setup(page);
-    await page.getByRole('button', { name: /행 추가/ }).click();
+    await page.getByRole('button', { name: /행 추가/ }).first().click();
     await expect(page.getByRole('dialog').getByRole('heading', { name: '행 추가' })).toBeVisible();
 
     // JS 숫자로 보내면 9007199254740992 · 123456789012.12346 이 된다
