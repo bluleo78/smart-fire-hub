@@ -8,9 +8,8 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -33,12 +32,6 @@ import org.springframework.stereotype.Service;
  */
 @Service
 public class DataStoreConnectionTester {
-
-  /** 계정 자동 생성에 필요한 DBA 권한. */
-  static final List<String> REQUIRED_PRIVILEGES =
-      List.of("CREATE USER", "ALTER USER", "DROP USER", "GRANT ANY PRIVILEGE");
-
-  private static final int QUERY_TIMEOUT_SECONDS = 10;
 
   /** 계정 검증 동시 접속 상한. */
   static final int VERIFY_PARALLELISM = 4;
@@ -101,9 +94,16 @@ public class DataStoreConnectionTester {
    * <p>권한 조회 자체가 실패하면(뷰 접근 불가 등) 접속은 된 것이므로 {@code ok=true, missingPrivileges=null} 로 경고만 낸다.
    */
   public ConnectionTestResult testDba(ExternalDbTarget target, String username, String password) {
+    // 필요 권한 목록·조회 쿼리는 백엔드 방언이 정한다. 방언이 없는 백엔드는 접속 전에 사유와 함께 실패로 돌려준다.
+    ExternalBackendDialect dialect;
+    try {
+      dialect = ExternalBackendDialects.of(target.backend());
+    } catch (IllegalArgumentException e) {
+      return new ConnectionTestResult(false, null, null, e.getMessage());
+    }
     Connection conn;
     try {
-      conn = connector.open(target, username, password);
+      conn = connector.open(target.forDba(), username, password);
     } catch (ExternalDbConnectionException e) {
       return new ConnectionTestResult(false, null, null, e.getMessage());
     }
@@ -115,9 +115,9 @@ public class DataStoreConnectionTester {
         // 버전은 부가 정보라 못 읽어도 진행한다.
       }
       try {
-        Set<String> granted = readSessionPrivileges(conn);
+        Set<String> granted = dialect.readDbaPrivileges(conn);
         List<String> missing = new ArrayList<>();
-        for (String required : REQUIRED_PRIVILEGES) {
+        for (String required : dialect.requiredDbaPrivileges()) {
           if (!granted.contains(required)) {
             missing.add(required);
           }
@@ -134,25 +134,9 @@ public class DataStoreConnectionTester {
     }
   }
 
-  /** 세션 권한 이름을 대문자 집합으로 읽는다. */
-  private Set<String> readSessionPrivileges(Connection conn) throws SQLException {
-    Set<String> granted = new HashSet<>();
-    try (Statement st = conn.createStatement()) {
-      st.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
-      try (ResultSet rs = st.executeQuery("SELECT PRIVILEGE FROM SESSION_PRIVS")) {
-        while (rs.next()) {
-          String p = rs.getString(1);
-          if (p != null) {
-            granted.add(p.trim().toUpperCase(Locale.ROOT));
-          }
-        }
-      }
-    }
-    return granted;
-  }
-
   /**
-   * 각 계정으로 접속해 {@code SELECT 1 FROM DUAL} 을 실행한다. RO·슬롯은 소유 스키마로 {@code CURRENT_SCHEMA} 도 맞춰 본다.
+   * 각 계정으로 접속해 방언의 접속 확인 쿼리(Tibero 는 {@code SELECT 1 FROM DUAL})를 실행한다. RO·슬롯은 소유 스키마로 기본 스키마도 옮겨
+   * 본다(Tibero 는 {@code CURRENT_SCHEMA}).
    *
    * <p>한 계정이 실패해도 나머지를 계속 검증하고 항목별로 결과를 돌려준다. 계정들은 최대 {@value #VERIFY_PARALLELISM}개씩 동시에 확인하지만 결과는
    * 입력 순서 그대로다.
@@ -198,19 +182,30 @@ public class DataStoreConnectionTester {
   }
 
   private AccountCheck verifyOne(ExternalDbTarget target, String schemaName, PlannedAccount a) {
+    ExternalBackendDialect dialect;
+    try {
+      dialect = ExternalBackendDialects.of(target.backend());
+    } catch (IllegalArgumentException e) {
+      return new AccountCheck(a.username(), false, e.getMessage());
+    }
     Connection conn;
     try {
-      conn = connector.open(target, a.username(), a.password());
+      // 테넌트 RO·슬롯 계정 확인에도 forDba() 를 쓴다 — MySQL 계정은 아직 database 권한이 없어
+      // database 를 지정하지 않고 서버에만 붙어야 한다.
+      conn = connector.open(target.forDba(), a.username(), a.password());
     } catch (ExternalDbConnectionException e) {
       return new AccountCheck(a.username(), false, e.getMessage());
     }
     try (Statement st = conn.createStatement()) {
-      st.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
-      try (ResultSet rs = st.executeQuery("SELECT 1 FROM DUAL")) {
+      st.setQueryTimeout(ExternalBackendDialects.QUERY_TIMEOUT_SECONDS);
+      try (ResultSet rs = st.executeQuery(dialect.connectivitySql())) {
         // 결과 내용은 보지 않고 실행 가능 여부만 확인한다.
       }
       if (a.role() != DataStoreAccountRole.OWNER) {
-        st.execute("ALTER SESSION SET CURRENT_SCHEMA = \"" + schemaName + "\"");
+        Optional<String> useSchema = dialect.useSchemaSql(schemaName);
+        if (useSchema.isPresent()) {
+          st.execute(useSchema.get());
+        }
       }
       return new AccountCheck(a.username(), true, "접속 성공");
     } catch (SQLException e) {

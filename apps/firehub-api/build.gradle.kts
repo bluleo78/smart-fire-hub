@@ -106,6 +106,9 @@ dependencies {
     runtimeOnly(fileTree("libs") { include("tibero*.jar") })
     // PG driver — implementation 으로 둬서 OutboxListenerLoop가 PGConnection을 직접 사용할 수 있음
     implementation("org.postgresql:postgresql")
+    // MySQL JDBC 드라이버(WD-1510) — MySQL 외부 저장소가 JdbcExternalDbConnector·Hikari 로 접속할 때 쓴다.
+    // 버전은 Spring Boot BOM 이 관리한다. GPLv2 + FOSS 예외 라이선스이며 서버 배포물에 포함만 한다(수정·재배포 없음).
+    runtimeOnly("com.mysql:mysql-connector-j")
     // CSV/Excel 파싱
     implementation("org.apache.poi:poi-ooxml:5.3.0")
     implementation("org.apache.pdfbox:pdfbox:2.0.32")
@@ -166,6 +169,8 @@ dependencies {
     // Testcontainers 2 — 모듈 아티팩트 이름에 testcontainers- 접두가 붙었다. 통합 테스트용 격리 PostgreSQL 컨테이너.
     testImplementation("org.testcontainers:testcontainers-junit-jupiter")
     testImplementation("org.testcontainers:testcontainers-postgresql")
+    // MySQL 외부 저장소(WD-1510) 시험용 MySQL 8.4 컨테이너
+    testImplementation("org.testcontainers:testcontainers-mysql")
     // Qdrant 하네스(WD-719) — 기동 시 컬렉션 생성·확인 테스트
     testImplementation("org.testcontainers:testcontainers-qdrant")
     // WireMock for API call integration tests

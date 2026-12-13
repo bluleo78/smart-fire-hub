@@ -22,6 +22,8 @@
 # 옵션(환경변수로도 가능):
 #   --with-admin  / WL_WITH_ADMIN=1  : firehub-admin dev 서버도 띄운다.
 #   --with-neo4j  / WL_WITH_NEO4J=1  : Neo4j(GraphRAG) 컨테이너도 띄운다(저장소마다 따로).
+#   --with-mysql  / WL_WITH_MYSQL=1  : MySQL(외부 저장소 MySQL 백엔드 검증용) 컨테이너도 띄운다(저장소마다 따로).
+#                                      api 는 app.data-store.mysql-enabled=true 로 뜬다. root 비밀번호는 up 이 만들어 stack.env 에만 적는다.
 #   --own-db      / WL_OWN_DB=1      : 공유 PostgreSQL 대신 이 저장소 전용 PostgreSQL 컨테이너를 띄운다(탈출구 —
 #                                      공유 서버가 고장 났거나, 클러스터 전역(롤·ALTER SYSTEM)을 바꾸는 검증일 때.
 #                                      이미지는 공유와 같은 work-loop-firehub-postgres:local 이라 Dockerfile 변경은 반영되지 않는다).
@@ -31,16 +33,16 @@
 #
 # 이름(STACK_ID):
 #   STACK_ID = $LIVE_STACK_NAME-<메인 저장소 절대경로 sha1 앞 8자> — 같은 LIVE_STACK_NAME 을 쓰는 여러 클론이 섞이지 않게 한다.
-#   내 DB = smartfirehub_<STACK_ID sha1 앞 8자>, 내 버킷 = firehub-<같은 8자>, (--own-db·neo4j) compose project = $STACK_ID.
+#   내 DB = smartfirehub_<STACK_ID sha1 앞 8자>, 내 버킷 = firehub-<같은 8자>, (--own-db·neo4j·mysql) compose project = $STACK_ID.
 #   up 이 stack.env 에 저장하고 down·status·seed·logs 는 그 값을 쓴다.
 #
 # 포트:
 #   공유 바탕(고정): Postgres 6432, MinIO S3 6900·콘솔 6901 — 이 포트를 우리 공유 컨테이너가 아닌 것이 쓰면 실패한다.
-#   내 서비스(up 이 고름): api 6010·ai-agent 6020·web 6173·admin 6050·(--own-db) DB 6433·neo4j 6474/6687 부터 +1 씩
+#   내 서비스(up 이 고름): api 6010·ai-agent 6020·web 6173·admin 6050·(--own-db) DB 6433·neo4j 6474/6687·(--with-mysql) mysql 6306 부터 +1 씩
 #   올려 빈 포트를 고른다(lsof·ss·docker 공개 포트·다른 스택 예약을 본다). 고른 포트는 stack.env 에 저장된다.
 #   비어 있어도 고르지 않는 포트: dev(5010 5020 5030 5040 5050 5051 5173 5432 5433 9000 9001 7474 7687),
 #   로컬 운영(8888 8889), Orca(6768), 공유 Postgres·MinIO 포트.
-#   WL_API_PORT·WL_AGENT_PORT·WL_WEB_PORT·WL_ADMIN_PORT·WL_DB_PORT·WL_NEO4J_HTTP_PORT·WL_NEO4J_BOLT_PORT 를 직접 주면
+#   WL_API_PORT·WL_AGENT_PORT·WL_WEB_PORT·WL_ADMIN_PORT·WL_DB_PORT·WL_NEO4J_HTTP_PORT·WL_NEO4J_BOLT_PORT·WL_MYSQL_PORT 를 직접 주면
 #   그 값을 그대로 쓰고, 쓰는 중이면 아무것도 죽이지 않고 실패한다.
 #   시험용 공유 바탕: WL_SHARED_PROJECT(기본 work-loop-shared)·WL_SHARED_PG_PORT·WL_SHARED_S3_PORT·WL_SHARED_CONSOLE_PORT.
 #
@@ -71,6 +73,7 @@ for arg in "$@"; do
   case "$arg" in
     --with-admin) WL_WITH_ADMIN=1 ;;
     --with-neo4j) WL_WITH_NEO4J=1 ;;
+    --with-mysql) WL_WITH_MYSQL=1 ;;
     --own-db)     WL_OWN_DB=1 ;;
     --skip-build) WL_SKIP_BUILD=1 ;;
     --keep-data)  WL_KEEP_DATA=1 ;;
@@ -147,7 +150,7 @@ WL_BUCKET="firehub-$STACK_HASH"
 
 # 직접 준 포트(WL_*_PORT)는 고르지 않고 그대로 쓴다 — 기본값을 채우기 전에 무엇을 직접 줬는지 기억한다.
 WL_EXPLICIT_PORTS=""
-for _v in WL_API_PORT WL_AGENT_PORT WL_WEB_PORT WL_ADMIN_PORT WL_DB_PORT WL_NEO4J_HTTP_PORT WL_NEO4J_BOLT_PORT; do
+for _v in WL_API_PORT WL_AGENT_PORT WL_WEB_PORT WL_ADMIN_PORT WL_DB_PORT WL_NEO4J_HTTP_PORT WL_NEO4J_BOLT_PORT WL_MYSQL_PORT; do
   [ -n "${!_v:-}" ] && WL_EXPLICIT_PORTS="$WL_EXPLICIT_PORTS $_v "
   # 안 준 포트는 빈 값으로 둔다 — 상태 파일이 없거나 덜 써진 채 status·seed 를 불러도 set -u 로 죽지 않게(up 이 고른 값은 load_state 가 채운다).
   printf -v "$_v" '%s' "${!_v:-}"
@@ -164,6 +167,7 @@ port_default() {
     WL_DB_PORT) echo 6432 ;;
     WL_NEO4J_HTTP_PORT) echo 6474 ;;
     WL_NEO4J_BOLT_PORT) echo 6687 ;;
+    WL_MYSQL_PORT) echo 6306 ;;
   esac
 }
 
@@ -185,12 +189,13 @@ WL_APP_TENANT_PASSWORD="app_tenant"                               # spring.datas
 WL_PIPELINE_EXECUTOR_PASSWORD="pipeline_exec_pwd"                 # app.pipeline.datasource.password(레거시 pipeline_executor 롤)
 
 # 컨테이너 런타임 기본 소켓(OrbStack 등)에서 docker compose 를 쓴다.
-# 내 compose project(-p $STACK_ID) — --own-db·--with-neo4j 일 때만 컨테이너가 생긴다. 다른 project 는 절대 지정하지 않는다.
+# 내 compose project(-p $STACK_ID) — --own-db·--with-neo4j·--with-mysql 일 때만 컨테이너가 생긴다. 다른 project 는 절대 지정하지 않는다.
 # own_compose 는 이번 기동에 켠 프로필만, own_compose_all 은 모든 프로필(조회·정리용 — 무엇을 켰든 내 것을 다 본다).
 own_compose() {
   local profiles=""
   [ "${WL_OWN_DB:-0}" = 1 ] && profiles="$profiles --profile own-db"
   [ "${WL_WITH_NEO4J:-0}" = 1 ] && profiles="$profiles --profile graph"
+  [ "${WL_WITH_MYSQL:-0}" = 1 ] && profiles="$profiles --profile mysql"
   # 프로필 플래그는 공백 없는 고정 토큰이라 일부러 단어 분리한다(bash 3.2 의 set -u 빈 배열 전개 오류 회피).
   # shellcheck disable=SC2086
   docker compose -p "$STACK_ID" -f "$WORKTREE/scripts/work-loop/compose.yml" $profiles "$@"
@@ -655,7 +660,7 @@ cmd_up() {
     echo "이미 상태 파일이 있다($STATE_FILE) — 먼저 'LIVE_STACK_NAME=$LIVE_STACK_NAME $0 down' 을 실행할 것" >&2
     exit 1
   fi
-  # 「컨테이너가 남아 있다」 검사는 내 project(--own-db·neo4j 의 $STACK_ID)에만 한다 — 공유 바탕·남의 project 는 보지 않는다.
+  # 「컨테이너가 남아 있다」 검사는 내 project(--own-db·neo4j·mysql 의 $STACK_ID)에만 한다 — 공유 바탕·남의 project 는 보지 않는다.
   if own_project_has_containers; then
     echo "compose project '$STACK_ID' 컨테이너가 남아 있다 — 먼저 down" >&2
     exit 1
@@ -668,7 +673,7 @@ cmd_up() {
   save STACK_ID "$STACK_ID"; save WL_DB_NAME "$WL_DB_NAME"; save WL_BUCKET "$WL_BUCKET"
   save WL_SHARED_PROJECT "$WL_SHARED_PROJECT"; save WL_SHARED_PG_PORT "$WL_SHARED_PG_PORT"
   save WL_SHARED_S3_PORT "$WL_SHARED_S3_PORT"; save WL_SHARED_CONSOLE_PORT "$WL_SHARED_CONSOLE_PORT"
-  save WL_WITH_ADMIN "${WL_WITH_ADMIN:-0}"; save WL_WITH_NEO4J "${WL_WITH_NEO4J:-0}"; save WL_OWN_DB "${WL_OWN_DB:-0}"
+  save WL_WITH_ADMIN "${WL_WITH_ADMIN:-0}"; save WL_WITH_NEO4J "${WL_WITH_NEO4J:-0}"; save WL_WITH_MYSQL "${WL_WITH_MYSQL:-0}"; save WL_OWN_DB "${WL_OWN_DB:-0}"
   save LOG_DIR "$LOG_DIR"
 
   # 마지막 down 이 --keep-data 였는지(그때만 남은 DB·버킷·볼륨을 재사용한다). 표식은 up 이 성공한 뒤에 지운다.
@@ -688,20 +693,38 @@ cmd_up() {
   [ "${WL_WITH_ADMIN:-0}" = 1 ] && choose_port WL_ADMIN_PORT
   # Neo4j 포트는 --with-neo4j 가 아니어도 고르고 예약한다 — ai-agent 의 NEO4J_URI 가 남의 Neo4j(다른 스택·dev 7687)에 붙지 않게.
   choose_port WL_NEO4J_HTTP_PORT; choose_port WL_NEO4J_BOLT_PORT
+  # MySQL 포트는 --with-mysql 일 때만 고른다(api·ai-agent 가 환경변수로 받지 않아 안 켠 스택은 포트가 필요 없다).
+  [ "${WL_WITH_MYSQL:-0}" = 1 ] && choose_port WL_MYSQL_PORT
   if [ "${WL_OWN_DB:-0}" = 1 ]; then choose_port WL_DB_PORT; else WL_DB_PORT="$WL_SHARED_PG_PORT"; fi
   export WL_DB_PORT WL_NEO4J_HTTP_PORT WL_NEO4J_BOLT_PORT
   reserve_ports
   save WL_API_PORT "$WL_API_PORT"; save WL_AGENT_PORT "$WL_AGENT_PORT"; save WL_WEB_PORT "$WL_WEB_PORT"
   save WL_ADMIN_PORT "$WL_ADMIN_PORT"; save WL_DB_PORT "$WL_DB_PORT"
   save WL_NEO4J_HTTP_PORT "$WL_NEO4J_HTTP_PORT"; save WL_NEO4J_BOLT_PORT "$WL_NEO4J_BOLT_PORT"
+  if [ "${WL_WITH_MYSQL:-0}" = 1 ]; then
+    save WL_MYSQL_PORT "$WL_MYSQL_PORT"
+    # root 비밀번호는 up 마다 새로 만든다 — 단, --keep-data 로 남긴 볼륨을 재사용하면 MySQL 은 첫 초기화 때의 비밀번호만 인정하므로
+    # 그때 남겨 둔 값을 다시 쓴다(안 그러면 헬스체크의 root 로그인이 영영 실패해 up --wait 가 끝나지 않는다).
+    # 값은 stack.env 에만 적고 터미널에는 찍지 않는다.
+    if [ "$WL_PREV_KEEP" = 1 ] && [ -s "$STATE_DIR/mysql-root-password" ]; then
+      WL_MYSQL_ROOT_PASSWORD="$(cat "$STATE_DIR/mysql-root-password")"
+    else
+      WL_MYSQL_ROOT_PASSWORD="$(openssl rand -hex 12)"
+    fi
+    export WL_MYSQL_PORT WL_MYSQL_ROOT_PASSWORD
+    save WL_MYSQL_ROOT_PASSWORD "$WL_MYSQL_ROOT_PASSWORD"
+    # root 비밀번호가 들어가므로 소유자만 읽게 한다(--with-mysql 일 때만 — 다른 스택의 stack.env 권한은 그대로).
+    chmod 600 "$STATE_FILE"
+    log "MySQL 포트: $WL_MYSQL_PORT"
+  fi
   log "포트: api $WL_API_PORT · ai-agent $WL_AGENT_PORT · web $WL_WEB_PORT${WL_ADMIN_PORT:+ · admin $WL_ADMIN_PORT} · DB $WL_DB_PORT"
   ensure_shared
   [ "${WL_OWN_DB:-0}" = 1 ] || db_ensure
   lock_release
   bucket_ensure
 
-  # 2) 저장소 전용 컨테이너(--own-db·--with-neo4j) — compose project=$STACK_ID. 볼륨이 이미 있으면(--keep-data) 재사용으로 기록한다.
-  if [ "${WL_OWN_DB:-0}" = 1 ] || [ "${WL_WITH_NEO4J:-0}" = 1 ]; then
+  # 2) 저장소 전용 컨테이너(--own-db·--with-neo4j·--with-mysql) — compose project=$STACK_ID. 볼륨이 이미 있으면(--keep-data) 재사용으로 기록한다.
+  if [ "${WL_OWN_DB:-0}" = 1 ] || [ "${WL_WITH_NEO4J:-0}" = 1 ] || [ "${WL_WITH_MYSQL:-0}" = 1 ]; then
     if own_project_has_volumes; then save REUSED_VOLUME 1; else save CREATED_VOLUME 1; fi
   fi
   if [ "${WL_OWN_DB:-0}" = 1 ]; then
@@ -712,6 +735,11 @@ cmd_up() {
   if [ "${WL_WITH_NEO4J:-0}" = 1 ]; then
     log "Neo4j 기동(compose project=$STACK_ID)"
     own_compose up -d neo4j >> "$LOG_DIR/compose-up.log" 2>&1 || { tail -30 "$LOG_DIR/compose-up.log" >&2; false; }
+  fi
+  if [ "${WL_WITH_MYSQL:-0}" = 1 ]; then
+    log "MySQL 기동(compose project=$STACK_ID, 포트 $WL_MYSQL_PORT)"
+    # --wait: 헬스체크(mysqladmin ping)가 통과해야 api 기동 단계로 넘어간다(root 비밀번호는 환경변수로 compose 에 전달된다).
+    own_compose up -d --wait mysql >> "$LOG_DIR/compose-up.log" 2>&1 || { tail -30 "$LOG_DIR/compose-up.log" >&2; false; }
   fi
 
   # 3) 빌드 — 둘 다 api 기동 락 밖에서 끝낸다. 메모리가 부족한 서버라 gradle·pnpm 을 동시에 돌리지 않는다.
@@ -772,6 +800,11 @@ cmd_up() {
   local web_origin="http://localhost:$WL_WEB_PORT"
   local cors="$web_origin,http://127.0.0.1:$WL_WEB_PORT"
   [ -n "$WL_ADMIN_PORT" ] && cors="$cors,http://localhost:$WL_ADMIN_PORT,http://127.0.0.1:$WL_ADMIN_PORT"
+  # MySQL 외부 저장소 플래그는 --with-mysql 일 때만 켠다(끈 스택은 인자 자체가 없어 이전과 같다).
+  # MySQL 접속 정보(127.0.0.1:$WL_MYSQL_PORT, root)는 테넌트 생성 화면·API 에서 입력하므로 api 에 환경변수로 주지 않는다.
+  # 빈 배열 전개는 bash 3.2 의 set -u 에서 죽으므로 공백 없는 단일 토큰 문자열로 두고 단어 분리해 넘긴다(끄면 인자 0개).
+  local mysql_arg=""
+  [ "${WL_WITH_MYSQL:-0}" = 1 ] && mysql_arg="--app.data-store.mysql-enabled=true"
   # JWT 서명키는 기동마다 새로 만든다 — local 프로필 기본키를 그대로 쓰면 격리 스택 토큰이 개발 api(5010)·다른 저장소 스택에서도
   # 유효해져(같은 userId=1 이 존재) 검증 중 실수로 남의 데이터를 건드릴 수 있다.
   local jwt_secret
@@ -781,6 +814,7 @@ cmd_up() {
   local api_pgid
   # JVM 시간대는 운영 Docker 와 같은 UTC 로 고정한다(WD-476) — 컴퓨터 시간대(KST)로 돌면 offset 없는 시각이 KST 로 나가
   # 화면(UTC 로 읽음)의 생성일 등이 9시간 늦게 보여 라이브 확인이 잘못된 결함을 보게 된다.
+  # shellcheck disable=SC2086  # mysql_arg 는 비었거나 공백 없는 단일 인자
   api_pgid="$(spawn api "$STATE_DIR" java -Xmx1g -Duser.timezone=UTC -jar "$jar" \
     --spring.profiles.active=local \
     --server.port="$WL_API_PORT" \
@@ -803,7 +837,8 @@ cmd_up() {
     --firehub.minio.public-endpoint="http://127.0.0.1:$WL_SHARED_S3_PORT" \
     --firehub.minio.bucket="$WL_BUCKET" \
     --firehub.file.upload-dir="$STATE_DIR/uploads" \
-    --app.embedding.backlog-sweep-enabled=false)"
+    --app.embedding.backlog-sweep-enabled=false \
+    $mysql_arg)"
   save API_PGID "$api_pgid"
   log "api 기동(pgid $api_pgid, 포트 $WL_API_PORT) — 최초 기동은 전체 Flyway 마이그레이션으로 1~2분 걸린다"
 
@@ -818,7 +853,7 @@ cmd_up() {
   cmd_seed
   trap - ERR
   # 기동이 끝났으니 keep-data 표식을 지운다 — 재사용한 데이터도 이제 이 스택 것이고, 다음 down 이 지울지 남길지 정한다.
-  rm -f "$STATE_DIR/keep-data"
+  rm -f "$STATE_DIR/keep-data" "$STATE_DIR/mysql-root-password"
   log "기동 완료 — STACK_ID=$STACK_ID (포트·DB 이름: $STATE_FILE)"
   log "  web      http://localhost:$WL_WEB_PORT"
   log "  api      http://localhost:$WL_API_PORT/api/v1"
@@ -861,6 +896,10 @@ cmd_down() {
   if [ "$keep" = 1 ]; then
     log "데이터 유지(--keep-data): DB $WL_DB_NAME · 버킷 $WL_BUCKET 를 남긴다(다음 up 이 재사용)"
     echo "STACK_ID=$STACK_ID" > "$STATE_DIR/keep-data"
+    # MySQL 은 볼륨의 첫 초기화 비밀번호만 인정하므로, 다음 up 이 재사용할 수 있게 비밀번호를 (권한 600 으로) 보관한다.
+    if [ "${WL_WITH_MYSQL:-0}" = 1 ] && [ -n "${WL_MYSQL_ROOT_PASSWORD:-}" ]; then
+      ( umask 077; printf '%s' "$WL_MYSQL_ROOT_PASSWORD" > "$STATE_DIR/mysql-root-password" )
+    fi
   else
     # --own-db 의 DB 는 전용 볼륨에 있어 아래 compose down -v 가 함께 지운다(공유 Postgres 에 접속할 일 없음).
     [ "${WL_OWN_DB:-0}" != 1 ] && owns DB && need="db"
@@ -886,14 +925,14 @@ cmd_down() {
       bucket_drop || ! bucket_exists || { log "버킷 삭제 실패 — 상태 파일을 남긴다. 원인을 확인한 뒤 down 을 다시 할 것"; return 1; }
     fi
   fi
-  # 내 compose project(--own-db·neo4j): 컨테이너는 늘 내리고, 볼륨은 이 스택 소유일 때만 지운다.
+  # 내 compose project(--own-db·neo4j·mysql): 컨테이너는 늘 내리고, 볼륨은 이 스택 소유일 때만 지운다.
   if own_project_has_containers || { [ -n "$vflag" ] && own_project_has_volumes; }; then
     log "컨테이너 정리(project=$STACK_ID${vflag:+, 볼륨까지})"
     # shellcheck disable=SC2086  # vflag 는 비었거나 -v
     own_compose_all down $vflag --remove-orphans >/dev/null 2>&1 || true
   fi
   release_ports
-  [ "$WL_DISCARD_KEPT" = 1 ] && rm -f "$STATE_DIR/keep-data"
+  [ "$WL_DISCARD_KEPT" = 1 ] && rm -f "$STATE_DIR/keep-data" "$STATE_DIR/mysql-root-password"
   rm -f "$STATE_FILE" "$STATE_DIR/signup.json" "$STATE_DIR/login.json"
   log "정리 완료 — STACK_ID=$STACK_ID (공유 바탕은 그대로, 로그는 $LOG_DIR 에 남김)"
 }
@@ -955,6 +994,13 @@ cmd_status() {
   row web "${WEB_PGID:-}" "http://127.0.0.1:${WL_WEB_PORT}/" 200
   [ "${WL_WITH_ADMIN:-0}" = 1 ] && row admin "${ADMIN_PGID:-}" "http://127.0.0.1:${WL_ADMIN_PORT}/" 200
   [ "${WL_WITH_NEO4J:-0}" = 1 ] && row neo4j "" "http://127.0.0.1:${WL_NEO4J_HTTP_PORT}/" 200
+  if [ "${WL_WITH_MYSQL:-0}" = 1 ]; then
+    # MySQL 은 HTTP 가 아니라 compose 헬스체크로 본다(비밀번호는 찍지 않는다 — stack.env 에만 있다).
+    local myh mok=OK
+    myh="$(compose_health own_compose_all mysql)"
+    [ "$myh" = healthy ] || { mok=FAIL; bad=1; }
+    printf '  %-9s %-5s %s\n' mysql "$mok" "127.0.0.1:${WL_MYSQL_PORT} ($myh, 전용 project=$STACK_ID) root"
+  fi
   print_shared "$sdbh" "$sminh" "$buckets"
   echo "  테스트 계정: $WL_TEST_USER / $WL_TEST_PASSWORD   상태: $STATE_FILE   로그: $LOG_DIR"
   return $bad

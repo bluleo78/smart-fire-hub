@@ -112,6 +112,8 @@ app:
   data-store:
     # Tibero 저장소 선택 허용 여부(WD-73). 구현 완료 전에는 운영에서 끈다.
     tibero-enabled: ${DATA_STORE_TIBERO_ENABLED:false}
+    # MySQL 저장소 선택 허용 여부(WD-1510). 구현 완료 전에는 운영에서 끈다.
+    mysql-enabled: ${DATA_STORE_MYSQL_ENABLED:false}
     # 외부 저장소(Tibero 등) 고아 staging 테이블로 보고 지울 최소 나이(ISO-8601). 활성 작업 게이트 위에 얹은 이중 안전장치.
     staging-min-age: ${DATA_STORE_STAGING_MIN_AGE:PT1H}
     tibero:

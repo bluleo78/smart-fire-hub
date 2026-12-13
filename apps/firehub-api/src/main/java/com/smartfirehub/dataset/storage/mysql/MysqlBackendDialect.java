@@ -1,0 +1,267 @@
+package com.smartfirehub.dataset.storage.mysql;
+
+import com.smartfirehub.dataset.storage.DataStoreBackend;
+import com.smartfirehub.dataset.storage.external.ExternalBackendDialect;
+import com.smartfirehub.dataset.storage.external.ExternalBackendDialects;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.jdbc.support.SQLErrorCodeSQLExceptionTranslator;
+import org.springframework.jdbc.support.SQLExceptionTranslator;
+
+/**
+ * MySQL 의 외부 저장소 방언(WD-1510). Tibero 방언과 같은 인터페이스로 드라이버·URL·세션 초기화·권한 조회·계정 존재 확인·오류 번역을 돌려준다.
+ *
+ * <p>MySQL 은 「스키마 = database」라 계정 존재 확인은 {@code mysql.user} 와 {@code information_schema.SCHEMATA} 를
+ * 함께 본다. DBA 계정은 {@code mysql.user} 에 SELECT 권한이 있어야 하며, 없으면 조회 실패로 처리돼 계정을 만들지 않고 멈춘다(확인하지 못한 채
+ * 진행하지 않는다).
+ */
+public final class MysqlBackendDialect implements ExternalBackendDialect {
+
+  public static final MysqlBackendDialect INSTANCE = new MysqlBackendDialect();
+
+  /** JDBC 접속 제한 시간(밀리초). 커넥터의 호출자 쪽 제한(10초)과 같다. */
+  private static final int CONNECT_TIMEOUT_MILLIS = 10_000;
+
+  /** 계정 자동 생성에 필요한 DBA 권한(MySQL 전역 권한명). */
+  private static final List<String> REQUIRED_DBA_PRIVILEGES =
+      List.of("CREATE USER", "CREATE", "DROP", "GRANT OPTION");
+
+  private static final String GRANT_OPTION = "GRANT OPTION";
+
+  /** {@code SHOW GRANTS} 한 행에서 서버 전역({@code ON *.*}) 권한 목록을 뽑는 정규식. 특정 DB·테이블 대상 권한은 세지 않는다. */
+  private static final Pattern GLOBAL_GRANT =
+      Pattern.compile(
+          "^\\s*GRANT\\s+(.+?)\\s+ON\\s+\\*\\.\\*\\s+TO\\s",
+          Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+
+  private static final Pattern WITH_GRANT_OPTION =
+      Pattern.compile("\\sWITH\\s+GRANT\\s+OPTION\\s*$", Pattern.CASE_INSENSITIVE);
+
+  /**
+   * MySQL 오류 번역기. Spring 기본 {@code sql-error-codes.xml} 의 MySQL 항목을 바탕으로, 이 저장소가 쓰는 코드를 먼저 명시 매핑한다
+   * — 1062(중복 키)는 {@link DuplicateKeyException}, NOT NULL(1048·1364)·길이 초과(1406)·범위(1264)·값·날짜
+   * 형식(1292·1366)·참조 무결성(1451·1452)은 {@link DataIntegrityViolationException}. 분류하지 못하면 Spring 기본
+   * 번역이 이어받는다.
+   */
+  private static final SQLErrorCodeSQLExceptionTranslator TRANSLATOR =
+      new SQLErrorCodeSQLExceptionTranslator("MySQL") {
+        @Override
+        protected DataAccessException customTranslate(String task, String sql, SQLException ex) {
+          String message = buildMessage(task, sql, ex);
+          if (hasAnyCode(ex, Set.of(1062))) {
+            return new DuplicateKeyException(message, ex);
+          }
+          if (hasAnyCode(ex, Set.of(1048, 1364, 1406, 1264, 1292, 1366, 1451, 1452))) {
+            return new DataIntegrityViolationException(message, ex);
+          }
+          return null;
+        }
+      };
+
+  private MysqlBackendDialect() {}
+
+  @Override
+  public DataStoreBackend backend() {
+    return DataStoreBackend.MYSQL;
+  }
+
+  @Override
+  public String displayName() {
+    return "MySQL";
+  }
+
+  @Override
+  public String driverClassName() {
+    return "com.mysql.cj.jdbc.Driver";
+  }
+
+  @Override
+  public String driverMissingMessage() {
+    return "MySQL JDBC 드라이버가 설치되지 않았습니다";
+  }
+
+  /**
+   * MySQL 은 서버에만 붙는다 — 아직 만들지 않은 database 에 붙으면 접속이 실패하고, 권한이 없는 database 를 지정하면 거절되기 때문이다.
+   */
+  @Override
+  public String adminDatabase(String requestedDatabase) {
+    return "";
+  }
+
+  /** MySQL 은 「스키마 = database」라 접속 database 가 소유 database(스키마 이름)다 — 요청 값은 입력일 뿐이다. */
+  @Override
+  public String ownerConnectDatabase(String requestedDatabase, String ownerSchema) {
+    return ownerSchema;
+  }
+
+  /**
+   * database 가 비면 서버에만 붙는다({@code jdbc:mysql://host:port/?connectTimeout=10000}) — DBA 연결이 이 형태다.
+   * 드라이버 자체의 접속 제한 시간을 URL 로 건다: 호출자 쪽 {@code Future} 시간 초과만으로는 응답 없는 서버에 붙은 소켓 스레드가
+   * 남기 때문이다.
+   */
+  @Override
+  public String jdbcUrl(String host, int port, String database) {
+    return "jdbc:mysql://"
+        + host
+        + ":"
+        + port
+        + "/"
+        + database
+        + "?connectTimeout="
+        + CONNECT_TIMEOUT_MILLIS;
+  }
+
+  @Override
+  public String validationQuery() {
+    return "SELECT 1";
+  }
+
+  /** 세션 시간대를 UTC 로 고정한다 — 서버·클라이언트 기본 시간대에 따라 TIMESTAMP 변환이 달라지지 않게. */
+  @Override
+  public String sessionInitSql() {
+    return "SET SESSION time_zone = '+00:00'";
+  }
+
+  @Override
+  public String poolNamePrefix() {
+    return "mysql";
+  }
+
+  @Override
+  public List<String> requiredDbaPrivileges() {
+    return REQUIRED_DBA_PRIVILEGES;
+  }
+
+  /** {@code SHOW GRANTS FOR CURRENT_USER()} 의 각 행에서 서버 전역 권한을 읽는다(역할로 받은 권한은 포함되지 않는다). */
+  @Override
+  public Set<String> readDbaPrivileges(Connection c) throws SQLException {
+    List<String> grantLines = new ArrayList<>();
+    try (Statement st = c.createStatement()) {
+      st.setQueryTimeout(ExternalBackendDialects.QUERY_TIMEOUT_SECONDS);
+      try (ResultSet rs = st.executeQuery("SHOW GRANTS FOR CURRENT_USER()")) {
+        while (rs.next()) {
+          String line = rs.getString(1);
+          if (line != null) {
+            grantLines.add(line);
+          }
+        }
+      }
+    }
+    return privilegesFromGrants(grantLines, REQUIRED_DBA_PRIVILEGES);
+  }
+
+  /**
+   * {@code SHOW GRANTS} 행들에서 전역 권한 집합을 뽑는다(순수 함수).
+   *
+   * <p>{@code ALL PRIVILEGES} 면 {@code GRANT OPTION} 을 뺀 필요 권한 전부를 충족한 것으로 본다 — MySQL 의
+   * {@code ALL} 은 {@code GRANT OPTION} 을 포함하지 않는다. {@code GRANT OPTION} 은 같은 행 끝에
+   * {@code WITH GRANT OPTION} 이 있을 때만 담는다. 개별 권한은 대문자로 쪼개 담는다. {@code ON *.*} 이 아닌 행(특정 DB
+   * 권한·역할 부여)은 무시한다.
+   */
+  static Set<String> privilegesFromGrants(List<String> grantLines, List<String> required) {
+    Set<String> granted = new HashSet<>();
+    for (String line : grantLines) {
+      Matcher m = GLOBAL_GRANT.matcher(line);
+      if (!m.find()) {
+        continue;
+      }
+      for (String p : m.group(1).split(",")) {
+        String name = p.trim().toUpperCase(Locale.ROOT);
+        if (name.equals("ALL PRIVILEGES") || name.equals("ALL")) {
+          for (String privilege : required) {
+            // ALL 은 GRANT OPTION 을 주지 않는다 — 아래 WITH GRANT OPTION 꼬리로만 인정한다.
+            if (!privilege.equals(GRANT_OPTION)) {
+              granted.add(privilege);
+            }
+          }
+        } else if (!name.isEmpty()) {
+          granted.add(name);
+        }
+      }
+      if (WITH_GRANT_OPTION.matcher(line).find()) {
+        granted.add(GRANT_OPTION);
+      }
+    }
+    return granted;
+  }
+
+  /**
+   * 이미 있는 계정·database 를 찾는다. 계정은 {@code mysql.user}, database 는 {@code information_schema.SCHEMATA}
+   * 에서 같은 이름 목록으로 찾아 합친다 — 소유 계정과 같은 이름의 database 가 이미 있으면(남의 데이터) 보상 DROP 이 지우지 않도록 시작 전에 거절하게 하기
+   * 위해서다.
+   */
+  @Override
+  public Set<String> findExistingAccounts(Connection c, Collection<String> usernames)
+      throws SQLException {
+    List<String> planned = List.copyOf(usernames);
+    String in = String.join(", ", Collections.nCopies(planned.size(), "?"));
+    Set<String> existing = new HashSet<>();
+    queryNames(c, "SELECT User FROM mysql.user WHERE User IN (" + in + ")", planned, existing);
+    queryNames(
+        c,
+        "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME IN (" + in + ")",
+        planned,
+        existing);
+    return existing;
+  }
+
+  /** 이름 목록을 바인딩해 첫 열을 모은다. */
+  private static void queryNames(Connection c, String sql, List<String> names, Set<String> out)
+      throws SQLException {
+    try (PreparedStatement ps = c.prepareStatement(sql)) {
+      ps.setQueryTimeout(ExternalBackendDialects.QUERY_TIMEOUT_SECONDS);
+      for (int i = 0; i < names.size(); i++) {
+        ps.setString(i + 1, names.get(i));
+      }
+      try (ResultSet rs = ps.executeQuery()) {
+        while (rs.next()) {
+          out.add(rs.getString(1));
+        }
+      }
+    }
+  }
+
+  @Override
+  public String connectivitySql() {
+    return "SELECT 1";
+  }
+
+  /** MySQL 은 RO·슬롯 계정에 아직 database 권한이 없어 스키마 이동 확인을 하지 않는다. */
+  @Override
+  public Optional<String> useSchemaSql(String schemaName) {
+    return Optional.empty();
+  }
+
+  @Override
+  public SQLExceptionTranslator errorTranslator() {
+    return TRANSLATOR;
+  }
+
+  /** 예외와 그 원인 체인 중 하나라도 주어진 벤더 코드를 가지면 참. */
+  private static boolean hasAnyCode(SQLException ex, Set<Integer> codes) {
+    Throwable t = ex;
+    for (int depth = 0; t != null && depth < 8; depth++) {
+      if (t instanceof SQLException sql && codes.contains(sql.getErrorCode())) {
+        return true;
+      }
+      t = t.getCause();
+    }
+    return false;
+  }
+}

@@ -16,6 +16,22 @@ class DataStorePasswordGeneratorTest {
     }
   }
 
+  /** MySQL 용은 validate_password(MEDIUM) 를 만족하도록 네 종류를 항상 포함하고, 허용 문자 밖은 쓰지 않는다. */
+  @Test
+  void generateForMysql_hasAllFourClassesAndSafeAlphabet() {
+    for (int i = 0; i < 5000; i++) {
+      String pw = generator.generateForMysql();
+      assertThat(pw).hasSize(24).matches("^[A-Za-z0-9_.-]{24}$");
+      assertThat(pw).containsPattern("[A-Z]").containsPattern("[a-z]");
+      assertThat(pw).containsPattern("[0-9]").containsPattern("[_.-]");
+    }
+  }
+
+  @Test
+  void generateForMysql_differsAcrossCalls() {
+    assertThat(generator.generateForMysql()).isNotEqualTo(generator.generateForMysql());
+  }
+
   @Test
   void generate_differsAcrossCalls() {
     assertThat(generator.generate()).isNotEqualTo(generator.generate());

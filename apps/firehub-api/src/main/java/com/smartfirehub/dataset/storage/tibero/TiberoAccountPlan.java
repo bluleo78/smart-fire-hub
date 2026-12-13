@@ -2,6 +2,7 @@ package com.smartfirehub.dataset.storage.tibero;
 
 import com.smartfirehub.dataset.storage.DataStoreAccountRole;
 import com.smartfirehub.dataset.storage.DataStorePasswordGenerator;
+import com.smartfirehub.dataset.storage.external.ExternalAccountPlan;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -15,7 +16,7 @@ import java.util.regex.Pattern;
  * <p>Tibero 문법({@code QUOTA UNLIMITED ON}, {@code CREATE SESSION} 등)은 Oracle 호환을 가정한 것이며 실서버 확인은
  * WD-71 에서 한다. 식별자는 대문자 이름이라 인용해도 의미가 같으므로, 예약어 충돌과 주입을 막기 위해 항상 큰따옴표로 인용한다.
  */
-public final class TiberoAccountPlan {
+public final class TiberoAccountPlan implements ExternalAccountPlan {
 
   /** 테이블스페이스 이름 규칙. DDL 에 직접 들어가므로 이 밖의 값은 거부한다. */
   private static final Pattern TABLESPACE = Pattern.compile("^[A-Za-z][A-Za-z0-9_$#]{0,29}$");
@@ -83,14 +84,17 @@ public final class TiberoAccountPlan {
   }
 
   /** 데이터 스키마 이름 = 소유 계정 이름. */
+  @Override
   public String schemaName() {
     return DataStoreAccountRole.OWNER.usernameFor(tenantId);
   }
 
+  @Override
   public String tablespace() {
     return tablespace;
   }
 
+  @Override
   public List<PlannedAccount> accounts() {
     return accounts;
   }
@@ -103,6 +107,7 @@ public final class TiberoAccountPlan {
    *
    * <p>RO·슬롯은 테이블 소유 없이 접속만 가능하며, 테이블 조회 권한은 이후 소유 계정이 개별로 부여한다.
    */
+  @Override
   public List<ProvisioningStep> provisioningSteps() {
     List<ProvisioningStep> steps = new ArrayList<>();
     for (PlannedAccount a : accounts) {
@@ -140,11 +145,18 @@ public final class TiberoAccountPlan {
     return "DROP USER " + q(username) + " CASCADE";
   }
 
+  /** 공통 인터페이스용 — Tibero 는 계정 하나를 지우는 데 문장 하나({@link #dropStatement})면 된다. */
+  @Override
+  public List<String> dropStatements(String username) {
+    return List.of(dropStatement(username));
+  }
+
   /**
    * DBA 가 직접 실행할 전체 스크립트. 상단에 재실행용 DROP 을 주석으로 둔다(이미 계정이 있을 때 풀어서 먼저 실행).
    *
    * <p>비밀번호가 들어 있으므로 호출자는 응답 1회 외에 로그·저장을 하지 않아야 한다.
    */
+  @Override
   public String script() {
     StringBuilder sb = new StringBuilder();
     sb.append("-- Gen:iA Data 테넌트 ").append(tenantId).append(" Tibero 계정 생성 스크립트\n");

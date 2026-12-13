@@ -177,7 +177,7 @@ LIVE_STACK_NAME=work-loop scripts/work-loop-stack.sh logs      # 로그 파일 �
 ```
 - **어디서 확인했나(WD-506)**: 리눅스 호스트(Ubuntu 24.04, docker 29, 여러 AI 클론이 공유 바탕 하나를 함께 씀)에서 up·브라우저 검증·down 이 그대로 돈다(2026-11-06 WD-502 검증). AI Pod 칸(dind 사이드카, uid 1001)과 그 안의 공유 바탕 Postgres·MinIO 는 아직 확인하지 못했다 — Pod 칸에서 처음 띄울 때 차이를 여기에 적는다.
 - 마지막 인자로 워크트리 경로를 줄 수 있다(기본 = 스크립트가 속한 저장소 루트). 이슈 워크트리에서 그 워크트리의 스크립트를 실행하면 된다.
-- 옵션: `--with-admin`(admin 콘솔도 기동), `--with-neo4j`(GraphRAG Neo4j 기동), `--own-db`(공유 Postgres 대신 전용 컨테이너 — 아래),
+- 옵션: `--with-admin`(admin 콘솔도 기동), `--with-neo4j`(GraphRAG Neo4j 기동), `--with-mysql`(외부 저장소 MySQL 백엔드 검증용 MySQL 기동 — api 는 `app.data-store.mysql-enabled=true`), `--own-db`(공유 Postgres 대신 전용 컨테이너 — 아래),
   `--skip-build`(직전 빌드 재사용 — 코드를 바꿨으면 쓰지 말 것), `--keep-data`(down 시 내 DB·버킷·볼륨 유지).
 - `up` 은 매번 `./gradlew clean bootJar` 로 깨끗이 빌드한 jar(사본)를 실행하고, ai-agent 도 `pnpm build` 후 `node dist/index.js` 로 띄운다(watch/bootRun 의 stale 코드 위험 제거).
 - DB 는 빈 DB 에서 시작해 api 기동 시 Flyway 가 전체 마이그레이션(현재 V137까지)을 적용한다. 개발/운영 데이터는 복사하지 않는다.
@@ -217,6 +217,7 @@ LIVE_STACK_NAME=work-loop scripts/work-loop-stack.sh logs      # 로그 파일 �
 | ai-agent | `$WL_AGENT_PORT` (6020 부터), `/agent` | `GET /agent/health` 200 |
 | admin (`--with-admin`) | `$WL_ADMIN_PORT` (6050 부터) | `GET /` 200 |
 | Neo4j (`--with-neo4j`) | `$WL_NEO4J_HTTP_PORT`·`$WL_NEO4J_BOLT_PORT` (6474·6687 부터, `neo4j/firehub-graph-dev`) | |
+| MySQL (`--with-mysql`) | `$WL_MYSQL_PORT` (6306 부터), 사용자 `root` / 비밀번호 `$WL_MYSQL_ROOT_PASSWORD`(up 이 만들어 `stack.env`(0600)에만 적는다), `WL_WITH_MYSQL=1` | compose 헬스체크(`mysql … -e 'SELECT 1'`) |
 | PostgreSQL (공유) | **6432 고정**, db `$WL_DB_NAME`, 소유자 `app/app`(런타임 롤 `app_tenant/app_tenant`) | `docker exec work-loop-shared-db-1 psql -U app -d $WL_DB_NAME` |
 | MinIO (공유) | **S3 6900 · 콘솔 6901 고정** (`minioadmin/minioadmin`, 버킷 `$WL_BUCKET`) | `/minio/health/live` |
 

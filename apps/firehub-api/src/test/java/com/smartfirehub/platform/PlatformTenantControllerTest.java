@@ -636,21 +636,43 @@ class PlatformTenantControllerTest extends IntegrationTestBase {
     assertThat(tenantIdBySlugOrNull(slug)).isNull();
   }
 
-  /** MYSQL 은 항상 사용 불가 — 400 과 고정 코드, 테넌트 미생성. */
+  /**
+   * MYSQL SCRIPT 모드(WD-1510): MySQL 플래그가 켜져 있으면 MySQL 계정 생성 스크립트를 돌려주고 PENDING 행·계정 12개를 만든다. 스키마는
+   * 소유 계정과 같은 이름의 database 이고 테이블스페이스는 없다(요청값 무시). 예전에는 항상 사용 불가라 400 이었다.
+   */
   @Test
-  void create_mysql_400_backendUnavailable() throws Exception {
-    String slug = "wd73-mysql-" + System.nanoTime();
+  void create_mysqlScriptMode_returnsMysqlScript_pendingRow() throws Exception {
+    String slug = "wd1510-mysql-" + System.nanoTime();
 
     MockHttpServletResponse response =
         createTenantWithBody(
             slug,
             "\"dataStore\":{\"backend\":\"MYSQL\",\"host\":\"db.example.com\",\"port\":3306,"
-                + "\"database\":\"x\",\"mode\":\"SCRIPT\"}");
+                + "\"database\":\"x\",\"tablespace\":\"IGNORED\",\"mode\":\"SCRIPT\"}");
 
-    assertThat(response.getStatus()).isEqualTo(400);
-    assertThat(objectMapper.readTree(response.getContentAsString()).get("code").asText())
-        .isEqualTo("DATA_STORE_BACKEND_UNAVAILABLE");
-    assertThat(tenantIdBySlugOrNull(slug)).isNull();
+    assertThat(response.getStatus()).isEqualTo(201);
+    createdTenant = tenantIdBySlug(slug);
+    String script =
+        objectMapper.readTree(response.getContentAsString()).get("dataStoreSetupScript").asText();
+    assertThat(script)
+        .contains("CREATE DATABASE `GENIA_T" + createdTenant + "`;")
+        .contains("CREATE USER 'GENIA_T" + createdTenant + "'@'%' IDENTIFIED BY '");
+
+    var row =
+        dsl.fetchOne(
+            "select backend, status, schema_name, tablespace from tenant_data_store"
+                + " where tenant_id = ?",
+            createdTenant);
+    assertThat(row.get("backend", String.class)).isEqualTo("MYSQL");
+    assertThat(row.get("status", String.class)).isEqualTo("PENDING");
+    assertThat(row.get("schema_name", String.class)).isEqualTo("GENIA_T" + createdTenant);
+    assertThat(row.get("tablespace", String.class)).isNull();
+    assertThat(
+            dsl.fetchOne(
+                    "select count(*) from tenant_data_store_account where tenant_id = ?",
+                    createdTenant)
+                .get(0, Integer.class))
+        .isEqualTo(12);
   }
 
   private long storeRowCount(long tenantId) {

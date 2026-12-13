@@ -8,17 +8,21 @@ import org.springframework.stereotype.Component;
 public class DataStoreFeatures {
 
   private final boolean tiberoEnabled;
+  private final boolean mysqlEnabled;
 
-  public DataStoreFeatures(@Value("${app.data-store.tibero-enabled:false}") boolean tiberoEnabled) {
+  public DataStoreFeatures(
+      @Value("${app.data-store.tibero-enabled:false}") boolean tiberoEnabled,
+      @Value("${app.data-store.mysql-enabled:false}") boolean mysqlEnabled) {
     this.tiberoEnabled = tiberoEnabled;
+    this.mysqlEnabled = mysqlEnabled;
   }
 
-  /** POSTGRESQL 은 항상, TIBERO 는 플래그에 따라, MYSQL 은 아직 구현이 없어 항상 false. */
+  /** POSTGRESQL 은 항상, TIBERO·MYSQL 은 각자의 플래그(app.data-store.*-enabled)에 따라 사용 가능하다. */
   public boolean isAvailable(DataStoreBackend backend) {
     return switch (backend) {
       case POSTGRESQL -> true;
       case TIBERO -> tiberoEnabled;
-      case MYSQL -> false;
+      case MYSQL -> mysqlEnabled;
     };
   }
 }

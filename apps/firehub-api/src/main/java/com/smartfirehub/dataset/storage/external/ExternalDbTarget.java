@@ -10,14 +10,21 @@ import com.smartfirehub.dataset.storage.DataStoreBackend;
 public record ExternalDbTarget(DataStoreBackend backend, String host, int port, String database) {
 
   /**
-   * JDBC URL 을 만든다. 현재는 Tibero 만 지원한다.
+   * JDBC URL 을 만든다. 형식은 백엔드 방언({@link ExternalBackendDialect#jdbcUrl})이 정한다.
    *
-   * @throws IllegalArgumentException Tibero 가 아닌 백엔드
+   * @throws IllegalArgumentException 외부 저장소가 아니거나 방언이 연결되지 않은 백엔드
    */
   public String jdbcUrl() {
-    if (backend != DataStoreBackend.TIBERO) {
-      throw new IllegalArgumentException("지원하지 않는 저장소 백엔드입니다: " + backend);
-    }
-    return "jdbc:tibero:thin:@" + host + ":" + port + ":" + database;
+    return ExternalBackendDialects.of(backend).jdbcUrl(host, port, database);
+  }
+
+  /**
+   * DBA 접속(계정 생성·연결 테스트)에 쓸 대상. 접속할 database 는 백엔드 방언({@link
+   * ExternalBackendDialect#adminDatabase})이 정한다 — MySQL 은 서버에만 붙고(빈 database), Tibero 는 접속 식별자(SID)가 필요해
+   * 그대로다. 아직 권한이 없는 계정(MySQL 의 RO·슬롯)의 접속 확인에도 같은 대상을 쓴다.
+   */
+  public ExternalDbTarget forDba() {
+    return new ExternalDbTarget(
+        backend, host, port, ExternalBackendDialects.of(backend).adminDatabase(database));
   }
 }

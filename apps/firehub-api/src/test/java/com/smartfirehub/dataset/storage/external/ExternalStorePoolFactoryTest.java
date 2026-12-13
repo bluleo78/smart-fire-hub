@@ -26,4 +26,22 @@ class ExternalStorePoolFactoryTest {
       assertThat(ds.getMaximumPoolSize()).isEqualTo(4);
     }
   }
+
+  /** MySQL 타깃의 풀은 MySQL 방언 값(드라이버·검증 쿼리·세션 초기화·풀 이름)을 쓴다(WD-1510). */
+  @Test
+  void mysqlPoolUsesMysqlDialect() {
+    ExternalStorePoolFactory factory =
+        new ExternalStorePoolFactory(mock(ExternalDbConnector.class));
+    ExternalDbTarget target =
+        new ExternalDbTarget(DataStoreBackend.MYSQL, "localhost", 3306, "GENIA_T7");
+
+    try (HikariDataSource ds = (HikariDataSource) factory.create(7L, target, "GENIA_T7", "x")) {
+      assertThat(ds.getDriverClassName()).isEqualTo("com.mysql.cj.jdbc.Driver");
+      assertThat(ds.getJdbcUrl())
+          .isEqualTo("jdbc:mysql://localhost:3306/GENIA_T7?connectTimeout=10000");
+      assertThat(ds.getConnectionTestQuery()).isEqualTo("SELECT 1");
+      assertThat(ds.getConnectionInitSql()).isEqualTo("SET SESSION time_zone = '+00:00'");
+      assertThat(ds.getPoolName()).isEqualTo("mysql-tenant-7-owner");
+    }
+  }
 }

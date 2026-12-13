@@ -66,6 +66,8 @@ app:
       max-total: 1
   data-store:
     tibero-enabled: true
+    # MySQL 방언·계정 계획이 연결돼(WD-1510) 시험에서 MYSQL 을 「사용 가능」 백엔드로 다룬다.
+    mysql-enabled: true
   login-attempts:
     cleanup:
       enabled: false
