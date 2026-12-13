@@ -9,9 +9,11 @@ import {
   limitBarRows,
   readHistogramValues,
   splitPieData,
+  splitScatterY,
   transformWaterfallData,
 } from './chart-derived-data';
 import { CHART_SERIES_COLORS } from './chart-styles';
+import { toPlotNumber } from './numeric-columns';
 
 // WD-831: 차트 숫자 읽기를 toPlotNumber 로 통일하고, 파이 음수 거르기를 공용 함수로 옮긴 것을 검증한다.
 describe('readHistogramValues', () => {
@@ -159,6 +161,51 @@ describe('getScatterUsedY / isScatterPoint (WD-831)', () => {
     expect(isScatterPoint('1.5', '2')).toBe(true);
     expect(isScatterPoint(null, 2)).toBe(false);
     expect(isScatterPoint(1, 'a')).toBe(false);
+  });
+});
+
+// WD-1518: 산점도 Y 컬럼을 점이 나오는 계열과 안 나오는 계열로 가른다 — 뷰 안내 줄과 스크린리더 표가 같은 판정을 쓰게.
+describe('splitScatterY (WD-1518)', () => {
+  /** 뷰와 같은 방식으로 X 축 숫자를 미리 읽는다: data.map((row) => toPlotNumber(row.x)) */
+  const xsOf = (data: Record<string, unknown>[]) => data.map((row) => toPlotNumber(row.x));
+
+  it('점이 다 나오면 모두 drawnY 에 남고 blankY 는 비다', () => {
+    // y2 는 둘째 행이 문자열('40') — 일부 행만 숫자여도 점이 있으므로 그대로 남는다
+    const data = [
+      { x: 1, y1: 10, y2: 20 },
+      { x: 2, y1: 30, y2: '40' },
+    ];
+    expect(splitScatterY(data, ['y1', 'y2'], xsOf(data))).toEqual({
+      drawnY: ['y1', 'y2'],
+      blankY: [],
+    });
+  });
+
+  it('y2 가 전 행 문자열이면 blankY 에만 들어간다(원래 순서 유지)', () => {
+    const data = [
+      { x: 1, y1: 10, y2: '월' },
+      { x: 2, y1: 30, y2: '화' },
+    ];
+    expect(splitScatterY(data, ['y1', 'y2'], xsOf(data))).toEqual({
+      drawnY: ['y1'],
+      blankY: ['y2'],
+    });
+  });
+
+  it('x 가 문자인 행에서만 y 가 숫자여도 점이 없어 blankY 다 — xs 포함 식이라 맞는 판정', () => {
+    // X 는 마지막 행에서만 숫자(X 축 안내엔 걸리지 않게), 나머지는 문자 — y 는 값이 다 숫자인데 xs[i] null 인 행만 있어 점 0개.
+    // xs 를 빼고 y 만 보면 drawn 으로 잘못 잡힌다.
+    const data = [
+      { x: '1월', y: 10 },
+      { x: '2월', y: 20 },
+      { x: 3, y: null },
+    ];
+    expect(splitScatterY(data, ['y'], xsOf(data))).toEqual({ drawnY: [], blankY: ['y'] });
+  });
+
+  it('data 가 비면 분리하지 않고 usedY 를 그대로 drawnY 로 준다', () => {
+    // 분리하면 빈 데이터에서 설정된 계열이 범례에서 전부 사라진다
+    expect(splitScatterY([], ['y1', 'y2'], [])).toEqual({ drawnY: ['y1', 'y2'], blankY: [] });
   });
 });
 

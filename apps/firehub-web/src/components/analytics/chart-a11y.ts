@@ -11,6 +11,7 @@ import {
   readHistogramValues,
   roundFloatNoise,
   splitPieData,
+  splitScatterY,
   transformWaterfallData,
 } from './chart-derived-data';
 import { getChartUsedColumns } from './chart-missing-columns';
@@ -209,20 +210,27 @@ function buildDerivedTable(
       );
     }
     case 'SCATTER': {
-      // 산점도는 x 와 사용 Y 가 숫자인 점만 그린다 — 그리지 않은 행은 표에서도 빼고, Y 칸의 숫자 아닌 값은 빈 칸으로 둔다(WD-831)
-      const headers = getChartUsedColumns('SCATTER', config);
-      // 사용 Y 와 점 판정은 뷰와 같은 함수(getScatterUsedY·isScatterPoint)를 쓴다(WD-831)
-      const usedY = new Set(getScatterUsedY(config));
+      // 산점도는 x 와 그려지는 Y 가 숫자인 점만 그린다 — 그리지 않은 행은 표에서도 빼고, Y 칸의 숫자 아닌 값은 빈 칸으로 둔다(WD-831)
       const xKey = config.xAxis;
-      // 칸 하나 — 사용 Y 는 숫자일 때만 값(그리지 않은 값은 빈 칸), 그룹 칸은 범례와 같은 이름(값이 없으면 'unknown'), 그 밖은 그대로
+      // 점이 하나도 안 나오는 Y 컬럼을 갈라, 머리글에서 빼고 캡션 꼬리에 이유를 적는다 —
+      // 뷰(범례·안내 줄)와 같은 판정(splitScatterY)을 써야 표와 화면이 어긋나지 않는다(WD-1518)
+      const xs = data.map((row) => toPlotNumber(row[xKey]));
+      const { drawnY, blankY } = splitScatterY(data, getScatterUsedY(config), xs);
+      // 머리글에서 점이 안 나오는 Y 를 뺀다 — 화면 범례가 drawnY 만 싣는 것과 같은 규칙(WD-1518)
+      const headers = getChartUsedColumns('SCATTER', config).filter((h) => !blankY.includes(h));
+      // 칸·행 판정은 그려지는 Y(drawnSet)와 뷰와 같은 isScatterPoint 로 — 표와 화면이 같은 점을 같은 행으로 여긴다(WD-831·WD-1518)
+      const drawnSet = new Set(drawnY);
+      // 칸 하나 — 그려지는 Y 는 숫자일 때만 값(그리지 않은 값은 빈 칸), 그룹 칸은 범례와 같은 이름(값이 없으면 'unknown'), 그 밖은 그대로
       const scatterCell = (row: Record<string, unknown>, h: string): string => {
-        if (h !== xKey && usedY.has(h)) return toPlotNumber(row[h]) !== null ? cell(row[h]) : '';
+        if (h !== xKey && drawnSet.has(h)) return toPlotNumber(row[h]) !== null ? cell(row[h]) : '';
         if (h !== xKey && h === config.groupBy) return getScatterGroupLabel(row[h]);
         return cell(row[h]);
       };
-      const drawn = data.filter((row) => [...usedY].some((y) => isScatterPoint(row[xKey], row[y])));
+      const drawn = data.filter((row) => [...drawnSet].some((y) => isScatterPoint(row[xKey], row[y])));
       const rows = drawn.slice(0, CHART_SR_TABLE_ROW_LIMIT).map((row) => headers.map((h) => scatterCell(row, h)));
-      return toLimitedTable(headers, drawn.length, rows, accessibleName);
+      // 뺀 Y 의 이유를 캡션 꼬리에 적는다 — 표를 읽는 사람도 화면 안내 줄과 같은 이유를 알게(WD-1518)
+      const captionTail = blankY.length > 0 ? `Y축 ${blankY.join(', ')} 표시 안 함 — 숫자 아님` : '';
+      return toLimitedTable(headers, drawn.length, rows, accessibleName, captionTail);
     }
     default:
       return null;
