@@ -169,6 +169,8 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
     await childItem.hover();
     const childRow = childItem.locator('xpath=ancestor::div[contains(@class,"group")]').first();
     await childRow.getByRole('button').last().click({ force: true });
+    // WD-1382: 삭제는 확인 창을 거친다
+    await page.getByRole('alertdialog').getByRole('button', { name: '삭제', exact: true }).click();
 
     // 자식 제거 후 그룹만 남아 1개
     await expect(page.getByText('1개', { exact: true }).first()).toBeVisible();
@@ -564,6 +566,8 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
     const items = page.getByTestId('section-tree-item');
     await page.getByRole('button', { name: '첫 섹션 섹션 삭제', exact: true }).focus();
     await page.keyboard.press('Enter');
+    // WD-1382: Enter 는 끌기가 아니라 삭제 확인 창을 연다 — 확정해야 지워진다
+    await page.getByRole('alertdialog').getByRole('button', { name: '삭제', exact: true }).click();
 
     await expect(items).toHaveCount(2);
     await expect(items.nth(0)).toContainText('둘째 섹션');
@@ -880,6 +884,8 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
 
     await page.getByRole('button', { name: '둘째 섹션 섹션 삭제', exact: true }).focus();
     await page.keyboard.press('Space');
+    // WD-1382: Space 는 삭제 확인 창을 연다 — 확정해야 지워진다
+    await page.getByRole('alertdialog').getByRole('button', { name: '삭제', exact: true }).click();
 
     await expect(page.getByTestId('section-tree-item')).toHaveCount(2);
     await expect(page.locator('input[value="첫 섹션"]').first()).toBeVisible();

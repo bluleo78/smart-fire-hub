@@ -322,6 +322,13 @@ function updateInTree(
 export const samePath = (a: number[], b: number[]) => a.length === b.length && a.every((v, i) => v === b[i]);
 
 /**
+ * 섹션 아래 모든 후손(접힌 그룹 안 포함) 수 — 그룹을 지울 때 함께 사라지는 개수를 확인 창·삭제 안내에 알리는 데 쓴다(WD-1382).
+ */
+export function countDescendants(section: TemplateSection): number {
+  return (section.children ?? []).reduce((n, c) => n + 1 + countDescendants(c), 0);
+}
+
+/**
  * 이 path 의 그룹이 하위를 더 받을 수 있는지 — 하위는 path.length + 1 단계가 되므로 최대 깊이를 넘지 않아야 한다.
  * 3단계 그룹에 「안」 자리를 내놓고 놓은 뒤 깊이 검사로 거절하던 것을 막는다(WD-1261 리뷰 후속).
  */

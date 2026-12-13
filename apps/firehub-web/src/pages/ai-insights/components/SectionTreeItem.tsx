@@ -6,16 +6,18 @@ import { useId } from 'react';
 import type { SectionType,TemplateSection } from '@/api/proactive';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { DeleteConfirmDialog } from '@/components/ui/delete-confirm-dialog';
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { getSectionTypeDef, SECTION_TYPES } from '@/lib/template-section-types';
+import { getSectionTypeDef, SECTION_TYPES, sectionDisplayName } from '@/lib/template-section-types';
 import { cn } from '@/lib/utils';
 
 import type { DropIndicator } from '../hooks/sectionDropSlots';
+import { countDescendants } from '../hooks/useSectionTree';
 import { SectionTypeIcon } from './SectionTypeIcon';
 
 interface SectionTreeItemProps {
@@ -29,7 +31,13 @@ interface SectionTreeItemProps {
   rowPath?: number[];
   isDragOverlay?: boolean;
   onSelect: () => void;
+  /** 삭제 — 확인 창에서 「삭제」를 눌렀을 때만 불린다(WD-1382) */
   onRemove: () => void;
+  /**
+   * 삭제 확인 창이 닫힐 때 포커스를 받을 요소 — 지운 행의 버튼은 사라지므로 트리 쪽이 삭제 뒤 남은 행을 여기에 채운다(WD-1382).
+   * 비어 있으면(취소 등) 공용 대화상자가 기본대로 삭제 버튼(트리거)으로 돌려보낸다.
+   */
+  restoreFocusRef?: React.RefObject<HTMLElement | null>;
   onToggleCollapse: () => void;
   onAddChild?: (type: SectionType) => void;
 }
@@ -66,6 +74,7 @@ function SectionTreeRow({
   rowPath,
   onSelect,
   onRemove,
+  restoreFocusRef,
   onToggleCollapse,
   onAddChild,
   sortable,
@@ -82,9 +91,11 @@ function SectionTreeRow({
   const def = getSectionTypeDef(section.type);
   const isStatic = section.static || section.type === 'divider';
   const isGroup = section.type === 'group';
+  // 그룹을 지우면 하위 섹션도 함께 사라지므로 확인 창에서 그 수를 알린다(WD-1382)
+  const descendantCount = countDescendants(section);
   // 보조기기에 알릴 섹션 이름 — 라벨이 비거나 공백뿐이면 「 순서 바꾸기」처럼 대상 없는 이름이 되므로
   // 종류 이름으로 대신한다(WD-1260 리뷰 후속: 공백만인 라벨도 대체)
-  const accessibleName = section.label?.trim() || def?.label || section.type;
+  const accessibleName = sectionDisplayName(section);
   // 행 이름을 섹션 이름만으로 좁히면서 빠진 종류·필수·정적 정보를 설명(aria-describedby)으로 알린다(WD-1260 리뷰 후속)
   const descriptionId = useId();
   const description = [section.type, section.required && '필수', isStatic && '정적'].filter(Boolean).join(', ');
@@ -255,20 +266,37 @@ function SectionTreeRow({
         </DropdownMenu>
       )}
 
-      {/* Delete button - visible on hover */}
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-        aria-label={`${accessibleName} 섹션 삭제`}
-        data-testid="section-delete"
-        onClick={(e) => {
-          e.stopPropagation();
-          onRemove();
+      {/* Delete button - visible on hover.
+          WD-1382: 누르면 바로 지우지 않고 확인 창을 연다(되돌릴 수 없는 삭제 + 그룹은 하위까지 사라짐).
+          trigger 의 click 은 공용 대화상자가 stopPropagation 하므로 행 고르기로 번지지 않는다.
+          열릴 때 restoreFocusRef 를 비워, 이전 삭제가 남긴 값 때문에 취소 시 엉뚱한 곳으로 포커스가 가지 않게 한다. */}
+      <DeleteConfirmDialog
+        entityName="섹션"
+        itemName={accessibleName}
+        onConfirm={onRemove}
+        restoreFocusRef={restoreFocusRef}
+        onOpenChange={(open) => {
+          if (open && restoreFocusRef) restoreFocusRef.current = null;
         }}
-      >
-        <Trash2 className="h-3 w-3" />
-      </Button>
+        details={
+          descendantCount > 0 ? (
+            <p className="text-sm text-muted-foreground" data-testid="section-delete-descendants">
+              이 그룹 안의 하위 섹션 {descendantCount}개도 함께 삭제됩니다.
+            </p>
+          ) : undefined
+        }
+        trigger={
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+            aria-label={`${accessibleName} 섹션 삭제`}
+            data-testid="section-delete"
+          >
+            <Trash2 className="h-3 w-3" />
+          </Button>
+        }
+      />
     </div>
   );
 }

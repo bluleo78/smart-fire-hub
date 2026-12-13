@@ -14,7 +14,7 @@ import {
 } from '@dnd-kit/core';
 import { SortableContext } from '@dnd-kit/sortable';
 import { Plus } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import type { SectionType,TemplateSection } from '@/api/proactive';
 import { Badge } from '@/components/ui/badge';
@@ -26,7 +26,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { SECTION_TYPES } from '@/lib/template-section-types';
+import { SECTION_TYPES, sectionDisplayName } from '@/lib/template-section-types';
 
 import {
   buildKeyboardSlots,
@@ -35,10 +35,11 @@ import {
   indicatorFor,
   mouseDropTarget,
   positionFromPointer,
+  startsWith,
   stepSlot,
 } from '../hooks/sectionDropSlots';
 import { rowIdOf } from '../hooks/sectionRowId';
-import { canHoldChildren, type DropPosition, type FlatItem, moveSectionInTree, samePath } from '../hooks/useSectionTree';
+import { canHoldChildren, countDescendants, type DropPosition, type FlatItem, moveSectionInTree, samePath } from '../hooks/useSectionTree';
 import { SectionTreeItem, SectionTreeOverlayItem } from './SectionTreeItem';
 
 /** 끄는 동안 행을 비켜 움직이지 않는 정렬 전략 — 렌더마다 새 함수를 만들지 않게 모듈에 둔다(WD-1261) */
@@ -82,6 +83,41 @@ export function SectionTreeBuilder({
   const pointerRef = useRef<{ x: number; y: number } | null>(null);
   // 놓을 자리 행을 data-row-path 로 찾기 위한 트리 컨테이너
   const containerRef = useRef<HTMLDivElement>(null);
+  // WD-1382: 삭제 확인 창이 닫힐 때 포커스를 받을 요소. 지운 행의 버튼은 사라지므로 삭제가 반영된 뒤 남은 행(없으면 「섹션 추가」)을 채운다.
+  const restoreFocusRef = useRef<HTMLElement | null>(null);
+  const addButtonRef = useRef<HTMLButtonElement>(null);
+  // 삭제를 요청한 직후~반영 전까지 들고 있는 「삭제 뒤 포커스 위치」(보이는 행 기준 인덱스)
+  const pendingFocusIndexRef = useRef<number | null>(null);
+  // 삭제 결과 안내(aria-live) — 행이 사라져도 스크린리더가 무슨 일이 일어났는지 알게 한다.
+  // seq 는 같은 문구를 연달아 낼 때도 영역을 새로 마운트 해 다시 낭독되게 하는 key 다(WD-774 패턴).
+  const [deleteNotice, setDeleteNotice] = useState({ seq: 0, text: '' });
+
+  /**
+   * 삭제 확정 처리 — 확인 창에서 「삭제」를 누르면 불린다.
+   * 지워진 뒤의 보이는 행 수로 포커스 갈 자리(같은 인덱스, 끝이면 마지막 행)를 미리 정해 두고, 안내 문구를 만든 다음 onRemove 한다.
+   */
+  function handleRemove(path: number[], index: number) {
+    const target = flatItems[index];
+    // 지울 행과 그 보이는 후손은 사라지므로 남는 행 수는 그만큼 뺀다
+    const remaining = flatItems.filter((f) => !startsWith(f.path, path)).length;
+    pendingFocusIndexRef.current = Math.min(index, remaining - 1); // 남는 행이 없으면 -1
+    const name = sectionDisplayName(target.section);
+    const descendants = countDescendants(target.section);
+    const text = `"${name}" 섹션을 삭제했습니다${descendants > 0 ? ` (하위 섹션 ${descendants}개 포함)` : ''}. 남은 섹션 ${remaining}개.`;
+    setDeleteNotice((prev) => ({ seq: prev.seq + 1, text }));
+    onRemove(path);
+  }
+
+  // 삭제가 반영돼 flatItems 가 바뀐 commit 직후 — 대화상자 닫힘 포커스(setTimeout) 전에 복귀 대상을 채운다
+  useLayoutEffect(() => {
+    const idx = pendingFocusIndexRef.current;
+    if (idx === null) return;
+    pendingFocusIndexRef.current = null;
+    const next = idx >= 0 ? flatItems[idx] : undefined;
+    restoreFocusRef.current = next
+      ? (containerRef.current?.querySelector<HTMLElement>(`[data-row-path="${next.path.join('.')}"]`) ?? addButtonRef.current)
+      : addButtonRef.current;
+  }, [flatItems]);
 
   /** 놓을 자리를 갱신한다. 같은 값이면 상태를 바꾸지 않아 pointermove 마다 다시 그리지 않는다. */
   function updateDropTarget(next: DropTarget | null) {
@@ -254,7 +290,8 @@ export function SectionTreeBuilder({
                   rowPath={path}
                   dropIndicator={indicatorMap.get(path.join('.'))}
                   onSelect={() => onSelect(rowIds[i])}
-                  onRemove={() => onRemove(path)}
+                  onRemove={() => handleRemove(path, i)}
+                  restoreFocusRef={restoreFocusRef}
                   onToggleCollapse={() => onToggleCollapse(rowIds[i])}
                   // 최대 깊이 그룹에는 하위 추가를 내놓지 않는다 — 끌어 놓기 「안」 자리와 같은 규칙(WD-1261 리뷰 후속)
                   onAddChild={
@@ -287,11 +324,17 @@ export function SectionTreeBuilder({
         {activeItem && dropTarget ? (isOriginalSlot ? '원래 자리' : describeSlot(dropTarget, flatItems)) : ''}
       </div>
 
+      {/* WD-1382: 삭제 결과 안내 — 행이 사라진 뒤 남은 개수까지 스크린리더에 알린다.
+          key 로 매번 새로 마운트 해 같은 문구가 연달아 나와도 다시 낭독된다(계획·WD-774 패턴) */}
+      <div key={deleteNotice.seq} data-testid="section-delete-announce" role="status" aria-live="polite" className="sr-only">
+        {deleteNotice.text}
+      </div>
+
       {/* Add buttons */}
       <div className="flex gap-2 p-3 border-t">
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="outline" size="sm" className="flex-1 border-dashed">
+            <Button ref={addButtonRef} variant="outline" size="sm" className="flex-1 border-dashed">
               <Plus className="h-3.5 w-3.5" /> 섹션 추가
             </Button>
           </DropdownMenuTrigger>

@@ -1,4 +1,4 @@
-import { getSectionTypeDef } from '@/lib/template-section-types';
+import { sectionDisplayName } from '@/lib/template-section-types';
 
 import { canHoldChildren, type DropPosition, type FlatItem, groupMayMoveTo, samePath } from './useSectionTree';
 
@@ -11,8 +11,8 @@ export interface DropTarget {
 /** 행에 그릴 표시: 그룹 전체 강조(inside) 또는 위/아래 줄(깊이만큼 들여씀). */
 export type DropIndicator = { kind: 'inside' } | { kind: 'line'; edge: 'top' | 'bottom'; depth: number };
 
-/** 경로가 prefix 로 시작하는지(같은 경로 포함) 확인한다. */
-function startsWith(path: number[], prefix: number[]): boolean {
+/** 경로가 prefix 로 시작하는지(같은 경로 포함) 확인한다 — 지우는 행과 그 후손을 가려내는 SectionTreeBuilder 도 같은 비교를 쓴다(WD-1382). */
+export function startsWith(path: number[], prefix: number[]): boolean {
   return prefix.length <= path.length && prefix.every((v, i) => path[i] === v);
 }
 
@@ -167,6 +167,6 @@ export function describeSlot(target: DropTarget, flatItems: FlatItem[]): string 
   const row = findRow(flatItems, target.overPath);
   // 행이 없으면 「」 앞 같은 빈 낭독이 되지 않도록 비운다
   if (!row) return '';
-  const name = row.section.label?.trim() || getSectionTypeDef(row.section.type)?.label || row.section.type;
+  const name = sectionDisplayName(row.section);
   return `「${name}」 ${SLOT_SUFFIX[target.position]}`;
 }

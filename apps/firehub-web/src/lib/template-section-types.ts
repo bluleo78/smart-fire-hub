@@ -115,6 +115,14 @@ export function getSectionTypeDef(type: string): SectionTypeDefinition | undefin
   return SECTION_TYPES.find((s) => s.type === type);
 }
 
+/**
+ * 섹션의 표시·접근 이름 — 라벨이 없거나 공백뿐이면 종류 이름, 그것도 없으면 타입으로 대신한다.
+ * 트리 행의 접근 이름·삭제 확인 창·낭독 문구가 같은 규칙을 쓰게 한 곳에서 정한다(WD-1260·WD-1382).
+ */
+export function sectionDisplayName(section: TemplateSection): string {
+  return section.label?.trim() || getSectionTypeDef(section.type)?.label || section.type;
+}
+
 /** Parse JSON string into TemplateSection[]. Returns null on invalid JSON, [] on valid but empty. */
 export function parseTemplateSections(json: string): TemplateSection[] | null {
   try {

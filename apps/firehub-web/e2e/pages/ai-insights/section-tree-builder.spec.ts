@@ -142,6 +142,8 @@ test.describe('리포트 템플릿 섹션 트리 빌더', () => {
     // 삭제 버튼은 Trash2 아이콘을 담은 ghost Button — 같은 행의 마지막 버튼
     const summaryRow = summaryItem.locator('xpath=ancestor::div[contains(@class,"group")]').first();
     await summaryRow.getByRole('button').last().click({ force: true });
+    // WD-1382: 삭제는 확인 창을 거친다
+    await page.getByRole('alertdialog').getByRole('button', { name: '삭제', exact: true }).click();
 
     // 카운트가 1개로 감소하고 "요약 섹션" 텍스트가 사라진다
     await expect(page.getByText('1개', { exact: true }).first()).toBeVisible();
@@ -220,6 +222,8 @@ test.describe('리포트 템플릿 섹션 트리 빌더', () => {
     await expect(page.getByText('자식 섹션', { exact: true })).toHaveCount(0);
     await page.getByText('분석 그룹').first().hover();
     await groupRow.getByRole('button').last().click({ force: true });
+    // WD-1382: 삭제는 확인 창을 거친다
+    await page.getByRole('alertdialog').getByRole('button', { name: '삭제', exact: true }).click();
     await expect(page.getByText('분석 그룹', { exact: true })).toHaveCount(0);
 
     // 편집 취소(변경 있음 → 이탈 확인) 뒤 다시 편집하면 그룹이 펼쳐진 채 자식이 보인다
