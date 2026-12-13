@@ -144,6 +144,8 @@ public interface DashboardStatsRepository {
    * <p>분석 대시보드 생성(CREATE·dashboard) 행은 싣지 않는다(WD-464) — 서비스 주석 참고.
    *
    * <p>데이터셋이 있고 볼 수 있는 이력만 돌려준다 — 이름·id 는 null 이 아니다(WD-1184).
+   *
+   * <p>임시(TEMP) 데이터셋 행은 뺀다(WD-1528) — 같은 화면의 목록·카운트와 기준을 맞춘다.
    */
   List<AuditActivityRow> findDatasetAuditActivities(DatasetVisibility visibility);
 }

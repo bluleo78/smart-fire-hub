@@ -465,10 +465,12 @@ public class JooqDashboardStatsRepository implements DashboardStatsRepository {
    * 피드용 데이터셋 감사 이벤트(임포트·생성, 최대 500건, 최신순).
    *
    * <p>분석 대시보드 생성(CREATE·dashboard) 행은 싣지 않는다(WD-464) — 서비스 주석 참고.
+   *
+   * <p>임시(TEMP) 데이터셋 행은 뺀다(WD-1528) — 같은 화면의 목록·카운트와 기준을 맞춘다.
    */
   @Override
   public List<AuditActivityRow> findDatasetAuditActivities(DatasetVisibility visibility) {
-    Condition visible = JooqDatasetVisibility.condition(visibility);
+    Condition visible = JooqDatasetVisibility.condition(visibility).and(NOT_TEMP);
     return dsl.select(
             AL_ID,
             AL_ACTION_TYPE,
@@ -486,6 +488,7 @@ public class JooqDashboardStatsRepository implements DashboardStatsRepository {
         // 보안 등급: 조회자가 볼 수 없는 데이터셋 유래 활동은 뺀다. ON 이 아니라 WHERE 에 둔다 — ON 에 두면 숨김 행이
         // "dataset #id" 로 남아 id 가 새고, 자바 후처리면 LIMIT 500 이 볼 수 있는 행을 먼저 잘라 낸다. 데이터셋 행이
         // 없는 이력(삭제된 데이터셋·숫자 아닌 resource_id)은 감춘다(WD-1184) — LIMIT 전에 걸러 볼 수 있는 행이 잘리지 않게.
+        // 임시(TEMP) 데이터셋은 목록(WD-754)·표 이름(WD-1482)처럼 피드에서도 뺀다(WD-1528, 위 NOT_TEMP) — LIMIT 전에 걸러 다른 행이 밀리지 않게 한다
         .and(D_ID.isNotNull().and(visible))
         .orderBy(AL_ACTION_TIME.desc(), AL_ID.desc())
         .limit(500)
