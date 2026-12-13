@@ -4,6 +4,7 @@ import { lazy, memo, Suspense, useEffect, useId, useMemo, useRef, useState } fro
 const ApiCallStepConfig = lazy(() => import('./ApiCallStepConfig'));
 const AiClassifyStepConfig = lazy(() => import('./AiClassifyStepConfig'));
 const PythonOutputColumns = lazy(() => import('./PythonOutputColumns'));
+import { RequiredMark } from '@/components/RequiredMark';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -546,7 +547,13 @@ function StepConfigPanelInner({
 
           {/* Name */}
           <div className="space-y-1.5">
-            <Label htmlFor="step-name">이름</Label>
+            {/* 이름은 저장이 거절되는 필수 칸 — 별표는 aria-hidden(RequiredMark), 필수는 입력의 aria-required 로 알린다.
+                별표를 라벨 글자로 두면 접근 이름이 "이름 *" 로 읽혀 WD-964 가 깨진다 (WD-812 머리글 이름 칸과 같게) */}
+            <Label htmlFor="step-name">
+              <span>
+                이름 <RequiredMark className="text-destructive" />
+              </span>
+            </Label>
             <Input
               id="step-name"
               ref={nameInputRef}
@@ -554,6 +561,8 @@ function StepConfigPanelInner({
               placeholder="스텝 이름"
               value={step.name}
               disabled={readOnly}
+              /* 보기 모드(readOnly)에서는 잠긴 칸이라 필수로 알리지 않는다 — 겉모양 별표만 남긴다(WD-964). native required 는 쓰지 않는다(WD-908·928) */
+              aria-required={readOnly ? undefined : 'true'}
               className={nameError ? 'border-destructive' : undefined}
               /* 오류가 있을 때만 오류 상태·문구를 연결한다 — 빨간 테두리만으로는 스크린리더가 알 수 없다(WD-560) */
               aria-invalid={nameError ? true : undefined}
@@ -672,6 +681,10 @@ function StepConfigPanelInner({
                   className="flex items-center gap-2 text-sm leading-none font-medium select-none"
                 >
                   스크립트
+                  {/* 스크립트는 저장이 거절되는 필수 칸 — 별표는 aria-hidden(RequiredMark)이라 aria-labelledby 접근 이름에
+                      남지 않고, 필수는 실제 입력 요소(.cm-content)의 aria-required 로 알린다(WD-1522).
+                      가려진 스텝(scriptMasked)은 원문을 못 채우는 칸이라 표시를 뺀다. span 이라 여백은 flex gap-2 가 만든다 */}
+                  {!step.scriptMasked && <RequiredMark className="text-destructive" />}
                 </span>
                 {/*
                   스텝 참조 버튼은 스크립트에 {{#N}} 을 삽입하는 편집 전용 컨트롤이다.
@@ -721,6 +734,10 @@ function StepConfigPanelInner({
                         /* 오류 상태·문구는 포커스를 받는 실제 입력 요소(.cm-content)에 단다(WD-560) */
                         invalid={!!scriptContentError}
                         describedBy={scriptContentError ? scriptErrorId : undefined}
+                        /* 필수 여부도 실제 입력 요소의 aria-required 로 — 라벨 별표와 같은 자리를 지킨다.
+                           이 편집기는 scriptMasked 가 아닌 분기에만 그려지므로 가림 여부는 여기서 따지지 않는다.
+                           보기 모드(readOnly)에선 잠긴 칸이라 필수로 알리지 않고 겉모양 별표만 남긴다(WD-964·WD-1522) */
+                        required={!readOnly}
                         onReady={setScriptEditorHandle}
                       />
                     </Suspense>

@@ -35,6 +35,8 @@ interface ScriptEditorProps {
   invalid?: boolean;
   /** 오류 문구 요소 id — 실제 입력 요소에 aria-describedby 로 단다(WD-560) */
   describedBy?: string;
+  /** 필수 칸인지 — 실제 입력 요소(.cm-content)에 aria-required 로 알린다(WD-1522) */
+  required?: boolean;
   /**
    * 편집기가 만들어지면 포커스 핸들을, 사라지면 null 을 넘긴다(WD-560).
    * 지연 로드되는 편집기가 준비된 뒤에야 저장 실패 포커스 요청을 처리할 수 있어, 부모가 준비 시점을 알게 한다.
@@ -56,6 +58,15 @@ function scriptEditorErrorAttributes(invalid: boolean, describedBy: string | und
   if (invalid) attrs['aria-invalid'] = 'true';
   if (invalid && describedBy) attrs['aria-describedby'] = describedBy;
   return EditorView.contentAttributes.of(attrs);
+}
+
+/**
+ * 필수 여부를 실제 입력 요소(.cm-content, role=textbox)에 단다(WD-1522).
+ * 스크립트 라벨의 별표는 aria-hidden 이라 접근 이름에 남지 않으므로, 저장이 거절되는 필수 칸임을
+ * 보조 기술에는 aria-required 로 따로 알린다(native required 는 쓰지 않는다 — WD-908·928).
+ */
+function scriptEditorRequiredAttribute(required: boolean) {
+  return EditorView.contentAttributes.of(required ? { 'aria-required': 'true' } : {});
 }
 
 /**
@@ -100,6 +111,7 @@ export default function ScriptEditor({
   insertTextRef,
   invalid = false,
   describedBy,
+  required = false,
   onReady,
 }: ScriptEditorProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -109,6 +121,8 @@ export default function ScriptEditor({
   const themeCompartment = useRef(new Compartment());
   // 검증 오류 aria 속성 칸막이 — 오류가 생기고 사라질 때 편집기를 다시 만들지 않고 바꾼다(WD-560)
   const errorAttrsCompartment = useRef(new Compartment());
+  // 필수 표시 aria 속성 칸막이 — 스텝 전환·보기 모드 전환 때 편집기를 다시 만들지 않고 aria-required 를 바꾼다(WD-1522)
+  const requiredAttrsCompartment = useRef(new Compartment());
   // 실행 취소 기록 칸막이 — 외부 값 동기화(스텝 전환) 때 history 를 뺐다 다시 넣어 이전 스텝의 기록을 비운다(WD-560)
   const historyCompartment = useRef(new Compartment());
   const onReadyRef = useRef(onReady);
@@ -159,6 +173,7 @@ export default function ScriptEditor({
         }),
         themeCompartment.current.of(buildStepRefTheme(resolvedTheme === 'dark')),
         errorAttrsCompartment.current.of(scriptEditorErrorAttributes(invalid, describedBy)),
+        requiredAttrsCompartment.current.of(scriptEditorRequiredAttribute(required)),
       ],
     });
 
@@ -233,6 +248,15 @@ export default function ScriptEditor({
       effects: errorAttrsCompartment.current.reconfigure(scriptEditorErrorAttributes(invalid, describedBy)),
     });
   }, [invalid, describedBy]);
+
+  // 필수 표시가 바뀌면(스텝 전환·보기 모드 전환) 입력 요소의 aria-required 를 맞춘다(WD-1522)
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: requiredAttrsCompartment.current.reconfigure(scriptEditorRequiredAttribute(required)),
+    });
+  }, [required]);
 
   // Reconfigure theme when dark/light changes
   useEffect(() => {
