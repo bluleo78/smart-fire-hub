@@ -97,7 +97,7 @@ export const createTenantSchema = z.object({
   name: z.string().trim().min(1, '이름을 입력하세요.').max(255, '이름은 255자 이하여야 합니다.'),
   slug: z
     .string()
-    .min(1, '식별자는 소문자·숫자·하이픈만 사용할 수 있으며 소문자 또는 숫자로 시작해야 합니다.')
+    .min(1, '식별자를 입력하세요.')
     .max(64, '식별자는 64자 이하여야 합니다.')
     .regex(
       /^[a-z0-9][a-z0-9-]*$/,
