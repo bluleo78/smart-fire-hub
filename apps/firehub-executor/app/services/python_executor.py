@@ -16,6 +16,7 @@ from app.config import Settings
 from app.db.connection import get_connection
 from app.schemas.responses import PythonExecuteResponse
 from app.services.db_utils import insert_batch
+from app.services import sandbox_egress
 from app.services.sql_executor import pg_error_info
 from app.services import value_conversion as vc
 from app.services.structure_lock import (
@@ -192,6 +193,12 @@ def _run_script(
     """
     if load_failure is None:
         load_failure = _pg_load_failure
+    # nsjail 활성일 때만 샌드박스 egress 규칙이 걸려 있는지 확인한다(WD-365). 규칙이 없으면 스크립트가 내부망에 닿을 수 있으므로
+    # 실행별 폴더도 만들지 않고 거절한다(fail-closed). nsjail 비활성(개발)은 규칙 대상이 아니라 확인하지 않는다.
+    if settings.nsjail_enabled:
+        egress_message = sandbox_egress.ensure_ready(settings)
+        if egress_message is not None:
+            return rejected_response(egress_message)
     run_dir = None
     start = time.perf_counter()
 

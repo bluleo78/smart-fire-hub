@@ -185,6 +185,9 @@ services:
     restart: unless-stopped
     cap_add:
       - SYS_ADMIN
+      # WD-365: 기동 때 샌드박스 uid(nsjail_sandbox_uid)의 연결만 거르는 iptables 규칙을 걸기 위해 필요하다.
+      # 없으면 실행기는 뜨지만 규칙을 못 걸어 Python 스텝만 거절된다(SQL·API 호출 스텝은 정상).
+      - NET_ADMIN
     # nsjail 샌드박스는 새 마운트 네임스페이스에서 루트를 private 로 remount 한다. 그 mount(2) 를
     # 막는 계층이 **셋**이라 셋 다 풀어야 한다 — capability(SYS_ADMIN, 없으면 EPERM), seccomp,
     # 그리고 AppArmor(거부 시 EACCES). apparmor 항목이 오래 빠져 있었는데, 개발이 macOS 라

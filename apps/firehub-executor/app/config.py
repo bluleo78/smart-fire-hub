@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     # 컨테이너 root 가 된다. 65534 는 nobody/nogroup 이다. 실행별 폴더(샌드박스 /tmp)도 이 소유로 바꾼다.
     nsjail_sandbox_uid: int = 65534
     nsjail_sandbox_gid: int = 65534
+    # 샌드박스(uid nsjail_sandbox_uid)의 내부망 egress 차단(WD-365). 기동 때 iptables-nft 규칙을 건다 — NET_ADMIN 권한이 없거나
+    # 도구가 없으면 Python 실행을 거절한다. nsjail 이 꺼져 있으면 무시한다. 끄면 내부망 연결이 막히지 않으니 임시 우회용으로만 쓴다.
+    sandbox_egress_filter: bool = True
 
     # Python execution
     python_timeout: int = 1800

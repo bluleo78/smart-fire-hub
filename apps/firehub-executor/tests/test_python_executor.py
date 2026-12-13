@@ -48,6 +48,14 @@ def fake_chown():
         yield mock_chown
 
 
+@pytest.fixture(autouse=True)
+def egress_ready():
+    """nsjail 활성 경로는 실행 전 샌드박스 egress 규칙 확인(WD-365)을 거친다. 테스트에서는 initialize 가 불리지 않으므로 기본은 통과로
+    바꾸고, 거절·미호출 검증 테스트는 이 대역을 직접 다시 정한다."""
+    with patch("app.services.python_executor.sandbox_egress.ensure_ready", return_value=None) as mock_ready:
+        yield mock_ready
+
+
 def make_completed_process(stdout="", stderr="", returncode=0):
     proc = MagicMock()
     proc.stdout = stdout
@@ -1317,3 +1325,51 @@ def test_tibero_rows_with_only_system_keys_fail_with_clear_message():
     # 이 실행기가 만든 한국어 사유라 그대로 싣는다(API 로컬 경로 ONLY_SYSTEM_KEYS 와 같은 문구).
     assert result.error.startswith("출력 행에 시스템 컬럼")
     assert loader.calls == []
+
+
+# ===========================================================================
+# 실행 전 샌드박스 egress 규칙 확인(WD-365)
+# ===========================================================================
+from app.services.sandbox_egress import REJECT_MESSAGE as _EGRESS_REJECT
+
+
+def test_nsjail_run_rejected_when_egress_not_ready(egress_ready):
+    """규칙이 준비되지 않았으면 스크립트를 띄우지 않고 고정 문구로 거절한다 — 실행별 폴더도 만들지 않는다."""
+    egress_ready.return_value = _EGRESS_REJECT
+    settings = make_settings(nsjail_enabled=True)
+    with patch("app.services.python_executor.subprocess.run") as mock_run, \
+         patch("app.services.python_executor.tempfile.mkdtemp") as mock_mkdtemp:
+        result = execute_python("print(1)", None, settings, tenant_id=1, read_slot=2)
+    assert result.success is False
+    assert result.error == _EGRESS_REJECT
+    mock_run.assert_not_called()
+    mock_mkdtemp.assert_not_called()
+
+
+def test_tibero_nsjail_run_rejected_when_egress_not_ready(egress_ready):
+    """Tibero 경로도 같은 뼈대를 지나므로 똑같이 거절된다."""
+    egress_ready.return_value = _EGRESS_REJECT
+    settings = make_tibero_settings(nsjail_enabled=True)
+    result, mock_run, _ = _run_tibero(settings, script_token="v1.1.1.0.9999999999.sig", tenant_id=1)
+    assert result.success is False
+    assert result.error == _EGRESS_REJECT
+    mock_run.assert_not_called()
+
+
+def test_nsjail_run_proceeds_when_egress_ready(egress_ready):
+    egress_ready.return_value = None
+    settings = make_settings(nsjail_enabled=True)
+    with patch("app.services.python_executor.subprocess.run") as mock_run:
+        mock_run.return_value = make_completed_process(stdout="", returncode=0)
+        result = execute_python("print(1)", None, settings, tenant_id=1, read_slot=2)
+    assert result.success is True
+    egress_ready.assert_called_once_with(settings)
+    mock_run.assert_called_once()
+
+
+def test_fallback_mode_does_not_check_egress(egress_ready):
+    settings = make_settings(nsjail_enabled=False)
+    with patch("app.services.python_executor.subprocess.run") as mock_run:
+        mock_run.return_value = make_completed_process(stdout="", returncode=0)
+        execute_python("print(1)", None, settings, tenant_id=1, read_slot=2)
+    egress_ready.assert_not_called()
