@@ -738,6 +738,29 @@ export default function ProactiveJobDetailPage() {
     );
   }
 
+  // 제출 힌트·버튼 한 벌 — 헤더(기존 작업 편집)와 신규 폼 하단 바가 같은 선언을 쓴다(WD-1524).
+  // 같은 블록을 두 곳에 붙여 그리면 「만들기」가 2개가 되고 id="job-integer-invalid-hint" 가 중복 렌더되어
+  // aria-describedby 가 갈라진다 — 선언은 한 번만 하고 렌더는 한 곳에서만 한다.
+  const submitActions = (
+    <>
+      {/* 폼이 유효하지 않으면(필수 필드 미입력 등) 저장/생성 버튼 비활성화 — #52 */}
+      {/* 비활성 버튼은 title 툴팁이 뜨지 않으므로 이유를 버튼 옆에 보이는 문구로 둔다 */}
+      {integerInvalid && (
+        <span id="job-integer-invalid-hint" role="status" className="text-xs text-destructive">
+          모니터링 탭의 숫자 칸 오류를 고치세요
+        </span>
+      )}
+      <Button
+        size="sm"
+        onClick={handleSave}
+        disabled={isSaving || !form.formState.isValid || integerInvalid}
+        aria-describedby={integerInvalid ? 'job-integer-invalid-hint' : undefined}
+      >
+        {isSaving ? (isNew ? '만드는 중...' : '저장 중...') : isNew ? '만들기' : '저장'}
+      </Button>
+    </>
+  );
+
   return (
     <div className="space-y-6">
       {/* 탭 제목에 서버에서 불러온 저장된 이름을 붙인다 (WD-534) */}
@@ -779,98 +802,87 @@ export default function ProactiveJobDetailPage() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {/* 복제(POST)·지금 실행·편집(PUT)·삭제(DELETE)는 모두 쓰기 권한이 있을 때만 보인다(WD-133) */}
-          {!isNew && !isEditing && canWrite && (
-            <>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={handleClone}
-                disabled={cloneMutation.isPending}
-              >
-                <Copy className="h-3.5 w-3.5" />
-                복제
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={handleExecuteSafe}
-                disabled={executeMutation.isPending}
-              >
-                지금 실행
-              </Button>
-              <Button ref={editButtonRef} variant="outline" size="sm" onClick={() => setIsEditing(true)}>
-                편집
-              </Button>
-              {/* 삭제 확인 다이얼로그 (#37) */}
-              <DeleteConfirmDialog
-                entityName="스마트 작업"
-                itemName={job?.name ?? ''}
-                onConfirm={handleDelete}
-                trigger={
-                  <Button
-                    variant="destructive"
-                    size="sm"
-                    disabled={deleteMutation.isPending}
-                  >
-                    삭제
-                  </Button>
-                }
-              />
-            </>
-          )}
-          {/* 쓰기 권한이 없는 작성자에게는 끄기·삭제만 보인다 (WD-192) — 권한을 잃은 뒤에도 자기 작업을 정리할 수 있게.
-              서버는 끄기·삭제를 읽기 권한으로 허용하고 편집·켜기·복제·지금 실행은 여전히 쓰기 권한을 요구한다. */}
-          {!isNew && !isEditing && !isPermissionsLoading && !canWrite && job && (
-            <>
-              {job.enabled && (
+        {/* 신규 폼의 제출은 하단 바가 맡는다(WD-1524) — 신규일 때는 이 버튼 줄 자체를 그리지 않아
+            의미 없이 빈 div 가 머리글에 남지 않게 한다. */}
+        {!isNew && (
+          <div className="flex flex-wrap items-center gap-2">
+            {/* 복제(POST)·지금 실행·편집(PUT)·삭제(DELETE)는 모두 쓰기 권한이 있을 때만 보인다(WD-133) */}
+            {!isEditing && canWrite && (
+              <>
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={handleDisable}
-                  disabled={disableMutation.isPending}
+                  onClick={handleClone}
+                  disabled={cloneMutation.isPending}
                 >
-                  끄기
+                  <Copy className="h-3.5 w-3.5" />
+                  복제
                 </Button>
-              )}
-              <DeleteConfirmDialog
-                entityName="스마트 작업"
-                itemName={job.name}
-                onConfirm={handleDelete}
-                trigger={
-                  <Button variant="destructive" size="sm" disabled={deleteMutation.isPending}>
-                    삭제
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleExecuteSafe}
+                  disabled={executeMutation.isPending}
+                >
+                  지금 실행
+                </Button>
+                <Button ref={editButtonRef} variant="outline" size="sm" onClick={() => setIsEditing(true)}>
+                  편집
+                </Button>
+                {/* 삭제 확인 다이얼로그 (#37) */}
+                <DeleteConfirmDialog
+                  entityName="스마트 작업"
+                  itemName={job?.name ?? ''}
+                  onConfirm={handleDelete}
+                  trigger={
+                    <Button
+                      variant="destructive"
+                      size="sm"
+                      disabled={deleteMutation.isPending}
+                    >
+                      삭제
+                    </Button>
+                  }
+                />
+              </>
+            )}
+            {/* 쓰기 권한이 없는 작성자에게는 끄기·삭제만 보인다 (WD-192) — 권한을 잃은 뒤에도 자기 작업을 정리할 수 있게.
+                서버는 끄기·삭제를 읽기 권한으로 허용하고 편집·켜기·복제·지금 실행은 여전히 쓰기 권한을 요구한다. */}
+            {!isEditing && !isPermissionsLoading && !canWrite && job && (
+              <>
+                {job.enabled && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={handleDisable}
+                    disabled={disableMutation.isPending}
+                  >
+                    끄기
                   </Button>
-                }
-              />
-            </>
-          )}
-          {isEditing && (
-            <>
-              {!isNew && (
+                )}
+                <DeleteConfirmDialog
+                  entityName="스마트 작업"
+                  itemName={job.name}
+                  onConfirm={handleDelete}
+                  trigger={
+                    <Button variant="destructive" size="sm" disabled={deleteMutation.isPending}>
+                      삭제
+                    </Button>
+                  }
+                />
+              </>
+            )}
+            {/* 신규 폼의 힌트·제출 버튼은 아래 하단 바에 있다(WD-1524) — 이 자리는 기존 작업 편집 전용 */}
+            {isEditing && (
+              <>
                 <Button variant="outline" size="sm" onClick={handleCancelEdit}>
                   취소
                 </Button>
-              )}
-              {/* 폼이 유효하지 않으면(필수 필드 미입력 등) 저장/생성 버튼 비활성화 — #52 */}
-              {/* 비활성 버튼은 title 툴팁이 뜨지 않으므로 이유를 버튼 옆에 보이는 문구로 둔다 */}
-              {integerInvalid && (
-                <span id="job-integer-invalid-hint" role="status" className="text-xs text-destructive">
-                  모니터링 탭의 숫자 칸 오류를 고치세요
-                </span>
-              )}
-              <Button
-                size="sm"
-                onClick={handleSave}
-                disabled={isSaving || !form.formState.isValid || integerInvalid}
-                aria-describedby={integerInvalid ? 'job-integer-invalid-hint' : undefined}
-              >
-                {isSaving ? (isNew ? '만드는 중...' : '저장 중...') : isNew ? '만들기' : '저장'}
-              </Button>
-            </>
-          )}
-        </div>
+                {submitActions}
+              </>
+            )}
+          </div>
+        )}
       </header>
 
       {/* 조회만 가능한 사용자에게 버튼이 없는 이유를 알린다 — 권한을 불러오는 중에는 깜빡이지 않게 숨긴다. */}
@@ -938,6 +950,21 @@ export default function ProactiveJobDetailPage() {
           </TabsContent>
         )}
       </Tabs>
+
+      {/* 신규 폼 하단 액션 바 — 헤더가 스크롤아웃돼 제출이 불가능하다(WD-1524) — 데이터셋 생성과 같은 하단 버튼 패턴.
+          힌트·만들기는 위 submitActions 를 그대로 그려 같은 블록이 두 곳에 렌더되지 않는다.
+          좁은 화면에서 줄바꿈·정렬을 잃지 않게(WD-1524 리뷰 지적) — 헤더가 WD-295 로 가졌던
+          flex-wrap(줄바꿈)·items-center(힌트 span 세로 정렬)를 하단 바도 갖는다. */}
+      {isNew && (
+        <div className="flex flex-wrap items-center gap-2" data-testid="job-create-bottom-action">
+          {submitActions}
+          {/* 취소는 헤더 뒤로가기(aria-label 목록으로)와 같은 handleBackClick — 떠나기 가드를 그대로 지난다.
+              높이는 submitActions 의 만들기(size="sm")와 같도록 sm — 두 버튼이 다른 높이로 나란히 보이지 않게 */}
+          <Button type="button" variant="outline" size="sm" onClick={handleBackClick}>
+            취소
+          </Button>
+        </div>
+      )}
 
       {/* 사이드바 링크·브라우저 뒤로가기·탭 닫기 이탈 가드 다이얼로그 (#640) — useUnsavedChangesGuard가 렌더 */}
       {unsavedChangesDialog}
