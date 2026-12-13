@@ -583,21 +583,26 @@ export default function InstanceGraph(props: Props) {
         }
         return;
       }
-      // (WD-1398 지적 2) 서랍이 가리킬 수 없는 요소만 선택돼 있으면 되돌리지 않는다 — 요약·묶기 화면의
+      // (WD-1398 지적 2) 서랍이 가리킬 수 없는 요소만 선택돼 있으면 되돌리지 않는다 — 요약 화면의
       // grp:* 요약 노드와 합친 간선(agg:*)에는 서랍 항목이 없어, 재동기화가 계속 되돌리면 사용자가 고른
-      // 것을 고를 수 없다(WD-1453 리뷰 지적 1 — 요약·묶기에서는 WD-1398 지적 2 의 예전 판정을 그대로 둔다).
-      // 평탄 모드에서만 간선을 서랍 대상이 아닌 것으로 세어 WD-1453 지적 1 을 고친다 — 평탄 화면에는
-      // 그룹 노드가 없어 아래 맞춤을 onlyDrawerless 가 막는 일은 없다(서랍이 닫혔거나 서랍 노드가 필터로
-      // 숨은 채 간선을 탭하면 선택이 남아 서랍과 어긋난 표시가 그대로 남던 증상).
+      // 것을 고를 수 없다(WD-1453 리뷰 지적 1 은 요약·묶기를 모두 예전 판정으로 두었다).
+      // (WD-1453 리뷰 후속 1) 예외를 묶기 화면 전체(canvasGroupedRef)로 잡으면, 요약이 아닌 묶기 화면에서
+      // 펼친 번들의 실제 자식 간선(e*)을 서랍이 닫힌 채 탭해도 예외에 들어가 선택이 남았다 — 요약 화면은
+      // 화면 종류로, 그 밖은 요소 종류로 갈라 서랍이 가리킬 수 없는 요소(그룹·접힘 노드·합친 간선)만 예외로
+      // 남긴다. 평탄에서는 예외 요소가 없어 늘 되돌린다(서랍이 닫혔거나 서랍 노드가 필터로 숨은 채 간선을
+      // 탭하면 선택이 남아 서랍과 어긋난 표시가 그대로 남던 증상).
       const onlyDrawerless = (() => {
         const sel = cy.$(':selected');
         if (sel.length === 0) return false;
-        // 요약·묶기 화면 — 간선 또는 nodeMap 에 없는 요소(요약·묶기 그룹 노드)만 고른 것이면 되돌리지 않는다.
-        if (canvasGroupedRef.current) {
+        // 요약 화면 — 화면에 요약 노드(grp:*)와 합친 간선(agg:*)만 있어 서랍 항목이 없다.
+        if (canvasSummaryRef.current) {
           return sel.filter((el) => el.isEdge() || !nodeMapRef.current.has(el.id())).length === sel.length;
         }
-        // 평탄 화면 — 예외는 그룹 노드뿐이다(평탄에는 없지만 방어). 간선이 섞였으면 되돌린다.
-        return sel.filter((el) => el.isNode() && el.data('isGroup') === true).length === sel.length;
+        // 묶기·평탄 — 예외는 서랍이 가리킬 수 없는 요소 종류뿐이다.
+        return sel.filter((el) => {
+          if (el.isEdge()) return el.id().startsWith('agg:');
+          return el.data('isGroup') === true || el.hasClass('cy-expand-collapse-collapsed-node');
+        }).length === sel.length;
       })();
       const key = selectedKeyRef.current;
       const target = key ? cy.getElementById(key) : null;

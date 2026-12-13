@@ -190,12 +190,23 @@ const summaryNodeId = (page: Page) =>
       .map((n) => n.data('id'))[0],
   );
 
-/** 첫 합친 간선(agg:*) id — 요약 화면에서 서랍이 가리킬 수 없는 간선을 고를 때 쓴다. */
-const firstAggEdgeId = (page: Page) =>
+/**
+ * 캔버스 간선과 각 양쪽 끝 노드 id — 요약 화면이면 합친 간선(agg:*), 묶기 화면이면 실제 간선(e*)이 나온다.
+ * 묶기에서는 한쪽 끝이 접힌 번들(grp:*)로 옮겨진 간선도 섞여 나와, 어느 쪽을 고를지는 부르는 쪽이 정한다.
+ */
+const edgeInfos = (page: Page) =>
   page.evaluate(() =>
-    (window as unknown as { __ontologyCy: { edges(): { map<T>(f: (e: { id(): string }) => T): T[] } } })
-      .__ontologyCy.edges()
-      .map((e) => e.id())[0],
+    (
+      window as unknown as {
+        __ontologyCy: {
+          edges(): {
+            map<T>(f: (e: { id(): string; source(): { id(): string }; target(): { id(): string } }) => T): T[];
+          };
+        };
+      }
+    ).__ontologyCy
+      .edges()
+      .map((e) => ({ id: e.id(), source: e.source().id(), target: e.target().id() })),
   );
 
 /** 간선 하나를 기존 선택을 지운 뒤 탭한다 — 단일 선택 포인터 탭과 같은 경로. */
@@ -576,7 +587,7 @@ test.describe('지식그래프 묶기 선택 동기화 (WD-1398 리뷰 후속)',
     // 요약 노드를 고른 채 합친 간선 하나를 덧선택한다 — 기존 선택을 지우지 않고 탭 경로만 부른다.
     // 요약·묶기에서 간선을 서랍 대상이 아닌 것으로 세면(= WD-1453 지적 1 식으로 고치면) 재동기화가
     // 둘 다 되돌려 선택이 비어 버린다.
-    const aggId = await firstAggEdgeId(page);
+    const aggId = (await edgeInfos(page))[0].id;
     expect(aggId.startsWith('agg:'), '요약 화면의 합친 간선이어야 한다').toBe(true);
     await tapEdgeKeepingSelection(page, aggId);
     const both = [aggId, summaryId].sort();
@@ -594,6 +605,52 @@ test.describe('지식그래프 묶기 선택 동기화 (WD-1398 리뷰 후속)',
     await waitPastDeferredLayout(page);
     expect(await selectedElementIds(page), '합친 간선 단독 선택이 재동기화에서 되돌려졌다').toEqual([aggId]);
     await expect(drawer).toContainText(first.name);
+  });
+
+  // 판정 태그: expand-collapse 접기·펼치기와 캔버스 선택 상태 — happy-dom 에서 cytoscape 플러그인을 돌릴 수 없다.
+  test('묶기 화면에서 펼친 번들의 실제 간선을 서랍이 닫힌 채 탭하면 선택이 남지 않는다 (WD-1453 리뷰 후속 1)', { tag: ['@layout'] }, async ({
+    authenticatedPage: page,
+  }) => {
+    test.setTimeout(90_000);
+    // 묶기 화면(요약 아님, 150노드) — 요약 화면이 아니라야 예외 분기가 요소 종류로 갈리는지 본다.
+    const graph = createBundleGraph();
+    await openExplore(page, graph);
+
+    // 서랍을 미리 열었다 닫아 "서랍이 닫힌 채"로 만든다 — 리뷰 후속 지적 1 의 첫 번째 갈래다.
+    const drawer = page.getByTestId('node-detail-drawer');
+    const cause = graph.nodes.find((n) => n.type === 'Cause')!;
+    await clickNode(page, cause.key);
+    await expect(drawer).toContainText(cause.name);
+
+    await page.getByRole('button', { name: '타입 묶기' }).click();
+    await expect.poll(() => collapsedCount(page), { timeout: 30_000 }).toBe(6);
+    await expect(page.getByTestId('instance-graph-laying-out')).toHaveCount(0);
+
+    // 두 번들만 펼쳐 양쪽 끝이 모두 실제 노드인 간선을 캔버스에 다시 만든다 — 한쪽 끝만 펼치면 그쪽은
+    // 접힌 번들(grp:*) 안에 있어, 우리가 고르고 싶은 "펼친 번들의 자식 간선"이 되지 않는다.
+    await toggleGroup(page, 'grp:Incident', 'expand');
+    await toggleGroup(page, 'grp:Damage', 'expand');
+    await waitPastDeferredLayout(page);
+
+    const edges = await edgeInfos(page);
+    // 묶기는 접힌 번들 쪽 끝으로 옮겨진 간선도 남기므로, 양쪽 다 실제 노드인 간선을 골라야
+    // "펼친 번들의 자식 간선"이 된다.
+    const realEdges = edges.filter((e) => !e.source.startsWith('grp:') && !e.target.startsWith('grp:'));
+    expect(
+      realEdges.length,
+      `양쪽 끝이 모두 실제 노드인 간선이 없다 — 간선 ${edges.map((e) => `${e.id}(${e.source}→${e.target})`).join(', ')}`,
+    ).toBeGreaterThan(0);
+    const edge = realEdges[0];
+    expect(edge.id.startsWith('agg:'), '요약 화면이 아니라 묶기 화면의 간선이어야 한다').toBe(false);
+
+    await drawer.getByRole('button', { name: '닫기' }).click();
+    await expect(drawer).toHaveCount(0);
+
+    await tapEdge(page, edge.id);
+    expect(await selectedElementIds(page), '서랍이 닫힌 채 묶기 화면의 실제 간선 선택이 남았다').toEqual([]);
+    await waitPastDeferredLayout(page);
+    expect(await selectedElementIds(page), '재동기화 뒤에도 실제 간선 선택이 남아야 풀렸다').toEqual([]);
+    await expect(drawer).toHaveCount(0);
   });
 
   // 판정 태그: expand-collapse 접기·펼치기와 캔버스 선택 상태 — happy-dom 에서 cytoscape 플러그인을 돌릴 수 없다.
