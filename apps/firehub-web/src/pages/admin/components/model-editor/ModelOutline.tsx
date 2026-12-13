@@ -266,7 +266,8 @@ export default function ModelOutline({
                 value={entityFilter}
                 onChange={setEntityFilter}
                 inputRef={entityInputRef}
-                className="h-7 w-full text-xs"
+                // WD-1519: 최소 클릭 타겟 32px. className 은 바깥 래퍼에만 걸려 안쪽 Input 이 h-9(36px)로 래퍼 밖으로 넘쳤으므로 [&_input]:h-8 로 함께 맞춘다
+                className="h-8 w-full text-xs [&_input]:h-8"
               />
             </div>
           )}
@@ -319,7 +320,8 @@ export default function ModelOutline({
                 value={relationFilter}
                 onChange={setRelationFilter}
                 inputRef={relationInputRef}
-                className="h-7 w-full text-xs"
+                // WD-1519: 타입 검색칸과 같은 이유로 래퍼·안쪽 Input 을 함께 32px 로 맞춘다
+                className="h-8 w-full text-xs [&_input]:h-8"
               />
             </div>
           )}
