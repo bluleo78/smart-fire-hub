@@ -24,7 +24,19 @@ export const createRoleSchema = z.object({
     .trim()
     .min(1, '역할 이름을 입력하세요')
     .max(50, '역할 이름은 50자 이하여야 합니다')
-    .regex(/^[A-Z][A-Z0-9_]*$/, '역할 이름은 대문자, 숫자, 밑줄만 허용됩니다'),
+    // 두 규칙(첫 글자 대문자 · 허용 문자 집합)을 하나의 정규식으로 묶으면 실제 위반한 쪽을 말할 수 없다(WD-1525).
+    // 문자 집합을 먼저 보고, 통과했을 때만 첫 글자를 본다 — 오류는 항상 하나여서 화면이 고를 여지가 없다.
+    .superRefine((value, ctx) => {
+      if (!value) return; // 빈 값은 위 min(1) 오류만 낸다
+      if (value.length > 50) return; // 50자 초과는 위 max(50) 오류만 낸다 — 길이 오류와 겹치면 오류가 둘이 된다
+      if (!/^[A-Z0-9_]*$/.test(value)) {
+        ctx.addIssue({ code: 'custom', message: '역할 이름은 대문자, 숫자, 밑줄만 허용됩니다' });
+        return;
+      }
+      if (!/^[A-Z]/.test(value)) {
+        ctx.addIssue({ code: 'custom', message: '역할 이름은 대문자로 시작해야 합니다' });
+      }
+    }),
   // 서버의 400 문구(설명은 255자 이내여야 합니다)와 같은 문장 — 클라이언트에서 먼저 막아도 같은 말로 읽힌다.
   description: z.string().max(ROLE_DESCRIPTION_MAX, `설명은 ${ROLE_DESCRIPTION_MAX}자 이내여야 합니다`).optional().or(z.literal('')),
 });
