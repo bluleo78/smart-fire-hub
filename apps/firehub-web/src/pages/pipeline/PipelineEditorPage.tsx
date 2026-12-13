@@ -109,6 +109,7 @@ export default function PipelineEditorPage() {
     loadFromApi,
     cancelEdit,
     isSaving,
+    saveError,
   } = usePipelineEditor(pipelineId);
   // 저장 요청이 도는 동안 편집을 막는다 — 저장은 누른 순간의 상태를 보내고 응답 뒤 MARK_SAVED 가
   // 그 사이 편집까지 저장됨으로 표시해, 재조회가 그 편집을 조용히 지웠다(WD-953).
@@ -939,6 +940,14 @@ export default function PipelineEditorPage() {
         isExecuting={executeMutation.isPending}
         pipelineId={state.pipelineId}
       />
+
+      {/* 서버 저장 거절 사유 (WD-1503, WD-1491 선례) — 잠깐뿐인 토스트가 사라진 뒤에도 헤더 아래 한 줄로 남는 role=alert 안내.
+          사유 없는 실패는 saveError 가 빈 문자열이라 일반 문구만 남고, 409 편집 충돌은 충돌 창(WD-353)이 담당해 이 자리를 쓰지 않는다. */}
+      {saveError !== null && (
+        <p role="alert" className="mx-4 mb-2 text-sm text-destructive">
+          파이프라인 저장에 실패했습니다.{saveError ? ` ${saveError}` : ''}
+        </p>
+      )}
 
       {/* Main content with tabs */}
       {/* 저장 전(/pipelines/new)에는 탭 목록이 없으므로 탭 목록·패널을 그리지 않는다(WD-919) — 표시는 지금과 같게 */}

@@ -265,7 +265,8 @@ test.describe('스텝 출력 컬럼 저장 검증 (WD-154)', () => {
 
     await page.getByRole('button', { name: '저장', exact: true }).click();
 
-    await expect(page.getByText(serverMessage)).toBeVisible();
+    // 같은 서버 문구가 헤더 아래 안내(WD-1503)에도 남으므로 토스트로 한정해 확인한다
+    await expect(page.locator('[data-sonner-toast]').filter({ hasText: serverMessage })).toBeVisible();
     await expect(page.getByText('파이프라인이 생성되었습니다.')).toHaveCount(0);
   });
   test('입력 데이터셋에서 지워진 AI 분류 입력 컬럼은 "데이터셋에 없음"으로 보이고, 체크를 해제하면 빠진 채로 저장된다 (WD-215)', async ({

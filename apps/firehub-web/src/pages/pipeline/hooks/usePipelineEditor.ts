@@ -28,7 +28,8 @@ export function usePipelineEditor(pipelineId?: number) {
   }, []);
 
   const validate = usePipelineValidation(state, dispatch);
-  const { save, overwrite, editConflict, dismissEditConflict, isSaving } = usePipelineSave({
+  // saveError: 서버가 저장을 거절한 사유 — 페이지의 헤더 아래 영구 안내(WD-1503)로 그대로 통과시킨다
+  const { save, overwrite, editConflict, dismissEditConflict, isSaving, saveError } = usePipelineSave({
     state,
     validate,
     pipelineId,
@@ -84,5 +85,6 @@ export function usePipelineEditor(pipelineId?: number) {
     loadFromApi,
     cancelEdit,
     isSaving,
+    saveError,
   };
 }

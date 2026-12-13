@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 
 import { useCreatePipeline, useUpdatePipeline } from '@/hooks/queries/usePipelines';
-import { handleApiError, isEditConflict } from '@/lib/api-error';
+import { extractApiError, handleApiError, isEditConflict } from '@/lib/api-error';
 import type { PipelineStepRequest } from '@/types/pipeline';
 
 import { isConfigMasked } from '../utils/config-mask';
@@ -53,11 +53,19 @@ export function usePipelineSave({
   editConflict: boolean;
   dismissEditConflict: () => void;
   isSaving: boolean;
+  /**
+   * 서버가 저장을 거절한 사유(WD-1503) — 토스트(~4.6초)가 사라진 뒤에도 화면에 남길 용도(WD-1491 선례).
+   * null 은 실패 없음, 빈 문자열은 서버 사유 없는 실패(안내는 일반 문구만 남는다).
+   */
+  saveError: string | null;
 } {
   const navigate = useNavigate();
   const createMutation = useCreatePipeline();
   const updateMutation = useUpdatePipeline(pipelineId ?? 0);
   const [editConflict, setEditConflict] = useState(false);
+  // 서버가 저장을 거절한 사유(WD-1503) — 토스트가 몇 초 뒤 사라져도 헤더 아래 안내로 남기 위해 상태로 들고 간다(WD-1491 선례).
+  // null 은 실패 없음, 빈 문자열은 서버 사유 없는 실패(안내는 일반 문구만 남는다).
+  const [saveError, setSaveError] = useState<string | null>(null);
   // 저장 시도 전체(저장 전 검사 + 요청)가 도는 중인가 — 화면 반영용 state 와 겹친 호출 차단용 ref 를 함께 둔다(WD-953).
   // 저장 전 검사(validate)는 출력 데이터셋 컬럼을 네트워크로 가져올 수 있어 mutation isPending 만 보면
   // 그 사이 편집이 열려 있고, 그 편집은 요청에 실리지 않은 채 MARK_SAVED·재조회로 사라진다. 저장 버튼 이중 클릭도 같은 틈으로 들어온다.
@@ -66,6 +74,8 @@ export function usePipelineSave({
 
   /** force: 기준 버전을 보내지 않아 서버가 비교하지 않는다(「내 변경으로 덮어쓰기」) */
   const persistInner = useCallback(async (force: boolean): Promise<boolean> => {
+    // 새 저장 시도가 시작되면 이전 거절 사유를 먼저 지운다 — 성공하면 남지 않고, 또 실패하면 새 사유로 바뀐다(WD-1503)
+    setSaveError(null);
     if (!(await validate())) return false;
 
     const stepsRequest: PipelineStepRequest[] = state.steps.map((step) => ({
@@ -130,6 +140,9 @@ export function usePipelineSave({
       }
       // 백엔드 검증 실패(SQL 가드, 중복 이름 등) 시 구체적 원인 메시지를 그대로 노출한다
       handleApiError(error, '파이프라인 저장에 실패했습니다.');
+      // 토스트는 잠깐 뒤 사라지므로, 거절 사유를 화면에 남길 상태로도 함께 남긴다(WD-1503, WD-1491 선례).
+      // 서버 사유가 없으면 빈 문자열 — 안내는 일반 문구만 남는다. 편집 충돌은 위에서 갈라져 여기 오지 않는다.
+      setSaveError(extractApiError(error, ''));
       return false;
     }
   }, [state, validate, createMutation, updateMutation, navigate, dispatch, onSaved]);
@@ -155,5 +168,5 @@ export function usePipelineSave({
   // 저장 전 검사 구간도 저장 중으로 본다 — 화면이 편집을 잠그고 저장 버튼을 막는다(WD-953)
   const isSaving = persisting || createMutation.isPending || updateMutation.isPending;
 
-  return { save, overwrite, editConflict, dismissEditConflict, isSaving };
+  return { save, overwrite, editConflict, dismissEditConflict, isSaving, saveError };
 }
