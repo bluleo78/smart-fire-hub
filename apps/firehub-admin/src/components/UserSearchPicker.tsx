@@ -32,7 +32,7 @@ interface UserSearchPickerProps {
   capNoticeHint: string;
   /** 두 상태(검색·고름) 모두에 그릴 도움말. */
   help?: ReactNode;
-  /** 결과 목록 바로 아래(검색 상태에서만) 붙일 요소 — 「새 계정 만들기」·폼 오류 등. */
+  /** 결과 목록 바로 아래(검색 상태에서만) 붙일 요소 — 「새 계정 만들기」 등. */
   afterResults?: ReactNode;
   /** 상한 안내 아래(검색 상태에서만) 붙일 요소. */
   footer?: ReactNode;
@@ -42,10 +42,8 @@ interface UserSearchPickerProps {
   clearButtonRef?: Ref<HTMLButtonElement>;
   /** 검색 입력 ref — 호출자가 「먼저 고르세요」 오류와 함께 포커스를 옮길 때. */
   inputRef?: Ref<HTMLInputElement>;
-  /** 호출자가 오류 문구를 그리고 있을 때 검색 입력에 aria-invalid 를 단다(WD-1200). */
-  invalid?: boolean;
-  /** 오류 문구 요소 id — 입력의 aria-describedby 로 연결한다(오류일 때만). */
-  errorId?: string;
+  /** 폼 오류 문구. 있으면 검색 상태 맨 끝에 그리고 입력에 aria-invalid·aria-describedby 를 단다(WD-1200). */
+  error?: string;
 }
 
 /**
@@ -72,8 +70,7 @@ export function UserSearchPicker({
   capNoticeHint,
   help,
   afterResults,
-  invalid = false,
-  errorId,
+  error,
   footer,
   disabled,
   clearButtonRef,
@@ -82,6 +79,8 @@ export function UserSearchPicker({
   const inputId = useId();
   const labelId = useId();
   const listId = useId();
+  // 오류 문구 <p> 의 id — 오류를 이 컴포넌트가 그리므로 id 도 여기서 만든다(입력 aria-describedby 가 가리킨다).
+  const errorId = useId();
   const { enabled, results, showError, showResults } = search;
   // 필수 칸 별표 — 고른 상태·검색 상태 두 Label 이 같이 쓴다. aria-hidden 이라 접근 가능 이름은 label 그대로.
   const requiredMark = required && (
@@ -146,8 +145,8 @@ export function UserSearchPicker({
         // 서버·zod 오류가 있으면 입력을 오류 상태로 표시하고 문구와 연결한다(WD-1200) — FormField 를 쓰지 않는 칸이라 직접 단다.
         // 필수 칸이면 스크린리더가 「필수」로 읽게 한다(WD-1254). 별표는 aria-hidden 이라 이름만으로는 알 수 없고, native required 는 브라우저 말풍선이 겹쳐 쓰지 않는다.
         aria-required={required || undefined}
-        aria-invalid={invalid || undefined}
-        aria-describedby={invalid ? errorId : undefined}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? errorId : undefined}
         autoComplete="off"
         placeholder="이름 또는 이메일로 검색 (2자 이상)"
         // 서버 상한을 넘기면 400 → 「검색 결과를 불러오지 못했습니다」로 장애처럼 보여 입력에서 막는다(WD-317).
@@ -195,6 +194,12 @@ export function UserSearchPicker({
         검색 결과는 최대 {MAX_SEARCH_RESULTS}건까지 표시됩니다. {capNoticeHint}
       </p>
       {footer}
+      {/* 오류는 칸 맨 아래 — 다른 칸(FormField)과 같은 자리다. 도움말·안내 위에 붙으면 칸마다 오류 위치가 달라진다(WD-1545). */}
+      {error && (
+        <p id={errorId} className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
     </div>
   );
 }

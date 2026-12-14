@@ -1,5 +1,5 @@
 import { Plus } from 'lucide-react';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { CreateAccountDialog } from '@/components/CreateAccountDialog';
 import { UserSearchPicker } from '@/components/UserSearchPicker';
@@ -36,12 +36,10 @@ const EMAIL_LIKE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
  * 호출자(TenantCreatePage)가 `setValue` 로 한다.
  *
  * 검색·목록·고른 사용자 칩은 멤버 추가 대화상자와 함께 쓰는 `UserSearchPicker` 가 그린다(WD-750). 여기에는 Owner 화면에만
- * 있는 것(도움말 문구, 결과 없음 → 새 계정 만들기, 폼 오류)만 둔다.
+ * 있는 것(도움말 문구, 결과 없음 → 새 계정 만들기, 폼 오류 전달)만 둔다. 오류 문구는 UserSearchPicker 가 칸 맨 아래에 그린다.
  */
 export function OwnerPicker({ value, onChange, error, canCreateAccount = false, autoFocusInput = false }: OwnerPickerProps) {
   const [keyword, setKeyword] = useState('');
-  // 오류 문구 <p> 의 id — 검색 입력의 aria-describedby 가 가리킨다(WD-1200).
-  const errorId = useId();
   const search = usePlatformUserSearch(keyword, value === null);
   const [createOpen, setCreateOpen] = useState(false);
   // 새 계정을 Owner 로 고르면 "새 계정 만들기" 행이 사라진다 — 다이얼로그가 닫힐 때 포커스를 선택 해제 버튼으로 돌린다.
@@ -84,8 +82,7 @@ export function OwnerPicker({ value, onChange, error, canCreateAccount = false, 
         onKeywordChange={setKeyword}
         search={search}
         inputRef={inputRef}
-        invalid={!!error}
-        errorId={errorId}
+        error={error}
         label="초기 Owner"
         required // 초기 Owner 는 항상 필수 칸이다(WD-1253).
         clearLabel="Owner 선택 해제"
@@ -114,11 +111,6 @@ export function OwnerPicker({ value, onChange, error, canCreateAccount = false, 
                 <Plus className="mr-1 inline h-4 w-4 align-[-2px]" aria-hidden="true" />
                 {prefillEmail ? `"${prefillEmail}"으로 새 계정 만들기` : '새 계정 만들기'}
               </button>
-            )}
-            {error && (
-              <p id={errorId} className="text-sm text-destructive">
-                {error}
-              </p>
             )}
           </>
         }
