@@ -49,6 +49,7 @@ import type { PipelineExecutionResponse } from '@/types/pipeline';
 
 import { CancelExecutionDialog } from './components/CancelExecutionDialog';
 import { EditorHeader } from './components/EditorHeader';
+import { ExecutionStatusLine } from './components/ExecutionStatusLine';
 import { ExecutionStepPanel } from './components/ExecutionStepPanel';
 import { type InsertFocusOutcome, PipelineCanvas } from './components/PipelineCanvas';
 import { preloadScriptEditor } from './components/script-editor-loader';
@@ -215,6 +216,10 @@ export default function PipelineEditorPage() {
   // isError: 존재하지 않는 실행 ID(400 등) 접근 시 에러 상태를 감지한다.
   const { data: executionData, isError: executionError } = useExecution(pipelineId!, executionId!);
   const executeMutation = useExecutePipeline(pipelineId!);
+  // 개요에서 「실행」한 라이브 실행(WD-1549) — 성공 응답의 data.id 로만 채운다(요청 실패 때는 줄이 생기지 않는다).
+  // 라우트의 executionId(실행 상세)와는 다른 쿼리 키라 두 조회가 섞이지 않고, 닫기 버튼이 null 로 지우면 폴링도 멈춘다.
+  const [liveExecId, setLiveExecId] = useState<number | null>(null);
+  const liveExecution = useExecution(pipelineId ?? 0, liveExecId ?? 0);
   const cancelExecutionMutation = useCancelExecution(pipelineId!);
   // 실행 취소 확인 창의 대상 실행 id(WD-153) — null 이면 닫힘. 상세 헤더·실행 이력 행이 같은 창을 쓴다.
   // (미저장 변경 취소 확인 showCancelConfirm 과는 별개다.)
@@ -671,7 +676,9 @@ export default function PipelineEditorPage() {
     if (executeInFlightRef.current) return;
     executeInFlightRef.current = true;
     try {
-      await executeMutation.mutateAsync();
+      const res = await executeMutation.mutateAsync();
+      // 개요 상태 줄은 성공 응답의 id 로만 뜬다 — 실패(403 등) 분기에서는 세팅하지 않아 줄이 생기지 않는다(WD-1549)
+      setLiveExecId(res.data.id);
       toast.success('파이프라인 실행이 시작되었습니다.');
     } catch (error) {
       // 서버가 보낸 사유(비활성 파이프라인·보안 등급 403 등)를 그대로 보여 준다(WD-110).
@@ -947,6 +954,12 @@ export default function PipelineEditorPage() {
         <p role="alert" className="mx-4 mb-2 text-sm text-destructive">
           파이프라인 저장에 실패했습니다.{saveError ? ` ${saveError}` : ''}
         </p>
+      )}
+
+      {/* 개요 헤더 아래 실행 상태 줄(WD-1549) — 개요 탭에서만 그린다(범위: 「개요 탭 헤더 아래」).
+          execution 이 undefined 면 컴포넌트 자신이 null 을 돌려, 실행 전·요청 실패 때는 자리만 남지 않는다. */}
+      {pipelineId && activeTab === 'overview' && (
+        <ExecutionStatusLine execution={liveExecution.data} onDismiss={() => setLiveExecId(null)} />
       )}
 
       {/* Main content with tabs */}

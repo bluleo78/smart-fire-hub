@@ -11,6 +11,8 @@ import { formatDate, getStatusBadgeVariant, getStatusLabel } from '@/lib/formatt
 import type { ExecutionDetailResponse, PipelineStepResponse, StepExecutionResponse } from '@/types/pipeline';
 
 import { deletedStepExecutions, findStepExecution } from '../utils/step-execution';
+// 개요 상태 줄과 같은 파일의 끝남 안내 훅 — 규칙(전이 때 한 번만)이 두 화면에서 갈라지지 않게 한 곳에서 쓴다(WD-1549)
+import { useTerminalAnnounce } from './ExecutionStatusLine';
 
 interface ExecutionStepPanelProps {
   execution: ExecutionDetailResponse;
@@ -408,6 +410,8 @@ function ExecutionSummary({
   const pending = execution.stepExecutions.filter(s => s.status === 'PENDING').length;
   const skipped = execution.stepExecutions.filter(s => s.status === 'SKIPPED').length;
   const cancelled = execution.stepExecutions.filter(s => s.status === 'CANCELLED').length;
+  // 끝남 안내(WD-1549) — 개요 상태 줄과 같은 규칙: 끝남으로 바뀌는 순간 한 번만, 이미 끝난 실행을 열 때는 조용하다
+  const announce = useTerminalAnnounce(execution);
 
   return (
     <div className="flex-1 min-h-0">
@@ -418,6 +422,8 @@ function ExecutionSummary({
             <Badge variant={getStatusBadgeVariant(execution.status)}>
               {getStatusLabel(execution.status)}
             </Badge>
+            {/* 보이는 배지 옆에 두어 안내와 상태가 어긋나지 않게 한다(스크린리더는 role=status 로 낭독) */}
+            <span role="status">{announce}</span>
           </div>
 
           <div className="flex items-center gap-2">
