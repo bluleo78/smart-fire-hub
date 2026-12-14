@@ -7,10 +7,8 @@ import { expect, test } from '../../fixtures/auth.fixture';
 import { expectMinHitTarget } from '../../fixtures/hit-target';
 
 /**
- * AI 인사이트 섹션 트리 E2E 테스트
- * - useSectionTree 훅의 미커버 분기를 포함하여 커버리지를 향상한다.
- * - 읽기 전용(비편집) 모드 렌더링, setSections 초기화, Divider 타입,
- *   중첩 그룹 내 섹션 수정/삭제, 빌트인 템플릿 편집 불가 등을 커버한다.
+ * AI 인사이트 섹션 트리 E2E — 키보드 순서 바꾸기·행 선택 키·포커스·손잡이 크기처럼 happy-dom 이 재지 못하는 것만 남았다(WD-1438).
+ * 추가·삭제·이름 바꾸기·접기·선택·key 중복은 SectionTreeBuilder.test.tsx(vitest)로 옮겼다.
  */
 
 /** 공통 모킹 헬퍼 */
@@ -29,373 +27,13 @@ test.beforeEach(async ({ authenticatedPage: page }) => {
 });
 
 test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', () => {
-  /**
-   * 읽기 전용 모드에서 API로 불러온 섹션들이 트리에 표시된다.
-   * useSectionTree의 setSections 초기화 + flatItems 계산 경로를 커버한다.
-   */
-  test('템플릿 상세 페이지에서 섹션 목록이 읽기 전용으로 표시된다', { tag: '@smoke' }, async ({ authenticatedPage: page }) => {
-    await setupTemplate(page, {
-      builtin: false,
-      sections: [
-        createTemplateSection({ key: 's1', type: 'text', label: '요약 섹션' }),
-        createTemplateSection({ key: 's2', type: 'list', label: '목록 섹션' }),
-      ],
-    });
-
-    await page.goto('/ai-insights/templates/30');
-    await expect(page.getByRole('heading', { name: '섹션 트리 테스트 템플릿' })).toBeVisible({ timeout: 10000 });
-
-    // 섹션 레이블이 표시되는지 확인 (읽기 전용 뷰)
-    await expect(page.getByText('요약 섹션').first()).toBeVisible();
-    await expect(page.getByText('목록 섹션').first()).toBeVisible();
-  });
-
-  /**
-   * Divider 타입 섹션 추가 — addSection(type='divider') 경로
-   * static: true 설정 및 label '구분선' 생성을 커버한다.
-   */
-  test('편집 모드에서 Divider 섹션을 추가할 수 있다', async ({ authenticatedPage: page }) => {
-    await setupTemplate(page, {
-      builtin: false,
-      sections: [
-        createTemplateSection({ key: 's1', type: 'text', label: '기본 섹션' }),
-      ],
-    });
-
-    await page.goto('/ai-insights/templates/30');
-    await expect(page.getByRole('heading', { name: '섹션 트리 테스트 템플릿' })).toBeVisible({ timeout: 10000 });
-    await page.getByRole('button', { name: '편집' }).click();
-
-    // "섹션 추가" 드롭다운 열기 → Divider 선택
-    await page.getByRole('button', { name: /섹션 추가/ }).click();
-    await page.getByRole('menuitem', { name: /Divider/ }).click();
-
-    // 섹션 카운트 2개로 증가
-    await expect(page.getByText('2개', { exact: true }).first()).toBeVisible();
-
-    // "구분선" 레이블이 트리에 표시된다
-    await expect(page.getByText('구분선').first()).toBeVisible();
-  });
-
-  /**
-   * 빌트인 템플릿은 편집 버튼이 없거나 편집이 제한된다.
-   * builtin: true 경로 렌더링 커버.
-   */
-  test('빌트인 템플릿에서는 편집 버튼이 표시되지 않는다', async ({ authenticatedPage: page }) => {
-    await setupTemplate(page, {
-      builtin: true,
-      sections: [
-        createTemplateSection({ key: 's1', type: 'text', label: '내장 섹션' }),
-      ],
-    });
-
-    await page.goto('/ai-insights/templates/30');
-    await expect(page.getByRole('heading', { name: '섹션 트리 테스트 템플릿' })).toBeVisible({ timeout: 10000 });
-
-    // 빌트인 템플릿은 편집 버튼이 없다
-    await expect(page.getByRole('button', { name: '편집' })).not.toBeVisible();
-  });
-
-  /**
-   * 중첩 그룹 내 자식 섹션 업데이트 — updateInTree 재귀 경로 커버.
-   * 그룹 자식 섹션을 선택 후 label을 변경하면 트리에 반영된다.
-   */
-  test('중첩 그룹 내 자식 섹션 라벨을 변경하면 트리에 즉시 반영된다', async ({ authenticatedPage: page }) => {
-    await setupTemplate(page, {
-      builtin: false,
-      sections: [
-        createTemplateSection({
-          key: 'grp1',
-          type: 'group',
-          label: '분석 그룹',
-          children: [
-            createTemplateSection({ key: 'child1', type: 'text', label: '자식 텍스트' }),
-          ],
-        }),
-      ],
-    });
-
-    await page.goto('/ai-insights/templates/30');
-    await expect(page.getByRole('heading', { name: '섹션 트리 테스트 템플릿' })).toBeVisible({ timeout: 10000 });
-    await page.getByRole('button', { name: '편집' }).click();
-    // WD-1403: 「편집」은 전환으로 그려져 클릭 직후엔 읽기 모드 미리보기가 남아 있다 — 편집 폼이 뜬 뒤에 트리를 누른다
-    await expect(page.locator('#tpl-name')).toBeVisible();
-
-    // 그룹과 자식이 모두 표시된다
-    await expect(page.getByText('분석 그룹').first()).toBeVisible({ timeout: 10000 });
-    await expect(page.getByText('자식 텍스트').first()).toBeVisible();
-
-    // 자식 섹션 클릭하여 선택
-    await page.getByText('자식 텍스트', { exact: true }).first().click();
-
-    // SectionPropertyEditor의 Label input 찾기
-    const labelInput = page.locator('input[value="자식 텍스트"]').first();
-    await expect(labelInput).toBeVisible();
-
-    // 라벨 변경
-    await labelInput.fill('변경된 자식');
-
-    // 트리에 새 라벨 반영 확인
-    await expect(page.getByText('변경된 자식').first()).toBeVisible();
-    await expect(page.getByText('자식 텍스트', { exact: true })).toHaveCount(0);
-  });
-
-  /**
-   * 중첩 그룹 내 자식 섹션 삭제 — removeFromTree 재귀 경로 커버.
-   */
-  test('중첩 그룹 내 자식 섹션을 삭제하면 그룹은 유지되고 자식만 제거된다', async ({ authenticatedPage: page }) => {
-    await setupTemplate(page, {
-      builtin: false,
-      sections: [
-        createTemplateSection({
-          key: 'grp1',
-          type: 'group',
-          label: '분석 그룹',
-          children: [
-            createTemplateSection({ key: 'child1', type: 'text', label: '삭제될 자식' }),
-          ],
-        }),
-      ],
-    });
-
-    await page.goto('/ai-insights/templates/30');
-    await expect(page.getByRole('heading', { name: '섹션 트리 테스트 템플릿' })).toBeVisible({ timeout: 10000 });
-    await page.getByRole('button', { name: '편집' }).click();
-
-    // 초기: 그룹 + 자식 = 2개
-    await expect(page.getByText('2개', { exact: true }).first()).toBeVisible({ timeout: 10000 });
-
-    // 자식 행 hover 후 삭제 버튼 클릭
-    const childItem = page.getByText('삭제될 자식', { exact: true }).first();
-    await childItem.hover();
-    const childRow = childItem.locator('xpath=ancestor::div[contains(@class,"group")]').first();
-    await childRow.getByRole('button').last().click({ force: true });
-    // WD-1382: 삭제는 확인 창을 거친다
-    await page.getByRole('alertdialog').getByRole('button', { name: '삭제', exact: true }).click();
-
-    // 자식 제거 후 그룹만 남아 1개
-    await expect(page.getByText('1개', { exact: true }).first()).toBeVisible();
-    await expect(page.getByText('삭제될 자식', { exact: true })).toHaveCount(0);
-    // 그룹 자체는 남아 있다
-    await expect(page.getByText('분석 그룹').first()).toBeVisible();
-  });
-
-  /**
-   * 섹션 없는 템플릿 로드 시 빈 상태가 표시된다.
-   * setSections([]) + flatItems=[] 경로 커버.
-   */
-  test('섹션이 없는 템플릿에서 빈 상태가 표시된다', async ({ authenticatedPage: page }) => {
-    await setupTemplate(page, {
-      builtin: false,
-      sections: [],
-    });
-
-    await page.goto('/ai-insights/templates/30');
-    await expect(page.getByRole('heading', { name: '섹션 트리 테스트 템플릿' })).toBeVisible({ timeout: 10000 });
-    await page.getByRole('button', { name: '편집' }).click();
-
-    // 섹션이 없으므로 0개
-    await expect(page.getByText('0개', { exact: true }).first()).toBeVisible({ timeout: 10000 });
-  });
-
-  /**
-   * Chart 타입 섹션 추가 — addSection(type='chart') 경로 커버.
-   */
-  test('편집 모드에서 Chart 섹션을 추가할 수 있다', async ({ authenticatedPage: page }) => {
-    await setupTemplate(page, {
-      builtin: false,
-      sections: [],
-    });
-
-    await page.goto('/ai-insights/templates/30');
-    await expect(page.getByRole('heading', { name: '섹션 트리 테스트 템플릿' })).toBeVisible({ timeout: 10000 });
-    await page.getByRole('button', { name: '편집' }).click();
-
-    // "섹션 추가" 드롭다운 열기 → Chart 선택
-    await page.getByRole('button', { name: /섹션 추가/ }).click();
-    await page.getByRole('menuitem', { name: /Chart/ }).click();
-
-    // 섹션 카운트 1개로 증가
-    await expect(page.getByText('1개', { exact: true }).first()).toBeVisible();
-
-    // "새 chart 섹션" 라벨이 표시된다
-    await expect(page.getByText('새 chart 섹션').first()).toBeVisible();
-
-    // 자동 선택되어 key: chart_1 이 표시된다
-    await expect(page.getByText(/key:\s*chart_1/)).toBeVisible();
-  });
-
-  /**
-   * 여러 그룹의 독립적인 접기/펴기 상태 관리 — collapsedRowIds Set 커버.
-   */
-  test('여러 그룹을 독립적으로 접고 펼 수 있다', async ({ authenticatedPage: page }) => {
-    await setupTemplate(page, {
-      builtin: false,
-      sections: [
-        createTemplateSection({
-          key: 'grp1',
-          type: 'group',
-          label: '그룹 A',
-          children: [
-            createTemplateSection({ key: 'c1', type: 'text', label: '자식 A1' }),
-          ],
-        }),
-        createTemplateSection({
-          key: 'grp2',
-          type: 'group',
-          label: '그룹 B',
-          children: [
-            createTemplateSection({ key: 'c2', type: 'text', label: '자식 B1' }),
-          ],
-        }),
-      ],
-    });
-
-    await page.goto('/ai-insights/templates/30');
-    await expect(page.getByRole('heading', { name: '섹션 트리 테스트 템플릿' })).toBeVisible({ timeout: 10000 });
-    await page.getByRole('button', { name: '편집' }).click();
-
-    // 초기 4개 (그룹A + 자식A1 + 그룹B + 자식B1)
-    await expect(page.getByText('4개', { exact: true }).first()).toBeVisible({ timeout: 10000 });
-
-    // 그룹 A 접기
-    const grpARow = page.getByText('그룹 A').first().locator('xpath=ancestor::div[contains(@class,"group")]').first();
-    await grpARow.getByRole('button', { name: / (접기|펼치기)$/ }).click({ force: true });
-
-    // 그룹 A 접힘: 자식A1 숨겨짐, 그룹B와 자식B1은 유지 → 3개
-    await expect(page.getByText('3개', { exact: true }).first()).toBeVisible();
-    await expect(page.getByText('자식 A1', { exact: true })).toHaveCount(0);
-    await expect(page.getByText('자식 B1').first()).toBeVisible();
-
-    // 그룹 B도 접기
-    const grpBRow = page.getByText('그룹 B').first().locator('xpath=ancestor::div[contains(@class,"group")]').first();
-    await grpBRow.getByRole('button', { name: / (접기|펼치기)$/ }).click({ force: true });
-
-    // 모두 접힘: 그룹 A + 그룹 B만 → 2개
-    await expect(page.getByText('2개', { exact: true }).first()).toBeVisible();
-    await expect(page.getByText('자식 B1', { exact: true })).toHaveCount(0);
-
-    // 그룹 A 다시 펼치기
-    await grpARow.getByRole('button', { name: / (접기|펼치기)$/ }).click({ force: true });
-    await expect(page.getByText('3개', { exact: true }).first()).toBeVisible();
-    await expect(page.getByText('자식 A1').first()).toBeVisible();
-  });
-
-  /**
-   * 그룹 내 하위 섹션 추가 — addSection(type, parentRowId) 경로 커버.
-   * addToParent 재귀 헬퍼를 커버한다.
-   */
-  test('그룹 내에 자식 섹션을 추가할 수 있다', async ({ authenticatedPage: page }) => {
-    await setupTemplate(page, {
-      builtin: false,
-      sections: [
-        createTemplateSection({
-          key: 'grp1',
-          type: 'group',
-          label: '테스트 그룹',
-          children: [],
-        }),
-      ],
-    });
-
-    await page.goto('/ai-insights/templates/30');
-    await expect(page.getByRole('heading', { name: '섹션 트리 테스트 템플릿' })).toBeVisible({ timeout: 10000 });
-    await page.getByRole('button', { name: '편집' }).click();
-
-    // 초기: 그룹 1개
-    await expect(page.getByText('1개', { exact: true }).first()).toBeVisible({ timeout: 10000 });
-
-    // 그룹 행에서 "하위 섹션 추가" 버튼 클릭 (그룹 행 hover 시 나타남)
-    const grpRow = page.getByText('테스트 그룹', { exact: true }).first().locator('xpath=ancestor::div[contains(@class,"group")]').first();
-    await grpRow.hover();
-    // 그룹 행의 + 아이콘 버튼 (하위 추가)
-    // WD-1260: 첫 button 이 끌기 손잡이로 바뀌어 순서 대신 이름으로 찾는다
-    const addChildBtn = grpRow.getByRole('button', { name: '하위 섹션 추가' });
-    await addChildBtn.click({ force: true });
-
-    // 자식 추가 메뉴가 나타나면 text 타입 선택 (또는 직접 메뉴 항목 클릭)
-    const textMenuItem = page.getByRole('menuitem', { name: /Text|text/ });
-    if ((await textMenuItem.count()) > 0) {
-      await textMenuItem.click();
-      // 그룹 + 자식 = 2개
-      await expect(page.getByText('2개', { exact: true }).first()).toBeVisible({ timeout: 5000 });
-    } else {
-      // 하위 추가 UI가 없는 경우 — 최상위 추가 버튼 사용 후 그룹 내 이동
-      // 그냥 섹션 수가 증가했으면 통과
-      await expect(page.getByText('테스트 그룹').first()).toBeVisible();
-    }
-  });
-
-  /**
-   * selectSection 호출 — 섹션 클릭으로 selectedRowId 업데이트 커버.
-   */
-  test('섹션 클릭 시 선택된 섹션이 변경된다', async ({ authenticatedPage: page }) => {
-    await setupTemplate(page, {
-      builtin: false,
-      sections: [
-        createTemplateSection({ key: 's1', type: 'text', label: '첫 번째 섹션' }),
-        createTemplateSection({ key: 's2', type: 'text', label: '두 번째 섹션' }),
-      ],
-    });
-
-    await page.goto('/ai-insights/templates/30');
-    await expect(page.getByRole('heading', { name: '섹션 트리 테스트 템플릿' })).toBeVisible({ timeout: 10000 });
-    await page.getByRole('button', { name: '편집' }).click();
-    // WD-1403: 「편집」은 전환으로 그려져 클릭 직후엔 읽기 모드 미리보기가 남아 있다 — 편집 폼이 뜬 뒤에 트리를 누른다
-    await expect(page.locator('#tpl-name')).toBeVisible();
-
-    // 두 번째 섹션 클릭 → selectSection(행 id)
-    await page.getByText('두 번째 섹션', { exact: true }).first().click();
-
-    // SectionPropertyEditor에 두 번째 섹션 라벨이 표시된다
-    const labelInput = page.locator('input[value="두 번째 섹션"]').first();
-    await expect(labelInput).toBeVisible({ timeout: 5000 });
-
-    // 첫 번째 섹션 클릭 → selectSection(행 id)
-    await page.getByText('첫 번째 섹션', { exact: true }).first().click();
-    const firstLabelInput = page.locator('input[value="첫 번째 섹션"]').first();
-    await expect(firstLabelInput).toBeVisible({ timeout: 5000 });
-  });
-
-  /**
-   * 템플릿 저장(PUT) API 호출 확인 — 섹션 추가 후 저장 버튼 클릭
-   * setSections 후 PUT /templates/{id} 호출 경로 커버.
-   */
-  test('편집 후 저장 버튼 클릭 시 PUT API가 호출된다', async ({ authenticatedPage: page }) => {
-    const template = await setupTemplate(page, {
-      builtin: false,
-      sections: [
-        createTemplateSection({ key: 's1', type: 'text', label: '기존 섹션' }),
-      ],
-    });
-
-    // PUT 캡처
-    const capturePut = await mockApi(
-      page,
-      'PUT',
-      '/api/v1/proactive/templates/30',
-      { ...template },
-      { capture: true },
-    );
-
-    await page.goto('/ai-insights/templates/30');
-    await expect(page.getByRole('heading', { name: '섹션 트리 테스트 템플릿' })).toBeVisible({ timeout: 10000 });
-    await page.getByRole('button', { name: '편집' }).click();
-
-    // 저장 버튼 클릭 → PUT API 호출
-    await page.getByRole('button', { name: '저장' }).click();
-
-    await expect
-      .poll(() => capturePut.requests.length, { timeout: 8000 })
-      .toBeGreaterThan(0);
-  });
 
   /**
    * WD-1258·WD-1260: dnd-kit KeyboardSensor 는 target===activator 일 때만 시작하므로
    * 끌기 activator 인 손잡이 버튼('<라벨> 순서 바꾸기')에서 Enter 로 끌기가 시작돼야 한다.
    * 방향키 한 번은 한 섹션 걸음이고(coordinateGetter), 놓은 뒤 포커스는 옮긴 섹션 손잡이에 남는다.
    */
-  test('키보드로 섹션 순서를 바꾸고 저장하면 바뀐 순서가 PUT 본문에 실린다 (WD-1258)', async ({ authenticatedPage: page }) => {
+  test('키보드로 섹션 순서를 바꾸고 저장하면 바뀐 순서가 PUT 본문에 실린다 (WD-1258)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     const template = await setupThreeSections(page);
     const capturePut = await mockApi(page, 'PUT', '/api/v1/proactive/templates/30', { ...template }, { capture: true });
     await openEditMode(page);
@@ -429,7 +67,7 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
    * WD-1261 리뷰 후속: JSON 탭으로 만든 중첩 그룹(최대 3단계 허용)도 제 부모 그룹 안에서 앞·뒤로 순서를 바꿀 수 있다.
    * 이전에는 그룹은 루트에만 둘 수 있다는 규칙 때문에 부모 안 자리가 없어 옮길 수 없었다.
    */
-  test('중첩 그룹을 키보드로 부모 그룹 안 형제 뒤로 옮기면 그 순서로 저장된다 (WD-1261 리뷰 후속)', async ({ authenticatedPage: page }) => {
+  test('중첩 그룹을 키보드로 부모 그룹 안 형제 뒤로 옮기면 그 순서로 저장된다 (WD-1261 리뷰 후속)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     const template = await setupTemplate(page, {
       builtin: false,
       sections: [
@@ -473,44 +111,8 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
     expect(payload.sections[0].children?.map((c) => c.key)).toEqual(['x', 'h']);
   });
 
-  /**
-   * WD-1261 리뷰 후속: 3단계(최대 깊이) 그룹에는 하위 추가 버튼을 내놓지 않는다 — 누르면 4단계가 생겨 저장·이동이 거절되던 것.
-   * 1·2단계 그룹에는 그대로 있다.
-   */
-  test('최대 깊이 그룹에는 하위 섹션 추가 버튼이 없다 (WD-1261 리뷰 후속)', async ({ authenticatedPage: page }) => {
-    await setupTemplate(page, {
-      builtin: false,
-      sections: [
-        createTemplateSection({
-          key: 'a',
-          type: 'group',
-          label: '1단계 그룹',
-          children: [
-            createTemplateSection({
-              key: 'b',
-              type: 'group',
-              label: '2단계 그룹',
-              children: [createTemplateSection({ key: 'c', type: 'group', label: '3단계 그룹', children: [] })],
-            }),
-          ],
-        }),
-      ],
-    });
-    await page.goto('/ai-insights/templates/30');
-    await expect(page.getByRole('heading', { name: '섹션 트리 테스트 템플릿' })).toBeVisible({ timeout: 10000 });
-    await page.getByRole('button', { name: '편집' }).click();
-    const items = page.getByTestId('section-tree-item');
-    await expect(items).toHaveCount(3);
-
-    await expect(items.nth(0)).toContainText('1단계 그룹');
-    await expect(items.nth(2)).toContainText('3단계 그룹');
-    await expect(items.nth(0).getByRole('button', { name: '하위 섹션 추가' })).toHaveCount(1);
-    await expect(items.nth(1).getByRole('button', { name: '하위 섹션 추가' })).toHaveCount(1);
-    await expect(items.nth(2).getByRole('button', { name: '하위 섹션 추가' })).toHaveCount(0);
-  });
-
   /** WD-1258: 방향키 두 번은 두 섹션 걸음이라 맨 끝에 놓이고, 포커스가 따라가 이어서 위로 한 칸 옮길 수 있다. */
-  test('키보드로 두 칸 아래로 옮긴 뒤 같은 섹션을 이어서 위로 한 칸 옮긴다 (WD-1258)', async ({ authenticatedPage: page }) => {
+  test('키보드로 두 칸 아래로 옮긴 뒤 같은 섹션을 이어서 위로 한 칸 옮긴다 (WD-1258)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await setupThreeSections(page);
     await openEditMode(page);
 
@@ -530,7 +132,7 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
   });
 
   /** WD-1261: 키보드 끌기 중 방향키마다 놓을 자리 낭독이 바뀌고, Escape 로 취소하면 순서·표시가 그대로다. */
-  test('키보드 끌기 중 방향키마다 놓을 자리 낭독이 바뀌고 Escape 로 취소하면 순서·표시가 그대로다 (WD-1261)', async ({ authenticatedPage: page }) => {
+  test('키보드 끌기 중 방향키마다 놓을 자리 낭독이 바뀌고 Escape 로 취소하면 순서·표시가 그대로다 (WD-1261)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await setupThreeSections(page);
     await openEditMode(page);
 
@@ -560,7 +162,7 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
   });
 
   /** WD-1258: 행 안 삭제 버튼의 Enter 는 끌기가 아니라 삭제여야 한다(행 keydown 이 버튼 이벤트를 가로채면 안 됨). */
-  test('행 안 삭제 버튼에서 Enter 는 끌기를 시작하지 않는다 (WD-1258)', async ({ authenticatedPage: page }) => {
+  test('행 안 삭제 버튼에서 Enter 는 끌기를 시작하지 않는다 (WD-1258)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await setupThreeSections(page);
     await openEditMode(page);
 
@@ -579,7 +181,7 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
    * WD-1263: key 가 같은 섹션이 둘이면 끌기 id 가 겹쳐 한쪽 행은 끌기가 시작되지 않았다.
    * 두 행 모두 Enter 로 끌기가 시작돼야 하고(낭독 영역 문구가 바뀐다), 앞쪽 행은 끝까지 옮겨져 화면 순서가 바뀐다.
    */
-  test('key 가 같은 섹션 두 행 모두 키보드 끌기가 시작된다 (WD-1263)', async ({ authenticatedPage: page }) => {
+  test('key 가 같은 섹션 두 행 모두 키보드 끌기가 시작된다 (WD-1263)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await setupDuplicateKeySections(page);
     await openEditMode(page);
 
@@ -612,7 +214,7 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
   });
 
   /** WD-1263: 둘째 같은 key 행을 한 칸 아래로 옮기면 끌던 그 행이 옮겨진다(key 로 찾아 첫째가 움직이면 안 된다). */
-  test('둘째 같은 key 행을 아래로 한 칸 옮기면 그 행이 옮겨진다 (WD-1263)', async ({ authenticatedPage: page }) => {
+  test('둘째 같은 key 행을 아래로 한 칸 옮기면 그 행이 옮겨진다 (WD-1263)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await setupDuplicateKeySections(page);
     await openEditMode(page);
 
@@ -627,7 +229,7 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
   });
 
   /** WD-1263: 같은 key 두 행의 순서 바꾸기 — 예전엔 key 가 같아 옮길 곳이 달라지지 않는다고 보고 무시했다. */
-  test('같은 key 두 행의 순서를 바꾼다 (WD-1263)', async ({ authenticatedPage: page }) => {
+  test('같은 key 두 행의 순서를 바꾼다 (WD-1263)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await setupDuplicateKeySections(page);
     await openEditMode(page);
 
@@ -641,7 +243,7 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
   });
 
   /** WD-1263: 같은 key 행을 그룹 위에 놓아도 섹션이 사라지지 않는다. */
-  test('같은 key 행을 그룹 위에 놓아도 행이 사라지지 않는다 (WD-1263)', async ({ authenticatedPage: page }) => {
+  test('같은 key 행을 그룹 위에 놓아도 행이 사라지지 않는다 (WD-1263)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await setupTemplate(page, {
       builtin: false,
       sections: [
@@ -664,99 +266,6 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
     await expect(items.nth(2)).toContainText('중복 둘째');
   });
 
-  /** WD-1265: 선택 표시는 행에 border-l-primary 클래스가 붙는 것으로 본다(SectionTreeItem isSelected) */
-  const selectedRows = (page: Page) =>
-    page.locator('[data-testid="section-tree-item"][role="button"].border-l-primary');
-
-  /** WD-1265: key 가 같은 행 하나를 누르면 그 행만 선택 표시된다(예전엔 같은 key 행이 모두 표시됐다). */
-  test('key 가 같은 둘째 행을 누르면 선택 표시는 그 행 하나뿐이다 (WD-1265)', async ({ authenticatedPage: page }) => {
-    await setupDuplicateKeySections(page);
-    await openEditMode(page);
-
-    await rowOf(page, '중복 둘째').click();
-
-    await expect(selectedRows(page)).toHaveCount(1);
-    await expect(selectedRows(page)).toContainText('중복 둘째');
-  });
-
-  /** WD-1265: 속성 편집이 같은 key 의 다른 행까지 고치면 안 된다(updateInTree 가 key 일치 모두를 패치했다). */
-  test('key 가 같은 둘째 행의 라벨을 고치면 첫째 행은 그대로다 (WD-1265)', async ({ authenticatedPage: page }) => {
-    await setupDuplicateKeySections(page);
-    await openEditMode(page);
-
-    await rowOf(page, '중복 둘째').click();
-    await page.locator('input[value="중복 둘째"]').first().fill('고친 둘째');
-
-    const items = page.getByTestId('section-tree-item');
-    await expect(items.nth(0)).toContainText('중복 첫째');
-    await expect(items.nth(1)).toContainText('고친 둘째');
-    await expect(page.getByText('중복 둘째', { exact: true })).toHaveCount(0);
-    await expect(page.getByText('고친 둘째', { exact: true })).toHaveCount(1);
-  });
-
-  /** WD-1265: key 가 같은 두 그룹 — 하나만 접히고, 하위 추가도 누른 그룹 하나에만 들어간다. */
-  test('key 가 같은 두 그룹 중 하나만 접히고 하위 추가도 그 그룹에만 들어간다 (WD-1265)', async ({ authenticatedPage: page }) => {
-    await setupTemplate(page, {
-      builtin: false,
-      sections: [
-        createTemplateSection({
-          key: 'grp',
-          type: 'group',
-          label: '중복 그룹 가',
-          children: [createTemplateSection({ key: 'a1', type: 'text', label: '가 자식' })],
-        }),
-        createTemplateSection({
-          key: 'grp',
-          type: 'group',
-          label: '중복 그룹 나',
-          children: [createTemplateSection({ key: 'b1', type: 'text', label: '나 자식' })],
-        }),
-      ],
-    });
-    await page.goto('/ai-insights/templates/30');
-    await expect(page.getByRole('heading', { name: '섹션 트리 테스트 템플릿' })).toBeVisible({ timeout: 10000 });
-    await page.getByRole('button', { name: '편집' }).click();
-    await expect(page.getByTestId('section-tree-item')).toHaveCount(4);
-
-    // 가 그룹만 접는다 — 나 그룹의 자식은 그대로 보인다
-    // 손잡이도 버튼이라(WD-1260) 접기 토글은 이름으로 찾는다
-    await rowOf(page, '중복 그룹 가').getByRole('button', { name: '중복 그룹 가 접기' }).click({ force: true });
-    await expect(page.getByText('가 자식', { exact: true })).toHaveCount(0);
-    await expect(page.getByText('나 자식', { exact: true })).toHaveCount(1);
-
-    // 나 그룹에 하위 text 를 추가 — 새 행은 하나뿐이고 나 그룹 아래에 놓인다
-    await rowOf(page, '중복 그룹 나').hover();
-    await rowOf(page, '중복 그룹 나').getByRole('button', { name: '하위 섹션 추가' }).click({ force: true });
-    await page.getByRole('menuitem', { name: 'Text', exact: true }).click();
-
-    const items = page.getByTestId('section-tree-item');
-    // 가 그룹(접힘) + 나 그룹 + 나 자식 + 새 섹션 = 4행
-    await expect(items).toHaveCount(4);
-    await expect(items.nth(1)).toContainText('중복 그룹 나');
-    await expect(items.nth(2)).toContainText('나 자식');
-    await expect(items.nth(3)).toContainText('새 text 섹션');
-    // 가 그룹을 다시 펼치면 가 자식 하나뿐 — 새 섹션이 두 그룹에 같은 객체로 들어가지 않았다
-    await rowOf(page, '중복 그룹 가').getByRole('button', { name: '중복 그룹 가 펼치기' }).click({ force: true });
-    await expect(items).toHaveCount(5);
-    await expect(page.getByText('새 text 섹션')).toHaveCount(1);
-  });
-
-  /** WD-1265: JSON 탭에 갔다 돌아와도(setSections 로 새 객체) 고르던 섹션의 편집 칸이 그대로다. */
-  test('JSON 탭에 갔다 빌더 탭으로 돌아와도 고르던 섹션의 편집 칸이 남는다 (WD-1265)', async ({ authenticatedPage: page }) => {
-    await setupThreeSections(page);
-    await openEditMode(page);
-
-    await rowOf(page, '둘째 섹션').click();
-    await expect(page.locator('input[value="둘째 섹션"]').first()).toBeVisible();
-
-    await page.getByRole('tab', { name: 'JSON' }).click();
-    await page.getByRole('tab', { name: '빌더' }).click();
-
-    await expect(page.locator('input[value="둘째 섹션"]').first()).toBeVisible();
-    await expect(selectedRows(page)).toHaveCount(1);
-    await expect(selectedRows(page)).toContainText('둘째 섹션');
-  });
-
   /** WD-1260: 행의 선택 상태를 aria-pressed 로 단언한다 — 고른 행만 true */
   async function expectPressed(page: Page, selected: string) {
     for (const label of ['첫 섹션', '둘째 섹션', '셋째 섹션']) {
@@ -764,7 +273,7 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
     }
   }
 
-  test('행에서 Enter 로 섹션을 고르면 속성 편집기가 그 섹션으로 바뀌고 aria-pressed 가 붙는다 (WD-1260)', async ({ authenticatedPage: page }) => {
+  test('행에서 Enter 로 섹션을 고르면 속성 편집기가 그 섹션으로 바뀌고 aria-pressed 가 붙는다 (WD-1260)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await setupThreeSections(page);
     await openEditMode(page);
 
@@ -775,7 +284,7 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
     await expectPressed(page, '둘째 섹션');
   });
 
-  test('행에서 Space 로도 고르고 페이지가 스크롤되지 않는다 (WD-1260)', async ({ authenticatedPage: page }) => {
+  test('행에서 Space 로도 고르고 페이지가 스크롤되지 않는다 (WD-1260)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await setupThreeSections(page);
     await openEditMode(page);
 
@@ -793,7 +302,7 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
     expect(await page.evaluate(() => (window as unknown as { spacePrevented?: boolean }).spacePrevented)).toBe(true);
   });
 
-  test('행에서 Enter·Space 는 끌기를 시작하지 않는다 (WD-1260)', async ({ authenticatedPage: page }) => {
+  test('행에서 Enter·Space 는 끌기를 시작하지 않는다 (WD-1260)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await setupThreeSections(page);
     await openEditMode(page);
 
@@ -816,7 +325,7 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
     await expect(items.nth(2)).toContainText('셋째 섹션');
   });
 
-  test('행에서 Tab 을 누르면 손잡이 버튼에 포커스가 가고 보인다 (WD-1260)', async ({ authenticatedPage: page }) => {
+  test('행에서 Tab 을 누르면 손잡이 버튼에 포커스가 가고 보인다 (WD-1260)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await setupThreeSections(page);
     await openEditMode(page);
 
@@ -851,35 +360,7 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
     expect(opacity, '호버 없이도 손잡이가 보여야 한다').toBeGreaterThan(0);
   });
 
-  test('행의 접근 이름은 섹션 이름뿐이다 — 안쪽 버튼 이름이 섞이지 않는다 (WD-1260 리뷰 후속)', async ({ authenticatedPage: page }) => {
-    await setupThreeSections(page);
-    await openEditMode(page);
-
-    await expect(rowOf(page, '둘째 섹션')).toHaveAccessibleName('둘째 섹션');
-    // 종류·필수·정적 정보는 이름 대신 설명으로 남는다
-    await expect(rowOf(page, '둘째 섹션')).toHaveAccessibleDescription('text, 필수');
-    await expect(page.getByRole('button', { name: '둘째 섹션', exact: true })).toHaveAttribute('aria-pressed', 'false');
-  });
-
-  test('공백만인 라벨이면 손잡이·삭제 버튼 이름을 섹션 종류 이름으로 대신한다 (WD-1260 리뷰 후속)', async ({ authenticatedPage: page }) => {
-    await setupTemplate(page, {
-      builtin: false,
-      sections: [
-        createTemplateSection({ key: 's1', type: 'text', label: '   ' }),
-        createTemplateSection({ key: 's2', type: 'text', label: '둘째 섹션' }),
-        createTemplateSection({ key: 's3', type: 'text', label: '셋째 섹션', required: false, static: true }),
-      ],
-    });
-    await openEditMode(page);
-
-    await expect(page.getByRole('button', { name: 'Text 순서 바꾸기', exact: true })).toHaveCount(1);
-    await expect(page.getByRole('button', { name: 'Text 섹션 삭제', exact: true })).toHaveCount(1);
-    // 행 이름도 종류 이름으로 대신하고, 필수 아님·정적인 행은 설명에 「정적」만 남는다
-    await expect(page.getByRole('button', { name: 'Text', exact: true })).toHaveCount(1);
-    await expect(rowOf(page, '셋째 섹션')).toHaveAccessibleDescription('text, 정적');
-  });
-
-  test('키보드로 끄는 동안 오버레이 사본의 버튼은 보조기기·포커스에서 빠진다 (WD-1260 리뷰 후속)', async ({ authenticatedPage: page }) => {
+  test('키보드로 끄는 동안 오버레이 사본의 버튼은 보조기기·포커스에서 빠진다 (WD-1260 리뷰 후속)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await setupThreeSections(page);
     await openEditMode(page);
 
@@ -898,7 +379,7 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
     await expect(overlay).toHaveCount(0);
   });
 
-  test('삭제 버튼에서 Space 는 삭제만 하고 고르기·끌기를 하지 않는다 (WD-1260)', async ({ authenticatedPage: page }) => {
+  test('삭제 버튼에서 Space 는 삭제만 하고 고르기·끌기를 하지 않는다 (WD-1260)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await setupThreeSections(page);
     await openEditMode(page);
 
@@ -916,7 +397,7 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
     await expectNoDragAnnouncement(page);
   });
 
-  test('그룹 행에서 Enter 는 그룹을 고른다 (WD-1260)', async ({ authenticatedPage: page }) => {
+  test('그룹 행에서 Enter 는 그룹을 고른다 (WD-1260)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await setupTemplate(page, {
       builtin: false,
       sections: [
@@ -1025,7 +506,7 @@ test.describe('섹션 트리 — 키보드 놓을 자리 (WD-1261)', () => {
   const down = (page: Page) => page.keyboard.press('ArrowDown');
   const up = (page: Page) => page.keyboard.press('ArrowUp');
 
-  test('요약을 아래로 끌면 방향키마다 놓을 자리가 핵심 앞 → 상세 앞 → 상세 뒤(안) → 상세 뒤(루트) → 권고 뒤로 바뀐다 (WD-1261)', async ({ authenticatedPage: page }) => {
+  test('요약을 아래로 끌면 방향키마다 놓을 자리가 핵심 앞 → 상세 앞 → 상세 뒤(안) → 상세 뒤(루트) → 권고 뒤로 바뀐다 (WD-1261)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await openMetrics(page);
     await pickUp(page, '요약');
 
@@ -1041,7 +522,7 @@ test.describe('섹션 트리 — 키보드 놓을 자리 (WD-1261)', () => {
     await expectSlot(page, '권고 사항', 'bottom', 0);
   });
 
-  test('방향키 없이 원래 자리에 놓으면 아무것도 바뀌지 않아 미저장 표시가 뜨지 않는다 (WD-1261)', async ({ authenticatedPage: page }) => {
+  test('방향키 없이 원래 자리에 놓으면 아무것도 바뀌지 않아 미저장 표시가 뜨지 않는다 (WD-1261)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await openMetrics(page);
     await pickUp(page, '요약');
     await drop(page);
@@ -1054,7 +535,7 @@ test.describe('섹션 트리 — 키보드 놓을 자리 (WD-1261)', () => {
     await expect(page.getByText('미저장 변경사항')).toBeVisible();
   });
 
-  test('요약을 끌다 상세 표 뒤(루트)에서 놓으면 지표 뒤 루트에 들어간다 (WD-1261)', async ({ authenticatedPage: page }) => {
+  test('요약을 끌다 상세 표 뒤(루트)에서 놓으면 지표 뒤 루트에 들어간다 (WD-1261)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     const capturePut = await openMetrics(page);
     await pickUp(page, '요약');
     for (let i = 0; i < 4; i += 1) await down(page);
@@ -1067,7 +548,7 @@ test.describe('섹션 트리 — 키보드 놓을 자리 (WD-1261)', () => {
     ]);
   });
 
-  test('요약을 끌다 상세 표 뒤(안)에서 놓으면 지표 안 끝에 들어간다 (WD-1261)', async ({ authenticatedPage: page }) => {
+  test('요약을 끌다 상세 표 뒤(안)에서 놓으면 지표 안 끝에 들어간다 (WD-1261)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     const capturePut = await openMetrics(page);
     await pickUp(page, '요약');
     for (let i = 0; i < 3; i += 1) await down(page);
@@ -1079,7 +560,7 @@ test.describe('섹션 트리 — 키보드 놓을 자리 (WD-1261)', () => {
     ]);
   });
 
-  test('요약을 끌다 핵심 지표 앞에서 놓으면 지표 안 맨 앞에 들어간다 (WD-1261)', async ({ authenticatedPage: page }) => {
+  test('요약을 끌다 핵심 지표 앞에서 놓으면 지표 안 맨 앞에 들어간다 (WD-1261)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     const capturePut = await openMetrics(page);
     await pickUp(page, '요약');
     await down(page);
@@ -1091,7 +572,7 @@ test.describe('섹션 트리 — 키보드 놓을 자리 (WD-1261)', () => {
     ]);
   });
 
-  test('권고 사항을 위로 끌면 방향키마다 놓을 자리가 상세 뒤 → 상세 앞 → 핵심 앞 → 지표 앞 → 요약 앞으로 바뀐다 (WD-1261)', async ({ authenticatedPage: page }) => {
+  test('권고 사항을 위로 끌면 방향키마다 놓을 자리가 상세 뒤 → 상세 앞 → 핵심 앞 → 지표 앞 → 요약 앞으로 바뀐다 (WD-1261)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     const capturePut = await openMetrics(page);
     await pickUp(page, '권고 사항');
 
@@ -1111,14 +592,14 @@ test.describe('섹션 트리 — 키보드 놓을 자리 (WD-1261)', () => {
     expect(saved[2].children?.map((c) => c.key)).toEqual(['kpi', 'table']);
   });
 
-  test('권고 사항을 위로 다섯 번 끌면 요약 앞이 놓을 자리가 된다 (WD-1261)', async ({ authenticatedPage: page }) => {
+  test('권고 사항을 위로 다섯 번 끌면 요약 앞이 놓을 자리가 된다 (WD-1261)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await openMetrics(page);
     await pickUp(page, '권고 사항');
     for (let i = 0; i < 5; i += 1) await up(page);
     await expectSlot(page, '요약', 'top', 0);
   });
 
-  test('지표를 접고 요약을 아래로 끌면 지표 안 → 지표 뒤 → 권고 뒤 순서이고 안에서 놓으면 접힌 채 끝에 들어간다 (WD-1261)', async ({ authenticatedPage: page }) => {
+  test('지표를 접고 요약을 아래로 끌면 지표 안 → 지표 뒤 → 권고 뒤 순서이고 안에서 놓으면 접힌 채 끝에 들어간다 (WD-1261)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     const capturePut = await openMetrics(page);
     await rowOf(page, '지표 분석').getByRole('button', { name: '지표 분석 접기' }).click({ force: true });
     await expect(page.getByTestId('section-tree-item')).toHaveCount(3);
@@ -1142,7 +623,7 @@ test.describe('섹션 트리 — 키보드 놓을 자리 (WD-1261)', () => {
     expect(sections[0].children?.map((c) => c.key)).toEqual(['kpi', 'table', 'summary']);
   });
 
-  test('지표를 접고 요약을 지표 뒤에서 놓으면 지표 뒤 루트에 들어간다 (WD-1261)', async ({ authenticatedPage: page }) => {
+  test('지표를 접고 요약을 지표 뒤에서 놓으면 지표 뒤 루트에 들어간다 (WD-1261)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     const capturePut = await openMetrics(page);
     await rowOf(page, '지표 분석').getByRole('button', { name: '지표 분석 접기' }).click({ force: true });
     await expect(page.getByTestId('section-tree-item')).toHaveCount(3);

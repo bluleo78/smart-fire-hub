@@ -7,7 +7,8 @@ import { expectTableErrorAlert } from '../../fixtures/table-error-alert';
 
 /**
  * 리포트 목록 탭 조회 실패 E2E (WD-1347)
- * - 고정 문장 대신 서버 사유와 「다시 시도」가 보이는지, 4xx 는 버튼 없이 사유만, 403 은 권한 안내인지 검증한다.
+ * - 서버 사유·「다시 시도」·4xx·403 분기는 vitest(ReportsPage.test.tsx)로 옮겼다(WD-1438).
+ * - 다시 실패했을 때 초점이 「다시 시도」 버튼으로 돌아오는지는 happy-dom 이 실제 초점을 재지 못해 @input 으로 남긴다.
  */
 test.beforeEach(async ({ authenticatedPage: page }) => {
   await mockProactivePermissions(page);
@@ -51,22 +52,7 @@ async function routeReports(page: Page, status: number, message: string, state: 
 }
 
 test.describe('리포트 목록 조회 실패', () => {
-  test('500 이면 서버 사유와 「다시 시도」가 보이고, 누르면 다시 조회해 행이 나온다', async ({
-    authenticatedPage: page,
-  }) => {
-    const state = { failing: true };
-    await routeReports(page, 500, '요청을 처리하지 못했습니다', state);
-
-    await page.goto('/ai-insights/reports');
-    await expectTableErrorAlert(page, '요청을 처리하지 못했습니다', { action: '다시 시도' });
-
-    state.failing = false;
-    await page.getByRole('button', { name: '다시 시도' }).click();
-    await expect(page.getByText('복구된 리포트')).toBeVisible();
-    await expect(page.getByRole('alert')).toHaveCount(0);
-  });
-
-  test('계속 500 이면 「다시 시도」 뒤에도 서버 사유와 버튼이 다시 보인다', async ({
+  test('계속 500 이면 「다시 시도」 뒤에도 서버 사유와 버튼이 다시 보이고 초점이 버튼으로 돌아온다', { tag: '@input' }, async ({
     authenticatedPage: page,
   }) => {
     const state: { failing: boolean; calls?: number } = { failing: true };
@@ -81,21 +67,5 @@ test.describe('리포트 목록 조회 실패', () => {
     await expectTableErrorAlert(page, '요청을 처리하지 못했습니다', { action: '다시 시도' });
     // 다시 실패하면 초점이 다시 「다시 시도」 버튼으로 돌아온다 — Table 에 tableProps 를 연결했는지(초점 복구) 가르는 근거
     await expect(page.getByRole('button', { name: '다시 시도' })).toBeFocused();
-  });
-
-  test('400 이면 서버 사유만 보이고 「다시 시도」는 없다', async ({ authenticatedPage: page }) => {
-    await routeReports(page, 400, '요청 형식이 올바르지 않습니다', { failing: true });
-
-    await page.goto('/ai-insights/reports');
-    await expectTableErrorAlert(page, '요청 형식이 올바르지 않습니다');
-    await expect(page.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
-  });
-
-  test('403 이면 기존 권한 안내가 보이고 「다시 시도」는 없다', async ({ authenticatedPage: page }) => {
-    await routeReports(page, 403, '접근 권한이 없습니다', { failing: true });
-
-    await page.goto('/ai-insights/reports');
-    await expect(page.getByTestId('reports-forbidden')).toBeVisible();
-    await expect(page.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
   });
 });

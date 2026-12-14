@@ -1,13 +1,6 @@
 /**
- * useSectionTree — moveSection / divider / 중첩 group 커버리지 E2E 테스트
- *
- * 커버 대상:
- * - addSection: type='divider' 경로 (static: true)
- * - addSection: parentKey 있음 → addToParent 헬퍼
- * - removeSection: group children 내 섹션 제거 (removeFromTree 재귀)
- * - updateSection: group children 내 섹션 업데이트 (updateInTree 재귀)
- * - moveSection: drag & drop (dnd-kit SortableContext)
- * - toggleCollapsed: 여러 그룹 중첩
+ * 섹션 트리 포인터 끌어 놓기 E2E — dnd-kit PointerSensor 가 실제 마우스 좌표로 움직이는 것은 happy-dom 이 재지 못해
+ * 전부 `@input` 으로 남긴다(WD-1438). 섹션 추가·삭제·이름 바꾸기·접기는 vitest(SectionTreeBuilder.test.tsx)로 옮겼다.
  */
 
 import type { Page } from '@playwright/test';
@@ -38,200 +31,6 @@ async function setupTemplate(
 // 생성·편집·삭제·복제·실행 버튼은 proactive:write 가 있어야 보인다(WD-133) — 이 spec 은 쓰기 권한 사용자를 전제로 한다.
 test.beforeEach(async ({ authenticatedPage: page }) => {
   await mockProactivePermissions(page);
-});
-
-test.describe('useSectionTree — divider / 중첩 섹션 추가', () => {
-  /**
-   * ST-DND-01: "구분선" 섹션 타입 추가 → label='구분선', static: true 경로
-   * addSection type='divider' → TOOL_LABELS fallback 아님
-   */
-  test('ST-DND-01: Divider 섹션 추가 → "구분선" 레이블이 트리에 표시된다', async ({ authenticatedPage: page }) => {
-    await setupTemplate(page, {
-      sections: [
-        createTemplateSection({ key: 'summary', type: 'text', label: '요약' }),
-      ],
-    });
-
-    await page.goto('/ai-insights/templates/20');
-    await expect(page.getByRole('heading', { name: '드래그 테스트 템플릿' })).toBeVisible({ timeout: 10000 });
-    await page.getByRole('button', { name: '편집' }).click();
-
-    // "섹션 추가" 드롭다운 열기 → Divider 선택
-    await page.getByRole('button', { name: /섹션 추가/ }).click();
-    await page.getByRole('menuitem', { name: /Divider/ }).click();
-
-    // "구분선" 레이블이 트리에 표시된다
-    await expect(page.getByText('구분선').first()).toBeVisible({ timeout: 5000 });
-
-    // 카운트 2개 (summary + divider)
-    await expect(page.getByText('2개', { exact: true }).first()).toBeVisible();
-  });
-
-  /**
-   * ST-DND-02: 그룹이 있는 상태에서 그룹 선택 후 자식 추가 → addToParent 헬퍼 호출
-   * addSection(type, parentKey) 경로
-   */
-  test('ST-DND-02: 그룹 선택 → 자식 섹션 추가 → addToParent 헬퍼 호출', async ({ authenticatedPage: page }) => {
-    await setupTemplate(page, {
-      sections: [
-        createTemplateSection({
-          key: 'grp1',
-          type: 'group',
-          label: '메인 그룹',
-          children: [
-            createTemplateSection({ key: 'child1', type: 'text', label: '자식 1' }),
-          ],
-        }),
-      ],
-    });
-
-    await page.goto('/ai-insights/templates/20');
-    await expect(page.getByRole('heading', { name: '드래그 테스트 템플릿' })).toBeVisible({ timeout: 10000 });
-    await page.getByRole('button', { name: '편집' }).click();
-
-    // 초기 2개 (그룹 + 자식1)
-    await expect(page.getByText('2개', { exact: true }).first()).toBeVisible({ timeout: 10000 });
-
-    // 그룹 행의 + 버튼 클릭 → Text 자식 추가
-    const groupRow = page.getByText('메인 그룹').first()
-      .locator('xpath=ancestor::div[contains(@class,"group")]').first();
-    // WD-1260: 행 안 버튼 순서(손잡이·접기·추가·삭제)에 기대지 않고 이름으로 찾는다
-    await groupRow.getByRole('button', { name: '하위 섹션 추가' }).click({ force: true });
-    await page.getByRole('menuitem', { name: /Text/ }).click();
-
-    // 3개로 증가 (그룹 + 자식1 + 자식2)
-    await expect(page.getByText('3개', { exact: true }).first()).toBeVisible();
-    await expect(page.getByText('새 text 섹션').first()).toBeVisible();
-  });
-
-  /**
-   * ST-DND-03: 그룹 내 자식 섹션 삭제 → removeFromTree 재귀 경로
-   */
-  test('ST-DND-03: 그룹 내 자식 섹션 삭제 → removeFromTree 재귀', async ({ authenticatedPage: page }) => {
-    await setupTemplate(page, {
-      sections: [
-        createTemplateSection({
-          key: 'grp1',
-          type: 'group',
-          label: '메인 그룹',
-          children: [
-            createTemplateSection({ key: 'child1', type: 'text', label: '삭제할 자식' }),
-            createTemplateSection({ key: 'child2', type: 'text', label: '남을 자식' }),
-          ],
-        }),
-      ],
-    });
-
-    await page.goto('/ai-insights/templates/20');
-    await expect(page.getByRole('heading', { name: '드래그 테스트 템플릿' })).toBeVisible({ timeout: 10000 });
-    await page.getByRole('button', { name: '편집' }).click();
-
-    // 초기 3개 (그룹 + 자식1 + 자식2)
-    await expect(page.getByText('3개', { exact: true }).first()).toBeVisible({ timeout: 10000 });
-    await expect(page.getByText('삭제할 자식').first()).toBeVisible();
-
-    // 자식1 행의 삭제 버튼 클릭
-    const childRow = page.getByText('삭제할 자식').first()
-      .locator('xpath=ancestor::div[contains(@class,"group")]').first();
-    await childRow.hover();
-    await childRow.getByRole('button').last().click({ force: true });
-    // WD-1382: 삭제는 확인 창을 거친다
-    await page.getByRole('alertdialog').getByRole('button', { name: '삭제', exact: true }).click();
-
-    // 2개로 감소, 자식1 사라짐
-    await expect(page.getByText('2개', { exact: true }).first()).toBeVisible();
-    await expect(page.getByText('삭제할 자식', { exact: true })).toHaveCount(0);
-    await expect(page.getByText('남을 자식').first()).toBeVisible();
-  });
-
-  /**
-   * ST-DND-04: 그룹 내 자식 섹션 라벨 수정 → updateInTree 재귀 경로
-   */
-  test('ST-DND-04: 그룹 내 자식 섹션 라벨 수정 → updateInTree 재귀', async ({ authenticatedPage: page }) => {
-    await setupTemplate(page, {
-      sections: [
-        createTemplateSection({
-          key: 'grp1',
-          type: 'group',
-          label: '메인 그룹',
-          children: [
-            createTemplateSection({ key: 'child1', type: 'text', label: '수정 전 라벨' }),
-          ],
-        }),
-      ],
-    });
-
-    await page.goto('/ai-insights/templates/20');
-    await expect(page.getByRole('heading', { name: '드래그 테스트 템플릿' })).toBeVisible({ timeout: 10000 });
-    await page.getByRole('button', { name: '편집' }).click();
-    // WD-1403: 「편집」은 전환으로 그려져 클릭 직후엔 읽기 모드 미리보기가 남아 있다 — 편집 폼이 뜬 뒤에 트리를 누른다
-    await expect(page.locator('#tpl-name')).toBeVisible();
-
-    // 자식 섹션 클릭 → 선택
-    await page.getByText('수정 전 라벨', { exact: true }).first().click();
-
-    // SectionPropertyEditor 에 key 표시 확인
-    await expect(page.getByText(/key:\s*child1/)).toBeVisible();
-
-    // Label 입력 수정
-    const labelInput = page.locator('input[value="수정 전 라벨"]').first();
-    await expect(labelInput).toBeVisible();
-    await labelInput.fill('수정 후 라벨');
-
-    // 트리에 수정된 라벨이 반영된다
-    await expect(page.getByText('수정 후 라벨').first()).toBeVisible();
-    await expect(page.getByText('수정 전 라벨', { exact: true })).toHaveCount(0);
-  });
-
-  /**
-   * ST-DND-05: 여러 그룹의 접기/펴기 상태를 독립적으로 관리한다
-   * toggleCollapsed: 여러 그룹 중첩 케이스
-   */
-  test('ST-DND-05: 여러 그룹 독립 접기 → collapsedRowIds 관리', async ({ authenticatedPage: page }) => {
-    await setupTemplate(page, {
-      sections: [
-        createTemplateSection({
-          key: 'grp1',
-          type: 'group',
-          label: '그룹 A',
-          children: [
-            createTemplateSection({ key: 'a1', type: 'text', label: '그룹A 자식' }),
-          ],
-        }),
-        createTemplateSection({
-          key: 'grp2',
-          type: 'group',
-          label: '그룹 B',
-          children: [
-            createTemplateSection({ key: 'b1', type: 'text', label: '그룹B 자식' }),
-          ],
-        }),
-      ],
-    });
-
-    await page.goto('/ai-insights/templates/20');
-    await expect(page.getByRole('heading', { name: '드래그 테스트 템플릿' })).toBeVisible({ timeout: 10000 });
-    await page.getByRole('button', { name: '편집' }).click();
-
-    // 초기 4개 (그룹A + A자식 + 그룹B + B자식)
-    await expect(page.getByText('4개', { exact: true }).first()).toBeVisible({ timeout: 10000 });
-
-    // 그룹 A만 접기
-    const groupARow = page.getByText('그룹 A').first()
-      .locator('xpath=ancestor::div[contains(@class,"group")]').first();
-    await groupARow.getByRole('button', { name: / (접기|펼치기)$/ }).click({ force: true });
-
-    // 그룹A 자식 사라짐, 그룹B 자식은 유지
-    await expect(page.getByText('그룹A 자식', { exact: true })).toHaveCount(0);
-    await expect(page.getByText('그룹B 자식').first()).toBeVisible();
-    // 3개로 줄어듦 (그룹A + 그룹B + B자식)
-    await expect(page.getByText('3개', { exact: true }).first()).toBeVisible();
-
-    // 그룹 A 다시 펼치기
-    await groupARow.getByRole('button', { name: / (접기|펼치기)$/ }).click({ force: true });
-    await expect(page.getByText('4개', { exact: true }).first()).toBeVisible();
-    await expect(page.getByText('그룹A 자식').first()).toBeVisible();
-  });
 });
 
 /**
@@ -278,7 +77,7 @@ test.describe('섹션 트리 — 포인터 드래그 순서 변경 (WD-1257)', (
     await page.mouse.up();
   }
 
-  test('ST-DND-06: 위 섹션을 아래로 끌면 순서가 바뀐다 (WD-1257)', async ({ authenticatedPage: page }) => {
+  test('ST-DND-06: 위 섹션을 아래로 끌면 순서가 바뀐다 (WD-1257)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await openEditor(page, ['첫째', '둘째']);
     expect(await readOrder(page)).toEqual(['첫째', '둘째']);
 
@@ -295,7 +94,7 @@ test.describe('섹션 트리 — 포인터 드래그 순서 변경 (WD-1257)', (
     expect(body.sections.map((s) => s.key)).toEqual(['s1', 's0']);
   });
 
-  test('ST-DND-07: 아래 섹션을 위로 끌면 순서가 바뀐다 (WD-1257)', async ({ authenticatedPage: page }) => {
+  test('ST-DND-07: 아래 섹션을 위로 끌면 순서가 바뀐다 (WD-1257)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await openEditor(page, ['첫째', '둘째']);
 
     await dragItem(page, 1, 0);
@@ -303,7 +102,7 @@ test.describe('섹션 트리 — 포인터 드래그 순서 변경 (WD-1257)', (
     await expect.poll(() => readOrder(page)).toEqual(['둘째', '첫째']);
   });
 
-  test('ST-DND-08: 손잡이 클릭만으로는 고른 섹션이 바뀌지 않는다 (WD-1260)', async ({ authenticatedPage: page }) => {
+  test('ST-DND-08: 손잡이 클릭만으로는 고른 섹션이 바뀌지 않는다 (WD-1260)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await openEditor(page, ['첫 섹션', '둘째 섹션']);
     const items = page.getByTestId('section-tree-item');
 
@@ -395,7 +194,7 @@ test.describe('섹션 트리 — 자기 하위로 끌어 놓기 (WD-1262)', () =
     await page.mouse.up();
   }
 
-  test('ST-DND-WD1262: 펼친 그룹을 자기 하위 섹션 위로 끌어 놓아도 그룹과 하위가 남고 저장 payload 도 그대로다', async ({ authenticatedPage: page }) => {
+  test('ST-DND-WD1262: 펼친 그룹을 자기 하위 섹션 위로 끌어 놓아도 그룹과 하위가 남고 저장 payload 도 그대로다', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await openGroupTemplate(page);
     const getSaved = await capturePut(page);
 
@@ -415,7 +214,7 @@ test.describe('섹션 트리 — 자기 하위로 끌어 놓기 (WD-1262)', () =
     expect(getSaved()?.sections).toHaveLength(2);
   });
 
-  test('ST-DND-WD1262b: 대조 — 다른 그룹의 자식을 메인 그룹 자식 위로 끌면 메인 그룹 안으로 들어간다', async ({ authenticatedPage: page }) => {
+  test('ST-DND-WD1262b: 대조 — 다른 그룹의 자식을 메인 그룹 자식 위로 끌면 메인 그룹 안으로 들어간다', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await openGroupTemplate(page);
     const getSaved = await capturePut(page);
 
@@ -521,7 +320,7 @@ test.describe('섹션 트리 — 놓을 자리 고르기 (WD-1261)', () => {
     return saved.sections.map((s) => (s.children ? { key: s.key, children: s.children.map((c) => c.key) } : { key: s.key }));
   }
 
-  test('요약을 지표 행 가운데로 끌면 지표 안 끝에 들어간다 (WD-1261)', async ({ authenticatedPage: page }) => {
+  test('요약을 지표 행 가운데로 끌면 지표 안 끝에 들어간다 (WD-1261)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await openMetricsTemplate(page);
     const getSaved = await capture(page);
 
@@ -536,7 +335,7 @@ test.describe('섹션 트리 — 놓을 자리 고르기 (WD-1261)', () => {
     ]);
   });
 
-  test('요약을 지표 행 아래쪽으로 끌면 마지막 자식 뒤 루트 자리에 놓인다 (WD-1261)', async ({ authenticatedPage: page }) => {
+  test('요약을 지표 행 아래쪽으로 끌면 마지막 자식 뒤 루트 자리에 놓인다 (WD-1261)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await openMetricsTemplate(page);
     const getSaved = await capture(page);
 
@@ -556,7 +355,7 @@ test.describe('섹션 트리 — 놓을 자리 고르기 (WD-1261)', () => {
     ]);
   });
 
-  test('권고 사항을 지표 행 위쪽으로 끌면 지표 앞에 놓인다 (WD-1261)', async ({ authenticatedPage: page }) => {
+  test('권고 사항을 지표 행 위쪽으로 끌면 지표 앞에 놓인다 (WD-1261)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await openMetricsTemplate(page);
     const getSaved = await capture(page);
 
@@ -575,7 +374,7 @@ test.describe('섹션 트리 — 놓을 자리 고르기 (WD-1261)', () => {
     ]);
   });
 
-  test('끄는 중에는 다른 행이 밀리지 않는다 (WD-1261)', async ({ authenticatedPage: page }) => {
+  test('끄는 중에는 다른 행이 밀리지 않는다 (WD-1261)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await openMetricsTemplate(page);
     const labels = ['핵심 지표', '상세 표', '권고 사항'];
     const before: number[] = [];
@@ -590,7 +389,7 @@ test.describe('섹션 트리 — 놓을 자리 고르기 (WD-1261)', () => {
     await page.mouse.up();
   });
 
-  test('접힌 지표로 끌어 넣으면 접힌 채 끝에 들어가고, 빈 그룹에도 들어간다 (WD-1261)', async ({ authenticatedPage: page }) => {
+  test('접힌 지표로 끌어 넣으면 접힌 채 끝에 들어가고, 빈 그룹에도 들어간다 (WD-1261)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await openMetricsTemplate(page);
     const getSaved = await capture(page);
 
@@ -611,7 +410,7 @@ test.describe('섹션 트리 — 놓을 자리 고르기 (WD-1261)', () => {
     ]);
   });
 
-  test('빈 그룹 행 가운데로 끌면 그룹 안에 들어간다 (WD-1261)', async ({ authenticatedPage: page }) => {
+  test('빈 그룹 행 가운데로 끌면 그룹 안에 들어간다 (WD-1261)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await setupTemplate(page, {
       sections: [
         createTemplateSection({ key: 'a', type: 'text', label: '섹션 에이' }),
@@ -628,7 +427,7 @@ test.describe('섹션 트리 — 놓을 자리 고르기 (WD-1261)', () => {
     expect(shape(saved)).toEqual([{ key: 'g', children: ['a'] }, { key: 'b' }]);
   });
 
-  test('그룹을 다른 그룹 행으로 끌면 안으로는 못 들어가고 루트 앞뒤로만 놓인다 (WD-1261)', async ({ authenticatedPage: page }) => {
+  test('그룹을 다른 그룹 행으로 끌면 안으로는 못 들어가고 루트 앞뒤로만 놓인다 (WD-1261)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await setupTemplate(page, {
       sections: [
         createTemplateSection({

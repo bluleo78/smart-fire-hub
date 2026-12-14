@@ -1,10 +1,16 @@
-import { render, screen, within } from '@testing-library/react';
+import { EditorView } from '@codemirror/view';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { http, HttpResponse, type RequestHandler } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { TemplateSection } from '@/api/proactive';
+import type { ReportTemplate, TemplateSection } from '@/api/proactive';
+import { captureRequests } from '@/test/screenAssertions';
 
+import { createTemplate, createTemplateSection } from '../../../../e2e/factories/ai-insight.factory';
+import { PROACTIVE, renderAiInsight, stubBrowserApis } from '../aiInsightsTest.test-helpers';
 import type { FlatItem } from '../hooks/useSectionTree';
+import ReportTemplateDetailPage from '../ReportTemplateDetailPage';
 import { SectionTreeBuilder } from './SectionTreeBuilder';
 
 /** 시험용 섹션 — 필요한 필드만 채운다 */
@@ -107,5 +113,295 @@ describe('SectionTreeBuilder 섹션 삭제 확인 (WD-1382)', () => {
     // 같은 DOM 노드면 브라우저가 변경을 감지하지 못해 스크린리더가 다시 읽지 않는다 — 반드시 새로 마운트돼야 한다
     expect(secondAnnounce).not.toBe(firstAnnounce);
     expect(container).toBeInTheDocument();
+  });
+});
+
+/**
+ * 양식 상세 화면 안의 섹션 트리 편집(WD-1438) — E2E ai-insights-section-tree·section-tree-builder·section-tree-dnd 중
+ * 포인터·키보드·기하 없이 판정되는 추가·삭제·이름 바꾸기·접기·선택·저장 payload 를 옮겼다.
+ * 끌어 놓기·키보드 순서 바꾸기·포커스·크기는 E2E 에 @input·@layout 으로 남아 있다.
+ */
+describe('섹션 트리 편집 — 양식 상세 화면 통합 (WD-1438)', () => {
+  stubBrowserApis();
+
+  /** 커스텀 양식(id 30)을 열어 편집 모드로 들어가 트리가 그려질 때까지 기다린다 */
+  async function openEditor(sections: TemplateSection[], extra: RequestHandler[] = []) {
+    const template: ReportTemplate = createTemplate({ id: 30, name: '섹션 트리 테스트 템플릿', builtin: false, sections });
+    const put = captureRequests('put', '/proactive/templates/30', () => HttpResponse.json(template));
+    const view = renderAiInsight(<ReportTemplateDetailPage />, {
+      path: '/ai-insights/templates/30',
+      route: '/ai-insights/templates/:id',
+      handlers: [
+        put.handler,
+        ...extra,
+        http.get(PROACTIVE + '/templates/30', () => HttpResponse.json(template)),
+        http.get(PROACTIVE + '/templates', () => HttpResponse.json([template])),
+        http.get(PROACTIVE + '/jobs', () => HttpResponse.json([])),
+      ],
+    });
+    await view.user.click(await screen.findByRole('button', { name: '편집' }));
+    await screen.findByPlaceholderText('리포트 양식 이름');
+    return { ...view, put };
+  }
+
+  const s = (key: string, label: string, type: string = 'text', children?: TemplateSection[]) =>
+    ({ ...createTemplateSection({ key, type: type as TemplateSection['type'], label }), ...(children ? { children } : {}) }) as TemplateSection;
+
+  /** 트리 행의 라벨을 화면 순서대로 */
+  const labels = () => screen.getAllByTestId('section-tree-item').map((el) => within(el).getByTestId('section-tree-label').textContent);
+  /** 헤더의 「N개」 */
+  const count = () => screen.getByText(/^\d+개$/).textContent;
+  const labelInput = () => screen.getByLabelText('Label') as HTMLInputElement;
+
+  it.each([
+    ['Text', '새 text 섹션', 'text_1', 3, [s('summary', '요약 섹션'), s('details', '상세 목록', 'list')]],
+    ['Divider', '구분선', 'divider_1', 2, [s('s1', '기본 섹션')]],
+    ['Chart', '새 chart 섹션', 'chart_1', 1, []],
+  ])('「섹션 추가」로 %s 를 추가하면 개수가 늘고 새 행이 선택돼 속성 편집기에 key 가 보인다', async (menu, label, key, total, sections) => {
+    const { user } = await openEditor(sections as TemplateSection[]);
+    expect(count()).toBe(`${(sections as TemplateSection[]).length}개`);
+
+    await user.click(screen.getByRole('button', { name: /섹션 추가/ }));
+    await user.click(await screen.findByRole('menuitem', { name: new RegExp(menu) }));
+
+    expect(count()).toBe(`${total}개`);
+    expect(labels().at(-1)).toBe(label);
+    expect(await screen.findByText(new RegExp(`key:\\s*${key}`))).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: label, pressed: true })).toBeInTheDocument();
+  });
+
+  it('「그룹 추가」는 끝에 「새 그룹」을 만들고 선택한다', async () => {
+    const { user } = await openEditor([s('summary', '요약 섹션'), s('details', '상세 목록', 'list')]);
+    await user.click(screen.getByRole('button', { name: /그룹 추가/ }));
+
+    expect(labels()).toEqual(['요약 섹션', '상세 목록', '새 그룹']);
+    expect(count()).toBe('3개');
+    expect(screen.getByText(/key:\s*group_1/)).toBeInTheDocument();
+  });
+
+  it('섹션이 없는 양식은 0개로 시작한다', async () => {
+    await openEditor([]);
+    expect(count()).toBe('0개');
+    expect(screen.queryAllByTestId('section-tree-item')).toHaveLength(0);
+  });
+
+  it('섹션을 고르면 그 행만 aria-pressed 이고 속성 편집기 Label 이 그 섹션 값이다', async () => {
+    const { user } = await openEditor([s('s1', '첫 번째 섹션'), s('s2', '두 번째 섹션')]);
+
+    await user.click(screen.getByText('두 번째 섹션', { exact: true }));
+    expect(labelInput()).toHaveValue('두 번째 섹션');
+    expect(screen.getByRole('button', { name: '두 번째 섹션', pressed: true })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '첫 번째 섹션', pressed: false })).toBeInTheDocument();
+
+    await user.click(screen.getByText('첫 번째 섹션', { exact: true }));
+    expect(labelInput()).toHaveValue('첫 번째 섹션');
+    expect(screen.getByRole('button', { name: '첫 번째 섹션', pressed: true })).toBeInTheDocument();
+  });
+
+  it('Label 을 고치면 트리 라벨이 즉시 바뀌고 옛 라벨은 사라진다', async () => {
+    const { user } = await openEditor([s('summary', '요약 섹션'), s('details', '상세 목록', 'list')]);
+    await user.click(screen.getByText('요약 섹션', { exact: true }));
+    expect(screen.getByText(/key:\s*summary/)).toBeInTheDocument();
+
+    await user.clear(labelInput());
+    await user.type(labelInput(), '수정된 요약');
+
+    expect(labels()).toEqual(['수정된 요약', '상세 목록']);
+    expect(screen.queryByText('요약 섹션', { exact: true })).toBeNull();
+  });
+
+  it('중첩 그룹 안 자식의 Label 을 고치면 자식만 바뀌고 그룹은 그대로다', async () => {
+    const { user } = await openEditor([s('grp1', '분석 그룹', 'group', [s('child1', '자식 텍스트')])]);
+    await user.click(screen.getByText('자식 텍스트', { exact: true }));
+    await user.clear(labelInput());
+    await user.type(labelInput(), '변경된 자식');
+    expect(labels()).toEqual(['분석 그룹', '변경된 자식']);
+  });
+
+  it('Key 를 바꿔도 편집 패널의 선택이 유지된다 (#535)', async () => {
+    const { user } = await openEditor([s('summary', '요약 섹션'), s('details', '상세 목록', 'list')]);
+    await user.click(screen.getByText('요약 섹션', { exact: true }));
+    const key = screen.getByLabelText('Key');
+    await user.clear(key);
+    await user.type(key, 'my_unique_key_123');
+
+    expect(screen.queryByText('섹션을 선택하세요')).toBeNull();
+    expect(screen.getByText(/key:\s*my_unique_key_123/)).toBeInTheDocument();
+    expect(labelInput()).toHaveValue('요약 섹션');
+  });
+
+  /** 행 삭제 — 확인 창을 거쳐 지운다 */
+  async function removeRow(user: ReturnType<typeof userEvent.setup>, label: string) {
+    await user.click(screen.getByRole('button', { name: `${label} 섹션 삭제` }));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '삭제' }));
+  }
+
+  it('섹션을 삭제하면 개수가 줄고 그 행만 사라진다', async () => {
+    const { user } = await openEditor([s('summary', '요약 섹션'), s('details', '상세 목록', 'list')]);
+    await removeRow(user, '요약 섹션');
+    expect(count()).toBe('1개');
+    expect(labels()).toEqual(['상세 목록']);
+  });
+
+  it('중첩 그룹 안 자식을 삭제하면 그룹은 남고 자식만 사라진다', async () => {
+    const { user } = await openEditor([s('grp1', '분석 그룹', 'group', [s('child1', '삭제될 자식')])]);
+    expect(count()).toBe('2개');
+    await removeRow(user, '삭제될 자식');
+    expect(count()).toBe('1개');
+    expect(labels()).toEqual(['분석 그룹']);
+  });
+
+  it('그룹 토글은 접힘·펼침을 aria-expanded 와 이름으로 알리고 자식 행을 숨기고 보인다', async () => {
+    const { user } = await openEditor([s('grp1', '분석 그룹', 'group', [s('child1', '자식 섹션')])]);
+    const collapse = screen.getByRole('button', { name: '분석 그룹 접기' });
+    expect(collapse).toHaveAttribute('aria-expanded', 'true');
+    await user.click(collapse);
+
+    expect(count()).toBe('1개');
+    expect(screen.queryByText('자식 섹션', { exact: true })).toBeNull();
+    const expand = screen.getByRole('button', { name: '분석 그룹 펼치기' });
+    expect(expand).toHaveAttribute('aria-expanded', 'false');
+    await user.click(expand);
+    expect(count()).toBe('2개');
+    expect(labels()).toEqual(['분석 그룹', '자식 섹션']);
+  });
+
+  it('여러 그룹은 각각 독립적으로 접고 펼친다', async () => {
+    const { user } = await openEditor([
+      s('grp1', '그룹 A', 'group', [s('c1', '자식 A1')]),
+      s('grp2', '그룹 B', 'group', [s('c2', '자식 B1')]),
+    ]);
+    expect(count()).toBe('4개');
+    await user.click(screen.getByRole('button', { name: '그룹 A 접기' }));
+    expect(labels()).toEqual(['그룹 A', '그룹 B', '자식 B1']);
+    await user.click(screen.getByRole('button', { name: '그룹 B 접기' }));
+    expect(labels()).toEqual(['그룹 A', '그룹 B']);
+    await user.click(screen.getByRole('button', { name: '그룹 A 펼치기' }));
+    expect(labels()).toEqual(['그룹 A', '자식 A1', '그룹 B']);
+  });
+
+  it('접은 그룹을 지운 뒤 편집을 취소하면 되돌아온 그룹은 펼쳐져 있다 (WD-1265 리뷰 후속)', async () => {
+    const { user } = await openEditor([s('grp1', '분석 그룹', 'group', [s('child1', '자식 섹션')]), s('tail', '마지막 섹션')]);
+    await user.click(screen.getByRole('button', { name: '분석 그룹 접기' }));
+    expect(screen.queryByText('자식 섹션', { exact: true })).toBeNull();
+    await removeRow(user, '분석 그룹');
+    expect(labels()).toEqual(['마지막 섹션']);
+
+    // 변경이 있어 취소는 이탈 확인을 거친다
+    await user.click(screen.getAllByRole('button', { name: '취소' })[0]);
+    await user.click(await screen.findByRole('button', { name: '이탈' }));
+    await user.click(await screen.findByRole('button', { name: '편집' }));
+    await screen.findByPlaceholderText('리포트 양식 이름');
+    expect(labels()).toEqual(['분석 그룹', '자식 섹션', '마지막 섹션']);
+    expect(count()).toBe('3개');
+  });
+
+  it('그룹 행의 「하위 섹션 추가」는 그 그룹 안에 새 섹션을 만든다', async () => {
+    const { user } = await openEditor([s('grp1', '분석 그룹', 'group', []), s('summary', '요약 섹션')]);
+    await user.click(screen.getByRole('button', { name: '하위 섹션 추가' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Text' }));
+    expect(count()).toBe('3개');
+    expect(labels()).toEqual(['분석 그룹', '새 text 섹션', '요약 섹션']);
+  });
+
+  it('최대 깊이 그룹에는 하위 섹션 추가 버튼이 없다 (WD-1261 리뷰 후속)', async () => {
+    await openEditor([s('a', '1단계 그룹', 'group', [s('b', '2단계 그룹', 'group', [s('c', '3단계 그룹', 'group', [])])])]);
+    const items = screen.getAllByTestId('section-tree-item');
+    expect(items).toHaveLength(3);
+    expect(within(items[0]).queryAllByRole('button', { name: '하위 섹션 추가' })).toHaveLength(1);
+    expect(within(items[1]).queryAllByRole('button', { name: '하위 섹션 추가' })).toHaveLength(1);
+    expect(within(items[2]).queryAllByRole('button', { name: '하위 섹션 추가' })).toHaveLength(0);
+  });
+
+  it('저장하면 섹션 추가·그룹 추가 결과가 PUT 의 sections 에 순서대로 실린다', async () => {
+    const { user, put } = await openEditor([s('summary', '요약 섹션'), s('details', '상세 목록', 'list')]);
+    await user.click(screen.getByRole('button', { name: /그룹 추가/ }));
+    await user.click(screen.getByRole('button', { name: '저장' }));
+
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    const body = put.calls[0].body as { sections: { key: string; type: string }[] };
+    expect(body.sections.map((x) => [x.key, x.type])).toEqual([
+      ['summary', 'text'],
+      ['details', 'list'],
+      ['group_1', 'group'],
+    ]);
+  });
+
+  it('바꾸지 않고 저장해도 기존 섹션이 그대로 PUT 에 실린다', async () => {
+    const { user, put } = await openEditor([s('s1', '기존 섹션')]);
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect((put.calls[0].body as { sections: { key: string }[] }).sections.map((x) => x.key)).toEqual(['s1']);
+  });
+
+  it('JSON 탭에 갔다 빌더 탭으로 돌아와도 고르던 섹션의 편집 칸과 선택이 남는다 (WD-1265)', async () => {
+    const { user } = await openEditor([s('s1', '첫 섹션'), s('s2', '둘째 섹션'), s('s3', '셋째 섹션')]);
+    await user.click(screen.getByText('둘째 섹션', { exact: true }));
+    expect(labelInput()).toHaveValue('둘째 섹션');
+
+    await user.click(screen.getByRole('tab', { name: 'JSON' }));
+    const editor = await screen.findByRole('textbox', { name: '양식 JSON 편집' });
+    expect(EditorView.findFromDOM(editor)).not.toBeNull();
+    await user.click(screen.getByRole('tab', { name: '빌더' }));
+
+    await waitFor(() => expect(labelInput()).toHaveValue('둘째 섹션'));
+    expect(screen.getByRole('button', { name: '둘째 섹션', pressed: true })).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { pressed: true }).filter((el) => el.dataset.testid === 'section-tree-item')).toHaveLength(1);
+  });
+
+  it('행 이름은 섹션 이름뿐이고 종류·필수·정적은 설명으로 남는다 (WD-1260 리뷰 후속)', async () => {
+    await openEditor([s('s1', '첫 섹션'), s('s2', '둘째 섹션')]);
+    const second = screen.getByRole('button', { name: '둘째 섹션', pressed: false });
+    expect(second).toHaveAccessibleName('둘째 섹션');
+    expect(second).toHaveAccessibleDescription('text, 필수');
+  });
+
+  it('공백만인 라벨은 손잡이·삭제·행 이름을 섹션 종류 이름으로 대신한다 (WD-1260 리뷰 후속)', async () => {
+    await openEditor([
+      s('s1', '   '),
+      s('s2', '둘째 섹션'),
+      { ...s('s3', '셋째 섹션'), required: false, static: true } as TemplateSection,
+    ]);
+    expect(screen.getAllByRole('button', { name: 'Text 순서 바꾸기' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Text 섹션 삭제' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Text', pressed: false })).toHaveLength(1);
+    expect(screen.getByRole('button', { name: '셋째 섹션', pressed: false })).toHaveAccessibleDescription('text, 정적');
+  });
+
+  describe('key 가 같은 섹션이 여럿일 때 (WD-1265)', () => {
+    const dup = () => [s('dup', '중복 첫째'), s('dup', '중복 둘째'), s('s3', '다른 섹션')];
+
+    it('둘째 행을 누르면 선택 표시는 그 행 하나뿐이다', async () => {
+      const { user } = await openEditor(dup());
+      await user.click(screen.getByText('중복 둘째', { exact: true }));
+      const pressed = screen.getAllByTestId('section-tree-item').filter((el) => el.getAttribute('aria-pressed') === 'true');
+      expect(pressed).toHaveLength(1);
+      expect(pressed[0]).toHaveTextContent('중복 둘째');
+    });
+
+    it('둘째 행의 라벨을 고쳐도 첫째 행은 그대로다', async () => {
+      const { user } = await openEditor(dup());
+      await user.click(screen.getByText('중복 둘째', { exact: true }));
+      await user.clear(labelInput());
+      await user.type(labelInput(), '고친 둘째');
+      expect(labels()).toEqual(['중복 첫째', '고친 둘째', '다른 섹션']);
+    });
+
+    it('같은 key 의 두 그룹 중 하나만 접히고 하위 추가도 누른 그룹에만 들어간다', async () => {
+      const { user } = await openEditor([
+        s('grp', '중복 그룹 가', 'group', [s('a1', '가 자식')]),
+        s('grp', '중복 그룹 나', 'group', [s('b1', '나 자식')]),
+      ]);
+      await user.click(screen.getByRole('button', { name: '중복 그룹 가 접기' }));
+      expect(labels()).toEqual(['중복 그룹 가', '중복 그룹 나', '나 자식']);
+
+      const second = screen.getAllByTestId('section-tree-item')[1];
+      await user.click(within(second).getByRole('button', { name: '하위 섹션 추가' }));
+      await user.click(await screen.findByRole('menuitem', { name: 'Text' }));
+      expect(labels()).toEqual(['중복 그룹 가', '중복 그룹 나', '나 자식', '새 text 섹션']);
+
+      await user.click(screen.getByRole('button', { name: '중복 그룹 가 펼치기' }));
+      expect(labels()).toEqual(['중복 그룹 가', '가 자식', '중복 그룹 나', '나 자식', '새 text 섹션']);
+    });
   });
 });

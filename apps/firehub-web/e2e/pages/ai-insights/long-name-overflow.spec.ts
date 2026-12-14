@@ -30,7 +30,7 @@ const LONG_TEMPLATE_NAME = 'T'.repeat(100);
 
 test.use({ viewport: { width: VIEWPORT_WIDTH, height: 800 } });
 
-test.describe('긴 이름 넘침 (WD-632)', () => {
+test.describe('긴 이름 넘침 (WD-632)', { tag: '@layout' }, () => {
   test('작업 삭제 확인 — 200자 작업명이 줄바꿈되고 삭제 버튼이 화면 안에 남는다', async ({
     authenticatedPage: page,
   }) => {

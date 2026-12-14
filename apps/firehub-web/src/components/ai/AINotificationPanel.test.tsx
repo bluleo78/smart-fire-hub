@@ -4,12 +4,15 @@
  * 리포트 등급이 내 보안 등급보다 높으면 서버가 AI 가 지은 제목 대신 작업 이름을 title 로 내려준다.
  * 화면이 제목을 가공하지 않고 그대로 그리는지(목록 항목 글자·접근성 이름) 실제 요청(MSW)으로 확인한다.
  */
-import { screen } from '@testing-library/react';
-import { http, HttpResponse } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { act, screen, waitFor, within } from '@testing-library/react';
+import { http, HttpResponse, type RequestHandler } from 'msw';
+import { useState } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/test/renderScreen';
+import { captureRequests, expectNoRequest } from '@/test/screenAssertions';
 
+import { createJobExecution, createMessage } from '../../../e2e/factories/ai-insight.factory';
 import type { ProactiveMessage } from '../../api/proactive';
 import { REPORT_LEVEL_BLOCKED_MESSAGE } from '../../lib/api-error';
 import { AINotificationPanel } from './AINotificationPanel';
@@ -48,5 +51,287 @@ describe('AINotificationPanel 열 수 없는 리포트 제목 (WD-1442)', () => 
     // AI 가 지은 제목 문구는 어디에도 없다
     expect(screen.queryByText('AI가 지은 비밀 제목')).toBeNull();
     expect(screen.queryByRole('button', { name: /AI가 지은 비밀 제목/ })).toBeNull();
+  });
+});
+
+// ── E2E report-recipient-view(받은 사람·작성자 패널)·report-modal-query-gating 을 옮겼다(WD-1438). 패널을 벨로 여는 배선은 E2E ai-notification-panel 이 지킨다. ──
+const SUMMARY = '이번 주 화재 출동은 지난주보다 12% 늘었습니다.';
+const reportMessage = (canViewReport: boolean): ProactiveMessage => ({
+  id: 21,
+  userId: 1,
+  jobId: 7,
+  executionId: 3,
+  jobName: 'writer_주간현황',
+  title: '주간 화재 현황',
+  content: { summary: SUMMARY, jobId: '7', executionId: '3' },
+  messageType: 'REPORT',
+  read: false,
+  createdAt: '2026-11-09T00:00:00',
+  canViewReport,
+});
+
+/** 패널을 띄우고 메시지 상세로 들어간다 — 알림 목록 응답과 읽음 처리 요청을 받는다 */
+async function openDetail(message: ProactiveMessage, handlers: RequestHandler[] = []) {
+  const view = renderScreen(<AINotificationPanel onClose={() => {}} onAskAI={() => {}} />, {
+    handlers: [
+      ...handlers,
+      http.get('/api/v1/proactive/messages', () => HttpResponse.json([message])),
+      http.get('/api/v1/proactive/messages/unread-count', () => HttpResponse.json({ count: 1 })),
+      http.put('/api/v1/proactive/messages/:id/read', () => HttpResponse.json({})),
+    ],
+  });
+  await view.user.click(await screen.findByRole('button', { name: /주간 화재 현황/ }));
+  return view;
+}
+
+describe('AINotificationPanel 리포트를 받은 사람의 화면 (WD-162)', () => {
+  it('받은 사람(canViewReport=false)은 「리포트 보기」 대신 요약과 안내 문구를 보고 리포트 전문을 부르지 않는다', async () => {
+    // 받은 사람 화면은 리포트 전문을 부르지 않아야 한다 — 부르면 서버가 404 를 준다
+    const html = captureRequests('get', '/proactive/jobs/7/executions/3/html', () =>
+      HttpResponse.json({ status: 404, error: 'Not Found', message: '없음' }, { status: 404 }),
+    );
+    await openDetail(reportMessage(false), [html.handler]);
+
+    // 요약은 그대로 보이고, 전문을 열 수 없다는 사실을 알린다
+    expect(await screen.findByText(SUMMARY)).toBeInTheDocument();
+    expect(screen.getByTestId('report-owner-only-notice')).toHaveTextContent('이 리포트 전문은 작업을 만든 사람만 열 수 있습니다.');
+    // 눌러도 「리포트가 없습니다」만 보이던 버튼은 없고, 후속 질문 경로는 남는다
+    expect(screen.queryByRole('button', { name: '리포트 보기' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'AI에게 물어보기' })).toBeInTheDocument();
+    expect(screen.queryByText('리포트가 없습니다.')).not.toBeInTheDocument();
+    await expectNoRequest(html.calls);
+  });
+
+  it('작성자(canViewReport=true)는 안내 없이 「리포트 보기」로 리포트를 연다', async () => {
+    const html = captureRequests('get', '/proactive/jobs/7/executions/3/html', () =>
+      HttpResponse.text('<html><body><h1>주간 화재 현황 본문</h1></body></html>', { headers: { 'Content-Type': 'text/html' } }),
+    );
+    const view = await openDetail(reportMessage(true), [
+      html.handler,
+      http.get('/api/v1/proactive/jobs/7/executions/3', () => HttpResponse.json(createJobExecution({ id: 3, jobId: 7, status: 'COMPLETED' }))),
+    ]);
+
+    // 작성자에게는 안내를 보이지 않는다
+    expect(await screen.findByRole('button', { name: '리포트 보기' })).toBeInTheDocument();
+    expect(screen.queryByTestId('report-owner-only-notice')).not.toBeInTheDocument();
+
+    await view.user.click(screen.getByRole('button', { name: '리포트 보기' }));
+
+    // 모달이 이 메시지의 작업·실행 리포트를 불러와 본문을 그린다
+    const modal = within(await screen.findByRole('dialog', { name: '리포트 #3' }));
+    await waitFor(() => expect(modal.getByTitle('리포트').getAttribute('srcdoc')).toContain('주간 화재 현황 본문'));
+    expect(modal.queryByText('리포트가 없습니다.')).not.toBeInTheDocument();
+    expect(html.calls.length).toBeGreaterThan(0);
+  });
+});
+
+// WD-667 — 리포트 모달은 「리포트 보기」 버튼 옆에 늘 마운트돼 있다. 예전엔 실행 조회가 닫혀 있어도 돌아, 실행 중(RUNNING)이면 5초마다 폴링했다
+describe('AINotificationPanel 리포트 모달 조회 시점 (WD-667)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('메시지 상세를 열어도 모달을 열기 전에는 실행·HTML 을 조회하지 않고, 열면 조회한다', async () => {
+    // 폴링은 setInterval 이라 그것만 가짜로 돌려 5초를 즉시 흘린다(실시간 5.5초 대기 대신) — 렌더 전에 켜야 폴링 타이머가 가짜로 잡힌다
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const execution = captureRequests('get', '/proactive/jobs/7/executions/3', () =>
+      HttpResponse.json(createJobExecution({ id: 3, jobId: 7, status: 'RUNNING', result: { summary: '집계 중' } })),
+    );
+    const html = captureRequests('get', '/proactive/jobs/7/executions/3/html', () => HttpResponse.json(null));
+    const view = await openDetail(reportMessage(true), [execution.handler, html.handler]);
+    const openButton = await screen.findByRole('button', { name: '리포트 보기' });
+
+    // 닫힌 모달 — 폴링 한 주기(5초)를 넘겨 기다려도 요청이 없어야 한다
+    await act(async () => {
+      vi.advanceTimersByTime(5_500);
+    });
+    await expectNoRequest(() => [...execution.calls, ...html.calls]);
+
+    // 열면 이 메시지의 실행·HTML 을 부른다
+    await view.user.click(openButton);
+    expect(await screen.findByRole('dialog', { name: /리포트 #3/ })).toBeInTheDocument();
+    await waitFor(() => expect(execution.calls.length).toBeGreaterThan(0));
+    await waitFor(() => expect(html.calls.length).toBeGreaterThan(0));
+  }, 15_000);
+});
+
+// ── E2E ai-notification-panel(WD-177·WD-198·WD-350)·notification-unread-consistency(#351)를 옮겼다(WD-1438).
+// 남은 E2E: 벨로 패널 여는 배선(@wiring)·PDF 내려받기·새 탭·인쇄(@platform)·휴대폰 폭 창 머리(@layout)·벨 배지와 패널 배지 일치(@flow). ──
+
+/** 패널을 열고 닫는 가장 작은 호스트 — 바깥 클릭으로 닫히는지 실제로 사라지는 것으로 본다 */
+function PanelHost() {
+  const [open, setOpen] = useState(true);
+  return open ? <AINotificationPanel onClose={() => setOpen(false)} onAskAI={() => {}} /> : <p>패널 닫힘</p>;
+}
+
+/** 알림 한 건을 가진 패널 — 기본 조회 핸들러와 시험 핸들러를 함께 건다 */
+function renderPanel(messages: ProactiveMessage[], handlers: RequestHandler[] = []) {
+  return renderScreen(<PanelHost />, {
+    handlers: [
+      ...handlers,
+      http.get('/api/v1/proactive/messages', () => HttpResponse.json(messages)),
+      http.get('/api/v1/proactive/messages/unread-count', () => HttpResponse.json({ count: messages.filter((m) => !m.read).length })),
+      http.put('/api/v1/proactive/messages/:id/read', () => HttpResponse.json({})),
+    ],
+  });
+}
+
+describe('AINotificationPanel 「리포트 보기」 노출 (Bug #177)', () => {
+  it('jobId/executionId 가 있는 메시지를 고르면 「리포트 보기」가 보인다', async () => {
+    const view = renderPanel([createMessage({ jobId: 1, executionId: 1, title: '현황 리포트 완료', read: false })]);
+
+    expect(await screen.findByRole('dialog', { name: 'AI 인사이트 알림' })).toBeInTheDocument();
+    await view.user.click(await screen.findByRole('button', { name: /현황 리포트 완료/ }));
+
+    expect(await screen.findByRole('button', { name: '리포트 보기' })).toBeInTheDocument();
+  });
+
+  it('jobId/executionId 가 없는 메시지는 「리포트 보기」를 숨기고 「AI에게 물어보기」는 늘 보인다', async () => {
+    const view = renderPanel([createMessage({ jobId: null, executionId: null, title: '채널 설정 안내', read: false })]);
+
+    await view.user.click(await screen.findByRole('button', { name: /채널 설정 안내/ }));
+
+    expect(await screen.findByRole('button', { name: 'AI에게 물어보기' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '리포트 보기' })).not.toBeInTheDocument();
+  });
+});
+
+describe('AINotificationPanel 보안 등급 차단 (WD-198)', () => {
+  it('리포트 등급 차단(403 + 코드)이면 리포트 창이 「리포트가 없습니다」 대신 등급 안내를 보인다', async () => {
+    const blocked = {
+      status: 403,
+      error: 'Forbidden',
+      code: 'REPORT_SECURITY_LEVEL_BLOCKED',
+      message: '현재 보안 등급으로 열 수 없는 리포트입니다',
+    };
+    const view = renderPanel([createMessage({ jobId: 1, executionId: 9, title: '등급 리포트', read: false })], [
+      http.get('/api/v1/proactive/jobs/1/executions/9', () => HttpResponse.json(blocked, { status: 403 })),
+      http.get('/api/v1/proactive/jobs/1/executions/9/html', () => HttpResponse.json(blocked, { status: 403 })),
+    ]);
+
+    await view.user.click(await screen.findByRole('button', { name: /등급 리포트/ }));
+    await view.user.click(await screen.findByRole('button', { name: '리포트 보기' }));
+
+    expect(await screen.findByTestId('report-modal-level-blocked')).toHaveTextContent('현재 보안 등급으로 열 수 없는 리포트입니다');
+    expect(screen.queryByText('리포트가 없습니다.')).not.toBeInTheDocument();
+  });
+
+  it('요약이 비워진 알림은 목록 미리보기·상세 모두 등급 안내를 보이고 리포트 보기·작성자 전용 안내는 없다', async () => {
+    const view = renderPanel([
+      createMessage({
+        id: 7,
+        jobId: 1,
+        executionId: 9,
+        title: '민감 리포트 알림',
+        content: { title: '민감 리포트 알림', executionId: '9', jobId: '1' },
+        canViewReport: false,
+        reportLevelBlocked: true,
+      }),
+    ]);
+
+    const item = await screen.findByRole('button', { name: /민감 리포트 알림/ });
+    expect(item).toHaveTextContent(REPORT_LEVEL_BLOCKED_MESSAGE);
+    await view.user.click(item);
+
+    expect(await screen.findByTestId('message-level-blocked')).toHaveTextContent(REPORT_LEVEL_BLOCKED_MESSAGE);
+    expect(screen.queryByText('내용이 없습니다.')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '리포트 보기' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('report-owner-only-notice')).not.toBeInTheDocument();
+  });
+});
+
+// WD-350: 리포트 창은 포털로 패널 밖(body 아래)에 그려진다. 예전에는 창 안의 mousedown 을 패널 바깥 클릭으로 봐 패널과 창이 함께 닫혔다.
+describe('AINotificationPanel 에서 연 리포트 창 — 마우스 조작 (WD-350)', () => {
+  async function openReportModal() {
+    const view = renderPanel([createMessage({ jobId: 1, executionId: 3, title: '마크다운 리포트', read: false })], [
+      http.get('/api/v1/proactive/jobs/1/executions/3', () =>
+        HttpResponse.json(createJobExecution({ id: 3, jobId: 1, status: 'COMPLETED', result: { summary: '이번 주 화재 출동 12건' } })),
+      ),
+      http.get('/api/v1/proactive/jobs/1/executions/3/html', () => HttpResponse.json(null)),
+    ]);
+    await view.user.click(await screen.findByRole('button', { name: /마크다운 리포트/ }));
+    await view.user.click(await screen.findByRole('button', { name: '리포트 보기' }));
+    const modal = await screen.findByRole('dialog', { name: /리포트 #3/ });
+    expect(await within(modal).findByText('이번 주 화재 출동 12건')).toBeInTheDocument();
+    return { view, modal };
+  }
+
+  it('창 안 여백을 눌러도 창과 알림 패널이 그대로 남는다', async () => {
+    const { view, modal } = await openReportModal();
+
+    await view.user.click(within(modal).getByText('이번 주 화재 출동 12건'));
+
+    expect(screen.getByRole('dialog', { name: /리포트 #3/ })).toBeInTheDocument();
+    // 리포트 창이 열린 동안 패널은 aria-hidden(모달 밖)이라 역할로 찾지 않고 화면에 남았는지만 본다
+    expect(screen.queryByText('패널 닫힘')).not.toBeInTheDocument();
+    expect(document.querySelector('[role="dialog"][aria-label="AI 인사이트 알림"]')).not.toBeNull();
+  });
+
+  it('창 밖(패널도 아닌 곳)을 누르면 알림 패널이 닫힌다 — 바깥 클릭 닫기는 그대로', async () => {
+    const view = renderPanel([createMessage({ jobId: 1, executionId: 3, title: '마크다운 리포트', read: false })]);
+    expect(await screen.findByRole('dialog', { name: 'AI 인사이트 알림' })).toBeInTheDocument();
+
+    await view.user.click(document.body);
+
+    expect(await screen.findByText('패널 닫힘')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: 'AI 인사이트 알림' })).not.toBeInTheDocument();
+  });
+
+  it('「실행 상세 보기」를 마우스로 누르면 실행 상세로 이동한다', async () => {
+    const { view, modal } = await openReportModal();
+
+    await view.user.click(within(modal).getByRole('button', { name: /실행 상세 보기/ }));
+
+    await waitFor(() => expect(view.location()).toBe('/ai-insights/jobs/1/executions/3'));
+  });
+});
+
+// #351: 헤더 벨 배지는 서버 전체 집계(unread-count)를, 패널 배지는 받아온 50건 안에서만 센 값을 보여 한 화면에서 140 vs 50 으로 어긋났다.
+// 또 limit 50 한 페이지만 가져오고 더 보기가 없어 나머지에 닿을 수 없었다.
+describe('AINotificationPanel 미읽음 수 일관성·더 보기 (#351)', () => {
+  const TOTAL_UNREAD = 140;
+  const all = Array.from({ length: TOTAL_UNREAD }, (_, i) => createMessage({ id: i + 1, title: '알림 ' + (i + 1), read: false }));
+
+  /** limit 쿼리를 실제로 존중하는 목록 — 고정 배열로는 「더 보기가 다음 페이지를 가져오는가」를 볼 수 없다 */
+  function renderPaged() {
+    const limits: number[] = [];
+    const view = renderScreen(<PanelHost />, {
+      handlers: [
+        http.get('/api/v1/proactive/messages', ({ request }) => {
+          const limit = Number(new URL(request.url).searchParams.get('limit') ?? TOTAL_UNREAD);
+          limits.push(limit);
+          return HttpResponse.json(all.slice(0, limit));
+        }),
+        http.get('/api/v1/proactive/messages/unread-count', () => HttpResponse.json({ count: TOTAL_UNREAD })),
+      ],
+    });
+    return { view, limits };
+  }
+
+  it('패널 배지와 「전체 읽음」 문구가 받아온 50건이 아니라 서버 전체 미읽음 수를 보인다', async () => {
+    renderPaged();
+
+    expect(await screen.findByTestId('notification-panel-unread-badge')).toHaveTextContent('140');
+    expect(await screen.findByRole('button', { name: '안 읽은 알림 140건 전체를 읽음 처리' })).toBeInTheDocument();
+  });
+
+  it('「더 보기」로 50건 너머의 알림을 열람하고 마지막 페이지에서는 사라진다', async () => {
+    const { view } = renderPaged();
+    const dialog = await screen.findByRole('dialog', { name: 'AI 인사이트 알림' });
+    // 목록 항목 전용 이름 — 「전체 읽음」 버튼의 이름에도 숫자가 들어가 부분 일치는 충돌한다
+    const item = (n: number) => within(dialog).queryByRole('button', { name: 'AI 인사이트: 알림 ' + n + ' (안 읽음)' });
+
+    // 첫 페이지 경계: 50번은 있고 51번은 없다
+    await waitFor(() => expect(item(50)).not.toBeNull());
+    expect(item(51)).toBeNull();
+
+    await view.user.click(within(dialog).getByRole('button', { name: '더 보기' }));
+    await waitFor(() => expect(item(100)).not.toBeNull());
+    expect(item(51)).not.toBeNull();
+
+    // 마지막 페이지(140건 < 150)까지 가면 더 보기가 사라진다
+    await view.user.click(within(dialog).getByRole('button', { name: '더 보기' }));
+    await waitFor(() => expect(item(140)).not.toBeNull());
+    expect(within(dialog).queryByRole('button', { name: '더 보기' })).not.toBeInTheDocument();
   });
 });

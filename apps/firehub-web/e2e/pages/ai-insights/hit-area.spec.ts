@@ -70,7 +70,7 @@ async function expectTabsHitArea(page: Page, label: string) {
   }
 }
 
-test.describe('AI 인사이트 히트 영역 32×32 (WD-891)', () => {
+test.describe('AI 인사이트 히트 영역 32×32 (WD-891)', { tag: ['@layout', '@input'] }, () => {
   // 생성·복제·지금 실행 버튼은 proactive:write 가 있어야 보인다(WD-133) — 이 spec 은 쓰기 권한 사용자를 기본으로 한다.
   // 관리자 탭이 필요한 목록 테스트는 테스트 본문에서 admin 권한을 다시 등록해 나중 등록이 이기게 한다(권한 fixture 문서 참조).
   test.beforeEach(async ({ authenticatedPage: page }) => {

@@ -84,7 +84,9 @@ test.beforeEach(async ({ authenticatedPage: page }) => {
   await grantDatasetPermissions(page);
 });
 
-test.describe('useJobProgress — 임포트 진행 상태', () => {
+// 임포트 다이얼로그가 실제 SSE 스트림(text/event-stream)을 받아 진행 상태를 그리는 흐름이라 happy-dom 으로 판정하지 않는다 — @platform.
+// (SSE 줄 파싱·REST 폴백·재연결 규칙은 src/hooks/queries/useJobProgress.test.ts 가 이미 지킨다)
+test.describe('useJobProgress — 임포트 진행 상태', { tag: '@platform' }, () => {
   /**
    * SSE를 통한 COMPLETED 진행 상태 — stage='COMPLETED' 이벤트 수신 시
    * 진행률 100%와 완료 메시지가 표시된다.

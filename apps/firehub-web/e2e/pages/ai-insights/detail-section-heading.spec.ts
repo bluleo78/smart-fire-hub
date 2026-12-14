@@ -33,7 +33,8 @@ async function mockJobDetailWithLastExecution(page: Page) {
   await mockApi(page, 'GET', '/api/v1/proactive/jobs/1', createJob({ id: 1, lastExecution: createJobExecution() }));
 }
 
-test.describe('상세 섹션 제목 위계 (WD-811)', () => {
+// 제목 글꼴 크기(20px·16px)를 실제 CSS 로 재므로 happy-dom 으로 판정하지 않는다 — @layout
+test.describe('상세 섹션 제목 위계 (WD-811)', { tag: '@layout' }, () => {
   test('스마트 작업 개요 탭 섹션 제목이 h2 20px 이다 (WD-811)', async ({ authenticatedPage: page }) => {
     await mockJobDetailWithLastExecution(page);
     await page.goto('/ai-insights/jobs/1');

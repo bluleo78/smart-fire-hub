@@ -11,6 +11,9 @@ import { expect, test } from '../../fixtures/auth.fixture';
  * WD-1335 — 「시스템 메트릭 추가」 Select 는 SelectValue 가 없는 액션용 콤보라
  * item-aligned 배치가 좌표를 계산하지 못해 목록이 뷰포트 밖(top=뷰포트 높이)에 뜬다.
  * position="popper" 로 트리거 옆에 띄우는지 검증한다.
+ *
+ * 판정 태그 — 목록이 뷰포트 안·트리거 옆에 뜨는지는 기하(@layout), 바깥 클릭(실제 포인터)으로 닫히고 페이지 잠금이 풀리는지는 @input.
+ * 메트릭 추가 뒤의 뱃지·저장 payload·민감도 선택값은 vitest(ProactiveJobDetailPage.form.test.tsx)로 옮겼다.
  */
 
 /** 이상 탐지 enabled + metrics [] 로 편집 모드의 모니터링 탭까지 진입한다. */
@@ -61,9 +64,8 @@ async function expectListboxInViewport(page: Page) {
 }
 
 test.describe('시스템 메트릭 추가 콤보 — 목록 배치 (WD-1335)', () => {
-  test('목록이 트리거 옆 뷰포트 안에 뜨고 옵션 클릭으로 메트릭이 추가된다', async ({ authenticatedPage: page }) => {
+  test('목록이 트리거 옆 뷰포트 안에 뜨고 옵션 클릭으로 메트릭이 추가된다', { tag: ['@layout'] }, async ({ authenticatedPage: page }) => {
     await enterMonitoringTab(page);
-    const putCapture = await mockApi(page, 'PUT', '/api/v1/proactive/jobs/1', {}, { capture: true });
     // 열린 동안 Radix 가 트리거를 aria-hidden 처리해 role 조회가 안 되므로 열기 전에 좌표를 잡는다
     const tBox = (await addMetricTrigger(page).boundingBox())!;
     await openAddMetric(page);
@@ -81,23 +83,9 @@ test.describe('시스템 메트릭 추가 콤보 — 목록 배치 (WD-1335)', (
     await page.getByRole('option', { name: '파이프라인 실행 건수' }).click();
     await expect(page.getByRole('listbox')).toBeHidden();
     await expect(page.locator('[data-slot="badge"]').filter({ hasText: '시스템' })).toHaveCount(2);
-
-    // 고른 시스템 메트릭이 저장 요청에 그대로 실린다
-    await page.getByRole('button', { name: '저장' }).click();
-    const req = await putCapture.waitForRequest();
-    expect(req.payload).toMatchObject({
-      config: {
-        anomaly: {
-          metrics: [
-            { source: 'system', metricKey: 'pipeline_failure_rate', name: '파이프라인 실패율' },
-            { source: 'system', metricKey: 'pipeline_execution_count', name: '파이프라인 실행 건수' },
-          ],
-        },
-      },
-    });
   });
 
-  test('바깥 클릭으로 닫히고 페이지 잠금이 풀린다', async ({ authenticatedPage: page }) => {
+  test('바깥 클릭으로 닫히고 페이지 잠금이 풀린다', { tag: ['@input'] }, async ({ authenticatedPage: page }) => {
     await enterMonitoringTab(page);
     await openAddMetric(page);
     await expect(page.getByRole('listbox')).toBeVisible();
@@ -117,7 +105,7 @@ test.describe('시스템 메트릭 추가 콤보 — 목록 배치 (WD-1335)', (
     await expect(page.getByRole('dialog')).toBeVisible();
   });
 
-  test('낮은 뷰포트에서도 목록이 뷰포트 안이다', async ({ authenticatedPage: page }) => {
+  test('낮은 뷰포트에서도 목록이 뷰포트 안이다', { tag: ['@layout'] }, async ({ authenticatedPage: page }) => {
     await enterMonitoringTab(page);
     await page.setViewportSize({ width: 1440, height: 500 });
     const trigger = addMetricTrigger(page);
@@ -131,7 +119,7 @@ test.describe('시스템 메트릭 추가 콤보 — 목록 배치 (WD-1335)', (
     await expect(page.getByRole('listbox')).toBeHidden();
   });
 
-  test('민감도 콤보 목록도 뷰포트 안이다', async ({ authenticatedPage: page }) => {
+  test('민감도 콤보 목록도 뷰포트 안이다', { tag: ['@layout'] }, async ({ authenticatedPage: page }) => {
     await enterMonitoringTab(page);
     await page.locator('#sensitivity').click();
 

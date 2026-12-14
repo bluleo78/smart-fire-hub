@@ -15,6 +15,7 @@ import { setBrowserOnline } from '../../fixtures/permissions-offline.fixture';
  * WD-1198: 리포트 양식 상세를 오프라인(캐시 없음)에서 열면 단건·목록 조회가 모두 멈춘 채 데이터가 없어
  * 화면이 「없는 템플릿」으로 판정해 토스트를 띄우고 목록으로 보내던 결함.
  * 이제는 연결 대기 안내(role=status)를 보이고, 연결되면 자동 재조회로 양식을 그린다.
+ * 브라우저 오프라인 전환(navigator.onLine·연결 복구 시 자동 재조회)이 판정의 핵심이라 모두 @platform 으로 남긴다(WD-1438).
  */
 
 /** 클라이언트 라우팅으로 이동한다 — page.goto 는 앱을 새로 띄워 캐시를 비우므로 history + popstate 로 클라이언트 이동한다 */
@@ -48,7 +49,7 @@ async function openWithoutTemplateCache(page: Page) {
   expect(templatesRequested).toBe(false);
 }
 
-test.describe('리포트 양식 상세 — 오프라인 대기 (WD-1198)', () => {
+test.describe('리포트 양식 상세 — 오프라인 대기 (WD-1198)', { tag: '@platform' }, () => {
   test('오프라인으로 상세에 들어가면 「없는 템플릿」 대신 연결 대기 안내, 연결되면 양식을 그린다', async ({
     authenticatedPage: page,
   }) => {
@@ -97,7 +98,7 @@ test.describe('리포트 양식 상세 — 오프라인 대기 (WD-1198)', () =>
  * WD-1209: 단건 조회 없이 목록 캐시 요약(sections [], style null)으로 그린 동안 편집·복제를 열어 두면
  * 빈 섹션·스타일이 저장·복제된다. 요약 폴백 동안은 둘을 끄고, 못 받았다는 안내를 보이며, 빈 섹션 영역을 숨긴다.
  */
-test.describe('리포트 양식 상세 — 요약 폴백 (WD-1209)', () => {
+test.describe('리포트 양식 상세 — 요약 폴백 (WD-1209)', { tag: '@platform' }, () => {
   /**
    * 목록 탭으로 캐시를 채운 뒤 오프라인으로 상세에 클라이언트 이동한다.
    * 단건 mock 과 이후 검증이 같은 양식 객체를 쓰도록 template 을 넘길 수 있다(WD-1209).
@@ -227,7 +228,7 @@ test.describe('리포트 양식 상세 — 요약 폴백 (WD-1209)', () => {
   });
 });
 
-test.describe('스마트 작업 양식 고르기 — 오프라인 대기 (WD-1198)', () => {
+test.describe('스마트 작업 양식 고르기 — 오프라인 대기 (WD-1198)', { tag: '@platform' }, () => {
   test('오프라인으로 새 작업을 열면 양식 고르기가 비활성이고 연결 대기 안내, 연결되면 고를 수 있다', async ({
     authenticatedPage: page,
   }) => {

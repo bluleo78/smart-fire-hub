@@ -9,7 +9,7 @@ import { expect, test } from "../../fixtures/auth.fixture";
  * 390 폭에서 「제목」 칸이 고정 폭 칸들에 밀려 40px 로 줄어 제목 글자가 0px 이 되고, 등급 배지가 옆 칸 배지와 겹쳤다.
  * 제목 칸에 최소 폭을 두어 제목이 읽히고(말줄임 포함), 배지가 제목 칸 안에 들어오는지 확인한다.
  */
-test.describe("리포트 목록 — 휴대폰 폭 (WD-334)", () => {
+test.describe("리포트 목록 — 휴대폰 폭 (WD-334)", { tag: "@layout" }, () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
   test.beforeEach(async ({ authenticatedPage: page }) => {

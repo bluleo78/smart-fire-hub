@@ -9,6 +9,7 @@ import { expect, test } from '../../fixtures/auth.fixture';
  * 리포트 양식 편집 — 휴대폰 폭에서 섹션 구조 카드 높이·섹션 선택 시 편집 칸 이동 (WD-376).
  * 한 열로 쌓이는 좁은 화면에서 섹션 구조 카드가 데스크톱용 고정 높이(100vh-320px)를 그대로 써 빈 공간이 생기고,
  * 섹션을 눌러도 편집 칸이 화면 밖에 열려 아무 반응이 없는 것처럼 보였다.
+ * 뷰포트 안 위치·스크롤·카드 높이(기하)가 판정의 핵심이라 모두 @layout 으로 남긴다(WD-1438).
  */
 
 test.beforeEach(async ({ authenticatedPage: page }) => {
@@ -33,7 +34,7 @@ async function openTemplateEditor(page: Page) {
   await expect(page.getByText('1개', { exact: true }).first()).toBeVisible();
 }
 
-test.describe('리포트 양식 편집 — 휴대폰 폭 섹션 편집 (WD-376)', () => {
+test.describe('리포트 양식 편집 — 휴대폰 폭 섹션 편집 (WD-376)', { tag: '@layout' }, () => {
   test('390px 에서는 섹션 구조 카드가 섹션 수만큼만 차지하고, 섹션을 누르면 편집 칸으로 스크롤된다', async ({
     authenticatedPage: page,
   }) => {
@@ -72,7 +73,8 @@ test.describe('리포트 양식 편집 — 휴대폰 폭 섹션 편집 (WD-376)'
     await page.getByText('요약 섹션', { exact: true }).first().click();
     await expect(page.getByLabel('Label', { exact: true })).toHaveValue('요약 섹션');
     // 스크롤이 일어났다면 머리 제목의 위치가 바뀐다
-    await page.waitForTimeout(300);
+    // 스크롤이 있다면 몇 프레임 안에 반영된다 — 고정 시간 대신 프레임을 흘린 뒤 본다
+    await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => r())))));
     expect(await headingTop()).toBe(before);
   });
 });

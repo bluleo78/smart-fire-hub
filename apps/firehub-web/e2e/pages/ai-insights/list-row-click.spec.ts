@@ -10,7 +10,7 @@ import {
 } from '../../fixtures/ai-insight.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
-import { dragSelect, readOpened, selectCellText, spyWindowOpen, waitForAuxClick } from '../../fixtures/row-click';
+import { dragSelect, readOpened, selectCellText, spyWindowOpen } from '../../fixtures/row-click';
 
 /**
  * AI 인사이트 목록 행 클릭 판정 (WD-1291)
@@ -40,14 +40,24 @@ interface Target {
   clickPosition?: { x: number; y: number };
   /** 일반 클릭이 이동한 뒤 상세 화면이 요청하는 API 모킹 */
   mockDetail: (page: Page) => Promise<void>;
+  /**
+   * true 면 글자 끌기·Shift 클릭 두 시험만 정의한다 — Ctrl·가운데·일반 클릭의 이동·새 탭 판정은 vitest 로 옮긴 화면이다(WD-1438).
+   * 끌기·선택은 happy-dom 이 글자 선택 범위를 재지 못해 E2E 에 남는다.
+   */
+  selectionOnly?: boolean;
+}
+
+/** 프레임이 두 번 돌 때까지 기다린다 — 이동이 있다면 비동기로 일어나므로 「이동 없음」 단언 전에 그 시간을 준다(고정 시간 대기 대신) */
+async function settleFrames(page: Page) {
+  await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
 }
 
 function defineCommonTests(targets: Target) {
   test('칸 글자를 끌어 고르면 이동하지 않고 선택이 남는다 (WD-1291)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await targets.open(page);
     await dragSelect(page, targets.cell(page));
-    // 이동이 있다면 비동기로 일어나므로 잠깐 기다린 뒤 URL 을 본다(즉시 단언은 이동 전이라 항상 통과한다).
-    await page.waitForTimeout(300);
+    // 이동이 있다면 비동기로 일어나므로 프레임을 흘린 뒤 URL 을 본다(즉시 단언은 이동 전이라 항상 통과한다).
+    await settleFrames(page);
     await expect(page).toHaveURL(targets.listUrl);
     expect(await page.evaluate(() => window.getSelection()?.toString().trim())).not.toBe('');
   });
@@ -59,39 +69,42 @@ function defineCommonTests(targets: Target) {
     const cell = targets.cell(page);
     await selectCellText(cell);
     await cell.click({ modifiers: ['Shift'], position: targets.clickPosition });
-    await page.waitForTimeout(300);
+    await settleFrames(page);
     expect(await readOpened(page)).toEqual([]);
     await expect(page).toHaveURL(targets.listUrl);
   });
 
-  test('Ctrl 클릭은 새 탭에서 상세를 열고 지금 탭은 목록에 남는다 (WD-1291)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
-    await targets.open(page);
-    const popupPromise = page.context().waitForEvent('page', { timeout: 5_000 });
-    await targets.cell(page).click({ modifiers: ['ControlOrMeta'], position: targets.clickPosition });
-    const popup = await popupPromise;
-    // 원래 탭 단언 전에 팝업을 닫아 교차 탭 영향을 없앤다.
-    await popup.close();
-    expect(await readOpened(page)).toEqual([[await targets.detailUrl(page), '_blank', 'noopener']]);
-    await expect(page).toHaveURL(targets.listUrl);
-  });
+  // 이동·새 탭 판정은 vitest 로 옮긴 화면이면 건너뛴다(selectionOnly)
+  if (!targets.selectionOnly) {
+    test('Ctrl 클릭은 새 탭에서 상세를 열고 지금 탭은 목록에 남는다 (WD-1291)', { tag: ['@input', '@platform'] }, async ({ authenticatedPage: page }) => {
+      await targets.open(page);
+      const popupPromise = page.context().waitForEvent('page', { timeout: 5_000 });
+      await targets.cell(page).click({ modifiers: ['ControlOrMeta'], position: targets.clickPosition });
+      const popup = await popupPromise;
+      // 원래 탭 단언 전에 팝업을 닫아 교차 탭 영향을 없앤다.
+      await popup.close();
+      expect(await readOpened(page)).toEqual([[await targets.detailUrl(page), '_blank', 'noopener']]);
+      await expect(page).toHaveURL(targets.listUrl);
+    });
 
-  test('가운데 클릭은 새 탭에서 상세를 열고 지금 탭은 목록에 남는다 (WD-1291)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
-    await targets.open(page);
-    const popupPromise = page.context().waitForEvent('page', { timeout: 5_000 });
-    await targets.cell(page).click({ button: 'middle', position: targets.clickPosition });
-    const popup = await popupPromise;
-    await popup.close();
-    expect(await readOpened(page)).toEqual([[await targets.detailUrl(page), '_blank', 'noopener']]);
-    await expect(page).toHaveURL(targets.listUrl);
-  });
+    test('가운데 클릭은 새 탭에서 상세를 열고 지금 탭은 목록에 남는다 (WD-1291)', { tag: ['@input', '@platform'] }, async ({ authenticatedPage: page }) => {
+      await targets.open(page);
+      const popupPromise = page.context().waitForEvent('page', { timeout: 5_000 });
+      await targets.cell(page).click({ button: 'middle', position: targets.clickPosition });
+      const popup = await popupPromise;
+      await popup.close();
+      expect(await readOpened(page)).toEqual([[await targets.detailUrl(page), '_blank', 'noopener']]);
+      await expect(page).toHaveURL(targets.listUrl);
+    });
 
-  test('글자를 고르지 않은 일반 클릭은 같은 탭에서 상세로 이동한다 (WD-1291)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
-    await targets.open(page);
-    await targets.mockDetail(page);
-    const expected = await targets.detailUrl(page);
-    await targets.cell(page).click({ position: targets.clickPosition });
-    await expect(page).toHaveURL(expected);
-  });
+    test('글자를 고르지 않은 일반 클릭은 같은 탭에서 상세로 이동한다 (WD-1291)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+      await targets.open(page);
+      await targets.mockDetail(page);
+      const expected = await targets.detailUrl(page);
+      await targets.cell(page).click({ position: targets.clickPosition });
+      await expect(page).toHaveURL(expected);
+    });
+  }
 }
 
 // 작업 목록은 검색어·필터를 URL 에 두지 않는다(?view=workspace 뿐) — 그래서 「목록 유지」는 목록 경로 그대로만 단언한다.
@@ -115,33 +128,7 @@ test.describe('스마트 작업 목록 행 클릭 (WD-1291)', () => {
       await mockApi(page, 'GET', '/api/v1/proactive/jobs/1/executions', []);
       await mockApi(page, 'GET', '/api/v1/proactive/templates', []);
     },
-  });
-
-  test('실행 버튼 가운데 클릭은 새 탭을 열지 않는다 (WD-1291)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
-    await openJobList(page);
-    await page.getByRole('row').nth(1).getByRole('button', { name: '지금 실행' }).click({ button: 'middle' });
-    await waitForAuxClick(page);
-    expect(await readOpened(page)).toEqual([]);
-    await expect(page).toHaveURL(JOB_LIST_URL);
-  });
-
-  test('활성 스위치 칸 여백 가운데 클릭은 새 탭을 열지 않는다 (WD-1291)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
-    await openJobList(page);
-    // 스위치를 감싼 span 의 모서리(둥근 스위치 버튼 바깥)를 가운데 클릭한다 — 이 칸은 click 만 막고 auxclick 은 행으로 새던 자리.
-    const wrapper = page.getByRole('row').nth(1).getByRole('switch').locator('..');
-    await wrapper.click({ button: 'middle', position: { x: 2, y: 2 } });
-    await waitForAuxClick(page);
-    expect(await readOpened(page)).toEqual([]);
-    await expect(page).toHaveURL(JOB_LIST_URL);
-  });
-
-  test('이름 링크 가운데 클릭은 window.open 을 부르지 않는다 (WD-1291)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
-    // 링크 가운데 클릭의 브라우저 기본 동작(새 탭)은 모킹 없는 탭의 401 로그아웃을 일으켜 URL 판정을 흐리므로 막는다.
-    await page.addInitScript(() => window.addEventListener('auxclick', (e) => e.preventDefault(), true));
-    await openJobList(page);
-    await page.getByRole('row').nth(1).getByRole('link').first().click({ button: 'middle' });
-    await waitForAuxClick(page);
-    expect(await readOpened(page)).toEqual([]);
+    // 실제 새 탭(popup) 시험은 대표로 이 목록에 남긴다. 실행 버튼·스위치 칸·이름 링크 가운데 클릭 판정은 ProactiveJobListPage.more.test.tsx 로 옮겼다
   });
 });
 
@@ -155,6 +142,8 @@ test.describe('실행 이력 행 클릭 (WD-1291)', () => {
       await page.goto(EXECUTIONS_URL);
       await expect(page.getByRole('row')).toHaveCount(4);
     },
+    // Ctrl·가운데·일반 클릭의 이동·새 탭 판정은 ProactiveJobDetailPage.more.test.tsx 로 옮겼다(WD-1438)
+    selectionOnly: true,
     // 「실행 시간」 칸(시작 시각 글자 + 링크) — 끌기는 칸 여백에서 시작해 글자 위로 지나간다
     cell: (page) => page.getByRole('row').nth(1).getByRole('cell').nth(0),
     listUrl: EXECUTIONS_URL,
@@ -191,14 +180,8 @@ test.describe('리포트 목록 행 클릭 (WD-1291)', () => {
       await mockApi(page, 'GET', '/api/v1/proactive/jobs/3', createJob({ id: 3, name: '월간 화재 통계' }));
       await mockApi(page, 'GET', '/api/v1/proactive/jobs/3/executions/11/html', '<h1>리포트 본문</h1>');
     },
-  });
-
-  test('PDF 버튼 가운데 클릭은 새 탭을 열지 않는다 (WD-1291)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
-    await openReportList(page);
-    await page.getByRole('row').nth(1).getByRole('button', { name: 'PDF 다운로드' }).click({ button: 'middle' });
-    await waitForAuxClick(page);
-    expect(await readOpened(page)).toEqual([]);
-    await expect(page).toHaveURL(REPORT_LIST_URL);
+    // Ctrl·가운데·일반 클릭의 이동·새 탭 판정과 PDF 버튼 가운데 클릭은 ReportsPage.test.tsx 로 옮겼다(WD-1438)
+    selectionOnly: true,
   });
 });
 
@@ -228,6 +211,8 @@ test.describe('내장 양식 카드 행 클릭 (WD-1291)', () => {
       await mockApi(page, 'GET', '/api/v1/proactive/templates/1', createTemplate({ id: 1, name: '일일 현황 리포트' }));
       await mockApi(page, 'GET', '/api/v1/proactive/jobs', []);
     },
+    // Ctrl·가운데·일반 클릭의 이동·새 탭 판정은 ReportTemplatesTab.test.tsx 로 옮겼다(WD-1438)
+    selectionOnly: true,
   });
 });
 
@@ -241,5 +226,7 @@ test.describe('사용자 양식 카드 행 클릭 (WD-1291)', () => {
       await mockApi(page, 'GET', '/api/v1/proactive/templates/2', createTemplate({ id: 2, name: '주간 통계 리포트', builtin: false }));
       await mockApi(page, 'GET', '/api/v1/proactive/jobs', []);
     },
+    // Ctrl·가운데·일반 클릭의 이동·새 탭 판정은 ReportTemplatesTab.test.tsx 로 옮겼다(WD-1438)
+    selectionOnly: true,
   });
 });

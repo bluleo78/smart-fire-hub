@@ -37,7 +37,7 @@ async function expectWithinViewport(locator: Locator) {
   expect(box!.x + box!.width).toBeLessThanOrEqual(VIEWPORT_WIDTH);
 }
 
-test.describe('긴 스마트 작업명 말줄임 (WD-558)', () => {
+test.describe('긴 스마트 작업명 말줄임 (WD-558)', { tag: '@layout' }, () => {
   test('내 작업 — 200자 이름이 말줄임되고 활성 토글·실패 표시가 화면 안에 남는다', async ({
     authenticatedPage: page,
   }) => {

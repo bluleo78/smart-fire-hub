@@ -11,7 +11,25 @@ import { expect, test } from '../../fixtures/auth.fixture';
  * 시간을 재면 환경마다 흔들리므로, 결정적으로 「클릭 처리와 그 직후 마이크로태스크가 끝난 시점(타이머 전)에는 새 화면이 아직 DOM 에 없다」를 확인한다.
  * 상태 변경이 독립 startTransition 이면 React 는 클릭 처리에서 동기 렌더하지 않고 클릭 뒤 스케줄러에서 쪼개 그린다 —
  * 전환이 아니면 이벤트 직후 마이크로태스크에서 동기 렌더돼 이미 DOM 에 있어 아래 확인이 false 가 된다.
+ *
+ * 클릭 처리와 렌더 스케줄러의 실제 이벤트 루프 순서·키보드(화살표·Enter·Space)·CodeMirror 실제 입력이 판정이라 happy-dom 으로 옮기지 않고 @input 으로 남긴다(WD-1438).
  */
+
+/**
+ * 대기 중이던 전환이 모두 그려질 만큼 화면 프레임을 흘린다 — 고정 시간 대기(waitForTimeout) 대신 프레임 수로 센다.
+ * 「되돌리기가 사라졌다면 이 사이 JSON 전환이 그려져 단언이 실패한다」를 보려는 것이라, 곧바로 보면 전환 전의 값(빌더)이 보여 버그가 있어도 통과한다.
+ */
+async function settleFrames(page: Page, frames = 30) {
+  await page.evaluate(
+    (n) =>
+      new Promise<void>((resolve) => {
+        let left = n;
+        const tick = () => (left-- <= 0 ? resolve() : requestAnimationFrame(tick));
+        tick();
+      }),
+    frames,
+  );
+}
 
 test.beforeEach(async ({ authenticatedPage: page }) => {
   await mockProactivePermissions(page);
@@ -25,7 +43,7 @@ async function openCustomTemplate(page: Page, id: number, name: string) {
   await expect(page.getByRole('button', { name: '편집' })).toBeEnabled();
 }
 
-test.describe('WD-1403 — 편집·탭 전환은 클릭 처리 안에서 동기로 그리지 않는다', () => {
+test.describe('WD-1403 — 편집·탭 전환은 클릭 처리 안에서 동기로 그리지 않는다', { tag: '@input' }, () => {
   test('「편집」 클릭 직후 같은 동기 구간에서는 편집 폼이 아직 없고, 이어서 그려진다', async ({
     authenticatedPage: page,
   }) => {
@@ -89,7 +107,7 @@ test.describe('WD-1403 — 편집·탭 전환은 클릭 처리 안에서 동기�
 
     // 대기 중이던 전환이 모두 그려질 만큼 충분히 기다린 뒤 확인한다 — 곧바로 보면 아직 전환 전의 값(빌더)이 보여 버그가 있어도 통과한다.
     // 되돌리기가 사라졌다면 이 사이 JSON 전환이 그려져 아래 단언이 실패한다.
-    await page.waitForTimeout(800);
+    await settleFrames(page);
 
     // 전환이 모두 끝난 뒤에도 빌더 탭이고 JSON 편집기는 없다
     await expect(builderTab).toHaveAttribute('data-state', 'active');
@@ -122,7 +140,7 @@ test.describe('WD-1403 — 편집·탭 전환은 클릭 처리 안에서 동기�
       }, via);
 
       // 되돌리기가 사라졌다면 이 대기 사이 JSON 전환이 그려져 아래 단언이 실패한다
-      await page.waitForTimeout(800);
+      await settleFrames(page);
       await expect(builderTab).toHaveAttribute('data-state', 'active');
       await expect(jsonTab).toHaveAttribute('data-state', 'inactive');
       await expect(page.locator('.cm-editor')).toHaveCount(0);
@@ -162,7 +180,7 @@ test.describe('WD-1403 — 편집·탭 전환은 클릭 처리 안에서 동기�
       mousedown(tabs.find((t) => t.textContent?.trim() === '빌더') ?? null);
       mousedown(tabs.find((t) => t.textContent?.trim() === 'JSON') ?? null);
     });
-    await page.waitForTimeout(800);
+    await settleFrames(page);
     await expect(page.getByRole('tab', { name: 'JSON' })).toHaveAttribute('data-state', 'active');
     await expect(page.locator('.cm-editor')).toBeVisible();
     expect(await page.locator('.cm-editor').evaluate((el) => el.closest('[inert]') !== null)).toBe(false);
@@ -193,7 +211,7 @@ test.describe('WD-1403 — 편집·탭 전환은 클릭 처리 안에서 동기�
     await expect(page.locator('[data-sonner-toast]')).toHaveText(
       'JSON 형식이 올바르지 않습니다. 1번째 줄의 쉼표, 큰따옴표, 괄호를 확인하세요.',
     );
-    await page.waitForTimeout(500);
+    await settleFrames(page);
     expect(await page.evaluate(() => (window as unknown as { __maxToasts: number }).__maxToasts)).toBe(1);
     // JSON 탭에 남는다
     await expect(page.getByRole('tab', { name: 'JSON' })).toHaveAttribute('data-state', 'active');

@@ -1,0 +1,1095 @@
+/**
+ * ReportTemplateDetailPage 시험 2 — E2E template-detail·template-create-disabled-hint·template-edit-conflict·
+ * template-instruction-hint·template-section-icons 중 happy-dom 으로 판정되는 검증을 옮겼다(WD-1438).
+ * 기하(카드 높이·넘침)·실제 CodeMirror 입력·사이드바 배선은 E2E 에 판정 태그로 남아 있다.
+ * 실제 API 모듈·MSW 를 쓰므로 요청 본문·횟수를 그대로 본다.
+ */
+import { EditorView } from '@codemirror/view';
+import { act, screen, waitFor, within } from '@testing-library/react';
+import type { UserEvent } from '@testing-library/user-event';
+import { http, HttpResponse, type RequestHandler } from 'msw';
+import { useEffect } from 'react';
+import { Link, Route, Routes, useNavigationType } from 'react-router-dom';
+import { describe, expect, it, vi } from 'vitest';
+
+import type { ReportTemplate, UpdateReportTemplateRequest } from '@/api/proactive';
+import { formatUnsupportedValueHint, REPORT_NUMBER_SOURCE_GUIDE } from '@/lib/report-instruction-hints';
+import { captureRequests, expectNoRequest, expectNoToast, expectQueriesSettled, findToast } from '@/test/screenAssertions';
+
+import {
+  createJob,
+  createTemplate,
+  createTemplateSection,
+} from '../../../e2e/factories/ai-insight.factory';
+import { createGate, fill } from '../admin/adminShared.test-helpers';
+import { PROACTIVE, renderAiInsight, stubBrowserApis } from './aiInsightsTest.test-helpers';
+import ReportTemplateDetailPage from './ReportTemplateDetailPage';
+import ReportTemplatesTab from './tabs/ReportTemplatesTab';
+
+const DETAIL_ROUTE = '/ai-insights/templates/:id';
+
+stubBrowserApis();
+
+/** 양식 목록·단건·작업 목록 조회 핸들러 — 화면이 마운트 때 읽는 것 */
+function templateHandlers(template: ReportTemplate, opts: { jobs?: unknown[] } = {}): RequestHandler[] {
+  return [
+    http.get(PROACTIVE + '/templates/' + template.id, () => HttpResponse.json(template)),
+    http.get(PROACTIVE + '/templates', () => HttpResponse.json([template])),
+    http.get(PROACTIVE + '/jobs', () => HttpResponse.json(opts.jobs ?? [])),
+  ];
+}
+
+/** 양식 상세 화면을 연다 — 시험 핸들러가 앞서고, 기본은 쓰기 권한 사용자 */
+function renderTemplate(path: string, opts: { template?: ReportTemplate; handlers?: RequestHandler[]; jobs?: unknown[]; permissions?: string[] } = {}) {
+  const base = opts.template ? templateHandlers(opts.template, { jobs: opts.jobs }) : [
+    http.get(PROACTIVE + '/templates', () => HttpResponse.json([])),
+    http.get(PROACTIVE + '/jobs', () => HttpResponse.json(opts.jobs ?? [])),
+  ];
+  return renderAiInsight(<ReportTemplateDetailPage />, {
+    path,
+    route: DETAIL_ROUTE,
+    permissions: opts.permissions,
+    handlers: [...(opts.handlers ?? []), ...base],
+  });
+}
+
+/** 커스텀 양식 id 의 상세를 열고 이름 제목이 보일 때까지 기다린다 */
+async function openCustom(id: number, name: string, overrides: Partial<ReportTemplate> = {}, opts: { handlers?: RequestHandler[]; jobs?: unknown[] } = {}) {
+  const template = createTemplate({ id, name, builtin: false, ...overrides });
+  const view = renderTemplate('/ai-insights/templates/' + id, { template, ...opts });
+  await screen.findByRole('heading', { name });
+  return { ...view, template };
+}
+
+/** 커스텀 양식을 열고 편집 모드로 들어가 이름 칸이 보일 때까지 기다린다 */
+async function openEditor(id: number, name: string, overrides: Partial<ReportTemplate> = {}, opts: { handlers?: RequestHandler[]; jobs?: unknown[] } = {}) {
+  const view = await openCustom(id, name, overrides, opts);
+  await view.user.click(await screen.findByRole('button', { name: '편집' }));
+  await screen.findByPlaceholderText('리포트 양식 이름');
+  return view;
+}
+
+const nameInput = () => document.getElementById('tpl-name') as HTMLInputElement;
+const descInput = () => document.getElementById('tpl-desc') as HTMLTextAreaElement;
+const styleInput = () => document.getElementById('tpl-style') as HTMLTextAreaElement;
+
+/** JSON 탭의 CodeMirror 문서를 통째로 바꾼다 — 실제 키 입력은 E2E template-json-inline-error(@input)가 지킨다 */
+function replaceJson(editor: HTMLElement, value: string) {
+  const view = EditorView.findFromDOM(editor);
+  if (!view) throw new Error('CodeMirror 편집기를 찾지 못했습니다.');
+  act(() => {
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: value } });
+  });
+}
+
+/** JSON 탭을 열고 편집기 요소를 돌려준다 */
+async function openJsonTab(user: UserEvent) {
+  await user.click(await screen.findByRole('tab', { name: 'JSON' }));
+  return screen.findByRole('textbox', { name: '양식 JSON 편집' });
+}
+
+describe('양식 상세 읽기 화면 (template-detail)', () => {
+  it('빌트인 양식에는 「기본」 뱃지가 있고 편집·삭제 버튼이 없다', async () => {
+    renderTemplate('/ai-insights/templates/1', { template: createTemplate({ id: 1, builtin: true }) });
+
+    expect(await screen.findByRole('heading', { name: '기본 리포트 템플릿' })).toBeInTheDocument();
+    expect(screen.getByText('기본', { selector: '[data-slot="badge"]' })).toBeInTheDocument();
+    // 복제는 빌트인도 보인다 — 화면이 권한까지 읽은 뒤의 상태를 보장한다
+    expect(await screen.findByRole('button', { name: '복제' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '편집' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '삭제' })).not.toBeInTheDocument();
+  });
+
+  it('커스텀 양식에는 「커스텀」 뱃지와 편집·삭제 버튼이 있고 섹션 레이블이 미리보기에 보인다', async () => {
+    await openCustom(2, '커스텀 리포트');
+
+    expect(screen.getByText('커스텀', { selector: '[data-slot="badge"]' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '편집' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '삭제' })).toBeInTheDocument();
+    expect(screen.getAllByText('요약').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('상세 내용').length).toBeGreaterThan(0);
+  });
+
+  it('읽기 모드 섹션 구조 미리보기에 섹션 개수가 보인다', async () => {
+    renderTemplate('/ai-insights/templates/1', { template: createTemplate({ id: 1, builtin: true }) });
+
+    expect(await screen.findByText('2개 섹션')).toBeInTheDocument();
+  });
+
+  it('미리보기가 타입별 플레이스홀더와 섹션 지시를 그린다', async () => {
+    renderTemplate('/ai-insights/templates/1', {
+      template: createTemplate({
+        id: 1,
+        name: '타입별 섹션 템플릿',
+        builtin: true,
+        sections: [
+          createTemplateSection({ key: 'summary', type: 'text', label: '텍스트 요약', instruction: '현황을 요약하세요.' }),
+          createTemplateSection({ key: 'kpi', type: 'cards', label: 'KPI 지표' }),
+          createTemplateSection({ key: 'data_table', type: 'table', label: '데이터 테이블' }),
+        ],
+      }),
+    });
+
+    expect(await screen.findByRole('heading', { name: '타입별 섹션 템플릿' })).toBeInTheDocument();
+    for (const label of ['텍스트 요약', 'KPI 지표', '데이터 테이블']) expect(screen.getAllByText(label).length).toBeGreaterThan(0);
+    // cards 타입 — KPI 카드 플레이스홀더
+    for (const text of ['지표 1', '지표 2', '지표 3']) expect(screen.getByText(text)).toBeInTheDocument();
+    // table 타입 — 컬럼 헤더 플레이스홀더
+    for (const text of ['열 1', '열 2', '열 3']) expect(screen.getByText(text)).toBeInTheDocument();
+    expect(screen.getByText('AI 지시: 현황을 요약하세요.')).toBeInTheDocument();
+    expect(screen.getByText('3개 섹션')).toBeInTheDocument();
+  });
+
+  it('새 양식 화면에 이름·설명·작성 스타일 칸과 만들기 버튼이 있다', async () => {
+    renderTemplate('/ai-insights/templates/new');
+
+    expect(await screen.findByRole('heading', { name: '새 리포트 양식' })).toBeInTheDocument();
+    expect(nameInput()).toBeInTheDocument();
+    expect(descInput()).toBeInTheDocument();
+    expect(styleInput()).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '만들기' })).toBeInTheDocument();
+  });
+
+  it('초기 조회가 500 이면 오류 토스트 뒤 목록으로 push 가 아니라 replace 로 이동한다 (WD-661)', async () => {
+    let navType = 'POP';
+    const view = renderAiInsight(
+      <>
+        <NavTypeProbe onChange={(t) => { navType = t; }} />
+        <Routes>
+          <Route path={DETAIL_ROUTE} element={<ReportTemplateDetailPage />} />
+        </Routes>
+      </>,
+      {
+        path: '/ai-insights/templates/7',
+        handlers: [
+          http.get(PROACTIVE + '/templates/7', () => HttpResponse.json({ message: '서버 오류' }, { status: 500 })),
+          http.get(PROACTIVE + '/templates', () => HttpResponse.json([])),
+          http.get(PROACTIVE + '/jobs', () => HttpResponse.json([])),
+        ],
+      },
+    );
+
+    await findToast('리포트 양식 정보를 불러오는 데 실패했습니다.');
+    await waitFor(() => expect(view.location()).toBe('/ai-insights/templates'));
+    // push 면 뒤로 가기가 실패한 상세로 돌아와 다시 실패 → 다시 목록으로 push 하는 고리가 된다
+    expect(navType).toBe('REPLACE');
+  });
+
+  it('목록 캐시가 따뜻한 채 단건 조회가 늦어도 무한 리렌더 없이 상세가 그려진다 (#633)', async () => {
+    const template = createTemplate({ id: 3, name: '지연조회 템플릿', builtin: false });
+    const gate = createGate();
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const view = renderAiInsight(
+        <Routes>
+          <Route path="/ai-insights/templates" element={<ReportTemplatesTab />} />
+          <Route path={DETAIL_ROUTE} element={<ReportTemplateDetailPage />} />
+        </Routes>,
+        {
+          path: '/ai-insights/templates',
+          handlers: [
+            http.get(PROACTIVE + '/templates/3', async () => {
+              await gate.promise;
+              return HttpResponse.json(template);
+            }),
+            http.get(PROACTIVE + '/templates', () => HttpResponse.json([template])),
+            http.get(PROACTIVE + '/jobs', () => HttpResponse.json([])),
+          ],
+        },
+      );
+      // 목록 탭에서 양식 목록 캐시를 채운 뒤 카드 클릭으로 상세에 들어간다 — 단건이 늦는 동안 요약 폴백 경로가 여러 렌더 동안 이어진다
+      await view.user.click(await screen.findByText('지연조회 템플릿'));
+      await waitFor(() => expect(view.location()).toBe('/ai-insights/templates/3'));
+      gate.release();
+
+      expect(await screen.findByRole('heading', { name: '지연조회 템플릿' })).toBeInTheDocument();
+      expect(screen.queryByText('페이지를 불러오는 중 문제가 발생했습니다')).not.toBeInTheDocument();
+      expect(errors.mock.calls.some((args) => String(args[0]).includes('Too many re-renders'))).toBe(false);
+    } finally {
+      gate.release();
+      errors.mockRestore();
+    }
+  });
+});
+
+/** 라우터의 마지막 이동 방식(POP·PUSH·REPLACE)을 시험에 알린다 */
+function NavTypeProbe({ onChange }: { onChange: (type: string) => void }) {
+  const type = useNavigationType();
+  useEffect(() => {
+    onChange(type);
+  }, [type, onChange]);
+  return null;
+}
+
+describe('양식 상세 편집 모드 (template-detail)', () => {
+  it('편집에 들어가면 빌더 탭이 기본이고 섹션 트리가 보이며, 취소하면 읽기 모드로 돌아온다', async () => {
+    const { user } = await openEditor(4, '편집용 템플릿', {
+      sections: [
+        createTemplateSection({ key: 'summary', type: 'text', label: '요약 섹션' }),
+        createTemplateSection({ key: 'details', type: 'list', label: '상세 목록' }),
+      ],
+    });
+
+    expect(screen.getByRole('tab', { name: '빌더' })).toHaveAttribute('data-state', 'active');
+    expect(screen.getByRole('tab', { name: 'JSON' })).toBeInTheDocument();
+    expect(screen.getAllByText('요약 섹션').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('상세 목록').length).toBeGreaterThan(0);
+
+    await user.click(screen.getByRole('button', { name: '취소' }));
+    expect(await screen.findByText('2개 섹션')).toBeInTheDocument();
+  });
+
+  it('JSON 탭으로 가면 CodeMirror 편집기와 섹션 추가 버튼이 보이고, 빌더로 돌아와도 섹션이 남는다', async () => {
+    const { user } = await openEditor(6, '빌더-JSON 동기화 테스트', {
+      sections: [createTemplateSection({ key: 'summary', label: '요약 섹션' })],
+    });
+
+    const editor = await openJsonTab(user);
+    expect(editor.closest('.cm-editor')).not.toBeNull();
+    // 에디터 헤더의 「섹션 추가:」 와 섹션 타입 버튼(영문 라벨)
+    const toolbar = screen.getByText('섹션 추가:').parentElement as HTMLElement;
+    expect(within(toolbar).getByRole('button', { name: 'Text' })).toBeInTheDocument();
+    expect(within(toolbar).getByRole('button', { name: 'Cards' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: '빌더' }));
+    await waitFor(() => expect(screen.getByRole('tab', { name: '빌더' })).toHaveAttribute('data-state', 'active'));
+    expect(screen.getAllByText('요약 섹션').length).toBeGreaterThan(0);
+  });
+});
+
+describe('양식 복제·삭제 (template-detail)', () => {
+  it('복제를 누르면 「(복사본)」 이름으로 POST 하고 새 양식 상세로 이동한다', async () => {
+    const created = createTemplate({ id: 10, name: '기본 리포트 템플릿 (복사본)', builtin: false });
+    const post = captureRequests('post', '/proactive/templates', () => HttpResponse.json(created));
+    const view = renderTemplate('/ai-insights/templates/1', {
+      template: createTemplate({ id: 1, builtin: true }),
+      handlers: [post.handler, http.get(PROACTIVE + '/templates/10', () => HttpResponse.json(created))],
+    });
+
+    await view.user.click(await screen.findByRole('button', { name: '복제' }));
+
+    await waitFor(() => expect(post.calls).toHaveLength(1));
+    expect(post.calls[0].body).toMatchObject({ name: '기본 리포트 템플릿 (복사본)' });
+    await waitFor(() => expect(view.location()).toBe('/ai-insights/templates/10'));
+  });
+
+  it('이름이 200자인 양식을 복제하면 원래 이름을 잘라 200자 안의 「(복사본)」 이름으로 보낸다 (WD-430)', async () => {
+    const longName = '가'.repeat(200);
+    const cloneName = '가'.repeat(194) + ' (복사본)';
+    const created = createTemplate({ id: 11, name: cloneName, builtin: false });
+    const post = captureRequests('post', '/proactive/templates', () => HttpResponse.json(created));
+    const view = renderTemplate('/ai-insights/templates/1', {
+      template: createTemplate({ id: 1, name: longName, builtin: false }),
+      handlers: [post.handler, http.get(PROACTIVE + '/templates/11', () => HttpResponse.json(created))],
+    });
+
+    await view.user.click(await screen.findByRole('button', { name: '복제' }));
+
+    await waitFor(() => expect(post.calls).toHaveLength(1));
+    const sent = (post.calls[0].body as { name: string }).name;
+    expect(Array.from(sent)).toHaveLength(200);
+    expect(sent).toBe(cloneName);
+    await waitFor(() => expect(view.location()).toBe('/ai-insights/templates/11'));
+  });
+
+  it('삭제를 누르면 확인 창이 열리고, 확인하면 DELETE 가 나간다', async () => {
+    const del = captureRequests('delete', '/proactive/templates/3');
+    const { user } = await openCustom(3, '삭제 대상 템플릿', {}, { handlers: [del.handler] });
+
+    await user.click(await screen.findByRole('button', { name: '삭제' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('리포트 양식 삭제')).toBeInTheDocument();
+    await user.click(within(dialog).getAllByRole('button', { name: /삭제|확인/ }).at(-1) as HTMLElement);
+
+    await waitFor(() => expect(del.calls).toHaveLength(1));
+  });
+
+  it('이 양식을 쓰는 작업이 있으면 삭제 창이 개수와 이름을 알리고 다른 양식의 작업은 뺀다 (#364)', async () => {
+    const { user, queryClient } = await openCustom(64, '사용 중 템플릿', {}, {
+      jobs: [
+        createJob({ id: 101, templateId: 64, templateName: '사용 중 템플릿', name: '일일 화재 리포트' }),
+        createJob({ id: 102, templateId: 64, templateName: '사용 중 템플릿', name: '주간 요약 리포트' }),
+        // 다른 템플릿을 쓰는 작업은 집계에서 제외된다
+        createJob({ id: 103, templateId: 99, templateName: '다른 템플릿', name: '무관한 작업' }),
+      ],
+    });
+    // 작업 목록 응답이 처리된 뒤에 연다 — 늦게 오면 집계가 비어 있다
+    await expectQueriesSettled(queryClient);
+    await user.click(await screen.findByRole('button', { name: '삭제' }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/"사용 중 템플릿" 리포트 양식을 삭제하시겠습니까/)).toBeInTheDocument();
+    const impact = within(dialog).getByTestId('template-delete-impact');
+    expect(within(impact).getByText('이 양식을 사용하는 스마트 작업 2개가 기본 형식으로 전환됩니다.')).toBeInTheDocument();
+    expect(within(impact).getByRole('button', { name: '일일 화재 리포트' })).toBeInTheDocument();
+    expect(within(impact).getByRole('button', { name: '주간 요약 리포트' })).toBeInTheDocument();
+    expect(within(impact).queryByRole('button', { name: '무관한 작업' })).not.toBeInTheDocument();
+  });
+
+  it('사용 중인 작업이 없으면 영향 안내가 없다 (#364)', async () => {
+    const { user } = await openCustom(65, '미사용 템플릿', {}, {
+      jobs: [createJob({ id: 104, templateId: null, templateName: null, name: '기본 형식 작업' })],
+    });
+
+    await user.click(await screen.findByRole('button', { name: '삭제' }));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(screen.queryByTestId('template-delete-impact')).not.toBeInTheDocument();
+  });
+});
+
+describe('양식 상세 — 미저장 변경 이탈 가드 (이슈 #58)', () => {
+  /** 새 양식 화면에서 이름을 넣어 미저장 상태로 만든다 */
+  async function openDirtyNew() {
+    const view = renderTemplate('/ai-insights/templates/new');
+    await screen.findByRole('heading', { name: '새 리포트 양식' });
+    await fill(view.user, nameInput(), '테스트 템플릿');
+    await screen.findByText('미저장 변경사항');
+    return view;
+  }
+
+  it('변경 사항이 없으면 목록으로 버튼이 확인 창 없이 바로 이동한다', async () => {
+    const view = renderTemplate('/ai-insights/templates/new');
+    await screen.findByRole('heading', { name: '새 리포트 양식' });
+    expect(screen.queryByText('미저장 변경사항')).not.toBeInTheDocument();
+
+    await view.user.click(screen.getByRole('button', { name: '목록으로' }));
+
+    await waitFor(() => expect(view.location()).toBe('/ai-insights/templates'));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('이름을 넣은 뒤 목록으로를 누르면 이탈 확인 창이 뜨고 주소는 그대로다', async () => {
+    const view = await openDirtyNew();
+
+    await view.user.click(screen.getByRole('button', { name: '목록으로' }));
+
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByRole('heading', { name: '저장하지 않은 변경사항' })).toBeInTheDocument();
+    expect(within(dialog).getByText('저장하지 않은 변경사항이 있습니다. 이탈하시겠습니까?')).toBeInTheDocument();
+    expect(view.location()).toBe('/ai-insights/templates/new');
+  });
+
+  it('확인 창에서 취소하면 머물고 입력값·미저장 표시가 남는다', async () => {
+    const view = await openDirtyNew();
+    await view.user.click(screen.getByRole('button', { name: '목록으로' }));
+
+    await view.user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '취소' }));
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(view.location()).toBe('/ai-insights/templates/new');
+    expect(nameInput()).toHaveValue('테스트 템플릿');
+    expect(screen.getByText('미저장 변경사항')).toBeInTheDocument();
+  });
+
+  it('확인 창에서 이탈하면 목록으로 이동한다', async () => {
+    const view = await openDirtyNew();
+    await view.user.click(screen.getByRole('button', { name: '목록으로' }));
+
+    await view.user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '이탈' }));
+
+    await waitFor(() => expect(view.location()).toBe('/ai-insights/templates'));
+  });
+
+  it('만들기가 성공하면 새 양식 상세로 가고 미저장 표시가 사라진다', async () => {
+    const created = createTemplate({ id: 100, name: '신규 템플릿', builtin: false });
+    const post = captureRequests('post', '/proactive/templates', () => HttpResponse.json(created));
+    const view = renderTemplate('/ai-insights/templates/new', {
+      handlers: [post.handler, http.get(PROACTIVE + '/templates/100', () => HttpResponse.json(created))],
+    });
+    await screen.findByRole('heading', { name: '새 리포트 양식' });
+    await fill(view.user, nameInput(), '신규 템플릿');
+    await screen.findByText('미저장 변경사항');
+
+    await view.user.click(screen.getByRole('button', { name: '만들기' }));
+
+    await waitFor(() => expect(view.location()).toBe('/ai-insights/templates/100'));
+    expect(post.calls).toHaveLength(1);
+    expect(screen.queryByText('미저장 변경사항')).not.toBeInTheDocument();
+  });
+
+  it('편집 중 이름을 바꾸고 취소하면 이탈 확인 창이 뜬다', async () => {
+    const { user } = await openEditor(50, '편집 대상 템플릿');
+    await fill(user, nameInput(), '수정된 이름');
+    await screen.findByText('미저장 변경사항');
+
+    await user.click(screen.getByRole('button', { name: '취소' }));
+
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByRole('heading', { name: '저장하지 않은 변경사항' })).toBeInTheDocument();
+  });
+});
+
+describe('양식 상세 — 링크 이동 이탈 가드 (이슈 #552)', () => {
+  /**
+   * 사이드바를 대신하는 일반 링크 + 새 양식 화면을 한 라우터에 올린다.
+   * 이탈 가드는 document 클릭 캡처라 링크가 어디 있든 같다 — 실제 앱 셸 사이드바 배선은 E2E template-detail.spec.ts 「이슈 #552」(@flow)가 지킨다.
+   */
+  function renderWithLink() {
+    return renderAiInsight(
+      <>
+        <nav>
+          <Link to="/analytics/queries">쿼리</Link>
+        </nav>
+        <Routes>
+          <Route path={DETAIL_ROUTE} element={<ReportTemplateDetailPage />} />
+          <Route path="/analytics/queries" element={<p>쿼리 화면</p>} />
+        </Routes>
+      </>,
+      {
+        path: '/ai-insights/templates/new',
+        handlers: [
+          http.get(PROACTIVE + '/templates', () => HttpResponse.json([])),
+          http.get(PROACTIVE + '/jobs', () => HttpResponse.json([])),
+        ],
+      },
+    );
+  }
+
+  it('이름을 넣은 뒤 링크를 누르면 확인 창이 뜨고 주소가 유지되며, 취소하면 입력값이 남는다', async () => {
+    const view = renderWithLink();
+    await screen.findByRole('heading', { name: '새 리포트 양식' });
+    await fill(view.user, nameInput(), 'PE-TEST-template');
+    await screen.findByText('미저장 변경사항');
+
+    await view.user.click(screen.getByRole('link', { name: '쿼리' }));
+
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByText('저장하지 않은 변경사항이 있습니다. 이탈하시겠습니까?')).toBeInTheDocument();
+    expect(view.location()).toBe('/ai-insights/templates/new');
+
+    await view.user.click(within(dialog).getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(view.location()).toBe('/ai-insights/templates/new');
+    expect(nameInput()).toHaveValue('PE-TEST-template');
+  });
+
+  it('이탈을 확정하면 링크가 가리키는 화면으로 이동한다', async () => {
+    const view = renderWithLink();
+    await screen.findByRole('heading', { name: '새 리포트 양식' });
+    await fill(view.user, nameInput(), 'PE-TEST-template');
+    await view.user.click(screen.getByRole('link', { name: '쿼리' }));
+
+    await view.user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '이탈' }));
+
+    await waitFor(() => expect(view.location()).toBe('/analytics/queries'));
+  });
+
+  it('변경 사항이 없으면 링크를 눌러도 확인 창 없이 바로 이동한다', async () => {
+    const view = renderWithLink();
+    await screen.findByRole('heading', { name: '새 리포트 양식' });
+
+    await view.user.click(screen.getByRole('link', { name: '쿼리' }));
+
+    await waitFor(() => expect(view.location()).toBe('/analytics/queries'));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+});
+
+describe('양식 상세 — 이름 검증·저장 (이슈 #200·WD-501·WD-135)', () => {
+  it('편집 중 이름을 비우면 저장이 꺼지고 안내가 보이며, 다시 넣으면 켜진다', async () => {
+    const { user } = await openEditor(200, '유효성 테스트 템플릿');
+
+    await user.clear(nameInput());
+    await waitFor(() => expect(screen.getByRole('button', { name: '저장' })).toBeDisabled());
+    expect(screen.getByText('이름을 입력해주세요.')).toBeInTheDocument();
+
+    await fill(user, nameInput(), '수정된 템플릿 이름');
+    await waitFor(() => expect(screen.getByRole('button', { name: '저장' })).toBeEnabled());
+  });
+
+  it('서버가 400 을 돌려주면 오류 토스트가 뜬다', async () => {
+    const put = captureRequests('put', '/proactive/templates/202', () => HttpResponse.json({ message: '템플릿 이름은 필수입니다.' }, { status: 400 }));
+    const { user } = await openEditor(202, '서버 검증 테스트', {}, { handlers: [put.handler] });
+
+    await fill(user, nameInput(), '서버에서 거부될 이름');
+    await user.click(screen.getByRole('button', { name: '저장' }));
+
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    await findToast('템플릿 이름은 필수입니다.');
+  });
+
+  it('설명·작성 스타일을 비우고 저장하면 빈 값으로 보내 지워진다 (WD-135)', async () => {
+    // 예전에는 비운 필드를 아예 빼고 보내 서버가 「바꾸지 않음」으로 받아 옛 값이 남았다
+    const put = captureRequests('put', '/proactive/templates/210', () => new HttpResponse(null, { status: 204 }));
+    const { user } = await openEditor(210, '비우기 양식', { description: '테스트 설명', style: '간결하게' }, { handlers: [put.handler] });
+    expect(descInput()).toHaveValue('테스트 설명');
+    expect(styleInput()).toHaveValue('간결하게');
+
+    await user.clear(descInput());
+    await user.clear(styleInput());
+    await user.click(screen.getByRole('button', { name: '저장' }));
+
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(put.calls[0].body).toMatchObject({ name: '비우기 양식', description: '', style: '' });
+    await findToast('리포트 양식이 수정되었습니다.');
+  });
+
+  it('새 양식에 공백만 입력하면 안내가 보이고 만들기가 꺼지며 요청이 나가지 않는다 (WD-501)', async () => {
+    const post = captureRequests('post', '/proactive/templates');
+    const view = renderTemplate('/ai-insights/templates/new', { handlers: [post.handler] });
+    await screen.findByRole('heading', { name: '새 리포트 양식' });
+
+    await fill(view.user, nameInput(), '   ');
+
+    expect(await screen.findByText('이름을 입력해주세요.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: '만들기' })).toBeDisabled());
+    await expectNoRequest(post.calls);
+  });
+
+  it('기존 양식 이름을 공백으로 바꾸면 안내가 보이고 저장이 꺼지며 요청이 나가지 않는다 (WD-501)', async () => {
+    const put = captureRequests('put', '/proactive/templates/501');
+    const { user } = await openEditor(501, '공백 검증 양식', {}, { handlers: [put.handler] });
+
+    await fill(user, nameInput(), '   ');
+
+    expect(await screen.findByText('이름을 입력해주세요.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: '저장' })).toBeDisabled());
+    await expectNoRequest(put.calls);
+  });
+
+  it('서버가 이름 필드 오류(400 errors.name)를 주면 이름 칸 아래에 문구가 보이고 토스트는 없다 (WD-501)', async () => {
+    const put = captureRequests('put', '/proactive/templates/502', () =>
+      HttpResponse.json({ status: 400, message: '입력값 검증에 실패했습니다.', errors: { name: '템플릿 이름은 필수입니다.' } }, { status: 400 }),
+    );
+    const { user } = await openEditor(502, '서버 필드 오류 양식', {}, { handlers: [put.handler] });
+
+    await fill(user, nameInput(), '서버가 거부할 이름');
+    await user.click(screen.getByRole('button', { name: '저장' }));
+
+    const field = nameInput().closest('div.space-y-2') as HTMLElement;
+    expect(await within(field).findByText('템플릿 이름은 필수입니다.')).toBeInTheDocument();
+    await expectNoToast();
+  });
+
+  it('이름 앞뒤 공백은 잘라서 저장 요청에 보낸다 (WD-501)', async () => {
+    const put = captureRequests('put', '/proactive/templates/503', () => HttpResponse.json({ updatedAt: '2026-12-12T00:00:00' }));
+    const { user } = await openEditor(503, '공백 정리 양식', {}, { handlers: [put.handler] });
+
+    await fill(user, nameInput(), '  새 이름 양식  ');
+    await user.click(screen.getByRole('button', { name: '저장' }));
+
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(put.calls[0].body).toMatchObject({ name: '새 이름 양식' });
+  });
+});
+
+// 저장 차단 로직은 CodeMirror 문서 변경(dispatch)으로 확인한다 — 실제 키 입력은 E2E template-detail.spec.ts(@input)가 지킨다.
+describe('양식 상세 — 섹션 Key 검증·삭제 (#361)', () => {
+  it('그룹 하위의 불량 key 는 저장을 막고 토스트로 알린다', async () => {
+    const put = captureRequests('put', '/proactive/templates/61');
+    const { user } = await openEditor(61, '중첩키 검증 템플릿', { sections: [] }, { handlers: [put.handler] });
+    const editor = await openJsonTab(user);
+    // WD-420: 코드 편집 칸에 접근 가능한 이름이 있다(위 textbox 조회가 그 이름으로 찾는다)
+    replaceJson(editor, '{"sections":[{"key":"grp","type":"group","label":"그룹","children":[{"key":"BAD KEY!","type":"text","label":"불량키"}]}],"output_format":"markdown"}');
+
+    await user.click(screen.getByRole('button', { name: '저장' }));
+
+    await findToast('섹션 Key "BAD KEY!"가 올바르지 않습니다');
+    await expectNoRequest(put.calls);
+  });
+
+  it('그룹 하위와 최상위에 걸친 중복 key 는 저장을 막는다', async () => {
+    const put = captureRequests('put', '/proactive/templates/62');
+    const { user } = await openEditor(62, '중복키 검증 템플릿', { sections: [] }, { handlers: [put.handler] });
+    const editor = await openJsonTab(user);
+    replaceJson(
+      editor,
+      '{"sections":[{"key":"summary","type":"text","label":"요약"},{"key":"grp","type":"group","label":"그룹","children":[{"key":"summary","type":"text","label":"중복키"}]}],"output_format":"markdown"}',
+    );
+
+    await user.click(screen.getByRole('button', { name: '저장' }));
+
+    await findToast('섹션 Key가 중복되었습니다: "summary"');
+    await expectNoRequest(put.calls);
+  });
+
+  it('중복 key 가 이미 저장된 양식에서 그룹 하위 섹션만 지워지고 최상위 섹션은 남는다', async () => {
+    const { user } = await openEditor(63, '중복키 잔존 템플릿', {
+      sections: [
+        createTemplateSection({ key: 'summary', type: 'text', label: '최상위 요약' }),
+        { ...createTemplateSection({ key: 'grp', type: 'group', label: '그룹' }), children: [createTemplateSection({ key: 'summary', type: 'text', label: '그룹 하위 중복키' })] },
+      ],
+    });
+    expect(screen.getAllByTestId('section-tree-item')).toHaveLength(3);
+
+    await user.click(screen.getByRole('button', { name: '그룹 하위 중복키 섹션 삭제' }));
+    // WD-1382: 삭제는 확인 창을 거친다
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '삭제' }));
+
+    await waitFor(() => expect(screen.getAllByTestId('section-tree-item')).toHaveLength(2));
+    expect(screen.getAllByTestId('section-tree-item').filter((el) => el.textContent?.includes('최상위 요약'))).toHaveLength(1);
+    expect(screen.getAllByTestId('section-tree-item').filter((el) => el.textContent?.includes('그룹 하위 중복키'))).toHaveLength(0);
+
+    // 실제 데이터(JSON 탭)에서도 최상위 요약이 살아 있어야 한다 — 여기가 무음 유실 지점이었다
+    const editor = await openJsonTab(user);
+    const parsed = JSON.parse((EditorView.findFromDOM(editor) as EditorView).state.doc.toString());
+    expect(parsed.sections).toHaveLength(2);
+    expect(parsed.sections[0].label).toBe('최상위 요약');
+    expect(parsed.sections[1].children ?? []).toHaveLength(0);
+  });
+});
+
+describe('양식 편집 — 동시 편집 충돌(낙관적 잠금) (WD-364)', () => {
+  /** 서버 버전 — 마이크로초까지 있는 문자열을 그대로 되돌려 보내는지 보려고 소수점 6자리를 쓴다 */
+  const V1 = '2026-10-30T10:00:00.123456';
+
+  /** 버전을 가진 가짜 양식 서버. PUT 의 기준 버전이 다르면 409 EDIT_CONFLICT, 같거나 없으면 반영하고 새 버전만 돌려준다 */
+  function versionedServer() {
+    const state = { version: V1, seq: 1, description: 'base-desc', style: 'base-style', puts: [] as UpdateReportTemplateRequest[] };
+    const detail = () => createTemplate({ id: 210, name: '버전 양식', builtin: false, description: state.description, style: state.style, updatedAt: state.version });
+    const handlers = [
+      http.get(PROACTIVE + '/templates/210', () => HttpResponse.json(detail())),
+      http.get(PROACTIVE + '/templates', () => HttpResponse.json([detail()])),
+      http.get(PROACTIVE + '/jobs', () => HttpResponse.json([])),
+      http.put(PROACTIVE + '/templates/210', async ({ request }) => {
+        const body = (await request.json()) as UpdateReportTemplateRequest;
+        state.puts.push(body);
+        if ('expectedUpdatedAt' in body && body.expectedUpdatedAt !== state.version) {
+          return HttpResponse.json(
+            { status: 409, code: 'EDIT_CONFLICT', message: '이 리포트 양식은 편집을 시작한 뒤 다른 곳에서 변경되었습니다. 다시 불러온 뒤 저장하세요.' },
+            { status: 409 },
+          );
+        }
+        state.description = body.description ?? state.description;
+        state.style = body.style ?? state.style;
+        state.seq += 1;
+        state.version = '2026-10-30T10:00:0' + state.seq + '.111111';
+        return HttpResponse.json({ updatedAt: state.version });
+      }),
+    ];
+    /** 다른 탭(다른 사람)이 먼저 저장했다 — 서버 내용(설명·작성 스타일)과 버전이 바뀐다 */
+    const otherTabSaves = (desc: string, style: string) => {
+      state.description = desc;
+      state.style = style;
+      state.seq += 1;
+      state.version = '2026-10-30T10:00:0' + state.seq + '.654321';
+    };
+    return { state, handlers, otherTabSaves };
+  }
+
+  const conflictDialog = () => screen.findByRole('alertdialog', { name: '다른 곳에서 먼저 변경되었습니다' });
+  const save = () => screen.getByRole('button', { name: '저장' });
+
+  /** 상세를 열고 편집 모드로 들어가 설명을 바꾼다 */
+  async function openAndEdit(server: ReturnType<typeof versionedServer>, value: string, extra: RequestHandler[] = []) {
+    const view = renderAiInsight(<ReportTemplateDetailPage />, {
+      path: '/ai-insights/templates/210',
+      route: DETAIL_ROUTE,
+      handlers: [...extra, ...server.handlers],
+    });
+    await view.user.click(await screen.findByRole('button', { name: '편집' }));
+    await screen.findByPlaceholderText('리포트 양식 이름');
+    await fill(view.user, descInput(), value);
+    return view;
+  }
+
+  it('저장 요청이 상세의 updatedAt 을 그대로 싣고, 응답의 새 버전으로 이어 저장해도 충돌하지 않는다', async () => {
+    const server = versionedServer();
+    const view = await openAndEdit(server, 'first');
+    await view.user.click(save());
+    await waitFor(() => expect(server.state.puts).toHaveLength(1));
+    // 서버가 준 문자열 그대로(마이크로초 포함) — Date 로 바꾸면 잘려서 매번 충돌한다
+    expect(server.state.puts[0].expectedUpdatedAt).toBe(V1);
+    await findToast('리포트 양식이 수정되었습니다.');
+    await screen.findByRole('button', { name: '편집' });
+
+    // 바로 다시 고쳐 저장 — 기준은 저장 응답의 새 버전이어야 한다(자기 저장과 충돌하지 않는다)
+    const afterFirst = server.state.version;
+    await view.user.click(screen.getByRole('button', { name: '편집' }));
+    await screen.findByPlaceholderText('리포트 양식 이름');
+    await fill(view.user, descInput(), 'second');
+    await view.user.click(save());
+    await waitFor(() => expect(server.state.puts).toHaveLength(2));
+    expect(server.state.puts[1].expectedUpdatedAt).toBe(afterFirst);
+    await screen.findByRole('button', { name: '편집' });
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(server.state.description).toBe('second');
+  });
+
+  it('다른 탭이 먼저 저장했으면 충돌 창이 뜨고, 「내 변경으로 덮어쓰기」는 같은 내용을 기준 버전 없이 다시 보낸다', async () => {
+    const server = versionedServer();
+    const view = await openAndEdit(server, 'mine');
+    server.otherTabSaves('other-tab', 'other-style');
+    await view.user.click(save());
+
+    const dialog = await conflictDialog();
+    expect(dialog).toHaveTextContent('이 리포트 양식은 편집을 시작한 뒤 다른 사용자 또는 다른 탭에서 변경되었습니다');
+    expect(server.state.puts[0].expectedUpdatedAt).toBe(V1);
+    expect(server.state.description).toBe('other-tab');
+    // 편집 모드는 그대로 — 내 변경이 화면에 남아 있다
+    expect(descInput()).toHaveValue('mine');
+
+    await view.user.click(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+    await waitFor(() => expect(server.state.puts).toHaveLength(2));
+    expect('expectedUpdatedAt' in server.state.puts[1]).toBe(false);
+    // 기준 버전만 빠지고 나머지(섹션 포함)는 첫 저장과 같다
+    expect(server.state.puts[1]).toEqual({ ...server.state.puts[0], expectedUpdatedAt: undefined });
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    await screen.findByRole('button', { name: '편집' });
+    expect(server.state.description).toBe('mine');
+  });
+
+  it('「다시 불러오기」는 내 변경을 버리고 설명·작성 스타일을 최신으로 바꾸며(편집 모드 유지), 이어 저장하면 최신 버전을 보낸다', async () => {
+    const server = versionedServer();
+    const view = await openAndEdit(server, 'mine');
+    await fill(view.user, styleInput(), 'my-style');
+    server.otherTabSaves('other-tab', 'other-style');
+    await view.user.click(save());
+
+    const dialog = await conflictDialog();
+    await view.user.click(within(dialog).getByRole('button', { name: '다시 불러오기' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(save()).toBeInTheDocument();
+    await waitFor(() => expect(descInput()).toHaveValue('other-tab'));
+    // 스타일은 편집 중 재조회로 바뀌지 않는 상태라 따로 채워져야 한다
+    expect(styleInput()).toHaveValue('other-style');
+
+    const latest = server.state.version;
+    await fill(view.user, descInput(), 'after-reload');
+    await view.user.click(save());
+    await waitFor(() => expect(server.state.puts).toHaveLength(2));
+    expect(server.state.puts[1].expectedUpdatedAt).toBe(latest);
+    expect(server.state.puts[1].style).toBe('other-style');
+    await screen.findByRole('button', { name: '편집' });
+    expect(server.state.description).toBe('after-reload');
+  });
+
+  it('캐시가 있는 채로 다시 들어온 상세(앱 안 이동)도 기준 버전과 섹션을 채워 보낸다', async () => {
+    // 상세 캐시가 이미 있으면 첫 렌더의 양식이 이전 값 추적 초깃값과 같아 섹션·기준 버전 채우기를 건너뛰었다 —
+    // 기준 버전이 null 로 나가 서버가 비교하지 않고(조용한 덮어쓰기), 섹션도 빈 배열로 나가 통째로 지워질 수 있었다.
+    const server = versionedServer();
+    const view = renderAiInsight(
+      <>
+        <nav>
+          <Link to="/ai-insights/jobs">작업 목록</Link>
+          <Link to="/ai-insights/templates/210">양식 210</Link>
+        </nav>
+        <Routes>
+          <Route path="/ai-insights/jobs" element={<p>작업 목록 화면</p>} />
+          <Route path={DETAIL_ROUTE} element={<ReportTemplateDetailPage />} />
+        </Routes>
+      </>,
+      { path: '/ai-insights/templates/210', handlers: server.handlers },
+    );
+    await screen.findByRole('heading', { name: '버전 양식' });
+
+    // 새로고침 없이 앱 안에서 다른 화면으로 갔다가 같은 양식으로 돌아온다
+    await view.user.click(screen.getByRole('link', { name: '작업 목록' }));
+    await screen.findByText('작업 목록 화면');
+    await view.user.click(screen.getByRole('link', { name: '양식 210' }));
+    await screen.findByRole('heading', { name: '버전 양식' });
+
+    await view.user.click(await screen.findByRole('button', { name: '편집' }));
+    await screen.findByPlaceholderText('리포트 양식 이름');
+    await fill(view.user, descInput(), 'revisit');
+    await view.user.click(save());
+    await waitFor(() => expect(server.state.puts).toHaveLength(1));
+    expect(server.state.puts[0].expectedUpdatedAt).toBe(V1);
+    // 섹션도 서버 값 그대로 실려야 한다(빈 배열이면 저장이 섹션을 지운다)
+    expect(server.state.puts[0].sections?.length).toBe(2);
+  });
+
+  it('코드 없는 409 는 충돌 창이 아니라 서버 문구 토스트로 안내한다', async () => {
+    const server = versionedServer();
+    const view = await openAndEdit(server, 'mine', [
+      http.put(PROACTIVE + '/templates/210', () => HttpResponse.json({ status: 409, message: '같은 이름의 양식이 이미 있습니다.' }, { status: 409 })),
+    ]);
+
+    await view.user.click(save());
+
+    await findToast('같은 이름의 양식이 이미 있습니다.');
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+});
+
+describe('양식 이름 필수 표시와 만들기 안내 (WD-812)', () => {
+  const HINT = '이름을 입력하면 만들 수 있습니다.';
+
+  it('새 양식: 이름 라벨에 * 가 있고, 비어 있으면 안내가 보이며 이름 칸에 이어진다', async () => {
+    renderTemplate('/ai-insights/templates/new');
+
+    await screen.findByRole('heading', { name: '새 리포트 양식' });
+    expect(document.querySelector('label[for="tpl-name"]')).toHaveTextContent('*');
+    expect(screen.getByText(HINT)).toBeInTheDocument();
+    expect(nameInput().getAttribute('aria-describedby')).toMatch(/tpl-name-hint/);
+    expect(screen.getByRole('button', { name: '만들기' })).toBeDisabled();
+  });
+
+  it('새 양식: 이름을 넣으면 안내가 사라지고 만들기가 켜지며, 누르면 입력한 이름으로 한 번 요청한다', async () => {
+    const post = captureRequests('post', '/proactive/templates', () => HttpResponse.json(createTemplate({ id: 99, name: '월간 리포트', builtin: false })));
+    const view = renderTemplate('/ai-insights/templates/new', { handlers: [post.handler, http.get(PROACTIVE + '/templates/99', () => HttpResponse.json(createTemplate({ id: 99, name: '월간 리포트', builtin: false })))] });
+    await screen.findByRole('heading', { name: '새 리포트 양식' });
+
+    await fill(view.user, nameInput(), '월간 리포트');
+    await waitFor(() => expect(screen.queryByText(HINT)).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('button', { name: '만들기' })).toBeEnabled());
+
+    await view.user.click(screen.getByRole('button', { name: '만들기' }));
+    await waitFor(() => expect(post.calls).toHaveLength(1));
+    expect(post.calls[0].body).toMatchObject({ name: '월간 리포트' });
+  });
+
+  it('새 양식: 이름을 넣었다가 지우면 안내 대신 오류 문구만 보인다', async () => {
+    const view = renderTemplate('/ai-insights/templates/new');
+    await screen.findByRole('heading', { name: '새 리포트 양식' });
+
+    await fill(view.user, nameInput(), '월간 리포트');
+    await view.user.clear(nameInput());
+
+    expect(await screen.findByText('이름을 입력해주세요.')).toBeInTheDocument();
+    expect(screen.queryByText(HINT)).not.toBeInTheDocument();
+  });
+
+  it('기존 양식 편집 모드: 이름 라벨에 * 는 있고 안내는 없다', async () => {
+    await openEditor(1, '기본 리포트 템플릿');
+
+    expect(document.querySelector('label[for="tpl-name"]')).toHaveTextContent('*');
+    expect(screen.queryByText(HINT)).not.toBeInTheDocument();
+  });
+});
+
+describe('양식 섹션 지시 — 데이터에 없는 값 요구 안내 (WD-774)', () => {
+  const BASE_DESCRIPTION = '이 지시는 AI 프롬프트에 포함되어 섹션 내용 생성을 안내합니다. ' + REPORT_NUMBER_SOURCE_GUIDE;
+  const instructionField = () => screen.getByLabelText('AI 지시 (Instruction)');
+  const unsupportedHint = () => screen.queryByTestId('instruction-unsupported-hint');
+
+  /** 새 양식에서 Text 섹션을 하나 추가한다 — 추가한 섹션이 바로 선택돼 속성 편집기가 열린다 */
+  async function openNewWithTextSection(handlers: RequestHandler[] = []) {
+    const view = renderTemplate('/ai-insights/templates/new', { handlers });
+    await screen.findByRole('heading', { name: '새 리포트 양식' });
+    await view.user.click(screen.getByRole('button', { name: /섹션 추가/ }));
+    await view.user.click(await screen.findByRole('menuitem', { name: /Text/ }));
+    await screen.findByText(/key:\s*text_1/);
+    return view;
+  }
+
+  it('새 양식에서 섹션을 추가하면 AI 지시 아래에 수치 출처 안내가 보이고 입력 칸 설명에 연결된다', async () => {
+    await openNewWithTextSection();
+
+    expect(instructionField()).toBeInTheDocument();
+    expect(screen.getByText(REPORT_NUMBER_SOURCE_GUIDE)).toBeInTheDocument();
+    expect(instructionField()).toHaveAccessibleDescription(BASE_DESCRIPTION);
+    expect(unsupportedHint()).not.toBeInTheDocument();
+  });
+
+  it('지시에 「목표 대비 달성률」을 쓰면 찾은 낱말로 주의 문구가 뜨고, 낱말을 지우면 사라진다', async () => {
+    const { user } = await openNewWithTextSection();
+
+    await fill(user, instructionField(), '목표 대비 달성률');
+
+    const hint = await screen.findByTestId('instruction-unsupported-hint');
+    expect(hint).toHaveTextContent(formatUnsupportedValueHint(['목표', '달성률']));
+    expect(hint.textContent).toBe(formatUnsupportedValueHint(['목표', '달성률']));
+    expect(hint).toHaveTextContent('「데이터 없음」으로 나오거나 출처 미확인 경고가 붙습니다.');
+    // 입력 중 바뀐 상태를 읽기 프로그램이 정중하게(polite) 알린다
+    expect(screen.getAllByRole('status').filter((el) => el.contains(hint))).toHaveLength(1);
+    expect(instructionField()).toHaveAccessibleDescription(/「목표」·「달성률」 같은 값이 있습니다/);
+
+    await fill(user, instructionField(), '이번 주 처리 건수를 요약');
+    await waitFor(() => expect(unsupportedHint()).not.toBeInTheDocument());
+    expect(instructionField()).toHaveAccessibleDescription(BASE_DESCRIPTION);
+  });
+
+  it('그 값을 쓰지 말라는 금지 문장(「목표 수치는 쓰지 마세요.」)에는 주의 문구가 뜨지 않는다', async () => {
+    const { user } = await openNewWithTextSection();
+
+    // 먼저 주의가 뜨는 지시로 문구가 실제로 그려지는 상태를 확인한 뒤 금지 문장으로 바꾼다 — 처음부터 없던 것과 구분한다
+    await fill(user, instructionField(), '목표 수치를 보여 주세요.');
+    expect((await screen.findByTestId('instruction-unsupported-hint')).textContent).toBe(formatUnsupportedValueHint(['목표']));
+
+    await fill(user, instructionField(), '목표 수치는 쓰지 마세요.');
+    await waitFor(() => expect(unsupportedHint()).not.toBeInTheDocument());
+    expect(screen.getByText(REPORT_NUMBER_SOURCE_GUIDE)).toBeInTheDocument();
+    expect(instructionField()).toHaveAccessibleDescription(BASE_DESCRIPTION);
+  });
+
+  it('주의 문구가 떠 있어도 새 양식 저장(POST)이 나가고 지시가 그대로 실린다', async () => {
+    const created = createTemplate({ id: 774, name: '달성률 양식', builtin: false });
+    const post = captureRequests('post', '/proactive/templates', () => HttpResponse.json(created));
+    const { user, location } = await openNewWithTextSection([post.handler, http.get(PROACTIVE + '/templates/774', () => HttpResponse.json(created))]);
+
+    await fill(user, nameInput(), '달성률 양식');
+    await fill(user, instructionField(), '목표 대비 달성률을 표로 정리');
+    expect(await screen.findByTestId('instruction-unsupported-hint')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '만들기' }));
+
+    await waitFor(() => expect(post.calls).toHaveLength(1));
+    expect(post.calls[0].body).toMatchObject({
+      name: '달성률 양식',
+      sections: [{ key: 'text_1', type: 'text', instruction: '목표 대비 달성률을 표로 정리' }],
+    });
+    await waitFor(() => expect(location()).toBe('/ai-insights/templates/774'));
+  });
+
+  it('저장된 지시에 주의 낱말이 있으면 편집 화면에서 바로 보이고, 수정 저장(PUT)도 막지 않는다', async () => {
+    const sections = [createTemplateSection({ key: 'outlook', type: 'text', label: '전망 섹션', instruction: '다음 달 예측과 전망을 쓰세요.' })];
+    const put = captureRequests('put', '/proactive/templates/775', () => HttpResponse.json({ updatedAt: '2026-12-12T00:00:00' }));
+    const { user } = await openEditor(775, '지시 안내 양식', { sections }, { handlers: [put.handler] });
+
+    await user.click(screen.getAllByText('전망 섹션')[0]);
+    // 낱말은 지시에 처음 나온 순서(예측 → 전망)로 보인다
+    expect((await screen.findByTestId('instruction-unsupported-hint')).textContent).toBe(formatUnsupportedValueHint(['예측', '전망']));
+
+    await user.click(screen.getByRole('button', { name: '저장' }));
+
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(put.calls[0].body).toMatchObject({ sections: [{ key: 'outlook', instruction: '다음 달 예측과 전망을 쓰세요.' }] });
+  });
+
+  it('정적(고정 텍스트) 섹션에는 지시 칸이 없으므로 수치 출처 안내·주의 문구도 없다', async () => {
+    const { user } = await openEditor(776, '지시 안내 양식', {
+      sections: [
+        // 고정 텍스트에 주의 낱말이 있어도 AI 가 채우지 않으므로 안내하지 않는다
+        createTemplateSection({ key: 'notice', type: 'text', label: '고정 안내', static: true, content: '올해 목표는 별도 문서를 참고하세요.', instruction: undefined }),
+      ],
+    });
+
+    await user.click(screen.getAllByText('고정 안내')[0]);
+
+    expect(await screen.findByLabelText('고정 텍스트')).toHaveValue('올해 목표는 별도 문서를 참고하세요.');
+    expect(screen.queryByLabelText('AI 지시 (Instruction)')).not.toBeInTheDocument();
+    expect(screen.queryByText(REPORT_NUMBER_SOURCE_GUIDE)).not.toBeInTheDocument();
+    expect(unsupportedHint()).not.toBeInTheDocument();
+  });
+});
+
+describe('양식 섹션 타입 아이콘 (WD-893)', () => {
+  /** 영역 안에 이모지(Extended_Pictographic)가 하나도 없음을 단언한다 */
+  function expectNoEmoji(el: HTMLElement) {
+    expect((el.textContent ?? '').match(/\p{Extended_Pictographic}/gu) ?? []).toEqual([]);
+  }
+  const hiddenSvgs = (el: Element) => el.querySelectorAll('svg[aria-hidden="true"]');
+
+  it('미리보기 섹션 헤더가 이모지 대신 svg 아이콘을 쓰고 알 수 없는 타입은 아이콘이 없다', async () => {
+    renderTemplate('/ai-insights/templates/1', {
+      template: createTemplate({
+        id: 1,
+        builtin: true,
+        sections: [
+          createTemplateSection({ key: 'a', type: 'text', label: '텍스트 요약' }),
+          createTemplateSection({ key: 'b', type: 'cards', label: 'KPI 지표' }),
+          createTemplateSection({ key: 'g', type: 'group', label: '그룹 A', children: [createTemplateSection({ key: 'c', type: 'list', label: '하위 목록' })] }),
+          createTemplateSection({ key: 'u', type: 'unknown_type' as never, label: '알 수 없는 섹션' }),
+        ],
+      }),
+    });
+
+    const heading = await screen.findByRole('heading', { name: '섹션 구조 미리보기' });
+    const card = heading.closest('[data-slot="card"]') as HTMLElement;
+    const textLabel = await within(card).findByText('텍스트 요약');
+    expectNoEmoji(card);
+    expect(hiddenSvgs(textLabel.parentElement as Element)).toHaveLength(1);
+    expect(hiddenSvgs(within(card).getByText('그룹 A').parentElement as Element)).toHaveLength(1);
+    const unknownLabel = within(card).getByText('알 수 없는 섹션');
+    expect(hiddenSvgs(unknownLabel.parentElement as Element)).toHaveLength(0);
+  });
+
+  it('섹션 추가 메뉴 항목이 svg 아이콘 + 라벨 접근 이름을 갖는다', async () => {
+    const view = renderTemplate('/ai-insights/templates/new');
+    await screen.findByRole('heading', { name: '새 리포트 양식' });
+
+    await view.user.click(screen.getByRole('button', { name: '섹션 추가' }));
+    for (const name of ['Text', 'Cards', 'Divider']) {
+      const item = await screen.findByRole('menuitem', { name });
+      expect(hiddenSvgs(item)).toHaveLength(1);
+    }
+    expectNoEmoji(screen.getByRole('menu'));
+  });
+
+  it('편집 트리·타입 선택·타입 가이드·하위 추가 메뉴에 이모지가 없다', async () => {
+    const { user } = await openEditor(1, '아이콘 양식', {
+      sections: [
+        createTemplateSection({ key: 'sum', type: 'text', label: '요약 섹션', required: false }),
+        // 하위 추가 드롭다운은 group 섹션 줄에만 있어 그룹을 함께 둔다
+        createTemplateSection({ key: 'grp', type: 'group', label: '묶음 섹션', children: [] }),
+      ],
+    });
+
+    const treeRow = screen.getAllByText('요약 섹션')[0].parentElement as HTMLElement;
+    // 트리 줄에는 드래그·추가·삭제 아이콘도 있어 text 타입 아이콘(lucide-type)만 센다
+    expect(treeRow.querySelectorAll('svg.lucide-type[aria-hidden="true"]')).toHaveLength(1);
+    expectNoEmoji(treeRow);
+    await user.click(screen.getAllByText('요약 섹션')[0]);
+
+    const typeCombo = await screen.findByRole('combobox', { name: '타입' });
+    expect(typeCombo).toHaveTextContent('Text');
+    expectNoEmoji(typeCombo);
+
+    const guide = screen.getByText('타입 가이드').parentElement as HTMLElement;
+    expect(hiddenSvgs(guide)).toHaveLength(1);
+    expectNoEmoji(guide);
+
+    const groupRow = screen.getAllByText('묶음 섹션')[0].parentElement as HTMLElement;
+    await user.click(within(groupRow).getByRole('button', { name: '하위 섹션 추가' }));
+    const items = await screen.findAllByRole('menuitem');
+    expect(items.length).toBeGreaterThan(0);
+    for (const item of items) expect(hiddenSvgs(item)).toHaveLength(1);
+    expectNoEmoji(screen.getByRole('menu'));
+  });
+
+  it('JSON 탭 섹션 추가 버튼에 이모지가 없다', async () => {
+    const { user } = await openEditor(1, '아이콘 JSON 양식');
+    await openJsonTab(user);
+
+    const toolbar = screen.getByText('섹션 추가:').parentElement as HTMLElement;
+    expect(within(toolbar).getByRole('button', { name: 'Text' }).querySelectorAll('svg')).toHaveLength(1);
+    expectNoEmoji(toolbar);
+  });
+
+  it('미리보기 alert·chart·recommendation 플레이스홀더가 lucide 아이콘을 쓴다', async () => {
+    renderTemplate('/ai-insights/templates/1', {
+      template: createTemplate({
+        id: 1,
+        builtin: true,
+        sections: [
+          createTemplateSection({ key: 'al', type: 'alert', label: '경고' }),
+          createTemplateSection({ key: 'ch', type: 'chart', label: '차트 분석' }),
+          createTemplateSection({ key: 're', type: 'recommendation', label: '권고' }),
+        ],
+      }),
+    });
+
+    const heading = await screen.findByRole('heading', { name: '섹션 구조 미리보기' });
+    const preview = heading.closest('[data-slot="card"]') as HTMLElement;
+    await within(preview).findByText('경고');
+    expectNoEmoji(preview);
+    expect(within(preview).getByText('차트 영역')).toBeInTheDocument();
+
+    // 섹션 카드마다 svg 2개 = 헤더 아이콘 + 플레이스홀더 아이콘
+    for (const label of ['경고', '차트 분석', '권고']) {
+      const sectionCard = within(preview).getAllByTestId('section-preview-card').find((el) => el.textContent?.includes(label)) as HTMLElement;
+      expect(hiddenSvgs(sectionCard)).toHaveLength(2);
+    }
+  });
+});
+
+describe('양식 상세 — 양식이 많을 때 (WD-1321)', () => {
+  it('단건 조회가 오면 전체 목록(여러 페이지)이 끝나기 전에도 상세를 그린다', async () => {
+    // 목록 page 1 이 끝나지 않아도 단건 조회 결과로 화면을 그려야 한다 — 양식이 많을수록 목록 읽기가 길어진다
+    const gate = createGate();
+    const all = Array.from({ length: 263 }, (_, i) => createTemplate({ id: 100 + i, name: 'zzcap' + i, builtin: false }));
+    try {
+      renderAiInsight(<ReportTemplateDetailPage />, {
+        path: '/ai-insights/templates/250',
+        route: DETAIL_ROUTE,
+        handlers: [
+          http.get(PROACTIVE + '/templates/250', () => HttpResponse.json(createTemplate({ id: 250, name: 'zzcap150', builtin: false }))),
+          http.get(PROACTIVE + '/templates', async ({ request }) => {
+            const params = new URL(request.url).searchParams;
+            const page = Number(params.get('page') ?? 0);
+            const size = Math.min(Number(params.get('size') ?? 50), 200);
+            // page 1 은 풀어 줄 때까지 응답하지 않는다
+            if (page === 1) await gate.promise;
+            return HttpResponse.json(all.slice(page * size, (page + 1) * size));
+          }),
+          http.get(PROACTIVE + '/jobs', () => HttpResponse.json([])),
+        ],
+      });
+
+      expect(await screen.findByRole('heading', { name: 'zzcap150' })).toBeInTheDocument();
+    } finally {
+      gate.release();
+    }
+  });
+});

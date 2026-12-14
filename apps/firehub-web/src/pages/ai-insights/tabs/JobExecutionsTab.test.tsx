@@ -12,6 +12,8 @@ import { authHandlers } from '@/test/msw/baseHandlers';
 import { renderScreen } from '@/test/renderScreen';
 
 import { createJobExecution } from '../../../../e2e/factories/ai-insight.factory';
+import { createLevelSummary } from '../../../../e2e/factories/security-level.factory';
+import { stubBrowserApis } from '../aiInsightsTest.test-helpers';
 import JobExecutionsTab from './JobExecutionsTab';
 
 const API = '/api/v1';
@@ -73,5 +75,22 @@ describe('JobExecutionsTab 발송 실패 표시 (WD-1508)', () => {
     const skipped = await findRow(14);
     expect(skipped.queryByText('보내지 못함')).not.toBeInTheDocument();
     expect(skipped.getByText('건너뜀')).toBeInTheDocument();
+  });
+});
+
+// WD-198 — 서버가 실행 응답에 securityLevel 을 싣는다 → 이력 행에 데이터셋과 같은 등급 배지. 등급 없는 실행은 배지가 없다(E2E report-security-level 에서 옮김, WD-1438)
+describe('JobExecutionsTab 리포트 등급 배지 (WD-198)', () => {
+  stubBrowserApis();
+
+  it('등급이 있는 실행 행에만 배지가 보이고 등급 없는 실행은 배지가 없다', async () => {
+    renderTab([
+      { ...createJobExecution({ id: 5, jobId: 1 }), securityLevel: createLevelSummary('민감') },
+      { ...createJobExecution({ id: 4, jobId: 1 }), securityLevel: null },
+    ]);
+
+    const leveled = await findRow(5);
+    expect(leveled.getByTestId('security-level-badge')).toHaveTextContent('민감');
+    const legacy = await findRow(4);
+    expect(legacy.queryByTestId('security-level-badge')).not.toBeInTheDocument();
   });
 });

@@ -11,6 +11,7 @@ import { pausePermissionsQuery } from '../../fixtures/permissions-offline.fixtur
  * WD-1234: 권한 조회가 오프라인으로 멈추면(pending + paused) TanStack Query v5 의 query.isLoading
  * (= isPending && isFetching)이 false 라 권한을 모르는데도 「권한 없음」으로 단정해,
  * 쓰기 권한자에게 조회 전용 안내가 뜨던 결함. 멈춘 동안은 안내를 띄우지 않고, 연결되면 실제 권한대로 그린다.
+ * 브라우저 오프라인 전환이 판정의 핵심이라 모두 @platform 으로 남긴다(WD-1438).
  */
 
 /** 양식 상세(id 2)가 그려진 뒤 권한 조회를 멈춘다 — 멈춘 채로 단건 화면이 이미 보이는 상황 */
@@ -20,8 +21,7 @@ async function pausePermissions(page: Page, permissions: string[]) {
   );
 }
 
-
-test.describe('리포트 양식 상세 — 권한 조회 오프라인 멈춤 (WD-1234)', () => {
+test.describe('리포트 양식 상세 — 권한 조회 오프라인 멈춤 (WD-1234)', { tag: '@platform' }, () => {
   test('쓰기 권한자 — 권한 조회가 멈춘 동안 조회 전용 안내를 띄우지 않고, 연결되면 편집·복제를 보인다', async ({
     authenticatedPage: page,
   }) => {

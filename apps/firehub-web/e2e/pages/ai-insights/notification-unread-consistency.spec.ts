@@ -47,7 +47,7 @@ async function mockPagedMessages(page: Page, total: number) {
 }
 
 test.describe('AI 알림 미읽음 수 일관성 (이슈 #351)', () => {
-  test('패널 배지가 헤더 벨과 같은 서버 전체 미읽음 수를 표시한다', async ({
+  test('패널 배지가 헤더 벨과 같은 서버 전체 미읽음 수를 표시한다', { tag: '@flow' }, async ({
     authenticatedPage: page,
   }) => {
     // 목록은 50건만 반환하지만 서버 전체 미읽음은 140건 — 수정 전 불일치가 나던 조건.
@@ -73,36 +73,4 @@ test.describe('AI 알림 미읽음 수 일관성 (이슈 #351)', () => {
     ).toBeVisible();
   });
 
-  test('"더 보기"로 50건 너머의 알림을 열람할 수 있다', async ({ authenticatedPage: page }) => {
-    // setupJobListMocks가 unread-count를 0으로 덮으므로 반드시 먼저 호출한다(나중 등록이 우선).
-    await setupJobListMocks(page);
-    await mockPagedMessages(page, TOTAL_UNREAD);
-
-    await page.goto('/ai-insights/jobs');
-    await page.getByRole('button', { name: /안 읽은 AI 인사이트/ }).click();
-
-    const dialog = page.getByRole('dialog', { name: 'AI 인사이트 알림' });
-    await expect(dialog).toBeVisible();
-
-    // 목록 항목 전용 locator — '전체 읽음' 버튼의 이름에도 숫자가 들어가 이름 부분매칭은 충돌한다.
-    const item = (n: number) =>
-      dialog.getByRole('button', { name: `AI 인사이트: 알림 ${n} (안 읽음)`, exact: true });
-
-    // 첫 페이지 경계: 50번은 있고 51번은 없다.
-    await expect(item(50)).toBeAttached();
-    await expect(item(51)).toHaveCount(0);
-
-    // 더 보기 → 다음 50건이 실제로 붙는다(수정 전에는 버튼 자체가 없었다).
-    const more = dialog.getByRole('button', { name: '더 보기' });
-    await expect(more).toBeVisible();
-    await more.click();
-
-    await expect(item(51)).toBeAttached();
-    await expect(item(100)).toBeAttached();
-
-    // 마지막 페이지까지 가면 더 보기가 사라진다(140건 < 150).
-    await dialog.getByRole('button', { name: '더 보기' }).click();
-    await expect(item(140)).toBeAttached();
-    await expect(dialog.getByRole('button', { name: '더 보기' })).toHaveCount(0);
-  });
 });

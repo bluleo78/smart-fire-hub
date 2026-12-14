@@ -71,63 +71,9 @@ function deferred() {
   return { promise, resolve };
 }
 
-test.describe('「더 보기」 조회 실패 (WD-956)', () => {
+test.describe('「더 보기」 조회 실패 (WD-956)', { tag: '@input' }, () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await mockProactivePermissions(page);
-  });
-
-  async function setupReports(page: Page, failUntil40: number) {
-    await mockApi(page, 'GET', '/api/v1/proactive/jobs', [createJob({ id: 3 })]);
-    await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
-    return mockLimitedList(page, '/api/v1/proactive/reports', failUntil40, reportRows);
-  }
-
-  test('리포트 「더 보기」가 실패하면 보던 20건이 남고 실패가 알려지며 다시 시도로 이어 받는다 (WD-956)', async ({
-    authenticatedPage: page,
-  }) => {
-    // 첫 요청과 전역 재시도 1회가 실패하고 세 번째부터 성공한다
-    const counts = await setupReports(page, 2);
-    await page.goto('/ai-insights/reports');
-    await expect(page.getByRole('link', { name: '리포트 1', exact: true })).toBeVisible();
-
-    await page.getByRole('button', { name: '더 보기' }).click();
-
-    await expect(page.getByRole('alert')).toHaveText(FAIL_MESSAGE);
-    await expect(page.getByRole('link', { name: '리포트 1', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: '더 보기' })).toHaveCount(0);
-    // 첫 요청 + 전역 재시도 1회 = 실패 2번
-    expect(counts[40]).toBe(2);
-
-    await page.getByRole('button', { name: '다시 시도' }).click();
-
-    await expect(page.getByRole('link', { name: '리포트 21', exact: true })).toBeVisible();
-    await expect(page.getByRole('alert')).toHaveCount(0);
-    // 다시 시도는 요청을 하나만 보냈고 그 뒤 더 늘지 않는다
-    expect(counts[40]).toBe(3);
-    await page.waitForTimeout(500);
-    expect(counts[40]).toBe(3);
-  });
-
-  test('리포트 「더 보기」 다시 시도도 실패하면 안내와 보던 행이 그대로 남는다 (WD-956)', async ({
-    authenticatedPage: page,
-  }) => {
-    const counts = await setupReports(page, 99);
-    await page.goto('/ai-insights/reports');
-    await expect(page.getByRole('link', { name: '리포트 1', exact: true })).toBeVisible();
-
-    await page.getByRole('button', { name: '더 보기' }).click();
-    await expect(page.getByRole('alert')).toHaveText(FAIL_MESSAGE);
-    expect(counts[40]).toBe(2);
-
-    await page.getByRole('button', { name: '다시 시도' }).click();
-
-    // 다시 시도 한 번 = 요청 + 전역 재시도 1회, 모두 실패해 합계 4
-    await expect.poll(() => counts[40]).toBe(4);
-    await expect(page.getByRole('alert')).toHaveText(FAIL_MESSAGE);
-    await expect(page.getByRole('link', { name: '리포트 1', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: '다시 시도' })).toBeVisible();
-    await page.waitForTimeout(500);
-    expect(counts[40]).toBe(4);
   });
 
   test('리포트 「다시 시도」를 Enter 로 눌러 응답을 기다리는 동안 블록이 남고 초점을 유지하며 성공 뒤 사라진다 (WD-956 리뷰 후속)', async ({
@@ -156,33 +102,6 @@ test.describe('「더 보기」 조회 실패 (WD-956)', () => {
     gate.resolve();
     await expect(page.getByRole('link', { name: '리포트 21', exact: true })).toBeVisible();
     await expect(page.getByRole('alert')).toHaveCount(0);
-    await expect(page.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
-  });
-
-  test('작업을 바꾸면 이전 작업의 실행 이력 실패 안내가 남지 않는다 (WD-956 리뷰 후속)', async ({
-    authenticatedPage: page,
-  }) => {
-    await setupJobDetailMocks(page, 1);
-    await setupJobDetailMocks(page, 2);
-    await mockLimitedList(page, '/api/v1/proactive/jobs/1/executions', 99, executionRows);
-    // 같은 탭을 앱 안에서 옮긴다(페이지 재로드 없이) — 작업 상세가 캐시돼 있으면 로딩 화면이 탭을 내리지 않아 key 가 없으면 상태가 남는다.
-    const gotoJob = (id: number) =>
-      page.evaluate((jid) => {
-        window.history.pushState({}, '', `/ai-insights/jobs/${jid}?tab=executions`);
-        window.dispatchEvent(new PopStateEvent('popstate'));
-      }, id);
-    // B 작업(2)을 먼저 열어 캐시에 둔 뒤 A 작업(1)으로 옮긴다
-    await page.goto('/ai-insights/jobs/2?tab=executions');
-    await expect(page.getByRole('tab', { name: /실행 이력/ })).toBeVisible();
-    await gotoJob(1);
-    await expect(page.getByRole('link', { name: /\(.*\)$/ })).toHaveCount(20);
-    await page.getByRole('button', { name: '더 보기' }).click();
-    await expect(page.getByRole('alert')).toHaveText(FAIL_MESSAGE);
-
-    await gotoJob(2);
-    await expect(page).toHaveURL(/jobs\/2/);
-    await expect(page.getByRole('link', { name: /\(.*\)$/ })).toHaveCount(0);
-    await expect(page.getByRole('alert').filter({ hasText: FAIL_MESSAGE })).toHaveCount(0);
     await expect(page.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
   });
 
@@ -285,7 +204,7 @@ async function pressMoreWithKeyboard(page: Page) {
   await page.keyboard.press('Enter');
 }
 
-test.describe('실행 이력 「더 보기」 응답 대기 (WD-965)', () => {
+test.describe('실행 이력 「더 보기」 응답 대기 (WD-965)', { tag: '@input' }, () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await mockProactivePermissions(page);
   });
@@ -597,7 +516,7 @@ test.describe('실행 이력 「더 보기」 응답 대기 (WD-965)', () => {
     await expect(page.getByRole('alert')).toHaveCount(0);
   });
 
-  test('실행 이력 「더 보기」 오프라인에서 낡은 캐시로 보여도 성공으로 알리지 않고 잠긴 채 기다리며 연결 뒤 재조회 실패를 알린다 (WD-1019 리뷰)', async ({
+  test('실행 이력 「더 보기」 오프라인에서 낡은 캐시로 보여도 성공으로 알리지 않고 잠긴 채 기다리며 연결 뒤 재조회 실패를 알린다 (WD-1019 리뷰)', { tag: '@platform' }, async ({
     authenticatedPage: page,
   }) => {
     await page.clock.install();
@@ -671,51 +590,9 @@ test.describe('실행 이력 「더 보기」 응답 대기 (WD-965)', () => {
     await expect(page.getByTestId('executions-load-status')).toHaveText('더 불러올 실행 이력이 없습니다.');
   });
 
-  test('작업을 바꾸면 새 작업의 응답 전에 이전 작업의 실행 행이 한 순간도 보이지 않는다 (WD-965)', async ({
-    authenticatedPage: page,
-  }) => {
-    // 이 시험이 지키는 것: 작업 전환 시 새 작업은 이전 작업의 행을 보이지 않는다.
-    // 현재는 페이지의 key={jobId} 재마운트와 useJobExecutions 의 placeholderData jobId 가드 어느 쪽이든 이를 만족시킨다.
-    await setupJobDetailMocks(page, 1);
-    await setupJobDetailMocks(page, 2);
-    const gates: Record<number, Promise<void> | undefined> = {};
-    await mockLimitedList(page, '/api/v1/proactive/jobs/1/executions', 0, executionRows);
-    // 2번 작업은 실행 id 를 101 부터 다르게 두고, 응답을 시험이 풀 때까지 붙잡는다
-    const gate = deferred();
-    gates[20] = gate.promise;
-    await mockLimitedList(
-      page,
-      '/api/v1/proactive/jobs/2/executions',
-      0,
-      (n) =>
-        Array.from({ length: Math.min(n, 3) }, (_, i) =>
-          createJobExecution({ id: 101 + i, jobId: 2, startedAt: `2024-02-01T09:0${i}:00Z` }),
-        ),
-      gates,
-    );
-    await page.goto('/ai-insights/jobs/1?tab=executions');
-    await expect(page.locator('a[href*="/jobs/1/executions/"]')).toHaveCount(20);
-
-    // React Router 는 위치 변경을 startTransition 으로 적용하므로 URL 이 바뀐 직후엔 아직 1번 행이 남을 수 있다.
-    // 2번 탭이 마운트된 뒤에야 나가는 2번 실행 이력 요청을 기다린 다음에 즉시 확인한다.
-    const req = page.waitForRequest((r) => new URL(r.url()).pathname === '/api/v1/proactive/jobs/2/executions');
-    await page.evaluate(() => {
-      window.history.pushState({}, '', '/ai-insights/jobs/2?tab=executions');
-      window.dispatchEvent(new PopStateEvent('popstate'));
-    });
-    await expect(page).toHaveURL(/jobs\/2/);
-    await req;
-    // 2번 작업 응답 대기 중: 재시도 없는 즉시 확인(1번 행도, 아직 오지 않은 2번 행도 없다)
-    expect(await page.locator('a[href*="/jobs/1/executions/"]').count()).toBe(0);
-    expect(await page.locator('a[href*="/jobs/2/executions/"]').count()).toBe(0);
-
-    gate.resolve();
-    await expect(page.locator('a[href*="/jobs/2/executions/"]')).toHaveCount(3);
-    await expect(page.locator('a[href*="/jobs/1/executions/"]')).toHaveCount(0);
-  });
 });
 
-test.describe('리포트 「더 보기」 응답 대기 (WD-1016)', () => {
+test.describe('리포트 「더 보기」 응답 대기 (WD-1016)', { tag: '@input' }, () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await mockApi(page, 'GET', '/api/v1/proactive/jobs', [createJob({ id: 3 })]);
     await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
@@ -753,16 +630,6 @@ test.describe('리포트 「더 보기」 응답 대기 (WD-1016)', () => {
     await expect(more).toBeFocused();
     expect(counts[40]).toBe(1);
     expect(counts[60] ?? 0).toBe(0);
-  });
-
-  test('리포트 「더 보기」 응답이 끝 목록이면 버튼이 사라진다 (WD-1016)', async ({ authenticatedPage: page }) => {
-    await mockLimitedList(page, '/api/v1/proactive/reports', 0, (limit) => reportRows(Math.min(limit, 25)));
-    await page.goto('/ai-insights/reports');
-    const rows = page.getByRole('link', { name: /^리포트 \d+$/ });
-    await expect(rows).toHaveCount(20);
-    await page.getByRole('button', { name: '더 보기' }).click();
-    await expect(rows).toHaveCount(25);
-    await expect(page.getByRole('button', { name: '더 보기' })).toHaveCount(0);
   });
 
   // ── 응답 뒤 초점 이동·건수 안내 (WD-1032) — 실행 이력 WD-965 리뷰 후속·WD-1038 시험과 같은 규칙을 리포트 목록에서 확인한다 ──
@@ -876,7 +743,7 @@ test.describe('리포트 「더 보기」 응답 대기 (WD-1016)', () => {
  * 「더 보기」 오프라인 안내 E2E (WD-1035)
  * - 오프라인에서 「더 보기」를 누르면 보던 행을 지키고 버튼은 잠긴 채, 버튼 아래에 연결 대기 안내가 보이며 연결되면 사라진다.
  */
-test.describe('「더 보기」 오프라인 안내 (WD-1035)', () => {
+test.describe('「더 보기」 오프라인 안내 (WD-1035)', { tag: '@platform' }, () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await mockProactivePermissions(page);
   });
@@ -1083,7 +950,7 @@ test.describe('리포트 목록 「더 보기」 재조회 (WD-1037)', () => {
     return state;
   }
 
-  test('리포트 목록: 낡은 캐시로 먼저 보인 더 보기의 재조회가 500 이면 실패를 알리고 20건으로 돌아간다', async ({
+  test('리포트 목록: 낡은 캐시로 먼저 보인 더 보기의 재조회가 500 이면 실패를 알리고 20건으로 돌아간다', { tag: '@input' }, async ({
     authenticatedPage: page,
   }) => {
     await page.clock.install();
@@ -1115,35 +982,7 @@ test.describe('리포트 목록 「더 보기」 재조회 (WD-1037)', () => {
     await expect(rows).toHaveCount(20);
   });
 
-  test('리포트 목록: 오류 캐시로 다시 시도하면 요청이 나가고 성공하면 40건이 보인다', async ({
-    authenticatedPage: page,
-  }) => {
-    await page.clock.install();
-    const gate = deferred();
-    const state = await mockReports(page, (n) => n === 2 || n === 3, gate.promise);
-    await page.goto('/ai-insights/reports');
-    const rows = page.getByRole('link', { name: /^리포트 \d+$/ });
-    await expect(rows).toHaveCount(20);
-    await page.getByRole('button', { name: '더 보기' }).click();
-    await expect(rows).toHaveCount(40);
-    await makeReportCacheStale(page, rows);
-    await page.getByRole('button', { name: '더 보기' }).click();
-    await expect.poll(() => state.calls40).toBe(2);
-    gate.resolve();
-    await page.clock.fastForward(2_000);
-    await expect.poll(() => state.calls40).toBe(3);
-    await expect(page.getByRole('alert')).toHaveText(FAIL_MESSAGE);
-    await expect(rows).toHaveCount(20);
-
-    // 40 캐시는 이제 오류+데이터 — 다시 시도가 같은 렌더에서 접히지 않고 요청이 나가 40행을 받는다
-    const before = state.calls40;
-    await page.getByRole('button', { name: '다시 시도' }).click();
-    await expect.poll(() => state.calls40).toBeGreaterThan(before);
-    await expect(rows).toHaveCount(40);
-    await expect(page.getByRole('alert')).toHaveCount(0);
-  });
-
-  test('리포트 목록: 오프라인으로 재조회가 멈추면 성공으로 세지 않는다', async ({ authenticatedPage: page }) => {
+  test('리포트 목록: 오프라인으로 재조회가 멈추면 성공으로 세지 않는다', { tag: '@platform' }, async ({ authenticatedPage: page }) => {
     await page.clock.install();
     let failOnline = false;
     const state = await mockReports(page, () => failOnline);
@@ -1172,7 +1011,7 @@ test.describe('리포트 목록 「더 보기」 재조회 (WD-1037)', () => {
   });
 });
 
-test.describe('「더 보기」 실패 초점 (WD-1036)', () => {
+test.describe('「더 보기」 실패 초점 (WD-1036)', { tag: '@input' }, () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await mockProactivePermissions(page);
   });
