@@ -314,6 +314,10 @@ function ChartListLoadFailure({
 function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }: AddWidgetDialogProps) {
   const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
+  // WD-1521: 검색어가 걸려 0건이 된 것과 차트가 아예 없는 것을 가른다 — 검색 0건은 공용 SearchNoResult 로 안내하고
+  // 「차트가 없습니다.」 는 검색어가 없을 때만 쓴다(대시보드 목록·차트 목록과 같은 규칙).
+  // WD-1529: 쿼리에 보내는 값도 같은 판정을 쓴다(아래 useChartsInfinite) — 공백만 입력한 값은 검색어 없음이다.
+  const hasSearch = search.trim() !== '';
   const [selected, setSelected] = useState<number | null>(null);
   // 대화상자 안에서 시작한 다음 페이지 요청 상태는 검색어별로 기억한다. 배경 재조회가 먼저 진행 중이면
   // 그 재조회 promise 를 받는 대신 요청을 큐에 두고, 재조회가 끝난 뒤 다음 페이지를 이어서 부른다.
@@ -358,7 +362,12 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
     hasNextPage,
     isFetchingNextPage,
     isFetchNextPageError,
-  } = useChartsInfinite({ search: search || undefined, size: 20 });
+  } = useChartsInfinite({
+    // WD-1529: 공백만 입력한 값은 검색어 없음으로 보낸다(hasSearch 와 같은 기준) — 서버는 공백 검색을 필터 없음으로 보는데
+    // 원본을 보내면 쿼리 키만 갈려 불필요한 재조회가 생겼다. 실제 검색어는 앞뒤 공백까지 그대로 보낸다.
+    search: hasSearch ? search : undefined,
+    size: 20,
+  });
   // paused 상태나 배경 재조회 중 큐에 넣은 요청은 isFetchingNextPage에서 빠지므로,
   // 이 버튼에서 시작한 요청만 검색어별로 기억해 로딩 표시와 중복 입력을 막는다.
   const nextPagePending = isFetchingNextPage || pendingNextPageSearches.has(search);
@@ -526,9 +535,6 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
   const settled = !isLoading && !refetchOnOpen && !loadFailed && !offline && !waiting;
   const showCount = settled && totalElements > 0;
   const showNoResults = settled && charts.length === 0;
-  // WD-1521: 검색어가 걸려 0건이 된 것과 차트가 아예 없는 것을 가른다 — 검색 0건은 공용 SearchNoResult 로 안내하고
-  // 「차트가 없습니다.」 는 검색어가 없을 때만 쓴다(대시보드 목록·차트 목록과 같은 규칙).
-  const hasSearch = search.trim() !== '';
   // 검색어를 바꾸는 경로 하나 — 입력 onChange 와 「검색 초기화」 가 같은 결과를 낸다.
   const applySearch = (value: string) => {
     setSearch(value);
