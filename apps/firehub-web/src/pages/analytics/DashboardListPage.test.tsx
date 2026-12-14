@@ -4,10 +4,11 @@
  * 흐름은 E2E 와 같다 — 목록 500 으로 진입해 오류 행이 뜨고 → 검색어를 넣으면 오류 행에 「검색 초기화」가 생기고 →
  * 누르면 검색어·쪽이 풀리며 성공 응답으로 다시 조회해 행이 보인다.
  */
-import { screen } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 
+import { authHandlers, shellHandlers } from '@/test/msw/baseHandlers';
 import { renderScreen } from '@/test/renderScreen';
 
 import { createDashboardListItem } from '../../../e2e/factories/analytics.factory';
@@ -77,5 +78,51 @@ describe('대시보드 목록 — 오류 행 검색 초기화 (WD-1422)', () => 
     const afterReset = new URL(list.seen.at(-1) ?? '');
     expect(afterReset.searchParams.has('search')).toBe(false);
     expect(afterReset.searchParams.get('page')).toBe('0');
+  });
+});
+
+/**
+ * 홈 「만들기」 진입 — `?new=1` 로 들어오면 만들기 대화상자를 바로 연다 (WD-1505).
+ * 홈 빈 상태의 「만들기」가 목록만 열어 한 번 더 눌러야 하던 문제 — 누른 자리에서 바로 만들기가 떠야 한다.
+ */
+describe('대시보드 목록 — ?new=1 로 만들기 대화상자 열기 (WD-1505)', () => {
+  /** 목록은 셸 기본 응답(빈 목록) — 이 시험은 대화상자와 주소만 본다 */
+  const handlers = [...authHandlers(), ...shellHandlers];
+
+  // 다른 쿼리 파라미터는 그대로 두고 new 만 지운다
+  it.each([
+    ['/analytics/dashboards?new=1', '/analytics/dashboards'],
+    ['/analytics/dashboards?new=1&tab=x', '/analytics/dashboards?tab=x'],
+  ])('%s 로 들어오면 만들기 대화상자가 열리고 주소는 %s 가 된다', async (path, expected) => {
+    const { location } = renderScreen(<DashboardListPage />, { path, handlers });
+
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    await waitFor(() => expect(location()).toBe(expected));
+  });
+
+  it('new 값이 1 이 아니면(?new=0) 열지도 지우지도 않는다', async () => {
+    const { location } = renderScreen(<DashboardListPage />, {
+      path: '/analytics/dashboards?new=0',
+      handlers,
+    });
+
+    // 목록(빈 상태)이 뜰 때까지 기다린 뒤에도 대화상자가 없고 주소는 그대로다
+    expect((await screen.findAllByRole('button', { name: '새 대시보드 만들기' })).length).toBeGreaterThan(0);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(location()).toBe('/analytics/dashboards?new=0');
+  });
+
+  it('열린 대화상자를 취소로 닫으면 다시 열리지 않는다', async () => {
+    const { user, location } = renderScreen(<DashboardListPage />, {
+      path: '/analytics/dashboards?new=1',
+      handlers,
+    });
+
+    const dialog = await screen.findByRole('dialog');
+    await user.click(screen.getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(location()).toBe('/analytics/dashboards');
   });
 });
