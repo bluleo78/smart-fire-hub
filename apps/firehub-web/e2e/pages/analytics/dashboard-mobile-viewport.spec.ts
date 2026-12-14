@@ -15,7 +15,7 @@ const WIDGETS = [
   createWidget({ id: 1, positionX: 0, positionY: 0, width: 4, height: 4 }),
 ];
 
-test.describe('대시보드 모바일 폭 (WD-321)', () => {
+test.describe('대시보드 모바일 폭 (WD-321)', { tag: '@layout' }, () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
   test('보기 모드: 이름이 읽히고 위젯은 화면 폭으로 한 줄에 하나씩 쌓인다', async ({ authenticatedPage: page }) => {
@@ -79,7 +79,7 @@ test.describe('대시보드 모바일 폭 (WD-321)', () => {
   });
 });
 
-test.describe('대시보드 데스크톱 폭 (WD-321)', () => {
+test.describe('대시보드 데스크톱 폭 (WD-321)', { tag: '@layout' }, () => {
   test('넓은 화면 보기 모드는 12칸 격자 배치를 그대로 쓴다', async ({ authenticatedPage: page }) => {
     await setupDashboardEditorMocks(page, 1, { widgets: WIDGETS });
     await page.goto('/analytics/dashboards/1');

@@ -9,6 +9,7 @@
  * 접근성 트리 낭독(aria 스냅샷)·오프라인 전환 같은 브라우저 조작은 E2E 에 남는다.
  */
 import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { describe, expect, it } from 'vitest';
 
@@ -18,6 +19,7 @@ import { renderScreen, type ScreenResult } from '@/test/renderScreen';
 import { createCategories, createDataset } from '../../../e2e/factories/dataset.factory';
 import { createPageResponse } from '../../../e2e/fixtures/api-mock';
 import { permissionsHandler } from '../admin/adminShared.test-helpers';
+import { expectNoRequest } from '../analytics/analyticsTest.test-helpers';
 import DatasetListPage from './DatasetListPage';
 
 const API = '/api/v1';
@@ -187,5 +189,39 @@ describe('데이터셋 목록 — 오류 행 초기화 (WD-1422)', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     // 입력 증명: 초기화가 실제 조회를 일으켰다
     expect(list.urls.length).toBeGreaterThan(before);
+  });
+});
+
+describe('데이터셋 목록 검색 debounce (WD-513 → WD-1437)', () => {
+  // E2E list-search-debounce.spec.ts 의 「데이터셋 목록」 한 건. 쿼리·차트·대시보드 세 건은 analyticsListShared.test.tsx 에 있다.
+  const TERM = 'abcdefghij';
+
+  it('타이핑이 멈춘 뒤 최종 검색어로 한 번만 요청하고 중간 접두사 요청은 없다', async () => {
+    const searches: string[] = [];
+    // 키 사이 40ms 간격으로 친다 — debounce(300ms)가 짧아지면 중간 접두사 요청이 실제로 나가 아래에서 잡힌다
+    const slowTyper = userEvent.setup({ delay: 40 });
+    renderDatasetList('/data/datasets', [
+      http.get(`${API}/datasets`, ({ request }) => {
+        const search = new URL(request.url).searchParams.get('search') ?? '';
+        searches.push(search);
+        // 검색어가 있으면 그 검색어를 이름에 담은 결과를, 없으면 초기 목록을 준다
+        return HttpResponse.json(
+          createPageResponse([
+            search ? createDataset({ id: 99, name: `검색결과 ${search}` }) : createDataset({ id: 1, name: '초기 항목' }),
+          ]),
+        );
+      }),
+    ]);
+    await screen.findByText('초기 항목', { exact: true });
+
+    await slowTyper.type(screen.getByRole('textbox', { name: '데이터셋 검색...' }), TERM);
+
+    expect(await screen.findByText(`검색결과 ${TERM}`, { exact: true })).toBeInTheDocument();
+    expect(screen.queryByText('초기 항목', { exact: true })).not.toBeInTheDocument();
+    // 늦게 나가는 중간 요청까지 본 뒤 센다 — 최종 검색어 요청은 정확히 1회, 중간 접두사 요청은 0회
+    await expectNoRequest(searches);
+    const withSearch = searches.filter((s) => s !== '');
+    expect(withSearch.filter((s) => s === TERM)).toHaveLength(1);
+    expect(withSearch.filter((s) => s !== TERM)).toEqual([]);
   });
 });

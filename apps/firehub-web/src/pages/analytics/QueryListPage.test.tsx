@@ -13,6 +13,7 @@ import { renderScreen } from '@/test/renderScreen';
 
 import { createSavedQueryListItem } from '../../../e2e/factories/analytics.factory';
 import { createPageResponse } from '../../../e2e/fixtures/api-mock';
+import { listOutcome } from './analyticsTest.test-helpers';
 import QueryListPage from './QueryListPage';
 
 const SEARCH_PLACEHOLDER = '쿼리 검색...';
@@ -23,30 +24,12 @@ const permissionsHandler = http.get('/api/v1/auth/me/permissions', () => HttpRes
 /** 폴더 목록 — 폴더까지 골라 초기화가 폴더까지 푸는지 보게 하기 위해 실제 폴더 하나를 준다(리뷰 후속 ③) */
 const foldersHandler = http.get('/api/v1/analytics/queries/folders', () => HttpResponse.json(['매출 폴더']));
 
-/**
- * 목록 GET 응답을 시험 중에 바꿀 수 있는 핸들러 — E2E fixtures/list-retry 의 enterWithListError 와 같은 역할.
- * 처음엔 500(오류 행), setOutcome 이후 성공 응답을 돌려 재조회 결과를 만든다.
- */
-function listOutcome() {
-  let current: { status: number; body: unknown } = { status: 500, body: { message: '서버 오류' } };
-  /** 시험 중에 들어온 목록 GET 주소 — 초기화 뒤 재조회가 어떤 파라미터로 갔는지 잡아 보는 기록(리뷰 후속 ②·③) */
-  const seen: string[] = [];
-  const handler = http.get('/api/v1/analytics/queries', ({ request }) => {
-    seen.push(request.url);
-    return HttpResponse.json(current.body as object, { status: current.status });
-  });
-  return {
-    handler,
-    seen,
-    setOutcome: (next: { status: number; body: unknown }) => {
-      current = next;
-    },
-  };
-}
+/** 목록 API 경로 — 공용 listCapture·listOutcome 에 넘긴다 */
+const LIST_API = '/analytics/queries';
 
 describe('쿼리 목록 — 오류 행 검색 초기화 (WD-1422)', () => {
   it('검색이 걸린 오류 행의 「검색 초기화」를 누르면 검색이 풀리고 목록이 다시 조회된다', async () => {
-    const list = listOutcome();
+    const list = listOutcome(LIST_API);
     const { user } = renderScreen(<QueryListPage />, {
       path: '/analytics/queries',
       handlers: [list.handler, foldersHandler, permissionsHandler],

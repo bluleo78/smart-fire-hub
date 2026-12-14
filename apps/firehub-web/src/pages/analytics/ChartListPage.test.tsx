@@ -1,17 +1,34 @@
 /**
- * 차트 목록 화면 — 오류 행 검색 초기화 (WD-1422) — E2E chart-list.spec.ts 의 같은 제목 시험을 happy-dom + MSW 로 옮긴 것.
+ * 차트 목록 화면 vitest (WD-1437) — E2E chart-list.spec.ts 에서 happy-dom 으로 옮길 수 있는 시험을 옮겼다.
+ * 옮기지 않은 것(E2E 에 판정 태그로 남음): 첫 화면 대표 흐름(@wiring), 초점 이동·복원·키보드 탐색·더블클릭(@input), 폭·최소 크기·포커스 링 여백(@layout).
+ * 검색어가 search 로 한 번만 나가는 시험은 analyticsListShared.test.tsx(세 목록 공통)가 이미 단언해 옮기지 않고 지웠다.
+ * 화면이 늘 부르는 부가 조회(내 권한·폴더 목록·삭제 영향 범위)는 analyticsTest.test-helpers 의 핸들러가 깐다.
+ *
+ * 아래 첫 describe 는 먼저 있던 시험 — 오류 행 검색 초기화 (WD-1422) — E2E chart-list.spec.ts 의 같은 제목 시험을 happy-dom + MSW 로 옮긴 것.
  * 판정(「테스트 종류 판정」WD-1429): URL 상태·실패 상태·문구 → 새 테스트 기본인 vitest.
  * 흐름은 E2E 와 같다 — 목록 500 으로 진입해 오류 행이 뜨고 → 검색어를 넣으면 오류 행에 「검색 초기화」가 생기고 →
  * 누르면 검색어·쪽이 풀리며 성공 응답으로 다시 조회해 행이 보인다.
  */
-import { screen } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 
 import { renderScreen } from '@/test/renderScreen';
 
-import { createChartListItem } from '../../../e2e/factories/analytics.factory';
+import { createChartListItem, createDeleteImpact } from '../../../e2e/factories/analytics.factory';
 import { createPageResponse } from '../../../e2e/fixtures/api-mock';
+import {
+  API,
+  captureRequests,
+  chartListHandlers,
+  deleteImpactHandler,
+  expectNoRequest,
+  expectTableErrorAlert,
+  listCapture,
+  listOutcome,
+  numberedItems,
+  renderAnalytics,
+} from './analyticsTest.test-helpers';
 import ChartListPage from './ChartListPage';
 
 const SEARCH_PLACEHOLDER = '차트 검색...';
@@ -19,30 +36,12 @@ const SEARCH_PLACEHOLDER = '차트 검색...';
 /** 내 권한 조회 — E2E authenticated fixture 와 같은 빈 목록(워크스페이스 전체 탭 없음). 화면이 읽는 유일한 부가 조회다 */
 const permissionsHandler = http.get('/api/v1/auth/me/permissions', () => HttpResponse.json([]));
 
-/**
- * 목록 GET 응답을 시험 중에 바꿀 수 있는 핸들러 — E2E fixtures/list-retry 의 enterWithListError 와 같은 역할.
- * 처음엔 500(오류 행), setOutcome 이후 성공 응답을 돌려 재조회 결과를 만든다.
- */
-function listOutcome() {
-  let current: { status: number; body: unknown } = { status: 500, body: { message: '서버 오류' } };
-  /** 시험 중에 들어온 목록 GET 주소 — 초기화 뒤 재조회가 어떤 파라미터로 갔는지 잡아 보는 기록(리뷰 후속 ②·③) */
-  const seen: string[] = [];
-  const handler = http.get('/api/v1/analytics/charts', ({ request }) => {
-    seen.push(request.url);
-    return HttpResponse.json(current.body as object, { status: current.status });
-  });
-  return {
-    handler,
-    seen,
-    setOutcome: (next: { status: number; body: unknown }) => {
-      current = next;
-    },
-  };
-}
+/** 목록 API 경로 — 공용 listCapture·listOutcome 에 넘긴다 */
+const LIST_API = '/analytics/charts';
 
 describe('차트 목록 — 오류 행 검색 초기화 (WD-1422)', () => {
   it('검색이 걸린 오류 행의 「검색 초기화」를 누르면 검색이 풀리고 목록이 다시 조회된다', async () => {
-    const list = listOutcome();
+    const list = listOutcome(LIST_API);
     const { user } = renderScreen(<ChartListPage />, {
       path: '/analytics/charts',
       handlers: [list.handler, permissionsHandler],
@@ -74,5 +73,361 @@ describe('차트 목록 — 오류 행 검색 초기화 (WD-1422)', () => {
     const afterReset = new URL(list.seen.at(-1) ?? '');
     expect(afterReset.searchParams.has('search')).toBe(false);
     expect(afterReset.searchParams.get('page')).toBe('0');
+  });
+});
+
+const LIST = '/analytics/charts';
+
+/** 차트 목록 화면을 그린다 — 시험 핸들러가 base 보다 먼저 매칭된다 */
+function renderList(handlers: Parameters<typeof renderAnalytics>[1]['handlers']) {
+  return renderAnalytics(<ChartListPage />, { path: LIST, handlers });
+}
+
+describe('차트 목록 — 표시·탭·이동', () => {
+  it('빈 목록이면 빈 상태 문구를 보인다', async () => {
+    renderList([listCapture(LIST_API).handler]);
+    expect(await screen.findByText('차트가 없습니다.')).toBeInTheDocument();
+  });
+
+  it('「내 차트」·「공유됨」 탭이 보인다', async () => {
+    renderList(chartListHandlers(numberedItems(createChartListItem, '테스트 차트', 2)));
+    expect(await screen.findByRole('tab', { name: '내 차트' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: '공유됨' })).toBeInTheDocument();
+  });
+
+  it('막대(BAR) 차트는 「막대 차트」 뱃지로 보인다', async () => {
+    renderList(chartListHandlers([createChartListItem({ id: 1, name: '막대 차트', chartType: 'BAR' })]));
+    const row = await screen.findByRole('row', { name: /막대 차트/ });
+    const badges = Array.from(row.querySelectorAll('[data-slot="badge"]'));
+    expect(badges.map((b) => b.textContent)).toEqual(['막대 차트']);
+    // 쿼리 이름 칸도 같은 행에 보인다
+    expect(within(row).getByText('테스트 쿼리')).toBeInTheDocument();
+  });
+
+  it('상속 이름·모르는 차트 타입은 함수가 아니라 타입 키 그대로 뱃지에 쓴다 (WD-831)', async () => {
+    // 서버가 돌려준 chartType 이 'constructor'·'SANKEY' 처럼 표에 없는 값이어도 목록이 깨지지 않아야 한다
+    renderList(
+      chartListHandlers([
+        createChartListItem({ id: 1, name: '상속 이름 차트', chartType: 'constructor' as unknown as 'BAR' }),
+        createChartListItem({ id: 2, name: '모르는 타입 차트', chartType: 'SANKEY' as unknown as 'BAR' }),
+      ]),
+    );
+    const first = await screen.findByRole('row', { name: /상속 이름 차트/ });
+    expect(first.querySelector('[data-slot="badge"]')).toHaveTextContent(/^constructor$/);
+    const second = screen.getByRole('row', { name: /모르는 타입 차트/ });
+    expect(second.querySelector('[data-slot="badge"]')).toHaveTextContent(/^SANKEY$/);
+    // Object.prototype.constructor 함수 소스가 화면에 새어 나오지 않는다
+    expect(screen.queryByText('[native code]')).not.toBeInTheDocument();
+  });
+
+  it('「새 차트」 버튼은 차트 빌더 새 차트 주소로 이동한다', async () => {
+    const { user, location } = renderList(chartListHandlers(numberedItems(createChartListItem, '테스트 차트', 1)));
+    await screen.findByText('테스트 차트 1');
+    await user.click(screen.getByRole('button', { name: '새 차트' }));
+    expect(location()).toBe('/analytics/charts/new');
+  });
+
+  it('「내 차트」 탭은 mineOnly=true 만, 「공유됨」 탭은 sharedOnly=true 만 API 에 전달된다 (WD-328)', async () => {
+    const list = listCapture(LIST_API);
+    const { user } = renderList([list.handler]);
+    await waitFor(() => expect(list.calls.length).toBeGreaterThan(0));
+    // 기본(「내 차트」): mineOnly=true, sharedOnly 없음 — 필터 없이 부르면 서버가 남의 공유 차트까지 섞어 준다
+    expect(list.calls[0].url.searchParams.get('mineOnly')).toBe('true');
+    expect(list.calls[0].url.searchParams.get('sharedOnly')).toBeNull();
+
+    const before = list.calls.length;
+    await user.click(screen.getByRole('tab', { name: '공유됨' }));
+    await waitFor(() => expect(list.calls.length).toBeGreaterThan(before));
+    // 「공유됨」: sharedOnly=true, mineOnly 없음 — 내 공유 차트도 포함되는 기존 동작 유지
+    const last = list.calls.at(-1)!.url.searchParams;
+    expect(last.get('sharedOnly')).toBe('true');
+    expect(last.get('mineOnly')).toBeNull();
+  });
+
+  it('남이 공유한 차트: 이름 링크가 상세로 가는 유일한 길이다 — href 가 맞고 행은 키보드 대상이 아니며 편집 버튼이 없다 (WD-933, Tab·Enter 는 E2E)', async () => {
+    const { user } = renderList([
+      listCapture(LIST_API, [createChartListItem({ id: 7, name: '남의 공유 차트', createdBy: 999, isShared: true })]).handler,
+    ]);
+    await user.click(await screen.findByRole('tab', { name: '공유됨' }));
+
+    const link = await screen.findByRole('link', { name: '남의 공유 차트' });
+    expect(link).toHaveAttribute('href', '/analytics/charts/7');
+    const row = screen.getByRole('row', { name: /남의 공유 차트/ });
+    expect(row).not.toHaveAttribute('role');
+    expect(row).not.toHaveAttribute('tabindex');
+    // 이 시험의 전제 — 남의 공유 항목 행에는 편집 버튼이 없다(작성자 행에서만 그려진다)
+    expect(within(row).queryByRole('button', { name: '편집' })).not.toBeInTheDocument();
+  });
+
+  it('이름 링크 클릭은 한 번만 이동한다 — 뒤로 가면 목록이고, 다른 칸 클릭은 행 경로로 간다 (WD-933)', async () => {
+    const { user, location } = renderList(chartListHandlers(numberedItems(createChartListItem, '테스트 차트', 2)));
+    await user.click(await screen.findByRole('link', { name: '테스트 차트 1' }));
+    expect(location()).toMatch(/\/analytics\/charts\/1$/);
+
+    // 링크 클릭이 행 onClick 으로 번져 두 번 push 되면 한 번 뒤로로는 목록에 못 온다
+    window.history.back();
+    await waitFor(() => expect(location()).toMatch(/\/analytics\/charts$/));
+
+    // 링크 밖 칸(타입)을 누르면 행 경로로 상세에 간다
+    await user.click(within(screen.getAllByRole('row')[1]).getAllByRole('cell')[1]);
+    expect(location()).toMatch(/\/analytics\/charts\/1$/);
+  });
+});
+
+describe('차트 목록 — 삭제', () => {
+  /** 첫 행 삭제 확인 창을 열고, 영향 범위 조회가 끝나 확인 버튼이 켜질 때까지 기다려 창을 돌려준다 */
+  async function openFirstDelete(user: ReturnType<typeof renderList>['user']) {
+    await screen.findByText('테스트 차트 1');
+    await user.click(screen.getAllByRole('button', { name: '삭제' })[0]);
+    const dialog = await screen.findByRole('alertdialog');
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: '삭제' })).toBeEnabled());
+    return dialog;
+  }
+
+  it('삭제 확인 창에서 「삭제」를 누르면 DELETE 가 그 차트 주소로 나간다', async () => {
+    const del = captureRequests('DELETE', '/analytics/charts/1');
+    const { user } = renderList([del.handler, ...chartListHandlers(numberedItems(createChartListItem, '테스트 차트', 2))]);
+    const dialog = await openFirstDelete(user);
+    await user.click(within(dialog).getByRole('button', { name: '삭제' }));
+    await waitFor(() => expect(del.calls).toHaveLength(1));
+    expect(del.calls[0].url.pathname).toBe('/api/v1/analytics/charts/1');
+  });
+
+  it('삭제 확인 창의 배경을 눌러도 상세로 이동하지 않고 창은 남으며 DELETE 는 없다 (WD-943)', async () => {
+    const del = captureRequests('DELETE', '/analytics/charts/1');
+    const { user, location } = renderList([del.handler, ...chartListHandlers(numberedItems(createChartListItem, '테스트 차트', 2))]);
+    const dialog = await openFirstDelete(user);
+    const listUrl = location();
+    // 배경(overlay)의 click 은 포털이어도 React 트리를 따라 행으로 번진다 — 번짐이 막혔는지 본다
+    const overlay = document.querySelector('[data-slot="alert-dialog-overlay"]');
+    expect(overlay, '배경 요소가 있어야 한다').not.toBeNull();
+    await user.pointer({ keys: '[MouseLeft]', target: overlay! });
+    expect(dialog).toBeInTheDocument();
+    expect(location()).toBe(listUrl);
+
+    await user.click(within(dialog).getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(location()).toBe(listUrl);
+    await expectNoRequest(del.calls);
+    expect(del.calls).toHaveLength(0);
+  });
+
+  it('취소로 닫았다 다시 연 확인 창에서도 삭제할 수 있다 — 한 번만 확인 가드는 창을 열 때마다 초기화된다 (WD-507)', async () => {
+    const del = captureRequests('DELETE', '/analytics/charts/1');
+    const { user } = renderList([del.handler, ...chartListHandlers(numberedItems(createChartListItem, '테스트 차트', 2))]);
+    let dialog = await openFirstDelete(user);
+    await user.click(within(dialog).getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+
+    dialog = await openFirstDelete(user);
+    await user.click(within(dialog).getByRole('button', { name: '삭제' }));
+    expect(await screen.findByText(/차트 "테스트 차트 1".*삭제되었습니다/)).toBeInTheDocument();
+    await expectNoRequest(del.calls);
+    expect(del.calls.map((c) => c.url.pathname)).toEqual(['/api/v1/analytics/charts/1']);
+  });
+
+  // 「확인 창의 삭제를 더블클릭해도 DELETE 는 한 번」(WD-507)은 happy-dom 의 user.dblClick 이 가드(OnceAlertDialogAction)를 빼도 통과해
+  // 거짓 통과가 되므로 옮기지 않고 E2E 에 @input 으로 남겼다.
+
+  it('마지막 쪽의 유일한 항목을 지우면 이전 쪽으로 돌아가 남은 항목을 보인다 (#549)', async () => {
+    // 총 11건 → size=10 기준 2쪽. 삭제 뒤 쪽을 보정하지 않으면 없는 page=1 을 다시 요청해 「결과 없음」으로 오표시된다
+    const firstPage = numberedItems(createChartListItem, '테스트 차트', 10);
+    const last = createChartListItem({ id: 11, name: '테스트 차트 11' });
+    let deleted = false;
+    const { user } = renderList([
+      http.get(`${API}/analytics/charts`, ({ request }) => {
+        const p = new URL(request.url).searchParams.get('page') ?? '0';
+        if (!deleted) {
+          return HttpResponse.json(
+            p === '1'
+              ? createPageResponse([last], { page: 1, totalElements: 11, totalPages: 2 })
+              : createPageResponse(firstPage, { page: 0, totalElements: 11, totalPages: 2 }),
+          );
+        }
+        return HttpResponse.json(
+          p === '1'
+            ? createPageResponse([], { page: 1, totalElements: 10, totalPages: 1 })
+            : createPageResponse(firstPage, { page: 0, totalElements: 10, totalPages: 1 }),
+        );
+      }),
+      http.delete(`${API}/analytics/charts/11`, () => HttpResponse.json({})),
+      deleteImpactHandler(),
+    ]);
+    await screen.findByText('테스트 차트 1', { exact: true });
+    await user.click(screen.getByRole('button', { name: '2 페이지' }));
+    await screen.findByText('테스트 차트 11');
+
+    await user.click(screen.getByRole('button', { name: '삭제' }));
+    const dialog = await screen.findByRole('alertdialog');
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: '삭제' })).toBeEnabled());
+    deleted = true;
+    await user.click(within(dialog).getByRole('button', { name: '삭제' }));
+
+    expect(await screen.findByText('테스트 차트 1', { exact: true })).toBeInTheDocument();
+    expect(screen.getByText('테스트 차트 10', { exact: true })).toBeInTheDocument();
+    expect(screen.queryByText('차트가 없습니다.')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '2 페이지' })).not.toBeInTheDocument();
+  });
+});
+
+describe('차트 목록 — 「공유됨」 탭 빈 상태 (WD-1215)', () => {
+  /** 공유됨 0건에서만 보이는 공유 조건 안내 줄 */
+  const SHARED_HINT = '차트를 저장할 때 「공유 차트」를 켜면 여기에 표시됩니다.';
+
+  it('공유됨 탭 0건이면 「공유된 차트가 없습니다.」 — 내 차트 문구는 없다', async () => {
+    const { user } = renderList([listCapture(LIST_API).handler]);
+    await user.click(await screen.findByRole('tab', { name: '공유됨' }));
+    const panel = await screen.findByRole('tabpanel');
+    expect(await within(panel).findByText('공유된 차트가 없습니다.')).toBeInTheDocument();
+    expect(screen.queryByText('차트가 없습니다.', { exact: true })).not.toBeInTheDocument();
+  });
+
+  it('공유됨 탭에 차트가 있으면 빈 상태 문구가 없다', async () => {
+    const { user } = renderList(chartListHandlers(numberedItems(createChartListItem, '테스트 차트', 2)));
+    await user.click(await screen.findByRole('tab', { name: '공유됨' }));
+    expect(await screen.findByRole('row', { name: /테스트 차트 1/ })).toBeInTheDocument();
+    expect(screen.queryByText('공유된 차트가 없습니다.')).not.toBeInTheDocument();
+  });
+
+  it('공유됨 탭 목록 조회 실패면 빈 상태 문구 대신 실패 안내', async () => {
+    const { user } = renderList([
+      http.get(`${API}/analytics/charts`, ({ request }) =>
+        new URL(request.url).searchParams.get('sharedOnly') === 'true'
+          ? HttpResponse.json({ message: '서버 오류' }, { status: 500 })
+          : HttpResponse.json(createPageResponse([])),
+      ),
+    ]);
+    await user.click(await screen.findByRole('tab', { name: '공유됨' }));
+    await expectTableErrorAlert('서버 오류', { action: '다시 시도' });
+    expect(screen.queryByText('공유된 차트가 없습니다.')).not.toBeInTheDocument();
+  });
+
+  it('공유됨 탭 0건이면 공유 조건 안내(같은 라이브 리전, 버튼은 리전 밖)와 「새 차트 만들기」 — 누르면 새 차트로 간다 (WD-1242)', async () => {
+    const { user, location } = renderList([listCapture(LIST_API).handler]);
+    await user.click(await screen.findByRole('tab', { name: '공유됨' }));
+
+    expect(await screen.findByText(SHARED_HINT)).toBeInTheDocument();
+    const status = screen.getAllByRole('status').find((el) => el.textContent?.includes('공유된 차트가 없습니다.'))!;
+    expect(status).toHaveTextContent(SHARED_HINT);
+    expect(within(status).queryByRole('button')).not.toBeInTheDocument();
+    const create = screen.getByRole('button', { name: '새 차트 만들기' });
+    await user.click(create);
+    expect(location()).toMatch(/\/analytics\/charts\/new$/);
+  });
+
+  it('공유됨 탭 검색 0건이면 안내 줄이 없다', async () => {
+    const { user } = renderList([listCapture(LIST_API).handler]);
+    await user.click(await screen.findByRole('tab', { name: '공유됨' }));
+    await user.type(screen.getByPlaceholderText('차트 검색...'), '없는차트');
+
+    expect(await screen.findByText('에 대한 결과가 없습니다.')).toBeInTheDocument();
+    expect(screen.queryByText(SHARED_HINT)).not.toBeInTheDocument();
+  });
+
+  it('공유됨에서 내 차트로 돌아오면 원래 빈 상태 — 공유 안내가 끼지 않는다 (WD-1242)', async () => {
+    const { user } = renderList([listCapture(LIST_API).handler]);
+    await user.click(await screen.findByRole('tab', { name: '공유됨' }));
+    expect(await screen.findByText(SHARED_HINT)).toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: '내 차트' }));
+
+    expect(await screen.findByText('차트가 없습니다.', { exact: true })).toBeInTheDocument();
+    expect(screen.queryByText(SHARED_HINT)).not.toBeInTheDocument();
+    // 부분 일치·부정 단언은 다른 리전을 잡아도 통과할 수 있어 낭독 글 전체가 문구와 같음을 단언한다
+    const myStatus = screen.getAllByRole('status').find((el) => el.textContent?.includes('차트가 없습니다.'))!;
+    expect(myStatus.textContent?.trim()).toBe('차트가 없습니다.');
+  });
+});
+
+describe('차트 목록 — 조회 실패 (WD-978·WD-987)', () => {
+  it('목록 조회가 실패하면 빈 목록 대신 실패 안내를 보인다 — 「새 차트 만들기」도 없다 (WD-978)', async () => {
+    renderList([http.get(`${API}/analytics/charts`, () => HttpResponse.json({ message: '서버 오류' }, { status: 500 }))]);
+    await expectTableErrorAlert('서버 오류', { action: '다시 시도' });
+    expect(screen.queryByText('차트가 없습니다.')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '새 차트 만들기' })).not.toBeInTheDocument();
+  });
+
+  it('목록 조회가 403 이면 권한 없음 안내를 흐린 톤으로 보이고 다시 시도 버튼은 없다 (WD-978 리뷰 후속·WD-987)', async () => {
+    renderList([http.get(`${API}/analytics/charts`, () => HttpResponse.json({ message: '권한이 없습니다' }, { status: 403 }))]);
+    const msg = '차트 목록을 볼 권한이 없습니다. 관리자에게 권한을 요청하세요.';
+    await expectTableErrorAlert(msg, { tone: 'muted' });
+    expect(within(screen.getByRole('status')).getByText(msg)).toHaveClass('text-muted-foreground');
+    expect(screen.queryByText('차트가 없습니다.')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '새 차트 만들기' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '다시 시도' })).not.toBeInTheDocument();
+  });
+});
+
+describe('차트 삭제 — 함께 삭제되는 항목 안내 (WD-86)', () => {
+  type User = ReturnType<typeof renderList>['user'];
+  /** 첫 행 삭제 창을 연다 — 영향 범위 조회를 기다리지 않는다 */
+  async function openDialog(user: User) {
+    await screen.findByText('테스트 차트 1');
+    await user.click(screen.getAllByRole('button', { name: '삭제' })[0]);
+    return screen.findByRole('alertdialog');
+  }
+  const confirmButton = (dialog: HTMLElement) => within(dialog).getByRole('button', { name: '삭제' });
+
+  it('이 차트를 쓰는 대시보드 위젯이 있으면 빨간 상자에 위젯·대시보드를 보이고, 확인하면 DELETE 를 호출한다', async () => {
+    const impact = captureRequests('GET', '/analytics/charts/1/delete-impact', () =>
+      createDeleteImpact({ widgetCount: 2, dashboards: [{ id: 20, name: '영업 현황' }], hiddenDashboardCount: 1 }),
+    );
+    const del = captureRequests('DELETE', '/analytics/charts/1');
+    const { user } = renderList([impact.handler, del.handler, ...chartListHandlers(numberedItems(createChartListItem, '테스트 차트', 2))]);
+    const dialog = await openDialog(user);
+    await waitFor(() => expect(impact.calls).toHaveLength(1));
+    expect(impact.calls[0].url.pathname).toBe('/api/v1/analytics/charts/1/delete-impact');
+
+    const box = await within(dialog).findByTestId('delete-impact');
+    expect(within(box).getByText('함께 삭제되는 항목')).toBeInTheDocument();
+    // 차트 삭제에는 「이 쿼리로 만든 차트」 줄이 없다. 볼 수 없는 대시보드는 개수만.
+    const items = within(box).getAllByRole('listitem');
+    expect(items).toHaveLength(1);
+    expect(items[0].textContent?.trim()).toBe(
+      '이 차트를 쓰는 대시보드 위젯 2개 (대시보드 2곳: 영업 현황, 볼 수 없는 대시보드 1곳)',
+    );
+
+    await waitFor(() => expect(confirmButton(dialog)).toBeEnabled());
+    await user.click(confirmButton(dialog));
+    await waitFor(() => expect(del.calls).toHaveLength(1));
+    expect(del.calls[0].url.pathname).toBe('/api/v1/analytics/charts/1');
+  });
+
+  it('쓰는 대시보드가 없으면 안내 상자 없이 일반 확인 창을 보인다', async () => {
+    const { user } = renderList(chartListHandlers(numberedItems(createChartListItem, '테스트 차트', 2)));
+    const dialog = await openDialog(user);
+    await waitFor(() => expect(confirmButton(dialog)).toBeEnabled());
+    expect(within(dialog).queryByTestId('delete-impact')).not.toBeInTheDocument();
+  });
+
+  it('영향 범위 조회가 실패하면 위젯이 함께 삭제될 수 있음을 알리고 삭제는 그대로 할 수 있다', async () => {
+    const del = captureRequests('DELETE', '/analytics/charts/1');
+    const { user } = renderList([
+      http.get(`${API}/analytics/charts/1/delete-impact`, () => HttpResponse.json({ message: '오류' }, { status: 500 })),
+      del.handler,
+      ...chartListHandlers(numberedItems(createChartListItem, '테스트 차트', 2)),
+    ]);
+    const dialog = await openDialog(user);
+    const box = await within(dialog).findByTestId('delete-impact');
+    // 실패를 「연결 없음」(상자 없음)으로 보이게 하지 않는다
+    expect(within(box).getByText('함께 삭제되는 항목을 불러오지 못했습니다')).toBeInTheDocument();
+    expect(box).toHaveTextContent('이 차트를 쓰는 대시보드 위젯이 있다면 함께 삭제됩니다.');
+
+    await user.click(confirmButton(dialog));
+    await waitFor(() => expect(del.calls).toHaveLength(1));
+    expect(del.calls[0].url.pathname).toBe('/api/v1/analytics/charts/1');
+  });
+
+  it('남의 공유 차트라 영향 조회가 404 면 본인 것만 지울 수 있다고 알리고 삭제 버튼을 끈다', async () => {
+    const del = captureRequests('DELETE', '/analytics/charts/1');
+    const { user } = renderList([
+      http.get(`${API}/analytics/charts/1/delete-impact`, () => HttpResponse.json({}, { status: 404 })),
+      del.handler,
+      ...chartListHandlers(numberedItems(createChartListItem, '테스트 차트', 2)),
+    ]);
+    const dialog = await openDialog(user);
+    expect((await within(dialog).findByTestId('delete-not-owner')).textContent?.trim()).toBe('본인이 만든 항목만 삭제할 수 있습니다.');
+    expect(confirmButton(dialog)).toBeDisabled();
+    await expectNoRequest(del.calls);
+    expect(del.calls).toHaveLength(0);
   });
 });

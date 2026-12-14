@@ -13,6 +13,9 @@ import { expect, test } from '../../fixtures/auth.fixture';
  * → 축 눈금 `fill`이 initial `rgb(0,0,0)`(다크 대비 1.06:1), 격자 `stroke`가 initial `none`,
  *   툴팁 배경·보더 소실.
  *
+ * 판정 태그 @layout: 이 시험이 지키는 것은 CSS 로 계산된 색·테마 클래스 교체·격자선의 해석된 stroke 이고, 스타일시트가 없는 happy-dom 은
+ * 계산된 색을 줄 수 없어 vitest 로 옮기지 않는다(WD-1437 판정: 「예외: 실제 CSS 계산 색」 — 기하는 아니지만 happy-dom 이 재지 못하는 같은 부류).
+ *
  * 그래서 이 테스트는 "요소가 보이는가"가 아니라 **계산된 색이 의도한 토큰과 일치하는가**를
  * 검증한다. 리터럴 rgb를 하드코딩하지 않고 토큰 자체를 읽어 비교하므로
  * 팔레트가 바뀌어도(#375) 깨지지 않는다.
@@ -68,7 +71,7 @@ async function setTheme(page: Page, theme: string, mode: 'light' | 'dark') {
 const THEMES = ['indigo', 'ocean', 'sunset'] as const;
 const MODES = ['light', 'dark'] as const;
 
-test.describe('차트 색 토큰 해석 (#374)', () => {
+test.describe('차트 색 토큰 해석 (#374)', { tag: '@layout' }, () => {
   for (const theme of THEMES) {
     for (const mode of MODES) {
       test(`${theme}/${mode} — 축 눈금·격자 색이 토큰으로 해석된다`, async ({

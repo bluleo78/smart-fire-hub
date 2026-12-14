@@ -20,7 +20,7 @@ async function openEditAndGetHandle(page: Page) {
  * 20x20 핸들은 너무 작아 잡기 어려웠다 — 32x32 로 키우고 title 로 용도를 알리며,
  * 핸들이 덮는 우하단 새로고침 버튼은 편집 중 비켜서 가려지지 않아야 한다.
  */
-test.describe("대시보드 편집 — 크기 조절 핸들 (WD-1222)", () => {
+test.describe("대시보드 편집 — 크기 조절 핸들 (WD-1222)", { tag: '@layout' }, () => {
   test("편집 모드의 크기 조절 핸들은 32x32 이고 title 이 있다 (WD-1222)", async ({
     authenticatedPage: page,
   }) => {

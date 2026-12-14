@@ -9,6 +9,7 @@ import { expect, test } from '../../fixtures/auth.fixture';
  *
  * 1,000행이 모두 DOM 에 그려지면 위젯이 무거워진다 — 보이는 행(+overscan)만 그리고,
  * 끝까지 스크롤하면 마지막 행이 나타나야 한다.
+ * 행이 적을 때 여백 없음·aria-rowcount 는 vitest(DashboardEditorPage.widgets.test.tsx)로 옮겼다 — 여기는 스크롤·폭 측정(@layout)만 남긴다.
  */
 
 const chart = createChart({ id: 1, name: '큰 표', chartType: 'TABLE', config: { xAxis: '', yAxis: [] } });
@@ -42,7 +43,7 @@ const scrollToEnd = (table: Locator) =>
     sc.scrollTop = sc.scrollHeight;
   });
 
-test.describe('대시보드 TABLE 위젯 — 행 가상화 (WD-1287)', () => {
+test.describe('대시보드 TABLE 위젯 — 행 가상화 (WD-1287)', { tag: '@layout' }, () => {
   test('1,000행 표 위젯은 보이는 행만 DOM 에 그린다 (WD-1287)', async ({ authenticatedPage: page }) => {
     const rows = makeRows(1000);
     await setup(page, rows);
@@ -89,26 +90,13 @@ test.describe('대시보드 TABLE 위젯 — 행 가상화 (WD-1287)', () => {
     expect(Math.abs(after - before), `label 열 폭 ${before} -> ${after}`).toBeLessThanOrEqual(1);
   });
 
-  test('행이 적으면 모두 그리고 여백 행이 없다 (WD-1287)', async ({ authenticatedPage: page }) => {
-    const rows = [1, 2, 3].map((k) => ({ n: k, v: k * 2, label: `row-${k}` }));
-    await setup(page, rows);
-    await page.goto('/analytics/dashboards/1');
-
-    const table = card(page).locator('table');
-    await expect(table.getByRole('cell', { name: 'row-3', exact: true })).toBeVisible();
-    await expect(table.locator('tbody tr:not([aria-hidden="true"])')).toHaveCount(3);
-    await expect(table.locator('tr[aria-hidden="true"]')).toHaveCount(0);
-  });
-
-  test('스크린리더용 행 수·위치(aria-rowcount/rowindex)가 전체 행 기준이다 (WD-1287)', async ({ authenticatedPage: page }) => {
+  test('끝까지 스크롤하면 마지막 행의 aria-rowindex 가 전체 행 수(1001)다 (WD-1287)', async ({ authenticatedPage: page }) => {
     const rows = makeRows(1000);
     await setup(page, rows);
     await page.goto('/analytics/dashboards/1');
 
     const table = card(page).locator('table');
     await expect(table.getByRole('cell', { name: '1', exact: true })).toBeVisible();
-    await expect(table).toHaveAttribute('aria-rowcount', '1001');
-
     await scrollToEnd(table);
     await expect(table.getByRole('cell', { name: '1000', exact: true })).toBeVisible();
     await expect(table.locator('tbody tr[aria-rowindex]').last()).toHaveAttribute('aria-rowindex', '1001');

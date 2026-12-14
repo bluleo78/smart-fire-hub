@@ -1,21 +1,21 @@
-import type { Page } from '@playwright/test';
-
 import { createQueryResult } from '../../factories/analytics.factory';
 import { setupNewChartBuilderMocks } from '../../fixtures/analytics.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
-import { CHART_SURFACE } from '../../fixtures/chart-selectors';
+import { waitTwoFrames } from '../../fixtures/frames';
 
 /**
- * 차트 빌더 미리보기 memo E2E (WD-821)
+ * 차트 빌더 미리보기 memo E2E (WD-821·WD-826)
  *
- * 미리보기는 같은 입력이면 다시 그리지 않는 MemoChartRenderer 를 쓴다. memo 가 과해 두 가지를 놓치면 안 된다.
- *  1) 「저장」 대화상자처럼 부모 상태만 바뀌는 동안·뒤에도 미리보기가 그대로 남아야 한다.
- *  2) 차트 종류·Y축 같은 설정이 바뀌면 낡은 그림이 아니라 새 설정으로 갱신돼야 한다.
+ * 미리보기는 같은 입력이면 다시 그리지 않는 MemoChartRenderer 를 쓴다.
+ * WD-1437: 「저장 대화상자를 열고 닫아도 미리보기가 남는다」·「차트 종류·Y축을 바꾸면 새 설정으로 갱신된다」는 vitest
+ * (ChartBuilderPage.run.test.tsx)로 옮겼다(memo 가 과해 갱신을 놓치는 결함 주입으로 깨짐을 확인).
+ * 이 파일에는 「저장 대화상자에서 이름을 입력해도 미리보기 DOM 이 한 번도 바뀌지 않는다」만 남는다 — memo 를 빼는 결함을 주입해도
+ * vitest(happy-dom)에서는 깨지지 않아(페이지가 다시 그려지지 않는 구조라 거짓 통과) 실제 브라우저의 DOM 변경 관찰(@layout)로 지킨다.
  */
 
 /** 숫자 컬럼이 둘(매출·비용)인 결과로 쿼리 실행 모킹 후 미리보기가 그려질 때까지 진행한다 */
-async function renderBarPreview(page: Page) {
+async function renderBarPreview(page: import('@playwright/test').Page) {
   await setupNewChartBuilderMocks(page);
   await mockApi(
     page,
@@ -45,42 +45,8 @@ async function renderBarPreview(page: Page) {
   await expect(page.locator('.recharts-bar-rectangle').first()).toBeVisible();
 }
 
-test.describe('차트 빌더 미리보기 — 저장 대화상자·설정 변경 (WD-821)', () => {
-  test('저장 대화상자를 열고 닫아도 미리보기 차트가 그대로 남는다', async ({
-    authenticatedPage: page,
-  }) => {
-    await renderBarPreview(page);
-    // 대화상자 오버레이 안의 svg 와 섞이지 않도록 미리보기 컨테이너로 범위를 좁힌다
-    const preview = page.getByTestId('chart-builder-preview');
-    const svg = preview.locator('.recharts-surface');
-    // 툴팁(role=status)에도 같은 글자가 뜰 수 있어 차트 본체 svg 의 X축 눈금(첫 행 값)만 짚는다
-    // WD-826: 차트는 figure 안에서 aria-hidden 이고 accessibilityLayer=false 라 role=application 도 없다 —
-    // 범례 아이콘 svg 와 섞이지 않게 recharts-wrapper 바로 아래 svg(차트 본체)로 짚는다
-    const tick = preview.locator(CHART_SURFACE).getByText('서울지역', { exact: true });
-
-    await expect(tick).toBeVisible();
-    const svgCount = await svg.count();
-    // 범례 아이콘도 svg 라 개수만으론 약하다 — 실제 막대가 몇 개 그려졌는지도 함께 기록한다
-    const bars = preview.locator('.recharts-bar-rectangle');
-    const barCount = await bars.count();
-    expect(barCount).toBeGreaterThan(0);
-    expect(svgCount).toBeGreaterThan(0);
-
-    // 헤더 「저장」 → 대화상자가 열린 동안에도 미리보기는 그대로
-    await page.getByRole('button', { name: '저장', exact: true }).click();
-    const dialog = page.getByRole('dialog');
-    await expect(dialog).toBeVisible();
-    await expect(svg.first()).toBeVisible();
-
-    // 「취소」로 닫은 뒤에도 같은 그림(svg 개수·X축 눈금)이 남는다
-    await dialog.getByRole('button', { name: '취소' }).click();
-    await expect(dialog).toHaveCount(0);
-    await expect(svg).toHaveCount(svgCount);
-    await expect(bars).toHaveCount(barCount);
-    await expect(tick).toBeVisible();
-  });
-
-  test('저장 대화상자에서 이름을 입력해도 미리보기가 다시 그려지지 않는다 (WD-826)', async ({
+test.describe('차트 빌더 미리보기 — 저장 대화상자 입력 (WD-826)', () => {
+  test('저장 대화상자에서 이름을 입력해도 미리보기가 다시 그려지지 않는다 (WD-826)', { tag: '@layout' }, async ({
     authenticatedPage: page,
   }) => {
     await renderBarPreview(page);
@@ -89,39 +55,31 @@ test.describe('차트 빌더 미리보기 — 저장 대화상자·설정 변경
     await page.getByRole('button', { name: '저장', exact: true }).click();
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible();
-    // 진입 애니메이션 등이 가라앉은 뒤부터 미리보기 하위 트리의 모든 변경(속성·자식·글자)을 센다
-    await page.waitForTimeout(1500);
-    await preview.evaluate((el) => {
-      const w = window as unknown as { __previewMutations: number };
-      w.__previewMutations = 0;
-      new MutationObserver((records) => {
-        w.__previewMutations += records.length;
-      }).observe(el, { subtree: true, attributes: true, childList: true, characterData: true });
+    // 진입 애니메이션 등이 가라앉을 때까지 — 미리보기 하위 트리의 모든 변경(속성·자식·글자)을 세다가 300ms 동안 늘지 않으면 가라앉은 것으로 보고 0 으로 되돌린다
+    await preview.evaluate(
+      (el) =>
+        new Promise<void>((resolve) => {
+          const w = window as unknown as { __previewMutations: number };
+          w.__previewMutations = 0;
+          let timer = setTimeout(() => resolve(), 300);
+          new MutationObserver((records) => {
+            w.__previewMutations += records.length;
+            clearTimeout(timer);
+            timer = setTimeout(() => {
+              w.__previewMutations = 0;
+              resolve();
+            }, 300);
+          }).observe(el, { subtree: true, attributes: true, childList: true, characterData: true });
+        }),
+    );
+    await page.evaluate(() => {
+      (window as unknown as { __previewMutations: number }).__previewMutations = 0;
     });
 
     // 이름 입력은 saveForm.name 을 글자마다 바꾼다 — 접근 이름(figure aria-label)과 차트가 그대로여야 한다
     await dialog.getByLabel('이름').fill('입력 중인 이름');
-    await page.waitForTimeout(500);
+    // 입력이 렌더로 반영될 두 프레임을 기다린 뒤 변경이 없었음을 본다
+    await waitTwoFrames(page);
     expect(await page.evaluate(() => (window as unknown as { __previewMutations: number }).__previewMutations)).toBe(0);
-  });
-
-  test('차트 종류·Y축을 바꾸면 미리보기가 새 설정으로 바뀐다', async ({ authenticatedPage: page }) => {
-    await renderBarPreview(page);
-
-    // 1) 차트 종류: 막대 → 선 — 막대 그림이 남지 않고 선이 나타난다
-    await page.getByRole('group', { name: '차트 타입' }).getByRole('button', { name: '선 차트' }).click();
-    await expect(page.locator('.recharts-line').first()).toBeVisible();
-    await expect(page.locator('.recharts-bar-rectangle')).toHaveCount(0);
-
-    // 2) Y축: 숫자 컬럼 둘을 모두 고르면 선이 둘, 「매출」을 풀면 「비용」 선 하나만 남는다
-    //    (자동 선택된 컬럼에 기대지 않도록 두 컬럼을 명시적으로 켠 뒤 하나를 끈다)
-    const yGroup = page.getByRole('group', { name: 'Y축 (다중 선택)' });
-    const legend = page.locator('.recharts-legend-item-text');
-    await yGroup.getByLabel('매출').check();
-    await yGroup.getByLabel('비용').check();
-    await expect(page.locator('.recharts-line')).toHaveCount(2);
-    await yGroup.getByLabel('매출').uncheck();
-    await expect(legend).toHaveText(['비용']);
-    await expect(page.locator('.recharts-line')).toHaveCount(1);
   });
 });

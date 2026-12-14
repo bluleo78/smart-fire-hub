@@ -47,7 +47,7 @@ for (const [label, width] of [
   ['데스크톱 1440px', 1440],
   ['모바일 390px', 390],
 ] as const) {
-  test(`${label}: 100자 위젯 제목이 카드 안에서 줄임표로 줄고 전체 이름은 title 로 남는다 (WD-528)`, async ({
+  test(`${label}: 100자 위젯 제목이 카드 안에서 줄임표로 줄고 전체 이름은 title 로 남는다 (WD-528)`, { tag: '@layout' }, async ({
     authenticatedPage: page,
   }) => {
     await page.setViewportSize({ width, height: 900 });
@@ -64,7 +64,7 @@ for (const [label, width] of [
   });
 }
 
-test('짧은 위젯 제목은 잘리지 않는다 (WD-528)', async ({ authenticatedPage: page }) => {
+test('짧은 위젯 제목은 잘리지 않는다 (WD-528)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await setup(page, '매출 추이');
   await page.goto('/analytics/dashboards/1');

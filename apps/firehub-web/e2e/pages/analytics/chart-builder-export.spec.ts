@@ -15,8 +15,11 @@ import { expect, test } from '../../fixtures/auth.fixture';
  * 4) PNG 항목 클릭 → 브라우저 다운로드 이벤트 발생 + 파일명이 .png 로 끝남
  *
  * 다운로드는 Playwright의 page.waitForEvent('download') 로 캡처해 검증한다.
+ *
+ * WD-1437: 내려받는 파일을 보는 시험만 @platform 으로 남기고, 내보내기 버튼·메뉴 비활성·사유 툴팁·누락 컬럼 안내는
+ * vitest(ChartBuilderPage.test.tsx 「내보내기 버튼·메뉴 비활성」)로 옮겼다.
  */
-test.describe('차트 빌더 — 차트 이미지 다운로드', () => {
+test.describe('차트 빌더 — 차트 이미지 다운로드', { tag: '@platform' }, () => {
   const queryResult = createQueryResult({
     columns: ['category', 'amount'],
     rows: [
@@ -25,21 +28,6 @@ test.describe('차트 빌더 — 차트 이미지 다운로드', () => {
       { category: 'C', amount: 30 },
     ],
     totalRows: 3,
-  });
-
-  test('쿼리 실행 전에는 다운로드 버튼이 비활성이다', async ({ authenticatedPage: page }) => {
-    await setupNewChartBuilderMocks(page);
-
-    await page.goto('/analytics/charts/new');
-
-    const downloadBtn = page.getByRole('button', { name: '차트 다운로드' });
-    await expect(downloadBtn).toBeVisible();
-    await expect(downloadBtn).toBeDisabled();
-
-    // WD-1216: 비활성 사유를 툴팁으로 알린다 — 비활성 버튼은 포인터를 못 받으니 래퍼(role=group)에 포커스한다.
-    const wrapper = page.getByRole('group', { name: /차트 다운로드/ });
-    await wrapper.focus();
-    await expect(page.getByRole('tooltip')).toContainText('먼저 쿼리를 실행해 주세요.');
   });
 
   test('쿼리 실행 후 SVG 메뉴 항목 클릭 시 .svg 파일이 다운로드된다', async ({
@@ -97,72 +85,6 @@ test.describe('차트 빌더 — 차트 이미지 다운로드', () => {
     await page.getByRole('button', { name: '쿼리 실행' }).click();
     await expect(page.getByText(/행 로드됨/).first()).toBeVisible();
   }
-
-  const NO_CHART_TOAST =
-    '다운로드할 차트가 없습니다. 차트 화면(표·지도 제외)에서 쿼리를 실행한 뒤 시도해 주세요.';
-
-  // WD-1378: 표·지도에는 내보낼 차트 그림이 없다 — 아이콘 svg 가 내려가면 안 된다
-  for (const label of ['테이블', '지도']) {
-    test(`${label} 차트 타입에서는 다운로드 메뉴 항목이 비활성이고 파일이 내려가지 않는다 (WD-1378)`, async ({
-      authenticatedPage: page,
-    }) => {
-      await setupNewChartBuilderMocks(page);
-      await mockApi(page, 'POST', '/api/v1/analytics/queries/1/execute', queryResult);
-      let downloaded = false;
-      page.on('download', () => {
-        downloaded = true;
-      });
-      await page.goto('/analytics/charts/new');
-      await runQuery(page);
-      await page.getByRole('group', { name: '차트 타입' }).getByRole('button', { name: label }).click();
-
-      await page.getByRole('button', { name: '차트 다운로드' }).click();
-      const svgItem = page.getByRole('menuitem', { name: 'SVG 벡터로 저장' });
-      const pngItem = page.getByRole('menuitem', { name: 'PNG 이미지로 저장' });
-      await expect(svgItem).toHaveAttribute('data-disabled', '');
-      await expect(pngItem).toHaveAttribute('data-disabled', '');
-      await svgItem.click({ force: true });
-      await expect(page.getByText('파일을 다운로드했습니다.')).toHaveCount(0);
-      expect(downloaded).toBe(false);
-    });
-  }
-
-  test('표 보기에서는 다운로드 메뉴 항목이 비활성이다 (WD-1378)', async ({ authenticatedPage: page }) => {
-    await setupNewChartBuilderMocks(page);
-    await mockApi(page, 'POST', '/api/v1/analytics/queries/1/execute', queryResult);
-    await page.goto('/analytics/charts/new');
-    await runQuery(page);
-    await page.getByRole('button', { name: '표로 보기' }).click();
-
-    await page.getByRole('button', { name: '차트 다운로드' }).click();
-    await expect(page.getByRole('menuitem', { name: 'SVG 벡터로 저장' })).toHaveAttribute('data-disabled', '');
-  });
-
-  test('누락 컬럼 안내 화면에서는 파일 없이 안내 토스트만 뜬다 (WD-1378)', async ({
-    authenticatedPage: page,
-  }) => {
-    await setupChartBuilderMocks(page);
-    await mockApi(
-      page,
-      'GET',
-      '/api/v1/analytics/charts/1',
-      createChart({ id: 1, config: { xAxis: 'region', yAxis: ['total'] } }),
-    );
-    await mockApi(page, 'POST', '/api/v1/analytics/queries/1/execute', queryResult);
-    let downloaded = false;
-    page.on('download', () => {
-      downloaded = true;
-    });
-    await page.goto('/analytics/charts/1');
-    await page.getByRole('button', { name: '쿼리 실행' }).click();
-    await expect(page.getByTestId('chart-missing-columns')).toBeVisible();
-
-    await page.getByRole('button', { name: '차트 다운로드' }).click();
-    await page.getByRole('menuitem', { name: 'SVG 벡터로 저장' }).click();
-    await expect(page.getByText(NO_CHART_TOAST)).toBeVisible();
-    await expect(page.getByText('파일을 다운로드했습니다.')).toHaveCount(0);
-    expect(downloaded).toBe(false);
-  });
 
   test('파이 차트는 본 차트가 내려가고 성공 토스트에 범례 한계가 붙는다 (WD-1378)', async ({
     authenticatedPage: page,

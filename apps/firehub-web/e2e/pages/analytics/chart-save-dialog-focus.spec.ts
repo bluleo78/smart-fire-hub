@@ -23,7 +23,7 @@ async function prepare(page: Page) {
   await expect(page.getByText(/행 로드됨/).first()).toBeVisible();
 }
 
-test.describe('차트 저장 다이얼로그 — 초점 복귀 (WD-1359)', () => {
+test.describe('차트 저장 다이얼로그 — 초점 복귀 (WD-1359)', { tag: '@input' }, () => {
   test('저장 모달을 열고 취소하면 「저장」 버튼으로 초점이 돌아온다', async ({ authenticatedPage: page }) => {
     await prepare(page);
     const saveBtn = page.getByRole('button', { name: '저장', exact: true });

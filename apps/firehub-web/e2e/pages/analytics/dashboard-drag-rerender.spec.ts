@@ -164,7 +164,7 @@ async function enterEditAndBaseline(page: Page) {
   return before;
 }
 
-test.describe('대시보드 편집 — 위젯 끌기·크기 조절 때 차트를 다시 그리지 않는다 (WD-1396)', () => {
+test.describe('대시보드 편집 — 위젯 끌기·크기 조절 때 차트를 다시 그리지 않는다 (WD-1396)', { tag: ['@input', '@layout'] }, () => {
   // 위젯 20개 렌더·끌기·저장을 한 테스트에서 하므로 기본 제한 시간보다 길게 잡는다
   test.describe.configure({ timeout: 90_000 });
 

@@ -8,7 +8,9 @@ import { expect, test } from '../../fixtures/auth.fixture';
  *   SQL 편집기까지 Tab 을 수백 번 눌러야 했다.
  * - 이제 목록은 Tab 정지 하나(활성 테이블 한 줄)이고, 테이블 사이는 위·아래 방향키·Home·End 로 옮긴다.
  */
-test.describe('쿼리 편집기 테이블 목록 키보드 이동 (WD-526)', () => {
+// @input: Tab·방향키·Home·End·Enter 로 포커스가 옮겨 가는 것을 본다. 검색 입력 이름·Tab 정지 개수 같은 마크업 단언은
+// SchemaExplorer.test.tsx 로 옮겼다(WD-1437).
+test.describe('쿼리 편집기 테이블 목록 키보드 이동 (WD-526)', { tag: '@input' }, () => {
   const TABLE_COUNT = 40;
   const tables = Array.from({ length: TABLE_COUNT }, (_, i) => ({
     tableName: `t_${String(i + 1).padStart(2, '0')}`,
@@ -23,28 +25,6 @@ test.describe('쿼리 편집기 테이블 목록 키보드 이동 (WD-526)', () 
     await page.goto('/analytics/queries/new');
     await expect(page.getByRole('button', { name: 't_01', exact: true })).toBeVisible();
   }
-
-  // WD-1288: placeholder 는 접근 가능 이름이 아니므로 aria-label 로 입력 이름을 확보했는지 확인한다.
-  test('검색 입력은 접근 가능 이름 「테이블 · 컬럼 검색」을 가진다 (WD-1288)', async ({ authenticatedPage: page }) => {
-    await open(page);
-    const box = page.getByRole('textbox', { name: '테이블 · 컬럼 검색', exact: true });
-    await expect(box).toBeVisible();
-    await expect(box).toHaveAttribute('aria-label', '테이블 · 컬럼 검색');
-    await expect(box).toHaveAttribute('placeholder', '테이블 · 컬럼 검색...');
-  });
-
-  test('테이블이 40개여도 목록이 Tab 순서에 남기는 것은 활성 줄 3개뿐이다', async ({ authenticatedPage: page }) => {
-    await open(page);
-    const list = page.getByRole('group', { name: /테이블 목록/ });
-    // 목록 안에서 Tab 으로 닿는(tabindex 가 -1 이 아닌) 컨트롤 수 — 예전에는 테이블 수 × 3 = 120개였다
-    const tabbable = await list.evaluate(
-      (el) =>
-        Array.from(el.querySelectorAll<HTMLElement>('button, [href], input, [tabindex]')).filter(
-          (n) => n.tabIndex >= 0 && !(n as HTMLButtonElement).disabled,
-        ).length,
-    );
-    expect(tabbable).toBe(3);
-  });
 
   test('검색 칸에서 Tab 한 번에 첫 테이블, 이어서 그 줄의 삽입·빠른 쿼리, 그다음은 목록을 벗어난다', async ({
     authenticatedPage: page,

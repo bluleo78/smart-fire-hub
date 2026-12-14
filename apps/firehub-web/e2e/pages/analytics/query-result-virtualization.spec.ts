@@ -69,16 +69,9 @@ async function rerunAfterScroll(page: Page, next: ReturnType<typeof createQueryR
   await page.getByRole('button', { name: '실행' }).click();
 }
 
-test.describe('쿼리 결과 표 가상화 (WD-1283)', () => {
-  test('1000행 결과는 보이는 행만 그린다 (WD-1283)', async ({ authenticatedPage: page }) => {
-    await openAndRun(page);
-    await expect(cell(page, '행1')).toBeVisible();
-    const count = await page.getByRole('table').locator('tbody tr[data-index]').count();
-    expect(count).toBeGreaterThan(0);
-    expect(count).toBeLessThan(100);
-    await expect(page.getByRole('columnheader', { name: 'id' })).toBeVisible();
-  });
-
+// @layout: 스크롤 상자 크기·스크롤 위치·열 머리 폭(getBoundingClientRect)을 재야 하는 시험이라 happy-dom 으로 옮길 수 없다.
+// 「1000행도 보이는 행만 그린다」(행 수 상한)는 QueryEditorPage.result.test.tsx 로 옮겼다(WD-1437).
+test.describe('쿼리 결과 표 가상화 (WD-1283)', { tag: '@layout' }, () => {
   test('맨 아래로 스크롤하면 마지막 행과 그 원문이 보인다 (WD-1283)', async ({
     authenticatedPage: page,
   }) => {

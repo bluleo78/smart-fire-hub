@@ -12,6 +12,9 @@ import { expect, test } from '../../fixtures/auth.fixture';
  *
  * 칩 클릭이 차트 재그리기를 기다리지 않게 미리보기만 useDeferredValue 로 한 박자 늦춘다.
  * 늦춘 값이 (1) 연달아 누른 칩의 마지막 타입으로 수렴하고 (2) 저장에는 즉시 값(칩의 타입)이 쓰이는지 지킨다.
+ *
+ * WD-1437: useDeferredValue 를 걷어내거나 저장 payload 가 지연 값을 쓰게 바꾸는 결함을 주입해도 vitest(happy-dom + act)는 지연 렌더를
+ * 즉시 비워 깨지지 않았다(거짓 통과) — 그래서 (1)(2)는 실제 브라우저의 연속 클릭(@input)으로 남기고, (3)은 파일을 내려받으므로 @platform 이다.
  */
 
 /** 새 차트 빌더를 열고 저장 쿼리 1 을 실행해 결과가 로드될 때까지 기다린다 — 두 테스트의 공통 준비 */
@@ -26,7 +29,7 @@ async function openNewChartWithResult(page: Page) {
 }
 
 test.describe('차트 빌더 미리보기 지연 렌더 (WD-1359)', () => {
-  test('칩을 연달아 바꾸면 미리보기가 마지막 타입으로 그려진다', async ({ authenticatedPage: page }) => {
+  test('칩을 연달아 바꾸면 미리보기가 마지막 타입으로 그려진다', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await openNewChartWithResult(page);
 
     const group = page.getByRole('group', { name: '차트 타입' });
@@ -44,7 +47,7 @@ test.describe('차트 빌더 미리보기 지연 렌더 (WD-1359)', () => {
     await expect(preview.locator('.recharts-bar-rectangle')).toHaveCount(0);
   });
 
-  test('칩 바꾼 직후 저장하면 칩의 타입으로 저장된다', async ({ authenticatedPage: page }) => {
+  test('칩 바꾼 직후 저장하면 칩의 타입으로 저장된다', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await openNewChartWithResult(page);
     // 저장 요청 캡처는 공통 준비 뒤에 건다 — 나중에 건 route 가 먼저 매칭되므로 준비의 기본 모킹에 가리지 않는다
     const createCapture = await mockApi(
@@ -66,7 +69,7 @@ test.describe('차트 빌더 미리보기 지연 렌더 (WD-1359)', () => {
     expect(req.payload).toMatchObject({ chartType: 'DONUT' });
   });
 
-  test('미리보기가 따라온 뒤에는 PNG·SVG 내보내기가 켜지고 고른 차트 타입으로 내려받는다', async ({
+  test('미리보기가 따라온 뒤에는 PNG·SVG 내보내기가 켜지고 고른 차트 타입으로 내려받는다', { tag: '@platform' }, async ({
     authenticatedPage: page,
   }) => {
     await openNewChartWithResult(page);

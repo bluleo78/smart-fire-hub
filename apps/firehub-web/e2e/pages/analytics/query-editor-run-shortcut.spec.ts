@@ -19,7 +19,7 @@ test.beforeEach(async ({ authenticatedPage: page }) => {
  * - CodeMirror 기본 키맵의 Mod-Enter(insertBlankLine)가 먼저 처리되면 실행되지 않고 빈 줄만 들어가,
  *   그 빈 줄이 저장 SQL 끝에 남는다 — 줄 수가 그대로인지도 함께 본다.
  */
-test.describe('SQL 편집기 실행 단축키 (WD-87)', () => {
+test.describe('SQL 편집기 실행 단축키 (WD-87)', { tag: '@input' }, () => {
   test('분석 쿼리 편집기 — Cmd/Ctrl+Enter 로 실행되고 빈 줄이 들어가지 않는다', async ({
     authenticatedPage: page,
   }) => {
@@ -99,7 +99,7 @@ test.describe('SQL 편집기 실행 단축키 (WD-87)', () => {
  * macOS 사용자가 보는 경로 — 안내가 "Cmd+Enter로 실행" 이고 CodeMirror 의 Mod 가 Meta 다.
  * CodeMirror 는 navigator.platform 으로, 안내 문구는 userAgent 로 macOS 를 판정하므로 둘 다 맞춘다.
  */
-test.describe('SQL 편집기 실행 단축키 — macOS (WD-87)', () => {
+test.describe('SQL 편집기 실행 단축키 — macOS (WD-87)', { tag: '@input' }, () => {
   test.use({
     userAgent:
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',

@@ -7,7 +7,7 @@ import { expect, test } from '../../fixtures/auth.fixture';
  * 「차트로 만들기」가 화면 밖으로 밀렸다. 좁은 화면에서는 목록을 접은 채 시작하고, 펼치면 편집기 위에 쌓이며,
  * 결과 머리글은 줄바꿈되어 버튼이 화면 안에 들어오는지 확인한다.
  */
-test.describe('쿼리 편집기 — 휴대폰 폭 (WD-326)', () => {
+test.describe('쿼리 편집기 — 휴대폰 폭 (WD-326)', { tag: '@layout' }, () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
   test('테이블 목록을 접은 채 시작하고, 실행 결과 머리글·「차트로 만들기」가 화면 안에 있으며 가로로 넘치지 않는다', async ({
@@ -63,7 +63,7 @@ test.describe('쿼리 편집기 — 휴대폰 폭 (WD-326)', () => {
   });
 });
 
-test.describe('쿼리 편집기 — 넓은 화면은 그대로 (WD-326)', () => {
+test.describe('쿼리 편집기 — 넓은 화면은 그대로 (WD-326)', { tag: '@layout' }, () => {
   test('데스크톱 폭에서는 테이블 목록이 펼쳐진 채 편집기 옆에 있다', async ({ authenticatedPage: page }) => {
     await setupQueryEditorMocks(page, 1);
     await page.goto('/analytics/queries/1');

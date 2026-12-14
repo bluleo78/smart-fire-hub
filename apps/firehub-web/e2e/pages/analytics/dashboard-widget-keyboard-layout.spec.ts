@@ -37,7 +37,7 @@ async function throttleCpu(page: Page) {
  * 화살표 = 한 칸 이동, Shift+화살표 = 크기 조절이 되고, 바뀐 위치·크기를 화면 읽기 프로그램에 알리며,
  * 「완료」를 누르면 끌기와 같은 PUT 으로 저장되는지 확인한다.
  */
-test.describe("대시보드 편집 — 키보드 배치 조작 (WD-324)", () => {
+test.describe("대시보드 편집 — 키보드 배치 조작 (WD-324)", { tag: ['@input', '@layout'] }, () => {
   test("손잡이에 Tab 으로 닿고, 화살표·Shift+화살표로 바꾼 위치·크기가 안내되고 「완료」 때 저장된다", async ({
     authenticatedPage: page,
   }) => {
@@ -436,7 +436,8 @@ test.describe("대시보드 편집 — 키보드 배치 조작 (WD-324)", () => 
     // 누른 직후 한 번만 읽으면 렌더가 늦어 잠금이 깨져도 통과할 수 있다 — 붙잡은 동안 여러 번 읽어 배치가 그대로 유지되는지 본다
     for (let i = 0; i < 5; i++) {
       expect(await drawnStyle()).toBe(styleBeforeSave);
-      await page.waitForTimeout(100);
+      // 고정 시간 대신 화면이 두 프레임 그려질 때까지 기다린다 — 잠금이 깨졌다면 그 사이 배치가 바뀐다
+      await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     }
     // 마우스 끌기도 잠긴다 — RGL 은 끌 수 있는 항목에만 react-draggable 클래스를 붙인다
     await expect(gridItem).not.toHaveClass(/react-draggable(\s|$)/);

@@ -71,7 +71,7 @@ async function expectHitArea32(page: Page, btn: Locator, label: string) {
  * 보이는 버튼(배경·포커스 링)은 24x24 그대로 두고 가상 요소로 누르는 영역만 32x32 로 키운다 —
  * 줄 높이는 그대로, 구분선·본문과 겹치지 않고, 카드(overflow-hidden)에 포커스 링이 잘리지 않아야 한다.
  */
-test.describe("대시보드 위젯 카드 — 아이콘 버튼 크기 (WD-1218)", () => {
+test.describe("대시보드 위젯 카드 — 아이콘 버튼 크기 (WD-1218)", { tag: '@layout' }, () => {
   test("누르는 영역이 32x32 이고 줄 높이는 늘지 않으며 본문과 겹치지 않는다 (WD-1218)", async ({
     authenticatedPage: page,
   }) => {

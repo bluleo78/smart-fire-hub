@@ -40,7 +40,8 @@ async function openDashboard(page: Page) {
   await expect(widgetCard(page).locator('.recharts-wrapper')).toBeVisible();
 }
 
-test.describe('대시보드 — PDF 내보내기 인쇄 출력 (WD-424)', () => {
+// @platform: 인쇄 미디어(emulateMedia print)의 출력 규칙 / @layout: 인쇄 폭의 상자 위치(boundingBox) — happy-dom 은 인쇄 CSS 도 기하도 못 잰다
+test.describe('대시보드 — PDF 내보내기 인쇄 출력 (WD-424)', { tag: ['@platform', '@layout'] }, () => {
   test('1440 폭 인쇄에서는 대시보드 이름·위젯만 남고 앱 머리·사이드바·조작 버튼·신선도 바가 숨는다', async ({
     authenticatedPage: page,
   }) => {

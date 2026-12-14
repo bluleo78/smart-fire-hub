@@ -5,17 +5,9 @@ import { createPageResponse, mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 
 /**
- * 대시보드 위젯 그리기 차례 큐 회귀 테스트 (WD-1072)
- *
- * 위젯 여러 개가 한 커밋에서 recharts 를 모두 그리면 메인 스레드가 길게 막힌다.
- * 위젯은 차례를 받아 하나씩 그리되, (1) 모든 위젯이 결국 그려지고 (2) 한 번 그린 위젯은
- * 새로고침 중에도 스피너로 돌아가지 않아야 한다.
- *
- * E2E 는 dev StrictMode 라 차례 순서를 보지 못한다 — 순서는 단위 시험(widget-render-queue.test.ts)이 본다(WD-1113).
- *
- * 「표 보기·0행」 시험은 차례를 이미 받은 뒤의 동작 — 스피너 없이 다시 그리거나 빈 안내를 보이는지 — 만 기록한다.
- * 한 번 받은 차례는 계속 true 라 ready 가 바뀌어도 E2E 결과는 같다. 그래서 「그릴 차트가 있을 때만 차례를 기다린다」는
- * ready 규칙(chartNeedsRenderTurn)은 E2E 가 아니라 단위 시험(chart-render-turn.test.ts, DashboardWidgetCard.test.tsx)만 지킨다.
+ * 대시보드 위젯 그리기 차례 큐 (WD-1072) — 실제 브라우저 프레임을 봐야 하는 것만 남은 E2E.
+ * 모든 위젯이 차례대로 그려짐·새로고침 중 스피너 없음·표로 보기·0행·표 위젯 스피너 없음은 vitest(DashboardEditorPage.widgets.test.tsx)로 옮겼다.
+ * 순서는 단위 시험(widget-render-queue.test.ts)이 본다(WD-1113).
  */
 
 // 위젯 6개(3행 x 4칸 = 약 1500px)가 스크롤 없이 모두 보이게 연다 — 화면 밖 위젯은 조회를 미루고, 부하 아래 scrollIntoView 가 흔들렸다
@@ -87,152 +79,7 @@ async function setup(page: Page, { onData, types = TYPES, rowsOf }: SetupOptions
 const card = (page: Page, name: string) =>
   page.locator('[data-slot="card"]').filter({ has: page.getByText(name, { exact: true }) });
 
-test.describe('대시보드 위젯 — 그리기 차례 큐 (WD-1072)', () => {
-  test('위젯 6개(각 120행)가 모두 차례대로 그려진다', async ({ authenticatedPage: page }) => {
-    test.setTimeout(60_000);
-    await setup(page);
-    await page.goto('/analytics/dashboards/1');
-
-    await expect(page.locator('[data-testid="chart-figure"][data-has-drawing="true"]')).toHaveCount(6, { timeout: 30_000 });
-  });
-
-  test('새로고침 응답이 늦어도 이미 그린 위젯의 차트가 스피너로 돌아가지 않는다', async ({
-    authenticatedPage: page,
-  }) => {
-    test.setTimeout(60_000);
-    let hold = false;
-    let release: () => void = () => {};
-    const released = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    await setup(page, {
-      onData: async (chartId) => {
-        if (hold && chartId === 1) await released;
-      },
-    });
-    await page.goto('/analytics/dashboards/1');
-    await expect(page.locator('[data-testid="chart-figure"][data-has-drawing="true"]')).toHaveCount(6, { timeout: 30_000 });
-
-    const target = card(page, '위젯 1');
-    hold = true;
-    // 새로고침이 보낸 위젯 1 의 데이터 응답 도착을 직접 기다린다(문구 '방금' 에 기대지 않음)
-    const requested = page.waitForRequest((r) => new URL(r.url()).pathname === '/api/v1/analytics/charts/1/data');
-    const refreshed = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/analytics/charts/1/data');
-    await target.locator('button[title="새로고침"]').click();
-
-    // 응답을 붙잡은 동안에도 그 위젯의 figure 는 그대로 그려져 있다
-    // 새로고침 요청이 실제로 나간 뒤(응답은 붙잡힌 상태)에 확인한다 — 고정 대기 대신 관찰 가능한 조건
-    await requested;
-    await expect(target.locator('[data-testid="chart-figure"][data-has-drawing="true"]')).toHaveCount(1);
-    release();
-    await refreshed;
-    await expect(target.locator('[data-testid="chart-figure"][data-has-drawing="true"]')).toHaveCount(1);
-  });
-
-  // 차례를 받은 뒤의 동작만 기록한다 — 차례는 이미 받아 true 로 남으므로 ready 규칙(chartNeedsRenderTurn)은 여기서 검증되지 않는다(단위 시험 담당).
-  test('표로 보기를 켰다 끄면 이미 그린 차트가 스피너 없이 바로 다시 그려진다 (WD-1113)', async ({
-    authenticatedPage: page,
-  }) => {
-    test.setTimeout(60_000);
-    await setup(page);
-    await page.goto('/analytics/dashboards/1');
-    await expect(page.locator('[data-testid="chart-figure"][data-has-drawing="true"]')).toHaveCount(6, { timeout: 30_000 });
-
-    const target = card(page, '위젯 1');
-    const toggle = target.getByRole('button', { name: '표로 보기' });
-    await toggle.click();
-    await expect(toggle).toHaveAttribute('aria-pressed', 'true');
-    await expect(target.getByRole('table')).toBeVisible();
-
-    await toggle.click();
-    await expect(toggle).toHaveAttribute('aria-pressed', 'false');
-    await expect(target.locator('[data-testid="chart-figure"][data-has-drawing="true"]')).toHaveCount(1);
-    await expect(target.locator('[data-testid="dashboard-widget-chart-area"] .animate-spin')).toHaveCount(0);
-  });
-
-  // 차례를 받은 뒤의 동작만 기록한다 — 0행 동안 ready 가 false 가 돼도 받은 차례는 남으므로 ready 규칙은 단위 시험이 지킨다.
-  test('0행으로 새로고침됐다가 다시 행을 받으면 스피너 없이 그린다 (WD-1113)', async ({ authenticatedPage: page }) => {
-    test.setTimeout(60_000);
-    let empty = false;
-    await setup(page, { rowsOf: (chartId) => (empty && chartId === 1 ? [] : undefined) });
-    await page.goto('/analytics/dashboards/1');
-    await expect(page.locator('[data-testid="chart-figure"][data-has-drawing="true"]')).toHaveCount(6, { timeout: 30_000 });
-
-    const target = card(page, '위젯 1');
-    const area = target.locator('[data-testid="dashboard-widget-chart-area"]');
-
-    // 다음 응답을 0행으로 — 새로고침하면 빈 안내가 보이고 스피너에 갇히지 않는다
-    empty = true;
-    await target.locator('button[title="새로고침"]').click();
-    await expect(target.getByText('데이터가 없습니다.')).toBeVisible();
-    await expect(area.locator('.animate-spin')).toHaveCount(0);
-
-    // 다시 행을 받으면 차트가 그려진다
-    empty = false;
-    await target.locator('button[title="새로고침"]').click();
-    await expect(target.locator('[data-testid="chart-figure"][data-has-drawing="true"]')).toHaveCount(1);
-    await expect(area.locator('.animate-spin')).toHaveCount(0);
-  });
-
-  // 차례 대기 자체는 단위 시험(DashboardWidgetCard.test — 차례를 쥔 원시 grant)으로 본다. 여기서는 스피너가 한 번도 나타나지 않음을 관찰자로 본다.
-  // 강제 반납 E2E 는 더하지 않는다 — 실브라우저에서 렌더 시간을 결정적으로 만들 수 없다.
-  test('표(TABLE) 위젯은 다른 차트 응답을 기다리는 동안에도 스피너 없이 표를 보인다 (WD-1113)', async ({ authenticatedPage: page }) => {
-    test.setTimeout(60_000);
-    // 표 위젯(제목 「위젯 6」 카드) 안에 차례 대기 스피너가 한 번이라도 붙으면 기록한다 — 사라진 뒤 확인하는 toHaveCount(0) 은 순간 스피너를 놓친다
-    await page.addInitScript(() => {
-      const w = window as unknown as { __tableSpinnerSeen: boolean; __tableSpinnerObserverReady: boolean };
-      w.__tableSpinnerSeen = false;
-      // 차례 대기 스피너만 본다 — 백그라운드 새로고침 Loader2 도 animate-spin 이라 클래스로 보면 우연히 걸린다
-      const AREA = '[data-testid="widget-render-turn-spinner"]';
-      // spec 의 card() 와 같은 방법 — data-slot="card" 중 제목 텍스트가 「위젯 6」 인 카드
-      const inTableCard = (el: Element) => {
-        const c = el.closest('[data-slot="card"]');
-        return !!c && Array.from(c.querySelectorAll('*')).some((n) => n.children.length === 0 && n.textContent === '위젯 6');
-      };
-      const check = (el: Element) => {
-        if (el.matches(AREA) && inTableCard(el)) w.__tableSpinnerSeen = true;
-      };
-      new MutationObserver((list) => {
-        for (const m of list) {
-          if (m.type === 'attributes' && m.target instanceof Element) check(m.target);
-          m.addedNodes.forEach((n) => {
-            if (!(n instanceof Element)) return;
-            check(n);
-            n.querySelectorAll(AREA).forEach(check);
-          });
-        }
-      }).observe(document, { attributes: true, attributeFilter: ['class'], subtree: true, childList: true });
-      w.__tableSpinnerObserverReady = true;
-    });
-    let release: () => void = () => {};
-    const released = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    await setup(page, {
-      types: ALL_TYPES,
-      // TABLE(위젯 6) 외 차트 응답을 붙잡아 첫 차트도 그리기 전의 상태를 만든다
-      onData: async (chartId) => {
-        if (chartId !== 6) await released;
-      },
-    });
-    await page.goto('/analytics/dashboards/1');
-
-    const seen = () =>
-      page.evaluate(() => (window as unknown as { __tableSpinnerSeen?: boolean }).__tableSpinnerSeen);
-    // 관찰자가 실제로 심겼는지 따로 본다 — undefined 로 통과하는 일을 막는다
-    expect(await page.evaluate(() => (window as unknown as { __tableSpinnerObserverReady?: boolean }).__tableSpinnerObserverReady)).toBe(true);
-
-    const table = card(page, '위젯 6');
-    await expect(table.getByRole('cell', { name: 'c0', exact: true })).toBeVisible({ timeout: 30_000 });
-    expect(await seen()).toBe(false);
-    // 붙잡은 동안 다른 차트는 아직 하나도 그려지지 않았다
-    await expect(page.locator('[data-testid="chart-figure"][data-has-drawing="true"]')).toHaveCount(0);
-
-    release();
-    await expect(page.locator('[data-testid="chart-figure"][data-has-drawing="true"]')).toHaveCount(5, { timeout: 30_000 });
-    expect(await seen()).toBe(false);
-  });
-
+test.describe('대시보드 위젯 — 애니메이션 끄기 (WD-1072)', { tag: '@layout' }, () => {
   /** 애니메이션 관찰 결과(브라우저 안 __animReport 가 돌려준다) */
   interface AnimReport {
     barInserted: number;

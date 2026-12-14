@@ -2,7 +2,9 @@
  * 차트 「표로 보기」 토글 E2E (WD-832)
  *
  * 대시보드 위젯 머리의 토글을 켜면 그림 자리에 값 표가 보이고(카드 높이 그대로), 끄면 그림이 돌아온다.
- * 안내만 그리는 차트는 표 모드에서도 안내만 보이고, 표·지도 위젯에는 버튼이 없다.
+ * 클릭으로 켜고 끄는 것·안내만 그리는 차트·파이 음수 안내·표 위젯/표 종류의 버튼 없음은 vitest 로 옮겼다(WD-1437 —
+ * src/components/analytics/ChartWidgetDisplay.test.tsx, src/pages/analytics/chartTypes.test.tsx).
+ * 여기에는 키보드(Enter·Space·Tab·End)로 조작하는 것(@input)과 카드·미리보기 높이·버튼 겹침·스크롤 영역 크기(@layout)만 남는다.
  */
 
 import type { Page } from '@playwright/test';
@@ -43,7 +45,7 @@ async function mockSingleChartDashboard(
 }
 
 test.describe('차트 「표로 보기」 토글 (WD-832)', () => {
-  test('대시보드 막대 위젯 — 키보드로 표로 보기를 켜면 그림 자리에 값 표가, 끄면 그림이 돌아온다', async ({ authenticatedPage: page }) => {
+  test('대시보드 막대 위젯 — 키보드로 표로 보기를 켜면 그림 자리에 값 표가, 끄면 그림이 돌아온다', { tag: ['@input', '@layout'] }, async ({ authenticatedPage: page }) => {
     await mockSingleChartDashboard(page, {
       widget: createWidget({ id: 1, chartId: 1, chartName: '월별 매출', chartType: 'BAR', width: 6, height: 4 }),
       chart: createChart({ id: 1, name: '월별 매출', chartType: 'BAR', config: { xAxis: 'region', yAxis: ['amount'] } }),
@@ -84,20 +86,7 @@ test.describe('차트 「표로 보기」 토글 (WD-832)', () => {
     expect(hidden).toBe(true);
   });
 
-  test('안내만 그리는 차트는 표 모드에서도 안내만 보인다', async ({ authenticatedPage: page }) => {
-    await mockSingleChartDashboard(page, {
-      widget: createWidget({ id: 1, chartId: 1, chartName: '게이지', chartType: 'GAUGE', width: 6, height: 4 }),
-      chart: createChart({ id: 1, name: '게이지', chartType: 'GAUGE', config: { xAxis: 'region', yAxis: ['region'] } }),
-      queryResult: RESULT,
-    });
-    await page.goto('/analytics/dashboards/1');
-
-    await page.getByRole('button', { name: '표로 보기' }).click();
-    await expect(page.getByTestId('chart-non-numeric-value')).toBeVisible();
-    await expect(page.getByTestId('chart-figure').locator('table')).toHaveCount(0);
-  });
-
-  test('편집 모드에서도 표로 보기 버튼이 있고 위젯 제거 버튼과 겹치지 않는다', async ({ authenticatedPage: page }) => {
+  test('편집 모드에서도 표로 보기 버튼이 있고 위젯 제거 버튼과 겹치지 않는다', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
     await mockSingleChartDashboard(page, {
       widget: createWidget({ id: 1, chartId: 1, chartName: '월별 매출', chartType: 'BAR', width: 6, height: 4 }),
       chart: createChart({ id: 1, name: '월별 매출', chartType: 'BAR', config: { xAxis: 'region', yAxis: ['amount'] } }),
@@ -121,44 +110,6 @@ test.describe('차트 「표로 보기」 토글 (WD-832)', () => {
       .toBe(false);
   });
 
-  test('파이 음수 제외 안내는 표 모드에서도 보인다', async ({ authenticatedPage: page }) => {
-    // WD-832: 표 모드가 그림만 숨기고 뷰의 안내문은 숨기지 않는다 — chart-a11y-figure.spec.ts 의 파이 음수 시험과 같은 데이터
-    await mockSingleChartDashboard(page, {
-      widget: createWidget({ id: 1, chartId: 1, chartName: '지역 비중', chartType: 'PIE', width: 6, height: 4 }),
-      chart: createChart({ id: 1, name: '지역 비중', chartType: 'PIE', config: { xAxis: 'region', yAxis: ['amount'] } }),
-      queryResult: createQueryResult({
-        columns: ['region', 'amount'],
-        rows: [
-          { region: '서울', amount: 10 },
-          { region: '부산', amount: 20 },
-          { region: '인천', amount: -5 },
-        ],
-        totalRows: 3,
-      }),
-    });
-    await page.goto('/analytics/dashboards/1');
-
-    const figure = page.getByRole('figure', { name: '「지역 비중」 파이 차트' });
-    await expect(figure.locator(CHART_SURFACE).first()).toBeVisible();
-    await page.getByRole('button', { name: '표로 보기' }).click();
-    await expect(page.getByTestId('pie-negative-notice')).toBeVisible();
-    await expect(figure.getByRole('table')).toHaveCount(1);
-    await expect(figure.getByRole('table')).toBeVisible();
-    await expect(figure.locator(CHART_SURFACE).first()).toBeHidden();
-  });
-
-  test('표 위젯에는 표로 보기 버튼이 없다', async ({ authenticatedPage: page }) => {
-    await mockSingleChartDashboard(page, {
-      widget: createWidget({ id: 1, chartId: 1, chartName: '표', chartType: 'TABLE', width: 6, height: 4 }),
-      chart: createChart({ id: 1, name: '표', chartType: 'TABLE', config: { xAxis: 'region', yAxis: ['amount'] } }),
-      queryResult: RESULT,
-    });
-    await page.goto('/analytics/dashboards/1');
-
-    await expect(page.getByTestId('dashboard-widget-chart-area')).toBeVisible();
-    await expect(page.getByRole('button', { name: '표로 보기' })).toHaveCount(0);
-  });
-
   /** 차트 빌더(차트 1, 막대)를 열고 쿼리를 실행해 미리보기를 그린다 — 「표로 보기」 시험이 같이 쓴다 */
   async function openBuilderWithPreview(page: Page) {
     await mockApi(
@@ -173,7 +124,7 @@ test.describe('차트 「표로 보기」 토글 (WD-832)', () => {
     await page.getByRole('button', { name: '쿼리 실행' }).click();
   }
 
-  test('차트 빌더 미리보기 — 키보드로 표로 보기를 켜고 끈다', async ({ authenticatedPage: page }) => {
+  test('차트 빌더 미리보기 — 키보드로 표로 보기를 켜고 끈다', { tag: ['@input', '@layout'] }, async ({ authenticatedPage: page }) => {
     await openBuilderWithPreview(page);
 
     const toggle = page.getByRole('button', { name: '표로 보기' });
@@ -203,15 +154,7 @@ test.describe('차트 「표로 보기」 토글 (WD-832)', () => {
     await expect(figure.getByRole('table')).toHaveClass(/sr-only/);
   });
 
-  test('차트 빌더에서 표 종류로 바꾸면 표로 보기 버튼이 사라진다', async ({ authenticatedPage: page }) => {
-    await openBuilderWithPreview(page);
-
-    await expect(page.getByRole('button', { name: '표로 보기' })).toHaveCount(1);
-    await page.getByRole('button', { name: '테이블', exact: true }).click();
-    await expect(page.getByRole('button', { name: '표로 보기' })).toHaveCount(0);
-  });
-
-  test('1행 높이 위젯 — 표 모드에서 행이 넘치면 Tab 으로 표 영역에 닿고 키보드로 스크롤된다', async ({ authenticatedPage: page }) => {
+  test('1행 높이 위젯 — 표 모드에서 행이 넘치면 Tab 으로 표 영역에 닿고 키보드로 스크롤된다', { tag: ['@input', '@layout'] }, async ({ authenticatedPage: page }) => {
     // 행이 위젯 높이를 넘치게 많은 결과 — 표 영역이 카드 안에서 스크롤돼야 한다
     const manyRows = Array.from({ length: 20 }, (_, i) => ({ region: `지역${i + 1}`, amount: i + 1 }));
     await mockSingleChartDashboard(page, {
