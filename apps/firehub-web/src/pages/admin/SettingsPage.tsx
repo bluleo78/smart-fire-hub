@@ -885,7 +885,9 @@ function AdminSettingsPage() {
           <AiClassifySettingsTab
             state={classify}
             chatAgentType={cred.savedAgentType}
-            chatConfigured={cred.configured}
+            // 조회 중은 페이지가 스켈레톤으로 막아 여기 오지 않는다. 조회 실패·권한 없음·저장 뒤 재조회 실패(staleNotice)면
+            // configured 가 초기값·옛 값이라 모름(undefined)으로 넘긴다(첫 저장 직후 거짓 「AI 설정이 없습니다」 방지).
+            chatConfigured={cred.loadFailed || cred.isLocked || cred.staleNotice ? undefined : cred.configured}
             chatModel={settings['ai.model']?.value ?? form['ai.model']}
             chatHosting={cred.savedHosting}
             canDeclareSelfHosted={canSecurity}

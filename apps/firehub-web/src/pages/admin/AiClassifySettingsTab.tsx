@@ -13,7 +13,7 @@ import type { UseAiClassifyFormResult } from '../../hooks/useAiClassifyForm';
 import type { AgentType } from '../../lib/ai-credential';
 import { AGENT_TYPE_LABELS, CLAUDE_MODEL_OPTIONS, withPreservedValue } from '../../lib/ai-credential-screen';
 import type { HostingLocation } from '../../lib/hosting-location';
-import { AiCredentialFieldset, OpencodeModelField } from './AiCredentialFieldset';
+import { AiCredentialFieldset, AiUnconfiguredNotice, OpencodeModelField } from './AiCredentialFieldset';
 import { ClearConfirmDialog } from './ClearConfirmDialog';
 
 /** 호스팅 위치 표시 이름 — 「호스팅 위치」 필드의 라디오 라벨과 같다. */
@@ -27,7 +27,9 @@ const CLEAR_BODY =
  * "AI 분류" 탭(#707) — AI_CLASSIFY 스텝 전용 인증·키·모델 묶음. **표현 전용**: 상태는
  * `SettingsPage` 가 `useAiClassifyForm()` 으로 소유한다(탭 전환에도 편집이 살아남는다).
  *
- * - 미설정: AI 에이전트(채팅) 설정을 통째로 쓰고 있다는 배너 + 그 유형·모델 + "분류 전용 설정하기".
+ * - 미설정 요약(비편집): 채팅 설정이 있으면 "AI 에이전트 설정을 사용 중입니다." 배너 + 그 유형·모델·
+ *   호스팅 값 표, 채팅 설정이 미설정이면 채팅 탭과 같은 "AI 설정이 없습니다…" 경고(값 표 없음) —
+ *   어느 쪽이든 "분류 전용 설정하기". 채팅 상태를 모르면(조회 중·실패·권한 없음) 배너 없이 버튼만.
  * - 설정/편집: 자격증명 fieldset(채팅 탭과 같은 컴포넌트, id 접두어 `ai-classify`) + 모델(필수).
  *   설정된 상태에서만 하단 좌측에 "분류 전용 설정 해제"(되돌릴 수 없으므로 확인창), 우측에
  *   "되돌리기"(#724 — 미저장 편집을 저장값으로. 미설정 편집에서는 "취소"가 그 역할이다).
@@ -44,7 +46,12 @@ export default function AiClassifySettingsTab({
 }: {
   state: UseAiClassifyFormResult;
   chatAgentType: AgentType;
-  chatConfigured: boolean;
+  /**
+   * 채팅 자격증명이 저장돼 있는가. `undefined` = 모름(조회 실패·권한 없음·저장 뒤 재조회 실패) — 이때
+   * 훅의 `configured` 는 초기값이거나 옛 값이라, 사용 중·미설정 어느 쪽도 단정하지 않게 호출부가 undefined 로 넘긴다.
+   * 선택 속성(?)이 아니다 — 빠뜨린 호출처가 컴파일 오류로 드러나게.
+   */
+  chatConfigured: boolean | undefined;
   chatModel: string;
   /** 채팅 자격증명의 저장된 호스팅 위치 — 분류가 채팅 설정을 이어받으면 분류 데이터도 그 공급자로 간다(S3 §5-5). */
   chatHosting?: HostingLocation;
@@ -93,21 +100,32 @@ export default function AiClassifySettingsTab({
       <CardContent className="space-y-6">
         {cred.staleNotice && <InlineBanner variant="warning">{cred.staleNotice}</InlineBanner>}
 
-        {/* 조회 실패·권한 없음은 fieldset 이 스스로 그린다 — 여기서는 미설정 요약을 그리지 않는다
-            (모르는 상태를 "채팅 설정 사용 중"이라고 단정하지 않기 위해). */}
+        {/* 조회 실패·권한 없음은 fieldset 이 스스로 그린다 — 요약은 서버가 조회를 마친 상태에서만
+            그린다(모르는 상태를 "채팅 설정 사용 중"이라고 단정하지 않기 위해). 요약도 채팅 설정이
+            실제로 있을 때만 그 문구를 쓰고, 미설정이면 채팅 탭과 같은 미설정 경고로 갈라진다. */}
         {!state.editing && !cred.loadFailed && !cred.isLocked ? (
           <div className="space-y-4">
-            <InlineBanner variant="info" icon={<Info />}>
-              AI 에이전트 설정을 사용 중입니다.
-            </InlineBanner>
-            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-              <dt className="text-muted-foreground">에이전트 유형</dt>
-              <dd>{chatConfigured ? AGENT_TYPE_LABELS[chatAgentType] : '설정되지 않음'}</dd>
-              <dt className="text-muted-foreground">모델</dt>
-              <dd>{chatModel}</dd>
-              <dt className="text-muted-foreground">호스팅 위치</dt>
-              <dd>{chatConfigured ? HOSTING_LABELS[chatHosting] : '설정되지 않음'}</dd>
-            </dl>
+            {chatConfigured === true && (
+              <>
+                <InlineBanner variant="info" icon={<Info />}>
+                  AI 에이전트 설정을 사용 중입니다.
+                </InlineBanner>
+                <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+                  <dt className="text-muted-foreground">에이전트 유형</dt>
+                  <dd>{AGENT_TYPE_LABELS[chatAgentType]}</dd>
+                  <dt className="text-muted-foreground">모델</dt>
+                  <dd>{chatModel}</dd>
+                  <dt className="text-muted-foreground">호스팅 위치</dt>
+                  <dd>{HOSTING_LABELS[chatHosting]}</dd>
+                </dl>
+              </>
+            )}
+            {chatConfigured === false && (
+              // 미설정인데 "사용 중입니다"를 단정하면 같은 카드 안 "설정되지 않음"·AI 에이전트 탭과
+              // 모순된다 — 채팅 탭(AiCredentialFieldset)과 같은 문구로 미설정을 알린다(값 표는 숨긴다).
+              <AiUnconfiguredNotice />
+            )}
+            {/* chatConfigured 가 undefined(모름)면 배너 없이 아래 버튼만 둔다 */}
             <Button type="button" variant="outline" onClick={state.startEditing}>
               분류 전용 설정하기
             </Button>
