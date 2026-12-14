@@ -10,4 +10,8 @@ if (!target) throw new Error('FIREHUB_API_PROXY_TARGET 가 비어 있다 — wor
 const proxy = (base.server?.proxy ?? {}) as Record<string, { target: string }>
 proxy['/api'].target = target
 
+// 번들 분석 리포트(visualizer)는 끈다 — 앱 설정은 --outDir 와 상관없이 apps/firehub-web/dist/stats.html 에 쓰므로,
+// 라이브 스택의 운영 빌드(--web-preview)가 저장소 빌드의 리포트를 덮어쓰지 않게 한다(dev 서버에는 영향 없음).
+base.plugins = (base.plugins ?? []).filter((p) => (p as { name?: string } | null)?.name !== 'visualizer')
+
 export default base

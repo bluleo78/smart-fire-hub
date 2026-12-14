@@ -28,6 +28,10 @@
 #                                      공유 서버가 고장 났거나, 클러스터 전역(롤·ALTER SYSTEM)을 바꾸는 검증일 때.
 #                                      이미지는 공유와 같은 work-loop-firehub-postgres:local 이라 Dockerfile 변경은 반영되지 않는다).
 #   --skip-build  / WL_SKIP_BUILD=1  : api jar·ai-agent dist 재빌드를 건너뛴다(직전 빌드 재사용 — 코드가 바뀌었으면 쓰지 말 것).
+#                                      web 운영 빌드(--web-preview)는 건너뛰지 않는다(산출물이 코드와 어긋나지 않게).
+#   --web-preview / WL_WEB_PREVIEW=1 : web 을 dev 서버 대신 운영 빌드(vite build → $STATE_DIR/web-dist)를 vite preview 로 서빙한다.
+#                                      LCP·FCP·TTFB·long task 같은 성능 수치를 운영 번들로 재기 위함(dev 서버 수치는 운영과 크게 다르다).
+#                                      소스를 바꾸면 다시 up 해야 반영된다(HMR 없음). 빌드 로그: $LOG_DIR/web-build.log. down 이 산출물을 지운다.
 #   --keep-data   / WL_KEEP_DATA=1   : down 시 DB·버킷·볼륨을 남긴다.
 #   --force       / WL_FORCE=1       : shared-down 에서 남은 DB·버킷이 있어도 내린다.
 #
@@ -76,6 +80,7 @@ for arg in "$@"; do
     --with-mysql) WL_WITH_MYSQL=1 ;;
     --own-db)     WL_OWN_DB=1 ;;
     --skip-build) WL_SKIP_BUILD=1 ;;
+    --web-preview) WL_WEB_PREVIEW=1 ;;
     --keep-data)  WL_KEEP_DATA=1 ;;
     --force)      WL_FORCE=1 ;;
     -*) echo "알 수 없는 옵션: $arg" >&2; exit 2 ;;
@@ -132,6 +137,7 @@ MAIN_REPO="$(dirname "$GIT_COMMON_DIR")"
 STATE_DIR="$MAIN_REPO/.work-loop/state/stack-$LIVE_STACK_NAME"
 LOG_DIR="$STATE_DIR/logs"
 STATE_FILE="$STATE_DIR/stack.env"
+WEB_DIST_DIR="$STATE_DIR/web-dist"   # --web-preview 운영 빌드 산출물(down 이 지운다)
 
 # 문자열의 sha1 앞 8자(macOS 는 shasum, Linux 는 sha1sum, 둘 다 없으면 openssl)
 sha8() {
@@ -759,6 +765,16 @@ cmd_up() {
   fi
 
   local api_url="http://127.0.0.1:$WL_API_PORT"
+  # web 운영 빌드(--web-preview) — 다른 빌드처럼 api 기동 락 밖에서 끝낸다. --skip-build 로 건너뛰지 않는다(산출물이 코드와 어긋나지 않게).
+  #    산출물은 늘 $WEB_DIST_DIR(=$STATE_DIR/web-dist)이라 상태 파일에 적지 않는다 — down 은 이 경로를 늘 지우고(빌드 도중 실패한 ERR 트랩 정리 포함),
+  #    status 는 이 폴더가 있으면 preview 로 본다. 래퍼 설정은 FIREHUB_API_PROXY_TARGET 이 비면 던지므로 build 에도 넘긴다.
+  if [ "${WL_WEB_PREVIEW:-0}" = 1 ]; then
+    log "web 운영 빌드(vite build) — 로그: $LOG_DIR/web-build.log"
+    ( cd "$WORKTREE/apps/firehub-web" && FIREHUB_API_PROXY_TARGET="$api_url" \
+        ./node_modules/.bin/vite build --config "$WORKTREE/scripts/work-loop/vite.web.config.mts" \
+        --outDir "$WEB_DIST_DIR" --emptyOutDir > "$LOG_DIR/web-build.log" 2>&1 ) \
+      || { tail -30 "$LOG_DIR/web-build.log" >&2; false; }
+  fi
   # api ↔ ai-agent 내부 토큰(스택마다 다르게 — 다른 스택·개발 세션과 섞이면 401 로 드러나게 한다)
   local internal_token="work-loop-internal-token-$STACK_ID"
 
@@ -780,9 +796,11 @@ cmd_up() {
   save AGENT_PGID "$agent_pgid"
   #    web: 래퍼 설정으로 /api 프록시를 격리 api 로 돌린다. 127.0.0.1 에 strictPort 로 묶는다.
   #    파일 업로드·다운로드는 api 가 준 presigned URL(공유 MinIO, 내 버킷)로 브라우저가 직접 한다 — web 은 버킷 이름을 모른다.
-  local web_pgid
+  #    --web-preview 면 dev 서버 대신 위에서 만든 운영 빌드를 vite preview 로 서빙한다(같은 포트·같은 /api 프록시, pgid 저장도 동일).
+  local web_pgid web_mode=()
+  [ "${WL_WEB_PREVIEW:-0}" = 1 ] && web_mode=(preview --outDir "$WEB_DIST_DIR")
   web_pgid="$(spawn web "$WORKTREE/apps/firehub-web" env FIREHUB_API_PROXY_TARGET="$api_url" \
-    ./node_modules/.bin/vite --config "$WORKTREE/scripts/work-loop/vite.web.config.mts" \
+    ./node_modules/.bin/vite ${web_mode[@]+"${web_mode[@]}"} --config "$WORKTREE/scripts/work-loop/vite.web.config.mts" \
     --host 127.0.0.1 --port "$WL_WEB_PORT" --strictPort)"
   save WEB_PGID "$web_pgid"
   local admin_pgid=""
@@ -879,6 +897,8 @@ cmd_down() {
   local keep="${WL_KEEP_DATA:-0}" vflag="" need=""
   load_state
   stop_groups "admin=${ADMIN_PGID:-}" "web=${WEB_PGID:-}" "ai-agent=${AGENT_PGID:-}" "api=${API_PGID:-}"
+  # web 운영 빌드 산출물(--web-preview)은 프로세스를 멈춘 직후 지운다(legacy 조기 반환보다 앞 — 항상 정리). 경로는 고정값이라 상태 파일을 믿지 않는다.
+  rm -rf -- "$WEB_DIST_DIR"
   if ! legacy_state_check; then
     rm -f "$STATE_FILE" "$STATE_DIR/signup.json" "$STATE_DIR/login.json"
     return 0
@@ -992,6 +1012,9 @@ cmd_status() {
   row api "${API_PGID:-}" "http://127.0.0.1:${WL_API_PORT}/api/v1/auth/signup-status" 200
   row ai-agent "${AGENT_PGID:-}" "http://127.0.0.1:${WL_AGENT_PORT}/agent/health" 200
   row web "${WEB_PGID:-}" "http://127.0.0.1:${WL_WEB_PORT}/" 200
+  # 성능 측정자가 이슈에 측정 빌드(dev/preview)를 적을 수 있게 web 이 어떤 빌드로 떠 있는지 보인다(perf.md 4.1)
+  #   환경변수·명령행의 WL_WEB_PREVIEW 가 아니라 산출물 폴더로 판정한다(down 이 늘 지우므로 있으면 preview 로 떠 있는 것).
+  [ -d "$WEB_DIST_DIR" ] && echo "            (web: 운영 빌드 vite preview — $WEB_DIST_DIR)"
   [ "${WL_WITH_ADMIN:-0}" = 1 ] && row admin "${ADMIN_PGID:-}" "http://127.0.0.1:${WL_ADMIN_PORT}/" 200
   [ "${WL_WITH_NEO4J:-0}" = 1 ] && row neo4j "" "http://127.0.0.1:${WL_NEO4J_HTTP_PORT}/" 200
   if [ "${WL_WITH_MYSQL:-0}" = 1 ]; then
