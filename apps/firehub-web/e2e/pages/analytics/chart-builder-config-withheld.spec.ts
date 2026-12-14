@@ -53,6 +53,27 @@ test.describe('차트 빌더 — 설정 가림 잠금 (WD-31②)', () => {
     await page.screenshot({ path: 'test-results/tc/chart-config-withheld/locked.png', fullPage: true });
   });
 
+  // 회귀 가드(WD-1536): 비활성 「쿼리 실행」 사유 툴팁 세 분기 중 configWithheld 문구 —
+  // 컨트롤 아래 인라인 안내와 같은 사유를 hover 해도 툴팁으로도 읽을 수 있어야 한다.
+  // @input — hover 로 뜨는 툴팁은 happy-dom 이 재지 못한다.
+  test('비활성 「쿼리 실행」에 hover 하면 설정 잠긴 사유 툴팁이 뜬다 (WD-1536)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await mockWithheldChart(page);
+    await page.goto('/analytics/charts/5');
+
+    const runButton = page.getByRole('button', { name: '쿼리 실행' });
+    await expect(runButton).toBeDisabled();
+
+    // 비활성 버튼은 포인터 이벤트가 막혀 툴팁이 안 뜨므로 포커스 가능한 트리거 span 에 호버한다
+    const tooltipTrigger = page.getByRole('group', {
+      name: '쿼리 실행 — 설정이 잠긴 차트는 쿼리를 바꾸거나 실행할 수 없습니다.',
+    });
+    await expect(tooltipTrigger).toBeVisible();
+    await tooltipTrigger.hover();
+    await expect(page.getByRole('tooltip')).toHaveText('설정이 잠긴 차트는 쿼리를 바꾸거나 실행할 수 없습니다.');
+  });
+
   test('저장하면 config·chartType 없이 이름·설명·공유만 보낸다', async ({ authenticatedPage: page }) => {
     await mockWithheldChart(page);
     const put = await mockApi(
