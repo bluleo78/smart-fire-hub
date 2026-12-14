@@ -303,6 +303,12 @@ function AppLayoutInner() {
   const [collapsed, setCollapsed] = useState(() => {
     return localStorage.getItem('sidebar-collapsed') === 'true';
   });
+  /**
+   * 자리 칸(본문 왼쪽 여백)이 따르는 접힘 상태 (WD-1555).
+   * 왜: aside 를 lg 에서 fixed 로 띄우고 폭만 200ms 애니메이션하면, 본문은 자리 칸 폭이 바뀌는 순간 딱 한 번만 재배치된다.
+   * 자리 칸이 collapsed 를 바로 따르면 본문이 전환 시작 시점에 52/240 으로 튀어 사이드바와 틈·겹침이 생기므로,
+   * 사이드바 전환이 끝난 뒤(아래 effect)에 맞춘다. 초기값 = collapsed 초기값이라 새로고침 때는 전환이 없다.
+   */
   const [dataOpen, setDataOpen] = useState(true);
   const [analyticsOpen, setAnalyticsOpen] = useState(true);
   const [automationOpen, setAutomationOpen] = useState(true);
@@ -468,7 +474,8 @@ function AppLayoutInner() {
         />
       )}
 
-      {/* Sidebar — 인쇄에서는 숨긴다(WD-424). 넓은 인쇄 폭에서 lg:static 사이드바가 메뉴·사용자 정보째 찍히고 본문을 오른쪽으로 밀었다 */}
+      {/* Sidebar — 인쇄에서는 숨긴다(WD-424). 예전 lg:static 사이드바는 넓은 인쇄 폭에서 메뉴·사용자 정보째 찍히고 본문을 오른쪽으로 밀었다.
+          지금은 모든 폭에서 fixed 라 본문을 밀지 않고(WD-1555), 인쇄에서는 print:hidden 으로 사이드바와 자리 칸을 함께 숨긴다 */}
       <aside
         ref={asideRef}
         // 닫힌 서랍은 포커스·접근성 트리에서 뺀다. 열린 서랍은 메뉴 대화상자다(WD-508). 데스크톱(lg 이상)은 늘 보이는 사이드바라 둘 다 아니다.
@@ -477,8 +484,9 @@ function AppLayoutInner() {
         aria-modal={drawerOpen ? true : undefined}
         aria-label={drawerOpen ? '메뉴' : undefined}
         className={cn(
-          'fixed inset-y-0 left-0 z-50 border-r bg-background transition-[width,transform] duration-200',
-          'lg:static lg:translate-x-0 print:hidden',
+          'fixed inset-y-0 left-0 z-50 border-r bg-background transition-[width,transform] duration-200 lg:motion-reduce:transition-none',
+          // lg 에서도 fixed 를 유지한다 — 플렉스 행에 두면 폭 전환 매 프레임 본문이 재배치된다(WD-1555). 본문 자리는 아래 자리 칸이 잡는다
+          'lg:translate-x-0 print:hidden',
           collapsed ? 'lg:w-[52px]' : 'lg:w-60',
           sidebarOpen ? 'translate-x-0 w-60' : '-translate-x-full'
         )}
@@ -627,6 +635,20 @@ function AppLayoutInner() {
           </div>
         </TooltipProvider>
       </aside>
+
+      {/* 사이드바 자리 칸 — fixed 가 된 aside 대신 lg 이상에서 본문 왼쪽 여백을 잡는다(WD-1555). 인쇄에서는 aside 와 함께 숨긴다.
+          폭은 aside 전환(200ms)이 끝나는 순간 한 번만 바뀐다: 길이 0·지연 200ms 전환이라 그동안 옛 폭을 그대로 들고 있다가
+          끝에 새 폭으로 건너뛴다 — 본문이 매 프레임 다시 배치되지 않는다. aside 와 같은 스타일 갱신에서 시작해 둘이 함께 끝나고,
+          도중에 되돌리면(연타) 브라우저가 진행 중인 전환을 거둬 마지막 값만 남는다. 첫 렌더·새로고침에는 전환이 없어 바로 저장된 폭이다.
+          동작 줄이기에서는 aside 처럼 지연도 없애 같은 프레임에 바뀐다. */}
+      <div
+        aria-hidden="true"
+        data-testid="sidebar-spacer"
+        className={cn(
+          'hidden shrink-0 transition-[width] delay-200 duration-0 lg:block lg:motion-reduce:delay-0 print:hidden',
+          collapsed ? 'w-[52px]' : 'w-60'
+        )}
+      />
 
       {/* Main content */}
       {/* 서랍이 열려 있는 동안 본문을 inert 로 막아 Tab 이 서랍 밖으로 새지 않게 한다(WD-508) — 「메뉴 닫기」 버튼도 서랍에 가려 있어 닫기는 Esc·바깥 누름이다 */}
