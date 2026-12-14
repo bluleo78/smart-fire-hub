@@ -577,7 +577,8 @@ export default function HomePage() {
               ) : (
                 <p className="text-sm text-muted-foreground py-1.5">
                   대시보드가 없습니다.{' '}
-                  <Link to="/analytics/dashboards" className={`${HOME_LINK_HIT_AREA} text-primary hover:underline`}>만들기</Link>
+                  {/* WD-1505: ?new=1 — 목록에서 만들기 대화상자를 바로 연다(한 번 더 누르지 않게) */}
+                  <Link to="/analytics/dashboards?new=1" className={`${HOME_LINK_HIT_AREA} text-primary hover:underline`}>만들기</Link>
                 </p>
               )}
             </CardContent>

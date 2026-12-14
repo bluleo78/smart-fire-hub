@@ -889,6 +889,7 @@ test.describe('홈 페이지', () => {
     const datasetsCard = page.locator('[data-slot="card"]').filter({ has: page.getByRole('heading', { name: '최근 데이터셋' }) });
     const targets = [
       { link: dashboardsCard.getByRole('link', { name: '전체 보기' }), href: '/analytics/dashboards' },
+      // 대시보드 「만들기」는 ?new=1 로 가지만 목록이 대화상자를 연 뒤 new 를 지우므로 도착 주소는 목록이다 (WD-1505)
       { link: dashboardsCard.getByRole('link', { name: '만들기' }), href: '/analytics/dashboards' },
       { link: datasetsCard.getByRole('link', { name: '전체 보기' }), href: '/data/datasets' },
       { link: datasetsCard.getByRole('link', { name: '만들기' }), href: '/data/datasets/new' },

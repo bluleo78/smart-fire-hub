@@ -8,8 +8,8 @@ import {
   Share2,
   Trash2,
 } from 'lucide-react';
-import { useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 
 import { analyticsApi } from '../../api/analytics';
@@ -542,6 +542,18 @@ export default function DashboardListPage() {
   const workspaceView = tab === 'workspace';
   const [page, setPage] = useState(0);
   const [createOpen, setCreateOpen] = useState(false);
+  // WD-1505: 홈 「만들기」가 `?new=1` 로 들어오면 만들기 대화상자를 바로 연다 — 목록만 열려 한 번 더 눌러야 하던 문제.
+  // 정확히 '1' 일 때만 반응하고(다른 값은 열지도 지우지도 않는다), 연 뒤엔 new 만 replace 로 지운다 —
+  // 새로고침·뒤로가기에 대화상자가 다시 뜨지 않게 하고 다른 쿼리 파라미터는 그대로 보존한다. 열기는 멱등이라 StrictMode 이중 실행에도 안전하다.
+  const [searchParams, setSearchParams] = useSearchParams();
+  useEffect(() => {
+    if (searchParams.get('new') !== '1') return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- 주소(외부 상태)의 일회성 신호를 대화상자 열림 상태로 옮기는 것이라 effect 가 맞다
+    setCreateOpen(true);
+    const next = new URLSearchParams(searchParams);
+    next.delete('new');
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams]);
   const [editDashboard, setEditDashboard] = useState<DashboardListItem | null>(null);
   const size = 10;
 
