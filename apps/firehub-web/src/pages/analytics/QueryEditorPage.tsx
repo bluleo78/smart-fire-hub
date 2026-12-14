@@ -8,6 +8,7 @@ import { EditorView, keymap } from '@codemirror/view';
 import { useQueryClient } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
+  AlertTriangle,
   ArrowLeft,
   BarChart2,
   ChevronDown,
@@ -22,6 +23,8 @@ import {
 import { memo, useCallback, useEffect, useMemo,useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
+
+import { InlineBanner } from '@/components/ui/inline-banner';
 
 import { analyticsApi } from '../../api/analytics';
 import { exportsApi } from '../../api/exports';
@@ -549,6 +552,8 @@ export default function QueryEditorPage() {
   const [result, setResult] = useState<AnalyticsQueryResult | null>(navigationExecutionResult);
   // 화면의 결과를 만든 SQL — 실행할 때마다 기록한다(WD-1331). 목록 「실행」 결과는 저장본 로드 시 저장 SQL 로 채운다. null 은 결과 없음/저장본 로드 전.
   const [lastExecutedSql, setLastExecutedSql] = useState<string | null>(null);
+  // 마지막 실행 시각(epoch ms) — 이전 실행 결과 안내 배너에 함께 표시한다(WD-1535). 실행 성공·실패 어느 갈래에서든 갱신하며, null 은 아직 실행한 적 없음.
+  const [lastExecutedAt, setLastExecutedAt] = useState<number | null>(null);
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   // 저장 다이얼로그 내 인라인 오류 메시지 상태 (이슈 #195)
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -611,6 +616,13 @@ export default function QueryEditorPage() {
     savedQuery != null &&
     lastExecutedSql != null &&
     lastExecutedSql.replace(/\r\n/g, '\n') !== (savedQuery.sqlText ?? '').replace(/\r\n/g, '\n');
+  // WD-1535: 편집기의 현재 SQL 이 화면 결과를 만든 SQL 과 다르면(저장 포함) 직전 실행 결과를 현재 실행의 것처럼
+  // 오인한다 — 결과 영역 상단에 「이전 실행 결과」 안내를 띄운다. 비교는 위 executedSqlDiffersFromSaved 와 같이
+  // CodeMirror 의 LF 정규화를 따라 CRLF→LF 로 맞춘다(공백 trim 없음 — 공백 편집도 변경). 결과가 없으면(실행 전) 자리 자체가 없다.
+  const resultStaleFromEditor =
+    result != null &&
+    lastExecutedSql != null &&
+    lastExecutedSql.replace(/\r\n/g, '\n') !== sql.replace(/\r\n/g, '\n');
   // 「차트로 만들기」를 막을지 — 저장 전(queryId 없음)·저장 안 한 변경(isDirty, 실행 전 편집 포함)·실행한 SQL 이 저장본과 다름 중 하나라도 해당하면 막는다.
   const chartBlocked = !queryId || isDirty || executedSqlDiffersFromSaved;
   // 저장할 수 없는 사용자는 변경을 추적하지 않는다 — 저장 못 할 「미저장 변경사항」 경고·이탈 확인이 뜨지 않게(WD-196)
@@ -734,6 +746,8 @@ export default function QueryEditorPage() {
       const res = await executeQuery.mutateAsync({ sql, maxRows: 1000 });
       setResult(res);
       setLastExecutedSql(sql);
+      // 실행 시각도 기록한다 — 이전 실행 결과 안내에 표시하며, 재실행하면 갱신되어 안내가 사라진다(WD-1535)
+      setLastExecutedAt(Date.now());
       setRunSeq((n) => n + 1);
       if (res.error) {
         toast.error('쿼리 실행 오류.');
@@ -749,6 +763,8 @@ export default function QueryEditorPage() {
       // 실패는 결과 영역에 오류 상태로 남긴다 — 토스트만 남으면 없어진 뒤 화면에 실패 흔적이 없다(WD-1189).
       setResult(executionFailureResult(error, fallback));
       setLastExecutedSql(sql);
+      // 실패도 실행의 끝이다 — 성공과 같이 시각을 기록해 안내 배너에 함께 보인다(WD-1535)
+      setLastExecutedAt(Date.now());
       setRunSeq((n) => n + 1);
       handleApiError(error, fallback);
     } finally {
@@ -1166,6 +1182,34 @@ export default function QueryEditorPage() {
           {/* Results */}
           {result && (
             <div role="region" aria-label="쿼리 결과" className="space-y-2">
+              {/* WD-1535: 편집기 SQL 이 결과를 만든 SQL 과 다르면 직전 실행 결과(오류 포함)를 현재 실행의
+                  결과처럼 오인하지 않게 결과 맨 위에 알린다. 목록 「실행」 결과로 들어와 편집만 한 경우에도
+                  같은 기준으로 뜬다 — 이 화면에서 실행한 적이 없어도 결과(저장 SQL 실행본)와 편집본이
+                  다르면 어긋나기 때문이다(게이트 없음: lastExecutedAt 은 안내 문구가 아니라 시각 표시용).
+                  재실행하면 lastExecutedSql 이 갱신되어 즉시 사라지고, 실행 전(result 없음)·SQL 이 실행
+                  시점과 같으면 뜨지 않는다. 실행 시각은 이 화면에서 실행한 적이 있을 때만 존재하므로
+                  조건부로 보인다(없으면 안내 문구만 뜬다).
+                  InlineBanner 기본 role="status"+aria-live=polite 로 스크린리더에 읽힌다. */}
+              {resultStaleFromEditor && (
+                <InlineBanner variant="warning" icon={<AlertTriangle />}>
+                  이전 실행 결과 — SQL 이 바뀌어 다시 실행하세요.
+                  {lastExecutedAt != null && (
+                    <>
+                      {' '}
+                      {/* hour12: false 만 쓰면 이 환경 ICU 는 ko-KR 기본 패턴을 골라 "2시 23분 15초" 를 준다 —
+                          자릿을 못 박아 "14:23:15" 로 읽히게 한다(WD-1535 계획의 실행 시각 형식) */}
+                      {/* eslint-disable-next-line no-restricted-syntax -- epoch ms 숫자(실행 시각)를 시각으로 바꿀 뿐 문자열 파싱이 아니다 */}
+                      {new Date(lastExecutedAt).toLocaleTimeString('ko-KR', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        second: '2-digit',
+                        hour12: false,
+                      })}{' '}
+                      실행
+                    </>
+                  )}
+                </InlineBanner>
+              )}
               {/* 좁은 화면에서는 배지·버튼 묶음이 다음 줄로 내려간다(WD-326) — 한 줄에 몰면 「결과」가 「결/과」로 쪼개지고
                   「차트로 만들기」가 화면 밖으로 밀린다 */}
               <div className="flex flex-wrap items-center justify-between gap-2">
