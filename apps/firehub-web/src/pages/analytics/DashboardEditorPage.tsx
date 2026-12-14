@@ -50,7 +50,7 @@ import {
 } from '../../components/ui/dialog';
 import { LoadMoreOfflineNotice } from '../../components/ui/load-more-failure';
 import { Skeleton } from '../../components/ui/skeleton';
-import { DelayedStatus } from '../../components/ui/table-empty';
+import { DelayedStatus, SearchNoResult } from '../../components/ui/table-empty';
 import {
   DASHBOARD_LIST_KEY,
   useAddWidget,
@@ -516,6 +516,18 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
   const settled = !isLoading && !refetchOnOpen && !loadFailed && !offline && !waiting;
   const showCount = settled && totalElements > 0;
   const showNoResults = settled && charts.length === 0;
+  // WD-1521: 검색어가 걸려 0건이 된 것과 차트가 아예 없는 것을 가른다 — 검색 0건은 공용 SearchNoResult 로 안내하고
+  // 「차트가 없습니다.」 는 검색어가 없을 때만 쓴다(대시보드 목록·차트 목록과 같은 규칙).
+  const hasSearch = search.trim() !== '';
+  // 검색어를 바꾸는 경로 하나 — 입력 onChange 와 「검색 초기화」 가 같은 결과를 낸다.
+  const applySearch = (value: string) => {
+    setSearch(value);
+    // WD-1227: 검색어가 바뀌면 선택을 푼다 — 가려진 차트는 selectedChart 가 이미 선택으로 치지 않지만,
+    // 검색을 지워 다시 보일 때 앞 선택이 말없이 되살아나 「추가」 가 켜지지 않게 한다(검색을 바꾸면 새로 고르는 것으로 본다).
+    setSelected(null);
+    // WD-1267: 검색어를 바꾸면 실패 기억을 비운다 — 바꿨다 되돌린 검색어의 새 조회가 「재시도 중」 블록이 아니라 스피너로 보이게
+    setLastFailure(null);
+  };
 
   const handleConfirm = () => {
     if (selectedChart !== null) {
@@ -536,14 +548,7 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
             className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             placeholder="차트 검색..."
             value={search}
-            onChange={(e) => {
-              setSearch(e.target.value);
-              // WD-1227: 검색어가 바뀌면 선택을 푼다 — 가려진 차트는 selectedChart 가 이미 선택으로 치지 않지만,
-              // 검색을 지워 다시 보일 때 앞 선택이 말없이 되살아나 「추가」 가 켜지지 않게 한다(검색을 바꾸면 새로 고르는 것으로 본다).
-              setSelected(null);
-              // WD-1267: 검색어를 바꾸면 실패 기억을 비운다 — 바꿨다 되돌린 검색어의 새 조회가 「재시도 중」 블록이 아니라 스피너로 보이게
-              setLastFailure(null);
-            }}
+            onChange={(e) => applySearch(e.target.value)}
           />
           <div ref={listRef} className="max-h-72 overflow-y-auto space-y-1 border rounded-md p-1">
             {shownFailure ? (
@@ -567,10 +572,27 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
                 <DelayedStatus className="text-sm text-muted-foreground">{offlineListMessage('차트')}</DelayedStatus>
               </div>
             ) : charts.length === 0 ? (
-              // WD-1266: 0건 낭독은 아래 늘 마운트된 status 가 맡는다(처음부터 글이 든 채 새로 생긴 status 는 일부 스크린리더가 읽지 않는다) — 여기는 눈에 보이는 문구라 낭독에서 뺀다
-              <p aria-hidden="true" className="text-sm text-muted-foreground text-center py-8">
-                차트가 없습니다.
-              </p>
+              // WD-1521: 검색어가 걸린 0건은 공용 SearchNoResult — 검색어 인용 문구 + 「검색 초기화」(초점은 검색 입력으로, WD-985).
+              // role=group 으로 감싸 스크린리더가 어느 검색의 초기화 버튼인지 알게 한다(타입 필터 패널·개요 섹션과 같은 방식).
+              hasSearch ? (
+                <div
+                  role="group"
+                  aria-label="차트 검색 결과"
+                  className="flex flex-col items-center gap-3 py-8 text-center text-muted-foreground"
+                >
+                  <SearchNoResult
+                    searchKeyword={search}
+                    announceKey={search}
+                    onResetSearch={() => applySearch('')}
+                    resetFocusRef={searchInputRef}
+                  />
+                </div>
+              ) : (
+                // WD-1266: 0건 낭독은 아래 늘 마운트된 status 가 맡는다(처음부터 글이 든 채 새로 생긴 status 는 일부 스크린리더가 읽지 않는다) — 여기는 눈에 보이는 문구라 낭독에서 뺀다
+                <p aria-hidden="true" className="text-sm text-muted-foreground text-center py-8">
+                  차트가 없습니다.
+                </p>
+              )
             ) : (
               <>
                 {charts.map((chart: ChartListItem) => {
@@ -656,9 +678,11 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
                 전체 {totalElements}건 중 {charts.length}건 표시
                 {hasNextPage && ' — 검색으로 나머지를 바로 찾을 수 있습니다'}
               </>
-            ) : showNoResults ? (
+            ) : showNoResults && !hasSearch ? (
               '표시할 차트가 0건입니다.'
             ) : null}
+            {/* WD-1521: 검색어가 걸린 0건의 낭독은 위 SearchNoResult 안의 status 가 맡는다 — 여기까지 말하면 같은 안내를
+                두 번 읽으므로(중복 낭독) 문구를 비운다. 검색어 없는 0건은 여전히 이 status 가 담당한다(WD-1266). */}
           </p>
         </div>
         <DialogFooter>

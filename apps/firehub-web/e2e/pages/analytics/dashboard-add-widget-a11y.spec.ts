@@ -66,9 +66,13 @@ test('차트 추가 다이얼로그 — 검색 결과 안내가 status 로 낭�
   // 입력한 검색어가 서버 쿼리(search)로 그대로 나갔다
   expect(searches).toContain('알파');
 
-  // (c) 0건이면 같은 status(늘 마운트된 하나)의 문구가 「표시할 차트가 0건입니다.」 로 바뀌고 건수 문구는 사라진다
+  // (c) 검색어가 걸린 0건은 공용 SearchNoResult 가 안내·낭독한다(WD-1521) — 늘 마운트된 건수 status 는 문구를 비워
+  // 같은 안내를 두 번 읽지 않는다. 검색어 없는 0건은 여전히 그 status 가 「표시할 차트가 0건입니다.」 로 말한다.
   await search.fill('없는이름');
-  await expect(dialog.getByRole('status')).toHaveText('표시할 차트가 0건입니다.');
+  await expect(dialog.getByText(`'없는이름'에 대한 결과가 없습니다.`)).toBeVisible();
+  await expect(dialog.getByRole('button', { name: '검색 초기화' })).toBeVisible();
+  await expect(dialog.getByRole('status').filter({ hasText: '표시할 차트가 0건입니다.' })).toHaveCount(0);
+  await expect(dialog.getByRole('status').filter({ hasText: `'없는이름'에 대한 결과가 없습니다.` })).toBeVisible();
 });
 
 // ─── WD-1267: 첫 조회 실패를 빈 목록과 가른다 ───
