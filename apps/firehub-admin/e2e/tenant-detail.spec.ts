@@ -49,6 +49,14 @@ test.describe('테넌트 상세', () => {
     await expect(page.getByRole('button', { name: '목록으로 돌아가기' })).toBeVisible();
   });
 
+  test('탭 제목에 테넌트 이름이 들어간다 (WD-1553)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/tenants/1', ACTIVE);
+    await mockApi(page, 'GET', '/api/platform/tenants/1/members', MEMBERS);
+    await page.goto('/tenants/1');
+
+    await expect(page).toHaveTitle(`${ACTIVE.name} · 테넌트 · 운영자 콘솔 · Smart Fire Hub`);
+  });
+
   test('정지 확인 다이얼로그가 이름·slug·인원·30분 지연을 말한다 (D-2)', async ({ authenticatedPage: page }) => {
     await mockApi(page, 'GET', '/api/platform/tenants/1', ACTIVE);
     await mockApi(page, 'GET', '/api/platform/tenants/1/members', MEMBERS);
@@ -230,6 +238,8 @@ test.describe('테넌트 상세', () => {
 
     await expect(page.getByText('테넌트를 찾을 수 없습니다.')).toBeVisible();
     await expect(page.getByRole('link', { name: '목록으로 돌아가기' })).toBeVisible();
+    // 없는 테넌트면 탭 제목도 404 제목이다 (WD-1553)
+    await expect(page).toHaveTitle('페이지를 찾을 수 없음 · 운영자 콘솔 · Smart Fire Hub');
   });
 
   test('멤버 조회 403 이면 멤버 카드만 배너로 바뀌고 기본 정보는 남는다', async ({ page }) => {
@@ -290,6 +300,8 @@ test.describe('테넌트 상세', () => {
       page.getByRole('status').filter({ hasText: '이 작업을 수행할 권한이 없습니다.' }),
     ).toBeVisible();
     await expect(page.getByRole('button', { name: '다시 시도' })).not.toBeVisible();
+    // 서버 403 으로 본문이 권한 안내면 탭 제목도 같다 (WD-1553)
+    await expect(page).toHaveTitle('접근 권한 없음 · 운영자 콘솔 · Smart Fire Hub');
 
     // retry:false 검증. 전역 기본값(retry:1, retryDelay 기본식 1000*2^0=1000ms)이 여전히
     // 적용되면 403 이 ~1초 뒤 한 번 더 나간다 — 그 지연보다 넉넉히 기다려야 이 단언이 비지

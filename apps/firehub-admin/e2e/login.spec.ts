@@ -8,7 +8,8 @@ test.describe('운영자 로그인', () => {
     await mockApi(page, 'GET', '/api/platform/auth/bootstrap-status', { available: false });
     await page.goto('/login');
 
-    await expect(page).toHaveTitle('운영자 콘솔 · Smart Fire Hub');
+    // 화면마다 탭 제목에 화면 이름이 붙는다 (WD-1553, WCAG 2.4.2)
+    await expect(page).toHaveTitle('로그인 · 운영자 콘솔 · Smart Fire Hub');
     await expect(page.getByText('Smart Fire Hub')).toBeVisible();
     await expect(page.getByText('운영자 콘솔')).toBeVisible();
     await expect(

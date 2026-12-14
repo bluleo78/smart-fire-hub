@@ -4,6 +4,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 
 import { AdminShell } from './components/AdminShell';
 import { PageSkeleton } from './components/PageSkeleton';
+import { PageTitleSync } from './components/PageTitleSync';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { Toaster } from './components/ui/sonner';
 import { AuthProvider } from './hooks/AuthContext';
@@ -23,6 +24,8 @@ function App() {
     // 따라가야 index.css 의 .dark 토큰이 살아난다.
     <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
       <BrowserRouter>
+        {/* 경로별 탭 제목(WD-1553) — 로그인·가입 라우트까지 덮도록 Routes 밖에 한 번만 둔다. */}
+        <PageTitleSync />
         <AuthProvider>
           <Routes>
             {/*

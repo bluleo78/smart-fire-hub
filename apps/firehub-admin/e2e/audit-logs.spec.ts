@@ -319,6 +319,8 @@ test.describe('플랫폼 감사 로그 (WD-4)', () => {
     await mockApi(page, 'GET', PATH, { status: 403, error: 'Forbidden', message: 'Forbidden' }, { status: 403 });
     await page.goto('/audit-logs');
     await expect(page.getByText('이 작업을 수행할 권한이 없습니다.')).toBeVisible();
+    // 서버 403 으로 본문이 권한 안내면 탭 제목도 같다 (WD-1553)
+    await expect(page).toHaveTitle('접근 권한 없음 · 운영자 콘솔 · Smart Fire Hub');
   });
 
   test('platform:member:read 가 없으면 내비에 감사 로그가 없고 직접 진입은 권한 안내', async ({ page }) => {

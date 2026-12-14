@@ -1,5 +1,10 @@
 import { AUTH_FLAG_KEY } from '../src/api/client';
-import { createTokenResponse } from './factories/platform.factory';
+import {
+  createAccountPage,
+  createAuditPage,
+  createTenant,
+  createTokenResponse,
+} from './factories/platform.factory';
 import { mockApi } from './fixtures/api-mock';
 import { expect, loginAs, test } from './fixtures/auth.fixture';
 
@@ -30,6 +35,28 @@ test.describe('운영자 콘솔 셸', () => {
     await expect(page.getByRole('heading', { name: '플랫폼 설정' })).toHaveCount(0);
   });
 
+  test('화면을 옮기면 브라우저 탭 제목이 화면 이름으로 바뀐다 (WD-1553)', async ({ authenticatedPage: page }) => {
+    // 목록 API 는 제목과 무관하지만 화면이 렌더되려면 응답이 필요하다 — 기존 스펙과 같은 경로를 모킹한다.
+    await mockApi(page, 'GET', '/api/platform/tenants', [createTenant({ id: 1, name: '한빛소방서' })]);
+    await mockApi(page, 'GET', '/api/platform/accounts', createAccountPage([]));
+    await mockApi(page, 'GET', '/api/platform/audit-logs', createAuditPage([]));
+    const suffix = '운영자 콘솔 · Smart Fire Hub';
+
+    await page.goto('/tenants');
+    await expect(page).toHaveTitle(`테넌트 · ${suffix}`);
+
+    const nav = page.getByRole('navigation', { name: '주요 메뉴' });
+    await nav.getByRole('link', { name: '계정' }).click();
+    await expect(page).toHaveTitle(`계정 · ${suffix}`);
+
+    await nav.getByRole('link', { name: '감사 로그' }).click();
+    await expect(page).toHaveTitle(`감사 로그 · ${suffix}`);
+
+    // 없는 경로(옛 플랫폼 설정 주소)는 404 화면 제목이다.
+    await page.goto('/settings');
+    await expect(page).toHaveTitle(`페이지를 찾을 수 없음 · ${suffix}`);
+  });
+
   test('루트 경로는 /tenants 로 보낸다', async ({ authenticatedPage: page }) => {
     await page.goto('/');
     await expect(page).toHaveURL('/tenants');
@@ -49,6 +76,17 @@ test.describe('운영자 콘솔 셸', () => {
     const nav = page.getByRole('navigation', { name: '주요 메뉴' });
     await expect(nav).toHaveCount(1);
     await expect(nav.getByRole('link')).toHaveCount(0);
+    // 메뉴가 없어 라우트 게이트에 닿지 않는 화면도 탭 제목은 권한 없음이어야 한다(WD-1553).
+    await expect(page).toHaveTitle('접근 권한 없음 · 운영자 콘솔 · Smart Fire Hub');
+  });
+
+  test('화면 권한이 없으면 탭 제목이 접근 권한 없음이 된다 (WD-1553)', async ({ page }) => {
+    // 계정 메뉴만 열리는 운영자(member:read) — 셸은 그려지지만 /tenants 라우트는 tenant:read 가 없어 권한 배너로 대체된다.
+    // (메뉴가 하나도 없으면 셸이 Outlet 자체를 안 그려 라우트 게이트에 닿지 않으므로 이 경우를 따로 만든다.)
+    await loginAs(page, ['platform:member:read']);
+    await page.goto('/tenants');
+
+    await expect(page).toHaveTitle('접근 권한 없음 · 운영자 콘솔 · Smart Fire Hub');
   });
 
   test('미인증이면 /login 으로 보낸다', async ({ authMockedPage: page }) => {
