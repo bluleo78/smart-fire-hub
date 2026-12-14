@@ -15,6 +15,7 @@ const SRC_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const RAW_H1_ALLOWED: Record<string, number> = {
   'components/PageHeading.tsx': 2, // 태그·props 타입
   'components/TruncatedTitle.tsx': 1, // as prop 타입
+  'hooks/useRouteChangeFocus.ts': 1, // 새 화면 제목을 찾는 선택자(그리지 않음, WD-1542)
   // 빈 상태·404 안내
   'pages/NotFoundPage.tsx': 1,
   // 인증 화면(24px)

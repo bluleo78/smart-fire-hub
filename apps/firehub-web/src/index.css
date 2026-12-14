@@ -366,6 +366,11 @@
   body {
     @apply bg-background text-foreground;
   }
+  /* WD-1542: 화면 이동 뒤 useRouteChangeFocus 가 포커스를 옮기는 제목(h1)은 윤곽선을 그리지 않는다(프로그램이 옮긴 포커스라 링이 불필요).
+     base 레이어 안이라 아래쪽 레이어 밖 고대비(forced-colors) :focus-visible outline 규칙이 여전히 이긴다. */
+  [data-route-focus]:focus {
+    outline: none;
+  }
 }
 
 /* ===== 스크롤바 =====

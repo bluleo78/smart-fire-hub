@@ -41,9 +41,9 @@ export function isFocusDropped(active: Element | null = document.activeElement):
  * 왜: main 은 기본으로 초점을 받지 못해, 마우스 누름으로 tabindex 가 떨어진 뒤(AppLayout releaseMainFocusTarget)
  *     main 으로 복귀하려 해도 focus() 가 무시돼 body 로 떨어졌다. 이미 tabindex 가 있으면 값을 바꾸지 않는다.
  */
-export function focusMainContent(main: HTMLElement): void {
+export function focusMainContent(main: HTMLElement, options?: FocusOptions): void {
   if (!main.hasAttribute('tabindex')) main.setAttribute('tabindex', '-1');
-  main.focus();
+  main.focus(options);
 }
 
 /**
