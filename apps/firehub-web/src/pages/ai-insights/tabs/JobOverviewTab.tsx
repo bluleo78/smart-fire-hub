@@ -1,6 +1,7 @@
 import { CalendarClock, ChevronDown, Sparkles } from 'lucide-react';
 import { useCallback, useId, useMemo, useRef, useState } from 'react';
 import { type UseFormReturn, useWatch } from 'react-hook-form';
+import { Link } from 'react-router-dom';
 
 import { proactiveApi, type ProactiveJob, type ReportTemplateSummary, type TemplateSection, type TriggerType } from '@/api/proactive';
 import { PendingButton } from '@/components/PendingButton';
@@ -30,6 +31,7 @@ import { Switch } from '@/components/ui/switch';
 import { DelayedStatus } from '@/components/ui/table-empty';
 import { Textarea } from '@/components/ui/textarea';
 import { useCronPreview } from '@/hooks/queries/useCronPreview';
+import { useAuth } from '@/hooks/useAuth';
 import { offlineListMessage, type OfflinePausedState } from '@/hooks/useOnlineStatus';
 import { extractApiError, isRetryableLoadError } from '@/lib/api-error';
 import { cronTooFrequentMessage } from '@/lib/cron-frequency';
@@ -37,6 +39,7 @@ import { cronToLabel } from '@/lib/cron-label';
 import { getExecutionDisplayStatus, isDeliveryFailed } from '@/lib/error-classifier';
 import { getStatusBadgeVariant, getStatusLabel, parseUtcDate } from '@/lib/formatters';
 import { formatInstantInZone, formatNextRunWithZone, isUnscheduledJob } from '@/lib/next-run';
+import { classifyProactiveTemplateGenerationError } from '@/lib/proactive-template-generation-error';
 import { hasVisibleText } from '@/lib/text-rules';
 import { describeTimezone, TIMEZONE_OPTIONS } from '@/lib/timezone-data';
 import {
@@ -153,6 +156,7 @@ export default function JobOverviewTab({
   job, baseJob, isNew, isEditing, form, templates, templatesPaused, templatesLoadError, onChange, customCronValue, onCustomCronValueChange,
 }: JobOverviewTabProps) {
   const { register, watch, setValue, getValues, formState: { errors } } = form;
+  const { isAdmin } = useAuth();
   // 접근성: 그룹 라벨↔위젯 연결용 id 접두사 (#432).
   // 기존 하드코딩 id(job-name, mode-manual 등)는 E2E 계약이라 그대로 둔다.
   const baseId = useId();
@@ -211,8 +215,8 @@ export default function JobOverviewTab({
   // 생성 중(목표 안내도 감춤)에도 이름 안내가 되살아나지 않게 showGoalHint 가 아니라 모드·생성 상태로 판단한다.
   const showNameHint = isNew && nameEmpty && !errors.name && !(isGoalNew && (promptEmpty || isGenerating));
   const [previewOpen, setPreviewOpen] = useState(true);
-  // AI 생성이 실패해 고정 구성으로 대신했는지(WD-455) — 사용자에게 그 사실을 알린다.
-  const [usedFallback, setUsedFallback] = useState(false);
+  // 고정 구성으로 대신했을 때 서버 사유와 가능한 조치를 함께 안내한다(WD-1539).
+  const [generationError, setGenerationError] = useState<ReturnType<typeof classifyProactiveTemplateGenerationError> | null>(null);
   // 생성 요청 차례 번호 — 응답을 기다리는 동안 질문을 고치거나 모드를 바꾸면 늦게 온 응답을 버린다(이전 질문의 구성이 되살아나지 않게).
   const generationSeqRef = useRef(0);
 
@@ -221,7 +225,7 @@ export default function JobOverviewTab({
     generationSeqRef.current += 1;
     setIsGenerating(false);
     setAutoSections(null);
-    setUsedFallback(false);
+    setGenerationError(null);
   }, []);
 
   const handleGenerateTemplate = useCallback(async () => {
@@ -231,25 +235,25 @@ export default function JobOverviewTab({
     const seq = ++generationSeqRef.current;
     setIsGenerating(true);
     setAutoSections(null);
-    setUsedFallback(false);
+    setGenerationError(null);
 
     // AI 로 질문에 맞는 섹션 구성을 만든다(WD-455). 서버가 양식 섹션 검사(WD-298)를 통과한 구성만 돌려주므로 그대로 저장할 수 있다.
     // 실패(AI 미설정·타임아웃·규칙 위반 등)하면 고정 4개 구성으로 대신하고 그 사실을 알린다 — 목표 기반 작업 생성 자체는 막지 않는다.
     let sections: TemplateSection[];
-    let fallback = false;
+    let failure: typeof generationError = null;
     try {
       const { data } = await proactiveApi.generateTemplate(question);
       if (!Array.isArray(data?.sections) || data.sections.length === 0) throw new Error('empty sections');
       sections = data.sections;
-    } catch {
+    } catch (error) {
       sections = generateAutoTemplate(question);
-      fallback = true;
+      failure = classifyProactiveTemplateGenerationError(error);
     }
     // 기다리는 동안 질문을 고쳤거나 모드를 바꿨으면 이 응답은 버린다.
     if (seq !== generationSeqRef.current) return;
 
     setAutoSections(sections);
-    setUsedFallback(fallback);
+    setGenerationError(failure);
     // 미리보기 구성을 폼에 둬 「생성」 때 리포트 양식으로 저장·연결되게 한다(WD-297) — 전에는 미리보기에만 쓰고 버려 「기본 형식」이 됐다.
     setValue('generatedSections', sections);
     setIsGenerating(false);
@@ -579,16 +583,18 @@ export default function JobOverviewTab({
             )}
           </div>
 
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={handleGenerateTemplate}
-            disabled={!hasVisibleText(businessQuestion) || isGenerating}
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            {isGenerating ? '생성 중...' : '리포트 양식 자동 생성'}
-          </Button>
+          {!generationError && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={handleGenerateTemplate}
+              disabled={!hasVisibleText(businessQuestion) || isGenerating}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              {isGenerating ? '생성 중...' : '리포트 양식 자동 생성'}
+            </Button>
+          )}
 
           {/* 생성 중 스켈레톤 */}
           {isGenerating && (
@@ -600,9 +606,34 @@ export default function JobOverviewTab({
             </div>
           )}
 
-          {/* AI 생성 실패 → 고정 구성으로 대신했음을 알린다(WD-455) */}
-          {autoSections && !isGenerating && usedFallback && (
-            <InlineBanner variant="warning">{AI_FALLBACK_NOTICE}</InlineBanner>
+          {/* 기본 구성으로 작업을 만들 수 있게 두고, 실패 원인에 맞는 조치만 제공한다(WD-1539). */}
+          {generationError && (
+            <InlineBanner
+              variant="warning"
+              title={AI_FALLBACK_NOTICE}
+              actions={generationError.retryable && (
+                <Button type="button" variant="outline" size="sm" onClick={handleGenerateTemplate}>
+                  다시 생성
+                </Button>
+              )}
+            >
+              <p className="break-words">{generationError.message}</p>
+              {/* 관리자용 설정 화면에서 AI 자격증명을 편집할 수 있다. */}
+              {generationError.credentialSetupRequired && isAdmin && (
+                <p className="mt-1">
+                  <Link to="/admin/settings" className="text-primary underline underline-offset-4">
+                    관리자 설정
+                  </Link>
+                  에서 AI 자격증명을 등록하세요.
+                </p>
+              )}
+              {generationError.credentialSetupRequired && !isAdmin && (
+                <p className="mt-1">관리자에게 AI 자격증명 설정을 요청하세요.</p>
+              )}
+              {!generationError.credentialSetupRequired && !generationError.retryable && (
+                <p className="mt-1">기본 구성으로 작업을 만들거나 질문을 수정해 새 양식을 생성할 수 있습니다.</p>
+              )}
+            </InlineBanner>
           )}
 
           {/* 생성된 템플릿 프리뷰 */}
