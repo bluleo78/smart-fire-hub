@@ -3,6 +3,7 @@ import { useId } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import {
   extraHeaderNameInputId,
   type ExtraHeaderRow,
@@ -28,6 +29,8 @@ interface ExtraHeadersFieldsProps {
  * 값은 비밀이라 가린 입력(password)이고, 저장된 행은 값을 비운 채 「저장된 값 유지 (가린 값)」 자리표시로 보인다 —
  * 비워 두면 화면이 가린 값을 되돌려 보내 서버가 저장 원문을 유지한다(extraHeadersToConfig).
  * 파이프라인 API 스텝의 키값 편집기와는 비밀 값·저장값 유지 규칙이 달라 공용으로 빼지 않고 연결 전용으로 둔다.
+ *
+ * 각 칸에 눈에 보이는 라벨을 둔다(WD-1538) — placeholder 는 입력을 시작하면 사라져 라벨 역할을 못 한다.
  */
 export function ExtraHeadersFields({ rows, onChange, errors = {} }: ExtraHeadersFieldsProps) {
   const baseId = useId();
@@ -51,6 +54,9 @@ export function ExtraHeadersFields({ rows, onChange, errors = {} }: ExtraHeaders
         const n = index + 1;
         const error = errors[row.id];
         const errorId = `${row.id}-error`;
+        // 라벨 ↔ 입력 연결(htmlFor·id)에 쓰는 칸 id — 첫 오류 칸 포커스와도 같은 id
+        const nameId = extraHeaderNameInputId(row.id);
+        const valueId = extraHeaderValueInputId(row.id);
         // 오류 문구는 그 오류가 난 칸(값 빠짐 → 값, 이름 빠짐·겹침 → 이름)에만 잇는다
         const valueError = isExtraHeaderValueError(error);
         const nameInvalid = !!error && !valueError;
@@ -58,39 +64,48 @@ export function ExtraHeadersFields({ rows, onChange, errors = {} }: ExtraHeaders
         const kept = keptStoredMasked(row);
         return (
           <div key={row.id} className="space-y-1">
-            <div className="flex items-start gap-2">
-              <Input
-                id={extraHeaderNameInputId(row.id)}
-                aria-label={`추가 헤더 이름 ${n}`}
-                aria-invalid={nameInvalid || undefined}
-                aria-describedby={nameInvalid ? errorId : undefined}
-                autoComplete="off"
-                placeholder="X-Header-Name"
-                className="flex-1 font-mono"
-                value={row.name}
-                onChange={(e) =>
-                  // 저장된 행의 이름을 바꾸면 다른 헤더가 된다 — 가린 값은 원래 이름의 저장값이라 새 이름으로 되돌릴 수 없다(서버가 거절).
-                  // 가린 값·원래 이름은 행에 그대로 두고, 유지 여부는 keptStoredMasked 가 이름으로 판단한다 — 이름을 원래대로
-                  // 되돌리면 다시 「저장된 값 유지」가 된다(WD-753 리뷰).
-                  updateRow(row.id, { name: e.target.value })
-                }
-              />
-              <Input
-                id={extraHeaderValueInputId(row.id)}
-                type="password"
-                aria-label={`추가 헤더 값 ${n}`}
-                aria-invalid={valueError || undefined}
-                aria-describedby={valueError ? errorId : undefined}
-                autoComplete="new-password"
-                placeholder={kept ? `저장된 값 유지 (${kept})` : '값을 입력하세요'}
-                className="flex-1"
-                value={row.value}
-                onChange={(e) => updateRow(row.id, { value: e.target.value })}
-              />
+            {/* 삭제 버튼이 각 칸이 아니라 행 맨 아래(입력 아래)에 붙도록 items-end (WD-1538) */}
+            <div className="flex items-end gap-2">
+              {/* 라벨→입력 8px(space-y-2) 디자인 시스템 필드 구조 — placeholder 대신 눈에 보이는 라벨 (WD-1538) */}
+              <div className="min-w-0 flex-1 space-y-2">
+                <Label htmlFor={nameId}>이름</Label>
+                <Input
+                  id={nameId}
+                  aria-label={`추가 헤더 이름 ${n}`}
+                  aria-invalid={nameInvalid || undefined}
+                  aria-describedby={nameInvalid ? errorId : undefined}
+                  autoComplete="off"
+                  placeholder="X-Header-Name"
+                  className="font-mono"
+                  value={row.name}
+                  onChange={(e) =>
+                    // 저장된 행의 이름을 바꾸면 다른 헤더가 된다 — 가린 값은 원래 이름의 저장값이라 새 이름으로 되돌릴 수 없다(서버가 거절).
+                    // 가린 값·원래 이름은 행에 그대로 두고, 유지 여부는 keptStoredMasked 가 이름으로 판단한다 — 이름을 원래대로
+                    // 되돌리면 다시 「저장된 값 유지」가 된다(WD-753 리뷰).
+                    updateRow(row.id, { name: e.target.value })
+                  }
+                />
+              </div>
+              <div className="min-w-0 flex-1 space-y-2">
+                <Label htmlFor={valueId}>값</Label>
+                <Input
+                  id={valueId}
+                  type="password"
+                  aria-label={`추가 헤더 값 ${n}`}
+                  aria-invalid={valueError || undefined}
+                  aria-describedby={valueError ? errorId : undefined}
+                  autoComplete="new-password"
+                  placeholder={kept ? `저장된 값 유지 (${kept})` : '값을 입력하세요'}
+                  value={row.value}
+                  onChange={(e) => updateRow(row.id, { value: e.target.value })}
+                />
+              </div>
               <Button
                 type="button"
                 variant="ghost"
                 size="icon"
+                // 칸 스택이 줄어들 때 삭제 버튼이 함께 줄지 않게 고정한다(shrink-0)
+                className="shrink-0"
                 aria-label={`추가 헤더 ${n} 삭제`}
                 onClick={() => onChange(rows.filter((r) => r.id !== row.id))}
               >
