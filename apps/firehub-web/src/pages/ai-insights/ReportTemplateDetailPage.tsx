@@ -48,7 +48,7 @@ import { applyDuplicateNameError, applyFieldErrors, handleApiError, isEditConfli
 import { createWithUniqueCloneName } from '@/lib/clone-name';
 import { parseUtcDate } from '@/lib/formatters';
 import { parseRouteId } from '@/lib/route-id';
-import { parseTemplateSections, validateSectionKeys } from '@/lib/template-section-types';
+import { getTemplateJsonParseError, parseTemplateSections, validateSectionKeys } from '@/lib/template-section-types';
 import { type ReportTemplateFormValues, reportTemplateSchema } from '@/lib/validations/report-template';
 
 import { ProactiveReadForbiddenNotice } from './components/ProactiveReadForbiddenNotice';
@@ -248,6 +248,11 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   const [styleText, setStyleText] = useState('');
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'builder' | 'json'>('builder');
+  // 편집기 안내와 저장·탭 전환 차단에 같은 구문 오류를 쓴다.
+  const jsonParseError = useMemo(
+    () => activeTab === 'json' ? getTemplateJsonParseError(structureJson) : null,
+    [activeTab, structureJson],
+  );
   // 사용자가 마지막으로 고른 탭(전환이 아직 그려지기 전이라도) — Radix Tabs 는 지금 그려진 값(activeTab)과 같은 탭의 클릭을 무시하므로,
   // 전환이 끝나기 전에 원래 탭을 다시 누르면 그 클릭이 사라졌다(WD-1403 최종 리뷰). 이 ref 와 비교해 그런 클릭만 직접 처리한다.
   const requestedTabRef = useRef<'builder' | 'json'>('builder');
@@ -469,12 +474,12 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
       // onValueChange 를 두 번 부르는데(전환 동안 Tabs 의 값은 옛 탭이라), 두 번째가 JSON 파싱·키 검증·tree.setSections 를 되풀이했다(WD-1403 리뷰 후속).
       if (next === requestedTabRef.current) return;
       if (tab === 'builder' && activeTab === 'json') {
-        const parsed = parseTemplateSections(structureJson);
-        if (!parsed) {
+        if (jsonParseError) {
           // id 를 고정한다 — 한 번의 탭 클릭이 mousedown·focus 로 이 함수를 두 번 부르면 같은 토스트가 둘 뜨던 것을 하나로 합친다(WD-1403 리뷰 후속)
-          toast.error('JSON 파싱 실패. 유효한 JSON을 입력하세요.', { id: TAB_SWITCH_ERROR_TOAST_ID });
+          toast.error(jsonParseError.message, { id: TAB_SWITCH_ERROR_TOAST_ID });
           return;
         }
+        const parsed = parseTemplateSections(structureJson) ?? [];
         // 불량/중복 key를 빌더로 넘기기 전에 차단한다 (#361) — 넘어가면 트리 조작이 오작동한다
         const keyError = validateSectionKeys(parsed);
         if (keyError) {
@@ -495,7 +500,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
       else jsonPaneRef.current?.removeAttribute('inert');
       startTransition(() => setActiveTab(next));
     },
-    [activeTab, structureJson, tree],
+    [activeTab, jsonParseError, structureJson, tree],
   );
 
   /**
@@ -528,12 +533,11 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
     // JSON 탭 활성 시 현재 structureJson을 파싱하여 sections 반영 (#37)
     let resolvedSections = tree.sections;
     if (activeTab === 'json') {
-      const parsed = parseTemplateSections(structureJson);
-      if (!parsed) {
-        toast.error('JSON이 올바르지 않아 저장할 수 없습니다.');
+      if (jsonParseError) {
+        toast.error(jsonParseError.message);
         return;
       }
-      resolvedSections = parsed;
+      resolvedSections = parseTemplateSections(structureJson) ?? [];
     }
 
     // 섹션 Key 형식·중복 검사 (#36, #38) — 그룹 하위까지 트리 전역으로 검증한다 (#361)
@@ -1116,6 +1120,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
                       <TemplateJsonEditor
                         value={structureJson}
                         onChange={handleStructureJsonChange}
+                        errorMessage={jsonParseError?.message}
                         readonly={false}
                       />
                     </div>

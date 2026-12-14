@@ -1,21 +1,26 @@
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { json } from '@codemirror/lang-json';
-import { type Diagnostic,linter } from '@codemirror/lint';
+import { type Diagnostic, linter } from '@codemirror/lint';
 import { searchKeymap } from '@codemirror/search';
-import { EditorState } from '@codemirror/state';
+import { Compartment, EditorState } from '@codemirror/state';
 import { oneDark } from '@codemirror/theme-one-dark';
 import { EditorView, keymap, lineNumbers } from '@codemirror/view';
 import { useEffect, useRef } from 'react';
 
 import type { TemplateSection } from '@/api/proactive';
 import { Button } from '@/components/ui/button';
-import { SECTION_TYPES,type SectionTypeDefinition } from '@/lib/template-section-types';
+import { SECTION_TYPES, type SectionTypeDefinition } from '@/lib/template-section-types';
 
 interface TemplateJsonEditorProps {
   value: string;
   onChange: (value: string) => void;
   readonly?: boolean;
+  /** JSON 구문 오류 안내 — 있으면 편집기 바로 아래 role=alert 로 보이고 편집기의 aria-describedby 로 잇는다(WD-1540). 저장·탭 전환 토스트와 같은 문구다. */
+  errorMessage?: string;
 }
+
+/** 인라인 오류 안내 요소 id — 편집 영역(.cm-content)의 aria-describedby 가 가리킨다(WD-1540). */
+const JSON_ERROR_ID = 'template-json-error-message';
 
 function jsonLinter() {
   return linter((view) => {
@@ -39,7 +44,9 @@ function jsonLinter() {
   });
 }
 
-export function TemplateJsonEditor({ value, onChange, readonly = false }: TemplateJsonEditorProps) {
+export function TemplateJsonEditor({ value, onChange, readonly = false, errorMessage }: TemplateJsonEditorProps) {
+  const showError = !readonly && Boolean(errorMessage);
+  const errorDescription = useRef(new Compartment());
   const containerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const onChangeRef = useRef(onChange);
@@ -54,6 +61,7 @@ export function TemplateJsonEditor({ value, onChange, readonly = false }: Templa
       lineNumbers(),
       // WD-420: 실제 입력 요소(.cm-content, role=textbox)에 이름이 없어 스크린리더가 「편집 가능한 텍스트」로만 읽는다.
       EditorView.contentAttributes.of({ 'aria-label': readonly ? '양식 JSON (읽기 전용)' : '양식 JSON 편집' }),
+      errorDescription.current.of([]),
       history(),
       keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap]),
       EditorView.theme({
@@ -93,6 +101,15 @@ export function TemplateJsonEditor({ value, onChange, readonly = false }: Templa
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [readonly]);
+
+  // 오류 설명만 바꿔 편집기의 포커스와 커서 위치를 유지한다.
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: errorDescription.current.reconfigure(
+        showError ? EditorView.contentAttributes.of({ 'aria-describedby': JSON_ERROR_ID }) : [],
+      ),
+    });
+  }, [readonly, showError]);
 
   // Sync external value changes
   useEffect(() => {
@@ -149,6 +166,11 @@ export function TemplateJsonEditor({ value, onChange, readonly = false }: Templa
         </div>
       )}
       <div ref={containerRef} className={!readonly ? '[&_.cm-editor]:rounded-t-none' : ''} />
+      {showError && (
+        <p id={JSON_ERROR_ID} role="alert" className="mt-2 text-sm text-destructive">
+          {errorMessage}
+        </p>
+      )}
     </div>
   );
 }

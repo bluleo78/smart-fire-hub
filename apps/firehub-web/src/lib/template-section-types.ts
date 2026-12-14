@@ -133,6 +133,166 @@ export function parseTemplateSections(json: string): TemplateSection[] | null {
   }
 }
 
+/** 런타임이 알려 준 JSON 구문 오류 위치를 편집기에서 안내할 줄 번호로 변환한다. */
+export function getTemplateJsonParseError(json: string): { line: number; message: string } | null {
+  try {
+    JSON.parse(json);
+    return null;
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+
+    const line = getJsonErrorLine(json, error.message);
+    return { line, message: `JSON 형식이 올바르지 않습니다. ${line}번째 줄의 쉼표, 큰따옴표, 괄호를 확인하세요.` };
+  }
+}
+
+/** 문자열 앞 offset 글자까지의 줄 수(1부터) — CRLF·CR·LF 를 모두 줄바꿈으로 센다. */
+function lineAtOffset(json: string, offset: number): number {
+  return json.slice(0, offset).split(/\r\n|\r|\n/).length;
+}
+
+/**
+ * JSON.parse 오류 메시지와 입력으로 오류 줄 번호를 정한다.
+ * 런타임마다 메시지 모양이 달라(V8 「(line N column M)」·「position N」, Firefox 「line N column M of the JSON data」,
+ * 위치가 없는 「Unexpected token …」·Safari) 위치가 없으면 직접 훑어 첫 오류 자리를 찾는다(WD-1540 리뷰 후속 —
+ * 위치 없는 메시지에서 늘 1번째 줄로 잘못 안내하던 문제).
+ */
+export function getJsonErrorLine(json: string, errorMessage: string): number {
+  // 메시지에 인용된 입력과 구분하도록 끝에 붙은 위치 정보만 읽는다.
+  const lineMatch = /\bline (\d+) column \d+(?:\)| of the JSON data)?$/i.exec(errorMessage);
+  if (lineMatch) return Number(lineMatch[1]);
+  const positionMatch = /\bposition (\d+)$/i.exec(errorMessage);
+  if (positionMatch) return lineAtOffset(json, Number(positionMatch[1]));
+  const offset = findJsonErrorOffset(json);
+  return offset === null ? 1 : lineAtOffset(json, offset);
+}
+
+/**
+ * JSON 문법을 직접 훑어 첫 구문 오류의 글자 위치를 돌려준다(올바르면 null).
+ * 런타임 메시지에 위치가 없을 때만 쓰는 보조 — 편집기 번들(CodeMirror 파서)을 이 공용 모듈로 끌어오지 않으려고 작게 직접 쓴다.
+ * 입력이 끝나 버린 오류(닫는 괄호 빠짐 등)는 마지막 글자 자리, 빈 입력은 0 이다.
+ */
+export function findJsonErrorOffset(json: string): number | null {
+  let i = 0;
+  // 공백(스페이스·탭·줄바꿈)을 건너뛴다.
+  const skipWs = () => {
+    while (i < json.length && ' \t\n\r'.includes(json[i])) i++;
+  };
+  // 오류를 위치와 함께 던져 재귀를 한 번에 빠져나온다.
+  const fail = (at: number): never => {
+    throw new JsonScanError(Math.min(at, json.length));
+  };
+  const parseString = () => {
+    i++; // 여는 큰따옴표
+    while (i < json.length) {
+      const ch = json[i];
+      if (ch === '"') {
+        i++;
+        return;
+      }
+      if (ch === '\\') {
+        const next = json[i + 1];
+        if (next === 'u') {
+          if (!/^[0-9a-fA-F]{4}$/.test(json.slice(i + 2, i + 6))) fail(i);
+          i += 6;
+        } else if (next !== undefined && '"\\/bfnrt'.includes(next)) {
+          i += 2;
+        } else {
+          fail(i);
+        }
+        continue;
+      }
+      if (ch.charCodeAt(0) < 0x20) fail(i); // 문자열 안 제어 문자(줄바꿈 포함)는 JSON 에서 금지
+      i++;
+    }
+    fail(i); // 닫는 큰따옴표 없이 끝남
+  };
+  const parseValue = (): void => {
+    skipWs();
+    const ch = json[i];
+    if (ch === '{') {
+      i++;
+      skipWs();
+      if (json[i] === '}') {
+        i++;
+        return;
+      }
+      for (;;) {
+        skipWs();
+        if (json[i] !== '"') fail(i);
+        parseString();
+        skipWs();
+        if (json[i] !== ':') fail(i);
+        i++;
+        parseValue();
+        skipWs();
+        if (json[i] === ',') {
+          i++;
+          continue;
+        }
+        if (json[i] === '}') {
+          i++;
+          return;
+        }
+        fail(i);
+      }
+    }
+    if (ch === '[') {
+      i++;
+      skipWs();
+      if (json[i] === ']') {
+        i++;
+        return;
+      }
+      for (;;) {
+        parseValue();
+        skipWs();
+        if (json[i] === ',') {
+          i++;
+          continue;
+        }
+        if (json[i] === ']') {
+          i++;
+          return;
+        }
+        fail(i);
+      }
+    }
+    if (ch === '"') return parseString();
+    const literal = /^(?:true|false|null)/.exec(json.slice(i, i + 5));
+    if (literal) {
+      i += literal[0].length;
+      return;
+    }
+    const number = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(json.slice(i));
+    if (number) {
+      i += number[0].length;
+      return;
+    }
+    fail(i);
+  };
+  try {
+    parseValue();
+    skipWs();
+    if (i < json.length) fail(i); // 값 뒤에 남은 글자
+    return null;
+  } catch (e) {
+    if (e instanceof JsonScanError) return e.offset;
+    // 아주 깊은 중첩의 재귀 한도(RangeError) 등은 위치를 모르는 것으로 본다 — 안내용 보조라 화면을 깨뜨리지 않게.
+    return null;
+  }
+}
+
+/** findJsonErrorOffset 안에서만 쓰는 오류 — 첫 오류 위치를 싣는다. */
+class JsonScanError extends Error {
+  readonly offset: number;
+
+  constructor(offset: number) {
+    super('json-scan');
+    this.offset = offset;
+  }
+}
+
 /** 섹션 트리 최대 깊이(단계) — 깊이 검사·끌어 놓기 자리·하위 추가가 모두 이 값을 쓴다(WD-1261 리뷰 후속) */
 export const MAX_SECTION_DEPTH = 3;
 
