@@ -829,6 +829,8 @@ export default function DashboardListPage() {
                                     <Button
                                       variant="ghost"
                                       size="icon-sm"
+                                      // WD-1537: DeleteConfirmDialog trigger 요소에 title을 달아야 호버 툴팁이 뜬다
+                                      title="삭제"
                                       aria-label="삭제"
                                       onClick={(e) => e.stopPropagation()}
                                     >

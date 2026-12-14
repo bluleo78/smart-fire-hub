@@ -1,4 +1,4 @@
-import { setupDashboardEditorMocks } from '../../fixtures/analytics.fixture';
+import { setupDashboardEditorMocks, setupDashboardListMocks } from '../../fixtures/analytics.fixture';
 import { expect, test } from '../../fixtures/auth.fixture';
 
 /**
@@ -55,9 +55,9 @@ test.describe('대시보드 — 공유 / PDF 내보내기 (#99)', () => {
 
     await shareButton.click();
 
-    // 비공개 안내 토스트가 떠야 하고, 성공 토스트는 뜨지 않아야 한다
+    // 비공개 안내 토스트가 떠야 하고, 성공 토스트는 뜨지 않아야 한다 (WD-1537: 목록 「설정」 가리키는 새 문구)
     await expect(
-      page.getByText('이 대시보드는 비공개입니다. 다른 사용자와 공유하려면 목록에서 "공개 대시보드"를 먼저 켜세요.'),
+      page.getByText('이 대시보드는 비공개입니다. 다른 사용자와 공유하려면 목록의 「설정」에서 「공개 대시보드」를 먼저 켜세요.'),
     ).toBeVisible({ timeout: 3000 });
     await expect(page.getByText('대시보드 링크가 복사되었습니다.')).not.toBeVisible();
 
@@ -93,5 +93,30 @@ test.describe('대시보드 — 공유 / PDF 내보내기 (#99)', () => {
       () => (window as unknown as { __printCalls: number }).__printCalls
     );
     expect(calls).toBe(1);
+  });
+});
+
+/**
+ * WD-1537: 대시보드 목록 행 삭제 버튼의 호버 툴팁(title) 검증.
+ * aria-label 로만 두면 스크린 리더용 레이블은 있어도 마우스 사용자에게는 툴팁이 뜨지 않으므로
+ * DeleteConfirmDialog trigger Button 에 title="삭제" 가 실제로 붙어 있는지 확인한다.
+ */
+test.describe('대시보드 목록 — 삭제 버튼 툴팁 (WD-1537)', () => {
+  // @input: 행 호버로 작업 버튼 컨테이너가 노출되는 흐름과 그때 뜨는 title 툴팁은 실제 브라우저 렌더링에서만 확인 가능하다(happy-dom 은 재지 못함)
+  test('목록 행 삭제 버튼에 title="삭제" 툴팁이 있고 aria-label도 유지된다', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupDashboardListMocks(page, 1);
+
+    await page.goto('/analytics/dashboards');
+    const row = page.getByRole('row', { name: /테스트 대시보드 1/ });
+    await expect(row).toBeVisible();
+
+    // 작업 버튼 컨테이너는 호버 전 opacity-0 이다(WD-412) — 툴팁 검증이므로 실제로 행에 호버한다
+    await row.hover();
+    // 이번 이슈가 만든 삭제 버튼이 이 행에 정확히 하나 있고(전역 셀렉터가 행으로 한정), 툴팁 title 이 붙어 있다
+    await expect(row.locator('button[title="삭제"]')).toHaveCount(1);
+    // aria-label="삭제" 는 툴팁 추가와 함께 유지되어야 한다 — 정확 일치로 단언해 "삭제" 포함 라벨과 섞이지 않는다
+    await expect(row.getByLabel('삭제', { exact: true })).toHaveCount(1);
   });
 });

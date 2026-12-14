@@ -1338,7 +1338,8 @@ export default function DashboardEditorPage() {
             onClick={async () => {
               if (!dashboard.isShared) {
                 toast.error(
-                  '이 대시보드는 비공개입니다. 다른 사용자와 공유하려면 목록에서 "공개 대시보드"를 먼저 켜세요.',
+                  // WD-1537: 「공개 대시보드」 스위치는 목록 행의 「설정」 다이얼로그에 있으므로 그 위치를 정확히 안내
+                  '이 대시보드는 비공개입니다. 다른 사용자와 공유하려면 목록의 「설정」에서 「공개 대시보드」를 먼저 켜세요.',
                 );
                 return;
               }
