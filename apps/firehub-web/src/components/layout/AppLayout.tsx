@@ -307,12 +307,26 @@ function AppLayoutInner() {
   const [knowledgeGraphOpen, setKnowledgeGraphOpen] = useState(true);
   const [adminOpen, setAdminOpen] = useState(true);
 
-  const toggleCollapsed = () => {
+  /** 토글 버튼이 unmount 되어 포커스가 body 로 떨어지지 않게, 다음 effect 에서 새 토글 버튼으로 옮긴다(WD-1541) */
+  const restoreToggleFocusRef = useRef(false);
+
+  const toggleCollapsed = (e?: React.MouseEvent<HTMLButtonElement>) => {
+    // onClick 시그니처상 이벤트를 받지만 복원은 아래 effect 에서 하므로 읽기만 하고 쓰지 않는다(TS6133·no-unused-vars 대응)
+    void e;
+    restoreToggleFocusRef.current = true;
     setCollapsed((prev) => {
       localStorage.setItem('sidebar-collapsed', String(!prev));
       return !prev;
     });
   };
+
+  // 접기·펼치기 전환으로 토글 버튼이 unmount 되면 포커스가 body 로 강등된다(WD-1541, WCAG 2.4.3).
+  // 새 상태의 토글 버튼(data-sidebar-toggle)으로 포커스를 옮겨 키보드 사용자의 탐색 위치를 지킨다.
+  useEffect(() => {
+    if (!restoreToggleFocusRef.current) return;
+    restoreToggleFocusRef.current = false;
+    asideRef.current?.querySelector<HTMLElement>('[data-sidebar-toggle]')?.focus();
+  }, [collapsed]);
 
   const isActive = (href: string) => {
     if (href === '/') return location.pathname === '/';
@@ -482,6 +496,8 @@ function AppLayoutInner() {
                       variant="ghost"
                       size="icon"
                       onClick={toggleCollapsed}
+                      // 전환 뒤 이 버튼으로 포커스를 되돌릴 표식(WD-1541)
+                      data-sidebar-toggle
                       // 로고 이미지뿐이라 이름이 없다 — 툴팁은 DOM 에 없을 때가 있어 aria-label 로 명시(WD-533)
                       aria-label="메뉴 펼치기"
                       className="h-8 w-8"
@@ -510,6 +526,8 @@ function AppLayoutInner() {
                     // WD-899: 접기 버튼 클릭 영역을 28→32px 로 키운다(아이콘은 h-4 w-4 유지, §2.12)
                     className="h-8 w-8 shrink-0 hidden lg:flex text-muted-foreground hover:text-foreground"
                     aria-label="사이드바 접기"
+                    // 전환 뒤 이 버튼으로 포커스를 되돌릴 표식(WD-1541)
+                    data-sidebar-toggle
                     onClick={toggleCollapsed}
                   >
                     <ChevronsLeft className="h-4 w-4" />
