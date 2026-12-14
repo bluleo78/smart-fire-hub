@@ -61,7 +61,10 @@ const ActivityRow = memo(function ActivityRow({ item }: { item: ActivityItem; ti
         <ActivityIcon eventType={item.eventType} />
       </div>
       <div className="flex-1 min-w-0">
-        <p className="text-sm leading-tight break-words">{item.title}</p>
+        {/* WD-1534: 제목을 2줄로 제한(line-clamp-2)해 긴 제목이 3줄 이상으로 늘어 행 높이가 들쭉날쭉해지지 않게 한다.
+            break-words 는 공백 없는 긴 단어도 칸 밖으로 넘치지 않고 2줄 안에서 끊기게 유지하고,
+            잘린 전체 제목은 title(hover)로 볼 수 있게 한다(설명의 WD-1003 과 같은 방식). */}
+        <p className="text-sm leading-tight break-words line-clamp-2" title={item.title}>{item.title}</p>
         {item.description && (
           // 말줄임된 설명을 마우스 올리면 전체로 볼 수 있게 title 부여(WD-1003)
           <p className="text-xs text-muted-foreground mt-0.5 truncate" title={item.description}>{item.description}</p>
