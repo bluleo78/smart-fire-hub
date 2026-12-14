@@ -520,7 +520,8 @@ test.describe('쿼리 에디터 페이지', () => {
 
     await page.getByRole('button', { name: '저장' }).click();
     await expect(page.getByRole('dialog')).toBeVisible();
-    await expect(page.getByRole('dialog').getByLabel('폴더')).toHaveText('폴더 없음');
+    // WD-1517: 콤보박스는 폴더가 없으면(값 '') 「폴더 없음」 대신 안내 문구를 칸에 보인다
+    await expect(page.getByRole('dialog').getByLabel('폴더')).toHaveText('폴더 선택 (선택사항)');
   });
 
   test('Cf 만인 옛 폴더 쿼리를 열어 저장하면 folder 를 빈 값으로 보내 400 이 나지 않는다 (WD-1103)', async ({
@@ -538,7 +539,8 @@ test.describe('쿼리 에디터 페이지', () => {
 
     await page.getByRole('button', { name: '저장' }).click();
     await expect(page.getByRole('dialog')).toBeVisible();
-    await expect(page.getByRole('dialog').getByLabel('폴더')).toHaveText('폴더 없음');
+    // WD-1517: 콤보박스는 폴더가 없으면(값 '') 「폴더 없음」 대신 안내 문구를 칸에 보인다
+    await expect(page.getByRole('dialog').getByLabel('폴더')).toHaveText('폴더 선택 (선택사항)');
     await page.getByRole('dialog').getByRole('button', { name: '저장' }).click();
 
     const req = await cap.waitForRequest();

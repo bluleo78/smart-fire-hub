@@ -50,13 +50,6 @@ import { ExportBlockedTooltip } from '../../components/ui/ExportBlockedTooltip';
 import { FormField } from '../../components/ui/form-field';
 import { Input } from '../../components/ui/input';
 import { Label } from '../../components/ui/label';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '../../components/ui/select';
 import { Skeleton } from '../../components/ui/skeleton';
 import { Switch } from '../../components/ui/switch';
 import {
@@ -86,6 +79,7 @@ import { cn } from '../../lib/utils';
 import { MAX_DESCRIPTION_LENGTH } from '../../lib/validations/description';
 import type { AnalyticsQueryResult, SavedQuery } from '../../types/analytics';
 import type { ExportFormat } from '../../types/export';
+import { FolderCombobox } from './components/FolderCombobox';
 import { qualifiedName } from './components/schema-explorer-utils';
 import { SchemaExplorer } from './components/SchemaExplorer';
 import { describeQueryResult } from './query-result-summary';
@@ -451,22 +445,8 @@ function SaveDialog({
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="query-folder">폴더</Label>
-            <Select
-              value={folder || '__none__'}
-              onValueChange={(v) => onFolderChange(v === '__none__' ? '' : v)}
-            >
-              <SelectTrigger id="query-folder">
-                <SelectValue placeholder="폴더 선택 (선택사항)" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="__none__">폴더 없음</SelectItem>
-                {folders.map((f) => (
-                  <SelectItem key={f} value={f}>
-                    {f}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            {/* WD-1517: 기존 폴더만 고르던 Select 대신, 검색·새 폴더 이름 직접 입력이 되는 콤보박스 */}
+            <FolderCombobox id="query-folder" value={folder} onChange={onFolderChange} folders={folders} />
           </div>
           <div className="flex items-center justify-between">
             <Label htmlFor="query-shared" className="cursor-pointer">
