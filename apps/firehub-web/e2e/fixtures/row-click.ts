@@ -14,6 +14,15 @@ export async function spyWindowOpen(page: Page) {
     const w = window as unknown as { __opened: unknown[][]; __auxclicks: number };
     w.__opened = [];
     w.__auxclicks = 0;
+    // 캡처 단계 click 횟수 — 「이동도 새 탭도 없음」 단언 전에 click 처리가 끝났는지 조건으로 기다리게 한다(고정 대기 대신)
+    (w as unknown as { __clicks: number }).__clicks = 0;
+    window.addEventListener(
+      'click',
+      () => {
+        (w as unknown as { __clicks: number }).__clicks += 1;
+      },
+      true,
+    );
     // 캡처 단계에서 센다 — 칸이 stopPropagation 으로 막아도 빠지지 않는다. 앱 핸들러는 같은 이벤트 처리 안에서 동기로 돌므로,
     // 나중 page.evaluate 가 이 카운터를 읽었을 때는 그 auxclick 의 행 처리(window.open 여부)가 이미 끝나 있다.
     window.addEventListener(
@@ -44,6 +53,15 @@ export async function waitForAuxClick(page: Page, count = 1) {
       () => page.evaluate(() => (window as unknown as { __auxclicks?: number }).__auxclicks ?? -1),
       { message: 'auxclick 횟수(-1 이면 spyWindowOpen 을 먼저 심지 않은 것)' },
     )
+    .toBe(count);
+}
+
+/** click 이 count 번 처리될 때까지 기다린다(드래그·Shift 클릭 뒤 「이동 없음」 단언 전에 쓴다). spyWindowOpen 을 먼저 심어야 한다. */
+export async function waitForClick(page: Page, count = 1) {
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __clicks?: number }).__clicks ?? -1), {
+      message: 'click 횟수(-1 이면 spyWindowOpen 을 먼저 심지 않은 것)',
+    })
     .toBe(count);
 }
 

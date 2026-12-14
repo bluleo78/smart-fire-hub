@@ -103,7 +103,7 @@ async function measure(page: Page, selector: string) {
   return last;
 }
 
-test.describe('대시보드 위젯 높이 채우기 (WD-845)', () => {
+test.describe('대시보드 위젯 높이 채우기 (WD-845)', { tag: '@layout' }, () => {
   for (const c of CASES) {
     test(`${c.type} 그림이 위젯 높이를 채운다(300px 고정 아님)`, async ({ authenticatedPage: page }) => {
       await setup(page, c, 3);

@@ -48,7 +48,8 @@ const CASES = [
   { path: '/analytics/dashboards', setup: setupDashboardListMocks },
 ];
 
-test.describe('목록 탭 라벨이 탭 버튼 안에 들어온다 (WD-1356)', () => {
+// 탭 라벨 폭·넘침은 실제 레이아웃을 재야 알 수 있어 happy-dom 으로 옮기지 않는다 — 전부 @layout
+test.describe('목록 탭 라벨이 탭 버튼 안에 들어온다 (WD-1356)', { tag: '@layout' }, () => {
   for (const { path, setup } of CASES) {
     test(`${path} 의 모든 탭 라벨이 버튼 안에 들어온다`, async ({ authenticatedPage: page }) => {
       await page.setViewportSize({ width: 1440, height: 900 });

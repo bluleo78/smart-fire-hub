@@ -179,28 +179,28 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
 
   /**
    * WD-1263: key 가 같은 섹션이 둘이면 끌기 id 가 겹쳐 한쪽 행은 끌기가 시작되지 않았다.
-   * 두 행 모두 Enter 로 끌기가 시작돼야 하고(낭독 영역 문구가 바뀐다), 앞쪽 행은 끝까지 옮겨져 화면 순서가 바뀐다.
+   * 두 행 모두 Enter 로 끌기가 시작돼야 하고(끌기 시작 신호는 DragOverlay 사본이 나타나는 것이다), 앞쪽 행은 끝까지 옮겨져 화면 순서가 바뀐다.
    */
   test('key 가 같은 섹션 두 행 모두 키보드 끌기가 시작된다 (WD-1263)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await setupDuplicateKeySections(page);
     await openEditMode(page);
 
-    const live = page.locator('[id^="DndLiveRegion"]');
     // 뒤쪽(두 번째) 같은 key 행 — 예전에는 Enter 가 아무 일도 하지 않았다
     for (const label of ['중복 둘째', '중복 첫째']) {
-      const before = (await live.textContent()) ?? '';
-      await handleOf(page, label).focus();
+      // WD-1551: dnd-kit 영문 낭독을 껐으므로 손잡이 aria-pressed(끄는 동안만 true)로 끌기 상태를 본다.
+      // 오버레이 사본은 놓기 애니메이션 동안 남아 「아직 끄는 중」으로 오인하게 한다
+      const handle = handleOf(page, label);
+      await handle.focus();
       await page.keyboard.press('Enter');
-      await expect(live).not.toHaveText(before);
-      // 끌기가 자리 잡은 뒤(센서가 키 입력을 받기 시작한 뒤 「…moved over…」 문구가 나온다) 제자리에서 Enter 로 놓는다
-      await expect(live).toContainText('moved over');
-      // 센서가 키 입력을 받기 시작하는 시점이 문구보다 한 박자 늦을 수 있어, 놓일 때까지 Enter 를 다시 누른다
-      // 이미 놓였는데 단언만 늦은 경우 다시 누르면 새 끌기가 시작되므로, 놓임 문구가 보이면 누르지 않는다
+      // 끌기가 시작되면 aria-pressed 가 true 가 된다
+      await expect(handle).toHaveAttribute('aria-pressed', 'true');
+      // 센서가 키 입력을 받기 시작하는 시점이 오버레이보다 한 박자 늦을 수 있어, 놓일 때까지 Enter 를 다시 누른다
+      // 이미 놓였는데 단언만 늦은 경우 다시 누르면 새 끌기가 시작되므로, aria-pressed 가 풀렸으면(놓임) 누르지 않는다
       await expect(async () => {
-        if (!((await live.textContent()) ?? '').includes('dropped over')) {
+        if ((await handle.getAttribute('aria-pressed')) === 'true') {
           await page.keyboard.press('Enter');
         }
-        await expect(live).toContainText('dropped over', { timeout: 1000 });
+        await expect(handle).not.toHaveAttribute('aria-pressed', 'true', { timeout: 1000 });
       }).toPass({ timeout: 10000 });
     }
 
@@ -393,7 +393,7 @@ test.describe('AI 인사이트 섹션 트리 — 렌더링 및 트리 조작', (
 
     await expect(page.getByTestId('section-tree-item')).toHaveCount(2);
     await expect(page.locator('input[value="첫 섹션"]').first()).toBeVisible();
-    // WD-1260 리뷰 후속: 끌기 시작 뒤 낭독이 「moved over …」로 바뀌면 'Picked up' 부재 단언은 늘 통과하므로 비어 있음을 본다
+    // WD-1260 리뷰 후속: 끌기 시작 뒤에도 dnd-kit 낭독 영역이 비어 있고 오버레이 사본이 없는지 본다(dnd-kit 기본 안내는 WD-1551 에서 껐다)
     await expectNoDragAnnouncement(page);
   });
 
@@ -460,8 +460,8 @@ test.describe('섹션 트리 — 키보드 놓을 자리 (WD-1261)', () => {
   async function pickUp(page: Page, label: string) {
     await handleOf(page, label).focus();
     await page.keyboard.press('Enter');
-    // 끌기가 자리 잡으면 dnd-kit 낭독 영역에 「moved over」 문구가 나온다(「Picked up」 은 곧 덮어써진다)
-    await expect(page.locator('[id^="DndLiveRegion"]')).toContainText('moved over');
+    // WD-1551: dnd-kit 영문 낭독을 껐으므로 손잡이 aria-pressed 가 true 가 되면 끌기가 자리 잡은 것이다
+    await expect(handleOf(page, label)).toHaveAttribute('aria-pressed', 'true');
     await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
   }
 
@@ -682,15 +682,12 @@ function rowOf(page: Page, label: string) {
 }
 
 /**
- * WD-1260 리뷰 후속: dnd-kit 낭독 영역에 끌기 낭독이 없는지 본다. 끌기가 시작되면 「Picked up …」 뒤 곧
- * 「… moved over …」로 바뀌므로 특정 문구의 부재가 아니라 빈 문구를 단언한다. KeyboardSensor 가 setTimeout(0)
- * 뒤에 반응하므로 타이머 한 바퀴를 기다린 뒤 본다.
+ * WD-1260 리뷰 후속: 삭제 버튼의 Space 가 끌기를 시작하지 않았는지 본다 — 끌기 중에만 그려지는 오버레이 사본(role 없는 행)이 없어야 한다.
+ * (dnd-kit 기본 낭독은 WD-1551 에서 껐으므로 낭독 영역 단언은 뺐다.) KeyboardSensor 가 setTimeout(0) 뒤에 반응하므로 타이머 한 바퀴를 기다린 뒤 본다.
  */
 async function expectNoDragAnnouncement(page: Page) {
   await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
-  // 빈 문구는 처음부터 참이라 홀로는 약하다 — 끌기 중에만 그려지는 오버레이 사본(role 없는 행)이 없는지도 함께 본다
   await expect(page.locator('[data-testid="section-tree-item"]:not([role])')).toHaveCount(0);
-  await expect(page.locator('[id^="DndLiveRegion"]')).toHaveText('');
 }
 
 /** WD-1260: 라벨로 끌기 손잡이 버튼('<라벨> 순서 바꾸기')을 찾는다 — 키보드 끌기의 시작점(activator)이다 */
@@ -700,22 +697,30 @@ function handleOf(page: Page, label: string) {
 
 /**
  * WD-1258: 손잡이를 포커스해 Enter 로 끌기를 시작하고 방향키를 steps 번 눌러 Enter 로 놓는다.
- * 고정 대기 대신 dnd-kit 상태 신호를 기다린다 — 끌기 시작·방향키 이동·놓기마다 화면 낭독 영역(aria-live) 문구가 바뀐다.
+ * 고정 대기 대신 dnd-kit 상태 신호를 기다린다 — 끌기 시작·놓기는 손잡이 aria-pressed 로, 방향키 이동은 놓을 자리 낭독 문구 변화로 확인한다(dnd-kit 기본 낭독은 WD-1551 에서 껐다).
  */
 async function keyboardMove(page: Page, handle: Locator, key: 'ArrowDown' | 'ArrowUp', steps: number) {
-  const live = page.locator('[id^="DndLiveRegion"]');
+  // WD-1551: dnd-kit 영문 낭독을 껐으므로 Enter 의 상태 신호는 손잡이의 aria-pressed(dnd-kit 이 끄는 동안만 true)다.
+  // 오버레이 사본은 놓은 뒤에도 놓기 애니메이션(약 250ms) 동안 남아 상태 신호로 쓰면 다음 Enter 를 놓기로 오인한다
   // WD-1261: 방향키는 dnd-kit 낭독 영역이 아니라 놓을 자리 낭독(section-drop-announce)을 바꾼다
   const announce = page.getByTestId('section-drop-announce');
-  // 낭독 영역 문구가 바뀔 때까지 기다리며 키를 누른다(방향키는 놓을 자리 낭독, Enter 는 dnd-kit 낭독)
+  // 신호가 바뀔 때까지 기다리며 키를 누른다(방향키는 놓을 자리 낭독, Enter 는 손잡이 aria-pressed)
   const pressAndWait = async (k: string) => {
-    const region = k === 'ArrowDown' || k === 'ArrowUp' ? announce : live;
-    const before = (await region.textContent()) ?? '';
+    if (k === 'Enter') {
+      // 시작이면 aria-pressed 가 true 가 되고, 놓기면 풀린다
+      const dragging = (await handle.getAttribute('aria-pressed')) === 'true';
+      await page.keyboard.press(k);
+      if (dragging) await expect(handle).not.toHaveAttribute('aria-pressed', 'true');
+      else await expect(handle).toHaveAttribute('aria-pressed', 'true');
+      return;
+    }
+    const before = (await announce.textContent()) ?? '';
     await page.keyboard.press(k);
-    await expect(region).not.toHaveText(before);
+    await expect(announce).not.toHaveText(before);
   };
   await handle.focus();
   await pressAndWait('Enter');
-  // dnd-kit KeyboardSensor 는 끌기 시작(낭독 「Picked up」) 뒤 setTimeout(0) 으로 keydown 리스너를 단다.
+  // dnd-kit KeyboardSensor 는 끌기 시작(aria-pressed true) 뒤 setTimeout(0) 으로 keydown 리스너를 단다.
   // 그 전에 누른 방향키는 버려져 가끔 실패했다 — 페이지에서 타이머 한 바퀴를 기다려 리스너가 붙은 뒤 누른다.
   await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
   for (let n = 0; n < steps; n += 1) {

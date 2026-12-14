@@ -312,6 +312,8 @@ export default function AccountListPage() {
           onPageChange={(p) => patchSearchParams(setSearchParams, { page: p }, URL_DEFAULTS)}
           totalElements={data.totalElements}
           pageSize={PAGE_SIZE}
+          // 새 응답 전(이전 결과를 들고 있는 동안)에는 건수를 낭독하지 않는다 — 틀린 건수 낭독 방지(WD-1554)
+          announce={!query.isPlaceholderData}
         />
       )}
 

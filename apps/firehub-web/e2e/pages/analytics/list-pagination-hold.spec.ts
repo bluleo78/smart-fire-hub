@@ -8,13 +8,16 @@ import {
 import { createPageResponse, mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { failPageRequests, holdRequests } from '../../fixtures/hold-api';
-import { expectOfflineNoticeExposed, isUnderInert } from '../../fixtures/inert-a11y';
+import { isUnderInert } from '../../fixtures/inert-a11y';
 
 /**
  * 분석 목록 세 화면(쿼리·차트·대시보드)의 쪽 이동 유지 (WD-982)
  * - 이동 응답을 기다리는 동안 페이지네이션·키보드 초점이 남고, 이전 행은 흐려지고 눌리지 않는다.
  * - 이동 중 검색어를 바꾸면 이전 조건의 행이 남지 않는다.
  * - 다음 쪽 조회가 실패해도 페이지네이션이 남아 이전 쪽으로 돌아갈 수 있다.
+ *
+ * WD-1437: 이 파일에는 키보드 초점이 걸린 시험만 남긴다(@input — happy-dom 으로 옮기지 않는다).
+ * 검색어 변경·오프라인 안내(쪽 이동·검색)·실패 후 이전 쪽 복귀 등 초점 밖 단언은 vitest(analyticsListShared.test.tsx)로 옮겼다.
  */
 
 interface Screen {
@@ -22,9 +25,6 @@ interface Screen {
   path: string;
   apiPath: string;
   tableName: string;
-  searchPlaceholder: string;
-  /** 목록이 비었을 때의 기본 문구 (검색어 없는 빈 상태) */
-  emptyText: string;
   /** 쪽 번호(0 부터)에 맞는 목록 행 하나 */
   item: (page: number) => unknown;
   /** 화면별 부가 API 모킹 */
@@ -37,8 +37,6 @@ const SCREENS: Screen[] = [
     path: '/analytics/queries',
     apiPath: '/api/v1/analytics/queries',
     tableName: '저장된 쿼리 목록',
-    searchPlaceholder: '쿼리 검색...',
-    emptyText: '저장된 쿼리가 없습니다.',
     item: (p) => createSavedQueryListItem({ id: p + 1, name: `쿼리 ${p + 1}쪽 행` }),
     extra: (page) => mockApi(page, 'GET', '/api/v1/analytics/queries/folders', []),
   },
@@ -47,8 +45,6 @@ const SCREENS: Screen[] = [
     path: '/analytics/charts',
     apiPath: '/api/v1/analytics/charts',
     tableName: '차트 목록',
-    searchPlaceholder: '차트 검색...',
-    emptyText: '차트가 없습니다.',
     item: (p) => createChartListItem({ id: p + 1, name: `차트 ${p + 1}쪽 행` }),
   },
   {
@@ -56,8 +52,6 @@ const SCREENS: Screen[] = [
     path: '/analytics/dashboards',
     apiPath: '/api/v1/analytics/dashboards',
     tableName: '대시보드 목록',
-    searchPlaceholder: '대시보드 검색...',
-    emptyText: '대시보드가 없습니다.',
     item: (p) => createDashboardListItem({ id: p + 1, name: `대시보드 ${p + 1}쪽 행` }),
   },
 ];
@@ -80,7 +74,7 @@ async function mockPagedList(page: Page, screen: Screen) {
 }
 
 for (const screen of SCREENS) {
-  test.describe(`${screen.label} 목록 쪽 이동 유지 (WD-982)`, () => {
+  test.describe(`${screen.label} 목록 쪽 이동 유지 (WD-982)`, { tag: '@input' }, () => {
     const firstRowName = `${screen.label} 1쪽 행`;
 
     test('쪽 이동 중에도 페이지네이션과 초점이 남는다 (WD-982)', async ({ authenticatedPage: page }) => {
@@ -106,69 +100,6 @@ for (const screen of SCREENS) {
       await expect(page.getByText(`${screen.label} 2쪽 행`, { exact: true })).toBeVisible();
       await expect(table).not.toHaveAttribute('aria-busy', 'true');
       await expect(next).toBeFocused();
-    });
-
-    test('쪽 이동 중 검색어를 바꾸면 이전 행이 남지 않는다 (WD-982)', async ({ authenticatedPage: page }) => {
-      await mockPagedList(page, screen);
-      await page.goto(screen.path);
-      const nav = page.getByRole('navigation', { name: '페이지네이션' });
-      await expect(page.getByText(firstRowName, { exact: true })).toBeVisible();
-
-      const held = await holdRequests(page, screen.apiPath, 'GET');
-      await nav.getByRole('button', { name: '다음 페이지' }).click();
-      await expect.poll(held.count).toBeGreaterThan(0);
-      const before = held.count();
-      await page.getByPlaceholder(screen.searchPlaceholder).fill('다른 조건');
-      await expect.poll(held.count).toBeGreaterThan(before);
-      await expect(page.getByText(firstRowName, { exact: true })).toHaveCount(0);
-      held.release();
-    });
-
-    test('오프라인에서 다음 쪽으로 가면 오프라인 안내가 보이고 페이지네이션이 남는다 (WD-982 리뷰 후속)', async ({
-      authenticatedPage: page,
-    }) => {
-      await mockPagedList(page, screen);
-      await page.goto(screen.path);
-      const nav = page.getByRole('navigation', { name: '페이지네이션' });
-      await expect(page.getByText(firstRowName, { exact: true })).toBeVisible();
-
-      await page.context().setOffline(true);
-      await nav.getByRole('button', { name: '다음 페이지' }).click();
-
-      // 캐시 없는 다음 쪽 조회가 오프라인에서 대기한다 — 흐린 이전 행만 남지 않고 안내를 보이며, 페이지네이션은 남는다
-      await expect(
-        page.getByText(`인터넷 연결이 없어 ${screen.label} 목록을 불러오지 못하고 있습니다. 연결되면 자동으로 다시 불러옵니다.`),
-      ).toBeVisible();
-      await expect(nav).toBeVisible();
-
-      // WD-982 code-review: 안내가 흐림·inert 밖에서 노출된다 — 스크린리더에 들리고 비활성처럼 보이지 않는다
-      await expectOfflineNoticeExposed(page, screen.tableName);
-
-      await page.context().setOffline(false);
-      await expect(page.getByText(`${screen.label} 2쪽 행`, { exact: true })).toBeVisible();
-    });
-
-    test('오프라인에서 검색어를 바꾸면 빈 안내 대신 연결 안내가 보이고 연결되면 채운다 (WD-1025)', async ({
-      authenticatedPage: page,
-    }) => {
-      await mockPagedList(page, screen);
-      await page.goto(screen.path);
-      await expect(page.getByText(firstRowName, { exact: true })).toBeVisible();
-
-      // 오프라인에서 캐시 없는 검색어로 바꾸면 조회가 대기한다 — 「결과가 없습니다」로 오해시키면 안 된다
-      await page.context().setOffline(true);
-      await page.getByPlaceholder(screen.searchPlaceholder).fill('다른 조건');
-
-      await expect(
-        page.getByText(`인터넷 연결이 없어 ${screen.label} 목록을 불러오지 못하고 있습니다. 연결되면 자동으로 다시 불러옵니다.`),
-      ).toBeVisible();
-      await expect(page.getByText(screen.emptyText)).toHaveCount(0);
-      await expect(page.getByText(/에 대한 결과가 없습니다/)).toHaveCount(0);
-
-      // 연결되면 자동으로 다시 불러와 행을 채우고 안내는 사라진다
-      await page.context().setOffline(false);
-      await expect(page.getByText(firstRowName, { exact: true })).toBeVisible();
-      await expect(page.getByText(/인터넷 연결이 없어/)).toHaveCount(0);
     });
 
     test('다음 쪽이 실패해도 페이지네이션이 남고 이전 쪽으로 돌아간다 (WD-982)', async ({

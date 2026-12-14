@@ -1,5 +1,5 @@
 import { createQueryResult, createSavedQuery } from '../../factories/analytics.factory';
-import { setupNewQueryEditorMocks, setupQueryEditorMocks } from '../../fixtures/analytics.fixture';
+import { setupNewQueryEditorMocks } from '../../fixtures/analytics.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 
@@ -8,7 +8,8 @@ import { expect, test } from '../../fixtures/auth.fixture';
  * 보여 주던 결함. 편집기 sql ≠ lastExecutedSql 일 때만 결과 영역 상단에 「이전 실행 결과」
  * 안내 배너가 뜨고, 재실행하면 사라지며, 저장으로 이동해도 남는지 E2E 로 고정한다.
  * 태그 @input: CodeMirror(.cm-content) 에 실제 키 입력으로 SQL 을 바꾸는 장면이 있어
- * happy-dom 에서 재현 불가.
+ * happy-dom 에서 재현 불가. 편집기 변경 → 안내 판정(재실행으로 사라짐·실행 전 없음·목록 「실행」 진입)은
+ * QueryEditorPage.result.test.tsx 로 옮겼고, 여기에는 실제 키 입력 + 저장 이동 한 흐름만 남긴다(WD-1437).
  */
 test.describe('쿼리 편집기 — 이전 실행 결과 안내 (WD-1535)', { tag: '@input' }, () => {
   /** 오류를 담은 실행 결과 모킹에 쓰는 서버 오류 문구 — 오류 패널이 "직전 실행 결과"로 남는 장면 재현용 */
@@ -76,71 +77,4 @@ test.describe('쿼리 편집기 — 이전 실행 결과 안내 (WD-1535)', { ta
     await expect(page.getByText('이전 실행 결과 — SQL 이 바뀌어 다시 실행하세요')).toBeVisible();
   });
 
-  test('재실행하면 이전 실행 결과 안내가 사라진다', async ({ authenticatedPage: page }) => {
-    await setupNewQueryEditorMocks(page);
-    await mockApi(
-      page,
-      'POST',
-      '/api/v1/analytics/queries/execute',
-      createQueryResult({ error: ERROR_MESSAGE }),
-    );
-    await page.goto('/analytics/queries/new?sql=SELECT%20*%20FROM%20does_not_exist_xyz');
-    await expect(page.locator('.cm-content')).toContainText('does_not_exist_xyz');
-
-    // 1번과 같은 장면: 실행 → SQL 변경 → 안내 등장
-    await page.getByRole('button', { name: '실행' }).click();
-    await expect(page.getByText('쿼리 오류')).toBeVisible();
-    await page.locator('.cm-content').click();
-    await page.keyboard.press('End');
-    await page.keyboard.press('Backspace');
-    await page.keyboard.type('SELECT 1 AS n');
-    const banner = page.getByText('이전 실행 결과');
-    await expect(banner).toBeVisible();
-
-    // 재실행 — 응답을 정상 결과로 바꿔 치운 뒤: lastExecutedSql 이 편집기 SQL 과 같아져 안내가 즉시 사라진다
-    await mockApi(page, 'POST', '/api/v1/analytics/queries/execute', createQueryResult());
-    await page.getByRole('button', { name: '실행' }).click();
-    await expect(banner).toHaveCount(0);
-    // 재실행 결과 표가 렌더되어 "현재 결과"가 정상으로 교체됨을 함께 본다
-    await expect(page.getByRole('columnheader', { name: 'id' })).toBeVisible();
-  });
-
-  test('실행 전에는 안내가 없다', async ({ authenticatedPage: page }) => {
-    await setupNewQueryEditorMocks(page);
-    await page.goto('/analytics/queries/new?sql=SELECT%201');
-    await expect(page.locator('.cm-content')).toContainText('SELECT 1');
-    // 실행 전에는 결과 영역 자체가 없고, 그 안의 안내 자리도 없다
-    await expect(page.getByRole('region', { name: '쿼리 결과' })).toHaveCount(0);
-    await expect(page.getByText('이전 실행 결과')).toHaveCount(0);
-  });
-
-  test('목록 「실행」 결과로 진입하면 로드 직후엔 안내가 없고, SQL 을 편집하면 뜬다', async ({
-    authenticatedPage: page,
-  }) => {
-    await setupQueryEditorMocks(page, 1);
-    // 목록 「실행」은 navigate(..., { state: { executionResult } }) 로 결과를 넘긴다 — 같은 history state 로 진입을 재현
-    await page.goto('/analytics/queries');
-    await page.evaluate((result) => {
-      window.history.pushState(
-        { usr: { executionResult: result }, key: 'wd1535', idx: 1 },
-        '',
-        '/analytics/queries/1',
-      );
-      window.dispatchEvent(new PopStateEvent('popstate', { state: window.history.state }));
-    }, createQueryResult({ queryType: 'SELECT', columns: ['id'], rows: [{ id: 1 }], totalRows: 1 }));
-    await expect(page.getByRole('columnheader', { name: 'id' })).toBeVisible();
-
-    // 저장 SQL 로 실행된 결과라 저장본 로드가 끝나고(편집기 = 저장 SQL) SQL 을 건드리기 전에는 안내가 없다
-    await expect(page.getByText('테스트 쿼리')).toBeVisible();
-    await expect(page.locator('.cm-content')).toContainText('SELECT * FROM test_table LIMIT 100');
-    await expect(page.getByText('이전 실행 결과')).toHaveCount(0);
-
-    // 이 화면에서 실행한 적이 없어(lastExecutedAt null)도, 편집본이 실행 SQL 과 다르면 결과가 지금 SQL 의
-    // 것이 아님을 알아야 한다(WD-1535 무조건적 기대) — 게이트가 있던 로드-후-편집 경로의 회귀를 고정한다.
-    await page.locator('.cm-content').click();
-    await page.keyboard.press('End');
-    await page.keyboard.type(' ');
-    // 이 경로엔 실행 시각이 없을 수 있으니 시각은 단언하지 않고 문구만 본다
-    await expect(page.getByText('이전 실행 결과 — SQL 이 바뀌어 다시 실행하세요')).toBeVisible();
-  });
 });

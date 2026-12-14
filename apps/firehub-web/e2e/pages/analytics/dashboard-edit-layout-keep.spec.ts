@@ -100,7 +100,7 @@ const firstWidgetWidth = async (page: Page) =>
     .locator(".react-grid-item", { hasText: "테스트 차트" })
     .boundingBox())!.width;
 
-test.describe("대시보드 편집 — 추가·삭제 뒤 바꿔 둔 배치 유지 (WD-331)", () => {
+test.describe("대시보드 편집 — 추가·삭제 뒤 바꿔 둔 배치 유지 (WD-331)", { tag: "@input" }, () => {
   test("크기를 바꾼 뒤 차트를 추가해도 바꾼 크기가 남고, 「완료」 때 그 크기가 저장된다", async ({
     authenticatedPage: page,
   }) => {

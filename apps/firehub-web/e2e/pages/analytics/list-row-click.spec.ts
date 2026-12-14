@@ -9,12 +9,15 @@ import {
   setupQueryListMocks,
 } from '../../fixtures/analytics.fixture';
 import { expect, test } from '../../fixtures/auth.fixture';
-import { dragSelect, readOpened, selectCellText, spyWindowOpen } from '../../fixtures/row-click';
+import { dragSelect, readOpened, selectCellText, spyWindowOpen, waitForClick } from '../../fixtures/row-click';
 
 /**
  * 분석(쿼리·차트·대시보드) 목록 행 클릭 판정 (WD-1290)
  * - 글자 선택·Shift 는 이동하지 않고, Ctrl/Cmd·가운데 클릭은 새 탭, 일반 클릭은 같은 탭 이동.
  * - 이름 링크·행 작업 버튼의 가운데 클릭은 행 동작과 겹쳐 새 탭이 두 번 열리면 안 된다.
+ *
+ * WD-1437: 글자 끌어 고르기·Shift 클릭 선택 유지·Ctrl/가운데 클릭이 여는 실제 새 탭은 happy-dom 이 재현하지 못해(@input) 여기 남긴다.
+ * 일반 클릭 이동·이름 링크/편집 버튼의 가운데 클릭이 window.open 을 부르지 않음은 vitest(analyticsListShared.test.tsx)로 옮겼다.
  */
 
 interface ListCase {
@@ -64,18 +67,22 @@ const cases: ListCase[] = [
 ];
 
 for (const c of cases) {
-  test.describe(`${c.title} 목록 행 클릭 (WD-1290)`, () => {
+  test.describe(`${c.title} 목록 행 클릭 (WD-1290)`, { tag: '@input' }, () => {
     /** 목록을 열고 검색어를 넣어 결과가 걸린 상태로 만든다(검색어는 로컬 상태라 이동하면 사라진다). */
-    async function openWithSearch(page: Page, withDetail: boolean) {
+    async function openWithSearch(page: Page) {
       await c.setupList(page);
-      if (withDetail) await c.setupDetail(page);
+      await c.setupDetail(page);
       await spyWindowOpen(page);
       await page.goto(c.listUrl);
       await expect(page.getByRole('row').nth(1)).toBeVisible();
       const search = page.getByRole('textbox', { name: c.placeholder });
+      // 검색 debounce(300ms) 뒤 검색어를 실은 목록 응답이 온 것을 조건으로 기다린다(고정 대기 대신) — 그 뒤에도 목록이 걸려 있어야 한다
+      const searched = page.waitForResponse((r) => {
+        const url = new URL(r.url());
+        return url.pathname === `/api/v1${c.listUrl}` && url.searchParams.get('search') === c.term;
+      });
       await search.fill(c.term);
-      // 검색 debounce(300ms) 가 지나도 목록이 그대로 걸려 있는지 본다
-      await page.waitForTimeout(500);
+      await searched;
       await expect(page.getByRole('row').nth(1)).toBeVisible();
       return {
         search,
@@ -84,10 +91,10 @@ for (const c of cases) {
     }
 
     test('칸 글자를 끌어 고르면 이동하지 않고 선택이 남는다 (WD-1290)', async ({ authenticatedPage: page }) => {
-      const { search, cell } = await openWithSearch(page, true);
+      const { search, cell } = await openWithSearch(page);
       const historyBefore = await page.evaluate(() => window.history.length);
       await dragSelect(page, cell);
-      await page.waitForTimeout(300);
+      await waitForClick(page);
       await expect(page).toHaveURL(c.listUrl);
       expect(await page.evaluate(() => window.history.length)).toBe(historyBefore);
       await expect(search).toHaveValue(c.term);
@@ -95,11 +102,11 @@ for (const c of cases) {
     });
 
     test('글자를 골라 둔 채 Shift 클릭하면 이동도 새 탭도 없다 (WD-1290)', async ({ authenticatedPage: page }) => {
-      const { search, cell } = await openWithSearch(page, true);
+      const { search, cell } = await openWithSearch(page);
       const historyBefore = await page.evaluate(() => window.history.length);
       await selectCellText(cell);
       await cell.click({ modifiers: ['Shift'] });
-      await page.waitForTimeout(300);
+      await waitForClick(page);
       expect(await readOpened(page)).toEqual([]);
       await expect(page).toHaveURL(c.listUrl);
       expect(await page.evaluate(() => window.history.length)).toBe(historyBefore);
@@ -107,7 +114,7 @@ for (const c of cases) {
     });
 
     test('Ctrl 클릭은 새 탭에서 상세를 열고 지금 탭은 목록에 남는다 (WD-1290)', async ({ authenticatedPage: page }) => {
-      const { search, cell } = await openWithSearch(page, true);
+      const { search, cell } = await openWithSearch(page);
       const popupPromise = page.context().waitForEvent('page', { timeout: 5_000 });
       await cell.click({ modifiers: ['ControlOrMeta'] });
       const popup = await popupPromise;
@@ -119,7 +126,7 @@ for (const c of cases) {
     });
 
     test('가운데 클릭은 새 탭에서 상세를 열고 지금 탭은 목록에 남는다 (WD-1290)', async ({ authenticatedPage: page }) => {
-      const { search, cell } = await openWithSearch(page, true);
+      const { search, cell } = await openWithSearch(page);
       const popupPromise = page.context().waitForEvent('page', { timeout: 5_000 });
       await cell.click({ button: 'middle' });
       const popup = await popupPromise;
@@ -128,31 +135,6 @@ for (const c of cases) {
       expect(await readOpened(page)).toEqual([[c.detailUrl, '_blank', 'noopener']]);
       await expect(page).toHaveURL(c.listUrl);
       await expect(search).toHaveValue(c.term);
-    });
-
-    test('글자를 고르지 않은 일반 클릭은 같은 탭에서 상세로 이동한다 (WD-1290)', async ({ authenticatedPage: page }) => {
-      const { cell } = await openWithSearch(page, true);
-      await cell.click();
-      await expect(page).toHaveURL(c.detailUrl);
-    });
-
-    test('이름 링크 가운데 클릭은 window.open 을 부르지 않는다 (WD-1290)', async ({ authenticatedPage: page }) => {
-      // 링크 가운데 클릭은 브라우저가 새 탭을 여는 기본 동작인데, 그 탭은 모킹이 없어 401 로 로그아웃을 일으켜 원래 탭 URL 판정을 흐린다.
-      // 기본 동작만 막고(앱 핸들러엔 영향 없음) 앱 코드가 window.open 을 부르는지만 본다.
-      await page.addInitScript(() => window.addEventListener('auxclick', (e) => e.preventDefault(), true));
-      await openWithSearch(page, false);
-      await page.getByRole('row').nth(1).getByRole('link').first().click({ button: 'middle' });
-      await page.waitForTimeout(300);
-      expect(await readOpened(page)).toEqual([]);
-      await expect(page).toHaveURL(c.listUrl);
-    });
-
-    test('편집 버튼 가운데 클릭은 새 탭을 열지 않는다 (WD-1290)', async ({ authenticatedPage: page }) => {
-      await openWithSearch(page, false);
-      await page.getByRole('row').nth(1).getByRole('button', { name: '편집' }).click({ button: 'middle' });
-      await page.waitForTimeout(300);
-      expect(await readOpened(page)).toEqual([]);
-      await expect(page).toHaveURL(c.listUrl);
     });
   });
 }

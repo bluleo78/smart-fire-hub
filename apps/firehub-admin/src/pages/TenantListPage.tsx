@@ -25,7 +25,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { TableEmptyRow } from '@/components/ui/table-empty';
+import { DelayedStatus, TableEmptyRow } from '@/components/ui/table-empty';
 import { TableSkeletonRows } from '@/components/ui/table-skeleton';
 import { useAuth } from '@/hooks/useAuth';
 import { useDebounceValue } from '@/hooks/useDebounceValue';
@@ -128,6 +128,8 @@ export default function TenantListPage() {
   }, [data, debouncedSearch, status]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  // 도구 막대의 건수 문구 — 보이는 글과 낭독 키(announceKey)에 같이 쓴다(WD-1554)
+  const tenantCountText = `총 ${filtered.length}개`;
   const safePage = Math.min(page, totalPages - 1);
   const pageRows = filtered.slice(safePage * PAGE_SIZE, safePage * PAGE_SIZE + PAGE_SIZE);
 
@@ -204,10 +206,19 @@ export default function TenantListPage() {
           </SelectContent>
         </Select>
         {/* 목록이 아직 없거나 실패 행을 보이는 중이면(첫 조회·실패·다시 시도 중) 「총 0개」로 오해하지 않게 카운터를 숨긴다(WD-1351) */}
+        {/* 1건 이상이면 role=status 로 낭독한다(WD-1554). 0건은 표의 빈 안내(role=status)가 이미 읽히므로 겹치지 않게 일반 문구로 둔다.
+            여러 쪽이면 아래 페이지네이션이 「총 N건 중 a-b」를 낭독하므로 같은 건수를 두 번 읽지 않게 여기는 일반 문구로 둔다 */}
         {data && !showRetry && (
-          <span className="ml-auto text-sm text-muted-foreground tabular-nums">
-            총 {filtered.length}개
-          </span>
+          // DelayedStatus 의 낭독 리전 div 가 flex 자식이 되므로 오른쪽 정렬(ml-auto)은 바깥 래퍼가 맡는다
+          <div className="ml-auto">
+            {filtered.length > 0 && totalPages <= 1 ? (
+              <DelayedStatus announceKey={tenantCountText} className="text-sm text-muted-foreground tabular-nums">
+                {tenantCountText}
+              </DelayedStatus>
+            ) : (
+              <span className="text-sm text-muted-foreground tabular-nums">{tenantCountText}</span>
+            )}
+          </div>
         )}
       </div>
 

@@ -1,79 +1,14 @@
 /**
  * 「차트 추가」 다이얼로그 접근성 E2E 테스트 (WD-1266)
  *
- * 검색 결과 변화(건수·0건)가 스크린리더에 낭독되도록 role="status" 영역이 있는지,
- * 고른 차트가 배경색만이 아니라 aria-pressed 로 노출되는지 검증한다.
+ * WD-1437: 목록 안내·aria-pressed·조회 실패(500·403·400)·더 보기 실패 안내 등 초점이 없는 시험은 vitest(dashboardAddWidget.test.tsx)로 옮겼다.
+ * 여기에는 초점 유지·이동 단언이 든 시험(@input — happy-dom 이 포커스 이탈을 재현 못 해 거짓 통과한다)과
+ * 오프라인 전환이 든 시험(@platform)만 남는다.
  */
 import { createChartListItem, createWidget } from '../../factories/analytics.factory';
 import { enterDashboardEditMode, setupDashboardEditorMocks } from '../../fixtures/analytics.fixture';
 import { createPageResponse } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
-
-const ALL = [
-  createChartListItem({ id: 1, name: '알파' }),
-  createChartListItem({ id: 2, name: '베타' }),
-  createChartListItem({ id: 3, name: '감마' }),
-];
-
-test('차트 추가 다이얼로그 — 검색 결과 안내가 status 로 낭독되고 선택 상태가 aria-pressed 로 노출된다 (WD-1266)', async ({
-  authenticatedPage: page,
-}) => {
-  await setupDashboardEditorMocks(page, 1, { widgets: [] });
-  // 검색은 서버 쿼리(search)라 요청의 search 값에 따라 응답을 달리한다 (나중에 등록한 라우트가 우선)
-  const searches: string[] = [];
-  await page.route(
-    (url) => url.pathname === '/api/v1/analytics/charts',
-    (route) => {
-      const search = new URL(route.request().url()).searchParams.get('search') ?? '';
-      searches.push(search);
-      const items = ALL.filter((c) => c.name.includes(search));
-      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(createPageResponse(items)) });
-    },
-  );
-
-  await page.goto('/analytics/dashboards/1');
-  await enterDashboardEditMode(page);
-  await page.getByRole('button', { name: '차트 추가' }).click();
-  const dialog = page.getByRole('dialog');
-  await expect(dialog).toBeVisible();
-
-  const search = dialog.getByPlaceholder('차트 검색...');
-
-  // (a) 열면 건수 안내가 status 로 있다
-  await expect(dialog.getByRole('status').filter({ hasText: '전체 3건 중 3건 표시' })).toBeVisible();
-
-  // (d) 선택 상태 — 고른 버튼만 true, 옮기면 따라 이동
-  const alpha = dialog.getByRole('button', { name: /알파/ });
-  const beta = dialog.getByRole('button', { name: /베타/ });
-  await expect(alpha).toHaveAttribute('aria-pressed', 'false');
-  await alpha.click();
-  await expect(alpha).toHaveAttribute('aria-pressed', 'true');
-  await expect(beta).toHaveAttribute('aria-pressed', 'false');
-  await beta.click();
-  await expect(beta).toHaveAttribute('aria-pressed', 'true');
-  await expect(alpha).toHaveAttribute('aria-pressed', 'false');
-
-  // 검색어를 바꾸면 선택이 풀린다
-  await search.fill('알');
-  await search.fill('');
-  for (const b of [alpha, beta, dialog.getByRole('button', { name: /감마/ })]) {
-    await expect(b).toHaveAttribute('aria-pressed', 'false');
-  }
-
-  // (b) 검색 결과가 1건이면 안내 문구가 바뀐다
-  await search.fill('알파');
-  await expect(dialog.getByRole('status').filter({ hasText: '전체 1건 중 1건 표시' })).toBeVisible();
-  // 입력한 검색어가 서버 쿼리(search)로 그대로 나갔다
-  expect(searches).toContain('알파');
-
-  // (c) 검색어가 걸린 0건은 공용 SearchNoResult 가 안내·낭독한다(WD-1521) — 늘 마운트된 건수 status 는 문구를 비워
-  // 같은 안내를 두 번 읽지 않는다. 검색어 없는 0건은 여전히 그 status 가 「표시할 차트가 0건입니다.」 로 말한다.
-  await search.fill('없는이름');
-  await expect(dialog.getByText(`'없는이름'에 대한 결과가 없습니다.`)).toBeVisible();
-  await expect(dialog.getByRole('button', { name: '검색 초기화' })).toBeVisible();
-  await expect(dialog.getByRole('status').filter({ hasText: '표시할 차트가 0건입니다.' })).toHaveCount(0);
-  await expect(dialog.getByRole('status').filter({ hasText: `'없는이름'에 대한 결과가 없습니다.` })).toBeVisible();
-});
 
 // ─── WD-1267: 첫 조회 실패를 빈 목록과 가른다 ───
 
@@ -94,29 +29,7 @@ const jsonBody = (status: number, body: object) => ({
   body: JSON.stringify(body),
 });
 
-test('차트 추가 — 목록 조회 500 이면 사유와 다시 시도를 보이고 0건이라 말하지 않는다 (WD-1267)', async ({
-  authenticatedPage: page,
-}) => {
-  await setupDashboardEditorMocks(page, 1, { widgets: [] });
-  let reason: object = { message: '차트 저장소 점검 중' };
-  await page.route(
-    (url) => url.pathname === '/api/v1/analytics/charts',
-    (route) => route.fulfill(jsonBody(500, reason)),
-  );
-  const dialog = await openAddWidgetDialog(page);
-
-  await expect(dialog.getByRole('alert')).toContainText('차트 저장소 점검 중');
-  await expect(dialog.getByRole('button', { name: '다시 시도' })).toBeVisible();
-  await expect(dialog.getByText('차트가 없습니다.')).toHaveCount(0);
-  await expect(dialog.getByText('표시할 차트가 0건입니다.')).toHaveCount(0);
-
-  // 사유 없는 500 — 기본 문구. 검색어로 새 쿼리 키를 만들어 확인한다
-  reason = {};
-  await dialog.getByPlaceholder('차트 검색...').fill('y');
-  await expect(dialog.getByRole('alert')).toContainText('차트 목록을 불러오지 못했습니다.');
-});
-
-test('차트 추가 — 다시 시도에 성공하면 목록이 뜬다 (WD-1267)', async ({ authenticatedPage: page }) => {
+test('차트 추가 — 다시 시도에 성공하면 목록이 뜬다 (WD-1267)', { tag: [ '@input' ] }, async ({ authenticatedPage: page }) => {
   await setupDashboardEditorMocks(page, 1, { widgets: [] });
   let fail = true;
   await page.route(
@@ -150,90 +63,7 @@ test('차트 추가 — 다시 시도에 성공하면 목록이 뜬다 (WD-1267)
   await expect(dialog.getByRole('button', { name: /알파/ })).toBeFocused();
 });
 
-test('차트 추가 — 첫 조회 실패 뒤 닫았다 다시 열면 옛 실패 대신 새로 불러온 목록이 뜬다 (WD-1267)', async ({
-  authenticatedPage: page,
-}) => {
-  await setupDashboardEditorMocks(page, 1, { widgets: [] });
-  let fail = true;
-  let calls = 0;
-  await page.route(
-    (url) => url.pathname === '/api/v1/analytics/charts',
-    async (route) => {
-      calls += 1;
-      if (fail) return route.fulfill(jsonBody(500, { message: '일시 오류' }));
-      await new Promise((r) => setTimeout(r, 300));
-      return route.fulfill(jsonBody(200, createPageResponse([createChartListItem({ id: 1, name: '알파' })])));
-    },
-  );
-  const dialog = await openAddWidgetDialog(page);
-  await expect(dialog.getByRole('alert')).toContainText('일시 오류');
-  const failedCalls = calls;
-
-  await page.keyboard.press('Escape');
-  await expect(dialog).toBeHidden();
-  fail = false;
-  await page.getByRole('button', { name: '차트 추가' }).click();
-  await expect(dialog).toBeVisible();
-
-  // 다시 여는 순간(새 조회는 300ms 지연 중) 옛 실패 블록·「다시 시도」를 보이지 않는다 — 재시도 없는 즉시 판정으로 한 번 깜빡임도 잡는다
-  expect(await dialog.getByRole('alert').count()).toBe(0);
-  expect(await dialog.getByRole('button', { name: '다시 시도' }).count()).toBe(0);
-  await expect(dialog.getByRole('button', { name: /알파/ })).toBeVisible();
-  expect(calls).toBeGreaterThan(failedCalls);
-  await expect(dialog.getByRole('alert')).toHaveCount(0);
-});
-
-test('차트 추가 — 403 은 권한 안내만, 400 은 다시 시도 없이 사유만 (WD-1267)', async ({
-  authenticatedPage: page,
-}) => {
-  await setupDashboardEditorMocks(page, 1, { widgets: [] });
-  let mode: 403 | 400 = 403;
-  await page.route(
-    (url) => url.pathname === '/api/v1/analytics/charts',
-    (route) =>
-      route.fulfill(
-        mode === 403 ? jsonBody(403, { message: '금지' }) : jsonBody(400, { message: '잘못된 검색 조건' }),
-      ),
-  );
-  const dialog = await openAddWidgetDialog(page);
-
-  await expect(
-    dialog.getByRole('status').filter({ hasText: '차트 목록을 볼 권한이 없습니다. 관리자에게 권한을 요청하세요.' }),
-  ).toBeVisible();
-  await expect(dialog.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
-
-  await dialog.getByRole('button', { name: '취소' }).click();
-  await expect(dialog).toBeHidden();
-  mode = 400;
-  await page.getByRole('button', { name: '차트 추가' }).click();
-  // 같은 쿼리 키(403)가 캐시돼 있을 수 있어 검색어로 새 키를 만든다
-  await page.getByRole('dialog').getByPlaceholder('차트 검색...').fill('x');
-  await expect(page.getByRole('dialog').getByRole('alert')).toContainText('잘못된 검색 조건');
-  await expect(page.getByRole('dialog').getByRole('button', { name: '다시 시도' })).toHaveCount(0);
-});
-
-test('차트 추가 — 목록을 받은 뒤 검색이 실패하면 앞 목록 대신 실패 안내 (WD-1267)', async ({
-  authenticatedPage: page,
-}) => {
-  await setupDashboardEditorMocks(page, 1, { widgets: [] });
-  await page.route(
-    (url) => url.pathname === '/api/v1/analytics/charts',
-    (route) => {
-      const search = new URL(route.request().url()).searchParams.get('search') ?? '';
-      if (search) return route.fulfill(jsonBody(500, { message: '검색 실패' }));
-      return route.fulfill(jsonBody(200, createPageResponse(ALL)));
-    },
-  );
-  const dialog = await openAddWidgetDialog(page);
-  await expect(dialog.getByRole('status').filter({ hasText: '전체 3건 중 3건 표시' })).toBeVisible();
-
-  await dialog.getByPlaceholder('차트 검색...').fill('알');
-  await expect(dialog.getByRole('alert')).toContainText('검색 실패');
-  await expect(dialog.getByRole('button', { name: /알파/ })).toHaveCount(0);
-  await expect(dialog.getByText('표시할 차트가 0건입니다.')).toHaveCount(0);
-});
-
-test('차트 추가 — 다시 시도가 같은 사유로 또 실패해도 블록과 버튼이 남고 초점을 지킨다 (WD-1267)', async ({
+test('차트 추가 — 다시 시도가 같은 사유로 또 실패해도 블록과 버튼이 남고 초점을 지킨다 (WD-1267)', { tag: [ '@input' ] }, async ({
   authenticatedPage: page,
 }) => {
   await setupDashboardEditorMocks(page, 1, { widgets: [] });
@@ -257,7 +87,7 @@ test('차트 추가 — 다시 시도가 같은 사유로 또 실패해도 블�
   await expect(dialog.getByText('표시할 차트가 0건입니다.')).toHaveCount(0);
 });
 
-test('차트 추가 — 오프라인에서 다시 시도해도 0건이라 말하지 않고 버튼이 남으며, 연결되면 목록이 뜬다 (WD-1267)', async ({
+test('차트 추가 — 오프라인에서 다시 시도해도 0건이라 말하지 않고 버튼이 남으며, 연결되면 목록이 뜬다 (WD-1267)', { tag: [ '@platform', '@input' ] }, async ({
   authenticatedPage: page,
 }) => {
   await setupDashboardEditorMocks(page, 1, { widgets: [] });
@@ -329,7 +159,7 @@ async function mockPagedCharts(
   );
 }
 
-test('차트 추가 — 「더 보기」 다음 페이지가 500 이면 사유·다시 시도를 보이고 목록은 유지, 다시 시도하면 이어 붙는다 (WD-1277)', async ({
+test('차트 추가 — 「더 보기」 다음 페이지가 500 이면 사유·다시 시도를 보이고 목록은 유지, 다시 시도하면 이어 붙는다 (WD-1277)', { tag: [ '@input' ] }, async ({
   authenticatedPage: page,
 }) => {
   await setupDashboardEditorMocks(page, 1, { widgets: [] });
@@ -364,7 +194,7 @@ test('차트 추가 — 「더 보기」 다음 페이지가 500 이면 사유·
   await expect(dialog.getByRole('button', { name: /베타/ })).toBeFocused();
 });
 
-test('차트 추가 — 「더 보기」 다시 시도가 또 500 이면 알림과 버튼이 남고 초점을 지킨다 (WD-1277)', async ({
+test('차트 추가 — 「더 보기」 다시 시도가 또 500 이면 알림과 버튼이 남고 초점을 지킨다 (WD-1277)', { tag: [ '@input' ] }, async ({
   authenticatedPage: page,
 }) => {
   await setupDashboardEditorMocks(page, 1, { widgets: [] });
@@ -383,37 +213,7 @@ test('차트 추가 — 「더 보기」 다시 시도가 또 500 이면 알림�
   await expect(retry).toBeFocused();
 });
 
-test('차트 추가 — 「더 보기」 다음 페이지가 400 이면 사유만 보이고 다시 시도는 없으며 「더 보기」는 남는다 (WD-1277)', async ({
-  authenticatedPage: page,
-}) => {
-  await setupDashboardEditorMocks(page, 1, { widgets: [] });
-  const next = { current: { status: 400, body: { message: '잘못된 요청' } as object } };
-  await mockPagedCharts(page, next);
-  const dialog = await openAddWidgetDialog(page);
-  await dialog.getByRole('button', { name: '더 보기' }).click();
-
-  await expect(dialog.getByRole('alert')).toContainText('잘못된 요청');
-  await expect(dialog.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
-  await expect(dialog.getByRole('button', { name: '더 보기' })).toBeVisible();
-});
-
-test('차트 추가 — 「더 보기」 실패 알림이 뜬 뒤 검색어를 바꾸면 알림이 사라지고 새 목록이 뜬다 (WD-1277)', async ({
-  authenticatedPage: page,
-}) => {
-  await setupDashboardEditorMocks(page, 1, { widgets: [] });
-  const next = { current: { status: 500, body: { message: '다음 페이지 점검 중' } as object } };
-  await mockPagedCharts(page, next);
-  const dialog = await openAddWidgetDialog(page);
-  await dialog.getByRole('button', { name: '더 보기' }).click();
-  await expect(dialog.getByRole('alert')).toContainText('다음 페이지 점검 중');
-
-  await dialog.getByPlaceholder('차트 검색...').fill('x');
-  await expect(dialog.getByRole('button', { name: /감마/ })).toBeVisible();
-  await expect(dialog.getByRole('alert')).toHaveCount(0);
-  await expect(dialog.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
-});
-
-test('차트 추가 — 「더 보기」 오프라인에서 다시 시도하면 진행 중으로 잠기고 초점이 남으며, 연결되면 이어 붙는다 (WD-1277)', async ({
+test('차트 추가 — 「더 보기」 오프라인에서 다시 시도하면 진행 중으로 잠기고 초점이 남으며, 연결되면 이어 붙는다 (WD-1277)', { tag: [ '@platform', '@input' ] }, async ({
   authenticatedPage: page,
 }) => {
   await setupDashboardEditorMocks(page, 1, { widgets: [] });
@@ -439,28 +239,7 @@ test('차트 추가 — 「더 보기」 오프라인에서 다시 시도하면 
   await expect(dialog.getByRole('alert')).toHaveCount(0);
 });
 
-test('차트 추가 — 「더 보기」 실패 뒤 대화상자를 닫았다 다시 열면 옛 실패 알림을 다시 읽지 않는다 (WD-1277)', async ({
-  authenticatedPage: page,
-}) => {
-  await setupDashboardEditorMocks(page, 1, { widgets: [] });
-  const next = { current: { status: 500, body: { message: '다음 페이지 점검 중' } as object } };
-  await mockPagedCharts(page, next);
-  const dialog = await openAddWidgetDialog(page);
-  await dialog.getByRole('button', { name: '더 보기' }).click();
-  await expect(dialog.getByRole('alert')).toContainText('다음 페이지 점검 중');
-
-  await page.keyboard.press('Escape');
-  await expect(dialog).toBeHidden();
-  await page.getByRole('button', { name: '차트 추가' }).click();
-  await expect(dialog).toBeVisible();
-
-  await expect(dialog.getByRole('button', { name: /알파/ })).toBeVisible();
-  await expect(dialog.getByRole('alert')).toHaveCount(0);
-  await expect(dialog.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
-  await expect(dialog.getByRole('button', { name: '더 보기' })).toBeVisible();
-});
-
-test('차트 추가 — 「더 보기」 불러오는 동안 사용자가 옮긴 초점은 응답이 와도 빼앗기지 않는다 (WD-1277)', async ({
+test('차트 추가 — 「더 보기」 불러오는 동안 사용자가 옮긴 초점은 응답이 와도 빼앗기지 않는다 (WD-1277)', { tag: [ '@input' ] }, async ({
   authenticatedPage: page,
 }) => {
   await setupDashboardEditorMocks(page, 1, { widgets: [] });
@@ -475,7 +254,7 @@ test('차트 추가 — 「더 보기」 불러오는 동안 사용자가 옮긴
   await expect(input).toBeFocused();
 });
 
-test('차트 추가 — 「추가됨」 차트가 섞인 목록에서 다시 시도가 성공하면 첫 새 차트로 초점이 간다 (WD-1277)', async ({
+test('차트 추가 — 「추가됨」 차트가 섞인 목록에서 다시 시도가 성공하면 첫 새 차트로 초점이 간다 (WD-1277)', { tag: [ '@input' ] }, async ({
   authenticatedPage: page,
 }) => {
   // 알파(id 1)는 이미 위젯이라 비활성 — 새로 붙는 베타가 첫 활성 차트다
@@ -498,30 +277,7 @@ test('차트 추가 — 「추가됨」 차트가 섞인 목록에서 다시 시
   await expect(dialog.getByRole('button', { name: /베타/ })).toBeFocused();
 });
 
-test('차트 추가 — 검색어를 바꾼 채 닫았다 다시 열어도 빈 검색어 목록의 옛 「더 보기」 실패 알림을 다시 읽지 않는다 (WD-1277)', async ({
-  authenticatedPage: page,
-}) => {
-  await setupDashboardEditorMocks(page, 1, { widgets: [] });
-  const next = { current: { status: 500, body: { message: '다음 페이지 점검 중' } as object } };
-  await mockPagedCharts(page, next);
-  const dialog = await openAddWidgetDialog(page);
-  await dialog.getByRole('button', { name: '더 보기' }).click();
-  await expect(dialog.getByRole('alert')).toContainText('다음 페이지 점검 중');
-
-  // 검색어를 바꿔 다른 쿼리로 간 채 닫는다 — 다시 열면 검색어가 비워져 실패했던 쿼리로 돌아온다
-  await dialog.getByPlaceholder('차트 검색...').fill('x');
-  await expect(dialog.getByRole('button', { name: /감마/ })).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(dialog).toBeHidden();
-  await page.getByRole('button', { name: '차트 추가' }).click();
-  await expect(dialog).toBeVisible();
-
-  await expect(dialog.getByRole('button', { name: /알파/ })).toBeVisible();
-  await expect(dialog.getByRole('alert')).toHaveCount(0);
-  await expect(dialog.getByRole('button', { name: '더 보기' })).toBeVisible();
-});
-
-test('차트 추가 — 「더 보기」 실패 뒤 재연결 재조회가 도는 동안에도 실패 블록이 남고, 끝나면 초점이 「더 보기」로 간다 (WD-1277)', async ({
+test('차트 추가 — 「더 보기」 실패 뒤 재연결 재조회가 도는 동안에도 실패 블록이 남고, 끝나면 초점이 「더 보기」로 간다 (WD-1277)', { tag: [ '@platform', '@input' ] }, async ({
   authenticatedPage: page,
 }) => {
   await setupDashboardEditorMocks(page, 1, { widgets: [] });
@@ -543,7 +299,7 @@ test('차트 추가 — 「더 보기」 실패 뒤 재연결 재조회가 도�
   await expect(dialog.getByRole('alert')).toHaveCount(0);
 });
 
-test('차트 추가 — 새로 붙은 페이지가 모두 「추가됨」이면 초점이 검색 입력으로 물러선다 (WD-1277)', async ({
+test('차트 추가 — 새로 붙은 페이지가 모두 「추가됨」이면 초점이 검색 입력으로 물러선다 (WD-1277)', { tag: [ '@input' ] }, async ({
   authenticatedPage: page,
 }) => {
   // 알파·베타 모두 이미 위젯 — 재시도가 성공해도 「더 보기」도 활성 차트도 없다
@@ -598,7 +354,7 @@ async function mockPaginatedCharts(page: import('@playwright/test').Page, before
   return nextPageRequests;
 }
 
-test('차트 추가 — 다음 페이지 요청 중 초점을 유지하고 진행 표시를 한다 (WD-1289)', async ({
+test('차트 추가 — 다음 페이지 요청 중 초점을 유지하고 진행 표시를 한다 (WD-1289)', { tag: [ '@input' ] }, async ({
   authenticatedPage: page,
 }) => {
   let releaseNextPage = () => {};
@@ -625,7 +381,7 @@ test('차트 추가 — 다음 페이지 요청 중 초점을 유지하고 진�
   await expect(loadMore).toHaveCount(0);
 });
 
-test('차트 추가 — 오프라인 paused 배경 재조회 중 다음 페이지를 눌러도 최신 첫 페이지를 보존한다 (WD-1289)', async ({
+test('차트 추가 — 오프라인 paused 배경 재조회 중 다음 페이지를 눌러도 최신 첫 페이지를 보존한다 (WD-1289)', { tag: [ '@platform' ] }, async ({
   authenticatedPage: page,
 }) => {
   await setupDashboardEditorMocks(page, 1, { widgets: [] });
@@ -749,7 +505,7 @@ test('차트 추가 — 오프라인 paused 배경 재조회 중 다음 페이�
   expect(nextPageRequests.map((url) => url.searchParams.get('page'))).toEqual(['1']);
 });
 
-test('차트 추가 — 검색을 바꿨다 돌아와도 오프라인 다음 페이지 대기를 유지한다 (WD-1289)', async ({
+test('차트 추가 — 검색을 바꿨다 돌아와도 오프라인 다음 페이지 대기를 유지한다 (WD-1289)', { tag: [ '@platform' ] }, async ({
   authenticatedPage: page,
 }) => {
   const nextPageRequests = await mockPaginatedCharts(page);
@@ -781,7 +537,7 @@ test('차트 추가 — 검색을 바꿨다 돌아와도 오프라인 다음 페
   expect(nextPageRequests).toHaveLength(1);
 });
 
-test('차트 추가 — 오프라인 대기 중 다음 페이지 버튼을 잠그고 연결 뒤 이어 받는다 (WD-1289)', async ({
+test('차트 추가 — 오프라인 대기 중 다음 페이지 버튼을 잠그고 연결 뒤 이어 받는다 (WD-1289)', { tag: [ '@platform', '@input' ] }, async ({
   authenticatedPage: page,
 }) => {
   const nextPageRequests = await mockPaginatedCharts(page);
@@ -814,7 +570,7 @@ test('차트 추가 — 오프라인 대기 중 다음 페이지 버튼을 잠�
   expect(nextPageRequests.map((url) => url.searchParams.get('size'))).toEqual(['20']);
 });
 
-test('차트 추가 — 대화상자를 닫으면 오프라인 다음 페이지 대기를 지운다 (WD-1289)', async ({
+test('차트 추가 — 대화상자를 닫으면 오프라인 다음 페이지 대기를 지운다 (WD-1289)', { tag: [ '@platform' ] }, async ({
   authenticatedPage: page,
 }) => {
   const nextPageRequests = await mockPaginatedCharts(page);

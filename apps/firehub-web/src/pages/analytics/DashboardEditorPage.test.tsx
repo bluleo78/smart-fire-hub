@@ -1,0 +1,538 @@
+/**
+ * 대시보드 편집 화면 vitest (WD-1437) — E2E dashboard-editor·dashboard-editor-widget·dashboard-edit-server-sync·dashboard-layout-save-error·
+ * dashboard-chart-unsaved-guard·dashboard-fullscreen-edit 에서 happy-dom 으로 옮길 수 있는 시험을 옮겼다(「차트 추가」 창 안쪽은 dashboardAddWidget.test.tsx).
+ *
+ * 「배치가 바뀐 상태」는 끌기가 아니라 격자 정렬로 만든다: 위젯을 y=5 에 홀로 두면 react-grid-layout 이 편집 시작 때 y=0 으로 끌어올려
+ * onLayoutChange 를 부르고, 화면은 서버 좌표(y=5)와 달라진 것을 「바꾼 배치」로 본다. 사용자가 끌어서 만든 같은 상태와 화면 쪽 경로(저장 payload·실패 안내·이탈 확인)가 같다.
+ * 옮기지 않은 것(E2E 에 판정 태그로 남음): 마우스로 끌어 크기를 줄이는 동작 자체와 그 payload 폭(@input — dashboard-editor-widget 리사이즈·layout-save-error·chart-unsaved-guard·
+ * edit-layout-keep·edit-server-sync 의 끌기 시험), 전체화면 진입(@platform), 대화상자 초점 단언은 dashboardAddWidget.test.tsx 머리말 참고.
+ * 대시보드 설정·공유·내보내기 툴바는 DashboardEditorPage.settings.test.tsx, 위젯 카드 안(차트 그림·표)은 ChartWidgetDisplay.test.tsx 가 맡는다.
+ */
+import { screen, waitFor, within } from '@testing-library/react';
+import { http, HttpResponse } from 'msw';
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { testAuthValue } from '@/test/testAuthValue';
+import type { Dashboard, DashboardWidget } from '@/types/analytics';
+
+import { createChartListItem, createDashboard, createWidget } from '../../../e2e/factories/analytics.factory';
+import {
+  API,
+  apiErrorBody,
+  captureRequests,
+  dashboardEditorHandlers,
+  dashboardEditorRoutes,
+  enterDashboardEditMode,
+  expectNoRequest,
+  expectNoToast,
+  findToast,
+  mockChartSize,
+  navigateInApp,
+  renderAnalytics,
+} from './analyticsTest.test-helpers';
+import DashboardEditorPage from './DashboardEditorPage';
+
+const DETAIL = '/analytics/dashboards/1';
+/** 편집 권한이 있는 작성자 — 남의 대시보드는 「편집」 버튼이 없다 */
+const OWNER = testAuthValue.user!.id;
+
+/** 위젯 셋 — 서로 겹치지 않는 자리(격자 정렬로 배치가 바뀌지 않는다) */
+const W1 = createWidget({ id: 1, chartId: 1, chartName: '테스트 차트', positionX: 0, positionY: 0 });
+const W2 = createWidget({ id: 2, chartId: 2, chartName: '둘째 차트', positionX: 6, positionY: 0 });
+const W3 = createWidget({ id: 3, chartId: 3, chartName: '셋째 차트', positionX: 0, positionY: 4 });
+/** 홀로 y=5 에 놓인 위젯 — 편집을 시작하면 y=0 으로 끌어올려져 「바꾼 배치」가 된다(위 머리말) */
+const LOOSE = createWidget({ id: 1, chartId: 1, chartName: '테스트 차트', positionX: 0, positionY: 5 });
+
+const dashboardOf = (widgets: DashboardWidget[], extra: Partial<Dashboard> = {}) =>
+  createDashboard({ id: 1, createdBy: OWNER, widgets, ...extra });
+
+function renderEditor(opts: Parameters<typeof dashboardEditorHandlers>[0] & { path?: string; handlers?: Parameters<typeof renderAnalytics>[1]['handlers'] } = {}) {
+  const { path = DETAIL, handlers = [], ...server } = opts;
+  return renderAnalytics(dashboardEditorRoutes(DashboardEditorPage, { shell: true }), {
+    path,
+    handlers: [...handlers, ...dashboardEditorHandlers({ dashboard: dashboardOf([W1]), ...server })],
+  });
+}
+
+/** 위젯 카드(격자 칸) — 차트 이름으로 찾는다 */
+const widgetItem = (name: string): HTMLElement => {
+  const item = screen.getByText(name, { exact: true }).closest<HTMLElement>('.react-grid-item');
+  expect(item, `「${name}」 위젯 칸이 없다`).not.toBeNull();
+  return item as HTMLElement;
+};
+const widgetCount = () => document.querySelectorAll('.react-grid-item:not(.react-grid-placeholder)').length;
+
+/** 편집 모드에서 이름이 name 인 위젯의 「위젯 제거」를 눌러 삭제 확인 창을 연다 */
+async function openRemoveConfirm(user: ReturnType<typeof renderEditor>['user'], name: string) {
+  await user.click(within(widgetItem(name)).getByTitle('위젯 제거'));
+  return screen.findByRole('alertdialog');
+}
+
+
+describe('대시보드 편집 화면 — 보기·편집 전환', () => {
+  it('열면 이름이 제목으로, 위젯 차트 이름이 카드에 보이고 툴바에 「편집」·「새로고침」·「전체화면」이 있다', async () => {
+    renderEditor();
+
+    expect(await screen.findByRole('heading', { name: '테스트 대시보드' })).toBeVisible();
+    expect(await screen.findByText('테스트 차트', { exact: true })).toBeVisible();
+    const toolbar = screen.getByTestId('dashboard-toolbar');
+    expect(within(toolbar).getByRole('button', { name: '편집' })).toBeVisible();
+    expect(toolbar.querySelector('button[title="새로고침"]')).not.toBeNull();
+    expect(within(toolbar).getByTitle('전체화면')).toBeVisible();
+    // 보기 모드에는 위젯 제거 버튼이 없다
+    expect(document.querySelector('button[title="위젯 제거"]')).toBeNull();
+  });
+
+  it('「편집」을 누르면 「완료」·「차트 추가」·위젯 제거 버튼이 나타나고, 「완료」를 누르면 보기 모드로 돌아온다', async () => {
+    const { user } = renderEditor();
+    expect(await screen.findByText('테스트 차트', { exact: true })).toBeVisible();
+
+    await enterDashboardEditMode(user);
+    expect(screen.getByRole('button', { name: '완료' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '차트 추가' })).toBeVisible();
+    expect(document.querySelector('button[title="위젯 제거"]')).not.toBeNull();
+
+    await user.click(screen.getByRole('button', { name: '완료' }));
+    expect(await screen.findByRole('button', { name: '편집' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: '완료' })).toBeNull();
+  });
+
+  it('편집 중에는 전체화면 버튼이 없고, 「편집 취소」로 마치면 다시 보인다 (WD-329)', async () => {
+    const { user } = renderEditor();
+    expect(await screen.findByTitle('전체화면')).toBeVisible();
+
+    await enterDashboardEditMode(user);
+    expect(screen.queryByTitle('전체화면')).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: '편집 취소' }));
+    expect(await screen.findByTitle('전체화면')).toBeVisible();
+  });
+
+  it('왼쪽 위 「←」가 보기·편집 모드 모두 「목록으로 돌아가기」로 읽히고, 편집을 마친 뒤 누르면 목록으로 간다 (WD-401)', async () => {
+    const { user, location } = renderEditor();
+    const back = await screen.findByRole('button', { name: '목록으로 돌아가기' });
+    await enterDashboardEditMode(user);
+    expect(screen.getByRole('button', { name: '목록으로 돌아가기' })).toBeVisible();
+
+    await user.click(screen.getByRole('button', { name: '완료' }));
+    await screen.findByRole('button', { name: '편집' });
+    await user.click(back);
+    expect(await screen.findByText('대시보드 목록 화면')).toBeVisible();
+    expect(location()).toBe('/analytics/dashboards');
+  });
+
+  it('위젯이 없으면 빈 상태 안내를 보인다', async () => {
+    renderEditor({ dashboard: dashboardOf([]) });
+    expect(await screen.findByText('위젯이 없습니다.')).toBeVisible();
+  });
+
+  it('대시보드를 찾을 수 없으면(404) 화면 안 안내만 보이고 토스트·주소 변화가 없으며 「목록으로」로 목록에 간다 (WD-581)', async () => {
+    const { user, location } = renderAnalytics(dashboardEditorRoutes(DashboardEditorPage, { shell: true }), {
+      path: '/analytics/dashboards/999',
+      handlers: [
+        http.get(API + '/analytics/dashboards/999', () => HttpResponse.json({ message: 'Not Found' }, { status: 404 })),
+      ],
+    });
+
+    expect(await screen.findByRole('heading', { name: '대시보드를 찾을 수 없습니다.' })).toBeVisible();
+    await expectNoToast();
+    expect(location()).toBe('/analytics/dashboards/999');
+
+    await user.click(screen.getByRole('button', { name: '목록으로' }));
+    expect(await screen.findByText('대시보드 목록 화면')).toBeVisible();
+    expect(location()).toBe('/analytics/dashboards');
+  });
+
+  for (const rawId of ['abc', '3x']) {
+    it(`양의 정수가 아닌 ID(/analytics/dashboards/${rawId})는 상세 요청 없이 화면 안 안내를 보인다 (WD-581)`, async () => {
+      const detail = captureRequests('GET', `/analytics/dashboards/${rawId}`);
+      const anyDetail = captureRequests('GET', '/analytics/dashboards/3');
+      const { user, location } = renderAnalytics(dashboardEditorRoutes(DashboardEditorPage, { shell: true }), {
+        path: `/analytics/dashboards/${rawId}`,
+        handlers: [detail.handler, anyDetail.handler],
+      });
+
+      expect(await screen.findByRole('heading', { name: '대시보드를 찾을 수 없습니다.' })).toBeVisible();
+      expect(location()).toBe(`/analytics/dashboards/${rawId}`);
+      await expectNoToast();
+      await expectNoRequest(() => [...detail.calls, ...anyDetail.calls]);
+
+      await user.click(screen.getByRole('button', { name: '목록으로' }));
+      expect(await screen.findByText('대시보드 목록 화면')).toBeVisible();
+    });
+  }
+});
+
+describe('대시보드 편집 화면 — 위젯 삭제 (#133)', () => {
+  it('삭제 확인에서 「삭제」를 누르면 「완료」 없이 곧바로 DELETE 가 나가고 성공 토스트가 뜬다', async () => {
+    const del = captureRequests('DELETE', '/analytics/dashboards/1/widgets/1');
+    const { user } = renderEditor({ handlers: [del.handler] });
+    await screen.findByText('테스트 차트', { exact: true });
+    await enterDashboardEditMode(user);
+
+    const alert = await openRemoveConfirm(user, '테스트 차트');
+    expect(within(alert).getByText('위젯 삭제')).toBeVisible();
+    await user.click(within(alert).getByRole('button', { name: '삭제' }));
+
+    await waitFor(() => expect(del.calls).toHaveLength(1));
+    expect(del.calls[0].url.pathname).toBe('/api/v1/analytics/dashboards/1/widgets/1');
+    expect(await findToast('위젯이 제거되었습니다.')).toBeVisible();
+  });
+
+  it('삭제 확인에서 「취소」하면 DELETE 가 나가지 않고 위젯이 남는다', async () => {
+    const del = captureRequests('DELETE', '/analytics/dashboards/1/widgets/1');
+    const { user } = renderEditor({ handlers: [del.handler] });
+    await screen.findByText('테스트 차트', { exact: true });
+    await enterDashboardEditMode(user);
+
+    const alert = await openRemoveConfirm(user, '테스트 차트');
+    await user.click(within(alert).getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+
+    await expectNoRequest(del.calls);
+    expect(screen.getByText('테스트 차트', { exact: true })).toBeVisible();
+  });
+
+  it('삭제한 뒤 「편집 취소」로 마쳐도 삭제는 이미 서버에 나갔고 보기 모드로 돌아온다', async () => {
+    const del = captureRequests('DELETE', '/analytics/dashboards/1/widgets/1');
+    const { user } = renderEditor({ handlers: [del.handler] });
+    await screen.findByText('테스트 차트', { exact: true });
+    await enterDashboardEditMode(user);
+
+    const alert = await openRemoveConfirm(user, '테스트 차트');
+    await user.click(within(alert).getByRole('button', { name: '삭제' }));
+    await waitFor(() => expect(del.calls).toHaveLength(1));
+
+    await user.click(await screen.findByRole('button', { name: '편집 취소' }));
+    expect(await screen.findByRole('button', { name: '편집' })).toBeVisible();
+    expect(del.calls).toHaveLength(1);
+  });
+
+  it('삭제한 뒤 「완료」를 눌러도 DELETE 를 다시 보내지 않고 편집이 끝난다', async () => {
+    const del = captureRequests('DELETE', '/analytics/dashboards/1/widgets/1');
+    const { user } = renderEditor({ handlers: [del.handler] });
+    await screen.findByText('테스트 차트', { exact: true });
+    await enterDashboardEditMode(user);
+
+    const alert = await openRemoveConfirm(user, '테스트 차트');
+    await user.click(within(alert).getByRole('button', { name: '삭제' }));
+    await waitFor(() => expect(del.calls).toHaveLength(1));
+
+    await user.click(await screen.findByRole('button', { name: '완료' }));
+    expect(await screen.findByRole('button', { name: '편집' })).toBeVisible();
+    await expectNoRequest(del.calls);
+    expect(del.calls).toHaveLength(1);
+  });
+});
+
+describe('대시보드 편집 화면 — 실패한 추가·삭제 뒤 서버 상태로 맞추기 (WD-367)', () => {
+  /** 대시보드 GET 을 세는 핸들러 — 다시 읽었는지 판정하려고 시험 핸들러가 helper 보다 앞에 선다 */
+  function countingDashboard(widgets: () => DashboardWidget[]) {
+    const counter = { gets: 0 };
+    const handler = http.get(API + '/analytics/dashboards/1', () => {
+      counter.gets += 1;
+      return HttpResponse.json(dashboardOf(widgets()));
+    });
+    return { counter, handler };
+  }
+
+  it('다른 곳에서 이미 지운 위젯을 삭제하면(404) 화면에서도 빠지고 「이미 삭제됨」으로 안내하며, 이어서 「완료」하면 저장 요청 없이 끝난다', async () => {
+    let deletedElsewhere = false;
+    const dash = countingDashboard(() => (deletedElsewhere ? [W1] : [W1, W2]));
+    const del = captureRequests('DELETE', '/analytics/dashboards/1/widgets/2', () => {
+      deletedElsewhere = true;
+      return HttpResponse.json(apiErrorBody(404, '위젯을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.'), { status: 404 });
+    });
+    const put1 = captureRequests('PUT', '/analytics/dashboards/1/widgets/1');
+    const { user } = renderEditor({ handlers: [dash.handler, del.handler, put1.handler] });
+    await screen.findByText('둘째 차트', { exact: true });
+    await enterDashboardEditMode(user);
+    const getsBefore = dash.counter.gets;
+
+    const alert = await openRemoveConfirm(user, '둘째 차트');
+    await user.click(within(alert).getByRole('button', { name: '삭제' }));
+
+    expect(await findToast('다른 곳에서 이미 삭제된 위젯이라 화면에서도 뺐습니다.')).toBeVisible();
+    await waitFor(() => expect(screen.queryByText('둘째 차트', { exact: true })).toBeNull());
+    expect(screen.getByText('테스트 차트', { exact: true })).toBeVisible();
+    expect(screen.queryByText('위젯 제거에 실패했습니다.')).toBeNull();
+    // 서버 목록을 다시 읽었고, 삭제는 한 번만 보냈다(되풀이할 버튼이 남지 않는다)
+    expect(dash.counter.gets).toBeGreaterThan(getsBefore);
+    expect(del.calls).toHaveLength(1);
+
+    await user.click(screen.getByRole('button', { name: '완료' }));
+    expect(await screen.findByRole('button', { name: '편집' })).toBeVisible();
+    await expectNoRequest(put1.calls);
+  });
+
+  it('서버에 위젯이 그대로 있는 삭제 실패(500)는 실패 사유를 보이고 위젯을 남긴다', async () => {
+    const del = captureRequests('DELETE', '/analytics/dashboards/1/widgets/2', () =>
+      HttpResponse.json(apiErrorBody(500, '서버 오류가 발생했습니다.'), { status: 500 }),
+    );
+    const { user } = renderEditor({ dashboard: dashboardOf([W1, W2]), handlers: [del.handler] });
+    await screen.findByText('둘째 차트', { exact: true });
+    await enterDashboardEditMode(user);
+
+    const alert = await openRemoveConfirm(user, '둘째 차트');
+    await user.click(within(alert).getByRole('button', { name: '삭제' }));
+
+    expect(await findToast('서버 오류가 발생했습니다.')).toBeVisible();
+    expect(screen.queryByText('다른 곳에서 이미 삭제된 위젯이라 화면에서도 뺐습니다.')).toBeNull();
+    expect(screen.getByText('둘째 차트', { exact: true })).toBeVisible();
+  });
+
+  it('다른 탭에서 먼저 추가한 차트를 추가하면(409) 사유를 보이고 그 위젯이 이 탭에도 나타난다', async () => {
+    let addedElsewhere = false;
+    const post = captureRequests('POST', '/analytics/dashboards/1/widgets', () => {
+      addedElsewhere = true;
+      return HttpResponse.json(apiErrorBody(409, '이미 대시보드에 추가된 차트입니다'), { status: 409 });
+    });
+    const { user } = renderEditor({
+      dashboard: () => dashboardOf(addedElsewhere ? [W1, W2, W3] : [W1, W2]),
+      charts: [createChartListItem({ id: 3, name: '셋째 차트', chartType: 'BAR' })],
+      handlers: [post.handler],
+    });
+    await screen.findByText('둘째 차트', { exact: true });
+    await enterDashboardEditMode(user);
+    await user.click(screen.getByRole('button', { name: '차트 추가' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(await within(dialog).findByRole('button', { name: /셋째 차트/ }));
+    await user.click(within(dialog).getByRole('button', { name: '추가' }));
+
+    expect(await findToast('이미 대시보드에 추가된 차트입니다')).toBeVisible();
+    expect(post.calls[0].body).toMatchObject({ chartId: 3 });
+    // 서버 목록을 다시 읽어 다른 탭이 추가한 위젯이 나타난다
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(await screen.findByText('셋째 차트', { exact: true })).toBeVisible();
+    expect(screen.getByText('테스트 차트', { exact: true })).toBeVisible();
+  });
+
+  it('다른 곳에서 지운 차트를 추가하면(404) 사유를 보이고 차트 고르기 목록을 다시 읽어 그 차트를 뺀다', async () => {
+    let chartDeleted = false;
+    let listGets = 0;
+    const post = captureRequests('POST', '/analytics/dashboards/1/widgets', () => {
+      chartDeleted = true;
+      return HttpResponse.json(apiErrorBody(404, '차트를 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.'), { status: 404 });
+    });
+    const { user } = renderEditor({
+      dashboard: dashboardOf([W1, W2]),
+      charts: () => {
+        listGets += 1;
+        const items = [createChartListItem({ id: 5, name: '다섯째 차트', chartType: 'BAR' })];
+        if (!chartDeleted) items.unshift(createChartListItem({ id: 4, name: '넷째 차트', chartType: 'BAR' }));
+        return items;
+      },
+      handlers: [post.handler],
+    });
+    await screen.findByText('둘째 차트', { exact: true });
+    await enterDashboardEditMode(user);
+    await user.click(screen.getByRole('button', { name: '차트 추가' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(await within(dialog).findByRole('button', { name: /넷째 차트/ }));
+    const listGetsBefore = listGets;
+    await user.click(within(dialog).getByRole('button', { name: '추가' }));
+
+    expect(await findToast('차트를 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.')).toBeVisible();
+    // 목록을 다시 읽어 지워진 차트가 빠지고 다른 차트는 남는다
+    await waitFor(() => expect(listGets).toBeGreaterThan(listGetsBefore));
+    await waitFor(() => expect(within(dialog).queryByRole('button', { name: /넷째 차트/ })).toBeNull());
+    expect(within(dialog).getByRole('button', { name: /다섯째 차트/ })).toBeVisible();
+    // 대시보드 위젯은 그대로다
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(widgetCount()).toBe(2);
+  });
+});
+
+describe('대시보드 편집 화면 — 「완료」 배치 저장 (WD-330·WD-367·WD-323, 격자 정렬로 만든 바뀐 배치)', () => {
+  /** 서버 좌표(y=5)와 달라진 배치로 편집을 시작한다 — 머리말 참고 */
+  async function startDirtyEdit(extra: Parameters<typeof renderEditor>[0] = {}) {
+    const rendered = renderEditor({ dashboard: dashboardOf([LOOSE]), ...extra });
+    await screen.findByText('테스트 차트', { exact: true });
+    await enterDashboardEditMode(rendered.user);
+    return rendered;
+  }
+
+  it('배치를 바꾸지 않고 「완료」하면 저장 요청 없이 편집 모드를 닫는다', async () => {
+    const put = captureRequests('PUT', '/analytics/dashboards/1/widgets/1');
+    const { user } = renderEditor({ handlers: [put.handler] });
+    await screen.findByText('테스트 차트', { exact: true });
+    await enterDashboardEditMode(user);
+    await waitFor(() => expect(document.querySelector('.react-resizable-handle-se')).not.toBeNull());
+
+    await user.click(screen.getByRole('button', { name: '완료' }));
+    expect(await screen.findByRole('button', { name: '편집' })).toBeVisible();
+    await expectNoRequest(put.calls);
+  });
+
+  it('바뀐 배치로 「완료」하면 위젯 PUT 에 바뀐 좌표가 실리고 편집이 끝난다', async () => {
+    const put = captureRequests('PUT', '/analytics/dashboards/1/widgets/1');
+    const { user } = await startDirtyEdit({ handlers: [put.handler] });
+
+    await user.click(screen.getByRole('button', { name: '완료' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(put.calls[0].body).toMatchObject({ positionX: 0, positionY: 0, width: 6, height: 4 });
+    expect(await screen.findByRole('button', { name: '편집' })).toBeVisible();
+  });
+
+  it('저장이 403 으로 실패하면 사유를 알리고 편집 모드를 그대로 둔다 (WD-330)', async () => {
+    const put = captureRequests('PUT', '/analytics/dashboards/1/widgets/1', () =>
+      HttpResponse.json({ status: 403, message: '이 작업을 수행할 권한이 없습니다.' }, { status: 403 }),
+    );
+    const { user } = await startDirtyEdit({ handlers: [put.handler] });
+
+    await user.click(screen.getByRole('button', { name: '완료' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(await findToast('배치를 저장하지 못했습니다 — 이 작업을 수행할 권한이 없습니다.')).toBeVisible();
+    // 편집 모드가 유지돼 다시 「완료」를 누르거나 「편집 취소」로 되돌릴 수 있다
+    expect(screen.getByRole('button', { name: '완료' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '편집 취소' })).toBeVisible();
+  });
+
+  it('본문 없는 500 이면 「잠시 후 다시 시도」로 안내하고, 다시 「완료」해 성공하면 편집 모드가 닫힌다 (WD-330)', async () => {
+    let calls = 0;
+    const put = captureRequests('PUT', '/analytics/dashboards/1/widgets/1', () => {
+      calls += 1;
+      return calls === 1 ? new HttpResponse(null, { status: 500 }) : {};
+    });
+    const { user } = await startDirtyEdit({ handlers: [put.handler] });
+
+    await user.click(screen.getByRole('button', { name: '완료' }));
+    expect(await findToast('배치를 저장하지 못했습니다 — 잠시 후 다시 시도해 주세요.')).toBeVisible();
+    expect(screen.getByRole('button', { name: '완료' })).toBeVisible();
+
+    await user.click(screen.getByRole('button', { name: '완료' }));
+    expect(await screen.findByRole('button', { name: '편집' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: '완료' })).toBeNull();
+    expect(put.calls).toHaveLength(2);
+  });
+
+  it('「완료」 저장 중 다른 곳에서 지운 위젯이 있으면(404) 사유를 보이고 그 위젯을 빼, 다시 「완료」하면 편집이 끝난다 (WD-367)', async () => {
+    let deletedElsewhere = false;
+    const put2 = captureRequests('PUT', '/analytics/dashboards/1/widgets/2', () => {
+      deletedElsewhere = true;
+      return HttpResponse.json(apiErrorBody(404, '위젯을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.'), { status: 404 });
+    });
+    const second = createWidget({ id: 2, chartId: 2, chartName: '둘째 차트', positionX: 6, positionY: 5 });
+    const { user } = renderEditor({
+      dashboard: () => dashboardOf(deletedElsewhere ? [W1] : [W1, second]),
+      handlers: [put2.handler],
+    });
+    await screen.findByText('둘째 차트', { exact: true });
+    await enterDashboardEditMode(user);
+
+    await user.click(screen.getByRole('button', { name: '완료' }));
+    expect(await findToast(/배치를 저장하지 못했습니다 — 위젯을 찾을 수 없습니다/)).toBeVisible();
+    // 서버 목록으로 맞춰 지워진 위젯이 빠지고, 편집은 이어진다
+    await waitFor(() => expect(screen.queryByText('둘째 차트', { exact: true })).toBeNull());
+    expect(screen.getByRole('button', { name: '완료' })).toBeVisible();
+
+    // 다시 「완료」하면 지워진 위젯은 보내지 않고 편집이 끝난다
+    await user.click(screen.getByRole('button', { name: '완료' }));
+    expect(await screen.findByRole('button', { name: '편집' })).toBeVisible();
+    expect(put2.calls).toHaveLength(1);
+  });
+
+  it('바뀐 배치로 앱 안 링크(사이드바)를 누르면 이탈 확인이 뜨고, 「취소」하면 편집 상태로 머물러 「완료」로 저장할 수 있다 (WD-323)', async () => {
+    const put = captureRequests('PUT', '/analytics/dashboards/1/widgets/1');
+    const { user, location } = await startDirtyEdit({ handlers: [put.handler] });
+
+    await user.click(screen.getByRole('link', { name: '사이드바 차트' }));
+    const alert = await screen.findByRole('alertdialog');
+    expect(within(alert).getByText('저장하지 않은 변경사항이 있습니다. 이탈하시겠습니까?')).toBeVisible();
+
+    await user.click(within(alert).getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(location()).toBe(DETAIL);
+    await user.click(screen.getByRole('button', { name: '완료' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(put.calls[0].body).toMatchObject({ positionY: 0 });
+  });
+
+  it('이탈 확인에서 「이탈」을 누르면 저장 없이 이동한다 (WD-323)', async () => {
+    const put = captureRequests('PUT', '/analytics/dashboards/1/widgets/1');
+    const { user, location } = await startDirtyEdit({ handlers: [put.handler] });
+
+    await user.click(screen.getByRole('link', { name: '사이드바 차트' }));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '이탈' }));
+
+    expect(await screen.findByText('차트 목록 화면')).toBeVisible();
+    expect(location()).toBe('/analytics/charts');
+    await expectNoRequest(put.calls);
+  });
+
+  it('화면 안 「←」도 바뀐 배치가 있으면 확인 창을 거치고 주소는 그대로다 (WD-323)', async () => {
+    const { user, location } = await startDirtyEdit();
+
+    await user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
+    expect(await screen.findByRole('alertdialog')).toBeVisible();
+    expect(location()).toBe(DETAIL);
+  });
+
+  it('편집 모드여도 배치를 바꾸지 않았으면 확인 없이 이동한다 (WD-323)', async () => {
+    const { user, location } = renderEditor();
+    await screen.findByText('테스트 차트', { exact: true });
+    await enterDashboardEditMode(user);
+    await waitFor(() => expect(document.querySelector('.react-resizable-handle-se')).not.toBeNull());
+
+    await user.click(screen.getByRole('link', { name: '사이드바 차트' }));
+    expect(await screen.findByText('차트 목록 화면')).toBeVisible();
+    expect(location()).toBe('/analytics/charts');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('바꾼 뒤 「완료」로 저장했으면 편집이 끝났으니 이동에 확인이 없다 (WD-323)', async () => {
+    const put = captureRequests('PUT', '/analytics/dashboards/1/widgets/1');
+    const { user, location } = await startDirtyEdit({ handlers: [put.handler] });
+
+    await user.click(screen.getByRole('button', { name: '완료' }));
+    await screen.findByRole('button', { name: '편집' });
+    navigateInApp('/analytics/charts');
+    expect(await screen.findByText('차트 목록 화면')).toBeVisible();
+    expect(location()).toBe('/analytics/charts');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+});
+
+describe('대시보드 편집 화면 — 위젯 새로고침 실패 (#566)', () => {
+  let restoreSize: (() => void) | undefined;
+  afterEach(() => {
+    restoreSize?.();
+    restoreSize = undefined;
+  });
+
+  it('위젯 새로고침이 500 이면 사유 토스트와 위젯의 「새로고침 실패」 배지로 알리고 이전 데이터는 그대로 둔다', async () => {
+    restoreSize = mockChartSize(800, 400);
+    let failing = false;
+    const forced = http.get(API + '/analytics/charts/:id/data', () =>
+      failing ? HttpResponse.json({ message: 'forced failure' }, { status: 500 }) : undefined,
+    );
+    const { user } = renderEditor({ handlers: [forced] });
+    expect(await screen.findByText('테스트 차트', { exact: true })).toBeVisible();
+    // 실패 전 정상 상태를 먼저 단언 — 첫 로드부터 실패해 배지가 떠 있으면 이 시험이 공허해진다(#778)
+    await waitFor(() => expect(within(widgetItem('테스트 차트')).getAllByText('항목 A').length).toBeGreaterThan(0));
+    expect(screen.queryByText('새로고침 실패')).toBeNull();
+
+    failing = true;
+    // 위젯 카드의 개별 「새로고침」(툴바 것과 title 이 같아 마지막 것)
+    const refreshButtons = document.querySelectorAll<HTMLButtonElement>('button[title="새로고침"]');
+    await user.click(refreshButtons[refreshButtons.length - 1]);
+
+    expect(await findToast('forced failure')).toBeVisible();
+    expect(await screen.findByText('새로고침 실패')).toBeVisible();
+    // 이전 데이터(placeholderData)는 여전히 표시된다
+    expect(screen.getByText('테스트 차트', { exact: true })).toBeVisible();
+    expect(within(widgetItem('테스트 차트')).getAllByText('항목 A').length).toBeGreaterThan(0);
+  });
+});
+
+describe('대시보드 편집 화면 — 공유 대시보드 배지', () => {
+  it('공유 상태면 「공유」 배지와 자동 새로고침 「30초」 배지가 보인다', async () => {
+    renderEditor({ dashboard: dashboardOf([], { isShared: true, autoRefreshSeconds: 30, name: '공유 대시보드' }) });
+
+    expect(await screen.findByRole('heading', { name: '공유 대시보드' })).toBeVisible();
+    expect(screen.getByText('공유', { exact: true })).toBeVisible();
+    expect(screen.getByText(/30초/)).toBeVisible();
+  });
+});

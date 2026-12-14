@@ -6,7 +6,11 @@ import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 
 /**
- * 막대 차트 앞 100개 자르기·안내 E2E (WD-1285)
+ * 막대 차트 앞 100개 자르기·안내 — 기하만 남은 E2E (WD-1285)
+ *
+ * 막대 수·안내 문구·유무·앞 100행 순서·표 보기 전환의 안내·캡션·고정 높이 없음은 vitest 로 옮겼다(WD-1437 —
+ * src/pages/analytics/chartTypes.test.tsx, src/components/analytics/ChartWidgetDisplay.test.tsx).
+ * 여기에는 happy-dom 이 재지 못하는 것만 남는다: 안내가 위젯 카드 안에 드는지·표 보기에서 figure 가 표 영역보다 부풀지 않는지(@layout).
  *
  * 결과 행이 수천 개면 막대를 전부 그리다 화면이 멈춘다. BarChartView 는 막대(행) 앞 100개만 그리고,
  * 잘렸을 때만 「막대 N개 중 앞 100개만 표시」 안내(data-testid=bar-truncation-notice)를 그리는 영역 밖에 띄운다.
@@ -62,6 +66,7 @@ async function renderBuilderBar(page: Page, rowCount: number, yAxes: string[]) {
 /**
  * 그린 첫 막대·마지막 막대가 결과 앞 100행의 처음(n0)·끝(n99)인지 툴팁 라벨로 확인한다.
  * 막대 수만 세면 뒤 100행(slice(-100))을 그려도 통과하고, X축 눈금은 recharts 가 겹치는 눈금을 건너뛰어(n0 생략) 못 쓴다.
+ * hover 는 happy-dom 이 재지 못해 E2E(@input)에 남긴다 — vitest 는 막대 path 의 name 속성으로 같은 데이터를 본다.
  */
 async function expectFirstHundredRows(page: Page) {
   const bars = page.locator('.recharts-bar-rectangle');
@@ -74,53 +79,33 @@ async function expectFirstHundredRows(page: Page) {
   }
 }
 
-test.describe('막대 차트 앞 100개 자르기 (WD-1285)', () => {
-  test('1,000행 막대 차트는 막대 100개만 그리고 안내를 보인다', async ({ authenticatedPage: page }) => {
+test.describe('막대 차트 앞 100개 — 첫·마지막 막대 호버 (WD-1285)', { tag: '@input' }, () => {
+  test('1,000행 막대 차트의 첫·마지막 막대가 앞 100행(n0·n99)이다', async ({ authenticatedPage: page }) => {
     await renderBuilderBar(page, 1000, ['value']);
     await expect(page.locator('.recharts-bar-rectangle')).toHaveCount(100);
-    await expect(page.getByTestId('bar-truncation-notice')).toHaveText('막대 1,000개 중 앞 100개만 표시');
     await expectFirstHundredRows(page);
   });
 
-  test('계열 2개면 막대 200개, 안내는 한 번', async ({ authenticatedPage: page }) => {
+  test('계열 2개여도 첫·마지막 막대가 앞 100행(n0·n99)이다', async ({ authenticatedPage: page }) => {
     await renderBuilderBar(page, 1000, ['value', 'cost']);
     await expect(page.locator('.recharts-bar-rectangle')).toHaveCount(200);
-    await expect(page.getByTestId('bar-truncation-notice')).toHaveCount(1);
     await expectFirstHundredRows(page);
   });
+});
 
-  test('표 보기로 바꾸면 잘림 안내가 사라지고 빈 높이가 남지 않으며, 그림 보기로 돌아오면 안내가 다시 보인다 (WD-1385)', async ({ authenticatedPage: page }) => {
+test.describe('막대 차트 앞 100개 자르기 — 위치·빈칸 (WD-1285)', { tag: '@layout' }, () => {
+  test('표 보기로 바꾸면 빈 높이가 남지 않는다 (WD-1385)', async ({ authenticatedPage: page }) => {
     await renderBuilderBar(page, 1000, ['value']);
-    const notice = page.getByTestId('bar-truncation-notice');
-    await expect(notice).toHaveText('막대 1,000개 중 앞 100개만 표시');
-
-    // 표 보기 — 막대가 화면에 없고 표 캡션이 잘림을 이미 알리므로(표는 최대 100행) 막대 잘림 안내는 사라져야 한다
+    // 표 보기 — 막대 잘림 안내가 사라지고 표 캡션이 대신 알리는 것(문구)과 루트에 고정 height 인라인 스타일이 없는 것은 vitest 가 지킨다
     await page.getByRole('button', { name: '표로 보기' }).click();
-    await expect(notice).toHaveCount(0);
     const fig = page.getByTestId('chart-figure');
     const region = fig.getByRole('region');
     await expect(region).toBeVisible();
-    // 표 캡션이 잘림을 대신 알린다
-    await expect(region.locator('caption')).toContainText('전체 1,000행 중 처음 100행');
-    // BarChartView 루트에 고정 height 인라인 스타일이 없어야 한다 (WD-1385)
-    const barRoot = fig.getByTestId('bar-chart-root');
-    expect((await barRoot.getAttribute('style')) ?? '').not.toContain('height');
     // 일반 「빈 공간 없음」 가드 — figure 가 표 영역보다 크게 부풀지 않는다(위 직접 단언이 못 잡는 다른 원인 대비)
     const figBox = (await fig.boundingBox())!;
     const regionBox = (await region.boundingBox())!;
     // 실측 여유는 0px — +2px 는 서브픽셀 반올림만 흡수한다.
     expect(figBox.height).toBeLessThanOrEqual(regionBox.height + 2);
-
-    // 그림 보기로 복귀
-    await page.getByRole('button', { name: '표로 보기' }).click();
-    await expect(notice).toHaveText('막대 1,000개 중 앞 100개만 표시');
-    await expect(page.locator('.recharts-bar-rectangle')).toHaveCount(100);
-  });
-
-  test('20행은 안내가 없고 막대 20개', async ({ authenticatedPage: page }) => {
-    await renderBuilderBar(page, 20, ['value']);
-    await expect(page.locator('.recharts-bar-rectangle')).toHaveCount(20);
-    await expect(page.getByTestId('bar-truncation-notice')).toHaveCount(0);
   });
 
   test('대시보드 위젯 1,000행 막대도 안내를 보이고 위젯 안에 들어간다', async ({ authenticatedPage: page }) => {

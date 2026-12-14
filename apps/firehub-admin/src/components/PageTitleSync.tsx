@@ -1,0 +1,57 @@
+import { useEffect, useSyncExternalStore } from 'react';
+import { useLocation } from 'react-router-dom';
+
+import {
+  ADMIN_BRAND,
+  composeDetailLabel,
+  composePageTitle,
+  NOT_FOUND_TITLE,
+  resolvePageLabel,
+} from '@/lib/page-title';
+import {
+  getPageTitleOverride,
+  pushPageTitleOverride,
+  subscribePageTitleOverride,
+} from '@/lib/page-title-override';
+
+/**
+ * 경로가 바뀔 때마다 탭 제목(document.title)을 「화면 이름 · 브랜드명」으로 맞춘다 (WD-1553, WCAG 2.4.2).
+ *
+ * BrowserRouter 바로 안에 한 번만 마운트한다 — 로그인·가입은 셸 밖이라 셸에 두면 놓치므로
+ * 모든 라우트를 덮는 라우터 최상단이 단일 지점이다. 브랜드는 ADMIN_BRAND 고정(런타임 브랜딩 없음).
+ * URL 과 다른 화면을 그 자리에서 그리는 경우(권한 안내)는 PageTitleOverride 가 건 이름이 경로 이름보다 우선한다.
+ * 값을 한 렌더에서 함께 읽어 계산하므로 서로 덮어 지우지 않고, 상태를 만들지 않아 재렌더 루프가 없다.
+ */
+export function PageTitleSync() {
+  const { pathname } = useLocation();
+  const override = useSyncExternalStore(subscribePageTitleOverride, getPageTitleOverride);
+
+  useEffect(() => {
+    document.title = composePageTitle(override ?? resolvePageLabel(pathname), ADMIN_BRAND);
+  }, [pathname, override]);
+
+  return null;
+}
+
+/**
+ * 마운트돼 있는 동안 탭 제목의 화면 이름을 label 로 덮어쓴다. 언마운트되면 경로 기반 제목으로 돌아간다.
+ * 조건부 분기(early return) 안에서도 쓸 수 있게 훅이 아니라 아무것도 그리지 않는 컴포넌트로 둔다.
+ */
+export function PageTitleOverride({ label }: { label: string }) {
+  useEffect(() => pushPageTitleOverride(label), [label]);
+  return null;
+}
+
+/**
+ * 상세 화면에서 탭 제목을 「리소스 이름 · 섹션 이름 · 브랜드명」으로 바꾼다.
+ *
+ * 섹션 이름은 라우트 표(resolvePageLabel)에서 얻어 화면 이름을 한 곳에서만 관리한다.
+ * name 에는 서버에서 불러온 저장된 이름을 넘긴다(입력할 때마다 탭 제목이 바뀌지 않게).
+ * 404 경로에는 이름을 붙이지 않는다 — 「이름 · 페이지를 찾을 수 없음」 같은 제목을 막는다.
+ */
+export function DetailPageTitle({ name }: { name?: string | null }) {
+  const { pathname } = useLocation();
+  const section = resolvePageLabel(pathname);
+  if (!name?.trim() || section === NOT_FOUND_TITLE) return null;
+  return <PageTitleOverride label={composeDetailLabel(name, section)} />;
+}

@@ -36,7 +36,7 @@ async function shrinkWidget(page: Page) {
 }
 
 test.describe("대시보드 편집 「완료」 — 배치 저장 실패 안내 (WD-330)", () => {
-  test("저장이 403 으로 실패하면 사유를 알리고 편집 모드와 바꾼 배치를 그대로 둔다", async ({
+  test("저장이 403 으로 실패하면 사유를 알리고 편집 모드와 바꾼 배치를 그대로 둔다", { tag: [ '@input' ] }, async ({
     authenticatedPage: page,
   }) => {
     await setupDashboardEditorMocks(page, 1);
@@ -75,7 +75,7 @@ test.describe("대시보드 편집 「완료」 — 배치 저장 실패 안내 
     );
   });
 
-  test("본문 없는 500 이면 「잠시 후 다시 시도」로 안내하고, 다시 「완료」해 성공하면 편집 모드가 닫힌다", async ({
+  test("본문 없는 500 이면 「잠시 후 다시 시도」로 안내하고, 다시 「완료」해 성공하면 편집 모드가 닫힌다", { tag: [ '@input' ] }, async ({
     authenticatedPage: page,
   }) => {
     await setupDashboardEditorMocks(page, 1);
@@ -115,27 +115,4 @@ test.describe("대시보드 편집 「완료」 — 배치 저장 실패 안내 
     expect(calls).toBe(2);
   });
 
-  test("배치를 바꾸지 않고 「완료」하면 저장 요청 없이 편집 모드를 닫는다", async ({
-    authenticatedPage: page,
-  }) => {
-    await setupDashboardEditorMocks(page, 1);
-    const putCapture = await mockApi(
-      page,
-      "PUT",
-      WIDGET_PUT,
-      {},
-      { capture: true },
-    );
-    await page.goto("/analytics/dashboards/1");
-    await page.getByRole("button", { name: "편집" }).click();
-    await expect(
-      page.locator(".react-resizable-handle-se").first(),
-    ).toBeVisible();
-
-    await page.getByRole("button", { name: "완료" }).click();
-    await expect(
-      page.getByRole("button", { name: "편집", exact: true }),
-    ).toBeVisible();
-    expect(putCapture.lastRequest()).toBeUndefined();
-  });
 });

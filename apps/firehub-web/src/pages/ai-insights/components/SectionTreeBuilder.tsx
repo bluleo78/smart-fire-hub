@@ -1,7 +1,9 @@
 import {
+  type Announcements,
   closestCenter,
   type CollisionDetection,
   DndContext,
+  type DragCancelEvent,
   type DragEndEvent,
   type DragMoveEvent,
   DragOverlay,
@@ -44,6 +46,25 @@ import { SectionTreeItem, SectionTreeOverlayItem } from './SectionTreeItem';
 
 /** 끄는 동안 행을 비켜 움직이지 않는 정렬 전략 — 렌더마다 새 함수를 만들지 않게 모듈에 둔다(WD-1261) */
 const noShiftStrategy = () => null;
+
+/**
+ * dnd-kit 기본 낭독을 끄는 안내 모음 — 모든 훅이 undefined 를 돌려주면 assertive live region 이 비어 있다.
+ * 기본 낭독은 영문이고 내부 행 id 를 그대로 읽어 한국어 사용자에게 뜻이 없다. 놓을 자리는 section-drop-announce 가,
+ * 놓은 결과는 section-drop-result-announce 가 한국어로 알리므로 중복·영문 낭독을 막는다(WD-1551).
+ */
+const SILENT_ANNOUNCEMENTS: Announcements = {
+  onDragStart: () => undefined,
+  onDragMove: () => undefined,
+  onDragOver: () => undefined,
+  onDragEnd: () => undefined,
+  onDragCancel: () => undefined,
+};
+
+/** 손잡이에 연결되는 사용법 안내(aria-describedby) — dnd-kit 기본 영문 대신 한국어로 둔다(WD-1551) */
+const SCREEN_READER_INSTRUCTIONS = {
+  draggable:
+    '섹션 순서를 바꾸려면 Space 나 Enter 로 집은 뒤 위·아래 방향키로 놓을 자리를 고르고, Space 나 Enter 로 놓습니다. Esc 를 누르면 취소합니다.',
+};
 
 interface SectionTreeBuilderProps {
   sections: TemplateSection[];
@@ -91,6 +112,10 @@ export function SectionTreeBuilder({
   // 삭제 결과 안내(aria-live) — 행이 사라져도 스크린리더가 무슨 일이 일어났는지 알게 한다.
   // seq 는 같은 문구를 연달아 낼 때도 영역을 새로 마운트 해 다시 낭독되게 하는 key 다(WD-774 패턴).
   const [deleteNotice, setDeleteNotice] = useState({ seq: 0, text: '' });
+
+  // 놓기·취소 결과 안내(aria-live) — dnd-kit 의 onDragEnd 는 앱 핸들러가 먼저 불린 뒤 낭독되어 상태를 읽을 수 없으므로
+  // 앱이 직접 결과를 한국어로 알린다. seq 는 deleteNotice 와 같은 재마운트 key 다(WD-1551).
+  const [dropNotice, setDropNotice] = useState({ seq: 0, text: '' });
 
   /**
    * 삭제 확정 처리 — 확인 창에서 「삭제」를 누르면 불린다.
@@ -179,6 +204,16 @@ export function SectionTreeBuilder({
     updateDropTarget(null);
   }
 
+  /** 끌기 결과 안내(집기·놓기·취소)를 낸다 — seq 를 올려 같은 문구도 영역을 새로 마운트해 다시 읽히게 한다(WD-1551) */
+  function announceDrop(text: string) {
+    setDropNotice((prev) => ({ seq: prev.seq + 1, text }));
+  }
+
+  /** 보이는 행 인덱스의 섹션 이름을 따옴표로 감싼다 — 안내 문구에서 이름 경계를 분명히 하려고 */
+  function quotedNameAt(idx: number) {
+    return `"${sectionDisplayName(flatItems[idx].section)}"`;
+  }
+
   function handleDragStart(event: DragStartEvent) {
     setActiveId(String(event.active.id));
     if (!(event.activatorEvent instanceof KeyboardEvent)) return;
@@ -190,6 +225,8 @@ export function SectionTreeBuilder({
     slotIndexRef.current = startIndex;
     // 원래 자리를 못 찾았으면(startIndex -1) 놓을 자리를 미리 정하지 않는다 — 방향키를 눌러야 정해진다
     updateDropTarget(startIndex >= 0 ? slots[startIndex] : null);
+    // WD-1551: dnd-kit 기본 「Picked up …」 안내를 껐으므로 어떤 섹션을 집었는지는 앱이 한국어로 알린다(놓을 자리는 section-drop-announce 가 잇는다)
+    announceDrop(`${quotedNameAt(idx)} 섹션을 집었습니다.`);
   }
 
   /** 마우스 끌기 중 포인터 높이로 앞·안·뒤를 정한다. 키보드 끌기는 coordinateGetter 가 정하므로 건드리지 않는다. */
@@ -221,11 +258,22 @@ export function SectionTreeBuilder({
     const target = dropTargetRef.current;
     const activeIdx = rowIds.indexOf(String(event.active.id));
     resetDrag();
-    if (!target || activeIdx === -1) return;
+    if (activeIdx === -1) return;
     const activePath = flatItems[activeIdx].path;
+    const unchanged = !target || moveSectionInTree(sections, activePath, target.overPath, target.position) === sections;
+    // 놓은 결과를 한국어로 알린다 — 같은 자리면 「제자리」, 옮겼으면 「옮겼습니다」
+    announceDrop(`${quotedNameAt(activeIdx)} 섹션을 ${unchanged ? '제자리에 두었습니다' : '옮겼습니다'}.`);
     // 놓아도 바뀌는 게 없으면(같은 자리) onMove 를 부르지 않아 폼이 미저장으로 표시되지 않는다
-    if (moveSectionInTree(sections, activePath, target.overPath, target.position) === sections) return;
+    if (unchanged) return;
     onMove(activePath, target.overPath, target.position);
+  }
+
+  /** 끌기 취소(Esc 등) — 상태를 비우고 취소 사실을 한국어로 알린다(WD-1551) */
+  function handleDragCancel(event: DragCancelEvent) {
+    const idx = rowIds.indexOf(String(event.active.id));
+    resetDrag();
+    if (idx === -1) return;
+    announceDrop(`${quotedNameAt(idx)} 섹션 옮기기를 취소했습니다.`);
   }
 
   const activeItem = activeId
@@ -275,7 +323,8 @@ export function SectionTreeBuilder({
             onDragMove={handleDragMove}
             onDragOver={handleDragMove}
             onDragEnd={handleDragEnd}
-            onDragCancel={resetDrag}
+            onDragCancel={handleDragCancel}
+            accessibility={{ announcements: SILENT_ANNOUNCEMENTS, screenReaderInstructions: SCREEN_READER_INSTRUCTIONS }}
           >
             {/* 행은 끌어도 제자리에 둔다(strategy 가 null) — 놓을 자리는 줄·강조로 보여 주므로 행이 밀리면 포인터 위치와 어긋난다 */}
             <SortableContext items={rowIds} strategy={noShiftStrategy}>
@@ -326,8 +375,13 @@ export function SectionTreeBuilder({
 
       {/* WD-1382: 삭제 결과 안내 — 행이 사라진 뒤 남은 개수까지 스크린리더에 알린다.
           key 로 매번 새로 마운트 해 같은 문구가 연달아 나와도 다시 낭독된다(계획·WD-774 패턴) */}
-      <div key={deleteNotice.seq} data-testid="section-delete-announce" role="status" aria-live="polite" className="sr-only">
+      <div key={`delete-${deleteNotice.seq}`} data-testid="section-delete-announce" role="status" aria-live="polite" className="sr-only">
         {deleteNotice.text}
+      </div>
+
+      {/* WD-1551: 놓기·취소 결과 안내 — dnd-kit 기본 영문 낭독 대신 한국어로 알린다 */}
+      <div key={`drop-${dropNotice.seq}`} data-testid="section-drop-result-announce" role="status" aria-live="polite" className="sr-only">
+        {dropNotice.text}
       </div>
 
       {/* Add buttons */}

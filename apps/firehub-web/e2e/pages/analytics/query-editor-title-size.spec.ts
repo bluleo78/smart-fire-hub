@@ -7,7 +7,7 @@ import { expect, test } from '../../fixtures/auth.fixture';
  * - 계산된 font-size 를 직접 읽어, 클래스명이 아니라 실제 렌더 크기를 검증한다.
  * - 새 쿼리·저장 쿼리는 모킹이 겹치지 않게 시험을 나눈다(한 페이지에 두 모킹을 쌓으면 어느 응답을 쓸지 순서에 기대게 된다).
  */
-test.describe('쿼리 편집기 제목 크기', () => {
+test.describe('쿼리 편집기 제목 크기', { tag: '@layout' }, () => {
   test('새 쿼리 편집기 제목은 18px 이다 (WD-1210)', async ({ authenticatedPage: page }) => {
     await setupNewQueryEditorMocks(page);
     await page.goto('/analytics/queries/new');

@@ -13,7 +13,7 @@ import { expect, test } from '../../fixtures/auth.fixture';
 const NAME = 'QA267 r5 박스 플롯';
 
 test.describe('차트 상세 머리글 — 모바일 (WD-306)', () => {
-  test('390 폭에서 차트 이름이 잘리지 않고 버튼은 다음 줄로 내려간다', async ({ authenticatedPage: page }) => {
+  test('390 폭에서 차트 이름이 잘리지 않고 버튼은 다음 줄로 내려간다', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await setupChartBuilderMocks(page, 1);
     // 나중에 등록한 라우트가 먼저 처리된다 — 이름만 이슈 재현 값으로 바꾼다
@@ -36,7 +36,7 @@ test.describe('차트 상세 머리글 — 모바일 (WD-306)', () => {
     expect(downloadBox!.y).toBeGreaterThan(titleBox!.y + titleBox!.height - 1);
   });
 
-  test('넓은 화면에서는 이름과 버튼이 지금처럼 한 줄에 놓인다', async ({ authenticatedPage: page }) => {
+  test('넓은 화면에서는 이름과 버튼이 지금처럼 한 줄에 놓인다', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await setupChartBuilderMocks(page, 1);
     await mockApi(page, 'GET', '/api/v1/analytics/charts/1', createChart({ id: 1, name: NAME }));

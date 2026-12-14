@@ -392,6 +392,20 @@ test.describe('테넌트 목록', () => {
     await expect(page.getByText('등록된 테넌트가 없습니다.')).toBeVisible();
   });
 
+  test('건수 「총 N개」는 role=status 로 낭독되고 0건은 낭독 리전 밖 일반 문구다 (WD-1554)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/tenants', TENANTS);
+    await page.goto('/tenants');
+    // DelayedStatus 가 지연 뒤 노드를 갈아 끼우므로 status 에서 기다려 확인한다
+    await expect(page.getByRole('status').filter({ hasText: /^총 2개$/ })).toBeVisible();
+
+    // 검색이 모두 가리면 0건 — 「총 0개」는 보이되 status 는 표의 빈 안내 쪽만 남는다
+    await page.getByPlaceholder('이름 또는 식별자로 검색...').fill('없는이름');
+    await expect(page.getByText(/^총 0개$/)).toBeVisible();
+    // 빈 안내가 지연 뒤 status 로 나타날 때까지 기다린 다음 본다 — 그 전에 세면 지연 중인 「총 0개」 status 를 놓친다
+    await expect(page.getByRole('status').filter({ hasText: '결과가 없습니다' })).toBeVisible();
+    await expect(page.getByRole('status').filter({ hasText: /^총 0개$/ })).toHaveCount(0);
+  });
+
   test('조회 실패는 표 안에 서버 사유와 다시 시도를 그리고, 누르면 회복한다 (WD-1351)', async ({ authenticatedPage: page }) => {
     const mock = await mockApiFailable(page, 'GET', '/api/platform/tenants', TENANTS, { message: '테넌트 저장소 점검 중' });
     await page.goto('/tenants');
@@ -495,6 +509,8 @@ test.describe('테넌트 목록', () => {
     await expect(
       page.getByRole('status').filter({ hasText: '이 작업을 수행할 권한이 없습니다.' }),
     ).toBeVisible();
+    // 서버 403 으로 본문이 권한 안내면 탭 제목도 같다 (WD-1553)
+    await expect(page).toHaveTitle('접근 권한 없음 · 운영자 콘솔 · Smart Fire Hub');
   });
 
   test('생성 권한이 없으면 생성 버튼을 렌더하지 않는다', async ({ page }) => {

@@ -130,7 +130,7 @@ function expectRetryFit(m: Awaited<ReturnType<typeof measureRetryFit>>) {
   expect(m.clipScrollTop, `버튼을 보려고 스크롤할 필요 없음 — ${sizes}`).toBe(0);
 }
 
-test.describe('대시보드 위젯 — 조회 실패 안내 「다시 시도」 잘림 (WD-959)', () => {
+test.describe('대시보드 위젯 — 조회 실패 안내 「다시 시도」 잘림 (WD-959)', { tag: '@layout' }, () => {
   test('가로 2칸 위젯의 조회 실패 안내에서 「다시 시도」가 스크롤 없이 온전히 보인다 (WD-959)', async ({
     authenticatedPage: page,
   }) => {
@@ -274,7 +274,7 @@ test.describe('대시보드 위젯 — 조회 실패 안내 「다시 시도」 
     });
   });
 
-  test('넘치는 긴 실패 문구는 안쪽 메시지 div 에서 화살표 키로 스크롤해 다 읽을 수 있다 (WD-959 리뷰 후속 ①·④)', async ({
+  test('넘치는 긴 실패 문구는 안쪽 메시지 div 에서 화살표 키로 스크롤해 다 읽을 수 있다 (WD-959 리뷰 후속 ①·④)', { tag: '@input' }, async ({
     authenticatedPage: page,
   }) => {
     // 가로 2칸(좁은 위젯) + 긴 문구 — 그래야 문구가 실제로 넘쳐 스크롤·키보드 접근 단언이 의미를 갖는다

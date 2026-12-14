@@ -7,7 +7,7 @@ import { expect, test } from '../../fixtures/auth.fixture';
  * 16×16 이라 누르기 어려웠다. 클릭 타깃을 32×32 로 키우되, 버튼이 자기 행 밖으로 넘쳐
  * 이웃 행의 버튼과 겹치지 않아야 한다(리뷰 지적 — 넘치면 가장자리 클릭이 다음 테이블로 샌다).
  */
-test.describe('쿼리 편집기 테이블 행 작업 버튼 크기 (WD-1211)', () => {
+test.describe('쿼리 편집기 테이블 행 작업 버튼 크기 (WD-1211)', { tag: '@layout' }, () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await setupNewQueryEditorMocks(page);
     await mockApi(page, 'GET', '/api/v1/analytics/queries/schema', {
