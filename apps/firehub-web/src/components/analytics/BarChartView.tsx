@@ -10,8 +10,8 @@ import {
   YAxis,
 } from 'recharts';
 
-import type { ChartConfig } from '../../types/analytics';
-import { limitBarRows } from './chart-derived-data';
+import { CHART_TYPE_LABELS, type ChartConfig } from '../../types/analytics';
+import { limitBarRows, splitSeriesY } from './chart-derived-data';
 import { ChartFigureContext, HIDDEN_CHART_ROOT_PROPS } from './chart-figure-context';
 import {
   BAR_CHART_MAX_BARS,
@@ -42,6 +42,21 @@ export function BarChartView({ config, data, height }: BarChartViewProps) {
   // WD-1285: 막대 수백~천 개를 SVG 로 그리면 UI 가 멈추므로 결과 순서대로 앞 BAR_CHART_MAX_BARS 개만 그린다.
   // 잘렸을 때 slice 가 매 렌더 새 배열을 만들어 recharts 가 다시 계산하지 않도록 data 가 같으면 결과를 재사용한다.
   const { rows, total, truncated } = useMemo(() => limitBarRows(data), [data]);
+  // Y 축 컬럼을 「그려지는 계열 / 안 그려지는 계열」로 갈라 둔다 — 산점도(WD-1518)와 같은 규칙(WD-1531):
+  // 한 행이라도 숫자로 읽히는 Y 만 그리고, 전부 문자인 Y 는 범례에서 빠진다. data 가 비면 분리하지 않아
+  // 설정 계열이 범례에서 사라지지 않는다. 빈 계열을 그대로 그리면 빈 그래프에 이유 없이 남고 범례에도 그대로 뜬다.
+  const { drawnY, blankY } = splitSeriesY(data, yAxis);
+
+  // 그려질 계열이 하나도 없으면(데이터가 있는데) 빈 격자 대신 가운데 이유를 알린다 — 산점도 emptyReason 자리와 같은 역할(WD-1518·WD-1531)
+  if (data.length > 0 && drawnY.length === 0) {
+    return (
+      <div style={{ height }} className="flex h-full items-center justify-center text-sm text-muted-foreground">
+        {`${CHART_TYPE_LABELS.BAR}의 Y축에 숫자 컬럼을 하나 이상 고르세요`}
+      </div>
+    );
+  }
+  // 안내 줄 — 안 그려지는 Y 가 있고 표 모드가 아닐 때만(WD-1385: 표로 보기에서는 표 캡션 꼬리가 이유를 전하므로 안내를 숨긴다)
+  const showNotice = blankY.length > 0 && !tableMode;
 
   return (
     // 세로 flex 루트 — 안내 줄은 흐름 안 행이고 그림 영역이 남은 높이를 차지한다(PieChartView 와 같은 구조).
@@ -57,6 +72,17 @@ export function BarChartView({ config, data, height }: BarChartViewProps) {
           data-testid="bar-truncation-notice"
         >
           {`막대 ${total.toLocaleString('ko-KR')}개 중 앞 ${BAR_CHART_MAX_BARS}개만 표시`}
+        </p>
+      )}
+      {showNotice && (
+        // 안 그려지는 Y 컬럼을 이유와 함께 알린다 — 그림 영역(aria-hidden) 바깥 흐름 안 행이라 보조기술이 읽는다(WD-1518·WD-1531).
+        // 표 모드에서는 위 showNotice 판정에서 이미 빠진다(WD-1385 — 표 아래 빈칸 방지).
+        <p
+          className="mb-2 shrink-0 truncate text-xs text-muted-foreground"
+          role="status"
+          data-testid="bar-blank-y-notice"
+        >
+          {`Y축의 ${blankY.join(', ')} 은 숫자가 아니어 표시되지 않습니다 — 숫자 컬럼을 고르세요`}
         </p>
       )}
       {/* 남은 높이를 차지하는 칸 — 표 모드에서 그림이 숨겨지면 접힌다 */}
@@ -91,7 +117,8 @@ export function BarChartView({ config, data, height }: BarChartViewProps) {
               />
               <Tooltip contentStyle={TOOLTIP_CONTENT_STYLE} itemStyle={TOOLTIP_ITEM_STYLE} cursor={BAR_CURSOR_STYLE} />
               {showLegend && <Legend wrapperStyle={{ fontSize: 12 }} />}
-              {yAxis.map((col, i) => (
+              {/* 그려지는 계열만 렌더 — recharts 범례가 자동으로 빈 계열을 뺀다(WD-1531) */}
+              {drawnY.map((col, i) => (
                 <Bar
                   key={col}
                   dataKey={col}
