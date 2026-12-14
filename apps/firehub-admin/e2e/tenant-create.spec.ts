@@ -136,6 +136,30 @@ test.describe('테넌트 생성', () => {
     expect(capture.lastRequest()).toBeUndefined();
   });
 
+  // 세 칸 모두 오류 문구가 칸의 마지막 자식이어야 한다 — Owner 만 도움말 위에 끼면 칸마다 오류 자리가 달라진다(WD-1545).
+  test('빈 값 제출 시 세 칸의 오류 문구가 모두 도움말 아래(칸 맨 아래)에 붙는다 (WD-1545)', async ({ authenticatedPage: page }) => {
+    await page.goto('/tenants/new');
+    await page.getByRole('button', { name: '테넌트 생성' }).click();
+
+    const errors = ['이름을 입력하세요.', '식별자를 입력하세요.', 'Owner 사용자를 선택하세요.'].map((text) =>
+      page.getByText(text, { exact: true }),
+    );
+    for (const error of errors) {
+      await expect(error).toBeVisible();
+      // 칸 컨테이너의 마지막 자식 = 뒤에 형제가 없다.
+      expect(await error.evaluate((el) => el.nextElementSibling === null)).toBe(true);
+    }
+
+    const help = await page
+      .getByText('이 테넌트의 첫 소유자가 될 사용자입니다.', { exact: false })
+      .first()
+      .boundingBox();
+    const ownerError = await errors[2].boundingBox();
+    expect(help).not.toBeNull();
+    expect(ownerError).not.toBeNull();
+    expect(help!.y).toBeLessThan(ownerError!.y);
+  });
+
   test('Owner 를 골랐다가 해제하면 제출이 다시 막힌다', async ({ authenticatedPage: page }) => {
     await mockApi(page, 'GET', '/api/platform/users', [createPlatformUser({ id: 42 })]);
     const capture = await mockApi(page, 'POST', '/api/platform/tenants', createTenant(), { capture: true });
