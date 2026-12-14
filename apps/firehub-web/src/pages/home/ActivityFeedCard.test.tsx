@@ -71,3 +71,49 @@ describe('ActivityFeedCard 빈 상태 버튼 (WD-1506)', () => {
     expect(screen.queryByRole('button', { name: '파이프라인 목록' })).toBeNull();
   });
 });
+
+/**
+ * 활동 행 제목 줄 수 제한 시험 (WD-1534)
+ *
+ * 긴 제목이 3줄 이상으로 늘어나 행 높이가 들쭉날쭉해지던 문제 — 제목은 2줄로 자르고(line-clamp-2)
+ * 잘린 전체 제목은 title(hover)로 보인다. 설명은 기존대로 한 줄 truncate + title 을 유지한다.
+ */
+describe('ActivityFeedCard 행 제목 (WD-1534)', () => {
+  const longTitle = '데이터셋 「' + '아주긴이름'.repeat(20) + '」 가져오기 완료';
+  const shortTitle = '파이프라인 실행 성공';
+
+  /** 긴 제목·짧은 제목 두 항목을 돌려주는 활동 응답 */
+  const twoItems = http.get('/api/v1/dashboard/activity', () =>
+    HttpResponse.json({
+      items: [
+        { id: 1, eventType: 'DATASET_CREATED', title: longTitle, description: '설명', occurredAt: '2026-04-06T10:00:00', isResolved: true },
+        { id: 2, eventType: 'DATASET_CREATED', title: shortTitle, description: '짧은 설명', occurredAt: '2026-04-06T09:00:00', isResolved: true },
+      ],
+      totalCount: 2,
+      hasMore: false,
+      listVersion: 'v1',
+    }),
+  );
+
+  it('긴 제목은 2줄로 제한(line-clamp-2)되고 전체 제목이 title 로 붙는다', async () => {
+    renderScreen(<ActivityFeedCard canReadPipeline canWritePipeline pipelineTotal={1} />, { handlers: [twoItems] });
+    const title = await screen.findByText(longTitle);
+    expect(title).toHaveAttribute('title', longTitle);
+    expect(title).toHaveClass('line-clamp-2');
+    // 공백 없는 긴 단어도 칸 밖으로 넘치지 않게 break-words 는 유지
+    expect(title).toHaveClass('break-words');
+  });
+
+  it('짧은 제목에도 title 이 붙는다', async () => {
+    renderScreen(<ActivityFeedCard canReadPipeline canWritePipeline pipelineTotal={1} />, { handlers: [twoItems] });
+    const title = await screen.findByText(shortTitle);
+    expect(title).toHaveAttribute('title', shortTitle);
+  });
+
+  it('설명은 한 줄 말줄임(truncate)과 title 을 그대로 유지한다', async () => {
+    renderScreen(<ActivityFeedCard canReadPipeline canWritePipeline pipelineTotal={1} />, { handlers: [twoItems] });
+    const description = await screen.findByText('설명');
+    expect(description).toHaveClass('truncate');
+    expect(description).toHaveAttribute('title', '설명');
+  });
+});

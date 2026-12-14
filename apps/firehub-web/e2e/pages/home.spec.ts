@@ -487,6 +487,53 @@ test.describe('홈 페이지', () => {
   });
 
   /**
+   * 활동 피드 긴 제목 줄 수 제한 (WD-1534)
+   * - 긴 제목이 3줄(53px)까지 커져 행 높이가 들쭉날쭉하던 문제 — 제목 <p> 는 2줄을 넘지 않고,
+   *   잘린 전체 제목은 title 속성으로 보인다. 짧은 제목 행과의 높이 차도 한 줄 이하여야 한다.
+   * - 줄 수·높이는 happy-dom 이 재지 못해 E2E 로 둔다.
+   */
+  test('활동 피드 긴 제목 행은 2줄 높이로 제한된다 (WD-1534)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
+    const longTitle = '데이터셋 「소방청_전국_화재출동_이력_통합_시군구별_월간_집계_2020년부터_2026년까지_원본_정제_파생_테이블_최종본」 가져오기 완료';
+    const shortTitle = '짧은 제목 항목';
+    await mockApi(
+      page,
+      'GET',
+      '/api/v1/dashboard/activity',
+      createActivityFeedResponse([
+        createActivityItem({ id: 1, title: longTitle }),
+        createActivityItem({ id: 2, title: shortTitle }),
+      ]),
+    );
+
+    await page.goto('/');
+
+    // exact 로 제목 <p> 만 겨눈다(부분 일치면 같은 문구가 든 다른 요소까지 잡힐 수 있다)
+    const longP = page.getByText(longTitle, { exact: true });
+    const shortP = page.getByText(shortTitle, { exact: true });
+    await expect(longP).toBeVisible();
+    await expect(shortP).toBeVisible();
+
+    const measure = (loc: typeof longP) =>
+      loc.evaluate((el) => ({
+        height: el.getBoundingClientRect().height,
+        lineHeight: parseFloat(getComputedStyle(el).lineHeight),
+      }));
+    const long = await measure(longP);
+    const short = await measure(shortP);
+
+    // line-height 가 normal 이면 parseFloat 가 NaN 이라 아래 비교가 뜻 모를 실패가 된다 — 먼저 잰 값이 숫자인지 본다
+    expect(Number.isFinite(long.lineHeight)).toBe(true);
+
+    // 긴 제목은 2줄 이하(+1px 여유) — 3줄(53px)이 다시 나오면 실패
+    expect(long.height).toBeLessThanOrEqual(long.lineHeight * 2 + 1);
+    // 긴 제목과 짧은 제목 행의 제목 높이 차는 한 줄 이하(+1px 여유)
+    expect(long.height - short.height).toBeLessThanOrEqual(long.lineHeight + 1);
+
+    // 잘린 전체 제목은 hover 로 볼 수 있어야 한다
+    await expect(longP).toHaveAttribute('title', longTitle);
+  });
+
+  /**
    * 테스트 7: 활동 피드 빈 상태
    * - 활동 항목이 없을 때 빈 상태 메시지가 표시되는지 확인한다
    */
