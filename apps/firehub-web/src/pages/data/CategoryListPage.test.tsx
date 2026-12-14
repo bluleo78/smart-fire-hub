@@ -1,0 +1,746 @@
+/**
+ * 카테고리 관리 화면(CategoryListPage) 시험 — 목록 B·카테고리(WD-1436).
+ * 옮긴 E2E: e2e/pages/data/category-list.spec.ts 중 happy-dom 으로 지킬 수 있는 시험 —
+ * 목록 렌더·빈 상태·생성/수정/삭제 payload·유효성(이름 필수·공백·255자)·409 중복 인라인 오류·검색·정렬·조회 실패/재시도·권한별 진입점.
+ * 남긴 것(E2E): 대표 정상 흐름(@wiring), 409 뒤 이름 칸 포커스(@input), 검색 초기화·지우기 키보드 초점(@input), 긴 이름·설명 말줄임·표 폭(@layout).
+ *
+ * 화면이 늘 부르는 조회(권한 등)는 dataTest.test-helpers 의 dataBaseHandlers 가 맡는다. 시험 핸들러는 그 앞에 둔다(MSW 는 넣은 순서대로 본다).
+ * 권한은 기본이 데이터셋 쓰기 권한 전체(E2E grantDatasetPermissions 와 같은 값)이고, 조회 전용 시험만 dataset:read 로 좁힌다.
+ */
+import { screen, waitFor, within } from '@testing-library/react';
+import { http, HttpResponse, type RequestHandler } from 'msw';
+import { describe, expect, it } from 'vitest';
+
+import { renderScreen, type ScreenResult } from '@/test/renderScreen';
+
+import { createCategories, createCategory } from '../../../e2e/factories/dataset.factory';
+import { chooseOption,createGate, fill } from '../admin/adminShared.test-helpers';
+import CategoryListPage from './CategoryListPage';
+import { API, captureRequests, dataBaseHandlers, expectNoToast,expectQueriesSettled, findToast } from './dataTest.test-helpers';
+
+const COUNT = /^\d+개$/;
+
+/** 카테고리 목록 조회 핸들러 — 기본은 카테고리 3개 */
+function listHandler(body: unknown = createCategories(), status = 200): RequestHandler {
+  return http.get(`${API}/dataset-categories`, () => HttpResponse.json(body as Record<string, unknown>, { status }));
+}
+
+/** 카테고리 화면만 올린다 — 기본 조회는 헬퍼가 깐다 */
+function renderCategories(handlers: RequestHandler[], opts: { permissions?: string[] } = {}): ScreenResult {
+  return renderScreen(<CategoryListPage />, {
+    path: '/data/categories',
+    handlers: [...handlers, ...dataBaseHandlers({ permissions: opts.permissions })],
+  });
+}
+
+/** WD-904: 빈 목록 CTA(「새 카테고리 만들기」)와 구분해 헤더 버튼(「새 카테고리」)만 정확한 이름으로 집는다 */
+const headerCreateButton = () => screen.getByRole('button', { name: '새 카테고리' });
+
+/** 본문 행(머리 행 제외)의 첫 번째 칸(이름) 글자 순서 */
+const nameOrder = () =>
+  screen
+    .getAllByRole('row')
+    .slice(1)
+    .map((row) => within(row).getAllByRole('cell')[0].textContent);
+
+/** 검색 0건 안내(「'키워드'에 대한 결과가 없습니다.」) — 키워드와 문구가 서로 다른 요소라 status 영역의 글자 전체로 본다 */
+const searchEmpty = (keyword: string) =>
+  waitFor(() => {
+    const text = screen.getAllByRole('status').map((s) => s.textContent ?? '').join('');
+    expect(text).toContain(`'${keyword}'에 대한 결과가 없습니다.`);
+  });
+
+/** 읽기 전용 권한 */
+const READ_ONLY = ['dataset:read'];
+
+describe('카테고리 관리 — 목록 표시·빈 상태', () => {
+  it('제목·머리글·카테고리 3개의 이름·설명·개수가 보인다', async () => {
+    renderCategories([listHandler()]);
+
+    expect(await screen.findByRole('heading', { name: '카테고리 관리' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: '이름' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: '설명' })).toBeInTheDocument();
+    // 액션 셀의 aria-label 에도 카테고리 이름이 들어 있으므로 셀 이름은 exact 로 본다
+    expect(await screen.findByRole('cell', { name: '소방 데이터' })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: '통계 데이터' })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: '기타' })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: '소방 관련 데이터 카테고리' })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: '통계 분석용 데이터 카테고리' })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: '기타 데이터 카테고리' })).toBeInTheDocument();
+    // 머리 행 1 + 데이터 3
+    expect(screen.getAllByRole('row')).toHaveLength(4);
+    expect(screen.getByText('3개')).toBeInTheDocument();
+  });
+
+  it('카테고리가 없으면 빈 상태 문구를 보인다', async () => {
+    renderCategories([listHandler([])]);
+
+    expect(await screen.findByText('카테고리가 없습니다.')).toBeInTheDocument();
+  });
+
+  it('편집·삭제 버튼에 카테고리 이름이 담긴 aria-label 이 있고 카테고리마다 하나씩이다 (접근성 회귀)', async () => {
+    renderCategories([listHandler()]);
+
+    expect(await screen.findByRole('button', { name: '소방 데이터 편집' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '소방 데이터 삭제' })).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /편집$/ })).toHaveLength(3);
+    expect(screen.getAllByRole('button', { name: /삭제$/ })).toHaveLength(3);
+  });
+
+  it('쓰기 권한이 없으면 작업 열도 편집·삭제 버튼도 없다', async () => {
+    renderCategories([listHandler()], { permissions: READ_ONLY });
+
+    await screen.findByRole('cell', { name: '소방 데이터' });
+    expect(screen.queryByRole('columnheader', { name: '작업' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /편집$/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /삭제$/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '새 카테고리' })).not.toBeInTheDocument();
+  });
+});
+
+/**
+ * 권한 조합별 쓰기 진입점 노출 (WD-144) — E2E dataset-list-permissions.spec.ts 에서 옮김.
+ * 서버가 생성·수정은 dataset:write, 삭제는 dataset:delete 를 요구하는 것과 같은 기준으로 보이는지 조합별로 본다.
+ * 권한 응답이 처리된 뒤에 판정해 「없음」 단언이 권한 로딩 전의 숨김이 아님을 보장하고, 쓰기 권한 대조군이 같은 절차에서 버튼을 보인다.
+ */
+describe('카테고리 관리 — 권한별 생성·편집·삭제 노출 (WD-144)', () => {
+  const WRITE_ONLY = [...READ_ONLY, 'data:read', 'dataset:write'];
+  const DELETE_ONLY = [...READ_ONLY, 'data:read', 'dataset:delete'];
+  const WRITE_AND_DELETE = [...READ_ONLY, 'data:read', 'dataset:write', 'dataset:delete'];
+
+  /** 목록을 열고 값이 그려진 뒤 권한 응답까지 처리될 때까지 기다린다 */
+  async function openCategories(permissions: string[]) {
+    const view = renderCategories([listHandler()], { permissions });
+    expect(await screen.findByRole('heading', { name: '카테고리 관리' })).toBeInTheDocument();
+    expect(await screen.findByRole('cell', { name: '소방 데이터' })).toBeInTheDocument();
+    await expectQueriesSettled(view.queryClient);
+    return view;
+  }
+
+  it('조회 전용이면 「새 카테고리」·편집·삭제·「작업」 열이 없다', async () => {
+    await openCategories(READ_ONLY);
+
+    expect(screen.queryByRole('button', { name: '새 카테고리' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /편집$/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /삭제$/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('columnheader', { name: '작업' })).not.toBeInTheDocument();
+  });
+
+  it('쓰기·삭제 권한이 있으면 같은 준비 후 모두 보인다(대조군)', async () => {
+    await openCategories(WRITE_AND_DELETE);
+
+    expect(screen.getAllByRole('button', { name: '새 카테고리' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: /편집$/ })).toHaveLength(3);
+    expect(screen.getAllByRole('button', { name: /삭제$/ })).toHaveLength(3);
+    expect(screen.getAllByRole('columnheader', { name: '작업' })).toHaveLength(1);
+  });
+
+  it('dataset:write 만 있으면 「새 카테고리」·편집만 보이고 삭제는 없다(서버 DELETE 는 dataset:delete)', async () => {
+    await openCategories(WRITE_ONLY);
+
+    expect(screen.getAllByRole('button', { name: '새 카테고리' })).toHaveLength(1);
+    expect(screen.getByRole('button', { name: '소방 데이터 편집' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /삭제$/ })).not.toBeInTheDocument();
+  });
+
+  it('dataset:delete 만 있으면 삭제만 보이고 「새 카테고리」·편집은 없다', async () => {
+    await openCategories(DELETE_ONLY);
+
+    expect(screen.getByRole('button', { name: '소방 데이터 삭제' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '새 카테고리' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /편집$/ })).not.toBeInTheDocument();
+  });
+});
+
+describe('카테고리 관리 — 생성 다이얼로그', () => {
+  it('새 카테고리 버튼으로 창을 열어 이름·설명을 채워 만들면 POST payload 가 맞다', async () => {
+    const post = captureRequests('post', '/dataset-categories', () => HttpResponse.json({ id: 10, name: '신규 카테고리', description: '테스트 설명' }));
+    const { user } = renderCategories([post.handler, listHandler([])]);
+    await screen.findByText('카테고리가 없습니다.');
+
+    await user.click(headerCreateButton());
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('새 카테고리', { exact: true })).toBeInTheDocument();
+    await user.type(within(dialog).getByLabelText(/^이름/), '신규 카테고리');
+    await user.type(within(dialog).getByLabelText('설명'), '테스트 설명');
+    await user.click(within(dialog).getByRole('button', { name: '만들기' }));
+
+    await waitFor(() => expect(post.calls).toHaveLength(1));
+    expect(post.calls[0].body).toMatchObject({ name: '신규 카테고리', description: '테스트 설명' });
+    // 성공하면 창이 닫힌다
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('취소를 누르면 창이 닫힌다', async () => {
+    const { user } = renderCategories([listHandler([])]);
+    await screen.findByText('카테고리가 없습니다.');
+
+    await user.click(headerCreateButton());
+    await screen.findByRole('dialog');
+    await user.click(screen.getByRole('button', { name: '취소' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('이름이 비면 만들기가 꺼지고 입력하면 켜지며 다시 지우면 꺼진다 (이슈 #49 회귀)', async () => {
+    const { user } = renderCategories([listHandler([])]);
+    await screen.findByText('카테고리가 없습니다.');
+    await user.click(headerCreateButton());
+    const dialog = await screen.findByRole('dialog');
+    const create = within(dialog).getByRole('button', { name: '만들기' });
+    const name = within(dialog).getByLabelText(/^이름/);
+
+    expect(create).toBeDisabled();
+    await user.type(name, '테스트 카테고리');
+    await waitFor(() => expect(create).toBeEnabled());
+    await user.clear(name);
+    await waitFor(() => expect(create).toBeDisabled());
+  });
+
+  it('공백만 있는 이름은 만들기를 끄고 앞뒤 공백이 섞인 이름은 켠다 (이슈 #659 회귀)', async () => {
+    const { user } = renderCategories([listHandler([])]);
+    await screen.findByText('카테고리가 없습니다.');
+    await user.click(headerCreateButton());
+    const dialog = await screen.findByRole('dialog');
+    const create = within(dialog).getByRole('button', { name: '만들기' });
+    const name = within(dialog).getByLabelText(/^이름/);
+
+    await fill(user, name, '   ');
+    await waitFor(() => expect(within(dialog).getByText('카테고리 이름을 입력해주세요.')).toBeInTheDocument());
+    expect(create).toBeDisabled();
+    await fill(user, name, '  정상 이름  ');
+    await waitFor(() => expect(create).toBeEnabled());
+  });
+
+  it('앞뒤 공백이 trim 된 이름으로 생성 요청이 나간다 (이슈 #659 회귀)', async () => {
+    const post = captureRequests('post', '/dataset-categories', () => HttpResponse.json({ id: 11, name: '앞뒤공백카테고리', description: '' }));
+    const { user } = renderCategories([post.handler, listHandler([])]);
+    await screen.findByText('카테고리가 없습니다.');
+    await user.click(headerCreateButton());
+    const dialog = await screen.findByRole('dialog');
+
+    await fill(user, within(dialog).getByLabelText(/^이름/), '  앞뒤공백카테고리  ');
+    await user.click(within(dialog).getByRole('button', { name: '만들기' }));
+
+    await waitFor(() => expect(post.calls).toHaveLength(1));
+    expect(post.calls[0].body).toMatchObject({ name: '앞뒤공백카테고리' });
+  });
+
+  it('이름 필수 표시와 비활성 이유 안내가 보이고 입력하면 사라지며 닫았다 열면 다시 보인다 (WD-809)', async () => {
+    const { user } = renderCategories([listHandler([])]);
+    await screen.findByText('카테고리가 없습니다.');
+    await user.click(headerCreateButton());
+    const dialog = await screen.findByRole('dialog');
+    const name = () => within(dialog).getByRole('textbox', { name: '이름' });
+    const hint = () => within(dialog).queryByText('이름을 입력하면 만들 수 있습니다.');
+    const nameError = () => within(dialog).queryByText('카테고리 이름을 입력해주세요.');
+    const create = within(dialog).getByRole('button', { name: '만들기' });
+
+    // 열자마자 필수 표시(*)와 안내, 입력과 안내의 aria-describedby 연결
+    expect(dialog.querySelector('label[for="create-name"]')).toHaveTextContent('이름*');
+    // 별표는 눈으로만 보이고(접근 이름에서는 빠짐) 필수 여부는 aria-required 로 알린다 (WD-908)
+    expect(name()).toHaveAttribute('aria-required', 'true');
+    expect(hint()).toBeInTheDocument();
+    expect(name().getAttribute('aria-describedby')).toMatch(/create-name-hint/);
+    expect(create).toBeDisabled();
+
+    // 입력하면 안내가 사라지고 연결도 풀리며 버튼이 켜진다
+    await user.type(name(), '테스트 카테고리');
+    await waitFor(() => expect(hint()).not.toBeInTheDocument());
+    expect(name().getAttribute('aria-describedby') ?? '').not.toMatch(/create-name-hint/);
+    await waitFor(() => expect(create).toBeEnabled());
+
+    // 지우면 오류 문구만 보이고 안내는 보이지 않는다
+    await user.clear(name());
+    await waitFor(() => expect(nameError()).toBeInTheDocument());
+    expect(hint()).not.toBeInTheDocument();
+
+    // 공백만 넣어도 오류 문구만 보인다
+    await fill(user, name(), '   ');
+    await waitFor(() => expect(nameError()).toBeInTheDocument());
+    expect(hint()).not.toBeInTheDocument();
+
+    // 닫았다가 다시 열면 안내가 다시 보인다
+    await user.click(within(dialog).getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await user.click(headerCreateButton());
+    expect(await screen.findByText('이름을 입력하면 만들 수 있습니다.')).toBeInTheDocument();
+  });
+
+  it('설명이 255자를 넘으면 칸 아래에 이유가 보이고 줄이면 사라지며 255자는 그대로 요청에 실린다 (WD-1340)', async () => {
+    const post = captureRequests('post', '/dataset-categories', () => HttpResponse.json({ id: 11, name: '테스트 카테고리', description: '가'.repeat(255) }));
+    const { user } = renderCategories([post.handler, listHandler([])]);
+    await screen.findByText('카테고리가 없습니다.');
+    await user.click(headerCreateButton());
+    const dialog = await screen.findByRole('dialog');
+    const desc = within(dialog).getByLabelText('설명');
+    const msg = () => within(dialog).queryByText('설명은 255자 이하여야 합니다.');
+    const create = within(dialog).getByRole('button', { name: '만들기' });
+
+    await fill(user, within(dialog).getByLabelText(/^이름/), '테스트 카테고리');
+    // 256자 — 버튼이 꺼진 이유가 설명 칸 아래에 보인다
+    await fill(user, desc, '가'.repeat(256));
+    await waitFor(() => expect(msg()).toBeInTheDocument());
+    expect(desc).toHaveAttribute('aria-invalid', 'true');
+    expect(create).toBeDisabled();
+
+    // 255자 — 문구가 사라지고 버튼이 켜진다
+    await fill(user, desc, '가'.repeat(255));
+    await waitFor(() => expect(msg()).not.toBeInTheDocument());
+    await waitFor(() => expect(create).toBeEnabled());
+
+    await user.click(create);
+    await waitFor(() => expect(post.calls).toHaveLength(1));
+    expect(post.calls[0].body).toMatchObject({ name: '테스트 카테고리', description: '가'.repeat(255) });
+  });
+
+  it('빈 목록의 「새 카테고리 만들기」 CTA 가 창을 열고 헤더 버튼으로 입력했던 이름은 비워져 있다 (WD-904)', async () => {
+    const { user } = renderCategories([listHandler([])]);
+    expect(await screen.findByText('카테고리가 없습니다.')).toBeInTheDocument();
+
+    // 헤더 버튼으로 열어 이름을 입력하고 취소한 뒤, 본문 CTA 로 다시 열면 폼이 초기화돼 있어야 한다
+    await user.click(headerCreateButton());
+    const first = await screen.findByRole('dialog');
+    await user.type(within(first).getByLabelText(/^이름/), '임시 이름');
+    await user.click(within(first).getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    await user.click(within(screen.getAllByRole('rowgroup')[1]).getByRole('button', { name: '새 카테고리 만들기' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('새 카테고리', { exact: true })).toBeInTheDocument();
+    expect(within(dialog).getByLabelText(/^이름/)).toHaveValue('');
+  });
+
+  it('쓰기 권한이 없으면 빈 목록에 「새 카테고리」 CTA 가 없다 (WD-904)', async () => {
+    // 권한 응답이 도착한 뒤에 판정해야 「CTA 없음」이 권한 로딩 전의 숨김이 아님을 보장한다
+    const perms = captureRequests('get', '/auth/me/permissions', () => HttpResponse.json(READ_ONLY));
+    const { queryClient } = renderCategories([perms.handler, listHandler([])], { permissions: READ_ONLY });
+
+    expect(await screen.findByText('카테고리가 없습니다.')).toBeInTheDocument();
+    await waitFor(() => expect(perms.calls.length).toBeGreaterThan(0));
+    await expectQueriesSettled(queryClient);
+    expect(screen.queryByRole('button', { name: '새 카테고리 만들기' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '새 카테고리' })).not.toBeInTheDocument();
+  });
+});
+
+describe('카테고리 관리 — 생성 실패(409·500)', () => {
+  const CONFLICT = 'Category name already exists: 행정';
+  const DUP = '이미 사용 중인 카테고리 이름입니다.';
+
+  it('중복 이름(409)이면 이름 칸에 인라인 오류를 붙이고 토스트·서버 문구는 띄우지 않으며 이름을 고치면 풀린다', async () => {
+    const post = captureRequests('post', '/dataset-categories', () => HttpResponse.json({ status: 409, error: 'Conflict', message: CONFLICT }, { status: 409 }));
+    const { user } = renderCategories([post.handler, listHandler()]);
+    await screen.findByRole('cell', { name: '소방 데이터' });
+    await user.click(headerCreateButton());
+    const dialog = await screen.findByRole('dialog');
+    const name = within(dialog).getByLabelText(/^이름/);
+    const create = within(dialog).getByRole('button', { name: '만들기' });
+
+    await user.type(name, '행정');
+    await user.click(create);
+
+    // 이름 칸에 인라인 오류가 붙고, 토스트는 뜨지 않는다
+    await waitFor(() => expect(name).toHaveAttribute('aria-invalid', 'true'));
+    expect(within(dialog).getByRole('alert')).toHaveTextContent(DUP);
+    await expectNoToast();
+    expect(dialog).toBeInTheDocument();
+    // 모킹한 409 본문의 message 가 화면 어디에도 나오지 않아야 한다
+    expect(screen.queryByText(CONFLICT)).not.toBeInTheDocument();
+
+    // 설명만 고치면 이름 칸 중복 오류가 남아 있으므로 「만들기」는 꺼진 채여야 한다(같은 이름 재전송 방지)
+    await user.type(within(dialog).getByLabelText('설명'), '행정 데이터');
+    expect(name).toHaveAttribute('aria-invalid', 'true');
+    expect(create).toBeDisabled();
+    expect(post.calls).toHaveLength(1);
+
+    // 이름을 고치면 인라인 오류가 사라지고 「만들기」가 다시 켜진다(onChange 재검증)
+    await fill(user, name, '행정2');
+    await waitFor(() => expect(name).not.toHaveAttribute('aria-invalid', 'true'));
+    expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument();
+    await waitFor(() => expect(create).toBeEnabled());
+
+    // 다시 중복 이름으로 오류를 만든 뒤 닫았다 열면 서버 오류가 남지 않아야 한다
+    await fill(user, name, '행정');
+    await user.click(create);
+    await waitFor(() => expect(name).toHaveAttribute('aria-invalid', 'true'));
+    await user.click(within(dialog).getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await user.click(headerCreateButton());
+    expect(within(await screen.findByRole('dialog')).getByLabelText(/^이름/)).not.toHaveAttribute('aria-invalid', 'true');
+  });
+
+  it('409 가 아닌 실패(500)는 토스트로 알리고 이름 칸 오류는 없다', async () => {
+    const post = captureRequests('post', '/dataset-categories', () => HttpResponse.json({}, { status: 500 }));
+    const { user } = renderCategories([post.handler, listHandler()]);
+    await screen.findByRole('cell', { name: '소방 데이터' });
+    await user.click(headerCreateButton());
+    const dialog = await screen.findByRole('dialog');
+
+    await user.type(within(dialog).getByLabelText(/^이름/), '행정');
+    await user.click(within(dialog).getByRole('button', { name: '만들기' }));
+
+    await findToast('카테고리 생성에 실패했습니다.');
+    expect(within(dialog).getByLabelText(/^이름/)).not.toHaveAttribute('aria-invalid', 'true');
+  });
+
+  it('요청이 도는 사이 이름을 고쳤으면 늦게 온 409 는 칸에 붙이지 않고 토스트로 알린다 (WD-905)', async () => {
+    const gate = createGate();
+    const post = captureRequests('post', '/dataset-categories', async () => {
+      await gate.promise;
+      return HttpResponse.json({ status: 409, error: 'Conflict', message: DUP }, { status: 409 });
+    });
+    const { user } = renderCategories([post.handler, listHandler()]);
+    await screen.findByRole('cell', { name: '소방 데이터' });
+    await user.click(headerCreateButton());
+    const dialog = await screen.findByRole('dialog');
+    const name = within(dialog).getByLabelText(/^이름/);
+    await user.type(name, '행정');
+    await user.click(within(dialog).getByRole('button', { name: '만들기' }));
+    await waitFor(() => expect(post.calls).toHaveLength(1));
+
+    try {
+      // 도는 사이 중복이 아닌 이름으로 고친 뒤 409 를 돌려준다
+      await fill(user, name, '행정2');
+    } finally {
+      gate.release();
+    }
+
+    // 실패는 토스트로 알리고, 지금 칸(행정2)에는 중복 오류를 붙이지 않아 「만들기」가 잠기지 않는다
+    await findToast(DUP);
+    expect(name).not.toHaveAttribute('aria-invalid', 'true');
+    expect(within(dialog).getByRole('button', { name: '만들기' })).toBeEnabled();
+  });
+});
+
+describe('카테고리 관리 — 수정 다이얼로그', () => {
+  it('편집 버튼으로 연 창에서 이름을 고쳐 수정하면 PUT payload 가 맞다', async () => {
+    const put = captureRequests('put', '/dataset-categories/1', () => HttpResponse.json({ id: 1, name: '수정된 소방 데이터', description: '수정된 설명' }));
+    const { user } = renderCategories([put.handler, listHandler()]);
+
+    await user.click(await screen.findByRole('button', { name: '소방 데이터 편집' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('카테고리 수정')).toBeInTheDocument();
+    await fill(user, within(dialog).getByLabelText(/^이름/), '수정된 소방 데이터');
+    await user.click(within(dialog).getByRole('button', { name: '수정' }));
+
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(put.calls[0].body).toMatchObject({ name: '수정된 소방 데이터' });
+  });
+
+  it('이름을 지우면 수정이 꺼진다 (이슈 #49 회귀)', async () => {
+    const { user } = renderCategories([listHandler()]);
+    await user.click(await screen.findByRole('button', { name: '소방 데이터 편집' }));
+    const dialog = await screen.findByRole('dialog');
+    const edit = within(dialog).getByRole('button', { name: '수정' });
+
+    // 처음에는 기존 이름이 채워져 있어 켜져 있다
+    expect(edit).toBeEnabled();
+    await user.clear(within(dialog).getByLabelText(/^이름/));
+    await waitFor(() => expect(edit).toBeDisabled());
+  });
+
+  it('이름 필수 표시가 보인다 (WD-809)', async () => {
+    const { user } = renderCategories([listHandler()]);
+    await user.click(await screen.findByRole('button', { name: '소방 데이터 편집' }));
+    const dialog = await screen.findByRole('dialog');
+
+    expect(dialog.querySelector('label[for="edit-name"]')).toHaveTextContent('이름*');
+    expect(within(dialog).getByRole('textbox', { name: '이름' })).toHaveAttribute('aria-required', 'true');
+  });
+
+  it('설명이 255자를 넘으면 칸 아래에 이유가 보이고 줄이면 사라진다 (WD-1340)', async () => {
+    const { user } = renderCategories([listHandler()]);
+    await user.click(await screen.findByRole('button', { name: '소방 데이터 편집' }));
+    const dialog = await screen.findByRole('dialog');
+    const desc = within(dialog).getByLabelText('설명');
+    const msg = () => within(dialog).queryByText('설명은 255자 이하여야 합니다.');
+    const edit = within(dialog).getByRole('button', { name: '수정' });
+
+    await fill(user, desc, '가'.repeat(300));
+    await waitFor(() => expect(msg()).toBeInTheDocument());
+    expect(desc).toHaveAttribute('aria-invalid', 'true');
+    expect(edit).toBeDisabled();
+
+    await fill(user, desc, '가'.repeat(100));
+    await waitFor(() => expect(msg()).not.toBeInTheDocument());
+    await waitFor(() => expect(edit).toBeEnabled());
+  });
+
+  it('중복 이름(409)이면 이름 칸에 인라인 오류를 붙이고 토스트는 띄우지 않으며, 닫았다 열면 기존 이름으로 돌아온다', async () => {
+    const conflict = 'Category name already exists: 운영';
+    const put = captureRequests('put', '/dataset-categories/1', () => HttpResponse.json({ status: 409, error: 'Conflict', message: conflict }, { status: 409 }));
+    const { user } = renderCategories([put.handler, listHandler()]);
+
+    await user.click(await screen.findByRole('button', { name: '소방 데이터 편집' }));
+    const dialog = await screen.findByRole('dialog');
+    const name = within(dialog).getByLabelText(/^이름/);
+    const edit = within(dialog).getByRole('button', { name: '수정' });
+    await fill(user, name, '운영');
+    await user.click(edit);
+
+    await waitFor(() => expect(name).toHaveAttribute('aria-invalid', 'true'));
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('이미 사용 중인 카테고리 이름입니다.');
+    await expectNoToast();
+    expect(screen.queryByText(conflict)).not.toBeInTheDocument();
+
+    // 설명만 고치면 이름 칸 중복 오류가 남아 있으므로 「수정」은 꺼진 채여야 한다
+    await fill(user, within(dialog).getByLabelText('설명'), '바뀐 설명');
+    expect(name).toHaveAttribute('aria-invalid', 'true');
+    expect(edit).toBeDisabled();
+
+    // 이름을 고치면 오류가 사라지고 「수정」이 다시 켜진다
+    await fill(user, name, '운영2');
+    await waitFor(() => expect(name).not.toHaveAttribute('aria-invalid', 'true'));
+    expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument();
+    await waitFor(() => expect(edit).toBeEnabled());
+
+    // 다시 중복 이름으로 오류를 만든 뒤 닫았다 열면 기존 이름이 채워지고 서버 오류는 남지 않는다(openEditDialog 의 reset)
+    await fill(user, name, '운영');
+    await user.click(edit);
+    await waitFor(() => expect(name).toHaveAttribute('aria-invalid', 'true'));
+    await user.click(within(dialog).getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: '소방 데이터 편집' }));
+    const reopened = within(await screen.findByRole('dialog')).getByLabelText(/^이름/);
+    expect(reopened).toHaveValue('소방 데이터');
+    expect(reopened).not.toHaveAttribute('aria-invalid', 'true');
+  });
+});
+
+describe('카테고리 관리 — 삭제', () => {
+  it('삭제 확인 창에서 확인하면 DELETE 요청이 나간다', async () => {
+    const del = captureRequests('delete', '/dataset-categories/1');
+    const { user } = renderCategories([del.handler, listHandler()]);
+
+    await user.click(await screen.findByRole('button', { name: '소방 데이터 삭제' }));
+    const alert = await screen.findByRole('alertdialog');
+    // 확인만으로는 아직 나가지 않는다
+    expect(del.calls).toHaveLength(0);
+    await user.click(within(alert).getByRole('button', { name: /삭제|확인/ }));
+
+    await waitFor(() => expect(del.calls).toHaveLength(1));
+    expect(del.calls[0].url.pathname).toBe('/api/v1/dataset-categories/1');
+  });
+});
+
+describe('카테고리 관리 — 검색·정렬', () => {
+  it('검색어로 거르고 일치 개수(1 / 3)를 낭독하며, 일치가 없으면 검색 빈 상태가 나오고 개수는 낭독하지 않으며, 지우면 3개로 돌아온다 (이슈 #75)', async () => {
+    const { user } = renderCategories([listHandler()]);
+    await screen.findByRole('cell', { name: '소방 데이터' });
+
+    await user.type(screen.getByLabelText('카테고리 검색'), '소방');
+    await waitFor(() => expect(screen.queryByRole('cell', { name: '통계 데이터' })).not.toBeInTheDocument());
+    expect(screen.getByRole('cell', { name: '소방 데이터' })).toBeInTheDocument();
+    expect(screen.queryByRole('cell', { name: '기타' })).not.toBeInTheDocument();
+    // 결과가 있을 때는 개수가 낭독된다
+    expect(screen.getByText('1 / 3')).toBeInTheDocument();
+    expect(screen.getByText('1 / 3')).not.toHaveAttribute('aria-hidden', 'true');
+
+    // 일치하지 않는 키워드 → 전체 빈 상태와 다른 검색 빈 상태
+    await fill(user, screen.getByLabelText('카테고리 검색'), '존재하지않는키워드xyz');
+    await searchEmpty('존재하지않는키워드xyz');
+    expect(screen.getByText('다른 키워드로 검색해 보세요.')).toBeInTheDocument();
+    // 0건이면 표 안 status 가 안내를 읽으므로 개수(0 / 3)는 낭독하지 않는다 — 두 번 읽힘 방지 (WD-815)
+    expect(screen.getByText('0 / 3')).toHaveAttribute('aria-hidden', 'true');
+
+    await user.click(screen.getByRole('button', { name: '검색어 지우기' }));
+    expect(await screen.findByText('3개')).toBeInTheDocument();
+  });
+
+  it('검색 0건이면 공용 검색 빈 상태와 「검색 초기화」를 보이고 누르면 전체 목록으로 돌아온다 (WD-904)', async () => {
+    const { user } = renderCategories([listHandler()]);
+    await screen.findByRole('cell', { name: '소방 데이터' });
+
+    // 앞뒤 공백은 다듬어 검색어로 보여준다
+    await user.type(screen.getByLabelText('카테고리 검색'), '  xyz  ');
+    await searchEmpty('xyz');
+    const table = screen.getByRole('table');
+    // 검색 0건에는 만들기 CTA 를 그리지 않는다(실제 0건일 때만)
+    expect(within(table).queryByRole('button', { name: '새 카테고리 만들기' })).not.toBeInTheDocument();
+
+    await user.click(within(table).getByRole('button', { name: '검색 초기화' }));
+    await waitFor(() => expect(screen.getByLabelText('카테고리 검색')).toHaveValue(''));
+    expect(await screen.findByRole('cell', { name: '소방 데이터' })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: '통계 데이터' })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: '기타' })).toBeInTheDocument();
+    expect(screen.getByText('3개')).toBeInTheDocument();
+  });
+
+  it('실제 0건에서 공백만 입력해도 검색 빈 상태가 나오지 않는다 (WD-904)', async () => {
+    const { user } = renderCategories([listHandler([])]);
+    expect(await screen.findByText('카테고리가 없습니다.')).toBeInTheDocument();
+
+    // 먼저 'xyz' 로 디바운스가 적용된 것(검색 빈 상태)을 확인한 뒤 공백만 넣는다 — 「바뀌지 않음」 단언이 공허하지 않게 한다
+    await user.type(screen.getByLabelText('카테고리 검색'), 'xyz');
+    await searchEmpty('xyz');
+    await fill(user, screen.getByLabelText('카테고리 검색'), '   ');
+
+    expect(await screen.findByText('카테고리가 없습니다.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '검색 초기화' })).not.toBeInTheDocument();
+    expect(within(screen.getAllByRole('rowgroup')[1]).getByRole('button', { name: '새 카테고리 만들기' })).toBeInTheDocument();
+  });
+
+  it('정렬 드롭다운으로 이름 오름·내림차순과 생성순(id) 오래된 순·최신 순을 바꾼다 (이슈 #75)', async () => {
+    const { user } = renderCategories([
+      listHandler([
+        { id: 5, name: '나카테고리', description: 'B' },
+        { id: 2, name: '가카테고리', description: 'A' },
+        { id: 9, name: '다카테고리', description: 'C' },
+      ]),
+    ]);
+    const sort = await screen.findByRole('combobox', { name: '정렬 기준' });
+    await screen.findByRole('cell', { name: '가카테고리' });
+
+    // 기본값: 이름 오름차순
+    expect(nameOrder()).toEqual(['가카테고리', '나카테고리', '다카테고리']);
+    await chooseOption(user, sort, '이름 (내림차순)');
+    await waitFor(() => expect(nameOrder()).toEqual(['다카테고리', '나카테고리', '가카테고리']));
+    // 생성순 (오래된 순) = id asc → id 2, 5, 9
+    await chooseOption(user, sort, '생성순 (오래된 순)');
+    await waitFor(() => expect(nameOrder()).toEqual(['가카테고리', '나카테고리', '다카테고리']));
+    // 생성순 (최신 순) = id desc → id 9, 5, 2
+    await chooseOption(user, sort, '생성순 (최신 순)');
+    await waitFor(() => expect(nameOrder()).toEqual(['다카테고리', '나카테고리', '가카테고리']));
+  });
+});
+
+describe('카테고리 관리 — 조회 실패 (WD-1035)', () => {
+  it('조회가 실패하면 오류 행과 다시 시도가 보이고 「카테고리가 없습니다」·개수는 그리지 않는다', async () => {
+    renderCategories([listHandler({ message: '서버 오류' }, 500)]);
+
+    expect(await screen.findByRole('button', { name: '다시 시도' })).toBeInTheDocument();
+    expect(screen.getByText('서버 오류')).toBeInTheDocument();
+    expect(screen.queryByText('카테고리가 없습니다.')).not.toBeInTheDocument();
+    expect(screen.queryByText(COUNT)).not.toBeInTheDocument();
+  });
+
+  it('실패 뒤 다시 시도가 성공하면 행과 개수가 보이고 다시 시도 버튼은 사라진다', async () => {
+    let ok = false;
+    const list = captureRequests('get', '/dataset-categories', () =>
+      ok
+        ? HttpResponse.json([createCategory({ id: 1, name: '다시 받은 카테고리' })])
+        : HttpResponse.json({ message: '서버 오류' }, { status: 500 }),
+    );
+    const { user } = renderCategories([list.handler]);
+    const retry = await screen.findByRole('button', { name: '다시 시도' });
+
+    ok = true;
+    const before = list.calls.length;
+    await user.click(retry);
+
+    await waitFor(() => expect(list.calls.length).toBeGreaterThan(before));
+    expect(await screen.findByText('다시 받은 카테고리')).toBeInTheDocument();
+    expect(screen.getByText('1개')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '다시 시도' })).not.toBeInTheDocument();
+  });
+
+  it('첫 로딩 중에는 「0개」 를 그리지 않고 받은 뒤 개수를 보인다 (WD-1035 리뷰)', async () => {
+    const gate = createGate();
+    const list = captureRequests('get', '/dataset-categories', async () => {
+      await gate.promise;
+      return HttpResponse.json([createCategory({ id: 1, name: '받은 카테고리' })]);
+    });
+    renderCategories([list.handler]);
+    await waitFor(() => expect(list.calls.length).toBeGreaterThan(0));
+
+    try {
+      // 응답을 붙잡은 동안(스켈레톤) 개수가 없어야 한다 — 「0개」 가 거짓 개수로 읽히지 않게
+      expect(screen.queryByText(COUNT)).not.toBeInTheDocument();
+    } finally {
+      gate.release();
+    }
+    expect(await screen.findByText('받은 카테고리')).toBeInTheDocument();
+    expect(screen.getByText('1개')).toBeInTheDocument();
+  });
+
+  it('403 은 다시 시도 없이 권한 안내만 보이고 개수는 그리지 않는다', async () => {
+    renderCategories([listHandler({ message: '권한이 없습니다' }, 403)]);
+
+    expect(await screen.findByText('카테고리 목록을 볼 권한이 없습니다. 관리자에게 권한을 요청하세요.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '다시 시도' })).not.toBeInTheDocument();
+    expect(screen.queryByText(COUNT)).not.toBeInTheDocument();
+  });
+});
+
+/**
+ * 낡은 목록 배너 (WD-1393) — E2E list-stale-banner.spec.ts 에서 옮김.
+ * 새 카테고리를 만들면 목록이 무효화돼 재조회되므로, 그 재조회 GET 만 실패시켜 「보이는 행이 있는 채 재조회 실패」를 만든다.
+ * 남긴 것: 다시 시도 뒤 초점(@input), 오프라인에서 멈춘 조회(@platform).
+ */
+describe('낡은 목록 배너 — 카테고리 (WD-1393)', () => {
+  const BANNER_TEXT = '목록을 새로 불러오지 못했습니다.';
+  type Mode = 'ok' | 500 | 403;
+
+  /** 카테고리 GET 의 응답 모드를 시험 중간에 바꿀 수 있게 붙잡는다 — firstEmpty 면 정상일 때도 빈 목록 */
+  function mockCategories(opts: { firstEmpty?: boolean } = {}) {
+    const state = { mode: 'ok' as Mode };
+    const list = captureRequests('get', '/dataset-categories', () => {
+      if (state.mode === 'ok') return HttpResponse.json(opts.firstEmpty ? [] : createCategories());
+      return HttpResponse.json({ message: '실패' }, { status: state.mode });
+    });
+    const post = captureRequests('post', '/dataset-categories', () => HttpResponse.json(createCategory({ id: 99, name: '신규' })));
+    return { state, list, post };
+  }
+
+  /** 새 카테고리를 만들어 목록 무효화(재조회)를 일으킨다 */
+  async function createViaDialog(user: ScreenResult['user']) {
+    await user.click(headerCreateButton());
+    const dialog = await screen.findByRole('dialog');
+    await user.type(within(dialog).getByLabelText(/^이름/), '신규');
+    await user.click(within(dialog).getByRole('button', { name: '만들기' }));
+  }
+
+  /** 낡은 목록 배너(role=status) — 문구로 찾는다 */
+  const banner = (text = BANNER_TEXT) => screen.queryAllByRole('status').find((s) => s.textContent?.includes(text));
+
+  it('보이는 행이 있는 채 재조회가 실패하면 배너가 뜨고 행은 남는다', async () => {
+    const m = mockCategories();
+    const { user } = renderCategories([m.post.handler, m.list.handler]);
+    await screen.findByRole('cell', { name: '소방 데이터' });
+
+    m.state.mode = 500;
+    await createViaDialog(user);
+
+    await waitFor(() => expect(banner()).toBeDefined());
+    expect(within(banner() as HTMLElement).getByRole('button', { name: '다시 시도' })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: '소방 데이터' })).toBeInTheDocument();
+  });
+
+  it('403 재조회 실패는 다시 시도 없이 권한 안내 배너로 남는다', async () => {
+    const m = mockCategories();
+    const { user } = renderCategories([m.post.handler, m.list.handler]);
+    await screen.findByRole('cell', { name: '소방 데이터' });
+
+    m.state.mode = 403;
+    await createViaDialog(user);
+
+    // 403 은 다시 해도 같으므로 「다시 시도」 없이 권한 안내만 남긴다 — 낡은 행이 최신처럼 보이지 않게
+    await waitFor(() => expect(banner('목록을 새로 불러올 권한이 없습니다.')).toBeDefined());
+    expect(within(banner('목록을 새로 불러올 권한이 없습니다.') as HTMLElement).queryByRole('button', { name: '다시 시도' })).not.toBeInTheDocument();
+    expect(banner()).toBeUndefined();
+    expect(screen.getByRole('cell', { name: '소방 데이터' })).toBeInTheDocument();
+  });
+
+  it('빈 목록의 재조회가 실패하면 배너 없이 오류 행이 빈 상태 문구를 대신하고, 다시 시도는 실제로 재조회한다 (WD-1422)', async () => {
+    const m = mockCategories({ firstEmpty: true });
+    const { user } = renderCategories([m.post.handler, m.list.handler]);
+    expect(await screen.findByText('카테고리가 없습니다.')).toBeInTheDocument();
+
+    m.state.mode = 500;
+    await createViaDialog(user);
+
+    // 캐시된 [] 위 재조회 실패 — 보이는 행이 없으니 배너가 아니라 오류 행. 「없습니다」만 남으면 0건으로 오해된다
+    await waitFor(() => expect(screen.getByRole('button', { name: '다시 시도' })).toBeInTheDocument());
+    expect(banner()).toBeUndefined();
+    expect(screen.queryByText('카테고리가 없습니다.')).not.toBeInTheDocument();
+    expect(await screen.findByRole('alert')).toHaveTextContent('실패');
+
+    // 「다시 시도」를 누르면 실제로 목록 GET 이 한 번 더 나간다 — 버튼이 장식이 아님
+    const before = m.list.calls.length;
+    await user.click(screen.getByRole('button', { name: '다시 시도' }));
+    await waitFor(() => expect(m.list.calls.length).toBeGreaterThan(before));
+    expect(await screen.findByRole('alert')).toHaveTextContent('실패');
+    expect(screen.getByRole('button', { name: '다시 시도' })).toBeInTheDocument();
+  });
+});

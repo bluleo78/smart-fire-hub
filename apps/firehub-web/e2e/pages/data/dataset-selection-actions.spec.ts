@@ -12,10 +12,10 @@ test.beforeEach(async ({ authenticatedPage: page }) => {
 /**
  * 데이터셋 데이터 탭 — SelectionActionBar 비파괴 액션 (이슈 #83)
  *
- * 다중 선택 후 액션 바에 "선택 해제" / "선택 행 CSV 내보내기" 버튼이 노출되는지,
- * 클릭 시 정상 동작하는지(선택 초기화, CSV 다운로드 트리거) 검증한다.
+ * 선택 행 CSV 내보내기(다운로드 트리거·파일 내용)를 검증한다. 다운로드는 브라우저 몫이라 E2E(@platform)에 남겼다.
+ * 액션 바 노출·선택 해제는 vitest 로 옮겼다(WD-1436 — src/pages/data/tabs/DatasetDataTab.test.tsx).
  */
-test.describe('데이터셋 데이터 탭 — 선택 액션 바', () => {
+test.describe('데이터셋 데이터 탭 — 선택 액션 바', { tag: '@platform' }, () => {
   const datasetDetail = createDatasetDetail({
     id: 1,
     rowCount: 3,
@@ -71,33 +71,6 @@ test.describe('데이터셋 데이터 탭 — 선택 액션 바', () => {
       },
     );
   }
-
-  test('선택 후 비파괴 액션 버튼 노출 + 선택 해제 클릭 시 액션 바 사라짐', async ({
-    authenticatedPage: page,
-  }) => {
-    await setupMocks(page);
-
-    await page.goto('/data/datasets/1?tab=data');
-    await expect(page.getByRole('heading', { name: '테스트 데이터셋' })).toBeVisible({ timeout: 10000 });
-    await page.getByRole('tab', { name: '데이터' }).click();
-    await expect(page.getByText('Alice')).toBeVisible();
-
-    // 전체 선택 → 액션 바 표시
-    await page.getByRole('checkbox', { name: '전체 선택' }).click();
-    await expect(page.getByText(/개 행 선택됨/)).toBeVisible({ timeout: 5000 });
-
-    // 비파괴 액션 버튼 노출 검증
-    const exportBtn = page.getByRole('button', { name: '선택 행 CSV 내보내기' });
-    const clearBtn = page.getByRole('button', { name: '선택 해제' });
-    await expect(exportBtn).toBeVisible();
-    await expect(clearBtn).toBeVisible();
-    // 파괴 액션도 함께 유지
-    await expect(page.getByRole('button', { name: '삭제', exact: true })).toBeVisible();
-
-    // 선택 해제 클릭 → 액션 바 사라짐
-    await clearBtn.click();
-    await expect(page.getByText(/개 행 선택됨/)).not.toBeVisible({ timeout: 3000 });
-  });
 
   test('선택 행 CSV 내보내기 클릭 시 다운로드 트리거 + 헤더와 데이터 행 포함', async ({
     authenticatedPage: page,

@@ -18,7 +18,7 @@ import { expectNoHorizontalOverflow } from '../../fixtures/long-unbroken-name';
  *
  * 높이에는 단언을 결합하지 않는다 — 폭·줄·가로 스크롤만 본다.
  */
-test.describe('데이터셋 목록 — 검색 칸 최소 폭 (WD-1206)', () => {
+test.describe('데이터셋 목록 — 검색 칸 최소 폭 (WD-1206)', { tag: '@layout' }, () => {
   const datasets = [
     createDataset({ id: 1, name: '가스 누출 데이터셋' }),
     createDataset({ id: 2, name: '나무 화재 데이터셋' }),

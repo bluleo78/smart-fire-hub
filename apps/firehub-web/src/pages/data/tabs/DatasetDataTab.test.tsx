@@ -12,18 +12,23 @@
  *   「행 추가」는 섞이지 않는지, 초기화 뒤 초점이 검색 입력으로 돌아오는지(WD-985)
  *
  * useColumnStatsMap 은 rowCount: 0 이라 꺼지므로 stats 핸들이 없다.
+ *
+ * 아래 「데이터 탭 — 행 표시·검색·정렬·선택·삭제」 묶음(WD-1436)은 e2e/pages/data/dataset-data-tab.spec.ts·dataset-selection-actions.spec.ts 에서 옮겼다.
+ * 남긴 E2E: 대표 흐름 @wiring(dataset-data-tab), 확인 창 더블클릭 한 번만 삭제 @input(WD-522 — happy-dom 은 닫힘 애니메이션 동안 버튼이 남는 브라우저 동작이 없어 가드를 빼도 통과한다), 선택 행 CSV 내려받기 @platform(dataset-selection-actions),
+ * 표 폭·스크롤·툴팁 초점은 @layout·@input(dataset-data-tab-scroll·-scrollbar·-resize-tooltip).
  */
+import { EditorView } from '@codemirror/view';
 import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { renderScreen, type ScreenResult } from '@/test/renderScreen';
 
 import { createColumn, createDatasetDetail } from '../../../../e2e/factories/dataset.factory';
 import { createGate, permissionsHandler } from '../../admin/adminShared.test-helpers';
+import { API,captureRequests, expectNoRequest, renderDataTabScreen, stubVirtualizerSize } from '../dataTest.test-helpers';
 import { DatasetDataTab } from './DatasetDataTab';
 
-const API = '/api/v1';
 
 /** 0행 데이터셋의 열 — 데이터 응답과 상세에 같은 값으로 넣어 표·머리글이 어긋나지 않게 한다 */
 const COLUMNS = [
@@ -217,5 +222,431 @@ describe('데이터 탭 빈 상태 EmptyState (WD-1507)', () => {
     // 목록 밖 액션(「행 추가」)과 섞이지 않게 빈 카드 안만 본다 — 툴바 버튼은 카드 밖이라 잡히지 않는다
     expect(within(card as HTMLElement).queryByRole('button', { name: '행 추가' })).not.toBeInTheDocument();
     expect(within(card as HTMLElement).getByRole('button', { name: '검색 초기화' })).toBeInTheDocument();
+  });
+});
+
+describe('데이터 탭 — 행 표시·검색·정렬·선택·삭제 (WD-1436)', () => {
+  // 가상화 표가 happy-dom 에서 행을 그리게 크기를 돌린다 — 크기·위치 단언은 하지 않는다
+  let restoreSize: () => void;
+  beforeEach(() => {
+    restoreSize = stubVirtualizerSize();
+  });
+  afterEach(() => {
+    restoreSize();
+  });
+
+  /** 숫자·텍스트 열 세 개 — id(PK)·이름·금액 */
+  const dataset = createDatasetDetail({
+    id: 1,
+    rowCount: 3,
+    columns: [
+      createColumn({ id: 1, columnName: 'id', displayName: 'ID', dataType: 'INTEGER', isPrimaryKey: true }),
+      createColumn({ id: 2, columnName: 'name', displayName: '이름', dataType: 'TEXT', isPrimaryKey: false, columnOrder: 1 }),
+      createColumn({ id: 3, columnName: 'amount', displayName: '금액', dataType: 'INTEGER', isPrimaryKey: false, columnOrder: 2 }),
+    ],
+  });
+  const ROWS = [
+    { _id: 101, id: 1, name: 'Alice', amount: 10 },
+    { _id: 102, id: 2, name: 'Bob', amount: 20 },
+    { _id: 103, id: 3, name: 'Carol', amount: 30 },
+  ];
+
+  /** 선택 바(「N개 행 선택됨」 줄)에서 버튼을 찾는다 */
+  const barButton = (name: string) =>
+    within(screen.getByText(/개 행 선택됨/).parentElement as HTMLElement).getByRole('button', { name });
+
+  /** 데이터 조회를 가로채 쿼리(검색·정렬)를 모두 기록하고, rows 를 돌려준다 */
+  function dataCalls(rows: Record<string, unknown>[] = ROWS, filter?: (url: URL) => Record<string, unknown>[]) {
+    return captureRequests('get', '/datasets/1/data', ({ url }) => {
+      const picked = filter ? filter(url) : rows;
+      return HttpResponse.json({
+        columns: dataset.columns,
+        rows: picked,
+        page: 0,
+        size: 50,
+        totalElements: picked.length,
+        totalPages: 1,
+      });
+    });
+  }
+
+  it('상세의 행 수(rowCount)가 있어도 데이터 조회가 0건이면 빈 상태 메시지가 표시된다', async () => {
+    // rowCount=3 이므로 상세 기준이 아니라 데이터 응답(totalElements=0)을 따라 렌더링한다
+    renderDataTabScreen(dataset, []);
+
+    expect(await screen.findByText(TITLE)).toBeInTheDocument();
+  });
+
+  it('데이터 검색 입력은 디바운스 뒤 /data 에 search 파라미터로 전달되고 결과가 좁혀진다', async () => {
+    const data = dataCalls(ROWS, (url) => (url.searchParams.get('search') === 'Alice' ? [ROWS[0]] : ROWS));
+    const { user } = renderDataTabScreen(dataset, ROWS, { handlers: [data.handler] });
+    expect(await screen.findByText('Bob')).toBeInTheDocument();
+
+    await user.type(screen.getByPlaceholderText('데이터 검색...'), 'Alice');
+
+    await waitFor(() => expect(screen.queryByText('Bob')).not.toBeInTheDocument());
+    expect(await screen.findByText('Alice')).toBeInTheDocument();
+    expect(data.calls.some((c) => c.url.searchParams.get('search') === 'Alice')).toBe(true);
+  });
+
+  it('컬럼 헤더 미니 차트를 누르면 ColumnStats 팝오버가 열리고 Escape 로 닫힌다', async () => {
+    const stats = [
+      {
+        columnName: 'name', dataType: 'TEXT', totalCount: 3, nullCount: 0, nullPercent: 0, distinctCount: 3,
+        minValue: null, maxValue: null, avgValue: null, sampled: false,
+        topValues: [{ value: 'Alice', count: 1 }, { value: 'Bob', count: 1 }, { value: 'Carol', count: 1 }],
+      },
+    ];
+    const { user } = renderDataTabScreen(dataset, ROWS, {
+      handlers: [http.get(`${API}/datasets/1/stats`, () => HttpResponse.json(stats))],
+    });
+    await screen.findByText('Alice');
+
+    // 첫 미니차트(name 컬럼 TEXT)의 제목으로 찾는다
+    await user.click((await screen.findAllByTitle('클릭하여 통계 보기'))[0]);
+
+    // Popover 내용: Top values 라벨과 최빈값
+    expect(await screen.findByText('Top values')).toBeInTheDocument();
+    expect(within(screen.getByRole('dialog')).getAllByText(/Alice|Bob|Carol/).length).toBeGreaterThan(0);
+
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByText('Top values')).not.toBeInTheDocument());
+  });
+
+  it('SQL 버튼으로 SQL 편집기를 연다', async () => {
+    const { user } = renderDataTabScreen(dataset, [ROWS[0]]);
+    await screen.findByText('Alice');
+
+    await user.click(screen.getByRole('button', { name: /SQL/ }));
+
+    expect((await screen.findAllByRole('button', { name: /실행|Run/ }))[0]).toBeInTheDocument();
+  });
+
+  it('행을 고르면 선택 바가 뜨고, 삭제를 누르면 파괴 스타일 확인 창이 열린다', async () => {
+    const { user } = renderDataTabScreen(dataset, ROWS.slice(0, 2));
+    await screen.findByText('Alice');
+
+    await user.click(screen.getByRole('checkbox', { name: '행 1 선택' }));
+
+    // 선택 바 — "N개 행 선택됨" 과 「삭제」
+    expect(await screen.findByText(/개 행 선택됨/)).toBeInTheDocument();
+    await user.click(barButton('삭제'));
+
+    const alert = await screen.findByRole('alertdialog');
+    expect(within(alert).getByText('행 삭제 확인')).toBeInTheDocument();
+    // WD-13: className 흉내가 아니라 variant — data-variant 로 확인한다
+    expect(within(alert).getByRole('button', { name: '삭제' })).toHaveAttribute('data-variant', 'destructive');
+  });
+
+  it('컬럼 헤더 정렬 버튼을 누르면 sortBy·sortDir 파라미터로 다시 조회한다', async () => {
+    const data = dataCalls(ROWS.slice(0, 2));
+    const { user } = renderDataTabScreen(dataset, ROWS.slice(0, 2), { handlers: [data.handler] });
+    await screen.findByText('Alice');
+
+    // "이름" 컬럼 헤더 버튼(displayName='이름')
+    await user.click(screen.getAllByRole('button', { name: /이름/ })[0]);
+
+    // 도착할 때까지 기다린다(WD-257)
+    await waitFor(() => expect(data.calls.find((c) => c.url.searchParams.get('sortBy') === 'name')?.url.searchParams.get('sortDir')).toBe('ASC'));
+  });
+
+  it('정렬 중인 머리글에 aria-sort 로 방향을 알리고, 나머지 머리글은 none 이다 (WD-337)', async () => {
+    const { user } = renderDataTabScreen(dataset, ROWS.slice(0, 2));
+    // 정렬하면 다시 조회하는 동안 표가 다시 그려질 수 있어 요소를 쥐지 않고 매번 새로 찾는다
+    const nameHeader = () => screen.getByRole('columnheader', { name: /이름/ });
+    const idHeader = () => screen.getByRole('columnheader', { name: /^ID/ });
+    await screen.findByRole('columnheader', { name: /이름/ });
+    // 정렬 전에는 모두 none
+    expect(nameHeader()).toHaveAttribute('aria-sort', 'none');
+    expect(idHeader()).toHaveAttribute('aria-sort', 'none');
+
+    // 한 번 → 오름차순, 두 번 → 내림차순. 다른 머리글은 none 그대로
+    await user.click(within(nameHeader()).getByRole('button'));
+    await waitFor(() => expect(nameHeader()).toHaveAttribute('aria-sort', 'ascending'));
+    expect(idHeader()).toHaveAttribute('aria-sort', 'none');
+    await user.click(within(nameHeader()).getByRole('button'));
+    await waitFor(() => expect(nameHeader()).toHaveAttribute('aria-sort', 'descending'));
+  });
+
+  // 회귀(#82): 보이지 않는 행이 선택 상태로 남아 있으면 "삭제" 클릭 시 의도치 않은 행까지 삭제될 수 있다
+  it('검색 필터를 바꾸면 이전에 선택된 행이 자동으로 해제된다 (refs #82)', async () => {
+    const data = dataCalls(ROWS, (url) => {
+      const search = url.searchParams.get('search') ?? '';
+      return search ? ROWS.filter((r) => r.name.includes(search)) : ROWS;
+    });
+    const { user } = renderDataTabScreen(dataset, ROWS, { handlers: [data.handler] });
+    await screen.findByText('Alice');
+
+    // 1) 행 1, 2 선택 → 액션바에 "2개 행 선택됨"
+    await user.click(screen.getByRole('checkbox', { name: '행 1 선택' }));
+    await user.click(screen.getByRole('checkbox', { name: '행 2 선택' }));
+    expect(await screen.findByText('2개 행 선택됨')).toBeInTheDocument();
+
+    // 2) 검색어 입력 → 디바운스 뒤 결과가 1행으로 줄어든다
+    await user.type(screen.getByPlaceholderText('데이터 검색...'), 'Carol');
+    await waitFor(() => expect(screen.queryByText('Alice')).not.toBeInTheDocument());
+    expect(await screen.findByText('Carol')).toBeInTheDocument();
+
+    // 3) 핵심: 선택된 행이 모두 초기화되어 액션바가 사라진다(보이지 않는 행 삭제 위험)
+    await waitFor(() => expect(screen.queryByText(/개 행 선택됨/)).not.toBeInTheDocument());
+    // 4) 남은 행의 체크박스도 해제 상태
+    expect(screen.getByRole('checkbox', { name: '행 1 선택' })).not.toBeChecked();
+  });
+
+  it('전체 선택을 누르면 모든 행이 선택되고, 선택 바에 비파괴 액션과 삭제가 함께 보인다', async () => {
+    const { user } = renderDataTabScreen(dataset, ROWS);
+    await screen.findByText('Alice');
+
+    await user.click(screen.getByRole('checkbox', { name: '전체 선택' }));
+
+    expect(await screen.findByText('3개 행 선택됨')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '선택 행 CSV 내보내기' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '선택 해제' })).toBeInTheDocument();
+    // 파괴 액션도 함께 유지
+    expect(screen.getByRole('button', { name: '삭제' })).toBeInTheDocument();
+
+    // 선택 해제 → 액션 바가 사라진다
+    await user.click(screen.getByRole('button', { name: '선택 해제' }));
+    await waitFor(() => expect(screen.queryByText(/개 행 선택됨/)).not.toBeInTheDocument());
+  });
+
+  // 회귀(#13): null DB 값은 'NULL' 텍스트가 아닌 dash 로 그린다
+  it('null 값은 NULL 텍스트가 아닌 dash(-)로 표시된다 (refs #13)', async () => {
+    renderDataTabScreen(dataset, [
+      { _id: 101, id: 1, name: 'Alice', amount: null },
+      { _id: 102, id: 2, name: null, amount: 20 },
+    ]);
+    await screen.findByText('Alice');
+
+    expect(screen.queryByText('NULL')).not.toBeInTheDocument();
+    // null 셀은 정확히 '-' 글자만 가진 셀이다(클래스 선택자 대신 셀 역할로 확인)
+    expect(screen.getAllByRole('cell', { name: '-' }).length).toBeGreaterThan(0);
+  });
+
+  // (#770) DATE/TIMESTAMP 에 JS Date 가 해석 못 하는 값(±infinity, BC, 연도 10000 등)이 한 행만 있어도
+  // formatCellValue 가 RangeError 를 던져 데이터 탭 전체가 에러 화면이 됐다.
+  it('±infinity·BC 등 파싱 불가 날짜가 있어도 탭이 렌더되고 원문이 표시된다 (#770)', async () => {
+    const dateDetail = createDatasetDetail({
+      id: 1,
+      rowCount: 4,
+      columns: [
+        createColumn({ id: 1, columnName: 'id', displayName: 'ID', dataType: 'INTEGER', isPrimaryKey: true }),
+        createColumn({ id: 2, columnName: 'label', displayName: '라벨', dataType: 'TEXT', columnOrder: 1 }),
+        createColumn({ id: 3, columnName: 'ts', displayName: '시각', dataType: 'TIMESTAMP', columnOrder: 2 }),
+        createColumn({ id: 4, columnName: 'd', displayName: '일자', dataType: 'DATE', columnOrder: 3 }),
+      ],
+    });
+    const rows = [
+      { _id: 101, id: 1, label: 'normal', ts: '2024-05-01T01:00:00.000+00:00', d: '2024-05-01' },
+      // 현재 API(#769 미수정) 응답 형태
+      { _id: 102, id: 2, label: 'cur-neg-inf', ts: '-292269054-12-02T23:00:00.000+00:00', d: '0000-01-01' },
+      { _id: 103, id: 3, label: 'cur-bc', ts: '-0043-03-15T01:00:00.000+00:00', d: '2024-02-30' },
+      // #769 이후 예상되는 PG 원문 형태
+      { _id: 104, id: 4, label: 'pg-raw', ts: '0044-03-15 10:00:00 BC', d: 'infinity' },
+    ];
+    const { user } = renderDataTabScreen(dateDetail, rows);
+
+    // 탭 전체 에러 화면이 아니어야 한다
+    expect(await screen.findByRole('heading', { name: /데이터 \(4행\)/ })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: '페이지를 불러오는 중 문제가 발생했습니다' })).not.toBeInTheDocument();
+
+    // 파싱 불가 값은 원문 그대로 표시
+    const table = screen.getByRole('table');
+    for (const raw of [
+      '-292269054-12-02T23:00:00.000+00:00',
+      '0000-01-01',
+      '-0043-03-15T01:00:00.000+00:00',
+      '2024-02-30',
+      '0044-03-15 10:00:00 BC',
+      'infinity',
+    ]) {
+      expect(within(table).getByRole('cell', { name: raw })).toBeInTheDocument();
+    }
+
+    // 정상 행은 기존처럼 로케일 포맷(원문 ISO 문자열이 아님)
+    const normalRow = within(table).getAllByRole('row').find((r) => r.textContent?.includes('normal')) as HTMLElement;
+    expect(normalRow).toHaveTextContent('2024. 5. 1.');
+    expect(normalRow).not.toHaveTextContent('2024-05-01');
+
+    // SQL 편집기로 문제 행을 고칠 수 있어야 한다
+    await user.click(screen.getByRole('button', { name: /SQL/ }));
+    expect((await screen.findAllByRole('button', { name: /실행|Run/ }))[0]).toBeInTheDocument();
+  });
+
+  // (#774) 브라우저 시간대(서울)에 없는 벽시계 시각은 셀에 원문을 그대로 보인다 — vitest TZ 가 Asia/Seoul 로 고정이다
+  it('DST 공백·표준시 전환 시각은 셀에 원문 그대로, 정상 값은 기존처럼 로컬 포맷으로 보인다 (#774)', async () => {
+    const dstDataset = createDatasetDetail({
+      id: 1,
+      rowCount: 3,
+      columns: [
+        createColumn({ id: 1, columnName: 'label', displayName: 'label', dataType: 'TEXT', isPrimaryKey: false, isNullable: true, columnOrder: 0 }),
+        createColumn({ id: 2, columnName: 'ts', displayName: 'ts', dataType: 'TIMESTAMP', isPrimaryKey: false, isNullable: true, columnOrder: 1 }),
+      ],
+    });
+    renderDataTabScreen(dstDataset, [
+      { id: 1, label: 'dst', ts: '1988-05-08 02:30:00' },
+      { id: 2, label: 'std', ts: '1908-04-01 00:00:00' },
+      { id: 3, label: 'normal', ts: '2024-01-02T01:15:00.000+00:00' },
+    ]);
+    await screen.findByText('dst');
+
+    const rowOf = (label: string) => screen.getAllByRole('row').find((r) => within(r).queryByRole('cell', { name: label })) as HTMLElement;
+    // 수정 전에는 '1988. 5. 8. 오전 3:30' / '1908. 4. 1. 오전 12:02' 로 보였다
+    expect(within(rowOf('dst')).getByRole('cell', { name: '1988-05-08 02:30:00' })).toBeInTheDocument();
+    expect(within(rowOf('std')).getByRole('cell', { name: '1908-04-01 00:00:00' })).toBeInTheDocument();
+    expect(screen.queryByRole('cell', { name: /오전 3:30/ })).not.toBeInTheDocument();
+    // 정상 값(UTC 01:15 = 서울 10:15)은 기존 포맷 그대로
+    expect(within(rowOf('normal')).getByRole('cell', { name: '2024. 1. 2. 오전 10:15' })).toBeInTheDocument();
+  });
+
+  // (WD-101) NUMERIC(18,6)·BIGINT 값이 JSON 숫자로 오면 JS double 로 깎였다. 이제 API 는 정밀도를 잃는 값을 문자열로 보낸다.
+  it('정밀도를 잃는 소수·큰 정수 문자열 응답이 그리드와 편집 대화상자에 그대로 표시된다 (WD-101)', async () => {
+    const numericDetail = createDatasetDetail({
+      id: 1,
+      rowCount: 1,
+      columns: [
+        createColumn({ id: 1, columnName: 'label', displayName: '라벨', dataType: 'TEXT', isPrimaryKey: false, columnOrder: 0 }),
+        createColumn({ id: 2, columnName: 'price', displayName: '가격', dataType: 'DECIMAL', isPrimaryKey: false, columnOrder: 1 }),
+        createColumn({ id: 3, columnName: 'big', displayName: '큰수', dataType: 'INTEGER', isPrimaryKey: false, columnOrder: 2 }),
+        createColumn({ id: 4, columnName: 'small', displayName: '작은수', dataType: 'INTEGER', isPrimaryKey: false, columnOrder: 3 }),
+      ],
+    });
+    // 서버(DatasetRowValuesSerializer)가 보내는 모양: 소수·2^53 밖 정수는 문자열, 행 id·작은 정수는 숫자
+    const { user } = renderDataTabScreen(numericDetail, [
+      { id: 1, label: 'precise', price: '123456789012.123456', big: '9007199254740993', small: 5 },
+    ]);
+    const table = await screen.findByRole('table');
+
+    expect(await within(table).findByRole('cell', { name: '123456789012.123456' })).toBeInTheDocument();
+    expect(within(table).getByRole('cell', { name: '9007199254740993' })).toBeInTheDocument();
+    expect(within(table).getByRole('cell', { name: '5' })).toBeInTheDocument();
+    // 깎인 값이 어디에도 보이면 안 된다
+    expect(table).not.toHaveTextContent('123456789012.12346');
+    expect(table).not.toHaveTextContent('9007199254740992');
+
+    // 편집 대화상자도 같은 값으로 열려야 한다 — 행 id 가 숫자로 남아 있어야 편집 대상이 잡힌다
+    await user.dblClick(within(table).getByRole('cell', { name: 'precise' }));
+    expect(await within(await screen.findByRole('dialog')).findByRole('heading', { name: /행 편집 \(ID: 1\)/ })).toBeInTheDocument();
+    expect(document.querySelector('#edit-price')).toHaveValue('123456789012.123456');
+    expect(document.querySelector('#edit-big')).toHaveValue('9007199254740993');
+    expect(document.querySelector('#edit-small')).toHaveValue('5');
+  });
+
+  // (WD-104) SQL 탭 결과도 정밀도를 잃는 값을 문자열로(배열 원소 포함), 작은 정수는 숫자로 받는다 — 표시 회귀 가드
+  it('SQL 결과 표가 정밀도를 잃는 소수·큰 정수 문자열 응답을 그대로 표시한다 (WD-104)', async () => {
+    const execute = captureRequests('post', '/datasets/1/query', () =>
+      HttpResponse.json({
+        queryType: 'SELECT',
+        columns: ['price', 'big', 'total', 'wide', 'cnt', 'arr', 'missing'],
+        rows: [
+          {
+            price: '123456789012.123456',
+            big: '9007199254740993',
+            total: '9007199254740994',
+            wide: '12345678901234567890123',
+            cnt: 3,
+            arr: ['123456789012.123456', '1.5'],
+            missing: null,
+          },
+        ],
+        affectedRows: 1,
+        executionTimeMs: 4,
+        error: null,
+      }),
+    );
+    const { user } = renderDataTabScreen(dataset, [ROWS[0]], { handlers: [execute.handler] });
+    await screen.findByText('Alice');
+    await user.click(screen.getByRole('button', { name: /SQL/ }));
+
+    // WD-420: 코드 편집 칸에 접근 가능한 이름이 있다. 글자 입력은 편집기 상태를 직접 갱신한다(키 입력 흉내는 E2E 몫이 아니라 이 화면의 관심사가 아니다)
+    const editor = await screen.findByRole('textbox', { name: '데이터셋 SQL 쿼리 편집' });
+    const view = EditorView.findFromDOM(editor.closest('.cm-editor') as HTMLElement);
+    if (!view) throw new Error('편집기 상태를 찾지 못했다');
+    view.dispatch({ changes: { from: 0, insert: 'SELECT price FROM t' } });
+    await user.click(screen.getByRole('button', { name: '실행' }));
+    await waitFor(() => expect(execute.calls).toHaveLength(1));
+
+    // SQL 결과 표는 데이터 그리드와 구분하려고 헤더 이름으로 잡는다
+    const result = (await screen.findAllByRole('table')).find((tb) => within(tb).queryByRole('columnheader', { name: 'wide' })) as HTMLElement;
+    expect(result).toBeDefined();
+    for (const text of ['123456789012.123456', '9007199254740993', '9007199254740994', '12345678901234567890123', '3', '123456789012.123456,1.5', 'NULL']) {
+      expect(within(result).getByRole('cell', { name: text })).toBeInTheDocument();
+    }
+    // 깎인 값이 어디에도 보이면 안 된다
+    expect(result).not.toHaveTextContent('123456789012.12346');
+    expect(result).not.toHaveTextContent('9007199254740992');
+  });
+
+  // WD-1087: 서버는 한 번에 1000행까지만 지우는데 확인 창은 그대로 열려 400 이 났고, 토스트도 서버 이유 없이 「삭제에 실패했습니다.」였다.
+  describe('행 삭제 상한·서버 이유 (WD-1087)', () => {
+    /** 행 n개를 한 응답으로 주는 화면 + 삭제 POST 붙잡기 */
+    function openWithRows(count: number, respond?: () => Response) {
+      const rows = Array.from({ length: count }, (_, i) => ({ _id: 1000 + i, id: i + 1, name: `row${i + 1}`, amount: i }));
+      const del = captureRequests('post', '/datasets/1/data/delete', respond ?? (() => HttpResponse.json({ deletedCount: count })));
+      const view = renderDataTabScreen(dataset, rows, { handlers: [del.handler] });
+      return { ...view, del };
+    }
+    const confirmDelete = async (user: ReturnType<typeof renderDataTabScreen>['user']) => {
+      await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '삭제' }));
+    };
+
+    it('1000개를 넘게 고르면 확인 창이 상한을 알리고 삭제를 막는다', async () => {
+      const { user, del } = openWithRows(1001);
+      await screen.findByText('row1', { exact: true });
+      await user.click(screen.getByRole('checkbox', { name: '전체 선택' }));
+      await user.click(barButton('삭제'));
+
+      const dialog = await screen.findByRole('alertdialog');
+      expect(
+        within(dialog).getByText('한 번에 1000개 행까지 삭제할 수 있습니다. 지금 1001개를 선택했습니다 — 선택을 1000개 이하로 줄여 주세요.'),
+      ).toBeInTheDocument();
+      expect(within(dialog).getByRole('button', { name: '삭제' })).toBeDisabled();
+      // 꺼진 버튼이라 누를 수 없다 — 창을 여는 동안 삭제 요청이 나가지 않았는지 늦은 요청까지 본다
+      await expectNoRequest(del.calls);
+    });
+
+    it('정확히 1000개면 지금처럼 삭제된다', async () => {
+      const { user, del } = openWithRows(1000);
+      await screen.findByText('row1', { exact: true });
+      await user.click(screen.getByRole('checkbox', { name: '전체 선택' }));
+      await user.click(barButton('삭제'));
+      await confirmDelete(user);
+
+      expect(await screen.findByText('1000개 행이 삭제되었습니다.')).toBeInTheDocument();
+      expect(del.calls).toHaveLength(1);
+      expect((del.calls[0].body as { rowIds: number[] }).rowIds).toHaveLength(1000);
+    });
+
+    it('삭제가 400 이면 서버 이유를 토스트로 보인다', async () => {
+      const { user } = openWithRows(2, () =>
+        HttpResponse.json(
+          {
+            status: 400,
+            error: 'Bad Request',
+            message: '입력값이 올바르지 않습니다.',
+            errors: { rowIds: '삭제할 행을 1개 이상 1000개 이하로 선택하세요.' },
+            code: 'VALIDATION_FAILED',
+          },
+          { status: 400 },
+        ),
+      );
+      await screen.findByText('row1', { exact: true });
+      await user.click(screen.getByRole('checkbox', { name: '행 1 선택' }));
+      await user.click(screen.getByRole('checkbox', { name: '행 2 선택' }));
+      await user.click(barButton('삭제'));
+      await confirmDelete(user);
+
+      expect(await screen.findByText('삭제할 행을 1개 이상 1000개 이하로 선택하세요.')).toBeInTheDocument();
+    });
+
+    it('삭제가 본문 없는 500 이면 기본 문구를 보인다', async () => {
+      const { user } = openWithRows(2, () => new HttpResponse('', { status: 500 }));
+      await screen.findByText('row1', { exact: true });
+      await user.click(screen.getByRole('checkbox', { name: '행 1 선택' }));
+      await user.click(barButton('삭제'));
+      await confirmDelete(user);
+
+      expect(await screen.findByText('삭제에 실패했습니다.')).toBeInTheDocument();
+    });
   });
 });

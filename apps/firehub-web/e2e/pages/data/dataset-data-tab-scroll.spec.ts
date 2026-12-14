@@ -20,7 +20,7 @@ test.beforeEach(async ({ authenticatedPage: page }) => {
  * 핵심 단언은 "스크롤 가능한 세로 컨테이너가 정확히 하나"다. `main`이 조금이라도 넘치면
  * 그 순간 이중 스크롤이므로, 오버플로 0을 직접 확인한다.
  */
-test.describe('데이터 탭 스크롤 구조', () => {
+test.describe('데이터 탭 스크롤 구조', { tag: '@layout' }, () => {
   const datasetDetail = createDatasetDetail({
     id: 1,
     rowCount: 200,

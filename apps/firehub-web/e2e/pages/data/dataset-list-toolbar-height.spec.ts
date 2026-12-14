@@ -53,7 +53,7 @@ function expectRowsAligned(tops: Record<string, number>) {
  * WD-1207: 데이터셋 목록 필터 툴바 한 줄의 컨트롤 높이가 한 가지여야 한다.
  * 검색 input·4개 필터 Select 는 36px 인데 두 토글만 size="sm"(32px)이라 items-center 정렬로 위아래 어긋났다.
  */
-test.describe('데이터셋 목록 — 필터 툴바 높이 통일 (WD-1207)', () => {
+test.describe('데이터셋 목록 — 필터 툴바 높이 통일 (WD-1207)', { tag: '@layout' }, () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await grantDatasetPermissions(page);
     await mockApi(page, 'GET', '/api/v1/dataset-categories', []);

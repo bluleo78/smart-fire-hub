@@ -1,0 +1,1203 @@
+/**
+ * 데이터셋 상세 화면(DatasetDetailPage) 화면 시험 (WD-1436) — E2E 를 옮겼다.
+ *  - dataset-detail.spec.ts: 탭·?tab= URL 동기화, 뒤로 가기, 404 안내, 즐겨찾기(WD-388), 태그 추가·제거·되돌리기(WD-145·#530·#671·WD-242·WD-395 되돌리기),
+ *    지도 탭·상태 배지, 상태 변경, 복제 다이얼로그(WD-95), 정보 편집 떠나기 가드(#635).
+ *    남긴 것: 렌더링 대표 흐름(@wiring), WD-851 CPU 지연 경쟁(@platform), 즐겨찾기 별 크기·포커스 링·태그 제거 버튼 크기(@layout·@input).
+ *  - dataset-detail-shortcuts.spec.ts(5건 전부), dataset-detail-invalid-id.spec.ts(5건 전부), dataset-detail-direct-navigate-guard.spec.ts(7건 전부),
+ *    dataset-detail-not-found.spec.ts(목록 캐시 무효화 1건 제외 4건), dataset-status-note.spec.ts(서버 거절·길이 4건; 두 줄 줄임 2건은 @layout 으로 남김),
+ *    dataset-detail-readonly.spec.ts(권한별 진입점 전부).
+ * 상세는 데이터·검색·문서 탭까지 같은 화면이므로 화면당 파일 하나에 모은다.
+ */
+import { act, screen, waitFor, within } from '@testing-library/react';
+import { http, HttpResponse } from 'msw';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { recentDatasetsStorageKey } from '@/hooks/useRecentDatasets';
+
+import { createColumn, createDatasetDetail } from '../../../e2e/factories/dataset.factory';
+import { createDocument } from '../../../e2e/factories/document.factory';
+import { createSearchIndexStatus } from '../../../e2e/factories/search-index.factory';
+import { createPageResponse } from '../../../e2e/fixtures/api-mock';
+import { DATASET_WRITE_PERMISSIONS } from '../../../e2e/fixtures/dataset.fixture';
+import { chooseOption, createGate, fill, sleep } from '../admin/adminShared.test-helpers';
+import { API, captureRequests, datasetDetailHandlers, expectNoRequest, expectNoToast,expectQueriesSettled, renderDatasetDetail, stubVirtualizerSize } from './dataTest.test-helpers';
+
+
+/** 상세(id 1)를 올린다 — 기본 조회 핸들러 + 시험별 핸들러(먼저 본다) */
+function renderDetail(opts: Parameters<typeof renderDatasetDetail>[1] & { detail?: ReturnType<typeof createDatasetDetail> } = {}) {
+  const { detail, handlers = [], ...rest } = opts;
+  return renderDatasetDetail(1, { ...rest, handlers: [...handlers, ...datasetDetailHandlers(1, { detail })] });
+}
+
+/** 헤더 제목(데이터셋 이름)이 그려질 때까지 기다린다 */
+async function waitForHeading(name = '테스트 데이터셋') {
+  return screen.findByRole('heading', { name });
+}
+
+/** 「태그 추가」 팝오버를 열고 입력 칸을 돌려준다 */
+async function openTagInput(user: ReturnType<typeof renderDetail>['user']) {
+  await user.click(screen.getByTitle('태그 추가'));
+  return screen.findByPlaceholderText('태그 입력...');
+}
+
+beforeEach(() => {
+  localStorage.clear();
+});
+
+describe('데이터셋 상세 — 탭·URL', () => {
+  it('탭이 올바르게 렌더링되고 전환된다', async () => {
+    const { user } = renderDetail();
+    await waitForHeading();
+    for (const name of ['정보', '필드', '데이터', '이력']) {
+      expect(screen.getByRole('tab', { name })).toBeInTheDocument();
+    }
+    await user.click(screen.getByRole('tab', { name: '필드' }));
+    expect(screen.getByRole('tab', { name: '필드' })).toHaveAttribute('data-state', 'active');
+  });
+
+  it('?tab=data URL 파라미터로 직접 접근 시 데이터 탭이 활성화된다 (issue #14)', async () => {
+    renderDetail({ path: '/data/datasets/1?tab=data' });
+    await waitForHeading();
+    expect(screen.getByRole('tab', { name: '데이터' })).toHaveAttribute('data-state', 'active');
+    expect(screen.getByRole('tab', { name: '정보' })).toHaveAttribute('data-state', 'inactive');
+  });
+
+  it('?tab=columns URL 파라미터로 직접 접근 시 필드 탭이 활성화된다 (issue #14)', async () => {
+    renderDetail({ path: '/data/datasets/1?tab=columns' });
+    await waitForHeading();
+    expect(screen.getByRole('tab', { name: '필드' })).toHaveAttribute('data-state', 'active');
+  });
+
+  it('탭 클릭 시 URL ?tab= 파라미터가 동기화된다 — 기본 탭(정보)은 파라미터를 지운다', async () => {
+    const { user, location } = renderDetail();
+    await waitForHeading();
+    await user.click(screen.getByRole('tab', { name: '데이터' }));
+    await waitFor(() => expect(location()).toMatch(/[?&]tab=data/));
+    await user.click(screen.getByRole('tab', { name: '정보' }));
+    await waitFor(() => expect(location()).not.toMatch(/[?&]tab=/));
+  });
+
+  it('페이지 로드 후 URL ?tab= 파라미터 변경 시 activeTab 이 동기화된다 (issue #170)', async () => {
+    renderDetail();
+    await waitForHeading();
+    expect(screen.getByRole('tab', { name: '정보' })).toHaveAttribute('data-state', 'active');
+    // 외부 링크 클릭 시나리오 — 같은 화면 안에서 주소만 바뀐다
+    act(() => {
+      window.history.pushState({}, '', '/data/datasets/1?tab=data');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await waitFor(() => expect(screen.getByRole('tab', { name: '데이터' })).toHaveAttribute('data-state', 'active'));
+    expect(screen.getByRole('tab', { name: '정보' })).toHaveAttribute('data-state', 'inactive');
+  });
+
+  it('뒤로 가기 버튼을 누르면 목록 주소로 이동한다', async () => {
+    const { user, location } = renderDetail();
+    await waitForHeading();
+    await user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
+    await waitFor(() => expect(location()).toBe('/data/datasets'));
+  });
+
+  it('GEOMETRY 컬럼이 있는 데이터셋은 「지도」 탭을 표시하고, 없으면 표시하지 않는다', async () => {
+    const withGeom = createDatasetDetail({
+      id: 1,
+      columns: [
+        createColumn(),
+        createColumn({ id: 99, columnName: 'geom', displayName: 'Geometry', dataType: 'GEOMETRY', isPrimaryKey: false, columnOrder: 1 }),
+      ],
+    });
+    const first = renderDetail({ detail: withGeom });
+    await waitForHeading();
+    expect(screen.getByRole('tab', { name: '지도' })).toBeInTheDocument();
+    first.unmount();
+
+    renderDetail();
+    await waitForHeading();
+    expect(screen.queryByRole('tab', { name: '지도' })).not.toBeInTheDocument();
+  });
+});
+
+describe('데이터셋 상세 — 상태 배지', () => {
+  it('CERTIFIED 는 인증 배지와 상태 노트를, DEPRECATED 는 사용 중단 배지를 표시한다', async () => {
+    const first = renderDetail({ detail: createDatasetDetail({ id: 1, status: 'CERTIFIED', statusNote: '공식 인증 데이터셋' }) });
+    await waitForHeading();
+    expect(screen.getByText(/Certified/)).toBeInTheDocument();
+    expect(screen.getByText('공식 인증 데이터셋')).toBeInTheDocument();
+    first.unmount();
+
+    renderDetail({ detail: createDatasetDetail({ id: 1, status: 'DEPRECATED', statusNote: '더 이상 사용되지 않는 데이터셋' }) });
+    await waitForHeading();
+    expect(screen.getByText('Deprecated')).toBeInTheDocument();
+  });
+
+  it('TEMP 타입 데이터셋은 임시 배지를 표시한다', async () => {
+    renderDetail({ detail: createDatasetDetail({ id: 1, storageType: 'TABLE', originType: 'TEMP' }) });
+    await waitForHeading();
+    expect(screen.getAllByText('임시').length).toBeGreaterThan(0);
+  });
+
+  it('관리자 권한(dataset:write)이 있으면 상태 변경으로 CERTIFIED 를 저장하고, 취소하면 팝오버가 닫힌다', async () => {
+    const put = captureRequests('put', '/datasets/1/status', () => HttpResponse.json({ id: 1, status: 'CERTIFIED', statusNote: '공식 데이터셋' }));
+    const { user } = renderDetail({ handlers: [put.handler] });
+    await waitForHeading();
+
+    await user.click(screen.getByRole('button', { name: '상태 변경' }));
+    expect(await screen.findByText('데이터셋 상태 변경')).toBeInTheDocument();
+    // 취소 버튼 → 팝오버가 닫힌다
+    await user.click(screen.getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByText('데이터셋 상태 변경')).not.toBeInTheDocument());
+
+    await user.click(screen.getByRole('button', { name: '상태 변경' }));
+    await chooseOption(user, await screen.findByRole('combobox'), /인증됨|CERTIFIED/);
+    await fill(user, screen.getByPlaceholderText('상태 노트 (선택)'), '공식 데이터셋');
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(put.calls[0].body).toMatchObject({ status: 'CERTIFIED' });
+  });
+});
+
+describe('데이터셋 상세 — 즐겨찾기 원하는 상태 보내기 (WD-388)', () => {
+  it('빈 별을 누르면 PUT 으로 추가를 보내고(예전 POST 토글은 부르지 않는다), 서버 결과대로 안내한다', async () => {
+    const put = captureRequests('put', '/datasets/1/favorite', () => HttpResponse.json({ favorited: true }));
+    const post = captureRequests('post', '/datasets/1/favorite');
+    const { user } = renderDetail({ handlers: [put.handler, post.handler] });
+    await waitForHeading();
+
+    await user.click(screen.getByRole('button', { name: '즐겨찾기 추가' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(put.calls[0].url.pathname).toBe('/api/v1/datasets/1/favorite');
+    expect(await screen.findByText('즐겨찾기에 추가되었습니다.')).toBeInTheDocument();
+    await expectNoRequest(post.calls, 100);
+  });
+
+  it('채워진 별을 누르면 DELETE 로 해제를 보내고, 서버 결과대로 안내한다', async () => {
+    const del = captureRequests('delete', '/datasets/1/favorite', () => HttpResponse.json({ favorited: false }));
+    const { user } = renderDetail({ detail: createDatasetDetail({ id: 1, isFavorite: true }), handlers: [del.handler] });
+    await waitForHeading();
+
+    await user.click(screen.getByRole('button', { name: '즐겨찾기 해제' }));
+    await waitFor(() => expect(del.calls).toHaveLength(1));
+    expect(await screen.findByText('즐겨찾기 해제되었습니다.')).toBeInTheDocument();
+  });
+
+  it('안내 문구는 클릭 전 화면 값이 아니라 서버가 돌려준 결과를 따른다', async () => {
+    const put = captureRequests('put', '/datasets/1/favorite', () => HttpResponse.json({ favorited: false }));
+    const { user } = renderDetail({ handlers: [put.handler] });
+    await waitForHeading();
+
+    await user.click(screen.getByRole('button', { name: '즐겨찾기 추가' }));
+    expect(await screen.findByText('즐겨찾기 해제되었습니다.')).toBeInTheDocument();
+    expect(screen.queryByText('즐겨찾기에 추가되었습니다.')).not.toBeInTheDocument();
+  });
+});
+
+describe('데이터셋 상세 — 태그', () => {
+  it('태그 추가는 입력한 이름으로 POST 한다', async () => {
+    const post = captureRequests('post', '/datasets/1/tags', () => HttpResponse.json({ id: 1, tags: ['테스트', '샘플', '신규태그'] }));
+    const { user } = renderDetail({ handlers: [post.handler] });
+    await waitForHeading();
+    const input = await openTagInput(user);
+    await user.type(input, '신규태그{Enter}');
+    await waitFor(() => expect(post.calls).toHaveLength(1));
+    expect(post.calls[0].body).toMatchObject({ tagName: '신규태그' });
+  });
+
+  it('태그 입력창은 50자까지만 받는다 (#530)', async () => {
+    const { user } = renderDetail();
+    await waitForHeading();
+    const input = await openTagInput(user);
+    expect(input).toHaveAttribute('maxlength', '50');
+    await fill(user, input, '가'.repeat(100));
+    expect(input).toHaveValue('가'.repeat(50));
+  });
+
+  it('태그 추가 실패 시 백엔드 검증 메시지를 토스트로 보이고 고정 문구는 보이지 않는다 (#530)', async () => {
+    const post = captureRequests('post', '/datasets/1/tags', () => HttpResponse.json({ message: '태그 이름은 50자를 초과할 수 없습니다.' }, { status: 400 }));
+    const { user } = renderDetail({ handlers: [post.handler] });
+    await waitForHeading();
+    const input = await openTagInput(user);
+    await user.type(input, '신규태그{Enter}');
+    expect(await screen.findByText('태그 이름은 50자를 초과할 수 없습니다.')).toBeInTheDocument();
+    expect(screen.queryByText('태그 추가에 실패했습니다.')).not.toBeInTheDocument();
+  });
+
+  it('띄어쓰기·특수문자 태그는 입력창 아래에 사유를 보이고 요청을 보내지 않는다 (WD-145)', async () => {
+    const post = captureRequests('post', '/datasets/1/tags', () => new Response(null, { status: 201 }));
+    const { user } = renderDetail({ handlers: [post.handler] });
+    await waitForHeading();
+    const input = await openTagInput(user);
+    const hint = () => document.getElementById('tag-input-hint');
+    const HINT = '한글·영문·숫자·밑줄(_)·하이픈(-), 50자 이하';
+    expect(hint()).toHaveTextContent(HINT);
+
+    await user.type(input, '데이터 분석');
+    expect(hint()).toHaveTextContent(
+      '태그에는 한글·영문·숫자·밑줄(_)·하이픈(-)만 쓸 수 있습니다. 띄어쓰기는 밑줄(_)이나 하이픈(-)으로 바꿔 입력하세요.',
+    );
+    expect(input).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByRole('button', { name: '추가' })).toBeDisabled();
+
+    // Enter 로도 보내지 않는다 — 늦은 요청까지 기다려 본다
+    await user.type(input, '{Enter}');
+    await expectNoRequest(post.calls, 300);
+    expect(screen.queryByText('태그 추가에 실패했습니다.')).not.toBeInTheDocument();
+
+    // HTML 같은 특수문자도 같은 사유
+    await fill(user, input, '<b>x</b>');
+    expect(hint()).toHaveTextContent('만 쓸 수 있습니다');
+
+    // 밑줄로 바꾸면 안내가 돌아오고 추가할 수 있다
+    await fill(user, input, '데이터_분석');
+    expect(hint()).toHaveTextContent(HINT);
+    expect(input).not.toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByRole('button', { name: '추가' })).toBeEnabled();
+  });
+
+  it('밑줄·하이픈이 든 태그는 그대로 보낸다 (WD-145)', async () => {
+    const post = captureRequests('post', '/datasets/1/tags', () => new Response(null, { status: 201 }));
+    const { user } = renderDetail({ handlers: [post.handler] });
+    await waitForHeading();
+    const input = await openTagInput(user);
+    await user.type(input, 'fire-2026_통계');
+    await user.click(screen.getByRole('button', { name: '추가' }));
+    await waitFor(() => expect(post.calls).toHaveLength(1));
+    expect(post.calls[0].body).toEqual({ tagName: 'fire-2026_통계' });
+  });
+
+  it('서버가 중복(409)으로 거절하면 그 사유를 보인다 (WD-145)', async () => {
+    const post = captureRequests('post', '/datasets/1/tags', () =>
+      HttpResponse.json({ status: 409, error: 'Conflict', message: '이미 추가된 태그입니다: 신규태그' }, { status: 409 }),
+    );
+    const { user } = renderDetail({ handlers: [post.handler] });
+    await waitForHeading();
+    const input = await openTagInput(user);
+    await user.type(input, '신규태그{Enter}');
+    expect(await screen.findByText('이미 추가된 태그입니다: 신규태그')).toBeInTheDocument();
+    expect(screen.queryByText('태그 추가에 실패했습니다.')).not.toBeInTheDocument();
+  });
+
+  it('이미 추가된 태그를 입력하면 요청 없이 중복 안내를 보인다', async () => {
+    const post = captureRequests('post', '/datasets/1/tags');
+    const { user } = renderDetail({ handlers: [post.handler] });
+    await waitForHeading();
+    const input = await openTagInput(user);
+    await user.type(input, '테스트{Enter}');
+    expect(await screen.findByText(/이미 추가된 태그/)).toBeInTheDocument();
+    await expectNoRequest(post.calls, 300);
+  });
+
+  it('대소문자만 다른 태그도 중복으로 보고 요청하지 않는다 (#671)', async () => {
+    const post = captureRequests('post', '/datasets/1/tags', () => HttpResponse.json({ message: '중복 검사를 우회하여 addTag API가 호출되었습니다.' }, { status: 500 }));
+    const { user } = renderDetail({ detail: createDatasetDetail({ id: 1, tags: ['Test'] }), handlers: [post.handler] });
+    await waitForHeading();
+    const input = await openTagInput(user);
+    await user.type(input, 'test{Enter}');
+    expect(await screen.findByText(/이미 추가된 태그/)).toBeInTheDocument();
+    await expectNoRequest(post.calls, 300);
+  });
+
+  it('자동완성 제안을 누르면 그 이름으로 POST 한다', async () => {
+    const post = captureRequests('post', '/datasets/1/tags', () => HttpResponse.json({ id: 1, tags: ['테스트', '샘플'] }));
+    const { user } = renderDetail({
+      detail: createDatasetDetail({ id: 1, tags: ['테스트'] }),
+      handlers: [post.handler, http.get(API + '/datasets/tags', () => HttpResponse.json(['샘플', 'production']))],
+    });
+    await waitForHeading();
+    const input = await openTagInput(user);
+    await user.type(input, '샘');
+    await user.click(await screen.findByRole('button', { name: '샘플' }));
+    await waitFor(() => expect(post.calls).toHaveLength(1));
+    expect(post.calls[0].body).toMatchObject({ tagName: '샘플' });
+  });
+
+  it('기존 태그 X 버튼을 누르면 DELETE 를 보낸다', async () => {
+    const del = captureRequests('delete', '/datasets/1/tags/:tag'.replace(':tag', encodeURIComponent('테스트')), () => new Response(null, { status: 204 }));
+    const { user } = renderDetail({ handlers: [del.handler] });
+    await waitForHeading();
+    await user.click(screen.getByRole('button', { name: '테스트 태그 제거' }));
+    await waitFor(() => expect(del.calls).toHaveLength(1));
+  });
+
+  it('이미 지워진 태그를 제거하면 서버 사유를 보이고 상세를 다시 읽는다 (WD-242)', async () => {
+    const del = captureRequests('delete', '/datasets/1/tags/' + encodeURIComponent('테스트'), () =>
+      HttpResponse.json({ status: 404, error: 'Not Found', message: '태그를 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.' }, { status: 404 }),
+    );
+    // 상세 조회 횟수를 센다 — 실패 뒤 다시 읽는지 본다
+    const detailGets = captureRequests('get', '/datasets/1', () => HttpResponse.json(createDatasetDetail({ id: 1 })));
+    const { user } = renderDetail({ handlers: [del.handler, detailGets.handler] });
+    await waitForHeading();
+    expect(detailGets.calls).toHaveLength(1);
+
+    await user.click(screen.getByRole('button', { name: '테스트 태그 제거' }));
+    expect(await screen.findByText('태그를 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.')).toBeInTheDocument();
+    expect(screen.queryByText('태그 제거에 실패했습니다.')).not.toBeInTheDocument();
+    await waitFor(() => expect(detailGets.calls.length).toBeGreaterThan(1));
+  });
+
+  it('제거 토스트의 「되돌리기」를 누르면 같은 태그를 다시 추가한다 (WD-395)', async () => {
+    const del = captureRequests('delete', '/datasets/1/tags/' + encodeURIComponent('샘플'), () => new Response(null, { status: 204 }));
+    const post = captureRequests('post', '/datasets/1/tags', () => HttpResponse.json({ id: 1, tags: ['테스트', '샘플'] }));
+    const { user } = renderDetail({ handlers: [del.handler, post.handler] });
+    await waitForHeading();
+    await user.click(screen.getByRole('button', { name: '샘플 태그 제거' }));
+    expect(await screen.findByText('태그 "샘플" 제거')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '되돌리기' }));
+    await waitFor(() => expect(post.calls).toHaveLength(1));
+    expect(post.calls[0].body).toMatchObject({ tagName: '샘플' });
+    expect(await screen.findByText('태그 "샘플" 되돌림')).toBeInTheDocument();
+  });
+});
+
+describe('데이터셋 상세 — 복제 다이얼로그', () => {
+  it('복제 버튼으로 다이얼로그가 열리고 기본 이름·테이블명이 POST payload 로 전송된다', async () => {
+    const copy = createDatasetDetail({ id: 2, name: '테스트 데이터셋_copy', tableName: 'test_dataset_copy' });
+    const post = captureRequests('post', '/datasets/1/clone', () => HttpResponse.json(copy));
+    const { user } = renderDetail({ handlers: [post.handler, ...datasetDetailHandlers(2, { detail: copy })] });
+    await waitForHeading();
+
+    await user.click(screen.getByRole('button', { name: '복제' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(screen.getByRole('heading', { name: '데이터셋 복제' })).toBeInTheDocument();
+    // 기본값 — 이름에 "_copy" 접미사
+    expect(screen.getByRole('textbox', { name: '데이터셋 이름' })).toHaveValue('테스트 데이터셋_copy');
+
+    await user.click(within(dialog).getByRole('button', { name: '복제' }));
+    await waitFor(() => expect(post.calls).toHaveLength(1));
+    expect(post.calls[0].body).toMatchObject({ name: '테스트 데이터셋_copy', tableName: 'test_dataset_copy' });
+  });
+
+  it('테이블명에 대문자를 넣으면 유효성 오류가 보인다', async () => {
+    const { user } = renderDetail();
+    await waitForHeading();
+    await user.click(screen.getByRole('button', { name: '복제' }));
+    const dialog = await screen.findByRole('dialog');
+    await fill(user, screen.getByRole('textbox', { name: '테이블 이름' }), 'InvalidTable');
+    await user.click(within(dialog).getByRole('button', { name: '복제' }));
+    expect(await screen.findByText(/영소문자로 시작/)).toBeInTheDocument();
+  });
+
+  it('57자 테이블명은 메시지가 보이고 요청하지 않으며 56자는 요청한다 (WD-95)', async () => {
+    const copy = createDatasetDetail({ id: 2, name: '테스트 데이터셋_copy' });
+    const post = captureRequests('post', '/datasets/1/clone', () => HttpResponse.json(copy));
+    const { user } = renderDetail({ handlers: [post.handler, ...datasetDetailHandlers(2, { detail: copy })] });
+    await waitForHeading();
+    await user.click(screen.getByRole('button', { name: '복제' }));
+    const dialog = await screen.findByRole('dialog');
+    const tableName = screen.getByRole('textbox', { name: '테이블 이름' });
+
+    await fill(user, tableName, 't_' + 'x'.repeat(55));
+    await user.click(within(dialog).getByRole('button', { name: '복제' }));
+    expect(await screen.findByText('테이블명은 56자 이하여야 합니다')).toBeInTheDocument();
+    await expectNoRequest(post.calls, 300);
+
+    // 경계값 56자는 통과해 그대로 전송된다
+    const ok = 't_' + 'x'.repeat(54);
+    await fill(user, tableName, ok);
+    await user.click(within(dialog).getByRole('button', { name: '복제' }));
+    await waitFor(() => expect(post.calls).toHaveLength(1));
+    expect(post.calls[0].body).toMatchObject({ tableName: ok });
+  });
+});
+
+describe('데이터셋 상세 — 기본 정보 편집 미저장 변경 이탈 가드 (#635)', () => {
+  /** 「수정」으로 편집 모드에 들어가 설명을 고친다 */
+  async function startEditing(user: ReturnType<typeof renderDetail>['user'], text: string) {
+    await user.click(screen.getByRole('button', { name: '수정' }));
+    await fill(user, screen.getByLabelText('설명'), text);
+  }
+
+  it('설명을 고치고 저장하지 않은 채 「목록으로 돌아가기」를 누르면 이탈 확인이 뜨고, 「이탈」하면 목록으로 간다', async () => {
+    const { user, location } = renderDetail();
+    await waitForHeading();
+    await startEditing(user, '저장 안 한 변경된 설명');
+
+    await user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
+    expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
+    expect(screen.getByText('저장하지 않은 변경사항이 있습니다. 이탈하시겠습니까?')).toBeInTheDocument();
+    // 경고 없이 즉시 이동하지 않고 상세 페이지에 머문다
+    expect(location()).toBe('/data/datasets/1');
+
+    await user.click(screen.getByRole('button', { name: '이탈' }));
+    await waitFor(() => expect(location()).toBe('/data/datasets'));
+  });
+
+  it('편집 중이 아니면 「목록으로 돌아가기」는 확인 없이 즉시 이동한다', async () => {
+    const { user, location } = renderDetail();
+    await waitForHeading();
+    await user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
+    await waitFor(() => expect(location()).toBe('/data/datasets'));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('편집 중 다른 탭으로 전환하면 확인을 요구하고, 취소하면 편집 모드가 유지된다', async () => {
+    // happy-dom 에는 window.confirm 이 없어 spyOn 대신 전역을 바꿔 끼운다
+    const confirm = vi.fn().mockReturnValue(false);
+    vi.stubGlobal('confirm', confirm);
+    try {
+      const { user } = renderDetail();
+      await waitForHeading();
+      await startEditing(user, '탭 전환 테스트용 변경');
+
+      await user.click(screen.getByRole('tab', { name: '필드' }));
+      // Radix 탭은 누를 때 mousedown·focus 로 두 번 값을 바꾸려 해 확인이 한 번 이상 불린다 — 모두 같은 문구여야 한다
+      expect(confirm).toHaveBeenCalled();
+      for (const call of confirm.mock.calls) expect(call[0]).toContain('저장하지 않은 기본 정보 변경사항이 있습니다');
+      // 취소했으므로 여전히 「정보」 탭 + 편집 모드(입력값 보존)에 머문다
+      expect(screen.getByRole('tab', { name: '정보' })).toHaveAttribute('data-state', 'active');
+      expect(screen.getByLabelText('설명')).toHaveValue('탭 전환 테스트용 변경');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('저장 버튼으로 정상 저장하면 이탈 가드가 해제된다', async () => {
+    const put = captureRequests('put', '/datasets/1', () => HttpResponse.json(createDatasetDetail({ id: 1, description: '저장된 설명' })));
+    const { user, location } = renderDetail({ handlers: [put.handler] });
+    await waitForHeading();
+    await startEditing(user, '저장된 설명');
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    expect(await screen.findByText('데이터셋 정보가 업데이트되었습니다.')).toBeInTheDocument();
+    expect(put.calls).toHaveLength(1);
+
+    // 저장 완료 후에는 dirty 가 해제되어 확인 없이 즉시 이동한다
+    await user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
+    await waitFor(() => expect(location()).toBe('/data/datasets'));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+});
+
+describe('데이터셋 상세 — 직접 이동도 떠나기 가드를 거친다 (WD-1174)', () => {
+  /** 상세 GET 을 실패로 바꿀 수 있는 서버 — status 를 바꾸면 그 응답을 낸다(0 이면 정상) */
+  function openGuardDetail() {
+    const control = { status: 0 };
+    const tagPost = captureRequests('post', '/datasets/1/tags', () => HttpResponse.json({ id: 1, tags: ['신규태그'] }));
+    const detailGet = http.get(API + '/datasets/1', () =>
+      control.status
+        ? HttpResponse.json({ status: control.status, message: control.status === 404 ? '데이터셋을 찾을 수 없습니다' : '서버 오류' }, { status: control.status })
+        : HttpResponse.json(createDatasetDetail({ id: 1 })),
+    );
+    const view = renderDetail({ handlers: [tagPost.handler, detailGet] });
+    return { ...view, control };
+  }
+  const guardDialog = () => screen.findByRole('alertdialog', { name: '저장하지 않은 변경사항' });
+  const staleBanner = (re: RegExp) =>
+    waitFor(() => {
+      const found = screen.getAllByRole('status').find((el) => re.test(el.textContent ?? ''));
+      expect(found).toBeDefined();
+      return found as HTMLElement;
+    });
+  async function startEditing(user: ReturnType<typeof renderDetail>['user']) {
+    await user.click(screen.getByRole('button', { name: '수정' }));
+    await fill(user, screen.getByLabelText('설명'), '고친 설명');
+  }
+  /** 태그를 추가해 상세 재조회를 일으킨다 */
+  async function addTagToRefetch(user: ReturnType<typeof renderDetail>['user']) {
+    const input = await openTagInput(user);
+    await user.type(input, '신규태그{Enter}');
+  }
+
+  it('편집 중 「쿼리 작성」을 누르면 확인 창이 뜨고, 취소하면 상세에 남아 편집이 유지된다', async () => {
+    const { user, location } = openGuardDetail();
+    await waitForHeading();
+    await startEditing(user);
+    await user.click(screen.getByRole('button', { name: '쿼리 작성' }));
+    const dialog = await guardDialog();
+    await user.click(within(dialog).getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(location()).toMatch(/\/data\/datasets\/\d+$/);
+    expect(screen.getByLabelText('설명')).toHaveValue('고친 설명');
+  });
+
+  it('편집 중 「차트 만들기」에서 이탈을 고르면 차트 새로 만들기로 간다', async () => {
+    const { user, location } = openGuardDetail();
+    await waitForHeading();
+    await startEditing(user);
+    await user.click(screen.getByRole('button', { name: '차트 만들기' }));
+    const dialog = await guardDialog();
+    await user.click(within(dialog).getByRole('button', { name: '이탈' }));
+    await waitFor(() => expect(location()).toMatch(/\/analytics\/charts\/new/));
+  });
+
+  it('편집 중 재조회가 실패하면 토스트는 뜨고 바로 떠나지 않고 확인 창을 띄운다', async () => {
+    const { user, control, location } = openGuardDetail();
+    await waitForHeading();
+    await startEditing(user);
+    control.status = 500;
+    await addTagToRefetch(user);
+
+    expect(await screen.findByText(/데이터셋을 불러오지 못했습니다/)).toBeInTheDocument();
+    const dialog = await guardDialog();
+    expect(location()).toMatch(/\/data\/datasets\/\d+$/);
+
+    // 취소하면 상세에 남고 편집 중이던 값도 유지된다
+    await user.click(within(dialog).getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(location()).toMatch(/\/data\/datasets\/\d+$/);
+    expect(screen.getByLabelText('설명')).toHaveValue('고친 설명');
+  });
+
+  it('재조회 실패 확인 창에서 「취소」하면 낡은 데이터 안내가 남고, 편집을 끝내도 저절로 떠나지 않으며 안내의 「목록으로」로 간다', async () => {
+    const { user, control, location } = openGuardDetail();
+    await waitForHeading();
+    await startEditing(user);
+    control.status = 500;
+    await addTagToRefetch(user);
+    const dialog = await guardDialog();
+    await user.click(within(dialog).getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    const banner = await staleBanner(/최신 데이터셋 정보를 불러오지 못했습니다/);
+
+    // 편집을 끝내도(깨끗해져도) 저절로 떠나지 않는다 — 늦은 이동까지 기다려 본다
+    await user.click(screen.getByRole('button', { name: '취소' }));
+    await sleep(300);
+    expect(location()).toMatch(/\/data\/datasets\/\d+$/);
+
+    await user.click(within(banner).getByRole('button', { name: '목록으로' }));
+    await waitFor(() => expect(location()).toBe('/data/datasets'));
+  });
+
+  it('낡은 데이터 안내의 「다시 불러오기」가 실패하면 알리고, 성공하면 안내가 사라지며 편집 값은 남는다', async () => {
+    const { user, control } = openGuardDetail();
+    await waitForHeading();
+    await startEditing(user);
+    control.status = 500;
+    await addTagToRefetch(user);
+    await user.click(within(await guardDialog()).getByRole('button', { name: '취소' }));
+    const banner = await staleBanner(/최신 데이터셋 정보를 불러오지 못했습니다/);
+
+    // 다시 불러오기가 또 실패하면 그 사실을 알린다(실패 알림은 구간당 한 번이라 따로 알려야 한다)
+    await user.click(within(banner).getByRole('button', { name: '다시 불러오기' }));
+    expect(await screen.findByText('데이터셋을 다시 불러오지 못했습니다. 잠시 후 다시 시도하세요.')).toBeInTheDocument();
+    expect(banner).toBeInTheDocument();
+
+    control.status = 0;
+    await waitFor(() => expect(within(banner).getByRole('button', { name: '다시 불러오기' })).not.toHaveAttribute('aria-disabled', 'true'));
+    await user.click(within(banner).getByRole('button', { name: '다시 불러오기' }));
+    await waitFor(() => expect(banner).not.toBeInTheDocument());
+    expect(screen.getByLabelText('설명')).toHaveValue('고친 설명');
+  });
+
+  it('재조회가 404 면 삭제 안내를 띄우고 「다시 불러오기」는 두지 않는다', async () => {
+    const { user, control } = openGuardDetail();
+    await waitForHeading();
+    await startEditing(user);
+    control.status = 404;
+    await addTagToRefetch(user);
+    await user.click(within(await guardDialog()).getByRole('button', { name: '취소' }));
+
+    const banner = await staleBanner(/이 데이터셋은 삭제되었거나 볼 수 없게 되었습니다/);
+    expect(within(banner).queryByRole('button', { name: '다시 불러오기' })).not.toBeInTheDocument();
+    expect(within(banner).getByRole('button', { name: '목록으로' })).toBeInTheDocument();
+  });
+
+  it('깨끗한 상태에서 재조회가 실패하면 바로 목록으로 간다', async () => {
+    const { user, control, location } = openGuardDetail();
+    await waitForHeading();
+    control.status = 500;
+    await addTagToRefetch(user);
+    await waitFor(() => expect(location()).toBe('/data/datasets'));
+  });
+});
+
+describe('데이터셋 상세 — 차트/쿼리 단축 액션 (#98, WD-76)', () => {
+  /** 이동한 주소의 쿼리 파라미터 */
+  const params = (loc: string) => new URL('http://x' + loc).searchParams;
+
+  it('「쿼리 작성」은 datasetId/sql 파라미터로 쿼리 에디터로 이동한다', async () => {
+    const { user, location } = renderDetail();
+    await waitForHeading();
+    await user.click(screen.getByRole('button', { name: '쿼리 작성' }));
+    await waitFor(() => expect(location()).toMatch(/\/analytics\/queries\/new\?datasetId=1&sql=/));
+    expect(params(location()).get('datasetId')).toBe('1');
+    expect(params(location()).get('sql')).toContain('test_dataset');
+  });
+
+  it('「차트 만들기」는 queryId=adhoc·datasetId·sql 파라미터로 차트 빌더로 이동한다', async () => {
+    const { user, location } = renderDetail();
+    await waitForHeading();
+    await user.click(screen.getByRole('button', { name: '차트 만들기' }));
+    await waitFor(() => expect(location()).toMatch(/\/analytics\/charts\/new\?queryId=adhoc/));
+    expect(params(location()).get('queryId')).toBe('adhoc');
+    expect(params(location()).get('datasetId')).toBe('1');
+    expect(params(location()).get('sql')).toContain('test_dataset');
+  });
+
+  it('Tibero: 「쿼리 작성」은 스키마 한정 이름 + ROWNUM 으로, 「차트 만들기」도 Tibero 문법으로 prefill 한다', async () => {
+    const schema = { tables: [], dialect: 'TIBERO', schema: 'genia_t5' };
+    const expected = 'SELECT *\nFROM genia_t5.test_dataset\nWHERE ROWNUM <= 100';
+    const first = renderDetail({ handlers: [http.get(API + '/analytics/queries/schema', () => HttpResponse.json(schema))] });
+    await waitForHeading();
+    await first.user.click(screen.getByRole('button', { name: '쿼리 작성' }));
+    await waitFor(() => expect(first.location()).toMatch(/\/analytics\/queries\/new\?datasetId=1&sql=/));
+    expect(params(first.location()).get('sql')).toBe(expected);
+    expect(params(first.location()).get('sql')).not.toContain('LIMIT');
+    first.unmount();
+
+    window.history.replaceState(null, '', '/data/datasets/1');
+    const second = renderDetail({ handlers: [http.get(API + '/analytics/queries/schema', () => HttpResponse.json(schema))] });
+    await waitForHeading();
+    await second.user.click(screen.getByRole('button', { name: '차트 만들기' }));
+    await waitFor(() => expect(second.location()).toMatch(/\/analytics\/charts\/new\?queryId=adhoc/));
+    expect(params(second.location()).get('sql')).toBe(expected);
+  });
+
+  it('PG(dialect 없음): 기존 SQL 문자열을 그대로 유지한다', async () => {
+    const { user, location } = renderDetail();
+    await waitForHeading();
+    await user.click(screen.getByRole('button', { name: '쿼리 작성' }));
+    await waitFor(() => expect(location()).toMatch(/\/analytics\/queries\/new\?datasetId=1&sql=/));
+    expect(params(location()).get('sql')).toBe('SELECT * FROM test_dataset LIMIT 100');
+  });
+});
+
+describe('데이터셋 상세 — 존재하지 않는 ID (#96, WD-581)', () => {
+  const notFound = () => HttpResponse.json({ message: '데이터셋을 찾을 수 없습니다.' }, { status: 404 });
+  const heading = () => screen.queryByRole('heading', { name: '데이터셋을 찾을 수 없습니다.' });
+  /** 「최근 접근」 이력 저장 키 — 인증 컨텍스트의 사용자(1)·테넌트(1) 기준 */
+  const RECENT_KEY = recentDatasetsStorageKey(1, 1) as string;
+  const seedRecent = (items: { id: number; name: string; tableName: string }[]) =>
+    localStorage.setItem(RECENT_KEY, JSON.stringify(items.map((item) => ({ ...item, accessedAt: new Date().toISOString() }))));
+  const readRecentIds = () => (JSON.parse(localStorage.getItem(RECENT_KEY) ?? '[]') as { id: number }[]).map((d) => d.id);
+
+  it('404 면 주소를 그대로 두고 화면 안 안내를 보이며, 토스트는 없고 「목록으로」로 목록에 간다', async () => {
+    const { user, location } = renderDatasetDetail(999999, { handlers: [http.get(API + '/datasets/999999', notFound)] });
+    expect(await screen.findByRole('heading', { name: '데이터셋을 찾을 수 없습니다.' })).toBeInTheDocument();
+    // 주소가 그대로 남는다 — 목록으로 튕기지 않는다
+    expect(location()).toBe('/data/datasets/999999');
+    // 같은 내용의 토스트는 띄우지 않는다
+    await expectNoToast();
+
+    await user.click(screen.getByRole('button', { name: '목록으로' }));
+    await waitFor(() => expect(location()).toBe('/data/datasets'));
+    expect(heading()).not.toBeInTheDocument();
+  });
+
+  it('404 면 그 데이터셋은 「최근 접근」 이력에서 빠진다 (WD-390)', async () => {
+    seedRecent([
+      { id: 999999, name: '지워진 데이터셋', tableName: 'gone_ds' },
+      { id: 2, name: '데이터셋 2', tableName: 'dataset_2' },
+    ]);
+    renderDatasetDetail(999999, { handlers: [http.get(API + '/datasets/999999', notFound)] });
+    expect(await screen.findByRole('heading', { name: '데이터셋을 찾을 수 없습니다.' })).toBeInTheDocument();
+    await waitFor(() => expect(readRecentIds()).toEqual([2]));
+  });
+
+  it('404 데이터셋에서 다른 404 데이터셋으로 옮겨 가도 두 번째 것도 「최근 접근」에서 빠진다 (WD-581)', async () => {
+    seedRecent([
+      { id: 801, name: '지워진 1', tableName: 'gone_1' },
+      { id: 802, name: '지워진 2', tableName: 'gone_2' },
+      { id: 2, name: '데이터셋 2', tableName: 'dataset_2' },
+    ]);
+    renderDatasetDetail(801, {
+      handlers: [http.get(API + '/datasets/801', notFound), http.get(API + '/datasets/802', notFound)],
+    });
+    expect(await screen.findByRole('heading', { name: '데이터셋을 찾을 수 없습니다.' })).toBeInTheDocument();
+    await waitFor(() => expect(readRecentIds()).toEqual([802, 2]));
+
+    // 새로고침 없이(같은 페이지 컴포넌트 그대로) 다른 없는 데이터셋 주소로 옮긴다
+    act(() => {
+      window.history.pushState({}, '', '/data/datasets/802');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await waitFor(() => expect(readRecentIds()).toEqual([2]));
+  });
+
+  it('404 가 아닌 실패(500)는 다시 시도 안내 토스트 후 목록으로 이동하고 이력은 지우지 않는다 (WD-646)', async () => {
+    seedRecent([{ id: 5, name: '데이터셋 5', tableName: 'dataset_5' }]);
+    const { location } = renderDatasetDetail(5, {
+      handlers: [http.get(API + '/datasets/5', () => HttpResponse.json({ message: '서버 오류' }, { status: 500 }))],
+    });
+    // 일시적 실패에 「찾을 수 없습니다」는 거짓 안내다 — 다시 시도를 권하는 문구를 보인다
+    expect(await screen.findByText('데이터셋을 불러오지 못했습니다. 잠시 후 다시 시도하세요.')).toBeInTheDocument();
+    expect(screen.queryByText('데이터셋을 찾을 수 없습니다.')).not.toBeInTheDocument();
+    await waitFor(() => expect(location()).toBe('/data/datasets'));
+    expect(heading()).not.toBeInTheDocument();
+    // 일시적 실패는 「최근 접근」에서 빼지 않는다 (WD-390)
+    expect(readRecentIds()).toEqual([5]);
+  });
+});
+
+describe('데이터셋 상세 — 양의 정수가 아닌 ID 처리 (#543, WD-581, WD-568)', () => {
+  it.each(['abc', '1.5', '0', '3x', '%20'])('/data/datasets/%s 는 요청 없이 화면 안 안내를 보인다', async (rawId) => {
+    // 상세 조회(/datasets/<rawId> 및 숫자로 잘린 /datasets/3 등)가 나가지 않아야 한다 — 태그 목록(/datasets/tags)은 제외
+    const detailRequests: string[] = [];
+    const { user, location } = renderDatasetDetail(0, {
+      path: '/data/datasets/' + rawId,
+      handlers: [
+        http.get(API + '/datasets/:id', ({ request, params }) => {
+          if (params.id === 'tags') return undefined;
+          detailRequests.push(new URL(request.url).pathname);
+          return HttpResponse.json({}, { status: 400 });
+        }),
+      ],
+    });
+
+    expect(await screen.findByRole('heading', { name: '데이터셋을 찾을 수 없습니다.' })).toBeInTheDocument();
+    expect(location()).toBe('/data/datasets/' + rawId);
+    await expectNoToast();
+    await expectNoRequest(detailRequests, 200);
+
+    await user.click(screen.getByRole('button', { name: '목록으로' }));
+    await waitFor(() => expect(location()).toBe('/data/datasets'));
+  });
+});
+
+describe('데이터셋 상태 노트 — 길이 상한 500자 (WD-381, WD-640)', () => {
+  const LONG_NOTE = '사용 중단 사유 '.repeat(400); // 약 3,600자 — 상한 이전에 저장된 긴 노트
+  const count = () => document.getElementById('status-note-count') as HTMLElement;
+
+  it('입력 칸은 500자까지만 받고 글자 수를 보이며, 저장 요청에 500자가 실린다', async () => {
+    const put = captureRequests('put', '/datasets/1/status', () => HttpResponse.json(createDatasetDetail({ id: 1, status: 'DEPRECATED' })));
+    const { user } = renderDetail({ handlers: [put.handler] });
+    await waitForHeading();
+    await user.click(screen.getByRole('button', { name: '상태 변경' }));
+    const input = await screen.findByRole('textbox', { name: '상태 노트' });
+    await fill(user, input, '가'.repeat(600));
+    expect(input).toHaveValue('가'.repeat(500));
+    expect(count()).toHaveTextContent('500/500');
+
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect((put.calls[0].body as { note: string }).note).toHaveLength(500);
+  });
+
+  it('상한 이전에 저장된 긴 노트를 열면 글자 수가 빨갛게 보이고 저장이 막힌다', async () => {
+    const put = captureRequests('put', '/datasets/1/status');
+    const { user } = renderDetail({
+      detail: createDatasetDetail({ id: 1, status: 'DEPRECATED', statusNote: LONG_NOTE }),
+      handlers: [put.handler],
+    });
+    await waitForHeading();
+    await user.click(screen.getByRole('button', { name: '상태 변경' }));
+    await screen.findByRole('textbox', { name: '상태 노트' });
+
+    expect(count()).toHaveTextContent(LONG_NOTE.length.toLocaleString('ko-KR') + '/500');
+    expect(count().className).toMatch(/text-destructive/);
+    expect(screen.getByRole('textbox', { name: '상태 노트' })).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByRole('button', { name: '저장' })).toBeDisabled();
+    await expectNoRequest(put.calls, 300);
+  });
+
+  it('서버가 노트 길이로 거절하면(400) 그 사유를 토스트로 보인다', async () => {
+    const put = captureRequests('put', '/datasets/1/status', () =>
+      HttpResponse.json({ status: 400, error: 'Bad Request', message: 'Validation failed', errors: { note: '상태 노트는 500자 이하여야 합니다.' } }, { status: 400 }),
+    );
+    const { user } = renderDetail({ handlers: [put.handler] });
+    await waitForHeading();
+    await user.click(screen.getByRole('button', { name: '상태 변경' }));
+    await fill(user, await screen.findByRole('textbox', { name: '상태 노트' }), '짧은 노트');
+    await user.click(screen.getByRole('button', { name: '저장' }));
+
+    expect(await screen.findByText('상태 노트는 500자 이하여야 합니다.')).toBeInTheDocument();
+    expect(screen.queryByText('상태 변경에 실패했습니다.')).not.toBeInTheDocument();
+  });
+
+  it('서버 필드 오류가 여럿이면 토스트에 첫 문구와 나머지 개수를 보이고 필드 키는 붙이지 않는다 (WD-640)', async () => {
+    const put = captureRequests('put', '/datasets/1/status', () =>
+      HttpResponse.json(
+        {
+          status: 400, error: 'Bad Request', code: 'VALIDATION_FAILED', message: '입력값이 올바르지 않습니다.',
+          errors: { status: '필수 입력값입니다.', note: '상태 노트는 500자 이하여야 합니다.' },
+        },
+        { status: 400 },
+      ),
+    );
+    const { user } = renderDetail({ handlers: [put.handler] });
+    await waitForHeading();
+    await user.click(screen.getByRole('button', { name: '상태 변경' }));
+    await fill(user, await screen.findByRole('textbox', { name: '상태 노트' }), '짧은 노트');
+    await user.click(screen.getByRole('button', { name: '저장' }));
+
+    // 서버는 필수값 오류를 먼저 싣는다(WD-640) — 토스트는 그 첫 문구를 보인다
+    expect(await screen.findByText('필수 입력값입니다. (외 1건)')).toBeInTheDocument();
+    // 필드 키(note·status)는 영어 식별자라 토스트에 붙이지 않는다
+    expect(screen.queryByText(/note:|status:/)).not.toBeInTheDocument();
+  });
+});
+
+describe('데이터셋 변경 이력 탭 — 다른 데이터셋으로 이동 (WD-535)', () => {
+  it('다른 데이터셋으로 이동하면 응답이 오기 전에도 이전 데이터셋의 이력을 보이지 않는다', async () => {
+    const imports = (datasetId: number, names: string[]) =>
+      names.map((fileName, i) => ({
+        id: i + 1, datasetId, fileName, fileSize: 1024, fileType: 'text/csv', status: 'COMPLETED', totalRows: 1, successRows: 1,
+        errorRows: 0, errorDetails: null, errorMessage: null, importedBy: 'testuser',
+        startedAt: '2024-01-01T01:00:00Z', completedAt: '2024-01-01T01:00:05Z', createdAt: '2024-01-01T01:00:00Z',
+      }));
+    // B(2)의 이력 응답은 검증이 끝날 때까지 붙잡아 둔다 — 그 사이 화면이 A 의 이력을 보이는지 본다
+    const gate = createGate();
+    const otherRequests = captureRequests('get', '/datasets/2/imports', async () => {
+      await gate.promise;
+      return HttpResponse.json(createPageResponse(imports(2, ['other-dataset.csv'])));
+    });
+    // B 상세를 먼저 열어(기본 탭) 캐시에 올린다 — 상세 페이지가 다시 마운트되지 않아야 이전 이력이 자리 표시로 남는 결함을 잡는다
+    const { location } = renderDatasetDetail(2, {
+      handlers: [
+        otherRequests.handler,
+        http.get(API + '/datasets/1/imports', () => HttpResponse.json(createPageResponse(imports(1, ['history-03.csv', 'history-02.csv', 'history-01.csv'])))),
+        ...datasetDetailHandlers(1),
+        ...datasetDetailHandlers(2),
+      ],
+    });
+    expect(await screen.findByRole('tab', { name: '이력' })).toBeInTheDocument();
+    const spaNavigate = (path: string) =>
+      act(() => {
+        window.history.pushState({}, '', path);
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      });
+
+    // A 의 이력 탭
+    spaNavigate('/data/datasets/1?tab=history');
+    expect(await screen.findByText(/history-03\.csv/)).toBeInTheDocument();
+
+    // B 의 이력 탭으로 이동 — B 응답은 아직 붙잡혀 있다
+    spaNavigate('/data/datasets/2?tab=history');
+    await waitFor(() => expect(otherRequests.calls.length).toBeGreaterThan(0));
+    expect(location()).toBe('/data/datasets/2?tab=history');
+    expect(screen.queryByText(/history-03\.csv/)).not.toBeInTheDocument();
+    expect(screen.queryByText('testuser님이 데이터를 임포트했습니다')).not.toBeInTheDocument();
+
+    // 응답이 오면 B 의 이력이 보인다
+    gate.release();
+    expect(await screen.findByText(/other-dataset\.csv/)).toBeInTheDocument();
+    expect(screen.getAllByText('testuser님이 데이터를 임포트했습니다')).toHaveLength(1);
+  });
+});
+
+describe('데이터셋 상세 — 권한별 쓰기 진입점 노출 (WD-139, WD-977)', () => {
+  /** 기본 USER 역할의 데이터셋 관련 권한 — 조회 전용 */
+  const READ_ONLY = ['dataset:read', 'data:read'];
+
+  // 데이터 탭 표는 happy-dom 에서 높이 0 이라 행이 안 그려진다 — 권한별 노출만 보므로 크기만 돌려 둔다(helpers 참고)
+  let restoreSize: () => void;
+  beforeEach(() => {
+    restoreSize = stubVirtualizerSize();
+  });
+  afterEach(() => {
+    restoreSize();
+  });
+  // 문자열 name 은 testing-library 기본이 정확 일치다(Playwright 의 exact: true 와 같다)
+  const btn = (name: string | RegExp) => screen.queryByRole('button', { name });
+  const expectAbsent = (...names: string[]) => names.forEach((n) => expect(btn(n)).not.toBeInTheDocument());
+  const expectPresent = (...names: string[]) => names.forEach((n) => expect(btn(n)).toBeInTheDocument());
+
+  /**
+   * 권한을 주고 상세를 연다 — 「없음」 단언이 공허하지 않도록 권한 응답이 실제로 나가 반영될 때까지 기다린다.
+   * 권한은 네트워크(GET /auth/me/permissions)로 오므로, 그 요청이 붙잡힌 것(양의 앵커)과 진행 중 조회가 없는 것(반영 끝)을 조건으로 본다.
+   */
+  async function openDetail(permissions: string[], tab?: string, extra: Parameters<typeof renderDetail>[0] = {}) {
+    const perm = captureRequests('get', '/auth/me/permissions', () => HttpResponse.json(permissions));
+    const view = renderDetail({ permissions, path: '/data/datasets/1' + (tab ? '?tab=' + tab : ''), ...extra, handlers: [perm.handler, ...(extra.handlers ?? [])] });
+    await waitForHeading();
+    await waitFor(() => expect(perm.calls.length).toBeGreaterThan(0));
+    await expectQueriesSettled(view.queryClient);
+    return view;
+  }
+  /** 데이터 탭 — 모킹한 행 값이 셀에 그려질 때까지 기다린다 */
+  async function expectRowsRendered() {
+    expect(await screen.findByRole('cell', { name: '항목 1' })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: '항목 2' })).toBeInTheDocument();
+  }
+
+  it('조회 전용 — 헤더·정보 탭: 값은 보이고 복제·태그 추가/제거·수정은 없으며 즐겨찾기는 된다', async () => {
+    const favorite = captureRequests('put', '/datasets/1/favorite', () => HttpResponse.json({ favorited: true }));
+    const { user } = await openDetail(READ_ONLY, undefined, { handlers: [favorite.handler] });
+    // 조회 값은 그대로 — 테이블명·태그·기본 정보
+    expect(screen.getAllByText('test_dataset').length).toBeGreaterThan(0);
+    expect(document.querySelector('[data-slot="badge"]')).toHaveTextContent('테스트');
+    expect(screen.getByRole('heading', { name: '기본 정보' })).toBeInTheDocument();
+    expect(screen.getByText('테스트용 데이터셋')).toBeInTheDocument();
+    // 쓰기 진입점(서버 dataset:write)은 없다
+    expectAbsent('복제', '태그 추가', '태그 제거', '수정');
+    expect(screen.queryByRole('button', { name: /태그 제거$/ })).not.toBeInTheDocument();
+    // 즐겨찾기는 dataset:read 로 허용 — 그대로 동작한다
+    await user.click(screen.getByRole('button', { name: '즐겨찾기 추가' }));
+    await waitFor(() => expect(favorite.calls).toHaveLength(1));
+    expect(favorite.calls[0].url.pathname).toBe('/api/v1/datasets/1/favorite');
+  });
+
+  it('조회 전용 — 필드 탭: 필드는 보이고 기본 키 설정·필드 추가·행 작업이 없으며 설명 칸을 눌러도 편집되지 않는다', async () => {
+    const { user } = await openDetail(READ_ONLY, 'columns');
+    expect(await screen.findByRole('heading', { name: /필드 목록 \(2개\)/ })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: '이름' })).toBeInTheDocument();
+    // 설명 값은 글로 보인다(두 필드 모두 설명이 '기본 키'라 첫 행을 쓴다)
+    const description = screen.getAllByRole('cell', { name: '기본 키' })[0];
+    expectAbsent('기본 키 설정', '필드 추가');
+    expect(screen.queryByRole('columnheader', { name: '작업' })).not.toBeInTheDocument();
+    for (const name of ['컬럼 위로 이동', '컬럼 아래로 이동', '컬럼 편집', '컬럼 삭제']) expectAbsent(name);
+    // 설명 인라인 편집(PUT 컬럼=dataset:write)도 열리지 않는다 — 연필만 숨기고 클릭 편집이 남는 회귀를 막는다
+    await user.click(description);
+    expect(within(screen.getByRole('table')).queryByRole('textbox')).not.toBeInTheDocument();
+  });
+
+  it('조회 전용 — 데이터 탭: 행은 보이고 SQL·행 추가·임포트·API 가져오기·행 수정·선택 삭제가 없으며 내보내기·선택은 된다', async () => {
+    const { user } = await openDetail(READ_ONLY, 'data');
+    await expectRowsRendered();
+    expect(btn('내보내기')).toBeInTheDocument();
+    expectAbsent('SQL', '행 추가', '임포트', 'API 가져오기');
+    // 더블클릭 행 수정(PUT 행=data:import)은 열리지 않는다
+    await user.dblClick(screen.getByRole('cell', { name: '항목 1' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    // 조회 권한만이면 키보드용 행 수정 버튼과 「작업」 열 머리도 없다 (WD-977)
+    expect(btn(/^행 \d+ 수정$/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('columnheader', { name: '작업' })).not.toBeInTheDocument();
+    // 선택은 CSV 내보내기에 쓰이므로 남지만 삭제(data:delete)는 없다
+    await user.click(screen.getByRole('checkbox', { name: '행 1 선택' }));
+    expect(await screen.findByText('1개 행 선택됨')).toBeInTheDocument();
+    expect(btn('선택 행 CSV 내보내기')).toBeInTheDocument();
+    expectAbsent('삭제');
+  });
+
+  it('조회 전용 — 검색 탭: 색인 상태·선택 필드는 보이고 체크는 잠기며 저장·다시 색인이 없다', async () => {
+    await openDetail(READ_ONLY, 'search', {
+      handlers: [
+        http.get(API + '/datasets/1/search-index', () =>
+          HttpResponse.json(createSearchIndexStatus({ enabled: true, fields: ['name'], status: 'IDLE', indexedRows: 2, totalRows: 2 })),
+        ),
+      ],
+    });
+    expect(await screen.findByTestId('search-index-status')).toHaveTextContent(/사용 가능/);
+    // 고를 수 없는 사용자에게 "선택할 수 있습니다" 같은 행동 안내 대신 현재 설정을 설명한다
+    expect(screen.getByText(/체크된 필드가 현재 검색 대상이며/)).toBeInTheDocument();
+    expect(screen.queryByText(/필드만 선택할 수 있습니다/)).not.toBeInTheDocument();
+    // 저장된 검색 필드(name=이름)는 체크된 채 보이되 잠긴다
+    const nameField = screen.getByRole('checkbox', { name: '이름' });
+    expect(nameField).toBeChecked();
+    expect(nameField).toBeDisabled();
+    expectAbsent('저장', '다시 색인');
+  });
+
+  it('상태 변경은 역할이 아니라 dataset:write 로 판정한다 — ADMIN 역할이어도 권한이 없으면 보이지 않는다', async () => {
+    // 인증 컨텍스트가 ADMIN 이어도 권한 코드(내 권한 응답)가 조회 전용이면 쓰기 진입점은 없다
+    await openDetail(READ_ONLY, undefined, { auth: { isAdmin: true, hasRole: vi.fn().mockReturnValue(true) } });
+    expectAbsent('상태 변경');
+  });
+
+  it('쓰기 권한 — 모든 쓰기 진입점이 보이고 태그 추가는 입력한 이름으로 요청된다', async () => {
+    const addTag = captureRequests('post', '/datasets/1/tags', () => new Response(null, { status: 201 }));
+    const { user } = await openDetail(DATASET_WRITE_PERMISSIONS, undefined, { handlers: [addTag.handler] });
+    expectPresent('복제', '수정');
+    expect(screen.getAllByRole('button', { name: /태그 제거$/ }).length).toBeGreaterThan(0);
+    const input = await openTagInput(user);
+    await user.type(input, '신규태그{Enter}');
+    await waitFor(() => expect(addTag.calls).toHaveLength(1));
+    expect(addTag.calls[0].body).toEqual({ tagName: '신규태그' });
+  });
+
+  it('쓰기 권한 — 필드 탭: 기본 키 설정·필드 추가·행 작업이 보이고 설명 칸을 누르면 편집 입력이 열린다', async () => {
+    const { user } = await openDetail(DATASET_WRITE_PERMISSIONS, 'columns');
+    expect(await screen.findByRole('button', { name: '기본 키 설정' })).toBeInTheDocument();
+    expectPresent('필드 추가');
+    expect(screen.getByRole('columnheader', { name: '작업' })).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: '컬럼 편집' })).toHaveLength(2);
+    await user.click(screen.getAllByText('기본 키', { exact: true })[0]);
+    expect(within(screen.getByRole('table')).getByRole('textbox')).toHaveValue('기본 키');
+  });
+
+  it('쓰기 권한 — 데이터 탭: SQL·행 추가·임포트·API 가져오기가 보이고 더블클릭은 행 편집, 선택하면 삭제가 보인다', async () => {
+    const { user } = await openDetail(DATASET_WRITE_PERMISSIONS, 'data');
+    await expectRowsRendered();
+    expectPresent('SQL', '행 추가', '임포트', 'API 가져오기');
+    await user.click(screen.getByRole('checkbox', { name: '행 1 선택' }));
+    expect(await screen.findByRole('button', { name: '삭제' })).toBeInTheDocument();
+    await user.dblClick(screen.getByRole('cell', { name: '항목 2' }));
+    expect(await within(await screen.findByRole('dialog')).findByText('행 편집 (ID: 2)')).toBeInTheDocument();
+  });
+
+  it('부분 권한 — dataset:write 가 있으면 ADMIN 이 아니어도 상태 변경이 보이고 선택한 상태로 저장된다', async () => {
+    const status = captureRequests('put', '/datasets/1/status');
+    const { user } = await openDetail([...READ_ONLY, 'dataset:write'], undefined, { handlers: [status.handler] });
+    await user.click(screen.getByRole('button', { name: '상태 변경' }));
+    await chooseOption(user, await screen.findByRole('combobox'), /사용 중단/);
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(status.calls).toHaveLength(1));
+    expect(status.calls[0].body).toMatchObject({ status: 'DEPRECATED' });
+  });
+
+  it('부분 권한 — dataset:write 만 있으면 정의 편집은 되고 행 적재·삭제·API 가져오기는 숨는다', async () => {
+    const { user } = await openDetail([...READ_ONLY, 'dataset:write'], 'columns');
+    expect(await screen.findByRole('button', { name: '필드 추가' })).toBeInTheDocument();
+    expectPresent('복제');
+
+    await user.click(screen.getByRole('tab', { name: '데이터' }));
+    await expectRowsRendered();
+    expectAbsent('SQL', '행 추가', '임포트', 'API 가져오기');
+    // dataset:write 는 행 수정(data:import)이 아니므로 행 수정 버튼이 없다 (WD-977)
+    expect(btn(/^행 \d+ 수정$/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole('checkbox', { name: '행 1 선택' }));
+    expectAbsent('삭제');
+  });
+
+  it('부분 권한 — data:import 만 있으면 행 추가·임포트·SQL·행 수정은 되고 선택 삭제·API 가져오기·정의 편집은 숨는다', async () => {
+    const { user } = await openDetail([...READ_ONLY, 'data:import'], 'data');
+    await expectRowsRendered();
+    expectPresent('SQL', '행 추가', '임포트');
+    expectAbsent('API 가져오기', '복제');
+
+    await user.click(screen.getByRole('checkbox', { name: '행 1 선택' }));
+    expect(await screen.findByText('1개 행 선택됨')).toBeInTheDocument();
+    expectAbsent('삭제');
+
+    await user.dblClick(screen.getByRole('cell', { name: '항목 1' }));
+    expect(await within(await screen.findByRole('dialog')).findByText('행 편집 (ID: 1)')).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    // 키보드로 닿는 행 수정 버튼과 「작업」 열 머리가 보이고 클릭하면 같은 편집 창이 열린다 (WD-977)
+    expect(screen.getByRole('columnheader', { name: '작업' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '행 1 수정' }));
+    expect(await within(await screen.findByRole('dialog')).findByText('행 편집 (ID: 1)')).toBeInTheDocument();
+  });
+
+  it('부분 권한 — data:delete 만 있으면 선택 삭제만 보이고 행 추가·임포트는 숨는다', async () => {
+    const { user } = await openDetail([...READ_ONLY, 'data:delete'], 'data');
+    await expectRowsRendered();
+    expectAbsent('행 추가', '임포트');
+    // data:delete 만으로는 행 수정 버튼이 없다 (WD-977)
+    expect(btn(/^행 \d+ 수정$/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole('checkbox', { name: '행 1 선택' }));
+    expect(await screen.findByRole('button', { name: '삭제' })).toBeInTheDocument();
+  });
+
+  it('부분 권한 — pipeline:write 만 있으면 API 가져오기만 보인다', async () => {
+    await openDetail([...READ_ONLY, 'pipeline:write'], 'data');
+    await expectRowsRendered();
+    expect(screen.getByRole('button', { name: 'API 가져오기' })).toBeInTheDocument();
+    expectAbsent('행 추가', '임포트');
+  });
+
+  describe('문서·오브젝트 탭', () => {
+    /** 문서 데이터셋 상세를 연다 */
+    async function openDocuments(permissions: string[], documents = [createDocument({ id: 7, originalName: 'manual.pdf' })]) {
+      const detail = createDatasetDetail({ id: 1, storageType: 'DOCUMENT', originType: 'SOURCE', columns: [], rowCount: null });
+      return openDetail(permissions, 'documents', {
+        detail,
+        handlers: [
+          http.get(API + '/datasets/1/documents', () => HttpResponse.json(documents)),
+          // 문서 탭이 마운트 때 읽는 온톨로지 연결·플랫폼 DB 기능(연결 없음)
+          http.get(API + '/datasets/1/ontology', () => HttpResponse.json({ datasetId: 1, ontologyId: null })),
+          http.get(API + '/ontologies', () => HttpResponse.json([])),
+          http.get(API + '/platform-db/capabilities', () => HttpResponse.json({})),
+        ],
+      });
+    }
+
+    it('문서: data:import 만 있으면 업로드는 보이고 삭제(dataset:write)는 숨는다', async () => {
+      await openDocuments([...READ_ONLY, 'data:import']);
+      expect(await screen.findByRole('cell', { name: 'manual.pdf' })).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: '문서 업로드' })).toBeInTheDocument();
+      expectAbsent('manual.pdf 삭제');
+    });
+
+    it('문서: dataset:write 만 있으면 삭제는 보이고 업로드는 숨는다', async () => {
+      await openDocuments([...READ_ONLY, 'dataset:write']);
+      expect(await screen.findByRole('cell', { name: 'manual.pdf' })).toBeInTheDocument();
+      expectPresent('manual.pdf 삭제');
+      expect(screen.queryByRole('heading', { name: '문서 업로드' })).not.toBeInTheDocument();
+    });
+
+    it('문서: 조회 전용이면 빈 목록에 업로드를 권하는 안내도 없다', async () => {
+      await openDocuments(READ_ONLY, []);
+      expect(await screen.findByTestId('documents-empty-state')).toHaveTextContent('업로드된 문서가 없습니다');
+      expect(screen.queryByText(/위의 업로드 영역에서/)).not.toBeInTheDocument();
+      expect(screen.queryByRole('heading', { name: '문서 업로드' })).not.toBeInTheDocument();
+    });
+
+    it('오브젝트: 조회 전용이면 목록은 보이고 업로드 드롭존·폴더 선택이 없다', async () => {
+      const detail = createDatasetDetail({ id: 1, storageType: 'FILE', columns: [], rowCount: null });
+      await openDetail(READ_ONLY, 'objects', {
+        detail,
+        handlers: [
+          http.get(API + '/datasets/1/objects', () =>
+            HttpResponse.json({
+              objects: [{ key: 'equip/보고서.md', name: '보고서.md', size: 2048, lastModified: '2026-07-20T00:00:00Z' }],
+              nextToken: null,
+              hasMore: false,
+            }),
+          ),
+        ],
+      });
+      expect(await screen.findByText('보고서.md', { exact: true })).toBeInTheDocument();
+      expect(screen.queryByText('파일·폴더를 드래그하거나 클릭하여 업로드')).not.toBeInTheDocument();
+      expectAbsent('또는 폴더 선택');
+    });
+  });
+});
+
+/** 이름 규칙 검증 — 정보 수정(WD-502)·복제(WD-523·WD-699)가 만들기와 같은 공용 이름 스키마를 쓰는지 본다. */
+describe('데이터셋 상세 — 정보 수정 이름 공백 검증 (WD-502)', () => {
+  it('공백만 넣은 이름은 한국어 안내를 보이고 영어 서버 메시지 없이 저장 요청을 보내지 않는다', async () => {
+    const put = captureRequests('put', '/datasets/1', () => HttpResponse.json({}, { status: 400 }));
+    const { user } = renderDetail({ handlers: [put.handler] });
+    await waitForHeading();
+    await user.click(screen.getByRole('button', { name: '수정' }));
+    await fill(user, screen.getByRole('textbox', { name: '데이터셋 이름' }), '   ');
+    await user.click(screen.getByRole('button', { name: '저장' }));
+
+    expect(await screen.findByText('데이터셋 이름을 입력하세요')).toBeInTheDocument();
+    expect(screen.queryByText('Validation failed')).not.toBeInTheDocument();
+    await expectNoRequest(put.calls);
+  });
+});
+
+describe('데이터셋 상세 — 복제 이름 검증 (WD-523·WD-699)', () => {
+  /** 복제 성공 응답(새 데이터셋 2)과 이동할 상세 화면 조회를 깔고, 복제 다이얼로그를 열어 돌려준다 */
+  async function openCloneDialog(detail = createDatasetDetail({ id: 1 })) {
+    const copy = createDatasetDetail({ id: 2, name: '사본' });
+    const clone = captureRequests('post', '/datasets/1/clone', () => HttpResponse.json(copy));
+    const view = renderDetail({ detail, handlers: [clone.handler, ...datasetDetailHandlers(2, { detail: copy })] });
+    await waitForHeading(detail.name);
+    await view.user.click(screen.getByRole('button', { name: '복제' }));
+    const dialog = await screen.findByRole('dialog');
+    return { ...view, clone, dialog, nameBox: within(dialog).getByRole('textbox', { name: '데이터셋 이름' }) };
+  }
+
+  it('공백만 넣은 이름은 이름 칸에 안내하고 복제 요청을 보내지 않는다', async () => {
+    const { user, clone, dialog, nameBox } = await openCloneDialog();
+    await fill(user, nameBox, '   ');
+    await user.click(within(dialog).getByRole('button', { name: '복제' }));
+
+    // 이름 칸 아래 한국어 안내가 입력에 연결되고, 서버 영어 메시지는 없다
+    expect(await within(dialog).findByText('데이터셋 이름을 입력하세요')).toBeInTheDocument();
+    expect(nameBox).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.queryByText('must not be blank')).not.toBeInTheDocument();
+    await expectNoRequest(clone.calls);
+  });
+
+  it('이름 앞뒤 공백은 잘라서 보낸다', async () => {
+    const { user, clone, dialog, nameBox } = await openCloneDialog();
+    await fill(user, nameBox, '  매출 복사본  ');
+    await user.click(within(dialog).getByRole('button', { name: '복제' }));
+
+    await waitFor(() => expect(clone.calls).toHaveLength(1));
+    expect(clone.calls[0].body).toMatchObject({ name: '매출 복사본' });
+  });
+
+  it('원래 이름이 길어도 기본 사본 이름은 100자 안이라 그대로 복제된다', async () => {
+    const { user, clone, dialog } = await openCloneDialog(createDatasetDetail({ id: 1, name: '가'.repeat(98) }));
+    await user.click(within(dialog).getByRole('button', { name: '복제' }));
+
+    // 자르는 셈(UTF-16 단위·경계, WD-699)은 clone-name 단위 테스트가 고정한다 — 여기서는 기본값이 상한 안으로 폼에 들어가는지만 본다
+    await waitFor(() => expect(clone.calls).toHaveLength(1));
+    const name = (clone.calls[0].body as { name: string }).name;
+    expect(name.length).toBeLessThanOrEqual(100);
+    expect(name.endsWith('_copy')).toBe(true);
+  });
+
+  it('이모지가 든 긴 이름도 기본 사본 이름 그대로 복제된다 (WD-699)', async () => {
+    // 이모지 50개 = 코드 포인트 50·UTF-16 100단위 — 코드 포인트로 자르던 때는 기본값이 105단위가 되어 「100자 이하」에 막혔다
+    const { user, clone, dialog } = await openCloneDialog(createDatasetDetail({ id: 1, name: '😀'.repeat(50) }));
+    await user.click(within(dialog).getByRole('button', { name: '복제' }));
+
+    await waitFor(() => expect(clone.calls).toHaveLength(1));
+    expect((clone.calls[0].body as { name: string }).name).toBe(`${'😀'.repeat(47)}_copy`);
+    expect(within(dialog).queryByText('이름은 100자 이하여야 합니다')).not.toBeInTheDocument();
+  });
+
+  it('100자를 넘는 이름은 이름 칸에 안내하고 복제 요청을 보내지 않는다', async () => {
+    const { user, clone, dialog, nameBox } = await openCloneDialog();
+    await fill(user, nameBox, 'a'.repeat(101));
+    await user.click(within(dialog).getByRole('button', { name: '복제' }));
+
+    expect(await within(dialog).findByText('이름은 100자 이하여야 합니다')).toBeInTheDocument();
+    await expectNoRequest(clone.calls);
+  });
+});

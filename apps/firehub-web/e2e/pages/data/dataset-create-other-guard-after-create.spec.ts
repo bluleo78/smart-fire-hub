@@ -18,6 +18,9 @@ import { expectUnsavedChangesDialogOpen, unsavedChangesDialog } from '../../fixt
  * 이미 만들어졌다는 안내와 「상세 보기」 바로가기를 띄운다 — 그 가드가 깨끗해진 뒤 누르면 상세로 간다.
  *
  * 실제 화면은 페이지당 가드가 하나라, E2E 빌드가 노출한 레지스트리(window.__unsavedGuardRegistry)로 dirty 가드를 하나 더 등록한다.
+ *
+ * WD-1436: 「취소」 → 상세 보기 안내·「이탈」 → 상세·「상세 보기」 때 다시 확인·다시 「취소」 해도 안내 유지 4건은
+ * vitest(src/pages/data/DatasetCreatePage.test.tsx)로 옮겼다. 여기에는 시계를 앞당겨야 하는 「안내는 몇 초가 지나도 닫히지 않는다」(@platform)만 남긴다.
  */
 
 type FakeGuardWindow = Window & {
@@ -46,11 +49,6 @@ async function registerFakeDirtyGuard(page: Page) {
       },
     });
   });
-}
-
-/** 등록한 가짜 가드를 지운다 — 다른 화면 요소의 변경이 정리된 상황. */
-async function unregisterFakeGuard(page: Page) {
-  await page.evaluate(() => (window as FakeGuardWindow).__unregisterFakeGuard?.());
 }
 
 const guardDialog = unsavedChangesDialog;
@@ -89,50 +87,7 @@ test.describe('WD-1174 리뷰 후속 — 만든 뒤 다른 가드 「취소」',
     await setupDatasetMocks(page);
   });
 
-  test('만든 뒤 다른 가드가 dirty 면 확인 창이 뜨고, 「취소」하면 창을 다시 열지 않고 「상세 보기」 안내를 남겨 그 가드가 깨끗해진 뒤 상세로 간다', async ({
-    authenticatedPage: page,
-  }) => {
-    // 「취소」 — 다른 가드의 변경을 지키려는 뜻이라 창을 다시 열지 않고 남는다(예전엔 아무 안내 없이 생성 폼에 남았다)
-    const notice = await createThenStay(page);
-    await expect(page).toHaveURL('/data/datasets/new');
-
-    // 다른 가드의 변경이 정리된 뒤 「상세 보기」를 누르면 만든 데이터셋 상세로 간다
-    await unregisterFakeGuard(page);
-    await notice.getByRole('button', { name: '상세 보기' }).click();
-    await expect(page).toHaveURL('/data/datasets/99');
-  });
-
-  test('만든 뒤 다른 가드가 dirty 일 때 「이탈」을 고르면 만든 데이터셋 상세로 간다', async ({
-    authenticatedPage: page,
-  }) => {
-    await createWithOtherDirtyGuard(page);
-    await guardDialog(page).getByRole('button', { name: '이탈' }).click();
-    await expect(page).toHaveURL('/data/datasets/99');
-  });
-
-  test('「상세 보기」를 눌렀을 때 다른 가드가 아직 dirty 면 다시 확인을 거친다', async ({ authenticatedPage: page }) => {
-    const notice = await createThenStay(page);
-    await notice.getByRole('button', { name: '상세 보기' }).click();
-
-    await expectUnsavedChangesDialogOpen(page);
-    await guardDialog(page).getByRole('button', { name: '이탈' }).click();
-    await expect(page).toHaveURL('/data/datasets/99');
-  });
-
-  test('「상세 보기」로 다시 연 확인 창에서 또 「취소」해도 안내가 다시 떠 바로가기가 남는다', async ({
-    authenticatedPage: page,
-  }) => {
-    const notice = await createThenStay(page);
-    await notice.getByRole('button', { name: '상세 보기' }).click();
-    await expectUnsavedChangesDialogOpen(page);
-
-    await guardDialog(page).getByRole('button', { name: '취소' }).click();
-    await expect(guardDialog(page)).toBeHidden();
-    await expect(notice).toBeVisible();
-    await expect(page).toHaveURL('/data/datasets/new');
-  });
-
-  test('안내는 몇 초가 지나도 닫히지 않는다', async ({ authenticatedPage: page }) => {
+  test('안내는 몇 초가 지나도 닫히지 않는다', { tag: '@platform' }, async ({ authenticatedPage: page }) => {
     // 시계를 앞당겨 기본 토스트 시간(4초)을 실제로 기다리지 않고 넘긴다
     await page.clock.install();
     const notice = await createThenStay(page);

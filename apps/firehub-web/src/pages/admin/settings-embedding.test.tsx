@@ -582,3 +582,36 @@ describe('설정 임베딩 — 재임베딩 카드', () => {
     expect(await screen.findByText('재임베딩을 시작했습니다 (문서 청크 10, 데이터셋 2).', {}, LOAD)).toBeVisible();
   });
 });
+
+/**
+ * WD-495 (e2e/pages/data/platform-db-search-disabled.spec.ts 에서 옮김): 플랫폼 DB 가 벡터 검색을 끈 설치본(Tibero)에서는
+ * 임베딩 설정이 동작하지 않는다. GET /platform-db/capabilities 로 판단해 설정 폼·재임베딩 대신 안내 배너만 둔다.
+ */
+describe('설정 임베딩 — 플랫폼 DB 벡터 꺼짐 (WD-495)', () => {
+  const EMBEDDING_BANNER = '이 설치본(Tibero)에서는 AI 벡터 검색이 꺼져 있어 임베딩 설정을 쓰지 않습니다.';
+  const caps = (vectorSearch: boolean, trigramSearch: boolean) =>
+    http.get(`${API}/platform-db/capabilities`, () => HttpResponse.json({ vectorSearch, trigramSearch }));
+
+  it('벡터가 꺼지면 설정 폼·재임베딩 대신 안내 배너를 보이고 다른 탭은 그대로다', async () => {
+    const view = renderSettings({ handlers: [caps(false, false), ...embeddingServer().handlers] });
+    await view.user.click(await screen.findByRole('tab', { name: '임베딩' }, LOAD));
+
+    const banner = (await screen.findByText(EMBEDDING_BANNER, {}, LOAD)).closest('[data-slot="inline-banner"]');
+    expect(banner).toHaveAttribute('data-variant', 'info');
+    expect(screen.queryByText('임베딩 provider 설정')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '전체 재임베딩 실행' })).not.toBeInTheDocument();
+    expect(screen.queryByText('데이터셋 카탈로그')).not.toBeInTheDocument();
+    expect(screen.queryByText('임베딩이 설정되지 않았습니다')).not.toBeInTheDocument();
+
+    // 다른 설정 탭으로 옮겨도 정상 동작한다(숨김이 다른 탭을 깨지 않는다)
+    await view.user.click(screen.getByRole('tab', { name: '이메일' }));
+    await waitFor(() => expect(screen.getByRole('tab', { name: '이메일' })).toHaveAttribute('aria-selected', 'true'));
+    expect(screen.queryByText(EMBEDDING_BANNER)).not.toBeInTheDocument();
+  });
+
+  it('PG(벡터 켜짐)는 설정 폼과 재임베딩을 그대로 보인다', async () => {
+    await openEmbedding(embeddingServer(), [caps(true, true)]);
+    expect(screen.getByRole('button', { name: '전체 재임베딩 실행' })).toBeInTheDocument();
+    expect(screen.queryByText(EMBEDDING_BANNER)).not.toBeInTheDocument();
+  });
+});

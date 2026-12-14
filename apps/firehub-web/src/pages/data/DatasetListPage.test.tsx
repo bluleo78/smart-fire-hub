@@ -10,17 +10,18 @@
  */
 import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { DATASET_LIST_KEY } from '@/hooks/queries/useDatasets';
-import { renderScreen, type ScreenResult } from '@/test/renderScreen';
+import { renderScreen } from '@/test/renderScreen';
 
-import { createCategories, createDataset } from '../../../e2e/factories/dataset.factory';
+import { createDataset, createDatasetReferences, createDatasets } from '../../../e2e/factories/dataset.factory';
 import { createPageResponse } from '../../../e2e/fixtures/api-mock';
-import { permissionsHandler } from '../admin/adminShared.test-helpers';
+import { DATASET_WRITE_PERMISSIONS } from '../../../e2e/fixtures/dataset.fixture';
+import { createGate } from '../admin/adminShared.test-helpers';
 import DatasetListPage from './DatasetListPage';
+import { API,captureRequests, dataBaseHandlers, expectErrorRow, renderDatasetList } from './dataTest.test-helpers';
 
-const API = '/api/v1';
 
 /** 500 실패 본문 — 오류 행 alert 에 서버 사유(「서버 오류」)로 그대로 노출된다(E2E 와 같은 본문) */
 const SERVER_ERROR_BODY = { status: 500, error: 'Internal Server Error', message: '서버 오류' };
@@ -51,43 +52,6 @@ function mockDatasetList(initial: Outcome) {
       current = next;
     },
   };
-}
-
-/**
- * 목록 화면만 올린다 — 화면이 늘 부르는 조회(내 권한·카테고리·보안 등급)와 E2E 가 함께 깔아 둔 태그 응답을 깔고,
- * 시험 핸들러를 맨 앞에 둔다(MSW 는 server.use 로 넣은 순서대로 본다).
- * 권한은 E2E 기본 인증 fixture 와 같게 빈 목록(조회 전용)으로 준다 — 이 시험은 진입점 버튼 권한을 다루지 않고,
- * 쓰기 권한이 있으면 행마다 뜨는 삭제 확인 창이 참조 집계를 추가 조회해 시험이 다루지 않는 요청을 만들기 때문이다.
- */
-function renderDatasetList(path: string, handlers: RequestHandler[]): ScreenResult {
-  return renderScreen(<DatasetListPage />, {
-    path,
-    handlers: [
-      ...handlers,
-      permissionsHandler([]),
-      http.get(`${API}/dataset-categories`, () => HttpResponse.json(createCategories())),
-      http.get(`${API}/security-levels`, () => HttpResponse.json([])),
-      http.get(`${API}/datasets/tags`, () => HttpResponse.json([])),
-    ],
-  });
-}
-
-/**
- * 표 조회 실패 행 — 서버 사유가 드러난 alert(aria-live=assertive)와 같은 셀의 동작 버튼을 함께 본다.
- * E2E expectTableErrorAlert 의 화면 단언을 같은 뜻으로 옮긴 것: happy-dom 은 접근성 트리를 만들지 않아
- * aria 스냅샷 대신 role·aria-live·DOM 위치로 본다(UserListPage 시험과 같은 방식).
- * @returns 오류 행이 든 셀 — 그 안의 초기화 버튼을 찾는 시험이 쓴다
- */
-async function expectErrorRow(message: string, action: string): Promise<HTMLElement> {
-  const alert = await screen.findByRole('alert');
-  expect(alert).toHaveAttribute('aria-live', 'assertive');
-  // 낭독 지연(DelayedStatus) 뒤 숨기지 않은 노드로 문구가 드러난다
-  await waitFor(() => expect(within(alert).getByText(message)).not.toHaveAttribute('aria-hidden'));
-  const cell = alert.closest('td') as HTMLElement;
-  expect(within(cell).getByRole('button', { name: action })).toBeInTheDocument();
-  // 동작 버튼은 alert 밖 같은 셀에 있다 — DelayedStatus 갈아 끼우기가 초점을 끊지 않게 하는 규칙이다
-  expect(within(alert).queryByRole('button')).not.toBeInTheDocument();
-  return cell;
 }
 
 describe('데이터셋 목록 — 캐시된 빈 쪽 응답 재조회 실패 (WD-1422)', () => {
@@ -187,5 +151,259 @@ describe('데이터셋 목록 — 오류 행 초기화 (WD-1422)', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     // 입력 증명: 초기화가 실제 조회를 일으켰다
     expect(list.urls.length).toBeGreaterThan(before);
+  });
+});
+
+/**
+ * 데이터셋 삭제 확인 창의 「쓰는 곳」 안내(WD-143) — E2E dataset-delete-references.spec.ts 의 4건을 옮겼다.
+ * 확인 창이 열릴 때 GET /datasets/{id}/references 를 불러 종류별 목록·링크를 보이고, 막지 않고 DELETE 를 보낸다.
+ * 남긴 것: 창 안 링크 이동 뒤 body 에 pointer-events 가 남지 않는 것(@flow), 낮은 뷰포트에서 창이 뷰포트 안에 머무는 것(@layout).
+ */
+describe('데이터셋 삭제 — 쓰는 곳 안내 (WD-143)', () => {
+  /** 쓰기·삭제 권한이 있는 사용자로 목록을 올리고 '데이터셋 1' 행의 휴지통을 눌러 확인 창을 연다 */
+  async function openDeleteDialog(handlers: RequestHandler[]) {
+    const view = renderDatasetList(
+      '/data/datasets',
+      [...handlers, http.get(API + '/datasets', () => HttpResponse.json(createPageResponse(createDatasets(5))))],
+      { permissions: DATASET_WRITE_PERMISSIONS },
+    );
+    expect(await screen.findByRole('heading', { name: '데이터셋 관리' })).toBeInTheDocument();
+    const row = await screen.findByRole('row', { name: /데이터셋 1/ });
+    await view.user.click(within(row).getByRole('button', { name: '삭제' }));
+    const dialog = await screen.findByRole('alertdialog');
+    return { ...view, dialog };
+  }
+  const refs = (body = createDatasetReferences(), status = 200) =>
+    http.get(API + '/datasets/1/references', () => HttpResponse.json(body, { status }));
+
+  it('쓰는 곳이 있으면 종류별 목록·링크를 보이고, 확인하면 DELETE 를 보낸다', async () => {
+    const del = captureRequests('delete', '/datasets/1');
+    const refCalls = captureRequests('get', '/datasets/1/references', () =>
+      HttpResponse.json(
+        createDatasetReferences({
+          // 파이프라인 4개 → 앞 3개만 링크, 나머지는 "외 1개"
+          pipelines: [
+            { id: 10, name: '일일 적재' }, { id: 11, name: '주간 집계' }, { id: 12, name: '월간 보고' }, { id: 13, name: '연간 정산' },
+          ],
+          dashboards: [{ id: 20, name: '영업 현황' }],
+          // 조회자가 볼 수 없는(남의 비공개) 대시보드 — 이름 없이 개수만 온다. 총계에는 든다.
+          hiddenDashboardCount: 2,
+          proactiveJobs: [{ id: 30, name: '아침 브리핑' }],
+          triggers: [{ id: 40, name: '변경 감지', pipelineId: 10, pipelineName: '일일 적재' }],
+        }),
+      ),
+    );
+    const { user, dialog } = await openDeleteDialog([del.handler, refCalls.handler]);
+    // 삭제 대상 데이터셋의 참조를 부른다
+    await waitFor(() => expect(refCalls.calls).toHaveLength(1));
+    expect(refCalls.calls[0].url.pathname).toBe('/api/v1/datasets/1/references');
+
+    const box = await within(dialog).findByTestId('dataset-references');
+    expect(within(box).getByText('이 데이터셋을 쓰는 곳 9곳', { exact: true })).toBeInTheDocument();
+    expect(box).toHaveTextContent('삭제하면 아래 항목이 동작하지 않거나 입력 연결이 빠질 수 있습니다.');
+    const lines = within(box).getAllByRole('listitem');
+    expect(lines).toHaveLength(4);
+    expect(lines[0]).toHaveTextContent('파이프라인 4개: 일일 적재, 주간 집계, 월간 보고 외 1개');
+    expect(lines[1]).toHaveTextContent('대시보드 3개: 영업 현황, 볼 수 없는 대시보드 2개');
+    expect(lines[2]).toHaveTextContent('스마트 작업 1개: 아침 브리핑');
+    expect(lines[3]).toHaveTextContent('트리거 1개: 변경 감지 (일일 적재)');
+
+    // 이름은 해당 화면 링크 — 4번째 파이프라인은 줄여서 링크가 없다
+    expect(within(box).getByRole('link', { name: '주간 집계' })).toHaveAttribute('href', '/pipelines/11');
+    expect(within(box).queryByRole('link', { name: '연간 정산' })).not.toBeInTheDocument();
+    expect(within(box).getByRole('link', { name: '영업 현황' })).toHaveAttribute('href', '/analytics/dashboards/20');
+    // 볼 수 없는 대시보드는 링크가 없다 — 대시보드 링크는 볼 수 있는 1개뿐
+    expect(within(box).queryByRole('link', { name: /볼 수 없는/ })).not.toBeInTheDocument();
+    expect(box.querySelectorAll('a[href^="/analytics/dashboards/"]')).toHaveLength(1);
+    expect(within(box).getByRole('link', { name: '아침 브리핑' })).toHaveAttribute('href', '/ai-insights/jobs/30');
+    // 트리거는 자기 화면이 없어 소속 파이프라인으로 보낸다
+    expect(within(box).getByRole('link', { name: '변경 감지 (일일 적재)' })).toHaveAttribute('href', '/pipelines/10');
+
+    // 막지 않는다 — 확인하면 실제 삭제 요청이 나간다
+    const confirm = within(dialog).getByRole('button', { name: '삭제' });
+    expect(confirm).toBeEnabled();
+    await user.click(confirm);
+    await waitFor(() => expect(del.calls).toHaveLength(1));
+    expect(del.calls[0].url.pathname).toBe('/api/v1/datasets/1');
+    expect(await screen.findByText('데이터셋 "데이터셋 1"이 삭제되었습니다.')).toBeInTheDocument();
+  });
+
+  it('참조를 불러오는 동안에는 삭제 버튼이 꺼져 있고, 응답이 오면 켜진다', async () => {
+    // 응답을 붙잡아 두었다가 단언 뒤에 풀어 준다 — 시간 지연이 아니라 명시적 해제로 로딩 상태를 고정한다
+    const gate = createGate();
+    const held = http.get(API + '/datasets/1/references', async () => {
+      await gate.promise;
+      return HttpResponse.json(createDatasetReferences({ pipelines: [{ id: 10, name: '일일 적재' }] }));
+    });
+    const { dialog } = await openDeleteDialog([held]);
+    expect(within(dialog).getByRole('status')).toHaveTextContent('이 데이터셋을 쓰는 곳을 확인하는 중…');
+    expect(within(dialog).getByRole('button', { name: '삭제' })).toBeDisabled();
+
+    gate.release();
+    expect(await within(dialog).findByTestId('dataset-references')).toHaveTextContent('파이프라인 1개: 일일 적재');
+    expect(within(dialog).getByRole('button', { name: '삭제' })).toBeEnabled();
+  });
+
+  it('쓰는 곳이 없으면 경고 상자 없이 "확인되지 않았습니다" 한 줄만 보인다', async () => {
+    const del = captureRequests('delete', '/datasets/1');
+    const { user, dialog } = await openDeleteDialog([del.handler, refs()]);
+    expect(await within(dialog).findByTestId('dataset-references-none')).toHaveTextContent('이 데이터셋을 쓰는 곳이 확인되지 않았습니다.');
+    expect(within(dialog).queryByTestId('dataset-references')).not.toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: '삭제' }));
+    await waitFor(() => expect(del.calls).toHaveLength(1));
+    expect(del.calls[0].url.pathname).toBe('/api/v1/datasets/1');
+  });
+
+  it('참조 조회가 실패하면 안내를 보이고 삭제는 그대로 할 수 있다', async () => {
+    const del = captureRequests('delete', '/datasets/1');
+    const { user, dialog } = await openDeleteDialog([del.handler, refs(createDatasetReferences(), 500)]);
+    const box = await within(dialog).findByTestId('dataset-references');
+    expect(within(box).getByText('참조 정보를 불러오지 못했습니다')).toBeInTheDocument();
+    expect(box).toHaveTextContent('삭제 후 동작하지 않거나 입력 연결이 빠질 수 있습니다.');
+
+    // 서버가 최종 판단한다 — 조회 장애가 삭제를 막지 않는다
+    await user.click(within(dialog).getByRole('button', { name: '삭제' }));
+    await waitFor(() => expect(del.calls).toHaveLength(1));
+    expect(del.calls[0].url.pathname).toBe('/api/v1/datasets/1');
+  });
+});
+
+/**
+ * 생성 유형 선택 모달(DatasetTypeModal) — E2E dataset-create-modal-flow.spec.ts 의 모달 단계 시험을 옮긴 것(WD-1436).
+ * 「새 데이터셋」 → 1단계(저장 방식) → 테이블이면 2단계(출처) → 선택 결과가 URL 쿼리로 생성 폼에 전달되는지, 단계마다 접근 가능한 설명이 연결되는지,
+ * 2단계 카드가 이모지 대신 SVG 아이콘을 쓰는지 본다.
+ * 남긴 것: 목록 → 모달 → 생성 폼 → 상세까지 이어지는 흐름(@flow), 닫힘 애니메이션 동안 제목이 1단계 문구로 비치지 않는 것(WD-1379, @platform — happy-dom 은 애니메이션이 없다).
+ */
+describe('데이터셋 목록 — 생성 유형 선택 모달', () => {
+  /** 쓰기 권한이 있는 사용자로 목록을 올리고 「새 데이터셋」 버튼으로 1단계 모달을 연다 */
+  async function openTypeModal() {
+    const view = renderScreen(<DatasetListPage />, {
+      path: '/data/datasets',
+      handlers: [
+        http.get(API + '/datasets', () => HttpResponse.json(createPageResponse(createDatasets(2)))),
+        ...dataBaseHandlers(),
+      ],
+    });
+    expect(await screen.findByRole('heading', { name: '데이터셋 관리' })).toBeInTheDocument();
+    await view.user.click(await screen.findByRole('button', { name: '새 데이터셋' }));
+    const dialog = await screen.findByRole('dialog');
+    return { ...view, dialog };
+  }
+  const STEP1 = '만들 데이터셋의 저장 방식을 테이블·문서·파일 중에서 고릅니다.';
+  const STEP2 = '테이블 데이터셋이 직접 수집한 원본인지, 다른 데이터를 가공한 파생인지 고릅니다.';
+
+  it('테이블 → 원본을 고르면 유형이 URL 쿼리로 담겨 생성 폼 주소로 이동한다', async () => {
+    const { user, dialog, location } = await openTypeModal();
+    expect(within(dialog).getByText('어떤 데이터셋을 만드시나요?')).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: /^테이블/ }));
+    expect(within(dialog).getByText('출처를 선택하세요')).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: /^원본/ }));
+    await waitFor(() => expect(location()).toBe('/data/datasets/new?storageType=TABLE&originType=SOURCE'));
+  });
+
+  it('문서를 고르면 출처 단계를 건너뛰고 DOCUMENT 유형 쿼리로 이동한다', async () => {
+    const { user, dialog, location } = await openTypeModal();
+    await user.click(within(dialog).getByRole('button', { name: /^문서/ }));
+    await waitFor(() => expect(location()).toBe('/data/datasets/new?storageType=DOCUMENT&originType=SOURCE'));
+  });
+
+  it('2단계 출처 카드는 이모지 대신 1단계와 같은 SVG 아이콘을 쓰고 버튼 이름에 이모지가 없다 (WD-881)', async () => {
+    const { user, dialog } = await openTypeModal();
+    await user.click(within(dialog).getByRole('button', { name: /^테이블/ }));
+    expect(within(dialog).getByText('출처를 선택하세요')).toBeInTheDocument();
+
+    // 이모지가 이름에 섞이면 exact 매칭이 실패한다 — 스크린리더가 읽는 이름이 깨끗한지 확인
+    const source = within(dialog).getByRole('button', { name: '원본 직접 수집' });
+    const derived = within(dialog).getByRole('button', { name: '파생 가공/집계' });
+    // 1단계 카드와 같은 lucide SVG(text-primary) 1개씩, 이모지 글리프는 없다
+    for (const card of [source, derived]) {
+      expect(card.querySelectorAll('svg.text-primary')).toHaveLength(1);
+      expect(card).not.toHaveTextContent('🗃️');
+      expect(card).not.toHaveTextContent('🔀');
+    }
+  });
+
+  it('단계마다 설명이 접근 가능한 설명으로 연결되고 Missing Description 경고가 없다 (WD-1368)', async () => {
+    // Radix 는 설명이 없으면 콘솔에 경고를 낸다 — 시험 동안 경고를 모은다
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { user, dialog } = await openTypeModal();
+      expect(dialog).toHaveAccessibleDescription(STEP1);
+
+      await user.click(within(dialog).getByRole('button', { name: /테이블/ }));
+      expect(dialog).toHaveAccessibleDescription(STEP2);
+
+      await user.click(within(dialog).getByRole('button', { name: /이전/ }));
+      expect(dialog).toHaveAccessibleDescription(STEP1);
+
+      await user.keyboard('{Escape}');
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      await user.click(screen.getByRole('button', { name: '새 데이터셋' }));
+      expect(await screen.findByRole('dialog')).toHaveAccessibleDescription(STEP1);
+
+      const warnings = [...warn.mock.calls, ...error.mock.calls].map((c) => c.join(' ')).filter((m) => m.includes('Missing `Description`'));
+      expect(warnings).toEqual([]);
+    } finally {
+      warn.mockRestore();
+      error.mockRestore();
+    }
+  });
+
+  it('2단계에서 Esc 로 닫았다가 다시 열면 1단계부터 시작한다 (WD-1379)', async () => {
+    const { user, dialog } = await openTypeModal();
+    await user.click(within(dialog).getByRole('button', { name: /^테이블/ }));
+    expect(within(dialog).getByText('출처를 선택하세요')).toBeInTheDocument();
+
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    // 다시 열면 1단계부터 시작한다 (초기화 위치를 열 때로 옮겨도 동작 유지)
+    await user.click(screen.getByRole('button', { name: '새 데이터셋' }));
+    expect(within(await screen.findByRole('dialog')).getByText('어떤 데이터셋을 만드시나요?')).toBeInTheDocument();
+  });
+});
+
+/** 목록 행 렌더링 — E2E dataset-create-extended.spec.ts 의 「목록 날짜·여러 항목」 시험을 옮긴 것(WD-1436). */
+describe('데이터셋 목록 — 행 렌더링', () => {
+  it('createdAt 날짜가 행에 보인다', async () => {
+    renderScreen(<DatasetListPage />, {
+      path: '/data/datasets',
+      handlers: [
+        http.get(API + '/datasets', () =>
+          HttpResponse.json(
+            createPageResponse([
+              createDataset({ id: 1, name: '소방 출동 데이터', tableName: 'fire_dispatch', createdAt: '2026-04-12T09:30:00Z' }),
+            ]),
+          ),
+        ),
+        ...dataBaseHandlers(),
+      ],
+    });
+    const row = await screen.findByRole('row', { name: /소방 출동 데이터/ });
+    // 정확한 표기·시간대 변환은 환경 의존적이라 연도 포함 여부로 본다
+    expect(within(row).getByText(/^2026-04-1[23]$/)).toBeInTheDocument();
+  });
+
+  it('여러 항목이 모두 렌더링된다', async () => {
+    renderScreen(<DatasetListPage />, {
+      path: '/data/datasets',
+      handlers: [
+        http.get(API + '/datasets', () =>
+          HttpResponse.json(
+            createPageResponse([
+              createDataset({ id: 1, name: '데이터셋 A', tableName: 'dataset_a', storageType: 'TABLE', originType: 'SOURCE' }),
+              createDataset({ id: 2, name: '데이터셋 B', tableName: 'dataset_b', storageType: 'TABLE', originType: 'DERIVED' }),
+            ]),
+          ),
+        ),
+        ...dataBaseHandlers(),
+      ],
+    });
+    expect(await screen.findByText('데이터셋 A')).toBeInTheDocument();
+    expect(await screen.findByText('데이터셋 B')).toBeInTheDocument();
   });
 });

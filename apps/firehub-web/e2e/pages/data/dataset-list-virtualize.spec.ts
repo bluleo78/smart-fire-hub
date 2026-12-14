@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 import { createDataset, createDatasets } from '../../factories/dataset.factory';
 import { createPageResponse, mockApi } from '../../fixtures/api-mock';
@@ -69,6 +69,25 @@ async function scrollMain(page: Page, to: 'bottom' | 'top') {
   await page.locator('main').evaluate((el, where) => {
     el.scrollTop = where === 'bottom' ? el.scrollHeight : 0;
   }, to);
+}
+
+/**
+ * 일정 시간 동안 대상이 계속 보이는지 — 한 번이라도 사라졌으면 실패한다.
+ * 고정 대기 뒤 한 번만 보면 사라졌다 다시 그려진 경우를 놓치고, expect.poll 안에서 던지면 삼켜지므로 창 동안 기록한 뒤 단언한다.
+ */
+async function expectStaysVisible(locator: Locator, ms = 300) {
+  const seen: boolean[] = [];
+  const start = Date.now();
+  await expect
+    .poll(
+      async () => {
+        seen.push(await locator.isVisible());
+        return Date.now() - start;
+      },
+      { intervals: [50], timeout: ms + 5_000 },
+    )
+    .toBeGreaterThanOrEqual(ms);
+  expect(seen.every(Boolean)).toBe(true);
 }
 
 /** 그 행이 그려질 때까지 <main> 을 조금씩 내린다 — 처음에는 DOM 에 없는 행을 스크롤로 불러오는 흐름 */
@@ -275,8 +294,7 @@ test.describe('데이터셋 목록 — 행 가상화 (WD-1415)', { tag: ['@layou
     // 대화상자가 열려 있으면 바깥은 aria-hidden 이라 역할 대신 DOM 으로 첫 행이 다시 그려졌는지 본다
     await expect(page.locator('tbody tr[aria-rowindex="2"]')).toBeAttached();
     await expect(page.locator('tbody tr[aria-rowindex="40"]')).toHaveCount(0);
-    await page.waitForTimeout(300);
-    await expect(dialog).toBeVisible();
+    await expectStaysVisible(dialog);
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
     await expect(rowNamed(page, 60).getByRole('button', { name: '삭제' })).toBeFocused();
@@ -322,7 +340,7 @@ test.describe('데이터셋 목록 — 행 가상화 (WD-1415)', { tag: ['@layou
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible();
     await scrollMain(page, 'top');
-    await page.waitForTimeout(300);
+    await expectStaysVisible(dialog);
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
     await expect(rowNamed(page, 60).getByRole('button', { name: '미리보기' })).toBeFocused();

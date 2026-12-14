@@ -17,8 +17,11 @@ import { expect, test } from '../../fixtures/auth.fixture';
  *    URL `q` 파라미터가 변경되지 않고 /datasets API 가 조합 중간값으로 호출되지 않는다.
  * 2. compositionend 이후에는 최종 조합 글자("가")로 URL 과 API 호출이 정확히 갱신된다.
  * 3. 입력 box 의 표시 값은 조합 중에도 깨지지 않고 사용자가 본 글자 그대로 유지된다.
+ *
+ * 전부 실제 브라우저의 입력 이벤트(@input) 순서에 기대는 시험이다. 영문을 칠 때 URL q·search 파라미터가 갱신되는 시험은
+ * vitest(DatasetListPage.filters.test.tsx 의 검색·URL 동기화)가 같은 단언을 하고 있어 지웠다.
  */
-test.describe('데이터셋 목록 — 검색 한글 IME 입력', () => {
+test.describe('데이터셋 목록 — 검색 한글 IME 입력', { tag: '@input' }, () => {
   // 조합 중 앞 글자 타이머가 만료되도록 기다리는 시간 = 페이지 debounce 상수 + 여유 100ms
   const DEBOUNCE_SETTLE_MS = DATASET_SEARCH_DEBOUNCE_MS + 100;
   const datasets = [
@@ -152,9 +155,12 @@ test.describe('데이터셋 목록 — 검색 한글 IME 입력', () => {
       }, steps);
 
     // 「가」 조합 후 종료 → 「나」 조합 시작 (앞 글자의 debounce 타이머가 아직 살아 있다)
+    const composingStartedAt = Date.now();
     await fireStep([['start'], ['set', '가'], ['end', '가'], ['start'], ['set', '가나']]);
-    // 조합 중에 debounce 를 넘겨 앞 글자 타이머가 만료되게 한다
-    await page.waitForTimeout(DEBOUNCE_SETTLE_MS);
+    // 조합 중에 debounce 를 넘겨 앞 글자 타이머가 만료되게 한다 — 관찰할 화면 변화가 없는 시간 경과라 시작 시각 기준 조건으로 기다린다
+    await expect
+      .poll(() => Date.now() - composingStartedAt, { intervals: [50], timeout: DEBOUNCE_SETTLE_MS + 5_000 })
+      .toBeGreaterThanOrEqual(DEBOUNCE_SETTLE_MS);
     // 「다」로 결합해 조합 종료 (Chromium 은 input 뒤에 compositionend 를 보낸다)
     await fireStep([['set', '가나다'], ['end', '가나다']]);
 
@@ -169,23 +175,5 @@ test.describe('데이터셋 목록 — 검색 한글 IME 입력', () => {
       .map((u) => u.searchParams.get('search'));
     // 앞 글자 「가」 만으로는 조회되지 않았다
     expect(searches).not.toContain('가');
-  });
-
-  test('한글이 아닌 영문 입력은 매 키 입력마다 그대로 onChange 가 발화된다', async ({
-    authenticatedPage: page,
-  }) => {
-    const urls = await setup(page);
-    await page.goto('/data/datasets');
-    await expect(page.getByRole('heading', { name: /데이터셋/ })).toBeVisible();
-
-    const searchInput = page.getByRole('textbox', { name: '데이터셋 검색...' });
-    await searchInput.fill('gas');
-
-    // URL 의 q 파라미터가 'gas' 로 갱신
-    await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBe('gas');
-    // API 도 search=gas 로 호출됨
-    await expect
-      .poll(() => urls.some((u) => u.searchParams.get('search') === 'gas'))
-      .toBeTruthy();
   });
 });
