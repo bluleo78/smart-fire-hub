@@ -31,7 +31,7 @@
 본 프로젝트의 3대 무거운 페이지(데이터셋 목록, 파이프라인 캔버스, AI 채팅 SSE)를 우선 적용.
 
 ### 2.1 초기 로딩 (LCP / FCP / TTFB)
-- [ ] 첫 진입 LCP < 2.5s (데이터셋 목록·파이프라인 상세·대시보드)
+- [ ] 첫 진입 LCP < 2.5s (운영 빌드 기준, 데이터셋 목록·파이프라인 상세·대시보드)
 - [ ] LCP 요소 식별 (DevTools Performance "Timings" 트랙) — placeholder가 LCP면 fail 신호
 - [ ] 핵심 라우트(`/`, `/datasets`, `/pipelines`)에 메인 청크 + lazy 청크 분리
 - [ ] 폰트 `font-display: swap` 또는 preload — FOUT/FOIT로 LCP 지연 X
@@ -128,6 +128,7 @@
 1. headed Chrome 시작 후 페이지 진입
 2. F12 → Network "Disable cache" ON, **CPU throttling 4x slowdown** (좁은 노트북 시뮬레이션 — 모바일 시뮬레이션은 안 씀)
 3. Application → Storage → Clear site data로 cold start 보장
+4. 초기 로딩 지표(LCP·FCP·TTFB)와 long task 수치는 운영 빌드에서 잰다 — 라이브 스택 `--web-preview`, 목업이면 `E2E_SERVER=preview`. dev 서버 수치만으로는 결함을 올리지 않는다. 이슈 「재현」에 측정 빌드(dev/preview)를 적는다.
 
 ### 4.2 초기 로딩 측정 (LCP/FCP/CLS)
 1. Performance 패널 → 톱니 → "Enable advanced rendering instrumentation"
