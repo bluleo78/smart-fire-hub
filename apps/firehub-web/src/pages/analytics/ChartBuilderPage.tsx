@@ -1725,6 +1725,9 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
 
   const isSaving = createChart.isPending || updateChart.isPending;
   const isRunning = runningSeq !== null;
+  // 「쿼리 실행」 비활성 사유 하나 — 툴팁 차단 판정과 버튼 disabled 가 같은 값에서 나오게 해
+  // 두 곳이 서로 어긋나(한쪽만 비활성 등) 사유와 동작이 불일치하는 것을 막는다(WD-1536)
+  const runBlocked = !selectedQueryId || isRunning || configWithheld;
   // 쿼리 실행 완료 문구 — 결과가 없으면 null(상태 그릇에 텍스트 노드를 두지 않아 :empty 가 맞게, WD-916)
   const runStatusText =
     queryColumns.length === 0
@@ -1830,20 +1833,49 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
 
         {/* 저장은 작성자에게만(WD-196) */}
         {canEdit && (
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={handleSaveClick}
-            disabled={isSaving}
-            className="gap-1.5"
-          >
-            {isSaving ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <Save className="h-4 w-4" />
+          /* 우측 절대배치 컨테이너 — 쿼리 필수 거절 안내를 눌린 저장 버튼 바로 아래에 둔다(WD-1536).
+             왼쪽 「데이터 소스」 패널의 오류는 툴바에서 1000px 넘게 떨어져 눌린 버튼과 이어지지 않았다.
+             세로 흐름(flex-col)으로 두면 오류 문구의 max-content 가 툴바 행의 콘텐츠 폭을 키워 flex-1 제목을 잘리게 하고
+             「다운로드」·「저장」 버튼 무리를 왼쪽으로 밀었다 — 그래서 버튼 폭만 남는 relative 안에 절대배치해
+             형제 크기에 전혀 관여하지 않고, 오른쪽 끝에 고정된 채 왼쪽으로만 자라게 한다(z-10·불투명 배경으로 아래 콘텐츠를 가린다).
+             alert 의 id·key·aria-describedby 는 그대로라 스크린리더·포커스 흐름(WD-1358)은 유지된다. */
+          <div className="relative">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleSaveClick}
+              disabled={isSaving}
+              className="gap-1.5"
+            >
+              {isSaving ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Save className="h-4 w-4" />
+              )}
+              저장
+            </Button>
+            {showQueryRequired && (
+              // key — 저장을 누를 때마다 다시 마운트해 두 번째 저장에서도 스크린리더가 오류를 읽게 한다
+              <p
+                key={queryRequiredAttempt}
+                id={`${baseId}-saved-query-error`}
+                role="alert"
+                className="absolute top-full right-0 mt-1 w-max max-w-[min(24rem,calc(100vw-2rem))] z-10 bg-background text-xs text-destructive"
+              >
+                {queries.length === 0 ? (
+                  // 저장된 쿼리가 하나도 없으면 「쿼리를 선택」은 고를 것이 없는 막다른 안내다 — 쿼리를 만들 곳으로 안내한다
+                  <>
+                    {NO_SAVED_QUERY_MESSAGE}{' '}
+                    <Link to="/analytics/queries/new" className="underline underline-offset-2">
+                      쿼리 만들기
+                    </Link>
+                  </>
+                ) : (
+                  QUERY_REQUIRED_MESSAGE
+                )}
+              </p>
             )}
-            저장
-          </Button>
+          </div>
         )}
       </div>
 
@@ -1904,27 +1936,7 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
                       )}
                   </SelectContent>
                 </Select>
-                {showQueryRequired && (
-                  // key — 저장을 누를 때마다 다시 마운트해 두 번째 저장에서도 스크린리더가 오류를 읽게 한다
-                  <p
-                    key={queryRequiredAttempt}
-                    id={`${baseId}-saved-query-error`}
-                    role="alert"
-                    className="text-xs text-destructive"
-                  >
-                    {queries.length === 0 ? (
-                      // 저장된 쿼리가 하나도 없으면 「쿼리를 선택」은 고를 것이 없는 막다른 안내다 — 쿼리를 만들 곳으로 안내한다
-                      <>
-                        {NO_SAVED_QUERY_MESSAGE}{' '}
-                        <Link to="/analytics/queries/new" className="underline underline-offset-2">
-                          쿼리 만들기
-                        </Link>
-                      </>
-                    ) : (
-                      QUERY_REQUIRED_MESSAGE
-                    )}
-                  </p>
-                )}
+                {/* 저장 거절 안내(WD-1536)는 툴바 저장 버튼 바로 아래 컨테이너에서 그린다 — 패널에는 두지 않는다 */}
                 {queriesError && (
                   // 조회 실패를 "쿼리 없음"으로 위장하지 않는다 — 대시보드 추가 다이얼로그와 같은 방식 (#737, #738)
                   <p role="alert" className="text-xs text-destructive">
@@ -1932,21 +1944,36 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
                   </p>
                 )}
               </div>
-              <Button
-                size="sm"
-                className="w-full gap-1.5"
-                onClick={handleRunQuery}
-                disabled={!selectedQueryId || isRunning || configWithheld}
+              {/* 비활성「쿼리 실행」에 다운로드와 같은 사유 툴팁을 단다(WD-1536) —
+                  트리거 span 이 버튼 폭(w-full)을 잃지 않게 triggerClassName 을 넘긴다. 차단이 아닐 때는 버튼만 그대로 렌더된다. */}
+              <ExportBlockedTooltip
+                blocked={runBlocked}
+                label="쿼리 실행"
+                message={
+                  configWithheld
+                    ? '설정이 잠긴 차트는 쿼리를 바꾸거나 실행할 수 없습니다.'
+                    : isRunning
+                      ? '쿼리를 실행하는 중입니다.'
+                      : '쿼리를 선택하면 실행할 수 있습니다.'
+                }
+                triggerClassName="w-full"
               >
-                {isRunning ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Play className="h-4 w-4" />
-                )}
-                쿼리 실행
-              </Button>
+                <Button
+                  size="sm"
+                  className="w-full gap-1.5"
+                  onClick={handleRunQuery}
+                  disabled={runBlocked}
+                >
+                  {isRunning ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Play className="h-4 w-4" />
+                  )}
+                  쿼리 실행
+                </Button>
+              </ExportBlockedTooltip>
               {configWithheld && (
-                // 비활성 이유를 컨트롤 바로 아래에 알린다(디자이너 리뷰)
+                // 비활성 이유를 컨트롤 바로 아래에 알린다(디자이너 리뷰) — 위 툴팁과 겹쳐도 인라인 안내는 그대로 둔다(WD-1536)
                 <p className="text-xs text-muted-foreground">설정이 잠긴 차트는 쿼리를 바꾸거나 실행할 수 없습니다.</p>
               )}
               {/* 실행 완료 문구(WD-916, WCAG 4.1.3): 새로 끼워진 live region 은 읽히지 않으므로 그릇을 늘 두고 글자만 바꾼다

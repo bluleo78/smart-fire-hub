@@ -119,6 +119,79 @@ test.describe('차트 빌더 페이지', () => {
     await expect(page.getByRole('option', { name: '저장 쿼리 1' })).toBeVisible();
   });
 
+  // 회귀 가드(WD-1536): 비활성 「쿼리 실행」 버튼에는 사유 안내가 없어 왜 못 누르는지 알 수 없었다 —
+  // 다운로드와 같은 방식(ExportBlockedTooltip)으로 hover 사유와 트리거 접근 이름을 단다.
+  // @input — hover 로 뜨는 툴팁은 happy-dom 이 재지 못한다.
+  test('새 차트: 쿼리 실행이 비활성이면 hover 시 사유 툴팁이 뜨고 트리거 접근 이름에 사유가 든다 (WD-1536)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupNewChartBuilderMocks(page);
+    await page.goto('/analytics/charts/new');
+
+    const runButton = page.getByRole('button', { name: '쿼리 실행' });
+    await expect(runButton).toBeDisabled();
+
+    // 비활성 버튼은 포인터 이벤트가 막혀 툴팁이 안 뜨므로 포커스 가능한 트리거 span 에 호버한다
+    const tooltipTrigger = page.getByRole('group', {
+      name: '쿼리 실행 — 쿼리를 선택하면 실행할 수 있습니다.',
+    });
+    await expect(tooltipTrigger).toBeVisible();
+    await tooltipTrigger.hover();
+    const tooltip = page.getByRole('tooltip');
+    await expect(tooltip).toHaveText('쿼리를 선택하면 실행할 수 있습니다.');
+
+    // 툴팁은 화면 반대편이 아니라 버튼 근처 같은 칸에 뜬다
+    const buttonBox = await runButton.boundingBox();
+    const tooltipBox = await tooltip.boundingBox();
+    expect(buttonBox).not.toBeNull();
+    expect(tooltipBox).not.toBeNull();
+    expect(Math.abs(tooltipBox!.y - buttonBox!.y)).toBeLessThan(200);
+  });
+
+  // 회귀 가드(WD-1536): 실행 중「쿼리 실행」도 비활성이라 사유가 필요하다 — 툴팁 세 분기 중 isRunning 문구.
+  // 응답을 게이트로 묶어 «응답 대기 중» 상태가 단언 동안 유지된다(타이머 지연은 경쟁을 만든다).
+  // @input — hover 로 뜨는 툴팁은 happy-dom 이 재지 못한다.
+  test('새 차트: 쿼리 실행 중에는 hover 시 「실행하는 중」 사유 툴팁이 뜬다 (WD-1536)', { tag: '@input' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupNewChartBuilderMocks(page);
+    let releaseRun: (() => void) | undefined;
+    const runGate = new Promise<void>((resolve) => {
+      releaseRun = resolve;
+    });
+    await page.route(
+      (url) => url.pathname === '/api/v1/analytics/queries/1/execute',
+      async (route) => {
+        if (route.request().method() !== 'POST') return route.fallback();
+        await runGate;
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(createQueryResult()),
+        });
+      },
+    );
+    await page.goto('/analytics/charts/new');
+    await page.getByRole('combobox', { name: '저장된 쿼리' }).click();
+    await page.getByRole('option', { name: '저장 쿼리 1' }).click();
+
+    await page.getByRole('button', { name: '쿼리 실행' }).click();
+    const runButton = page.getByRole('button', { name: '쿼리 실행' });
+    await expect(runButton).toBeDisabled();
+
+    // 비활성 버튼은 포인터 이벤트가 막혀 툴팁이 안 뜨므로 포커스 가능한 트리거 span 에 호버한다
+    const tooltipTrigger = page.getByRole('group', {
+      name: '쿼리 실행 — 쿼리를 실행하는 중입니다.',
+    });
+    await expect(tooltipTrigger).toBeVisible();
+    await tooltipTrigger.hover();
+    await expect(page.getByRole('tooltip')).toHaveText('쿼리를 실행하는 중입니다.');
+
+    // 게이트를 열어 실행을 끝낸다 — 응답 대기 상태를 테스트 밖으로 남기지 않는다
+    releaseRun!();
+    await expect(page.getByText(/행 로드됨/).first()).toBeVisible();
+  });
+
   test('미리보기 패널에 초기 안내 메시지가 표시된다', async ({ authenticatedPage: page }) => {
     await setupNewChartBuilderMocks(page);
 
@@ -205,6 +278,14 @@ test.describe('차트 빌더 페이지', () => {
     await expect(
       queryRequiredAlert(page),
     ).toBeVisible();
+    // 오류는 저장 버튼 바로 아래에서 시작하고, 우측 끝이 저장 버튼 우측 끝에 고정된 절대배치다(WD-1536) —
+    // 툴바 형제(제목·다운로드)를 밀지 않고 오른쪽을 기준으로 왼쪽으로 자란다. 좌측 데이터 소스 패널과는 떨어져 있다.
+    const saveBox = await toolbarSave(page).boundingBox();
+    const alertBox = await queryRequiredAlert(page).boundingBox();
+    expect(saveBox).not.toBeNull();
+    expect(alertBox).not.toBeNull();
+    expect(alertBox!.y).toBeGreaterThan(saveBox!.y + saveBox!.height);
+    expect(Math.abs(alertBox!.x + alertBox!.width - saveBox!.x - saveBox!.width)).toBeLessThan(60);
     // 토스트로 중복 안내하지 않는다
     await expect(page.locator('[data-sonner-toast]').filter({ hasText: '쿼리를 선택하세요.' })).toHaveCount(0);
     expect(chartPostCount).toBe(0);

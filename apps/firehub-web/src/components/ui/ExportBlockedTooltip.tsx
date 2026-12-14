@@ -1,6 +1,7 @@
 import { cloneElement, type ReactElement } from 'react';
 
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
+import { cn } from '@/lib/utils';
 
 /** 스펙 §5-4 내보내기 차단 문구 — 서버 정책 거부 사유와 무관하게 화면에는 이 한 문장만 쓴다. */
 export const EXPORT_BLOCKED_MESSAGE = '보안 등급 정책상 이 데이터는 내보낼 수 없습니다.';
@@ -14,6 +15,8 @@ interface Props {
   label?: string;
   /** 감쌀 주 내보내기 버튼 — 차단이면 disabled 로 복제한다. */
   children: ReactElement<{ disabled?: boolean }>;
+  /** 트리거 span 에 덧붙이는 클래스 — 감싼 버튼이 컨테이너 폭을 따라가게(w-full) 등. 미전달 시 기존과 동작이 같다. */
+  triggerClassName?: string;
 }
 
 /**
@@ -26,6 +29,7 @@ export function ExportBlockedTooltip({
   blocked,
   message = EXPORT_BLOCKED_MESSAGE,
   label = '내보내기',
+  triggerClassName,
   children,
 }: Props) {
   if (!blocked) return children;
@@ -38,7 +42,10 @@ export function ExportBlockedTooltip({
             tabIndex={0}
             role="group"
             aria-label={`${label} — ${message}`}
-            className="inline-flex cursor-not-allowed rounded-md focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring"
+            className={cn(
+              'inline-flex cursor-not-allowed rounded-md focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring',
+              triggerClassName,
+            )}
           >
             {cloneElement(children, { disabled: true })}
           </span>
