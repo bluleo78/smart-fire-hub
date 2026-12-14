@@ -239,10 +239,15 @@ function VirtualResultTable({ result }: { result: AnalyticsQueryResult }) {
   const bottomPad = lastItem ? totalSize - lastItem.end : 0;
 
   return (
-    /* scroll-pt-10: sticky thead 뒤로 행이 숨지 않도록 */
+    /* scroll-pt-10: sticky thead 뒤로 행이 숨지 않도록.
+       WD-1547: 가로·세로로 스크롤되는 상자는 키보드로도 닿아야 한다(WCAG 2.1.1) — Tab 으로 포커스를 받고(tabIndex=0)
+       화살표로 스크롤한다. 포커스를 받는 스크롤 영역은 이름이 있어야 하므로 role=region + aria-label 을 준다(WD-416 관례). */
     <div
       ref={scrollRef}
-      className="rounded-md border overflow-auto overscroll-contain scroll-pt-10"
+      tabIndex={0}
+      role="region"
+      aria-label="결과 표"
+      className="rounded-md border overflow-auto overscroll-contain scroll-pt-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       style={{ maxHeight: 320 }}
     >
       <table className="w-full text-sm border-collapse" aria-rowcount={rows.length + 1}>

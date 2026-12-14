@@ -4,6 +4,8 @@ import { expect, test } from '../../fixtures/auth.fixture';
 
 /**
  * 데이터셋 목록 — 호버 '내보내기' 버튼이 ExportDialog 를 연다 (#95) E2E 테스트.
+ * 호버 버튼이 상세로 이동하지 않고 ExportDialog 를 여는 시험은 vitest 로 옮겼다(DatasetListPage.more.test.tsx).
+ * 여기에는 실제 파일 내려받기(@platform)만 남는다.
  *
  * 이전에는 navigate 로 상세 페이지로만 이동했으나, 라벨/아이콘과 동작 일치를 위해
  * ExportDialog 를 직접 트리거하도록 수정.
@@ -29,27 +31,7 @@ test.describe('데이터셋 목록 — 호버 내보내기 액션', () => {
     });
   }
 
-  test('호버 내보내기 버튼 클릭 시 ExportDialog 가 열린다 (#95)', async ({
-    authenticatedPage: page,
-  }) => {
-    await setupCommon(page);
-
-    await page.goto('/data/datasets');
-    await expect(page.getByRole('heading', { name: /데이터셋/ })).toBeVisible();
-
-    // 호버 액션의 '내보내기' 버튼 — opacity-0 group-hover 라 force click
-    const exportBtn = page.getByRole('button', { name: '내보내기' }).first();
-    await exportBtn.click({ force: true });
-
-    // 상세 페이지로 navigate 하지 않고 목록 URL 유지
-    await expect(page).toHaveURL(/\/data\/datasets($|\?)/);
-
-    // ExportDialog 의 타이틀 노출
-    await expect(page.getByRole('dialog')).toBeVisible();
-    await expect(page.getByText('데이터 내보내기')).toBeVisible();
-  });
-
-  test('대용량(비동기) 내보내기는 목록에서 다이얼로그가 닫힌 뒤에도 완료되면 파일을 내려받는다 (WD-157)', async ({
+  test('대용량(비동기) 내보내기는 목록에서 다이얼로그가 닫힌 뒤에도 완료되면 파일을 내려받는다 (WD-157)', { tag: '@platform' }, async ({
     authenticatedPage: page,
   }) => {
     await setupCommon(page);

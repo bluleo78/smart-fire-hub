@@ -9,6 +9,10 @@ import { grantDatasetPermissions } from '../../fixtures/dataset.fixture';
  * 데이터셋 목록 — 카테고리 칩 한 줄 접기 / 「+N 더 보기」 (WD-1073)
  *
  * 카테고리가 많거나 응답이 늦어도 칩 줄 높이가 한 줄(32px)로 고정돼 표가 밀리지 않아야 한다.
+ *
+ * WD-1436: 이 파일은 칩 줄의 폭 측정·접힘·「+N 더 보기」 자리·초점 이동을 보는 시험이라 happy-dom(레이아웃 없음)으로 옮기지 않고
+ * @layout(describe)·@input(초점 시험)·@platform(오프라인 전환으로 재조회를 일으키는 시험)으로 남긴다.
+ * 칩을 누르면 categoryId 가 목록 요청에 실리는 것은 happy-dom 으로 옮겼다(src/pages/data/DatasetListPage.filters.test.tsx).
  */
 const ONE_ROW_MAX = 40;
 
@@ -60,7 +64,7 @@ async function readN(page: Page) {
   return Number(m![1]);
 }
 
-test.describe('데이터셋 목록 — 카테고리 칩 접기 (WD-1073)', () => {
+test.describe('데이터셋 목록 — 카테고리 칩 접기 (WD-1073)', { tag: '@layout' }, () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
   });
@@ -144,7 +148,7 @@ test.describe('데이터셋 목록 — 카테고리 칩 접기 (WD-1073)', () =>
     await expect(page.getByRole('button', { name: '접기', exact: true })).toBeVisible();
   });
 
-  test('접힌 상태에서 키보드로 칩에 초점을 줘도 포커스 링이 잘리지 않는다', async ({
+  test('접힌 상태에서 키보드로 칩에 초점을 줘도 포커스 링이 잘리지 않는다', { tag: '@input' }, async ({
     authenticatedPage: page,
   }) => {
     await setup(page, 34);
@@ -178,7 +182,7 @@ test.describe('데이터셋 목록 — 카테고리 칩 접기 (WD-1073)', () =>
     }
   });
 
-  test('앞으로 당겨진 칩을 Enter 로 꺼도 초점이 body 로 떨어지지 않는다', async ({
+  test('앞으로 당겨진 칩을 Enter 로 꺼도 초점이 body 로 떨어지지 않는다', { tag: '@input' }, async ({
     authenticatedPage: page,
   }) => {
     await setup(page, 34);
@@ -439,27 +443,9 @@ test.describe('데이터셋 목록 — 카테고리 칩 접기 (WD-1073)', () =>
     await expect(moreBtn(page)).toHaveAttribute('aria-controls', groupId!);
   });
 
-  test('칩을 고르면 목록 요청에 categoryId 가 실리고 「전체」는 빠진다 (WD-1138)', async ({ authenticatedPage: page }) => {
-    await setup(page, 5);
-    const isList = (r: { url(): string }, id: string | null) => {
-      const u = new URL(r.url());
-      return u.pathname === '/api/v1/datasets' && u.searchParams.get('categoryId') === id;
-    };
-    // 처음부터 분류 3 으로 진입해 같은 질의 캐시에 가려지지 않게 한 뒤, 다른 칩(4)과 「전체」 요청을 각각 새로 관찰한다
-    const initial = page.waitForRequest((r) => isList(r, '3'));
-    await page.goto('/data/datasets?categoryId=3');
-    await initial;
-    const with4 = page.waitForRequest((r) => isList(r, '4'));
-    await groupOf(page).getByRole('button', { name: '카테고리4', exact: true }).click();
-    await with4;
-    const without = page.waitForRequest((r) => isList(r, null));
-    await allBtn(page).click();
-    await without;
-  });
-
   // WD-1138: 초점을 가진 요소가 창 크기 변화로 사라지거나 숨으면 초점이 body 로 떨어지지 않고 「전체」로 가야 한다.
 
-  test('펼친 채 「접기」에 초점이 있을 때 창이 넓어져 버튼이 사라지면 초점이 「전체」로 간다 (WD-1138)', async ({
+  test('펼친 채 「접기」에 초점이 있을 때 창이 넓어져 버튼이 사라지면 초점이 「전체」로 간다 (WD-1138)', { tag: '@input' }, async ({
     authenticatedPage: page,
   }) => {
     await setup(page, 12);
@@ -473,7 +459,7 @@ test.describe('데이터셋 목록 — 카테고리 칩 접기 (WD-1073)', () =>
     await expect(allBtn(page)).toBeFocused();
   });
 
-  test('초점을 「전체」로 옮겨도 스크롤 위치는 그대로다 (WD-1138)', async ({ authenticatedPage: page }) => {
+  test('초점을 「전체」로 옮겨도 스크롤 위치는 그대로다 (WD-1138)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     // 낮은 창에서 「접기」에 초점을 둔 채 아래로 스크롤하고 넓히면, 초점은 「전체」로 가되 화면이 칩 줄로 튀지 않아야 한다(preventScroll).
     await setup(page, 12);
     await page.setViewportSize({ width: 600, height: 260 });
@@ -501,7 +487,7 @@ test.describe('데이터셋 목록 — 카테고리 칩 접기 (WD-1073)', () =>
     expect((await groupOf(page).boundingBox())!.y).toBeLessThan(0);
   });
 
-  test('접힌 채 끝 칩에 초점이 있을 때 창이 좁아져 칩이 숨으면 초점이 「전체」로 간다 (WD-1138)', async ({
+  test('접힌 채 끝 칩에 초점이 있을 때 창이 좁아져 칩이 숨으면 초점이 「전체」로 간다 (WD-1138)', { tag: '@input' }, async ({
     authenticatedPage: page,
   }) => {
     await setup(page, 12);
@@ -516,7 +502,7 @@ test.describe('데이터셋 목록 — 카테고리 칩 접기 (WD-1073)', () =>
     await expect(allBtn(page)).toBeFocused();
   });
 
-  test('묶음 밖으로 초점을 옮기거나 빈 곳을 눌러 뺀 뒤 창을 바꾸면 초점을 끌어오지 않는다 (WD-1138)', async ({
+  test('묶음 밖으로 초점을 옮기거나 빈 곳을 눌러 뺀 뒤 창을 바꾸면 초점을 끌어오지 않는다 (WD-1138)', { tag: '@input' }, async ({
     authenticatedPage: page,
   }) => {
     await setup(page, 12);
@@ -549,7 +535,7 @@ test.describe('데이터셋 목록 — 카테고리 칩 접기 (WD-1073)', () =>
   });
   // WD-1151: 카테고리 수가 바뀐 직후의 임시 렌더(측정 없음)에서는 초점을 판단하지 않는다 — 회귀 방지용(null 측정 갈래).
   // 단독으로는 변경 전에도 통과한다(수가 다르면 측정이 null 이라 이펙트가 일찍 돌아온다). 같은 수 갈래는 아래 테스트가 가른다.
-  test('접힌 채 앞쪽 칩에 초점이 있을 때 카테고리가 하나 늘어도 초점이 그 칩에 남는다 (WD-1151)', async ({
+  test('접힌 채 앞쪽 칩에 초점이 있을 때 카테고리가 하나 늘어도 초점이 그 칩에 남는다 (WD-1151)', { tag: ['@input', '@platform'] }, async ({
     authenticatedPage: page,
   }) => {
     // 쿼리 staleTime(30초)을 넘겨 재연결(online) 때 목록이 다시 조회되게 가짜 시계를 쓴다
@@ -572,7 +558,7 @@ test.describe('데이터셋 목록 — 카테고리 칩 접기 (WD-1073)', () =>
 
   // WD-1151 최종 리뷰: 같은 수로 이름·순서만 바뀐 응답이 오면 낡은 측정(너비)이 길이가 맞아 null 이 되지 않는다.
   // 낡은 너비로 계산한 임시 렌더가 초점 칩을 숨기면 이펙트가 초점을 「전체」로 옮겨 버렸다 — 측정은 items 신원으로 낡음을 판단한다.
-  test('같은 수로 이름·순서가 바뀐 응답이 와도 초점 칩이 새 측정에서 보이면 초점이 그 칩에 남는다 (WD-1151)', async ({
+  test('같은 수로 이름·순서가 바뀐 응답이 와도 초점 칩이 새 측정에서 보이면 초점이 그 칩에 남는다 (WD-1151)', { tag: ['@input', '@platform'] }, async ({
     authenticatedPage: page,
   }) => {
     await page.clock.install();

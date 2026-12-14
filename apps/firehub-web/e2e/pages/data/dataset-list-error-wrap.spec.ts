@@ -41,7 +41,7 @@ async function gotoFailed(page: Page, message: string) {
   };
 }
 
-test.describe('데이터셋 목록 — 실패 행 줄바꿈 (WD-958)', () => {
+test.describe('데이터셋 목록 — 실패 행 줄바꿈 (WD-958)', { tag: '@layout' }, () => {
   test('375px 긴 사유는 여러 줄로 감기고 문구·「다시 시도」가 표 상자의 보이는 폭 안에 있다', async ({ authenticatedPage: page }) => {
     await page.setViewportSize({ width: 375, height: 720 });
     const { box, alert, retry } = await gotoFailed(page, LONG_REASON);

@@ -1,0 +1,890 @@
+/**
+ * 필드 탭(DatasetColumnsTab) 화면 시험 (WD-1436) — 아래 E2E 를 옮겼다.
+ *  - e2e/pages/data/dataset-columns-tab.spec.ts (필드 목록·확장 통계·필드 추가/수정/삭제·기본 키·병합 파이프라인 경고. 대표 정상 흐름 1건만 @wiring 으로 E2E 에 남김)
+ *  - e2e/pages/data/dataset-columns-stats.spec.ts (상세 탭 전환·타입별 확장 통계·100% NULL 강조. spec 은 비어 삭제)
+ *  - e2e/pages/data/dataset-column-name-duplicate.spec.ts 의 필드 탭 5건 (생성 화면 2건은 DatasetCreatePage.test.tsx 로 갔고 spec 은 삭제)
+ * 대화상자 높이는 happy-dom 이 재지 못해 dataset-field-dialog-viewport.spec.ts 에 @layout 으로 남았다.
+ * 왜 화면 하나에 모았나: 화면 시험은 파일마다 모듈 로딩에 수 초가 들어 잘게 나누지 않는다.
+ */
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { http, HttpResponse, type RequestHandler } from 'msw';
+import { describe, expect, it } from 'vitest';
+
+import { renderScreen } from '@/test/renderScreen';
+import type { DatasetDetailResponse } from '@/types/dataset';
+
+import {
+  createColumn,
+  createColumnStats,
+  createDatasetDetail,
+  createDatasetReferences,
+} from '../../../../e2e/factories/dataset.factory';
+import { sleep } from '../../admin/adminShared.test-helpers';
+import { API,captureRequests, dataBaseHandlers, datasetDetailHandlers, expectNoRequest, renderDatasetDetail, renderDataTabScreen, stubVirtualizerSize } from '../dataTest.test-helpers';
+import { DatasetColumnsTab } from './DatasetColumnsTab';
+
+
+/** 세 필드(id=PK·NOT NULL, name=NOT NULL, amount=NULL 허용)를 가진 데이터 있는 데이터셋 — E2E dataset-columns-tab 의 목업과 같다 */
+const DATASET_5 = createDatasetDetail({
+  id: 5,
+  rowCount: 100,
+  columns: [
+    createColumn({ id: 1, columnName: 'id', displayName: 'ID', dataType: 'INTEGER', isPrimaryKey: true, isNullable: false, columnOrder: 0 }),
+    createColumn({ id: 2, columnName: 'name', displayName: '이름', dataType: 'TEXT', isPrimaryKey: false, isNullable: false, columnOrder: 1 }),
+    createColumn({ id: 3, columnName: 'amount', displayName: '금액', dataType: 'INTEGER', isPrimaryKey: false, isNullable: true, columnOrder: 2 }),
+  ],
+});
+
+/** name·amount 두 필드만 통계가 있다(id 는 없어 확장해도 패널이 없다) */
+const STATS_5 = [
+  {
+    columnName: 'name', dataType: 'TEXT', totalCount: 100, nullCount: 5, nullPercent: 5, distinctCount: 95,
+    minValue: null, maxValue: null, avgValue: null,
+    topValues: [{ value: 'Alice', count: 20 }, { value: 'Bob', count: 15 }], sampled: false,
+  },
+  {
+    columnName: 'amount', dataType: 'INTEGER', totalCount: 100, nullCount: 0, nullPercent: 0, distinctCount: 50,
+    minValue: '10', maxValue: '1000', avgValue: 305.5, topValues: [], sampled: false,
+  },
+];
+
+/**
+ * 필드 탭을 단독으로 올린다 — 통계·참조·상세 조회와 기본 조회(권한·저장소 기능)를 함께 건다.
+ * @param opts.stats 통계 응답(기본 빈 목록)
+ * @param opts.handlers 이 시험의 핸들러(아래 기본보다 우선)
+ * @param opts.permissions 내 권한 코드(기본: 데이터셋 쓰기 권한 전체)
+ */
+function renderColumnsTab(
+  dataset: DatasetDetailResponse,
+  opts: { stats?: unknown[]; handlers?: RequestHandler[]; permissions?: string[] } = {},
+) {
+  const { stats = [], handlers = [], permissions } = opts;
+  return renderScreen(<DatasetColumnsTab dataset={dataset} datasetId={dataset.id} />, {
+    handlers: [
+      ...handlers,
+      http.get(`${API}/datasets/${dataset.id}/stats`, () => HttpResponse.json(stats)),
+      http.get(`${API}/datasets/${dataset.id}/references`, () =>
+        HttpResponse.json(createDatasetReferences({ datasetId: dataset.id })),
+      ),
+      ...datasetDetailHandlers(dataset.id, { detail: dataset }),
+      ...dataBaseHandlers({ permissions }),
+    ],
+  });
+}
+
+/** 필드명 칸이 정확히 columnName 인 표 행 — 「name」이 「amount」 같은 다른 행과 섞이지 않게 칸 글자로 찾는다 */
+function rowOf(columnName: string): HTMLElement {
+  const row = screen.getAllByRole('row').find((r) => within(r).queryByText(columnName, { exact: true }));
+  if (!row) throw new Error(`필드 행을 찾지 못했습니다: ${columnName}`);
+  return row;
+}
+
+/** 목록과 권한 조회가 끝날 때까지 기다린다 — 쓰기 진입점(필드 추가)은 내 권한이 도착해야 그려진다(WD-139) */
+async function findColumnsHeading() {
+  const heading = await screen.findByRole('heading', { name: /필드 목록/ });
+  await screen.findByRole('button', { name: '필드 추가' });
+  return heading;
+}
+
+describe('필드 탭 — 목록·확장 통계', () => {
+  it('필드 목록이 렌더링되고 PK / 데이터 타입 / null 허용 여부 / Distinct 가 표시된다', async () => {
+    renderColumnsTab(DATASET_5, { stats: STATS_5 });
+
+    expect(await screen.findByRole('heading', { name: /필드 목록 \(3개\)/ })).toBeInTheDocument();
+    expect(screen.getByText('PK', { exact: true })).toBeInTheDocument();
+    // id 는 NOT NULL(불허), amount 는 NULL 허용 — 행마다 글자가 맞아야 한다
+    expect(within(rowOf('id')).getByText('불허')).toBeInTheDocument();
+    expect(within(rowOf('amount')).getByText('허용')).toBeInTheDocument();
+    // 필드명 칸
+    expect(screen.getByRole('cell', { name: 'name' })).toBeInTheDocument();
+    // Distinct 배지 — 통계가 도착한 뒤
+    expect(await screen.findByText('95')).toBeInTheDocument();
+    expect(screen.getByText('50')).toBeInTheDocument();
+  });
+
+  // WD-1255: 빈 머리글 칸이라 스크린리더가 열 이름을 읽지 못했다 — sr-only 이름이 머리글(thead)에 정확히 하나 있어야 한다.
+  it('필드 표 펼치기 열 머리글이 스크린리더 이름을 가진다 (WD-1255)', async () => {
+    renderColumnsTab(DATASET_5, { stats: STATS_5 });
+    await findColumnsHeading();
+
+    expect(screen.getAllByRole('columnheader', { name: '펼치기' })).toHaveLength(1);
+  });
+
+  it('NullProgressBar — nullPercent 가 표시된다', async () => {
+    renderColumnsTab(DATASET_5, { stats: STATS_5 });
+    await findColumnsHeading();
+
+    expect(await screen.findByText('5.0%')).toBeInTheDocument();
+    expect(screen.getAllByText('0.0%').length).toBeGreaterThan(0);
+  });
+
+  it('행 확장 버튼 클릭 시 문자열 통계(상위 빈도 값)가 렌더된다', async () => {
+    const { user } = renderColumnsTab(DATASET_5, { stats: STATS_5 });
+    await screen.findByText('5.0%');
+
+    await user.click(within(rowOf('name')).getAllByRole('button')[0]);
+
+    expect((await screen.findAllByText('Alice')).length).toBeGreaterThan(0);
+  });
+
+  it('숫자 컬럼 확장 시 최솟값/최댓값/평균값이 표시된다', async () => {
+    const { user } = renderColumnsTab(DATASET_5, { stats: STATS_5 });
+    await screen.findByText('5.0%');
+
+    await user.click(within(rowOf('amount')).getAllByRole('button')[0]);
+
+    expect((await screen.findAllByText('최솟값')).length).toBeGreaterThan(0);
+    expect(screen.getAllByText('최댓값').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('평균값').length).toBeGreaterThan(0);
+    // 통계 응답 값: minValue='10', maxValue='1000', avgValue=305.5
+    expect(screen.getAllByText('10').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('1000').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('305.50').length).toBeGreaterThan(0);
+  });
+
+  it('행 액션 아이콘 4개에 aria-label이 부여된다 (위로/아래로/편집/삭제)', async () => {
+    renderColumnsTab(DATASET_5, { stats: STATS_5 });
+    await findColumnsHeading();
+
+    const row = within(rowOf('name'));
+    expect(row.getByRole('button', { name: '컬럼 위로 이동' })).toBeInTheDocument();
+    expect(row.getByRole('button', { name: '컬럼 아래로 이동' })).toBeInTheDocument();
+    expect(row.getByRole('button', { name: '컬럼 편집' })).toBeInTheDocument();
+    expect(row.getByRole('button', { name: '컬럼 삭제' })).toBeInTheDocument();
+  });
+
+  it('통계 확장 — 정수 필드는 NULL 요약과 최솟값/최댓값/평균값 카드, 응답 값이 그대로 보인다', async () => {
+    const { user } = renderColumnsTab(createDatasetDetail({ id: 1 }), { stats: createColumnStats() });
+    await screen.findByText('0.0%');
+
+    await user.click(within(rowOf('id')).getAllByRole('button')[0]);
+
+    expect(await screen.findByText(/NULL: 0 \/ 100/)).toBeInTheDocument();
+    expect(screen.getByText('최솟값')).toBeInTheDocument();
+    expect(screen.getByText('최댓값')).toBeInTheDocument();
+    expect(screen.getByText('평균값')).toBeInTheDocument();
+    // minValue='1', maxValue='100', avgValue=50.5
+    expect(screen.getByText('50.50')).toBeInTheDocument();
+  });
+
+  it('Distinct 배지가 통계 값(id 100, name 95)으로 렌더링된다', async () => {
+    renderColumnsTab(createDatasetDetail({ id: 1 }), { stats: createColumnStats() });
+
+    expect(await screen.findByText('100')).toBeInTheDocument();
+    expect(screen.getByText('95')).toBeInTheDocument();
+  });
+
+  it('통계가 없을 때(rowCount=0) 확장 버튼이 비활성화된다', async () => {
+    renderColumnsTab(createDatasetDetail({ id: 1, rowCount: 0 }));
+    await findColumnsHeading();
+
+    expect(within(rowOf('id')).getAllByRole('button')[0]).toBeDisabled();
+  });
+
+  /** 한 필드짜리 데이터셋과 그 통계를 올려 첫 행을 확장한다 */
+  async function expandSingle(column: Parameters<typeof createColumn>[0], stat: Record<string, unknown>) {
+    const dataset = createDatasetDetail({ id: 1, columns: [createColumn({ id: 1, isPrimaryKey: false, columnOrder: 0, ...column })] });
+    const view = renderColumnsTab(dataset, {
+      stats: [{ totalCount: 100, nullCount: 0, nullPercent: 0, minValue: null, maxValue: null, avgValue: null, topValues: [], sampled: false, ...stat }],
+    });
+    await screen.findByText('0.0%');
+    await view.user.click(within(rowOf(column?.columnName ?? 'id')).getAllByRole('button')[0]);
+    return view;
+  }
+
+  it('TEXT 컬럼 확장 패널에서 상위 빈도 값이 표시된다', async () => {
+    await expandSingle(
+      { columnName: 'status', displayName: '상태', dataType: 'TEXT' },
+      {
+        columnName: 'status', dataType: 'TEXT', totalCount: 200, distinctCount: 3,
+        topValues: [{ value: 'ACTIVE', count: 100 }, { value: 'INACTIVE', count: 60 }, { value: 'PENDING', count: 40 }],
+      },
+    );
+
+    expect(await screen.findByText('상위 빈도 값')).toBeInTheDocument();
+    expect(screen.getByText('ACTIVE', { exact: true })).toBeInTheDocument();
+  });
+
+  it('BOOLEAN 컬럼 확장 패널에서 True/False 비율이 표시된다', async () => {
+    await expandSingle(
+      { columnName: 'is_active', displayName: '활성', dataType: 'BOOLEAN' },
+      {
+        columnName: 'is_active', dataType: 'BOOLEAN', distinctCount: 2,
+        topValues: [{ value: 'true', count: 75 }, { value: 'false', count: 25 }],
+      },
+    );
+
+    expect(await screen.findByText('True / False 비율')).toBeInTheDocument();
+    expect(screen.getByText(/T:75 \/ F:25/)).toBeInTheDocument();
+  });
+
+  it('DATE 컬럼 확장 패널에서 날짜 범위가 표시된다', async () => {
+    await expandSingle(
+      { columnName: 'created_at', displayName: '생성일', dataType: 'DATE' },
+      { columnName: 'created_at', dataType: 'DATE', totalCount: 500, distinctCount: 365, minValue: '2023-01-01', maxValue: '2023-12-31' },
+    );
+
+    expect(await screen.findByText('2023-01-01')).toBeInTheDocument();
+    expect(screen.getByText('2023-12-31')).toBeInTheDocument();
+  });
+
+  it('샘플링된 통계일 때 안내 문구가 표시된다', async () => {
+    await expandSingle(
+      { columnName: 'score', displayName: '점수', dataType: 'INTEGER' },
+      {
+        columnName: 'score', dataType: 'INTEGER', totalCount: 150000, distinctCount: 1000, minValue: '0', maxValue: '100', avgValue: 55.3,
+        topValues: [{ value: '50', count: 300 }, { value: '75', count: 250 }], sampled: true,
+      },
+    );
+
+    expect(await screen.findByText(/샘플링된 통계/)).toBeInTheDocument();
+  });
+});
+
+describe('필드 탭 — 데이터 탭 미니 차트 팝오버', () => {
+  it('데이터 탭 미니 차트 클릭 시 팝오버 통계 패널이 표시된다', async () => {
+    const restore = stubVirtualizerSize();
+    try {
+      const dataset = createDatasetDetail({ id: 1 });
+      const { container } = renderDataTabScreen(dataset, [{ id: 1, name: '항목 1' }], {
+        handlers: [http.get(`${API}/datasets/1/stats`, () => HttpResponse.json(createColumnStats()))],
+      });
+
+      // 컬럼 헤더의 미니 차트 — 높이 20px 인 상자
+      await waitFor(() => expect(container.querySelector('div[style*="height: 20px"]')).not.toBeNull());
+      fireEvent.click(container.querySelector('div[style*="height: 20px"]') as HTMLElement);
+
+      expect(await screen.findByText('Total')).toBeInTheDocument();
+      expect(screen.getByText('Null')).toBeInTheDocument();
+      expect(screen.getByText('Distinct')).toBeInTheDocument();
+    } finally {
+      restore();
+    }
+  });
+});
+
+// (#91) 100% NULL 컬럼 시각 강조 — 행 강조 + 「비어있음」 배지 + 헤더 카운터
+describe('필드 탭 — Null 100% 컬럼 강조 (#91)', () => {
+  const dataset = createDatasetDetail({ id: 1 });
+  const empty = { nullCount: 100, nullPercent: 100, distinctCount: 0, topValues: [] };
+
+  it('nullPercent=100인 필드 행에 강조 + 「비어있음」 배지 + 헤더 카운터가 노출된다', async () => {
+    renderColumnsTab(dataset, { stats: createColumnStats({ name: empty }) });
+
+    // 헤더 카운터: 제목 밖 별도 요소에 「값이 모두 비어 있는 필드 1개」 (WD-1084)
+    expect(await screen.findByTestId('empty-column-count')).toHaveTextContent(/^값이 모두 비어 있는 필드 1개$/);
+    // 제목 이름에 경고 문구가 섞이지 않는다 (WD-1084)
+    expect(screen.getByRole('heading', { level: 2, name: '필드 목록 (2개)' })).toBeInTheDocument();
+    expect(screen.getAllByTestId('empty-column-row')).toHaveLength(1);
+    expect(screen.getByText('비어있음', { exact: true })).toBeInTheDocument();
+    // 샘플이 아닌 데이터셋의 배지 글자가 「샘플에서 비어있음」으로 바뀌지 않음을 지킨다 (WD-1093)
+    expect(screen.queryByText('샘플에서 비어있음')).not.toBeInTheDocument();
+  });
+
+  it('빈 필드가 2개면 표시가 「값이 모두 비어 있는 필드 2개」다 (WD-1084)', async () => {
+    renderColumnsTab(dataset, { stats: createColumnStats({ id: empty, name: empty }) });
+
+    expect(await screen.findByTestId('empty-column-count')).toHaveTextContent(/^값이 모두 비어 있는 필드 2개$/);
+    expect(screen.getAllByTestId('empty-column-row')).toHaveLength(2);
+  });
+
+  it('샘플 통계(10만 행 초과)로 센 빈 필드는 「샘플 기준」을 붙여 단정하지 않는다 (WD-1084)', async () => {
+    renderColumnsTab(dataset, {
+      stats: createColumnStats({ id: { sampled: true }, name: { ...empty, sampled: true } }),
+    });
+
+    expect(await screen.findByTestId('empty-column-count')).toHaveTextContent(/^값이 모두 비어 있는 필드 1개 \(샘플 기준\)$/);
+  });
+
+  it('100% NULL 컬럼이 없으면 카운터/배지/강조가 모두 노출되지 않는다', async () => {
+    renderColumnsTab(dataset, { stats: createColumnStats() });
+    await screen.findByText('95');
+
+    expect(screen.queryByTestId('empty-column-count')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('empty-column-row')).not.toBeInTheDocument();
+    // 부분 일치를 일부러 쓴다 — 「비어있음」·「샘플에서 비어있음」 어느 배지도 없어야 한다 (WD-1093)
+    expect(screen.queryByText(/비어있음/)).not.toBeInTheDocument();
+  });
+
+  it('샘플 통계로 100% NULL 인 행은 「샘플에서 비어있음」 배지를 보인다 (WD-1093)', async () => {
+    renderColumnsTab(dataset, {
+      stats: createColumnStats({ id: { sampled: true }, name: { ...empty, sampled: true } }),
+    });
+
+    const emptyRow = await screen.findByTestId('empty-column-row');
+    expect(within(emptyRow).getByText('샘플에서 비어있음', { exact: true })).toBeInTheDocument();
+    expect(screen.queryByText('비어있음', { exact: true })).not.toBeInTheDocument();
+  });
+});
+
+describe('필드 탭 — 필드 추가', () => {
+  /** 필드 추가 대화상자를 연다 */
+  async function openAddDialog(dataset: DatasetDetailResponse, handlers: RequestHandler[] = []) {
+    const view = renderColumnsTab(dataset, { stats: STATS_5, handlers });
+    await findColumnsHeading();
+    await view.user.click(screen.getByRole('button', { name: '필드 추가' }));
+    const dialog = await screen.findByRole('dialog');
+    return { ...view, dialog };
+  }
+
+  it('필드 추가 버튼 클릭 시 ColumnDialog(add) 가 열린다', async () => {
+    const { dialog } = await openAddDialog(DATASET_5);
+
+    expect(dialog).toBeInTheDocument();
+  });
+
+  it('VARCHAR 타입 선택 시 최대 길이 입력 필드가 나타난다', async () => {
+    const { user, dialog } = await openAddDialog(DATASET_5);
+
+    // 기본 타입(TEXT)에서는 최대 길이 필드가 없다
+    expect(within(dialog).queryByRole('spinbutton', { name: '최대 길이' })).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole('combobox'));
+    await user.click(await screen.findByRole('option', { name: '문자열(크기지정)' }));
+
+    expect(await within(dialog).findByRole('spinbutton', { name: '최대 길이' })).toBeInTheDocument();
+  });
+
+  it('POST payload 검증 (필드명·표시명·타입)', async () => {
+    const add = captureRequests('post', '/datasets/5/columns', () =>
+      HttpResponse.json({ id: 10, columnName: 'score', displayName: '점수', dataType: 'INTEGER', maxLength: null, isNullable: true, isIndexed: false, isPrimaryKey: false, description: null, columnOrder: 3 }),
+    );
+    const { user, dialog } = await openAddDialog(DATASET_5, [add.handler]);
+
+    await user.type(within(dialog).getByRole('textbox', { name: '필드명' }), 'score');
+    await user.type(within(dialog).getByLabelText('표시명'), '점수');
+    await user.click(within(dialog).getByRole('combobox'));
+    await user.click(await screen.findByRole('option', { name: '정수' }));
+    await user.click(within(dialog).getByRole('button', { name: '추가' }));
+
+    await waitFor(() => expect(add.calls).toHaveLength(1));
+    expect(add.calls[0].body).toMatchObject({ columnName: 'score', displayName: '점수', dataType: 'INTEGER' });
+  });
+
+  // WD-95: 63자를 넘는 필드명은 PostgreSQL 이 잘라 저장해 값이 "-" 로 보였다 — 제출 단계에서 막고 POST 를 보내지 않는다.
+  it('64자 필드명은 메시지가 보이고 POST 요청이 발생하지 않는다 (WD-95)', async () => {
+    const add = captureRequests('post', '/datasets/5/columns');
+    const { user, dialog } = await openAddDialog(DATASET_5, [add.handler]);
+
+    await user.click(within(dialog).getByRole('textbox', { name: '필드명' }));
+    await user.paste('c_' + 'x'.repeat(62));
+    await user.click(within(dialog).getByRole('button', { name: '추가' }));
+
+    expect(await screen.findByText('칼럼명은 63자 이하여야 합니다')).toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    await expectNoRequest(add.calls);
+  });
+
+  // WD-99: 예약어는 서버 왕복 전에 이름 칸에서 막고, 중복 안내보다 먼저 보인다 — 목업은 "id" 를 일반 필드로 갖고 있어
+  // 중복 검사가 먼저면 「이미 있는 필드명입니다」로 진짜 이유(예약어)를 가린다.
+  it('예약 컬럼명(id) 제출 시 중복이 아니라 예약어 안내가 보이고 POST 요청이 발생하지 않는다', async () => {
+    const add = captureRequests('post', '/datasets/5/columns');
+    const { user, dialog } = await openAddDialog(DATASET_5, [add.handler]);
+
+    await user.type(within(dialog).getByRole('textbox', { name: '필드명' }), 'id');
+    await user.click(within(dialog).getByRole('button', { name: '추가' }));
+
+    expect(await within(dialog).findByText(/시스템 예약어라 쓸 수 없는 이름입니다/)).toBeInTheDocument();
+    expect(within(dialog).queryByText('이미 있는 필드명입니다')).not.toBeInTheDocument();
+    expect(dialog).toBeInTheDocument();
+    await expectNoRequest(add.calls);
+  });
+
+  it('지오메트리(좌표) 옵션을 선택할 수 있다 (#118)', async () => {
+    const { user, dialog } = await openAddDialog(DATASET_5);
+
+    await user.click(within(dialog).getByRole('combobox'));
+    await user.click(await screen.findByRole('option', { name: '지오메트리(좌표)' }));
+
+    expect(within(dialog).getByRole('combobox')).toHaveTextContent('지오메트리(좌표)');
+  });
+});
+
+describe('필드 탭 — 필드 수정', () => {
+  /** 이름이 columnName 인 행의 편집 대화상자를 연다 */
+  async function openEditDialog(dataset: DatasetDetailResponse, columnName: string, handlers: RequestHandler[] = []) {
+    const view = renderColumnsTab(dataset, { stats: STATS_5, handlers });
+    await findColumnsHeading();
+    await view.user.click(within(rowOf(columnName)).getByRole('button', { name: '컬럼 편집' }));
+    const dialog = await screen.findByRole('dialog');
+    return { ...view, dialog };
+  }
+
+  it('필드 편집 버튼 클릭 시 ColumnDialog(edit) 가 열리고 기존 값이 채워진다', async () => {
+    const { dialog } = await openEditDialog(DATASET_5, 'name');
+
+    expect(within(dialog).getByRole('heading', { name: '필드 수정' })).toBeInTheDocument();
+    expect(within(dialog).getByRole('textbox', { name: '필드명' })).toHaveValue('name');
+  });
+
+  // 설명 255자 초과 시 zod 검증에서 막히고, 에러 메시지가 화면에 표시되어야 한다 (#557)
+  it('설명 255자 초과 시 에러 메시지가 표시되고 PUT 요청이 발생하지 않는다 (#557)', async () => {
+    const update = captureRequests('put', '/datasets/5/columns/2');
+    const { user, dialog } = await openEditDialog(DATASET_5, 'name', [update.handler]);
+
+    // maxlength HTML 속성이 300자 입력을 막으므로 떼고 붙여 넣어 zod 검증이 실제로 동작하는지 본다
+    const description = within(dialog).getByLabelText('설명');
+    description.removeAttribute('maxlength');
+    await user.click(description);
+    await user.paste('x'.repeat(300));
+    await user.click(within(dialog).getByRole('button', { name: '수정' }));
+
+    expect(await screen.findByText('설명은 255자 이하여야 합니다')).toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    await expectNoRequest(update.calls);
+  });
+
+  // ColumnDialog 에서 PK 토글은 제거되었다 — PK 변경은 PrimaryKeysDialog 로 일원화 (#117)
+  it('편집 대화상자에는 기본 키(PK) 체크박스가 노출되지 않는다 (#117)', async () => {
+    const { dialog } = await openEditDialog(DATASET_5, 'name');
+
+    expect(within(dialog).queryByRole('checkbox', { name: /기본 키/ })).not.toBeInTheDocument();
+  });
+
+  // 데이터 보유 데이터셋에서도 NULL 허용 토글은 활성화되어 있어야 한다 (#117)
+  it('데이터 보유 데이터셋에서 NULL 허용 토글이 활성화되어 있다 (#117)', async () => {
+    const { dialog } = await openEditDialog(DATASET_5, 'name');
+
+    expect(within(dialog).getByRole('checkbox', { name: 'NULL 허용' })).toBeEnabled();
+  });
+
+  // 데이터 있는 데이터셋 경고 메시지에 "NULL 허용 여부"가 포함되면 안 된다 (#198)
+  it('데이터 있는 경우 경고 메시지에 「NULL 허용 여부」가 없고 실제 비활성 필드만 언급한다 (#198)', async () => {
+    const { dialog } = await openEditDialog(DATASET_5, 'name');
+
+    expect(within(dialog).queryByText('NULL 허용 여부')).not.toBeInTheDocument();
+    expect(within(dialog).getByText(/필드명, 데이터 타입, 길이는 변경할 수 없습니다/)).toBeInTheDocument();
+    expect(within(dialog).getByRole('checkbox', { name: 'NULL 허용' })).toBeEnabled();
+  });
+
+  // NULL 허용 토글 후 저장 시 isNullable 이 payload 에 담긴다 (#117)
+  it('NULL 허용 변경 후 수정 저장 시 isNullable 이 PUT payload 에 담긴다 (#117)', async () => {
+    const update = captureRequests('put', '/datasets/5/columns/3', () =>
+      HttpResponse.json({ id: 3, columnName: 'amount', displayName: '금액', dataType: 'INTEGER', maxLength: null, isNullable: false, isIndexed: false, isPrimaryKey: false, description: null, columnOrder: 2 }),
+    );
+    const { user, dialog } = await openEditDialog(DATASET_5, 'amount', [update.handler]);
+
+    await user.click(within(dialog).getByRole('checkbox', { name: 'NULL 허용' }));
+    await user.click(within(dialog).getByRole('button', { name: '수정' }));
+
+    await waitFor(() => expect(update.calls).toHaveLength(1));
+    expect(update.calls[0].body).toMatchObject({ isNullable: false });
+  });
+
+  // WD-186: 매핑 속성 자료형과 맞지 않는 타입 변경도 서버가 409 로 막는다 — 편집 창에서 그 문구가 그대로 보여야 한다.
+  it('매핑 속성과 맞지 않는 필드 수정 — 서버 409 문구가 그대로 보이고 편집 창은 닫히지 않는다 (WD-186)', async () => {
+    const message =
+      "'amount' 필드는 이 데이터셋의 지식그래프 매핑에서 숫자 속성 Building.amount에 연결되어 있어 텍스트 타입(TEXT)으로 바꿀 수 없습니다. 매핑 탭에서 연결을 먼저 해제하세요.";
+    const update = captureRequests('put', '/datasets/5/columns/3', () =>
+      HttpResponse.json({ status: 409, code: 'DATASET_COLUMN_TYPE_CONFLICTS_WITH_MAPPING', message }, { status: 409 }),
+    );
+    const { user, dialog } = await openEditDialog(DATASET_5, 'amount', [update.handler]);
+
+    await user.click(within(dialog).getByRole('button', { name: '수정' }));
+
+    await waitFor(() => expect(update.calls).toHaveLength(1));
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.queryByText('필드 수정에 실패했습니다.')).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('heading', { name: '필드 수정' })).toBeInTheDocument();
+  });
+});
+
+// GEOMETRY 로/에서의 타입 변환은 PostgreSQL이 CAST를 지원하지 않아 항상 실패한다.
+// 편집 다이얼로그에서 애초에 선택 불가능하도록 막아야 한다 (#539).
+describe('필드 수정 다이얼로그 — GEOMETRY 변환 차단 (#539)', () => {
+  // 이슈 재현 조건과 동일: 데이터가 없는(rowCount=0) 데이터셋의 TEXT/GEOMETRY 필드
+  const geometryDataset = createDatasetDetail({
+    id: 55,
+    rowCount: 0,
+    columns: [
+      createColumn({ id: 237, columnName: 'item_name', displayName: null, dataType: 'TEXT', isPrimaryKey: false, isNullable: true, columnOrder: 0 }),
+      createColumn({ id: 258, columnName: 'geo_col', displayName: '지리', dataType: 'GEOMETRY', isPrimaryKey: false, isNullable: true, columnOrder: 1 }),
+    ],
+  });
+
+  it('데이터 없는 TEXT 필드 편집 — 「지오메트리(좌표)」 옵션이 비활성화되어 선택할 수 없다', async () => {
+    const { user } = renderColumnsTab(geometryDataset);
+    await findColumnsHeading();
+    await user.click(within(rowOf('item_name')).getByRole('button', { name: '컬럼 편집' }));
+    const dialog = await screen.findByRole('dialog');
+
+    // 데이터가 없으므로(rowCount=0) 데이터 타입 select 자체는 활성 상태
+    const combobox = within(dialog).getAllByRole('combobox')[0];
+    expect(combobox).toBeEnabled();
+    await user.click(combobox);
+    const geometryOption = await screen.findByRole('option', { name: '지오메트리(좌표)' });
+    expect(geometryOption).toHaveAttribute('aria-disabled', 'true');
+
+    // 활성 옵션(정수 등)은 여전히 선택 가능해야 한다 — 비활성화가 전체가 아닌 GEOMETRY 한정임을 확인
+    await user.click(screen.getByRole('option', { name: '정수' }));
+    expect(within(dialog).getAllByRole('combobox')[0]).toHaveTextContent('정수');
+  });
+
+  it('GEOMETRY 필드 편집 — 데이터 타입 select 전체가 비활성화되고 안내 문구가 표시된다', async () => {
+    const { user } = renderColumnsTab(geometryDataset);
+    await findColumnsHeading();
+    await user.click(within(rowOf('geo_col')).getByRole('button', { name: '컬럼 편집' }));
+    const dialog = await screen.findByRole('dialog');
+
+    expect(within(dialog).getAllByRole('combobox')[0]).toBeDisabled();
+    expect(within(dialog).getByText(/지오메트리\(좌표\) 타입은 다른 타입으로 변환할 수 없습니다/)).toBeInTheDocument();
+  });
+});
+
+describe('필드 탭 — 필드 삭제·순서', () => {
+  it('필드 순서 위로 이동 버튼 클릭 시 reorder API 가 호출된다', async () => {
+    const reorder = captureRequests('put', '/datasets/5/columns/reorder');
+    const { user } = renderColumnsTab(DATASET_5, { stats: STATS_5, handlers: [reorder.handler] });
+    await findColumnsHeading();
+
+    await user.click(within(rowOf('name')).getByRole('button', { name: '컬럼 위로 이동' }));
+
+    await waitFor(() => expect(reorder.calls).toHaveLength(1));
+    expect(reorder.calls[0].url.pathname).toBe('/api/v1/datasets/5/columns/reorder');
+    // name(2) 을 위로 올린 새 순서
+    expect(reorder.calls[0].body).toEqual({ columnIds: [2, 1, 3] });
+  });
+
+  it('필드 삭제 버튼 클릭 시 삭제 확인 다이얼로그가 열린다', async () => {
+    const { user } = renderColumnsTab(DATASET_5, { stats: STATS_5 });
+    await findColumnsHeading();
+
+    await user.click(within(rowOf('amount')).getByRole('button', { name: '컬럼 삭제' }));
+
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByText('필드 삭제')).toBeInTheDocument();
+  });
+
+  // WD-186: 지식그래프 매핑이 쓰는 필드 삭제는 서버가 409(코드 + 문구)로 막는다 — 그 문구가 일반 실패 문구로 묻히지 않고
+  // 그대로 보여야 사용자가 「매핑 탭에서 연결을 먼저 해제」할 수 있다.
+  it('매핑이 쓰는 필드 삭제 — 서버 409 문구가 일반 실패 문구 대신 그대로 보인다 (WD-186)', async () => {
+    const message =
+      "'amount' 필드는 이 데이터셋의 지식그래프 매핑(Building.amount)에 연결되어 있어 삭제할 수 없습니다. 매핑 탭에서 연결을 먼저 해제하세요.";
+    const del = captureRequests('delete', '/datasets/5/columns/3', () =>
+      HttpResponse.json({ status: 409, code: 'DATASET_COLUMN_IN_USE_BY_MAPPING', message }, { status: 409 }),
+    );
+    const { user } = renderColumnsTab(DATASET_5, { stats: STATS_5, handlers: [del.handler] });
+    await findColumnsHeading();
+
+    await user.click(within(rowOf('amount')).getByRole('button', { name: '컬럼 삭제' }));
+    const dialog = await screen.findByRole('alertdialog');
+    await user.click(within(dialog).getByRole('button', { name: '삭제' }));
+
+    await waitFor(() => expect(del.calls).toHaveLength(1));
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.queryByText('필드 삭제에 실패했습니다.')).not.toBeInTheDocument();
+  });
+
+  // WD-522: 필드 삭제 확인 창은 공용 DeleteConfirmDialog 를 쓰지 않아 WD-507 가드가 닿지 않았다 — 더블클릭하면 DELETE 가
+  // 두 번 나가 「필드가 삭제되었습니다.」와 「필드를 찾을 수 없습니다」가 함께 떴다.
+  // 주의: happy-dom 의 user.dblClick 은 첫 클릭 뒤 창이 닫히는 애니메이션이 없어 가드(OnceAlertDialogAction)를 없애도 통과한다.
+  // 그래서 이 시험은 가드를 증명하지 않고 「DELETE 1번·성공 토스트만·창을 다시 열면 확인 버튼이 켜짐」만 확인한다.
+  // 진짜 더블클릭 보호는 E2E(e2e/pages/data 의 @input 시험)와 아래 같은 틱 이중 클릭 시험(describe '같은 틱 이중 클릭 가드')이 맡는다.
+  it('삭제 확인 창에서 더블클릭해도 DELETE 는 한 번이고 오류 토스트가 없으며 창을 다시 열면 확인 버튼이 켜진다 (WD-522 결과 확인)', async () => {
+    let count = 0;
+    const del = captureRequests('delete', '/datasets/5/columns/3', () => {
+      count += 1;
+      if (count === 1) return new HttpResponse(null, { status: 204 });
+      return HttpResponse.json({ status: 404, error: 'Not Found', message: '필드를 찾을 수 없습니다: 3' }, { status: 404 });
+    });
+    const { user } = renderColumnsTab(DATASET_5, { stats: STATS_5, handlers: [del.handler] });
+    await findColumnsHeading();
+
+    const trigger = within(rowOf('amount')).getByRole('button', { name: '컬럼 삭제' });
+    await user.click(trigger);
+    await user.dblClick(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '삭제' }));
+
+    expect(await screen.findByText('필드가 삭제되었습니다.')).toBeInTheDocument();
+    // 두 번째 요청이 늦게 나가는 경우까지 잡도록 잠시 기다린 뒤 횟수를 본다.
+    await sleep(300);
+    expect(del.calls).toHaveLength(1);
+    expect(screen.queryByText('필드를 찾을 수 없습니다')).not.toBeInTheDocument();
+
+    // 가드는 창이 열릴 때마다 새로 시작한다 — 다시 열면 확인 버튼이 켜져 있다.
+    await user.click(trigger);
+    expect(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '삭제' })).toBeEnabled();
+  });
+});
+
+// WD-522 의 같은 순간 이중 클릭 — happy-dom 은 닫힘 애니메이션이 없어 실제 더블클릭(두 번째 클릭이 애니메이션 중 남은 버튼에 닿음)을
+// 못 흉내 내므로, 같은 틱에 두 번 누르는 경우로 확인 버튼의 한 번만 가드(OnceAlertDialogAction)를 지킨다. 실제 더블클릭은 E2E @input 이 맡는다.
+describe('필드 삭제 확인 — 같은 틱 이중 클릭 가드 (WD-522)', () => {
+  it('삭제 확인을 같은 틱에 두 번 눌러도 DELETE 는 한 번만 나간다', async () => {
+    const del = captureRequests('delete', '/datasets/5/columns/3', () => new HttpResponse(null, { status: 204 }));
+    const { user } = renderColumnsTab(DATASET_5, { stats: STATS_5, handlers: [del.handler] });
+    await findColumnsHeading();
+
+    await user.click(within(rowOf('amount')).getByRole('button', { name: '컬럼 삭제' }));
+    const confirm = within(await screen.findByRole('alertdialog')).getByRole('button', { name: '삭제' });
+    act(() => {
+      confirm.click();
+      confirm.click();
+    });
+
+    expect(await screen.findByText('필드가 삭제되었습니다.')).toBeInTheDocument();
+    await sleep(300);
+    expect(del.calls).toHaveLength(1);
+  });
+});
+
+describe('필드 탭 — 기본 키 일괄 설정', () => {
+  /** 기본 키 일괄 설정 대화상자를 연다 */
+  async function openPkDialog(handlers: RequestHandler[] = [], dataset = DATASET_5) {
+    const view = renderColumnsTab(dataset, { stats: STATS_5, handlers });
+    await findColumnsHeading();
+    await view.user.click(screen.getByRole('button', { name: /기본 키 설정/ }));
+    const dialog = await screen.findByRole('dialog', { name: /기본 키 일괄 설정/ });
+    return { ...view, dialog };
+  }
+
+  it('「기본 키 설정」 클릭 시 PrimaryKeysDialog 가 열리고 현재 PK 가 체크되어 있다 (#117)', async () => {
+    const { dialog } = await openPkDialog();
+
+    expect(within(dialog).getByRole('checkbox', { name: /id 기본 키 토글/ })).toBeChecked();
+    // name 컬럼은 NOT NULL 이므로 토글 가능
+    expect(within(dialog).getByRole('checkbox', { name: /name 기본 키 토글/ })).toBeEnabled();
+    expect(within(dialog).getByRole('checkbox', { name: /name 기본 키 토글/ })).not.toBeChecked();
+    // amount 컬럼은 NULL 허용이라 비활성화
+    expect(within(dialog).getByRole('checkbox', { name: /amount 기본 키 토글/ })).toBeDisabled();
+  });
+
+  it('복합 키(id+name) 적용 시 PUT payload 에 두 컬럼 ID 가 담긴다 (#117)', async () => {
+    const put = captureRequests('put', '/datasets/5/primary-keys');
+    const { user, dialog } = await openPkDialog([put.handler]);
+
+    await user.click(within(dialog).getByRole('checkbox', { name: /name 기본 키 토글/ }));
+    await user.click(within(dialog).getByRole('button', { name: '적용' }));
+
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(put.calls[0].body).toMatchObject({ columnIds: [1, 2] });
+  });
+});
+
+/**
+ * WD-441: 있던 기본 키를 모두 해제하거나 마지막 기본 키 필드를 지우면, 이 데이터셋에 병합(MERGE) 적재하는 파이프라인이 매 실행 실패한다.
+ * 그 파이프라인 이름을 미리 보여 준다(막지는 않는다). 병합 파이프라인이 없으면 경고를 그리지 않는다.
+ */
+describe('기본 키 해제 — 병합 적재 파이프라인 안내 (WD-441)', () => {
+  const mergeRefs = createDatasetReferences({
+    datasetId: 5,
+    pipelines: [
+      { id: 37, name: '병합키삭제 파이프라인' },
+      { id: 21, name: '일일 병합' },
+      { id: 50, name: '읽기만 하는 파이프라인' },
+    ],
+    mergeOutputPipelines: [
+      { id: 37, name: '병합키삭제 파이프라인' },
+      { id: 21, name: '일일 병합' },
+    ],
+  });
+  const refsHandler = (refs: ReturnType<typeof createDatasetReferences>) =>
+    http.get(`${API}/datasets/5/references`, () => HttpResponse.json(refs));
+
+  it('기본 키를 모두 해제하면 병합 파이프라인 이름이 경고로 뜬다', async () => {
+    const { user } = renderColumnsTab(DATASET_5, { stats: STATS_5, handlers: [refsHandler(mergeRefs)] });
+    await findColumnsHeading();
+    await user.click(screen.getByRole('button', { name: /기본 키 설정/ }));
+    const dialog = await screen.findByRole('dialog', { name: /기본 키 일괄 설정/ });
+    // 열었을 때(기본 키 id 가 체크된 상태)는 아직 경고가 없다.
+    expect(within(dialog).queryByTestId('merge-load-pk-warning')).not.toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('checkbox', { name: /id 기본 키 토글/ }));
+    const warning = await within(dialog).findByTestId('merge-load-pk-warning');
+    expect(warning).toHaveTextContent('병합 적재 파이프라인 2개');
+    expect(within(warning).getByRole('link', { name: '병합키삭제 파이프라인' })).toHaveAttribute('href', '/pipelines/37');
+    expect(within(warning).getByRole('link', { name: '일일 병합' })).toBeInTheDocument();
+    // 병합 출력이 아니라 읽기만 하는 파이프라인은 이 경고에 넣지 않는다.
+    expect(warning).not.toHaveTextContent('읽기만 하는 파이프라인');
+
+    // 다시 기본 키를 지정하면 경고가 사라진다.
+    await user.click(within(dialog).getByRole('checkbox', { name: /id 기본 키 토글/ }));
+    expect(within(dialog).queryByTestId('merge-load-pk-warning')).not.toBeInTheDocument();
+  });
+
+  it('병합 적재 파이프라인이 없으면 기본 키를 모두 해제해도 경고가 없다', async () => {
+    const { user } = renderColumnsTab(DATASET_5, {
+      stats: STATS_5,
+      handlers: [refsHandler(createDatasetReferences({ datasetId: 5 }))],
+    });
+    await findColumnsHeading();
+    await user.click(screen.getByRole('button', { name: /기본 키 설정/ }));
+    const dialog = await screen.findByRole('dialog', { name: /기본 키 일괄 설정/ });
+
+    await user.click(within(dialog).getByRole('checkbox', { name: /id 기본 키 토글/ }));
+    expect(within(dialog).getByRole('checkbox', { name: /id 기본 키 토글/ })).not.toBeChecked();
+    // 참조 조회가 끝난 뒤에도 경고가 없어야 거짓 통과가 아니다
+    await sleep(300);
+    expect(within(dialog).queryByTestId('merge-load-pk-warning')).not.toBeInTheDocument();
+  });
+
+  it('마지막 기본 키 필드를 지우는 확인 창에 병합 파이프라인 이름이 경고로 뜬다', async () => {
+    const { user } = renderColumnsTab(DATASET_5, { stats: STATS_5, handlers: [refsHandler(mergeRefs)] });
+    await findColumnsHeading();
+
+    await user.click(within(rowOf('id')).getByRole('button', { name: '컬럼 삭제' }));
+    const dialog = await screen.findByRole('alertdialog');
+
+    expect(await within(dialog).findByTestId('merge-load-pk-warning')).toHaveTextContent('병합 적재 파이프라인 2개');
+    expect(within(dialog).getByRole('link', { name: '일일 병합' })).toBeInTheDocument();
+  });
+
+  it('기본 키가 아닌 필드를 지우는 확인 창에는 경고가 없다', async () => {
+    const refs = captureRequests('get', '/datasets/5/references', () => HttpResponse.json(mergeRefs));
+    const { user } = renderColumnsTab(DATASET_5, { stats: STATS_5, handlers: [refs.handler] });
+    await findColumnsHeading();
+
+    await user.click(within(rowOf('name')).getByRole('button', { name: '컬럼 삭제' }));
+    const dialog = await screen.findByRole('alertdialog');
+
+    // 경고가 있다면 참조 조회 뒤에 그려지므로, 조회가 일어날 시간을 준 뒤에도 없는지 본다
+    await sleep(300);
+    expect(within(dialog).queryByTestId('merge-load-pk-warning')).not.toBeInTheDocument();
+  });
+});
+
+describe('필드 탭 — 필드 추가·수정 이름 중복과 NULL 허용 잠금 (WD-99)', () => {
+  const FIELD_DUPLICATE_MESSAGE = '이미 있는 필드명입니다';
+  const NULLABLE_LOCK_MESSAGE = '데이터가 있는 데이터셋에는 NULL 허용을 끈 필드를 추가할 수 없습니다.';
+
+  /** title·body 두 필드를 가진 데이터셋 — rowCount 로 데이터 유무를 바꾼다 */
+  function datasetWith(rowCount: number) {
+    return createDatasetDetail({
+      id: 5,
+      rowCount,
+      columns: [
+        createColumn({ id: 1, columnName: 'title', displayName: '제목', dataType: 'TEXT', columnOrder: 0 }),
+        createColumn({ id: 2, columnName: 'body', displayName: '본문', dataType: 'TEXT', columnOrder: 1 }),
+      ],
+    });
+  }
+
+  it('필드 추가 — 기존 필드명(title)은 안내가 뜨고 POST 요청을 보내지 않는다', async () => {
+    const add = captureRequests('post', '/datasets/5/columns');
+    const { user } = renderColumnsTab(datasetWith(100), { handlers: [add.handler] });
+    await findColumnsHeading();
+
+    await user.click(screen.getByRole('button', { name: '필드 추가' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.type(within(dialog).getByRole('textbox', { name: '필드명' }), 'title');
+    await user.click(within(dialog).getByRole('button', { name: '추가' }));
+
+    expect(await within(dialog).findByText(FIELD_DUPLICATE_MESSAGE)).toBeInTheDocument();
+    expect(dialog).toBeInTheDocument();
+    await expectNoRequest(add.calls);
+  });
+
+  it('필드 수정 — 다른 기존 필드명으로 바꾸면 안내가 뜨고 PUT 요청을 보내지 않는다', async () => {
+    const put = captureRequests('put', '/datasets/5/columns/2');
+    // 데이터가 없어야 필드명 입력이 잠기지 않는다.
+    const { user } = renderColumnsTab(datasetWith(0), { handlers: [put.handler] });
+    await findColumnsHeading();
+
+    await user.click(within(rowOf('body')).getByRole('button', { name: '컬럼 편집' }));
+    const dialog = await screen.findByRole('dialog');
+    const name = within(dialog).getByRole('textbox', { name: '필드명' });
+    await user.clear(name);
+    await user.type(name, 'title');
+    await user.click(within(dialog).getByRole('button', { name: '수정' }));
+
+    expect(await within(dialog).findByText(FIELD_DUPLICATE_MESSAGE)).toBeInTheDocument();
+    await expectNoRequest(put.calls);
+  });
+
+  it('필드 수정 — 자기 이름을 그대로 두면 중복이 아니다(PUT 을 보낸다)', async () => {
+    const put = captureRequests('put', '/datasets/5/columns/2');
+    const { user } = renderColumnsTab(datasetWith(0), { handlers: [put.handler] });
+    await findColumnsHeading();
+
+    await user.click(within(rowOf('body')).getByRole('button', { name: '컬럼 편집' }));
+    const dialog = await screen.findByRole('dialog');
+    const display = within(dialog).getByLabelText('표시명');
+    await user.clear(display);
+    await user.type(display, '본문 수정');
+    await user.click(within(dialog).getByRole('button', { name: '수정' }));
+
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(put.calls[0].body).toMatchObject({ columnName: 'body', displayName: '본문 수정' });
+    expect(screen.queryByText(FIELD_DUPLICATE_MESSAGE)).not.toBeInTheDocument();
+  });
+
+  it('데이터가 있으면 필드 추가의 NULL 허용이 켜진 채 잠기고 이유가 보인다', async () => {
+    const add = captureRequests('post', '/datasets/5/columns', () =>
+      HttpResponse.json({ id: 10, columnName: 'memo', displayName: null, dataType: 'TEXT', maxLength: null, isNullable: true, isIndexed: false, isPrimaryKey: false, description: null, columnOrder: 2 }),
+    );
+    const { user } = renderColumnsTab(datasetWith(100), { handlers: [add.handler] });
+    await findColumnsHeading();
+
+    await user.click(screen.getByRole('button', { name: '필드 추가' }));
+    const dialog = await screen.findByRole('dialog');
+    const nullable = within(dialog).getByRole('checkbox', { name: 'NULL 허용' });
+    expect(nullable).toBeChecked();
+    expect(nullable).toBeDisabled();
+    expect(within(dialog).getByText(NULLABLE_LOCK_MESSAGE)).toBeInTheDocument();
+
+    // 잠긴 채로 추가하면 NULL 허용으로 보낸다.
+    await user.type(within(dialog).getByRole('textbox', { name: '필드명' }), 'memo');
+    await user.click(within(dialog).getByRole('button', { name: '추가' }));
+    await waitFor(() => expect(add.calls).toHaveLength(1));
+    expect(add.calls[0].body).toMatchObject({ columnName: 'memo', isNullable: true });
+  });
+
+  it('데이터가 없으면 필드 추가의 NULL 허용을 끌 수 있고 잠금 안내가 없다', async () => {
+    const { user } = renderColumnsTab(datasetWith(0));
+    await findColumnsHeading();
+
+    await user.click(screen.getByRole('button', { name: '필드 추가' }));
+    const dialog = await screen.findByRole('dialog');
+    const nullable = within(dialog).getByRole('checkbox', { name: 'NULL 허용' });
+    expect(nullable).toBeEnabled();
+    await user.click(nullable);
+    expect(nullable).not.toBeChecked();
+    expect(within(dialog).queryByText(NULLABLE_LOCK_MESSAGE)).not.toBeInTheDocument();
+  });
+});
+
+describe('상세 화면 — 탭 전환', () => {
+  /** 상세 화면을 기본 조회와 함께 올린다 */
+  function renderDetail() {
+    return renderDatasetDetail(1, { handlers: [...datasetDetailHandlers(1), http.get(`${API}/datasets/1/references`, () => HttpResponse.json(createDatasetReferences()))] });
+  }
+
+  it('데이터셋 이름이 페이지 제목에 표시된다', async () => {
+    renderDetail();
+
+    expect(await screen.findByRole('heading', { name: '테스트 데이터셋' })).toBeInTheDocument();
+  });
+
+  it('기본 탭은 정보(info) 탭이다', async () => {
+    renderDetail();
+
+    expect(await screen.findByRole('tab', { name: '정보' })).toHaveAttribute('data-state', 'active');
+  });
+
+  it('필드 탭 클릭 시 컬럼 목록(필드명 id·name, 필드 추가 버튼, PK 배지)이 렌더링된다', async () => {
+    const { user } = renderDetail();
+
+    await user.click(await screen.findByRole('tab', { name: '필드' }));
+
+    expect(await screen.findByText(/필드 목록/)).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: 'PK id' })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: 'name' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '필드 추가' })).toBeInTheDocument();
+    expect(screen.getByText('PK')).toBeInTheDocument();
+  });
+
+  it('탭 전환: 정보 → 필드 → 데이터 순서로 이동한다', async () => {
+    const restore = stubVirtualizerSize();
+    try {
+      const { user } = renderDetail();
+
+      await user.click(await screen.findByRole('tab', { name: '필드' }));
+      expect(screen.getByRole('tab', { name: '필드' })).toHaveAttribute('data-state', 'active');
+
+      await user.click(screen.getByRole('tab', { name: '데이터' }));
+      expect(screen.getByRole('tab', { name: '데이터' })).toHaveAttribute('data-state', 'active');
+      // 탭 표시만이 아니라 데이터 탭 내용(조회한 행)까지 바뀌어야 한다
+      expect(await screen.findByText('항목 1')).toBeInTheDocument();
+    } finally {
+      restore();
+    }
+  });
+});

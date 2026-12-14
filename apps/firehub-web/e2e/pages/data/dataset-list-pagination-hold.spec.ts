@@ -10,12 +10,15 @@ import { markReusedPageDirty } from '../../fixtures/reuse-app';
 
 /**
  * 데이터셋 목록 쪽 이동 유지 (WD-982)
+ * 이동 중 검색어·쪽 크기를 바꿔도 이전 행이 남지 않는 것과 옛 전체 쪽 수로 주소를 되돌리지 않는 것은 vitest 로 옮겼다(DatasetListPage.more.test.tsx).
+ * 여기에는 초점(@input)·오프라인·탭 숨김(@platform)이 걸린 것만 남는다.
  * - 이동 응답을 기다리는 동안 페이지네이션·키보드 초점이 남고, 이전 행은 흐려지고 눌리지 않는다.
- * - 이동 중 검색어·쪽 크기를 바꾸면 이전 조건의 행이 남지 않는다.
  * - 다음 쪽 조회가 실패해도 페이지네이션이 남아 이전 쪽으로 돌아갈 수 있다.
  */
 const API = '/api/v1/datasets';
 const firstRowName = '데이터셋 1쪽 행';
+/** 재시도 지연(1회)이 지나가 안내가 뜰 수 있었던 시간 — 탭 숨김 시험이 이만큼 지켜본다 */
+const RETRY_WINDOW_MS = 2500;
 
 test.beforeEach(async ({ authenticatedPage: page }) => {
   await grantDatasetPermissions(page);
@@ -40,7 +43,7 @@ async function mockPagedList(page: Page) {
   );
 }
 
-test('쪽 이동 중에도 페이지네이션과 초점이 남는다 (WD-982)', async ({ authenticatedPage: page }) => {
+test('쪽 이동 중에도 페이지네이션과 초점이 남는다 (WD-982)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
   await mockPagedList(page);
   await page.goto('/data/datasets');
   const nav = page.getByRole('navigation', { name: '페이지네이션' });
@@ -65,40 +68,7 @@ test('쪽 이동 중에도 페이지네이션과 초점이 남는다 (WD-982)', 
   await expect(next).toBeFocused();
 });
 
-test('쪽 이동 중 검색어를 바꾸면 이전 행이 남지 않는다 (WD-982)', async ({ authenticatedPage: page }) => {
-  await mockPagedList(page);
-  await page.goto('/data/datasets');
-  const nav = page.getByRole('navigation', { name: '페이지네이션' });
-  await expect(page.getByText(firstRowName, { exact: true })).toBeVisible();
-
-  const held = await holdRequests(page, API, 'GET');
-  await nav.getByRole('button', { name: '다음 페이지' }).click();
-  await expect.poll(held.count).toBeGreaterThan(0);
-  const before = held.count();
-  await page.getByPlaceholder('데이터셋 검색...').fill('다른 조건');
-  await expect.poll(held.count).toBeGreaterThan(before);
-  await expect(page.getByText(firstRowName, { exact: true })).toHaveCount(0);
-  held.release();
-});
-
-test('쪽 이동 중 쪽 크기를 바꾸면 이전 행이 남지 않는다 (WD-982)', async ({ authenticatedPage: page }) => {
-  await mockPagedList(page);
-  await page.goto('/data/datasets');
-  const nav = page.getByRole('navigation', { name: '페이지네이션' });
-  await expect(page.getByText(firstRowName, { exact: true })).toBeVisible();
-
-  const held = await holdRequests(page, API, 'GET');
-  await nav.getByRole('button', { name: '다음 페이지' }).click();
-  await expect.poll(held.count).toBeGreaterThan(0);
-  const before = held.count();
-  await page.getByRole('combobox', { name: '페이지당' }).click();
-  await page.getByRole('option', { name: '20', exact: true }).click();
-  await expect.poll(held.count).toBeGreaterThan(before);
-  await expect(page.getByText(firstRowName, { exact: true })).toHaveCount(0);
-  held.release();
-});
-
-test('다음 쪽이 실패해도 페이지네이션이 남고 이전 쪽으로 돌아간다 (WD-982)', async ({ authenticatedPage: page }) => {
+test('다음 쪽이 실패해도 페이지네이션이 남고 이전 쪽으로 돌아간다 (WD-982)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
   await mockPagedList(page);
   await page.goto('/data/datasets');
   const nav = page.getByRole('navigation', { name: '페이지네이션' });
@@ -119,7 +89,7 @@ test('다음 쪽이 실패해도 페이지네이션이 남고 이전 쪽으로 �
   await expect(page.getByRole('alert')).toHaveCount(0);
 });
 
-test('다음 쪽이 500 → 다시 시도 → 다시 500 → 초점이 「다시 시도」 버튼으로 돌아온다 (WD-982)', async ({
+test('다음 쪽이 500 → 다시 시도 → 다시 500 → 초점이 「다시 시도」 버튼으로 돌아온다 (WD-982)', { tag: '@input' }, async ({
   authenticatedPage: page,
 }) => {
   await mockPagedList(page);
@@ -138,45 +108,7 @@ test('다음 쪽이 500 → 다시 시도 → 다시 500 → 초점이 「다시
   await expect(page.getByRole('button', { name: '다시 시도' })).toBeFocused();
 });
 
-test('캐시된 목록이 3쪽인데 서버가 6쪽이 된 뒤 5쪽 주소로 가도 옛 마지막 쪽으로 돌아가지 않는다 (WD-982)', async ({
-  authenticatedPage: page,
-}) => {
-  await mockPagedList(page);
-  await page.goto('/data/datasets');
-  await expect(page.getByText(firstRowName, { exact: true })).toBeVisible();
-
-  // 이후 요청부터 서버는 전체 6쪽을 준다(나중에 등록한 route 가 먼저 받는다)
-  await page.route(
-    (url) => url.pathname === API,
-    async (route) => {
-      if (route.request().method() !== 'GET') return route.fallback();
-      const p = Number(new URL(route.request().url()).searchParams.get('page') ?? '0');
-      const row = createDataset({ id: p + 1, name: `데이터셋 ${p + 1}쪽 행`, tableName: `ds_${p + 1}` });
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify(createPageResponse([row], { page: p, size: 10, totalElements: 55, totalPages: 6 })),
-      });
-    },
-  );
-  const held = await holdRequests(page, API, 'GET');
-
-  // 앱 안 이동(뒤로가기와 같은 popstate)으로 옛 totalPages(3) 밖인 5쪽(page=4)으로 간다
-  await page.evaluate(() => {
-    window.history.pushState(window.history.state, '', '/data/datasets?page=4');
-    window.dispatchEvent(new PopStateEvent('popstate', { state: window.history.state }));
-  });
-  await expect.poll(held.count).toBeGreaterThan(0);
-  // 응답 전에 이전 쪽 placeholder 의 totalPages 로 범위 밖 판정해 주소를 옛 마지막 쪽으로 바꾸면 안 된다
-  await page.waitForTimeout(500);
-  await expect(page).toHaveURL(/page=4/);
-
-  held.release();
-  await expect(page.getByText('데이터셋 5쪽 행', { exact: true })).toBeVisible();
-  await expect(page).toHaveURL(/page=4/);
-});
-
-test('오프라인에서 다음 쪽으로 가면 오프라인 안내가 보인다 (WD-982)', async ({ authenticatedPage: page }) => {
+test('오프라인에서 다음 쪽으로 가면 오프라인 안내가 보인다 (WD-982)', { tag: '@platform' }, async ({ authenticatedPage: page }) => {
   await mockPagedList(page);
   await page.goto('/data/datasets');
   const nav = page.getByRole('navigation', { name: '페이지네이션' });
@@ -198,7 +130,7 @@ test('오프라인에서 다음 쪽으로 가면 오프라인 안내가 보인�
   await expect(page.getByText('데이터셋 2쪽 행', { exact: true })).toBeVisible();
 });
 
-test('온라인에서 다음 쪽 재시도가 멈춰도(탭 숨김) 오프라인 안내를 보이지 않는다 (WD-982)', async ({
+test('온라인에서 다음 쪽 재시도가 멈춰도(탭 숨김) 오프라인 안내를 보이지 않는다 (WD-982)', { tag: '@platform' }, async ({
   authenticatedPage: page,
 }) => {
   // 아래에서 evaluate 로 문서 전역(visibilityState)을 덮어쓴다 — E2E 이어 쓰기의 API 감싸기로 잡히지 않으므로 더럽힘으로 표시해
@@ -219,9 +151,20 @@ test('온라인에서 다음 쪽 재시도가 멈춰도(탭 숨김) 오프라인
   });
   await nav.getByRole('button', { name: '다음 페이지' }).click();
 
-  // 온라인이므로 오프라인 안내는 없고 이전 행이 남는다
-  await page.waitForTimeout(2500);
-  await expect(page.getByText('인터넷 연결이 없어', { exact: false })).toHaveCount(0);
+  // 온라인이므로 오프라인 안내는 없고 이전 행이 남는다 — 재시도 지연(1회)이 지나갈 창 동안 안내 수를 기록해 한 번도 보이지 않았는지 본다
+  // (expect.poll 안에서 던지면 삼켜지므로 기록한 뒤 단언한다)
+  const notices: number[] = [];
+  const start = Date.now();
+  await expect
+    .poll(
+      async () => {
+        notices.push(await page.getByText('인터넷 연결이 없어', { exact: false }).count());
+        return Date.now() - start;
+      },
+      { intervals: [100], timeout: RETRY_WINDOW_MS + 5_000 },
+    )
+    .toBeGreaterThanOrEqual(RETRY_WINDOW_MS);
+  expect(notices.every((n) => n === 0)).toBe(true);
   await expect(page.getByText(firstRowName, { exact: true })).toBeVisible();
   await expect(nav).toBeVisible();
 });

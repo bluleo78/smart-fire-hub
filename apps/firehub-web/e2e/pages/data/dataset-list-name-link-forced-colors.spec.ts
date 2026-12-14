@@ -12,7 +12,7 @@ import { tabUntilFocused } from '../../fixtures/keyboard-focus';
  *   outline-none(= outline-style: none)이면 키보드 초점이 보이지 않으므로 outline-hidden
  *   (보통 모드는 outline 없음, 고대비 모드에서만 투명 2px outline 을 두어 시스템 색으로 그려짐)이어야 한다.
  */
-test.describe('데이터셋 목록 이름 링크 고대비 초점 표시 (WD-944)', () => {
+test.describe('데이터셋 목록 이름 링크 고대비 초점 표시 (WD-944)', { tag: '@input' }, () => {
   /** 목록을 열고 검색 칸에서 Tab 으로 첫 행 이름 링크까지 키보드 초점을 옮긴다(키보드 초점이어야 :focus-visible) */
   async function focusFirstNameLink(page: Page) {
     await page.setViewportSize({ width: 1280, height: 720 });

@@ -29,7 +29,7 @@ test.beforeEach(async ({ authenticatedPage: page }) => {
   await grantDatasetPermissions(page);
 });
 
-test.describe('데이터셋 생성 — 제출 중 포커스 (WD-637)', () => {
+test.describe('데이터셋 생성 — 제출 중 포커스 (WD-637)', { tag: '@input' }, () => {
   test('Enter 로 제출해 실패해도 포커스가 「만들기」에 남고 요청은 한 번만 간다', async ({ authenticatedPage: page }) => {
     await setupDatasetMocks(page);
     const create = await holdApi(page, 'POST', '/api/v1/datasets', 500, SERVER_ERROR);
@@ -49,7 +49,7 @@ test.describe('데이터셋 생성 — 제출 중 포커스 (WD-637)', () => {
   });
 });
 
-test.describe('데이터셋 상세 다이얼로그 — 제출 중 포커스 (WD-637)', () => {
+test.describe('데이터셋 상세 다이얼로그 — 제출 중 포커스 (WD-637)', { tag: '@input' }, () => {
   const datasetDetail = createDatasetDetail({
     id: 1,
     rowCount: 2,

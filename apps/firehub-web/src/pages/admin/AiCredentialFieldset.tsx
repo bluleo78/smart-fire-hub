@@ -186,6 +186,18 @@ export function OpencodeModelField({
   );
 }
 
+/**
+ * 테넌트 AI 자격증명 미설정 경고 — 채팅 탭(이 fieldset)과 AI 분류 탭 요약이 같은 상태를 같은 말로
+ * 알리도록 한 곳에서 그린다(WD-1543 — 두 탭 문구가 따로 놀지 않게).
+ */
+export function AiUnconfiguredNotice() {
+  return (
+    <InlineBanner variant="warning" icon={<AlertTriangle />}>
+      AI 설정이 없습니다. 설정해야 AI 기능을 쓸 수 있습니다.
+    </InlineBanner>
+  );
+}
+
 export interface AiCredentialFieldsetProps {
   cred: UseAiCredentialFormResult;
   authStatus?: { valid: boolean; email?: string; subscriptionType?: string } | null;
@@ -326,9 +338,7 @@ export function AiCredentialFieldset({
           호출부가 `unconfiguredNotice` 를 넘기면 그것을 그린다(`null` 이면 아무것도 없음, #707). */}
       {!cred.configured &&
         (unconfiguredNotice === undefined ? (
-          <InlineBanner variant="warning" icon={<AlertTriangle />}>
-            AI 설정이 없습니다. 설정해야 AI 기능을 쓸 수 있습니다.
-          </InlineBanner>
+          <AiUnconfiguredNotice />
         ) : (
           unconfiguredNotice
         ))}

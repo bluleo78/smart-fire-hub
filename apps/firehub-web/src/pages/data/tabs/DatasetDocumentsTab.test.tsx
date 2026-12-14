@@ -1,0 +1,428 @@
+/**
+ * 문서 데이터셋 문서 탭(DatasetDocumentsTab) 화면 시험 (WD-1436 기타 탭) — E2E 를 옮겼다.
+ *  - dataset-documents.spec.ts: 업로드·삭제(성공·실패 사유 토스트)·상태 배지·빈 상태·업로드존 문구/접근성 속성, 문서 검색(모드·payload·결과·펼침), 온톨로지 연결 카드,
+ *    DOCUMENT 상세의 탭 목록·정보 탭 통계 카드·헤더 버튼 숨김. 남긴 것: 대표 흐름(@wiring), 검색 상한·조합(IME) 11건(@input).
+ *  - vector-store-unavailable.spec.ts(4건 전부): 벡터 저장소 일시 중단 안내·검색 막기·복구·옛 서버·빈 결과 재조회.
+ *  - platform-db-search-disabled.spec.ts 의 문서 검색 6건(Tibero 안내·모드 숨김·조회 실패/중). 임베딩 설정 2건은 settings-embedding.test.tsx 로 갔다.
+ * 탭 단독 화면은 renderScreen, DOCUMENT 상세 화면(탭 목록·헤더)만 renderDatasetDetail 로 올린다.
+ */
+import { screen, waitFor, within } from '@testing-library/react';
+import { http, HttpResponse, type RequestHandler } from 'msw';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { renderScreen } from '@/test/renderScreen';
+import type { DocumentFileResponse } from '@/types/document';
+
+import { createDatasetDetail } from '../../../../e2e/factories/dataset.factory';
+import { createDocument, createDocuments } from '../../../../e2e/factories/document.factory';
+import { createBinding, createOntologySummaries } from '../../../../e2e/factories/mapping.factory';
+import { createOntologySchema } from '../../../../e2e/factories/ontology.factory';
+import { DATASET_WRITE_PERMISSIONS } from '../../../../e2e/fixtures/dataset.fixture';
+import { chooseOption, createGate } from '../../admin/adminShared.test-helpers';
+import { API,captureRequests, dataBaseHandlers, datasetDetailHandlers, expectNoRequest, renderDatasetDetail } from '../dataTest.test-helpers';
+import { DatasetDocumentsTab } from './DatasetDocumentsTab';
+
+const DATASET_ID = 1;
+const CAPS_PATH = '/platform-db/capabilities';
+const PAUSED_BANNER = '검색 저장소가 일시 중단되어 지금은 문서 검색을 쓸 수 없습니다.';
+const DOC_BANNER = '이 설치본(Tibero)에서는 문서 검색을 쓸 수 없습니다.';
+const UP = { vectorSearch: true, trigramSearch: true, vectorStoreAvailable: true };
+const DOWN = { vectorSearch: true, trigramSearch: true, vectorStoreAvailable: false };
+
+/** DOCUMENT 데이터셋 상세 — 백엔드는 동적 테이블이 없어 rowCount 가 null 이다(E2E setupDocumentDatasetMocks 와 같다) */
+const documentDataset = createDatasetDetail({ id: DATASET_ID, storageType: 'DOCUMENT', originType: 'SOURCE', columns: [], rowCount: null });
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+/** 문서 탭이 마운트 때 읽는 조회 — 문서 목록·온톨로지 연결·모델 목록·플랫폼 DB 기능(기본 모두 켜짐) */
+function tabHandlers(opts: { documents?: DocumentFileResponse[]; bound?: boolean; caps?: RequestHandler } = {}): RequestHandler[] {
+  const { documents = createDocuments(1), bound = true, caps } = opts;
+  return [
+    http.get(API + '/datasets/' + DATASET_ID + '/documents', () => HttpResponse.json(documents)),
+    http.get(API + '/datasets/' + DATASET_ID + '/ontology', () => HttpResponse.json(createBinding(bound ? 1 : null))),
+    http.get(API + '/ontologies', () => HttpResponse.json(createOntologySummaries())),
+    http.get(API + '/ontology/1', () => HttpResponse.json(createOntologySchema())),
+    caps ?? http.get(API + CAPS_PATH, () => HttpResponse.json(UP)),
+  ];
+}
+
+/** 문서 탭을 올린다 — 쓰기 진입점(업로드·삭제)은 데이터셋 쓰기 권한이 있을 때만 보인다(WD-139) */
+function renderTab(handlers: RequestHandler[] = [], opts: { permissions?: string[]; documents?: DocumentFileResponse[]; bound?: boolean } = {}) {
+  return renderScreen(<DatasetDocumentsTab dataset={documentDataset} datasetId={DATASET_ID} />, {
+    handlers: [...handlers, ...tabHandlers(opts), ...dataBaseHandlers({ permissions: opts.permissions })],
+  });
+}
+
+const searchBox = () => screen.findByPlaceholderText('검색어를 입력하세요');
+/** 검색 모드 탭 이름들 — 상세의 상위 탭과 섞이지 않게 「문서 검색」 영역 안에서만 찾는다 */
+const modeTabs = () => within(screen.getByRole('heading', { name: '문서 검색' }).closest('section') as HTMLElement).queryAllByRole('tab').map((t) => t.textContent);
+
+/** 검색 요청 응답 핸들러 */
+function searchCapture(hits: unknown[] = []) {
+  return captureRequests('post', '/documents/search', () => HttpResponse.json(hits));
+}
+
+describe('문서 탭 — 목록·업로드·삭제', () => {
+  it('완료/실패 상태 배지를 표시하고 작업 열 머리글이 스크린리더 이름을 가진다 (WD-1255)', async () => {
+    const docs = [
+      createDocument({ id: 1, originalName: 'done.pdf', status: 'COMPLETED' }),
+      createDocument({ id: 2, originalName: 'fail.pdf', status: 'FAILED', errorDetail: '추출 실패' }),
+    ];
+    renderTab([], { documents: docs, permissions: DATASET_WRITE_PERMISSIONS });
+    expect(await screen.findByRole('cell', { name: 'done.pdf' })).toBeInTheDocument();
+    expect(screen.getByText('완료')).toBeInTheDocument();
+    expect(screen.getByText('실패')).toBeInTheDocument();
+    // 빈 머리글 칸이 아니라 sr-only 이름이 머리글(thead)에 정확히 하나 있다
+    const header = document.querySelector('thead') as HTMLElement;
+    expect(within(header).getAllByRole('columnheader', { name: '작업' })).toHaveLength(1);
+  });
+
+  it('문서를 업로드하면 POST 가 호출된다', async () => {
+    const upload = captureRequests('post', '/datasets/1/documents', () => HttpResponse.json(createDocuments(1)[0], { status: 202 }));
+    const { user } = renderTab([upload.handler], { documents: [] });
+    // 문서 업로드 영역의 파일 입력 — accept 로 다른 파일 입력과 구분한다
+    const input = (await screen.findByRole('button', { name: '파일 업로드 영역, Enter 또는 Space로 파일 선택' })).querySelector('input[type="file"]') as HTMLInputElement;
+    expect(input).toHaveAttribute('accept', expect.stringContaining('.pdf,.docx'));
+    await user.upload(input, new File(['%PDF-1.4 test'], 'manual.pdf', { type: 'application/pdf' }));
+    await user.click(screen.getByRole('button', { name: '업로드' }));
+
+    await waitFor(() => expect(upload.calls).toHaveLength(1));
+    expect(upload.calls[0].url.pathname).toBe(API + '/datasets/1/documents');
+    expect((upload.calls[0].body as FormData).get('file')).toBeInstanceOf(File);
+    expect(await screen.findByText('업로드를 시작했습니다. 처리에는 시간이 걸릴 수 있습니다.')).toBeInTheDocument();
+  });
+
+  it('업로드 실패 시 백엔드 사유(ErrorResponse.message)를 토스트로 표시한다 (#284)', async () => {
+    const upload = captureRequests('post', '/datasets/1/documents', () => HttpResponse.json({ message: '이미 업로드된 동일 문서입니다.', errors: null }, { status: 409 }));
+    const { user } = renderTab([upload.handler], { documents: [] });
+    const zone = await screen.findByRole('button', { name: '파일 업로드 영역, Enter 또는 Space로 파일 선택' });
+    await user.upload(zone.querySelector('input[type="file"]') as HTMLInputElement, new File(['%PDF-1.4 test'], 'duplicate.pdf', { type: 'application/pdf' }));
+    await user.click(screen.getByRole('button', { name: '업로드' }));
+
+    // 일반 메시지 대신 백엔드 구체적 사유가 표시되어야 한다
+    expect(await screen.findByText('이미 업로드된 동일 문서입니다.')).toBeInTheDocument();
+    expect(screen.queryByText('업로드에 실패했습니다.')).not.toBeInTheDocument();
+  });
+
+  it('문서를 삭제하면 DELETE 가 호출된다', async () => {
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal('confirm', confirm);
+    const del = captureRequests('delete', '/datasets/1/documents/7', () => new HttpResponse(null, { status: 204 }));
+    const { user } = renderTab([del.handler], { documents: [createDocument({ id: 7, originalName: 'gone.pdf' })] });
+    await user.click(await screen.findByRole('button', { name: 'gone.pdf 삭제' }));
+
+    await waitFor(() => expect(del.calls).toHaveLength(1));
+    expect(del.calls[0].url.pathname).toBe(API + '/datasets/1/documents/7');
+    expect(confirm).toHaveBeenCalledWith('이 문서를 삭제하시겠습니까? 관련 임베딩도 함께 삭제됩니다.');
+  });
+
+  it('삭제 실패 시 백엔드 사유(ErrorResponse.message)를 토스트로 표시한다 (#284)', async () => {
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal('confirm', confirm);
+    const del = captureRequests('delete', '/datasets/1/documents/7', () =>
+      HttpResponse.json({ message: '파이프라인에서 참조 중인 문서는 삭제할 수 없습니다.', errors: null }, { status: 409 }),
+    );
+    const { user } = renderTab([del.handler], { documents: [createDocument({ id: 7, originalName: 'locked.pdf' })] });
+    await user.click(await screen.findByRole('button', { name: 'locked.pdf 삭제' }));
+
+    expect(await screen.findByText('파이프라인에서 참조 중인 문서는 삭제할 수 없습니다.')).toBeInTheDocument();
+    expect(screen.queryByText('삭제에 실패했습니다.')).not.toBeInTheDocument();
+  });
+
+  it('업로드존 안내 문구가 PDF/Word/텍스트 문서로 표시되고 키보드 접근성 속성을 갖는다 (#283·#290)', async () => {
+    renderTab([], { documents: [], permissions: DATASET_WRITE_PERMISSIONS });
+    expect(await screen.findByText('PDF, Word, 텍스트 문서를 드래그하세요')).toBeInTheDocument();
+    // 구조형 데이터셋용 문구가 잘못 표시되면 안 된다
+    expect(screen.queryByText('CSV 또는 Excel 파일을 드래그하세요')).not.toBeInTheDocument();
+    // role=button + aria-label 로 식별되고 tabindex=0 이라 Tab 포커스 대상에 든다
+    const dropzone = screen.getByRole('button', { name: '파일 업로드 영역, Enter 또는 Space로 파일 선택' });
+    expect(dropzone).toHaveAttribute('tabindex', '0');
+    expect(dropzone).toHaveAttribute('aria-label', '파일 업로드 영역, Enter 또는 Space로 파일 선택');
+  });
+
+  it('문서 목록이 비어 있을 때 아이콘·제목·안내 문구를 포함한 빈 상태를 표시한다 (#289)', async () => {
+    renderTab([], { documents: [], permissions: DATASET_WRITE_PERMISSIONS });
+    const empty = await screen.findByTestId('documents-empty-state');
+    // 아이콘(svg) + 제목 + 안내 문구
+    expect(empty.querySelector('svg')).not.toBeNull();
+    expect(screen.getByText('업로드된 문서가 없습니다')).toBeInTheDocument();
+    expect(screen.getByText('위의 업로드 영역에서 PDF, Word, 텍스트 파일을 추가하세요')).toBeInTheDocument();
+  });
+});
+
+describe('문서 탭 — 문서 검색', () => {
+  it('의미검색 결과를 표시한다 — 데이터셋 한정 payload·파일명·청크·순위 표기', async () => {
+    const hits = [
+      { chunkId: 11, documentFileId: 1, datasetId: DATASET_ID, fileName: 'document_1.pdf', chunkIndex: 3, content: '소화 방식은 물 분무, 포소화, 분말소화로 나뉜다.', score: 0.87 },
+    ];
+    const search = searchCapture(hits);
+    const { user } = renderTab([search.handler]);
+    await user.type(await searchBox(), '소화 방식');
+    await user.click(screen.getByRole('button', { name: '검색' }));
+
+    await waitFor(() => expect(search.calls).toHaveLength(1));
+    expect((search.calls[0].body as { datasetIds: number[] }).datasetIds).toEqual([DATASET_ID]);
+    expect(await screen.findByText(/소화 방식은 물 분무/)).toBeInTheDocument();
+    // 검색 결과 span 은 「fileName · 청크 #N」 형태 — 문서 목록 셀과 구분된다
+    expect(screen.getByText(/document_1\.pdf · 청크/)).toBeInTheDocument();
+    // 기본 모드 HYBRID 는 RRF 점수라 % 대신 순위로 표기 — 첫 결과는 「관련도 1위」
+    expect(screen.getByText('관련도 1위')).toBeInTheDocument();
+  });
+
+  it('검색 모드를 키워드로 선택하면 mode:KEYWORD 를 전송한다', async () => {
+    const search = searchCapture();
+    const { user } = renderTab([search.handler]);
+    await user.click(await screen.findByRole('tab', { name: '키워드' }));
+    await user.type(await searchBox(), '소화 방식');
+    await user.click(screen.getByRole('button', { name: '검색' }));
+
+    await waitFor(() => expect(search.calls).toHaveLength(1));
+    expect(search.calls[0].body).toMatchObject({ query: '소화 방식', mode: 'KEYWORD' });
+  });
+
+  it('검색 결과 항목을 누르면 accordion 으로 펼쳐지고 다시 누르면 접힌다 (#291)', async () => {
+    const hits = [{ chunkId: 99, documentFileId: 1, datasetId: DATASET_ID, fileName: 'document_1.pdf', chunkIndex: 1, content: '화재 감지 시스템은 열감지기와 연기감지기로 구성된다.', score: 0.92 }];
+    const { user } = renderTab([searchCapture(hits).handler]);
+    await user.type(await searchBox(), '화재 감지');
+    await user.click(screen.getByRole('button', { name: '검색' }));
+
+    // 결과 항목 — 목록 안의 role=button 항목
+    const item = (await screen.findByText(/화재 감지 시스템은/)).closest('li') as HTMLElement;
+    expect(item).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByText('▼ 펼치기')).toBeInTheDocument();
+    await user.click(item);
+    expect(item).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText('▲ 접기')).toBeInTheDocument();
+    await user.click(item);
+    expect(item).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByText('▼ 펼치기')).toBeInTheDocument();
+  });
+
+  it('검색 입력창이 shadcn Input 컴포넌트로 렌더링된다 (#288)', async () => {
+    renderTab();
+    expect(await searchBox()).toHaveAttribute('data-slot', 'input');
+  });
+});
+
+describe('문서 탭 — 온톨로지 연결 (#678)', () => {
+  it('미바인딩이면 연결 카드가 보이고, 연결하면 PUT 뒤 사라지고 연결된 온톨로지가 표시된다', async () => {
+    // 바인딩 조회는 서버처럼 상태를 따라간다 — 연결 PUT 이 들어온 뒤의 조회에만 「연결됨」을 돌려준다
+    let bound = false;
+    const put = captureRequests('put', '/datasets/1/ontology', () => {
+      bound = true;
+      return new HttpResponse(null, { status: 204 });
+    });
+    const binding = http.get(API + '/datasets/' + DATASET_ID + '/ontology', () => HttpResponse.json(createBinding(bound ? 1 : null)));
+    const { user } = renderTab([put.handler, binding], { permissions: ['dataset:read', 'dataset:write'] });
+
+    expect(await screen.findByTestId('ontology-binding-card')).toBeInTheDocument();
+    expect(screen.queryByTestId('ontology-bound-status')).not.toBeInTheDocument();
+    await chooseOption(user, screen.getByTestId('ontology-select'), '화재조사 보고서 (v1)');
+    await user.click(screen.getByRole('button', { name: '연결' }));
+
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(put.calls[0].body).toEqual({ ontologyId: 1 });
+    // 연결 성공 뒤 재조회가 「연결됨」을 받아 카드가 사라지고 연결된 온톨로지 이름이 보인다
+    await waitFor(() => expect(screen.queryByTestId('ontology-binding-card')).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 온톨로지: 화재조사 보고서'));
+  });
+
+  it('이미 바인딩이면 연결 카드 없이 연결된 온톨로지 이름을 표시한다', async () => {
+    renderTab([], { permissions: ['dataset:read', 'dataset:write'], bound: true });
+    // 이름은 모델 조회가 끝난 뒤에 채워진다(그 전에는 #id)
+    await waitFor(() => expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 온톨로지: 화재조사 보고서'));
+    expect(screen.queryByTestId('ontology-binding-card')).not.toBeInTheDocument();
+  });
+});
+
+describe('문서 검색 — 플랫폼 DB 검색 꺼짐 (WD-495)', () => {
+  /** 기능 응답을 바꿔 문서 탭을 올린다 */
+  function renderWithCaps(body: unknown, status = 200) {
+    return renderTab([], { caps: http.get(API + CAPS_PATH, () => HttpResponse.json(body as object, { status })) } as never);
+  }
+
+  it('둘 다 꺼지면 검색창 대신 안내 배너를 보이고 검색 요청은 없다', async () => {
+    const search = searchCapture();
+    renderScreen(<DatasetDocumentsTab dataset={documentDataset} datasetId={DATASET_ID} />, {
+      handlers: [search.handler, http.get(API + CAPS_PATH, () => HttpResponse.json({ vectorSearch: false, trigramSearch: false })), ...tabHandlers(), ...dataBaseHandlers()],
+    });
+    const banner = (await screen.findByText(DOC_BANNER)).closest('[data-slot="inline-banner"]') as HTMLElement;
+    expect(banner).toHaveAttribute('data-variant', 'info');
+    expect(screen.queryByPlaceholderText('검색어를 입력하세요')).not.toBeInTheDocument();
+    expect(modeTabs()).toEqual([]);
+    // 문서 목록 등 나머지 탭 내용은 그대로다
+    expect(await screen.findByText('document_1.pdf')).toBeInTheDocument();
+    await expectNoRequest(search.calls);
+  });
+
+  it('벡터만 꺼지면 의미·하이브리드를 숨기고 키워드로 검색한다', async () => {
+    const search = searchCapture();
+    const view = renderScreen(<DatasetDocumentsTab dataset={documentDataset} datasetId={DATASET_ID} />, {
+      handlers: [search.handler, http.get(API + CAPS_PATH, () => HttpResponse.json({ vectorSearch: false, trigramSearch: true })), ...tabHandlers(), ...dataBaseHandlers()],
+    });
+    await waitFor(() => expect(modeTabs()).toEqual(['키워드']));
+    expect(screen.getByRole('tab', { name: '키워드' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByText(DOC_BANNER)).not.toBeInTheDocument();
+    await view.user.type(await searchBox(), '소화 방식');
+    await view.user.click(screen.getByRole('button', { name: '검색' }));
+    await waitFor(() => expect(search.calls).toHaveLength(1));
+    expect(search.calls[0].body).toMatchObject({ query: '소화 방식', mode: 'KEYWORD' });
+  });
+
+  it('트라이그램만 꺼지면 키워드·하이브리드를 숨기고 의미로 검색한다 (하이브리드는 둘 다 필요)', async () => {
+    const search = searchCapture();
+    const view = renderScreen(<DatasetDocumentsTab dataset={documentDataset} datasetId={DATASET_ID} />, {
+      handlers: [search.handler, http.get(API + CAPS_PATH, () => HttpResponse.json({ vectorSearch: true, trigramSearch: false })), ...tabHandlers(), ...dataBaseHandlers()],
+    });
+    await waitFor(() => expect(modeTabs()).toEqual(['의미']));
+    expect(screen.getByRole('tab', { name: '의미' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByText(DOC_BANNER)).not.toBeInTheDocument();
+    await view.user.type(await searchBox(), '소화 방식');
+    await view.user.click(screen.getByRole('button', { name: '검색' }));
+    await waitFor(() => expect(search.calls).toHaveLength(1));
+    expect(search.calls[0].body).toMatchObject({ query: '소화 방식', mode: 'SEMANTIC' });
+  });
+
+  it('PG(둘 다 켜짐)는 세 모드를 그대로 보인다', async () => {
+    renderWithCaps({ vectorSearch: true, trigramSearch: true });
+    await waitFor(() => expect(modeTabs()).toEqual(['하이브리드', '의미', '키워드']));
+    expect(screen.queryByText(DOC_BANNER)).not.toBeInTheDocument();
+  });
+
+  it('capabilities 조회가 실패하면 켜짐으로 보고 세 모드를 보인다', async () => {
+    renderWithCaps({ message: 'boom' }, 500);
+    // 조회 실패를 기다린 뒤에도(재시도 2회) 화면이 그대로다 — 조회 중 화면과 같아 거짓 통과하지 않도록 실패 응답이 닿은 뒤를 본다
+    await waitFor(() => expect(modeTabs()).toEqual(['하이브리드', '의미', '키워드']));
+    expect(screen.queryByText(DOC_BANNER)).not.toBeInTheDocument();
+  });
+
+  it('capabilities 조회 중에는 배너를 띄우지 않고 세 모드를 보이며, 응답이 오면 안내로 바뀐다', async () => {
+    const gate = createGate();
+    renderScreen(<DatasetDocumentsTab dataset={documentDataset} datasetId={DATASET_ID} />, {
+      handlers: [
+        http.get(API + CAPS_PATH, async () => {
+          await gate.promise;
+          return HttpResponse.json({ vectorSearch: false, trigramSearch: false });
+        }),
+        ...tabHandlers(),
+        ...dataBaseHandlers(),
+      ],
+    });
+    // 응답이 늦는 동안 PG 설치본에서 배너가 번쩍이지 않아야 한다
+    await waitFor(() => expect(modeTabs()).toEqual(['하이브리드', '의미', '키워드']));
+    expect(screen.queryByText(DOC_BANNER)).not.toBeInTheDocument();
+    gate.release();
+    expect(await screen.findByText(DOC_BANNER)).toBeInTheDocument();
+  });
+});
+
+describe('문서 검색 — 벡터 저장소 일시 중단 (WD-724)', () => {
+  /** 기능 응답 소스를 바꿀 수 있게 올린다 */
+  function renderWithSource(source: { body: unknown }, handlers: RequestHandler[] = []) {
+    const caps = captureRequests('get', CAPS_PATH, () => HttpResponse.json(source.body as object));
+    const view = renderScreen(<DatasetDocumentsTab dataset={documentDataset} datasetId={DATASET_ID} />, {
+      handlers: [...handlers, caps.handler, ...tabHandlers(), ...dataBaseHandlers()],
+    });
+    return { ...view, caps };
+  }
+
+  it('저장소가 내려가 있으면 안내를 띄우고 검색을 막는다 — 모드 탭·검색창은 남는다', async () => {
+    const search = searchCapture();
+    const { user } = renderWithSource({ body: DOWN }, [search.handler]);
+
+    const banner = (await screen.findByText(PAUSED_BANNER, { exact: false })).closest('[data-slot="inline-banner"]') as HTMLElement;
+    expect(banner).toHaveAttribute('data-variant', 'warning');
+    // 지원 여부는 그대로라 모드 탭·검색창은 남는다(설치본 꺼짐 안내와 다르다)
+    expect(screen.getByRole('tab', { name: '하이브리드' })).toBeInTheDocument();
+    const input = await searchBox();
+    await user.type(input, '소화 방식');
+    expect(screen.getByRole('button', { name: '검색' })).toBeDisabled();
+    await user.type(input, '{Enter}');
+    await expectNoRequest(search.calls);
+  });
+
+  it('저장소가 정상이면 안내 없이 검색한다', async () => {
+    const search = searchCapture();
+    const { user } = renderWithSource({ body: UP }, [search.handler]);
+    // 모드 탭은 기능 응답이 화면에 반영된 뒤에만 나온다 — 요청이 나간 것만 보면 응답 전 화면을 단언하게 된다
+    expect(await screen.findByRole('tab', { name: '하이브리드' })).toBeInTheDocument();
+    expect(screen.queryByText(PAUSED_BANNER, { exact: false })).not.toBeInTheDocument();
+    await user.type(await searchBox(), '소화 방식');
+    await user.click(screen.getByRole('button', { name: '검색' }));
+    await waitFor(() => expect(search.calls).toHaveLength(1));
+    expect(search.calls[0].body).toMatchObject({ query: '소화 방식', mode: 'HYBRID' });
+  });
+
+  it('옛 서버(필드 없음)는 켜짐으로 본다', async () => {
+    const { user } = renderWithSource({ body: { vectorSearch: true, trigramSearch: true } });
+    // 응답이 반영된 신호(모드 탭)를 기다린 뒤 단언한다 — 응답 전 화면도 배너 없음·버튼 켜짐이라 거짓 통과를 막는다
+    expect(await screen.findByRole('tab', { name: '하이브리드' })).toBeInTheDocument();
+    await user.type(await searchBox(), '소화 방식');
+    expect(screen.queryByText(PAUSED_BANNER, { exact: false })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '검색' })).toBeEnabled();
+  });
+
+  it('검색 중 저장소가 내려가 빈 결과가 오면 기능 상태를 다시 물어 안내를 띄운다', async () => {
+    // 화면을 열 때는 정상 — 그 뒤 저장소가 내려가 서버가 빈 목록을 준 경우다
+    const source = { body: UP as unknown };
+    const search = searchCapture();
+    const { user, caps } = renderWithSource(source, [search.handler]);
+    await waitFor(() => expect(caps.calls).toHaveLength(1));
+    expect(screen.queryByText(PAUSED_BANNER, { exact: false })).not.toBeInTheDocument();
+
+    source.body = DOWN;
+    await user.type(await searchBox(), '소화 방식');
+    await user.click(screen.getByRole('button', { name: '검색' }));
+    await waitFor(() => expect(search.calls).toHaveLength(1));
+
+    await waitFor(() => expect(caps.calls).toHaveLength(2));
+    expect(await screen.findByText(PAUSED_BANNER, { exact: false })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '검색' })).toBeDisabled();
+  });
+});
+
+describe('DOCUMENT 데이터셋 상세 화면', () => {
+  /** DOCUMENT 상세를 올린다 — 문서 탭이 읽는 조회를 함께 깐다 */
+  function renderDocumentDetail(path: string) {
+    return renderDatasetDetail(DATASET_ID, {
+      path,
+      handlers: [...tabHandlers(), ...datasetDetailHandlers(DATASET_ID, { detail: documentDataset })],
+    });
+  }
+
+  it('문서 탭을 보이고 필드/데이터 탭을 숨긴다', async () => {
+    renderDocumentDetail('/data/datasets/' + DATASET_ID + '?tab=documents');
+    expect(await screen.findByRole('tab', { name: '문서' })).toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: '필드' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: '데이터' })).not.toBeInTheDocument();
+    expect(await screen.findByText('document_1.pdf')).toBeInTheDocument();
+  });
+
+  it('정보 탭에서 행/컬럼 카드가 숨겨지고 크래시 없이 렌더된다 (#286)', async () => {
+    // 렌더 도중 미처리 예외가 없어야 한다 — React 가 던진 오류는 window error 로도 올라온다
+    const errors: unknown[] = [];
+    const onError = (e: ErrorEvent) => errors.push(e.error);
+    window.addEventListener('error', onError);
+    try {
+      renderDocumentDetail('/data/datasets/' + DATASET_ID);
+      expect(await screen.findByRole('tab', { name: '정보' })).toHaveAttribute('data-state', 'active');
+      await screen.findByRole('heading', { name: documentDataset.name });
+      // DOCUMENT 유형은 「행」·「개 컬럼」 통계 카드를 표시하지 않는다
+      expect(screen.queryByText('행', { exact: true })).not.toBeInTheDocument();
+      expect(screen.queryByText('개 컬럼', { exact: true })).not.toBeInTheDocument();
+      expect(errors).toHaveLength(0);
+    } finally {
+      window.removeEventListener('error', onError);
+    }
+  });
+
+  it('헤더에 쿼리 작성·차트 만들기 버튼이 표시되지 않는다 (#287)', async () => {
+    renderDocumentDetail('/data/datasets/' + DATASET_ID);
+    await screen.findByRole('heading', { name: documentDataset.name });
+    expect(screen.getByRole('tab', { name: '정보' })).toHaveAttribute('data-state', 'active');
+    expect(screen.queryByRole('button', { name: '쿼리 작성' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '차트 만들기' })).not.toBeInTheDocument();
+  });
+});

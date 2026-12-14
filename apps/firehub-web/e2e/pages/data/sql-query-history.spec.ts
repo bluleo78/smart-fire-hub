@@ -3,12 +3,8 @@ import { expect, test } from '../../fixtures/auth.fixture';
 import { grantDatasetPermissions, setupDatasetDetailMocks } from '../../fixtures/dataset.fixture';
 
 /**
- * SqlQueryHistory 컴포넌트 E2E 테스트
- * - queryTypeBadgeVariant 분기(SELECT/INSERT/UPDATE/DELETE/기타) 커버
- * - item.success === false → "실패" 텍스트 렌더링
- * - item.error 필드 → 에러 메시지 렌더링
- * - 이력 없음 상태 → "이력이 없습니다." 메시지 렌더링
- * - 이력 항목 클릭 → onSelect(sql) 콜백으로 SQL 에디터 채움
+ * SqlQueryHistory 컴포넌트 E2E 테스트 — 화면당 대표 정상 흐름(@wiring) 1건만 남긴다.
+ * 배지 분기·실패·빈 상태·가린 행(WD-1409)은 components/SqlQueryHistory.test.tsx(vitest)로 옮겼다(WD-1436).
  */
 
 const DATASET_ID = 1;
@@ -65,109 +61,7 @@ test.beforeEach(async ({ authenticatedPage: page }) => {
 });
 
 test.describe('SqlQueryHistory — 쿼리 이력 팝오버', () => {
-  test('이력이 없으면 "이력이 없습니다." 메시지가 표시된다', async ({ authenticatedPage: page }) => {
-    await setupDatasetDetailMocks(page, DATASET_ID);
-    // setupDatasetDetailMocks가 이미 빈 queries를 모킹하므로 그대로 사용
-    await openHistoryPopover(page);
-    await expect(page.getByText('이력이 없습니다.')).toBeVisible();
-  });
-
-  test('INSERT 쿼리 이력 — default 뱃지 및 SQL이 표시된다', async ({ authenticatedPage: page }) => {
-    await setupDatasetDetailMocks(page, DATASET_ID);
-    await mockApi(
-      page,
-      'GET',
-      `/api/v1/datasets/${DATASET_ID}/queries`,
-      pageOf([
-        makeHistory({ id: 1, queryType: 'INSERT', sql: 'INSERT INTO tbl VALUES (1)', affectedRows: 1 }),
-      ]),
-    );
-
-    await openHistoryPopover(page);
-
-    // INSERT 뱃지 텍스트 확인 — SQL 텍스트와 중복 매칭을 피해 first() 사용
-    await expect(page.getByText('INSERT').first()).toBeVisible();
-    // affectedRows 정보 표시
-    await expect(page.getByText(/1행/)).toBeVisible();
-    // SQL truncated 텍스트 확인
-    await expect(page.getByText(/INSERT INTO tbl/).first()).toBeVisible();
-  });
-
-  test('UPDATE 쿼리 이력 — outline 뱃지가 표시된다', async ({ authenticatedPage: page }) => {
-    await setupDatasetDetailMocks(page, DATASET_ID);
-    await mockApi(
-      page,
-      'GET',
-      `/api/v1/datasets/${DATASET_ID}/queries`,
-      pageOf([
-        makeHistory({ id: 2, queryType: 'UPDATE', sql: 'UPDATE tbl SET col=1', affectedRows: 3 }),
-      ]),
-    );
-
-    await openHistoryPopover(page);
-
-    await expect(page.getByText('UPDATE').first()).toBeVisible();
-    await expect(page.getByText(/3행/)).toBeVisible();
-  });
-
-  test('DELETE 쿼리 이력 — destructive 뱃지가 표시된다', async ({ authenticatedPage: page }) => {
-    await setupDatasetDetailMocks(page, DATASET_ID);
-    await mockApi(
-      page,
-      'GET',
-      `/api/v1/datasets/${DATASET_ID}/queries`,
-      pageOf([
-        makeHistory({ id: 3, queryType: 'DELETE', sql: 'DELETE FROM tbl WHERE id=1', affectedRows: 1 }),
-      ]),
-    );
-
-    await openHistoryPopover(page);
-
-    await expect(page.getByText('DELETE').first()).toBeVisible();
-  });
-
-  test('기타 쿼리 타입 — secondary 뱃지(기본값)가 표시된다', async ({ authenticatedPage: page }) => {
-    await setupDatasetDetailMocks(page, DATASET_ID);
-    await mockApi(
-      page,
-      'GET',
-      `/api/v1/datasets/${DATASET_ID}/queries`,
-      pageOf([
-        makeHistory({ id: 4, queryType: 'CREATE', sql: 'CREATE TABLE tbl (id INT)' }),
-      ]),
-    );
-
-    await openHistoryPopover(page);
-
-    await expect(page.getByText('CREATE').first()).toBeVisible();
-  });
-
-  test('success=false 이력 — "실패" 텍스트가 표시된다', async ({ authenticatedPage: page }) => {
-    await setupDatasetDetailMocks(page, DATASET_ID);
-    await mockApi(
-      page,
-      'GET',
-      `/api/v1/datasets/${DATASET_ID}/queries`,
-      pageOf([
-        makeHistory({
-          id: 5,
-          queryType: 'SELECT',
-          sql: 'SELECT * FROM bad_table',
-          success: false,
-          error: '테이블을 찾을 수 없습니다',
-        }),
-      ]),
-    );
-
-    await openHistoryPopover(page);
-
-    // success=false 분기 → "실패" span 렌더링
-    await expect(page.getByText('실패')).toBeVisible();
-    // item.error 분기 → 에러 메시지 렌더링
-    await expect(page.getByText('테이블을 찾을 수 없습니다')).toBeVisible();
-  });
-
-  test('이력 항목 클릭 시 해당 SQL이 에디터에 채워진다', { tag: '@smoke' }, async ({ authenticatedPage: page }) => {
+  test('이력 항목 클릭 시 해당 SQL이 에디터에 채워진다', { tag: ['@wiring', '@smoke'] }, async ({ authenticatedPage: page }) => {
     await setupDatasetDetailMocks(page, DATASET_ID);
     const targetSql = 'SELECT id, name FROM incidents LIMIT 10';
     await mockApi(
@@ -186,64 +80,5 @@ test.describe('SqlQueryHistory — 쿼리 이력 팝오버', () => {
 
     // 팝오버가 닫히고 에디터에 SQL이 반영된다
     await expect(page.getByText('쿼리 이력')).not.toBeVisible({ timeout: 3000 });
-  });
-
-  // WD-1409: 서버가 SQL 을 null 로 가린 행(열람 불가·판정 불가)은 중립 안내만 보이고 선택되지 않는다.
-  test('가린 쿼리 이력 행은 SQL 대신 안내를 보이고 클릭해도 에디터를 채우지 않는다 (WD-1409)', async ({ authenticatedPage: page }) => {
-    await setupDatasetDetailMocks(page, DATASET_ID);
-    await mockApi(
-      page,
-      'GET',
-      `/api/v1/datasets/${DATASET_ID}/queries`,
-      pageOf([
-        makeHistory({ id: 1, queryType: 'SELECT', sql: null, error: null, sqlHidden: true, success: false }),
-        makeHistory({ id: 2, queryType: 'SELECT', sql: 'SELECT 1' }),
-      ]),
-    );
-
-    await openHistoryPopover(page);
-
-    await expect(page.getByText('표시할 수 없는 쿼리입니다')).toBeVisible();
-    // 가리는 까닭을 권한으로 단정하지 않는다(파싱 불가·판정 조회 실패도 가림 — 리뷰 후속)
-    await expect(page.getByText('열람 권한이 없는 데이터를 참조한 쿼리입니다')).toHaveCount(0);
-    await expect(page.getByText('실패')).toBeVisible();
-    const hiddenRow = page.getByRole('button').filter({ hasText: '표시할 수 없는 쿼리입니다' });
-    await expect(hiddenRow).toBeDisabled();
-
-    // 가린 행을 강제로 클릭해도 onSelect 가 불리지 않아 에디터 내용이 그대로여야 한다(null·빈 값 주입 방지)
-    const editor = page.locator('.cm-content');
-    const before = await editor.innerText();
-    await hiddenRow.click({ force: true });
-    expect(await editor.innerText()).toBe(before);
-    expect(before).not.toContain('SELECT 1');
-
-    // 보이는 행은 그대로 선택된다 → 팝오버가 닫히고 에디터에 SQL 이 들어간다
-    await page.getByText('SELECT 1').click();
-    await expect(page.getByText('쿼리 이력')).not.toBeVisible({ timeout: 3000 });
-    await expect(editor).toContainText('SELECT 1');
-  });
-
-  // WD-1409 리뷰 후속: 성공한 가린 행에도 「N행 | Nms」 실행 규모를 그리지 않는다(가린 데이터셋에 몇 행을 건드렸는지 노출 방지).
-  test('성공한 가린 이력 행은 처리 행 수·소요 시간을 보이지 않는다 (WD-1409)', async ({ authenticatedPage: page }) => {
-    await setupDatasetDetailMocks(page, DATASET_ID);
-    await mockApi(
-      page,
-      'GET',
-      `/api/v1/datasets/${DATASET_ID}/queries`,
-      pageOf([
-        // 서버는 0 으로 지워 보내지만, 옛 서버 응답(값이 남은 경우)에서도 그리지 않는지 보려고 값을 넣는다
-        makeHistory({ id: 1, queryType: 'INSERT', sql: null, error: null, sqlHidden: true, success: true, affectedRows: 523, executionTimeMs: 12 }),
-        makeHistory({ id: 2, queryType: 'SELECT', sql: 'SELECT 1', affectedRows: 7, executionTimeMs: 3 }),
-      ]),
-    );
-
-    await openHistoryPopover(page);
-
-    const hiddenRow = page.getByRole('button').filter({ hasText: '표시할 수 없는 쿼리입니다' });
-    await expect(hiddenRow).toBeVisible();
-    await expect(hiddenRow).not.toContainText('523행');
-    await expect(hiddenRow).not.toContainText('12ms');
-    // 보이는 행의 규모는 그대로
-    await expect(page.getByRole('button').filter({ hasText: 'SELECT 1' })).toContainText('7행 | 3ms');
   });
 });

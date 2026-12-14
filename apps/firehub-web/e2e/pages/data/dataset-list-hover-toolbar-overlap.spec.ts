@@ -9,7 +9,7 @@ import { grantDatasetPermissions } from '../../fixtures/dataset.fixture';
  * WD-1117: 데이터셋 목록 — 행 호버 툴바(미리보기·프로파일·내보내기)가 「삭제」 버튼을 덮지 않는다.
  * 툴바가 `absolute right-10` 이라 1440 폭에서 삭제 버튼과 12px 겹쳐, 삭제 버튼 왼쪽 끝을 누르면 내보내기가 열렸다.
  */
-test.describe('데이터셋 목록 — 호버 툴바와 삭제 버튼 겹침 (WD-1117)', () => {
+test.describe('데이터셋 목록 — 호버 툴바와 삭제 버튼 겹침 (WD-1117)', { tag: ['@layout', '@input'] }, () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await grantDatasetPermissions(page);
     await mockApi(page, 'GET', '/api/v1/dataset-categories', []);
@@ -54,7 +54,7 @@ test.describe('데이터셋 목록 — 호버 툴바와 삭제 버튼 겹침 (WD
  * WD-1117 리뷰 후속: 삭제 권한이 없으면 「삭제」 버튼이 없어 묶음 폭이 0 이 된다.
  * 이때 툴바가 right-full 기준이면 생성일 칸을 통째로 덮고, 표 스크롤 상자 밖으로 잘릴 수도 있다.
  */
-test.describe('데이터셋 목록 — 삭제 권한 없는 사용자의 호버 툴바 (WD-1117 후속)', () => {
+test.describe('데이터셋 목록 — 삭제 권한 없는 사용자의 호버 툴바 (WD-1117 후속)', { tag: ['@layout', '@input'] }, () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await grantDatasetPermissions(page, ['dataset:read']);
     await mockApi(page, 'GET', '/api/v1/dataset-categories', []);
@@ -106,7 +106,7 @@ test.describe('데이터셋 목록 — 삭제 권한 없는 사용자의 호버 
 });
 
 /** WD-1117 리뷰 후속: 호버 묶음 래퍼(inline-flex)가 행 높이를 키우지 않는다. */
-test('삭제 권한이 있어도 행 높이는 PR #1446 이전 값과 같다', async ({ authenticatedPage: page }) => {
+test('삭제 권한이 있어도 행 높이는 PR #1446 이전 값과 같다', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
   await grantDatasetPermissions(page);
   await mockApi(page, 'GET', '/api/v1/dataset-categories', []);
   await mockApi(page, 'GET', '/api/v1/datasets/tags', []);

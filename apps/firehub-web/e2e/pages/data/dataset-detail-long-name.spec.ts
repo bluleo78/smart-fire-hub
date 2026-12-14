@@ -17,6 +17,7 @@ import { expectValueNotTruncated } from '../../fixtures/table-layout';
 
 /**
  * 데이터셋 상세 — 띄어쓰기 없는 긴 값의 배치 (WD-656)
+ * WD-1436: 전부 폭·줄 수·넘침·툴팁 호버 같은 기하 단언이라 happy-dom 으로 옮기지 않고 @layout 으로 남긴다.
  * - 예전에는 1024px 에서 라틴 문자 100자 이름이 제목(h1)·breadcrumb 마지막 항목·정보 카드 값 칸을 화면 밖으로 밀어냈다.
  * - 원칙(WD-517·WD-634): 긴 값은 줄바꿈하거나 말줄임 + title, 짧은 값은 잘리지 않고 툴팁도 없다.
  *   제목·테이블명·카드 값은 줄바꿈, breadcrumb 마지막 항목·태그 칩은 한 줄 말줄임 + (잘렸을 때만, hover 때 다는) title(WD-663).
@@ -77,7 +78,7 @@ async function makeMiddleLabelWide(page: Page) {
   return { middleLink, label };
 }
 
-test.describe('데이터셋 상세 긴 값 배치 (WD-656)', () => {
+test.describe('데이터셋 상세 긴 값 배치 (WD-656)', { tag: '@layout' }, () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await page.setViewportSize(NARROW_DESKTOP_VIEWPORT);
   });
@@ -188,7 +189,7 @@ test.describe('데이터셋 상세 긴 값 배치 (WD-656)', () => {
  * - 예전 마지막 항목은 flex-1(basis 0)이라 줄을 바꾸지 않고 첫 줄 남은 폭만 받아, 한 줄이면 다 보일 이름도 몇 px + 「…」로 눌렸다.
  * - 가운데 항목은 줄어들지 않아 긴 상위 라벨이 화면 밖으로 넘쳤다.
  */
-test.describe('좁은 폭 breadcrumb (WD-663)', () => {
+test.describe('좁은 폭 breadcrumb (WD-663)', { tag: '@layout' }, () => {
   /** 가장 좁은 모바일 폭 — 「데이터 › 데이터셋 ›」 뒤에 남는 폭이 마지막 항목 기준 폭(10rem)보다 좁다 */
   const MOBILE_VIEWPORT = { width: 320, height: 800 } as const;
   /** 한 줄 전체 폭이면 다 보이지만, 「데이터 › 데이터셋 ›」 뒤 남는 폭에는 다 들어가지 않는 길이의 이름 */
