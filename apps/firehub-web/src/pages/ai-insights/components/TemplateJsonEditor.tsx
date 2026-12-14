@@ -75,6 +75,8 @@ export function TemplateJsonEditor({ value, onChange, readonly = false, errorMes
           minHeight: '200px',
           maxHeight: '500px',
         },
+        // WD-1552: oneDark 기본 줄번호 색 #7D8799 는 배경 #282c34 에서 AA(4.5:1) 미달이라 #9da5b4(5.65:1)로 덮어쓴다.
+        '.cm-lineNumbers .cm-gutterElement': { color: '#9da5b4' },
       }),
     ];
 
