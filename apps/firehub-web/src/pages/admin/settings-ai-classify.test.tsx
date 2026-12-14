@@ -15,9 +15,18 @@ import { describe, expect, it } from 'vitest';
 import { createAiClassifyCredential, createAiCredential } from '../../../e2e/factories/admin.factory';
 import { chooseOption, sleep } from './adminShared.test-helpers';
 import { LOAD } from './adminTest.test-helpers';
-import { aiClassifyServer, aiCredentialServer, gatedPost, renderSettings } from './settingsTest.test-helpers';
+import {
+  aiAuthStatusServer,
+  aiClassifyServer,
+  aiCredentialFailure,
+  aiCredentialServer,
+  gatedPost,
+  renderSettings,
+} from './settingsTest.test-helpers';
 
 const USING_CHAT = 'AI 에이전트 설정을 사용 중입니다.';
+/** 채팅 탭과 같은 미설정 경고(`AiUnconfiguredNotice`) — 전체 문자열로 고정한다 */
+const NOT_CONFIGURED = 'AI 설정이 없습니다. 설정해야 AI 기능을 쓸 수 있습니다.';
 const CLEAR_LABEL = '분류 전용 설정 해제';
 const CLEAR_BODY =
   '분류 전용 인증·키·모델이 삭제되고, AI 분류는 AI 에이전트 설정으로 실행됩니다. 저장된 API 키는 복구할 수 없습니다.';
@@ -62,13 +71,67 @@ describe('설정 AI 분류 — 미설정·설정 화면', () => {
     expect(p.queryByRole('button', { name: CLEAR_LABEL })).toBeNull();
   });
 
+  it('채팅 자격증명이 미설정이면 「사용 중입니다」 대신 미설정 안내를 보여주고 값 표를 안 그린다', async () => {
+    await openClassify(aiClassifyServer(), {
+      handlers: [...aiCredentialServer(createAiCredential({ configured: false })).handlers], // openClassify 이 늘 덧붙이는 configured:true 핸들러보다 앞 → 이긴다
+    });
+    const p = within(panel());
+    expect(p.queryByText('AI 에이전트 설정을 사용 중입니다.')).toBeNull();
+    expect(p.getByText(NOT_CONFIGURED, { exact: true })).toBeVisible();
+    // 값 표(dt 라벨)를 그리지 않는다
+    expect(p.queryByText('호스팅 위치')).toBeNull();
+    expect(p.queryByText('에이전트 유형')).toBeNull();
+    expect(p.getByRole('button', { name: '분류 전용 설정하기' })).toBeVisible();
+  });
+
+  // 채팅 조회가 실패(500)·거부(403)면 configured 가 의미 없다 — 어느 쪽으로도 단정하지 않고 버튼만 남긴다.
+  it.each([500, 403])('채팅 자격증명 조회가 %i 이면 사용 중·미설정 어느 쪽도 단정하지 않는다', async (status) => {
+    await openClassify(aiClassifyServer(), { handlers: [aiCredentialFailure(status)] });
+    const p = within(panel());
+    expect(p.queryByText(USING_CHAT, { exact: true })).toBeNull();
+    expect(p.queryByText(NOT_CONFIGURED)).toBeNull();
+    expect(p.queryByText('에이전트 유형')).toBeNull();
+    expect(p.getByRole('button', { name: '분류 전용 설정하기' })).toBeVisible();
+  });
+
+  /**
+   * 채팅 자격증명을 처음 저장한 직후 재조회가 실패하면 채팅 폼은 옛 값(configured:false)을 들고 있다 —
+   * 이때 분류 탭이 「AI 설정이 없습니다」를 단정하면 방금 저장한 설정과 어긋난다. 모르는 상태로 보고 배너를 그리지 않는다.
+   */
+  it('채팅 자격증명 저장 뒤 재조회가 실패하면 분류 탭은 미설정 경고를 단정하지 않는다', async () => {
+    const chat = aiCredentialServer(createAiCredential({ agentType: 'sdk', configured: false, payload: {}, secretFieldNames: [] }));
+    const view = renderSettings({
+      handlers: [
+        // 앞에 둔 핸들러가 이긴다 — PUT 이후의 채팅 GET 만 500 으로 떨군다.
+        http.get('/api/v1/settings/ai-credential', () =>
+          chat.puts.length > 0 ? HttpResponse.json({ message: 'boom' }, { status: 500 }) : undefined,
+        ),
+        ...chat.handlers,
+        ...aiClassifyServer().handlers,
+        aiAuthStatusServer(() => ({ valid: true, email: 'tenant@example.com' })).handler,
+      ],
+    });
+    await waitFor(() => expect(document.getElementById('ai-cred-oauth-token')).not.toBeNull(), LOAD);
+    await view.user.click(document.getElementById('ai-cred-oauth-token') as HTMLElement);
+    await view.user.paste('sk-ant-oat01-first');
+    await view.user.click(within(screen.getByRole('tabpanel', { name: 'AI 에이전트' })).getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(chat.puts).toHaveLength(1));
+    expect(await screen.findByText(STALE_NOTICE, {}, LOAD)).toBeVisible();
+
+    await view.user.click(screen.getByRole('tab', { name: 'AI 분류' }));
+    const p = within(await screen.findByRole('tabpanel', { name: 'AI 분류' }));
+    expect(await p.findByRole('button', { name: '분류 전용 설정하기' }, LOAD)).toBeVisible();
+    expect(p.queryByText(NOT_CONFIGURED)).toBeNull();
+    expect(p.queryByText(USING_CHAT, { exact: true })).toBeNull();
+  });
+
   it('설정하기 → sdk + 토큰 + Haiku 저장 시 PUT 에 모델이 실리고 설정 상태로 바뀐다', async () => {
     const classify = aiClassifyServer(() => (classify.puts.length > 0 ? configuredSdk() : createAiClassifyCredential()));
     const view = await openClassify(classify);
     await openForm(view);
     const p = within(panel());
     // 분류 탭에는 채팅 탭의 "AI 설정이 없습니다" 경고도, 인증 확인 버튼도 없다.
-    expect(p.queryByText('AI 설정이 없습니다. 설정해야 AI 기능을 쓸 수 있습니다.')).toBeNull();
+    expect(p.queryByText(NOT_CONFIGURED)).toBeNull();
     expect(p.queryByRole('button', { name: '인증 확인' })).toBeNull();
 
     await view.user.click(byId('ai-classify-oauth-token'));
