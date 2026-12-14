@@ -52,6 +52,7 @@ import { LoadMoreOfflineNotice } from '../../components/ui/load-more-failure';
 import { Skeleton } from '../../components/ui/skeleton';
 import { DelayedStatus, SearchNoResult } from '../../components/ui/table-empty';
 import {
+  CHART_LIST_KEY,
   DASHBOARD_LIST_KEY,
   useAddWidget,
   useChartsInfinite,
@@ -311,6 +312,7 @@ function ChartListLoadFailure({
 }
 
 function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }: AddWidgetDialogProps) {
+  const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<number | null>(null);
   // 대화상자 안에서 시작한 다음 페이지 요청 상태는 검색어별로 기억한다. 배경 재조회가 먼저 진행 중이면
@@ -483,6 +485,14 @@ function AddWidgetDialog({ open, onOpenChange, onAdd, isPending, addedChartIds }
   useEffect(() => {
     if (refetchOnOpen) refetchStaleFailure();
   }, [refetchOnOpen]);
+  // WD-1532: 열릴 때마다 차트 목록을 새로 받는다 — 닫혀도 언마운트되지 않아 쿼리 관찰이 이어지는데 react-query 가 스스로 다시 부르지 않아,
+  // 닫은 사이 다른 곳에서 만든 차트가 목록에 안 나왔다(WD-1267 은 받은 목록 없는 실패만 다룬다). invalidate 는 옛 목록을 유지한 채 바꿔 끼워
+  // 깜빡임이 없고, cancelRefetch:false 로 진행·오프라인 대기 중인 「더 보기」를 취소하지 않는다.
+  useEffect(() => {
+    if (open) {
+      void queryClient.invalidateQueries({ queryKey: [...CHART_LIST_KEY, 'infinite'] }, { cancelRefetch: false });
+    }
+  }, [open, queryClient]);
   // 렌더 중 상태 조정(React 권장 패턴) — 실패하면 기억하고, 조회가 끝나 더는 실패가 아니면 비운다.
   // 오프라인으로 멈춘(paused) 재시도는 isFetching 이 false 여도 아직 끝나지 않았으므로 비우지 않는다(버튼이 사라져 초점이 body 로 떨어지는 것을 막는다).
   if (loadFailed) {
