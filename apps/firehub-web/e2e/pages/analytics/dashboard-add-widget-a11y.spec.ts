@@ -649,10 +649,11 @@ test('차트 추가 — 오프라인 paused 배경 재조회 중 다음 페이�
       const requestedPage = url.searchParams.get('page');
       if (requestedPage === '0') {
         pageZeroRequests.push(url);
-        if (pageZeroRequests.length === 1) {
+        // 1번째는 첫 조회, 2번째는 대화상자를 열 때의 재조회(WD-1532) — 둘 다 그대로 응답한다. 알림이 시작하는 3번째만 멈춘다.
+        if (pageZeroRequests.length <= 2) {
           return route.fulfill(jsonBody(200, createPageResponse(initialPage, { ...pagination, page: 0 })));
         }
-        if (pageZeroRequests.length === 2) {
+        if (pageZeroRequests.length === 3) {
           announceRefetchStarted();
           await refetchFailure;
           return route.abort('failed');
@@ -704,6 +705,9 @@ test('차트 추가 — 오프라인 paused 배경 재조회 중 다음 페이�
   const loadMore = dialog.getByRole('button', { name: /^(더 보기|불러오는 중…)$/ });
   await expect(dialog.getByRole('button', { name: /차트 1 / })).toBeVisible();
   await streamConnected;
+  // 열 때의 재조회가 끝난 뒤 알림을 보낸다 — 앞 재조회와 알림 재조회가 한 요청으로 합쳐지지 않게
+  await expect.poll(() => pageZeroRequests.length).toBe(2);
+  await expect(loadMore).toBeVisible();
 
   // 스트림 요청은 온라인에서 먼저 도달한 것을 확인한다. 알림으로 실제 1쪽 배경 재조회를 시작한 뒤 네트워크를 끊는다.
   sendDatasetChanged();
@@ -727,7 +731,7 @@ test('차트 추가 — 오프라인 paused 배경 재조회 중 다음 페이�
     await expect(
       dialog.getByText('인터넷 연결이 없어 차트 목록을 불러오지 못하고 있습니다. 연결되면 자동으로 다시 불러옵니다.'),
     ).toBeVisible();
-    expect(pageZeroRequests).toHaveLength(2);
+    expect(pageZeroRequests).toHaveLength(3);
   } finally {
     await page.context().setOffline(false);
     await page.evaluate(() => window.dispatchEvent(new Event('online')));
@@ -735,7 +739,7 @@ test('차트 추가 — 오프라인 paused 배경 재조회 중 다음 페이�
 
   await expect(dialog.getByRole('button', { name: /갱신된 차트 1/ })).toBeVisible();
   await expect(dialog.getByRole('button', { name: /다음 페이지 차트/ })).toBeVisible();
-  expect(pageZeroRequests.length).toBeGreaterThanOrEqual(3);
+  expect(pageZeroRequests.length).toBeGreaterThanOrEqual(4);
   expect(pageZeroRequests.every((url) => url.searchParams.get('page') === '0')).toBe(true);
   expect(nextPageRequests).toHaveLength(1);
   expect(nextPageRequests.map((url) => url.searchParams.get('page'))).toEqual(['1']);
