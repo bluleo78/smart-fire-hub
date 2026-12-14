@@ -937,7 +937,13 @@ export default function AuditLogListPage() {
       <PageHeading>감사 로그</PageHeading>
 
       <div className="flex flex-wrap items-center gap-4">
+        {/*
+          WD-1544: 검색 칸(flex-1, basis 0)은 스스로 최소 폭을 주장하지 못해 1440px·AI 패널 열림에서
+          127px 까지 줄고 placeholder 「설명으로 검색...」 이 잘렸다. min-w-60(240px) 을 지키면 폭이 모자랄 때
+          기간 필터가 다음 줄로 내려가고(WD-1206 데이터셋 검색과 같은 값) 검색 칸은 max-w-sm(384px) 까지 자란다.
+        */}
         <SearchInput
+          className="min-w-60"
           placeholder="설명으로 검색..."
           value={search}
           onChange={handleSearchChange}
