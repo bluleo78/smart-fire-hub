@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -23,7 +23,7 @@ function flatten(sections: TemplateSection[], base: number[] = [], depth = 0): F
   });
 }
 
-function renderBuilder(sections: TemplateSection[], onRemove = vi.fn()) {
+function renderBuilder(sections: TemplateSection[], onRemove = vi.fn(), onMove = vi.fn()) {
   const view = render(
     <SectionTreeBuilder
       sections={sections}
@@ -31,13 +31,13 @@ function renderBuilder(sections: TemplateSection[], onRemove = vi.fn()) {
       collapsedRowIds={new Set()}
       flatItems={flatten(sections)}
       onSelect={vi.fn()}
-      onMove={vi.fn()}
+      onMove={onMove}
       onAdd={vi.fn()}
       onRemove={onRemove}
       onToggleCollapse={vi.fn()}
     />,
   );
-  return { onRemove, ...view };
+  return { onRemove, onMove, ...view };
 }
 
 describe('SectionTreeBuilder 섹션 삭제 확인 (WD-1382)', () => {
@@ -107,5 +107,90 @@ describe('SectionTreeBuilder 섹션 삭제 확인 (WD-1382)', () => {
     // 같은 DOM 노드면 브라우저가 변경을 감지하지 못해 스크린리더가 다시 읽지 않는다 — 반드시 새로 마운트돼야 한다
     expect(secondAnnounce).not.toBe(firstAnnounce);
     expect(container).toBeInTheDocument();
+  });
+});
+
+describe('SectionTreeBuilder 순서 바꾸기 낭독 (WD-1551)', () => {
+  /** 키를 누른다 — 시작은 손잡이에, 이후는 dnd-kit 이 문서에 단 리스너로 가므로 한 틱 뒤 문서로 보낸다 */
+  async function press(target: HTMLElement | Document, key: string) {
+    fireEvent.keyDown(target, { key, code: key === ' ' ? 'Space' : key });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+
+  it('사용법 안내는 한국어이고 dnd-kit 기본 영문은 없다', () => {
+    renderBuilder([sec('a', '첫 섹션'), sec('b', '둘째 섹션')]);
+    const handle = screen.getByRole('button', { name: '첫 섹션 순서 바꾸기' });
+    const el = document.getElementById(handle.getAttribute('aria-describedby') ?? '');
+    expect(el?.textContent).toContain('Esc');
+    expect(el?.textContent).toContain('섹션 순서를 바꾸려면');
+    expect(el?.textContent).not.toContain('To pick up');
+  });
+
+  it('키보드로 옮기면 한국어 결과만 알리고 영문 낭독은 비운다', async () => {
+    const { onMove } = renderBuilder([sec('a', '첫 섹션'), sec('b', '둘째 섹션')]);
+    const handle = screen.getByRole('button', { name: '첫 섹션 순서 바꾸기' });
+    handle.focus();
+    await press(handle, ' ');
+    await press(document, 'ArrowDown');
+    await press(document, ' ');
+    const result = await screen.findByTestId('section-drop-result-announce');
+    await vi.waitFor(() => expect(result.textContent).toBe('"첫 섹션" 섹션을 옮겼습니다.'));
+    expect(onMove).toHaveBeenCalled();
+    // dnd-kit 낭독 영역은 있되 비어 있어야 한다(기본 「Picked up …」·「Draggable item …」 모두 꺼짐)
+    const live = document.querySelector('[role="status"][aria-live="assertive"]');
+    expect(live).not.toBeNull();
+    expect(live?.textContent).toBe('');
+  });
+
+  it('끌기를 시작했다가 옮기지 않고 놓으면 제자리 안내를 알리고 onMove 를 부르지 않는다', async () => {
+    const { onMove } = renderBuilder([sec('a', '첫 섹션'), sec('b', '둘째 섹션')]);
+    const handle = screen.getByRole('button', { name: '첫 섹션 순서 바꾸기' });
+    handle.focus();
+    await press(handle, ' ');
+    await press(document, ' ');
+    await vi.waitFor(() => expect(screen.getByTestId('section-drop-result-announce').textContent).toContain('제자리에 두었습니다'));
+    expect(onMove).not.toHaveBeenCalled();
+  });
+
+  it('같은 결과를 연달아 알려도 안내 영역을 다시 마운트해 다시 읽히게 한다', async () => {
+    renderBuilder([sec('a', '첫 섹션'), sec('b', '둘째 섹션')]);
+    const handle = screen.getByRole('button', { name: '첫 섹션 순서 바꾸기' });
+    const dropInPlace = async () => {
+      handle.focus();
+      await press(handle, ' ');
+      await press(document, ' ');
+      await vi.waitFor(() => expect(screen.getByTestId('section-drop-result-announce').textContent).toContain('제자리에 두었습니다'));
+    };
+    await dropInPlace();
+    const first = screen.getByTestId('section-drop-result-announce');
+    const text = first.textContent;
+    await dropInPlace();
+    const second = screen.getByTestId('section-drop-result-announce');
+    expect(second.textContent).toBe(text);
+    // 같은 DOM 노드면 스크린리더가 변경을 감지하지 못해 다시 읽지 않는다 — 새로 마운트돼야 한다
+    expect(second).not.toBe(first);
+  });
+
+  it('키보드로 집으면 집은 섹션을 한국어로 알린다', async () => {
+    renderBuilder([sec('a', '첫 섹션'), sec('b', '둘째 섹션')]);
+    const handle = screen.getByRole('button', { name: '첫 섹션 순서 바꾸기' });
+    handle.focus();
+    await press(handle, ' ');
+    await vi.waitFor(() =>
+      expect(screen.getByTestId('section-drop-result-announce').textContent).toBe('"첫 섹션" 섹션을 집었습니다.'),
+    );
+    await press(document, 'Escape');
+  });
+
+  it('Esc 로 취소하면 취소 안내를 알리고 onMove 를 부르지 않는다', async () => {
+    const { onMove } = renderBuilder([sec('a', '첫 섹션'), sec('b', '둘째 섹션')]);
+    const handle = screen.getByRole('button', { name: '첫 섹션 순서 바꾸기' });
+    handle.focus();
+    await press(handle, ' ');
+    await press(document, 'Escape');
+    await vi.waitFor(() =>
+      expect(screen.getByTestId('section-drop-result-announce').textContent).toBe('"첫 섹션" 섹션 옮기기를 취소했습니다.'),
+    );
+    expect(onMove).not.toHaveBeenCalled();
   });
 });
