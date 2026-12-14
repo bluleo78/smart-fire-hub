@@ -31,6 +31,7 @@ import { useAuth } from '../../hooks/useAuth';
 import { useBranding } from '../../hooks/useBranding';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { useNotificationStream } from '../../hooks/useNotificationStream';
+import { useRouteChangeFocus } from '../../hooks/useRouteChangeFocus';
 import { useScrollRestoration } from '../../hooks/useScrollRestoration';
 import { focusMainContent, MAIN_CONTENT_ID } from '../../lib/focus-lost';
 import { cn } from '../../lib/utils';
@@ -261,6 +262,8 @@ function AppLayoutInner() {
   // 전혀 걸리지 않는다 — 직접 리셋·복원해야 이전 페이지의 스크롤 위치가 이월되지 않는다.
   const mainRef = useRef<HTMLElement>(null);
   useScrollRestoration(mainRef);
+  // 화면 이동 뒤 포커스가 body 로 떨어지지 않게 새 화면 제목으로 옮긴다(WD-1542)
+  useRouteChangeFocus(mainRef);
   // 사이드바 nav는 항목 18개가 856px인데 가시 영역은 614px이라 242px가 항상 잘려 있다.
   // 잘린 쪽에 있는 메뉴(예: 관리 > 설정)로 진입하면 활성 항목이 화면 밖(실측 top=872, nav 하단=670)에
   // 있고 nav.scrollTop은 0이라, **지금 어느 메뉴에 있는지 화면에 아무 단서가 없었다.**
