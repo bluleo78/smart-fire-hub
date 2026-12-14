@@ -185,12 +185,14 @@ test.describe('WD-1403 — 편집·탭 전환은 클릭 처리 안에서 동기�
       const w = window as unknown as { __maxToasts: number };
       w.__maxToasts = 0;
       new MutationObserver(() => {
-        const n = Array.from(document.querySelectorAll('[data-sonner-toast]')).filter((t) => t.textContent?.includes('JSON 파싱 실패')).length;
+        const n = Array.from(document.querySelectorAll('[data-sonner-toast]')).filter((t) => t.textContent?.includes('JSON 형식이 올바르지 않습니다.')).length;
         w.__maxToasts = Math.max(w.__maxToasts, n);
       }).observe(document.body, { childList: true, subtree: true });
     });
     await page.getByRole('tab', { name: '빌더' }).click();
-    await expect(page.getByText('JSON 파싱 실패. 유효한 JSON을 입력하세요.').first()).toBeVisible();
+    await expect(page.locator('[data-sonner-toast]')).toHaveText(
+      'JSON 형식이 올바르지 않습니다. 1번째 줄의 쉼표, 큰따옴표, 괄호를 확인하세요.',
+    );
     await page.waitForTimeout(500);
     expect(await page.evaluate(() => (window as unknown as { __maxToasts: number }).__maxToasts)).toBe(1);
     // JSON 탭에 남는다

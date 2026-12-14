@@ -4,7 +4,8 @@
  * 화면 문구는 「리포트 양식」으로 통일하고, 단건 조회 404 는 「불러오기 실패」가 아니라 없는 양식 안내로 보낸다.
  * 500 같은 그 밖의 실패만 「정보를 불러오는 데 실패」 안내를 쓴다.
  */
-import { screen, waitFor, within } from '@testing-library/react';
+import { EditorView } from '@codemirror/view';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { useEffect } from 'react';
 import { Route, Routes, useNavigationType } from 'react-router-dom';
@@ -336,5 +337,77 @@ describe('ReportTemplateDetailPage 편집 중 지워진 양식 (WD-1500)', () =>
     expect(await screen.findByText(NOT_FOUND)).toBeInTheDocument();
     await waitFor(() => expect(view.location()).toBe('/ai-insights/templates'));
     expect(screen.queryByText('리포트 양식 삭제에 실패했습니다.')).not.toBeInTheDocument();
+  });
+});
+
+describe('ReportTemplateDetailPage JSON 구문 오류 (WD-1540)', () => {
+  const malformedJson = '{\n  "sections": [],\n}';
+  const errorMessage = 'JSON 형식이 올바르지 않습니다. 3번째 줄의 쉼표, 큰따옴표, 괄호를 확인하세요.';
+
+  /** MSW로 편집할 양식을 제공하고 실제 CodeMirror 입력 요소를 연다. */
+  async function openJsonEditor() {
+    const template = createTemplates()[1];
+    const view = renderDetail('/ai-insights/templates/7', () => HttpResponse.json({ ...template, id: 7 }));
+    await view.user.click(await screen.findByRole('button', { name: '편집' }));
+    await view.user.click(await screen.findByRole('tab', { name: 'JSON' }));
+    const editor = await screen.findByRole('textbox', { name: '양식 JSON 편집' });
+    return { editor, user: view.user };
+  }
+
+  /** 입력 이벤트의 브라우저 구현 대신 CodeMirror의 문서 변경으로 화면의 검증을 실행한다. */
+  function replaceJson(editor: HTMLElement, value: string) {
+    const editorView = EditorView.findFromDOM(editor);
+    if (!editorView) throw new Error('CodeMirror 편집기를 찾지 못했습니다.');
+    act(() => {
+      editorView.dispatch({ changes: { from: 0, to: editorView.state.doc.length, insert: value } });
+    });
+  }
+
+  it('잘못된 JSON은 편집기 바로 아래의 접근성 오류로 표시되고, 다시 편집하면 줄 번호가 갱신된다', async () => {
+    const { editor } = await openJsonEditor();
+    replaceJson(editor, malformedJson);
+
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent(errorMessage);
+    expect(alert).toHaveAttribute('id', 'template-json-error-message');
+    expect(editor.closest('.cm-editor')?.parentElement?.nextElementSibling).toBe(alert);
+    expect(editor).toHaveAttribute('aria-describedby', alert.id);
+
+    replaceJson(editor, `\n${malformedJson}`);
+    expect(alert).toHaveTextContent('4번째 줄의 쉼표, 큰따옴표, 괄호를 확인하세요.');
+  });
+
+  it('JSON을 고치면 오류와 편집기의 설명 연결이 사라진다', async () => {
+    const { editor } = await openJsonEditor();
+    replaceJson(editor, malformedJson);
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+
+    replaceJson(editor, '{"sections": []}');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(editor).not.toHaveAttribute('aria-describedby');
+  });
+
+  it('잘못된 JSON으로 저장하거나 빌더를 열면 편집 화면에 남고 같은 오류가 토스트에 표시된다', async () => {
+    const { editor, user } = await openJsonEditor();
+    replaceJson(editor, malformedJson);
+    const alert = screen.getByRole('alert');
+
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    const saveToast = await waitFor(() => {
+      const toast = document.querySelector('[data-sonner-toast]');
+      expect(toast?.textContent).toBe(alert.textContent);
+      return toast;
+    });
+    expect(editor).toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: '빌더' }));
+    await waitFor(() => {
+      const toasts = Array.from(document.querySelectorAll('[data-sonner-toast]'));
+      const tabToasts = toasts.filter((toast) => toast !== saveToast);
+      expect(tabToasts).toHaveLength(1);
+      expect(tabToasts[0].textContent).toBe(alert.textContent);
+    });
+    expect(screen.getByRole('tab', { name: 'JSON', selected: true })).toBeInTheDocument();
+    expect(alert).toBeInTheDocument();
   });
 });
