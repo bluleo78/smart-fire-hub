@@ -388,6 +388,32 @@ export function splitScatterY(
   return { drawnY, blankY };
 }
 
+/**
+ * 시리즈 차트(막대·꺾은선·영역·레이더)의 Y 컬럼을 「숫자라 그려지는 계열」(drawnY)과 「숫자가 아니어 그려지지 않는 계열」(blankY)로 가른다(WD-1531).
+ *
+ * 판정은 toPlotNumber — 행마다 값이 숫자로 읽히는 Y 만 그린다. 한 행이라도 숫자로 읽히면 혼합 컬럼이므로 그려지는 계열로 남는다
+ * (값이 있는 행은 실제로 그리기 때문). 뷰(안내 줄·범례)와 스크린리더 표(chart-a11y)가 같은 기준을 쓰게 한 곳에 둔다 —
+ * splitScatterY 와 달리 X 축 숫자 여부는 보지 않는다(시리즈 차트는 범주 X 축도 그리므로 X 판정이 필요 없다).
+ * data 가 비면 계열을 빼면 범례가 전부 사라지므로 분리하지 않는다 — drawnY = usedY, blankY = [] (WD-1518 과 같은 절).
+ * 순서는 usedY 원래 순서를 유지한다 — 범례·안내 문구의 컬럼 순서가 설정 순서와 어긋나지 않게.
+ */
+export function splitSeriesY(
+  data: Record<string, unknown>[],
+  usedY: string[],
+): { drawnY: string[]; blankY: string[] } {
+  // 빈 데이터는 분리하지 않는다 — 설정된 계열이 범례에서 사라지지 않게(WD-1518)
+  if (data.length === 0) return { drawnY: usedY, blankY: [] };
+  const drawnY: string[] = [];
+  const blankY: string[] = [];
+  for (const yKey of usedY) {
+    // 한 행이라도 숫자로 읽히면 그려지는 계열 — 혼합 컬럼도 값이 있는 행은 그린다
+    const hasNumber = data.some((row) => toPlotNumber(row[yKey]) !== null);
+    if (hasNumber) drawnY.push(yKey);
+    else blankY.push(yKey);
+  }
+  return { drawnY, blankY };
+}
+
 /** 산점도 그룹(계열) 이름 — 그룹 값이 없으면 'unknown' 계열로 묶는다(뷰 범례와 스크린리더 표가 같은 이름을 쓰게, WD-831) */
 export function getScatterGroupLabel(value: unknown): string {
   return String(value ?? 'unknown');

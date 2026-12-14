@@ -12,9 +12,10 @@ import {
   roundFloatNoise,
   splitPieData,
   splitScatterY,
+  splitSeriesY,
   transformWaterfallData,
 } from './chart-derived-data';
-import { getChartUsedColumns } from './chart-missing-columns';
+import { getChartUsedColumns, normalizeYAxis } from './chart-missing-columns';
 import { toPlotNumber } from './numeric-columns';
 
 /**
@@ -242,6 +243,7 @@ function buildDerivedTable(
  *
  * 히스토그램·폭포·게이지·박스 플롯·파이·산점도는 차트가 그리는 변환 값(구간 빈도·누적·값과 범위·통계)으로 표를 만든다.
  * 그 외 타입의 열은 차트가 실제로 읽는 컬럼(getChartUsedColumns)이고, 설정이 비어 있으면(자동 추론 차트·TABLE) 결과 컬럼 전체를 쓴다.
+ * 시리즈 4종(막대·꺾은선·영역·레이더)은 숫자가 아닌 Y 를 뷰와 같은 판정(splitSeriesY)으로 머리글에서 빼고 캡션에 이유를 적는다(WD-1531).
  * 행은 CHART_SR_TABLE_ROW_LIMIT 까지만 싣고, 잘렸으면 캡션에 전체 행 수를 밝혀 정보가 빠졌음을 알린다.
  */
 export function buildChartDataTable(
@@ -254,12 +256,26 @@ export function buildChartDataTable(
   const derived = buildDerivedTable(chartType, config, data, accessibleName);
   if (derived) return derived;
   const used = getChartUsedColumns(chartType, config);
-  const headers = used.length > 0 ? used : columns;
+  let headers = used.length > 0 ? used : columns;
+  let captionTail = '';
+  // 시리즈 4종: 숫자가 아닌 Y 는 화면 범례가 그리지 않는 계열이므로 표 머리글에서도 빼고 캡션 꼬리에 이유를 적는다 —
+  // 뷰(안내 줄·범례)와 같은 판정(splitSeriesY)을 써야 표와 화면이 같은 계열을 같은 기준으로 여긴다(WD-1531).
+  // data 가 비면 splitSeriesY 가 분리하지 않아(설정 계열이 범례에서 사라지지 않게) 기존과 같다.
+  if (chartType === 'BAR' || chartType === 'LINE' || chartType === 'AREA' || chartType === 'RADAR') {
+    const { blankY } = splitSeriesY(data, normalizeYAxis(config).yAxis);
+    // X 와 같은 이름의 빈 Y 는 빼지 않는다 — 범주 축은 화면에 실제로 남으므로 머리글과 캡션 꼬리에서 다 제외한다(WD-1531 리뷰 초점).
+    const omitted = blankY.filter((y) => y !== config.xAxis);
+    if (omitted.length > 0) {
+      headers = headers.filter((h) => !omitted.includes(h));
+      // 산점도(WD-1518)와 같은 꼴의 캡션 꼬리 — 표를 읽는 사람도 화면 안내와 같은 이유를 알게 한다
+      captionTail = `Y축 ${omitted.join(', ')} 표시 안 함 — 숫자 아님`;
+    }
+  }
   // 원본 표는 실을 행만 문자열로 바꾼다(수천 행 결과에서 버릴 행까지 바꾸지 않게)
   const rows = data
     .slice(0, CHART_SR_TABLE_ROW_LIMIT)
     .map((row) => headers.map((h) => formatChartCellValue(row[h])));
-  return toLimitedTable(headers, data.length, rows, accessibleName);
+  return toLimitedTable(headers, data.length, rows, accessibleName, captionTail);
 }
 
 /**

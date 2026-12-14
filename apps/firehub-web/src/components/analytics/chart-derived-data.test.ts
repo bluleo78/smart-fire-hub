@@ -10,6 +10,7 @@ import {
   readHistogramValues,
   splitPieData,
   splitScatterY,
+  splitSeriesY,
   transformWaterfallData,
 } from './chart-derived-data';
 import { CHART_SERIES_COLORS } from './chart-styles';
@@ -206,6 +207,28 @@ describe('splitScatterY (WD-1518)', () => {
   it('data 가 비면 분리하지 않고 usedY 를 그대로 drawnY 로 준다', () => {
     // 분리하면 빈 데이터에서 설정된 계열이 범례에서 전부 사라진다
     expect(splitScatterY([], ['y1', 'y2'], [])).toEqual({ drawnY: ['y1', 'y2'], blankY: [] });
+  });
+});
+
+describe('splitSeriesY (WD-1531)', () => {
+  const data = [
+    { x: 'a', num: 1, text: '가' },
+    { x: 'b', num: 2, text: '나' },
+  ];
+  it('숫자로 읽히는 Y 만 drawnY, 전부 문자인 Y 는 blankY', () => {
+    expect(splitSeriesY(data, ['num', 'text'])).toEqual({ drawnY: ['num'], blankY: ['text'] });
+  });
+  it('숫자와 문자가 섞인 Y 는 drawnY 로 남는다', () => {
+    expect(splitSeriesY([{ x: 'a', num: 1 }, { x: 'b', num: 'n/a' }], ['num'])).toEqual({
+      drawnY: ['num'],
+      blankY: [],
+    });
+  });
+  it('데이터가 비면 분리하지 않는다', () => {
+    expect(splitSeriesY([], ['num', 'text'])).toEqual({ drawnY: ['num', 'text'], blankY: [] });
+  });
+  it('순서는 usedY 원래 순서를 유지한다', () => {
+    expect(splitSeriesY(data, ['text', 'num'])).toEqual({ drawnY: ['num'], blankY: ['text'] });
   });
 });
 

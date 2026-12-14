@@ -68,6 +68,29 @@ describe('buildChartDataTable (WD-826)', () => {
     expect(table.headers).toEqual(['c1', 'c2']);
   });
 
+  /**
+   * 시리즈 차트(막대·꺾은선·영역·레이더)에서 숫자가 아닌 Y 는 스크린리더 표에서도 빼야 한다 —
+   * 뷰(범례·안내 줄)와 같은 판정(splitSeriesY)으로 표와 화면이 같은 계열을 여겨야 어긋나지 않게(WD-1531).
+   */
+  describe('그리지 않는 Y 계열 빼기 (WD-1531)', () => {
+    it('BAR: 숫자 아닌 Y 컬럼은 머리글에서 빼고 캡션에 이유를 적는다 (WD-1531)', () => {
+      const data = [{ sales: 1, month: '1월' }, { sales: 2, month: '2월' }];
+      const table = buildChartDataTable('BAR', { xAxis: 'sales', yAxis: ['month'] }, ['sales', 'month'], data, '막대 차트');
+      expect(table.headers).toEqual(['sales']);
+      expect(table.caption).toContain('Y축 month 표시 안 함 — 숫자 아님');
+    });
+
+    it('BAR: Y 컬럼이 X 와 같으면 머리글에서 빼지 않는다 (WD-1531)', () => {
+      // X=fruit, Y=fruit 처럼 같은 이름일 때 머리글에서 통째로 빼면 범주 축이 표에서 사라진다 —
+      // 범주 축은 실제로 화면에 남으므로 표에서도 남겨야 한다(WD-1531 리뷰 초점)
+      const data = [{ fruit: '사과' }, { fruit: '바나나' }];
+      const table = buildChartDataTable('BAR', { xAxis: 'fruit', yAxis: ['fruit'] }, ['fruit'], data, '막대 차트');
+      expect(table.headers).toEqual(['fruit']);
+      // X 와 같은 빈 Y 는 머리글에 남으므로 캡션이 "표시 안 함" 이라고 말하면 자기 표와 어긋난다(심리 승인 결정)
+      expect(table.caption).not.toContain('표시 안 함');
+    });
+  });
+
   it('100행을 넘으면 잘라 내고 캡션에 알린다', () => {
     const data = Array.from({ length: 150 }, (_, i) => ({ period: `p${i}`, amount: i }));
     const table = buildChartDataTable('BAR', config, ['period', 'amount'], data, 'N');
