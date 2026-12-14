@@ -495,6 +495,8 @@ test.describe('테넌트 목록', () => {
     await expect(
       page.getByRole('status').filter({ hasText: '이 작업을 수행할 권한이 없습니다.' }),
     ).toBeVisible();
+    // 서버 403 으로 본문이 권한 안내면 탭 제목도 같다 (WD-1553)
+    await expect(page).toHaveTitle('접근 권한 없음 · 운영자 콘솔 · Smart Fire Hub');
   });
 
   test('생성 권한이 없으면 생성 버튼을 렌더하지 않는다', async ({ page }) => {

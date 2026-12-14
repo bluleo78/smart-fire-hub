@@ -3,6 +3,7 @@ import { Suspense, useRef } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
 
 import { PageSkeleton } from '@/components/PageSkeleton';
+import { PageTitleOverride } from '@/components/PageTitleSync';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -14,6 +15,7 @@ import {
 import { useAuth } from '@/hooks/useAuth';
 // 본문(main)의 id 는 포커스 잃음 판정(isFocusLost)과 같은 값을 써야 하므로 lib 에서 가져온다(WD-1390 리뷰 후속).
 import { focusMainContent, MAIN_CONTENT_ID } from '@/lib/focus-lost';
+import { FORBIDDEN_TITLE } from '@/lib/page-title';
 import { cn } from '@/lib/utils';
 
 /**
@@ -131,9 +133,13 @@ export function AdminShell() {
         className="mx-auto max-w-5xl p-6 pt-10 focus:outline-none"
       >
         {destinations.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            이 콘솔에서 접근 가능한 메뉴가 없습니다. 플랫폼 관리자에게 권한을 요청하세요.
-          </p>
+          <>
+            {/* 메뉴가 하나도 없으면 Outlet 이 그려지지 않아 ProtectedRoute 의 덮어쓰기가 닿지 않으므로 여기서도 단다 */}
+            <PageTitleOverride label={FORBIDDEN_TITLE} />
+            <p className="text-sm text-muted-foreground">
+              이 콘솔에서 접근 가능한 메뉴가 없습니다. 플랫폼 관리자에게 권한을 요청하세요.
+            </p>
+          </>
         ) : (
           // 이 경계가 셸(헤더·nav·계정 메뉴) **안**에 있어야 한다 — 페이지 전환마다
           // lazy 컴포넌트가 로드되는 동안 셸은 그대로 두고 <main> 안쪽만 스켈레톤으로

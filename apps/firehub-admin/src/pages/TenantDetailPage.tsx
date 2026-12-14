@@ -7,6 +7,7 @@ import { toast } from 'sonner';
 import { PLATFORM_ACCOUNTS_KEY } from '@/api/accounts';
 import { TENANT_MEMBERS_KEY, tenantsApi } from '@/api/tenants';
 import { CardSectionHeading } from '@/components/CardSectionHeading';
+import { DetailPageTitle, PageTitleOverride } from '@/components/PageTitleSync';
 import { PermissionDeniedBanner } from '@/components/PermissionDeniedBanner';
 import { AddTenantMemberDialog } from '@/components/tenant/AddTenantMemberDialog';
 import { AssignTenantOwnerDialog } from '@/components/tenant/AssignTenantOwnerDialog';
@@ -41,6 +42,7 @@ import { TableSkeletonRows } from '@/components/ui/table-skeleton';
 import { useAuth } from '@/hooks/useAuth';
 import { formatDateTimeMinute } from '@/lib/formatters';
 import { isForbidden, isNotFound, serverMessage } from '@/lib/http-errors';
+import { NOT_FOUND_TITLE } from '@/lib/page-title';
 import { parseNonNegativeInt, patchSearchParams } from '@/lib/search-params';
 import { eulReul } from '@/lib/utils';
 import type { TenantMemberResponse } from '@/types/platform';
@@ -206,6 +208,8 @@ export default function TenantDetailPage() {
   if (tenantQuery.isError && isNotFound(tenantQuery.error)) {
     return (
       <div className="space-y-4">
+        {/* 없는 테넌트면 탭 제목도 404 제목으로 맞춘다 — 「테넌트」로 두면 화면 안내와 어긋난다 (WD-1553) */}
+        <PageTitleOverride label={NOT_FOUND_TITLE} />
         <p className="text-sm text-muted-foreground">테넌트를 찾을 수 없습니다.</p>
         <Link to="/tenants" className="text-sm underline">
           목록으로 돌아가기
@@ -238,6 +242,8 @@ export default function TenantDetailPage() {
 
   return (
     <div className="space-y-6">
+      {/* 탭 제목을 「테넌트 이름 · 테넌트 · 브랜드」로 (WD-1553) */}
+      <DetailPageTitle name={tenant.name} />
       <div className="flex items-center gap-4">
         {/* WD-1204: 제목이 줄어들 때 뒤로가기·배지·버튼이 대신 찌그러지지 않게 shrink-0 로 고정한다. */}
         <Button

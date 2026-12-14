@@ -2,7 +2,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import axios from 'axios';
 import { Flame } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
 
@@ -51,15 +51,6 @@ export default function SignupPage() {
     queryFn: async () => (await platformAuthApi.bootstrapStatus()).data,
     retry: false,
   });
-
-  // 문서 제목 — index.html 의 정적 제목은 /login 용이라 이 화면에서만 바꾸고 떠날 때 되돌린다.
-  useEffect(() => {
-    const previous = document.title;
-    document.title = '첫 운영자 계정 · 운영자 콘솔 · Smart Fire Hub';
-    return () => {
-      document.title = previous;
-    };
-  }, []);
 
   const {
     register,
