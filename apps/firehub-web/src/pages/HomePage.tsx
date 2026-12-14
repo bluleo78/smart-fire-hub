@@ -317,6 +317,7 @@ export default function HomePage() {
                     color="pipeline"
                     className="mt-1"
                     ariaLabel="최근 7일 파이프라인 실행 추이"
+                    unit="회"
                     testId="pipeline-sparkline"
                   />
                 </button>
@@ -362,6 +363,7 @@ export default function HomePage() {
                 color="dataset"
                 className="mt-1"
                 ariaLabel="최근 7일 데이터셋 변경 추이"
+                unit="건"
                 testId="dataset-sparkline"
               />
             </button>
