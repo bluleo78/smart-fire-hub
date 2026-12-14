@@ -72,6 +72,37 @@ test.describe('감사 로그 페이지', () => {
   });
 
   /**
+   * WD-1544: 1440px · AI 패널 열림(필터 행 컨테이너 1,152px)에서 필터 5개·기간 2칸이 한 줄에 몰려
+   * 검색 칸(`flex-1 max-w-sm`, basis 0)이 127px 로 줄고 placeholder 「설명으로 검색...」 이 잘렸다.
+   * 좁은 폭(1280px)에선 필터가 줄바꿈되며 오히려 넓어지는 어긋난 반응형 동작이다.
+   * 폭·겹침은 happy-dom 에서 못 재므로 E2E(@layout) 로 직접 잰다.
+   */
+  test('1440px·AI 패널 열림에서 검색 칸이 240px 아래로 줄지 않아 placeholder 가 잘리지 않는다 (WD-1544)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
+    await setupAuditLogMocks(page, 5);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/admin/audit-logs');
+    await expect(page.getByRole('columnheader', { name: '시간' })).toBeVisible();
+
+    // 이슈 조건 재현: AI 패널을 열어 본문 폭을 좁힌다.
+    // 패널은 폭 전환 애니메이션으로 열리므로 본문이 300px 이상 좁아질 때까지 기다린다 —
+    // 도중에 재면 필터 행이 아직 줄지 않아 결함을 못 잡는다(수정 전 1차 작성에서 겪은 빈틈).
+    const main = page.locator('main');
+    const mainBefore = (await main.boundingBox())!.width;
+    await page.getByText('AI 어시스턴트').first().click();
+    await expect(page.getByTestId('ai-side-panel')).toBeVisible();
+    await expect.poll(async () => (await main.boundingBox())!.width).toBeLessThan(mainBefore - 300);
+
+    const input = page.getByPlaceholder('설명으로 검색...');
+    // min-w-60(240px) — 수정 전 62~127px. placeholder 필요 폭 93px + padding-left 36px + padding-right 12px = 141px 이므로
+    // 240px 를 지키면 잘림 여유가 있고, 모자라면 필터가 다음 줄로 내려가 검색 칸을 되찾는다.
+    expect((await input.boundingBox())!.width).toBeGreaterThanOrEqual(240);
+
+    // 좁은 폭(1280px)에서도 검색 칸은 240px 이상 — 폭이 좁아질수록 검색 칸이 더 가늘어지는 역전이 없어야 한다.
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await expect.poll(async () => (await input.boundingBox())!.width).toBeGreaterThanOrEqual(240);
+  });
+
+  /**
    * WD-1110: 설명이 길어도 대화상자가 뷰포트 안에 머물러 안쪽에서 스크롤된다.
    * - 설명 10,000 자 → 대화상자 높이 6,372px 로 뷰포트(900px)를 벗어나 제목·닫기 X 가 화면 밖으로 밀렸다.
    * - 공용 DialogContent 의 max-h + overflow-y-auto 가 실제 브라우저에서 렌더·스크롤까지 되는지 고정한다
