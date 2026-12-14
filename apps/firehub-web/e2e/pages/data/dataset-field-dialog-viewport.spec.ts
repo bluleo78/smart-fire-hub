@@ -8,7 +8,7 @@ import { expectDialogWithinViewportHeight } from '../../fixtures/dialog.fixture'
  * WD-1123: 필드 추가(ColumnDialog) 대화상자 높이가 보이는 뷰포트(dvh) 안에 머문다.
  * - 호출처가 덮어쓴 max-h-[90vh] 는 모바일 주소창에 가려진 높이까지 포함해 대화상자가 잘렸다.
  */
-test.describe('필드 추가 대화상자 높이 — 보이는 뷰포트 기준 (WD-1123)', () => {
+test.describe('필드 추가 대화상자 높이 — 보이는 뷰포트 기준 (WD-1123)', { tag: '@layout' }, () => {
   test('낮은 뷰포트에서 필드 추가 대화상자가 뷰포트 안에 머문다 (WD-1123)', async ({ authenticatedPage: page }) => {
     await page.setViewportSize({ width: 375, height: 500 });
     await grantDatasetPermissions(page);

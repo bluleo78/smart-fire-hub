@@ -38,6 +38,11 @@ async function setup(page: import('@playwright/test').Page, names: string[]) {
   await expect(page.getByRole('button', { name: '행 1 수정' })).toBeVisible();
 }
 
+/** 렌더가 두 프레임 지나 상태 갱신이 모두 반영될 때까지 기다린다 — 고정 시간 대신 화면 갱신 기준의 조건 대기 */
+async function settleFrames(page: import('@playwright/test').Page) {
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+}
+
 // 열 폭 합 + 고정 열이 스크롤 영역 폭을 채우는지(넘침·빈 공간 없음, 1px 오차)
 async function expectFilled(page: import('@playwright/test').Page) {
   const scroller = page.locator('table').first().locator('xpath=..').locator('xpath=self::div');
@@ -54,7 +59,7 @@ async function expectFilled(page: import('@playwright/test').Page) {
 }
 
 test.describe('데이터셋 데이터 탭 — WD-977 리뷰 후속', () => {
-  test('검색 0건으로 표가 사라졌다 돌아와도 열 폭이 새 스크롤 영역을 채운다', async ({ authenticatedPage: page }) => {
+  test('검색 0건으로 표가 사라졌다 돌아와도 열 폭이 새 스크롤 영역을 채운다', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
     await setup(page, ['id', 'name', 'amount']);
     await expectFilled(page);
     const search = page.getByPlaceholder('데이터 검색...');
@@ -70,7 +75,7 @@ test.describe('데이터셋 데이터 탭 — WD-977 리뷰 후속', () => {
     await expectFilled(page);
   });
 
-  test('다른 탭에 갔다 데이터 탭으로 돌아와도 열 폭이 창 폭을 계속 따라간다', async ({ authenticatedPage: page }) => {
+  test('다른 탭에 갔다 데이터 탭으로 돌아와도 열 폭이 창 폭을 계속 따라간다', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
     await setup(page, ['id', 'name', 'amount']);
     await expectFilled(page);
     // 데이터가 캐시돼 있어 돌아오면 표가 첫 렌더부터 붙는다 — StrictMode 의 정리·재실행 뒤에도 관찰이 살아 있어야 한다
@@ -81,13 +86,13 @@ test.describe('데이터셋 데이터 탭 — WD-977 리뷰 후속', () => {
     await expectFilled(page);
   });
 
-  test("이름에 '|' 가 든 열도 열 폭이 맞게 잡힌다", async ({ authenticatedPage: page }) => {
+  test("이름에 '|' 가 든 열도 열 폭이 맞게 잡힌다", { tag: '@layout' }, async ({ authenticatedPage: page }) => {
     await setup(page, ['id', 'a|b', 'c']);
     await expect(page.locator('colgroup col')).toHaveCount(5);
     await expectFilled(page);
   });
 
-  test('행 수정 창을 닫으면 초점은 버튼으로 돌아오되 툴팁은 열리지 않고, Tab 으로 다시 오면 열린다', async ({ authenticatedPage: page }) => {
+  test('행 수정 창을 닫으면 초점은 버튼으로 돌아오되 툴팁은 열리지 않고, Tab 으로 다시 오면 열린다', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await setup(page, ['id', 'name']);
     const btn = page.getByRole('button', { name: '행 1 수정' });
     await btn.focus();
@@ -99,8 +104,8 @@ test.describe('데이터셋 데이터 탭 — WD-977 리뷰 후속', () => {
     await expect(btn).toBeFocused();
     // Radix 툴팁은 focus 때 바로 열리므로, 초점이 돌아온 뒤 트리거가 닫힘 상태면 억제된 것이다
     await expect(btn).toHaveAttribute('data-state', 'closed');
-    // (WD-999) 늦게 열리는 회귀를 놓치지 않도록 잠시 뒤에도 계속 닫혀 있어야 한다
-    await page.waitForTimeout(500);
+    // (WD-999) 늦게 열리는 회귀를 놓치지 않도록 렌더가 두 프레임 지난 뒤에도 계속 닫혀 있어야 한다
+    await settleFrames(page);
     await expect(btn).toHaveAttribute('data-state', 'closed');
     await expect(page.getByRole('tooltip')).toHaveCount(0);
     await page.keyboard.press('Tab');
@@ -109,7 +114,7 @@ test.describe('데이터셋 데이터 탭 — WD-977 리뷰 후속', () => {
     await expect(page.getByRole('tooltip').first()).toBeVisible();
   });
 
-  test('더블클릭으로 연 창을 닫은 뒤 곧바로 Tab 으로 수정 버튼에 오면 툴팁이 열린다', async ({ authenticatedPage: page }) => {
+  test('더블클릭으로 연 창을 닫은 뒤 곧바로 Tab 으로 수정 버튼에 오면 툴팁이 열린다', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await setup(page, ['id', 'name']);
     await page.getByRole('cell', { name: 'name0' }).dblclick();
     const dialog = page.getByRole('dialog');
@@ -121,7 +126,7 @@ test.describe('데이터셋 데이터 탭 — WD-977 리뷰 후속', () => {
     await expect(page.getByRole('tooltip').first()).toBeVisible();
   });
 
-  test('버튼으로 연 창을 닫은 뒤 초점이 그 버튼으로 돌아오지 못하면 다른 행 버튼 툴팁은 바로 열린다 (WD-999)', async ({ authenticatedPage: page }) => {
+  test('버튼으로 연 창을 닫은 뒤 초점이 그 버튼으로 돌아오지 못하면 다른 행 버튼 툴팁은 바로 열린다 (WD-999)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await setup(page, ['id', 'name']);
     const btn3 = page.getByRole('button', { name: '행 3 수정' });
     await btn3.focus();
@@ -138,8 +143,8 @@ test.describe('데이터셋 데이터 탭 — WD-977 리뷰 후속', () => {
     // 1초 억제 창 안에서 다른 행 버튼으로 키보드 초점 — 억제는 행 3 버튼 몫이므로 행 2 툴팁은 열려야 한다
     const btn2 = page.getByRole('button', { name: '행 2 수정' });
     await btn2.focus();
-    // 억제로 무시된 열림이 곧바로 보이는 것처럼 잡히지 않게 잠시 기다린 뒤에도 열려 있어야 한다
-    await page.waitForTimeout(300);
+    // 억제로 무시된 열림이 곧바로 보이는 것처럼 잡히지 않게 렌더가 두 프레임 지난 뒤에도 열려 있어야 한다
+    await settleFrames(page);
     await expect(btn2).not.toHaveAttribute('data-state', 'closed');
     await expect(page.getByRole('tooltip').first()).toBeVisible();
   });

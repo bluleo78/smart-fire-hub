@@ -7,7 +7,7 @@
 import { expect, test } from '../../fixtures/auth.fixture';
 import { setupDatasetMocks } from '../../fixtures/dataset.fixture';
 
-test.describe('데이터셋 목록 — 모바일 가로 스크롤 인디케이터 (refs #61)', () => {
+test.describe('데이터셋 목록 — 모바일 가로 스크롤 인디케이터 (refs #61)', { tag: '@layout' }, () => {
   test('모바일(375px)에서 테이블이 viewport보다 넓을 때 우측 페이드 인디케이터가 보인다', async ({
     authenticatedPage: page,
   }) => {

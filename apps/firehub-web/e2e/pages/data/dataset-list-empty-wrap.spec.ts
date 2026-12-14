@@ -49,7 +49,7 @@ async function gotoEmpty(page: Page, keyword: string = KW) {
   };
 }
 
-test.describe('데이터셋 목록 — 빈 행 줄바꿈 (WD-1012)', () => {
+test.describe('데이터셋 목록 — 빈 행 줄바꿈 (WD-1012)', { tag: '@layout' }, () => {
   // 하이픈이 있는 검색어(이슈 재현)와, 줄바꿈 기회가 없어 글자 단위로 꺾여야 하는 공백·하이픈 없는 긴 낱말
   for (const [name, keyword] of [
     ['긴 검색어', KW],

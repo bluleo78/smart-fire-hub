@@ -1,0 +1,598 @@
+/**
+ * 데이터셋 매핑 탭(DatasetMappingTab) 화면 시험 (WD-1436) — E2E dataset-mapping.spec.ts 에서 옮겼다.
+ * 옮긴 것: 권한별 편집 진입점(WD-131), 온톨로지 연결 PUT, 빈·저장 상태 배지, 은퇴 배너(#399),
+ *   엔티티·관계 추가/수정/삭제와 PUT payload, 유효성 문구(#300·#324), 중복 방지(#408·#501), 활성화·강등 확인(#297·#400),
+ *   저장 실패 문구, 탭 전환·목록으로 돌아가기 가드(#502·#634 — 실제 DatasetDetailPage 위에서).
+ * E2E 에 남긴 것: 375px 헤더 폭(@layout), 대화상자 닫힘·제출 실패 포커스(#328·#330·WD-980 — @input),
+ *   대표 정상 흐름 1건(@wiring), 중복 트리플 인라인 오류 뒤 포커스(@input).
+ */
+import { screen, waitFor, within } from '@testing-library/react';
+import { http, HttpResponse, type RequestHandler } from 'msw';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { renderScreen, type ScreenResult } from '@/test/renderScreen';
+
+import {
+  createBinding,
+  createMappingDataset,
+  createMappingResponse,
+  createOntologySummaries,
+  MAPPING_DATASET_ID,
+  MAPPING_ONTOLOGY_ID,
+} from '../../../../e2e/factories/mapping.factory';
+import { createOntologySchema } from '../../../../e2e/factories/ontology.factory';
+import { chooseOption, permissionsHandler } from '../../admin/adminShared.test-helpers';
+import { API, captureRequests, dataBaseHandlers, expectNoRequest, expectNoToast,renderDatasetDetail } from '../dataTest.test-helpers';
+import { DatasetMappingTab } from './DatasetMappingTab';
+
+const DS = `${API}/datasets/${MAPPING_DATASET_ID}`;
+const NOT_FOUND = { message: '매핑이 없습니다' };
+
+/** 매핑 응답 — 'none' 이면 저장본 없음(404), 아니면 그 본문 */
+type MappingGet = ReturnType<typeof createMappingResponse> | 'none';
+
+/** 탭이 마운트 때 읽는 조회(바인딩·온톨로지 목록/스키마·매핑) 핸들러 */
+function mappingHandlers(opts: { bound?: boolean; mapping?: MappingGet; summaries?: ReturnType<typeof createOntologySummaries> } = {}): RequestHandler[] {
+  const { bound = true, mapping = createMappingResponse(), summaries } = opts;
+  return [
+    http.get(`${DS}/ontology`, () => HttpResponse.json(createBinding(bound ? MAPPING_ONTOLOGY_ID : null))),
+    http.get(`${API}/ontologies`, () => HttpResponse.json(createOntologySummaries(summaries))),
+    http.get(`${API}/ontology/${MAPPING_ONTOLOGY_ID}`, () => HttpResponse.json(createOntologySchema())),
+    http.get(`${DS}/mapping`, () =>
+      mapping === 'none' ? HttpResponse.json(NOT_FOUND, { status: 404 }) : HttpResponse.json(mapping),
+    ),
+  ];
+}
+
+/** 매핑 탭만 올린다 — canWrite=false 면 dataset:read 만 가진 조회 전용 사용자 */
+function renderMapping(opts: { bound?: boolean; canWrite?: boolean; mapping?: MappingGet; summaries?: ReturnType<typeof createOntologySummaries>; handlers?: RequestHandler[] } = {}): ScreenResult {
+  const { canWrite = true, handlers = [], ...rest } = opts;
+  return renderScreen(<DatasetMappingTab dataset={createMappingDataset()} datasetId={MAPPING_DATASET_ID} />, {
+    handlers: [
+      ...handlers,
+      permissionsHandler(canWrite ? ['dataset:read', 'dataset:write'] : ['dataset:read']),
+      ...mappingHandlers(rest),
+    ],
+  });
+}
+
+/** 저장 PUT 을 붙잡는다 */
+function capturePut(status: 'draft' | 'active' = 'draft') {
+  return captureRequests('PUT', `/datasets/${MAPPING_DATASET_ID}/mapping`, () =>
+    HttpResponse.json(createMappingResponse({ status })),
+  );
+}
+
+const spec = (entities: { entityType: string; nameColumn: string; properties?: { column: string; propertyName: string }[] }[], relations: { subjectRef: number; relation: string; objectRef: number }[] = []) =>
+  createMappingResponse({ spec: { entities: entities.map((e) => ({ properties: [], ...e })), relations } });
+
+const INCIDENT = { entityType: 'Incident', nameColumn: 'incident_name' };
+const BUILDING = { entityType: 'Building', nameColumn: 'building_name' };
+const DAMAGE = { entityType: 'Damage', nameColumn: 'damage_name' };
+
+/** 관계 OCCURRED_AT 를 지워(확인 포함) 변경 상태를 만든다 */
+async function deleteRelation(user: ScreenResult['user']) {
+  await user.click(within(await screen.findByTestId('relation-row-OCCURRED_AT')).getByRole('button', { name: '삭제' }));
+  await user.click(within(await screen.findByTestId('relation-delete-confirm')).getByRole('button', { name: '삭제' }));
+}
+
+/** 엔티티 추가 대화상자에서 타입·이름 컬럼을 고른다 */
+async function pickEntity(user: ScreenResult['user'], type: string, nameColumn?: string) {
+  await chooseOption(user, screen.getByTestId('entity-type-select'), type);
+  if (nameColumn) await chooseOption(user, screen.getByTestId('entity-name-column-select'), nameColumn);
+}
+
+/** window.confirm 은 happy-dom 에 없어 spyOn 할 수 없다 — 전역으로 심고 시험이 끝나면 걷는다 */
+function stubConfirm(answer: boolean) {
+  const fn = vi.fn().mockReturnValue(answer);
+  vi.stubGlobal('confirm', fn);
+  return fn;
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('매핑 탭 — 권한(WD-131)', () => {
+  it('dataset:write 가 없으면 매핑을 조회만 할 수 있고 편집 버튼이 없다', async () => {
+    const put = capturePut();
+    const activate = captureRequests('POST', `/datasets/${MAPPING_DATASET_ID}/mapping/activate`);
+    renderMapping({ canWrite: false, mapping: createMappingResponse({ status: 'active' }), handlers: [put.handler, activate.handler] });
+
+    expect(await screen.findByTestId('mapping-readonly-notice')).toHaveTextContent(
+      '매핑을 편집하려면 데이터셋 쓰기 권한이 필요합니다. 관리자에게 권한을 요청하세요.',
+    );
+    expect(screen.getByTestId('mapping-status')).toHaveTextContent('활성');
+    const tab = screen.getByTestId('mapping-tab');
+    expect(within(screen.getByTestId('entity-mapping-table')).getAllByRole('row').length).not.toBe(1);
+    expect(screen.queryByTestId('mapping-save-button')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('mapping-activate-button')).not.toBeInTheDocument();
+    expect(within(tab).queryByRole('button', { name: /엔티티 매핑 추가|관계 매핑 추가|^수정$|^삭제$/ })).not.toBeInTheDocument();
+    expect(within(tab).queryByRole('columnheader', { name: '액션' })).not.toBeInTheDocument();
+    await expectNoRequest(() => [...put.calls, ...activate.calls]);
+  });
+
+  it('dataset:write 가 없으면 미바인딩 데이터셋에 연결 대신 안내만 보인다', async () => {
+    renderMapping({ bound: false, canWrite: false });
+    const card = await screen.findByTestId('ontology-binding-card');
+    expect(await within(card).findByTestId('ontology-binding-readonly')).toHaveTextContent(
+      '온톨로지가 아직 연결되지 않았습니다. 연결하려면 데이터셋 쓰기 권한이 필요합니다. 관리자에게 권한을 요청하세요.',
+    );
+    expect(within(card).queryByTestId('ontology-select')).not.toBeInTheDocument();
+    expect(within(card).queryByRole('button', { name: '연결' })).not.toBeInTheDocument();
+  });
+
+  it('dataset:write 가 있으면 편집 버튼이 보이고 조회 전용 안내는 없다', async () => {
+    renderMapping({ mapping: createMappingResponse({ status: 'active' }) });
+    expect(await screen.findByTestId('mapping-save-button')).toBeInTheDocument();
+    expect(screen.getByTestId('mapping-activate-button')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '엔티티 매핑 추가' })).toBeInTheDocument();
+    expect(screen.queryByTestId('mapping-readonly-notice')).not.toBeInTheDocument();
+  });
+});
+
+describe('매핑 탭 — 온톨로지 연결·상태 표시', () => {
+  it('미바인딩 데이터셋은 연결 카드를 보여주고, 선택한 온톨로지 ID 를 PUT 으로 보낸다', async () => {
+    const put = captureRequests('PUT', `/datasets/${MAPPING_DATASET_ID}/ontology`, () => new HttpResponse(null, { status: 204 }));
+    const { user } = renderMapping({ bound: false, handlers: [put.handler] });
+    expect(await screen.findByTestId('ontology-binding-card')).toBeInTheDocument();
+
+    await chooseOption(user, await screen.findByTestId('ontology-select'), '화재조사 보고서 (v1)');
+    await user.click(screen.getByRole('button', { name: '연결' }));
+
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(put.calls[0].body).toEqual({ ontologyId: MAPPING_ONTOLOGY_ID });
+  });
+
+  it('매핑이 없으면(404) 에러 토스트 없이 빈 상태를 보여준다', async () => {
+    renderMapping({ mapping: 'none' });
+    expect(await screen.findByTestId('mapping-empty')).toBeInTheDocument();
+    expect(screen.getByTestId('mapping-status')).toHaveTextContent('없음');
+    expect(screen.getByTestId('mapping-summary')).toHaveTextContent('엔티티 0개 · 관계 0개');
+    // 404 는 정상 초기 상태 — 늦게 뜨는 토스트까지 보려고 잠깐 기다린다
+    await expectNoToast(200);
+  });
+
+  it('저장된 매핑이 있으면 상태 배지와 요약을 보여준다', async () => {
+    renderMapping({ mapping: createMappingResponse({ status: 'active' }) });
+    expect(await screen.findByTestId('mapping-tab')).toBeInTheDocument();
+    expect(await screen.findByText('엔티티 2개 · 관계 1개')).toBeInTheDocument();
+    expect(screen.getByTestId('mapping-status')).toHaveTextContent('활성');
+    expect(screen.queryByTestId('mapping-empty')).not.toBeInTheDocument();
+  });
+
+  it('온톨로지가 은퇴 상태면 경고 배너를 보여준다 (#399)', async () => {
+    renderMapping({
+      mapping: createMappingResponse({ status: 'active' }),
+      summaries: [{ id: MAPPING_ONTOLOGY_ID, domain: '화재조사 보고서', schemaVersion: 1, status: 'archived', entityCount: 6, datasetCount: 3, updatedAt: '2026-04-12T09:00:00Z' }],
+    });
+    expect(await screen.findByTestId('ontology-status-banner')).toHaveTextContent('은퇴한 온톨로지');
+  });
+});
+
+describe('매핑 탭 — 엔티티 매핑 편집', () => {
+  it('엔티티 매핑을 추가하고 저장하면 spec 구조가 그대로 PUT 페이로드에 담긴다', async () => {
+    const put = capturePut();
+    const { user } = renderMapping({ mapping: 'none', handlers: [put.handler] });
+
+    await user.click(await screen.findByRole('button', { name: '엔티티 매핑 추가' }));
+    const dialog = await screen.findByTestId('entity-mapping-dialog');
+    await pickEntity(user, 'Damage', 'damage_name');
+    await user.click(within(dialog).getByRole('button', { name: '속성 추가' }));
+    await chooseOption(user, within(dialog).getByTestId('property-column-select-0'), 'damage_amount');
+    // 속성명 선택지는 Damage 에 정의된 것만 나와야 한다
+    await user.click(within(dialog).getByTestId('property-name-select-0'));
+    expect(await screen.findAllByRole('option')).toHaveLength(1);
+    await user.click(screen.getByRole('option', { name: '피해액' }));
+
+    await user.click(within(dialog).getByRole('button', { name: '확인' }));
+    await waitFor(() => expect(screen.queryByTestId('entity-mapping-dialog')).not.toBeInTheDocument());
+    expect(screen.getByTestId('mapping-dirty')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '초안 저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(put.calls[0].body).toEqual({
+      entities: [{ entityType: 'Damage', nameColumn: 'damage_name', properties: [{ column: 'damage_amount', propertyName: '피해액' }] }],
+      relations: [],
+    });
+  });
+
+  it('이미 매핑된 엔티티 타입은 추가 대화상자 드롭다운에서 제외된다 (#408)', async () => {
+    const { user } = renderMapping({ mapping: spec([INCIDENT]) });
+    await user.click(await screen.findByRole('button', { name: '엔티티 매핑 추가' }));
+    await user.click(await screen.findByTestId('entity-type-select'));
+    expect(await screen.findByRole('option', { name: 'Building' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'Incident' })).not.toBeInTheDocument();
+  });
+
+  it('엔티티 수정 대화상자에서는 자기 자신의 타입이 드롭다운에 남아 있다 (#408)', async () => {
+    const { user } = renderMapping({ mapping: spec([INCIDENT, BUILDING]) });
+    await user.click(within(await screen.findByTestId('entity-row-Incident')).getByRole('button', { name: '수정' }));
+    await user.click(await screen.findByTestId('entity-type-select'));
+    expect(await screen.findByRole('option', { name: 'Incident' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'Building' })).not.toBeInTheDocument();
+  });
+
+  it('저장 전이라도 엔티티를 추가하면 빈 상태 문구가 사라진다 (#298)', async () => {
+    const { user } = renderMapping({ mapping: 'none' });
+    expect(await screen.findByTestId('mapping-empty')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '엔티티 매핑 추가' }));
+    await pickEntity(user, 'Damage', 'damage_name');
+    await user.click(within(screen.getByTestId('entity-mapping-dialog')).getByRole('button', { name: '확인' }));
+    await waitFor(() => expect(screen.queryByTestId('entity-mapping-dialog')).not.toBeInTheDocument());
+
+    expect(screen.getByTestId('mapping-summary')).toHaveTextContent('엔티티 1개 · 관계 0개');
+    expect(screen.queryByTestId('mapping-empty')).not.toBeInTheDocument();
+    expect(screen.getByTestId('mapping-status')).toHaveTextContent('없음');
+  });
+
+  it('속성 행에 컬럼/속성을 고르지 않고 확인하면 에러를 보이고 대화상자를 닫지 않는다', async () => {
+    const { user } = renderMapping({ mapping: 'none' });
+    await user.click(await screen.findByRole('button', { name: '엔티티 매핑 추가' }));
+    const dialog = await screen.findByTestId('entity-mapping-dialog');
+    await pickEntity(user, 'Damage', 'damage_name');
+    await user.click(within(dialog).getByRole('button', { name: '속성 추가' }));
+    await user.click(within(dialog).getByRole('button', { name: '확인' }));
+
+    expect(await within(dialog).findByText('모든 속성 행에서 데이터셋 컬럼과 온톨로지 속성을 선택해야 합니다.')).toBeInTheDocument();
+    expect(screen.getByTestId('entity-mapping-dialog')).toBeInTheDocument();
+  });
+
+  it('숫자 속성에 텍스트 컬럼을 고르면 행별 사유를 보여주고 확인을 막는다 (#324)', async () => {
+    const put = capturePut();
+    const { user } = renderMapping({ mapping: 'none', handlers: [put.handler] });
+    await user.click(await screen.findByRole('button', { name: '엔티티 매핑 추가' }));
+    const dialog = await screen.findByTestId('entity-mapping-dialog');
+    await pickEntity(user, 'Damage', 'damage_name');
+    await user.click(within(dialog).getByRole('button', { name: '속성 추가' }));
+    await chooseOption(user, within(dialog).getByTestId('property-column-select-0'), 'damage_name');
+    await chooseOption(user, within(dialog).getByTestId('property-name-select-0'), '피해액');
+
+    expect(await within(dialog).findByTestId('property-type-error-0')).toHaveTextContent('텍스트 컬럼은 숫자 속성(number)에 연결할 수 없습니다');
+    expect(within(dialog).getByTestId('property-name-select-0')).toHaveAttribute('aria-invalid', 'true');
+    expect(within(dialog).getByRole('button', { name: '확인' })).toBeDisabled();
+
+    // 숫자 컬럼으로 바꾸면 사유가 사라지고 정상 저장까지 이어진다
+    await chooseOption(user, within(dialog).getByTestId('property-column-select-0'), 'damage_amount');
+    await waitFor(() => expect(within(dialog).queryByTestId('property-type-error-0')).not.toBeInTheDocument());
+    await user.click(within(dialog).getByRole('button', { name: '확인' }));
+    await waitFor(() => expect(screen.queryByTestId('entity-mapping-dialog')).not.toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: '초안 저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(put.calls[0].body).toEqual({
+      entities: [{ entityType: 'Damage', nameColumn: 'damage_name', properties: [{ column: 'damage_amount', propertyName: '피해액' }] }],
+      relations: [],
+    });
+  });
+
+  it('필수 셀렉트를 비운 채 확인하면 오류는 요건문으로 뜨고 placeholder 지시문은 그대로 남는다 (#300)', async () => {
+    const { user } = renderMapping({ mapping: 'none' });
+    await user.click(await screen.findByRole('button', { name: '엔티티 매핑 추가' }));
+    const dialog = await screen.findByTestId('entity-mapping-dialog');
+    await user.click(within(dialog).getByRole('button', { name: '확인' }));
+
+    expect(await within(dialog).findByText('엔티티 타입은 필수입니다')).toBeInTheDocument();
+    expect(within(dialog).getByText('이름 컬럼은 필수입니다')).toBeInTheDocument();
+    expect(screen.getByTestId('entity-mapping-dialog')).toBeInTheDocument();
+    expect(within(dialog).getByTestId('entity-type-select')).toHaveTextContent('엔티티 타입을 선택하세요');
+    expect(within(dialog).getByTestId('entity-name-column-select')).toHaveTextContent('이름으로 쓸 컬럼을 선택하세요');
+    expect(within(dialog).getByTestId('entity-type-select')).toHaveAttribute('aria-invalid', 'true');
+    expect(within(dialog).getByTestId('entity-type-select')).toHaveAttribute('aria-describedby', 'entity-type-error');
+  });
+
+  it('속성 행은 라벨과 placeholder 가 서로 다른 문구로 컬럼/속성을 구분한다 (#300)', async () => {
+    const { user } = renderMapping({ mapping: 'none' });
+    await user.click(await screen.findByRole('button', { name: '엔티티 매핑 추가' }));
+    const dialog = await screen.findByTestId('entity-mapping-dialog');
+    await chooseOption(user, within(dialog).getByTestId('entity-type-select'), 'Damage');
+    await user.click(within(dialog).getByRole('button', { name: '속성 추가' }));
+
+    expect(await within(dialog).findByText('속성 매핑')).toBeInTheDocument();
+    expect(within(dialog).getByLabelText('데이터셋 컬럼')).toHaveAttribute('id', 'property-column-0');
+    expect(within(dialog).getByLabelText('온톨로지 속성')).toHaveAttribute('id', 'property-name-0');
+    expect(within(dialog).getByTestId('property-column-select-0')).toHaveTextContent('컬럼 선택');
+    expect(within(dialog).getByTestId('property-name-select-0')).toHaveTextContent('속성 선택');
+  });
+
+  it('엔티티 타입을 바꾸면 이전 타입의 속성 행이 사라지고, 저장 페이로드에도 남지 않는다', async () => {
+    const put = capturePut();
+    const { user } = renderMapping({
+      mapping: spec([{ ...DAMAGE, properties: [{ column: 'damage_amount', propertyName: '피해액' }] }]),
+      handlers: [put.handler],
+    });
+    await user.click(within(await screen.findByTestId('entity-row-Damage')).getByRole('button', { name: '수정' }));
+    const dialog = await screen.findByTestId('entity-mapping-dialog');
+    expect(within(dialog).getByTestId('property-column-select-0')).toBeInTheDocument();
+
+    await chooseOption(user, within(dialog).getByTestId('entity-type-select'), 'Incident');
+    expect(within(dialog).queryByTestId('property-column-select-0')).not.toBeInTheDocument();
+    await chooseOption(user, within(dialog).getByTestId('entity-name-column-select'), 'incident_name');
+    await user.click(within(dialog).getByRole('button', { name: '확인' }));
+    await waitFor(() => expect(screen.queryByTestId('entity-mapping-dialog')).not.toBeInTheDocument());
+
+    await user.click(screen.getByRole('button', { name: '초안 저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(put.calls[0].body).toEqual({ entities: [{ entityType: 'Incident', nameColumn: 'incident_name', properties: [] }], relations: [] });
+  });
+
+  it('참조되는 엔티티를 삭제하면 관계 동반 삭제를 고지하고, 남은 관계는 재계산된 인덱스로 저장된다', async () => {
+    const put = capturePut();
+    const { user } = renderMapping({
+      mapping: spec([INCIDENT, BUILDING, DAMAGE], [
+        { subjectRef: 0, relation: 'OCCURRED_AT', objectRef: 1 },
+        { subjectRef: 0, relation: 'RESULTED_IN', objectRef: 2 },
+      ]),
+      handlers: [put.handler],
+    });
+    await user.click(within(await screen.findByTestId('entity-row-Building')).getByRole('button', { name: '삭제' }));
+    const confirm = await screen.findByTestId('entity-delete-confirm');
+    // WD-13 — 삭제 버튼은 파괴적 변형
+    expect(within(confirm).getByRole('button', { name: '삭제' })).toHaveAttribute('data-variant', 'destructive');
+    expect(confirm).toHaveTextContent('관계 1건');
+    await user.click(within(confirm).getByRole('button', { name: '삭제' }));
+
+    expect(await screen.findByText('엔티티 2개 · 관계 1개')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '초안 저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    // Damage 는 인덱스 2 → 1 로 재계산돼야 한다
+    expect(put.calls[0].body).toEqual({
+      entities: [
+        { entityType: 'Incident', nameColumn: 'incident_name', properties: [] },
+        { entityType: 'Damage', nameColumn: 'damage_name', properties: [] },
+      ],
+      relations: [{ subjectRef: 0, relation: 'RESULTED_IN', objectRef: 1 }],
+    });
+  });
+});
+
+describe('매핑 탭 — 관계 매핑 편집', () => {
+  it('엔티티가 2개 미만이면 관계 추가 비활성 사유를 안내하고, 2개 이상이면 안내가 사라진다 (#300)', async () => {
+    const { user } = renderMapping({ mapping: 'none' });
+    const table = await screen.findByTestId('relation-mapping-table');
+    const addButton = within(table).getByRole('button', { name: '관계 매핑 추가' });
+    expect(addButton).toBeDisabled();
+    const hint = document.getElementById('relation-add-hint');
+    expect(hint).toHaveTextContent('엔티티 매핑을 2개 이상 추가하면 관계를 연결할 수 있습니다.');
+    expect(addButton).toHaveAttribute('aria-describedby', 'relation-add-hint');
+
+    for (const [type, nameColumn] of [['Damage', 'damage_name'], ['Incident', 'incident_name']]) {
+      await user.click(screen.getByRole('button', { name: '엔티티 매핑 추가' }));
+      await pickEntity(user, type, nameColumn);
+      await user.click(within(screen.getByTestId('entity-mapping-dialog')).getByRole('button', { name: '확인' }));
+      await waitFor(() => expect(screen.queryByTestId('entity-mapping-dialog')).not.toBeInTheDocument());
+    }
+    expect(document.getElementById('relation-add-hint')).toBeNull();
+    expect(addButton).toBeEnabled();
+    expect(addButton).not.toHaveAttribute('aria-describedby');
+  });
+
+  it('관계 추가 시 관계 드롭다운은 선택한 끝점 조합의 허용 트리플만 보여준다', async () => {
+    const put = capturePut();
+    const { user } = renderMapping({ mapping: spec([INCIDENT, BUILDING]), handlers: [put.handler] });
+    await user.click(await screen.findByRole('button', { name: '관계 매핑 추가' }));
+    const dialog = await screen.findByTestId('relation-mapping-dialog');
+    await chooseOption(user, within(dialog).getByTestId('relation-subject-select'), 'Incident (incident_name)');
+    await chooseOption(user, within(dialog).getByTestId('relation-object-select'), 'Building (building_name)');
+    // Incident→Building 허용 트리플은 OCCURRED_AT 하나뿐이다
+    await user.click(within(dialog).getByTestId('relation-type-select'));
+    expect(await screen.findAllByRole('option')).toHaveLength(1);
+    await user.click(screen.getByRole('option', { name: 'OCCURRED_AT' }));
+    await user.click(within(dialog).getByRole('button', { name: '확인' }));
+    await waitFor(() => expect(screen.queryByTestId('relation-mapping-dialog')).not.toBeInTheDocument());
+
+    await user.click(screen.getByRole('button', { name: '초안 저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(put.calls[0].body).toEqual({
+      entities: [
+        { entityType: 'Incident', nameColumn: 'incident_name', properties: [] },
+        { entityType: 'Building', nameColumn: 'building_name', properties: [] },
+      ],
+      relations: [{ subjectRef: 0, relation: 'OCCURRED_AT', objectRef: 1 }],
+    });
+  });
+
+  it('이미 있는 (주어-관계-목적어) 트리플은 추가를 막고 인라인 에러를 보인다 (#501)', async () => {
+    const { user } = renderMapping({ mapping: spec([INCIDENT, BUILDING], [{ subjectRef: 0, relation: 'OCCURRED_AT', objectRef: 1 }]) });
+    await user.click(await screen.findByRole('button', { name: '관계 매핑 추가' }));
+    const dialog = await screen.findByTestId('relation-mapping-dialog');
+    await chooseOption(user, within(dialog).getByTestId('relation-subject-select'), 'Incident (incident_name)');
+    await chooseOption(user, within(dialog).getByTestId('relation-object-select'), 'Building (building_name)');
+    await chooseOption(user, within(dialog).getByTestId('relation-type-select'), 'OCCURRED_AT');
+    await user.click(within(dialog).getByRole('button', { name: '확인' }));
+
+    // 대화상자는 닫히지 않고 인라인 에러가 뜨며 관계는 여전히 1개다
+    expect(await within(dialog).findByText('이미 동일한 관계 매핑이 있습니다.')).toBeInTheDocument();
+    expect(screen.getByTestId('relation-mapping-dialog')).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByTestId('relation-mapping-dialog')).not.toBeInTheDocument());
+    expect(screen.getByText('엔티티 2개 · 관계 1개')).toBeInTheDocument();
+  });
+
+  it('관계 삭제는 확인 대화상자를 거치고, 취소하면 관계가 남는다 (#299)', async () => {
+    const { user } = renderMapping();
+    await user.click(within(await screen.findByTestId('relation-row-OCCURRED_AT')).getByRole('button', { name: '삭제' }));
+
+    const confirm = await screen.findByTestId('relation-delete-confirm');
+    expect(within(confirm).getByRole('button', { name: '삭제' })).toHaveAttribute('data-variant', 'destructive');
+    expect(confirm).toHaveTextContent('Incident (incident_name) → OCCURRED_AT → Building (building_name) 관계 매핑을 삭제합니다.');
+    expect(screen.getByTestId('relation-row-OCCURRED_AT')).toBeInTheDocument();
+    expect(screen.queryByTestId('mapping-dirty')).not.toBeInTheDocument();
+
+    await user.click(within(confirm).getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByTestId('relation-delete-confirm')).not.toBeInTheDocument());
+    expect(screen.getByTestId('relation-row-OCCURRED_AT')).toBeInTheDocument();
+    expect(screen.getByTestId('mapping-summary')).toHaveTextContent('엔티티 2개 · 관계 1개');
+    expect(screen.queryByTestId('mapping-dirty')).not.toBeInTheDocument();
+
+    await deleteRelation(user);
+    await waitFor(() => expect(screen.queryByTestId('relation-row-OCCURRED_AT')).not.toBeInTheDocument());
+    expect(screen.getByTestId('mapping-summary')).toHaveTextContent('엔티티 2개 · 관계 0개');
+    expect(screen.getByTestId('mapping-dirty')).toBeInTheDocument();
+  });
+});
+
+describe('매핑 탭 — 저장·활성화', () => {
+  it('저장이 400 으로 실패하면 백엔드의 한국어 메시지를 그대로 보여준다', async () => {
+    const put = captureRequests('PUT', `/datasets/${MAPPING_DATASET_ID}/mapping`, () =>
+      HttpResponse.json({ message: '온톨로지에 없는 엔티티 타입입니다: Ghost' }, { status: 400 }),
+    );
+    const { user } = renderMapping({ handlers: [put.handler] });
+    await deleteRelation(user);
+    await user.click(screen.getByRole('button', { name: '초안 저장' }));
+    expect(await screen.findByText('온톨로지에 없는 엔티티 타입입니다: Ghost')).toBeInTheDocument();
+  });
+
+  it('활성화하면 상태 배지가 활성으로 바뀐다', async () => {
+    let active = false;
+    const activate = captureRequests('POST', `/datasets/${MAPPING_DATASET_ID}/mapping/activate`, () => {
+      active = true;
+      return HttpResponse.json(createMappingResponse({ status: 'active' }));
+    });
+    const get = http.get(`${DS}/mapping`, () => HttpResponse.json(createMappingResponse({ status: active ? 'active' : 'draft' })));
+    const { user } = renderMapping({ handlers: [activate.handler, get] });
+    await waitFor(() => expect(screen.getByTestId('mapping-status')).toHaveTextContent('초안'));
+    await user.click(await screen.findByTestId('mapping-activate-button'));
+    await waitFor(() => expect(screen.getByTestId('mapping-status')).toHaveTextContent('활성'));
+  });
+
+  it('이미 활성 상태면 활성화 버튼이 비활성화돼 재클릭으로 재요청이 발생하지 않는다 (#400)', async () => {
+    const activate = captureRequests('POST', `/datasets/${MAPPING_DATASET_ID}/mapping/activate`);
+    const { user } = renderMapping({ mapping: createMappingResponse({ status: 'active' }), handlers: [activate.handler] });
+    await waitFor(() => expect(screen.getByTestId('mapping-status')).toHaveTextContent('활성'));
+    const button = await screen.findByTestId('mapping-activate-button');
+    expect(button).toBeDisabled();
+    await user.click(button);
+    await expectNoRequest(activate.calls);
+  });
+
+  it('저장되지 않은 변경이 있으면 활성화를 막는다', async () => {
+    const activate = captureRequests('POST', `/datasets/${MAPPING_DATASET_ID}/mapping/activate`);
+    const { user } = renderMapping({ mapping: createMappingResponse({ status: 'draft' }), handlers: [activate.handler] });
+    await deleteRelation(user);
+    expect(screen.getByTestId('mapping-dirty')).toBeInTheDocument();
+    await user.click(screen.getByTestId('mapping-activate-button'));
+    expect(await screen.findByText('저장되지 않은 변경이 있습니다. 먼저 저장하세요.')).toBeInTheDocument();
+    expect(screen.getByTestId('mapping-status')).toHaveTextContent('초안');
+    await expectNoRequest(activate.calls);
+  });
+
+  it('변경이 없으면 초안 저장을 막아 활성 매핑이 강등되지 않는다 (#297)', async () => {
+    const put = capturePut();
+    const { user } = renderMapping({ mapping: createMappingResponse({ status: 'active' }), handlers: [put.handler] });
+    await waitFor(() => expect(screen.getByTestId('mapping-status')).toHaveTextContent('활성'));
+    expect(await screen.findByTestId('mapping-save-button')).toBeDisabled();
+    await deleteRelation(user);
+    expect(screen.getByTestId('mapping-save-button')).toBeEnabled();
+    // 강등 확인 전에는 PUT 이 나가지 않는다
+    await expectNoRequest(put.calls);
+  });
+
+  it('활성 매핑을 편집 후 저장하면 강등 확인을 거친 뒤에만 PUT 이 나간다 (#297)', async () => {
+    const put = capturePut();
+    const { user } = renderMapping({ mapping: createMappingResponse({ status: 'active' }), handlers: [put.handler] });
+    await deleteRelation(user);
+    await user.click(screen.getByTestId('mapping-save-button'));
+    const confirm = await screen.findByTestId('mapping-demote-confirm');
+
+    // 취소하면 저장이 일어나지 않고 활성 상태가 유지된다
+    await user.click(within(confirm).getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByTestId('mapping-demote-confirm')).not.toBeInTheDocument());
+    // 창이 닫힌 뒤 늦게 나가는 PUT 도 잡도록 잠시 기다려 본다
+    await expectNoRequest(put.calls);
+    expect(screen.getByTestId('mapping-status')).toHaveTextContent('활성');
+
+    // 확인하면 강등된 spec 이 저장된다
+    await user.click(screen.getByTestId('mapping-save-button'));
+    await user.click(within(await screen.findByTestId('mapping-demote-confirm')).getByRole('button', { name: '초안으로 저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(put.calls[0].body).toEqual({
+      entities: [
+        { entityType: 'Incident', nameColumn: 'incident_name', properties: [] },
+        { entityType: 'Building', nameColumn: 'building_name', properties: [] },
+      ],
+      relations: [],
+    });
+  });
+});
+
+/**
+ * 상세 화면 가드 — 탭 전환(#502)과 「목록으로 돌아가기」(#634)는 DatasetDetailPage 가 mappingDirty 를 받아 막는다.
+ * 탭 전환 확인은 window.confirm 이라 spy 로 답을 정한다.
+ */
+describe('매핑 탭 미저장 변경 — 상세 화면 가드', () => {
+  /** 상세 화면을 매핑 탭으로 올린다 — 필드 탭 이동까지 필요한 조회를 함께 채운다 */
+  function renderDetailMapping() {
+    return renderDatasetDetail(MAPPING_DATASET_ID, {
+      path: `/data/datasets/${MAPPING_DATASET_ID}?tab=mapping`,
+      permissions: ['dataset:read', 'dataset:write'],
+      handlers: [
+        http.get(DS, () => HttpResponse.json(createMappingDataset())),
+        http.get(`${DS}/stats`, () => HttpResponse.json([])),
+        ...mappingHandlers(),
+        ...dataBaseHandlers({ permissions: ['dataset:read', 'dataset:write'] }),
+      ],
+    });
+  }
+
+  it('미저장 변경이 있으면 다른 탭 전환 시 확인을 요구하고, 취소하면 편집이 보존된다', async () => {
+    const confirm = stubConfirm(false);
+    const { user } = renderDetailMapping();
+    await deleteRelation(user);
+    expect(screen.getByTestId('mapping-dirty')).toBeInTheDocument();
+    expect(screen.getByTestId('mapping-summary')).toHaveTextContent('엔티티 2개 · 관계 0개');
+
+    await user.click(screen.getByRole('tab', { name: '필드' }));
+    // Radix 탭은 마우스 누름과 포커스에서 각각 전환을 시도해 거절해도 두 번 물을 수 있다 — 횟수가 아니라 물었다는 사실과 문구를 본다
+    expect(confirm).toHaveBeenCalled();
+    expect(confirm.mock.calls[0][0]).toContain('저장하지 않은 매핑 변경사항이 있습니다');
+    expect(screen.getByTestId('mapping-tab')).toBeInTheDocument();
+    expect(screen.getByTestId('mapping-summary')).toHaveTextContent('엔티티 2개 · 관계 0개');
+    expect(screen.getByTestId('mapping-dirty')).toBeInTheDocument();
+  });
+
+  it('미저장 변경이 있을 때 탭 전환을 확인하면 편집이 소실된 채 이동하고, 돌아오면 서버 저장본으로 다시 채운다', async () => {
+    stubConfirm(true);
+    const { user } = renderDetailMapping();
+    await deleteRelation(user);
+
+    await user.click(screen.getByRole('tab', { name: '필드' }));
+    await waitFor(() => expect(screen.queryByTestId('mapping-tab')).not.toBeInTheDocument());
+    expect(await screen.findByText(/필드 목록/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: '매핑' }));
+    expect(await screen.findByText('엔티티 2개 · 관계 1개')).toBeInTheDocument();
+    expect(screen.queryByTestId('mapping-dirty')).not.toBeInTheDocument();
+  });
+
+  it('미저장 변경이 없으면 탭 전환 시 확인 없이 즉시 이동한다', async () => {
+    const confirm = stubConfirm(false);
+    const { user } = renderDetailMapping();
+    await screen.findByTestId('relation-row-OCCURRED_AT');
+    await user.click(screen.getByRole('tab', { name: '필드' }));
+    await waitFor(() => expect(screen.queryByTestId('mapping-tab')).not.toBeInTheDocument());
+    expect(await screen.findByText(/필드 목록/)).toBeInTheDocument();
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it('매핑 탭이 dirty 한 상태에서 「목록으로 돌아가기」를 누르면 이탈 확인 대화상자가 뜨고, 이탈하면 목록으로 간다 (#634)', async () => {
+    const { user, location } = renderDetailMapping();
+    await deleteRelation(user);
+    await user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
+
+    expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
+    expect(screen.getByText('저장하지 않은 변경사항이 있습니다. 이탈하시겠습니까?')).toBeInTheDocument();
+    // 즉시 이동하지 않고 상세에 머문다
+    expect(location()).toBe(`/data/datasets/${MAPPING_DATASET_ID}?tab=mapping`);
+
+    await user.click(screen.getByRole('button', { name: '이탈' }));
+    await waitFor(() => expect(location()).toBe('/data/datasets'));
+  });
+
+  it('매핑 탭이 dirty 하지 않으면 「목록으로 돌아가기」가 확인 없이 즉시 이동한다 (#634)', async () => {
+    const { user, location } = renderDetailMapping();
+    await screen.findByTestId('relation-row-OCCURRED_AT');
+    await user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
+    await waitFor(() => expect(location()).toBe('/data/datasets'));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+});

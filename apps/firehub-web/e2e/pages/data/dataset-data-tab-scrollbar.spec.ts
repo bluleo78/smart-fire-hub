@@ -12,7 +12,7 @@ test.beforeEach(async ({ authenticatedPage: page }) => {
   await grantDatasetPermissions(page);
 });
 
-test.describe('데이터셋 상세 — 세로 스크롤바가 보일 때 열 폭 (WD-977)', () => {
+test.describe('데이터셋 상세 — 세로 스크롤바가 보일 때 열 폭 (WD-977)', { tag: '@layout' }, () => {
   test('행이 많아 세로 스크롤바가 생겨도 표가 가로로 넘치지 않는다', async ({ authenticatedPage: page }) => {
     const columns = ['id', 'name', 'amount', 'price'].map((columnName, i) =>
       createColumn({ id: i + 1, columnName, displayName: columnName, dataType: i === 1 ? 'TEXT' : 'INTEGER', isPrimaryKey: i === 0, columnOrder: i }),

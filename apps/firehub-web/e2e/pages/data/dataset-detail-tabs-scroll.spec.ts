@@ -5,6 +5,7 @@ import { setupGeometryDatasetDetailMocks } from '../../fixtures/dataset.fixture'
 
 /**
  * 데이터셋 상세 탭 바 — 가로 넘침 발견성(WD-42 최종 수정).
+ * WD-1436: 스크롤 폭·페이드·뷰포트 안 위치를 재는 기하 시험이라 happy-dom 으로 옮기지 않고 @layout 으로 남긴다.
  *
  * - 좁은 화면(<sm, 390px)은 tabs.tsx 기본대로 줄바꿈해 모든 탭이 한 화면에 보인다(#345 Reflow) — 가로·세로 스크롤러가 되지 않는다.
  *   (100fe9b2 의 overflow-x-auto 가 overflow-y 를 auto 로 만들어 탭 바가 1px 세로 스크롤러가 됐던 것도 함께 고정)
@@ -45,7 +46,7 @@ function verticalScroll(page: Page) {
   });
 }
 
-test.describe('데이터셋 상세 탭 바 — 가로 넘침 발견성', () => {
+test.describe('데이터셋 상세 탭 바 — 가로 넘침 발견성', { tag: '@layout' }, () => {
   test('640px 에서 ?tab=history 로 열면 마지막 탭이 끌어와져 보이고 왼쪽 페이드만 남는다', async ({
     authenticatedPage: page,
   }) => {

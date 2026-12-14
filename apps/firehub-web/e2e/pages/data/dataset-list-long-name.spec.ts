@@ -23,8 +23,9 @@ import {
  * 데이터셋 목록 — 띄어쓰기 없는 긴 이름·태그·카테고리 (WD-517, WD-634)
  * - 표 셀은 줄바꿈하지 않아(whitespace-nowrap) 100자 이름이 표를 가로로 밀어 보안 등급·태그·생성일 칸이 화면 밖으로 나갔다.
  * - 1280·1024 두 폭에서 표가 들어맞고 마지막 칸의 오른쪽 끝이 컨테이너 안이며, 긴 값은 말줄임되고 전체 값은 title 로 남는다.
+ * - 전부 폭·말줄임을 재는 시험이라 @layout. 빈 보안 등급 이름이 「-」 없이 빈칸인 시험(WD-658)은 vitest 로 옮겼다(DatasetListPage.more.test.tsx).
  */
-test.describe('데이터셋 목록 긴 이름 말줄임 (WD-517, WD-634)', () => {
+test.describe('데이터셋 목록 긴 이름 말줄임 (WD-517, WD-634)', { tag: '@layout' }, () => {
   const LONG_NAME = '가'.repeat(100);
   const NAME = '119 출동 기록 원천 데이터 2025';
   // 공백 없는 긴 태그 여럿·긴 카테고리 이름 — 태그·카테고리 칸도 선언 폭을 넘지 않아야 한다
@@ -143,15 +144,6 @@ test.describe('데이터셋 목록 긴 이름 말줄임 (WD-517, WD-634)', () =>
     for (const tag of NORMAL_TAGS) {
       await expectValueNotTruncated(row.getByText(tag, { exact: true }));
     }
-  });
-
-  // WD-658: 빈 등급 이름은 예전처럼 빈칸 — 「-」를 그리지 않는다
-  test('보안 등급 이름이 비면 배지에 「-」를 그리지 않는다 (WD-658)', async ({ authenticatedPage: page }) => {
-    await open(page, 1280, { name: NAME, securityLevel: { ...createLevelSummary('기밀'), name: '' } });
-    const row = page.getByRole('row').filter({ has: page.getByRole('link', { name: NAME }) });
-    const badge = row.getByTestId('security-level-badge');
-    await expect(badge).toHaveText('');
-    await expectNoTitle(badge);
   });
 
   test('1280px 에서 평범한 길이의 이름은 잘리지 않는다', async ({ authenticatedPage: page }) => {
