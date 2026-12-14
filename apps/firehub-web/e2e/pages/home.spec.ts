@@ -218,6 +218,45 @@ test.describe('홈 페이지', () => {
   });
 
   /**
+   * WD-1533: trend 합계가 0 이면 2px 막대 7개 대신 「최근 7일 없음」을 보이고, 값이 있으면 aria-label 에 합계·일별 값을 담는다.
+   * - 문구 폭(nowrap)이 막대(40px)보다 넓어 좁은 화면에서 요약 줄·main 이 넘치는지는 happy-dom 이 못 재므로 E2E(@layout)로 본다.
+   * - 홈이 파이프라인 「회」·데이터셋 「건」 단위를 넘기는 배선도 함께 확인한다.
+   */
+  test(
+    '스파크라인은 합계 0 이면 「최근 7일 없음」을 보이고 값이 있으면 라벨에 합계를 담는다 (WD-1533)',
+    { tag: '@layout' },
+    async ({ authenticatedPage: page }) => {
+      await mockApi(page, 'GET', '/api/v1/dashboard/health', {
+        pipelineHealth: { total: 5, healthy: 3, failing: 1, running: 0, disabled: 1, trend: [0, 0, 0, 0, 0, 0, 0] },
+        datasetHealth: { total: 10, fresh: 8, stale: 1, empty: 1, trend: [1, 0, 0, 2, 5, 1, 3] },
+      });
+      await page.setViewportSize({ width: 320, height: 640 });
+      await page.goto('/');
+
+      const pipelineSparkline = page.getByTestId('pipeline-sparkline');
+      const datasetSparkline = page.getByTestId('dataset-sparkline');
+
+      // 합계 0 — 막대 없이 문구만, 라벨은 「없음」으로 끝난다
+      await expect(pipelineSparkline.getByText('최근 7일 없음')).toBeVisible();
+      await expect(pipelineSparkline.locator('> div')).toHaveCount(0);
+      await expect(pipelineSparkline).toHaveAttribute('aria-label', '최근 7일 파이프라인 실행 추이 — 최근 7일 없음');
+
+      // 값이 있음 — 막대 7개, 문구 없음, 합계(1+0+0+2+5+1+3=12)와 데이터셋 단위 「건」이 라벨에 있다
+      await expect(datasetSparkline.locator('> div')).toHaveCount(7);
+      await expect(datasetSparkline.getByText('최근 7일 없음')).toHaveCount(0);
+      await expect(datasetSparkline).toHaveAttribute(
+        'aria-label',
+        '최근 7일 데이터셋 변경 추이 — 합계 12건, 일별(오래된 날부터) 1, 0, 0, 2, 5, 1, 3',
+      );
+
+      // 좁은 폭(320px)에서도 main 이 가로로 넘치지 않는다
+      await page.evaluate(() => document.fonts.ready);
+      const size = await page.locator('main').evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
+      expect(size.scroll).toBeLessThanOrEqual(size.client);
+    },
+  );
+
+  /**
    * 테스트 3: 주의 항목이 있을 때 주의 섹션 표시
    * - attention API를 주의 항목 포함으로 오버라이드 모킹한 뒤
    *   "주의 필요" 카드와 항목 내용이 렌더링되는지 확인한다
