@@ -8,7 +8,7 @@
  * 시험 핸들러는 그 앞에 둔다(MSW 는 넣은 순서대로 본다). 권한은 E2E 기본 인증처럼 빈 목록(조회 전용)으로 시작하고,
  * 삭제 시험만 쓰기·삭제 권한을 준다.
  */
-import { act, configure, getConfig, screen, waitFor, within } from '@testing-library/react';
+import { act, configure, getConfig, type Matcher, screen, type SelectorMatcherOptions, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 
@@ -37,6 +37,22 @@ async function expectListParam(calls: CapturedCall[], key: string, value: string
 
 /** 마지막 목록 요청의 쿼리 값 */
 const lastParam = (calls: CapturedCall[], key: string) => calls.at(-1)?.url.searchParams.get(key) ?? null;
+
+/**
+ * DelayedStatus(빈 행·건수·오류/권한 행) 안 문구를 갈아 끼운 뒤의 안정 노드로 찾는다 (WD-1568).
+ * DelayedStatus 는 문구를 aria-hidden 「대기」 노드에 먼저 올렸다가 약 100ms 뒤 key 를 바꿔 새 노드로 갈아 끼운다.
+ * findByText 는 대기 노드를 잡을 수 있고, 부하 때 그 노드가 떨어진 뒤 단언하면 「요소를 문서에서 찾을 수 없다」로 흔들린다.
+ * 그래서 aria-hidden 조상 밖에 있는 노드(갈아 끼운 뒤)가 될 때까지 기다려 돌려준다.
+ * 주의: 검사하는 것은 「aria-hidden 조상 밖」뿐이다 — 문구가 라이브 리전(role=status) 안에 있는지는 보지 않으니 필요하면 돌려받은 노드로 따로 단언한다.
+ * 모달 오버레이(Radix Select·Dialog)가 열려 있으면 바깥 전체에 aria-hidden 이 붙어 시간 초과로 실패하므로, 오버레이를 닫은 뒤에 부른다.
+ */
+async function findAnnouncedText(text: Matcher, options?: SelectorMatcherOptions): Promise<HTMLElement> {
+  return waitFor(() => {
+    const el = screen.getByText(text, options);
+    expect(el.closest('[aria-hidden="true"]')).toBeNull();
+    return el;
+  });
+}
 
 /** 한 act 안에서 DOM 클릭을 연달아 보낸다 — 사이에 렌더가 끼지 않는다(E2E clickInOneTask 와 같은 뜻) */
 function clickInOneAct(...els: HTMLElement[]) {
@@ -83,7 +99,7 @@ describe('데이터셋 목록 — 기본 표시', () => {
     const list = listCapture(() => createPageResponse([]));
     renderDatasetList('/data/datasets', [list.handler]);
 
-    expect(await screen.findByText(EMPTY)).toBeInTheDocument();
+    expect(await findAnnouncedText(EMPTY)).toBeInTheDocument();
     // 머리 행 1 + 빈 상태 행 1
     expect(screen.getAllByRole('row')).toHaveLength(2);
   });
@@ -183,7 +199,7 @@ describe('데이터셋 목록 — 기본 표시', () => {
 
     await user.type(screen.getByPlaceholderText(SEARCH), 'zzzzznoresult');
 
-    expect(await screen.findByText((_, el) => el?.tagName === 'P' && el.textContent === "'zzzzznoresult'에 대한 결과가 없습니다.")).toBeInTheDocument();
+    expect(await findAnnouncedText((_, el) => el?.tagName === 'P' && el.textContent === "'zzzzznoresult'에 대한 결과가 없습니다.")).toBeInTheDocument();
     expect(screen.getByText('다른 키워드로 검색해 보세요.')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '검색 초기화' }));
 
@@ -692,7 +708,7 @@ describe('데이터셋 목록 — 임시 데이터셋 보기', () => {
     const list = serverLike(all.filter((d) => d.originType === 'TEMP'));
     const { user } = renderDatasetList('/data/datasets', [list.handler]);
     expect(toggle()).toBeEnabled();
-    expect(await screen.findByText(TEMP_HINT, { exact: false })).toBeInTheDocument();
+    expect(await findAnnouncedText(TEMP_HINT, { exact: false })).toBeInTheDocument();
 
     await user.click(screen.getByRole('combobox', { name: '출처 필터' }));
     await user.click(await screen.findByRole('option', { name: '원본' }));
@@ -707,7 +723,7 @@ describe('데이터셋 목록 — 임시 데이터셋 보기', () => {
       expect(screen.getByRole('group', { name: SHOW_TEMP + ' — ' + ORIGIN_HINT })).toBeInTheDocument();
     });
     // 빈 목록 안내: 출처 필터는 필터라 「조건에 맞는…」(WD-879), 따를 수 없는 임시 안내 문장은 없다
-    expect(await screen.findByText('조건에 맞는 데이터셋이 없습니다.', { exact: true })).toBeInTheDocument();
+    expect(await findAnnouncedText('조건에 맞는 데이터셋이 없습니다.', { exact: true })).toBeInTheDocument();
     expect(screen.queryByText(TEMP_HINT, { exact: false })).not.toBeInTheDocument();
     expect(screen.queryByText('임시 데이터셋은 결과에 포함되지 않았습니다.', { exact: false })).not.toBeInTheDocument();
 
@@ -720,13 +736,13 @@ describe('데이터셋 목록 — 임시 데이터셋 보기', () => {
       expect(toggle()).toBeEnabled();
       expect(screen.queryByRole('group', { name: SHOW_TEMP + ' — ' + ORIGIN_HINT })).not.toBeInTheDocument();
     });
-    expect(await screen.findByText(TEMP_HINT, { exact: false })).toBeInTheDocument();
+    expect(await findAnnouncedText(TEMP_HINT, { exact: false })).toBeInTheDocument();
   });
 
   it('임시만 있어 기본 목록이 비면 「임시 데이터셋 보기」로 볼 수 있다고 안내하고, 켜면 안내 없이 임시가 보인다', async () => {
     const list = serverLike(all.filter((d) => d.originType === 'TEMP'));
     const { user } = renderDatasetList('/data/datasets', [list.handler]);
-    expect(await screen.findByText(TEMP_HINT, { exact: false })).toBeInTheDocument();
+    expect(await findAnnouncedText(TEMP_HINT, { exact: false })).toBeInTheDocument();
 
     await user.click(toggle());
 
@@ -761,7 +777,7 @@ describe('데이터셋 목록 — 필터 결과 0건', () => {
     const { user } = render('/data/datasets?categoryId=' + EMPTY_CAT, list.handler);
     expect(await screen.findByRole('button', { name: '빈 카테고리' })).toHaveAttribute('aria-pressed', 'true');
 
-    const message = await screen.findByText(FILTER_ZERO, { exact: false });
+    const message = await findAnnouncedText(FILTER_ZERO, { exact: false });
     expect(message.closest('[role="status"]')).not.toBeNull();
     expect(screen.getByRole('button', { name: '필터 초기화' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '새 데이터셋 만들기' })).not.toBeInTheDocument();
@@ -783,7 +799,7 @@ describe('데이터셋 목록 — 필터 결과 0건', () => {
 
     await user.click(screen.getByRole('button', { name: '즐겨찾기' }));
 
-    expect(await screen.findByText(FILTER_ZERO, { exact: false })).toBeInTheDocument();
+    expect(await findAnnouncedText(FILTER_ZERO, { exact: false })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '필터 초기화' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '새 데이터셋 만들기' })).not.toBeInTheDocument();
     expect(screen.queryByText(TEMP_HINT, { exact: false })).not.toBeInTheDocument();
@@ -801,7 +817,7 @@ describe('데이터셋 목록 — 필터 결과 0건', () => {
     // 빈 카테고리에는 임시 데이터셋만 있다 — includeTemp=true 일 때만 내려준다
     const list = listCapture((url) => createPageResponse(url.searchParams.get('includeTemp') === 'true' ? [tempRow] : []));
     const { user } = render('/data/datasets?categoryId=' + EMPTY_CAT, list.handler);
-    expect(await screen.findByText(FILTER_ZERO, { exact: false })).toBeInTheDocument();
+    expect(await findAnnouncedText(FILTER_ZERO, { exact: false })).toBeInTheDocument();
     expect(screen.getByText(TEMP_HINT_FILTERED, { exact: false })).toBeInTheDocument();
     expect(screen.queryByText(TEMP_HINT, { exact: false })).not.toBeInTheDocument();
 
@@ -837,7 +853,7 @@ describe('데이터셋 목록 — 필터 결과 0건', () => {
     render('/data/datasets?favorite=false', list.handler);
 
     expect(await screen.findByRole('button', { name: '즐겨찾기' })).toHaveAttribute('aria-pressed', 'false');
-    expect(await screen.findByText(EMPTY, { exact: false })).toBeInTheDocument();
+    expect(await findAnnouncedText(EMPTY, { exact: false })).toBeInTheDocument();
     expect(lastParam(list.calls, 'favoriteOnly')).toBeNull();
     expect(screen.queryByText(FILTER_ZERO, { exact: false })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '필터 초기화' })).not.toBeInTheDocument();
@@ -1176,7 +1192,7 @@ describe('데이터셋 목록 — 조회 실패·범위 밖 페이지 (WD-146)',
     const list = fifteen();
     renderDatasetList('/data/datasets', [list.handler]);
 
-    const count = await screen.findByText('총 15건 중 1-10');
+    const count = await findAnnouncedText('총 15건 중 1-10');
     expect(count.closest('[role="status"]')).not.toBeNull();
   });
 
@@ -1190,7 +1206,7 @@ describe('데이터셋 목록 — 조회 실패·범위 밖 페이지 (WD-146)',
     expect(screen.getByText('데이터셋 15', { exact: true })).toBeInTheDocument();
     expect(screen.queryByText(EMPTY)).not.toBeInTheDocument();
     // 깨진 범위(9991-15) 대신 실제 범위
-    expect(await screen.findByText('총 15건 중 11-15')).toBeInTheDocument();
+    expect(await findAnnouncedText('총 15건 중 11-15')).toBeInTheDocument();
     expect(screen.queryByText(/9991/)).not.toBeInTheDocument();
     expect(pagesOf(list.calls)).toContain('999');
     expect(pagesOf(list.calls)).toContain('1');
@@ -1200,7 +1216,7 @@ describe('데이터셋 목록 — 조회 실패·범위 밖 페이지 (WD-146)',
     const list = listCapture(() => createPageResponse([], { totalElements: 0, totalPages: 0 }));
     renderDatasetList('/data/datasets?page=3', [list.handler]);
 
-    expect(await screen.findByText(EMPTY)).toBeInTheDocument();
+    expect(await findAnnouncedText(EMPTY)).toBeInTheDocument();
     expect(window.location.search).not.toMatch(/page=/);
   });
 
@@ -1256,7 +1272,7 @@ describe('데이터셋 목록 — 조회 실패·범위 밖 페이지 (WD-146)',
     renderDatasetList('/data/datasets', [list.handler]);
 
     // 권한 없음은 흐린 안내(muted)라 alert(assertive)가 아니라 셀 안 status(polite)로 알린다 (WD-990)
-    const text = await screen.findByText('데이터셋 목록을 볼 권한이 없습니다. 관리자에게 권한을 요청하세요.');
+    const text = await findAnnouncedText('데이터셋 목록을 볼 권한이 없습니다. 관리자에게 권한을 요청하세요.');
     const status = text.closest('[role="status"]') as HTMLElement;
     expect(status).toHaveAttribute('aria-live', 'polite');
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
