@@ -378,6 +378,12 @@ describe('온톨로지 편집기 — 새 관계 만들기', () => {
     await user.click(screen.getByRole('button', { name: '관계 만들기' }));
     expect(await screen.findByText('관계명을 입력하세요(Damage → Regulation)')).toBeInTheDocument();
     await expectNoRequest(post.requests);
+    // WD-1563: 제출 버튼이 아니라 오류 칸으로 초점이 옮겨지고, 오류 문구는 라이브 리전으로 즉시 낭독된다
+    const input = field('관계명');
+    expect(input).toHaveFocus();
+    const error = document.getElementById(input.getAttribute('aria-describedby')!);
+    expect(error).toHaveTextContent('관계명을 입력하세요(Damage → Regulation)');
+    expect(error).toHaveAttribute('role', 'alert');
   });
 
   it('로컬 검증을 통과해도 서버가 거부하면(동시 편집 레이스) 400 문구가 그대로 토스트에 뜬다', async () => {
@@ -397,6 +403,10 @@ describe('온톨로지 편집기 — 새 관계 만들기', () => {
     await user.click(screen.getByRole('button', { name: '관계 만들기' }));
     expect(await screen.findByText('중복된 관계: Incident -OCCURRED_AT-> Building')).toBeInTheDocument();
     await expectNoRequest(post.requests);
+    // WD-1563: 중복 트리플 오류도 같은 방식으로 초점 이동·낭독된다
+    const dupInput = field('관계명');
+    expect(dupInput).toHaveFocus();
+    expect(document.getElementById(dupInput.getAttribute('aria-describedby')!)).toHaveAttribute('role', 'alert');
   });
 
   it('새 관계 만들기의 끝점·관계명은 필수 표시가 있고 비운 끝점은 오류 문구와 이어진다(WD-1208)', async () => {
@@ -417,6 +427,8 @@ describe('온톨로지 편집기 — 새 관계 만들기', () => {
       expect(q(`#${id}`)).toHaveAttribute('aria-invalid', 'true');
       expect(q(`#${id}`)).toHaveAttribute('aria-describedby', 'new-relation-form-error');
     }
+    // WD-1563: 끝점 미선택은 첫 미선택 끝점(주어) 트리거로 초점이 옮겨진다
+    expect(document.activeElement).toBe(q('#new-relation-subject'));
     // 주어를 고르면 끝점 변경이 폼 오류를 통째로 지우므로 주어 쪽 속성이 사라진다
     await chooseOption(user, q('#new-relation-subject') as HTMLElement, 'Damage');
     expect(q('#new-relation-subject')).not.toHaveAttribute('aria-invalid', 'true');
@@ -427,6 +439,7 @@ describe('온톨로지 편집기 — 새 관계 만들기', () => {
     expect(q('#new-relation-object')).toHaveAttribute('aria-invalid', 'true');
     expect(q('#new-relation-object')).toHaveAttribute('aria-describedby', 'new-relation-form-error');
     expect(q('#new-relation-subject')).not.toHaveAttribute('aria-invalid', 'true');
+    expect(document.activeElement).toBe(q('#new-relation-object'));
     // 목적어를 고르면 오류·속성이 함께 사라진다
     await chooseOption(user, q('#new-relation-object') as HTMLElement, 'Regulation');
     expect(within(form).queryByRole('alert')).not.toBeInTheDocument();
