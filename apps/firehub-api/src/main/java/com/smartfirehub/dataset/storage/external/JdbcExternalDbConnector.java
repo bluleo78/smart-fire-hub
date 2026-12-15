@@ -138,7 +138,7 @@ public class JdbcExternalDbConnector implements ExternalDbConnector {
         task.cancel(true);
         throw new ExternalDbConnectionException("연결 시간이 초과되었습니다(" + limit.toSeconds() + "초)");
       }
-      return deliver(result, password);
+      return deliver(result, dialect, password);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       // 인터럽트 직전에 도착한 커넥션이 있으면 누수되지 않게 닫는다.
@@ -155,17 +155,18 @@ public class JdbcExternalDbConnector implements ExternalDbConnector {
       task.cancel(true);
       throw new ExternalDbConnectionException("연결 실패: 대기 중 중단되었습니다");
     } catch (ExecutionException e) {
-      throw mapFailure(e.getCause(), password);
+      throw mapFailure(e.getCause(), dialect, password);
     }
   }
 
   /** 이미 끝난 결과를 꺼낸다. 실패는 {@link ExternalDbConnectionException} 으로만 변환한다. */
-  static Connection deliver(CompletableFuture<Connection> result, String password)
+  static Connection deliver(
+      CompletableFuture<Connection> result, ExternalBackendDialect dialect, String password)
       throws ExternalDbConnectionException {
     try {
       return result.get();
     } catch (ExecutionException e) {
-      throw mapFailure(e.getCause(), password);
+      throw mapFailure(e.getCause(), dialect, password);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw new ExternalDbConnectionException("연결 실패: 대기 중 중단되었습니다");
@@ -174,14 +175,18 @@ public class JdbcExternalDbConnector implements ExternalDbConnector {
     }
   }
 
-  /** 접속 실패 원인을 사용자용 예외로 바꾼다. 드라이버 메시지에 비밀번호가 섞였으면 가린다. */
-  private static ExternalDbConnectionException mapFailure(Throwable cause, String password) {
+  /**
+   * 접속 실패 원인을 사용자용 예외로 바꾼다. 드라이버 메시지에 비밀번호가 섞였으면 가린 뒤, 방언이 흔한 실패를 안내 문구로 바꾼다({@link
+   * ExternalBackendDialect#describeConnectFailure}).
+   */
+  private static ExternalDbConnectionException mapFailure(
+      Throwable cause, ExternalBackendDialect dialect, String password) {
     if (cause instanceof SQLException sql) {
       String msg = sql.getMessage() == null ? "알 수 없는 오류" : sql.getMessage();
       if (password != null && !password.isEmpty()) {
         msg = msg.replace(password, "***");
       }
-      return new ExternalDbConnectionException("연결 실패: " + msg);
+      return new ExternalDbConnectionException("연결 실패: " + dialect.describeConnectFailure(msg));
     }
     // 비밀번호가 메시지에 섞일 가능성을 피하려고 타입만 알린다.
     log.warn("외부 DB 접속 중 예기치 않은 오류: {}", cause == null ? "unknown" : cause.getClass());

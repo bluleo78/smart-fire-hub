@@ -190,9 +190,14 @@ public class DataStoreConnectionTester {
     }
     Connection conn;
     try {
-      // 테넌트 RO·슬롯 계정 확인에도 forDba() 를 쓴다 — MySQL 계정은 아직 database 권한이 없어
-      // database 를 지정하지 않고 서버에만 붙어야 한다.
-      conn = connector.open(target.forDba(), a.username(), a.password());
+      // 소유 계정은 방언이 정한 소유 database 로 붙는다 — MySQL 은 그 database 가 없거나 권한(GRANT)이 없으면
+      // 접속이 거절되므로 SCRIPT 모드에서 스크립트가 빠짐없이 실행됐는지까지 드러난다(Tibero 는 SID 그대로라 동작이 같다).
+      // RO·슬롯은 MySQL 에서 아직 database 권한이 없어 database 를 지정하지 않고 서버에만 붙어야 하므로 forDba() 를 쓴다.
+      ExternalDbTarget accountTarget =
+          a.role() == DataStoreAccountRole.OWNER
+              ? target.withDatabase(dialect.ownerConnectDatabase(target.database(), schemaName))
+              : target.forDba();
+      conn = connector.open(accountTarget, a.username(), a.password());
     } catch (ExternalDbConnectionException e) {
       return new AccountCheck(a.username(), false, e.getMessage());
     }

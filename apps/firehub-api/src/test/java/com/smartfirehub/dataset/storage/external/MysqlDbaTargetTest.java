@@ -1,16 +1,20 @@
 package com.smartfirehub.dataset.storage.external;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.smartfirehub.dataset.storage.DataStoreBackend;
 import com.smartfirehub.dataset.storage.DataStorePasswordGenerator;
 import com.smartfirehub.dataset.storage.mysql.MysqlAccountPlan;
+import com.smartfirehub.dataset.storage.tibero.PlannedAccount;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -115,7 +119,12 @@ class MysqlDbaTargetTest {
     ResultSet rs = mock(ResultSet.class);
     when(rs.next()).thenReturn(true, false);
     when(rs.getString(1)).thenReturn("GRANT ALL PRIVILEGES ON *.* TO `root`@`%` WITH GRANT OPTION");
+    // 활성 역할 조회(SELECT CURRENT_ROLE())는 역할 없음(NONE)으로 답한다.
+    ResultSet roles = mock(ResultSet.class);
+    when(roles.next()).thenReturn(true);
+    when(roles.getString(1)).thenReturn("NONE");
     when(conn.createStatement()).thenReturn(st);
+    when(st.executeQuery("SELECT CURRENT_ROLE()")).thenReturn(roles);
     when(st.executeQuery("SHOW GRANTS FOR CURRENT_USER()")).thenReturn(rs);
     when(connector.open(SERVER_ONLY, "root", "pw")).thenReturn(conn);
 
@@ -123,18 +132,23 @@ class MysqlDbaTargetTest {
         new DataStoreConnectionTester(connector).testDba(REQUESTED, "root", "pw");
 
     assertThat(r.ok()).isTrue();
+    // null(권한 확인 불가)이 아니라 빈 목록 — 권한을 읽었고 부족한 것이 없다.
+    assertThat(r.missingPrivileges()).isEmpty();
     assertThat(r.serverVersion()).isEqualTo("8.4.0");
   }
 
-  /** 계정 확인은 `SELECT 1` 만 하고 스키마 이동 문장은 없다(RO·슬롯에 아직 권한이 없다) — 그리고 database 없이 붙는다. */
+  /**
+   * 계정 확인은 `SELECT 1` 만 하고 스키마 이동 문장은 없다(RO·슬롯에 아직 권한이 없다). RO·슬롯은 database 없이 서버에만 붙고, 소유 계정은 그
+   * 테넌트 database 로 붙는다.
+   */
   @Test
-  void verifyAccounts_connectsWithoutDatabase_noSchemaMove() throws Exception {
+  void verifyAccounts_ownerConnectsToItsDatabase_othersToServerOnly_noSchemaMove()
+      throws Exception {
     Connection conn = mock(Connection.class);
     Statement st = mock(Statement.class);
     when(conn.createStatement()).thenReturn(st);
     when(st.executeQuery("SELECT 1")).thenReturn(mock(ResultSet.class));
-    when(connector.open(org.mockito.ArgumentMatchers.eq(SERVER_ONLY), anyString(), anyString()))
-        .thenReturn(conn);
+    when(connector.open(any(), anyString(), anyString())).thenReturn(conn);
 
     List<AccountCheck> checks =
         new DataStoreConnectionTester(connector)
@@ -142,5 +156,34 @@ class MysqlDbaTargetTest {
 
     assertThat(checks).hasSize(12).allMatch(AccountCheck::ok);
     verify(st, never()).execute(anyString());
+    ExternalDbTarget ownerTarget =
+        new ExternalDbTarget(DataStoreBackend.MYSQL, "h", 3306, plan.schemaName());
+    PlannedAccount owner = plan.accounts().get(0);
+    verify(connector).open(ownerTarget, owner.username(), owner.password());
+    // 소유 계정 외 11개는 서버에만 붙는다.
+    verify(connector, times(11)).open(eq(SERVER_ONLY), anyString(), anyString());
+    verify(connector, never()).open(eq(SERVER_ONLY), eq(owner.username()), anyString());
+  }
+
+  /** SCRIPT 모드에서 database 가 없거나 소유 계정에 권한이 없어 소유 database 접속이 거절되면 소유 계정 검증이 실패한다. */
+  @Test
+  void verifyAccounts_ownerFails_whenOwnerDatabaseConnectionRefused() throws Exception {
+    Connection conn = mock(Connection.class);
+    Statement st = mock(Statement.class);
+    when(conn.createStatement()).thenReturn(st);
+    when(st.executeQuery("SELECT 1")).thenReturn(mock(ResultSet.class));
+    when(connector.open(eq(SERVER_ONLY), anyString(), anyString())).thenReturn(conn);
+    ExternalDbTarget ownerTarget =
+        new ExternalDbTarget(DataStoreBackend.MYSQL, "h", 3306, plan.schemaName());
+    when(connector.open(eq(ownerTarget), anyString(), anyString()))
+        .thenThrow(new ExternalDbConnectionException("Unknown database 'GENIA_T5'"));
+
+    List<AccountCheck> checks =
+        new DataStoreConnectionTester(connector)
+            .verifyAccounts(REQUESTED, plan.schemaName(), plan.accounts());
+
+    assertThat(checks.get(0).ok()).isFalse();
+    assertThat(checks.get(0).message()).contains("Unknown database");
+    assertThat(checks.subList(1, 12)).allMatch(AccountCheck::ok);
   }
 }

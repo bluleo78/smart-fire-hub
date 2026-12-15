@@ -563,8 +563,10 @@ public class ExternalStoreConnections {
     String database =
         ExternalBackendDialects.of(row.backend())
             .ownerConnectDatabase(row.database(), row.schemaName());
+    ExternalDbTarget requested =
+        new ExternalDbTarget(row.backend(), row.host(), row.port(), row.database());
     return new OwnerCredentials(
-        new ExternalDbTarget(row.backend(), row.host(), row.port(), database),
+        requested.withDatabase(database),
         owner.username(),
         encryption.decrypt(owner.encryptedPassword()),
         row.schemaName());

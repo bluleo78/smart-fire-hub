@@ -24,6 +24,20 @@ class MysqlBackendDialectTest {
 
   private final MysqlBackendDialect dialect = MysqlBackendDialect.INSTANCE;
 
+  /**
+   * TLS 가 꺼진 MySQL 의 「Public Key Retrieval is not allowed」는 무엇을 할지 알려 주는 안내로 바뀌고, 그 밖의 문구는 그대로다.
+   */
+  @Test
+  void describeConnectFailure_공개키_조회_거부는_TLS_안내로_바꾼다() {
+    assertThat(dialect.describeConnectFailure("Public Key Retrieval is not allowed"))
+        .isEqualTo(
+            "MySQL 서버에 TLS 가 꺼져 있어 접속할 수 없습니다 — 서버에서 TLS 를 켜 주세요"
+                + "(TLS 없는 공개키 조회는 비밀번호가 노출될 수 있어 허용하지 않습니다)");
+    assertThat(dialect.describeConnectFailure("Access denied for user"))
+        .isEqualTo("Access denied for user");
+    assertThat(dialect.describeConnectFailure(null)).isNull();
+  }
+
   @Test
   void of_MYSQL은_MySQL_방언을_돌려준다() {
     assertThat(ExternalBackendDialects.of(DataStoreBackend.MYSQL)).isSameAs(dialect);
@@ -33,9 +47,9 @@ class MysqlBackendDialectTest {
   @Test
   void jdbcUrl_database가_비면_슬래시만_붙는다() {
     assertThat(dialect.jdbcUrl("h", 3306, ""))
-        .isEqualTo("jdbc:mysql://h:3306/?connectTimeout=10000");
+        .isEqualTo("jdbc:mysql://h:3306/?connectTimeout=10000&sslMode=PREFERRED");
     assertThat(dialect.jdbcUrl("h", 3306, "GENIA_T7"))
-        .isEqualTo("jdbc:mysql://h:3306/GENIA_T7?connectTimeout=10000");
+        .isEqualTo("jdbc:mysql://h:3306/GENIA_T7?connectTimeout=10000&sslMode=PREFERRED");
   }
 
   @Test
@@ -47,9 +61,40 @@ class MysqlBackendDialectTest {
     assertThat(dialect.sessionInitSql()).isEqualTo("SET SESSION time_zone = '+00:00'");
     assertThat(dialect.poolNamePrefix()).isEqualTo("mysql");
     assertThat(dialect.displayName()).isEqualTo("MySQL");
-    assertThat(dialect.requiredDbaPrivileges())
-        .containsExactly("CREATE USER", "CREATE", "DROP", "GRANT OPTION");
+    // 연결 테스트의 필수 권한은 프로비저닝 계획(MysqlAccountPlan)과 같은 근원이다.
+    assertThat(dialect.requiredDbaPrivileges()).isSameAs(MysqlAccountPlan.REQUIRED_DBA_PRIVILEGES);
     assertThat(dialect.useSchemaSql("x")).isEqualTo(Optional.empty());
+  }
+
+  /**
+   * 필수 권한 집합이 프로비저닝이 실제로 실행하는 SQL(GRANT ALL … WITH GRANT OPTION·CREATE/DROP·CREATE USER·mysql.user
+   * 조회)을 덮는다.
+   */
+  @Test
+  void requiredDbaPrivileges는_프로비저닝_SQL이_쓰는_권한을_모두_담는다() {
+    assertThat(dialect.requiredDbaPrivileges())
+        .contains(
+            "CREATE USER",
+            "CREATE",
+            "DROP",
+            "SELECT",
+            "INSERT",
+            "UPDATE",
+            "DELETE",
+            "ALTER",
+            "INDEX",
+            "TRIGGER",
+            "EVENT",
+            "EXECUTE",
+            "REFERENCES",
+            "LOCK TABLES",
+            "SHOW VIEW",
+            "CREATE VIEW",
+            "CREATE ROUTINE",
+            "ALTER ROUTINE",
+            "CREATE TEMPORARY TABLES",
+            "GRANT OPTION")
+        .doesNotHaveDuplicates();
   }
 
   @Test
@@ -89,7 +134,11 @@ class MysqlBackendDialectTest {
         MysqlBackendDialect.privilegesFromGrants(
             List.of("GRANT ALL PRIVILEGES ON *.* TO `u`@`%`"), dialect.requiredDbaPrivileges());
     // MySQL 의 ALL 은 GRANT OPTION 을 포함하지 않는다.
-    assertThat(granted).containsExactlyInAnyOrder("CREATE USER", "CREATE", "DROP");
+    assertThat(granted)
+        .containsExactlyInAnyOrderElementsOf(
+            dialect.requiredDbaPrivileges().stream()
+                .filter(p -> !p.equals("GRANT OPTION"))
+                .toList());
   }
 
   @Test
@@ -133,17 +182,92 @@ class MysqlBackendDialectTest {
 
   @Test
   void readDbaPrivileges_SHOW_GRANTS_행을_파싱한다() throws Exception {
+    Connection c = connectionWithGrants("NONE", "SHOW GRANTS FOR CURRENT_USER()");
+
+    assertThat(dialect.readDbaPrivileges(c)).containsExactlyInAnyOrder("CREATE USER", "DROP");
+  }
+
+  /** 활성 역할이 있으면 USING 으로 역할 경유 권한까지 펼쳐 읽는다 — 관리형 MySQL 의 거짓 「부족한 권한」을 막는다. */
+  @Test
+  void readDbaPrivileges_활성_역할이_있으면_USING으로_펼쳐_읽는다() throws Exception {
+    Connection c =
+        connectionWithGrants(
+            "`dba_role`@`%`,`other`@`localhost`",
+            "SHOW GRANTS FOR CURRENT_USER() USING `dba_role`@`%`,`other`@`localhost`");
+
+    assertThat(dialect.readDbaPrivileges(c)).containsExactlyInAnyOrder("CREATE USER", "DROP");
+  }
+
+  @Test
+  void readDbaPrivileges_CURRENT_ROLE이_NULL이면_역할_없음으로_본다() throws Exception {
+    Connection c = connectionWithGrants(null, "SHOW GRANTS FOR CURRENT_USER()");
+
+    assertThat(dialect.readDbaPrivileges(c)).containsExactlyInAnyOrder("CREATE USER", "DROP");
+  }
+
+  /** 역할 목록이 예상 형식이 아니면(MariaDB 의 인용 없는 이름·주입 시도) SQL 에 붙이지 않고 역할 없이 읽는다. */
+  @Test
+  void readDbaPrivileges_역할_목록을_해석할_수_없으면_역할_없이_읽는다() throws Exception {
+    for (String bad : new String[] {"r1, DROP USER x", "`r`@`%`; DROP USER x", "plainrole"}) {
+      Connection c = connectionWithGrants(bad, "SHOW GRANTS FOR CURRENT_USER()");
+
+      assertThat(dialect.readDbaPrivileges(c))
+          .as(bad)
+          .containsExactlyInAnyOrder("CREATE USER", "DROP");
+    }
+  }
+
+  /** 역할 조회가 실패하면(DB 를 고르지 않은 세션의 1046, 권한 1142 등) 역할 없이 읽는다 — 권한 점검을 잃지 않는다. */
+  @Test
+  void readDbaPrivileges_역할_조회가_실패하면_역할_없이_읽는다() throws Exception {
+    for (int code : new int[] {1046, 1142}) {
+      Connection c = mock(Connection.class);
+      java.sql.Statement st = mock(java.sql.Statement.class);
+      ResultSet rs = mock(ResultSet.class);
+      when(c.createStatement()).thenReturn(st);
+      when(st.executeQuery("SELECT CURRENT_ROLE()"))
+          .thenThrow(new SQLException("fail", "3D000", code));
+      when(st.executeQuery("SHOW GRANTS FOR CURRENT_USER()")).thenReturn(rs);
+      when(rs.next()).thenReturn(true, false);
+      when(rs.getString(1)).thenReturn("GRANT CREATE USER ON *.* TO `u`@`%`");
+
+      assertThat(dialect.readDbaPrivileges(c)).as("code " + code).containsExactly("CREATE USER");
+    }
+  }
+
+  /** 역할이 없는 옛 서버는 CURRENT_ROLE() 함수가 없다(오류 1305) — 역할 없음으로 보고 계속한다. */
+  @Test
+  void readDbaPrivileges_CURRENT_ROLE_함수가_없는_서버는_역할_없음() throws Exception {
     Connection c = mock(Connection.class);
     java.sql.Statement st = mock(java.sql.Statement.class);
     ResultSet rs = mock(ResultSet.class);
     when(c.createStatement()).thenReturn(st);
+    when(st.executeQuery("SELECT CURRENT_ROLE()"))
+        .thenThrow(new SQLException("no function", "42000", 1305));
     when(st.executeQuery("SHOW GRANTS FOR CURRENT_USER()")).thenReturn(rs);
+    when(rs.next()).thenReturn(true, false);
+    when(rs.getString(1)).thenReturn("GRANT CREATE USER ON *.* TO `u`@`%`");
+
+    assertThat(dialect.readDbaPrivileges(c)).containsExactly("CREATE USER");
+  }
+
+  /** {@code SELECT CURRENT_ROLE()} 가 role 을 돌려주고, 주어진 SHOW GRANTS 문장이 두 행을 돌려주는 가짜 연결. */
+  private static Connection connectionWithGrants(String role, String showGrantsSql)
+      throws SQLException {
+    Connection c = mock(Connection.class);
+    java.sql.Statement st = mock(java.sql.Statement.class);
+    ResultSet roles = mock(ResultSet.class);
+    ResultSet rs = mock(ResultSet.class);
+    when(c.createStatement()).thenReturn(st);
+    when(st.executeQuery("SELECT CURRENT_ROLE()")).thenReturn(roles);
+    when(roles.next()).thenReturn(true);
+    when(roles.getString(1)).thenReturn(role);
+    when(st.executeQuery(showGrantsSql)).thenReturn(rs);
     when(rs.next()).thenReturn(true, true, false);
     when(rs.getString(1))
         .thenReturn(
             "GRANT CREATE USER, DROP ON *.* TO `u`@`%`", "GRANT SELECT ON `db`.* TO `u`@`%`");
-
-    assertThat(dialect.readDbaPrivileges(c)).containsExactlyInAnyOrder("CREATE USER", "DROP");
+    return c;
   }
 
   @Test

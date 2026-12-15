@@ -38,11 +38,29 @@ public final class MysqlBackendDialect implements ExternalBackendDialect {
   /** JDBC 접속 제한 시간(밀리초). 커넥터의 호출자 쪽 제한(10초)과 같다. */
   private static final int CONNECT_TIMEOUT_MILLIS = 10_000;
 
-  /** 계정 자동 생성에 필요한 DBA 권한(MySQL 전역 권한명). */
-  private static final List<String> REQUIRED_DBA_PRIVILEGES =
-      List.of("CREATE USER", "CREATE", "DROP", "GRANT OPTION");
+  /**
+   * JDBC 접속 보안 옵션. {@code sslMode=PREFERRED} 는 서버가 TLS 를 주면 TLS 로 붙는다(공식 mysql:8.x 이미지는 인증서를 자동으로
+   * 만들어 TLS 가 켜져 있다). 공개키 조회({@code allowPublicKeyRetrieval})는 켜지 않는다 — TLS 를 벗겨 낸 망에서 가짜 RSA 공개키를
+   * 받아 비밀번호를 넘기게 되는 중간자 공격을 막기 위해서다. 그래서 TLS 가 꺼진 MySQL 8.4 에 {@code caching_sha2_password} 계정으로 처음
+   * 붙으면 「Public Key Retrieval is not allowed」로 실패한다 — 운영 MySQL 에 TLS 를 켜는 것을 전제로 하고, 그 오류는 연결 테스트가
+   * 안내 문구로 바꿔 보여 준다.
+   */
+  private static final String SECURITY_OPTIONS = "sslMode=PREFERRED";
 
-  private static final String GRANT_OPTION = "GRANT OPTION";
+  /** TLS 없는 서버에 공개키 조회 없이 붙을 때 Connector/J 가 내는 오류 문구(접속 실패 안내로 바꾼다). */
+  private static final String PUBLIC_KEY_RETRIEVAL_ERROR = "Public Key Retrieval is not allowed";
+
+  /** TLS 가 꺼진 MySQL 에 공개키 조회 없이 붙을 때 보여 줄 안내(WD-1510 리뷰 후속). */
+  static final String TLS_REQUIRED_MESSAGE =
+      "MySQL 서버에 TLS 가 꺼져 있어 접속할 수 없습니다 — 서버에서 TLS 를 켜 주세요"
+          + "(TLS 없는 공개키 조회는 비밀번호가 노출될 수 있어 허용하지 않습니다)";
+
+  /** 백틱으로 인용된 역할 한 항목 {@code `role`@`host`} (식별자 안의 백틱은 두 번). */
+  private static final String ROLE_ITEM = "`(?:[^`]|``)+`@`(?:[^`]|``)*`";
+
+  /** {@code CURRENT_ROLE()} 결과 형식: {@link #ROLE_ITEM} 을 쉼표로 이은 목록. */
+  private static final Pattern ROLE_LIST =
+      Pattern.compile(ROLE_ITEM + "(?:\\s*,\\s*" + ROLE_ITEM + ")*");
 
   /** {@code SHOW GRANTS} 한 행에서 서버 전역({@code ON *.*}) 권한 목록을 뽑는 정규식. 특정 DB·테이블 대상 권한은 세지 않는다. */
   private static final Pattern GLOBAL_GRANT =
@@ -96,9 +114,7 @@ public final class MysqlBackendDialect implements ExternalBackendDialect {
     return "MySQL JDBC 드라이버가 설치되지 않았습니다";
   }
 
-  /**
-   * MySQL 은 서버에만 붙는다 — 아직 만들지 않은 database 에 붙으면 접속이 실패하고, 권한이 없는 database 를 지정하면 거절되기 때문이다.
-   */
+  /** MySQL 은 서버에만 붙는다 — 아직 만들지 않은 database 에 붙으면 접속이 실패하고, 권한이 없는 database 를 지정하면 거절되기 때문이다. */
   @Override
   public String adminDatabase(String requestedDatabase) {
     return "";
@@ -111,9 +127,9 @@ public final class MysqlBackendDialect implements ExternalBackendDialect {
   }
 
   /**
-   * database 가 비면 서버에만 붙는다({@code jdbc:mysql://host:port/?connectTimeout=10000}) — DBA 연결이 이 형태다.
-   * 드라이버 자체의 접속 제한 시간을 URL 로 건다: 호출자 쪽 {@code Future} 시간 초과만으로는 응답 없는 서버에 붙은 소켓 스레드가
-   * 남기 때문이다.
+   * database 가 비면 서버에만 붙는다({@code jdbc:mysql://host:port/?connectTimeout=10000&sslMode=…}) — DBA
+   * 연결이 이 형태다. 드라이버 자체의 접속 제한 시간을 URL 로 건다: 호출자 쪽 {@code Future} 시간 초과만으로는 응답 없는 서버에 붙은 소켓 스레드가 남기
+   * 때문이다.
    */
   @Override
   public String jdbcUrl(String host, int port, String database) {
@@ -124,7 +140,9 @@ public final class MysqlBackendDialect implements ExternalBackendDialect {
         + "/"
         + database
         + "?connectTimeout="
-        + CONNECT_TIMEOUT_MILLIS;
+        + CONNECT_TIMEOUT_MILLIS
+        + "&"
+        + SECURITY_OPTIONS;
   }
 
   @Override
@@ -145,16 +163,26 @@ public final class MysqlBackendDialect implements ExternalBackendDialect {
 
   @Override
   public List<String> requiredDbaPrivileges() {
-    return REQUIRED_DBA_PRIVILEGES;
+    return MysqlAccountPlan.REQUIRED_DBA_PRIVILEGES;
   }
 
-  /** {@code SHOW GRANTS FOR CURRENT_USER()} 의 각 행에서 서버 전역 권한을 읽는다(역할로 받은 권한은 포함되지 않는다). */
+  /**
+   * DBA 세션의 서버 전역 권한을 {@code SHOW GRANTS} 로 읽는다. 활성 역할이 있으면 {@code USING <역할들>} 로 역할 경유 권한까지 펼쳐 읽는다
+   * — 관리형 MySQL(Cloud SQL 등)은 권한을 역할로 주는 일이 많아, 펼치지 않으면 실제로는 충분한데도 「부족」으로 보고하기 때문이다. 역할 조회·해석이 실패하면
+   * (역할이 없는 MySQL 5.7·형식이 다른 MariaDB 등) 역할 없이 읽는다 — 그런 서버에서 권한 점검 자체를 잃지 않게. {@code SHOW GRANTS} 가
+   * 실패하면 예외를 던지고, 호출자(연결 테스트)가 「권한을 확인하지 못함」으로 다룬다.
+   */
   @Override
   public Set<String> readDbaPrivileges(Connection c) throws SQLException {
+    String showGrants = "SHOW GRANTS FOR CURRENT_USER()";
+    String roles = activeRoles(c);
+    if (roles != null) {
+      showGrants += " USING " + roles;
+    }
     List<String> grantLines = new ArrayList<>();
     try (Statement st = c.createStatement()) {
       st.setQueryTimeout(ExternalBackendDialects.QUERY_TIMEOUT_SECONDS);
-      try (ResultSet rs = st.executeQuery("SHOW GRANTS FOR CURRENT_USER()")) {
+      try (ResultSet rs = st.executeQuery(showGrants)) {
         while (rs.next()) {
           String line = rs.getString(1);
           if (line != null) {
@@ -163,16 +191,43 @@ public final class MysqlBackendDialect implements ExternalBackendDialect {
         }
       }
     }
-    return privilegesFromGrants(grantLines, REQUIRED_DBA_PRIVILEGES);
+    return privilegesFromGrants(grantLines, MysqlAccountPlan.REQUIRED_DBA_PRIVILEGES);
+  }
+
+  /**
+   * 세션의 활성 역할을 {@code SHOW GRANTS … USING} 에 붙일 목록 문자열로 돌려준다. 활성 역할이 없거나 알 수 없으면 null.
+   *
+   * <p>{@code CURRENT_ROLE()} 은 서버가 이미 인용한 {@code `role`@`host`,…} 형식으로 돌려주므로 그대로 쓰되, SQL 에 이어 붙이기
+   * 전에 그 형식이 맞는지 확인한다. 조회가 실패하거나(MySQL 5.7 은 함수가 없어 1305, DB 를 고르지 않은 세션은 1046 등) 형식이 다르면(MariaDB 는
+   * 인용 없는 이름) 역할 없음으로 본다 — 호출자는 역할 없이 {@code SHOW GRANTS} 를 읽는다.
+   */
+  private static String activeRoles(Connection c) {
+    String value;
+    try (Statement st = c.createStatement()) {
+      st.setQueryTimeout(ExternalBackendDialects.QUERY_TIMEOUT_SECONDS);
+      try (ResultSet rs = st.executeQuery("SELECT CURRENT_ROLE()")) {
+        value = rs.next() ? rs.getString(1) : null;
+      }
+    } catch (SQLException e) {
+      return null;
+    }
+    if (value == null) {
+      return null;
+    }
+    String trimmed = value.trim();
+    if (trimmed.isEmpty() || trimmed.equalsIgnoreCase("NONE")) {
+      return null;
+    }
+    // 형식이 맞지 않는 값은 SQL 에 붙이지 않는다(주입 방지) — 역할 없이 읽는다.
+    return ROLE_LIST.matcher(trimmed).matches() ? trimmed : null;
   }
 
   /**
    * {@code SHOW GRANTS} 행들에서 전역 권한 집합을 뽑는다(순수 함수).
    *
-   * <p>{@code ALL PRIVILEGES} 면 {@code GRANT OPTION} 을 뺀 필요 권한 전부를 충족한 것으로 본다 — MySQL 의
-   * {@code ALL} 은 {@code GRANT OPTION} 을 포함하지 않는다. {@code GRANT OPTION} 은 같은 행 끝에
-   * {@code WITH GRANT OPTION} 이 있을 때만 담는다. 개별 권한은 대문자로 쪼개 담는다. {@code ON *.*} 이 아닌 행(특정 DB
-   * 권한·역할 부여)은 무시한다.
+   * <p>{@code ALL PRIVILEGES} 면 {@code GRANT OPTION} 을 뺀 필요 권한 전부를 충족한 것으로 본다 — MySQL 의 {@code ALL}
+   * 은 {@code GRANT OPTION} 을 포함하지 않는다. {@code GRANT OPTION} 은 같은 행 끝에 {@code WITH GRANT OPTION} 이
+   * 있을 때만 담는다. 개별 권한은 대문자로 쪼개 담는다. {@code ON *.*} 이 아닌 행(특정 DB 권한·역할 부여)은 무시한다.
    */
   static Set<String> privilegesFromGrants(List<String> grantLines, List<String> required) {
     Set<String> granted = new HashSet<>();
@@ -186,7 +241,7 @@ public final class MysqlBackendDialect implements ExternalBackendDialect {
         if (name.equals("ALL PRIVILEGES") || name.equals("ALL")) {
           for (String privilege : required) {
             // ALL 은 GRANT OPTION 을 주지 않는다 — 아래 WITH GRANT OPTION 꼬리로만 인정한다.
-            if (!privilege.equals(GRANT_OPTION)) {
+            if (!privilege.equals(MysqlAccountPlan.GRANT_OPTION)) {
               granted.add(privilege);
             }
           }
@@ -195,7 +250,7 @@ public final class MysqlBackendDialect implements ExternalBackendDialect {
         }
       }
       if (WITH_GRANT_OPTION.matcher(line).find()) {
-        granted.add(GRANT_OPTION);
+        granted.add(MysqlAccountPlan.GRANT_OPTION);
       }
     }
     return granted;
@@ -246,6 +301,17 @@ public final class MysqlBackendDialect implements ExternalBackendDialect {
   @Override
   public Optional<String> useSchemaSql(String schemaName) {
     return Optional.empty();
+  }
+
+  /**
+   * Connector/J 의 「Public Key Retrieval is not allowed」는 TLS 가 꺼진 서버에 공개키 조회 없이 붙었다는 뜻이다 — 무엇을 해야
+   * 하는지 알 수 있는 안내로 바꾼다. 그 밖의 문구는 그대로 둔다.
+   */
+  @Override
+  public String describeConnectFailure(String driverMessage) {
+    return driverMessage != null && driverMessage.contains(PUBLIC_KEY_RETRIEVAL_ERROR)
+        ? TLS_REQUIRED_MESSAGE
+        : driverMessage;
   }
 
   @Override

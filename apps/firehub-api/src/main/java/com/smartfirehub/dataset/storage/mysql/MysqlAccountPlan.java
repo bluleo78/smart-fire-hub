@@ -8,6 +8,7 @@ import com.smartfirehub.dataset.storage.tibero.ProvisioningStep;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * 테넌트 한 개의 MySQL 계정(소유·읽기 전용·Python 슬롯) 생성 계획(WD-1510).
@@ -23,10 +24,50 @@ public final class MysqlAccountPlan implements ExternalAccountPlan {
   private static final int MAX_USERNAME_LENGTH = 32;
 
   /**
+   * {@code GRANT ALL PRIVILEGES ON `db`.*} 가 넘기는 database 수준 권한 전부(MySQL 8.4 기준, {@code GRANT
+   * OPTION} 제외). 권한을 넘기는 계정은 넘길 권한을 모두 가지고 있어야 하므로, DBA 가 이 목록을 전부(+ {@code GRANT OPTION}) 가졌는지가
+   * 「소유 계정 권한 부여」가 성공할 조건이다. {@code CREATE}·{@code DROP} 은 {@code CREATE/DROP DATABASE}(생성·보상),
+   * {@code SELECT} 는 사전 확인의 {@code mysql.user} 조회를 겸한다.
+   */
+  static final List<String> OWNER_DATABASE_PRIVILEGES =
+      List.of(
+          "ALTER",
+          "ALTER ROUTINE",
+          "CREATE",
+          "CREATE ROUTINE",
+          "CREATE TEMPORARY TABLES",
+          "CREATE VIEW",
+          "DELETE",
+          "DROP",
+          "EVENT",
+          "EXECUTE",
+          "INDEX",
+          "INSERT",
+          "LOCK TABLES",
+          "REFERENCES",
+          "SELECT",
+          "SHOW VIEW",
+          "TRIGGER",
+          "UPDATE");
+
+  /** MySQL 권한 이름 {@code GRANT OPTION} — 필수 권한 목록·부여 SQL·SHOW GRANTS 해석이 같은 문자열을 쓴다. */
+  static final String GRANT_OPTION = "GRANT OPTION";
+
+  /**
+   * 이 계획의 프로비저닝·보상·사전 확인이 실제로 쓰는 DBA 전역 권한 — 연결 테스트가 같은 근원으로 점검한다. {@code CREATE USER}(계정 생성·{@code
+   * DROP USER} 보상), {@link #OWNER_DATABASE_PRIVILEGES}({@code CREATE/DROP DATABASE}·{@code GRANT
+   * ALL}·{@code mysql.user} 조회), {@code GRANT OPTION}({@code WITH GRANT OPTION} 부여).
+   */
+  public static final List<String> REQUIRED_DBA_PRIVILEGES =
+      Stream.of(List.of("CREATE USER"), OWNER_DATABASE_PRIVILEGES, List.of(GRANT_OPTION))
+          .flatMap(List::stream)
+          .toList();
+
+  /**
    * 비밀번호 규칙. {@link #str} 이 이스케이프 없이 작은따옴표로 감싸므로 영문·숫자와 생성기의 특수문자({@link
    * DataStorePasswordGenerator#MYSQL_SPECIALS}) 밖의 문자(따옴표·백슬래시·백틱·공백 등)는 거부한다. 특수문자는 MySQL {@code
-   * validate_password} 가 요구해 허용한다. 허용 집합을 생성기와 한 곳에서 가져와 둘이 어긋나지 않게 하고, 문자 클래스 안에서 의미가 있는
-   * 문자({@code -} 등)는 하나씩 이스케이프해 넣는다.
+   * validate_password} 가 요구해 허용한다. 허용 집합을 생성기와 한 곳에서 가져와 둘이 어긋나지 않게 하고, 문자 클래스 안에서 의미가 있는 문자({@code
+   * -} 등)는 하나씩 이스케이프해 넣는다.
    */
   private static final Pattern PASSWORD =
       Pattern.compile(
@@ -116,7 +157,12 @@ public final class MysqlAccountPlan implements ExternalAccountPlan {
         steps.add(
             new ProvisioningStep(
                 u + " 권한 부여",
-                "GRANT ALL PRIVILEGES ON " + id(u) + ".* TO " + str(u) + "@'%' WITH GRANT OPTION",
+                "GRANT ALL PRIVILEGES ON "
+                    + id(u)
+                    + ".* TO "
+                    + str(u)
+                    + "@'%' WITH "
+                    + GRANT_OPTION,
                 null));
       } else {
         steps.add(new ProvisioningStep(u + " 계정 생성", createUser, u));
