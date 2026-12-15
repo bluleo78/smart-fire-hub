@@ -242,6 +242,9 @@ function CreateEntityTypeForm({
   const [description, setDescription] = useState('');
   const [naming, setNaming] = useState('');
   const [resolution, setResolution] = useState<'embedding' | 'exact'>('embedding');
+  // WD-1546: 검증 실패 때 오류 칸으로 초점을 옮기기 위한 참조 — 옮기지 않으면 초점이 「타입 만들기」 버튼에
+  // 남아 키보드·스크린리더 사용자가 고칠 칸을 Tab 으로 찾아야 한다(OntologyCreateDialog WD-818과 같은 까닭).
+  const nameInputRef = useRef<HTMLInputElement>(null);
   const [nameError, setNameError] = useState<string | null>(null);
   // 제출 중 버튼을 잠근다(RelationInspector M-5와 동일한 이유) — 연타 시 같은 이름으로 두 번
   // POST되면 두 번째는 첫 번째가 만든 타입과 이름이 충돌해 400이 뜬다.
@@ -255,6 +258,9 @@ function CreateEntityTypeForm({
     const error = validateEntityTypeName(trimmedType, existingTypeNames);
     if (error) {
       setNameError(error);
+      // WD-1546: 포커스는 이 검증 실패 분기 안에서만 — onCreateRequestStart() 이후(서버 통신·WD-1384 부모
+      // 초점 복구)에서는 절대 건드리지 않는다.
+      nameInputRef.current?.focus();
       return;
     }
     // 제출 버튼이 disabled 되기 전 순간에만 인스펙터 안 초점을 읽을 수 있다(WD-1384) — setSubmitting(true)
@@ -303,6 +309,7 @@ function CreateEntityTypeForm({
           </Label>
           <Input
             id="new-entity-type-name"
+            ref={nameInputRef}
             aria-required="true"
             maxLength={ONTOLOGY_NAME_MAX_LENGTH}
             aria-invalid={nameError ? true : undefined}
@@ -313,8 +320,10 @@ function CreateEntityTypeForm({
               setNameError(null);
             }}
           />
+          {/* WD-1546: role="alert" 라이브 리전 — 등장 즉시 스크린리더가 오류를 낭독한다
+              (RelationInspector 관계 만들기 폼 274행과 같은 방식). */}
           {nameError && (
-            <p id={errorId} className="text-xs text-destructive">
+            <p id={errorId} role="alert" className="text-xs text-destructive">
               {nameError}
             </p>
           )}

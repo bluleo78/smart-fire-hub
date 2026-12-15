@@ -298,17 +298,25 @@ describe('온톨로지 편집기 — 새 타입 만들기', () => {
     expect(input).toHaveAttribute('aria-invalid', 'true');
     const errorId = input.getAttribute('aria-describedby');
     expect(errorId).toBeTruthy();
-    expect(document.getElementById(errorId!)).toHaveTextContent('타입 이름을 입력하세요.');
+    const error = document.getElementById(errorId!);
+    expect(error).toHaveTextContent('타입 이름을 입력하세요.');
+    // WD-1546: 제출 버튼에 초점이 남지 않고 오류 칸으로 옮겨지고, 오류 문구는 라이브 리전으로 즉시 낭독된다
+    expect(input).toHaveFocus();
+    expect(error).toHaveAttribute('role', 'alert');
     await expectNoRequest(post.requests);
   });
 
-  it('이미 존재하는 타입 이름으로 추가를 시도하면 로컬에서 막힌다', async () => {
+  it('이미 존재하는 타입 이름으로 추가를 시도하면 로컬에서 막히고 오류 칸으로 포커스·낭독이 간다', async () => {
     const post = captureOntologyWrite('post', ENTITY_POST, { body: createEntityTypeMutation(SENSOR) });
     const { user } = await openEditMode([post.handler]);
     await user.click(screen.getByRole('button', { name: '타입 추가' }));
     await fill(user, field('타입 이름'), 'Incident');
     await user.click(screen.getByRole('button', { name: '타입 만들기' }));
+    const input = field('타입 이름');
     expect(await screen.findByText('이미 존재하는 타입입니다: Incident')).toBeInTheDocument();
+    // WD-1546: 중복 이름 같은 다른 검증 오류도 초점 이동·라이브 리전 낭독으로 나온다
+    expect(input).toHaveFocus();
+    expect(document.getElementById(input.getAttribute('aria-describedby')!)).toHaveAttribute('role', 'alert');
     await expectNoRequest(post.requests);
   });
 
