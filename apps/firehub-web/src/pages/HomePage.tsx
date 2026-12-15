@@ -25,6 +25,7 @@ import { useDashboards } from '../hooks/queries/useAnalytics';
 import {
   useAttentionItems,
   useDashboardStats,
+  useRefreshHomeOnHealthChange,
   useSystemHealth,
 } from '../hooks/queries/useDashboard';
 import { useDatasetPermissions, useDatasets } from '../hooks/queries/useDatasets';
@@ -90,6 +91,8 @@ export default function HomePage() {
     isError: isHealthError,
     refetch: refetchHealth,
   } = useSystemHealth();
+  // 건강 총계가 바뀌면 최근 데이터셋·활동 피드·통계도 함께 다시 불러와 수치 어긋남을 막는다 (WD-1564)
+  useRefreshHomeOnHealthChange(health);
   const {
     data: stats,
     isError: isStatsError,

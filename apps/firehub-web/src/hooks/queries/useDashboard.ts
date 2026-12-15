@@ -1,11 +1,23 @@
-import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useRef } from 'react';
 
 import { dashboardApi } from '../../api/dashboard';
-import type { ActivityFeedParams, ActivityFeedResponse, ActivityItem } from '../../types/dashboard';
+import type {
+  ActivityFeedParams,
+  ActivityFeedResponse,
+  ActivityItem,
+  SystemHealthResponse,
+} from '../../types/dashboard';
+import { DATASET_LIST_KEY } from './useDatasets';
+
+/** 홈 통계(최근 임포트·실행) 쿼리 키 — 무효화하는 곳(건강 총계 동기화)과 같은 키를 쓰게 내보낸다 (WD-1564) */
+export const DASHBOARD_STATS_KEY = ['dashboard', 'stats'] as const;
+/** 활동 피드 쿼리 키 접두 — 필터·크기 조건이 뒤에 붙으므로 무효화는 이 접두로 한다 (WD-1564) */
+export const DASHBOARD_ACTIVITY_KEY = ['dashboard', 'activity'] as const;
 
 export function useDashboardStats() {
   return useQuery({
-    queryKey: ['dashboard', 'stats'],
+    queryKey: DASHBOARD_STATS_KEY,
     queryFn: () => dashboardApi.getStats().then(r => r.data),
   });
 }
@@ -16,6 +28,42 @@ export function useSystemHealth() {
     queryFn: () => dashboardApi.getHealth().then(r => r.data),
     refetchInterval: 60_000,
   });
+}
+
+/**
+ * 시스템 건강 총계(데이터셋·파이프라인)가 바뀌면 같은 홈 화면의 연관 조회를 함께 무효화한다 (WD-1564).
+ *
+ * - 왜: 건강 조회만 60초 폴링이라, 그사이 데이터셋이 생기거나 지워지면 건강 카드만 새 수치를 보이고
+ *   최근 데이터셋 목록·활동 피드·통계는 옛 값으로 남아 한 화면에서 수치가 어긋난다.
+ * - 건강 총계를 목록 총계와 직접 비교하지 않는다(정의가 달라 무한 재조회 위험) — 건강 응답의 직전 값과만 비교한다.
+ * - 첫 응답에서는 무효화하지 않는다(ref 가 비어 있음). 총계가 같으면 요청 0 — 조회 실패로 이전 data 가
+ *   유지되는 동안에도 값이 같아 무효화되지 않는다.
+ */
+export function useRefreshHomeOnHealthChange(health: SystemHealthResponse | undefined): void {
+  const queryClient = useQueryClient();
+  const previousTotals = useRef<{ datasets: number; pipelines: number } | null>(null);
+
+  useEffect(() => {
+    if (!health) return;
+    const totals = {
+      datasets: health.datasetHealth.total,
+      pipelines: health.pipelineHealth.total,
+    };
+    const previous = previousTotals.current;
+    previousTotals.current = totals;
+    if (!previous) return;
+    const datasetsChanged = previous.datasets !== totals.datasets;
+    const pipelinesChanged = previous.pipelines !== totals.pipelines;
+    if (!datasetsChanged && !pipelinesChanged) return;
+    // cancelRefetch: false — 홈에 다시 들어와 마운트 조회가 이미 진행 중이면 그 요청을 끊고 다시 보내지 않고 그대로 쓴다
+    // (캐시된 옛 건강 응답 뒤에 새 응답이 오면 같은 순간 마운트 조회와 겹쳐 같은 요청이 두 번 나가던 것을 막는다)
+    const options = { cancelRefetch: false };
+    // 데이터셋 목록은 데이터셋 총계가 바뀔 때만 — 파이프라인만 바뀌었으면 데이터셋 수치는 그대로다
+    if (datasetsChanged) void queryClient.invalidateQueries({ queryKey: DATASET_LIST_KEY }, options);
+    // 활동 피드·통계(최근 임포트·실행)는 데이터셋·파이프라인 어느 쪽 변화도 담으므로 함께 다시 불러온다
+    void queryClient.invalidateQueries({ queryKey: DASHBOARD_ACTIVITY_KEY }, options);
+    void queryClient.invalidateQueries({ queryKey: DASHBOARD_STATS_KEY }, options);
+  }, [health, queryClient]);
 }
 
 export function useAttentionItems() {
@@ -40,7 +88,7 @@ export function useAttentionItems() {
 export function useActivityFeed(params: Omit<ActivityFeedParams, 'page'>) {
   const size = params.size ?? 20;
   return useInfiniteQuery({
-    queryKey: ['dashboard', 'activity', { type: params.type, severity: params.severity, size }],
+    queryKey: [...DASHBOARD_ACTIVITY_KEY, { type: params.type, severity: params.severity, size }],
     queryFn: ({ pageParam }) =>
       dashboardApi
         .getActivity({ ...params, page: pageParam, size })
