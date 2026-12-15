@@ -2,6 +2,7 @@ package com.smartfirehub.pipeline.service.executor;
 
 import com.smartfirehub.apiconnection.service.AuthQueryMasker;
 import com.smartfirehub.global.exception.ExternalServiceException;
+import com.smartfirehub.global.util.AppJsonWebClients;
 import java.net.URI;
 import java.time.Duration;
 import java.util.Locale;
@@ -170,6 +171,21 @@ public final class RedirectFollower {
    * 내부 IP)에 막힌다. 예전처럼 {@code HttpClient.create()} 를 직접 쓰면 홉마다 validateUrl 을 해도 접속 때 다시 해석한 내부 IP 로
    * 나갈 수 있어, 팩토리를 인자로 받아 우회 경로를 없앤다.
    */
+  /**
+   * {@link #withoutAutoRedirect(WebClient.Builder, SsrfSafeHttpClientFactory)} 에 응답 크기 한도(MB)를 코덱
+   * 상한으로 건 빌더(WD-1572) — 실행(ApiCallExecutor)과 미리보기(ApiCallPreviewService)가 같은 한도 클라이언트를 쓰도록 한 곳에서
+   * 만든다. 넘으면 WebClient 가 DataBufferLimitException 을 낸다. MB→바이트는 long 으로 계산해 int 로 줄인다(int 곱셈은
+   * 2048MB 부터 음수로 넘친다, WD-810). 교환 전략을 새로 끼우면 코덱이 기본값으로 바뀌므로 앱 매퍼와 같은 공유 코덱 팩토리로 만든다(WD-793).
+   */
+  public static WebClient.Builder withoutAutoRedirect(
+      WebClient.Builder builder,
+      SsrfSafeHttpClientFactory httpClientFactory,
+      int maxResponseSizeMb) {
+    int maxInMemoryBytes = Math.toIntExact((long) maxResponseSizeMb * 1024 * 1024);
+    return withoutAutoRedirect(builder, httpClientFactory)
+        .exchangeStrategies(AppJsonWebClients.exchangeStrategies(maxInMemoryBytes));
+  }
+
   public static WebClient.Builder withoutAutoRedirect(
       WebClient.Builder builder, SsrfSafeHttpClientFactory httpClientFactory) {
     return builder

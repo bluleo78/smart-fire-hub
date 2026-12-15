@@ -7,7 +7,7 @@
 import { screen } from '@testing-library/react';
 import { http, type HttpHandler, HttpResponse } from 'msw';
 import { useState } from 'react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/test/renderScreen';
 import type { ApiConnectionSelectable } from '@/types/api-connection';
@@ -26,10 +26,10 @@ const connection: ApiConnectionSelectable = {
  * 연결 모드(apiConnectionId 설정)로 그린다 — 연결 목록(selectable)을 MSW 로 응답한다.
  * @param opts.extraHandlers 시험이 더 얹는 핸들러(미리보기 호출 횟수를 세는 것 등)
  */
-function renderSaved(opts: { path?: string; readOnly?: boolean; extraHandlers?: HttpHandler[] } = {}) {
+function renderSaved(opts: { path?: string; readOnly?: boolean; extraHandlers?: HttpHandler[]; extraConfig?: Record<string, unknown> } = {}) {
   return renderScreen(
     <ApiCallStepConfig
-      apiConfig={{ path: opts.path ?? '' }}
+      apiConfig={{ path: opts.path ?? '', ...opts.extraConfig }}
       apiConnectionId={connection.id}
       onChange={() => {}}
       onConnectionChange={() => {}}
@@ -88,6 +88,37 @@ describe('ApiCallStepConfig 연결 모드 추가 경로 (WD-1465)', () => {
 
     expect(await screen.findByText(API_PATH_REQUIRED_MESSAGE)).toBeInTheDocument();
     expect(previewCalls).toBe(0);
+  });
+});
+
+describe('ApiCallStepConfig 테스트 호출이 스텝 응답 크기 한도를 보낸다 (WD-1572)', () => {
+  /** 미리보기 요청 본문을 모아 둔다 — 서버가 실행과 같은 한도를 쓰려면 편집기가 스텝 한도를 알려야 한다 */
+  async function clickPreview(extraConfig?: Record<string, unknown>) {
+    const bodies: Record<string, unknown>[] = [];
+    const { user } = renderSaved({
+      path: '/todos',
+      extraConfig,
+      extraHandlers: [
+        http.post('/api/v1/pipelines/api-call/preview', async ({ request }) => {
+          bodies.push((await request.json()) as Record<string, unknown>);
+          return HttpResponse.json({ success: true, rawJson: null, rows: [], columns: [], totalExtractedRows: 0, errorMessage: null });
+        }),
+      ],
+    });
+    await screen.findByRole('textbox', { name: /추가 경로/ });
+    await user.click(screen.getByRole('button', { name: /테스트 호출/ }));
+    await vi.waitFor(() => expect(bodies.length).toBeGreaterThan(0));
+    return bodies[0];
+  }
+
+  it('스텝에 저장된 maxResponseSizeMb 를 요청 본문에 싣는다', async () => {
+    const body = await clickPreview({ maxResponseSizeMb: 25 });
+    expect(body.maxResponseSizeMb).toBe(25);
+  });
+
+  it('값이 없으면 키를 넣지 않는다(서버 기본 한도 사용)', async () => {
+    const body = await clickPreview();
+    expect(body).not.toHaveProperty('maxResponseSizeMb');
   });
 });
 

@@ -7,7 +7,6 @@ import com.smartfirehub.apiconnection.service.UrlUtils;
 import com.smartfirehub.dataset.service.DataTableRowService;
 import com.smartfirehub.dataset.service.DataTableService;
 import com.smartfirehub.dataset.service.DatasetDataWriteLock;
-import com.smartfirehub.global.util.AppJsonWebClients;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -17,7 +16,6 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.io.buffer.DataBufferLimitException;
 import org.springframework.stereotype.Service;
-import org.springframework.web.reactive.function.client.ExchangeStrategies;
 import org.springframework.web.reactive.function.client.WebClient;
 
 /**
@@ -537,13 +535,10 @@ public class ApiCallExecutor {
    * 쓴다(WD-693) — 응답 크기 제한이 다른 파이프라인이 동시에 돌아도 서로의 코덱 설정을 덮어쓰지 않는다.
    */
   private WebClient noRedirectClient(int maxResponseSizeMb) {
-    // execute() 가 한도 범위(1~2047MB)를 먼저 보장한다 — 여기서는 다시 검사하지 않는다.
-    // WD-810: MB→바이트를 long 으로 계산한 뒤 int 로 줄인다 — int 곱셈은 2048MB 부터 조용히 넘쳐 음수 한도가 된다(넘치면 예외).
-    int maxInMemoryBytes = Math.toIntExact((long) maxResponseSizeMb * 1024 * 1024);
-    // 교환 전략을 새로 끼우면 주입 빌더의 코덱이 기본값으로 바뀌므로, 앱 매퍼와 같은 공유 코덱 팩토리로 만든다(WD-793).
-    ExchangeStrategies exchangeStrategies = AppJsonWebClients.exchangeStrategies(maxInMemoryBytes);
-    return RedirectFollower.withoutAutoRedirect(webClientBuilder, ssrfSafeHttpClientFactory)
-        .exchangeStrategies(exchangeStrategies)
+    // execute() 가 한도 범위(1~2047MB)를 먼저 보장한다 — 여기서는 다시 검사하지 않는다. MB→바이트 계산(WD-810)·공유 코덱(WD-793)은
+    // 미리보기와 같은 RedirectFollower 오버로드 한 곳에서 한다(WD-1572).
+    return RedirectFollower.withoutAutoRedirect(
+            webClientBuilder, ssrfSafeHttpClientFactory, maxResponseSizeMb)
         .build();
   }
 

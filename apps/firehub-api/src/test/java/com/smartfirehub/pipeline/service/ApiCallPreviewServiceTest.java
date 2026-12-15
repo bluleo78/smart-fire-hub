@@ -122,7 +122,7 @@ class ApiCallPreviewServiceTest {
 
     return service.preview(
         new ApiCallPreviewRequest(
-            baseUrl() + "/test", "GET", null, null, null, dataPath, null, null, null, 5000));
+            baseUrl() + "/test", "GET", null, null, null, dataPath, null, null, null, 5000, null));
   }
 
   /** rawJson truncate 검증 전용 헬퍼. 응답 바디는 배열로 감싸고 dataPath="$"를 사용한다. */
@@ -153,7 +153,8 @@ class ApiCallPreviewServiceTest {
             null,
             null,
             null,
-            5000));
+            5000,
+            null));
   }
 
   // =========================================================================
@@ -289,7 +290,8 @@ class ApiCallPreviewServiceTest {
                         "age", "age", "INTEGER", null, null)),
                 null,
                 null,
-                5000));
+                5000,
+                null));
 
     assertThat(response.success()).isTrue();
     assertThat(response.errorMessage()).isNull();
@@ -313,7 +315,7 @@ class ApiCallPreviewServiceTest {
                         "[{\"id\":1,\"name\":\"a\",\"tags\":[\"x\"]},{\"id\":2,\"extra\":true}]")));
     return service.preview(
         new ApiCallPreviewRequest(
-            baseUrl() + "/raw", "GET", null, null, null, "$", mappings, null, null, 5000));
+            baseUrl() + "/raw", "GET", null, null, null, "$", mappings, null, null, 5000, null));
   }
 
   private void assertRawRows(ApiCallPreviewResponse response) {
@@ -378,7 +380,7 @@ class ApiCallPreviewServiceTest {
     var response =
         service.preview(
             new ApiCallPreviewRequest(
-                "/roles", "GET", null, null, null, "$", null, 23L, null, 5000));
+                "/roles", "GET", null, null, null, "$", null, 23L, null, 5000, null));
 
     assertThat(response.success()).isTrue();
     assertThat(response.rows().get(0))
@@ -404,7 +406,7 @@ class ApiCallPreviewServiceTest {
     var response =
         service.preview(
             new ApiCallPreviewRequest(
-                "/nestedpw", "GET", null, null, null, "$", null, 23L, null, 5000));
+                "/nestedpw", "GET", null, null, null, "$", null, 23L, null, 5000, null));
 
     assertThat(response.success()).isTrue();
     String user = (String) response.rows().get(0).get("user");
@@ -434,7 +436,7 @@ class ApiCallPreviewServiceTest {
     var response =
         service.preview(
             new ApiCallPreviewRequest(
-                "/echopw", "GET", null, null, null, "$", null, 23L, null, 5000));
+                "/echopw", "GET", null, null, null, "$", null, 23L, null, 5000, null));
 
     assertThat(response.success()).isTrue();
     String data = (String) response.rows().get(0).get("data");
@@ -457,7 +459,17 @@ class ApiCallPreviewServiceTest {
     var response =
         service.preview(
             new ApiCallPreviewRequest(
-                baseUrl() + "/bigNested", "GET", null, null, null, "$", null, null, null, 5000));
+                baseUrl() + "/bigNested",
+                "GET",
+                null,
+                null,
+                null,
+                "$",
+                null,
+                null,
+                null,
+                5000,
+                null));
 
     assertThat(response.success()).isTrue();
     String cell = (String) response.rows().get(0).get("items");
@@ -483,7 +495,7 @@ class ApiCallPreviewServiceTest {
     var response =
         service.preview(
             new ApiCallPreviewRequest(
-                "/numsub", "GET", null, null, null, "$", null, 23L, null, 5000));
+                "/numsub", "GET", null, null, null, "$", null, 23L, null, 5000, null));
 
     assertThat(response.success()).isTrue();
     assertThat(response.rows().get(0).get("n")).isInstanceOf(String.class);
@@ -516,7 +528,8 @@ class ApiCallPreviewServiceTest {
                         "", "t", "TIMESTAMP", "yyyy-MM-dd{", null)),
                 null,
                 null,
-                5000));
+                5000,
+                null));
 
     assertThat(response.success()).isFalse();
     assertThat(response.errorMessage()).isNotBlank();
@@ -548,7 +561,8 @@ class ApiCallPreviewServiceTest {
                         "", "t", "TIMESTAMP", null, "Not/AZone")),
                 null,
                 null,
-                5000));
+                5000,
+                null));
 
     assertThat(response.success()).isFalse();
     assertThat(response.errorMessage()).isNotBlank();
@@ -579,7 +593,8 @@ class ApiCallPreviewServiceTest {
                         "", "t", "TIMESTAMP", "yyyy-MM-dd HH:mm:ss", "Asia/Seoul")),
                 null,
                 null,
-                5000));
+                5000,
+                null));
 
     assertThat(response.success()).isTrue();
     assertThat(response.rows().get(0)).containsEntry("id", 1);
@@ -624,7 +639,8 @@ class ApiCallPreviewServiceTest {
                     new ApiCallPreviewRequest.FieldMappingPreview("nul", "nul", null, null, null)),
                 23L,
                 null,
-                5000));
+                5000,
+                null));
 
     assertThat(response.success()).isTrue();
     var row = response.rows().get(0);
@@ -663,7 +679,8 @@ class ApiCallPreviewServiceTest {
                     new ApiCallPreviewRequest.FieldMappingPreview(null, "x", null, null, null)),
                 null,
                 null,
-                5000));
+                5000,
+                null));
 
     assertThat(response.success()).isTrue();
     assertThat(response.columns()).containsExactly("pk");
@@ -698,7 +715,8 @@ class ApiCallPreviewServiceTest {
                         "", "z", "TIMESTAMP", "yyyy-MM-dd{", null)),
                 null,
                 null,
-                5000));
+                5000,
+                null));
 
     assertThat(response.success()).isTrue();
     assertThat(response.rows()).isEmpty();
@@ -764,7 +782,8 @@ class ApiCallPreviewServiceTest {
                     new ApiCallPreviewRequest.FieldMappingPreview(null, "x", null, null, null)),
                 null,
                 null,
-                5000));
+                5000,
+                null));
 
     assertThat(response.success()).isFalse();
   }
@@ -792,7 +811,8 @@ class ApiCallPreviewServiceTest {
                 List.of(new ApiCallPreviewRequest.FieldMappingPreview("s", "s", null, null, null)),
                 null,
                 null,
-                5000));
+                5000,
+                null));
 
     assertThat(response.success()).isTrue();
     assertThat((String) response.rows().get(0).get("s")).hasSize(501).endsWith("…");
@@ -813,7 +833,8 @@ class ApiCallPreviewServiceTest {
             .map(f -> new ApiCallPreviewRequest.FieldMappingPreview(f, f, type, null, null))
             .toList();
     return service.preview(
-        new ApiCallPreviewRequest(path, "GET", null, null, null, "$", mappings, 23L, null, 5000));
+        new ApiCallPreviewRequest(
+            path, "GET", null, null, null, "$", mappings, 23L, null, 5000, null));
   }
 
   /** WD-1008 반려: 매핑 모드에서 숫자로 돌아온 비밀번호(123456)도 가린다 — 타입 없음·INTEGER·DECIMAL 모두. */
@@ -873,7 +894,8 @@ class ApiCallPreviewServiceTest {
                     new ApiCallPreviewRequest.FieldMappingPreview("big", "big", null, null, null)),
                 null,
                 null,
-                5000));
+                5000,
+                null));
 
     assertThat(response.success()).isTrue();
     Object big = response.rows().get(0).get("big");
@@ -925,7 +947,8 @@ class ApiCallPreviewServiceTest {
                         "at", "t", "TIMESTAMP", "yyyy-MM-dd{", null)),
                 null,
                 null,
-                5000));
+                5000,
+                null));
 
     assertThat(response.success()).isFalse();
     assertThat(response.errorMessage()).isNotBlank();
@@ -949,7 +972,7 @@ class ApiCallPreviewServiceTest {
     var response =
         service.preview(
             new ApiCallPreviewRequest(
-                "/bigdec", "GET", null, null, null, "$", null, 23L, null, 5000));
+                "/bigdec", "GET", null, null, null, "$", null, 23L, null, 5000, null));
 
     assertThat(response.success()).isTrue();
     assertThat(response.rows().get(0).get("amount")).isEqualTo("12****.9");
@@ -970,7 +993,17 @@ class ApiCallPreviewServiceTest {
     var response =
         service.preview(
             new ApiCallPreviewRequest(
-                baseUrl() + "/plaindec", "GET", null, null, null, "$", null, null, null, 5000));
+                baseUrl() + "/plaindec",
+                "GET",
+                null,
+                null,
+                null,
+                "$",
+                null,
+                null,
+                null,
+                5000,
+                null));
 
     assertThat(response.rows().get(0).get("v")).isInstanceOf(Number.class);
     assertThat(((Number) response.rows().get(0).get("v")).doubleValue()).isEqualTo(1.5);
@@ -995,7 +1028,17 @@ class ApiCallPreviewServiceTest {
     var response =
         service.preview(
             new ApiCallPreviewRequest(
-                baseUrl() + "/biglimits", "GET", null, null, null, "$", null, null, null, 5000));
+                baseUrl() + "/biglimits",
+                "GET",
+                null,
+                null,
+                null,
+                "$",
+                null,
+                null,
+                null,
+                5000,
+                null));
 
     assertThat(response.success()).isTrue();
     assertThat(response.columns()).containsExactly("id", "big");
@@ -1030,7 +1073,8 @@ class ApiCallPreviewServiceTest {
                 List.of(new ApiCallPreviewRequest.FieldMappingPreview("", "c", "TEXT", null, null)),
                 null,
                 null,
-                5000));
+                5000,
+                null));
 
     assertThat(response.success()).isTrue();
     assertThat(response.columns()).containsExactly("id");
@@ -1054,7 +1098,7 @@ class ApiCallPreviewServiceTest {
     var response =
         service.preview(
             new ApiCallPreviewRequest(
-                "/numpw", "GET", null, null, null, "$", null, 23L, null, 5000));
+                "/numpw", "GET", null, null, null, "$", null, 23L, null, 5000, null));
 
     assertThat(response.success()).isTrue();
     assertThat(response.rows().get(0)).containsEntry("pin", "****").containsEntry("id", 1);
@@ -1078,7 +1122,7 @@ class ApiCallPreviewServiceTest {
     var response =
         service.preview(
             new ApiCallPreviewRequest(
-                "/pwkey", "GET", null, null, null, "$", null, 23L, null, 5000));
+                "/pwkey", "GET", null, null, null, "$", null, 23L, null, 5000, null));
 
     assertThat(response.success()).isTrue();
     // WD-947 리뷰: 비밀번호를 품은 키는 가려 두지 않고 열·행에서 뺀다(가린 이름 「****」 는 매핑할 수 없다).
@@ -1106,7 +1150,7 @@ class ApiCallPreviewServiceTest {
     var response =
         service.preview(
             new ApiCallPreviewRequest(
-                "/pwsubkey", "GET", null, null, null, "$", null, 23L, null, 5000));
+                "/pwsubkey", "GET", null, null, null, "$", null, 23L, null, 5000, null));
 
     assertThat(response.success()).isTrue();
     assertThat(response.columns()).containsExactly("id");
@@ -1150,7 +1194,7 @@ class ApiCallPreviewServiceTest {
     var mixed =
         service.preview(
             new ApiCallPreviewRequest(
-                baseUrl() + "/mixed", "GET", null, null, null, "$", null, null, null, 5000));
+                baseUrl() + "/mixed", "GET", null, null, null, "$", null, null, null, 5000, null));
     assertThat(mixed.success()).isTrue();
     assertThat(mixed.totalExtractedRows()).isEqualTo(3);
     assertThat(mixed.rows()).hasSize(1);
@@ -1169,7 +1213,17 @@ class ApiCallPreviewServiceTest {
     var scalars =
         service.preview(
             new ApiCallPreviewRequest(
-                baseUrl() + "/scalars", "GET", null, null, null, "$", null, null, null, 5000));
+                baseUrl() + "/scalars",
+                "GET",
+                null,
+                null,
+                null,
+                "$",
+                null,
+                null,
+                null,
+                5000,
+                null));
     assertThat(scalars.success()).isTrue();
     assertThat(scalars.totalExtractedRows()).isEqualTo(2);
     assertThat(scalars.rows()).isEmpty();
@@ -1191,7 +1245,17 @@ class ApiCallPreviewServiceTest {
     var response =
         service.preview(
             new ApiCallPreviewRequest(
-                baseUrl() + "/manyCols3", "GET", null, null, null, "$", null, null, null, 5000));
+                baseUrl() + "/manyCols3",
+                "GET",
+                null,
+                null,
+                null,
+                "$",
+                null,
+                null,
+                null,
+                5000,
+                null));
 
     assertThat(response.success()).isTrue();
     assertThat(response.columns()).hasSize(100);
@@ -1213,7 +1277,17 @@ class ApiCallPreviewServiceTest {
     var response =
         service.preview(
             new ApiCallPreviewRequest(
-                baseUrl() + "/bigScalar", "GET", null, null, null, "$", null, null, null, 5000));
+                baseUrl() + "/bigScalar",
+                "GET",
+                null,
+                null,
+                null,
+                "$",
+                null,
+                null,
+                null,
+                5000,
+                null));
 
     assertThat(response.success()).isTrue();
     String blob = (String) response.rows().get(0).get("blob");
@@ -1234,7 +1308,17 @@ class ApiCallPreviewServiceTest {
     var response =
         service.preview(
             new ApiCallPreviewRequest(
-                baseUrl() + "/manyCols", "GET", null, null, null, "$", null, null, null, 5000));
+                baseUrl() + "/manyCols",
+                "GET",
+                null,
+                null,
+                null,
+                "$",
+                null,
+                null,
+                null,
+                5000,
+                null));
 
     assertThat(response.success()).isTrue();
     assertThat(response.columns()).hasSize(100);
@@ -1255,7 +1339,17 @@ class ApiCallPreviewServiceTest {
     var response =
         service.preview(
             new ApiCallPreviewRequest(
-                baseUrl() + "/manyCols2", "GET", null, null, null, "$", null, null, null, 5000));
+                baseUrl() + "/manyCols2",
+                "GET",
+                null,
+                null,
+                null,
+                "$",
+                null,
+                null,
+                null,
+                5000,
+                null));
 
     assertThat(response.success()).isTrue();
     assertThat(response.rows().get(0)).hasSize(100);
@@ -1296,7 +1390,8 @@ class ApiCallPreviewServiceTest {
                 null,
                 null,
                 null,
-                5000));
+                5000,
+                null));
 
     assertThat(response.success()).isTrue();
     assertThat(response.totalExtractedRows()).isEqualTo(2);
@@ -1323,7 +1418,7 @@ class ApiCallPreviewServiceTest {
     ApiCallPreviewResponse response =
         service.preview(
             new ApiCallPreviewRequest(
-                baseUrl() + "/many", "GET", null, null, null, "$", null, null, null, 5000));
+                baseUrl() + "/many", "GET", null, null, null, "$", null, null, null, 5000, null));
 
     assertThat(response.success()).isTrue();
     assertThat(response.rows()).hasSize(5); // MAX_PREVIEW_ROWS 제한
@@ -1353,7 +1448,8 @@ class ApiCallPreviewServiceTest {
                 null,
                 null,
                 null,
-                5000));
+                5000,
+                null));
 
     assertThat(response.success()).isTrue();
     assertThat(response.errorMessage()).isNull();
@@ -1365,7 +1461,17 @@ class ApiCallPreviewServiceTest {
     ApiCallPreviewResponse response =
         service.preview(
             new ApiCallPreviewRequest(
-                baseUrl() + "/put-endpoint", "put", null, null, "{}", "$", null, null, null, 5000));
+                baseUrl() + "/put-endpoint",
+                "put",
+                null,
+                null,
+                "{}",
+                "$",
+                null,
+                null,
+                null,
+                5000,
+                null));
 
     assertThat(response.success()).isFalse();
     assertThat(response.errorMessage())
@@ -1379,7 +1485,7 @@ class ApiCallPreviewServiceTest {
     ApiCallPreviewResponse response =
         service.preview(
             new ApiCallPreviewRequest(
-                baseUrl() + "/del", "DELETE", null, null, null, "$", null, null, null, 5000));
+                baseUrl() + "/del", "DELETE", null, null, null, "$", null, null, null, 5000, null));
 
     assertThat(response.success()).isFalse();
     assertThat(response.errorMessage())
@@ -1401,7 +1507,17 @@ class ApiCallPreviewServiceTest {
     ApiCallPreviewResponse response =
         service.preview(
             new ApiCallPreviewRequest(
-                baseUrl() + "/blank-method", blank, null, null, null, "$", null, null, null, 5000));
+                baseUrl() + "/blank-method",
+                blank,
+                null,
+                null,
+                null,
+                "$",
+                null,
+                null,
+                null,
+                5000,
+                null));
 
     assertThat(response.success()).isTrue();
     assertThat(response.errorMessage()).isNull();
@@ -1439,7 +1555,8 @@ class ApiCallPreviewServiceTest {
                 null,
                 null,
                 null,
-                5000));
+                5000,
+                null));
 
     assertThat(response.success()).isFalse();
     // WD-150: 실행과 같은 한국어 차단 문구
@@ -1456,7 +1573,17 @@ class ApiCallPreviewServiceTest {
     ApiCallPreviewResponse response =
         service.preview(
             new ApiCallPreviewRequest(
-                "http://my_api.invalid/x", "GET", null, null, null, "$", null, null, null, 5000));
+                "http://my_api.invalid/x",
+                "GET",
+                null,
+                null,
+                null,
+                "$",
+                null,
+                null,
+                null,
+                5000,
+                null));
 
     assertThat(response.success()).isFalse();
     assertThat(response.errorMessage())
@@ -1479,7 +1606,8 @@ class ApiCallPreviewServiceTest {
                 null,
                 null,
                 null,
-                1000));
+                1000,
+                null));
 
     assertThat(response.success()).isFalse();
     // WD-150: 실행 상세와 같은 문구(예전: 「Connection refused: …」 영어 원문)
@@ -1510,7 +1638,8 @@ class ApiCallPreviewServiceTest {
                     "placement", "query",
                     "paramName", "serviceKey",
                     "apiKey", "SECRET123"),
-                5000));
+                5000,
+                null));
 
     assertThat(response.success()).isFalse();
     assertThat(response.errorMessage())
@@ -1526,7 +1655,7 @@ class ApiCallPreviewServiceTest {
     ApiCallPreviewResponse response =
         service.preview(
             new ApiCallPreviewRequest(
-                baseUrl() + "/down", "GET", null, null, null, "$", null, null, null, 5000));
+                baseUrl() + "/down", "GET", null, null, null, "$", null, null, null, 5000, null));
 
     assertThat(response.errorMessage()).isEqualTo("대상 서버 오류(HTTP 503)");
   }
@@ -1575,7 +1704,7 @@ class ApiCallPreviewServiceTest {
     com.smartfirehub.pipeline.dto.ApiCallPreviewResponse response =
         service.preview(
             new com.smartfirehub.pipeline.dto.ApiCallPreviewRequest(
-                "/v1/data", "GET", null, null, null, "$", null, 1L, null, 5000));
+                "/v1/data", "GET", null, null, null, "$", null, 1L, null, 5000, null));
 
     assertThat(response.success()).isTrue();
     assertThat(response.totalExtractedRows()).isEqualTo(1);
@@ -1625,7 +1754,7 @@ class ApiCallPreviewServiceTest {
     ApiCallPreviewResponse response =
         service.preview(
             new ApiCallPreviewRequest(
-                "/getWthrDataList", "GET", null, null, null, "$", null, 7L, null, 5000));
+                "/getWthrDataList", "GET", null, null, null, "$", null, 7L, null, 5000, null));
 
     assertThat(response.success()).isTrue();
     assertThat(response.totalExtractedRows()).isEqualTo(1);
@@ -1662,7 +1791,8 @@ class ApiCallPreviewServiceTest {
                 null,
                 null,
                 java.util.Map.of("authType", "BEARER", "token", "my-secret-token"),
-                5000));
+                5000,
+                null));
 
     assertThat(response.success()).isTrue();
     assertThat(response.totalExtractedRows()).isEqualTo(1);
@@ -1699,7 +1829,8 @@ class ApiCallPreviewServiceTest {
                     "placement", "header",
                     "headerName", "X-Api-Key",
                     "apiKey", "key-abc-123"),
-                5000));
+                5000,
+                null));
 
     assertThat(response.success()).isTrue();
     assertThat(response.totalExtractedRows()).isEqualTo(1);
@@ -1732,7 +1863,8 @@ class ApiCallPreviewServiceTest {
                 null,
                 null,
                 null,
-                5000));
+                5000,
+                null));
 
     assertThat(response.success()).isTrue();
     assertThat(response.resolvedUrl()).contains("q=seoul%20city");
@@ -1764,7 +1896,8 @@ class ApiCallPreviewServiceTest {
                 null,
                 null,
                 null,
-                5000));
+                5000,
+                null));
 
     assertThat(response.success()).isTrue();
     assertThat(wireMock.getAllServeEvents())
@@ -1789,7 +1922,8 @@ class ApiCallPreviewServiceTest {
                 null,
                 null,
                 null,
-                5000));
+                5000,
+                null));
 
     assertThat(response.success()).isFalse();
     wireMock.verify(0, anyRequestedFor(anyUrl()));
@@ -1828,7 +1962,8 @@ class ApiCallPreviewServiceTest {
                     "placement", "query",
                     "paramName", "api_key",
                     "apiKey", "secret"),
-                5000));
+                5000,
+                null));
 
     assertThat(response.success()).isTrue();
     assertThat(response.totalExtractedRows()).isEqualTo(1);
@@ -1865,7 +2000,8 @@ class ApiCallPreviewServiceTest {
                     "placement", "query",
                     "paramName", "token",
                     "apiKey", "qparam-key"),
-                5000));
+                5000,
+                null));
 
     assertThat(response.success()).isTrue();
     assertThat(response.totalExtractedRows()).isEqualTo(1);
@@ -1889,7 +2025,7 @@ class ApiCallPreviewServiceTest {
   private ApiCallPreviewResponse previewWithQueryAuth(String url, String key) {
     return service.preview(
         new ApiCallPreviewRequest(
-            url, "GET", null, null, null, "$", null, null, queryAuth(key), 2000));
+            url, "GET", null, null, null, "$", null, null, queryAuth(key), 2000, null));
   }
 
   /** 키의 원문·form 인코딩형·%20 인코딩형이 모두 없는지. */
@@ -2018,7 +2154,8 @@ class ApiCallPreviewServiceTest {
                 null,
                 null,
                 queryAuth(WD177_SPECIAL_KEY),
-                2000));
+                2000,
+                null));
 
     assertThat(response.success()).isTrue();
     assertThat(receivedWd177Urls())
@@ -2053,7 +2190,8 @@ class ApiCallPreviewServiceTest {
                           null,
                           null,
                           null,
-                          2000))
+                          2000,
+                          null))
                   .success())
           .isTrue();
     }
@@ -2098,7 +2236,17 @@ class ApiCallPreviewServiceTest {
     ApiCallPreviewResponse response =
         service.preview(
             new ApiCallPreviewRequest(
-                baseUrl() + "/timeout-ok", "GET", null, null, null, "$", null, null, null, 5000));
+                baseUrl() + "/timeout-ok",
+                "GET",
+                null,
+                null,
+                null,
+                "$",
+                null,
+                null,
+                null,
+                5000,
+                null));
 
     assertThat(response.success()).isTrue();
     assertThat(response.totalExtractedRows()).isEqualTo(1);
@@ -2131,7 +2279,8 @@ class ApiCallPreviewServiceTest {
                 null,
                 null,
                 null,
-                500)); // 500ms timeout → 초과 발생
+                500,
+                null)); // 500ms timeout → 초과 발생
 
     assertThat(response.success()).isFalse();
     // WD-150: 실행과 같은 타임아웃 문구
@@ -2161,7 +2310,8 @@ class ApiCallPreviewServiceTest {
                 null,
                 null,
                 null,
-                5000));
+                5000,
+                null));
 
     assertThat(response.success()).isFalse();
     assertThat(response.errorMessage()).isEqualTo("응답에서 데이터 경로를 찾을 수 없습니다: $.nonexistent.path");
@@ -2209,10 +2359,12 @@ class ApiCallPreviewServiceTest {
 
     ApiCallPreviewResponse bearer =
         service.preview(
-            new ApiCallPreviewRequest("/data", "GET", null, null, null, "$", null, 8L, null, 5000));
+            new ApiCallPreviewRequest(
+                "/data", "GET", null, null, null, "$", null, 8L, null, 5000, null));
     ApiCallPreviewResponse key =
         service.preview(
-            new ApiCallPreviewRequest("/data", "GET", null, null, null, "$", null, 9L, null, 5000));
+            new ApiCallPreviewRequest(
+                "/data", "GET", null, null, null, "$", null, 9L, null, 5000, null));
 
     assertThat(bearer.success()).isFalse();
     assertThat(bearer.errorMessage())
@@ -2241,7 +2393,8 @@ class ApiCallPreviewServiceTest {
                 null,
                 null,
                 java.util.Map.of("authType", "BEARER", "token", "Bearer   "),
-                5000));
+                5000,
+                null));
 
     assertThat(response.success()).isFalse();
     assertThat(response.errorMessage())
@@ -2272,7 +2425,8 @@ class ApiCallPreviewServiceTest {
                 null,
                 null,
                 java.util.Map.of("token", ""),
-                5000));
+                5000,
+                null));
     ApiCallPreviewResponse unknown =
         service.preview(
             new ApiCallPreviewRequest(
@@ -2285,7 +2439,8 @@ class ApiCallPreviewServiceTest {
                 null,
                 null,
                 java.util.Map.of("authType", "NONE"),
-                5000));
+                5000,
+                null));
 
     assertThat(noType.success()).isTrue();
     assertThat(unknown.success()).isTrue();
@@ -2312,7 +2467,7 @@ class ApiCallPreviewServiceTest {
     ApiCallPreviewResponse response =
         service.preview(
             new ApiCallPreviewRequest(
-                "/data", "GET", null, null, null, "$", null, 10L, null, 5000));
+                "/data", "GET", null, null, null, "$", null, 10L, null, 5000, null));
 
     assertThat(response.errorMessage()).isNull();
     wireMock.verify(1, getRequestedFor(urlEqualTo("/data")));
@@ -2338,7 +2493,7 @@ class ApiCallPreviewServiceTest {
     ApiCallPreviewResponse response =
         service.preview(
             new ApiCallPreviewRequest(
-                "/data", "GET", null, null, null, "$", null, 11L, null, 5000));
+                "/data", "GET", null, null, null, "$", null, 11L, null, 5000, null));
 
     assertThat(response.success()).isTrue();
     wireMock.verify(
@@ -2363,7 +2518,7 @@ class ApiCallPreviewServiceTest {
   /** 인라인 인증만 바꾼 GET 미리보기 요청. */
   private ApiCallPreviewRequest inlinePreview(String path, java.util.Map<String, String> auth) {
     return new ApiCallPreviewRequest(
-        baseUrl() + path, "GET", null, null, null, "$", null, null, auth, 5000);
+        baseUrl() + path, "GET", null, null, null, "$", null, null, auth, 5000, null);
   }
 
   /** 인라인 BEARER 의 value(AI 에이전트 형식)는 빈 비밀이 아니고, 그 값을 실제로 보낸다. */
@@ -2454,7 +2609,8 @@ class ApiCallPreviewServiceTest {
                 null,
                 12L,
                 null,
-                5000));
+                5000,
+                null));
 
     assertThat(response.success()).isFalse();
     assertThat(response.errorMessage()).contains("Bearer 토큰이 비어 있습니다");
@@ -2572,7 +2728,8 @@ class ApiCallPreviewServiceTest {
             new ApiCallPreviewRequest.FieldMappingPreview(sourceField, "v", "TEXT", null, null)),
         null,
         auth,
-        5000);
+        5000,
+        null);
   }
 
   /**
@@ -2711,7 +2868,8 @@ class ApiCallPreviewServiceTest {
                         "pw", "pw", "TEXT", null, null)),
                 21L,
                 null,
-                5000));
+                5000,
+                null));
 
     assertThat(response.success()).isTrue();
     assertThat(response.rawJson()).doesNotContain(b64).doesNotContain("Pw681prev");
@@ -2752,7 +2910,8 @@ class ApiCallPreviewServiceTest {
                         "pw", "pw", "TEXT", null, null)),
                 23L,
                 null,
-                5000));
+                5000,
+                null));
 
     assertThat(response.success()).isTrue();
     assertThat(response.rows()).hasSize(1);
@@ -2780,7 +2939,7 @@ class ApiCallPreviewServiceTest {
     var response =
         service.preview(
             new com.smartfirehub.pipeline.dto.ApiCallPreviewRequest(
-                "/v1/legacy", "GET", null, null, null, "$", null, 22L, null, 5000));
+                "/v1/legacy", "GET", null, null, null, "$", null, 22L, null, 5000, null));
 
     assertThat(response.success()).isTrue();
     assertThat(response.resolvedUrl())
@@ -2827,7 +2986,8 @@ class ApiCallPreviewServiceTest {
             null,
             null,
             Map.of("authType", "BEARER", "token", "tok693"),
-            5000));
+            5000,
+            null));
   }
 
   /**
@@ -2911,7 +3071,8 @@ class ApiCallPreviewServiceTest {
                 null,
                 null,
                 Map.of("authType", "BASIC", "username", "alice", "password", "Pw693redir"),
-                5000));
+                5000,
+                null));
 
     assertThat(response.success()).isTrue();
     wireMock.verify(
@@ -2948,7 +3109,17 @@ class ApiCallPreviewServiceTest {
     ApiCallPreviewResponse response =
         guarded.preview(
             new ApiCallPreviewRequest(
-                baseUrl() + "/p693/s1", "GET", null, null, null, "$", null, null, null, 5000));
+                baseUrl() + "/p693/s1",
+                "GET",
+                null,
+                null,
+                null,
+                "$",
+                null,
+                null,
+                null,
+                5000,
+                null));
 
     assertThat(response.success()).isFalse();
     assertThat(response.errorMessage()).isEqualTo("내부망 주소는 호출할 수 없습니다(루프백): 127.0.0.1");
@@ -2962,7 +3133,17 @@ class ApiCallPreviewServiceTest {
     ApiCallPreviewResponse response =
         service.preview(
             new ApiCallPreviewRequest(
-                baseUrl() + "/p693/loop", "GET", null, null, null, "$", null, null, null, 5000));
+                baseUrl() + "/p693/loop",
+                "GET",
+                null,
+                null,
+                null,
+                "$",
+                null,
+                null,
+                null,
+                5000,
+                null));
 
     assertThat(response.success()).isFalse();
     assertThat(response.errorMessage()).isEqualTo(ApiCallErrorMessages.tooManyRedirects(5));
@@ -2993,7 +3174,17 @@ class ApiCallPreviewServiceTest {
     ApiCallPreviewResponse response =
         service.preview(
             new ApiCallPreviewRequest(
-                baseUrl() + "/p693/t1", "GET", null, null, null, "$", null, null, null, 1000));
+                baseUrl() + "/p693/t1",
+                "GET",
+                null,
+                null,
+                null,
+                "$",
+                null,
+                null,
+                null,
+                1000,
+                null));
 
     assertThat(response.success()).isFalse();
     assertThat(response.errorMessage()).isEqualTo(ApiCallErrorMessages.timeout(1000));
@@ -3007,7 +3198,17 @@ class ApiCallPreviewServiceTest {
     ApiCallPreviewResponse response =
         service.preview(
             new ApiCallPreviewRequest(
-                baseUrl() + "/p693/d1", "GET", null, null, null, "$", null, null, null, 5000));
+                baseUrl() + "/p693/d1",
+                "GET",
+                null,
+                null,
+                null,
+                "$",
+                null,
+                null,
+                null,
+                5000,
+                null));
 
     assertThat(response.success()).isFalse();
     assertThat(response.errorMessage())
@@ -3022,7 +3223,17 @@ class ApiCallPreviewServiceTest {
     ApiCallPreviewResponse response =
         service.preview(
             new ApiCallPreviewRequest(
-                baseUrl() + "/p693/e1", "GET", null, null, null, "$", null, null, null, 5000));
+                baseUrl() + "/p693/e1",
+                "GET",
+                null,
+                null,
+                null,
+                "$",
+                null,
+                null,
+                null,
+                5000,
+                null));
 
     assertThat(response.success()).isFalse();
     assertThat(response.errorMessage()).isEqualTo("대상 서버 오류(HTTP 503)");
@@ -3077,7 +3288,7 @@ class ApiCallPreviewServiceTest {
         ApiCallPreviewResponse blocked =
             blocking.preview(
                 new ApiCallPreviewRequest(
-                    url, "GET", null, null, null, "$", null, null, null, 3000));
+                    url, "GET", null, null, null, "$", null, null, null, 3000, null));
         assertThat(blocked.success()).as("자원 교체 %d번째 — 막는 쪽은 실패해야 한다", cycle).isFalse();
         assertThat(blocked.errorMessage())
             .as("자원 교체 %d번째 — 시간 초과가 아니라 접속 검사로 막혀야 한다", cycle)
@@ -3086,7 +3297,7 @@ class ApiCallPreviewServiceTest {
         ApiCallPreviewResponse allowed =
             allowing.preview(
                 new ApiCallPreviewRequest(
-                    url, "GET", null, null, null, "$", null, null, null, 3000));
+                    url, "GET", null, null, null, "$", null, null, null, 3000, null));
         assertThat(allowed.success())
             .as("자원 교체 %d번째 — 허용 쪽은 응답을 받아야 한다: %s", cycle, allowed.errorMessage())
             .isTrue();
@@ -3113,7 +3324,8 @@ class ApiCallPreviewServiceTest {
 
   private ApiCallPreviewResponse previewGet(String url, Map<String, String> headers, Long connId) {
     return service.preview(
-        new ApiCallPreviewRequest(url, "GET", headers, null, null, "$", null, connId, null, 5000));
+        new ApiCallPreviewRequest(
+            url, "GET", headers, null, null, "$", null, connId, null, 5000, null));
   }
 
   private void assertRejected(ApiCallPreviewResponse r, String name) {
@@ -3232,7 +3444,8 @@ class ApiCallPreviewServiceTest {
                 null,
                 null,
                 null,
-                5000));
+                5000,
+                null));
     assertThat(r.success()).isTrue();
     wireMock.verify(1, postRequestedFor(urlPathEqualTo("/x")));
   }
@@ -3241,7 +3454,7 @@ class ApiCallPreviewServiceTest {
   private ApiCallPreviewResponse previewMethod(String method, String path) {
     return service.preview(
         new ApiCallPreviewRequest(
-            baseUrl() + path, method, null, null, null, "$", null, null, null, 5000));
+            baseUrl() + path, method, null, null, null, "$", null, null, null, 5000, null));
   }
 
   private void stubHopRedirect(String method, String path, int status, String location) {
@@ -3323,5 +3536,90 @@ class ApiCallPreviewServiceTest {
 
     assertThat(response.resolvedUrl()).isNotNull().doesNotContain("\u200B");
     assertThat(response.resolvedUrl()).contains("%E2%80%8B");
+  }
+
+  // =========================================================================
+  // 응답 크기 한도 (WD-1572) — 미리보기도 실행과 같은 한도를 쓴다
+  // =========================================================================
+
+  /** 약 sizeBytes 바이트의 JSON 배열 본문을 만든다(항목 하나가 약 100바이트). */
+  private static String bigJsonArray(int sizeBytes) {
+    StringBuilder sb = new StringBuilder("[");
+    String item = "{\"v\":\"" + "x".repeat(90) + "\"}";
+    int count = Math.max(1, sizeBytes / (item.length() + 1));
+    for (int i = 0; i < count; i++) {
+      if (i > 0) sb.append(',');
+      sb.append(item);
+    }
+    return sb.append(']').toString();
+  }
+
+  private ApiCallPreviewResponse previewWithMax(String body, Integer maxMb) {
+    wireMock.stubFor(
+        get(urlEqualTo("/big"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody(body)));
+    return service.preview(
+        new ApiCallPreviewRequest(
+            baseUrl() + "/big", "GET", null, null, null, "$", null, null, null, 5000, maxMb));
+  }
+
+  /** 기본 256KB 버퍼를 넘고 기본 한도(10MB) 이하인 응답은 미리보기도 성공해야 한다(WD-1572 핵심). */
+  @Test
+  void preview_responseOver256KbUnderDefault_succeeds() {
+    ApiCallPreviewResponse response = previewWithMax(bigJsonArray(400 * 1024), null);
+
+    assertThat(response.errorMessage()).isNull();
+    assertThat(response.success()).isTrue();
+  }
+
+  /** 스텝 한도(1MB)를 넘는 응답은 한도를 밝힌 문구로 실패한다. */
+  @Test
+  void preview_responseOverStepLimit_failsWithLimitMessage() {
+    ApiCallPreviewResponse response = previewWithMax(bigJsonArray(2 * 1024 * 1024), 1);
+
+    assertThat(response.success()).isFalse();
+    assertThat(response.errorMessage()).isEqualTo(ApiCallErrorMessages.responseTooLarge(1));
+  }
+
+  /** 실효 한도: 저장 상한 100 까지는 그대로, 넘으면 100 으로 깎는다. */
+  @Test
+  void previewMaxResponseSizeMb_clampsToStoredCap() {
+    assertThat(ApiCallPreviewService.previewMaxResponseSizeMb(5)).isEqualTo(5);
+    assertThat(ApiCallPreviewService.previewMaxResponseSizeMb(100)).isEqualTo(100);
+    assertThat(ApiCallPreviewService.previewMaxResponseSizeMb(101)).isEqualTo(100);
+    assertThat(ApiCallPreviewService.previewMaxResponseSizeMb(2047)).isEqualTo(100);
+  }
+
+  /** 옛 스텝의 큰 한도(101~2047)는 거절하지 않고 깎아서 미리보기를 한다(WD-1572 리뷰). */
+  @Test
+  void preview_legacyLargeLimit_isClampedNotRejected() {
+    ApiCallPreviewResponse response = previewWithMax(bigJsonArray(400 * 1024), 500);
+
+    assertThat(response.errorMessage()).isNull();
+    assertThat(response.success()).isTrue();
+  }
+
+  /** 깎인 한도를 넘었을 때 문구는 미리보기 상한과 스텝 한도를 함께 밝힌다(「제한을 늘리라」가 아니다). */
+  @Test
+  void previewResponseTooLarge_namesPreviewCapAndStepLimit() {
+    assertThat(ApiCallErrorMessages.previewResponseTooLarge(100, 500))
+        .contains("미리보기 제한(100MB)")
+        .contains("응답 크기 제한(500MB)은 실행에서 그대로 쓰이니")
+        .doesNotContain("늘리거나");
+  }
+
+  /** 범위 밖 한도는 대상 서버를 부르기 전에 실패한다. */
+  @ParameterizedTest
+  @ValueSource(ints = {0, -1, 2048})
+  void preview_maxResponseSizeOutOfRange_failsWithoutCalling(int maxMb) {
+    ApiCallPreviewResponse response = previewWithMax("[]", maxMb);
+
+    assertThat(response.success()).isFalse();
+    assertThat(response.errorMessage()).isEqualTo(ApiCallErrorMessages.maxResponseSizeOutOfRange());
+    assertThat(wireMock.getAllServeEvents()).isEmpty();
   }
 }
