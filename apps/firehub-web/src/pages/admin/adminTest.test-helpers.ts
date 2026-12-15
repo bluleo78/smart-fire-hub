@@ -110,7 +110,8 @@ export function auditLogHandlers(count = 5): HttpHandler[] {
 export function apiConnectionListHandlers(): HttpHandler[] {
   const connections = createApiConnections();
   return [
-    http.get(`${API}/api-connections`, () => HttpResponse.json(connections)),
+    // 목록은 쪽 나눔 응답(PageResponse, WD-1557)
+    http.get(`${API}/api-connections`, () => HttpResponse.json(createPageResponse(connections, { size: 20 }))),
     http.get(`${API}/api-connections/selectable`, () =>
       HttpResponse.json(connections.map(({ id, name, authType, baseUrl }) => ({ id, name, authType, baseUrl }))),
     ),

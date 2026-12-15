@@ -70,3 +70,15 @@ describe('execute_proactive_job 무효화 (WD-667)', () => {
     expect(getInvalidationKeys('mcp__firehub__create_dataset')).toEqual([['datasets']]);
   });
 });
+
+describe('API 연결 도구 무효화 (WD-1557)', () => {
+  it('목록·상세 캐시 키(apiConnections 접두)를 무효화한다 — 예전 키 api-connections 는 캐시와 맞지 않았다', async () => {
+    const LIST = ['apiConnections', 'list', { page: 0, size: 20 }];
+    const DETAIL = ['apiConnections', 7];
+    for (const tool of ['create_api_connection', 'update_api_connection', 'delete_api_connection']) {
+      const isInvalidated = await invalidatedAfter(`mcp__firehub__${tool}`, { id: 7 }, [LIST, DETAIL]);
+      expect(isInvalidated(LIST)).toBe(true);
+      expect(isInvalidated(DETAIL)).toBe(true);
+    }
+  });
+});

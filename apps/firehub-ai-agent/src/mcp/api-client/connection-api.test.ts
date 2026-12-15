@@ -25,6 +25,16 @@ describe('connectionApi (via FireHubApiClient)', () => {
     expect(result).toEqual(mock);
   });
 
+  it('listApiConnections passes page/size/search as query', async () => {
+    const mock = { content: [], page: 1, size: 50, totalElements: 0, totalPages: 0 };
+    nock(BASE_URL)
+      .get('/api-connections')
+      .query({ page: '1', size: '50', search: '기상' })
+      .reply(200, mock);
+    const result = await client.listApiConnections({ page: 1, size: 50, search: '기상' });
+    expect(result).toEqual(mock);
+  });
+
   it('getApiConnection calls GET /api-connections/:id', async () => {
     const mock = { id: 1, name: 'Make.com', authType: 'API_KEY' };
     nock(BASE_URL).get('/api-connections/1').reply(200, mock);

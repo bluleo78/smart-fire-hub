@@ -8,6 +8,7 @@ import { http, HttpResponse } from 'msw';
 import type { ApiConnectionResponse } from '@/types/api-connection';
 
 import { createApiConnections } from '../../../e2e/factories/admin.factory';
+import { createPageResponse } from '../../../e2e/fixtures/api-mock';
 import { ADMIN_PERMISSION_CODES } from './adminShared.test-helpers';
 
 export const API_CONNECTIONS_PATH = '/api/v1/api-connections';
@@ -15,9 +16,34 @@ export const API_CONNECTIONS_PATH = '/api/v1/api-connections';
 /** E2E setupAdminAuth 가 주는 API 연결 관련 권한 — 쓰기·삭제 버튼이 보이게 한다(공용 관리 권한 목록의 apiconnection:* 부분) */
 export const ADMIN_PERMISSIONS = ADMIN_PERMISSION_CODES.filter((code) => code.startsWith('apiconnection:'));
 
-/** 목록 조회 핸들러 — 기본은 E2E 와 같은 2건(공공 데이터 API·내부 서비스 API) */
-export function listHandler(connections: ApiConnectionResponse[] = createApiConnections()) {
-  return http.get(API_CONNECTIONS_PATH, () => HttpResponse.json(connections));
+/** listHandler 옵션 */
+export interface ListHandlerOptions {
+  /** 받은 요청 URL 을 쌓는 배열 — page·size·search 쿼리 단언용 */
+  requests?: URL[];
+  /** true 면 쪽 나눔 없이 전부 한 쪽에 담아 돌려준다 — 행 수가 많아야 의미 있는 렌더 횟수 시험용 */
+  unpaged?: boolean;
+}
+
+/**
+ * 목록 조회 핸들러 — 기본은 E2E 와 같은 2건(공공 데이터 API·내부 서비스 API).
+ * 서버(GET /api-connections?page=&size=&search=)처럼 쿼리를 읽어 이름 부분 일치(대소문자 무시)로 거른 뒤 쪽으로 잘라
+ * PageResponse 를 돌려준다. 기본 page 0·size 20, size 상한 100.
+ */
+export function listHandler(connections: ApiConnectionResponse[] = createApiConnections(), options: ListHandlerOptions = {}) {
+  return http.get(API_CONNECTIONS_PATH, ({ request }) => {
+    const url = new URL(request.url);
+    options.requests?.push(url);
+    const keyword = (url.searchParams.get('search') ?? '').trim().toLowerCase();
+    const filtered = keyword ? connections.filter((c) => c.name.toLowerCase().includes(keyword)) : connections;
+    if (options.unpaged) {
+      return HttpResponse.json(createPageResponse(filtered, { size: filtered.length }));
+    }
+    const page = Number(url.searchParams.get('page') ?? 0);
+    const size = Math.min(Number(url.searchParams.get('size') ?? 20), 100);
+    return HttpResponse.json(
+      createPageResponse(filtered.slice(page * size, page * size + size), { page, size, totalElements: filtered.length }),
+    );
+  });
 }
 
 /** 삭제 확인 창이 열릴 때 부르는 참조 조회(WD-1334) — 기본은 쓰는 파이프라인 0건 */

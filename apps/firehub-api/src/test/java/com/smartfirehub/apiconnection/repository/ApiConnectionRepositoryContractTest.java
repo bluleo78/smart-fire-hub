@@ -341,6 +341,73 @@ abstract class ApiConnectionRepositoryContractTest extends TenantPairContractBas
     assertThat(ids).isSortedAccordingTo(java.util.Comparator.reverseOrder()).hasSize(3);
   }
 
+  /** 목록 한 쪽 조회 — 이름만 뽑아 순서·내용을 비교하기 쉽게 한다. */
+  private List<String> pageNames(String search, int limit, long offset) {
+    return inA(() -> repository().findPage(search, limit, offset)).stream()
+        .map(ApiConnectionRow::name)
+        .toList();
+  }
+
+  /** findPage 는 최신 생성순(id 내림차순)으로 limit·offset 만큼 자른다 — 쪽을 넘겨도 순서가 이어진다(WD-1557). */
+  @Test
+  @DisplayName("findPage 는 최신 생성순으로 쪽을 나눈다")
+  void findPage_ordersByCreatedDescAndPages() {
+    inA(
+        () -> {
+          repository().save(prefix + "-p1", null, "API_KEY", "e", user, "https://1", null);
+          repository().save(prefix + "-p2", null, "API_KEY", "e", user, "https://2", null);
+          repository().save(prefix + "-p3", null, "API_KEY", "e", user, "https://3", null);
+          return null;
+        });
+
+    assertThat(pageNames(null, 2, 0)).containsExactly(prefix + "-p3", prefix + "-p2");
+    assertThat(pageNames(null, 2, 2)).containsExactly(prefix + "-p1");
+    assertThat(inA(() -> repository().count(null))).isEqualTo(3);
+  }
+
+  /** 이름 검색은 대소문자를 무시한 부분 일치다 — 총 건수(count)도 같은 조건을 따른다(WD-1557). */
+  @Test
+  @DisplayName("findPage 검색은 대소문자 무시 부분 일치이고 count 가 같은 조건을 따른다")
+  void findPage_searchIsCaseInsensitivePartial() {
+    saveA("기상청 API", "/h");
+    saveA("KMA 기상청", "/h");
+    saveA("Other", "/h");
+
+    assertThat(pageNames("기상청", 20, 0))
+        .containsExactlyInAnyOrder(prefix + "-기상청 API", prefix + "-KMA 기상청");
+    assertThat(inA(() -> repository().count("기상청"))).isEqualTo(2);
+    assertThat(pageNames("kma", 20, 0)).containsExactly(prefix + "-KMA 기상청");
+    assertThat(inA(() -> repository().count("kma"))).isEqualTo(1);
+  }
+
+  /** 검색어의 {@code %}·{@code _} 는 와일드카드가 아니라 글자 그대로 찾는다(WD-1557). */
+  @Test
+  @DisplayName("findPage 검색은 % 와 _ 를 글자 그대로 취급한다")
+  void findPage_searchTreatsWildcardsLiterally() {
+    saveA("a%b", "/h");
+    saveA("axb", "/h");
+    saveA("a_c", "/h");
+    saveA("abc", "/h");
+
+    assertThat(pageNames("%", 20, 0)).containsExactly(prefix + "-a%b");
+    assertThat(inA(() -> repository().count("%"))).isEqualTo(1);
+    assertThat(pageNames("_", 20, 0)).containsExactly(prefix + "-a_c");
+    assertThat(inA(() -> repository().count("_"))).isEqualTo(1);
+  }
+
+  /** 공백뿐인 검색어는 검색 없음 — 전체를 돌려준다(WD-1557). */
+  @Test
+  @DisplayName("findPage 는 공백뿐인 검색어를 전체로 본다")
+  void findPage_blankSearchMeansAll() {
+    saveA("b1", "/h");
+    saveA("b2", "/h");
+    saveA("b3", "/h");
+
+    assertThat(pageNames("  ", 20, 0)).hasSize(3);
+    assertThat(inA(() -> repository().count("  "))).isEqualTo(3);
+    assertThat(inA(() -> repository().count(null))).isEqualTo(3);
+  }
+
   /** 갱신 직전 상태를 돌려준다 — 첫 점검은 null, 이후엔 직전 값. 없는 연결이면 null(알릴 전환 없음)(WD-189). */
   @Test
   @DisplayName("updateHealthStatus 는 직전 상태를 돌려준다 — 첫 점검·없는 연결은 null")

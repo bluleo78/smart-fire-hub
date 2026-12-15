@@ -41,6 +41,12 @@ describe('API Connection MCP Tools', () => {
       expect(result.isError).toBeFalsy();
     });
 
+    it('forwards page/size/search args', async () => {
+      const result = await invokeTool(server, 'list_api_connections', { search: '기상청' });
+      expect(client.listApiConnections).toHaveBeenCalledWith({ search: '기상청' });
+      expect(result.isError).toBeFalsy();
+    });
+
     it('returns isError on failure', async () => {
       (client.listApiConnections as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('API 오류'));
       const result = await invokeTool(server, 'list_api_connections');

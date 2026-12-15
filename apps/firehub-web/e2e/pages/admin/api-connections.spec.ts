@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 
-import { createApiConnection, createApiConnections } from '../../factories/admin.factory';
+import { createApiConnection, createApiConnectionPage, createApiConnections } from '../../factories/admin.factory';
 import { setupAdminAuth, setupApiConnectionDetailMocks, setupApiConnectionListMocks } from '../../fixtures/admin.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
@@ -35,7 +35,7 @@ test.describe('API 연결 페이지', () => {
   test('첫 조회 500 → 다시 시도 → 성공하면 목록 행이 보인다 (WD-987)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await setupApiConnectionListMocks(page);
     const { setOutcome } = await enterWithListError(page, { apiPath: '/api/v1/api-connections', pagePath: '/admin/api-connections' });
-    setOutcome({ status: 200, body: [createApiConnection({ id: 1, name: '재시도 연결' })] });
+    setOutcome({ status: 200, body: createApiConnectionPage([createApiConnection({ id: 1, name: '재시도 연결' })]) });
     await page.getByRole('button', { name: '다시 시도' }).click();
 
     await expect(page.getByText('재시도 연결', { exact: true })).toBeVisible();
@@ -162,9 +162,11 @@ test.describe('API 연결 페이지', () => {
           return route.fulfill({
             status: 200,
             contentType: 'application/json',
-            body: JSON.stringify([
-              createApiConnection({ id: 1, name: '공공 데이터 API', lastStatus: 'UP', lastCheckedAt: checkedAt }),
-            ]),
+            body: JSON.stringify(
+              createApiConnectionPage([
+                createApiConnection({ id: 1, name: '공공 데이터 API', lastStatus: 'UP', lastCheckedAt: checkedAt }),
+              ]),
+            ),
           });
         },
       );
@@ -219,9 +221,12 @@ test.describe('API 연결 페이지', () => {
   }) => {
     // WD-203 회귀 테스트: 진행 SSE·상태 조회가 403 을 주면 예전엔 오류를 삼키고 영원히 재시도해
     // 버튼이 「갱신 중...」에 멈췄다. 이제는 즉시 멈추고 서버 문구를 토스트로 보여야 한다.
-    await mockApi(page, 'GET', '/api/v1/api-connections', [
-      createApiConnection({ id: 1, name: '공공 데이터 API', lastStatus: 'UP' }),
-    ]);
+    await mockApi(
+      page,
+      'GET',
+      '/api/v1/api-connections',
+      createApiConnectionPage([createApiConnection({ id: 1, name: '공공 데이터 API', lastStatus: 'UP' })]),
+    );
     await mockApi(page, 'GET', '/api/v1/api-connections/selectable', []);
     await mockApi(page, 'POST', '/api/v1/api-connections/refresh-all', { jobId: 'job-203' });
     // 재연결 백오프(3초)를 실제로 기다리지 않도록 시계를 설치해 앞당긴다
@@ -343,9 +348,12 @@ test.describe('API 연결 목록 긴 값 말줄임 (WD-559)', { tag: '@layout' }
   async function openNormal(page: Page, width: number) {
     await page.setViewportSize({ width, height: 800 });
     await setupApiConnectionListMocks(page);
-    await mockApi(page, 'GET', '/api/v1/api-connections', [
-      createApiConnection({ id: 1, name: NAME, baseUrl: URL, description: DESC }),
-    ]);
+    await mockApi(
+      page,
+      'GET',
+      '/api/v1/api-connections',
+      createApiConnectionPage([createApiConnection({ id: 1, name: NAME, baseUrl: URL, description: DESC })]),
+    );
     await page.goto('/admin/api-connections');
     const link = page.getByRole('link', { name: NAME });
     const row = page.getByRole('row').filter({ has: link });
@@ -359,18 +367,23 @@ test.describe('API 연결 목록 긴 값 말줄임 (WD-559)', { tag: '@layout' }
     }) => {
       await page.setViewportSize({ width, height: 800 });
       await setupApiConnectionListMocks(page);
-      await mockApi(page, 'GET', '/api/v1/api-connections', [
-        // WD-650: 한 번도 확인하지 않은 연결(lastStatus null)은 상태 칸의 가장 넓은 값 「미확인」을 그린다
-        createApiConnection({
-          id: 1,
-          name: LONG_NAME,
-          baseUrl: LONG_URL,
-          description: LONG_DESC,
-          lastStatus: null,
-          lastCheckedAt: null,
-        }),
-        createApiConnection({ id: 2, name: '짧은 연결' }),
-      ]);
+      await mockApi(
+        page,
+        'GET',
+        '/api/v1/api-connections',
+        createApiConnectionPage([
+          // WD-650: 한 번도 확인하지 않은 연결(lastStatus null)은 상태 칸의 가장 넓은 값 「미확인」을 그린다
+          createApiConnection({
+            id: 1,
+            name: LONG_NAME,
+            baseUrl: LONG_URL,
+            description: LONG_DESC,
+            lastStatus: null,
+            lastCheckedAt: null,
+          }),
+          createApiConnection({ id: 2, name: '짧은 연결' }),
+        ]),
+      );
       await page.goto('/admin/api-connections');
 
       const link = page.getByRole('link', { name: LONG_NAME });
@@ -670,5 +683,117 @@ test.describe('API 연결 상세 저장 중 초점 (WD-1048)', { tag: '@input' }
     await page.keyboard.press('Enter');
 
     await expect(page.getByLabel('인증 유형')).toBeFocused();
+  });
+});
+
+/**
+ * API 연결 목록 쪽 나눔·이름 검색 (WD-1557) — 목록이 서버 쪽 나눔(?page=·?q=)으로 바뀐 뒤의 목록 ↔ 상세 왕복 흐름.
+ * 주소 쿼리 단독 시험은 vitest(ApiConnectionListPage.test.tsx)가 맡고, 여기서는 실제 라우터로 두 화면을 오가는 것만 본다.
+ */
+test.describe('API 연결 목록 쪽 나눔·검색 (WD-1557)', { tag: '@flow' }, () => {
+  const TOTAL = 45;
+  const PAGE_SIZE = 20;
+
+  /** 이름이 「연결 01」~「연결 45」인 연결 45건(접두 0 으로 자릿수를 맞춰 부분 일치 검색이 헷갈리지 않게 한다) */
+  const allConnections = Array.from({ length: TOTAL }, (_, i) =>
+    createApiConnection({ id: i + 1, name: `연결 ${String(i + 1).padStart(2, '0')}` }),
+  );
+
+  /**
+   * 서버처럼 목록 요청의 page·size·search 쿼리로 allConnections 를 걸러 자른 페이지 응답을 돌려주고,
+   * 받은 요청의 쿼리를 모아 돌려준다. setupApiConnectionListMocks 뒤에 등록해 목록만 덮어쓴다(나중에 등록한 route 가 우선).
+   */
+  async function mockPagedList(page: Page) {
+    await setupApiConnectionListMocks(page);
+    const queries: URLSearchParams[] = [];
+    await page.route(
+      (url) => url.pathname === '/api/v1/api-connections',
+      (route) => {
+        if (route.request().method() !== 'GET') return route.fallback();
+        const params = new URL(route.request().url()).searchParams;
+        queries.push(params);
+        const pageIndex = Number(params.get('page') ?? '0');
+        const size = Number(params.get('size') ?? String(PAGE_SIZE));
+        const keyword = (params.get('search') ?? '').trim().toLowerCase();
+        const matched = allConnections.filter((c) => c.name.toLowerCase().includes(keyword));
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(createApiConnectionPage(matched, pageIndex, size)),
+        });
+      },
+    );
+    return queries;
+  }
+
+  test.beforeEach(async ({ authenticatedPage: page }) => {
+    await setupAdminAuth(page);
+  });
+
+  test('쪽 나눔: 45건에서 20행과 쪽 이동', async ({ authenticatedPage: page }) => {
+    const queries = await mockPagedList(page);
+    await page.goto('/admin/api-connections');
+
+    // 첫 쪽: 헤더 1행 + 데이터 20행, 21번째 이름은 아직 없다
+    await expect(page.getByRole('link', { name: '연결 01' })).toBeVisible();
+    await expect(page.getByRole('row')).toHaveCount(1 + PAGE_SIZE);
+    await expect(page.getByRole('link', { name: '연결 21' })).toHaveCount(0);
+    expect(queries[0].get('page')).toBe('0');
+    expect(queries[0].get('size')).toBe(String(PAGE_SIZE));
+
+    // 쪽 2 로 이동 → 주소에 page=1, 21번째 이름이 보이고 1번째는 사라진다
+    await page.getByRole('button', { name: '2 페이지' }).click();
+    await expect(page).toHaveURL(/[?&]page=1(&|$)/);
+    await expect(page.getByRole('link', { name: '연결 21' })).toBeVisible();
+    await expect(page.getByRole('link', { name: '연결 01' })).toHaveCount(0);
+    await expect(page.getByRole('row')).toHaveCount(1 + PAGE_SIZE);
+    expect(queries[queries.length - 1].get('page')).toBe('1');
+  });
+
+  test('검색: q 가 주소에 붙고 결과 없음 안내가 나온다', async ({ authenticatedPage: page }) => {
+    const queries = await mockPagedList(page);
+    await page.goto('/admin/api-connections');
+    await expect(page.getByRole('link', { name: '연결 01' })).toBeVisible();
+
+    const searchBox = page.getByPlaceholder('이름으로 검색...');
+
+    // 부분 일치: 「연결 07」 한 건만 남고 주소에 q 가 붙는다(쪽은 0 이라 생략)
+    await searchBox.fill('연결 07');
+    await expect(page).toHaveURL(/[?&]q=/);
+    await expect(page.getByRole('link', { name: '연결 07' })).toBeVisible();
+    await expect(page.getByRole('row')).toHaveCount(2);
+    await expect(page).not.toHaveURL(/page=/);
+    expect(queries[queries.length - 1].get('search')).toBe('연결 07');
+
+    // 일치하는 이름이 없으면 검색어를 담은 결과 없음 안내가 나온다
+    await searchBox.fill('없는이름');
+    await expect(page).toHaveURL(/[?&]q=/);
+    await expect(page.getByText('에 대한 결과가 없습니다.')).toBeVisible();
+    await expect(page.getByText("'없는이름'")).toBeVisible();
+    await expect(page.getByRole('link', { name: '연결 07' })).toHaveCount(0);
+  });
+
+  test('상세에서 돌아가기 → 같은 쪽·검색어로 돌아온다', async ({ authenticatedPage: page }) => {
+    await mockPagedList(page);
+    // 쪽 2 의 첫 행(연결 21 = id 21)을 연다
+    await setupApiConnectionDetailMocks(page, 21);
+    await page.goto('/admin/api-connections?page=1');
+    await page.getByRole('link', { name: '연결 21' }).click();
+    await expect(page).toHaveURL(/\/admin\/api-connections\/21$/);
+
+    await page.getByRole('button', { name: '목록으로 돌아가기' }).click();
+    await expect(page).toHaveURL(/\/admin\/api-connections\?page=1$/);
+    await expect(page.getByRole('link', { name: '연결 21' })).toBeVisible();
+
+    // 검색어가 있을 때도 그대로 돌아온다 — 「연결 3」 은 30~39 열 건(연결 30 이 첫 행)
+    await page.goto('/admin/api-connections?q=%EC%97%B0%EA%B2%B0%203');
+    await expect(page.getByRole('link', { name: '연결 30' })).toBeVisible();
+    await setupApiConnectionDetailMocks(page, 30);
+    await page.getByRole('link', { name: '연결 30' }).click();
+    await expect(page).toHaveURL(/\/admin\/api-connections\/30$/);
+    await page.getByRole('button', { name: '목록으로 돌아가기' }).click();
+    await expect(page).toHaveURL(/\/admin\/api-connections\?q=/);
+    await expect(page.getByPlaceholder('이름으로 검색...')).toHaveValue('연결 3');
+    await expect(page.getByRole('link', { name: '연결 30' })).toBeVisible();
   });
 });

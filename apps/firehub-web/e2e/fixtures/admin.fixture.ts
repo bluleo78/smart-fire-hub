@@ -15,6 +15,7 @@ import {
   createAiClassifyCredential,
   createAiCredential,
   createAiSettings,
+  createApiConnectionPage,
   createApiConnectionReferences,
   createApiConnections,
   createAuditLogs,
@@ -403,7 +404,8 @@ export async function captureSmtpClear(
  */
 export async function setupApiConnectionListMocks(page: Page) {
   const connections = createApiConnections();
-  await mockApi(page, 'GET', '/api/v1/api-connections', connections);
+  // 목록은 서버 쪽 나눔 응답(PageResponse) — 2건이라 한 쪽에 다 담긴다(WD-1557)
+  await mockApi(page, 'GET', '/api/v1/api-connections', createApiConnectionPage(connections));
   // selectable: 파이프라인 스텝 및 일반 사용자용 슬림 목록
   await mockApi(
     page,

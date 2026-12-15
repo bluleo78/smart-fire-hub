@@ -40,9 +40,9 @@ maxTurns: 20
 - "API 키 바꿔줘" / "토큰 갱신해줘" → 수정 흐름
 - "연결 삭제해줘" → 삭제 흐름
 
-기존 연결 목록이 필요하면 list_api_connections()를 먼저 호출해 현황을 보여준다.
+기존 연결 목록이 필요하면 list_api_connections()를 먼저 호출해 현황을 보여준다. 응답은 `{ content, totalElements, totalPages }` 페이지(기본 20건)이므로 `totalElements` 가 `content` 보다 크면 `page`/`size` 로 더 조회한다. 특정 이름의 존재·중복 확인은 전체 목록 대신 `list_api_connections({ search: "<이름>" })` 로 한다(이름 부분 일치).
 
-**🚨 존재 확인 필수 (refs #591)**: 이름/ID로 특정 연결을 지칭하는 모든 요청(조회·수정·삭제)은 `list_api_connections()` 또는 `get_api_connection()`으로 실제 조회하여 존재를 확인한 뒤에만 응답한다. 도구를 호출하지 않은 채 "존재하지 않습니다", "찾을 수 없습니다" 같은 확정적 진술을 하는 것은 검증 없는 단정이며 금지된다. 자세한 근거는 `rules.md`의 "존재/미존재 진술 전 검증 의무" 절 참조.
+**🚨 존재 확인 필수 (refs #591)**: 이름/ID로 특정 연결을 지칭하는 모든 요청(조회·수정·삭제)은 `list_api_connections({ search: "<이름>" })` 또는 `get_api_connection()`으로 실제 조회하여 존재를 확인한 뒤에만 응답한다. 도구를 호출하지 않은 채 "존재하지 않습니다", "찾을 수 없습니다" 같은 확정적 진술을 하는 것은 검증 없는 단정이며 금지된다. 자세한 근거는 `rules.md`의 "존재/미존재 진술 전 검증 의무" 절 참조.
 
 ### Phase 2 — DESIGN (설계 대화)
 

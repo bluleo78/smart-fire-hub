@@ -1,22 +1,30 @@
 import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 
-import { apiConnectionsApi } from '../../api/api-connections';
+import { type ApiConnectionListParams, apiConnectionsApi } from '../../api/api-connections';
 import { isValidId } from '../../lib/route-id';
 import type { ApiConnectionResponse, CreateApiConnectionRequest, UpdateApiConnectionRequest } from '../../types/api-connection';
 import type { JobProgress } from '../../types/job';
+import { keepPreviousWhenOnlyPageChanged } from './keepPreviousWhenOnlyPageChanged';
 import { useJobProgress } from './useJobProgress';
 
-/** TanStack Query 키 — API 연결 도메인 */
-const QUERY_KEY = 'apiConnections';
+/** TanStack Query 키 루트 — API 연결 도메인(목록·상세 공용, AI 도구 무효화 맵도 같은 값을 쓴다) */
+export const API_CONNECTIONS_QUERY_KEY = 'apiConnections';
 
 /** Job 진행 stage 중 종료 상태 (완료/실패) */
 const TERMINAL_STAGES = new Set(['COMPLETED', 'FAILED']);
 
-export function useApiConnections() {
+/**
+ * API 연결 목록(쪽 나눔·이름 검색, WD-1557).
+ * 키를 [API_CONNECTIONS_QUERY_KEY, 'list', params] 로 두어 상세 키([API_CONNECTIONS_QUERY_KEY, id])·selectable 키와 겹치지 않게 하고,
+ * 생성·수정·삭제의 [API_CONNECTIONS_QUERY_KEY] 접두 무효화가 모든 params 의 목록에 먹게 한다.
+ * placeholderData: 쪽만 바뀐 조회는 이동 중 이전 쪽을 유지해 표·쪽 이동의 초점이 사라지지 않게 한다(검색어가 바뀌면 유지하지 않는다).
+ */
+export function useApiConnections(params: ApiConnectionListParams = {}) {
   return useQuery({
-    queryKey: [QUERY_KEY],
-    queryFn: () => apiConnectionsApi.getAll().then(r => r.data),
+    queryKey: [API_CONNECTIONS_QUERY_KEY, 'list', params],
+    queryFn: () => apiConnectionsApi.getAll(params).then(r => r.data),
+    placeholderData: keepPreviousWhenOnlyPageChanged(params),
   });
 }
 
@@ -50,7 +58,7 @@ export function useApiConnectionReferences(id: number) {
 export function useApiConnection(id: number | null | undefined) {
   return useQuery({
     // 양의 정수가 아니면(0·NaN 포함) 조회하지 않고 키도 null 로 맞춘다(WD-667)
-    queryKey: [QUERY_KEY, isValidId(id) ? id : null],
+    queryKey: [API_CONNECTIONS_QUERY_KEY, isValidId(id) ? id : null],
     queryFn: isValidId(id) ? () => apiConnectionsApi.getById(id).then(r => r.data) : skipToken,
   });
 }
@@ -61,7 +69,7 @@ export function useCreateApiConnection() {
     mutationFn: (data: CreateApiConnectionRequest) =>
       apiConnectionsApi.create(data).then(r => r.data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: [QUERY_KEY] });
+      queryClient.invalidateQueries({ queryKey: [API_CONNECTIONS_QUERY_KEY] });
     },
   });
 }
@@ -75,13 +83,13 @@ export function useUpdateApiConnection() {
       // WD-1446 리뷰 후속: 저장 응답을 상세 캐시에 먼저 쓴다 — 아래 재조회가 오기 전이나 실패한 뒤에도 화면이 저장한 값·기준 시각을 본다.
       // 무효화만 하면 그동안 캐시는 저장 전 값이라, 인증 편집을 다시 열 때 옛 칸·옛 기준으로 채워 거짓 충돌이 나거나 내 변경을 되돌린다.
       // 서버가 시각을 올렸을 때만 쓴다 — 시각이 같으면 캐시와 바뀐 것이 없다(시각을 올리지 않는 응답은 캐시를 건드리지 않는다).
-      queryClient.setQueryData<ApiConnectionResponse>([QUERY_KEY, variables.id], (old) =>
+      queryClient.setQueryData<ApiConnectionResponse>([API_CONNECTIONS_QUERY_KEY, variables.id], (old) =>
         old && data?.updatedAt && old.updatedAt !== data.updatedAt ? data : old,
       );
-      // WD-1173: cancelRefetch 로 저장 전에 떠난 상세 재조회(접두 [QUERY_KEY] 가 상세 키도 덮는다)의 결과를 버리고 새로 조회한다 —
+      // WD-1173: cancelRefetch 로 저장 전에 떠난 상세 재조회(접두 [API_CONNECTIONS_QUERY_KEY] 가 상세 키도 덮는다)의 결과를 버리고 새로 조회한다 —
       // 옛 응답이 저장 뒤 도착하면 상세 화면 칸별 병합(WD-777)이 저장한 이름을 되돌린다. e2e 「WD-1173 저장 전에 떠난 재조회」가 지킨다.
-      queryClient.invalidateQueries({ queryKey: [QUERY_KEY] }, { cancelRefetch: true });
-      queryClient.invalidateQueries({ queryKey: [QUERY_KEY, variables.id] });
+      queryClient.invalidateQueries({ queryKey: [API_CONNECTIONS_QUERY_KEY] }, { cancelRefetch: true });
+      queryClient.invalidateQueries({ queryKey: [API_CONNECTIONS_QUERY_KEY, variables.id] });
     },
   });
 }
@@ -91,7 +99,7 @@ export function useDeleteApiConnection() {
   return useMutation({
     mutationFn: (id: number) => apiConnectionsApi.delete(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: [QUERY_KEY] });
+      queryClient.invalidateQueries({ queryKey: [API_CONNECTIONS_QUERY_KEY] });
     },
   });
 }
@@ -105,7 +113,7 @@ export function useTestApiConnection() {
   return useMutation({
     mutationFn: (id: number) => apiConnectionsApi.test(id).then((r) => r.data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: [QUERY_KEY] });
+      queryClient.invalidateQueries({ queryKey: [API_CONNECTIONS_QUERY_KEY] });
     },
   });
 }
@@ -121,7 +129,7 @@ export function useRefreshAllApiConnections() {
   return useMutation({
     mutationFn: () => apiConnectionsApi.refreshAll().then((r) => r.data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: [QUERY_KEY] });
+      queryClient.invalidateQueries({ queryKey: [API_CONNECTIONS_QUERY_KEY] });
     },
   });
 }
@@ -138,7 +146,7 @@ export function useApiConnectionsRefreshJob(jobId: string | null): JobProgress |
 
   useEffect(() => {
     if (progress?.stage && TERMINAL_STAGES.has(progress.stage)) {
-      queryClient.invalidateQueries({ queryKey: [QUERY_KEY] });
+      queryClient.invalidateQueries({ queryKey: [API_CONNECTIONS_QUERY_KEY] });
     }
   }, [progress?.stage, queryClient]);
 
@@ -152,7 +160,7 @@ export function useApiConnectionsRefreshJob(jobId: string | null): JobProgress |
  */
 export function useApiConnectionsSelectable() {
   return useQuery({
-    queryKey: [QUERY_KEY, 'selectable'],
+    queryKey: [API_CONNECTIONS_QUERY_KEY, 'selectable'],
     queryFn: () => apiConnectionsApi.getSelectable().then((r) => r.data),
     staleTime: 60_000,
   });

@@ -8,6 +8,7 @@
  */
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
+import { Link, Route, Routes } from 'react-router-dom';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { isExtraHeaderKey } from '@/lib/api-connection-extra-headers';
@@ -370,6 +371,72 @@ describe('API 연결 상세 — 조회·섹션·지금 확인', () => {
 
     await user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
     await waitFor(() => expect(location()).toBe('/admin/api-connections'));
+  });
+});
+
+describe('API 연결 상세 — 목록 위치로 돌아가기 (WD-1557)', () => {
+  /** 목록 대신 상세로 가는 링크만 둔 자리 + 상세 — 링크가 목록에서 넘기는 router state(listSearch)를 흉내 낸다 */
+  function renderFromList(startPath: string, handlers: Handlers = []) {
+    return renderScreen(
+      <Routes>
+        <Route
+          path="/admin/api-connections"
+          element={<Link to="/admin/api-connections/1" state={{ listSearch: '?page=1' }}>상세로 가기</Link>}
+        />
+        <Route path="/admin/api-connections/:id" element={<ApiConnectionDetailPage />} />
+      </Routes>,
+      {
+        path: startPath,
+        handlers: [
+          ...handlers,
+          permissionsHandler(ADMIN_PERMISSIONS),
+          http.get(PATH, () => HttpResponse.json(defaultConnection())),
+          referencesHandler(1),
+          listHandler(),
+        ],
+      },
+    );
+  }
+
+  it('목록 쿼리 state 로 들어오면 「목록으로 돌아가기」가 그 쪽(?page=1)으로 돌아간다', async () => {
+    const { user, location } = renderFromList('/admin/api-connections?page=1');
+    await user.click(await screen.findByRole('link', { name: '상세로 가기' }));
+    await waitForDetail();
+
+    await user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
+    await waitFor(() => expect(location()).toBe('/admin/api-connections?page=1'));
+  });
+
+  it('목록 쿼리 state 로 들어와 삭제하면 그 쪽(?page=1)으로 돌아간다', async () => {
+    const deleted = capture('delete', PATH, undefined, 204);
+    const { user, location } = renderFromList('/admin/api-connections?page=1', [deleted.handler]);
+    await user.click(await screen.findByRole('link', { name: '상세로 가기' }));
+    await waitForDetail();
+
+    await user.click(screen.getByRole('button', { name: '이 연결 삭제' }));
+    const dialog = await screen.findByRole('alertdialog');
+    await within(dialog).findByText('이 연결을 쓰는 파이프라인이 없습니다.');
+    await user.click(within(dialog).getByRole('button', { name: '삭제' }));
+
+    await waitFor(() => expect(deleted.bodies).toHaveLength(1));
+    await waitFor(() => expect(location()).toBe('/admin/api-connections?page=1'));
+  });
+
+  it('state 없이(새 탭·직접 주소) 들어오면 돌아가기가 /admin/api-connections 로 간다', async () => {
+    const { user, location } = renderFromList('/admin/api-connections/1');
+    await waitForDetail();
+
+    await user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
+    await waitFor(() => expect(location()).toBe('/admin/api-connections'));
+  });
+
+  it('목록 쿼리 state 로 들어와 없는 연결(404)을 만나도 보던 쪽으로 돌아간다', async () => {
+    const { user, location } = renderFromList('/admin/api-connections?page=1', [
+      http.get(PATH, () => HttpResponse.json({ message: '연결을 찾을 수 없습니다.' }, { status: 404 })),
+    ]);
+    await user.click(await screen.findByRole('link', { name: '상세로 가기' }));
+
+    await waitFor(() => expect(location()).toBe('/admin/api-connections?page=1'));
   });
 });
 

@@ -61,6 +61,26 @@
      ORDER BY ac.created_at DESC, ac.id DESC
   </select>
 
+  <!-- 이름 검색(WD-1557): pattern 은 PlatformText.searchPattern 이 만든 %·_·\ 이스케이프 패턴, null 이면 조건 없음. -->
+  <sql id="nameSearchFilter">
+    <if test="pattern != null">
+      WHERE LOWER(ac.name) LIKE LOWER(#{pattern}) ESCAPE '\'
+    </if>
+  </sql>
+
+  <select id="selectPage" resultMap="apiConnectionRow">
+    SELECT <include refid="rowColumns"/>
+      FROM api_connection ac
+      <include refid="nameSearchFilter"/>
+     ORDER BY ac.created_at DESC, ac.id DESC
+     <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.pageClause"/>
+  </select>
+
+  <select id="countBySearch" resultType="long">
+    SELECT COUNT(*) FROM api_connection ac
+    <include refid="nameSearchFilter"/>
+  </select>
+
   <select id="selectById" resultMap="apiConnectionRow">
     SELECT <include refid="rowColumns"/> FROM api_connection ac WHERE ac.id = #{id}
   </select>

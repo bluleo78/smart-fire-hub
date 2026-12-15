@@ -20,6 +20,13 @@ public interface ApiConnectionMapper {
   /** 전체 목록(최신 생성순). */
   List<ApiConnectionRow> selectAll();
 
+  /** 한 쪽(최신 생성순) — pattern 이 null 이면 이름 검색 없음(WD-1557). */
+  List<ApiConnectionRow> selectPage(
+      @Param("pattern") String pattern, @Param("limit") int limit, @Param("offset") long offset);
+
+  /** 검색 조건에 맞는 전체 건수 — pattern 이 null 이면 전체(WD-1557). */
+  long countBySearch(@Param("pattern") String pattern);
+
   /** id 한 건 — 없으면 null. */
   ApiConnectionRow selectById(@Param("id") Long id);
 

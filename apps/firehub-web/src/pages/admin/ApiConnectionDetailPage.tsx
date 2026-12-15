@@ -1,6 +1,6 @@
 import { ArrowLeft, Copy, HelpCircle } from 'lucide-react';
 import { useEffect, useEffectEvent, useId, useMemo, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
 
 import { StatusBadge } from '@/components/api-connection/StatusBadge';
@@ -348,6 +348,9 @@ export default function ApiConnectionDetailPage() {
 /** API 연결 상세 본문 — 기본 정보/인증/연결 상태 확인/삭제. connectionId 가 null 이면 잘못된 주소 id 다. */
 function ApiConnectionDetailView({ connectionId }: { connectionId: number | null }) {
   const navigate = useNavigate();
+  // 목록에서 넘겨준 그 목록의 page·검색어(?page=·?q=) — 돌아갈 때 보던 쪽으로 간다(WD-1557). 주소로 바로 들어오면 없다.
+  const listSearch = (useLocation().state as { listSearch?: string } | null)?.listSearch ?? '';
+  const listPath = `/admin/api-connections${listSearch === '?' ? '' : listSearch}`;
   // 숫자가 아닌 id(WD-434)는 조회가 꺼져 로딩·오류·데이터가 모두 없는 빈 화면이 됐다 — 없는 id 와 같게 안내한다
   const isInvalidId = connectionId == null;
   const { data: connection, error: loadError, isLoading, isError, refetch } = useApiConnection(connectionId);
@@ -551,8 +554,8 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
     if (!isInvalidId && !(isError && (!hasConnection || isGone))) return;
     // 숫자가 아닌 id 는 마운트 즉시 알린다 — 개발 모드 StrictMode 의 이중 실행에도 토스트가 하나만 남게 id 를 준다
     toast.error(LOAD_FAILED_MESSAGE, { id: 'api-connection-not-found' });
-    navigate('/admin/api-connections');
-  }, [isError, hasConnection, isGone, isInvalidId, navigate]);
+    navigate(listPath);
+  }, [isError, hasConnection, isGone, isInvalidId, navigate, listPath]);
 
   /**
    * 연결 응답을 기본 정보 칸에 칸별로 병합한다(WD-777) — 효과 안에서 부르는 effect event 라 늘 지금 칸 값·기준(initialInfo)을 읽는다.
@@ -1033,7 +1036,7 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
     try {
       await deleteMutation.mutateAsync(connectionId);
       toast.success(`"${connection.name}" 연결이 삭제되었습니다.`);
-      navigate('/admin/api-connections');
+      navigate(listPath);
     } catch (error) {
       handleApiError(error, 'API 연결 삭제에 실패했습니다.');
     }
@@ -1078,7 +1081,7 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
       <div className="flex items-center gap-4">
         {/* API 연결 목록으로 돌아가는 뒤로가기 버튼 — 접근성 보강 (#102)
             (#634) navigate() 직접 호출 대신 requestNavigate 사용 — dirty 상태면 이탈 가드 다이얼로그를 띄운다 */}
-        <Button variant="ghost" size="icon" onClick={() => requestNavigate('/admin/api-connections')} aria-label="목록으로 돌아가기" title="목록으로 돌아가기">
+        <Button variant="ghost" size="icon" onClick={() => requestNavigate(listPath)} aria-label="목록으로 돌아가기" title="목록으로 돌아가기">
           <ArrowLeft className="h-4 w-4" />
         </Button>
         <PageHeading>API 연결 상세</PageHeading>

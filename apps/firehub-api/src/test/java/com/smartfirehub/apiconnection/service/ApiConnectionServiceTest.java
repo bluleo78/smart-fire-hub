@@ -18,6 +18,7 @@ import com.smartfirehub.apiconnection.exception.ApiConnectionException;
 import com.smartfirehub.apiconnection.exception.ApiConnectionNameAlreadyExistsException;
 import com.smartfirehub.apiconnection.exception.ApiConnectionNotFoundException;
 import com.smartfirehub.apiconnection.repository.ApiConnectionRepository;
+import com.smartfirehub.global.dto.PageResponse;
 import com.smartfirehub.global.exception.CryptoException;
 import com.smartfirehub.pipeline.service.executor.SsrfException;
 import com.smartfirehub.pipeline.service.executor.SsrfProtectionService;
@@ -385,6 +386,69 @@ class ApiConnectionServiceTest extends IntegrationTestBase {
 
     long ownedByTestUser = all.stream().filter(r -> r.createdBy().equals(testUserId)).count();
     assertThat(ownedByTestUser).isGreaterThanOrEqualTo(2);
+  }
+
+  /** 같은 접두어로 n 건을 만든다 — 공유 테스트 DB 의 다른 행과 섞이지 않도록 검색어를 고유하게 쓰는 용도(WD-1557). */
+  private void createNamed(String prefix, int count) {
+    for (int i = 0; i < count; i++) {
+      apiConnectionService.create(
+          validReq("https://paging.example.com", prefix + String.format("%02d", i)), testUserId);
+    }
+  }
+
+  @Test
+  void getPage_returnsTotalsAndSlice() {
+    String prefix = "pg" + System.nanoTime() + "-";
+    createNamed(prefix, 25);
+
+    PageResponse<ApiConnectionResponse> first = apiConnectionService.getPage(0, 20, prefix);
+    PageResponse<ApiConnectionResponse> second = apiConnectionService.getPage(1, 20, prefix);
+
+    assertThat(first.content()).hasSize(20);
+    assertThat(first.page()).isEqualTo(0);
+    assertThat(first.size()).isEqualTo(20);
+    assertThat(first.totalElements()).isEqualTo(25);
+    assertThat(first.totalPages()).isEqualTo(2);
+    assertThat(second.content()).hasSize(5);
+    assertThat(second.page()).isEqualTo(1);
+    // 쪽 사이에 겹치는 행이 없어야 한다.
+    assertThat(second.content())
+        .extracting(ApiConnectionResponse::id)
+        .doesNotContainAnyElementsOf(
+            first.content().stream().map(ApiConnectionResponse::id).toList());
+  }
+
+  @Test
+  void getPage_search_filtersByName() {
+    String token = "wx" + System.nanoTime();
+    apiConnectionService.create(validReq("https://a.example.com", "기상청 " + token), testUserId);
+    apiConnectionService.create(validReq("https://b.example.com", "다른 연결 " + token), testUserId);
+
+    PageResponse<ApiConnectionResponse> result =
+        apiConnectionService.getPage(0, 20, "기상청 " + token);
+
+    assertThat(result.totalElements()).isEqualTo(1);
+    assertThat(result.content())
+        .extracting(ApiConnectionResponse::name)
+        .containsExactly("기상청 " + token);
+  }
+
+  @Test
+  void getPage_search_paddedSearchTrimsLikeUnpadded() {
+    String token = "tr" + System.nanoTime();
+    apiConnectionService.create(validReq("https://a.example.com", "기상청 " + token), testUserId);
+
+    PageResponse<ApiConnectionResponse> plain =
+        apiConnectionService.getPage(0, 20, "기상청 " + token);
+    PageResponse<ApiConnectionResponse> padded =
+        apiConnectionService.getPage(0, 20, "  기상청 " + token + "  ");
+
+    assertThat(plain.totalElements()).isEqualTo(1);
+    assertThat(padded.totalElements()).isEqualTo(plain.totalElements());
+    assertThat(padded.content())
+        .extracting(ApiConnectionResponse::id)
+        .containsExactlyElementsOf(
+            plain.content().stream().map(ApiConnectionResponse::id).toList());
   }
 
   // ── Phase 9 신규 테스트 ─────────────────────────────────────────────────────

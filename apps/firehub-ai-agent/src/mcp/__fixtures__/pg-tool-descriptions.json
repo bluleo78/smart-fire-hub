@@ -2246,11 +2246,28 @@
     }
   },
   "list_api_connections": {
-    "description": "저장된 API 연결 목록을 조회합니다",
+    "description": "저장된 API 연결 목록을 조회합니다. 응답은 { content, totalElements, totalPages } 페이지이며, 이름 중복·존재 확인은 search 로 한다",
     "schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
-      "properties": {},
+      "properties": {
+        "page": {
+          "description": "페이지 번호 (0부터 시작)",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "size": {
+          "description": "페이지 크기 (기본 20, 최대 100)",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "search": {
+          "description": "이름 검색어 (부분 일치)",
+          "type": "string"
+        }
+      },
       "additionalProperties": false
     }
   },

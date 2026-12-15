@@ -1,6 +1,7 @@
 import { z } from 'zod/v4';
 import { descriptionParam } from './shared-schemas.js';
 import type { FireHubApiClient } from '../api-client.js';
+import type { ApiConnectionListParams } from '../api-client/connection-api.js';
 import type { SafeToolFn, JsonResultFn } from '../firehub-mcp-server.js';
 
 /**
@@ -218,10 +219,19 @@ export function registerApiConnectionTools(
   jsonResult: JsonResultFn,
 ) {
   return [
-    safeTool('list_api_connections', '저장된 API 연결 목록을 조회합니다', {}, async () => {
-      const result = await apiClient.listApiConnections();
-      return jsonResult(result);
-    }),
+    safeTool(
+      'list_api_connections',
+      '저장된 API 연결 목록을 조회합니다. 응답은 { content, totalElements, totalPages } 페이지이며, 이름 중복·존재 확인은 search 로 한다',
+      {
+        page: z.number().int().min(0).optional().describe('페이지 번호 (0부터 시작)'),
+        size: z.number().int().min(1).max(100).optional().describe('페이지 크기 (기본 20, 최대 100)'),
+        search: z.string().optional().describe('이름 검색어 (부분 일치)'),
+      },
+      async (args: ApiConnectionListParams) => {
+        const result = await apiClient.listApiConnections(args);
+        return jsonResult(result);
+      },
+    ),
 
     safeTool(
       'get_api_connection',
