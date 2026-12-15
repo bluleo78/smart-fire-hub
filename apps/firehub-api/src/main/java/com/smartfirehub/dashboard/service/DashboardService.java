@@ -334,9 +334,9 @@ public class DashboardService {
     // empty: 조회자가 볼 수 있는 표(TABLE) 데이터셋의 테이블 이름만 읽는다. 비어 있는지는 호출자가 테넌트 저장소로 판정한다(WD-80).
     List<String> tableNames = dashboardStatsRepository.findTableDatasetNames(visible);
 
-    // ---- Dataset trend (최근 7일 일자별 임포트 이력 건수, #669) ----
+    // ---- Dataset trend (최근 7일 일자별 변경 이력 건수(IMPORT·CREATE), #669·WD-1567) ----
     LocalDateTime trendFrom = trendStart();
-    // 숨김 데이터셋 이력 제외·삭제된 데이터셋 이력 포함·IMPORT 만 집계 — 리포지토리 메서드 주석 참고.
+    // 숨김 데이터셋 이력 제외·삭제된 데이터셋 이력 포함·IMPORT·CREATE 집계(WD-1567) — 리포지토리 메서드 주석 참고.
     Map<LocalDate, Integer> datasetCountsByDay =
         dashboardStatsRepository.countImportsByDay(visible, trendFrom);
     List<Integer> datasetTrend = fillTrendDays(datasetCountsByDay);

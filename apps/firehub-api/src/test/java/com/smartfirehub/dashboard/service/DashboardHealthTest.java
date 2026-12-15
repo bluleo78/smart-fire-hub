@@ -313,11 +313,23 @@ class DashboardHealthTest extends IntegrationTestBase {
         .set(AUDIT_LOG.ACTION_TIME, LocalDateTime.now())
         .execute();
 
+    // WD-1567: 생성(CREATE) 감사도 추이에 센다 — UPDATE 는 세지 않는다
+    dsl.insertInto(AUDIT_LOG)
+        .set(AUDIT_LOG.USER_ID, testUserId)
+        .set(AUDIT_LOG.USERNAME, "dashtest")
+        .set(AUDIT_LOG.ACTION_TYPE, "CREATE")
+        .set(AUDIT_LOG.RESOURCE, "dataset")
+        .set(AUDIT_LOG.RESOURCE_ID, freshDatasetId.toString())
+        .set(AUDIT_LOG.RESULT, "SUCCESS")
+        .set(AUDIT_LOG.ACTION_TIME, LocalDateTime.now())
+        .execute();
+
     SystemHealthResponse after = dashboardService.getSystemHealth();
 
     // 마지막 원소(오늘)의 카운트가 늘어나야 한다 — 고정 배열이라면 절대 변하지 않는다
+    // UPDATE 는 세지 않으므로 IMPORT 1 + CREATE 1 만 반영돼 +2 여야 한다(WD-1567).
     assertThat(after.pipelineHealth().trend().get(6)).isEqualTo(todayPipelineCountBefore + 1);
-    assertThat(after.datasetHealth().trend().get(6)).isEqualTo(todayDatasetCountBefore + 1);
+    assertThat(after.datasetHealth().trend().get(6)).isEqualTo(todayDatasetCountBefore + 2);
   }
 
   /**

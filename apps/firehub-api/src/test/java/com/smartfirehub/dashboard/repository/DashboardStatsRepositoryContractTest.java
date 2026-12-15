@@ -444,10 +444,10 @@ abstract class DashboardStatsRepositoryContractTest extends TenantPairContractBa
     assertThat(inB(() -> repository().countStaleImportedDatasets(ALL, stale))).isZero();
   }
 
-  // ---- 일자별 임포트 수 ----
+  // ---- 일자별 변경 수(IMPORT·CREATE) ----
 
   @Test
-  @DisplayName("일자별 임포트 수는 날짜로 묶고 안 보이는 데이터셋은 빼되, 데이터셋 행이 없는 이력(삭제·숫자 아님)은 센다")
+  @DisplayName("일자별 변경 수(IMPORT·CREATE)는 날짜로 묶고 안 보이는 데이터셋은 빼되, 데이터셋 행이 없는 이력(삭제·숫자 아님)은 센다")
   void importsByDay_bucketsAndKeepsOrphans() {
     LocalDateTime from = LocalDateTime.of(2026, 3, 1, 0, 0, 0);
     long v = dataset("-v", false);
@@ -458,7 +458,7 @@ abstract class DashboardStatsRepositoryContractTest extends TenantPairContractBa
     imported(h, LocalDateTime.of(2026, 3, 2, 10, 0, 0)); // 안 보이는 등급
     audit("IMPORT", "dataset", "999999999999", LocalDateTime.of(2026, 3, 2, 11, 0, 0));
     audit("IMPORT", "dataset", "abc", LocalDateTime.of(2026, 3, 2, 12, 0, 0));
-    audit("CREATE", "dataset", String.valueOf(v), LocalDateTime.of(2026, 3, 2, 13, 0, 0));
+    audit("CREATE", "dataset", String.valueOf(v), LocalDateTime.of(2026, 3, 2, 13, 0, 0)); // CREATE — 이제 추이에 센다(WD-1567)
     audit("IMPORT", "pipeline", String.valueOf(v), LocalDateTime.of(2026, 3, 2, 13, 0, 0));
     imported(v, LocalDateTime.of(2026, 2, 28, 23, 59, 59)); // 시작 전
     long b = fx.createDataset(tenantB, fx.datasetCreator(), prefix + "-b", null);
@@ -467,9 +467,9 @@ abstract class DashboardStatsRepositoryContractTest extends TenantPairContractBa
     LocalDate mar1 = LocalDate.of(2026, 3, 1);
     LocalDate mar2 = LocalDate.of(2026, 3, 2);
     assertThat(inA(() -> repository().countImportsByDay(rank2(), from)))
-        .isEqualTo(Map.of(mar1, 2, mar2, 3));
-    assertThat(inA(() -> repository().countImportsByDay(ALL, from)))
         .isEqualTo(Map.of(mar1, 2, mar2, 4));
+    assertThat(inA(() -> repository().countImportsByDay(ALL, from)))
+        .isEqualTo(Map.of(mar1, 2, mar2, 5));
     assertThat(inA(() -> repository().countImportsByDay(none(), from))).isEqualTo(Map.of(mar2, 2));
     assertThat(inB(() -> repository().countImportsByDay(ALL, from))).isEqualTo(Map.of(mar1, 1));
   }
