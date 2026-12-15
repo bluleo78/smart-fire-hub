@@ -1,5 +1,6 @@
 package com.smartfirehub.dataset.service;
 
+import static com.smartfirehub.jooq.Tables.DATASET;
 import static com.smartfirehub.jooq.Tables.DATASET_CATEGORY;
 import static com.smartfirehub.jooq.Tables.USER;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -12,11 +13,15 @@ import com.smartfirehub.dataset.exception.CategoryInUseException;
 import com.smartfirehub.dataset.exception.CategoryNotFoundException;
 import com.smartfirehub.dataset.exception.DuplicateDatasetNameException;
 import com.smartfirehub.support.IntegrationTestBase;
+import com.smartfirehub.support.TenantRlsTestSupport;
 import java.util.List;
 import org.jooq.DSLContext;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.transaction.annotation.Transactional;
 
 /** DatasetCategoryService 통합 테스트. CRUD 전체 흐름 및 참조 무결성, 이름 중복 검증 케이스를 커버한다. */
@@ -43,6 +48,12 @@ class DatasetCategoryServiceTest extends IntegrationTestBase {
             .returning(USER.ID)
             .fetchOne()
             .getId();
+  }
+
+  /** 막는 데이터셋 조회는 현재 조회자 가시성을 쓰므로 시험이 끝나면 인증 문맥을 비운다(WD-1569). */
+  @AfterEach
+  void clearAuthentication() {
+    SecurityContextHolder.clearContext();
   }
 
   // =========================================================================
@@ -226,30 +237,139 @@ class DatasetCategoryServiceTest extends IntegrationTestBase {
   void deleteCategory_withExistingDataset_throwsCategoryInUseExceptionWithKoreanMessage() {
     // Given: 카테고리를 참조하는 데이터셋 생성
     CategoryResponse category = categoryService.createCategory("In Use Category", "설명", testUserId);
-    List<DatasetColumnRequest> columns =
-        List.of(new DatasetColumnRequest("name", "Name", "TEXT", null, false, true, "Name column"));
-    CreateDatasetRequest request =
-        new CreateDatasetRequest(
-            "Category Ref Dataset",
-            "category_ref_dataset",
-            "설명",
-            category.id(),
-            "TABLE",
-            "SOURCE",
-            columns,
-            null);
-    datasetService.createDataset(request, testUserId);
+    actAsViewer();
+    createVisibleDataset(category.id(), "Category Ref Dataset", "category_ref_dataset");
 
-    // When/Then: 삭제 시 한국어 메시지의 CategoryInUseException 발생
+    // When/Then: 삭제 시 한국어 메시지의 CategoryInUseException 발생 — 볼 수 있는 막는 데이터셋의 건수·이름을 싣는다(WD-1569)
     assertThatThrownBy(() -> categoryService.deleteCategory(category.id(), testUserId))
         .isInstanceOf(CategoryInUseException.class)
-        .hasMessage(DatasetCategoryService.CATEGORY_IN_USE_MESSAGE);
+        .hasMessage(blockedMessage("1개가 있어 삭제할 수 없습니다: 「Category Ref Dataset」"));
 
     // Then: 카테고리는 삭제되지 않고 그대로 남아있어야 한다
     CategoryResponse stillExists = categoryService.getCategoryById(category.id());
     assertThat(stillExists.id()).isEqualTo(category.id());
     // 거부된 삭제는 감사를 남기지 않는다(WD-464)
     assertThat(categoryAudits()).extracting(r -> r.get(0, String.class)).containsExactly("CREATE");
+  }
+
+  // =========================================================================
+  // 삭제 차단 문구 — 볼 수 있는 막는 데이터셋 (WD-1569)
+  // =========================================================================
+
+  /** 차단 문구 꼬리(고정 안내) — 이름 목록 뒤에 붙는다. */
+  private static String blockedMessage(String body) {
+    return "이 카테고리를 사용 중인 데이터셋 " + body + ". 데이터셋의 카테고리를 바꾸거나 데이터셋을 삭제한 뒤 다시 시도하세요.";
+  }
+
+  /** 테스트 사용자를 「내부」 등급(USER 역할)의 조회자로 인증시킨다 — 이 사용자는 공개 데이터셋만 볼 수 있게 아래서 등급을 고른다. */
+  private void actAsViewer() {
+    TenantRlsTestSupport.insertActiveMembership(dsl, testUserId, DEFAULT_TEST_TENANT_ID);
+    dsl.execute(
+        "insert into user_role (user_id, role_id) select ?, id from role where name = 'USER'",
+        testUserId);
+    SecurityContextHolder.getContext()
+        .setAuthentication(new UsernamePasswordAuthenticationToken(testUserId, null, List.of()));
+  }
+
+  private Long levelId(String name) {
+    return dsl.fetchOne("select id from security_level where name = ?", name).get(0, Long.class);
+  }
+
+  /** 조회자가 볼 수 있는(공개 등급) 데이터셋을 카테고리에 만든다. */
+  private Long createVisibleDataset(Long categoryId, String name, String tableName) {
+    List<DatasetColumnRequest> columns =
+        List.of(new DatasetColumnRequest("name", "Name", "TEXT", null, false, true, "Name column"));
+    Long id =
+        datasetService
+            .createDataset(
+                new CreateDatasetRequest(
+                    name, tableName, "설명", categoryId, "TABLE", "SOURCE", columns, null),
+                testUserId)
+            .id();
+    dsl.update(DATASET)
+        .set(DATASET.SECURITY_LEVEL_ID, levelId("공개"))
+        .where(DATASET.ID.eq(id))
+        .execute();
+    return id;
+  }
+
+  /** 조회자의 자격(내부)보다 높은 「기밀」 등급이라 조회자에게 보이지 않는 데이터셋을 카테고리에 만든다. */
+  private void createHiddenDataset(Long categoryId, String name, String tableName) {
+    Long id = createVisibleDataset(categoryId, name, tableName);
+    dsl.update(DATASET)
+        .set(DATASET.SECURITY_LEVEL_ID, levelId("기밀"))
+        .where(DATASET.ID.eq(id))
+        .execute();
+  }
+
+  @Test
+  void deleteCategory_visibleDatasets_messageListsNamesAndCount() {
+    CategoryResponse category = categoryService.createCategory("Blocked", "설명", testUserId);
+    actAsViewer();
+    createVisibleDataset(category.id(), "출동 통계 2", "blk_b");
+    createVisibleDataset(category.id(), "출동 통계 1", "blk_a");
+
+    assertThatThrownBy(() -> categoryService.deleteCategory(category.id(), testUserId))
+        .isInstanceOf(CategoryInUseException.class)
+        .hasMessage(blockedMessage("2개가 있어 삭제할 수 없습니다: 「출동 통계 1」, 「출동 통계 2」"))
+        .message()
+        .doesNotContain("목록에 보이지 않는");
+    assertThat(categoryService.getCategoryById(category.id()).id()).isEqualTo(category.id());
+  }
+
+  @Test
+  void deleteCategory_moreThanThree_showsFirstThreeByNameAndRest() {
+    CategoryResponse category = categoryService.createCategory("Blocked5", "설명", testUserId);
+    actAsViewer();
+    String[] names = {"D", "B", "A", "C", "E"};
+    for (int i = 0; i < names.length; i++) {
+      createVisibleDataset(category.id(), names[i], "blk5_" + i);
+    }
+
+    assertThatThrownBy(() -> categoryService.deleteCategory(category.id(), testUserId))
+        .isInstanceOf(CategoryInUseException.class)
+        .hasMessage(blockedMessage("5개가 있어 삭제할 수 없습니다: 「A」, 「B」, 「C」 외 2개"));
+  }
+
+  @Test
+  void deleteCategory_onlyHiddenDatasets_keepsGenericMessage() {
+    CategoryResponse category = categoryService.createCategory("BlockedHidden", "설명", testUserId);
+    actAsViewer();
+    createHiddenDataset(category.id(), "비밀 데이터셋", "blk_hidden");
+
+    assertThatThrownBy(() -> categoryService.deleteCategory(category.id(), testUserId))
+        .isInstanceOf(CategoryInUseException.class)
+        .hasMessage(DatasetCategoryService.CATEGORY_IN_USE_MESSAGE);
+  }
+
+  @Test
+  void deleteCategory_visibleAndHidden_countsOnlyVisible() {
+    CategoryResponse category = categoryService.createCategory("BlockedMix", "설명", testUserId);
+    actAsViewer();
+    createVisibleDataset(category.id(), "보이는 것", "blk_mix_v");
+    createHiddenDataset(category.id(), "숨은 것", "blk_mix_h");
+
+    assertThatThrownBy(() -> categoryService.deleteCategory(category.id(), testUserId))
+        .isInstanceOf(CategoryInUseException.class)
+        // 보이는 것만 세고 이름을 싣되, 숨긴 것도 막고 있으니 건수 없이 숨김 안내를 덧붙인다 — 보이는 것만 정리하고 다시 막히지 않게
+        .hasMessage(
+            blockedMessage("1개가 있어 삭제할 수 없습니다: 「보이는 것」")
+                + DatasetCategoryService.HIDDEN_ALSO_SUFFIX)
+        .message()
+        .doesNotContain("숨은 것")
+        .doesNotContain("2개");
+  }
+
+  @Test
+  void deleteCategory_onlyTempDataset_isCountedAsVisible() {
+    CategoryResponse category = categoryService.createCategory("BlockedTemp", "설명", testUserId);
+    actAsViewer();
+    Long id = createVisibleDataset(category.id(), "임시 결과, 「표」", "blk_temp");
+    dsl.update(DATASET).set(DATASET.ORIGIN_TYPE, "TEMP").where(DATASET.ID.eq(id)).execute();
+
+    assertThatThrownBy(() -> categoryService.deleteCategory(category.id(), testUserId))
+        .isInstanceOf(CategoryInUseException.class)
+        .hasMessage(blockedMessage("1개가 있어 삭제할 수 없습니다: 「임시 결과, 「표」」"));
   }
 
   // =========================================================================
