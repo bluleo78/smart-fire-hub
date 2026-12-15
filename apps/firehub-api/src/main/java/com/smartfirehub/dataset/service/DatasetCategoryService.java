@@ -1,10 +1,15 @@
 package com.smartfirehub.dataset.service;
 
 import com.smartfirehub.dataset.dto.CategoryResponse;
+import com.smartfirehub.dataset.dto.DatasetResponse;
 import com.smartfirehub.dataset.exception.CategoryInUseException;
 import com.smartfirehub.dataset.exception.CategoryNotFoundException;
 import com.smartfirehub.dataset.exception.DuplicateDatasetNameException;
 import com.smartfirehub.dataset.repository.DatasetCategoryRepository;
+import com.smartfirehub.dataset.repository.DatasetRepository;
+import com.smartfirehub.dataset.repository.DatasetSort;
+import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
+import com.smartfirehub.securitylevel.access.DatasetVisibility;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -22,6 +27,12 @@ public class DatasetCategoryService {
 
   /** 카테고리 생성·수정·삭제 감사(WD-464). */
   private final DatasetCategoryAuditRecorder auditRecorder;
+
+  /** 삭제를 막는 데이터셋의 건수·이름을 조회자 가시성 기준으로 읽는다(WD-1569). */
+  private final DatasetRepository datasetRepository;
+
+  /** 현재 조회자가 볼 수 있는 데이터셋 범위(WD-155) — 숨긴 데이터셋의 이름·건수를 문구에 싣지 않기 위함. */
+  private final DatasetAccessGuard datasetAccessGuard;
 
   // RLS 가 걸린 dataset_category 를 읽는다 — 트랜잭션이 없으면 GUC 미설정으로 조용히 0행이 된다.
   @Transactional(readOnly = true)
@@ -141,9 +152,86 @@ public class DatasetCategoryService {
     }
   }
 
-  /** 카테고리 삭제 거부 문구 — 보이는 데이터셋이 있든 숨긴 데이터셋만 있든 같다(WD-155). */
+  /** 카테고리 삭제 거부 문구 — 조회자가 볼 수 있는 막는 데이터셋이 하나도 없을 때(숨긴 데이터셋만일 때) 쓴다(WD-155, WD-1569). */
   static final String CATEGORY_IN_USE_MESSAGE =
       "이 카테고리를 사용 중인 데이터셋이 있어 삭제할 수 없습니다. 목록에 보이지 않는 데이터셋이 연결되어 있을 수 있으니 관리자에게 문의하세요.";
+
+  /** 문구에 이름을 싣는 최대 개수 — 넘는 건수는 「외 n개」로 줄인다(WD-1569). */
+  private static final int BLOCKER_NAME_LIMIT = 3;
+
+  /** 볼 수 있는 막는 데이터셋을 정리해도 숨긴 데이터셋이 남아 있을 때 덧붙이는 안내 — 숨긴 것의 건수·이름은 싣지 않는다(WD-155, WD-1569). */
+  static final String HIDDEN_ALSO_SUFFIX =
+      " 목록에 보이지 않는 데이터셋도 연결되어 있을 수 있으니, 정리한 뒤에도 막히면 관리자에게 문의하세요.";
+
+  /**
+   * 막는 데이터셋 중 조회자가 볼 수 있는 것의 건수와 이름 앞 3개(이름 오름차순)를 읽어 거부 문구를 만든다(WD-1569). 임시(TEMP) 데이터셋도 삭제를 막으므로
+   * includeTemp=true 로 센다. 즐겨찾기 표시는 쓰지 않아 currentUserId 는 null.
+   *
+   * <p>가시성은 목록과 같은 {@code visibility()} 다 — AI 호출 중이면 AI 정책도 걸려, 모델이 볼 수 없는 데이터셋 이름이 응답에 실리지
+   * 않는다(의도). 전체 건수(테넌트 안, 등급 무관)가 보이는 건수보다 많으면 숨긴 데이터셋도 막고 있다는 뜻이라, 보이는 것만 정리하면 다시 막히지 않게 숨김 안내를
+   * 덧붙인다(건수는 싣지 않는다).
+   */
+  private String blockingMessage(Long categoryId) {
+    DatasetVisibility access = datasetAccessGuard.visibility();
+    long visibleCount = countBlockers(categoryId, access);
+    if (visibleCount == 0) {
+      return CATEGORY_IN_USE_MESSAGE;
+    }
+    long totalCount = countBlockers(categoryId, DatasetVisibility.UNRESTRICTED);
+    List<String> names =
+        datasetRepository
+            .findAll(
+                categoryId,
+                null,
+                null,
+                true,
+                null,
+                0,
+                BLOCKER_NAME_LIMIT,
+                null,
+                null,
+                false,
+                null,
+                access,
+                new DatasetSort(DatasetSort.Field.NAME, false))
+            .stream()
+            .map(DatasetResponse::name)
+            .toList();
+    return categoryInUseMessage(visibleCount, names, totalCount > visibleCount);
+  }
+
+  /** 카테고리를 쓰는 데이터셋(임시 포함) 수를 주어진 가시성으로 센다 — 목록과 같은 필터 규칙을 쓴다(WD-1569). */
+  private long countBlockers(Long categoryId, DatasetVisibility visibility) {
+    return datasetRepository.count(
+        categoryId, null, null, true, null, null, null, false, null, visibility);
+  }
+
+  /**
+   * 막는 데이터셋 문구를 조립한다(WD-1569). 0 이면 기존 상수 문구. 이름은 토스트 텍스트라 「」·쉼표가 들어도 이스케이프 없이 그대로 싣는다.
+   *
+   * @param visibleCount 조회자가 볼 수 있는 막는 데이터셋 건수
+   * @param firstNames 이름 오름차순 앞쪽 이름들(최대 3개)
+   * @param hiddenAlso 숨긴 데이터셋도 막고 있는가 — 참이면 숨김 안내를 덧붙인다
+   */
+  static String categoryInUseMessage(
+      long visibleCount, List<String> firstNames, boolean hiddenAlso) {
+    if (visibleCount <= 0 || firstNames.isEmpty()) {
+      return CATEGORY_IN_USE_MESSAGE;
+    }
+    // 건수와 이름은 따로 읽어 그 사이 데이터셋이 늘면 어긋날 수 있다 — 건수가 이름 수보다 작게 보이지 않게 맞춘다.
+    long shownCount = Math.max(visibleCount, firstNames.size());
+    // 「」 로 감싸 쉼표로 잇는 모양은 MappingReferenceService.inUseMessage 와 같다
+    String names = String.join(", ", firstNames.stream().map(n -> "「" + n + "」").toList());
+    if (shownCount > firstNames.size()) {
+      names += " 외 " + (shownCount - firstNames.size()) + "개";
+    }
+    return "이 카테고리를 사용 중인 데이터셋 "
+        + shownCount
+        + "개가 있어 삭제할 수 없습니다: "
+        + names
+        + ". 데이터셋의 카테고리를 바꾸거나 데이터셋을 삭제한 뒤 다시 시도하세요."
+        + (hiddenAlso ? HIDDEN_ALSO_SUFFIX : "");
+  }
 
   /**
    * 카테고리를 지운다 — 데이터셋이 연결돼 있으면 409.
@@ -162,8 +250,9 @@ public class DatasetCategoryService {
       // 다른 "사용 중이라 삭제 불가" 케이스(DatasetInUseException)와 동일하게 한국어 메시지 +
       // 409 Conflict로 응답한다 (#518 — 영어 원문 노출 및 상태 코드 불일치 수정)
       // 연결 여부는 볼 수 없는 데이터셋까지 센다 — 숨긴 데이터셋만 든 카테고리는 목록에서 비어 보이는데도 막힌다(WD-155, 알려진
-      // 한계). 그 경우에도 같은 문구로 답하고, 사용자가 「비어 보이는데 왜 막히나」를 이해하도록 안내를 붙인다.
-      throw new CategoryInUseException(CATEGORY_IN_USE_MESSAGE);
+      // 한계). 볼 수 있는 막는 데이터셋이 있으면 건수·이름(앞 3개)을 문구에 싣고(WD-1569), 숨긴 것도 함께 막으면 건수 없이 숨김 안내를
+      // 덧붙인다. 숨긴 것만 막을 때는 「비어 보이는데 왜 막히나」를 이해하도록 숨김 안내 문구로 답한다. 숨긴 것의 이름·건수는 싣지 않는다(WD-155).
+      throw new CategoryInUseException(blockingMessage(id));
     }
 
     // 동시 삭제(WD-584) — 위 존재 확인은 먼저 지운 쪽이 커밋하기 전이면 통과한다. 진 쪽 DELETE 는 그 커밋을 기다린 뒤 0 행이므로, 순차 두 번째
