@@ -4,6 +4,8 @@ import path from 'path'
 import { visualizer } from 'rollup-plugin-visualizer'
 import { createLogger, defineConfig } from 'vite'
 
+import { proseSiblingSelectorsPlugin } from './src/vite-plugins/prose-sibling-selectors'
+
 /**
  * Playwright E2E 용 서버인지 — playwright.config.ts 의 webServer.env 가 E2E=1 을 넘긴다(WD-257).
  * CI 변수로 고르지 않는다: CI 가 운영 이미지를 빌드할 때도 켜져 테스트 전용 코드가 번들에 들어간다.
@@ -74,6 +76,8 @@ export default defineConfig({
   plugins: [
     react(),
     tailwindcss(),
+    // typography 형제 규칙(`h2 + *`)이 오버레이 포커스 가드 삽입 때 전역 스타일 재계산을 일으키지 않게 산출 CSS 를 고친다 (WD-1561)
+    proseSiblingSelectorsPlugin(),
     // 번들 분석 리포트 — E2E preview 빌드와 vitest 안의 청크 회귀 빌드(src/vendorChunks.test.ts)는 임시 outDir 로
     // 빌드하므로 저장소 dist/stats.html 을 덮어쓰지 않게 끈다(vitest 는 process.env.VITEST 를 켠다)
     ...(IS_E2E || process.env.VITEST ? [] : [visualizer({ open: false, gzipSize: true, filename: 'dist/stats.html' })]),

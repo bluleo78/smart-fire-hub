@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AlertDialog, AlertDialogContent, AlertDialogTitle } from './alert-dialog';
 import { Dialog, DialogContent, DialogTitle } from './dialog';
@@ -65,11 +65,12 @@ afterEach(() => {
 });
 
 describe('모달 열림 중 배경 inert (WD-1387)', () => {
-  it.each(['dialog', 'alert'] as const)('%s: 열려 있는 동안 본문 컨테이너가 inert, 라이브 토스트 영역은 그대로', (kind) => {
+  it.each(['dialog', 'alert'] as const)('%s: 열려 있는 동안 본문 컨테이너가 inert, 라이브 토스트 영역은 그대로', async (kind) => {
     const root = makeRoot();
     const { unmount } = render(<App kind={kind} />, { container: root });
-    expect(root.querySelector('main')?.hasAttribute('inert')).toBe(true);
+    // WD-1561: aria-hidden 은 열린 직후 동기, inert 는 다음 페인트 뒤
     expect(root.querySelector('main')?.getAttribute('aria-hidden')).toBe('true');
+    await waitFor(() => expect(root.querySelector('main')?.hasAttribute('inert')).toBe(true));
     expect(screen.getByTestId('toaster').hasAttribute('inert')).toBe(false);
     unmount();
   });
@@ -93,7 +94,7 @@ describe('모달 열림 중 배경 inert (WD-1387)', () => {
     const root = makeRoot();
     const { unmount } = render(<App kind="alert" />, { container: root });
     const main = root.querySelector('main')!;
-    expect(main.hasAttribute('inert')).toBe(true);
+    await waitFor(() => expect(main.hasAttribute('inert')).toBe(true));
     await userEvent.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(main.hasAttribute('inert')).toBe(false);
@@ -105,7 +106,7 @@ describe('모달 열림 중 배경 inert (WD-1387)', () => {
     const root = makeRoot();
     const { unmount } = render(<TwoModals />, { container: root });
     const main = root.querySelector('main')!;
-    expect(main.hasAttribute('inert')).toBe(true);
+    await waitFor(() => expect(main.hasAttribute('inert')).toBe(true));
     // 모달이 열리면 바깥 버튼은 pointer-events 가 막히므로 DOM 클릭으로 닫는다.
     (screen.getByTestId('close-a') as HTMLButtonElement).click();
     await waitFor(() => expect(screen.queryByText('A')).toBeNull());
@@ -134,7 +135,7 @@ describe('모달 열림 중 배경 inert (WD-1387)', () => {
     }
     const { unmount } = render(<Harness />, { container: root });
     const main = root.querySelector('main')!;
-    expect(main.hasAttribute('inert')).toBe(true);
+    await waitFor(() => expect(main.hasAttribute('inert')).toBe(true));
     expect(main.getAttribute('aria-hidden')).toBe('true');
     await user.keyboard('{Escape}');
     await waitFor(() => expect(main.hasAttribute('inert')).toBe(false));
@@ -142,5 +143,42 @@ describe('모달 열림 중 배경 inert (WD-1387)', () => {
     unmount();
     root.remove();
     resetModalBackdropInertForTest();
+  });
+
+  // WD-1561 — inert 를 다음 페인트 뒤로 미뤘으므로, 걸리기 전에 닫아도 inert 가 뒤늦게 남지 않아야 한다.
+  it('rAF 가 멈춘 숨은 탭에서도 대체 타이머로 inert 를 건다', async () => {
+    // 브라우저는 숨은 탭에서 requestAnimationFrame 을 돌리지 않는다 — 영영 돌지 않는 rAF 로 흉내 낸다.
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(() => 1);
+    try {
+      const root = makeRoot();
+      render(<App kind="dialog" />, { container: root });
+      const main = root.querySelector('main')!;
+      expect(main.hasAttribute('inert')).toBe(false);
+      await waitFor(() => expect(main.hasAttribute('inert')).toBe(true));
+    } finally {
+      raf.mockRestore();
+    }
+  });
+
+  it('열고 inert 가 걸리기 전에 닫으면 inert 가 남지 않는다', async () => {
+    const root = makeRoot();
+    const { unmount } = render(
+      <>
+        <main>본문</main>
+        <AlertDialog open>
+          <AlertDialogContent><AlertDialogTitle>제목</AlertDialogTitle></AlertDialogContent>
+        </AlertDialog>
+      </>,
+      { container: root },
+    );
+    const main = root.querySelector('main')!;
+    // 열린 직후(동기): aria-hidden 은 있고 inert 는 아직 없다
+    expect(main.getAttribute('aria-hidden')).toBe('true');
+    expect(main.hasAttribute('inert')).toBe(false);
+    unmount();
+    // 대체 타이머(100ms)까지 지나도 걸리지 않아야 한다
+    await new Promise((r) => setTimeout(r, 150));
+    expect(main.hasAttribute('inert')).toBe(false);
+    expect(main.hasAttribute('aria-hidden')).toBe(false);
   });
 });
