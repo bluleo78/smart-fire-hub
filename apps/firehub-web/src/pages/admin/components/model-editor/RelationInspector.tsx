@@ -1,5 +1,5 @@
 import { Plus, Trash2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { RequiredMark } from '@/components/RequiredMark';
 import { Button } from '@/components/ui/button';
@@ -74,6 +74,7 @@ function EndpointSelect({
   required = false,
   invalid = false,
   describedBy,
+  triggerRef,
 }: {
   id: string;
   label: string;
@@ -85,6 +86,9 @@ function EndpointSelect({
   required?: boolean;
   invalid?: boolean;
   describedBy?: string;
+  // WD-1563: 트리거를 초점 이동 대상으로만 잡기 위한 참조 — 호출부(생성 폼)가 검증 실패 때 focus() 하도록
+  // 넘긴다. 값 선택 등 다른 동작은 여기서 하지 않는다.
+  triggerRef?: React.Ref<HTMLButtonElement>;
 }) {
   const labelId = `${id}-label`;
   return (
@@ -100,6 +104,7 @@ function EndpointSelect({
       </Label>
       <Select value={value != null ? String(value) : undefined} onValueChange={(v) => onChange(Number(v))}>
         <SelectTrigger
+          ref={triggerRef}
           id={id}
           aria-labelledby={labelId}
           aria-required={required ? 'true' : undefined}
@@ -159,6 +164,12 @@ function CreateRelationForm({
   // 같은 트리플과 충돌해 400이 뜬다.
   const [submitting, setSubmitting] = useState(false);
 
+  // WD-1563: 검증 실패 때 오류 칸으로 초점을 옮기기 위한 참조 — 옮기지 않으면 초점이 「관계 만들기」 버튼에
+  // 남아 키보드·스크린리더 사용자가 고칠 칸을 Tab 으로 찾아야 한다(EntityInspector CreateEntityTypeForm WD-1546과 같은 까닭).
+  const nameInputRef = useRef<HTMLInputElement>(null);
+  const subjectSelectRef = useRef<HTMLButtonElement>(null);
+  const objectSelectRef = useRef<HTMLButtonElement>(null);
+
   const subjectName = entities.find((e) => e.id === subjectTypeId)?.type ?? '';
   const objectName = entities.find((e) => e.id === objectTypeId)?.type ?? '';
 
@@ -176,6 +187,9 @@ function CreateRelationForm({
     setNameError(null);
     if (subjectTypeId == null || objectTypeId == null) {
       setFormError('주어/목적어 타입을 선택하세요.');
+      // WD-1563: 첫 미선택 끝점으로 초점 이동 — 폼 오류 <p> 는 이미 role="alert" 라 WD-1208에서 낭독은 되어 있고,
+      // 여기서는 "어느 칸이 문제인지"를 초점으로 가리킨다.
+      (subjectTypeId == null ? subjectSelectRef : objectSelectRef).current?.focus();
       return;
     }
     // trim(리뷰 M-7) — EntityInspector의 타입/속성 이름과 동일한 이유: 앞뒤 공백이 있는 이름이
@@ -185,6 +199,9 @@ function CreateRelationForm({
     const relationError = validateRelationName(trimmedName, subjectName, objectName);
     if (relationError) {
       setNameError(relationError);
+      // WD-1563: 포커스는 이 검증 실패 분기 안에서만 — onCreateRequestStart() 이후(서버 통신·WD-1384 부모
+      // 초점 복구)에서는 절대 건드리지 않는다.
+      nameInputRef.current?.focus();
       return;
     }
     // 트리플 중복(subject|relation|object)은 이제 여기서 먼저 막는다(리뷰 I-1) — 서버 400 문구
@@ -193,6 +210,7 @@ function CreateRelationForm({
     const duplicateError = validateTripleUniqueness(schema.relations, subjectName, trimmedName, objectName);
     if (duplicateError) {
       setNameError(duplicateError);
+      nameInputRef.current?.focus(); // WD-1563: 위와 같은 이유 — 검증 실패 분기에서만
       return;
     }
     // 제출 버튼이 disabled 되기 전 순간에만 인스펙터 안 초점을 읽을 수 있다(WD-1384) — setSubmitting(true)
@@ -256,6 +274,7 @@ function CreateRelationForm({
             required
             invalid={formError != null && subjectTypeId == null}
             describedBy={formErrorId}
+            triggerRef={subjectSelectRef}
           />
           <EndpointSelect
             id="new-relation-object"
@@ -266,6 +285,7 @@ function CreateRelationForm({
             required
             invalid={formError != null && objectTypeId == null}
             describedBy={formErrorId}
+            triggerRef={objectSelectRef}
           />
 
           {/* 폼 전체 에러(끝점 미선택) — 원인인 빈 끝점 select 에만 잇는다(WD-1208). 관계명 Input 에는
@@ -285,6 +305,7 @@ function CreateRelationForm({
             </Label>
             <Input
               id="new-relation-name"
+              ref={nameInputRef}
               maxLength={ONTOLOGY_NAME_MAX_LENGTH}
               aria-required="true"
               aria-invalid={nameError ? true : undefined}
@@ -307,7 +328,8 @@ function CreateRelationForm({
           </div>
 
           {nameError && (
-            <p id={errorId} className="text-xs text-destructive">
+            // WD-1563: role="alert" — 오류가 등장하는 즉시 스크린리더가 문구를 낭독한다(위 formError 와 같은 방식).
+            <p id={errorId} role="alert" className="text-xs text-destructive">
               {nameError}
             </p>
           )}
