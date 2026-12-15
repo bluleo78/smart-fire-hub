@@ -14,7 +14,7 @@
     조인한다 — 두 DB 공통 형태이고 고르는 행이 같다(가장 큰 id). 생성 시각 순서와 id 순서가 어긋나는 실행으로 계약 테스트가 고정한다.
     MAX(id) 파생 표는 활성 파이프라인으로 먼저 좁히고, 상태 목록·실패 파이프라인 두 문장이 같은 latestExecution 조각을 쓴다.
   가시성 조각(securitylevel/DatasetVisibility.xml visible)과 audit_log 조각(resourceIdAsLong 등)은 별칭 없는 dataset·audit_log 를 가정하므로
-  이 파일의 본 문장은 그 두 표에 별칭을 달지 않는다(datasetImport 만 속성 al 로 별칭을 받아 상관 서브쿼리 al2 에도 쓴다). 시각 정렬에는 id DESC 를 2차 키로 둔다(jOOQ 에도 같이 더했다).
+  이 파일의 본 문장은 그 두 표에 별칭을 달지 않는다(datasetImport·datasetChange 두 조각만 속성 al 을 받는다 — 상관 서브쿼리 al2 자리에는 datasetImport 만 들어간다). 시각 정렬에는 id DESC 를 2차 키로 둔다(jOOQ 에도 같이 더했다).
 -->
 <mapper namespace="com.smartfirehub.dashboard.repository.mybatis.DashboardStatsMapper">
 
@@ -126,6 +126,9 @@
     넘겨 같은 술어를 다시 쓴다(속성을 빠뜨리면 런타임 파라미터 조회로 바뀌어 오류가 난다).
   -->
   <sql id="datasetImport">${al}.action_type = 'IMPORT' AND ${al}.<include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.resourceColumn"/> = 'dataset'</sql>
+
+  <!-- 추이(WD-1567) 전용 — IMPORT·CREATE 만 센다(UPDATE 등 행 편집 제외, WD-463). datasetImport 와 달리 action_type 이 다르다. -->
+  <sql id="datasetChange">${al}.action_type IN ('IMPORT','CREATE') AND ${al}.<include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.resourceColumn"/> = 'dataset'</sql>
 
   <!--
     데이터셋 id 의 문자열 — jOOQ D_ID.cast(String) 와 같은 문자열 비교용(Tibero 는 길이 없는 VARCHAR CAST 대신 TO_CHAR).
@@ -280,13 +283,13 @@
     SELECT dataset.table_name FROM dataset WHERE dataset.storage_type = 'TABLE' AND dataset.origin_type &lt;&gt; 'TEMP' AND <include refid="visible"/>
   </select>
 
-  <!-- 숨김 데이터셋 이력은 빼고, 데이터셋 행이 없는 이력(삭제·숫자 아님)은 센다(dataset.id IS NULL). -->
+  <!-- 숨김 데이터셋 이력은 빼고, 데이터셋 행이 없는 이력(삭제·숫자 아님)은 센다(dataset.id IS NULL). 추이(WD-1567)는 IMPORT·CREATE 만 센다. -->
   <select id="countImportsByDay" resultMap="dayCount">
     SELECT <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.dayBucket"><property name="col" value="audit_log.action_time"/></include> AS bucket_day,
            COUNT(*) AS cnt
       FROM audit_log
       LEFT JOIN dataset ON <include refid="com.smartfirehub.audit.repository.mybatis.AuditLogMapper.resourceIdAsLong"/> = dataset.id
-     WHERE <include refid="datasetImport"><property name="al" value="audit_log"/></include>
+     WHERE <include refid="datasetChange"><property name="al" value="audit_log"/></include>
        AND audit_log.action_time &gt;= #{trendFrom}
        AND (dataset.id IS NULL OR <include refid="visible"/>)
      GROUP BY <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.dayBucket"><property name="col" value="audit_log.action_time"/></include>

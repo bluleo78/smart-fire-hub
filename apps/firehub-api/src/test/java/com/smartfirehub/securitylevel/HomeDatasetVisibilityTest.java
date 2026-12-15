@@ -279,7 +279,7 @@ class HomeDatasetVisibilityTest extends IntegrationTestBase {
               dsl.execute(
                   "update dataset set created_at = now() - interval '48 hours' where id = ?",
                   staleHidden));
-      // trend 는 오늘의 데이터셋 임포트(IMPORT) 이력만 센다(WD-463 — 편집 감사는 세지 않는다). stale 데이터셋에 임포트를 남기면
+      // trend 는 오늘의 데이터셋 임포트(IMPORT)·생성(CREATE) 이력만 센다(WD-463 — 편집 감사, WD-1567 — CREATE 는 센다). stale 데이터셋에 임포트를 남기면
       // stale 이 아니게 되므로, 임포트 이력은 별도의 숨김 데이터셋에 남긴다.
       long trendHidden = dataset(m + "_hidden_trend", "민감");
       audit("IMPORT", trendHidden, "SUCCESS");
