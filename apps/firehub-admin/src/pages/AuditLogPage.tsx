@@ -3,12 +3,12 @@ import { useId, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 
 import { auditLogsApi } from '@/api/audit-logs';
+import { FilterSelect, type FilterSelectOption } from '@/components/FilterSelect';
 import { PermissionDeniedBanner } from '@/components/PermissionDeniedBanner';
 import { TableErrorRow } from '@/components/TableErrorRow';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { SearchInput } from '@/components/ui/search-input';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { SimplePagination } from '@/components/ui/simple-pagination';
 import { StatusBadge } from '@/components/ui/status-badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -95,6 +95,12 @@ function targetOf(log: PlatformAuditLogResponse): string {
   }
   return log.resourceId ?? '-';
 }
+
+/** 액션 필터 옵션 — 「전체」 + 액션 라벨(WD-1559). 매 렌더 새로 만들지 않게 모듈 상수로 둔다. */
+const ACTION_SELECT_OPTIONS: FilterSelectOption[] = [
+  { value: ALL, label: '전체' },
+  ...Object.entries(ACTION_LABELS).map(([value, label]) => ({ value, label })),
+];
 
 /** 주소에서 지울 기본값 — 빈 문자열은 patchSearchParams 가 알아서 지운다(WD-1352). */
 const URL_DEFAULTS = { action: ALL, page: 0 };
@@ -283,19 +289,14 @@ export default function AuditLogPage() {
         </div>
         <div className="space-y-1">
           <span className="text-sm font-medium">액션</span>
-          <Select value={actionType} onValueChange={(v) => patchSearchParams(setSearchParams, { action: v, page: 0 }, URL_DEFAULTS)}>
-            <SelectTrigger className="w-40" aria-label="액션">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ALL}>전체</SelectItem>
-              {Object.entries(ACTION_LABELS).map(([value, label]) => (
-                <SelectItem key={value} value={value}>
-                  {label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          {/* 비모달 FilterSelect(WD-1559): Radix Select 는 열 때 문서 전체를 잠가 저사양에서 느렸다 */}
+          <FilterSelect
+            aria-label="액션"
+            className="w-40"
+            value={actionType}
+            onValueChange={(v) => patchSearchParams(setSearchParams, { action: v, page: 0 }, URL_DEFAULTS)}
+            options={ACTION_SELECT_OPTIONS}
+          />
         </div>
         <div className="space-y-1">
           <Label htmlFor={fromId}>시작일</Label>

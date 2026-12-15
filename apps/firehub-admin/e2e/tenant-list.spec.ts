@@ -102,7 +102,7 @@ test.describe('테넌트 목록', () => {
     await mockApi(page, 'GET', '/api/platform/tenants', TENANTS);
     await page.goto('/tenants');
 
-    await page.getByLabel('상태 필터').click();
+    await page.getByRole('combobox', { name: '상태 필터' }).click();
     await page.getByRole('option', { name: '정지됨' }).click();
 
     await expect(tenantLinks(page)).toHaveCount(1);
@@ -114,22 +114,22 @@ test.describe('테넌트 목록', () => {
     await mockApi(page, 'GET', '/api/platform/tenants', [TENANTS[0]]);
     await page.goto('/tenants');
 
-    await page.getByLabel('상태 필터').click();
+    await page.getByRole('combobox', { name: '상태 필터' }).click();
     await page.getByRole('option', { name: '정지됨' }).click();
 
     await expect(page.getByText('조건에 맞는 테넌트가 없습니다.')).toBeVisible();
     await expect(page.getByText('등록된 테넌트가 없습니다.')).toHaveCount(0);
     await page.getByRole('button', { name: '필터 초기화' }).click();
     await expect(tenantLinks(page)).toHaveCount(1);
-    await expect(page.getByLabel('상태 필터')).toHaveText('전체');
-    await expect(page.getByLabel('상태 필터')).toBeFocused(); // WD-1272
+    await expect(page.getByRole('combobox', { name: '상태 필터' })).toHaveText('전체');
+    await expect(page.getByRole('combobox', { name: '상태 필터' })).toBeFocused(); // WD-1272
   });
 
   test('검색어와 상태 필터가 함께 걸린 0건도 필터 초기화로 둘 다 되돌린다 (WD-318)', async ({ authenticatedPage: page }) => {
     await mockApi(page, 'GET', '/api/platform/tenants', TENANTS);
     await page.goto('/tenants');
 
-    await page.getByLabel('상태 필터').click();
+    await page.getByRole('combobox', { name: '상태 필터' }).click();
     await page.getByRole('option', { name: '정지됨' }).click();
     await page.getByPlaceholder('이름 또는 식별자로 검색...').fill('한빛');
     await page.waitForTimeout(400);
@@ -140,7 +140,7 @@ test.describe('테넌트 목록', () => {
     await page.getByRole('button', { name: '필터 초기화' }).click();
     await expect(tenantLinks(page)).toHaveCount(2);
     await expect(page.getByPlaceholder('이름 또는 식별자로 검색...')).toHaveValue('');
-    await expect(page.getByLabel('상태 필터')).toBeFocused(); // WD-1272
+    await expect(page.getByRole('combobox', { name: '상태 필터' })).toBeFocused(); // WD-1272
   });
 
   test('데이터 행은 표의 행으로 읽히고 버튼이 아니다 (WD-1271)', async ({ authenticatedPage: page }) => {
@@ -379,7 +379,7 @@ test.describe('테넌트 목록', () => {
     await expect(tenantLinks(page)).toHaveCount(TENANTS.length); // 목록이 그려진 뒤에 시계를 멈춘다
     await page.clock.pauseAt(new Date(Date.now() + 60_000));
     await page.getByRole('cell', { name: 'nambu', exact: true }).click();
-    await page.getByLabel('상태 필터').click();
+    await page.getByRole('combobox', { name: '상태 필터' }).click();
     await page.getByRole('option', { name: '활성' }).click();
     await page.clock.runFor(ROW_NAVIGATE_DELAY_MS + 200);
 
@@ -551,7 +551,7 @@ test.describe('테넌트 목록 — 검색·필터를 주소에 (WD-1352)', () =
     await page.goto('/tenants');
 
     await page.getByPlaceholder(SEARCH_PLACEHOLDER).fill('explorer');
-    await page.getByLabel('상태 필터').click();
+    await page.getByRole('combobox', { name: '상태 필터' }).click();
     await page.getByRole('option', { name: '정지됨' }).click();
 
     await expect(page).toHaveURL(/\/tenants\?.*q=explorer/);
@@ -560,7 +560,7 @@ test.describe('테넌트 목록 — 검색·필터를 주소에 (WD-1352)', () =
 
     await page.reload();
     await expect(page.getByPlaceholder(SEARCH_PLACEHOLDER)).toHaveValue('explorer');
-    await expect(page.getByLabel('상태 필터')).toHaveText('정지됨');
+    await expect(page.getByRole('combobox', { name: '상태 필터' })).toHaveText('정지됨');
     await expect(tenantLinks(page)).toHaveCount(1);
     await expect(page.getByRole('cell', { name: '탐색지사', exact: true })).toBeVisible();
   });
@@ -570,7 +570,7 @@ test.describe('테넌트 목록 — 검색·필터를 주소에 (WD-1352)', () =
     await page.goto('/tenants?q=explorer&status=ACTIVE');
 
     await expect(page.getByPlaceholder(SEARCH_PLACEHOLDER)).toHaveValue('explorer');
-    await expect(page.getByLabel('상태 필터')).toHaveText('활성');
+    await expect(page.getByRole('combobox', { name: '상태 필터' })).toHaveText('활성');
     await expect(tenantLinks(page)).toHaveCount(1);
     await expect(page.getByRole('cell', { name: '탐색소방서', exact: true })).toBeVisible();
   });
@@ -590,7 +590,7 @@ test.describe('테넌트 목록 — 검색·필터를 주소에 (WD-1352)', () =
     await mockApi(page, 'GET', '/api/platform/tenants', EXPLORER);
     await page.goto('/tenants?status=BOGUS&page=-3');
 
-    await expect(page.getByLabel('상태 필터')).toHaveText('전체');
+    await expect(page.getByRole('combobox', { name: '상태 필터' })).toHaveText('전체');
     await expect(tenantLinks(page)).toHaveCount(3);
   });
 
@@ -624,7 +624,7 @@ test.describe('테넌트 목록 — 검색·필터를 주소에 (WD-1352)', () =
     await mockApi(page, 'GET', '/api/platform/tenants', [EXPLORER[0]]);
     await page.goto('/tenants');
 
-    await page.getByLabel('상태 필터').click();
+    await page.getByRole('combobox', { name: '상태 필터' }).click();
     await page.getByRole('option', { name: '정지됨' }).click();
     await expect(page).toHaveURL(/status=SUSPENDED/);
     await expect(page.getByText('조건에 맞는 테넌트가 없습니다.')).toBeVisible();
@@ -632,7 +632,7 @@ test.describe('테넌트 목록 — 검색·필터를 주소에 (WD-1352)', () =
     await page.getByRole('button', { name: '필터 초기화' }).click();
     await expect(page).toHaveURL(/\/tenants$/);
     await expect(tenantLinks(page)).toHaveCount(1);
-    await expect(page.getByLabel('상태 필터')).toBeFocused();
+    await expect(page.getByRole('combobox', { name: '상태 필터' })).toBeFocused();
   });
 
   test('다음 페이지는 page=1 로 담기고 검색을 바꾸면 page 가 사라진다', async ({ authenticatedPage: page }) => {
@@ -665,5 +665,58 @@ test.describe('테넌트 목록 — 검색·필터를 주소에 (WD-1352)', () =
     await expect(page).toHaveURL(/\/tenants$/);
     await expect(input).toHaveValue('');
     await expect(tenantLinks(page)).toHaveCount(3);
+  });
+});
+
+// WD-1559: 상태 필터는 비모달 FilterSelect(Radix Popover) — 열 때 문서 전체 잠금이 걸리지 않아야 저사양에서 열기가 가볍다.
+test.describe('테넌트 목록 — 비모달 상태 필터 (WD-1559)', () => {
+  test('필터를 열어도 문서 전체 잠금(body pointer-events·aria-hidden)이 걸리지 않는다 (WD-1559)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/tenants', TENANTS);
+    await page.goto('/tenants');
+
+    await page.getByRole('combobox', { name: '상태 필터' }).click();
+    await expect(page.getByRole('listbox', { name: '상태 필터' })).toBeVisible();
+    expect(await page.evaluate(() => document.body.style.pointerEvents)).not.toBe('none');
+    await expect(page.locator('main')).not.toHaveAttribute('aria-hidden', /.+/);
+  });
+
+  test('키보드: ↓ 로 열고 ↓ 로 옮겨 Enter 로 고르면 목록이 걸러지고, Esc 로 닫으면 초점이 트리거로 돌아온다 (WD-1559)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/tenants', TENANTS);
+    await page.goto('/tenants');
+    await expect(tenantLinks(page)).toHaveCount(2);
+
+    const trigger = page.getByRole('combobox', { name: '상태 필터' });
+    const listbox = page.getByRole('listbox', { name: '상태 필터' });
+    await trigger.focus();
+    await page.keyboard.press('ArrowDown');
+    await expect(listbox).toBeVisible();
+    await expect(listbox.getByRole('option', { name: '전체' })).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(listbox.getByRole('option', { name: '활성' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(listbox).toHaveCount(0);
+    await expect(trigger).toHaveText('활성');
+    await expect(page).toHaveURL(/status=ACTIVE/);
+    await expect(tenantLinks(page)).toHaveCount(1);
+    await expect(trigger).toBeFocused();
+
+    await page.keyboard.press('ArrowDown');
+    await expect(listbox).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(listbox).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    await expect(trigger).toHaveText('활성');
+  });
+
+  test('필터를 연 채 Tab 을 누르면 목록이 닫히고 초점이 트리거에 남는다 (WD-1559)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/tenants', TENANTS);
+    await page.goto('/tenants');
+
+    const trigger = page.getByRole('combobox', { name: '상태 필터' });
+    await trigger.click();
+    await expect(page.getByRole('listbox', { name: '상태 필터' })).toBeVisible();
+    await page.keyboard.press('Tab');
+    await expect(page.getByRole('listbox', { name: '상태 필터' })).toHaveCount(0);
+    await expect(trigger).toBeFocused();
   });
 });

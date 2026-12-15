@@ -61,6 +61,32 @@ test.describe('계정 생성 (WD-46)', () => {
     await expect(page.getByRole('dialog').getByLabel('임시 비밀번호')).not.toHaveValue(regenerated);
   });
 
+  /** WD-1559: 열기를 전환 업데이트로, 첫 초점을 페인트 뒤(rAF→setTimeout)로 미뤄도 이메일 칸에 초점이 가야 한다. */
+  test('계정 목록에서 열면 이메일 칸에 초점이 간다 (WD-1559)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/accounts', createAccountPage([]));
+    await page.goto('/accounts');
+    await page.getByRole('button', { name: '계정 생성' }).click();
+    await expect(page.getByRole('dialog').getByLabel('이메일(로그인 아이디)')).toBeFocused();
+  });
+
+  /** WD-1559: 지연된 초점 콜백이 남은 채 언마운트돼도 오류가 없고, 초점은 여는 버튼으로 돌아온다. */
+  test('열자마자 Esc 로 닫아도 오류 없이 트리거로 초점이 돌아간다 (WD-1559)', async ({ authenticatedPage: page }) => {
+    const errors: Error[] = [];
+    page.on('pageerror', (e) => errors.push(e));
+    await mockApi(page, 'GET', '/api/platform/accounts', createAccountPage([]));
+    await page.goto('/accounts');
+    const trigger = page.getByRole('button', { name: '계정 생성' });
+    await trigger.click();
+    // 전환 업데이트라 클릭 직후엔 아직 안 떠 있을 수 있다 — 뜨자마자(지연 초점이 남은 채) 닫는다.
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    // 취소돼야 할 지연 초점이 뒤늦게 실행될 시간을 준다.
+    await page.waitForTimeout(300);
+    expect(errors).toHaveLength(0);
+    await expect(trigger).toBeFocused();
+  });
+
   test('필수 칸은 별표 없이 라벨 그대로 불리고 aria-required 가 있다 (WD-1254)', async ({ authenticatedPage: page }) => {
     await mockApi(page, 'GET', '/api/platform/accounts', createAccountPage([]));
     await page.goto('/accounts');

@@ -1,6 +1,6 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { startTransition, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 
@@ -182,8 +182,9 @@ export default function AccountListPage() {
       <div className="space-y-1">
         <div className="flex items-center justify-between gap-4">
           <h1 className="text-[28px] leading-[36px] font-semibold tracking-tight">계정</h1>
+          {/* WD-1559: 계정 생성은 전환 업데이트로 열어 클릭 페인트를 먼저 내보낸다(대화상자 마운트가 클릭 한 번에 몰려 저사양 4x 에서 464ms 걸렸다). */}
           {canCreate && (
-            <Button onClick={() => setCreateOpen(true)}>
+            <Button onClick={() => startTransition(() => setCreateOpen(true))}>
               <Plus className="h-4 w-4" aria-hidden="true" />
               계정 생성
             </Button>

@@ -996,3 +996,83 @@ test.describe('감사 로그 — 필터를 주소에 (WD-1352)', () => {
     await expect(page.getByRole('cell', { name: createAuditLog().username }).first()).toBeVisible();
   });
 });
+
+// WD-1559: 액션 필터는 비모달 FilterSelect(Radix Popover) — 열 때 문서 전체 잠금(body pointer-events:none, main aria-hidden)이 걸리지 않아야 저사양에서 열기가 가볍다.
+test.describe('감사 로그 — 비모달 액션 필터 (WD-1559)', () => {
+  test('필터를 열어도 문서 전체 잠금(body pointer-events·aria-hidden)이 걸리지 않는다 (WD-1559)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', PATH, createAuditPage([createAuditLog()]));
+    await page.goto('/audit-logs');
+
+    await page.getByRole('combobox', { name: '액션' }).click();
+    await expect(page.getByRole('listbox', { name: '액션' })).toBeVisible();
+    expect(await page.evaluate(() => document.body.style.pointerEvents)).not.toBe('none');
+    await expect(page.locator('main')).not.toHaveAttribute('aria-hidden', /.+/);
+  });
+
+  test('키보드: ↓ 로 열고 ↓ 로 옮겨 Enter 로 고르면 액션 쿼리가 바뀌고, Esc 로 닫으면 초점이 트리거로 돌아온다 (WD-1559)', async ({ authenticatedPage: page }) => {
+    const capture = await mockApi(page, 'GET', PATH, createAuditPage([createAuditLog()]), { capture: true });
+    await page.goto('/audit-logs');
+    await capture.waitForRequest();
+
+    const trigger = page.getByRole('combobox', { name: '액션' });
+    await trigger.focus();
+    await page.keyboard.press('ArrowDown');
+    const listbox = page.getByRole('listbox', { name: '액션' });
+    await expect(listbox).toBeVisible();
+    // 열릴 때 고른 항목(전체)에 초점이 있고, ↓ 로 다음 항목으로 옮긴다
+    await expect(listbox.getByRole('option').first()).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(listbox.getByRole('option').nth(1)).toBeFocused();
+    const label = (await listbox.getByRole('option').nth(1).textContent())?.trim() ?? '';
+    // 두 번째 옵션은 첫 액션(계정 생성 = ACCOUNT_CREATE)이다 — 조회가 정확히 그 값으로 나가는지 본다.
+    expect(label).toBe('계정 생성');
+    await page.keyboard.press('Enter');
+    await expect(listbox).toHaveCount(0);
+    await expect(trigger).toHaveText(label);
+    await expect.poll(() => capture.requests.at(-1)?.searchParams.get('actionType')).toBe('ACCOUNT_CREATE');
+    await expect(trigger).toBeFocused();
+
+    // Esc 는 고르지 않고 닫으며 초점이 트리거에 남는다
+    await page.keyboard.press('ArrowDown');
+    await expect(listbox).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(listbox).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+  });
+
+  test('이미 고른 값을 다시 고르면 조회·주소가 바뀌지 않는다 (WD-1559)', async ({ authenticatedPage: page }) => {
+    const capture = await mockApi(page, 'GET', PATH, createAuditPage([createAuditLog()], { totalPages: 3, totalElements: 50 }), { capture: true });
+    await page.goto('/audit-logs');
+    await capture.waitForRequest();
+
+    await page.getByRole('combobox', { name: '액션' }).click();
+    await page.getByRole('option', { name: '테넌트 정지' }).click();
+    await expect(page).toHaveURL(/action=TENANT_SUSPEND/);
+    await expect.poll(() => capture.requests.at(-1)?.searchParams.get('actionType')).toBe('TENANT_SUSPEND');
+
+    // 2쪽으로 간 뒤 같은 값을 다시 고르면 쪽이 1쪽으로 돌아가지 않는다(알리면 page=0 으로 되돌아간다)
+    await page.getByRole('button', { name: '다음 페이지' }).click();
+    await expect(page).toHaveURL(/page=1/);
+    // 2쪽 조회가 나간 뒤 기준을 잡는다(주소만 먼저 바뀌고 요청은 조금 뒤에 나간다)
+    await expect.poll(() => capture.requests.at(-1)?.searchParams.get('page')).toBe('1');
+    const before = capture.requests.length;
+    await page.getByRole('combobox', { name: '액션' }).click();
+    await page.getByRole('option', { name: '테넌트 정지' }).click();
+    await expect(page.getByRole('listbox', { name: '액션' })).toHaveCount(0);
+    await page.waitForTimeout(300);
+    expect(capture.requests.length).toBe(before);
+    await expect(page).toHaveURL(/page=1/);
+  });
+
+  test('필터를 연 채 Tab 을 누르면 목록이 닫히고 초점이 트리거에 남는다 (WD-1559)', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', PATH, createAuditPage([createAuditLog()]));
+    await page.goto('/audit-logs');
+
+    const trigger = page.getByRole('combobox', { name: '액션' });
+    await trigger.click();
+    await expect(page.getByRole('listbox', { name: '액션' })).toBeVisible();
+    await page.keyboard.press('Tab');
+    await expect(page.getByRole('listbox', { name: '액션' })).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+  });
+});
