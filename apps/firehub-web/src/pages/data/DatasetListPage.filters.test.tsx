@@ -8,9 +8,9 @@
  * 시험 핸들러는 그 앞에 둔다(MSW 는 넣은 순서대로 본다). 권한은 E2E 기본 인증처럼 빈 목록(조회 전용)으로 시작하고,
  * 삭제 시험만 쓰기·삭제 권한을 준다.
  */
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, configure, getConfig, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 
 import type { ScreenResult } from '@/test/renderScreen';
 
@@ -577,6 +577,22 @@ describe('데이터셋 목록 — 임시 데이터셋 보기', () => {
       const includeTemp = url.searchParams.get('includeTemp') === 'true';
       return createPageResponse(origin ? rows.filter((d) => d.originType === origin) : rows.filter((d) => includeTemp || d.originType !== 'TEMP'));
     });
+  /**
+   * 대기 한도 — 전체 vitest 병렬 부하에서는 출처 변경 뒤 재조회·렌더가 기본 1초를 넘길 수 있다(WD-1560, 선례 WD-1481).
+   * 이 describe 의 findBy*·waitFor 모두에 걸리도록 describe 범위에서만 asyncUtilTimeout 을 5초로 올리고 끝나면 되돌린다
+   * (전역으로 올리면 다른 시험의 실제 회귀 보고까지 느려진다). 대기는 통과 즉시 끝나 평소 시간은 그대로고,
+   * 단언 하나가 실제로 깨지면 시험 한도(30초) 안에 그 단언이 보고된다.
+   * react-router 7 은 탐색을 startTransition 으로 적용해 주소가 먼저 바뀌고 화면 커밋이 늦을 수 있어,
+   * 주소·요청 변경을 기다린 직후의 화면 상태 단언도 waitFor 로 감싼다.
+   */
+  let prevAsyncUtilTimeout: number;
+  beforeAll(() => {
+    prevAsyncUtilTimeout = getConfig().asyncUtilTimeout;
+    configure({ asyncUtilTimeout: 5_000 });
+  });
+  afterAll(() => {
+    configure({ asyncUtilTimeout: prevAsyncUtilTimeout });
+  });
   /** 목록 표 안 이름 링크로 보이는 것·안 보이는 것을 확인한다 */
   async function expectRowNames(visible: string[], hidden: string[]) {
     const table = screen.getByRole('table', { name: '데이터셋 목록' });
@@ -649,19 +665,25 @@ describe('데이터셋 목록 — 임시 데이터셋 보기', () => {
     await waitFor(() => expect(lastParam(list.calls, 'originType')).toBe('TEMP'));
     expect(lastParam(list.calls, 'includeTemp')).toBeNull();
     await expectRowNames(tempNames, nonTempNames);
-    expect(screen.getByText('총 2건', { exact: false })).toBeInTheDocument();
-    expect(toggle()).toBeDisabled();
-    // 공용 래퍼(role=group)가 「동작 — 사유」 이름으로 사유를 알린다(호버 툴팁은 E2E @input)
-    expect(screen.getByRole('group', { name: SHOW_TEMP + ' — ' + ORIGIN_HINT })).toBeInTheDocument();
-    // 지금 목록에 임시가 보이므로 눌린 모양으로 보인다
-    expect(toggle()).toHaveAttribute('aria-pressed', 'true');
+    // 요청이 나간 뒤에도 화면 커밋이 늦을 수 있어 상태 단언을 한 번에 기다린다
+    await waitFor(() => {
+      expect(screen.getByText('총 2건', { exact: false })).toBeInTheDocument();
+      expect(toggle()).toBeDisabled();
+      // 공용 래퍼(role=group)가 「동작 — 사유」 이름으로 사유를 알린다(호버 툴팁은 E2E @input)
+      expect(screen.getByRole('group', { name: SHOW_TEMP + ' — ' + ORIGIN_HINT })).toBeInTheDocument();
+      // 지금 목록에 임시가 보이므로 눌린 모양으로 보인다
+      expect(toggle()).toHaveAttribute('aria-pressed', 'true');
+    });
 
     await user.click(screen.getByRole('combobox', { name: '출처 필터' }));
     await user.click(await screen.findByRole('option', { name: '전체 출처' }));
     await waitFor(() => expect(window.location.search).not.toMatch(/originType=/));
-    expect(toggle()).toBeEnabled();
-    expect(toggle()).toHaveAttribute('aria-pressed', 'false');
-    expect(screen.queryByRole('group', { name: SHOW_TEMP + ' — ' + ORIGIN_HINT })).not.toBeInTheDocument();
+    // 주소가 먼저 바뀌고 화면 커밋은 늦을 수 있다 — 「없음」 단언도 같은 waitFor 안에 두어 커밋을 기다리게 한다
+    await waitFor(() => {
+      expect(toggle()).toBeEnabled();
+      expect(toggle()).toHaveAttribute('aria-pressed', 'false');
+      expect(screen.queryByRole('group', { name: SHOW_TEMP + ' — ' + ORIGIN_HINT })).not.toBeInTheDocument();
+    });
     await expectRowNames(nonTempNames, tempNames);
   });
 
@@ -678,10 +700,12 @@ describe('데이터셋 목록 — 임시 데이터셋 보기', () => {
     // 요청은 출처만 싣고 includeTemp 는 싣지 않는다
     await waitFor(() => expect(lastParam(list.calls, 'originType')).toBe('SOURCE'));
     expect(lastParam(list.calls, 'includeTemp')).toBeNull();
-    // 토글: 비활성 + 눌리지 않음 + 이유(접근 이름)
-    expect(toggle()).toBeDisabled();
-    expect(toggle()).toHaveAttribute('aria-pressed', 'false');
-    expect(screen.getByRole('group', { name: SHOW_TEMP + ' — ' + ORIGIN_HINT })).toBeInTheDocument();
+    // 토글: 비활성 + 눌리지 않음 + 이유(접근 이름) — 요청이 나간 뒤에도 화면 커밋이 늦을 수 있어 한 번에 기다린다
+    await waitFor(() => {
+      expect(toggle()).toBeDisabled();
+      expect(toggle()).toHaveAttribute('aria-pressed', 'false');
+      expect(screen.getByRole('group', { name: SHOW_TEMP + ' — ' + ORIGIN_HINT })).toBeInTheDocument();
+    });
     // 빈 목록 안내: 출처 필터는 필터라 「조건에 맞는…」(WD-879), 따를 수 없는 임시 안내 문장은 없다
     expect(await screen.findByText('조건에 맞는 데이터셋이 없습니다.', { exact: true })).toBeInTheDocument();
     expect(screen.queryByText(TEMP_HINT, { exact: false })).not.toBeInTheDocument();
@@ -691,8 +715,11 @@ describe('데이터셋 목록 — 임시 데이터셋 보기', () => {
     await user.click(screen.getByRole('combobox', { name: '출처 필터' }));
     await user.click(await screen.findByRole('option', { name: '전체 출처' }));
     await waitFor(() => expect(window.location.search).not.toMatch(/originType=/));
-    expect(toggle()).toBeEnabled();
-    expect(screen.queryByRole('group', { name: SHOW_TEMP + ' — ' + ORIGIN_HINT })).not.toBeInTheDocument();
+    // 「없음」 단언은 주소 변경 뒤 화면 커밋을 기다리도록 「활성」 단언과 같은 waitFor 안에 둔다
+    await waitFor(() => {
+      expect(toggle()).toBeEnabled();
+      expect(screen.queryByRole('group', { name: SHOW_TEMP + ' — ' + ORIGIN_HINT })).not.toBeInTheDocument();
+    });
     expect(await screen.findByText(TEMP_HINT, { exact: false })).toBeInTheDocument();
   });
 
