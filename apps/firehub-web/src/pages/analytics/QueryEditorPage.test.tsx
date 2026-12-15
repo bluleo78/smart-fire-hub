@@ -56,6 +56,15 @@ async function findTitle(name = '테스트 쿼리') {
 /** 툴바 「저장」 버튼(정확히 같은 이름) */
 const toolbarSave = () => screen.getByRole('button', { name: '저장' });
 
+describe('주소 sql 파라미터 (WD-1571)', () => {
+  it('리터럴 % 가 든 sql 을 두 번 디코드하지 않고 편집기에 그대로 채운다', async () => {
+    const sql = "SELECT * FROM t WHERE name LIKE '%seoul%' AND code = '%20'";
+    renderNew({ sql });
+    await screen.findByRole('heading', { level: 1, name: '새 쿼리' });
+    expect(await readEditorSql()).toBe(sql);
+  });
+});
+
 describe('화면 뼈대', () => {
   it('새 쿼리 화면 — h1 하나(새 쿼리)·저장·실행 버튼, SQL 이 비면 실행은 꺼져 있고 차트 버튼은 없다', async () => {
     renderNew();

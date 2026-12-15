@@ -12,8 +12,10 @@
  */
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
+import { Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { renderScreen } from '@/test/renderScreen';
 import { expectCappedAt } from '@/test/screenAssertions';
 
 import {
@@ -24,6 +26,7 @@ import {
   createSavedQueryList,
 } from '../../../e2e/factories/analytics.factory';
 import {
+  analyticsBaseHandlers,
   API,
   captureRequests,
   chartBuilderHandlers,
@@ -1408,5 +1411,89 @@ describe('차트 저장 대화상자 — 설명 길이 상한 (WD-520)', () => {
     await user.click(screen.getByRole('button', { name: '저장' }));
     const dialog = await screen.findByRole('dialog', { name: '차트 수정' });
     await expectCappedAt(user, within(dialog).getByLabelText('설명'));
+  });
+});
+
+/* 넘긴 SQL(queryId=adhoc) 진입 (WD-1571) — 쿼리 id 가 숫자가 아니면 NaN 쿼리를 만들지 않고, sql 이 있으면 안내와 「쿼리 편집기에서 열기」를 보인다 */
+const HANDOFF_NOTICE =
+  '이전 화면에서 넘긴 SQL 은 저장된 쿼리가 아니라 여기서 바로 실행할 수 없습니다. 쿼리 편집기에서 열어 저장한 뒤 「차트로 만들기」를 누르세요.';
+const HANDOFF_SQL = 'SELECT * FROM region_sales LIMIT 100';
+const HANDOFF_ENC = encodeURIComponent(HANDOFF_SQL);
+
+/** 현재 주소를 화면에 표식으로 낸다 — 편집기로 이동했는지 확인용 */
+function LocationProbe() {
+  const loc = useLocation();
+  return <div data-testid="probe">{loc.pathname + loc.search}</div>;
+}
+
+function renderHandoff(search: string) {
+  return renderScreen(
+    <Routes>
+      <Route path="/analytics/charts/new" element={<ChartBuilderPage />} />
+      <Route path="/analytics/queries/new" element={<LocationProbe />} />
+    </Routes>,
+    { path: '/analytics/charts/new?' + search, handlers: [...chartBuilderHandlers(), ...analyticsBaseHandlers()] },
+  );
+}
+
+describe('ChartBuilderPage 넘긴 SQL 안내 (WD-1571)', () => {
+  it('queryId=adhoc 와 sql 로 오면 넘긴 SQL 과 안내를 보이고 쿼리 실행은 꺼져 있다', async () => {
+    renderHandoff('queryId=adhoc&sql=' + HANDOFF_ENC + '&datasetId=1');
+    const box = await screen.findByTestId('chart-sql-handoff');
+    expect(box).toHaveTextContent(HANDOFF_NOTICE);
+    expect(box).toHaveTextContent(HANDOFF_SQL);
+    expect(runButton()).toBeDisabled();
+    expect(queryCombobox()).toHaveTextContent('쿼리 선택');
+    expect(queryCombobox()).not.toHaveTextContent('NaN');
+  });
+
+  it('넘긴 SQL 안내 중 비활성 「쿼리 실행」 툴팁은 편집기에서 저장하라는 사유를 보인다', async () => {
+    const { user } = renderHandoff('queryId=adhoc&sql=' + HANDOFF_ENC);
+    await screen.findByTestId('chart-sql-handoff');
+    const REASON = '넘긴 SQL 은 쿼리 편집기에서 저장한 뒤 실행할 수 있습니다.';
+    await user.hover(screen.getByRole('group', { name: '쿼리 실행 — ' + REASON }));
+    expect((await screen.findByRole('tooltip')).textContent).toBe(REASON);
+  });
+
+  it('「쿼리 편집기에서 열기」는 sql·datasetId 를 실어 쿼리 편집기로 간다', async () => {
+    const { user } = renderHandoff('queryId=adhoc&sql=' + HANDOFF_ENC + '&datasetId=1');
+    await user.click(await screen.findByRole('button', { name: '쿼리 편집기에서 열기' }));
+    expect(await screen.findByTestId('probe')).toHaveTextContent(
+      '/analytics/queries/new?datasetId=1&sql=' + HANDOFF_ENC,
+    );
+  });
+
+  it('queryId=abc 이고 sql 없음 → 쿼리 선택 상태, 안내 없음', async () => {
+    renderHandoff('queryId=abc');
+    await waitFor(() => expect(queryCombobox()).toHaveTextContent('쿼리 선택'));
+    expect(queryCombobox()).not.toHaveTextContent('NaN');
+    expect(screen.queryByTestId('chart-sql-handoff')).toBeNull();
+  });
+
+  it('queryId=7(숫자) 이고 sql 도 있음 → 쿼리 7 선택, 안내 없음', async () => {
+    renderHandoff('queryId=7&sql=' + HANDOFF_ENC);
+    await waitFor(() => expect(runButton()).toBeEnabled());
+    expect(screen.queryByTestId('chart-sql-handoff')).toBeNull();
+  });
+
+  it('sql 이 공백만 → 안내 없음', async () => {
+    renderHandoff('queryId=adhoc&sql=' + encodeURIComponent('   '));
+    await waitFor(() => expect(queryCombobox()).toHaveTextContent('쿼리 선택'));
+    expect(screen.queryByTestId('chart-sql-handoff')).toBeNull();
+  });
+
+  it('안내 중 저장 쿼리를 고르면 안내가 사라진다', async () => {
+    const { user } = renderHandoff('queryId=adhoc&sql=' + HANDOFF_ENC);
+    await screen.findByTestId('chart-sql-handoff');
+    await pickQuery(user);
+    expect(screen.queryByTestId('chart-sql-handoff')).toBeNull();
+  });
+
+  it('datasetId 가 숫자가 아니면 편집기 주소에 붙이지 않는다', async () => {
+    const { user } = renderHandoff('queryId=adhoc&sql=' + HANDOFF_ENC + '&datasetId=abc');
+    const box = await screen.findByTestId('chart-sql-handoff');
+    await user.click(within(box).getByRole('button', { name: '쿼리 편집기에서 열기' }));
+    expect(await screen.findByTestId('probe')).toHaveTextContent('/analytics/queries/new?sql=' + HANDOFF_ENC);
+    expect(screen.getByTestId('probe').textContent).not.toContain('datasetId');
   });
 });
