@@ -1,10 +1,13 @@
 import { CheckCircle2, Plus, XCircle } from 'lucide-react';
-import { useCallback, useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 
 import { apiConnectionsApi } from '@/api/api-connections';
 import { PageHeading } from '@/components/PageHeading';
 import { FormField } from '@/components/ui/form-field';
+import { SearchInput } from '@/components/ui/search-input';
+import { SimplePagination } from '@/components/ui/simple-pagination';
 import { TableEmptyRow, TableErrorRow } from '@/components/ui/table-empty';
 import { TableSkeletonRows } from '@/components/ui/table-skeleton';
 import {
@@ -31,8 +34,9 @@ import {
   withoutKeys,
 } from '@/lib/api-connection-form';
 import { missingSecretMessage } from '@/lib/api-connection-secret';
-import { handleApiError, listLoadErrorProps } from '@/lib/api-error';
+import { handleApiError, isForbiddenError, isRetryableLoadError, listLoadErrorProps } from '@/lib/api-error';
 import { useE2ERenderCount } from '@/lib/e2e-render-count';
+import { parseNonNegativeInt } from '@/lib/pagination';
 import { hasVisibleText } from '@/lib/text-rules';
 import { MAX_DESCRIPTION_LENGTH } from '@/lib/validations/description';
 import type { ApiConnectionAuthType, TestConnectionResponse } from '@/types/api-connection';
@@ -71,6 +75,8 @@ import {
 } from '../../hooks/queries/useApiConnections';
 import { useMyPermissions } from '../../hooks/queries/useMyPermissions';
 import { useCloseGeneration } from '../../hooks/useCloseGeneration';
+import { useDebounceValue } from '../../hooks/useDebounceValue';
+import { useLastPageInfo } from '../../hooks/useLastPageInfo';
 import { hasVisibleRows, useListRetryFocus } from '../../hooks/useListRetryFocus';
 import { offlineListMessage, useOfflinePaused } from '../../hooks/useOnlineStatus';
 import type { CreateApiConnectionRequest } from '../../types/api-connection';
@@ -92,6 +98,46 @@ export default function ApiConnectionListPage() {
   const { permissions } = useMyPermissions();
   const canWrite = permissions.has('apiconnection:write');
   const canDelete = permissions.has('apiconnection:delete');
+  // 「검색 초기화」 뒤 초점이 body 로 떨어지지 않게 이 화면의 검색 입력으로 보낸다(WD-985)
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  // 페이지·검색어는 주소 쿼리(?page=·?q=)를 단일 진실 소스로 둔다 — 상세에 다녀와도 보던 위치로 돌아오게(WD-1557, 사용자 목록 WD-283 과 같은 규칙).
+  // 입력칸은 주소에 바로 묶고(로컬 상태와 어긋나지 않게), 조회만 디바운스한다.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const search = searchParams.get('q') ?? '';
+  // 손으로 고친 주소(?page=abc, -1)는 첫 페이지로 읽는다
+  const page = parseNonNegativeInt(searchParams.get('page'), 0);
+  const debouncedSearch = useDebounceValue(search, 300);
+  const pageSize = 20;
+
+  /** 주소 쿼리 갱신 — 빈 값·첫 페이지는 키를 지워 주소를 깔끔히 두고, 기록을 쌓지 않게 replace 한다. */
+  const patchParams = useCallback(
+    (patch: { q?: string; page?: number }) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          for (const [key, value] of Object.entries(patch)) {
+            if (value === '' || value === 0) next.delete(key);
+            else if (value !== undefined) next.set(key, String(value));
+          }
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
+  const setPage = (next: number) => patchParams({ page: next });
+  // 검색어가 바뀌면 첫 쪽으로 돌아간다
+  const handleSearchChange = (value: string) => patchParams({ q: value, page: 0 });
+  // 상세로 갈 때 넘길 현재 목록 쿼리 — 행이 router state(listSearch)로 실어 상세의 「목록으로 돌아가기」가 이 위치로 오게 한다(문자열이라 행 memo 를 깨지 않는다).
+  const listSearch = `?${searchParams.toString()}`;
+
+  // 목록 훅과 쪽 수 기억(useLastPageInfo)이 같은 조회 조건 객체를 쓴다
+  const listParams = {
+    search: debouncedSearch || undefined,
+    page,
+    size: pageSize,
+  };
   const {
     data: connections,
     isLoading,
@@ -101,15 +147,17 @@ export default function ApiConnectionListPage() {
     isError,
     error: connectionsError,
     errorUpdatedAt,
+    isPlaceholderData,
     refetch,
-  } = useApiConnections();
-  // 데이터 없이 paused(오프라인·재시도 멈춤)면 빈 목록 안내 대신 연결 대기로 그린다(WD-971)
-  const { waiting, offline } = useOfflinePaused({ data: connections, isPaused });
+  } = useApiConnections(listParams);
+  // 데이터 없이 paused(오프라인·재시도 멈춤)면 빈 목록 안내 대신 연결 대기로 그린다(WD-971). 쪽 이동 placeholder 중 오프라인이면 안내를 보인다.
+  const { waiting, offline } = useOfflinePaused({ data: connections, isPaused, isPlaceholderData });
 
   // 「다시 시도」 포커스(WD-987): 실패한 목록에서 누르면 표로 초점을 옮겼다가 다시 실패하면 버튼으로 되돌린다.
-  // 403 은 다시 해도 같으므로 버튼을 두지 않는다
-  const { tableProps, retryAction, staleBanner } = useListRetryFocus({
+  // 쪽 이동 중 표 흐림·aria-busy·inert 도 이 훅이 맡는다(bodyProps, WD-1348). 403 은 다시 해도 같으므로 버튼을 두지 않는다
+  const { tableProps, bodyProps, retryAction, staleBanner, recurringActionRef, focusTableForRefetch } = useListRetryFocus({
     isPending,
+    isPlaceholderData: isPlaceholderData && !offline,
     isError,
     isFetching,
     isPaused,
@@ -118,6 +166,34 @@ export default function ApiConnectionListPage() {
     errorUpdatedAt,
     refetch,
   });
+
+  // 5xx·네트워크 실패만 「다시 시도」를 둔다 — 오류 행의 동작 자리에만 쓴다
+  const loadRetryAction = isRetryableLoadError(connectionsError) ? retryAction : undefined;
+  // 오류 행의 검색 초기화 — 검색어만으로 목록이 오류 행으로 비면 벗어날 길이 없으므로 둔다(403 은 제외, 사용자 목록 WD-1422 와 같은 규칙)
+  const resetFiltersAction = Boolean(search) && !isForbiddenError(connectionsError) ? (
+    <Button
+      ref={recurringActionRef}
+      variant="outline"
+      size="sm"
+      onClick={() => {
+        // 초기화로 버튼이 사라지기 전에 초점을 표로 옮긴다.
+        focusTableForRefetch();
+        patchParams({ q: '', page: 0 });
+      }}
+    >
+      검색 초기화
+    </Button>
+  ) : undefined;
+
+  const { totalPages, totalElements } = useLastPageInfo(connections, listParams);
+
+  // 범위 밖 페이지(북마크·연결이 줄어든 뒤 돌아옴·마지막 쪽 마지막 연결 삭제)는 빈 목록을 「없습니다」로 오해하지 않게 마지막 페이지로 옮긴다.
+  // placeholder(쪽 이동 중 이전 쪽 data)의 totalPages 로는 판정하지 않는다 — 실제 응답이 와야 판정한다
+  const pageOutOfRange = !!connections && !isPlaceholderData && page > 0 && page >= Math.max(connections.totalPages, 1);
+  useEffect(() => {
+    if (!pageOutOfRange || !connections) return;
+    patchParams({ page: Math.max(connections.totalPages - 1, 0) });
+  }, [pageOutOfRange, connections, patchParams]);
   const createMutation = useCreateApiConnection();
   const { mutateAsync: deleteConnection } = useDeleteApiConnection();
   const refreshAllMutation = useRefreshAllApiConnections();
@@ -678,6 +754,13 @@ export default function ApiConnectionListPage() {
         )}
       </div>
 
+      <SearchInput
+        placeholder="이름으로 검색..."
+        inputRef={searchInputRef}
+        value={search}
+        onChange={handleSearchChange}
+      />
+
       {/* WD-1393: 받아 둔 행이 보이는 채 재조회가 실패하면 표 위에 낡은 목록 배너 */}
       {staleBanner}
       {/* WD-634: 긴 값 상한 = (표 폭 100cqw − --k) × 몫. --k = 짧은 칸 선언 폭(인증 유형·상태·생성일·삭제) + 긴 값 칸 여백
@@ -700,8 +783,8 @@ export default function ApiConnectionListPage() {
               <TableHead className="w-[3.75rem]"><span className="sr-only">작업</span></TableHead>
             </TableRow>
           </TableHeader>
-          <TableBody>
-            {isLoading || waiting ? (
+          <TableBody {...bodyProps}>
+            {isLoading || waiting || pageOutOfRange ? (
               <TableSkeletonRows columns={7} rows={3} />
             ) : offline ? (
               // 실패가 아닌 중립 대기 상태라 TableEmptyRow 의 role=status(polite)로 알린다. 연결되면 자동 재조회하므로 버튼은 두지 않는다(WD-971).
@@ -713,17 +796,26 @@ export default function ApiConnectionListPage() {
                 colSpan={7}
                 // 403 은 권한 안내(흐린 톤), 그 밖은 서버 사유 — 권한 문제를 일시 장애처럼 보이지 않게 한다 (WD-978 리뷰 후속)
                 {...listLoadErrorProps(connectionsError, 'API 연결')}
-                action={retryAction}
+                action={(loadRetryAction || resetFiltersAction) && (
+                  <div className="flex flex-wrap justify-center gap-x-2 [&>button]:mt-3">
+                    {loadRetryAction}
+                    {resetFiltersAction}
+                  </div>
+                )}
               />
-            ) : connections && connections.length > 0 ? (
-              connections.map((conn) => (
-                <ApiConnectionRow key={conn.id} conn={conn} canDelete={canDelete} onDelete={handleDelete} />
+            ) : connections && connections.content.length > 0 ? (
+              connections.content.map((conn) => (
+                <ApiConnectionRow key={conn.id} conn={conn} canDelete={canDelete} onDelete={handleDelete} listSearch={listSearch} />
               ))
             ) : (
               <TableEmptyRow
                 colSpan={7}
                 message="등록된 API 연결이 없습니다."
+                resetFocusRef={searchInputRef}
+                searchKeyword={debouncedSearch || undefined}
+                onResetSearch={search ? () => patchParams({ q: '', page: 0 }) : undefined}
                 // 빈 목록에서 바로 만들 수 있게 다른 목록과 같은 버튼을 둔다(WD-621). 머리말 「새 연결」과 같은 권한·같은 창을 쓴다.
+                // 검색 결과 0건(searchKeyword)에서는 TableEmptyRow 가 이 버튼을 그리지 않고 검색 초기화 안내만 보인다.
                 emptyAction={
                   canWrite ? (
                     <Button size="sm" variant="outline" onClick={() => setDialogOpen(true)}>
@@ -737,6 +829,15 @@ export default function ApiConnectionListPage() {
           </TableBody>
         </Table>
       </div>
+
+      {/* 늘 그린다 — 쪽 이동 중·실패 중에도 이전 쪽으로 돌아갈 수 있게. 쪽 수가 1 이하면 컴포넌트가 스스로 숨긴다 */}
+      <SimplePagination
+        page={page}
+        totalPages={totalPages}
+        onPageChange={setPage}
+        totalElements={totalElements}
+        pageSize={pageSize}
+      />
     </div>
   );
 }

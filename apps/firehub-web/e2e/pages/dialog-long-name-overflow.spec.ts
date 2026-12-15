@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 
-import { createApiConnection } from '../factories/admin.factory';
+import { createApiConnection, createApiConnectionPage } from '../factories/admin.factory';
 import { createMessage } from '../factories/ai-insight.factory';
 import { createCategories, createCategory, createColumn, createDatasetDetail } from '../factories/dataset.factory';
 import { createEntityReviewItem } from '../factories/reviewItem.factory';
@@ -197,9 +197,12 @@ test.describe('확인 대화상자 긴 값 (WD-660)', () => {
     await setupAdminAuth(page);
     await setupApiConnectionListMocks(page);
     // 목록만 긴 이름·URL 로 덮어쓴다(나중에 등록한 route 가 우선)
-    await mockApi(page, 'GET', '/api/v1/api-connections', [
-      createApiConnection({ id: 1, name: LONG_CONNECTION_NAME, baseUrl: LONG_BASE_URL }),
-    ]);
+    await mockApi(
+      page,
+      'GET',
+      '/api/v1/api-connections',
+      createApiConnectionPage([createApiConnection({ id: 1, name: LONG_CONNECTION_NAME, baseUrl: LONG_BASE_URL })]),
+    );
 
     // WD-974: 첫 진입 직후 클릭은 대상이 보일 때까지 기다린다
     const deleteButton = page.getByRole('button', { name: `${LONG_CONNECTION_NAME} 삭제` });

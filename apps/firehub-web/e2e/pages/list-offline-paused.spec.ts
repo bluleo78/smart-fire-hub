@@ -1,7 +1,7 @@
 import type { Page, Route } from '@playwright/test';
 
 import { offlineListMessage } from '../../src/hooks/useOnlineStatus';
-import { createApiConnection, createAuditLog } from '../factories/admin.factory';
+import { createApiConnection, createApiConnectionPage, createAuditLog } from '../factories/admin.factory';
 import { createAdminJobRow, createJob, createJobExecution, createReport, createTemplate } from '../factories/ai-insight.factory';
 import { createChartListItem, createDashboardListItem, createSavedQueryListItem } from '../factories/analytics.factory';
 import { createUser } from '../factories/auth.factory';
@@ -100,7 +100,7 @@ const cases = [
     pagePath: '/admin/api-connections',
     apiPath: '/api/v1/api-connections',
     setup: (page: Page) => setupApiConnectionListMocks(page),
-    success: () => [createApiConnection({ id: 1, name: '대기 뒤 연결' })],
+    success: () => createApiConnectionPage([createApiConnection({ id: 1, name: '대기 뒤 연결' })]),
     rowName: '대기 뒤 연결',
     label: 'API 연결',
     emptyText: '등록된 API 연결이 없습니다.',

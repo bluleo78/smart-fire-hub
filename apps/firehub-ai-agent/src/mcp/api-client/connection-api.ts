@@ -27,10 +27,17 @@ export interface ApiConnectionReferences {
   totalCount: number;
 }
 
+/** API 연결 목록 조회 인자 — page 0 기반, size 기본 20(상한 100), search 는 이름 부분 일치 */
+export type ApiConnectionListParams = { page?: number; size?: number; search?: string };
+
 export function createConnectionApi(client: AxiosInstance) {
   return {
-    async listApiConnections(): Promise<unknown> {
-      const response = await client.get('/api-connections');
+    /**
+     * API 연결 목록(쪽 나눔). 응답은 { content, page, size, totalElements, totalPages } 페이지이다.
+     * search 는 이름 부분 일치(대소문자 무시)이며, 인자가 없으면 쿼리 없이 기본 쪽(0, 20)을 받는다.
+     */
+    async listApiConnections(params?: ApiConnectionListParams): Promise<unknown> {
+      const response = await client.get('/api-connections', { params });
       return response.data;
     },
     async getApiConnection(id: number): Promise<unknown> {

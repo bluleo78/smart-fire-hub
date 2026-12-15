@@ -17,9 +17,11 @@ import com.smartfirehub.apiconnection.exception.ApiConnectionException;
 import com.smartfirehub.apiconnection.exception.ApiConnectionNameAlreadyExistsException;
 import com.smartfirehub.apiconnection.exception.ApiConnectionNotFoundException;
 import com.smartfirehub.apiconnection.service.ApiConnectionService;
+import com.smartfirehub.global.dto.PageResponse;
 import com.smartfirehub.global.security.JwtProperties;
 import com.smartfirehub.global.security.JwtTokenProvider;
 import com.smartfirehub.global.validation.DescriptionLimits;
+import com.smartfirehub.global.validation.SearchQueryLimits;
 import com.smartfirehub.global.validation.TextRules;
 import com.smartfirehub.permission.service.PermissionService;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
@@ -84,15 +86,91 @@ class ApiConnectionControllerTest extends WebMvcSliceTestBase {
   }
 
   @Test
-  void getAll_withPermission_returnsList() throws Exception {
-    when(apiConnectionService.getAll()).thenReturn(List.of(sampleConnection()));
+  void getAll_withPermission_returnsPage() throws Exception {
+    // 인자 없이 부르면 page 0, size 20, 검색 없음으로 서비스를 부른다(WD-1557).
+    when(apiConnectionService.getPage(0, 20, null))
+        .thenReturn(new PageResponse<>(List.of(sampleConnection()), 0, 20, 21, 2));
 
     mockMvc
         .perform(get("/api/v1/api-connections").header("Authorization", "Bearer test-token"))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$[0].id").value(1))
-        .andExpect(jsonPath("$[0].name").value("GitHub API"))
-        .andExpect(jsonPath("$[0].authType").value("BEARER"));
+        .andExpect(jsonPath("$.content.length()").value(1))
+        .andExpect(jsonPath("$.content[0].id").value(1))
+        .andExpect(jsonPath("$.content[0].name").value("GitHub API"))
+        .andExpect(jsonPath("$.content[0].authType").value("BEARER"))
+        .andExpect(jsonPath("$.page").value(0))
+        .andExpect(jsonPath("$.size").value(20))
+        .andExpect(jsonPath("$.totalElements").value(21))
+        .andExpect(jsonPath("$.totalPages").value(2));
+  }
+
+  @Test
+  void list_sizeOver100_isClampedTo100() throws Exception {
+    when(apiConnectionService.getPage(0, 100, null))
+        .thenReturn(new PageResponse<>(List.of(), 0, 100, 0, 0));
+
+    mockMvc
+        .perform(
+            get("/api/v1/api-connections")
+                .param("size", "500")
+                .header("Authorization", "Bearer test-token"))
+        .andExpect(status().isOk());
+
+    verify(apiConnectionService).getPage(0, 100, null);
+  }
+
+  @Test
+  void list_negativePage_returns400() throws Exception {
+    mockMvc
+        .perform(
+            get("/api/v1/api-connections")
+                .param("page", "-1")
+                .header("Authorization", "Bearer test-token"))
+        .andExpect(status().isBadRequest());
+
+    verify(apiConnectionService, never()).getPage(anyInt(), anyInt(), any());
+  }
+
+  @Test
+  void list_zeroSize_returns400() throws Exception {
+    mockMvc
+        .perform(
+            get("/api/v1/api-connections")
+                .param("size", "0")
+                .header("Authorization", "Bearer test-token"))
+        .andExpect(status().isBadRequest());
+
+    verify(apiConnectionService, never()).getPage(anyInt(), anyInt(), any());
+  }
+
+  @Test
+  void list_passesSearch() throws Exception {
+    when(apiConnectionService.getPage(0, 20, "기상청"))
+        .thenReturn(new PageResponse<>(List.of(sampleConnection()), 0, 20, 1, 1));
+
+    mockMvc
+        .perform(
+            get("/api/v1/api-connections")
+                .param("search", "기상청")
+                .header("Authorization", "Bearer test-token"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(1));
+
+    verify(apiConnectionService).getPage(0, 20, "기상청");
+  }
+
+  @Test
+  void list_searchTooLong_returns400() throws Exception {
+    String tooLong = "가".repeat(SearchQueryLimits.MAX_QUERY_LENGTH + 1);
+
+    mockMvc
+        .perform(
+            get("/api/v1/api-connections")
+                .param("search", tooLong)
+                .header("Authorization", "Bearer test-token"))
+        .andExpect(status().isBadRequest());
+
+    verify(apiConnectionService, never()).getPage(anyInt(), anyInt(), any());
   }
 
   @Test

@@ -40,6 +40,19 @@ public interface ApiConnectionRepository {
   /** API 연결 전체 목록을 조회한다. */
   List<ApiConnectionRow> findAll();
 
+  /**
+   * API 연결 목록의 한 쪽을 조회한다(WD-1557) — 최신 생성순(같은 시각이면 id 내림차순, {@link #findAll} 과 같다).
+   *
+   * @param search 이름 검색어 — 대소문자 무시 부분 일치이고 {@code %}·{@code _}·{@code \} 는 글자 그대로 본다. null·공백뿐이면 검색
+   *     없음.
+   * @param limit 한 쪽 건수
+   * @param offset 건너뛸 건수
+   */
+  List<ApiConnectionRow> findPage(String search, int limit, long offset);
+
+  /** {@link #findPage} 와 같은 검색 조건에 맞는 전체 건수(총 쪽 수 계산용, WD-1557). */
+  long count(String search);
+
   /** id 로 API 연결 한 건을 조회한다. 없으면 빈 값. */
   Optional<ApiConnectionRow> findById(Long id);
 

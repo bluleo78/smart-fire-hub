@@ -12,7 +12,7 @@ import {
 import { createDataApi } from './api-client/data-api.js';
 import { createPipelineApi } from './api-client/pipeline-api.js';
 import { createTriggerApi } from './api-client/trigger-api.js';
-import { createConnectionApi } from './api-client/connection-api.js';
+import { createConnectionApi, type ApiConnectionListParams } from './api-client/connection-api.js';
 import { createMiscApi } from './api-client/misc-api.js';
 import { createProactiveApi } from './api-client/proactive-api.js';
 import {
@@ -531,8 +531,8 @@ export class FireHubApiClient {
     return this._triggers.deleteTrigger(pipelineId, triggerId);
   }
 
-  listApiConnections() {
-    return this._connections.listApiConnections();
+  listApiConnections(params?: ApiConnectionListParams) {
+    return this._connections.listApiConnections(params);
   }
   getApiConnection(id: number) {
     return this._connections.getApiConnection(id);

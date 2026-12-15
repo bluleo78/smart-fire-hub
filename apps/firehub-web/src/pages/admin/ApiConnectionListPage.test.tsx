@@ -7,12 +7,14 @@
  */
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { delay, http, HttpResponse } from 'msw';
+import { Route, Routes, useLocation } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 
 import { API_BASE_URL_PLACEHOLDER } from '@/lib/api-connection-form';
 import { renderScreen } from '@/test/renderScreen';
 
 import { createApiConnection, createApiConnections, createBasicApiConnection } from '../../../e2e/factories/admin.factory';
+import { createPageResponse } from '../../../e2e/fixtures/api-mock';
 import {
   chooseOption,
   createGate,
@@ -1099,6 +1101,150 @@ describe('API 연결 목록 — 서버 Base URL 거절 칸 오류 (WD-1249)', ()
   });
 });
 
+/** 상세 대신 받은 router state 를 그대로 찍는 자리 — 목록이 상세로 넘기는 state 를 단언하려고 쓴다 */
+function StateProbe() {
+  const state = useLocation().state;
+  return <output data-testid="nav-state">{JSON.stringify(state)}</output>;
+}
+
+type Handlers = NonNullable<Parameters<typeof renderScreen>[1]>['handlers'];
+
+/** 목록과 (state 만 찍는) 상세를 한 라우터에 올린다 — 주소 쿼리·이동 state 시험용 */
+function renderRouted(path: string, handlers: Handlers = []) {
+  return renderScreen(
+    <Routes>
+      <Route path="/admin/api-connections" element={<ApiConnectionListPage />} />
+      <Route path="/admin/api-connections/:id" element={<StateProbe />} />
+    </Routes>,
+    { path, handlers: [...handlers, permissionsHandler(ADMIN_PERMISSIONS), referencesHandler(1)] },
+  );
+}
+
+/** 목록 항목 n개(id 1..n, 이름 「연결 k」) */
+const makeList = (n: number) =>
+  Array.from({ length: n }, (_, k) => createApiConnection({ id: k + 1, name: `연결 ${k + 1}`, baseUrl: `https://api${k + 1}.example.com` }));
+
+describe('API 연결 목록 — 쪽 나눔·이름 검색·주소 쿼리 (WD-1557)', () => {
+  it('45건이면 한 쪽에 20행만 그리고 「총 45건」 문구와 쪽 이동을 보인다', async () => {
+    const requests: URL[] = [];
+    renderRouted('/admin/api-connections', [listHandler(makeList(45), { requests })]);
+
+    await screen.findByText('연결 1', { exact: true });
+    // 머리글 1행 + 데이터 20행
+    expect(screen.getAllByRole('row')).toHaveLength(21);
+    expect(screen.getByText(/총 45건/)).toBeInTheDocument();
+    expect(screen.getByRole('navigation', { name: '페이지네이션' })).toBeInTheDocument();
+    expect(requests[0].searchParams.get('page')).toBe('0');
+    expect(requests[0].searchParams.get('size')).toBe('20');
+    expect(requests[0].searchParams.has('search')).toBe(false);
+  });
+
+  it('2쪽을 누르면 page=1 로 다시 조회하고 주소에 ?page=1 이 남는다', async () => {
+    const requests: URL[] = [];
+    const { user, location } = renderRouted('/admin/api-connections', [listHandler(makeList(45), { requests })]);
+    await screen.findByText('연결 1', { exact: true });
+
+    await user.click(screen.getByRole('button', { name: '2 페이지' }));
+
+    expect(await screen.findByText('연결 21', { exact: true })).toBeInTheDocument();
+    expect(requests.at(-1)!.searchParams.get('page')).toBe('1');
+    expect(location()).toBe('/admin/api-connections?page=1');
+  });
+
+  it('검색어를 치면 300ms 뒤 search 로 조회하고 주소에 ?q= 가 남으며 쪽은 처음으로 돌아간다', async () => {
+    const requests: URL[] = [];
+    const { user, location } = renderRouted('/admin/api-connections?page=1', [listHandler(makeList(45), { requests })]);
+    await screen.findByText('연결 21', { exact: true });
+
+    await fill(user, screen.getByPlaceholderText('이름으로 검색...'), '연결 3');
+
+    await waitFor(() => expect(requests.at(-1)!.searchParams.get('search')).toBe('연결 3'));
+    expect(requests.at(-1)!.searchParams.get('page')).toBe('0');
+    expect(location()).toBe(`/admin/api-connections?${new URLSearchParams({ q: '연결 3' }).toString()}`);
+    // 「연결 3」·「연결 30」~「연결 39」 11건
+    expect(await screen.findByText('연결 30', { exact: true })).toBeInTheDocument();
+    expect(screen.queryByText('연결 4', { exact: true })).not.toBeInTheDocument();
+  });
+
+  it('없는 검색어는 「결과가 없습니다」와 「검색 초기화」만 보이고 「새 API 연결 만들기」는 두지 않는다', async () => {
+    const { user, location } = renderRouted('/admin/api-connections', [listHandler(makeList(5))]);
+    await screen.findByText('연결 1', { exact: true });
+
+    await fill(user, screen.getByPlaceholderText('이름으로 검색...'), 'xyz');
+
+    const status = (await screen.findByText("'xyz'")).closest('[role="status"]');
+    expect(status).toHaveTextContent("'xyz'에 대한 결과가 없습니다.");
+    expect(screen.queryByText('등록된 API 연결이 없습니다.')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '새 API 연결 만들기' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '검색 초기화' }));
+    expect(await screen.findByText('연결 1', { exact: true })).toBeInTheDocument();
+    expect(location()).toBe('/admin/api-connections');
+  });
+
+  it('검색 없이 0건이면 기존 빈 문구와 「새 API 연결 만들기」를 보인다', async () => {
+    renderRouted('/admin/api-connections', [listHandler([])]);
+
+    expect(await screen.findByText('등록된 API 연결이 없습니다.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '새 API 연결 만들기' })).toBeInTheDocument();
+    expect(screen.queryByText('검색 초기화')).not.toBeInTheDocument();
+  });
+
+  it('범위 밖 ?page=5(총 2쪽)는 마지막 쪽 ?page=1 로 옮겨 간다', async () => {
+    const requests: URL[] = [];
+    const { location } = renderRouted('/admin/api-connections?page=5', [listHandler(makeList(30), { requests })]);
+
+    await waitFor(() => expect(location()).toBe('/admin/api-connections?page=1'));
+    expect(await screen.findByText('연결 21', { exact: true })).toBeInTheDocument();
+  });
+
+  it.each(['abc', '-3'])('손으로 고친 ?page=%s 는 첫 쪽(page=0)으로 조회한다', async (value) => {
+    const requests: URL[] = [];
+    renderRouted(`/admin/api-connections?page=${value}`, [listHandler(makeList(3), { requests })]);
+    await screen.findByText('연결 1', { exact: true });
+    expect(requests.map((r) => r.searchParams.get('page'))).toEqual(['0']);
+  });
+
+  it('마지막 쪽의 마지막 연결을 지우면 마지막 쪽(여기서는 첫 쪽)으로 옮겨 간다', async () => {
+    const items = makeList(21);
+    const deleted = http.delete(`${API_CONNECTIONS_PATH}/21`, () => {
+      items.pop();
+      return new HttpResponse(null, { status: 204 });
+    });
+    const { user, location } = renderRouted('/admin/api-connections?page=1', [
+      deleted,
+      http.get(API_CONNECTIONS_PATH, ({ request }) => {
+        const page = Number(new URL(request.url).searchParams.get('page') ?? 0);
+        return HttpResponse.json(
+          createPageResponse(items.slice(page * 20, page * 20 + 20), { page, size: 20, totalElements: items.length }),
+        );
+      }),
+      referencesHandler(21),
+    ]);
+    await user.click(await screen.findByRole('button', { name: '연결 21 삭제' }));
+    const alert = await screen.findByRole('alertdialog');
+    const confirm = within(alert).getByRole('button', { name: '삭제' });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    await user.click(confirm);
+
+    await waitFor(() => expect(location()).toBe('/admin/api-connections'));
+    expect(await screen.findByText('연결 20', { exact: true })).toBeInTheDocument();
+  });
+
+  it('행을 누르면 상세로 가며 현재 목록 쿼리를 router state(listSearch)로 넘긴다', async () => {
+    const { user } = renderRouted('/admin/api-connections?page=1&q=%EC%97%B0%EA%B2%B0', [listHandler(makeList(45))]);
+    await user.click(await screen.findByText('https://api21.example.com'));
+
+    expect(JSON.parse((await screen.findByTestId('nav-state')).textContent!)).toEqual({ listSearch: '?page=1&q=%EC%97%B0%EA%B2%B0' });
+  });
+
+  it('이름 링크로 가도 같은 router state 를 넘긴다', async () => {
+    const { user } = renderRouted('/admin/api-connections?page=1', [listHandler(makeList(45))]);
+    await user.click(await screen.findByRole('link', { name: '연결 21' }));
+
+    expect(JSON.parse((await screen.findByTestId('nav-state')).textContent!)).toEqual({ listSearch: '?page=1' });
+  });
+});
+
 describe('API 연결 목록 — 120행에서 다이얼로그가 행을 다시 그리지 않는다 (WD-1296)', () => {
   /** 목록 항목 n개(id 1..n) */
   const makeConnections = (n: number) =>
@@ -1110,7 +1256,7 @@ describe('API 연결 목록 — 120행에서 다이얼로그가 행을 다시 �
 
   async function openWith120() {
     delete (window as unknown as { __wd1296Commits?: unknown }).__wd1296Commits;
-    const view = renderList([listHandler(makeConnections(120)), referencesHandler(57)]);
+    const view = renderList([listHandler(makeConnections(120), { unpaged: true }), referencesHandler(57)]);
     await screen.findByText('연결 120');
     // canDelete 는 권한 응답에서 오므로 늦게 오면 120행 전체가 다시 그려진다 — 권한·목록 조회가 모두 끝난 뒤에 잰다
     await screen.findByRole('button', { name: '새 연결' });
@@ -1162,7 +1308,7 @@ describe('API 연결 목록 — 120행에서 다이얼로그가 행을 다시 �
   it('120행 중 id 57 삭제 — 확인 창을 거쳐 DELETE /api-connections/57 이 한 번 나가고 창은 57 번 연결을 가리킨다', async () => {
     const deleted = capture('delete', `${API_CONNECTIONS_PATH}/57`, undefined, 204);
     delete (window as unknown as { __wd1296Commits?: unknown }).__wd1296Commits;
-    const { user } = renderList([deleted.handler, listHandler(makeConnections(120)), referencesHandler(57)]);
+    const { user } = renderList([deleted.handler, listHandler(makeConnections(120), { unpaged: true }), referencesHandler(57)]);
 
     await user.click(await screen.findByRole('button', { name: '연결 57 삭제' }));
     const alert = await screen.findByRole('alertdialog');
@@ -1177,7 +1323,7 @@ describe('API 연결 목록 — 120행에서 다이얼로그가 행을 다시 �
   });
 
   it('행의 이름 아닌 칸(생성일 칸)을 누르면 상세 주소로 이동한다 — 행 전체 onClick 이 낡은 props 를 쥐지 않는다', async () => {
-    const { user, location } = renderList([listHandler(makeConnections(120))]);
+    const { user, location } = renderList([listHandler(makeConnections(120), { unpaged: true })]);
     const row = (await screen.findByText('https://api7.example.com')).closest('tr')!;
 
     // 행 전체 onClick 으로 이동하는지 보려고 링크(이름)가 아닌 마지막 데이터 칸(생성일)을 누른다
@@ -1213,7 +1359,7 @@ describe('API 연결 목록 — 첫 조회 실패 뒤 다시 시도 (WD-987)', (
     // 첫 조회만 500, 「다시 시도」 뒤에는 성공 — 초점이 표로 가는 것은 happy-dom 이 못 재 E2E(@input)에 남겼다
     let fail = true;
     const { user } = renderList([
-      http.get(API_CONNECTIONS_PATH, () => (fail ? HttpResponse.json({ message: '서버 오류' }, { status: 500 }) : HttpResponse.json([createApiConnection({ id: 1, name: '재시도 연결' })]))),
+      http.get(API_CONNECTIONS_PATH, () => (fail ? HttpResponse.json({ message: '서버 오류' }, { status: 500 }) : HttpResponse.json(createPageResponse([createApiConnection({ id: 1, name: '재시도 연결' })], { size: 20 })))),
     ]);
     const retry = await screen.findByRole('button', { name: '다시 시도' });
     expect(screen.queryByText('등록된 API 연결이 없습니다.')).not.toBeInTheDocument();

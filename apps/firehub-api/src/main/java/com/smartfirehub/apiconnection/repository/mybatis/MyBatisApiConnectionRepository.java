@@ -6,6 +6,7 @@ import com.smartfirehub.apiconnection.repository.mybatis.ApiConnectionRows.Previ
 import com.smartfirehub.global.naming.ResourceNameGuard;
 import com.smartfirehub.global.platformdb.mybatis.MyBatisPlatformConfig;
 import com.smartfirehub.global.platformdb.mybatis.PlatformMyBatisRepository;
+import com.smartfirehub.global.platformdb.mybatis.PlatformText;
 import com.smartfirehub.global.validation.TextRules;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -43,6 +44,18 @@ public class MyBatisApiConnectionRepository implements ApiConnectionRepository {
   @Override
   public List<ApiConnectionRow> findAll() {
     return mapper.selectAll();
+  }
+
+  /** 목록 한 쪽(WD-1557) — 빈 검색어는 패턴 null 로 바뀌어 XML 이 검색 조건을 뺀다. */
+  @Override
+  public List<ApiConnectionRow> findPage(String search, int limit, long offset) {
+    return mapper.selectPage(PlatformText.searchPattern(search), limit, offset);
+  }
+
+  /** 검색 조건에 맞는 전체 건수(WD-1557). */
+  @Override
+  public long count(String search) {
+    return mapper.countBySearch(PlatformText.searchPattern(search));
   }
 
   @Override

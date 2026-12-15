@@ -4,11 +4,13 @@ import static org.jooq.impl.DSL.*;
 
 import com.smartfirehub.apiconnection.repository.ApiConnectionRepository;
 import com.smartfirehub.global.platformdb.ConditionalOnPostgresPlatformDb;
+import com.smartfirehub.global.util.LikePatternUtils;
 import com.smartfirehub.global.validation.PgEdgeSpaceChars;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
+import org.jooq.Condition;
 import org.jooq.DSLContext;
 import org.jooq.Field;
 import org.jooq.Record;
@@ -65,6 +67,24 @@ public class JooqApiConnectionRepository implements ApiConnectionRepository {
   private static final Field<String> AC_LAST_ERROR_MESSAGE =
       field(name("api_connection", "last_error_message"), String.class);
 
+  /** 전체 열 조회의 select 목록 — {@link #toRow} 가 읽는 열과 같은 14개를 한곳에서 정의해 조회 메서드끼리 어긋나지 않게 한다. */
+  private static final List<Field<?>> ROW_FIELDS =
+      List.of(
+          AC_ID,
+          AC_NAME,
+          AC_AUTH_TYPE,
+          AC_AUTH_CONFIG,
+          AC_DESCRIPTION,
+          AC_CREATED_BY,
+          AC_CREATED_AT,
+          AC_UPDATED_AT,
+          AC_BASE_URL,
+          AC_HEALTH_CHECK_PATH,
+          AC_LAST_STATUS,
+          AC_LAST_CHECKED_AT,
+          AC_LAST_LATENCY_MS,
+          AC_LAST_ERROR_MESSAGE);
+
   /** 전체 열 조회 결과 한 행을 도메인 값으로 옮긴다. */
   private static ApiConnectionRow toRow(Record r) {
     return new ApiConnectionRow(
@@ -86,43 +106,46 @@ public class JooqApiConnectionRepository implements ApiConnectionRepository {
 
   @Override
   public List<ApiConnectionRow> findAll() {
-    return dsl.select(
-            AC_ID,
-            AC_NAME,
-            AC_AUTH_TYPE,
-            AC_AUTH_CONFIG,
-            AC_DESCRIPTION,
-            AC_CREATED_BY,
-            AC_CREATED_AT,
-            AC_UPDATED_AT,
-            AC_BASE_URL,
-            AC_HEALTH_CHECK_PATH,
-            AC_LAST_STATUS,
-            AC_LAST_CHECKED_AT,
-            AC_LAST_LATENCY_MS,
-            AC_LAST_ERROR_MESSAGE)
+    return dsl.select(ROW_FIELDS)
         .from(API_CONNECTION)
         .orderBy(AC_CREATED_AT.desc(), AC_ID.desc())
         .fetch(JooqApiConnectionRepository::toRow);
   }
 
+  /** 이름 검색 조건 — 검색어가 비었으면 조건 없음(항상 참). 이스케이프 문자는 {@code \} 로 {@code %}·{@code _} 를 글자 그대로 찾는다. */
+  private static Condition nameSearchCondition(String search) {
+    if (search == null || search.isBlank()) {
+      return noCondition();
+    }
+    return AC_NAME.likeIgnoreCase(LikePatternUtils.containsPattern(search), '\\');
+  }
+
+  /** 목록 한 쪽 — {@link #findAll} 과 같은 열·정렬에 검색 조건과 limit·offset 을 더한다(WD-1557). */
+  @Override
+  public List<ApiConnectionRow> findPage(String search, int limit, long offset) {
+    return dsl.select(ROW_FIELDS)
+        .from(API_CONNECTION)
+        .where(nameSearchCondition(search))
+        .orderBy(AC_CREATED_AT.desc(), AC_ID.desc())
+        .limit(limit)
+        .offset(offset)
+        .fetch(JooqApiConnectionRepository::toRow);
+  }
+
+  /** 검색 조건에 맞는 전체 건수(WD-1557). */
+  @Override
+  public long count(String search) {
+    Long total =
+        dsl.selectCount()
+            .from(API_CONNECTION)
+            .where(nameSearchCondition(search))
+            .fetchOne(0, Long.class);
+    return total == null ? 0L : total;
+  }
+
   @Override
   public Optional<ApiConnectionRow> findById(Long id) {
-    return dsl.select(
-            AC_ID,
-            AC_NAME,
-            AC_AUTH_TYPE,
-            AC_AUTH_CONFIG,
-            AC_DESCRIPTION,
-            AC_CREATED_BY,
-            AC_CREATED_AT,
-            AC_UPDATED_AT,
-            AC_BASE_URL,
-            AC_HEALTH_CHECK_PATH,
-            AC_LAST_STATUS,
-            AC_LAST_CHECKED_AT,
-            AC_LAST_LATENCY_MS,
-            AC_LAST_ERROR_MESSAGE)
+    return dsl.select(ROW_FIELDS)
         .from(API_CONNECTION)
         .where(AC_ID.eq(id))
         .fetchOptional()
@@ -131,21 +154,7 @@ public class JooqApiConnectionRepository implements ApiConnectionRepository {
 
   @Override
   public List<ApiConnectionRow> findByCreatedBy(Long userId) {
-    return dsl.select(
-            AC_ID,
-            AC_NAME,
-            AC_AUTH_TYPE,
-            AC_AUTH_CONFIG,
-            AC_DESCRIPTION,
-            AC_CREATED_BY,
-            AC_CREATED_AT,
-            AC_UPDATED_AT,
-            AC_BASE_URL,
-            AC_HEALTH_CHECK_PATH,
-            AC_LAST_STATUS,
-            AC_LAST_CHECKED_AT,
-            AC_LAST_LATENCY_MS,
-            AC_LAST_ERROR_MESSAGE)
+    return dsl.select(ROW_FIELDS)
         .from(API_CONNECTION)
         .where(AC_CREATED_BY.eq(userId))
         .fetch(JooqApiConnectionRepository::toRow);

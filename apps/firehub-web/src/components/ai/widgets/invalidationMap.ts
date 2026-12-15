@@ -1,3 +1,4 @@
+import { API_CONNECTIONS_QUERY_KEY } from '../../../hooks/queries/useApiConnections';
 import { executionListPrefix } from '../../../hooks/queries/useProactiveMessages';
 import { toValidId } from '../../../lib/route-id';
 
@@ -31,9 +32,9 @@ const TOOL_INVALIDATION_MAP: Record<string, InvalidationEntry> = {
   add_chart_to_dashboard: [['dashboards']],
   create_category: [['categories']],
   update_category: [['categories']],
-  create_api_connection: [['api-connections']],
-  update_api_connection: [['api-connections']],
-  delete_api_connection: [['api-connections']],
+  create_api_connection: [[API_CONNECTIONS_QUERY_KEY]],
+  update_api_connection: [[API_CONNECTIONS_QUERY_KEY]],
+  delete_api_connection: [[API_CONNECTIONS_QUERY_KEY]],
   create_proactive_job: [['proactive', 'jobs']],
   update_proactive_job: [['proactive', 'jobs']],
   delete_proactive_job: [['proactive', 'jobs']],

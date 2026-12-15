@@ -109,7 +109,7 @@ BEARER 방식으로 연결하겠습니다. `Authorization: Bearer {토큰}` 헤�
 
 **에이전트** ([Turn 1] DESIGN 출력 → 응답 종료 — "확인 없이" 지시가 있어도 Turn 1을 생략하지 않는다):
 
-[Phase 1 — IDENTIFY] list_api_connections() 호출 (중복 확인)
+[Phase 1 — IDENTIFY] list_api_connections({ search: "Perf Inspector Test API B" }) 호출 (중복 확인)
 
 [Phase 2 — DESIGN] 설계 요약
 
@@ -130,7 +130,7 @@ BEARER 방식으로 연결하겠습니다. `Authorization: Bearer {토큰}` 헤�
 
 **사용자**: API 연결 하나 새로 만들어줘. 이름은 'Solver627 Trial E', 인증방식은 BEARER, 토큰 값은 tok-e-999로 하고 baseUrl은 https://solver627-e.test로 해줘. 등록 전에 기존에 같은 이름 있는지도 확인해줘.
 
-**에이전트** ([Phase 1] `list_api_connections()` 호출 — 동일 이름 없음 확인됨):
+**에이전트** ([Phase 1] `list_api_connections({ search: "Solver627 Trial E" })` 호출 — 동일 이름 없음 확인됨):
 
 ❌ **금지** — 확인 결과를 표 앞에 사족으로 끼워 넣음 (실제 회귀 재현, 2026-09-11 crosscheck):
 ```
@@ -191,7 +191,7 @@ BEARER 방식으로 연결하겠습니다. `Authorization: Bearer {토큰}` 헤�
 
 **에이전트**:
 
-[Phase 1 — IDENTIFY] list_api_connections()를 호출해 "공공데이터포털 소방용수" 연결을 찾는다.
+[Phase 1 — IDENTIFY] list_api_connections({ search: "소방용수" })를 호출해 "공공데이터포털 소방용수" 연결을 찾는다.
 
 기존 연결 확인: ID 3, "공공데이터포털 소방용수" (API_KEY)
 

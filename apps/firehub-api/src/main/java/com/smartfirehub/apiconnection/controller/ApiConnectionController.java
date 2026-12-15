@@ -7,14 +7,19 @@ import com.smartfirehub.apiconnection.dto.CreateApiConnectionRequest;
 import com.smartfirehub.apiconnection.dto.TestConnectionResponse;
 import com.smartfirehub.apiconnection.dto.UpdateApiConnectionRequest;
 import com.smartfirehub.apiconnection.service.ApiConnectionService;
+import com.smartfirehub.global.dto.PageResponse;
 import com.smartfirehub.global.security.RequirePermission;
+import com.smartfirehub.global.validation.SearchQueryLimits;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.Size;
 import java.util.List;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
+import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
 /**
@@ -27,14 +32,27 @@ import org.springframework.web.bind.annotation.*;
 @RestController
 @RequestMapping("/api/v1/api-connections")
 @RequiredArgsConstructor
+@Validated
 public class ApiConnectionController {
 
   private final ApiConnectionService apiConnectionService;
 
+  /**
+   * API 연결 목록 한 쪽(WD-1557). page 는 0 이상, size 는 1 이상이어야 하고(아니면 400) 100 을 넘으면 100 으로 자른다. search 는
+   * 이름 부분 일치 검색어이며 길이 상한({@link SearchQueryLimits#MAX_QUERY_LENGTH})을 넘으면 400 이다.
+   */
   @GetMapping
   @RequirePermission("apiconnection:read")
-  public ResponseEntity<List<ApiConnectionResponse>> getApiConnections() {
-    return ResponseEntity.ok(apiConnectionService.getAll());
+  public ResponseEntity<PageResponse<ApiConnectionResponse>> getApiConnections(
+      @RequestParam(defaultValue = "0") @Min(0) int page,
+      @RequestParam(defaultValue = "20") @Min(1) int size,
+      @RequestParam(required = false)
+          @Size(
+              max = SearchQueryLimits.MAX_QUERY_LENGTH,
+              message = SearchQueryLimits.QUERY_TOO_LONG)
+          String search) {
+    // 상한을 넘는 크기는 오류 대신 100 으로 자른다 — 한 번에 내려가는 행 수를 묶어 둔다.
+    return ResponseEntity.ok(apiConnectionService.getPage(page, Math.min(size, 100), search));
   }
 
   @GetMapping("/{id}")

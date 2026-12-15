@@ -13,6 +13,7 @@ import com.smartfirehub.apiconnection.repository.ApiConnectionRepository;
 import com.smartfirehub.apiconnection.repository.ApiConnectionRepository.ApiConnectionRow;
 import com.smartfirehub.apiconnection.repository.ApiConnectionRepository.HealthCheckTarget;
 import com.smartfirehub.audit.service.AuditLogService;
+import com.smartfirehub.global.dto.PageResponse;
 import com.smartfirehub.global.exception.EditConflictException;
 import com.smartfirehub.global.exception.SerializationException;
 import com.smartfirehub.global.naming.ResourceKind;
@@ -159,6 +160,25 @@ public class ApiConnectionService {
   @Transactional(readOnly = true)
   public List<ApiConnectionResponse> getAll() {
     return repository.findAll().stream().map(reader::toResponse).toList();
+  }
+
+  /**
+   * 목록 한 쪽을 돌려준다(WD-1557). 정렬은 최신 생성 순(같으면 id 큰 순)이고 검색어가 있으면 이름 부분 일치(대소문자 무시)로 거른다. 총 건수는 같은 조건으로
+   * 세어 총 쪽 수를 계산한다 — 전체 목록을 한 번에 내려주던 예전 방식은 연결이 늘면 응답과 화면이 함께 무거워졌다.
+   *
+   * @param page 0 기반 쪽 번호
+   * @param size 쪽 크기(호출자가 1 이상으로 보장)
+   * @param search 이름 검색어(null·공백만이면 검색 없음)
+   */
+  @Transactional(readOnly = true)
+  public PageResponse<ApiConnectionResponse> getPage(int page, int size, String search) {
+    List<ApiConnectionResponse> content =
+        repository.findPage(search, size, (long) page * size).stream()
+            .map(reader::toResponse)
+            .toList();
+    long totalElements = repository.count(search);
+    int totalPages = (int) Math.ceil((double) totalElements / size);
+    return new PageResponse<>(content, page, size, totalElements, totalPages);
   }
 
   /** 단건 조회. 실제 구현은 {@link ApiConnectionReader} 에 있고 여기서는 기존 호출자를 위해 위임만 한다. */

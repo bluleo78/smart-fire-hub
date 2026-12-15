@@ -4,7 +4,7 @@
  */
 import { API_BASE_URL_PLACEHOLDER } from '../../src/lib/api-connection-form';
 import type { ApiConnectionResponse } from '../../src/types/api-connection';
-import { createApiConnection } from '../factories/admin.factory';
+import { createApiConnection, createApiConnectionPage } from '../factories/admin.factory';
 import { setupAdminAuth } from '../fixtures/admin.fixture';
 import { expect, test } from '../fixtures/auth.fixture';
 
@@ -21,34 +21,39 @@ test.describe('API 연결 라이프사이클', () => {
 
     // GET /api/v1/api-connections — 목록 반환
     // POST /api/v1/api-connections — 새 연결 생성 후 목록에 추가
-    await page.route('**/api/v1/api-connections', async (route) => {
-      const method = route.request().method();
-      if (method === 'GET') {
-        await route.fulfill({ status: 200, body: JSON.stringify(connections) });
-        return;
-      }
-      if (method === 'POST') {
-        const body = route.request().postDataJSON() as Partial<ApiConnectionResponse> & {
-          headerName?: string;
-          apiKey?: string;
-        };
-        const created = createApiConnection({
-          id: nextId++,
-          name: body.name ?? 'API 연결',
-          authType: (body.authType as ApiConnectionResponse['authType']) ?? 'API_KEY',
-          baseUrl: body.baseUrl ?? 'https://api.example.com',
-          healthCheckPath: body.healthCheckPath ?? null,
-          lastStatus: null,
-          lastCheckedAt: null,
-          lastLatencyMs: null,
-          lastErrorMessage: null,
-        });
-        connections.push(created);
-        await route.fulfill({ status: 200, body: JSON.stringify(created) });
-        return;
-      }
-      await route.continue();
-    });
+    // 목록 GET 은 ?page=&size= 쿼리가 붙으므로(WD-1557) 글롭 대신 경로로 맞춘다
+    await page.route(
+      (url) => url.pathname === '/api/v1/api-connections',
+      async (route) => {
+        const method = route.request().method();
+        if (method === 'GET') {
+          // 서버 쪽 나눔 응답(PageResponse) 형태로 돌려준다(WD-1557)
+          await route.fulfill({ status: 200, body: JSON.stringify(createApiConnectionPage(connections)) });
+          return;
+        }
+        if (method === 'POST') {
+          const body = route.request().postDataJSON() as Partial<ApiConnectionResponse> & {
+            headerName?: string;
+            apiKey?: string;
+          };
+          const created = createApiConnection({
+            id: nextId++,
+            name: body.name ?? 'API 연결',
+            authType: (body.authType as ApiConnectionResponse['authType']) ?? 'API_KEY',
+            baseUrl: body.baseUrl ?? 'https://api.example.com',
+            healthCheckPath: body.healthCheckPath ?? null,
+            lastStatus: null,
+            lastCheckedAt: null,
+            lastLatencyMs: null,
+            lastErrorMessage: null,
+          });
+          connections.push(created);
+          await route.fulfill({ status: 200, body: JSON.stringify(created) });
+          return;
+        }
+        await route.continue();
+      },
+    );
 
     // selectable 슬림 목록 모킹 (페이지 초기 로드 시 사용될 수 있음)
     await page.route('**/api/v1/api-connections/selectable', async (route) => {

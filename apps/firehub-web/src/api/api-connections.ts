@@ -6,11 +6,16 @@ import type {
   TestConnectionResponse,
   UpdateApiConnectionRequest,
 } from '../types/api-connection';
+import type { PageResponse } from '../types/common';
 import { client } from './client';
 
+/** 목록 조회 파라미터 — page 0 기반, size 기본 20(상한 100), search 는 이름 부분 일치 */
+export type ApiConnectionListParams = { page?: number; size?: number; search?: string };
+
 export const apiConnectionsApi = {
-  getAll: () =>
-    client.get<ApiConnectionResponse[]>('/api-connections'),
+  /** 목록(쪽 나눔·이름 검색) — page 0 기반, size 기본 20(상한 100), search 는 이름 부분 일치 */
+  getAll: (params: ApiConnectionListParams = {}) =>
+    client.get<PageResponse<ApiConnectionResponse>>('/api-connections', { params }),
   getById: (id: number) =>
     client.get<ApiConnectionResponse>(`/api-connections/${id}`),
   create: (data: CreateApiConnectionRequest) =>

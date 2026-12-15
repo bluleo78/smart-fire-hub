@@ -18,6 +18,7 @@ import type {
 } from '@/types/settings';
 
 import type { EmbeddingConfigView, EmbeddingStatus } from '../../src/api/embedding';
+import { createPageResponse } from '../fixtures/api-mock';
 
 /** 권한(Permission) 응답 객체 생성 */
 export function createPermission(overrides?: Partial<PermissionResponse>): PermissionResponse {
@@ -271,6 +272,18 @@ export function createApiConnections(): ApiConnectionResponse[] {
     createApiConnection({ id: 1, name: '공공 데이터 API', authType: 'API_KEY' }),
     createApiConnection({ id: 2, name: '내부 서비스 API', authType: 'BEARER', maskedAuthConfig: { token: '***masked***' } }),
   ];
+}
+
+/**
+ * API 연결 목록 페이지 응답(PageResponse) 생성 — items 전체에서 page·size 만큼 잘라 content 로 담는다(WD-1557).
+ * totalElements 는 전체 건수, totalPages 는 올림으로 맞춘다. 서버가 쪽 나눔을 하므로 목록 모킹은 이 응답을 돌려줘야 한다.
+ */
+export function createApiConnectionPage(
+  items: ApiConnectionResponse[],
+  page = 0,
+  size = 20,
+) {
+  return createPageResponse(items.slice(page * size, (page + 1) * size), { page, size, totalElements: items.length });
 }
 
 /** 연결을 쓰는 파이프라인 n개(id 74부터, 이름 「적재 파이프라인 i」) — 참조 조회 응답의 pipelines 용 */
