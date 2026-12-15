@@ -6,6 +6,7 @@ import com.smartfirehub.global.platformdb.ConditionalOnPostgresPlatformDb;
 import com.smartfirehub.ontology.dto.CreateOntologyRequest;
 import com.smartfirehub.ontology.dto.OntologyResponse;
 import com.smartfirehub.ontology.dto.OntologySummary;
+import com.smartfirehub.ontology.exception.OntologyNotFoundException;
 import com.smartfirehub.ontology.repository.OntologyRepository;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
@@ -112,10 +113,10 @@ public class JooqOntologyRepository implements OntologyRepository {
   public OntologyResponse findById(long ontologyId) {
     var head =
         dsl.select(O_DOMAIN, O_SCHEMA_VERSION).from(ONTOLOGY).where(O_ID.eq(ontologyId)).fetchOne();
-    // 존재하지 않는 id는 NPE→500이 아니라 명확한 400(전역 핸들러 규약)으로 차단한다.
+    // 존재하지 않는 id는 NPE→500이 아니라 명확한 404(OntologyNotFoundException)로 차단한다.
     // 신규 라우트 GET /api/v1/ontology/{id}가 임의 id를 받으므로 반드시 필요.
     if (head == null) {
-      throw new IllegalArgumentException("존재하지 않는 온톨로지입니다: " + ontologyId);
+      throw new OntologyNotFoundException(ontologyId);
     }
     String domain = head.get(O_DOMAIN);
     int schemaVersion = head.get(O_SCHEMA_VERSION);
@@ -231,7 +232,7 @@ public class JooqOntologyRepository implements OntologyRepository {
   public String findStatusById(long ontologyId) {
     var record = dsl.select(O_STATUS).from(ONTOLOGY).where(O_ID.eq(ontologyId)).fetchOne();
     if (record == null) {
-      throw new IllegalArgumentException("존재하지 않는 온톨로지입니다: " + ontologyId);
+      throw new OntologyNotFoundException(ontologyId);
     }
     return record.get(O_STATUS);
   }
@@ -246,7 +247,7 @@ public class JooqOntologyRepository implements OntologyRepository {
     var record =
         dsl.select(O_STATUS).from(ONTOLOGY).where(O_ID.eq(ontologyId)).forNoKeyUpdate().fetchOne();
     if (record == null) {
-      throw new IllegalArgumentException("존재하지 않는 온톨로지입니다: " + ontologyId);
+      throw new OntologyNotFoundException(ontologyId);
     }
     return record.get(O_STATUS);
   }
@@ -305,9 +306,9 @@ public class JooqOntologyRepository implements OntologyRepository {
   // stale 질의용 경량 조회 — 온톨로지 본문 없이 schema_version 만 확인한다(Task 3: dataset_graph_ingest 재사용 여부 판단).
   public int currentSchemaVersion(long ontologyId) {
     var record = dsl.select(O_SCHEMA_VERSION).from(ONTOLOGY).where(O_ID.eq(ontologyId)).fetchOne();
-    // 존재하지 않는 id는 NPE→500이 아니라 findById와 동일하게 명확한 400(전역 핸들러 규약)으로 차단한다.
+    // 존재하지 않는 id는 NPE→500이 아니라 findById와 동일하게 명확한 404(OntologyNotFoundException)로 차단한다.
     if (record == null) {
-      throw new IllegalArgumentException("존재하지 않는 온톨로지입니다: " + ontologyId);
+      throw new OntologyNotFoundException(ontologyId);
     }
     return record.get(O_SCHEMA_VERSION);
   }
