@@ -1,5 +1,5 @@
 import { Plus } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { startTransition, useEffect, useRef, useState } from 'react';
 
 import { CreateAccountDialog } from '@/components/CreateAccountDialog';
 import { UserSearchPicker } from '@/components/UserSearchPicker';
@@ -106,7 +106,8 @@ export function OwnerPicker({ value, onChange, error, canCreateAccount = false, 
               <button
                 type="button"
                 className="w-full rounded-md border border-dashed px-3 py-2 text-left text-sm text-primary hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring focus-visible:outline-none"
-                onClick={() => setCreateOpen(true)}
+                // WD-1559: 전환 업데이트로 열어 클릭 페인트를 먼저 내보낸다(마운트·초점의 긴 작업이 클릭에 묶이지 않게).
+                onClick={() => startTransition(() => setCreateOpen(true))}
               >
                 <Plus className="mr-1 inline h-4 w-4 align-[-2px]" aria-hidden="true" />
                 {prefillEmail ? `"${prefillEmail}"으로 새 계정 만들기` : '새 계정 만들기'}

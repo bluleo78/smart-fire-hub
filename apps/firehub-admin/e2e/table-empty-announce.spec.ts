@@ -59,7 +59,7 @@ test.describe('목록 검색 0건 빈 상태 낭독 (WD-1269)', () => {
     await mockApi(page, 'GET', '/api/platform/tenants', [createTenant({ id: 1, name: '한빛소방서', slug: 'hanbit', status: 'ACTIVE' })]);
     await page.goto('/tenants');
 
-    await page.getByLabel('상태 필터').click();
+    await page.getByRole('combobox', { name: '상태 필터' }).click();
     await page.getByRole('option', { name: '정지됨' }).click();
     await page.getByPlaceholder('이름 또는 식별자로 검색...').fill('한빛');
 

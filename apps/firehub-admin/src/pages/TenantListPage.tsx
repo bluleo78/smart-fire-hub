@@ -4,18 +4,12 @@ import { useEffect, useMemo, useRef } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 
 import { tenantsApi } from '@/api/tenants';
+import { FilterSelect, type FilterSelectOption } from '@/components/FilterSelect';
 import { PermissionDeniedBanner } from '@/components/PermissionDeniedBanner';
 import { TableErrorRow } from '@/components/TableErrorRow';
 import { TenantStatusBadge } from '@/components/TenantStatusBadge';
 import { Button } from '@/components/ui/button';
 import { SearchInput } from '@/components/ui/search-input';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
 import { SimplePagination } from '@/components/ui/simple-pagination';
 import {
   Table,
@@ -39,6 +33,18 @@ const PAGE_SIZE = 20;
 
 /** 상태 필터 값. 첫 항목이 기본값이라 주소에서는 생략한다(WD-1352). */
 const STATUS_OPTIONS = ['ALL', 'ACTIVE', 'SUSPENDED'] as const;
+/** 상태 필터 문구 — 키를 STATUS_OPTIONS 로 묶어 값을 더하면 문구가 빠졌을 때 타입 오류가 난다. */
+const STATUS_LABELS: Record<(typeof STATUS_OPTIONS)[number], string> = {
+  ALL: '전체',
+  ACTIVE: '활성',
+  SUSPENDED: '정지됨',
+};
+/** 상태 필터 옵션(WD-1559) — STATUS_OPTIONS 에서 만들어 두 목록이 어긋나지 않는다. */
+const STATUS_SELECT_OPTIONS: FilterSelectOption[] = STATUS_OPTIONS.map((value) => ({
+  value,
+  label: STATUS_LABELS[value],
+}));
+
 /** 주소에서 지울 기본값 — 검색어 빈 값은 patchSearchParams 가 알아서 지운다. */
 const URL_DEFAULTS = { status: 'ALL', page: 0 };
 
@@ -190,21 +196,17 @@ export default function TenantListPage() {
             patchSearchParams(setSearchParams, { q: value, page: 0 }, URL_DEFAULTS);
           }}
         />
-        <Select
+        {/* 비모달 FilterSelect(WD-1559): Radix Select 는 열 때 문서 전체를 잠가 저사양에서 느렸다 */}
+        <FilterSelect
+          triggerRef={statusFilterRef}
+          aria-label="상태 필터"
+          className="w-36"
           value={status}
           onValueChange={(value) => {
             patchSearchParams(setSearchParams, { status: value, page: 0 }, URL_DEFAULTS);
           }}
-        >
-          <SelectTrigger ref={statusFilterRef} className="w-36" aria-label="상태 필터">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="ALL">전체</SelectItem>
-            <SelectItem value="ACTIVE">활성</SelectItem>
-            <SelectItem value="SUSPENDED">정지됨</SelectItem>
-          </SelectContent>
-        </Select>
+          options={STATUS_SELECT_OPTIONS}
+        />
         {/* 목록이 아직 없거나 실패 행을 보이는 중이면(첫 조회·실패·다시 시도 중) 「총 0개」로 오해하지 않게 카운터를 숨긴다(WD-1351) */}
         {/* 1건 이상이면 role=status 로 낭독한다(WD-1554). 0건은 표의 빈 안내(role=status)가 이미 읽히므로 겹치지 않게 일반 문구로 둔다.
             여러 쪽이면 아래 페이지네이션이 「총 N건 중 a-b」를 낭독하므로 같은 건수를 두 번 읽지 않게 여기는 일반 문구로 둔다 */}

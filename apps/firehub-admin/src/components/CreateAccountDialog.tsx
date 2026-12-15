@@ -2,7 +2,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { useQueryClient } from '@tanstack/react-query';
 import axios from 'axios';
 import { Info, Loader2 } from 'lucide-react';
-import { type RefObject, useRef, useState } from 'react';
+import { type RefObject, useEffect, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
 
 import { accountsApi, PLATFORM_ACCOUNTS_KEY } from '@/api/accounts';
@@ -65,6 +65,16 @@ function CreateAccountDialogBody({
   const [created, setCreated] = useState<{ account: PlatformAccountResponse; password: string } | null>(null);
   const emailRef = useRef<HTMLInputElement | null>(null);
   const nameRef = useRef<HTMLInputElement | null>(null);
+  // 지연 초점의 rAF·timeout id — 언마운트(열자마자 닫기)되면 취소해 사라진 입력에 focus() 하지 않게 한다(WD-1559).
+  const focusRafRef = useRef<number | null>(null);
+  const focusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (focusRafRef.current !== null) cancelAnimationFrame(focusRafRef.current);
+      if (focusTimerRef.current !== null) clearTimeout(focusTimerRef.current);
+    },
+    [],
+  );
   // 열 때(마운트) 한 번만 만든다 — useForm 의 defaultValues 인자는 렌더마다 평가되므로 거기서 바로 만들면 렌더마다 버려지는 비밀번호를 생성한다.
   const [initialPassword] = useState(generateTemporaryPassword);
 
@@ -149,9 +159,24 @@ function CreateAccountDialogBody({
           if (created || isSubmitting) e.preventDefault();
         }}
         // 열릴 때 첫 빈 입력으로 포커스 — 이메일이 미리 채워졌으면 이름부터 입력한다.
+        // WD-1559: 마운트와 focus() 의 강제 스타일 재계산이 클릭 한 번에 몰리면 저사양 4x 에서 464ms 가 걸린다.
+        // 초점을 첫 페인트 뒤(rAF → setTimeout 0)로 미뤄 긴 작업을 쪼갠다. 대상은 지금 잡아 두고, 언마운트되면 cleanup 이 취소한다.
         onOpenAutoFocus={(e) => {
           e.preventDefault();
-          (initialEmail ? nameRef : emailRef).current?.focus();
+          const target = (initialEmail ? nameRef : emailRef).current;
+          // 미루는 동안 사용자가 초점을 옮겼는지 가르려고 지금 초점을 적어 둔다(대화상자 밖 포털의 팝업으로 옮겨도 잡힌다).
+          const activeAtOpen = document.activeElement;
+          focusRafRef.current = requestAnimationFrame(() => {
+            focusRafRef.current = null;
+            focusTimerRef.current = setTimeout(() => {
+              focusTimerRef.current = null;
+              // 그 사이 사용자가 초점을 옮겼다면 덮어쓰지 않는다 — 대화상자 안 요소든, 대화상자에서 연 포털 팝업이든.
+              // body 로 떨어진 것은 아직 아무도 안 잡은 것으로 본다.
+              const active = document.activeElement;
+              if (active && active !== document.body && active !== activeAtOpen) return;
+              target?.focus();
+            }, 0);
+          });
         }}
       >
         {created ? (
