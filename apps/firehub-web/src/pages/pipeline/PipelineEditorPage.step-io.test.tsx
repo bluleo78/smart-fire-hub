@@ -16,7 +16,7 @@ import { http, HttpResponse, type RequestHandler } from 'msw';
 import { describe, expect, it } from 'vitest';
 
 import { createColumn, createDataset, createDatasetDetail } from '../../../e2e/factories/dataset.factory';
-import { createExecution, createPipelineDetail, createStep } from '../../../e2e/factories/pipeline.factory';
+import { createExecution, createExecutionDetail, createPipelineDetail, createStep } from '../../../e2e/factories/pipeline.factory';
 import { createPageResponse } from '../../../e2e/fixtures/api-mock';
 import PipelineEditorPage from './PipelineEditorPage';
 import {
@@ -328,6 +328,8 @@ describe('스텝 입출력 — 실행이 끝난 뒤 증분 섹션 갱신 (#733)'
       http.get(`${API}/pipelines/1/executions`, () =>
         execute.calls.length > 0 ? HttpResponse.json(createPageResponse([createExecution({ id: 474, status: 'COMPLETED' })])) : undefined,
       ),
+      // 새 실행(474)의 상세 — 편집기가 실행 상태 줄(WD-1549)에 쓰려고 조회한다
+      http.get(`${API}/pipelines/1/executions/474`, () => HttpResponse.json(createExecutionDetail({ id: 474, pipelineId: 1, status: 'COMPLETED' }))),
     ];
     const { user } = renderIncremental(pendingStep, pkColumns, [execute.handler, ...afterExecute]);
     await openStepForView();

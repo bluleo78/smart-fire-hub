@@ -306,6 +306,11 @@ describe('파이프라인 실행 — 더블클릭 중복 방지 (pipeline-execut
     errorMessage: null,
   };
 
+  /** 실행이 시작되면 편집기가 새 실행(99)의 상세를 조회한다(WD-1549 실행 상태 줄) — 핸들러가 없으면 MSW 가 시험을 실패시킨다 */
+  const runningDetailHandler = http.get(`${API}/pipelines/1/executions/99`, () =>
+    HttpResponse.json(createExecutionDetail({ id: 99, pipelineId: 1, status: 'RUNNING', completedAt: null })),
+  );
+
   /** POST /pipelines/1/execute — 첫 호출은 gate 가 풀릴 때까지 응답을 붙잡아 「요청 진행 중」 구간을 만든다. 두 번째부터는 곧바로 응답 */
   function executeHandler() {
     const gate = createGate();
@@ -331,7 +336,7 @@ describe('파이프라인 실행 — 더블클릭 중복 방지 (pipeline-execut
 
   it('「실행」 버튼을 더블클릭해도 실행 API 는 한 번만 호출된다', async () => {
     const exec = executeHandler();
-    renderAt('/pipelines/1', [exec.handler, ...pipelineEditorReadHandlers(1)], PIPELINE_PERMISSIONS);
+    renderAt('/pipelines/1', [exec.handler, runningDetailHandler, ...pipelineEditorReadHandlers(1)], PIPELINE_PERMISSIONS);
     const executeBtn = await screen.findByRole('button', { name: '실행' });
     await waitFor(() => expect(executeBtn).toBeEnabled());
 
@@ -346,7 +351,7 @@ describe('파이프라인 실행 — 더블클릭 중복 방지 (pipeline-execut
 
   it('요청이 끝난 뒤에는 「실행」을 다시 누를 수 있다', async () => {
     const exec = executeHandler();
-    const { user } = renderAt('/pipelines/1', [exec.handler, ...pipelineEditorReadHandlers(1)], PIPELINE_PERMISSIONS);
+    const { user } = renderAt('/pipelines/1', [exec.handler, runningDetailHandler, ...pipelineEditorReadHandlers(1)], PIPELINE_PERMISSIONS);
     const executeBtn = await screen.findByRole('button', { name: '실행' });
 
     await user.click(executeBtn);
