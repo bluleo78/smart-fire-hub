@@ -14,8 +14,8 @@ type TerminalStatus = 'COMPLETED' | 'FAILED' | 'CANCELLED';
 type AnnounceState = {
   /** 마지막으로 본 실행 id — null 은 아직 본 실행이 없다 */
   id: number | null;
-  /** 마지막으로 본 실행 상태 — 전이(상태가 바뀌었는지)를 가려내는 기준 */
-  status: ExecutionDetailResponse['status'] | null;
+  /** 마지막으로 본 실행 상태 — 전이(상태가 바뀌었는지)를 가려내는 기준(일반형이라 문자열로 둔다) */
+  status: string | null;
   /** 끝남을 처음 관찰할 때 한 번 채운 안내 문구 — 이미 있으면 다시 만들지 않는다 */
   announce: string;
 };
@@ -40,23 +40,33 @@ function terminalMessage(execution: Pick<ExecutionDetailResponse, 'id' | 'status
 }
 
 /**
- * 실행 상태가 끝남으로 **바뀌는 순간 한 번만** 안내 문구를 돌려주는 훅(WD-1549).
+ * 실행 상태가 끝남으로 **바뀌는 순간 한 번만** 안내 문구를 돌려주는 일반형 훅(WD-1550).
  *
- * 왜 한 번인가: `useExecution` 은 3초 폴링이라 같은 완료 상태를 계속 다시 불러온다 — 매번 문구를
- * 새로 만들면 스크린리더가 완료 안내를 되풀이해 읽는다. 이미 끝난 실행을 처음 열 때(전이가 없을 때)는
- * 안내하지 않는다 — 「재실행」으로 기다리는 사용자에게만 끝남을 말하고, 완료 뒤 상세를 여는 사용자에게
- * 이중 낭독을 하지 않기 위해서다.
+ * 왜 일반형인가: 끝남 판정(`isTerminal`)과 안내 문구(`messageOf`)를 인자로 받으므로 파이프라인
+ * 실행(이 아래 `useTerminalAnnounce`)뿐 아니라 스마트 작업 실행 같은 다른 도메인에서도 전이 로직을
+ * 그대로 재사용한다 — 끝남 안내를 「한 번만」 하는 규칙이 화면마다 갈라지지 않게 하기 위해서다.
+ *
+ * 전이 규칙(WD-1549 그대로):
+ * - 새 실행 id 면 이전 안내를 지운다(99 완료 안내가 100 실행에 남지 않게). 첫 관찰은 전이가
+ *   아니므로 끝난 채로 들어와도 안내하지 않는다 — 이미 끝난 실행을 열 때의 이중 낭독을 막는다.
+ * - 상태가 바뀌었을 때만 기준값을 갱신하고, 끝남이면서 아직 안내가 없을 때만 문구를 채운다.
+ *   3초·5초 폴링이 같은 끝남 상태를 계속 불러와도 문구가 다시 만들어지지 않는다 —
+ *   스크린리더가 완료 안내를 되풀이해 읽지 않기 위해서다.
  *
  * effect 가 아니라 렌더 중 setState 로 조정한다(React 공식 "prop 변경에 맞춰 state 조정" 패턴,
  * `useLastPageInfo` 와 같은 꼴) — effect 안에서 setState 를 부르면 `react-hooks/set-state-in-effect` 가
  * 막는 cascading render 가 생긴다. 이전 값(id·status)을 같은 상태에 들고 있다가 달라졌을 때만,
  * 같은 렌더 사이클 안에서 갱신한다.
  *
- * @param execution 실행 상세(없으면 아직 시작한 실행이 없다) — id 가 바뀌면 이전 안내를 지운다
+ * @param execution 실행(없으면 아직 시작한 실행이 없다) — id 가 바뀌면 이전 안내를 지운다
+ * @param isTerminal 어떤 상태를 끝남으로 볼지 — 진행 중(PENDING·RUNNING 등)에는 안내를 만들지 않는다
+ * @param messageOf 끝남을 처음 관찰할 때 한 번 부를 문구 함수
  * @returns 끝남이 될 때까지 빈 문자열, 끝남을 처음 관찰하면 안내 문구 한 줄
  */
-export function useTerminalAnnounce(
-  execution: Pick<ExecutionDetailResponse, 'id' | 'status' | 'stepExecutions'> | undefined,
+export function useTerminalAnnounceWith<T extends { id: number; status: string }>(
+  execution: T | undefined,
+  isTerminal: (status: T['status']) => boolean,
+  messageOf: (execution: T) => string,
 ): string {
   const [state, setState] = useState<AnnounceState>({ id: null, status: null, announce: '' });
 
@@ -68,8 +78,8 @@ export function useTerminalAnnounce(
   } else if (execution.status !== state.status) {
     // 상태가 바뀌었다 — 기준값은 항상 갱신하고, 끝남이면서 아직 안내가 없을 때만 문구를 채운다.
     current = { ...state, status: execution.status };
-    if (isTerminalStatus(execution.status) && state.announce === '') {
-      current = { ...current, announce: terminalMessage(execution) };
+    if (isTerminal(execution.status) && state.announce === '') {
+      current = { ...current, announce: messageOf(execution) };
     }
   }
   // 값이 실제로 바뀌었을 때만 setState — execution 이 없을 때는 새 객체를 만들어도 값이 같다.
@@ -79,6 +89,20 @@ export function useTerminalAnnounce(
   }
 
   return current.announce;
+}
+
+/**
+ * 파이프라인 실행 끝남 안내(WD-1549) — `useTerminalAnnounceWith` 에 파이프라인의 끝남 판정과
+ * 기본 문구를 끼워 넣은 래퍼(WD-1550). 전이(한 번만 안내하기) 규칙은 일반형 훅 쪽에 있고,
+ * 이 함수는 시그니처·문구를 WD-1549 호출처 2곳(ExecutionStatusLine·ExecutionStepPanel)에 그대로 둔다.
+ *
+ * @param execution 실행 상세(없으면 아직 시작한 실행이 없다) — id 가 바뀌면 이전 안내를 지운다
+ * @returns 끝남이 될 때까지 빈 문자열, 끝남을 처음 관찰하면 안내 문구 한 줄
+ */
+export function useTerminalAnnounce(
+  execution: Pick<ExecutionDetailResponse, 'id' | 'status' | 'stepExecutions'> | undefined,
+): string {
+  return useTerminalAnnounceWith(execution, isTerminalStatus, terminalMessage);
 }
 
 interface ExecutionStatusLineProps {

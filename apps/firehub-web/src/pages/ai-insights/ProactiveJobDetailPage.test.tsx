@@ -6,14 +6,15 @@
  * 이 시험은 그 되돌림의 저장 payload 를 실제 요청(MSW)으로 잡아 enabled=false·메트릭 유지를 고정한다.
  */
 import { screen, waitFor, within } from '@testing-library/react';
-import { http, HttpResponse } from 'msw';
+import { http, HttpResponse, type RequestHandler } from 'msw';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { UNSUPPORTED_CHANNEL_SAVE_MESSAGE } from '@/lib/validations/proactive-job';
 import { authHandlers } from '@/test/msw/baseHandlers';
 import { renderScreen } from '@/test/renderScreen';
+import { findToast } from '@/test/screenAssertions';
 
-import { createJob, createTemplates } from '../../../e2e/factories/ai-insight.factory';
+import { createJob, createJobExecution, createTemplates } from '../../../e2e/factories/ai-insight.factory';
 import { createCronPreview } from '../../../e2e/factories/cron-preview.factory';
 import { createPageResponse } from '../../../e2e/fixtures/api-mock';
 import ProactiveJobDetailPage from './ProactiveJobDetailPage';
@@ -38,8 +39,13 @@ const savedJob = createJob({
   },
 });
 
-/** 상세 화면을 주어진 작업으로 띄운다 — 이 파일의 두 묶음이 같은 MSW 구성을 쓴다 */
-function renderDetail(job: ReturnType<typeof createJob>, onPut?: (body: Record<string, unknown>) => void) {
+/** 상세 화면을 주어진 작업으로 띄운다 — 이 파일의 두 묶음이 같은 MSW 구성을 쓴다.
+ *  extraHandlers 는 시험마다 다른 응답(지금 실행 성공·409 등)을 뒤에 덧붙여 받는다(WD-1550). */
+function renderDetail(
+  job: ReturnType<typeof createJob>,
+  onPut?: (body: Record<string, unknown>) => void,
+  extraHandlers: RequestHandler[] = [],
+) {
   return renderScreen(<ProactiveJobDetailPage />, {
     path: '/ai-insights/jobs/1',
     route: '/ai-insights/jobs/:id',
@@ -58,6 +64,8 @@ function renderDetail(job: ReturnType<typeof createJob>, onPut?: (body: Record<s
         onPut?.((await request.json()) as Record<string, unknown>);
         return HttpResponse.json({ updatedAt: '2026-12-12T00:00:00' });
       }),
+      // 시험 전용 핸들러(지금 실행 POST 등)를 마지막에 붙인다
+      ...extraHandlers,
     ],
   });
 }
@@ -343,5 +351,104 @@ describe('ProactiveJobDetailPage 편집 저장 채팅 보정 (WD-1488)', () => {
     expect((captured as { config: { channels: unknown } }).config.channels).toEqual([
       { type: 'CHAT', recipientUserIds: [], recipientEmails: [] },
     ]);
+  });
+});
+
+/**
+ * 실행 상태 줄 연결 (WD-1550) — 「지금 실행」 직후 폴링(5초) 응답 오기 전에 새 실행 id 로 줄이 바로 바뀌는지,
+ * 실행 요청 실패(409) 때 줄이 이전 실행을 그대로 가리키는지, 마지막 실행이 없는 작업에는 줄이 없는지,
+ * 서버가 더 새로운 실행을 이미 돌려준 뒤에는 가상 실행중 대신 서버 실행이 보이는지를 본다.
+ */
+describe('ProactiveJobDetailPage 실행 상태 줄 (WD-1550)', () => {
+  beforeEach(() => {
+    // jsdom 계열에 없는 브라우저 API — 페이지가 쓰는 Radix·표 넘침 감지가 호출한다
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+  });
+
+  /** 마지막 실행(id 5, 완료)이 있는 작업 — 네 시험이 같은 출발점으로 쓴다 */
+  const jobWithLastRun = () =>
+    createJob({
+      id: 1,
+      triggerType: 'SCHEDULE',
+      cronExpression: '0 9 * * *',
+      lastExecution: createJobExecution({ id: 5, jobId: 1, status: 'COMPLETED' }),
+    });
+
+  /** 지금 실행 POST — 성공·실패 응답을 시험마다 바꿔 받는다 */
+  const executeHandler = (respond: () => Response) => http.post(`${API}/proactive/jobs/1/execute`, respond);
+
+  it('지금 실행 후 응답 id 로 줄이 바로 바뀐다', async () => {
+    const execute = executeHandler(() =>
+      HttpResponse.json(createJobExecution({ id: 6, jobId: 1, status: 'RUNNING', completedAt: null })),
+    );
+    const { user } = renderDetail(jobWithLastRun(), undefined, [execute]);
+
+    // 폴링 전 — 마지막 실행(5, 완료)이 줄에 보인다
+    expect(await screen.findByText('실행 #5')).toBeInTheDocument();
+
+    await user.click(await screen.findByRole('button', { name: '지금 실행' }));
+
+    // 작업 조회(KEYS.job) 응답은 계속 id 5 를 주는데도, 실행 응답 id(6) + 실행중 으로 폴링 없이 즉시 바뀐다
+    expect(await screen.findByText('실행 #6')).toBeInTheDocument();
+    expect(screen.getByText('실행중')).toBeInTheDocument();
+    expect(screen.queryByText('실행 #5')).not.toBeInTheDocument();
+  });
+
+  it('서버가 더 새로운 실행을 만들면 서버 실행을 보여준다', async () => {
+    // 「지금 실행」 응답(liveRun id 6)이 도착할 무렵, 서버 쪽 스케줄이 이미 더 새로운 실행(7)을 만들어 둔 상황 —
+    // 작업 조회(KEYS.job) 무효화 재조회가 이 값을 받아오도록 POST 핸들러에서 먼저 바꿔 둔다(핸들러는 같은 작업 객체를
+    // 닫아 쓰므로 이후 GET 은 직렬화 시점에 id 7 을 싣는다).
+    const job = jobWithLastRun();
+    const execute = executeHandler(() => {
+      job.lastExecution = createJobExecution({ id: 7, jobId: 1, status: 'RUNNING', completedAt: null });
+      return HttpResponse.json(createJobExecution({ id: 6, jobId: 1, status: 'RUNNING', completedAt: null }));
+    });
+    const { user } = renderDetail(job, undefined, [execute]);
+
+    expect(await screen.findByText('실행 #5')).toBeInTheDocument();
+
+    await user.click(await screen.findByRole('button', { name: '지금 실행' }));
+
+    // 서버 추월 — 재조회가 id 7 을 주면 가상 실행중(6)은 폐기되고 서버 실행이 이긴다(폴링이 못 따라온 「지금 실행」은 id 7 > 6 이 아니므로)
+    expect(await screen.findByText('실행 #7')).toBeInTheDocument();
+    expect(screen.queryByText('실행 #6')).not.toBeInTheDocument();
+    expect(screen.queryByText('실행 #5')).not.toBeInTheDocument();
+  });
+
+  it('실행 요청이 실패하면 liveExecId 가 바뀌지 않는다', async () => {
+    const message = '이미 실행 중인 작업입니다. 끝나면 실행 이력에서 결과를 확인하세요';
+    const execute = executeHandler(() =>
+      HttpResponse.json(
+        { status: 409, error: 'Conflict', code: 'PROACTIVE_JOB_ALREADY_RUNNING', message },
+        { status: 409 },
+      ),
+    );
+    const { user } = renderDetail(jobWithLastRun(), undefined, [execute]);
+
+    expect(await screen.findByText('실행 #5')).toBeInTheDocument();
+
+    await user.click(await screen.findByRole('button', { name: '지금 실행' }));
+
+    // 기존 isJobAlreadyRunning 흐름 — 오류 토스트만 뜨고 줄의 실행 id 는 그대로다(WD-1550 리뷰 초점)
+    await findToast(message);
+    expect(screen.getByText('실행 #5')).toBeInTheDocument();
+    expect(screen.queryByText('실행 #6')).not.toBeInTheDocument();
+  });
+
+  it('마지막 실행이 없는 작업에는 줄이 없다', async () => {
+    // createJob 기본이 lastExecution: null — 실행을 한 적 없는 작업
+    renderDetail(createJob({ id: 1, triggerType: 'SCHEDULE', cronExpression: '0 9 * * *' }));
+
+    // 상세가 다 그려진 뒤에도 줄(실행 #id · 실행 상세 링크)이 없다
+    await screen.findByRole('button', { name: '지금 실행' });
+    expect(screen.queryByText(/실행 #/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: '실행 상세' })).not.toBeInTheDocument();
   });
 });

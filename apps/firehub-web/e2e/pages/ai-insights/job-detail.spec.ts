@@ -129,6 +129,49 @@ test.describe('스마트 작업 상세 — 모바일 머리글', () => {
   });
 });
 
+// WD-1550 완료 기준 3번: 실행 상태 줄이 좁은 폭에서 넘치지 않는다 — 긴 사유 + 「실행 상세」 링크 조합이
+// 줄을 밖으로 밀던 회귀를 막는다. happy-dom 은 폭·넘침을 재지 못해 E2E 로 남긴다(@layout).
+test.describe('스마트 작업 상세 — 실행 상태 줄 모바일 폭', () => {
+  test('320px 폭에서 긴 사유의 실행 상태 줄이 화면 안에 있고 본문이 가로로 넘치지 않는다 (WD-1550)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
+    await page.setViewportSize({ width: 320, height: 800 });
+    await setupJobDetailMocks(page, 1);
+    // 마지막 실행이 있어야 헤더 아래 실행 상태 줄이 그린다 — 사유를 길게 해 줄바꿈·넘침을 겨눈다.
+    await mockApi(
+      page,
+      'GET',
+      '/api/v1/proactive/jobs/1',
+      createJob({
+        id: 1,
+        lastExecution: createJobExecution({
+          id: 9,
+          jobId: 1,
+          status: 'FAILED',
+          deliveredChannels: [],
+          errorMessage:
+            '이메일 발송 실패: SMTP 연결 거부 — 받는 주소가 유효하지 않아 전체 발송이 중단되었습니다. 사유가 아주 길어져도 칸 안에서 줄바꿈되어야 한다.',
+        }),
+      }),
+    );
+
+    await page.goto('/ai-insights/jobs/1');
+    const reason = page.getByTestId('job-execution-reason');
+    await expect(reason).toBeVisible();
+    // 긴 사유가 줄 안에서 줄바꿈된다 — white-space: nowrap 이 들어와도 본문 넘침으로 이어진다.
+    await expect(reason).toHaveCSS('white-space', 'normal');
+
+    // 「실행 상세」 링크의 오른쪽 끝이 화면 폭(320) 안에 있어야 한다.
+    const link = page.getByRole('link', { name: '실행 상세' });
+    await expect(link).toBeVisible();
+    const box = await link.boundingBox();
+    expect(box, '실행 상세 링크 위치').not.toBeNull();
+    expect(box!.x + box!.width, '실행 상세 링크 오른쪽 끝').toBeLessThanOrEqual(320);
+
+    // 본문(main)이 가로로 스크롤되지 않아야 한다.
+    const overflow = await page.locator('main').evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(overflow).toBeLessThanOrEqual(0);
+  });
+});
+
 // 주기 없는 작업 복제 안내 (WD-1026) — 요청 전 막기·토스트 「편집」 동작은 vitest 로 옮겼고, 편집 폼 첫 칸으로 포커스가 가는지만 남긴다.
 test.describe('주기 없는 작업 복제 안내 (WD-1026)', () => {
   /** 원본 작업을 모킹한다 (나중 등록이 우선이라 기본 모킹을 덮어쓴다) */

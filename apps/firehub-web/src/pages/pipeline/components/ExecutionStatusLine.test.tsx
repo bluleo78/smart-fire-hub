@@ -15,7 +15,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { ExecutionDetailResponse, StepExecutionResponse } from '@/types/pipeline';
 
-import { ExecutionStatusLine, useTerminalAnnounce } from './ExecutionStatusLine';
+import { ExecutionStatusLine, useTerminalAnnounce, useTerminalAnnounceWith } from './ExecutionStatusLine';
 
 /** 스텝 실행 기록 최소형 — 이 시험이 보는 것은 이름·상태뿐이라 나머지는 비워 둔다 */
 function stepExecution(
@@ -112,6 +112,50 @@ describe('useTerminalAnnounce — 끝남 안내는 전이 때 한 번만', () =>
     expect(result.current).toBe('');
   });
 });
+
+describe('useTerminalAnnounceWith — 끝남 판정·문구를 인자로 받는 일반형', () => {
+  /** 이 시험의 끝남 판정 — FAILED 만 끝남으로 보는 최소 규칙(문구 주입이 전이 로직과 맞물리는지만 본다) */
+  const isFailed = (status: string) => status === 'FAILED';
+
+  it('커스텀 문구 함수로 끝남을 안내한다', () => {
+    const { result, rerender } = renderHook(
+      ({ execution }) => useTerminalAnnounceWith(execution, isFailed, (e) => `${e.id} 실패함`),
+      { initialProps: { execution: { id: 7, status: 'RUNNING' } } },
+    );
+    // 진행 중에는 안내 없음 — 전이(실행중 → 끝남)가 있어야 문구를 만든다
+    expect(result.current).toBe('');
+
+    rerender({ execution: { id: 7, status: 'FAILED' } });
+    // messageOf 가 만든 문구가 그대로 안내로 나온다 — 파이프라인 기본 문구와 섞이지 않는 근거
+    expect(result.current).toBe('7 실패함');
+  });
+
+  it('실행중 상태가 유지되면 안내가 없다', () => {
+    const { result, rerender } = renderHook(
+      ({ execution }) => useTerminalAnnounceWith(execution, isFailed, (e) => `${e.id} 실패함`),
+      { initialProps: { execution: { id: 7, status: 'RUNNING' } } },
+    );
+    // 같은 id 로 상태 변경 없이 계속 갱신(폴링 재현)돼도 안내가 생기지 않는다 —
+    // 폴링마다 안내가 늘어나 스크린리더가 되풀이 읽으면 안 되기 때문이다(Review Focus 1)
+    rerender({ execution: { id: 7, status: 'RUNNING' } });
+    rerender({ execution: { id: 7, status: 'RUNNING' } });
+    expect(result.current).toBe('');
+  });
+
+  it('새 실행 id 로 바뀌면 이전 안내가 지워진다', () => {
+    const { result, rerender } = renderHook(
+      ({ execution }) => useTerminalAnnounceWith(execution, isFailed, (e) => `${e.id} 실패함`),
+      { initialProps: { execution: { id: 7, status: 'RUNNING' } } },
+    );
+    rerender({ execution: { id: 7, status: 'FAILED' } });
+    expect(result.current).toBe('7 실패함');
+
+    // 새 런(8)이 시작됐다 — 7 실패 안내가 8 실행에 남으면 안 된다
+    rerender({ execution: { id: 8, status: 'RUNNING' } });
+    expect(result.current).toBe('');
+  });
+});
+
 /** 라우터가 필요한 줄(실행 상세 링크)을 올린다 — 링크 없이는 href 단언을 할 수 없다 */
 function renderLine(execution: ExecutionDetailResponse | undefined, onDismiss = vi.fn()) {
   const view = render(
