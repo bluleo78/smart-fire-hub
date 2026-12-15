@@ -7,8 +7,6 @@
  */
 import type { Page } from '@playwright/test';
 
-import { createPipelineDetail, createStep } from '../../factories/pipeline.factory';
-import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { grantPipelinePermissions, setupPipelineEditorMocks } from '../../fixtures/pipeline.fixture';
 
@@ -38,7 +36,9 @@ async function gotoEditMode(page: Page) {
 /** 알림 영역 변경 기록을 담아 둘 window 확장 */
 type LiveLogWindow = Window & { __liveMsgs: string[] };
 
-test.describe('파이프라인 캔버스 — 스크린리더 문구 한국어 (WD-918)', () => {
+// 엣지(.react-flow__edge)는 happy-dom 이 노드 크기를 못 재 아예 그리지 않아 vitest 로 못 옮긴다 — 엣지 안내·이름 단언이라 @layout.
+// (보기 모드 「스텝 #n」·배지 aria-hidden 은 엣지가 필요 없어 PipelineEditorPage.basics.test.tsx 로 옮겼다.)
+test.describe('파이프라인 캔버스 — 엣지 스크린리더 문구 한국어 (WD-918)', { tag: ['@layout'] }, () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await grantPipelinePermissions(page);
     await setupPipelineEditorMocks(page, 1);
@@ -50,32 +50,6 @@ test.describe('파이프라인 캔버스 — 스크린리더 문구 한국어 (W
     expect(await nodeDescription(page)).toBe(EDIT_NODE_DESC);
     expect(await edgeDescription(page)).toBe(EDIT_EDGE_DESC);
     await expect(page.locator('.react-flow')).toHaveAttribute('aria-label', '파이프라인 다이어그램');
-  });
-
-  test('수정 모드에서 노드를 옮기면 xyflow 영문 알림은 비어 있고 한국어 알림이 나온다', async ({ authenticatedPage: page }) => {
-    await gotoEditMode(page);
-
-    const node = page.locator('.react-flow__node').first();
-    await node.focus();
-    await expect(node).toBeFocused();
-
-    // 알림 영역에 한 번이라도 글이 들어갔다 사라지는 경우까지 잡도록 변경을 모두 기록한다
-    await page.evaluate(() => {
-      const w = window as unknown as LiveLogWindow;
-      w.__liveMsgs = [];
-      const el = document.querySelector('[id^="react-flow__aria-live"]');
-      new MutationObserver(() => {
-        if (el?.textContent) w.__liveMsgs.push(el.textContent);
-      }).observe(el!, { childList: true, characterData: true, subtree: true });
-    });
-
-    await page.keyboard.press('Enter');
-    await page.keyboard.press('ArrowRight');
-    await expect(page.getByTestId('canvas-move-announcement')).toContainText('옮겼습니다');
-    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
-
-    const msgs = await page.evaluate(() => (window as unknown as LiveLogWindow).__liveMsgs);
-    expect(msgs).toEqual([]);
   });
 
   test('노드·연결선 역할 설명이 「스텝」·「연결」이고 연결선 이름은 스텝 이름으로 읽힌다', async ({ authenticatedPage: page }) => {
@@ -121,31 +95,6 @@ test.describe('파이프라인 캔버스 — 스크린리더 문구 한국어 (W
     expect(labels).toContain('「스텝 #3」에서 「스텝 #4」(으)로 연결');
   });
 
-  // 빈 이름·공백뿐인 이름 모두 「스텝 #n」으로 보이고 번호 배지는 숨겨진다 (WD-1049)
-  for (const [title, name] of [
-    ['보기 모드에서도 이름 없는 스텝은 「스텝 #n」으로 보인다 (WD-1049)', ''],
-    ['공백뿐인 스텝 이름도 「스텝 #n」으로 보이고 번호 배지는 숨겨진다 (WD-1049)', '   '],
-  ] as const) {
-    test(title, async ({ authenticatedPage: page }) => {
-      // 상세 응답의 2번째 스텝 이름을 덮는다 — 나중에 등록한 route 가 우선한다
-      await mockApi(
-        page,
-        'GET',
-        '/api/v1/pipelines/1',
-        createPipelineDetail({
-          id: 1,
-          steps: [createStep(), createStep({ id: 2, name, stepOrder: 1 })],
-        }),
-      );
-      await page.goto('/pipelines/1');
-
-      const second = page.locator('.react-flow__node').nth(1);
-      await expect(second.getByText('스텝 #2', { exact: true })).toBeVisible();
-      await expect(second.getByTestId('step-number-badge')).toHaveAttribute('aria-hidden', 'true');
-      await expect(page.locator('.react-flow').getByText('(이름 없음)')).toHaveCount(0);
-    });
-  }
-
   test('보기 모드에서는 조작 안내 없이 설명만 읽힌다', async ({ authenticatedPage: page }) => {
     await page.goto('/pipelines/1');
     await expect(page.locator('.react-flow__edge')).toHaveCount(1);
@@ -153,5 +102,39 @@ test.describe('파이프라인 캔버스 — 스크린리더 문구 한국어 (W
     expect(await nodeDescription(page)).toBe('스텝 노드입니다. Enter 나 Space 로 스텝 정보를 엽니다.');
     expect(await edgeDescription(page)).toBe('스텝 사이 연결입니다.');
     await expect(page.locator('.react-flow')).toHaveAttribute('aria-label', '파이프라인 다이어그램');
+  });
+});
+
+// 키보드(Enter·방향키)로 노드를 옮길 때의 알림 — 키보드 탐색이라 @input.
+test.describe('파이프라인 캔버스 — 키보드 이동 알림 한국어 (WD-918·WD-1046)', { tag: ['@input'] }, () => {
+  test.beforeEach(async ({ authenticatedPage: page }) => {
+    await grantPipelinePermissions(page);
+    await setupPipelineEditorMocks(page, 1);
+  });
+
+  test('수정 모드에서 노드를 옮기면 xyflow 영문 알림은 비어 있고 한국어 알림이 나온다', async ({ authenticatedPage: page }) => {
+    await gotoEditMode(page);
+
+    const node = page.locator('.react-flow__node').first();
+    await node.focus();
+    await expect(node).toBeFocused();
+
+    // 알림 영역에 한 번이라도 글이 들어갔다 사라지는 경우까지 잡도록 변경을 모두 기록한다
+    await page.evaluate(() => {
+      const w = window as unknown as LiveLogWindow;
+      w.__liveMsgs = [];
+      const el = document.querySelector('[id^="react-flow__aria-live"]');
+      new MutationObserver(() => {
+        if (el?.textContent) w.__liveMsgs.push(el.textContent);
+      }).observe(el!, { childList: true, characterData: true, subtree: true });
+    });
+
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('ArrowRight');
+    await expect(page.getByTestId('canvas-move-announcement')).toContainText('옮겼습니다');
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+
+    const msgs = await page.evaluate(() => (window as unknown as LiveLogWindow).__liveMsgs);
+    expect(msgs).toEqual([]);
   });
 });

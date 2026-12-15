@@ -1,14 +1,30 @@
 import type { Page } from '@playwright/test';
 
 /**
+ * 화면이 rAF 프레임을 `frames` 번 그릴 때까지 기다린다 — 「그 사이 아무 일도 일어나지 않음」 을 보기 위한 창이다.
+ * 고정 시간 대기 대신 프레임 수로 재서 느린 기기에서도 같은 만큼의 렌더를 지켜본다.
+ * @param page - 대상 페이지
+ * @param frames - 기다릴 프레임 수
+ */
+export async function waitFrames(page: Page, frames: number): Promise<void> {
+  await page.evaluate(
+    (n) =>
+      new Promise<void>((resolve) => {
+        let left = n;
+        const tick = () => (--left <= 0 ? resolve() : requestAnimationFrame(tick));
+        requestAnimationFrame(tick);
+      }),
+    frames,
+  );
+}
+
+/**
  * 브라우저 두 프레임(requestAnimationFrame 두 번)이 지나길 기다린다
  * 고정 시간 대기 대신, 렌더 직후 한 프레임 뒤에 도는 복원 코드·퇴장 애니메이션 뒤 포커스 복귀까지 덮을 때 쓴다.
  * @param page - 대상 페이지
  */
 export async function waitTwoFrames(page: Page): Promise<void> {
-  await page.evaluate(
-    () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
-  );
+  await waitFrames(page, 2);
 }
 
 /**

@@ -21,7 +21,7 @@ async function expectInsideViewport(page: Page, button: Locator) {
   expect(box!.x + box!.width).toBeLessThanOrEqual(width);
 }
 
-test.describe('파이프라인 에디터 — 반응형 레이아웃 (refs #22)', () => {
+test.describe('파이프라인 에디터 — 반응형 레이아웃 (refs #22)', { tag: ['@layout'] }, () => {
   /**
    * 모바일 375px 뷰포트: 캔버스가 width > 0으로 표시되어야 한다.
    * 버그 조건: StepConfigPanel 고정 너비(400px)가 반응형 처리 없이 캔버스를 압착.
@@ -127,7 +127,7 @@ test.describe('파이프라인 에디터 — 반응형 레이아웃 (refs #22)',
  * WD-309: 실행 상세(모바일) — 고정 400px 「실행 정보」 패널이 390px 화면을 다 차지해 DAG 가 폭 0 으로 사라지고,
  * 머리글 「재실행」 버튼이 오른쪽 밖으로 잘렸다. 좁은 화면에서는 DAG 를 위·패널을 아래로 쌓아 둘 다 보여야 한다.
  */
-test.describe('파이프라인 실행 상세 — 모바일 레이아웃 (WD-309)', () => {
+test.describe('파이프라인 실행 상세 — 모바일 레이아웃 (WD-309)', { tag: ['@layout'] }, () => {
   test('390px 에서 DAG 와 실행 정보 패널이 위아래로 쌓이고, DAG 스텝을 눌러 오류 상세를 볼 수 있으며, 재실행 버튼이 화면 안에 있다', async ({
     authenticatedPage: page,
   }) => {
@@ -209,7 +209,7 @@ test.describe('파이프라인 실행 상세 — 모바일 레이아웃 (WD-309)
  * WD-456: 수정 모드(모바일)에서 스텝을 누르면 설정 패널이 캔버스 아래 118px 에 갇혀 SQL·데이터셋 칸을 한두 줄씩만 보며 고쳐야 했다.
  * 좁은 화면에서는 캔버스를 고정 높이로 두고 패널을 내용 높이만큼 펼쳐 탭 전체가 스크롤해야 한다.
  */
-test.describe('파이프라인 에디터 — 모바일 스텝 설정 패널 (WD-456)', () => {
+test.describe('파이프라인 에디터 — 모바일 스텝 설정 패널 (WD-456)', { tag: ['@layout'] }, () => {
   test('375×667 수정 모드에서 스텝 패널이 안쪽 스크롤 없이 내용 높이만큼 펼쳐지고, 탭을 스크롤하면 패널 끝까지 보인다', async ({
     authenticatedPage: page,
   }) => {

@@ -8,7 +8,9 @@
 import { createPipelineDetail, createStep } from '../../factories/pipeline.factory';
 import { createPageResponse, mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
+import { waitFrames } from '../../fixtures/frames';
 import { grantPipelinePermissions } from '../../fixtures/pipeline.fixture';
+
 
 const STEP_COUNT = 120;
 /** 8개씩 한 줄로 이어지는 직렬 의존 — 줄 첫 스텝은 의존 없음 */
@@ -21,7 +23,7 @@ const steps = Array.from({ length: STEP_COUNT }, (_, i) =>
   }),
 );
 
-test.describe('파이프라인 에디터 — 스텝 120개 (WD-1293)', () => {
+test.describe('파이프라인 에디터 — 스텝 120개 (WD-1293)', { tag: ['@layout', '@input'] }, () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await grantPipelinePermissions(page);
     await mockApi(page, 'GET', '/api/v1/pipelines/1', createPipelineDetail({ id: 1, steps }));
@@ -99,7 +101,7 @@ test.describe('파이프라인 에디터 — 스텝 120개 (WD-1293)', () => {
     await page.goto('/pipelines/1');
     await expect(page.locator('.react-flow__node')).toHaveCount(STEP_COUNT);
     // 마지막 보정 fitView 까지 끝나길 잠시 기다린다
-    await page.waitForTimeout(500);
+    await waitFrames(page, 30);
 
     const scales = await page.evaluate(() => (window as unknown as { __scales: number[] }).__scales);
     expect(scales.length).toBeGreaterThan(0);
@@ -136,7 +138,7 @@ test.describe('파이프라인 에디터 — 스텝 120개 (WD-1293)', () => {
 
     await expect(nodes).toHaveCount(STEP_COUNT);
     // 마지막 보정 fitView 가 있었다면 일어났을 시간을 준다
-    await page.waitForTimeout(600);
+    await waitFrames(page, 36);
     expect(await scaleOf()).toBeCloseTo(zoomed, 2);
   });
 
@@ -199,7 +201,7 @@ test.describe('파이프라인 에디터 — 스텝 120개 (WD-1293)', () => {
     const zoomed = await scaleOf();
 
     await expect(nodes).toHaveCount(STEP_COUNT);
-    await page.waitForTimeout(600);
+    await waitFrames(page, 36);
     expect(await scaleOf()).toBeCloseTo(zoomed, 2);
   });
 

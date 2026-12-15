@@ -4,6 +4,10 @@
  * 스텝 클릭 때 캔버스 강조는 즉시 커밋하고 큰 설정 패널은 지연 값(useDeferredValue)으로 뒤따라 그린다.
  * 지연이 사용자에게 새지 않아야 한다 — 빠르게 연속 클릭한 뒤 타이핑이 옳은 스텝에 들어가고, 패널이 따라잡으면
  * inert·aria-busy 가 풀리며, 스텝 추가 직후 포커스는 새 스텝 이름 칸으로 간다.
+ *
+ * WD-1439: 지연이 끝난 뒤의 결과 상태(빠른 A→B 뒤 타이핑·settled·빈 캔버스 선택 해제·이름 저장 payload)는
+ * src/pages/pipeline/PipelineEditorPage.step-io.test.tsx 로 옮겼다. 여기에는 초점 이동(@input)과 실제 브라우저의
+ * 지연 렌더 스케줄을 보는 시험(@platform — CPU 늦추기·마이크로태스크 사이 관찰, happy-dom 의 act 는 렌더를 즉시 끝내 거짓 통과한다)만 남는다.
  */
 
 import type { Page } from '@playwright/test';
@@ -45,31 +49,7 @@ test.describe('파이프라인 에디터 — 스텝 선택 지연 렌더 (WD-129
     await expect(page.locator('.react-flow__node')).toHaveCount(2);
   });
 
-  test('빠르게 A→B 클릭 후 바로 타이핑하면 B 의 이름이 바뀐다', async ({ authenticatedPage: page }) => {
-    const nodes = page.locator('.react-flow__node');
-    await nodes.filter({ hasText: '스텝-A' }).click();
-    await nodes.filter({ hasText: '스텝-B' }).click();
-
-    // 패널이 B 를 그릴 때까지 기다린 뒤 입력한다 — 지연 중에는 inert 라 옛 스텝(A) 칸에 들어가지 않는다
-    const name = page.locator('#step-name');
-    await expect(name).toHaveValue('스텝-B');
-    await name.fill('스텝-B2');
-
-    await expect(nodes.filter({ hasText: '스텝-B2' })).toHaveCount(1);
-    await expect(nodes.filter({ hasText: '스텝-A' })).toHaveCount(1);
-  });
-
-  test('스텝 클릭 뒤 패널이 따라잡으면 inert·aria-busy 가 없다', async ({ authenticatedPage: page }) => {
-    const nodes = page.locator('.react-flow__node');
-    await nodes.filter({ hasText: '스텝-B' }).click();
-
-    await expect(page.locator('#step-name')).toHaveValue('스텝-B');
-    await expectStepPanelSettled(page);
-    await expect(page.locator('.react-flow__node.selected')).toHaveCount(1);
-    await expect(nodes.filter({ hasText: '스텝-B' })).toHaveClass(/selected/);
-  });
-
-  test('스텝 추가 직후 새 스텝 이름 칸에 포커스', async ({ authenticatedPage: page }) => {
+  test('스텝 추가 직후 새 스텝 이름 칸에 포커스', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await page.locator('.react-flow__node').filter({ hasText: '스텝-A' }).click();
     await expect(page.locator('#step-name')).toHaveValue('스텝-A');
 
@@ -82,20 +62,8 @@ test.describe('파이프라인 에디터 — 스텝 선택 지연 렌더 (WD-129
     await expect(name).not.toHaveValue('스텝-A');
   });
 
-  test('빈 캔버스 클릭으로 선택 해제하면 패널이 파이프라인 개요로 돌아가고 inert 가 없다', async ({
-    authenticatedPage: page,
-  }) => {
-    await page.locator('.react-flow__node').filter({ hasText: '스텝-A' }).click();
-    await expect(page.getByTestId('step-config-panel-title')).toBeVisible();
-
-    await page.locator('.react-flow__pane').click({ position: { x: 5, y: 5 } });
-
-    await expect(page.locator('#step-name')).toHaveCount(0);
-    await expectStepPanelSettled(page);
-  });
-
   // WD-1373: 선택 해제 직후 다른 스텝을 고르면, 지연 값이 아직 옛 스텝 id 를 들고 있어도 패널은 옛 스텝이 아니라 개요를 보여야 한다
-  test('선택 해제 직후 다른 스텝을 고르면 지연 중에 옛 스텝이 아니라 개요를 보인다', async ({ authenticatedPage: page }) => {
+  test('선택 해제 직후 다른 스텝을 고르면 지연 중에 옛 스텝이 아니라 개요를 보인다', { tag: '@platform' }, async ({ authenticatedPage: page }) => {
     await page.locator('.react-flow__node').filter({ hasText: '스텝-A' }).click();
     await expect(page.locator('#step-name')).toHaveValue('스텝-A');
 
@@ -121,7 +89,7 @@ test.describe('파이프라인 에디터 — 스텝 선택 지연 렌더 (WD-129
     await expectStepPanelSettled(page);
   });
 
-  test('지연 중에는 패널 래퍼가 inert 이고 옛 스텝 이름 칸에 입력이 들어가지 않는다', async ({
+  test('지연 중에는 패널 래퍼가 inert 이고 옛 스텝 이름 칸에 입력이 들어가지 않는다', { tag: '@platform' }, async ({
     authenticatedPage: page,
   }) => {
     const nodes = page.locator('.react-flow__node');
@@ -161,29 +129,7 @@ test.describe('파이프라인 에디터 — 스텝 선택 지연 렌더 (WD-129
     await expect(nodes.filter({ hasText: '스텝-A' })).toHaveCount(1);
   });
 
-  test('스텝 2 이름만 바꿔 저장하면 payload 에서 스텝 2 이름만 바뀐다', async ({ authenticatedPage: page }) => {
-    const capture = await mockApi(
-      page,
-      'PUT',
-      '/api/v1/pipelines/1',
-      createPipelineDetail({ id: 1, steps }),
-      { capture: true },
-    );
-    const nodes = page.locator('.react-flow__node');
-    await nodes.filter({ hasText: '스텝-B' }).click();
-    await expect(page.locator('#step-name')).toHaveValue('스텝-B');
-    await expectStepPanelSettled(page);
-    await page.locator('#step-name').fill('스텝-B2');
-
-    await page.getByRole('button', { name: '저장', exact: true }).click();
-    const req = await capture.waitForRequest();
-    const payload = req.payload as { steps: Array<{ name: string; scriptContent?: string }> };
-    expect(payload.steps.map((x) => x.name)).toEqual(['스텝-A', '스텝-B2']);
-    // 스텝 1 의 나머지 값은 원래대로다
-    expect(payload.steps[0].scriptContent).toBe(steps[0].scriptContent);
-  });
-
-  test('코드로 선택이 바뀌어 패널 안 초점이 inert 로 사라지면 따라잡은 뒤 새 스텝 이름 칸으로 복구된다', async ({
+  test('코드로 선택이 바뀌어 패널 안 초점이 inert 로 사라지면 따라잡은 뒤 새 스텝 이름 칸으로 복구된다', { tag: '@input' }, async ({
     authenticatedPage: page,
   }) => {
     await page.locator('.react-flow__node').filter({ hasText: '스텝-A' }).click();
@@ -205,7 +151,7 @@ test.describe('파이프라인 에디터 — 스텝 선택 지연 렌더 (WD-129
     await expect(page.locator('#step-name')).toBeFocused();
   });
 
-  test('패널 밖(캔버스)을 눌러 초점이 간 경우에는 이름 칸으로 끌어오지 않는다', async ({ authenticatedPage: page }) => {
+  test('패널 밖(캔버스)을 눌러 초점이 간 경우에는 이름 칸으로 끌어오지 않는다', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await page.locator('.react-flow__node').filter({ hasText: '스텝-A' }).click();
     await expect(page.locator('#step-name')).toHaveValue('스텝-A');
     await page.locator('#step-name').focus();
@@ -219,7 +165,7 @@ test.describe('파이프라인 에디터 — 스텝 선택 지연 렌더 (WD-129
 
 /** WD-1292 리뷰 후속: 정수 오류 reveal 재시도 중 다른 스텝을 고르면 새 스텝 칸으로 초점이 가지 않는다 */
 test.describe('파이프라인 에디터 — 정수 오류 reveal 중 스텝 변경 (WD-1292)', () => {
-  test('reveal 대상이 아닌 스텝으로 바꾸면 그 스텝의 오류 칸에 초점이 가지 않는다', async ({
+  test('reveal 대상이 아닌 스텝으로 바꾸면 그 스텝의 오류 칸에 초점이 가지 않는다', { tag: '@input' }, async ({
     authenticatedPage: page,
   }) => {
     await grantPipelinePermissions(page);

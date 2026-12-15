@@ -42,7 +42,7 @@ async function expectSavedWithoutDependency(page: Page, captured: MockApiCapture
   expect(transform?.dependsOnStepNames).toEqual([]);
 }
 
-test.describe('파이프라인 편집기 — 연결 끊기 (WD-346)', () => {
+test.describe('파이프라인 편집기 — 연결 끊기 (WD-346)', { tag: ['@input'] }, () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await grantPipelinePermissions(page);
   });
