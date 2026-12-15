@@ -24,6 +24,9 @@ class JdbcExternalDbConnectorTest {
   /** 테스트 클래스패스에 실제로 있는 클래스 — 드라이버 사전 확인을 통과시키기 위해 쓴다. */
   private static final String PRESENT_CLASS = "java.lang.String";
 
+  private static final ExternalBackendDialect TIBERO =
+      ExternalBackendDialects.of(DataStoreBackend.TIBERO);
+
   @Test
   void jdbcUrl_tibero() {
     assertThat(TARGET.jdbcUrl()).isEqualTo("jdbc:tibero:thin:@192.168.179.80:8629:tibero");
@@ -33,7 +36,8 @@ class JdbcExternalDbConnectorTest {
   @Test
   void jdbcUrl_mysql() {
     ExternalDbTarget mysql = new ExternalDbTarget(DataStoreBackend.MYSQL, "h", 3306, "GENIA_T7");
-    assertThat(mysql.jdbcUrl()).isEqualTo("jdbc:mysql://h:3306/GENIA_T7?connectTimeout=10000");
+    assertThat(mysql.jdbcUrl())
+        .isEqualTo("jdbc:mysql://h:3306/GENIA_T7?connectTimeout=10000&sslMode=PREFERRED");
   }
 
   /** PostgreSQL 은 외부 저장소가 아니라 URL 을 만들지 않는다. */
@@ -47,9 +51,18 @@ class JdbcExternalDbConnectorTest {
   @Test
   void forDba_mysql_dropsDatabase_tiberoUnchanged() {
     ExternalDbTarget mysql = new ExternalDbTarget(DataStoreBackend.MYSQL, "h", 3306, "mysql");
-    assertThat(mysql.forDba().jdbcUrl()).isEqualTo("jdbc:mysql://h:3306/?connectTimeout=10000");
+    assertThat(mysql.forDba().jdbcUrl())
+        .isEqualTo("jdbc:mysql://h:3306/?connectTimeout=10000&sslMode=PREFERRED");
     assertThat(mysql.forDba().database()).isEmpty();
     assertThat(TARGET.forDba()).isEqualTo(TARGET);
+  }
+
+  /** 소유 계정 접속용 사본 — database 만 바뀌고 나머지는 그대로다. */
+  @Test
+  void withDatabase_databaseOnlyChanges() {
+    ExternalDbTarget mysql = new ExternalDbTarget(DataStoreBackend.MYSQL, "h", 3306, "");
+    assertThat(mysql.withDatabase("GENIA_T7"))
+        .isEqualTo(new ExternalDbTarget(DataStoreBackend.MYSQL, "h", 3306, "GENIA_T7"));
   }
 
   /** MySQL 타깃의 접속도 MySQL 방언의 URL 로 접속 함수를 부른다. */
@@ -68,7 +81,8 @@ class JdbcExternalDbConnectorTest {
             });
     try {
       connector.open(new ExternalDbTarget(DataStoreBackend.MYSQL, "h", 3306, ""), "u", "p");
-      assertThat(seen.get()).isEqualTo("jdbc:mysql://h:3306/?connectTimeout=10000");
+      assertThat(seen.get())
+          .isEqualTo("jdbc:mysql://h:3306/?connectTimeout=10000&sslMode=PREFERRED");
     } finally {
       connector.shutdown();
     }
@@ -320,20 +334,44 @@ class JdbcExternalDbConnectorTest {
     }
   }
 
+  /** 공개키 조회 거부는 방언이 TLS 안내로 바꾸고, 다른 방언·다른 오류는 원래 문구 그대로다(비밀번호는 가린 뒤). */
+  @Test
+  void open_mysqlPublicKeyRetrievalDenied_mapsToTlsGuidance() {
+    JdbcExternalDbConnector connector =
+        new JdbcExternalDbConnector(
+            PRESENT_CLASS,
+            Duration.ofSeconds(2),
+            (url, props) -> {
+              throw new SQLException("Public Key Retrieval is not allowed");
+            });
+    try {
+      ExternalDbTarget mysql = new ExternalDbTarget(DataStoreBackend.MYSQL, "h", 3306, "");
+      assertThatThrownBy(() -> connector.open(mysql, "u", "p"))
+          .isInstanceOf(ExternalDbConnectionException.class)
+          .hasMessageStartingWith("연결 실패: MySQL 서버에 TLS 가 꺼져 있어 접속할 수 없습니다")
+          .hasMessageContaining("서버에서 TLS 를 켜 주세요");
+      assertThatThrownBy(() -> connector.open(TARGET, "u", "p"))
+          .isInstanceOf(ExternalDbConnectionException.class)
+          .hasMessage("연결 실패: Public Key Retrieval is not allowed");
+    } finally {
+      connector.shutdown();
+    }
+  }
+
   /** 시간 초과 직후 작업이 실패로 끝난 경합 분기: 비검사 예외가 새지 않고 접속 예외로만 변환돼야 한다. */
   @Test
   void deliver_failedAfterTimeout_mapsToConnectionException() {
     java.util.concurrent.CompletableFuture<Connection> failed =
         new java.util.concurrent.CompletableFuture<>();
     failed.completeExceptionally(new SQLException("ORA-12170 timeout"));
-    assertThatThrownBy(() -> JdbcExternalDbConnector.deliver(failed, "pw"))
+    assertThatThrownBy(() -> JdbcExternalDbConnector.deliver(failed, TIBERO, "pw"))
         .isInstanceOf(ExternalDbConnectionException.class)
         .hasMessage("연결 실패: ORA-12170 timeout");
 
     java.util.concurrent.CompletableFuture<Connection> unexpected =
         new java.util.concurrent.CompletableFuture<>();
     unexpected.completeExceptionally(new IllegalStateException("boom"));
-    assertThatThrownBy(() -> JdbcExternalDbConnector.deliver(unexpected, "pw"))
+    assertThatThrownBy(() -> JdbcExternalDbConnector.deliver(unexpected, TIBERO, "pw"))
         .isInstanceOf(ExternalDbConnectionException.class);
   }
 

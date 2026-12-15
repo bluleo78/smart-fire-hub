@@ -71,6 +71,14 @@ public interface ExternalBackendDialect {
   /** 접속 세션의 기본 스키마를 소유 스키마로 옮기는 문장. 그런 문장이 필요 없으면 비어 있다. */
   Optional<String> useSchemaSql(String schemaName);
 
+  /**
+   * 접속 실패 시 드라이버가 낸 문구를 사용자에게 보일 문구로 바꾼다. 백엔드마다 흔한 실패(예: MySQL 의 TLS 꺼짐)를 무엇을 해야 하는지 알 수 있는 안내로 바꿀
+   * 때 재정의하며, 기본은 드라이버 문구를 그대로 돌려준다. 접속기({@code JdbcExternalDbConnector})의 실패 변환에서 한 번만 적용한다.
+   */
+  default String describeConnectFailure(String driverMessage) {
+    return driverMessage;
+  }
+
   /** JDBC 오류를 Spring 예외 계층으로 바꾸는 번역기(null 을 돌려주면 분류 못 한 것이다). */
   SQLExceptionTranslator errorTranslator();
 }

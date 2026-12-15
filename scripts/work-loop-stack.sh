@@ -707,20 +707,28 @@ cmd_up() {
   save WL_API_PORT "$WL_API_PORT"; save WL_AGENT_PORT "$WL_AGENT_PORT"; save WL_WEB_PORT "$WL_WEB_PORT"
   save WL_ADMIN_PORT "$WL_ADMIN_PORT"; save WL_DB_PORT "$WL_DB_PORT"
   save WL_NEO4J_HTTP_PORT "$WL_NEO4J_HTTP_PORT"; save WL_NEO4J_BOLT_PORT "$WL_NEO4J_BOLT_PORT"
+  # 전용 컨테이너(--own-db·--with-neo4j·--with-mysql)를 쓰는 스택이면 내 compose project 의 볼륨이 남아 있는지 한 번만 본다 —
+  # 아래 MySQL 비밀번호 재사용 판단과 2) 의 재사용 기록이 같은 값을 쓴다(그 사이 이 project 의 볼륨은 생기지 않는다).
+  OWN_VOLUMES_EXIST=0
+  if [ "${WL_OWN_DB:-0}" = 1 ] || [ "${WL_WITH_NEO4J:-0}" = 1 ] || [ "${WL_WITH_MYSQL:-0}" = 1 ]; then
+    if own_project_has_volumes; then OWN_VOLUMES_EXIST=1; fi
+  fi
   if [ "${WL_WITH_MYSQL:-0}" = 1 ]; then
     save WL_MYSQL_PORT "$WL_MYSQL_PORT"
     # root 비밀번호는 up 마다 새로 만든다 — 단, --keep-data 로 남긴 볼륨을 재사용하면 MySQL 은 첫 초기화 때의 비밀번호만 인정하므로
     # 그때 남겨 둔 값을 다시 쓴다(안 그러면 헬스체크의 root 로그인이 영영 실패해 up --wait 가 끝나지 않는다).
     # 값은 stack.env 에만 적고 터미널에는 찍지 않는다.
-    if [ "$WL_PREV_KEEP" = 1 ] && [ -s "$STATE_DIR/mysql-root-password" ]; then
+    # 보관 비밀번호는 keep-data 표식이 있거나, 표식이 없어도 그 볼륨이 남아 있으면(MySQL 없이 up 한 뒤 다시 켜는 경우) 다시 쓴다.
+    if [ -s "$STATE_DIR/mysql-root-password" ] && { [ "$WL_PREV_KEEP" = 1 ] || [ "$OWN_VOLUMES_EXIST" = 1 ]; }; then
       WL_MYSQL_ROOT_PASSWORD="$(cat "$STATE_DIR/mysql-root-password")"
     else
       WL_MYSQL_ROOT_PASSWORD="$(openssl rand -hex 12)"
     fi
     export WL_MYSQL_PORT WL_MYSQL_ROOT_PASSWORD
-    save WL_MYSQL_ROOT_PASSWORD "$WL_MYSQL_ROOT_PASSWORD"
-    # root 비밀번호가 들어가므로 소유자만 읽게 한다(--with-mysql 일 때만 — 다른 스택의 stack.env 권한은 그대로).
+    # root 비밀번호가 들어가므로 쓰기 전에 소유자만 읽게 막는다(쓴 뒤에 막으면 그 사이 다른 사용자가 읽을 수 있다). 상태 파일은 위 `: >` 로
+    # 이미 만들어져 있다. --with-mysql 일 때만 — 다른 스택의 stack.env 권한은 그대로.
     chmod 600 "$STATE_FILE"
+    save WL_MYSQL_ROOT_PASSWORD "$WL_MYSQL_ROOT_PASSWORD"
     log "MySQL 포트: $WL_MYSQL_PORT"
   fi
   log "포트: api $WL_API_PORT · ai-agent $WL_AGENT_PORT · web $WL_WEB_PORT${WL_ADMIN_PORT:+ · admin $WL_ADMIN_PORT} · DB $WL_DB_PORT"
@@ -731,7 +739,7 @@ cmd_up() {
 
   # 2) 저장소 전용 컨테이너(--own-db·--with-neo4j·--with-mysql) — compose project=$STACK_ID. 볼륨이 이미 있으면(--keep-data) 재사용으로 기록한다.
   if [ "${WL_OWN_DB:-0}" = 1 ] || [ "${WL_WITH_NEO4J:-0}" = 1 ] || [ "${WL_WITH_MYSQL:-0}" = 1 ]; then
-    if own_project_has_volumes; then save REUSED_VOLUME 1; else save CREATED_VOLUME 1; fi
+    if [ "$OWN_VOLUMES_EXIST" = 1 ]; then save REUSED_VOLUME 1; else save CREATED_VOLUME 1; fi
   fi
   if [ "${WL_OWN_DB:-0}" = 1 ]; then
     log "전용 PostgreSQL 기동(compose project=$STACK_ID, 포트 $WL_DB_PORT)"
@@ -871,7 +879,9 @@ cmd_up() {
   cmd_seed
   trap - ERR
   # 기동이 끝났으니 keep-data 표식을 지운다 — 재사용한 데이터도 이제 이 스택 것이고, 다음 down 이 지울지 남길지 정한다.
-  rm -f "$STATE_DIR/keep-data" "$STATE_DIR/mysql-root-password"
+  # 보관한 MySQL root 비밀번호는 지우지 않는다 — MySQL 없이 up 한 것만으로는 남은 볼륨이 사라지지 않아, 지우면 다음 up --with-mysql 이
+  # 남은 볼륨과 다른 비밀번호를 만들어 헬스체크가 영영 실패한다. 볼륨을 실제로 지우는 down 이 함께 지운다.
+  rm -f "$STATE_DIR/keep-data"
   log "기동 완료 — STACK_ID=$STACK_ID (포트·DB 이름: $STATE_FILE)"
   log "  web      http://localhost:$WL_WEB_PORT"
   log "  api      http://localhost:$WL_API_PORT/api/v1"
@@ -952,7 +962,12 @@ cmd_down() {
     own_compose_all down $vflag --remove-orphans >/dev/null 2>&1 || true
   fi
   release_ports
-  [ "$WL_DISCARD_KEPT" = 1 ] && rm -f "$STATE_DIR/keep-data" "$STATE_DIR/mysql-root-password"
+  [ "$WL_DISCARD_KEPT" = 1 ] && rm -f "$STATE_DIR/keep-data"
+  # 보관한 MySQL root 비밀번호는 MySQL 볼륨을 실제로 지운 down(-v 로 내렸고 볼륨이 남지 않음)에서만 지운다. 볼륨이 남아 있으면 다음
+  # up --with-mysql 이 그 볼륨의 첫 초기화 비밀번호를 다시 써야 한다.
+  if [ -n "$vflag" ] && [ -e "$STATE_DIR/mysql-root-password" ] && ! own_project_has_volumes; then
+    rm -f "$STATE_DIR/mysql-root-password"
+  fi
   rm -f "$STATE_FILE" "$STATE_DIR/signup.json" "$STATE_DIR/login.json"
   log "정리 완료 — STACK_ID=$STACK_ID (공유 바탕은 그대로, 로그는 $LOG_DIR 에 남김)"
 }

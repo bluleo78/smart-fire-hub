@@ -38,7 +38,7 @@ class ExternalStorePoolFactoryTest {
     try (HikariDataSource ds = (HikariDataSource) factory.create(7L, target, "GENIA_T7", "x")) {
       assertThat(ds.getDriverClassName()).isEqualTo("com.mysql.cj.jdbc.Driver");
       assertThat(ds.getJdbcUrl())
-          .isEqualTo("jdbc:mysql://localhost:3306/GENIA_T7?connectTimeout=10000");
+          .isEqualTo("jdbc:mysql://localhost:3306/GENIA_T7?connectTimeout=10000&sslMode=PREFERRED");
       assertThat(ds.getConnectionTestQuery()).isEqualTo("SELECT 1");
       assertThat(ds.getConnectionInitSql()).isEqualTo("SET SESSION time_zone = '+00:00'");
       assertThat(ds.getPoolName()).isEqualTo("mysql-tenant-7-owner");

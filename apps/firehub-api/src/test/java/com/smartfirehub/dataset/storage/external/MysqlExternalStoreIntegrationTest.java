@@ -57,12 +57,18 @@ class MysqlExternalStoreIntegrationTest {
   private static final long T_FAIL = 74104L;
   private static final long T_BYSTANDER = 74105L;
   private static final long T_SCRIPT = 74106L;
+  private static final long T_SCRIPT_PARTIAL = 74107L;
 
   private static final List<Long> ALL_TENANTS =
-      List.of(T_TEST_DBA, T_PROVISION, T_TWICE, T_FAIL, T_BYSTANDER, T_SCRIPT);
+      List.of(T_TEST_DBA, T_PROVISION, T_TWICE, T_FAIL, T_BYSTANDER, T_SCRIPT, T_SCRIPT_PARTIAL);
 
   /** 권한이 일부뿐인 임시 DBA 계정(시험 2). */
   private static final String LIMITED_DBA = "genia_t4_limited_dba";
+
+  /** 권한을 역할로만 받은 임시 DBA 계정과 그 역할(시험 2 의 관리형 MySQL 모사). */
+  private static final String ROLE_DBA = "genia_t4_role_dba";
+
+  private static final String DBA_ROLE = "genia_t4_dba_role";
 
   private final ExternalDbConnector connector = new JdbcExternalDbConnector();
   private final DataStoreConnectionTester tester = new DataStoreConnectionTester(connector);
@@ -98,7 +104,7 @@ class MysqlExternalStoreIntegrationTest {
   }
 
   @Test
-  void testDba_권한이_일부뿐인_사용자는_DROP과_GRANT_OPTION이_부족하다() throws Exception {
+  void testDba_권한이_일부뿐인_사용자는_나머지_필수_권한이_부족하다() throws Exception {
     String password = generator.generate();
     try (Connection root = MysqlTestContainer.openDba();
         Statement st = root.createStatement()) {
@@ -109,19 +115,46 @@ class MysqlExternalStoreIntegrationTest {
     ConnectionTestResult res = testDbaAs(LIMITED_DBA, password);
 
     assertThat(res.ok()).isFalse();
-    assertThat(res.missingPrivileges()).containsExactly("DROP", "GRANT OPTION");
-    assertThat(res.message()).contains("DROP", "GRANT OPTION");
+    // CREATE USER·CREATE 만 있으므로, 프로비저닝이 쓰는 나머지(DROP·GRANT OPTION·database 권한 전부)가 부족하다.
+    assertThat(res.missingPrivileges())
+        .containsExactlyElementsOf(
+            MysqlAccountPlan.REQUIRED_DBA_PRIVILEGES.stream()
+                .filter(p -> !p.equals("CREATE USER") && !p.equals("CREATE"))
+                .toList());
+    assertThat(res.message()).contains("DROP", "GRANT OPTION", "SELECT");
+  }
+
+  /**
+   * DBA 권한을 역할로만 받은 계정(관리형 MySQL 모사)은 활성 역할을 펼쳐 읽어 「부족」이 아니라 충분으로 판정된다. 그리고 그 권한으로 실제 프로비저닝이 성공한다 —
+   * 연결 테스트의 필수 권한이 프로비저닝의 실제 요구와 같다는 증거다.
+   */
+  @Test
+  void testDba_권한을_역할로_받은_DBA는_충분하고_실제_프로비저닝도_성공한다() throws Exception {
+    String password = generator.generate();
+    try (Connection root = MysqlTestContainer.openDba();
+        Statement st = root.createStatement()) {
+      st.execute("CREATE ROLE '" + DBA_ROLE + "'");
+      st.execute("GRANT ALL PRIVILEGES ON *.* TO '" + DBA_ROLE + "' WITH GRANT OPTION");
+      st.execute("CREATE USER '" + ROLE_DBA + "'@'%' IDENTIFIED BY '" + password + "'");
+      st.execute("GRANT '" + DBA_ROLE + "' TO '" + ROLE_DBA + "'@'%'");
+      st.execute("SET DEFAULT ROLE '" + DBA_ROLE + "' TO '" + ROLE_DBA + "'@'%'");
+    }
+
+    ConnectionTestResult res = testDbaAs(ROLE_DBA, password);
+
+    assertThat(res.ok()).as(res.message()).isTrue();
+    assertThat(res.missingPrivileges()).isEmpty();
+
+    MysqlAccountPlan plan = MysqlAccountPlan.generate(T_TEST_DBA, generator);
+    List<String> created =
+        provisioner.provision(MysqlTestContainer.dbaTarget(), ROLE_DBA, password, plan);
+    assertThat(created).hasSize(12);
   }
 
   /** 요청에 database 로 존재하지 않는 값을 실어도 DBA 접속은 서버에만 붙으므로 성공한다. */
   @Test
   void testDba_존재하지_않는_database를_요청해도_서버에만_붙어_성공한다() {
-    ExternalDbTarget requested =
-        new ExternalDbTarget(
-            MysqlTestContainer.dbaTarget().backend(),
-            MysqlTestContainer.dbaTarget().host(),
-            MysqlTestContainer.dbaTarget().port(),
-            "no_such_database");
+    ExternalDbTarget requested = MysqlTestContainer.dbaTarget().withDatabase("no_such_database");
 
     ConnectionTestResult res =
         tester.testDba(requested, MysqlTestContainer.dbaUser(), dbaPassword());
@@ -137,10 +170,7 @@ class MysqlExternalStoreIntegrationTest {
 
     List<String> created =
         provisioner.provision(
-            MysqlTestContainer.dbaTarget(),
-            MysqlTestContainer.dbaUser(),
-            dbaPassword(),
-            plan);
+            MysqlTestContainer.dbaTarget(), MysqlTestContainer.dbaUser(), dbaPassword(), plan);
 
     assertThat(created).hasSize(12);
     String schema = "GENIA_T" + T_PROVISION;
@@ -159,8 +189,7 @@ class MysqlExternalStoreIntegrationTest {
     // 소유 계정은 WITH GRANT OPTION 으로 만들어졌으므로 자기 테이블의 SELECT 를 RO 에 줄 수 있다.
     try (Connection c = open(targetFor(schema), owner);
         Statement st = c.createStatement()) {
-      st.execute(
-          "GRANT SELECT ON `" + schema + "`.owner_made TO '" + ro.username() + "'@'%'");
+      st.execute("GRANT SELECT ON `" + schema + "`.owner_made TO '" + ro.username() + "'@'%'");
     }
     try (Connection c = open(MysqlTestContainer.dbaTarget(), ro);
         Statement st = c.createStatement();
@@ -333,7 +362,60 @@ class MysqlExternalStoreIntegrationTest {
         .contains("CREATE DATABASE `GENIA_T" + T_SCRIPT + "`", "CREATE USER", "GRANT");
   }
 
+  /**
+   * SCRIPT 모드에서 스크립트가 일부만 실행되면 소유 계정 검증이 실패한다 — database 가 없을 때도, database 는 있지만 GRANT 가 빠졌을
+   * 때도(서버에만 붙는 검증이었다면 READY 가 될 수 있었다). 빠진 문장을 모두 실행하면 통과한다.
+   */
+  @Test
+  void script_database나_GRANT가_빠지면_소유_계정_검증이_실패한다() throws Exception {
+    MysqlAccountPlan plan = MysqlAccountPlan.generate(T_SCRIPT_PARTIAL, generator);
+    List<String> accountsOnly = new java.util.ArrayList<>();
+    String createDatabase = null;
+    String grant = null;
+    for (var step : plan.provisioningSteps()) {
+      if (step.description().contains("데이터베이스 생성")) {
+        createDatabase = step.sql();
+      } else if (step.description().contains("권한 부여")) {
+        grant = step.sql();
+      } else {
+        accountsOnly.add(step.sql());
+      }
+    }
+
+    // 1) 계정만 있고 database·GRANT 가 없다.
+    runStatements(accountsOnly);
+    assertOwnerCheck(plan, false);
+
+    // 2) database 는 만들었지만 GRANT 가 없다 — 소유 계정에 그 database 권한이 없어 접속이 거절된다.
+    runStatements(List.of(createDatabase));
+    assertOwnerCheck(plan, false);
+
+    // 3) GRANT 까지 실행하면 12개 모두 통과한다.
+    runStatements(List.of(grant));
+    assertOwnerCheck(plan, true);
+  }
+
+  /** 12개 검증 결과를 받아 소유 계정(첫 항목)이 기대대로인지, 나머지 11개는 늘 통과하는지 확인한다. */
+  private void assertOwnerCheck(MysqlAccountPlan plan, boolean ownerOk) {
+    List<AccountCheck> checks =
+        tester.verifyAccounts(MysqlTestContainer.dbaTarget(), plan.schemaName(), plan.accounts());
+    assertThat(checks).hasSize(12);
+    assertThat(checks.get(0).ok()).as(checks.get(0).message()).isEqualTo(ownerOk);
+    assertThat(checks.subList(1, 12))
+        .allSatisfy(ch -> assertThat(ch.ok()).as(ch.message()).isTrue());
+  }
+
   // ===== 도우미 =====
+
+  /** DBA 로 주어진 문장들을 차례로 실행한다. */
+  private void runStatements(List<String> statements) throws SQLException {
+    try (Connection c = MysqlTestContainer.openDba();
+        Statement st = c.createStatement()) {
+      for (String sql : statements) {
+        st.execute(sql);
+      }
+    }
+  }
 
   /** 컨테이너의 호스트·포트. */
   private static final class DataStoreTarget {
@@ -351,8 +433,7 @@ class MysqlExternalStoreIntegrationTest {
 
   /** 서버에는 붙되 특정 database 를 지정한 대상(소유 계정 접속용). */
   private static ExternalDbTarget targetFor(String database) {
-    ExternalDbTarget base = MysqlTestContainer.dbaTarget();
-    return new ExternalDbTarget(base.backend(), base.host(), base.port(), database);
+    return MysqlTestContainer.dbaTarget().withDatabase(database);
   }
 
   private Connection open(ExternalDbTarget target, PlannedAccount account) throws Exception {
@@ -437,6 +518,8 @@ class MysqlExternalStoreIntegrationTest {
             "DROP DATABASE IF EXISTS `" + DataStoreAccountRole.OWNER.usernameFor(tenantId) + "`");
       }
       st.execute("DROP USER IF EXISTS '" + LIMITED_DBA + "'@'%'");
+      st.execute("DROP USER IF EXISTS '" + ROLE_DBA + "'@'%'");
+      st.execute("DROP ROLE IF EXISTS '" + DBA_ROLE + "'");
     } catch (SQLException e) {
       throw new IllegalStateException("MySQL 시험 데이터 정리 실패: " + e.getMessage(), e);
     }
