@@ -38,6 +38,7 @@ import { resolveTabParam } from '@/lib/tab-param';
 import { createProactiveJobSchema, numberedGoalTemplateName, type ProactiveJobFormValues, proactiveJobSchema } from '@/lib/validations/proactive-job';
 
 import { buildDefaultValues } from './buildDefaultValues';
+import { JobExecutionStatusLine, type JobExecutionView } from './components/JobExecutionStatusLine';
 import { OwnerIneligibleBadge } from './components/OwnerIneligibleBadge';
 import { ProactiveReadForbiddenNotice } from './components/ProactiveReadForbiddenNotice';
 import { ProactiveWriteNotice } from './components/ProactiveWriteNotice';
@@ -302,6 +303,10 @@ export default function ProactiveJobDetailPage() {
   const deleteMutation = useDeleteProactiveJob();
   const disableMutation = useDisableProactiveJob();
   const executeMutation = useExecuteProactiveJob();
+  // 「지금 실행」 성공 응답으로 받은 실행 id (WD-1550) — 상세 조회(KEYS.job) 무효화 재조회·5초 폴링 응답이
+  // 오기 전에도 헤더 아래 실행 상태 줄이 새 실행으로 바로 바뀌게 한다. 작업 id 와 함께 들고(라우트 이동·다른
+  // 작업 진입에 이전 작업의 실행 id 가 남지 않게) 지금 보고 있는 작업의 실행일 때만 liveExecId 로 쓴다.
+  const [liveRun, setLiveRun] = useState<{ jobId: number; id: number } | null>(null);
   const cloneMutation = useCloneProactiveJob();
 
   const handleTabChange = (tab: string) => {
@@ -573,7 +578,10 @@ export default function ProactiveJobDetailPage() {
   const handleExecute = () => {
     if (!job) return;
     executeMutation.mutate(jobId, {
-      onSuccess: () => {
+      onSuccess: (res) => {
+        // 성공 응답의 실행 id 로 줄을 바로 옮긴다 — 재조회·폴링이 오기 전에도 새 실행이 보이고,
+        // 실패(409 등) 경로에서는 이 상태가 바뀌지 않아 이전 실행 줄이 그대로다(WD-1550)
+        setLiveRun({ jobId: job.id, id: res.id });
         toast.success(`"${job.name}" 실행이 시작되었습니다.`, {
           action: {
             label: '결과 보기',
@@ -761,6 +769,34 @@ export default function ProactiveJobDetailPage() {
     </>
   );
 
+  // 실행 상태 줄에 넘길 실행 한 줄 계산 (WD-1550) — 「가상 런은 liveRun 이 서버 마지막 실행보다 더 새로울 때만」 쓴다.
+  // liveRun 은 「지금 실행」 성공 응답에서 설정되고 해제 코드가 없어, 페이지를 연 채로 스케줄이 더 새로운 실행
+  // (예: id 7)을 만들면 이전 id(6) 의 가상 RUNNING 이 실제 실행 #7 을 가릴 수 있다. 그래서 id 를 견주어
+  //  - 직시 반영: 마지막 실행이 아직 없거나(한 번도 실행 안 한 작업), 응답 id 가 서버보다 클 때
+  //    (재조회·5초 폴링이 아직 못 따라온 「지금 실행」)만 가상 실행중을 그린다,
+  //  - 서버 추월: 같은 id 면 서버의 실제 상태(이미 끝난 결과 포함)가 이기고, 서버 id 가 더 크면(스케줄 등이
+  //    더 새로운 실행을 이미 돌려준 뒤) 가상 값은 폐기하고 서버 lastExecution 을 그대로 쓴다,
+  //  - 둘 다 없으면(실행 전·요청 실패, 실행 이력 없는 작업) 줄 자체를 그리지 않는다.
+  // liveRun 은 작업마다 다르므로 지금 보고 있는 작업의 실행일 때만 id 로 쓴다 — 다른 작업 진입·라우트 이동에
+  // 이전 작업의 실행 id 가 남지 않는다.
+  const liveExecId = liveRun !== null && job !== undefined && liveRun.jobId === job.id ? liveRun.id : null;
+  // 가상 실행중이 이긴 경우 — 직시 반영(마지막 실행 없음 또는 서버보다 응답 id 가 큼)
+  const liveWinsOverServer =
+    job !== undefined && liveExecId !== null && (job.lastExecution === null || job.lastExecution.id < liveExecId);
+  const executionView: JobExecutionView | undefined =
+    liveWinsOverServer && liveExecId !== null
+      ? { id: liveExecId, jobId: job.id, status: 'RUNNING', errorMessage: null, deliveredChannels: null }
+      : job?.lastExecution
+        ? {
+            id: job.lastExecution.id,
+            jobId: job.id,
+            status: job.lastExecution.status,
+            errorMessage: job.lastExecution.errorMessage,
+            // 발송 채널도 함께 넘긴다 — 카드와 같은 입력으로 「발송 실패」를 판정하기 위해서(WD-1550 자체 리뷰)
+            deliveredChannels: job.lastExecution.deliveredChannels ?? null,
+          }
+        : undefined;
+
   return (
     <div className="space-y-6">
       {/* 탭 제목에 서버에서 불러온 저장된 이름을 붙인다 (WD-534) */}
@@ -889,6 +925,10 @@ export default function ProactiveJobDetailPage() {
       {!isPermissionsLoading && !canWrite && (
         <ProactiveWriteNotice subject="스마트 작업" testId="job-readonly-notice" />
       )}
+
+      {/* 실행 상태 줄 — 헤더 아래·탭 위(WD-1550). 신규(isNew)·권한 안내 화면에는 job 이 없어 자연스럽게 안 그린다.
+          끝남 안내( role="status" )는 컴포넌트 안에서 한 번만 하므로 이 페이지는 시그니처만 넘긴다. */}
+      <JobExecutionStatusLine execution={executionView} />
 
       {/* 탭 */}
       {/* 편집 폼 영역 — 지금 보이는 탭의 첫 편집 칸으로 포커스를 옮긴다(WD-415) */}

@@ -177,7 +177,9 @@ describe('작업 상세 — 개요 탭 마지막 실행·섹션 제목', () => {
 
     expect(await screen.findByText('마지막 실행 상태')).toBeInTheDocument();
     expect(within(lastStatus()).getByText('실패')).toBeInTheDocument();
-    expect(screen.getByText('파이프라인 연결 오류')).toBeInTheDocument();
+    // 같은 오류 문구가 헤더 아래 실행 상태 줄(job-execution-reason)에도 나오므로 카드 영역으로 범위를 좁힌다(WD-1550) —
+    // 이 시험은 카드(마지막 실행 상태)가 「실패」 뱃지와 사유를 보여 주는지 검증하는 자리다.
+    expect(within(lastStatus()).getByText('파이프라인 연결 오류')).toBeInTheDocument();
   });
 
   it('의도된 건너뜀은 빨간 「실패」가 아닌 중립 「건너뜀」과 중립 사유로 보인다 (WD-191)', async () => {
