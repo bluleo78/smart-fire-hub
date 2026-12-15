@@ -18,6 +18,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -27,6 +29,7 @@ import org.springframework.transaction.annotation.Transactional;
  * <p>이 서비스는 전역 테이블({@code tenant}/{@code membership})과 {@code provision_tenant_defaults} 만 만진다. 도메인
  * 데이터는 조회하지 않는다 — 설계서 §4 가 크로스테넌트 도메인 조회를 제공하지 않기로 결정했다.
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class PlatformTenantService {
@@ -104,7 +107,23 @@ public class PlatformTenantService {
     // 전용 벡터 저장소 입력은 Qdrant 설치본에서만 받는다(WD-742) — 쓸 수 없으면 아무것도 만들기 전에 거절한다.
     vectorStoreSetupService.validate(request.vectorStore());
 
-    long tenantId = tenantRepository.insertTenant(request.slug(), request.name());
+    long tenantId;
+    try {
+      tenantId = tenantRepository.insertTenant(request.slug(), request.name());
+    } catch (DuplicateKeyException e) {
+      // 사전 검사(slugExists) 와 INSERT 사이에 같은 slug 가 먼저 커밋되면 유일 제약이 최종 판정한다 — 이대로 두면
+      // 409 일반 문구(errors: null, WD-1566 전 확인)로 새어 관리자 콘솔이 식별자 칸에 오류를 못 단다. 사전 검사가 이미
+      // 400 VALIDATION_FAILED + errors.slug 로 알린 것과 같은 필드 오류로 번역해 두 경로의 응답이 갈리지 않게 한다.
+      // tenant 테이블의 유일 제약은 slug 하나뿐이라 이 위반은 늘 slug 충돌이다.
+      // DuplicateKeyException 만 잡는다 — FK·체크 같은 다른 무결성 위반은 원인 가려짐을 위해 그대로 전파한다
+      // (OntologyService WD-1419 와 같은 원칙). FieldValidationException 은 RuntimeException 이라 호출자
+      // 트랜잭션이 롤백돼 실패로 만든 행이 남지 않는다.
+      // 조기 번역이라 GlobalExceptionHandler:681 의 "Data integrity violation" 원문 경고가 뜨지 않는다 —
+      // 향후 tenant 에 다른 유일 제약이 붙으면 "slug 충돌" 로 잘못 번역돼 흔적이 없으므로, 원문(제약명·SQL)을
+      // 응답에는 싣지 않고 서버 로그에만 한 줄 남긴다(#313 "원문은 로그에만" 원칙).
+      log.warn("테넌트 slug 유일 제약 위반으로 번역 — 원문: slug={}", request.slug(), e);
+      throw new FieldValidationException("slug", "이미 사용 중인 식별자입니다: " + request.slug());
+    }
     // 순서 의존: provisionDefaults 는 역할을 정의한 뒤 OWNER 멤버십을 읽어 소유자에게 ADMIN 을
     // 배정한다(V121). 멤버십 삽입이 먼저여야 소유자가 권한 0개로 태어나지 않는다.
     tenantRepository.insertOwnerMembership(tenantId, request.ownerUserId());
