@@ -3,7 +3,6 @@ import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { PostgreSQL,sql } from '@codemirror/lang-sql';
 import { searchKeymap } from '@codemirror/search';
 import { EditorState } from '@codemirror/state';
-import { oneDark } from '@codemirror/theme-one-dark';
 import { EditorView, keymap } from '@codemirror/view';
 import { useQueryClient } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
@@ -72,6 +71,7 @@ import { useIsOwner } from '../../hooks/useIsOwner';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import { extractApiError, handleApiError, handleApiErrorAsync, isDuplicateName, isEditConflict } from '../../lib/api-error';
+import { readableOneDark } from '../../lib/codemirror-contrast';
 import { downloadBlob, filenameFromContentDisposition, localDateStamp } from '../../lib/download';
 import { parseRouteId } from '../../lib/route-id';
 import { sqlRunShortcut } from '../../lib/sql-run-shortcut';
@@ -123,7 +123,8 @@ function AnalyticsSqlEditor({
       doc: value,
       extensions: [
         sql({ dialect: PostgreSQL, schema }),
-        oneDark,
+        // WD-1558: oneDark 주석 색 대비 보정 포함
+        readableOneDark,
         history(),
         autocompletion(),
         // WD-420: 실제 입력 요소(.cm-content, role=textbox)에 이름이 없어 스크린리더가 「편집 가능한 텍스트」로만 읽는다.

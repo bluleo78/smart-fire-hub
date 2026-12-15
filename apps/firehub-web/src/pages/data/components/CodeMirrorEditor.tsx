@@ -3,10 +3,10 @@ import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { PostgreSQL,sql } from '@codemirror/lang-sql';
 import { searchKeymap } from '@codemirror/search';
 import { EditorState } from '@codemirror/state';
-import { oneDark } from '@codemirror/theme-one-dark';
 import { EditorView, keymap } from '@codemirror/view';
 import { useEffect,useRef } from 'react';
 
+import { readableOneDark } from '../../../lib/codemirror-contrast';
 import { sqlRunShortcut } from '../../../lib/sql-run-shortcut';
 
 interface CodeMirrorEditorProps {
@@ -38,7 +38,8 @@ export function CodeMirrorEditor({ value, onChange, onExecute, columnNames }: Co
       doc: value,
       extensions: [
         sql({ dialect: PostgreSQL, schema }),
-        oneDark,
+        // WD-1558: oneDark 주석 색 대비 보정 포함
+        readableOneDark,
         history(),
         autocompletion(),
         // WD-420: 실제 입력 요소(.cm-content, role=textbox)에 이름이 없어 스크린리더가 「편집 가능한 텍스트」로만 읽는다.

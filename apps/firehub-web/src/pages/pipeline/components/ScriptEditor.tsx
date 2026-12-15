@@ -7,6 +7,8 @@ import { Decoration, type DecorationSet, EditorView, keymap,lineNumbers, MatchDe
 import { useTheme } from 'next-themes';
 import { useEffect, useRef } from 'react';
 
+import { EDITOR_DARK_MUTED_TEXT } from '@/lib/codemirror-contrast';
+
 const stepRefMatcher = new MatchDecorator({
   regexp: /\{\{#\d+\}\}/g,
   decoration: Decoration.mark({ class: 'cm-step-ref' }),
@@ -84,7 +86,9 @@ function buildStepRefTheme(isDark: boolean) {
     '&': { minHeight: '200px', height: '100%', ...(isDark ? { backgroundColor: 'oklch(0.13 0.015 280)' } : {}) },
     '.cm-scroller': { overflow: 'auto' },
     '.cm-content': { fontFamily: 'monospace', fontSize: '13px' },
-    '.cm-gutters': isDark ? { backgroundColor: 'oklch(0.15 0.015 280)' } : {},
+    // WD-1558: 다크 줄번호 기본색(#6c6c6c)은 칸 배경 위 3.75:1 이라 AA 미달 → #9da5b4(7.95:1)로 올린다.
+    // 라이트 분기는 기본색을 그대로 둔다(건드리지 않음).
+    '.cm-gutters': isDark ? { backgroundColor: 'oklch(0.15 0.015 280)', color: EDITOR_DARK_MUTED_TEXT } : {},
     '.cm-activeLineGutter': isDark ? { backgroundColor: 'oklch(1 0 0 / 5%)' } : {},
     '.cm-activeLine': isDark ? { backgroundColor: 'oklch(1 0 0 / 5%)' } : {},
     '.cm-step-ref': {
