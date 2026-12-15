@@ -14,22 +14,61 @@ import { useLayoutEffect } from 'react';
  * (다른 곳에서 이미 건 inert 는 그대로 둔다).
  */
 // 요소별 보유 상태 — n: 이 훅을 쓰는 열린 모달 수, prevHidden: 처음 걸기 전 aria-hidden 값(null 이면 없었다).
-const holds = new Map<Element, { n: number; prevHidden: string | null }>();
+// ownsInert: 이 훅이 inert 를 실제로 걸었는가(WD-1561 — inert 는 다음 페인트 뒤에 걸리므로 그 전엔 false).
+const holds = new Map<Element, { n: number; prevHidden: string | null; ownsInert: boolean }>();
+
+/** 아직 돌지 않은 inert 예약의 취소 함수들 — reset 이 한꺼번에 취소한다(WD-1561). */
+const pendingCancels = new Set<() => void>();
+
+/**
+ * 콜백을 "다음 페인트 뒤"에 돌리고 취소 함수를 돌려준다 (WD-1561).
+ * requestAnimationFrame(다음 페인트 직전) 안에서 setTimeout 0 을 걸면 그 페인트가 끝난 뒤에 돈다.
+ * rAF 가 없는 환경에서는 setTimeout 만 쓴다.
+ * 숨은 탭에서는 브라우저가 rAF 를 멈추므로(타이머로 뜬 모달이 배경 탭에서 열리는 경우) FALLBACK_MS 타이머와 겨뤄
+ * 먼저 오는 쪽이 한 번만 돌린다 — 그렇지 않으면 탭으로 돌아올 때까지 inert 가 걸리지 않는다(자체 리뷰).
+ */
+const FALLBACK_MS = 100;
+function afterNextPaint(cb: () => void): () => void {
+  let raf: number | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let done = false;
+  const cancel = () => {
+    pendingCancels.delete(cancel);
+    if (raf !== undefined && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf);
+    clearTimeout(timer);
+    clearTimeout(fallback);
+  };
+  // rAF 경로와 대체 타이머 중 먼저 온 쪽만 돌린다
+  const fire = () => {
+    if (done) return;
+    done = true;
+    cancel();
+    cb();
+  };
+  const fallback = setTimeout(fire, FALLBACK_MS);
+  pendingCancels.add(cancel);
+  if (typeof requestAnimationFrame === 'function') raf = requestAnimationFrame(() => (timer = setTimeout(fire, 0)));
+  else timer = setTimeout(fire, 0);
+  return cancel;
+}
 
 /**
  * 마지막 모달이 닫힐 때 inert 를 풀고 aria-hidden 을 정리한다.
  * 처음 값이 "false" 였으면 그것만 되돌리고, 없었거나 "true" 였으면 지운다 — "true" 는 퇴장 중인 다른 Radix 레이어(DropdownMenu 등)가
  * 남긴 것일 수 있어 그 레이어의 정리가 먼저 지운 뒤에 우리가 되살리면 본문이 영영 숨겨진다(리뷰 지적).
  */
-function release(el: Element, prevHidden: string | null): void {
-  el.removeAttribute('inert');
+function release(el: Element, prevHidden: string | null, ownsInert: boolean): void {
+  // 풀기는 동기 — 닫는 렌더와 같은 구간에서 풀려야 한다. inert 를 아직 못 걸었거나 남이 건 것이면 건드리지 않는다.
+  if (ownsInert) el.removeAttribute('inert');
   if (prevHidden === 'false') el.setAttribute('aria-hidden', 'false');
   else el.removeAttribute('aria-hidden');
 }
 
 /** 이 훅이 건 inert 를 모두 되돌린다 — E2E 앱 이어 쓰기(resetAppStateForE2E)와 시험 정리용. */
 export function resetModalBackdropInertForTest(): void {
-  for (const [el, h] of holds) release(el, h.prevHidden);
+  // 예약된 inert 가 reset 뒤에 걸리지 않게 먼저 취소한다(WD-1561).
+  for (const cancel of Array.from(pendingCancels)) cancel();
+  for (const [el, h] of holds) release(el, h.prevHidden, h.ownsInert);
   holds.clear();
 }
 
@@ -53,21 +92,34 @@ function useModalBackdropInert(): void {
         // 그 레이어가 풀린 뒤 배경이 다시 노출되지 않게 inert 를 건다. 걸기 전 값은 기억해 풀 때 되돌린다.
         if (el.hasAttribute('inert')) continue;
         const prevHidden = el.getAttribute('aria-hidden');
-        el.setAttribute('inert', '');
         // Playwright ariaSnapshot·일부 보조기기는 inert 만으로는 접근성 트리에서 빼지 않으므로 aria-hidden 도 함께 건다(포커스는 inert 가 막는다).
         el.setAttribute('aria-hidden', 'true');
-        holds.set(el, { n: 1, prevHidden });
+        holds.set(el, { n: 1, prevHidden, ownsInert: false });
       }
       mine.push(el);
     }
+    // WD-1561: inert 는 Blink 에서 계산 스타일이라 클릭 프레임에 걸면 본문 전체 재계산(~180ms@4x)이 첫 페인트 앞에 끼어든다.
+    // aria-hidden·참조 수는 위처럼 동기로 걸어 접근성 트리에서는 바로 숨기고, inert 만 다음 페인트 뒤로 미룬다.
+    // 포커스는 Radix FocusScope 가 이미 가두므로 한 프레임 늦어도 새지 않는다.
+    // 미룬 사이 다른 곳이 먼저 inert 를 걸었으면(ownsInert=false 로 둔다) 그 요소는 건드리지도 풀지도 않는다.
+    const cancel = afterNextPaint(() => {
+      for (const el of mine) {
+        const held = holds.get(el);
+        if (!held || held.ownsInert) continue; // 이미 풀렸거나 다른 모달 예약이 먼저 걸었다
+        if (el.hasAttribute('inert')) continue;
+        el.setAttribute('inert', '');
+        held.ownsInert = true;
+      }
+    });
     return () => {
+      cancel(); // 걸리기 전에 닫히면 예약을 취소해 inert 가 뒤늦게 남지 않게 한다(WD-1561)
       for (const el of mine) {
         const held = holds.get(el);
         if (!held) continue; // reset 이 먼저 비운 경우
         held.n -= 1;
         if (held.n === 0) {
           holds.delete(el);
-          release(el, held.prevHidden);
+          release(el, held.prevHidden, held.ownsInert);
         }
       }
     };

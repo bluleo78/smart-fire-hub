@@ -352,6 +352,26 @@
   * {
     @apply border-border outline-ring;
   }
+  /* WD-1561: Radix 오버레이(Select·DropdownMenu·Popover modal·Dialog)는 열려 있는 동안 body 에
+     인라인 pointer-events:none 을 건다. pointer-events 는 상속 속성이라 body 값이 바뀌면 #root 아래
+     전체 서브트리의 스타일이 다시 계산되어(4x CPU 에서 수백 ms) INP 를 해친다.
+     #root 에서 auto 로 상속을 끊으면 재계산이 body 와 #root 까지로 줄어든다. */
+  #root {
+    pointer-events: auto;
+  }
+  /* WD-1561: 상속을 끊으면 열린 메뉴 바깥 누름이 아래 요소에 그대로 닿아 버튼이 눌린다(지금은 body 의 none 에
+     막혀 메뉴만 닫힘). 같은 동작을 지키려 body 에 인라인 pointer-events:none 이 있는 동안만 투명 덮개로
+     화면을 덮어 바깥 누름을 받는다 — Radix 는 이 누름을 pointerdown-outside 로 받아 메뉴를 닫는다.
+     z-index 50 은 사이드바(z-50)와 같아 트리 순서로 겹침이 정해진다 — #root::after 는 #root 안에서 사이드바 뒤에
+     오므로 사이드바를 덮고(사이드바 링크 누름도 막힘), body 끝에 붙는 Radix 포털(z-50)은 그보다 뒤라 덮개 위에 남는다.
+     선택자는 브라우저가 인라인 style 을 직렬화한 꼴(`pointer-events: none;`)에 기댄다 — Chromium·Firefox·WebKit 모두 이 꼴이다. */
+  body[style*="pointer-events: none"] > #root::after {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    pointer-events: auto;
+  }
   /* WD-755: 목록 행 사이 선은 외곽(border)보다 옅은 divider — divide-y·divide-x 의 기본 색.
      Tailwind v4 의 divide-y 는 자식의 border-bottom, divide-x 는 border-inline-end 만 그리므로(reverse 를 안 쓸 때) 그 쪽 색만 바꾼다 —
      자식이 스스로 그린 다른 쪽 외곽(border-t·border-l 등)은 border 단계로 남는다.

@@ -34,6 +34,8 @@ interface BuildResult {
   entryStaticFiles: string[]
   /** 이름이 prefix 로 시작하는 .js 청크 파일명(없으면 undefined) */
   chunk(prefix: string): string | undefined
+  /** assets 아래 .css 파일명 전부 */
+  cssFiles: string[]
   read(name: string): string
 }
 
@@ -84,6 +86,7 @@ function buildOnce(): Promise<BuildResult> {
         indexHtml,
         entryStaticFiles: collectStaticFiles(manifest, 'index.html'),
         chunk: (prefix: string) => assets.find((a) => a.startsWith(`${prefix}-`) && a.endsWith('.js')),
+        cssFiles: assets.filter((a) => a.endsWith('.css')),
         read: (name: string) => readFileSync(path.join(dir, 'assets', name), 'utf8'),
       }
     })()
@@ -117,6 +120,16 @@ describe('운영 빌드 vendor 청크', { timeout: BUILD_TIMEOUT }, () => {
     const xyflow = chunk('vendor-xyflow')
     expect(xyflow).toBeDefined()
     expect(read(xyflow!)).not.toContain('react.transitional.element')
+  })
+
+  // WD-1561: prose-sibling-selectors 플러그인이 운영 CSS 의 typography 형제 규칙(:where(h2 + *))을
+  // :where(h2 + :not(body > *)) 로 바꿨는지 실제 산출물로 지킨다 — typography 버전이 올라 선택자 꼴이 바뀌거나
+  // 플러그인 순서가 바뀌어 조용히 빠지면(대화상자 열기 때 body 전체 형제 무효화가 되살아남) 여기서 깨진다.
+  it('운영 CSS 의 typography 형제 규칙은 body 자식을 겨누지 않는다 (WD-1561)', async () => {
+    const { cssFiles, read } = await buildOnce()
+    const css = cssFiles.map((f) => read(f)).join('\n')
+    expect(css).toMatch(/\.prose :where\(h2 ?\+ ?:not\(body ?> ?\*\)\)/)
+    expect(css).not.toMatch(/\.prose(?:-[\w-]+)? :where\([^()]*\+ ?\*\)/)
   })
 
   it('라이브러리 청크는 계속 만들어진다(쓰는 화면에서 받는다)', async () => {
