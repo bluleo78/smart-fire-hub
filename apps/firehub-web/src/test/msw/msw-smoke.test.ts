@@ -14,6 +14,13 @@ import { createTestQueryClient } from '../renderScreen';
 import { authHandlers } from './baseHandlers';
 import { server, settle, startMswServer, unhandledRequests } from './server';
 
+/** 끝나지 않는 핸들러 — settle 의 상한 동작을 보는 시험이 쓴다(WD-1562). */
+const neverHandler = (path: string) =>
+  http.get(path, async () => {
+    await new Promise(() => {});
+    return HttpResponse.json({});
+  });
+
 describe('MSW 관문', () => {
   beforeAll(() => startMswServer());
 
@@ -68,7 +75,7 @@ describe('MSW 관문', () => {
   it('settle 은 등록된 QueryClient 의 진행 중 쿼리를 취소하고 캐시를 비운다 (리뷰 후속)', async () => {
     server.use(
       http.get('/api/v1/slow', async () => {
-        await delay(5_000);
+        await delay(300);
         return HttpResponse.json({ ok: true });
       }),
     );
@@ -79,7 +86,12 @@ describe('MSW 관문', () => {
         () => 'resolved',
         (e: unknown) => (e as { constructor: { name: string } }).constructor.name,
       );
+    const t = Date.now();
     await settle();
+    // 취소된 요청도 핸들러(300ms)가 끝날 때까지 기다린다(MSW 가 끊김을 보지 않는다, WD-1562) — 하한으로 보이고, 상한(2000ms) 안에 끝난다
+    const elapsed = Date.now() - t;
+    expect(elapsed).toBeGreaterThanOrEqual(250);
+    expect(elapsed).toBeLessThan(2000);
     expect(await outcome).toBe('CancelledError');
     expect(qc.getQueryCache().getAll()).toHaveLength(0);
   });
@@ -91,6 +103,68 @@ describe('MSW 관문', () => {
       .catch(() => {});
     await settle();
     expect(unhandledRequests.splice(0)).toEqual(['GET /api/v1/no-handler-query']);
+  });
+
+  it('settle 은 지연 응답 핸들러로 나간 요청이 끝날 때까지 기다린다 (WD-1562)', async () => {
+    server.use(
+      http.get('/api/v1/late-ok', async () => {
+        await delay(80);
+        return HttpResponse.json({ ok: true });
+      }),
+    );
+    let done = false;
+    void client.get('/late-ok').then(() => {
+      done = true;
+    });
+    await settle();
+    expect(done).toBe(true);
+  });
+
+  it('settle 은 끝나지 않는 핸들러가 있어도 상한 안에 끝난다 (WD-1562)', async () => {
+    server.use(neverHandler('/api/v1/never'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      void client.get('/never').catch(() => {});
+      const t = Date.now();
+      await settle(200);
+      const elapsed = Date.now() - t;
+      expect(elapsed).toBeGreaterThanOrEqual(150);
+      expect(elapsed).toBeLessThan(1500);
+      // 버린 요청을 알려 늦은 거절의 원인을 찾을 수 있게 한다
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('GET /api/v1/never'));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('핸들러가 던진 요청은 상한까지 기다리지 않는다 (WD-1562 리뷰)', async () => {
+    server.use(
+      http.get('/api/v1/throws', () => {
+        throw new Error('핸들러 오류');
+      }),
+    );
+    void client.get('/throws').catch(() => {});
+    const t = Date.now();
+    await settle(1000);
+    expect(Date.now() - t).toBeLessThan(500);
+  });
+
+  it('가짜 타이머가 켜진 채 끝나지 않는 요청이 있어도 settle 이 상한 안에 끝난다 (WD-1562 리뷰)', async () => {
+    server.use(neverHandler('/api/v1/never-fake'));
+    // 가짜 타이머가 Date 를 바꾸기 전에 진짜 시계를 잡아 둔다 — 멈춤이 시험 시간 초과가 아니라 단언 실패로 드러나게
+    const realNow = Date.now;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.useFakeTimers();
+    try {
+      void client.get('/never-fake').catch(() => {});
+      await vi.advanceTimersByTimeAsync(0);
+      const t = realNow();
+      await settle(200);
+      expect(realNow() - t).toBeLessThan(1500);
+    } finally {
+      vi.useRealTimers();
+      warn.mockRestore();
+    }
   });
 
   it('가짜 타이머가 켜진 채여도 settle 이 끝난다 (리뷰 후속)', async () => {

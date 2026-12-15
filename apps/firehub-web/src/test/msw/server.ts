@@ -41,23 +41,70 @@ const realSetTimeout = globalThis.setTimeout;
 const flushMacrotask = () => new Promise<void>((resolve) => realSetTimeout(resolve, 0));
 
 /**
+ * MSW 가 받았지만 아직 응답하지 않은 요청 — id → Request(WD-1562).
+ * settle() 이 끝나기 전에 응답이 환경 해체 뒤로 밀리면 MSW 가 XHR 이벤트를 만들다 ProgressEvent 가 없어 처리 안 된 거절이 난다.
+ * Request 를 그대로 두고, 상한을 넘겨 버릴 때만 "GET /api/v1/…" 로 만든다(요청마다 URL 을 파싱하지 않게).
+ */
+const inflightRequests = new Map<string, Request>();
+
+/** 진행 중 요청을 기다리며 확인하는 간격(실제 시간). */
+const TICK_MS = 10;
+
+server.events.on('request:start', ({ request, requestId }) => {
+  inflightRequests.set(requestId, request);
+});
+// 끝난 요청을 뺀다. 끊긴 요청도 request:end 까지 남긴다 — MSW 는 XHR abort 를 보지 않고 핸들러가 끝나면 응답 이벤트를 만든다
+// (환경 해체 뒤면 같은 ReferenceError). 핸들러가 던지면 MSW 는 request:end 없이 unhandledException 만 내므로 거기서도 뺀다.
+const dropInflight = ({ requestId }: { requestId: string }) => {
+  inflightRequests.delete(requestId);
+};
+server.events.on('request:end', dropInflight);
+server.events.on('unhandledException', dropInflight);
+
+/**
+ * 진행 중 요청이 빌 때까지 진짜 타이머로 기다린 뒤 응답 이벤트 전달까지 흘린다. 진행 중 요청이 없으면 바로 돌아온다.
+ * 상한은 Date.now() 가 아니라 진짜 setTimeout 틱 횟수로 센다 — 시험이 vi.useFakeTimers() 를 켠 채 끝나면 Date 도 가짜라
+ * 시각 비교 루프가 끝나지 않기 때문이다.
+ */
+async function drainInflight(maxWaitMs: number): Promise<void> {
+  if (inflightRequests.size === 0) return;
+  for (let tick = 0; tick < Math.ceil(maxWaitMs / TICK_MS) && inflightRequests.size > 0; tick += 1) {
+    await new Promise<void>((resolve) => realSetTimeout(resolve, TICK_MS));
+  }
+  if (inflightRequests.size > 0) {
+    // 풀지 않은 gate·끝나지 않는 핸들러 같은 의도된 미응답은 다음 시험의 settle 까지 끌고 가지 않는다.
+    // 다만 상한보다 늦게라도 끝나는 핸들러는 환경 해체 뒤 같은 거절을 낼 수 있으니, 원인을 찾을 수 있게 버린 요청을 알린다.
+    const dropped = [...inflightRequests.values()].map((r) => `${r.method} ${new URL(r.url).pathname}`);
+    console.warn(`[msw settle] ${maxWaitMs}ms 안에 끝나지 않은 요청을 기다리지 않고 넘어갑니다: ${dropped.join(', ')}`);
+    inflightRequests.clear();
+  }
+  // request:end 는 MSW 가 응답을 돌려주기 직전에 나고, XHR 의 load·loadend 이벤트는 그 뒤 respondWith 안의 await(본문 길이 계산·스트림 읽기)를
+  // 지나서 나간다. 그래서 매크로태스크를 몇 번 더 흘려 이벤트 전달까지 끝낸다.
+  for (let i = 0; i < 3; i += 1) await flushMacrotask();
+}
+
+/**
  * 테스트가 남긴 요청을 마무리한다(WD-1429 리뷰 후속).
  * cleanup() 뒤에도 lazy 라우트·refetchOnMount·재연결 요청이 늦게 나가면, 미처리 목록을 바로 읽을 때 놓쳤다가
  * 다음(무관한) 테스트에서 실패로 터진다. 그래서
  *  1) 매크로태스크 한 번을 먼저 흘려 이미 나간 요청이 마지막 받이에 닿아 기록되게 하고
  *     (먼저 취소하면 요청이 받이에 닿기 전에 끊겨 누출이 숨는다),
  *  2) 진행 중 쿼리를 취소·비워 그 뒤로 새 요청이 나가지 않게 한 다음
- *  3) 한 번 더 흘려 취소 처리까지 끝낸 뒤 afterEach 가 목록을 읽게 한다.
+ *  3) 진행 중 MSW 요청이 끝날 때까지(상한 maxWaitMs, 실제 시간) 기다린 뒤 한 번 더 흘려 취소 처리까지 끝내고
+ *     afterEach 가 목록을 읽게 한다. 진행 중 MSW 요청 대기(WD-1562) 이유: 환경 해체 뒤 늦게 온 응답을 MSW 가 이벤트로
+ *     바꾸다 전역 ProgressEvent 가 없어 ReferenceError(처리 안 된 거절)가 나기 때문이다.
  */
-export async function settle(): Promise<void> {
+export async function settle(maxWaitMs = 2000): Promise<void> {
   await flushMacrotask();
   const clients = [...trackedClients];
   trackedClients.clear();
   // 등록된 클라이언트가 없으면(대부분의 단위 시험) 취소할 것도 없으니 두 번째 흘림을 건너뛴다.
-  if (clients.length === 0) return;
-  await Promise.all(clients.map((c) => c.cancelQueries()));
-  for (const c of clients) c.clear();
-  await flushMacrotask();
+  if (clients.length > 0) {
+    await Promise.all(clients.map((c) => c.cancelQueries()));
+    for (const c of clients) c.clear();
+    await flushMacrotask();
+  }
+  await drainInflight(maxWaitMs);
 }
 
 /** 서버를 한 번만 켠다(워커 하나당 한 번). 미처리 요청은 unhandledFallback 이 모으고 막는다. */
