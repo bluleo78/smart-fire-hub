@@ -3,6 +3,7 @@ import type { Page } from '@playwright/test';
 import { createPipelineDetail, createStep } from '../../factories/pipeline.factory';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
+import { waitFrames, waitTwoFrames } from '../../fixtures/frames';
 import { grantPipelinePermissions, setupPipelineEditorMocks } from '../../fixtures/pipeline.fixture';
 import { markReusedPageDirty } from '../../fixtures/reuse-app';
 
@@ -37,7 +38,7 @@ async function openEditor(page: Page) {
 async function waitForPanelCaughtUp(page: Page) {
   await expect(page.getByTestId('step-config-panel-region')).not.toHaveAttribute('aria-busy', 'true');
   await expect(page.locator('#step-name')).toBeVisible();
-  await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+  await waitTwoFrames(page);
 }
 
 const edge = (page: Page, i: number) => page.locator('.react-flow__edge').nth(i);
@@ -108,7 +109,7 @@ async function blockDefault(page: Page, key: 'Enter' | 'Space') {
   }, key);
 }
 
-test.describe('연결선 아이콘 버튼 키보드 (WD-1009)', () => {
+test.describe('연결선 아이콘 버튼 키보드 (WD-1009)', { tag: ['@input'] }, () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await grantPipelinePermissions(page);
   });
@@ -357,7 +358,7 @@ test.describe('연결선 아이콘 버튼 키보드 (WD-1009)', () => {
     await expect(page.locator('#step-name')).toBeFocused();
     // 예약이 있었다면 초점 재시도 상한(30프레임 ≈0.5초) 안에 초점이 새 노드로 옮겨 이 초점을 빼앗았을 것 —
     // 창을 두고 다시 확인해 "아직 안 옮겨간 것뿐" 인 경우와 가른다(WD-1034)
-    await page.waitForTimeout(700);
+    await waitFrames(page, 45);
     await expect(page.locator('#step-name')).toBeFocused();
     const activeSide = await page.evaluate(() => {
       const owner = document.activeElement?.closest('.react-flow__node, .react-flow__edge');
@@ -390,7 +391,7 @@ test.describe('연결선 아이콘 버튼 키보드 (WD-1009)', () => {
   });
 });
 
-test.describe('「다음 스텝 추가」 버튼 키보드 (WD-1030)', () => {
+test.describe('「다음 스텝 추가」 버튼 키보드 (WD-1030)', { tag: ['@input'] }, () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await grantPipelinePermissions(page);
   });

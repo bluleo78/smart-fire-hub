@@ -33,7 +33,7 @@ async function gotoEditMode(page: Page) {
   await expect(page.locator('.react-flow__edge')).toHaveCount(1);
 }
 
-test.describe('파이프라인 캔버스 — 노드 Enter/Space (WD-1046)', () => {
+test.describe('파이프라인 캔버스 — 노드 Enter/Space (WD-1046)', { tag: ['@input', '@layout'] }, () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await grantPipelinePermissions(page);
     await setupPipelineEditorMocks(page, 1);
@@ -261,7 +261,7 @@ async function pressAndDragBy80x50(page: Page, node: Locator) {
   await page.mouse.move(sx + 80, sy + 50, { steps: 5 });
 }
 
-test.describe('WD-1057 끄는 동안 노드가 포인터를 따라간다', () => {
+test.describe('WD-1057 끄는 동안 노드가 포인터를 따라간다', { tag: ['@input', '@layout'] }, () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await grantPipelinePermissions(page);
     await setupPipelineEditorMocks(page, 1);

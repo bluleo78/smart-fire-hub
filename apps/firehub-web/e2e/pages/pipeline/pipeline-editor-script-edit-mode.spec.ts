@@ -5,6 +5,8 @@
  * 과거에는 updateListener 가 마운트 시점의 readOnly=true 를 클로저로 붙잡아,
  * 수정 모드로 바꾼 뒤 타이핑해도 onChange 가 호출되지 않고 저장 시 옛 스크립트가 나갔다.
  * 이 테스트는 실제 CodeMirror 에 타이핑해 "입력 → 편집 상태 → 저장 payload" 전체 경로를 검증한다.
+ * 보기 모드의 contenteditable=false·접근 이름(aria-label)·수정 전환 뒤 contenteditable=true 는 vitest 로 옮겼다
+ * (src/pages/pipeline/PipelineEditorPage.script-step.test.tsx, WD-1439) — 여기는 실제 입력이 필요한 것만 남긴다(@input).
  */
 
 import { createPipelineDetail, createStep } from '../../factories/pipeline.factory';
@@ -30,7 +32,7 @@ test.describe('파이프라인 상세 — 스텝 패널을 연 뒤 수정 모드
   });
 
   for (const scriptType of ['SQL', 'PYTHON'] as const) {
-    test(`${scriptType} 스텝: 보기 모드에서 패널을 열고 수정으로 바꿔 입력한 스크립트가 저장 payload 에 담긴다`, async ({
+    test(`${scriptType} 스텝: 보기 모드에서 패널을 열고 수정으로 바꿔 입력한 스크립트가 저장 payload 에 담긴다`, { tag: ['@input'] }, async ({
       authenticatedPage: page,
     }) => {
       const original = scriptType === 'SQL' ? 'SELECT code FROM src' : 'print("hi")';
@@ -44,8 +46,6 @@ test.describe('파이프라인 상세 — 스텝 패널을 연 뒤 수정 모드
       await page.locator('.react-flow__node').first().click();
       const editor = page.locator('.cm-content');
       await expect(editor).toHaveAttribute('contenteditable', 'false');
-      // WD-420: 코드 편집 칸에 스텝 유형을 담은 접근 가능한 이름이 있다.
-      await expect(editor).toHaveAttribute('aria-label', scriptType === 'SQL' ? 'SQL 스크립트 편집' : 'Python 스크립트 편집');
 
       // 2) 패널을 연 채로 수정 모드 전환 — 에디터는 재마운트되지 않고 편집 가능해진다
       await page.getByRole('button', { name: '수정' }).click();

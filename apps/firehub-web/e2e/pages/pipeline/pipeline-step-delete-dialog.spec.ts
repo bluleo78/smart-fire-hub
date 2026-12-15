@@ -6,6 +6,9 @@
  * Backspace·Delete 가 선택된 연결선을 지우고, 배경 클릭이 스텝을 선택하는 사고가 있었다.
  * 창을 캔버스 div 의 형제로 옮긴 뒤에는 이 이벤트들이 캔버스에 닿지 않아야 한다.
  *
+ * 취소 뒤 다른 스텝 삭제·모두 지운 뒤 다시 추가는 vitest(PipelineEditorPage.step-delete.test.tsx), 저장 중 X 없음은
+ * PipelineEditorPage.save.test.tsx(WD-953)로 옮겼다. 여기에는 키보드·포커스·배경 클릭(@input)만 남긴다.
+ *
  * 픽스처: 「데이터 추출」 → 「데이터 변환」 연결 1개(createPipelineDetail 기본값).
  */
 import type { Page } from '@playwright/test';
@@ -71,16 +74,7 @@ async function expectCanvasUntouched(page: Page) {
   await check();
 }
 
-/** 순서를 시간이 아니라 약속으로 정하기 위한 문 — release() 를 부를 때까지 promise 가 기다린다 */
-function createGate() {
-  let release!: () => void;
-  const promise = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  return { promise, release };
-}
-
-test.describe('파이프라인 편집기 — 스텝 삭제 확인 창 (WD-952)', () => {
+test.describe('파이프라인 편집기 — 스텝 삭제 확인 창 (WD-952)', { tag: '@input' }, () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await grantPipelinePermissions(page);
   });
@@ -167,68 +161,10 @@ test.describe('파이프라인 편집기 — 스텝 삭제 확인 창 (WD-952)',
     await expect(page.locator('#step-name')).toHaveValue('데이터 추출');
   });
 
-  test('취소한 뒤 다른 스텝을 삭제하면 처음 눌렀던 스텝이 아니라 새로 누른 스텝이 지워진다', async ({ authenticatedPage: page }) => {
-    await openEditor(page);
-    await openDeleteDialog(page, '데이터 변환');
-    await dialogButton(page, '취소').click();
-    await expect(page.getByRole('alertdialog')).toHaveCount(0);
-
-    await openDeleteDialog(page, '데이터 추출');
-    await dialogButton(page, '삭제').click();
-
-    await expect(page.getByRole('alertdialog')).toHaveCount(0);
-    await expect(page.locator('.react-flow__node')).toHaveCount(1);
-    await expect(page.locator('.react-flow__node').first()).toContainText('데이터 변환');
-  });
-
-  test('스텝을 모두 지운 뒤 다시 추가해도 확인 창이 남지 않는다', async ({ authenticatedPage: page }) => {
-    await openEditor(page);
-    for (const name of ['데이터 변환', '데이터 추출']) {
-      await openDeleteDialog(page, name);
-      await dialogButton(page, '삭제').click();
-      await expect(page.getByRole('alertdialog')).toHaveCount(0);
-    }
-    await expect(page.getByText('첫 번째 스텝을 추가하세요')).toBeVisible();
-
-    await page.getByRole('button', { name: '스텝 추가' }).click();
-
-    await expect(page.locator('.react-flow__node')).toHaveCount(1);
-    await expect(page.getByRole('alertdialog')).toHaveCount(0);
-  });
-
-  // 저장 중에는 편집이 잠겨(WD-953) 노드 X 가 없으므로 삭제 창을 열 수 없다 — 열린 채 저장이 끝나는 경주 자체가 사라졌다
-  test('저장이 도는 동안에는 스텝 삭제 버튼이 없어 삭제 창을 열 수 없다 (WD-953)', async ({ authenticatedPage: page }) => {
-    await setupPipelineEditorMocks(page, 1);
-    const putStarted = createGate();
-    const releasePut = createGate();
-    await page.route(
-      (url) => url.pathname === '/api/v1/pipelines/1',
-      async (route) => {
-        if (route.request().method() !== 'PUT') return route.fallback();
-        putStarted.release();
-        await releasePut.promise;
-        return route.fulfill({ json: { updatedAt: '2025-01-01T00:00:00Z' } });
-      },
-    );
-    await page.goto('/pipelines/1');
-    await page.getByRole('button', { name: '수정' }).click();
-    await expect(page.locator('.react-flow__node')).toHaveCount(2);
-    await page.locator('header input').first().fill('바뀐 이름');
-    // 저장 전에 노드 X 가 있었음을 먼저 보아 '없음' 단언이 헛통과하지 않게 한다
-    await page.locator('.react-flow__node').first().hover();
-    await expect(page.getByRole('button', { name: '스텝 삭제' }).first()).toBeVisible();
-    await page.getByRole('button', { name: '저장', exact: true }).click();
-    await putStarted.promise;
-
-    await expect(page.getByRole('button', { name: '스텝 삭제' })).toHaveCount(0);
-    await expect(page.getByRole('alertdialog')).toHaveCount(0);
-    releasePut.release();
-    await expect(page.getByRole('button', { name: '수정' })).toBeVisible();
-  });
 });
 
 // X 버튼에서 누른 Enter·Space 가 React Flow NodeWrapper 의 키 선택 처리로 번지면 노드가 선택되며 연결선 선택이 풀린다
-test.describe('파이프라인 편집기 — 스텝 X 버튼 키보드 (WD-955)', () => {
+test.describe('파이프라인 편집기 — 스텝 X 버튼 키보드 (WD-955)', { tag: '@input' }, () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await grantPipelinePermissions(page);
   });

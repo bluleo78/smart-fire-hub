@@ -11,7 +11,7 @@ import { createPageResponse, mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { clickToolbarAddStep, grantPipelinePermissions, setupPipelineEditorMocks } from '../../fixtures/pipeline.fixture';
 
-test.describe('파이프라인 에디터 — 스텝 추가 후 포커스 (WD-545)', () => {
+test.describe('파이프라인 에디터 — 스텝 추가 후 포커스 (WD-545)', { tag: ['@input'] }, () => {
   // 수정·추가 버튼은 권한이 있을 때만 보인다(WD-219) — 모든 파이프라인 권한을 준다.
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await grantPipelinePermissions(page);
