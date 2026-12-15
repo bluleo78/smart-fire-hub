@@ -7,6 +7,7 @@ import static org.jooq.impl.DSL.name;
 import static org.jooq.impl.DSL.table;
 
 import com.smartfirehub.ontology.dto.OntologySummary;
+import com.smartfirehub.ontology.exception.OntologyNotFoundException;
 import com.smartfirehub.ontology.repository.OntologyRepository;
 import com.smartfirehub.ontology.service.OntologyService;
 import com.smartfirehub.support.IntegrationTestBase;
@@ -74,7 +75,7 @@ class OntologyDeleteTest extends IntegrationTestBase {
     long id = given("삭제 테스트 draft", "draft");
     service.deleteOntology(id);
     assertThatThrownBy(() -> repository.findStatusById(id))
-        .isInstanceOf(IllegalArgumentException.class);
+        .isInstanceOf(OntologyNotFoundException.class);
     createdId = null; // 이미 삭제됨
   }
 
@@ -84,7 +85,7 @@ class OntologyDeleteTest extends IntegrationTestBase {
     long id = given("삭제 테스트 active", "active");
     service.deleteOntology(id);
     assertThatThrownBy(() -> repository.findStatusById(id))
-        .isInstanceOf(IllegalArgumentException.class);
+        .isInstanceOf(OntologyNotFoundException.class);
     createdId = null;
   }
 

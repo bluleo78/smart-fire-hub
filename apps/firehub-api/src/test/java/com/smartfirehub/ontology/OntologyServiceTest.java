@@ -17,6 +17,7 @@ import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.ontology.dto.GraphAccessResponse;
 import com.smartfirehub.ontology.dto.GraphResponse;
 import com.smartfirehub.ontology.dto.OntologyResponse;
+import com.smartfirehub.ontology.exception.OntologyNotFoundException;
 import com.smartfirehub.ontology.graphread.GraphReadGate;
 import com.smartfirehub.ontology.repository.GraphOntologySourceRepository;
 import com.smartfirehub.ontology.repository.OntologyRepository;
@@ -292,7 +293,9 @@ class OntologyServiceTest {
   void getGraph_는_내_테넌트에_없는_온톨로지_id면_ai_agent_를_호출하지_않고_거부한다() {
     when(repository.existsById(999L)).thenReturn(false); // RLS 로 안 보임 == 없음
 
-    assertThatThrownBy(() -> service.getGraph(999L)).isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> service.getGraph(999L))
+        .isInstanceOf(OntologyNotFoundException.class)
+        .hasMessage("존재하지 않는 온톨로지입니다: 999");
 
     assertThat(server.getRequestCount()).isZero();
   }
@@ -767,11 +770,11 @@ class OntologyServiceTest {
 
   // Review Focus 4: 없는 온톨로지는 출처도 없어 게이트가 true 를 준다 — 존재 확인이 먼저여야 한다.
   @Test
-  void getGraphAccess_는_내_테넌트에_없는_온톨로지면_400_이고_판정하지_않는다() {
+  void getGraphAccess_는_내_테넌트에_없는_온톨로지면_404_이고_판정하지_않는다() {
     when(repository.existsById(999L)).thenReturn(false);
 
     assertThatThrownBy(() -> service.getGraphAccess(999L))
-        .isInstanceOf(IllegalArgumentException.class);
+        .isInstanceOf(OntologyNotFoundException.class);
     verify(gate, never()).canRead(999L);
   }
 

@@ -11,6 +11,7 @@ import com.smartfirehub.ontology.dto.GraphAccessResponse;
 import com.smartfirehub.ontology.dto.GraphResponse;
 import com.smartfirehub.ontology.dto.OntologyResponse;
 import com.smartfirehub.ontology.dto.OntologySummary;
+import com.smartfirehub.ontology.exception.OntologyNotFoundException;
 import com.smartfirehub.ontology.graphread.GraphReadGate;
 import com.smartfirehub.ontology.repository.GraphOntologySourceRepository;
 import com.smartfirehub.ontology.repository.OntologyRepository;
@@ -242,7 +243,7 @@ public class OntologyService {
     // (잠금 없이 읽으면 삭제 전 스냅샷으로 통과해 타입 0개 active 가 된다). FOR SHARE 가 아닌 이유: 같은 행을
     // 곧 UPDATE 하므로 공유→배타 승격 교착이 난다. 온톨로지 행만 잠가 잠금 순서 규약(온톨로지 → 데이터셋 → 매핑)을
     // 지킨다. @Transactional 이 없으면 잠금이 문장 직후 풀리고, 이 호출 앞에 다른 조회를 두면 잠금 전 스냅샷을 쓰게 된다.
-    // 존재하지 않는 id는 여기서 400으로 떨어진다.
+    // 존재하지 않는 id는 여기서 404(OntologyNotFoundException)로 떨어진다.
     String current = ontologyRepository.lockAndFindStatus(ontologyId);
     if (target.equals(current)) {
       return; // 멱등 — 같은 상태로의 요청은 성공으로 흘려보낸다.
@@ -318,7 +319,7 @@ public class OntologyService {
   // WD-1419: @Transactional — 잠금(lockAndFindStatus)과 참조 수 확인·삭제가 한 트랜잭션이어야 잠금이 삭제까지 이어진다.
   @Transactional
   public void deleteOntology(long ontologyId) {
-    // 존재 확인 + 행 잠금(NO KEY UPDATE) — 없으면 400(IllegalArgumentException)으로 떨어진다.
+    // 존재 확인 + 행 잠금(NO KEY UPDATE) — 없으면 404(OntologyNotFoundException)로 떨어진다.
     // 잠그는 이유: 참조 수를 센 뒤 바인딩이 끼어들면 DELETE 의 ON DELETE CASCADE 가 그 바인딩을
     // 조용히 지운다. 바인딩(DatasetOntologyService.bind)의 FOR SHARE 와 충돌시켜 직렬화하면,
     // 먼저 커밋된 바인딩은 아래 countReferences 가 세어 거부하고 나중 바인딩은 삭제 뒤 400 으로 끝난다.
@@ -438,13 +439,11 @@ public class OntologyService {
   //  내려갔고, 온톨로지가 없는 테넌트는 그 필터마저 건너뛰어 남의 그래프가 렌더됐다.)
   public GraphResponse getGraph(long ontologyId) {
     // 다른 테넌트의 온톨로지는 RLS 때문에 애초에 보이지 않아 "존재하지 않음"과 같은 응답이 된다 —
-    // 존재 여부로 남의 테넌트 구성을 떠보는 것(열거)도 함께 막힌다. 404 대신 400 인 것은 findById 와
-    // 동일한 기존 규약(전역 핸들러가 IllegalArgumentException → 400)을 따른 것이다.
-    if (!ontologyRepository.existsById(ontologyId)) {
-      throw new IllegalArgumentException("존재하지 않는 온톨로지입니다: " + ontologyId);
-    }
+    // 존재 여부로 남의 테넌트 구성을 떠보는 것(열거)도 함께 막힌다. 없음과 내 것 아님이 같은 404 이며,
+    // findById 와 같은 OntologyNotFoundException(전역 핸들러가 404 로 번역)을 던진다.
+    requireExists(ontologyId);
     // WD-28 읽기 게이트 — 존재 확인 **뒤에** 둔다. 없는 온톨로지는 출처도 없어 게이트가 true 를 주므로,
-    // 순서가 바뀌면 "없음(400)"이 "읽기 가능"으로 새어 나간다. 막히면 ai-agent 를 부르지 않는다.
+    // 순서가 바뀌면 "없음(404)"이 "읽기 가능"으로 새어 나간다. 막히면 ai-agent 를 부르지 않는다.
     // ai-agent 도 같은 판정을 다시 한다(이중 방어).
     if (!graphReadGate.canRead(ontologyId)) {
       throw graphReadRestricted();
@@ -478,6 +477,14 @@ public class OntologyService {
     }
   }
 
+  // 경로로 지목한 온톨로지가 내 테넌트에 없으면(RLS 로 안 보이는 남의 것 포함) 404 로 끝낸다(WD-1565) — 그래프·판정 경로가
+  // 같은 검사를 한 곳에서 쓰게 해, 다음 호출부가 IllegalArgumentException(400)을 다시 쓰는 일이 없게 한다.
+  private void requireExists(long ontologyId) {
+    if (!ontologyRepository.existsById(ontologyId)) {
+      throw new OntologyNotFoundException(ontologyId);
+    }
+  }
+
   // ai-agent 호출 실패를 사내 문구의 502 로 바꾼다 — 원문은 로그로, 원인 예외는 cause 로 보존한다.
   private ExternalServiceException graphReadFailed(long ontologyId, RuntimeException e) {
     if (e instanceof WebClientException) {
@@ -497,12 +504,10 @@ public class OntologyService {
 
   /**
    * 이 온톨로지 그래프를 현재 사용자가 읽을 수 있는지(WD-28) — ai-agent 해소 함수가 X-On-Behalf-Of 로 묻는다. 없는·남의 온톨로지는
-   * getGraph 와 같은 400 이다(판정 결과로 존재 여부를 떠볼 수 없게).
+   * getGraph 와 같은 404 이다(판정 결과로 존재 여부를 떠볼 수 없게).
    */
   public GraphAccessResponse getGraphAccess(long ontologyId) {
-    if (!ontologyRepository.existsById(ontologyId)) {
-      throw new IllegalArgumentException("존재하지 않는 온톨로지입니다: " + ontologyId);
-    }
+    requireExists(ontologyId);
     boolean readable = graphReadGate.canRead(ontologyId);
     if (readable) {
       // ai-agent 는 이 판정 뒤 Neo4j 에서 그래프(데이터셋에서 파생된 엔티티·속성 값)를 직접 읽는다 — 스마트 작업 실행 중이면 이 온톨로지의 출처

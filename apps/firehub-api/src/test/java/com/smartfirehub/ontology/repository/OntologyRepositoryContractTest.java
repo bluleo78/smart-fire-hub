@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.within;
 import com.smartfirehub.ontology.dto.CreateOntologyRequest;
 import com.smartfirehub.ontology.dto.OntologyResponse;
 import com.smartfirehub.ontology.dto.OntologySummary;
+import com.smartfirehub.ontology.exception.OntologyNotFoundException;
 import com.smartfirehub.user.repository.TenantPairContractBase;
 import java.time.Duration;
 import java.time.Instant;
@@ -157,17 +158,21 @@ abstract class OntologyRepositoryContractTest extends TenantPairContractBase {
 
   @Test
   @DisplayName(
-      "존재하지 않는 id 는 findById·findStatusById·lockAndFindStatus·currentSchemaVersion 모두 IllegalArgumentException")
-  void 존재하지_않는_id는_IllegalArgumentException() {
+      "존재하지 않는 id 는 findById·findStatusById·lockAndFindStatus·currentSchemaVersion 모두 OntologyNotFoundException(404)")
+  void 존재하지_않는_id는_OntologyNotFoundException() {
     // 호출마다 따로 트랜잭션을 연다 — 예외가 난 트랜잭션은 롤백 전용이 되어 같은 트랜잭션의 다음 호출을 막는다.
     assertThatThrownBy(() -> inA(() -> repository().findById(999_999_999L)))
-        .isInstanceOf(IllegalArgumentException.class);
+        .isInstanceOf(OntologyNotFoundException.class)
+        .hasMessage("존재하지 않는 온톨로지입니다: 999999999");
     assertThatThrownBy(() -> inA(() -> repository().findStatusById(999_999_999L)))
-        .isInstanceOf(IllegalArgumentException.class);
+        .isInstanceOf(OntologyNotFoundException.class)
+        .hasMessage("존재하지 않는 온톨로지입니다: 999999999");
     assertThatThrownBy(() -> inA(() -> repository().lockAndFindStatus(999_999_999L)))
-        .isInstanceOf(IllegalArgumentException.class);
+        .isInstanceOf(OntologyNotFoundException.class)
+        .hasMessage("존재하지 않는 온톨로지입니다: 999999999");
     assertThatThrownBy(() -> inA(() -> repository().currentSchemaVersion(999_999_999L)))
-        .isInstanceOf(IllegalArgumentException.class);
+        .isInstanceOf(OntologyNotFoundException.class)
+        .hasMessage("존재하지 않는 온톨로지입니다: 999999999");
     assertThat(inA(() -> repository().existsById(999_999_999L))).isFalse();
   }
 
@@ -183,9 +188,9 @@ abstract class OntologyRepositoryContractTest extends TenantPairContractBase {
         .extracting(OntologySummary::id)
         .doesNotContain(id);
     assertThatThrownBy(() -> inB(() -> repository().findById(id)))
-        .isInstanceOf(IllegalArgumentException.class);
+        .isInstanceOf(OntologyNotFoundException.class);
     assertThatThrownBy(() -> inB(() -> repository().findStatusById(id)))
-        .isInstanceOf(IllegalArgumentException.class);
+        .isInstanceOf(OntologyNotFoundException.class);
     // 자기 테넌트에서는 보인다.
     assertThat(inA(() -> repository().existsById(id))).isTrue();
   }

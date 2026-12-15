@@ -60,6 +60,8 @@ public class DatasetOntologyService {
       throw new DatasetNotFoundException();
     }
     if (!ontologyRepository.existsById(ontologyId)) {
+      // WD-1565: 경로로 지목한 온톨로지가 없으면 404(OntologyNotFoundException)지만, 여기 ontologyId 는 요청 본문이
+      // 고른 연결 대상이라 「입력이 잘못됐다」 — 400 으로 둔다(URL 의 데이터셋이 없다는 404 와 헷갈리지 않게).
       throw new IllegalArgumentException("존재하지 않는 온톨로지입니다: " + ontologyId);
     }
     String status = ontologyRepository.findStatusById(ontologyId);

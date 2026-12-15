@@ -29,6 +29,7 @@ import com.smartfirehub.global.platformdb.DbErrorDetail;
 import com.smartfirehub.global.platformdb.PlatformDbErrors;
 import com.smartfirehub.notification.auth.exception.SlackWorkspaceInstallDeniedException;
 import com.smartfirehub.ontology.exception.OntologyElementNotFoundException;
+import com.smartfirehub.ontology.exception.OntologyNotFoundException;
 import com.smartfirehub.pipeline.exception.CyclicDependencyException;
 import com.smartfirehub.pipeline.exception.CyclicTriggerDependencyException;
 import com.smartfirehub.pipeline.exception.PipelineHasNoStepsException;
@@ -813,6 +814,14 @@ public class GlobalExceptionHandler {
   @ExceptionHandler(OntologyElementNotFoundException.class)
   public ResponseEntity<ErrorResponse> handleOntologyElementNotFound(
       OntologyElementNotFoundException ex, HttpServletRequest request) {
+    ErrorResponse response = buildError(HttpStatus.NOT_FOUND, ex.getMessage(), null, request);
+    return json(HttpStatus.NOT_FOUND, response);
+  }
+
+  /** 경로로 지목한 온톨로지가 없거나 RLS 로 안 보이면 404. IAE(400) 핸들러보다 가까운 타입이라 우선 선택된다. */
+  @ExceptionHandler(OntologyNotFoundException.class)
+  public ResponseEntity<ErrorResponse> handleOntologyNotFound(
+      OntologyNotFoundException ex, HttpServletRequest request) {
     ErrorResponse response = buildError(HttpStatus.NOT_FOUND, ex.getMessage(), null, request);
     return json(HttpStatus.NOT_FOUND, response);
   }

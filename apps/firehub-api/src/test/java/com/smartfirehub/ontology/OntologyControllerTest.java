@@ -3,6 +3,7 @@ package com.smartfirehub.ontology;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -12,6 +13,7 @@ import com.smartfirehub.global.security.JwtProperties;
 import com.smartfirehub.global.security.JwtTokenProvider;
 import com.smartfirehub.ontology.dto.OntologyResponse;
 import com.smartfirehub.ontology.dto.OntologySummary;
+import com.smartfirehub.ontology.exception.OntologyNotFoundException;
 import com.smartfirehub.ontology.repository.OntologyRepository;
 import com.smartfirehub.permission.service.PermissionService;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
@@ -134,6 +136,57 @@ class OntologyControllerTest extends WebMvcSliceTestBase {
         .perform(get("/api/v1/ontology/2").header("Authorization", "Bearer valid-token"))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.domain").value("판매"));
+  }
+
+  // WD-1565: 없는(또는 RLS 로 안 보이는) 온톨로지는 400 이 아니라 404 + 고정 문구다.
+  @Test
+  void 없는_온톨로지_단건조회는_404() throws Exception {
+    when(permissionService.getUserPermissions(1L)).thenReturn(Set.of("dataset:read"));
+    when(ontologyRepository.findById(999L)).thenThrow(new OntologyNotFoundException(999L));
+
+    mockMvc
+        .perform(get("/api/v1/ontology/999").header("Authorization", "Bearer valid-token"))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.message").value("존재하지 않는 온톨로지입니다: 999"));
+  }
+
+  @Test
+  void 없는_온톨로지_그래프는_404() throws Exception {
+    when(permissionService.getUserPermissions(1L)).thenReturn(Set.of("dataset:read"));
+    when(ontologyRepository.existsById(999L)).thenReturn(false);
+
+    mockMvc
+        .perform(get("/api/v1/ontology/999/graph").header("Authorization", "Bearer valid-token"))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.message").value("존재하지 않는 온톨로지입니다: 999"));
+  }
+
+  @Test
+  void 없는_온톨로지_그래프_읽기_판정은_404() throws Exception {
+    when(permissionService.getUserPermissions(1L)).thenReturn(Set.of("dataset:read"));
+    when(ontologyRepository.existsById(999L)).thenReturn(false);
+
+    mockMvc
+        .perform(
+            get("/api/v1/ontology/999/graph-access").header("Authorization", "Bearer valid-token"))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.message").value("존재하지 않는 온톨로지입니다: 999"));
+  }
+
+  // 삭제된 온톨로지의 상태 전이 — lockAndFindStatus 가 던지는 예외가 404 로 번역된다.
+  @Test
+  void 없는_온톨로지_상태전이는_404() throws Exception {
+    when(permissionService.getUserPermissions(1L)).thenReturn(Set.of("ontology:write"));
+    when(ontologyRepository.lockAndFindStatus(999L)).thenThrow(new OntologyNotFoundException(999L));
+
+    mockMvc
+        .perform(
+            patch("/api/v1/ontology/999/status")
+                .header("Authorization", "Bearer valid-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"status\":\"archived\"}"))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.message").value("존재하지 않는 온톨로지입니다: 999"));
   }
 
   // 생성 라우트 — ontology:write 권한 없으면 403(게이팅 검증).

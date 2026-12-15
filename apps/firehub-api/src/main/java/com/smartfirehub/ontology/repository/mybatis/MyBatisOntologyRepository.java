@@ -4,6 +4,7 @@ import com.smartfirehub.global.platformdb.mybatis.PlatformMyBatisRepository;
 import com.smartfirehub.ontology.dto.CreateOntologyRequest;
 import com.smartfirehub.ontology.dto.OntologyResponse;
 import com.smartfirehub.ontology.dto.OntologySummary;
+import com.smartfirehub.ontology.exception.OntologyNotFoundException;
 import com.smartfirehub.ontology.repository.OntologyRepository;
 import com.smartfirehub.ontology.repository.mybatis.OntologyRows.EntityTypeInsert;
 import com.smartfirehub.ontology.repository.mybatis.OntologyRows.EntityTypeRow;
@@ -52,9 +53,9 @@ public class MyBatisOntologyRepository implements OntologyRepository {
   @Override
   public OntologyResponse findById(long ontologyId) {
     HeadRow head = mapper.selectHead(ontologyId);
-    // 존재하지 않는(또는 다른 테넌트의) id 는 NPE→500 이 아니라 400(전역 핸들러 규약)으로 막는다.
+    // 존재하지 않는(또는 다른 테넌트의) id 는 NPE→500 이 아니라 404(OntologyNotFoundException)로 막는다.
     if (head == null) {
-      throw new IllegalArgumentException("존재하지 않는 온톨로지입니다: " + ontologyId);
+      throw new OntologyNotFoundException(ontologyId);
     }
 
     // 속성은 (타입, sort_order) 순으로 읽으므로 순차 적재만으로 타입별 순서가 보존된다.
@@ -174,7 +175,7 @@ public class MyBatisOntologyRepository implements OntologyRepository {
   public int currentSchemaVersion(long ontologyId) {
     Integer version = mapper.selectSchemaVersion(ontologyId);
     if (version == null) {
-      throw new IllegalArgumentException("존재하지 않는 온톨로지입니다: " + ontologyId);
+      throw new OntologyNotFoundException(ontologyId);
     }
     return version;
   }
@@ -230,10 +231,10 @@ public class MyBatisOntologyRepository implements OntologyRepository {
     return id;
   }
 
-  /** 상태가 없으면(행 없음) 400 으로 막는다. */
+  /** 상태가 없으면(행 없음) 404 로 막는다. */
   private static String requireStatus(String status, long ontologyId) {
     if (status == null) {
-      throw new IllegalArgumentException("존재하지 않는 온톨로지입니다: " + ontologyId);
+      throw new OntologyNotFoundException(ontologyId);
     }
     return status;
   }
