@@ -7,8 +7,8 @@ import { expect, test } from '../fixtures/auth.fixture';
  *   실효 대비가 2.0:1까지 떨어졌다. 대비 수치를 E2E에서 계산하기보다,
  *   "링 색에 알파가 다시 들어오면 실패"하는 형태가 회귀를 정확히 잡는다.
  *   (토큰 값 자체의 대비는 src/styles/design-tokens.contrast.test.ts가 담당)
- * - #369 (WCAG SC 4.1.2): 사용자 메뉴의 테마 모드 버튼 3개에 접근 가능한 이름이 없고
- *   현재 선택된 모드도 노출되지 않았다.
+ * - #369 (WCAG SC 4.1.2) 테마 모드 버튼의 이름·aria-pressed 는 DOM 속성만 보므로 vitest 로 옮겼다(WD-1440, src/components/layout/UserNav.test.tsx).
+ *   이 파일에 남은 것은 실제 CSS 계산(링 색·대비)이 필요해 happy-dom 이 잴 수 없는 시험이다.
  */
 
 /**
@@ -41,7 +41,7 @@ async function focusRing(page: import('@playwright/test').Page, selector: string
   }, selector);
 }
 
-test.describe('포커스 링 불투명도 (#368)', () => {
+test.describe('포커스 링 불투명도 (#368)', { tag: ['@layout', '@input'] }, () => {
   test('포커스 링 색이 반투명하지 않다', async ({ authenticatedPage: page }) => {
     await page.goto('/data/datasets');
 
@@ -69,61 +69,6 @@ test.describe('포커스 링 불투명도 (#368)', () => {
   });
 });
 
-test.describe('테마 모드 버튼 접근성 (#369)', () => {
-  /** 사용자 메뉴(좌하단 사용자 카드)를 연다. */
-  async function openUserMenu(page: import('@playwright/test').Page) {
-    await page.goto('/data/datasets');
-    await page.getByRole('button', { name: /테스트 사용자/ }).first().click();
-    await expect(page.getByRole('group', { name: '테마 모드' })).toBeVisible();
-  }
-
-  test('세 버튼에 접근 가능한 이름이 있다', async ({ authenticatedPage: page }) => {
-    await openUserMenu(page);
-
-    for (const name of ['라이트 모드', '다크 모드', '시스템 설정 따르기']) {
-      await expect(page.getByRole('button', { name, exact: true })).toBeVisible();
-    }
-
-    // 이름 없는 버튼이 메뉴에 남아 있지 않은지 함께 확인한다.
-    const unnamed = await page.evaluate(
-      () =>
-        [...document.querySelectorAll('[role=menu] button')].filter(
-          (b) =>
-            !(b.getAttribute('aria-label') || b.getAttribute('title') || b.textContent || '').trim()
-        ).length
-    );
-    expect(unnamed).toBe(0);
-  });
-
-  test('현재 선택된 모드가 aria-pressed로 노출되고 클릭 시 이동한다', async ({
-    authenticatedPage: page,
-  }) => {
-    await openUserMenu(page);
-
-    const light = page.getByRole('button', { name: '라이트 모드', exact: true });
-    const dark = page.getByRole('button', { name: '다크 모드', exact: true });
-    const system = page.getByRole('button', { name: '시스템 설정 따르기', exact: true });
-
-    // 정확히 하나만 선택 상태여야 한다.
-    const pressedCount = async () =>
-      (await Promise.all([light, dark, system].map((b) => b.getAttribute('aria-pressed')))).filter(
-        (v) => v === 'true'
-      ).length;
-    expect(await pressedCount()).toBe(1);
-
-    await dark.click();
-    await expect(dark).toHaveAttribute('aria-pressed', 'true');
-    await expect(light).toHaveAttribute('aria-pressed', 'false');
-    await expect(system).toHaveAttribute('aria-pressed', 'false');
-
-    // resolvedTheme이 아니라 '설정'을 반영해야 하므로, 시스템 선택 시 시스템만 눌린 상태가 된다.
-    await system.click();
-    await expect(system).toHaveAttribute('aria-pressed', 'true');
-    await expect(dark).toHaveAttribute('aria-pressed', 'false');
-    await expect(light).toHaveAttribute('aria-pressed', 'false');
-  });
-});
-
 /**
  * #372 (WCAG SC 1.4.3): 라이트 테마 변형(ocean/sunset)의 `--primary`가 배경 밝기 기준으로
  * 정해져 있어, 같은 토큰을 `bg-primary/10` 틴트 위 전경(`text-primary`)으로 재사용하는
@@ -133,7 +78,7 @@ test.describe('테마 모드 버튼 접근성 (#369)', () => {
  * 그 계산은 틴트 기준면을 가정한다. 여기서는 **실제로 그려진 픽셀**을 캔버스로 합성해
  * 브라우저가 최종 렌더한 색으로 대비를 재므로, 기준면 가정이 틀려도 회귀를 잡는다.
  */
-test.describe('틴트 위 text-primary 대비 (#372)', () => {
+test.describe('틴트 위 text-primary 대비 (#372)', { tag: '@layout' }, () => {
   /** 요소의 전경색과 부모 체인을 합성한 실제 배경색으로 WCAG 대비를 계산한다(브라우저 안에서 실행). */
   const measure = (sel: string) => {
     {
@@ -190,12 +135,20 @@ test.describe('틴트 위 text-primary 대비 (#372)', () => {
           },
           [mode, color]
         );
-        // 클래스 변경 후 스타일 재계산이 반영될 때까지 기다린다(같은 틱 계산은 이전 값이 나온다).
-        await page.waitForTimeout(200);
-
+        // 새 테마가 다 그려진 뒤 한 번만 잰다 — 통과할 때까지 되풀이해 재면 바뀌기 전(기본 테마) 값으로
+        // 통과해 버린다. 두 프레임을 넘기고 색 전환(CSS transition)만 끝나기를 기다린다 — 스피너 같은
+        // 무한 애니메이션은 끝나지 않으므로 기다리지 않는다.
+        await page.evaluate(async () => {
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+          await Promise.all(
+            document
+              .getAnimations()
+              .filter((a) => a instanceof CSSTransition)
+              .map((a) => a.finished.catch(() => undefined))
+          );
+        });
         const ratio = await page.evaluate(measure, '[class*="bg-primary/10"]');
-        expect(ratio, '아바타 이니셜을 찾지 못했다').not.toBeNull();
-        expect(ratio!, `${mode}/${color} 대비 ${ratio}`).toBeGreaterThanOrEqual(4.5);
+        expect(ratio, `${mode}/${color} 아바타 이니셜 대비(4.5:1 이상이어야 한다)`).toBeGreaterThanOrEqual(4.5);
       });
     }
   }

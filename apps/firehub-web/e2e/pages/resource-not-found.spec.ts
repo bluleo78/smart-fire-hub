@@ -1,7 +1,9 @@
 /**
  * 상세 404 안내(ResourceNotFound) — 제목이 표준 제목 크기이고 설명 한 줄이 있다 (WD-1221)
  *
- * 숫자가 아닌 id 는 API 요청 없이 화면 안 안내를 보이므로(invalid-route-id.spec.ts) 모킹 없이 확인한다.
+ * 숫자가 아닌 id 는 API 요청 없이 화면 안 안내를 보이므로(src/pages/commonRoutes.test.tsx) 모킹 없이 확인한다.
+ * 문구·구조(제목 h1·설명·이유를 담은 404 는 다음 행동 한 줄뿐)는 vitest 로 옮겼고(WD-1440),
+ * 여기에는 글자 크기·굵기와 390px 폭 가로 넘침처럼 happy-dom 이 재지 못하는 기하만 남았다(@layout).
  */
 import type { Page } from '@playwright/test';
 
@@ -19,9 +21,9 @@ const CASES: [string, string][] = [
   ['/analytics/charts/abc', '차트를 찾을 수 없습니다.'],
 ];
 
-test.describe('상세 404 안내 (WD-1221)', () => {
+test.describe('상세 404 안내 (WD-1221)', { tag: '@layout' }, () => {
   for (const [path, message] of CASES) {
-    test(`상세 404 안내 제목이 표준 제목 크기이고 설명 한 줄이 있다 — ${path} (WD-1221)`, async ({
+    test(`상세 404 안내 제목이 표준 제목 크기이고 설명이 14px 이다 — ${path} (WD-1221)`, async ({
       authenticatedPage: page,
     }) => {
       await page.goto(path);
@@ -48,9 +50,8 @@ test.describe('상세 404 안내 (WD-1221)', () => {
     await expectNoHorizontalOverflow(page);
   });
 
-  // 이유를 이미 담은 역할·사용자 404 문구는 다음 행동만 설명한다 — 이유가 두 번 나오지 않는다 (WD-1221)
+  // 이유를 이미 담은 역할·사용자 404 문구가 좁은 폭에서도 넘치지 않는다 (WD-1221)
   const ROLE_GONE = '역할을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.';
-  const NEXT_ACTION_ONLY = '목록에서 다시 찾아 주세요.';
 
   /** 역할 404 화면 — 서버가 이유를 담은 문구를 준 경우 */
   async function openRoleNotFound(page: Page) {
@@ -81,15 +82,6 @@ test.describe('상세 404 안내 (WD-1221)', () => {
   ];
 
   for (const [name, message, open] of REASON_CASES) {
-    test(`이유를 담은 ${name} 404 는 설명이 다음 행동 한 줄뿐이다 (WD-1221)`, async ({ authenticatedPage: page }) => {
-      await open(page);
-
-      await expect(page.getByRole('heading', { level: 1, name: message, exact: true })).toBeVisible();
-      await expect(page.getByText(NEXT_ACTION_ONLY, { exact: true })).toBeVisible();
-      await expect(page.getByText(DESCRIPTION, { exact: true })).toHaveCount(0);
-      await expect(page.getByText('주소가 틀렸거나')).toHaveCount(0);
-    });
-
     test(`이유를 담은 ${name} 404 는 좁은 폭(390px)에서도 가로로 넘치지 않는다 (WD-1221)`, async ({
       authenticatedPage: page,
     }) => {

@@ -9,7 +9,8 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { RefObject } from 'react';
 import { StrictMode } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { toast } from 'sonner';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MAX_CHAT_MESSAGE_LENGTH } from '../../lib/ai-chat-limits';
 import { MAIN_CONTENT_ID } from '../../lib/focus-lost';
@@ -233,10 +234,20 @@ describe('ChatInput 메시지 길이 상한 (WD-631)', () => {
   });
 });
 
+/** happy-dom 에 없을 수 있는 URL.createObjectURL/revokeObjectURL 대역 — 원본을 저장해 두었다가 시험이 끝나면 되돌린다 */
+const originalObjectUrl = { create: URL.createObjectURL, revoke: URL.revokeObjectURL };
+function stubObjectUrl() {
+  URL.createObjectURL = vi.fn(() => 'blob:x');
+  URL.revokeObjectURL = vi.fn();
+}
+afterEach(() => {
+  URL.createObjectURL = originalObjectUrl.create;
+  URL.revokeObjectURL = originalObjectUrl.revoke;
+});
+
 describe('ChatInput 보내지 못한 글 되돌리기 (WD-1004)', () => {
   it('onSend 가 false 로 풀리면 글과 첨부를 입력창에 돌려준다', async () => {
-    URL.createObjectURL = vi.fn(() => 'blob:x');
-    URL.revokeObjectURL = vi.fn();
+    stubObjectUrl();
     const onSend = vi.fn(() => Promise.resolve(false));
     const { container } = render(<ChatInput onSend={onSend} />);
     fireEvent.change(textarea(), { target: { value: '안녕' } });
@@ -326,5 +337,46 @@ describe('ChatInput restoreDraft (WD-1029)', () => {
       if (desc) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', desc);
       else delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollHeight;
     }
+  });
+});
+
+/**
+ * 첨부 파일 사이즈 제한(옮긴 E2E: e2e/pages/ai-chat-file-limits.spec.ts, WD-1440).
+ * 파일 크기 검증은 클라이언트 로직이라 ChatInput 에 File 을 직접 넣어 시험한다 — 홈 화면에서 첨부 pill 이 뜨는 대표 흐름(7MB 이미지)은 E2E 에 남는다.
+ */
+describe('ChatInput 첨부 사이즈 제한 (WD-1440)', () => {
+  /** n 바이트짜리 File — 실제 바이트를 채워 file.size 가 진짜 값이다 */
+  const bigFile = (name: string, type: string, mb: number) =>
+    new File([new Uint8Array(mb * 1024 * 1024)], name, { type });
+
+  const attach = (container: HTMLElement, file: File) => {
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [file] } });
+  };
+
+  beforeEach(() => {
+    stubObjectUrl();
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('IMAGE 12MB 는 「최대 10.0MB」 오류 토스트로 거부되고 첨부되지 않는다', () => {
+    const error = vi.spyOn(toast, 'error').mockImplementation(() => '');
+    const { container } = render(<ChatInput onSend={vi.fn()} />);
+    attach(container, bigFile('large-image.png', 'image/png', 12));
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(error).toHaveBeenCalledWith('파일이 너무 큽니다: large-image.png (최대 10.0MB)');
+    expect(screen.queryByText('large-image.png')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['IMAGE 7MB(한도 10MB)', 'test-image.png', 'image/png', 7],
+    ['DATA CSV 6MB(한도 256MB)', 'data.csv', 'text/csv', 6],
+    ['PDF 8MB(한도 10MB)', 'document.pdf', 'application/pdf', 8],
+  ])('%s 는 오류 없이 첨부 pill 로 보인다', async (_label, name, type, mb) => {
+    const error = vi.spyOn(toast, 'error').mockImplementation(() => '');
+    const { container } = render(<ChatInput onSend={vi.fn()} />);
+    attach(container, bigFile(name, type, mb));
+    expect(await screen.findByText(name)).toBeInTheDocument();
+    expect(error).not.toHaveBeenCalled();
   });
 });

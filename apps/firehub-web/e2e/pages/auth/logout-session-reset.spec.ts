@@ -27,7 +27,7 @@ async function logoutViaMenu(page: Page) {
   await expect(page.getByLabel('아이디 (이메일)')).toBeVisible();
 }
 
-test.describe('로그아웃 후 다른 사용자 로그인 (WD-276)', () => {
+test.describe('로그아웃 후 다른 사용자 로그인 (WD-276)', { tag: '@platform' }, () => {
   test.beforeEach(async ({ authMockedPage: page }) => {
     await mockApi(page, 'POST', '/api/v1/auth/logout', {});
   });

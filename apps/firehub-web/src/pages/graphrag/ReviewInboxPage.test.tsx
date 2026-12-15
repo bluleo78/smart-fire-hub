@@ -1,0 +1,786 @@
+/**
+ * AI 검수 인박스(GraphRAG 검수함) 화면 시험(WD-1440) — e2e/pages/graphrag/review-inbox.spec.ts 에서 브라우저가 필요 없는 검증을 옮겼다.
+ * 옮긴 것: 권한별 조치 열, 조회 실패(403·500·서버 사유), 0건·로딩 표, 목록 렌더, 무한스크롤, 탭 필터 URL, 승인·거부·정정값 payload,
+ *   근거 패널(성공·실패·403·빈 배열·네트워크 오류), 신호 레이블, 409 사유 토스트, 확인 다이얼로그 카피, 표 접근성 배선(aria-*).
+ * E2E 에 남긴 것: 폭·넘침·글자 크기·클릭 상자(@layout), 포커스 이동·복원(@input), 하드 이동·새로고침 뒤 유지(@platform),
+ *   대표 흐름(@wiring), 앱 전역 재시도 규칙(@wiring).
+ * 시험 QueryClient 는 재시도를 끄므로(src/test/renderScreen.tsx) 「실패 뒤 전역 재시도 1회」는 여기서 다루지 않는다 — 실패 한 번이 곧 오류 상태다.
+ */
+import { screen, waitFor, within } from '@testing-library/react';
+import { http, HttpResponse, type RequestHandler } from 'msw';
+import { describe, expect, it } from 'vitest';
+
+import { expectSelectedTabControlsPanel } from '@/test/screenAssertions';
+import type { ReviewItemResponse } from '@/types/reviewItem';
+
+import { createDatePropertyReviewItem, createEntityReviewItem, createEvidenceChunk, createPropertyReviewItem, createRelationReviewItem, createSynonymReviewItem } from '../../../e2e/factories/reviewItem.factory';
+import { API, captureRequests, createGate, errorResponse, expectNoRequest, expectNoToast, fill, findToast, renderCommon } from '../commonTest.test-helpers';
+import ReviewInboxPage from './ReviewInboxPage';
+
+const PATH = '/knowledge-graph/review';
+const LIST = '/graphrag/review-items';
+const WRITE = ['dataset:read', 'dataset:write'];
+
+/** 화면을 올린다 — 기본은 검수 권한(dataset:write)이 있는 사용자 */
+function renderInbox(handlers: RequestHandler[], opts: { permissions?: string[]; path?: string } = {}) {
+  return renderCommon(<ReviewInboxPage />, {
+    path: opts.path ?? PATH,
+    handlers,
+    permissions: opts.permissions ?? WRITE,
+  });
+}
+
+/** 목록 조회 핸들러 — 항목 배열을 돌려주는 함수를 받아 요청(쿼리 포함)을 쌓는다. 시험이 배열을 바꾸면 다음 조회에 반영된다. */
+function listHandler(getBody: (url: URL) => unknown) {
+  return captureRequests('get', LIST, (call) => getBody(call.url));
+}
+
+/** 목록 조회 핸들러 — 현재 items 를 그대로 돌려준다(승인·거부 뒤 시험이 items 를 바꾼다) */
+function simpleList(holder: { items: ReviewItemResponse[] }) {
+  return listHandler(() => holder.items);
+}
+
+/** 근거 조회 핸들러 */
+function evidenceHandler(id: number, respond: () => unknown) {
+  return captureRequests('get', `${LIST}/${id}/evidence`, respond);
+}
+
+const table = () => screen.getByTestId('review-inbox-table');
+/** 행 안 버튼 — 접근 가능한 이름이 「대상 — 동사」라 끝 동사로 고른다 */
+const verbButton = (verb: string) => screen.getByRole('button', { name: new RegExp(`— ${verb}$`) });
+const confirmAction = () => screen.getByTestId('review-decide-confirm-action');
+
+/** 조회 실패 안내가 알려지는 방식 확인 — E2E expectTableErrorAlert 와 같은 규칙(alert·assertive / 권한 안내는 status·polite) */
+async function expectErrorNotice(message: string, tone: 'error' | 'muted' = 'error') {
+  const role = tone === 'muted' ? 'status' : 'alert';
+  // 낭독 지연(DelayedStatus) 뒤 aria-hidden 이 풀려야 역할로 찾아진다
+  const found = await screen.findByRole(role);
+  expect(found).toHaveTextContent(message);
+  expect(found).toHaveAttribute('aria-live', tone === 'muted' ? 'polite' : 'assertive');
+  // 표 안 셀이 오류 문구와 정확히 같다(재시도 버튼 등 다른 내용이 섞이지 않는다)
+  const cell = found.closest('td');
+  expect(cell).not.toBeNull();
+  expect(cell).toHaveTextContent(new RegExp(`^${message.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`));
+  // 권한 안내(muted)는 assertive alert 이 함께 뜨지 않는다(이중 낭독 방지)
+  if (tone === 'muted') expect(screen.queryByRole('alert')).toBeNull();
+  return found;
+}
+
+describe('조치 권한 (WD-127)', () => {
+  it('dataset:write 가 없으면 조치 열·정정값 입력이 없고 조회 전용 안내가 보이며 승인·거부 요청이 나가지 않는다', async () => {
+    const list = simpleList({ items: [createSynonymReviewItem(), createPropertyReviewItem()] });
+    const approve = captureRequests('post', `${LIST}/1/approve`);
+    const reject = captureRequests('post', `${LIST}/1/reject`);
+    const view = renderInbox([list.handler, approve.handler, reject.handler, evidenceHandler(1, () => []).handler], { permissions: ['dataset:read'] });
+
+    // 항목 내용은 그대로 보인다(조회는 가능)
+    expect(await screen.findByText('전기적 요인')).toBeInTheDocument();
+    expect(screen.getByText('“수천만원대”')).toBeInTheDocument();
+    expect(await screen.findByTestId('review-readonly-notice')).toHaveTextContent(
+      '검수 항목을 승인·거부하려면 데이터셋 쓰기 권한이 필요합니다. 관리자에게 권한을 요청하세요.',
+    );
+    // 조치 열·버튼·정정값 입력이 없다
+    const t = within(table());
+    expect(t.queryByRole('columnheader', { name: '조치' })).toBeNull();
+    expect(t.queryByRole('button', { name: /승인|적재|정정 적용|거부/ })).toBeNull();
+    expect(t.queryByRole('textbox')).toBeNull();
+    // 근거 패널은 줄어든 열 수(3)에 맞춰 펼쳐진다
+    const toggles = t.getAllByRole('button', { name: /원문 근거 보기/ });
+    await view.user.click(toggles[0]);
+    await waitFor(() => expect(table().querySelectorAll('td[colspan="3"]')).toHaveLength(1));
+    await expectNoRequest(() => [...approve.calls, ...reject.calls]);
+  });
+
+  it('dataset:write 가 있으면 조치 열과 버튼이 보이고 조회 전용 안내는 없다', async () => {
+    const list = simpleList({ items: [createSynonymReviewItem(), createPropertyReviewItem()] });
+    renderInbox([list.handler]);
+
+    const t = within(table());
+    expect(await t.findByRole('columnheader', { name: '조치' })).toBeInTheDocument();
+    expect(t.getAllByRole('button', { name: /거부$/ })).toHaveLength(2);
+    expect(t.getAllByRole('textbox')).toHaveLength(1);
+    expect(screen.queryByTestId('review-readonly-notice')).toBeNull();
+  });
+});
+
+describe('목록 조회 실패 (WD-126·WD-990)', () => {
+  it('조회가 403 이면 「없습니다」 대신 권한 안내(status·polite, 흐린 톤)를 보인다', async () => {
+    // 조회 권한만 있는 사용자로 올려, 조회 실패 중에는 「쓰기 권한 필요」 안내가 겹쳐 뜨지 않는지도 함께 본다
+    renderInbox([http.get(`${API}${LIST}`, () => HttpResponse.json({ status: 403, message: 'Missing required permission: dataset:read' }, { status: 403 }))], {
+      permissions: ['dataset:read'],
+    });
+
+    const msg = 'AI 검수 항목 목록을 볼 권한이 없습니다. 관리자에게 권한을 요청하세요.';
+    await expectErrorNotice(msg, 'muted');
+    expect(screen.getByText(msg)).toHaveClass('text-muted-foreground');
+    expect(screen.queryByTestId('review-readonly-notice')).toBeNull();
+    expect(within(table()).queryByText('검수 대기 중인 항목이 없습니다.')).toBeNull();
+  });
+
+  it('실패 응답에 서버 사유(message)가 있으면 그 사유를 보인다', async () => {
+    renderInbox([http.get(`${API}${LIST}`, () => errorResponse(500, '서버 점검 중입니다'))]);
+    await expectErrorNotice('서버 점검 중입니다');
+  });
+
+  it('조회가 500 이면 「없습니다」 대신 불러오기 실패 안내(role=alert, 빨간 글자)를 보인다', async () => {
+    renderInbox([http.get(`${API}${LIST}`, () => HttpResponse.json({ error: 'Internal Server Error' }, { status: 500 }))]);
+
+    const msg = 'AI 검수 항목 목록을 불러오지 못했습니다.';
+    await expectErrorNotice(msg);
+    expect(within(screen.getByRole('alert')).getByText(msg)).toHaveClass('text-destructive');
+    expect(within(table()).queryByText('검수 대기 중인 항목이 없습니다.')).toBeNull();
+  });
+
+  it('조회 실패 한 번이 곧 오류 상태이고 마운트 때 중복 조회는 없다 (시험 QueryClient 는 재시도를 끈다)', async () => {
+    const list = listHandler(() => errorResponse(403, 'Missing required permission: dataset:read'));
+    renderInbox([list.handler]);
+    await screen.findByText('AI 검수 항목 목록을 볼 권한이 없습니다. 관리자에게 권한을 요청하세요.');
+    expect(list.calls).toHaveLength(1);
+  });
+});
+
+describe('0건·로딩 표 (WD-1134)', () => {
+  it('0건 안내가 공용 TableEmptyRow 안에서 role=status 로 낭독되고 보이는 폭 셀 안에 있다', async () => {
+    renderInbox([simpleList({ items: [] }).handler]);
+
+    const status = await within(table()).findByRole('status');
+    expect(status).toHaveTextContent('검수 대기 중인 항목이 없습니다.');
+    // 공용 TableVisibleWidthCell 을 거쳐야 가로 스크롤돼도 문구가 보이는 폭 안에서 고정된다(WD-958·WD-1012)
+    const cells = Array.from(table().querySelectorAll('td')).filter((td) => td.querySelector('[data-slot="table-visible-content"]'));
+    expect(cells).toHaveLength(1);
+  });
+
+  it('불러오는 동안 공용 스켈레톤 행과 표 aria-busy 가 보이고 인라인 「불러오는 중」 행은 없으며, 응답이 오면 풀린다', async () => {
+    // 권한 응답도 붙잡아 권한 확인 전(조치 열 없음 = 3열) 첫 화면을 재현한다 — 스켈레톤 열 수가 헤더와 달라지지 않는지 보기 위함
+    const permGate = createGate();
+    const itemsGate = createGate();
+    renderInbox(
+      [
+        http.get(`${API}/auth/me/permissions`, async () => {
+          await permGate.promise;
+          return HttpResponse.json(['dataset:read']);
+        }),
+        http.get(`${API}${LIST}`, async () => {
+          await itemsGate.promise;
+          return HttpResponse.json([]);
+        }),
+      ],
+    );
+
+    await waitFor(() => expect(table()).toHaveAttribute('aria-busy', 'true'));
+    expect(table().querySelector('tbody tr[aria-hidden="true"] [data-slot="skeleton"]')).not.toBeNull();
+    // 조치 열이 아직 없는 첫 화면 3열을 못 박는다 — 헤더·스켈레톤이 함께 4열로 바뀌어도 통과해 버리는 공백을 막는다
+    const headerCount = table().querySelectorAll('thead th').length;
+    const skeletonCells = table().querySelector('tbody tr[aria-hidden="true"]')!.querySelectorAll('td').length;
+    expect(headerCount).toBe(3);
+    expect(skeletonCells).toBe(headerCount);
+    // 인라인 텍스트 한 줄은 그리지 않는다
+    expect(within(table()).queryByText('불러오는 중...')).toBeNull();
+
+    permGate.release();
+    itemsGate.release();
+    // 응답이 오면 aria-busy 가 풀리고(속성 자체가 없어야 한다) 0건 안내가 나온다
+    expect(await within(table()).findByText('검수 대기 중인 항목이 없습니다.')).toBeInTheDocument();
+    expect(table()).not.toHaveAttribute('aria-busy');
+  });
+});
+
+describe('목록 렌더·신호 레이블', () => {
+  it('동의어·속성 항목이 이름·신호 점수와 함께 렌더링된다', async () => {
+    renderInbox([simpleList({ items: [createSynonymReviewItem(), createPropertyReviewItem()] }).handler]);
+    expect(await screen.findByText('전기적 요인')).toBeInTheDocument();
+    expect(screen.getByText(/0\.707/)).toBeInTheDocument();
+    expect(screen.getByText('“수천만원대”')).toBeInTheDocument();
+  });
+
+  it('엔티티 항목이 이름·신뢰도·관계수와 함께 렌더링된다', async () => {
+    renderInbox([simpleList({ items: [createEntityReviewItem()] }).handler]);
+    expect(await screen.findByText('노후 배선 추정')).toBeInTheDocument();
+    expect(screen.getByText(/0\.42/)).toBeInTheDocument();
+    expect(screen.getByText(/연결 관계 1건/)).toBeInTheDocument();
+  });
+
+  it('관계 항목이 주어→관계→목적어·신뢰도와 함께 렌더링된다', async () => {
+    renderInbox([simpleList({ items: [createRelationReviewItem()] }).handler]);
+    expect(await screen.findByText('노후 배선')).toBeInTheDocument();
+    expect(screen.getByText('창고 화재')).toBeInTheDocument();
+    expect(screen.getByText('CAUSED_BY')).toBeInTheDocument();
+    expect(screen.getByText(/0\.35/)).toBeInTheDocument();
+  });
+
+  it('점수 없는 속성 항목의 신호가 원시 enum 대신 한국어 레이블로 표시된다 (#314)', async () => {
+    renderInbox([simpleList({ items: [createPropertyReviewItem()] }).handler]);
+    expect(await screen.findByText(/정규화 실패/)).toBeInTheDocument();
+    expect(screen.queryByText(/normalization_failure/)).toBeNull();
+  });
+
+  it('매핑에 없는 signalType 도 원시값 대신 기타로 폴백한다 (#314)', async () => {
+    renderInbox([simpleList({ items: [createPropertyReviewItem({ signalType: 'some_future_signal', signalScore: null })] }).handler]);
+    expect(await screen.findByText(/기타/)).toBeInTheDocument();
+    expect(screen.queryByText(/some_future_signal/)).toBeNull();
+  });
+
+  it('저신뢰 신호인데 confidence 가 null 이면 값 없음을 명시적으로 표시한다 (#478)', async () => {
+    renderInbox([simpleList({ items: [createEntityReviewItem({ signalScore: null })] }).handler]);
+    expect(await screen.findByText(/신뢰도 정보 없음/)).toBeInTheDocument();
+    // "신뢰도" 만 단독으로 남아 점수 유무를 구분 못 하던 회귀를 막는다
+    expect(screen.queryByText('신뢰도', { exact: true })).toBeNull();
+  });
+});
+
+describe('무한스크롤 페이지네이션 (#422·WD-956)', () => {
+  const page0 = () =>
+    Array.from({ length: 50 }, (_, i) => createSynonymReviewItem({ id: i + 1, payload: { entityType: 'Cause', nameA: `요인${i}`, nameB: `누전${i}` } }));
+
+  it('첫 페이지가 꽉 차면 「더 보기」가 나타나고, 클릭 시 page=1 로 다음 페이지를 요청해 이어붙인다', async () => {
+    const last = [createSynonymReviewItem({ id: 999, payload: { entityType: 'Cause', nameA: '마지막페이지항목', nameB: '누전999' } })];
+    const list = listHandler((url) => (url.searchParams.get('page') === '1' ? last : page0()));
+    const view = renderInbox([list.handler]);
+
+    expect(await screen.findByText('요인0')).toBeInTheDocument();
+    expect(screen.queryByText('마지막페이지항목')).toBeNull();
+    await view.user.click(await screen.findByRole('button', { name: '더 보기' }));
+
+    // 두 번째 페이지가 로드되어 기존 50건 위에 이어붙는다(교체가 아니라 누적)
+    expect(await screen.findByText('마지막페이지항목')).toBeInTheDocument();
+    expect(screen.getByText('요인0')).toBeInTheDocument();
+    expect(list.calls.map((c) => c.url.searchParams.get('page'))).toEqual(['0', '1']);
+    // page/size 가 opt-in 이라는 백엔드 계약대로 size=50 이 항상 실려 간다
+    expect(list.calls.map((c) => c.url.searchParams.get('size'))).toEqual(['50', '50']);
+    // 두 번째 페이지가 size(50)보다 적어 hasMore 가 false 로 떨어져 버튼이 사라진다
+    await waitFor(() => expect(screen.queryByRole('button', { name: '더 보기' })).toBeNull());
+  });
+
+  it('「더 보기」가 실패하면 행이 남고 실패가 alert 로 알려지며 「다시 시도」로 이어 받는다 (WD-956)', async () => {
+    const last = [createSynonymReviewItem({ id: 999, payload: { entityType: 'Cause', nameA: '51번째항목', nameB: '누전999' } })];
+    let secondCount = 0;
+    const list = listHandler((url) => {
+      if (url.searchParams.get('page') !== '1') return page0();
+      secondCount += 1;
+      // 첫 시도는 실패, 다시 시도는 성공
+      return secondCount === 1 ? errorResponse(500, 'boom') : last;
+    });
+    const view = renderInbox([list.handler]);
+
+    expect(await screen.findByText('요인0')).toBeInTheDocument();
+    await view.user.click(await screen.findByRole('button', { name: '더 보기' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('다음 목록을 불러오지 못했습니다. 다시 시도하세요.');
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(screen.getByText('요인0')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '더 보기' })).toBeNull();
+    expect(secondCount).toBe(1);
+
+    await view.user.click(screen.getByRole('button', { name: '다시 시도' }));
+
+    expect(await screen.findByText('51번째항목')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+    // 성공한 뒤에는 더 요청하지 않는다
+    expect(secondCount).toBe(2);
+    await expectNoRequest(() => list.calls.filter((c) => c.url.searchParams.get('page') === '1'), 300, { from: 2 });
+  });
+
+  it('전체 pending 이 페이지 크기 미만이면 「더 보기」가 나타나지 않는다', async () => {
+    renderInbox([simpleList({ items: [createSynonymReviewItem(), createPropertyReviewItem()] }).handler]);
+    expect(await screen.findByText('전기적 요인')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '더 보기' })).toBeNull();
+  });
+});
+
+describe('탭 필터 URL 반영 (#495)', () => {
+  it('탭 클릭 시 API 가 itemType 으로 재호출되고 URL 에 type 쿼리 파라미터가 반영된다', async () => {
+    const list = listHandler((url) =>
+      url.searchParams.get('itemType') === 'property_normalization' ? [createPropertyReviewItem()] : [createSynonymReviewItem(), createPropertyReviewItem()]);
+    const view = renderInbox([list.handler]);
+
+    expect(await screen.findByRole('tab', { name: '전체' })).toHaveAttribute('aria-selected', 'true');
+    expect(view.location()).toBe(PATH);
+
+    await view.user.click(screen.getByRole('tab', { name: '속성' }));
+    await waitFor(() => expect(screen.getByRole('tab', { name: '속성' })).toHaveAttribute('aria-selected', 'true'));
+    await waitFor(() => expect(view.location()).toBe(`${PATH}?type=property_normalization`));
+    // 재조회 요청이 실제로 관찰될 때까지 기다린다
+    await waitFor(() => expect(list.calls.map((c) => c.url.searchParams.get('itemType'))).toContain('property_normalization'));
+  });
+
+  it('알 수 없는 type 쿼리 파라미터로 직접 진입하면 전체 탭으로 폴백한다', async () => {
+    const list = simpleList({ items: [createSynonymReviewItem(), createPropertyReviewItem()] });
+    renderInbox([list.handler], { path: `${PATH}?type=not_a_real_type` });
+    expect(await screen.findByRole('tab', { name: '전체' })).toHaveAttribute('aria-selected', 'true');
+  });
+});
+
+describe('승인·거부·정정값 payload', () => {
+  it('동의어 승인 시 approve API 를 호출하고 목록에서 사라진다(destructive 확정 버튼)', async () => {
+    const holder = { items: [createSynonymReviewItem()] };
+    const list = simpleList(holder);
+    const approve = captureRequests('post', `${LIST}/1/approve`, () => {
+      holder.items = [];
+      return createSynonymReviewItem({ status: 'approved' });
+    });
+    const view = renderInbox([list.handler, approve.handler]);
+
+    expect(await screen.findByText('전기적 요인')).toBeInTheDocument();
+    await view.user.click(verbButton('승인'));
+    // WD-13: 동의어 병합은 되돌릴 수 없는 제거 — destructive(className 흉내가 아니라 variant)
+    expect(confirmAction()).toHaveAttribute('data-variant', 'destructive');
+    await view.user.click(confirmAction());
+
+    expect(await screen.findByText('검수 대기 중인 항목이 없습니다.')).toBeInTheDocument();
+    expect(approve.calls).toHaveLength(1);
+  });
+
+  it('속성 정정값 입력 후 정정 적용 시 correctedValue 를 전송한다(확정 버튼은 default)', async () => {
+    const approve = captureRequests('post', `${LIST}/2/approve`, () => createPropertyReviewItem({ status: 'approved' }));
+    const view = renderInbox([simpleList({ items: [createPropertyReviewItem()] }).handler, approve.handler]);
+
+    await fill(view.user, await screen.findByPlaceholderText('정정 숫자(예: 30000000)'), '30000000');
+    await view.user.click(verbButton('정정 적용'));
+    // WD-13: 정정 적용은 삭제/제거가 아니다 — default 유지
+    expect(confirmAction()).toHaveAttribute('data-variant', 'default');
+    await view.user.click(confirmAction());
+
+    await waitFor(() => expect(approve.calls).toHaveLength(1));
+    expect((approve.calls[0].body as { correctedValue?: string }).correctedValue).toBe('30000000');
+  });
+
+  it('엔티티 적재 승인 시 correctedValue 없이 approve API 를 호출하고 사라진다', async () => {
+    const holder = { items: [createEntityReviewItem()] };
+    const approve = captureRequests('post', `${LIST}/3/approve`, () => {
+      holder.items = [];
+      return createEntityReviewItem({ status: 'approved' });
+    });
+    const view = renderInbox([simpleList(holder).handler, approve.handler]);
+
+    expect(await screen.findByText('노후 배선 추정')).toBeInTheDocument();
+    await view.user.click(verbButton('적재'));
+    await view.user.click(confirmAction());
+    expect(await screen.findByText('검수 대기 중인 항목이 없습니다.')).toBeInTheDocument();
+    // 엔티티 승인은 correctedValue 를 보내지 않는다(undefined)
+    expect(approve.calls).toHaveLength(1);
+    expect((approve.calls[0].body as { correctedValue?: string } | undefined)?.correctedValue).toBeUndefined();
+  });
+
+  it('관계 적재 승인 시 correctedValue 없이 approve API 를 호출하고 사라진다', async () => {
+    const holder = { items: [createRelationReviewItem()] };
+    const approve = captureRequests('post', `${LIST}/4/approve`, () => {
+      holder.items = [];
+      return createRelationReviewItem({ status: 'approved' });
+    });
+    const view = renderInbox([simpleList(holder).handler, approve.handler]);
+
+    expect(await screen.findByText('CAUSED_BY')).toBeInTheDocument();
+    await view.user.click(verbButton('적재'));
+    await view.user.click(confirmAction());
+    expect(await screen.findByText('검수 대기 중인 항목이 없습니다.')).toBeInTheDocument();
+    expect(approve.calls).toHaveLength(1);
+    expect((approve.calls[0].body as { correctedValue?: string } | undefined)?.correctedValue).toBeUndefined();
+  });
+
+  it('끝점 없는 관계 적재가 409 로 거절되면 사유 토스트를 띄우고 항목이 목록에 남는다 (#310)', async () => {
+    const reason = '주어/목적어 엔티티가 그래프에 없어 관계를 적재할 수 없습니다(subject=12:노후 배선, object=34:창고 화재).';
+    const approve = captureRequests('post', `${LIST}/4/approve`, () => errorResponse(409, reason));
+    const view = renderInbox([simpleList({ items: [createRelationReviewItem()] }).handler, approve.handler]);
+
+    expect(await screen.findByText('CAUSED_BY')).toBeInTheDocument();
+    await view.user.click(verbButton('적재'));
+    await view.user.click(confirmAction());
+
+    // 서버가 알려준 구체적 사유가 그대로 보여야 한다(일반 폴백 문구로 퇴화하면 원인을 알 수 없다)
+    await findToast(reason);
+    expect(screen.queryByText('검수를 승인했습니다.')).toBeNull();
+    // 항목은 여전히 검수 대기 상태로 남아 있어야 한다
+    expect(screen.getByText('CAUSED_BY')).toBeInTheDocument();
+    expect(screen.queryByText('검수 대기 중인 항목이 없습니다.')).toBeNull();
+  });
+
+  it('이미 처리된 항목 거부 시 내부 id 없는 문구를 띄우고 목록을 새로고침해 행을 제거한다 (#398)', async () => {
+    const holder = { items: [createSynonymReviewItem({ id: 51 })] };
+    const reject = captureRequests('post', `${LIST}/51/reject`, () => {
+      // 실패 응답 이후 재조회(invalidate)에서는 다른 세션이 이미 처리했다는 사실이 반영되어 목록이 빈다
+      holder.items = [];
+      return errorResponse(409, '이미 처리된 항목입니다(status=rejected): 51');
+    });
+    const view = renderInbox([simpleList(holder).handler, reject.handler]);
+
+    expect(await screen.findByText('전기적 요인')).toBeInTheDocument();
+    await view.user.click(verbButton('거부'));
+    await view.user.click(confirmAction());
+
+    // 내부 row id(51)가 그대로 노출되는 백엔드 원문 메시지가 아니라 검수자 친화적 문구여야 한다
+    await findToast('이미 다른 사용자가 처리한 항목입니다. 목록을 새로고침했습니다.');
+    expect(screen.queryByText(/이미 처리된 항목입니다/)).toBeNull();
+    expect(screen.queryByText(/: 51/)).toBeNull();
+    // stale 행이 목록에서 사라져야 한다 — 남아있으면 재클릭해도 같은 409만 반복되는 죽은 UI가 된다
+    expect(await screen.findByText('검수 대기 중인 항목이 없습니다.')).toBeInTheDocument();
+    expect(screen.queryByText('전기적 요인')).toBeNull();
+  });
+});
+
+describe('정정값 형식 검증 (#311)', () => {
+  it('date 속성에 형식을 벗어난 정정값을 넣으면 사유가 표시되고 정정 적용이 막혀 승인 요청이 나가지 않는다', async () => {
+    const approve = captureRequests('post', `${LIST}/5/approve`);
+    const view = renderInbox([simpleList({ items: [createDatePropertyReviewItem()] }).handler, approve.handler]);
+
+    await fill(view.user, await screen.findByPlaceholderText('YYYY-MM-DD'), '작년겨울');
+
+    expect(await screen.findByText('YYYY-MM-DD 형식의 날짜를 입력하세요(예: 2026-01-05).')).toBeInTheDocument();
+    expect(verbButton('정정 적용')).toBeDisabled();
+    await expectNoRequest(approve.calls);
+  });
+
+  it('date 속성에 달력상 없는 날짜를 넣어도 막고, 유효한 날짜로 고치면 정정값이 전송된다', async () => {
+    const approve = captureRequests('post', `${LIST}/5/approve`, () => createDatePropertyReviewItem({ status: 'approved' }));
+    const view = renderInbox([simpleList({ items: [createDatePropertyReviewItem()] }).handler, approve.handler]);
+
+    const input = await screen.findByPlaceholderText('YYYY-MM-DD');
+    await fill(view.user, input, '2026-02-31');
+    expect(await screen.findByText('존재하지 않는 날짜입니다.')).toBeInTheDocument();
+    expect(verbButton('정정 적용')).toBeDisabled();
+
+    await fill(view.user, input, '2026-01-05');
+    await waitFor(() => expect(screen.queryByText('존재하지 않는 날짜입니다.')).toBeNull());
+    await view.user.click(verbButton('정정 적용'));
+    await view.user.click(confirmAction());
+
+    await waitFor(() => expect(approve.calls).toHaveLength(1));
+    expect((approve.calls[0].body as { correctedValue?: string }).correctedValue).toBe('2026-01-05');
+  });
+
+  it('number 속성에 숫자가 아닌 정정값을 넣으면 서버 왕복 없이 사유가 표시된다', async () => {
+    const approve = captureRequests('post', `${LIST}/2/approve`);
+    const view = renderInbox([simpleList({ items: [createPropertyReviewItem()] }).handler, approve.handler]);
+
+    await fill(view.user, await screen.findByPlaceholderText('정정 숫자(예: 30000000)'), '삼천만원 정도');
+
+    expect(await screen.findByText('숫자만 입력할 수 있습니다(예: 30000000).')).toBeInTheDocument();
+    expect(verbButton('정정 적용')).toBeDisabled();
+    await expectNoRequest(approve.calls);
+  });
+
+  it('서버가 정정값 형식을 409 로 거절하면 사유 토스트를 띄우고 항목이 목록에 남는다', async () => {
+    const reason = '날짜 속성의 정정값은 YYYY-MM-DD 형식이어야 합니다(예: 2026-01-05). 입력값: "작년겨울"';
+    const approve = captureRequests('post', `${LIST}/5/approve`, () => errorResponse(409, reason));
+    const view = renderInbox([simpleList({ items: [createDatePropertyReviewItem()] }).handler, approve.handler]);
+
+    await fill(view.user, await screen.findByPlaceholderText('YYYY-MM-DD'), '2026-01-05');
+    await view.user.click(verbButton('정정 적용'));
+    await view.user.click(confirmAction());
+
+    await findToast(reason);
+    expect(screen.queryByText('검수를 승인했습니다.')).toBeNull();
+    expect(screen.getByText('“작년 겨울쯤”')).toBeInTheDocument();
+  });
+
+  it('정정값 형식 위반 상태에서는 트리거가 다이얼로그를 열지 못한다', async () => {
+    const view = renderInbox([simpleList({ items: [createDatePropertyReviewItem()] }).handler]);
+
+    await fill(view.user, await screen.findByPlaceholderText('YYYY-MM-DD'), '작년겨울');
+    expect(await screen.findByText('YYYY-MM-DD 형식의 날짜를 입력하세요(예: 2026-01-05).')).toBeInTheDocument();
+    await view.user.click(verbButton('정정 적용'));
+    expect(screen.queryByTestId('review-decide-confirm')).toBeNull();
+  });
+});
+
+describe('원문 근거 패널', () => {
+  /** 근거를 여는 속성 항목(id 2) — 근거 URL 도 그 id 에서 만든다 */
+  const ITEM = createPropertyReviewItem();
+  const FAIL_TEXT = '원문 근거를 불러오지 못했습니다.';
+  const EMPTY_TEXT = '이 항목에는 연결된 원문 근거가 없습니다.';
+
+  async function openEvidence(handlers: RequestHandler[]) {
+    const view = renderInbox([simpleList({ items: [ITEM] }).handler, ...(handlers ?? [])]);
+    await view.user.click(await screen.findByRole('button', { name: /원문 근거 보기/ }));
+    return view;
+  }
+
+  it('원문 근거 보기 클릭 시 evidence 를 조회해 청크를 보여준다', async () => {
+    const ev = evidenceHandler(2, () => [{ chunkId: 7, content: '약 수천만원대의 재산피해가 발생했다.' }]);
+    await openEvidence([ev.handler]);
+    expect(await screen.findByText('약 수천만원대의 재산피해가 발생했다.')).toBeInTheDocument();
+  });
+
+  it('동의어 항목에서 근거를 열면 청크 스니펫과 청크 번호가 표시된다', async () => {
+    const chunk = createEvidenceChunk({ chunkId: 501 });
+    const view = renderInbox([simpleList({ items: [createSynonymReviewItem({ id: 777 })] }).handler, evidenceHandler(777, () => [chunk]).handler]);
+    await view.user.click(await screen.findByRole('button', { name: /원문 근거 보기/ }));
+    expect(await screen.findByText(chunk.content)).toBeInTheDocument();
+    expect(screen.getByText(`청크 #${chunk.chunkId}`)).toBeInTheDocument();
+  });
+
+  it('엔티티 항목에서 근거를 열면 청크 스니펫이 표시된다', async () => {
+    const view = renderInbox([
+      simpleList({ items: [createEntityReviewItem()] }).handler,
+      evidenceHandler(3, () => [{ chunkId: 9, content: '노후된 배선으로 추정된다.' }]).handler,
+    ]);
+    await view.user.click(await screen.findByRole('button', { name: /원문 근거 보기/ }));
+    expect(await screen.findByText('노후된 배선으로 추정된다.')).toBeInTheDocument();
+  });
+
+  it('관계 항목에서 근거를 열면 청크 스니펫이 표시된다', async () => {
+    const view = renderInbox([
+      simpleList({ items: [createRelationReviewItem()] }).handler,
+      evidenceHandler(4, () => [{ chunkId: 9, content: '노후 배선이 화재 원인으로 추정된다.' }]).handler,
+    ]);
+    await view.user.click(await screen.findByRole('button', { name: /원문 근거 보기/ }));
+    expect(await screen.findByText('노후 배선이 화재 원인으로 추정된다.')).toBeInTheDocument();
+  });
+
+  it('근거 조회가 500 이면 「없습니다」 대신 불러오기 실패 안내와 다시 시도 버튼을 보인다 (WD-872)', async () => {
+    await openEvidence([evidenceHandler(2, () => errorResponse(500, 'boom')).handler]);
+    expect(await screen.findByText(FAIL_TEXT)).toBeInTheDocument();
+    expect(screen.queryByText(EMPTY_TEXT)).toBeNull();
+    expect(screen.getByRole('button', { name: '원문 근거 다시 시도' })).toBeInTheDocument();
+  });
+
+  it('다시 시도하면 근거를 다시 조회해 청크를 보여준다 (WD-872)', async () => {
+    const chunk = createEvidenceChunk();
+    let calls = 0;
+    const view = await openEvidence([evidenceHandler(2, () => (++calls === 1 ? errorResponse(500, 'boom') : [chunk])).handler]);
+
+    expect(await screen.findByText(FAIL_TEXT)).toBeInTheDocument();
+    await view.user.click(screen.getByRole('button', { name: '원문 근거 다시 시도' }));
+
+    expect(await screen.findByText(chunk.content)).toBeInTheDocument();
+    expect(screen.queryByText(FAIL_TEXT)).toBeNull();
+    expect(calls).toBe(2);
+  });
+
+  it('근거 조회가 403 이면 권한 안내를 보이고 다시 시도 버튼은 없다 (WD-872)', async () => {
+    await openEvidence([evidenceHandler(2, () => errorResponse(403, 'Missing required permission: dataset:read')).handler]);
+    expect(await screen.findByText('원문 근거를 볼 권한이 없습니다.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '원문 근거 다시 시도' })).toBeNull();
+    expect(screen.queryByText(EMPTY_TEXT)).toBeNull();
+  });
+
+  it('근거가 빈 배열이면 기존 「없습니다」 안내를 유지한다 (WD-872)', async () => {
+    await openEvidence([evidenceHandler(2, () => []).handler]);
+    expect(await screen.findByText(EMPTY_TEXT)).toBeInTheDocument();
+    expect(screen.queryByText(FAIL_TEXT)).toBeNull();
+  });
+
+  it('근거 요청이 네트워크 오류로 끊겨도 불러오기 실패 안내를 보인다 (WD-872)', async () => {
+    await openEvidence([http.get(`${API}${LIST}/2/evidence`, () => HttpResponse.error())]);
+    expect(await screen.findByText(FAIL_TEXT)).toBeInTheDocument();
+  });
+
+  it('승인 뒤 근거 재조회가 실패해도 이미 보이던 원문 근거는 그대로 둔다 (WD-872)', async () => {
+    const itemB = createSynonymReviewItem();
+    const chunk = createEvidenceChunk();
+    let failEvidence = false;
+    let evidenceCallsAfterFail = 0;
+    const ev = evidenceHandler(2, () => {
+      if (!failEvidence) return [chunk];
+      evidenceCallsAfterFail += 1;
+      return errorResponse(500, 'boom');
+    });
+    const approve = captureRequests('post', `${LIST}/${itemB.id}/approve`, () => createSynonymReviewItem({ status: 'approved' }));
+    const view = renderInbox([simpleList({ items: [ITEM, itemB] }).handler, ev.handler, approve.handler]);
+
+    const propertyRow = (await screen.findByText('“수천만원대”')).closest('tr')!;
+    await view.user.click(within(propertyRow).getByRole('button', { name: /원문 근거 보기/ }));
+    expect(await screen.findByText(chunk.content)).toBeInTheDocument();
+
+    failEvidence = true;
+    const synonymRow = screen.getByText('전기적 요인').closest('tr')!;
+    await view.user.click(within(synonymRow).getByRole('button', { name: /승인$/ }));
+    await view.user.click(confirmAction());
+
+    // 재조회가 실제로 실패 응답을 받은 뒤에 단언한다
+    await waitFor(() => expect(evidenceCallsAfterFail).toBeGreaterThanOrEqual(1));
+    await findToast('검수를 승인했습니다.');
+    expect(screen.getByText(chunk.content)).toBeInTheDocument();
+    expect(screen.queryByText(FAIL_TEXT)).toBeNull();
+  });
+});
+
+describe('확정 전 확인 다이얼로그 (#315)', () => {
+  it('승인 버튼만 눌러서는 API 가 호출되지 않고 확인 다이얼로그가 뜬다', async () => {
+    const approve = captureRequests('post', `${LIST}/1/approve`);
+    const view = renderInbox([simpleList({ items: [createSynonymReviewItem()] }).handler, approve.handler]);
+
+    await view.user.click(await screen.findByRole('button', { name: /승인$/ }));
+    // 다이얼로그가 열려 있는 동안에도 서버는 호출되지 않아야 한다 — 게이트가 실제로 존재한다는 증거
+    expect(await screen.findByTestId('review-decide-confirm')).toBeInTheDocument();
+    await expectNoRequest(approve.calls);
+  });
+
+  it('확인 다이얼로그에서 취소하면 mutation 이 발생하지 않고 행이 남는다', async () => {
+    const reject = captureRequests('post', `${LIST}/1/reject`);
+    const view = renderInbox([simpleList({ items: [createSynonymReviewItem()] }).handler, reject.handler]);
+
+    await view.user.click(await screen.findByRole('button', { name: /거부$/ }));
+    await view.user.click(screen.getByTestId('review-decide-confirm-cancel'));
+
+    await waitFor(() => expect(screen.queryByTestId('review-decide-confirm')).toBeNull());
+    await expectNoRequest(reject.calls);
+    expect(screen.getByText('전기적 요인')).toBeInTheDocument();
+    await expectNoToast();
+  });
+
+  it('거부 확인 시 reject API 를 호출하고 성공 토스트가 뜬다', async () => {
+    const reject = captureRequests('post', `${LIST}/1/reject`, () => createSynonymReviewItem({ status: 'rejected' }));
+    const view = renderInbox([simpleList({ items: [createSynonymReviewItem()] }).handler, reject.handler]);
+
+    await view.user.click(await screen.findByRole('button', { name: /거부$/ }));
+    await view.user.click(confirmAction());
+
+    await findToast('검수를 거부했습니다.');
+    expect(reject.calls).toHaveLength(1);
+  });
+
+  it('동의어 승인 다이얼로그는 병합 대상과 비가역성을 알리고 destructive 액션을 쓴다', async () => {
+    const view = renderInbox([simpleList({ items: [createSynonymReviewItem()] }).handler]);
+    await view.user.click(await screen.findByRole('button', { name: /승인$/ }));
+
+    const dialog = await screen.findByTestId('review-decide-confirm');
+    expect(dialog).toHaveAttribute('data-item-type', 'synonym_merge');
+    expect(dialog).toHaveTextContent('동의어를 병합합니다');
+    expect(dialog).toHaveTextContent('“전기적 요인”과 “분전반의 누전”을 같은 Cause(으)로 병합합니다');
+    expect(dialog).toHaveTextContent('되돌릴 수 없습니다');
+    // 확인 라벨은 행에서 누른 동사를 그대로 재사용한다
+    expect(confirmAction()).toHaveTextContent(/^승인$/);
+    expect(confirmAction()).toHaveClass('bg-destructive');
+  });
+
+  it.each([
+    { payload: { entityType: '지역', nameA: '서울역', nameB: '서울역사' }, text: '“서울역”과 “서울역사”를 같은 지역으로 병합합니다' },
+    { payload: { entityType: '고객사', nameA: '서울시', nameB: '서울' }, text: '“서울시”와 “서울”을 같은 고객사로 병합합니다' },
+  ])('동의어 승인 문구의 조사가 받침에 따라 바뀐다: $text (WD-1135)', async ({ payload, text }) => {
+    const view = renderInbox([simpleList({ items: [createSynonymReviewItem({ payload })] }).handler]);
+    await view.user.click(await screen.findByRole('button', { name: /승인$/ }));
+    expect(await screen.findByTestId('review-decide-confirm')).toHaveTextContent(text);
+  });
+
+  it('속성 정정 다이얼로그는 원문과 입력한 정정값을 그대로 에코한다', async () => {
+    const view = renderInbox([simpleList({ items: [createPropertyReviewItem()] }).handler]);
+    await fill(view.user, await screen.findByPlaceholderText('정정 숫자(예: 30000000)'), '30000000');
+    await view.user.click(verbButton('정정 적용'));
+
+    const dialog = await screen.findByTestId('review-decide-confirm');
+    expect(dialog).toHaveTextContent('속성 정정값을 반영합니다');
+    expect(dialog).toHaveTextContent('Incident.피해액');
+    expect(dialog).toHaveTextContent('“수천만원대”');
+    expect(dialog).toHaveTextContent('“30000000”');
+    // WD-1135: 조사는 따옴표 바로 뒤에 붙고 정정값 끝소리(영)에 맞춰 "으로"가 된다
+    expect(dialog).toHaveTextContent('원문 “수천만원대”에서 “30000000”으로 정정해');
+    expect(confirmAction()).toHaveTextContent('정정 적용');
+    // 되돌리기 난이도가 낮은 조치까지 빨강이면 경고가 무의미해진다
+    expect(confirmAction()).not.toHaveClass('bg-destructive');
+  });
+
+  it('엔티티 적재 다이얼로그는 함께 적재되는 연결 관계 건수를 알린다', async () => {
+    const view = renderInbox([simpleList({ items: [createEntityReviewItem()] }).handler]);
+    await view.user.click(await screen.findByRole('button', { name: /적재$/ }));
+
+    const dialog = await screen.findByTestId('review-decide-confirm');
+    expect(dialog).toHaveTextContent('엔티티를 그래프에 적재합니다');
+    expect(dialog).toHaveTextContent('“노후 배선 추정”(Cause) 엔티티를 그래프에 적재합니다.');
+    expect(dialog).toHaveTextContent('연결된 관계 1건도 함께 적재됩니다');
+    expect(confirmAction()).toHaveTextContent('적재');
+    expect(confirmAction()).not.toHaveClass('bg-destructive');
+  });
+
+  it('관계 적재 다이얼로그는 주어→관계→목적어를 그대로 보여준다', async () => {
+    const view = renderInbox([simpleList({ items: [createRelationReviewItem()] }).handler]);
+    await view.user.click(await screen.findByRole('button', { name: /적재$/ }));
+
+    const dialog = await screen.findByTestId('review-decide-confirm');
+    expect(dialog).toHaveTextContent('관계를 그래프에 적재합니다');
+    expect(dialog).toHaveTextContent('“노후 배선” → CAUSED_BY → “창고 화재” 관계를 그래프 엣지로 적재합니다.');
+    expect(confirmAction()).not.toHaveClass('bg-destructive');
+  });
+
+  it('거부 다이얼로그는 item_type별 대상 요약과 함께 destructive 액션을 쓴다', async () => {
+    const view = renderInbox([simpleList({ items: [createRelationReviewItem()] }).handler]);
+    await view.user.click(await screen.findByRole('button', { name: /거부$/ }));
+
+    const dialog = await screen.findByTestId('review-decide-confirm');
+    expect(dialog).toHaveAttribute('data-action', 'reject');
+    expect(dialog).toHaveTextContent('검수를 거부합니다');
+    expect(dialog).toHaveTextContent('검수 목록에서 사라집니다');
+    expect(dialog).toHaveTextContent('대상: “노후 배선” → CAUSED_BY → “창고 화재”');
+    expect(confirmAction()).toHaveTextContent('거부');
+    expect(confirmAction()).toHaveClass('bg-destructive');
+  });
+});
+
+describe('표 반복 컨트롤의 접근성 배선 (#338·#340·#342)', () => {
+  it('근거 토글이 aria-expanded 로 상태를, aria-controls 로 실제 패널을 가리킨다', async () => {
+    const ev = evidenceHandler(777, () => [createEvidenceChunk({ chunkId: 501 })]);
+    const view = renderInbox([simpleList({ items: [createSynonymReviewItem({ id: 777 })] }).handler, ev.handler]);
+
+    const toggle = await screen.findByRole('button', { name: /원문 근거 보기/ });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+    await view.user.click(toggle);
+    const expanded = await screen.findByRole('button', { name: /근거 숨기기/ });
+    expect(expanded).toHaveAttribute('aria-expanded', 'true');
+
+    // aria-controls 가 가리키는 id 가 실제 DOM 에 존재하고 근거 내용을 담고 있어야 한다(공허한 배선 방지)
+    const controlsId = expanded.getAttribute('aria-controls');
+    expect(controlsId).toBeTruthy();
+    const panel = document.getElementById(controlsId!);
+    expect(panel).not.toBeNull();
+    await waitFor(() => expect(panel).toHaveTextContent('스프링클러 설비 오작동'));
+    // 로딩→결과 전환이 조용히 일어나지 않도록 live region 이 패널 안에 있어야 한다(SC 4.1.3)
+    expect(panel!.querySelectorAll('[aria-live="polite"]')).toHaveLength(1);
+  });
+
+  it('행마다 반복되는 근거 토글·조치 버튼의 접근 가능한 이름이 서로 다른 대상을 식별한다', async () => {
+    renderInbox([simpleList({ items: [createSynonymReviewItem(), createRelationReviewItem()] }).handler]);
+    await screen.findByText('전기적 요인');
+
+    const namesOf = (i: number) =>
+      Array.from(document.querySelectorAll('tbody tr')[i].querySelectorAll('button')).map((e) => e.getAttribute('aria-label') ?? e.textContent ?? '');
+    const row0 = namesOf(0);
+    const row1 = namesOf(1);
+    expect(row0.length).toBeGreaterThan(0);
+
+    // 각 행의 이름에 그 행의 대상이 들어가 있어야 한다
+    expect(row0.join('|')).toContain('전기적 요인');
+    expect(row1.join('|')).toContain('노후 배선');
+    // 두 행의 같은 조치 버튼이 동일한 이름을 갖지 않아야 한다
+    for (const n of row0) expect(row1).not.toContain(n);
+    // 시각 라벨은 짧게 유지된다 — 표 밀도를 위해 텍스트는 그대로
+    const rejectBtn = within(document.querySelectorAll('tbody tr')[0] as HTMLElement).getByRole('button', { name: /거부$/ });
+    expect(rejectBtn).toHaveTextContent(/^거부$/);
+  });
+
+  it('속성 정정값 오류가 aria-describedby 로 입력에 연결되어 사유가 낭독된다', async () => {
+    const view = renderInbox([simpleList({ items: [createDatePropertyReviewItem()] }).handler]);
+    const input = await screen.findByLabelText('occurredAt 정정값');
+
+    // 정상 입력 상태에서는 오류 연결이 없어야 한다
+    await fill(view.user, input, '2026-01-02');
+    expect(input).toHaveAttribute('aria-invalid', 'false');
+    expect(input).not.toHaveAttribute('aria-describedby');
+
+    // 달력상 존재하지 않는 날짜 → aria-invalid + 사유 연결
+    await fill(view.user, input, '2026-13-99');
+    await waitFor(() => expect(input).toHaveAttribute('aria-invalid', 'true'));
+    const describedBy = input.getAttribute('aria-describedby');
+    expect(describedBy).toBeTruthy();
+    const reason = document.getElementById(describedBy!);
+    expect(reason).toHaveTextContent('존재하지 않는 날짜입니다.');
+    // 입력 도중 등장하는 오류라 role=alert 로 즉시 고지되어야 한다
+    expect(reason).toHaveAttribute('role', 'alert');
+  });
+});
+
+/**
+ * 탭 aria-controls → tabpanel 연결 (WD-514) — e2e/pages/tabs-aria-controls.spec.ts 의 「AI 검수 인박스」 을 옮긴 것이다.
+ * 선택된 탭은 존재하는 role=tabpanel 을 가리키고, 그 패널의 aria-labelledby 는 탭의 id 여야 한다.
+ */
+describe('검수함 — 종류 필터 탭 aria-controls (WD-514)', () => {
+  it('종류 필터 탭 전환 전후 모두 선택 탭이 표 패널을 가리킨다', async () => {
+    const list = listHandler(() => [createSynonymReviewItem()]);
+    const { user } = renderInbox([list.handler]);
+    expectSelectedTabControlsPanel(await screen.findByRole('tab', { name: '전체' }));
+    expect(within(screen.getByRole('tabpanel')).getByTestId('review-inbox-table')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: '동의어' }));
+    expectSelectedTabControlsPanel(screen.getByRole('tab', { name: '동의어' }));
+  });
+});

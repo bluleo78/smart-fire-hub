@@ -6,8 +6,9 @@ import { expect, test } from '../fixtures/auth.fixture';
  *
  * 수정 전: 접기 버튼·벨 28×28, 그룹 머리글 높이 28, AI 칩 높이 26, 브랜드 링크 높이 24, 메뉴 링크 높이 31.5.
  * 보이는 아이콘·글자 크기는 그대로 두고 클릭 영역만 키운다.
+ * WD-1440: 그룹 머리글 접고 펼치기 시험은 AppLayout.test.tsx 로 옮겼다. 남은 것은 크기 측정(@layout).
  */
-test.describe('앱 셸 클릭 영역 32×32 (WD-899)', () => {
+test.describe('앱 셸 클릭 영역 32×32 (WD-899)', { tag: '@layout' }, () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     // 펼친 사이드바로 시작한다
@@ -57,12 +58,4 @@ test.describe('앱 셸 클릭 영역 32×32 (WD-899)', () => {
     expect(chip.y + chip.height).toBeLessThanOrEqual(40);
   });
 
-  test('그룹 머리글 클릭으로 접고 펼치기는 그대로다', async ({ authenticatedPage: page }) => {
-    const header = page.locator('aside nav button[data-state][aria-controls]').first();
-    await expect(header).toHaveAttribute('data-state', 'open');
-    await header.click();
-    await expect(header).toHaveAttribute('data-state', 'closed');
-    await header.click();
-    await expect(header).toHaveAttribute('data-state', 'open');
-  });
 });

@@ -40,7 +40,7 @@ async function expectVisibleOnKeyboardFocus(page: Page, button: Locator) {
   await expect.poll(() => effectiveOpacity(button)).toBe(1);
 }
 
-test.describe('행 작업 버튼 — 키보드 포커스가 오면 보인다 (WD-412)', () => {
+test.describe('행 작업 버튼 — 키보드 포커스가 오면 보인다 (WD-412)', { tag: '@input' }, () => {
   test('쿼리 목록의 실행·편집·삭제', async ({ authenticatedPage: page }) => {
     await setupQueryListMocks(page, 2);
     await page.goto('/analytics/queries');

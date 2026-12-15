@@ -14,6 +14,8 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { expectCappedAt } from '@/test/screenAssertions';
+
 import {
   createChart,
   createDashboard,
@@ -1392,5 +1394,19 @@ describe('차트 빌더 — 내보내기 버튼·메뉴 비활성 (WD-1216·WD-1
     // 안내 토스트가 뜬 뒤에도 늦게 파일 내보내기가 시작되지 않는다 — 잠시 기다려 확인
     await sleep(150);
     expect(createObjectURL).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * 설명 길이 상한 (WD-520) — e2e/pages/description-length-limit.spec.ts 의 「차트 저장 다이얼로그」 1건을 옮긴 것이다.
+ * 저장 대화상자의 설명 입력란이 2,000자에서 잘린다.
+ */
+describe('차트 저장 대화상자 — 설명 길이 상한 (WD-520)', () => {
+  it('설명이 2,000자에서 잘린다', async () => {
+    const { user } = renderExisting();
+    await screen.findByRole('heading', { name: '테스트 차트' });
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    const dialog = await screen.findByRole('dialog', { name: '차트 수정' });
+    await expectCappedAt(user, within(dialog).getByLabelText('설명'));
   });
 });

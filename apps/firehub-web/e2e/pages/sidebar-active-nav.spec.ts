@@ -2,7 +2,7 @@ import { setupAdminAuth, setupSettingsMocks } from '../fixtures/admin.fixture';
 import { expect, test } from '../fixtures/auth.fixture';
 
 /**
- * 사이드바 활성 메뉴 노출 회귀 가드.
+ * 사이드바 활성 메뉴 노출 회귀 가드. (WD-1440: aria-current 시험은 AppLayout.test.tsx 로 옮겼고, 남은 둘은 스크롤 기하라 @layout)
  *
  * 배경: nav 항목이 뷰포트를 넘어 항상 일부가 잘려 있는데(실측 856px 콘텐츠 / 614px 가시)
  * 잘린 쪽 메뉴로 진입해도 nav가 스크롤되지 않았다. `/admin/settings`에서 활성 항목 "설정"이
@@ -13,13 +13,7 @@ import { expect, test } from '../fixtures/auth.fixture';
 
 const SHORT_VIEWPORT = { width: 1280, height: 500 };
 
-test.describe('사이드바 활성 메뉴', () => {
-  test('활성 링크에 aria-current="page"가 붙는다', async ({ authenticatedPage: page }) => {
-    await page.goto('/data/datasets');
-    const active = page.locator('aside nav [aria-current="page"]');
-    await expect(active).toHaveText('데이터셋');
-  });
-
+test.describe('사이드바 활성 메뉴', { tag: '@layout' }, () => {
   test('잘린 영역의 메뉴로 진입하면 nav가 활성 항목까지 스크롤된다', async ({
     authenticatedPage: page,
   }) => {

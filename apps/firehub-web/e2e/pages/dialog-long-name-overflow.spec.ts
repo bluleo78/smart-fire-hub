@@ -39,7 +39,7 @@ async function mockDatasetLookups(page: Page) {
   await mockApi(page, 'GET', '/api/v1/datasets/tags', []);
 }
 
-test.describe('일반 대화상자·알림 상세 긴 이름 넘침 (WD-648)', () => {
+test.describe('일반 대화상자·알림 상세 긴 이름 넘침 (WD-648)', { tag: '@layout' }, () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await grantDatasetPermissions(page);
     await mockDatasetLookups(page);
@@ -190,7 +190,7 @@ const LONG_CATEGORY_NAME = 'K'.repeat(80);
  * 확인 대화상자 긴 값 E2E (WD-660, WD-648 리뷰 후속) — 확인 대화상자(AlertDialog) 설명에 실리는 사용자 값(이름·URL)은
  * 공백이 없어도 창 안에서 줄바꿈되고 확인 버튼이 화면 안에 남는다. 대표 사용처 두 곳을 고정한다.
  */
-test.describe('확인 대화상자 긴 값 (WD-660)', () => {
+test.describe('확인 대화상자 긴 값 (WD-660)', { tag: '@layout' }, () => {
   test('API 연결 삭제 확인 — 100자 이름과 긴 Base URL 이 줄바꿈되고 삭제 버튼이 화면 안에 남는다', async ({
     authenticatedPage: page,
   }) => {

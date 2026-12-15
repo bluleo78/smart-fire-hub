@@ -1,0 +1,725 @@
+/**
+ * 알림 채널 설정 화면 E2E → vitest 이전 (WD-1440 Task 6) — `e2e/pages/settings/channels-page.spec.ts` 와
+ * `oauth-connect-result.spec.ts`(WD-405) 의 시험 가운데 happy-dom + MSW 로 재현할 수 있는 계약을 옮긴 파일.
+ *
+ * 판정 규칙(CLAUDE.md 「테스트 종류 판정」): 「happy-dom 에서 이 단언이 거짓 통과하거나 잴 수 없는가」.
+ *  - 옮긴 것: 카드·배지·버튼·안내 문구, 권한(notification:admin)별 Slack 분기, 선호 PATCH payload·토스트,
+ *    요청 중 aria-busy·스피너·중복 클릭 무시, 재조회 실패 안내, 연결 해제 대화상자, 테스트 발송, auth-url 400,
+ *    Slack 회원 ID 연동(정규화·형식 검증·4xx), OAuth 팝업 60초 타임아웃·BroadcastChannel 결과 안내.
+ *  - E2E 에 남긴 것: 호버 툴팁·Space 키(@input), 28px 타이포·스켈레톤 높이·아이콘 배경색·스피너 자리·고대비 색(@layout),
+ *    실제 팝업 창 열림·닫힘(@platform), 화면 대표 흐름(@wiring).
+ *
+ * 환경 차이 한 가지: E2E 의 60초 타임아웃은 page.clock.fastForward 로 시간을 밀었다. 여기서는 60초 setTimeout 만 붙잡아 직접 부르고
+ * Date.now 를 60초 앞당겨(조회 신선도 30초가 지나게) 같은 조건을 만든다.
+ */
+import { screen, waitFor, within } from '@testing-library/react';
+import { http, HttpResponse, type RequestHandler } from 'msw';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import type { ChannelSetting } from '@/api/channels';
+
+import {
+  API,
+  captureRequests,
+  channelSettingsHandler,
+  createGate,
+  errorResponse,
+  expectNoRequest,
+  expectQueriesSettled,
+  fill,
+  findToast,
+  MOCK_CHANNEL_SETTINGS,
+  renderCommon,
+  sleep,
+} from '../commonTest.test-helpers';
+import ChannelsPage from './ChannelsPage';
+
+const PREF_PATH = '/channels/settings/EMAIL/preference';
+const NOTICE = '최신 채널 설정을 불러오지 못했습니다.';
+const RESULT_CHANNEL = 'firehub-oauth';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+/** 한 채널만 바꾼 목록 */
+function withChannel(channel: ChannelSetting['channel'], patch: Partial<ChannelSetting>): ChannelSetting[] {
+  return MOCK_CHANNEL_SETTINGS.map((s) => (s.channel === channel ? { ...s, ...patch } : s));
+}
+
+/** 제목(라벨)이 같은 카드 — 같은 글자가 displayAddress 등에 또 나올 수 있어 카드 제목으로 찾는다 */
+function cardOf(label: string): HTMLElement {
+  const title = Array.from(document.querySelectorAll<HTMLElement>('[data-slot="card-title"]')).find(
+    (el) => el.textContent === label,
+  );
+  const card = title?.closest<HTMLElement>('[data-slot="card"]');
+  if (!card) throw new Error(`${label} 카드를 찾지 못했다`);
+  return card;
+}
+
+/** 채널 활성화 스위치 */
+const switchOf = (label: string) => screen.getByRole('switch', { name: `${label} 채널 활성화` });
+
+/** 재조회 실패 안내 배너(role=status) — 없으면 undefined */
+const notice = () => screen.queryAllByRole('status').find((el) => el.textContent?.includes(NOTICE));
+
+type SettingsRead = Parameters<typeof channelSettingsHandler>[0];
+
+/**
+ * 화면을 올리고 카드가 그려지고 권한 조회까지 끝날 때까지 기다린다 — 「없음」 단언이 로딩 전 숨김이 아님을 보장한다.
+ * @param opts.settings 목록 또는 호출마다 응답을 정하는 함수(기본 MOCK_CHANNEL_SETTINGS)
+ */
+async function openChannels(
+  opts: { settings?: ChannelSetting[] | SettingsRead; permissions?: string[]; handlers?: RequestHandler[] } = {},
+) {
+  const { settings = MOCK_CHANNEL_SETTINGS, permissions, handlers = [] } = opts;
+  const read: SettingsRead = typeof settings === 'function' ? settings : () => settings;
+  const view = renderCommon(<ChannelsPage />, {
+    path: '/settings/channels',
+    handlers: [...handlers, channelSettingsHandler(read)],
+    permissions,
+  });
+  await waitFor(() => expect(document.querySelector('[data-slot="card-title"]')).not.toBeNull());
+  await expectQueriesSettled(view.queryClient);
+  return view;
+}
+
+/** 선호 PATCH 를 붙잡는 핸들러 — respond 가 없으면 곧바로 204 */
+function prefPatch(respond?: () => Promise<Response> | Response) {
+  return captureRequests('patch', PREF_PATH, respond ?? (() => new Response(null, { status: 204 })));
+}
+
+describe('채널 설정 — 카드 렌더링', () => {
+  it('페이지 진입 시 4개 채널 카드가 표시된다', async () => {
+    await openChannels();
+
+    expect(screen.getByRole('heading', { name: '알림 채널 설정' })).toBeInTheDocument();
+    for (const label of ['앱 알림', '이메일', '카카오 알림톡', 'Slack']) {
+      expect(screen.getByText(label, { exact: true })).toBeInTheDocument();
+    }
+  });
+
+  it('KAKAO 미연결 상태 — 「연동하기」 버튼이 표시된다', async () => {
+    await openChannels();
+    expect(within(cardOf('카카오 알림톡')).getByRole('button', { name: '연동하기' })).toBeInTheDocument();
+  });
+
+  it('KAKAO 연결됨 상태 — 「연결 해제」 버튼이 표시된다', async () => {
+    await openChannels({ settings: withChannel('KAKAO', { connected: true, enabled: true }) });
+    expect(within(cardOf('카카오 알림톡')).getByRole('button', { name: '연결 해제' })).toBeInTheDocument();
+  });
+
+  it('CHAT 토글은 비활성화(disabled) 상태다', async () => {
+    await openChannels();
+    expect(switchOf('앱 알림')).toBeDisabled();
+  });
+
+  it('EMAIL displayAddress 가 카드에 표시된다', async () => {
+    await openChannels();
+    expect(within(cardOf('이메일')).getByText('test@example.com')).toBeInTheDocument();
+  });
+});
+
+describe('채널 설정 — 선호 토글', () => {
+  it('EMAIL 토글 OFF → PATCH 경로·payload 와 비활성화 토스트', async () => {
+    const patch = prefPatch();
+    const { user } = await openChannels({ handlers: [patch.handler] });
+
+    expect(switchOf('이메일')).toBeChecked();
+    await user.click(switchOf('이메일'));
+
+    await waitFor(() => expect(patch.calls).toHaveLength(1));
+    expect(patch.calls[0].url.pathname).toBe(`${API}${PREF_PATH}`);
+    expect(patch.calls[0].body).toEqual({ enabled: false });
+    await findToast('이메일 채널이 비활성화되었습니다.');
+  });
+
+  it('EMAIL 토글 ON 성공 → 활성화 토스트 (refs #36)', async () => {
+    const patch = prefPatch();
+    const { user } = await openChannels({ settings: withChannel('EMAIL', { enabled: false }), handlers: [patch.handler] });
+
+    expect(switchOf('이메일')).not.toBeChecked();
+    await user.click(switchOf('이메일'));
+
+    await waitFor(() => expect(patch.calls).toHaveLength(1));
+    expect(patch.calls[0].body).toEqual({ enabled: true });
+    await findToast('이메일 채널이 활성화되었습니다.');
+  });
+
+  it('요청이 500 으로 끝나면 원래 상태로 돌아오고 aria-busy 가 사라지며 실패 토스트가 뜬다', async () => {
+    const gate = createGate();
+    const patch = prefPatch(async () => {
+      await gate.promise;
+      return errorResponse(500, '서버 오류');
+    });
+    const { user } = await openChannels({ handlers: [patch.handler] });
+
+    await user.click(switchOf('이메일'));
+    await waitFor(() => expect(switchOf('이메일')).toHaveAttribute('aria-busy', 'true'));
+    expect(switchOf('이메일')).toHaveAttribute('data-state', 'unchecked');
+    gate.release();
+
+    await waitFor(() => expect(switchOf('이메일')).not.toHaveAttribute('aria-busy'));
+    // 실패하면 서버 값(켜짐)으로 돌아온다
+    expect(switchOf('이메일')).toBeChecked();
+    await findToast('채널 설정 변경에 실패했습니다.');
+  });
+});
+
+describe('채널 설정 — 요청 중 busy (WD-1150·WD-1169)', () => {
+  it('요청 중 클릭을 더 해도 요청은 1회, disabled 없이 aria-busy·aria-disabled', async () => {
+    const gate = createGate();
+    const patch = prefPatch(async () => {
+      await gate.promise;
+      return new Response(null, { status: 204 });
+    });
+    let settings = MOCK_CHANNEL_SETTINGS;
+    const { user } = await openChannels({ settings: () => settings, handlers: [patch.handler] });
+
+    await user.click(switchOf('이메일'));
+    await waitFor(() => expect(switchOf('이메일')).toHaveAttribute('aria-busy', 'true'));
+    const sw = switchOf('이메일');
+    // 요청 중에는 요청한 값(꺼짐)을 바로 보이고, 보조기기에는 aria-disabled 로 토글이 무시됨을 알린다
+    expect(sw).toHaveAttribute('data-state', 'unchecked');
+    expect(sw).toHaveAttribute('aria-disabled', 'true');
+    // 진짜 비활성이 아니므로 disabled 속성이 없다
+    expect(sw).not.toHaveAttribute('disabled');
+
+    await user.click(sw);
+    await expectNoRequest(patch.calls, 300, { from: 1 });
+
+    // 성공 후 재조회가 새 값(꺼짐)을 돌려주게 한 뒤 푼다
+    settings = withChannel('EMAIL', { enabled: false });
+    gate.release();
+    await waitFor(() => expect(sw).not.toHaveAttribute('aria-busy'));
+    expect(sw).not.toHaveAttribute('aria-disabled');
+    expect(sw).toHaveAttribute('data-state', 'unchecked');
+  });
+
+  it('요청 중에는 스위치 옆에 스피너가 보이고(aria-hidden) 끝나면 사라진다', async () => {
+    const gate = createGate();
+    const patch = prefPatch(async () => {
+      await gate.promise;
+      return new Response(null, { status: 204 });
+    });
+    const { user } = await openChannels({ handlers: [patch.handler] });
+
+    expect(screen.queryByTestId('channel-switch-pending-EMAIL')).toBeNull();
+    await user.click(switchOf('이메일'));
+    const spinner = await screen.findByTestId('channel-switch-pending-EMAIL');
+    // 장식이므로 보조기기에는 숨긴다(상태는 스위치의 aria-busy 가 알린다)
+    expect(spinner).toHaveAttribute('aria-hidden', 'true');
+    gate.release();
+    await waitFor(() => expect(screen.queryByTestId('channel-switch-pending-EMAIL')).toBeNull());
+  });
+
+  it('PATCH 성공에서 잠김이 풀리고 재조회가 붙잡혀도 요청한 값을 유지하며, 재조회가 500 이어도 새 값·토스트와 일치한다', async () => {
+    const patch = prefPatch();
+    const refetchGate = createGate();
+    let holdRefetch = false;
+    let getCalls = 0;
+    const { user } = await openChannels({
+      settings: async () => {
+        getCalls += 1;
+        if (!holdRefetch) return MOCK_CHANNEL_SETTINGS;
+        await refetchGate.promise;
+        return errorResponse(500, '서버 오류');
+      },
+      handlers: [patch.handler],
+    });
+    expect(getCalls).toBe(1);
+    holdRefetch = true;
+
+    // 클릭 전부터 data-state 변화를 모두 기록한다 — 옛 값(checked)이 한 번이라도 비치면 잡아내기 위함
+    const states: string[] = [];
+    const observer = new MutationObserver(() => states.push(switchOf('이메일').getAttribute('data-state') ?? ''));
+    observer.observe(switchOf('이메일'), { attributes: true, attributeFilter: ['data-state'] });
+    try {
+      await user.click(switchOf('이메일'));
+      await waitFor(() => expect(getCalls).toBeGreaterThanOrEqual(2));
+      // 재조회를 놓기 전 — 잠김은 PATCH 성공에서 풀리고, 캐시 선반영으로 요청한 값(꺼짐)과 토스트가 보인다
+      await waitFor(() => expect(switchOf('이메일')).not.toHaveAttribute('aria-busy'));
+      expect(switchOf('이메일')).not.toHaveAttribute('aria-disabled');
+      expect(switchOf('이메일')).toHaveAttribute('data-state', 'unchecked');
+      await findToast('이메일 채널이 비활성화되었습니다.');
+
+      refetchGate.release();
+      // 재조회가 실패로 끝나면 서버와 다를 수 있다는 가벼운 안내가 뜬다
+      await waitFor(() => expect(notice()).toBeDefined());
+      // 재조회가 실패로 끝난 뒤에도 새 값이 유지되고, 카드는 맞게 보이므로 빨간 오류 배너로 가리지 않는다
+      expect(switchOf('이메일')).toHaveAttribute('data-state', 'unchecked');
+      expect(screen.queryByText('채널 설정을 불러오는 데 실패했습니다.', { exact: false })).toBeNull();
+      expect(states, '재조회 전후로 옛 값(checked)으로 깜빡였다 (WD-1150)').not.toContain('checked');
+    } finally {
+      observer.disconnect();
+    }
+  });
+
+  it('재조회가 계속 실패하는 중 다시 토글이 성공해도, 다음 재조회가 끝나기 전에 안내가 사라지지 않는다 (WD-1169 리뷰 후속)', async () => {
+    const patch = prefPatch();
+    const gate = createGate();
+    let phase: 'first' | 'fail' | 'held' = 'first';
+    let getCalls = 0;
+    const { user } = await openChannels({
+      settings: async () => {
+        getCalls += 1;
+        if (phase === 'first') return MOCK_CHANNEL_SETTINGS;
+        if (phase === 'held') await gate.promise;
+        // 실제 응답처럼 약간의 지연 — 즉시 끝나면 fetching→idle 전환이 한 번에 합쳐져 화면이 「조회 중」을 보지 못한다
+        await sleep(30);
+        return errorResponse(500, '서버 오류');
+      },
+      handlers: [patch.handler],
+    });
+    // 첫 조회 뒤로는 재조회가 늘 500 — 첫 토글 뒤 안내가 뜬다
+    phase = 'fail';
+    await user.click(switchOf('이메일'));
+    await waitFor(() => expect(switchOf('이메일')).toHaveAttribute('data-state', 'unchecked'));
+    await waitFor(() => expect(notice()).toBeDefined());
+
+    // 다시 토글이 성공하면 캐시에 새 값을 쓴다. 그 뒤 재조회를 붙잡아, 결과가 오기 전에도 안내가 남는지 본다 —
+    // 캐시 쓰기는 서버에서 받아 온 것이 아니라 안내를 지울 근거가 아니다
+    phase = 'held';
+    const before = getCalls;
+    await user.click(switchOf('이메일'));
+    await waitFor(() => expect(switchOf('이메일')).toHaveAttribute('data-state', 'checked'));
+    await findToast('이메일 채널이 활성화되었습니다.');
+    await waitFor(() => expect(getCalls).toBeGreaterThan(before));
+    // 붙잡힌 동안 안내가 사라졌다면 다시 뜰 길이 없으므로 흘려 보낸 뒤에도 그대로여야 한다
+    await sleep(300);
+    expect(notice()).toBeDefined();
+
+    // 붙잡은 재조회도 500 으로 끝나면 안내는 그대로다 — 조회가 끝나 「다시 불러오기」가 다시 눌릴 수 있게 된 뒤 본다
+    gate.release();
+    await waitFor(() => expect(within(notice() as HTMLElement).getByRole('button', { name: '다시 불러오기' })).toBeEnabled());
+    expect(notice()).toBeDefined();
+    expect(switchOf('이메일')).toHaveAttribute('data-state', 'checked');
+  });
+
+  it('성공 직후 다시 토글하면 두 번째 PATCH 가 나간다 — 재조회가 끝나기 전에도 (WD-1169)', async () => {
+    const patch = prefPatch();
+    const gate = createGate();
+    let holdRefetch = false;
+    let getCalls = 0;
+    const { user, queryClient } = await openChannels({
+      settings: async () => {
+        getCalls += 1;
+        if (holdRefetch) await gate.promise;
+        return MOCK_CHANNEL_SETTINGS;
+      },
+      handlers: [patch.handler],
+    });
+    // 재조회는 붙잡아 둔다 — 재조회가 끝나기 전에도 다시 토글할 수 있어야 한다
+    holdRefetch = true;
+
+    await user.click(switchOf('이메일'));
+    await waitFor(() => expect(getCalls).toBeGreaterThanOrEqual(2));
+    await waitFor(() => expect(switchOf('이메일')).not.toHaveAttribute('aria-busy'));
+    await user.click(switchOf('이메일'));
+
+    await waitFor(() => expect(patch.calls).toHaveLength(2));
+    expect(patch.calls.map((c) => c.body)).toEqual([{ enabled: false }, { enabled: true }]);
+    // 붙잡은 재조회를 풀고 정리될 때까지 기다린다 — 끝난 뒤에는 서버 값(켜짐)이다
+    gate.release();
+    await expectQueriesSettled(queryClient);
+    await waitFor(() => expect(switchOf('이메일')).toBeChecked());
+    expect(switchOf('이메일')).not.toHaveAttribute('aria-busy');
+  });
+});
+
+describe('채널 설정 — Slack 권한(WD-433)', () => {
+  it('SLACK needsReauth + notification:admin — 「재연결」 버튼과 「재인증 필요」 배지', async () => {
+    await openChannels({ permissions: ['notification:admin'] });
+    const slack = cardOf('Slack');
+    expect(await within(slack).findByRole('button', { name: '재연결' })).toBeInTheDocument();
+    expect(within(slack).getByText('재인증 필요')).toBeInTheDocument();
+  });
+
+  it('SLACK 재연결 — notification:admin 이 없으면 버튼 대신 관리자 안내가 보인다', async () => {
+    await openChannels();
+    const slack = cardOf('Slack');
+    expect(within(slack).getByText('재인증 필요')).toBeInTheDocument();
+    expect(
+      within(slack).getByText('Slack 워크스페이스 재연결은 관리자만 할 수 있습니다. 관리자에게 요청하세요.'),
+    ).toBeInTheDocument();
+    expect(within(slack).queryByRole('button', { name: '재연결' })).toBeNull();
+    // 카카오 개인 연동은 권한과 무관하게 그대로다
+    expect(within(cardOf('카카오 알림톡')).getByRole('button', { name: '연동하기' })).toBeInTheDocument();
+  });
+
+  it('SLACK 미설치 — notification:admin 이 없으면 「연동」 안내, 있으면 「연동하기」 버튼', async () => {
+    const notInstalled = withChannel('SLACK', { connected: false, needsReauth: false, workspaceId: null });
+    const first = await openChannels({ settings: notInstalled });
+    let slack = cardOf('Slack');
+    expect(
+      within(slack).getByText('Slack 워크스페이스 연동은 관리자만 할 수 있습니다. 관리자에게 요청하세요.'),
+    ).toBeInTheDocument();
+    expect(within(slack).queryByRole('button', { name: '연동하기' })).toBeNull();
+    first.unmount();
+
+    // 권한이 생기면(관리자) 같은 상태에서 버튼이 보인다
+    await openChannels({ settings: notInstalled, permissions: ['notification:admin'] });
+    slack = cardOf('Slack');
+    expect(await within(slack).findByRole('button', { name: '연동하기' })).toBeInTheDocument();
+    expect(within(slack).queryByText('관리자만 할 수 있습니다', { exact: false })).toBeNull();
+  });
+
+  it('SLACK 연결 해제 뒤 — 일반 사용자는 회원 ID 연동(link-user), 관리자는 재연결 버튼', async () => {
+    const revoked = withChannel('SLACK', { connected: false, needsReauth: true, workspaceId: 5 });
+    const link = captureRequests('post', '/oauth/slack/link-user', () => new Response(null, { status: 204 }));
+    const { user, unmount } = await openChannels({ settings: revoked, handlers: [link.handler] });
+
+    let slack = cardOf('Slack');
+    expect(within(slack).getByText('Slack 회원 ID 연동')).toBeInTheDocument();
+    expect(within(slack).queryByRole('button', { name: '재연결' })).toBeNull();
+    expect(within(slack).queryByText('관리자만 할 수 있습니다', { exact: false })).toBeNull();
+
+    // 회원 ID 를 넣어 연동하면 설치된 워크스페이스 id 로 link-user 를 부른다
+    await fill(user, within(slack).getByLabelText('Slack 회원 ID'), 'u0123456789');
+    await user.click(within(slack).getByRole('button', { name: '연동 확인 DM 받기' }));
+    await waitFor(() => expect(link.calls).toHaveLength(1));
+    expect(link.calls[0].body).toEqual({ workspaceId: 5, slackUserId: 'U0123456789' });
+    unmount();
+
+    // 관리자는 같은 상태에서 재연결(워크스페이스 OAuth)을 그대로 본다
+    await openChannels({ settings: revoked, permissions: ['notification:admin'] });
+    slack = cardOf('Slack');
+    expect(await within(slack).findByRole('button', { name: '재연결' })).toBeInTheDocument();
+    expect(within(slack).queryByText('Slack 회원 ID 연동')).toBeNull();
+  });
+});
+
+describe('채널 설정 — 연결 해제', () => {
+  const kakaoConnected = withChannel('KAKAO', { connected: true, needsReauth: false, enabled: true });
+
+  it('연결 해제 확인 버튼은 destructive, 취소는 outline 이다 (WD-13)', async () => {
+    const { user } = await openChannels({ settings: kakaoConnected });
+
+    await user.click(screen.getByRole('button', { name: '연결 해제' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByRole('button', { name: '연결 해제' })).toHaveAttribute('data-variant', 'destructive');
+    expect(within(dialog).getByRole('button', { name: '취소' })).toHaveAttribute('data-variant', 'outline');
+  });
+
+  it('연결 해제 성공 뒤 재조회가 500 이면 「최신이 아닐 수 있음」 안내가 뜨고, 다시 불러오기로 맞춰진다 (WD-1169 리뷰)', async () => {
+    const del = captureRequests('delete', '/channels/settings/KAKAO', () => new Response(null, { status: 204 }));
+    let mode: 'connected' | 'fail' | 'disconnected' = 'connected';
+    const { user } = await openChannels({
+      settings: async () => {
+        // 재조회는 실제 응답처럼 약간의 지연 — 즉시 끝나면 fetching→idle 전환이 한 번에 합쳐져 화면이 「조회 중」을 보지 못한다
+        if (mode !== 'connected') await sleep(30);
+        if (mode === 'fail') return errorResponse(500, '서버 오류');
+        return mode === 'connected' ? kakaoConnected : MOCK_CHANNEL_SETTINGS;
+      },
+      handlers: [del.handler],
+    });
+    // 첫 조회는 끝났으므로 연결 해제 뒤 재조회만 500 으로 실패시킨다
+    mode = 'fail';
+    await user.click(screen.getByRole('button', { name: '연결 해제' }));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '연결 해제' }));
+
+    await waitFor(() => expect(del.calls).toHaveLength(1));
+    await findToast('카카오 알림톡 연결이 해제되었습니다.');
+    // 연결 해제는 재조회로만 카드가 바뀌므로 카드는 옛 「연결됨」 그대로다 — 토스트와 어긋남을 안내로 알린다
+    await waitFor(() => expect(notice()).toBeDefined());
+    // 보여 줄 카드가 있으므로 카드를 가리는 빨간 오류 배너는 아니다
+    expect(screen.queryByText('채널 설정을 불러오는 데 실패했습니다.', { exact: false })).toBeNull();
+
+    // 서버가 다시 응답하면 「다시 불러오기」로 실제 상태(미연결)에 맞춰지고 안내가 사라진다
+    mode = 'disconnected';
+    await user.click(within(notice() as HTMLElement).getByRole('button', { name: '다시 불러오기' }));
+    await waitFor(() => expect(notice()).toBeUndefined());
+    expect(screen.queryByRole('button', { name: '연결 해제' })).toBeNull();
+  });
+});
+
+describe('채널 설정 — 테스트 발송', () => {
+  it('CHAT 카드에는 「테스트 발송」 버튼이 없다 (#85)', async () => {
+    await openChannels();
+    expect(within(cardOf('앱 알림')).queryByRole('button', { name: '테스트 발송' })).toBeNull();
+  });
+
+  it('EMAIL 연결됨 — 「테스트 발송」 버튼이 활성 상태다 (#85)', async () => {
+    await openChannels();
+    expect(within(cardOf('이메일')).getByRole('button', { name: '테스트 발송' })).toBeEnabled();
+  });
+
+  it('KAKAO 미연결·SLACK 재인증 필요 — 「테스트 발송」 버튼은 disabled (#85)', async () => {
+    await openChannels();
+    expect(within(cardOf('카카오 알림톡')).getByRole('button', { name: '테스트 발송' })).toBeDisabled();
+    expect(within(cardOf('Slack')).getByRole('button', { name: '테스트 발송' })).toBeDisabled();
+  });
+
+  it('SLACK 연결됨 + 비활성화(enabled: false) — 「테스트 발송」 버튼은 disabled (#538)', async () => {
+    await openChannels({ settings: withChannel('SLACK', { connected: true, needsReauth: false, enabled: false }) });
+    expect(within(cardOf('Slack')).getByRole('button', { name: '테스트 발송' })).toBeDisabled();
+  });
+
+  it('EMAIL 이메일 채널 미연결 — 스위치가 disabled 다 (#16, 툴팁 호버는 E2E)', async () => {
+    await openChannels({ settings: withChannel('EMAIL', { connected: false, enabled: false }) });
+    expect(switchOf('이메일')).toBeDisabled();
+  });
+
+  it('EMAIL 테스트 발송 클릭 → POST /channels/settings/EMAIL/test 호출 + 성공 토스트 (#85)', async () => {
+    const post = captureRequests('post', '/channels/settings/EMAIL/test', () => ({
+      success: true,
+      message: '테스트 메시지가 발송되었습니다.',
+    }));
+    const { user } = await openChannels({ handlers: [post.handler] });
+
+    await user.click(within(cardOf('이메일')).getByRole('button', { name: '테스트 발송' }));
+
+    await waitFor(() => expect(post.calls).toHaveLength(1));
+    expect(post.calls[0].url.pathname).toBe(`${API}/channels/settings/EMAIL/test`);
+    await findToast('이메일 테스트 발송 성공');
+  });
+
+  it('EMAIL 테스트 발송 — 백엔드 success=false → 실패 토스트 (#85)', async () => {
+    const post = captureRequests('post', '/channels/settings/EMAIL/test', () => ({
+      success: false,
+      message: 'SMTP 호스트 미설정',
+    }));
+    const { user } = await openChannels({ handlers: [post.handler] });
+
+    await user.click(within(cardOf('이메일')).getByRole('button', { name: '테스트 발송' }));
+
+    await findToast(/테스트 발송 실패.*SMTP 호스트 미설정/);
+  });
+});
+
+describe('채널 설정 — OAuth 시작(auth-url)', () => {
+  it('KAKAO 연동하기 클릭 — auth-url 400 응답 시 서버 메시지 에러 토스트 (refs #129)', async () => {
+    const open = vi.spyOn(window, 'open');
+    const { user } = await openChannels({
+      settings: withChannel('KAKAO', { oauthStartUrl: '/api/v1/oauth/kakao/auth-url' }),
+      handlers: [
+        http.get(`${API}/oauth/kakao/auth-url`, () =>
+          errorResponse(400, '카카오 OAuth 설정이 완료되지 않았습니다. 관리자에게 문의하세요.'),
+        ),
+      ],
+    });
+
+    await user.click(screen.getByRole('button', { name: '연동하기' }));
+
+    await findToast('카카오 OAuth 설정이 완료되지 않았습니다. 관리자에게 문의하세요.');
+    // 빈 client_id 로 OAuth 팝업이 열리면 안 된다
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('SLACK 재연결 클릭 — auth-url 400 응답 시 에러 토스트 (refs #129)', async () => {
+    const { user } = await openChannels({
+      settings: withChannel('SLACK', { oauthStartUrl: '/api/v1/oauth/slack/auth-url' }),
+      permissions: ['notification:admin'],
+      handlers: [
+        http.get(`${API}/oauth/slack/auth-url`, () =>
+          errorResponse(400, 'Slack OAuth 설정이 완료되지 않았습니다. 관리자에게 문의하세요.'),
+        ),
+      ],
+    });
+
+    await user.click(await screen.findByRole('button', { name: '재연결' }));
+
+    await findToast('Slack OAuth 설정이 완료되지 않았습니다. 관리자에게 문의하세요.');
+  });
+});
+
+describe('채널 설정 — Slack 회원 ID 연동 (#234)', () => {
+  /** 워크스페이스 설치 완료 + binding 없음 — link-user UI 가 노출되어야 하는 정확한 조건 */
+  const INSTALLED_NO_BINDING = withChannel('SLACK', {
+    connected: false,
+    needsReauth: false,
+    enabled: false,
+    workspaceId: 1,
+    displayAddress: 'Slack',
+    oauthStartUrl: '/api/v1/oauth/slack/auth-url',
+  });
+
+  it('워크스페이스 설치 + binding 없음 → 회원 ID 입력 UI 노출 + OAuth 버튼·옛 배지 비노출', async () => {
+    await openChannels({ settings: INSTALLED_NO_BINDING });
+    const slack = cardOf('Slack');
+
+    expect(within(slack).getByLabelText('Slack 회원 ID')).toBeInTheDocument();
+    expect(within(slack).getByRole('button', { name: '연동 확인 DM 받기' })).toBeInTheDocument();
+    // 워크스페이스가 이미 설치된 상태이므로 「연동하기」 OAuth 버튼은 표시되지 않는다
+    expect(within(slack).queryByRole('button', { name: '연동하기' })).toBeNull();
+    // 미구현 안내 배지는 더 이상 표시되지 않는다 (회귀 방지)
+    expect(within(slack).queryByText('사용자 매핑 추후 지원')).toBeNull();
+  });
+
+  it('정상 입력 → 소문자도 대문자로 정규화해 link-user 호출 + 성공 토스트', async () => {
+    const link = captureRequests('post', '/oauth/slack/link-user', () => new Response(null, { status: 204 }));
+    const { user } = await openChannels({ settings: INSTALLED_NO_BINDING, handlers: [link.handler] });
+    const slack = cardOf('Slack');
+
+    await fill(user, within(slack).getByLabelText('Slack 회원 ID'), 'u0abcdef12');
+    await user.click(within(slack).getByRole('button', { name: '연동 확인 DM 받기' }));
+
+    await waitFor(() => expect(link.calls).toHaveLength(1));
+    expect(link.calls[0].url.pathname).toBe(`${API}/oauth/slack/link-user`);
+    expect(link.calls[0].body).toEqual({ workspaceId: 1, slackUserId: 'U0ABCDEF12' });
+    await findToast(/Slack 연동이 완료되었습니다/);
+  });
+
+  it('잘못된 패턴 입력 → 클라이언트 검증으로 API 호출 차단 + 에러 토스트', async () => {
+    const link = captureRequests('post', '/oauth/slack/link-user', () => new Response(null, { status: 204 }));
+    const { user } = await openChannels({ settings: INSTALLED_NO_BINDING, handlers: [link.handler] });
+    const slack = cardOf('Slack');
+
+    // U 로 시작하지 않는 잘못된 값
+    await fill(user, within(slack).getByLabelText('Slack 회원 ID'), 'XYZ123');
+    await user.click(within(slack).getByRole('button', { name: '연동 확인 DM 받기' }));
+
+    await findToast(/올바른 Slack 회원 ID 형식이 아닙니다/);
+    await expectNoRequest(link.calls);
+  });
+
+  it('백엔드 4xx 응답 → 서버 메시지가 토스트로 노출된다', async () => {
+    const { user } = await openChannels({
+      settings: INSTALLED_NO_BINDING,
+      handlers: [
+        http.post(`${API}/oauth/slack/link-user`, () =>
+          errorResponse(400, 'Slack 봇이 해당 사용자에게 DM을 보낼 수 없습니다. 채널에 봇을 초대해주세요.'),
+        ),
+      ],
+    });
+    const slack = cardOf('Slack');
+
+    await fill(user, within(slack).getByLabelText('Slack 회원 ID'), 'U0ABCDEF12');
+    await user.click(within(slack).getByRole('button', { name: '연동 확인 DM 받기' }));
+
+    await findToast(/Slack 봇이 해당 사용자에게 DM을 보낼 수 없습니다/);
+  });
+});
+
+describe('채널 설정 — OAuth 팝업 결과 안내 (WD-405·#665)', () => {
+  const KAKAO_AUTHORIZE = 'https://kauth.kakao.com/oauth/authorize?client_id=test';
+  const DISCONNECTED = [
+    {
+      channel: 'KAKAO',
+      enabled: false,
+      connected: false,
+      needsReauth: false,
+      displayAddress: null,
+      oauthStartUrl: '/api/v1/oauth/kakao/auth-url',
+      workspaceId: null,
+    },
+  ] satisfies ChannelSetting[];
+  const CONNECTED = DISCONNECTED.map((s) => ({ ...s, connected: true, enabled: true }));
+
+  /** 가짜 팝업 — 버튼이 보낸 주소·opener 를 확인할 수 있게 그대로 돌려준다 */
+  function stubPopup() {
+    const popup = { closed: false, opener: {}, location: { href: '' }, close() {} };
+    vi.spyOn(window, 'open').mockImplementation(() => popup as unknown as Window);
+    return popup;
+  }
+
+  /** 「연동하기」를 눌러 (가짜) 팝업이 열린 상태까지 만든다 */
+  async function startConnect(settings: () => ChannelSetting[]) {
+    const popup = stubPopup();
+    const view = await openChannels({
+      settings,
+      handlers: [http.get(`${API}/oauth/kakao/auth-url`, () => HttpResponse.json({ url: KAKAO_AUTHORIZE }))],
+    });
+    await view.user.click(screen.getByRole('button', { name: '연동하기' }));
+    await waitFor(() => expect(popup.location.href).toBe(KAKAO_AUTHORIZE));
+    return { ...view, popup };
+  }
+
+  /** 콜백 페이지가 보내는 것과 같은 결과 알림을 보낸다(같은 출처의 다른 BroadcastChannel 인스턴스) */
+  function broadcastResult(channel: string, result: string) {
+    const bc = new BroadcastChannel(RESULT_CHANNEL);
+    bc.postMessage({ channel, result });
+    bc.close();
+  }
+
+  it('동의를 취소하면 「취소」 안내가 뜨고, 팝업은 opener 를 끊은 채 제공자 주소로 간다', async () => {
+    const { popup } = await startConnect(() => DISCONNECTED);
+    expect(popup.opener).toBeNull();
+    expect(popup.location.href).toBe(KAKAO_AUTHORIZE);
+
+    broadcastResult('KAKAO', 'cancelled');
+
+    await findToast('KAKAO 연동이 취소되었습니다.');
+    expect(screen.queryByText('팝업이 차단되었습니다', { exact: false })).toBeNull();
+  });
+
+  it('연결되면 성공 안내와 함께 설정을 다시 읽어 카드가 「연결됨」으로 바뀐다', async () => {
+    let settings: ChannelSetting[] = DISCONNECTED;
+    await startConnect(() => settings);
+
+    settings = CONNECTED;
+    broadcastResult('KAKAO', 'connected');
+
+    await findToast('KAKAO 연동이 완료되었습니다.');
+    expect(await screen.findByRole('button', { name: '연결 해제' })).toBeInTheDocument();
+  });
+
+  it('제공자 오류(failed)는 다시 시도하라는 오류 안내를 띄우고, 다른 채널의 결과는 무시한다', async () => {
+    await startConnect(() => DISCONNECTED);
+
+    broadcastResult('SLACK', 'cancelled');
+    broadcastResult('KAKAO', 'failed');
+
+    await findToast('KAKAO 연동을 완료하지 못했습니다. 다시 시도해 주세요.');
+    expect(screen.queryByText('SLACK 연동이 취소되었습니다.')).toBeNull();
+  });
+
+  it('팝업이 차단되면(window.open 이 null) 차단 안내가 뜬다', async () => {
+    vi.spyOn(window, 'open').mockImplementation(() => null);
+    const { user } = await openChannels({
+      settings: DISCONNECTED,
+      handlers: [http.get(`${API}/oauth/kakao/auth-url`, () => HttpResponse.json({ url: KAKAO_AUTHORIZE }))],
+    });
+
+    await user.click(screen.getByRole('button', { name: '연동하기' }));
+
+    await findToast('팝업이 차단되었습니다.');
+  });
+
+  describe('60초 타임아웃 (#665)', () => {
+    /** 60초 setTimeout 만 붙잡아 직접 부를 수 있게 하고, Date.now 를 60초 앞당길 준비를 한다 */
+    function captureTimeout() {
+      const realSetTimeout = globalThis.setTimeout;
+      const captured: { fire?: () => void } = {};
+      vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number, ...args: unknown[]) => {
+        if (ms === 60_000) {
+          captured.fire = fn;
+          return realSetTimeout(() => {}, 0);
+        }
+        return realSetTimeout(fn, ms, ...args);
+      }) as typeof setTimeout);
+      return () => {
+        const now = Date.now();
+        // 조회 신선도(30초)가 지난 것으로 보이게 — 실제 60초가 흐른 것과 같은 조건
+        vi.spyOn(Date, 'now').mockReturnValue(now + 60_000);
+        captured.fire?.();
+      };
+    }
+
+    it('타임아웃 시점에 백엔드 콜백이 이미 성공 처리된 경우 — 성공 토스트 + 캐시 갱신', async () => {
+      const fire = captureTimeout();
+      let settings: ChannelSetting[] = DISCONNECTED;
+      await startConnect(() => settings);
+
+      // 타임아웃 발동 전, 백엔드 콜백이 이미 처리되어 KAKAO 가 connected: true 로 바뀐 상황
+      settings = CONNECTED;
+      fire();
+
+      // 실제로는 연동에 성공했으므로 「취소됨」이 아닌 성공 토스트가 표시되어야 한다
+      await findToast('KAKAO 연동이 완료되었습니다.');
+      expect(screen.queryByText('KAKAO 연동이 취소되었습니다.')).toBeNull();
+      // 캐시가 갱신되어 카드도 「연결됨」 상태로 반영되어야 한다
+      expect(await screen.findByRole('button', { name: '연결 해제' })).toBeInTheDocument();
+    });
+
+    it('타임아웃 시점에 실제로 연동되지 않은 경우 — 취소 토스트, 카드는 그대로', async () => {
+      const fire = captureTimeout();
+      await startConnect(() => DISCONNECTED);
+
+      fire();
+
+      await findToast('KAKAO 연동이 취소되었습니다.');
+      expect(screen.getByRole('button', { name: '연동하기' })).toBeInTheDocument();
+    });
+  });
+});

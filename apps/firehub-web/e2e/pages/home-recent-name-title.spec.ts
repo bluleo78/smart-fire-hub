@@ -4,6 +4,7 @@
  * 최근 대시보드·데이터셋·임포트·실행 행의 이름이 한 줄로 잘려도 마우스를 올리면
  * 전체 이름을 읽을 수 있도록 title 이 전체 값으로 붙어 있는지 검증한다.
  * 실제로 잘리는 요소인지(scrollWidth > clientWidth)도 함께 단언한다.
+ * title 값만의 단언은 vitest(src/pages/HomePage.test.tsx)로도 옮겼다(WD-1440) — 여기는 말줄임 측정(@layout)이라 남는다.
  */
 import type { Page } from '@playwright/test';
 
@@ -44,7 +45,7 @@ async function gotoHomeWithLongNames(page: Page) {
   await page.goto('/');
 }
 
-test.describe('홈 최근 사용 카드 — 말줄임된 이름의 title (WD-1338)', () => {
+test.describe('홈 최근 사용 카드 — 말줄임된 이름의 title (WD-1338)', { tag: '@layout' }, () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
   test('최근 대시보드 이름', async ({ authenticatedPage: page }) => {

@@ -33,7 +33,7 @@ async function expectTabsMinHeight(page: Page, minCount: number) {
   for (const h of heights) expect(h).toBeGreaterThanOrEqual(MIN);
 }
 
-test.describe('탭·캔버스 클릭 대상 크기 (WD-883)', () => {
+test.describe('탭·캔버스 클릭 대상 크기 (WD-883)', { tag: '@layout' }, () => {
   test('파이프라인 상세 탭 트리거 높이가 32 이상 (WD-883)', async ({ authenticatedPage: page }) => {
     await setupPipelineDetail(page);
     await page.goto('/pipelines/1');

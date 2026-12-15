@@ -14,6 +14,7 @@ import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 
 import { renderScreen } from '@/test/renderScreen';
+import { expectSelectedTabControlsPanel } from '@/test/screenAssertions';
 
 import { createChartListItem, createDeleteImpact } from '../../../e2e/factories/analytics.factory';
 import { createPageResponse } from '../../../e2e/fixtures/api-mock';
@@ -429,5 +430,19 @@ describe('차트 삭제 — 함께 삭제되는 항목 안내 (WD-86)', () => {
     expect(confirmButton(dialog)).toBeDisabled();
     await expectNoRequest(del.calls);
     expect(del.calls).toHaveLength(0);
+  });
+});
+
+/**
+ * 탭 aria-controls → tabpanel 연결 (WD-514) — e2e/pages/tabs-aria-controls.spec.ts 의 「차트 목록」 을 옮긴 것이다.
+ * 선택된 탭은 존재하는 role=tabpanel 을 가리키고, 그 패널의 aria-labelledby 는 탭의 id 여야 한다.
+ */
+describe('차트 목록 — 탭 aria-controls (WD-514)', () => {
+  it('필터 탭 전환 전후 모두 선택 탭이 목록 패널을 가리킨다', async () => {
+    const { user } = renderList(chartListHandlers(numberedItems(createChartListItem, '테스트 차트', 2)));
+    expectSelectedTabControlsPanel(await screen.findByRole('tab', { name: '내 차트' }));
+    await user.click(screen.getByRole('tab', { name: '공유됨' }));
+    expectSelectedTabControlsPanel(screen.getByRole('tab', { name: '공유됨' }));
+    expect(within(screen.getByRole('tabpanel')).getByRole('table', { name: '차트 목록' })).toBeInTheDocument();
   });
 });

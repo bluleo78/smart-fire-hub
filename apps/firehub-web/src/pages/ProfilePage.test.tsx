@@ -1,0 +1,413 @@
+/**
+ * 프로필 화면 시험(WD-1440) — e2e/pages/auth/profile.spec.ts(이슈 #18·#26·#27·#70·#521, WD-125·270·275·538·605·640·654·665) 에서 브라우저가 필요 없는 검증을 옮겼다.
+ * 실제 AuthProvider 위에 올려 저장(PUT) → 사용자 다시 읽기(GET /users/me) → 폼·헤더 반영까지 본다.
+ * E2E 에 남긴 것: 대표 프로필 저장 흐름(@wiring), Enter 제출 중·실패 뒤 포커스 2건(@input, WD-572).
+ */
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { http, HttpResponse, type RequestHandler } from 'msw';
+import { Route, Routes } from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import { AuthProvider } from '@/hooks/AuthContext';
+import { PAGE_LOAD_TIMEOUT, renderPage } from '@/test/renderPage';
+
+import { createUser, createUserDetail } from '../../e2e/factories/auth.factory';
+import {
+  API,
+  captureRequests,
+  errorResponse,
+  expectNoRequest,
+  fill,
+  findToast,
+  renderCommon, resetAuthGlobals } from './commonTest.test-helpers';
+import ProfilePage from './ProfilePage';
+
+/**
+ * 대·소문자·숫자를 모두 넣어 복잡도는 통과하고 UTF-8 바이트 상한(72)만 가르는 값 (WD-605).
+ * 한글은 UTF-8 로 1자 3바이트 — 'Aa1' + 한글 24자는 27자지만 75바이트다.
+ */
+const PASSWORD_73_BYTES = 'Aa1' + 'a'.repeat(70);
+const PASSWORD_72_BYTES = 'Aa1' + 'a'.repeat(69);
+const KOREAN_75_BYTES = 'Aa1' + '가'.repeat(24);
+const KOREAN_72_BYTES = 'Aa1' + '가'.repeat(23);
+const SIZE_72_MESSAGE = '새 비밀번호는 72바이트(영문·숫자 72자, 한글 24자) 이하여야 합니다';
+/** E2E MOCK_USER 와 같은 값 — 로그인 계정과 이메일이 같다 */
+const ME = createUserDetail({ username: 'test@example.com', email: 'test@example.com', name: '테스트 사용자' });
+
+/** 내 정보 조회 핸들러 — 저장 뒤 다시 읽기를 실패시키는 시험은 state 로 가른다 */
+function meHandler(user = ME, state: { saved: boolean; failAfterSave: boolean; getAfterSave: number } = { saved: false, failAfterSave: false, getAfterSave: 0 }) {
+  return {
+    state,
+    handler: http.get(`${API}/users/me`, () => {
+      if (state.saved && state.failAfterSave) {
+        state.getAfterSave += 1;
+        return errorResponse(500, '일시적인 오류입니다.');
+      }
+      return HttpResponse.json(user);
+    }),
+  };
+}
+
+/** 프로필 화면을 실제 AuthProvider 위에 올리고 폼이 사용자 값으로 채워질 때까지 기다린다 */
+async function renderProfile(handlers: RequestHandler[] = [], user = ME) {
+  localStorage.setItem('hasSession', 'true');
+  const me = meHandler(user);
+  const view = renderCommon(
+    <AuthProvider>
+      <Routes>
+        <Route path="/profile" element={<ProfilePage />} />
+      </Routes>
+    </AuthProvider>,
+    { path: '/profile', handlers: [...handlers, me.handler] },
+  );
+  // 폼 초기값은 사용자 로드 뒤 effect 가 채운다 — 채워지기 전에 입력하면 reset 이 덮으므로 이름까지 기다린다
+  await waitFor(() => expect(screen.getByLabelText('이름')).toHaveValue(user.name));
+  return { ...view, me };
+}
+
+/** 프로필 폼의 저장 버튼(비밀번호 변경 카드에도 버튼이 있어 이름으로 가른다) */
+const saveButton = () => screen.getByRole('button', { name: '저장' });
+
+beforeEach(() => {
+  localStorage.removeItem('hasSession');
+});
+afterEach(() => {
+  resetAuthGlobals();
+});
+
+describe('프로필 정보 표시', () => {
+  it('프로필 정보가 폼에 초기값으로 표시된다', async () => {
+    await renderProfile();
+    expect(screen.getByRole('heading', { name: '내 프로필' })).toBeInTheDocument();
+    expect(screen.getByText('프로필 정보')).toBeInTheDocument();
+    expect(screen.getAllByText('비밀번호 변경').length).toBeGreaterThan(0);
+    expect(document.getElementById('profile-username')).toHaveValue('test@example.com');
+    expect(document.getElementById('profile-name')).toHaveValue('테스트 사용자');
+    expect(document.getElementById('profile-email')).toHaveValue('test@example.com');
+  });
+
+  /** 회귀 테스트 (이슈 #18): email 이 null 이어도 로그인 계정을 이메일 칸 기본값으로 보인다 */
+  it('email이 null인 경우 username이 이메일 필드 기본값으로 표시된다 (이슈 #18)', async () => {
+    await renderProfile([], { ...ME, email: null });
+    expect(document.getElementById('profile-username')).toHaveValue('test@example.com');
+    expect(document.getElementById('profile-email')).toHaveValue('test@example.com');
+    expect(document.getElementById('profile-username')).toBeDisabled();
+  });
+
+  /** 회귀 테스트 (이슈 #26, WD-125, WD-538): 입력 속성 */
+  it('이름 칸은 maxLength=50 이고 입력 칸마다 표준 autocomplete 값이 있다 (WD-125, WD-538)', async () => {
+    await renderProfile();
+    expect(document.getElementById('profile-name')).toHaveAttribute('maxlength', '50');
+    const expected: Record<string, string> = {
+      'profile-username': 'username',
+      'profile-name': 'name',
+      'profile-email': 'email',
+      'current-password': 'current-password',
+      'new-password': 'new-password',
+      'confirm-password': 'new-password',
+    };
+    for (const [id, value] of Object.entries(expected)) {
+      expect(document.getElementById(id)).toHaveAttribute('autocomplete', value);
+    }
+  });
+});
+
+describe('프로필 저장', () => {
+  it('프로필 저장 성공 → PUT /users/me 가 나가고 성공 토스트가 표시된다', async () => {
+    const save = captureRequests('put', '/users/me');
+    const view = await renderProfile([save.handler]);
+    await fill(view.user, document.getElementById('profile-name') as HTMLElement, '수정된 사용자');
+    await view.user.click(saveButton());
+    await waitFor(() => expect(save.calls).toHaveLength(1));
+    expect(save.calls[0].body).toMatchObject({ name: '수정된 사용자' });
+    expect(await findToast('프로필이 업데이트되었습니다.')).toBeInTheDocument();
+  });
+
+  it('프로필 저장 실패(500) → 서버 문구가 폼에 표시된다', async () => {
+    const view = await renderProfile([http.put(`${API}/users/me`, () => HttpResponse.json({ message: '서버 오류가 발생했습니다.' }, { status: 500 }))]);
+    await fill(view.user, document.getElementById('profile-name') as HTMLElement, '에러 테스트');
+    await view.user.click(saveButton());
+    expect(await screen.findByText(/프로필 업데이트에 실패|서버 오류/)).toBeInTheDocument();
+  });
+
+  /** WD-275: 공백만 있는 이름은 이름 칸 아래에서 막고 저장 요청을 보내지 않는다 */
+  it('이름에 공백만 넣으면 이름 칸에 오류가 뜨고 저장 요청이 나가지 않는다 (WD-275)', async () => {
+    const save = captureRequests('put', '/users/me');
+    const view = await renderProfile([save.handler]);
+    await fill(view.user, document.getElementById('profile-name') as HTMLElement, '   ');
+    await view.user.click(saveButton());
+    await waitFor(() => expect(document.getElementById('profile-name-error')).toHaveTextContent('이름을 입력하세요'));
+    await expectNoRequest(save.calls);
+  });
+
+  it('이름 앞뒤 공백은 잘려서 저장 요청에 실린다 (WD-275)', async () => {
+    const save = captureRequests('put', '/users/me');
+    const view = await renderProfile([save.handler]);
+    await fill(view.user, document.getElementById('profile-name') as HTMLElement, '  모바일 테스터  ');
+    await view.user.click(saveButton());
+    await waitFor(() => expect(save.calls).toHaveLength(1));
+    expect(save.calls[0].body).toMatchObject({ name: '모바일 테스터' });
+  });
+
+  it('서버가 이름 검증 오류(400)를 주면 이름 칸 아래에 표시된다 (WD-275)', async () => {
+    const view = await renderProfile([
+      http.put(`${API}/users/me`, () =>
+        HttpResponse.json({ status: 400, error: 'Bad Request', message: 'Validation failed', errors: { name: '이름을 입력하세요' } }, { status: 400 }),
+      ),
+    ]);
+    await fill(view.user, document.getElementById('profile-name') as HTMLElement, '정상 이름');
+    await view.user.click(saveButton());
+    await waitFor(() => expect(document.getElementById('profile-name-error')).toHaveTextContent('이름을 입력하세요'));
+    expect(screen.queryByText('Validation failed')).not.toBeInTheDocument();
+  });
+
+  /** WD-640: 필드에 딸리지 않은 서버 검증 오류(errors._global)는 폼 상단에 서버 문구 그대로 보인다 */
+  it('서버의 필드 없는 검증 오류(_global)는 폼 상단에 서버 문구로 표시된다 (WD-640)', async () => {
+    const view = await renderProfile([
+      http.put(`${API}/users/me`, () =>
+        HttpResponse.json(
+          { status: 400, error: 'Bad Request', code: 'VALIDATION_FAILED', message: '입력값이 올바르지 않습니다.', errors: { _global: '이름과 이메일을 함께 비울 수 없습니다.' } },
+          { status: 400 },
+        ),
+      ),
+    ]);
+    await fill(view.user, document.getElementById('profile-name') as HTMLElement, '정상 이름');
+    await view.user.click(saveButton());
+    expect(await screen.findByText('이름과 이메일을 함께 비울 수 없습니다.')).toBeInTheDocument();
+    expect(screen.queryByText('입력값을 확인하세요.')).not.toBeInTheDocument();
+  });
+
+  /** WD-640: 응답이 없는 실패(네트워크)는 입력 탓으로 안내하지 않는다 */
+  it('프로필 저장 요청이 네트워크로 실패하면 입력 탓이 아닌 저장 실패 안내를 보인다 (WD-640)', async () => {
+    const view = await renderProfile([http.put(`${API}/users/me`, () => HttpResponse.error())]);
+    await fill(view.user, document.getElementById('profile-name') as HTMLElement, '정상 이름');
+    await view.user.click(saveButton());
+    expect(await screen.findByText('프로필을 저장하지 못했습니다. 잠시 후 다시 시도하세요.')).toBeInTheDocument();
+    expect(screen.queryByText('입력값을 확인하세요.')).not.toBeInTheDocument();
+  });
+
+  /** WD-640: 한글이 없는 서버 문구(게이트웨이 영어 문구 등)는 한국어 대체 문구로 */
+  it('서버가 영어 문구만 주면 프로필 저장 실패를 한국어로 안내한다 (WD-640)', async () => {
+    const view = await renderProfile([http.put(`${API}/users/me`, () => HttpResponse.json({ message: 'Request timed out' }, { status: 504 }))]);
+    await fill(view.user, document.getElementById('profile-name') as HTMLElement, '정상 이름');
+    await view.user.click(saveButton());
+    expect(await screen.findByText('프로필을 저장하지 못했습니다. 잠시 후 다시 시도하세요.')).toBeInTheDocument();
+    expect(screen.queryByText('Request timed out')).not.toBeInTheDocument();
+  });
+
+  /** 회귀 테스트 (이슈 #26, WD-125): 51자는 화면에서 막혀 저장 요청이 나가지 않는다 — maxLength 를 우회해 값을 직접 넣는다 */
+  it('이름 50자 초과 → 유효성 에러가 표시되고 API 호출이 안 된다 (이슈 #26, WD-125)', async () => {
+    const save = captureRequests('put', '/users/me');
+    await renderProfile([save.handler]);
+    fireEvent.change(document.getElementById('profile-name') as HTMLElement, { target: { value: 'A'.repeat(51) } });
+    // 버튼 클릭은 happy-dom 이 maxlength 위반을 브라우저 검증으로 보고 제출을 막는다(실제 브라우저는 코드로 넣은 값엔 막지 않는다) — 제출 이벤트를 직접 보내 Zod 검증을 본다
+    fireEvent.submit(document.getElementById('profile-name')!.closest('form') as HTMLFormElement);
+    expect(await screen.findByText('이름은 50자 이하여야 합니다')).toBeInTheDocument();
+    await expectNoRequest(save.calls);
+  });
+
+  /** WD-125: 상한 경계 — 정확히 50자는 그대로 저장 요청에 실린다(maxLength 가 초과분을 자른다) */
+  it('이름 50자는 그대로 저장 요청에 실린다 (WD-125)', async () => {
+    const save = captureRequests('put', '/users/me');
+    const view = await renderProfile([save.handler]);
+    const name50 = '가'.repeat(50);
+    const input = document.getElementById('profile-name') as HTMLInputElement;
+    await fill(view.user, input, name50 + '초과');
+    expect(input).toHaveValue(name50);
+    await view.user.click(saveButton());
+    await waitFor(() => expect(save.calls).toHaveLength(1));
+    expect((save.calls[0].body as { name: string }).name).toBe(name50);
+  });
+});
+
+describe('저장 뒤 다시 읽기 실패 (WD-654·WD-665)', () => {
+  /** 저장(PUT)이 성공한 뒤부터 사용자 다시 읽기(GET)를 500 으로 만든다 */
+  function failGetAfterSave() {
+    const state = { saved: false, failAfterSave: true, getAfterSave: 0, putPayload: undefined as unknown };
+    const put = http.put(`${API}/users/me`, async ({ request }) => {
+      state.putPayload = await request.json();
+      state.saved = true;
+      return new HttpResponse(null, { status: 204 });
+    });
+    // 같은 경로의 GET 은 state 를 보고 갈리므로, 화면용 GET 핸들러를 앞에 둔다
+    const get = http.get(`${API}/users/me`, () => {
+      if (state.saved) {
+        state.getAfterSave += 1;
+        return errorResponse(500, '일시적인 오류입니다.');
+      }
+      return HttpResponse.json(ME);
+    });
+    return { state, handlers: [put, get] };
+  }
+
+  it('저장 성공 뒤 사용자 정보 다시 읽기가 실패해도 저장 실패로 안내하지 않는다 (WD-654)', async () => {
+    const fail = failGetAfterSave();
+    const view = await renderProfile(fail.handlers);
+    await fill(view.user, document.getElementById('profile-name') as HTMLElement, '저장된 이름');
+    await view.user.click(saveButton());
+    // 안내는 하나 — 저장 완료 + 새로고침 안내. 일반 성공 토스트가 겹쳐 뜨지 않는다
+    expect(await findToast('저장은 완료되었습니다. 최신 정보는 새로고침하면 반영됩니다.')).toBeInTheDocument();
+    expect(screen.queryByText('프로필이 업데이트되었습니다.')).not.toBeInTheDocument();
+    expect(fail.state.putPayload).toMatchObject({ name: '저장된 이름' });
+    expect(fail.state.getAfterSave).toBeGreaterThan(0);
+    expect(screen.queryByText('프로필을 저장하지 못했습니다. 잠시 후 다시 시도하세요.')).not.toBeInTheDocument();
+    expect(screen.queryByText('일시적인 오류입니다.')).not.toBeInTheDocument();
+    // 폼은 방금 저장한 값을 그대로 보인다
+    expect(document.getElementById('profile-name')).toHaveValue('저장된 이름');
+  });
+
+  it('이메일을 비워 저장한 뒤 다시 읽기가 실패하면 폼은 보낸 값 기준으로 보인다 (WD-654)', async () => {
+    const fail = failGetAfterSave();
+    const view = await renderProfile(fail.handlers);
+    await fill(view.user, document.getElementById('profile-email') as HTMLElement, '');
+    await view.user.click(saveButton());
+    expect(await findToast('저장은 완료되었습니다. 최신 정보는 새로고침하면 반영됩니다.')).toBeInTheDocument();
+    expect(fail.state.putPayload).not.toHaveProperty('email');
+    // 서버는 이메일을 비웠다 — 처음 불러올 때와 같은 규칙으로 로그인 계정이 보인다
+    expect(document.getElementById('profile-email')).toHaveValue(ME.username);
+  });
+
+  /** WD-665: 앱 셸을 올려 헤더 사용자 메뉴(이름·머리글자)가 저장한 값으로 바뀌는지 본다 */
+  it('저장 성공 뒤 다시 읽기가 실패해도 헤더의 이름이 저장한 값으로 바뀐다 (WD-665)', async () => {
+    const fail = failGetAfterSave();
+    const view = renderPage('/profile', { user: createUser({ username: 'test@example.com', email: 'test@example.com', name: '테스트 사용자' }), handlers: fail.handlers });
+    const nameInput = await screen.findByLabelText('이름', {}, { timeout: PAGE_LOAD_TIMEOUT });
+    await waitFor(() => expect(nameInput).toHaveValue('테스트 사용자'));
+    // 저장 전: 헤더 사용자 메뉴에 예전 이름이 보인다(입력칸 값은 getByText 에 걸리지 않는다)
+    expect(screen.getByRole('button', { name: /테스트 사용자/ })).toBeInTheDocument();
+
+    await fill(view.user, nameInput, '저장된 이름');
+    await view.user.click(screen.getByRole('button', { name: '저장' }));
+    expect(await findToast('저장은 완료되었습니다. 최신 정보는 새로고침하면 반영됩니다.')).toBeInTheDocument();
+    expect(fail.state.getAfterSave).toBeGreaterThan(0);
+    // 헤더 사용자 메뉴가 새 이름·새 머리글자(저)를 보이고, 예전 이름은 화면 어디에도 남지 않는다
+    const savedMenu = await screen.findByRole('button', { name: /저장된 이름/ });
+    expect(within(savedMenu).getByText('저', { exact: true })).toBeInTheDocument();
+    expect(screen.queryByText('테스트 사용자', { exact: true })).not.toBeInTheDocument();
+    // 이메일은 바꾸지 않았으므로 헤더의 이메일 줄은 그대로다
+    expect(within(savedMenu).getByText('test@example.com', { exact: true })).toBeInTheDocument();
+  }, PAGE_LOAD_TIMEOUT + 5000);
+});
+
+describe('비밀번호 변경', () => {
+  /** 현재·새·확인 비밀번호를 채운다 */
+  async function fillPasswords(view: Awaited<ReturnType<typeof renderProfile>>, current: string, next: string, confirm = next) {
+    await fill(view.user, document.getElementById('current-password') as HTMLElement, current);
+    await fill(view.user, document.getElementById('new-password') as HTMLElement, next);
+    await fill(view.user, document.getElementById('confirm-password') as HTMLElement, confirm);
+  }
+  const changeButton = () => screen.getByRole('button', { name: '비밀번호 변경' });
+
+  it('비밀번호 변경 성공 → PUT 이 나가고 성공 토스트가 표시되며 폼이 비워진다', async () => {
+    const change = captureRequests('put', '/users/me/password');
+    const view = await renderProfile([change.handler]);
+    await fillPasswords(view, 'OldPass123!', 'NewPass456!');
+    await view.user.click(changeButton());
+    await waitFor(() => expect(change.calls).toHaveLength(1));
+    expect(change.calls[0].body).toMatchObject({ currentPassword: 'OldPass123!', newPassword: 'NewPass456!' });
+    expect(await findToast('비밀번호가 변경되었습니다.')).toBeInTheDocument();
+    await waitFor(() => expect(document.getElementById('current-password')).toHaveValue(''));
+  });
+
+  /** WD-640: 네트워크 실패를 「현재 비밀번호가 올바르지 않습니다」로 오도하지 않는다 */
+  it('비밀번호 변경 요청이 네트워크로 실패하면 현재 비밀번호 탓으로 안내하지 않는다 (WD-640)', async () => {
+    const view = await renderProfile([http.put(`${API}/users/me/password`, () => HttpResponse.error())]);
+    await fillPasswords(view, 'OldPass123!', 'NewPass456!');
+    await view.user.click(changeButton());
+    expect(await screen.findByText('비밀번호를 변경하지 못했습니다. 잠시 후 다시 시도하세요.')).toBeInTheDocument();
+    expect(screen.queryByText(/현재 비밀번호가 올바르지 않습니다/)).not.toBeInTheDocument();
+  });
+
+  /** 회귀 테스트 (이슈 #27): 400 응답을 UI 에러로 보인다 */
+  it('잘못된 현재 비밀번호 → 에러 메시지가 폼에 표시되고 폼은 비워지지 않는다 (이슈 #27)', async () => {
+    const view = await renderProfile([
+      http.put(`${API}/users/me/password`, () =>
+        HttpResponse.json({ status: 400, error: 'Bad Request', code: 'WRONG_CURRENT_PASSWORD', message: '현재 비밀번호가 올바르지 않습니다' }, { status: 400 }),
+      ),
+    ]);
+    await fillPasswords(view, 'wrongpassword', 'NewPass456!');
+    await view.user.click(changeButton());
+    expect(await screen.findByText('현재 비밀번호가 올바르지 않습니다')).toBeInTheDocument();
+    expect(document.getElementById('current-password')).toHaveValue('wrongpassword');
+  });
+
+  /** 회귀 테스트 (이슈 #70): onChange 모드라 제출 전 blur 만으로 불일치 에러가 보인다 */
+  it('비밀번호 확인 불일치 → 제출 전에 인라인 에러가 즉시 표시된다 (이슈 #70)', async () => {
+    const view = await renderProfile();
+    await fill(view.user, document.getElementById('new-password') as HTMLElement, 'NewPass456!');
+    await fill(view.user, document.getElementById('confirm-password') as HTMLElement, 'Different999');
+    await view.user.tab();
+    expect(await screen.findByText('비밀번호가 일치하지 않습니다')).toBeInTheDocument();
+  });
+
+  it('비밀번호 확인 불일치 → 제출하면 유효성 에러가 표시되고 요청이 나가지 않는다', async () => {
+    const change = captureRequests('put', '/users/me/password');
+    const view = await renderProfile([change.handler]);
+    await fillPasswords(view, 'OldPass123!', 'NewPass456!', 'DifferentPass!');
+    await view.user.click(changeButton());
+    expect((await screen.findAllByText(/비밀번호가 일치하지 않|확인/))[0]).toBeInTheDocument();
+    expect(document.getElementById('current-password')).toBeInTheDocument();
+    await expectNoRequest(change.calls);
+  });
+
+  /** 회귀 테스트 (이슈 #521): 복잡도 규칙 위반은 서버에 가기 전에 한국어로 막는다 */
+  it('새 비밀번호가 복잡도 규칙을 만족하지 않으면 API 호출 없이 한국어 에러가 표시된다 (이슈 #521)', async () => {
+    const change = captureRequests('put', '/users/me/password');
+    const view = await renderProfile([change.handler]);
+    await fillPasswords(view, 'currentpass', 'newpass123');
+    await view.user.click(changeButton());
+    expect((await screen.findAllByText('대문자, 소문자, 숫자를 모두 포함해야 합니다'))[0]).toBeInTheDocument();
+    await expectNoRequest(change.calls);
+  });
+
+  /** 회귀 테스트 (WD-605): BCrypt 는 앞 72바이트만 쓴다 — 상한은 글자 수가 아니라 UTF-8 72바이트 */
+  it('새 비밀번호 73바이트(영문) → 72바이트 상한 에러가 표시되고 API 호출이 안 된다 (WD-605)', async () => {
+    const change = captureRequests('put', '/users/me/password');
+    const view = await renderProfile([change.handler]);
+    // 강제 변경 화면과 같은 규칙 안내가 aria-describedby 로 연결돼 있어야 한다 — 한글이 3바이트임을 알린다
+    expect(document.getElementById('new-password')).toHaveAccessibleDescription('8자 이상·72바이트 이하(한글 1자는 3바이트), 대·소문자·숫자 포함');
+    await fillPasswords(view, 'OldPass123', PASSWORD_73_BYTES);
+    await view.user.click(changeButton());
+    await waitFor(() => expect(document.getElementById('new-password-error')).toHaveTextContent(SIZE_72_MESSAGE));
+    await expectNoRequest(change.calls);
+  });
+
+  it('새 비밀번호 한글 포함 75바이트 → 72바이트 상한 에러가 표시되고 API 호출이 안 된다 (WD-605)', async () => {
+    const change = captureRequests('put', '/users/me/password');
+    const view = await renderProfile([change.handler]);
+    await fillPasswords(view, 'OldPass123', KOREAN_75_BYTES);
+    await view.user.click(changeButton());
+    await waitFor(() => expect(document.getElementById('new-password-error')).toHaveTextContent(SIZE_72_MESSAGE));
+    await expectNoRequest(change.calls);
+  });
+
+  it('새 비밀번호 72바이트(영문·한글 포함) → 상한 에러 없이 PUT 된다 (WD-605)', async () => {
+    const change = captureRequests('put', '/users/me/password');
+    const view = await renderProfile([change.handler]);
+    let sent = 0;
+    for (const value of [PASSWORD_72_BYTES, KOREAN_72_BYTES]) {
+      await fillPasswords(view, 'OldPass123', value);
+      await view.user.click(changeButton());
+      sent += 1;
+      await waitFor(() => expect(change.calls).toHaveLength(sent));
+      expect(change.calls[sent - 1].body).toMatchObject({ newPassword: value });
+      // 성공하면 폼이 비워진다 — 다음 값을 넣기 전에 기다린다
+      await waitFor(() => expect(document.getElementById('current-password')).toHaveValue(''));
+    }
+    expect(change.calls).toHaveLength(2);
+    expect(document.getElementById('new-password-error')).not.toBeInTheDocument();
+  });
+
+  /** 회귀 테스트 (WD-270): 서버 필드 errors 400 은 폼 상단이 아니라 해당 입력 아래에 표시한다 */
+  it('서버 필드 검증 오류(errors.newPassword) → 새 비밀번호 아래에 표시된다 (WD-270)', async () => {
+    const view = await renderProfile([
+      http.put(`${API}/users/me/password`, () =>
+        HttpResponse.json({ status: 400, error: 'Bad Request', message: 'Validation failed', errors: { newPassword: SIZE_72_MESSAGE } }, { status: 400 }),
+      ),
+    ]);
+    await fillPasswords(view, 'OldPass123', 'NewPass456');
+    await view.user.click(changeButton());
+    await waitFor(() => expect(document.getElementById('new-password-error')).toHaveTextContent(SIZE_72_MESSAGE));
+    expect(screen.queryByText('현재 비밀번호가 올바르지 않습니다.')).not.toBeInTheDocument();
+  });
+});

@@ -18,6 +18,7 @@ import { Link, Route } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { API_FULL_URL_PLACEHOLDER } from '@/lib/api-connection-form';
+import { expectCappedAt } from '@/test/screenAssertions';
 
 import { createExecution, createPipelineDetail, createStep, createTrigger } from '../../../e2e/factories/pipeline.factory';
 import { createPageResponse } from '../../../e2e/fixtures/api-mock';
@@ -796,5 +797,16 @@ describe('편집기 — 이름 없는 스텝은 「스텝 #n」으로 보이고 
     const first = stepNodes()[0];
     expect(within(first).getByTestId('step-number-badge')).not.toHaveAttribute('aria-hidden');
     expect(within(document.querySelector('.react-flow') as HTMLElement).queryByText('(이름 없음)')).toBeNull();
+  });
+});
+
+/**
+ * 설명 길이 상한 (WD-520) — e2e/pages/description-length-limit.spec.ts 의 「파이프라인 편집기」 1건을 옮긴 것이다.
+ */
+describe('편집기 — 설명 길이 상한 (WD-520)', () => {
+  it('새 파이프라인의 설명 입력란이 2,000자에서 잘린다', async () => {
+    const { user } = renderEditor('/pipelines/new', pipelineEditorReadHandlers());
+    await screen.findByRole('heading', { level: 1, name: '새 파이프라인' });
+    await expectCappedAt(user, document.getElementById('pipeline-description') as HTMLElement);
   });
 });

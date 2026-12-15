@@ -17,7 +17,7 @@ import { focusMain } from '../fixtures/focus-main';
 import { holdApi } from '../fixtures/hold-api';
 import { grantPipelinePermissions } from '../fixtures/pipeline.fixture';
 
-test.describe('본문 main 포커스 잃음 판정 (WD-980)', () => {
+test.describe('본문 main 포커스 잃음 판정 (WD-980)', { tag: '@input' }, () => {
   test('모델 편집기 개요: 포커스가 main 일 때 목록을 펴고 접으면 보이는 쪽 토글로 옮겨진다', async ({
     authenticatedPage: page,
   }) => {

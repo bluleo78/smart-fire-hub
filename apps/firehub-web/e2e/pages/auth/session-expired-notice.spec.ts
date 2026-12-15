@@ -1,5 +1,7 @@
 /**
  * 세션 만료 안내 (WD-830).
+ * WD-1440: 부팅 갱신 거절 쪽 안내 규칙은 src/pages/LoginPage.session-expired.test.tsx 로 옮겼다. 이 파일엔 하드 이동·storage 이벤트·떠나기 확인 창이
+ * 낀 시험(@platform)만 남는다.
  *
  * <p>배경: 세션 표식(hasSession)이 있는데 부팅 refresh 가 401 로 거절되면 앱은 아무 설명 없이 로그인 화면으로
  * 보냈다. 이제 refresh 가 401 일 때만 로그인 화면에 「세션 만료」 경고를 한 번 보인다. 서버 장애(5xx)·
@@ -43,8 +45,12 @@ async function expectNoNotice(page: Page) {
   await expect(expiredToast(page)).toHaveCount(0);
 }
 
-test.describe('세션 만료 안내 (WD-830)', () => {
-  test('부팅 refresh 가 401 이면 로그인 화면에 만료 안내가 한 번 보인다', async ({ authenticatedPage: page }) => {
+/**
+ * 부팅 갱신 거절의 안내 규칙(401 만 안내·5xx/네트워크/첫 방문/내 정보 실패/가입 화면은 안내 없음)은
+ * src/pages/LoginPage.session-expired.test.tsx 로 옮겼다(WD-1440). 여기엔 새로고침 뒤 유지(@platform)만 남는다.
+ */
+test.describe('세션 만료 안내 (WD-830)', { tag: '@platform' }, () => {
+  test('부팅 refresh 가 401 이면 안내가 한 번 보이고, 새로고침하면 refresh 도 안내도 다시 없다', async ({ authenticatedPage: page }) => {
     const refresh = watchRefresh(page);
     await mockApi(page, 'POST', REFRESH_URL, {}, { status: 401 });
 
@@ -59,56 +65,6 @@ test.describe('세션 만료 안내 (WD-830)', () => {
     await expectNoNotice(page);
     expect(refresh.requested).toBe(1);
   });
-
-  test('세션 표식이 남은 채 /login 으로 바로 들어와 refresh 가 401 이면 안내가 한 번 보인다', async ({ authenticatedPage: page }) => {
-    // refresh 응답을 늦춰 LoginPage 마운트가 부팅 인증 완료보다 먼저 오게 한다 — 실제 네트워크에서 흔한 순서(WD-830)
-    await mockApi(page, 'POST', REFRESH_URL, {}, { status: 401, delayMs: 1000 });
-
-    await page.goto('/login');
-    await expect(expiredToast(page)).toBeVisible();
-    await expect(expiredToast(page)).toHaveCount(1);
-  });
-
-  test('첫 방문(세션 표식 없음)은 안내가 없다', async ({ authMockedPage: page }) => {
-    const refresh = watchRefresh(page);
-    await page.goto('/login');
-    await expectNoNotice(page);
-    expect(refresh.requested).toBe(0);
-  });
-
-  test('부팅 refresh 가 500 이면 안내가 없다', async ({ authenticatedPage: page }) => {
-    const refresh = watchRefresh(page);
-    await mockApi(page, 'POST', REFRESH_URL, {}, { status: 500 });
-
-    await page.goto('/');
-    await expect(page).toHaveURL(/\/login$/);
-    await expect.poll(() => refresh.settled).toBeGreaterThanOrEqual(1);
-    await expectNoNotice(page);
-  });
-
-  test('refresh 는 됐지만 /users/me 가 실패하면 만료 안내가 없다', async ({ authenticatedPage: page }) => {
-    const refresh = watchRefresh(page);
-    await mockApi(page, 'GET', '/api/v1/users/me', {}, { status: 500 });
-
-    await page.goto('/');
-    await expect(page).toHaveURL(/\/login$/);
-    await expect.poll(() => refresh.settled).toBeGreaterThanOrEqual(1);
-    await expectNoNotice(page);
-  });
-
-  // 끝 슬래시도 라우터는 같은 가입 화면으로 그린다 — 안내를 맡아 두지 않아야 한다(WD-830 리뷰)
-  for (const path of ['/signup', '/signup/']) {
-    test(`${path} 에서 부팅 refresh 가 401 이어도 이후 로그인 화면에 안내가 없다`, async ({ authenticatedPage: page }) => {
-      const refresh = watchRefresh(page);
-      await mockApi(page, 'POST', REFRESH_URL, {}, { status: 401 });
-
-      await page.goto(path);
-      await expect.poll(() => refresh.settled).toBeGreaterThanOrEqual(1);
-      // 앱 안에서 로그인 링크로 이동 — 안내를 맡아 두지 않았으니 보이지 않는다
-      await page.getByRole('link', { name: /로그인/ }).first().click();
-      await expectNoNotice(page);
-    });
-  }
 });
 
 /**
@@ -221,7 +177,7 @@ async function expireSession(page: Page) {
   );
 }
 
-test.describe('사용 중 세션 만료 안내 (WD-830)', () => {
+test.describe('사용 중 세션 만료 안내 (WD-830)', { tag: '@platform' }, () => {
   test('사용 중 refresh 가 401 이면 로그인 화면에 만료 안내가 한 번 보인다', async ({ authenticatedPage: page }) => {
     await expireMidSession(page, { status: 401 });
     await expect(page.getByLabel('아이디 (이메일)')).toBeVisible();

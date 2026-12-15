@@ -7,7 +7,7 @@ import { expect, test } from '../fixtures/auth.fixture';
  * 본문을 스크롤하면 글자·버튼이 이 아이콘들 밑을 지나며 겹쳤다. 이제 흐름 안의 상단 줄(h-12, 불투명 배경)이 그 높이를 차지하고
  * 본문(<main>)은 그 줄 아래에서 시작·스크롤된다.
  */
-test.describe('모바일 상단 줄 (WD-397)', () => {
+test.describe('모바일 상단 줄 (WD-397)', { tag: '@layout' }, () => {
   test('390px 에서 본문은 상단 줄 아래에서 시작하고, 스크롤해도 고정 아이콘 밑으로 지나가지 않는다', async ({
     authenticatedPage: page,
   }) => {
