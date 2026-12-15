@@ -941,9 +941,14 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
   const baseId = useId();
 
   // Pre-selected query from URL (?queryId=123)
-  const initialQueryId = searchParams.get('queryId')
-    ? parseInt(searchParams.get('queryId')!, 10)
-    : null;
+  // WD-1571: queryId 는 parseRouteId 로 읽는다 — 'adhoc' 같은 숫자가 아닌 값을 parseInt 하면 NaN 쿼리 id 가 만들어졌다.
+  const initialQueryId = parseRouteId(searchParams.get('queryId') ?? undefined) ?? null;
+  // WD-1571: 이전 화면(데이터셋 상세·SQL 편집기)이 queryId=adhoc&sql=… 로 넘긴 SQL.
+  // 숫자 쿼리 id 가 있으면 그쪽이 우선이라 null, sql 이 공백뿐이어도 null 이다(searchParams 가 이미 디코드한 값이라 다시 디코드하지 않는다).
+  const rawHandoffSql = searchParams.get('sql');
+  const handoffSql = initialQueryId === null && rawHandoffSql !== null && hasVisibleText(rawHandoffSql) ? rawHandoffSql : null;
+  // 쿼리 편집기로 넘길 데이터셋 id — 양의 정수가 아니면 붙이지 않는다
+  const handoffDatasetId = parseRouteId(searchParams.get('datasetId') ?? undefined) ?? null;
 
   // Form state
   const [selectedQueryId, setSelectedQueryId] = useState<number | null>(initialQueryId);
@@ -1728,6 +1733,19 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
   // 「쿼리 실행」 비활성 사유 하나 — 툴팁 차단 판정과 버튼 disabled 가 같은 값에서 나오게 해
   // 두 곳이 서로 어긋나(한쪽만 비활성 등) 사유와 동작이 불일치하는 것을 막는다(WD-1536)
   const runBlocked = !selectedQueryId || isRunning || configWithheld;
+  // WD-1571: 넘긴 SQL 안내 — 새 차트이고 넘긴 SQL 이 있으며 저장 쿼리를 아직 고르지 않았을 때만 있다(고르면 사라진다).
+  // 보일 SQL 과 쿼리 편집기 주소를 한 값으로 묶어 표시 조건과 내용이 따로 놀지 않게 한다.
+  // 편집기 주소는 편집기 기존 순서(datasetId 먼저, sql 나중)를 따르고, datasetId 는 양의 정수일 때만 붙인다(parseRouteId).
+  const sqlHandoff =
+    isNew && handoffSql !== null && !selectedQueryId
+      ? {
+          sql: handoffSql,
+          editorPath:
+            '/analytics/queries/new?' +
+            (handoffDatasetId !== null ? `datasetId=${handoffDatasetId}&` : '') +
+            `sql=${encodeURIComponent(handoffSql)}`,
+        }
+      : null;
   // 쿼리 실행 완료 문구 — 결과가 없으면 null(상태 그릇에 텍스트 노드를 두지 않아 :empty 가 맞게, WD-916)
   const runStatusText =
     queryColumns.length === 0
@@ -1936,6 +1954,24 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
                       )}
                   </SelectContent>
                 </Select>
+                {sqlHandoff && (
+                  // WD-1571: 넘어온 SQL 은 저장된 쿼리가 아니라 빌더에서 실행할 수 없다 — SQL 과 다음 할 일(편집기에서 저장)을 알린다
+                  <div data-testid="chart-sql-handoff" className="space-y-2 rounded-md border p-2">
+                    {/* 알림(role=status)은 안내 문장에만 둔다 — 상자 전체에 두면 화면 낭독기가 긴 SQL 까지 읽는다(WD-1571 리뷰) */}
+                    <p role="status" className="text-xs text-muted-foreground">
+                      이전 화면에서 넘긴 SQL 은 저장된 쿼리가 아니라 여기서 바로 실행할 수 없습니다. 쿼리 편집기에서 열어 저장한 뒤 「차트로 만들기」를 누르세요.
+                    </p>
+                    <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words text-xs">{sqlHandoff.sql}</pre>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => requestNavigate(sqlHandoff.editorPath)}
+                    >
+                      쿼리 편집기에서 열기
+                    </Button>
+                  </div>
+                )}
                 {/* 저장 거절 안내(WD-1536)는 툴바 저장 버튼 바로 아래 컨테이너에서 그린다 — 패널에는 두지 않는다 */}
                 {queriesError && (
                   // 조회 실패를 "쿼리 없음"으로 위장하지 않는다 — 대시보드 추가 다이얼로그와 같은 방식 (#737, #738)
@@ -1954,7 +1990,9 @@ function ChartBuilderPageContent({ onJustCreated }: { onJustCreated: (id: number
                     ? '설정이 잠긴 차트는 쿼리를 바꾸거나 실행할 수 없습니다.'
                     : isRunning
                       ? '쿼리를 실행하는 중입니다.'
-                      : '쿼리를 선택하면 실행할 수 있습니다.'
+                      : sqlHandoff
+                        ? '넘긴 SQL 은 쿼리 편집기에서 저장한 뒤 실행할 수 있습니다.'
+                        : '쿼리를 선택하면 실행할 수 있습니다.'
                 }
                 triggerClassName="w-full"
               >

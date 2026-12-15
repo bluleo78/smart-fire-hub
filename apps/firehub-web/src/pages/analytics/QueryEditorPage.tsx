@@ -530,9 +530,9 @@ export default function QueryEditorPage() {
   const isNew = id === undefined;
 
   // URL params for "open from DatasetDataTab"
-  const initialSql = searchParams.get('sql')
-    ? decodeURIComponent(searchParams.get('sql')!)
-    : '';
+  // WD-1571: searchParams.get 은 이미 퍼센트 디코드한 값이다. 여기서 decodeURIComponent 를 또 하면
+  // SQL 의 리터럴 %(LIKE '%seoul%')가 URIError 로 화면을 깨고 '%20' 같은 글자가 바뀌므로 그대로 쓴다.
+  const initialSql = searchParams.get('sql') ?? '';
 
   const [sql, setSql] = useState(initialSql);
   const [result, setResult] = useState<AnalyticsQueryResult | null>(navigationExecutionResult);
