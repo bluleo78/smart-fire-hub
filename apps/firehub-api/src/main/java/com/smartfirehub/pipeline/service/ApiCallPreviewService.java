@@ -10,6 +10,7 @@ import com.smartfirehub.pipeline.service.executor.ApiCallAuth;
 import com.smartfirehub.pipeline.service.executor.ApiCallConfig;
 import com.smartfirehub.pipeline.service.executor.ApiCallErrorMessages;
 import com.smartfirehub.pipeline.service.executor.ApiCallException;
+import com.smartfirehub.pipeline.service.executor.ApiCallExecutor;
 import com.smartfirehub.pipeline.service.executor.JsonResponseParser;
 import com.smartfirehub.pipeline.service.executor.MethodOverrideNames;
 import com.smartfirehub.pipeline.service.executor.RedirectFollower;
@@ -86,9 +87,22 @@ public class ApiCallPreviewService {
    * ApiConnectionService.healthCheckClient()})와 같은 모양이다 — HttpClient 는 전역 연결 풀·이벤트 루프를 공유하고 빌더는 복제라
    * 비용이 작다.
    */
-  private WebClient client() {
-    return RedirectFollower.withoutAutoRedirect(webClientBuilder, ssrfSafeHttpClientFactory)
+  private WebClient client(int maxResponseSizeMb) {
+    // WD-1572: 응답 크기 한도를 코덱 상한으로 건다 — 기본 256KB 버퍼로 두면 실행(스텝 한도, 기본 10MB)이 받는 응답을
+    // 미리보기만 못 받는다. 실행(ApiCallExecutor.noRedirectClient)과 같은 오버로드를 써 한도 클라이언트를 한 곳에서 만든다.
+    return RedirectFollower.withoutAutoRedirect(
+            webClientBuilder, ssrfSafeHttpClientFactory, maxResponseSizeMb)
         .build();
+  }
+
+  /**
+   * 미리보기가 쓰는 실효 응답 한도(MB)를 정한다(WD-1572, WD-810). 저장 상한(MAX_MAX_RESPONSE_SIZE_MB)을 넘으면 상한으로 깎는다(없을
+   * 때의 기본값은 호출부 한 곳에서 정한다). 실행은 옛 스텝 호환으로 1~2047 을 돌리지만 미리보기는 요청 본문 값을 그대로 믿으면 호출자 누구나 한 번에 약 2GB 를
+   * 버퍼링시킬 수 있어 WD-810 이 막은 메모리 위험이 되살아난다. 거절하면 옛 스텝(101~2047)을 미리보기 못 하므로 깎아서 받는다. 범위 밖 값 거절은 호출자가
+   * 이 값을 쓰기 전에 원래 요청 값으로 먼저 한다.
+   */
+  static int previewMaxResponseSizeMb(int requested) {
+    return Math.min(requested, ApiCallExecutor.MAX_MAX_RESPONSE_SIZE_MB);
   }
 
   public ApiCallPreviewResponse preview(ApiCallPreviewRequest request) {
@@ -97,7 +111,19 @@ public class ApiCallPreviewService {
     int timeoutMs = request.timeoutMs() != null ? request.timeoutMs() : DEFAULT_TIMEOUT_MS;
     // 오류 문구에서 가릴 비밀(WD-177) — 인증 설정을 읽은 뒤에 채운다. BASIC 은 비밀번호와 Base64 덩어리 둘이다(WD-681).
     AuthQueryMasker.SentSecrets authSecret = AuthQueryMasker.SentSecrets.NONE;
+    // 응답 크기 한도(MB, WD-1572) — 없으면 실행 기본값. 오류 문구 분류에도 쓰므로 try 밖에 둔다.
+    int requestedMaxMb =
+        request.maxResponseSizeMb() != null
+            ? request.maxResponseSizeMb()
+            : ApiCallExecutor.DEFAULT_MAX_RESPONSE_SIZE_MB;
+    // 범위 안이면 저장 상한으로 깎은 실효 한도, 범위 밖이면 아래 검사가 막으므로 값은 쓰이지 않는다. 기본값은 위 한 곳에서만 정한다.
+    int maxResponseSizeMb = previewMaxResponseSizeMb(requestedMaxMb);
     try {
+      // 범위 밖 한도(0·음수·int 곱셈이 넘치는 값)는 대상 서버를 부르기 전에 실행과 같은 문구로 막는다(WD-1572).
+      if (!ApiCallExecutor.isRunnableMaxResponseSizeMb(requestedMaxMb)) {
+        throw new ApiCallException(ApiCallErrorMessages.maxResponseSizeOutOfRange());
+      }
+
       // 0. 미리보기 지원 메서드(WD-969) — GET·POST 밖은 대상을 부르기 전에 안내한다.
       //    받은 메서드를 그대로 보내면 편집기·에이전트 안내 밖의 PUT·DELETE 가 확인 없이 쓰기가 된다
       //    (쓰기 미리보기의 확인 절차는 WD-946 이 맡는다). 값 정리는 RedirectFollower.resolveMethod 한 곳에서 한다
@@ -180,7 +206,7 @@ public class ApiCallPreviewService {
       // 6. Execute HTTP request — Netty 가 못 부르는 호스트(밑줄 등)는 RedirectFollower 가 첫 홉부터 홉마다 요청 전에 고정
       // 문구로
       //    막는다(WD-676·WD-693).
-      String responseBody = executeRequest(requestUri, request, auth, timeoutMs);
+      String responseBody = executeRequest(requestUri, request, auth, timeoutMs, maxResponseSizeMb);
 
       // 7. 응답을 가린다 — (WD-177) 응답이 요청 파라미터·헤더를 되울려 보낸 비밀이 담겨 올 수 있다. rawJson 과 결과 행(previewRows)을 이
       //    가린 본문 하나로 만든다(WD-657) — 예전에는 rawJson 만 가리고 행은 원문 본문으로 만들어, httpbin /headers 같은 echo 응답에서
@@ -323,7 +349,12 @@ public class ApiCallPreviewService {
       // 실행 상세와 다르게(「Connection refused: …」) 보였고, 4xx 는 WebClientResponseException 메시지에 쿼리로 붙인
       // API 키가 담긴 URL 이 그대로 노출됐다. 로그에도 원문 메시지 대신 같은 문구를 남긴다(스택은 debug 로만).
       // 분류하지 못한 원문 메시지에 키가 실려 올 수 있어 인증 쿼리 키(원문·인코딩형)도 가린다(WD-177).
-      String message = authSecret.scrubText(ApiCallErrorMessages.describe(e, timeoutMs));
+      // 한도 초과(DataBufferLimitException)는 describe() 가 한도 없는 문구로 내므로 한도를 밝힌 문구로 먼저 분류한다(WD-1572).
+      String raw =
+          ApiCallErrorMessages.isResponseTooLarge(e)
+              ? responseTooLargeMessage(requestedMaxMb, maxResponseSizeMb)
+              : ApiCallErrorMessages.describe(e, timeoutMs);
+      String message = authSecret.scrubText(raw);
       log.warn("[Preview] 실패: {} ({})", message, e.getClass().getSimpleName());
       log.debug("[Preview] 실패 상세", e);
       return new ApiCallPreviewResponse(
@@ -332,6 +363,16 @@ public class ApiCallPreviewService {
   }
 
   // ── private helpers ────────────────────────────────────────────────────────
+
+  /**
+   * 응답 크기 초과 문구(WD-1572) — 깎인 한도(옛 스텝 101~2047MB)면 스텝 한도가 실행에서는 그대로 쓰인다고 밝힌다. 「제한을 늘리라」는 일반 문구가 이미
+   * 넉넉한 스텝 한도에는 맞지 않기 때문이다.
+   */
+  private static String responseTooLargeMessage(int requestedMaxMb, int effectiveMaxMb) {
+    return requestedMaxMb > effectiveMaxMb
+        ? ApiCallErrorMessages.previewResponseTooLarge(effectiveMaxMb, requestedMaxMb)
+        : ApiCallErrorMessages.responseTooLarge(effectiveMaxMb);
+  }
 
   /**
    * 원본 모드 키를 열·행에 쓸 수 있는지(WD-947 리뷰). BASIC 비밀번호를 부분 문자열로 품은 키, 또는 본문 가림이 보낸 비밀(쿼리 키·헤더 키·토큰)을 이미
@@ -405,12 +446,16 @@ public class ApiCallPreviewService {
    * 동안 붙잡힌다. 넘으면 예전과 같은 「응답 시간 초과(n초)」 문구다. 4xx·5xx 는 실행과 같은 예외·문구다.
    */
   private String executeRequest(
-      URI uri, ApiCallPreviewRequest request, ApiCallAuth.ResolvedAuth auth, int timeoutMs) {
+      URI uri,
+      ApiCallPreviewRequest request,
+      ApiCallAuth.ResolvedAuth auth,
+      int timeoutMs,
+      int maxResponseSizeMb) {
     // 메서드 값은 위 미리보기 게이트와 같은 한 곳에서 정한다(WD-969 리뷰 후속).
     String method = RedirectFollower.resolveMethod(request.method()).name();
     return RedirectFollower.follow(
             new RedirectFollower.Request(
-                client(),
+                client(maxResponseSizeMb),
                 ssrfProtectionService,
                 method,
                 uri,

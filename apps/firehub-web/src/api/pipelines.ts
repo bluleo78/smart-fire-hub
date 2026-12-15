@@ -80,6 +80,8 @@ export const pipelinesApi = {
     apiConnectionId?: number | null;
     inlineAuth?: Record<string, string>;
     timeoutMs?: number;
+    /** 스텝의 응답 크기 한도(MB) — 없으면 서버 기본 10MB (WD-1572) */
+    maxResponseSizeMb?: number;
   }) =>
     client.post<{
       success: boolean;

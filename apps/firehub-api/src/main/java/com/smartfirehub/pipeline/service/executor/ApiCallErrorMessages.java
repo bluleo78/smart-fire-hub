@@ -148,8 +148,8 @@ public final class ApiCallErrorMessages {
    * HTTP 메서드 값이 표준 메서드가 아닐 때(WD-969 리뷰 후속) — 설정에 저장된 값을 그대로 전송하면 WebClient 가 빈 이름 요청을 만들어 전송 오류로
    * 분류되고, 그 오류는 재시도 대상이라 같은 잘못을 N회 반복한다. 그래서 재시도하지 않는 안내 오류({@link ApiCallException})로 낸다.
    *
-   * <p>TRACE 는 데이터 수집에 쓰지 않아 아래 권장 목록에서 빠졌지만 표준 메서드라 계속 허용한다 — 이 문구를 읽고 목록에 맞춰 허용 집합까지 줄이지
-   * 말 것(허용 검사는 {@link RedirectFollower#resolveMethod}).
+   * <p>TRACE 는 데이터 수집에 쓰지 않아 아래 권장 목록에서 빠졌지만 표준 메서드라 계속 허용한다 — 이 문구를 읽고 목록에 맞춰 허용 집합까지 줄이지 말 것(허용
+   * 검사는 {@link RedirectFollower#resolveMethod}).
    */
   public static String unsupportedHttpMethod(String method) {
     return "지원하지 않는 HTTP 메서드입니다: "
@@ -189,6 +189,18 @@ public final class ApiCallErrorMessages {
         + " 을 씁니다 — AI 어시스턴트에게 이 스텝의 페이지 크기를 고쳐 달라고 요청하세요.";
   }
 
+  /**
+   * 미리보기가 저장 상한으로 깎은 한도를 넘었을 때 문구(WD-1572) — 옛 스텝의 실행 한도(101~2047MB)는 실행에서 그대로 쓰이므로 「제한을 늘리라」는 일반
+   * 문구 대신 미리보기 상한과 스텝 한도를 함께 밝힌다.
+   */
+  public static String previewResponseTooLarge(int previewMaxMb, int stepMaxMb) {
+    return "응답 크기가 미리보기 제한("
+        + previewMaxMb
+        + "MB)을 넘었습니다 — 이 스텝의 응답 크기 제한("
+        + stepMaxMb
+        + "MB)은 실행에서 그대로 쓰이니 실행으로 확인하거나 페이지 크기를 줄이세요";
+  }
+
   /** 한도 값을 모르는 경로(미리보기 등)용. */
   public static String responseTooLarge() {
     return "응답 크기가 너무 큽니다 — 페이지 크기를 줄여 보세요";
@@ -219,7 +231,8 @@ public final class ApiCallErrorMessages {
 
   /**
    * 응답 항목이 있는데 응답 필드 매핑이 하나도 없을 때(WD-1045). Python 실행기 {@code
-   * api_call_errors.no_field_mappings_message} 와 같은 문장이다 — 매핑 없이 저장된 스텝이 NPE 나 빈 행 적재 대신 이 문구로 실패한다.
+   * api_call_errors.no_field_mappings_message} 와 같은 문장이다 — 매핑 없이 저장된 스텝이 NPE 나 빈 행 적재 대신 이 문구로
+   * 실패한다.
    */
   public static String noFieldMappings() {
     return "응답 필드 매핑이 없습니다 — 응답 필드를 저장할 컬럼 매핑을 하나 이상 지정하세요";
@@ -378,6 +391,14 @@ public final class ApiCallErrorMessages {
         || c instanceof SocketTimeoutException
         || c instanceof io.netty.handler.timeout.TimeoutException
         || c instanceof io.netty.channel.ConnectTimeoutException;
+  }
+
+  /**
+   * 원인 사슬에 코덱 버퍼 한도 초과({@link DataBufferLimitException})가 있는지(WD-1572) — 한도 값을 아는 호출부(미리보기)가 {@link
+   * #describe} 의 한도 없는 문구 대신 한도를 밝힌 문구로 분류할 때 쓴다.
+   */
+  public static boolean isResponseTooLarge(Throwable error) {
+    return hasCause(error, DataBufferLimitException.class);
   }
 
   private static boolean hasCause(Throwable error, Class<? extends Throwable> type) {

@@ -160,6 +160,11 @@ function kvPairsToRecord(pairs: KvPair[]): Record<string, string> {
  * 호출 시작과 응답 도착 양쪽에서 같은 방식으로 만들어, 응답이 돌아왔을 때 요청에 영향을 주는 값이
  * 그대로인지 비교하는 데 쓴다. 편집 중 행(headerRows·queryParamRows)이 있으면 화면과 같게 그것을 먼저 본다.
  */
+/** 정수면 그 값, 아니면 undefined(WD-1572) — 미리보기 요청의 정수 칸에 옛 소수 값이 실려 거절되지 않게 */
+function integerOrUndefined(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) ? value : undefined;
+}
+
 function buildPreviewPayload(apiConfig: Record<string, unknown>, apiConnectionId: number | null) {
   const path = getConfig<string>(apiConfig, 'path', '');
   const customUrl = getConfig<string>(apiConfig, 'customUrl', '');
@@ -183,6 +188,9 @@ function buildPreviewPayload(apiConfig: Record<string, unknown>, apiConnectionId
     fieldMappings: getConfig<FieldMapping[]>(apiConfig, 'fieldMappings', []),
     inlineAuth: inlineAuth.authType !== 'NONE' ? inlineAuth : undefined,
     timeoutMs: getConfig<number>(apiConfig, 'timeoutMs', 30000),
+    // 실행과 같은 응답 크기 한도로 미리보기하려고 스텝 값을 보낸다(WD-1572). 정수가 아니면(옛 소수 값 등) 서버 정수 칸이 거절할 수 있어
+    // 빼고 서버 기본(10MB)을 쓴다
+    maxResponseSizeMb: integerOrUndefined(getConfig<unknown>(apiConfig, 'maxResponseSizeMb', undefined)),
   };
 }
 
