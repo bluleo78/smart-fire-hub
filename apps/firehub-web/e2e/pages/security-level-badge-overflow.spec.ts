@@ -81,7 +81,7 @@ async function setupDataset(page: Page, name: string) {
   );
 }
 
-test.describe('보안 등급 배지 — 긴 이름 넘침 (WD-864)', () => {
+test.describe('보안 등급 배지 — 긴 이름 넘침 (WD-864)', { tag: '@layout' }, () => {
   test('역할 상세 열람 등급 카드 — 긴 이름 배지가 카드 안에 있다', async ({ authenticatedPage: page }) => {
     await setupRole(page, LONG_NAME);
     await page.goto('/admin/roles/3');
@@ -139,7 +139,7 @@ test.describe('보안 등급 배지 — 긴 이름 넘침 (WD-864)', () => {
   });
 });
 
-test.describe('보안 등급 배지 — 짧은 이름은 좁은 행에서도 꺾이지 않는다 (WD-864)', () => {
+test.describe('보안 등급 배지 — 짧은 이름은 좁은 행에서도 꺾이지 않는다 (WD-864)', { tag: '@layout' }, () => {
   // 좁은 폭 + 줄어드는 긴 형제(「본인 열람 등급보다 높아 선택 불가」) 옆에서도 짧은 이름이 글자 단위로 꺾이면 안 된다.
   test.use({ viewport: { width: 320, height: 720 } });
 
@@ -169,7 +169,7 @@ test.describe('보안 등급 배지 — 짧은 이름은 좁은 행에서도 꺾
   });
 });
 
-test.describe('AI 인사이트 실행 목록 — 긴 등급 배지 말줄임 (WD-864)', () => {
+test.describe('AI 인사이트 실행 목록 — 긴 등급 배지 말줄임 (WD-864)', { tag: '@layout' }, () => {
   test('실행 이력 표의 긴 이름 배지는 칸 안에서 말줄임되고 title 로 전체 이름을 보인다', async ({
     authenticatedPage: page,
   }) => {
@@ -191,7 +191,7 @@ test.describe('AI 인사이트 실행 목록 — 긴 등급 배지 말줄임 (WD
   });
 });
 
-test.describe('AI 인사이트 실행 상세 머리 — 긴 등급 배지 (WD-864)', () => {
+test.describe('AI 인사이트 실행 상세 머리 — 긴 등급 배지 (WD-864)', { tag: '@layout' }, () => {
   test('긴 이름 배지는 main 안에서 줄바꿈되고 「실행 #N」 제목은 한 줄이다', async ({ authenticatedPage: page }) => {
     await setupExecutionDetailMocks(page, 1, 1, 'COMPLETED');
     await mockApi(page, 'GET', '/api/v1/proactive/jobs/1/executions/1', {

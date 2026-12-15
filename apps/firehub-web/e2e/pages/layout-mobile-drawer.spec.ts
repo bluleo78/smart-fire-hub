@@ -6,7 +6,7 @@ import { expect, test } from '../fixtures/auth.fixture';
  * lg 미만에서 사이드바는 화면 밖으로 밀려나는 서랍이다. 예전에는 CSS 이동만 해서 닫힌 서랍의 링크가 Tab 순서·접근성 트리에 남아
  * 첫 Tab 부터 보이지 않는 곳으로 포커스가 갔고, 열린 서랍은 Esc 로 닫히지 않았으며 대화상자 의미도 없었다.
  */
-test.describe('모바일 메뉴 서랍 (WD-508)', () => {
+test.describe('모바일 메뉴 서랍 (WD-508)', { tag: '@input' }, () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/this-page-does-not-exist-wd508');

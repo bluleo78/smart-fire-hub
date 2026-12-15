@@ -13,6 +13,7 @@ import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { recentDatasetsStorageKey } from '@/hooks/useRecentDatasets';
+import { expectSelectedTabControlsPanel } from '@/test/screenAssertions';
 
 import { createColumn, createDatasetDetail } from '../../../e2e/factories/dataset.factory';
 import { createDocument } from '../../../e2e/factories/document.factory';
@@ -1199,5 +1200,33 @@ describe('데이터셋 상세 — 복제 이름 검증 (WD-523·WD-699)', () => 
 
     expect(await within(dialog).findByText('이름은 100자 이하여야 합니다')).toBeInTheDocument();
     await expectNoRequest(clone.calls);
+  });
+});
+
+/**
+ * 탭 aria-controls → tabpanel 연결 (WD-514) — e2e/pages/tabs-aria-controls.spec.ts 의 「데이터셋 상세」 2건 을 옮긴 것이다.
+ * 선택된 탭은 존재하는 role=tabpanel 을 가리키고, 그 패널의 aria-labelledby 는 탭의 id 여야 한다.
+ */
+describe('데이터셋 상세 — 탭 aria-controls (WD-514)', () => {
+  it('기본 탭과 전환한 탭 모두 실제 탭 패널을 가리킨다', async () => {
+    const { user, location } = renderDetail({ handlers: [http.get(`${API}/datasets/1/imports`, () => HttpResponse.json(createPageResponse([])))] });
+    await waitForHeading();
+    expectSelectedTabControlsPanel(screen.getByRole('tab', { name: '정보' }));
+    // 패널은 하나만 그려진다(비활성 탭 내용은 이전처럼 언마운트)
+    expect(screen.getAllByRole('tabpanel')).toHaveLength(1);
+
+    await user.click(screen.getByRole('tab', { name: '필드' }));
+    expectSelectedTabControlsPanel(screen.getByRole('tab', { name: '필드' }));
+    await waitFor(() => expect(location()).toMatch(/[?&]tab=columns/));
+
+    await user.click(screen.getByRole('tab', { name: '이력' }));
+    expectSelectedTabControlsPanel(screen.getByRole('tab', { name: '이력' }));
+    expect(screen.getAllByRole('tabpanel')).toHaveLength(1);
+  });
+
+  it('?tab=columns 로 바로 열어도 선택 탭이 패널을 가리킨다', async () => {
+    renderDetail({ path: '/data/datasets/1?tab=columns' });
+    await waitForHeading();
+    expectSelectedTabControlsPanel(screen.getByRole('tab', { name: '필드' }));
   });
 });

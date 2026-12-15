@@ -27,7 +27,7 @@ async function expectHitTarget(dialog: Locator) {
  * WD-901: 공용 Dialog 오른쪽 위 닫기 X 는 아이콘 상자 그대로 16×16 이라 최소 클릭 대상(32×32)에 못 미쳤다.
  * 클릭 영역만 32×32 로 넓히고, 아이콘(16px)과 보이는 위치는 그대로여야 한다.
  */
-test.describe('Dialog 닫기 X 클릭 영역 (WD-901)', () => {
+test.describe('Dialog 닫기 X 클릭 영역 (WD-901)', { tag: '@layout' }, () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await setupAdminAuth(page);
   });
@@ -69,7 +69,7 @@ test.describe('Dialog 닫기 X 클릭 영역 (WD-901)', () => {
    * WD-901 리뷰 후속: 감사 로그 상세처럼 다른 포커스 대상이 없는 창은 Radix 가 열 때 X 에 첫 포커스를 준다.
    * 링이 focus 로 그려지면 마우스로 열어도 32px 상자 둘레에 늘 링이 보이므로, 키보드 포커스(focus-visible)일 때만 그려야 한다.
    */
-  test('마우스로 열면 닫기 X 에 포커스 링이 없고, Tab 으로 오면 링이 보인다 (WD-901)', async ({ authenticatedPage: page }) => {
+  test('마우스로 열면 닫기 X 에 포커스 링이 없고, Tab 으로 오면 링이 보인다 (WD-901)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await setupAuditLogMocks(page, 1);
     await page.goto('/admin/audit-logs');
     await page.getByRole('row').nth(1).getByRole('button', { name: /상세 보기$/ }).click();

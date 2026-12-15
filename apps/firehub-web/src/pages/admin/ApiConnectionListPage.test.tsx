@@ -12,6 +12,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { API_BASE_URL_PLACEHOLDER } from '@/lib/api-connection-form';
 import { renderScreen } from '@/test/renderScreen';
+import { expectCappedAt } from '@/test/screenAssertions';
 
 import { createApiConnection, createApiConnections, createBasicApiConnection } from '../../../e2e/factories/admin.factory';
 import { createPageResponse } from '../../../e2e/fixtures/api-mock';
@@ -1489,5 +1490,17 @@ describe('API 연결 목록 — 새 연결 추가 헤더 (WD-753·WD-780·WD-804
     // 빈 행을 지우면 다시 켜진다
     await user.click(screen.getByRole('button', { name: '추가 헤더 10 삭제' }));
     expect(addHeader()).toBeEnabled();
+  });
+});
+
+/**
+ * 설명 길이 상한 (WD-520) — e2e/pages/description-length-limit.spec.ts 의 「API 연결」 중 생성 대화상자 부분을 옮긴 것이다(상세 부분은 상세 시험).
+ */
+describe('API 연결 생성 대화상자 — 설명 길이 상한 (WD-520)', () => {
+  it('설명 입력란이 2,000자에서 잘린다', async () => {
+    const { user } = renderList();
+    const dialog = await openCreateDialog(user);
+    expect(within(dialog).getByText('새 API 연결')).toBeInTheDocument();
+    await expectCappedAt(user, within(dialog).getByLabelText('설명 (선택)'));
   });
 });

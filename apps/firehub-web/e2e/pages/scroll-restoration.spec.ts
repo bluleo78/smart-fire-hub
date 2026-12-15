@@ -38,7 +38,7 @@ async function scrollTo(main: Locator, offset: number): Promise<number> {
   return actual;
 }
 
-test.describe('앱 셸 높이', () => {
+test.describe('앱 셸 높이', { tag: '@layout' }, () => {
   test('셸이 h-screen(100vh)이 아니라 h-dvh를 쓴다', async ({ authenticatedPage: page }) => {
     // 100vh는 모바일 브라우저에서 주소창을 포함한 높이라 하단이 잘리고 스크롤 범위가 실제와
     // 어긋난다. 데스크톱 Chrome에서는 vh와 dvh의 계산값이 같아 런타임 높이로는 구분할 수 없으므로
@@ -53,7 +53,7 @@ test.describe('앱 셸 높이', () => {
   });
 });
 
-test.describe('라우트 전환 스크롤 위치', () => {
+test.describe('라우트 전환 스크롤 위치', { tag: '@layout' }, () => {
   // 목록 API 를 모킹해 화면 높이를 고정한다 — 모킹이 없으면 로딩 스켈레톤·오류 화면 높이가 부하에 따라 달라져, 스크롤 가능 여부와
   // 목표 오프셋이 실행마다 흔들렸다(전체 E2E 에서 간헐 실패).
   test.beforeEach(async ({ authenticatedPage: page }) => {

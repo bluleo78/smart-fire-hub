@@ -20,7 +20,7 @@ async function pressWithKeyboard(page: Page, button: Locator) {
   await page.keyboard.press('Enter');
 }
 
-test.describe('편집 모드 전환 포커스 (WD-415)', () => {
+test.describe('편집 모드 전환 포커스 (WD-415)', { tag: '@input' }, () => {
   test('파이프라인 상세 「수정」은 이름 칸으로, 「취소」는 「수정」 버튼으로 포커스를 옮긴다', async ({
     authenticatedPage: page,
   }) => {

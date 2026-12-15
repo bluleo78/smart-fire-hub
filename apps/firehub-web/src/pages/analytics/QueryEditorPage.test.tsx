@@ -11,6 +11,8 @@ import { http, HttpResponse } from 'msw';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 
+import { MAX_DESCRIPTION_LENGTH } from '@/lib/validations/description';
+import { expectCappedAt } from '@/test/screenAssertions';
 import type { SavedQuery, UpdateSavedQueryRequest } from '@/types/analytics';
 
 import { createQueryResult, createSavedQuery, createSchemaInfo } from '../../../e2e/factories/analytics.factory';
@@ -837,5 +839,27 @@ describe('왼쪽 테이블 목록 상태 (WD-912)', () => {
     gate.release();
     expect(await screen.findByRole('button', { name: 't_orders' })).toBeVisible();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+});
+
+/**
+ * 설명 길이 상한 (WD-520) — e2e/pages/description-length-limit.spec.ts 의 「쿼리 저장 다이얼로그」 1건을 옮긴 것이다.
+ * 설명 입력란이 2,000자에서 잘리고, 잘린 값이 그대로 저장 요청에 실린다.
+ */
+describe('저장 대화상자 — 설명 길이 상한 (WD-520)', () => {
+  it('설명이 2,000자에서 잘리고, 잘린 값이 그대로 저장 요청에 실린다', async () => {
+    const post = captureRequests('POST', '/analytics/queries', () => createSavedQuery({ id: 99 }));
+    const { user } = renderNew({
+      sql: 'SELECT 1',
+      handlers: [post.handler, http.get(`${API}/analytics/queries/99`, () => HttpResponse.json(createSavedQuery({ id: 99, sqlText: 'SELECT 1' })))],
+    });
+    await screen.findByRole('heading', { level: 1, name: '새 쿼리' });
+    await user.click(toolbarSave());
+    const dialog = await screen.findByRole('dialog', { name: '새 쿼리' });
+    await expectCappedAt(user, within(dialog).getByLabelText('설명'));
+
+    await user.click(within(dialog).getByRole('button', { name: '만들기' }));
+    await waitFor(() => expect(post.calls).toHaveLength(1));
+    expect((post.calls[0].body as { description: string }).description).toHaveLength(MAX_DESCRIPTION_LENGTH);
   });
 });

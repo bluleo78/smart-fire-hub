@@ -12,6 +12,8 @@ import { grantPipelinePermissions } from '../fixtures/pipeline.fixture';
  *
  * - #345 (WCAG SC 1.4.10 Reflow): 320 CSS px 폭에서 2차원 스크롤이 없어야 한다.
  *   데이터 표는 자체 overflow-x-auto 컨테이너를 가지므로 SC 예외에 해당 — 판정 기준은 <main> 자체의 가로 초과다.
+ * 판정(WD-1440): 이 파일은 폭·겹침·넘침 등 기하(@layout)와 prefers-reduced-motion 미디어·computed style(@platform)을 재므로
+ *   happy-dom 이 잴 수 없어 vitest 로 옮기지 않고 판정 태그만 단다(옮김 0).
  * - #344 (WCAG SC 2.3.3): prefers-reduced-motion: reduce 에서 키프레임 모션이 감쇠되어야 하되,
  *   포커스 가시성을 담당하는 transition 은 살아 있어야 한다.
  */
@@ -23,7 +25,7 @@ const mainOverflow = (page: import('@playwright/test').Page) =>
     return m ? m.scrollWidth - m.clientWidth : -1;
   });
 
-test.describe('320px 리플로우 (#345)', () => {
+test.describe('320px 리플로우 (#345)', { tag: '@layout' }, () => {
   test('AI 검수 인박스가 320px에서 가로 스크롤 없이 표시된다', async ({ authenticatedPage: page }) => {
     await mockApi(page, 'GET', '/api/v1/graphrag/review-items', [createSynonymReviewItem()]);
     await page.setViewportSize({ width: 320, height: 800 });
@@ -96,7 +98,7 @@ test.describe('320px 리플로우 (#345)', () => {
  * WD-840 부터는 한 줄 고정 자체를 없앴다 — 툴바는 모든 폭에서 줄바꿈을 허용하고(min-h-12 로 한 줄
  * 48px 보장), 자리가 모자라면 오른쪽 묶음이 둘째 줄로 내려간다. h1 nowrap·shrink-0 은 그대로 지킨다.
  */
-test.describe('지식그래프 툴바 태블릿 폭 겹침 (#402)', () => {
+test.describe('지식그래프 툴바 태블릿 폭 겹침 (#402)', { tag: '@layout' }, () => {
   /**
    * h1 제목의 실측값 + 툴바 자체가 뷰포트 폭 안에 들어왔는지.
    *
@@ -162,7 +164,7 @@ test.describe('지식그래프 툴바 태블릿 폭 겹침 (#402)', () => {
  * 툴바 밖으로 밀려 가려졌다. 자리가 모자라면 오른쪽 묶음이 둘째 줄로 내려가야 하므로,
  * 폭별로 보이는 모든 컨트롤이 툴바 사각형 안에 있는지 확인한다.
  */
-test.describe('지식그래프 툴바 768~1279px 넘침 (WD-840)', () => {
+test.describe('지식그래프 툴바 768~1279px 넘침 (WD-840)', { tag: '@layout' }, () => {
   for (const width of [768, 1024, 1280]) {
     for (const path of ['/knowledge-graph/explore', '/knowledge-graph/model']) {
       test(`${width}px ${path} 에서 툴바 컨트롤이 툴바 밖으로 넘치지 않는다`, async ({
@@ -250,7 +252,7 @@ test.describe('지식그래프 툴바 768~1279px 넘침 (WD-840)', () => {
  * 있을 때만 붙게 했다. 아래 단언(선택 전 아웃라인·인스펙터 숨김, 캔버스 넓음)은 그 규칙에서도 그대로
  * 성립한다 — 좁은 본문에서 선택·펼치기 동작은 ontology-editor-narrow-layout.spec.ts가 검증한다.
  */
-test.describe('지식 모델 3-pane 편집기 태블릿·좁은 데스크톱 폭 캔버스 압착 (#403)', () => {
+test.describe('지식 모델 3-pane 편집기 태블릿·좁은 데스크톱 폭 캔버스 압착 (#403)', { tag: '@layout' }, () => {
   test('834px(iPad Air 세로)에서 아웃라인/인스펙터가 숨고 캔버스가 넓게 보인다', async ({
     authenticatedPage: page,
   }) => {
@@ -315,7 +317,7 @@ test.describe('지식 모델 3-pane 편집기 태블릿·좁은 데스크톱 폭
  * sm부터는 펼쳐져도 항상 들어간다). 패널을 여는 토글 버튼도 sm 미만에서는 죽은 컨트롤이 되지 않도록
  * 함께 숨긴다.
  */
-test.describe('지식그래프 TypeFilterPanel 모바일 폭 캔버스 압착 (#414)', () => {
+test.describe('지식그래프 TypeFilterPanel 모바일 폭 캔버스 압착 (#414)', { tag: '@layout' }, () => {
   test('375px(모바일)에서는 지식 모델 탭의 TypeFilterPanel이 숨고 캔버스가 넓게 보인다', async ({
     authenticatedPage: page,
   }) => {
@@ -387,7 +389,7 @@ test.describe('지식그래프 TypeFilterPanel 모바일 폭 캔버스 압착 (#
  * 320px 뷰포트의 가용 폭(272px)을 넘긴 것. 표는 shadcn Table이 자체 overflow-x-auto 래퍼를
  * 렌더하므로 원인이 아니다(SC 1.4.10 예외).
  */
-test.describe('320px 리플로우 — 감사 로그 날짜 필터 (#357)', () => {
+test.describe('320px 리플로우 — 감사 로그 날짜 필터 (#357)', { tag: '@layout' }, () => {
   /**
    * 날짜 범위 묶음(시작 날짜 Input의 부모)의 실측값.
    *
@@ -453,7 +455,7 @@ test.describe('320px 리플로우 — 감사 로그 날짜 필터 (#357)', () =>
  * 페이지 수가 적으면 320px 안에 우연히 들어가므로, 회귀 가드가 공허해지지 않도록
  * 테스트는 **총 12페이지**(생략 부호 분기까지 타는 크기)를 모킹해 최대 폭 상태를 만든다.
  */
-test.describe('320px 리플로우 — 페이지네이션 (#356)', () => {
+test.describe('320px 리플로우 — 페이지네이션 (#356)', { tag: '@layout' }, () => {
   /** 페이지네이션 nav 자체가 컨테이너 폭 안에 들어왔는지 + 버튼이 몇 개인지 */
   const navFit = (page: import('@playwright/test').Page) =>
     page.locator('nav[aria-label="페이지네이션"]').evaluate((el) => ({
@@ -529,7 +531,7 @@ test.describe('320px 리플로우 — 페이지네이션 (#356)', () => {
   });
 });
 
-test.describe('동작 줄이기 (#344)', () => {
+test.describe('동작 줄이기 (#344)', { tag: '@platform' }, () => {
   // 조치 버튼은 dataset:write 가 있을 때만 그려진다(WD-127) — 다이얼로그를 열려면 쓰기 권한을 준다.
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await mockApi(page, 'GET', '/api/v1/auth/me/permissions', ['dataset:read', 'dataset:write']);

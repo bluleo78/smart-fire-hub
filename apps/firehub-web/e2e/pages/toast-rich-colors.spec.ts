@@ -39,7 +39,7 @@ test.beforeEach(async ({ authenticatedPage: page }) => {
   await grantDatasetPermissions(page);
 });
 
-test('성공 토스트와 오류 토스트의 배경색이 서로 다르다', async ({ authenticatedPage: page }) => {
+test('성공 토스트와 오류 토스트의 배경색이 서로 다르다', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
   // 1) 성공 경로 — PUT 200
   await setupDetailPageMocks(page);
   await mockApi(page, 'PUT', '/api/v1/datasets/1', {});

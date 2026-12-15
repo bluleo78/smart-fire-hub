@@ -5,6 +5,8 @@
  * 섹션 타입별 렌더링(cards 카드 그리드, list 목록 등)이 올바른지,
  * 미리보기 다이얼로그가 정상 동작하는지 검증한다.
  *
+ * WD-1440: cards·미리보기 내용·빈 섹션·저장 인자 시험은 vitest 로 옮겼다(src/components/ai/widgets/ReportBuilderWidget.test.tsx). 저장 이동 URL 단언은 프리필 시험이 함께 지킨다.
+ *
  * AI 챗은 SSE 스트리밍이므로 page.route()로 SSE 응답을 모킹하여 테스트한다.
  */
 
@@ -130,7 +132,7 @@ test.beforeEach(async ({ authenticatedPage: page }) => {
 });
 
 test.describe('AI 리포트 빌더 위젯', () => {
-  test('generate_report 도구 결과가 위젯으로 렌더링된다', { tag: '@smoke' }, async ({ authenticatedPage: page }) => {
+  test('generate_report 도구 결과가 위젯으로 렌더링된다', { tag: ['@wiring', '@smoke'] }, async ({ authenticatedPage: page }) => {
     await mockChatSSEWithReportWidget(page);
     await openChatAndSend(page, '이번 달 매출이 왜 떨어졌나요?');
 
@@ -154,63 +156,18 @@ test.describe('AI 리포트 빌더 위젯', () => {
     await expect(page.getByText('15% 감소')).toBeVisible();
   });
 
-  test('cards 타입 섹션이 카드 그리드로 렌더링된다', async ({ authenticatedPage: page }) => {
+  // 미리보기 다이얼로그의 섹션·카드·닫기 내용은 vitest 로 옮겼다(ReportBuilderWidget.test.tsx). 여기는 실제 CSS 가 필요한 스크롤 구조만 잰다.
+  test('미리보기 ScrollArea 루트는 스크롤하지 않는다(이중 스크롤 방지)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
     await mockChatSSEWithReportWidget(page);
     await openChatAndSend(page, '이번 달 매출이 왜 떨어졌나요?');
-
-    // 위젯이 렌더링될 때까지 대기
     await expect(page.getByText('매출 분석 리포트')).toBeVisible({ timeout: 10000 });
-
-    // 미리보기 다이얼로그 열기 — 사이드 패널은 250px로 스크롤 제한이 있으므로
-    await page.getByRole('button', { name: '미리보기' }).click();
-    const dialog = page.getByRole('dialog');
-    await expect(dialog).toBeVisible();
-
-    // cards 섹션의 JSON이 카드로 파싱되어 표시됨 (exact로 다른 섹션 텍스트와 구분)
-    await expect(dialog.getByText('총 매출', { exact: true })).toBeVisible();
-    await expect(dialog.getByText('₩4,250만', { exact: true })).toBeVisible();
-    await expect(dialog.getByText('전월 대비 -15%', { exact: true })).toBeVisible();
-
-    // 주문 건수 카드
-    await expect(dialog.getByText('주문 건수', { exact: true })).toBeVisible();
-    await expect(dialog.getByText('1,230건', { exact: true })).toBeVisible();
-
-    // 객단가 카드
-    await expect(dialog.getByText('객단가', { exact: true })).toBeVisible();
-    await expect(dialog.getByText('₩34,500', { exact: true })).toBeVisible();
-  });
-
-  test('미리보기 버튼을 클릭하면 전체 리포트 다이얼로그가 열린다', async ({ authenticatedPage: page }) => {
-    await mockChatSSEWithReportWidget(page);
-    await openChatAndSend(page, '이번 달 매출이 왜 떨어졌나요?');
-
-    // 위젯이 렌더링될 때까지 대기
-    await expect(page.getByText('매출 분석 리포트')).toBeVisible({ timeout: 10000 });
-
-    // "미리보기" 버튼 클릭
     await page.getByRole('button', { name: '미리보기' }).click();
 
-    // 다이얼로그가 열림 — 제목과 모든 섹션이 표시됨
     const dialog = page.getByRole('dialog');
-    await expect(dialog).toBeVisible();
-
-    // 다이얼로그 내에서 모든 섹션 확인
     await expect(dialog.getByText('핵심 요약')).toBeVisible();
-    await expect(dialog.getByText('주요 지표', { exact: true })).toBeVisible();
-    await expect(dialog.getByText('원인 분석')).toBeVisible();
-    await expect(dialog.getByText('권장 조치')).toBeVisible();
-    await expect(dialog.getByText('기간 비교')).toBeVisible();
 
-    // recommendation 섹션 콘텐츠 확인
-    await expect(dialog.getByText('마케팅 예산 재배분')).toBeVisible();
-
-    // comparison 섹션 콘텐츠 확인 — bg-muted/50 배경으로 구분됨
-    await expect(dialog.getByText(/₩5,000만 → ₩4,250만/)).toBeVisible();
-
-    // ScrollArea 루트가 스크롤하지 않는다 — 루트는 overflow-hidden이고 실제 스크롤은 내부
-    // Viewport가 담당한다. 루트에 `overflow-auto`를 주면 tailwind-merge가 이를 덮어써서
-    // 루트와 Viewport가 각각 스크롤하는 이중 스크롤이 된다.
-    // ScrollArea 루트에는 식별용 속성이 없으므로 Radix Viewport의 부모로 찾는다.
+    // ScrollArea 루트는 overflow-hidden이고 실제 스크롤은 내부 Viewport가 담당한다. 루트에 `overflow-auto`를 주면
+    // tailwind-merge가 이를 덮어써서 루트와 Viewport가 각각 스크롤하는 이중 스크롤이 된다.
     const scrollAreaRootOverflow = await dialog
       .locator('[data-radix-scroll-area-viewport]')
       .first()
@@ -219,36 +176,9 @@ test.describe('AI 리포트 빌더 위젯', () => {
         return root ? getComputedStyle(root).overflowY : 'no-root';
       });
     expect(scrollAreaRootOverflow).toBe('hidden');
-
-    // "닫기" 버튼으로 다이얼로그 닫기 — data-slot="button"인 푸터 닫기 버튼 (X sr-only 버튼과 구분)
-    await dialog.locator('[data-slot="button"]:has-text("닫기")').click();
-    await expect(dialog).not.toBeVisible();
   });
 
-  test('저장 버튼을 클릭하면 스마트 작업 생성 페이지로 이동한다', async ({ authenticatedPage: page }) => {
-    await mockChatSSEWithReportWidget(page);
-
-    await openChatAndSend(page, '이번 달 매출이 왜 떨어졌나요?');
-
-    // 위젯이 렌더링될 때까지 대기
-    await expect(page.getByText('매출 분석 리포트')).toBeVisible({ timeout: 10000 });
-
-    // 스마트 작업 생성 페이지 API 모킹
-    await page.route(
-      (url) => url.pathname === '/api/v1/proactive/templates',
-      (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) }),
-    );
-    await page.route(
-      (url) => url.pathname === '/api/v1/proactive/messages/unread-count',
-      (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ count: 0 }) }),
-    );
-
-    // "저장" 버튼 클릭 → 스마트 작업 생성 페이지로 이동
-    await page.getByRole('button', { name: '저장' }).click();
-    await expect(page).toHaveURL(/ai-insights\/jobs\/new/);
-  });
-
-  test('저장 버튼 클릭 시 리포트 title·question이 스마트 작업 폼에 프리필된다 (이슈 #213)', async ({ authenticatedPage: page }) => {
+  test('저장 버튼 클릭 시 리포트 title·question이 스마트 작업 폼에 프리필된다 (이슈 #213)', { tag: '@flow' }, async ({ authenticatedPage: page }) => {
     /**
      * 이 테스트는 이슈 #213 수정 회귀 테스트이다.
      * ReportBuilderWidget 저장 버튼 클릭 시 리포트 데이터(title, question)가
@@ -282,55 +212,8 @@ test.describe('AI 리포트 빌더 위젯', () => {
     await expect(page.getByRole('textbox', { name: '분석 프롬프트', exact: true })).toHaveValue('이번 달 매출이 왜 떨어졌나요?', { timeout: 5000 });
   });
 
-  test('섹션 콘텐츠가 없는 경우 빈 상태를 표시한다', async ({ authenticatedPage: page }) => {
-    // sectionContents가 비어 있는 응답 모킹
-    const emptyInput = {
-      ...REPORT_TOOL_INPUT,
-      sectionContents: { executive_summary: '요약 내용만 있습니다.' },
-    };
-
-    await page.route(
-      (url) => url.pathname === '/api/v1/ai/chat',
-      async (route) => {
-        if (route.request().method() !== 'POST') return route.fallback();
-        const events = [
-          sseEvent({ type: 'init', sessionId: 'test-session-2' }),
-          sseEvent({
-            type: 'tool_use',
-            toolName: 'mcp__firehub__generate_report',
-            input: emptyInput,
-            status: 'started',
-          }),
-          sseEvent({
-            type: 'tool_result',
-            toolName: 'mcp__firehub__generate_report',
-            result: JSON.stringify({ widgetType: 'report_builder', ...emptyInput }),
-            status: 'completed',
-          }),
-          sseEvent({ type: 'done', inputTokens: 100 }),
-        ];
-        await route.fulfill({
-          status: 200,
-          headers: { 'Content-Type': 'text/event-stream' },
-          body: events.join(''),
-        });
-      },
-    );
-
-    await openChatAndSend(page, '테스트');
-
-    await expect(page.getByText('매출 분석 리포트')).toBeVisible({ timeout: 10000 });
-
-    // 콘텐츠가 있는 섹션은 표시
-    await expect(page.getByText('요약 내용만 있습니다.')).toBeVisible();
-
-    // 콘텐츠가 없는 섹션은 빈 상태 표시
-    const emptyLabels = page.getByText('(내용 없음)');
-    await expect(emptyLabels.first()).toBeVisible();
-  });
-
   // WD-1140: 바깥 overflow-hidden 을 걷은 뒤에도 보통 높이에서는 미리보기 대화상자 바깥이 스크롤하지 않는다.
-  test('미리보기 대화상자는 보통 높이(1440×900)에서 바깥이 스크롤하지 않는다 (WD-1140)', async ({
+  test('미리보기 대화상자는 보통 높이(1440×900)에서 바깥이 스크롤하지 않는다 (WD-1140)', { tag: '@layout' }, async ({
     authenticatedPage: page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 900 });

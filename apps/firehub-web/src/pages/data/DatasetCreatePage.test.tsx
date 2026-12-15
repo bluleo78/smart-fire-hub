@@ -17,6 +17,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { registerActiveGuard } from '@/lib/unsaved-changes-guard-registry';
 import { renderScreen } from '@/test/renderScreen';
+import { expectCappedAt } from '@/test/screenAssertions';
 
 import { createDataset } from '../../../e2e/factories/dataset.factory';
 import { createPageResponse } from '../../../e2e/fixtures/api-mock';
@@ -1085,5 +1086,56 @@ describe('데이터셋 만들기 — 만든 뒤 다른 가드가 dirty 일 때 �
     expect(await notice()).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '상세 보기' })).toBeInTheDocument();
     expect(location()).toBe('/data/datasets/new');
+  });
+});
+
+/**
+ * 설명 길이 상한 (WD-520) — e2e/pages/description-length-limit.spec.ts 의 「데이터셋 생성 화면」 1건을 옮긴 것이다.
+ * 서버가 2,000자를 넘는 설명을 400 으로 거부하므로 입력란이 같은 길이(maxlength)에서 막는지 본다.
+ */
+describe('데이터셋 만들기 설명 길이 상한 (WD-520)', () => {
+  it('설명 입력란이 2,000자에서 잘린다', async () => {
+    const { user } = renderScreen(<DatasetCreatePage />, { path: '/data/datasets/new', handlers: readHandlers });
+    // 화면에 「설명」 라벨이 칼럼 설명 칸과 함께 있어 id 로 데이터셋 설명 칸을 집는다
+    await screen.findByLabelText(/데이터셋 이름/);
+    await expectCappedAt(user, document.getElementById('description') as HTMLElement);
+  });
+});
+
+/**
+ * 폼 오류 문구의 접근성 연결 (WD-515) — e2e/pages/form-error-a11y.spec.ts 의 「데이터셋 만들기」 1건에서 aria 단언을 옮긴 것이다.
+ * (입력 중 오류가 사라져도 포커스가 입력에 남는지는 실제 포커스라 E2E @input 에 남았다.)
+ */
+describe('데이터셋 만들기 폼 오류 접근성 연결 (WD-515)', () => {
+  it('이름·테이블명·칼럼명 오류가 각 입력과 연결되고 alert 로 알려지며, 이름을 고치면 이름 칸의 연결만 풀린다', async () => {
+    const create = captureRequests('post', '/datasets', () => HttpResponse.json({}, { status: 201 }));
+    const { user } = renderScreen(<DatasetCreatePage />, { path: '/data/datasets/new', handlers: [...readHandlers, create.handler] });
+    await user.click(await screen.findByRole('button', { name: '만들기' }));
+
+    const name = screen.getByLabelText(/데이터셋 이름/);
+    await waitFor(() => expect(name).toHaveAttribute('aria-invalid', 'true'));
+    expect(name).toHaveAccessibleDescription('데이터셋 이름을 입력하세요');
+    expect(document.getElementById('name-error')).toHaveAttribute('role', 'alert');
+
+    const tableName = screen.getByLabelText(/테이블명/);
+    expect(tableName).toHaveAttribute('aria-invalid', 'true');
+    expect(tableName).toHaveAttribute('aria-describedby', 'tableName-error');
+    expect(document.getElementById('tableName-error')).toHaveAttribute('role', 'alert');
+
+    // 칼럼명 입력(첫 칼럼)도 오류 문구와 연결된다 — 예전에는 aria-invalid 조차 없었다
+    const columnName = document.getElementById('columns.0.columnName') as HTMLElement;
+    expect(columnName).toHaveAttribute('aria-invalid', 'true');
+    const columnError = document.getElementById('columns.0.columnName-error') as HTMLElement;
+    expect(columnError).toHaveAttribute('role', 'alert');
+    expect(columnName).toHaveAccessibleDescription(columnError.textContent ?? '');
+    await expectNoRequest(create.calls);
+
+    // 이름을 고치면 이름 칸의 연결만 풀리고 다른 칸은 그대로다
+    await user.click(name);
+    await user.type(name, '접근성 확인');
+    expect(name).toHaveValue('접근성 확인');
+    await waitFor(() => expect(document.getElementById('name-error')).toBeNull());
+    expect(name).not.toHaveAttribute('aria-describedby', expect.stringMatching(/name-error/));
+    expect(tableName).toHaveAttribute('aria-describedby', 'tableName-error');
   });
 });

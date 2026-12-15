@@ -15,6 +15,7 @@ import { isExtraHeaderKey } from '@/lib/api-connection-extra-headers';
 import { API_BASE_URL_PLACEHOLDER } from '@/lib/api-connection-form';
 import { authHandlers } from '@/test/msw/baseHandlers';
 import { renderScreen, type ScreenResult } from '@/test/renderScreen';
+import { expectCappedAt } from '@/test/screenAssertions';
 import type { ApiConnectionResponse, UpdateApiConnectionRequest } from '@/types/api-connection';
 
 import {
@@ -3041,5 +3042,16 @@ describe('API 연결 상세 — 저장 뒤 재조회 실패 (WD-1446 리뷰 후�
     await user.click(screen.getByRole('button', { name: '인증 저장' }));
     await waitFor(() => expect(server.puts).toHaveLength(3));
     expect(server.puts[2].expectedUpdatedAt).toBe(VER3);
+  });
+});
+
+/**
+ * 설명 길이 상한 (WD-520) — e2e/pages/description-length-limit.spec.ts 의 「API 연결」 중 상세 화면 부분을 옮긴 것이다.
+ */
+describe('API 연결 상세 — 설명 길이 상한 (WD-520)', () => {
+  it('설명 입력란이 2,000자에서 잘린다', async () => {
+    const { user } = renderDetail();
+    await waitForDetail();
+    await expectCappedAt(user, screen.getByLabelText('설명 (선택)'));
   });
 });

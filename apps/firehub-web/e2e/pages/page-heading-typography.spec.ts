@@ -185,7 +185,7 @@ const ROUTES: { path: string; name: string; setup?: (page: Page) => Promise<void
   },
 ];
 
-test.describe('페이지 제목 h1 표준 타이포그래피 (WD-910)', () => {
+test.describe('페이지 제목 h1 표준 타이포그래피 (WD-910)', { tag: '@layout' }, () => {
   for (const { path, name, setup } of ROUTES) {
     test(`${path} 의 제목 「${name}」 이 표준 28px / 36px / 600 / -0.7px 이다`, async ({
       authenticatedPage: page,

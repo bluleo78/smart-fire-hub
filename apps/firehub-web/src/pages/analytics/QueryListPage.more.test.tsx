@@ -10,6 +10,7 @@ import { Route, Routes } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 
 import { server } from '@/test/msw/server';
+import { expectSelectedTabControlsPanel } from '@/test/screenAssertions';
 
 import {
   createDeleteImpact,
@@ -792,5 +793,25 @@ describe('쿼리 목록 — 폴더 필터 0건 빈 상태 (WD-1241)', () => {
     expect(await screen.findByText('저장된 쿼리가 없습니다.')).toBeInTheDocument();
     expect(within(screen.getByRole('table')).getByRole('button', { name: '새 쿼리 만들기' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '필터 초기화' })).not.toBeInTheDocument();
+  });
+});
+
+/**
+ * 탭 aria-controls → tabpanel 연결 (WD-514) — e2e/pages/tabs-aria-controls.spec.ts 의 「쿼리 목록」 중 클릭 전환 부분(방향키·Tab 이동은 E2E @input 에 남음) 을 옮긴 것이다.
+ * 선택된 탭은 존재하는 role=tabpanel 을 가리키고, 그 패널의 aria-labelledby 는 탭의 id 여야 한다.
+ */
+describe('쿼리 목록 — 탭 aria-controls (WD-514)', () => {
+  it('필터 탭을 눌러 바꿔도 선택 탭이 목록 패널을 가리킨다', async () => {
+    const { user } = renderList(queryListHandlers(numberedItems(createSavedQueryListItem, '저장 쿼리', 3)));
+    const mine = await screen.findByRole('tab', { name: '내 쿼리' });
+    expectSelectedTabControlsPanel(mine);
+    // 목록 표가 그 탭 패널 안에 있다
+    expect(within(screen.getByRole('tabpanel')).getByRole('table', { name: '저장된 쿼리 목록' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: '공유됨' }));
+    expectSelectedTabControlsPanel(screen.getByRole('tab', { name: '공유됨' }));
+    expect(screen.getAllByRole('tabpanel')).toHaveLength(1);
+    // 필터 패널은 Tab 정지가 아니다 — tabindex=-1 (이후 Tab 이 바로 검색 입력으로 가게)
+    expect(screen.getByRole('tabpanel')).toHaveAttribute('tabindex', '-1');
   });
 });

@@ -14,7 +14,7 @@ import { grantDatasetPermissions } from '../fixtures/dataset.fixture';
  * 대상: 홈의 퀵 액션 버튼들 — `size="sm"`(gap-1.5 = 6px) + Lucide 아이콘 + 텍스트 조합이라
  *       #436 에서 실제로 `mr-2` 가 붙어 있던 자리다.
  */
-test('버튼 안 아이콘과 텍스트 간격이 컨테이너 gap 과 일치한다', async ({
+test('버튼 안 아이콘과 텍스트 간격이 컨테이너 gap 과 일치한다', { tag: '@layout' }, async ({
   authenticatedPage: page,
 }) => {
   // 측정 대상 「새 데이터셋」 퀵 액션은 생성 권한(dataset:write)이 있을 때만 보인다(WD-144)

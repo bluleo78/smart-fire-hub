@@ -40,7 +40,7 @@ async function setupTabMocks(page: Page) {
  */
 const userMenu = (page: Page) => page.getByRole('button', { name: /테스트 사용자 test@example\.com/ });
 
-test.describe('다중 탭 로그아웃 동기화', () => {
+test.describe('다중 탭 로그아웃 동기화', { tag: '@platform' }, () => {
   // MT-01: 탭 B에서 로그아웃하면, 새로고침 없이도 탭 A가 자동으로 /login으로 이동한다.
   test('MT-01: 다른 탭에서 로그아웃하면 이 탭도 즉시 로그인 화면으로 이동한다', async ({ authenticatedPage: tabA }) => {
     await setupTabMocks(tabA);
@@ -74,7 +74,7 @@ test.describe('다중 탭 로그아웃 동기화', () => {
  * 그 401 이 `hasSession` 삭제(로그아웃 신호)가 되어 모든 탭이 로그인 화면으로 갔다. 수정 뒤에는 탭 사이 잠금으로
  * 갱신이 차례로 나가 뒤 탭이 회전된 쿠키로 성공한다.
  */
-test.describe('다중 탭 동시 갱신 (WD-438)', () => {
+test.describe('다중 탭 동시 갱신 (WD-438)', { tag: '@platform' }, () => {
   /** 인증·홈 화면 모킹 — 갱신(/auth/refresh)은 컨텍스트 단의 회전 모의가 받도록 페이지 단에서는 걸지 않는다. */
   async function setupPageMocks(page: Page) {
     await mockApi(page, 'GET', '/api/v1/users/me', MOCK_USER_DETAIL_FOR_LOGOUT);
@@ -132,6 +132,8 @@ test.describe('다중 탭 동시 갱신 (WD-438)', () => {
     // 갱신은 모두 성공해야 한다 — 401 이 하나라도 있으면 그 탭이 로그아웃 신호를 퍼뜨린다
     expect(statuses).toEqual([200, 200, 200]);
     // 잠시 뒤에도 원래 탭을 포함해 어느 탭도 로그인 화면으로 가지 않고 세션 표식이 남아 있다
+    // 부정 확인(로그아웃이 일어나지 않음)은 기다릴 조건이 없다. storage 이벤트는 다른 탭으로 비동기 전파되므로
+    // 프레임 몇 번으로는 부족하고, 전파·이동이 끝나기에 넉넉한 고정 관찰 창(1초)을 둔다 — 부정 단언 창이라 waitForTimeout 이 남는다.
     await tab0.waitForTimeout(1000);
     for (const tab of [tab0, tab1, tab2]) {
       expect(new URL(tab.url()).pathname).not.toBe('/login');

@@ -31,7 +31,7 @@ async function openAISidePanel(page: Page) {
   await expect(page.getByPlaceholder('메시지를 입력하세요...')).toBeVisible();
 }
 
-test.describe('본문으로 건너뛰기 링크 (WD-530)', () => {
+test.describe('본문으로 건너뛰기 링크 (WD-530)', { tag: '@input' }, () => {
   test('데이터셋 목록: 첫 Tab 이 보이는 건너뛰기 링크이고, Enter 로 본문에 포커스가 가며 다음 Tab 은 본문 안이다', async ({
     authenticatedPage: page,
   }) => {

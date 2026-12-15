@@ -1,3 +1,7 @@
+/**
+ * 목록 오프라인 멈춤 — 오프라인 전환(context.setOffline)으로 쿼리가 일시정지된 상태를 실제로 만들어 본다.
+ * 브라우저 네트워크를 끊고 되살리는 시험이라 happy-dom 에서 흉내 낼 수 없어 전체를 @platform 으로 남겼다 (WD-1440).
+ */
 import type { Page, Route } from '@playwright/test';
 
 import { offlineListMessage } from '../../src/hooks/useOnlineStatus';
@@ -110,7 +114,7 @@ const cases = [
 ];
 
 for (const c of cases) {
-  test(`${c.name} — 데이터 없이 오프라인으로 멈추면 빈 안내 대신 연결 대기 안내, 연결되면 채운다 (WD-971)`, async ({ authenticatedPage: page }) => {
+  test(`${c.name} — 데이터 없이 오프라인으로 멈추면 빈 안내 대신 연결 대기 안내, 연결되면 채운다 (WD-971)`, { tag: '@platform' }, async ({ authenticatedPage: page }) => {
     if (c.admin) await setupAdminAuth(page);
     await c.setup(page);
     const { setOutcome } = await enterWithListError(page, { apiPath: c.apiPath, pagePath: c.pagePath });
@@ -134,7 +138,7 @@ for (const c of cases) {
  * 이 화면들엔 「다시 시도」가 없거나(사용자·감사 로그·카테고리) 재시도 중엔 오류 행이 우선해(파이프라인),
  * 캐시 없는 쿼리 키(검색어·쪽 변경 또는 오류로 남은 키로의 SPA 이동)를 오프라인에서 만들어 멈춤을 재현한다.
  */
-test('사용자 목록 — 오프라인에서 검색어를 바꾸면 빈 안내 대신 연결 대기 안내, 연결되면 채운다 (WD-971)', async ({ authenticatedPage: page }) => {
+test('사용자 목록 — 오프라인에서 검색어를 바꾸면 빈 안내 대신 연결 대기 안내, 연결되면 채운다 (WD-971)', { tag: '@platform' }, async ({ authenticatedPage: page }) => {
   await setupAdminAuth(page);
   await page.route(
     (url) => url.pathname === '/api/v1/users',
@@ -157,7 +161,7 @@ test('사용자 목록 — 오프라인에서 검색어를 바꾸면 빈 안내 
   await expect(page.getByText(text)).toHaveCount(0);
 });
 
-test('감사 로그 — 오프라인에서 검색어를 바꾸면 결과 없음 대신 연결 대기 안내, 연결되면 채운다 (WD-971)', async ({ authenticatedPage: page }) => {
+test('감사 로그 — 오프라인에서 검색어를 바꾸면 결과 없음 대신 연결 대기 안내, 연결되면 채운다 (WD-971)', { tag: '@platform' }, async ({ authenticatedPage: page }) => {
   await setupAdminAuth(page);
   await setupAuditLogMocks(page, 3);
   await page.route(
@@ -181,7 +185,7 @@ test('감사 로그 — 오프라인에서 검색어를 바꾸면 결과 없음 
   await expect(page.getByText(text)).toHaveCount(0);
 });
 
-test('카테고리 목록 — 오류로 비어 있던 키를 오프라인에서 다시 열면 빈 안내 대신 연결 대기 안내, 연결되면 채운다 (WD-971)', async ({ authenticatedPage: page }) => {
+test('카테고리 목록 — 오류로 비어 있던 키를 오프라인에서 다시 열면 빈 안내 대신 연결 대기 안내, 연결되면 채운다 (WD-971)', { tag: '@platform' }, async ({ authenticatedPage: page }) => {
   await setupDatasetMocks(page);
   const { setOk } = await failUntilOk(page, '/api/v1/dataset-categories', () => [createCategory({ id: 1, name: '대기 뒤 카테고리' })]);
   // 오류로 데이터 없는 카테고리 키와 화면 조각을 온라인에서 먼저 만든 뒤 다른 화면으로 나갔다가
@@ -205,7 +209,7 @@ test('카테고리 목록 — 오류로 비어 있던 키를 오프라인에서 
   await expect(page.getByText(text)).toHaveCount(0);
 });
 
-test('파이프라인 목록 — 오프라인에서 다음 쪽으로 가면 빈 안내 대신 연결 대기 안내, 연결되면 채운다 (WD-971)', async ({ authenticatedPage: page }) => {
+test('파이프라인 목록 — 오프라인에서 다음 쪽으로 가면 빈 안내 대신 연결 대기 안내, 연결되면 채운다 (WD-971)', { tag: '@platform' }, async ({ authenticatedPage: page }) => {
   await grantPipelinePermissions(page); // WD-1307 — /pipelines 는 pipeline:read 가드.
   await setupPipelineMocks(page, 10);
   await page.route(
@@ -322,7 +326,7 @@ const insightCases = [
 ];
 
 for (const c of insightCases) {
-  test(`${c.name} — 오류로 비어 있던 키를 오프라인에서 다시 열면 빈 안내 대신 연결 대기 안내, 연결되면 채운다 (WD-971)`, async ({ authenticatedPage: page }) => {
+  test(`${c.name} — 오류로 비어 있던 키를 오프라인에서 다시 열면 빈 안내 대신 연결 대기 안내, 연결되면 채운다 (WD-971)`, { tag: '@platform' }, async ({ authenticatedPage: page }) => {
     await mockApi(page, 'GET', '/api/v1/auth/me/permissions', ['dataset:read', 'dataset:write', 'proactive:read', 'proactive:write', 'proactive:admin']);
     await c.extraMocks?.(page);
     const { setOk } = await failUntilOk(page, c.apiPath, c.success, (url) => (c.onlyAllFails && url.searchParams.has('type') ? [] : undefined));
@@ -345,7 +349,7 @@ for (const c of insightCases) {
   });
 }
 
-test('파이프라인 목록 — 첫 조회 실패 뒤 오프라인에서 다시 시도하면 연결 대기 안내(status)가 보이고 초점이 버튼에 남는다 (WD-971)', async ({ authenticatedPage: page }) => {
+test('파이프라인 목록 — 첫 조회 실패 뒤 오프라인에서 다시 시도하면 연결 대기 안내(status)가 보이고 초점이 버튼에 남는다 (WD-971)', { tag: '@platform' }, async ({ authenticatedPage: page }) => {
   await grantPipelinePermissions(page); // WD-1307 — /pipelines 는 pipeline:read 가드.
   await setupPipelineMocks(page, 10);
   // 첫 조회를 500 으로 실패시키고(앱의 자동 재시도 포함), ok 가 되면 성공 응답을 돌려준다
@@ -369,7 +373,7 @@ test('파이프라인 목록 — 첫 조회 실패 뒤 오프라인에서 다시
   await expect(page.getByText(text)).toHaveCount(0);
 });
 
-test('리포트 양식 — 처음 여는 순간 오프라인이면 빈 목록·만들기 버튼 대신 연결 대기 안내, 연결되면 채운다 (WD-1196)', async ({ authenticatedPage: page }) => {
+test('리포트 양식 — 처음 여는 순간 오프라인이면 빈 목록·만들기 버튼 대신 연결 대기 안내, 연결되면 채운다 (WD-1196)', { tag: '@platform' }, async ({ authenticatedPage: page }) => {
   // 양식 탭은 처음 열 때 조회가 시작되므로, 다른 탭에서 연결을 끊은 뒤 열어 「데이터 없이 paused」 상태를 만든다
   await mockApi(page, 'GET', '/api/v1/auth/me/permissions', ['proactive:read', 'proactive:write']);
   await mockApi(page, 'GET', '/api/v1/proactive/reports', []);

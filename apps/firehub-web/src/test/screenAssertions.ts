@@ -4,8 +4,12 @@
  * 이 파일은 앱 화면·다른 헬퍼를 import 하지 않아 가볍고 순환이 없다. data·analytics 헬퍼 통합은 후속이다.
  */
 import { waitFor } from '@testing-library/react';
+import type { UserEvent } from '@testing-library/user-event';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { expect } from 'vitest';
+
+import { MAX_DESCRIPTION_LENGTH } from '@/lib/validations/description';
+import { fill } from '@/pages/admin/adminShared.test-helpers';
 
 /** API 기본 경로 */
 const API = '/api/v1';
@@ -110,4 +114,32 @@ export async function findToast(text: string | RegExp): Promise<HTMLElement> {
 export async function expectNoToast(ms = 100): Promise<void> {
   await sleep(ms);
   expect(document.querySelector('[data-sonner-toast]')).toBeNull();
+}
+
+/**
+ * 입력란이 설명 길이 상한(maxlength)을 갖고, 한 글자 더 긴 값을 넣어도 상한까지만 들어가는지 확인한다(WD-520).
+ * E2E description-length-limit 의 expectCappedAt 과 같다 — user.paste 도 maxlength 를 지켜 잘라 넣는다.
+ */
+export async function expectCappedAt(user: UserEvent, input: HTMLElement, limit = MAX_DESCRIPTION_LENGTH): Promise<void> {
+  expect(input).toHaveAttribute('maxlength', String(limit));
+  await fill(user, input, '가'.repeat(limit + 1));
+  expect(input).toHaveValue('가'.repeat(limit));
+}
+
+/**
+ * 선택된 탭의 aria-controls 가 존재하는 role=tabpanel 을 가리키고, 그 패널이 aria-labelledby 로 탭을 되가리키는지 확인한다(WD-514).
+ * E2E fixtures/tabs-a11y.ts 의 expectSelectedTabControlsPanel 과 같다. 그 패널을 돌려준다.
+ */
+export function expectSelectedTabControlsPanel(tab: HTMLElement): HTMLElement {
+  expect(tab).toHaveAttribute('aria-selected', 'true');
+  const controls = tab.getAttribute('aria-controls');
+  const tabId = tab.getAttribute('id');
+  expect(controls, 'aria-controls 가 있어야 한다').toBeTruthy();
+  expect(tabId, '탭 id 가 있어야 한다').toBeTruthy();
+  // Radix id 는 useId 문자(«», :)를 포함할 수 있어 CSS #id 대신 속성 선택자로 찾는다
+  const panels = document.querySelectorAll<HTMLElement>(`[id="${controls}"]`);
+  expect(panels).toHaveLength(1);
+  expect(panels[0]).toHaveAttribute('role', 'tabpanel');
+  expect(panels[0]).toHaveAttribute('aria-labelledby', tabId!);
+  return panels[0];
 }

@@ -59,7 +59,7 @@ async function firstRequestUnauthorized(
   return () => calls;
 }
 
-test.describe('갱신 401 재확인 회복 (WD-1141)', () => {
+test.describe('갱신 401 재확인 회복 (WD-1141)', { tag: '@platform' }, () => {
   test('갱신 401 재확인이 이긴 뒤에도 로그인을 유지한다', async ({ authMockedPage: page }) => {
     // 평문 http 비 localhost 배포는 보안 컨텍스트가 아니어 Web Locks 이 없다 — 그 환경을 흉내 내기 위해 잠금을 끈다.
     // 잠금이 없을 때만 재확인이 일어나므로(WD-1141), 이 끔이 이 시험의 전제다.

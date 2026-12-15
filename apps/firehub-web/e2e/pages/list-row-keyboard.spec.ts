@@ -12,7 +12,7 @@ import { grantPipelinePermissions, setupPipelineMocks } from '../fixtures/pipeli
  * 이름을 상세 링크(감사 로그는 일시 칸을 상세 버튼)로, 칩을 button 으로 두어 Tab 으로 닿고 Enter 로 동작하는지 본다.
  */
 
-test.describe('데이터셋 목록 — 키보드 경로', () => {
+test.describe('데이터셋 목록 — 키보드 경로', { tag: '@input' }, () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await grantDatasetPermissions(page);
   });
@@ -74,7 +74,7 @@ test.describe('데이터셋 목록 — 키보드 경로', () => {
   });
 });
 
-test.describe('파이프라인 목록 — 키보드 경로', () => {
+test.describe('파이프라인 목록 — 키보드 경로', { tag: '@input' }, () => {
   test('파이프라인 이름은 상세 링크라 포커스한 뒤 Enter 로 상세를 연다', async ({ authenticatedPage: page }) => {
     await grantPipelinePermissions(page);
     await setupPipelineMocks(page, 3);
@@ -88,7 +88,7 @@ test.describe('파이프라인 목록 — 키보드 경로', () => {
   });
 });
 
-test.describe('API 연결 목록 — 키보드 경로', () => {
+test.describe('API 연결 목록 — 키보드 경로', { tag: '@input' }, () => {
   test('연결 이름은 상세 링크이고, 휴지통 버튼은 어느 연결의 삭제인지 이름으로 읽힌다', async ({
     authenticatedPage: page,
   }) => {
@@ -108,7 +108,7 @@ test.describe('API 연결 목록 — 키보드 경로', () => {
   });
 });
 
-test.describe('감사 로그 — 키보드 경로', () => {
+test.describe('감사 로그 — 키보드 경로', { tag: '@input' }, () => {
   test('일시 칸의 상세 버튼을 Enter 로 눌러 상세 창을 열고, 마우스 행 클릭도 그대로 한 번 연다', async ({
     authenticatedPage: page,
   }) => {

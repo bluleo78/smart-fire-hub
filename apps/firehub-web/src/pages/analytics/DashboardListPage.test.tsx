@@ -15,6 +15,7 @@ import { describe, expect, it } from 'vitest';
 
 import { authHandlers, shellHandlers } from '@/test/msw/baseHandlers';
 import { renderScreen } from '@/test/renderScreen';
+import { expectSelectedTabControlsPanel } from '@/test/screenAssertions';
 
 import { createDashboard, createDashboardListItem } from '../../../e2e/factories/analytics.factory';
 import { createPageResponse } from '../../../e2e/fixtures/api-mock';
@@ -736,5 +737,21 @@ describe('대시보드 목록 — 조회 실패 (WD-978·WD-987)', () => {
     expect(screen.queryByText('대시보드가 없습니다.')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '새 대시보드 만들기' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '다시 시도' })).not.toBeInTheDocument();
+  });
+});
+
+/**
+ * 탭 aria-controls → tabpanel 연결 (WD-514) — e2e/pages/tabs-aria-controls.spec.ts 의 「대시보드 목록」 을 옮긴 것이다.
+ * 선택된 탭은 존재하는 role=tabpanel 을 가리키고, 그 패널의 aria-labelledby 는 탭의 id 여야 한다.
+ */
+describe('대시보드 목록 — 탭 aria-controls (WD-514)', () => {
+  it('필터 탭 전환 전후 모두 선택 탭이 목록 패널을 가리킨다', async () => {
+    const { user } = renderList(dashboardListHandlers(numberedItems(createDashboardListItem, '테스트 대시보드', 2)));
+    expectSelectedTabControlsPanel(await screen.findByRole('tab', { name: '내 대시보드' }));
+    expect(await within(screen.getByRole('tabpanel')).findByText('테스트 대시보드 1')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: '공유됨' }));
+    expectSelectedTabControlsPanel(screen.getByRole('tab', { name: '공유됨' }));
+    expect(screen.getAllByRole('tabpanel')).toHaveLength(1);
   });
 });

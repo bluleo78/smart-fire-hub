@@ -85,7 +85,7 @@ async function expectPageFits(page: Page, s: Scenario) {
 }
 
 for (const s of SCENARIOS) {
-  test.describe(`${s.label} 상세 긴 이름 제목 (WD-656)`, () => {
+  test.describe(`${s.label} 상세 긴 이름 제목 (WD-656)`, { tag: '@layout' }, () => {
     test.beforeEach(async ({ authenticatedPage: page }) => {
       await page.setViewportSize(NARROW_DESKTOP_VIEWPORT);
     });
@@ -133,7 +133,7 @@ for (const s of SCENARIOS) {
   });
 }
 
-test.describe('파이프라인 머리글 동작 버튼·편집 모드 (WD-656)', () => {
+test.describe('파이프라인 머리글 동작 버튼·편집 모드 (WD-656)', { tag: '@layout' }, () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await page.setViewportSize(NARROW_DESKTOP_VIEWPORT);
     await grantPipelinePermissions(page);
@@ -178,7 +178,7 @@ test.describe('파이프라인 머리글 동작 버튼·편집 모드 (WD-656)',
   });
 });
 
-test.describe('TruncatedTitle 글자가 바뀌면 이전 title 을 뗀다 (WD-663)', () => {
+test.describe('TruncatedTitle 글자가 바뀌면 이전 title 을 뗀다 (WD-663)', { tag: '@layout' }, () => {
   test('파이프라인 이름을 고치면 breadcrumb 마지막 항목의 예전 이름 title 이 남지 않는다', async ({
     authenticatedPage: page,
   }) => {
@@ -203,7 +203,7 @@ test.describe('TruncatedTitle 글자가 바뀌면 이전 title 을 뗀다 (WD-66
     await expectTruncatedWithHoverTitle(current, renamed);
   });
 
-  test('포인터가 위에 있는 채로 이름이 잘리는 길이로 바뀌면 바로 title 이 붙는다 (WD-669)', async ({
+  test('포인터가 위에 있는 채로 이름이 잘리는 길이로 바뀌면 바로 title 이 붙는다 (WD-669)', { tag: '@input' }, async ({
     authenticatedPage: page,
   }) => {
     await page.setViewportSize(NARROW_DESKTOP_VIEWPORT);

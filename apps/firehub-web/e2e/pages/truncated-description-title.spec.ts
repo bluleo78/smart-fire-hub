@@ -26,7 +26,7 @@ import { expectLongValueTruncated } from '../fixtures/table-layout';
 /** 한 줄에 담기지 않는 200자 설명 */
 const LONG = '긴 설명 '.repeat(40).trim();
 
-test.describe('말줄임된 설명의 title (WD-1003)', () => {
+test.describe('말줄임된 설명의 title (WD-1003)', { tag: '@layout' }, () => {
   test.use({ viewport: { width: 1280, height: 800 } });
 
   test('대시보드 에디터 헤더 — 말줄임된 설명은 마우스를 올리면 전체가 보인다', async ({
@@ -180,7 +180,7 @@ async function openColumnsTab(page: Page) {
   await expect(page.getByRole('heading', { name: /필드 목록/ })).toBeVisible({ timeout: 10000 });
 }
 
-test.describe('말줄임된 설명의 title (WD-1027)', () => {
+test.describe('말줄임된 설명의 title (WD-1027)', { tag: '@layout' }, () => {
   test.use({ viewport: { width: 1280, height: 800 } });
 
   test('AI 위젯 최근 활동 — 말줄임된 활동 제목·설명은 마우스를 올리면 전체가 보인다', async ({

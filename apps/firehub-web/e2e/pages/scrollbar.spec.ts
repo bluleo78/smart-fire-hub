@@ -19,7 +19,7 @@ import { expect, test } from '../fixtures/auth.fixture';
 // 실제 렌더 폭(8px)을 재려면 클래식 스크롤바 환경이어야 한다.
 test.use({ launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'] } });
 
-test.describe('스크롤바 전역 스타일', () => {
+test.describe('스크롤바 전역 스타일', { tag: '@layout' }, () => {
   test('스크롤 컨테이너의 스크롤바가 OS 기본보다 얇다', { tag: '@smoke' }, async ({
     authenticatedPage: page,
   }) => {
