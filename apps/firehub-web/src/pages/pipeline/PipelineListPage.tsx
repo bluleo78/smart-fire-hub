@@ -1,4 +1,4 @@
-import { Clock, Info, Plus, Trash2 } from 'lucide-react';
+import { Clock, GitBranch, Info, Plus, Trash2 } from 'lucide-react';
 import { useMemo,useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -60,7 +60,15 @@ export default function PipelineListPage() {
   const isForbidden = isError && isForbiddenError(error);
   const deletePipeline = useDeletePipeline();
   // 추가(pipeline:write)·삭제(pipeline:delete) 버튼은 서버 권한과 같은 기준으로 숨긴다(WD-219) — 예전엔 조회 전용 사용자에게도 보여 눌러야 403 을 받았다.
-  const { canWritePipeline, canDeletePipeline } = usePipelinePermissions();
+  const { canWritePipeline, canDeletePipeline, isLoading: permissionsLoading, isFailedUnknown, isOfflinePaused } = usePipelinePermissions();
+  // WD-1585 리뷰 후속: 권한을 아직 모르면(조회 중·한 번도 못 받고 실패·오프라인 멈춤) 「권한 없음」이라 단정하지 않는다(WD-1337 — 없음이 아니라 모름)
+  const writePermissionUnknown = !canWritePipeline && (permissionsLoading || isFailedUnknown || isOfflinePaused);
+  // WD-1585: 빈 목록 설명 — 쓰기 권한 있음은 시작 안내, 없음은 버튼이 없는 까닭, 모르면 비워 둔다(위 주석)
+  const emptyDescription = canWritePipeline
+    ? '새 파이프라인을 만들어 시작하세요.'
+    : writePermissionUnknown
+      ? undefined
+      : '파이프라인 만들기 권한이 없습니다.';
 
   /**
    * 클라이언트 사이드 정렬 상태 — 이슈 #80 1차 대응.
@@ -268,6 +276,12 @@ export default function PipelineListPage() {
               <TableEmptyRow
                 colSpan={7}
                 message="파이프라인이 없습니다."
+                // WD-1585: 다른 목록(데이터셋·쿼리·차트)과 같이 아이콘·굵은 제목·설명·버튼 4요소로 그린다.
+                //   설명은 버튼과 같은 권한(pipeline:write)으로 갈라, 버튼이 없는 까닭(권한 없음)을 안내한다.
+                //   오프라인 대기 행은 빈 목록이 아니므로 icon·description 을 넘기지 않는다.
+                //   권한을 모르는 동안은 설명을 비워 둔다 — 권한 있는 사용자가 「권한 없음」을 보고 듣지 않게.
+                icon={GitBranch}
+                description={emptyDescription}
                 // 빈 목록에서 바로 만들 수 있게 다른 목록과 같은 버튼을 둔다(WD-621). 머리말 버튼과 같은 권한(pipeline:write)으로만 보인다.
                 emptyAction={
                   canWritePipeline ? (
