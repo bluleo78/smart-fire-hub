@@ -10,6 +10,7 @@ import { delay, http, HttpResponse } from 'msw';
 import { Route, Routes, useLocation } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 
+import { offlineListMessage } from '@/hooks/useOnlineStatus';
 import { API_BASE_URL_PLACEHOLDER } from '@/lib/api-connection-form';
 import { renderScreen } from '@/test/renderScreen';
 import { expectCappedAt } from '@/test/screenAssertions';
@@ -24,6 +25,7 @@ import {
   permissionsHandler,
   sleep,
 } from './adminShared.test-helpers';
+import { resetConnectionAfterEach, setOnline } from './adminTest.test-helpers';
 import {
   ADMIN_PERMISSIONS,
   API_CONNECTIONS_PATH,
@@ -1243,6 +1245,84 @@ describe('API 연결 목록 — 쪽 나눔·이름 검색·주소 쿼리 (WD-155
     await user.click(await screen.findByRole('link', { name: '연결 21' }));
 
     expect(JSON.parse((await screen.findByTestId('nav-state')).textContent!)).toEqual({ listSearch: '?page=1' });
+  });
+});
+
+describe('API 연결 목록 — 첫 사용 빈 상태 4요소 (WD-1586)', () => {
+  resetConnectionAfterEach();
+
+  const TITLE = '등록된 API 연결이 없습니다.';
+  const WRITE_HINT = '새 API 연결을 만들어 시작하세요.';
+  const READ_HINT = 'API 연결 만들기 권한이 없습니다.';
+
+  /** 제목을 품은 빈 상태 라이브 리전 */
+  async function findStatus(title: string) {
+    const el = (await screen.findByText(title, { exact: true })).closest('[role="status"]');
+    // 구조가 바뀌면 null 접근 TypeError 대신 어느 요소가 없는지 드러나게 먼저 단언한다
+    expect(el).not.toBeNull();
+    return el as HTMLElement;
+  }
+
+  /**
+   * 빈 상태 셀에 장식 아이콘이 정확히 하나이고 그것이 iconClass 인지 단언한다.
+   * 버튼 안 아이콘(「새 API 연결 만들기」의 + 등)은 빈 상태 요소가 아니라 뺀다.
+   */
+  function expectSingleEmptyIcon(inside: HTMLElement, iconClass: string) {
+    const cell = inside.closest('[data-slot="table-visible-content"]') as HTMLElement;
+    expect(cell).not.toBeNull();
+    const icons = Array.from(cell.querySelectorAll('svg[aria-hidden="true"]')).filter((el) => !el.closest('button'));
+    expect(icons).toHaveLength(1);
+    expect(icons[0]).toHaveClass(iconClass);
+  }
+
+  it('쓰기 권한이 있으면 Plug 아이콘·굵은 제목·설명·만들기 버튼이 있고 아이콘·버튼은 status 밖이다', async () => {
+    renderList([listHandler([])]);
+    const status = await findStatus(TITLE);
+    expect(within(status).getByText(TITLE, { exact: true })).toHaveClass('font-medium');
+    expect(status.textContent?.trim()).toBe(TITLE + WRITE_HINT);
+    expect(status.querySelector('svg')).toBeNull();
+    expect(within(status).queryByRole('button')).not.toBeInTheDocument();
+    expectSingleEmptyIcon(status, 'lucide-plug');
+    expect(screen.getByRole('button', { name: '새 API 연결 만들기' })).toBeInTheDocument();
+  });
+
+  it('쓰기 권한이 없으면 같은 아이콘·제목과 권한 없음 설명이 있고 버튼은 없다', async () => {
+    renderList([listHandler([])], ['apiconnection:read']);
+    const status = await findStatus(TITLE);
+    expect(status.textContent?.trim()).toBe(TITLE + READ_HINT);
+    expectSingleEmptyIcon(status, 'lucide-plug');
+    expect(screen.queryByRole('button', { name: '새 API 연결 만들기' })).not.toBeInTheDocument();
+  });
+
+  it('권한 조회가 실패해 권한을 모르면 「권한이 없습니다」 설명을 보이지 않는다 (WD-1586 리뷰)', async () => {
+    // 빈 집합은 「없음」이 아니라 「모름」이다 — 쓰기 권한자에게 틀린 조회 전용 안내가 낭독되지 않게 한다(WD-1234 와 같은 갈래)
+    renderList([http.get('/api/v1/auth/me/permissions', () => HttpResponse.json({ message: 'error' }, { status: 500 })), listHandler([])]);
+    const status = await findStatus(TITLE);
+    await settleRender();
+    expect(status.textContent?.trim()).toBe(TITLE);
+    expect(screen.queryByText(READ_HINT)).not.toBeInTheDocument();
+    expectSingleEmptyIcon(status, 'lucide-plug');
+  });
+
+  it('검색 0건이면 SearchX 하나만 있고 Plug·설명은 없다', async () => {
+    const { user } = renderRouted('/admin/api-connections', [listHandler(makeList(5))]);
+    await screen.findByText('연결 1', { exact: true });
+    await fill(user, screen.getByPlaceholderText('이름으로 검색...'), 'zzzz없는연결');
+    const msg = await screen.findByText('에 대한 결과가 없습니다.');
+    expectSingleEmptyIcon(msg, 'lucide-search-x');
+    expect(screen.queryByText(WRITE_HINT)).not.toBeInTheDocument();
+    expect(screen.queryByText(READ_HINT)).not.toBeInTheDocument();
+  });
+
+  it('오프라인 대기 행에는 아이콘·설명이 없다', async () => {
+    setOnline(false);
+    renderList([listHandler([])]);
+    const msg = await screen.findByText(offlineListMessage('API 연결'));
+    const cell = msg.closest('[data-slot="table-visible-content"]') as HTMLElement;
+    expect(cell).not.toBeNull();
+    expect(cell.querySelectorAll('svg[aria-hidden="true"]')).toHaveLength(0);
+    expect(screen.queryByText(WRITE_HINT)).not.toBeInTheDocument();
+    expect(screen.queryByText(READ_HINT)).not.toBeInTheDocument();
   });
 });
 

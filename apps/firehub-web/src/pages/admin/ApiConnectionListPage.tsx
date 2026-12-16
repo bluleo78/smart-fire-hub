@@ -1,4 +1,4 @@
-import { CheckCircle2, Plus, XCircle } from 'lucide-react';
+import { CheckCircle2, Plug, Plus, XCircle } from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -95,9 +95,12 @@ export default function ApiConnectionListPage() {
   useE2ERenderCount('__wd1296Commits', 'page');
   // 새 연결·연결 테스트·전체 갱신 = apiconnection:write, 삭제 = apiconnection:delete — 서버가 막는 진입점은 숨긴다(WD-121).
   // 일반 USER 도 조회(apiconnection:read)는 가지므로 이 화면에 들어온다. 서버에 관리자 우회가 없어 권한 코드만 본다.
-  const { permissions } = useMyPermissions();
+  const { permissions, isLoading: permLoading, isFailedUnknown: permFailedUnknown } = useMyPermissions();
   const canWrite = permissions.has('apiconnection:write');
   const canDelete = permissions.has('apiconnection:delete');
+  // 권한을 실제로 받았는지 — 불러오는 중·받지 못한 채 실패한 동안은 빈 집합이라 「없음」이 아니라 「모름」이다(WD-1234·WD-1586 리뷰).
+  // 이때 빈 상태에 「만들기 권한이 없습니다」를 보이면 쓰기 권한자(ADMIN 등)에게 틀린 안내가 낭독되므로 설명을 비운다.
+  const permissionsKnown = !permLoading && !permFailedUnknown;
   // 「검색 초기화」 뒤 초점이 body 로 떨어지지 않게 이 화면의 검색 입력으로 보낸다(WD-985)
   const searchInputRef = useRef<HTMLInputElement>(null);
   // 페이지·검색어는 주소 쿼리(?page=·?q=)를 단일 진실 소스로 둔다 — 상세에 다녀와도 보던 위치로 돌아오게(WD-1557, 사용자 목록 WD-283 과 같은 규칙).
@@ -811,6 +814,11 @@ export default function ApiConnectionListPage() {
               <TableEmptyRow
                 colSpan={7}
                 message="등록된 API 연결이 없습니다."
+                // 첫 사용 빈 상태를 다른 목록과 같은 아이콘·제목·설명·버튼 4요소로 맞춘다(WD-1586).
+                // 공용 TableEmptyRow 의 기존 icon·description prop 을 재사용하며, 검색 0건에서는 공용이 둘을 무시하고 SearchX 만 그린다.
+                // 설명은 버튼이 없는 이유(권한)를 알리도록 canWrite 로 갈라 낭독에 제목과 함께 읽힌다. 권한을 모르면(불러오는 중·실패) 설명을 두지 않는다.
+                icon={Plug}
+                description={canWrite ? '새 API 연결을 만들어 시작하세요.' : permissionsKnown ? 'API 연결 만들기 권한이 없습니다.' : undefined}
                 resetFocusRef={searchInputRef}
                 searchKeyword={debouncedSearch || undefined}
                 onResetSearch={search ? () => patchParams({ q: '', page: 0 }) : undefined}
