@@ -20,6 +20,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import java.sql.SQLException;
 import java.util.List;
+import org.apache.tomcat.util.http.InvalidParameterException;
 import org.postgresql.util.PSQLException;
 import org.postgresql.util.ServerErrorMessage;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -240,6 +241,25 @@ public class ExceptionStubController {
   public void tiberoUnqualifiedTable() {
     throw new TiberoUnqualifiedTableException(
         SqlValidator.tiberoUnqualifiedTableMessage("GENIA_T5", "orders"));
+  }
+
+  /** Tomcat 쿼리 디코딩 실패(잘못된 퍼센트 인코딩) — 영문 원문이 응답으로 새지 않는지 검증하는 스텁(WD-1598). */
+  @GetMapping("/invalid-parameter")
+  public void invalidParameter() {
+    throw new InvalidParameterException(
+        "Character decoding failed. Parameter [prefix] with value [%] has been ignored.");
+  }
+
+  /** 파라미터 수 초과(413) — 400 이 아닌 4xx 는 그 상태를 지키는지 검증하는 스텁(WD-1598). */
+  @GetMapping("/invalid-parameter-too-many")
+  public void invalidParameterTooMany() {
+    throw new InvalidParameterException("More than the maximum number of request parameters", 413);
+  }
+
+  /** 일반 도메인 IllegalStateException — 여전히 409 + 원래 메시지인지 고정하는 스텁(WD-1598). */
+  @GetMapping("/illegal-state")
+  public void illegalState() {
+    throw new IllegalStateException("마지막 ADMIN 은 비활성화할 수 없습니다");
   }
 
   @GetMapping("/unexpected-error")
