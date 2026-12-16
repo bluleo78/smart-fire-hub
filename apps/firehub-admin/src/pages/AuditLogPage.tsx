@@ -163,6 +163,14 @@ export default function AuditLogPage() {
   const debouncedTarget = terms.target;
   // 날짜 입력은 세그먼트 단위 편집이라 역전 상태가 실제로 생긴다 — 조회를 보류하고 이유를 말한다(서버도 400).
   const inverted = Boolean(from && to && from > to);
+  // WD-1577: 역전 오류 문구(<p role="alert">)의 id — 두 날짜 칸이 이 문구를 가리켜, 낭독기가 칸에 포커스할 때
+  // 「오류 상태」와 사유를 함께 읽게 한다. useId 라 페이지 안 다른 role=alert(재조회 실패 배너 등)와 겹치지 않는다.
+  const dateRangeErrorId = useId();
+  // 두 칸이 같은 연결 규칙을 쓰도록 한 번만 만든다. 역전이 아니면 undefined 라 속성 자체가 DOM 에 없다(false·'' 금지).
+  const dateRangeAria = {
+    'aria-invalid': inverted ? true : undefined,
+    'aria-describedby': inverted ? dateRangeErrorId : undefined,
+  } as const;
   // WD-15: 필터가 하나라도 걸려 있는지 — 빈 결과를 "기록 없음" 과 "조건에 맞는 기록 없음" 으로 구분한다.
   // WD-1274: 입력 즉시 값이 아니라 디바운스 반영 값으로 센다 — 즉시 값을 읽으면 한 글자만 쳐도(또는 초기화만 눌러도)
   // 조회가 나가기 전에 문구가 먼저 바뀐다. 실제 문구는 아래 shown 을 거쳐 응답이 온 뒤에만 바뀐다.
@@ -300,17 +308,17 @@ export default function AuditLogPage() {
         </div>
         <div className="space-y-1">
           <Label htmlFor={fromId}>시작일</Label>
-          <Input id={fromId} type="date" className="w-40" max={to || undefined} value={from} onChange={(e) => changeDate('from', e.target.value)} />
+          <Input id={fromId} type="date" className="w-40" max={to || undefined} {...dateRangeAria} value={from} onChange={(e) => changeDate('from', e.target.value)} />
         </div>
         <div className="space-y-1">
           <Label htmlFor={toId}>종료일</Label>
-          <Input id={toId} type="date" className="w-40" min={from || undefined} value={to} onChange={(e) => changeDate('to', e.target.value)} />
+          <Input id={toId} type="date" className="w-40" min={from || undefined} {...dateRangeAria} value={to} onChange={(e) => changeDate('to', e.target.value)} />
         </div>
       </div>
 
       {/* 기간 역전은 필드 유효성 오류 — 배너가 아니라 인라인 오류 문구(06 패턴 선택 가이드, 웹 #541 과 통일). */}
       {inverted && (
-        <p role="alert" className="text-sm text-destructive">
+        <p id={dateRangeErrorId} role="alert" className="text-sm text-destructive">
           시작일이 종료일보다 늦습니다. 기간을 다시 고르세요.
         </p>
       )}
