@@ -348,6 +348,17 @@
   }
 }
 
+/* WD-1593: Radix 모달(Dialog·AlertDialog·Sheet 등)을 열면 react-remove-scroll-bar 가 body[data-scroll-locked] 에
+   커스텀 속성 --removed-body-scroll-bar-size(스크롤바 폭)를 건다. 커스텀 속성은 기본이 상속이라 열고 닫을 때마다
+   #root 아래 전체의 스타일이 다시 계산되어(4x CPU 에서 「새 연결」 열기 클릭의 절반 가까이) INP 를 해친다.
+   상속 안 함으로 등록해 body 에만 머물게 한다 — 앱·라이브러리 어디에서도 이 변수를 var() 로 읽지 않는다
+   (라이브러리의 보정 클래스는 px 값을 직접 쓴다). #root 에 값을 고정하는 방식은 계산값만 맞고 운영 빌드에서
+   재계산이 줄지 않아(라이브 측정) 쓰지 않는다. */
+@property --removed-body-scroll-bar-size {
+  syntax: "*";
+  inherits: false;
+}
+
 @layer base {
   * {
     @apply border-border outline-ring;
