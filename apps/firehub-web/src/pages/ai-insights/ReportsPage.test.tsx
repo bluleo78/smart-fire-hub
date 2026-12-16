@@ -7,11 +7,13 @@ import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { expectNoRequest, sleep } from '@/test/screenAssertions';
+import { offlineListMessage } from '@/hooks/useOnlineStatus';
+import { expectNoRequest, expectQueriesSettled, sleep } from '@/test/screenAssertions';
 
 import { createJob, createReport, createTemplate } from '../../../e2e/factories/ai-insight.factory';
 import { createLevelSummary } from '../../../e2e/factories/security-level.factory';
 import { createGate } from '../admin/adminShared.test-helpers';
+import { resetConnectionAfterEach, setOnline } from '../admin/adminTest.test-helpers';
 import { PROACTIVE, renderAiInsight } from './aiInsightsTest.test-helpers';
 import ReportsPage from './ReportsPage';
 
@@ -291,7 +293,8 @@ describe('리포트 목록 빈 상태', () => {
   it('잡이 없으면 스마트 작업 생성을 유도하는 빈 상태와 「스마트 작업 만들기」 버튼을 보인다', async () => {
     renderAiInsight(<ReportsPage />, { path: REPORTS_PATH, handlers: listHandlers([], []) });
 
-    expect(await screen.findByText('스마트 작업을 만들면 생성된 리포트가 여기에 쌓입니다.')).toBeInTheDocument();
+    expect(await screen.findByText('생성된 리포트가 없습니다.')).toBeInTheDocument();
+    expect(screen.getByText('스마트 작업을 만들면 생성된 리포트가 여기에 쌓입니다.')).toBeInTheDocument();
     // 문구만 바뀌고 CTA 가 빠지는 반쪽 구현을 막는다
     expect(screen.getByRole('button', { name: '스마트 작업 만들기' })).toBeInTheDocument();
   });
@@ -301,6 +304,86 @@ describe('리포트 목록 빈 상태', () => {
 
     expect(await screen.findByText('아직 생성된 리포트가 없습니다.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '스마트 작업 보기' })).toBeInTheDocument();
+  });
+});
+
+describe('리포트 목록 빈 상태 4요소 (WD-1587)', () => {
+  resetConnectionAfterEach();
+
+  /** 제목을 품은 낭독 리전 */
+  async function findStatus(title: string) {
+    const el = (await screen.findByText(title, { exact: true })).closest('[role="status"]');
+    expect(el).not.toBeNull();
+    return el as HTMLElement;
+  }
+
+  /** 빈 상태 셀의 장식 아이콘이 정확히 하나(버튼 안 아이콘 제외)이고 FileText 인지 단언 */
+  function expectSingleFileText(inside: HTMLElement) {
+    const cell = inside.closest('[data-slot="table-visible-content"]') as HTMLElement;
+    expect(cell).not.toBeNull();
+    const icons = Array.from(cell.querySelectorAll('svg[aria-hidden="true"]')).filter((el) => !el.closest('button'));
+    expect(icons).toHaveLength(1);
+    expect(icons[0]).toHaveClass('lucide-file-text');
+  }
+
+  it('작업 없음·쓰기 권한 있음: 아이콘·굵은 제목·설명·버튼, 아이콘·버튼은 status 밖', async () => {
+    renderAiInsight(<ReportsPage />, { path: REPORTS_PATH, handlers: listHandlers([], []) });
+    const status = await findStatus('생성된 리포트가 없습니다.');
+    expect(within(status).getByText('생성된 리포트가 없습니다.', { exact: true })).toHaveClass('font-medium');
+    expect(status.textContent?.trim()).toBe('생성된 리포트가 없습니다.스마트 작업을 만들면 생성된 리포트가 여기에 쌓입니다.');
+    expect(status.querySelector('svg')).toBeNull();
+    expect(within(status).queryByRole('button')).not.toBeInTheDocument();
+    expectSingleFileText(status);
+    expect(screen.getByRole('button', { name: '스마트 작업 만들기' })).toBeInTheDocument();
+  });
+
+  it('작업 없음·쓰기 권한 없음: 권한 없음 설명, 버튼 없음', async () => {
+    renderAiInsight(<ReportsPage />, { path: REPORTS_PATH, handlers: listHandlers([], []), permissions: ['proactive:read'] });
+    const status = await findStatus('생성된 리포트가 없습니다.');
+    await waitFor(() => expect(status.textContent?.trim()).toBe('생성된 리포트가 없습니다.스마트 작업 만들기 권한이 없습니다.'));
+    expectSingleFileText(status);
+    expect(screen.queryByRole('button', { name: '스마트 작업 만들기' })).not.toBeInTheDocument();
+  });
+
+  it('권한 조회가 실패해 권한을 모르면 「권한이 없습니다」 설명을 보이지 않는다', async () => {
+    let permissionCalls = 0;
+    const view = renderAiInsight(<ReportsPage />, {
+      path: REPORTS_PATH,
+      handlers: [
+        http.get('/api/v1/auth/me/permissions', () => {
+          permissionCalls += 1;
+          return HttpResponse.json({ message: 'error' }, { status: 500 });
+        }),
+        ...listHandlers([], []),
+      ],
+    });
+    const status = await findStatus('생성된 리포트가 없습니다.');
+    // 고정 시간 대신 권한 조회가 실제로 실패하고 쿼리가 정착한 뒤에 본다 — 불러오는 중에도 설명이 비어 거짓 통과하지 않게 (WD-1587 리뷰)
+    await waitFor(() => expect(permissionCalls).toBeGreaterThan(0));
+    await expectQueriesSettled(view.queryClient);
+    expect(status.textContent?.trim()).toBe('생성된 리포트가 없습니다.');
+    expect(screen.queryByText('스마트 작업 만들기 권한이 없습니다.')).not.toBeInTheDocument();
+    expectSingleFileText(status);
+  });
+
+  it('작업 있음: 새 제목·설명·「스마트 작업 보기」 버튼', async () => {
+    renderAiInsight(<ReportsPage />, { path: REPORTS_PATH, handlers: listHandlers([], [JOB]) });
+    const status = await findStatus('아직 생성된 리포트가 없습니다.');
+    expect(status.textContent?.trim()).toBe('아직 생성된 리포트가 없습니다.스마트 작업이 실행되면 생성된 리포트가 여기에 쌓입니다.');
+    expect(status.querySelector('svg')).toBeNull();
+    expectSingleFileText(status);
+    expect(within(status).queryByRole('button')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '스마트 작업 보기' })).toBeInTheDocument();
+  });
+
+  it('오프라인 대기 행에는 아이콘·설명이 없다', async () => {
+    setOnline(false);
+    renderAiInsight(<ReportsPage />, { path: REPORTS_PATH, handlers: listHandlers([], []) });
+    const msg = await screen.findByText(offlineListMessage('리포트'));
+    const cell = msg.closest('[data-slot="table-visible-content"]') as HTMLElement;
+    expect(cell).not.toBeNull();
+    expect(cell.querySelectorAll('svg[aria-hidden="true"]')).toHaveLength(0);
+    expect(screen.queryByText('스마트 작업을 만들면 생성된 리포트가 여기에 쌓입니다.')).not.toBeInTheDocument();
   });
 });
 

@@ -300,7 +300,8 @@ const insightCases = [
     leaveTab: '리포트 양식',
     returnTab: '생성된 리포트',
     label: '리포트',
-    emptyText: '아직 생성된 리포트가 없습니다.',
+    // 작업 0건 모킹이라 빈 상태 제목은 「생성된 리포트가 없습니다.」다 — 부분 일치라 「아직 …」 제목도 함께 잡는다 (WD-1587)
+    emptyText: '생성된 리포트가 없습니다.',
     success: () => [createReport({ title: '대기 뒤 리포트' })],
     row: (page: Page) => page.getByText('대기 뒤 리포트').first(),
     extraMocks: async (page: Page) => {

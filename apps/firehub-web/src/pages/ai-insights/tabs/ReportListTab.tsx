@@ -1,4 +1,4 @@
-import { Download, Zap } from 'lucide-react';
+import { Download, FileText, Zap } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 
 import { PendingButton } from '@/components/PendingButton';
@@ -106,13 +106,17 @@ export default function ReportListTab() {
   // 리포트가 하나라도 있거나 조회가 실패했으면(빈 상태를 그리지 않으므로) 이 분기 자체가 필요 없어 요청을 내지 않는다.
   const { data: jobs = [] } = useProactiveJobs({ enabled: !isLoading && !waiting && !offline && !isError && reports.length === 0 });
   // 작업 생성은 서버가 proactive:write 로 막는다 — 권한이 없으면 눌러도 403 인 「스마트 작업 만들기」 CTA 를 숨긴다(WD-133).
-  const { canWrite } = useCanWriteProactive();
+  // permissionsKnown 이 거짓(권한 모름)이면 「권한이 없습니다」 설명을 비운다 — 쓰기 권한자에게 틀린 안내가 낭독되지 않게(WD-1587, WD-1586 리뷰와 같다).
+  const { canWrite, permissionsKnown } = useCanWriteProactive();
 
   // 빈 상태는 두 갈래다 — 잡이 없는 사용자에게 "리포트가 없다"고만 하면 다음 행동을 알 수 없다
   const hasNoJobs = jobs.length === 0;
-  const emptyMessage = hasNoJobs
-    ? '스마트 작업을 만들면 생성된 리포트가 여기에 쌓입니다.'
-    : '아직 생성된 리포트가 없습니다.';
+  // 첫 사용 빈 상태는 다른 목록과 같은 아이콘·제목·설명·버튼 4요소로 맞춘다(WD-1587) — 제목은 상황, 설명은 다음 행동·버튼이 없는 이유.
+  const emptyMessage = hasNoJobs ? '생성된 리포트가 없습니다.' : '아직 생성된 리포트가 없습니다.';
+  let emptyDescription: string | undefined;
+  if (!hasNoJobs) emptyDescription = '스마트 작업이 실행되면 생성된 리포트가 여기에 쌓입니다.';
+  else if (canWrite) emptyDescription = '스마트 작업을 만들면 생성된 리포트가 여기에 쌓입니다.';
+  else if (permissionsKnown) emptyDescription = '스마트 작업 만들기 권한이 없습니다.';
   // 잡이 없는데 만들 권한도 없으면 이어갈 행동이 없으므로 CTA 를 두지 않는다(안내 문구만 남긴다).
   const emptyAction = hasNoJobs ? (
     canWrite ? (
@@ -243,7 +247,7 @@ export default function ReportListTab() {
                 action={isRetryableLoadError(error) ? retryAction : undefined}
               />
             ) : (
-              <TableEmptyRow colSpan={4} message={emptyMessage} emptyAction={emptyAction} />
+              <TableEmptyRow colSpan={4} message={emptyMessage} description={emptyDescription} icon={FileText} emptyAction={emptyAction} />
             )}
           </TableBody>
         </Table>
