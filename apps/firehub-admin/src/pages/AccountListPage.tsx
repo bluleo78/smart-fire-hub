@@ -47,6 +47,24 @@ const SERVER_REASON_STATUSES = [400, 409];
 const URL_DEFAULTS = { page: 0 };
 
 /**
+ * 계정 생성 버튼 + 대화상자 — 열림 상태를 이 작은 컴포넌트에 둔다(WD-1597).
+ * 상태가 페이지에 있으면 열고 닫을 때마다 목록 표 전체(20행)가 다시 렌더되어 그 커밋이 닫기·열기 처리에 얹힌다.
+ * WD-1559: 열기는 전환 업데이트로 해 클릭 페인트를 먼저 내보낸다(대화상자 마운트가 클릭 한 번에 몰려 저사양 4x 에서 464ms 걸렸다).
+ */
+function CreateAccountAction() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Button onClick={() => startTransition(() => setOpen(true))}>
+        <Plus className="h-4 w-4" aria-hidden="true" />
+        계정 생성
+      </Button>
+      <CreateAccountDialog open={open} onOpenChange={setOpen} finishLabel="확인" />
+    </>
+  );
+}
+
+/**
  * 비활성화·재활성화 뮤테이션 골격 — 성공 토스트+무효화, 실패 시 서버가 아는 사유는 그 문구를, 아니면
  * fallback 을 보여 준다. 두 동작이 문구와 사유 상태만 다르다.
  */
@@ -89,7 +107,6 @@ export default function AccountListPage() {
   const [target, setTarget] = useState<PlatformAccountResponse | null>(null);
   // 계정 생성(WD-46)은 테넌트 생성의 앞단이라 같은 권한을 쓴다(서버 PlatformAccountController#create 주석).
   const canCreate = hasPermission('platform:tenant:create');
-  const [createOpen, setCreateOpen] = useState(false);
   const columns = canChange ? 6 : 5;
 
   // 검색어(디바운스 반영)가 바뀌면 같은 렌더 안에서 page 를 0 으로 되돌린다 — 이 화면의 입력이 만든 변경일 때만(WD-1352, useUrlPage).
@@ -182,13 +199,7 @@ export default function AccountListPage() {
       <div className="space-y-1">
         <div className="flex items-center justify-between gap-4">
           <h1 className="text-[28px] leading-[36px] font-semibold tracking-tight">계정</h1>
-          {/* WD-1559: 계정 생성은 전환 업데이트로 열어 클릭 페인트를 먼저 내보낸다(대화상자 마운트가 클릭 한 번에 몰려 저사양 4x 에서 464ms 걸렸다). */}
-          {canCreate && (
-            <Button onClick={() => startTransition(() => setCreateOpen(true))}>
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              계정 생성
-            </Button>
-          )}
+          {canCreate && <CreateAccountAction />}
         </div>
         <p className="text-sm text-muted-foreground">
           전역 계정을 비활성화하면 모든 워크스페이스에 로그인할 수 없습니다. 한 워크스페이스에서만 막으려면 그
@@ -317,8 +328,6 @@ export default function AccountListPage() {
           announce={!query.isPlaceholderData}
         />
       )}
-
-      <CreateAccountDialog open={createOpen} onOpenChange={setCreateOpen} finishLabel="확인" />
 
       {/*
         DeleteConfirmDialog 를 쓰지 않는다 — "되돌릴 수 없습니다" 고정 문구가 거짓이다(D-2).

@@ -721,3 +721,14 @@
     scroll-behavior: auto !important;
   }
 }
+
+/*
+ * 스크롤 잠금 변수 상속 끊기 (WD-1597).
+ * Radix Dialog 의 react-remove-scroll-bar 는 열 때 body 에 `--removed-body-scroll-bar-size` 를 건다.
+ * 상속 사용자 정의 속성이라 body 값이 바뀌면 #root 아래 전체(약 300개 요소) 스타일을 다시 계산해
+ * 열기·닫기 클릭과 겹치는 긴 작업이 된다. #root 안에서는 이 변수를 쓰는 곳이 없으므로 여기서 initial 로 끊는다.
+ * 대화상자 포털은 body 직속(#root 밖)이라 body 값을 그대로 받아 영향이 없다.
+ */
+#root {
+  --removed-body-scroll-bar-size: initial;
+}
