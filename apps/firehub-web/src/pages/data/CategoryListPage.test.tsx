@@ -8,8 +8,9 @@
  * 권한은 기본이 데이터셋 쓰기 권한 전체(E2E grantDatasetPermissions 와 같은 값)이고, 조회 전용 시험만 dataset:read 로 좁힌다.
  */
 import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { http, HttpResponse, type RequestHandler } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, type ScreenResult } from '@/test/renderScreen';
 
@@ -742,5 +743,56 @@ describe('낡은 목록 배너 — 카테고리 (WD-1393)', () => {
     await waitFor(() => expect(m.list.calls.length).toBeGreaterThan(before));
     expect(await screen.findByRole('alert')).toHaveTextContent('실패');
     expect(screen.getByRole('button', { name: '다시 시도' })).toBeInTheDocument();
+  });
+});
+
+/**
+ * 머무는 동안의 동기화(WD-1600) — 다른 세션이 만든 카테고리가 화면을 떠나지 않고도 60초 안팎에 보여야 한다.
+ * fake timers 는 이 describe 안에서만 켠다(shouldAdvanceTime — MSW·Testing Library 의 실제 대기가 멈추지 않게). 끝나면 실제 시계로 되돌린다.
+ */
+describe('카테고리 관리 — 다른 세션 변경 반영 (WD-1600)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** 첫 조회는 3개, 그 뒤 조회는 「동기화테스트」가 더해진 4개를 돌려주는 핸들러 */
+  function syncedListHandler(): RequestHandler {
+    let calls = 0;
+    return http.get(`${API}/dataset-categories`, () => {
+      calls += 1;
+      const base = createCategories();
+      return HttpResponse.json(
+        calls === 1 ? base : [...base, createCategory({ id: 4, name: '동기화테스트', description: '다른 세션이 만듦' })],
+      );
+    });
+  }
+
+  it('머무는 동안 60초가 지나면 다른 세션이 만든 카테고리가 보인다', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    renderCategories([syncedListHandler()]);
+
+    expect(await screen.findByText('3개')).toBeInTheDocument();
+    expect(screen.queryByRole('cell', { name: '동기화테스트' })).not.toBeInTheDocument();
+
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(await screen.findByRole('cell', { name: '동기화테스트' })).toBeInTheDocument();
+    expect(screen.getByText('4개')).toBeInTheDocument();
+    // 배경 재조회는 로딩 상태를 세우지 않는다 — 제목이 그대로 있다
+    expect(screen.getByRole('heading', { name: '카테고리 관리' })).toBeInTheDocument();
+  });
+
+  it('재조회 뒤에도 검색어가 유지된다', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    renderCategories([syncedListHandler()]);
+    await screen.findByText('3개');
+
+    await user.type(screen.getByLabelText('카테고리 검색'), '동기');
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(await screen.findByRole('cell', { name: '동기화테스트' })).toBeInTheDocument();
+    expect(screen.queryByRole('cell', { name: '소방 데이터' })).not.toBeInTheDocument();
+    expect(screen.getByLabelText('카테고리 검색')).toHaveValue('동기');
   });
 });
