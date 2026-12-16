@@ -1,6 +1,7 @@
 import {
   BarChart2,
   FileText,
+  FilterX,
   Folder,
   Lock,
   Pencil,
@@ -508,9 +509,21 @@ export default function QueryListPage() {
                             ? () => { setSearch(''); setFolder(''); setPage(0); }
                             : undefined
                         }
-                        // WD-1236: 「공유됨」 0건은 어떻게 하면 채워지는지 한 줄 안내를 더한다. 검색·폴더 필터 0건에서는 붙이지 않는다.
+                        // WD-1236: 「공유됨」 0건은 어떻게 하면 채워지는지 한 줄 안내를 더한다(폴더만 걸린 0건은 아래 WD-1582 폴더 안내가 대신한다).
                         // WD-1242: 안내는 description 으로 넘겨 빈 상태 문구와 같은 라이브 리전 안에서 함께 낭독하고, 버튼은 리전 밖에 둔다.
-                        description={!(search || folder) && sharedOnly ? '쿼리를 저장할 때 「공유 쿼리」를 켜면 여기에 표시됩니다.' : undefined}
+                        // WD-1582: 내 쿼리 0건에도 시작 안내를 더하고, 아이콘으로 갈래를 구분한다(폴더만=FilterX·공유됨=Share2·내 쿼리=FileText).
+                        // 폴더만 걸린 갈래는 「다른 폴더를 골라 보세요.」 로 다음 행동을 안내한다(탭과 무관하게 폴더 갈래가 우선).
+                        // 검색어가 있으면(검색 0건) 설명은 넘기지 않고, 공용 컴포넌트가 icon 도 무시해 SearchX 하나만 남는다.
+                        icon={folderOnlyFilter ? FilterX : sharedOnly ? Share2 : FileText}
+                        description={
+                          search
+                            ? undefined
+                            : folderOnlyFilter
+                              ? '다른 폴더를 골라 보세요.'
+                              : sharedOnly
+                                ? '쿼리를 저장할 때 「공유 쿼리」를 켜면 여기에 표시됩니다.'
+                                : '새 쿼리를 만들어 시작하세요.'
+                        }
                         emptyAction={
                           folderOnlyFilter ? (
                             // WD-1241: 폴더만 걸린 0건 — 폴더를 풀어 목록으로 돌아간다. 빈 행이 사라져 초점이 body 로

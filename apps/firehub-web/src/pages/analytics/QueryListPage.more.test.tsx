@@ -659,13 +659,14 @@ describe('쿼리 목록 — 「공유됨」 탭 빈 상태 (WD-1236)', () => {
     expect(location()).toMatch(/\/analytics\/queries\/new$/);
   });
 
-  it('내 쿼리 탭 0건은 그대로 — 공유 안내가 끼지 않는다', async () => {
+  it('내 쿼리 탭 0건에는 공유 안내가 끼지 않는다 — 시작 안내만 (WD-1582)', async () => {
     renderList([listCapture(LIST_API).handler]);
     expect(await screen.findByText('저장된 쿼리가 없습니다.')).toBeInTheDocument();
     expect(screen.queryByText(SHARED_HINT)).not.toBeInTheDocument();
     // 부분 일치·부정 단언은 다른 리전을 잡아도 통과할 수 있어 낭독 글 전체가 문구와 같음을 단언한다
     const myStatus = screen.getAllByRole('status').find((el) => el.textContent?.includes('저장된 쿼리가 없습니다.'))!;
-    expect(myStatus.textContent?.trim()).toBe('저장된 쿼리가 없습니다.');
+    // WD-1582: status 전체 글 = 제목 + 내 쿼리 설명(공유 안내는 끼지 않는다)
+    expect(myStatus.textContent?.trim()).toBe('저장된 쿼리가 없습니다.새 쿼리를 만들어 시작하세요.');
     const buttons = screen.getAllByRole('button', { name: '새 쿼리 만들기' });
     expect(buttons.at(-1)).toBeInTheDocument();
   });
@@ -707,18 +708,19 @@ describe('쿼리 목록 — 「공유됨」 탭 빈 상태 (WD-1236)', () => {
   });
 });
 
+/** 폴더가 걸린 조회만 0건, 폴더 없는 조회는 1건(폴더 「매출」) — 진입 뒤 폴더를 골라 0건이 되는 흐름 (WD-1241·WD-1582 공용) */
+function folderEmptyList() {
+  return captureRequests('GET', '/analytics/queries', ({ url }) =>
+    createPageResponse(url.searchParams.get('folder') ? [] : [createSavedQueryListItem({ id: 1, folder: '매출' })]),
+  );
+}
+const folderNamesHandler = http.get(`${API}/analytics/queries/folders`, () => HttpResponse.json(['매출', '분석', '보고서']));
+
 describe('쿼리 목록 — 폴더 필터 0건 빈 상태 (WD-1241)', () => {
-  /** 폴더가 걸린 조회만 0건, 폴더 없는 조회는 1건(폴더 「매출」) — 진입 뒤 폴더를 골라 0건이 되는 흐름 */
-  function folderEmptyList() {
-    return captureRequests('GET', '/analytics/queries', ({ url }) =>
-      createPageResponse(url.searchParams.get('folder') ? [] : [createSavedQueryListItem({ id: 1, folder: '매출' })]),
-    );
-  }
-  const folders = http.get(`${API}/analytics/queries/folders`, () => HttpResponse.json(['매출', '분석', '보고서']));
 
   it('폴더만 걸려 0건이면 폴더 맥락 문구를 보인다 (WD-1241)', async () => {
     const list = folderEmptyList();
-    const { user } = renderList([list.handler, folders]);
+    const { user } = renderList([list.handler, folderNamesHandler]);
     await screen.findByText('테스트 쿼리');
     await pickFolder(user, '분석');
     // 폴더를 고르면 folder 파라미터를 실어 다시 부른다 — 그 응답(0건)이 폴더 문구로 그려진다
@@ -735,7 +737,7 @@ describe('쿼리 목록 — 폴더 필터 0건 빈 상태 (WD-1241)', () => {
 
   it('「공유됨」 탭에서도 폴더만 걸린 0건은 같은 문구다 — sharedOnly·folder 를 싣고 검색어는 싣지 않는다 (WD-1241)', async () => {
     const list = folderEmptyList();
-    const { user } = renderList([list.handler, folders]);
+    const { user } = renderList([list.handler, folderNamesHandler]);
     await screen.findByText('테스트 쿼리');
     await user.click(screen.getByRole('tab', { name: '공유됨' }));
     await pickFolder(user, '분석');
@@ -749,7 +751,7 @@ describe('쿼리 목록 — 폴더 필터 0건 빈 상태 (WD-1241)', () => {
 
   it('검색어와 폴더가 함께 걸린 0건은 검색 0건 안내다 — search·folder 를 싣고 sharedOnly 는 싣지 않는다 (WD-1241)', async () => {
     const list = folderEmptyList();
-    const { user } = renderList([list.handler, folders]);
+    const { user } = renderList([list.handler, folderNamesHandler]);
     await screen.findByText('테스트 쿼리');
     await pickFolder(user, '분석');
     await user.type(screen.getByPlaceholderText(SEARCH), '없음');
@@ -766,7 +768,7 @@ describe('쿼리 목록 — 폴더 필터 0건 빈 상태 (WD-1241)', () => {
 
   it('폴더만 걸린 0건의 「필터 초기화」는 폴더를 풀어 폴더 없는 목록을 다시 조회한다 (WD-1241, 초점 이동은 E2E)', async () => {
     const list = folderEmptyList();
-    const { user } = renderList([list.handler, folders]);
+    const { user } = renderList([list.handler, folderNamesHandler]);
     await screen.findByText('테스트 쿼리');
     await pickFolder(user, '분석');
     expect(await screen.findByText("'분석' 폴더에 쿼리가 없습니다.")).toBeInTheDocument();
@@ -789,10 +791,80 @@ describe('쿼리 목록 — 폴더 필터 0건 빈 상태 (WD-1241)', () => {
   });
 
   it('필터가 하나도 없는 0건은 「새 쿼리 만들기」만 있고 「필터 초기화」는 없다 (WD-1241)', async () => {
-    renderList([listCapture(LIST_API).handler, folders]);
+    renderList([listCapture(LIST_API).handler, folderNamesHandler]);
     expect(await screen.findByText('저장된 쿼리가 없습니다.')).toBeInTheDocument();
     expect(within(screen.getByRole('table')).getByRole('button', { name: '새 쿼리 만들기' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '필터 초기화' })).not.toBeInTheDocument();
+  });
+});
+
+/**
+ * 빈 상태 4요소(아이콘·제목·설명·버튼)를 단언하고 status 가 든 td 를 돌려준다 (WD-1582).
+ * 제목·설명은 같은 status 안, 아이콘은 status 밖 aria-hidden svg 1개, 버튼은 status 밖이어야 한다.
+ * iconClass 는 설치된 lucide-react 가 붙이는 클래스다(FilterX 는 별칭이라 lucide-funnel-x, Share2 는 lucide-share2) — lucide 를 올려 클래스 이름이 바뀌면 함께 고친다.
+ */
+async function expectEmptyFourElements(title: string, description: string, iconClass: string): Promise<HTMLElement> {
+  const titleNode = await screen.findByText(title, { exact: true });
+  const descNode = await screen.findByText(description, { exact: true });
+  const status = titleNode.closest('[role="status"]') as HTMLElement;
+  expect(status).not.toBeNull();
+  await waitFor(() => expect(status).not.toHaveAttribute('aria-hidden', 'true'));
+  expect(within(status).getByText(description, { exact: true })).toBe(descNode);
+  expect(titleNode).toHaveClass('font-medium');
+  expect(titleNode).not.toBe(descNode);
+  const cell = status.closest('td') as HTMLElement;
+  // 버튼 안의 장식 아이콘(＋ 등)은 빈 상태 아이콘이 아니므로 뺀다
+  const icons = Array.from(cell.querySelectorAll('svg[aria-hidden="true"]')).filter((el) => !el.closest('button'));
+  expect(icons).toHaveLength(1);
+  expect(icons[0]).toHaveClass(iconClass);
+  expect(status.contains(icons[0])).toBe(false);
+  expect(within(status).queryByRole('button')).not.toBeInTheDocument();
+  return cell;
+}
+
+describe('쿼리 목록 — 빈 상태 4요소 (WD-1582)', () => {
+  it('내 쿼리 0건 → FileText·제목·설명·「새 쿼리 만들기」', async () => {
+    renderList([listCapture(LIST_API).handler]);
+    const cell = await expectEmptyFourElements('저장된 쿼리가 없습니다.', '새 쿼리를 만들어 시작하세요.', 'lucide-file-text');
+    expect(within(cell).getByRole('button', { name: '새 쿼리 만들기' })).toBeInTheDocument();
+  });
+
+  it('공유됨 0건 → Share2·제목·공유 안내·「새 쿼리 만들기」', async () => {
+    const { user } = renderList([listCapture(LIST_API).handler]);
+    await user.click(await screen.findByRole('tab', { name: '공유됨' }));
+    const cell = await expectEmptyFourElements('공유된 쿼리가 없습니다.', '쿼리를 저장할 때 「공유 쿼리」를 켜면 여기에 표시됩니다.', 'lucide-share2');
+    expect(within(cell).getByRole('button', { name: '새 쿼리 만들기' })).toBeInTheDocument();
+  });
+
+  it("폴더만 걸린 0건 → FilterX·「'분석' 폴더에 쿼리가 없습니다.」·「다른 폴더를 골라 보세요.」·「필터 초기화」", async () => {
+    const { user } = renderList([folderEmptyList().handler, folderNamesHandler]);
+    await screen.findByText('테스트 쿼리');
+    await pickFolder(user, '분석');
+    const cell = await expectEmptyFourElements("'분석' 폴더에 쿼리가 없습니다.", '다른 폴더를 골라 보세요.', 'lucide-funnel-x');
+    expect(within(cell).getByRole('button', { name: '필터 초기화' })).toBeInTheDocument();
+    expect(within(cell).queryByRole('button', { name: '새 쿼리 만들기' })).not.toBeInTheDocument();
+  });
+
+  it('공유됨 탭에서 폴더만 걸린 0건도 폴더 갈래 — 공유 안내 없음', async () => {
+    const { user } = renderList([folderEmptyList().handler, folderNamesHandler]);
+    await screen.findByText('테스트 쿼리');
+    await user.click(screen.getByRole('tab', { name: '공유됨' }));
+    await pickFolder(user, '분석');
+    const cell = await expectEmptyFourElements("'분석' 폴더에 쿼리가 없습니다.", '다른 폴더를 골라 보세요.', 'lucide-funnel-x');
+    expect(within(cell).getByRole('button', { name: '필터 초기화' })).toBeInTheDocument();
+    expect(screen.queryByText('쿼리를 저장할 때 「공유 쿼리」를 켜면 여기에 표시됩니다.')).not.toBeInTheDocument();
+  });
+
+  it('검색 0건은 SearchX 하나 — 설명 없음', async () => {
+    const { user } = renderList([listCapture(LIST_API).handler]);
+    await user.type(await screen.findByPlaceholderText(SEARCH), '없는쿼리');
+    const text = await screen.findByText('에 대한 결과가 없습니다.');
+    const cell = text.closest('td') as HTMLElement;
+    const icons = cell.querySelectorAll('svg[aria-hidden="true"]');
+    expect(icons).toHaveLength(1);
+    expect(icons[0]).toHaveClass('lucide-search-x');
+    expect(screen.queryByText('새 쿼리를 만들어 시작하세요.')).not.toBeInTheDocument();
+    expect(within(cell).getByRole('button', { name: '검색 초기화' })).toBeInTheDocument();
   });
 });
 
