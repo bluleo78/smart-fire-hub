@@ -117,3 +117,29 @@ describe('FormField 필수 칸 접근성 (WD-1254)', () => {
     expect(screen.getByText('*')).not.toHaveAttribute('aria-hidden');
   });
 });
+
+/**
+ * FormField 오류 낭독 시험 (WD-1576).
+ * 제출로 오류가 뜬 칸은 role="alert" 로 한 번 낭독되고, 노드 id 는 aria-describedby 가 가리킬 `${htmlFor}-error` 여야 한다.
+ */
+describe('FormField 오류 낭독 (WD-1576)', () => {
+  it('오류가 있으면 오류 문구에 role="alert" 이 있고 id 는 htmlFor-error 이다', () => {
+    render(
+      <FormField label="아이디" htmlFor="username" error="아이디를 입력하세요">
+        <input id="username" />
+      </FormField>,
+    );
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveAttribute('id', 'username-error');
+    expect(alert).toHaveTextContent('아이디를 입력하세요');
+  });
+
+  it('오류가 없으면 role="alert" 요소가 없다', () => {
+    render(
+      <FormField label="아이디" htmlFor="username">
+        <input id="username" />
+      </FormField>,
+    );
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+});

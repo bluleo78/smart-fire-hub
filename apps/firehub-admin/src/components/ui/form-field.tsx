@@ -94,7 +94,10 @@ export function FormField({ label, htmlFor, error, required, children, className
       {content}
       {error && (
         // id 는 입력의 aria-describedby 가 가리킬 수 있게 `${htmlFor}-error` 로 고정한다(WD-46, 웹 원본과 같은 규칙).
-        <p id={htmlFor ? `${htmlFor}-error` : undefined} className="text-sm text-destructive">{error}</p>
+        // role="alert" — 제출로 오류가 뜬 칸은 보조 기술이 한 번 끊어 읽어 낭독한다(WD-1576, 웹 원본 WD-515 와 같은 값).
+        <p id={htmlFor ? `${htmlFor}-error` : undefined} role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
       )}
     </div>
   );
