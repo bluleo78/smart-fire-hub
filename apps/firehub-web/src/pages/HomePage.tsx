@@ -23,6 +23,7 @@ import { Skeleton } from '../components/ui/skeleton';
 import { Sparkline } from '../components/ui/sparkline';
 import { useDashboards } from '../hooks/queries/useAnalytics';
 import {
+  HOME_POLL_MS,
   useAttentionItems,
   useDashboardStats,
   useRefreshHomeOnHealthChange,
@@ -107,12 +108,14 @@ export default function HomePage() {
     isError: isAttentionError,
     refetch: refetchAttention,
   } = useAttentionItems();
+  // 다른 세션의 대시보드 생성·삭제를 열어 둔 홈에 반영한다 — 건강 응답엔 대시보드 지표가 없어
+  // 건강 변화 동기화(WD-1564)로는 잡히지 않으므로 목록 자체를 홈 폴링 주기로 다시 불러온다 (WD-1599)
   const {
     data: dashboardsData,
     isLoading: isDashboardsLoading,
     isError: isDashboardsError,
     refetch: refetchDashboards,
-  } = useDashboards({ page: 0, size: 5 });
+  } = useDashboards({ page: 0, size: 5 }, { refetchInterval: HOME_POLL_MS });
   // 「최근」 카드이므로 최신 생성 순으로 요청한다(WD-874) — 정렬 인자가 없으면 서버 기본(id 오름차순)이라
   // 가장 오래된 5건이 보였다.
   const {
