@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { startTransition, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 
 import { FilterSelect } from '@/components/FilterSelect';
@@ -12,6 +12,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { linkedAriaProps } from '@/components/ui/form-field-aria';
 import { Input } from '@/components/ui/input';
 import { SearchInput } from '@/components/ui/search-input';
 import { SearchableSelect, type SearchableSelectOption } from '@/components/ui/searchable-select';
@@ -704,6 +705,12 @@ export default function AuditLogListPage() {
    *   직접 검사해, 역전된 경우 API 호출을 보류하고 "결과 없음"과 구분되는 안내를 노출한다.
    */
   const isDateRangeInverted = isInvertedRange(startDate, endDate);
+  // 역전 오류 문구(<p role="alert">)의 id (WD-1574)
+  // - 두 날짜 칸이 aria-invalid·aria-describedby 로 이 문구를 가리켜, 낭독기가 칸에 포커스할 때
+  //   「오류 상태」와 사유를 함께 읽게 한다. useId 라 페이지 안에서 겹치지 않는다.
+  const dateRangeErrorId = useId();
+  // 두 칸이 같은 연결 규칙을 쓰도록 FormField 공용 도우미(linkedAriaProps, WD-660)로 한 번 만든다 — 역전이 아니면 두 속성 모두 없다.
+  const dateRangeAria = linkedAriaProps({ error: isDateRangeInverted ? dateRangeErrorId : undefined });
 
   const auditParams = {
     search: querySearch || undefined,
@@ -1028,6 +1035,7 @@ export default function AuditLogListPage() {
             className="w-[150px]"
             value={startDate}
             max={endDate || undefined}
+            {...dateRangeAria}
             onChange={handleDateChange('from')}
           />
           <span className="text-muted-foreground text-sm">~</span>
@@ -1037,6 +1045,7 @@ export default function AuditLogListPage() {
             className="w-[150px]"
             value={endDate}
             min={startDate || undefined}
+            {...dateRangeAria}
             onChange={handleDateChange('to')}
           />
         </div>
@@ -1046,9 +1055,10 @@ export default function AuditLogListPage() {
         날짜 범위 역전 인라인 경고 (#541)
         - date input의 min/max 속성은 달력 UI에서만 강제되고 세그먼트 타이핑 편집으로는 우회될 수 있어,
           "감사 로그가 없습니다"라는 일반 빈 상태와 구분되는 명시적 안내가 필요하다.
+        - WD-1574: 이 문구에 id 를 달아 두 날짜 칸의 aria-describedby 가 가리키게 한다(aria-invalid 와 짝).
       */}
       {isDateRangeInverted && (
-        <p role="alert" className="text-sm text-destructive">
+        <p id={dateRangeErrorId} role="alert" className="text-sm text-destructive">
           날짜 범위가 올바르지 않습니다. 시작일은 종료일 이전이어야 합니다.
         </p>
       )}
