@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { Database } from 'lucide-react';
 import { type ComponentType, createRef, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -414,5 +415,65 @@ describe('TableEmptyRow description (WD-1242)', () => {
       vi.advanceTimersByTime(ANNOUNCE_DELAY_MS);
     });
     expect(screen.getByRole('status').textContent).toBe('데이터가 없습니다.');
+  });
+});
+
+/**
+ * TableEmptyRow 의 icon 칸 (WD-1579).
+ *
+ * 같은 표의 검색 0건(아이콘 + 굵은 제목 + 안내 + 버튼)과 첫 사용 빈 상태를 같은 4요소로 맞추기 위한 선택 prop.
+ * 아이콘은 장식이라 status 밖에 두고, 넘기지 않는 호출부는 이전 DOM 그대로여야 한다.
+ */
+describe('TableEmptyRow — icon (WD-1579)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('icon 을 넘기면 status 밖에 aria-hidden 아이콘과 굵은 제목을 그린다', () => {
+    renderRow({
+      colSpan: 3,
+      icon: Database,
+      message: '데이터셋이 없습니다.',
+      description: '설명',
+      emptyAction: <button>만들기</button>,
+    });
+    act(() => {
+      vi.advanceTimersByTime(ANNOUNCE_DELAY_MS);
+    });
+    const cell = screen.getByRole('cell');
+    const svgs = cell.querySelectorAll('svg');
+    expect(svgs).toHaveLength(1);
+    const svg = svgs[0];
+    expect(svg).toHaveAttribute('aria-hidden', 'true');
+    expect(svg).toHaveClass('h-8', 'w-8', 'text-muted-foreground/60');
+    // 아이콘은 장식이라 라이브 리전 밖
+    expect(svg.closest('[role="status"]')).toBeNull();
+
+    const status = screen.getByRole('status');
+    const title = within(status).getByText('데이터셋이 없습니다.');
+    expect(title.tagName).toBe('P');
+    expect(title).toHaveClass('font-medium', 'text-foreground');
+    expect(within(status).getByText('설명')).toBeTruthy();
+    expect(status.contains(screen.getByRole('button', { name: '만들기' }))).toBe(false);
+  });
+
+  it('icon 을 넘기지 않으면 아이콘이 없고 제목은 font-medium 이 아니다', () => {
+    renderRow({ colSpan: 3, message: '데이터셋이 없습니다.' });
+    act(() => {
+      vi.advanceTimersByTime(ANNOUNCE_DELAY_MS);
+    });
+    expect(screen.getByRole('cell').querySelectorAll('svg')).toHaveLength(0);
+    expect(screen.getByText('데이터셋이 없습니다.').className).toBe('text-sm');
+  });
+
+  it('검색 0건이면 넘긴 icon 대신 검색 아이콘만 그린다', () => {
+    renderRow({ colSpan: 3, icon: Database, searchKeyword: 'zz' });
+    const svgs = screen.getByRole('cell').querySelectorAll('svg');
+    expect(svgs).toHaveLength(1);
+    expect(svgs[0]).toHaveClass('lucide-search-x');
+    expect(svgs[0]).not.toHaveClass('lucide-database');
   });
 });

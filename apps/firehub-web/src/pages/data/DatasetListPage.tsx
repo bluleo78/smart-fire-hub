@@ -1,4 +1,4 @@
-import { History, Hourglass, Loader2, Plus, Star } from 'lucide-react';
+import { Database, FilterX, History, Hourglass, Loader2, Plus, Star } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -471,7 +471,7 @@ export default function DatasetListPage() {
   const noFiltersActive = !search && !filtersActive;
 
   /**
-   * 빈 목록 안내 뒤에 붙는 임시 데이터셋 안내. 임시가 숨겨진 상태면 0건이어도 임시는 있을 수 있어 어디서 보는지 알린다(WD-754).
+   * 빈 목록 설명 줄로 보이는 임시 데이터셋 안내. 임시가 숨겨진 상태면 0건이어도 임시는 있을 수 있어 어디서 보는지 알린다(WD-754).
    *  - 보기 옵션이 이미 켜져 있거나(showTemp), 출처 필터로 토글이 비활성이면(WD-776) 따를 수 없는 안내라 뺀다.
    *  - 필터가 없으면 「켜면 보입니다」로 안내한다.
    *  - 필터가 있고 토글을 쓸 수 있으면 켜도 그 필터가 그대로라 결과를 약속할 수 없다 —
@@ -480,8 +480,19 @@ export default function DatasetListPage() {
   let emptyTempHint = '';
   if (!showTemp && !tempToggleBlocked) {
     emptyTempHint = filtersActive
-      ? ' 임시 데이터셋은 결과에 포함되지 않았습니다. 「임시 데이터셋 보기」를 켜면 함께 찾습니다.'
-      : ' 임시 데이터셋은 「임시 데이터셋 보기」를 켜면 보입니다.';
+      ? '임시 데이터셋은 결과에 포함되지 않았습니다. 「임시 데이터셋 보기」를 켜면 함께 찾습니다.'
+      : '임시 데이터셋은 「임시 데이터셋 보기」를 켜면 보입니다.';
+  }
+
+  /**
+   * 빈 목록 설명 줄 (WD-1579) — 임시 안내가 있으면 그것을 우선하고, 없으면 상황(필터 / 쓰기 권한)에 맞는 한 줄을 둔다.
+   * 제목(「없다」)과 같은 status 안에 그려 함께 낭독된다. 검색 0건이면 TableEmptyRow 가 쓰지 않는다.
+   */
+  let emptyDescription = emptyTempHint;
+  if (!emptyDescription) {
+    if (filtersActive) emptyDescription = '다른 조건으로 찾아 보세요.';
+    else if (canWriteDataset) emptyDescription = '새 데이터셋을 만들어 시작하세요.';
+    else emptyDescription = '데이터셋 만들기 권한이 없습니다.';
   }
 
   // 여섯 필터와 page 만 지운다 — 검색·정렬은 필터 칩과 따로 사용자가 고른 보기·조회 선택이라 필터 초기화 대상이 아니고(WD-1186 리뷰 후속),
@@ -872,8 +883,13 @@ export default function DatasetListPage() {
                 // 임시가 숨겨진 상태면 0건이어도 임시 데이터셋은 있을 수 있다 — 어디서 보는지 함께 알린다(WD-754).
                 // 필터로 걸러져 0건이면 「조건에 맞는」 문구를 쓴다 — 데이터가 없는 게 아니라 조건에 맞는 게 없다는 뜻이다(WD-879).
                 // 임시 안내(emptyTempHint)는 상황별로 달라 위에서 따로 만든다 — 규칙은 그쪽 주석 참고.
-                // 검색어가 있으면 TableEmptyRow 가 검색 결과 안내를 대신 보이므로 이 문구는 쓰이지 않는다.
-                message={(filtersActive ? '조건에 맞는 데이터셋이 없습니다.' : '데이터셋이 없습니다.') + emptyTempHint}
+                // 검색어가 있으면 TableEmptyRow 가 검색 결과 안내를 대신 보이므로 아래 아이콘·제목·설명은 쓰이지 않는다.
+                // WD-1579: 검색 0건(아이콘 + 굵은 제목 + 안내 + 버튼)과 같은 4요소로 맞춘다 — 제목(message)은 「없다」만 말하고,
+                // 임시 안내·기본 설명은 같은 status 안 설명 줄(description)로 둬 함께 낭독되되 제목 노드에 섞이지 않게 한다.
+                // 설명 줄 규칙은 위 emptyDescription 주석 참고.
+                message={filtersActive ? '조건에 맞는 데이터셋이 없습니다.' : '데이터셋이 없습니다.'}
+                description={emptyDescription}
+                icon={filtersActive ? FilterX : Database}
                 searchKeyword={search || undefined}
                 onResetSearch={search ? () => { patchParams({ q: null, page: null }); } : undefined}
                 // 만들 권한이 없으면 안내 문구만 둔다 — "데이터셋이 없습니다." 는 버튼 없이도 그대로 읽힌다(WD-144)
