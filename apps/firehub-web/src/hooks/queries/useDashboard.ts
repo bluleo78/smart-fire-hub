@@ -14,6 +14,10 @@ import { DATASET_LIST_KEY } from './useDatasets';
 export const DASHBOARD_STATS_KEY = ['dashboard', 'stats'] as const;
 /** 활동 피드 쿼리 키 접두 — 필터·크기 조건이 뒤에 붙으므로 무효화는 이 접두로 한다 (WD-1564) */
 export const DASHBOARD_ACTIVITY_KEY = ['dashboard', 'activity'] as const;
+/**
+ * 홈 화면 조회들의 폴링 주기(건강·주의 항목·대시보드 목록) — 한 화면의 수치가 같은 박자로 갱신되게 한곳에 둔다 (WD-1599)
+ */
+export const HOME_POLL_MS = 60_000;
 
 export function useDashboardStats() {
   return useQuery({
@@ -26,7 +30,7 @@ export function useSystemHealth() {
   return useQuery({
     queryKey: ['dashboard', 'health'],
     queryFn: () => dashboardApi.getHealth().then(r => r.data),
-    refetchInterval: 60_000,
+    refetchInterval: HOME_POLL_MS,
   });
 }
 
@@ -70,7 +74,7 @@ export function useAttentionItems() {
   return useQuery({
     queryKey: ['dashboard', 'attention'],
     queryFn: () => dashboardApi.getAttention().then(r => r.data),
-    refetchInterval: 60_000,
+    refetchInterval: HOME_POLL_MS,
   });
 }
 
