@@ -49,7 +49,11 @@ export function Breadcrumb({ items, className }: BreadcrumbProps) {
                 }
               >
                 {item.to && !isLast ? (
-                  <Link to={item.to} className="min-w-0 hover:text-foreground transition-colors">
+                  // 디자인 시스템 3px 초점 링(WD-1592) — 기본 1px 윤곽 대신. 모서리가 각져 링이 모서리에 붙지 않게 rounded-sm
+                  <Link
+                    to={item.to}
+                    className="min-w-0 hover:text-foreground transition-colors rounded-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring"
+                  >
                     <TruncatedTitle text={item.label} />
                   </Link>
                 ) : isLast ? (

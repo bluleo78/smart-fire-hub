@@ -282,7 +282,8 @@ export const StepNode = memo(function StepNode({ data }: NodeProps<StepNodeType>
             // nokey: NodeWrapper 가 Enter·Space 로 노드를 선택하며 연결선 선택을 푸는 것을 막는다(WD-1030).
             // stopPropagation 은 앱 수준 Escape 처리까지 끊어 쓰지 않는다. 초점이 여기 있을 때 노드 키 처리
             // (Escape 해제·화살표 이동·Delete)도 건너뛰는 것은 「스텝 삭제」(WD-955)와 같은 의도된 부작용이다.
-            className="nokey absolute -right-9 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full border bg-background text-muted-foreground shadow-sm transition-colors hover:border-transparent hover:bg-accent hover:text-accent-foreground"
+            // 디자인 시스템 3px 초점 링(WD-1592) — 기본 1px 윤곽 대신
+            className="nokey absolute -right-9 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full border bg-background text-muted-foreground shadow-sm transition-colors hover:border-transparent hover:bg-accent hover:text-accent-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring"
           >
             <Plus className="h-3 w-3" />
           </button>
@@ -342,7 +343,8 @@ export const StepNode = memo(function StepNode({ data }: NodeProps<StepNodeType>
                 // nokey: React Flow 의 isInputDOMNode 가 .nokey 안의 키 이벤트를 무시해 NodeWrapper 가 Enter·Space·Escape 로
                 // 노드를 선택하며 연결선 선택을 풀지 못한다(WD-955). stopPropagation 으로 끊으면 네이티브 이벤트가
                 // document·window 까지 못 가 앱 수준 Escape 처리(오버레이·서랍 닫기)가 죽으므로, 전파는 그대로 두고 쓴다.
-                className="nokey flex h-5 w-5 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+                // 디자인 시스템 3px 초점 링(WD-1592) — 기본 1px 윤곽 대신
+                className="nokey flex h-5 w-5 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring"
               >
                 <X className="h-3 w-3" />
               </button>

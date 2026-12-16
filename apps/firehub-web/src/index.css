@@ -663,10 +663,19 @@
  * xyflow 기본 26×26 은 작아 확대·축소·전체 보기·잠금을 누르기 어렵다 → 32×32 (WCAG 2.5.8).
  * xyflow style.css 도 레이어 밖이라 @layer utilities 의 Tailwind 클래스로는 덮이지 않아 같은 위치(unlayered)에 둔다.
  * xyflow CSS 는 PipelineCanvas 청크에서 나중에 로드돼 같은 명시도면 순서에서 지므로 .react-flow__controls 를 앞에 붙여 이긴다.
- * 아이콘은 max 12px 그대로라 padding 4px 기준 중앙 정렬만 유지한다. */
+ * 아이콘은 max 12px 그대로라 padding 4px 기준 중앙 정렬만 유지한다.
+ * 디자인 시스템 3px 초점 링(WD-1592) — xyflow 가 렌더링한 버튼이라 JSX 에서 못 건드린다. 기본 1px 윤곽 대신.
+ * .react-flow__controls 접두사는 위 WD-883 과 같은 까닭(xyflow CSS 가 나중에 로드돼 순서로는 이기지 못한다).
+ * 컨테이너 그림자(--xy-controls-box-shadow-default)는 빈다 — 그림자는 .react-flow__controls 쪽이라 버튼에 넣으면 초점 때마다
+ * 없던 그림자(다크 모드 0 2px 8px)가 링 바깥으로 새어 halo 가 생긴다. */
 .react-flow__controls .react-flow__controls-button {
   width: 32px;
   height: 32px;
+}
+
+.react-flow__controls .react-flow__controls-button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--ring);
 }
 
 /* ===== React Flow dark mode ===== */
@@ -779,11 +788,13 @@
    * 라이브러리의 outline:none 을 특이도로 이긴다. offset 은 위쪽 WD-1040 보통 모드 규칙(노드 4px, 연결선·선택 상자 2px)이 이미 주므로
    * 여기서는 색만 CanvasText 로 바꾼다(링이 StepNode 선택 윤곽 바깥에 놓인다) — 캔버스(.react-flow, overflow:hidden)
    * 가장자리에 붙은 노드는 윤곽 일부가 잘릴 수 있으나 보통 fitView 여백 안이다(방향키·끌기로 가장자리에 붙이면 일부 잘림).
-   * 보기 화면(readOnly)의 .selectable 없는 노드도 위 WD-1040 규칙에 맞춰 같이 둔다. */
+   * 보기 화면(readOnly)의 .selectable 없는 노드도 위 WD-1040 규칙에 맞춰 같이 둔다.
+   * WD-1592: xyflow 컨트롤 버튼(이 브랜치가 넣은 unlayered outline:none, 특이도 (0,3,0))을 특이도 (0,4,0)으로 이겨 고대비 초점 표시를 지킨다. */
   .react-flow .react-flow__node:focus-visible,
   .react-flow .react-flow__node.selectable:focus-visible,
   .react-flow .react-flow__edge:focus-visible,
   .react-flow .react-flow__nodesselection-rect:focus-visible,
+  .react-flow .react-flow__controls .react-flow__controls-button:focus-visible,
   .maplibregl-ctrl-group button:focus-visible,
   .maplibregl-ctrl-attrib-button:focus-visible {
     outline: 2px solid CanvasText;
