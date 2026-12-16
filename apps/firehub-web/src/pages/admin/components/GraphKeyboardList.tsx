@@ -86,7 +86,15 @@ export default function GraphKeyboardList({ label, items, onActivate, 'data-test
       {items.length === 0 ? (
         <p className="px-1 text-sm">표시할 항목이 없습니다.</p>
       ) : (
-        <ul ref={listRef} className="min-h-0 flex-1 space-y-0.5 overflow-y-auto" onKeyDown={handleKeyDown}>
+        // px-1/py-1: overflow 스크롤 박스가 3px 초점 링을 잘리지 않게 받는 여백(리뷰 후속) —
+        // 제목 <p> 의 px-1 과 가로 기준도 같은 선으로 맞는다.
+        // scroll-py-1: 키보드 순회 중 브라우저가 초점 항목을 최소로 스크롤해 가장자리에 붙일 때도
+        // 링이 잘리지 않게 여유를 둔다(command.tsx 가 같은 까닭으로 쓰는 값).
+        <ul
+          ref={listRef}
+          className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-1 py-1 scroll-py-1"
+          onKeyDown={handleKeyDown}
+        >
           {items.map((item, index) =>
             onActivate ? (
               <li key={item.id}>
