@@ -6,6 +6,8 @@ import { toast } from 'sonner';
 import { useUnreadCount } from '../../hooks/queries/useProactiveMessages';
 import { isImeComposing } from '../../hooks/useOverlayEscape';
 import { isChunkLoadError } from '../../lib/chunk-load-error';
+import { FOCUS_RING } from '../../lib/focus-ring';
+import { cn } from '../../lib/utils';
 import type { AIMode } from '../../types/ai';
 import { FloatingIcon, FullscreenIcon, NativeIcon,SideIcon } from './AIChipIcons';
 import { useAI } from './AIProvider';
@@ -122,6 +124,13 @@ function getChipState(ctx: {
  *       미달했다(ocean/sunset primary, warning, destructive 전부).
  *       상태 구분은 배경 농도가 아니라 보더 농도·글로우가 담당하므로 시각적 위계는 유지된다.
  */
+/**
+ * streaming 상태의 글로우(WD-1588). chipStyles(inline style)에 boxShadow 를 두면 Tailwind 초점 링(box-shadow)을
+ * 통째로 덮어 링이 사라진다 — 그래서 글로우는 클래스(--tw-shadow)로 두어 링(--tw-ring-shadow)과 합성한다.
+ * chipStyles 에는 boxShadow 를 넣지 않는다.
+ */
+const STREAMING_GLOW_CLASS = 'shadow-[0_0_12px_color-mix(in_oklch,var(--primary)_20%,transparent)]';
+
 const chipStyles: Record<ChipState, React.CSSProperties> = {
   idle: {
     background: 'color-mix(in oklch, var(--primary) 10%, transparent)',
@@ -134,7 +143,6 @@ const chipStyles: Record<ChipState, React.CSSProperties> = {
     background: 'color-mix(in oklch, var(--primary) 10%, transparent)',
     border: '1px solid color-mix(in oklch, var(--primary) 50%, transparent)',
     color: 'var(--primary)',
-    boxShadow: '0 0 12px color-mix(in oklch, var(--primary) 20%, transparent)',
     backdropFilter: 'blur(12px)',
     WebkitBackdropFilter: 'blur(12px)',
   },
@@ -469,7 +477,8 @@ export function AIStatusChip() {
       >
         <div
           ref={chipRef}
-          className="relative overflow-hidden"
+          // WD-1588: 키보드 초점 3px 링(포인터 클릭엔 안 그림). streaming 글로우는 STREAMING_GLOW_CLASS 참고
+          className={cn('relative overflow-hidden rounded-full', FOCUS_RING, state === 'streaming' && STREAMING_GLOW_CLASS)}
           role="button"
           tabIndex={0}
           onClick={handleClick}
@@ -544,7 +553,8 @@ export function AIStatusChip() {
           ref={bellButtonRef}
           type="button"
           // WD-899: 알림 벨 클릭 영역을 28→32px 로 키운다(최소 32×32, §2.12)
-          className="relative flex items-center justify-center h-8 w-8 rounded-full hover:bg-muted/80 transition-colors"
+          // WD-1588: 키보드 초점 3px 링(기본 1px 윤곽 대신 디자인 시스템 링)
+          className={cn('relative flex items-center justify-center h-8 w-8 rounded-full hover:bg-muted/80 transition-colors', FOCUS_RING)}
           aria-label={unreadCount > 0 ? `안 읽은 AI 인사이트 ${unreadCount}개` : 'AI 인사이트 알림'}
           aria-haspopup="dialog"
           aria-expanded={showNotificationPanel}

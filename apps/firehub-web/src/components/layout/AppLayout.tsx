@@ -34,6 +34,7 @@ import { useNotificationStream } from '../../hooks/useNotificationStream';
 import { useRouteChangeFocus } from '../../hooks/useRouteChangeFocus';
 import { useScrollRestoration } from '../../hooks/useScrollRestoration';
 import { focusMainContent, MAIN_CONTENT_ID } from '../../lib/focus-lost';
+import { FOCUS_RING, FOCUS_RING_INSET } from '../../lib/focus-ring';
 import { cn } from '../../lib/utils';
 import { AIProvider, useAI } from '../ai/AIProvider';
 import { AIStatusChip } from '../ai/AIStatusChip';
@@ -165,6 +166,8 @@ function NavItemLink({
       aria-label={collapsed ? item.label : undefined}
       className={cn(
         'flex items-center rounded-md text-[13px] font-medium transition-colors',
+        // WD-1588: Tab 초점 때 브라우저 기본 1px 윤곽 대신 디자인 시스템 3px 링. 사이드바 스크롤 영역에 바깥 링이 잘리지 않도록 inset
+        FOCUS_RING_INSET,
         active
           ? 'bg-accent text-accent-foreground [&_svg]:text-primary nav-active-indicator'
           : 'text-muted-foreground hover:bg-accent/50 hover:text-accent-foreground hover:scale-[1.02]',
@@ -233,7 +236,13 @@ function NavSection({
   return (
     <Collapsible open={open} onOpenChange={onOpenChange} className="mt-4">
       {/* WD-899: min-h-8 로 그룹 머리글 클릭 영역 높이를 최소 32px 로 보장(§2.12) */}
-      <CollapsibleTrigger className="flex min-h-8 w-full items-center justify-between px-3 py-1.5 text-xs font-semibold tracking-wider text-muted-foreground hover:text-foreground transition-colors cursor-pointer">
+      {/* WD-1588: 3px 초점 링(사이드바 안에서 잘리지 않도록 inset, 링 모서리를 메뉴 링크와 같게 rounded-md) */}
+      <CollapsibleTrigger
+        className={cn(
+          'flex min-h-8 w-full items-center justify-between rounded-md px-3 py-1.5 text-xs font-semibold tracking-wider text-muted-foreground hover:text-foreground transition-colors cursor-pointer',
+          FOCUS_RING_INSET
+        )}
+      >
         <span>{label}</span>
         {open ? (
           <ChevronDown className="h-3 w-3" />
@@ -523,9 +532,10 @@ function AppLayoutInner() {
               ) : (
                 <>
                   {/* WD-899: 브랜드 링크 클릭 영역 높이를 min-h-8 로 최소 32px 보장(§2.12) */}
+                  {/* WD-1588: 3px 초점 링(머리 영역은 px-4 여백이 있어 바깥 링이 잘리지 않는다) */}
                   <Link
                     to="/"
-                    className="flex min-h-8 items-center gap-2 text-base font-semibold"
+                    className={cn('flex min-h-8 items-center gap-2 rounded-md text-base font-semibold', FOCUS_RING)}
                     onClick={handleNavClick}
                   >
                     <BrandLogo className="h-5 w-5 shrink-0" />
