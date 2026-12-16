@@ -61,8 +61,12 @@ function clickInOneAct(...els: HTMLElement[]) {
   });
 }
 
-/** 빈 목록 안내 — 임시 데이터셋 안내가 뒤에 붙으므로 앞부분만 본다 */
+/** 빈 목록 제목 — 임시 안내는 같은 status 안 설명 줄(WD-1579)이라 제목 문구만 본다 */
 const EMPTY = /^데이터셋이 없습니다\./;
+
+/** 임시 데이터셋 안내 문구 — 필터 없음(WD-754) / 필터 걸림(WD-1118). 여러 describe 가 함께 쓴다 */
+const TEMP_HINT = '임시 데이터셋은 「임시 데이터셋 보기」를 켜면 보입니다.';
+const TEMP_HINT_FILTERED = '임시 데이터셋은 결과에 포함되지 않았습니다. 「임시 데이터셋 보기」를 켜면 함께 찾습니다.';
 
 /**
  * 기본 표시 — E2E dataset-list.spec.ts 에서 옮김. 대표 정상 흐름(@wiring)은 E2E 에 남았다.
@@ -584,7 +588,6 @@ describe('데이터셋 목록 — 임시 데이터셋 보기', () => {
   const nonTempNames = ['화재 출동 원본', '월별 출동 집계'];
   const SHOW_TEMP = '임시 데이터셋 보기';
   const ORIGIN_HINT = '출처 필터를 고르면 그 출처의 데이터셋만 보여 이 옵션은 쓰이지 않습니다';
-  const TEMP_HINT = '임시 데이터셋은 「임시 데이터셋 보기」를 켜면 보입니다.';
 
   /** 서버 계약대로 거르는 목록 — originType 우선, 없으면 includeTemp=true 일 때만 TEMP 포함 */
   const serverLike = (rows = all) =>
@@ -755,8 +758,6 @@ describe('데이터셋 목록 — 임시 데이터셋 보기', () => {
 describe('데이터셋 목록 — 필터 결과 0건', () => {
   const EMPTY_CAT = 99;
   const FILTER_ZERO = '조건에 맞는 데이터셋이 없습니다.';
-  const TEMP_HINT = '임시 데이터셋은 「임시 데이터셋 보기」를 켜면 보입니다.';
-  const TEMP_HINT_FILTERED = '임시 데이터셋은 결과에 포함되지 않았습니다. 「임시 데이터셋 보기」를 켜면 함께 찾습니다.';
   const all = [
     createDataset({ id: 21, name: '화재 출동 원본', originType: 'SOURCE', tags: [] }),
     createDataset({ id: 22, name: '월별 출동 집계', originType: 'DERIVED', tags: [] }),
@@ -1280,5 +1281,70 @@ describe('데이터셋 목록 — 조회 실패·범위 밖 페이지 (WD-146)',
     const cell = status.closest('td') as HTMLElement;
     expect(within(cell).queryByRole('button', { name: '다시 시도' })).not.toBeInTheDocument();
     expect(screen.queryByText(EMPTY)).not.toBeInTheDocument();
+  });
+});
+
+/**
+ * 빈 상태 4요소 (WD-1579) — 필터·검색이 없는 0건도 같은 표의 검색 0건처럼 아이콘 + 굵은 제목 + 설명 + 버튼으로 보인다.
+ * 제목 노드에는 「없다」만 있고 임시 안내·기본 설명은 같은 status 안 설명 줄에 따로 있다(exact 로 찾아 두 문구가 섞이지 않음을 보인다).
+ */
+describe('데이터셋 목록 — 빈 상태 4요소 (WD-1579)', () => {
+  const NONE = '데이터셋이 없습니다.';
+  const FILTER_ZERO = '조건에 맞는 데이터셋이 없습니다.';
+  const empty = () => listCapture(() => createPageResponse([]));
+
+  /** 제목·설명을 같은 status 안에서 찾고 그 status 앞(표 칸 안)의 장식 아이콘을 확인한 뒤, 버튼 확인용 표 칸을 돌려준다 */
+  async function expectFourElements(title: string, description: string, iconClass: string) {
+    const titleEl = await findAnnouncedText(title, { exact: true });
+    const descEl = await findAnnouncedText(description, { exact: true });
+    const status = titleEl.closest('[role="status"]') as HTMLElement;
+    expect(status).not.toBeNull();
+    expect(descEl.closest('[role="status"]')).toBe(status);
+    // 제목은 굵은 글씨(font-medium), 설명은 그보다 작은 글씨 — 한 노드에 섞이지 않는다
+    expect(titleEl).toHaveClass('font-medium');
+    expect(titleEl).not.toBe(descEl);
+    const cell = status.closest('td') as HTMLElement;
+    const icon = cell.querySelector('svg[aria-hidden="true"]');
+    expect(icon).not.toBeNull();
+    expect(icon).toHaveClass(iconClass);
+    return cell;
+  }
+
+  it('필터·검색 없음 + 쓰기 권한 → Database 아이콘·제목·임시 안내 설명·「새 데이터셋 만들기」', async () => {
+    renderDatasetList('/data/datasets', [empty().handler], { permissions: DATASET_WRITE_PERMISSIONS });
+
+    const cell = await expectFourElements(NONE, TEMP_HINT, 'lucide-database');
+    expect(within(cell).getByRole('button', { name: '새 데이터셋 만들기' })).toBeInTheDocument();
+  });
+
+  it('?showTemp=1 + 쓰기 권한 → 설명 「새 데이터셋을 만들어 시작하세요.」', async () => {
+    renderDatasetList('/data/datasets?showTemp=1', [empty().handler], { permissions: DATASET_WRITE_PERMISSIONS });
+
+    const cell = await expectFourElements(NONE, '새 데이터셋을 만들어 시작하세요.', 'lucide-database');
+    expect(within(cell).getByRole('button', { name: '새 데이터셋 만들기' })).toBeInTheDocument();
+    expect(screen.queryByText(TEMP_HINT, { exact: false })).not.toBeInTheDocument();
+  });
+
+  it('?showTemp=1 + 쓰기 권한 없음 → 설명 「데이터셋 만들기 권한이 없습니다.」, 「새 데이터셋 만들기」 버튼 없음', async () => {
+    renderDatasetList('/data/datasets?showTemp=1', [empty().handler]);
+
+    await expectFourElements(NONE, '데이터셋 만들기 권한이 없습니다.', 'lucide-database');
+    expect(screen.queryByRole('button', { name: '새 데이터셋 만들기' })).not.toBeInTheDocument();
+  });
+
+  // lucide 는 FilterX 를 funnel-x 이름으로 그려 클래스가 lucide-funnel-x 다
+  it('즐겨찾기 필터 0건 → FilterX 아이콘·「조건에 맞는 데이터셋이 없습니다.」·필터용 임시 안내·「필터 초기화」', async () => {
+    renderDatasetList('/data/datasets?favorite=true', [empty().handler], { permissions: DATASET_WRITE_PERMISSIONS });
+
+    const cell = await expectFourElements(FILTER_ZERO, TEMP_HINT_FILTERED, 'lucide-funnel-x');
+    expect(within(cell).getByRole('button', { name: '필터 초기화' })).toBeInTheDocument();
+  });
+
+  it('출처 필터로 임시 토글이 막힌 필터 0건 → 설명 「다른 조건으로 찾아 보세요.」', async () => {
+    renderDatasetList('/data/datasets?originType=SOURCE', [empty().handler], { permissions: DATASET_WRITE_PERMISSIONS });
+
+    const cell = await expectFourElements(FILTER_ZERO, '다른 조건으로 찾아 보세요.', 'lucide-funnel-x');
+    expect(within(cell).getByRole('button', { name: '필터 초기화' })).toBeInTheDocument();
+    expect(screen.queryByText('임시 데이터셋은', { exact: false })).not.toBeInTheDocument();
   });
 });

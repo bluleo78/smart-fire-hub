@@ -1,4 +1,4 @@
-import { SearchX } from 'lucide-react';
+import { type LucideIcon, SearchX } from 'lucide-react';
 import { type ReactNode, type RefObject, useEffect, useState } from 'react';
 
 import { cn } from '@/lib/utils';
@@ -13,6 +13,9 @@ import { TableCell,TableRow } from './table';
  * 빈 영역이 먼저 보조기술에 전달될 시간을 준다. 화면에는 문구가 처음부터 보인다(지연은 낭독에만).
  */
 export const ANNOUNCE_DELAY_MS = 100;
+
+/** 빈 상태 장식 아이콘 클래스 — 검색 0건 아이콘과 첫 사용 아이콘(WD-1579)이 같은 크기·색이어야 해서 한 곳에 둔다 */
+const EMPTY_ICON_CLASS = 'h-8 w-8 text-muted-foreground/60';
 
 interface DelayedStatusProps {
   children: ReactNode;
@@ -87,6 +90,11 @@ type TableEmptyRowProps = SearchResetProps & {
    */
   description?: string;
   /**
+   * 빈 상태 문구 위에 그릴 아이콘 (WD-1579) — 같은 표의 검색 0건(아이콘 + 굵은 제목 + 안내 + 버튼)과 첫 사용 빈 상태를 같은 모양으로 맞출 때 넘긴다.
+   * 장식이라 aria-hidden 으로 status 밖에 그리고, 넘기면 문구도 굵은 제목 스타일이 된다. 검색 0건 분기에서는 무시하고 검색 아이콘을 그린다.
+   */
+  icon?: LucideIcon;
+  /**
    * 바뀌면 문구가 같아도 다시 낭독한다 — 고정 message 를 쓰면서 0건인 채 검색어만 바뀌는 호출부가 검색어를 넘긴다.
    * (searchKeyword 를 쓰면 문구 자체가 바뀌어 낭독되므로 필요 없다)
    */
@@ -128,7 +136,7 @@ export function SearchNoResult({
 
 /** 검색 0건 아이콘 — SearchNoResult 와 TableEmptyRow 가 공유한다 (WD-1127) */
 function SearchNoResultIcon({ className }: { className?: string }) {
-  return <SearchX className={className ?? 'h-8 w-8 text-muted-foreground/60'} aria-hidden="true" />;
+  return <SearchX className={className ?? EMPTY_ICON_CLASS} aria-hidden="true" />;
 }
 
 /** 검색 0건 문구 — DelayedStatus 안에 둘 내용. 공백 없는 긴 검색어는 [overflow-wrap:anywhere] 가 감는다: flex 열에서는 break-words 가 min-content 폭을 줄이지 못해 좁은 오버레이에서 넘치기 때문이다 (WD-1127) */
@@ -182,6 +190,7 @@ export function ResetButton({
  * - status 는 분기 밖 같은 자리에 하나만 두어, 행이 마운트된 동안 문구가 바뀌면 같은 영역의 변화로 낭독된다.
  * - 버튼·emptyAction·아이콘은 status 밖이고, 문구는 DOM 에 한 벌만 있다(sr-only 중복 없음).
  * - [WD-1242] description 은 status 안(문구 바로 아래)이다 — 안내가 문구와 함께 낭독돼야 해서다. 버튼은 안에 넣지 않는다(지연 갈아 끼우기로 초점이 끊김). 검색 0건에서는 그리지 않는다.
+ * - [WD-1579] icon 을 넘기면 검색 0건과 같은 아이콘(h-8 w-8)·굵은 제목으로 그린다. 아이콘은 status 밖(장식)이고, 검색 0건에서는 무시하며, 넘기지 않으면 이전 DOM 그대로다.
  * - [WD-1012] 내용은 TableVisibleWidthCell 안에 두어 긴 검색어도 보이는 폭 안에서 감기고 「검색 초기화」가 잘리지 않는다(셀 좌우 여백 0).
  */
 export function TableEmptyRow({
@@ -192,12 +201,15 @@ export function TableEmptyRow({
   resetFocusRef,
   emptyAction,
   description,
+  icon,
   announceKey,
 }: TableEmptyRowProps) {
   // 검색어가 있으면 검색 0건 UI, 없으면 기본 빈 상태
   const isSearchEmpty = !!searchKeyword;
   // WD-1242: 안내 줄은 검색 0건이 아닐 때만 — 있으면 문구와 안내 사이 간격(space-y-1)을 검색 0건 분기와 같게 준다
   const hasDescription = !isSearchEmpty && !!description?.trim();
+  // WD-1579: 검색 0건은 검색 아이콘이 우선이라 넘긴 icon 을 쓰지 않는다
+  const EmptyIcon = isSearchEmpty ? undefined : icon;
 
   return (
     <TableRow>
@@ -209,12 +221,13 @@ export function TableEmptyRow({
         {/* 표 안 DOM 구조(아이콘·status·버튼 위치)는 그대로 둔다 — status 는 분기 밖 같은 자리라 검색어 유무가 바뀌어도 같은 요소다(WD-815).
             조각은 표 밖에서 쓰는 SearchNoResult 와 공유한다(WD-1127) */}
         {isSearchEmpty && <SearchNoResultIcon />}
+        {EmptyIcon && <EmptyIcon className={EMPTY_ICON_CLASS} aria-hidden="true" />}
         <DelayedStatus announceKey={announceKey} className={isSearchEmpty || hasDescription ? 'space-y-1' : undefined}>
           {isSearchEmpty ? (
             <SearchNoResultText searchKeyword={searchKeyword} />
           ) : (
             <>
-              <p className="text-sm">{message}</p>
+              <p className={EmptyIcon ? 'text-sm font-medium text-foreground' : 'text-sm'}>{message}</p>
               {hasDescription && <p className="text-xs">{description}</p>}
             </>
           )}

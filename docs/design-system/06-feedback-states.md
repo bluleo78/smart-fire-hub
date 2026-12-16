@@ -101,10 +101,14 @@ function FullPageLoading() {
 ```tsx
 <TableEmptyRow
   colSpan={5}
+  icon={Database}
   message="데이터셋이 없습니다."
+  description="새 데이터셋을 만들어 시작하세요."
   emptyAction={<Button size="sm" onClick={() => navigate("/data/datasets/new")}>새 데이터셋</Button>}
 />
 ```
+
+검색 0건과 같은 표에 있으면 `icon` 을 넘겨 4요소로 맞춘다(WD-1579).
 
 ### 일반 빈 상태 (아이콘 + 메시지 + 액션)
 
