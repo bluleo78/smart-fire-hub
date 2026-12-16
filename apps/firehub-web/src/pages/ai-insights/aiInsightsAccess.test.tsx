@@ -56,6 +56,7 @@ describe('스마트 작업 — 조회 권한 없는 사용자 (WD-137)', () => {
     await expectQueriesSettled(view.queryClient);
     expect(screen.queryByText('스마트 작업을 만들면 생성된 리포트가 여기에 쌓입니다.')).not.toBeInTheDocument();
     expect(screen.queryByText('아직 생성된 리포트가 없습니다.')).not.toBeInTheDocument();
+    expect(screen.queryByText('생성된 리포트가 없습니다.')).not.toBeInTheDocument();
     expect(screen.queryByText('리포트 목록을 불러오지 못했습니다.')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '스마트 작업 만들기' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '스마트 작업 보기' })).not.toBeInTheDocument();
@@ -172,6 +173,7 @@ describe('리포트·실행 이력 — 403 이 아닌 조회 실패 (WD-137)', (
     expect(screen.getByRole('button', { name: '다시 시도' })).toBeInTheDocument();
     expect(screen.queryByText('스마트 작업을 만들면 생성된 리포트가 여기에 쌓입니다.')).not.toBeInTheDocument();
     expect(screen.queryByText('아직 생성된 리포트가 없습니다.')).not.toBeInTheDocument();
+    expect(screen.queryByText('생성된 리포트가 없습니다.')).not.toBeInTheDocument();
     expect(screen.queryByTestId('reports-forbidden')).not.toBeInTheDocument();
     // 실패 시 빈 상태 분기용 작업 조회를 내지 않는다 — 응답은 주되 호출되지 않아야 한다
     await expectNoRequest(jobs.calls);
@@ -342,7 +344,9 @@ describe('스마트 작업 — 쓰기 권한 없는 사용자 (WD-133)', () => {
       http.get(PROACTIVE + '/jobs', () => HttpResponse.json([])),
     ]);
 
-    expect(await screen.findByText('스마트 작업을 만들면 생성된 리포트가 여기에 쌓입니다.')).toBeInTheDocument();
+    expect(await screen.findByText('생성된 리포트가 없습니다.')).toBeInTheDocument();
+    expect(await screen.findByText('스마트 작업 만들기 권한이 없습니다.')).toBeInTheDocument();
+    expect(screen.queryByText('스마트 작업을 만들면 생성된 리포트가 여기에 쌓입니다.')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '스마트 작업 만들기' })).not.toBeInTheDocument();
   });
 });
