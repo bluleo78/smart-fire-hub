@@ -334,8 +334,75 @@ describe('차트 목록 — 「공유됨」 탭 빈 상태 (WD-1215)', () => {
     expect(await screen.findByText('차트가 없습니다.', { exact: true })).toBeInTheDocument();
     expect(screen.queryByText(SHARED_HINT)).not.toBeInTheDocument();
     // 부분 일치·부정 단언은 다른 리전을 잡아도 통과할 수 있어 낭독 글 전체가 문구와 같음을 단언한다
-    const myStatus = screen.getAllByRole('status').find((el) => el.textContent?.includes('차트가 없습니다.'))!;
-    expect(myStatus.textContent?.trim()).toBe('차트가 없습니다.');
+    // WD-1583: 내 차트 빈 상태에 설명이 더해졌으므로 같은 리전의 낭독 글은 제목 + 설명이다
+    const myStatus = screen.getAllByRole('status').find((el) => el.textContent?.trim().startsWith('차트가 없습니다.'))!;
+    expect(myStatus.textContent?.trim()).toBe('차트가 없습니다.새 차트를 만들어 시작하세요.');
+  });
+});
+
+describe('차트 목록 — 첫 사용 빈 상태 4요소 (WD-1583)', () => {
+  const MY_HINT = '새 차트를 만들어 시작하세요.';
+  const SHARED_HINT = '차트를 저장할 때 「공유 차트」를 켜면 여기에 표시됩니다.';
+
+  /** 제목으로 시작하는 빈 상태 라이브 리전 — 「공유된 차트가 없습니다.」도 「차트가 없습니다.」를 품어 부분 일치 대신 앞에서부터 맞춘다 */
+  function findStatus(title: string) {
+    return screen.getAllByRole('status').find((el) => el.textContent?.trim().startsWith(title))!;
+  }
+
+  /**
+   * 리전이 든 빈 상태 셀에 장식 아이콘이 정확히 하나이고 그것이 iconClass 인지 단언한다.
+   * 버튼 안 아이콘(「새 차트 만들기」의 + 등)은 빈 상태 요소가 아니라 뺀다.
+   */
+  function expectSingleEmptyIcon(inside: HTMLElement, iconClass: string) {
+    const cell = inside.closest('[data-slot="table-visible-content"]') as HTMLElement;
+    const icons = Array.from(cell.querySelectorAll('svg[aria-hidden="true"]')).filter((el) => !el.closest('button'));
+    expect(icons).toHaveLength(1);
+    expect(icons[0]).toHaveClass(iconClass);
+  }
+
+  it('내 차트 0건이면 BarChart2 아이콘·굵은 제목·설명이 있고 아이콘·버튼은 status 밖이다', async () => {
+    renderList([listCapture(LIST_API).handler]);
+    const title = await screen.findByText('차트가 없습니다.', { exact: true });
+    const status = findStatus('차트가 없습니다.');
+    expect(status).toHaveTextContent(MY_HINT);
+    expect(title).toHaveClass('font-medium');
+    expect(status.querySelector('svg')).toBeNull();
+    expect(within(status).queryByRole('button')).not.toBeInTheDocument();
+    expectSingleEmptyIcon(status, 'lucide-chart-no-axes-column');
+    expect(screen.getByRole('button', { name: '새 차트 만들기' })).toBeInTheDocument();
+  });
+
+  it('공유됨 0건이면 Share2 아이콘·굵은 제목·공유 안내가 있고 내 차트 설명은 없다', async () => {
+    const { user } = renderList([listCapture(LIST_API).handler]);
+    await user.click(await screen.findByRole('tab', { name: '공유됨' }));
+    const title = await screen.findByText('공유된 차트가 없습니다.', { exact: true });
+    const status = findStatus('공유된 차트가 없습니다.');
+    expect(status).toHaveTextContent(SHARED_HINT);
+    expect(status).not.toHaveTextContent(MY_HINT);
+    expect(title).toHaveClass('font-medium');
+    expect(status.querySelector('svg')).toBeNull();
+    expect(within(status).queryByRole('button')).not.toBeInTheDocument();
+    expectSingleEmptyIcon(status, 'lucide-share-2');
+    expect(screen.getByRole('button', { name: '새 차트 만들기' })).toBeInTheDocument();
+  });
+
+  it('공유됨에서 내 차트로 돌아오면 BarChart2 와 내 차트 설명으로 바뀐다', async () => {
+    const { user } = renderList([listCapture(LIST_API).handler]);
+    await user.click(await screen.findByRole('tab', { name: '공유됨' }));
+    await screen.findByText(SHARED_HINT);
+    await user.click(screen.getByRole('tab', { name: '내 차트' }));
+    await screen.findByText(MY_HINT);
+    expectSingleEmptyIcon(findStatus('차트가 없습니다.'), 'lucide-chart-no-axes-column');
+    expect(screen.queryByText(SHARED_HINT)).not.toBeInTheDocument();
+  });
+
+  it('검색 0건이면 SearchX 하나만 있고 빈 상태 아이콘·설명은 없다', async () => {
+    const { user } = renderList([listCapture(LIST_API).handler]);
+    await screen.findByText(MY_HINT);
+    await user.type(screen.getByPlaceholderText('차트 검색...'), '없는차트');
+    const msg = await screen.findByText('에 대한 결과가 없습니다.');
+    expectSingleEmptyIcon(msg, 'lucide-search-x');
+    expect(screen.queryByText(MY_HINT)).not.toBeInTheDocument();
   });
 });
 
