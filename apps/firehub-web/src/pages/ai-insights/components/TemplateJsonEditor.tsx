@@ -9,6 +9,7 @@ import { useEffect, useRef } from 'react';
 
 import type { TemplateSection } from '@/api/proactive';
 import { Button } from '@/components/ui/button';
+import { editorFocusRing } from '@/lib/codemirror-focus';
 import { SECTION_TYPES, type SectionTypeDefinition } from '@/lib/template-section-types';
 
 interface TemplateJsonEditorProps {
@@ -78,6 +79,8 @@ export function TemplateJsonEditor({ value, onChange, readonly = false, errorMes
         // WD-1552: oneDark 기본 줄번호 색 #7D8799 는 배경 #282c34 에서 AA(4.5:1) 미달이라 #9da5b4(5.65:1)로 덮어쓴다.
         '.cm-lineNumbers .cm-gutterElement': { color: '#9da5b4' },
       }),
+      // WD-1591: 기본 1px 점선 대신 3px --ring 초점 링
+      editorFocusRing,
     ];
 
     if (readonly) {
