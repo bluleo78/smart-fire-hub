@@ -608,6 +608,66 @@ describe('데이터셋 만들기 — GEOMETRY 타입 기본 키 비활성화 (#1
   });
 });
 
+/** WD-1589 — 칼럼 정의 체크박스(기본 키·NULL 허용·인덱스 생성)의 라벨 텍스트를 눌러도 체크가 토글되어야 한다 */
+describe('칼럼 정의 체크박스 라벨 클릭 (WD-1589)', () => {
+  it('기본 키 라벨을 클릭하면 체크가 토글된다', async () => {
+    const { user } = renderCreate();
+    await screen.findByRole('heading', { name: '새 데이터셋' });
+    const pk = screen.getByRole('checkbox', { name: '기본 키' });
+    expect(pk).toHaveAttribute('aria-checked', 'false');
+    await user.click(screen.getByText('기본 키'));
+    expect(pk).toHaveAttribute('aria-checked', 'true');
+    await user.click(screen.getByText('기본 키'));
+    expect(pk).toHaveAttribute('aria-checked', 'false');
+  });
+
+  it('NULL 허용·인덱스 생성 라벨도 클릭하면 토글된다', async () => {
+    const { user } = renderCreate();
+    await screen.findByRole('heading', { name: '새 데이터셋' });
+    const nullable = screen.getByRole('checkbox', { name: 'NULL 허용' });
+    const indexed = screen.getByRole('checkbox', { name: '인덱스 생성' });
+    // 초기값: NULL 허용은 켜짐(true), 인덱스 생성은 꺼짐(false) — 기본 칼럼 정의
+    expect(nullable).toHaveAttribute('aria-checked', 'true');
+    expect(indexed).toHaveAttribute('aria-checked', 'false');
+
+    await user.click(screen.getByText('NULL 허용'));
+    expect(nullable).toHaveAttribute('aria-checked', 'false');
+    await user.click(screen.getByText('인덱스 생성'));
+    expect(indexed).toHaveAttribute('aria-checked', 'true');
+
+    // 한 번 더 눌러 원래 상태로 되돌아오는지도 함께 본다
+    await user.click(screen.getByText('NULL 허용'));
+    expect(nullable).toHaveAttribute('aria-checked', 'true');
+    await user.click(screen.getByText('인덱스 생성'));
+    expect(indexed).toHaveAttribute('aria-checked', 'false');
+  });
+
+  // 비활성 케이스 — GEOMETRY 라벨 클릭이 막혀 있는 체크박스를 켜 버리면 #199 방지가 뚫린다
+  it('GEOMETRY 일 때는 기본 키 라벨을 눌러도 토글되지 않는다', async () => {
+    const { user } = renderCreate();
+    await screen.findByRole('heading', { name: '새 데이터셋' });
+    await chooseColumnType(user, '지오메트리(좌표)');
+    const pk = screen.getByRole('checkbox', { name: '기본 키' });
+    expect(pk).toBeDisabled();
+
+    await user.click(screen.getByText('기본 키'));
+    // 라벨까지 비활성 영역이므로 aria-checked 는 그대로 false 여야 한다
+    expect(pk).toHaveAttribute('aria-checked', 'false');
+  });
+
+  // PK 연동 — 라벨 경로로 켜도 체크박스 직접 클릭과 같은 onCheckedChange(PK 선택 시 NULL 허용 해제)가 탄다
+  it('라벨로 기본 키를 켜면 NULL 허용이 자동 해제된다', async () => {
+    const { user } = renderCreate();
+    await screen.findByRole('heading', { name: '새 데이터셋' });
+    const nullable = screen.getByRole('checkbox', { name: 'NULL 허용' });
+    expect(nullable).toHaveAttribute('aria-checked', 'true');
+
+    await user.click(screen.getByText('기본 키'));
+    expect(screen.getByRole('checkbox', { name: '기본 키' })).toHaveAttribute('aria-checked', 'true');
+    expect(nullable).toHaveAttribute('aria-checked', 'false');
+  });
+});
+
 /** WD-95 — PG 는 식별자를 63바이트에서 자르므로 테이블명은 56자, 칼럼명은 63자까지만 허용하고 넘으면 제출 단계에서 막는다. */
 describe('데이터셋 만들기 — 테이블명·칼럼명 길이 상한 (WD-95)', () => {
   /** prefix 뒤를 'x' 로 채워 정확히 length 자인 이름을 만든다 */

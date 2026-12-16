@@ -12,6 +12,17 @@ import { useDataStoreFeatures } from '../../../hooks/queries/useDataStoreCapabil
 import type { CreateDatasetFormData } from '../../../lib/validations/dataset';
 import { ColumnTypeSelect } from './ColumnTypeSelect';
 
+// WD-1589: 체크박스는 Radix Checkbox.Root(<button>) 고 라벨은 htmlFor 로 그 버튼을 가리키지만,
+// 라벨 클릭을 버튼으로 넘겨주는지(label forwarding)는 엔진·버전에 따라 다르다 — 2026-12-16 실측(happy-dom·Playwright
+// Chromium)에서는 두 화면 엔진 모두 넘겨줬고, 이슈 첨부(a11y-점검.md) 실측에서는 넘겨주지 않았다고 나왔다.
+// 그래서 preventDefault 로 라벨의 기본 동작(자신의 forwarding)을 막고, 우리 .click() 한 번만 남긴다 —
+// 넘겨주는 엔진에서 네이티브 전달과 우리 전달이 겹쳐 두 번 토글되는 것을 막고, 엔진과 무관하게 정확히 한 번 토글되게 하는 장치다.
+// htmlFor 는 그대로 두어 접근 가능한 이름 계산이 유지된다. disabled 인 버튼은 .click() 이 무시된다.
+const forwardLabelClick = (id: string) => (e: React.MouseEvent<HTMLLabelElement>) => {
+  e.preventDefault();
+  document.getElementById(id)?.click();
+};
+
 export function SchemaBuilder() {
   // 저장소 GEOMETRY 지원 여부 — 조회 전·실패 시 지원으로 취급한다. (WD-80)
   // VARCHAR 길이 입력 상한도 저장소를 따른다(WD-636, PG 10000·Tibero 4000) — 검증은 부모 폼의 zod 스키마가 같은 값으로 한다.
@@ -187,6 +198,7 @@ export function SchemaBuilder() {
                   />
                   <Label
                     htmlFor={`columns.${index}.isPrimaryKey`}
+                    onClick={forwardLabelClick(`columns.${index}.isPrimaryKey`)}
                     className="text-sm font-normal cursor-pointer flex items-center gap-1"
                   >
                     <KeyRound className="h-3 w-3" />
@@ -205,6 +217,7 @@ export function SchemaBuilder() {
                   />
                   <Label
                     htmlFor={`columns.${index}.isNullable`}
+                    onClick={forwardLabelClick(`columns.${index}.isNullable`)}
                     className="text-sm font-normal cursor-pointer"
                   >
                     NULL 허용
@@ -221,6 +234,7 @@ export function SchemaBuilder() {
                   />
                   <Label
                     htmlFor={`columns.${index}.isIndexed`}
+                    onClick={forwardLabelClick(`columns.${index}.isIndexed`)}
                     className="text-sm font-normal cursor-pointer"
                   >
                     인덱스 생성
