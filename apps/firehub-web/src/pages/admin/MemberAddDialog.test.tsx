@@ -4,7 +4,7 @@
  * 대표 정상 흐름의 실제 클립보드(@wiring·@platform)·Esc 뒤 트리거 초점 복원(@input)·좁은 화면 알림 위치(@layout)는 E2E 에 남는다.
  * 대화상자는 사용자 목록 화면의 「멤버 추가」 버튼으로 열기 때문에 목록을 올린 채 시험한다.
  */
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { describe, expect, it } from 'vitest';
 
@@ -54,7 +54,12 @@ const conflict = (code: string, message: string, extra: Record<string, unknown> 
  * 사용자 목록을 열고 「멤버 추가」 대화상자를 연다.
  * 기본: ADMIN 호출자·관리 권한·역할 USER/ADMIN·이메일 확인 = 새 계정. opts.handlers 가 앞에 놓여 기본을 덮는다.
  */
-async function openAddMember(opts: { handlers?: RequestHandler[]; auth?: typeof ADMIN_AUTH; permissions?: string[] } = {}) {
+/**
+ * @param opts.doubleClick 대기 없이 트리거를 연달아 두 번 누른다(WD-1595) — 열기 전환이 끝나기 전의 두 번째 클릭을 재현한다.
+ */
+async function openAddMember(
+  opts: { handlers?: RequestHandler[]; auth?: typeof ADMIN_AUTH; permissions?: string[]; doubleClick?: boolean } = {},
+) {
   const view = renderScreen(<UserScreens />, {
     path: '/admin/users',
     auth: opts.auth ?? ADMIN_AUTH,
@@ -71,7 +76,15 @@ async function openAddMember(opts: { handlers?: RequestHandler[]; auth?: typeof 
       permissionsHandler(opts.permissions),
     ],
   });
-  await view.user.click(await screen.findByRole('button', { name: '멤버 추가' }));
+  const trigger = await screen.findByRole('button', { name: '멤버 추가' });
+  if (opts.doubleClick) {
+    act(() => {
+      fireEvent.click(trigger);
+      fireEvent.click(trigger);
+    });
+  } else {
+    await view.user.click(trigger);
+  }
   const dialog = await screen.findByRole('dialog', { name: '멤버 추가' });
   const q = within(dialog);
   return {
@@ -1102,5 +1115,31 @@ describe('멤버 추가 — 리뷰 후속 (WD-779)', () => {
 
     gate.release();
     expect(await within(await screen.findByRole('dialog')).findByRole('heading', { name: '계정을 만들었습니다' })).toBeInTheDocument();
+  });
+});
+
+// 열기를 전환으로 바꾼 뒤에도 동작이 그대로인지 지키는 회귀다 — long task 자체는 happy-dom 이 잴 수 없어
+// e2e/pages/admin/member-add-open-inp.perf.spec.ts(PERF=1) 가 잰다.
+describe('멤버 추가 — 열기 (WD-1595)', () => {
+  it('클릭으로 열면 다이얼로그가 뜨고 이메일 칸에 초점이 가며 역할 목록은 한 번만 읽는다', async () => {
+    // 열기를 전환(startTransition)으로 미뤄도 열린 뒤 동작은 그대로여야 한다 — 열기 때 한 번만 역할 목록을 읽는다.
+    let rolesCalls = 0;
+    const rolesHandler = http.get(`${API}/roles`, () => {
+      rolesCalls += 1;
+      return HttpResponse.json(ROLES);
+    });
+    const v = await openAddMember({ handlers: [rolesHandler] });
+
+    expect(v.dialog).toBeInTheDocument();
+    await waitFor(() => expect(v.email()).toHaveFocus());
+    await settle();
+    expect(rolesCalls).toBe(1);
+  });
+
+  it('열기 직후 트리거를 한 번 더 눌러도 다이얼로그는 하나이고 임시 비밀번호가 정책을 만족한다', async () => {
+    // 대기 없이 연달아 두 번 — 전환이 끝나기 전의 두 번째 클릭이 다이얼로그를 둘로 만들거나 비밀번호를 어그러뜨리지 않는다.
+    const v = await openAddMember({ doubleClick: true });
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    expect(v.password().value).toMatch(PASSWORD_POLICY);
   });
 });
