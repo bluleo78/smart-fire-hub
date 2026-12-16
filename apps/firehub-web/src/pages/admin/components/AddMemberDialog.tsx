@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import axios from 'axios';
 import { AlertTriangle, CheckCircle2, Copy, Info, Loader2, Plus, RefreshCw } from 'lucide-react';
 import type { FocusEvent } from 'react';
-import { useEffect, useRef, useState } from 'react';
+import { startTransition, useEffect, useRef, useState } from 'react';
 import { Controller, useForm } from 'react-hook-form';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -308,7 +308,10 @@ export function AddMemberDialog({ canAssignRoles, canReadRoles }: { canAssignRol
     cancelCheckRef.current?.();
     cancelCheckRef.current = null;
     setCheckingOnSubmit(false);
-    setOpen(next);
+    // 열기 클릭은 이산 이벤트라 React 가 핸들러 안에서 다이얼로그 전체를 동기 렌더·커밋해 CPU 4x 에서 50~74ms long task 가 클릭과 겹쳤다(WD-1595).
+    // 열기만 전환으로 미뤄 렌더를 양보 조각으로 나눈다. 닫기는 제출 잠금·세션 무효화(WD-771·779)가 닫힘 직후 상태에 기대므로 동기 유지.
+    if (next) startTransition(() => setOpen(true));
+    else setOpen(false);
     setCreated(null);
     setSuspendedUserId(null);
     setLookup(null);
