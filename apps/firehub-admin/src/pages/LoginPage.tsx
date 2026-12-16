@@ -95,6 +95,9 @@ export default function LoginPage() {
                   autoCorrect="off"
                   spellCheck={false}
                   disabled={isSubmitting}
+                  // 오류 문구와의 aria 연결은 화면이 만든다(admin 공통 규칙) — FormField 는 error(=errors.x?.message) 가 truthy 일 때만 오류 노드를 그리므로, 노드가 그려질 때만 `${htmlFor}-error` 를 가리키고 없을 때는 속성 자체를 긋지 않는다(WD-1576).
+                  aria-invalid={errors.username?.message ? true : undefined}
+                  aria-describedby={errors.username?.message ? 'username-error' : undefined}
                   {...register('username')}
                 />
               </FormField>
@@ -104,6 +107,8 @@ export default function LoginPage() {
                   id="password"
                   autoComplete="current-password"
                   disabled={isSubmitting}
+                  aria-invalid={errors.password?.message ? true : undefined}
+                  aria-describedby={errors.password?.message ? 'password-error' : undefined}
                   {...register('password')}
                 />
               </FormField>
