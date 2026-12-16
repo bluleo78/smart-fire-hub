@@ -1026,3 +1026,30 @@ describe('홈 — 최근 사용 카드의 말줄임 이름은 전체 이름을 t
     }
   });
 });
+
+describe('홈 — 「전체 보기」·「만들기」 링크 초점 링 (WD-1588)', () => {
+  const RING = ['outline-none', 'focus-visible:ring-[3px]', 'focus-visible:ring-ring', 'rounded-md'];
+
+  it('「전체 보기」 링크에 3px 초점 링 클래스가 있다', async () => {
+    renderHome({
+      over: {
+        dashboards: createPageResponse([createDashboardListItem({ id: 1, name: '대시보드A' })], { size: 5 }),
+        datasets: createPageResponse([createDataset({ id: 1, name: '데이터셋A' })], { size: 5 }),
+      },
+    });
+    const links = await screen.findAllByRole('link', { name: '전체 보기' });
+    expect(links.length).toBeGreaterThan(0);
+    for (const l of links) expect(l).toHaveClass(...RING);
+  });
+
+  it('빈 목록의 「만들기」 링크에도 3px 초점 링 클래스가 있다', async () => {
+    renderHome({
+      over: {
+        dashboards: createPageResponse([], { size: 5 }),
+        datasets: createPageResponse([], { size: 5 }),
+      },
+    });
+    const links = await screen.findAllByRole('link', { name: '만들기' });
+    for (const l of links) expect(l).toHaveClass(...RING);
+  });
+});

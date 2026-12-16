@@ -94,3 +94,35 @@ describe('사이드바 그룹 머리글 (WD-899)', () => {
     expect(header).toHaveAttribute('data-state', 'open');
   });
 });
+
+describe('사이드바 초점 링 (WD-1588)', () => {
+  /** 디자인 시스템 3px 링 클래스(알파 수식자 없음) */
+  const RING = ['outline-none', 'focus-visible:ring-[3px]', 'focus-visible:ring-ring'];
+
+  it('펼친 상태: 메뉴 링크·섹션 토글은 안쪽(inset) 3px 링, 로고 링크는 바깥 3px 링 + rounded-md', async () => {
+    localStorage.setItem('sidebar-collapsed', 'false');
+    renderPage('/');
+    await screen.findByRole('button', { name: '사이드바 접기' }, { timeout: PAGE_LOAD_TIMEOUT });
+    const aside = document.querySelector('aside') as HTMLElement;
+
+    const navLink = within(sideNav()).getByRole('link', { name: '데이터셋' });
+    expect(navLink).toHaveClass(...RING, 'focus-visible:ring-inset');
+
+    const toggle = within(aside).getAllByRole('button').find((b) => (b.textContent ?? '').includes('분석')) as HTMLElement;
+    expect(toggle).toBeDefined();
+    expect(toggle).toHaveClass(...RING, 'focus-visible:ring-inset');
+
+    const logo = Array.from(aside.querySelectorAll('a[href="/"]')).find((a) => !sideNav().contains(a)) as HTMLElement;
+    expect(logo).toBeDefined();
+    expect(logo).toHaveClass(...RING, 'rounded-md');
+    expect(logo).not.toHaveClass('focus-visible:ring-inset');
+  });
+
+  it('접힌 상태: 아이콘 링크도 같은 안쪽 3px 링', async () => {
+    localStorage.setItem('sidebar-collapsed', 'true');
+    renderPage('/');
+    await screen.findByRole('button', { name: '메뉴 펼치기' }, { timeout: PAGE_LOAD_TIMEOUT });
+    const link = within(sideNav()).getByRole('link', { name: '데이터셋' });
+    expect(link).toHaveClass(...RING, 'focus-visible:ring-inset');
+  });
+});

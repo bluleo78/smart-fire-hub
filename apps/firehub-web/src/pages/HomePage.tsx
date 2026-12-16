@@ -32,6 +32,7 @@ import { useDatasetPermissions, useDatasets } from '../hooks/queries/useDatasets
 import { usePipelinePermissions } from '../hooks/queries/usePipelines';
 import { useAuth } from '../hooks/useAuth';
 import { isFocusDropped } from '../lib/focus-lost';
+import { FOCUS_RING } from '../lib/focus-ring';
 import { getOriginTypeLabel, getStatusBadgeVariant, getStatusLabel, getStorageTypeLabel, timeAgo } from '../lib/formatters';
 import { cn } from '../lib/utils';
 import { ActivityFeedCard } from './home/ActivityFeedCard';
@@ -55,7 +56,8 @@ const HEALTH_METRIC_BUTTON_CLASS =
  * 머리줄이 줄바꿈되면 링크 박스가 윗줄 제목 위로 6px 파고드므로, 머리줄 행 간격(gap-y)을 같은 6px(gap-y-1.5)로 둬
  * 겹침을 없앤다 — 한 줄일 때는 행 간격이 쓰이지 않아 머리줄 높이는 그대로다.
  */
-const HOME_LINK_HIT_AREA = 'inline-flex min-h-8 min-w-8 items-center justify-center -my-1.5';
+// WD-1588: Tab 초점 때 브라우저 기본 1px 윤곽 대신 디자인 시스템 3px 링(rounded-md 로 링 모서리를 둥글게)
+const HOME_LINK_HIT_AREA = `inline-flex min-h-8 min-w-8 items-center justify-center -my-1.5 rounded-md ${FOCUS_RING}`;
 
 
 /**
