@@ -6,7 +6,6 @@ import { toast } from 'sonner';
 
 import { PageHeading } from '../../components/PageHeading';
 import { PendingSubmitButton } from '../../components/PendingSubmitButton';
-import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
 import { Card } from '../../components/ui/card';
 import { FormField } from '../../components/ui/form-field';
@@ -23,9 +22,38 @@ import type { CreateDatasetFormData } from '../../lib/validations/dataset';
 import { createDatasetSchema, makeCreateDatasetSchema } from '../../lib/validations/dataset';
 import { MAX_DESCRIPTION_LENGTH } from '../../lib/validations/description';
 import { SchemaBuilder } from './components/SchemaBuilder';
+import { SegmentedRadioGroup } from './components/SegmentedRadioGroup';
 
 /** 만든 뒤 남았을 때의 「상세 보기」 안내 토스트 id (WD-1174 리뷰 후속) — 다시 띄우면 하나로 바꾸고, 화면을 떠나면 닫는다. */
 const CREATED_NOTICE_TOAST_ID = 'dataset-create-created-notice';
+
+/** 빈 칼럼 한 줄 (WD-1580) — 처음 기본값과, 문서·파일에서 테이블로 돌아올 때 보관본이 없을 때의 되살림이 함께 쓴다. */
+function blankColumn(): CreateDatasetFormData['columns'][number] {
+  return {
+    columnName: '',
+    displayName: '',
+    dataType: 'TEXT',
+    isNullable: true,
+    isIndexed: false,
+    isPrimaryKey: false,
+    description: '',
+    // VARCHAR → 다른 타입 전환 시 SchemaBuilder 가 maxLength 를 undefined 로 되돌린다 (WD-577).
+    maxLength: undefined,
+  };
+}
+
+/** 테이블 입력의 빈 값 (WD-1580) — 보관본이 없을 때 되살림과 미저장 판정 기준선이 같은 값을 쓴다. */
+function emptyTableInput(): { tableName: string; columns: CreateDatasetFormData['columns'] } {
+  return { tableName: '', columns: [blankColumn()] };
+}
+
+/**
+ * 문서·파일의 자동 테이블명 (WD-1580) — 동적 테이블이 없어 백엔드 규칙([a-z][a-z0-9_]*)을 만족하는 메타 식별자를 만든다.
+ * 처음 기본값과 유형 전환이 함께 쓴다.
+ */
+function autoTableName(storage: 'DOCUMENT' | 'FILE'): string {
+  return `${storage === 'FILE' ? 'file' : 'doc'}_${Date.now()}`;
+}
 
 export default function DatasetCreatePage() {
   const { data: categoriesData } = useCategories();
@@ -33,8 +61,8 @@ export default function DatasetCreatePage() {
 
   const categories = categoriesData || [];
 
-  // 유형은 더 이상 폼에서 선택하지 않고 URL 쿼리(생성 유형 선택 모달에서 전달)로 고정한다.
-  const [searchParams] = useSearchParams();
+  // 유형·출처의 원천은 URL 쿼리다(생성 유형 선택 모달에서 전달, WD-1580 부터 폼의 분할 버튼으로 바꾸면 replace 로 고친다).
+  const [searchParams, setSearchParams] = useSearchParams();
   const storageType = (() => {
     const s = searchParams.get('storageType');
     return s === 'DOCUMENT' || s === 'FILE' ? s : 'TABLE';
@@ -44,7 +72,7 @@ export default function DatasetCreatePage() {
     const o = searchParams.get('originType');
     return o === 'DERIVED' ? o : 'SOURCE';
   })() as 'SOURCE' | 'DERIVED';
-  // DOCUMENT/FILE 유형 여부 — 칼럼·테이블명 UI 토글에 사용 (URL에서 파생되므로 폼 watch 불필요)
+  // DOCUMENT/FILE 유형 여부 — 칼럼·테이블명 UI 토글에 사용 (URL에서 파생되며, 유형을 바꾸면 URL 이 먼저 바뀐다)
   const isDocument = storageType === 'DOCUMENT';
   const isFile = storageType === 'FILE';
   // 동적 테이블/컬럼이 없는 스키마리스 유형 통합 플래그
@@ -57,27 +85,13 @@ export default function DatasetCreatePage() {
   // 기본값은 한 번만 만든다 (WD-642) — tableName 에 Date.now() 가 들어가 렌더마다 새로 만들면 매번 값이 달라진다.
   const [defaultValues] = useState<CreateDatasetFormData>(() => ({
     name: '',
-    // DOCUMENT/FILE은 동적 테이블/컬럼이 없어 tableName을 규칙([a-z][a-z0-9_]*) 만족하는 메타 식별자로 자동 생성
-    tableName: isFile ? `file_${Date.now()}` : isDocument ? `doc_${Date.now()}` : '',
+    // DOCUMENT/FILE은 동적 테이블/컬럼이 없어 tableName을 메타 식별자로 자동 생성
+    tableName: storageType === 'TABLE' ? '' : autoTableName(storageType),
     description: '',
     categoryId: undefined,
     storageType,
     originType,
-    columns: isSchemaless
-      ? []
-      : [
-          {
-            columnName: '',
-            displayName: '',
-            dataType: 'TEXT',
-            isNullable: true,
-            isIndexed: false,
-            isPrimaryKey: false,
-            description: '',
-            // VARCHAR → 다른 타입 전환 시 SchemaBuilder 가 maxLength 를 undefined 로 되돌린다 (WD-577).
-            maxLength: undefined,
-          },
-        ],
+    columns: isSchemaless ? [] : [blankColumn()],
   }));
 
   const form = useForm<CreateDatasetFormData>({
@@ -158,7 +172,70 @@ export default function DatasetCreatePage() {
   // 미저장 입력 판정 (WD-642) — 가드가 물을 때만 현재 값을 기본값과 직접 비교한다(useRhfDirtyReader 참고).
   // shouldDirty 를 빠뜨린 setValue 도 잡히고, URL 쿼리(storageType/originType)로 정해진 초기값만으로는 dirty 가 되지 않는다.
   // (WD-676) 저장값 기준선은 훅이 갖는다 — 저장 뒤 폼 초기화는 form.reset 대신 resetToSaved 로 해야 기준선이 함께 바뀐다.
-  const { readIsDirty, resetToSaved } = useRhfDirtyReader(form);
+  // (WD-1580) 유형 전환은 입력이 아니므로 비교 전에 유형을 빼고, 문서·파일 쪽 값(자동 테이블명·빈 칼럼)은 테이블 보관본(없으면 기본값)으로 바꿔 본다.
+  // 그래야 문서로 열어 테이블로 바꿔도 입력이 없으면 dirty 가 아니고, 이름 등 실제 입력이 있으면 dirty 다.
+  // 보관함에는 출처도 넣는다(WD-1580 리뷰) — 문서·파일은 출처가 원본으로 고정되므로, 테이블로 돌아올 때 앞서 고른 「파생」을 되살린다.
+  const tableStashRef = useRef<{
+    tableName: string;
+    columns: CreateDatasetFormData['columns'];
+    originType: 'SOURCE' | 'DERIVED';
+  } | null>(null);
+  const { readIsDirty, resetToSaved } = useRhfDirtyReader<CreateDatasetFormData>(form, {
+    project: (v, { baseline }) => {
+      const rest: Partial<CreateDatasetFormData> = { ...v };
+      delete rest.storageType;
+      delete rest.originType;
+      const s = v.storageType;
+      if (s === 'DOCUMENT' || s === 'FILE') {
+        // 기준선(문서·파일로 연 처음 값)은 보관함과 무관하게 늘 테이블 기본값 — 보관된 테이블 입력은 미저장 입력이므로 기준선에 섞지 않는다 (WD-1580)
+        const t = (!baseline && tableStashRef.current) || emptyTableInput();
+        return { ...rest, tableName: t.tableName, columns: t.columns };
+      }
+      return rest;
+    },
+  });
+
+  // 저장 방식·출처 바꾸기 (WD-1580) — 입력을 잃지 않고 그 자리에서 유형을 고친다.
+  // 테이블→문서·파일은 테이블명·칼럼을 보관했다 되살리고, 숨는 칼럼 오류는 지워 저장을 막지 않게 한다.
+  const changeType = (nextStorage: 'TABLE' | 'DOCUMENT' | 'FILE', nextOrigin: 'SOURCE' | 'DERIVED') => {
+    // 문서·파일은 출처가 항상 원본이다. 문서·파일 → 테이블이면 보관해 둔 출처를 되살린다 (WD-1580 리뷰)
+    const restoringTable = nextStorage === 'TABLE' && storageType !== 'TABLE';
+    const origin =
+      nextStorage !== 'TABLE' ? 'SOURCE' : restoringTable ? (tableStashRef.current?.originType ?? nextOrigin) : nextOrigin;
+    if (nextStorage === storageType && origin === originType) return;
+    if (nextStorage !== storageType) {
+      if (nextStorage === 'TABLE') {
+        const t = tableStashRef.current ?? emptyTableInput();
+        form.setValue('tableName', t.tableName);
+        form.setValue('columns', t.columns);
+        // 중복 검사 debounce 를 되살린 이름으로 바로 맞춘다 (WD-1580 리뷰) — 400ms 동안 자동 식별자(doc_…)로 판정된 결과가 만들기 버튼을 열어 두지 않게.
+        setDebouncedTableName(t.tableName.trim());
+      } else {
+        if (storageType === 'TABLE') {
+          tableStashRef.current = {
+            tableName: form.getValues('tableName'),
+            columns: form.getValues('columns'),
+            originType,
+          };
+          form.setValue('columns', []);
+        }
+        form.setValue('tableName', autoTableName(nextStorage));
+      }
+    }
+    form.setValue('storageType', nextStorage);
+    form.setValue('originType', origin);
+    // 숨겨질 칸(또는 되살린 칸)의 이전 검증 오류가 남아 저장을 막지 않게 한다
+    form.clearErrors(['tableName', 'columns']);
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.set('storageType', nextStorage);
+        next.set('originType', origin);
+        return next;
+      },
+      { replace: true },
+    );
+  };
 
   // 미저장 입력 이탈 가드 (WD-577) — 이름·테이블명·설명·카테고리 입력이나 칼럼 추가·삭제·편집이 있으면
   // 사이드바 링크·브라우저 뒤로가기·새로고침/탭 닫기·취소 버튼에서 확인 다이얼로그를 띄운다.
@@ -274,6 +351,8 @@ export default function DatasetCreatePage() {
       const detailPath = `/data/datasets/${result.data.id}`;
       createdRef.current = { detailPath, formPathname: submitPathname, goOnStay: isDialogOpen() };
       // 저장한 값으로 폼을 초기화해 dirty 를 끈다 (WD-577) — 이제 잃을 입력이 없다. 기준선도 함께 바꾼다 (WD-676).
+      // (WD-1580 리뷰) 문서·파일로 저장했으면 보관한 테이블 입력도 더는 잃을 입력이 아니다 — 비우지 않으면 미저장 판정이 그것을 dirty 로 봐 상세 이동에 확인창이 뜬다.
+      tableStashRef.current = null;
       resetToSaved(data);
       // 상세로 이동한다. 이탈 확인창이 떠 있으면 끌고 가지 않고 사용자의 선택을 기다린다 (WD-642, WD-662) —
       // 「이탈」이면 가려던 곳으로(WD-577 의 "이탈 선택 → 상세로 가지 않음"과 같다), 「취소」면 handleStay 가 만든 데이터셋 상세로 보낸다.
@@ -421,7 +500,7 @@ export default function DatasetCreatePage() {
                 />
               </FormField>
 
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 {/* 카테고리는 사용자 정의로 늘어날 수 있어 검색 가능한 SearchableSelect로 대체 (#104) */}
                 <FormField label="카테고리" htmlFor="categoryId">
                   <SearchableSelect
@@ -444,13 +523,28 @@ export default function DatasetCreatePage() {
                   />
                 </FormField>
 
-                {/* 유형은 생성 유형 선택 모달에서 정해 URL로 고정되므로 폼에서 변경 불가 — 읽기 전용으로 표시 */}
-                <FormField label="데이터셋 유형" htmlFor="datasetTypeDisplay">
-                  <div id="datasetTypeDisplay" className="flex items-center gap-2 h-9">
-                    <Badge variant="secondary">{getStorageTypeLabel(storageType)}</Badge>
-                    <Badge variant="secondary">{getOriginTypeLabel(originType)}</Badge>
-                  </div>
+                {/* 저장 방식·출처는 선택 창과 같은 말의 분할 버튼으로 바로 바꾼다 (WD-1580) — 출처는 테이블만 고른다 */}
+                <FormField label="저장 방식">
+                  {/* 라디오 그룹 루트는 div 라 label 의 for 대상이 될 수 없다 — 이름은 aria-label 이 맡는다 (WD-1580 리뷰) */}
+                  <SegmentedRadioGroup
+                    aria-label="저장 방식"
+                    className="w-full sm:w-auto"
+                    value={storageType}
+                    onValueChange={(v) => changeType(v, originType)}
+                    options={(['TABLE', 'DOCUMENT', 'FILE'] as const).map((v) => ({ value: v, label: getStorageTypeLabel(v) }))}
+                  />
                 </FormField>
+                {!isSchemaless && (
+                  <FormField label="출처">
+                    <SegmentedRadioGroup
+                      aria-label="출처"
+                      className="w-full sm:w-auto"
+                      value={originType}
+                      onValueChange={(v) => changeType(storageType, v)}
+                      options={(['SOURCE', 'DERIVED'] as const).map((v) => ({ value: v, label: getOriginTypeLabel(v) }))}
+                    />
+                  </FormField>
+                )}
               </div>
             </div>
           </Card>
@@ -478,7 +572,7 @@ export default function DatasetCreatePage() {
              */}
             <PendingSubmitButton
               pending={form.formState.isSubmitting}
-              disabled={isNameDuplicate || isTableNameDuplicate}
+              disabled={isNameDuplicate || (!isSchemaless && isTableNameDuplicate)}
             >
               {form.formState.isSubmitting ? '만드는 중...' : '만들기'}
             </PendingSubmitButton>

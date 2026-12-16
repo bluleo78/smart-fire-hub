@@ -76,10 +76,9 @@ test.describe('데이터셋 생성 — 2단계 유형 선택 모달 플로우', 
 
       // 테이블 유형이므로 칼럼 정의 카드가 표시된다
       await expect(page.getByRole('heading', { name: '칼럼 정의' })).toBeVisible();
-      // 유형 표시 영역에 "테이블"·"원본" 두 배지가 노출된다
-      const typeDisplay = page.getByText('데이터셋 유형').locator('..');
-      await expect(typeDisplay.getByText('테이블', { exact: true })).toBeVisible();
-      await expect(typeDisplay.getByText('원본', { exact: true })).toBeVisible();
+      // 「저장 방식」·「출처」 분할 버튼에 "테이블"·"원본" 이 선택돼 보인다 (WD-1580)
+      await expect(page.getByRole('radiogroup', { name: '저장 방식' }).getByRole('radio', { name: '테이블' })).toBeChecked();
+      await expect(page.getByRole('radiogroup', { name: '출처' }).getByRole('radio', { name: '원본' })).toBeChecked();
 
       // 폼 입력 — 모킹된 5개 데이터셋과 충돌하지 않는 이름/테이블명 사용
       await page.getByLabel('데이터셋 이름').fill('신규 테이블셋');
