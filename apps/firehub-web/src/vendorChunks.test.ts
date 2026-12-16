@@ -16,6 +16,8 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
 import { afterAll, describe, expect, it } from 'vitest'
 
+import { PROSE_SIBLING_TARGETS } from './vite-plugins/prose-sibling-selectors'
+
 const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 /** 운영 빌드 한 번 — 수십 초까지 걸릴 수 있다 */
 const BUILD_TIMEOUT = 180_000
@@ -123,12 +125,13 @@ describe('운영 빌드 vendor 청크', { timeout: BUILD_TIMEOUT }, () => {
   })
 
   // WD-1561: prose-sibling-selectors 플러그인이 운영 CSS 의 typography 형제 규칙(:where(h2 + *))을
-  // :where(h2 + :not(body > *)) 로 바꿨는지 실제 산출물로 지킨다 — typography 버전이 올라 선택자 꼴이 바뀌거나
+  // :where(h2 + :where(p,blockquote,…)) 꼴(블록 태그 목록)로 바꿨는지 실제 산출물로 지킨다 — typography 버전이 올라 선택자 꼴이 바뀌거나
   // 플러그인 순서가 바뀌어 조용히 빠지면(대화상자 열기 때 body 전체 형제 무효화가 되살아남) 여기서 깨진다.
-  it('운영 CSS 의 typography 형제 규칙은 body 자식을 겨누지 않는다 (WD-1561)', async () => {
+  it('운영 CSS 의 typography 형제 규칙은 대상을 블록 태그 목록으로 좁힌다 (WD-1561·WD-1594)', async () => {
     const { cssFiles, read } = await buildOnce()
     const css = cssFiles.map((f) => read(f)).join('\n')
-    expect(css).toMatch(/\.prose :where\(h2 ?\+ ?:not\(body ?> ?\*\)\)/)
+    expect(css).toMatch(new RegExp(String.raw`\.prose :where\(h2 ?\+ ?:where\(${PROSE_SIBLING_TARGETS}\)\)`))
+    expect(css).not.toContain(':not(body')
     expect(css).not.toMatch(/\.prose(?:-[\w-]+)? :where\([^()]*\+ ?\*\)/)
   })
 
