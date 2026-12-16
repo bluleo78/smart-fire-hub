@@ -8,6 +8,7 @@
  *  - pipeline-detail-permissions.spec.ts 의 목록·/pipelines/new 쪽(WD-219 — 추가·삭제 버튼, 쓰기 권한 없는 직접 진입). 상세 쪽은 PipelineEditorPage.run-permissions.test.tsx
  * 폭·기하·포커스·실제 새 탭·캔버스는 happy-dom 이 재지 못해 E2E 에 판정 태그로 남겼다.
  */
+import { onlineManager } from '@tanstack/react-query';
 import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -28,6 +29,7 @@ import {
   expectQueriesSettled,
   findToast,
   middleClick,
+  PIPELINE_PERMISSIONS,
   renderPipeline,
 } from './pipelineTest.test-helpers';
 
@@ -173,6 +175,102 @@ describe('파이프라인 목록 — 렌더링·상태 (pipeline-list.spec)', ()
     expect(screen.queryByRole('button', { name: '다시 시도' })).toBeNull();
     await expectNoRequest(() => list.calls.slice(1));
     expect(list.calls).toHaveLength(1);
+  });
+});
+
+describe('파이프라인 목록 — 첫 사용 빈 상태 4요소 (WD-1585)', () => {
+  const WRITE_HINT = '새 파이프라인을 만들어 시작하세요.';
+  const NO_WRITE_HINT = '파이프라인 만들기 권한이 없습니다.';
+
+  /** 빈 상태 제목을 담은 라이브 리전(role=status) */
+  async function findEmptyStatus() {
+    const title = await screen.findByText('파이프라인이 없습니다.', { exact: true });
+    return { title, status: title.closest('[role="status"]') as HTMLElement };
+  }
+
+  /** 빈 셀 안의 장식 아이콘 중 링크·버튼 밖의 것(= 빈 상태 아이콘) */
+  function emptyIcons(inside: HTMLElement) {
+    const cell = inside.closest('[data-slot="table-visible-content"]') as HTMLElement;
+    return Array.from(cell.querySelectorAll('svg[aria-hidden="true"]')).filter((el) => !el.closest('a, button'));
+  }
+
+  afterEach(() => {
+    // 오프라인 시험이 다른 시험에 새지 않게 항상 온라인으로 되돌린다
+    onlineManager.setOnline(true);
+  });
+
+  it('쓰기 권한이 있으면 GitBranch 아이콘·굵은 제목·설명이 있고 아이콘·버튼은 status 밖이다', async () => {
+    const { queryClient } = renderList([listOf([])]);
+    await findEmptyStatus();
+    // 권한 응답이 목록보다 늦으면 설명이 잠깐 「권한 없음」일 수 있어, 쿼리가 끝난 뒤 리전을 다시 찾아 단언한다(지연 리전 교체로 떨어진 노드도 피함)
+    await expectQueriesSettled(queryClient);
+    const { title, status } = await findEmptyStatus();
+    expect(title).toHaveClass('font-medium');
+    expect(status.textContent?.trim()).toBe('파이프라인이 없습니다.' + WRITE_HINT);
+    expect(status.querySelector('svg')).toBeNull();
+    expect(within(status).queryByRole('link')).toBeNull();
+    const icons = emptyIcons(status);
+    expect(icons).toHaveLength(1);
+    expect(icons[0]).toHaveClass('lucide-git-branch');
+    const emptyRow = title.closest('tr') as HTMLElement;
+    expect(within(emptyRow).getByRole('link', { name: '새 파이프라인 만들기' })).toBeInTheDocument();
+  });
+
+  it('쓰기 권한이 없으면 같은 아이콘·제목과 권한 안내 설명이 있고 버튼은 없다', async () => {
+    const { queryClient } = renderList([listOf([])], { permissions: ['pipeline:read'] });
+    await findEmptyStatus();
+    await expectQueriesSettled(queryClient);
+    const { status } = await findEmptyStatus();
+    expect(status.textContent?.trim()).toBe('파이프라인이 없습니다.' + NO_WRITE_HINT);
+    const icons = emptyIcons(status);
+    expect(icons).toHaveLength(1);
+    expect(icons[0]).toHaveClass('lucide-git-branch');
+    expect(screen.queryByRole('link', { name: '새 파이프라인 만들기' })).toBeNull();
+  });
+
+  it('권한 응답을 기다리는 동안에는 「권한 없음」 설명을 보이지 않고, 받은 뒤 쓰기 안내로 바뀐다 (WD-1585 리뷰 후속)', async () => {
+    // 목록은 바로 오고 권한은 시험이 풀 때까지 붙잡는다 — 권한을 모르는 동안 「권한 없음」을 단정하면 권한 있는 사용자에게 틀린 낭독이 나간다
+    const permissionsGate = createGate();
+    renderList([
+      http.get(API + '/auth/me/permissions', async () => {
+        await permissionsGate.promise;
+        return HttpResponse.json(PIPELINE_PERMISSIONS);
+      }),
+      listOf([]),
+    ]);
+    try {
+      const { status } = await findEmptyStatus();
+      expect(status.textContent?.trim()).toBe('파이프라인이 없습니다.');
+      expect(screen.queryByText(NO_WRITE_HINT)).toBeNull();
+    } finally {
+      permissionsGate.release();
+    }
+    expect(await screen.findByText(WRITE_HINT)).toBeInTheDocument();
+    expect(screen.queryByText(NO_WRITE_HINT)).toBeNull();
+  });
+
+  it('권한 조회가 실패하면(모름) 「권한 없음」이라 단정하지 않는다 (WD-1585 리뷰 후속, WD-1337)', async () => {
+    const { queryClient } = renderList([
+      http.get(API + '/auth/me/permissions', () => HttpResponse.json({ message: '서버 오류' }, { status: 500 })),
+      listOf([]),
+    ]);
+    await findEmptyStatus();
+    await expectQueriesSettled(queryClient);
+    const { status } = await findEmptyStatus();
+    expect(status.textContent?.trim()).toBe('파이프라인이 없습니다.');
+    expect(screen.queryByText(NO_WRITE_HINT)).toBeNull();
+    expect(screen.queryByText(WRITE_HINT)).toBeNull();
+  });
+
+  it('오프라인 대기 행에는 아이콘·설명이 없다', async () => {
+    onlineManager.setOnline(false);
+    renderList([listOf([])]);
+    const msg = await screen.findByText(/인터넷 연결이 없어/);
+    const cell = msg.closest('[data-slot="table-visible-content"]') as HTMLElement;
+    expect(cell.querySelector('.lucide-git-branch')).toBeNull();
+    expect(screen.queryByText(WRITE_HINT)).toBeNull();
+    expect(screen.queryByText(NO_WRITE_HINT)).toBeNull();
+    expect(screen.queryByText('파이프라인이 없습니다.', { exact: true })).toBeNull();
   });
 });
 
