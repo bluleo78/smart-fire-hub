@@ -99,13 +99,24 @@ export function VectorStoreFields({ submitted = false }: { submitted?: boolean }
         <div className="space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-[1fr_140px]">
             <FormField label="Qdrant 호스트" htmlFor="vector-store-host" error={fieldErrors?.host?.message}>
-              <Input id="vector-store-host" className="font-mono" {...register('vectorStore.host')} />
+              <Input
+                id="vector-store-host"
+                className="font-mono"
+                // 오류 문구와의 aria 연결은 화면이 만든다(admin 공통 규칙) — FormField 는 error(=errors.x?.message) 가 truthy 일 때만 오류 노드를 그리므로, 노드가 그려질 때만 `${htmlFor}-error` 를 가리키고 없을 때는 속성 자체를 긋지 않는다(WD-1578).
+                aria-invalid={fieldErrors?.host?.message ? true : undefined}
+                aria-describedby={fieldErrors?.host?.message ? 'vector-store-host-error' : undefined}
+                {...register('vectorStore.host')}
+              />
             </FormField>
             <FormField label="gRPC 포트" htmlFor="vector-store-grpc-port" error={fieldErrors?.grpcPort?.message}>
               <Input
                 id="vector-store-grpc-port"
                 inputMode="numeric"
                 className="font-mono"
+                aria-invalid={fieldErrors?.grpcPort?.message ? true : undefined}
+                aria-describedby={
+                  fieldErrors?.grpcPort?.message ? 'vector-store-grpc-port-error' : undefined
+                }
                 {...register('vectorStore.grpcPort')}
               />
             </FormField>
@@ -128,6 +139,10 @@ export function VectorStoreFields({ submitted = false }: { submitted?: boolean }
             <PasswordInput
               id="vector-store-api-key"
               autoComplete="new-password"
+              aria-invalid={fieldErrors?.apiKey?.message ? true : undefined}
+              aria-describedby={
+                fieldErrors?.apiKey?.message ? 'vector-store-api-key-error' : undefined
+              }
               {...register('vectorStore.apiKey')}
             />
             <p className="mt-1.5 text-sm text-muted-foreground">

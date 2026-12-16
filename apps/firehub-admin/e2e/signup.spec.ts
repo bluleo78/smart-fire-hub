@@ -160,6 +160,35 @@ test.describe('첫 운영자 가입', () => {
     await expect(page).toHaveURL('/signup');
   });
 
+  // WD-1578: 빈 제출로 오류가 뜬 칸만 aria-invalid·aria-describedby 로 낭독기와 오류 문구를 연결한다.
+  test('빈 제출하면 오류가 뜬 칸이 오류 문구에 aria 로 연결된다 (WD-1578)', async ({ authMockedPage: page }) => {
+    await mockApi(page, 'GET', STATUS, { available: true });
+    await page.goto('/signup');
+    await page.getByRole('button', { name: '계정 만들기' }).click();
+
+    const username = page.getByLabel('아이디(이메일)');
+    await expect(username).toHaveAttribute('aria-invalid', 'true');
+    await expect(username).toHaveAttribute('aria-describedby', 'username-error');
+    await expect(page.locator('#username-error')).toBeVisible();
+
+    const name = page.getByLabel('이름');
+    await expect(name).toHaveAttribute('aria-invalid', 'true');
+    await expect(name).toHaveAttribute('aria-describedby', 'name-error');
+
+    const password = page.getByLabel('비밀번호', { exact: true });
+    await expect(password).toHaveAttribute('aria-invalid', 'true');
+    await expect(password).toHaveAttribute('aria-describedby', 'password-error');
+
+    const confirm = page.getByLabel('비밀번호 확인');
+    await expect(confirm).toHaveAttribute('aria-invalid', 'true');
+    await expect(confirm).toHaveAttribute('aria-describedby', 'confirmPassword-error');
+
+    // 이메일은 선택 칸이라 빈 값은 오류가 없다 — 속성도 없어야 끊긴 참조가 생기지 않는다.
+    const email = page.getByLabel('이메일(선택)');
+    await expect(email).not.toHaveAttribute('aria-invalid');
+    await expect(email).not.toHaveAttribute('aria-describedby');
+  });
+
   test('429 LOGIN_BUSY 는 서버 메시지를 보여준다', async ({ authMockedPage: page }) => {
     await mockApi(page, 'GET', STATUS, { available: true });
     await mockApi(

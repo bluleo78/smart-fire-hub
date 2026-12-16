@@ -162,12 +162,22 @@ export default function SignupPage() {
                     autoCorrect="off"
                     spellCheck={false}
                     disabled={isSubmitting}
+                    // 오류 문구와의 aria 연결은 화면이 만든다(admin 공통 규칙) — FormField 는 error(=errors.x?.message) 가 truthy 일 때만 오류 노드를 그리므로, 노드가 그려질 때만 `${htmlFor}-error` 를 가리키고 없을 때는 속성 자체를 긋지 않는다(WD-1578).
+                    aria-invalid={errors.username?.message ? true : undefined}
+                    aria-describedby={errors.username?.message ? 'username-error' : undefined}
                     {...register('username')}
                   />
                 </FormField>
 
                 <FormField label="이름" htmlFor="name" error={errors.name?.message}>
-                  <Input id="name" autoComplete="name" disabled={isSubmitting} {...register('name')} />
+                  <Input
+                    id="name"
+                    autoComplete="name"
+                    disabled={isSubmitting}
+                    aria-invalid={errors.name?.message ? true : undefined}
+                    aria-describedby={errors.name?.message ? 'name-error' : undefined}
+                    {...register('name')}
+                  />
                 </FormField>
 
                 <FormField label="이메일(선택)" htmlFor="email" error={errors.email?.message}>
@@ -176,6 +186,8 @@ export default function SignupPage() {
                     type="email"
                     autoComplete="email"
                     disabled={isSubmitting}
+                    aria-invalid={errors.email?.message ? true : undefined}
+                    aria-describedby={errors.email?.message ? 'email-error' : undefined}
                     {...register('email')}
                   />
                 </FormField>
@@ -185,6 +197,8 @@ export default function SignupPage() {
                     id="password"
                     autoComplete="new-password"
                     disabled={isSubmitting}
+                    aria-invalid={errors.password?.message ? true : undefined}
+                    aria-describedby={errors.password?.message ? 'password-error' : undefined}
                     {...register('password')}
                   />
                   <p className="text-xs text-muted-foreground">{PASSWORD_HELP_TEXT}</p>
@@ -199,6 +213,10 @@ export default function SignupPage() {
                     id="confirmPassword"
                     autoComplete="new-password"
                     disabled={isSubmitting}
+                    aria-invalid={errors.confirmPassword?.message ? true : undefined}
+                    aria-describedby={
+                      errors.confirmPassword?.message ? 'confirmPassword-error' : undefined
+                    }
                     {...register('confirmPassword')}
                   />
                 </FormField>
