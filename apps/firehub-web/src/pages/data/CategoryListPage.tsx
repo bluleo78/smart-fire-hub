@@ -39,6 +39,7 @@ import {
 import { TableEmptyRow, TableErrorRow } from '../../components/ui/table-empty';
 import { TableSkeletonRows } from '../../components/ui/table-skeleton';
 import {
+  LIST_SYNC_INTERVAL_MS,
   useCategories,
   useCreateCategory,
   useDatasetPermissions,
@@ -105,6 +106,7 @@ export default function CategoryListPage() {
   const [search, setSearch] = useState('');
   const [sortKey, setSortKey] = useState<SortKey>('name-asc');
 
+  // WD-1600: 머무는 동안 다른 세션의 생성·삭제가 목록에 반영되도록 주기 재조회한다
   const {
     data: categories,
     isLoading,
@@ -115,7 +117,7 @@ export default function CategoryListPage() {
     error,
     errorUpdatedAt,
     refetch,
-  } = useCategories();
+  } = useCategories({ refetchInterval: LIST_SYNC_INTERVAL_MS });
   // 데이터 없이 paused(오프라인·재시도 멈춤)면 「카테고리가 없습니다」 대신 연결 대기로 그린다(WD-971)
   const { waiting, offline } = useOfflinePaused({ data: categories, isPaused });
 

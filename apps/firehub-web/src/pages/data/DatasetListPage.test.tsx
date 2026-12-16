@@ -11,7 +11,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse, type RequestHandler } from 'msw';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { DATASET_LIST_KEY } from '@/hooks/queries/useDatasets';
 import { renderScreen } from '@/test/renderScreen';
@@ -441,5 +441,36 @@ describe('데이터셋 목록 검색 debounce (WD-513 → WD-1437)', () => {
     const withSearch = searches.filter((s) => s !== '');
     expect(withSearch.filter((s) => s === TERM)).toHaveLength(1);
     expect(withSearch.filter((s) => s !== TERM)).toEqual([]);
+  });
+});
+
+/**
+ * 머무는 동안의 동기화(WD-1600) — 다른 세션이 만든 데이터셋이 화면을 떠나지 않고도 60초 안팎에 보여야 한다.
+ * fake timers 는 이 describe 안에서만 켜고 끝나면 되돌린다.
+ */
+describe('데이터셋 관리 — 다른 세션 변경 반영 (WD-1600)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('머무는 동안 60초가 지나면 다른 세션이 만든 데이터셋이 보인다', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const list = mockDatasetList({ status: 200, body: createPageResponse([]) });
+    renderDatasetList('/data/datasets?sort=name', [list.handler]);
+
+    expect(await screen.findByText(/데이터셋이 없습니다/)).toBeInTheDocument();
+    const before = list.urls.length;
+
+    // 다른 세션이 데이터셋 3건을 만든 상태로 바꾸고 60초를 흘린다
+    list.set({ status: 200, body: createPageResponse(createDatasets(3)) });
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(await screen.findByText('데이터셋 1', { exact: true })).toBeInTheDocument();
+    expect(screen.getByText('데이터셋 2', { exact: true })).toBeInTheDocument();
+    expect(screen.getByText('데이터셋 3', { exact: true })).toBeInTheDocument();
+    expect(screen.getByText(/총 3건/)).toBeInTheDocument();
+    // 재조회 요청의 쿼리 조건이 첫 요청과 같다
+    expect(list.urls.length).toBeGreaterThan(before);
+    expect(list.urls[list.urls.length - 1].search).toBe(list.urls[0].search);
   });
 });

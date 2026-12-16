@@ -26,6 +26,7 @@ import {
 import { TableEmptyRow, TableErrorRow } from '../../components/ui/table-empty';
 import { TableSkeletonRows } from '../../components/ui/table-skeleton';
 import {
+  LIST_SYNC_INTERVAL_MS,
   useCategories,
   useDatasetPermissions,
   useDatasets,
@@ -362,7 +363,8 @@ export default function DatasetListPage() {
   // 데이터셋 생성 유형 선택 모달 상태 — 저장 방식/출처를 먼저 고른 뒤 생성 폼으로 이동
   const [typeModalOpen, setTypeModalOpen] = useState(false);
 
-  const { data: categoriesData } = useCategories();
+  // WD-1600: 다른 세션이 만든·지운 카테고리가 필터 선택지에도 체류 중 반영되도록 주기 재조회한다
+  const { data: categoriesData } = useCategories({ refetchInterval: LIST_SYNC_INTERVAL_MS });
   // 목록 훅과 쪽 수 기억(useLastPageInfo)이 같은 조회 조건 객체를 쓴다
   // 서버 정렬(WD-874) — URL sort·order 를 그대로 실어 전체 목록을 정렬한다(WD-1186).
   // sort 키가 없는데 order 만 있는 주소(손으로 고친 `?order=desc`)에서는 sortDir 도 싣지 않는다 —
@@ -385,7 +387,8 @@ export default function DatasetListPage() {
     sortBy: activeSort?.by,
     sortDir: activeSort?.dir,
   };
-  const { data: datasetsData, isLoading, isPending, isPaused, isError, isPlaceholderData, error: datasetsError, errorUpdatedAt, refetch: refetchDatasets, isFetching } = useDatasets(datasetParams);
+  // WD-1600: 머무는 동안 다른 세션의 생성·삭제를 반영하도록 같은 조회 조건으로 주기 재조회한다
+  const { data: datasetsData, isLoading, isPending, isPaused, isError, isPlaceholderData, error: datasetsError, errorUpdatedAt, refetch: refetchDatasets, isFetching } = useDatasets(datasetParams, { refetchInterval: LIST_SYNC_INTERVAL_MS });
 
   /**
    * 화면의 행이 실제로 받은 정렬 — 정렬만 바뀐 조회는 응답이 오는 동안 이전 행을 placeholder 로 둔다(WD-1186).

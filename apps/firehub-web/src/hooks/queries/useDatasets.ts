@@ -44,10 +44,24 @@ export function useDatasetPermissions() {
   };
 }
 
-export function useCategories() {
+/** 관리 목록 체류 중 재조회 주기(WD-1600) — 홈 건강 폴링과 같은 60초 */
+export const LIST_SYNC_INTERVAL_MS = 60_000;
+
+/**
+ * 목록 훅의 선택 옵션(WD-1600). refetchInterval 을 주면 그 주기(ms)마다 배경 재조회해
+ * 다른 세션의 생성·삭제를 반영한다. 넘기지 않으면 폴링하지 않는다(홈·생성 폼 등 기존 호출 그대로).
+ * 숨은 탭은 React Query 기본(refetchIntervalInBackground=false)대로 조회하지 않는다.
+ */
+export interface ListSyncOptions {
+  refetchInterval?: number;
+}
+
+/** 카테고리 목록 조회 — options.refetchInterval 로 관리 화면이 체류 중 주기 재조회를 켠다(WD-1600). */
+export function useCategories(options?: ListSyncOptions) {
   return useQuery({
     queryKey: ['categories'],
     queryFn: () => categoriesApi.getCategories().then(r => r.data),
+    refetchInterval: options?.refetchInterval,
   });
 }
 
@@ -60,10 +74,11 @@ export const ALL_DATASETS_QUERY_KEY = [...DATASET_LIST_KEY, 'all'] as const;
 const DATASET_LIST_ORDER_KEYS: readonly (keyof DatasetListParams)[] = ['sortBy', 'sortDir'];
 
 /** 데이터셋 목록 한 페이지 조회 — includeTemp 를 넘기지 않으면 서버 기본(임시 숨김)을 따른다(WD-754). */
-export function useDatasets(params: DatasetListParams) {
+export function useDatasets(params: DatasetListParams, options?: ListSyncOptions) {
   return useQuery({
     queryKey: [...DATASET_LIST_KEY, params],
     queryFn: () => datasetsApi.getDatasets(params).then(r => r.data),
+    refetchInterval: options?.refetchInterval,
     // WD-982: 쪽만 바뀐 조회는 이전 쪽 data 를 이동 중 유지한다— 페이지네이션·초점이 사라지지 않게
     // WD-1186: 서버 정렬(sortBy·sortDir)은 대상 집합은 그대로 순서만 바꾸므로 정렬만 바뀐 조회도 이전 data 를 유지해 스켈레톤 깜빡임을 막는다
     placeholderData: keepPreviousWhenOnlyPageChanged(params as Record<string, unknown>, {
