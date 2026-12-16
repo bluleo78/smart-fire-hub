@@ -178,6 +178,43 @@ test.describe('플랫폼 감사 로그 (WD-4)', () => {
     expect(inverted).toHaveLength(0);
   });
 
+  // WD-1577: 기간 역전 오류를 낭독기가 날짜 칸에서 읽도록 aria-invalid·aria-describedby 로 연결한다.
+  test('기간이 역전되면 두 날짜 칸이 aria-invalid 이고 오류 문구를 aria-describedby 로 가리키며, 풀면 뗀다 (WD-1577)', async ({ authenticatedPage: page }) => {
+    const capture = await mockApi(page, 'GET', PATH, createAuditPage([]), { capture: true });
+    await page.goto('/audit-logs');
+    await capture.waitForRequest();
+
+    const startInput = page.getByLabel('시작일');
+    const endInput = page.getByLabel('종료일');
+    const errorAlert = page.getByRole('alert').filter({ hasText: '시작일이 종료일보다 늦습니다' });
+
+    // 한쪽 날짜만 입력(역전 아님)이면 두 속성 모두 DOM 에 없어야 한다.
+    await endInput.fill('2026-10-01');
+    await expect.poll(() => capture.requests.at(-1)?.searchParams.get('to')).toBe('2026-10-01T15:00:00.000Z');
+    for (const input of [startInput, endInput]) {
+      await expect(input).not.toHaveAttribute('aria-invalid');
+      await expect(input).not.toHaveAttribute('aria-describedby');
+    }
+
+    // 역전: 두 칸이 오류 상태이고 오류 문구 id 를 가리킨다.
+    await startInput.fill('2026-10-02');
+    await expect(errorAlert).toBeVisible();
+    const errorId = await errorAlert.getAttribute('id');
+    expect(errorId).toBeTruthy();
+    for (const input of [startInput, endInput]) {
+      await expect(input).toHaveAttribute('aria-invalid', 'true');
+      await expect(input).toHaveAttribute('aria-describedby', errorId!);
+    }
+
+    // 역전 해소: 오류 문구와 두 속성이 모두 사라진다.
+    await endInput.fill('2026-10-03');
+    await expect(errorAlert).toHaveCount(0);
+    for (const input of [startInput, endInput]) {
+      await expect(input).not.toHaveAttribute('aria-invalid');
+      await expect(input).not.toHaveAttribute('aria-describedby');
+    }
+  });
+
   test('목록 조회가 403 이 아닌 오류로 실패하면 표에 서버 사유와 다시 시도를 보이고, 누르면 회복한다 (WD-1351)', async ({ authenticatedPage: page }) => {
     const mock = await mockApiFailable(page, 'GET', PATH, createAuditPage([createAuditLog()]), { message: '감사 저장소 점검 중' });
     await page.goto('/audit-logs');
