@@ -8,6 +8,7 @@ import { useTheme } from 'next-themes';
 import { useEffect, useRef } from 'react';
 
 import { EDITOR_DARK_MUTED_TEXT } from '@/lib/codemirror-contrast';
+import { editorFocusOutlineReset } from '@/lib/codemirror-focus';
 
 const stepRefMatcher = new MatchDecorator({
   regexp: /\{\{#\d+\}\}/g,
@@ -155,6 +156,9 @@ export default function ScriptEditor({
       doc: value,
       extensions: [
         lineNumbers(),
+        // 기본 1px 점선 초점 표시는 끈다. 래퍼가 overflow-hidden 이라 편집기 바깥 그림자가 잘리므로
+        // 3px 링은 래퍼의 focus-within 에 둔다(WD-1591).
+        editorFocusOutlineReset,
         historyCompartment.current.of(history()),
         bracketMatching(),
         keymap.of([...defaultKeymap, ...historyKeymap]),
@@ -293,7 +297,8 @@ export default function ScriptEditor({
   return (
     <div
       ref={containerRef}
-      className="border rounded-md overflow-hidden w-full min-w-0"
+      // 편집기에 초점이 오면(focus-within) 래퍼에 디자인 시스템 3px --ring 링을 보인다(WD-1591).
+      className="border rounded-md overflow-hidden w-full min-w-0 focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring"
       style={{ minHeight: '200px', maxWidth: '100%' }}
     />
   );

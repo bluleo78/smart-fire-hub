@@ -7,6 +7,7 @@ import { EditorView, keymap } from '@codemirror/view';
 import { useEffect,useRef } from 'react';
 
 import { readableOneDark } from '../../../lib/codemirror-contrast';
+import { editorFocusRing } from '../../../lib/codemirror-focus';
 import { sqlRunShortcut } from '../../../lib/sql-run-shortcut';
 
 interface CodeMirrorEditorProps {
@@ -76,6 +77,8 @@ export function CodeMirrorEditor({ value, onChange, onExecute, columnNames }: Co
             minHeight: '140px',
           },
         }),
+        // WD-1591: 기본 1px 점선 대신 3px --ring 초점 링
+        editorFocusRing,
       ],
     });
 

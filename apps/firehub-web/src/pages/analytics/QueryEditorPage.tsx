@@ -72,6 +72,7 @@ import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import { extractApiError, handleApiError, handleApiErrorAsync, isDuplicateName, isEditConflict } from '../../lib/api-error';
 import { readableOneDark } from '../../lib/codemirror-contrast';
+import { editorFocusRing } from '../../lib/codemirror-focus';
 import { downloadBlob, filenameFromContentDisposition, localDateStamp } from '../../lib/download';
 import { parseRouteId } from '../../lib/route-id';
 import { sqlRunShortcut } from '../../lib/sql-run-shortcut';
@@ -162,6 +163,8 @@ function AnalyticsSqlEditor({
             minHeight: '190px',
           },
         }),
+        // WD-1591: 기본 1px 점선 대신 3px --ring 초점 링
+        editorFocusRing,
       ],
     });
 
