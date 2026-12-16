@@ -83,4 +83,23 @@ test.describe('데이터셋 생성 페이지', () => {
     // 첫 번째 에러 필드(name)에 자동 포커스가 이동하는지 검증 (오류 문구·토스트 부재는 vitest 가 본다)
     await expect(page.getByLabel('데이터셋 이름')).toBeFocused();
   });
+
+  test('좁은 화면에서 저장 방식·출처 분할 버튼이 한 줄로 화면 안에 들어온다 (WD-1580)', { tag: '@layout' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await setupDatasetMocks(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/data/datasets/new?storageType=TABLE&originType=SOURCE');
+
+    const radios = page.getByRole('radio');
+    await expect(radios).toHaveCount(5);
+    const viewportWidth = page.viewportSize()!.width;
+    for (const radio of await radios.all()) {
+      const box = (await radio.boundingBox())!;
+      expect(box.height).toBeLessThanOrEqual(36);
+      expect(box.x + box.width).toBeLessThanOrEqual(viewportWidth);
+    }
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
+    expect(overflow).toBe(true);
+  });
 });

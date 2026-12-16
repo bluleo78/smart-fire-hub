@@ -324,11 +324,6 @@ async function chooseColumnType(user: CreateView['user'], optionName: string) {
 /** VARCHAR 전용 「최대 길이」 입력 칸(VARCHAR 가 아니면 없다) */
 const maxLengthInput = () => screen.queryByRole('spinbutton', { name: '최대 길이' }) as HTMLInputElement | null;
 
-/** 「데이터셋 유형」 표시 칸 — 라벨과 같은 묶음 안의 배지들 */
-function typeDisplay() {
-  return within(screen.getByText('데이터셋 유형').parentElement as HTMLElement);
-}
-
 describe('데이터셋 만들기 — 화면 구성·검증·이동', () => {
   it('폼이 렌더링된다 — 제목·입력 칸·버튼·섹션 머리글', async () => {
     renderCreate();
@@ -540,9 +535,9 @@ describe('데이터셋 만들기 — 유형(URL 쿼리)', () => {
     const create = captureRequests('post', '/datasets', () => HttpResponse.json({ id: 99 }));
     const { user } = renderCreate({ path: '/data/datasets/new?storageType=TABLE&originType=DERIVED', handlers: [create.handler] });
     await screen.findByRole('heading', { name: '새 데이터셋' });
-    // 유형은 폼 셀렉트가 아니라 URL 로 고정되는 읽기 전용 표시다
-    expect(typeDisplay().getByText('테이블', { exact: true })).toBeInTheDocument();
-    expect(typeDisplay().getByText('파생', { exact: true })).toBeInTheDocument();
+    // 유형은 URL 에서 읽어 「저장 방식」·「출처」 분할 버튼에 선택돼 보인다 (WD-1580)
+    expect(within(screen.getByRole('radiogroup', { name: '저장 방식' })).getByRole('radio', { name: '테이블' })).toHaveAttribute('aria-checked', 'true');
+    expect(within(screen.getByRole('radiogroup', { name: '출처' })).getByRole('radio', { name: '파생' })).toHaveAttribute('aria-checked', 'true');
 
     await fillRequired(user, '파생 데이터셋', 'derived_dataset', 'id');
     await submit(user);
@@ -561,7 +556,7 @@ describe('데이터셋 만들기 — 유형(URL 쿼리)', () => {
     // 칼럼 정의 카드·테이블명 입력은 숨겨진다(테이블명은 자동 생성)
     expect(screen.queryByRole('heading', { name: '칼럼 정의' })).not.toBeInTheDocument();
     expect(screen.queryByLabelText(/테이블명/)).not.toBeInTheDocument();
-    expect(typeDisplay().getByText('문서', { exact: true })).toBeInTheDocument();
+    expect(within(screen.getByRole('radiogroup', { name: '저장 방식' })).getByRole('radio', { name: '문서' })).toHaveAttribute('aria-checked', 'true');
 
     await submit(user);
     await waitFor(() => expect(create.calls).toHaveLength(1));
@@ -1137,5 +1132,154 @@ describe('데이터셋 만들기 폼 오류 접근성 연결 (WD-515)', () => {
     await waitFor(() => expect(document.getElementById('name-error')).toBeNull());
     expect(name).not.toHaveAttribute('aria-describedby', expect.stringMatching(/name-error/));
     expect(tableName).toHaveAttribute('aria-describedby', 'tableName-error');
+  });
+});
+
+/**
+ * 유형·출처 바로 바꾸기 (WD-1580) — 읽기 전용 배지 대신 「저장 방식」·「출처」 라디오 그룹으로
+ * 입력을 잃지 않고 그 자리에서 유형·출처를 고친다. 주소 쿼리가 원천이고 바꾸면 replace 로 고친다.
+ */
+describe('데이터셋 만들기 — 유형·출처 바로 바꾸기 (WD-1580)', () => {
+  const storageGroup = () => screen.getByRole('radiogroup', { name: '저장 방식' });
+  const originGroup = () => screen.getByRole('radiogroup', { name: '출처' });
+  const pick = async (user: CreateView['user'], group: HTMLElement, name: string) =>
+    user.click(within(group).getByRole('radio', { name }));
+  const nameInput = () => screen.getByLabelText(/데이터셋 이름/) as HTMLInputElement;
+
+  it('① 현재 유형이 선택돼 있고, 이상한 값은 테이블로 본다', async () => {
+    const first = renderCreate({ path: '/data/datasets/new?storageType=TABLE&originType=SOURCE' });
+    await screen.findByRole('heading', { name: '새 데이터셋' });
+    expect(within(storageGroup()).getByRole('radio', { name: '테이블' })).toHaveAttribute('aria-checked', 'true');
+    expect(within(originGroup()).getByRole('radio', { name: '원본' })).toHaveAttribute('aria-checked', 'true');
+    first.unmount();
+
+    renderCreate({ path: '/data/datasets/new?storageType=XYZ' });
+    await screen.findByRole('heading', { name: '새 데이터셋' });
+    expect(within(storageGroup()).getByRole('radio', { name: '테이블' })).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('② 파일로 바꾸면 주소가 고쳐지고 이름은 남으며 테이블명·출처·칼럼 정의가 사라진다', async () => {
+    const { user, location } = renderCreate({ path: '/data/datasets/new?storageType=TABLE&originType=DERIVED' });
+    await fill(user, await screen.findByLabelText(/데이터셋 이름/), '화재 출동 기록');
+    await pick(user, storageGroup(), '파일');
+
+    await waitFor(() => expect(location()).toBe('/data/datasets/new?storageType=FILE&originType=SOURCE'));
+    expect(nameInput()).toHaveValue('화재 출동 기록');
+    expect(screen.queryByLabelText(/테이블명/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('radiogroup', { name: '출처' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: '칼럼 정의' })).not.toBeInTheDocument();
+    expect(within(storageGroup()).getByRole('radio', { name: '파일' })).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('②-b 테이블 입력은 문서로 갔다 돌아와도 그대로 되살아난다', async () => {
+    const { user } = renderCreate();
+    await fillRequired(user, '화재 로그', 'fire_log', 'incident_id');
+    await pick(user, storageGroup(), '문서');
+    await waitFor(() => expect(screen.queryByLabelText(/테이블명/)).not.toBeInTheDocument());
+    await pick(user, storageGroup(), '테이블');
+
+    expect(await screen.findByLabelText(/테이블명/)).toHaveValue('fire_log');
+    expect(screen.getByPlaceholderText('예: user_id')).toHaveValue('incident_id');
+  });
+
+  it('③ 원본↔파생은 입력을 건드리지 않고, 문서로 바꿔 저장하면 columns 빈 배열·doc_ 테이블명이다', async () => {
+    const create = captureRequests('post', '/datasets', () => HttpResponse.json({ id: 5 }));
+    const { user } = renderCreate({ handlers: [create.handler] });
+    await fillRequired(user, '화재 로그', 'fire_log', 'incident_id');
+
+    await pick(user, originGroup(), '파생');
+    expect(screen.getByLabelText(/테이블명/)).toHaveValue('fire_log');
+    expect(screen.getByPlaceholderText('예: user_id')).toHaveValue('incident_id');
+    await submit(user);
+    await waitFor(() => expect(create.calls).toHaveLength(1));
+    expect(create.calls[0].body).toMatchObject({ originType: 'DERIVED', tableName: 'fire_log' });
+  });
+
+  it('③-b 칼럼 칸 검증 오류가 난 뒤 문서로 바꿔도 저장이 막히지 않는다', async () => {
+    const create = captureRequests('post', '/datasets', () => HttpResponse.json({ id: 6 }));
+    const { user } = renderCreate({ handlers: [create.handler] });
+    await fill(user, await screen.findByLabelText(/데이터셋 이름/), '문서 모음');
+    await submit(user); // 테이블명·칼럼명 오류
+    await waitFor(() => expect(screen.getByLabelText(/테이블명/)).toHaveAttribute('aria-invalid', 'true'));
+
+    await pick(user, storageGroup(), '문서');
+    await waitFor(() => expect(screen.queryByLabelText(/테이블명/)).not.toBeInTheDocument());
+    await submit(user);
+    await waitFor(() => expect(create.calls).toHaveLength(1));
+    expect(create.calls[0].body).toMatchObject({ storageType: 'DOCUMENT', originType: 'SOURCE', columns: [] });
+    expect((create.calls[0].body as { tableName: string }).tableName).toMatch(/^doc_\d+$/);
+  });
+
+  it('⑤ 유형만 바꾸고 「취소」하면 확인창 없이 목록으로 간다', async () => {
+    const { user, location } = renderCreate();
+    await screen.findByRole('heading', { name: '새 데이터셋' });
+    await pick(user, storageGroup(), '문서');
+    await pick(user, storageGroup(), '테이블');
+    await user.click(screen.getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(location()).toBe('/data/datasets'));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('⑤-b 이름을 넣고 문서→테이블 왕복 뒤 「취소」하면 확인창이 뜬다 (테이블명은 비어 돌아온다)', async () => {
+    const { user, location } = renderCreate();
+    await fill(user, await screen.findByLabelText(/데이터셋 이름/), '작성 중');
+    await pick(user, storageGroup(), '문서');
+    await pick(user, storageGroup(), '테이블');
+    expect(await screen.findByLabelText(/테이블명/)).toHaveValue('');
+    await user.click(screen.getByRole('button', { name: '취소' }));
+    expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
+    expect(location()).toBe('/data/datasets/new?storageType=TABLE&originType=SOURCE');
+  });
+
+  it('⑤-c 문서로 열어 아무것도 넣지 않고 테이블로 바꾼 뒤 「취소」하면 확인창 없이 나간다', async () => {
+    const { user, location } = renderCreate({ path: '/data/datasets/new?storageType=DOCUMENT&originType=SOURCE' });
+    await screen.findByRole('heading', { name: '새 데이터셋' });
+    await pick(user, storageGroup(), '테이블');
+    await screen.findByLabelText(/테이블명/);
+    await user.click(screen.getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(location()).toBe('/data/datasets'));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('⑤-d 문서로 열어 테이블로 바꿔 테이블명을 넣고 문서로 돌아온 뒤 「취소」하면 이탈 확인창이 뜬다 (WD-1580)', async () => {
+    const { user } = renderCreate({ path: '/data/datasets/new?storageType=DOCUMENT&originType=SOURCE' });
+    await screen.findByRole('heading', { name: '새 데이터셋' });
+    await pick(user, storageGroup(), '테이블');
+    await fill(user, await screen.findByLabelText(/테이블명/), 'fire_log');
+    await pick(user, storageGroup(), '문서');
+    await user.click(screen.getByRole('button', { name: '취소' }));
+    expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
+  });
+
+  it('⑦ 테이블 입력 뒤 문서로 바꿔 저장하면 확인창 없이 만든 데이터셋 상세로 간다 (WD-1580 리뷰)', async () => {
+    const create = captureRequests('post', '/datasets', () => HttpResponse.json({ id: 5, name: '화재 문서' }));
+    const { user, location } = renderCreate({ handlers: [create.handler] });
+    await fillRequired(user, '화재 문서', 'fire_log', 'incident_id');
+    await pick(user, storageGroup(), '문서');
+    await waitFor(() => expect(screen.queryByLabelText(/테이블명/)).not.toBeInTheDocument());
+    await submit(user);
+    await waitFor(() => expect(create.calls).toHaveLength(1));
+    // 저장했으니 보관된 테이블 입력은 더 잃을 입력이 아니다 — 확인창 없이 상세로 간다
+    await waitFor(() => expect(location()).toBe('/data/datasets/5'));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('⑧ 파생을 고른 뒤 파일로 갔다 테이블로 돌아오면 파생이 되살아난다 (WD-1580 리뷰)', async () => {
+    const { user, location } = renderCreate({ path: '/data/datasets/new?storageType=TABLE&originType=DERIVED' });
+    await screen.findByRole('heading', { name: '새 데이터셋' });
+    await pick(user, storageGroup(), '파일');
+    await waitFor(() => expect(location()).toBe('/data/datasets/new?storageType=FILE&originType=SOURCE'));
+    await pick(user, storageGroup(), '테이블');
+    await waitFor(() => expect(location()).toBe('/data/datasets/new?storageType=TABLE&originType=DERIVED'));
+    expect(within(originGroup()).getByRole('radio', { name: '파생' })).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('⑥ 두 그룹은 이름 있는 radiogroup 이고 고른 항목만 aria-checked 이다', async () => {
+    const { user } = renderCreate();
+    await screen.findByRole('heading', { name: '새 데이터셋' });
+    expect(within(storageGroup()).getAllByRole('radio').map((r) => r.textContent)).toEqual(['테이블', '문서', '파일']);
+    await pick(user, originGroup(), '파생');
+    expect(within(originGroup()).getByRole('radio', { name: '파생' })).toHaveAttribute('aria-checked', 'true');
+    expect(within(originGroup()).getByRole('radio', { name: '원본' })).toHaveAttribute('aria-checked', 'false');
   });
 });

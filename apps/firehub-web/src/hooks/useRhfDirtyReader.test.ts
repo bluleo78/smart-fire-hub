@@ -22,6 +22,59 @@ function useFormWithReader() {
   return { form, readDirty: readIsDirty, resetToSaved };
 }
 
+type KindValues = { a: string; kind: string };
+
+describe('useRhfDirtyReader project (WD-1580)', () => {
+  it('project 가 비교 전에 현재 값과 기준선 모두에 적용된다', () => {
+    const project = ({ a }: KindValues) => ({ a });
+    const { result } = renderHook(() => {
+      const form = useForm<KindValues>({ defaultValues: { a: '', kind: 'X' } });
+      return { form, ...useRhfDirtyReader(form, { project }) };
+    });
+    act(() => {
+      result.current.form.setValue('kind', 'Y');
+    });
+    expect(result.current.readIsDirty()).toBe(false);
+    act(() => {
+      result.current.form.setValue('a', '1');
+    });
+    expect(result.current.readIsDirty()).toBe(true);
+  });
+
+  it('project 에 기준선이면 baseline: true, 현재 값이면 false 가 넘어온다', () => {
+    const flags: boolean[] = [];
+    const project = (v: KindValues, ctx: { baseline: boolean }) => {
+      flags.push(ctx.baseline);
+      return v;
+    };
+    const { result } = renderHook(() => {
+      const form = useForm<KindValues>({ defaultValues: { a: '', kind: 'X' } });
+      return { form, ...useRhfDirtyReader(form, { project }) };
+    });
+    result.current.readIsDirty();
+    // 현재 값 투영이 먼저, 기준선 투영이 다음
+    expect(flags).toEqual([false, true]);
+  });
+
+  it('project 는 최신 함수를 쓰고 readIsDirty 정체성은 유지된다', () => {
+    const { result, rerender } = renderHook(
+      ({ project }: { project: (v: KindValues) => unknown }) => {
+        const form = useForm<KindValues>({ defaultValues: { a: '', kind: 'X' } });
+        return { form, ...useRhfDirtyReader(form, { project }) };
+      },
+      { initialProps: { project: (v: KindValues): unknown => v } },
+    );
+    const first = result.current.readIsDirty;
+    act(() => {
+      result.current.form.setValue('kind', 'Y');
+    });
+    expect(result.current.readIsDirty()).toBe(true);
+    rerender({ project: ({ a }: KindValues) => ({ a }) });
+    expect(result.current.readIsDirty()).toBe(false);
+    expect(result.current.readIsDirty).toBe(first);
+  });
+});
+
 describe('useRhfDirtyReader', () => {
   it('기본값 그대로면 dirty 가 아니고, shouldDirty 없이 setValue 해도 dirty 로 본다', () => {
     const { result } = renderHook(() => useFormWithReader());
