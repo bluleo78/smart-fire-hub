@@ -22,6 +22,7 @@ import com.smartfirehub.user.exception.UserNotFoundException;
 import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.List;
+import org.apache.tomcat.util.http.InvalidParameterException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
@@ -507,6 +508,54 @@ class GlobalExceptionHandlerTest {
                     handler.handleException(
                         new ResponseStatusException(HttpStatus.CONFLICT), request))
                 .isNull());
+  }
+
+  /** 잘못된 퍼센트 인코딩 쿼리는 409 영문 원문이 아니라 400 한국어 안내로 답한다(WD-1598). */
+  @Test
+  void invalidParameterEncoding_returns400WithKoreanMessage() throws Exception {
+    mockMvc
+        .perform(get("/test/exception/invalid-parameter"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.status").value(400))
+        .andExpect(jsonPath("$.error").value("Bad Request"))
+        .andExpect(
+            jsonPath("$.message").value(GlobalExceptionHandler.INVALID_PARAMETER_ENCODING_MESSAGE))
+        .andExpect(content().string(not(containsString("Character decoding failed"))))
+        .andExpect(content().string(not(containsString("prefix"))))
+        .andExpect(content().string(not(containsString("has been ignored"))))
+        .andExpect(content().string(not(containsString("value [%]"))));
+  }
+
+  /** 파라미터 수 초과(413)는 상태를 지키고 한국어 기본 문구로 답하며 원문을 숨긴다(WD-1598). */
+  @Test
+  void invalidParameter_tooMany_returns413() throws Exception {
+    mockMvc
+        .perform(get("/test/exception/invalid-parameter-too-many"))
+        .andExpect(status().isPayloadTooLarge())
+        .andExpect(jsonPath("$.message").value("요청을 처리할 수 없습니다."))
+        .andExpect(content().string(not(containsString("maximum number"))));
+  }
+
+  /** 일반 도메인 IllegalStateException 은 여전히 409 + 원래 메시지다(WD-1598 회귀 방지). */
+  @Test
+  void illegalState_stillReturns409() throws Exception {
+    mockMvc
+        .perform(get("/test/exception/illegal-state"))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.message").value("마지막 ADMIN 은 비활성화할 수 없습니다"));
+  }
+
+  /** 4xx 가 아닌 errorCode(0·500)는 400 으로 강제한다 — toHttpStatus 는 5xx 를 그대로 두기 때문(WD-1598). */
+  @Test
+  void invalidParameter_nonClientCode_returns400() {
+    for (int code : new int[] {0, 500}) {
+      var res =
+          handler.handleInvalidParameter(
+              new InvalidParameterException("x", code), new MockHttpServletRequest());
+      assertThat(res.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+      assertThat(res.getBody().message())
+          .isEqualTo(GlobalExceptionHandler.INVALID_PARAMETER_ENCODING_MESSAGE);
+    }
   }
 
   /** 커밋된 응답이면 전용 처리(IllegalStateException 409)도 본문을 쓰지 않는다 — 확인이 json() 한곳에 있다(WD-626). */

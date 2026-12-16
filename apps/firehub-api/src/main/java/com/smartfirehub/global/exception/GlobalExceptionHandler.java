@@ -65,6 +65,7 @@ import java.util.Optional;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.tomcat.util.http.InvalidParameterException;
 import org.slf4j.MDC;
 import org.springframework.beans.BeanUtils;
 import org.springframework.context.MessageSourceResolvable;
@@ -1115,6 +1116,38 @@ public class GlobalExceptionHandler {
       IllegalArgumentException ex, HttpServletRequest request) {
     ErrorResponse response = buildError(HttpStatus.BAD_REQUEST, ex.getMessage(), null, request);
     return json(HttpStatus.BAD_REQUEST, response);
+  }
+
+  /** 잘못된 퍼센트 인코딩(디코딩 실패) 400 안내 문구 — Tomcat 영문 원문·파라미터 값은 노출하지 않는다(WD-1598). */
+  static final String INVALID_PARAMETER_ENCODING_MESSAGE =
+      "요청 값의 인코딩이 올바르지 않습니다. 검색어 등 입력값을 확인해 주세요.";
+
+  /**
+   * Tomcat 이 쿼리·폼 파라미터를 디코딩하다 던지는 InvalidParameterException 전용 처리(WD-1598).
+   *
+   * <p>이 예외는 IllegalStateException 의 하위라 전용 처리기가 없으면 아래 handleIllegalState 의 409 + 영문 원문 메시지로 새어
+   * 나갔다. 클라이언트 입력 오류이므로 400 과 한국어 안내로 답한다. 상태는 예외의 errorCode(기본 400, 파라미터 수 초과 등은 413)를 따르되,
+   * toHttpStatus 는 5xx 를 그대로 두므로 4xx 가 아니면 400 으로 강제한다. 400 밖의 4xx 는 상태별 기본 문구로 답한다.
+   */
+  @ExceptionHandler(InvalidParameterException.class)
+  public ResponseEntity<ErrorResponse> handleInvalidParameter(
+      InvalidParameterException ex, HttpServletRequest request) {
+    int code = ex.getErrorCode();
+    HttpStatus status =
+        (code >= 400 && code < 500)
+            ? toHttpStatus(HttpStatusCode.valueOf(code))
+            : HttpStatus.BAD_REQUEST;
+    String message =
+        status == HttpStatus.BAD_REQUEST
+            ? INVALID_PARAMETER_ENCODING_MESSAGE
+            : standardErrorMessage(status);
+    // 원문은 응답에 싣지 않되 운영자가 DEBUG 로 어느 요청·파라미터가 실패했는지 볼 수 있게 남긴다.
+    log.debug(
+        "Invalid request parameter {} on {}: {}",
+        status.value(),
+        request.getRequestURI(),
+        ex.getMessage());
+    return json(status, buildError(status, message, null, request));
   }
 
   /**
