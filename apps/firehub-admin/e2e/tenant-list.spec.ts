@@ -422,6 +422,46 @@ test.describe('테넌트 목록', () => {
     await expect(page.getByText('총 2개')).toBeVisible();
   });
 
+  // WD-1575: 긴 서버 오류 문구(98자)가 셀 기본 whitespace-nowrap 때문에 표를 가로로 부풀려 「다시 시도」를
+  // 화면 밖으로 밀던 회귀 — 기하(폭·경계) 단언으로 막는다. 문구 자체 가독성은 TableErrorRow 단위 테스트가 맡는다.
+  test('긴 서버 오류 문구는 표를 부풀리지 않고 문구·다시 시도가 화면 안에 있다 (WD-1575)', async ({ authenticatedPage: page }) => {
+    // 이슈 재현과 같은 1280×800 — 좁은 폭이 긴 문구 회귀를 가장 잘 드러낸다.
+    await page.setViewportSize({ width: 1280, height: 800 });
+    // WD-1351 과 같은 실패 모킹(500 + 서버 사유) — 문구만 98자로 바꾼다. 길이가 회귀의 조건이다.
+    await mockApiFailable(page, 'GET', '/api/platform/tenants', TENANTS, {
+      message:
+        '테넌트 목록 조회 중 내부 데이터베이스 연결이 예기치 않게 끊겨 요청을 처리하지 못했습니다. 잠시 후에 다시 시도해 주시기 바라며, 계속되면 시스템 관리자에게 문의해 주십시오.',
+    });
+    await page.goto('/tenants');
+    const table = page.getByRole('table', { name: '테넌트 목록' });
+    // 문구 상자(DelayedStatus 지연 갱신)가 그려진 뒤에 재야 한다 — 그 전에 재면 빗나간다.
+    await expect(table.getByText(/내부 데이터베이스 연결/)).toBeVisible();
+
+    // 래퍼는 표의 바로 위 div — 페이지에 다른 표가 생겨도 이 표의 래퍼만 잡는다
+    const wrapper = table.locator('..');
+    const viewportWidth = (await page.viewportSize())!.width;
+
+    // ① 스크롤 래퍼가 표 때문에 부풀지 않는다 — 긴 문구가 가로 스크롤(=버튼 밀림)의 원인이 되는지 여기서 먼저 잡는다.
+    const wrap = await wrapper.evaluate((el) => ({ scrollWidth: el.scrollWidth, clientWidth: el.clientWidth }));
+    expect(wrap.scrollWidth, '표를 감싼 스크롤 래퍼의 가로 넘침').toBeLessThanOrEqual(wrap.clientWidth);
+
+    // ② 문구 상자의 오른쪽 끝이 래퍼 오른쪽 안쪽(±1px 여유) — 표 테두리에서 잘리지 않고 보이는 폭 안에 들어온다.
+    //    동시에 상자는 래퍼 폭을 유지해야 한다 — 좌우로 붕괴돼도 통과하면 안 되므로 하단도 단언한다.
+    const wrapBox = await wrapper.boundingBox();
+    const contentBox = await table.locator('[data-slot="table-visible-content"]').boundingBox();
+    expect(wrapBox, '스크롤 래퍼가 측정된다').not.toBeNull();
+    expect(contentBox, '문구 상자가 측정된다').not.toBeNull();
+    expect(contentBox!.x + contentBox!.width, '문구 상자 오른쪽 끝 ≤ 래퍼 오른쪽 + 1px').toBeLessThanOrEqual(
+      wrapBox!.x + wrapBox!.width + 1,
+    );
+    expect(contentBox!.width, '문구 상자는 래퍼 폭을 잃지 않는다').toBeGreaterThanOrEqual(wrapBox!.width - 2);
+
+    // ③ 「다시 시도」 버튼이 기본 스크롤 위치에서 뷰포트 안에 있다 — 가로 스크롤 없이 복구 가능한지.
+    const retryBox = await table.getByRole('button', { name: '다시 시도' }).boundingBox();
+    expect(retryBox, '다시 시도 버튼이 측정된다').not.toBeNull();
+    expect(retryBox!.x + retryBox!.width, '다시 시도 오른쪽 끝 ≤ 화면 폭').toBeLessThanOrEqual(viewportWidth);
+  });
+
   test('0건을 받아 둔 목록의 재조회가 실패하면 결과 없음 대신 서버 사유와 다시 시도를 보인다 (WD-1351)', async ({ authenticatedPage: page }) => {
     const mock = await mockApiFailable(page, 'GET', '/api/platform/tenants', [], { message: '테넌트 재조회 실패', failing: false });
     await page.clock.install({ time: new Date() });
