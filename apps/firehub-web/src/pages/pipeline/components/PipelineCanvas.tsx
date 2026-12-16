@@ -628,7 +628,8 @@ export function PipelineCanvas({
           <button
             onClick={handleAddStep}
             data-canvas-add-step=""
-            className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground shadow hover:bg-primary/90"
+            // 디자인 시스템 3px 초점 링(WD-1592) — 기본 1px 윤곽 대신(rounded-md 은 이미 있음)
+            className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground shadow hover:bg-primary/90 outline-none focus-visible:ring-[3px] focus-visible:ring-ring"
           >
             <Plus className="h-5 w-5" />
             스텝 추가

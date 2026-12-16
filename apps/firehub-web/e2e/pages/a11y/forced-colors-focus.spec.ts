@@ -525,6 +525,38 @@ test.describe('고대비 모드 전역 초점 표시 (WD-949)', () => {
     expect(style.outlineOffset).toBe('-2px');
   });
 
+  // 판정 태그 @input·@platform — 키보드 초점(:focus-visible)과 forced-colors 미디어 에뮬레이션 아래의 계산 outline 을
+  // 보는 시험이라 happy-dom 이 둘 다 재지 못한다.
+  test('고대비 모드: 파이프라인 다이어그램 컨트롤 버튼(xyflow CSS outline:none)도 outline 이 보인다 (WD-1592)', { tag: ['@input', '@platform'] }, async ({
+    authenticatedPage: page,
+  }) => {
+    // WD-1592 가 레이어 밖에 넣은 컨트롤 버튼 outline:none(특이도 (0,3,0))이 고대비 전역 규칙((0,1,0))을 이겨
+    // 초점 표시가 통째로 사라지는 회귀를 잡는다 — WD-1020 보강과 같은 방식으로 특이도로 이기는지 확인한다.
+    await page.emulateMedia({ forcedColors: 'active' });
+    await openPipelineEditor(page);
+    // 컨트롤 영역 안에서만 찾아 다른 버튼과 섞이지 않는다 — 대상은 xyflow 가 렌더링한 확대·축소 등 컨트롤 버튼
+    const controls = page.locator('.react-flow__controls');
+    const button = controls.getByRole('button', { name: '축소' });
+    await expect(button).toBeVisible();
+    // Tab 한 번 뒤 focus() 로 :focus-visible 을 참으로 만든다 — 노드·연결선 시험과 같은 방식
+    await page.keyboard.press('Tab');
+    await button.evaluate((n) => (n as HTMLElement).focus());
+    const style = await readFocusStyle(button);
+    expect(style.focusVisible).toBe(true);
+    expect(style.outlineStyle, 'WD-1592 컨트롤 버튼의 outline:none 을 이겨야 한다').toBe('solid');
+    expect(style.outlineWidth).toBe('2px');
+    // 색이 시스템 색 CanvasText 인지 — 시스템 색 이름은 계산 시 rgb 로 풀리므로 페이지 안에서 직접 읽어 비교한다
+    const canvasText = await page.evaluate(() => {
+      const probe = document.createElement('span');
+      probe.style.outline = '2px solid CanvasText';
+      document.body.appendChild(probe);
+      const color = getComputedStyle(probe).outlineColor;
+      probe.remove();
+      return color;
+    });
+    expect(style.outlineColor).toBe(canvasText);
+  });
+
   /**
    * WD-1020: 제외 목록의 실제 컴포넌트 검증 헬퍼.
    * 주입 마크업 시험은 라이브러리가 role·tabindex 를 바꿔도 못 잡으므로, 실제 화면을 열어
