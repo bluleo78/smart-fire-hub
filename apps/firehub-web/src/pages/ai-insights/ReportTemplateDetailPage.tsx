@@ -48,7 +48,12 @@ import { applyDuplicateNameError, applyFieldErrors, handleApiError, isEditConfli
 import { createWithUniqueCloneName } from '@/lib/clone-name';
 import { parseUtcDate } from '@/lib/formatters';
 import { parseRouteId } from '@/lib/route-id';
-import { getTemplateJsonParseError, parseTemplateSections, validateSectionKeys } from '@/lib/template-section-types';
+import {
+  getTemplateJsonParseError,
+  parseTemplateSections,
+  serializeTemplateStructure,
+  validateSectionKeys,
+} from '@/lib/template-section-types';
 import { type ReportTemplateFormValues, reportTemplateSchema } from '@/lib/validations/report-template';
 
 import { ProactiveReadForbiddenNotice } from './components/ProactiveReadForbiddenNotice';
@@ -59,7 +64,7 @@ import { SectionTreeBuilder } from './components/SectionTreeBuilder';
 import { TemplateJsonEditor } from './components/TemplateJsonEditor';
 import { useSectionTree } from './hooks/useSectionTree';
 
-const DEFAULT_STRUCTURE = JSON.stringify({ sections: [] }, null, 2);
+const DEFAULT_STRUCTURE = serializeTemplateStructure([]);
 
 /** 서버 검증 400 의 필드 오류를 입력 아래에 보일 폼 필드(WD-501) — 그 밖의 필드 문구는 토스트로 띄운다. */
 const TEMPLATE_FORM_FIELDS = Object.keys(reportTemplateSchema.shape);
@@ -334,8 +339,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   if (template && template !== prevTemplate && !isEditing) {
     setPrevTemplate(template);
     const sections = Array.isArray(template.sections) ? template.sections : [];
-    const json = JSON.stringify({ sections, output_format: 'markdown' }, null, 2);
-    setStructureJson(json);
+    setStructureJson(serializeTemplateStructure(sections));
     setStyleText(template.style ?? '');
     tree.setSections(sections);
     setBaseUpdatedAt(template.updatedAt);
@@ -347,8 +351,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   if (tree.sections !== prevTreeSections) {
     setPrevTreeSections(tree.sections);
     if (!suppressTreeSync) {
-      const json = JSON.stringify({ sections: tree.sections, output_format: 'markdown' }, null, 2);
-      setStructureJson(json);
+      setStructureJson(serializeTemplateStructure(tree.sections));
     } else {
       setSuppressTreeSync(false);
     }
@@ -626,7 +629,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
       const latest = await fetchLatestTemplate(templateId);
       form.reset({ name: latest.name, description: latest.description ?? '' });
       const sections = Array.isArray(latest.sections) ? latest.sections : [];
-      setStructureJson(JSON.stringify({ sections, output_format: 'markdown' }, null, 2));
+      setStructureJson(serializeTemplateStructure(sections));
       setStyleText(latest.style ?? '');
       tree.setSections(sections);
       setActiveTab('builder');
@@ -696,8 +699,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
     if (template) {
       form.reset({ name: template.name, description: template.description ?? '' });
       const sections = Array.isArray(template.sections) ? template.sections : [];
-      const json = JSON.stringify({ sections, output_format: 'markdown' }, null, 2);
-      setStructureJson(json);
+      setStructureJson(serializeTemplateStructure(sections));
       setStyleText(template.style ?? '');
       tree.setSections(sections);
       // 화면을 캐시의 양식으로 되돌렸으니 기준도 그 버전이다(WD-364)
