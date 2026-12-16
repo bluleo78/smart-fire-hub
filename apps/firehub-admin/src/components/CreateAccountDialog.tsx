@@ -2,7 +2,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { useQueryClient } from '@tanstack/react-query';
 import axios from 'axios';
 import { Info, Loader2 } from 'lucide-react';
-import { type RefObject, useEffect, useRef, useState } from 'react';
+import { type RefObject, startTransition, useEffect, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
 
 import { accountsApi, PLATFORM_ACCOUNTS_KEY } from '@/api/accounts';
@@ -94,11 +94,18 @@ function CreateAccountDialogBody({
   const emailField = register('email');
   const nameField = register('name');
 
+  // WD-1597: 닫기를 전환으로 예약한 뒤 커밋 전 틈에 제출이 들어오면 계정이 만들어지고 곧 언마운트돼 임시 비밀번호를 못 본다.
+  // 예약 시점에 true 로 두고 onSubmit 이 이를 보고 요청을 보내지 않는다. 열릴 때마다 새로 마운트되므로 되돌릴 필요 없다.
+  const closingRef = useRef(false);
+
   /** 닫기 요청 — 제출 중(응답이 닫힌 뒤 도착)이거나 결과 화면(비밀번호를 다시 볼 수 없음)이면 무시한다. */
   const requestClose = (next: boolean) => {
     if (next) return;
     if (isSubmitting || created) return;
-    onOpenChange(false);
+    // WD-1597: Esc keydown 안에서 동기로 닫으면 대화상자 언마운트·상위 재렌더 커밋이 keydown 처리에 들어가
+    // 저사양(CPU 4x)에서 200ms 를 넘긴다. 전환으로 감싸 입력 처리를 먼저 끝내고 닫기는 뒤로 미룬다.
+    closingRef.current = true;
+    startTransition(() => onOpenChange(false));
   };
 
   /** 결과 화면 완료 — 호출자에게 계정을 넘기고 닫는다. 이 버튼만이 결과 화면을 닫는다. */
@@ -108,6 +115,8 @@ function CreateAccountDialogBody({
   };
 
   const onSubmit = async (values: CreateAccountFormData) => {
+    // 닫기가 예약된 상태(커밋 전)의 제출은 무시한다 — 만든 뒤 바로 사라져 비밀번호를 못 보는 일을 막는다(WD-1597).
+    if (closingRef.current) return;
     try {
       const { data } = await accountsApi.create({
         email: values.email.trim(),
