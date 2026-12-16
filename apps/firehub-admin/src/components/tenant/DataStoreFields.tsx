@@ -130,18 +130,36 @@ export function DataStoreFields({ submitted = false }: { submitted?: boolean }) 
         <div className="space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-[1fr_140px_1fr]">
             <FormField label="호스트" htmlFor="data-store-host" error={fieldErrors?.host?.message}>
-              <Input id="data-store-host" className="font-mono" {...register('dataStore.host')} />
+              <Input
+                id="data-store-host"
+                className="font-mono"
+                // 오류 문구와의 aria 연결은 화면이 만든다(admin 공통 규칙) — FormField 는 error(=errors.x?.message) 가 truthy 일 때만 오류 노드를 그리므로, 노드가 그려질 때만 `${htmlFor}-error` 를 가리키고 없을 때는 속성 자체를 긋지 않는다(WD-1578).
+                aria-invalid={fieldErrors?.host?.message ? true : undefined}
+                aria-describedby={fieldErrors?.host?.message ? 'data-store-host-error' : undefined}
+                {...register('dataStore.host')}
+              />
             </FormField>
             <FormField label="포트" htmlFor="data-store-port" error={fieldErrors?.port?.message}>
               <Input
                 id="data-store-port"
                 inputMode="numeric"
                 className="font-mono"
+                aria-invalid={fieldErrors?.port?.message ? true : undefined}
+                aria-describedby={fieldErrors?.port?.message ? 'data-store-port-error' : undefined}
                 {...register('dataStore.port')}
               />
             </FormField>
             <FormField label="SID" htmlFor="data-store-sid" error={fieldErrors?.database?.message}>
-              <Input id="data-store-sid" className="font-mono" {...register('dataStore.database')} />
+              <Input
+                id="data-store-sid"
+                className="font-mono"
+                // SID 칸의 오류 출처는 필드명 `database` — 칸 id(data-store-sid) 기준으로 노드를 가리킨다.
+                aria-invalid={fieldErrors?.database?.message ? true : undefined}
+                aria-describedby={
+                  fieldErrors?.database?.message ? 'data-store-sid-error' : undefined
+                }
+                {...register('dataStore.database')}
+              />
             </FormField>
           </div>
 
@@ -153,6 +171,10 @@ export function DataStoreFields({ submitted = false }: { submitted?: boolean }) 
             <Input
               id="data-store-tablespace"
               className="font-mono"
+              aria-invalid={fieldErrors?.tablespace?.message ? true : undefined}
+              aria-describedby={
+                fieldErrors?.tablespace?.message ? 'data-store-tablespace-error' : undefined
+              }
               {...register('dataStore.tablespace')}
             />
             <p className="mt-1.5 text-sm text-muted-foreground">비우면 USR 을 사용합니다.</p>
@@ -190,6 +212,10 @@ export function DataStoreFields({ submitted = false }: { submitted?: boolean }) 
                   <Input
                     id="data-store-dba-username"
                     autoComplete="off"
+                    aria-invalid={fieldErrors?.dbaUsername?.message ? true : undefined}
+                    aria-describedby={
+                      fieldErrors?.dbaUsername?.message ? 'data-store-dba-username-error' : undefined
+                    }
                     {...register('dataStore.dbaUsername')}
                   />
                 </FormField>
@@ -201,6 +227,10 @@ export function DataStoreFields({ submitted = false }: { submitted?: boolean }) 
                   <PasswordInput
                     id="data-store-dba-password"
                     autoComplete="new-password"
+                    aria-invalid={fieldErrors?.dbaPassword?.message ? true : undefined}
+                    aria-describedby={
+                      fieldErrors?.dbaPassword?.message ? 'data-store-dba-password-error' : undefined
+                    }
                     {...register('dataStore.dbaPassword')}
                   />
                 </FormField>

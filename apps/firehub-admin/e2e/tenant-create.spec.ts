@@ -1369,4 +1369,53 @@ test.describe('테넌트 생성', () => {
       await expect(page.getByTestId('vector-store-card')).toContainText('qdrant.tenant-a.internal:6334');
     });
   });
+
+  // WD-1578: 오류가 뜬 칸만 aria-invalid·aria-describedby 로 낭독기와 오류 문구를 잇고, 오류 없는 칸에는 속성이 없다.
+  test.describe('폼 오류 aria 연결 (WD-1578)', () => {
+    test('데이터 저장소 오류 칸이 aria 로 연결된다 (WD-1578)', async ({ authenticatedPage: page }) => {
+      await mockApi(page, 'GET', '/api/platform/tenants/data-store/backends', [
+        { backend: 'POSTGRESQL', available: true },
+        { backend: 'TIBERO', available: true },
+      ]);
+      await mockApi(page, 'GET', '/api/platform/users', [createPlatformUser({ id: 42 })]);
+      await page.goto('/tenants/new');
+
+      await expect(page.getByRole('heading', { name: '테넌트 생성' })).toBeVisible();
+      await page.getByLabel('이름').fill('한빛소방서');
+      await page.getByLabel('식별자').fill('hanbit');
+      // 저장소 종류 → TIBERO — HOST_PATTERN 검증이 걸리는 조건부 렌더라 호스트 칸이 그려진다.
+      await page.getByRole('combobox', { name: '저장소 종류' }).click();
+      await page.getByRole('option', { name: 'Tibero' }).click();
+      // HOST_PATTERN 위반 값 — 서버 400 전에 클라이언트 zod 가 먼저 막아 오류 문구가 뜬다.
+      await page.getByLabel('호스트').fill('잘못된_호스트!');
+      await pickOwnerAndSubmit(page);
+
+      const host = page.getByLabel('호스트');
+      await expect(host).toHaveAttribute('aria-invalid', 'true');
+      await expect(host).toHaveAttribute('aria-describedby', 'data-store-host-error');
+      await expect(page.locator('#data-store-host-error')).toBeVisible();
+      // 오류 없는 칸(포트)은 속성이 없다 — 두 속성 모두 붙지 않아야 끊긴 참조가 생기지 않는다.
+      await expect(page.getByLabel('포트')).not.toHaveAttribute('aria-invalid');
+      await expect(page.getByLabel('포트')).not.toHaveAttribute('aria-describedby');
+    });
+
+    test('전용 Qdrant 오류 칸이 aria 로 연결된다 (WD-1578)', async ({ authenticatedPage: page }) => {
+      await mockApi(page, 'GET', '/api/platform/tenants/vector-store/options', { dedicatedSupported: true });
+      await mockApi(page, 'GET', '/api/platform/users', [createPlatformUser({ id: 42 })]);
+      await page.goto('/tenants/new');
+
+      await expect(page.getByRole('heading', { name: '테넌트 생성' })).toBeVisible();
+      await page.getByLabel('이름').fill('한빛소방서');
+      await page.getByLabel('식별자').fill('hanbit');
+      // 「전용 Qdrant 사용」을 켜고 호스트는 비운다 — HOST_PATTERN({1,255}) 이 빈 문자열을 거절한다.
+      await page.getByRole('switch', { name: '전용 Qdrant 사용' }).click();
+      await pickOwnerAndSubmit(page);
+
+      const host = page.getByLabel('Qdrant 호스트');
+      await expect(host).toHaveAttribute('aria-invalid', 'true');
+      await expect(host).toHaveAttribute('aria-describedby', 'vector-store-host-error');
+      // 가리키는 오류 노드가 실제로 그려져야 끊긴 참조가 아니다.
+      await expect(page.locator('#vector-store-host-error')).toBeVisible();
+    });
+  });
 });
