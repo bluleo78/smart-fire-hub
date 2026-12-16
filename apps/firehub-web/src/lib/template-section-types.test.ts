@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { findJsonErrorOffset, getJsonErrorLine, getTemplateJsonParseError } from './template-section-types';
+import { findJsonErrorOffset, findTopLevelKeys, getJsonErrorLine, getTemplateJsonParseError } from './template-section-types';
 
 describe('getTemplateJsonParseError', () => {
   it('JSON 구문 오류가 발생한 3번째 줄과 수정 안내를 반환한다', () => {
@@ -28,6 +28,28 @@ describe('getTemplateJsonParseError', () => {
 
   it('올바른 JSON에는 오류를 반환하지 않는다', () => {
     expect(getTemplateJsonParseError('{"sections":[]}')).toBeNull();
+  });
+});
+
+// WD-1573 리뷰 후속 — sections 가 조용히 지워지는 모양과 객체 아님 줄 번호
+describe('getTemplateJsonParseError — sections 모양 (WD-1573 리뷰 후속)', () => {
+  it('배열이 아닌 sections 는 그 줄을 가리켜 막는다', () => {
+    expect(getTemplateJsonParseError('{\n  "sections": {"key": "a"}\n}')).toEqual({
+      line: 2,
+      message: '2번째 줄의 "sections" 는 배열([...])이어야 합니다.',
+    });
+    expect(getTemplateJsonParseError('{"sections":null}')?.message).toBe('1번째 줄의 "sections" 는 배열([...])이어야 합니다.');
+  });
+
+  it('sections 가 두 번 나오면 두 번째 자리를 가리켜 막는다', () => {
+    expect(getTemplateJsonParseError('{\n  "sections": [{"key": "a"}],\n  "sections": []\n}')).toEqual({
+      line: 3,
+      message: '3번째 줄에 "sections" 가 한 번 더 있습니다. sections 는 하나만 둘 수 있습니다.',
+    });
+  });
+
+  it('객체가 아닌 최상위는 값이 시작하는 줄을 가리킨다', () => {
+    expect(getTemplateJsonParseError('\n\n[]')).toEqual({ line: 3, message: '최상위는 { "sections": [...] } 객체여야 합니다.' });
   });
 });
 
@@ -80,5 +102,45 @@ describe('findJsonErrorOffset', () => {
 
   it('값 뒤에 남은 글자를 오류로 본다', () => {
     expect(findJsonErrorOffset('{} x')).toBe(3);
+  });
+});
+
+describe('getTemplateJsonParseError — 저장되지 않는 최상위 키 (WD-1573)', () => {
+  const unsaved = (line: number, key: string) => ({
+    line,
+    message: `${line}번째 줄의 "${key}" 는 저장되지 않는 키입니다. 최상위에는 sections 만 둘 수 있습니다.`,
+  });
+  const notObject = { line: 1, message: '최상위는 { "sections": [...] } 객체여야 합니다.' };
+
+  it('sections 밖 최상위 키를 알린다', () => {
+    expect(getTemplateJsonParseError('{"sections":[],"output_format":"html"}')).toEqual(unsaved(1, 'output_format'));
+  });
+
+  it('여러 줄 JSON 에서 그 키의 줄 번호를 알린다', () => {
+    expect(getTemplateJsonParseError('{\n  "sections": [],\n  "style": "x"\n}')).toEqual(unsaved(3, 'style'));
+  });
+
+  it('모르는 키가 둘이면 문서 순서 첫 키를 알린다', () => {
+    expect(getTemplateJsonParseError('{\n  "a": 1,\n  "sections": [],\n  "b": 2\n}')).toEqual(unsaved(2, 'a'));
+  });
+
+  it('이스케이프된 키 이름은 풀어 쓴 이름으로 알린다', () => {
+    expect(getTemplateJsonParseError('{"out\\u0070ut":1}')).toEqual(unsaved(1, 'output'));
+  });
+
+  it('값 안 중첩 객체의 같은 이름 키나 sections 없는 객체는 막지 않는다', () => {
+    expect(getTemplateJsonParseError('{"sections":[{"key":"a","type":"text","style":"x"}]}')).toBeNull();
+    expect(getTemplateJsonParseError('{}')).toBeNull();
+    expect(getTemplateJsonParseError('{"sections":[]}')).toBeNull();
+  });
+
+  it('최상위가 객체가 아니면 객체 아님 문구를 알린다', () => {
+    for (const json of ['[]', '"abc"', 'null', '3']) {
+      expect(getTemplateJsonParseError(json)).toEqual(notObject);
+    }
+  });
+
+  it('findTopLevelKeys 는 최상위 키만 문서 순서로 돌려준다', () => {
+    expect(findTopLevelKeys('{"a":{"b":1},"c":[{"d":"x,\\"e\\":"}]}').map((k) => k.key)).toEqual(['a', 'c']);
   });
 });

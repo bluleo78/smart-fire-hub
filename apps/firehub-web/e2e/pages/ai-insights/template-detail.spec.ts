@@ -254,7 +254,7 @@ test.describe('리포트 템플릿 — 그룹 하위 섹션 Key 검증 (#361)', 
     await page.keyboard.press('ControlOrMeta+a');
     await page.keyboard.press('Delete');
     await page.keyboard.insertText(
-      '{"sections":[{"key":"grp","type":"group","label":"그룹","children":[{"key":"BAD KEY!","type":"text","label":"불량키"}]}],"output_format":"markdown"}',
+      '{"sections":[{"key":"grp","type":"group","label":"그룹","children":[{"key":"BAD KEY!","type":"text","label":"불량키"}]}]}',
     );
 
     await page.getByRole('button', { name: '저장' }).click();

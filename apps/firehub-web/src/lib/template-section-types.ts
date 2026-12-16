@@ -123,6 +123,14 @@ export function sectionDisplayName(section: TemplateSection): string {
   return section.label?.trim() || getSectionTypeDef(section.type)?.label || section.type;
 }
 
+/**
+ * 섹션 목록을 JSON 편집기 문서로 만든다 — 문서 모양(최상위는 sections 하나)을 한 곳에서 정한다(WD-1573).
+ * 서버 양식은 sections 만 저장하므로 다른 키(옛 output_format 등)를 문서에 두면 저장되지 않는 값을 보이게 된다.
+ */
+export function serializeTemplateStructure(sections: TemplateSection[]): string {
+  return JSON.stringify({ sections }, null, 2);
+}
+
 /** Parse JSON string into TemplateSection[]. Returns null on invalid JSON, [] on valid but empty. */
 export function parseTemplateSections(json: string): TemplateSection[] | null {
   try {
@@ -133,10 +141,35 @@ export function parseTemplateSections(json: string): TemplateSection[] | null {
   }
 }
 
-/** 런타임이 알려 준 JSON 구문 오류 위치를 편집기에서 안내할 줄 번호로 변환한다. */
+/**
+ * 양식 JSON 편집기 내용에서 저장을 막을 첫 문제와 그 줄을 돌려준다(없으면 null).
+ * 편집기 아래 안내·저장 차단·빌더 탭 전환 차단이 모두 이 함수 하나를 쓴다.
+ * - 구문 오류: 런타임이 알려 준 위치를 줄 번호로 바꿔 안내한다(WD-1540).
+ * - 모양 오류(WD-1573): 서버 양식은 최상위 sections(배열)만 저장하므로, 객체가 아닌 최상위·sections 밖 키·
+ *   배열이 아닌 sections·두 번 나온 sections 를 막는다 — 그대로 두면 저장 결과가 편집기 내용과 조용히 달라진다.
+ */
 export function getTemplateJsonParseError(json: string): { line: number; message: string } | null {
   try {
-    JSON.parse(json);
+    const parsed: unknown = JSON.parse(json);
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      // 값이 시작하는 줄을 가리킨다 — 앞에 빈 줄이 있어도 엉뚱한 1번째 줄을 가리키지 않게
+      return { line: lineAtOffset(json, Math.max(json.search(/\S/), 0)), message: '최상위는 { "sections": [...] } 객체여야 합니다.' };
+    }
+    // 키 자리의 줄 번호를 붙인 안내를 만든다
+    const at = (offset: number, text: string) => {
+      const line = lineAtOffset(json, offset);
+      return { line, message: `${line}번째 줄${text}` };
+    };
+    const keys = findTopLevelKeys(json);
+    const extra = keys.find((k) => k.key !== 'sections');
+    if (extra) return at(extra.offset, `의 "${extra.key}" 는 저장되지 않는 키입니다. 최상위에는 sections 만 둘 수 있습니다.`);
+    // JSON.parse 는 같은 키의 마지막 값만 남기므로 앞의 sections 가 조용히 사라진다 — 두 번째 자리를 알린다
+    const sectionsKeys = keys.filter((k) => k.key === 'sections');
+    if (sectionsKeys.length > 1) return at(sectionsKeys[1].offset, '에 "sections" 가 한 번 더 있습니다. sections 는 하나만 둘 수 있습니다.');
+    // 배열이 아닌 sections 는 빈 섹션으로 저장돼 기존 섹션이 모두 지워진다 — 저장 전에 막는다
+    if (sectionsKeys.length === 1 && !Array.isArray((parsed as Record<string, unknown>).sections)) {
+      return at(sectionsKeys[0].offset, '의 "sections" 는 배열([...])이어야 합니다.');
+    }
     return null;
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error;
@@ -144,6 +177,43 @@ export function getTemplateJsonParseError(json: string): { line: number; message
     const line = getJsonErrorLine(json, error.message);
     return { line, message: `JSON 형식이 올바르지 않습니다. ${line}번째 줄의 쉼표, 큰따옴표, 괄호를 확인하세요.` };
   }
+}
+
+/**
+ * 올바른 JSON 객체 문자열의 최상위 키를 문서 순서로(키 문자열 시작 offset 과 함께) 돌려준다.
+ * 왜 직접 훑나: JSON.parse 결과로는 키의 줄 위치를 알 수 없고, 중첩 객체의 같은 이름 키와도 구분해야 해서다.
+ * 입력은 이미 구문이 올바르다고 보고 오류 처리는 하지 않는다 — 구문이 틀린 입력(닫히지 않은 키 문자열 등)이면 던질 수 있으니
+ * JSON.parse 가 성공한 뒤에만 부른다. 키 원문은 JSON.parse 로 풀어 이스케이프를 해소한다.
+ */
+export function findTopLevelKeys(json: string): { key: string; offset: number }[] {
+  const keys: { key: string; offset: number }[] = [];
+  let depth = 0;
+  // 깊이 1 에서 `{` 또는 `,` 직후면 다음 문자열이 키다.
+  let expectKey = false;
+  for (let i = 0; i < json.length; i++) {
+    const ch = json[i];
+    if (ch === '"') {
+      const start = i;
+      i++;
+      while (i < json.length && json[i] !== '"') {
+        if (json[i] === '\\') i++; // 이스케이프된 글자는 건너뛴다
+        i++;
+      }
+      if (depth === 1 && expectKey) {
+        keys.push({ key: JSON.parse(json.slice(start, i + 1)) as string, offset: start });
+      }
+      expectKey = false;
+    } else if (ch === '{' || ch === '[') {
+      depth++;
+      expectKey = ch === '{' && depth === 1;
+    } else if (ch === '}' || ch === ']') {
+      depth--;
+      expectKey = false;
+    } else if (ch === ',') {
+      expectKey = depth === 1;
+    }
+  }
+  return keys;
 }
 
 /** 문자열 앞 offset 글자까지의 줄 수(1부터) — CRLF·CR·LF 를 모두 줄바꿈으로 센다. */

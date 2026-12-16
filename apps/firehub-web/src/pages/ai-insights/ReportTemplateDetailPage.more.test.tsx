@@ -580,7 +580,7 @@ describe('양식 상세 — 섹션 Key 검증·삭제 (#361)', () => {
     const { user } = await openEditor(61, '중첩키 검증 템플릿', { sections: [] }, { handlers: [put.handler] });
     const editor = await openJsonTab(user);
     // WD-420: 코드 편집 칸에 접근 가능한 이름이 있다(위 textbox 조회가 그 이름으로 찾는다)
-    replaceJson(editor, '{"sections":[{"key":"grp","type":"group","label":"그룹","children":[{"key":"BAD KEY!","type":"text","label":"불량키"}]}],"output_format":"markdown"}');
+    replaceJson(editor, '{"sections":[{"key":"grp","type":"group","label":"그룹","children":[{"key":"BAD KEY!","type":"text","label":"불량키"}]}]}');
 
     await user.click(screen.getByRole('button', { name: '저장' }));
 
@@ -594,7 +594,7 @@ describe('양식 상세 — 섹션 Key 검증·삭제 (#361)', () => {
     const editor = await openJsonTab(user);
     replaceJson(
       editor,
-      '{"sections":[{"key":"summary","type":"text","label":"요약"},{"key":"grp","type":"group","label":"그룹","children":[{"key":"summary","type":"text","label":"중복키"}]}],"output_format":"markdown"}',
+      '{"sections":[{"key":"summary","type":"text","label":"요약"},{"key":"grp","type":"group","label":"그룹","children":[{"key":"summary","type":"text","label":"중복키"}]}]}',
     );
 
     await user.click(screen.getByRole('button', { name: '저장' }));
@@ -1091,5 +1091,81 @@ describe('양식 상세 — 양식이 많을 때 (WD-1321)', () => {
     } finally {
       gate.release();
     }
+  });
+});
+
+describe('양식 JSON — 저장되지 않는 최상위 키 (WD-1573)', () => {
+  const OUTPUT_MSG = '1번째 줄의 "output_format" 는 저장되지 않는 키입니다. 최상위에는 sections 만 둘 수 있습니다.';
+  const OBJECT_MSG = '최상위는 { "sections": [...] } 객체여야 합니다.';
+  /** 편집기 문서를 파싱해 최상위 키 목록을 돌려준다 */
+  /** 편집기 문서 원문 */
+  const docText = (editor: HTMLElement) => (EditorView.findFromDOM(editor) as EditorView).state.doc.toString();
+  const topKeys = (editor: HTMLElement) => Object.keys(JSON.parse(docText(editor)));
+
+  it('읽기 모드 섹션 구조 문서에 output_format 이 없고 최상위 키가 sections 뿐이다', async () => {
+    await openCustom(1573, '최상위 키 양식');
+    const editor = await screen.findByRole('textbox', { name: '양식 JSON (읽기 전용)' });
+    const doc = docText(editor);
+    expect(doc).not.toContain('output_format');
+    expect(topKeys(editor)).toEqual(['sections']);
+  });
+
+  it('편집 JSON 탭 문서의 최상위 키가 sections 뿐이고, 취소 뒤 읽기 문서에도 output_format 이 없다', async () => {
+    const { user } = await openEditor(1574, '최상위 키 편집 양식');
+    const editor = await openJsonTab(user);
+    expect(topKeys(editor)).toEqual(['sections']);
+
+    await user.click(screen.getByRole('button', { name: '취소' }));
+    const readEditor = await screen.findByRole('textbox', { name: '양식 JSON (읽기 전용)' });
+    expect(docText(readEditor)).not.toContain('output_format');
+  });
+
+  it('sections 밖 키는 문구로 알리고 저장·빌더 탭 전환을 막으며, 키를 지우면 풀려 저장된다', async () => {
+    const put = captureRequests('put', '/proactive/templates/1575', () => HttpResponse.json({ updatedAt: '2026-12-16T00:00:00' }));
+    const { user } = await openEditor(1575, '최상위 키 차단 양식', { sections: [] }, { handlers: [put.handler] });
+    const editor = await openJsonTab(user);
+    replaceJson(editor, '{"sections":[],"output_format":"html"}');
+    expect(await screen.findByText(OUTPUT_MSG)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await findToast(OUTPUT_MSG);
+    await expectNoRequest(put.calls);
+
+    await user.click(screen.getByRole('tab', { name: '빌더' }));
+    await findToast(OUTPUT_MSG);
+    expect(screen.getByRole('tab', { name: 'JSON' })).toHaveAttribute('aria-selected', 'true');
+
+    replaceJson(editor, '{"sections":[{"key":"s1","type":"text","label":"요약"}]}');
+    // 앞선 토스트에도 같은 문구가 남아 있으므로 토스트 밖(편집기 아래) 문구만 센다
+    await waitFor(() => expect(screen.queryAllByText(OUTPUT_MSG).filter((el) => !el.closest('[data-sonner-toast]')).length).toBe(0));
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(put.calls[0].body).toMatchObject({ sections: [{ key: 's1', type: 'text', label: '요약' }] });
+  });
+
+  it('최상위가 배열이면 객체 아님 문구로 알리고 저장을 막는다', async () => {
+    const put = captureRequests('put', '/proactive/templates/1576');
+    const { user } = await openEditor(1576, '최상위 배열 양식', { sections: [] }, { handlers: [put.handler] });
+    const editor = await openJsonTab(user);
+    replaceJson(editor, '[]');
+    expect(await screen.findByText(OBJECT_MSG)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await findToast(OBJECT_MSG);
+    await expectNoRequest(put.calls);
+  });
+
+  it('새 양식 JSON 탭: 기본 문서 키가 sections 뿐이고 모르는 키는 만들기를 막는다', async () => {
+    const post = captureRequests('post', '/proactive/templates', () => HttpResponse.json(createTemplate({ id: 1577, name: '새 양식', builtin: false })));
+    const view = renderTemplate('/ai-insights/templates/new', { handlers: [post.handler] });
+    await screen.findByRole('heading', { name: '새 리포트 양식' });
+    await fill(view.user, nameInput(), '새 양식');
+    const editor = await openJsonTab(view.user);
+    expect(topKeys(editor)).toEqual(['sections']);
+
+    replaceJson(editor, '{"sections":[],"style":"x"}');
+    expect(await screen.findByText('1번째 줄의 "style" 는 저장되지 않는 키입니다. 최상위에는 sections 만 둘 수 있습니다.')).toBeInTheDocument();
+    await view.user.click(screen.getByRole('button', { name: '만들기' }));
+    await expectNoRequest(post.calls);
   });
 });
