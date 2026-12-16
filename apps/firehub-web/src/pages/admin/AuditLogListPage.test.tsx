@@ -292,6 +292,37 @@ describe('감사 로그 — 목록·검색·날짜 필터', () => {
     expect(screen.queryByText('날짜 범위가 올바르지 않아 조회할 수 없습니다.')).toBeNull();
     await waitFor(() => expect(queries.length).toBeGreaterThan(beforeInvert));
   });
+
+  it('날짜 범위가 역전되면 두 날짜 칸에 aria-invalid 와 오류 문구 연결(aria-describedby)을 주고, 되돌리면 뗀다 (WD-1574)', async () => {
+    const { queries } = renderAudit({ logs: [createAuditLog({ id: 1 })] });
+    await waitFor(() => expect(queries).toHaveLength(1));
+
+    // 한쪽(종료일)만 입력한 상태는 역전이 아니므로 오류 속성이 없어야 한다
+    setDate(endInput(), '2026-09-01');
+    await expectLastQuery(queries, 'endDate', '2026-09-01T14:59:59.999Z');
+    for (const input of [startInput(), endInput()]) {
+      expect(input).not.toHaveAttribute('aria-invalid');
+      expect(input).not.toHaveAttribute('aria-describedby');
+    }
+
+    // 시작일을 종료일보다 늦게 — 역전: 두 칸이 오류 상태이고 오류 문구(alert)를 가리킨다
+    setDate(startInput(), '2026-09-08');
+    const alert = await screen.findByRole('alert');
+    expect(alert.id).not.toBe('');
+    for (const input of [startInput(), endInput()]) {
+      expect(input).toHaveAttribute('aria-invalid', 'true');
+      expect(input).toHaveAttribute('aria-describedby', alert.id);
+    }
+    expect(document.getElementById(alert.id)).toHaveTextContent('시작일은 종료일 이전이어야 합니다');
+
+    // 되돌리면 속성이 사라져야 한다(남으면 낭독기가 계속 오류라고 읽는다)
+    setDate(startInput(), '2026-08-01');
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+    for (const input of [startInput(), endInput()]) {
+      expect(input).not.toHaveAttribute('aria-invalid');
+      expect(input).not.toHaveAttribute('aria-describedby');
+    }
+  });
 });
 
 describe('감사 로그 — 행 상세 대화상자', () => {
