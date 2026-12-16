@@ -57,6 +57,10 @@ export default function ChartListPage() {
   const size = 10;
 
   const sharedOnly = tab === 'shared';
+  // WD-1583: 탭별 첫 사용 빈 상태의 아이콘·설명 — 둘이 함께 바뀌어야 해서 한 곳에서 짝지어 둔다
+  const emptyState = sharedOnly
+    ? { icon: Share2, description: '차트를 저장할 때 「공유 차트」를 켜면 여기에 표시됩니다.' }
+    : { icon: BarChart2, description: '새 차트를 만들어 시작하세요.' };
   // 빈 상태의 「새 차트 만들기」 — 탭마다 같은 버튼을 한 곳에서 그린다(WD-1215 공유됨 안내와 함께 쓰임).
   const createChartButton = (
     <Button size="sm" variant="outline" onClick={() => navigate('/analytics/charts/new')}>
@@ -350,7 +354,11 @@ export default function ChartListPage() {
                         onResetSearch={search ? () => { setSearch(''); setPage(0); } : undefined}
                         // WD-1215: 「공유됨」 0건은 어떻게 하면 채워지는지 한 줄 안내를 더한다. 검색 0건에서는 붙이지 않는다.
                         // WD-1242: 안내는 description 으로 넘겨 빈 상태 문구와 같은 라이브 리전 안에서 함께 낭독하고, 버튼은 리전 밖에 둔다.
-                        description={!search && sharedOnly ? '차트를 저장할 때 「공유 차트」를 켜면 여기에 표시됩니다.' : undefined}
+                        // WD-1583: 검색어 없는 0건(첫 사용 빈 상태)은 아이콘·굵은 제목·설명·버튼 4요소로 보인다.
+                        //   탭 맥락에 맞는 아이콘·설명은 위 emptyState 가 정한다(내 차트 BarChart2·시작 안내, 공유됨 Share2·공유 안내).
+                        //   검색 0건은 공용 컴포넌트가 icon 을 무시하고 SearchX 하나만 그리며, 설명도 붙이지 않는다.
+                        icon={emptyState.icon}
+                        description={search ? undefined : emptyState.description}
                         emptyAction={search ? undefined : createChartButton}
                       />
                     )}
