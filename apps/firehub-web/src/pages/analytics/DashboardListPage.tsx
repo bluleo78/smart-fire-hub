@@ -558,6 +558,10 @@ export default function DashboardListPage() {
   const size = 10;
 
   const sharedOnly = tab === 'shared';
+  // WD-1584: 탭별 첫 사용 빈 상태의 아이콘·설명 — 둘이 함께 바뀌어야 해서 한 곳에서 짝지어 둔다
+  const emptyState = sharedOnly
+    ? { icon: Share2, description: '대시보드를 만들 때나 설정에서 「공개 대시보드」를 켜면 여기에 표시됩니다.' }
+    : { icon: LayoutDashboard, description: '새 대시보드를 만들어 시작하세요.' };
   // 빈 상태의 「새 대시보드 만들기」 — 탭마다 같은 버튼을 한 곳에서 그린다(WD-1236 공유됨 안내와 함께 쓰임).
   const createDashboardButton = (
     <Button size="sm" variant="outline" onClick={() => setCreateOpen(true)}>
@@ -865,7 +869,11 @@ export default function DashboardListPage() {
                         onResetSearch={search ? () => { setSearch(''); setPage(0); } : undefined}
                         // WD-1236: 「공유됨」 0건은 어떻게 하면 채워지는지 한 줄 안내를 더한다. 검색 0건에서는 붙이지 않는다.
                         // WD-1242: 안내는 description 으로 넘겨 빈 상태 문구와 같은 라이브 리전 안에서 함께 낭독하고, 버튼은 리전 밖에 둔다.
-                        description={!search && sharedOnly ? '대시보드를 만들 때나 설정에서 「공개 대시보드」를 켜면 여기에 표시됩니다.' : undefined}
+                        // WD-1584: 검색어 없는 0건(첫 사용 빈 상태)은 아이콘·굵은 제목·설명·버튼 4요소로 보인다.
+                        //   탭 맥락의 아이콘·설명은 위 emptyState 가 정한다(내 대시보드 LayoutDashboard·시작 안내, 공유됨 Share2·공유 안내).
+                        //   검색 0건은 공용 컴포넌트가 icon 을 무시하고 SearchX 하나만 그리며, 설명도 붙이지 않는다.
+                        icon={emptyState.icon}
+                        description={search ? undefined : emptyState.description}
                         emptyAction={search ? undefined : createDashboardButton}
                       />
                     )}
