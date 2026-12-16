@@ -60,7 +60,7 @@ const TypeFilterChip = memo(function TypeFilterChip({
       onClick={() => onToggle(type)}
       aria-pressed={active}
       className={cn(
-        'flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm transition-colors hover:bg-muted',
+        'flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-ring focus-visible:ring-[3px]',
         !active && 'opacity-35',
       )}
     >
@@ -152,7 +152,7 @@ export default function TypeFilterPanel({ entities: entityList, graph, activeTyp
       <div className="flex items-center justify-between px-4 pt-4 pb-2">
         <span className="text-xs font-medium uppercase text-muted-foreground">타입 필터</span>
         {activeTypes.size > 0 && (
-          <button type="button" onClick={onReset} className="text-xs text-primary hover:underline">
+          <button type="button" onClick={onReset} className="text-xs text-primary hover:underline focus-visible:outline-none focus-visible:ring-ring focus-visible:ring-[3px]">
             전체
           </button>
         )}

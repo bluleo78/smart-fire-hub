@@ -97,7 +97,7 @@ export default function GraphKeyboardList({ label, items, onActivate, 'data-test
                   tabIndex={index === rovingIndex ? 0 : -1}
                   onFocus={() => setActiveIndex(index)}
                   onClick={() => onActivate(item.id)}
-                  className="w-full rounded px-2 py-1.5 text-left text-sm hover:bg-muted focus-visible:bg-muted"
+                  className="w-full rounded px-2 py-1.5 text-left text-sm hover:bg-muted focus-visible:bg-muted focus-visible:outline-none focus-visible:ring-ring focus-visible:ring-[3px]"
                 >
                   {item.label}
                 </button>
