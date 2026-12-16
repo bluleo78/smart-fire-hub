@@ -790,7 +790,7 @@ export default function DatasetListPage() {
       {/* WD-1393: 받아 둔 행이 보이는 채 재조회가 실패하면 표 위에 낡은 목록 배너 */}
       {staleBanner}
       {/* WD-634·WD-658: --k = 헤더 선언 폭 합 + 선언 폭 없는 칸(이름) 1rem 여백. 남는 폭 R = 100cqw − --k 은 태그가 0.35 몫, 나머지는 이름이 쓴다. */}
-      <div className="@container [--k:calc(2rem_+_6.25rem_+_5rem_+_7rem_+_6rem_+_6.75rem_+_3.75rem_+_1rem)] rounded-md border">
+      <div className="@container [--k:calc(2rem_+_6.25rem_+_5rem_+_7rem_+_6rem_+_6.75rem_+_9.75rem_+_1rem)] rounded-md border">
         <Table
           aria-label="데이터셋 목록"
           // WD-1415: 가상화 중에는 DOM 에 일부 행만 있으므로 전체 행 수(머리 행 포함)를 보조기술에 알린다
@@ -821,7 +821,7 @@ export default function DatasetListPage() {
                 <SortPendingIcon show={pendingSortColumn === 'createdAt'} />
               </SortableHeader>
               {/* WD-1255: 작업 열 머리글 — 스크린리더 표 모드에서 열 이름을 읽히게 sr-only 로 이름을 둔다 */}
-              <TableHead className="w-[3.75rem]"><span className="sr-only">작업</span></TableHead>
+              <TableHead className="w-[9.75rem]"><span className="sr-only">작업</span></TableHead>
             </TableRow>
           </TableHeader>
           <tbody ref={setTbodyEl} {...bodyProps}>
