@@ -661,10 +661,20 @@ describe('대시보드 설정·만들기 — 자동 새로고침 인라인 오�
   });
 });
 
-describe('대시보드 목록 — 「공유됨」 탭 빈 상태 (WD-1236·WD-1242)', () => {
-  /** 공유됨 0건에서만 보이는 공유 조건 안내 줄 — 문구가 바뀌면 여기 한 곳만 고친다 */
-  const SHARED_HINT = '대시보드를 만들 때나 설정에서 「공개 대시보드」를 켜면 여기에 표시됩니다.';
+/** 공유됨 0건에서만 보이는 공유 조건 안내 줄 — 문구가 바뀌면 여기 한 곳만 고친다(WD-1236·WD-1584 시험이 함께 쓴다) */
+const SHARED_HINT = '대시보드를 만들 때나 설정에서 「공개 대시보드」를 켜면 여기에 표시됩니다.';
+/** 내 대시보드 0건 설명 줄(WD-1584) */
+const MY_HINT = '새 대시보드를 만들어 시작하세요.';
 
+/** 제목으로 시작하는 빈 상태 라이브 리전 — 「공유된 대시보드가 없습니다.」도 「대시보드가 없습니다.」를 품어 앞에서부터 맞춘다 */
+function findStatus(title: string) {
+  const region = screen.getAllByRole('status').find((el) => el.textContent?.trim().startsWith(title));
+  // 리전이 없으면 TypeError 대신 읽을 수 있는 실패로 끝나게 먼저 단언한다
+  expect(region, `「${title}」로 시작하는 status 리전`).toBeDefined();
+  return region!;
+}
+
+describe('대시보드 목록 — 「공유됨」 탭 빈 상태 (WD-1236·WD-1242)', () => {
   it('공유됨 탭 0건이면 탭 문구·공유 조건 안내(같은 라이브 리전, 버튼은 리전 밖)를 보이고 sharedOnly=true 로 불렀다 — 만들기 버튼이 창을 연다', async () => {
     const list = listCapture(LIST_API, []);
     const { user } = renderList([list.handler]);
@@ -685,13 +695,14 @@ describe('대시보드 목록 — 「공유됨」 탭 빈 상태 (WD-1236·WD-12
     expect(await screen.findByRole('heading', { name: '새 대시보드' })).toBeInTheDocument();
   });
 
-  it('내 대시보드 탭 0건은 그대로 — 공유 안내가 끼지 않고 status 글자가 문구와 정확히 같다', async () => {
+  it('내 대시보드 탭 0건 — 공유 안내가 끼지 않고 status 글자가 제목+설명과 정확히 같다', async () => {
     renderList(dashboardListHandlers([]));
     expect(await screen.findByText('대시보드가 없습니다.', { exact: true })).toBeInTheDocument();
     expect(screen.queryByText(SHARED_HINT)).not.toBeInTheDocument();
     // 부분 일치·부정 단언은 다른 리전을 잡아도 통과할 수 있어 낭독 글 전체가 문구와 같음을 단언한다
-    const myStatus = screen.getAllByRole('status').find((el) => el.textContent?.includes('대시보드가 없습니다.'))!;
-    expect(myStatus.textContent?.trim()).toBe('대시보드가 없습니다.');
+    // WD-1584: 내 대시보드 빈 상태에 설명이 더해졌으므로 같은 리전의 낭독 글은 제목 + 설명이다(공유 안내는 여전히 없다)
+    const myStatus = findStatus('대시보드가 없습니다.');
+    expect(myStatus.textContent?.trim()).toBe(`대시보드가 없습니다.${MY_HINT}`);
     // 만들기 버튼은 공유 상수로 옮겼으므로 「내 …」 탭에도 그대로 남는지 본다(WD-1236)
     expect(screen.getAllByRole('button', { name: '새 대시보드 만들기' }).length).toBeGreaterThan(0);
   });
@@ -718,6 +729,68 @@ describe('대시보드 목록 — 「공유됨」 탭 빈 상태 (WD-1236·WD-12
     await user.click(await screen.findByRole('tab', { name: '공유됨' }));
     await expectTableErrorAlert('서버 오류', { action: '다시 시도' });
     expect(screen.queryByText('공유된 대시보드가 없습니다.')).not.toBeInTheDocument();
+  });
+});
+
+describe('대시보드 목록 — 첫 사용 빈 상태 4요소 (WD-1584)', () => {
+
+  /**
+   * 리전이 든 빈 상태 셀에 장식 아이콘이 정확히 하나이고 그것이 iconClass 인지 단언한다.
+   * 버튼 안 아이콘(「새 대시보드 만들기」의 + 등)은 빈 상태 요소가 아니라 뺀다.
+   * aria-hidden 이 빠진 아이콘도 세어야 「둘이 보이는」 회귀를 잡으므로 모든 svg 를 센 뒤 장식인지 따로 본다.
+   */
+  function expectSingleEmptyIcon(inside: HTMLElement, iconClass: string) {
+    const cell = inside.closest('[data-slot="table-visible-content"]') as HTMLElement;
+    const icons = Array.from(cell.querySelectorAll('svg')).filter((el) => !el.closest('button'));
+    expect(icons).toHaveLength(1);
+    expect(icons[0]).toHaveClass(iconClass);
+    expect(icons[0]).toHaveAttribute('aria-hidden', 'true');
+  }
+
+  it('내 대시보드 0건이면 LayoutDashboard 아이콘·굵은 제목·설명이 있고 아이콘·버튼은 status 밖이다', async () => {
+    renderList(dashboardListHandlers([]));
+    const title = await screen.findByText('대시보드가 없습니다.', { exact: true });
+    const status = findStatus('대시보드가 없습니다.');
+    expect(status).toHaveTextContent(MY_HINT);
+    expect(title).toHaveClass('font-medium');
+    expect(status.querySelector('svg')).toBeNull();
+    expect(within(status).queryByRole('button')).not.toBeInTheDocument();
+    expectSingleEmptyIcon(status, 'lucide-layout-dashboard');
+    expect(screen.getByRole('button', { name: '새 대시보드 만들기' })).toBeInTheDocument();
+  });
+
+  it('공유됨 0건이면 Share2 아이콘·굵은 제목·공유 안내가 있고 내 대시보드 설명은 없다', async () => {
+    const { user } = renderList(dashboardListHandlers([]));
+    await user.click(await screen.findByRole('tab', { name: '공유됨' }));
+    const title = await screen.findByText('공유된 대시보드가 없습니다.', { exact: true });
+    const status = findStatus('공유된 대시보드가 없습니다.');
+    expect(status).toHaveTextContent(SHARED_HINT);
+    expect(status).not.toHaveTextContent(MY_HINT);
+    expect(title).toHaveClass('font-medium');
+    expect(status.querySelector('svg')).toBeNull();
+    expect(within(status).queryByRole('button')).not.toBeInTheDocument();
+    expectSingleEmptyIcon(status, 'lucide-share-2');
+    expect(screen.getByRole('button', { name: '새 대시보드 만들기' })).toBeInTheDocument();
+  });
+
+  it('공유됨에서 내 대시보드로 돌아오면 LayoutDashboard 와 내 대시보드 설명으로 바뀐다', async () => {
+    const { user } = renderList(dashboardListHandlers([]));
+    await user.click(await screen.findByRole('tab', { name: '공유됨' }));
+    await screen.findByText(SHARED_HINT);
+    await user.click(screen.getByRole('tab', { name: '내 대시보드' }));
+    await screen.findByText(MY_HINT);
+    expectSingleEmptyIcon(findStatus('대시보드가 없습니다.'), 'lucide-layout-dashboard');
+    expect(screen.queryByText(SHARED_HINT)).not.toBeInTheDocument();
+  });
+
+  it('검색 0건이면 SearchX 하나만 있고 빈 상태 아이콘·설명은 없다', async () => {
+    const { user } = renderList(dashboardListHandlers([]));
+    await screen.findByText(MY_HINT);
+    await user.type(screen.getByPlaceholderText(SEARCH_PLACEHOLDER), '없는대시보드');
+    // 검색어가 디바운스(300ms)로 반영된 뒤에 검색 0건 문구가 나온다
+    const msg = await screen.findByText('에 대한 결과가 없습니다.', undefined, { timeout: 5_000 });
+    expectSingleEmptyIcon(msg, 'lucide-search-x');
+    expect(screen.queryByText(MY_HINT)).not.toBeInTheDocument();
   });
 });
 
