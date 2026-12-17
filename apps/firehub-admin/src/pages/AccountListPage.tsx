@@ -33,9 +33,10 @@ import { PLATFORM_USER_SEARCH_KEY } from '@/hooks/usePlatformUserSearch';
 import { useClampUrlPage, useUrlPage } from '@/hooks/useUrlPage';
 import { formatDateOnly } from '@/lib/formatters';
 import { isForbidden, listLoadErrorMessage, serverMessage } from '@/lib/http-errors';
+import { listSyncInterval } from '@/lib/list-sync';
 import { MAX_QUERY_LENGTH } from '@/lib/search-limits';
 import { patchSearchParams } from '@/lib/search-params';
-import type { PlatformAccountResponse } from '@/types/platform';
+import type { PageResponse, PlatformAccountResponse } from '@/types/platform';
 
 /** 한 페이지 행 수 — 감사 로그·테넌트 목록과 같은 20. */
 const PAGE_SIZE = 20;
@@ -45,6 +46,9 @@ const SERVER_REASON_STATUSES = [400, 409];
 
 /** 주소에서 지울 기본값 — 검색어 빈 값은 patchSearchParams 가 알아서 지운다(WD-1352). */
 const URL_DEFAULTS = { page: 0 };
+
+/** WD-1612: 보일 행이 있는지 — 주기 조회(listSyncInterval)와 useListRetryFocus 가 같은 기준을 쓴다. */
+const hasAccountRows = (d?: PageResponse<PlatformAccountResponse>) => (d?.content.length ?? 0) > 0;
 
 /**
  * 계정 생성 버튼 + 대화상자 — 열림 상태를 이 작은 컴포넌트에 둔다(WD-1597).
@@ -126,6 +130,8 @@ export default function AccountListPage() {
     queryFn: () => accountsApi.list(params).then((r) => r.data),
     // 페이지 이동 중 이전 결과를 유지해 표·페이지네이션이 사라졌다 나타나지 않게 한다.
     placeholderData: keepPreviousData,
+    // WD-1612: 목록에 머무는 동안 60초마다 지금 보는 쪽을 다시 조회해 다른 세션의 생성·비활성화를 반영한다.
+    refetchInterval: listSyncInterval(hasAccountRows),
   });
 
   // 주소의 page 가 마지막 쪽을 넘으면 마지막 쪽으로 고쳐 쓴다(WD-1352).
@@ -148,7 +154,7 @@ export default function AccountListPage() {
     error: query.error,
     errorUpdatedAt: query.errorUpdatedAt,
     refetch: query.refetch,
-    hasRows: (query.data?.content.length ?? 0) > 0,
+    hasRows: hasAccountRows(query.data),
   });
 
   // WD-1274: 빈 상태 문구의 검색어는 「지금 검색어의 응답이 도착한 뒤」에만 바꾼다. keepPreviousData 라 검색어를 바꾸면

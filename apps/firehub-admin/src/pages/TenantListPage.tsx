@@ -26,8 +26,10 @@ import { useDebounceValue } from '@/hooks/useDebounceValue';
 import { useListRetryFocus } from '@/hooks/useListRetryFocus';
 import { formatDateOnly } from '@/lib/formatters';
 import { isForbidden, listLoadErrorMessage } from '@/lib/http-errors';
+import { listSyncInterval } from '@/lib/list-sync';
 import { classifyRowClick, ROW_NAVIGATE_DELAY_MS, type RowClickAction } from '@/lib/row-click';
 import { parseNonNegativeInt, patchSearchParams, readOptionParam } from '@/lib/search-params';
+import type { TenantSummaryResponse } from '@/types/platform';
 
 const PAGE_SIZE = 20;
 
@@ -47,6 +49,9 @@ const STATUS_SELECT_OPTIONS: FilterSelectOption[] = STATUS_OPTIONS.map((value) =
 
 /** 주소에서 지울 기본값 — 검색어 빈 값은 patchSearchParams 가 알아서 지운다. */
 const URL_DEFAULTS = { status: 'ALL', page: 0 };
+
+/** WD-1612: 보일 행이 있는지 — 주기 조회(listSyncInterval)와 useListRetryFocus 가 같은 기준을 쓴다(필터 전 서버 목록). */
+const hasTenantRows = (d?: TenantSummaryResponse[]) => (d?.length ?? 0) > 0;
 
 /** 테넌트 상세 경로. 같은 탭 이동·새 탭·키보드가 같은 주소를 쓰도록 한 곳에서 만든다. */
 const tenantPath = (id: number) => `/tenants/${id}`;
@@ -117,6 +122,8 @@ export default function TenantListPage() {
   const { data, isLoading, isPending, isError, isFetching, isPaused, error, errorUpdatedAt, refetch } = useQuery({
     queryKey: ['platform-tenants'],
     queryFn: () => tenantsApi.list().then((r) => r.data),
+    // WD-1612: 목록에 머무는 동안 60초마다 다시 조회해 다른 세션의 생성·정지를 반영한다.
+    refetchInterval: listSyncInterval(hasTenantRows),
   });
 
   const filtered = useMemo(() => {
@@ -150,7 +157,7 @@ export default function TenantListPage() {
     error,
     errorUpdatedAt,
     refetch,
-    hasRows: (data?.length ?? 0) > 0,
+    hasRows: hasTenantRows(data),
   });
 
   const resetSearch = () => {

@@ -469,8 +469,7 @@ test.describe('테넌트 목록', () => {
     const table = page.getByRole('table', { name: '테넌트 목록' });
     await expect(table.getByText('등록된 테넌트가 없습니다.')).toBeVisible();
 
-    mock.setFailing(true);
-    await revisitWithStaleCache(page, '계정', '테넌트');
+    await revisitWithStaleCache(page, '계정', '테넌트', () => mock.setFailing(true));
     await expect(table.getByText('테넌트 재조회 실패')).toBeVisible();
     await expect(table.getByText('등록된 테넌트가 없습니다.')).toHaveCount(0);
     // 실패 중에는 「총 0개」 카운터를 숨긴다 — 0건으로 오해하지 않게
@@ -490,9 +489,8 @@ test.describe('테넌트 목록', () => {
     await expect(table.getByRole('cell', { name: '한빛소방서' })).toBeVisible();
 
     // 캐시가 낡은 채 다시 들어와 배경 재조회가 실패한다 — 받아 둔 2건은 그대로 남는다
-    mock.setFailing(true);
     const before = mock.requests.length;
-    await revisitWithStaleCache(page, '계정', '테넌트');
+    await revisitWithStaleCache(page, '계정', '테넌트', () => mock.setFailing(true));
     // 첫 요청과 앱의 1회 재시도가 모두 실패할 때까지 기다린다 — 아니면 실패 전 상태를 검사하는 헛통과가 된다
     await page.clock.runFor(1500);
     await expect.poll(() => mock.requests.length).toBeGreaterThanOrEqual(before + 2);
@@ -514,9 +512,8 @@ test.describe('테넌트 목록', () => {
     const table = page.getByRole('table', { name: '테넌트 목록' });
     await expect(table.getByRole('cell', { name: '한빛소방서' })).toBeVisible();
 
-    mock.setFailing(true);
     const before = mock.requests.length;
-    await revisitWithStaleCache(page, '계정', '테넌트');
+    await revisitWithStaleCache(page, '계정', '테넌트', () => mock.setFailing(true));
     await page.clock.runFor(1500);
     await expect.poll(() => mock.requests.length).toBeGreaterThanOrEqual(before + 2);
 
