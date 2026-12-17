@@ -28,6 +28,12 @@ public final class UpsertKeys {
   private UpsertKeys() {}
 
   /**
+   * 정규화할 숫자 키의 정수부 최대 자릿수(MySQL DECIMAL 의 최대 자릿수). 이보다 큰 값은 어떤 숫자 컬럼에도 들어가지 못하므로 정규화하지 않고 원래 값으로
+   * 둔다(WD-1614).
+   */
+  private static final int MAX_KEY_DIGITS = 65;
+
+  /**
    * 키 컬럼의 비교 종류. {@link #PLAIN} 은 타입을 모르거나 날짜가 아닌 컬럼(숫자·불리언 정규화만), {@link #DATE}·{@link #DATETIME}
    * 은 날짜·시각 컬럼이라 문자열·JDBC 날짜 값도 같은 {@code LocalDate}·{@code LocalDateTime} 으로 맞춘다. 문자열 컬럼에 날짜 모양 값이
    * 우연히 같은 값으로 접히지 않도록, 날짜 정규화는 저장소가 컬럼 타입을 알 때만 켠다.
@@ -42,8 +48,9 @@ public final class UpsertKeys {
    *       나노초를 마이크로초로 반올림한다.
    *   <li>{@link #INTEGER} — 정수 컬럼(BIGINT). 숫자뿐 아니라 "100" 같은 숫자 모양 문자열도 같은 정수 키로 맞추고, 소수가 오면 DB 가
    *       하듯 정수로 반올림한다(100.5 → 101).
-   *   <li>{@link #BOOLEAN} — 불리언 컬럼(TINYINT(1)). MySQL 은 이 컬럼에 0/1 이 아닌 값도 그대로 저장하므로(2 → 2, 0.4 → 0)
-   *       true/false·"true"/"false"(대소문자 무시)는 1/0 으로, 그 밖의 숫자는 {@link #INTEGER} 와 같이 정수로 반올림해 저장된 숫자로 맞춘다.
+   *   <li>{@link #BOOLEAN} — 불리언 컬럼(TINYINT(1)). MySQL 은 이 컬럼에 0/1 이 아닌 값도 그대로 저장하므로(2 → 2, 0.4 →
+   *       0) true/false·"true"/"false"(대소문자 무시)는 1/0 으로, 그 밖의 숫자는 {@link #INTEGER} 와 같이 정수로 반올림해
+   *       저장된 숫자로 맞춘다.
    * </ul>
    */
   public enum KeyKind {
@@ -68,7 +75,8 @@ public final class UpsertKeys {
    * 서로 다른 행으로 둔다.
    *
    * @param kinds {@code pkColumns} 와 같은 순서의 비교 종류
-   * @param scales {@code pkColumns} 와 같은 순서의 DECIMAL 컬럼 스케일({@link KeyKind#DECIMAL} 이 아닌 컬럼은 쓰지 않는다)
+   * @param scales {@code pkColumns} 와 같은 순서의 DECIMAL 컬럼 스케일({@link KeyKind#DECIMAL} 이 아닌 컬럼은 쓰지
+   *     않는다)
    */
   public static List<Map<String, Object>> dedupeLastWins(
       List<Map<String, Object>> chunk,
@@ -139,7 +147,10 @@ public final class UpsertKeys {
     return normalize(v, KeyKind.PLAIN);
   }
 
-  /** DECIMAL 스케일이 플랫폼 기본({@link ColumnPhysicalType#DECIMAL_SCALE})인 {@link #normalize(Object, KeyKind, int)}. */
+  /**
+   * DECIMAL 스케일이 플랫폼 기본({@link ColumnPhysicalType#DECIMAL_SCALE})인 {@link #normalize(Object,
+   * KeyKind, int)}.
+   */
   public static Object normalize(Object v, KeyKind kind) {
     return normalize(v, kind, ColumnPhysicalType.DECIMAL_SCALE);
   }
@@ -224,11 +235,42 @@ public final class UpsertKeys {
 
   /**
    * DECIMAL 컬럼 키를 컬럼 스케일의 {@code BigDecimal} 로 맞춘다. 숫자·불리언·숫자 모양 문자열을 받고 DB 가 하듯 {@link
-   * RoundingMode#HALF_UP} 로 반올림한다(스케일 6 이면 1.2345675 → 1.234568, 스케일 2 이면 1.005 → 1.01). 해석하지 못하면 그대로 둔다.
+   * RoundingMode#HALF_UP} 로 반올림한다(스케일 6 이면 1.2345675 → 1.234568, 스케일 2 이면 1.005 → 1.01). 해석하지 못하면
+   * 그대로 둔다.
    */
   private static Object asColumnDecimal(Object v, int scale) {
     BigDecimal bd = asBigDecimal(v);
-    return bd == null ? v : bd.setScale(scale, RoundingMode.HALF_UP);
+    if (bd == null) {
+      return v;
+    }
+    BigDecimal rounded = roundToScale(bd, scale);
+    return rounded == null ? v : rounded;
+  }
+
+  /**
+   * {@code setScale} 전에 정수부 자릿수를 먼저 본다(WD-1614). "1E+999999999" 같은 값에 {@code setScale} 을 걸면 자릿수가 수억
+   * 개인 수를 만들어 멈추거나 메모리가 바닥나기 때문이다.
+   *
+   * <ul>
+   *   <li>0 은 지수와 무관하게 {@code 0} 을 목표 스케일로 돌려준다.
+   *   <li>정수부가 {@link #MAX_KEY_DIGITS} 자리를 넘으면 null — 호출자가 원래 값을 두어 DB 가 거절하게 한다. 문자열 원래 값은 엄격 모드
+   *       MySQL 이 범위 초과로 거절한다. 다만 {@code BigDecimal} 인스턴스 원래 값은 드라이버가 바인딩하며 {@code toPlainString} 을
+   *       불러 멈출 수 있으므로, 그런 값은 상위(가져오기 검증 {@code ColumnPhysicalType})에서 막혀 있어야 한다.
+   *   <li>정수부 자릿수가 {@code -scale - 1} 이하면 첫 유효 숫자가 목표 스케일 한 자리 아래라 반올림해도 0 이므로 {@code setScale} 없이
+   *       0 을 돌려준다(5E-7 은 이 경계 밖이라 정상 반올림 → 0.000001).
+   *   <li>그 밖은 {@code HALF_UP} 으로 {@code setScale}.
+   * </ul>
+   */
+  private static BigDecimal roundToScale(BigDecimal bd, int scale) {
+    long intDigits = (long) bd.precision() - bd.scale();
+    // 0 은 지수와 무관하게(0E+999999999 의 intDigits 는 매우 크다) 상한 검사보다 먼저 0 으로 본다
+    if (bd.signum() == 0 || intDigits <= -(long) scale - 1) {
+      return BigDecimal.ZERO.setScale(scale);
+    }
+    if (intDigits > MAX_KEY_DIGITS) {
+      return null;
+    }
+    return bd.setScale(scale, RoundingMode.HALF_UP);
   }
 
   /**
@@ -241,14 +283,18 @@ public final class UpsertKeys {
     if (bd == null) {
       return v;
     }
-    BigDecimal rounded = bd.setScale(0, RoundingMode.HALF_UP);
+    BigDecimal rounded = roundToScale(bd, 0);
+    if (rounded == null) {
+      return v; // 정수부가 너무 커서 정규화하지 않는다(DB 가 거절)
+    }
     return rounded.signum() == 0 ? BigDecimal.ZERO : rounded.stripTrailingZeros();
   }
 
   /**
    * 불리언 컬럼 키를 정규화한다. true/false 와 "true"/"false"(대소문자·앞뒤 공백 무시)를 1/0 으로, 그 밖의 숫자·숫자 모양 문자열은 {@link
-   * #asColumnInteger} 와 같이 정수로 반올림한다 — MySQL 의 TINYINT(1) 은 0/1 이 아닌 값도 그대로 저장하기 때문이다(2 → 2, -1 → -1, 0.4 →
-   * 0, 0.5 → 1; 실제 MySQL 8.4 확인). 저장소는 이 컬럼을 {@code getLong} 으로 읽어 저장된 숫자끼리 비교한다. 해석하지 못하면 그대로 둔다.
+   * #asColumnInteger} 와 같이 정수로 반올림한다 — MySQL 의 TINYINT(1) 은 0/1 이 아닌 값도 그대로 저장하기 때문이다(2 → 2, -1 →
+   * -1, 0.4 → 0, 0.5 → 1; 실제 MySQL 8.4 확인). 저장소는 이 컬럼을 {@code getLong} 으로 읽어 저장된 숫자끼리 비교한다. 해석하지
+   * 못하면 그대로 둔다.
    */
   private static Object asColumnBoolean(Object v) {
     if (v instanceof String s) {

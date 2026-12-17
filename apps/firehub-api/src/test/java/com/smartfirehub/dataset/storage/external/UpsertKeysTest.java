@@ -1,10 +1,12 @@
 package com.smartfirehub.dataset.storage.external;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 import com.smartfirehub.dataset.storage.external.UpsertKeys.KeyKind;
 import java.math.BigDecimal;
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
@@ -133,7 +135,8 @@ class UpsertKeysTest {
         .isEqualTo(new BigDecimal("-1.01"));
     assertThat(UpsertKeys.normalize("2.5", KeyKind.DECIMAL, 0)).isEqualTo(new BigDecimal("3"));
     // 스케일을 안 주면 플랫폼이 만드는 DECIMAL(19,6) 과 같다.
-    assertThat(UpsertKeys.normalize("1.005", KeyKind.DECIMAL)).isEqualTo(new BigDecimal("1.005000"));
+    assertThat(UpsertKeys.normalize("1.005", KeyKind.DECIMAL))
+        .isEqualTo(new BigDecimal("1.005000"));
   }
 
   @Test
@@ -153,10 +156,7 @@ class UpsertKeysTest {
         .hasSize(2);
     assertThat(
             UpsertKeys.probe(
-                    List.of(row("a", "1.005", "b", 1), row("a", "1.01", "b", 1)),
-                    pk,
-                    kinds,
-                    scales)
+                    List.of(row("a", "1.005", "b", 1), row("a", "1.01", "b", 1)), pk, kinds, scales)
                 .wanted())
         .containsExactly(List.of(new BigDecimal("1.01"), new BigDecimal("1.0000")));
   }
@@ -243,5 +243,45 @@ class UpsertKeysTest {
     assertThat(probe.rows()).hasSize(2);
     assertThat(probe.wanted())
         .containsExactlyInAnyOrder(List.of(BigDecimal.ONE), List.of(new BigDecimal("2")));
+  }
+
+  /** 시험이 멈추면 전체 시험이 매달리므로 제한 시간 안에 끝나는지까지 본다(WD-1614). */
+  private static Object normalizeFast(Object v, KeyKind kind) {
+    return assertTimeoutPreemptively(Duration.ofSeconds(2), () -> UpsertKeys.normalize(v, kind, 6));
+  }
+
+  @Test
+  void 지수가_매우_큰_숫자_문자열_키는_정규화하지_않고_원래_값을_돌려준다() {
+    for (KeyKind kind : List.of(KeyKind.DECIMAL, KeyKind.INTEGER, KeyKind.BOOLEAN)) {
+      assertThat(normalizeFast("1E+999999999", kind)).isEqualTo("1E+999999999");
+      assertThat(normalizeFast("-1E+999999999", kind)).isEqualTo("-1E+999999999");
+    }
+    BigDecimal huge = new BigDecimal("1E+999999999");
+    for (KeyKind kind : List.of(KeyKind.DECIMAL, KeyKind.INTEGER, KeyKind.BOOLEAN)) {
+      assertThat(normalizeFast(huge, kind)).isSameAs(huge);
+    }
+  }
+
+  @Test
+  void 지수가_매우_작은_숫자_키는_0_으로_정규화한다() {
+    for (String s : List.of("1E-999999999", "0E+999999999", "0E-999999999")) {
+      assertThat(normalizeFast(s, KeyKind.DECIMAL)).isEqualTo(new BigDecimal("0.000000"));
+      assertThat(normalizeFast(s, KeyKind.INTEGER)).isEqualTo(BigDecimal.ZERO);
+      assertThat(normalizeFast(s, KeyKind.BOOLEAN)).isEqualTo(BigDecimal.ZERO);
+    }
+  }
+
+  @Test
+  void 자릿수_경계_65_자리는_정규화하고_66_자리는_그대로_둔다() {
+    assertThat(normalizeFast("9".repeat(65), KeyKind.INTEGER))
+        .isEqualTo(new BigDecimal("9".repeat(65)));
+    assertThat(normalizeFast("9".repeat(66), KeyKind.INTEGER)).isEqualTo("9".repeat(66));
+  }
+
+  @Test
+  void 반올림_경계는_지름길과_상관없이_DB_와_같다() {
+    assertThat(normalizeFast("4E-7", KeyKind.DECIMAL)).isEqualTo(new BigDecimal("0.000000"));
+    assertThat(normalizeFast("5E-7", KeyKind.DECIMAL)).isEqualTo(new BigDecimal("0.000001"));
+    assertThat(normalizeFast("4.9E-7", KeyKind.DECIMAL)).isEqualTo(new BigDecimal("0.000000"));
   }
 }
