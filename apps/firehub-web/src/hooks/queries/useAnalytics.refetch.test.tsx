@@ -86,7 +86,7 @@ describe('useDashboards — 선택 폴링 (WD-1599)', () => {
     vi.useRealTimers();
   });
 
-  function setup(options?: { refetchInterval?: number }) {
+  function setup(options?: { refetchInterval?: number; pauseOnError?: boolean }) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const wrapper = ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -121,6 +121,86 @@ describe('useDashboards — 선택 폴링 (WD-1599)', () => {
     });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(120_000);
+    });
+    expect(listDashboardsMock).toHaveBeenCalledTimes(1);
+    client.clear();
+  });
+
+  // WD-1604 리뷰 후속: pauseOnError 는 화면이 오류 행을 보이는 실패(보이는 행 없음)와 403 에서만 멈춘다 —
+  // 행이 보이는 일시 실패에서는 주기가 이어져야 연결이 돌아왔을 때 스스로 최신 목록으로 회복한다.
+  const ONE_ROW = {
+    data: { content: [{ id: 1, name: '대시보드 1' }], totalElements: 1, page: 0, size: 5, totalPages: 1 },
+  };
+
+  it('pauseOnError 여도 보이는 행이 있으면 조회가 한 번 실패한 뒤에도 주기 재조회를 이어 간다 (WD-1604)', async () => {
+    listDashboardsMock.mockResolvedValue(ONE_ROW);
+    const client = setup({ refetchInterval: 60_000, pauseOnError: true });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(listDashboardsMock).toHaveBeenCalledTimes(1);
+
+    // 두 번째(주기) 조회가 실패한다 — 받은 data 는 남고 status 는 error 가 된다
+    listDashboardsMock.mockRejectedValueOnce(new Error('network'));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(listDashboardsMock).toHaveBeenCalledTimes(2);
+
+    // 다음 주기에도 다시 부른다(멈추지 않는다)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(listDashboardsMock).toHaveBeenCalledTimes(3);
+    client.clear();
+  });
+
+  it('pauseOnError 이고 받은 목록이 빈 쪽이면 재조회 실패 뒤 주기를 멈춘다 — 화면은 오류 행을 보인다 (WD-1604)', async () => {
+    // beforeEach 의 첫 응답은 빈 쪽({ content: [] })이다
+    const client = setup({ refetchInterval: 60_000, pauseOnError: true });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    listDashboardsMock.mockRejectedValue(new Error('network'));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(listDashboardsMock).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(180_000);
+    });
+    expect(listDashboardsMock).toHaveBeenCalledTimes(2);
+    client.clear();
+  });
+
+  it('pauseOnError 이고 보이는 행이 있어도 재조회가 403 이면 주기를 멈춘다 — 다시 해도 같다 (WD-1604)', async () => {
+    listDashboardsMock.mockResolvedValue(ONE_ROW);
+    const client = setup({ refetchInterval: 60_000, pauseOnError: true });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    listDashboardsMock.mockRejectedValue(Object.assign(new Error('forbidden'), { isAxiosError: true, response: { status: 403, data: {} } }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(listDashboardsMock).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(180_000);
+    });
+    expect(listDashboardsMock).toHaveBeenCalledTimes(2);
+    client.clear();
+  });
+
+  it('pauseOnError 이고 받은 목록 없이 첫 조회가 실패하면 주기 재조회를 멈춘다 (WD-1604)', async () => {
+    listDashboardsMock.mockReset();
+    listDashboardsMock.mockRejectedValue(new Error('forbidden'));
+    const client = setup({ refetchInterval: 60_000, pauseOnError: true });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(listDashboardsMock).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(180_000);
     });
     expect(listDashboardsMock).toHaveBeenCalledTimes(1);
     client.clear();
