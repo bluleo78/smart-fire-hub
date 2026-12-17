@@ -16,6 +16,7 @@ import {
 } from '@/components/ui/table';
 import { TableEmptyRow } from '@/components/ui/table-empty';
 import { TableSkeletonRows } from '@/components/ui/table-skeleton';
+import { LIST_SYNC_INTERVAL_MS } from '@/hooks/queries/useDatasets';
 import {
   useAdminDeleteProactiveJob,
   useAdminDisableProactiveJob,
@@ -140,15 +141,18 @@ export const WorkspaceJobRow = memo(function WorkspaceJobRow({
  * - 행을 눌러 상세로 가지 않는다 — 남의 작업 상세는 서버가 404 로 막는다(열람·편집·켜기·지금 실행 불가).
  * - 켜기는 없다 — 자격 없는 사람이 남의 이름으로 자동 실행을 늘리면 안 된다.
  */
-export function WorkspaceJobsTable() {
-  const { data: jobsData, isLoading, isError, isPaused } = useWorkspaceProactiveJobs();
+export function WorkspaceJobsTable({ active = true }: { active?: boolean } = {}) {
+  // 보이는 탭일 때만 60초마다 다시 조회한다(WD-1608) — 관리자 탭은 forceMount 라 숨겨도 마운트돼 있어 active 로 가른다
+  const { data: jobsData, isLoading, isError, isPaused } = useWorkspaceProactiveJobs({
+    refetchInterval: active ? LIST_SYNC_INTERVAL_MS : undefined,
+  });
   const jobs = jobsData ?? [];
   // 120행을 한 번에 그리면 긴 작업이 생겨 25행씩 나눠 공개한다 (WD-1401, 내 작업 목록 WD-1298 과 같은 훅)
   const { visibleCount } = useProgressiveReveal(jobs.length);
   // 행이 있으면 1분마다 「지남」을 다시 판정한다(WD-1167) — 훅이라 early return 보다 앞에서 부른다
   // 숨긴 동안에도 분 타이머·점진 공개는 그대로 둔다(WD-1401) — 타이머는 1분에 한 번이라 비용이 작고, 끄면 다시 보일 때
   // 즉시 갱신된 새 Date 로 memo 행 전부가 다시 그려져 탭 복귀가 느려진다. 점진 공개는 몇 묶음 뒤 스스로 멈추는 일회성이다.
-  // 이 목록은 폴링이 없어 숨긴 동안 끌 것이 없다.
+  // 60초 동기화는 active 일 때만 돌아 숨긴 동안은 끌 것이 없다(WD-1608).
   const now = useMinuteNow(jobs.length > 0);
   // 데이터 없이 paused(오프라인·재시도 멈춤)면 「스마트 작업이 없습니다」 대신 연결 대기로 그린다(WD-971)
   const { waiting, offline } = useOfflinePaused({ data: jobsData, isPaused });

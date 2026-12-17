@@ -119,14 +119,19 @@ const fetchJobs = () => proactiveApi.getJobs().then((r) => r.data);
  * 빈 상태에서만 알면 되는 화면이 불필요한 요청을 내지 않도록.
  * options.polling 이 false 면 실행 중 작업이 있어도 5초 폴링만 하지 않는다 — 숨겨 둔 탭 패널이 5초마다 다시
  * 부르지 않게 한다(WD-1401). 재연결 때의 기본 재조회는 그대로 돈다(창 포커스 재조회는 앱 전체에서 꺼져 있다). 기본은 true.
+ * options.listSyncInterval(ms) 을 주면 실행 중 작업이 없을 때도 그 주기로 다시 부른다(WD-1608) — 목록 화면이 머무는 동안
+ * 다른 세션의 생성·삭제를 반영하기 위해서다. 우선순위: polling=false(숨긴 탭)면 어느 주기도 돌지 않고, 실행 중이면 5초
+ * 폴링이 앞서며, 실행이 끝나면 꺼지지 않고 이 주기로 바뀐다. 옵션이 없으면(다른 호출처) 예전처럼 실행 중일 때만 5초다.
  */
-export function useProactiveJobs(options?: { enabled?: boolean; polling?: boolean }) {
+export function useProactiveJobs(options?: { enabled?: boolean; polling?: boolean; listSyncInterval?: number }) {
   return useQuery({
     queryKey: KEYS.jobs,
     queryFn: fetchJobs,
     enabled: options?.enabled ?? true,
-    refetchInterval: (query) =>
-      (options?.polling ?? true) && hasRunInFlight(query.state.data) ? RUN_POLL_MS : false,
+    refetchInterval: (query) => {
+      if (!(options?.polling ?? true)) return false;
+      return hasRunInFlight(query.state.data) ? RUN_POLL_MS : (options?.listSyncInterval ?? false);
+    },
   });
 }
 
@@ -207,6 +212,16 @@ function setCachedJobEnabled(queryClient: ReturnType<typeof useQueryClient>, id:
   queryClient.setQueryData<ProactiveJob>(KEYS.job(id), (old) => (old ? { ...old, enabled } : old));
 }
 
+/**
+ * 변경이 404(다른 세션이 이미 지운 대상)로 실패했으면 목록 캐시를 바로 다시 불러 지워진 행을 없앤다(WD-1608 리뷰 후속·WD-1500).
+ * 60초 동기화를 기다리지 않게 하려는 것이다. 호출처의 mutate(…, { onError }) 토스트는 훅 onError 와 별개로 그대로 불린다.
+ * 작업 쪽은 KEYS.jobs 접두 일치로 부른다 — 내 목록·워크스페이스 목록 둘 다 갱신해야 해서다.
+ * exact 를 주면 목록 키만 무효화한다 — 접두 일치면 단건 키까지 다시 받아 같은 404 로 화면의 재조회 실패 처리를 한 번 더 타기 때문이다.
+ */
+function invalidateListIfGone(queryClient: QueryClient, err: unknown, queryKey: readonly unknown[], exact = false) {
+  if (isNotFoundError(err)) queryClient.invalidateQueries({ queryKey, exact });
+}
+
 export function useUpdateProactiveJob() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -227,6 +242,7 @@ export function useUpdateProactiveJob() {
       queryClient.invalidateQueries({ queryKey: KEYS.jobs });
       queryClient.invalidateQueries({ queryKey: KEYS.job(variables.id) });
     },
+    onError: (err) => invalidateListIfGone(queryClient, err, KEYS.jobs),
   });
 }
 
@@ -237,6 +253,7 @@ export function useDeleteProactiveJob() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: KEYS.jobs });
     },
+    onError: (err) => invalidateListIfGone(queryClient, err, KEYS.jobs),
   });
 }
 
@@ -254,15 +271,18 @@ export function useDisableProactiveJob() {
       queryClient.invalidateQueries({ queryKey: KEYS.jobs });
       queryClient.invalidateQueries({ queryKey: KEYS.job(id) });
     },
+    onError: (err) => invalidateListIfGone(queryClient, err, KEYS.jobs),
   });
 }
 
 /** 워크스페이스 전체 스마트 작업 목록 (WD-192, proactive:admin 전용) — 권한이 있을 때만 enabled 로 부른다. */
-export function useWorkspaceProactiveJobs(options?: { enabled?: boolean }) {
+export function useWorkspaceProactiveJobs(options?: { enabled?: boolean; refetchInterval?: number }) {
   return useQuery({
     queryKey: KEYS.workspaceJobs,
     queryFn: () => proactiveApi.getWorkspaceJobs().then((r) => r.data),
     enabled: options?.enabled ?? true,
+    // 보이는 동안만 이 주기로 다시 부른다(WD-1608) — 안 주면(숨긴 탭) 폴링 없음
+    refetchInterval: options?.refetchInterval,
   });
 }
 
@@ -275,6 +295,7 @@ export function useAdminDisableProactiveJob() {
       // 내 작업 목록·상세에도 같은 작업이 있을 수 있어 jobs 접두사 전체를 무효화한다
       queryClient.invalidateQueries({ queryKey: KEYS.jobs });
     },
+    onError: (err) => invalidateListIfGone(queryClient, err, KEYS.jobs),
   });
 }
 
@@ -286,6 +307,7 @@ export function useAdminDeleteProactiveJob() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: KEYS.jobs });
     },
+    onError: (err) => invalidateListIfGone(queryClient, err, KEYS.jobs),
   });
 }
 
@@ -300,6 +322,7 @@ export function useExecuteProactiveJob() {
       // 끝난 실행의 단건·HTML 갱신은 useExecution 의 RUNNING 폴링과 상태 전환 무효화가 맡는다.
       queryClient.invalidateQueries({ queryKey: KEYS.executionListPrefix(id) });
     },
+    onError: (err) => invalidateListIfGone(queryClient, err, KEYS.jobs),
   });
 }
 
@@ -638,14 +661,6 @@ export function useCreateProactiveTemplate() {
   });
 }
 
-/**
- * 수정·삭제가 404(이미 지워진 양식)로 실패했으면 목록 캐시만 다시 받는다(WD-1500) — 목록에 아직 남은 항목을 없애려는 것이다.
- * exact 로 목록 키만 무효화한다: 접두 일치면 단건 키(templates/:id)까지 다시 받아 같은 404 로 화면의 재조회 실패 처리를 한 번 더 타기 때문이다.
- */
-function invalidateTemplateListIfGone(queryClient: QueryClient, err: unknown) {
-  if (isNotFoundError(err)) queryClient.invalidateQueries({ queryKey: KEYS.templates, exact: true });
-}
-
 export function useUpdateProactiveTemplate() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -655,7 +670,7 @@ export function useUpdateProactiveTemplate() {
       queryClient.invalidateQueries({ queryKey: KEYS.templates });
       queryClient.invalidateQueries({ queryKey: KEYS.template(variables.id) });
     },
-    onError: (err) => invalidateTemplateListIfGone(queryClient, err),
+    onError: (err) => invalidateListIfGone(queryClient, err, KEYS.templates, true),
   });
 }
 
@@ -666,7 +681,7 @@ export function useDeleteProactiveTemplate() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: KEYS.templates });
     },
-    onError: (err) => invalidateTemplateListIfGone(queryClient, err),
+    onError: (err) => invalidateListIfGone(queryClient, err, KEYS.templates, true),
   });
 }
 

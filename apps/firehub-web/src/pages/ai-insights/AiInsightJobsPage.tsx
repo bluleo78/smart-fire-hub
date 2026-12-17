@@ -90,7 +90,7 @@ export default function AiInsightJobsPage() {
             value={WORKSPACE_VIEW}
             {...keepMountedProps(WORKSPACE_VIEW)}
           >
-            <WorkspaceJobsTable />
+            <WorkspaceJobsTable active={view === WORKSPACE_VIEW} />
           </TabsContent>
         </Tabs>
       ) : (

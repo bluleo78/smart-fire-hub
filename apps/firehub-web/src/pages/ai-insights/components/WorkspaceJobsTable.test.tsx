@@ -5,7 +5,18 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ProactiveJobAdminSummary } from '@/api/proactive';
 import { Table, TableBody } from '@/components/ui/table';
 
-import { WorkspaceJobRow } from './WorkspaceJobsTable';
+import { WorkspaceJobRow, WorkspaceJobsTable } from './WorkspaceJobsTable';
+
+// WD-1608: 표가 워크스페이스 조회 훅에 넘기는 주기만 본다 — 훅 자체는 훅 테스트가 검증한다
+const workspaceHook = vi.hoisted(() => vi.fn());
+vi.mock('@/hooks/queries/useProactiveMessages', () => ({
+  useWorkspaceProactiveJobs: (opts: unknown) => {
+    workspaceHook(opts);
+    return { data: [], isLoading: false, isError: false, isPaused: false };
+  },
+  useAdminDisableProactiveJob: () => ({ mutate: vi.fn(), isPending: false }),
+  useAdminDeleteProactiveJob: () => ({ mutate: vi.fn(), isPending: false }),
+}));
 
 // 행이 다시 그려졌는지는 행 안쪽 자식(삭제 확인 대화)의 렌더 횟수로 잰다 — 행이 다시 그려지면 자식 함수도 다시 불린다.
 const dialogRender = vi.hoisted(() => vi.fn());
@@ -75,5 +86,23 @@ describe('WorkspaceJobRow (WD-1401)', () => {
     const { rerender } = render(<Parent />);
     rerender(<Parent deletePending />);
     expect(dialogRender).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('WorkspaceJobsTable 60초 동기화 (WD-1608)', () => {
+  beforeAll(() => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  });
+
+  it('active 면 60초 주기로 다시 조회하도록 훅에 넘긴다', () => {
+    workspaceHook.mockClear();
+    render(<WorkspaceJobsTable active />);
+    expect(workspaceHook).toHaveBeenLastCalledWith({ refetchInterval: 60_000 });
+  });
+
+  it('active 가 아니면(숨긴 탭) 주기를 넘기지 않는다', () => {
+    workspaceHook.mockClear();
+    render(<WorkspaceJobsTable active={false} />);
+    expect(workspaceHook).toHaveBeenLastCalledWith({ refetchInterval: undefined });
   });
 });

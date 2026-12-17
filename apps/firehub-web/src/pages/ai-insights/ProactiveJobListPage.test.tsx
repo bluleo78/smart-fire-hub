@@ -9,6 +9,7 @@ import type { ProactiveJob } from '@/api/proactive';
 import { proactiveApi } from '@/api/proactive';
 import { server } from '@/test/msw/server';
 
+import { advance, fakeIntervals } from '../pipeline/pipelineTest.test-helpers';
 import ProactiveJobListPage from './ProactiveJobListPage';
 
 /**
@@ -286,5 +287,43 @@ describe('ProactiveJobListPage 캐시된 빈 목록 재조회 (WD-1422)', () => 
     expect(screen.queryByTestId('jobs-forbidden')).not.toBeInTheDocument();
     // 입력 증명: 재조회가 실제로 일어났다 — 이 대조가 「재조회 안 해도 통과하는」 테스트가 아니게 한다
     expect(jobsApi.getCount()).toBeGreaterThan(before);
+  });
+});
+
+/**
+ * 목록 체류 중 동기화 (WD-1608) — 실행 중 작업이 없어도 60초 뒤 다시 조회해 다른 세션이 지운 작업은 사라지고 만든 작업이 보인다.
+ * setInterval 만 가짜로 해 MSW 응답은 실제 타이머로 풀리게 한다.
+ */
+describe('ProactiveJobListPage 체류 중 동기화 (WD-1608)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('머무는 동안 60초 뒤 다시 조회해 다른 세션이 지운 작업은 사라지고 만든 작업이 보인다 (WD-1608)', async () => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    // mockReset 으로 모듈 목을 비워 기본 구현(진짜 axios → MSW)으로 되돌린다 — 아래 server.use 핸들러가 응답하게 하려는 것(WD-1608)
+    vi.mocked(proactiveApi.getJobs).mockReset();
+    const job = (id: number, name: string) => ({ ...makeJobs()[0], id, name });
+    let body = [job(1, '작업-N1')];
+    server.use(http.get(`${API}/proactive/jobs`, () => HttpResponse.json(body)));
+    fakeIntervals();
+    renderPage();
+
+    expect(await screen.findByText('작업-N1')).toBeInTheDocument();
+
+    // 다른 세션이 N1 을 지우고 N2 를 만들었다
+    body = [job(2, '작업-N2')];
+    await advance(60_000);
+
+    expect(await screen.findByText('작업-N2')).toBeInTheDocument();
+    expect(screen.queryByText('작업-N1')).not.toBeInTheDocument();
   });
 });
