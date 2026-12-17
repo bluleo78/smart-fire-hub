@@ -681,6 +681,9 @@ public class MysqlDataTableStore implements DataTableStore {
    * MAX_EXECUTION_TIME} 힌트({@link MysqlDdlSql#STATS_TIMEOUT_SECONDS}초)와 드라이버 쿼리 제한으로 끊는다. 응답 모양은
    * PG·Tibero 와 같다 — 샘플링은 하지 않으므로 {@code sampled=false}, GEOMETRY 는 건너뛰고, BOOLEAN·TIMESTAMP·DECIMAL
    * 문자열은 PG {@code ::text} 모양으로 맞춘다({@link #statText}).
+   *
+   * <p>자동 커밋 커넥션으로 읽어 메타데이터 잠금을 호출자 트랜잭션 끝까지 쥐지 않는다({@link
+   * ExternalStoreConnections#withUnboundRead}, WD-1511 리뷰 후속).
    */
   @Override
   public List<ColumnStatsResponse> getColumnStats(
@@ -689,7 +692,7 @@ public class MysqlDataTableStore implements DataTableStore {
     String schema = connections.schemaOf(tenantId);
     requireName(tableName);
     columns.forEach(c -> requireName(c.columnName()));
-    return connections.withDml(
+    return connections.withUnboundRead(
         tenantId,
         conn -> {
           List<ColumnStatsResponse> result = new ArrayList<>();

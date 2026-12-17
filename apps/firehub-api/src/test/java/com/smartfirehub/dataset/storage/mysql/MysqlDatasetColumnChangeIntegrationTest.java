@@ -36,6 +36,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 class MysqlDatasetColumnChangeIntegrationTest extends MysqlTenantIntegrationTestBase {
 
   @Autowired private DatasetService datasetService;
+  @Autowired private MysqlDataTableStore tableStore;
 
   /** 데이터셋 생성자로 쓰는 시험 사용자(dataset.created_by 가 NOT NULL). */
   private Long userId;
@@ -130,6 +131,26 @@ class MysqlDatasetColumnChangeIntegrationTest extends MysqlTenantIntegrationTest
     datasetService.updatePrimaryKeys(created.id(), List.of(columnId(created, "qty")), userId);
 
     assertThat(env.indexExists(table, "ux_" + table + "_pk")).isTrue();
+  }
+
+  /**
+   * 트랜잭션 안에서 통계를 읽은 뒤 같은 테이블의 DDL 이 멈추지 않아야 한다(WD-1511 리뷰 후속). 제한 20초는 잠금 대기 상한(30초)보다 짧게 둬 회귀를
+   * 잡는다.
+   */
+  @Test
+  @Timeout(value = 20, unit = TimeUnit.SECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+  void 트랜잭션_안의_컬럼_통계_뒤_DDL이_메타데이터_잠금에_멈추지_않는다() {
+    useMysqlTenant();
+    String table = "mysql_colchg_stats";
+    DatasetDetailResponse created = createDataset(table);
+
+    fixtureTransactionTemplate.executeWithoutResult(
+        status -> {
+          assertThat(tableStore.getColumnStats(table, created.columns())).isNotEmpty();
+          tableStore.addColumn(table, col("memo", "TEXT"));
+        });
+
+    assertThat(env.columnType(table, "memo")).isEqualTo("longtext");
   }
 
   @Test

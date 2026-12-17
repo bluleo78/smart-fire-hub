@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.dao.PessimisticLockingFailureException;
 
 /** MySQL 외부 저장소 방언의 값·문장·권한 파싱·오류 번역 검증(DB 접속 없음). */
 class MysqlBackendDialectTest {
@@ -123,6 +124,16 @@ class MysqlBackendDialectTest {
           .isInstanceOf(DataIntegrityViolationException.class)
           .isNotInstanceOf(DuplicateKeyException.class);
     }
+  }
+
+  /** DML 경로의 1205 가 500 이 아니라 409(잠금 실패)로 응답됨을 고정한다(WD-1511 리뷰 후속). */
+  @Test
+  void errorTranslator_잠금_대기_상한_초과는_잠금_실패로_번역한다() {
+    assertThat(
+            dialect
+                .errorTranslator()
+                .translate("MySQL", null, new SQLException("lock wait", "HY000", 1205)))
+        .isInstanceOf(PessimisticLockingFailureException.class);
   }
 
   @Test
