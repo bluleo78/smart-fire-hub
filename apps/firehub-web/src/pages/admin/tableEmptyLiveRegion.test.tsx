@@ -9,14 +9,14 @@
  * (E2E table-empty-live-region.spec.ts 의 「필터로 결과가 바뀌면 건수가 role=status 안에서 새 건수로」 한 건은 DOM 만 보는 검사라
  *  여기로 옮겼고, 감사 로그 화면의 대표 @wiring 은 audit-logs.spec.ts 가 맡는다.)
  */
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { describe, expect, it } from 'vitest';
 
+import { SimplePagination } from '@/components/ui/simple-pagination';
 import { renderPage } from '@/test/renderPage';
 
 import { createAuditLog } from '../../../e2e/factories/admin.factory';
-import { createChartListItem } from '../../../e2e/factories/analytics.factory';
 import { createAdminUserDetail, createUser } from '../../../e2e/factories/auth.factory';
 import { createPageResponse } from '../../../e2e/fixtures/api-mock';
 import { createGate } from './adminShared.test-helpers';
@@ -354,30 +354,22 @@ describe('WD-931 목록 건수 라이브 리전', () => {
     expect(await within(screen.getByRole('table')).findByRole('cell', { name: '로그 1' })).toBeVisible();
   });
 
-  it('범위 밖 쪽이면 「총 15건」 은 라이브 리전에 두지 않는다 — 되돌리기 없는 화면(차트 목록)에서 재현 (WD-931)', async () => {
-    // 왜 이 화면인가: 감사 로그·사용자·데이터셋 목록에는 쪽 되돌리기가 생겨(또는 이미 있어) 범위 밖 쪽이 머무르지 않는다.
-    // 공용 SimplePagination 의 "범위 밖 건수는 낭독 리전 밖" 계약(WD-931)은 쪽 되돌림이 없는 화면에서만 재현된다 —
-    // 차트 목록(ChartListPage)이 그 화면이다(size 고정 10, 되돌리기 없음, SimplePagination 에 totalElements·pageSize 전달).
-    const { user } = renderAsAdmin('/analytics/charts', [
-      http.get('/api/v1/analytics/charts', ({ request }) => {
-        const pageNo = Number(new URL(request.url).searchParams.get('page') ?? '0');
-        // page 0·1 은 25건(3쪽), page 2 이상은 15건(2쪽) — 마지막 쪽을 누르면 page 2 를 받아 범위 밖이 된다
-        const total = pageNo < 2 ? 25 : 15;
-        const from = pageNo * 10;
-        const count = Math.max(0, Math.min(10, total - from));
-        const content = Array.from({ length: count }, (_, i) =>
-          createChartListItem({ id: from + i + 1, name: `차트 ${from + i + 1}` }),
-        );
-        return HttpResponse.json(createPageResponse(content, { page: pageNo, size: 10, totalElements: total }));
-      }),
-    ]);
-    await expectAnnounced('총 25건 중 1-10');
+  it('범위 밖 쪽이면 「총 15건」 은 라이브 리전에 두지 않는다 — 쪽 되돌리기가 없는 상태의 공용 SimplePagination (WD-931)', () => {
+    // 왜 화면 대신 컴포넌트를 직접 그리나: 이 계약은 「쪽 되돌리기가 없어 범위 밖 쪽이 머무르는」 상태에서만 재현되는데,
+    // 목록 화면들이 차례로 범위 밖 쪽 보정(WD-1599~1604)을 갖게 돼 어느 화면을 골라도 더는 머무르지 않는다(차트 목록도 WD-1603 에서 보정이 생겨
+    // 이 시험이 깨졌다). 계약의 주인은 공용 SimplePagination 이므로 범위 밖 props(page 2 ≥ totalPages 2, 총 15건·쪽 크기 10)로 직접 그린다.
+    render(
+      <SimplePagination
+        page={2}
+        totalPages={2}
+        onPageChange={() => {}}
+        totalElements={15}
+        pageSize={10}
+      />,
+    );
 
-    await user.click(screen.getByRole('button', { name: '마지막 페이지' }));
-
-    // 범위 밖 쪽(2쪽, 총 15건) — 되돌리기가 없어 그대로 머문다.
     // 범위 밖이라 「중 a-b」가 붙지 않고 「총 15건」으로만 그려진다
-    await waitFor(() => expect(plainCount('총 15건').length).toBeGreaterThan(0));
+    expect(plainCount('총 15건').length).toBeGreaterThan(0);
     expect(screen.queryAllByRole('status').filter((el) => el.textContent?.includes('총 15건'))).toHaveLength(0);
   });
 
