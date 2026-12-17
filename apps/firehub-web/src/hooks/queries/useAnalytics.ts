@@ -403,11 +403,16 @@ export const DASHBOARD_LIST_KEY = ['analytics', 'dashboards', 'list'] as const;
  */
 export const ALL_DASHBOARDS_KEY = [...DASHBOARD_LIST_KEY, 'all'] as const;
 
+/** 대시보드 목록 화면의 주기 재조회 간격(60초) — 홈 HOME_POLL_MS·데이터셋 목록과 같다(WD-1604). */
+export const DASHBOARD_LIST_POLL_MS = 60_000;
+
 /**
  * 대시보드 목록 조회.
  *
- * options.refetchInterval(ms) 을 주면 그 주기로 목록을 다시 불러온다 — 홈처럼 오래 열어 두는 화면이
- * 다른 세션의 생성·삭제를 반영하게 하려는 것(WD-1599). 주지 않으면 폴링하지 않아 다른 화면은 그대로다.
+ * options.refetchInterval(ms) 을 주면 그 주기로 목록을 다시 불러온다 — 홈·대시보드 목록처럼 오래 열어 두는 화면이
+ * 다른 세션의 생성·삭제를 반영하게 하려는 것(WD-1599, WD-1604). 주지 않으면 폴링하지 않아 다른 화면은 그대로다.
+ * options.pauseOnError 면 조회가 실패한 동안(403·5xx·끊김) 주기 재조회를 멈춘다 — 사용자가 아무것도 하지 않는데 1분마다
+ * 같은 실패를 되풀이해 오류 행·「다시 시도」 초점이 흔들리지 않게(WD-1604). 「다시 시도」로 성공하면 주기가 다시 돈다.
  * 옵션은 조회 결과를 바꾸지 않으므로 쿼리 키에 넣지 않는다(키가 같아야 DASHBOARD_LIST_KEY 무효화가 계속 걸린다).
  */
 export function useDashboards(
@@ -418,12 +423,16 @@ export function useDashboards(
     page?: number;
     size?: number;
   },
-  options?: { refetchInterval?: number },
+  options?: { refetchInterval?: number; pauseOnError?: boolean },
 ) {
+  const interval = options?.refetchInterval;
   return useQuery({
     queryKey: [...DASHBOARD_LIST_KEY, params],
     queryFn: () => analyticsApi.listDashboards(params).then((r) => r.data),
-    refetchInterval: options?.refetchInterval,
+    // 실패 상태에서 멈추는 판정은 react-query 가 조회마다 다시 부르는 함수형 주기로 한다
+    refetchInterval: options?.pauseOnError
+      ? (query) => (query.state.status === 'error' ? false : interval)
+      : interval,
     // WD-982: 쪽만 바뀐 조회는 이전 쪽 data 를 이동 중 유지한다— 페이지네이션·초점이 사라지지 않게
     placeholderData: keepPreviousWhenOnlyPageChanged(params),
   });

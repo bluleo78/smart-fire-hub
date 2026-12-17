@@ -11,7 +11,7 @@
  */
 import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { authHandlers, shellHandlers } from '@/test/msw/baseHandlers';
 import { renderScreen } from '@/test/renderScreen';
@@ -826,5 +826,96 @@ describe('대시보드 목록 — 탭 aria-controls (WD-514)', () => {
     await user.click(screen.getByRole('tab', { name: '공유됨' }));
     expectSelectedTabControlsPanel(screen.getByRole('tab', { name: '공유됨' }));
     expect(screen.getAllByRole('tabpanel')).toHaveLength(1);
+  });
+});
+
+/**
+ * 머무는 동안의 동기화(WD-1604) — 다른 세션이 만든·지운 대시보드가 화면을 떠나지 않고도 60초 안에 반영돼야 한다.
+ * fake timers 는 이 describe 안에서만 켜고 끝나면 되돌린다.
+ */
+describe('대시보드 목록 — 다른 세션 변경 반영 (WD-1604)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('머무는 동안 60초가 지나면 다른 세션이 만든 대시보드가 보이고 지워진 대시보드는 사라진다', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const list = listOutcome(LIST_API);
+    // 첫 응답은 200 으로 먼저 정한다(listOutcome 기본은 500)
+    list.setOutcome({ status: 200, body: createPageResponse([createDashboardListItem({ id: 1, name: '지울 대시보드' })]) });
+    renderScreen(<DashboardListPage />, {
+      path: '/analytics/dashboards',
+      handlers: [list.handler, permissionsHandler],
+    });
+
+    expect(await screen.findByText('지울 대시보드')).toBeInTheDocument();
+    const before = list.seen.length;
+
+    // 다른 세션이 1건을 지우고 새로 만든 상태로 바꾼다
+    list.setOutcome({ status: 200, body: createPageResponse([createDashboardListItem({ id: 2, name: '새 대시보드B' })]) });
+
+    // 주기 절반(30초)까지는 다시 조회하지 않는다(과도 폴링 방지) — shouldAdvanceTime 이라 느린 실행에서도 실제 경과 시간이
+    // 끼어들므로 여유를 넉넉히 둔다. 정확한 60_000ms 주기는 훅 테스트(useAnalytics.refetch.test.tsx)가 고정한다
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(list.seen.length).toBe(before);
+
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(await screen.findByText('새 대시보드B')).toBeInTheDocument();
+    expect(screen.queryByText('지울 대시보드')).not.toBeInTheDocument();
+    // 재조회 요청의 쿼리 조건이 첫 요청과 같다
+    expect(new URL(list.seen.at(-1)!).search).toBe(new URL(list.seen[0]).search);
+  });
+
+  it('목록 조회가 실패한 동안(403)에는 주기 재조회를 멈춘다', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const list = listOutcome(LIST_API);
+    list.setOutcome({ status: 403, body: { status: 403, message: '권한이 없습니다.' } });
+    renderScreen(<DashboardListPage />, {
+      path: '/analytics/dashboards',
+      handlers: [list.handler, permissionsHandler],
+    });
+
+    // 첫 조회(403)가 끝나 실패 상태가 될 때까지 기다린다 — 403 은 「다시 시도」 없는 권한 안내라 alert 역할이 아닐 수 있다
+    await waitFor(() => expect(list.seen.length).toBeGreaterThan(0));
+    await vi.advanceTimersByTimeAsync(100);
+    const before = list.seen.length;
+    // 두 주기(120초)를 흘려도 같은 실패를 되풀이하지 않는다
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(list.seen.length).toBe(before);
+  });
+
+  it('다른 세션이 지워 보던 뒤쪽이 비면 주기 재조회 뒤 남은 마지막 쪽으로 옮긴다 (#549 재조회판)', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    // 총 11건 → size=10 기준 2쪽. 다른 세션이 11번째를 지우면 page=1 은 빈 쪽이 된다
+    const firstPage = numberedItems(createDashboardListItem, '테스트 대시보드', 10);
+    const last = createDashboardListItem({ id: 11, name: '테스트 대시보드 11' });
+    let deletedElsewhere = false;
+    const { user } = renderList([
+      http.get(`${API}/analytics/dashboards`, ({ request }) => {
+        const p = new URL(request.url).searchParams.get('page') ?? '0';
+        if (!deletedElsewhere) {
+          return HttpResponse.json(
+            p === '1'
+              ? createPageResponse([last], { page: 1, totalElements: 11, totalPages: 2 })
+              : createPageResponse(firstPage, { page: 0, totalElements: 11, totalPages: 2 }),
+          );
+        }
+        return HttpResponse.json(
+          p === '1'
+            ? createPageResponse([], { page: 1, totalElements: 10, totalPages: 1 })
+            : createPageResponse(firstPage, { page: 0, totalElements: 10, totalPages: 1 }),
+        );
+      }),
+    ]);
+    await screen.findByText('테스트 대시보드 1', { exact: true });
+    await user.click(screen.getByRole('button', { name: '2 페이지' }));
+    await screen.findByText('테스트 대시보드 11');
+
+    deletedElsewhere = true;
+    await vi.advanceTimersByTimeAsync(61_000);
+
+    expect(await screen.findByText('테스트 대시보드 1', { exact: true })).toBeInTheDocument();
+    expect(screen.queryByText('테스트 대시보드 11')).not.toBeInTheDocument();
+    expect(screen.queryByText('대시보드가 없습니다.')).not.toBeInTheDocument();
   });
 });

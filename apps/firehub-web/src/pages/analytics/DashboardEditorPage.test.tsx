@@ -12,6 +12,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { DASHBOARD_LIST_KEY } from '@/hooks/queries/useAnalytics';
 import { testAuthValue } from '@/test/testAuthValue';
 import type { Dashboard, DashboardWidget } from '@/types/analytics';
 
@@ -141,6 +142,27 @@ describe('대시보드 편집 화면 — 보기·편집 전환', () => {
     await user.click(screen.getByRole('button', { name: '목록으로' }));
     expect(await screen.findByText('대시보드 목록 화면')).toBeVisible();
     expect(location()).toBe('/analytics/dashboards');
+  });
+
+  it('지워진 대시보드(404)에 들어오면 목록 캐시를 무효화한다 — 「목록으로」 뒤 목록이 다시 조회되게 (WD-1604)', async () => {
+    const { user, queryClient } = renderAnalytics(dashboardEditorRoutes(DashboardEditorPage, { shell: true }), {
+      path: '/analytics/dashboards/999',
+      handlers: [
+        http.get(API + '/analytics/dashboards/999', () => HttpResponse.json({ message: 'Not Found' }, { status: 404 })),
+      ],
+    });
+    // 셸 라우트의 목록 화면은 자리표시자라 실제 목록 요청을 볼 수 없다. 대신 다른 세션이 지운 행이 남은 옛 목록 캐시를
+    // 심어 두고, 404 를 만난 뒤 그 캐시가 무효화(= 목록 화면이 다시 조회)되는지를 본다. 상세 요청이 끝나기 전에 동기로 심는다.
+    const listKey = [...DASHBOARD_LIST_KEY, { page: 0, size: 20 }];
+    queryClient.setQueryData(listKey, { content: [createDashboard({ id: 999, name: '지워진 대시보드' })], totalElements: 1 });
+    expect(queryClient.getQueryState(listKey)?.isInvalidated).toBe(false);
+
+    expect(await screen.findByRole('heading', { name: '대시보드를 찾을 수 없습니다.' })).toBeVisible();
+    expect(screen.getByText('주소가 틀렸거나 이미 삭제되었을 수 있습니다. 목록에서 다시 찾아 주세요.')).toBeVisible();
+    await waitFor(() => expect(queryClient.getQueryState(listKey)?.isInvalidated).toBe(true));
+
+    await user.click(screen.getByRole('button', { name: '목록으로' }));
+    expect(await screen.findByText('대시보드 목록 화면')).toBeVisible();
   });
 
   for (const rawId of ['abc', '3x']) {
