@@ -236,8 +236,7 @@ test.describe('플랫폼 감사 로그 (WD-4)', () => {
     const table = page.getByRole('table', { name: '플랫폼 감사 로그' });
     await expect(table.getByText('감사 로그가 없습니다.')).toBeVisible();
 
-    mock.setFailing(true);
-    await revisitWithStaleCache(page, '계정', '감사 로그');
+    await revisitWithStaleCache(page, '계정', '감사 로그', () => mock.setFailing(true));
     await expect(table.getByText('감사 재조회 실패')).toBeVisible();
     await expect(table.getByText('감사 로그가 없습니다.')).toHaveCount(0);
 

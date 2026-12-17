@@ -159,10 +159,18 @@ export async function mockApiFailable(
  * 앱 QueryClient 는 staleTime 30초·창 포커스 재조회 꺼짐이라 곧바로 돌아오면 재조회가 없다 —
  * 시계를 앞당겨(fastForward) 캐시를 stale 로 만든다. 호출 전에 테스트가 page.clock.install 을 해 두어야 한다.
  */
-export async function revisitWithStaleCache(page: Page, awayLinkName: string, backLinkName: string) {
-  await page.clock.fastForward(120_000);
+export async function revisitWithStaleCache(
+  page: Page,
+  awayLinkName: string,
+  backLinkName: string,
+  afterAging?: () => void,
+) {
   await page.getByRole('link', { name: awayLinkName, exact: true }).click();
   // 지연 로딩 중에는 이전 화면이 마운트된 채 남으므로, 떠난 화면이 실제로 바뀐 뒤에 돌아와야 재조회가 일어난다
   await expect(page.getByRole('heading', { name: awayLinkName, exact: true })).toBeVisible();
+  // WD-1612: 목록이 60초 주기로 다시 조회하므로, 목록을 떠난 뒤에 시계를 앞당긴다 — 머문 채 앞당기면 주기 조회가
+  // 진행 중인 채 화면을 떠나 조회가 취소되고, 돌아온 재조회와 어긋난다. 실패 전환은 앞당긴 뒤(afterAging)에 한다.
+  await page.clock.fastForward(120_000);
+  afterAging?.();
   await page.getByRole('link', { name: backLinkName, exact: true }).click();
 }

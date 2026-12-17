@@ -257,8 +257,7 @@ test.describe('계정 화면 (#784)', () => {
     const table = page.getByRole('table', { name: '계정 목록' });
     await expect(table.getByText('등록된 계정이 없습니다.')).toBeVisible();
 
-    mock.setFailing(true);
-    await revisitWithStaleCache(page, '테넌트', '계정');
+    await revisitWithStaleCache(page, '테넌트', '계정', () => mock.setFailing(true));
     await expect(table.getByText('계정 재조회 실패')).toBeVisible();
     await expect(table.getByText('등록된 계정이 없습니다.')).toHaveCount(0);
 
@@ -434,8 +433,7 @@ test.describe('계정 화면 (#784)', () => {
     const table = page.getByRole('table', { name: '계정 목록' });
     await expect(table.getByText('등록된 계정이 없습니다.')).toBeVisible();
 
-    mock.setFailing(true);
-    await revisitWithStaleCache(page, '테넌트', '계정');
+    await revisitWithStaleCache(page, '테넌트', '계정', () => mock.setFailing(true));
     const retry = table.getByRole('button', { name: '다시 시도' });
     await expect(retry).toBeVisible();
 
