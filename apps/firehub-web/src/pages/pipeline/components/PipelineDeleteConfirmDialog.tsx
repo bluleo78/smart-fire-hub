@@ -136,6 +136,8 @@ interface PipelineDeleteConfirmDialogProps {
   itemName: string;
   onConfirm: () => void;
   trigger: ReactNode;
+  /** 창이 열리고 닫힐 때 알린다 — 목록 화면이 창이 열린 동안 주기 재조회를 멈추는 데 쓴다(WD-1606). 공용 다이얼로그에 그대로 넘긴다. */
+  onOpenChange?: (open: boolean) => void;
 }
 
 /**
@@ -143,15 +145,15 @@ interface PipelineDeleteConfirmDialogProps {
  * — 다른 파이프라인 스텝이 출력으로 쓰는 것은 남긴다. 그래서 창을 열 때 서버에서 함께 지워질 개수를 받아 안내한다.
  * 공용 DeleteConfirmDialog 를 그대로 쓰고(제목·문구·destructive 확인 버튼 불변식 유지) details 슬롯에 안내만 끼운다.
  */
-export function PipelineDeleteConfirmDialog({ pipelineId, itemName, onConfirm, trigger }: PipelineDeleteConfirmDialogProps) {
+export function PipelineDeleteConfirmDialog({ pipelineId, itemName, onConfirm, trigger, onOpenChange }: PipelineDeleteConfirmDialogProps) {
   const [status, setStatus] = useState<Status>('loading');
-
   return (
     <DeleteConfirmDialog
       entityName="파이프라인"
       itemName={itemName}
       onConfirm={onConfirm}
       trigger={trigger}
+      onOpenChange={onOpenChange}
       details={<ImpactDetails pipelineId={pipelineId} onStatus={setStatus} />}
       confirmDisabled={status === 'loading' || status === 'blocked' || status === 'running'}
     />

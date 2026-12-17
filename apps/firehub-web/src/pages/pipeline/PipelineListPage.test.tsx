@@ -20,6 +20,7 @@ import { createPipeline, createPipelines } from '../../../e2e/factories/pipeline
 import { createPageResponse } from '../../../e2e/fixtures/api-mock';
 import PipelineListPage from './PipelineListPage';
 import {
+  advance,
   API,
   captureRequests,
   createGate,
@@ -27,6 +28,7 @@ import {
   expectNoNewRequests,
   expectNoRequest,
   expectQueriesSettled,
+  fakeIntervals,
   findToast,
   middleClick,
   PIPELINE_PERMISSIONS,
@@ -828,5 +830,131 @@ describe('파이프라인 목록·생성 경로 — 권한별 추가·삭제 노
     expect(await screen.findByRole('heading', { name: '새 파이프라인' }, LOAD)).toBeInTheDocument();
     expect(await screen.findByRole('button', { name: '저장' })).toBeVisible();
     expect(screen.queryByTestId('screen-forbidden')).toBeNull();
+  });
+});
+
+describe('파이프라인 목록 — 다른 세션 변경 반영 (WD-1606)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** 시험이 응답을 바꿀 수 있는 목록 핸들러 — 요청한 page 와 GET 횟수를 기록한다 */
+  function liveList(initial: Record<number, { items: ReturnType<typeof createPipelines>; totalPages: number }>) {
+    const state = { pages: initial, requested: [] as number[] };
+    const handler = http.get(API + '/pipelines', ({ request }) => {
+      const page = Number(new URL(request.url).searchParams.get('page') ?? 0);
+      state.requested.push(page);
+      const entry = state.pages[page] ?? { items: [], totalPages: 1 };
+      return HttpResponse.json(createPageResponse(entry.items, { page, totalPages: entry.totalPages }));
+    });
+    return { state, handler };
+  }
+
+  it('다른 세션이 지운 파이프라인 행이 60초 뒤 사라진다', async () => {
+    fakeIntervals();
+    const live = liveList({ 0: { items: createPipelines(2), totalPages: 1 } });
+    renderList([live.handler]);
+    await screen.findByRole('cell', { name: '파이프라인 1' });
+    expect(rowNames()).toEqual(['파이프라인 1', '파이프라인 2']);
+
+    live.state.pages = { 0: { items: createPipelines(2).slice(1), totalPages: 1 } };
+    await advance(60_000);
+    await vi.waitFor(() => expect(rowNames()).toEqual(['파이프라인 2']), { timeout: 5000 });
+  });
+
+  it('다른 세션이 만든 파이프라인 행이 60초 뒤 보인다', async () => {
+    fakeIntervals();
+    const live = liveList({ 0: { items: createPipelines(2), totalPages: 1 } });
+    renderList([live.handler]);
+    await screen.findByRole('cell', { name: '파이프라인 1' });
+
+    live.state.pages = { 0: { items: createPipelines(3), totalPages: 1 } };
+    await advance(60_000);
+    await vi.waitFor(() => expect(rowNames()).toContain('파이프라인 3'), { timeout: 5000 });
+  });
+
+  it('2쪽을 보는 중 폴링 응답이 1쪽뿐이 되면 1쪽으로 옮겨 행을 보인다', async () => {
+    fakeIntervals();
+    const live = liveList({
+      0: { items: createPipelines(10), totalPages: 2 },
+      1: { items: createPipelines(11).slice(10), totalPages: 2 },
+    });
+    const { user } = renderList([live.handler]);
+    await screen.findByRole('cell', { name: '파이프라인 1' });
+    await user.click(screen.getByRole('button', { name: '다음 페이지' }));
+    await screen.findByRole('cell', { name: '파이프라인 11' });
+
+    // 2쪽의 마지막 행이 다른 세션에서 지워져 전체가 1쪽뿐이 된다
+    live.state.pages = { 0: { items: createPipelines(10), totalPages: 1 }, 1: { items: [], totalPages: 1 } };
+    live.state.requested.length = 0;
+    await advance(60_000);
+    // 1쪽은 앞서 받아 둔 캐시가 아직 신선해(가짜 시계는 setInterval 만) 다시 요청하지 않을 수 있다 — 화면 결과로 본다.
+    await vi.waitFor(() => expect(screen.getByRole('cell', { name: '파이프라인 1' })).toBeVisible(), { timeout: 5000 });
+    expect(screen.queryByText('파이프라인이 없습니다.')).toBeNull();
+  });
+
+  it('쪽 이동 때 옛 캐시의 작은 totalPages 가 있어도 새 응답이 그 쪽을 주면 그 쪽에 머문다', async () => {
+    fakeIntervals();
+    const full = (last: number) => ({
+      0: { items: createPipelines(10), totalPages: last },
+      1: { items: createPipelines(20).slice(10), totalPages: last },
+    });
+    const live = liveList({ ...full(3), 2: { items: createPipelines(21).slice(20), totalPages: 3 } });
+    const view = renderList([live.handler]);
+    await screen.findByRole('cell', { name: '파이프라인 1' });
+    await view.user.click(screen.getByRole('button', { name: '다음 페이지' }));
+    await screen.findByRole('cell', { name: '파이프라인 11' });
+    await view.user.click(screen.getByRole('button', { name: '다음 페이지' }));
+    await screen.findByRole('cell', { name: '파이프라인 21' });
+
+    // 3쪽의 마지막 행이 지워져 폴링이 2쪽으로 보정한다 — 3쪽 쿼리는 {content:[], totalPages:2} 로 캐시에 남는다
+    live.state.pages = { ...full(2), 2: { items: [], totalPages: 2 } };
+    await advance(60_000);
+    await vi.waitFor(() => expect(screen.getByRole('cell', { name: '파이프라인 11' })).toBeVisible(), { timeout: 5000 });
+
+    // 다른 세션이 다시 채워 3쪽이 생겼다 — 무효화로 3쪽 캐시를 낡게 하고 「다음」으로 간다
+    live.state.pages = { ...full(3), 2: { items: createPipelines(21).slice(20), totalPages: 3 } };
+    await view.queryClient.invalidateQueries({ queryKey: ['pipelines', 'list'] });
+    await vi.waitFor(() => expect(screen.getByRole('button', { name: '다음 페이지' })).toBeEnabled(), { timeout: 5000 });
+    await view.user.click(screen.getByRole('button', { name: '다음 페이지' }));
+    await vi.waitFor(() => expect(screen.getByRole('cell', { name: '파이프라인 21' })).toBeVisible(), { timeout: 5000 });
+  });
+
+  it('확인 창이 열린 채 그 행이 사라져 창이 언마운트돼도 폴링이 다시 돈다', async () => {
+    fakeIntervals();
+    const live = liveList({ 0: { items: createPipelines(2), totalPages: 1 } });
+    const view = renderList([live.handler, deleteImpactHandler()]);
+    await screen.findByRole('cell', { name: '파이프라인 1' });
+    await view.user.click(screen.getAllByRole('button', { name: '삭제' })[0]);
+    await screen.findByRole('alertdialog');
+
+    // 창이 열린 채 다른 경로의 목록 무효화로 1번 행이 사라진다 — 닫힘 통지 없이 창이 언마운트된다
+    live.state.pages = { 0: { items: createPipelines(2).slice(1), totalPages: 1 } };
+    await view.queryClient.invalidateQueries({ queryKey: ['pipelines', 'list'] });
+    await vi.waitFor(() => expect(rowNames()).toEqual(['파이프라인 2']), { timeout: 5000 });
+    await vi.waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull(), { timeout: 5000 });
+
+    const before = live.state.requested.length;
+    await advance(60_000);
+    await vi.waitFor(() => expect(live.state.requested.length).toBeGreaterThan(before), { timeout: 5000 });
+  });
+
+  it('삭제 확인 창이 열린 동안에는 목록을 다시 조회하지 않고, 닫으면 다시 돈다', async () => {
+    fakeIntervals();
+    const live = liveList({ 0: { items: createPipelines(2), totalPages: 1 } });
+    const { user } = renderList([live.handler, deleteImpactHandler()]);
+    await screen.findByRole('cell', { name: '파이프라인 1' });
+    await user.click(screen.getAllByRole('button', { name: '삭제' })[0]);
+    const dialog = await screen.findByRole('alertdialog');
+
+    const before = live.state.requested.length;
+    await advance(60_000);
+    await advance(60_000);
+    expect(live.state.requested.length).toBe(before);
+
+    await user.click(within(dialog).getByRole('button', { name: '취소' }));
+    await vi.waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull(), { timeout: 5000 });
+    await advance(60_000);
+    await vi.waitFor(() => expect(live.state.requested.length).toBeGreaterThan(before), { timeout: 5000 });
   });
 });
