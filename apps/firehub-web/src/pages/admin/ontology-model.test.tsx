@@ -1,6 +1,6 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('cytoscape', async () => (await import('@/test/cytoscapeFake')).cytoscapeFakeModule);
 vi.mock('cytoscape-euler', async () => (await import('@/test/cytoscapeFake')).pluginFakeModule);
@@ -9,10 +9,11 @@ vi.mock('cytoscape-fcose', async () => (await import('@/test/cytoscapeFake')).pl
 vi.mock('next-themes', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }));
 vi.mock('@/hooks/useCanvasBackground', () => ({ useCanvasBackground: () => '#ffffff' }));
 
-import { ONTOLOGY_FAIL, ontologyHandlers } from '@/test/msw/ontologyHandlers';
+import { ONTOLOGY_FAIL, ontologyHandlers, type OntologyRecord } from '@/test/msw/ontologyHandlers';
 
 import { createOntologySummaries } from '../../../e2e/factories/mapping.factory';
 import { createEntityTypeMutation, createOntologySchema } from '../../../e2e/factories/ontology.factory';
+import { advance, fakeIntervals } from '../pipeline/pipelineTest.test-helpers';
 import { createGate } from './adminShared.test-helpers';
 import { expectNodeCount, expectTypeFilterControls, renderOntology } from './ontologyTest.test-helpers';
 
@@ -310,5 +311,62 @@ describe('온톨로지 — 타입 색상(#396)', () => {
     expect(typeButtons()).toHaveLength(CUSTOM_TYPE_NAMES.length);
     // 되돌아와도 색이 요동치지 않는다
     expect(dotColors()).toEqual(instanceColors);
+  });
+});
+
+describe('온톨로지 — 다른 세션 변경 반영(WD-1601)', () => {
+  // 60초 폴링을 가짜 타이머로 앞당겨 보기 위해 시험마다 켜고, 끝나면 실제 타이머로 되돌린다.
+  beforeEach(() => {
+    fakeIntervals();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('지식 모델에서 60초 뒤 목록·스키마를 다시 불러 새 타입이 보인다', async () => {
+    const record: OntologyRecord = {};
+    // 다른 세션이 타입을 하나 더 만든 것처럼 서버 쪽 스키마를 바꿔 둘 수 있게 가변 저장소를 쓴다
+    const schemas = { 1: createOntologySchema() };
+    renderOntology('model', { handlers: ontologyHandlers({ schemas, record }) });
+    await expectNodeCount('schema-graph', 6);
+    const list = screen.getByTestId('schema-graph-type-list');
+    expect(list).toHaveAttribute('aria-label', '지식 모델 타입 6개, 관계 6개');
+    const listCalls = record.listCalls ?? 0;
+    const schemaCalls = record.schemaIds?.length ?? 0;
+
+    schemas[1] = createOntologySchema({
+      schemaVersion: 2,
+      entities: [...SCHEMA.entities, { id: 7, type: 'Sensor', description: '', naming: '', resolution: 'embedding', properties: [] }],
+    });
+    await advance(60_000);
+
+    await vi.waitFor(() => expect(screen.getByTestId('schema-graph-type-list')).toHaveAttribute('aria-label', '지식 모델 타입 7개, 관계 6개'));
+    expect(record.listCalls).toBe(listCalls + 1);
+    expect(record.schemaIds?.length).toBeGreaterThan(schemaCalls);
+  });
+
+  it('수정 모드에서는 목록·스키마 폴링을 멈추고 끄면 다시 돈다', async () => {
+    const record: OntologyRecord = {};
+    const { user } = renderOntology('model', { handlers: ontologyHandlers({ record }) });
+    await expectNodeCount('schema-graph', 6);
+    const counts = () => [record.listCalls ?? 0, record.schemaIds?.length ?? 0];
+
+    // 대조: 보기 모드에서는 60초 뒤 둘 다 늘어난다(폴링이 실제로 돈다)
+    let [list, schema] = counts();
+    await advance(60_000);
+    await vi.waitFor(() => expect(counts()[0]).toBeGreaterThan(list));
+    expect(counts()[1]).toBeGreaterThan(schema);
+
+    // 수정 모드에서는 2분이 지나도 늘지 않는다
+    await user.click(screen.getByRole('button', { name: '수정 모드' }));
+    [list, schema] = counts();
+    await advance(120_000);
+    expect(counts()).toEqual([list, schema]);
+
+    // 수정 모드를 끄면 폴링이 다시 돈다
+    await user.click(screen.getByRole('button', { name: '수정 모드' }));
+    await advance(60_000);
+    await vi.waitFor(() => expect(counts()[0]).toBeGreaterThan(list));
+    expect(counts()[1]).toBeGreaterThan(schema);
   });
 });
