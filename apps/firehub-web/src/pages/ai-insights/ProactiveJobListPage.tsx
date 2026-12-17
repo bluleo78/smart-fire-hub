@@ -15,6 +15,7 @@ import {
 import { TableEmptyRow, TableErrorRow } from '@/components/ui/table-empty';
 import { TableSkeletonRows } from '@/components/ui/table-skeleton';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { LIST_SYNC_INTERVAL_MS } from '@/hooks/queries/listSync';
 import { cloneBlockedReason, cloneSuccessMessage, useCanWriteProactive,useCloneProactiveJob, useDisableProactiveJob, useExecuteProactiveJob, useProactiveJobs, useUpdateProactiveJob } from '@/hooks/queries/useProactiveMessages';
 import { useJobToggleLock } from '@/hooks/useJobToggleLock';
 import { hasVisibleRows, useListRetryFocus } from '@/hooks/useListRetryFocus';
@@ -34,7 +35,11 @@ import { ProactiveWriteNotice } from './components/ProactiveWriteNotice';
  */
 export default function ProactiveJobListPage({ active = true }: { active?: boolean } = {}) {
   const navigate = useNavigate();
-  const { data: jobsData, isLoading, isPending, isFetching, isError, error, errorUpdatedAt, isPaused, refetch } = useProactiveJobs({ polling: active });
+  const { data: jobsData, isLoading, isPending, isFetching, isError, error, errorUpdatedAt, isPaused, refetch } = useProactiveJobs({
+    polling: active,
+    // 실행 중 작업이 없어도 60초마다 다시 조회해 다른 세션의 생성·삭제를 반영한다(WD-1608) — 숨긴 탭(active=false)은 돌지 않는다
+    listSyncInterval: LIST_SYNC_INTERVAL_MS,
+  });
   const jobs = jobsData ?? [];
   // 행을 25개씩 나눠 공개한다(WD-1298). 120건을 한 번에 그리면 진입에서 긴 작업이 601ms(CPU 4x) 걸려 화면이 멈춘다.
   // 가상화가 아닌 이유: 가상화는 화면 밖 행을 DOM 에서 빼 Tab 이동·브라우저 찾기·표 행 의미를 깨뜨리지만,
