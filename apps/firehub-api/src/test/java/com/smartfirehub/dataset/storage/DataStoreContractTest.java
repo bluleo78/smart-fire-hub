@@ -2,6 +2,7 @@ package com.smartfirehub.dataset.storage;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.smartfirehub.dataset.dto.ColumnStatsResponse;
 import com.smartfirehub.dataset.dto.DatasetColumnRequest;
@@ -47,6 +48,14 @@ public abstract class DataStoreContractTest extends IntegrationTestBase {
   /** 빈 문자열이 NULL 로 저장되는 백엔드(Tibero)는 true 로 재정의한다. */
   protected boolean emptyStringIsNull() {
     return false;
+  }
+
+  /**
+   * 이 백엔드에 행 저장소가 있는지(WD-1511). 행 저장소가 아직 없는 백엔드(MySQL 테이블 저장소만 먼저 들어간 단계)는 false 로 재정의해 행 저장소를 쓰는
+   * 계약 시험을 건너뛰게 한다 — 테이블 DDL 시험은 하위 클래스가 따로 갖는다.
+   */
+  protected boolean rowsSupported() {
+    return true;
   }
 
   /** 계약 테스트용 컬럼 목록(데이터 컬럼만, 시스템 컬럼 제외). */
@@ -154,6 +163,7 @@ public abstract class DataStoreContractTest extends IntegrationTestBase {
 
   @Test
   void 테이블_생성_후_빈_조회() {
+    assumeTrue(rowsSupported(), "행 저장소 없음");
     String table = createContractTable(false);
 
     assertThat(rowStore().countRows(table, COLUMNS, null, columnTypes())).isZero();
@@ -162,6 +172,7 @@ public abstract class DataStoreContractTest extends IntegrationTestBase {
 
   @Test
   void 일괄_입력_후_조회_정렬_페이징() {
+    assumeTrue(rowsSupported(), "행 저장소 없음");
     String table = createContractTable(false);
     // 일부러 qty 순서를 섞어 입력해 정렬이 실제로 적용되는지 본다.
     rowStore()
@@ -187,6 +198,7 @@ public abstract class DataStoreContractTest extends IntegrationTestBase {
 
   @Test
   void 검색_필터는_대소문자_무시() {
+    assumeTrue(rowsSupported(), "행 저장소 없음");
     String table = createContractTable(false);
     rowStore()
         .insertBatch(
@@ -205,6 +217,7 @@ public abstract class DataStoreContractTest extends IntegrationTestBase {
 
   @Test
   void upsert_는_삽입과_갱신을_구분해_센다() {
+    assumeTrue(rowsSupported(), "행 저장소 없음");
     String table = createContractTable(true);
     rowStore().insertBatch(table, COLUMNS, List.of(row("x", 1, "1", true, null)), columnTypes());
 
@@ -228,6 +241,7 @@ public abstract class DataStoreContractTest extends IntegrationTestBase {
 
   @Test
   void 스테이징_교체_반영() {
+    assumeTrue(rowsSupported(), "행 저장소 없음");
     String table = createContractTable(true);
     rowStore().insertBatch(table, COLUMNS, List.of(row("old", 1, "1", true, null)), columnTypes());
 
@@ -250,6 +264,7 @@ public abstract class DataStoreContractTest extends IntegrationTestBase {
 
   @Test
   void 빈_문자열_저장() {
+    assumeTrue(rowsSupported(), "행 저장소 없음");
     String table = createContractTable(false);
     rowStore().insertBatch(table, COLUMNS, List.of(row("", 1, "1", true, null)), columnTypes());
 
@@ -260,6 +275,7 @@ public abstract class DataStoreContractTest extends IntegrationTestBase {
 
   @Test
   void 불리언_왕복() {
+    assumeTrue(rowsSupported(), "행 저장소 없음");
     String table = createContractTable(false);
     rowStore().insertBatch(table, COLUMNS, List.of(row("b", 1, "1", true, null)), columnTypes());
 
@@ -268,6 +284,7 @@ public abstract class DataStoreContractTest extends IntegrationTestBase {
 
   @Test
   void 행_수정_삭제_단건조회() {
+    assumeTrue(rowsSupported(), "행 저장소 없음");
     String table = createContractTable(false);
     Long id1 =
         rowStore()
@@ -321,6 +338,7 @@ public abstract class DataStoreContractTest extends IntegrationTestBase {
 
   @Test
   void 복제_후_같은_행() {
+    assumeTrue(rowsSupported(), "행 저장소 없음");
     String source = createContractTable(false);
     rowStore()
         .insertBatch(
@@ -347,6 +365,7 @@ public abstract class DataStoreContractTest extends IntegrationTestBase {
 
   @Test
   void 컬럼_추가_이름변경_삭제() {
+    assumeTrue(rowsSupported(), "행 저장소 없음");
     String table = createContractTable(false);
     tableStore()
         .addColumn(
@@ -388,6 +407,7 @@ public abstract class DataStoreContractTest extends IntegrationTestBase {
 
   @Test
   void 컬럼_통계() {
+    assumeTrue(rowsSupported(), "행 저장소 없음");
     String table = createContractTable(false);
     rowStore()
         .insertBatch(
@@ -420,6 +440,7 @@ public abstract class DataStoreContractTest extends IntegrationTestBase {
 
   @Test
   void 스테이징_upsert_반영_마지막_행_우선() {
+    assumeTrue(rowsSupported(), "행 저장소 없음");
     String table = createContractTable(true);
     rowStore().insertBatch(table, COLUMNS, List.of(row("x", 1, "1", true, null)), columnTypes());
 
@@ -448,6 +469,7 @@ public abstract class DataStoreContractTest extends IntegrationTestBase {
 
   @Test
   void NULL_존재_검사() {
+    assumeTrue(rowsSupported(), "행 저장소 없음");
     String table = createContractTable(false);
     rowStore()
         .insertBatch(table, COLUMNS, List.of(row("a", 1, "1", true, "2020-01-01")), columnTypes());
@@ -459,6 +481,7 @@ public abstract class DataStoreContractTest extends IntegrationTestBase {
 
   @Test
   void 유일성_검사와_중복_행() {
+    assumeTrue(rowsSupported(), "행 저장소 없음");
     String table = createContractTable(false);
     rowStore()
         .insertBatch(
@@ -481,6 +504,7 @@ public abstract class DataStoreContractTest extends IntegrationTestBase {
   /** 교체(비우기+입력) 도중 예외가 나면 트랜잭션이 롤백되어 기존 행이 그대로 남아야 한다(데이터 소실 방지). */
   @Test
   void 교체_중_실패하면_기존_행_유지() {
+    assumeTrue(rowsSupported(), "행 저장소 없음");
     String table = createContractTable(false);
     rowStore()
         .insertBatch(
@@ -513,6 +537,7 @@ public abstract class DataStoreContractTest extends IntegrationTestBase {
   /** 같은 트랜잭션 안에서 insertRow 직후 getRow 가 방금 넣은 미커밋 행을 봐야 한다(read-your-writes). */
   @Test
   void 행_추가_직후_단건조회() {
+    assumeTrue(rowsSupported(), "행 저장소 없음");
     String table = createContractTable(false);
 
     Map<String, Object> got =
@@ -538,6 +563,7 @@ public abstract class DataStoreContractTest extends IntegrationTestBase {
    */
   @Test
   void 행_수_통계는_없는_테이블을_뺀다() {
+    assumeTrue(rowsSupported(), "행 저장소 없음");
     String empty = createEmptyContractTable();
     String missing = newTableName();
 

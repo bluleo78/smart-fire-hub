@@ -1,0 +1,182 @@
+package com.smartfirehub.dataset.storage.mysql;
+
+import com.smartfirehub.dataset.storage.mysql.MysqlDdlSql.PkPart;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * MySQL {@code information_schema} 조회 모음(WD-1511). Tibero 의 {@code TiberoCatalog} 에 해당한다.
+ *
+ * <p>스키마(database) 이름은 호출자가 준 값 그대로(대문자) 바인딩한다 — 대소문자를 구분하는 서버(Linux 기본)에서 {@code TABLE_SCHEMA} 비교가
+ * 정확해야 한다. 호출자가 연 커넥션 위에서 실행하므로 DDL 과 같은 세션에서 결과를 읽는다.
+ */
+final class MysqlCatalog {
+
+  /** 함수 키 부분 {@code sha2(`col`,256)} 에서 원래 열 이름을 뽑는다(EXPRESSION 은 서버가 소문자·백틱 인용으로 정규화해 돌려준다). */
+  private static final Pattern SHA2_EXPRESSION =
+      Pattern.compile("sha2\\(\\s*`((?:[^`]|``)+)`\\s*,\\s*256\\s*\\)", Pattern.CASE_INSENSITIVE);
+
+  private MysqlCatalog() {}
+
+  /**
+   * 카탈로그의 컬럼 하나를 논리 타입으로 되돌린 정보.
+   *
+   * @param logicalType TEXT·VARCHAR·INTEGER·DECIMAL·BOOLEAN·DATE·TIMESTAMP 중 하나(그 밖의 물리 타입은 대문자
+   *     그대로)
+   * @param maxLength VARCHAR 길이(그 밖은 null)
+   * @param nullable NULL 허용 여부
+   */
+  record ColumnInfo(String logicalType, Integer maxLength, boolean nullable) {}
+
+  /** 카탈로그 컬럼 한 행 — 어느 테이블의 어느 컬럼인지와 그 정보. */
+  private record ColumnRow(String table, String column, ColumnInfo info) {}
+
+  /** 컬럼 이름(소문자) → 정보, 컬럼 순서대로. 테이블이 없으면 빈 맵. */
+  static Map<String, ColumnInfo> columns(Connection c, String schema, String table)
+      throws SQLException {
+    Map<String, ColumnInfo> out = new LinkedHashMap<>();
+    for (ColumnRow row : queryColumns(c, schema, "TABLE_NAME = ?", table)) {
+      out.put(row.column().toLowerCase(Locale.ROOT), row.info());
+    }
+    return out;
+  }
+
+  /** 같은 스키마의 여러 테이블 컬럼을 한 번의 조회로 읽는다: 테이블 이름(소문자) → 컬럼 이름(소문자) → 정보, 컬럼 순서대로. 없는 테이블은 키가 없다. */
+  static Map<String, Map<String, ColumnInfo>> columnsOfTables(
+      Connection c, String schema, String first, String second) throws SQLException {
+    Map<String, Map<String, ColumnInfo>> out = new LinkedHashMap<>();
+    for (ColumnRow row : queryColumns(c, schema, "TABLE_NAME IN (?, ?)", first, second)) {
+      out.computeIfAbsent(row.table().toLowerCase(Locale.ROOT), k -> new LinkedHashMap<>())
+          .put(row.column().toLowerCase(Locale.ROOT), row.info());
+    }
+    return out;
+  }
+
+  /** 컬럼 하나의 정보. 없으면 null. */
+  static ColumnInfo column(Connection c, String schema, String table, String column)
+      throws SQLException {
+    List<ColumnRow> rows =
+        queryColumns(c, schema, "TABLE_NAME = ? AND COLUMN_NAME = ?", table, column);
+    return rows.isEmpty() ? null : rows.get(0).info();
+  }
+
+  /**
+   * {@code information_schema.COLUMNS} 를 {@code where}(바인딩 {@code ?} 만 쓰는 조건) 로 읽어 컬럼 순서대로 돌려준다.
+   */
+  private static List<ColumnRow> queryColumns(
+      Connection c, String schema, String where, String... params) throws SQLException {
+    List<ColumnRow> out = new ArrayList<>();
+    try (PreparedStatement ps =
+        c.prepareStatement(
+            "SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH, IS_NULLABLE"
+                + " FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND "
+                + where
+                + " ORDER BY ORDINAL_POSITION")) {
+      ps.setString(1, schema);
+      for (int i = 0; i < params.length; i++) {
+        ps.setString(i + 2, params[i]);
+      }
+      try (ResultSet rs = ps.executeQuery()) {
+        while (rs.next()) {
+          String dataType = rs.getString(3).toLowerCase(Locale.ROOT);
+          long length = rs.getLong(4);
+          Integer maxLength = rs.wasNull() ? null : (int) Math.min(length, Integer.MAX_VALUE);
+          out.add(
+              new ColumnRow(
+                  rs.getString(1),
+                  rs.getString(2),
+                  new ColumnInfo(
+                      logicalType(dataType),
+                      "varchar".equals(dataType) ? maxLength : null,
+                      "YES".equalsIgnoreCase(rs.getString(5)))));
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * 물리 {@code DATA_TYPE} 을 논리 타입으로 되돌린다 — {@link MysqlTypes#columnDdl} 의 역방향. {@code MODIFY COLUMN}
+   * 은 정의를 통째로 다시 적어야 해서(NULL 여부만 바꿔도) 현재 타입을 이 값으로 되살려 쓴다.
+   */
+  static String logicalType(String dataType) {
+    return switch (dataType) {
+      case "longtext", "mediumtext", "text" -> "TEXT";
+      case "varchar" -> "VARCHAR";
+      case "bigint" -> "INTEGER";
+      case "decimal" -> "DECIMAL";
+      case "tinyint" -> "BOOLEAN";
+      case "date" -> "DATE";
+      case "datetime" -> "TIMESTAMP";
+      default -> dataType.toUpperCase(Locale.ROOT);
+    };
+  }
+
+  /**
+   * 색인의 키 부분을 순서대로 돌려준다(없는 색인이면 빈 목록). 일반 열은 {@code longString=false}, 함수 키 부분은 {@code EXPRESSION}
+   * 에서 원래 열 이름을 읽어 {@code longString=true} 로 되돌린다 — PK 색인을 다시 만들 때 같은 모양으로 복구하기 위해서다.
+   *
+   * @throws IllegalStateException 해석할 수 없는 함수 키 표현식일 때(조용히 건너뛰면 색인이 다른 모양으로 복구된다)
+   */
+  static List<PkPart> indexColumns(Connection c, String schema, String table, String indexName)
+      throws SQLException {
+    List<PkPart> out = new ArrayList<>();
+    try (PreparedStatement ps =
+        c.prepareStatement(
+            "SELECT COLUMN_NAME, EXPRESSION FROM information_schema.STATISTICS"
+                + " WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = ?"
+                + " ORDER BY SEQ_IN_INDEX")) {
+      ps.setString(1, schema);
+      ps.setString(2, table);
+      ps.setString(3, indexName);
+      try (ResultSet rs = ps.executeQuery()) {
+        while (rs.next()) {
+          String column = rs.getString(1);
+          if (column != null) {
+            out.add(new PkPart(column, false));
+            continue;
+          }
+          String expression = rs.getString(2);
+          Matcher m = expression == null ? null : SHA2_EXPRESSION.matcher(expression);
+          if (m == null || !m.find()) {
+            throw new IllegalStateException("색인 " + indexName + " 의 키 표현식을 해석할 수 없습니다");
+          }
+          out.add(new PkPart(m.group(1).replace("``", "`"), true));
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * 테이블의 유일 색인 이름(기본 키 {@code PRIMARY} 제외). 우리가 만드는 유일 색인은 PK 유일 색인뿐이라 이것이 곧 PK 색인이다 — 이름이 아니라
+   * 카탈로그로 찾는다(테이블 맞바꿈 뒤 이름이 달라져 있어도 잔존분을 놓치지 않게).
+   */
+  static List<String> uniqueIndexNames(Connection c, String schema, String table)
+      throws SQLException {
+    List<String> out = new ArrayList<>();
+    try (PreparedStatement ps =
+        c.prepareStatement(
+            "SELECT DISTINCT INDEX_NAME FROM information_schema.STATISTICS"
+                + " WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND NON_UNIQUE = 0"
+                + " AND INDEX_NAME <> 'PRIMARY' ORDER BY INDEX_NAME")) {
+      ps.setString(1, schema);
+      ps.setString(2, table);
+      try (ResultSet rs = ps.executeQuery()) {
+        while (rs.next()) {
+          out.add(rs.getString(1));
+        }
+      }
+    }
+    return out;
+  }
+}

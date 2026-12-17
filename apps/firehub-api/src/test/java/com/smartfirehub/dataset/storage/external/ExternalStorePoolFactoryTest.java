@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 
 import com.smartfirehub.dataset.storage.DataStoreBackend;
+import com.smartfirehub.dataset.storage.mysql.MysqlBackendDialect;
 import com.zaxxer.hikari.HikariDataSource;
 import org.junit.jupiter.api.Test;
 
@@ -40,7 +41,8 @@ class ExternalStorePoolFactoryTest {
       assertThat(ds.getJdbcUrl())
           .isEqualTo("jdbc:mysql://localhost:3306/GENIA_T7?connectTimeout=10000&sslMode=PREFERRED");
       assertThat(ds.getConnectionTestQuery()).isEqualTo("SELECT 1");
-      assertThat(ds.getConnectionInitSql()).isEqualTo("SET SESSION time_zone = '+00:00'");
+      assertThat(ds.getConnectionInitSql())
+          .isEqualTo(MysqlBackendDialect.INSTANCE.sessionInitSql());
       assertThat(ds.getPoolName()).isEqualTo("mysql-tenant-7-owner");
     }
   }

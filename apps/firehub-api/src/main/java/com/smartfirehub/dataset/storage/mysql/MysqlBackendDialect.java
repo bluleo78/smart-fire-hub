@@ -35,6 +35,15 @@ public final class MysqlBackendDialect implements ExternalBackendDialect {
 
   public static final MysqlBackendDialect INSTANCE = new MysqlBackendDialect();
 
+  /**
+   * 세션 초기화 문장 — {@link #sessionInitSql} 설명 참고. 끝의 {@code lock_wait_timeout = 30} 이 걸리는 오류(1205)는
+   * {@link MysqlErrors#LOCK_WAIT_TIMEOUT} 가 409 안내로 바꾼다.
+   */
+  private static final String SESSION_INIT_SQL =
+      "SET SESSION time_zone = '+00:00', sql_mode ="
+          + " TRIM(BOTH ',' FROM CONCAT_WS(',', @@SESSION.sql_mode, 'STRICT_ALL_TABLES')),"
+          + " lock_wait_timeout = 30";
+
   /** JDBC 접속 제한 시간(밀리초). 커넥터의 호출자 쪽 제한(10초)과 같다. */
   private static final int CONNECT_TIMEOUT_MILLIS = 10_000;
 
@@ -51,7 +60,7 @@ public final class MysqlBackendDialect implements ExternalBackendDialect {
   private static final String PUBLIC_KEY_RETRIEVAL_ERROR = "Public Key Retrieval is not allowed";
 
   /** TLS 가 꺼진 MySQL 에 공개키 조회 없이 붙을 때 보여 줄 안내(WD-1510 리뷰 후속). */
-  static final String TLS_REQUIRED_MESSAGE =
+  private static final String TLS_REQUIRED_MESSAGE =
       "MySQL 서버에 TLS 가 꺼져 있어 접속할 수 없습니다 — 서버에서 TLS 를 켜 주세요"
           + "(TLS 없는 공개키 조회는 비밀번호가 노출될 수 있어 허용하지 않습니다)";
 
@@ -150,10 +159,19 @@ public final class MysqlBackendDialect implements ExternalBackendDialect {
     return "SELECT 1";
   }
 
-  /** 세션 시간대를 UTC 로 고정한다 — 서버·클라이언트 기본 시간대에 따라 TIMESTAMP 변환이 달라지지 않게. */
+  /**
+   * 세션 초기화: 시간대를 UTC 로 고정하고(서버·클라이언트 기본 시간대에 따라 TIMESTAMP 변환이 달라지지 않게) 엄격 모드({@code
+   * STRICT_ALL_TABLES})를 켠다. 서버 기본 모드는 그대로 두고 덧붙이므로 이미 엄격한 서버에서는 달라지는 것이 없고, 비엄격 외부 서버에서는 {@code
+   * MODIFY ... NOT NULL} 이 NULL 을 조용히 0·빈 문자열로 바꾸는 대신 1138 로 실패한다. 서버 모드가 빈 문자열이면 앞쪽 쉼표가 남지 않도록
+   * 다듬는다.
+   *
+   * <p>메타데이터 잠금 대기 상한({@code lock_wait_timeout})도 30초로 줄인다(안전망, 최종 리뷰 C1). MySQL 의 DDL 은 테이블의 배타
+   * 메타데이터 잠금이 필요한데, 다른 세션의 열린 트랜잭션이 그 테이블을 읽기만 했어도 잠금을 쥐고 있으면 서버 기본값(1년) 동안 기다리고, 그 트랜잭션이 같은 요청의
+   * 것이면 영원히 멈춘다. 상한을 두면 멈추는 대신 1205 로 끝난다. 풀(DML) 커넥션과 DDL 직결 커넥션이 이 한 문장을 함께 쓴다.
+   */
   @Override
   public String sessionInitSql() {
-    return "SET SESSION time_zone = '+00:00'";
+    return SESSION_INIT_SQL;
   }
 
   @Override

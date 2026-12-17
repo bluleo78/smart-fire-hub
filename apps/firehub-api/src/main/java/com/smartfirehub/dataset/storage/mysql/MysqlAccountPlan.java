@@ -29,7 +29,7 @@ public final class MysqlAccountPlan implements ExternalAccountPlan {
    * 「소유 계정 권한 부여」가 성공할 조건이다. {@code CREATE}·{@code DROP} 은 {@code CREATE/DROP DATABASE}(생성·보상),
    * {@code SELECT} 는 사전 확인의 {@code mysql.user} 조회를 겸한다.
    */
-  static final List<String> OWNER_DATABASE_PRIVILEGES =
+  private static final List<String> OWNER_DATABASE_PRIVILEGES =
       List.of(
           "ALTER",
           "ALTER ROUTINE",

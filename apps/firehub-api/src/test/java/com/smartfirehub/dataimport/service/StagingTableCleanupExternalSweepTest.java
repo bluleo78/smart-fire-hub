@@ -48,7 +48,7 @@ class StagingTableCleanupExternalSweepTest {
     when(pgRowStore.backend()).thenReturn(DataStoreBackend.POSTGRESQL);
     tiberoRowStore = mock(DataRowStore.class);
     when(tiberoRowStore.backend()).thenReturn(DataStoreBackend.TIBERO);
-    // MySQL 은 행 저장소 구현이 없다 — 스윕이 건너뛰어야 한다(예외 없이).
+    // 이 시험의 리졸버에는 MySQL 행 저장소를 등록하지 않았다(실제 앱에는 있다) — 스윕이 등록 안 된 백엔드를 묻지 않고 건너뛰어야 한다.
     DataStoreResolver resolver =
         new DataStoreResolver(List.of(), List.of(pgRowStore, tiberoRowStore), storeRepository);
     // 기본은 "실행 중인 파이프라인 없음" — 게이트 테스트만 테넌트별로 덮어쓴다.

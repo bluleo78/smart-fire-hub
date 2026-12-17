@@ -58,7 +58,11 @@ class MysqlBackendDialectTest {
     assertThat(dialect.driverMissingMessage()).contains("MySQL");
     assertThat(dialect.validationQuery()).isEqualTo("SELECT 1");
     assertThat(dialect.connectivitySql()).isEqualTo("SELECT 1");
-    assertThat(dialect.sessionInitSql()).isEqualTo("SET SESSION time_zone = '+00:00'");
+    assertThat(dialect.sessionInitSql())
+        .isEqualTo(
+            "SET SESSION time_zone = '+00:00', sql_mode ="
+                + " TRIM(BOTH ',' FROM CONCAT_WS(',', @@SESSION.sql_mode, 'STRICT_ALL_TABLES')),"
+                + " lock_wait_timeout = 30");
     assertThat(dialect.poolNamePrefix()).isEqualTo("mysql");
     assertThat(dialect.displayName()).isEqualTo("MySQL");
     // 연결 테스트의 필수 권한은 프로비저닝 계획(MysqlAccountPlan)과 같은 근원이다.

@@ -119,9 +119,9 @@ public class StagingTableCleanupService {
   }
 
   /**
-   * 외부 저장소 백엔드(PostgreSQL 이 아니고 행 저장소 구현이 등록된 것 — 현재 Tibero)마다 READY 테넌트를 순회해 오래된 고아 staging 테이블을
-   * 지운다(WD-74 A8). 외부 테넌트의 staging 은 {@code data} 스키마가 아니라 테넌트 외부 스키마에 있어 PG 스윕이 보지 못한다. 실제 삭제는 그
-   * 백엔드의 {@link DataRowStore#dropStaleStagingTables} 가 맡는다.
+   * 외부 저장소 백엔드(PostgreSQL 이 아니고 행 저장소 구현이 등록된 것)마다 READY 테넌트를 순회해 오래된 고아 staging 테이블을 지운다(WD-74
+   * A8). 외부 테넌트의 staging 은 {@code data} 스키마가 아니라 테넌트 외부 스키마에 있어 PG 스윕이 보지 못한다. 실제 삭제는 그 백엔드의 {@link
+   * DataRowStore#dropStaleStagingTables} 가 맡는다.
    *
    * <p>순회는 PG 스윕과 같은 {@link TenantScopedRunner#forEachTenant} 를 쓴다 — 테넌트마다 컨텍스트를 세우고, 한 테넌트의 실패(연결
    * 불가·권한 등)는 로그만 남기고 다음 테넌트를 계속한다. 게이트 재확인 규칙도 PG 스윕과 같다.
