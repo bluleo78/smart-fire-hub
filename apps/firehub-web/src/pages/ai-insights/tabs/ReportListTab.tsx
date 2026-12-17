@@ -16,7 +16,7 @@ import {
 } from '@/components/ui/table';
 import { TableEmptyRow, TableErrorRow } from '@/components/ui/table-empty';
 import { TableSkeletonRows } from '@/components/ui/table-skeleton';
-import { LIST_SYNC_INTERVAL_MS } from '@/hooks/queries/useDatasets';
+import { LIST_SYNC_INTERVAL_MS } from '@/hooks/queries/listSync';
 import { useCanWriteProactive,useProactiveJobs, useReports } from '@/hooks/queries/useProactiveMessages';
 import { useListRetryFocus } from '@/hooks/useListRetryFocus';
 import { useLoadMoreAnnounce } from '@/hooks/useLoadMoreAnnounce';

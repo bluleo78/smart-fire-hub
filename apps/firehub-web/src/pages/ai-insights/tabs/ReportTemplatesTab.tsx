@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { SearchInput } from '@/components/ui/search-input';
 import { DelayedStatus } from '@/components/ui/table-empty';
-import { LIST_SYNC_INTERVAL_MS } from '@/hooks/queries/useDatasets';
+import { LIST_SYNC_INTERVAL_MS } from '@/hooks/queries/listSync';
 import { useCanWriteProactive,useProactiveTemplates } from '@/hooks/queries/useProactiveMessages';
 import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { extractApiError, isForbiddenError, isRetryableLoadError } from '@/lib/api-error';

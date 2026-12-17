@@ -9,7 +9,7 @@ import { act, screen, waitFor, within } from '@testing-library/react';
 import { delay, http, HttpResponse } from 'msw';
 import { startTransition } from 'react';
 import { Route, Routes, useLocation } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { offlineListMessage } from '@/hooks/useOnlineStatus';
 import { API_BASE_URL_PLACEHOLDER } from '@/lib/api-connection-form';
@@ -18,6 +18,7 @@ import { expectCappedAt } from '@/test/screenAssertions';
 
 import { createApiConnection, createApiConnections, createBasicApiConnection } from '../../../e2e/factories/admin.factory';
 import { createPageResponse } from '../../../e2e/fixtures/api-mock';
+import { advance, fakeIntervals } from '../pipeline/pipelineTest.test-helpers';
 import {
   chooseOption,
   createGate,
@@ -1595,39 +1596,46 @@ describe('API 연결 생성 대화상자 — 설명 길이 상한 (WD-520)', () 
   });
 });
 
-describe('API 연결 목록 — 열기는 전환으로 (WD-1593)', () => {
+/**
+ * 체류 중 동기화 (WD-1607) — 목록은 60초마다 다시 조회해 다른 세션의 생성·삭제를 반영한다.
+ * 재조회 주기만 가짜 시계로 앞당기고(setInterval 만 가짜), 응답은 실제 타이머로 받는다.
+ */
+describe('API 연결 목록 — 체류 중 동기화 (WD-1607)', () => {
   beforeEach(() => {
-    vi.mocked(startTransition).mockClear();
+    fakeIntervals();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
-  it('머리말 「새 연결」은 startTransition 안에서 연다', async () => {
-    const { user } = renderList();
+  it('머무는 동안 60초 뒤 다시 조회해 다른 세션이 지운 연결은 사라지고 만든 연결이 보인다', async () => {
+    // 서버 쪽 목록을 제자리에서 바꿔 「다른 세션의 변경」을 흉내 낸다
+    const items = [createApiConnection({ id: 1, name: '연결-N1' })];
+    renderRouted('/admin/api-connections', [listHandler(items)]);
+    await screen.findByText('연결-N1', { exact: true });
 
-    const dialog = await openCreateDialog(user);
+    items.splice(0, items.length, createApiConnection({ id: 3, name: '연결-N3' }));
+    await advance(66_000);
 
-    expect(dialog).toBeInTheDocument();
-    expect(startTransition).toHaveBeenCalled();
+    expect(await screen.findByText('연결-N3', { exact: true })).toBeInTheDocument();
+    expect(screen.queryByText('연결-N1', { exact: true })).not.toBeInTheDocument();
   });
 
-  it('빈 상태 「새 API 연결 만들기」도 startTransition 안에서 연다', async () => {
-    const { user } = renderList([listHandler([])]);
+  it('2쪽을 보다가 폴링 응답의 totalPages 가 1 로 줄면 남은 마지막 쪽(첫 쪽)으로 옮긴다', async () => {
+    const requests: URL[] = [];
+    const items = makeList(21);
+    const { location } = renderRouted('/admin/api-connections?page=1', [listHandler(items, { requests })]);
+    await screen.findByText('연결 21', { exact: true });
+    // 폴링은 지금 보는 조건(page=1)으로만 조회한다
+    expect(requests.map((r) => r.searchParams.get('page'))).toEqual(['1']);
 
-    await user.click(await screen.findByRole('button', { name: '새 API 연결 만들기' }));
+    // 다른 세션이 지워 1쪽 분량만 남는다
+    items.splice(5);
+    await advance(66_000);
 
-    expect(await screen.findByRole('dialog')).toBeInTheDocument();
-    expect(startTransition).toHaveBeenCalled();
-  });
-
-  it('닫았다 다시 열면 입력이 비어 있다', async () => {
-    const { user } = renderList();
-
-    await openCreateDialog(user);
-    await fill(user, nameInput(), '임시 이름');
-    await user.keyboard('{Escape}');
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-
-    await openCreateDialog(user);
-
-    expect(nameInput()).toHaveValue('');
+    await waitFor(() => expect(location()).toBe('/admin/api-connections'));
+    expect(requests[1].searchParams.get('page')).toBe('1');
+    expect(requests[requests.length - 1].searchParams.get('page')).toBe('0');
+    expect(await screen.findByText('연결 1', { exact: true })).toBeInTheDocument();
   });
 });

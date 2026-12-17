@@ -20,7 +20,7 @@ vi.mock('@/api/proactive', () => ({
   },
 }));
 
-import { LIST_SYNC_INTERVAL_MS } from './useDatasets';
+import { LIST_SYNC_INTERVAL_MS } from './listSync';
 import {
   useInvalidateTemplateListOnEntryNotFound,
   useProactiveTemplates,

@@ -17,7 +17,7 @@ import { createWithUniqueCloneName } from '../../lib/clone-name';
 import { isValidId } from '../../lib/route-id';
 import { keepPreviousWithinEntity } from './keepPreviousWithinEntity';
 // 목록 선택 동기화 옵션은 데이터셋 목록(WD-1600)과 같은 타입을 쓴다 — 쿼리 키에 넣지 않고, 없으면 폴링하지 않는다(WD-1609)
-import type { ListSyncOptions } from './useDatasets';
+import type { ListSyncOptions } from './listSync';
 import { useInvalidateListsOnEntryNotFound } from './useInvalidateListsOnEntryNotFound';
 import { useMyPermissions } from './useMyPermissions';
 

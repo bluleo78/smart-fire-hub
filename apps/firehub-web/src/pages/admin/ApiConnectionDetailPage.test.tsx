@@ -11,6 +11,7 @@ import { http, HttpResponse } from 'msw';
 import { Link, Route, Routes } from 'react-router-dom';
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { API_CONNECTION_LIST_KEY } from '@/hooks/queries/useApiConnections';
 import { isExtraHeaderKey } from '@/lib/api-connection-extra-headers';
 import { API_BASE_URL_PLACEHOLDER } from '@/lib/api-connection-form';
 import { authHandlers } from '@/test/msw/baseHandlers';
@@ -362,8 +363,25 @@ describe('API 연결 상세 — 조회·섹션·지금 확인', () => {
   it('존재하지 않는 ID(404)는 오류 토스트 뒤 목록 주소로 이동한다 (refs #37)', async () => {
     const { location } = renderDetail([http.get(PATH, () => HttpResponse.json({ message: '연결을 찾을 수 없습니다.' }, { status: 404 }))]);
 
-    expect(await screen.findByText('연결 정보를 불러오는 데 실패했습니다.')).toBeInTheDocument();
+    expect(await screen.findByText('연결을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.')).toBeInTheDocument();
     await waitFor(() => expect(location()).toBe('/admin/api-connections'));
+  });
+
+  it('없는 연결(404)로 들어오면 목록 캐시를 무효화해 돌아간 목록이 다시 조회된다 (WD-1607)', async () => {
+    const { queryClient } = renderDetail([http.get(PATH, () => HttpResponse.json({ message: '연결을 찾을 수 없습니다.' }, { status: 404 }))]);
+    // 상세 응답이 오기 전에 목록 캐시를 미리 채워 둔다 — 다른 세션이 지운 행이 남아 있는 상태
+    const listKey = [...API_CONNECTION_LIST_KEY, { page: 0 }];
+    queryClient.setQueryData(listKey, { content: [], totalElements: 0 });
+
+    expect(await screen.findByText('연결을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.')).toBeInTheDocument();
+    await waitFor(() => expect(queryClient.getQueryState(listKey)?.isInvalidated).toBe(true));
+  });
+
+  it('권한이 사라진 연결(403)은 삭제 안내 대신 기존 실패 문구를 보인다 (WD-1607)', async () => {
+    renderDetail([http.get(PATH, () => HttpResponse.json({ message: '권한이 없습니다.' }, { status: 403 }))]);
+
+    expect(await screen.findByText('연결 정보를 불러오는 데 실패했습니다.')).toBeInTheDocument();
+    expect(screen.queryByText('연결을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.')).not.toBeInTheDocument();
   });
 
   it('뒤로가기(목록으로 돌아가기) 버튼은 목록 주소로 이동한다', async () => {
@@ -2835,15 +2853,20 @@ describe('API 연결 상세 — 동시 수정 충돌 (낙관적 잠금, WD-1446)
   });
 
   it('이미 받은 상세를 재조회했더니 404 면(다른 곳에서 삭제) 토스트와 함께 목록으로 간다', async () => {
-    const { server, user, location } = await renderVersioned();
+    const { server, location, queryClient } = await renderVersioned();
 
-    // 저장 성공 뒤 무효화 재조회가 404 가 된다
+    // WD-1607: 이미 받은 상세가 재조회 404 로 사라져도 돌아간 목록이 낡지 않도록 목록 캐시가 무효화되어야 한다
+    const listKey = [...API_CONNECTION_LIST_KEY, { page: 0 }];
+    queryClient.setQueryData(listKey, { content: [], totalElements: 0 });
+
+    // 이미 받은 상세만 재조회하면 404 가 된다. 저장 뮤테이션은 목록 키도 함께 무효화해 이 검증을 가리므로,
+    // 목록 키를 건드리지 않고 상세 쿼리만 직접 재조회한다(WD-1607)
     server.setGetStatus(404);
-    await fill(user, baseUrlField(), 'https://api.example.org');
-    await user.click(saveInfoButton());
+    void queryClient.refetchQueries({ predicate: (q) => q.queryKey[0] === 'apiConnections' && q.queryKey[1] !== 'list' });
 
     await waitFor(() => expect(location()).toBe('/admin/api-connections'));
-    expect(await screen.findByText('연결 정보를 불러오는 데 실패했습니다.')).toBeInTheDocument();
+    expect(await screen.findByText('연결을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.')).toBeInTheDocument();
+    await waitFor(() => expect(queryClient.getQueryState(listKey)?.isInvalidated).toBe(true));
   });
 
   it('충돌 창의 다시 불러오기가 404 를 받으면 창을 닫고 목록으로 간다', async () => {
@@ -2857,7 +2880,7 @@ describe('API 연결 상세 — 동시 수정 충돌 (낙관적 잠금, WD-1446)
     server.setGetStatus(404);
     await user.click(within(dialog).getByRole('button', { name: '다시 불러오기' }));
     await waitFor(() => expect(location()).toBe('/admin/api-connections'));
-    expect(await screen.findByText('연결 정보를 불러오는 데 실패했습니다.')).toBeInTheDocument();
+    expect(await screen.findByText('연결을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.')).toBeInTheDocument();
     await conflictGone();
   });
 });
