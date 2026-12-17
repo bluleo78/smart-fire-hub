@@ -6,6 +6,7 @@ import { isNotFoundError } from '../../lib/api-error';
 import { fetchAllPages } from '../../lib/fetch-all-pages';
 import type { CreateTriggerRequest, PipelineExecutionResponse, UpdatePipelineRequest, UpdateTriggerRequest } from '../../types/pipeline';
 import { keepPreviousWithinEntity } from './keepPreviousWithinEntity';
+import type { ListSyncOptions } from './listSync';
 import { useMyPermissions } from './useMyPermissions';
 
 /**
@@ -46,10 +47,15 @@ export function usePipelinePermissions() {
 /** 파이프라인 목록 쿼리 키 접두 — 목록 접두 규칙은 useInvalidateListsOnEntryNotFound 참고 */
 export const PIPELINE_LIST_KEY = ['pipelines', 'list'] as const;
 
-export function usePipelines(params: { page?: number; size?: number }) {
+/**
+ * 파이프라인 목록 조회 — options.refetchInterval 로 목록 화면이 체류 중 주기 재조회를 켠다(WD-1606).
+ * 옵션을 넘기지 않는 호출은 폴링하지 않는다. 쿼리 키는 옵션과 무관해 무효화 규칙이 그대로 걸린다.
+ */
+export function usePipelines(params: { page?: number; size?: number }, options?: ListSyncOptions) {
   return useQuery({
     queryKey: [...PIPELINE_LIST_KEY, params],
     queryFn: () => pipelinesApi.getPipelines(params).then(r => r.data),
+    refetchInterval: options?.refetchInterval,
   });
 }
 

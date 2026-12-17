@@ -27,6 +27,7 @@ import {
   TableHeader,
   TableRow,
 } from '../../components/ui/table';
+import { LIST_SYNC_INTERVAL_MS } from '../../hooks/queries/listSync';
 import { useDeletePipeline,usePipelinePermissions,usePipelines } from '../../hooks/queries/usePipelines';
 import { offlineListMessage, useOfflinePaused } from '../../hooks/useOnlineStatus';
 import { formatDateOnly, formatDateTimeMinute } from '../../lib/formatters';
@@ -38,7 +39,26 @@ export default function PipelineListPage() {
   const [page, setPage] = useState(0);
   const size = 10;
 
-  const { data: pipelinesData, isLoading, isError, error, refetch, isPaused } = usePipelines({ page, size });
+  // 삭제 확인 창이 열린 행의 id(WD-1606). 창이 열린 동안은 「주기 재조회」만 멈춘다 — 창이 열린 채 폴링으로 행이 사라지면 확인 대상이 어긋난다.
+  // boolean 이 아니라 id 를 드는 이유: Radix 는 사용자가 닫을 때만 onOpenChange(false) 를 부르므로, 열린 채 행이 사라져 창이 언마운트되면
+  // 닫힘 통지가 없다. 그래서 「그 id 의 행이 아직 목록에 있는가」를 아래에서 파생해 행이 사라지면 저절로 폴링을 되살린다.
+  // 목록이 고정되는 것은 아니다: 같은 탭의 다른 변경이 일으킨 무효화·재연결 재조회는 남을 수 있다.
+  const [openDeleteId, setOpenDeleteId] = useState<number | null>(null);
+  // 체류 중 다른 세션의 생성·삭제를 60초 안에 반영한다(WD-1606). 홈 건강 폴링과 같은 주기.
+  const { data: pipelinesData, isLoading, isError, error, refetch, isPaused, isFetching } = usePipelines(
+    { page, size },
+    { refetchInterval: openDeleteId != null ? undefined : LIST_SYNC_INTERVAL_MS },
+  );
+  // 열린 창의 행이 응답에서 사라졌으면(다른 경로의 무효화·쪽 이동) 열림 표시를 비워 폴링을 되살린다. 렌더 중 setState 는 아래 쪽 보정과 같은 방식.
+  if (openDeleteId != null && pipelinesData && !pipelinesData.content.some((p) => p.id === openDeleteId)) {
+    setOpenDeleteId(null);
+  }
+  // 폴링 응답에서 지금 쪽이 범위 밖이 되면(마지막 쪽 행이 모두 지워짐) 마지막 쪽으로, 전부 지워졌으면 첫 쪽으로 옮긴다(WD-1606).
+  // !isFetching: 쪽을 옮기면 그 쪽의 옛 캐시(예: 이전에 보정돼 {content:[], totalPages:2} 로 남은 3쪽)가 먼저 보이는데,
+  // 그 옛 totalPages 로 판정하면 다른 세션이 다시 채운 쪽에서 즉시 되돌려진다. 새로 받는 중에는 판정하지 않고 실제 응답으로만 판정한다.
+  if (pipelinesData && !isFetching && page > 0 && page >= Math.max(pipelinesData.totalPages, 1)) {
+    setPage(Math.max(pipelinesData.totalPages - 1, 0));
+  }
   // 「다시 시도」 수동 재시도 중 여부(WD-956). 실패한 쪽은 data 가 없어 재조회하면 v5 가 pending(isLoading)으로 되돌려
   // 스켈레톤이 오류 행을 대신하고 초점 잡힌 버튼이 언마운트된다. 그래서 재시도한 쪽에서만(retrying = retryingPage === page)
   // 오류 행과 잠긴 버튼을 유지한다 — 재시도 중 캐시에 없는 다른 쪽으로 옮기면 그 쪽에는 번지지 않는다.
@@ -245,6 +265,8 @@ export default function PipelineListPage() {
                         pipelineId={pipeline.id}
                         itemName={pipeline.name}
                         onConfirm={() => handleDelete(pipeline.id, pipeline.name)}
+                        // 닫을 때는 이 행이 열려 있던 경우에만 비운다 — 다른 행의 열림 표시를 지우지 않게 한다.
+                        onOpenChange={(open) => setOpenDeleteId((prev) => (open ? pipeline.id : prev === pipeline.id ? null : prev))}
                         trigger={
                           <Button variant="outline" size="sm" aria-label="삭제">
                             <Trash2 className="h-4 w-4" />

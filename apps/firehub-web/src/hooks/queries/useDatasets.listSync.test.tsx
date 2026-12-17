@@ -16,7 +16,8 @@ vi.mock('../../api/datasets', () => ({
   categoriesApi: { getCategories: () => getCategoriesMock() },
 }));
 
-import { LIST_SYNC_INTERVAL_MS, useCategories, useDatasets } from './useDatasets';
+import { LIST_SYNC_INTERVAL_MS } from './listSync';
+import { useCategories, useDatasets } from './useDatasets';
 
 /** 테스트마다 새 QueryClient 로 감싸 캐시가 다른 테스트로 새지 않게 한다 */
 function wrapper() {
