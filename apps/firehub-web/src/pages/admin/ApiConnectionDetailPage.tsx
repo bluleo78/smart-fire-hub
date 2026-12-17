@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Copy, HelpCircle } from 'lucide-react';
 import { useEffect, useEffectEvent, useId, useMemo, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
@@ -69,11 +70,13 @@ import {
   TooltipTrigger,
 } from '../../components/ui/tooltip';
 import {
+  API_CONNECTION_LIST_KEY,
   useApiConnection,
   useDeleteApiConnection,
   useTestApiConnection,
   useUpdateApiConnection,
 } from '../../hooks/queries/useApiConnections';
+import { useInvalidateListsOnEntryNotFound } from '../../hooks/queries/useInvalidateListsOnEntryNotFound';
 import { useMyPermissions } from '../../hooks/queries/useMyPermissions';
 import { useSubmitGuard } from '../../hooks/useSubmitGuard';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
@@ -166,6 +169,8 @@ function infoSnapshotFrom(conn: ApiConnectionResponse) {
 
 /** 연결을 불러오지 못했을 때의 안내(목록 이동·재조회 실패 공통). 재조회 실패는 배경 재조회와 「다시 불러오기」가 같은 id 를 써 토스트 하나로 합친다(WD-1446). */
 const LOAD_FAILED_MESSAGE = '연결 정보를 불러오는 데 실패했습니다.';
+/** 지워진 연결(404)을 열었을 때의 안내 — 다른 세션이 지웠을 수 있음을 알린다(WD-1607). 403·잘못된 id·5xx 는 LOAD_FAILED_MESSAGE 를 쓴다. */
+const NOT_FOUND_MESSAGE = '연결을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.';
 const REFETCH_FAILED_TOAST_ID = 'api-connection-refetch-failed';
 
 /**
@@ -353,7 +358,10 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
   const listPath = `/admin/api-connections${listSearch === '?' ? '' : listSearch}`;
   // 숫자가 아닌 id(WD-434)는 조회가 꺼져 로딩·오류·데이터가 모두 없는 빈 화면이 됐다 — 없는 id 와 같게 안내한다
   const isInvalidId = connectionId == null;
-  const { data: connection, error: loadError, isLoading, isError, refetch } = useApiConnection(connectionId);
+  const { data: connection, error: loadError, isLoading, isError, isLoadingError, refetch } = useApiConnection(connectionId);
+  // 지워진 연결(404)의 상세에 들어온 뒤 목록으로 돌아가면 지워진 행이 남지 않게 목록 쿼리만 무효화한다(WD-1607)
+  const queryClient = useQueryClient();
+  useInvalidateListsOnEntryNotFound({ isLoadingError, error: loadError }, API_CONNECTION_LIST_KEY);
   const updateMutation = useUpdateApiConnection();
   const deleteMutation = useDeleteApiConnection();
   const testMutation = useTestApiConnection();
@@ -544,6 +552,7 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
    */
   const hasConnection = connection !== undefined;
   const isGone = isGoneError(loadError);
+  const isNotFound = isNotFoundError(loadError);
   useEffect(() => {
     // 보여 줄 연결이 있는데 재조회가 404·403 이 아닌 이유(5xx·네트워크)로 실패하면 옮기지 않고 알리기만 한다(WD-1446 리뷰 후속) —
     // 예전엔 이 경우 아무 신호가 없었다. 다시 불러오기 경로도 같은 id 로 알려 토스트가 겹치지 않는다.
@@ -553,9 +562,13 @@ function ApiConnectionDetailView({ connectionId }: { connectionId: number | null
     }
     if (!isInvalidId && !(isError && (!hasConnection || isGone))) return;
     // 숫자가 아닌 id 는 마운트 즉시 알린다 — 개발 모드 StrictMode 의 이중 실행에도 토스트가 하나만 남게 id 를 준다
-    toast.error(LOAD_FAILED_MESSAGE, { id: 'api-connection-not-found' });
+    // 404 면 삭제 안내, 그 밖(403·잘못된 id)은 기존 실패 문구(WD-1607)
+    toast.error(isNotFound ? NOT_FOUND_MESSAGE : LOAD_FAILED_MESSAGE, { id: 'api-connection-not-found' });
+    // 이미 받은 상세를 재조회했더니 404(다른 곳에서 삭제)·403(권한 사라짐)이면 첫 조회 404 와 달리 위 훅이 못 잡으니
+    // 돌아갈 목록 캐시를 여기서 바로잡는다 — 둘 다 목록에서 보이는 것이 바뀌었을 수 있다(WD-1607)
+    if (isGone && hasConnection) void queryClient.invalidateQueries({ queryKey: API_CONNECTION_LIST_KEY });
     navigate(listPath);
-  }, [isError, hasConnection, isGone, isInvalidId, navigate, listPath]);
+  }, [isError, hasConnection, isGone, isNotFound, isInvalidId, navigate, listPath, queryClient]);
 
   /**
    * 연결 응답을 기본 정보 칸에 칸별로 병합한다(WD-777) — 효과 안에서 부르는 effect event 라 늘 지금 칸 값·기준(initialInfo)을 읽는다.

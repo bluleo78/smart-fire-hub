@@ -73,6 +73,7 @@ import {
   useDeleteApiConnection,
   useRefreshAllApiConnections,
 } from '../../hooks/queries/useApiConnections';
+import { LIST_SYNC_INTERVAL_MS } from '../../hooks/queries/useDatasets';
 import { useMyPermissions } from '../../hooks/queries/useMyPermissions';
 import { useCloseGeneration } from '../../hooks/useCloseGeneration';
 import { useDebounceValue } from '../../hooks/useDebounceValue';
@@ -152,7 +153,7 @@ export default function ApiConnectionListPage() {
     errorUpdatedAt,
     isPlaceholderData,
     refetch,
-  } = useApiConnections(listParams);
+  } = useApiConnections(listParams, { refetchInterval: LIST_SYNC_INTERVAL_MS }); // WD-1607: 머무는 동안 60초마다 다시 조회해 다른 세션의 생성·삭제를 반영한다
   // 데이터 없이 paused(오프라인·재시도 멈춤)면 빈 목록 안내 대신 연결 대기로 그린다(WD-971). 쪽 이동 placeholder 중 오프라인이면 안내를 보인다.
   const { waiting, offline } = useOfflinePaused({ data: connections, isPaused, isPlaceholderData });
 

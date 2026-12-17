@@ -6,10 +6,14 @@ import { isValidId } from '../../lib/route-id';
 import type { ApiConnectionResponse, CreateApiConnectionRequest, UpdateApiConnectionRequest } from '../../types/api-connection';
 import type { JobProgress } from '../../types/job';
 import { keepPreviousWhenOnlyPageChanged } from './keepPreviousWhenOnlyPageChanged';
+import type { ListSyncOptions } from './useDatasets';
 import { useJobProgress } from './useJobProgress';
 
 /** TanStack Query 키 루트 — API 연결 도메인(목록·상세 공용, AI 도구 무효화 맵도 같은 값을 쓴다) */
 export const API_CONNECTIONS_QUERY_KEY = 'apiConnections';
+
+/** API 연결 목록 쿼리 키 접두 — params 를 뒤에 붙여 쓴다(WD-1607: 상세 404 때 목록만 무효화하는 데도 쓴다) */
+export const API_CONNECTION_LIST_KEY = [API_CONNECTIONS_QUERY_KEY, 'list'] as const;
 
 /** Job 진행 stage 중 종료 상태 (완료/실패) */
 const TERMINAL_STAGES = new Set(['COMPLETED', 'FAILED']);
@@ -20,10 +24,12 @@ const TERMINAL_STAGES = new Set(['COMPLETED', 'FAILED']);
  * 생성·수정·삭제의 [API_CONNECTIONS_QUERY_KEY] 접두 무효화가 모든 params 의 목록에 먹게 한다.
  * placeholderData: 쪽만 바뀐 조회는 이동 중 이전 쪽을 유지해 표·쪽 이동의 초점이 사라지지 않게 한다(검색어가 바뀌면 유지하지 않는다).
  */
-export function useApiConnections(params: ApiConnectionListParams = {}) {
+export function useApiConnections(params: ApiConnectionListParams = {}, options?: ListSyncOptions) {
   return useQuery({
-    queryKey: [API_CONNECTIONS_QUERY_KEY, 'list', params],
+    queryKey: [...API_CONNECTION_LIST_KEY, params],
     queryFn: () => apiConnectionsApi.getAll(params).then(r => r.data),
+    // WD-1607: 옵션을 준 화면(목록)만 주기 재조회해 다른 세션의 생성·삭제를 반영한다. 안 주면 폴링하지 않는다(숨은 탭은 조회 안 함).
+    refetchInterval: options?.refetchInterval,
     placeholderData: keepPreviousWhenOnlyPageChanged(params),
   });
 }
