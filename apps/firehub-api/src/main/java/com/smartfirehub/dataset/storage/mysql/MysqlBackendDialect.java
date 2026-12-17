@@ -168,6 +168,9 @@ public final class MysqlBackendDialect implements ExternalBackendDialect {
    * <p>메타데이터 잠금 대기 상한({@code lock_wait_timeout})도 30초로 줄인다(안전망, 최종 리뷰 C1). MySQL 의 DDL 은 테이블의 배타
    * 메타데이터 잠금이 필요한데, 다른 세션의 열린 트랜잭션이 그 테이블을 읽기만 했어도 잠금을 쥐고 있으면 서버 기본값(1년) 동안 기다리고, 그 트랜잭션이 같은 요청의
    * 것이면 영원히 멈춘다. 상한을 두면 멈추는 대신 1205 로 끝난다. 풀(DML) 커넥션과 DDL 직결 커넥션이 이 한 문장을 함께 쓴다.
+   *
+   * <p>DML 커넥션도 같은 상한을 쓴다(WD-1511 리뷰 후속) — 행 쓰기도 DDL 의 메타데이터 잠금을 기다리기 때문이다. DML 의 1205 는 Spring 기본
+   * MySQL 번역이 잠금 획득 실패로 바꿔 GlobalExceptionHandler 가 409 로 응답한다.
    */
   @Override
   public String sessionInitSql() {
