@@ -1,6 +1,6 @@
 import axios from 'axios';
 import { AlertTriangle, Lock } from 'lucide-react';
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 
 import { DeleteConfirmDialog } from '@/components/ui/delete-confirm-dialog';
 import { InlineBanner } from '@/components/ui/inline-banner';
@@ -165,6 +165,8 @@ interface AnalyticsDeleteConfirmDialogProps {
   admin?: boolean;
   /** (WD-199) 확인 문구 뒤 괄호에 붙일 보조 정보 — 관리자 창은 「작성자: 이름」을 보여 누구의 것을 지우는지 확인시킨다. */
   extraDetail?: string;
+  /** (WD-1603) 창이 열리고 닫힐 때 알린다 — 목록 화면이 창이 열린 동안 폴링을 멈추려는 용도. 지정하지 않으면 기존과 같다. */
+  onOpenChange?: (open: boolean) => void;
 }
 
 /**
@@ -180,8 +182,28 @@ export function AnalyticsDeleteConfirmDialog({
   trigger,
   admin = false,
   extraDetail,
+  onOpenChange,
 }: AnalyticsDeleteConfirmDialogProps) {
   const [status, setStatus] = useState<Status>('loading');
+
+  // (WD-1603) 열림 상태를 ref 로 추적한다 — onOpenChange(false) 는 Radix 가 닫을 때만 불려서, 창이 열린 채 이 행이
+  // 목록에서 사라져 언마운트되면 false 가 오지 않는다. 그러면 부모(목록)의 「창 열림」 상태가 true 로 남아 폴링이 계속 멈춘다.
+  const openRef = useRef(false);
+  const onOpenChangeRef = useRef(onOpenChange);
+  useEffect(() => {
+    onOpenChangeRef.current = onOpenChange;
+  });
+  const handleOpenChange = useCallback((open: boolean) => {
+    openRef.current = open;
+    onOpenChangeRef.current?.(open);
+  }, []);
+  // 열린 채 언마운트되면 닫힘을 대신 알려 부모가 상태를 되돌리게 한다. onOpenChange 를 안 넘기면 아무 일도 없다.
+  useEffect(
+    () => () => {
+      if (openRef.current) onOpenChangeRef.current?.(false);
+    },
+    [],
+  );
 
   return (
     <DeleteConfirmDialog
@@ -190,6 +212,7 @@ export function AnalyticsDeleteConfirmDialog({
       onConfirm={onConfirm}
       trigger={trigger}
       extraDetail={extraDetail}
+      onOpenChange={onOpenChange ? handleOpenChange : undefined}
       details={<ImpactDetails kind={kind} id={id} admin={admin} onStatus={setStatus} />}
       confirmDisabled={status === 'loading' || status === 'notOwned'}
     />

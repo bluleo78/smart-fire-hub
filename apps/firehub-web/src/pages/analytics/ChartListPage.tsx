@@ -28,7 +28,12 @@ import {
 import { TableEmptyRow, TableErrorRow } from '../../components/ui/table-empty';
 import { TableSkeletonRows } from '../../components/ui/table-skeleton';
 import { Tabs, TabsControlsContent, TabsList, TabsTrigger } from '../../components/ui/tabs';
-import { useCanAdminAnalytics, useCharts, useDeleteChart } from '../../hooks/queries/useAnalytics';
+import {
+  CHART_LIST_POLL_MS,
+  useCanAdminAnalytics,
+  useCharts,
+  useDeleteChart,
+} from '../../hooks/queries/useAnalytics';
 import { useIsOwner } from '../../hooks/useIsOwner';
 import { useLastPageInfo } from '../../hooks/useLastPageInfo';
 import { hasVisibleRows, useListRetryFocus } from '../../hooks/useListRetryFocus';
@@ -55,6 +60,8 @@ export default function ChartListPage() {
   const workspaceView = tab === 'workspace';
   const [page, setPage] = useState(0);
   const size = 10;
+  // WD-1603: 행의 삭제 확인창이 열려 있는 동안은 목록 폴링을 멈춘다 — 폴링으로 그 행이 사라지면 창이 닫히고 초점이 body 로 떨어진다
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
 
   const sharedOnly = tab === 'shared';
   // WD-1583: 탭별 첫 사용 빈 상태의 아이콘·설명 — 둘이 함께 바뀌어야 해서 한 곳에서 짝지어 둔다
@@ -90,7 +97,11 @@ export default function ChartListPage() {
     error: chartsError,
     errorUpdatedAt,
     refetch,
-  } = useCharts(chartParams);
+  } = useCharts(chartParams, {
+    // 다른 세션의 차트 생성·삭제를 60초 안팎에 반영한다 — 이미 지워진 행을 눌러 404 를 만나는 일을 줄인다 (WD-1603)
+    // 「워크스페이스 전체」 탭은 이 목록을 보이지 않으니(자체 폴링을 가진다) 숨은 폴링을 끄고, 삭제 확인창이 열린 동안도 끈다
+    refetchInterval: workspaceView || deleteDialogOpen ? false : CHART_LIST_POLL_MS,
+  });
 
   // 오프라인 멈춤 판정(공용 useOfflinePaused, WD-966·WD-982·WD-971): 받은 목록 없음 또는 쪽 이동 placeholder + paused 가 실제 오프라인이면 offline(안내),
   // 데이터 없이 온라인인데 paused(탭 숨김으로 재시도 멈춤)면 waiting(스켈레톤). offline 이면 흐림·inert 없이 안내를 보인다
@@ -141,6 +152,15 @@ export default function ChartListPage() {
 
   const charts = chartsData?.content ?? [];
   const { totalPages, totalElements } = useLastPageInfo(chartsData, chartParams);
+
+  // WD-1603: 폴링 응답에서 다른 세션의 삭제로 총 쪽 수가 줄면 사용자가 범위 밖 빈 쪽에 남는다 — 마지막 쪽으로 되돌린다.
+  // placeholder(쪽 이동 중 이전 쪽 data)의 totalPages 로는 판정하지 않는다 — 실제 응답이 와야 판정한다
+  // 쪽 이동 때 그 쪽의 옛 캐시 응답(예: 삭제로 {content:[], totalPages:2} 로 캐시된 3쪽)이 먼저 보이는데, isPlaceholderData 는
+  // 캐시가 있으면 false 라 막지 못한다 — 그 작은 totalPages 로 즉시 앞 쪽에 되돌리지 않도록 재요청이 끝난(!isFetching) 뒤에만 판정한다
+  const pageOutOfRange = !!chartsData && !isPlaceholderData && !isFetching && page > 0 && page >= Math.max(chartsData.totalPages, 1);
+  // effect 없이 렌더 중 setState 로 처리한다(react-hooks/set-state-in-effect 규칙, useLastPageInfo 와 같은 꼴)
+  // 남은 차트가 하나도 없으면(totalPages 0) 첫 쪽으로 — DatasetListPage 등 다른 목록과 같은 판정
+  if (pageOutOfRange) setPage(Math.max(chartsData.totalPages - 1, 0));
 
   const handleDelete = async (id: number, name: string) => {
     try {
@@ -327,6 +347,7 @@ export default function ChartListPage() {
                                   kind="chart"
                                   id={chart.id}
                                   itemName={chart.name}
+                                  onOpenChange={setDeleteDialogOpen}
                                   onConfirm={() => handleDelete(chart.id, chart.name)}
                                   trigger={
                                     <Button
