@@ -2,6 +2,7 @@ package com.smartfirehub.dataset.service;
 
 import com.smartfirehub.dataset.storage.tibero.TiberoDialect;
 import java.sql.SQLException;
+import java.util.Map;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -16,6 +17,10 @@ import org.postgresql.util.ServerErrorMessage;
  *
  * <p><b>Tibero(WD-266).</b> Tibero 데이터 오류는 SQLState 가 아니라 벤더 코드를 {@link TiberoDialect#sqlState} 로
  * 옮겨 PG 와 같은 사유 문장을 고른다(근거는 {@code isTiberoDataError}).
+ *
+ * <p><b>MySQL(WD-1512).</b> MySQL 은 벤더 코드(1406·1264·1366·1292)를 PG 22xxx 에 대응시켜 같은 사유 문장을 고른다. NOT
+ * NULL 위반 (1048·1364)은 PG 23502·Tibero 와 같이 데이터 오류가 아니라 무결성 위반(409)이라 여기서 다루지 않는다. 이 단계가 Tibero
+ * 코드표보다 앞이라 MySQL 예외가 Tibero 표로 가지 않는다(근거는 {@code mysqlEquivalentState}).
  */
 public final class DataExceptionTranslator {
 
@@ -39,6 +44,11 @@ public final class DataExceptionTranslator {
     SQLException structured = findSqlException(e, x -> isDataError(x) && hasServerError(x));
     if (structured != null) {
       return describeSqlStateError(structured);
+    }
+    // MySQL(WD-1512): Tibero 표보다 먼저 — MySQL 벤더 코드가 Tibero 표의 양수(Oracle 호환) 코드와 겹쳐도 MySQL 로 읽는다.
+    SQLException mysql = findSqlException(e, x -> mysqlEquivalentState(x) != null);
+    if (mysql != null) {
+      return describeDataError(mysqlEquivalentState(mysql), null, null);
     }
     SQLException tibero = findSqlException(e, DataExceptionTranslator::isTiberoDataError);
     if (tibero != null) {
@@ -105,7 +115,8 @@ public final class DataExceptionTranslator {
 
   /**
    * 예외 체인에 「테이블 없음」 DB 오류가 있는가(WD-601) — PG 는 SQLState 42P01, Tibero 는 벤더 코드가 대응표에서 42P01 로 옮겨지는
-   * 코드({@link TiberoDialect.NotFound#TABLE} — ORA-00942·JDBC-8033).
+   * 코드({@link TiberoDialect.NotFound#TABLE} — ORA-00942·JDBC-8033), MySQL 은 1146(ER_NO_SUCH_TABLE,
+   * SQLState 42S02).
    *
    * <p>데이터셋 화면 API 가 존재 확인(findById) 뒤 데이터 테이블에 SQL 을 보내는 사이 삭제가 DROP 을 커밋하면 이 오류가 난다. 전역 처리기가 이를
    * 「데이터셋 없음」(404)으로 바꿀지 판정하는 데 쓴다 — 어느 엔드포인트에서 번역할지는 호출자({@code TranslatesMissingDatasetTable})가
@@ -119,7 +130,8 @@ public final class DataExceptionTranslator {
             x ->
                 x instanceof PSQLException
                     ? UNDEFINED_TABLE.equals(x.getSQLState())
-                    : UNDEFINED_TABLE.equals(TiberoDialect.sqlState(x.getErrorCode())))
+                    : isMysqlError(x, MYSQL_NO_SUCH_TABLE, MYSQL_NO_SUCH_TABLE_STATE)
+                        || UNDEFINED_TABLE.equals(TiberoDialect.sqlState(x.getErrorCode())))
         != null;
   }
 
@@ -189,5 +201,45 @@ public final class DataExceptionTranslator {
   private static boolean isTiberoDataError(SQLException e) {
     return !(e instanceof PSQLException)
         && TiberoDialect.sqlState(e.getErrorCode()).startsWith("22");
+  }
+
+  /** MySQL ER_NO_SUCH_TABLE — 「Table 'x.t' doesn't exist」. */
+  private static final int MYSQL_NO_SUCH_TABLE = 1146;
+
+  /** {@link #MYSQL_NO_SUCH_TABLE} 가 오는 SQLState. */
+  private static final String MYSQL_NO_SUCH_TABLE_STATE = "42S02";
+
+  /**
+   * MySQL 데이터 오류 벤더 코드 → 같은 사유의 PG SQLState(문구는 {@link #describeDataError} 가 고른다). 값은 MySQL 이 실제로
+   * 보내는 SQLState 와 짝이다(1406=22001 너무 긴 값, 1264=22003 범위 초과, 1366=HY000 잘못된 값 — 22 계열이 아니라 SQLState
+   * 로는 못 고른다, 1292=22007 잘못된 날짜·숫자 변환). NOT NULL 위반(1048=23000)은 일부러 뺐다 — PG 23502·Tibero
+   * NOT_NULL_INSERT 가 409 이므로 MySQL 도 같은 409 를 타야 한다(1364 와도 일치).
+   */
+  private static final Map<Integer, String[]> MYSQL_DATA_ERRORS =
+      Map.of(
+          1406, new String[] {"22001", "22001"},
+          1264, new String[] {"22003", "22003"},
+          1366, new String[] {"HY000", "22P02"},
+          1292, new String[] {"22007", "22P02"});
+
+  /**
+   * MySQL 데이터 오류면 대응하는 PG SQLState, 아니면 null. {@link #isMysqlError} 로 MySQL 임을 확인한 코드만 옮기고, 22001 의
+   * 최대 길이 표기는 드라이버 원문(사용자 값이 섞일 수 있다)에서 읽지 않아 생략한다(Tibero 와 같다).
+   */
+  private static String mysqlEquivalentState(SQLException e) {
+    String[] entry = MYSQL_DATA_ERRORS.get(e.getErrorCode());
+    return entry != null && isMysqlError(e, e.getErrorCode(), entry[0]) ? entry[1] : null;
+  }
+
+  /**
+   * 이 예외가 MySQL 의 {@code code} 오류인가 — PG 예외가 아니고, 벤더 코드가 같으며, MySQL 로 볼 근거가 있다: 드라이버 예외 클래스({@code
+   * com.mysql.} 패키지, 드라이버가 컴파일 클래스패스에 없어 이름으로 본다) 또는 그 코드와 짝인 MySQL 고유 SQLState. 벤더 코드만으로 판정하지 않는
+   * 이유: Tibero 는 Oracle 호환 양수 코드를 함께 써 숫자가 겹칠 수 있다.
+   */
+  private static boolean isMysqlError(SQLException e, int code, String sqlState) {
+    if (e instanceof PSQLException || e.getErrorCode() != code) {
+      return false;
+    }
+    return e.getClass().getName().startsWith("com.mysql.") || sqlState.equals(e.getSQLState());
   }
 }

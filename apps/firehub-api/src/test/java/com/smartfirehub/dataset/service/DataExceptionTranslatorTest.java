@@ -187,6 +187,117 @@ class DataExceptionTranslatorTest {
     }
   }
 
+  // ── WD-1512: MySQL 오류 번역 ───────────────────────────────────────────
+
+  /** MySQL 데이터 오류(1406 너무 긴 값·1264 범위 초과·1366 잘못된 값·1292 잘못된 값)는 대응하는 PG 22xxx 와 같은 사유 문장을 낸다. */
+  @ParameterizedTest
+  @CsvSource({"1406,22001,22001", "1264,22003,22003", "1366,HY000,22P02", "1292,22007,22P02"})
+  void mysqlDataErrors_giveSameReasonAsPg(int code, String mysqlState, String equivalentPgState) {
+    SQLException mysql =
+        new SQLException("Data too long for column 'c' at row 1", mysqlState, code);
+
+    String msg = DataExceptionTranslator.describe(new RuntimeException("SQL [x]", mysql));
+
+    assertThat(msg)
+        .isEqualTo(DataExceptionTranslator.describeDataError(equivalentPgState, null, null))
+        .doesNotContain("column 'c'");
+  }
+
+  /** 1366 은 SQLState 가 HY000(22 계열이 아님)이라 벤더 코드로 골라야 한다 — Tibero 코드표로 새지 않는다. */
+  @Test
+  void mysql1366_hy000_isDataError_notTiberoTable() {
+    String msg =
+        DataExceptionTranslator.describe(
+            new SQLException("Incorrect string value: '\\xF0' for column 'c'", "HY000", 1366));
+    assertThat(msg).isEqualTo("컬럼 타입에 맞지 않는 형식의 값이 있습니다");
+  }
+
+  /**
+   * MySQL 드라이버 예외 클래스(MysqlDataTruncation)로 와도 같은 사유다. 드라이버는 컴파일 클래스패스에 없어(runtimeOnly) 리플렉션으로 만든다.
+   * read=true 면 SQLState 가 01004 라 표의 짝(22001)과 달라, 클래스 이름({@code com.mysql.}) 분기만으로 알아보는지 본다.
+   */
+  @Test
+  void mysqlDriverException_isRecognizedByClass() throws Exception {
+    Class<?> cls = Class.forName("com.mysql.cj.jdbc.exceptions.MysqlDataTruncation");
+    SQLException truncation =
+        (SQLException)
+            cls.getConstructor(
+                    String.class,
+                    int.class,
+                    boolean.class,
+                    boolean.class,
+                    int.class,
+                    int.class,
+                    int.class)
+                .newInstance(
+                    "Data truncation: Data too long for column 'c' at row 1",
+                    1,
+                    false,
+                    true,
+                    1,
+                    1,
+                    1406);
+    // 전제: SQLState 분기로는 잡히지 않는다.
+    assertThat(truncation.getSQLState()).isNotEqualTo("22001");
+    assertThat(DataExceptionTranslator.describe(new RuntimeException(truncation)))
+        .isEqualTo(DataExceptionTranslator.describeDataError("22001", null, null));
+  }
+
+  /** 같은 벤더 코드라도 MySQL 로 볼 근거(SQLState·MySQL 클래스)가 없는 Tibero 예외는 Tibero 코드표로 간다. */
+  @Test
+  void tiberoException_withUnrelatedState_stillUsesTiberoTable() {
+    assertThat(DataExceptionTranslator.describe(new SQLException("x", "ERRDT", -5111)))
+        .isEqualTo(
+            DataExceptionTranslator.describeDataError(TiberoDialect.sqlState(-5111), null, null));
+  }
+
+  /**
+   * 벤더 코드가 MySQL 데이터 오류 코드와 같아도 MySQL 로 볼 근거(MySQL 클래스·짝인 SQLState)가 없으면 MySQL 사유를 내지 않는다 — Tibero
+   * 는 Oracle 호환 양수 코드를 쓰기 때문에 숫자가 겹칠 수 있다. 같은 코드의 MySQL 예외(위 시험)는 사유가 나온다.
+   */
+  @ParameterizedTest
+  @ValueSource(ints = {1406, 1264, 1366, 1292})
+  void tiberoException_sharingMysqlVendorCode_isNotReadAsMysql(int code) {
+    SQLException tibero = new SQLException("JDBC-x: something", "ERRDT", code);
+
+    assertThat(DataExceptionTranslator.describe(new RuntimeException(tibero)))
+        .isEqualTo(
+            TiberoDialect.sqlState(code).startsWith("22")
+                ? DataExceptionTranslator.describeDataError(
+                    TiberoDialect.sqlState(code), null, null)
+                : null);
+  }
+
+  /**
+   * MySQL NOT NULL 위반(1048·1364)은 PG 23502·Tibero NOT_NULL_INSERT 와 같이 데이터 오류 사유가 없다 — 호출부의 무결성
+   * 위반(409) 분류를 탄다.
+   */
+  @ParameterizedTest
+  @CsvSource({"1048,23000", "1364,HY000"})
+  void mysqlNotNullViolation_hasNoDataErrorReason_likePg23502(int code, String state) {
+    assertThat(DataExceptionTranslator.describe(pgError("23502", "null value", "c"))).isNull();
+    assertThat(
+            DataExceptionTranslator.describe(
+                new RuntimeException(new SQLException("Column 'c' cannot be null", state, code))))
+        .isNull();
+  }
+
+  /** MySQL 1146(42S02) 은 테이블 없음이다. */
+  @Test
+  void isUndefinedTable_mysql1146_true() {
+    assertThat(
+            DataExceptionTranslator.isUndefinedTable(
+                new org.springframework.jdbc.BadSqlGrammarException(
+                    "select",
+                    "SELECT 1",
+                    new SQLException("Table 'x.t' doesn't exist", "42S02", 1146))))
+        .isTrue();
+    assertThat(
+            DataExceptionTranslator.isUndefinedTable(
+                new SQLException("Unknown column 'c'", "42S22", 1054)))
+        .isFalse();
+  }
+
   // ── WD-601: 테이블 없음 판정 ───────────────────────────────────────────
 
   /** PG 42P01 을 Spring 이 감싼 체인(BadSqlGrammarException)에서도 찾는다 — 실제 데이터 테이블 경로의 예외 모양. */

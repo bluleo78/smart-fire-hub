@@ -2,6 +2,9 @@ package com.smartfirehub.dataset.service;
 
 import com.smartfirehub.dataset.dto.SqlQueryResponse;
 import com.smartfirehub.dataset.exception.SqlQueryException;
+import com.smartfirehub.dataset.storage.DataStoreBackend;
+import com.smartfirehub.dataset.storage.DataStoreFeatureUnsupportedException;
+import com.smartfirehub.dataset.storage.DataStoreResolver;
 import com.smartfirehub.global.datastore.DataStoreDb;
 import com.smartfirehub.global.tenant.DataSchema;
 import com.smartfirehub.global.util.AdhocResultValues;
@@ -37,6 +40,9 @@ public class DataTableQueryService {
   /** Tibero 테넌트의 데이터셋 화면 SQL 실행 창구(WD-76) — Tibero 면 PG 세션 문장 없이 이것으로만 조회한다. */
   private final TiberoQueryService tiberoQueryService;
 
+  /** 현재 테넌트의 저장소 백엔드 판정(WD-1512) — MySQL 테넌트는 이 화면의 SQL 실행을 아직 지원하지 않아 PG 경로 앞에서 막는다. */
+  private final DataStoreResolver dataStoreResolver;
+
   /**
    * 데이터셋 애드혹 쿼리 전용 검증기 인스턴스 — {@link SqlValidator#forAdhocDataSchemaQueries()}로 직접 생성한다(팩터리 도입 근거는
    * R1, #385). 아래 {@code SET LOCAL search_path} 가 현재 테넌트의 데이터 스키마 <b>하나만</b> 세우는 것이 미한정(스키마 없는) 테이블
@@ -66,6 +72,12 @@ public class DataTableQueryService {
     // 허용목록)·search_path·SAVEPOINT 는 PG 세션 전용이라 그 앞에서 갈라 하나도 실행하지 않는다. PG 폴백은 없다.
     if (tiberoQueryService.isTibero()) {
       return executeOnTibero(cleanSql, queryType, maxRows);
+    }
+
+    // MySQL 테넌트(WD-1512): 데이터가 MySQL 에 있는데 아래는 PG 세션 전용 경로(SET LOCAL search_path·SAVEPOINT 등)라, 거기서
+    // PG 로 실행하면 엉뚱한 저장소를 읽는다. MySQL 용 실행 경로가 생길 때까지 422 로 명확히 거부하고 PG 문장은 하나도 보내지 않는다.
+    if (dataStoreResolver.currentBackend() == DataStoreBackend.MYSQL) {
+      throw new DataStoreFeatureUnsupportedException("MySQL 저장소의 SQL 실행은 아직 지원하지 않습니다");
     }
 
     // 부분문자열 대조(예: upperSql.contains("PUBLIC.")) 는 폐기했다 — PostgreSQL 이 허용하는 동등 표기

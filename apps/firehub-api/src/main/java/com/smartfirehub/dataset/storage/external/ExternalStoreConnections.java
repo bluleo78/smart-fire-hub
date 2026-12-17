@@ -188,6 +188,41 @@ public class ExternalStoreConnections {
   }
 
   /**
+   * 같은 트랜잭션의 앞선 쓰기를 봐야 하는 읽기용(WD-1512 최종 리뷰 I1). 이 트랜잭션이 이미 이 테넌트의 커넥션을 묶어 두었으면(= 앞서 {@link
+   * #withDml} 로 썼으면) 그 <b>묶인 커넥션</b>으로 읽고, 묶인 것이 없거나 이미 커밋·정리됐으면 {@link #withUnboundRead} 와 똑같이 자동
+   * 커밋 커넥션을 쓴다. 이 메서드는 커넥션을 새로 묶지 않는다.
+   *
+   * <p><b>왜 필요한가.</b> 별도 자동 커밋 커넥션은 InnoDB 일관 읽기라 같은 트랜잭션이 아직 커밋하지 않은 쓰기를 보지 못한다. 예컨대 교체 가져오기가
+   * {@code promoteStagingToReplace}(묶인 커넥션) 뒤 같은 트랜잭션에서 행 수를 세면 교체 전 행 수가 나와 반영·중복 행 수가 틀어진다. 묶인
+   * 커넥션으로 읽으면 자기 쓰기가 보인다.
+   *
+   * <p><b>메타데이터 잠금은 새로 늘지 않는다.</b> 묶인 커넥션이 있다는 것은 이 트랜잭션이 이미 쓰기로 그 커넥션에서 테이블 잠금을 쥐고 있다는 뜻이다. 묶인 것이
+   * 없을 때는 자동 커밋 읽기로 돌아가므로 쓰기 없이 읽은 뒤 별도 DDL 이 이어지는 경로({@link #withUnboundRead} 의 함정)는 그대로 안전하다. 단
+   * 묶인 커넥션이 <b>다른 테이블</b>에 쓴 뒤 이 메서드로 읽은 테이블에 같은 트랜잭션의 별도 DDL 이 이어지면 그 읽기가 쥔 잠금에 DDL 이 멈출 수 있다 — 쓰기
+   * 뒤 읽기 뒤 DDL 순서는 만들지 않는다.
+   *
+   * <p><b>함정(만들지 말 것).</b> 같은 트랜잭션에서 {@code withDml} 쓰기 → 이 메서드로 읽기({@code countRows}·{@code
+   * queryData}) → 읽은 테이블에 대한 {@code withDdl}({@code ALTER}) 순서는 DDL 이 읽기가 쥔 메타데이터 잠금에 막혀 {@code
+   * lock_wait_timeout}(30초) 뒤 409 {@code DATA_STORE_TABLE_BUSY} 가 된다. 현재 이런 호출자는 없다(WD-1512 최종 리뷰
+   * 확인) — 새 호출자는 읽기 뒤에 같은 테이블 DDL 이 이어지지 않게 하거나 {@link #withUnboundRead} 를 써야 한다.
+   */
+  public <T> T withReadSeeingOwnWrites(long tenantId, SqlWork<T> work) {
+    if (TransactionSynchronizationManager.isSynchronizationActive()
+        && TransactionSynchronizationManager.isActualTransactionActive()
+        && TransactionSynchronizationManager.getResource(new BoundKey(tenantId))
+            instanceof BoundConnection bound
+        && !bound.committed
+        && !bound.completed) {
+      try {
+        return work.apply(bound.connection);
+      } catch (SQLException e) {
+        throw wrap(bound.dialect, e);
+      }
+    }
+    return runAutoCommit(tenantId, work);
+  }
+
+  /**
    * DDL 용. 트랜잭션 묶음과 무관하게 항상 <b>풀 밖의 단발 직결</b> 자동 커밋 커넥션을 열어 쓰고 닫는다(DDL 이 DML 을 암묵 커밋하지 않도록, 그리고 묶인
    * DML 커넥션과 풀을 다투지 않도록 — 클래스 Javadoc). 접속은 {@link ExternalStorePoolFactory#openDirect}(10초 접속 제한)를
    * 거치고, 열자마자 세션 NLS 설정을 적용한다.

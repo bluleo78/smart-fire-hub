@@ -11,8 +11,8 @@ import com.smartfirehub.dataset.storage.DataStoreBatching;
 import com.smartfirehub.dataset.storage.DataStoreFeatureUnsupportedException;
 import com.smartfirehub.dataset.storage.DataTableNames;
 import com.smartfirehub.dataset.storage.external.ExternalStoreConnections;
+import com.smartfirehub.dataset.storage.external.UpsertKeys;
 import com.smartfirehub.global.tenant.TenantContext;
-import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -672,7 +672,8 @@ public class TiberoDataRowStore implements DataRowStore {
           try (PreparedStatement ps = prepare(conn, mergeSql)) {
             for (int start = 0; start < total; start += DataStoreBatching.CHUNK) {
               int end = Math.min(start + DataStoreBatching.CHUNK, total);
-              List<Map<String, Object>> chunk = dedupeLastWins(rows.subList(start, end), pkColumns);
+              List<Map<String, Object>> chunk =
+                  UpsertKeys.dedupeLastWins(rows.subList(start, end), pkColumns);
               int existing = countExisting(conn, c.schema(), tableName, pkColumns, chunk);
               for (Map<String, Object> row : chunk) {
                 bindRow(ps, columns, row, importId);
@@ -691,50 +692,6 @@ public class TiberoDataRowStore implements DataRowStore {
         });
   }
 
-  /**
-   * 같은 PK 의 행을 마지막 것만 남긴다(입력 순서 유지). PK 에 null 이 있으면 MERGE 의 ON 이 맞지 않아 매번 새 행이 되므로 서로 다른 행으로 둔다.
-   */
-  private static List<Map<String, Object>> dedupeLastWins(
-      List<Map<String, Object>> chunk, List<String> pkColumns) {
-    Map<Object, Map<String, Object>> byKey = new LinkedHashMap<>();
-    for (Map<String, Object> row : chunk) {
-      List<Object> key = keyOf(row, pkColumns);
-      byKey.put(key.contains(null) ? new Object() : key, row);
-    }
-    return new ArrayList<>(byKey.values());
-  }
-
-  /** 행의 PK 값 목록(비교용으로 정규화). */
-  private static List<Object> keyOf(Map<String, Object> row, List<String> pkColumns) {
-    List<Object> key = new ArrayList<>();
-    for (String pk : pkColumns) {
-      key.add(normalizeKey(row.get(pk)));
-    }
-    return key;
-  }
-
-  /**
-   * 키 비교용 정규화. NUMBER 는 Long 또는 BigDecimal 로 읽혀 오고 배치 값은 Integer·Long·BigDecimal 등 제각각이라 {@code
-   * BigDecimal} 로 통일하고 {@code stripTrailingZeros} 로 스케일 차이를 없앤다. Boolean 은 NUMBER(1) 의 1/0 과 같게 본다.
-   */
-  static Object normalizeKey(Object v) {
-    if (v == null) {
-      return null;
-    }
-    if (v instanceof Boolean b) {
-      return b ? BigDecimal.ONE : BigDecimal.ZERO;
-    }
-    if (v instanceof Number n) {
-      try {
-        BigDecimal bd = n instanceof BigDecimal b ? b : new BigDecimal(n.toString());
-        return bd.signum() == 0 ? BigDecimal.ZERO : bd.stripTrailingZeros();
-      } catch (NumberFormatException e) {
-        return v;
-      }
-    }
-    return v;
-  }
-
   /** 정리된 청크 중 대상 테이블에 이미 있는 키의 수. IN 목록은 1000 개 이하로 나눠 조회한다. */
   private static int countExisting(
       Connection conn,
@@ -743,14 +700,10 @@ public class TiberoDataRowStore implements DataRowStore {
       List<String> pkColumns,
       List<Map<String, Object>> chunk)
       throws SQLException {
-    List<Map<String, Object>> probe = new ArrayList<>();
-    Set<List<Object>> wanted = new HashSet<>();
-    for (Map<String, Object> row : chunk) {
-      List<Object> key = keyOf(row, pkColumns);
-      if (!key.contains(null) && wanted.add(key)) {
-        probe.add(row);
-      }
-    }
+    // 키 중복·NULL 키 제외와 정규화는 MySQL 저장소와 공용이다.
+    UpsertKeys.Probe keys = UpsertKeys.probe(chunk, pkColumns, UpsertKeys.plain(pkColumns));
+    List<Map<String, Object>> probe = keys.rows();
+    Set<List<Object>> wanted = keys.wanted();
     Set<List<Object>> found = new HashSet<>();
     // Oracle 계열 IN 목록 1000개 제한 — 카탈로그와 같은 나누기를 쓴다(WD-679).
     TiberoCatalog.forEachInChunk(
@@ -766,7 +719,7 @@ public class TiberoDataRowStore implements DataRowStore {
               while (rs.next()) {
                 List<Object> key = new ArrayList<>();
                 for (int col = 1; col <= pkColumns.size(); col++) {
-                  key.add(normalizeKey(TiberoValues.read(rs, col)));
+                  key.add(UpsertKeys.normalize(TiberoValues.read(rs, col)));
                 }
                 if (wanted.contains(key)) {
                   found.add(key);

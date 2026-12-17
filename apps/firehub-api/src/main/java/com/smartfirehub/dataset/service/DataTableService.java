@@ -337,6 +337,18 @@ public class DataTableService {
     }
   }
 
+  /**
+   * {@code name} 이 어느 테이블의 REPLACE 임시 테이블 이름 모양({@link #newTempTableName} — {@code rtmp_<12
+   * hex>_<md5 32 hex>})인지만 본다. 어느 원본의 것인지는 모를 때(임시 테이블에 직접 쓰는 경로가 이름만 받는다) 쓰는 느슨한 판정이며, 파괴
+   * 연산(맞바꿈·DROP)은 {@link #requireTempTableOf} 를 쓴다. 옛 고정 이름({@link
+   * #legacyTempTableName})·보관본({@link #REBUILD_BACKUP_PREFIX})은 아니다.
+   */
+  public static boolean isTempTableName(String name) {
+    return name != null
+        && name.matches(
+            "^" + TEMP_TABLE_PREFIX + "[0-9a-f]{" + TEMP_TABLE_RANDOM_HEX + "}_[0-9a-f]{32}$");
+  }
+
   /** 러너 TEMP 재생성 보관본 이름 접두(WD-238) — 예약 접두 {@link #TEMP_TABLE_PREFIX} 아래라 사용자 테이블과 겹치지 않는다. */
   public static final String REBUILD_BACKUP_PREFIX = TEMP_TABLE_PREFIX + "bak_";
 

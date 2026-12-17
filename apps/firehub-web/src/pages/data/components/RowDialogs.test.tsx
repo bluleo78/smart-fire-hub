@@ -604,19 +604,20 @@ describe('길이 미지정 VARCHAR 는 저장소 기본 길이를 따른다 (WD-
     backend,
     geometry: backend === 'POSTGRESQL',
     rowSearch: backend === 'POSTGRESQL',
+    // PG 만 10000 이고 Tibero·MySQL 은 4000 이다(WD-1512 로 MYSQL 도 이 분기에 든다)
     maxVarcharLength: backend === 'POSTGRESQL' ? 10000 : 4000,
     defaultVarcharLength,
   });
 
   /** 저장소 기능 응답이 도착해 쿼리가 정착한 뒤 행 추가 창을 열고 memo 칸을 채운다 */
-  async function openAddRowAndFill(backend: string, defaultVarcharLength: number) {
+  async function openAddRowAndFill(backend: string, defaultVarcharLength: number, value: string = VALUE_300) {
     const capsCall = captureRequests('get', '/data-store/capabilities', () => HttpResponse.json(caps(backend, defaultVarcharLength)));
     const post = captureRequests('post', '/datasets/1/data/rows', () => HttpResponse.json({ id: 1, data: { memo: VALUE_300 }, createdAt: null }));
     const view = renderDataTabScreen(memoDataset, [], { handlers: [capsCall.handler, post.handler] });
     await waitFor(() => expect(capsCall.calls.length).toBeGreaterThan(0));
     await expectQueriesSettled(view.queryClient);
     await openAddRow(view.user);
-    fill('add-memo', VALUE_300);
+    fill('add-memo', value);
     return { ...view, post };
   }
 
@@ -636,5 +637,23 @@ describe('길이 미지정 VARCHAR 는 저장소 기본 길이를 따른다 (WD-
 
     expect(await within(dialog()).findByText('최대 255자', { exact: true })).toBeInTheDocument();
     await expectNoRequest(post.calls);
+  });
+
+  // (WD-1512) MySQL 도 길이 미지정 VARCHAR 는 255 — 256자는 막고 255자는 그대로 전송한다
+  it('mysql(기본 255): 256자는 「최대 255자」로 막고 전송하지 않는다', async () => {
+    const { user, post } = await openAddRowAndFill('MYSQL', 255, 'a'.repeat(256));
+    await user.click(submit('추가'));
+
+    expect(await within(dialog()).findByText('최대 255자', { exact: true })).toBeInTheDocument();
+    await expectNoRequest(post.calls);
+  });
+
+  it('mysql(기본 255): 255자는 통과해 그대로 전송한다', async () => {
+    const { user, post } = await openAddRowAndFill('MYSQL', 255, 'a'.repeat(255));
+    await user.click(submit('추가'));
+
+    await waitFor(() => expect(post.calls).toHaveLength(1));
+    expect((post.calls[0].body as { data: unknown }).data).toEqual({ memo: 'a'.repeat(255) });
+    expect(screen.queryByText('최대 255자', { exact: true })).not.toBeInTheDocument();
   });
 });

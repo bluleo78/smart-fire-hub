@@ -2,6 +2,9 @@ package com.smartfirehub.dataset.storage.mysql;
 
 import com.smartfirehub.dataset.exception.InvalidTableNameException;
 import com.smartfirehub.dataset.storage.DataTableNames;
+import java.util.Locale;
+import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * MySQL 식별자 규칙(WD-1511): 백틱 인용 + 64자 제한 + 파생 객체(색인) 이름의 결정적 축약.
@@ -20,6 +23,12 @@ public final class MysqlNames {
 
   /** 줄인 이름 끝에 붙이는 해시 길이. */
   private static final int HASH_LENGTH = 10;
+
+  /**
+   * 스테이징 테이블 이름 모양 {@code stg_<24 16진>} — Tibero 와 같은 접두 규칙이다. 소문자만 쓰므로(MySQL 은 이름을 그대로 둔다) 메타데이터
+   * 이름 규칙({@code [a-z][a-z0-9_]*})과 그대로 맞고, 대문자 변형은 스테이징으로 보지 않는다.
+   */
+  private static final Pattern STAGING_SHAPED = Pattern.compile("stg_[0-9a-f]{24}");
 
   private MysqlNames() {}
 
@@ -68,5 +77,26 @@ public final class MysqlNames {
     return name.substring(0, KEPT_PREFIX_LENGTH)
         + "_"
         + DataTableNames.md5Hex(name).substring(0, HASH_LENGTH);
+  }
+
+  /** 스테이징 테이블 이름 {@code stg_<24hex>} — 호출마다 달라야 하므로 랜덤 UUID 기반(소문자). */
+  public static String stagingTableName() {
+    return "stg_"
+        + UUID.randomUUID().toString().replace("-", "").substring(0, 24).toLowerCase(Locale.ROOT);
+  }
+
+  /** 스테이징 이름 모양인가. null 이면 false. 고아 정리·삭제·임시 적재 관문이 같은 판정을 쓴다. */
+  public static boolean isStagingName(String name) {
+    return name != null && STAGING_SHAPED.matcher(name).matches();
+  }
+
+  /**
+   * 스테이징 이름이 아니면 {@link InvalidTableNameException}. 실제 데이터 테이블을 지우거나 이 경로로 쓰는 일이 없게 하는 관문이다(Tibero
+   * {@code TiberoNames.requireStagingName} 과 같다).
+   */
+  public static void requireStagingName(String name) {
+    if (!isStagingName(name)) {
+      throw new InvalidTableNameException("'" + name + "' 은(는) MySQL 임시(스테이징) 테이블 이름이 아닙니다");
+    }
   }
 }

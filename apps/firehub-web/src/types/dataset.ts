@@ -324,16 +324,16 @@ export interface DatasetReferencesResponse {
  * Tibero 처럼 일부 기능을 지원하지 않는 저장소일 때 화면이 해당 진입점을 숨기는 근거다. (WD-80)
  */
 export interface DataStoreCapabilities {
-  /** 저장소 백엔드 — api 가 DataStoreBackend 이름을 그대로 내려주므로 아직 구현이 없는 MYSQL 도 올 수 있다. */
+  /** 저장소 백엔드 — api 가 DataStoreBackend 이름을 그대로 내려주므로 MYSQL 도 올 수 있다(WD-1512 로 행 저장소 구현됨). */
   backend: 'POSTGRESQL' | 'TIBERO' | 'MYSQL';
   /** GEOMETRY 컬럼 타입 지원 여부 */
   geometry: boolean;
   /** 데이터셋 행 검색(검색 탭) 지원 여부 */
   rowSearch: boolean;
-  /** 문자열(VARCHAR) 필드 최대 길이 — PG 10000, Tibero 4000. 생성 폼·필드 대화상자의 길이 입력 상한이다. (WD-636) */
+  /** 문자열(VARCHAR) 필드 최대 길이 — PG 10000, Tibero·MySQL 4000. 생성 폼·필드 대화상자의 길이 입력 상한이다. (WD-636) */
   maxVarcharLength: number;
   /**
-   * 길이 미지정 VARCHAR 필드의 실제 길이 — PG 255, Tibero 4000. 행 추가·수정 폼의 길이 검사 한도다.
+   * 길이 미지정 VARCHAR 필드의 실제 길이 — PG·MySQL 255, Tibero 4000. 행 추가·수정 폼의 길이 검사 한도다.
    * 단일 출처는 서버 DataStoreBackend.defaultVarcharLength. (WD-659)
    */
   defaultVarcharLength: number;

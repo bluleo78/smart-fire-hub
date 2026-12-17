@@ -24,6 +24,7 @@ vi.mock('../useAuth', () => ({
 import { useDataStoreCapabilities, useDataStoreFeatures } from './useDataStoreCapabilities';
 
 const PG = { backend: 'POSTGRESQL', geometry: true, rowSearch: true, maxVarcharLength: 10000, defaultVarcharLength: 255 };
+const MYSQL = { backend: 'MYSQL', geometry: false, rowSearch: false, maxVarcharLength: 4000, defaultVarcharLength: 255 };
 const TIBERO = { backend: 'TIBERO', geometry: false, rowSearch: false, maxVarcharLength: 4000, defaultVarcharLength: 4000 };
 
 describe('useDataStoreCapabilities — 테넌트별 캐시 (WD-80)', () => {
@@ -140,6 +141,20 @@ describe('useDataStoreFeatures — 기능 판정 기본값 (WD-80)', () => {
         rowSearch: false,
         maxVarcharLength: 4000,
         defaultVarcharLength: 4000,
+      }),
+    );
+    client.clear();
+  });
+
+  it('MySQL 응답: 상한 4000·길이 미지정 255, GEOMETRY·행 검색은 미지원 (WD-1512)', async () => {
+    getCapabilitiesMock.mockResolvedValueOnce(MYSQL);
+    const { result, client } = setupFeatures();
+    await waitFor(() =>
+      expect(result.current).toEqual({
+        geometrySupported: false,
+        rowSearch: false,
+        maxVarcharLength: 4000,
+        defaultVarcharLength: 255,
       }),
     );
     client.clear();

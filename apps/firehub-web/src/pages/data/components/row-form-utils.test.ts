@@ -211,6 +211,16 @@ describe('buildRowZodSchema — 물리 타입 한도 (WD-98)', () => {
     const explicit = buildRowZodSchema([{ ...col('code', 'VARCHAR'), maxLength: 10 }], 'edit', undefined, 4000);
     expect(issues(explicit, { code: 'a'.repeat(11) })).toEqual(['최대 10자']);
   });
+
+  it('VARCHAR(WD-1512): MySQL 은 길이 미지정 기본 255 — 255자는 통과, 256자는 「최대 255자」', () => {
+    const mysql = buildRowZodSchema([col('code', 'VARCHAR')], 'add', undefined, 255);
+    expect(issues(mysql, { code: 'a'.repeat(255) })).toEqual([]);
+    expect(issues(mysql, { code: 'a'.repeat(256) })).toEqual(['최대 255자']);
+    // 명시한 길이가 저장소 기본보다 크면 그 길이를 따른다
+    const explicit = buildRowZodSchema([{ ...col('code', 'VARCHAR'), maxLength: 1000 }], 'add', undefined, 255);
+    expect(issues(explicit, { code: 'a'.repeat(1000) })).toEqual([]);
+    expect(issues(explicit, { code: 'a'.repeat(1001) })).toEqual(['최대 1000자']);
+  });
 });
 
 describe('GEOMETRY 입력 검증 (WD-201)', () => {

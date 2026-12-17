@@ -262,6 +262,8 @@ export function securityLevelHandlers(opts: { myRank?: number } = {}): RequestHa
 
 /** Tibero 저장소 기능 응답 — geometry·행 검색 미지원, VARCHAR 상한 4000 */
 export const TIBERO_CAPS: DataStoreCapabilities = { backend: 'TIBERO', geometry: false, rowSearch: false, maxVarcharLength: 4000, defaultVarcharLength: 4000 };
+/** MySQL 저장소 기능 응답 — geometry·행 검색 미지원, VARCHAR 상한 4000, 길이 미지정 VARCHAR 는 255 (WD-1512) */
+export const MYSQL_CAPS: DataStoreCapabilities = { backend: 'MYSQL', geometry: false, rowSearch: false, maxVarcharLength: 4000, defaultVarcharLength: 255 };
 /** PostgreSQL 저장소 기능 응답 — geometry·행 검색 지원, VARCHAR 상한 10000 */
 export const PG_CAPS: DataStoreCapabilities = { backend: 'POSTGRESQL', geometry: true, rowSearch: true, maxVarcharLength: 10000, defaultVarcharLength: 255 };
 
