@@ -4,6 +4,7 @@ import com.smartfirehub.dataset.dto.DatasetColumnResponse;
 import com.smartfirehub.dataset.dto.SpatialFilter;
 import com.smartfirehub.dataset.exception.InvalidTableNameException;
 import com.smartfirehub.dataset.exception.RowNotFoundException;
+import com.smartfirehub.dataset.service.ColumnPhysicalType;
 import com.smartfirehub.dataset.service.DataTableRowService.UpsertResult;
 import com.smartfirehub.dataset.service.DataTableService;
 import com.smartfirehub.dataset.storage.DataRowStore;
@@ -48,11 +49,11 @@ import org.springframework.stereotype.Component;
  * DataStoreFeatureUnsupportedException}(422).
  *
  * <p><b>연결 규칙.</b> 쓰기와 같은 트랜잭션에서 이어 읽어야 하는 메서드({@code insertRow}·{@code updateRow}·{@code
- * getRow}·{@code deleteRows}·{@code truncateTable}·{@code insertBatch*}·{@code upsertBatch*}·스테이징
- * 입력·반영)는 {@link ExternalStoreConnections#withDml} 로 실행한다 — 호출자 트랜잭션이 있으면 묶인 커넥션 하나를 공유하므로 {@code
+ * deleteRows}·{@code truncateTable}·{@code insertBatch*}·{@code upsertBatch*}·스테이징 입력·반영)는 {@link
+ * ExternalStoreConnections#withDml} 로 실행한다 — 호출자 트랜잭션이 있으면 묶인 커넥션 하나를 공유하므로 {@code
  * insertRow}→{@code getRow} 가 서로 보이고 교체 도중 실패하면 비우기까지 함께 롤백된다. 순수 읽기({@code queryData}·{@code
  * countRows}·유일성·NULL·중복·행 수 통계)는 호출자 트랜잭션에 묶지 않고 {@link ExternalStoreConnections#withUnboundRead}
- * 의 자동 커밋 커넥션으로 실행한다. 단 {@code queryData}·{@code countRows} 는 {@link
+ * 의 자동 커밋 커넥션으로 실행한다. 단 {@code queryData}·{@code countRows}·{@code getRow} 는 {@link
  * ExternalStoreConnections#withReadSeeingOwnWrites} 로 실행해, 같은 트랜잭션이 이미 쓰기로 묶은 커넥션이 있으면 그것으로 읽는다(교체
  * 가져오기가 {@code promoteStagingToReplace} 뒤 같은 트랜잭션에서 센 행 수가 새 행 수여야 한다 — 묶인 커넥션이 없을 때는 자동 커밋 읽기와
  * 같다). 유일성·NULL·중복·통계는 DDL 앞 검사라 항상 묶이지 않는 커넥션이다.
@@ -714,8 +715,9 @@ public class MysqlDataRowStore implements DataRowStore {
   }
 
   /**
-   * id 로 한 행을 읽는다(없으면 {@link RowNotFoundException}). 같은 트랜잭션에서 방금 넣은 행이 보여야 해서(read-your-writes) 묶인
-   * 커넥션({@code withDml})을 쓴다.
+   * id 로 한 행을 읽는다(없으면 {@link RowNotFoundException}). 같은 트랜잭션에서 방금 넣은 행이 보여야 해서(read-your-writes) 이미
+   * 쓰기로 묶인 커넥션이 있으면 그것으로 읽고({@code withReadSeeingOwnWrites}), 없으면 자동 커밋 커넥션으로 읽는다 — 읽기만 하는 트랜잭션에
+   * 커넥션을 새로 묶으면 메타데이터 잠금이 그 트랜잭션 끝까지 남아 뒤따르는 DDL 이 멈춘다.
    */
   @Override
   public Map<String, Object> getRow(
@@ -723,7 +725,7 @@ public class MysqlDataRowStore implements DataRowStore {
     Ctx c = enter("getRow", tableName, columnTypes);
     String sql = MysqlDmlSql.getRow(c.schema(), tableName, columns);
     Map<String, Object> row =
-        connections.withDml(
+        connections.withReadSeeingOwnWrites(
             c.tenantId(),
             conn -> {
               try (PreparedStatement ps = prepare(conn, sql)) {
@@ -805,7 +807,8 @@ public class MysqlDataRowStore implements DataRowStore {
             for (int start = 0; start < total; start += DataStoreBatching.CHUNK) {
               int end = Math.min(start + DataStoreBatching.CHUNK, total);
               List<Map<String, Object>> chunk =
-                  UpsertKeys.dedupeLastWins(rows.subList(start, end), pkColumns, shape.kinds());
+                  UpsertKeys.dedupeLastWins(
+                      rows.subList(start, end), pkColumns, shape.kinds(), shape.scales());
               int existing = countExisting(conn, c.schema(), tableName, pkColumns, shape, chunk);
               for (Map<String, Object> row : chunk) {
                 bindRow(ps, columns, row, importId);
@@ -825,10 +828,11 @@ public class MysqlDataRowStore implements DataRowStore {
   }
 
   /**
-   * 대상 PK 컬럼의 비교 모양 — 컬럼 타입별 비교 종류와, PK 유일 색인이 {@code SHA2(col,256)} 함수 키로 거는 컬럼(조회가 그 색인을 타도록
-   * {@code SHA2} 로 비교한다). 색인은 이름 규칙이 아니라 카탈로그의 실제 색인에서 읽는다.
+   * 대상 PK 컬럼의 비교 모양 — 컬럼 타입별 비교 종류, DECIMAL 컬럼의 실제 스케일(그 밖은 플랫폼 기본값, 쓰이지 않는다), PK 유일 색인이 {@code
+   * SHA2(col,256)} 함수 키로 거는 컬럼(조회가 그 색인을 타도록 {@code SHA2} 로 비교한다). 색인은 이름 규칙이 아니라 카탈로그의 실제 색인에서 읽는다.
    */
-  private record KeyShape(List<UpsertKeys.KeyKind> kinds, Set<String> hashedIndex) {}
+  private record KeyShape(
+      List<UpsertKeys.KeyKind> kinds, List<Integer> scales, Set<String> hashedIndex) {}
 
   /**
    * 컬럼 논리 타입 → 키 비교 종류. MySQL 은 들어온 값을 <b>컬럼 타입으로 바꿔</b> 저장·비교하므로(VARCHAR 에 숫자 100 → "100", DECIMAL
@@ -841,6 +845,8 @@ public class MysqlDataRowStore implements DataRowStore {
       case "TIMESTAMP" -> UpsertKeys.KeyKind.DATETIME_MICROS;
       case "VARCHAR", "TEXT" -> UpsertKeys.KeyKind.STRING;
       case "DECIMAL" -> UpsertKeys.KeyKind.DECIMAL;
+      case "INTEGER" -> UpsertKeys.KeyKind.INTEGER;
+      case "BOOLEAN" -> UpsertKeys.KeyKind.BOOLEAN;
       default -> UpsertKeys.KeyKind.PLAIN;
     };
   }
@@ -849,11 +855,15 @@ public class MysqlDataRowStore implements DataRowStore {
       Connection conn, String schema, String table, List<String> pkColumns) throws SQLException {
     Map<String, MysqlCatalog.ColumnInfo> types = MysqlCatalog.columns(conn, schema, table);
     List<UpsertKeys.KeyKind> kinds = new ArrayList<>();
+    List<Integer> scales = new ArrayList<>();
     for (String pk : pkColumns) {
       MysqlCatalog.ColumnInfo info = types.get(pk);
       kinds.add(info == null ? UpsertKeys.KeyKind.PLAIN : keyKind(info.logicalType()));
+      // DECIMAL 은 컬럼이 실제로 가진 자릿수로 반올림해 비교한다(decimal(10,2) 는 1.005 를 1.01 로 저장한다). 모르면 플랫폼 기본.
+      scales.add(
+          info == null || info.scale() == null ? ColumnPhysicalType.DECIMAL_SCALE : info.scale());
     }
-    return new KeyShape(kinds, hashedIndex(conn, schema, table, pkColumns));
+    return new KeyShape(kinds, scales, hashedIndex(conn, schema, table, pkColumns));
   }
 
   /**
@@ -885,7 +895,7 @@ public class MysqlDataRowStore implements DataRowStore {
       KeyShape shape,
       List<Map<String, Object>> chunk)
       throws SQLException {
-    UpsertKeys.Probe keys = UpsertKeys.probe(chunk, pkColumns, shape.kinds());
+    UpsertKeys.Probe keys = UpsertKeys.probe(chunk, pkColumns, shape.kinds(), shape.scales());
     if (keys.rows().isEmpty()) {
       return 0;
     }
@@ -898,10 +908,11 @@ public class MysqlDataRowStore implements DataRowStore {
       for (Map<String, Object> row : keys.rows()) {
         for (int k = 0; k < pkColumns.size(); k++) {
           Object value = row.get(pkColumns.get(k));
-          // 문자열 컬럼에 숫자를 그대로 바인딩하면 MySQL 이 문자열 컬럼까지 숫자로 바꿔 비교해(색인을 못 타고 "100.0" 도 100 과 같게 본다) 저장되는
-          // 문자열 모양으로 바인딩한다.
-          if (shape.kinds().get(k) == UpsertKeys.KeyKind.STRING) {
-            value = UpsertKeys.normalize(value, UpsertKeys.KeyKind.STRING);
+          // 정규화한 값으로 바인딩한다. 문자열 컬럼에 숫자를 그대로 바인딩하면 MySQL 이 문자열 컬럼까지 숫자로 바꿔 비교해(색인을 못 타고 "100.0" 도
+          // 100 과 같게 본다), 숫자·날짜 컬럼에 문자열을 바인딩하면 double 로 비교하거나(DECIMAL "1.2345675") 해석이 어긋난다. PLAIN
+          // 은 그대로.
+          if (shape.kinds().get(k) != UpsertKeys.KeyKind.PLAIN) {
+            value = UpsertKeys.normalize(value, shape.kinds().get(k), shape.scales().get(k));
           }
           MysqlValues.bind(ps, i++, value);
         }
@@ -910,7 +921,7 @@ public class MysqlDataRowStore implements DataRowStore {
         while (rs.next()) {
           List<Object> key = new ArrayList<>();
           for (int col = 1; col <= pkColumns.size(); col++) {
-            key.add(UpsertKeys.normalize(MysqlValues.read(rs, col), shape.kinds().get(col - 1)));
+            key.add(readKey(rs, col, shape.kinds().get(col - 1), shape.scales().get(col - 1)));
           }
           if (keys.wanted().contains(key)) {
             found.add(key);
@@ -919,6 +930,19 @@ public class MysqlDataRowStore implements DataRowStore {
       }
     }
     return found.size();
+  }
+
+  /**
+   * 기존 키 하나를 읽어 배치 키와 비교할 모양으로 정규화한다. BOOLEAN(TINYINT(1)) 은 {@link MysqlValues#read} 가 {@code getBoolean} 으로
+   * 1/0 으로 접어 버려 저장된 2·-1 을 잃으므로 {@code getLong} 으로 저장된 숫자 그대로 읽는다.
+   */
+  private static Object readKey(ResultSet rs, int col, UpsertKeys.KeyKind kind, int scale)
+      throws SQLException {
+    if (kind == UpsertKeys.KeyKind.BOOLEAN) {
+      long v = rs.getLong(col);
+      return rs.wasNull() ? null : UpsertKeys.normalize(v, kind, scale);
+    }
+    return UpsertKeys.normalize(MysqlValues.read(rs, col), kind, scale);
   }
 
   // ---------- 스테이징 ----------

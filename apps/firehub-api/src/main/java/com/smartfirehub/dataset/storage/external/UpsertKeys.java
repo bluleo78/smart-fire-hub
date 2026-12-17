@@ -36,10 +36,14 @@ public final class UpsertKeys {
    *
    * <ul>
    *   <li>{@link #STRING} — 문자열 컬럼(VARCHAR·TEXT). 들어온 숫자·불리언을 DB 가 저장하는 문자열 모양으로 맞춘다(100 → "100").
-   *   <li>{@link #DECIMAL} — 고정 소수 컬럼(스케일 {@link ColumnPhysicalType#DECIMAL_SCALE}). 숫자뿐 아니라 "1.50"
-   *       같은 문자열도 같은 {@code BigDecimal} 로 맞추고 컬럼 스케일로 반올림한다.
+   *   <li>{@link #DECIMAL} — 고정 소수 컬럼. 숫자뿐 아니라 "1.50" 같은 문자열도 같은 {@code BigDecimal} 로 맞추고 <b>컬럼의 실제
+   *       스케일</b>로 반올림한다(스케일을 모르면 플랫폼이 만드는 {@link ColumnPhysicalType#DECIMAL_SCALE}).
    *   <li>{@link #DATETIME_MICROS} — 마이크로초 정밀 시각 컬럼(DATETIME(6)). {@link #DATETIME} 에 더해 DB 가 하듯
    *       나노초를 마이크로초로 반올림한다.
+   *   <li>{@link #INTEGER} — 정수 컬럼(BIGINT). 숫자뿐 아니라 "100" 같은 숫자 모양 문자열도 같은 정수 키로 맞추고, 소수가 오면 DB 가
+   *       하듯 정수로 반올림한다(100.5 → 101).
+   *   <li>{@link #BOOLEAN} — 불리언 컬럼(TINYINT(1)). MySQL 은 이 컬럼에 0/1 이 아닌 값도 그대로 저장하므로(2 → 2, 0.4 → 0)
+   *       true/false·"true"/"false"(대소문자 무시)는 1/0 으로, 그 밖의 숫자는 {@link #INTEGER} 와 같이 정수로 반올림해 저장된 숫자로 맞춘다.
    * </ul>
    */
   public enum KeyKind {
@@ -48,13 +52,15 @@ public final class UpsertKeys {
     DATETIME,
     STRING,
     DECIMAL,
-    DATETIME_MICROS
+    DATETIME_MICROS,
+    INTEGER,
+    BOOLEAN
   }
 
-  /** 모든 키 컬럼이 {@link KeyKind#PLAIN} 인 {@link #dedupeLastWins(List, List, List)}. */
+  /** 모든 키 컬럼이 {@link KeyKind#PLAIN} 인 {@link #dedupeLastWins(List, List, List, List)}. */
   public static List<Map<String, Object>> dedupeLastWins(
       List<Map<String, Object>> chunk, List<String> pkColumns) {
-    return dedupeLastWins(chunk, pkColumns, plain(pkColumns));
+    return dedupeLastWins(chunk, pkColumns, plain(pkColumns), defaultScales(pkColumns));
   }
 
   /**
@@ -62,12 +68,16 @@ public final class UpsertKeys {
    * 서로 다른 행으로 둔다.
    *
    * @param kinds {@code pkColumns} 와 같은 순서의 비교 종류
+   * @param scales {@code pkColumns} 와 같은 순서의 DECIMAL 컬럼 스케일({@link KeyKind#DECIMAL} 이 아닌 컬럼은 쓰지 않는다)
    */
   public static List<Map<String, Object>> dedupeLastWins(
-      List<Map<String, Object>> chunk, List<String> pkColumns, List<KeyKind> kinds) {
+      List<Map<String, Object>> chunk,
+      List<String> pkColumns,
+      List<KeyKind> kinds,
+      List<Integer> scales) {
     Map<Object, Map<String, Object>> byKey = new LinkedHashMap<>();
     for (Map<String, Object> row : chunk) {
-      List<Object> key = keyOf(row, pkColumns, kinds);
+      List<Object> key = keyOf(row, pkColumns, kinds, scales);
       byKey.put(key.contains(null) ? new Object() : key, row);
     }
     return new ArrayList<>(byKey.values());
@@ -75,12 +85,17 @@ public final class UpsertKeys {
 
   /** 행의 PK 값 목록(비교용으로 정규화). */
   public static List<Object> keyOf(
-      Map<String, Object> row, List<String> pkColumns, List<KeyKind> kinds) {
+      Map<String, Object> row, List<String> pkColumns, List<KeyKind> kinds, List<Integer> scales) {
     List<Object> key = new ArrayList<>();
     for (int i = 0; i < pkColumns.size(); i++) {
-      key.add(normalize(row.get(pkColumns.get(i)), kinds.get(i)));
+      key.add(normalize(row.get(pkColumns.get(i)), kinds.get(i), scales.get(i)));
     }
     return key;
+  }
+
+  /** 모든 키 컬럼의 DECIMAL 스케일을 플랫폼 기본({@link ColumnPhysicalType#DECIMAL_SCALE})으로 채운 목록. */
+  public static List<Integer> defaultScales(List<String> pkColumns) {
+    return pkColumns.stream().map(c -> ColumnPhysicalType.DECIMAL_SCALE).toList();
   }
 
   /**
@@ -91,13 +106,22 @@ public final class UpsertKeys {
    */
   public record Probe(List<Map<String, Object>> rows, Set<List<Object>> wanted) {}
 
-  /** {@link Probe} 를 만든다. */
+  /** DECIMAL 키의 스케일을 모를 때({@link #defaultScales}) 쓰는 {@link #probe(List, List, List, List)}. */
   public static Probe probe(
       List<Map<String, Object>> chunk, List<String> pkColumns, List<KeyKind> kinds) {
+    return probe(chunk, pkColumns, kinds, defaultScales(pkColumns));
+  }
+
+  /** {@link Probe} 를 만든다. */
+  public static Probe probe(
+      List<Map<String, Object>> chunk,
+      List<String> pkColumns,
+      List<KeyKind> kinds,
+      List<Integer> scales) {
     List<Map<String, Object>> rows = new ArrayList<>();
     Set<List<Object>> wanted = new HashSet<>();
     for (Map<String, Object> row : chunk) {
-      List<Object> key = keyOf(row, pkColumns, kinds);
+      List<Object> key = keyOf(row, pkColumns, kinds, scales);
       if (!key.contains(null) && wanted.add(key)) {
         rows.add(row);
       }
@@ -110,9 +134,14 @@ public final class UpsertKeys {
     return pkColumns.stream().map(c -> KeyKind.PLAIN).toList();
   }
 
-  /** 모든 키 컬럼이 {@link KeyKind#PLAIN} 인 {@link #normalize(Object, KeyKind)}. */
+  /** 모든 키 컬럼이 {@link KeyKind#PLAIN} 인 {@link #normalize(Object, KeyKind, int)}. */
   public static Object normalize(Object v) {
     return normalize(v, KeyKind.PLAIN);
+  }
+
+  /** DECIMAL 스케일이 플랫폼 기본({@link ColumnPhysicalType#DECIMAL_SCALE})인 {@link #normalize(Object, KeyKind, int)}. */
+  public static Object normalize(Object v, KeyKind kind) {
+    return normalize(v, kind, ColumnPhysicalType.DECIMAL_SCALE);
   }
 
   /**
@@ -121,8 +150,10 @@ public final class UpsertKeys {
    * {@link KeyKind#DATE}·{@link KeyKind#DATETIME} 컬럼이면 {@code LocalDate}·{@code
    * LocalDateTime}·{@code java.sql.Date}·{@code Timestamp}·ISO 문자열을 같은 {@code LocalDate}/{@code
    * LocalDateTime} 으로 맞춘다(해석하지 못하면 그대로 둔다).
+   *
+   * @param decimalScale {@link KeyKind#DECIMAL} 컬럼의 스케일(다른 종류에서는 쓰지 않는다)
    */
-  public static Object normalize(Object v, KeyKind kind) {
+  public static Object normalize(Object v, KeyKind kind, int decimalScale) {
     if (v == null) {
       return null;
     }
@@ -139,7 +170,13 @@ public final class UpsertKeys {
       return asStoredString(v);
     }
     if (kind == KeyKind.DECIMAL) {
-      return asColumnDecimal(v);
+      return asColumnDecimal(v, decimalScale);
+    }
+    if (kind == KeyKind.INTEGER) {
+      return asColumnInteger(v);
+    }
+    if (kind == KeyKind.BOOLEAN) {
+      return asColumnBoolean(v);
     }
     if (v instanceof Boolean b) {
       return b ? BigDecimal.ONE : BigDecimal.ZERO;
@@ -187,26 +224,64 @@ public final class UpsertKeys {
 
   /**
    * DECIMAL 컬럼 키를 컬럼 스케일의 {@code BigDecimal} 로 맞춘다. 숫자·불리언·숫자 모양 문자열을 받고 DB 가 하듯 {@link
-   * RoundingMode#HALF_UP} 로 반올림한다(1.2345675 → 1.234568). 해석하지 못하면 그대로 둔다.
+   * RoundingMode#HALF_UP} 로 반올림한다(스케일 6 이면 1.2345675 → 1.234568, 스케일 2 이면 1.005 → 1.01). 해석하지 못하면 그대로 둔다.
    */
-  private static Object asColumnDecimal(Object v) {
-    BigDecimal bd;
-    try {
-      if (v instanceof Boolean b) {
-        bd = b ? BigDecimal.ONE : BigDecimal.ZERO;
-      } else if (v instanceof BigDecimal d) {
-        bd = d;
-      } else if (v instanceof Number n) {
-        bd = new BigDecimal(n.toString());
-      } else if (v instanceof String s) {
-        bd = new BigDecimal(s.trim());
-      } else {
-        return v;
-      }
-    } catch (NumberFormatException e) {
+  private static Object asColumnDecimal(Object v, int scale) {
+    BigDecimal bd = asBigDecimal(v);
+    return bd == null ? v : bd.setScale(scale, RoundingMode.HALF_UP);
+  }
+
+  /**
+   * 정수 컬럼 키를 정규화한다. 숫자·불리언·숫자 모양 문자열을 받아 {@code stripTrailingZeros} 한 {@code BigDecimal} 로 통일하고(DB
+   * 에서 읽은 {@code Long} 과 같은 키가 된다), 소수는 DB 처럼 {@link RoundingMode#HALF_UP}(0 에서 먼 쪽) 으로 정수 반올림한다.
+   * 해석하지 못하면 그대로 둔다.
+   */
+  private static Object asColumnInteger(Object v) {
+    BigDecimal bd = asBigDecimal(v);
+    if (bd == null) {
       return v;
     }
-    return bd.setScale(ColumnPhysicalType.DECIMAL_SCALE, RoundingMode.HALF_UP);
+    BigDecimal rounded = bd.setScale(0, RoundingMode.HALF_UP);
+    return rounded.signum() == 0 ? BigDecimal.ZERO : rounded.stripTrailingZeros();
+  }
+
+  /**
+   * 불리언 컬럼 키를 정규화한다. true/false 와 "true"/"false"(대소문자·앞뒤 공백 무시)를 1/0 으로, 그 밖의 숫자·숫자 모양 문자열은 {@link
+   * #asColumnInteger} 와 같이 정수로 반올림한다 — MySQL 의 TINYINT(1) 은 0/1 이 아닌 값도 그대로 저장하기 때문이다(2 → 2, -1 → -1, 0.4 →
+   * 0, 0.5 → 1; 실제 MySQL 8.4 확인). 저장소는 이 컬럼을 {@code getLong} 으로 읽어 저장된 숫자끼리 비교한다. 해석하지 못하면 그대로 둔다.
+   */
+  private static Object asColumnBoolean(Object v) {
+    if (v instanceof String s) {
+      String t = s.trim();
+      if (t.equalsIgnoreCase("true")) {
+        return BigDecimal.ONE;
+      }
+      if (t.equalsIgnoreCase("false")) {
+        return BigDecimal.ZERO;
+      }
+    }
+    return asColumnInteger(v);
+  }
+
+  /** 불리언·숫자·숫자 모양 문자열을 {@code BigDecimal} 로(해석하지 못하거나 NaN·Infinity 면 null). */
+  private static BigDecimal asBigDecimal(Object v) {
+    try {
+      if (v instanceof Boolean b) {
+        return b ? BigDecimal.ONE : BigDecimal.ZERO;
+      }
+      if (v instanceof BigDecimal d) {
+        return d;
+      }
+      if (v instanceof Number n) {
+        return new BigDecimal(n.toString());
+      }
+      if (v instanceof String s) {
+        return new BigDecimal(s.trim());
+      }
+    } catch (NumberFormatException e) {
+      return null;
+    }
+    return null;
   }
 
   /** 시각을 마이크로초로 반올림한다(해석 못 한 값은 그대로). 500나노 이상이면 올림(DB 의 DATETIME(6) 저장과 같다). */

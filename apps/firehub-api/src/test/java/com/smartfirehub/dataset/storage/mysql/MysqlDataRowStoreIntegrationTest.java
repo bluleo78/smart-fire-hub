@@ -3,6 +3,7 @@ package com.smartfirehub.dataset.storage.mysql;
 import static com.smartfirehub.dataset.storage.mysql.MysqlTestEnvironment.col;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.fail;
 
 import com.smartfirehub.dataset.dto.DatasetColumnRequest;
 import com.smartfirehub.dataset.dto.SpatialFilter;
@@ -22,6 +23,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TimeZone;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -863,5 +868,201 @@ class MysqlDataRowStoreIntegrationTest extends MysqlTenantIntegrationTestBase {
 
     assertThat(result).isEqualTo(new UpsertResult(0, 1));
     assertThat(rowStore.countRows(t, cols, null, Map.of())).isEqualTo(1);
+  }
+
+  @Test
+  void 직접_upsert_의_DECIMAL_키는_컬럼_스케일_반올림_문자열도_기존_키로_센다() {
+    String t = table(pk("amount", "DECIMAL"), col("v", "INTEGER"));
+    List<String> cols = List.of("amount", "v");
+    rowStore.insertBatch(
+        t, cols, List.of(row("amount", new BigDecimal("1.234568"), "v", 1)), Map.of());
+
+    // 문자열 1.2345675 를 그대로 바인딩하면 MySQL 이 double 로 비교해 기존 키를 놓친다 — 컬럼 스케일로 반올림해 바인딩한다.
+    UpsertResult result =
+        rowStore.upsertBatch(
+            t,
+            cols,
+            List.of("amount"),
+            List.of(row("amount", "1.2345675", "v", 2)),
+            null,
+            Map.of());
+
+    assertThat(result).isEqualTo(new UpsertResult(0, 1));
+    assertThat(rowStore.countRows(t, cols, null, Map.of())).isEqualTo(1);
+  }
+
+  @Test
+  void 직접_upsert_의_DATE_와_시각_키는_문자열과_나노초로_와도_기존_키로_센다() {
+    String t = table(pk("born", "DATE"), pk("seen", "TIMESTAMP"), col("v", "INTEGER"));
+    List<String> cols = List.of("born", "seen", "v");
+    rowStore.insertBatch(
+        t,
+        cols,
+        List.of(
+            row(
+                "born",
+                LocalDate.of(2026, 1, 1),
+                "seen",
+                LocalDateTime.of(2026, 1, 1, 3, 4, 5, 123_457_000),
+                "v",
+                1)),
+        Map.of());
+
+    UpsertResult result =
+        rowStore.upsertBatch(
+            t,
+            cols,
+            List.of("born", "seen"),
+            List.of(row("born", "2026-01-01", "seen", "2026-01-01 03:04:05.123456789", "v", 2)),
+            null,
+            Map.of());
+
+    assertThat(result).isEqualTo(new UpsertResult(0, 1));
+    assertThat(rowStore.countRows(t, cols, null, Map.of())).isEqualTo(1);
+  }
+
+  @Test
+  void 직접_upsert_의_BIGINT_키는_문자열_100_도_기존_키로_센다() {
+    String t = table(pk("id_no", "INTEGER"), col("v", "INTEGER"));
+    List<String> cols = List.of("id_no", "v");
+    rowStore.insertBatch(t, cols, List.of(row("id_no", 100L, "v", 1)), Map.of());
+
+    UpsertResult result =
+        rowStore.upsertBatch(
+            t, cols, List.of("id_no"), List.of(row("id_no", "100", "v", 2)), null, Map.of());
+
+    assertThat(result).isEqualTo(new UpsertResult(0, 1));
+    assertThat(rowStore.countRows(t, cols, null, Map.of())).isEqualTo(1);
+  }
+
+  @Test
+  void 직접_upsert_의_BIGINT_키는_청크_안_100_과_문자열_100_을_한_행으로_정리한다() {
+    String t = table(pk("id_no", "INTEGER"), col("v", "INTEGER"));
+    List<String> cols = List.of("id_no", "v");
+
+    UpsertResult result =
+        rowStore.upsertBatch(
+            t,
+            cols,
+            List.of("id_no"),
+            List.of(
+                row("id_no", 100, "v", 1), row("id_no", "100", "v", 2), row("id_no", 200L, "v", 3)),
+            null,
+            Map.of());
+
+    assertThat(result).isEqualTo(new UpsertResult(2, 0));
+    assertThat(
+            env.dbaQuery(
+                "SELECT CONCAT(id_no, ':', v) FROM " + env.qualified(t) + " ORDER BY id_no"))
+        .containsExactly("100:2", "200:3");
+  }
+
+  @Test
+  void 직접_upsert_의_BOOLEAN_키는_Boolean_과_문자열_1_을_같은_키로_센다() {
+    String t = table(pk("flag", "BOOLEAN"), col("v", "INTEGER"));
+    List<String> cols = List.of("flag", "v");
+    rowStore.insertBatch(t, cols, List.of(row("flag", true, "v", 1)), Map.of());
+
+    UpsertResult existing =
+        rowStore.upsertBatch(
+            t, cols, List.of("flag"), List.of(row("flag", "1", "v", 2)), null, Map.of());
+    UpsertResult inChunk =
+        rowStore.upsertBatch(
+            t,
+            cols,
+            List.of("flag"),
+            List.of(row("flag", false, "v", 3), row("flag", "0", "v", 4)),
+            null,
+            Map.of());
+
+    assertThat(existing).isEqualTo(new UpsertResult(0, 1));
+    assertThat(inChunk).isEqualTo(new UpsertResult(1, 0));
+    assertThat(rowStore.countRows(t, cols, null, Map.of())).isEqualTo(2);
+  }
+
+  @Test
+  void 직접_upsert_의_BOOLEAN_키는_0_1_밖_값도_저장된_숫자로_기존_키로_센다() {
+    String t = table(pk("flag", "BOOLEAN"), col("v", "INTEGER"));
+    List<String> cols = List.of("flag", "v");
+    // TINYINT(1) 은 2 를 2 로, 0.4 를 0 으로 저장한다 — 읽을 때 getBoolean(1/0) 으로 접으면 기존 키 2 를 놓친다.
+    rowStore.insertBatch(
+        t, cols, List.of(row("flag", 2, "v", 1), row("flag", false, "v", 1)), Map.of());
+
+    UpsertResult result =
+        rowStore.upsertBatch(
+            t,
+            cols,
+            List.of("flag"),
+            List.of(
+                row("flag", 2, "v", 2),
+                row("flag", -1, "v", 3),
+                row("flag", 0.4d, "v", 4),
+                row("flag", "2", "v", 5)),
+            null,
+            Map.of());
+
+    // 2("2" 와 한 행으로 정리)·0(0.4) 는 갱신, -1 은 삽입.
+    assertThat(result).isEqualTo(new UpsertResult(1, 2));
+    assertThat(
+            env.dbaQuery(
+                "SELECT CONCAT(flag, ':', v) FROM " + env.qualified(t) + " ORDER BY flag"))
+        .containsExactly("-1:3", "0:4", "2:5");
+  }
+
+  @Test
+  void 직접_upsert_의_DECIMAL_키는_컬럼의_실제_스케일로_반올림해_비교한다() {
+    String t = table(pk("amount", "DECIMAL"), col("v", "INTEGER"));
+    // 플랫폼이 만든 DECIMAL(19,6) 이 아닌 사용자 정의 스케일(2) 컬럼 — 1.005 는 1.01 로 저장된다(실제 MySQL 8.4 확인).
+    env.dba("ALTER TABLE " + env.qualified(t) + " MODIFY COLUMN amount DECIMAL(10,2) NOT NULL");
+    List<String> cols = List.of("amount", "v");
+    rowStore.insertBatch(
+        t, cols, List.of(row("amount", new BigDecimal("1.01"), "v", 1)), Map.of());
+
+    // 1.005 는 1.01 로 저장되므로 기존 키다(스케일 6 으로 맞추면 1.005000 ≠ 1.01 이라 삽입으로 센다).
+    UpsertResult existing =
+        rowStore.upsertBatch(
+            t, cols, List.of("amount"), List.of(row("amount", "1.005", "v", 2)), null, Map.of());
+    // 1.004·1.0049996 은 둘 다 1.00 이라 한 행으로 정리돼 새 키 하나다.
+    UpsertResult inChunk =
+        rowStore.upsertBatch(
+            t,
+            cols,
+            List.of("amount"),
+            List.of(row("amount", "1.004", "v", 3), row("amount", "1.0049996", "v", 4)),
+            null,
+            Map.of());
+
+    assertThat(existing).isEqualTo(new UpsertResult(0, 1));
+    assertThat(inChunk).isEqualTo(new UpsertResult(1, 0));
+    assertThat(
+            env.dbaQuery(
+                "SELECT CONCAT(amount, ':', v) FROM " + env.qualified(t) + " ORDER BY amount"))
+        .containsExactly("1.00:4", "1.01:2");
+  }
+
+  @Test
+  @Timeout(value = 20, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+  void 쓰기_없는_트랜잭션의_getRow_는_묶지_않고_자동_커밋으로_읽는다() {
+    TenantContext.set(env.tenantId);
+    String t = table(col("name", "TEXT"));
+    Long id = rowStore.insertRow(t, List.of("name"), row("name", "a"), Map.of());
+
+    // 트랜잭션이 아직 열린 채(커밋 전) 다른 연결에서 DDL 을 건다 — getRow 가 트랜잭션에 커넥션을 묶었다면 그 연결이 쥔 메타데이터 잠금 때문에
+    // ALTER 가 커밋까지 멈춘다. 커밋 뒤에 DDL 을 걸면 잠금이 이미 풀려 옛 코드(withDml)도 통과하므로 반드시 트랜잭션 안에서 건다.
+    tx.executeWithoutResult(
+        s -> {
+          Map<String, Object> got = rowStore.getRow(t, List.of("name"), id, Map.of());
+          assertThat(got).containsEntry("name", "a");
+          CompletableFuture<Void> ddl =
+              CompletableFuture.runAsync(
+                  () -> env.dba("ALTER TABLE " + env.qualified(t) + " ADD COLUMN extra INT NULL"));
+          try {
+            ddl.get(5, TimeUnit.SECONDS);
+          } catch (TimeoutException e) {
+            fail("getRow 가 트랜잭션에 커넥션을 묶어 다른 연결의 ALTER 가 메타데이터 잠금에 멈췄다");
+          } catch (InterruptedException | ExecutionException e) {
+            throw new IllegalStateException(e);
+          }
+        });
   }
 }
