@@ -48,6 +48,7 @@ import { TableSkeletonRows } from '../../components/ui/table-skeleton';
 import { Tabs, TabsControlsContent, TabsList, TabsTrigger } from '../../components/ui/tabs';
 import { Textarea } from '../../components/ui/textarea';
 import {
+  DASHBOARD_LIST_POLL_MS,
   useCanAdminAnalytics,
   useCreateDashboard,
   useDashboards,
@@ -580,6 +581,7 @@ export default function DashboardListPage() {
     page,
     size,
   };
+  // WD-1604: 머무는 동안 다른 세션의 생성·삭제를 같은 조회 조건으로 60초마다 반영한다
   const {
     data: dashboardsData,
     isLoading,
@@ -591,7 +593,7 @@ export default function DashboardListPage() {
     error: dashboardsError,
     errorUpdatedAt,
     refetch,
-  } = useDashboards(dashboardParams);
+  } = useDashboards(dashboardParams, { refetchInterval: DASHBOARD_LIST_POLL_MS, pauseOnError: true });
 
   // 오프라인 멈춤 판정(공용 useOfflinePaused, WD-966·WD-982·WD-971): 받은 목록 없음 또는 쪽 이동 placeholder + paused 가 실제 오프라인이면 offline(안내),
   // 데이터 없이 온라인인데 paused(탭 숨김으로 재시도 멈춤)면 waiting(스켈레톤). offline 이면 흐림·inert 없이 안내를 보인다
@@ -642,6 +644,14 @@ export default function DashboardListPage() {
 
   const dashboards = dashboardsData?.content ?? [];
   const { totalPages, totalElements } = useLastPageInfo(dashboardsData, dashboardParams);
+
+  // WD-1604: 다른 세션이 지워 지금 보던 쪽이 비어 돌아오면(주기 재조회 결과) 남은 마지막 쪽으로 옮긴다 —
+  // 내 삭제만 보정하던 #549(getPageAfterDelete)를 재조회에도 적용해 없는 쪽의 「결과 없음」 오표시를 막는다.
+  // 쪽 이동 중 이전 쪽 placeholder 는 판정하지 않고, 앞쪽으로만 옮겨 되돌림이 반복되지 않게 한다.
+  // effect 대신 렌더 중에 보정한다(받은 응답에서 바로 정해지는 파생 상태 — react-hooks/set-state-in-effect)
+  if (!isPlaceholderData && dashboardsData?.content.length === 0 && page > 0 && page > dashboardsData.totalPages - 1) {
+    setPage(Math.max(0, dashboardsData.totalPages - 1));
+  }
 
   const handleDelete = async (id: number, name: string) => {
     try {
