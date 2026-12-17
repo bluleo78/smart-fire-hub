@@ -16,6 +16,9 @@ import { handleApiError, isNotFoundError } from '../../lib/api-error';
 import { createWithUniqueCloneName } from '../../lib/clone-name';
 import { isValidId } from '../../lib/route-id';
 import { keepPreviousWithinEntity } from './keepPreviousWithinEntity';
+// 목록 선택 동기화 옵션은 데이터셋 목록(WD-1600)과 같은 타입을 쓴다 — 쿼리 키에 넣지 않고, 없으면 폴링하지 않는다(WD-1609)
+import type { ListSyncOptions } from './useDatasets';
+import { useInvalidateListsOnEntryNotFound } from './useInvalidateListsOnEntryNotFound';
 import { useMyPermissions } from './useMyPermissions';
 
 /**
@@ -437,12 +440,20 @@ async function fetchReportsChunked(params?: {
  *
  * 서버가 limit 을 100 으로 자르므로 limit 이 100 을 넘으면 100건씩 나눠 받아 이어 붙인다 —
  * 그러지 않으면 「더 보기」가 100행에서 멈추고 화면이 그것을 목록 끝으로 오판한다(WD-1058).
+ *
+ * options.refetchInterval 을 주면 그 주기(ms)로 목록을 다시 받는다(WD-1609) — 리포트 탭에 머무는 동안 다른 세션의 생성·삭제를 반영한다.
+ * 옵션은 쿼리 키에 넣지 않는다 — 같은 목록을 쓰는 다른 호출처의 캐시를 가르지 않는다. 옵션이 없으면 폴링하지 않는다.
+ * 다시 받을 때도 limit 이 100 을 넘으면 fetchReportsChunked 가 같은 크기만큼 청크로 받는다.
  */
-export function useReports(params?: { limit?: number; offset?: number }) {
+export function useReports(
+  params?: { limit?: number; offset?: number },
+  options?: ListSyncOptions,
+) {
   return useQuery<ReportListItem[]>({
     placeholderData: keepPreviousData,
     queryKey: KEYS.reports(params),
     queryFn: () => fetchReportsChunked(params),
+    refetchInterval: options?.refetchInterval,
   });
 }
 
@@ -589,9 +600,12 @@ export function useMarkAllAsRead() {
 // #632: 응답 타입이 ReportTemplate[] → ReportTemplateSummary[]로 바뀌었다(sections/style 제외).
 // 이 훅을 쓰는 4개 화면 중 상세 구조가 필요한 ReportTemplateDetailPage는 별도로
 // useProactiveTemplate(id)(단건 조회)를 함께 사용한다.
-export function useProactiveTemplates() {
+// options.refetchInterval(WD-1609)을 주면 그 주기로 목록을 다시 받는다 — 양식 탭에 머무는 동안 다른 세션의 생성·삭제를 반영한다.
+// 옵션은 키에 넣지 않으며, 없으면 폴링하지 않는다.
+export function useProactiveTemplates(options?: ListSyncOptions) {
   return useQuery({
     queryKey: KEYS.templates,
+    refetchInterval: options?.refetchInterval,
     // 서버 기본 size=50 에서 잘리지 않게 모든 페이지를 읽는다(WD-1321)
     // 화면을 떠나거나 무효화로 다시 읽을 때 남은 페이지 요청을 끊도록 signal 을 넘긴다
     queryFn: ({ signal }) => proactiveApi.getAllTemplates(signal),
@@ -644,6 +658,18 @@ export function useCreateProactiveTemplate() {
  */
 function invalidateTemplateListIfGone(queryClient: QueryClient, err: unknown) {
   if (isNotFoundError(err)) queryClient.invalidateQueries({ queryKey: KEYS.templates, exact: true });
+}
+
+/**
+ * 양식 상세 첫 조회가 404 면 양식 목록 캐시만 무효화한다(WD-1609) — 다른 세션이 지운 양식의 상세에 들어온 뒤 목록으로 돌아가면
+ * 목록이 지워진 행을 그대로 보이지 않게 한다. 공용 `useInvalidateListsOnEntryNotFound` 에 exact 로 맡긴다.
+ * exact 로 목록 키(['proactive','templates'])만 무효화한다(WD-1500과 같은 이유): 접두 일치면 단건 키(templates/:id)까지 다시 받아
+ * 같은 404 로 화면의 재조회 실패 처리를 한 번 더 타기 때문이다.
+ *
+ * @param query 상세 useQuery 결과 — 받아 둔 데이터 없이 실패했는지(isLoadingError)와 오류만 본다(재조회 중 404 는 제외)
+ */
+export function useInvalidateTemplateListOnEntryNotFound(query: { isLoadingError: boolean; error: unknown }) {
+  useInvalidateListsOnEntryNotFound(query, KEYS.templates, { exact: true });
 }
 
 export function useUpdateProactiveTemplate() {

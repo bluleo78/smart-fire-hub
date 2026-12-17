@@ -16,6 +16,7 @@ import {
 } from '@/components/ui/table';
 import { TableEmptyRow, TableErrorRow } from '@/components/ui/table-empty';
 import { TableSkeletonRows } from '@/components/ui/table-skeleton';
+import { LIST_SYNC_INTERVAL_MS } from '@/hooks/queries/useDatasets';
 import { useCanWriteProactive,useProactiveJobs, useReports } from '@/hooks/queries/useProactiveMessages';
 import { useListRetryFocus } from '@/hooks/useListRetryFocus';
 import { useLoadMoreAnnounce } from '@/hooks/useLoadMoreAnnounce';
@@ -46,6 +47,7 @@ const findReportRowLink = (tbody: HTMLElement, id: number) =>
 export default function ReportListTab() {
   const navigate = useNavigate();
   const { limit, loadMore, pending, failed, settle } = useLoadMoreLimit();
+  // 머무는 동안 60초마다 다시 조회해 다른 세션이 만든 리포트를 반영한다 — 옵션이 없으면 마운트 때 한 번만 받아 옛 목록이 남는다(WD-1609)
   const {
     data: reportsData,
     isLoading,
@@ -58,7 +60,7 @@ export default function ReportListTab() {
     error,
     errorUpdatedAt,
     refetch,
-  } = useReports({ limit, offset: 0 });
+  } = useReports({ limit, offset: 0 }, { refetchInterval: LIST_SYNC_INTERVAL_MS });
   const reports = reportsData ?? [];
   // 데이터 없이 paused(오프라인·재시도 멈춤)면 「리포트가 없습니다」 대신 연결 대기로 그린다(WD-971)
   const { waiting, offline } = useOfflinePaused({ data: reportsData, isPaused });

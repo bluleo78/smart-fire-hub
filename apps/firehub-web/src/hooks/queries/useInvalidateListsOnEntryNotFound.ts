@@ -16,14 +16,18 @@ import { isNotFoundError } from '../../lib/api-error';
  *
  * @param query 상세 useQuery 결과 — 받아 둔 데이터 없이 실패했는지(isLoadingError)와 오류만 본다(재조회 중 404 는 제외)
  * @param listKey 위 규칙의 목록 키 접두(모듈 상수)
+ * @param options.exact 목록 키가 상세 키의 접두인 리소스(리포트 양식 `['proactive','templates']` ⊂ `['proactive','templates', id]`)는
+ *   true 로 목록 키만 무효화한다 — 접두 일치면 404 상세까지 다시 받는다(WD-1609)
  */
 export function useInvalidateListsOnEntryNotFound(
   query: { isLoadingError: boolean; error: unknown },
   listKey: QueryKey,
+  options?: { exact?: boolean },
 ) {
   const queryClient = useQueryClient();
   const entryNotFound = query.isLoadingError && isNotFoundError(query.error);
+  const exact = options?.exact ?? false;
   useEffect(() => {
-    if (entryNotFound) void queryClient.invalidateQueries({ queryKey: listKey });
-  }, [entryNotFound, listKey, queryClient]);
+    if (entryNotFound) void queryClient.invalidateQueries({ queryKey: listKey, exact });
+  }, [entryNotFound, listKey, exact, queryClient]);
 }

@@ -1169,3 +1169,34 @@ describe('양식 JSON — 저장되지 않는 최상위 키 (WD-1573)', () => {
     await expectNoRequest(post.calls);
   });
 });
+
+describe('양식 상세 — 지워진 양식 404 뒤 목록 캐시 (WD-1609)', () => {
+  it('지워진 양식에 들어가 404 면 양식 목록 캐시를 무효화해 돌아간 목록에 그 행이 남지 않는다 (WD-1609)', async () => {
+    let singleGets = 0;
+    let listGets = 0;
+    const view = renderTemplate('/ai-insights/templates/9', {
+      handlers: [
+        http.get(PROACTIVE + '/templates/9', () => {
+          singleGets += 1;
+          return HttpResponse.json({ message: 'not found' }, { status: 404 });
+        }),
+        http.get(PROACTIVE + '/templates', () => {
+          listGets += 1;
+          return HttpResponse.json([createTemplate({ id: 9, name: '이미 지워진 양식', builtin: false })]);
+        }),
+      ],
+    });
+    // 목록 탭을 거쳐 들어온 상황 — 목록 캐시에 지워진 양식 행이 남아 있다
+    view.queryClient.setQueryData(['proactive', 'templates'], [createTemplate({ id: 9, name: '이미 지워진 양식', builtin: false })]);
+
+    await findToast('리포트 양식을 찾을 수 없습니다.');
+
+    // 목록 캐시가 낡았다고 표시되거나(비활성) 즉시 다시 받았다(활성) — 둘 중 하나여야 돌아간 목록이 지워진 행을 그리지 않는다
+    await waitFor(() => {
+      const state = view.queryClient.getQueryState(['proactive', 'templates']);
+      expect(state?.isInvalidated === true || listGets >= 2).toBe(true);
+    });
+    // 단건 조회는 재시도 없이 한 번뿐이다
+    expect(singleGets).toBe(1);
+  });
+});
