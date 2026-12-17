@@ -34,8 +34,9 @@ final class MysqlCatalog {
    *     그대로)
    * @param maxLength VARCHAR 길이(그 밖은 null)
    * @param nullable NULL 허용 여부
+   * @param scale DECIMAL 컬럼의 소수 자릿수(그 밖은 null) — upsert 키를 DB 가 저장하는 자릿수로 맞출 때 쓴다
    */
-  record ColumnInfo(String logicalType, Integer maxLength, boolean nullable) {}
+  record ColumnInfo(String logicalType, Integer maxLength, boolean nullable, Integer scale) {}
 
   /** 카탈로그 컬럼 한 행 — 어느 테이블의 어느 컬럼인지와 그 정보. */
   private record ColumnRow(String table, String column, ColumnInfo info) {}
@@ -77,7 +78,8 @@ final class MysqlCatalog {
     List<ColumnRow> out = new ArrayList<>();
     try (PreparedStatement ps =
         c.prepareStatement(
-            "SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH, IS_NULLABLE"
+            "SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH, IS_NULLABLE,"
+                + " NUMERIC_SCALE"
                 + " FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND "
                 + where
                 + " ORDER BY ORDINAL_POSITION")) {
@@ -90,6 +92,8 @@ final class MysqlCatalog {
           String dataType = rs.getString(3).toLowerCase(Locale.ROOT);
           long length = rs.getLong(4);
           Integer maxLength = rs.wasNull() ? null : (int) Math.min(length, Integer.MAX_VALUE);
+          int scaleValue = rs.getInt(6);
+          Integer scale = rs.wasNull() || !"decimal".equals(dataType) ? null : scaleValue;
           out.add(
               new ColumnRow(
                   rs.getString(1),
@@ -97,7 +101,8 @@ final class MysqlCatalog {
                   new ColumnInfo(
                       logicalType(dataType),
                       "varchar".equals(dataType) ? maxLength : null,
-                      "YES".equalsIgnoreCase(rs.getString(5)))));
+                      "YES".equalsIgnoreCase(rs.getString(5)),
+                      scale)));
         }
       }
     }

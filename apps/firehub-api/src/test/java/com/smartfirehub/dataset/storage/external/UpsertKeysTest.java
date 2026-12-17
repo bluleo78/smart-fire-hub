@@ -54,9 +54,11 @@ class UpsertKeysTest {
 
     assertThat(a).isEqualTo(b).isEqualTo(c);
     assertThat(UpsertKeys.normalize(new BigDecimal("0.000"))).isEqualTo(BigDecimal.ZERO);
-    List<UpsertKeys.KeyKind> plain = UpsertKeys.plain(List.of("k"));
-    assertThat(UpsertKeys.keyOf(row("k", 1), List.of("k"), plain))
-        .isEqualTo(UpsertKeys.keyOf(row("k", 1.0d), List.of("k"), plain));
+    List<String> pk = List.of("k");
+    List<UpsertKeys.KeyKind> plain = UpsertKeys.plain(pk);
+    List<Integer> scales = UpsertKeys.defaultScales(pk);
+    assertThat(UpsertKeys.keyOf(row("k", 1), pk, plain, scales))
+        .isEqualTo(UpsertKeys.keyOf(row("k", 1.0d), pk, plain, scales));
   }
 
   @Test
@@ -118,6 +120,102 @@ class UpsertKeysTest {
     assertThat(UpsertKeys.normalize("1.2345675", KeyKind.DECIMAL))
         .isEqualTo(new BigDecimal("1.234568"));
     assertThat(UpsertKeys.normalize("abc", KeyKind.DECIMAL)).isEqualTo("abc");
+  }
+
+  @Test
+  void DECIMAL_컬럼은_주어진_스케일로_HALF_UP_반올림한다() {
+    // decimal(10,2) 컬럼은 1.005 를 1.01 로 저장한다(실제 MySQL 8.4 확인) — 스케일 6 으로 맞추면 읽은 키 1.01 과 어긋난다.
+    assertThat(UpsertKeys.normalize("1.005", KeyKind.DECIMAL, 2)).isEqualTo(new BigDecimal("1.01"));
+    assertThat(UpsertKeys.normalize(1.005d, KeyKind.DECIMAL, 2)).isEqualTo(new BigDecimal("1.01"));
+    assertThat(UpsertKeys.normalize("1.0049996", KeyKind.DECIMAL, 2))
+        .isEqualTo(new BigDecimal("1.00"));
+    assertThat(UpsertKeys.normalize("-1.005", KeyKind.DECIMAL, 2))
+        .isEqualTo(new BigDecimal("-1.01"));
+    assertThat(UpsertKeys.normalize("2.5", KeyKind.DECIMAL, 0)).isEqualTo(new BigDecimal("3"));
+    // 스케일을 안 주면 플랫폼이 만드는 DECIMAL(19,6) 과 같다.
+    assertThat(UpsertKeys.normalize("1.005", KeyKind.DECIMAL)).isEqualTo(new BigDecimal("1.005000"));
+  }
+
+  @Test
+  void 키_목록은_컬럼마다_스케일을_따로_쓴다() {
+    List<String> pk = List.of("a", "b");
+    List<KeyKind> kinds = List.of(KeyKind.DECIMAL, KeyKind.DECIMAL);
+    List<Integer> scales = List.of(2, 4);
+
+    assertThat(UpsertKeys.keyOf(row("a", "1.005", "b", "1.00005"), pk, kinds, scales))
+        .containsExactly(new BigDecimal("1.01"), new BigDecimal("1.0001"));
+    assertThat(
+            UpsertKeys.dedupeLastWins(
+                List.of(row("a", "1.005", "b", 1), row("a", "1.0049996", "b", 1)),
+                pk,
+                kinds,
+                scales))
+        .hasSize(2);
+    assertThat(
+            UpsertKeys.probe(
+                    List.of(row("a", "1.005", "b", 1), row("a", "1.01", "b", 1)),
+                    pk,
+                    kinds,
+                    scales)
+                .wanted())
+        .containsExactly(List.of(new BigDecimal("1.01"), new BigDecimal("1.0000")));
+  }
+
+  @Test
+  void 불리언_컬럼의_0_1_밖_값은_MySQL_저장값처럼_정수로_반올림한다() {
+    // TINYINT(1) 에 2·-1 은 그대로 저장되고 0.4 는 0, 0.5 는 1, -0.5 는 -1 로 저장된다(실제 MySQL 8.4 확인).
+    assertThat(UpsertKeys.normalize(2, KeyKind.BOOLEAN))
+        .isEqualTo(UpsertKeys.normalize(2L, KeyKind.INTEGER))
+        .isEqualTo(UpsertKeys.normalize("2", KeyKind.BOOLEAN))
+        .isEqualTo(UpsertKeys.normalize(2.0d, KeyKind.BOOLEAN));
+    assertThat(UpsertKeys.normalize(-1, KeyKind.BOOLEAN))
+        .isEqualTo(UpsertKeys.normalize(-1L, KeyKind.INTEGER));
+    assertThat(UpsertKeys.normalize(0.4d, KeyKind.BOOLEAN)).isEqualTo(BigDecimal.ZERO);
+    assertThat(UpsertKeys.normalize("0.5", KeyKind.BOOLEAN)).isEqualTo(BigDecimal.ONE);
+    assertThat(UpsertKeys.normalize(-0.5d, KeyKind.BOOLEAN)).isEqualTo(new BigDecimal("-1"));
+    assertThat(UpsertKeys.normalize(2, KeyKind.BOOLEAN)).isNotEqualTo(BigDecimal.ONE);
+  }
+
+  @Test
+  void 정수_컬럼은_숫자_모양_문자열과_숫자를_같은_키로_맞춘다() {
+    Object expected = UpsertKeys.normalize(100L, KeyKind.INTEGER);
+    assertThat(UpsertKeys.normalize("100", KeyKind.INTEGER)).isEqualTo(expected);
+    assertThat(UpsertKeys.normalize(" 100 ", KeyKind.INTEGER)).isEqualTo(expected);
+    assertThat(UpsertKeys.normalize(100, KeyKind.INTEGER)).isEqualTo(expected);
+    assertThat(UpsertKeys.normalize(new BigDecimal("100.00"), KeyKind.INTEGER)).isEqualTo(expected);
+    assertThat(UpsertKeys.normalize(100.0d, KeyKind.INTEGER)).isEqualTo(expected);
+    assertThat(UpsertKeys.normalize("1E+2", KeyKind.INTEGER)).isEqualTo(expected);
+    assertThat(UpsertKeys.normalize("0", KeyKind.INTEGER)).isEqualTo(BigDecimal.ZERO);
+    // DB 가 소수를 정수 컬럼에 넣을 때처럼 0 에서 먼 쪽으로 반올림한다.
+    assertThat(UpsertKeys.normalize("100.5", KeyKind.INTEGER))
+        .isEqualTo(UpsertKeys.normalize(101L, KeyKind.INTEGER));
+    assertThat(UpsertKeys.normalize("-100.5", KeyKind.INTEGER))
+        .isEqualTo(UpsertKeys.normalize(-101L, KeyKind.INTEGER));
+    assertThat(UpsertKeys.normalize("abc", KeyKind.INTEGER)).isEqualTo("abc");
+    assertThat(UpsertKeys.normalize(null, KeyKind.INTEGER)).isNull();
+  }
+
+  @Test
+  void 불리언_컬럼은_true_false_와_문자열_숫자를_1_0_으로_맞춘다() {
+    Object one = UpsertKeys.normalize(1, KeyKind.BOOLEAN);
+    Object zero = UpsertKeys.normalize(0, KeyKind.BOOLEAN);
+    assertThat(UpsertKeys.normalize(true, KeyKind.BOOLEAN)).isEqualTo(one);
+    assertThat(UpsertKeys.normalize("true", KeyKind.BOOLEAN)).isEqualTo(one);
+    assertThat(UpsertKeys.normalize(" TRUE ", KeyKind.BOOLEAN)).isEqualTo(one);
+    assertThat(UpsertKeys.normalize("1", KeyKind.BOOLEAN)).isEqualTo(one);
+    assertThat(UpsertKeys.normalize(1L, KeyKind.BOOLEAN)).isEqualTo(one);
+    assertThat(UpsertKeys.normalize(false, KeyKind.BOOLEAN)).isEqualTo(zero);
+    assertThat(UpsertKeys.normalize("False", KeyKind.BOOLEAN)).isEqualTo(zero);
+    assertThat(UpsertKeys.normalize("0", KeyKind.BOOLEAN)).isEqualTo(zero);
+    assertThat(UpsertKeys.normalize("maybe", KeyKind.BOOLEAN)).isEqualTo("maybe");
+    assertThat(UpsertKeys.normalize(null, KeyKind.BOOLEAN)).isNull();
+  }
+
+  @Test
+  void PLAIN_은_숫자_모양_문자열을_접지_않는다() {
+    // Tibero 는 PLAIN 만 쓴다 — 문자열 "100" 은 그대로 둔다(동작 불변).
+    assertThat(UpsertKeys.normalize("100", KeyKind.PLAIN)).isEqualTo("100");
+    assertThat(UpsertKeys.normalize("true", KeyKind.PLAIN)).isEqualTo("true");
   }
 
   @Test
