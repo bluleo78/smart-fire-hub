@@ -128,7 +128,8 @@ function DialogContent({
   // 첫 탭 대상이 긴 본문 아래(폴드 밖)에 있으면 스크롤 없이 초점만 화면 밖에 머물러 키보드 사용자가 현재 위치를 잃는다.
   // 그래서 훅(트리거 캡처·소비자 handler)을 먼저 돌린 뒤, 다음 프레임에 초점이 화면 밖이면 대화상자 자체로 옮긴다
   // (대화상자는 tabIndex -1 이라 초점을 받을 수 있고, preventScroll 로 스크롤은 건드리지 않는다).
-  // Content 가 스크롤하지 않으면 초점 요소가 영역 밖일 수 없으므로(전부 보인다) 측정 자체를 건너뛴다.
+  // Content 가 스크롤하지 않으면 초점 요소가 영역 밖일 수 없으므로(전부 보인다) 보정할 일이 없다 — 그 확인(scrollHeight)도 rAF 안에서 한다.
+  // 클릭 처리 안에서 읽으면 강제 레이아웃이 일어나므로 동기로 읽지 않는다(WD-1593, 4x 장기 작업).
   // 내부 autoFocus 창(#337)은 onOpenAutoFocus 가 오지 않아 이 보정을 타지 않는다 — 기존 동작 그대로다.
   // (focusRestore 가 매 렌더 새 객체라 useCallback 은 효과가 없어 일반 함수로 둔다.)
   const handleOpenAutoFocus = (event: Event) => {
@@ -142,10 +143,11 @@ function DialogContent({
         : event.target instanceof HTMLElement
           ? event.target
           : null
-    if (!content || !isScrollable(content)) return
+    if (!content) return
     requestAnimationFrame(() => {
       const active = document.activeElement
       if (!content.isConnected || !active || active === content || !content.contains(active)) return
+      if (!isScrollable(content)) return
       if (isOutsideScrollport(active, content)) content.focus({ preventScroll: true })
     })
   }
@@ -154,7 +156,8 @@ function DialogContent({
   // 브라우저가 그 칸을 스크롤포트 맨 위에 맞추는데 거기에 헤더가 있어 초점 요소가 가려진다(WCAG 2.4.11).
   // 헤더 높이는 대화상자마다 달라 고정 scroll-padding 으로 못 맞추므로, 초점이 들어온 뒤 실제 겹침을 재서 그만큼(+여유) 위로 되돌린다.
   // 브라우저의 초점 스크롤이 이 이벤트 뒤에 일어날 수 있어 다음 프레임에 잰다.
-  // 헤더 자신(과 그 안 요소)·닫기 X 는 가려지지 않으므로 프레임을 예약하기 전에 동기로 걸러 내고, 스크롤이 없으면 가려질 일도 없어 예약하지 않는다.
+  // 헤더 자신(과 그 안 요소)·닫기 X 는 가려지지 않으므로 프레임을 예약하기 전에 동기로 걸러 낸다. 스크롤이 없으면 가려질 일도 없는데, 그 확인(scrollHeight)은 rAF 안에서 한다 —
+  // 초점 이벤트 처리 안의 강제 레이아웃을 없앤다(WD-1593, 4x 장기 작업).
   // 안쪽 스크롤 영역에 잘려 안 보이는 요소는 보정하지 않는다 — 그 요소의 자리는 안쪽 영역의 스크롤이 정하므로, 헤더와 겹쳐 보여도 바깥을 움직이면 엉뚱하게 튄다(WD-1120 리뷰 후속).
   // 안쪽 영역 안에서 보이는 요소는 그대로 보정한다 — 안쪽 영역 윗부분이 헤더 밑에 깔리면 그 요소도 가려지기 때문이다.
   const handleFocusCapture = (event: React.FocusEvent<HTMLDivElement>) => {
@@ -165,9 +168,8 @@ function DialogContent({
     if (target.closest(CLOSE_SELECTOR)) return
     const header = content.querySelector<HTMLElement>(HEADER_SELECTOR)
     if (!header || header.contains(target)) return
-    if (!isScrollable(content)) return
     requestAnimationFrame(() => {
-      if (!content.isConnected || !content.contains(target) || getComputedStyle(header).position !== "sticky") return
+      if (!content.isConnected || !content.contains(target) || !isScrollable(content) || getComputedStyle(header).position !== "sticky") return
       const overlap = header.getBoundingClientRect().bottom - target.getBoundingClientRect().top
       // 조상 훑기(getComputedStyle)는 겹칠 때만 — 대부분의 초점 이동은 겹치지 않는다.
       if (overlap > 0 && !isClippedByInnerScroller(target, content)) content.scrollTop -= overlap + FOCUS_SCROLL_MARGIN_PX

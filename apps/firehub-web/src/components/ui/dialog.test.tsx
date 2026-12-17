@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { Dialog, DialogContent, DialogTitle } from './dialog';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from './dialog';
 
 /**
  * 공용 DialogContent 구조 단위 테스트(WD-1120).
@@ -152,6 +152,122 @@ describe('DialogContent — 열 때 화면 밖 초점 보정 (WD-1120)', () => {
   it('onOpenAutoFocus 에서 preventDefault 하면 손대지 않는다', async () => {
     await openWith(500, (e) => e.preventDefault());
     expect(document.activeElement).not.toBe(document.querySelector('[data-slot="dialog-content"]'));
+  });
+});
+
+/**
+ * 열기·초점 핸들러의 동기 레이아웃 읽기 없음(WD-1593).
+ * 클릭이 대화상자를 여는 같은 작업 안에서 scrollHeight 를 읽으면 브라우저가 레이아웃을 강제로 계산한다(4x 장기 작업).
+ * 그래서 스크롤 여부 확인을 requestAnimationFrame 안으로 미뤘다 — rAF 를 모아 두기만 하고 실행 전 getter 호출 수를 센다.
+ */
+describe('DialogContent — 열기·초점 핸들러의 동기 레이아웃 읽기 없음 (WD-1593)', () => {
+  let rafCallbacks: FrameRequestCallback[] = [];
+  let scrollHeightGetter: ReturnType<typeof vi.spyOn>;
+  let rafSpy: ReturnType<typeof vi.spyOn>;
+
+  /** 모아 둔 rAF 콜백을 한꺼번에 실행한다(실행 중 새로 예약된 것은 다음 호출로 남긴다). */
+  async function flushFrames() {
+    const pending = rafCallbacks;
+    rafCallbacks = [];
+    await act(async () => {
+      pending.forEach((cb) => cb(0));
+    });
+  }
+
+  /** scrollHeight·clientHeight·박스를 흉내 낸다. 본문 요소는 모두 buttonTop 에 있다고 본다(대화상자 박스는 0~100). */
+  function mockLayout(scrollHeight: number, buttonTop: number) {
+    scrollHeightGetter = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(scrollHeight);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(100);
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const isContent = this.getAttribute('data-slot') === 'dialog-content';
+      const top = isContent ? 0 : buttonTop;
+      const height = isContent ? 100 : 20;
+      return { top, bottom: top + height, left: 0, right: 10, width: 10, height, x: 0, y: top, toJSON: () => ({}) } as DOMRect;
+    });
+  }
+
+  beforeEach(() => {
+    rafCallbacks = [];
+    rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+  });
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it('열 때 onOpenAutoFocus 가 동기로 scrollHeight 를 읽지 않는다', async () => {
+    mockLayout(500, 500);
+    render(
+      <Dialog open>
+        <DialogContent showCloseButton={false} aria-describedby={undefined}>
+          <DialogTitle>제목</DialogTitle>
+          <button type="button">본문 버튼</button>
+        </DialogContent>
+      </Dialog>,
+    );
+    // rAF 콜백을 실행하기 전에는 레이아웃을 읽지 않는다.
+    expect(scrollHeightGetter).not.toHaveBeenCalled();
+    await flushFrames();
+    // 실행한 뒤에는 기존 WD-1120 보정이 그대로 일어난다 — 첫 탭 대상이 영역 밖이면 대화상자 자체에 초점.
+    expect(document.activeElement).toBe(document.querySelector('[data-slot="dialog-content"]'));
+  });
+
+  it('스크롤이 없으면(scrollHeight 100 = clientHeight 100) rAF 뒤에도 초점을 옮기지 않는다', async () => {
+    mockLayout(100, 500);
+    render(
+      <Dialog open>
+        <DialogContent showCloseButton={false} aria-describedby={undefined}>
+          <DialogTitle>제목</DialogTitle>
+          <button type="button">본문 버튼</button>
+        </DialogContent>
+      </Dialog>,
+    );
+    await flushFrames();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: '본문 버튼' }));
+  });
+
+  it('본문 요소에 초점이 들어올 때 onFocusCapture 가 동기로 scrollHeight 를 읽지 않는다', async () => {
+    mockLayout(500, 10);
+    render(
+      <Dialog open>
+        <DialogContent showCloseButton={false} aria-describedby={undefined}>
+          <DialogHeader>
+            <DialogTitle>제목</DialogTitle>
+          </DialogHeader>
+          <input aria-label="첫째" />
+          <input aria-label="둘째" />
+        </DialogContent>
+      </Dialog>,
+    );
+    // 열기 때 예약분을 먼저 비우고, 호출 수를 0 으로 되돌려 이후 동기 읽기만 센다.
+    await flushFrames();
+    scrollHeightGetter.mockClear();
+    const framesBefore = rafSpy.mock.calls.length;
+    act(() => screen.getByLabelText('둘째').focus());
+    expect(rafSpy.mock.calls.length).toBe(framesBefore + 1);
+    expect(scrollHeightGetter).not.toHaveBeenCalled();
+    await flushFrames();
+    // 프레임 안에서는 스크롤 여부를 확인한다.
+    expect(scrollHeightGetter).toHaveBeenCalled();
+  });
+
+  it('헤더·닫기 X 로 들어온 초점은 rAF 를 예약하지 않는다', async () => {
+    mockLayout(500, 10);
+    render(
+      <Dialog open>
+        <DialogContent aria-describedby={undefined}>
+          <DialogHeader>
+            <DialogTitle>제목</DialogTitle>
+          </DialogHeader>
+          <input aria-label="첫째" />
+        </DialogContent>
+      </Dialog>,
+    );
+    await flushFrames();
+    const framesBefore = rafSpy.mock.calls.length;
+    act(() => screen.getByRole('button', { name: '닫기' }).focus());
+    expect(rafSpy.mock.calls.length).toBe(framesBefore);
   });
 });
 
