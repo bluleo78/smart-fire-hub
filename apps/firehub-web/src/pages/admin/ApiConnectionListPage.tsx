@@ -1,5 +1,5 @@
 import { CheckCircle2, Plug, Plus, XCircle } from 'lucide-react';
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { startTransition, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 
@@ -274,6 +274,20 @@ export default function ApiConnectionListPage() {
     setErrors((prev) => withoutKeys(prev, ...AUTH_FIELD_KEYS));
   };
 
+  /**
+   * 대화상자 열림 상태 변경 — 열기는 전환(startTransition)으로 미뤄 클릭 처리 안에서 대화상자가 동기 커밋되지 않게 하고(WD-1593),
+   * 닫기는 입력 폼 초기화(resetForm)가 즉시 반영돼야 다시 열었을 때 이전 입력이 비치지 않아 동기로 처리한다.
+   * 머리말 트리거(Radix onOpenChange)·빈 상태 버튼이 같은 경로를 쓴다.
+   */
+  const handleDialogOpenChange = (open: boolean) => {
+    if (open) {
+      startTransition(() => setDialogOpen(true));
+      return;
+    }
+    setDialogOpen(false);
+    resetForm();
+  };
+
   const resetForm = () => {
     setName('');
     setDescription('');
@@ -506,7 +520,7 @@ export default function ApiConnectionListPage() {
               {refreshAllMutation.isPending || isRefreshJobActive ? '갱신 중...' : '전체 갱신'}
             </Button>
 
-            <Dialog open={dialogOpen} onOpenChange={(open) => { setDialogOpen(open); if (!open) resetForm(); }}>
+            <Dialog open={dialogOpen} onOpenChange={handleDialogOpenChange}>
               <DialogTrigger asChild>
                 <Button>
                   <Plus className="h-4 w-4" />
@@ -826,7 +840,7 @@ export default function ApiConnectionListPage() {
                 // 검색 결과 0건(searchKeyword)에서는 TableEmptyRow 가 이 버튼을 그리지 않고 검색 초기화 안내만 보인다.
                 emptyAction={
                   canWrite ? (
-                    <Button size="sm" variant="outline" onClick={() => setDialogOpen(true)}>
+                    <Button size="sm" variant="outline" onClick={() => handleDialogOpenChange(true)}>
                       <Plus className="h-4 w-4" />
                       새 API 연결 만들기
                     </Button>

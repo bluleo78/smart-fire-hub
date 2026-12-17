@@ -7,8 +7,9 @@
  */
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { delay, http, HttpResponse } from 'msw';
+import { startTransition } from 'react';
 import { Route, Routes, useLocation } from 'react-router-dom';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { offlineListMessage } from '@/hooks/useOnlineStatus';
 import { API_BASE_URL_PLACEHOLDER } from '@/lib/api-connection-form';
@@ -53,6 +54,15 @@ vi.mock('@/lib/e2e-render-count', async () => {
     },
   };
 });
+
+/**
+ * 열기 전환 감시(WD-1593) — startTransition 을 동작은 그대로(콜백 즉시 실행) 호출 기록만 남기는 spy 로 바꾼다.
+ * 페이지가 「새 연결」 열기를 전환 안에서 하는지 단언하려는 것이며, 다른 시험의 동작에는 영향이 없다.
+ */
+vi.mock('react', async (orig) => ({
+  ...(await orig<typeof import('react')>()),
+  startTransition: vi.fn((cb: () => void) => cb()),
+}));
 
 /** 늦게 끝나는 렌더가 측정 구간에 섞이지 않게 한 박자 기다린다 */
 const settleRender = () => act(async () => { await sleep(80); });
@@ -1582,5 +1592,42 @@ describe('API 연결 생성 대화상자 — 설명 길이 상한 (WD-520)', () 
     const dialog = await openCreateDialog(user);
     expect(within(dialog).getByText('새 API 연결')).toBeInTheDocument();
     await expectCappedAt(user, within(dialog).getByLabelText('설명 (선택)'));
+  });
+});
+
+describe('API 연결 목록 — 열기는 전환으로 (WD-1593)', () => {
+  beforeEach(() => {
+    vi.mocked(startTransition).mockClear();
+  });
+
+  it('머리말 「새 연결」은 startTransition 안에서 연다', async () => {
+    const { user } = renderList();
+
+    const dialog = await openCreateDialog(user);
+
+    expect(dialog).toBeInTheDocument();
+    expect(startTransition).toHaveBeenCalled();
+  });
+
+  it('빈 상태 「새 API 연결 만들기」도 startTransition 안에서 연다', async () => {
+    const { user } = renderList([listHandler([])]);
+
+    await user.click(await screen.findByRole('button', { name: '새 API 연결 만들기' }));
+
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(startTransition).toHaveBeenCalled();
+  });
+
+  it('닫았다 다시 열면 입력이 비어 있다', async () => {
+    const { user } = renderList();
+
+    await openCreateDialog(user);
+    await fill(user, nameInput(), '임시 이름');
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    await openCreateDialog(user);
+
+    expect(nameInput()).toHaveValue('');
   });
 });
