@@ -10,14 +10,17 @@
  * 누르면 검색어·쪽이 풀리며 성공 응답으로 다시 조회해 행이 보인다.
  */
 import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { CHART_LIST_POLL_MS } from '@/hooks/queries/useAnalytics';
 import { renderScreen } from '@/test/renderScreen';
 import { expectSelectedTabControlsPanel } from '@/test/screenAssertions';
 
 import { createChartListItem, createDeleteImpact } from '../../../e2e/factories/analytics.factory';
 import { createPageResponse } from '../../../e2e/fixtures/api-mock';
+import { advance, fakeIntervals } from '../pipeline/pipelineTest.test-helpers';
 import {
   API,
   captureRequests,
@@ -511,5 +514,138 @@ describe('차트 목록 — 탭 aria-controls (WD-514)', () => {
     await user.click(screen.getByRole('tab', { name: '공유됨' }));
     expectSelectedTabControlsPanel(screen.getByRole('tab', { name: '공유됨' }));
     expect(within(screen.getByRole('tabpanel')).getByRole('table', { name: '차트 목록' })).toBeInTheDocument();
+  });
+});
+
+/**
+ * 차트 목록 — 다른 세션 변경 반영 (WD-1603): 목록을 연 채 다른 세션이 차트를 만들거나 지우면 60초 안팎에 행이 따라와야 한다.
+ * 판정(「테스트 종류 판정」WD-1429): 캐시 갱신 → vitest. setInterval 만 가짜로 바꿔 주기를 앞당긴다.
+ */
+describe('차트 목록 — 다른 세션 변경 반영 (WD-1603)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('60초 뒤 다른 세션이 지운 차트 행은 사라지고 새로 만든 차트 행이 보인다', async () => {
+    fakeIntervals();
+    let items = [createChartListItem({ id: 1, name: '옛 차트' })];
+    renderList([http.get(`${API}/analytics/charts`, () => HttpResponse.json(createPageResponse(items)))]);
+    expect(await screen.findByRole('row', { name: /옛 차트/ })).toBeInTheDocument();
+
+    // 다른 세션이 옛 차트를 지우고 새 차트를 만든 상황 — 응답만 바꾸고 주기를 한 번 진행한다
+    items = [createChartListItem({ id: 2, name: '새 차트' })];
+    await advance(CHART_LIST_POLL_MS);
+
+    // 「새 차트」 는 머리말 버튼 이름과 같아 텍스트가 아니라 행으로 찾는다
+    // 가짜 setInterval 아래라 testing-library waitFor/findBy 대신 vi.waitFor 로 기다린다(pipelineTest.test-helpers 주석)
+    await vi.waitFor(() => expect(screen.getByRole('row', { name: /새 차트/ })).toBeInTheDocument(), { timeout: 5000 });
+    expect(screen.queryByRole('row', { name: /옛 차트/ })).not.toBeInTheDocument();
+  });
+
+  it('2쪽을 보던 중 다른 세션의 삭제로 총 쪽 수가 1로 줄면 1쪽 행이 보인다', async () => {
+    fakeIntervals();
+    let total = 11;
+    renderList([
+      http.get(`${API}/analytics/charts`, ({ request }) => {
+        const page = Number(new URL(request.url).searchParams.get('page') ?? 0);
+        const all = Array.from({ length: total }, (_, k) => createChartListItem({ id: k + 1, name: `목록 차트 ${k + 1}` }));
+        const content = all.slice(page * 10, page * 10 + 10);
+        return HttpResponse.json(createPageResponse(content, { page, totalElements: total }));
+      }),
+    ]);
+    const user = userEvent.setup();
+    await screen.findByRole('row', { name: /목록 차트 1\b/ });
+    await user.click(screen.getByRole('button', { name: '다음 페이지' }));
+    await screen.findByRole('row', { name: /목록 차트 11/ });
+
+    // 다른 세션이 지워 1쪽이 꽉 찬 10건만 남았다 — 2쪽은 범위 밖이 된다
+    total = 10;
+    await advance(CHART_LIST_POLL_MS);
+
+    await vi.waitFor(() => expect(screen.getByRole('row', { name: /목록 차트 1\b/ })).toBeInTheDocument(), { timeout: 5000 });
+    expect(screen.queryByText('차트가 없습니다.')).not.toBeInTheDocument();
+  });
+
+  it('쪽 이동 때 옛 캐시의 작은 totalPages 가 있어도 새 응답이 그 쪽을 주면 그 쪽에 머문다', async () => {
+    fakeIntervals();
+    let total = 21;
+    const { queryClient } = renderList([
+      http.get(`${API}/analytics/charts`, ({ request }) => {
+        const page = Number(new URL(request.url).searchParams.get('page') ?? 0);
+        const all = Array.from({ length: total }, (_, k) => createChartListItem({ id: k + 1, name: `목록 차트 ${k + 1}` }));
+        const content = all.slice(page * 10, page * 10 + 10);
+        return HttpResponse.json(createPageResponse(content, { page, totalElements: total }));
+      }),
+    ]);
+    // 테스트 기본 staleTime(30초)이면 옛 캐시가 신선해 재요청이 없다 — 운영 기본(0)처럼 쪽 이동 때 재요청하게 한다
+    queryClient.setDefaultOptions({ queries: { retry: false, staleTime: 0, refetchOnWindowFocus: false } });
+    const user = userEvent.setup();
+    await screen.findByRole('row', { name: /목록 차트 1\b/ });
+    await user.click(screen.getByRole('button', { name: '다음 페이지' }));
+    await screen.findByRole('row', { name: /목록 차트 11/ });
+    await user.click(screen.getByRole('button', { name: '다음 페이지' }));
+    await screen.findByRole('row', { name: /목록 차트 21/ });
+
+    // 다른 세션이 지워 총 20건(2쪽) — 3쪽 쿼리가 빈 content·totalPages 2 로 캐시되고 2쪽으로 보정된다
+    total = 20;
+    await advance(CHART_LIST_POLL_MS);
+    await vi.waitFor(() => expect(screen.getByRole('row', { name: /목록 차트 11/ })).toBeInTheDocument(), { timeout: 5000 });
+
+    // 다른 세션이 다시 추가해 3쪽이 생겼다 — 「다음」 으로 3쪽에 가면 옛 캐시(totalPages 2)가 아니라 새 응답을 따라야 한다
+    total = 21;
+    await advance(CHART_LIST_POLL_MS);
+    await vi.waitFor(() => expect(screen.getByRole('button', { name: '다음 페이지' })).toBeEnabled(), { timeout: 5000 });
+    await user.click(screen.getByRole('button', { name: '다음 페이지' }));
+    await vi.waitFor(() => expect(screen.getByRole('row', { name: /목록 차트 21/ })).toBeInTheDocument(), { timeout: 5000 });
+  });
+
+  it('삭제 확인창이 열려 있는 동안은 폴링이 멈춰 목록 GET 이 늘지 않고 창이 그대로 열려 있다', async () => {
+    fakeIntervals();
+    let gets = 0;
+    renderList([
+      http.get(`${API}/analytics/charts`, () => {
+        gets += 1;
+        return HttpResponse.json(createPageResponse([createChartListItem({ id: 1, name: '옛 차트' })]));
+      }),
+      deleteImpactHandler(),
+    ]);
+    const user = userEvent.setup();
+    await screen.findByRole('row', { name: /옛 차트/ });
+    await user.click(screen.getByRole('button', { name: '삭제' }));
+    await screen.findByRole('alertdialog');
+    const before = gets;
+
+    await advance(CHART_LIST_POLL_MS);
+    await advance(CHART_LIST_POLL_MS);
+
+    expect(gets).toBe(before);
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+  });
+
+  it('확인창이 열린 채 그 행이 목록에서 사라져도(창이 닫힘 알림 없이 언마운트) 폴링이 다시 돈다', async () => {
+    fakeIntervals();
+    let gets = 0;
+    let items = [createChartListItem({ id: 1, name: '옛 차트' })];
+    const { queryClient } = renderList([
+      http.get(`${API}/analytics/charts`, () => {
+        gets += 1;
+        return HttpResponse.json(createPageResponse(items));
+      }),
+      deleteImpactHandler(),
+    ]);
+    const user = userEvent.setup();
+    await screen.findByRole('row', { name: /옛 차트/ });
+    await user.click(screen.getByRole('button', { name: '삭제' }));
+    await screen.findByRole('alertdialog');
+
+    // 창이 열린 채 같은 탭의 다른 변경이 목록을 무효화했고, 그 행은 이미 목록에서 빠졌다 — 행과 함께 창이 언마운트된다
+    items = [createChartListItem({ id: 2, name: '새 차트' })];
+    await queryClient.invalidateQueries({ queryKey: ['analytics'] });
+    await vi.waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument(), { timeout: 5000 });
+    const before = gets;
+
+    // 폴링이 멈춘 채 남지 않았다면 주기가 지나면 목록 GET 이 다시 나간다
+    await advance(CHART_LIST_POLL_MS);
+    await vi.waitFor(() => expect(gets).toBeGreaterThan(before), { timeout: 5000 });
   });
 });

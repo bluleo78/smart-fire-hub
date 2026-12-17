@@ -212,17 +212,31 @@ export function hasFolder(folder: string | null | undefined): folder is string {
 /** 차트 목록 쿼리 키 접두 — 목록 접두 규칙은 useInvalidateListsOnEntryNotFound 참고 */
 export const CHART_LIST_KEY = ['analytics', 'charts', 'list'] as const;
 
-export function useCharts(params: {
-  search?: string;
-  savedQueryId?: number;
-  sharedOnly?: boolean;
-  mineOnly?: boolean;
-  page?: number;
-  size?: number;
-}) {
+/** 차트 목록 화면이 다른 세션의 생성·삭제를 반영하려고 목록을 다시 부르는 주기(ms) — WD-1603 */
+export const CHART_LIST_POLL_MS = 60_000;
+
+/**
+ * 차트 목록 조회.
+ *
+ * options.refetchInterval(ms) 을 주면 그 주기로 목록을 다시 불러온다 — 차트 목록 화면처럼 오래 열어 두는 곳이
+ * 다른 세션의 생성·삭제를 반영하게 하려는 것(WD-1603). 주지 않으면 폴링하지 않아 다른 호출처는 그대로다.
+ * 옵션은 조회 결과를 바꾸지 않으므로 쿼리 키에 넣지 않는다(키가 같아야 CHART_LIST_KEY 무효화가 계속 걸린다).
+ */
+export function useCharts(
+  params: {
+    search?: string;
+    savedQueryId?: number;
+    sharedOnly?: boolean;
+    mineOnly?: boolean;
+    page?: number;
+    size?: number;
+  },
+  options?: { refetchInterval?: number | false },
+) {
   return useQuery({
     queryKey: [...CHART_LIST_KEY, params],
     queryFn: () => analyticsApi.listCharts(params).then((r) => r.data),
+    refetchInterval: options?.refetchInterval,
     // WD-982: 쪽만 바뀐 조회는 이전 쪽 data 를 이동 중 유지한다— 페이지네이션·초점이 사라지지 않게
     placeholderData: keepPreviousWhenOnlyPageChanged(params),
   });

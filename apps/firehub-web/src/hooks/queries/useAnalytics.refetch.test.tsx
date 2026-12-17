@@ -21,17 +21,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const getChartDataMock = vi.fn();
 const listDashboardsMock = vi.fn();
 const listQueriesMock = vi.fn();
+const listChartsMock = vi.fn();
 vi.mock('../../api/analytics', () => ({
   analyticsApi: {
     getChartData: (...args: unknown[]) => getChartDataMock(...args),
     listDashboards: (...args: unknown[]) => listDashboardsMock(...args),
     listQueries: (...args: unknown[]) => listQueriesMock(...args),
+    listCharts: (...args: unknown[]) => listChartsMock(...args),
   },
 }));
 
 import {
   SAVED_QUERY_LIST_POLL_MS,
   useChartData,
+  useCharts,
   useDashboards,
   useSavedQueries,
 } from './useAnalytics';
@@ -173,6 +176,60 @@ describe('useSavedQueries 선택 폴링 옵션 (WD-1602)', () => {
       await vi.advanceTimersByTimeAsync(180_000);
     });
     expect(listQueriesMock).toHaveBeenCalledTimes(1);
+    client.clear();
+  });
+});
+
+/** WD-1603: 차트 목록도 옵션을 준 호출처(차트 목록 화면)만 폴링하고, 옵션 없는 호출처는 폴링하지 않는지 검증한다. */
+describe('useCharts — 선택 폴링 (WD-1603)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    listChartsMock.mockReset();
+    listChartsMock.mockResolvedValue({
+      data: { content: [], totalElements: 0, page: 0, size: 10, totalPages: 0 },
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function setup(options?: { refetchInterval?: number }) {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    renderHook(() => useCharts({ page: 0, size: 10 }, options), { wrapper });
+    return client;
+  }
+
+  it('refetchInterval 을 주면 그 주기마다 목록을 다시 부른다', async () => {
+    const client = setup({ refetchInterval: 60_000 });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(listChartsMock).toHaveBeenCalledTimes(1);
+
+    // 주기 직전까지는 다시 부르지 않고, 주기가 되면 정확히 한 번 더 부른다 — 주기 값 자체를 고정한다
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(59_999);
+    });
+    expect(listChartsMock).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(listChartsMock).toHaveBeenCalledTimes(2);
+    client.clear();
+  });
+
+  it('옵션 없이 부르면 시간이 지나도 다시 부르지 않는다', async () => {
+    const client = setup();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000);
+    });
+    expect(listChartsMock).toHaveBeenCalledTimes(1);
     client.clear();
   });
 });
