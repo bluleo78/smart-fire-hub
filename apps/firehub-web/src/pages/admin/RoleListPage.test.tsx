@@ -8,13 +8,13 @@
  */
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PAGE_LOAD_TIMEOUT, renderPage } from '@/test/renderPage';
 import { renderScreen } from '@/test/renderScreen';
 
 import { createRole } from '../../../e2e/factories/auth.factory';
-import { ADMIN_PERMISSION_CODES,createGate, permissionsHandler, sleep } from './adminShared.test-helpers';
+import { ADMIN_PERMISSION_CODES, createGate, permissionsHandler, ROLE_ADMIN, ROLE_USER, sleep } from './adminShared.test-helpers';
 import {
   clearanceHandler,
   createRoleListServer,
@@ -894,3 +894,80 @@ describe('역할 목록 — 새 역할 대화상자', () => {
     expect(nameInput).not.toHaveAttribute('aria-invalid', 'true');
   });
 });
+
+/**
+ * 머무는 동안의 동기화(WD-1611) — 다른 세션이 만든·지운 역할이 화면을 떠나지 않고도 60초 안에 반영돼야 한다.
+ * fake timers 는 이 describe 안에서만 켜고 끝나면 되돌린다. shouldAdvanceTime 이라 느린 실행에서도 MSW 응답이 흐른다.
+ */
+describe('역할 목록 — 다른 세션 변경 반영 (WD-1611)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('머무는 동안 60초가 지나면 다른 세션이 만든 역할이 보이고 지워진 역할은 사라진다', async () => {
+    const { listServer } = renderList();
+    expect(await screen.findByRole('cell', { name: 'EDITOR' }, { timeout: 10_000 })).toBeVisible();
+    const before = listServer.gets.count;
+
+    // 다른 세션이 EDITOR 를 지우고 새 역할을 만든 상태로 바꾼다
+    listServer.set([ROLE_USER, ROLE_ADMIN, createRole({ id: 9, name: 'S24ROLE', isSystem: false })]);
+
+    // 주기 절반(30초)까지는 다시 조회하지 않는다(과도 폴링 방지) — 정확한 60_000ms 주기는 훅 테스트가 고정한다
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(listServer.gets.count).toBe(before);
+
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(await screen.findByRole('cell', { name: 'S24ROLE' })).toBeVisible();
+    expect(screen.queryByRole('cell', { name: 'EDITOR' })).toBeNull();
+  });
+
+  it('목록 조회가 실패한 동안(500)에는 주기 재조회를 멈춘다', async () => {
+    let gets = 0;
+    renderList({
+      handlers: [
+        http.get(`${API}/roles`, () => {
+          gets += 1;
+          return HttpResponse.json({ message: '역할 목록 서버 오류' }, { status: 500 });
+        }),
+      ],
+    });
+    // 첫 조회(500)가 끝나 오류 행이 보일 때까지 기다린다 — 쿼리 retry 는 renderScreen 에서 꺼져 있다
+    expect(await screen.findByRole('alert', {}, { timeout: 10_000 })).toHaveTextContent('역할 목록 서버 오류');
+    await vi.advanceTimersByTimeAsync(100);
+    const before = gets;
+
+    // 세 주기(180초)를 흘려도 같은 실패를 되풀이하지 않는다
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(gets).toBe(before);
+  });
+
+  it('삭제 확인 창이 열린 동안에는 주기 재조회를 멈춰 지워진 역할의 창이 사라지지 않고, 닫으면 다시 반영한다', async () => {
+    // 창이 열린 채 재조회가 그 행을 지우면 창이 행과 함께 사라지고 초점을 잃는다(WD-1611 리뷰) — 열린 동안은 멈춘다
+    const { listServer } = renderList();
+    expect(await screen.findByRole('cell', { name: 'EDITOR' }, { timeout: 10_000 })).toBeVisible();
+    act(() => {
+      screen.getByRole('button', { name: 'EDITOR 역할 삭제' }).click();
+    });
+    expect(await screen.findByRole('alertdialog')).toBeVisible();
+    await vi.advanceTimersByTimeAsync(100);
+    const before = listServer.gets.count;
+
+    // 다른 세션이 EDITOR 를 지운다
+    listServer.set([ROLE_USER, ROLE_ADMIN]);
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(listServer.gets.count).toBe(before);
+    expect(screen.getByRole('alertdialog')).toBeVisible();
+
+    // 창을 닫으면 주기가 다시 돌아 지워진 행이 사라진다
+    act(() => {
+      within(screen.getByRole('alertdialog')).getByRole('button', { name: '취소' }).click();
+    });
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    await vi.advanceTimersByTimeAsync(61_000);
+    await waitFor(() => expect(screen.queryByRole('cell', { name: 'EDITOR' })).toBeNull());
+  });
+});
+
