@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import {
   BarChart2,
   FileText,
@@ -41,6 +42,8 @@ import { TableSkeletonRows } from '../../components/ui/table-skeleton';
 import { Tabs, TabsControlsContent, TabsList, TabsTrigger } from '../../components/ui/tabs';
 import {
   hasFolder,
+  SAVED_QUERY_LIST_KEY,
+  SAVED_QUERY_LIST_POLL_MS,
   useCanAdminAnalytics,
   useDeleteSavedQuery,
   useExecuteSavedQuery,
@@ -51,11 +54,11 @@ import { useIsOwner } from '../../hooks/useIsOwner';
 import { useLastPageInfo } from '../../hooks/useLastPageInfo';
 import { hasVisibleRows, useListRetryFocus } from '../../hooks/useListRetryFocus';
 import { offlineListMessage, useOfflinePaused } from '../../hooks/useOnlineStatus';
-import { handleApiError, isForbiddenError, listLoadErrorProps } from '../../lib/api-error';
+import { handleApiError, isForbiddenError, isNotFoundError, listLoadErrorProps } from '../../lib/api-error';
 import { formatDateTimeMinute, formatRelativeTime } from '../../lib/formatters';
 import { getPageAfterDelete } from '../../lib/pagination';
 import { rowClickProps } from '../../lib/row-click';
-import { iGa } from '../../lib/utils';
+import { eulReul, iGa } from '../../lib/utils';
 
 /** 목록 보기 — 「워크스페이스 전체」는 analytics:admin 에게만 보인다(WD-199). */
 type ListTab = 'mine' | 'shared' | 'workspace';
@@ -108,7 +111,12 @@ export default function QueryListPage() {
     error: queriesError,
     errorUpdatedAt,
     refetch,
-  } = useSavedQueries(queryParams);
+  } = useSavedQueries(queryParams, {
+    // WD-1602: 다른 세션의 생성·삭제를 화면에 머문 채로도 반영하도록 60초마다 다시 불러온다.
+    // 같은 키 재조회라 isPlaceholderData 가 아니므로 행은 흐려지거나 inert 되지 않고 그대로 보인다(useListRetryFocus).
+    // 「워크스페이스 전체」 탭은 이 목록을 보이지 않고 WorkspaceAnalyticsTable 을 그리므로, 보이지 않는 목록을 폴링하지 않는다.
+    refetchInterval: workspaceView ? undefined : SAVED_QUERY_LIST_POLL_MS,
+  });
 
   // 오프라인 멈춤 판정(공용 useOfflinePaused, WD-966·WD-982·WD-971): 받은 목록 없음 또는 쪽 이동 placeholder + paused 가 실제 오프라인이면 offline(안내),
   // 데이터 없이 온라인인데 paused(탭 숨김으로 재시도 멈춤)면 waiting(스켈레톤). offline 이면 흐림·inert 없이 안내를 보인다
@@ -168,12 +176,21 @@ export default function QueryListPage() {
     sharedOnly: sharedOnly || undefined,
     mineOnly: mineOnly || undefined,
   });
+  const queryClient = useQueryClient();
   const deleteQuery = useDeleteSavedQuery();
   // 남이 공유한 쿼리 줄에서는 편집·삭제를 숨긴다 — 서버가 작성자 외 요청을 404 로 거절한다(WD-196). 실행·줄 클릭(보기)은 그대로.
   const isOwner = useIsOwner();
   const executeSavedQuery = useExecuteSavedQuery();
 
   const queries = queriesData?.content ?? [];
+
+  // WD-1602: 폴링으로 다른 세션의 삭제가 반영돼 보던 쪽이 범위를 벗어나면(totalPages 감소) 마지막 쪽으로 옮긴다 —
+  // 안 옮기면 「저장된 쿼리가 없습니다.」 빈 안내만 남고 쪽 이동도 사라져 앞 쪽으로 돌아갈 수 없다(UserListPage 와 같은 처리).
+  // placeholder(쪽 이동 중 이전 쪽 data, WD-982)의 totalPages 로는 판정하지 않고 실제 응답만 본다.
+  // 내 삭제 직후의 getPageAfterDelete 보정(#549)과는 목표 쪽이 같아 겹쳐도 충돌하지 않는다(보정 뒤 키가 바뀌면 새 응답으로만 다시 판정).
+  const pageOutOfRange = queriesData !== undefined && !isPlaceholderData && page > 0 && page >= Math.max(queriesData.totalPages, 1);
+  // effect 없이 렌더 중 setState 로 처리한다(react-hooks/set-state-in-effect 규칙, useLastPageInfo 와 같은 꼴) — 조건이 풀리면 더는 호출되지 않는다.
+  if (pageOutOfRange) setPage(Math.max(queriesData.totalPages - 1, 0));
   const { totalPages, totalElements } = useLastPageInfo(queriesData, queryParams);
   // 빈/공백 폴더는 useQueryFolders 가 이미 걸러 준다 (WD-889)
   const folders = foldersData ?? [];
@@ -187,6 +204,21 @@ export default function QueryListPage() {
         : '폴더 목록을 불러오지 못했습니다'
       : null;
 
+  /**
+   * 행 동작(실행·삭제)이 404 면 다른 세션이 이미 지웠거나 공유가 해제된 쿼리다 (WD-1602, 서버는 둘 다 404) —
+   * 서버 원문 대신 이 화면의 안내를 띄우고 목록을 다시 불러와 낡은 행을 바로잡는다.
+   */
+  const notifyGoneQuery = (name: string) => {
+    queryClient.invalidateQueries({ queryKey: SAVED_QUERY_LIST_KEY });
+    toast.error(`쿼리 "${name}"${eulReul(name)} 찾을 수 없습니다. 삭제되었거나 공유가 해제되어 목록을 새로 고쳤습니다.`);
+  };
+  /** 오류가 404 면 notifyGoneQuery 로 처리하고 true, 아니면 false 를 돌려 호출처가 기존 오류 처리를 이어 가게 한다 */
+  const handleGoneQuery = (error: unknown, name: string): boolean => {
+    if (!isNotFoundError(error)) return false;
+    notifyGoneQuery(name);
+    return true;
+  };
+
   const handleDelete = async (id: number, name: string) => {
     try {
       await deleteQuery.mutateAsync(id);
@@ -195,6 +227,12 @@ export default function QueryListPage() {
       setPage((prev) => getPageAfterDelete(queries.length, prev));
       toast.success(`쿼리 "${name}"${iGa(name)} 삭제되었습니다.`);
     } catch (error) {
+      // 404: 이미 지워진 쿼리라 행이 곧 사라진다 — 마지막 항목이었다면 쪽도 성공 삭제와 똑같이 앞으로 보정한다
+      // (안 하면 재조회가 없는 쪽을 가리켜 「결과 없음」으로 오표시된다, #549)
+      if (handleGoneQuery(error, name)) {
+        setPage((prev) => getPageAfterDelete(queries.length, prev));
+        return;
+      }
       handleApiError(error, '쿼리 삭제에 실패했습니다.');
     }
   };
@@ -209,6 +247,7 @@ export default function QueryListPage() {
       toast.success(`쿼리 "${name}" 실행 완료`);
       navigate(`/analytics/queries/${id}`, { state: { executionResult } });
     } catch (error) {
+      if (handleGoneQuery(error, name)) return;
       handleApiError(error, '쿼리 실행에 실패했습니다.');
     }
   };
@@ -473,6 +512,9 @@ export default function QueryListPage() {
                                     id={query.id}
                                     itemName={query.name}
                                     onConfirm={() => handleDelete(query.id, query.name)}
+                                    // WD-1602: 삭제 버튼은 내 쿼리에만 있으므로 창을 열 때 영향 범위 조회가 404 면 「본인 것 아님」이 아니라
+                                    // 다른 곳에서 지워진 쿼리다 — 실행·삭제 404 와 같은 안내를 띄우고 목록을 바로잡는다.
+                                    onNotFound={() => notifyGoneQuery(query.name)}
                                     trigger={
                                       <Button
                                         variant="ghost"

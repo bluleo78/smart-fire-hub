@@ -1,6 +1,6 @@
 import axios from 'axios';
 import { AlertTriangle, Lock } from 'lucide-react';
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 
 import { DeleteConfirmDialog } from '@/components/ui/delete-confirm-dialog';
 import { InlineBanner } from '@/components/ui/inline-banner';
@@ -92,11 +92,13 @@ function ImpactDetails({
   id,
   admin,
   onStatus,
+  onNotFound,
 }: {
   kind: Kind;
   id: number;
   admin: boolean;
   onStatus: (s: Status) => void;
+  onNotFound?: () => void;
 }) {
   const { data, isPending, isError, error } = useDeleteImpact(kind, id, { admin });
   const status: Status = isPending
@@ -108,6 +110,16 @@ function ImpactDetails({
       : 'ready';
 
   useEffect(() => onStatus(status), [status, onStatus]);
+  // (WD-1602) 호출처가 내 항목임을 아는 경우(onNotFound 를 줌) 404 는 「이미 지워진 항목」이다 — 404 로 바뀐 그때 한 번 알린다
+  // onNotFound 는 렌더마다 새 함수일 수 있어 최신 함수를 ref 로 들고, effect 는 404 로 바뀐 순간에만 돈다
+  const onNotFoundRef = useRef(onNotFound);
+  useEffect(() => {
+    onNotFoundRef.current = onNotFound;
+  });
+  const notFound = status === 'notOwned' && !!onNotFound;
+  useEffect(() => {
+    if (notFound) onNotFoundRef.current?.();
+  }, [notFound]);
   useEffect(() => () => onStatus('loading'), [onStatus]);
 
   const copy = COPY[kind];
@@ -121,7 +133,7 @@ function ImpactDetails({
     case 'notOwned':
       return (
         <InlineBanner variant="info" icon={<Lock />} data-testid="delete-not-owner">
-          {admin ? ADMIN_NOT_FOUND_MESSAGE : NOT_OWNER_MESSAGE}
+          {admin || onNotFound ? ADMIN_NOT_FOUND_MESSAGE : NOT_OWNER_MESSAGE}
         </InlineBanner>
       );
     case 'error':
@@ -165,6 +177,11 @@ interface AnalyticsDeleteConfirmDialogProps {
   admin?: boolean;
   /** (WD-199) 확인 문구 뒤 괄호에 붙일 보조 정보 — 관리자 창은 「작성자: 이름」을 보여 누구의 것을 지우는지 확인시킨다. */
   extraDetail?: string;
+  /**
+   * (WD-1602) 호출처가 이 항목이 내 것임을 알 때 준다 — 영향 범위 조회가 404 면 「본인 것 아님」 대신 「이미 삭제되었거나 찾을 수 없는 항목」으로
+   * 안내하고 이 콜백을 한 번 부른다(다른 세션이 먼저 지운 행을 목록에서 바로잡게). 주지 않으면 기존과 같다.
+   */
+  onNotFound?: () => void;
 }
 
 /**
@@ -180,6 +197,7 @@ export function AnalyticsDeleteConfirmDialog({
   trigger,
   admin = false,
   extraDetail,
+  onNotFound,
 }: AnalyticsDeleteConfirmDialogProps) {
   const [status, setStatus] = useState<Status>('loading');
 
@@ -190,7 +208,7 @@ export function AnalyticsDeleteConfirmDialog({
       onConfirm={onConfirm}
       trigger={trigger}
       extraDetail={extraDetail}
-      details={<ImpactDetails kind={kind} id={id} admin={admin} onStatus={setStatus} />}
+      details={<ImpactDetails kind={kind} id={id} admin={admin} onStatus={setStatus} onNotFound={onNotFound} />}
       confirmDisabled={status === 'loading' || status === 'notOwned'}
     />
   );
