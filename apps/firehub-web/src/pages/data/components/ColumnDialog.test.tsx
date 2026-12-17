@@ -13,7 +13,7 @@ import { renderScreen } from '@/test/renderScreen';
 
 import { createDatasetDetail } from '../../../../e2e/factories/dataset.factory';
 import type { DataStoreCapabilities } from '../../../types/dataset';
-import { API, captureRequests, expectNoRequest, expectQueriesSettled,PG_CAPS, TIBERO_CAPS } from '../dataTest.test-helpers';
+import { API, captureRequests, expectNoRequest, expectQueriesSettled, MYSQL_CAPS, PG_CAPS, TIBERO_CAPS } from '../dataTest.test-helpers';
 import { ColumnDialog } from './ColumnDialog';
 
 
@@ -57,5 +57,50 @@ describe('필드 추가 — VARCHAR 길이 상한은 저장소 기능 응답을 
 
     await waitFor(() => expect(add.calls).toHaveLength(1));
     expect(add.calls[0].body).toMatchObject({ columnName: 'memo', dataType: 'VARCHAR', maxLength: 5000 });
+  });
+
+  // (WD-1512) MySQL 은 Tibero 와 같은 상한 4000 — 4001 은 막고 4000 은 통과한다
+  it('mysql: 4001 은 「최대 4000」으로 막고 추가 요청을 보내지 않는다', async () => {
+    const { user, dialog, add, input } = await openAndFill(MYSQL_CAPS, '4001');
+
+    expect(input).toHaveAttribute('max', '4000');
+    await user.click(within(dialog).getByRole('button', { name: '추가' }));
+
+    expect(await within(dialog).findByText('최대 4000', { exact: true })).toBeInTheDocument();
+    await expectNoRequest(add.calls);
+  });
+
+  it('mysql: 4000 은 통과해 그대로 전송한다', async () => {
+    const { user, dialog, add } = await openAndFill(MYSQL_CAPS, '4000');
+    await user.click(within(dialog).getByRole('button', { name: '추가' }));
+
+    await waitFor(() => expect(add.calls).toHaveLength(1));
+    expect(add.calls[0].body).toMatchObject({ columnName: 'memo', dataType: 'VARCHAR', maxLength: 4000 });
+  });
+});
+
+/** (WD-1512) 저장소 GEOMETRY 지원 여부에 따라 타입 목록의 「지오메트리」 옵션이 갈린다 */
+describe('필드 추가 — GEOMETRY 타입 옵션은 저장소 기능 응답을 따른다 (WD-1512)', () => {
+  async function openTypeOptions(caps: DataStoreCapabilities) {
+    const capsCall = captureRequests('get', '/data-store/capabilities', () => HttpResponse.json(caps));
+    const view = renderScreen(<ColumnDialog mode="add" datasetId={1} open onOpenChange={() => {}} />, {
+      handlers: [capsCall.handler, http.get(`${API}/datasets/1`, () => HttpResponse.json(createDatasetDetail({ id: 1 })))],
+    });
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(capsCall.calls.length).toBeGreaterThan(0));
+    await expectQueriesSettled(view.queryClient);
+    await view.user.click(within(dialog).getByRole('combobox'));
+    // 목록이 열린 것을 확인한 뒤 GEOMETRY 유무를 본다
+    await screen.findByRole('option', { name: '문자열(크기지정)' });
+  }
+
+  it('mysql: 지오메트리 옵션이 없다', async () => {
+    await openTypeOptions(MYSQL_CAPS);
+    expect(screen.queryByRole('option', { name: '지오메트리(좌표)' })).not.toBeInTheDocument();
+  });
+
+  it('postgres: 지오메트리 옵션이 있다(대조)', async () => {
+    await openTypeOptions(PG_CAPS);
+    expect(await screen.findByRole('option', { name: '지오메트리(좌표)' })).toBeInTheDocument();
   });
 });

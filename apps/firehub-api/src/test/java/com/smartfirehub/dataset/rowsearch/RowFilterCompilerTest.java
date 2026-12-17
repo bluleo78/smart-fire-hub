@@ -179,6 +179,38 @@ class RowFilterCompilerTest {
         .containsExactly("미처리", 1L, 2L, 3L, true, LocalDateTime.parse("2025-12-01T10:00"));
   }
 
+  /**
+   * MySQL 방언(WD-1512): 컬럼은 백틱으로 인용하고(소문자 그대로), in 은 Tibero 처럼 값마다 자리표시자를 둔다. BOOLEAN 은 Java Boolean
+   * 그대로 둔다 — Connector/J 가 TINYINT(1) 로 바인딩한다.
+   */
+  @Test
+  void mysqlDialect_backtickColumns_andExpandedIn() {
+    var f =
+        new RowFilter(
+            List.of(
+                new RowFilter.Condition("status", "eq", "미처리"),
+                new RowFilter.Condition("cnt", "in", List.of(1, "2")),
+                new RowFilter.Condition("done", "eq", "true"),
+                new RowFilter.Condition("amount", "is_not_null", null)));
+
+    CompiledFilter c = RowFilterCompiler.compile(f, types, RowFilterCompiler.Dialect.MYSQL);
+
+    assertThat(c.sql())
+        .isEqualTo(
+            "t.`status` = ? AND t.`cnt` IN (?, ?) AND t.`done` = ? AND t.`amount` IS NOT NULL");
+    assertThat(c.params()).containsExactly("미처리", 1L, 2L, true);
+  }
+
+  /** 검증은 방언과 무관하다 — MySQL 로 컴파일해도 같은 오류로 거부한다. */
+  @Test
+  void mysqlDialect_rejectsLikePostgres() {
+    var geom = new RowFilter(List.of(new RowFilter.Condition("geom", "is_null", null)));
+    assertThatThrownBy(
+            () -> RowFilterCompiler.compile(geom, types, RowFilterCompiler.Dialect.MYSQL))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("GEOMETRY");
+  }
+
   /** 검증은 방언과 무관하다 — Tibero 로 컴파일해도 같은 오류로 거부한다. */
   @Test
   void tiberoDialect_rejectsLikePostgres() {

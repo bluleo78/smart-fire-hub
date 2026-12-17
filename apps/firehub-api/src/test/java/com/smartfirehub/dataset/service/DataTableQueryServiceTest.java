@@ -9,6 +9,9 @@ import static org.mockito.Mockito.when;
 
 import com.smartfirehub.dataset.dto.*;
 import com.smartfirehub.dataset.exception.SqlQueryException;
+import com.smartfirehub.dataset.storage.DataStoreBackend;
+import com.smartfirehub.dataset.storage.DataStoreFeatureUnsupportedException;
+import com.smartfirehub.dataset.storage.DataStoreResolver;
 import com.smartfirehub.global.datastore.DataStoreDb;
 import com.smartfirehub.global.util.AdhocSqlErrorMessages;
 import com.smartfirehub.global.util.NormalizedSql;
@@ -890,7 +893,10 @@ class DataTableQueryServiceTest extends IntegrationTestBase {
     DbExecutorClient db = mock(DbExecutorClient.class);
     DSLContext pg = mock(DSLContext.class);
     return new TiberoSetup(
-        new DataTableQueryService(pg, new TiberoQueryService(schema, db)), pg, db);
+        new DataTableQueryService(
+            pg, new TiberoQueryService(schema, db), mock(DataStoreResolver.class)),
+        pg,
+        db);
   }
 
   /**
@@ -960,6 +966,26 @@ class DataTableQueryServiceTest extends IntegrationTestBase {
     assertThat(r.error()).isEqualTo("Tibero 실행기에 연결하지 못했습니다.");
     assertThat(r.rows()).isEmpty();
     verifyNoInteractions(t.pg());
+  }
+
+  /**
+   * MySQL 테넌트(WD-1512): 데이터셋 화면 SQL 실행은 아직 지원하지 않는다 — PG 세션 문장(SET LOCAL search_path 등)에 들어가기 전에
+   * 422 로 거부하고 PG 쿼리 실행기를 부르지 않는다.
+   */
+  @Test
+  void mysql_executeQuery_isRejectedBeforeAnyPgStatement() {
+    PipelineDataSchema schema = mock(PipelineDataSchema.class);
+    DbExecutorClient db = mock(DbExecutorClient.class);
+    DSLContext pg = mock(DSLContext.class);
+    DataStoreResolver resolver = mock(DataStoreResolver.class);
+    when(resolver.currentBackend()).thenReturn(DataStoreBackend.MYSQL);
+    DataTableQueryService service =
+        new DataTableQueryService(pg, new TiberoQueryService(schema, db), resolver);
+
+    assertThatThrownBy(() -> service.executeQuery(NormalizedSql.of("SELECT 1"), 100))
+        .isInstanceOf(DataStoreFeatureUnsupportedException.class)
+        .hasMessage("MySQL 저장소의 SQL 실행은 아직 지원하지 않습니다");
+    verifyNoInteractions(pg, db);
   }
 
   // =========================================================================

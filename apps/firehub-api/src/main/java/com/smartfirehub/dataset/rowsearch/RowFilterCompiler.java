@@ -1,6 +1,7 @@
 package com.smartfirehub.dataset.rowsearch;
 
 import com.smartfirehub.dataset.service.ColumnPhysicalType;
+import com.smartfirehub.dataset.storage.mysql.MysqlNames;
 import com.smartfirehub.dataset.storage.tibero.TiberoNames;
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -46,12 +47,17 @@ public final class RowFilterCompiler {
    * Tibero: 컬럼은 대문자 물리 이름({@code t."COL"}), 배열 바인딩이 없어 in 은 값마다 자리표시자({@code IN (?, ?)}). 값은 Java
    * 타입 그대로 두고 바인딩은 각 저장소가 한다(Tibero 는 {@code TiberoValues.bind} 가 BOOLEAN 을 1/0 으로 바꾼다).
    *
+   * <p>MySQL(WD-1512): 컬럼은 소문자 이름을 백틱으로 인용({@code t.`col`}), in 은 Tibero 처럼 값마다 자리표시자. BOOLEAN 은
+   * Java {@code Boolean} 그대로 두면 Connector/J 가 TINYINT(1) 로 바인딩한다. 문자열 컬럼이 {@code utf8mb4_bin} 이라
+   * eq/neq 는 PG 처럼 대소문자를 구분한다. 빈 문자열은 NULL 과 다르게 저장되므로 PG 와 같이 {@code eq ""} 는 빈 문자열 행과 맞는다.
+   *
    * <p>Tibero 는 빈 문자열을 NULL 로 저장하므로 {@code eq ""} 는 어떤 행과도 맞지 않는다(PG 는 빈 문자열 행과 맞는다) — 저장소 의미 차이라
    * 바꾸지 않는다.
    */
   public enum Dialect {
     POSTGRES(name -> "t.\"" + name + "\""),
-    TIBERO(name -> "t." + TiberoNames.column(name));
+    TIBERO(name -> "t." + TiberoNames.column(name)),
+    MYSQL(name -> "t." + MysqlNames.quote(name));
 
     private final Function<String, String> column;
 
@@ -112,8 +118,8 @@ public final class RowFilterCompiler {
           }
           List<Object> converted = new ArrayList<>();
           for (Object v : values) converted.add(convert(v, type, at));
-          if (dialect == Dialect.TIBERO) {
-            // Tibero JDBC 는 배열 바인딩이 없다 — 값마다 자리표시자(최대 MAX_IN=100 개라 IN 목록 상한 1000 안쪽).
+          if (dialect != Dialect.POSTGRES) {
+            // Tibero·MySQL JDBC 는 배열 바인딩이 없다 — 값마다 자리표시자(최대 MAX_IN=100 개라 IN 목록 상한 1000 안쪽).
             parts.add(
                 col
                     + " IN ("

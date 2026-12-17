@@ -48,7 +48,7 @@ import org.springframework.mock.web.MockHttpServletRequest;
 /**
  * MySQL 테이블 저장소 시험(WD-1511) — Testcontainers MySQL 8.4 위에서 실제 DDL 을 돌린다.
  *
- * <p>행 저장소는 최소 구현뿐이므로({@link #rowsSupported()} = false) 기본 계약 시험은 건너뛰고, 이 클래스의 자체 시험이 {@code
+ * <p>부모 {@link DataStoreContractTest} 의 행 계약 시험(조회·upsert·스테이징 등)이 그대로 돌고, 이 클래스의 자체 시험은 {@code
  * information_schema} 로 물리 결과를 확인한다. 확인은 시험 대상 코드가 아니라 DBA 접속({@link MysqlTestContainer#openDba})으로
  * 해 둘이 독립적이다. Docker 가 없으면 클래스째 건너뛴다.
  */
@@ -116,15 +116,10 @@ class MySqlDataStoreContractTest extends DataStoreContractTest {
     return tableStore;
   }
 
-  /** 최소 행 저장소(행 수 통계만 구현) — 전체 계약은 {@link #rowsSupported()} 가 true 가 되는 WD-1512 에서 돈다. */
+  /** MySQL 행 저장소 — 행 계약 시험 전체가 이 저장소로 돈다. */
   @Override
   protected DataRowStore rowStore() {
     return rowStore;
-  }
-
-  @Override
-  protected boolean rowsSupported() {
-    return false;
   }
 
   @Override
