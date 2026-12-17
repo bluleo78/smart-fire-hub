@@ -19,7 +19,14 @@ import { RestrictedNotice } from '@/components/ui/restricted-notice';
 import { SearchInput } from '@/components/ui/search-input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { useCanWriteOntology, useOntologyById, useOntologyGraph, useOntologyList } from '@/hooks/queries/useOntology';
+import {
+  ONTOLOGY_POLL_MS,
+  type OntologySyncOptions,
+  useCanWriteOntology,
+  useOntologyById,
+  useOntologyGraph,
+  useOntologyList,
+} from '@/hooks/queries/useOntology';
 import {
   type OntologyElementMutations,
   useOntologyElementMutations,
@@ -322,6 +329,19 @@ const ModelInspectorContent = memo(function ModelInspectorContent({
 // 단위 편집기(수정 모드 토글, ModelOutline/EntityInspector/RelationInspector)를 직접 소유한다
 // (M-1, S2 최종 리뷰 — 전체 문서 모달을 제거한 Task 6부터 더 이상 "읽기 전용"이 아니었다).
 export default function OntologyPage() {
+  // 요소 단위 편집기(모드 토글) — 3-pane(아웃라인/캔버스/인스펙터) 편집 셸을 켠다. 전체 문서를
+  // 왕복시키던 모달(OntologyEditDialog)은 Task 6에서 제거됐고, 이 토글이 유일한 편집 진입점이다.
+  // 아래 목록·스키마 조회의 폴링 on/off 에 쓰므로 그 조회들보다 먼저 선언한다(WD-1601).
+  const [modelEditMode, setModelEditMode] = useState(false);
+  // 다른 세션 변경 반영(WD-1601) — 목록·스키마를 체류 중 60초마다, 메뉴 재진입(재마운트) 때는 5분 staleTime
+  // 안이어도 즉시 다시 조회한다. 이 화면만 켠다(다른 호출처는 그대로). 수정 모드 동안에는 멈춘다 — 목록이 바뀌면
+  // 폴백 선택(첫 활성 온톨로지)이 바뀌어 저장 안 한 입력이 버려질 수 있고, 자동저장 중 늦게 온 GET 이 화면을
+  // 되돌릴 수 있어서다(편집 중 남의 변경은 기존 버전 불일치 재조회가 맡는다). 그래프 탭도 타입 필터·구버전 배지가
+  // 같은 데이터를 쓰므로 거기서도 돈다. 인스턴스 그래프(useOntologyGraph)는 응답이 수 MB 라 폴링하지 않는다.
+  const ontologySyncOptions: OntologySyncOptions = {
+    refetchInterval: modelEditMode ? false : ONTOLOGY_POLL_MS,
+    refetchOnMount: 'always',
+  };
   // 온톨로지 목록 — schema/graph 훅보다 먼저 선언해야 그 파생값을 바로 아래에서 쓸 수 있다.
   // 로딩/에러 상태도 함께 받는다: 그래프 탐색 탭의 "지식 모델 없음" 판정이 이 목록에서 파생되므로
   // (effectiveOntologyId), 목록이 아직 도착하지 않았거나 실패한 것을 "0개"와 구분하지 못하면
@@ -333,7 +353,7 @@ export default function OntologyPage() {
     isError: isOntologyListError,
     error: ontologyListError,
     refetch: refetchOntologyList,
-  } = useOntologyList('all');
+  } = useOntologyList('all', ontologySyncOptions);
   // NodeDetailDrawer의 "구버전" 배지 기준(#678) — 그래프 인스턴스 노드가 여러 온톨로지에 걸쳐 있을 수
   // 있으므로 더 이상 "기본 온톨로지" 하나의 schema만 보는 게 아니라, 노드별 ontologyId로 그 노드가
   // 실제로 속한 온톨로지의 최신 schema_version을 찾아 비교한다. ontologies 목록이 이미 각 온톨로지의
@@ -391,9 +411,6 @@ export default function OntologyPage() {
   const [focusSeq, setFocusSeq] = useState(0);
   const [filterCollapsed, setFilterCollapsed] = useState(false); // 좌측 타입 필터 패널 접기
   const [grouped, setGrouped] = useState(false); // 타입 묶기(compound 번들)
-  // 요소 단위 편집기(모드 토글) — 3-pane(아웃라인/캔버스/인스펙터) 편집 셸을 켠다. 전체 문서를
-  // 왕복시키던 모달(OntologyEditDialog)은 Task 6에서 제거됐고, 이 토글이 유일한 편집 진입점이다.
-  const [modelEditMode, setModelEditMode] = useState(false);
   // 편집기에서 선택된 요소(타입/관계) — 아웃라인 클릭과 캔버스 클릭이 이 하나의 state를 공유해 동기화된다.
   const [modelSelected, setModelSelected] = useState<SchemaGraphSelection | null>(null);
   // WD-1376: 삭제 응답은 비동기라 그 시점의 "현재 선택"을 알아야 한다 — 확인 누른 렌더에 잡아 둔
@@ -483,7 +500,7 @@ export default function OntologyPage() {
     data: selectedSchema,
     isError: isSelectedSchemaError,
     refetch: refetchSelectedSchema,
-  } = useOntologyById(effectiveOntologyId);
+  } = useOntologyById(effectiveOntologyId, ontologySyncOptions);
 
   // 편집 가능 여부 — 편집 버튼과 빈 상태 CTA가 동일 조건을 각각 조합하던 것을 하나로 합쳤다.
   // archived는 서버가 409로 거부하므로 애초에 진입점을 보여주지 않는다. 모드 토글도 같은 조건을 재사용한다.

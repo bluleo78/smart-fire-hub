@@ -38,25 +38,52 @@ export const useOntologyGraph = (ontologyId: number | null | undefined) =>
   });
 
 /**
+ * 지식 모델 화면이 다른 세션의 변경을 반영하는 폴링 주기 (WD-1601).
+ * 체류 중 60초 안팎으로 목록·스키마를 다시 읽는다.
+ */
+export const ONTOLOGY_POLL_MS = 60_000;
+
+/**
+ * 목록·스키마 훅의 선택 동기화 옵션 (WD-1601).
+ * 다른 세션의 변경을 보여야 하는 화면(OntologyPage)만 넘긴다 — 주지 않으면 기존 동작(폴링 없음,
+ * staleTime 5분)이 그대로다. 옵션은 응답 내용을 바꾸지 않으므로 쿼리 키에 넣지 않는다
+ * (넣으면 기존 invalidateQueries 가 걸리지 않거나 캐시가 갈라진다).
+ */
+export type OntologySyncOptions = {
+  /** 이 주기(ms)마다 다시 조회. false/미지정이면 폴링 없음. */
+  refetchInterval?: number | false;
+  /** 'always' 면 staleTime 안이어도 마운트(메뉴 재진입)마다 다시 조회. 미지정이면 TanStack 기본. */
+  refetchOnMount?: boolean | 'always';
+};
+
+/**
  * 온톨로지 목록. status 미지정이면 서버 기본값(active만) — 바인딩 후보 용도다.
  * 관리 다이얼로그는 'all'을 넘겨 draft·archived까지 본다.
  * 쿼리 키에 status를 넣어 후보 목록과 관리 목록의 캐시가 서로를 덮지 않게 한다.
  */
-export function useOntologyList(status?: OntologyStatus | 'all') {
+export function useOntologyList(status?: OntologyStatus | 'all', options?: OntologySyncOptions) {
   return useQuery({
     queryKey: ['ontologies', status ?? 'active'],
     queryFn: () => ontologyApi.listOntologies(status).then((r) => r.data),
     staleTime: 5 * 60 * 1000,
+    refetchInterval: options?.refetchInterval,
+    refetchOnMount: options?.refetchOnMount,
   });
 }
 
 /** id 스코프 스키마. 표 데이터셋·다중 온톨로지는 id=1 고정이 아니므로 반드시 by-id로 읽는다. */
-export function useOntologyById(ontologyId: number | null | undefined) {
+export function useOntologyById(
+  ontologyId: number | null | undefined,
+  options?: OntologySyncOptions,
+) {
   return useQuery({
     queryKey: ['ontology', ontologyId],
     queryFn: () => ontologyApi.getOntologyById(ontologyId as number).then((r) => r.data),
     enabled: ontologyId != null,
     staleTime: 5 * 60 * 1000,
+    // enabled 가 false(id 없음)면 폴링도 요청을 내지 않는다.
+    refetchInterval: options?.refetchInterval,
+    refetchOnMount: options?.refetchOnMount,
   });
 }
 
