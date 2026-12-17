@@ -2,7 +2,7 @@ import { type QueryClient, queryOptions, skipToken, useInfiniteQuery, useMutatio
 import { useState } from 'react';
 
 import { analyticsApi } from '../../api/analytics';
-import { isNotFoundError } from '../../lib/api-error';
+import { isForbiddenError, isNotFoundError } from '../../lib/api-error';
 import { fetchAllPages } from '../../lib/fetch-all-pages';
 import { isValidId } from '../../lib/route-id';
 import { hasVisibleText } from '../../lib/text-rules';
@@ -20,6 +20,7 @@ import type {
   UpdateSavedQueryRequest,
   UpdateWidgetRequest,
 } from '../../types/analytics';
+import { hasVisibleRows } from '../useListRetryFocus';
 import { keepPreviousWhenOnlyPageChanged } from './keepPreviousWhenOnlyPageChanged';
 import { useMyPermissions } from './useMyPermissions';
 
@@ -403,6 +404,14 @@ export const DASHBOARD_LIST_KEY = ['analytics', 'dashboards', 'list'] as const;
  */
 export const ALL_DASHBOARDS_KEY = [...DASHBOARD_LIST_KEY, 'all'] as const;
 
+/**
+ * 목록 주기 재조회를 멈출 실패인지(WD-1604 리뷰 후속) — 화면이 오류 행을 보이는 실패(보이는 행 없음, 오류 행 가리개와 같은
+ * hasVisibleRows 기준)이거나 403(다시 해도 같다)이면 멈춘다. 행이 보이는 일시 실패는 이어 가 연결이 돌아오면 스스로 회복한다.
+ */
+function shouldPauseListPolling(state: { status: string; data: unknown; error: unknown }): boolean {
+  return state.status === 'error' && (!hasVisibleRows(state.data) || isForbiddenError(state.error));
+}
+
 /** 대시보드 목록 화면의 주기 재조회 간격(60초) — 홈 HOME_POLL_MS·데이터셋 목록과 같다(WD-1604). */
 export const DASHBOARD_LIST_POLL_MS = 60_000;
 
@@ -411,8 +420,10 @@ export const DASHBOARD_LIST_POLL_MS = 60_000;
  *
  * options.refetchInterval(ms) 을 주면 그 주기로 목록을 다시 불러온다 — 홈·대시보드 목록처럼 오래 열어 두는 화면이
  * 다른 세션의 생성·삭제를 반영하게 하려는 것(WD-1599, WD-1604). 주지 않으면 폴링하지 않아 다른 화면은 그대로다.
- * options.pauseOnError 면 조회가 실패한 동안(403·5xx·끊김) 주기 재조회를 멈춘다 — 사용자가 아무것도 하지 않는데 1분마다
- * 같은 실패를 되풀이해 오류 행·「다시 시도」 초점이 흔들리지 않게(WD-1604). 「다시 시도」로 성공하면 주기가 다시 돈다.
+ * options.pauseOnError 면 화면이 오류 행을 보이는 실패(보이는 행 없음 — hasVisibleRows, 화면의 오류 행 가리개와 같은 기준)와
+ * 403(다시 해도 같다)인 동안 주기 재조회를 멈춘다 — 사용자가 아무것도 하지 않는데 1분마다 같은 실패를 되풀이해
+ * 오류 행·「다시 시도」 초점이 흔들리지 않게(WD-1604). 「다시 시도」로 성공하면 주기가 다시 돈다.
+ * 보이는 행이 있는 일시 실패(5xx·끊김)면 주기를 이어 간다 — 연결이 돌아오면 누르지 않아도 스스로 최신 목록으로 돌아오게(WD-1604 리뷰 후속).
  * 옵션은 조회 결과를 바꾸지 않으므로 쿼리 키에 넣지 않는다(키가 같아야 DASHBOARD_LIST_KEY 무효화가 계속 걸린다).
  */
 export function useDashboards(
@@ -429,9 +440,9 @@ export function useDashboards(
   return useQuery({
     queryKey: [...DASHBOARD_LIST_KEY, params],
     queryFn: () => analyticsApi.listDashboards(params).then((r) => r.data),
-    // 실패 상태에서 멈추는 판정은 react-query 가 조회마다 다시 부르는 함수형 주기로 한다
+    // 멈춤 판정은 react-query 가 조회마다 다시 부르는 함수형 주기로 한다(기준은 위 JSDoc)
     refetchInterval: options?.pauseOnError
-      ? (query) => (query.state.status === 'error' ? false : interval)
+      ? (query) => (shouldPauseListPolling(query.state) ? false : interval)
       : interval,
     // WD-982: 쪽만 바뀐 조회는 이전 쪽 data 를 이동 중 유지한다— 페이지네이션·초점이 사라지지 않게
     placeholderData: keepPreviousWhenOnlyPageChanged(params),
