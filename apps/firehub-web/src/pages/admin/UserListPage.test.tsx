@@ -4,8 +4,9 @@
  * 폭·굵기 같은 기하(@layout)·초점 이동(@input)·오프라인 전환(@platform)·라우트 대표 흐름(@wiring)은 E2E 에 남는다.
  */
 import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { http, HttpResponse, type RequestHandler } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/test/renderScreen';
 
@@ -454,5 +455,153 @@ describe('사용자 목록 — 조회 실패 안내와 「다시 시도」 (WD-9
     expect(screen.getByPlaceholderText(SEARCH_PLACEHOLDER)).toHaveValue('kim');
     expect(screen.queryByRole('button', { name: '검색 초기화' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '다시 시도' })).not.toBeInTheDocument();
+  });
+});
+
+describe('사용자 목록 — 체류 중 동기화 (WD-1610)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** 쪽 번호 n 의 표시용 행 */
+  const rowOf = (n: number) => createUser({ id: n, name: `사용자 ${n}쪽 행`, username: `u${n}` });
+
+  /** 쪽 번호별 응답 순서를 정해 두는 핸들러 — 쪽마다 호출 횟수에 맞는 응답(없으면 마지막 것)을 돌려준다 */
+  function sequencedHandler(
+    bySeq: Record<number, Array<() => unknown | Promise<unknown>>>,
+    requests: URL[] = [],
+  ) {
+    const counts: Record<number, number> = {};
+    return http.get(`${API}/users`, async ({ request }) => {
+      const url = new URL(request.url);
+      requests.push(url);
+      const p = Number(url.searchParams.get('page') ?? '0');
+      const list = bySeq[p];
+      const i = Math.min(counts[p] ?? 0, list.length - 1);
+      counts[p] = (counts[p] ?? 0) + 1;
+      const body = await list[i]();
+      // 오류 응답 시험용 — 응답 객체를 그대로 돌려줄 수 있게 한다
+      if (body instanceof Response) return body;
+      return HttpResponse.json(body as object);
+    });
+  }
+
+  it('목록 화면은 60초마다 사용자 목록을 다시 조회한다', async () => {
+    const requests: URL[] = [];
+    renderList('/admin/users', [usersListHandler(() => createPageResponse(sampleUsers(3)), requests)]);
+    expect(await screen.findByRole('cell', { name: '사용자 1' })).toBeInTheDocument();
+    expect(requests).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    await waitFor(() => expect(requests).toHaveLength(2));
+  });
+
+  it('폴링 응답으로 쪽 수가 줄면 범위 밖 쪽에서 마지막 쪽으로 옮긴다', async () => {
+    const requests: URL[] = [];
+    const handler = sequencedHandler(
+      {
+        // 2쪽(page=1): 처음엔 2쪽이 있었으나 다른 세션의 제거로 폴링 응답에서 1쪽만 남는다
+        1: [
+          () => createPageResponse([rowOf(11)], { page: 1, size: 10, totalElements: 11, totalPages: 2 }),
+          () => createPageResponse([], { page: 1, size: 10, totalElements: 10, totalPages: 1 }),
+        ],
+        0: [() => createPageResponse([rowOf(1)], { page: 0, size: 10, totalElements: 10, totalPages: 1 })],
+      },
+      requests,
+    );
+    const { location } = renderList('/admin/users?page=1', [handler]);
+    expect(await screen.findByText('사용자 11쪽 행', { exact: true })).toBeInTheDocument();
+
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(await screen.findByText('사용자 1쪽 행', { exact: true })).toBeInTheDocument();
+    expect(requests.some((u) => u.searchParams.get('page') === '0')).toBe(true);
+    expect(location()).toBe('/admin/users');
+  });
+
+  it('모두 지워져 쪽 수가 0 이 되면 첫 쪽으로 옮기고 빈 상태를 보인다', async () => {
+    const handler = sequencedHandler({
+      1: [
+        () => createPageResponse([rowOf(11)], { page: 1, size: 10, totalElements: 11, totalPages: 2 }),
+        () => createPageResponse([], { page: 1, size: 10, totalElements: 0, totalPages: 0 }),
+      ],
+      0: [() => createPageResponse([], { page: 0, size: 10, totalElements: 0, totalPages: 0 })],
+    });
+    const { location } = renderList('/admin/users?page=1', [handler]);
+    expect(await screen.findByText('사용자 11쪽 행', { exact: true })).toBeInTheDocument();
+
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(await screen.findByText('사용자가 없습니다.')).toBeInTheDocument();
+    expect(location()).toBe('/admin/users');
+  });
+
+  it('재요청이 끝나기 전에는 옛 캐시 응답의 작은 쪽 수로 쪽을 바꾸지 않는다', async () => {
+    const gate = createGate();
+    const handler = sequencedHandler({
+      1: [
+        () => createPageResponse([rowOf(11)], { page: 1, size: 10, totalElements: 11, totalPages: 2 }),
+        // 폴링: 총 1쪽으로 줄어 2쪽 캐시가 {totalPages:1} 로 갱신된다
+        () => createPageResponse([], { page: 1, size: 10, totalElements: 10, totalPages: 1 }),
+        // 다시 2쪽으로 갈 때의 재요청은 gate 가 풀릴 때까지 붙잡는다
+        async () => {
+          await gate.promise;
+          return createPageResponse([rowOf(12)], { page: 1, size: 10, totalElements: 11, totalPages: 2 });
+        },
+      ],
+      0: [() => createPageResponse([rowOf(1)], { page: 0, size: 10, totalElements: 11, totalPages: 2 })],
+    });
+    const { location } = renderList('/admin/users?page=1', [handler]);
+    // 가짜 타이머에서도 멈추지 않게 userEvent 를 타이머 진행과 묶어 쓴다
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    expect(await screen.findByText('사용자 11쪽 행', { exact: true })).toBeInTheDocument();
+
+    // 폴링으로 1쪽(page 0)으로 보정된다 — 2쪽 캐시는 totalPages 1 로 남는다
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await screen.findByText('사용자 1쪽 행', { exact: true })).toBeInTheDocument();
+    expect(location()).toBe('/admin/users');
+
+    // 2쪽으로 다시 가면 옛 캐시(totalPages 1, 범위 밖)가 먼저 보이지만 재요청이 대기 중이라 되돌리지 않는다
+    // 2쪽 캐시가 staleTime(30초)을 넘어 묵어야 다시 들어갈 때 재요청이 나간다
+    await vi.advanceTimersByTimeAsync(31_000);
+    await user.click(await screen.findByRole('button', { name: '2 페이지' }));
+    await waitFor(() => expect(location()).toBe('/admin/users?page=1'));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(location()).toBe('/admin/users?page=1');
+    // 재요청이 대기하는 동안 범위 밖 옛 캐시(content 0건)를 「사용자가 없습니다.」 빈 상태로 그리지 않고 스켈레톤을 유지한다
+    expect(screen.queryByText('사용자가 없습니다.')).not.toBeInTheDocument();
+    expect(document.querySelector('[data-slot="skeleton"]')).toBeInTheDocument();
+
+    gate.release();
+    expect(await screen.findByText('사용자 12쪽 행', { exact: true })).toBeInTheDocument();
+    expect(location()).toBe('/admin/users?page=1');
+  });
+
+  it('범위 밖 옛 캐시의 재요청이 실패하면 옛 쪽 수로 옮기지 않고 오류 행을 보인다 (/code-review)', async () => {
+    const handler = sequencedHandler({
+      1: [
+        () => createPageResponse([rowOf(11)], { page: 1, size: 10, totalElements: 11, totalPages: 2 }),
+        () => createPageResponse([], { page: 1, size: 10, totalElements: 10, totalPages: 1 }),
+        // 다시 2쪽으로 갈 때의 재요청은 서버 오류 — 캐시는 옛 totalPages 1 그대로 남는다
+        () => HttpResponse.json({ message: '서버 오류' }, { status: 500 }),
+      ],
+      0: [() => createPageResponse([rowOf(1)], { page: 0, size: 10, totalElements: 11, totalPages: 2 })],
+    });
+    const { location } = renderList('/admin/users?page=1', [handler]);
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    expect(await screen.findByText('사용자 11쪽 행', { exact: true })).toBeInTheDocument();
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await screen.findByText('사용자 1쪽 행', { exact: true })).toBeInTheDocument();
+
+    await vi.advanceTimersByTimeAsync(31_000);
+    await user.click(await screen.findByRole('button', { name: '2 페이지' }));
+    // 실패한 재요청 뒤에도 옛 캐시의 쪽 수로 1쪽에 밀어내지 않고, 스켈레톤 대신 오류 행(다시 시도)을 보인다
+    expect(await screen.findByRole('button', { name: '다시 시도' })).toBeInTheDocument();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(location()).toBe('/admin/users?page=1');
   });
 });
