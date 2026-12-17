@@ -15,7 +15,7 @@ import { InlineBanner } from '@/components/ui/inline-banner';
 import { TableEmptyRow, TableErrorRow } from '@/components/ui/table-empty';
 import { TableSkeletonRows } from '@/components/ui/table-skeleton';
 import { TruncatedText } from '@/components/ui/truncated-text';
-import { useRoles } from '@/hooks/queries/useRoles';
+import { ROLE_LIST_POLL_MS, useRoles } from '@/hooks/queries/useRoles';
 import { useRoleClearance } from '@/hooks/queries/useSecurityLevels';
 import { useCloseGeneration } from '@/hooks/useCloseGeneration';
 import { useListRetryFocus } from '@/hooks/useListRetryFocus';
@@ -56,8 +56,24 @@ import type { RoleResponse } from '../../types/role';
  * (역할 상세 열람 등급 카드와 같은 수). 다른 화면에서 역할을 부여·회수했을 수 있어 캐시를 쓰지 않고(staleTime 0),
  * 수를 확인하는 동안에는 안내를 보기 전에 지우지 않도록 삭제 버튼을 막는다. 조회가 실패하면 경고만 하고 삭제는 막지 않는다.
  */
-function RoleDeleteButton({ role, onConfirm }: { role: RoleResponse; onConfirm: () => void }) {
+function RoleDeleteButton({
+  role,
+  onConfirm,
+  onOpenChange,
+}: {
+  role: RoleResponse;
+  onConfirm: () => void;
+  /** 확인 창 열림이 바뀔 때 알린다 — 목록이 열린 동안 주기 재조회를 멈추는 데 쓴다(WD-1611) */
+  onOpenChange?: (open: boolean) => void;
+}) {
   const [open, setOpen] = useState(false);
+  // 열림을 목록에 알린다(WD-1611) — 정리 함수는 닫힐 때뿐 아니라 창이 열린 채 행이 사라져(다른 경로의 목록 무효화) 이 버튼이
+  // 내려갈 때도 돌아, 목록의 「창 열림」이 켜진 채 남아 주기 재조회가 체류 내내 멈추는 일이 없게 한다.
+  useEffect(() => {
+    if (!open) return;
+    onOpenChange?.(true);
+    return () => onOpenChange?.(false);
+  }, [open, onOpenChange]);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const { data, isFetching, isError } = useRoleClearance(role.id, { enabled: open, staleTime: 0 });
 
@@ -117,7 +133,15 @@ export default function RoleListPage() {
   const canWriteRole = permissions.has('role:write');
   const canDeleteRole = permissions.has('role:delete');
   // 역할 목록 조회(WD-1350): 실패를 「역할이 없습니다.」 빈 목록과 구분하려고 TanStack Query 로 읽는다 — 오류 행·「다시 시도」를 붙이는 근거(isError)가 필요하다.
-  const { data: roles, isLoading, isPending, isFetching, isError, error: rolesError, errorUpdatedAt, isPaused, refetch } = useRoles();
+  // 삭제 확인 창이 열려 있는지(WD-1611 리뷰) — 열린 동안 주기 재조회가 그 역할 행을 지우면 창이 행과 함께 사라지고 초점을 잃는다.
+  // 창이 열린 동안은 재조회를 멈추고, 그사이 지워졌다면 확인 뒤 기존 404 안내(WD-287)와 목록 재조회로 알린다.
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  // WD-1611: 목록을 열어 둔 채 다른 세션이 역할을 만들거나 지워도 60초 안에 반영한다(예전엔 다시 열기 전까지 낡은 행이 남았다).
+  // pauseOnError — 행 없이 실패한 동안(오류 행·「다시 시도」)에는 같은 실패를 주기마다 되풀이하지 않는다. 재시도가 성공하면 다시 주기를 따른다.
+  const { data: roles, isLoading, isPending, isFetching, isError, error: rolesError, errorUpdatedAt, isPaused, refetch } = useRoles({
+    refetchInterval: deleteDialogOpen ? undefined : ROLE_LIST_POLL_MS,
+    pauseOnError: true,
+  });
   // 오프라인 멈춤 판정·재시도 뒤 초점 처리는 다른 관리 목록(사용자 관리)과 같은 공용 훅이 맡는다(WD-966·WD-1348)
   const { waiting, offline } = useOfflinePaused({ data: roles, isPaused, isPlaceholderData: false });
   // 받아 둔 목록이 빈 배열([])이면 「보이는 행이 없는」 캐시라 재조회 실패는 데이터 없는 실패와 같게 다룬다 — 훅이 「다시 시도」를
@@ -347,7 +371,7 @@ export default function RoleListPage() {
                   </TableCell>
                   <TableCell>
                     {canDeleteRole && !role.isSystem && (
-                      <RoleDeleteButton role={role} onConfirm={() => handleDelete(role)} />
+                      <RoleDeleteButton role={role} onConfirm={() => handleDelete(role)} onOpenChange={setDeleteDialogOpen} />
                     )}
                   </TableCell>
                 </TableRow>
