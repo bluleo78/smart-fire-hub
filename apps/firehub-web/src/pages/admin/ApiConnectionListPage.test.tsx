@@ -1639,3 +1639,40 @@ describe('API 연결 목록 — 체류 중 동기화 (WD-1607)', () => {
     expect(await screen.findByText('연결 1', { exact: true })).toBeInTheDocument();
   });
 });
+
+describe('API 연결 목록 — 열기는 전환으로 (WD-1593)', () => {
+  beforeEach(() => {
+    vi.mocked(startTransition).mockClear();
+  });
+
+  it('머리말 「새 연결」은 startTransition 안에서 연다', async () => {
+    const { user } = renderList();
+
+    const dialog = await openCreateDialog(user);
+
+    expect(dialog).toBeInTheDocument();
+    expect(startTransition).toHaveBeenCalled();
+  });
+
+  it('빈 상태 「새 API 연결 만들기」도 startTransition 안에서 연다', async () => {
+    const { user } = renderList([listHandler([])]);
+
+    await user.click(await screen.findByRole('button', { name: '새 API 연결 만들기' }));
+
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(startTransition).toHaveBeenCalled();
+  });
+
+  it('닫았다 다시 열면 입력이 비어 있다', async () => {
+    const { user } = renderList();
+
+    await openCreateDialog(user);
+    await fill(user, nameInput(), '임시 이름');
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    await openCreateDialog(user);
+
+    expect(nameInput()).toHaveValue('');
+  });
+});
