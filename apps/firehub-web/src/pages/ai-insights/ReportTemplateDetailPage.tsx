@@ -39,7 +39,7 @@ import { Label } from '@/components/ui/label';
 import { DelayedStatus } from '@/components/ui/table-empty';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
-import { useCanWriteProactive,useCreateProactiveTemplate, useDeleteProactiveTemplate, useFetchLatestProactiveTemplate, useProactiveJobs, useProactiveTemplate, useProactiveTemplates, useUpdateProactiveTemplate } from '@/hooks/queries/useProactiveMessages';
+import { useCanWriteProactive,useCreateProactiveTemplate, useDeleteProactiveTemplate, useFetchLatestProactiveTemplate, useInvalidateTemplateListOnEntryNotFound, useProactiveJobs, useProactiveTemplate, useProactiveTemplates, useUpdateProactiveTemplate } from '@/hooks/queries/useProactiveMessages';
 import { useEditModeFocus } from '@/hooks/useEditModeFocus';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { offlineMessage, PERMISSIONS_OFFLINE_MESSAGE, useOfflinePaused } from '@/hooks/useOnlineStatus';
@@ -179,7 +179,10 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   const isNew = templateId == null;
 
   // 새 양식(null)이면 훅이 조회하지 않는다(skipToken) — 잘못된 주소 id 는 바깥에서 이미 걸러졌다
-  const { data: templateDirect, isLoading: isLoadingDirect, isError: isErrorDirect, error: errorDirect, isPaused: isPausedDirect, refetch: refetchDirect, isFetching: isFetchingDirect } = useProactiveTemplate(templateId);
+  const templateQuery = useProactiveTemplate(templateId);
+  const { data: templateDirect, isLoading: isLoadingDirect, isError: isErrorDirect, error: errorDirect, isPaused: isPausedDirect, refetch: refetchDirect, isFetching: isFetchingDirect } = templateQuery;
+  // 목록에서 눌러 들어온 양식이 이미 지워져 첫 조회가 404 면 양식 목록 캐시를 무효화한다 — 안 하면 돌아간 목록에 지워진 행이 다음 재조회까지 남는다(WD-1609). 새 양식 경로는 skipToken 이라 오류가 없어 무해하다
+  useInvalidateTemplateListOnEntryNotFound(templateQuery);
   // 조회 권한 부족(403) — 「불러오는 데 실패」 토스트 + 목록 이동 대신 이 화면에 권한 안내를 보이는 기준 (WD-137).
   // 목록으로 보내 봐야 목록도 같은 권한으로 막혀 있어, 사용자는 왜 튕겼는지 모른 채 다른 안내를 보게 된다.
   const isForbiddenDirect = isErrorDirect && isForbiddenError(errorDirect);

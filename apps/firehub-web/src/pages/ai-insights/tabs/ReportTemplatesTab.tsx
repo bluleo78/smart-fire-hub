@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { SearchInput } from '@/components/ui/search-input';
 import { DelayedStatus } from '@/components/ui/table-empty';
+import { LIST_SYNC_INTERVAL_MS } from '@/hooks/queries/useDatasets';
 import { useCanWriteProactive,useProactiveTemplates } from '@/hooks/queries/useProactiveMessages';
 import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { extractApiError, isForbiddenError, isRetryableLoadError } from '@/lib/api-error';
@@ -23,7 +24,8 @@ import { ProactiveWriteNotice } from '../components/ProactiveWriteNotice';
  * 생성은 서버가 proactive:write 로 막으므로 권한이 없으면 생성 진입점을 숨기고 안내 한 줄만 둔다(WD-133).
  */
 export default function ReportTemplatesTab() {
-  const { data, isLoading, isFetching, isError, error, isPaused, errorUpdatedAt, refetch } = useProactiveTemplates();
+  // 머무는 동안 60초마다 다시 조회해 다른 세션의 양식 생성·삭제를 반영한다 — 옵션이 없으면 마운트 때 한 번만 받아 옛 목록이 남는다(WD-1609)
+  const { data, isLoading, isFetching, isError, error, isPaused, errorUpdatedAt, refetch } = useProactiveTemplates({ refetchInterval: LIST_SYNC_INTERVAL_MS });
   // data 가 없을 때 매 렌더 새 빈 배열이 되면 아래 useMemo 의존성이 계속 바뀌므로 data 기준으로 고정한다(WD-1402)
   const templates = useMemo(() => data ?? [], [data]);
   // 데이터 없이 paused(오프라인·재시도 멈춤)면 빈 목록·만들기 버튼으로 오인되지 않게 연결 대기로 그린다(WD-1196, 리포트 목록 WD-971 과 같은 규칙)

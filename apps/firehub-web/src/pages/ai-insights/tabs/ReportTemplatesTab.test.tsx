@@ -472,3 +472,30 @@ describe('양식 목록 50건 초과 (WD-1321)', () => {
     expect(screen.queryByRole('link', { name: 'zzcap00' })).not.toBeInTheDocument();
   });
 });
+
+/**
+ * 머무는 동안의 동기화(WD-1609) — 다른 세션이 만들거나 지운 양식이 화면을 떠나지 않고도 60초 안팎에 반영돼야 한다.
+ * fake timers 는 이 describe 안에서만 켠다(shouldAdvanceTime — MSW·Testing Library 의 실제 대기가 멈추지 않게). 끝나면 실제 시계로 되돌린다.
+ */
+describe('양식 목록 — 다른 세션 변경 반영 (WD-1609)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('머무는 동안 60초마다 양식 목록을 다시 받아 다른 세션의 생성·삭제를 반영한다 (WD-1609)', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const base = createTemplate({ id: 1, name: '기본1', builtin: true });
+    const list = mutableList([base, createTemplate({ id: 2, name: 'T1', builtin: false })]);
+    renderTab([list.handler]);
+
+    expect(await screen.findByRole('link', { name: 'T1' })).toBeInTheDocument();
+    expect(list.state.calls).toBe(1);
+
+    // 다른 세션이 T1 을 지우고 T2 를 만들었다
+    list.state.body = [base, createTemplate({ id: 3, name: 'T2', builtin: false })];
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(await screen.findByRole('link', { name: 'T2' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'T1' })).not.toBeInTheDocument();
+  });
+});

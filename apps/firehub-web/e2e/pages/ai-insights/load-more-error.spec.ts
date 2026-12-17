@@ -181,17 +181,21 @@ async function openExecutions(page: Page, build: (n: number) => unknown[]) {
  * 기본은 작업 상세 「실행 이력」(「개요」에 갔다 옴), 리포트 목록은 tabs 로 탭 이름을 넘긴다(WD-1037).
  * page.clock.install() 이 먼저 돼 있어야 한다.
  */
-async function makeCacheStale(page: Page, rows: Locator, tabs = { other: '개요', self: '실행 이력' }) {
-  await page.clock.fastForward(60_000);
+async function makeCacheStale(page: Page, rows: Locator, tabs = { other: '개요', self: '실행 이력' }, advanceMs = 60_000) {
+  await page.clock.fastForward(advanceMs);
   await page.getByRole('tab', { name: tabs.other }).click();
   await expect(rows).toHaveCount(0);
   await page.getByRole('tab', { name: tabs.self }).click();
   await expect(rows).toHaveCount(20);
 }
 
-/** 리포트 목록의 limit=40 조회를 낡게 만든다 — 「리포트 양식」 탭에 갔다 온다(WD-1037). */
+/**
+ * 리포트 목록의 limit=40 조회를 낡게 만든다 — 「리포트 양식」 탭에 갔다 온다(WD-1037).
+ * 리포트 목록은 60초마다 스스로 다시 조회하므로(WD-1609) 60초를 넘기면 그 재조회가 캐시를 다시 신선하게 만든다 —
+ * staleTime(30초)만 넘기고 주기(60초)에는 못 미치는 31초만 흘려 「낡은 캐시」를 유지한다.
+ */
 const makeReportCacheStale = (page: Page, rows: Locator) =>
-  makeCacheStale(page, rows, { other: '리포트 양식', self: '생성된 리포트' });
+  makeCacheStale(page, rows, { other: '리포트 양식', self: '생성된 리포트' }, 31_000);
 
 /** 프레임이 두 번 돌 때까지 기다린다 — 응답이 그려진 뒤 알림 프레임이 쓰였을 시간을 준다(WD-1019). */
 async function waitFrames(page: Page) {
