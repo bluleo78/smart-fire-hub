@@ -27,6 +27,7 @@ import {
   TableHeader,
   TableRow,
 } from '../../components/ui/table';
+import { LIST_SYNC_INTERVAL_MS } from '../../hooks/queries/listSync';
 import { useMyPermissions } from '../../hooks/queries/useMyPermissions';
 import { useUsers } from '../../hooks/queries/useUsers';
 import { AccountDisabledBadge } from './components/AccountDisabledBadge';
@@ -94,7 +95,10 @@ export default function UserListPage() {
     isPlaceholderData,
     isPaused,
     refetch,
-  } = useUsers(userParams);
+  } = useUsers(userParams, {
+    // 다른 세션의 멤버 추가·제거를 60초 안팎에 반영한다 — 이미 지워진 행을 눌러 404 를 만나는 일을 줄인다 (WD-1610)
+    refetchInterval: LIST_SYNC_INTERVAL_MS,
+  });
   // 오프라인 멈춤 판정(공용 useOfflinePaused, WD-966·WD-982·WD-971): 받은 목록 없음 또는 쪽 이동 placeholder + paused 가 실제 오프라인이면 offline(안내),
   // 데이터 없이 온라인인데 paused(탭 숨김으로 재시도 멈춤)면 waiting(스켈레톤). offline 이면 흐림·inert 없이 안내를 보인다
   const { waiting, offline } = useOfflinePaused({ data: users, isPaused, isPlaceholderData });
@@ -139,7 +143,13 @@ export default function UserListPage() {
 
   // 범위 밖 페이지(북마크·멤버가 줄어든 뒤 돌아옴)는 빈 목록을 「사용자가 없습니다」로 오해하지 않게 마지막 페이지로 옮긴다(데이터셋 목록 WD-146 과 같은 처리).
   // WD-982: placeholder(쪽 이동 중 이전 쪽 data)의 totalPages 로는 판정하지 않는다 — 실제 응답이 와야 판정한다
-  const pageOutOfRange = !!users && !isPlaceholderData && page > 0 && page >= Math.max(users.totalPages, 1);
+  // WD-1610: 폴링으로 쪽 수가 줄어도 같은 판정으로 옮긴다. 다만 쪽 이동 때 먼저 보이는 그 쪽의 옛 캐시는 isPlaceholderData 가 false 라,
+  // 「받아 둔 응답이 범위 밖」(cachedOutOfRange)만으로는 옮기지 않고 새 응답을 받은 뒤 — 받는 중(isFetching)·멈춤(오프라인 paused)·실패(isError)가
+  // 아닐 때 — 에만 옮긴다(옛 totalPages 로 실제로 있는 쪽에서 밀어내지 않게). 받는 동안은 빈 상태 대신 스켈레톤을 보인다
+  const cachedOutOfRange = !!users && !isPlaceholderData && page > 0 && page >= Math.max(users.totalPages, 1);
+  const pageOutOfRange = cachedOutOfRange && !isFetching && !isPaused && !isError;
+  // 스켈레톤은 받는 중일 때만 — 오프라인·실패면 그 안내가 먼저다(스켈레톤이 안내를 가리지 않게)
+  const outOfRangeSkeleton = cachedOutOfRange && !offline && !isError;
   useEffect(() => {
     if (!pageOutOfRange || !users) return;
     patchParams({ page: Math.max(users.totalPages - 1, 0) });
@@ -181,7 +191,7 @@ export default function UserListPage() {
             </TableRow>
           </TableHeader>
           <TableBody {...bodyProps}>
-            {isLoading || waiting || pageOutOfRange ? (
+            {isLoading || waiting || outOfRangeSkeleton ? (
               <TableSkeletonRows columns={4} rows={5} />
             ) : offline ? (
               // 오프라인 쪽 이동 대기는 흐림·inert 없이 안내를 보인다(WD-982, useOfflinePaused)
