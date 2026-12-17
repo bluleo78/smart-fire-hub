@@ -12,8 +12,11 @@ public enum DataStoreBackend {
    * 상한(4000)으로 만든다(WD-655).
    */
   TIBERO(4000, 4000),
-  /** 아직 구현이 없어 PG 와 같은 상한·기본 길이를 둔다. */
-  MYSQL(10000, 255);
+  /**
+   * VARCHAR 상한 4000 — utf8mb4 에서 한 행 65,535바이트 한도(1118)와 색인 키 한도 안에서 여러 열을 둘 수 있게 Tibero 와 같은 값으로
+   * 잡았다(WD-1511). 길이 미지정 VARCHAR 는 {@code VARCHAR(255)}.
+   */
+  MYSQL(4000, 255);
 
   /** 이 백엔드의 VARCHAR 최대 길이(WD-636) — 저장소별 상한의 단일 출처. */
   private final int maxVarcharLength;
@@ -48,7 +51,7 @@ public enum DataStoreBackend {
   }
 
   /**
-   * 이 백엔드의 VARCHAR 최대 길이(WD-636) — PG 10000, Tibero 4000. 상수를 여기 두고 {@code
+   * 이 백엔드의 VARCHAR 최대 길이(WD-636) — PG 10000, Tibero·MySQL 4000. 상수를 여기 두고 {@code
    * ColumnPhysicalType.MAX_VARCHAR_LENGTH}·{@code TiberoDialect.MAX_VARCHAR} 가 이 값을 가리킨다(패키지 순환 없이
    * 단일 출처). 기능 응답으로 웹 폼에 내려 서버가 DDL 전에 거부하는 값과 폼 상한을 맞춘다.
    */

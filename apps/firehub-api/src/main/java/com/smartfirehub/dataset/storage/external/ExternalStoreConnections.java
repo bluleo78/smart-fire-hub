@@ -176,6 +176,18 @@ public class ExternalStoreConnections {
   }
 
   /**
+   * 트랜잭션에 묶지 않는 읽기용(WD-1511 최종 리뷰 C1). 트랜잭션이 활성이어도 묶인 커넥션을 쓰지 않고, 풀에서 자동 커밋 커넥션을 호출마다 빌려 쓰고 닫는다.
+   *
+   * <p><b>왜 필요한가.</b> MySQL 은 열린 트랜잭션 안의 {@code SELECT} 도 테이블 메타데이터 잠금을 트랜잭션 끝까지 쥔다. 같은 요청이 행 수를 센
+   * 뒤 별도 DDL 커넥션({@link #withDdl})으로 {@code ALTER TABLE} 을 실행하면, DDL 은 그 잠금을 기다리고 트랜잭션은 DDL 이 끝나야
+   * 끝나므로 멈춘다. 자동 커밋 읽기는 문장이 끝나면 잠금을 놓는다. 대가로 같은 트랜잭션에서 묶인 커넥션에 쓴(아직 커밋되지 않은) 행은 보이지 않는다 — 쓰기 없이 읽기만
+   * 하는 경로에서만 쓴다. Tibero 는 이 메서드를 쓰지 않으므로 동작이 바뀌지 않는다.
+   */
+  public <T> T withUnboundRead(long tenantId, SqlWork<T> work) {
+    return runAutoCommit(tenantId, work);
+  }
+
+  /**
    * DDL 용. 트랜잭션 묶음과 무관하게 항상 <b>풀 밖의 단발 직결</b> 자동 커밋 커넥션을 열어 쓰고 닫는다(DDL 이 DML 을 암묵 커밋하지 않도록, 그리고 묶인
    * DML 커넥션과 풀을 다투지 않도록 — 클래스 Javadoc). 접속은 {@link ExternalStorePoolFactory#openDirect}(10초 접속 제한)를
    * 거치고, 열자마자 세션 NLS 설정을 적용한다.

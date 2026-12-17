@@ -46,11 +46,16 @@ public final class ReservedColumnNames {
   public static final List<String> TIBERO = APP_SYSTEM;
 
   /**
-   * 백엔드별 예약 목록 전부. <b>새 백엔드의 예약 목록을 만들면 반드시 여기에 더한다</b> — {@link #ANY_BACKEND} 가 이 목록에서 나오므로, 빠뜨리면
-   * 그 백엔드 예약어의 대소문자 변형이 「예약어」 대신 형식 안내를 받는다. ({@link DataStoreBackend} 의 MYSQL 처럼 아직 저장소 구현이 없는
-   * 백엔드는 목록이 없다.)
+   * MySQL 백엔드의 예약 컬럼명 — 앱 시스템 컬럼뿐이다. MySQL 예약어는 컬럼 이름을 항상 백틱으로 인용하므로 쓸 수 있어 목록에 넣지 않는다. PG 시스템 컬럼
+   * 같은 숨은 컬럼도 없다.
    */
-  public static final List<List<String>> ALL_BACKENDS = List.of(POSTGRESQL, TIBERO);
+  public static final List<String> MYSQL = APP_SYSTEM;
+
+  /**
+   * 백엔드별 예약 목록 전부. <b>새 백엔드의 예약 목록을 만들면 반드시 여기에 더한다</b> — {@link #ANY_BACKEND} 가 이 목록에서 나오므로, 빠뜨리면
+   * 그 백엔드 예약어의 대소문자 변형이 「예약어」 대신 형식 안내를 받는다.
+   */
+  public static final List<List<String>> ALL_BACKENDS = List.of(POSTGRESQL, TIBERO, MYSQL);
 
   /**
    * 어느 백엔드에서든 예약인 이름의 합집합({@link #ALL_BACKENDS} 를 펼쳐 중복 제거) — 형식 검사에 걸린 이름이 「예약어의 대소문자·형식 변형」인지 테넌트

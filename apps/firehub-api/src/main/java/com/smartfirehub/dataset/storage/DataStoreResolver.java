@@ -101,7 +101,7 @@ public class DataStoreResolver {
     return lookup(rowStores, backend, "데이터셋 행 저장소 구현 없음: ");
   }
 
-  /** 행 스토어 구현이 등록된 백엔드 목록(열거 순서). 구현이 없는 백엔드(예: MySQL)는 빠진다. */
+  /** 행 스토어 구현이 등록된 백엔드 목록(열거 순서). 구현이 없는 백엔드는 빠진다. */
   public Set<DataStoreBackend> rowStoreBackends() {
     return Collections.unmodifiableSet(rowStores.keySet());
   }
