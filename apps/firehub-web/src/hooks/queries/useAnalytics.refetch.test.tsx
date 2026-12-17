@@ -9,6 +9,9 @@
  *
  * useDashboards 선택 폴링 옵션 (WD-1599) — 홈이 다른 세션의 대시보드 생성·삭제를 반영하려면 목록을 주기적으로
  * 다시 불러야 한다. 옵션을 준 호출처만 그 주기로 폴링하고, 옵션이 없는 다른 화면은 폴링하지 않는지 검증한다.
+ *
+ * useSavedQueries 선택 폴링 옵션 (WD-1602) — 저장 쿼리 목록 화면이 체류 중 다른 세션의 생성·삭제를 반영하도록
+ * 같은 모양의 옵션을 받는다. 옵션을 준 호출처만 폴링하고 옵션이 없으면 폴링하지 않는지 검증한다.
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook } from '@testing-library/react';
@@ -17,14 +20,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const getChartDataMock = vi.fn();
 const listDashboardsMock = vi.fn();
+const listQueriesMock = vi.fn();
 vi.mock('../../api/analytics', () => ({
   analyticsApi: {
     getChartData: (...args: unknown[]) => getChartDataMock(...args),
     listDashboards: (...args: unknown[]) => listDashboardsMock(...args),
+    listQueries: (...args: unknown[]) => listQueriesMock(...args),
   },
 }));
 
-import { useChartData, useDashboards } from './useAnalytics';
+import {
+  SAVED_QUERY_LIST_POLL_MS,
+  useChartData,
+  useDashboards,
+  useSavedQueries,
+} from './useAnalytics';
 
 describe('useChartData — 자동 새로고침 주기 (#778)', () => {
   beforeEach(() => {
@@ -110,6 +120,59 @@ describe('useDashboards — 선택 폴링 (WD-1599)', () => {
       await vi.advanceTimersByTimeAsync(120_000);
     });
     expect(listDashboardsMock).toHaveBeenCalledTimes(1);
+    client.clear();
+  });
+});
+
+describe('useSavedQueries 선택 폴링 옵션 (WD-1602)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    listQueriesMock.mockReset();
+    listQueriesMock.mockResolvedValue({
+      data: { content: [], totalElements: 0, totalPages: 0, number: 0, size: 10 },
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function setup(options?: { refetchInterval?: number }) {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    renderHook(() => useSavedQueries({ page: 0 }, options), { wrapper });
+    return client;
+  }
+
+  it('refetchInterval 을 주면 그 주기마다 목록을 다시 부른다', async () => {
+    const client = setup({ refetchInterval: SAVED_QUERY_LIST_POLL_MS });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(listQueriesMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SAVED_QUERY_LIST_POLL_MS);
+    });
+    expect(listQueriesMock).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SAVED_QUERY_LIST_POLL_MS);
+    });
+    expect(listQueriesMock).toHaveBeenCalledTimes(3);
+    client.clear();
+  });
+
+  it('옵션 없이 부르면 시간이 지나도 다시 부르지 않는다', async () => {
+    const client = setup();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(listQueriesMock).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(180_000);
+    });
+    expect(listQueriesMock).toHaveBeenCalledTimes(1);
     client.clear();
   });
 });

@@ -7,7 +7,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { Route, Routes } from 'react-router-dom';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { server } from '@/test/msw/server';
 import { expectSelectedTabControlsPanel } from '@/test/screenAssertions';
@@ -19,12 +19,16 @@ import {
   createSavedQueryListItem,
 } from '../../../e2e/factories/analytics.factory';
 import { createPageResponse } from '../../../e2e/fixtures/api-mock';
+import { SAVED_QUERY_LIST_POLL_MS } from '../../hooks/queries/useAnalytics';
 import {
+  ANALYTICS_ADMIN_PERMISSIONS,
   API,
+  apiErrorBody,
   captureRequests,
   createGate,
   expectNoRequest,
   expectTableErrorAlert,
+  findToast,
   listCapture,
   numberedItems,
   queryEditorHandlers,
@@ -616,7 +620,8 @@ describe('쿼리 삭제 — 함께 삭제되는 항목 안내 (WD-86)', () => {
     expect(del.calls[0].url.pathname).toBe('/api/v1/analytics/queries/1');
   });
 
-  it('남의 공유 쿼리라 영향 조회가 404 면 본인 것만 지울 수 있다고 알리고 삭제 버튼을 끈다', async () => {
+  // 삭제 버튼은 내 쿼리에만 있으므로 영향 조회 404 는 「남의 것」이 아니라 이미 지워진 쿼리다 (WD-1602)
+  it('영향 조회가 404 면 이미 삭제된 항목이라고 알리고 삭제 버튼을 끈다', async () => {
     const del = captureRequests('DELETE', '/analytics/queries/1', () => HttpResponse.json({}, { status: 404 }));
     const { user } = renderList([
       http.get(`${API}/analytics/queries/1/delete-impact`, () => HttpResponse.json({}, { status: 404 })),
@@ -624,7 +629,7 @@ describe('쿼리 삭제 — 함께 삭제되는 항목 안내 (WD-86)', () => {
       ...queryListHandlers(numberedItems(createSavedQueryListItem, '저장 쿼리', 2)),
     ]);
     const dialog = await openDialog(user);
-    expect(await within(dialog).findByTestId('delete-not-owner')).toHaveTextContent('본인이 만든 항목만 삭제할 수 있습니다.');
+    expect(await within(dialog).findByTestId('delete-not-owner')).toHaveTextContent('이미 삭제되었거나 찾을 수 없는 항목입니다.');
     // 서버 장애용 빨간 「함께 삭제될 수 있음」 경고와 구분된다
     expect(within(dialog).queryByTestId('delete-impact')).not.toBeInTheDocument();
     expect(confirmButton(dialog)).toBeDisabled();
@@ -885,5 +890,226 @@ describe('쿼리 목록 — 탭 aria-controls (WD-514)', () => {
     expect(screen.getAllByRole('tabpanel')).toHaveLength(1);
     // 필터 패널은 Tab 정지가 아니다 — tabindex=-1 (이후 Tab 이 바로 검색 입력으로 가게)
     expect(screen.getByRole('tabpanel')).toHaveAttribute('tabindex', '-1');
+  });
+});
+
+/**
+ * 다른 세션의 변경 반영 (WD-1602) — 목록이 60초마다 다시 불러와지고, 다른 곳에서 지워진 쿼리의 행 동작(실행·삭제)은 404 안내와 함께 목록을 바로잡는다.
+ * 이름은 받침 없는 「알파」·「베타」로 두어 조사가 「를」로 정해진다(eulReul).
+ */
+describe('쿼리 목록 — 다른 세션 변경 반영 (WD-1602)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const ALPHA = createSavedQueryListItem({ id: 2, name: '알파' });
+  const BETA = createSavedQueryListItem({ id: 1, name: '베타' });
+  const GONE_TOAST = '쿼리 "알파"를 찾을 수 없습니다. 삭제되었거나 공유가 해제되어 목록을 새로 고쳤습니다.';
+
+  /** 목록 GET 응답을 호출 순서대로 돌려주는 핸들러 — 마지막 응답은 이후 호출에 계속 쓴다 */
+  function sequencedList(responses: unknown[]) {
+    let index = 0;
+    return captureRequests('GET', '/analytics/queries', () => responses[Math.min(index++, responses.length - 1)]);
+  }
+
+  it('실행: 다른 곳에서 지워진 쿼리면 404 안내 토스트를 띄우고 목록을 다시 불러와 그 행이 사라진다', async () => {
+    const list = sequencedList([createPageResponse([ALPHA, BETA]), createPageResponse([BETA])]);
+    const run = captureRequests('POST', '/analytics/queries/2/execute', () =>
+      HttpResponse.json(apiErrorBody(404, '저장 쿼리를 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.'), { status: 404 }),
+    );
+    const { user, location } = renderList([run.handler, list.handler, deleteImpact()]);
+    const row = (await screen.findByText('알파')).closest('tr') as HTMLElement;
+
+    await user.click(within(row).getByRole('button', { name: '실행' }));
+
+    await findToast(GONE_TOAST);
+    await waitFor(() => expect(screen.queryByText('알파')).not.toBeInTheDocument());
+    expect(screen.getByText('베타')).toBeInTheDocument();
+    expect(list.calls.length).toBeGreaterThanOrEqual(2);
+    // 서버 원문(「저장 쿼리를 찾을 수 없습니다…」)이 아닌 이 화면의 안내이고, 편집기로 이동하지 않는다
+    expect(location()).toBe(LIST);
+  });
+
+  it('삭제: 이미 지워진 쿼리면 같은 404 안내를 띄우고 행이 사라지며 「삭제되었습니다」 성공 토스트는 없다', async () => {
+    const list = sequencedList([createPageResponse([ALPHA, BETA]), createPageResponse([BETA])]);
+    const del = captureRequests('DELETE', '/analytics/queries/2', () =>
+      HttpResponse.json(apiErrorBody(404, '저장 쿼리를 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.'), { status: 404 }),
+    );
+    const { user } = renderList([del.handler, list.handler, deleteImpact()]);
+    const row = (await screen.findByText('알파')).closest('tr') as HTMLElement;
+
+    await user.click(within(row).getByRole('button', { name: '삭제' }));
+    const dialog = await screen.findByRole('alertdialog');
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: '삭제' })).toBeEnabled());
+    await user.click(within(dialog).getByRole('button', { name: '삭제' }));
+
+    await findToast(GONE_TOAST);
+    await waitFor(() => expect(screen.queryByText('알파')).not.toBeInTheDocument());
+    expect(screen.getByText('베타')).toBeInTheDocument();
+    expect(del.calls).toHaveLength(1);
+    expect(screen.queryByText(/삭제되었습니다\./)).not.toBeInTheDocument();
+  });
+
+  it('삭제: 둘째 쪽의 유일한 행이 이미 지워졌으면 404 안내 뒤 「결과 없음」 대신 첫째 쪽 행을 보인다', async () => {
+    // WD-1602: 404 라 재조회가 없는 쪽을 가리켜도, 성공 삭제와 똑같이 쪽을 앞으로 보정해야 한다(#549)
+    const firstPage = Array.from({ length: 10 }, (_, i) => createSavedQueryListItem({ id: i + 10, name: `테스트 쿼리 ${i + 1}` }));
+    let gone = false;
+    const del = captureRequests('DELETE', '/analytics/queries/2', () => {
+      gone = true;
+      return HttpResponse.json(apiErrorBody(404, '저장 쿼리를 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.'), { status: 404 });
+    });
+    const { user } = renderList([
+      del.handler,
+      http.get(`${API}/analytics/queries`, ({ request }) => {
+        const p = new URL(request.url).searchParams.get('page') ?? '0';
+        if (gone) return HttpResponse.json(createPageResponse(firstPage, { page: 0, totalElements: 10, totalPages: 1 }));
+        return HttpResponse.json(
+          p === '1'
+            ? createPageResponse([ALPHA], { page: 1, totalElements: 11, totalPages: 2 })
+            : createPageResponse(firstPage, { page: 0, totalElements: 11, totalPages: 2 }),
+        );
+      }),
+      deleteImpact(),
+    ]);
+    await screen.findByText('테스트 쿼리 1', { exact: true });
+    await user.click(screen.getByRole('button', { name: '2 페이지' }));
+    const row = (await screen.findByText('알파')).closest('tr') as HTMLElement;
+
+    await user.click(within(row).getByRole('button', { name: '삭제' }));
+    const dialog = await screen.findByRole('alertdialog');
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: '삭제' })).toBeEnabled());
+    await user.click(within(dialog).getByRole('button', { name: '삭제' }));
+
+    await findToast(GONE_TOAST);
+    expect(await screen.findByText('테스트 쿼리 1', { exact: true })).toBeInTheDocument();
+    expect(screen.queryByText('저장된 쿼리가 없습니다.')).not.toBeInTheDocument();
+    expect(screen.queryByText('알파')).not.toBeInTheDocument();
+  });
+
+  it('삭제: 창을 열 때 영향 범위 조회가 404 면 「본인 것 아님」 대신 지워진 쿼리 안내를 띄우고 목록을 바로잡는다', async () => {
+    // WD-1602: 삭제 버튼은 내 쿼리에만 있으므로 영향 범위 404 는 다른 곳에서 이미 지워졌다는 뜻이다
+    const list = sequencedList([createPageResponse([ALPHA, BETA]), createPageResponse([BETA])]);
+    const del = captureRequests('DELETE', '/analytics/queries/2');
+    const { user } = renderList([
+      del.handler,
+      list.handler,
+      http.get(`${API}/analytics/queries/2/delete-impact`, () =>
+        HttpResponse.json(apiErrorBody(404, '저장 쿼리를 찾을 수 없습니다.'), { status: 404 }),
+      ),
+    ]);
+    const row = (await screen.findByText('알파')).closest('tr') as HTMLElement;
+
+    await user.click(within(row).getByRole('button', { name: '삭제' }));
+
+    await findToast(GONE_TOAST);
+    await waitFor(() => expect(screen.queryByText('알파')).not.toBeInTheDocument());
+    expect(screen.getByText('베타')).toBeInTheDocument();
+    expect(screen.queryByText('본인이 만든 항목만 삭제할 수 있습니다.')).not.toBeInTheDocument();
+    expect(del.calls).toHaveLength(0);
+  });
+
+  it('폴링: 「워크스페이스 전체」 탭에서는 보이지 않는 내 쿼리 목록을 다시 불러오지 않는다', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const list = sequencedList([createPageResponse([ALPHA])]);
+    const { user } = renderList(
+      [list.handler, http.get(`${API}/analytics/admin/queries`, () => HttpResponse.json([]))],
+      ANALYTICS_ADMIN_PERMISSIONS,
+    );
+    await screen.findByText('알파');
+    await user.click(await screen.findByRole('tab', { name: '워크스페이스 전체' }));
+    await screen.findByRole('table', { name: '워크스페이스 전체 쿼리' });
+    const before = list.calls.length;
+
+    await vi.advanceTimersByTimeAsync(SAVED_QUERY_LIST_POLL_MS * 2);
+
+    expect(list.calls.length).toBe(before);
+  });
+
+  it('실행: 404 가 아닌 오류는 목록을 다시 불러오지 않고 기존 실패 안내를 그대로 보인다', async () => {
+    const list = sequencedList([createPageResponse([ALPHA, BETA])]);
+    const run = captureRequests('POST', '/analytics/queries/2/execute', () =>
+      HttpResponse.json(apiErrorBody(500, '실행 중 오류'), { status: 500 }),
+    );
+    const { user } = renderList([run.handler, list.handler, deleteImpact()]);
+    const row = (await screen.findByText('알파')).closest('tr') as HTMLElement;
+    const before = list.calls.length;
+
+    await user.click(within(row).getByRole('button', { name: '실행' }));
+
+    await findToast('실행 중 오류');
+    expect(screen.queryByText(GONE_TOAST)).not.toBeInTheDocument();
+    await expectNoRequest(list.calls);
+    expect(list.calls).toHaveLength(before);
+    expect(screen.getByText('알파')).toBeInTheDocument();
+  });
+
+  it('폴링: 60초 뒤 다른 세션이 만든 쿼리가 나타나고, 재조회 동안 기존 행은 흐려지거나 비활성화되지 않는다', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const NEW = createSavedQueryListItem({ id: 3, name: '새쿼리' });
+    const gate = createGate();
+    let calls = 0;
+    renderList([
+      http.get(`${API}/analytics/queries`, async () => {
+        calls += 1;
+        // 둘째 응답은 게이트가 열릴 때까지 붙잡아 「재조회 중」 화면을 볼 수 있게 한다
+        if (calls === 2) await gate.promise;
+        return HttpResponse.json(createPageResponse(calls === 1 ? [ALPHA] : [NEW, ALPHA]));
+      }),
+      deleteImpact(),
+    ]);
+    expect(await screen.findByText('알파')).toBeInTheDocument();
+    expect(calls).toBe(1);
+
+    // WD-1602: shouldAdvanceTime 이라 실시간도 가짜 시계를 흘리므로, 경계(59초)가 아닌 절반 지점에서 「아직」을 확인해 여유를 둔다
+    await vi.advanceTimersByTimeAsync(SAVED_QUERY_LIST_POLL_MS / 2);
+    expect(calls).toBe(1);
+    await vi.advanceTimersByTimeAsync(SAVED_QUERY_LIST_POLL_MS / 2);
+    await waitFor(() => expect(calls).toBe(2));
+
+    // 재조회 중: 행은 그대로 보이고 표는 흐려지지 않으며(aria-busy·opacity-60 없음) tbody 는 inert 가 아니고 스켈레톤 행도 없다
+    const table = screen.getByRole('table', { name: '저장된 쿼리 목록' });
+    expect(screen.getByText('알파')).toBeInTheDocument();
+    expect(table).not.toHaveAttribute('aria-busy');
+    expect(table.className).not.toContain('opacity-60');
+    expect(table.querySelector('tbody')).not.toHaveAttribute('inert');
+    expect(table.querySelector('[class*="animate-pulse"]')).toBeNull();
+
+    gate.release();
+    expect(await screen.findByText('새쿼리')).toBeInTheDocument();
+    expect(screen.getByText('알파')).toBeInTheDocument();
+  });
+
+  it('폴링: 보고 있던 마지막 쪽이 다른 세션의 삭제로 비면 빈 쪽 안내 대신 앞 쪽 행이 보인다', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const firstPage = Array.from({ length: 10 }, (_, i) => createSavedQueryListItem({ id: i + 1, name: `테스트 쿼리 ${i + 1}` }));
+    const last = createSavedQueryListItem({ id: 11, name: '테스트 쿼리 11' });
+    let shrunk = false;
+    const { user } = renderList([
+      http.get(`${API}/analytics/queries`, ({ request }) => {
+        const p = new URL(request.url).searchParams.get('page') ?? '0';
+        if (!shrunk) {
+          return HttpResponse.json(
+            p === '1'
+              ? createPageResponse([last], { page: 1, totalElements: 11, totalPages: 2 })
+              : createPageResponse(firstPage, { page: 0, totalElements: 11, totalPages: 2 }),
+          );
+        }
+        return HttpResponse.json(
+          p === '1'
+            ? createPageResponse([], { page: 1, totalElements: 10, totalPages: 1 })
+            : createPageResponse(firstPage, { page: 0, totalElements: 10, totalPages: 1 }),
+        );
+      }),
+      deleteImpact(),
+    ]);
+    await screen.findByText('테스트 쿼리 1', { exact: true });
+    await user.click(screen.getByRole('button', { name: '2 페이지' }));
+    await screen.findByText('테스트 쿼리 11');
+
+    shrunk = true;
+    await vi.advanceTimersByTimeAsync(SAVED_QUERY_LIST_POLL_MS);
+
+    expect(await screen.findByText('테스트 쿼리 1', { exact: true })).toBeInTheDocument();
+    expect(screen.queryByText('저장된 쿼리가 없습니다.')).not.toBeInTheDocument();
   });
 });
