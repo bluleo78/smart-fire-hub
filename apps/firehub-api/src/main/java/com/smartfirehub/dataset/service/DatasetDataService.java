@@ -296,12 +296,12 @@ public class DatasetDataService {
         guardedSqlExecutor.judgeDatasetQuery(clearanceResolver.current(), request.sql());
     // WD-599: 허가는 쓰기 트랜잭션(=커넥션)보다 먼저, 트랜잭션 밖에서 얻는다 — 기다리는 동안 풀을 쥐지 않는다. 바깥(컨트롤러·필터)에 트랜잭션이
     // 없는 경로다. 예외로 나가도 try-with-resources 가 반납한다. Tibero 테넌트는 db-executor 로 실행해 PG 풀 커넥션을 쥐지 않으므로
-    // (WD-207) 허가 없이 지난다(acquireUnlessTibero).
+    // (WD-207) 허가 없이 지난다(acquireUnlessExternalStore).
     try (AnalyticsQueryConcurrencyGate.Permit permit =
-        interactiveQueryGate.acquireUnlessTibero(pipelineDataSchema, userId)) {
+        interactiveQueryGate.acquireUnlessExternalStore(pipelineDataSchema, userId)) {
       // PG 테넌트: 재확인·실행·기록을 쓰기 트랜잭션 하나로 처리한다(DML 쓰기 잠금·DML 결과와 이력이 함께 커밋/롤백).
       // Tibero: 실행(최대 35초) 동안 PG 연결을 쥐지 않으려고 재확인은 리포지토리 자체 트랜잭션, 실행은 트랜잭션 밖, 기록만 쓰기 트랜잭션(WD-207).
-      return StoreTransactions.loadExecuteThen(
+      return StoreTransactions.loadExecuteThenOnExternalStore(
           pipelineDataSchema,
           tx,
           null,
@@ -333,7 +333,7 @@ public class DatasetDataService {
    */
   private GuardedSqlExecutor.DatasetQueryJudgment judgeForExecution(
       GuardedSqlExecutor.DatasetQueryJudgment early, SqlQueryRequest request) {
-    if (pipelineDataSchema.isTibero()) {
+    if (pipelineDataSchema.isExternalStore()) {
       return early;
     }
     return guardedSqlExecutor.judgeDatasetQuery(clearanceResolver.readFresh(), request.sql());
@@ -348,7 +348,7 @@ public class DatasetDataService {
     return guardedSqlExecutor.executeJudgedDatasetQuery(
         judgment,
         request.maxRows(),
-        pipelineDataSchema.isTibero() ? writeTargets -> {} : writeLock::lockAllForDataWrite);
+        pipelineDataSchema.isExternalStore() ? writeTargets -> {} : writeLock::lockAllForDataWrite);
   }
 
   /** 실행 결과를 쿼리 이력에 저장한다. 호출자가 연 쓰기 트랜잭션 안에서 부른다. */

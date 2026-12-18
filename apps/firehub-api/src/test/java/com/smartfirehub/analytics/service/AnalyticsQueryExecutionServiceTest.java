@@ -18,6 +18,7 @@ import com.smartfirehub.pipeline.service.executor.DbExecutorClient;
 import com.smartfirehub.pipeline.service.executor.ExecutorClient;
 import com.smartfirehub.pipeline.service.validator.SqlValidator;
 import com.smartfirehub.securitylevel.access.DatasetVisibility;
+import com.smartfirehub.securitylevel.sql.MysqlQueryService;
 import com.smartfirehub.securitylevel.sql.TiberoQueryService;
 import com.smartfirehub.support.IntegrationTestBase;
 import java.util.ArrayList;
@@ -639,6 +640,7 @@ class AnalyticsQueryExecutionServiceTest extends IntegrationTestBase {
             pg,
             executor,
             new TiberoQueryService(schema, db),
+            mock(MysqlQueryService.class),
             mock(com.smartfirehub.dataset.repository.DatasetRepository.class),
             new AnalyticsQueryRunRegistry()),
         pg,

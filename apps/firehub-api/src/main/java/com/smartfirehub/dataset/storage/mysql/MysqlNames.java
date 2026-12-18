@@ -1,6 +1,7 @@
 package com.smartfirehub.dataset.storage.mysql;
 
 import com.smartfirehub.dataset.exception.InvalidTableNameException;
+import com.smartfirehub.dataset.storage.DataStoreAccountRole;
 import com.smartfirehub.dataset.storage.DataTableNames;
 import java.util.Locale;
 import java.util.UUID;
@@ -49,6 +50,14 @@ public final class MysqlNames {
   /** 스키마 한정 이름 {@code `SCHEMA`.`table`} — 둘 다 받은 그대로(대소문자 유지) 인용한다. */
   public static String qualified(String schema, String table) {
     return quote(schema) + "." + quote(table);
+  }
+
+  /**
+   * 테넌트 database 이름 {@code GENIA_T{id}}(WD-1513) — 프로비저닝 계획({@code MysqlAccountPlan.schemaName()})과
+   * 같은 규칙(OWNER 계정 이름)이다. 풀을 열지 않고 이름만 필요한 곳(SQL 검증기의 허용 스키마)이 쓴다.
+   */
+  public static String tenantDatabase(long tenantId) {
+    return DataStoreAccountRole.OWNER.usernameFor(tenantId);
   }
 
   /** 컬럼 필드 색인 이름 {@code ix_<table>_<col>}(64자 초과 시 축약). */

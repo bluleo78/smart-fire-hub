@@ -11,6 +11,8 @@ import {
 } from './system-prompt.js';
 import { TIBERO_SQL_GUIDE } from './tibero-sql-guide.js';
 import { findPgOnlySyntax, hasTiberoCoreRules } from './tibero-prompt-lint.fixture.js';
+import { MYSQL_SQL_GUIDE } from './mysql-sql-guide.js';
+import { findMysqlPgSyntax, hasMysqlCoreRules } from './mysql-prompt-lint.fixture.js';
 
 // SYSTEM_PROMPT 텍스트가 도구 선택 규칙을 충분히 명시하는지 보장하는 회귀 테스트.
 // LLM 실제 동작은 통합 환경에서만 검증 가능하므로, 본 단위 테스트는 프롬프트가
@@ -947,6 +949,13 @@ describe('방언별 프롬프트 (WD-79)', () => {
       expect(opencode).toContain('PII 값 자체가 질문의 답인 경우에도 마스킹 필수');
     });
 
+    it('PG·Tibero 프롬프트에는 MySQL 규칙이 섞이지 않는다 (WD-1513)', () => {
+      for (const p of [systemPromptFor('POSTGRESQL'), opencodeSystemPromptFor('POSTGRESQL'), main, opencode]) {
+        expect(p).not.toContain('MySQL');
+        expect(p).not.toContain(MYSQL_SQL_GUIDE);
+      }
+    });
+
     it('Tibero 프롬프트도 PG 와 나머지 규칙(라우팅·PII·파괴 가드)은 같다', () => {
       for (const needle of ['## L1. 라우팅', '## L5. PII 마스킹', '## L3. 통합 가드 패턴']) {
         expect(main).toContain(needle);
@@ -955,6 +964,76 @@ describe('방언별 프롬프트 (WD-79)', () => {
         expect(opencode).toContain(needle);
       }
     });
+  });
+});
+
+/**
+ * MySQL 테넌트 프롬프트(WD-1513). MySQL 은 서브에이전트를 PG 사본으로 쓰므로, 프롬프트 본문에는 PG 문법 예시가 없어야 하고
+ * MYSQL_SQL_GUIDE 가 PG 예시를 덮는다고 밝힌다. PG·Tibero 프롬프트는 바이트 동일(위 '방언별 프롬프트' 절)이다.
+ */
+describe('MySQL 프롬프트 (WD-1513)', () => {
+  const main = systemPromptFor('MYSQL');
+  const opencode = opencodeSystemPromptFor('MYSQL');
+  const PROMPTS = [
+    ['main', main],
+    ['opencode', opencode],
+  ] as const;
+
+  it('검사 자체가 PG 문법을 잡는다(PG 프롬프트에서는 걸린다)', () => {
+    expect(findMysqlPgSyntax(SYSTEM_PROMPT).length).toBeGreaterThan(0);
+    expect(findMysqlPgSyntax(OPENCODE_SYSTEM_PROMPT).length).toBeGreaterThan(0);
+  });
+
+  it.each(PROMPTS)('%s: PG 전용 문법(::·ILIKE·DATE_TRUNC·data."·큰따옴표 식별자 예시)이 없다', (_n, prompt) => {
+    expect(findMysqlPgSyntax(prompt)).toEqual([]);
+  });
+
+  it.each(PROMPTS)('%s: 공용 MYSQL_SQL_GUIDE 와 MySQL 핵심 규칙(백틱·LIMIT·CAST·DATE_FORMAT)을 담는다', (_n, prompt) => {
+    expect(prompt).toContain(MYSQL_SQL_GUIDE);
+    expect(hasMysqlCoreRules(prompt)).toBe(true);
+    // PG 식 SQL 규칙(SQLState 분기·data 스키마)과 Tibero 규칙은 없다
+    expect(prompt).not.toMatch(/SQLState \d|42703|42P01|42601/);
+    expect(prompt).not.toContain('data."tableName"');
+    expect(prompt).not.toContain('TIBERO_SQL_GUIDE');
+    expect(prompt).not.toContain('Tibero');
+  });
+
+  it.each(PROMPTS)('%s: PG 사본 서브에이전트의 PG 예시를 덮는다는 문구가 있다', (_n, prompt) => {
+    expect(prompt).toContain('이 규칙이 PostgreSQL 예시를 덮는다');
+  });
+
+  it.each(PROMPTS)('%s: 행 검색 도구는 기본으로 숨긴다(PG 가 아니므로), 플래그가 켜면 노출', (_n, prompt) => {
+    expect(prompt).not.toContain('search_dataset_rows');
+  });
+  it('rowSearch=true 면 행 검색 안내가 들어가고 MySQL 규칙은 그대로다', () => {
+    const on = systemPromptFor('MYSQL', true);
+    expect(on).toContain('search_dataset_rows');
+    expect(on).toContain(MYSQL_SQL_GUIDE);
+    expect(findMysqlPgSyntax(on)).toEqual([]);
+    expect(opencodeSystemPromptFor('MYSQL', true)).toContain('search_dataset_rows');
+  });
+
+  it('opencode: PG 전용 PII 마스킹 SQL 식을 주지 않는다', () => {
+    expect(opencode).not.toContain('SPLIT_PART');
+    expect(opencode).not.toContain('REGEXP_REPLACE');
+    expect(opencode).toContain('PII 값 자체가 질문의 답인 경우에도 마스킹 필수');
+  });
+
+  it('재조회 SQL 은 ILIKE 가 아니라 LIKE 다', () => {
+    for (const p of [main, opencode]) {
+      expect(p).toContain("WHERE col LIKE '%Alpha%'");
+      // MYSQL_SQL_GUIDE 가 「ILIKE 는 쓰지 않는다」 로 이름을 언급하므로 예시 SQL 형태만 확인한다
+      expect(p).not.toContain("ILIKE '%");
+    }
+  });
+
+  it('나머지 규칙(라우팅·PII·파괴 가드)은 PG 와 같다', () => {
+    for (const needle of ['## L1. 라우팅', '## L5. PII 마스킹', '## L3. 통합 가드 패턴']) {
+      expect(main).toContain(needle);
+    }
+    for (const needle of ['## 파괴 작업 2턴 확인', '## PII 마스킹', '위임 금지']) {
+      expect(opencode).toContain(needle);
+    }
   });
 });
 

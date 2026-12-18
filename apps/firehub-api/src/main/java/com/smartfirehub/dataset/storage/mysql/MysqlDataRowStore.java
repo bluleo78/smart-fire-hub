@@ -86,7 +86,7 @@ public class MysqlDataRowStore implements DataRowStore {
    * 같은 60초다. {@code ExternalBackendDialects.QUERY_TIMEOUT_SECONDS}(10초)는 연결 점검용이라 짧은데, 행 저장소에 쓰면 큰
    * 테이블의 {@code LIKE '%x%'} 전체 스캔·유일성 검사·중복 조회가 PG 라면 끝났을 일을 중간에 끊는다.
    */
-  private static final int ROW_QUERY_TIMEOUT_SECONDS = 60;
+  static final int ROW_QUERY_TIMEOUT_SECONDS = 60;
 
   private final ExternalStoreConnections connections;
 
@@ -220,7 +220,7 @@ public class MysqlDataRowStore implements DataRowStore {
    * 스레드와 커넥션을 무한정 붙잡지 않게 하려는 것이다. 데이터 크기에 비례하는 일괄 문장(전체 삭제)은 제한 없이 {@code prepareStatement} 를 직접 쓴다
    * — 큰 가져오기를 중간에 끊지 않도록.
    */
-  private static PreparedStatement prepare(Connection conn, String sql) throws SQLException {
+  static PreparedStatement prepare(Connection conn, String sql) throws SQLException {
     return withTimeout(conn.prepareStatement(sql));
   }
 

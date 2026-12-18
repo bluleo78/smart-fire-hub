@@ -32,6 +32,28 @@ public class ExternalStorePoolFactory {
    */
   public DataSource create(
       long tenantId, ExternalDbTarget target, String username, String password) {
+    return buildPool(tenantId, target, username, password, false);
+  }
+
+  /**
+   * 읽기 전용 질의용 RO 계정 풀을 만든다(WD-1513). {@link #create} 와 같은 크기·타임아웃 규칙이되, 세션 초기화는 방언의 {@link
+   * ExternalBackendDialect#readOnlySessionInitSql}(고정 {@code sql_mode} 등)을 쓰고, 커넥션은 읽기 전용으로 둔다 — 서버
+   * 세션도 {@code READ ONLY} 라 권한과 별개로 쓰기가 한 번 더 막힌다. 접속하지 않는다({@code initializationFailTimeout=-1}).
+   *
+   * @param target 접속 대상 — 기본 database 가 테넌트 database 여야 미한정 테이블 이름이 그곳으로 풀린다
+   */
+  public DataSource createReadOnly(
+      long tenantId, ExternalDbTarget target, String username, String password) {
+    return buildPool(tenantId, target, username, password, true);
+  }
+
+  /**
+   * 소유 계정·RO 계정 풀이 공유하는 Hikari 설정을 만든다 — 크기·타임아웃·검증 질의는 두 풀이 같고, 세션 초기화 문장·읽기 전용 여부·풀 이름 접미사만 다르다.
+   *
+   * @param readOnly true 면 RO 계정 풀(방언의 읽기 전용 세션 초기화·읽기 전용 커넥션·{@code -ro} 이름), false 면 소유 계정 풀
+   */
+  private static HikariDataSource buildPool(
+      long tenantId, ExternalDbTarget target, String username, String password, boolean readOnly) {
     ExternalBackendDialect dialect = ExternalBackendDialects.of(target.backend());
     HikariDataSource ds = new HikariDataSource();
     ds.setDriverClassName(dialect.driverClassName());
@@ -46,10 +68,14 @@ public class ExternalStorePoolFactory {
     ds.setIdleTimeout(600_000);
     ds.setConnectionTestQuery(dialect.validationQuery());
     // 커넥션마다 세션 설정(Tibero 는 NLS: 날짜·타임스탬프 형식, 소수점 문자)을 고정한다 — DB·클라이언트 기본값에 따라 암묵 변환 결과가 달라지지 않게.
-    // DDL 직결 커넥션도 같은 문장을 실행한다(ExternalStoreConnections#initSession).
-    ds.setConnectionInitSql(dialect.sessionInitSql());
+    // 소유 계정의 DDL 직결 커넥션도 같은 문장을 실행한다(ExternalStoreConnections#initSession).
+    ds.setConnectionInitSql(readOnly ? dialect.readOnlySessionInitSql() : dialect.sessionInitSql());
+    if (readOnly) {
+      ds.setReadOnly(true);
+    }
     ds.setInitializationFailTimeout(-1);
-    ds.setPoolName(dialect.poolNamePrefix() + "-tenant-" + tenantId + "-owner");
+    ds.setPoolName(
+        dialect.poolNamePrefix() + "-tenant-" + tenantId + (readOnly ? "-ro" : "-owner"));
     HikariTimeoutEvictionOverride.applyTo(ds);
     return ds;
   }

@@ -16,6 +16,8 @@ const UPDATE_SCRIPT_CONTENT_PREFIX =
 /** 명시적 데이터셋 참조 안내 — PG 는 data 스키마, Tibero 는 get_data_schema 가 돌려준 테넌트 스키마(WD-79). */
 const PG_DATASET_REF = '명시적 데이터셋은 data."tableName" 사용';
 const TIBERO_DATASET_REF = '명시적 데이터셋은 get_data_schema 가 돌려준 schema 로 genia_t{id}.{tableName} 사용';
+/** MySQL(WD-1513) — get_data_schema 가 돌려준 tableName 을 백틱으로 감싸 쓴다(행 제한은 LIMIT). */
+const MYSQL_DATASET_REF = '명시적 데이터셋은 get_data_schema 가 돌려준 tableName 을 백틱으로 감싸 사용 (예: `tableName`)';
 
 /**
  * API_CALL 인라인 인증(inlineAuth) 필드 설명 — 파이프라인 스텝과 미리보기 도구가 같은 문구를 쓴다.
@@ -33,13 +35,14 @@ export function registerPipelineTools(
   dialect: DbDialect = DEFAULT_DB_DIALECT,
 ) {
   const isTibero = dialect === 'TIBERO';
+  const isMysql = dialect === 'MYSQL';
   // WD-77: Tibero 도 출력 데이터셋 없는 SQL 단계에 TEMP 임시 데이터셋을 자동 생성하므로 PG 와 같은 설명을 쓴다
   // (PG 설명은 기존 문자열 그대로 — PG 도구 설명 픽스처 테스트).
   const outputDatasetIdDescription = '출력 데이터셋 ID (미지정 시 실행할 때 TEMP 타입 임시 데이터셋이 자동 생성됨)';
   // pythonConfig.outputColumns 설명 — Tibero 도 Python 단계를 실행하므로(WD-78) PG 와 같은 문구다(PG 도구 설명 픽스처).
   const pythonOutputColumnsDescription = '출력 컬럼 정의. 출력 데이터셋 미지정 시 임시 데이터셋 자동 생성에 사용';
   // scriptContent 설명은 공통 앞부분 + 방언별 "명시적 데이터셋 참조" 뒷부분이다 — PG 결과 문자열은 예전과 같다(픽스처).
-  const explicitDatasetRef = isTibero ? TIBERO_DATASET_REF : PG_DATASET_REF;
+  const explicitDatasetRef = isTibero ? TIBERO_DATASET_REF : isMysql ? MYSQL_DATASET_REF : PG_DATASET_REF;
   // 출력 컬럼 이름 규칙 — 길이 상한만 방언별(PG 63바이트 식별자, Tibero 30자 + 예약어 불가).
   const outputColumnNameDescription = `컬럼명 (snake_case, 최대 ${isTibero ? '30자, Tibero 예약어 불가' : '63자'})`;
   return [

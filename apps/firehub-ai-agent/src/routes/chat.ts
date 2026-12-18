@@ -181,7 +181,7 @@ router.post('/chat', ...authedJsonBody({ limit: CHAT_BODY_LIMIT }), async (req: 
       // MCP 호출이 X-AI-Purpose: share 를 붙여 share_policy 판정을 받게 한다. 'share' 외의 값은 버린다 — 특히
       // 'none'(AI 판정 제외)이 바디로 들어와도 LLM 실행에 실리면 안 된다(proactive.ts 와 같은 규칙).
       aiPurpose: parseSharePurpose(aiPurpose),
-      // WD-79: 테넌트 저장소 방언 — 'TIBERO' 만 Tibero, 나머지는 PG(기존 동작 유지).
+      // WD-79·WD-1513: 테넌트 저장소 방언 — 'TIBERO'·'MYSQL' 만 그 방언, 나머지는 PG(기존 동작 유지).
       dbDialect: parseDbDialect(dbDialect),
       // WD-744: 「행 검색 가능」 플래그 — 불리언만 값이고, 없거나 모르는 값이면 방언 기준(PG 켬·Tibero 끔)으로 떨어진다.
       rowSearch: parseRowSearch(rowSearch),

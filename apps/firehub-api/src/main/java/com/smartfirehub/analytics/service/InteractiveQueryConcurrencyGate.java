@@ -36,15 +36,16 @@ import org.springframework.transaction.support.TransactionTemplate;
  * 여는 이유: 실행 서비스({@code AnalyticsQueryExecutionService.execute})는 자기 {@code @Transactional}(쓰기 가능)을
  * 열므로, 바깥 readOnly 트랜잭션 없이 부르면 차트 저장 쿼리(readOnly=false 로 실행)가 쓰기 가능한 커넥션에서 돈다. 판정·자격 계산 리포지토리는 각자
  * readOnly 트랜잭션으로 테넌트 GUC 를 세우므로 바깥 트랜잭션 없이 불러도 된다. 데이터셋 SQL 편집기도 같은 규칙이다(WD-638): 존재
- * 확인(404)·판정(400/403)을 먼저 끝낸 뒤 {@link #acquireUnlessTibero} 로 허가를 얻고, 재판정(대기 중 바뀐 등급 반영)·실행·이력 저장을
- * 쓰기 트랜잭션 하나로 연다(쓰기 트랜잭션이라 {@code runGated} 를 쓰지 않는다).
+ * 확인(404)·판정(400/403)을 먼저 끝낸 뒤 {@link #acquireUnlessExternalStore} 로 허가를 얻고, 재판정(대기 중 바뀐 등급
+ * 반영)·실행·이력 저장을 쓰기 트랜잭션 하나로 연다(쓰기 트랜잭션이라 {@code runGated} 를 쓰지 않는다).
  *
  * <p><b>WD-553 게이트({@link AnalyticsQueryConcurrencyGate})와의 차이.</b> 그쪽(애드혹·저장 쿼리·내보내기)은 바깥 트랜잭션이 이미
  * 커넥션을 쥔 채 오므로 기다리면 안 되어 즉시 거절한다. 이 게이트는 커넥션을 쥐기 전에 얻으므로 기다려도 풀을 쥐지 않는다. 두 게이트는 몫을 따로 센다(합쳐 최대 8 동시
  * 실행 — 풀 10 중 2 여유).
  *
- * <p><b>Tibero 테넌트는 지나지 않는다.</b> Tibero 실행은 db-executor 를 거쳐 PG 풀 커넥션을 쥐지 않는다(WD-207) — WD-553 게이트가
- * Tibero 를 빼는 것과 같은 이유로 허가를 얻지 않는다. 이 분기는 {@link #acquireUnlessTibero} 한 곳에만 둔다.
+ * <p><b>외부 저장소(Tibero·MySQL) 테넌트는 지나지 않는다.</b> Tibero 실행은 db-executor 를, MySQL 실행은 자기 RO 연결을 거쳐 PG
+ * 풀 커넥션을 쥐지 않는다(WD-207·WD-1513) — WD-553 게이트가 Tibero 를 빼는 것과 같은 이유로 허가를 얻지 않는다. 이 분기는 {@link
+ * #acquireUnlessExternalStore} 한 곳에만 둔다.
  *
  * <p><b>구현.</b> 전체·사용자 두 상한을 한 번에 원자적으로 판정하려고 세마포어 둘이 아니라 {@link ReentrantLock} 하나를 쓴다. 두 몫을 모두 얻을
  * 수 있을 때만 카운터를 올리므로, 기다리다 시간 초과·인터럽트로 나가도 카운터가 새지 않는다. 각 상한은 0 이하면 따로 꺼진다.
@@ -107,28 +108,30 @@ public class InteractiveQueryConcurrencyGate {
 
   /**
    * 허가를 얻어(트랜잭션 밖에서 기다린다) 실행 구간만 새 트랜잭션으로 열어 {@code work} 를 돌리고 반납한다 — PG 는 {@code tx}(readOnly
-   * 템플릿) 안, Tibero 는 허가 없이 트랜잭션 밖({@link StoreTransactions#executeOnly}). 호출자는 조회 트랜잭션을 닫은 뒤, 실행이
-   * 정해졌을 때만 부른다(클래스 설명 참고). {@code work} 가 어떻게 끝나든(예외 포함) 허가를 반납한다.
+   * 템플릿) 안, 외부 저장소(Tibero·MySQL)는 허가 없이 트랜잭션 밖({@link
+   * StoreTransactions#executeOnlyOnExternalStore}). 호출자는 조회 트랜잭션을 닫은 뒤, 실행이 정해졌을 때만 부른다(클래스 설명 참고).
+   * {@code work} 가 어떻게 끝나든(예외 포함) 허가를 반납한다.
    *
    * @throws CodedApiException 429 {@code QUERY_CONCURRENCY_LIMIT} — {@link #acquire} 와 같다(PG 에서만)
    */
   public <T> T runGated(
       PipelineDataSchema schema, TransactionTemplate tx, long userId, Supplier<T> work) {
-    try (AnalyticsQueryConcurrencyGate.Permit ignored = acquireUnlessTibero(schema, userId)) {
-      return StoreTransactions.executeOnly(schema, tx, work);
+    try (AnalyticsQueryConcurrencyGate.Permit ignored =
+        acquireUnlessExternalStore(schema, userId)) {
+      return StoreTransactions.executeOnlyOnExternalStore(schema, tx, work);
     }
   }
 
   /**
-   * PG 테넌트면 {@link #acquire} 로 허가를 얻고, Tibero 테넌트면 반납할 것 없는 허가를 바로 돌려준다. 실행 구간을 호출자가 직접 정하는 경로(데이터셋
-   * SQL 편집기)가 쓰고, 나머지는 {@link #runGated} 를 쓴다.
+   * PG 테넌트면 {@link #acquire} 로 허가를 얻고, 외부 저장소(Tibero·MySQL) 테넌트면 반납할 것 없는 허가를 바로 돌려준다(WD-1513). 실행
+   * 구간을 호출자가 직접 정하는 경로(데이터셋 SQL 편집기)가 쓰고, 나머지는 {@link #runGated} 를 쓴다.
    *
    * <p>테넌트 저장소 판정({@link PipelineDataSchema})을 생성자로 주입하지 않고 인자로 받는다 — 게이트를 {@code new} 로 직접 만드는 단위
    * 테스트·테스트 대역의 생성자를 바꾸지 않으려는 선택이며, 호출하는 서비스는 이미 그 판정을 갖고 있다({@code StoreTransactions} 와 같은 이유).
    */
-  public AnalyticsQueryConcurrencyGate.Permit acquireUnlessTibero(
+  public AnalyticsQueryConcurrencyGate.Permit acquireUnlessExternalStore(
       PipelineDataSchema schema, long userId) {
-    return schema.isTibero() ? NOOP : acquire(userId);
+    return schema.isExternalStore() ? NOOP : acquire(userId);
   }
 
   /**

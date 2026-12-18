@@ -51,7 +51,7 @@ class TiberoQueryServiceTest {
         .thenReturn(
             new QueryResult(true, List.of("A"), List.of(Map.of("A", 1)), 1, false, null, null));
 
-    TiberoQueryService.Outcome out = service.run("SELECT A FROM GENIA_T5.T", 100);
+    ExternalQueryOutcome out = service.run("SELECT A FROM GENIA_T5.T", 100);
 
     assertThat(out.error()).isNull();
     assertThat(out.columns()).containsExactly("A");
@@ -79,7 +79,7 @@ class TiberoQueryServiceTest {
     when(client.executeQuery(anyString(), anyInt()))
         .thenReturn(new QueryResult(true, List.of("A"), List.of(), 0, false, null, null));
 
-    TiberoQueryService.Outcome out =
+    ExternalQueryOutcome out =
         service.run("WITH c AS (SELECT 1 A FROM DUAL) SELECT A FROM c", 10);
 
     assertThat(out.error()).isNull();
@@ -92,7 +92,7 @@ class TiberoQueryServiceTest {
     when(client.executeQuery(anyString(), anyInt()))
         .thenReturn(new QueryResult(true, List.of("A"), List.of(), 0, false, null, null));
 
-    TiberoQueryService.Outcome out =
+    ExternalQueryOutcome out =
         service.run("(SELECT 1 A FROM DUAL) UNION (SELECT 2 A FROM DUAL)", 10);
 
     assertThat(out.error()).isNull();
@@ -101,7 +101,7 @@ class TiberoQueryServiceTest {
 
   @Test
   void run_dml_rejectedWithoutCallingClient() {
-    TiberoQueryService.Outcome out = service.run("UPDATE GENIA_T5.T SET A = 1", 10);
+    ExternalQueryOutcome out = service.run("UPDATE GENIA_T5.T SET A = 1", 10);
 
     assertThat(out.error()).isEqualTo("Tibero 저장소의 분석 SQL 은 조회(SELECT·WITH)만 실행합니다.");
     verifyNoInteractions(client);
@@ -109,7 +109,7 @@ class TiberoQueryServiceTest {
 
   @Test
   void run_unqualifiedTable_rejectedByValidator() {
-    TiberoQueryService.Outcome out = service.run("SELECT * FROM orders", 10);
+    ExternalQueryOutcome out = service.run("SELECT * FROM orders", 10);
 
     assertThat(out.error()).contains("테이블 참조에 스키마가 없습니다");
     verifyNoInteractions(client);
@@ -117,7 +117,7 @@ class TiberoQueryServiceTest {
 
   @Test
   void run_positionalParameter_rejected() {
-    TiberoQueryService.Outcome out = service.run("SELECT A FROM GENIA_T5.T WHERE A = $1", 10);
+    ExternalQueryOutcome out = service.run("SELECT A FROM GENIA_T5.T WHERE A = $1", 10);
 
     assertThat(out.error()).contains("위치 파라미터 $1");
     verify(client, never()).executeQuery(anyString(), anyInt());
@@ -128,7 +128,7 @@ class TiberoQueryServiceTest {
     when(client.executeQuery(anyString(), anyInt()))
         .thenReturn(failure("x", new DbError(-12040, "JDBC-12040:Statement canceled.")));
 
-    TiberoQueryService.Outcome out = service.run("SELECT A FROM GENIA_T5.T", 10);
+    ExternalQueryOutcome out = service.run("SELECT A FROM GENIA_T5.T", 10);
 
     assertThat(out.error())
         .isEqualTo("실행 시간 제한(30초)을 넘어 중단했습니다.\n원인: JDBC-12040:Statement canceled.");
@@ -142,7 +142,7 @@ class TiberoQueryServiceTest {
                 "x",
                 new DbError(-8026, "JDBC-8026:Invalid identifier.\nat line 1, column 8 of null:")));
 
-    TiberoQueryService.Outcome out = service.run("SELECT A FROM GENIA_T5.T", 10);
+    ExternalQueryOutcome out = service.run("SELECT A FROM GENIA_T5.T", 10);
 
     assertThat(out.error())
         .isEqualTo("Tibero 오류: JDBC-8026:Invalid identifier.\nat line 1, column 8:");
@@ -162,7 +162,7 @@ class TiberoQueryServiceTest {
                     -8033,
                     "JDBC-8033:Specified schema object was not found.\nat line 1, column 15 of null:")));
 
-    TiberoQueryService.Outcome out = service.run("SELECT A FROM GENIA_T5.NOPE", 10);
+    ExternalQueryOutcome out = service.run("SELECT A FROM GENIA_T5.NOPE", 10);
 
     assertThat(out.error())
         .isEqualTo(

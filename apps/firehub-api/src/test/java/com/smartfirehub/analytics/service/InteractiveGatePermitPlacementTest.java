@@ -5,6 +5,7 @@ import static com.smartfirehub.analytics.service.AnalyticsServiceFixtures.RESULT
 import static com.smartfirehub.analytics.service.AnalyticsServiceFixtures.USER;
 import static com.smartfirehub.analytics.service.AnalyticsServiceFixtures.chartFixture;
 import static com.smartfirehub.analytics.service.AnalyticsServiceFixtures.dashFixture;
+import static com.smartfirehub.analytics.service.AnalyticsServiceFixtures.mysqlSchema;
 import static com.smartfirehub.analytics.service.AnalyticsServiceFixtures.schema;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
@@ -429,6 +430,22 @@ class InteractiveGatePermitPlacementTest {
     verify(c.executor(), times(1)).executeJudgedAnalytics(any(), anyInt(), anyBoolean());
 
     DashFixture d = dashFixture(tx(), schema(true), gate, Set.of(), NONE, NONE);
+    d.service().getDashboardData(1L, USER);
+    verify(d.chartService(), times(2)).judge(any(), anyString());
+    verify(d.chartService(), times(2)).executeJudged(any());
+    assertThat(gate.acquireTx).isEmpty();
+  }
+
+  /** MySQL 차트·대시보드(WD-1513) — Tibero 와 같이 허가를 기다리지 않아 재판정 없이 앞 판정을 한 번만 판정해 실행한다. */
+  @Test
+  void mysql_noPermitWait_judgesOnce() {
+    TxRecordingInteractiveGate gate = gate(LONG_WAIT_MS);
+    ChartFixture c = chartFixture(tx(), mysqlSchema(), gate, false, NONE, NONE);
+    c.service().getChartData(1L, USER);
+    verify(c.executor(), times(1)).judgeAnalytics(any(), anyString());
+    verify(c.executor(), times(1)).executeJudgedAnalytics(any(), anyInt(), anyBoolean());
+
+    DashFixture d = dashFixture(tx(), mysqlSchema(), gate, Set.of(), NONE, NONE);
     d.service().getDashboardData(1L, USER);
     verify(d.chartService(), times(2)).judge(any(), anyString());
     verify(d.chartService(), times(2)).executeJudged(any());

@@ -1,8 +1,8 @@
 import { autocompletion, completionKeymap } from '@codemirror/autocomplete';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
-import { PostgreSQL,sql } from '@codemirror/lang-sql';
+import { MySQL, PostgreSQL, sql } from '@codemirror/lang-sql';
 import { searchKeymap } from '@codemirror/search';
-import { EditorState } from '@codemirror/state';
+import { Compartment, EditorState } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { useQueryClient } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
@@ -81,7 +81,7 @@ import { CELL_MAX_PX, CELL_PAD_PX, cellText, cellWidth, ROW_ESTIMATE_PX, WIDTH_S
 import { hasVisibleText } from '../../lib/text-rules';
 import { cn } from '../../lib/utils';
 import { MAX_DESCRIPTION_LENGTH } from '../../lib/validations/description';
-import type { AnalyticsQueryResult, SavedQuery } from '../../types/analytics';
+import type { AnalyticsQueryResult, SavedQuery, SchemaInfo } from '../../types/analytics';
 import type { ExportFormat } from '../../types/export';
 import { FolderCombobox } from './components/FolderCombobox';
 import { qualifiedName } from './components/schema-explorer-utils';
@@ -92,11 +92,21 @@ import { describeQueryResult } from './query-result-summary';
 // Inline SQL Editor with schema-aware autocomplete
 // ============================================================
 
+/**
+ * CodeMirror SQL 방언 선택 — MySQL 은 백틱·MySQL 키워드를 쓰고,
+ * Tibero 를 포함한 그 밖은 기존처럼 PostgreSQL 방언을 유지한다(Tibero 동작 불변).
+ */
+function codeMirrorDialect(dialect?: SchemaInfo['dialect']) {
+  return dialect === 'MYSQL' ? MySQL : PostgreSQL;
+}
+
 interface AnalyticsSqlEditorProps {
   value: string;
   onChange: (value: string) => void;
   onExecute: () => void;
   schema: Record<string, string[]>;
+  /** 테넌트 저장소 방언 — 스키마 응답이 늦게 와도 반영되도록 언어 확장을 다시 설정한다 */
+  dialect?: SchemaInfo['dialect'];
   onViewReady?: (view: EditorView | null) => void;
 }
 
@@ -105,10 +115,18 @@ function AnalyticsSqlEditor({
   onChange,
   onExecute,
   schema,
+  dialect,
   onViewReady,
 }: AnalyticsSqlEditorProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  // 방언·스키마는 스키마 응답이 편집기 생성 뒤에 도착할 수 있어 Compartment 로 갈아 끼운다
+  const languageCompartmentRef = useRef(new Compartment());
+  // 편집기에 마지막으로 적용한 방언·스키마 — 마운트 직후 같은 값으로 다시 reconfigure 하는 불필요한 디스패치를 건너뛴다
+  const appliedLanguageRef = useRef<{
+    dialect?: SchemaInfo['dialect'];
+    schema: Record<string, string[]>;
+  } | null>(null);
   const onChangeRef = useRef(onChange);
   const onExecuteRef = useRef(onExecute);
   const onViewReadyRef = useRef(onViewReady);
@@ -123,7 +141,7 @@ function AnalyticsSqlEditor({
     const state = EditorState.create({
       doc: value,
       extensions: [
-        sql({ dialect: PostgreSQL, schema }),
+        languageCompartmentRef.current.of(sql({ dialect: codeMirrorDialect(dialect), schema })),
         // WD-1558: oneDark 주석 색 대비 보정 포함
         readableOneDark,
         history(),
@@ -174,15 +192,32 @@ function AnalyticsSqlEditor({
     });
 
     viewRef.current = view;
+    appliedLanguageRef.current = { dialect, schema };
     onViewReadyRef.current?.(view);
 
     return () => {
       onViewReadyRef.current?.(null);
       view.destroy();
       viewRef.current = null;
+      appliedLanguageRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // 방언·스키마가 바뀌면(스키마 응답 도착 등) 언어 확장만 교체한다
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    const applied = appliedLanguageRef.current;
+    // 마운트 때 이미 이 값으로 만들었으면 건너뛴다
+    if (applied && applied.dialect === dialect && applied.schema === schema) return;
+    appliedLanguageRef.current = { dialect, schema };
+    view.dispatch({
+      effects: languageCompartmentRef.current.reconfigure(
+        sql({ dialect: codeMirrorDialect(dialect), schema }),
+      ),
+    });
+  }, [dialect, schema]);
 
   // Sync external value changes (e.g. when loading a saved query)
   useEffect(() => {
@@ -1157,6 +1192,7 @@ export default function QueryEditorPage() {
             onChange={handleSqlChange}
             onExecute={handleExecute}
             schema={cmSchema}
+            dialect={schemaInfo?.dialect}
             onViewReady={(view) => {
               editorViewRef.current = view;
             }}

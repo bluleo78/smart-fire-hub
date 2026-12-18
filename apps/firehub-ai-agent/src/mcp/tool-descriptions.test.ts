@@ -7,10 +7,11 @@ import { readFileSync } from 'node:fs';
 import { z } from 'zod/v4';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { registerAllTools, jsonResult } from './firehub-mcp-server.js';
+import { registerAllTools, jsonResult, isToolAvailableForTenant } from './firehub-mcp-server.js';
 import { ROW_SEARCH_TOOLS } from '../agent/db-dialect.js';
 import { FireHubApiClient } from './api-client.js';
 import type { DbDialect } from '../agent/db-dialect.js';
+import { findMysqlPgSyntax } from '../agent/mysql-prompt-lint.fixture.js';
 
 type Dump = Record<string, { description: string; schema: unknown }>;
 
@@ -116,6 +117,83 @@ describe('Tibero 도구 설명', () => {
     for (const [n, v] of Object.entries(fixture)) {
       if (changed.has(n) || ROW_SEARCH_TOOLS.has(n)) continue;
       expect(t[n], n).toEqual(v);
+    }
+  });
+});
+
+// WD-1513: MySQL 테넌트 — 백틱 이름·LIMIT 안내만 바꾸고 나머지는 PG 와 같다.
+describe('MySQL 도구 설명 (WD-1513)', () => {
+  const m = dump('MYSQL');
+  const pg = dump('POSTGRESQL');
+  /** JSON Schema 안의 description 문자열을 전부 모은다(중첩 객체·배열 포함). */
+  const descriptionsOf = (node: unknown): string[] => {
+    if (Array.isArray(node)) return node.flatMap(descriptionsOf);
+    if (node && typeof node === 'object') {
+      return Object.entries(node as Record<string, unknown>).flatMap(([k, v]) =>
+        k === 'description' && typeof v === 'string' ? [v] : descriptionsOf(v),
+      );
+    }
+    return [];
+  };
+  const text = (n: string) => JSON.stringify(m[n]);
+
+  it.each(['execute_analytics_query', 'execute_sql_query', 'create_dataset', 'create_pipeline', 'update_pipeline'])(
+    '%s 에는 PostgreSQL·data." 가 없고 PG 문법 예시도 없다',
+    (n) => {
+      expect(text(n)).not.toContain('PostgreSQL');
+      expect(text(n)).not.toContain('data.\\"');
+      expect(findMysqlPgSyntax(m[n].description)).toEqual([]);
+      // 입력 스키마는 필드 이름("tableName" 등)이 큰따옴표로 직렬화되므로 설명 문자열만 모아 검사한다
+      expect(findMysqlPgSyntax(descriptionsOf(m[n].schema).join('\n'))).toEqual([]);
+    },
+  );
+  it('분석·SQL 실행 도구는 백틱 이름과 LIMIT 을 안내한다', () => {
+    for (const n of ['execute_analytics_query', 'execute_sql_query']) {
+      expect(text(n), n).toContain('백틱');
+      expect(text(n), n).toContain('`tableName`');
+      expect(text(n), n).toContain('LIMIT');
+      expect(text(n), n).toContain('MySQL');
+    }
+  });
+  // 서버가 MySQL 저장소의 SQL DML 을 거절한다 — 쓰기 지원을 광고하면 에이전트가 거절당할 호출을 한다.
+  it('execute_sql_query 는 SELECT 전용이라고 알리고 쓰기 지원을 주장하지 않으며 실제 쓰기 도구를 안내한다', () => {
+    const d = m.execute_sql_query.description;
+    expect(d).toContain('SELECT(WITH 포함)만 실행');
+    expect(d).not.toContain('지원합니다');
+    expect(d).not.toMatch(/INSERT, UPDATE, DELETE를/);
+    for (const tool of ['add_row', 'add_rows', 'update_row', 'delete_rows', 'replace_dataset_data', 'truncate_dataset', 'start_import']) {
+      expect(d).toContain(tool);
+      expect(m[tool] ?? fixture[tool], tool).toBeDefined();
+    }
+    // PG·Tibero 는 기존 설명 그대로 DML 을 지원한다고 말한다
+    for (const x of [pg, dump('TIBERO')]) expect(x.execute_sql_query.description).toContain('SELECT, INSERT, UPDATE, DELETE를 지원합니다');
+  });
+  it('파이프라인 scriptContent 설명 두 곳도 백틱 표현이다', () => {
+    for (const n of ['create_pipeline', 'update_pipeline']) {
+      expect(text(n), n).toContain('백틱');
+    }
+  });
+  it('create_dataset 은 테이블이 놓이는 데이터베이스를 알려주고 GEOMETRY·SRID 안내가 없다', () => {
+    expect(m.create_dataset.description).toContain('GENIA_T{id}');
+    for (const n of ['create_dataset', 'add_dataset_column']) {
+      expect(text(n), n).not.toContain('GEOMETRY');
+      expect(text(n), n).not.toContain('SRID');
+    }
+  });
+  it('MySQL 도구에 Tibero 표현이 없고, 행 검색 도구는 기본으로 숨긴다(등록 단계 판정)', () => {
+    expect(JSON.stringify(m)).not.toContain('Tibero');
+    expect(JSON.stringify(m)).not.toContain('genia_t');
+    expect(isToolAvailableForTenant('search_dataset_rows', 'MYSQL')).toBe(false);
+    expect(isToolAvailableForTenant('search_dataset_rows', 'MYSQL', true)).toBe(true);
+    expect(isToolAvailableForTenant('search_dataset_rows', 'POSTGRESQL')).toBe(true);
+  });
+  it('바뀌는 도구 외에는 PG 와 같다', () => {
+    const changed = new Set([
+      'execute_analytics_query', 'execute_sql_query', 'create_dataset', 'add_dataset_column', 'create_pipeline', 'update_pipeline',
+    ]);
+    for (const [n, v] of Object.entries(fixture)) {
+      if (changed.has(n) || ROW_SEARCH_TOOLS.has(n)) continue;
+      expect(m[n], n).toEqual(v);
     }
   });
 });

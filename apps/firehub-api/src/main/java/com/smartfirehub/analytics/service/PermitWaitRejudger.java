@@ -16,8 +16,9 @@ import org.springframework.stereotype.Component;
  * {@link ClearanceResolver#resolve(long)} 로 DB 에서 새로 읽는다 — 요청 캐시를 쓰지 않으므로 {@code readFresh()} 와 같은
  * 효과이고, principal 이 아니라 인자로 받은 조회자 id 를 쓰는 차트·대시보드 경로와 맞는다.
  *
- * <p><b>Tibero.</b> 화면 쿼리 게이트는 Tibero 테넌트에 허가를 걸지 않아 기다림이 없다({@link
- * InteractiveQueryConcurrencyGate#acquireUnlessTibero}) — 앞 판정과 실행 사이에 낡을 틈이 없어 앞 판정을 그대로 쓴다.
+ * <p><b>외부 저장소(Tibero·MySQL, WD-1513).</b> 화면 쿼리 게이트는 이 테넌트들에 허가를 걸지 않아 기다림이 없다({@link
+ * InteractiveQueryConcurrencyGate#acquireUnlessExternalStore}) — 앞 판정과 실행 사이에 낡을 틈이 없어 앞 판정을 그대로
+ * 쓴다.
  */
 @Component
 @RequiredArgsConstructor
@@ -30,9 +31,9 @@ public class PermitWaitRejudger {
   /** 판정에 쓴 자격과 그 판정 토큰 — 대시보드는 새 자격을 뒤 위젯 판정에 이어 쓴다. */
   public record Judged(Clearance clearance, GuardedSqlExecutor.AnalyticsJudgment judgment) {}
 
-  /** 허가를 얻은 직후(허가 구간 안) 재판정 — Tibero 는 기다림이 없어 앞 판정({@code prior})을 그대로 돌려준다. */
+  /** 허가를 얻은 직후(허가 구간 안) 재판정 — 외부 저장소는 기다림이 없어 앞 판정({@code prior})을 그대로 돌려준다. */
   public Judged afterPermit(long userId, String sqlText, Judged prior) {
-    return pipelineDataSchema.isTibero() ? prior : fresh(userId, sqlText);
+    return pipelineDataSchema.isExternalStore() ? prior : fresh(userId, sqlText);
   }
 
   /** 자격을 DB 에서 새로 읽어 판정한다 — 남의 동시 로드를 기다려 받은 결과처럼 저장소와 무관하게 기다림이 있었을 때 쓴다. */

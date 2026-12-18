@@ -3,6 +3,7 @@ package com.smartfirehub.pipeline.service;
 import com.smartfirehub.dataset.storage.DataStoreAccountRole;
 import com.smartfirehub.dataset.storage.DataStoreBackend;
 import com.smartfirehub.dataset.storage.DataStoreResolver;
+import com.smartfirehub.dataset.storage.mysql.MysqlNames;
 import com.smartfirehub.dataset.storage.tibero.TiberoNames;
 import com.smartfirehub.global.tenant.DataSchema;
 import com.smartfirehub.global.tenant.TenantContext;
@@ -36,6 +37,45 @@ public class PipelineDataSchema {
   /** 현재 테넌트의 저장소가 Tibero 인가. */
   public boolean isTibero() {
     return dataStoreResolver.currentBackend() == DataStoreBackend.TIBERO;
+  }
+
+  /** 현재 테넌트의 저장소가 MySQL 인가(WD-1513). */
+  public boolean isMysql() {
+    return dataStoreResolver.currentBackend() == DataStoreBackend.MYSQL;
+  }
+
+  /**
+   * 현재 테넌트가 외부 저장소(Tibero·MySQL)를 쓰는가(WD-1513) — 사용자 질의를 PG 트랜잭션 밖에서 외부 저장소로 실행해야 하는 호출처가 쓴다.
+   * {@link #isTibero()} 의 뜻(파이프라인 경로의 Tibero/db-executor 갈래)은 바꾸지 않는다.
+   */
+  public boolean isExternalStore() {
+    DataStoreBackend backend = dataStoreResolver.currentBackend();
+    return backend == DataStoreBackend.TIBERO || backend == DataStoreBackend.MYSQL;
+  }
+
+  /**
+   * 대화형 질의 검증기(WD-1513) — Tibero 는 {@link #validator()} 와 같은 Tibero 검증기, MySQL 은 테넌트
+   * database({@code GENIA_T{id}}, {@link MysqlNames#tenantDatabase})를 허용 스키마로 한 {@link
+   * SqlValidator#forMysqlSchema}, 그 밖은 PG {@link #validator()}. {@link #validator()} 는 파이프라인 경로용이라
+   * MySQL 에서도 예전처럼 PG 검증기다.
+   */
+  public SqlValidator queryValidator() {
+    if (isMysql()) {
+      return SqlValidator.forMysqlSchema(queryDataSchema());
+    }
+    return validator();
+  }
+
+  /**
+   * 대화형 질의가 실행되는 데이터 스키마 이름(WD-1513) — MySQL 은 테넌트 database({@code GENIA_T{id}}, {@link
+   * MysqlNames#tenantDatabase}), 그 밖은 {@link #current()}. {@link #queryValidator()} 의 허용 스키마와 같은
+   * 값이라 보안 게이트·사용처 대조가 검증기와 같은 이름으로 비교한다. {@link #current()} 는 파이프라인 경로용이라 MySQL 에서도 PG 스키마다.
+   */
+  public String queryDataSchema() {
+    if (isMysql()) {
+      return MysqlNames.tenantDatabase(TenantContext.require("MySQL 데이터 스키마 해석"));
+    }
+    return current();
   }
 
   /**

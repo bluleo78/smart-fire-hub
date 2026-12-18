@@ -44,6 +44,23 @@ public final class MysqlBackendDialect implements ExternalBackendDialect {
           + " TRIM(BOTH ',' FROM CONCAT_WS(',', @@SESSION.sql_mode, 'STRICT_ALL_TABLES')),"
           + " lock_wait_timeout = 30";
 
+  /**
+   * 읽기 전용 질의 세션의 {@code sql_mode} 고정값(WD-1513). 서버 기본값을 이어받지 않고 값을 못 박는다 — SQL 관문(렉서)이 큰따옴표 =
+   * 문자열·백슬래시 이스케이프·{@code ||} = OR 라는 해석을 전제로 판정하므로 {@code ANSI_QUOTES}·{@code
+   * NO_BACKSLASH_ESCAPES}·{@code PIPES_AS_CONCAT} 가 서버 설정으로 켜져 있으면 판정과 실행이 어긋난다. 고정값에는 그 셋이 없다.
+   */
+  static final String READ_ONLY_SQL_MODE =
+      "STRICT_ALL_TABLES,ONLY_FULL_GROUP_BY,NO_ENGINE_SUBSTITUTION";
+
+  /**
+   * RO 질의 세션 초기화 문장 — 시간대 UTC(행 값 변환이 소유 커넥션과 같게), {@link #READ_ONLY_SQL_MODE}, 잠금 대기 상한, SELECT 실행
+   * 시간 안전망({@code max_execution_time} 60초 — 호출자의 문장 제한 시간이 먼저 걸리는 것이 정상이고 이 값은 그것이 새는 경우의 마지막 방어다).
+   */
+  private static final String READ_ONLY_SESSION_INIT_SQL =
+      "SET SESSION time_zone = '+00:00', sql_mode = '"
+          + READ_ONLY_SQL_MODE
+          + "', lock_wait_timeout = 30, max_execution_time = 60000";
+
   /** JDBC 접속 제한 시간(밀리초). 커넥터의 호출자 쪽 제한(10초)과 같다. */
   private static final int CONNECT_TIMEOUT_MILLIS = 10_000;
 
@@ -175,6 +192,18 @@ public final class MysqlBackendDialect implements ExternalBackendDialect {
   @Override
   public String sessionInitSql() {
     return SESSION_INIT_SQL;
+  }
+
+  /** RO 질의 세션 초기화 — {@link #READ_ONLY_SESSION_INIT_SQL}. */
+  @Override
+  public String readOnlySessionInitSql() {
+    return READ_ONLY_SESSION_INIT_SQL;
+  }
+
+  /** RO 계정에 테넌트 database 수준 {@code SELECT} 를 주는 문장 — 계정 계획과 같은 근원이다. */
+  @Override
+  public Optional<String> readOnlyGrantSql(String schemaName, String roUsername) {
+    return Optional.of(MysqlAccountPlan.readOnlyGrantSql(schemaName, roUsername));
   }
 
   @Override

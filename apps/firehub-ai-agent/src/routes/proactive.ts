@@ -9,6 +9,7 @@ import { isKnownAgentType } from '../providers/types.js';
 import { parseProactiveExecutionId, parseSharePurpose } from '../mcp/api-client.js';
 import { DEFAULT_DB_DIALECT, parseDbDialect, parseRowSearch, type DbDialect } from '../agent/db-dialect.js';
 import { TIBERO_SQL_GUIDE } from '../agent/tibero-sql-guide.js';
+import { MYSQL_SQL_GUIDE } from '../agent/mysql-sql-guide.js';
 import { authedJsonBody } from '../http/json-body.js';
 import { isValidTenantId, proactiveReportDir } from '../agent/tenant-paths.js';
 import {
@@ -58,7 +59,7 @@ interface ProactiveRequest {
   aiPurpose?: string;
   /** WD-198: api(ProactiveAiClient)가 싣는 실행 id — 이 실행의 MCP 호출에 X-Proactive-Execution-Id 로 되돌려 보낸다. */
   proactiveExecutionId?: number;
-  /** WD-79: 테넌트 저장소 방언("POSTGRESQL" | "TIBERO") — parseDbDialect 로 해석한다. */
+  /** WD-79: 테넌트 저장소 방언("POSTGRESQL" | "TIBERO" | "MYSQL") — parseDbDialect 로 해석한다. */
   dbDialect?: string;
   /** WD-744: 「행 검색 가능」 플래그 — parseRowSearch 로 해석한다(없으면 방언 기준). */
   rowSearch?: boolean;
@@ -323,7 +324,8 @@ function isDelegationPath(agentType: AgentType): boolean {
  * 파일 이름(fileName)만 넘겨 저장한다 — 저장 위치(reportDir)는 도구가 정하므로 프롬프트에 경로를 싣지 않는다(WD-765).
  * opencode 는 위임이 불가능하므로 {@link OPENCODE_REPORT_GUIDE} 로 직접 작성·write_report_file 저장을 지시한다(WD-62).
  *
- * <p>dialect 가 TIBERO 면 끝(footer 뒤)에 {@link TIBERO_SQL_GUIDE} 를 붙인다(WD-79). PG 결과는 변경 전과 같다.
+ * <p>dialect 가 TIBERO 면 끝(footer 뒤)에 {@link TIBERO_SQL_GUIDE} 를, MYSQL 이면 {@link MYSQL_SQL_GUIDE} 를 붙인다(WD-79·WD-1513).
+ * PG 결과는 변경 전과 같다.
  */
 export function buildProactiveSystemPrompt(
   template: Template | undefined,
@@ -335,7 +337,10 @@ export function buildProactiveSystemPrompt(
   const prompt = parts.header + body + parts.footer;
   // WD-79: Proactive 는 overrideSystemPrompt 라 메인 프롬프트(Tibero SQL 규칙 포함)가 들어가지 않는다 — Tibero
   // 테넌트면 리포트 분석 SQL 도 Tibero 문법으로 쓰도록 끝에 공용 규칙을 붙인다. PG 는 변경 전과 바이트 동일.
-  return dialect === 'TIBERO' ? `${prompt}\n${TIBERO_SQL_GUIDE}` : prompt;
+  // WD-1513: MySQL 테넌트도 같은 이유로 끝에 MYSQL_SQL_GUIDE 를 붙인다(백틱·LIMIT 등 MySQL 문법).
+  if (dialect === 'TIBERO') return `${prompt}\n${TIBERO_SQL_GUIDE}`;
+  if (dialect === 'MYSQL') return `${prompt}\n${MYSQL_SQL_GUIDE}`;
+  return prompt;
 }
 
 function getSectionTypeGuide(type?: string): string | null {

@@ -2,9 +2,6 @@ package com.smartfirehub.dataset.service;
 
 import com.smartfirehub.dataset.dto.SqlQueryResponse;
 import com.smartfirehub.dataset.exception.SqlQueryException;
-import com.smartfirehub.dataset.storage.DataStoreBackend;
-import com.smartfirehub.dataset.storage.DataStoreFeatureUnsupportedException;
-import com.smartfirehub.dataset.storage.DataStoreResolver;
 import com.smartfirehub.global.datastore.DataStoreDb;
 import com.smartfirehub.global.tenant.DataSchema;
 import com.smartfirehub.global.util.AdhocResultValues;
@@ -15,6 +12,8 @@ import com.smartfirehub.global.util.ResultColumnNames;
 import com.smartfirehub.global.util.SqlLexicalMask;
 import com.smartfirehub.global.util.SqlValidationUtils;
 import com.smartfirehub.pipeline.service.validator.SqlValidator;
+import com.smartfirehub.securitylevel.sql.ExternalQueryOutcome;
+import com.smartfirehub.securitylevel.sql.MysqlQueryService;
 import com.smartfirehub.securitylevel.sql.TiberoQueryService;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -35,13 +34,18 @@ public class DataTableQueryService {
   static final String TIBERO_DML_MESSAGE =
       "Tibero 저장소에서는 이 화면에서 데이터를 바꾸는 SQL 을 실행할 수 없습니다. 파이프라인을 이용해 주세요.";
 
+  /** 데이터셋 화면에서 MySQL 테넌트의 데이터 변경 SQL 을 거부하는 문구(WD-1513) — 변경은 행 편집·가져오기로만 한다. */
+  static final String MYSQL_DML_MESSAGE = "MySQL 저장소에서는 SQL 로 데이터를 바꿀 수 없습니다. 행 편집이나 가져오기를 써 주세요.";
+
   @DataStoreDb private final DSLContext dsl;
 
   /** Tibero 테넌트의 데이터셋 화면 SQL 실행 창구(WD-76) — Tibero 면 PG 세션 문장 없이 이것으로만 조회한다. */
   private final TiberoQueryService tiberoQueryService;
 
-  /** 현재 테넌트의 저장소 백엔드 판정(WD-1512) — MySQL 테넌트는 이 화면의 SQL 실행을 아직 지원하지 않아 PG 경로 앞에서 막는다. */
-  private final DataStoreResolver dataStoreResolver;
+  /**
+   * MySQL 테넌트의 데이터셋 화면 SQL 실행 창구(WD-1513) — MySQL 이면 PG 세션 문장 없이 이것으로만 조회한다(테넌트 RO 계정의 읽기 전용 연결).
+   */
+  private final MysqlQueryService mysqlQueryService;
 
   /**
    * 데이터셋 애드혹 쿼리 전용 검증기 인스턴스 — {@link SqlValidator#forAdhocDataSchemaQueries()}로 직접 생성한다(팩터리 도입 근거는
@@ -74,10 +78,11 @@ public class DataTableQueryService {
       return executeOnTibero(cleanSql, queryType, maxRows);
     }
 
-    // MySQL 테넌트(WD-1512): 데이터가 MySQL 에 있는데 아래는 PG 세션 전용 경로(SET LOCAL search_path·SAVEPOINT 등)라, 거기서
-    // PG 로 실행하면 엉뚱한 저장소를 읽는다. MySQL 용 실행 경로가 생길 때까지 422 로 명확히 거부하고 PG 문장은 하나도 보내지 않는다.
-    if (dataStoreResolver.currentBackend() == DataStoreBackend.MYSQL) {
-      throw new DataStoreFeatureUnsupportedException("MySQL 저장소의 SQL 실행은 아직 지원하지 않습니다");
+    // MySQL 테넌트(WD-1513): Tibero 와 같이 아래 PG 세션 전용 경로(SET LOCAL search_path·SAVEPOINT 등) 앞에서 갈라 외부
+    // 저장소의 RO
+    // 연결로만 조회한다. PG 로 실행하면 엉뚱한 저장소를 읽으므로 PG 폴백은 없다.
+    if (mysqlQueryService.isMysql()) {
+      return executeOnMysql(cleanSql, queryType, maxRows);
     }
 
     // 부분문자열 대조(예: upperSql.contains("PUBLIC.")) 는 폐기했다 — PostgreSQL 이 허용하는 동등 표기
@@ -226,23 +231,51 @@ public class DataTableQueryService {
     if (!"SELECT".equals(queryType) && !"UNKNOWN".equals(queryType)) {
       throw new SqlQueryException(TIBERO_DML_MESSAGE);
     }
-    TiberoQueryService.Outcome out = tiberoQueryService.run(sql, maxRows);
-    if (out.error() != null) {
-      return new SqlQueryResponse(
-          queryType, List.of(), List.of(), 0, out.executionTimeMs(), out.error());
+    ExternalQueryOutcome out = tiberoQueryService.run(sql, maxRows);
+    return toResponse(queryType, out.columns(), out.rows(), out.executionTimeMs(), out.error());
+  }
+
+  /**
+   * MySQL 테넌트의 데이터셋 화면 SQL 을 테넌트 RO 계정의 읽기 전용 연결로 실행한다(WD-1513). {@link #executeOnTibero} 와 같은
+   * 규칙이다.
+   *
+   * <p>데이터 변경 문장은 MySQL 서비스를 부르지 않고 이 화면 전용 문구로 거부한다 — RO 계정은 어차피 쓰기가 불가능하고, 사용자에게는 행 편집·가져오기가 맞는
+   * 안내다. 첫 키워드로 종류를 가릴 수 없는 문장(UNKNOWN)은 여기서 단정하지 않고 {@link MysqlQueryService} 의 조회 전용 판정에 맡긴다. 결과의
+   * 시스템 컬럼을 빼는 것도 Tibero 와 같다.
+   */
+  private SqlQueryResponse executeOnMysql(String sql, String queryType, int maxRows) {
+    if (!"SELECT".equals(queryType) && !"UNKNOWN".equals(queryType)) {
+      throw new SqlQueryException(MYSQL_DML_MESSAGE);
     }
-    List<Integer> visibleIndices = visibleColumnIndices(out.columns(), true);
+    ExternalQueryOutcome out = mysqlQueryService.run(sql, maxRows);
+    return toResponse(queryType, out.columns(), out.rows(), out.executionTimeMs(), out.error());
+  }
+
+  /**
+   * 외부 저장소(Tibero·MySQL) 조회 결과를 응답으로 바꾼다 — PG 경로와 같이 시스템 컬럼(id·import_id·created_at·_updated_at)을
+   * 뺀다. 실행기가 컬럼 이름을 소문자로 돌려주지만 대소문자에 기대지 않게 소문자로 접어 대조한다. 실패는 PG 경로와 같이 200 + error 다.
+   */
+  private static SqlQueryResponse toResponse(
+      String queryType,
+      List<String> outColumns,
+      List<Map<String, Object>> outRows,
+      long executionTimeMs,
+      String error) {
+    if (error != null) {
+      return new SqlQueryResponse(queryType, List.of(), List.of(), 0, executionTimeMs, error);
+    }
+    List<Integer> visibleIndices = visibleColumnIndices(outColumns, true);
     List<String> columns = new ArrayList<>(visibleIndices.size());
     for (int i : visibleIndices) {
-      columns.add(out.columns().get(i));
+      columns.add(outColumns.get(i));
     }
     // 시스템 컬럼이 없으면 행을 그대로 쓴다. 있으면 보이는 컬럼만 옮겨 담는다(시스템 컬럼 값이 응답 JSON 에 남지 않게).
     List<Map<String, Object>> rows;
-    if (columns.size() == out.columns().size()) {
-      rows = out.rows();
+    if (columns.size() == outColumns.size()) {
+      rows = outRows;
     } else {
-      rows = new ArrayList<>(out.rows().size());
-      for (Map<String, Object> source : out.rows()) {
+      rows = new ArrayList<>(outRows.size());
+      for (Map<String, Object> source : outRows) {
         Map<String, Object> row = new LinkedHashMap<>();
         for (String name : columns) {
           row.put(name, source.get(name));
@@ -251,7 +284,7 @@ public class DataTableQueryService {
       }
     }
     // affectedRows 는 PG SELECT 응답과 같이 행 수다(조회 이력의 "N행" 표시가 PG 와 같게).
-    return new SqlQueryResponse("SELECT", columns, rows, rows.size(), out.executionTimeMs(), null);
+    return new SqlQueryResponse("SELECT", columns, rows, rows.size(), executionTimeMs, null);
   }
 
   /**

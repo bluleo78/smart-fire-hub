@@ -580,6 +580,7 @@ describe('방언별 삽입 (WD-76)', () => {
   };
   const tibero = { tables: [schemaTable], dialect: 'TIBERO', schema: 'genia_t5' } as unknown as ReturnType<typeof createSchemaInfo>;
   const postgres = { tables: [schemaTable] } as ReturnType<typeof createSchemaInfo>;
+  const mysql = { tables: [schemaTable], dialect: 'MYSQL' } as unknown as ReturnType<typeof createSchemaInfo>;
 
   async function open(schema: ReturnType<typeof createSchemaInfo>) {
     const view = renderNew({ schema });
@@ -612,6 +613,25 @@ describe('방언별 삽입 (WD-76)', () => {
     const text = await readEditorSql();
     expect(text).toContain('region');
     expect(text).not.toContain('"region"');
+  });
+
+  it('MySQL — 테이블·컬럼 삽입은 백틱, 빠른 쿼리는 백틱 + LIMIT 100', async () => {
+    const { user } = await open(mysql);
+    await user.click(screen.getByTitle('테이블명 삽입'));
+    const tableText = await readEditorSql();
+    expect(tableText).toContain('`orders`');
+    expect(tableText).not.toContain('"orders"');
+    await user.click(screen.getByTitle('빠른 쿼리'));
+    await user.click((await screen.findAllByRole('menuitem'))[0]);
+    const quick = await readEditorSql();
+    expect(quick).toContain('FROM `orders`');
+    expect(quick).toContain('LIMIT 100');
+    expect(quick).not.toContain('ROWNUM');
+    await user.click(screen.getByRole('button', { name: 'orders' }));
+    await user.click(await screen.findByTitle('컬럼명 삽입'));
+    const withColumn = await readEditorSql();
+    expect(withColumn).toContain('`region`');
+    expect(withColumn).not.toContain('"region"');
   });
 
   it('PG(dialect 없음) — 기존처럼 따옴표 식별자와 LIMIT 100', async () => {

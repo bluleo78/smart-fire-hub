@@ -41,6 +41,24 @@ public interface ExternalBackendDialect {
    */
   String sessionInitSql();
 
+  /**
+   * 읽기 전용 질의 연결의 세션 초기화 문장(WD-1513) — {@link #sessionInitSql} 처럼 단일 문장이며 RO 풀의 Hikari {@code
+   * connectionInitSql} 로 쓴다. 읽기 전용 질의를 지원하는 백엔드만 재정의한다.
+   *
+   * @throws UnsupportedOperationException 읽기 전용 질의를 지원하지 않는 백엔드
+   */
+  default String readOnlySessionInitSql() {
+    throw new UnsupportedOperationException(displayName() + " 는 읽기 전용 질의 연결을 지원하지 않습니다");
+  }
+
+  /**
+   * 소유 계정이 RO 계정에 테넌트 스키마 읽기 권한을 주는 멱등 문장(WD-1513). 프로비저닝 이후에도 읽기 권한이 계정 생성 시점에 정해지지 않는 백엔드가 RO 를
+   * 처음 열 때 채우는 용도이며, 필요 없거나 지원하지 않는 백엔드는 비어 있다.
+   */
+  default Optional<String> readOnlyGrantSql(String schemaName, String roUsername) {
+    return Optional.empty();
+  }
+
   /** Hikari 풀 이름의 앞부분({@code <prefix>-tenant-<id>-owner}). */
   String poolNamePrefix();
 

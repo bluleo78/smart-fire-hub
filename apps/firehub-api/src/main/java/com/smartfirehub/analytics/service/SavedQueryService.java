@@ -371,7 +371,7 @@ public class SavedQueryService {
     // Tibero 실행(최대 35초) 동안 PG 연결을 쥐지 않으려고 구간을 나눈다(WD-207).
     // 1) RLS GUC 가 필요한 저장 쿼리 조회만 readOnly 트랜잭션으로, 2) 실행·기록 부착은 트랜잭션 밖에서
     //    (attachRun 은 자체 트랜잭션 리포지토리다).
-    return StoreTransactions.loadThenExecute(
+    return StoreTransactions.loadThenExecuteOnExternalStore(
         pipelineDataSchema,
         tx,
         readOnlyTx,

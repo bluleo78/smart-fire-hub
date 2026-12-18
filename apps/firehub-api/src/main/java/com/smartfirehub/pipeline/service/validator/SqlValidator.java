@@ -2,6 +2,7 @@ package com.smartfirehub.pipeline.service.validator;
 
 import com.smartfirehub.dataset.rowsearch.IndexRef;
 import com.smartfirehub.dataset.service.DataTableService;
+import com.smartfirehub.dataset.storage.mysql.MysqlSqlGuard;
 import com.smartfirehub.dataset.storage.tibero.TiberoSqlGuard;
 import com.smartfirehub.dataset.storage.tibero.TiberoSqlLexer;
 import com.smartfirehub.global.tenant.DataSchema;
@@ -149,7 +150,7 @@ public class SqlValidator {
   private final boolean allowUnqualifiedTables;
 
   /**
-   * Tibero 테넌트 모드 여부(WD-77, 스펙 §5.0·§5.4). 켜지면 세 가지가 달라진다.
+   * 대상 DB 모드(WD-77 Tibero, WD-1513 MySQL). Tibero 모드가 켜지면 세 가지가 달라진다.
    *
    * <ul>
    *   <li>식별자 접기 — 따옴표 없는 이름을 PG 처럼 소문자가 아니라 Tibero 처럼 <b>대문자</b>로 접는다. CTE 이름 대조·참조 테이블 추출이 모두 이
@@ -159,10 +160,29 @@ public class SqlValidator {
    *   <li>{@link #validate} 진입 시 Tibero 가드(대체 따옴표·문장 종류·위험 패키지·남의 스키마 함수 호출)를 먼저 돈다.
    * </ul>
    *
-   * <p>PG 검증기(기본 생성자·{@link #forAdhocDataSchemaQueries()})는 항상 {@code false} 다 — 기존 동작은 한 줄도 바뀌지
-   * 않는다.
+   * <p>PG 검증기(기본 생성자·{@link #forAdhocDataSchemaQueries()})는 항상 {@link Mode#POSTGRESQL} 이다 — 기존 동작은
+   * 한 줄도 바뀌지 않는다. MySQL 모드(WD-1513)는 {@link #forMysqlSchema} 참조.
    */
-  private final boolean tibero;
+  private final Mode mode;
+
+  /**
+   * 검증기가 판정하는 대상 DB 방언(WD-1513 — 예전 {@code boolean tibero} 이분법을 셋으로 넓혔다). PG·Tibero 분기 결과는 예전과 같다.
+   */
+  private enum Mode {
+    POSTGRESQL,
+    TIBERO,
+    MYSQL
+  }
+
+  /** Tibero 모드인가 — 예전 {@code tibero} 필드 자리. */
+  private boolean tibero() {
+    return mode == Mode.TIBERO;
+  }
+
+  /** MySQL 모드인가(WD-1513). */
+  private boolean mysql() {
+    return mode == Mode.MYSQL;
+  }
 
   /** Tibero 대체 따옴표({@code q'[..]'}) 거부 안내 — 검증기와 보안 게이트가 같은 문구를 쓴다. */
   public static final String TIBERO_ALTERNATIVE_QUOTING_MESSAGE =
@@ -198,15 +218,17 @@ public class SqlValidator {
 
   /** 허용 스키마를 <b>검증 시점에</b> 해석하는 공급자를 주입받는 생성자 — 근거는 {@link #allowedSchemaSupplier} 참조. */
   private SqlValidator(Supplier<String> allowedSchemaSupplier, boolean allowUnqualifiedTables) {
-    this(allowedSchemaSupplier, allowUnqualifiedTables, false);
+    this(allowedSchemaSupplier, allowUnqualifiedTables, Mode.POSTGRESQL);
   }
 
-  /** 모든 생성 경로가 모이는 생성자 — {@code tibero} 는 {@link #forTiberoSchema} 만 켠다. */
+  /**
+   * 모든 생성 경로가 모이는 생성자 — TIBERO 는 {@link #forTiberoSchema}, MYSQL 은 {@link #forMysqlSchema} 만 켠다.
+   */
   private SqlValidator(
-      Supplier<String> allowedSchemaSupplier, boolean allowUnqualifiedTables, boolean tibero) {
+      Supplier<String> allowedSchemaSupplier, boolean allowUnqualifiedTables, Mode mode) {
     this.allowedSchemaSupplier = allowedSchemaSupplier;
     this.allowUnqualifiedTables = allowUnqualifiedTables;
-    this.tibero = tibero;
+    this.mode = mode;
   }
 
   /**
@@ -222,7 +244,53 @@ public class SqlValidator {
    * @param tiberoSchema 테넌트 OWNER 스키마(예: {@code GENIA_T5})
    */
   public static SqlValidator forTiberoSchema(String tiberoSchema) {
-    return new SqlValidator(() -> tiberoSchema, false, true);
+    return new SqlValidator(() -> tiberoSchema, false, Mode.TIBERO);
+  }
+
+  /**
+   * MySQL 테넌트의 사용자 SQL 검증기를 만든다(WD-1513).
+   *
+   * <ul>
+   *   <li>식별자: 백틱만 벗기고 대소문자는 그대로 비교한다 — 리눅스 MySQL({@code lower_case_table_names=0})은 database·테이블
+   *       이름이 대소문자를 가린다. 접어서 비교하면 {@code WITH t AS (…) SELECT * FROM T} 의 실제 테이블 {@code T} 가 CTE 로
+   *       오인돼 판정에서 빠진다.
+   *   <li>스키마: 한정 이름은 테넌트 database({@code GENIA_T{id}}) 하나만 허용 — {@code information_schema}·{@code
+   *       mysql}·{@code performance_schema}·{@code sys}·다른 테넌트 database 는 모두 다른 이름이라 거부된다. 미한정 이름은
+   *       허용한다 — 실행 연결(RO)의 기본 database 가 테넌트 database 라 그곳으로 해석된다.
+   *   <li>함수: MySQL 전용 허용목록({@link #MYSQL_ALLOWED_FUNCTIONS})만 — 공용(PG) 목록은 쓰지 않는다. 한정 함수 호출({@code
+   *       db.fn(…)})은 다른 database 의 저장 함수라 거부한다.
+   *   <li>어휘: 파싱 전에 {@link MysqlSqlGuard#requireLexicallyUnambiguous}, {@link #validate} 는 그 위에
+   *       {@link MysqlSqlGuard#requireAllowedStatement} 를 먼저 돈다. 파서는 백슬래시 이스케이프 모드로 읽는다(세션 모드에
+   *       {@code NO_BACKSLASH_ESCAPES} 가 없다).
+   * </ul>
+   *
+   * @param database 테넌트 database 이름(예: {@code GENIA_T5}) — 사용자가 쓴 이름과 대소문자까지 같아야 통과한다
+   */
+  public static SqlValidator forMysqlSchema(String database) {
+    return new SqlValidator(() -> database, true, Mode.MYSQL);
+  }
+
+  /**
+   * MySQL 테넌트의 어휘 모호성 검사 — 판정기(JSqlParser)와 MySQL 이 주석·문자열 경계를 다르게 자를 수 있는 표기를 거부한다. 규칙은 {@link
+   * MysqlSqlGuard#requireLexicallyUnambiguous} 하나이고, 여기서는 기존 검증 예외로 감싼다(같은 400 경로).
+   *
+   * @throws UnsafeSqlException 모호한 표기가 있을 때(한국어 안내)
+   */
+  public static void requireMysqlLexicallyUnambiguous(String sql) {
+    try {
+      MysqlSqlGuard.requireLexicallyUnambiguous(sql);
+    } catch (MysqlSqlGuard.Rejected e) {
+      throw new UnsafeSqlException(e.getMessage(), e);
+    }
+  }
+
+  /** MySQL 모드에서 PG 규칙 검증보다 먼저 도는 가드 — 문장 종류·위험 함수·잠금/파일 구절·변수. 거부는 {@link UnsafeSqlException}. */
+  private static void requireMysqlGuards(String sql) {
+    try {
+      MysqlSqlGuard.requireAllowedStatement(sql);
+    } catch (MysqlSqlGuard.Rejected e) {
+      throw new UnsafeSqlException(e.getMessage(), e);
+    }
   }
 
   /**
@@ -320,10 +388,20 @@ public class SqlValidator {
   }
 
   /**
-   * 이 검증기의 식별자 접기 규칙 — PG 모드는 {@link #foldIdentifier}, Tibero 모드는 {@link #foldTiberoIdentifier}.
+   * 이 검증기의 식별자 접기 규칙 — PG 모드는 {@link #foldIdentifier}, Tibero 모드는 {@link #foldTiberoIdentifier},
+   * MySQL 모드는 {@link #foldMysqlIdentifier}.
    */
   private String fold(String raw) {
-    return tibero ? foldTiberoIdentifier(raw) : foldIdentifier(raw);
+    return switch (mode) {
+      case TIBERO -> foldTiberoIdentifier(raw);
+      case MYSQL -> foldMysqlIdentifier(raw);
+      case POSTGRESQL -> foldIdentifier(raw);
+    };
+  }
+
+  /** 식별자 인용 문자 — MySQL 은 백틱, PG·Tibero 는 큰따옴표. 점 세기·따옴표 벗기기가 이 문자를 따른다. */
+  private char quoteChar() {
+    return mysql() ? '`' : '"';
   }
 
   /**
@@ -784,6 +862,219 @@ public class SqlValidator {
    */
   static final Set<String> TIBERO_ALLOWED_FUNCTIONS = buildTiberoAllowedFunctions();
 
+  /**
+   * MySQL 모드 함수 허용목록(WD-1513, 소문자 대조). 공용(PG) 목록과 합치지 않고 따로 둔다 — PG 이름 중 MySQL 에서 다른 뜻인 함수가 섞이지 않게,
+   * 그리고 MySQL 에 없는 이름(PostGIS 등)이 열리지 않게 한다. 집계·윈도·흐름 제어·문자열·수학·날짜·JSON 내장 함수만 담는다. 파일·잠금·대기·세션 정보
+   * 함수({@code LOAD_FILE}·{@code GET_LOCK}·{@code SLEEP}·{@code USER()}·{@code DATABASE()} 등)는 없다 —
+   * 그 이름은 {@link MysqlSqlGuard} 가 원문에서 먼저 막고, 이 목록에 없어 여기서도 거부된다. {@code CAST}·{@code CASE}·{@code
+   * EXTRACT}·{@code INTERVAL} 은 파서가 함수가 아닌 전용 노드로 만들어 이 목록과 무관하다.
+   */
+  static final Set<String> MYSQL_ALLOWED_FUNCTIONS =
+      Set.of(
+          // 집계
+          "count",
+          "sum",
+          "avg",
+          "min",
+          "max",
+          "group_concat",
+          "std",
+          "stddev",
+          "stddev_pop",
+          "stddev_samp",
+          "variance",
+          "var_pop",
+          "var_samp",
+          "bit_and",
+          "bit_or",
+          "bit_xor",
+          "any_value",
+          "json_arrayagg",
+          "json_objectagg",
+          // 윈도
+          "row_number",
+          "rank",
+          "dense_rank",
+          "percent_rank",
+          "cume_dist",
+          "ntile",
+          "lag",
+          "lead",
+          "first_value",
+          "last_value",
+          "nth_value",
+          // 흐름 제어·비교
+          "if",
+          "ifnull",
+          "nullif",
+          "coalesce",
+          "isnull",
+          "greatest",
+          "least",
+          // 형 변환(파서가 함수 노드로 만드는 형태)
+          "convert",
+          "cast",
+          // 문자열
+          "concat",
+          "concat_ws",
+          "length",
+          "char_length",
+          "character_length",
+          "octet_length",
+          "bit_length",
+          "lower",
+          "upper",
+          "lcase",
+          "ucase",
+          "substring",
+          "substr",
+          "mid",
+          "substring_index",
+          "left",
+          "right",
+          "trim",
+          "ltrim",
+          "rtrim",
+          "lpad",
+          "rpad",
+          "replace",
+          "reverse",
+          "repeat",
+          "space",
+          "instr",
+          "locate",
+          "position",
+          "field",
+          "find_in_set",
+          "elt",
+          "format",
+          "strcmp",
+          "ascii",
+          "ord",
+          "char",
+          "hex",
+          "unhex",
+          "soundex",
+          "regexp_like",
+          "regexp_replace",
+          "regexp_substr",
+          "regexp_instr",
+          "to_base64",
+          "from_base64",
+          "md5",
+          "sha1",
+          "sha2",
+          "crc32",
+          // 수학
+          "abs",
+          "ceil",
+          "ceiling",
+          "floor",
+          "round",
+          "truncate",
+          "mod",
+          "pow",
+          "power",
+          "sqrt",
+          "exp",
+          "ln",
+          "log",
+          "log2",
+          "log10",
+          "sign",
+          "pi",
+          "rand",
+          "degrees",
+          "radians",
+          "sin",
+          "cos",
+          "tan",
+          "asin",
+          "acos",
+          "atan",
+          "atan2",
+          "cot",
+          "conv",
+          "bin",
+          "oct",
+          // 날짜·시간
+          "now",
+          "curdate",
+          "curtime",
+          "current_date",
+          "current_time",
+          "current_timestamp",
+          "localtime",
+          "localtimestamp",
+          "sysdate",
+          "utc_date",
+          "utc_time",
+          "utc_timestamp",
+          "date",
+          "time",
+          "timestamp",
+          "year",
+          "month",
+          "day",
+          "dayofmonth",
+          "dayofweek",
+          "dayofyear",
+          "dayname",
+          "monthname",
+          "hour",
+          "minute",
+          "second",
+          "microsecond",
+          "week",
+          "weekday",
+          "weekofyear",
+          "yearweek",
+          "quarter",
+          "last_day",
+          "date_format",
+          "time_format",
+          "str_to_date",
+          "date_add",
+          "date_sub",
+          "adddate",
+          "subdate",
+          "addtime",
+          "subtime",
+          "datediff",
+          "timediff",
+          "timestampdiff",
+          "timestampadd",
+          "from_unixtime",
+          "unix_timestamp",
+          "makedate",
+          "maketime",
+          "period_add",
+          "period_diff",
+          "to_days",
+          "from_days",
+          "to_seconds",
+          "sec_to_time",
+          "time_to_sec",
+          "convert_tz",
+          "get_format",
+          "extract",
+          // JSON
+          "json_extract",
+          "json_unquote",
+          "json_object",
+          "json_array",
+          "json_contains",
+          "json_contains_path",
+          "json_keys",
+          "json_length",
+          "json_valid",
+          "json_type",
+          "json_search",
+          "json_quote",
+          "json_depth",
+          "json_value",
+          "json_overlaps");
+
   private static Set<String> buildTiberoAllowedFunctions() {
     Set<String> combined = new HashSet<>(ALLOWED_FUNCTIONS);
     combined.addAll(TIBERO_EXTRA_FUNCTIONS);
@@ -929,9 +1220,12 @@ public class SqlValidator {
     if (scriptContent == null || scriptContent.isBlank()) {
       throw new UnsafeSqlException("SQL 스크립트가 비어 있습니다.");
     }
-    if (tibero) {
+    if (tibero()) {
       // Tibero 가드를 PG 검증(파싱·스키마·함수)보다 먼저 — 위험 패키지 호출은 AST 로 판정할 수 없다(스펙 §5.4).
       requireTiberoGuards(scriptContent, allowedSchema());
+    } else if (mysql()) {
+      // MySQL 가드도 같은 자리 — SLEEP·잠금 구절·변수는 AST 허용목록과 별개로 원문에서 막는다(WD-1513).
+      requireMysqlGuards(scriptContent);
     }
 
     Statement statement = parseSingleStatement(scriptContent);
@@ -973,7 +1267,8 @@ public class SqlValidator {
         LastRunAtPlaceholder.substitute(
             sql,
             java.time.OffsetDateTime.parse("1970-01-01T00:00:00Z"),
-            tibero
+            // MySQL 은 아직 전용 리터럴이 없어 PG 형식으로 둔다 — 구조 분석용 치환이라 값 형식은 판정에 영향이 없다.
+            tibero()
                 ? com.smartfirehub.dataset.storage.DataStoreBackend.TIBERO
                 : com.smartfirehub.dataset.storage.DataStoreBackend.POSTGRESQL);
     Statement stmt;
@@ -1075,14 +1370,22 @@ public class SqlValidator {
     // 주석·리터럴이고 PG 에겐 실제 참조다(PgLexicalAmbiguityCheck 문서). validate·unqualifiedTableNames·
     // referencedTables(·incrementalWarnings) 가 모두 이 경로를 지난다.
     // Tibero 모드는 PG 어휘 검사 대신 Tibero 어휘 규칙으로 같은 검사를 한다(스펙 §5.4) — 대상 DB 가 Tibero 라 비교 기준이 다르다.
-    if (tibero) {
+    // MySQL 모드도 같은 원칙으로 MySQL 어휘 검사를 돈다(WD-1513) — 이 경로를 지나는 referencedTables(보안 등급 판정)도 같은 규칙을
+    // 받는다.
+    if (tibero()) {
       requireTiberoLexicallyUnambiguous(sql);
+    } else if (mysql()) {
+      requireMysqlLexicallyUnambiguous(sql);
     } else {
       PgLexicalAmbiguityCheck.requireUnambiguous(sql);
     }
     Statements parsed;
     try {
-      parsed = CCJSqlParserUtil.parseStatements(sql, PARSE_EXECUTOR, null);
+      // MySQL 은 문자열 안 백슬래시가 이스케이프라(세션 모드에 NO_BACKSLASH_ESCAPES 없음) 파서도 그 규칙으로 읽힌다 — 기본 규칙이면
+      // 'a\'b' 의 경계를 MySQL 과 다르게 자른다. PG·Tibero 는 기존 그대로(null).
+      parsed =
+          CCJSqlParserUtil.parseStatements(
+              sql, PARSE_EXECUTOR, mysql() ? p -> p.withBackslashEscapeCharacter(true) : null);
     } catch (JSQLParserException e) {
       // 파서 영문 원문은 메시지에 싣지 않고 원인 예외로만 남긴다.
       throw new UnsafeSqlException(parseFailureMessage(sql, e), e);
@@ -1155,20 +1458,25 @@ public class SqlValidator {
       // "cross-database references are not implemented"로 막아 주지만, 이 클래스의 전제는 "AST
       // 화이트리스트가 정본"이지 "DB 가 대신 막아 준다"가 아니다. 따옴표 안의 점(예: 스키마."my.table")은
       // 세지 않는다.
-      if (countUnquotedDots(fqn) > 1) {
+      if (countUnquotedDots(fqn, quoteChar()) > 1) {
         throw new UnsafeSqlException(
             "허용되지 않는 테이블 참조 표기(점이 2개 이상): '" + fqn + "'. 스키마.테이블 형식만 허용됩니다.");
       }
       // 스키마/테이블 이름의 양쪽 따옴표만 제거 (식별자 인용 보정)
       // indexOfUnquotedDot 사용 — 순수 indexOf('.')는 "my.table"처럼 이름 자체에 점이 있는 미한정
       // 테이블(따옴표 안의 점)을 "스키마.이름"으로 잘못 쪼개 엉뚱한 메시지를 냈다(위 m5 후속 정정).
-      int dot = indexOfUnquotedDot(fqn);
+      int dot = indexOfUnquotedDot(fqn, quoteChar());
       if (dot < 0) {
         // 유니코드 이스케이프 식별자(U&"...") 거부 — stripQuotes·접두사 대조보다 먼저, 미한정 허용보다 먼저
         rejectUnicodeEscapeIdentifier(fqn);
-        String name = stripQuotes(fqn);
+        String name = stripQuotes(fqn, quoteChar());
         // 행 검색 색인 보호 — 미한정 허용(애드혹) 모드의 continue 보다 먼저 검사해야 우회되지 않는다
         rejectSearchIndexTable(name);
+        if (mysql()) {
+          // MySQL 의 미한정 이름은 RO 연결의 기본 database(테넌트 database)로만 해석된다 — PG 의 pg_catalog 암묵 검색 같은 예외가
+          // 없다.
+          continue;
+        }
         if (name.toLowerCase(Locale.ROOT).startsWith("pg_")) {
           throw new UnsafeSqlException(
               "테이블 참조에 스키마가 없습니다: '"
@@ -1181,13 +1489,13 @@ public class SqlValidator {
         }
         // Tibero 모드는 미한정 DUAL(따옴표 없거나 "DUAL")만 예외로 둔다 — 상수 조회에 FROM 절이 필수라서다.
         // 인용 소문자 "dual" 은 Tibero 에서 다른 이름이므로 접기 결과로 대조한다.
-        if (tibero && TIBERO_DUAL.equals(foldTiberoIdentifier(fqn))) {
+        if (tibero() && TIBERO_DUAL.equals(foldTiberoIdentifier(fqn))) {
           continue;
         }
         // F9(수정 라운드 1) — name 이 점을 포함한 인용 이름(예: "my.table")이면 인용 없이 이어 붙였을 때
         // "<스키마>.my.table"이 되어 유효하지 않은 SQL 을 권하게 된다(#387-5 와 같은 계열). 시퀀스 쪽
         // (requireSafeSequenceArgument)이 이미 같은 문제를 인용으로 고쳤으므로 같은 방식을 따른다.
-        if (tibero) {
+        if (tibero()) {
           // Tibero 에서 따옴표 소문자("orders")는 대문자로 접히지 않아 다른(없는) 테이블이다 — PG 형식 안내가 틀리므로
           // 따옴표 없이 스키마를 소문자로 쓴 형식(genia_t5.orders)을 권한다.
           // UnsafeSqlException 의 하위 타입 — 기존 catch·400 핸들러는 그대로이고, 지표 SQL 저장 선검사만 이 타입을 골라 전파한다.
@@ -1209,8 +1517,8 @@ public class SqlValidator {
       // 한정 이름도 스키마·테이블 두 조각 모두 원문 기준으로 U& 표기를 먼저 거부한다
       rejectUnicodeEscapeIdentifier(fqn.substring(0, dot));
       rejectUnicodeEscapeIdentifier(fqn.substring(dot + 1));
-      String schema = stripQuotes(fqn.substring(0, dot));
-      String name = stripQuotes(fqn.substring(dot + 1));
+      String schema = stripQuotes(fqn.substring(0, dot), quoteChar());
+      String name = stripQuotes(fqn.substring(dot + 1), quoteChar());
       rejectSearchIndexTable(name);
       if (!isAllowedSchema(allowedSchema, fqn.substring(0, dot))) {
         throw new UnsafeSqlException(
@@ -1265,17 +1573,27 @@ public class SqlValidator {
    *   <li>Tibero 모드: Tibero 식별자 규칙 그대로 — 따옴표 없는 이름은 대문자로 접고, 따옴표 이름은 대소문자 그대로 정확히 비교한다. 인용 소문자
    *       {@code "genia_t5"} 는 Tibero 에서 {@code GENIA_T5} 와 다른 스키마라 대소문자 무관 비교로 통과시키면 판정한 스키마와 실행되는
    *       스키마가 갈린다.
+   *   <li>MySQL 모드: 백틱만 벗겨 대소문자 그대로 정확히 비교한다 — 리눅스 MySQL 은 database 이름이 대소문자를 가려 {@code genia_t5} 는
+   *       {@code GENIA_T5} 와 다른 database 다.
    * </ul>
    */
   private boolean isAllowedSchema(String allowedSchema, String rawSchemaPart) {
-    if (tibero) {
+    if (tibero()) {
       return allowedSchema.equals(foldTiberoIdentifier(rawSchemaPart.strip()));
+    }
+    if (mysql()) {
+      return allowedSchema.equals(foldMysqlIdentifier(rawSchemaPart));
     }
     return allowedSchema.equalsIgnoreCase(stripQuotes(rawSchemaPart));
   }
 
   private static String stripQuotes(String s) {
-    if (s.length() >= 2 && s.startsWith("\"") && s.endsWith("\"")) {
+    return stripQuotes(s, '"');
+  }
+
+  /** 양 끝이 quote 문자면 벗긴다 — MySQL 모드는 백틱, 그 밖은 큰따옴표. */
+  private static String stripQuotes(String s, char quote) {
+    if (s.length() >= 2 && s.charAt(0) == quote && s.charAt(s.length() - 1) == quote) {
       return s.substring(1, s.length() - 1);
     }
     return s;
@@ -1283,11 +1601,16 @@ public class SqlValidator {
 
   /** 따옴표 밖(top-level)의 {@code .} 개수만 센다 — {@code 스키마."my.table"}의 따옴표 안 점은 세지 않는다. */
   private static int countUnquotedDots(String s) {
+    return countUnquotedDots(s, '"');
+  }
+
+  /** quote 로 인용된 구간 밖의 {@code .} 개수 — MySQL 모드는 백틱 인용({@code `db`.`my.t`})을 본다. */
+  private static int countUnquotedDots(String s, char quote) {
     int count = 0;
     boolean inQuotes = false;
     for (int i = 0; i < s.length(); i++) {
       char c = s.charAt(i);
-      if (c == '"') {
+      if (c == quote) {
         inQuotes = !inQuotes;
       } else if (c == '.' && !inQuotes) {
         count++;
@@ -1305,10 +1628,15 @@ public class SqlValidator {
    * #countUnquotedDots}로 이미 2개 이상인 표기는 먼저 걸러지므로, 여기서는 남은 유일한 점(있다면)의 위치만 따옴표를 무시하고 찾는다.
    */
   private static int indexOfUnquotedDot(String s) {
+    return indexOfUnquotedDot(s, '"');
+  }
+
+  /** quote 로 인용된 구간 밖의 첫 {@code .} 위치(없으면 -1). */
+  private static int indexOfUnquotedDot(String s, char quote) {
     boolean inQuotes = false;
     for (int i = 0; i < s.length(); i++) {
       char c = s.charAt(i);
-      if (c == '"') {
+      if (c == quote) {
         inQuotes = !inQuotes;
       } else if (c == '.' && !inQuotes) {
         return i;
@@ -1337,11 +1665,22 @@ public class SqlValidator {
     return quoted ? stripQuotes(raw) : raw.toUpperCase(Locale.ROOT);
   }
 
-  /** 함수 이름(schema.fn 표기 가능)에서 실제 함수명만 뽑아 정규화한다(마지막 dot 뒤 토큰, 따옴표 제거). */
-  private static String simpleFunctionName(String rawName) {
+  /**
+   * MySQL 식별자 접기 규칙(WD-1513) — 백틱만 벗기고 대소문자는 그대로 둔다. 리눅스 MySQL 은 database·테이블 이름이 대소문자를 가리고, CTE
+   * 이름도 정확히 같은 이름만 CTE 로 본다. 접지 않는 쪽이 fail-closed 다 — 실제와 달리 CTE 로 오인해 판정에서 빠지는 일이 없다.
+   */
+  static String foldMysqlIdentifier(String raw) {
+    return stripQuotes(raw.strip(), '`');
+  }
+
+  /**
+   * 함수 이름(schema.fn 표기 가능)에서 실제 함수명만 뽑아 정규화한다(마지막 dot 뒤 토큰, {@code quote} 로 감싼 따옴표 제거). MySQL 은 백틱({@code
+   * `CONCAT`}), PG·Tibero 는 큰따옴표를 넘긴다.
+   */
+  private static String simpleFunctionName(String rawName, char quote) {
     int dot = rawName.lastIndexOf('.');
     String simple = dot >= 0 ? rawName.substring(dot + 1) : rawName;
-    return stripQuotes(simple);
+    return stripQuotes(simple, quote);
   }
 
   /**
@@ -1368,7 +1707,7 @@ public class SqlValidator {
     for (String fqn : collected.tableFqns(writeTargetsOf(statement, collected))) {
       // indexOfUnquotedDot 사용 — 순수 indexOf('.')는 "my.table"(따옴표 안에 점이 있는 미한정 테이블)을
       // "점이 있으니 한정됐다"고 오판해 이 결과 집합에서 빠뜨렸다(m5 후속 정정과 같은 근본 원인).
-      if (indexOfUnquotedDot(fqn) < 0) {
+      if (indexOfUnquotedDot(fqn, quoteChar()) < 0) {
         result.add(fold(fqn));
       }
     }
@@ -1411,7 +1750,7 @@ public class SqlValidator {
    * @throws IllegalStateException PG 검증기에서 부른 경우(PG 의 미한정 정책은 모드별로 다르다 — 이 메서드의 계약 밖)
    */
   public void requireQualifiedTables(String sql) {
-    if (!tibero) {
+    if (!tibero()) {
       throw new IllegalStateException("requireQualifiedTables 는 Tibero 검증기 전용입니다.");
     }
     Statement statement = parseSingleStatement(sql);
@@ -1426,7 +1765,10 @@ public class SqlValidator {
     }
   }
 
-  /** 참조 테이블 이름. 검증기의 식별자 접기(PG: 소문자, Tibero: 대문자) 적용 결과. 미한정이면 schema 는 null. */
+  /**
+   * 참조 테이블 이름. 검증기의 식별자 접기(PG: 소문자, Tibero: 대문자, MySQL: 백틱만 벗김) 적용 결과. 미한정이면 schema 는 null(MySQL
+   * 에서는 테넌트 database 로 해석되는 이름).
+   */
   public record TableName(String schema, String name) {}
 
   /** 읽기 집합과 쓰기 집합(INSERT/UPDATE/DELETE 대상, SELECT INTO 대상). */
@@ -1509,10 +1851,10 @@ public class SqlValidator {
   /** requireDataSchemaOnly 와 같은 분해·거부 규칙으로 이름을 정규화한다. 접기는 이 검증기의 규칙({@link #fold})을 따른다. */
   private TableName toTableName(Table table) {
     String fqn = table.getFullyQualifiedName();
-    if (countUnquotedDots(fqn) > 1) {
+    if (countUnquotedDots(fqn, quoteChar()) > 1) {
       throw new UnsafeSqlException("허용되지 않은 테이블 이름 형식입니다: " + fqn);
     }
-    int dot = indexOfUnquotedDot(fqn);
+    int dot = indexOfUnquotedDot(fqn, quoteChar());
     if (dot < 0) {
       rejectUnicodeEscapeIdentifier(fqn);
       return new TableName(null, fold(fqn));
@@ -1556,7 +1898,7 @@ public class SqlValidator {
     // "resolve_trigger_tenant_by_token_hash"(...) 처럼 함수 이름을 따옴표로 감싸기만 해도
     // deny-list 전체가 무력화됐다(psql 실측: 인용 형태가 그대로 실행됨). PostgreSQL 은 함수 호출에서도
     // 따옴표 유무를 구분하지 않고 같은 함수로 해석하므로, 검증기도 똑같이 취급해야 한다.
-    String unquoted = simpleFunctionName(fnName);
+    String unquoted = simpleFunctionName(fnName, quoteChar());
     if (BLOCKED_FUNCTIONS.contains(unquoted.toLowerCase(Locale.ROOT))) {
       throw new UnsafeSqlException("허용되지 않는 함수 호출: '" + fnName + "'. 시스템/네트워크 접근 함수는 차단됩니다.");
     }
@@ -1590,10 +1932,12 @@ public class SqlValidator {
       if (groupByGroupingFunctions.contains(function)) {
         continue;
       }
-      String unquoted = simpleFunctionName(fnName);
+      requireUnqualifiedMysqlFunction(fnName);
+      String unquoted = simpleFunctionName(fnName, quoteChar());
       requireSimpleIdentifierForm(unquoted, fnName);
       String lower = unquoted.toLowerCase(Locale.ROOT);
-      if (SEQUENCE_FUNCTIONS.contains(lower)) {
+      // MySQL 에는 PG 시퀀스 함수가 없다 — 특례 없이 허용목록 대조로 보낸다(WD-1513).
+      if (!mysql() && SEQUENCE_FUNCTIONS.contains(lower)) {
         requireSafeSequenceArgument(function, fnName);
         continue;
       }
@@ -1603,9 +1947,21 @@ public class SqlValidator {
       if (fnName == null) {
         continue;
       }
-      String unquoted = simpleFunctionName(fnName);
+      requireUnqualifiedMysqlFunction(fnName);
+      String unquoted = simpleFunctionName(fnName, quoteChar());
       requireSimpleIdentifierForm(unquoted, fnName);
       requireKnownFunctionName(unquoted.toLowerCase(Locale.ROOT), fnName);
+    }
+  }
+
+  /**
+   * MySQL 모드에서 database 로 한정한 함수 호출({@code other_db.fn(1)})을 거부한다 — 다른 database 의 저장 함수다. 내장 함수는
+   * 한정해 부를 수 없으므로 정당한 쓰임이 없다. PG·Tibero 는 아무것도 하지 않는다.
+   */
+  private void requireUnqualifiedMysqlFunction(String rawName) {
+    if (mysql() && rawName.indexOf('.') >= 0) {
+      throw new UnsafeSqlException(
+          "허용되지 않는 함수 호출: '" + rawName + "'. MySQL 에서는 database 로 한정한 함수를 호출할 수 없습니다.");
     }
   }
 
@@ -1617,8 +1973,13 @@ public class SqlValidator {
   }
 
   private void requireKnownFunctionName(String lower, String rawName) {
-    // Tibero 모드만 Oracle/Tibero 함수를 더한 목록을 쓴다 — PG 모드는 기존 목록 그대로.
-    Set<String> allowed = tibero ? TIBERO_ALLOWED_FUNCTIONS : ALLOWED_FUNCTIONS;
+    // Tibero 모드만 Oracle/Tibero 함수를 더한 목록을 쓴다 — PG 모드는 기존 목록 그대로. MySQL 은 전용 목록만(WD-1513).
+    Set<String> allowed =
+        switch (mode) {
+          case TIBERO -> TIBERO_ALLOWED_FUNCTIONS;
+          case MYSQL -> MYSQL_ALLOWED_FUNCTIONS;
+          case POSTGRESQL -> ALLOWED_FUNCTIONS;
+        };
     if (!allowed.contains(lower)) {
       throw new UnsafeSqlException("허용되지 않는 함수 호출: '" + rawName + "'. 알려진 안전 함수 목록에 없습니다.");
     }
@@ -1686,13 +2047,19 @@ public class SqlValidator {
       if (RESERVED_PSEUDO_CONSTANTS.contains(raw.toLowerCase(Locale.ROOT))) {
         // F2(수정 라운드 1) — 이 이름의 실제 컬럼을 가진 사용자에게 탈출구(인용)를 알려준다. 차단 자체는
         // 유지한다(#387-3 사용자 판정) — 안내만 보강한다.
+        // MySQL 의 인용 문자는 백틱이다. 큰따옴표 안내를 따르면 MySQL 가드가 큰따옴표 식별자를 다시 거부하므로(1턴 자가 교정이 두 번째
+        // 거부로 이어짐) 모드에 맞는 인용 형태를 안내한다. 차단 대상은 그대로다.
+        char quote = quoteChar();
         throw new UnsafeSqlException(
             "허용되지 않는 참조: '"
                 + raw
-                + "'. 세션/역할 정보를 노출하는 의사 상수는 차단됩니다. 같은 이름의 실제 컬럼을 참조하려면 큰따옴표로"
-                + " 인용하세요(예: \""
+                + "'. 세션/역할 정보를 노출하는 의사 상수는 차단됩니다. 같은 이름의 실제 컬럼을 참조하려면 "
+                + (mysql() ? "백틱으로" : "큰따옴표로")
+                + " 인용하세요(예: "
+                + quote
                 + raw
-                + "\").");
+                + quote
+                + ").");
       }
     }
   }
@@ -1975,8 +2342,8 @@ public class SqlValidator {
     private final List<TableRef> tables = new ArrayList<>();
 
     /**
-     * CTE 별칭 등록·대조에 쓰는 식별자 접기. 검증기 모드(PG/Tibero)를 따른다 — 대상 DB 와 다른 접기로 대조하면 CTE 가 아닌 실제 테이블이 CTE 로
-     * 오인돼 판정에서 빠진다({@link SqlValidator#tibero} 문서).
+     * CTE 별칭 등록·대조에 쓰는 식별자 접기. 검증기 모드(PG/Tibero/MySQL)를 따른다 — 대상 DB 와 다른 접기로 대조하면 CTE 가 아닌 실제 테이블이
+     * CTE 로 오인돼 판정에서 빠진다({@link SqlValidator#mode} 문서).
      */
     private final UnaryOperator<String> fold;
 

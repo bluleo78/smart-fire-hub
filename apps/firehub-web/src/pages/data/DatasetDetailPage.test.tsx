@@ -641,6 +641,15 @@ describe('데이터셋 상세 — 차트/쿼리 단축 액션 (#98, WD-76)', () 
     expect(params(second.location()).get('sql')).toBe(expected);
   });
 
+  it('MySQL: 「쿼리 작성」은 백틱 식별자 + LIMIT 100 한 줄로 prefill 한다', async () => {
+    const schema = { tables: [], dialect: 'MYSQL' };
+    const { user, location } = renderDetail({ handlers: [http.get(API + '/analytics/queries/schema', () => HttpResponse.json(schema))] });
+    await waitForHeading();
+    await user.click(screen.getByRole('button', { name: '쿼리 작성' }));
+    await waitFor(() => expect(location()).toMatch(/\/analytics\/queries\/new\?datasetId=1&sql=/));
+    expect(params(location()).get('sql')).toBe('SELECT * FROM `test_dataset` LIMIT 100');
+  });
+
   it('PG(dialect 없음): 기존 SQL 문자열을 그대로 유지한다', async () => {
     const { user, location } = renderDetail();
     await waitForHeading();

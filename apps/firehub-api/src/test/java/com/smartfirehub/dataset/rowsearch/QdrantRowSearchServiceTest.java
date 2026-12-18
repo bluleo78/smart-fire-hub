@@ -155,11 +155,11 @@ class QdrantRowSearchServiceTest extends RowSearchServiceTest {
   }
 
   @Test
-  void qdrantImplementationIsWiredAndRowSearchIsOnForPgAndTiberoDataStores() {
+  void qdrantImplementationIsWiredAndRowSearchIsOnForPgTiberoAndMysqlDataStores() {
     assertThat(rowIndex).isInstanceOf(QdrantRowSearchIndex.class);
     assertThat(features.supportsRowSearch(DataStoreBackend.POSTGRESQL)).isTrue();
     assertThat(features.supportsRowSearch(DataStoreBackend.TIBERO)).isTrue(); // WD-723
-    assertThat(features.supportsRowSearch(DataStoreBackend.MYSQL)).isFalse();
+    assertThat(features.supportsRowSearch(DataStoreBackend.MYSQL)).isTrue(); // WD-1513
     assertThat(List.of(rowIndex)).hasSize(1);
   }
 }

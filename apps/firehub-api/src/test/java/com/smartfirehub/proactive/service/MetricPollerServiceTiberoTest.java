@@ -75,7 +75,8 @@ class MetricPollerServiceTiberoTest {
     // 공유 목적 AI 문맥은 작업을 그대로 실행한다.
     when(aiCallContext.callWith(any(), any()))
         .thenAnswer(inv -> ((Supplier<?>) inv.getArgument(1)).get());
-    when(pipelineDataSchema.validator()).thenReturn(SqlValidator.forTiberoSchema("GENIA_T5"));
+    when(pipelineDataSchema.queryValidator())
+        .thenReturn(SqlValidator.forTiberoSchema("GENIA_T5"));
     when(gate.executeMetricQuery(any(), any()))
         .thenReturn(
             new QueryExecuteResult(
@@ -120,7 +121,7 @@ class MetricPollerServiceTiberoTest {
   /** Tibero 테넌트의 스키마 한정 메트릭은 관문(executeMetricQuery)까지 가고, 값이 저장된다. */
   @Test
   void tiberoTenant_qualifiedMetric_reachesGate_andIsCollected() throws Exception {
-    when(pipelineDataSchema.isTibero()).thenReturn(true);
+    when(pipelineDataSchema.isExternalStore()).thenReturn(true);
     givenDatasetMetricJob("SELECT COUNT(*) AS cnt FROM genia_t5.orders");
 
     poller.poll();
@@ -134,7 +135,7 @@ class MetricPollerServiceTiberoTest {
   /** Tibero 테넌트라도 사전 검증은 한다 — Tibero 검증기 기준이라 미한정 이름은 관문 전에 건너뛴다(경고만, 매 주기 오류 로그 없이). */
   @Test
   void tiberoTenant_unqualifiedMetric_isSkippedBeforeGate() throws Exception {
-    when(pipelineDataSchema.isTibero()).thenReturn(true);
+    when(pipelineDataSchema.isExternalStore()).thenReturn(true);
     givenDatasetMetricJob("SELECT COUNT(*) FROM orders");
 
     poller.poll();
@@ -146,7 +147,7 @@ class MetricPollerServiceTiberoTest {
   /** PG 테넌트는 기존 그대로 — PG 데이터 스키마 메트릭은 관문으로 가고, Tibero 스키마 메트릭은 PG 검증기가 건너뛴다. */
   @Test
   void pgTenant_keepsPgPreValidation() throws Exception {
-    when(pipelineDataSchema.isTibero()).thenReturn(false);
+    when(pipelineDataSchema.isExternalStore()).thenReturn(false);
     givenDatasetMetricJob("SELECT COUNT(*) AS cnt FROM genia_t5.orders");
     poller.poll();
     verify(gate, never()).executeMetricQuery(any(), any());

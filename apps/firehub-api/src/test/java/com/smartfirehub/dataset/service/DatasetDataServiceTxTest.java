@@ -54,6 +54,13 @@ class DatasetDataServiceTxTest extends IntegrationTestBase {
       List<Boolean> gateTx) {}
 
   private Setup setup(boolean tibero) {
+    PipelineDataSchema schema = mock(PipelineDataSchema.class);
+    when(schema.isTibero()).thenReturn(tibero);
+    when(schema.isExternalStore()).thenReturn(tibero);
+    return setup(schema);
+  }
+
+  private Setup setup(PipelineDataSchema schema) {
     List<Boolean> judgeTx = new ArrayList<>();
     List<Boolean> execTx = new ArrayList<>();
     List<Boolean> saveTx = new ArrayList<>();
@@ -82,8 +89,6 @@ class DatasetDataServiceTxTest extends IntegrationTestBase {
             })
         .when(history)
         .save(anyLong(), anyLong(), anyString(), any(), anyInt(), anyLong(), anyBoolean(), any());
-    PipelineDataSchema schema = mock(PipelineDataSchema.class);
-    when(schema.isTibero()).thenReturn(tibero);
     TxRecordingInteractiveGate gate = new TxRecordingInteractiveGate();
     DatasetDataService service =
         new DatasetDataService(
@@ -116,6 +121,23 @@ class DatasetDataServiceTxTest extends IntegrationTestBase {
     // WD-599: Tibero 는 PG 풀 커넥션을 쥐지 않으므로 동시 실행 허가를 얻지 않는다.
     assertThat(s.gateTx()).isEmpty();
     // WD-638: Tibero 는 허가 대기가 없어 판정은 트랜잭션 밖 한 번뿐이다.
+    assertThat(s.judgeTx()).containsExactly(false);
+  }
+
+  /** MySQL(WD-1513): 실행은 트랜잭션 밖, 이력 저장은 안, 허가 없음, 판정은 한 번 — Tibero 와 같다. */
+  @Test
+  void mysql_executesOutsideTx_historyInsideTx_noPermit() {
+    PipelineDataSchema mysql = mock(PipelineDataSchema.class);
+    when(mysql.isTibero()).thenReturn(false);
+    when(mysql.isMysql()).thenReturn(true);
+    when(mysql.isExternalStore()).thenReturn(true);
+    Setup s = setup(mysql);
+
+    s.service().executeQuery(1L, REQ, 7L);
+
+    assertThat(s.execTx()).containsExactly(false);
+    assertThat(s.saveTx()).containsExactly(true);
+    assertThat(s.gateTx()).isEmpty();
     assertThat(s.judgeTx()).containsExactly(false);
   }
 
