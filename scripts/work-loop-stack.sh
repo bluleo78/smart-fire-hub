@@ -11,6 +11,7 @@
 #             테스트 계정을 시드한다. 이미 떠 있으면 실패한다(먼저 down).
 #   down    : 상태 파일에 적힌 프로세스 그룹, 내 DB·버킷, (있으면) 내 compose project 만 정리한다.
 #             기본은 데이터까지 삭제(다음 up 은 빈 DB + 전체 Flyway). --keep-data 면 DB·버킷·볼륨 유지.
+#             상태 파일의 그룹 식별(리더 시작 시각·PID 네임스페이스)이 지금과 다르면 신호를 보내지 않는다(WD-1618).
 #             공유 바탕 컨테이너는 어떤 down 도 내리지 않는다. 공유 바탕 컨테이너·볼륨이 아예 없으면 지울 DB·버킷도 없으니 상태만 정리한다.
 #   status  : 내 스택 서비스별 pid·포트·헬스 + 공유 바탕 헬스 + 공유 서버의 다른 저장소 DB·버킷(읽기만).
 #             내 스택이 하나라도 비정상이면 종료코드 1.
@@ -598,24 +599,91 @@ spawn() {
 # 상태 파일에 key=value 한 줄 추가
 save() { echo "$1=$2" >> "$STATE_FILE"; }
 
+# save_pgid <접두> <pgid> — <접두>_PGID 와 리더 시작 식별 <접두>_PGID_START 를 함께 적는다(WD-1618).
+# 왜: 둘이 늘 짝이어야 down 이 식별을 확인한다 — 하나만 적으면 그 서비스는 옛 형식처럼 확인 없이 끝난다.
+save_pgid() { save "$1_PGID" "$2"; save "$1_PGID_START" "$(proc_start "$2")"; }
+
 # 상태 파일 로드(없으면 빈 값). STACK_ID·DB·버킷·포트·플래그·소유 기록이 저장된 값으로 덮이고, 공유 project 에 맞춰 경로를 다시 만든다.
 load_state() {
+  # 그룹 식별(WD-1618)은 상태 파일에 적힌 값만 믿는다 — 셸에 남은 값이 옛 형식 파일의 빈 칸을 메우지 않게 먼저 지운다
+  unset STACK_PIDNS API_PGID_START WEB_PGID_START AGENT_PGID_START ADMIN_PGID_START
   if [ -f "$STATE_FILE" ]; then . "$STATE_FILE"; fi
   shared_paths
 }
 
+# proc_start <pid> — 그 프로세스의 시작 식별을 공백 없는 한 토큰으로 낸다(stack.env 는 source 되므로 공백 불가).
+# 왜: Pod 재생성 뒤 옛 PGID 번호를 남의 그룹이 쓰고 있어도 시작 식별이 다르면 가릴 수 있다.
+# Linux: /proc/<pid>/stat 의 22번째 칸(starttime, 부팅 뒤 clock tick)을 'st:' 접두와 함께 쓴다 — TZ·로케일과 무관하다.
+#   둘째 칸 comm 에 공백·괄호가 들어갈 수 있어 마지막 ')' 뒤를 잘라 센다(그 뒤 첫 칸이 3번째 state, starttime 은 20번째).
+# /proc 이 없으면(macOS) LC_ALL=C TZ=UTC 로 고정한 ps lstart 를 쓰고 공백은 _ 로 바꾼다.
+# 프로세스가 없거나 읽기가 실패하면 빈 출력 — 늘 종료 0 이라 set -e 스크립트가 죽지 않는다.
+proc_start() {
+  local stat
+  local -a f
+  # 빈 값·숫자가 아닌 인자는 /proc//stat(= /proc/stat)처럼 엉뚱한 파일을 읽지 않게 바로 빈 값으로 끝낸다
+  case "${1:-}" in ''|*[!0-9]*) return 0 ;; esac
+  if [ ! -r "/proc/$1/stat" ]; then
+    stat="$(LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null || true)"
+    printf '%s' "$stat" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//; s/ /_/g'
+    return 0
+  fi
+  # /proc/<pid>/stat 은 한 줄 — cat 을 띄우지 않고 read 로 읽는다(프로세스가 막 끝났으면 빈 값)
+  IFS= read -r stat < "/proc/$1/stat" 2>/dev/null || true
+  # rest 는 state(3번째 칸)부터 시작하므로 starttime(22번째)은 20번째 칸이다.
+  f=(${stat##*) })
+  [ "${#f[@]}" -lt 20 ] || printf 'st:%s' "${f[19]}"
+  return 0
+}
+
+# current_pidns — 지금 PID 네임스페이스 식별자(예 pid:[4026533147]). /proc 이 없으면(macOS) 빈 출력.
+# 왜: Pod 가 바뀌면 네임스페이스가 달라 옛 PGID 는 이 Pod 의 것이 아니다. 시험은 이 함수를 재정의해 값을 덮는다.
+current_pidns() {
+  readlink /proc/self/ns/pid 2>/dev/null || true
+  return 0
+}
+
+# group_pids <pgid> — 그 프로세스 그룹에 남은 pid 를 공백으로 이어 낸다(알림용, 못 읽으면 빈 값). 늘 종료 0.
+group_pids() {
+  ps -A -o pid=,pgid= 2>/dev/null | awk -v g="$1" '$2 == g { printf "%s%s", sep, $1; sep = " " }' || true
+  return 0
+}
+
 # 프로세스 그룹 종료 — 모두에 TERM 을 먼저 보내고 함께 최대 20초 기다린 뒤 남은 것만 KILL.
-# stop_groups <이름=pgid>…
+# 식별이 다르면(PID 네임스페이스가 다르거나 pgid 리더의 시작 시각이 다르면) 다른 Pod·프로세스의 그룹이라 신호를 보내지 않는다(WD-1618).
+# stop_groups <이름=pgid=시작식별>… — 시작식별이 비면(옛 stack.env) 식별 확인 없이 지금처럼 종료한다.
 stop_groups() {
-  local pair alive="" still start=$SECONDS
+  local pair name pgid ident rest alive="" still start=$SECONDS cur_ns cur_start other_ns=0
+  cur_ns="$(current_pidns)"
+  # 기록된 PID 네임스페이스가 지금과 다르면 Pod 가 재생성된 것 — 모든 그룹이 남의 것이라 신호를 보내지 않는다.
+  [ -n "${STACK_PIDNS:-}" ] && [ -n "$cur_ns" ] && [ "$STACK_PIDNS" != "$cur_ns" ] && other_ns=1
   for pair in "$@"; do
-    [ -n "${pair#*=}" ] || continue
-    if kill -0 -- "-${pair#*=}" 2>/dev/null || kill -0 "${pair#*=}" 2>/dev/null; then
-      log "${pair%%=*}(pgid ${pair#*=}) 종료 중"
-      kill -TERM -- "-${pair#*=}" 2>/dev/null || kill -TERM "${pair#*=}" 2>/dev/null || true
-      alive="$alive $pair"
+    name="${pair%%=*}"; rest="${pair#*=}"; pgid="${rest%%=*}"; ident=""
+    case "$rest" in *=*) ident="${rest#*=}";; esac
+    [ -n "$pgid" ] || continue
+    if [ "$other_ns" = 1 ]; then
+      log "$name(pgid $pgid) 신호 보내지 않음 — 다른 PID 네임스페이스(Pod 재생성)"
+      continue
+    fi
+    if kill -0 -- "-$pgid" 2>/dev/null || kill -0 "$pgid" 2>/dev/null; then
+      # 식별이 적혀 있으면 리더의 지금 시작 식별이 그것과 같을 때만 우리 그룹으로 본다.
+      # 다르면 pgid 를 남이 쓰는 것이고, 리더가 없으면(그룹만 남음) 우리 고아인지 남의 그룹인지 가릴 수 없다 —
+      # 남의 프로세스를 끝내는 것보다 고아를 남기는 쪽이 안전하므로 신호를 보내지 않고 남은 pid 를 알린다.
+      if [ -n "$ident" ]; then
+        cur_start="$(proc_start "$pgid")"
+        if [ -z "$cur_start" ]; then
+          log "$name(pgid $pgid) 신호 보내지 않음 — 리더가 없어 우리 그룹인지 확인할 수 없다(남은 pid: $(group_pids "$pgid")) — 우리 것이면 kill -- -$pgid"
+          continue
+        fi
+        if [ "$cur_start" != "$ident" ]; then
+          log "$name(pgid $pgid) 신호 보내지 않음 — pgid 를 다른 프로세스가 쓴다(시작 시각 다름)"
+          continue
+        fi
+      fi
+      log "$name(pgid $pgid) 종료 중"
+      kill -TERM -- "-$pgid" 2>/dev/null || kill -TERM "$pgid" 2>/dev/null || true
+      alive="$alive $name=$pgid"
     else
-      log "${pair%%=*}(pgid ${pair#*=}) 이미 종료됨"
+      log "$name(pgid $pgid) 이미 종료됨"
     fi
   done
   while [ -n "$alive" ] && (( SECONDS - start < 20 )); do
@@ -688,6 +756,7 @@ cmd_up() {
   : > "$STATE_FILE"
   # 이름·플래그를 먼저 적는다 — 이후 어디서 실패해도 ERR 트랩의 down 이 정확히 내 것만 정리한다.
   save WORKTREE "$WORKTREE"
+  save STACK_PIDNS "$(current_pidns)"   # down 이 Pod 재생성(다른 네임스페이스)을 가리는 데 쓴다 (WD-1618)
   save STACK_ID "$STACK_ID"; save WL_DB_NAME "$WL_DB_NAME"; save WL_BUCKET "$WL_BUCKET"
   save WL_SHARED_PROJECT "$WL_SHARED_PROJECT"; save WL_SHARED_PG_PORT "$WL_SHARED_PG_PORT"
   save WL_SHARED_S3_PORT "$WL_SHARED_S3_PORT"; save WL_SHARED_CONSOLE_PORT "$WL_SHARED_CONSOLE_PORT"
@@ -813,7 +882,7 @@ cmd_up() {
     NEO4J_USER=neo4j NEO4J_PASSWORD=firehub-graph-dev \
     BRAND_NAME="Smart Fire Hub" \
     node dist/index.js)"
-  save AGENT_PGID "$agent_pgid"
+  save_pgid AGENT "$agent_pgid"
   #    web: 래퍼 설정으로 /api 프록시를 격리 api 로 돌린다. 127.0.0.1 에 strictPort 로 묶는다.
   #    파일 업로드·다운로드는 api 가 준 presigned URL(공유 MinIO, 내 버킷)로 브라우저가 직접 한다 — web 은 버킷 이름을 모른다.
   #    --web-preview 면 dev 서버 대신 위에서 만든 운영 빌드를 vite preview 로 서빙한다(같은 포트·같은 /api 프록시, pgid 저장도 동일).
@@ -822,13 +891,13 @@ cmd_up() {
   web_pgid="$(spawn web "$WORKTREE/apps/firehub-web" env FIREHUB_API_PROXY_TARGET="$api_url" \
     ./node_modules/.bin/vite ${web_mode[@]+"${web_mode[@]}"} --config "$WORKTREE/scripts/work-loop/vite.web.config.mts" \
     --host 127.0.0.1 --port "$WL_WEB_PORT" --strictPort)"
-  save WEB_PGID "$web_pgid"
+  save_pgid WEB "$web_pgid"
   local admin_pgid=""
   if [ "${WL_WITH_ADMIN:-0}" = 1 ]; then
     admin_pgid="$(spawn admin "$WORKTREE/apps/firehub-admin" env FIREHUB_API_PROXY_TARGET="$api_url" \
       ./node_modules/.bin/vite --config "$WORKTREE/scripts/work-loop/vite.admin.config.mts" \
       --host 127.0.0.1 --port "$WL_ADMIN_PORT" --strictPort)"
-    save ADMIN_PGID "$admin_pgid"
+    save_pgid ADMIN "$admin_pgid"
   fi
 
   # 5) api — local 프로필의 고정값(DB 5432/smartfirehub, JobRunr 대시보드 5040, agent 5020, MinIO 9000/firehub-files)을
@@ -877,7 +946,7 @@ cmd_up() {
     --firehub.file.upload-dir="$STATE_DIR/uploads" \
     --app.embedding.backlog-sweep-enabled=false \
     $mysql_arg)"
-  save API_PGID "$api_pgid"
+  save_pgid API "$api_pgid"
   log "api 기동(pgid $api_pgid, 포트 $WL_API_PORT) — 최초 기동은 전체 Flyway 마이그레이션으로 1~2분 걸린다"
 
   # 6) 헬스 대기 — api 가 준비되는 즉시 기동 락을 푼다(ai-agent·web·admin 대기 동안 다른 클론을 막지 않게).
@@ -918,7 +987,7 @@ cmd_down() {
   trap - ERR   # ERR 트랩(기동 실패 정리)에서 불려도 정리 중 실패가 트랩을 다시 부르지 않게 한다
   local keep="${WL_KEEP_DATA:-0}" vflag="" need=""
   load_state
-  stop_groups "admin=${ADMIN_PGID:-}" "web=${WEB_PGID:-}" "ai-agent=${AGENT_PGID:-}" "api=${API_PGID:-}"
+  stop_groups "admin=${ADMIN_PGID:-}=${ADMIN_PGID_START:-}" "web=${WEB_PGID:-}=${WEB_PGID_START:-}" "ai-agent=${AGENT_PGID:-}=${AGENT_PGID_START:-}" "api=${API_PGID:-}=${API_PGID_START:-}"
   # web 운영 빌드 산출물(--web-preview)은 프로세스를 멈춘 직후 지운다(legacy 조기 반환보다 앞 — 항상 정리). 경로는 고정값이라 상태 파일을 믿지 않는다.
   rm -rf -- "$WEB_DIST_DIR"
   if ! legacy_state_check; then
