@@ -26,6 +26,7 @@ import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.support.MysqlTestContainer;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import com.smartfirehub.vectorstore.VectorStoreFeatures;
+import io.qdrant.client.QdrantClient;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
@@ -69,11 +70,18 @@ class MysqlQdrantRowSearchIntegrationTest extends MysqlTenantIntegrationTestBase
           "DATE");
 
   @DynamicPropertySource
-  static void qdrant(DynamicPropertyRegistry r) {
+  static void qdrant(DynamicPropertyRegistry r) throws Exception {
+    // 컨텍스트가 뜨기 전에 공유 Qdrant 를 비운다(QdrantPlatformSearchIntegrationTest 와 같은 까닭, WD-784·WD-1513 풀테스트 실패).
+    // 앱 빈(QdrantVectorStoreLifecycle)은 기동 때 컬렉션 구성을 대조해 다르면 기동을 멈추는데, 같은 JVM 의 다른 시험이 남긴 샤드 2 컬렉션이
+    // 있으면 이 클래스의 컨텍스트가 뜨지 않는다. 샤드 수도 PROPS 와 맞춰 앱 기본값(6)으로 만들지 않게 한다.
+    try (QdrantClient cleaner = QdrantClientConfig.create(PROPS)) {
+      QdrantTestContainer.deleteAllCollections(cleaner);
+    }
     QdrantTestContainer.recordInstallType("qdrant");
     r.add("firehub.vector-store.type", () -> "qdrant");
     r.add("firehub.vector-store.qdrant.url", PROPS::url);
     r.add("firehub.vector-store.qdrant.api-key", PROPS::apiKey);
+    r.add("firehub.vector-store.qdrant.shard-number", () -> "1");
     r.add("firehub.vector-store.keyword-sweep-enabled", () -> "false");
     r.add("firehub.vector-store.outbox-worker-enabled", () -> "false");
     r.add("firehub.vector-store.reconcile-sweep-enabled", () -> "false");
