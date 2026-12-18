@@ -1,6 +1,7 @@
 package com.smartfirehub.dbexecutor.config;
 
 import com.smartfirehub.dbexecutor.store.HikariPoolFactory;
+import com.smartfirehub.dbexecutor.store.PoolKind;
 import com.smartfirehub.dbexecutor.store.StoreDescriptor;
 import com.smartfirehub.dbexecutor.store.TenantPools;
 import org.springframework.context.annotation.Bean;
@@ -17,7 +18,7 @@ public class DbExecutorConfig {
   @Bean
   public TenantPools tenantPools(DbExecutorProperties props) {
     return new TenantPools(
-        new HikariPoolFactory(props.pool().maxSize(), StoreDescriptor::owner),
+        new HikariPoolFactory(props.pool().maxSize(), StoreDescriptor::owner, PoolKind.OWNER),
         StoreDescriptor::owner,
         props.pool().maxPools());
   }
@@ -33,7 +34,8 @@ public class DbExecutorConfig {
   @Bean("readOnlyPools")
   public TenantPools readOnlyPools(DbExecutorProperties props) {
     return new TenantPools(
-        new HikariPoolFactory(props.pool().readOnlyMaxSize(), StoreDescriptor::ro),
+        new HikariPoolFactory(
+            props.pool().readOnlyMaxSize(), StoreDescriptor::ro, PoolKind.READ_ONLY),
         StoreDescriptor::ro,
         props.pool().maxPools());
   }

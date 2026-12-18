@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.smartfirehub.dbexecutor.store.StoreBackends;
 import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -40,7 +41,8 @@ class TiberoSqlGuardSystemViewTest {
   @Test
   void exactCursorQuery_isAllowed() {
     assertThatCode(() -> TiberoSqlGuard.requireAllowedStatement(CURSOR)).doesNotThrowAnyException();
-    assertThatCode(() -> SqlRunner.validatedBody(CURSOR, SCHEMA)).doesNotThrowAnyException();
+    assertThatCode(() -> SqlRunner.validatedBody(StoreBackends.of("TIBERO"), CURSOR, SCHEMA))
+        .doesNotThrowAnyException();
   }
 
   @Test
@@ -86,7 +88,8 @@ class TiberoSqlGuardSystemViewTest {
   @Test
   void joinWithTenantTable_isRejected() {
     String sql =
-        "SELECT o.\"ID\" FROM \"GENIA_T5\".\"ORDERS\" o, SYS._VT_TRANSACTION t WHERE t.SESS_ID = o.\"ID\"";
+        "SELECT o.\"ID\" FROM \"GENIA_T5\".\"ORDERS\" o, SYS._VT_TRANSACTION t WHERE t.SESS_ID ="
+            + " o.\"ID\"";
     assertThatThrownBy(() -> TiberoSqlGuard.requireAllowedStatement(sql))
         .isInstanceOf(TiberoSqlGuard.Rejected.class);
   }

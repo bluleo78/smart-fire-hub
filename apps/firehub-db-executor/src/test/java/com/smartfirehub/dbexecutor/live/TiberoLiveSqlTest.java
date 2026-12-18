@@ -11,6 +11,7 @@ import com.smartfirehub.dbexecutor.sql.ProbeRunner;
 import com.smartfirehub.dbexecutor.sql.QueryRunner;
 import com.smartfirehub.dbexecutor.sql.SqlRunner;
 import com.smartfirehub.dbexecutor.store.HikariPoolFactory;
+import com.smartfirehub.dbexecutor.store.PoolKind;
 import com.smartfirehub.dbexecutor.store.StoreDescriptor;
 import com.smartfirehub.dbexecutor.store.StoreDescriptorClient;
 import com.smartfirehub.dbexecutor.store.StoreUnavailableException;
@@ -122,11 +123,16 @@ class TiberoLiveSqlTest {
     descriptor = account.descriptor();
     pools =
         new TenantPools(
-            new HikariPoolFactory(4, StoreDescriptor::owner), StoreDescriptor::owner, 8);
+            new HikariPoolFactory(4, StoreDescriptor::owner, PoolKind.OWNER),
+            StoreDescriptor::owner,
+            8);
     // 풀이 계정 세션을 잡고 있으면 DROP USER 가 거절되므로 먼저 닫는다.
     account.closeBeforeDrop(pools::closeAll);
     roPools =
-        new TenantPools(new HikariPoolFactory(2, StoreDescriptor::ro), StoreDescriptor::ro, 8);
+        new TenantPools(
+            new HikariPoolFactory(2, StoreDescriptor::ro, PoolKind.READ_ONLY),
+            StoreDescriptor::ro,
+            8);
     account.closeBeforeDrop(roPools::closeAll);
     controller = controller(descriptor, new ExecutionTimeouts.Sql(50, 55, 1800));
     rowsPerSecond = calibrate();
@@ -207,13 +213,15 @@ class TiberoLiveSqlTest {
     // REPLACE 1회차: 3행
     ok(
         replace(
-            "SELECT 1 AS id_key, 10.5 AS amount, 'a' AS name FROM DUAL UNION ALL SELECT 2, 20, 'b' FROM DUAL UNION ALL SELECT 3, 30, 'c' FROM DUAL"));
+            "SELECT 1 AS id_key, 10.5 AS amount, 'a' AS name FROM DUAL UNION ALL SELECT 2, 20, 'b'"
+                + " FROM DUAL UNION ALL SELECT 3, 30, 'c' FROM DUAL"));
     assertThat(keys()).containsExactly(1L, 2L, 3L);
     // REPLACE 2회차: 마지막 결과만 남는다
     SqlExecuteResponse r2 =
         ok(
             replace(
-                "SELECT 1 AS id_key, 11 AS amount, 'a2' AS name FROM DUAL UNION ALL SELECT 2, 20, 'b' FROM DUAL"));
+                "SELECT 1 AS id_key, 11 AS amount, 'a2' AS name FROM DUAL UNION ALL SELECT 2, 20,"
+                    + " 'b' FROM DUAL"));
     assertThat(r2.rowCount()).isEqualTo(2);
     assertThat(keys()).containsExactly(1L, 2L);
     // APPEND: 누적
@@ -243,8 +251,8 @@ class TiberoLiveSqlTest {
   void live_concurrentReplace_noDuplicates() throws Exception {
     double slowSeconds = 2.5;
     String body =
-        "SELECT k AS id_key, k * 10 AS amount, 'c' AS name FROM (SELECT LEVEL k FROM DUAL CONNECT BY"
-            + " LEVEL <= 3) WHERE ("
+        "SELECT k AS id_key, k * 10 AS amount, 'c' AS name FROM (SELECT LEVEL k FROM DUAL CONNECT"
+            + " BY LEVEL <= 3) WHERE ("
             + slowCount(slowSeconds)
             + ") > 0";
     ExecutorService pool = Executors.newFixedThreadPool(2);
@@ -285,7 +293,8 @@ class TiberoLiveSqlTest {
   void live_timeout_rollsBackKeepsOldRows() throws Exception {
     ok(
         replace(
-            "SELECT 1 AS id_key, 1 AS amount, 'old' AS name FROM DUAL UNION ALL SELECT 2, 2, 'old' FROM DUAL"));
+            "SELECT 1 AS id_key, 1 AS amount, 'old' AS name FROM DUAL UNION ALL SELECT 2, 2, 'old'"
+                + " FROM DUAL"));
     List<Long> idsBefore = ids();
 
     // 같은 풀을 쓰되 전체 제한만 2초로 줄인 실행기(문장 제한 50초는 그대로 — 전체 기한 감시 경로를 탄다).
@@ -585,7 +594,8 @@ class TiberoLiveSqlTest {
     // 대상에 있는 키(1)가 원본에 두 번 — Oracle ORA-30926 에 해당하는 경우. 둘 다 대상과 값이 달라 DECODE 조건에 걸러지지 않는다.
     SqlExecuteResponse r =
         merge(
-            "SELECT 1 AS id_key, 100 AS amount, 'x' AS name FROM DUAL UNION ALL SELECT 1, 200, 'y' FROM DUAL");
+            "SELECT 1 AS id_key, 100 AS amount, 'x' AS name FROM DUAL UNION ALL SELECT 1, 200, 'y'"
+                + " FROM DUAL");
     System.out.println(
         "LIVE merge_dup_matched success="
             + r.success()
@@ -602,7 +612,8 @@ class TiberoLiveSqlTest {
     // 참고 측정: 대상에 없는 키(99)가 원본에 두 번 — 둘 다 INSERT 로 가 유일 인덱스에 걸린다.
     SqlExecuteResponse n =
         merge(
-            "SELECT 99 AS id_key, 1 AS amount, 'p' AS name FROM DUAL UNION ALL SELECT 99, 2, 'q' FROM DUAL");
+            "SELECT 99 AS id_key, 1 AS amount, 'p' AS name FROM DUAL UNION ALL SELECT 99, 2, 'q'"
+                + " FROM DUAL");
     System.out.println(
         "LIVE merge_dup_unmatched success="
             + n.success()

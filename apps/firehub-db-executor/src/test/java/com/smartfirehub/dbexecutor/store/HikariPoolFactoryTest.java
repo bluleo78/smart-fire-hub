@@ -52,7 +52,8 @@ class HikariPoolFactoryTest {
             0L);
 
     try (HikariDataSource dataSource =
-        (HikariDataSource) new HikariPoolFactory(4, StoreDescriptor::owner).apply(descriptor)) {
+        (HikariDataSource)
+            new HikariPoolFactory(4, StoreDescriptor::owner, PoolKind.OWNER).apply(descriptor)) {
       assertThat(dataSource.getMinimumIdle()).isZero();
       assertThat(dataSource.getMaximumPoolSize()).isEqualTo(4);
     }
@@ -78,9 +79,12 @@ class HikariPoolFactoryTest {
             0L);
 
     try (HikariDataSource owner =
-            (HikariDataSource) new HikariPoolFactory(4, StoreDescriptor::owner).apply(descriptor);
+            (HikariDataSource)
+                new HikariPoolFactory(4, StoreDescriptor::owner, PoolKind.OWNER).apply(descriptor);
         HikariDataSource ro =
-            (HikariDataSource) new HikariPoolFactory(2, StoreDescriptor::ro).apply(descriptor);
+            (HikariDataSource)
+                new HikariPoolFactory(2, StoreDescriptor::ro, PoolKind.READ_ONLY)
+                    .apply(descriptor);
         HikariDataSource slot =
             (HikariDataSource) HikariPoolFactory.forSlots(3).apply(descriptor, 3)) {
       assertThat(List.of(owner, ro, slot))

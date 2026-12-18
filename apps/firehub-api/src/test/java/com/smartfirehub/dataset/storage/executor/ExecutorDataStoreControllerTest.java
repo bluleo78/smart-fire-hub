@@ -142,6 +142,30 @@ class ExecutorDataStoreControllerTest extends IntegrationTestBase {
     return tenantId;
   }
 
+  /** MySQL 테넌트 — 행의 database 는 일부러 스키마 이름과 다른 값으로 둔다(기술자는 schemaName 을 database 로 낸다). */
+  private long newMysql(TenantDataStoreStatus status) {
+    String slug = "ex-" + UUID.randomUUID().toString().substring(0, 8);
+    tenantId = tenantRepository.insertTenant(slug, "기술자 테스트 " + slug);
+    repository.insert(
+        new TenantDataStoreRow(
+            tenantId,
+            DataStoreBackend.MYSQL,
+            "mysql.example",
+            3306,
+            "legacy_db",
+            "genia_t" + tenantId,
+            "genia_t" + tenantId,
+            DataStoreProvisionMode.SCRIPT,
+            status),
+        DataStoreAccountRole.all().stream()
+            .map(
+                r ->
+                    new StoredAccount(
+                        r, r.usernameFor(tenantId), encryption.encrypt("plain-" + r.name())))
+            .toList());
+    return tenantId;
+  }
+
   // ---- HTTP 경로 ----
 
   @Test
@@ -266,6 +290,52 @@ class ExecutorDataStoreControllerTest extends IntegrationTestBase {
 
     assertThat(res.statusCode()).isEqualTo(409);
     assertThat(res.body()).contains("\"code\":\"DATA_STORE_NOT_READY\"");
+  }
+
+  // ---- MySQL (WD-1515): db-executor 토큰은 200, Python 실행기 토큰은 409 유지 ----
+
+  /** db-executor 토큰 + MySQL READY: 200, backend MYSQL, database 는 schemaName(행의 database 가 아님). */
+  @Test
+  void MySQL_READY_200_database는_schemaName() throws Exception {
+    long id = newMysql(TenantDataStoreStatus.READY);
+
+    HttpResponse<String> res = get(id, "Internal " + token, "?include=ro,slots");
+
+    assertThat(res.statusCode()).isEqualTo(200);
+    assertThat(res.body())
+        .contains("\"backend\":\"MYSQL\"")
+        .contains("\"host\":\"mysql.example\"")
+        .contains("\"port\":3306")
+        .contains("\"database\":\"genia_t" + id + "\"")
+        .contains("\"schema\":\"genia_t" + id + "\"")
+        .doesNotContain("legacy_db")
+        .contains("\"password\":\"plain-OWNER\"")
+        .contains("\"password\":\"plain-RO\"")
+        .contains("\"password\":\"plain-S1\"")
+        .contains("\"scriptTokenEpoch\":");
+  }
+
+  @Test
+  void MySQL_PENDING_409_code() throws Exception {
+    long id = newMysql(TenantDataStoreStatus.PENDING);
+
+    HttpResponse<String> res = get(id, "Internal " + token);
+
+    assertThat(res.statusCode()).isEqualTo(409);
+    assertThat(res.body()).contains("\"code\":\"DATA_STORE_NOT_READY\"");
+  }
+
+  /** Python 실행기 토큰 경로는 MySQL 을 아직 지원하지 않는다(WD-1516) — 409 가 그대로다. */
+  @Test
+  void 실행기토큰_MySQL_409_유지() throws Exception {
+    long id = newMysql(TenantDataStoreStatus.READY);
+
+    HttpResponse<String> res = get(id, "Internal " + executorToken);
+
+    assertThat(res.statusCode()).isEqualTo(409);
+    assertThat(res.body())
+        .contains("\"code\":\"DATA_STORE_BACKEND_UNSUPPORTED\"")
+        .doesNotContain("plain-");
   }
 
   // ---- 토큰 분리(스펙 §3.4): Python 실행기 토큰은 저장소 종류만 받는다 ----

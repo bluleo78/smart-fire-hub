@@ -1,0 +1,277 @@
+package com.smartfirehub.dbexecutor.store;
+
+import com.smartfirehub.dbexecutor.sql.LoadRunner;
+import com.smartfirehub.dbexecutor.sql.LoadTableRule;
+import com.smartfirehub.dbexecutor.sql.LoadValues;
+import com.smartfirehub.dbexecutor.sql.MysqlSqlGuard;
+import com.smartfirehub.dbexecutor.sql.MysqlSqlLexer;
+import com.smartfirehub.dbexecutor.sql.MysqlValueReader;
+import com.smartfirehub.dbexecutor.sql.ValueConverter;
+import com.smartfirehub.dbexecutor.web.dto.DbError;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.List;
+import java.util.regex.Pattern;
+
+/**
+ * MySQL 전략. 값은 api {@code MysqlBackendDialect} 와 글자까지 같아야 하며 {@code MysqlSessionParityTest} 가 api
+ * 소스를 읽어 대조한다 — SQL 관문(렉서)이 고정된 {@code sql_mode} 를 전제로 판정하므로 한쪽만 바뀌면 판정과 실행이 어긋난다.
+ *
+ * <p>MySQL 은 「스키마 = database」라 접속 database 는 기술자의 {@code database}(api 가 스키마 이름으로 낸다)다.
+ */
+public final class MysqlBackend implements StoreBackend {
+
+  static final MysqlBackend INSTANCE = new MysqlBackend();
+
+  /** MySQL JDBC 드라이버 클래스 이름(헬스 지표도 같은 값을 쓴다). */
+  public static final String DRIVER_CLASS = "com.mysql.cj.jdbc.Driver";
+
+  /**
+   * 소유 세션 초기화 — 시간대 UTC 고정, 서버 모드에 {@code STRICT_ALL_TABLES} 를 덧붙임(빈 모드의 앞쪽 쉼표는 다듬음), 메타데이터 잠금 대기
+   * 30초 상한.
+   */
+  static final String OWNER_SESSION_INIT_SQL =
+      "SET SESSION time_zone = '+00:00', sql_mode ="
+          + " TRIM(BOTH ',' FROM CONCAT_WS(',', @@SESSION.sql_mode, 'STRICT_ALL_TABLES')),"
+          + " lock_wait_timeout = 30";
+
+  /**
+   * 읽기 질의 세션의 {@code sql_mode} 고정값. 서버 기본값을 이어받지 않는다 — 관문이 큰따옴표 = 문자열·백슬래시 이스케이프·{@code ||} = OR
+   * 해석을 전제로 하므로 {@code ANSI_QUOTES}·{@code NO_BACKSLASH_ESCAPES}·{@code PIPES_AS_CONCAT} 가 켜져 있으면 안
+   * 된다.
+   */
+  static final String READ_ONLY_SQL_MODE =
+      "STRICT_ALL_TABLES,ONLY_FULL_GROUP_BY,NO_ENGINE_SUBSTITUTION";
+
+  /**
+   * 슬롯 세션 초기화 — UTC, {@link #READ_ONLY_SQL_MODE}, 잠금 대기 상한. 읽기 세션 초기화에서 {@code max_execution_time}
+   * 만 뺀 것이다. 슬롯 스트림의 기한은 스크립트 토큰 만료까지(60초보다 길 수 있음)라 서버가 60초에 SELECT 를 죽이면 안 된다 — 상한은 클라이언트 {@code
+   * Deadline}({@code setQueryTimeout} + 취소 타이머)이 건다.
+   */
+  static final String SLOT_SESSION_INIT_SQL =
+      "SET SESSION time_zone = '+00:00', sql_mode = '"
+          + READ_ONLY_SQL_MODE
+          + "', lock_wait_timeout = 30";
+
+  /**
+   * 읽기 세션 초기화 — {@link #SLOT_SESSION_INIT_SQL} 에 SELECT 실행 시간 안전망(60초)을 더한 것. api {@code
+   * MysqlBackendDialect} 와 글자까지 같아야 한다(parity 테스트가 대조).
+   */
+  static final String READ_ONLY_SESSION_INIT_SQL =
+      SLOT_SESSION_INIT_SQL + ", max_execution_time = 60000";
+
+  /** JDBC 접속 제한 시간(밀리초). */
+  private static final int CONNECT_TIMEOUT_MILLIS = 10_000;
+
+  /**
+   * TLS 가 있으면 TLS 로 붙는다. 공개키 조회({@code allowPublicKeyRetrieval})는 중간자 공격 때문에 일부러 켜지 않는다(api 와 같다).
+   */
+  private static final String SECURITY_OPTIONS = "sslMode=PREFERRED";
+
+  /**
+   * 행 잠금 구절 — {@link MysqlSqlGuard} 가 거부하는 {@code FOR UPDATE}·{@code FOR SHARE}·{@code LOCK IN
+   * SHARE MODE} 와 같은 구절. 마스킹으로 주석은 공백이 되므로 단어 사이는 공백만 본다. 경계는 {@link MysqlSqlLexer#isIdentChar} 와
+   * 같은 식별자 문자다.
+   */
+  private static final Pattern ROW_LOCK_PHRASE =
+      Pattern.compile(
+          "(?<![A-Za-z0-9_$\\u0080-\\uFFFF])(?:FOR\\s+(?:UPDATE|SHARE)|LOCK\\s+IN\\s+SHARE\\s+MODE)"
+              + "(?![A-Za-z0-9_$\\u0080-\\uFFFF])",
+          Pattern.CASE_INSENSITIVE);
+
+  private MysqlBackend() {}
+
+  @Override
+  public String name() {
+    return "MYSQL";
+  }
+
+  @Override
+  public String driverClass() {
+    return DRIVER_CLASS;
+  }
+
+  /**
+   * 풀 종류별 URL. 읽기 전용·슬롯 풀(스트리밍 읽기)에는 {@code useCursorFetch=true} 를 붙인다 — Connector/J 는 이 옵션이 없으면
+   * {@code setFetchSize} 를 무시하고 결과 전체를 메모리에 버퍼링하므로, 켜야 서버 커서로 {@code fetchSize} 행씩 가져온다(Ruling 9).
+   * 소유 풀은 적재·DML 이라 붙이지 않는다.
+   */
+  @Override
+  public String jdbcUrl(StoreDescriptor d, PoolKind kind) {
+    return "jdbc:mysql://"
+        + d.host()
+        + ":"
+        + d.port()
+        + "/"
+        + d.database()
+        + "?connectTimeout="
+        + CONNECT_TIMEOUT_MILLIS
+        + "&"
+        + SECURITY_OPTIONS
+        + (kind == PoolKind.OWNER ? "" : "&useCursorFetch=true");
+  }
+
+  @Override
+  public String validationQuery() {
+    return "SELECT 1";
+  }
+
+  /**
+   * 소유 풀만 서버 모드에 엄격 모드를 덧붙이고, 읽기·슬롯 풀은 관문이 전제한 {@code sql_mode} 로 못 박는다(슬롯도 읽기 질의만 한다). 60초 서버 실행
+   * 상한은 읽기 풀에만 둔다 — 슬롯은 토큰 기한까지 흘러야 한다.
+   */
+  @Override
+  public String sessionInitSql(StoreDescriptor d, PoolKind kind, int slot) {
+    return switch (kind) {
+      case OWNER -> OWNER_SESSION_INIT_SQL;
+      case SLOT -> SLOT_SESSION_INIT_SQL;
+      case READ_ONLY -> READ_ONLY_SESSION_INIT_SQL;
+    };
+  }
+
+  /** 읽기 전용 계정 풀만 JDBC 읽기 전용으로 둔다 — 계정 권한(SELECT 만)에 더한 이중 방어다. */
+  @Override
+  public boolean readOnlyPool(PoolKind kind) {
+    return kind == PoolKind.READ_ONLY;
+  }
+
+  @Override
+  public String poolNamePrefix() {
+    return "mysql";
+  }
+
+  /**
+   * 복사한 {@link MysqlSqlGuard}: 어휘 모호성 검사({@code requireLexicallyUnambiguous})를 먼저 돌고 문장 관문이 이어진다.
+   */
+  @Override
+  public void requireAllowedStatement(String sql) {
+    MysqlSqlGuard.requireAllowedStatement(sql);
+  }
+
+  @Override
+  public String stripTrailingSemicolon(String sql) {
+    return MysqlSqlLexer.stripTrailingSemicolon(sql);
+  }
+
+  @Override
+  public String firstKeyword(String sql) {
+    return MysqlSqlLexer.firstKeyword(sql);
+  }
+
+  /**
+   * 문자열·주석을 가린 뒤(백틱 이름은 관문처럼 공백으로 바꿔 같은 단어로 본다) 행 잠금 구절이 있는지 본다. 관문이 같은 구절을 이미 거부하므로 이 검사는 관문 뒤의 이중
+   * 안전장치다.
+   */
+  @Override
+  public boolean hasForUpdate(String sql) {
+    String words = MysqlSqlLexer.maskLiteralsAndComments(sql).replace('`', ' ');
+    return ROW_LOCK_PHRASE.matcher(words).find();
+  }
+
+  @Override
+  public String displayName() {
+    return "MySQL";
+  }
+
+  /**
+   * 시스템 스키마(information_schema·performance_schema·mysql·sys)와 남의 테넌트 스키마 한정자를 거부한다. 표 단위 권한만 있어도
+   * {@code performance_schema} 의 변수·상태 표는 읽혀 관문의 {@code @@} 금지를 우회하므로 계정 권한만 믿지 않는다(근거는 {@link
+   * MysqlForeignSchemaGuard}). 위험 함수·잠금 구절은 {@link #requireAllowedStatement} 의 관문이 거부한다.
+   *
+   * @throws MysqlSqlGuard.Rejected 금지된 한정자가 있을 때
+   */
+  @Override
+  public void requireNoForeignSchemaCalls(String sql, String schema) {
+    MysqlForeignSchemaGuard.require(sql, schema);
+  }
+
+  /** MySQL 은 선행 문장을 받지 않는다 — 파이프라인 SQL 모양은 WD-1516 이 정하고, {@code LOCK TABLES} 는 암묵 커밋이라 쓸 수 없다. */
+  @Override
+  public boolean supportsPreStatements() {
+    return false;
+  }
+
+  /** 파생 테이블에는 별칭이 필수다(없으면 오류 1248). */
+  @Override
+  public String probeSql(String body) {
+    return "SELECT * FROM (\n" + body + "\n) AS probe__ WHERE 1 = 0";
+  }
+
+  @Override
+  public Object readValue(ResultSet rs, int column, ValueConverter.ColumnMeta meta)
+      throws SQLException {
+    return MysqlValueReader.read(rs, column, meta.type());
+  }
+
+  /** 쓴 그대로 — MySQL 은 별칭 대소문자를 접지 않으므로 대문자 별칭도 사용자가 쓴 이름이다. */
+  @Override
+  public String columnName(String label) {
+    return label;
+  }
+
+  /** {@code `GENIA_T<id>`.`stg_<24hex>`} — 소문자 스테이징 이름만 받는다(대문자 {@code STG_…} 도 거부). */
+  @Override
+  public String loadTable(String schema, String table) {
+    return LoadTableRule.requireMysqlStaging(table, schema);
+  }
+
+  /** 앱 컬럼 이름 그대로(소문자, 대문자 변환 없음) — MySQL 식별자 64자 제한. */
+  @Override
+  public Pattern loadColumnPattern() {
+    return LoadRunner.MYSQL_COLUMN;
+  }
+
+  /** {@code _seq} 는 {@code AUTO_INCREMENT} 라 컬럼·바인드에 넣지 않는다. 컬럼은 소문자 그대로 백틱으로 인용한다. */
+  @Override
+  public String insertSql(String qualifiedTable, List<String> columns) {
+    return LoadRunner.mysqlInsertSql(qualifiedTable, columns);
+  }
+
+  @Override
+  public boolean needsSeq() {
+    return false;
+  }
+
+  /**
+   * api {@code MysqlValues#bind} 와 같다 — {@code setObject}(시간대 밀림 없음), null 은 {@code setNull(NULL)}.
+   */
+  @Override
+  public void bind(PreparedStatement ps, int index, Object value) throws SQLException {
+    LoadValues.bindMysql(ps, index, value);
+  }
+
+  /** 접근 거부 — 접속은 됐으나 그 database 에 권한이 전혀 없다(슬롯에 아직 테이블 권한이 없을 때). 로그인 실패(1045)와 다르다. */
+  static final int ER_DBACCESS_DENIED = 1044;
+
+  /** 테이블 권한 없음. */
+  static final int ER_TABLEACCESS_DENIED = 1142;
+
+  /** 테이블 없음. */
+  static final int ER_NO_SUCH_TABLE = 1146;
+
+  /**
+   * 슬롯 조회 오류의 문구와 {@code db_error}. 테이블 없음(1146)과 테이블 권한 없음(1142)은 <b>같은 문구·같은 db_error</b> 이고 드라이버
+   * 원문도 붙이지 않는다 — 코드·원문이 둘이 다르므로(「doesn't exist」 대 「command denied」) 붙이면 다른 테넌트에 그 표가 있는지가 드러난다. 접근
+   * 거부(1044)는 따로 안내하며 원문의 계정 이름·database 이름도 싣지 않는다. 그 밖의 코드는 원문 그대로다.
+   */
+  @Override
+  public ScriptError scriptError(DbError error, String rawMessage, String ownerSchema) {
+    if (error.code() == ER_NO_SUCH_TABLE || error.code() == ER_TABLEACCESS_DENIED) {
+      String text =
+          "SQL 에서 참조한 테이블이 없거나 읽을 수 없습니다. 이 워크스페이스 스키마(" + ownerSchema + ")의 테이블 이름을 확인하세요.";
+      return new ScriptError(text, new DbError(ER_NO_SUCH_TABLE, "42S02", text));
+    }
+    if (error.code() == ER_DBACCESS_DENIED) {
+      String text = "접근이 거부되었습니다. 이 읽기 등급으로 읽을 수 있는 테이블인지 확인하세요.";
+      return new ScriptError(text, new DbError(ER_DBACCESS_DENIED, "42000", text));
+    }
+    return new ScriptError(rawMessage == null ? "" : rawMessage, error);
+  }
+
+  /** 1044(접근 거부)는 로그인 실패가 아니다 — 비밀번호가 맞아 접속했고 권한만 없는 것이라 기술자 캐시를 지우지 않는다(Ruling 10). */
+  @Override
+  public boolean isLoginFailure(SQLException e) {
+    return e.getErrorCode() != ER_DBACCESS_DENIED;
+  }
+}

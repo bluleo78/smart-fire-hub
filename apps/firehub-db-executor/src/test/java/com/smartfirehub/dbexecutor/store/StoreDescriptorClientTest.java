@@ -374,6 +374,29 @@ class StoreDescriptorClientTest {
     assertThat(hits.get()).isEqualTo(4); // 실패는 캐시하지 않는다.
   }
 
+  /** MYSQL 기술자도 허용 목록에 있어 받아들인다 — database 는 연결할 스키마 이름이다. */
+  @Test
+  void mysqlBackendAccepted() {
+    body.set(
+        "{\"tenantId\":7,\"backend\":\"MYSQL\",\"host\":\"h\",\"port\":3306,"
+            + "\"database\":\"GENIA_T7\",\"schema\":\"GENIA_T7\","
+            + "\"owner\":{\"username\":\"GENIA_T7\",\"password\":\""
+            + PASSWORD
+            + "\"}}");
+    StoreDescriptor d = client.get(7);
+    assertThat(d.backend()).isEqualTo("MYSQL");
+    assertThat(d.database()).isEqualTo("GENIA_T7");
+  }
+
+  /** 허용 목록 밖(PostgreSQL 등)은 MYSQL 을 열어도 그대로 거부하고, 문구에 Tibero 를 말하지 않는다. */
+  @Test
+  void otherBackendsStillRejected() {
+    body.set("{\"tenantId\":7,\"backend\":\"POSTGRESQL\"}");
+    assertThatThrownBy(() -> client.get(7))
+        .isInstanceOf(StoreUnavailableException.class)
+        .satisfies(e -> assertThat(e.getMessage()).doesNotContain("Tibero", "TIBERO"));
+  }
+
   @Test
   void failureNotCached_thenRecovers() {
     status.set(503);

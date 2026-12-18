@@ -15,6 +15,8 @@ import static org.mockito.Mockito.when;
 
 import ch.qos.logback.classic.Level;
 import com.smartfirehub.dbexecutor.LogCapture;
+import com.smartfirehub.dbexecutor.store.StoreBackend;
+import com.smartfirehub.dbexecutor.store.StoreBackends;
 import com.smartfirehub.dbexecutor.store.StoreDescriptor;
 import com.smartfirehub.dbexecutor.store.StoreDescriptorClient;
 import com.smartfirehub.dbexecutor.store.StoreUnavailableException;
@@ -46,6 +48,9 @@ import tools.jackson.databind.json.JsonMapper;
  * 검증 거부는 커넥션을 빌리기 전.
  */
 class SlotQueryRunnerTest {
+
+  /** Tibero 안내 문구의 저장소 이름 부분(문구 = 이름 + 꼬리). */
+  private static final String TIBERO = StoreBackends.of("TIBERO").displayName();
 
   /** 슬롯 계정 S2 가 있는 기술자(FakeJdbc 기본 기술자에 슬롯을 더한 것). */
   static final StoreDescriptor SLOT_DESCRIPTOR =
@@ -239,7 +244,8 @@ class SlotQueryRunnerTest {
     List<JsonNode> lines = stream(SLOT_DESCRIPTOR, 7, "SELECT 1 FROM DUAL", 30);
 
     assertThat(lines).hasSize(1);
-    assertThat(lines.get(0).get("error").asText()).isEqualTo(SlotQueryRunner.NO_SLOT_ACCOUNT);
+    assertThat(lines.get(0).get("error").asText())
+        .isEqualTo(TIBERO + SlotQueryRunner.NO_SLOT_ACCOUNT_TAIL);
     verify(descriptors).refresh(eq(5L), any(Duration.class));
     assertThat(db.factoryCalls.get()).isZero();
   }
@@ -298,7 +304,8 @@ class SlotQueryRunnerTest {
 
     assertThat(lines).hasSize(1);
     assertThat(lines.get(0).get("success").asBoolean()).isFalse();
-    assertThat(lines.get(0).get("error").asText()).isEqualTo(SlotQueryRunner.NO_SLOT_ACCOUNT);
+    assertThat(lines.get(0).get("error").asText())
+        .isEqualTo(TIBERO + SlotQueryRunner.NO_SLOT_ACCOUNT_TAIL);
     verify(descriptors, times(1)).refresh(eq(5L), any(Duration.class));
     verifyNoMoreInteractions(descriptors);
     assertThat(db.factoryCalls.get()).isZero();
@@ -408,7 +415,8 @@ class SlotQueryRunnerTest {
         new String[] {
           "SELECT \"ID\", \"NAME\" FROM \"ORDERS\" ORDER BY \"ID\"", "SELECT \"V\" FROM \"SECRET\""
         }) {
-      assertThat(QueryRunner.validatedQuery(sql, "GENIA_T5")).isEqualTo(sql);
+      assertThat(QueryRunner.validatedQuery(StoreBackends.of("TIBERO"), sql, "GENIA_T5"))
+          .isEqualTo(sql);
     }
   }
 
@@ -420,7 +428,8 @@ class SlotQueryRunnerTest {
   void slotPoolExhausted_busyMessage_notConnectFailed_keepsDescriptor() throws Exception {
     db.connectFailure =
         new java.sql.SQLTransientConnectionException(
-            "tibero-tenant-5-GENIA_T5_S2 - Connection is not available, request timed out after 3000ms.");
+            "tibero-tenant-5-GENIA_T5_S2 - Connection is not available, request timed out after"
+                + " 3000ms.");
 
     List<JsonNode> lines = stream("SELECT 1 FROM DUAL");
 
@@ -431,15 +440,20 @@ class SlotQueryRunnerTest {
     verify(descriptors, never()).invalidate(anyLong());
   }
 
+  /** Tibero 의 슬롯 오류 문구. {@code db_error} 는 어떤 코드든 원래 오류 그대로여야 한다(api 가 번역한다). */
+  private static String tiberoMessage(DbError error, String raw, String schema) {
+    StoreBackend.ScriptError scripted = StoreBackends.of("TIBERO").scriptError(error, raw, schema);
+    assertThat(scripted.dbError()).isSameAs(error);
+    return scripted.message();
+  }
+
   private static final String RAW_8033 =
       "JDBC-8033:Specified schema object was not found.\nat line 1, column 34 of null:";
 
   /** 테이블 없음(-8033)이면 스키마 안내가 앞에 붙고 원문에서 " of null" 이 빠진다(WD-410). */
   @Test
   void missingTable_addsSchemaGuide_andStripsOfNull() {
-    String msg =
-        SlotQueryRunner.scriptErrorMessage(
-            new DbError(-8033, "42000", RAW_8033), RAW_8033, "GENIA_T5");
+    String msg = tiberoMessage(new DbError(-8033, "42000", RAW_8033), RAW_8033, "GENIA_T5");
 
     assertThat(msg)
         .isEqualTo(
@@ -451,9 +465,7 @@ class SlotQueryRunnerTest {
   /** Oracle 호환 코드 942 도 같은 안내로 시작한다. */
   @Test
   void oracleMissingTableCode942_sameGuide() {
-    String msg =
-        SlotQueryRunner.scriptErrorMessage(
-            new DbError(942, "42000", "ORA-00942"), "ORA-00942", "GENIA_T5");
+    String msg = tiberoMessage(new DbError(942, "42000", "ORA-00942"), "ORA-00942", "GENIA_T5");
 
     assertThat(msg).startsWith("SQL 에서 참조한 테이블이 없거나, 이 워크스페이스 스키마(GENIA_T5)");
     assertThat(msg).endsWith("\n원인: ORA-00942");
@@ -464,8 +476,7 @@ class SlotQueryRunnerTest {
   void otherCodes_onlyStripOfNull() {
     String raw = "JDBC-8026:Syntax error.\nat line 1, column 8 of null:";
 
-    assertThat(
-            SlotQueryRunner.scriptErrorMessage(new DbError(-8026, "42000", raw), raw, "GENIA_T5"))
+    assertThat(tiberoMessage(new DbError(-8026, "42000", raw), raw, "GENIA_T5"))
         .isEqualTo("JDBC-8026:Syntax error.\nat line 1, column 8:");
   }
 
@@ -474,8 +485,7 @@ class SlotQueryRunnerTest {
   void ofNullOutsidePositionSuffix_isPreserved() {
     String raw = "JDBC-8026:Syntax error near 'kind of null'.\nat line 1, column 8 of null:";
 
-    assertThat(
-            SlotQueryRunner.scriptErrorMessage(new DbError(-8026, "42000", raw), raw, "GENIA_T5"))
+    assertThat(tiberoMessage(new DbError(-8026, "42000", raw), raw, "GENIA_T5"))
         .isEqualTo("JDBC-8026:Syntax error near 'kind of null'.\nat line 1, column 8:");
   }
 

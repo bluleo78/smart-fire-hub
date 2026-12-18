@@ -13,23 +13,26 @@ public class HikariPoolFactory implements Function<StoreDescriptor, DataSource> 
 
   private final int maxSize;
   private final Function<StoreDescriptor, StoreDescriptor.Account> account;
+  private final PoolKind kind;
 
   /**
    * @param maxSize 풀당 최대 커넥션
    * @param account 접속 계정 선택 함수(OWNER 풀은 {@code StoreDescriptor::owner}, 읽기 전용 풀은 {@code
    *     StoreDescriptor::ro})
+   * @param kind 풀 종류({@link PoolKind#OWNER}·{@link PoolKind#READ_ONLY}) — 호출부가 계정 선택과 맞춰 명시한다
    */
   public HikariPoolFactory(
-      int maxSize, Function<StoreDescriptor, StoreDescriptor.Account> account) {
+      int maxSize, Function<StoreDescriptor, StoreDescriptor.Account> account, PoolKind kind) {
     this.maxSize = maxSize;
     this.account = account;
+    this.kind = kind;
   }
 
   @Override
   public DataSource apply(StoreDescriptor d) {
     // 계정이 없는 기술자는 TenantPools.fingerprint 가 풀 생성 전에 이미 거부한다(여기서는 null 이 아님).
     StoreDescriptor.Account a = account.apply(d);
-    HikariDataSource ds = base(d, a, maxSize, 10_000, TiberoSession.SESSION_INIT_SQL);
+    HikariDataSource ds = base(d, a, maxSize, 10_000, kind, 0);
     // 유휴 커넥션을 미리 채워 두지 않는다(WD-449, 슬롯 풀과 같은 이유) — 기본값(=최대 크기)이면 자격이 무효가 된 테넌트(정지 후 계정 삭제) 풀이
     // 몇 초마다 끝없이 재접속해 외부 DB 에 로그인 실패를 쌓는다.
     ds.setMinimumIdle(0);
@@ -58,40 +61,45 @@ public class HikariPoolFactory implements Function<StoreDescriptor, DataSource> 
   public static BiFunction<StoreDescriptor, Integer, DataSource> forSlots(int maxSize) {
     return (d, slot) -> {
       StoreDescriptor.Account a = d.slot(slot);
-      HikariDataSource ds =
-          base(
-              d,
-              a,
-              maxSize,
-              SLOT_CONNECTION_TIMEOUT_MS,
-              TiberoSession.slotSessionInitSql(d.tenantId(), d.schema()));
+      HikariDataSource ds = base(d, a, maxSize, SLOT_CONNECTION_TIMEOUT_MS, PoolKind.SLOT, slot);
       ds.setMinimumIdle(0);
       ds.setIdleTimeout(SLOT_IDLE_TIMEOUT_MS);
       return ds;
     };
   }
 
-  /** 두 풀 종류가 함께 쓰는 Hikari 설정. 생성 시점에는 접속하지 않는다. */
+  /**
+   * 풀 종류가 함께 쓰는 Hikari 설정. 드라이버·URL·검증 쿼리·세션 초기화·풀 이름은 기술자의 backend 로 고른 {@link StoreBackend} 가
+   * 정한다. 생성 시점에는 접속하지 않는다.
+   *
+   * @throws IllegalArgumentException backend 가 허용 목록 밖
+   */
   private static HikariDataSource base(
       StoreDescriptor d,
       StoreDescriptor.Account a,
       int maxSize,
       long connectionTimeoutMs,
-      String initSql) {
+      PoolKind kind,
+      int slot) {
+    StoreBackend backend = StoreBackends.of(d.backend());
     HikariDataSource ds = new HikariDataSource();
-    ds.setDriverClassName(TiberoSession.DRIVER_CLASS);
-    ds.setJdbcUrl(TiberoSession.jdbcUrl(d.host(), d.port(), d.database()));
+    ds.setDriverClassName(backend.driverClass());
+    ds.setJdbcUrl(backend.jdbcUrl(d, kind));
     ds.setUsername(a.username());
     ds.setPassword(a.password());
     ds.setMaximumPoolSize(maxSize);
     ds.setConnectionTimeout(connectionTimeoutMs);
-    ds.setConnectionTestQuery(TiberoSession.VALIDATION_QUERY);
-    // 커넥션마다 세션을 고정한다(NLS, 슬롯 풀은 CURRENT_SCHEMA 까지).
-    ds.setConnectionInitSql(initSql);
+    ds.setConnectionTestQuery(backend.validationQuery());
+    // 커넥션마다 세션을 고정한다(Tibero: NLS·슬롯 풀은 CURRENT_SCHEMA 까지, MySQL: 시간대·sql_mode).
+    ds.setConnectionInitSql(backend.sessionInitSql(d, kind, slot));
+    // MySQL 읽기 전용 풀만 JDBC 읽기 전용(Tibero 풀 설정은 그대로).
+    if (backend.readOnlyPool(kind)) {
+      ds.setReadOnly(true);
+    }
     // 한 요청 = 한 트랜잭션: 자동 커밋을 끈다(커밋·롤백은 실행 코드가 명시).
     ds.setAutoCommit(false);
     ds.setInitializationFailTimeout(-1);
-    ds.setPoolName("tibero-tenant-" + d.tenantId() + "-" + a.username());
+    ds.setPoolName(backend.poolNamePrefix() + "-tenant-" + d.tenantId() + "-" + a.username());
     // 문장 시간 초과(SQLTimeoutException) 커넥션 퇴출 — HikariCP 6 가 뺀 5.x 동작을 되살린다(WD-791).
     ds.setExceptionOverrideClassName(HikariTimeoutEvictionOverride.class.getName());
     return ds;

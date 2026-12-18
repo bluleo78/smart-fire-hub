@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import com.smartfirehub.dbexecutor.store.StoreBackends;
 import java.nio.file.Path;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
@@ -59,6 +60,7 @@ class ResultColumnNamesParityTest {
     when(md.getColumnType(2)).thenReturn(Types.VARCHAR);
     when(rs.next()).thenReturn(false);
 
-    assertThat(SqlRunner.readRows(rs).columns()).containsExactly("region", "region");
+    assertThat(SqlRunner.readRows(StoreBackends.of("TIBERO"), rs, false).columns())
+        .containsExactly("region", "region");
   }
 }

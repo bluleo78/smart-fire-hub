@@ -1,6 +1,8 @@
 package com.smartfirehub.dbexecutor.sql;
 
 import com.smartfirehub.dbexecutor.config.ExecutionTimeouts;
+import com.smartfirehub.dbexecutor.store.StoreBackend;
+import com.smartfirehub.dbexecutor.store.StoreBackends;
 import com.smartfirehub.dbexecutor.store.StoreDescriptor;
 import com.smartfirehub.dbexecutor.store.StoreDescriptorClient;
 import com.smartfirehub.dbexecutor.store.TenantPools;
@@ -32,9 +34,15 @@ import org.springframework.stereotype.Component;
 @Component
 public class QueryRunner {
 
-  static final String QUERY_ONLY = "Tibero 저장소의 분석 SQL 은 조회(SELECT·WITH)만 실행합니다.";
-  static final String NO_RO_ACCOUNT = "Tibero 읽기 전용 계정이 준비되지 않았습니다.";
-  static final String FOR_UPDATE = "Tibero 저장소의 분석 SQL 에서는 FOR UPDATE 를 쓸 수 없습니다.";
+  /** 저장소 이름 뒤에 붙는 문구 — 저장소 이름은 {@link StoreBackend#displayName} 이라 MySQL 테넌트가 「Tibero」를 보지 않는다. */
+  static final String QUERY_ONLY_TAIL = " 저장소의 분석 SQL 은 조회(SELECT·WITH)만 실행합니다.";
+
+  /** 행 잠금 구절을 거부할 때의 문구 꼬리 — 앞에 저장소 이름을 붙인다. */
+  static final String FOR_UPDATE_TAIL = " 저장소의 분석 SQL 에서는 FOR UPDATE 를 쓸 수 없습니다.";
+
+  /** RO 계정이 없을 때의 문구 꼬리 — 앞에 저장소 이름을 붙인다(MySQL 테넌트가 「Tibero」를 보지 않게). */
+  static final String NO_RO_ACCOUNT_TAIL = " 읽기 전용 계정이 준비되지 않았습니다.";
+
   static final String BAD_REQUEST = "요청 형식이 올바르지 않습니다.";
   static final int MAX_ROWS_LIMIT = 10_000;
 
@@ -65,7 +73,7 @@ public class QueryRunner {
    * TiberoSqlLexer#maskLiteralsAndComments} 가 문자열·주석을 공백으로 바꾼 뒤 남은 {@code "} 는 모두 큰따옴표 식별자의 경계다.
    * 가드를 통과한 본문이라 따옴표가 닫혀 있다.
    */
-  static boolean hasForUpdate(String sql) {
+  public static boolean hasForUpdate(String sql) {
     String masked = TiberoSqlLexer.maskLiteralsAndComments(sql);
     String previous = "";
     int i = 0;
@@ -99,22 +107,23 @@ public class QueryRunner {
   }
 
   /**
-   * 조회 문장 검증: 가드({@link SqlRunner#validatedBody}, 외부 스키마·SYS 한정자 거부 포함) + 첫 키워드 SELECT·WITH +
-   * {@code FOR UPDATE} 거부. 슬롯 스트리밍({@link SlotQueryRunner})도 같은 규칙을 쓴다.
+   * 조회 문장 검증: 가드({@link SqlRunner#validatedBody}, Tibero 는 외부 스키마·SYS 한정자 거부 포함) + 첫 키워드
+   * SELECT·WITH + {@code FOR UPDATE} 거부. 슬롯 스트리밍({@link SlotQueryRunner})도 같은 규칙을 쓴다. 거부 문구의 저장소
+   * 이름은 백엔드의 이름이다.
    *
    * @return 실행할 본문(끝 {@code ;} 제거)
-   * @throws TiberoSqlGuard.Rejected 거부 사유(한국어)
+   * @throws TiberoSqlGuard.Rejected 거부 사유(한국어) — MySQL 관문의 거부도 이 타입으로 옮겨 던진다
    */
-  static String validatedQuery(String query, String tenantSchema) {
-    String body = SqlRunner.validatedBody(query, tenantSchema);
-    String first = TiberoSqlLexer.firstKeyword(body);
+  static String validatedQuery(StoreBackend backend, String query, String tenantSchema) {
+    String body = SqlRunner.validatedBody(backend, query, tenantSchema);
+    String first = backend.firstKeyword(body);
     if (!first.equals("SELECT") && !first.equals("WITH")) {
-      throw new TiberoSqlGuard.Rejected(QUERY_ONLY);
+      throw new TiberoSqlGuard.Rejected(backend.displayName() + QUERY_ONLY_TAIL);
     }
     // SELECT … FOR UPDATE 는 첫 키워드 검사를 통과한다. SELECT 권한만 있는 계정도 행을 잠글 수 있으므로(Oracle·Tibero 규칙)
     // 권한이 막아 주지 않는다 — 커넥션을 빌리기 전에 여기서 거부한다.
-    if (hasForUpdate(body)) {
-      throw new TiberoSqlGuard.Rejected(FOR_UPDATE);
+    if (backend.hasForUpdate(body)) {
+      throw new TiberoSqlGuard.Rejected(backend.displayName() + FOR_UPDATE_TAIL);
     }
     return body;
   }
@@ -134,7 +143,12 @@ public class QueryRunner {
       // RO 계정이 캐시에 없으면 한 번 새로 받아 확인한다(WD-264, 근거는 DescriptorLookup).
       resolved =
           DescriptorLookup.resolve(
-              descriptors, cached, query, d -> d.ro() != null, NO_RO_ACCOUNT, deadline);
+              descriptors,
+              cached,
+              query,
+              d -> d.ro() != null,
+              StoreBackends.of(cached.backend()).displayName() + NO_RO_ACCOUNT_TAIL,
+              deadline);
     } catch (TiberoSqlGuard.Rejected e) {
       return QueryResponse.failure(e.getMessage(), null);
     }
@@ -144,6 +158,8 @@ public class QueryRunner {
     String sql = resolved.body();
     // 실행 대상(재조회했으면 새 기술자, 아니면 캐시된 기술자).
     StoreDescriptor target = resolved.descriptor();
+    // 컬럼 이름·값 읽기 규칙은 기술자의 백엔드가 정한다(MySQL 은 /execute/sql 과 같은 MySQL 읽기).
+    StoreBackend backend = StoreBackends.of(target.backend());
 
     long startNanos = System.nanoTime();
     return execution.withLease(
@@ -159,7 +175,7 @@ public class QueryRunner {
                     // 판정용으로 상한+1 행까지 읽는다(WD-454). maxRows 는 위에서 10000 이하로 검증했다.
                     st.setMaxRows(maxRows + 1);
                     try (ResultSet rs = st.executeQuery(sql)) {
-                      return SqlRunner.readRows(rs, true);
+                      return SqlRunner.readRows(backend, rs, true);
                     }
                   });
           // 읽기만 했지만 트랜잭션을 닫아 커넥션을 반납한다(실패 경로의 ROLLBACK 은 LeasedExecution 이 한다).

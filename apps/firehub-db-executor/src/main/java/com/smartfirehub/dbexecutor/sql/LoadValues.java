@@ -29,7 +29,7 @@ import java.util.Locale;
  * 규칙(불리언 true/false/1/0/yes/no, 빈 문자열 처리 등)은 api {@code ValueConversion} 을 따른다(WD-431). 호출자가 먼저 변환해
  * 보내므로 여기서 실패하면 버그이며, 공유 벡터의 {@code expectFailure} 가 고정한다.
  */
-final class LoadValues {
+public final class LoadValues {
 
   private LoadValues() {}
 
@@ -125,7 +125,7 @@ final class LoadValues {
   }
 
   /** Java 값 타입에 맞춰 파라미터를 바인딩한다(api {@code TiberoValues#bind} 와 같다). null 은 {@code Types.NULL}. */
-  static void bind(PreparedStatement ps, int index, Object value) throws SQLException {
+  public static void bind(PreparedStatement ps, int index, Object value) throws SQLException {
     if (value == null) {
       ps.setNull(index, Types.NULL);
     } else if (value instanceof Boolean b) {
@@ -135,6 +135,19 @@ final class LoadValues {
       ps.setDate(index, java.sql.Date.valueOf(d));
     } else if (value instanceof LocalDateTime t) {
       ps.setTimestamp(index, Timestamp.valueOf(t));
+    } else {
+      ps.setObject(index, value);
+    }
+  }
+
+  /**
+   * MySQL 판 바인딩(api {@code MysqlValues#bind} 와 같다) — null 은 {@code setNull(NULL)}, 나머지는 전부 {@code
+   * setObject}. 불리언은 드라이버가 TINYINT(1) 의 1/0 으로 보내고, {@link LocalDate}·{@link LocalDateTime} 은
+   * {@code setDate}/{@code setTimestamp} 를 거치지 않아 JVM 기본 시간대로 날짜·시각이 밀리지 않는다.
+   */
+  public static void bindMysql(PreparedStatement ps, int index, Object value) throws SQLException {
+    if (value == null) {
+      ps.setNull(index, Types.NULL);
     } else {
       ps.setObject(index, value);
     }
