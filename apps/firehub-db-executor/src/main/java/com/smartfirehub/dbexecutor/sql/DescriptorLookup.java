@@ -1,5 +1,6 @@
 package com.smartfirehub.dbexecutor.sql;
 
+import com.smartfirehub.dbexecutor.store.StoreBackends;
 import com.smartfirehub.dbexecutor.store.StoreDescriptor;
 import com.smartfirehub.dbexecutor.store.StoreDescriptorClient;
 import com.smartfirehub.dbexecutor.store.StoreUnavailableException;
@@ -40,7 +41,8 @@ final class DescriptorLookup {
    * 검증 → (계정이 없으면 한 번 재조회) → (스키마가 바뀌었으면 다시 검증).
    *
    * <p>검증은 원격 조회 없이 먼저 한다 — 거부될 문장 때문에 기술자를 새로 받지 않게. 새로 받은 기술자의 스키마가 다르면 그 스키마로 다시 검증해 검증 기준과 실행
-   * 기술자를 어긋나게 두지 않는다. 같으면 검증 결과도 같으므로(검증은 문장·스키마만 보는 순수 함수) 다시 하지 않는다.
+   * 기술자를 어긋나게 두지 않는다. 같으면 검증 결과도 같으므로(검증은 문장·스키마만 보는 순수 함수) 다시 하지 않는다. 검증 규칙(문장 관문·어휘)은 기술자의 백엔드가
+   * 정한다.
    *
    * @param hasAccount 기술자에 실행 계정(RO 또는 요청 슬롯)이 있는지
    * @param missingMessage 새로 받아도 계정이 없을 때의 사유
@@ -53,7 +55,8 @@ final class DescriptorLookup {
       Predicate<StoreDescriptor> hasAccount,
       String missingMessage,
       Deadline deadline) {
-    String body = QueryRunner.validatedQuery(query, cached.schema());
+    String body =
+        QueryRunner.validatedQuery(StoreBackends.of(cached.backend()), query, cached.schema());
     if (hasAccount.test(cached)) {
       return Resolved.ok(cached, body);
     }
@@ -68,7 +71,7 @@ final class DescriptorLookup {
       return Resolved.failed(missingMessage);
     }
     if (!Objects.equals(fresh.schema(), cached.schema())) {
-      body = QueryRunner.validatedQuery(query, fresh.schema());
+      body = QueryRunner.validatedQuery(StoreBackends.of(fresh.backend()), query, fresh.schema());
     }
     return Resolved.ok(fresh, body);
   }

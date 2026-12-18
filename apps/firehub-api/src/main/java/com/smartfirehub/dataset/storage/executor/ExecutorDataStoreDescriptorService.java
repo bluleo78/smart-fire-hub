@@ -7,6 +7,7 @@ import com.smartfirehub.dataset.storage.DataStoreBackend;
 import com.smartfirehub.dataset.storage.StoredAccount;
 import com.smartfirehub.dataset.storage.TenantDataStoreRow;
 import com.smartfirehub.dataset.storage.TenantDataStoreStatus;
+import com.smartfirehub.dataset.storage.external.ExternalBackendDialects;
 import com.smartfirehub.global.exception.CodedApiException;
 import java.util.Comparator;
 import java.util.List;
@@ -18,9 +19,9 @@ import org.springframework.stereotype.Service;
 /**
  * 테넌트의 저장소 기술자를 만든다(WD-75).
  *
- * <p>백엔드 판정의 단일 출처다 — executor 는 요청 페이로드가 아니라 이 결과만 믿는다. 행이 없으면 기본 PostgreSQL 이다. Tibero 는 READY 일
- * 때만 OWNER 계정 하나를 복호화해 낸다(RO 는 {@code includeReadOnly}, 슬롯 S1..S10 은 {@code includeSlots} 요청 시에만
- * 복호화해 평문 노출을 최소화한다 — 둘 다 db-executor 토큰 경로에서만 요청된다).
+ * <p>백엔드 판정의 단일 출처다 — executor 는 요청 페이로드가 아니라 이 결과만 믿는다. 행이 없으면 기본 PostgreSQL 이다. Tibero·MySQL 은
+ * READY 일 때만 OWNER 계정 하나를 복호화해 낸다(RO 는 {@code includeReadOnly}, 슬롯 S1..S10 은 {@code includeSlots} 요청
+ * 시에만 복호화해 평문 노출을 최소화한다 — 둘 다 db-executor 토큰 경로에서만 요청된다).
  */
 @Slf4j
 @Service
@@ -77,8 +78,8 @@ public class ExecutorDataStoreDescriptorService {
    *     조회용, WD-78). 복호화에 실패한 슬롯은 빼고 경고만 남긴다. false 면 슬롯 암호문을 복호화하지 않는다
    * @param secretsAllowed 평문 비밀번호를 내도 되는가(내부 토큰이 안전하게 설정됨). false 면 비밀번호가 담길 TIBERO 기술자는 복호화 전에 503
    *     으로 거부하고, 비밀이 없는 POSTGRESQL 기술자는 그대로 낸다.
-   * @throws CodedApiException 503 — 비밀번호를 낼 수 없는 토큰 설정(EXECUTOR_TOKEN_NOT_CONFIGURED), 409 — Tibero
-   *     가 아직 READY 가 아니거나(DATA_STORE_NOT_READY) 지원하지 않는 백엔드(DATA_STORE_BACKEND_UNSUPPORTED)
+   * @throws CodedApiException 503 — 비밀번호를 낼 수 없는 토큰 설정(EXECUTOR_TOKEN_NOT_CONFIGURED), 409 —
+   *     Tibero·MySQL 이 아직 READY 가 아님(DATA_STORE_NOT_READY)
    */
   public ExecutorDataStoreDescriptor describe(
       long tenantId, boolean secretsAllowed, boolean includeReadOnly, boolean includeSlots) {
@@ -86,15 +87,12 @@ public class ExecutorDataStoreDescriptorService {
     if (row == null || row.backend() == DataStoreBackend.POSTGRESQL) {
       return ExecutorDataStoreDescriptor.postgres(tenantId);
     }
-    if (row.backend() != DataStoreBackend.TIBERO) {
-      throw new CodedApiException(
-          HttpStatus.CONFLICT, "DATA_STORE_BACKEND_UNSUPPORTED", "MySQL 저장소는 아직 실행기에서 지원하지 않습니다");
-    }
+    // POSTGRESQL 은 위에서 반환했으므로 여기 오는 백엔드는 TIBERO·MYSQL 뿐이다(MySQL 은 WD-1515 부터 db-executor 가 소비한다).
     if (row.status() != TenantDataStoreStatus.READY) {
       throw new CodedApiException(
           HttpStatus.CONFLICT, "DATA_STORE_NOT_READY", "데이터셋 저장소 계정 확인이 끝나지 않았습니다");
     }
-    // 백엔드가 TIBERO 로 확정된 뒤, 복호화 전에 거부한다 — 기본 토큰 환경에서도 PG 테넌트 조회는 계속 돼야 하기 때문이다.
+    // 비밀이 담길 백엔드(TIBERO·MYSQL)로 확정된 뒤, 복호화 전에 거부한다 — 기본 토큰 환경에서도 PG 테넌트 조회는 계속 돼야 하기 때문이다.
     if (!secretsAllowed) {
       throw new CodedApiException(
           HttpStatus.SERVICE_UNAVAILABLE,
@@ -131,12 +129,17 @@ public class ExecutorDataStoreDescriptorService {
                 .sorted(Comparator.comparingInt(ExecutorDataStoreDescriptor.SlotAccount::slot))
                 .toList()
             : null;
+    // 접속 database 는 백엔드 방언이 정한다 — MySQL 은 database 가 곧 스키마(테넌트 전용 database)라 schemaName 을 내고
+    // (행의 database_name 은 저장 경로에 따라 값이 다를 수 있어 믿지 않는다), Tibero 는 행의 database 그대로(SID 등)다.
+    String database =
+        ExternalBackendDialects.of(row.backend())
+            .ownerConnectDatabase(row.database(), row.schemaName());
     return new ExecutorDataStoreDescriptor(
         tenantId,
-        DataStoreBackend.TIBERO,
+        row.backend(),
         row.host(),
         row.port(),
-        row.database(),
+        database,
         row.schemaName(),
         new ExecutorDataStoreDescriptor.Account(
             owner.username(), encryption.decrypt(owner.encryptedPassword())),

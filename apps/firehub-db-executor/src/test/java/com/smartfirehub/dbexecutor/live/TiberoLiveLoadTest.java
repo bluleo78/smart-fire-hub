@@ -10,6 +10,7 @@ import com.smartfirehub.dbexecutor.sql.ProbeRunner;
 import com.smartfirehub.dbexecutor.sql.QueryRunner;
 import com.smartfirehub.dbexecutor.sql.SqlRunner;
 import com.smartfirehub.dbexecutor.store.HikariPoolFactory;
+import com.smartfirehub.dbexecutor.store.PoolKind;
 import com.smartfirehub.dbexecutor.store.StoreDescriptor;
 import com.smartfirehub.dbexecutor.store.StoreDescriptorClient;
 import com.smartfirehub.dbexecutor.store.StoreUnavailableException;
@@ -59,7 +60,9 @@ class TiberoLiveLoadTest {
     StoreDescriptor descriptor = account.descriptor();
     pools =
         new TenantPools(
-            new HikariPoolFactory(4, StoreDescriptor::owner), StoreDescriptor::owner, 8);
+            new HikariPoolFactory(4, StoreDescriptor::owner, PoolKind.OWNER),
+            StoreDescriptor::owner,
+            8);
     // 풀이 계정 세션을 잡고 있으면 DROP USER 가 거절되므로 먼저 닫는다.
     account.closeBeforeDrop(pools::closeAll);
     StoreDescriptorClient descriptors =

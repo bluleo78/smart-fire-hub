@@ -27,7 +27,7 @@ import tools.jackson.databind.ObjectMapper;
  * api 에서 테넌트 저장소 기술자를 조회하고 캐시한다(Python executor {@code StoreClient} 와 같은 동작).
  *
  * <ul>
- *   <li>성공(200 + backend=TIBERO)만 TTL 동안 캐시한다 — 실패를 캐시하면 복구가 늦어진다.
+ *   <li>성공(200 + backend=TIBERO 또는 MYSQL)만 TTL 동안 캐시한다 — 실패를 캐시하면 복구가 늦어진다.
  *   <li>테넌트별 단일 조회(single-flight): 같은 테넌트의 동시 요청은 원격 호출 하나를 같이 기다린다.
  *   <li>fail-closed: 어떤 이유로든 못 얻으면 {@link StoreUnavailableException}. PostgreSQL 테넌트가 여기로 오는 것도
  *       거부한다.
@@ -443,8 +443,9 @@ public class StoreDescriptorClient {
       // 본문이 literal null 이거나 다른 테넌트의 기술자면 쓰지 않는다.
       throw new StoreUnavailableException("응답 형식 오류");
     }
-    if (!"TIBERO".equals(d.backend())) {
-      throw new StoreUnavailableException("TIBERO 저장소가 아님");
+    // 허용 목록(TIBERO·MYSQL) 밖은 거부한다 — PostgreSQL 이나 모르는 백엔드를 풀 생성까지 보내지 않는다.
+    if (!StoreBackends.supported(d.backend())) {
+      throw new StoreUnavailableException("지원하지 않는 저장소");
     }
     if (!d.isComplete()) {
       throw new StoreUnavailableException("응답 형식 오류");

@@ -1,6 +1,8 @@
 package com.smartfirehub.dbexecutor.sql;
 
 import com.smartfirehub.dbexecutor.config.ExecutionTimeouts;
+import com.smartfirehub.dbexecutor.store.StoreBackend;
+import com.smartfirehub.dbexecutor.store.StoreBackends;
 import com.smartfirehub.dbexecutor.store.StoreDescriptor;
 import com.smartfirehub.dbexecutor.store.StoreDescriptorClient;
 import com.smartfirehub.dbexecutor.store.TenantPools;
@@ -18,7 +20,8 @@ import org.springframework.stereotype.Component;
 /**
  * {@code /execute/probe} — 사용자 SELECT 의 결과 컬럼을 행을 읽지 않고 알아낸다(스펙 §4.2).
  *
- * <p>{@code SELECT * FROM (\n<query>\n) WHERE 1 = 0} 을 실행해 {@link ResultSetMetaData} 만 읽는다. 개행으로
+ * <p>{@code SELECT * FROM (\n<query>\n) WHERE 1 = 0}(MySQL 은 파생 테이블 별칭이 필수라 {@code ) AS probe__
+ * WHERE 1 = 0}, 감싸는 문장은 {@link StoreBackend#probeSql})을 실행해 {@link ResultSetMetaData} 만 읽는다. 개행으로
  * 감싸는 이유는 끝이 {@code --} 주석이어도 닫는 괄호가 주석에 먹히지 않게 하기 위해서다(api 래퍼와 같은 이유). 사용자 SQL 이 서버에서 평가되므로 {@code
  * /execute/sql} 과 같은 재검증을 거치고, SELECT·WITH 만 받는다.
  *
@@ -56,17 +59,18 @@ public class ProbeRunner {
    * @param deadline 요청 전체 기한(컨트롤러 도착 시점부터). 닫기는 호출자 몫이다.
    */
   public ProbeResponse probe(StoreDescriptor d, String query, Deadline deadline) {
+    StoreBackend backend = StoreBackends.of(d.backend());
     String body;
     try {
-      body = SqlRunner.validatedBody(query, d.schema());
-      String first = TiberoSqlLexer.firstKeyword(body);
+      body = SqlRunner.validatedBody(backend, query, d.schema());
+      String first = backend.firstKeyword(body);
       if (!first.equals("SELECT") && !first.equals("WITH")) {
         throw new TiberoSqlGuard.Rejected(SELECT_ONLY);
       }
     } catch (TiberoSqlGuard.Rejected e) {
       return ProbeResponse.failure(e.getMessage(), null);
     }
-    String wrapped = "SELECT * FROM (\n" + body + "\n) WHERE 1 = 0";
+    String wrapped = backend.probeSql(body);
 
     return execution.withLease(
         d,

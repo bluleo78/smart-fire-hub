@@ -1,5 +1,7 @@
 package com.smartfirehub.dbexecutor.sql;
 
+import com.smartfirehub.dbexecutor.store.StoreBackend;
+import com.smartfirehub.dbexecutor.store.StoreBackends;
 import com.smartfirehub.dbexecutor.store.StoreDescriptor;
 import com.smartfirehub.dbexecutor.store.StoreDescriptorClient;
 import com.smartfirehub.dbexecutor.store.TenantPools;
@@ -13,7 +15,6 @@ import java.sql.SQLTimeoutException;
 import java.sql.Statement;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
@@ -48,7 +49,11 @@ import tools.jackson.databind.ObjectMapper;
 @Component
 public class SlotQueryRunner {
 
-  static final String NO_SLOT_ACCOUNT = "Tibero 슬롯 계정이 준비되지 않았습니다.";
+  /**
+   * 슬롯 계정이 없을 때의 문구 꼬리 — 앞에 저장소 이름({@link StoreBackend#displayName})을 붙여 MySQL 테넌트가 「Tibero」를 보지 않게
+   * 한다.
+   */
+  static final String NO_SLOT_ACCOUNT_TAIL = " 슬롯 계정이 준비되지 않았습니다.";
 
   /** 슬롯 풀(같은 테넌트·같은 슬롯)이 꽉 차 대기 시간 안에 커넥션을 못 얻었을 때(Ruling 17) — 접속 실패와 구분한다. */
   static final String SLOT_BUSY = "같은 등급 슬롯의 동시 조회가 많습니다 — 잠시 후 다시 실행하세요";
@@ -119,7 +124,7 @@ public class SlotQueryRunner {
               cached,
               query,
               desc -> desc.slot(slot) != null,
-              NO_SLOT_ACCOUNT,
+              StoreBackends.of(cached.backend()).displayName() + NO_SLOT_ACCOUNT_TAIL,
               deadline);
     } catch (TiberoSqlGuard.Rejected e) {
       return failure(e.getMessage(), null);
@@ -128,6 +133,8 @@ public class SlotQueryRunner {
       return failure(resolved.failure(), null);
     }
     StoreDescriptor d = resolved.descriptor();
+    // 값 읽기·오류 문구는 기술자의 백엔드가 정한다(MySQL 은 별칭을 쓴 그대로·MySQL 날짜 읽기 규칙).
+    StoreBackend backend = StoreBackends.of(d.backend());
     String sql = resolved.body();
     String timeout = QueryRunner.timeoutMessage(deadline.totalSeconds());
     LeasedExecution execution =
@@ -140,16 +147,20 @@ public class SlotQueryRunner {
         LeasedExecution.failures(
             timeout,
             SLOT_BUSY,
-            (message, err) ->
-                failure(
-                    err == null ? message : scriptErrorMessage(err, message, d.owner().username()),
-                    err)),
+            (message, err) -> {
+              if (err == null) {
+                return failure(message, null);
+              }
+              StoreBackend.ScriptError scripted =
+                  backend.scriptError(err, message, d.owner().username());
+              return failure(scripted.message(), scripted.dbError());
+            }),
         c -> {
           long rows;
           try {
             rows =
                 deadline.execute(
-                    c, deadline.totalSeconds(), st -> streamRows(st, sql, deadline, out));
+                    c, deadline.totalSeconds(), st -> streamRows(backend, st, sql, deadline, out));
           } catch (ClientGone e) {
             // 끊김: 문장은 streamRows 가 취소했다. 트랜잭션을 닫고(try-with-resources 가 커넥션을 반납) 더 쓰지 않는다.
             LeasedExecution.rollbackQuietly(c);
@@ -164,46 +175,13 @@ public class SlotQueryRunner {
         });
   }
 
-  /**
-   * 드라이버가 위치 표기 뒤에 붙이는 {@code " of null"}(소스 이름이 없을 때) — 위치 접미사 자리에 있을 때만 지운다. 문구 아무 데나 지우면 사용자 SQL
-   * 의 따옴표 리터럴처럼 원문에 들어 있는 같은 글자까지 사라진다.
-   */
-  private static final Pattern POSITION_OF_NULL =
-      Pattern.compile("(at line \\d+, column \\d+) of null");
-
-  /** 테이블 없음 안내 뒤에 정리한 원문을 붙일 때의 구분 머리말. */
-  private static final String CAUSE_LABEL = "\n원인: ";
-
-  /**
-   * 슬롯 조회 실패 줄의 {@code error} 문구(WD-410) — Python {@code genia_db} 가 이 문구를 그대로 사용자에게 올린다.
-   *
-   * <p>드라이버가 붙이는 {@code " of null"} 을 지우고, 테이블 없음 코드(Tibero {@code -8033}, Oracle 호환 {@code 942})면
-   * 안내를 앞에 둔다. 「권한 없음」으로 단정하지 않는다 — 단정하면 다른 테넌트에 그 표가 있다는 사실이 드러난다. 그 밖의 코드는 정리한 원문만 쓴다. {@code
-   * db_error} 는 api 가 번역하므로 호출부가 원문 그대로 둔다(바꾸면 안내가 두 번 붙는다).
-   *
-   * @param error DB 오류(코드)
-   * @param rawMessage 실행기가 정리한 드라이버 원문(null 이면 빈 문자열)
-   * @param ownerSchema 이 워크스페이스의 소유 계정(스키마) 이름 — 안내에 넣는다
-   */
-  static String scriptErrorMessage(DbError error, String rawMessage, String ownerSchema) {
-    String cleaned =
-        rawMessage == null ? "" : POSITION_OF_NULL.matcher(rawMessage).replaceAll("$1");
-    if (error.code() == -8033 || error.code() == 942) {
-      return "SQL 에서 참조한 테이블이 없거나, 이 워크스페이스 스키마("
-          + ownerSchema
-          + ") 밖의 테이블이라 읽을 수 없습니다. 테이블 이름과 스키마 한정자를 확인하세요."
-          + CAUSE_LABEL
-          + cleaned;
-    }
-    return cleaned;
-  }
-
   /** 문장을 실행해 컬럼 줄과 행 줄을 쓴다. 쓰기 실패면 문장을 취소하고 {@link ClientGone} 을 던진다. */
-  private long streamRows(Statement st, String body, Deadline deadline, OutputStream out)
+  private long streamRows(
+      StoreBackend backend, Statement st, String body, Deadline deadline, OutputStream out)
       throws SQLException {
     st.setFetchSize(FETCH_SIZE);
     try (ResultSet rs = st.executeQuery(body)) {
-      SqlRunner.Columns cols = SqlRunner.columns(rs.getMetaData(), true);
+      SqlRunner.Columns cols = SqlRunner.columns(backend, rs.getMetaData(), true);
       write(st, out, Map.of("columns", cols.names()));
       flush(st, out);
       long count = 0;
@@ -212,7 +190,7 @@ public class SlotQueryRunner {
           // 드라이버가 버퍼에서 주는 행은 cancel 로 끊기지 않는다 — 행마다 확인해 기한을 지킨다. LeasedExecution 이 시간 초과로 판정한다.
           throw new SQLTimeoutException("기한 경과");
         }
-        write(st, out, Map.of("row", SqlRunner.row(rs, cols)));
+        write(st, out, Map.of("row", SqlRunner.row(backend, rs, cols)));
         if (++count % FLUSH_EVERY == 0) {
           flush(st, out);
         }

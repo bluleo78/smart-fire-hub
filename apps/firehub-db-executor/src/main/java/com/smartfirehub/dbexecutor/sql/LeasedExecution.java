@@ -1,5 +1,7 @@
 package com.smartfirehub.dbexecutor.sql;
 
+import com.smartfirehub.dbexecutor.store.StoreBackend;
+import com.smartfirehub.dbexecutor.store.StoreBackends;
 import com.smartfirehub.dbexecutor.store.StoreDescriptor;
 import com.smartfirehub.dbexecutor.store.StoreDescriptorClient;
 import com.smartfirehub.dbexecutor.store.TenantPools;
@@ -7,8 +9,10 @@ import com.smartfirehub.dbexecutor.web.dto.DbError;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.SQLTransientConnectionException;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -39,6 +43,10 @@ final class LeasedExecution {
   private static final int MAX_CAUSE_DEPTH = 5;
 
   static final String CONNECT_FAILED = "테넌트 저장소에 연결하지 못했습니다.";
+
+  /** 접속은 됐으나 권한이 없을 때(MySQL 1044)의 고정 문구. 드라이버 원문에는 계정·실행기 호스트·database 이름이 들어 있어 응답에 싣지 않는다. */
+  static final String ACCESS_DENIED = "테넌트 저장소에 접근이 거부되었습니다.";
+
   static final String UNEXPECTED = "SQL 실행 중 예기치 않은 오류가 발생했습니다.";
 
   /** 빌린 커넥션으로 하는 일. 성공 응답을 돌려준다. */
@@ -68,6 +76,14 @@ final class LeasedExecution {
 
     /** DB 오류. {@code message} 는 비밀번호를 가린 드라이버 문구다. */
     R dbError(String message, DbError error);
+
+    /**
+     * 커넥션을 빌리는 단계의 접근 거부(MySQL 1044) — 문장을 보내기 전이라 롤백할 것이 없다. 기본은 {@link #dbError} 와 같은 응답이다({@link
+     * SqlRunner} 만 「오류로 롤백함」 실행 로그를 빼려고 따로 받는다).
+     */
+    default R accessDenied(String message, DbError error) {
+      return dbError(message, error);
+    }
 
     /** 예기치 않은 오류(내부 결함). */
     R unexpected();
@@ -150,13 +166,21 @@ final class LeasedExecution {
     try {
       lease = borrower.borrow(d);
     } catch (SQLException | RuntimeException e) {
-      boolean connectFailure = isConnectFailure(e);
+      StoreBackend backend = backendOf(d);
+      // 접속은 됐으나 권한이 없는 경우(MySQL 1044)는 로그인 실패가 아니다 — 기술자 캐시를 지우지 않고 DB 오류로 돌려준다.
+      SQLException denied = accessDenied(backend, e);
+      boolean connectFailure = denied == null && isConnectFailure(e);
       // 예외 객체는 넘기지 않는다 — 원인 체인의 드라이버 메시지에 비밀번호·접속 문자열이 섞일 수 있어 가린 문자열만 남긴다.
       log.warn(
           "테넌트 저장소 커넥션 대여 실패 tenant={} 종류={} 원인={}",
           d.tenantId(),
-          connectFailure ? "접속·인증 실패" : "풀 대기 시간 초과",
+          denied != null ? "접근 거부" : connectFailure ? "접속·인증 실패" : "풀 대기 시간 초과",
           describeCauses(e, d));
+      if (denied != null) {
+        // 드라이버 원문(계정·실행기 호스트·database 이름 포함)은 응답에 싣지 않는다 — 고정 중립 문구만 쓴다(원문은 위 로그에 가려서 남는다).
+        return failures.accessDenied(
+            ACCESS_DENIED, new DbError(denied.getErrorCode(), denied.getSQLState(), ACCESS_DENIED));
+      }
       if (connectFailure) {
         // 로그인 실패면 기술자가 낡았을 수 있다(비밀번호 교체) — 캐시를 지워 다음 요청이 새로 받게 한다.
         descriptors.invalidate(d.tenantId());
@@ -202,6 +226,46 @@ final class LeasedExecution {
     return !(e instanceof SQLTransientConnectionException) || e.getCause() instanceof SQLException;
   }
 
+  /** 기술자의 백엔드. 허용 목록 밖이면 null — 풀 생성이 그 때문에 실패한 경우에도 이 판정이 또 던지지 않게. */
+  private static StoreBackend backendOf(StoreDescriptor d) {
+    try {
+      return StoreBackends.of(d.backend());
+    } catch (IllegalArgumentException e) {
+      return null;
+    }
+  }
+
+  /**
+   * 대여 실패의 원인 체인에서 「접속은 됐으나 접근이 거부된」 드라이버 오류를 찾는다(백엔드가 {@link StoreBackend#isLoginFailure} 로 가른다).
+   * Hikari 는 드라이버 오류를 {@link SQLTransientConnectionException} 의 원인으로 붙이므로 체인을 따라 본다. 없으면 null.
+   */
+  static SQLException accessDenied(StoreBackend backend, Throwable e) {
+    if (backend == null) {
+      return null;
+    }
+    for (Throwable t : causeChain(e)) {
+      if (t instanceof SQLException se && !backend.isLoginFailure(se)) {
+        return se;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * 원인 체인을 바깥 예외부터 순서대로 모은다. 순환 체인(같은 예외 객체가 다시 나옴)·지나치게 긴 체인은 {@link #MAX_CAUSE_DEPTH} 단계에서 끊는다 —
+   * 드라이버가 만든 비정상 체인이 로그 만들기·판정을 멈추게 하지 못하도록.
+   */
+  static List<Throwable> causeChain(Throwable e) {
+    List<Throwable> chain = new ArrayList<>();
+    Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+    for (Throwable t = e;
+        t != null && chain.size() < MAX_CAUSE_DEPTH && seen.add(t);
+        t = t.getCause()) {
+      chain.add(t);
+    }
+    return chain;
+  }
+
   static void rollbackQuietly(Connection c) {
     try {
       c.rollback();
@@ -216,16 +280,11 @@ final class LeasedExecution {
    */
   static String describeCauses(Throwable e, StoreDescriptor d) {
     StringBuilder sb = new StringBuilder();
-    Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
-    Throwable t = e;
-    int depth = 0;
-    while (t != null && depth < MAX_CAUSE_DEPTH && seen.add(t)) {
-      if (depth > 0) {
+    for (Throwable t : causeChain(e)) {
+      if (sb.length() > 0) {
         sb.append(" <- ");
       }
       sb.append(t.getClass().getName()).append(": ").append(scrub(t.getMessage(), d));
-      t = t.getCause();
-      depth++;
     }
     return sb.toString();
   }

@@ -10,6 +10,7 @@ import com.smartfirehub.dbexecutor.sql.ProbeRunner;
 import com.smartfirehub.dbexecutor.sql.QueryRunner;
 import com.smartfirehub.dbexecutor.sql.SqlRunner;
 import com.smartfirehub.dbexecutor.store.HikariPoolFactory;
+import com.smartfirehub.dbexecutor.store.PoolKind;
 import com.smartfirehub.dbexecutor.store.StoreDescriptor;
 import com.smartfirehub.dbexecutor.store.StoreDescriptorClient;
 import com.smartfirehub.dbexecutor.store.StoreUnavailableException;
@@ -65,10 +66,15 @@ class TiberoLiveCursorTest {
     StoreDescriptor descriptor = account.descriptor();
     TenantPools pools =
         new TenantPools(
-            new HikariPoolFactory(4, StoreDescriptor::owner), StoreDescriptor::owner, 8);
+            new HikariPoolFactory(4, StoreDescriptor::owner, PoolKind.OWNER),
+            StoreDescriptor::owner,
+            8);
     account.closeBeforeDrop(pools::closeAll);
     TenantPools roPools =
-        new TenantPools(new HikariPoolFactory(2, StoreDescriptor::ro), StoreDescriptor::ro, 8);
+        new TenantPools(
+            new HikariPoolFactory(2, StoreDescriptor::ro, PoolKind.READ_ONLY),
+            StoreDescriptor::ro,
+            8);
     account.closeBeforeDrop(roPools::closeAll);
     StoreDescriptorClient descriptors =
         new StoreDescriptorClient(
@@ -255,15 +261,15 @@ class TiberoLiveCursorTest {
     // 후보 식 모양: 시간대 없는 DATE(START_TIME)를 지역 이름으로 해석 — 전환 전 EST(-5), 전환 뒤 EDT(-4).
     assertThat(
             ownerTimestamp(
-                "SELECT CAST(FROM_TZ(CAST(TO_DATE('2026-03-08 01:30:00', 'YYYY-MM-DD HH24:MI:SS') AS"
-                    + " TIMESTAMP), "
+                "SELECT CAST(FROM_TZ(CAST(TO_DATE('2026-03-08 01:30:00', 'YYYY-MM-DD HH24:MI:SS')"
+                    + " AS TIMESTAMP), "
                     + ny
                     + ") AT TIME ZONE '+00:00' AS TIMESTAMP) FROM DUAL"))
         .isEqualTo(LocalDateTime.parse("2026-03-08T06:30:00"));
     assertThat(
             ownerTimestamp(
-                "SELECT CAST(FROM_TZ(CAST(TO_DATE('2026-03-08 03:30:00', 'YYYY-MM-DD HH24:MI:SS') AS"
-                    + " TIMESTAMP), "
+                "SELECT CAST(FROM_TZ(CAST(TO_DATE('2026-03-08 03:30:00', 'YYYY-MM-DD HH24:MI:SS')"
+                    + " AS TIMESTAMP), "
                     + ny
                     + ") AT TIME ZONE '+00:00' AS TIMESTAMP) FROM DUAL"))
         .isEqualTo(LocalDateTime.parse("2026-03-08T07:30:00"));

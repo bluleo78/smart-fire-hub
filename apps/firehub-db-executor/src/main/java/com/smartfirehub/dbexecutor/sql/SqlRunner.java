@@ -2,6 +2,8 @@ package com.smartfirehub.dbexecutor.sql;
 
 import com.smartfirehub.dbexecutor.config.ExecutionTimeouts;
 import com.smartfirehub.dbexecutor.store.PipelineStopClient;
+import com.smartfirehub.dbexecutor.store.StoreBackend;
+import com.smartfirehub.dbexecutor.store.StoreBackends;
 import com.smartfirehub.dbexecutor.store.StoreDescriptor;
 import com.smartfirehub.dbexecutor.store.StoreDescriptorClient;
 import com.smartfirehub.dbexecutor.store.TenantPools;
@@ -27,9 +29,10 @@ import org.springframework.stereotype.Component;
  * {@code /execute/sql} 실행기(스펙 §4.3).
  *
  * <ol>
- *   <li>검증(fail-closed, api 를 믿지 않음): 본문 {@link TiberoSqlGuard#requireAllowedStatement} + {@link
- *       TiberoSqlGuard#requireNoForeignSchemaCalls}, 선행 문장 {@link PreStatementRule}. 거부되면 커넥션을 빌리지
- *       않는다.
+ *   <li>검증(fail-closed, api 를 믿지 않음): 본문은 저장소 백엔드의 문장 관문({@link
+ *       StoreBackend#requireAllowedStatement} — Tibero 는 {@link TiberoSqlGuard} + {@link
+ *       TiberoSqlGuard#requireNoForeignSchemaCalls}, MySQL 은 {@link MysqlSqlGuard}), 선행 문장은 {@link
+ *       PreStatementRule}(MySQL 은 선행 문장을 받지 않아 하나라도 있으면 거부). 거부되면 커넥션을 빌리지 않는다.
  *   <li>한 트랜잭션(autoCommit=false 풀): 선행 문장마다 {@code LOCK TABLE … IN EXCLUSIVE MODE}(별도 문장) → DELETE,
  *       이어서 본문 → COMMIT. 예외·시간 초과면 ROLLBACK.
  *   <li>시간 제한: 문장마다 {@code setQueryTimeout}(기본 50초), 본문 전체(기본 55초)가 넘으면 {@link Deadline} 이 실행 중 문장을
@@ -60,6 +63,9 @@ public class SqlRunner {
   private static final Logger logger = LoggerFactory.getLogger(SqlRunner.class);
 
   static final String EMPTY_QUERY = "실행할 SQL 이 비어 있습니다.";
+
+  /** 사전 문장을 받지 않는 저장소(MySQL)에 사전 문장이 왔을 때의 거부 문구 — 저장소 이름이 보이지 않는 중립 문구다. */
+  static final String PRE_STATEMENTS_UNSUPPORTED = "이 저장소에서는 사전 문장을 실행할 수 없습니다.";
 
   private final ExecutionTimeouts.Sql limits;
 
@@ -102,18 +108,27 @@ public class SqlRunner {
   }
 
   /**
-   * 본문을 재검증하고 실행할 형태(끝 {@code ;} 제거)로 돌려준다. ProbeRunner 도 같은 검사를 쓴다.
+   * 본문을 재검증하고 실행할 형태(끝 {@code ;} 제거)로 돌려준다. ProbeRunner·QueryRunner 도 같은 검사를 쓴다 — 문장 관문·어휘 규칙은 저장소
+   * 백엔드가 정한다.
    *
-   * @throws TiberoSqlGuard.Rejected 비었거나 가드 위반
+   * <p>MySQL 관문의 거부({@link MysqlSqlGuard.Rejected})는 여기서 {@link TiberoSqlGuard.Rejected} 로 옮긴다 —
+   * 실행기 전체가 「문장 거부」를 이 한 타입 하나로 잡아 4xx 가 아니라 {@code success=false} 응답으로 돌려주므로(러너·분석 조회·슬롯 스트림), 한쪽
+   * 타입만 잡는 곳에서 MySQL 거부가 500 이 되지 않게 한다. 타입 이름의 Tibero 는 역사적인 이름일 뿐 문구에는 나오지 않는다.
+   *
+   * @throws TiberoSqlGuard.Rejected 비었거나 가드 위반(백엔드를 가리지 않는다)
    */
-  static String validatedBody(String query, String tenantSchema) {
+  static String validatedBody(StoreBackend backend, String query, String tenantSchema) {
     if (query == null || query.isBlank()) {
       throw new TiberoSqlGuard.Rejected(EMPTY_QUERY);
     }
-    TiberoSqlGuard.requireAllowedStatement(query);
-    TiberoSqlGuard.requireNoForeignSchemaCalls(query, tenantSchema);
+    try {
+      backend.requireAllowedStatement(query);
+      backend.requireNoForeignSchemaCalls(query, tenantSchema);
+    } catch (MysqlSqlGuard.Rejected e) {
+      throw new TiberoSqlGuard.Rejected(e.getMessage());
+    }
     // 가드를 통과했으면 따옴표·주석이 닫혀 있으므로 어휘 분석기가 예외를 던지지 않는다.
-    return TiberoSqlLexer.stripTrailingSemicolon(query);
+    return backend.stripTrailingSemicolon(query);
   }
 
   /**
@@ -185,17 +200,22 @@ public class SqlRunner {
         requestedSeconds != null ? requestedSeconds : limits.statementTimeoutSeconds();
     int totalSeconds = requestedSeconds != null ? requestedSeconds : limits.totalTimeoutSeconds();
     List<String> pres = preStatements == null ? List.of() : preStatements;
+    StoreBackend backend = StoreBackends.of(d.backend());
     String body;
     List<String> locks = new ArrayList<>();
     try {
-      body = validatedBody(query, d.schema());
+      body = validatedBody(backend, query, d.schema());
+      if (!pres.isEmpty() && !backend.supportsPreStatements()) {
+        // 선행 문장을 받지 않는 저장소 — 본문도 실행하지 않고 연결을 빌리기 전에 거부한다(출력은 그대로).
+        throw new TiberoSqlGuard.Rejected(PRE_STATEMENTS_UNSUPPORTED);
+      }
       for (String pre : pres) {
         locks.add(PreStatementRule.lockFor(pre, d.schema()));
       }
     } catch (TiberoSqlGuard.Rejected e) {
       return SqlExecuteResponse.failure(e.getMessage(), null, "실행 전 검증에서 거부되어 실행하지 않았습니다.");
     }
-    String first = TiberoSqlLexer.firstKeyword(body);
+    String first = backend.firstKeyword(body);
     boolean returnRows = pres.isEmpty() && (first.equals("SELECT") || first.equals("WITH"));
 
     List<String> log = new ArrayList<>();
@@ -232,6 +252,12 @@ public class SqlRunner {
           }
 
           @Override
+          public SqlExecuteResponse accessDenied(String message, DbError error) {
+            // 커넥션을 빌리는 단계의 접근 거부 — 문장을 보내지 않았으므로 롤백했다고 적지 않는다.
+            return SqlExecuteResponse.failure(message, error, "접근 거부로 실행하지 않았습니다.");
+          }
+
+          @Override
           public SqlExecuteResponse unexpected() {
             log.add("오류로 롤백함");
             return SqlExecuteResponse.failure(
@@ -241,7 +267,7 @@ public class SqlRunner {
         c -> {
           if (pres.isEmpty()) {
             // 선행 문장 없음: 기존 그대로 도착 기한 하나로 본문·커밋 직전 검사를 한다(기술자 조회·대여까지 같은 기한).
-            return bodyAndCommit(c, deadline, statementSeconds, body, returnRows, log);
+            return bodyAndCommit(backend, c, deadline, statementSeconds, body, returnRows, log);
           }
           try {
             for (int i = 0; i < pres.size(); i++) {
@@ -274,7 +300,8 @@ public class SqlRunner {
           // 본문 기한은 본문 시작 시점부터 잰다 — 선행이 오래 걸려도 본문은 자기 기한을 온전히 받는다(스펙 §6).
           try (Deadline bodyDeadline = new Deadline(totalSeconds)) {
             try {
-              return bodyAndCommit(c, bodyDeadline, statementSeconds, body, returnRows, log);
+              return bodyAndCommit(
+                  backend, c, bodyDeadline, statementSeconds, body, returnRows, log);
             } catch (SQLException e) {
               if (bodyDeadline.expired()) {
                 // 본문 기한 cancel 로 생긴 오류다. LeasedExecution 은 도착 기한만 보므로 여기서 시간 초과로 바꾼다.
@@ -306,6 +333,7 @@ public class SqlRunner {
    * @param bodyDeadline 본문 기한 — 선행 문장이 없으면 도착 기한, 있으면 본문 시작 시점에 잡은 본문 기한. 커밋 직전 검사도 이 기한이다.
    */
   private SqlExecuteResponse bodyAndCommit(
+      StoreBackend backend,
       Connection c,
       Deadline bodyDeadline,
       int statementSeconds,
@@ -313,7 +341,7 @@ public class SqlRunner {
       boolean returnRows,
       List<String> log)
       throws SQLException, Deadline.TimedOut {
-    BodyResult out = body(c, bodyDeadline, statementSeconds, body, returnRows);
+    BodyResult out = body(backend, c, bodyDeadline, statementSeconds, body, returnRows);
     log.add("본문 실행: " + out.rowCount + "행 " + (out.query ? "조회" : "반영"));
     if (bodyDeadline.expired()) {
       // 본문이 끝났어도 기한을 넘겼으면 커밋하지 않는다 — api 는 이미 포기했을 수 있다.
@@ -361,7 +389,12 @@ public class SqlRunner {
 
   /** 본문을 실행한다. 결과 집합이 있고 returnRows 면 행을 읽어 변환한다. */
   private BodyResult body(
-      Connection c, Deadline deadline, int statementSeconds, String sql, boolean returnRows)
+      StoreBackend backend,
+      Connection c,
+      Deadline deadline,
+      int statementSeconds,
+      String sql,
+      boolean returnRows)
       throws SQLException, Deadline.TimedOut {
     return deadline.execute(
         c,
@@ -376,32 +409,28 @@ public class SqlRunner {
             return new BodyResult(true, 0, null, null);
           }
           try (ResultSet rs = st.getResultSet()) {
-            return readRows(rs);
+            return readRows(backend, rs, false);
           }
         });
   }
 
-  /** 결과 집합을 행·컬럼으로 읽는다(/execute/sql 경로 — 컬럼 이름은 변환한 그대로, 기존 파이프라인 출력과 같다). */
-  static BodyResult readRows(ResultSet rs) throws SQLException {
-    return readRows(rs, false);
-  }
-
   /**
-   * 결과 집합을 행·컬럼으로 읽는다.
+   * 결과 집합을 행·컬럼으로 읽는다. 컬럼 이름 정규화·값 변환은 저장소 백엔드가 정한다.
    *
    * @param uniqueNames true 면 겹치는 컬럼 이름을 {@link ResultColumnNames#unique} 로 고유하게 만든다(QueryRunner 분석
    *     조회 — JOIN 의 같은 이름 컬럼 값이 행 Map 에서 덮이지 않게, api PG 경로와 같은 규칙). 규칙은 {@link
-   *     ValueConverter#columnName} 변환 <b>뒤</b> 이름에 건다 — {@code REGION} 과 {@code "region"} 은 변환 뒤에야
-   *     겹친다.
+   *     StoreBackend#columnName} 변환 <b>뒤</b> 이름에 건다 — Tibero 의 {@code REGION} 과 {@code "region"} 은
+   *     변환 뒤에야 겹친다.
    */
-  static BodyResult readRows(ResultSet rs, boolean uniqueNames) throws SQLException {
+  static BodyResult readRows(StoreBackend backend, ResultSet rs, boolean uniqueNames)
+      throws SQLException {
     if (rs == null) {
       return new BodyResult(true, 0, List.of(), List.of());
     }
-    Columns cols = columns(rs.getMetaData(), uniqueNames);
+    Columns cols = columns(backend, rs.getMetaData(), uniqueNames);
     List<Map<String, Object>> rows = new ArrayList<>();
     while (rs.next()) {
-      rows.add(row(rs, cols));
+      rows.add(row(backend, rs, cols));
     }
     return new BodyResult(true, rows.size(), rows, cols.names());
   }
@@ -415,17 +444,17 @@ public class SqlRunner {
   record Columns(List<String> names, ValueConverter.ColumnMeta[] metas) {}
 
   /**
-   * 결과 집합 메타에서 컬럼 이름·변환 메타를 한 번만 읽는다 — 칸마다 읽으면 행 수 × 컬럼 수만큼 드라이버를 부른다. 슬롯 스트리밍({@link
-   * SlotQueryRunner})도 같은 규칙을 쓴다.
+   * 결과 집합 메타에서 컬럼 이름·변환 메타를 한 번만 읽는다 — 칸마다 읽으면 행 수 × 컬럼 수만큼 드라이버를 부른다.
    *
    * @param uniqueNames true 면 겹치는 이름을 {@link ResultColumnNames#unique} 로 고유하게 만든다(변환 뒤 이름 기준)
    */
-  static Columns columns(ResultSetMetaData md, boolean uniqueNames) throws SQLException {
+  static Columns columns(StoreBackend backend, ResultSetMetaData md, boolean uniqueNames)
+      throws SQLException {
     int n = md.getColumnCount();
     List<String> converted = new ArrayList<>(n);
     ValueConverter.ColumnMeta[] metas = new ValueConverter.ColumnMeta[n];
     for (int i = 1; i <= n; i++) {
-      converted.add(ValueConverter.columnName(md.getColumnLabel(i)));
+      converted.add(backend.columnName(md.getColumnLabel(i)));
       metas[i - 1] = ValueConverter.ColumnMeta.of(md, i);
     }
     // 응답 columns 와 행 Map 의 키가 같은 목록이어야 한다.
@@ -433,10 +462,11 @@ public class SqlRunner {
   }
 
   /** 결과 집합의 현재 행을 컬럼 이름 → 변환된 값 Map 으로 읽는다. */
-  static Map<String, Object> row(ResultSet rs, Columns cols) throws SQLException {
+  static Map<String, Object> row(StoreBackend backend, ResultSet rs, Columns cols)
+      throws SQLException {
     Map<String, Object> row = new LinkedHashMap<>();
     for (int i = 1; i <= cols.metas().length; i++) {
-      row.put(cols.names().get(i - 1), ValueConverter.read(rs, i, cols.metas()[i - 1]));
+      row.put(cols.names().get(i - 1), backend.readValue(rs, i, cols.metas()[i - 1]));
     }
     return row;
   }

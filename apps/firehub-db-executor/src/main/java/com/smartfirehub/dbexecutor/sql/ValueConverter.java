@@ -135,17 +135,23 @@ public final class ValueConverter {
         return rs.getString(column);
       }
       default -> {
-        Object v = rs.getObject(column);
-        // JSON 으로 그대로 실을 수 있는 값만 두고(byte[] 는 Jackson 이 Base64 로 쓴다), 드라이버 고유 객체는 문자열로.
-        if (v == null
-            || v instanceof String
-            || v instanceof Number
-            || v instanceof Boolean
-            || v instanceof byte[]) {
-          return v;
-        }
-        return v.toString();
+        return jsonSafe(rs.getObject(column));
       }
     }
+  }
+
+  /**
+   * JSON 으로 그대로 실을 수 있는 값만 두고(byte[] 는 Jackson 이 Base64 로 쓴다), 드라이버 고유 객체는 문자열로 바꾼다. Tibero·MySQL
+   * 읽기의 기본 갈래가 함께 쓴다.
+   */
+  public static Object jsonSafe(Object v) {
+    if (v == null
+        || v instanceof String
+        || v instanceof Number
+        || v instanceof Boolean
+        || v instanceof byte[]) {
+      return v;
+    }
+    return v.toString();
   }
 }

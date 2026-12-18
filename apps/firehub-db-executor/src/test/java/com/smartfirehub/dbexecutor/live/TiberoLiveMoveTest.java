@@ -11,6 +11,7 @@ import com.smartfirehub.dbexecutor.sql.ProbeRunner;
 import com.smartfirehub.dbexecutor.sql.QueryRunner;
 import com.smartfirehub.dbexecutor.sql.SqlRunner;
 import com.smartfirehub.dbexecutor.store.HikariPoolFactory;
+import com.smartfirehub.dbexecutor.store.PoolKind;
 import com.smartfirehub.dbexecutor.store.StoreDescriptor;
 import com.smartfirehub.dbexecutor.store.StoreDescriptorClient;
 import com.smartfirehub.dbexecutor.store.StoreUnavailableException;
@@ -71,7 +72,9 @@ class TiberoLiveMoveTest {
     StoreDescriptor descriptor = account.descriptor();
     pools =
         new TenantPools(
-            new HikariPoolFactory(4, StoreDescriptor::owner), StoreDescriptor::owner, 8);
+            new HikariPoolFactory(4, StoreDescriptor::owner, PoolKind.OWNER),
+            StoreDescriptor::owner,
+            8);
     account.closeBeforeDrop(pools::closeAll);
     StoreDescriptorClient descriptors =
         new StoreDescriptorClient(
@@ -349,13 +352,15 @@ class TiberoLiveMoveTest {
         owner,
         "INSERT INTO "
             + q("ORDERS")
-            + " (\"ID\", \"CODE\", \"QTY\") SELECT LEVEL, 'old' || LEVEL, 0 FROM DUAL CONNECT BY LEVEL <= "
+            + " (\"ID\", \"CODE\", \"QTY\") SELECT LEVEL, 'old' || LEVEL, 0 FROM DUAL CONNECT BY"
+            + " LEVEL <= "
             + oldRows);
     exec(
         owner,
         "INSERT INTO "
             + q(STG)
-            + " (\"_SEQ\", \"CODE\", \"QTY\") SELECT LEVEL, 'n' || LEVEL, LEVEL FROM DUAL CONNECT BY LEVEL <= "
+            + " (\"_SEQ\", \"CODE\", \"QTY\") SELECT LEVEL, 'n' || LEVEL, LEVEL FROM DUAL CONNECT"
+            + " BY LEVEL <= "
             + newRows);
     System.out.println(
         "LIVE heavy seed ms=" + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - seedStart));

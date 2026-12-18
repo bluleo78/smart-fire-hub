@@ -1,6 +1,8 @@
 package com.smartfirehub.dbexecutor.sql;
 
 import com.smartfirehub.dbexecutor.config.ExecutionTimeouts;
+import com.smartfirehub.dbexecutor.store.StoreBackend;
+import com.smartfirehub.dbexecutor.store.StoreBackends;
 import com.smartfirehub.dbexecutor.store.StoreDescriptor;
 import com.smartfirehub.dbexecutor.store.StoreDescriptorClient;
 import com.smartfirehub.dbexecutor.store.TenantPools;
@@ -31,6 +33,10 @@ import org.springframework.stereotype.Component;
  *   <li>시간 제한: 요청 전체 기한은 컨트롤러가 도착 즉시 잡는다({@code app.load.timeout-seconds} 이하). 문장 제한도 적재 제한이고 배치마다
  *       남은 시간으로 다시 건다. 대여·기한·실패 처리 뼈대는 {@link LeasedExecution} 이 {@link SqlRunner} 와 함께 쓴다.
  * </ol>
+ *
+ * <p>백엔드 갈래: 위 설명은 Tibero 기준이다. MySQL 테넌트는 같은 흐름이되 스테이징 이름이 {@code `S`.`stg_<소문자 24hex>`}, 컬럼이 소문자
+ * 그대로 백틱 인용 (64자), {@code _seq} 는 {@code AUTO_INCREMENT} 라 기준값 조회·바인드가 없고, 값은 {@code setObject} 로
+ * 바인딩한다. 이 차이는 전부 {@link StoreBackend} 의 적재 메서드에 모여 있다.
  */
 @Component
 public class LoadRunner {
@@ -43,7 +49,10 @@ public class LoadRunner {
   static final String BAD_COLUMN = "컬럼 이름이 올바르지 않습니다.";
 
   /** 앱 컬럼 이름 규칙(api DataTableNames) + Tibero 식별자 30자 제한. 대문자·따옴표·{@code _} 시작은 받지 않는다. */
-  private static final Pattern COLUMN = Pattern.compile("[a-z][a-z0-9_]{0,29}");
+  public static final Pattern COLUMN = Pattern.compile("[a-z][a-z0-9_]{0,29}");
+
+  /** 앱 컬럼 이름 규칙 + MySQL 식별자 64자 제한. 대문자·백틱·{@code _} 시작은 받지 않는다. */
+  public static final Pattern MYSQL_COLUMN = Pattern.compile("[a-z][a-z0-9_]{0,63}");
 
   private final int loadSeconds;
   private final LeasedExecution execution;
@@ -84,9 +93,11 @@ public class LoadRunner {
       List<Map<String, Object>> rows,
       Map<String, String> columnTypes,
       Deadline deadline) {
+    // 백엔드(Tibero·MySQL)별 갈래는 전부 이 전략을 거친다 — 대상 인용·컬럼 규칙·INSERT 모양·_SEQ·바인딩.
+    StoreBackend backend = StoreBackends.of(d.backend());
     String qualified;
     try {
-      qualified = LoadTableRule.requireStaging(table, d.schema());
+      qualified = backend.loadTable(d.schema(), table);
     } catch (TiberoSqlGuard.Rejected e) {
       return LoadResponse.failure(e.getMessage(), null);
     }
@@ -108,7 +119,7 @@ public class LoadRunner {
     }
     List<String> columns = new ArrayList<>(columnSet);
     for (String c : columns) {
-      if (c == null || !COLUMN.matcher(c).matches()) {
+      if (c == null || !backend.loadColumnPattern().matcher(c).matches()) {
         return LoadResponse.failure(BAD_COLUMN, null);
       }
     }
@@ -120,8 +131,9 @@ public class LoadRunner {
       return LoadResponse.failure(e.getMessage(), null);
     }
 
-    String sql = insertSql(qualified, columns);
-    String baseSql = seqBaseSql(qualified);
+    String sql = backend.insertSql(qualified, columns);
+    boolean needsSeq = backend.needsSeq();
+    String baseSql = needsSeq ? seqBaseSql(qualified) : null;
     int total = deadline.totalSeconds();
     return execution.withLease(
         d,
@@ -130,8 +142,9 @@ public class LoadRunner {
         c -> {
           // _SEQ 기준값은 같은 트랜잭션에서 한 번만 읽는다. 한 실행이 같은 스테이징에 /execute/load 를 여러 번 부르고(순차),
           // 호출 사이에 _SEQ 가 이어져야 옮길 때 ORDER BY "_SEQ" 가 입력 순서를 보장한다.
-          long base = readSeqBase(c, deadline, baseSql);
-          int loaded = insertAll(c, deadline, sql, values, base);
+          // MySQL 은 _seq 가 AUTO_INCREMENT 라 기준값을 읽지도, 바인드하지도 않는다(호출 사이에도 DB 가 이어 매긴다).
+          long base = needsSeq ? readSeqBase(c, deadline, baseSql) : 0L;
+          int loaded = insertAll(backend, c, deadline, sql, values, base);
           if (deadline.expired()) {
             // 마지막 배치가 끝났어도 기한을 넘겼으면 커밋하지 않는다 — api 는 이미 포기했을 수 있다.
             throw new Deadline.TimedOut();
@@ -160,16 +173,34 @@ public class LoadRunner {
   }
 
   /**
-   * {@code INSERT INTO "S"."STG_…" ("_SEQ", "A", "B") VALUES (?, ?, ?)} — 첫 바인드는 입력 순번({@code
-   * _SEQ}). 컬럼 이름은 검증을 마친 값만 대문자로 인용한다.
+   * Tibero 판 {@code INSERT INTO "S"."STG_…" ("_SEQ", "A", "B") VALUES (?, ?, ?)} — 첫 바인드는 입력
+   * 순번({@code _SEQ}). 컬럼 이름은 검증을 마친 값만 대문자로 인용한다.
    */
-  private static String insertSql(String qualifiedTable, List<String> columns) {
+  public static String tiberoInsertSql(String qualifiedTable, List<String> columns) {
     StringBuilder cols = new StringBuilder("\"_SEQ\"");
     StringBuilder marks = new StringBuilder("?");
     for (int i = 0; i < columns.size(); i++) {
       cols.append(", ");
       marks.append(", ");
       cols.append('"').append(physicalColumn(columns.get(i))).append('"');
+      marks.append('?');
+    }
+    return "INSERT INTO " + qualifiedTable + " (" + cols + ") VALUES (" + marks + ")";
+  }
+
+  /**
+   * MySQL 판 {@code INSERT INTO `S`.`stg_…` (`a`, `b`) VALUES (?, ?)} — {@code _seq} 는 {@code
+   * AUTO_INCREMENT} 라 넣지 않는다. 컬럼 이름은 검증을 마친 소문자 값만 그대로 백틱으로 인용한다(백틱·대문자가 섞일 수 없다).
+   */
+  public static String mysqlInsertSql(String qualifiedTable, List<String> columns) {
+    StringBuilder cols = new StringBuilder();
+    StringBuilder marks = new StringBuilder();
+    for (int i = 0; i < columns.size(); i++) {
+      if (i > 0) {
+        cols.append(", ");
+        marks.append(", ");
+      }
+      cols.append('`').append(columns.get(i)).append('`');
       marks.append('?');
     }
     return "INSERT INTO " + qualifiedTable + " (" + cols + ") VALUES (" + marks + ")";
@@ -208,8 +239,16 @@ public class LoadRunner {
 
   /** 한 문장을 준비해 500행씩 배치 실행한다. 배치 전에 기한을 확인하고 남은 시간으로 문장 제한을 다시 건다. */
   private int insertAll(
-      java.sql.Connection c, Deadline deadline, String sql, List<Object[]> values, long seqBase)
+      StoreBackend backend,
+      java.sql.Connection c,
+      Deadline deadline,
+      String sql,
+      List<Object[]> values,
+      long seqBase)
       throws SQLException, Deadline.TimedOut {
+    boolean needsSeq = backend.needsSeq();
+    // 첫 바인드가 _SEQ 면(Tibero) 사용자 컬럼은 2번부터, 아니면(MySQL) 1번부터다.
+    int offset = needsSeq ? 2 : 1;
     return deadline.executePrepared(
         c,
         sql,
@@ -224,9 +263,11 @@ public class LoadRunner {
             int end = Math.min(start + BATCH_SIZE, values.size());
             for (int r = start; r < end; r++) {
               Object[] row = values.get(r);
-              ps.setObject(1, seqBase + r + 1);
+              if (needsSeq) {
+                ps.setObject(1, seqBase + r + 1);
+              }
               for (int i = 0; i < row.length; i++) {
-                LoadValues.bind(ps, i + 2, row[i]);
+                backend.bind(ps, i + offset, row[i]);
               }
               ps.addBatch();
             }

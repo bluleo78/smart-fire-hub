@@ -1,10 +1,7 @@
 package com.smartfirehub.dbexecutor.sql;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
+import com.smartfirehub.dbexecutor.support.ApiCopyParity;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
 
@@ -24,17 +21,8 @@ class TiberoSqlLexerCopyParityTest {
   private static final Path EXECUTOR_COPY =
       Path.of("src/main/java/com/smartfirehub/dbexecutor/sql/TiberoSqlLexer.java");
 
-  /** 첫 줄(package 선언)을 뺀 본문. 줄 끝 문자는 LF 로 맞춘다. */
-  private static String withoutPackageLine(Path p) throws IOException {
-    String text = Files.readString(p, StandardCharsets.UTF_8).replace("\r\n", "\n");
-    assertThat(text).as(p + " 첫 줄").startsWith("package ");
-    return text.substring(text.indexOf('\n') + 1);
-  }
-
   @Test
   void lexerIsIdenticalToApiCopyExceptPackageLine() throws IOException {
-    assertThat(withoutPackageLine(EXECUTOR_COPY))
-        .as("db-executor TiberoSqlLexer 가 api 복사본과 갈라졌다 — 두 곳을 같이 고친다")
-        .isEqualTo(withoutPackageLine(API_COPY));
+    ApiCopyParity.assertCopyOfApi(API_COPY, EXECUTOR_COPY);
   }
 }

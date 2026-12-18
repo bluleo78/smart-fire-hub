@@ -226,18 +226,116 @@ class ExecutorDataStoreDescriptorServiceTest {
             });
   }
 
+  /**
+   * MySQL 행 — 행의 {@code database} 는 일부러 스키마 이름과 다른 값("legacy_db")으로 둔다. 기술자의 database 는 실제 연결
+   * database 인 schemaName 이어야 하기 때문이다(WD-1515).
+   */
+  private static TenantDataStoreRow mysqlRow(TenantDataStoreStatus status) {
+    return new TenantDataStoreRow(
+        7,
+        DataStoreBackend.MYSQL,
+        "mysql.example",
+        3306,
+        "legacy_db",
+        "genia_t7",
+        "genia_t7",
+        DataStoreProvisionMode.SCRIPT,
+        status);
+  }
+
+  /** MySQL 계정 — 소유·RO 와 슬롯 S1..S3(저장 순서는 뒤집어 넣는다). */
+  private void mysqlWithAccounts() {
+    when(repository.find(7)).thenReturn(Optional.of(mysqlRow(TenantDataStoreStatus.READY)));
+    when(repository.findAccounts(7))
+        .thenReturn(
+            List.of(
+                new StoredAccount(DataStoreAccountRole.OWNER, "genia_t7", "enc"),
+                new StoredAccount(DataStoreAccountRole.RO, "genia_t7_ro", "enc-ro"),
+                new StoredAccount(DataStoreAccountRole.S3, "genia_t7_s3", "enc-s3"),
+                new StoredAccount(DataStoreAccountRole.S1, "genia_t7_s1", "enc-s1"),
+                new StoredAccount(DataStoreAccountRole.S2, "genia_t7_s2", "enc-s2")));
+    when(encryption.decrypt("enc")).thenReturn("pw");
+    when(encryption.decrypt("enc-ro")).thenReturn("ropw");
+    when(encryption.decrypt("enc-s1")).thenReturn("s1pw");
+    when(encryption.decrypt("enc-s2")).thenReturn("s2pw");
+    when(encryption.decrypt("enc-s3")).thenReturn("s3pw");
+  }
+
+  /** MySQL READY 는 200 — backend 는 행 그대로, database 는 행의 값이 아니라 schemaName 이다. */
   @Test
-  void describe_MYSQL_409() {
-    when(repository.find(7))
-        .thenReturn(Optional.of(row(DataStoreBackend.MYSQL, TenantDataStoreStatus.READY)));
+  void describe_MYSQL_200() {
+    mysqlWithAccounts();
+    when(repository.findScriptTokenEpoch(7)).thenReturn(Optional.of(3L));
+
+    ExecutorDataStoreDescriptor d = service.describe(7, true, false);
+
+    assertThat(d.backend()).isEqualTo(DataStoreBackend.MYSQL);
+    assertThat(d.host()).isEqualTo("mysql.example");
+    assertThat(d.port()).isEqualTo(3306);
+    assertThat(d.database()).isEqualTo("genia_t7");
+    assertThat(d.schema()).isEqualTo("genia_t7");
+    assertThat(d.owner().username()).isEqualTo("genia_t7");
+    assertThat(d.owner().password()).isEqualTo("pw");
+    assertThat(d.scriptTokenEpoch()).isEqualTo(3L);
+  }
+
+  @Test
+  void describe_MYSQL_PENDING_409() {
+    when(repository.find(7)).thenReturn(Optional.of(mysqlRow(TenantDataStoreStatus.PENDING)));
 
     assertThatThrownBy(() -> service.describe(7, true, false))
         .isInstanceOfSatisfying(
             CodedApiException.class,
             e -> {
               assertThat(e.status()).isEqualTo(HttpStatus.CONFLICT);
-              assertThat(e.code()).isEqualTo("DATA_STORE_BACKEND_UNSUPPORTED");
+              assertThat(e.code()).isEqualTo("DATA_STORE_NOT_READY");
             });
+  }
+
+  /** include 가 없으면 RO·슬롯은 복호화하지 않고 JSON 키도 없다(Tibero 와 같은 계약). */
+  @Test
+  void describe_MYSQL_include없으면_ro_slots없음() {
+    mysqlWithAccounts();
+
+    ExecutorDataStoreDescriptor d = service.describe(7, true, false, false);
+
+    assertThat(d.ro()).isNull();
+    assertThat(d.slots()).isNull();
+    verify(encryption, times(1)).decrypt(any());
+  }
+
+  @Test
+  void describe_MYSQL_slots_번호순() {
+    mysqlWithAccounts();
+
+    ExecutorDataStoreDescriptor d = service.describe(7, true, true, true);
+
+    assertThat(d.ro().password()).isEqualTo("ropw");
+    assertThat(d.slots())
+        .extracting(
+            ExecutorDataStoreDescriptor.SlotAccount::slot,
+            ExecutorDataStoreDescriptor.SlotAccount::username,
+            ExecutorDataStoreDescriptor.SlotAccount::password)
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple(1, "genia_t7_s1", "s1pw"),
+            org.assertj.core.groups.Tuple.tuple(2, "genia_t7_s2", "s2pw"),
+            org.assertj.core.groups.Tuple.tuple(3, "genia_t7_s3", "s3pw"));
+  }
+
+  /** 비밀을 낼 수 없는 토큰 설정이면 MySQL 도 복호화 전에 503 — Tibero 와 같다. */
+  @Test
+  void describe_MYSQL_비밀게이트_503() {
+    when(repository.find(7)).thenReturn(Optional.of(mysqlRow(TenantDataStoreStatus.READY)));
+
+    assertThatThrownBy(() -> service.describe(7, false, true, true))
+        .isInstanceOfSatisfying(
+            CodedApiException.class,
+            e -> {
+              assertThat(e.status()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+              assertThat(e.code()).isEqualTo("EXECUTOR_TOKEN_NOT_CONFIGURED");
+            });
+    verify(encryption, never()).decrypt(any());
+    verify(repository, never()).findAccounts(anyLong());
   }
 
   @Test
