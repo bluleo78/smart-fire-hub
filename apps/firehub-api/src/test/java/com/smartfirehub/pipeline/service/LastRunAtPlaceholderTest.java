@@ -1,10 +1,16 @@
 package com.smartfirehub.pipeline.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import com.smartfirehub.dataset.storage.DataStoreBackend;
+import com.smartfirehub.dataset.storage.DataStoreResolver;
+import com.smartfirehub.global.tenant.TenantContext;
+import com.smartfirehub.pipeline.service.validator.SqlValidator;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 /** {@link LastRunAtPlaceholder} 의 감지·치환 계약을 고정한다. */
@@ -118,5 +124,59 @@ class LastRunAtPlaceholderTest {
             LastRunAtPlaceholder.substitute(
                 "a >= {{last_run_at}}", null, DataStoreBackend.POSTGRESQL))
         .isEqualTo("a >= '-infinity'::timestamptz");
+  }
+
+  // ── MySQL 방언(WD-1516 §5.9) ───────────────────────────────────────────────────────
+
+  @AfterEach
+  void clearTenant() {
+    TenantContext.clear();
+  }
+
+  /** MySQL 의 {@code _updated_at} 은 UTC 세션의 벽시계다 — 다른 오프셋 값도 UTC 로 바꿔 마이크로초까지 담는다. */
+  @Test
+  void mysql_literal_utcWallClock() {
+    assertThat(
+            LastRunAtPlaceholder.substitute(
+                "x > {{last_run_at}}",
+                OffsetDateTime.parse("2026-12-18T09:00:00.123456+09:00"),
+                DataStoreBackend.MYSQL))
+        .isEqualTo("x > CAST('2026-12-18 00:00:00.123456' AS DATETIME(6))");
+  }
+
+  /** 소수 초가 없는 값도 6자리로 채운다(DATETIME(6) 열과 같은 정밀도) — 공백이 든 표기도 치환한다. */
+  @Test
+  void mysql_literal_padsFractionAndAcceptsSpacedPlaceholder() {
+    assertThat(
+            LastRunAtPlaceholder.substitute(
+                "x > {{ last_run_at }} and y > {{last_run_at}}",
+                OffsetDateTime.of(2026, 9, 19, 1, 2, 3, 0, ZoneOffset.UTC),
+                DataStoreBackend.MYSQL))
+        .isEqualTo(
+            "x > CAST('2026-09-19 01:02:03.000000' AS DATETIME(6))"
+                + " and y > CAST('2026-09-19 01:02:03.000000' AS DATETIME(6))");
+  }
+
+  /** 책갈피가 없으면(첫 실행·전체 재생성) 어떤 행보다 이른 값이라 전체를 읽는다. */
+  @Test
+  void mysql_null_isMinimum() {
+    assertThat(LastRunAtPlaceholder.substitute("x > {{last_run_at}}", null, DataStoreBackend.MYSQL))
+        .isEqualTo("x > CAST('1000-01-01 00:00:00.000000' AS DATETIME(6))");
+  }
+
+  /** 저장 검증이 치환한 SQL 을 MySQL 검증기에 넣는다 — PG 의 {@code ::timestamptz} 와 달리 이 리터럴은 그대로 통과해야 한다. */
+  @Test
+  void mysql_literalPassesMysqlValidator() {
+    DataStoreResolver resolver = mock(DataStoreResolver.class);
+    TenantContext.set(5L);
+    when(resolver.currentBackend()).thenReturn(DataStoreBackend.MYSQL);
+    SqlValidator validator =
+        new PipelineDataSchema(resolver, new SqlValidator("data", true)).validator();
+    String template = "SELECT id FROM `GENIA_T5`.`orders` WHERE _updated_at >= {{last_run_at}}";
+
+    validator.validate(
+        LastRunAtPlaceholder.substitute(
+            template, OffsetDateTime.parse("1970-01-01T00:00:00Z"), DataStoreBackend.MYSQL));
+    validator.validate(LastRunAtPlaceholder.substitute(template, null, DataStoreBackend.MYSQL));
   }
 }

@@ -121,8 +121,9 @@ public final class MysqlSqlGuard {
    *   <li>백틱 식별자 안의 백틱 두 개 — 판정기는 식별자 두 개로 자른다.
    *   <li>작은따옴표 문자열 안의 백슬래시 — MySQL 은 이스케이프로, PG 어휘기(정규화·판정기)는 리터럴 글자로 읽어 문자열 경계가 갈린다. 따옴표는
    *       {@code ''} 로 쓴다.
-   *   <li>코드 영역의 {@code //}(판정기만 줄 주석으로 읽음), {@code $$}(판정기만 문자열로 읽음), 백슬래시, N·X·B 가 아닌 접두
-   *       문자열({@code E'..'}·{@code _utf8mb4'..'} 등), 비ASCII 공백류 문자(MySQL 은 식별자 문자로 읽음).
+   *   <li>코드 영역의 {@code ::}(PG 식 형변환 — 판정기는 캐스트로 읽지만 MySQL 은 구문 오류, WD-1516), {@code //}(판정기만 줄
+   *       주석으로 읽음), {@code $$}(판정기만 문자열로 읽음), 백슬래시, N·X·B 가 아닌 접두 문자열({@code E'..'}·{@code
+   *       _utf8mb4'..'} 등), 비ASCII 공백류 문자(MySQL 은 식별자 문자로 읽음).
    * </ul>
    *
    * @throws Rejected 위 표기가 있을 때(한국어 안내)
@@ -188,6 +189,11 @@ public final class MysqlSqlGuard {
       }
       if (c == '$' && next == '$') {
         throw new Rejected("MySQL SQL 에서 '$$' 는 허용되지 않습니다.");
+      }
+      if (c == ':' && next == ':') {
+        // PostgreSQL 식 형변환 — MySQL 은 구문 오류(1064)로 거부하지만 판정기(JSqlParser)는 캐스트로 읽어 통과시킨다. 실행 전에
+        // 판정 단계에서 같은 규칙으로 막고(AI 지침도 CAST 를 가르친다), 대안을 안내한다.
+        throw new Rejected("MySQL SQL 에서 '::' 형변환은 허용되지 않습니다. CAST(x AS 형) 를 쓰세요.");
       }
       if (c == '\\') {
         throw new Rejected("MySQL SQL 에서 문자열 밖의 백슬래시(\\)는 허용되지 않습니다.");

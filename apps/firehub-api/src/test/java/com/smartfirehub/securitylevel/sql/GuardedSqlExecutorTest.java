@@ -623,12 +623,12 @@ class GuardedSqlExecutorTest extends IntegrationTestBase {
     String sql = "SELECT COUNT(*) FROM genia_t5.orders";
     MetricSetup m = metricSetup(true, sql);
     when(m.dbExecutorClient().executeQuery(sql, 1))
-        .thenThrow(new ScriptExecutionException("Tibero 실행기에 연결하지 못했습니다."));
+        .thenThrow(new ScriptExecutionException(DbExecutorClient.CONNECT_FAILURE_MESSAGE));
 
     ExecutorClient.QueryExecuteResult r = m.gate().executeMetricQuery(null, NormalizedSql.of(sql));
 
     assertThat(r.success()).isFalse();
-    assertThat(r.error()).isEqualTo("Tibero 실행기에 연결하지 못했습니다.");
+    assertThat(r.error()).isEqualTo(DbExecutorClient.CONNECT_FAILURE_MESSAGE);
     assertThat(r.rows()).isEmpty();
     verifyNoInteractions(m.executorClient());
   }

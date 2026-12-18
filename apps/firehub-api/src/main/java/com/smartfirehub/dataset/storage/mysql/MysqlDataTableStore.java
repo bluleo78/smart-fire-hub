@@ -4,7 +4,7 @@ import com.smartfirehub.dataset.dto.ColumnStatsResponse;
 import com.smartfirehub.dataset.dto.DatasetColumnRequest;
 import com.smartfirehub.dataset.dto.DatasetColumnResponse;
 import com.smartfirehub.dataset.exception.InvalidTableNameException;
-import com.smartfirehub.dataset.service.DataTableService;
+import com.smartfirehub.dataset.exception.OutputStructureChangedException;
 import com.smartfirehub.dataset.storage.DataStoreBackend;
 import com.smartfirehub.dataset.storage.DataStoreFeatureUnsupportedException;
 import com.smartfirehub.dataset.storage.DataTableNames;
@@ -14,6 +14,8 @@ import com.smartfirehub.dataset.storage.external.ExternalStoreConnections;
 import com.smartfirehub.dataset.storage.mysql.MysqlCatalog.ColumnInfo;
 import com.smartfirehub.dataset.storage.mysql.MysqlDdlSql.PkPart;
 import com.smartfirehub.global.tenant.TenantContext;
+import com.smartfirehub.pipeline.exception.ScriptExecutionException;
+import com.smartfirehub.securitylevel.pythonread.MysqlPythonReadGrantSync;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -22,6 +24,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -70,13 +73,27 @@ public class MysqlDataTableStore implements DataTableStore {
   /** 컬럼 통계에서 보여 줄 상위 값 개수(PG·Tibero 와 같다). */
   private static final int TOP_VALUES_LIMIT = 5;
 
-  /** 교체 중 옛 테이블이 잠시 쓰는 이름의 접미사 — 임시 테이블 이름(예약 접두 {@code rtmp_})에 붙여 사용자 테이블과 겹치지 않는다. */
-  private static final String SWAPPED_OUT_SUFFIX = "_old";
+  /** 스테이징의 입력 순번 컬럼 — 옮길 사용자 컬럼에서 뺀다. */
+  private static final String STAGING_SEQ_COLUMN = "_seq";
 
   private final ExternalStoreConnections connections;
 
-  public MysqlDataTableStore(ExternalStoreConnections connections) {
+  /** 스테이징 생성({@code createStagingTable})을 행 저장소와 같은 DDL 로 하기 위한 협력자. */
+  private final MysqlDataRowStore rowStore;
+
+  /**
+   * 새 표의 슬롯 계정 SELECT 권한 동기화(WD-1516). 파사드({@code PythonReadGrants})가 아니라 MySQL 판을 직접 받는다 — 파사드는
+   * 백엔드 해석을 위해 이 저장소를 들고 있는 리졸버에 기대므로 순환이 생긴다. 이 저장소는 MySQL 전용이라 분기도 필요 없다(Tibero 저장소와 같은 방식).
+   */
+  private final MysqlPythonReadGrantSync slotGrantSync;
+
+  public MysqlDataTableStore(
+      ExternalStoreConnections connections,
+      MysqlDataRowStore rowStore,
+      MysqlPythonReadGrantSync slotGrantSync) {
     this.connections = connections;
+    this.rowStore = rowStore;
+    this.slotGrantSync = slotGrantSync;
   }
 
   /** 커넥션 위에서 실행하는 DDL 한 덩어리(여러 문장·카탈로그 조회 포함). */
@@ -126,6 +143,9 @@ public class MysqlDataTableStore implements DataTableStore {
             c -> MysqlErrors.execute(c, MysqlDdlSql.dropTable(schema, tableName), tableName),
             tableObjects(tableName),
             "롤백 보상(테이블 삭제) 실패 — 고아 테이블이 남았을 수 있음(수동 정리 필요): " + tableName));
+    // 슬롯 계정 SELECT 는 데이터셋 행이 커밋된 뒤에야 계산할 수 있으므로 커밋 후로 예약한다(PG·Tibero 와 같다). 이 동기화는 같은 이름의 옛 표가 남긴
+    // GRANT 도 회수한다(MySQL 은 DROP 때 표 GRANT 를 지우지 않는다). 스테이징은 이 경로를 지나지 않는다.
+    slotGrantSync.syncTableAfterCommit(tableName);
   }
 
   /**
@@ -163,7 +183,13 @@ public class MysqlDataTableStore implements DataTableStore {
     long tenantId = TenantContext.require("MySQL dropTable");
     String schema = connections.schemaOf(tenantId);
     requireName(tableName);
-    Action drop = c -> MysqlErrors.execute(c, MysqlDdlSql.dropTable(schema, tableName), tableName);
+    // 물리 삭제가 성공한 직후 그 이름의 슬롯 GRANT 를 모두 회수한다 — MySQL 은 DROP 때 표 GRANT 를 지우지 않아, 같은 이름으로 다시 만든 표가
+    // 옛 높은 등급 권한을 물려받는다. 회수 훅은 예외를 던지지 않으므로 삭제 실패 문구와 섞이지 않는다.
+    Action drop =
+        c -> {
+          MysqlErrors.execute(c, MysqlDdlSql.dropTable(schema, tableName), tableName);
+          slotGrantSync.revokeAllSlotsAfterCommit(c, tenantId, schema, tableName);
+        };
     registerOrRun(
         compensation(
             tenantId,
@@ -486,111 +512,209 @@ public class MysqlDataTableStore implements DataTableStore {
   // ---------- 복제·임시 테이블·교체 ----------
 
   /**
-   * 임시(스테이징) 테이블을 만든다 — 원본과 같은 열·색인({@code CREATE TABLE ... LIKE}). 색인 이름이 원본 이름에서 파생한 그대로 따라오므로
-   * {@link #swapTable} 뒤 원래 이름의 테이블이 {@code setColumnIndex}·{@code renameIndex} 가 찾는 이름을 갖는다. 문장
-   * 하나라 실패해도 반쯤 만든 테이블이 남지 않는다.
+   * REPLACE·APPEND 적재용 스테이징 테이블을 만든다(WD-1516). 출력 테이블의 <b>사용자 컬럼만</b> 같은 물리 타입으로 복사하고 입력 순번 {@code
+   * _seq AUTO_INCREMENT} 를 붙인다({@code id}·{@code import_id}·{@code created_at}·{@code _updated_at}
+   * 은 옮길 때 채운다). 이름·DDL 은 {@link MysqlDataRowStore#createStagingTable} 을 그대로 쓴다 — Tibero 와 같은 모양이다.
+   * 예전의 {@code CREATE TABLE ... LIKE} (원본과 같은 모양의 {@code rtmp_…})는 {@link #swapTable} 이 RENAME 으로
+   * 표를 바꿔치기해 표 단위 GRANT 가 사라졌으므로 버렸다.
    *
-   * @return 임시 테이블 이름({@link DataTableService#newTempTableName} — 기본 {@code requireTempTable} 이 받는
-   *     모양)
-   * @throws IllegalStateException 원본 테이블이 없을 때
+   * @return 스테이징 이름({@code stg_<24hex>}, 소문자 — {@link #requireTempTable} 이 받는 모양)
+   * @throws IllegalStateException 원본 테이블이 없거나 사용자 컬럼이 없을 때
    */
   @Override
   public String createTempTable(String tableName) {
     long tenantId = TenantContext.require("MySQL createTempTable");
     String schema = connections.schemaOf(tenantId);
     requireName(tableName);
-    String temp = DataTableService.newTempTableName(tableName);
-    runDdl(
-        tenantId,
-        c -> {
-          if (MysqlCatalog.columns(c, schema, tableName).isEmpty()) {
-            throw new IllegalStateException("테이블 '" + tableName + "' 을(를) 찾을 수 없습니다");
-          }
-          MysqlErrors.execute(c, MysqlDdlSql.createLike(schema, tableName, temp), temp);
-        });
-    return temp;
+    List<String> userColumns =
+        userColumnsOf(
+            connections.withDdl(tenantId, conn -> MysqlCatalog.columns(conn, schema, tableName)));
+    if (userColumns.isEmpty()) {
+      throw new IllegalStateException("테이블 '" + tableName + "' 을(를) 찾을 수 없거나 사용자 컬럼이 없습니다");
+    }
+    return rowStore.createStagingTable(tableName, userColumns);
   }
 
   /**
-   * 임시 테이블로 원본을 맞바꾼다: 구조 확인 → 원자 {@code RENAME}(원본→옛 이름, 임시→원본) → 옛 테이블 삭제.
+   * 스테이징 행으로 출력 테이블을 통째로 바꾼다 — {@code DELETE FROM 출력} → {@code INSERT INTO 출력 … SELECT … FROM 스테이징
+   * ORDER BY _seq} 를 api OWNER 연결({@code withDml}) 한 트랜잭션에서 실행한다. 출력 표가 <b>같은 표로 남아</b> 표 단위 슬롯
+   * GRANT 가 그대로고, 실패하면 호출자 트랜잭션과 함께 롤백되어 원본 행이 그대로다({@code TRUNCATE} 는 암묵 커밋이라 쓰지 않는다). 호출자 트랜잭션이
+   * 없으면 이 메서드가 스스로 트랜잭션을 열고 닫는다.
    *
-   * <p>옛 테이블은 호출자 트랜잭션이 커밋된 뒤({@code afterCommit}) 지우고, 롤백되면 교체를 되돌리고(원래 이름이 옛 테이블로 돌아온다) 되돌려진 새
-   * 데이터 테이블은 보상 안에서 지워 아무것도 남기지 않는다(호출자의 {@code dropTempTable} 호출 시점과 무관). 트랜잭션이 없으면 바로 지우며, 교체는 이미
-   * 끝났으므로 삭제가 실패해도 던지지 않고 이름만 ERROR 로 남긴다.
+   * <p><b>스테이징 삭제는 커밋 뒤({@code AFTER_COMMIT})로 미룬다.</b> 옮기기는 {@code beforeCommit} 까지 커밋되지 않아, 지금 같은
+   * 연결에서 {@code DROP TABLE} 을 하면 반쯤 된 옮기기를 암묵 커밋하고, 별도 DDL 연결에서 하면 커밋 안 된 {@code INSERT … SELECT} 가
+   * 쥔 스테이징 메타데이터 잠금을 기다리다 {@code lock_wait_timeout} 뒤 실패한다. 트랜잭션이 없으면 바로 지우고, 지우기 실패는 경고만 남긴다(고아
+   * 스윕이 회수). 옮기기가 실패하거나 롤백되면 스테이징 정리는 호출자의 {@code dropTempTable} 몫이다.
    *
-   * @throws InvalidTableNameException 임시 테이블 이름 모양이 아닐 때(파괴 연산 전의 마지막 관문)
-   * @throws IllegalStateException 적재 동안 원본 구조가 바뀌어 임시 테이블과 어긋날 때
+   * @throws InvalidTableNameException 임시(스테이징) 테이블 이름 모양이 아닐 때(파괴 연산 전의 마지막 관문)
+   * @throws OutputStructureChangedException 적재 동안 출력 컬럼 구성이 바뀌어 스테이징과 어긋날 때
+   * @throws ScriptExecutionException 같은 출력에 다른 실행이 쓰는 중이라 잠금 대기 초과·교착(1205·1213)일 때
    */
   @Override
   public void swapTable(String tableName, String tempName) {
-    long tenantId = TenantContext.require("MySQL swapTable");
+    move(tableName, tempName, true);
+  }
+
+  /** {@link #swapTable} 의 APPEND 판 — 출력 테이블을 비우지 않는다. 쓴 행이 없으면 스테이징만 버린다. */
+  @Override
+  public void finishAppend(String tableName, String tempName, long rowsWritten) {
+    if (rowsWritten > 0) {
+      move(tableName, tempName, false);
+    } else {
+      dropTempTable(tableName, tempName);
+    }
+  }
+
+  /** 옮기기 공통부: 이름 확인 → 컬럼 집합 대조 → 한 트랜잭션 옮기기 → 커밋 뒤 스테이징 삭제 등록. */
+  private void move(String tableName, String tempName, boolean replace) {
+    long tenantId = TenantContext.require("MySQL moveStaging");
     String schema = connections.schemaOf(tenantId);
     requireName(tableName);
     requireTempTable(tableName, tempName);
-    String old = tempName + SWAPPED_OUT_SUFFIX;
-    String swapSql = MysqlDdlSql.swap(schema, tableName, tempName, old);
-    runDdl(
+    // 구조 확인은 별도 자동 커밋 연결로 읽는다 — 묶인 연결의 반복 읽기 스냅샷에 information_schema 가 끼지 않게 한다.
+    List<String> columns =
+        connections.withDdl(tenantId, conn -> stagingColumnsFor(conn, schema, tableName, tempName));
+    List<String> statements = new ArrayList<>();
+    if (replace) {
+      statements.add(MysqlPipelineSql.deleteAll(schema, tableName));
+    }
+    statements.add(MysqlPipelineSql.moveFromStaging(schema, tableName, tempName, columns));
+    connections.withDml(
         tenantId,
-        c -> {
-          requireSameStructure(c, schema, tableName, tempName);
-          MysqlErrors.execute(c, swapSql, tableName);
+        conn -> {
+          runInOneTransaction(conn, statements);
+          return null;
         });
-    Action dropOld = c -> MysqlErrors.execute(c, MysqlDdlSql.dropTable(schema, old), old);
-    String objects = tableObjects(old);
-    // 롤백: 교체를 되돌리고(원래 이름 ← 옛 테이블, 임시 이름 ← 새 테이블) 되돌려진 새 데이터 테이블을 바로 지운다. 호출자가 롤백 전에
-    // dropTempTable 을 불렀다면 그때는 임시 이름이 이미 비어 있어 무동작이었으므로, 여기서 지우지 않으면 rtmp_ 테이블이 영영 남는다.
-    // 트랜잭션이 없으면 되돌릴 것도 없어 등록하지 않는다.
-    register(
-        compensation(
-            tenantId,
-            Compensation.Phase.ROLLBACK,
-            c -> {
-              MysqlErrors.execute(c, MysqlDdlSql.swap(schema, tableName, old, tempName), tableName);
-              MysqlErrors.execute(c, MysqlDdlSql.dropTable(schema, tempName), tempName);
-            },
-            objects,
-            "롤백 보상(테이블 교체 되돌리기) 실패 — 교체된 채 옛 테이블이 남음(수동 정리 필요): " + objects));
+    Action dropStaging =
+        c -> MysqlErrors.execute(c, MysqlDdlSql.dropTable(schema, tempName), tempName);
     registerOrRun(
         compensation(
             tenantId,
             Compensation.Phase.AFTER_COMMIT,
-            dropOld,
-            objects,
-            "커밋 후 교체된 옛 MySQL 테이블 삭제 실패 — 고아 테이블이 남음(수동 정리 필요): " + old),
+            dropStaging,
+            tableObjects(tempName),
+            "커밋 후 MySQL 스테이징 삭제 실패 — 고아 스테이징이 남음(고아 스윕이 회수): " + tempName),
         () -> {
           try {
-            runDdl(tenantId, dropOld);
+            runDdl(tenantId, dropStaging);
           } catch (RuntimeException e) {
-            log.error("교체된 옛 MySQL 테이블 삭제 실패 — 고아 테이블이 남음(수동 정리 필요): {}", old, e);
+            log.warn("옮기기 성공 뒤 MySQL 스테이징 삭제에 실패했습니다(고아 스윕이 회수): {}", tempName, e);
           }
         });
   }
 
   /**
-   * 교체 직전 임시 테이블과 원본의 컬럼 구조(이름·타입·길이·NULL 여부)가 같은지 본다 — 적재 동안 원본에 컬럼 변경이 있었다면 맞바꾸지 않는다(PG 의 WD-670
-   * 확인과 같다). 아무것도 바꾸기 전에 거부한다.
+   * 문장들을 한 트랜잭션으로 실행한다. 호출자 트랜잭션에 묶인 연결(자동 커밋 꺼짐)이면 커밋은 호출자 몫이라 그대로 실행하고, 자동 커밋 연결이면 여기서 열고 커밋·롤백한다
+   * — 비우기만 되고 옮기기가 실패하는 반쪽 상태가 남지 않게 한다. 잠금 대기 초과·교착(1205·1213)은 {@link
+   * MysqlPipelineSql#OUTPUT_BUSY} 안내로 바꾼다(번역은 {@link MysqlErrors} 를 거치지 않고 여기서 한다 — 그쪽 1205 는 DDL 용
+   * 문구다).
    */
-  private static void requireSameStructure(
-      Connection c, String schema, String tableName, String tempName) throws SQLException {
-    // 두 테이블의 컬럼을 한 번의 카탈로그 조회로 읽어 견준다.
-    Map<String, Map<String, ColumnInfo>> byTable =
-        MysqlCatalog.columnsOfTables(c, schema, tableName, tempName);
-    if (!byTable
-        .getOrDefault(tableName.toLowerCase(Locale.ROOT), Map.of())
-        .equals(byTable.getOrDefault(tempName.toLowerCase(Locale.ROOT), Map.of()))) {
-      throw new IllegalStateException(
-          "테이블 '"
-              + tableName
-              + "' 의 구조가 임시 테이블과 달라 교체(REPLACE) 적재를 할 수 없습니다 — 적재 중 컬럼이 바뀌었는지 확인하세요");
+  private static void runInOneTransaction(Connection conn, List<String> statements)
+      throws SQLException {
+    boolean own = conn.getAutoCommit();
+    if (own) {
+      conn.setAutoCommit(false);
+    }
+    try {
+      for (String sql : statements) {
+        try (Statement st = conn.createStatement()) {
+          st.executeUpdate(sql);
+        }
+      }
+      if (own) {
+        conn.commit();
+      }
+    } catch (SQLException e) {
+      if (own) {
+        rollbackQuietly(conn);
+      }
+      ScriptExecutionException busy = MysqlPipelineSql.busyOrNull(e);
+      if (busy != null) {
+        throw busy;
+      }
+      throw e;
+    } catch (RuntimeException e) {
+      if (own) {
+        rollbackQuietly(conn);
+      }
+      throw e;
+    } finally {
+      if (own) {
+        conn.setAutoCommit(true);
+      }
     }
   }
 
-  /** 임시 테이블을 지운다(없으면 무시). 이름 모양을 먼저 확인해 실제 데이터 테이블을 지우는 일이 없게 한다. */
+  private static void rollbackQuietly(Connection conn) {
+    try {
+      conn.rollback();
+    } catch (SQLException e) {
+      log.warn("MySQL 옮기기 롤백 실패", e);
+    }
+  }
+
+  /**
+   * 스테이징의 데이터 컬럼(= 옮길 컬럼)을 카탈로그에서 읽고, 출력 테이블의 사용자 컬럼과 <b>같은 집합</b>인지 확인한다(Tibero {@code
+   * stagingColumnsFor} 와 같은 규칙). {@code createTempTable} 이 사용자 컬럼을 모두 복사하므로 같아야 한다 — 다르면 옮기지 않는다.
+   * 다른 경우는 둘이다: 스테이징 동안 출력 필드가 추가·삭제·이름변경됐거나, 인자가 뒤바뀌어 구조가 다른 테이블의 스테이징이 왔거나. 둘을 구분할 수 없으므로 실제로
+   * 일어나는 앞쪽 문구({@link OutputStructureChangedException})로 함께 거부한다 — 어느 쪽이든 옮기지 않고 원본을 둔다. 스테이징이 없으면
+   * 출력 카탈로그는 비교하지 않는다.
+   */
+  private static List<String> stagingColumnsFor(
+      Connection conn, String schema, String tableName, String tempName) throws SQLException {
+    // 두 테이블의 카탈로그를 한 번의 조회로 읽는다 — 없는 테이블은 키가 없다.
+    Map<String, Map<String, ColumnInfo>> catalogs =
+        MysqlCatalog.columnsOfTables(conn, schema, tableName, tempName);
+    Map<String, ColumnInfo> stagingCatalog = catalogs.getOrDefault(tempName, Map.of());
+    if (stagingCatalog.isEmpty()) {
+      throw new InvalidTableNameException("임시(스테이징) 테이블 '" + tempName + "' 을(를) 찾을 수 없습니다");
+    }
+    List<String> staging = new ArrayList<>();
+    for (String c : stagingCatalog.keySet()) {
+      if (!STAGING_SEQ_COLUMN.equals(c)) {
+        staging.add(c);
+      }
+    }
+    if (staging.isEmpty()) {
+      throw new InvalidTableNameException(
+          "'" + tempName + "' 은(는) 테이블 '" + tableName + "' 의 임시 테이블이 아닙니다");
+    }
+    List<String> target = userColumnsOf(catalogs.getOrDefault(tableName, Map.of()));
+    if (!Set.copyOf(staging).equals(Set.copyOf(target))) {
+      throw new OutputStructureChangedException();
+    }
+    return staging;
+  }
+
+  /** 카탈로그 컬럼에서 시스템 컬럼을 뺀 사용자 컬럼(카탈로그 순서). */
+  private static List<String> userColumnsOf(Map<String, ColumnInfo> catalog) {
+    List<String> out = new ArrayList<>();
+    for (String c : catalog.keySet()) {
+      if (!SYSTEM_COLUMN_NAMES.contains(c)) {
+        out.add(c);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * 임시(스테이징) 테이블 이름 확인 — {@code stg_<24hex>}(소문자) 모양만 받는다. 실제 데이터 테이블이나 옛 {@code rtmp_…} 이름을 이 경로로
+   * 지우거나 쓰는 일이 없게 하는 관문이다.
+   */
+  @Override
+  public void requireTempTable(String tableName, String tempName) {
+    requireName(tableName);
+    if (tempName != null) {
+      DataTableNames.validate(tempName);
+    }
+    MysqlNames.requireStagingName(tempName);
+  }
+
+  /** 스테이징을 지운다(없으면 무시). 이름 모양을 먼저 확인해 실제 데이터 테이블을 지우는 일이 없게 한다. */
   @Override
   public void dropTempTable(String tableName, String tempName) {
     long tenantId = TenantContext.require("MySQL dropTempTable");
     String schema = connections.schemaOf(tenantId);
-    requireName(tableName);
     requireTempTable(tableName, tempName);
     execute(tenantId, MysqlDdlSql.dropTable(schema, tempName), tempName);
   }
@@ -672,6 +796,8 @@ public class MysqlDataTableStore implements DataTableStore {
             c -> MysqlErrors.execute(c, MysqlDdlSql.dropTable(schema, targetTable), targetTable),
             tableObjects(targetTable),
             "롤백 보상(복제 테이블 삭제) 실패 — 고아 테이블이 남았을 수 있음(수동 정리 필요): " + targetTable));
+    // 복제본도 새 데이터셋이라 자기 등급대로 슬롯 SELECT 를 받는다(옛 같은 이름의 GRANT 는 회수) — 커밋 후로 예약한다.
+    slotGrantSync.syncTableAfterCommit(targetTable);
   }
 
   // ---------- 통계 ----------

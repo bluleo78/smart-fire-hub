@@ -1,6 +1,7 @@
 package com.smartfirehub.securitylevel.pythonread;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
@@ -28,7 +29,8 @@ class PythonReadGrantsTest {
   private final DataStoreResolver resolver = mock(DataStoreResolver.class);
   private final PythonReadGrantSync pg = mock(PythonReadGrantSync.class);
   private final TiberoPythonReadGrantSync tibero = mock(TiberoPythonReadGrantSync.class);
-  private final PythonReadGrants grants = new PythonReadGrants(resolver, pg, tibero);
+  private final MysqlPythonReadGrantSync mysql = mock(MysqlPythonReadGrantSync.class);
+  private final PythonReadGrants grants = new PythonReadGrants(resolver, pg, tibero, mysql);
   private final Clearance runAs = new Clearance(7L, 5L, 2, Set.of(), false, Set.of());
 
   @BeforeEach
@@ -195,5 +197,59 @@ class PythonReadGrantsTest {
     assertThat(grants.slotSessionsTerminatedSince(5L, 0L)).isFalse();
 
     verifyNoInteractions(pg, tibero);
+  }
+
+  private void mysqlTenant() {
+    when(resolver.backendFor(5L)).thenReturn(DataStoreBackend.MYSQL);
+  }
+
+  /** MySQL 테넌트는 MySQL 구현으로만 가고 PG·Tibero 구현은 건드리지 않는다. */
+  @Test
+  void delegate_mysql_routesToMysql() {
+    mysqlTenant();
+    when(mysql.prepareForRun(runAs, 2)).thenReturn(2);
+
+    assertThat(grants.prepareForRun(runAs, 2)).isEqualTo(2);
+    grants.syncTenant();
+    grants.syncTenantForLevelsChange();
+    grants.syncDataset(42L);
+    grants.syncTableAfterCommit("t1");
+
+    verify(mysql).prepareForRun(runAs, 2);
+    verify(mysql).syncTenant();
+    verify(mysql).syncTenantForLevelsChange();
+    verify(mysql).syncDataset(42L);
+    verify(mysql).syncTableAfterCommit("t1");
+    verifyNoMoreInteractions(mysql);
+    verifyNoInteractions(pg, tibero);
+  }
+
+  /**
+   * enum 이 세 값뿐이라 「모르는 값」은 만들 수 없다 — 대신 조회가 값을 돌려주지 못하는 경우(null)를 모델로 삼는다. PG 로 새지 않고 {@link
+   * IllegalStateException}(fail-closed)이며, 실행 준비는 기존 변환대로 {@link PythonReadAccessException} 이 된다.
+   */
+  @Test
+  void delegate_unknownBackend_throws() {
+    when(resolver.backendFor(5L)).thenReturn(null);
+
+    assertThatThrownBy(grants::syncTenant).isInstanceOf(IllegalStateException.class);
+    assertThatThrownBy(() -> grants.syncDataset(42L)).isInstanceOf(IllegalStateException.class);
+    assertThatThrownBy(() -> grants.prepareForRun(runAs, 2))
+        .isInstanceOf(PythonReadAccessException.class)
+        .hasCauseInstanceOf(IllegalStateException.class);
+    // 쓰기 훅은 커밋을 막지 않고 건너뛴다 — 그래도 어느 구현도 부르지 않는다.
+    grants.syncTableAfterCommit("t1");
+
+    verifyNoInteractions(pg, tibero, mysql);
+  }
+
+  /** MySQL 도 세션을 끊지 않으므로 「끊겼다」 판정은 항상 false 이고 PG 구현은 부르지 않는다. */
+  @Test
+  void slotSessionsTerminatedSince_mysql_false() {
+    mysqlTenant();
+
+    assertThat(grants.slotSessionsTerminatedSince(5L, 0L)).isFalse();
+
+    verifyNoInteractions(pg, tibero, mysql);
   }
 }

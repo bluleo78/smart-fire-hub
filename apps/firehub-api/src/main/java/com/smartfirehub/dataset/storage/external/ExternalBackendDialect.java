@@ -42,6 +42,18 @@ public interface ExternalBackendDialect {
   String sessionInitSql();
 
   /**
+   * 소유 계정 쓰기 연결(풀 DML·DDL 직결)의 트랜잭션 격리를 REPEATABLE READ 로 고정해야 하는가(WD-1516). 기본은 아니오(서버 기본을 따른다 —
+   * Tibero 는 바뀌지 않는다).
+   *
+   * <p>MySQL 은 예 — 빈 출력 표에 겹친 두 REPLACE(DELETE 뒤 INSERT…SELECT·스테이징 옮기기)가 서로의 INSERT 를 교착(1213)시켜
+   * 한쪽을 롤백하는 안전이 REPEATABLE READ 의 gap 잠금에 기대기 때문이다. 서버 기본이 READ COMMITTED 로 바뀌어도 둘 다 성공해 행이 두 벌
+   * 쌓이는 일이 없도록 서버 설정이 아니라 연결에서 고정한다.
+   */
+  default boolean requiresRepeatableRead() {
+    return false;
+  }
+
+  /**
    * 읽기 전용 질의 연결의 세션 초기화 문장(WD-1513) — {@link #sessionInitSql} 처럼 단일 문장이며 RO 풀의 Hikari {@code
    * connectionInitSql} 로 쓴다. 읽기 전용 질의를 지원하는 백엔드만 재정의한다.
    *

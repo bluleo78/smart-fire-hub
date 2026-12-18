@@ -1,6 +1,6 @@
-"""Tibero 저장소 테넌트의 Python 스크립트용 조회 도우미(WD-78, 스펙 §5.2).
+"""외부 저장소(Tibero·MySQL) 테넌트의 Python 스크립트용 조회 도우미(WD-78, WD-1516, 스펙 §5.2).
 
-샌드박스에는 Tibero 드라이버가 없다. 스크립트는 이 모듈로 입력 테이블을 읽는다 — db-executor ``POST /execute/query`` 에
+샌드박스에는 Tibero·MySQL 드라이버가 없다. 스크립트는 이 모듈로 입력 테이블을 읽는다 — db-executor ``POST /execute/query`` 에
 실행 1회용 스크립트 토큰(``Authorization: Script <token>``)과 슬롯 번호를 실어 부르면, db-executor 가 실행 주체의 **슬롯 계정**으로
 문장을 실행하고 결과를 NDJSON 으로 끝까지 흘려보낸다. 볼 수 없는 테이블은 DB 권한이 거부한다.
 
@@ -10,6 +10,13 @@
     rows = genia_db.query("SELECT ID, NAME FROM ORDERS")      # 전체를 list[dict] 로
     for row in genia_db.iter_query("SELECT * FROM BIG_TABLE"):  # 한 행씩(메모리 절약)
         ...
+
+MySQL 워크스페이스에서는 이름을 백틱으로 감싸고 소문자 그대로 쓴다::
+
+    rows = genia_db.query("SELECT `id`, `name` FROM `orders`")
+
+시스템 스키마(``information_schema``·``performance_schema``·``mysql``·``sys``)와 읽기 등급 밖의 표는 db-executor 가 거부하고, 이 모듈은
+그 오류 문구만 ``QueryError`` 로 올린다(접속 정보는 이 모듈에도 샌드박스에도 없다).
 
 규칙
 - 표준 라이브러리만 쓴다(``urllib.request``, ``json``) — 샌드박스 패키지 구성에 기대지 않는다.

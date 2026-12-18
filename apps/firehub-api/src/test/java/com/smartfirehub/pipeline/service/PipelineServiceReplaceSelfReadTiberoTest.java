@@ -124,4 +124,36 @@ class PipelineServiceReplaceSelfReadTiberoTest extends IntegrationTestBase {
     assertThat(saveReplaceStep("SELECT col1 FROM " + DataSchema.qualify("wd426_tibero_in")).steps())
         .hasSize(1);
   }
+
+  /**
+   * MySQL 테넌트도 같은 이유(DELETE 뒤 INSERT…SELECT 가 비운 출력을 읽는다)로 저장에서 막는다 — 문구는 저장소 이름이 없는 중립 문구이고 Tibero
+   * 문구를 쓰지 않는다(WD-1516). backend() 만 MYSQL 로 바꾸는 방식은 위 Tibero 시험과 같다.
+   */
+  @Test
+  void mysqlTenant_saveReplaceReadingOwnOutput_400() {
+    doReturn(DataStoreBackend.MYSQL).when(pipelineDataSchema).backend();
+
+    assertThatThrownBy(
+            () ->
+                saveReplaceStep(
+                    "SELECT col1 || 'x' AS col1 FROM " + DataSchema.qualify("wd426_tibero_out")))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage(OutputSelfReference.REMOTE_STORE_MESSAGE + ": self");
+    // 사용자 DML 이 출력 자신을 고쳐도 같은 문구다.
+    assertThatThrownBy(
+            () ->
+                saveReplaceStep(
+                    "UPDATE " + DataSchema.qualify("wd426_tibero_out") + " SET col1 = 'U'"))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage(OutputSelfReference.REMOTE_STORE_MESSAGE + ": self");
+  }
+
+  /** MySQL 도 출력을 읽지 않는 REPLACE SELECT 는 그대로 저장된다. */
+  @Test
+  void mysqlTenant_replaceSelectFromAnotherTable_isSaved() {
+    doReturn(DataStoreBackend.MYSQL).when(pipelineDataSchema).backend();
+
+    assertThat(saveReplaceStep("SELECT col1 FROM " + DataSchema.qualify("wd426_tibero_in")).steps())
+        .hasSize(1);
+  }
 }

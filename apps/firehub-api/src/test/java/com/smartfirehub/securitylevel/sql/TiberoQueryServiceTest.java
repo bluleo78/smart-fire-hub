@@ -198,7 +198,7 @@ class TiberoQueryServiceTest {
         .thenThrow(new ScriptExecutionException(DbExecutorClient.CONNECT_FAILURE_MESSAGE));
 
     assertThat(service.run("SELECT A FROM GENIA_T5.T", 10).error())
-        .isEqualTo("Tibero 실행기에 연결하지 못했습니다.");
+        .isEqualTo(DbExecutorClient.CONNECT_FAILURE_MESSAGE);
   }
 
   @Test

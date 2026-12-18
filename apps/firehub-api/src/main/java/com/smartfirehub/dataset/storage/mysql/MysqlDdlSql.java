@@ -223,14 +223,6 @@ public final class MysqlDdlSql {
     return "DROP TABLE IF EXISTS " + MysqlNames.qualified(schema, table);
   }
 
-  /** 원본과 같은 구조(컬럼·색인)의 빈 테이블을 만든다. 데이터는 {@link #copyRows} 로 옮긴다. */
-  public static String createLike(String schema, String source, String target) {
-    return "CREATE TABLE "
-        + MysqlNames.qualified(schema, target)
-        + " LIKE "
-        + MysqlNames.qualified(schema, source);
-  }
-
   /**
    * 원본의 사용자 컬럼 값과 {@code created_at} 을 대상으로 복사한다(PG 의 CTAS 가 사용자 컬럼 + {@code created_at} 을 고르는 것과
    * 같다). 복제본은 새 데이터셋이므로 {@code id} 는 {@code AUTO_INCREMENT} 로 1 부터 새로 매기고, {@code import_id} 는
@@ -254,21 +246,6 @@ public final class MysqlDdlSql {
         + " FROM "
         + MysqlNames.qualified(schema, source)
         + " ORDER BY `id`";
-  }
-
-  /**
-   * 테이블 교체: 현재 테이블을 {@code old} 로, {@code temp} 를 현재 이름으로 한 문장에서 옮긴다. {@code RENAME TABLE} 은 원자적이라
-   * 중간에 이름이 비는 순간이 없다.
-   */
-  public static String swap(String schema, String table, String temp, String old) {
-    return "RENAME TABLE "
-        + MysqlNames.qualified(schema, table)
-        + " TO "
-        + MysqlNames.qualified(schema, old)
-        + ", "
-        + MysqlNames.qualified(schema, temp)
-        + " TO "
-        + MysqlNames.qualified(schema, table);
   }
 
   /**

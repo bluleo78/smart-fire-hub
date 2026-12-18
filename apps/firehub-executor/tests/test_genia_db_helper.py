@@ -254,6 +254,39 @@ def test_unauthorized_401_raises_without_token(server):
     assert ei.value.__cause__ is None and ei.value.__suppress_context__
 
 
+# db-executor MySQL 이 슬롯 조회 거부를 바꿔 주는 중립 문구(MysqlBackend.scriptError·MysqlForeignSchemaGuard.REJECTED) — 도우미는 그대로 전달만 한다.
+_MYSQL_DENIED = {
+    "slot_table_denied": "SQL 에서 참조한 테이블이 없거나 읽을 수 없습니다. 이 워크스페이스 스키마(GENIA_T5)의 테이블 이름을 확인하세요.",
+    "slot_db_denied": "접근이 거부되었습니다. 이 읽기 등급으로 읽을 수 있는 테이블인지 확인하세요.",
+    "performance_schema": "시스템 스키마나 다른 스키마는 참조할 수 없습니다. 이 워크스페이스 스키마의 테이블만 사용하세요.",
+}
+
+
+@pytest.mark.parametrize("scenario", list(_MYSQL_DENIED))
+@pytest.mark.parametrize("sql", [
+    "SELECT * FROM `performance_schema`.`global_variables`",
+    "SELECT * FROM information_schema.tables",
+    "SELECT * FROM mysql.user",
+    "SELECT * FROM sys.version",
+    "SELECT * FROM orders_of_a_higher_grade",
+])
+def test_query_error_carries_only_neutral_message_for_slot_denied_and_performance_schema(server, scenario, sql):
+    """MySQL 슬롯 권한 밖·시스템 스키마 조회는 db-executor 가 거부한다 — 도우미는 그 중립 문구만 QueryError 에 싣고 토큰·주소는 싣지 않는다(WD-1516)."""
+    message = _MYSQL_DENIED[scenario]
+    server.respond = lambda h: _ndjson(h, [_failure_line(message)])
+    with pytest.raises(genia_db.QueryError) as ei:
+        genia_db.query(sql)
+    assert str(ei.value) == message
+    # 요청은 그대로 db-executor 로 갔다 — 도우미가 문장을 걸러내거나 고쳐 쓰지 않는다(거부 주체는 db-executor 다).
+    (req,) = server.requests
+    assert req["body"]["query"] == sql
+    rendered = repr(ei.value) + str(ei.value) + repr(ei.value.__cause__)
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    assert TOKEN not in rendered and TOKEN.split(".")[-1] not in rendered
+    assert url not in rendered and "127.0.0.1" not in rendered
+    assert ei.value.__cause__ is None
+
+
 @pytest.mark.parametrize("scenario", ["failure_line", "cut", "401", "connect"])
 def test_failure_messages_never_contain_token_or_url(server, monkeypatch, scenario):
     """D3: 어떤 실패에서도 예외 메시지·체인에 토큰과 주소가 없다(실행 로그로 흘러가므로)."""

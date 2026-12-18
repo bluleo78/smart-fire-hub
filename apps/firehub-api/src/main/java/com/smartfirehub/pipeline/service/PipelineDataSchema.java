@@ -54,44 +54,43 @@ public class PipelineDataSchema {
   }
 
   /**
-   * 대화형 질의 검증기(WD-1513) — Tibero 는 {@link #validator()} 와 같은 Tibero 검증기, MySQL 은 테넌트
-   * database({@code GENIA_T{id}}, {@link MysqlNames#tenantDatabase})를 허용 스키마로 한 {@link
-   * SqlValidator#forMysqlSchema}, 그 밖은 PG {@link #validator()}. {@link #validator()} 는 파이프라인 경로용이라
-   * MySQL 에서도 예전처럼 PG 검증기다.
+   * 대화형 질의 검증기(WD-1513) — 파이프라인 경로({@link #validator()})와 같은 검증기로 위임한다. MySQL 은 WD-1516 부터 파이프라인
+   * 경로도 테넌트 database({@code GENIA_T{id}}) 의 MySQL 검증기라 두 경로가 하나로 모였다. 호출처가 이름만 바꾸지 않게 남겨 둔다.
    */
   public SqlValidator queryValidator() {
-    if (isMysql()) {
-      return SqlValidator.forMysqlSchema(queryDataSchema());
-    }
     return validator();
   }
 
   /**
-   * 대화형 질의가 실행되는 데이터 스키마 이름(WD-1513) — MySQL 은 테넌트 database({@code GENIA_T{id}}, {@link
-   * MysqlNames#tenantDatabase}), 그 밖은 {@link #current()}. {@link #queryValidator()} 의 허용 스키마와 같은
-   * 값이라 보안 게이트·사용처 대조가 검증기와 같은 이름으로 비교한다. {@link #current()} 는 파이프라인 경로용이라 MySQL 에서도 PG 스키마다.
+   * 대화형 질의가 실행되는 데이터 스키마 이름(WD-1513) — {@link #current()} 로 위임한다(MySQL 은 테넌트 database {@code
+   * GENIA_T{id}}). {@link #queryValidator()} 의 허용 스키마와 같은 값이라 보안 게이트·사용처 대조가 검증기와 같은 이름으로 비교한다.
    */
   public String queryDataSchema() {
-    if (isMysql()) {
-      return MysqlNames.tenantDatabase(TenantContext.require("MySQL 데이터 스키마 해석"));
-    }
     return current();
   }
 
   /**
-   * 파이프라인 SQL 방언으로 본 현재 테넌트의 백엔드 — Tibero 면 {@code TIBERO}, 그 밖(PG 등)은 모두 {@code POSTGRESQL}.
-   * 플레이스홀더 치환 등 방언을 받는 호출부가 {@code isTibero() ? TIBERO : POSTGRESQL} 을 저마다 쓰지 않게 한 곳에 둔다(아직 구현이 없는
-   * 백엔드도 예전처럼 PG 방언으로 간다).
+   * 파이프라인 SQL 방언으로 본 현재 테넌트의 백엔드 — 테넌트 저장소 그대로 {@code TIBERO}·{@code MYSQL}·{@code POSTGRESQL} 중
+   * 하나다. 예전에는 Tibero 가 아니면 모두 {@code POSTGRESQL} 로 접어 아직 구현이 없는 백엔드(MySQL)가 PG 방언·검증기로 조용히
+   * 폴백했다(WD-1516 에서 없앴다). 호출부는 이 값으로 방언을 고르고, 지원하지 않는 값은 명시적으로 거부해야 한다.
    */
   public DataStoreBackend backend() {
-    return isTibero() ? DataStoreBackend.TIBERO : DataStoreBackend.POSTGRESQL;
+    DataStoreBackend backend = dataStoreResolver.currentBackend();
+    if (backend == DataStoreBackend.TIBERO || backend == DataStoreBackend.MYSQL) {
+      return backend;
+    }
+    return DataStoreBackend.POSTGRESQL;
   }
 
   /**
    * 현재 테넌트의 데이터 스키마 이름. PG 는 {@link DataSchema#current()}, Tibero 는 테넌트 OWNER 계정 스키마 {@code
-   * GENIA_T{id}}({@link DataStoreAccountRole#usernameFor} 규칙)다.
+   * GENIA_T{id}}({@link DataStoreAccountRole#usernameFor} 규칙), MySQL 은 테넌트 database {@code
+   * GENIA_T{id}}({@link MysqlNames#tenantDatabase})다.
    */
   public String current() {
+    if (isMysql()) {
+      return MysqlNames.tenantDatabase(TenantContext.require("MySQL 데이터 스키마 해석"));
+    }
     if (!isTibero()) {
       return DataSchema.current();
     }
@@ -101,9 +100,13 @@ public class PipelineDataSchema {
   /**
    * 메타데이터 테이블 이름을 현재 테넌트 스키마로 한정한다. PG 는 {@link DataSchema#qualify}(예: {@code data_t5."orders"})
    * 그대로, Tibero 는 스키마·테이블 둘 다 인용한 대문자 물리 이름({@code "GENIA_T5"."ORDERS"}, {@link
-   * TiberoNames#table})이다.
+   * TiberoNames#table}), MySQL 은 백틱으로 인용한 원래 이름({@code `GENIA_T5`.`orders`}, {@link
+   * MysqlNames#qualified})이다.
    */
   public String qualify(String metadataTableName) {
+    if (isMysql()) {
+      return MysqlNames.qualified(current(), metadataTableName);
+    }
     if (!isTibero()) {
       return DataSchema.qualify(metadataTableName);
     }
@@ -112,9 +115,13 @@ public class PipelineDataSchema {
 
   /**
    * 현재 테넌트의 파이프라인 SQL 검증기. PG 는 주입된 기본 빈 그대로, Tibero 는 {@link SqlValidator#forTiberoSchema}(테넌트
-   * 스키마·대문자 접기·DUAL 예외·Tibero 가드).
+   * 스키마·대문자 접기·DUAL 예외·Tibero 가드), MySQL 은 {@link SqlValidator#forMysqlSchema}(테넌트 database·백틱
+   * 인용·MySQL 가드)다.
    */
   public SqlValidator validator() {
+    if (isMysql()) {
+      return SqlValidator.forMysqlSchema(current());
+    }
     if (!isTibero()) {
       return pgValidator;
     }

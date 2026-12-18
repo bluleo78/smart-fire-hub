@@ -589,7 +589,7 @@ class PipelineAsyncRunnerTiberoTest {
         run(sqlStep("UPDATE genia_t5.orders SET amount = 0", OUTPUT_ID, "APPEND"), false);
 
     assertThat(status).isEqualTo("FAILED");
-    assertThat(failureMessage()).isEqualTo("Tibero 실행기에 연결하지 못했습니다.");
+    assertThat(failureMessage()).isEqualTo(DbExecutorClient.CONNECT_FAILURE_MESSAGE);
     verifyNoPgExecution();
   }
 

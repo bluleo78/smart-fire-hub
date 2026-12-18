@@ -10,6 +10,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -124,6 +126,36 @@ final class MysqlCatalog {
       case "datetime" -> "TIMESTAMP";
       default -> dataType.toUpperCase(Locale.ROOT);
     };
+  }
+
+  /**
+   * 이 스키마에 실제로 있는 테이블·뷰 이름들(소문자, WD-1516). 슬롯 권한 동기화가 「표가 없어진 이름」(고아)을 가려 GRANT 대신 REVOKE 만 내는 데
+   * 쓴다.
+   *
+   * <p><b>권한 읽기는 하지 않는다.</b> OWNER 계정으로 {@code information_schema.TABLE_PRIVILEGES} 를 읽으면 슬롯 계정의 행이
+   * 보이지 않고 {@code SHOW GRANTS FOR} 도 거부된다(Testcontainers MySQL 8.4 로 확인 — {@code
+   * MysqlPythonReadGrantSyncTest#slotSelectGrants_ownerCannotSeeSlotRows}). 그래서 현재 권한을 읽어 비교하는 대신
+   * 멱등 GRANT/REVOKE 를 낸다.
+   *
+   * @param onlyTable null 이면 전부, 아니면 그 이름의 테이블만
+   */
+  static Set<String> tableNames(Connection c, String schema, String onlyTable) throws SQLException {
+    Set<String> out = new TreeSet<>();
+    String where = onlyTable == null ? "" : " AND TABLE_NAME = ?";
+    try (PreparedStatement ps =
+        c.prepareStatement(
+            "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = ?" + where)) {
+      ps.setString(1, schema);
+      if (onlyTable != null) {
+        ps.setString(2, onlyTable);
+      }
+      try (ResultSet rs = ps.executeQuery()) {
+        while (rs.next()) {
+          out.add(rs.getString(1).toLowerCase(Locale.ROOT));
+        }
+      }
+    }
+    return out;
   }
 
   /**

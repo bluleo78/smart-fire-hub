@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.smartfirehub.dbexecutor.support.MysqlLiveAccount;
+import com.smartfirehub.dbexecutor.support.MysqlTestContainer;
 import com.zaxxer.hikari.HikariDataSource;
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -46,6 +47,39 @@ class MysqlPoolLiveTest {
       }
       assertThat(owner.getPoolName()).startsWith("mysql-tenant-");
       assertThat(owner.getJdbcUrl()).doesNotContain("useCursorFetch");
+    }
+  }
+
+  /**
+   * 소유 풀 연결은 서버 기본 격리가 READ COMMITTED 로 바뀐 상황에서도 REPEATABLE READ 다 — 빈 출력에 겹친 REPLACE 의 안전(두 INSERT
+   * 가 gap 잠금으로 교착해 한쪽이 롤백)이 REPEATABLE READ 에 기대므로 서버 설정이 아니라 연결에서 고정한다. 공유 컨테이너의 전역 값은 끝에 반드시
+   * 되돌린다.
+   */
+  @Test
+  void ownerPool_pinsRepeatableReadEvenWhenServerDefaultIsReadCommitted() throws Exception {
+    try (MysqlLiveAccount acct = MysqlLiveAccount.open()) {
+      String original;
+      try (Connection dba = MysqlTestContainer.openDba()) {
+        original = scalar(dba, "SELECT @@global.transaction_isolation");
+      }
+      acct.dba("SET GLOBAL transaction_isolation = 'READ-COMMITTED'");
+      try {
+        // 전제 확인 — 서버 기본을 그대로 받는 새 연결은 READ COMMITTED 다(고정이 없으면 풀 연결도 이렇다).
+        try (Connection plain = MysqlTestContainer.openDba()) {
+          assertThat(scalar(plain, "SELECT @@session.transaction_isolation"))
+              .isEqualTo("READ-COMMITTED");
+        }
+        try (HikariDataSource owner =
+                (HikariDataSource)
+                    new HikariPoolFactory(2, StoreDescriptor::owner, PoolKind.OWNER)
+                        .apply(acct.descriptor());
+            Connection c = owner.getConnection()) {
+          assertThat(scalar(c, "SELECT @@session.transaction_isolation"))
+              .isEqualTo("REPEATABLE-READ");
+        }
+      } finally {
+        acct.dba("SET GLOBAL transaction_isolation = '" + original + "'");
+      }
     }
   }
 

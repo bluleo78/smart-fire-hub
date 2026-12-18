@@ -241,8 +241,8 @@ public class LocalPythonOutputLoader {
       dataTableRowService.insertTempBatch(stagingTable, columns, rows, null);
       return rows.size();
     } catch (RuntimeException e) {
-      // 원문(Tibero 오류 문장·내부 이름)은 로그에만 남기고 PG 경로와 같은 안내를 보인다(WD-211).
-      log.warn("Python 출력 Tibero 스테이징 적재 실패: table={}", stagingTable, e);
+      // 원문(저장소 오류 문장·내부 이름)은 로그에만 남기고 PG 경로와 같은 안내를 보인다(WD-211).
+      log.warn("Python 출력 스테이징 적재 실패: table={}", stagingTable, e);
       throw new ScriptExecutionException(PythonStepErrorMessages.loadFailed(e), e);
     }
   }

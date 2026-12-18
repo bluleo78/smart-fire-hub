@@ -10,6 +10,7 @@ import com.smartfirehub.dataset.dto.SpatialFilter;
 import com.smartfirehub.dataset.exception.InvalidTableNameException;
 import com.smartfirehub.dataset.exception.RowNotFoundException;
 import com.smartfirehub.dataset.service.DataTableRowService.UpsertResult;
+import com.smartfirehub.dataset.service.DataTableService;
 import com.smartfirehub.dataset.storage.DataStoreFeatureUnsupportedException;
 import com.smartfirehub.global.tenant.TenantContext;
 import java.math.BigDecimal;
@@ -766,21 +767,35 @@ class MysqlDataRowStoreIntegrationTest extends MysqlTenantIntegrationTestBase {
     assertThat(result).isEqualTo(new UpsertResult(0, 5));
   }
 
+  /**
+   * WD-1516 으로 뒤집은 시험 — 예전에는 {@code createTempTable} 이 원본 모양 {@code rtmp_…} 를 돌려줘 일반 삽입으로 썼다. 이제는
+   * 사용자 컬럼 + {@code _seq} 의 {@code stg_…} 스테이징이라 스테이징 전용 삽입을 하고, {@code id} 는 없다. 실제 테이블 이름과 옛
+   * {@code rtmp_…} 모양은 거부한다.
+   */
   @Test
-  void REPLACE_임시_테이블_rtmp_에는_일반_삽입으로_쓰고_실제_테이블_이름은_거부한다() {
+  void REPLACE_임시_테이블_stg_에는_스테이징_삽입으로_쓰고_실제_테이블과_rtmp_이름은_거부한다() {
     String t = table(col("name", "TEXT"), col("qty", "INTEGER"));
     List<String> cols = List.of("name", "qty");
     String temp = tableStore.createTempTable(t);
     try {
+      assertThat(MysqlNames.isStagingName(temp)).isTrue();
       rowStore.insertTempBatch(
           temp, cols, List.of(row("name", "a", "qty", 1), row("name", "b", "qty", 2)), Map.of());
 
       assertThat(env.dbaQuery("SELECT COUNT(*) FROM " + env.qualified(temp))).containsExactly("2");
-      // 원본 모양이라 id 가 매겨진다 — 일반 삽입 경로로 썼다는 증거.
-      assertThat(env.dbaQuery("SELECT MIN(id) FROM " + env.qualified(temp))).doesNotContainNull();
+      // 스테이징 모양이라 id 컬럼이 없고 입력 순번 _seq 가 매겨진다 — 스테이징 전용 삽입 경로로 썼다는 증거.
+      assertThat(env.dbaQuery("SELECT MIN(`_seq`) FROM " + env.qualified(temp)))
+          .doesNotContainNull();
+      assertThat(env.columnTypes(temp)).doesNotContainKey("id");
       assertThatThrownBy(
               () ->
                   rowStore.insertTempBatch(t, cols, List.of(row("name", "c", "qty", 3)), Map.of()))
+          .isInstanceOf(InvalidTableNameException.class);
+      String rtmp = DataTableService.newTempTableName(t);
+      assertThatThrownBy(
+              () ->
+                  rowStore.insertTempBatch(
+                      rtmp, cols, List.of(row("name", "d", "qty", 4)), Map.of()))
           .isInstanceOf(InvalidTableNameException.class);
       assertThat(env.dbaQuery("SELECT COUNT(*) FROM " + env.qualified(t))).containsExactly("0");
     } finally {

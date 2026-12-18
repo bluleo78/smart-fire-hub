@@ -20,7 +20,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * PYTHON 읽기 슬롯 GRANT 동기화의 <b>백엔드 분기 파사드</b>(WD-78). 호출부(러너·등급 이벤트 리스너·야간 스케줄러)는 이 클래스만 부르고, 현재 테넌트의
- * 저장소 백엔드에 따라 PG({@link PythonReadGrantSync} 그대로)나 Tibero({@link TiberoPythonReadGrantSync})로 보낸다.
+ * 저장소 백엔드에 따라 PG({@link PythonReadGrantSync} 그대로)·Tibero({@link
+ * TiberoPythonReadGrantSync})·MySQL({@link MysqlPythonReadGrantSync})로 보낸다.
  *
  * <p><b>PG 동작 불변.</b> PG 테넌트(와 테넌트 컨텍스트가 없는 호출)는 예전과 똑같이 {@link PythonReadGrantSync} 의 같은 메서드를 한 번
  * 부른다 — 컨텍스트가 없을 때의 예외·로그도 PG 구현이 그대로 낸다. 백엔드는 {@link DataStoreResolver#backendFor} 로 정한다(테넌트별 캐시).
@@ -32,6 +33,7 @@ public class PythonReadGrants {
   private final DataStoreResolver resolver;
   private final PythonReadGrantSync pg;
   private final TiberoPythonReadGrantSync tibero;
+  private final MysqlPythonReadGrantSync mysql;
 
   /**
    * 커밋 직전 작업(좁히기·토큰 무효화)을 감싸는 savepoint 템플릿(WD-624). 그 안의 예외는 savepoint 까지만 되돌려 바깥(게시자) 트랜잭션을 살린다 —
@@ -45,10 +47,12 @@ public class PythonReadGrants {
       DataStoreResolver resolver,
       PythonReadGrantSync pg,
       TiberoPythonReadGrantSync tibero,
+      MysqlPythonReadGrantSync mysql,
       PlatformTransactionManager txManager) {
     this.resolver = resolver;
     this.pg = pg;
     this.tibero = tibero;
+    this.mysql = mysql;
     TransactionTemplate nested = new TransactionTemplate(txManager);
     nested.setPropagationBehavior(TransactionDefinition.PROPAGATION_NESTED);
     this.savepoint = nested;
@@ -56,10 +60,14 @@ public class PythonReadGrants {
 
   /** 단위 테스트용 — savepoint 없이 백엔드를 바로 부른다. */
   PythonReadGrants(
-      DataStoreResolver resolver, PythonReadGrantSync pg, TiberoPythonReadGrantSync tibero) {
+      DataStoreResolver resolver,
+      PythonReadGrantSync pg,
+      TiberoPythonReadGrantSync tibero,
+      MysqlPythonReadGrantSync mysql) {
     this.resolver = resolver;
     this.pg = pg;
     this.tibero = tibero;
+    this.mysql = mysql;
     this.savepoint = null;
   }
 
@@ -86,12 +94,25 @@ public class PythonReadGrants {
   /**
    * 현재 테넌트의 백엔드 구현. 컨텍스트가 없으면 PG — PG 구현이 예전 그대로 처리(예외·로그)하게 한다. 백엔드 조회 실패는 그대로 던진다(호출부마다
    * fail-closed·로그만 중 하나로 처리한다).
+   *
+   * <p><b>모르는 백엔드는 예외다(fail-closed).</b> 조회 결과가 없거나(null) 아직 이 분기에 없는 값이면 PG 로 보내지 않고 {@link
+   * IllegalStateException} 을 던진다 — MySQL·Tibero 테넌트가 PG 슬롯 롤 경로로 잘못 가면 안 된다. {@code switch} 에
+   * {@code default} 를 두지 않아 새 백엔드가 늘면 컴파일이 먼저 깨진다.
    */
   private PythonReadGrantBackend delegate() {
     Long tenantId = TenantContext.get();
-    return tenantId != null && resolver.backendFor(tenantId) == DataStoreBackend.TIBERO
-        ? tibero
-        : pg;
+    if (tenantId == null) {
+      return pg;
+    }
+    DataStoreBackend backend = resolver.backendFor(tenantId);
+    if (backend == null) {
+      throw new IllegalStateException("저장소 백엔드를 알 수 없어 슬롯 권한 동기화를 고를 수 없다: tenant=" + tenantId);
+    }
+    return switch (backend) {
+      case TIBERO -> tibero;
+      case MYSQL -> mysql;
+      case POSTGRESQL -> pg;
+    };
   }
 
   /** PYTHON 실행 직전 준비 — 실행 슬롯 번호(1~10). 실패는 {@link PythonReadAccessException}. */
@@ -245,7 +266,7 @@ public class PythonReadGrants {
     backend.syncTableAfterCommit(tableName);
   }
 
-  /** 실행 중 등급 정의 변경으로 슬롯 세션이 끊겼는가 — 러너의 실패 문구용. Tibero 는 세션을 끊지 않으므로(문장 단위 권한 확인) 항상 false. */
+  /** 실행 중 등급 정의 변경으로 슬롯 세션이 끊겼는가 — 러너의 실패 문구용. Tibero·MySQL 은 세션을 끊지 않으므로(문장 단위 권한 확인) 항상 false. */
   public boolean slotSessionsTerminatedSince(long tenantId, long sinceMillis) {
     DataStoreBackend backend;
     try {
@@ -256,7 +277,7 @@ public class PythonReadGrants {
       log.warn("슬롯 세션 끊김 판정 생략(백엔드 조회 실패): tenantId={}", tenantId, e);
       return false;
     }
-    if (backend == DataStoreBackend.TIBERO) {
+    if (backend == DataStoreBackend.TIBERO || backend == DataStoreBackend.MYSQL) {
       return false;
     }
     return pg.slotSessionsTerminatedSince(tenantId, sinceMillis);

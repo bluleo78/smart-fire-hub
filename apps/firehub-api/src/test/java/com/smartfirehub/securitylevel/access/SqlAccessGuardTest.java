@@ -840,15 +840,19 @@ class SqlAccessGuardTest extends IntegrationTestBase {
   }
 
   @Test
-  void mysql_pipelineModes_keepPgRules() {
+  void mysql_pipelineModes_useMysqlRules() {
     String db = asMysqlTenant();
     Clearance c = userAt("민감");
-    // 파이프라인 경로는 이번 범위 밖(WD-1515·1516) — PG 데이터 스키마로 판정하는 예전 규칙 그대로다.
+    // 파이프라인 경로도 MySQL 규칙(WD-1516) — 테넌트 database(GENIA_T{id}) 한정 이름·미한정 이름으로 판정하고,
+    // 예전 PG 데이터 스키마(data_t{id}) 한정은 다른 스키마로 거부한다. 판정이 본 스키마와 실행되는 스키마가 같아야 한다.
     for (SqlAccessMode mode : List.of(SqlAccessMode.PIPELINE_SAVE, SqlAccessMode.PIPELINE_RUN)) {
-      assertThat(allowed(c, "SELECT * FROM " + DataSchema.current() + "." + high, mode))
+      assertThat(allowed(c, "SELECT * FROM `" + db + "`.`" + high + "`", mode))
           .as(mode.name())
           .isTrue();
-      assertThat(guard.checkSql(c, "SELECT * FROM " + db + "." + high, mode).code())
+      assertThat(allowed(c, "SELECT * FROM " + high, mode)).as(mode.name()).isTrue();
+      assertThat(allowed(c, "SELECT * FROM " + hidden, mode)).as(mode.name()).isFalse();
+      assertThat(
+              guard.checkSql(c, "SELECT * FROM " + DataSchema.current() + "." + high, mode).code())
           .as(mode.name())
           .isEqualTo("DATASET_SQL_ACCESS_DENIED");
     }

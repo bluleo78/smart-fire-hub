@@ -16,7 +16,7 @@ import psycopg2
 from jsonpath_ng import jsonpath as jp
 from jsonpath_ng.ext import parse as jsonpath_parse
 from jsonpath_ng.ext.filter import Filter as JsonPathFilter
-from app.db.backends.remote import RemoteLoadBackend, RemoteLoadError, require_staging_table
+from app.db.backends.remote import RemoteLoadBackend, RemoteLoadError, require_staging_for_backend
 from app.schemas.requests import ApiCallExecuteRequest, FieldMapping
 from app.schemas.responses import ApiCallExecuteResponse
 from app.services import api_call_errors as errors
@@ -85,10 +85,12 @@ def execute_api_call(request: ApiCallExecuteRequest, conn) -> ApiCallExecuteResp
         )
 
 
-def execute_api_call_remote(request: ApiCallExecuteRequest, loader: RemoteLoadBackend) -> ApiCallExecuteResponse:
-    """Tibero 테넌트 경로 — PG 커넥션 없이 페이지마다 db-executor 로 원격 적재한다(WD-77 Task 6).
+def execute_api_call_remote(
+    request: ApiCallExecuteRequest, loader: RemoteLoadBackend, *, backend: str
+) -> ApiCallExecuteResponse:
+    """외부 저장소(Tibero·MySQL) 테넌트 경로 — PG 커넥션 없이 페이지마다 db-executor 로 원격 적재한다(WD-77 Task 6).
 
-    ``request.output_table`` 은 api 가 만든 **스테이징**(``STG_<24HEX>``)이다. 페이지를 같은 스테이징에 여러 번 load 하되 어느
+    ``request.output_table`` 은 api 가 만든 **스테이징**(Tibero ``STG_<24HEX>``, MySQL ``stg_<24hex>``)이다. ``backend`` 가 이름 규칙을 정한다(기본값 없음 — 한 규칙으로 뭉치면 서로 통과한다). 페이지를 같은 스테이징에 여러 번 load 하되 어느
     호출이든 실패하면 즉시 중단하고 ``success=False`` 로 끝낸다. 출력 테이블 반영은 api 의 옮기기(한 Tibero 트랜잭션)가 하므로
     여기서 중단돼도 부분 행이 출력에 남지 않는다 — 실패 시 스테이징 정리도 api 몫이다. 값 변환은 ``loader`` 가 보내기 전에 한다.
     """
@@ -104,7 +106,7 @@ def execute_api_call_remote(request: ApiCallExecuteRequest, loader: RemoteLoadBa
     auth = _resolve_auth(request.auth)
     try:
         # 스테이징 이름 검증 — 라우터가 이미 거르지만, 이 함수를 직접 부르는 경로도 같은 규칙을 지키게 한다(적재기도 다시 검증한다).
-        require_staging_table(request.output_table)
+        require_staging_for_backend(backend, request.output_table)
         total_rows, total_pages, log_lines = _fetch_and_write_pages(request, write_remote, start_time, auth)
         return _success_response(request, total_rows, total_pages, log_lines, start_time, auth)
 

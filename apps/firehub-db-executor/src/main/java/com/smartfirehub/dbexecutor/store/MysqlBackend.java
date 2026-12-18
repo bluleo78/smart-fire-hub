@@ -6,12 +6,14 @@ import com.smartfirehub.dbexecutor.sql.LoadValues;
 import com.smartfirehub.dbexecutor.sql.MysqlSqlGuard;
 import com.smartfirehub.dbexecutor.sql.MysqlSqlLexer;
 import com.smartfirehub.dbexecutor.sql.MysqlValueReader;
+import com.smartfirehub.dbexecutor.sql.PreStatementRule;
 import com.smartfirehub.dbexecutor.sql.ValueConverter;
 import com.smartfirehub.dbexecutor.web.dto.DbError;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.List;
+import java.util.Optional;
 import java.util.regex.Pattern;
 
 /**
@@ -96,6 +98,12 @@ public final class MysqlBackend implements StoreBackend {
    * 풀 종류별 URL. 읽기 전용·슬롯 풀(스트리밍 읽기)에는 {@code useCursorFetch=true} 를 붙인다 — Connector/J 는 이 옵션이 없으면
    * {@code setFetchSize} 를 무시하고 결과 전체를 메모리에 버퍼링하므로, 켜야 서버 커서로 {@code fetchSize} 행씩 가져온다(Ruling 9).
    * 소유 풀은 적재·DML 이라 붙이지 않는다.
+   *
+   * <p>대신 소유 풀에는 {@code rewriteBatchedStatements=true} 를 붙인다(WD-1516) — 적재의 {@code
+   * addBatch/executeBatch} 를 드라이버가 다중 행 INSERT 로 다시 써 행마다 왕복하지 않게 한다. 적재는 행 수를 <b>보낸 수</b>로
+   * 세므로({@code LoadRunner}) 드라이버가 행별 결과로 {@code SUCCESS_NO_INFO} 를 돌려줘도 {@code rows_loaded == sent}
+   * 확인이 깨지지 않고, 다중 행 INSERT 는 {@code _seq AUTO_INCREMENT} 순서를 보낸 순서대로 지킨다. 읽기·슬롯 풀은 그대로다(읽기만 하므로 필요
+   * 없다).
    */
   @Override
   public String jdbcUrl(StoreDescriptor d, PoolKind kind) {
@@ -109,7 +117,7 @@ public final class MysqlBackend implements StoreBackend {
         + CONNECT_TIMEOUT_MILLIS
         + "&"
         + SECURITY_OPTIONS
-        + (kind == PoolKind.OWNER ? "" : "&useCursorFetch=true");
+        + (kind == PoolKind.OWNER ? "&rewriteBatchedStatements=true" : "&useCursorFetch=true");
   }
 
   @Override
@@ -134,6 +142,15 @@ public final class MysqlBackend implements StoreBackend {
   @Override
   public boolean readOnlyPool(PoolKind kind) {
     return kind == PoolKind.READ_ONLY;
+  }
+
+  /**
+   * 소유 풀(적재·DELETE+INSERT…SELECT)만 REPEATABLE READ 로 고정한다. 세션 초기화 문장이 아니라 JDBC 격리 설정으로 고정하는 이유: 초기화
+   * 문장은 api 와 글자까지 같아야 해({@code MysqlSessionParityTest}) 한쪽만 바꿀 수 없다. 읽기·슬롯 풀은 읽기만 하므로 건드리지 않는다.
+   */
+  @Override
+  public boolean pinRepeatableRead(PoolKind kind) {
+    return kind == PoolKind.OWNER;
   }
 
   @Override
@@ -186,10 +203,24 @@ public final class MysqlBackend implements StoreBackend {
     MysqlForeignSchemaGuard.require(sql, schema);
   }
 
-  /** MySQL 은 선행 문장을 받지 않는다 — 파이프라인 SQL 모양은 WD-1516 이 정하고, {@code LOCK TABLES} 는 암묵 커밋이라 쓸 수 없다. */
+  /**
+   * MySQL 은 REPLACE 의 선행 DELETE 하나만 받는다(WD-1516, WD-1515 의 「전부 거부」를 뒤집음) — 받는 모양은 {@link
+   * #preStatementLock} 이 가른다. {@code LOCK TABLES} 는 암묵 커밋이라 잠금 문장은 쓰지 않는다.
+   */
   @Override
   public boolean supportsPreStatements() {
-    return false;
+    return true;
+  }
+
+  /**
+   * 선행 문장은 {@code DELETE FROM `<자기 스키마>`.`<출력 테이블>`} 한 모양만 받고 잠금 문장은 없다. 같은 출력에 겹치는 REPLACE 는
+   * DELETE 의 InnoDB 잠금이 막는다 — 출력에 행이 있으면 뒤 DELETE 가 앞 트랜잭션의 커밋을 기다리고, 비어 있으면 교착(1213)으로 한쪽이
+   * 롤백된다(출력은 온전하다).
+   */
+  @Override
+  public Optional<String> preStatementLock(String pre, String schema) {
+    PreStatementRule.mysqlDeleteAll(pre, schema);
+    return Optional.empty();
   }
 
   /** 파생 테이블에는 별칭이 필수다(없으면 오류 1248). */
@@ -247,17 +278,42 @@ public final class MysqlBackend implements StoreBackend {
   /** 테이블 권한 없음. */
   static final int ER_TABLEACCESS_DENIED = 1142;
 
+  /** 열 권한 없음 — 열 단위로만 권한을 준 표에서 권한 밖 열을 읽을 때. */
+  static final int ER_COLUMNACCESS_DENIED = 1143;
+
   /** 테이블 없음. */
   static final int ER_NO_SUCH_TABLE = 1146;
 
+  /** 저장 루틴(함수) 실행 권한 없음 — 원문에 루틴 이름과 계정 이름이 들어 있다. */
+  static final int ER_PROCACCESS_DENIED = 1370;
+
+  /** 잠금 대기 시간 초과(롤백이라 출력은 그대로). */
+  static final int ER_LOCK_WAIT_TIMEOUT = 1205;
+
+  /** 교착 — 한쪽 트랜잭션이 롤백된다(출력은 그대로). */
+  static final int ER_LOCK_DEADLOCK = 1213;
+
   /**
-   * 슬롯 조회 오류의 문구와 {@code db_error}. 테이블 없음(1146)과 테이블 권한 없음(1142)은 <b>같은 문구·같은 db_error</b> 이고 드라이버
-   * 원문도 붙이지 않는다 — 코드·원문이 둘이 다르므로(「doesn't exist」 대 「command denied」) 붙이면 다른 테넌트에 그 표가 있는지가 드러난다. 접근
-   * 거부(1044)는 따로 안내하며 원문의 계정 이름·database 이름도 싣지 않는다. 그 밖의 코드는 원문 그대로다.
+   * 같은 출력에 다른 실행이 쓰는 중일 때의 안내 문구(1205·1213) — api {@code MysqlPipelineSql} 쪽과 글자까지 같아야 한다. 겹친
+   * REPLACE 가 부딪친 잠금 오류는 사용자에게 「잠시 뒤 다시 실행」하면 된다는 것만 알리면 되고 드라이버 원문은 필요 없다.
+   */
+  public static final String OUTPUT_BUSY = "같은 출력에 다른 실행이 쓰는 중입니다 — 잠시 뒤 다시 실행하세요";
+
+  /** 사용자 SQL 이 쓴 함수를 실행할 권한이 없을 때(1370)의 문구 — 루틴 이름·계정 이름을 싣지 않는다. */
+  static final String FUNCTION_DENIED = "SQL 에서 쓴 함수를 실행할 수 없습니다";
+
+  /**
+   * 슬롯 조회 오류의 문구와 {@code db_error}. 테이블 없음(1146)·테이블 권한 없음(1142)·열 권한 없음(1143)은 <b>같은 문구·같은
+   * db_error</b> 이고 드라이버 원문도 붙이지 않는다 — 코드·원문이 서로 다르므로(「doesn't exist」 대 「command denied」) 붙이면 다른
+   * 테넌트에 그 표(또는 열)가 있는지가 드러난다. 접근 거부(1044)는 따로 안내하며 원문의 계정 이름·database 이름도 싣지 않는다. 함수 실행 권한
+   * 없음(1370)은 루틴·계정 이름이 든 원문 대신 고정 문구로, 잠금 오류(1205·1213)는 {@link #OUTPUT_BUSY} 로 바꾼다. 그 밖의 코드는 원문
+   * 그대로다.
    */
   @Override
   public ScriptError scriptError(DbError error, String rawMessage, String ownerSchema) {
-    if (error.code() == ER_NO_SUCH_TABLE || error.code() == ER_TABLEACCESS_DENIED) {
+    if (error.code() == ER_NO_SUCH_TABLE
+        || error.code() == ER_TABLEACCESS_DENIED
+        || error.code() == ER_COLUMNACCESS_DENIED) {
       String text =
           "SQL 에서 참조한 테이블이 없거나 읽을 수 없습니다. 이 워크스페이스 스키마(" + ownerSchema + ")의 테이블 이름을 확인하세요.";
       return new ScriptError(text, new DbError(ER_NO_SUCH_TABLE, "42S02", text));
@@ -266,8 +322,37 @@ public final class MysqlBackend implements StoreBackend {
       String text = "접근이 거부되었습니다. 이 읽기 등급으로 읽을 수 있는 테이블인지 확인하세요.";
       return new ScriptError(text, new DbError(ER_DBACCESS_DENIED, "42000", text));
     }
+    if (error.code() == ER_PROCACCESS_DENIED
+        || error.code() == ER_LOCK_WAIT_TIMEOUT
+        || error.code() == ER_LOCK_DEADLOCK) {
+      return sqlStepError(error, rawMessage);
+    }
     return new ScriptError(rawMessage == null ? "" : rawMessage, error);
   }
+
+  /**
+   * /execute/sql 의 DB 오류 — 겹친 REPLACE 가 부딪친 잠금 오류(1205·1213)만 {@link #OUTPUT_BUSY} 로 바꾼다. {@code
+   * db_error} 는 코드·상태를 유지하고 문구만 같은 안내로 바꾼다(api 가 코드로 판정하고, 원문은 필요 없다). 권한 거부(1142·1143·1370)는 원문에
+   * 소유 계정 이름·루틴 이름이 들어 있어 중립 문구로 바꾼다(api 는 이 문구를 그대로 사용자에게 보인다). 그 밖의 오류는 원문 그대로다.
+   */
+  @Override
+  public ScriptError sqlStepError(DbError error, String rawMessage) {
+    if (error.code() == ER_LOCK_WAIT_TIMEOUT || error.code() == ER_LOCK_DEADLOCK) {
+      return new ScriptError(OUTPUT_BUSY, new DbError(error.code(), error.sqlState(), OUTPUT_BUSY));
+    }
+    if (error.code() == ER_PROCACCESS_DENIED) {
+      return new ScriptError(
+          FUNCTION_DENIED, new DbError(error.code(), error.sqlState(), FUNCTION_DENIED));
+    }
+    if (error.code() == ER_TABLEACCESS_DENIED || error.code() == ER_COLUMNACCESS_DENIED) {
+      return new ScriptError(
+          ACCESS_DENIED, new DbError(error.code(), error.sqlState(), ACCESS_DENIED));
+    }
+    return new ScriptError(rawMessage, error);
+  }
+
+  /** 파이프라인 SQL 이 권한 밖 테이블·열을 쓸 때(1142·1143)의 문구 — 계정 이름·다른 스키마 이름을 싣지 않는다. */
+  static final String ACCESS_DENIED = "SQL 에서 참조한 테이블이나 열에 접근할 수 없습니다. 이 워크스페이스의 테이블만 쓸 수 있습니다";
 
   /** 1044(접근 거부)는 로그인 실패가 아니다 — 비밀번호가 맞아 접속했고 권한만 없는 것이라 기술자 캐시를 지우지 않는다(Ruling 10). */
   @Override

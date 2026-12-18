@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, it, expect } from 'vitest';
 import { MYSQL_SQL_GUIDE } from './mysql-sql-guide.js';
 import { findMysqlPgSyntax, hasMysqlCoreRules } from './mysql-prompt-lint.fixture.js';
@@ -93,6 +95,33 @@ describe('MYSQL_SQL_GUIDE (WD-1513)', () => {
 
   it('Tibero 규칙이 섞이지 않는다', () => {
     expect(MYSQL_SQL_GUIDE).not.toMatch(/Tibero|genia_t|TRUNC\(|NVL\(/);
+  });
+
+  // api 의 파이프라인 검증기 시험(SqlValidatorMysqlPipelineVectorsTest)과 같은 벡터 파일을 읽는다(WD-1516).
+  // 벡터의 sql 은 검증기에 넣을 완결 SELECT 라 지침의 예시 조각(snippet)을 담는다 — 그 조각이 지침 문자열에 그대로 있어야
+  // 「지침이 가르치는 예시 = 검증기가 받는 SQL」 이 맞물린다. 지침 예시를 고치면 벡터도 같이 고쳐야 한다.
+  it('accept 벡터 중 source=mysql-sql-guide 인 예시 조각이 지침 문자열에 그대로 있다', () => {
+    // 패키지가 ESM("type": "module") 이라 __dirname 대신 import.meta.url 로 푼다
+    const vectors: { sql: string; expect: string; source: string; snippet?: string }[] = JSON.parse(
+      readFileSync(
+        fileURLToPath(
+          new URL('../../../firehub-api/src/test/resources/fixtures/mysql-pipeline-sql-vectors.json', import.meta.url),
+        ),
+        'utf8',
+      ),
+    );
+    const fromGuide = vectors.filter((v) => v.expect === 'accept' && v.source === 'mysql-sql-guide');
+    expect(fromGuide.length).toBeGreaterThanOrEqual(10);
+    for (const v of fromGuide) {
+      expect(v.snippet, `snippet 이 있어야 한다: ${v.sql}`).toBeTruthy();
+      expect(v.sql).toContain(v.snippet!);
+      expect(MYSQL_SQL_GUIDE, v.snippet).toContain(v.snippet!);
+    }
+  });
+
+  it('reject 벡터 중 PG 식 형변환(::)·큰따옴표 예시는 지침이 쓰지 말라고 가르친다', () => {
+    expect(MYSQL_SQL_GUIDE).toMatch(/`::` 형변환은 쓰지 않는다/);
+    expect(MYSQL_SQL_GUIDE).toMatch(/큰따옴표\(`"`\)는 SQL 어디에도 쓰지 않는다/);
   });
 });
 

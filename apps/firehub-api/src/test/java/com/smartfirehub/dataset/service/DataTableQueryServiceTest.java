@@ -962,11 +962,11 @@ class DataTableQueryServiceTest extends IntegrationTestBase {
     TiberoSetup t = tiberoSetup();
     String sql = "SELECT * FROM genia_t5.orders";
     when(t.dbExecutorClient().executeQuery(sql, 100))
-        .thenThrow(new ScriptExecutionException("Tibero 실행기에 연결하지 못했습니다."));
+        .thenThrow(new ScriptExecutionException(DbExecutorClient.CONNECT_FAILURE_MESSAGE));
 
     SqlQueryResponse r = t.service().executeQuery(NormalizedSql.of(sql), 100);
 
-    assertThat(r.error()).isEqualTo("Tibero 실행기에 연결하지 못했습니다.");
+    assertThat(r.error()).isEqualTo(DbExecutorClient.CONNECT_FAILURE_MESSAGE);
     assertThat(r.rows()).isEmpty();
     verifyNoInteractions(t.pg());
   }

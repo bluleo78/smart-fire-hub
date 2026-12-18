@@ -42,7 +42,7 @@ class PythonScriptExecutorTiberoEnvTest {
 
   @Test
   void tiberoEnvironment_hasOnlyHelperSettings_noPgUrl() {
-    Map<String, String> env = executor.buildTiberoEnvironment(TOKEN);
+    Map<String, String> env = executor.buildRemoteStoreEnvironment(TOKEN);
 
     assertThat(env).containsEntry("GENIA_DB_URL", DBX).containsEntry("GENIA_DB_TOKEN", TOKEN);
     assertThat(env).doesNotContainKeys("DB_URL", "DB_SCHEMA");
@@ -57,7 +57,7 @@ class PythonScriptExecutorTiberoEnvTest {
   @Test
   void missingHelperDir_failsBeforeLaunch() {
     ReflectionTestUtils.setField(executor, "pythonHelperDir", " ");
-    assertThatThrownBy(() -> executor.runTibero("print(1)", TOKEN))
+    assertThatThrownBy(() -> executor.runRemoteStore("print(1)", TOKEN))
         .isInstanceOf(ScriptExecutionException.class)
         // 코드리뷰 3: 스텝 오류(사용자 화면)에는 설정 키 이름을 싣지 않는다 — 자세한 사유는 서버 WARN 로그에만 남긴다.
         .hasMessage(PythonScriptExecutor.TIBERO_SETUP_MISSING)
@@ -68,7 +68,7 @@ class PythonScriptExecutorTiberoEnvTest {
   @Test
   void missingDbExecutorUrl_failsBeforeLaunch() {
     ReflectionTestUtils.setField(executor, "dbExecutorBaseUrl", "");
-    assertThatThrownBy(() -> executor.runTibero("print(1)", TOKEN))
+    assertThatThrownBy(() -> executor.runRemoteStore("print(1)", TOKEN))
         .isInstanceOf(ScriptExecutionException.class)
         .hasMessage(PythonScriptExecutor.TIBERO_SETUP_MISSING)
         .hasMessageNotContaining("app.db-executor")
@@ -77,7 +77,7 @@ class PythonScriptExecutorTiberoEnvTest {
 
   @Test
   void missingToken_failsBeforeLaunch() {
-    assertThatThrownBy(() -> executor.runTibero("print(1)", " "))
+    assertThatThrownBy(() -> executor.runRemoteStore("print(1)", " "))
         .isInstanceOf(ScriptExecutionException.class)
         .hasMessageContaining("스크립트 토큰");
   }
@@ -85,9 +85,9 @@ class PythonScriptExecutorTiberoEnvTest {
   /** 실제 자식 프로세스: 도우미를 import 할 수 있고 PG 접속 정보는 없다. 토큰을 찍어도 결과에는 가려진다. */
   @Test
   @EnabledOnOs({OS.LINUX, OS.MAC})
-  void runTibero_childCanImportHelper_hasNoPgEnv_andTokenIsRedacted() {
+  void runRemoteStore_childCanImportHelper_hasNoPgEnv_andTokenIsRedacted() {
     PythonScriptExecutor.RunResult result =
-        executor.runTibero(
+        executor.runRemoteStore(
             "import os, sys, genia_db\n"
                 + "print(os.environ.get('DB_URL'), os.environ.get('DB_SCHEMA'), os.environ['GENIA_DB_URL'])\n"
                 + "print(os.environ['GENIA_DB_TOKEN'], file=sys.stderr)\n"

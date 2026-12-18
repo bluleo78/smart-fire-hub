@@ -4,6 +4,7 @@ import com.smartfirehub.apiconnection.dto.ApiConnectionResponse;
 import com.smartfirehub.apiconnection.exception.ApiConnectionNotFoundException;
 import com.smartfirehub.apiconnection.service.ApiConnectionService;
 import com.smartfirehub.dataset.dto.DatasetColumnResponse;
+import com.smartfirehub.dataset.dto.DatasetResponse;
 import com.smartfirehub.dataset.exception.DuplicateDatasetNameException;
 import com.smartfirehub.dataset.repository.DatasetColumnRepository;
 import com.smartfirehub.dataset.repository.DatasetRepository;
@@ -13,6 +14,7 @@ import com.smartfirehub.dataset.service.DataTableService;
 import com.smartfirehub.dataset.service.DatasetDataWriteLock;
 import com.smartfirehub.dataset.service.DatasetService;
 import com.smartfirehub.dataset.storage.DataStoreBackend;
+import com.smartfirehub.dataset.storage.DataStoreFeatureUnsupportedException;
 import com.smartfirehub.dataset.storage.DataTableNames;
 import com.smartfirehub.global.json.JsonConversions;
 import com.smartfirehub.global.security.PermissionChecker;
@@ -40,6 +42,8 @@ import com.smartfirehub.pipeline.service.step.PgStepDialect;
 import com.smartfirehub.pipeline.service.step.SqlOutputColumns;
 import com.smartfirehub.pipeline.service.step.SqlStepRun;
 import com.smartfirehub.pipeline.service.step.StepDialect;
+import com.smartfirehub.pipeline.service.step.MySqlStepDialect;
+import com.smartfirehub.pipeline.service.step.RemoteStoreStepDialect;
 import com.smartfirehub.pipeline.service.step.TiberoStepDialect;
 import com.smartfirehub.pipeline.service.validator.PythonScriptValidator;
 import com.smartfirehub.pipeline.service.validator.SqlValidator;
@@ -583,8 +587,8 @@ public class PipelineAsyncRunner {
       executionRepository.updateStepExecution(
           stepExecId, "RUNNING", null, null, null, stepStartedAt, null);
 
-      // Tibero 저장소 테넌트 판정(WD-77, 스펙 §5.1) — 이 스텝에서 한 번만 묻는다(테넌트 백엔드는 생성 후 불변이다). 모든 스텝 종류가
-      // Tibero 에서 열렸다(Python 은 WD-78) — 종류별 분기가 이 값으로 Tibero 경로(db-executor·스테이징·조회 도우미)를 고른다.
+      // 테넌트 저장소 백엔드 판정(WD-77, 스펙 §5.1) — 이 스텝에서 한 번만 묻는다(테넌트 백엔드는 생성 후 불변이다). 모든 스텝 종류가
+      // 원격 저장소(Tibero·MySQL)에서 열렸다 — 종류별 분기가 이 값으로 고른 방언을 거쳐 원격 경로(db-executor·스테이징·조회 도우미)를 고른다.
       DataStoreBackend backend = pipelineDataSchema.backend();
       // 백엔드별로 갈리는 분기(후보 시각·비우기 문장·행 트리거·스크립트 토큰·스테이징 판정·로컬 Python·Tibero SQL 실행 본체·PG 래핑 SQL
       // 조립/실패 번역)는 방언이 맡는다(WD-231). PG 싱크(탐침·실행) 호출만 보안 불변식(SqlGateArchitectureTest) 때문에 이 메서드에 남아,
@@ -764,7 +768,7 @@ public class PipelineAsyncRunner {
           selfReference =
               OutputSelfReference.plan(
                   isSelect,
-                  dialect instanceof TiberoStepDialect,
+                  backend,
                   sqlAccess,
                   () -> pipelineDataSchema.validator().isUpdateOrDelete(judgedSql),
                   clearTarget);
@@ -773,7 +777,8 @@ public class PipelineAsyncRunner {
           }
         }
         // 자기 출력 다시 채우기 — 비우기는 본 문장 안(PgStepDialect.wrapSelect),
-        // 선행 문장은 OutputClearStatement#lockOnly 다(PG 전용 — Tibero 는 위에서 거부된다).
+        // 선행 문장은 OutputClearStatement#lockOnly 다(PG 전용 — 원격 저장소(Tibero·MySQL)의 자기 출력 읽기 REPLACE 는
+        // 위에서 거부된다).
         boolean reloadFromOwnOutput =
             selfReference == OutputSelfReference.Plan.RELOAD_FROM_OWN_OUTPUT;
         // 이번 실행에서 SQL 스텝 출력을 위해 임시 데이터셋을 자동 생성/재사용했는지 여부.
@@ -788,11 +793,11 @@ public class PipelineAsyncRunner {
         // 테넌트 풀 대여·트랜잭션·왕복이 두 벌 나가고, 그 사이 풀이 축출·close() 될 틈까지 생긴다.
         // SELECT 가 아니면 probe 자체가 필요 없으므로 지연 획득한다.
         List<ColumnInfo> probedColumns = null;
-        // Tibero 출력 없는 SELECT 가 TEMP 생성을 위해 이미 probe 했으면 그 결과(적재가 재사용 — probe 를 두 번 보내지 않는다).
-        DbExecutorClient.ProbeResult tiberoProbe = null;
+        // 원격 저장소(Tibero·MySQL) 출력 없는 SELECT 가 TEMP 생성을 위해 이미 probe 했으면 그 결과(적재가 재사용 — probe 를 두 번 보내지 않는다).
+        DbExecutorClient.ProbeResult remoteProbe = null;
 
         // SELECT이고 출력이 없거나 이 스텝 소유 TEMP 면 임시 데이터셋을 준비한다(없으면 생성, 열이 바뀌었으면 재생성 — WD-222).
-        // Tibero 도 같은 경로다(WD-77 2단계) — 컬럼·타입은 아래에서 db-executor probe 로 얻는다.
+        // 원격 저장소(Tibero·MySQL)도 같은 경로다(WD-77 2단계) — 컬럼·타입은 아래에서 db-executor probe 로 얻는다.
         if (isSelect && ownedTempOutput) {
           tempDatasetAutoCreated = true;
           // SELECT * FROM {{#N}} 처럼 이전 스텝(또는 실제 데이터셋)의 결과를 그대로 재사용하면
@@ -804,11 +809,11 @@ public class PipelineAsyncRunner {
           // 걸려 실행이 항상 실패한다(#645). 자동 생성 경로에서만 예약어 컬럼명을 자동으로
           // 별칭 처리(rename-on-conflict)해 우회한다 — 사용자가 명시적으로 짓는 다른 스텝 타입의
           // 출력 컬럼명 검증은 그대로 유지한다.
-          if (dialect instanceof TiberoStepDialect tiberoDialect) {
-            // Tibero 는 db-executor probe 로 컬럼·타입을 얻는다(PG probe 는 쓰지 않는다). 같은 결과를 아래 적재에서 다시 쓴다.
+          if (dialect instanceof RemoteStoreStepDialect remoteDialect) {
+            // 원격 저장소(Tibero·MySQL)는 db-executor probe 로 컬럼·타입을 얻는다(PG probe 는 쓰지 않는다). 같은 결과를 아래 적재에서 다시 쓴다.
             // PG 탐침(sqlColumnProbe)은 보안 불변식 때문에 방언이 아니라 이 메서드에 남아, 그래서 여기서 방언 타입으로 갈린다.
-            tiberoProbe = tiberoDialect.probeTibero(sql);
-            probedColumns = tiberoDialect.tiberoResultColumns(tiberoProbe);
+            remoteProbe = remoteDialect.probeRemote(sql);
+            probedColumns = remoteDialect.remoteResultColumns(remoteProbe);
           } else {
             probedColumns = sqlColumnProbe.columnsWithTypes(sql);
           }
@@ -943,7 +948,7 @@ public class PipelineAsyncRunner {
                 outputDatasetId,
                 isMerge,
                 tempDatasetAutoCreated,
-                tiberoProbe);
+                remoteProbe);
         // 남는 백엔드 분기(WD-231, 의도적): Tibero 는 실행 본체 전체를 방언이 맡지만, PG 싱크
         // (ExecutorClient.executeSql·SqlScriptExecutor.execute·SqlColumnProbe.columnsWithTypes)는
         // SqlGateArchitectureTest 가 보안 판정(checkStepSqlForRun)과 같은 이 메서드 안에서만 부르게 강제한다 —
@@ -953,17 +958,17 @@ public class PipelineAsyncRunner {
         // 문장으로
         // 공유 잠금을 잡고 잠금 뒤 구조를 다시 확인한다(앱 안 경로·실행기 같은 계약). 플랫폼 데이터셋 행 잠금을 쥐지 않는 이유는 SqlScriptExecutor
         // 의
-        // 4인자 execute Javadoc(플랫폼 풀 고갈). Tibero 는 이 잠금이 없다(결정 B).
+        // 4인자 execute Javadoc(플랫폼 풀 고갈). 원격 저장소(Tibero·MySQL)는 이 잠금이 없다(결정 B).
         List<StructureGuard> structureGuards =
-            dialect instanceof TiberoStepDialect
+            dialect instanceof RemoteStoreStepDialect
                 ? List.of()
                 : sqlStructureGuards(
                     isSelect ? null : access, outputTableName, outputDatasetId, isSelect);
-        if (dialect instanceof TiberoStepDialect tiberoDialect) {
-          // Tibero 테넌트: 컬럼 탐지·실행 모두 db-executor 로만 한다. executorEnabled 와 무관하고 PG 실행기로
+        if (dialect instanceof RemoteStoreStepDialect remoteDialect) {
+          // 원격 저장소(Tibero·MySQL) 테넌트: 컬럼 탐지·실행 모두 db-executor 로만 한다. executorEnabled 와 무관하고 PG 실행기로
           // 폴백하지 않는다(스펙 §3). 여기까지 오면 검증·보안 게이트·출력 등급 처리가 이미 끝났다(사용자 SQL 은 게이트 통과 뒤에만
           // 실행된다 — probe 포함).
-          executionLog = tiberoDialect.executeSql(sqlRun, cancel);
+          executionLog = remoteDialect.executeSql(sqlRun, cancel);
         } else if (isSelect && outputTableName != null && outputDatasetId != null) {
           PgStepDialect pgDialect = (PgStepDialect) dialect;
           // SELECT 자동 적재: 컬럼 추출 → 매칭 → INSERT INTO ... SELECT 래핑(매칭·래핑은 PG 방언이 한다).
@@ -1138,14 +1143,15 @@ public class PipelineAsyncRunner {
           // 없는 값을 REPLACE 로 폴백하지만, 이 경로의 맞바꿈은 "명시적으로 REPLACE 라고 적힌" 경우에만
           // 탄다(예전부터의 동작, 바꾸지 않는다).
           boolean isReplace = "REPLACE".equalsIgnoreCase(loadStrategy) && pyOutputTable != null;
-          // Tibero 는 APPEND 도 스테이징을 거친다(StepDialect#stagesAppend 참고). PG APPEND 는 예전처럼 출력에 직접 적재한다.
-          boolean tiberoAppend = dialect.stagesAppend(isReplace, pyOutputTable);
-          boolean staged = isReplace || tiberoAppend;
+          // 원격 저장소(Tibero·MySQL)는 APPEND 도 스테이징을 거친다(StepDialect#stagesAppend 참고). PG APPEND 는 예전처럼
+          // 출력에 직접 적재한다.
+          boolean stagedAppend = dialect.stagesAppend(isReplace, pyOutputTable);
+          boolean staged = isReplace || stagedAppend;
           executionLog =
               loadPythonOutput(
                       pyOutputTable,
                       isReplace,
-                      tiberoAppend,
+                      stagedAppend,
                       // 실행기 경로는 출력 잠금을 잡지 않는다(예전과 같다) — 실행기는 SQL 스텝만 잠근다.
                       NO_SWAP_HOOK,
                       targetTable -> {
@@ -1163,7 +1169,7 @@ public class PipelineAsyncRunner {
                                 targetTable,
                                 pyOutputTable,
                                 pyColumnTypes,
-                                dialect instanceof TiberoStepDialect);
+                                dialect instanceof RemoteStoreStepDialect);
                         if (!pyLocks.isEmpty()) {
                           request.put("structure_locks", pyLocks);
                         }
@@ -1203,11 +1209,11 @@ public class PipelineAsyncRunner {
           // 예전에는 해석된 전략(알 수 없는 값 → REPLACE 폴백)을 써서 upsert 같은 저장값이 운영(추가)과
           // 다르게 교체로 돌아 로컬 검증과 운영의 적재 결과가 갈렸다. enum 폴백은 SQL 분기에서만 남는다.
           boolean isReplace = "REPLACE".equalsIgnoreCase(loadStrategy) && pyOutputTable != null;
-          // Tibero 는 APPEND 도 스테이징 적재 후 옮긴다(실행기 켠 경로와 같다 — StepDialect#stagesAppend 참고).
-          boolean tiberoAppend = dialect.stagesAppend(isReplace, pyOutputTable);
+          // 원격 저장소는 APPEND 도 스테이징 적재 후 옮긴다(실행기 켠 경로와 같다 — StepDialect#stagesAppend 참고).
+          boolean stagedAppend = dialect.stagesAppend(isReplace, pyOutputTable);
           // 취소 체크포인트(WD-153) — 스크립트 실행 직전.
           cancel.checkpoint(0, false);
-          // Tibero 자식은 PG 슬롯 롤이 아니라 조회 도우미 환경(db-executor 주소·스크립트 토큰)으로 띄운다.
+          // 원격 저장소(Tibero·MySQL) 자식은 PG 슬롯 롤이 아니라 조회 도우미 환경(db-executor 주소·스크립트 토큰)으로 띄운다.
           PythonScriptExecutor.RunResult run =
               dialect.runLocalPython(step.scriptContent(), readSlot, scriptToken);
           String outputText = pyOutputTable != null ? run.stderr() : run.stdout() + run.stderr();
@@ -1225,7 +1231,7 @@ public class PipelineAsyncRunner {
           } else {
             // PG REPLACE 는 맞바꿈 트랜잭션 안에서 출력 잠금을 잡는다(WD-690, OutputSwapLock 참조). 대기 중 들어온 취소는 잠금을 얻은
             // 직후 확인해 출력을 바꾸기 전에 멈춘다(SQL 경로의 WD-466 과 같다) — 던지면 롤백되고 runStaged 가 임시 테이블을 버린다.
-            // Tibero 는 잡지 않는다.
+            // 원격 저장소(Tibero·MySQL)는 잡지 않는다.
             Runnable beforeSwap =
                 dialect.takesOutputLock(isReplace)
                     ? () -> {
@@ -1237,12 +1243,13 @@ public class PipelineAsyncRunner {
                 loadPythonOutput(
                         pyOutputTable,
                         isReplace,
-                        tiberoAppend,
+                        stagedAppend,
                         beforeSwap,
                         targetTable ->
                             new PythonLoad(
                                 outputText,
-                                // Tibero 대상은 언제나 스테이징이다 — PG 트랜잭션 없이 스테이징 창구로 넣는다(방언이 고른다).
+                                // 원격 저장소(Tibero·MySQL) 대상은 언제나 스테이징이다 — PG 트랜잭션 없이 스테이징 창구로 넣는다
+                                // (방언이 고른다).
                                 dialect.loadLocalPythonOutput(
                                     targetTable, run.stdout(), pyColumnTypes)))
                     .log();
@@ -1354,14 +1361,14 @@ public class PipelineAsyncRunner {
           // 이번 실행 전용 임시 테이블(WD-151) — 이름이 실행마다 달라 같은 출력에 겹친 실행과
           // 생성·적재·정리가 서로 닿지 않는다. 실행기에는 이 이름을 그대로 적재 대상으로 넘긴다(실행기는
           // 임시 테이블 이름을 스스로 만들지 않는다).
-          // Tibero 는 REPLACE 뿐 아니라 APPEND 도 스테이징을 거친다(StepDialect#stagesAppend 참고).
+          // 원격 저장소(Tibero·MySQL)는 REPLACE 뿐 아니라 APPEND 도 스테이징을 거친다(StepDialect#stagesAppend 참고).
           // PG 의 APPEND 는 그대로 출력에 직접 적재한다(finishAppend 는 PG 에서 예외다 — 부르지 않는다).
           // 생성 → 적재 → 마무리(finishReplace/finishAppend) → 실패 시 스테이징 삭제는 PYTHON 과 같은
           // runStaged 가 맡는다. 빈 결과 가드는 finishReplace 가 단독으로 갖는다(#685) — API 가 0행을 돌려주면
           // 맞바꾸지 않고 임시 테이블만 버려 원본을 지킨다. 예전에는 여기서 swapTable 을 바로 불러 빈 테이블이
           // 원본을 덮었다(같은 결함이 아직 터지지 않은 상태였다).
-          boolean tiberoAppend = dialect.stagesAppend(isReplace, outputTableName);
-          boolean useStaging = isReplace || tiberoAppend;
+          boolean stagedAppend = dialect.stagesAppend(isReplace, outputTableName);
+          boolean useStaging = isReplace || stagedAppend;
           final ApiConnectionResponse apiConnFinal = apiConn;
           final Map<String, String> apiAuth = decryptedAuth;
           final Map<String, String> apiColumnTypes = columnTypeMap;
@@ -1370,7 +1377,7 @@ public class PipelineAsyncRunner {
               runStaged(
                       outputTableName,
                       isReplace,
-                      tiberoAppend,
+                      stagedAppend,
                       NO_SWAP_HOOK,
                       "Failed to drop temp table after API call failure: {}",
                       targetTable -> {
@@ -1385,7 +1392,7 @@ public class PipelineAsyncRunner {
                                 targetTable,
                                 apiOutputTable,
                                 apiColumnTypes,
-                                dialect instanceof TiberoStepDialect);
+                                dialect instanceof RemoteStoreStepDialect);
                         if (!apiLocks.isEmpty()) {
                           request.put("structure_locks", apiLocks);
                         }
@@ -1800,8 +1807,20 @@ public class PipelineAsyncRunner {
       // 거부(DatasetInUseException)로 실패하고, id 가 바뀌면 다른 스텝 입력·열린 편집기의 참조가 깨진다. 테이블이 비었으므로 fresh 다 —
       // 출력 등급 처리가 입력 최대 등급으로 정확히 맞춘다(삭제 후 생성 때와 같은 규칙).
       // 옛 테이블은 지우지 않고 보관한다(WD-238) — 이 스텝이 실패하면 executeStep 이 되돌린다.
-      DatasetService.PipelineTempRebuild rebuild =
-          tempDatasetService.rebuildTempDataset(dsId, columns);
+      DatasetService.PipelineTempRebuild rebuild;
+      try {
+        rebuild = tempDatasetService.rebuildTempDataset(dsId, columns);
+      } catch (DataStoreFeatureUnsupportedException e) {
+        // MySQL 저장소는 재생성 보관을 아직 지원하지 않아 422 를 던진다(스펙 §5.4). 재생성 트랜잭션이 롤백돼 옛 TEMP 는 그대로이므로,
+        // 사용자에게는 「그 임시 데이터셋을 지운 뒤 다시 실행」 하라는 행동 안내로 바꿔 보여 준다. 다른 백엔드의 같은 예외는 가리지 않는다.
+        if (pipelineDataSchema.backend() == DataStoreBackend.MYSQL) {
+          throw new ScriptExecutionException(
+              String.format(
+                  MYSQL_TEMP_REBUILD_UNSUPPORTED, tempDatasetName(dsId, step, pipelineName)),
+              e);
+        }
+        throw e;
+      }
       return new StepTemp(dsId, true, rebuild);
     } else {
       log.info("Creating new temp dataset for {}step {}", logLabel, step.name());
@@ -1843,6 +1862,24 @@ public class PipelineAsyncRunner {
       log.error("Temp dataset creation failed for {}step {}", logLabel, step.name(), e);
       throw new ScriptExecutionException(TEMP_PREPARE_FAILED_MESSAGE, e);
     }
+  }
+
+  /**
+   * MySQL 저장소가 열 구성이 바뀐 자동 생성 TEMP 를 다시 만들지 못할 때(재생성 보관 미지원 — 422) 단계 오류로 저장하는 안내 문구(WD-1516, 스펙
+   * §5.4). 옛 TEMP 를 지우면 러너가 새 TEMP 를 만든다 — 그 행동을 알려 준다. {@code %s} 는 임시 데이터셋 이름이다.
+   */
+  static final String MYSQL_TEMP_REBUILD_UNSUPPORTED =
+      "MySQL 저장소에서는 열 구성이 바뀐 자동 생성 임시 데이터셋 「%s」을 다시 만들 수 없습니다 — 그 임시 데이터셋을 지운 뒤 다시 실행하세요";
+
+  /**
+   * 안내 문구에 넣을 TEMP 데이터셋 이름 — 저장된 이름을 읽고, 못 읽으면 TEMP 생성 때 붙이는 이름 규칙({@code 파이프라인 > 스텝 (자동생성)})으로
+   * 만든다.
+   */
+  private String tempDatasetName(Long datasetId, PipelineStepResponse step, String pipelineName) {
+    return datasetRepository
+        .findById(datasetId)
+        .map(DatasetResponse::name)
+        .orElseGet(() -> TempDatasetService.datasetName(pipelineName, step.name()));
   }
 
   /** 임시 데이터셋 준비 실패 때 단계 오류에 저장하는 사용자용 문구(WD-541) — SQL 원문·제약 이름은 서버 로그에만 남긴다. */
@@ -1910,12 +1947,15 @@ public class PipelineAsyncRunner {
 
   /**
    * 실행기 PG 적재(Python·API_CALL)가 출력 테이블에 <b>직접</b> 쓸 때(PG APPEND)의 구조 잠금 대상(WD-670) — 실행기는 적재 트랜잭션 첫
-   * 문장으로 공유 잠금을 잡고 계획 컬럼(출력 필드 목록 = 타입 맵 키)이 그대로인지 확인한다. 스테이징(REPLACE 임시 테이블·Tibero)에 쓰면 비운다 — 다른
+   * 문장으로 공유 잠금을 잡고 계획 컬럼(출력 필드 목록 = 타입 맵 키)이 그대로인지 확인한다. 스테이징(REPLACE 임시 테이블·원격 저장소)에 쓰면 비운다 — 다른
    * 테이블이고 맞바꿈이 구조를 따로 확인한다.
    */
   private static List<Map<String, Object>> executorLoadStructureLocks(
-      String targetTable, String outputTable, Map<String, String> columnTypes, boolean tibero) {
-    if (tibero || targetTable == null || !targetTable.equals(outputTable)) {
+      String targetTable,
+      String outputTable,
+      Map<String, String> columnTypes,
+      boolean remoteStore) {
+    if (remoteStore || targetTable == null || !targetTable.equals(outputTable)) {
       return List.of();
     }
     List<String> known = columnTypes == null ? null : new ArrayList<>(columnTypes.keySet());
@@ -1930,20 +1970,20 @@ public class PipelineAsyncRunner {
    *
    * <p>REPLACE 면 이번 실행 전용 임시 테이블({@link DataTableService#createTempTable} 이 돌려준 이름, WD-151)을 만들고 그
    * 이름으로 {@code load} 를 부른 뒤, 적재 행 수로 맞바꿈 여부를 {@link DataTableService#finishReplace} 에 맡긴다(0행·JSON
-   * 없음이면 원본 유지 — 판단은 거기 단독, #685). Tibero APPEND({@code tiberoAppend}, WD-78)도 같은 스테이징을 거쳐 {@link
-   * DataTableService#finishAppend} 로 옮긴다. 실패하면 임시 테이블을 지우고 예외를 다시 던진다 — 원본은 그대로다. 둘 다 아니면(PG
-   * APPEND·출력 없음) 출력 테이블(없으면 null)로 바로 부른다.
+   * 없음이면 원본 유지 — 판단은 거기 단독, #685). 원격 저장소(Tibero·MySQL) APPEND({@code stagedAppend}, WD-78)도 같은
+   * 스테이징을 거쳐 {@link DataTableService#finishAppend} 로 옮긴다. 실패하면 임시 테이블을 지우고 예외를 다시 던진다 — 원본은 그대로다. 둘
+   * 다 아니면(PG APPEND·출력 없음) 출력 테이블(없으면 null)로 바로 부른다.
    */
   private PythonLoad loadPythonOutput(
       String outputTable,
       boolean isReplace,
-      boolean tiberoAppend,
+      boolean stagedAppend,
       Runnable beforeSwap,
       Function<String, PythonLoad> load) {
     return runStaged(
         outputTable,
         isReplace,
-        tiberoAppend,
+        stagedAppend,
         beforeSwap,
         "Failed to drop temp table after Python execution failure: {}",
         load,
@@ -1957,7 +1997,7 @@ public class PipelineAsyncRunner {
    *
    * <p>REPLACE 면 이번 실행 전용 임시 테이블({@link DataTableService#createTempTable}, WD-151)을 만들고 그 이름으로
    * {@code body} 를 부른 뒤 적재 행 수로 맞바꿈 여부를 {@link DataTableService#finishReplace} 에 맡긴다(0행이면 원본 유지 —
-   * 판단은 거기 단독, #685). 스테이징 APPEND({@code stagesAppend}, Tibero)는 {@link
+   * 판단은 거기 단독, #685). 스테이징 APPEND({@code stagesAppend}, 원격 저장소 Tibero·MySQL)는 {@link
    * DataTableService#finishAppend} 로 옮긴다. 둘 다 아니면(PG APPEND·출력 없음) 스테이징 없이 출력 테이블(없으면 null)로 바로
    * 부른다.
    *
@@ -2321,10 +2361,23 @@ public class PipelineAsyncRunner {
    * 백엔드에 맞는 스텝 방언을 만든다(WD-231, 스펙 §3.2). 스프링 빈이 아니다 — 러너가 자기 협력 객체로 스텝마다 만들고(생성자 호출만이라 가볍다), 러너
    * 생성자·필드 목록은 그대로다. 테넌트 백엔드는 생성 후 불변이라 스텝 안에서 같은 방언(이 메서드가 만든 하나)을 쓴다.
    *
-   * <p>Tibero 전용 열 탐침·SQL 실행 본체와 PG 래핑 조립·실패 번역은 {@link StepDialect} 인터페이스에 없는 공개 메서드라, {@code
-   * executeStep} 의 SQL 분기가 구체 타입으로 갈라 부른다 — PG 싱크가 보안 불변식 때문에 그 메서드에 남아 있어서다.
+   * <p>원격 저장소(Tibero·MySQL)의 열 탐침·SQL 실행 본체는 {@link RemoteStoreStepDialect}, PG 래핑 조립·실패 번역은 {@link
+   * PgStepDialect} 의 공개 메서드라 {@link StepDialect} 인터페이스에 없다. {@code executeStep} 의 SQL 분기가 {@code instanceof
+   * RemoteStoreStepDialect} 하나로 갈라 부른다 — PG 싱크가 보안 불변식 때문에 그 메서드에 남아 있어서다.
    */
   private StepDialect dialectFor(DataStoreBackend backend) {
+    // MySQL 테넌트는 MySQL 방언이다 — PG 방언으로 조용히 폴백하면 MySQL SQL 을 PG 로 돌리거나 PG 테이블을 건드린다(WD-1516). 증분 커서는
+    // 받지 않는다(MySQL 은 증분 미지원 — 방언이 후보 시각을 잡는 첫 호출에서 거부한다).
+    if (backend == DataStoreBackend.MYSQL) {
+      return new MySqlStepDialect(
+          pipelineDataSchema,
+          dbExecutorClient,
+          scriptTokenIssuer,
+          tenantDataStoreRepository,
+          pythonExecutor,
+          localPythonOutputLoader,
+          columnRepository);
+    }
     if (backend == DataStoreBackend.TIBERO) {
       return new TiberoStepDialect(
           pipelineDataSchema,
@@ -2336,6 +2389,10 @@ public class PipelineAsyncRunner {
           pythonExecutor,
           localPythonOutputLoader,
           columnRepository);
+    }
+    // PG 방언은 PG 테넌트에만 닿는다 — 새 백엔드가 늘 때 여기로 조용히 떨어지지 않게 막는다.
+    if (backend != DataStoreBackend.POSTGRESQL) {
+      throw new IllegalStateException("지원하지 않는 파이프라인 저장소 백엔드입니다: " + backend);
     }
     return new PgStepDialect(
         incrementalCursorService, pythonExecutor, localPythonOutputLoader, columnRepository);

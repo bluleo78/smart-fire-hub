@@ -64,8 +64,11 @@ class StoreBackendsTest {
             null);
     assertThat(b.driverClass()).isEqualTo("com.mysql.cj.jdbc.Driver");
     assertThat(b.validationQuery()).isEqualTo("SELECT 1");
+    // 소유 풀만 배치 INSERT 를 다중 행으로 다시 쓴다(WD-1516 — 적재 1200행을 3번 왕복으로).
     assertThat(b.jdbcUrl(d, PoolKind.OWNER))
-        .isEqualTo("jdbc:mysql://h:3306/GENIA_T7?connectTimeout=10000&sslMode=PREFERRED");
+        .isEqualTo(
+            "jdbc:mysql://h:3306/GENIA_T7?connectTimeout=10000&sslMode=PREFERRED"
+                + "&rewriteBatchedStatements=true");
     // 읽기 전용·슬롯(스트리밍 읽기)만 서버 커서 fetch 를 켠다(Ruling 9).
     String cursorUrl =
         "jdbc:mysql://h:3306/GENIA_T7?connectTimeout=10000&sslMode=PREFERRED&useCursorFetch=true";

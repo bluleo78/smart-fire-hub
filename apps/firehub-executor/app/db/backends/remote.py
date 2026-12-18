@@ -1,4 +1,4 @@
-"""Tibero 원격 적재 백엔드 — Python 실행기가 Tibero 에 접속하지 않고 db-executor 의 ``POST /execute/load`` 로 행을 보낸다(WD-77).
+"""원격 적재 백엔드(Tibero·MySQL) — Python 실행기가 외부 저장소에 접속하지 않고 db-executor 의 ``POST /execute/load`` 로 행을 보낸다(WD-77, WD-1516).
 
 ``DbBackend`` 처럼 연결(``connection()``)을 빌려주지 않는다. 연결 없는 계약(``RemoteLoadBackend``)만 만족한다.
 
@@ -19,12 +19,16 @@ from typing import AbstractSet, Any, Dict, List, Optional, Protocol
 import httpx
 
 from app.config import Settings
+from app.db.backends.base import BACKEND_MYSQL, BACKEND_TIBERO
 from app.services import value_conversion as vc
 
 logger = logging.getLogger(__name__)
 
 # db-executor 가 적재 대상으로 허용하는 스테이징 이름과 같은 규칙(대문자 16진 24자). fullmatch 로 본다 — ``$`` 는 끝 개행을 허용한다.
 _STAGING_RE = re.compile(r"STG_[0-9A-F]{24}")
+# MySQL 스테이징 이름 — db-executor ``LoadTableRule`` 의 MySQL 규칙과 같다(소문자 ``stg_`` + 소문자 16진 24자). 위 Tibero 규칙과 **합치지 않는다**:
+# 합치면 Tibero 에 소문자가, MySQL 에 대문자가 통과한다. 실제 출력 테이블이나 ``rtmp_`` 임시 이름은 어느 쪽에서도 적재 대상이 아니다.
+_MYSQL_STAGING_RE = re.compile(r"stg_[0-9a-f]{24}")
 
 # db-executor LoadValues 가 아는 앱 타입으로 바꾸는 별칭 표. Python 변환(_convert_single)은 이 별칭들을 같은 뜻으로 다룬다.
 _TYPE_ALIASES = {
@@ -34,7 +38,7 @@ _TYPE_ALIASES = {
     "DOUBLE": "DECIMAL",
     "DATETIME": "TIMESTAMP",
 }
-_PREFIX = "Tibero 적재(db-executor)"
+_PREFIX = "원격 적재(db-executor)"
 
 # ``/execute/load`` 한 번에 보내는 최대 행 수(최종 리뷰 I3). db-executor 는 요청 본문을 Jackson 목록과 변환 배열로 두 번 메모리에 올리고
 # 그 JVM 을 모든 테넌트가 함께 쓴다 — 수백만 행을 한 요청으로 보내면 OOM 이 전 테넌트의 Tibero 작업을 끊는다. 대상은 스테이징이고
@@ -65,6 +69,36 @@ def require_staging_table(table: str) -> str:
     if not isinstance(table, str) or _STAGING_RE.fullmatch(table) is None:
         raise ValueError("Tibero 적재 대상은 임시 적재 테이블(STG_ + 대문자 16진 24자)이어야 합니다")
     return table
+
+
+def require_mysql_staging_table(table: str) -> str:
+    """MySQL 스테이징 이름(``stg_`` + 소문자 16진 24자)이 아니면 ValueError. 통과하면 같은 이름을 돌려준다."""
+    if not isinstance(table, str) or _MYSQL_STAGING_RE.fullmatch(table) is None:
+        raise ValueError("MySQL 적재 대상은 임시 적재 테이블(stg_ + 소문자 16진 24자)이어야 합니다")
+    return table
+
+
+# 백엔드별 스테이징 이름 검사 — 적재기가 대상 이름을 한 번 더 확인한다(라우터의 ``require_output_table`` 과 같은 규칙).
+_STAGING_CHECKS = {
+    BACKEND_TIBERO: require_staging_table,
+    BACKEND_MYSQL: require_mysql_staging_table,
+}
+
+
+# 원격 적재를 쓰는 백엔드 집합 — 라우터 게이트(``loader_for``·``require_output_table``)가 같은 기준으로 분기한다.
+REMOTE_BACKENDS = frozenset(_STAGING_CHECKS)
+
+
+def require_remote_backend(backend: str) -> str:
+    """원격 적재를 지원하는 저장소(TIBERO·MYSQL)가 아니면 ValueError. 통과하면 같은 값을 돌려준다."""
+    if backend not in _STAGING_CHECKS:
+        raise ValueError(f"원격 적재를 지원하지 않는 저장소입니다: {backend}")
+    return backend
+
+
+def require_staging_for_backend(backend: str, table: str) -> str:
+    """``backend`` 의 스테이징 이름 규칙으로 ``table`` 을 검사한다(TIBERO: ``STG_``, MYSQL: ``stg_``). 어긋나면 ValueError."""
+    return _STAGING_CHECKS[require_remote_backend(backend)](table)
 
 
 def _normalise_type(app_type: Optional[str]) -> Optional[str]:
@@ -136,7 +170,15 @@ class RemoteLoader:
     모든 청크의 응답이 성공이어야 적재가 끝난 것이다. ``load()`` 한 번은 HTTP 클라이언트 하나를 열어 모든 청크가 같이 쓴다(연결 재사용).
     """
 
-    def __init__(self, settings: Settings, *, client: Optional[httpx.Client] = None) -> None:
+    def __init__(
+        self, settings: Settings, *, backend: str, client: Optional[httpx.Client] = None
+    ) -> None:
+        """``backend`` 는 스테이징 이름 검사 규칙을 정한다(TIBERO: 대문자 ``STG_``, MYSQL: 소문자 ``stg_``).
+
+        기본값이 없다 — 호출자가 저장소를 밝히지 않으면 MySQL 이 조용히 Tibero 규칙으로 떨어지기 때문이다. 모르는 값은 만들 때 거부한다.
+        """
+        require_remote_backend(backend)
+        self._backend = backend
         self._settings = settings
         # 주입된 클라이언트(테스트)는 호출자 소유라 닫지 않는다. 없으면 load() 한 번마다 하나 만들어 모든 청크가 같이 쓰고 load() 가 끝나면
         # 닫는다 — 청크마다 새로 열면 청크마다 TCP 연결을 다시 맺고, 호출 사이에 들고 있으면 소켓·풀이 남는다(코드리뷰 8).
@@ -181,11 +223,11 @@ class RemoteLoader:
         if not base or not token:
             # 이 문구는 api 스텝 오류로 사용자 화면에 나간다 — 환경 변수 이름은 실행기 WARN 로그에만 남긴다(코드리뷰 3).
             logger.warning(
-                "Tibero 원격 적재 불가: EXECUTOR_DB_EXECUTOR_BASE_URL 또는 EXECUTOR_DB_EXECUTOR_LOAD_TOKEN 이 설정되지 않았습니다"
+                "원격 적재 불가: EXECUTOR_DB_EXECUTOR_BASE_URL 또는 EXECUTOR_DB_EXECUTOR_LOAD_TOKEN 이 설정되지 않았습니다"
             )
             raise RemoteLoadError(f"{_PREFIX} 설정이 준비되지 않았습니다. 운영자에게 문의하세요.")
         try:
-            require_staging_table(table)
+            require_staging_for_backend(self._backend, table)
         except ValueError as e:
             raise RemoteLoadError(str(e)) from None
         # db-executor 는 빈 rows 를 요청 전체 실패로 본다 — 보낼 행이 없으면 호출하지 않는다.

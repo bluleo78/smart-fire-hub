@@ -263,13 +263,14 @@ class MysqlQdrantRowSearchIntegrationTest extends MysqlTenantIntegrationTestBase
   }
 
   /**
-   * 파이프라인 교체(임시 테이블 → 원자 RENAME, id 1 부터 다시)는 PG swap 과 같다 — 동기화 전에는 STALE 로 옛 결과를 내보내지 않고, 동기화 뒤에는
-   * 새 세대만 보인다.
+   * 파이프라인 교체(WD-1516)는 스테이징 행을 같은 표에 {@code DELETE FROM} + {@code INSERT … SELECT} 로 옮긴다 — 식별자 그대로라
+   * 세대가 바뀌지 않고(예전 RENAME 맞바꿈은 표가 새로 만들어져 세대가 바뀌었다) 동기화 뒤에는 새 행만 보이고 옛 id 의 점은 정리된다.
    */
   @Test
-  void swappedTableRebuildsGeneration() throws Exception {
+  void pipelineSwapKeepsGenerationAndSweepsOldRows() throws Exception {
     long before = reader.currentOid(SRC);
-    awaitNextSecond(); // CREATE_TIME 은 초 단위 — 같은 초 안의 맞바꾸기는 식별자가 같다(MysqlSearchSourceStore 설명)
+    awaitNextSecond(); // CREATE_TIME 은 초 단위 — DDL 이 있었다면 반드시 식별자가 바뀌어야 한다(MysqlSearchSourceStore
+                       // 설명)
     String temp = tableStore.createTempTable(SRC);
     try {
       env.dba(
@@ -281,11 +282,7 @@ class MysqlQdrantRowSearchIntegrationTest extends MysqlTenantIntegrationTestBase
     } finally {
       env.dba("DROP TABLE IF EXISTS " + env.qualified(temp));
     }
-    assertThat(reader.currentOid(SRC)).isNotEqualTo(before);
-
-    var stale = service.search(datasetId, req("누수", null, null));
-    assertThat(stale.indexStatus().status()).isEqualTo("STALE");
-    assertThat(stale.hits()).isEmpty();
+    assertThat(reader.currentOid(SRC)).isEqualTo(before);
 
     assertThat(sync.sync(datasetId)).isEqualTo(RowSearchSyncService.Outcome.COMPLETED);
     var after = service.search(datasetId, req("다른", "KEYWORD", null));

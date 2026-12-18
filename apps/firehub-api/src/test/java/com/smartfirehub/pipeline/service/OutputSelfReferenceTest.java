@@ -2,6 +2,7 @@ package com.smartfirehub.pipeline.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.smartfirehub.dataset.storage.DataStoreBackend;
 import com.smartfirehub.pipeline.service.OutputSelfReference.Plan;
 import com.smartfirehub.securitylevel.access.SqlAccessResult;
 import java.util.Set;
@@ -35,7 +36,8 @@ class OutputSelfReferenceTest {
   @Test
   void pgSelectReplaceReadingOutput_reloadsFromOwnOutput() {
     Plan plan =
-        OutputSelfReference.plan(true, false, access(Set.of(OUT), Set.of()), MUST_NOT_PARSE, OUT);
+        OutputSelfReference.plan(
+            true, DataStoreBackend.POSTGRESQL, access(Set.of(OUT), Set.of()), MUST_NOT_PARSE, OUT);
     assertThat(plan).isEqualTo(Plan.RELOAD_FROM_OWN_OUTPUT);
     assertThat(plan.rejected()).isFalse();
     assertThat(plan.message()).isNull();
@@ -45,7 +47,8 @@ class OutputSelfReferenceTest {
   @Test
   void tiberoSelectReplaceReadingOutput_isRejected() {
     Plan plan =
-        OutputSelfReference.plan(true, true, access(Set.of(OUT), Set.of()), MUST_NOT_PARSE, OUT);
+        OutputSelfReference.plan(
+            true, DataStoreBackend.TIBERO, access(Set.of(OUT), Set.of()), MUST_NOT_PARSE, OUT);
     assertThat(plan).isEqualTo(Plan.REJECT_TIBERO);
     assertThat(plan.message()).startsWith("Tibero 저장소에서는 교체(REPLACE)");
   }
@@ -54,9 +57,13 @@ class OutputSelfReferenceTest {
   @Test
   void userDmlReadingOutput_isRejected() {
     SqlAccessResult insertSelf = access(Set.of(OUT), Set.of(OUT));
-    assertThat(OutputSelfReference.plan(false, false, insertSelf, MUST_NOT_PARSE, OUT))
+    assertThat(
+            OutputSelfReference.plan(
+                false, DataStoreBackend.POSTGRESQL, insertSelf, MUST_NOT_PARSE, OUT))
         .isEqualTo(Plan.REJECT_USER_DML);
-    assertThat(OutputSelfReference.plan(false, true, insertSelf, MUST_NOT_PARSE, OUT))
+    assertThat(
+            OutputSelfReference.plan(
+                false, DataStoreBackend.TIBERO, insertSelf, MUST_NOT_PARSE, OUT))
         .isEqualTo(Plan.REJECT_TIBERO);
     assertThat(Plan.REJECT_USER_DML.message()).contains("SELECT 문으로 바꾸세요");
   }
@@ -65,9 +72,13 @@ class OutputSelfReferenceTest {
   @Test
   void userDmlWritingOutput_rejectedOnlyForUpdateOrDelete() {
     SqlAccessResult writesOutput = access(Set.of(99L), Set.of(OUT));
-    assertThat(OutputSelfReference.plan(false, false, writesOutput, updateOrDelete(true), OUT))
+    assertThat(
+            OutputSelfReference.plan(
+                false, DataStoreBackend.POSTGRESQL, writesOutput, updateOrDelete(true), OUT))
         .isEqualTo(Plan.REJECT_USER_DML);
-    assertThat(OutputSelfReference.plan(false, false, writesOutput, updateOrDelete(false), OUT))
+    assertThat(
+            OutputSelfReference.plan(
+                false, DataStoreBackend.POSTGRESQL, writesOutput, updateOrDelete(false), OUT))
         .isEqualTo(Plan.AS_IS);
   }
 
@@ -78,14 +89,86 @@ class OutputSelfReferenceTest {
   @Test
   void noOutputOrNoReference_isAsIs() {
     SqlAccessResult readsOutput = access(Set.of(OUT), Set.of(OUT));
-    assertThat(OutputSelfReference.plan(true, false, readsOutput, MUST_NOT_PARSE, null))
-        .isEqualTo(Plan.AS_IS);
     assertThat(
-            OutputSelfReference.plan(true, true, access(Set.of(1L), Set.of()), MUST_NOT_PARSE, OUT))
+            OutputSelfReference.plan(
+                true, DataStoreBackend.POSTGRESQL, readsOutput, MUST_NOT_PARSE, null))
         .isEqualTo(Plan.AS_IS);
     assertThat(
             OutputSelfReference.plan(
-                false, false, access(Set.of(1L), Set.of(2L)), MUST_NOT_PARSE, OUT))
+                true, DataStoreBackend.TIBERO, access(Set.of(1L), Set.of()), MUST_NOT_PARSE, OUT))
         .isEqualTo(Plan.AS_IS);
+    assertThat(
+            OutputSelfReference.plan(
+                false,
+                DataStoreBackend.POSTGRESQL,
+                access(Set.of(1L), Set.of(2L)),
+                MUST_NOT_PARSE,
+                OUT))
+        .isEqualTo(Plan.AS_IS);
+  }
+
+  /**
+   * MySQL 은 같은 트랜잭션에서 DELETE 뒤 INSERT…SELECT 가 이미 비운 출력을 읽어 데이터를 잃으므로, SELECT·DML 모두 PG 의 다시 채우기로
+   * 떨어지지 않고 저장소 이름이 없는 중립 문구로 거부한다(WD-1516).
+   */
+  @Test
+  void mysql_replaceReadingOwnOutput_rejected_neutralMessage() {
+    Plan select =
+        OutputSelfReference.plan(
+            true, DataStoreBackend.MYSQL, access(Set.of(OUT), Set.of()), MUST_NOT_PARSE, OUT);
+    assertThat(select).isEqualTo(Plan.REJECT_REMOTE_STORE);
+    assertThat(select.message()).isEqualTo(OutputSelfReference.REMOTE_STORE_MESSAGE);
+    assertThat(select.rejected()).isTrue();
+    assertThat(OutputSelfReference.REMOTE_STORE_MESSAGE)
+        .startsWith("이 저장소에서는 교체(REPLACE) 스텝의 SQL 이 출력 데이터셋 자신을 읽을 수 없습니다")
+        .contains("MERGE")
+        .doesNotContain("Tibero", "MySQL");
+
+    SqlAccessResult insertSelf = access(Set.of(OUT), Set.of(OUT));
+    assertThat(
+            OutputSelfReference.plan(
+                false, DataStoreBackend.MYSQL, insertSelf, MUST_NOT_PARSE, OUT))
+        .isEqualTo(Plan.REJECT_REMOTE_STORE);
+    // UPDATE/DELETE 로 출력을 고치는 경우도 같다.
+    assertThat(
+            OutputSelfReference.plan(
+                false,
+                DataStoreBackend.MYSQL,
+                access(Set.of(99L), Set.of(OUT)),
+                updateOrDelete(true),
+                OUT))
+        .isEqualTo(Plan.REJECT_REMOTE_STORE);
+  }
+
+  /** MySQL 도 출력을 읽지 않거나 INSERT 대상으로만 쓰면 통과한다(PG 와 같은 규칙). */
+  @Test
+  void mysql_notReadingOwnOutput_isAsIs() {
+    assertThat(
+            OutputSelfReference.plan(
+                true, DataStoreBackend.MYSQL, access(Set.of(1L), Set.of()), MUST_NOT_PARSE, OUT))
+        .isEqualTo(Plan.AS_IS);
+    assertThat(
+            OutputSelfReference.plan(
+                false,
+                DataStoreBackend.MYSQL,
+                access(Set.of(99L), Set.of(OUT)),
+                updateOrDelete(false),
+                OUT))
+        .isEqualTo(Plan.AS_IS);
+  }
+
+  /** Tibero 거부는 기존 상수·문구 그대로다(시험이 문구를 고정한다) — 새 중립 문구로 바뀌지 않는다. */
+  @Test
+  void tibero_messageUnchanged() {
+    Plan plan =
+        OutputSelfReference.plan(
+            true, DataStoreBackend.TIBERO, access(Set.of(OUT), Set.of()), MUST_NOT_PARSE, OUT);
+    assertThat(plan).isEqualTo(Plan.REJECT_TIBERO);
+    assertThat(plan.message()).isEqualTo(OutputSelfReference.TIBERO_MESSAGE);
+    assertThat(OutputSelfReference.TIBERO_MESSAGE)
+        .isEqualTo(
+            "Tibero 저장소에서는 교체(REPLACE) 스텝의 SQL 이 출력 데이터셋 자신을 읽거나 고칠 수 없습니다 — 실행할 때 출력을 먼저 비운 뒤 실행해"
+                + " 기존 데이터가 사라집니다. 적재 방식을 MERGE(SELECT 문·기본 키 필요)나 APPEND 로 바꾸거나 다른 출력 데이터셋을"
+                + " 지정하세요");
   }
 }

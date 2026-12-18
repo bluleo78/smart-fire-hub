@@ -1204,7 +1204,13 @@ class PythonReadGrantWiringTest extends IntegrationTestBase {
     org.mockito.Mockito.when(resolver.backendFor(org.mockito.ArgumentMatchers.anyLong()))
         .thenReturn(DataStoreBackend.POSTGRESQL);
     PythonReadGrantSync failingPg = org.mockito.Mockito.mock(PythonReadGrantSync.class);
-    PythonReadGrants facade = new PythonReadGrants(resolver, failingPg, tiberoSync, txManager);
+    PythonReadGrants facade =
+        new PythonReadGrants(
+            resolver,
+            failingPg,
+            tiberoSync,
+            org.mockito.Mockito.mock(MysqlPythonReadGrantSync.class),
+            txManager);
     List<String> markers = new ArrayList<>();
     try {
       for (boolean swallow : new boolean[] {false, true}) {
@@ -1274,7 +1280,13 @@ class PythonReadGrantWiringTest extends IntegrationTestBase {
             + " provision_mode, status) values ({0}, 'TIBERO', 'h', 8629, 'tibero', 'GENIA_T', 'DBA_AUTO', 'PENDING')",
         DSL.val(tenant));
     DataStoreResolver resolver = org.mockito.Mockito.mock(DataStoreResolver.class);
-    PythonReadGrants facade = new PythonReadGrants(resolver, sync, tiberoSync, txManager);
+    PythonReadGrants facade =
+        new PythonReadGrants(
+            resolver,
+            sync,
+            tiberoSync,
+            org.mockito.Mockito.mock(MysqlPythonReadGrantSync.class),
+            txManager);
     String marker = "prw_el_" + System.nanoTime();
     ExecutorService pool = Executors.newFixedThreadPool(2);
     CountDownLatch held = new CountDownLatch(1);

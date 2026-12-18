@@ -10,6 +10,10 @@ import com.smartfirehub.dataset.repository.DatasetColumnRepository;
 import com.smartfirehub.dataset.repository.DatasetRepository;
 import com.smartfirehub.dataset.service.DataTableService;
 import com.smartfirehub.dataset.service.DatasetService;
+import com.smartfirehub.dataset.storage.DataStoreResolver;
+import com.smartfirehub.dataset.storage.ReservedColumnNames;
+import com.smartfirehub.dataset.storage.mysql.MysqlDataTableStore;
+import com.smartfirehub.global.tenant.TenantContext;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -172,6 +176,55 @@ class TempDatasetServiceTest {
     assertThatThrownBy(
             () -> service.validateColumnsForNewTemp(List.of(new ColumnInfo("ok", "NOPE"))))
         .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  /**
+   * MySQL 테넌트(WD-1516)도 공통 검증({@link DataTableService#validateNewColumns})이 길이 한도(63자)와 MySQL 저장소의
+   * 예약 컬럼을 옛 TEMP 를 지우기 전에 막는다 — 별도 MySQL 갈래 없이 실제 {@link DataTableService} 와 MySQL 저장소 예약어 규칙으로
+   * 확인한다.
+   */
+  @Test
+  void validateColumnsForNewTemp_mysql_rejects64CharsAndReservedColumn() {
+    DataStoreResolver resolver = org.mockito.Mockito.mock(DataStoreResolver.class);
+    when(resolver.tableStore())
+        .thenReturn(org.mockito.Mockito.mock(MysqlDataTableStore.class, CALLS_REAL_METHODS));
+    PipelineDataSchema schema = org.mockito.Mockito.mock(PipelineDataSchema.class);
+    TempDatasetService service =
+        new TempDatasetService(
+            datasetRepository,
+            datasetService,
+            columnRepository,
+            new DataTableService(resolver),
+            schema);
+    String col63 = "c_" + "x".repeat(61);
+    String col64 = "c_" + "x".repeat(62);
+
+    service.validateColumnsForNewTemp(List.of(new ColumnInfo(col63, "TEXT")));
+
+    assertThatThrownBy(
+            () -> service.validateColumnsForNewTemp(List.of(new ColumnInfo(col64, "TEXT"))))
+        .isInstanceOf(InvalidTableNameException.class)
+        .hasMessage("필드명은 최대 63자까지 쓸 수 있습니다(입력 64자)");
+    // 형식에 걸리는 예약어(_updated_at)도 「예약어」 문구를 받으려면 테넌트 컨텍스트가 있어야 한다(실제 실행은 항상 테넌트 안이다).
+    TenantContext.runScoped(
+        1L,
+        () -> {
+          for (String reserved : ReservedColumnNames.MYSQL) {
+            assertThatThrownBy(
+                    () ->
+                        service.validateColumnsForNewTemp(
+                            List.of(new ColumnInfo(reserved, "TEXT"))))
+                .as("예약 컬럼 %s", reserved)
+                .isInstanceOf(InvalidTableNameException.class)
+                .hasMessageContaining("예약");
+          }
+        });
+  }
+
+  /** 자동 생성 데이터셋 이름 규칙 — 파이프라인 이름 &gt; 단계 이름 (자동생성). */
+  @Test
+  void datasetName_joinsPipelineAndStepWithAutoSuffix() {
+    assertThat(TempDatasetService.datasetName("P", "S")).isEqualTo("P > S (자동생성)");
   }
 
   // ------------------------------------------------------------------ //

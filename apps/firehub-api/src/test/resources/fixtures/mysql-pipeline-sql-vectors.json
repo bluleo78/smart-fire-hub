@@ -1,0 +1,204 @@
+[
+  {
+    "sql": "SELECT * FROM `GENIA_T5`.`sales`",
+    "expect": "accept",
+    "source": "mysql-sql-guide",
+    "snippet": "`GENIA_T5`.`sales`"
+  },
+  {
+    "sql": "SELECT `region`, `total` FROM `sales`",
+    "expect": "accept",
+    "source": "mysql-sql-guide",
+    "snippet": "`sales`"
+  },
+  {
+    "sql": "SELECT region, SUM(qty) AS total FROM `GENIA_T5`.`sales` GROUP BY region ORDER BY total DESC LIMIT 10",
+    "expect": "accept",
+    "source": "mysql-sql-guide",
+    "snippet": "ORDER BY total DESC LIMIT 10"
+  },
+  {
+    "sql": "SELECT * FROM `GENIA_T5`.`sales` LIMIT 10 OFFSET 20",
+    "expect": "accept",
+    "source": "mysql-sql-guide",
+    "snippet": "LIMIT 10 OFFSET 20"
+  },
+  {
+    "sql": "SELECT * FROM `GENIA_T5`.`sales` WHERE region = '서울'",
+    "expect": "accept",
+    "source": "mysql-sql-guide",
+    "snippet": "WHERE region = '서울'"
+  },
+  {
+    "sql": "SELECT 'O''Brien' AS name FROM `GENIA_T5`.`sales`",
+    "expect": "accept",
+    "source": "mysql-sql-guide",
+    "snippet": "'O''Brien'"
+  },
+  {
+    "sql": "SELECT CONCAT(a, '-', b) AS ab FROM `GENIA_T5`.`sales`",
+    "expect": "accept",
+    "source": "mysql-sql-guide",
+    "snippet": "CONCAT(a, '-', b)"
+  },
+  {
+    "sql": "SELECT IFNULL(x, 0) AS x FROM `GENIA_T5`.`sales`",
+    "expect": "accept",
+    "source": "mysql-sql-guide",
+    "snippet": "IFNULL(x, 0)"
+  },
+  {
+    "sql": "SELECT COALESCE(x, 0) AS x FROM `GENIA_T5`.`sales`",
+    "expect": "accept",
+    "source": "mysql-sql-guide",
+    "snippet": "COALESCE(x, 0)"
+  },
+  {
+    "sql": "SELECT CAST(x AS SIGNED) AS x FROM `GENIA_T5`.`sales`",
+    "expect": "accept",
+    "source": "mysql-sql-guide",
+    "snippet": "CAST(x AS SIGNED)"
+  },
+  {
+    "sql": "SELECT CAST(x AS DECIMAL(12,2)) AS x FROM `GENIA_T5`.`sales`",
+    "expect": "accept",
+    "source": "mysql-sql-guide",
+    "snippet": "CAST(x AS DECIMAL(12,2))"
+  },
+  {
+    "sql": "SELECT CAST(x AS CHAR) AS x FROM `GENIA_T5`.`sales`",
+    "expect": "accept",
+    "source": "mysql-sql-guide",
+    "snippet": "CAST(x AS CHAR)"
+  },
+  {
+    "sql": "SELECT DATE(d) AS day FROM `GENIA_T5`.`sales`",
+    "expect": "accept",
+    "source": "mysql-sql-guide",
+    "snippet": "DATE(d)"
+  },
+  {
+    "sql": "SELECT DATE_FORMAT(d, '%Y-%m-01') AS month FROM `GENIA_T5`.`sales`",
+    "expect": "accept",
+    "source": "mysql-sql-guide",
+    "snippet": "DATE_FORMAT(d, '%Y-%m-01')"
+  },
+  {
+    "sql": "SELECT YEAR(d) AS year FROM `GENIA_T5`.`sales`",
+    "expect": "accept",
+    "source": "mysql-sql-guide",
+    "snippet": "YEAR(d)"
+  },
+  {
+    "sql": "SELECT DATE_FORMAT(d, '%Y-%m') AS ym FROM `GENIA_T5`.`sales`",
+    "expect": "accept",
+    "source": "mysql-sql-guide",
+    "snippet": "DATE_FORMAT(d, '%Y-%m')"
+  },
+  {
+    "sql": "SELECT STR_TO_DATE('2026-01-15', '%Y-%m-%d') AS d FROM `GENIA_T5`.`sales`",
+    "expect": "accept",
+    "source": "mysql-sql-guide",
+    "snippet": "STR_TO_DATE('2026-01-15', '%Y-%m-%d')"
+  },
+  {
+    "sql": "SELECT * FROM `GENIA_T5`.`sales` WHERE d >= DATE_SUB(CURDATE(), INTERVAL 3 MONTH)",
+    "expect": "accept",
+    "source": "mysql-sql-guide",
+    "snippet": "DATE_SUB(CURDATE(), INTERVAL 3 MONTH)"
+  },
+  {
+    "sql": "SELECT * FROM `GENIA_T5`.`sales` WHERE d >= CURDATE() - INTERVAL 7 DAY",
+    "expect": "accept",
+    "source": "mysql-sql-guide",
+    "snippet": "d >= CURDATE() - INTERVAL 7 DAY"
+  },
+  {
+    "sql": "SELECT * FROM `GENIA_T5`.`sales` WHERE LOWER(name) LIKE LOWER('%seo%')",
+    "expect": "accept",
+    "source": "mysql-sql-guide",
+    "snippet": "LOWER(name) LIKE LOWER('%seo%')"
+  },
+  {
+    "sql": "SELECT * FROM `GENIA_T5`.`sales` WHERE REGEXP_LIKE(name, '^seo')",
+    "expect": "accept",
+    "source": "mysql-sql-guide",
+    "snippet": "REGEXP_LIKE(name, '^seo')"
+  },
+  {
+    "sql": "SELECT ROUND(x, 2) AS x FROM `GENIA_T5`.`sales`",
+    "expect": "accept",
+    "source": "mysql-sql-guide",
+    "snippet": "ROUND(x, 2)"
+  },
+  {
+    "sql": "SELECT a DIV b AS q FROM `GENIA_T5`.`sales`",
+    "expect": "accept",
+    "source": "mysql-sql-guide",
+    "snippet": "a DIV b"
+  },
+  {
+    "sql": "WITH s AS (SELECT * FROM `GENIA_T5`.`sales`) SELECT * FROM s",
+    "expect": "accept",
+    "source": "mysql-sql-guide",
+    "snippet": "WITH"
+  },
+  {
+    "sql": "SELECT LAG(x) OVER (ORDER BY x) AS prev FROM `GENIA_T5`.`sales`",
+    "expect": "accept",
+    "source": "mysql-sql-guide",
+    "snippet": "LAG(x) OVER (ORDER BY x)"
+  },
+  {
+    "sql": "SELECT SUM(x) OVER () AS total FROM `GENIA_T5`.`sales`",
+    "expect": "accept",
+    "source": "mysql-sql-guide",
+    "snippet": "SUM(x) OVER ()"
+  },
+  {
+    "sql": "SELECT RANK() OVER (ORDER BY x DESC) AS rk FROM `GENIA_T5`.`sales`",
+    "expect": "accept",
+    "source": "mysql-sql-guide",
+    "snippet": "RANK() OVER (ORDER BY x DESC)"
+  },
+  {
+    "sql": "SELECT * FROM `tableName`",
+    "expect": "accept",
+    "source": "pipeline-tools"
+  },
+  {
+    "sql": "SELECT * FROM `GENIA_T5`.`orders`",
+    "expect": "accept",
+    "source": "pipeline-tools"
+  },
+  {
+    "sql": "SELECT \"x\" FROM t",
+    "expect": "reject",
+    "source": "mysql-sql-guide:2"
+  },
+  {
+    "sql": "SELECT * FROM data_t5.orders",
+    "expect": "reject",
+    "source": "pg-schema"
+  },
+  {
+    "sql": "SELECT a::int FROM t",
+    "expect": "reject",
+    "source": "mysql-sql-guide:5"
+  },
+  {
+    "sql": "SELECT * FROM information_schema.tables",
+    "expect": "reject",
+    "source": "other-database"
+  },
+  {
+    "sql": "SELECT * FROM performance_schema.threads",
+    "expect": "reject",
+    "source": "other-database"
+  },
+  {
+    "sql": "SELECT * FROM `GENIA_T6`.`orders`",
+    "expect": "reject",
+    "source": "other-tenant"
+  }
+]

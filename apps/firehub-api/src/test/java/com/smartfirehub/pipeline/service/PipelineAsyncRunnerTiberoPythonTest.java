@@ -72,7 +72,8 @@ import tools.jackson.databind.ObjectMapper;
  *       {@code prepareForRun} 뒤에 읽는다(등급 변경이 GRANT 전에 세대를 올리므로).
  *   <li>실행기 켬: 요청에 {@code script_token} 과 스테이징 이름이 간다. REPLACE {@code finishReplace}, APPEND 도
  *       스테이징을 거쳐 {@code finishAppend}. 실패하면 스테이징만 버린다.
- *   <li>실행기 끔: 자식 프로세스는 {@code runTibero}(토큰) 로 띄우고, stdout 출력은 스테이징 적재({@code loadStaging}) 뒤 옮긴다.
+ *   <li>실행기 끔: 자식 프로세스는 {@code runRemoteStore}(토큰) 로 띄우고, stdout 출력은 스테이징 적재({@code loadStaging}) 뒤
+ *       옮긴다.
  *   <li>세대가 없거나 토큰을 발급하지 못하면 실행하지 않는다(fail-closed, 한국어 문구).
  *   <li>PG 테넌트 요청 본문에는 {@code script_token} 키 자체가 없다(D4).
  *   <li>출력 등급 규칙(e6fac3dc: 선언 입력 + 자기 출력의 rank 하나로 출력 등급과 슬롯을 함께 정함)은 Tibero 에서도 같다(D5).
@@ -307,7 +308,7 @@ class PipelineAsyncRunnerTiberoPythonTest {
 
   @Test
   void localReplace_runsWithTokenEnv_loadsStaging_thenFinishReplace() {
-    when(pythonExecutor.runTibero(SCRIPT, TOKEN))
+    when(pythonExecutor.runRemoteStore(SCRIPT, TOKEN))
         .thenReturn(new PythonScriptExecutor.RunResult(0, "[{\"name\":\"a\"}]", "err-log"));
     when(localPythonOutputLoader.loadStaging(eq(STG), eq("[{\"name\":\"a\"}]"), anyMap()))
         .thenReturn(1L);
@@ -344,7 +345,7 @@ class PipelineAsyncRunnerTiberoPythonTest {
   void localReplace_onTibero_doesNotTakeOutputSwapLock() {
     // M3: PG 출력 잠금(OutputSwapLock)은 같은 출력의 PG SQL 비우기+적재와 직렬화하려는 것이라 Tibero 에는 해당하지 않는다(Tibero SQL
     // 은 그 키를 잡지 않는다).
-    when(pythonExecutor.runTibero(SCRIPT, TOKEN))
+    when(pythonExecutor.runRemoteStore(SCRIPT, TOKEN))
         .thenReturn(new PythonScriptExecutor.RunResult(0, "[{\"name\":\"a\"}]", ""));
     when(localPythonOutputLoader.loadStaging(eq(STG), anyString(), anyMap())).thenReturn(1L);
 
@@ -357,7 +358,7 @@ class PipelineAsyncRunnerTiberoPythonTest {
 
   @Test
   void localAppend_stagesThenFinishAppend() {
-    when(pythonExecutor.runTibero(SCRIPT, TOKEN))
+    when(pythonExecutor.runRemoteStore(SCRIPT, TOKEN))
         .thenReturn(new PythonScriptExecutor.RunResult(0, "[{\"name\":\"a\"}]", ""));
     when(localPythonOutputLoader.loadStaging(eq(STG), anyString(), anyMap())).thenReturn(1L);
 
@@ -370,7 +371,7 @@ class PipelineAsyncRunnerTiberoPythonTest {
 
   @Test
   void localLoadFailure_dropsStaging() {
-    when(pythonExecutor.runTibero(SCRIPT, TOKEN))
+    when(pythonExecutor.runRemoteStore(SCRIPT, TOKEN))
         .thenReturn(new PythonScriptExecutor.RunResult(0, "[{\"name\":\"a\"}]", ""));
     when(localPythonOutputLoader.loadStaging(eq(STG), anyString(), anyMap()))
         .thenThrow(new com.smartfirehub.pipeline.exception.ScriptExecutionException("적재 실패"));
@@ -410,7 +411,7 @@ class PipelineAsyncRunnerTiberoPythonTest {
     String status = run(pyStep("APPEND", null), false);
 
     assertThat(status).isEqualTo("COMPLETED");
-    verify(pythonExecutor, never()).runTibero(anyString(), anyString());
+    verify(pythonExecutor, never()).runRemoteStore(anyString(), anyString());
     verifyNoInteractions(scriptTokenIssuer, tenantDataStoreRepository);
   }
 

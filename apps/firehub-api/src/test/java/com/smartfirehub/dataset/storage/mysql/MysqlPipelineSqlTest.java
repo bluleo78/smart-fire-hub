@@ -1,0 +1,138 @@
+package com.smartfirehub.dataset.storage.mysql;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.smartfirehub.pipeline.exception.ScriptExecutionException;
+import java.sql.SQLException;
+import java.util.List;
+import java.util.regex.Pattern;
+import org.junit.jupiter.api.Test;
+
+/**
+ * MySQL 파이프라인 적재 문장 생성기(WD-1516) 시험 — 순수 함수라 생성 SQL 을 글자 그대로 비교한다. 실제 MySQL 에서 도는지는 {@code
+ * MysqlDataTableStoreStagingTest} 가 본다.
+ */
+class MysqlPipelineSqlTest {
+
+  private static final String S = "GENIA_T5";
+
+  /** db-executor {@code PreStatementRule} 의 MySQL 선행문 정규식과 같은 모양(스키마는 대문자 database 이름). */
+  private static final Pattern EXECUTOR_PRE =
+      Pattern.compile("^DELETE FROM `([A-Za-z0-9_]+)`\\.`([a-z][a-z0-9_]*)`$");
+
+  @Test
+  void deleteAll_matchesDbExecutorContract() {
+    String sql = MysqlPipelineSql.deleteAll(S, "orders");
+    assertThat(sql).isEqualTo("DELETE FROM `GENIA_T5`.`orders`");
+    assertThat(EXECUTOR_PRE.matcher(sql).matches()).isTrue();
+  }
+
+  @Test
+  void insertSelect_wrapsDerivedTableWithAlias() {
+    assertThat(
+            MysqlPipelineSql.insertSelect(
+                S, "orders", List.of("a", "b"), List.of("a", "b"), "SELECT 1 a, 2 b"))
+        .isEqualTo(
+            "INSERT INTO `GENIA_T5`.`orders` (`a`, `b`) SELECT src.`a`, src.`b` FROM (\n"
+                + "SELECT 1 a, 2 b\n) AS src");
+  }
+
+  @Test
+  void insertSelect_stripsTrailingSemicolonAndUsesSourceNamesForSelectList() {
+    // 끝이 -- 주석이어도 닫는 괄호가 다음 줄에 있다. 대상 컬럼과 원본 열 이름이 달라도 위치로 짝지어 인용한다(원본 이름은 소문자 규칙 밖일 수 있다).
+    assertThat(
+            MysqlPipelineSql.insertSelect(
+                S, "orders", List.of("id_1"), List.of("ID"), "SELECT 1 AS `ID` -- c\n;"))
+        .isEqualTo(
+            "INSERT INTO `GENIA_T5`.`orders` (`id_1`) SELECT src.`ID` FROM (\n"
+                + "SELECT 1 AS `ID` -- c\n) AS src");
+  }
+
+  @Test
+  void insertSelect_columnCountMismatch_throws() {
+    assertThatThrownBy(
+            () ->
+                MysqlPipelineSql.insertSelect(
+                    S, "orders", List.of("a", "b"), List.of("a"), "SELECT 1 a"))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  void insertSelect_sourceNameWithBacktick_isRejected() {
+    assertThatThrownBy(
+            () ->
+                MysqlPipelineSql.insertSelect(
+                    S, "orders", List.of("a"), List.of("a`; DROP"), "SELECT 1 a"))
+        .isInstanceOf(RuntimeException.class);
+  }
+
+  @Test
+  void mergeSelect_onDuplicateKey_updatesUpdatedAt() {
+    String sql =
+        MysqlPipelineSql.mergeSelect(
+            S, "orders", List.of("k", "v", "w"), List.of("k"), "SELECT 1 k, 2 v, 3 w;");
+    assertThat(sql)
+        .isEqualTo(
+            "INSERT INTO `GENIA_T5`.`orders` (`k`, `v`, `w`)"
+                + " SELECT src.`k`, src.`v`, src.`w` FROM (\nSELECT 1 k, 2 v, 3 w\n) AS src"
+                + " ON DUPLICATE KEY UPDATE `v` = src.`v`, `w` = src.`w`,"
+                + " `_updated_at` = CURRENT_TIMESTAMP(6)");
+    assertThat(sql).contains("ON DUPLICATE KEY UPDATE");
+    assertThat(sql).contains("`_updated_at` = CURRENT_TIMESTAMP(6)");
+    // PK 컬럼은 충돌 키라 갱신하지 않는다.
+    assertThat(sql).doesNotContain("`k` = src.`k`");
+  }
+
+  @Test
+  void mergeSelect_allColumnsAreKeys_stillUpdatesUpdatedAtOnly() {
+    assertThat(
+            MysqlPipelineSql.mergeSelect(
+                S, "orders", List.of("k1", "k2"), List.of("k1", "k2"), "SELECT 1 k1, 2 k2"))
+        .endsWith(" ON DUPLICATE KEY UPDATE `_updated_at` = CURRENT_TIMESTAMP(6)");
+  }
+
+  @Test
+  void mergeSelect_pkMissing_throws() {
+    assertThatThrownBy(
+            () ->
+                MysqlPipelineSql.mergeSelect(
+                    S, "orders", List.of("a", "b"), List.of("k"), "SELECT 1 a, 2 b"))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("k");
+  }
+
+  @Test
+  void moveFromStaging_ordersBySeq() {
+    String sql =
+        MysqlPipelineSql.moveFromStaging(
+            S, "orders", "stg_0123456789abcdef01234567", List.of("a", "b"));
+    assertThat(sql)
+        .isEqualTo(
+            "INSERT INTO `GENIA_T5`.`orders` (`a`, `b`, `_updated_at`)"
+                + " SELECT `a`, `b`, CURRENT_TIMESTAMP(6)"
+                + " FROM `GENIA_T5`.`stg_0123456789abcdef01234567` ORDER BY `_seq`");
+    assertThat(sql).endsWith("ORDER BY `_seq`");
+  }
+
+  @Test
+  void outputBusy_text_isTheSameAsDbExecutor() {
+    assertThat(MysqlPipelineSql.OUTPUT_BUSY).isEqualTo("같은 출력에 다른 실행이 쓰는 중입니다 — 잠시 뒤 다시 실행하세요");
+  }
+
+  @Test
+  void busyOrNull_mapsOnlyLockWaitAndDeadlock() {
+    SQLException timeout = new SQLException("Lock wait timeout", "HY000", 1205);
+    SQLException deadlock = new SQLException("Deadlock", "40001", 1213);
+    SQLException other = new SQLException("Duplicate", "23000", 1062);
+
+    ScriptExecutionException fromTimeout = MysqlPipelineSql.busyOrNull(timeout);
+    ScriptExecutionException fromDeadlock = MysqlPipelineSql.busyOrNull(deadlock);
+
+    assertThat(fromTimeout).hasMessage(MysqlPipelineSql.OUTPUT_BUSY).hasCause(timeout);
+    assertThat(fromDeadlock).hasMessage(MysqlPipelineSql.OUTPUT_BUSY).hasCause(deadlock);
+    assertThat(MysqlPipelineSql.busyOrNull(other)).isNull();
+    // 예외 체인 안쪽의 코드도 본다.
+    assertThat(MysqlPipelineSql.isOutputBusy(new RuntimeException("wrapped", timeout))).isTrue();
+  }
+}

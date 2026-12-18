@@ -241,6 +241,23 @@ final class MysqlDmlSql {
     return "DELETE FROM " + tbl(schema, table);
   }
 
+  /**
+   * 스테이징 → 출력 테이블 옮기기(WD-1516). 사용자 컬럼만 {@code _seq} 순서로 복사하고 {@code _updated_at} 은 지금 시각으로 채운다 —
+   * {@code id}·{@code created_at} 은 컬럼 기본값이 채운다. 스테이징을 {@code ORDER BY _seq} 로 읽어 {@code id} 가 입력
+   * 순서대로 매겨지게 한다. 같은 트랜잭션 안의 {@link #deleteAll} 뒤에 실행하면 REPLACE, 단독이면 APPEND 다. 바인드 없음.
+   */
+  static String moveFromStaging(String schema, String table, String staging, List<String> columns) {
+    return "INSERT INTO "
+        + tbl(schema, table)
+        + " ("
+        + cols(columns)
+        + ", `_updated_at`) SELECT "
+        + cols(columns)
+        + ", CURRENT_TIMESTAMP(6) FROM "
+        + tbl(schema, staging)
+        + " ORDER BY `_seq`";
+  }
+
   // ---------- upsert ----------
 
   /**

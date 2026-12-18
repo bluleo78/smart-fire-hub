@@ -210,8 +210,6 @@ class MysqlDdlSqlTest {
   @Test
   void tableLevelStatements() {
     assertThat(MysqlDdlSql.dropTable(S, "t")).isEqualTo("DROP TABLE IF EXISTS `GENIA_T7`.`t`");
-    assertThat(MysqlDdlSql.createLike(S, "src", "tgt"))
-        .isEqualTo("CREATE TABLE `GENIA_T7`.`tgt` LIKE `GENIA_T7`.`src`");
     assertThat(MysqlDdlSql.copyRows(S, "src", "tgt", List.of("a", "b")))
         .isEqualTo(
             "INSERT INTO `GENIA_T7`.`tgt` (`a`, `b`, `created_at`)"
@@ -220,14 +218,6 @@ class MysqlDdlSqlTest {
         .isEqualTo(
             "INSERT INTO `GENIA_T7`.`tgt` (`created_at`)"
                 + " SELECT `created_at` FROM `GENIA_T7`.`src` ORDER BY `id`");
-  }
-
-  @Test
-  void swap_isSingleAtomicRenameStatement() {
-    assertThat(MysqlDdlSql.swap(S, "t", "t_tmp", "t_old"))
-        .isEqualTo(
-            "RENAME TABLE `GENIA_T7`.`t` TO `GENIA_T7`.`t_old`,"
-                + " `GENIA_T7`.`t_tmp` TO `GENIA_T7`.`t`");
   }
 
   @Test

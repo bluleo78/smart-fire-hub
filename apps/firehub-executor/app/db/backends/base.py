@@ -12,6 +12,7 @@ from app.schemas.responses import QueryExecuteResponse
 # api 기술자(StoreDescriptor.backend)의 값과 같은 문자열이다.
 BACKEND_POSTGRESQL = "POSTGRESQL"
 BACKEND_TIBERO = "TIBERO"
+BACKEND_MYSQL = "MYSQL"
 
 
 class DbBackend(Protocol):

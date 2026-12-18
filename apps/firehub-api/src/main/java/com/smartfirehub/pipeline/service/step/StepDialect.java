@@ -41,7 +41,7 @@ public interface StepDialect {
   void prepareSqlExecution(
       String sql, boolean isSelect, boolean incrementalStep, String outputTableName);
 
-  /** APPEND 도 스테이징을 거치는가(Tibero 만 true). */
+  /** APPEND 도 스테이징을 거치는가(원격 저장소 Tibero·MySQL 만 true). */
   boolean stagesAppend(boolean isReplace, String outputTable);
 
   /** Python 스크립트 토큰(PG 는 null). */

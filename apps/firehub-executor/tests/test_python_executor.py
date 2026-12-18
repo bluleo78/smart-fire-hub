@@ -1048,6 +1048,75 @@ def test_tibero_nsjail_base_args_match_pg_path():
     assert strip(t_cmd) == strip(p_cmd)
 
 
+MYSQL_STG = "stg_0123456789abcdef01234567"
+# 가짜 MySQL 접속 정보 — 실행 경로가 실제로 받을 수 있는 곳(실행기 프로세스 환경·기술자 응답)에 심고, 샌드박스에 닿지 않음을 본다.
+_MYSQL_FAKE = {
+    "MYSQL_HOST": "mysql.internal.example",
+    "MYSQL_PORT": "33061",
+    "MYSQL_USER": "GENIA_T4_owner",
+    "MYSQL_PWD": "mysql-owner-password-xyz",
+    "MYSQL_DATABASE": "genia_t4",
+}
+
+
+def test_mysql_descriptor_sandbox_env_and_argv_have_no_db_credentials(monkeypatch):
+    """MySQL 테넌트도 Tibero 와 같은 원격 경로를 쓴다 — 샌드박스가 받는 env 는 GENIA_DB_URL·GENIA_DB_TOKEN 뿐이고, MySQL 접속 정보는 닿지 않는다(WD-1516, WD-78).
+
+    가짜 MySQL 접속 정보를 (1) 실행기 프로세스 환경(nsjail 이 상속해 받는 곳)에, (2) api 기술자 응답(잘못 실려 와도)에 심어 둔다.
+    그래도 기술자 모델은 그 값을 받아 두지 않고, 개발 실행 env 와 nsjail 명령줄에는 나타나지 않는다.
+    """
+    for key, value in _MYSQL_FAKE.items():
+        monkeypatch.setenv(key, value)
+    secrets = list(_MYSQL_FAKE.values())
+
+    # (2) 기술자: 접속 정보가 본문에 실려 와도 모델이 들지 않는다.
+    import httpx as _hx
+
+    from app.db.store_client import StoreClient
+
+    body = {"tenantId": 4, "backend": "MYSQL", "host": _MYSQL_FAKE["MYSQL_HOST"], "port": 33061,
+            "owner": {"username": _MYSQL_FAKE["MYSQL_USER"], "password": _MYSQL_FAKE["MYSQL_PWD"]}}
+    http = _hx.Client(transport=_hx.MockTransport(lambda r: _hx.Response(200, json=body)), base_url="http://api")
+    desc = StoreClient(make_tibero_settings(), client=http).get(4)
+    assert desc.backend == "MYSQL"
+    for secret in secrets:
+        assert secret not in repr(desc) and secret not in desc.model_dump_json()
+
+    # (1) nsjail: 허용 목록(--env 이름)만 자식에 간다 — MySQL 환경 변수 이름·값이 명령줄에 없다. 토큰은 값 없이 이름만.
+    result, mock_run, _ = _run_tibero(make_tibero_settings(nsjail_enabled=True), output_table=MYSQL_STG, stdout="[]")
+    assert result.success is True
+    cmd = mock_run.call_args.args[0]
+    env_values = [cmd[i + 1] for i, part in enumerate(cmd) if part == "--env"]
+    names = {v.split("=", 1)[0] for v in env_values}
+    assert names == {
+        "GENIA_DB_URL", "GENIA_DB_TOKEN", "PYTHONPATH", "PATH", "HOME", "LD_LIBRARY_PATH",
+        "OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS",
+    }, names
+    assert all(SCRIPT_TOKEN not in part for part in cmd)
+    # 가짜 값이 실제로 프로세스 환경에 있었음을 확인한다(없으면 아래 부재 단언이 공허하다).
+    assert os.environ["MYSQL_PWD"] == _MYSQL_FAKE["MYSQL_PWD"]
+    for secret in secrets:
+        assert secret not in repr(cmd)
+    for key in _MYSQL_FAKE:
+        assert key not in names
+
+    # nsjail 없는 개발 실행: env 는 명시 목록 6개 키뿐 — 상속 환경(위 가짜 값 포함)은 넘기지 않는다.
+    _, dev_run, _ = _run_tibero(make_tibero_settings(nsjail_enabled=False), output_table=MYSQL_STG, stdout="[]")
+    env = dev_run.call_args.kwargs["env"]
+    assert set(env) == {"GENIA_DB_URL", "GENIA_DB_TOKEN", "PYTHONPATH", "PATH", "HOME", "PYTHONDONTWRITEBYTECODE"}
+    assert env["GENIA_DB_URL"] == DBX_URL and env["GENIA_DB_TOKEN"] == SCRIPT_TOKEN
+    for secret in secrets:
+        assert secret not in repr(env)
+
+
+def test_mysql_remote_load_uses_neutral_wording_for_missing_token_and_mismatch():
+    """원격 경로의 고정 문구는 Tibero 라는 말에 묶이지 않는다(MySQL 사용자도 같은 문구를 본다)."""
+    from app.services.python_executor import TIBERO_TOKEN_MISSING, TIBERO_TOKEN_TENANT_MISMATCH
+
+    assert TIBERO_TOKEN_MISSING == "외부 저장소 워크스페이스의 Python 실행에 필요한 스크립트 토큰이 없습니다"
+    assert "Tibero" not in TIBERO_TOKEN_TENANT_MISMATCH
+
+
 _BLAS_THREAD_ENV = ["OPENBLAS_NUM_THREADS=4", "OMP_NUM_THREADS=4", "MKL_NUM_THREADS=4"]
 
 
@@ -1109,7 +1178,7 @@ def test_tibero_non_staging_output_table_is_refused_by_remote_loader_when_called
         return _httpx.Response(200, json={"success": True, "rows_loaded": 1})
 
     settings = make_tibero_settings()
-    loader = RemoteLoader(settings, client=_httpx.Client(transport=_httpx.MockTransport(handler)))
+    loader = RemoteLoader(settings, client=_httpx.Client(transport=_httpx.MockTransport(handler)), backend="TIBERO")
     result, _, _ = _run_tibero(settings, stdout='[{"a": 1}]', output_table="orders", loader=loader)
     assert result.success is False
     # 원문(이름 거부 사유)은 로그에만 — 사용자 문구는 PG 와 같은 일반 적재 실패 안내다(WD-211).
@@ -1232,7 +1301,7 @@ def test_tibero_kst_aware_datetime_lands_as_same_instant():
         return _httpx.Response(200, json={"success": True, "rows_loaded": len(captured[-1]["rows"])})
 
     settings = make_tibero_settings()
-    loader = RemoteLoader(settings, client=_httpx.Client(transport=_httpx.MockTransport(handler)))
+    loader = RemoteLoader(settings, client=_httpx.Client(transport=_httpx.MockTransport(handler)), backend="TIBERO")
     stdout = _json.dumps([{"ts": "2026-10-24T09:30:00+09:00", "naive": "2026-10-24T00:30:00"}])
     result, _, _ = _run_tibero(
         settings,
@@ -1287,7 +1356,7 @@ def test_tibero_select_star_rows_drop_system_keys_before_remote_load():
         return _httpx.Response(200, json={"success": True, "rows_loaded": len(captured[-1]["rows"])})
 
     settings = make_tibero_settings()
-    loader = RemoteLoader(settings, client=_httpx.Client(transport=_httpx.MockTransport(handler)))
+    loader = RemoteLoader(settings, client=_httpx.Client(transport=_httpx.MockTransport(handler)), backend="TIBERO")
     result, _, _ = _run_tibero(settings, stdout=stdout, output_table=STG, column_type_map=ctm, loader=loader)
     assert result.success is True and result.rows_loaded == 2
     # 빼는 일은 적재기가 청크를 복사할 때 한다 — db-executor 로 가는 행에는 시스템 키가 없다.
@@ -1303,7 +1372,7 @@ def test_tibero_non_system_extra_key_fails_before_load_like_pg():
         return _httpx.Response(200, json={"success": True, "rows_loaded": len(captured[-1]["rows"])})
 
     settings = make_tibero_settings()
-    loader = RemoteLoader(settings, client=_httpx.Client(transport=_httpx.MockTransport(handler)))
+    loader = RemoteLoader(settings, client=_httpx.Client(transport=_httpx.MockTransport(handler)), backend="TIBERO")
     result, _, _ = _run_tibero(
         settings,
         stdout='[{"id": 1, "name": "a", "foo": 1}]',

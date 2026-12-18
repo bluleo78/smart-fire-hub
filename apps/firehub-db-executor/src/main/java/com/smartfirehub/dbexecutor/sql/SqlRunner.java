@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.BooleanSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -202,7 +203,7 @@ public class SqlRunner {
     List<String> pres = preStatements == null ? List.of() : preStatements;
     StoreBackend backend = StoreBackends.of(d.backend());
     String body;
-    List<String> locks = new ArrayList<>();
+    List<Optional<String>> locks = new ArrayList<>();
     try {
       body = validatedBody(backend, query, d.schema());
       if (!pres.isEmpty() && !backend.supportsPreStatements()) {
@@ -210,7 +211,8 @@ public class SqlRunner {
         throw new TiberoSqlGuard.Rejected(PRE_STATEMENTS_UNSUPPORTED);
       }
       for (String pre : pres) {
-        locks.add(PreStatementRule.lockFor(pre, d.schema()));
+        // 백엔드가 모양을 검증하고, 있으면 DELETE 직전에 따로 실행할 잠금 문장을 준다(Tibero). MySQL 은 잠금 문장이 없다.
+        locks.add(backend.preStatementLock(pre, d.schema()));
       }
     } catch (TiberoSqlGuard.Rejected e) {
       return SqlExecuteResponse.failure(e.getMessage(), null, "실행 전 검증에서 거부되어 실행하지 않았습니다.");
@@ -248,7 +250,10 @@ public class SqlRunner {
           @Override
           public SqlExecuteResponse dbError(String message, DbError error) {
             log.add("오류로 롤백함");
-            return SqlExecuteResponse.failure(message, error, String.join("\n", log));
+            // 백엔드가 사용자용 문구로 바꿀 오류(MySQL 의 겹친 실행 잠금 오류 1205·1213)만 바뀌고 나머지는 원문 그대로다.
+            StoreBackend.ScriptError shown = backend.sqlStepError(error, message);
+            return SqlExecuteResponse.failure(
+                shown.message(), shown.dbError(), String.join("\n", log));
           }
 
           @Override
@@ -271,16 +276,30 @@ public class SqlRunner {
           }
           try {
             for (int i = 0; i < pres.size(); i++) {
-              update(c, deadline, preStatementSeconds(deadline, totalSeconds), locks.get(i));
-              // 잠금 대기 중에 들어온 취소(WD-482) — 비우기·본문 전에 확인한다. 중지면 되돌리고 끝낸다(출력 그대로, 잠금도 풀린다).
-              if (stopRequested != null && stopRequestedQuietly(stopRequested, d.tenantId())) {
-                LeasedExecution.rollbackQuietly(c);
-                log.add("선행 문장 " + (i + 1) + ": 출력 테이블을 잠근 뒤 파이프라인 취소 요청을 확인해 롤백함");
-                return SqlExecuteResponse.cancelled(String.join("\n", log));
+              Optional<String> lock = locks.get(i);
+              if (lock.isPresent()) {
+                update(c, deadline, preStatementSeconds(deadline, totalSeconds), lock.get());
+                // 잠금 대기 중에 들어온 취소(WD-482) — 비우기·본문 전에 확인한다. 중지면 되돌리고 끝낸다(출력 그대로, 잠금도 풀린다).
+                if (stopRequested != null && stopRequestedQuietly(stopRequested, d.tenantId())) {
+                  LeasedExecution.rollbackQuietly(c);
+                  log.add("선행 문장 " + (i + 1) + ": 출력 테이블을 잠근 뒤 파이프라인 취소 요청을 확인해 롤백함");
+                  return SqlExecuteResponse.cancelled(String.join("\n", log));
+                }
               }
               int deleted =
                   update(c, deadline, preStatementSeconds(deadline, totalSeconds), pres.get(i));
-              log.add("선행 문장 " + (i + 1) + ": 출력 테이블을 잠그고 " + deleted + "행 삭제");
+              if (lock.isPresent()) {
+                log.add("선행 문장 " + (i + 1) + ": 출력 테이블을 잠그고 " + deleted + "행 삭제");
+              } else {
+                log.add("선행 문장 " + (i + 1) + ": 출력 테이블을 비우는 DELETE 로 " + deleted + "행 삭제");
+                // 잠금 문장이 없는 백엔드(MySQL)는 잠금 대기가 DELETE 자체다 — 그 대기 중에 들어온 취소(WD-482)를 DELETE 뒤에 확인한다.
+                // 중지면 DELETE 까지 되돌려 출력을 그대로 두고 끝낸다.
+                if (stopRequested != null && stopRequestedQuietly(stopRequested, d.tenantId())) {
+                  LeasedExecution.rollbackQuietly(c);
+                  log.add("선행 문장 " + (i + 1) + ": 비우기 뒤 파이프라인 취소 요청을 확인해 롤백함");
+                  return SqlExecuteResponse.cancelled(String.join("\n", log));
+                }
+              }
             }
             if (preBudgetExceeded(deadline, totalSeconds)) {
               // 선행이 (취소에 반응하지 않고) 상한을 넘겨 끝났다 — 본문을 시작하면 도착 기한 뒤에 커밋할 수 있다.

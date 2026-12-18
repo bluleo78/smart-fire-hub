@@ -3,6 +3,9 @@ package com.smartfirehub.dbexecutor.live;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.smartfirehub.dbexecutor.config.DbExecutorProperties;
+import com.smartfirehub.dbexecutor.sql.PreStatementRule;
+import com.smartfirehub.dbexecutor.store.MysqlBackend;
+import com.smartfirehub.dbexecutor.store.PipelineStopClient;
 import com.smartfirehub.dbexecutor.store.StoreDescriptor;
 import com.smartfirehub.dbexecutor.store.StoreDescriptorClient;
 import com.smartfirehub.dbexecutor.store.StoreUnavailableException;
@@ -22,6 +25,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TimeZone;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -84,7 +91,52 @@ class MysqlHttpTest {
         }
       };
     }
+
+    /**
+     * 파이프라인 중지 확인 더블 — 실행 id 로 동작을 고른다(api 호출 없이). {@link #EXEC_CANCEL} 은 중지 요청이 있는 것으로, {@link
+     * #EXEC_BARRIER} 는 두 요청이 모두 이 확인(= 선행 DELETE 직후, 본문 전)에 올 때까지 기다린 뒤 중지 아님으로 답한다 — 두 실행의 DELETE
+     * 가 본문보다 먼저 모두 끝나는 겹침을 만들어 낸다.
+     */
+    @Bean
+    @Primary
+    PipelineStopClient stopDouble() {
+      return new PipelineStopClient(
+          new DbExecutorProperties(
+              TOKEN,
+              "load-tok",
+              null,
+              "http://127.0.0.1:9",
+              60,
+              new DbExecutorProperties.Pool(8, 4, 2),
+              false),
+          new ObjectMapper()) {
+        @Override
+        public BooleanSupplier check(long tenantId, long executionId) {
+          return () -> {
+            if (executionId == EXEC_CANCEL) {
+              return true;
+            }
+            if (executionId == EXEC_BARRIER) {
+              try {
+                barrier.await(20, TimeUnit.SECONDS);
+              } catch (Exception e) {
+                throw new IllegalStateException("겹침 장벽 실패", e);
+              }
+            }
+            return false;
+          };
+        }
+      };
+    }
   }
+
+  /** 중지 확인 더블의 실행 id. */
+  private static final long EXEC_CANCEL = 4821L;
+
+  private static final long EXEC_BARRIER = 4822L;
+
+  /** 시험마다 새로 만든다(깨진 장벽이 다음 시험으로 넘어가지 않게). */
+  private static volatile CyclicBarrier barrier = new CyclicBarrier(2);
 
   @LocalServerPort private int serverPort;
 
@@ -131,7 +183,11 @@ class MysqlHttpTest {
             + schema
             + "`.kinds VALUES (1, 10.5, 1, 'hello', '2026-03-01', '2026-03-01 09:30:15.123456',"
             + " '2026-03-01 09:30:15', 7)",
-        "INSERT INTO `" + schema + "`.kinds VALUES (2, NULL, NULL, NULL, NULL, NULL, NULL, NULL)");
+        "INSERT INTO `" + schema + "`.kinds VALUES (2, NULL, NULL, NULL, NULL, NULL, NULL, NULL)",
+        // TINYINT 폭별 probe 타입 확인용(WD-1516) — TINYINT(1) 과 TINYINT(4) 를 한 표에 둔다.
+        "CREATE TABLE `"
+            + schema
+            + "`.tinies (id BIGINT PRIMARY KEY, flag1 TINYINT(1), small4 TINYINT(4))");
 
     liveDescriptor = account.descriptor();
   }
@@ -224,25 +280,169 @@ class MysqlHttpTest {
     assertThat(tableExists("orders")).isTrue();
   }
 
-  /** MySQL 은 선행 문장을 하나라도 받으면 실행 전 거부한다 — 본문도 실행되지 않아 출력은 그대로다. */
+  // ------------------------------------------------------------------ REPLACE 선행 DELETE(WD-1516)
+
+  /** 출력 테이블을 시험마다 새로 만든다 — {@code id} 는 직접 넣고 {@code tag} 로 어느 실행의 행인지 가른다. */
+  private void freshOutput(String table, int rows) throws Exception {
+    account.dba(
+        "DROP TABLE IF EXISTS `" + schema + "`.`" + table + "`",
+        "CREATE TABLE `" + schema + "`.`" + table + "` (id BIGINT PRIMARY KEY, tag VARCHAR(10))");
+    for (int i = 1; i <= rows; i++) {
+      account.dba(
+          "INSERT INTO `" + schema + "`.`" + table + "` VALUES (" + (1000000 + i) + ", 'old')");
+    }
+  }
+
+  private String deleteAll(String table) {
+    return "DELETE FROM `" + schema + "`.`" + table + "`";
+  }
+
+  private String replaceBody(String table, String tag, int idOffset, int upTo) {
+    return "INSERT INTO `"
+        + schema
+        + "`.`"
+        + table
+        + "` (id, tag) SELECT n + "
+        + idOffset
+        + ", '"
+        + tag
+        + "' FROM nums WHERE n <= "
+        + upTo;
+  }
+
+  private String replaceBody(String table, String tag) {
+    return replaceBody(table, tag, 0, 5);
+  }
+
+  private JsonNode replace(String table, String body, Long executionId) throws Exception {
+    Map<String, Object> req = new java.util.LinkedHashMap<>();
+    req.put("tenantId", tenantId);
+    req.put("query", body);
+    req.put("preStatements", List.of(deleteAll(table)));
+    if (executionId != null) {
+      req.put("executionId", executionId);
+    }
+    return post("/execute/sql", json.writeValueAsString(req), TOKEN).json;
+  }
+
+  /** DELETE 와 INSERT…SELECT 가 한 트랜잭션이다 — 성공하면 옛 행이 새 행으로 바뀌고, 본문이 실패하면 옛 행이 그대로다. */
   @Test
-  void sql_사전문장_거부_변경없음() throws Exception {
-    int before = count("orders");
-    JsonNode r =
-        post(
-                "/execute/sql",
-                sqlBody(
-                    "INSERT INTO orders (id, name) VALUES (777, 'pre')",
-                    List.of("DELETE FROM `" + schema + "`.`orders`")),
-                TOKEN)
-            .json;
-    assertThat(r.get("success").asBoolean()).as(r.toString()).isFalse();
-    assertThat(r.get("error").asText()).isEqualTo("이 저장소에서는 사전 문장을 실행할 수 없습니다.");
-    assertThat(r.get("error").asText()).doesNotContain("Tibero");
-    assertThat(r.get("execution_log").asText()).isEqualTo("실행 전 검증에서 거부되어 실행하지 않았습니다.");
-    assertThat(r.get("db_error").isNull()).isTrue();
-    assertThat(count("orders")).isEqualTo(before);
-    assertThat(count("orders WHERE id = 777")).isZero();
+  void replace_deleteAndInsertSelect_oneTransaction() throws Exception {
+    freshOutput("rep_one", 3);
+
+    JsonNode ok = replace("rep_one", replaceBody("rep_one", "new"), null);
+    assertThat(ok.get("success").asBoolean()).as(ok.toString()).isTrue();
+    assertThat(count("rep_one")).isEqualTo(5);
+    assertThat(count("rep_one WHERE tag = 'old'")).isZero();
+    assertThat(ok.get("execution_log").asText()).contains("선행 문장 1").doesNotContain("잠그");
+
+    // 본문 실패(없는 열) — DELETE 도 되돌아가 기존 행 수 그대로다.
+    freshOutput("rep_one", 3);
+    JsonNode bad =
+        replace(
+            "rep_one",
+            "INSERT INTO `" + schema + "`.`rep_one` (id, no_such_col) SELECT n, 'x' FROM nums",
+            null);
+    assertThat(bad.get("success").asBoolean()).as(bad.toString()).isFalse();
+    assertThat(count("rep_one")).isEqualTo(3);
+    assertThat(count("rep_one WHERE tag = 'old'")).isEqualTo(3);
+  }
+
+  /**
+   * 출력에 행이 있으면 두 REPLACE 가 직렬화된다 — 뒤 DELETE 가 앞 트랜잭션이 커밋할 때까지 기다렸다가 그 행을 지운다. 둘 다 성공하고 최종 행은 뒤 실행
+   * 하나의 결과뿐이다(두 실행의 행이 섞이지 않는다).
+   */
+  @Test
+  void replace_overlappingOnNonEmptyOutput_serializes() throws Exception {
+    freshOutput("rep_ser", 2);
+    // A 는 큰 INSERT…SELECT(느림), B 는 조금 늦게 시작하는 작은 것.
+    String slow =
+        "INSERT INTO `"
+            + schema
+            + "`.`rep_ser` (id, tag) SELECT a.n * 1000 + b.n, 'A' FROM nums a, nums b"
+            + " WHERE b.n <= 300";
+    CompletableFuture<JsonNode> a =
+        CompletableFuture.supplyAsync(() -> unchecked(() -> replace("rep_ser", slow, null)));
+    Thread.sleep(700);
+    CompletableFuture<JsonNode> b =
+        CompletableFuture.supplyAsync(
+            () -> unchecked(() -> replace("rep_ser", replaceBody("rep_ser", "B"), null)));
+    JsonNode ra = a.get(60, TimeUnit.SECONDS);
+    JsonNode rb = b.get(60, TimeUnit.SECONDS);
+
+    assertThat(ra.get("success").asBoolean()).as(ra.toString()).isTrue();
+    assertThat(rb.get("success").asBoolean()).as(rb.toString()).isTrue();
+    // B 가 A 의 커밋 뒤에 지우고 넣었다 — 최종은 B 의 5행뿐이다.
+    assertThat(count("rep_ser")).isEqualTo(5);
+    assertThat(count("rep_ser WHERE tag = 'B'")).isEqualTo(5);
+  }
+
+  /**
+   * 출력이 비어 있으면 두 DELETE 가 gap 잠금만 잡아 둘 다 통과하고, 이어지는 두 INSERT 가 서로의 gap 에 막혀 교착(1213)이 난다. 한쪽만 롤백되어
+   * {@link MysqlBackend#OUTPUT_BUSY} 로 실패하고 출력은 성공한 쪽 결과뿐이다. 두 실행의 DELETE 가 모두 끝난 뒤에야 본문이 시작되도록 중지
+   * 확인 더블의 장벽을 쓴다.
+   */
+  @Test
+  void replace_overlappingOnEmptyOutput_oneDeadlocks_outputIntact() throws Exception {
+    freshOutput("rep_dead", 0);
+    barrier = new CyclicBarrier(2);
+    CompletableFuture<JsonNode> a =
+        CompletableFuture.supplyAsync(
+            () ->
+                unchecked(
+                    () -> replace("rep_dead", replaceBody("rep_dead", "A", 0, 3), EXEC_BARRIER)));
+    CompletableFuture<JsonNode> b =
+        CompletableFuture.supplyAsync(
+            () ->
+                unchecked(
+                    () -> replace("rep_dead", replaceBody("rep_dead", "B", 100, 4), EXEC_BARRIER)));
+    JsonNode ra = a.get(60, TimeUnit.SECONDS);
+    JsonNode rb = b.get(60, TimeUnit.SECONDS);
+
+    boolean aOk = ra.get("success").asBoolean();
+    boolean bOk = rb.get("success").asBoolean();
+    assertThat(aOk ^ bOk).as("정확히 한쪽만 성공: " + ra + " / " + rb).isTrue();
+    JsonNode failed = aOk ? rb : ra;
+    assertThat(failed.get("error").asText()).isEqualTo(MysqlBackend.OUTPUT_BUSY);
+    assertThat(failed.get("db_error").get("code").asInt()).isEqualTo(1213);
+    assertThat(failed.toString()).doesNotContain("Deadlock");
+    // 출력은 성공한 쪽의 행뿐이다.
+    assertThat(count("rep_dead")).isEqualTo(aOk ? 3 : 4);
+    assertThat(count("rep_dead WHERE tag = '" + (aOk ? "A" : "B") + "'")).isEqualTo(aOk ? 3 : 4);
+  }
+
+  /** WD-482: DELETE 뒤 취소가 보이면 본문 없이 롤백한다 — DELETE 도 되돌아가 옛 행이 그대로다. */
+  @Test
+  void replace_cancelAfterDelete_rollsBack() throws Exception {
+    freshOutput("rep_cancel", 3);
+
+    JsonNode r = replace("rep_cancel", replaceBody("rep_cancel", "new"), EXEC_CANCEL);
+
+    assertThat(r.get("success").asBoolean()).isFalse();
+    assertThat(r.get("cancelled").asBoolean()).as(r.toString()).isTrue();
+    assertThat(count("rep_cancel")).isEqualTo(3);
+    assertThat(count("rep_cancel WHERE tag = 'old'")).isEqualTo(3);
+  }
+
+  /** 받는 모양 하나뿐 — 그 밖의 선행 문장(다른 스키마·WHERE·두 문장·Tibero 잠금)은 본문도 실행하지 않고 거부한다. */
+  @Test
+  void otherPreStatementShape_rejected() throws Exception {
+    freshOutput("rep_rej", 3);
+    for (String pre :
+        List.of(
+            "DELETE FROM `OTHER_SCHEMA`.`rep_rej`",
+            deleteAll("rep_rej") + " WHERE id > 0",
+            deleteAll("rep_rej") + "; DROP TABLE nums",
+            "LOCK TABLE `" + schema + "`.`rep_rej` IN EXCLUSIVE MODE")) {
+      JsonNode r =
+          post("/execute/sql", sqlBody(replaceBody("rep_rej", "new"), List.of(pre)), TOKEN).json;
+      assertThat(r.get("success").asBoolean()).as(pre).isFalse();
+      assertThat(r.get("error").asText()).as(pre).isEqualTo(PreStatementRule.REJECTED);
+      assertThat(r.get("db_error").isNull()).as(pre).isTrue();
+      assertThat(r.get("execution_log").asText()).isEqualTo("실행 전 검증에서 거부되어 실행하지 않았습니다.");
+      assertThat(count("rep_rej WHERE tag = 'old'")).as(pre).isEqualTo(3);
+    }
+    assertThat(tableExists("nums")).isTrue();
   }
 
   /** 대문자 별칭을 소문자로 바꾸지 않는다(Tibero 는 대문자 접힘 규칙으로 소문자화하지만 MySQL 은 쓴 그대로). */
@@ -332,6 +532,33 @@ class MysqlHttpTest {
     assertThat(cols.get(5).get("jdbc_type").asInt()).isEqualTo(java.sql.Types.TIMESTAMP);
   }
 
+  /**
+   * TINYINT 폭별 probe 타입(WD-1516) — api 의 {@code MysqlProbeTypes} 가 BOOLEAN 과 정수를 가르는 근거다.
+   * Connector/J 의 {@code tinyInt1isBit} 기본값 때문에 {@code TINYINT(1)} 은 BIT(-7), {@code TINYINT(4)} 는
+   * TINYINT(-6) 으로 알려진다는 전제를 실제 서버로 고정한다. 이 전제가 깨지면(드라이버 설정·버전 변경) 값 2·127 이 앱에서 true 로 읽히므로 이 시험이
+   * 먼저 알린다.
+   */
+  @Test
+  void probe_TINYINT_폭별_jdbc타입() throws Exception {
+    JsonNode r =
+        post(
+                "/execute/probe",
+                json.writeValueAsString(
+                    Map.of("tenantId", tenantId, "query", "SELECT flag1, small4 FROM tinies")),
+                TOKEN)
+            .json;
+    assertThat(r.get("success").asBoolean()).as(r.toString()).isTrue();
+    JsonNode flag1 = r.get("columns").get(0);
+    JsonNode small4 = r.get("columns").get(1);
+    assertThat(flag1.get("jdbc_type").asInt()).as(flag1.toString()).isEqualTo(java.sql.Types.BIT);
+    assertThat(small4.get("jdbc_type").asInt())
+        .as(small4.toString())
+        .isEqualTo(java.sql.Types.TINYINT);
+    // 이름은 TINYINT(1)→BIT, TINYINT(4)→TINYINT 로 알려진다(api 는 TINYINT 일 때 jdbc_type 으로 가른다).
+    assertThat(flag1.get("type_name").asText()).isEqualTo("BIT");
+    assertThat(small4.get("type_name").asText()).isEqualTo("TINYINT");
+  }
+
   /** probe 도 SELECT·WITH 만 받는다 — 거부 문구에 저장소 이름이 새지 않는다. */
   @Test
   void probe_SELECT가_아니면_거부() throws Exception {
@@ -414,6 +641,20 @@ class MysqlHttpTest {
   }
 
   private record Reply(int status, JsonNode json) {}
+
+  @FunctionalInterface
+  private interface ThrowingSupplier<T> {
+    T get() throws Exception;
+  }
+
+  /** 병렬 호출용 — 검사 예외를 풀어 던진다. */
+  private static <T> T unchecked(ThrowingSupplier<T> s) {
+    try {
+      return s.get();
+    } catch (Exception e) {
+      throw new IllegalStateException(e);
+    }
+  }
 
   private Reply post(String path, String body, String token) throws Exception {
     HttpRequest.Builder b =

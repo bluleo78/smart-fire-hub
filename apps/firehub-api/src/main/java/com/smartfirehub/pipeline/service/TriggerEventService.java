@@ -400,7 +400,7 @@ public class TriggerEventService {
     // PG: 이름과 행 수를 같은 트랜잭션에서 센다. Tibero: 이름만 트랜잭션 안에서 읽고, Tibero 질의(행 수)는 PG 트랜잭션 밖에서 실행한다.
     // 이름 조회 트랜잭션이 결과를 못 내면(null) 행 수를 세지 않고 null 로 둔다.
     DatasetProbe probe =
-        StoreTransactions.loadThenExecute(
+        StoreTransactions.loadThenExecuteOnExternalStore(
             pipelineDataSchema,
             transactionTemplate,
             transactionTemplate,

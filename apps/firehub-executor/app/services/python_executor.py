@@ -396,12 +396,13 @@ def _nsjail_base_cmd(settings: Settings, script_path: str) -> List[str]:
 
 
 # ---------------------------------------------------------------------------
-# Tibero 테넌트 경로(WD-78)
+# 원격 저장소(Tibero·MySQL) 테넌트 경로(WD-78, WD-1516) — 함수 이름 ``execute_python_tibero`` 는 두 저장소 공용이다
 # ---------------------------------------------------------------------------
 
 # 실행 로그·오류에서 토큰 자리에 남기는 표시.
 _REDACTED = "****"
-TIBERO_TOKEN_MISSING = "Tibero 저장소 워크스페이스의 Python 실행에 필요한 스크립트 토큰이 없습니다"
+# 원격 저장소 갈래 공용 문구(Tibero·MySQL) — 상수 이름은 기존 참조 호환을 위해 둔다.
+TIBERO_TOKEN_MISSING = "외부 저장소 워크스페이스의 Python 실행에 필요한 스크립트 토큰이 없습니다"
 TIBERO_TOKEN_TENANT_MISMATCH = "스크립트 토큰의 테넌트가 요청 테넌트와 다릅니다"
 # 리포 안 도우미 위치(apps/firehub-executor/sandbox). 이미지에는 없고(/opt/python-packages 에 복사된다) 개발 실행기에만 있다.
 _REPO_SANDBOX_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "sandbox")
@@ -473,7 +474,7 @@ def execute_python_tibero(
     output_table: Optional[str] = None,
     column_type_map: Optional[dict] = None,
 ) -> PythonExecuteResponse:
-    """Tibero 저장소 테넌트의 Python 스크립트를 실행한다(WD-78, 스펙 §5.2·§5.3).
+    """외부 저장소(Tibero·MySQL) 테넌트의 Python 스크립트를 실행한다(WD-78, WD-1516, 스펙 §5.2·§5.3).
 
     PG 경로(``execute_python``)와 다른 점
     - 스크립트에 DB 접속 정보(``DB_URL``·``DB_SCHEMA``)를 주지 않는다. 샌드박스에는 Tibero 드라이버가 없고, 스크립트는 조회 도우미
@@ -482,7 +483,7 @@ def execute_python_tibero(
     - 토큰은 nsjail 명령줄에 값으로 싣지 않는다(``--env GENIA_DB_TOKEN`` 이름만, 값은 nsjail 프로세스 환경). 명령줄은 ``ps`` 와
       ``TimeoutExpired`` 문구로 새어 나갈 수 있다. 실행 로그·오류에서도 토큰 문자열을 지운다.
     - stdout JSON 출력은 PG 연결이 아니라 ``loader``(``RemoteLoader``)로 db-executor ``/execute/load`` 에 보낸다. 대상은 api 가 만든
-      스테이징(``STG_<24HEX>``)뿐이고, 출력 테이블 반영(옮기기)은 api 가 한 Tibero 트랜잭션으로 한다. 값 타입 변환·검증은 PG 와 같이
+      스테이징(Tibero ``STG_<24HEX>``·MySQL ``stg_<24hex>``)뿐이고, 출력 테이블 반영(옮기기)은 api 가 한 저장소 트랜잭션으로 한다. 값 타입 변환·검증은 PG 와 같이
       ``_run_script`` 가 적재 전에 모든 행에 한다(WD-431). ``loader`` 는 시스템 키 빼기·직렬화(``to_wire_value``)만 한다.
 
     ``loader`` 는 호출자(라우터)가 만든다.
@@ -498,7 +499,7 @@ def execute_python_tibero(
         return rejected_response(TIBERO_TOKEN_TENANT_MISMATCH)
     dbx_url = (settings.db_executor_base_url or "").strip().rstrip("/")
     if not dbx_url:
-        logger.warning("Tibero Python 실행 불가: EXECUTOR_DB_EXECUTOR_BASE_URL 이 설정되지 않았습니다")
+        logger.warning("원격 저장소 Python 실행 불가: EXECUTOR_DB_EXECUTOR_BASE_URL 이 설정되지 않았습니다")
         return rejected_response(_TIBERO_DBX_MISSING)
 
     def command(script_path: str) -> Tuple[List[str], Optional[Dict[str, str]]]:

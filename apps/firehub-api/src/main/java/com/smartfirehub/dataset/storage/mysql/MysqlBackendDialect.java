@@ -200,6 +200,16 @@ public final class MysqlBackendDialect implements ExternalBackendDialect {
     return SESSION_INIT_SQL;
   }
 
+  /**
+   * MySQL 쓰기 연결은 REPEATABLE READ 로 고정한다 — 빈 출력에 겹친 REPLACE 의 안전 근거(gap 잠금 교착)라 서버 기본 격리 수준에 맡기지
+   * 않는다. 세션 초기화 문장이 아니라 JDBC 격리 설정으로 고정하는 이유: 초기화 문장은 db-executor 와 글자까지 같아야 해({@code
+   * MysqlSessionParityTest}) 한쪽만 바꿀 수 없다.
+   */
+  @Override
+  public boolean requiresRepeatableRead() {
+    return true;
+  }
+
   /** RO 질의 세션 초기화 — {@link #READ_ONLY_SESSION_INIT_SQL}. */
   @Override
   public String readOnlySessionInitSql() {
