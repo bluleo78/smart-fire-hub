@@ -703,6 +703,7 @@ leader_verdict() {
 #   - = pgid 없음(neo4j 처럼 프로세스 그룹이 없는 행) / DEAD = pid 가 없다 / OTHER = pid 는 있지만 우리 것이 아니다 / alive = 우리 것
 # 왜: kill -0 만 보면 Pod 재생성이나 pgid 재사용으로 남이 같은 번호를 쓸 때 alive 로 보여 죽은 스택을 정상으로 오인한다.
 #   다른 PID 네임스페이스(ns_rel=other)이거나 리더 시작 식별이 다르면(diff·reused) 남의 프로세스라 OTHER 로 구분한다.
+#   kill -0 뒤 식별을 읽기 전에 리더가 끝나면(gone) 끝나는 중인 서비스라 DEAD 로 본다(WD-1619 리뷰 후속).
 status_alive() {
   local pgid="${1:-}" ident="${2:-}" ns_rel="${3:-unknown}" verdict
   if [ -z "$pgid" ]; then echo -; return 0; fi
@@ -711,6 +712,7 @@ status_alive() {
   verdict="$(leader_verdict "$pgid" "$ident")"
   case "$verdict" in
     diff|reused) echo OTHER ;;
+    gone) echo DEAD ;;
     *) echo alive ;;
   esac
   return 0
