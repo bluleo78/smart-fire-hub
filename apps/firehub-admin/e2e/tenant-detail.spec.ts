@@ -3,6 +3,7 @@ import type { Page } from '@playwright/test';
 import {
   createDataStore,
   createMember,
+  createMysqlDataStore,
   createTenant,
   createTiberoDataStore,
 } from './factories/platform.factory';
@@ -340,6 +341,14 @@ test.describe('테넌트 상세', () => {
       await expect(card).toContainText('PostgreSQL');
       await expect(card).not.toContainText('테이블스페이스');
       await expect(card.getByRole('button', { name: '연결 확인' })).toHaveCount(0);
+    });
+
+    test('MySQL 테넌트는 저장소 카드에 테이블스페이스 줄이 없다 (WD-1514)', async ({ authenticatedPage: page }) => {
+      await openDetail(page, createMysqlDataStore());
+      const card = page.getByTestId('data-store-card');
+      await expect(card).toContainText('MySQL');
+      await expect(card).toContainText('192.168.179.81:3306/GENIA_T7');
+      await expect(card).not.toContainText('테이블스페이스');
     });
 
     test('Tibero PENDING — 연결 확인 성공 시 READY 로 바뀐다', async ({ authenticatedPage: page }) => {

@@ -15,7 +15,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { BACKEND_LABELS, DEFAULT_BACKEND, MODE_LABELS } from '@/lib/data-store-labels';
+import {
+  BACKEND_LABELS,
+  DEFAULT_BACKEND,
+  DEFAULT_PORTS,
+  MODE_LABELS,
+  usesSid,
+} from '@/lib/data-store-labels';
 import { serverMessage } from '@/lib/http-errors';
 import type { CreateTenantFormData } from '@/lib/validations/tenant';
 import type {
@@ -38,6 +44,9 @@ const FALLBACK_BACKENDS: DataStoreBackendOption[] = [{ backend: 'POSTGRESQL', av
  * 연결 테스트 뮤테이션은 요청 변수로 DBA 비밀번호를 들고 있으므로, 백엔드·방식을 바꾸거나 생성이 성공하면(`submitted`)
  * `reset()` 으로 결과와 변수를 함께 비우고, `gcTime: 0` 으로 관찰자가 없어지면 TanStack 캐시에서도 즉시 버린다.
  * (`reset()` 은 이 훅의 상태만 비울 뿐 캐시 항목의 제거는 `gcTime` 이 맡는다.)
+ *
+ * 외부 저장소(Tibero·MySQL)는 입력 블록을 공유하고 다른 점만 갈린다(WD-1514): MySQL 은 SID·테이블스페이스 칸이 없고
+ * (database 는 서버가 `GENIA_T{id}` 로 정한다) 연결 테스트 요청에도 database 를 싣지 않는다.
  */
 export function DataStoreFields({ submitted = false }: { submitted?: boolean }) {
   const {
@@ -64,6 +73,9 @@ export function DataStoreFields({ submitted = false }: { submitted?: boolean }) 
   // useWatch 는 이 컴포넌트만 다시 그린다(폼 전체 watch 는 부모까지 다시 그린다).
   const [backend, mode] = useWatch({ control, name: ['dataStore.backend', 'dataStore.mode'] });
   const fieldErrors = errors.dataStore;
+  // PostgreSQL 이 아니면 외부 저장소 입력 블록을 보인다. SID·테이블스페이스는 Tibero 만 쓴다.
+  const isExternal = backend !== 'POSTGRESQL';
+  const isTibero = usesSid(backend);
 
   // 결과·오류는 뮤테이션 상태에서 바로 읽는다 — 별도 state 로 복제하면 reset() 으로 함께 비우는 경로가 둘로 갈린다.
   // 새로 mutate 하면 이전 결과는 자동으로 사라진다.
@@ -88,7 +100,8 @@ export function DataStoreFields({ submitted = false }: { submitted?: boolean }) 
       backend: v.backend,
       host: v.host.trim(),
       port: Number(v.port),
-      database: v.database.trim(),
+      // MySQL 은 database 입력이 없다 — 키 자체를 보내지 않는다(서버가 요구하지 않는다).
+      ...(usesSid(v.backend) ? { database: v.database.trim() } : {}),
       credentials: { username: v.dbaUsername.trim(), password: v.dbaPassword },
     });
   };
@@ -106,7 +119,15 @@ export function DataStoreFields({ submitted = false }: { submitted?: boolean }) 
         <Select
           value={backend}
           onValueChange={(value) => {
-            setValue('dataStore.backend', value as DataStoreBackend, { shouldValidate: false });
+            const next = value as DataStoreBackend;
+            setValue('dataStore.backend', next, { shouldValidate: false });
+            // Tibero·MySQL 은 기본 포트가 달라, 종류를 바꾸면 포트 칸을 그 백엔드 기본값으로 맞춘다(WD-1514).
+            const defaultPort = DEFAULT_PORTS[next];
+            if (defaultPort) {
+              setValue('dataStore.port', defaultPort, {
+                shouldValidate: false,
+              });
+            }
             // 백엔드·방식이 바뀌면 이전 연결 테스트 결과는 더 이상 이 설정에 대한 것이 아니다.
             resetTest();
           }}
@@ -126,9 +147,14 @@ export function DataStoreFields({ submitted = false }: { submitted?: boolean }) 
         </Select>
       </FormField>
 
-      {backend === 'TIBERO' && (
+      {isExternal && (
         <div className="space-y-4">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-[1fr_140px_1fr]">
+          {/* 첫 줄: Tibero 는 호스트|포트|SID, MySQL 은 호스트|포트. 390px 에서는 한 줄씩 쌓인다. */}
+          <div
+            className={`grid grid-cols-1 gap-4 ${
+              isTibero ? 'sm:grid-cols-[1fr_140px_1fr]' : 'sm:grid-cols-[1fr_140px]'
+            }`}
+          >
             <FormField label="호스트" htmlFor="data-store-host" error={fieldErrors?.host?.message}>
               <Input
                 id="data-store-host"
@@ -149,36 +175,44 @@ export function DataStoreFields({ submitted = false }: { submitted?: boolean }) 
                 {...register('dataStore.port')}
               />
             </FormField>
-            <FormField label="SID" htmlFor="data-store-sid" error={fieldErrors?.database?.message}>
-              <Input
-                id="data-store-sid"
-                className="font-mono"
-                // SID 칸의 오류 출처는 필드명 `database` — 칸 id(data-store-sid) 기준으로 노드를 가리킨다.
-                aria-invalid={fieldErrors?.database?.message ? true : undefined}
-                aria-describedby={
-                  fieldErrors?.database?.message ? 'data-store-sid-error' : undefined
-                }
-                {...register('dataStore.database')}
-              />
-            </FormField>
+            {isTibero && (
+              <FormField
+                label="SID"
+                htmlFor="data-store-sid"
+                error={fieldErrors?.database?.message}
+              >
+                <Input
+                  id="data-store-sid"
+                  className="font-mono"
+                  // SID 칸의 오류 출처는 필드명 `database` — 칸 id(data-store-sid) 기준으로 노드를 가리킨다.
+                  aria-invalid={fieldErrors?.database?.message ? true : undefined}
+                  aria-describedby={
+                    fieldErrors?.database?.message ? 'data-store-sid-error' : undefined
+                  }
+                  {...register('dataStore.database')}
+                />
+              </FormField>
+            )}
           </div>
 
-          <FormField
-            label="테이블스페이스"
-            htmlFor="data-store-tablespace"
-            error={fieldErrors?.tablespace?.message}
-          >
-            <Input
-              id="data-store-tablespace"
-              className="font-mono"
-              aria-invalid={fieldErrors?.tablespace?.message ? true : undefined}
-              aria-describedby={
-                fieldErrors?.tablespace?.message ? 'data-store-tablespace-error' : undefined
-              }
-              {...register('dataStore.tablespace')}
-            />
-            <p className="mt-1.5 text-sm text-muted-foreground">비우면 USR 을 사용합니다.</p>
-          </FormField>
+          {isTibero && (
+            <FormField
+              label="테이블스페이스"
+              htmlFor="data-store-tablespace"
+              error={fieldErrors?.tablespace?.message}
+            >
+              <Input
+                id="data-store-tablespace"
+                className="font-mono"
+                aria-invalid={fieldErrors?.tablespace?.message ? true : undefined}
+                aria-describedby={
+                  fieldErrors?.tablespace?.message ? 'data-store-tablespace-error' : undefined
+                }
+                {...register('dataStore.tablespace')}
+              />
+              <p className="mt-1.5 text-sm text-muted-foreground">비우면 USR 을 사용합니다.</p>
+            </FormField>
+          )}
 
           <FormField label="프로비저닝 방식" htmlFor="data-store-mode">
             <Select

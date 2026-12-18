@@ -140,6 +140,12 @@ public final class MysqlBackendDialect implements ExternalBackendDialect {
     return "MySQL JDBC 드라이버가 설치되지 않았습니다";
   }
 
+  /** MySQL 은 요청 database 를 접속에 쓰지 않는다(DBA 는 서버에만, 소유 계정은 스키마 이름으로 붙는다) — 입력을 요구하지 않는다. */
+  @Override
+  public boolean requiresDatabaseInput() {
+    return false;
+  }
+
   /** MySQL 은 서버에만 붙는다 — 아직 만들지 않은 database 에 붙으면 접속이 실패하고, 권한이 없는 database 를 지정하면 거절되기 때문이다. */
   @Override
   public String adminDatabase(String requestedDatabase) {

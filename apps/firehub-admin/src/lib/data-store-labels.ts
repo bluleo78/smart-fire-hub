@@ -21,3 +21,25 @@ export const MODE_LABELS: Record<DataStoreProvisionMode, string> = {
  * 상세 카드에는 "(기본)"을 붙이지 않는다(이미 정해진 값이라 의미 없다).
  */
 export const DEFAULT_BACKEND: DataStoreBackend = 'POSTGRESQL';
+
+/** 외부 저장소 백엔드별 기본 포트(문자열 — 폼 입력이 문자열이다). Tibero 8629, MySQL 3306. */
+const EXTERNAL_PORTS = { TIBERO: '8629', MYSQL: '3306' } as const;
+
+/**
+ * 백엔드를 고를 때 포트 칸을 채우는 기본 포트 조회표(WD-1514). 기본 포트가 없는 백엔드(PostgreSQL)는 키가 없다 —
+ * 호출부가 조회 결과가 있을 때만 포트를 바꾸도록 가드한다.
+ */
+export const DEFAULT_PORTS: Partial<Record<DataStoreBackend, string>> = EXTERNAL_PORTS;
+
+/** 외부 저장소 백엔드의 기본 포트. */
+export function defaultPortFor(backend: keyof typeof EXTERNAL_PORTS): string {
+  return EXTERNAL_PORTS[backend];
+}
+
+/**
+ * SID(database)·테이블스페이스 입력을 쓰는 백엔드인지(Tibero 만 true). MySQL 은 스키마 이름을 서버가 정해 두 칸이 없다(WD-1514).
+ * 폼 표시·검증·요청 변환이 같은 판정을 보도록 한곳에 둔다.
+ */
+export function usesSid(backend: DataStoreBackend): boolean {
+  return backend === 'TIBERO';
+}

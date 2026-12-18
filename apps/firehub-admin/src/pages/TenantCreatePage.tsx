@@ -17,7 +17,7 @@ import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
 import { Separator } from '@/components/ui/separator';
 import { useAuth } from '@/hooks/useAuth';
-import { DEFAULT_BACKEND } from '@/lib/data-store-labels';
+import { DEFAULT_BACKEND, defaultPortFor } from '@/lib/data-store-labels';
 import { applyServerFieldErrors, errorCode, isForbidden, serverFieldErrors, serverMessage } from '@/lib/http-errors';
 import {
   DATA_STORE_PROVISIONING_FAILED_CODE,
@@ -62,12 +62,12 @@ export default function TenantCreatePage() {
 
   const form = useForm<CreateTenantFormData>({
     resolver: zodResolver(createTenantSchema),
-    // 저장소 기본값: PostgreSQL(기존 흐름). Tibero 를 고르면 포트 8629·테이블스페이스 USR·DBA 자동 생성이 미리 채워진다.
+    // 저장소 기본값: PostgreSQL(기존 흐름). Tibero 를 고르면 포트 8629·테이블스페이스 USR·DBA 자동 생성이 미리 채워진다. 종류를 바꾸면 DataStoreFields 가 포트를 그 백엔드 기본값(MySQL 3306)으로 바꾼다(WD-1514).
     defaultValues: {
       dataStore: {
         backend: DEFAULT_BACKEND,
         host: '',
-        port: '8629',
+        port: defaultPortFor('TIBERO'),
         database: '',
         tablespace: 'USR',
         mode: 'DBA_AUTO',

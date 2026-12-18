@@ -104,8 +104,9 @@ export interface DataStoreSetupRequest {
   backend: DataStoreBackend;
   host: string;
   port: number;
-  /** Tibero SID. */
-  database: string;
+  /** Tibero SID. MySQL 은 입력이 없어 보내지 않는다(서버가 스키마를 정한다). */
+  database?: string;
+  /** Tibero 전용. MySQL 은 보내지 않는다. */
   tablespace?: string;
   mode: DataStoreProvisionMode;
   /** DBA_AUTO 에서만. */

@@ -156,3 +156,20 @@ export function createTiberoDataStore(
     ...overrides,
   });
 }
+
+/**
+ * MySQL 저장소 조회 응답(WD-1514). 기본은 DBA_AUTO·READY.
+ * MySQL 은 테이블스페이스가 없어 null 이고, database 는 서버가 정한 스키마 이름(`GENIA_T{id}`)이다.
+ */
+export function createMysqlDataStore(
+  overrides: Partial<TenantDataStoreResponse> = {},
+): TenantDataStoreResponse {
+  return createTiberoDataStore({
+    backend: 'MYSQL',
+    host: '192.168.179.81',
+    port: 3306,
+    database: 'GENIA_T7',
+    tablespace: null,
+    ...overrides,
+  });
+}

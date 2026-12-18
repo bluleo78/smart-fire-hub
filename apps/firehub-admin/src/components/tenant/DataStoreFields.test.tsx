@@ -1,9 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { useEffect } from 'react';
 import { type FieldPath, FormProvider, useForm } from 'react-hook-form';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { tenantsApi } from '@/api/tenants';
 import { DataStoreFields } from '@/components/tenant/DataStoreFields';
 import type { CreateTenantFormData } from '@/lib/validations/tenant';
 
@@ -14,6 +16,7 @@ vi.mock('@/api/tenants', () => ({
       data: [
         { backend: 'POSTGRESQL', available: true },
         { backend: 'TIBERO', available: true },
+        { backend: 'MYSQL', available: true },
       ],
     }),
     testDataStore: vi.fn(),
@@ -40,16 +43,26 @@ const FIELDS = [
  * 오류를 넣어 볼 폼 하네스 — defaultValues 는 테넌트 생성 폼과 같게 두고(저장소 종류 TIBERO·DBA_AUTO),
  * 마운트 직후 useEffect 에서 errorPaths 칸에 오류를 넣은 뒤 FormProvider 로 DataStoreFields 를 감싼다(WD-1578).
  */
-function Harness({ errorPaths = [] }: { errorPaths?: FieldPath<CreateTenantFormData>[] }) {
+function Harness({
+  errorPaths = [],
+  backend = 'TIBERO',
+  port = '',
+  mode = 'DBA_AUTO',
+}: {
+  errorPaths?: FieldPath<CreateTenantFormData>[];
+  backend?: CreateTenantFormData['dataStore']['backend'];
+  port?: string;
+  mode?: CreateTenantFormData['dataStore']['mode'];
+}) {
   const methods = useForm<CreateTenantFormData>({
     defaultValues: {
       dataStore: {
-        backend: 'TIBERO',
+        backend,
         host: '',
-        port: '',
+        port,
         database: '',
         tablespace: '',
-        mode: 'DBA_AUTO',
+        mode,
         dbaUsername: '',
         dbaPassword: '',
       },
@@ -71,10 +84,15 @@ function Harness({ errorPaths = [] }: { errorPaths?: FieldPath<CreateTenantFormD
 }
 
 function renderFields(errorPaths?: FieldPath<CreateTenantFormData>[]) {
+  return renderHarness({ errorPaths });
+}
+
+/** 하네스 props 를 그대로 넘겨 그린다(MySQL 처럼 초기 저장소 종류·포트가 다른 경우). */
+function renderHarness(props: React.ComponentProps<typeof Harness> = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <Harness errorPaths={errorPaths} />
+      <Harness {...props} />
     </QueryClientProvider>,
   );
 }
@@ -119,5 +137,86 @@ describe('데이터 저장소 오류 칸의 aria 연결(WD-1578)', () => {
       if (field.errorId === 'data-store-host-error') continue;
       expectNoError(field);
     }
+  });
+});
+
+describe('MySQL 저장소 입력 칸(WD-1514)', () => {
+  // Radix Select 는 jsdom 에 없는 포인터 캡처·스크롤 API 를 쓴다 — 시험에서만 빈 구현을 채운다.
+  beforeAll(() => {
+    Element.prototype.hasPointerCapture ??= () => false;
+    Element.prototype.setPointerCapture ??= () => {};
+    Element.prototype.releasePointerCapture ??= () => {};
+    Element.prototype.scrollIntoView ??= () => {};
+  });
+
+  it('MySQL 이면 호스트·포트(3306)·방식·DBA 계정·비밀번호·연결 테스트가 보이고 SID·테이블스페이스는 없다', () => {
+    renderHarness({ backend: 'MYSQL', port: '3306' });
+    expect(screen.getByLabelText('호스트')).toBeInTheDocument();
+    expect(screen.getByLabelText('포트')).toHaveValue('3306');
+    expect(screen.getByRole('combobox', { name: '프로비저닝 방식' })).toBeInTheDocument();
+    expect(screen.getByLabelText('DBA 계정')).toBeInTheDocument();
+    expect(screen.getByLabelText('DBA 비밀번호')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '연결 테스트' })).toBeInTheDocument();
+    expect(screen.queryByLabelText('SID')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('테이블스페이스')).not.toBeInTheDocument();
+  });
+
+  it('Tibero 는 SID·테이블스페이스 칸이 그대로 있다', () => {
+    renderHarness({ backend: 'TIBERO', port: '8629' });
+    expect(screen.getByLabelText('SID')).toBeInTheDocument();
+    expect(screen.getByLabelText('테이블스페이스')).toBeInTheDocument();
+  });
+
+  it('MySQL 스크립트 방식이면 Tibero 와 같은 안내 배너가 보인다', () => {
+    renderHarness({ backend: 'MYSQL', port: '3306', mode: 'SCRIPT' });
+    expect(
+      screen.getByText(/생성하면 DBA 가 실행할 스크립트가 한 번만 표시됩니다/),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '연결 테스트' })).not.toBeInTheDocument();
+  });
+
+  it('MySQL 에서 Tibero 로 바꾸면 포트가 8629 가 되고 SID·테이블스페이스 칸이 다시 보인다', async () => {
+    const user = userEvent.setup();
+    renderHarness({ backend: 'MYSQL', port: '3306' });
+    await user.click(screen.getByRole('combobox', { name: '저장소 종류' }));
+    await user.click(await screen.findByRole('option', { name: 'Tibero' }));
+    await waitFor(() => expect(screen.getByLabelText('SID')).toBeInTheDocument());
+    expect(screen.getByLabelText('포트')).toHaveValue('8629');
+    expect(screen.getByLabelText('테이블스페이스')).toBeInTheDocument();
+  });
+
+  it('Tibero 에서 MySQL 로 바꾸면 포트가 3306 이 된다', async () => {
+    const user = userEvent.setup();
+    renderHarness({ backend: 'TIBERO', port: '8629' });
+    await user.click(screen.getByRole('combobox', { name: '저장소 종류' }));
+    await user.click(await screen.findByRole('option', { name: 'MySQL' }));
+    await waitFor(() => expect(screen.queryByLabelText('SID')).not.toBeInTheDocument());
+    expect(screen.getByLabelText('포트')).toHaveValue('3306');
+  });
+
+  it('MySQL 연결 테스트 요청에는 database 키가 없다', async () => {
+    const user = userEvent.setup();
+    vi.mocked(tenantsApi.testDataStore).mockResolvedValue({
+      data: {
+        ok: true,
+        serverVersion: '8.4.0',
+        missingPrivileges: [],
+        message: null,
+      },
+    } as never);
+    renderHarness({ backend: 'MYSQL', port: '3306' });
+    await user.type(screen.getByLabelText('호스트'), 'db.example.com');
+    await user.type(screen.getByLabelText('DBA 계정'), 'root');
+    await user.type(screen.getByLabelText('DBA 비밀번호'), 'pw');
+    await user.click(screen.getByRole('button', { name: '연결 테스트' }));
+    await waitFor(() => expect(tenantsApi.testDataStore).toHaveBeenCalled());
+    const body = vi.mocked(tenantsApi.testDataStore).mock.calls[0][0];
+    expect(body).toEqual({
+      backend: 'MYSQL',
+      host: 'db.example.com',
+      port: 3306,
+      credentials: { username: 'root', password: 'pw' },
+    });
+    expect(Object.keys(body)).not.toContain('database');
   });
 });

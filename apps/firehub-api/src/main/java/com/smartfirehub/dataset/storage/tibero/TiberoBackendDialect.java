@@ -80,6 +80,12 @@ public final class TiberoBackendDialect implements ExternalBackendDialect {
     return "Tibero JDBC 드라이버가 설치되지 않았습니다";
   }
 
+  /** Tibero 는 database(SID)가 접속 식별자라 요청에 반드시 있어야 한다. */
+  @Override
+  public boolean requiresDatabaseInput() {
+    return true;
+  }
+
   /** Tibero 는 접속 식별자(SID)가 필요해 요청 값을 그대로 쓴다. */
   @Override
   public String adminDatabase(String requestedDatabase) {

@@ -16,6 +16,7 @@ import com.smartfirehub.dataset.storage.external.DataStoreConnectionTester;
 import com.smartfirehub.dataset.storage.external.ExternalAccountPlan;
 import com.smartfirehub.dataset.storage.external.ExternalAccountPlans;
 import com.smartfirehub.dataset.storage.external.ExternalAccountProvisioner;
+import com.smartfirehub.dataset.storage.external.ExternalBackendDialects;
 import com.smartfirehub.dataset.storage.external.ExternalDbTarget;
 import com.smartfirehub.dataset.storage.tibero.PlannedAccount;
 import com.smartfirehub.global.exception.CodedApiException;
@@ -122,10 +123,20 @@ public class TenantDataStoreSetupService {
     requireAvailable(request.backend());
     require(request.host() != null && !request.host().isBlank(), "host");
     require(request.port() != null, "port");
-    require(request.database() != null && !request.database().isBlank(), "database");
+    requireDatabaseIfNeeded(request.backend(), request.database());
     require(request.mode() != null, "mode");
     if (request.mode() == DataStoreProvisionMode.DBA_AUTO) {
       require(request.dba() != null, "dba");
+    }
+  }
+
+  /**
+   * database 입력이 필요한 백엔드(Tibero SID)만 database 필수를 확인한다 — MySQL 은 접속에 쓰지 않는다(WD-1514). 생성 검증({@link
+   * #validate})과 연결 테스트({@link #testConnection})가 같은 규칙·같은 오류를 쓰게 한 곳에 둔다.
+   */
+  private static void requireDatabaseIfNeeded(DataStoreBackend backend, String database) {
+    if (ExternalBackendDialects.of(backend).requiresDatabaseInput()) {
+      require(database != null && !database.isBlank(), "database");
     }
   }
 
@@ -168,7 +179,7 @@ public class TenantDataStoreSetupService {
             request.backend(),
             request.host(),
             request.port(),
-            request.database(),
+            storedDatabase(request, plan),
             plan.schemaName(),
             plan.tablespace(),
             request.mode(),
@@ -186,6 +197,7 @@ public class TenantDataStoreSetupService {
       // 외부 접속 없이 스크립트만 돌려준다 — DBA 가 직접 실행한다.
       return new SetupOutcome(auditDetails, Optional.of(plan.script()));
     }
+    // DBA 접속의 database 는 방언이 정한다(MySQL 은 요청 값이 없어도 서버에만 붙는다 — forDba).
     ExternalDbTarget target =
         new ExternalDbTarget(request.backend(), request.host(), request.port(), request.database());
     DbaCredentials dba = request.dba();
@@ -194,6 +206,16 @@ public class TenantDataStoreSetupService {
         new RollbackCompensation(
             provisioner, target, dba.username(), dba.password(), plan, List.copyOf(created)));
     return new SetupOutcome(auditDetails, Optional.empty());
+  }
+
+  /**
+   * 저장 행의 database_name(NOT NULL). 요청 database 가 필요한 백엔드(Tibero)는 요청 값을, 필요 없는 백엔드(MySQL)는 요청 값과 무관하게 계정 계획의 스키마
+   * 이름을 쓴다 — MySQL 은 「스키마 = database」라 상세 카드의 접속 정보가 실제 database 를 보이게 하기 위해서다(WD-1514).
+   */
+  private static String storedDatabase(DataStoreSetupRequest request, ExternalAccountPlan plan) {
+    return ExternalBackendDialects.of(request.backend()).requiresDatabaseInput()
+        ? request.database()
+        : plan.schemaName();
   }
 
   /**
@@ -336,6 +358,7 @@ public class TenantDataStoreSetupService {
     if (request.backend() != DataStoreBackend.TIBERO) {
       requireAvailable(request.backend());
     }
+    requireDatabaseIfNeeded(request.backend(), request.database());
     ExternalDbTarget target =
         new ExternalDbTarget(request.backend(), request.host(), request.port(), request.database());
     DbaCredentials dba = request.credentials();

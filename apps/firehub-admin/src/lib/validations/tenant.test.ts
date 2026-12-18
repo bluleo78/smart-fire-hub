@@ -49,3 +49,56 @@ describe('createTenantSchema slug', () => {
     expect(firstMessageOf('name', '')).toBe('이름을 입력하세요.');
   });
 });
+
+/** dataStore 한 덩이만 바꿔 createTenantSchema 에 넣고 dataStore 경로 오류를 {경로: 메시지} 로 돌려준다. */
+function dataStoreIssues(over: Record<string, string>): Record<string, string> {
+  const parsed = createTenantSchema.safeParse({
+    name: '테넌트',
+    slug: 'acme',
+    ownerUserId: 7,
+    dataStore: {
+      backend: 'MYSQL', host: 'mysql.example.internal', port: '3306', database: '',
+      tablespace: '', mode: 'DBA_AUTO', dbaUsername: 'root', dbaPassword: 'pw',
+      ...over,
+    },
+    vectorStore: { enabled: false, host: '', grpcPort: '', tls: false, apiKey: '' },
+  });
+  if (parsed.success) return {};
+  const found: Record<string, string> = {};
+  for (const i of parsed.error.issues) {
+    if (i.path[0] === 'dataStore') found[String(i.path[1])] = i.message;
+  }
+  return found;
+}
+
+describe('dataStoreSchema MySQL (WD-1514)', () => {
+  it('database·tablespace 가 비어 있어도 통과한다', () => {
+    expect(dataStoreIssues({})).toEqual({});
+  });
+
+  it.each(['', '0', '65536', 'abc'])('포트 %j 는 Tibero 와 같은 문구로 막는다', (port) => {
+    expect(dataStoreIssues({ port }).port).toBe('포트는 1~65535 범위여야 합니다.');
+  });
+
+  it.each(['bad host', 'a/b'])('호스트 %j 는 막는다', (host) => {
+    expect(dataStoreIssues({ host }).host).toBe('호스트를 올바르게 입력하세요.');
+  });
+
+  it('DBA_AUTO 에 DBA 계정이 비면 기존 문구로 막는다', () => {
+    expect(dataStoreIssues({ dbaUsername: '' }).dbaUsername).toBe('DBA 계정을 입력하세요.');
+  });
+
+  it('SCRIPT 는 DBA 입력 없이 통과한다', () => {
+    expect(dataStoreIssues({ mode: 'SCRIPT', dbaUsername: '', dbaPassword: '' })).toEqual({});
+  });
+
+  it('SID·테이블스페이스 규칙은 MySQL 에 걸리지 않는다', () => {
+    const issues = dataStoreIssues({ database: 'bad sid!', tablespace: '1bad' });
+    expect(issues.database).toBeUndefined();
+    expect(issues.tablespace).toBeUndefined();
+  });
+
+  it('Tibero 는 SID 가 비면 기존 SID 문구를 그대로 준다 (회귀)', () => {
+    expect(dataStoreIssues({ backend: 'TIBERO', database: '' }).database).toBe('SID 를 올바르게 입력하세요.');
+  });
+});
