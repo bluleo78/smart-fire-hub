@@ -477,6 +477,55 @@ class MySqlStepDialectTest {
         .hasMessage(PipelineSqlErrorMessages.EXECUTION_PREFIX + ": " + busy);
   }
 
+  /** MERGE 출력(PK k)에 대한 SQL 스텝을 준비하고, 실행기가 오류 1292(원문 {@code raw})로 실패하게 해 그 스텝을 돌려준다. */
+  private SqlStepRun failMerge(String raw) {
+    when(dbExecutorClient.probe("SELECT k, v FROM s"))
+        .thenReturn(probeOf(col("k", "VARCHAR", 12), col("v", "VARCHAR", 12)));
+    when(columnRepository.findByDatasetId(OUT_ID))
+        .thenReturn(List.of(outCol("k", true), outCol("v", false)));
+    when(dbExecutorClient.executeSql(anyString(), anyList(), nullable(Long.class)))
+        .thenReturn(
+            new ExecutorClient.SqlExecuteResult(
+                false,
+                List.of(),
+                List.of(),
+                0,
+                null,
+                raw,
+                null,
+                new ExecutorClient.DbError(1292, raw, "22007")));
+    SqlStepRun run =
+        new SqlStepRun("SELECT k, v FROM s", List.of(), true, OUT_TABLE, OUT_ID, true, false, null);
+    return run;
+  }
+
+  /**
+   * MERGE 원본 키 중복 검사(오류 1292 + 표식)는 PG·Tibero 와 같은 「같은 키가 두 번 이상」 안내가 되고 원문(내부 문장·표식)을 싣지 않는다. 같은
+   * 오류라도 표식이 없거나 MERGE 가 아니면 가로채지 않고 원문 그대로다.
+   */
+  @Test
+  void merge_duplicateKeyError_isTranslatedToSameKeyGuide() {
+    String raw = "Incorrect datetime value: '" + MysqlPipelineSql.MERGE_DUPLICATE_KEY_MARKER + "'";
+    SqlStepRun run = failMerge(raw);
+
+    assertThatThrownBy(() -> d.executeSql(run, NO_CANCEL))
+        .isInstanceOf(ScriptExecutionException.class)
+        .hasMessage(
+            PipelineSqlErrorMessages.EXECUTION_PREFIX
+                + ": SQL 결과에 같은 키(k)가 두 번 이상 나옵니다. 키별로 한 행만 나오도록 SQL을 수정하세요.");
+  }
+
+  /** 표식 없는 1292(사용자 SQL 의 변환 오류)는 MERGE 라도 원문 그대로 보인다. */
+  @Test
+  void merge_other1292_isNotHijacked() {
+    String raw = "Incorrect datetime value: 'abc'";
+    SqlStepRun run = failMerge(raw);
+
+    assertThatThrownBy(() -> d.executeSql(run, NO_CANCEL))
+        .isInstanceOf(ScriptExecutionException.class)
+        .hasMessage(PipelineSqlErrorMessages.EXECUTION_PREFIX + ": " + raw);
+  }
+
   @Test
   void executeSql_cancelledByExecutorAfterLock_throwsCancelled() {
     when(dbExecutorClient.executeSql(anyString(), anyList(), nullable(Long.class)))

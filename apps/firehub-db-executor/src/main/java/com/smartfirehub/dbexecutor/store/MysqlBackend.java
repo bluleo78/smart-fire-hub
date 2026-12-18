@@ -294,10 +294,16 @@ public final class MysqlBackend implements StoreBackend {
   static final int ER_LOCK_DEADLOCK = 1213;
 
   /**
-   * 같은 출력에 다른 실행이 쓰는 중일 때의 안내 문구(1205·1213) — api {@code MysqlPipelineSql} 쪽과 글자까지 같아야 한다. 겹친
-   * REPLACE 가 부딪친 잠금 오류는 사용자에게 「잠시 뒤 다시 실행」하면 된다는 것만 알리면 되고 드라이버 원문은 필요 없다.
+   * 같은 출력에 다른 실행이 쓰는 중일 때의 안내 문구(1205·1213) — api {@code MysqlPipelineSql} 쪽과 글자까지 같아야 한다. REPLACE
+   * 비우기 선행문을 실은 요청에서 겹친 REPLACE 가 부딪친 잠금 오류는 사용자에게 「잠시 뒤 다시 실행」하면 된다는 것만 알리면 되고 드라이버 원문은 필요 없다.
    */
   public static final String OUTPUT_BUSY = "같은 출력에 다른 실행이 쓰는 중입니다 — 잠시 뒤 다시 실행하세요";
+
+  /**
+   * 선행 비우기 없이 난 잠금 오류(1205·1213)의 중립 문구 — 드라이버 원문 대신 「다른 실행과 잠금이 겹쳤다」는 것만 알린다(계정·표 이름 없음). 사용자
+   * DML·APPEND·MERGE 가 다른 실행·같은 표의 잠금에 부딪친 경우로, 어느 쪽 잠금인지는 알 수 없다.
+   */
+  public static final String LOCK_CONFLICT = "다른 실행과 잠금이 겹쳐 실행하지 못했습니다 — 잠시 뒤 다시 실행하세요";
 
   /** 사용자 SQL 이 쓴 함수를 실행할 권한이 없을 때(1370)의 문구 — 루틴 이름·계정 이름을 싣지 않는다. */
   static final String FUNCTION_DENIED = "SQL 에서 쓴 함수를 실행할 수 없습니다";
@@ -306,8 +312,8 @@ public final class MysqlBackend implements StoreBackend {
    * 슬롯 조회 오류의 문구와 {@code db_error}. 테이블 없음(1146)·테이블 권한 없음(1142)·열 권한 없음(1143)은 <b>같은 문구·같은
    * db_error</b> 이고 드라이버 원문도 붙이지 않는다 — 코드·원문이 서로 다르므로(「doesn't exist」 대 「command denied」) 붙이면 다른
    * 테넌트에 그 표(또는 열)가 있는지가 드러난다. 접근 거부(1044)는 따로 안내하며 원문의 계정 이름·database 이름도 싣지 않는다. 함수 실행 권한
-   * 없음(1370)은 루틴·계정 이름이 든 원문 대신 고정 문구로, 잠금 오류(1205·1213)는 {@link #OUTPUT_BUSY} 로 바꾼다. 그 밖의 코드는 원문
-   * 그대로다.
+   * 없음(1370)은 루틴·계정 이름이 든 원문 대신 고정 문구로, 잠금 오류(1205·1213)는 읽기 경로라 출력 비우기가 없으므로 중립 문구 {@link
+   * #LOCK_CONFLICT} 로 바꾼다. 그 밖의 코드는 원문 그대로다.
    */
   @Override
   public ScriptError scriptError(DbError error, String rawMessage, String ownerSchema) {
@@ -325,20 +331,24 @@ public final class MysqlBackend implements StoreBackend {
     if (error.code() == ER_PROCACCESS_DENIED
         || error.code() == ER_LOCK_WAIT_TIMEOUT
         || error.code() == ER_LOCK_DEADLOCK) {
-      return sqlStepError(error, rawMessage);
+      return sqlStepError(error, rawMessage, false);
     }
     return new ScriptError(rawMessage == null ? "" : rawMessage, error);
   }
 
   /**
-   * /execute/sql 의 DB 오류 — 겹친 REPLACE 가 부딪친 잠금 오류(1205·1213)만 {@link #OUTPUT_BUSY} 로 바꾼다. {@code
-   * db_error} 는 코드·상태를 유지하고 문구만 같은 안내로 바꾼다(api 가 코드로 판정하고, 원문은 필요 없다). 권한 거부(1142·1143·1370)는 원문에
-   * 소유 계정 이름·루틴 이름이 들어 있어 중립 문구로 바꾼다(api 는 이 문구를 그대로 사용자에게 보인다). 그 밖의 오류는 원문 그대로다.
+   * /execute/sql 의 DB 오류. 잠금 오류(1205·1213)는 <b>REPLACE 비우기 선행문을 실은 요청</b>({@code clearsOutput})일 때만
+   * 「같은 출력에 다른 실행이 쓰는 중」 안내({@link #OUTPUT_BUSY})로 바꾼다 — 그 요청의 잠금 충돌은 같은 출력에 겹친 REPLACE 의 DELETE
+   * 잠금이다. 선행문이 없는 요청(사용자 DML·APPEND·MERGE)의 잠금 오류는 어느 표 때문인지 알 수 없으므로 출력 탓이라 단정하지 않는 중립 문구({@link
+   * #LOCK_CONFLICT})를 쓴다. 두 경우 모두 {@code db_error} 는 코드·상태를 유지하고 문구만 바꾼다(api 가 코드로 판정하고, 원문은 필요
+   * 없다). 권한 거부(1142·1143·1370)는 원문에 소유 계정 이름·루틴 이름이 들어 있어 중립 문구로 바꾼다(api 는 이 문구를 그대로 사용자에게 보인다). 그
+   * 밖의 오류는 원문 그대로다.
    */
   @Override
-  public ScriptError sqlStepError(DbError error, String rawMessage) {
+  public ScriptError sqlStepError(DbError error, String rawMessage, boolean clearsOutput) {
     if (error.code() == ER_LOCK_WAIT_TIMEOUT || error.code() == ER_LOCK_DEADLOCK) {
-      return new ScriptError(OUTPUT_BUSY, new DbError(error.code(), error.sqlState(), OUTPUT_BUSY));
+      String text = clearsOutput ? OUTPUT_BUSY : LOCK_CONFLICT;
+      return new ScriptError(text, new DbError(error.code(), error.sqlState(), text));
     }
     if (error.code() == ER_PROCACCESS_DENIED) {
       return new ScriptError(

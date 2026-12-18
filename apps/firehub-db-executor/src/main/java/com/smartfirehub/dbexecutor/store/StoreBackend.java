@@ -96,10 +96,13 @@ public interface StoreBackend {
   Optional<String> preStatementLock(String pre, String schema);
 
   /**
-   * /execute/sql 실행 중 난 DB 오류의 사용자용 문구·{@code db_error}. 기본은 원문 그대로다. MySQL 은 같은 출력에 겹친 실행이 부딪친 잠금
-   * 오류(1205·1213)를 안내 문구로 바꾼다.
+   * /execute/sql 실행 중 난 DB 오류의 사용자용 문구·{@code db_error}. 기본은 원문 그대로다. MySQL 은 잠금 오류(1205·1213)와 권한
+   * 거부를 중립 문구로 바꾼다.
+   *
+   * @param clearsOutput 요청이 REPLACE 의 출력 비우기 선행문({@code DELETE FROM …})을 실었는가 — 같은 출력에 겹친 REPLACE 가
+   *     부딪친 잠금 오류인지 가르는 데만 쓴다(그 밖의 잠금 오류는 출력 때문이라고 단정할 수 없다)
    */
-  default ScriptError sqlStepError(DbError error, String rawMessage) {
+  default ScriptError sqlStepError(DbError error, String rawMessage, boolean clearsOutput) {
     return new ScriptError(rawMessage, error);
   }
 

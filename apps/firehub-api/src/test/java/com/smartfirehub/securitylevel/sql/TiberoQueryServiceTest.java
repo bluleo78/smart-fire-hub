@@ -79,8 +79,7 @@ class TiberoQueryServiceTest {
     when(client.executeQuery(anyString(), anyInt()))
         .thenReturn(new QueryResult(true, List.of("A"), List.of(), 0, false, null, null));
 
-    ExternalQueryOutcome out =
-        service.run("WITH c AS (SELECT 1 A FROM DUAL) SELECT A FROM c", 10);
+    ExternalQueryOutcome out = service.run("WITH c AS (SELECT 1 A FROM DUAL) SELECT A FROM c", 10);
 
     assertThat(out.error()).isNull();
     verify(client).executeQuery(anyString(), anyInt());
@@ -160,7 +159,8 @@ class TiberoQueryServiceTest {
                 "x",
                 new DbError(
                     -8033,
-                    "JDBC-8033:Specified schema object was not found.\nat line 1, column 15 of null:")));
+                    "JDBC-8033:Specified schema object was not found.\n"
+                        + "at line 1, column 15 of null:")));
 
     ExternalQueryOutcome out = service.run("SELECT A FROM GENIA_T5.NOPE", 10);
 

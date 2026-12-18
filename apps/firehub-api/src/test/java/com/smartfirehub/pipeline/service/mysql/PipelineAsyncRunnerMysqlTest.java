@@ -172,6 +172,57 @@ class PipelineAsyncRunnerMysqlTest extends MysqlPipelineFlowTestBase {
         .containsExactly("1");
   }
 
+  /**
+   * MERGE 원본에 같은 키가 둘 이상이면(기존 키든 새 키든) 조용히 한 행으로 합쳐지지 않고 「같은 키가 두 번 이상」 안내로 실패하며 출력은 그대로다. 중복이 없으면
+   * 같은 값으로 갱신해도 정상으로 끝난다(오탐 없음).
+   */
+  @Test
+  void merge_duplicateKeysInSource_failsAndLeavesOutputUnchanged() {
+    // 기존 키 'a' 가 원본에 두 번 + 새 키 'c' 도 두 번.
+    String dupSrc = uniqueTable("dsrc");
+    createDataset(dupSrc, "SOURCE", col("name", "VARCHAR", 20), col("amount", "INTEGER"));
+    env.dba(
+        "INSERT INTO "
+            + env.qualified(dupSrc)
+            + " (`name`, `amount`) VALUES ('a', 1), ('a', 2), ('c', 3), ('c', 4)");
+    String out = uniqueTable("mdup");
+    Long outId = createDataset(out, "DERIVED", pk("name", "VARCHAR", 20), col("amount", "INTEGER"));
+    env.dba(
+        "INSERT INTO "
+            + env.qualified(out)
+            + " (`name`, `amount`, `_updated_at`) VALUES ('a', 100, '2000-01-01 00:00:00'),"
+            + " ('b', 200, '2000-01-01 00:00:00')");
+    Long failing = createPipeline("merge-dup", sqlStep("s1", selectOf(dupSrc), outId, "MERGE"));
+
+    Observed failed = run(failing);
+
+    assertThat(failed.status()).isEqualTo("FAILED");
+    assertThat(failed.error()).contains("같은 키(name)가 두 번 이상 나옵니다");
+    assertThat(failed.error()).doesNotContain("FIREHUB_MERGE_DUPLICATE_KEY");
+    // 문장째 롤백 — 기존 행의 값도 _updated_at 도 그대로이고 새 키는 들어가지 않았다.
+    assertThat(rows(out, "`name`", "`amount`")).containsExactly("a:100", "b:200");
+    assertThat(
+            env.dbaQuery(
+                "SELECT COUNT(*) FROM "
+                    + env.qualified(out)
+                    + " WHERE `_updated_at` = '2000-01-01 00:00:00'"))
+        .containsExactly("2");
+
+    // 대조군: 중복 없는 원본이 기존 값과 똑같은 값으로 갱신(행 변화 없음)해도 성공한다.
+    String okSrc = uniqueTable("osrc");
+    createDataset(okSrc, "SOURCE", col("name", "VARCHAR", 20), col("amount", "INTEGER"));
+    env.dba(
+        "INSERT INTO "
+            + env.qualified(okSrc)
+            + " (`name`, `amount`) VALUES ('a', 100), ('b', 200), ('c', 3)");
+    Long ok = createPipeline("merge-ok", sqlStep("s1", selectOf(okSrc), outId, "MERGE"));
+
+    Observed done = run(ok);
+
+    assertThat(done.status()).as(done.error()).isEqualTo("COMPLETED");
+    assertThat(rows(out, "`name`", "`amount`")).containsExactly("a:100", "b:200", "c:3");
+  }
+
   // ── 4. 사용자 DML + {{#N}} ──────────────────────────────────────────────────────────
 
   @Test

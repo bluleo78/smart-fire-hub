@@ -411,6 +411,101 @@ class MysqlHttpTest {
     assertThat(count("rep_dead WHERE tag = '" + (aOk ? "A" : "B") + "'")).isEqualTo(aOk ? 3 : 4);
   }
 
+  /**
+   * REPLACE 선행문이 없는 요청(여기서는 사용자 UPDATE)이 다른 세션의 행 잠금에 막혀 잠금 대기 초과(1205)가 나면 「같은 출력에 다른 실행」 안내가 아니라
+   * 중립 잠금 문구가 오고 코드는 유지된다. 서버 기본 대기(50초)를 기다리지 않도록 새 세션이 받을 전역 값을 2초로 줄였다가 되돌린다 — 풀을 닫아 새 연결이 그 값을
+   * 받게 한다.
+   */
+  @Test
+  void lockWait_withoutClearStatement_isNeutralNotOutputBusy() throws Exception {
+    freshOutput("lock_plain", 1);
+    long id = 1000001L;
+    String qualified = "`" + schema + "`.`lock_plain`";
+    try (Connection holder = com.smartfirehub.dbexecutor.support.MysqlTestContainer.openDba();
+        Statement st = holder.createStatement()) {
+      account.dba("SET GLOBAL innodb_lock_wait_timeout = 2");
+      pools.closeAll();
+      try {
+        holder.setAutoCommit(false);
+        st.executeUpdate("UPDATE " + qualified + " SET tag = 'held' WHERE id = " + id);
+
+        JsonNode r =
+            post(
+                    "/execute/sql",
+                    sqlBody("UPDATE lock_plain SET tag = 'x' WHERE id = " + id, null),
+                    TOKEN)
+                .json;
+
+        assertThat(r.get("success").asBoolean()).as(r.toString()).isFalse();
+        assertThat(r.get("error").asText()).isEqualTo(MysqlBackend.LOCK_CONFLICT);
+        assertThat(r.get("db_error").get("code").asInt()).isEqualTo(1205);
+        assertThat(r.get("db_error").get("message").asText()).isEqualTo(MysqlBackend.LOCK_CONFLICT);
+        assertThat(r.toString()).doesNotContain("Lock wait timeout");
+      } finally {
+        holder.rollback();
+        account.dba("SET GLOBAL innodb_lock_wait_timeout = 50");
+        pools.closeAll();
+      }
+    }
+  }
+
+  /**
+   * MERGE 원본 키 중복 검사(api {@code MysqlPipelineSql.mergeSelect} 와 같은 문장 모양 — 표식은 api 상수와 같은 글자) 가
+   * db-executor 의 문장 관문(복사본 {@code MysqlSqlGuard})을 통과하고, 같은 키가 두 번 나오면 오류 1292 가 표식과 함께 원문 그대로
+   * 돌아오며 출력은 그대로다. 키 중복이 없으면 같은 문장이 성공한다.
+   */
+  @Test
+  void mergeDuplicateKeyCheck_passesGuard_failsOnDuplicateSource_outputUnchanged()
+      throws Exception {
+    account.dba(
+        "DROP TABLE IF EXISTS `" + schema + "`.`merge_dup`",
+        "CREATE TABLE `"
+            + schema
+            + "`.`merge_dup` (id BIGINT AUTO_INCREMENT PRIMARY KEY, k INT NOT NULL, v INT,"
+            + " `_updated_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),"
+            + " UNIQUE KEY ux_merge_dup_pk (k))",
+        "INSERT INTO `" + schema + "`.`merge_dup` (k, v) VALUES (1, 10), (2, 20)");
+    // _updated_at 자리의 원본 키 중복 검사 식 — SELECT 목록과 갱신 절이 같다.
+    String dupCheck =
+        "IF(src.`__firehub_dup_rn` > 1, CAST('FIREHUB_MERGE_DUPLICATE_KEY' AS DATETIME(6)),"
+            + " CURRENT_TIMESTAMP(6))";
+    String upsert =
+        "INSERT INTO `"
+            + schema
+            + "`.`merge_dup` (`k`, `v`, `_updated_at`) SELECT src.`k`, src.`v`, "
+            + dupCheck
+            + " FROM (SELECT u.*, ROW_NUMBER() OVER (PARTITION BY u.`k`) AS `__firehub_dup_rn`"
+            + " FROM (\n%s\n) AS u) AS src"
+            + " ON DUPLICATE KEY UPDATE `v` = src.`v`,"
+            + " `_updated_at` = "
+            + dupCheck;
+
+    // 기존 키(1)와 새 키(3)가 각각 두 번 — 어느 쪽이든 실패하고 아무 행도 바뀌지 않는다.
+    for (String dupSource :
+        List.of(
+            "SELECT 1 AS k, 100 AS v UNION ALL SELECT 1, 101",
+            "SELECT 3 AS k, 300 AS v UNION ALL SELECT 3, 301")) {
+      JsonNode r = post("/execute/sql", sqlBody(upsert.formatted(dupSource), null), TOKEN).json;
+      assertThat(r.get("success").asBoolean()).as(r.toString()).isFalse();
+      assertThat(r.get("db_error").get("code").asInt()).isEqualTo(1292);
+      assertThat(r.get("db_error").get("message").asText()).contains("FIREHUB_MERGE_DUPLICATE_KEY");
+      assertThat(r.get("error").asText()).contains("FIREHUB_MERGE_DUPLICATE_KEY");
+    }
+    assertThat(count("merge_dup")).isEqualTo(2);
+    assertThat(count("merge_dup WHERE (k = 1 AND v = 10) OR (k = 2 AND v = 20)")).isEqualTo(2);
+
+    // 중복 없는 원본(기존 키 갱신 + 새 키 삽입)은 같은 문장으로 성공한다.
+    JsonNode ok =
+        post(
+                "/execute/sql",
+                sqlBody(upsert.formatted("SELECT 1 AS k, 100 AS v UNION ALL SELECT 3, 300"), null),
+                TOKEN)
+            .json;
+    assertThat(ok.get("success").asBoolean()).as(ok.toString()).isTrue();
+    assertThat(count("merge_dup")).isEqualTo(3);
+    assertThat(count("merge_dup WHERE (k = 1 AND v = 100) OR (k = 3 AND v = 300)")).isEqualTo(2);
+  }
+
   /** WD-482: DELETE 뒤 취소가 보이면 본문 없이 롤백한다 — DELETE 도 되돌아가 옛 행이 그대로다. */
   @Test
   void replace_cancelAfterDelete_rollsBack() throws Exception {

@@ -847,8 +847,7 @@ class GuardedSqlExecutorTest extends IntegrationTestBase {
     MysqlSetup m = mysqlSetup(true);
     when(m.mysql().run(sql, 1))
         .thenReturn(
-            new ExternalQueryOutcome(
-                List.of("cnt"), List.of(Map.of("cnt", 42L)), true, 3L, null));
+            new ExternalQueryOutcome(List.of("cnt"), List.of(Map.of("cnt", 42L)), true, 3L, null));
 
     ExecutorClient.QueryExecuteResult r = m.gate().executeMetricQuery(null, NormalizedSql.of(sql));
 

@@ -187,7 +187,8 @@ public final class FakeDbExecutorServer {
         return ok;
       } catch (SQLException e) {
         c.rollback();
-        return failure(e);
+        // 선행 문장(REPLACE 비우기)이 있는 요청만 「같은 출력」 안내를 받는다 — 진짜 db-executor 의 sqlStepError 계약.
+        return pre.isEmpty() ? failure(e) : failureClearingOutput(e);
       }
     }
   }
@@ -221,26 +222,44 @@ public final class FakeDbExecutorServer {
 
   /**
    * 진짜 db-executor({@code MysqlBackend.OUTPUT_BUSY})의 잠금 오류(1205·1213) 안내 문구 — 글자를 일부러 복사해 둔다. api
-   * 의 {@code MysqlPipelineSql.OUTPUT_BUSY} 와 글자까지 같아야 한다는 계약을 시험이 그 상수로 대조한다.
+   * 의 {@code MysqlPipelineSql.OUTPUT_BUSY} 와 글자까지 같아야 한다는 계약을 시험이 그 상수로 대조한다. REPLACE 비우기 선행문을 실은
+   * 요청에만 쓴다.
    */
   static final String OUTPUT_BUSY = "같은 출력에 다른 실행이 쓰는 중입니다 — 잠시 뒤 다시 실행하세요";
 
+  /** 진짜 db-executor({@code MysqlBackend.LOCK_CONFLICT}) 의 중립 잠금 문구 — 선행문이 없는 요청의 잠금 오류에 쓴다. */
+  static final String LOCK_CONFLICT = "다른 실행과 잠금이 겹쳐 실행하지 못했습니다 — 잠시 뒤 다시 실행하세요";
+
+  /** 선행문이 없는 요청의 실패 응답 — 잠금 오류(1205·1213)는 중립 문구 {@link #LOCK_CONFLICT} 로 바뀐다. */
+  private static Map<String, Object> failure(Exception e) {
+    return failureResponse(e, false);
+  }
+
+  /** REPLACE 비우기 선행문을 실은 요청의 실패 응답 — 잠금 오류(1205·1213)는 {@link #OUTPUT_BUSY} 로 바뀐다. */
+  private static Map<String, Object> failureClearingOutput(Exception e) {
+    return failureResponse(e, true);
+  }
+
   /**
    * 실패 응답 — SQL 오류면 오류 번호·SQLState 를 {@code db_error} 에 싣는다. 잠금 오류(1205·1213)는 진짜 db-executor 처럼
-   * 드라이버 원문 대신 {@link #OUTPUT_BUSY} 로 바꾼다(코드는 유지).
+   * 드라이버 원문 대신 안내 문구로 바꾼다(코드는 유지): 선행문이 있으면 {@link #OUTPUT_BUSY}, 없으면 {@link #LOCK_CONFLICT}.
+   *
+   * @param clearsOutput 요청이 REPLACE 비우기 선행문을 실었는가
    */
-  private static Map<String, Object> failure(Exception e) {
+  private static Map<String, Object> failureResponse(Exception e, boolean clearsOutput) {
     Map<String, Object> out = new LinkedHashMap<>();
     out.put("success", false);
     out.put("error", e.getMessage());
     if (e instanceof SQLException sql) {
       boolean busy = sql.getErrorCode() == 1205 || sql.getErrorCode() == 1213;
+      String message = sql.getMessage();
       if (busy) {
-        out.put("error", OUTPUT_BUSY);
+        message = clearsOutput ? OUTPUT_BUSY : LOCK_CONFLICT;
+        out.put("error", message);
       }
       Map<String, Object> dbError = new LinkedHashMap<>();
       dbError.put("code", sql.getErrorCode());
-      dbError.put("message", busy ? OUTPUT_BUSY : sql.getMessage());
+      dbError.put("message", message);
       dbError.put("sql_state", sql.getSQLState());
       out.put("db_error", dbError);
     }

@@ -609,8 +609,7 @@ public class MysqlDataTableStore implements DataTableStore {
    * MysqlPipelineSql#OUTPUT_BUSY} 안내로 바꾼다(번역은 {@link MysqlErrors} 를 거치지 않고 여기서 한다 — 그쪽 1205 는 DDL 용
    * 문구다).
    */
-  private static void runInOneTransaction(Connection conn, List<String> statements)
-      throws SQLException {
+  static void runInOneTransaction(Connection conn, List<String> statements) throws SQLException {
     boolean own = conn.getAutoCommit();
     if (own) {
       conn.setAutoCommit(false);
@@ -640,8 +639,20 @@ public class MysqlDataTableStore implements DataTableStore {
       throw e;
     } finally {
       if (own) {
-        conn.setAutoCommit(true);
+        restoreAutoCommitQuietly(conn);
       }
+    }
+  }
+
+  /**
+   * 자동 커밋을 되돌린다. 실패해도 던지지 않고 경고만 남긴다 — {@code finally} 에서 던지면 본문의 원래 오류나 {@link
+   * MysqlPipelineSql#OUTPUT_BUSY} 번역이 가려진다. 이 연결은 풀로 돌아가므로 풀이 반납 때 상태를 다시 맞춘다.
+   */
+  private static void restoreAutoCommitQuietly(Connection conn) {
+    try {
+      conn.setAutoCommit(true);
+    } catch (SQLException e) {
+      log.warn("MySQL 옮기기 뒤 자동 커밋 복원 실패(원래 오류를 가리지 않도록 무시)", e);
     }
   }
 
@@ -658,7 +669,7 @@ public class MysqlDataTableStore implements DataTableStore {
    * stagingColumnsFor} 와 같은 규칙). {@code createTempTable} 이 사용자 컬럼을 모두 복사하므로 같아야 한다 — 다르면 옮기지 않는다.
    * 다른 경우는 둘이다: 스테이징 동안 출력 필드가 추가·삭제·이름변경됐거나, 인자가 뒤바뀌어 구조가 다른 테이블의 스테이징이 왔거나. 둘을 구분할 수 없으므로 실제로
    * 일어나는 앞쪽 문구({@link OutputStructureChangedException})로 함께 거부한다 — 어느 쪽이든 옮기지 않고 원본을 둔다. 스테이징이 없으면
-   * 출력 카탈로그는 비교하지 않는다.
+   * 출력 카탈로그는 비교하지 않는다. 이름 집합이 같아도 컬럼의 논리 타입·길이·소수 자릿수가 다르면 같은 예외로 거부한다.
    */
   private static List<String> stagingColumnsFor(
       Connection conn, String schema, String tableName, String tempName) throws SQLException {
@@ -679,11 +690,29 @@ public class MysqlDataTableStore implements DataTableStore {
       throw new InvalidTableNameException(
           "'" + tempName + "' 은(는) 테이블 '" + tableName + "' 의 임시 테이블이 아닙니다");
     }
-    List<String> target = userColumnsOf(catalogs.getOrDefault(tableName, Map.of()));
+    Map<String, ColumnInfo> targetCatalog = catalogs.getOrDefault(tableName, Map.of());
+    List<String> target = userColumnsOf(targetCatalog);
     if (!Set.copyOf(staging).equals(Set.copyOf(target))) {
       throw new OutputStructureChangedException();
     }
+    // 이름이 같아도 적재 동안(또는 인자 뒤바뀜으로) 타입·길이가 달라졌으면 옮기지 않는다 — INSERT … SELECT 가 값을 조용히 자르거나 변환하는 일을 막는다.
+    for (String column : staging) {
+      if (!sameColumnShape(stagingCatalog.get(column), targetCatalog.get(column))) {
+        throw new OutputStructureChangedException();
+      }
+    }
     return staging;
+  }
+
+  /**
+   * 스테이징 컬럼과 출력 컬럼의 모양(논리 타입·VARCHAR 길이·DECIMAL 소수 자릿수)이 같은가. NULL 허용 여부는 비교하지 않는다 — 스테이징 컬럼은 항상
+   * NULL 허용으로 만들어져 NOT NULL 인 출력과 정상적으로 다르다(NOT NULL 위반은 옮기는 INSERT 가 알린다).
+   */
+  private static boolean sameColumnShape(ColumnInfo staging, ColumnInfo target) {
+    // 레코드 equals 로 비교하되 nullable 만 스테이징 값으로 맞춰 비교에서 뺀다.
+    return staging.equals(
+        new ColumnInfo(
+            target.logicalType(), target.maxLength(), staging.nullable(), target.scale()));
   }
 
   /** 카탈로그 컬럼에서 시스템 컬럼을 뺀 사용자 컬럼(카탈로그 순서). */

@@ -377,7 +377,8 @@ class AnalyticsQueryExecutionServiceTest extends IntegrationTestBase {
   void execute_offsetFetchNext_isRespected() {
     AnalyticsQueryResponse response =
         executionService.execute(
-            "SELECT g FROM generate_series(1,5000) g ORDER BY g OFFSET 5 ROWS FETCH NEXT 3 ROWS ONLY",
+            "SELECT g FROM generate_series(1,5000) g ORDER BY g OFFSET 5 ROWS FETCH NEXT 3 ROWS"
+                + " ONLY",
             10,
             true);
 

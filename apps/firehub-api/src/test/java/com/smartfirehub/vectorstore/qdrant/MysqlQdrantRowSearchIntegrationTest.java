@@ -71,7 +71,8 @@ class MysqlQdrantRowSearchIntegrationTest extends MysqlTenantIntegrationTestBase
 
   @DynamicPropertySource
   static void qdrant(DynamicPropertyRegistry r) throws Exception {
-    // 컨텍스트가 뜨기 전에 공유 Qdrant 를 비운다(QdrantPlatformSearchIntegrationTest 와 같은 까닭, WD-784·WD-1513 풀테스트 실패).
+    // 컨텍스트가 뜨기 전에 공유 Qdrant 를 비운다(QdrantPlatformSearchIntegrationTest 와 같은 까닭, WD-784·WD-1513 풀테스트
+    // 실패).
     // 앱 빈(QdrantVectorStoreLifecycle)은 기동 때 컬렉션 구성을 대조해 다르면 기동을 멈추는데, 같은 JVM 의 다른 시험이 남긴 샤드 2 컬렉션이
     // 있으면 이 클래스의 컨텍스트가 뜨지 않는다. 샤드 수도 PROPS 와 맞춰 앱 기본값(6)으로 만들지 않게 한다.
     try (QdrantClient cleaner = QdrantClientConfig.create(PROPS)) {
@@ -270,7 +271,7 @@ class MysqlQdrantRowSearchIntegrationTest extends MysqlTenantIntegrationTestBase
   void pipelineSwapKeepsGenerationAndSweepsOldRows() throws Exception {
     long before = reader.currentOid(SRC);
     awaitNextSecond(); // CREATE_TIME 은 초 단위 — DDL 이 있었다면 반드시 식별자가 바뀌어야 한다(MysqlSearchSourceStore
-                       // 설명)
+    // 설명)
     String temp = tableStore.createTempTable(SRC);
     try {
       env.dba(

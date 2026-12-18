@@ -1029,8 +1029,7 @@ class DataTableQueryServiceTest extends IntegrationTestBase {
     String sql = "SELECT * FROM GENIA_T5.orders";
     when(m.mysql().run(sql, 100))
         .thenReturn(
-            new ExternalQueryOutcome(
-                List.of(), List.of(), false, 0L, "MySQL 저장소에 연결하지 못했습니다."));
+            new ExternalQueryOutcome(List.of(), List.of(), false, 0L, "MySQL 저장소에 연결하지 못했습니다."));
 
     SqlQueryResponse r = m.service().executeQuery(NormalizedSql.of(sql), 100);
 

@@ -89,7 +89,8 @@ class PythonScriptExecutorTiberoEnvTest {
     PythonScriptExecutor.RunResult result =
         executor.runRemoteStore(
             "import os, sys, genia_db\n"
-                + "print(os.environ.get('DB_URL'), os.environ.get('DB_SCHEMA'), os.environ['GENIA_DB_URL'])\n"
+                + "print(os.environ.get('DB_URL'), os.environ.get('DB_SCHEMA'),"
+                + " os.environ['GENIA_DB_URL'])\n"
                 + "print(os.environ['GENIA_DB_TOKEN'], file=sys.stderr)\n"
                 + "print(os.environ['GENIA_DB_TOKEN'])\n",
             TOKEN);

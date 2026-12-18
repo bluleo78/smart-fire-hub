@@ -437,7 +437,8 @@ public class PipelineService {
 
       // MySQL 저장소는 증분({{last_run_at}})을 지원하지 않는다(WD-1516, 스펙 §5.9) — 진행 중 트랜잭션 시작 시각을 안전하게 읽을 방법이
       // 없어 벽시계로 책갈피를 잡으면 늦게 커밋된 행을 조용히 놓친다. 저장이 통과하면 첫 실행에서야 실패하므로 여기서 먼저 400 으로 막는다.
-      // SQL 검증보다 앞서야 부수 오류가 아니라 이 이유가 보인다. 실행기 쪽 2차 방어(MySqlStepDialect#captureIncrementalCandidate)와 같은
+      // SQL 검증보다 앞서야 부수 오류가 아니라 이 이유가 보인다. 실행기 쪽 2차
+      // 방어(MySqlStepDialect#captureIncrementalCandidate)와 같은
       // 문구다. 되채운 가린 스텝이면 증분 여부(원문 단서)를 싣지 않는 문구로 바꾼다(WD-1316). 백엔드는 루프 밖에서 이미 구한
       // selfReferenceBackend 를 쓴다 — 증분 스텝은 SQL 스텝이라 SQL 스텝이 있을 때 구한 그 값이 항상 채워져 있어 다시 해석하지 않는다.
       if (selfReferenceBackend == DataStoreBackend.MYSQL
@@ -1047,8 +1048,8 @@ public class PipelineService {
 
   /**
    * 이 스텝의 원문·설정이 조회자에게 가려지는가 — 조회 가림(getPipelineById)·저장 되채움·저장 재저장 예외(mayResave)가 함께 쓰는 한 판정이다
-   * (WD-1467). 가릴 내용은 낡은 inlineAuth 를 뺀 값으로 본다 — 조회 응답이 그 값을 보이므로, 원본으로 보면 inlineAuth 만 남은 옛 행이 조회에선
-   * 보이는데 저장에선 가린 것으로 판정돼 판정이 어긋난다.
+   * (WD-1467). 가릴 내용은 낡은 inlineAuth 를 뺀 값으로 본다 — 조회 응답이 그 값을 보이므로, 원본으로 보면 inlineAuth 만 남은 옛 행이
+   * 조회에선 보이는데 저장에선 가린 것으로 판정돼 판정이 어긋난다.
    */
   private boolean isStepTextMaskedFor(
       Clearance viewer, PipelineStepResponse step, List<PipelineStepResponse> orderedSteps) {
@@ -2125,9 +2126,9 @@ public class PipelineService {
   }
 
   /**
-   * 되채운 가린 스텝의 로드 전략이 저장본과 실행 동작이 같은 해석 불가 레거시 값인가(WD-1450) — 증분 스텝의 「증분+REPLACE」 거부를 풀어도 되는
-   * 경우다. 저장값이 정식 값(REPLACE 등)이면 규칙이 있는 저장본이라 false, 바뀐 스텝·보이는 스텝·새 스텝도 false 다. 종류는 요청이 아닌 저장본
-   * 기준으로 비교한다.
+   * 되채운 가린 스텝의 로드 전략이 저장본과 실행 동작이 같은 해석 불가 레거시 값인가(WD-1450) — 증분 스텝의 「증분+REPLACE」 거부를 풀어도 되는 경우다.
+   * 저장값이 정식 값(REPLACE 등)이면 규칙이 있는 저장본이라 false, 바뀐 스텝·보이는 스텝·새 스텝도 false 다. 종류는 요청이 아닌 저장본 기준으로
+   * 비교한다.
    */
   private static boolean isUnchangedMaskedLegacyStrategy(
       Set<Integer> restoredScriptIndexes,

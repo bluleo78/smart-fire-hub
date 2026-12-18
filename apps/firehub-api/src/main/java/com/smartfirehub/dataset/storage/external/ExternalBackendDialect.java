@@ -81,8 +81,8 @@ public interface ExternalBackendDialect {
   Set<String> readDbaPrivileges(Connection c) throws SQLException;
 
   /**
-   * 저장소 설정·연결 테스트 요청에 database 입력이 필요한가(WD-1514). Tibero 는 접속 식별자(SID)라 필요하고, 요청 값을 접속에 쓰지 않는 MySQL 은 필요 없다 —
-   * 거짓이면 요청 검증이 database 를 요구하지 않고 저장 행의 database 는 계정 계획의 스키마 이름이 된다.
+   * 저장소 설정·연결 테스트 요청에 database 입력이 필요한가(WD-1514). Tibero 는 접속 식별자(SID)라 필요하고, 요청 값을 접속에 쓰지 않는 MySQL
+   * 은 필요 없다 — 거짓이면 요청 검증이 database 를 요구하지 않고 저장 행의 database 는 계정 계획의 스키마 이름이 된다.
    */
   boolean requiresDatabaseInput();
 

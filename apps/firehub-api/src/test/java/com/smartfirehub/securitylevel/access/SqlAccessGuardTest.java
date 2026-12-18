@@ -392,9 +392,12 @@ class SqlAccessGuardTest extends IntegrationTestBase {
             "SELECT $a$ /* $a$ AS x FROM pub, hidden -- */",
             "SELECT '\\' AS a FROM pub, hidden -- '",
             // 줄 주석은 \r 에서도 끝난다(PG newline [\n\r])
-            "SELECT 1 AS x FROM pub --\rWHERE 1 = /* /* */ '*/ (SELECT 1 FROM hidden LIMIT 1) --'\n",
-            "SELECT 1 AS x FROM pub --\r\nWHERE 1 = /* /* */ '*/ (SELECT 1 FROM hidden LIMIT 1) --'\r\n",
-            "SELECT 1 AS x FROM pub --\rWHERE 1 = /* /* */ '*/ (SELECT 1 FROM hidden LIMIT 1) --'\r",
+            "SELECT 1 AS x FROM pub --\r"
+                + "WHERE 1 = /* /* */ '*/ (SELECT 1 FROM hidden LIMIT 1) --'\n",
+            "SELECT 1 AS x FROM pub --\r\n"
+                + "WHERE 1 = /* /* */ '*/ (SELECT 1 FROM hidden LIMIT 1) --'\r\n",
+            "SELECT 1 AS x FROM pub --\r"
+                + "WHERE 1 = /* /* */ '*/ (SELECT 1 FROM hidden LIMIT 1) --'\r",
             // JSqlParser 만 아는 주석·인용 표기(//, q'[...]', $ 든 $$, 숫자 뒤 $$, 백틱)
             "SELECT 0 * 1 //* c */ 1 + (SELECT a FROM hidden LIMIT 1) AS v",
             "SELECT 1 AS x FROM pub WHERE 1 = 1 //* c */ + (SELECT 1 FROM hidden LIMIT 1)",

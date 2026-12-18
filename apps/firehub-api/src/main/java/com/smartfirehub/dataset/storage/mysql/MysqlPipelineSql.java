@@ -1,9 +1,11 @@
 package com.smartfirehub.dataset.storage.mysql;
 
 import com.smartfirehub.pipeline.exception.ScriptExecutionException;
-import java.util.ArrayList;
+import com.smartfirehub.pipeline.service.executor.ExecutorClient;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * MySQL 테넌트 파이프라인 SQL 스텝의 적재 문장 생성기(순수 함수, WD-1516). {@code TiberoPipelineSql} 의 MySQL 판이다.
@@ -64,27 +66,65 @@ public final class MysqlPipelineSql {
     if (columns.size() != sourcePhysical.size()) {
       throw new IllegalArgumentException("대상 컬럼과 원본 열의 개수가 다릅니다");
     }
-    List<String> select = new ArrayList<>();
-    for (String source : sourcePhysical) {
-      select.add("src." + MysqlNames.quote(source));
-    }
+    String select =
+        sourcePhysical.stream()
+            .map(s -> "src." + MysqlNames.quote(s))
+            .collect(Collectors.joining(", "));
     return "INSERT INTO "
         + MysqlDmlSql.tbl(schema, table)
         + " ("
         + MysqlDmlSql.cols(columns)
         + ") SELECT "
-        + String.join(", ", select)
-        + " FROM (\n"
-        + MysqlSqlLexer.stripTrailingSemicolon(userSql)
-        + "\n) AS src";
+        + select
+        + " FROM "
+        + wrapUserSql(userSql, "src");
   }
+
+  /**
+   * 사용자 SQL 을 별칭 붙은 파생 테이블 {@code (\n<SQL>\n) AS <alias>} 로 감싼다. 끝 세미콜론만 걷고 앞뒤에 개행을 두어, 끝이 {@code
+   * --} 주석이어도 닫는 괄호가 다음 줄이라 주석에 먹히지 않는다.
+   */
+  private static String wrapUserSql(String userSql, String alias) {
+    return "(\n" + MysqlSqlLexer.stripTrailingSemicolon(userSql) + "\n) AS " + alias;
+  }
+
+  /**
+   * MERGE 원본에 같은 키가 둘 이상일 때 서버가 던지게 하는 오류의 표식 — {@code CAST('표식' AS DATETIME(6))} 의 오류 1292
+   * 원문(「Incorrect datetime value: '표식'」)에 실려 돌아온다. 호출부({@code MySqlStepDialect})가 코드 1292 와 이 표식을
+   * 함께 보고 한국어 안내로 바꾼다.
+   */
+  public static final String MERGE_DUPLICATE_KEY_MARKER = "FIREHUB_MERGE_DUPLICATE_KEY";
+
+  /** {@link #MERGE_DUPLICATE_KEY_MARKER} 를 싣고 오는 오류 코드(ER_TRUNCATED_WRONG_VALUE). */
+  private static final int MERGE_DUPLICATE_KEY_ERROR_CODE = 1292;
+
+  /** 원본의 키별 행 번호를 싣는 파생 열 이름 — 사용자 SELECT 결과 열과 겹치지 않을 만큼 길고 특이하게 잡는다. */
+  static final String MERGE_DUP_ROW_NUMBER = "__firehub_dup_rn";
 
   /**
    * 사용자 SELECT 를 소스로 {@code INSERT … SELECT … ON DUPLICATE KEY UPDATE} 한다. 충돌 키는 출력 PK 유일 색인({@code
    * ux_<table>_pk}, 긴 문자열 PK 는 {@code SHA2} 함수 키)이라 호출자는 PK 가 있는 출력만 보낸다. 갱신 절은 PK 가 아닌 컬럼을 파생 테이블
-   * 별칭 {@code src} 의 값으로 바꾸고 {@code _updated_at} 을 지금 시각으로 옮긴다 — {@code INSERT … SELECT} 에는 행
+   * 별칭 {@code src} 의 값으로 바꾸고 {@code _updated_at} 을 새 행의 값으로 옮긴다 — {@code INSERT … SELECT} 에는 행
    * 별칭({@code AS new})을 쓸 수 없고 {@code VALUES(col)} 은 폐기 예정이라서다(바깥 SELECT 에 {@code GROUP BY} 가 없어
-   * {@code src} 컬럼을 참조할 수 있다). 모든 컬럼이 키여도 {@code _updated_at} 이 갱신 절에 있어 절이 비지 않는다.
+   * {@code src} 컬럼을 참조할 수 있다).
+   *
+   * <p><b>원본 키 중복은 실패시킨다</b>(PG 의 「MERGE 가 같은 행을 두 번 건드리면 오류」와 같은 뜻). {@code ON DUPLICATE KEY
+   * UPDATE} 만 쓰면 같은 키가 여럿일 때 마지막 행이 조용히 이긴다. 그래서 사용자 SQL 을 안쪽 파생 테이블 {@code u} 로 감싸고 그 위에 {@code
+   * ROW_NUMBER() OVER (PARTITION BY <키 컬럼>)} 을 {@code __firehub_dup_rn} 으로 붙인다(바깥 파생 테이블이 {@code
+   * src}). 같은 키의 둘째 이후 행은 번호가 1 보다 크므로, 삽입할 {@code _updated_at} 값을 {@code IF(src.__firehub_dup_rn >
+   * 1, CAST('표식' AS DATETIME(6)), CURRENT_TIMESTAMP(6))} 로 둔다. 표식은 {@code DATETIME} 으로 바꿀 수 없어, 엄격
+   * 모드에서 오류 {@value #MERGE_DUPLICATE_KEY_ERROR_CODE} 로 문장이 실패한다. 엄격 모드는 소유 세션 초기화가 늘 {@code
+   * STRICT_ALL_TABLES} 를 덧붙여 보장한다({@code MysqlBackendDialect} 의 세션 초기화, db-executor {@code
+   * MysqlBackend}). 같은 식을 갱신 절에도 두어, 이미 출력에 있는 키와 충돌하는 중복 행도 같은 오류가 난다. 한 문장이라 InnoDB 가 문장째 롤백해 출력은
+   * 그대로다.
+   *
+   * <p>이 검사는 <b>원본 안</b>의 중복만 본다 — 출력 행의 {@code _updated_at} 은 읽지 않으므로, 대상 행의 시각이 문장 시각과 우연히 같아도
+   * (시계가 거칠거나 {@code SET timestamp} 로 고정돼도) 오탐이 없다. 모든 참조는 파생 테이블({@code u}·{@code src})로 한정해 사용자
+   * SELECT 가 {@code _updated_at} 같은 이름의 열을 내놓아도 모호하지 않다. 사용자 SQL 은 한 번만 실행되므로 사전 검사와 본 실행 사이에 결과가
+   * 달라지는 틈도 없다. 모든 컬럼이 키여도 {@code _updated_at} 이 갱신 절에 있어 절이 비지 않는다.
+   *
+   * <p>한계: 중복 판단은 파생 테이블 열의 값 비교({@code PARTITION BY})로 한다 — 출력 유일 색인의 대소문자·후행 공백 규칙과 다른 값 ({@code
+   * 'a'} 와 {@code 'A'} 등)은 같은 키로 보지 못할 수 있다.
    *
    * @param pkColumns 키 컬럼(모두 {@code columns} 에 있어야 한다)
    * @throws IllegalArgumentException 키 컬럼이 SELECT 결과 컬럼에 없을 때
@@ -97,16 +137,65 @@ public final class MysqlPipelineSql {
       }
     }
     Set<String> pkSet = Set.copyOf(pkColumns);
-    List<String> sets = new ArrayList<>();
-    for (String c : columns) {
-      if (!pkSet.contains(c)) {
-        sets.add(MysqlDmlSql.col(c) + " = src." + MysqlDmlSql.col(c));
-      }
-    }
-    sets.add("`_updated_at` = CURRENT_TIMESTAMP(6)");
-    return insertSelect(schema, table, columns, columns, userSql)
-        + " ON DUPLICATE KEY UPDATE "
-        + String.join(", ", sets);
+    String rn = "src." + MysqlNames.quote(MERGE_DUP_ROW_NUMBER);
+    // 둘째 이후 같은 키 행이면 DATETIME 으로 못 바꾸는 표식을 넣어 엄격 모드에서 실패시킨다.
+    String updatedAt =
+        "IF("
+            + rn
+            + " > 1, CAST('"
+            + MERGE_DUPLICATE_KEY_MARKER
+            + "' AS DATETIME(6)), CURRENT_TIMESTAMP(6))";
+    String insertColumns =
+        Stream.concat(columns.stream().map(MysqlDmlSql::col), Stream.of("`_updated_at`"))
+            .collect(Collectors.joining(", "));
+    String select =
+        Stream.concat(columns.stream().map(c -> "src." + MysqlDmlSql.col(c)), Stream.of(updatedAt))
+            .collect(Collectors.joining(", "));
+    String partition =
+        pkColumns.stream().map(pk -> "u." + MysqlDmlSql.col(pk)).collect(Collectors.joining(", "));
+    String sets =
+        Stream.concat(
+                columns.stream()
+                    .filter(c -> !pkSet.contains(c))
+                    .map(c -> MysqlDmlSql.col(c) + " = src." + MysqlDmlSql.col(c)),
+                Stream.of("`_updated_at` = " + updatedAt))
+            .collect(Collectors.joining(", "));
+    return "INSERT INTO "
+        + MysqlDmlSql.tbl(schema, table)
+        + " ("
+        + insertColumns
+        + ") SELECT "
+        + select
+        + " FROM (SELECT u.*, ROW_NUMBER() OVER (PARTITION BY "
+        + partition
+        + ") AS "
+        + MysqlNames.quote(MERGE_DUP_ROW_NUMBER)
+        + " FROM "
+        + wrapUserSql(userSql, "u")
+        + ") AS src ON DUPLICATE KEY UPDATE "
+        + sets;
+  }
+
+  /**
+   * 실행기 오류가 {@link #mergeSelect} 의 원본 키 중복 검사가 낸 것인가 — 코드({@value
+   * #MERGE_DUPLICATE_KEY_ERROR_CODE})와 표식을 <b>둘 다</b> 본다(사용자 SQL 이 낸 다른 1292 를 가로채지 않게).
+   *
+   * @param code 실행기 {@code db_error.code}
+   * @param message 실행기 {@code db_error.message}(없으면 null)
+   */
+  public static boolean isMergeDuplicateKey(int code, String message) {
+    return code == MERGE_DUPLICATE_KEY_ERROR_CODE
+        && message != null
+        && message.contains(MERGE_DUPLICATE_KEY_MARKER);
+  }
+
+  /**
+   * 실행기 오류 객체로 {@link #isMergeDuplicateKey(int, String)} 를 판정한다 — 오류가 없으면(null) false.
+   *
+   * @param error 실행기 응답의 {@code db_error}(없으면 null)
+   */
+  public static boolean isMergeDuplicateKey(ExecutorClient.DbError error) {
+    return error != null && isMergeDuplicateKey(error.code(), error.message());
   }
 
   /** 잠금 대기 초과(1205)·교착(1213)인가 — 예외 체인을 본다. */

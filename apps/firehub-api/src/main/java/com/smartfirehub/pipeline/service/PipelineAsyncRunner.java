@@ -38,12 +38,12 @@ import com.smartfirehub.pipeline.service.executor.ExecutionCancelCheck;
 import com.smartfirehub.pipeline.service.executor.ExecutorClient;
 import com.smartfirehub.pipeline.service.executor.RedirectFollower;
 import com.smartfirehub.pipeline.service.executor.ScriptTokenIssuer;
+import com.smartfirehub.pipeline.service.step.MySqlStepDialect;
 import com.smartfirehub.pipeline.service.step.PgStepDialect;
+import com.smartfirehub.pipeline.service.step.RemoteStoreStepDialect;
 import com.smartfirehub.pipeline.service.step.SqlOutputColumns;
 import com.smartfirehub.pipeline.service.step.SqlStepRun;
 import com.smartfirehub.pipeline.service.step.StepDialect;
-import com.smartfirehub.pipeline.service.step.MySqlStepDialect;
-import com.smartfirehub.pipeline.service.step.RemoteStoreStepDialect;
 import com.smartfirehub.pipeline.service.step.TiberoStepDialect;
 import com.smartfirehub.pipeline.service.validator.PythonScriptValidator;
 import com.smartfirehub.pipeline.service.validator.SqlValidator;
@@ -793,7 +793,8 @@ public class PipelineAsyncRunner {
         // 테넌트 풀 대여·트랜잭션·왕복이 두 벌 나가고, 그 사이 풀이 축출·close() 될 틈까지 생긴다.
         // SELECT 가 아니면 probe 자체가 필요 없으므로 지연 획득한다.
         List<ColumnInfo> probedColumns = null;
-        // 원격 저장소(Tibero·MySQL) 출력 없는 SELECT 가 TEMP 생성을 위해 이미 probe 했으면 그 결과(적재가 재사용 — probe 를 두 번 보내지 않는다).
+        // 원격 저장소(Tibero·MySQL) 출력 없는 SELECT 가 TEMP 생성을 위해 이미 probe 했으면 그 결과(적재가 재사용 — probe 를 두 번
+        // 보내지 않는다).
         DbExecutorClient.ProbeResult remoteProbe = null;
 
         // SELECT이고 출력이 없거나 이 스텝 소유 TEMP 면 임시 데이터셋을 준비한다(없으면 생성, 열이 바뀌었으면 재생성 — WD-222).
@@ -810,7 +811,8 @@ public class PipelineAsyncRunner {
           // 별칭 처리(rename-on-conflict)해 우회한다 — 사용자가 명시적으로 짓는 다른 스텝 타입의
           // 출력 컬럼명 검증은 그대로 유지한다.
           if (dialect instanceof RemoteStoreStepDialect remoteDialect) {
-            // 원격 저장소(Tibero·MySQL)는 db-executor probe 로 컬럼·타입을 얻는다(PG probe 는 쓰지 않는다). 같은 결과를 아래 적재에서 다시 쓴다.
+            // 원격 저장소(Tibero·MySQL)는 db-executor probe 로 컬럼·타입을 얻는다(PG probe 는 쓰지 않는다). 같은 결과를 아래
+            // 적재에서 다시 쓴다.
             // PG 탐침(sqlColumnProbe)은 보안 불변식 때문에 방언이 아니라 이 메서드에 남아, 그래서 여기서 방언 타입으로 갈린다.
             remoteProbe = remoteDialect.probeRemote(sql);
             probedColumns = remoteDialect.remoteResultColumns(remoteProbe);
@@ -2362,8 +2364,8 @@ public class PipelineAsyncRunner {
    * 생성자·필드 목록은 그대로다. 테넌트 백엔드는 생성 후 불변이라 스텝 안에서 같은 방언(이 메서드가 만든 하나)을 쓴다.
    *
    * <p>원격 저장소(Tibero·MySQL)의 열 탐침·SQL 실행 본체는 {@link RemoteStoreStepDialect}, PG 래핑 조립·실패 번역은 {@link
-   * PgStepDialect} 의 공개 메서드라 {@link StepDialect} 인터페이스에 없다. {@code executeStep} 의 SQL 분기가 {@code instanceof
-   * RemoteStoreStepDialect} 하나로 갈라 부른다 — PG 싱크가 보안 불변식 때문에 그 메서드에 남아 있어서다.
+   * PgStepDialect} 의 공개 메서드라 {@link StepDialect} 인터페이스에 없다. {@code executeStep} 의 SQL 분기가 {@code
+   * instanceof RemoteStoreStepDialect} 하나로 갈라 부른다 — PG 싱크가 보안 불변식 때문에 그 메서드에 남아 있어서다.
    */
   private StepDialect dialectFor(DataStoreBackend backend) {
     // MySQL 테넌트는 MySQL 방언이다 — PG 방언으로 조용히 폴백하면 MySQL SQL 을 PG 로 돌리거나 PG 테이블을 건드린다(WD-1516). 증분 커서는
