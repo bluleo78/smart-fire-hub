@@ -34,8 +34,11 @@ import org.springframework.web.reactive.function.client.WebClient;
 @Slf4j
 public class DbExecutorClient {
 
-  /** 전송 실패(주소 미설정·연결 실패·인증 실패·시간 초과) 때 스텝 오류로 저장하는 문구. */
-  public static final String CONNECT_FAILURE_MESSAGE = "Tibero 실행기에 연결하지 못했습니다.";
+  /**
+   * 전송 실패(주소 미설정·연결 실패·인증 실패·시간 초과) 때 스텝 오류로 저장하는 문구. db-executor 는 Tibero·MySQL 이 함께 쓰므로 저장소 이름을
+   * 담지 않는다(WD-1516).
+   */
+  public static final String CONNECT_FAILURE_MESSAGE = "DB 실행기에 연결하지 못했습니다.";
 
   /** {@code /execute/sql} 응답 대기 한도 — 실행기의 전체 실행 한도(55초)에 여유 5초(스펙 §11). */
   static final Duration SQL_TIMEOUT = Duration.ofSeconds(60);

@@ -107,11 +107,16 @@ class MysqlSearchSourceStoreIntegrationTest extends MysqlTenantIntegrationTestBa
     assertThat(idOf(src, "교체 행")).isGreaterThan(maxBefore);
   }
 
-  /** 파이프라인 REPLACE(임시 테이블 → 원자 RENAME 맞바꾸기)는 새 테이블이다 — 식별자가 바뀌고 id 가 1 부터 다시 매겨진다. */
+  /**
+   * 파이프라인 REPLACE 도 같은 표다(WD-1516) — 스테이징({@code stg_…})의 행을 {@code DELETE FROM} + {@code INSERT …
+   * SELECT} 로 옮기므로 식별자 그대로이고 id 는 이어져 재사용하지 않는다. 예전에는 임시 테이블을 RENAME 으로 맞바꿔 식별자가 바뀌고 id 가 1 부터 다시
+   * 매겨졌다.
+   */
   @Test
-  void pipelineSwapChangesOid() throws Exception {
+  void pipelineSwapKeepsOidAndContinuesIds() throws Exception {
     long oid = store.currentOid(src);
-    // CREATE_TIME 은 초 단위다 — 같은 초 안의 맞바꾸기는 식별자가 같다(클래스 설명의 한계, 책갈피 여유가 누락을 막는다).
+    long maxBefore = maxId(src);
+    // CREATE_TIME 은 초 단위다 — 같은 초 안의 DDL 이 식별자를 우연히 같게 두는 일을 배제한다(DDL 이 있었다면 반드시 바뀌어야 한다).
     awaitNextSecond();
     String temp = tableStore.createTempTable(src);
     created.add(temp);
@@ -119,8 +124,8 @@ class MysqlSearchSourceStoreIntegrationTest extends MysqlTenantIntegrationTestBa
         "INSERT INTO " + env.qualified(temp) + " (`content`, `status`) VALUES ('전혀 다른 행', '완료')");
     tableStore.swapTable(src, temp);
 
-    assertThat(store.currentOid(src)).isNotEqualTo(oid);
-    assertThat(idOf(src, "전혀 다른 행")).isEqualTo(1L);
+    assertThat(store.currentOid(src)).isEqualTo(oid);
+    assertThat(idOf(src, "전혀 다른 행")).isGreaterThan(maxBefore);
   }
 
   @Test

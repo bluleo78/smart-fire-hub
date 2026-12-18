@@ -47,22 +47,21 @@ public class ExecutorDataStoreDescriptorService {
   }
 
   /**
-   * 백엔드 종류와 테넌트만 담은 기술자를 낸다 — Python 실행기용(스펙 §3.4). Tibero 여도 계정을 읽거나 복호화하지 않으므로 비밀·접속 정보가 담기지 않는다.
-   * READY 여부는 보지 않는다: Python 실행기는 Tibero 테넌트를 어차피 종류만으로 거부하고, 준비 상태 안내는 db-executor 몫이다.
+   * 백엔드 종류와 테넌트만 담은 기술자를 낸다 — Python 실행기용(스펙 §3.4). Tibero·MySQL 이어도 계정을 읽거나 복호화하지 않으므로 비밀·접속 정보가
+   * 담기지 않는다. READY 여부는 보지 않는다: Python 실행기는 외부 저장소 테넌트를 종류만으로 갈래 지어(PG 창구는 거부, 원격 적재로 보냄) 준비 상태 안내는
+   * db-executor 몫이다.
    *
-   * @throws CodedApiException 409 — 지원하지 않는 백엔드(DATA_STORE_BACKEND_UNSUPPORTED)
+   * <p>MySQL 은 WD-1516 부터 종류만 담은 기술자를 낸다 — 예전에는 409(DATA_STORE_BACKEND_UNSUPPORTED)였다. 실행기가 MySQL 을
+   * PG 로 흘리지 않고 원격 저장소 갈래(db-executor 적재)로 돌리려면 종류를 알아야 하기 때문이다.
    */
   public ExecutorDataStoreDescriptor describeBackendOnly(long tenantId) {
     TenantDataStoreRow row = repository.find(tenantId).orElse(null);
     if (row == null || row.backend() == DataStoreBackend.POSTGRESQL) {
       return ExecutorDataStoreDescriptor.postgres(tenantId);
     }
-    if (row.backend() != DataStoreBackend.TIBERO) {
-      throw new CodedApiException(
-          HttpStatus.CONFLICT, "DATA_STORE_BACKEND_UNSUPPORTED", "MySQL 저장소는 아직 실행기에서 지원하지 않습니다");
-    }
+    // 여기 오는 백엔드는 TIBERO·MYSQL 뿐이다 — 접속 정보 없이 종류와 테넌트만 싣는다.
     return new ExecutorDataStoreDescriptor(
-        tenantId, DataStoreBackend.TIBERO, null, null, null, null, null, null, null, null);
+        tenantId, row.backend(), null, null, null, null, null, null, null, null);
   }
 
   /** {@link #describe(long, boolean, boolean, boolean)} 의 슬롯 없는 판(기존 호출자 호환). */

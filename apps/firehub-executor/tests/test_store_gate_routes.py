@@ -5,6 +5,7 @@ PG 테넌트는 기존 경로를 같은 인자로 그대로 탄다.
 """
 from __future__ import annotations
 
+import json
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -403,16 +404,151 @@ def test_validation_422_wrong_token_type_does_not_echo_value(test_client, mock_a
     assert PY_TOKEN not in resp.text
 
 
-def test_require_output_table_checks_staging_only_for_tibero_with_output():
-    """출력 대상 검사는 Tibero 이고 출력이 있을 때만 — PG 는 기존 이름 그대로, 출력 없는 python 실행(None)은 통과한다."""
+MYSQL_STAGING = "stg_0123456789abcdef01234567"
+
+
+def test_require_output_table_checks_staging_per_backend():
+    """출력 대상 검사는 백엔드별 — TIBERO 는 대문자 STG_ 만, MYSQL 은 소문자 stg_ 만(합친 정규식이면 서로 통과한다, WD-1516)."""
+    # TIBERO: 대문자 STG_ 만.
     assert store_gate.require_output_table("TIBERO", STAGING) is None
     assert "STG_" in store_gate.require_output_table("TIBERO", "orders")
+    assert store_gate.require_output_table("TIBERO", MYSQL_STAGING) is not None
     assert store_gate.require_output_table("TIBERO", None) is None
+    # MYSQL: 소문자 stg_ 통과, 대문자 STG_·실제 이름·rtmp_ 임시 이름·끝 개행은 거부.
+    assert store_gate.require_output_table("MYSQL", MYSQL_STAGING) is None
+    for bad in (STAGING, "orders", "rtmp_0123456789abcdef01234567", MYSQL_STAGING + "\n", MYSQL_STAGING[:-1], MYSQL_STAGING + "0"):
+        err = store_gate.require_output_table("MYSQL", bad)
+        assert err is not None and "stg_" in err, bad
+    assert store_gate.require_output_table("MYSQL", None) is None
+    # PG 는 기존 이름 그대로라 보지 않는다.
     assert store_gate.require_output_table("POSTGRESQL", "orders") is None
 
 
-def test_loader_for_builds_remote_loader_only_for_tibero(mock_settings):
+def test_loader_for_builds_remote_loader_for_external_stores(mock_settings):
     from app.db.backends.remote import RemoteLoader
 
     assert isinstance(store_gate.loader_for("TIBERO", mock_settings), RemoteLoader)
+    assert isinstance(store_gate.loader_for("MYSQL", mock_settings), RemoteLoader)
     assert store_gate.loader_for("POSTGRESQL", mock_settings) is None
+    assert store_gate.loader_for(None, mock_settings) is None
+
+
+# ---------------------------------------------------------------------------
+# MySQL 테넌트(WD-1516) — PG 네 창구는 Tibero 와 같이 막고, api-call·python 은 원격 적재로 보낸다.
+# ---------------------------------------------------------------------------
+
+# 네 PG 창구와 실제 라우트 요청 본문. probe·load 는 ROUTES 표에 없어 여기서 직접 적는다.
+_MYSQL_BLOCKED = {
+    "query": ("/execute/query", ROUTES["query"]["body"], store_gate.QUERY_UNSUPPORTED, ROUTES["query"]["service"]),
+    "probe": ("/execute/probe", {"tenantId": 7, "query": "SELECT 1"}, store_gate.PROBE_UNSUPPORTED,
+              "app.routers.probe.probe_executor.execute_probe"),
+    "sql": ("/execute/sql", ROUTES["sql"]["body"], store_gate.SQL_UNSUPPORTED, ROUTES["sql"]["service"]),
+    "load": ("/execute/load", {"tenantId": 7, "table": "t", "rows": [{"a": 1}]}, store_gate.LOAD_UNSUPPORTED,
+             "app.routers.load.load_executor.execute_load"),
+}
+
+
+@pytest.mark.parametrize("name", list(_MYSQL_BLOCKED))
+def test_mysql_tenant_blocked_on_pg_query_probe_sql_load_neutral_message(test_client, mock_auth_header, name):
+    path, body, message, service_target = _MYSQL_BLOCKED[name]
+    # 문구는 Tibero 고정이 아니라 외부 저장소(Tibero·MySQL) 중립이다 — MySQL 사용자에게 「Tibero 저장소」로 보이면 안 된다.
+    assert message.startswith("외부 저장소(Tibero·MySQL) 워크스페이스")
+    service = MagicMock()
+    with gate_backend(kind="MYSQL"), patch(service_target, service), \
+            patch("app.db.connection.get_connection", MagicMock()) as conn:
+        resp = test_client.post(path, json=body, headers=mock_auth_header)
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["success"] is False
+    assert data["error"] == message
+    service.assert_not_called()
+    conn.assert_not_called()
+
+
+def test_mysql_api_call_routes_to_remote_load(test_client, mock_auth_header):
+    """MySQL api-call 은 PG 연결을 열지 않고 **실제** ``execute_api_call_remote`` 와 ``RemoteLoader`` 로 소문자 stg_ 에 적재한다.
+
+    서비스 함수를 patch 하면 그 안의 스테이징 검사가 가려진다(리뷰 1회차) — db-executor HTTP 경계만 대역으로 둔다.
+    대문자 STG_·실제 이름·rtmp_ 는 보내기 전에 거부한다.
+    """
+    import httpx
+
+    from app.config import get_settings
+    from app.main import app
+    from tests.conftest import get_test_settings
+
+    posted = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        posted.append(body)
+        return httpx.Response(200, json={"success": True, "rows_loaded": len(body["rows"])})
+
+    real_client = httpx.Client
+    app.dependency_overrides[get_settings] = lambda: get_test_settings(
+        _env_file=None, db_executor_base_url="http://db-executor:8090", db_executor_load_token="load-secret"
+    )
+    items = {"items": [{"id": 1}, {"id": 2}, {"id": 3}, {"id": 4}]}
+    conn = MagicMock()
+    with gate_backend(kind="MYSQL"), patch(PG_SERVICE) as pg, patch("app.db.connection.get_connection", conn), \
+            patch("app.db.backends.remote.httpx.Client", lambda **kw: real_client(transport=httpx.MockTransport(handler))), \
+            patch("app.services.api_call_executor.validate_url"), \
+            patch("app.services.api_call_executor._do_request", return_value=items) as fetch:
+        ok = test_client.post(
+            "/execute/api-call", json=_api_call_body(output_table=MYSQL_STAGING), headers=mock_auth_header
+        )
+        assert fetch.call_count == 1
+        bad = [
+            test_client.post("/execute/api-call", json=_api_call_body(output_table=t), headers=mock_auth_header)
+            for t in (STAGING, "orders", "rtmp_0123456789abcdef01234567")
+        ]
+        assert fetch.call_count == 1  # 거부된 요청은 HTTP 수집도 시작하지 않는다
+    assert ok.status_code == 200 and ok.json()["success"] is True, ok.json()
+    assert ok.json()["rows_loaded"] == 4
+    assert [p["table"] for p in posted] == [MYSQL_STAGING] and posted[0]["tenantId"] == 7
+    for resp in bad:
+        assert resp.json()["success"] is False and "stg_" in resp.json()["error"]
+    pg.assert_not_called()
+    conn.assert_not_called()
+
+
+def test_mysql_python_requires_token_and_lowercase_stg(test_client, mock_auth_header):
+    from app.db.backends.remote import RemoteLoader
+    from app.schemas.responses import PythonExecuteResponse
+
+    ret = PythonExecuteResponse(success=True, output="", exit_code=0, execution_time_ms=3, rows_loaded=2)
+    # 토큰 없음 — 스크립트를 띄우기 전에 중립 문구로 실패한다(Tibero 라는 말이 없다).
+    with gate_backend(kind="MYSQL"), patch(PY_TIBERO_SERVICE) as remote, patch(PY_PG_SERVICE) as pg:
+        resp = test_client.post(
+            "/execute/python", json=_python_body(output_table=MYSQL_STAGING), headers=mock_auth_header
+        )
+        no_token = resp.json()
+        # 토큰이 있어도 대문자·실제 이름은 거부한다.
+        bad = [
+            test_client.post(
+                "/execute/python",
+                json=_python_body(output_table=t, script_token=PY_TOKEN),
+                headers=mock_auth_header,
+            ).json()
+            for t in (STAGING, "orders", MYSQL_STAGING + "\n")
+        ]
+    assert no_token["success"] is False and "스크립트 토큰" in no_token["error"]
+    assert no_token["error"].startswith("외부 저장소 워크스페이스의 ")
+    for data in bad:
+        assert data["success"] is False and "stg_" in data["error"] and data["exit_code"] == 1
+    remote.assert_not_called()
+    pg.assert_not_called()
+
+    # 소문자 stg_ + 토큰이면 공용 원격 경로로 들어가고 적재기는 RemoteLoader 다.
+    with gate_backend(kind="MYSQL"), patch(PY_TIBERO_SERVICE, return_value=ret) as remote, patch(PY_PG_SERVICE) as pg:
+        resp = test_client.post(
+            "/execute/python",
+            json=_python_body(output_table=MYSQL_STAGING, script_token=PY_TOKEN),
+            headers=mock_auth_header,
+        )
+    assert resp.json()["success"] is True and resp.json()["rows_loaded"] == 2
+    remote.assert_called_once()
+    kwargs = remote.call_args.kwargs
+    assert kwargs["output_table"] == MYSQL_STAGING and kwargs["script_token"] == PY_TOKEN
+    assert isinstance(kwargs["loader"], RemoteLoader)
+    pg.assert_not_called()

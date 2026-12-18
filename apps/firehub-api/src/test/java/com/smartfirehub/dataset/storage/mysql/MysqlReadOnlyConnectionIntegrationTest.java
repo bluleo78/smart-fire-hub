@@ -165,7 +165,7 @@ class MysqlReadOnlyConnectionIntegrationTest extends MysqlTenantIntegrationTestB
     env.dba("INSERT INTO " + env.qualified(temp) + " (name) VALUES ('new1'), ('new2')");
     tableStore.swapTable(t, temp);
 
-    // 교체로 만들어진 새 테이블(CREATE TABLE LIKE → RENAME)도 database 수준 권한이라 그대로 읽힌다.
+    // 교체는 같은 표의 DELETE + INSERT … SELECT 라(WD-1516) database 수준 권한으로 그대로 읽힌다.
     assertThat(scalar("SELECT COUNT(*) FROM " + env.qualified(t))).isEqualTo("2");
     assertThat(scalar("SELECT MIN(name) FROM " + env.qualified(t))).isEqualTo("new1");
   }

@@ -36,7 +36,9 @@ class SqlRunnerTest {
   private static final String LOCK = "LOCK TABLE \"GENIA_T5\".\"ORDERS\" IN EXCLUSIVE MODE";
   private static final String INSERT =
       "INSERT INTO \"GENIA_T5\".\"ORDERS\" (\"ID\", \"A\", \"_UPDATED_AT\") SELECT"
-          + " \"GENIA_T5\".\"SQ_X\".NEXTVAL, src.\"A\", SYSTIMESTAMP FROM (\nSELECT 1 a FROM DUAL\n) src";
+          + " \"GENIA_T5\".\"SQ_X\".NEXTVAL, src.\"A\", SYSTIMESTAMP FROM (\n"
+          + "SELECT 1 a FROM DUAL\n"
+          + ") src";
 
   private final FakeJdbc db = new FakeJdbc();
   private final StoreDescriptorClient descriptors = mock(StoreDescriptorClient.class);
@@ -689,6 +691,93 @@ class SqlRunnerTest {
 
     assertThat(res.cancelled()).isTrue();
     assertThat(db.events).containsExactly(LOCK, DELETE, LOCK_B, "ROLLBACK");
+  }
+
+  // ── MySQL: 잠금 문장 없이 DELETE 뒤에 취소를 확인한다(WD-1516) ─────────────────────────────
+
+  private static final com.smartfirehub.dbexecutor.store.StoreDescriptor MYSQL_DESCRIPTOR =
+      new com.smartfirehub.dbexecutor.store.StoreDescriptor(
+          5L,
+          "MYSQL",
+          "10.0.0.1",
+          3306,
+          "GENIA_T5",
+          "GENIA_T5",
+          new com.smartfirehub.dbexecutor.store.StoreDescriptor.Account("GENIA_T5", "pw-secret"),
+          new com.smartfirehub.dbexecutor.store.StoreDescriptor.Account(
+              "GENIA_T5_RO", "ro-secret"));
+
+  private static final String MYSQL_DELETE = "DELETE FROM `GENIA_T5`.`orders`";
+  private static final String MYSQL_INSERT =
+      "INSERT INTO `GENIA_T5`.`orders` (`id`) SELECT src.`id` FROM (\nSELECT 1 AS id\n) src";
+
+  private SqlExecuteResponse runMysql(
+      String query, List<String> preStatements, java.util.function.BooleanSupplier stop) {
+    ExecutionTimeouts.Sql sql = new ExecutionTimeouts.Sql(50, 55, 1800);
+    boolean hasPre = preStatements != null && !preStatements.isEmpty();
+    try (Deadline deadline = new Deadline(sql.requestSeconds(55, hasPre))) {
+      return runner(50, 55).run(MYSQL_DESCRIPTOR, query, preStatements, deadline, null, stop);
+    }
+  }
+
+  /** MySQL 은 잠금 문장이 없다 — DELETE → (취소 확인) → 본문 → COMMIT 이고 LOCK 은 한 번도 나가지 않는다. */
+  @Test
+  void mysql_noLockStatement_deleteThenBodyThenCommit() {
+    java.util.concurrent.atomic.AtomicInteger calls =
+        new java.util.concurrent.atomic.AtomicInteger();
+
+    SqlExecuteResponse res =
+        runMysql(
+            MYSQL_INSERT,
+            List.of(MYSQL_DELETE),
+            () -> {
+              // 취소 확인 시점에는 DELETE 가 이미 나갔다(잠금 대기가 DELETE 자체이므로).
+              assertThat(db.events).containsExactly(MYSQL_DELETE);
+              calls.incrementAndGet();
+              return false;
+            });
+
+    assertThat(res.success()).as(res.error()).isTrue();
+    assertThat(calls).hasValue(1);
+    assertThat(db.events).containsExactly(MYSQL_DELETE, MYSQL_INSERT, "COMMIT");
+  }
+
+  /** 취소 신호가 DELETE 뒤에 보이면 본문 없이 롤백한다 — 출력은 그대로, commit 은 없다. */
+  @Test
+  void mysql_noLockStatement_cancelCheckAfterDelete() {
+    SqlExecuteResponse res = runMysql(MYSQL_INSERT, List.of(MYSQL_DELETE), () -> true);
+
+    assertThat(db.events).containsExactly(MYSQL_DELETE, "ROLLBACK");
+    assertThat(res.cancelled()).isTrue();
+    assertThat(res.success()).isFalse();
+    assertThat(res.error()).isEqualTo(SqlExecuteResponse.CANCELLED_MESSAGE);
+  }
+
+  /** 확인이 실패하면 fail-open — MySQL 도 그대로 본문을 실행하고 커밋한다. */
+  @Test
+  void mysql_stopCheckFailure_failsOpen() {
+    SqlExecuteResponse res =
+        runMysql(
+            MYSQL_INSERT,
+            List.of(MYSQL_DELETE),
+            () -> {
+              throw new IllegalStateException("중지 요청 확인 응답 상태=503");
+            });
+
+    assertThat(res.success()).isTrue();
+    assertThat(db.events).containsExactly(MYSQL_DELETE, MYSQL_INSERT, "COMMIT");
+  }
+
+  /** MySQL 이 받는 선행문은 자기 스키마의 백틱 DELETE 뿐 — 다른 스키마는 연결을 빌리기 전에 거부한다. */
+  @Test
+  void mysql_foreignSchemaPreStatement_refusedBeforeAnyConnection() {
+    SqlExecuteResponse res =
+        runMysql(MYSQL_INSERT, List.of("DELETE FROM `GENIA_T6`.`orders`"), () -> false);
+
+    assertThat(res.success()).isFalse();
+    assertThat(res.error()).isEqualTo(PreStatementRule.REJECTED);
+    assertThat(db.factoryCalls.get()).isZero();
+    assertThat(db.events).isEmpty();
   }
 
   /** 공개 경로(실행 id): 클라이언트에 기술자의 테넌트와 실행 id 로 묻고, id 가 없거나 0 이하면 묻지 않는다. */

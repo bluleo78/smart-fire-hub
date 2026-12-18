@@ -14,6 +14,8 @@ import com.smartfirehub.pipeline.service.TiberoIncrementalCursor;
 import com.smartfirehub.pipeline.service.executor.DbExecutorBulkMover;
 import com.smartfirehub.pipeline.service.executor.DbExecutorClient;
 import com.smartfirehub.pipeline.service.executor.ExecutorClient;
+import com.smartfirehub.pipeline.service.step.MySqlStepDialect;
+import com.smartfirehub.pipeline.service.step.RemoteStoreStepDialect;
 import com.smartfirehub.pipeline.service.step.TiberoStepDialect;
 import com.tngtech.archunit.core.domain.JavaAccess;
 import com.tngtech.archunit.core.domain.JavaClasses;
@@ -288,11 +290,11 @@ class SqlGateArchitectureTest {
   }
 
   /**
-   * db-executor 로 SQL 을 보내는 두 메서드({@code executeSql}·{@code probe}) — Tibero 방언과 대량 이동기만.
-   * DbExecutorClient 자신은 {@code executeSql} 오버로드 위임 때문에 허용한다.
+   * db-executor 로 SQL 을 보내는 두 메서드({@code executeSql}·{@code probe}) — 원격 저장소 방언(Tibero·MySQL,
+   * WD-1516)과 대량 이동기만. DbExecutorClient 자신은 {@code executeSql} 오버로드 위임 때문에 허용한다.
    */
   @Test
-  void dbExecutorSqlSinks_onlyFromTiberoDialectAndBulkMover() {
+  void dbExecutorSqlSinks_onlyFromRemoteDialectsAndBulkMover() {
     methods()
         .that()
         .areDeclaredIn(DbExecutorClient.class)
@@ -300,22 +302,33 @@ class SqlGateArchitectureTest {
         .haveNameMatching("executeSql|probe")
         .should(
             onlyBeAccessedBy(
-                TiberoStepDialect.class, DbExecutorBulkMover.class, DbExecutorClient.class))
+                TiberoStepDialect.class,
+                MySqlStepDialect.class,
+                DbExecutorBulkMover.class,
+                DbExecutorClient.class))
         .check(PROD);
   }
 
   /**
-   * Tibero 방언의 SQL 실행 본체와 열 탐침 — 러너만. TiberoStepDialect 자신은 {@code executeSql} 안에서 {@code
-   * probeTibero} 를 부르는 자기 호출 때문에 허용한다.
+   * 원격 저장소 방언(Tibero·MySQL)의 SQL 실행 본체와 열 탐침 — 러너만. 방언 자신은 {@code executeSql} 안에서 탐침을 부르는 자기 호출과
+   * {@code probeRemote}→{@code probeTibero} 위임 때문에 허용한다. 공통 계약({@link RemoteStoreStepDialect})을 통한
+   * 호출도 같은 규칙이다.
    */
   @Test
-  void tiberoDialectSinks_onlyFromRunner() {
+  void remoteDialectSinks_onlyFromRunner() {
     methods()
         .that()
         .areDeclaredIn(TiberoStepDialect.class)
+        .or()
+        .areDeclaredIn(MySqlStepDialect.class)
+        .or()
+        .areDeclaredIn(RemoteStoreStepDialect.class)
         .and()
-        .haveNameMatching("executeSql|probeTibero")
-        .should(onlyBeAccessedBy(PipelineAsyncRunner.class, TiberoStepDialect.class))
+        .haveNameMatching("executeSql|probeTibero|probeRemote")
+        .should(
+            onlyBeAccessedBy(
+                PipelineAsyncRunner.class, TiberoStepDialect.class, MySqlStepDialect.class))
+        .allowEmptyShould(false)
         .check(PROD);
   }
 

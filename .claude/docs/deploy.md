@@ -736,6 +736,32 @@ Tibero 테넌트의 파이프라인 SQL 단계는 api 가 새 서비스 `db-exec
 - **k8s**: 운영 Helm 차트(`~/k8s/smart-fire-hub`, 이 저장소 밖)에 db-executor **Deployment + Service(`db-executor:8090`)** 를 추가하고, api 에 환경 변수 `DB_EXECUTOR_BASE_URL` 을 준다. readiness/liveness probe 경로는 정확히 `/actuator/health` 이다. **차트 수정은 사용자 승인 후에** 한다(이 작업에서는 읽지도 고치지도 않았다). 차트에 db-executor 가 없으면 Tibero 테넌트 SQL 단계는 접속 오류로 실패한다.
 - **롤백**: 이미지만 되돌린다. 마이그레이션은 없다.
 
+### MySQL 데이터 저장소 켜기 (WD-82·WD-1516, 마이그레이션 없음)
+
+MySQL 을 데이터 저장소로 고른 테넌트의 파이프라인 SQL·Python·API 호출 스텝은 Tibero 와 같은 길(api → `db-executor` → MySQL JDBC, 적재는 Python executor → db-executor `/execute/load`)로 돈다. 코드는 이미 이미지에 들어 있고, 새 테넌트에서 MySQL 을 고르는 것만 기능 플래그가 막고 있다(기본 꺼짐). 이 절은 그 플래그를 켜는 순서다. 플래그를 켜는 일 자체에는 DB 마이그레이션도, 새 비밀값도 없다.
+
+- **전제(MySQL 서버·계정)**:
+  - MySQL **8.4**(또는 **8.0.30 이상** — 슬롯 계정 권한 회수가 `REVOKE IF EXISTS … IGNORE UNKNOWN USER` 를 쓴다). `lower_case_table_names=0`(리눅스 기본값 — 표·데이터베이스 이름의 대소문자를 구분한다고 가정하고 SQL 판정기가 식별자를 그대로 비교한다), 문자셋 `utf8mb4`(표는 `utf8mb4_0900_bin` 으로 만들어진다).
+  - 테넌트를 만들 때 넣는 DBA 계정이 `MysqlAccountPlan.REQUIRED_DBA_PRIVILEGES`(`CREATE USER` + 소유 데이터베이스 권한 묶음 — `ALTER`·`CREATE`·`DROP`·`SELECT`·`INSERT`·`DELETE`·`INDEX`·`EXECUTE`·`CREATE TEMPORARY TABLES` 등 — 을 **전역으로**) **와 `GRANT OPTION`** 을 가져야 한다. 관리형 MySQL 처럼 역할로 권한을 주는 경우도 연결 시험이 역할을 펼쳐 판정한다. 정확한 목록은 코드가 기준이다 — `apps/firehub-api/src/main/java/com/smartfirehub/dataset/storage/mysql/MysqlAccountPlan.java` 의 `REQUIRED_DBA_PRIVILEGES`.
+  - **네트워크**: api 와 db-executor 두 곳에서 MySQL 호스트(기본 포트 3306)로 가는 경로를 연다. api 는 계정·스키마 프로비저닝(DBA 계정)과 데이터셋 접근에, db-executor 는 파이프라인 스텝 실행·적재에 접속한다.
+  - **트랜잭션 격리**: 쓰기 연결은 코드가 `REPEATABLE READ` 로 고정한다(db-executor 소유 풀의 Hikari `transactionIsolation`, api 소유 풀·DDL 직결 커넥션의 `setTransactionIsolation`) — 서버 기본(`transaction_isolation`)이 `READ COMMITTED` 로 바뀌어 있어도 이 연결들은 `REPEATABLE-READ` 다. 이것이 빈 출력에 겹친 REPLACE 의 안전 근거다(두 실행의 INSERT 가 gap 잠금으로 서로 교착해 한쪽이 1213 으로 롤백되고 `OUTPUT_BUSY` 안내로 나간다). 격리 수준을 코드 밖에서 풀면(예: 프록시·서버가 세션 설정을 덮어쓰는 구성) 같은 출력에 겹친 REPLACE 가 행을 두 벌 쌓고도 둘 다 성공으로 끝날 수 있으니 그런 구성은 쓰지 않는다.
+  - **DBA 역할 펼침**: DBA 계정의 권한을 역할로 주는 경우 그 역할은 **default role**(`SET DEFAULT ROLE` 또는 `activate_all_roles_on_login=ON`)이어야 한다 — 연결 시험은 새 세션의 `CURRENT_ROLE()` 로 활성 역할을 읽어 `SHOW GRANTS … USING` 으로 펼치므로, 로그인 때 활성화되지 않는 역할의 권한은 「부족」으로 보고된다(`MysqlBackendDialect#activeRoles`).
+- **배포 순서**: **api → db-executor → executor** 순서로 새 이미지를 올린다. 새 db-executor 는 기술자를 `?include=ro,slots` 로 조회하는데 옛 api 는 이를 모르고, executor 도 새 api 의 기술자 응답을 전제하므로 api 가 먼저 떠 있어야 한다. 그다음 db-executor 의 `/actuator/health` 가 `UP` 이고 그 안의 `mysqlDriver` 항목이 `UP` 인지 본다(`DOWN` 이면 이미지에 MySQL 드라이버가 빠진 것 — 이미지를 다시 빌드한다). probe·healthcheck 는 위 Tibero 절과 같이 정확한 경로 `/actuator/health` 만 쓴다.
+- **켜기**: **api 에만** 환경 변수 `DATA_STORE_MYSQL_ENABLED=true` 를 넣고 api 를 재기동한다(Spring 속성으로는 `app.data-store.mysql-enabled=true`, `application.yml` 의 `app.data-store` 아래, 기본 `false`). db-executor·executor 에는 이 플래그가 없다. 확인:
+  1. 관리자 콘솔의 테넌트 생성 폼에서 데이터 저장소 선택지의 「MySQL」 옆에 「(준비 중)」이 **없어야** 한다(꺼져 있으면 붙고 선택할 수 없다 — 서버는 400 `DATA_STORE_BACKEND_UNAVAILABLE`).
+  2. **시험 테넌트**를 MySQL 저장소로 만든다(연결 시험 통과 확인). 거기서 파이프라인 SQL 스텝, Python 스텝, API 호출 스텝을 한 번씩 돌려 모두 성공하는지 본다.
+- **Helm 조치**(운영 Helm 차트 `~/k8s/smart-fire-hub` 는 이 저장소 밖이다. **차트는 이 저장소에서 바꾸지 않았고**, 차트 수정은 사용자 승인 후에 한다. 아래는 사람이 할 조치다):
+  - api Deployment 의 env 에 `DATA_STORE_MYSQL_ENABLED` 를 values 로 넣는다(values 키 이름은 차트의 기존 api env 항목 방식을 따른다).
+  - db-executor 파드에서 MySQL 호스트:3306 으로 나가는 egress(NetworkPolicy·방화벽)가 열려 있는지 확인한다. api 파드도 같다.
+  - executor 의 `EXECUTOR_DB_EXECUTOR_LOAD_TOKEN` 은 Tibero 용으로 이미 정한 값(`DB_EXECUTOR_LOAD_TOKEN`)과 **같다** — MySQL 용 새 비밀값은 없다.
+  - **docker-compose 운영**: `docker-compose.prod.yml` 의 api `environment:` 에는 `DATA_STORE_*` 변수가 전달되지 않는다(`.env` 는 `${...}` 치환용이라 컨테이너로 들어가지 않는다). 켜려면 운영 compose(`~/prod`)의 api `environment:` 에 `DATA_STORE_MYSQL_ENABLED: "true"` 를 직접 넣는다. 이 저장소의 `docker-compose.prod.yml` 은 바꾸지 않았다.
+- **되돌리기**: 플래그를 끄고(`DATA_STORE_MYSQL_ENABLED` 제거 또는 `false`) api 를 재기동하면 **새 MySQL 테넌트 만들기·연결 시험만** 막힌다. 이미 만든 MySQL 테넌트는 플래그와 무관하게 계속 돌고 데이터도 그대로다. 이미지를 되돌리는 법은 위 Tibero 절과 같다(이미지만 되돌린다, 마이그레이션 없음).
+- **알려진 한계**(MySQL 파이프라인 — 동작은 안전하고 안내 문구가 나온다):
+  - **증분 실행 미지원**: SQL 에 `{{last_run_at}}` 를 쓰는 스텝은 MySQL 테넌트에서 저장이 거부된다(진행 중 트랜잭션의 시작 시각을 안전하게 읽을 방법이 없어 늦게 커밋된 행을 놓칠 수 있다). 전체를 읽는 SQL 로 바꿔 쓴다.
+  - **열이 바뀐 TEMP 재생성 422**: 출력 없는 SELECT 스텝의 TEMP 는 열 구성이 바뀌면 보관·재생성을 하지 않고 422 로 안내한다 — 기존 TEMP 데이터셋을 지운 뒤 다시 실행한다.
+  - **읽을 표가 없는 Python 슬롯**: 읽기 권한이 하나도 없는 슬롯 계정은 연결 단계에서 1044(접근 거부)로 실패하고, 슬롯 풀의 연결 대기 상한(3초)이 지나서야 접근 거부 안내로 돌아온다 — 그동안 Python 스텝의 조회가 멈춘 것처럼 보인다.
+  - **Python 실행 시작 비용**: 실행마다 슬롯 권한을 맞추는 GRANT/REVOKE 문장이 (테넌트 데이터베이스의 표 수 × 슬롯) 개 나간다 — 표가 아주 많은 테넌트는 Python 스텝 시작이 늦어질 수 있다(권한 문장은 계정 단위로 직렬화된다). 큰 테넌트에 켜기 전 시험 테넌트로 시작 지연을 확인한다.
+
 ### Python 샌드박스 egress 차단 (WD-365, 마이그레이션 없음)
 
 executor 는 기동 때 iptables-nft 규칙(체인 `FIREHUB_SBX`·`FIREHUB_SBX_ALLOW`, OUTPUT 에서 `-m owner --uid-owner <샌드박스 uid, 기본 65534>` 로 점프)을 걸어, Python 샌드박스(nsjail)가 사설·루프백·링크로컬 등 내부 주소로 나가지 못하게 한다. `ssrf_protection` 이 막는 대역(루프백, 링크로컬, RFC1918, CGNAT, 예약, 멀티캐스트, IPv6 동등 대역과 NAT64 에 박힌 사설 v4)과 같다. 샌드박스에 허용되는 것은 플랫폼 DB(`EXECUTOR_DB_HOST:PORT`), db-executor(`EXECUTOR_DB_EXECUTOR_BASE_URL` 의 host:port), DNS(conntrack 원래 목적지 기준), 공인 주소다. 규칙을 못 걸면 Python 스텝만 「네트워크 보호 설정이 준비되지 않아 실행할 수 없습니다」로 거절되고 SQL·API 호출 스텝은 계속 돈다.

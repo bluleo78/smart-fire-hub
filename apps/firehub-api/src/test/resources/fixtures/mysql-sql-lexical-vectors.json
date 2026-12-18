@@ -46,6 +46,12 @@
       "note": "백슬래시로 쓴 따옴표 — 거부. '' 로 쓰도록 안내한다"
     },
     {
+      "sql": "SELECT id::int AS x FROM `{db}`.`t`",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "PG 식 :: 형변환 — 판정기는 캐스트로 읽지만 MySQL 은 구문 오류(1064). 판정 단계에서 거부하고 CAST 를 안내한다(WD-1516)"
+    },
+    {
       "sql": "SELECT 'it\\'s -- x' AS x",
       "expect": "reject",
       "layer": "guard",

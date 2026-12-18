@@ -168,7 +168,7 @@ def test_column_type_names_are_normalised_for_db_executor():
         captured["body"] = json.loads(request.content)
         return httpx.Response(200, json={"success": True, "rows_loaded": 1})
 
-    loader = RemoteLoader(_settings(), client=_client(handler))
+    loader = RemoteLoader(_settings(), client=_client(handler), backend="TIBERO")
     types = {"a": "FLOAT", "b": "DATETIME", "c": "STRING"}
     loader.load(7, STAGING, _converted([{"a": "1.5", "b": "2024-03-05T01:02:03Z", "c": 1}], types), types)
     assert captured["body"]["column_type_map"] == {"a": "DECIMAL", "b": "TIMESTAMP", "c": "TEXT"}
@@ -189,7 +189,7 @@ def test_load_posts_to_execute_load_with_load_token_and_returns_rows_loaded():
         seen["body"] = json.loads(request.content)
         return httpx.Response(200, json={"success": True, "rows_loaded": 2, "error": None, "db_error": None})
 
-    loader = RemoteLoader(_settings(), client=_client(handler))
+    loader = RemoteLoader(_settings(), client=_client(handler), backend="TIBERO")
     n = loader.load(7, STAGING, [{"id": 1}, {"id": 2}], {"id": "INTEGER"})
     assert n == 2
     assert seen["url"] == "http://db-executor:8090/execute/load"
@@ -214,7 +214,7 @@ def test_load_sends_read_timeout_as_timeout_seconds_and_caps_explicit_value():
         bodies.append(json.loads(request.content))
         return httpx.Response(200, json={"success": True, "rows_loaded": 1})
 
-    loader = RemoteLoader(_settings(db_executor_load_timeout_seconds=123.9), client=_client(handler))
+    loader = RemoteLoader(_settings(db_executor_load_timeout_seconds=123.9), client=_client(handler), backend="TIBERO")
     loader.load(7, STAGING, [{"id": 1}], None)
     loader.load(7, STAGING, [{"id": 1}], None, timeout_seconds=30)
     loader.load(7, STAGING, [{"id": 1}], None, timeout_seconds=5000)
@@ -230,7 +230,7 @@ def test_tiny_read_timeout_still_sends_at_least_one_second():
         bodies.append(json.loads(request.content))
         return httpx.Response(200, json={"success": True, "rows_loaded": 1})
 
-    RemoteLoader(_settings(db_executor_load_timeout_seconds=0.5), client=_client(handler)).load(
+    RemoteLoader(_settings(db_executor_load_timeout_seconds=0.5), client=_client(handler), backend="TIBERO").load(
         7, STAGING, [{"id": 1}], None
     )
     assert bodies[0]["timeout_seconds"] == 1
@@ -252,7 +252,7 @@ def test_large_load_is_sent_in_chunks_in_order_and_rows_loaded_summed():
         return httpx.Response(200, json={"success": True, "rows_loaded": len(body["rows"])})
 
     rows = [{"id": i} for i in range(12_001)]
-    loaded = RemoteLoader(_settings(), client=_client(handler)).load(7, STAGING, rows, {"id": "INTEGER"})
+    loaded = RemoteLoader(_settings(), client=_client(handler), backend="TIBERO").load(7, STAGING, rows, {"id": "INTEGER"})
 
     assert loaded == 12_001
     assert [len(b["rows"]) for b in bodies] == [5000, 5000, 2001]
@@ -261,6 +261,59 @@ def test_large_load_is_sent_in_chunks_in_order_and_rows_loaded_summed():
     # 모든 청크가 같은 테넌트·스테이징·타입·기한을 싣는다.
     assert all(b["tenantId"] == 7 and b["table"] == STAGING for b in bodies)
     assert all(b["column_type_map"] == {"id": "INTEGER"} and b["timeout_seconds"] == 600 for b in bodies)
+
+
+MYSQL_STAGING = "stg_0123456789abcdef01234567"
+
+
+def test_chunked_load_to_lowercase_stg_and_neutral_prefix():
+    """MySQL 은 소문자 stg_ 스테이징으로 청크 적재하고, 실패 문구는 Tibero 라는 말 없는 원격 적재 접두어를 쓴다(WD-1516)."""
+    from app.db.backends.remote import LOAD_CHUNK_ROWS
+
+    bodies = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        bodies.append(body)
+        return httpx.Response(200, json={"success": True, "rows_loaded": len(body["rows"])})
+
+    rows = [{"id": i} for i in range(LOAD_CHUNK_ROWS + 1)]
+    loader = RemoteLoader(_settings(), client=_client(handler), backend="MYSQL")
+    assert loader.load(7, MYSQL_STAGING, rows, {"id": "INTEGER"}) == LOAD_CHUNK_ROWS + 1
+    assert [len(b["rows"]) for b in bodies] == [LOAD_CHUNK_ROWS, 1]
+    assert all(b["tenantId"] == 7 and b["table"] == MYSQL_STAGING for b in bodies)
+
+    # 접두어 — 설정 누락·연결 실패·시간 초과 모두 「원격 적재(db-executor)」다.
+    with pytest.raises(RemoteLoadError, match=r"^원격 적재\(db-executor\) 설정이 준비되지 않았습니다"):
+        RemoteLoader(_settings(db_executor_load_token=""), client=_client(handler), backend="MYSQL").load(
+            7, MYSQL_STAGING, [{"id": 1}], None
+        )
+
+    def boom(request):
+        raise httpx.ConnectError("x")
+
+    with pytest.raises(RemoteLoadError, match=r"^원격 적재\(db-executor\) 서버\(db-executor\)에 연결할 수 없습니다") as ei:
+        RemoteLoader(_settings(), client=_client(boom), backend="MYSQL").load(7, MYSQL_STAGING, [{"id": 1}], None)
+    assert "Tibero" not in str(ei.value)
+
+
+def test_staging_check_is_per_backend_never_merged():
+    """적재기의 스테이징 검사도 백엔드별 — MySQL 에 대문자 STG_ 가, Tibero 에 소문자 stg_ 가 통과하면 안 된다(합친 정규식 금지)."""
+    from app.db.backends.remote import require_mysql_staging_table
+
+    assert require_mysql_staging_table(MYSQL_STAGING) == MYSQL_STAGING
+    for bad in (STAGING, MYSQL_STAGING + "\n", MYSQL_STAGING[:-1], "rtmp_0123456789abcdef01234567", "orders", None):
+        with pytest.raises(ValueError):
+            require_mysql_staging_table(bad)
+    with pytest.raises(ValueError):
+        require_staging_table(MYSQL_STAGING)
+
+    handler = MagicMock()
+    with pytest.raises(RemoteLoadError, match="stg_"):
+        RemoteLoader(_settings(), client=_client(handler), backend="MYSQL").load(7, STAGING, [{"id": 1}], None)
+    with pytest.raises(RemoteLoadError, match="STG_"):
+        RemoteLoader(_settings(), client=_client(handler), backend="TIBERO").load(7, MYSQL_STAGING, [{"id": 1}], None)
+    handler.assert_not_called()
 
 
 def test_chunk_failure_stops_and_reports_that_failure():
@@ -275,7 +328,7 @@ def test_chunk_failure_stops_and_reports_that_failure():
 
     rows = [{"id": i} for i in range(12_001)]
     with pytest.raises(RemoteLoadError, match="둘째 청크 값 오류"):
-        RemoteLoader(_settings(), client=_client(handler)).load(7, STAGING, rows, None)
+        RemoteLoader(_settings(), client=_client(handler), backend="TIBERO").load(7, STAGING, rows, None)
     # 실패한 청크 뒤로는 보내지 않는다(이미 들어간 행은 스테이징에만 있고 api 가 실패 시 스테이징을 지운다).
     assert calls == [5000, 5000]
 
@@ -288,14 +341,14 @@ def test_chunk_row_count_mismatch_stops_with_count_error():
         return httpx.Response(200, json={"success": True, "rows_loaded": 4999})
 
     with pytest.raises(RemoteLoadError, match="적재 행 수"):
-        RemoteLoader(_settings(), client=_client(handler)).load(7, STAGING, [{"id": i} for i in range(6000)], None)
+        RemoteLoader(_settings(), client=_client(handler), backend="TIBERO").load(7, STAGING, [{"id": i} for i in range(6000)], None)
     assert len(calls) == 1
 
 
 def test_empty_rows_do_not_call_db_executor():
     # db-executor 는 빈 rows 를 요청 전체 실패로 처리한다 — 보내지 않고 0 을 돌려준다.
     handler = MagicMock()
-    loader = RemoteLoader(_settings(), client=_client(handler))
+    loader = RemoteLoader(_settings(), client=_client(handler), backend="TIBERO")
     assert loader.load(7, STAGING, [], {"id": "INTEGER"}) == 0
     handler.assert_not_called()
 
@@ -304,7 +357,7 @@ def test_failure_response_raises_with_response_error_message():
     def handler(request):
         return httpx.Response(200, json={"success": False, "rows_loaded": 0, "error": "적재 실패 — 값 오류", "db_error": None})
 
-    loader = RemoteLoader(_settings(), client=_client(handler))
+    loader = RemoteLoader(_settings(), client=_client(handler), backend="TIBERO")
     with pytest.raises(RemoteLoadError, match="적재 실패 — 값 오류"):
         loader.load(7, STAGING, [{"id": 1}], None)
 
@@ -314,7 +367,7 @@ def test_http_error_status_raises_without_token(status):
     def handler(request):
         return httpx.Response(status, text="boom")
 
-    loader = RemoteLoader(_settings(), client=_client(handler))
+    loader = RemoteLoader(_settings(), client=_client(handler), backend="TIBERO")
     with pytest.raises(RemoteLoadError) as e:
         loader.load(7, STAGING, [{"id": 1}], None)
     assert "load-secret" not in str(e.value)
@@ -325,7 +378,7 @@ def test_transport_error_raises_remote_load_error_without_url_or_token():
     def handler(request):
         raise httpx.ConnectError("connection refused to http://db-executor:8090 token load-secret")
 
-    loader = RemoteLoader(_settings(), client=_client(handler))
+    loader = RemoteLoader(_settings(), client=_client(handler), backend="TIBERO")
     with pytest.raises(RemoteLoadError) as e:
         loader.load(7, STAGING, [{"id": 1}], None)
     assert "load-secret" not in str(e.value) and "8090" not in str(e.value)
@@ -336,7 +389,7 @@ def test_non_json_body_raises():
     def handler(request):
         return httpx.Response(200, text="<html>")
 
-    loader = RemoteLoader(_settings(), client=_client(handler))
+    loader = RemoteLoader(_settings(), client=_client(handler), backend="TIBERO")
     with pytest.raises(RemoteLoadError):
         loader.load(7, STAGING, [{"id": 1}], None)
 
@@ -344,7 +397,7 @@ def test_non_json_body_raises():
 @pytest.mark.parametrize("kw", [dict(db_executor_base_url=""), dict(db_executor_load_token="")])
 def test_unconfigured_loader_fails_closed_before_any_request(kw):
     handler = MagicMock()
-    loader = RemoteLoader(_settings(**kw), client=_client(handler))
+    loader = RemoteLoader(_settings(**kw), client=_client(handler), backend="TIBERO")
     with pytest.raises(RemoteLoadError, match="db-executor") as e:
         loader.load(7, STAGING, [{"id": 1}], None)
     handler.assert_not_called()
@@ -359,7 +412,7 @@ def test_unconfigured_loader_fails_closed_before_any_request(kw):
 )
 def test_load_refuses_non_staging_table_names(table):
     handler = MagicMock()
-    loader = RemoteLoader(_settings(), client=_client(handler))
+    loader = RemoteLoader(_settings(), client=_client(handler), backend="TIBERO")
     with pytest.raises(RemoteLoadError):
         loader.load(7, table, [{"id": 1}], None)
     handler.assert_not_called()
@@ -396,7 +449,7 @@ def test_default_client_has_explicit_timeouts_and_is_shared_by_all_chunks_of_one
 
     monkeypatch.setattr("app.db.backends.remote.httpx.Client", FakeClient)
     monkeypatch.setattr("app.db.backends.remote.LOAD_CHUNK_ROWS", 2)
-    loader = RemoteLoader(_settings(db_executor_load_timeout_seconds=123.0))
+    loader = RemoteLoader(_settings(db_executor_load_timeout_seconds=123.0), backend="TIBERO")
     assert loader.load(7, STAGING, [{"id": i} for i in range(5)], None) == 5
     assert len(made) == 1 and made[0].posts == 3 and made[0].closed
     assert made[0].timeout.read == 123.0 and made[0].timeout.connect == 10.0
@@ -406,7 +459,7 @@ def test_default_client_has_explicit_timeouts_and_is_shared_by_all_chunks_of_one
     # 보낼 행이 없거나 설정이 없으면 클라이언트를 만들지 않는다.
     assert loader.load(7, STAGING, [], None) == 0
     with pytest.raises(RemoteLoadError):
-        RemoteLoader(_settings(db_executor_base_url="")).load(7, STAGING, [{"id": 1}], None)
+        RemoteLoader(_settings(db_executor_base_url=""), backend="TIBERO").load(7, STAGING, [{"id": 1}], None)
     assert len(made) == 2
 
 
@@ -415,7 +468,7 @@ def test_non_200_with_json_error_body_raises_that_error(status):
     def handler(request):
         return httpx.Response(status, json={"success": False, "error": "스테이징 이름이 올바르지 않습니다"})
 
-    loader = RemoteLoader(_settings(), client=_client(handler))
+    loader = RemoteLoader(_settings(), client=_client(handler), backend="TIBERO")
     with pytest.raises(RemoteLoadError, match="스테이징 이름이 올바르지 않습니다"):
         loader.load(7, STAGING, [{"id": 1}], None)
 
@@ -427,7 +480,7 @@ def test_success_requires_rows_loaded_equal_to_rows_sent(body):
     def handler(request):
         return httpx.Response(200, json=body)
 
-    loader = RemoteLoader(_settings(), client=_client(handler))
+    loader = RemoteLoader(_settings(), client=_client(handler), backend="TIBERO")
     with pytest.raises(RemoteLoadError, match="적재 행 수"):
         loader.load(7, STAGING, [{"id": 1}, {"id": 2}], None)
 
@@ -447,7 +500,7 @@ def test_wire_fixture_matches_what_remote_loader_sends():
         captured["body"] = json.loads(request.content)
         return httpx.Response(200, json={"success": True, "rows_loaded": len(captured["body"]["rows"])})
 
-    loader = RemoteLoader(_settings(), client=_client(handler))
+    loader = RemoteLoader(_settings(), client=_client(handler), backend="TIBERO")
     loader.load(7, STAGING, _converted(fixture["input"], fixture["rawColumnTypes"]), fixture["rawColumnTypes"])
     assert captured["body"]["rows"] == fixture["wire"]
     assert captured["body"]["column_type_map"] == fixture["wireColumnTypes"]

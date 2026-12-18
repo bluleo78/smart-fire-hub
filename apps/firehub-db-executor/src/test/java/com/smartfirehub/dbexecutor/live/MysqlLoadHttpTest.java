@@ -244,6 +244,41 @@ class MysqlLoadHttpTest {
     assertThat(got.get(5)).isEqualTo("3");
   }
 
+  /**
+   * OWNER 풀은 {@code rewriteBatchedStatements=true} 라 드라이버가 배치를 다중 행 INSERT 로 다시 쓴다(WD-1516) — 그래도 센
+   * 행 수는 보낸 수 그대로이고 {@code _seq} 오름차순이 보낸 순서와 같다. 한 배치라도 실패하면 0행이다.
+   */
+  @Test
+  void owner_rewriteBatched_1200rows_3batches_countAndSeqOrder() throws Exception {
+    List<Map<String, Object>> rows = new ArrayList<>();
+    for (int i = 0; i < 1200; i++) {
+      rows.add(row(i, "n" + i));
+    }
+
+    Reply r = load(STG, rows);
+
+    assertThat(r.json.get("success").asBoolean()).as(r.json.toString()).isTrue();
+    assertThat(r.json.get("rows_loaded").asInt()).isEqualTo(1200);
+    List<List<String>> got =
+        query("SELECT id_key, _seq FROM `" + schema + "`.`" + STG + "` ORDER BY _seq");
+    assertThat(got).hasSize(1200);
+    for (int i = 0; i < 1200; i++) {
+      assertThat(got.get(i).get(0)).as("보낸 순서 " + i).isEqualTo(String.valueOf(i));
+      assertThat(got.get(i).get(1)).isEqualTo(String.valueOf(i + 1));
+    }
+
+    // 실패 쪽 — 마지막 배치(1000번째 이후)의 한 행이 열 길이를 넘으면 앞 두 배치까지 모두 되돌아간다.
+    recreateStaging();
+    List<Map<String, Object>> bad = new ArrayList<>();
+    for (int i = 0; i < 1200; i++) {
+      bad.add(row(i, i == 1100 ? "x".repeat(50) : "n" + i));
+    }
+    Reply f = load(STG, bad);
+    assertThat(f.json.get("success").asBoolean()).isFalse();
+    assertThat(f.json.get("rows_loaded").asInt()).isZero();
+    assertThat(count(STG)).isZero();
+  }
+
   /** 같은 스테이징에 두 번 적재해도 AUTO_INCREMENT 가 이어져 입력 순서가 유지된다. */
   @Test
   void load_두번_적재_seq이어짐() throws Exception {

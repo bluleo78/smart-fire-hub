@@ -6,7 +6,6 @@ import com.smartfirehub.dataset.exception.InvalidTableNameException;
 import com.smartfirehub.dataset.exception.RowNotFoundException;
 import com.smartfirehub.dataset.service.ColumnPhysicalType;
 import com.smartfirehub.dataset.service.DataTableRowService.UpsertResult;
-import com.smartfirehub.dataset.service.DataTableService;
 import com.smartfirehub.dataset.storage.DataRowStore;
 import com.smartfirehub.dataset.storage.DataStoreBackend;
 import com.smartfirehub.dataset.storage.DataStoreBatching;
@@ -981,18 +980,11 @@ public class MysqlDataRowStore implements DataRowStore {
   }
 
   /**
-   * REPLACE 임시 테이블에 행을 쓴다(WD-77). MySQL 은 임시 테이블이 <b>두 가지 모양</b>이다 — Tibero 는 {@code
-   * createTempTable} 이 스테이징 모양({@code STG_…}: 사용자 컬럼 + {@code _SEQ}, {@code ID}·{@code _UPDATED_AT}
-   * 없음) 하나만 돌려줘 항상 스테이징 삽입을 하지만, MySQL 의 {@link MysqlDataTableStore#createTempTable} 은 원본과 같은
-   * 모양({@code CREATE TABLE ... LIKE}, {@code id}·{@code _updated_at} 포함)의 {@code rtmp_…} 테이블을 돌려준다.
-   * 그래서 받은 이름을 보고 가른다.
-   *
-   * <ul>
-   *   <li>스테이징 이름({@code stg_<24hex>}) → 스테이징 전용 INSERT(사용자 컬럼 + {@code _seq}).
-   *   <li>REPLACE 임시 테이블 이름({@link DataTableService#isTempTableName}) → 일반 {@link #insertBatch}(원본과
-   *       같은 모양이라 그대로 쓴다).
-   *   <li>그 밖(실제 데이터 테이블 등) → {@link InvalidTableNameException}. 이 경로로 실제 테이블에 쓰는 일이 없게 한다.
-   * </ul>
+   * REPLACE·APPEND 임시(스테이징) 테이블에 행을 쓴다(WD-77). MySQL 도 Tibero 처럼 {@link
+   * MysqlDataTableStore#createTempTable} 이 스테이징 모양(사용자 컬럼 + {@code _seq}, {@code id}·{@code
+   * _updated_at} 없음)의 {@code stg_<24hex>} 하나만 돌려주므로 항상 스테이징 전용 INSERT 를 한다(WD-1516 — 예전의 원본 모양
+   * {@code rtmp_…} 갈래는 없앴다). 스테이징 이름이 아니면 {@link InvalidTableNameException} — 이 경로로 실제 테이블에 쓰는 일이
+   * 없게 한다.
    */
   @Override
   public void insertTempBatch(
@@ -1001,13 +993,10 @@ public class MysqlDataRowStore implements DataRowStore {
       List<Map<String, Object>> rows,
       Map<String, String> columnTypes) {
     rejectGeometryHints(columnTypes);
-    if (MysqlNames.isStagingName(tempTable)) {
-      insertStagingBatchWithProgress(tempTable, columns, rows, null);
-    } else if (DataTableService.isTempTableName(tempTable)) {
-      insertBatch(tempTable, columns, rows, columnTypes);
-    } else {
+    if (!MysqlNames.isStagingName(tempTable)) {
       throw new InvalidTableNameException("'" + tempTable + "' 은(는) MySQL 임시 테이블 이름이 아닙니다");
     }
+    insertStagingBatchWithProgress(tempTable, columns, rows, null);
   }
 
   @Override

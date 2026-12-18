@@ -58,6 +58,13 @@ public class TempDatasetService {
     return !existingPairs.equals(newPairs);
   }
 
+  /**
+   * 파이프라인 단계가 만드는 TEMP 데이터셋의 자동 이름 — 「파이프라인 이름 &gt; 단계 이름 (자동생성)」. 러너의 이름 대체값도 같은 규칙을 쓰도록 한곳에 둔다.
+   */
+  static String datasetName(String pipelineName, String stepName) {
+    return pipelineName + " > " + stepName + " (자동생성)";
+  }
+
   /** Create a new TEMP dataset for the given pipeline step and return its ID. */
   public Long createTempDataset(
       List<ColumnInfo> columns,
@@ -72,7 +79,7 @@ public class TempDatasetService {
         pipelineDataSchema.isTibero()
             ? TiberoNames.tempTableName(pipelineId, stepId)
             : "ptmp_" + pipelineId + "_" + sanitizeForTableName(stepName);
-    String datasetName = pipelineName + " > " + stepName + " (자동생성)";
+    String datasetName = datasetName(pipelineName, stepName);
 
     List<DatasetColumnRequest> columnRequests = toColumnRequests(columns);
 
@@ -97,7 +104,8 @@ public class TempDatasetService {
    * #toColumnRequests})으로 검증한다.
    *
    * <p>Tibero 테넌트는 추가로 모든 컬럼 이름을 {@link TiberoNames#validateUserName}(30자·예약어·스테이징 형식)으로 본다 — 이 검사는
-   * 실제 생성 때 Tibero 저장소가 하므로, 여기서 먼저 하지 않으면 옛 TEMP 를 지운 뒤에야 실패해 이전 출력이 사라진다. PG 는 기존 검사만 한다.
+   * 실제 생성 때 Tibero 저장소가 하므로, 여기서 먼저 하지 않으면 옛 TEMP 를 지운 뒤에야 실패해 이전 출력이 사라진다. MySQL·PG 는 공통 검증이 현재
+   * 저장소의 예약 컬럼과 길이 한도를 이미 보므로 추가 검사가 없다.
    */
   public void validateColumnsForNewTemp(List<ColumnInfo> columns) {
     dataTableService.validateNewColumns(toColumnRequests(columns));

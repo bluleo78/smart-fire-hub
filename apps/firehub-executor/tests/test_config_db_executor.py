@@ -63,3 +63,14 @@ def test_backend_for_refuses_tibero_instead_of_crashing(mock_settings):
     with patch("app.db.backends.get_store_client", return_value=client):
         with pytest.raises(StoreLookupError, match="db-executor"):
             backend_for(7, mock_settings)
+
+
+def test_backend_for_refuses_mysql_instead_of_pg(mock_settings):
+    # MySQL 도 Tibero 처럼 Python 실행기가 직접 접속하지 않는다 — PG 로 흘러가지 않고 db-executor 안내로 닫힌다(WD-1516).
+    # 모르는 값(ORACLE)과 구별되는 문구여야 한다: 두 경로가 같은 마지막 raise 로 뭉치면 MySQL 분기가 없는 것이다.
+    client = MagicMock()
+    client.get.return_value = MagicMock(backend="MYSQL")
+    with patch("app.db.backends.get_store_client", return_value=client):
+        with pytest.raises(StoreLookupError, match="MySQL.*db-executor") as ei:
+            backend_for(7, mock_settings)
+    assert "지원하지 않는" not in str(ei.value)

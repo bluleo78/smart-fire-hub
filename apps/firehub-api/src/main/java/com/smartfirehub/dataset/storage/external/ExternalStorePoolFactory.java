@@ -72,6 +72,10 @@ public class ExternalStorePoolFactory {
     ds.setConnectionInitSql(readOnly ? dialect.readOnlySessionInitSql() : dialect.sessionInitSql());
     if (readOnly) {
       ds.setReadOnly(true);
+    } else if (dialect.requiresRepeatableRead()) {
+      // 쓰기 연결(소유 풀)만 격리 수준을 고정한다 — 겹친 REPLACE 의 안전이 REPEATABLE READ 에 기대므로(방언 설명) 서버 기본이 바뀌어도 풀린 채로
+      // 두지 않는다.
+      ds.setTransactionIsolation("TRANSACTION_REPEATABLE_READ");
     }
     ds.setInitializationFailTimeout(-1);
     ds.setPoolName(

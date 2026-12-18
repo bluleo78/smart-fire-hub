@@ -171,9 +171,23 @@ def test_rejects_descriptor_for_other_tenant():
 
 
 def test_rejects_unknown_backend():
-    c, _, _ = make(respond(200, {"tenantId": 7, "backend": "MYSQL"}))
+    # MYSQL 은 이제 알려진 값이다(WD-1516) — 진짜 모르는 값만 거부한다.
+    c, _, _ = make(respond(200, {"tenantId": 7, "backend": "ORACLE"}))
     with pytest.raises(StoreLookupError):
         c.get(7)
+
+
+def test_accepts_mysql_backend_with_ttl_cache():
+    # MySQL 도 Tibero 처럼 backend·tenantId 만 받고 TTL 을 지킨다(PG 만 영구 캐시).
+    c, calls, clock = make(respond(200, {"tenantId": 7, "backend": "MYSQL"}))
+    assert c.get(7).backend == "MYSQL"
+    clock[0] = 59
+    c.get(7)
+    assert len(calls) == 1
+    clock[0] = 61
+    c.get(7)
+    assert len(calls) == 2
+    assert c.peek(7) is not None
 
 
 def test_malformed_descriptor_error_hides_body_values():

@@ -30,8 +30,8 @@ async def execute_api_call(
         return ApiCallExecuteResponse(success=False, error=err)
     loader = loader_for(backend, settings)
     if loader is not None:
-        # Tibero: PG 커넥션을 열지 않고 행을 db-executor 로 원격 적재한다(WD-77). 블로킹 호출이라 스레드풀에서 돌린다.
-        return await run_in_threadpool(api_call_executor.execute_api_call_remote, request, loader)
+        # Tibero·MySQL: PG 커넥션을 열지 않고 행을 db-executor 로 원격 적재한다(WD-77). 스테이징 이름 규칙은 backend 가 정한다. 블로킹 호출이라 스레드풀에서 돌린다.
+        return await run_in_threadpool(api_call_executor.execute_api_call_remote, request, loader, backend=backend)
     # 적재 대상 테이블은 요청 테넌트의 스키마에 있다 → 그 테넌트 롤로 접속한 커넥션을 넘긴다.
     # HTTP 수집·적재와 커넥션 대기가 블로킹이라 대여부터 반납까지 스레드풀에서 돈다(WD-265, run_with_tenant_connection).
     return await run_with_tenant_connection(

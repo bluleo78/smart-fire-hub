@@ -44,7 +44,7 @@ import lombok.extern.slf4j.Slf4j;
  * 이유로 공개 메서드다 — PG 쪽은 싱크를 러너가 직접 불러야 해서 같은 모양의 인터페이스 메서드를 둘 수 없다.
  */
 @Slf4j
-public class TiberoStepDialect implements StepDialect {
+public class TiberoStepDialect implements RemoteStoreStepDialect {
 
   /** Tibero 결과 컬럼이 따옴표 소문자·대소문자 섞인 이름이라 적재 대상으로 쓸 수 없을 때의 안내(이름은 뒤에 붙인다). */
   public static final String QUOTED_RESULT_COLUMN_PREFIX = "Tibero 결과 컬럼 이름은 따옴표 없는 별칭으로 써 주세요(";
@@ -97,6 +97,7 @@ public class TiberoStepDialect implements StepDialect {
    * @param cancel 협조적 취소 확인(WD-153) — 실행 요청 직전에 확인한다
    * @return 실행 로그
    */
+  @Override
   public String executeSql(SqlStepRun run, ExecutionCancelCheck cancel) {
     String sql = run.sql();
     if (!run.isSelect()) {
@@ -307,7 +308,7 @@ public class TiberoStepDialect implements StepDialect {
   @Override
   public PythonScriptExecutor.RunResult runLocalPython(
       String script, int readSlot, String scriptToken) {
-    return pythonExecutor.runTibero(script, scriptToken);
+    return pythonExecutor.runRemoteStore(script, scriptToken);
   }
 
   /** Tibero 대상은 언제나 스테이징이다 — PG 트랜잭션 없이 스테이징 창구로 넣는다. */
@@ -394,6 +395,18 @@ public class TiberoStepDialect implements StepDialect {
           e.getClass().getSimpleName(),
           e.getMessage());
     }
+  }
+
+  /** 원격 저장소 공통 계약({@link RemoteStoreStepDialect})의 탐침 — 본문은 {@link #probeTibero} 그대로다(WD-1516). */
+  @Override
+  public DbExecutorClient.ProbeResult probeRemote(String sql) {
+    return probeTibero(sql);
+  }
+
+  /** 원격 저장소 공통 계약의 결과 컬럼 정규화 — 본문은 {@link #tiberoResultColumns} 그대로다(WD-1516). */
+  @Override
+  public List<ColumnInfo> remoteResultColumns(DbExecutorClient.ProbeResult probe) {
+    return tiberoResultColumns(probe);
   }
 
   /**

@@ -425,14 +425,20 @@ class ExecutorDataStoreDescriptorServiceTest {
   }
 
   @Test
-  void describeBackendOnly_MySQL_409() {
+  void describeBackendOnly_MySQL_200_비밀없음() {
     when(repository.find(7))
         .thenReturn(Optional.of(row(DataStoreBackend.MYSQL, TenantDataStoreStatus.READY)));
 
-    assertThatThrownBy(() -> service.describeBackendOnly(7))
-        .isInstanceOfSatisfying(
-            CodedApiException.class,
-            e -> assertThat(e.code()).isEqualTo("DATA_STORE_BACKEND_UNSUPPORTED"));
+    ExecutorDataStoreDescriptor d = service.describeBackendOnly(7);
+
+    assertThat(d.backend()).isEqualTo(DataStoreBackend.MYSQL);
+    assertThat(d.tenantId()).isEqualTo(7);
+    assertThat(d.host()).isNull();
+    assertThat(d.owner()).isNull();
+    assertThat(d.ro()).isNull();
+    assertThat(d.slots()).isNull();
+    verify(repository, never()).findAccounts(anyLong());
+    verify(encryption, never()).decrypt(any());
   }
 
   /** 전체 기술자(db-executor 경로)는 스크립트 토큰 세대 번호를 싣는다(Task 13 이 토큰과 비교). JSON 키 이름은 scriptTokenEpoch. */

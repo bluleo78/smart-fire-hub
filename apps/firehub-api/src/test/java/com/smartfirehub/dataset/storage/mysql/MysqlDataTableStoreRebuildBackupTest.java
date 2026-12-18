@@ -9,6 +9,7 @@ import com.smartfirehub.dataset.storage.DataStoreFeatureUnsupportedException;
 import com.smartfirehub.dataset.storage.DataTableStore.RebuildBackupState;
 import com.smartfirehub.dataset.storage.external.ExternalStoreConnections;
 import com.smartfirehub.global.exception.CodedApiException;
+import com.smartfirehub.securitylevel.pythonread.MysqlPythonReadGrantSync;
 import java.sql.SQLException;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
@@ -22,7 +23,9 @@ import org.springframework.http.HttpStatus;
 class MysqlDataTableStoreRebuildBackupTest {
 
   private final ExternalStoreConnections connections = mock(ExternalStoreConnections.class);
-  private final MysqlDataTableStore store = new MysqlDataTableStore(connections);
+  private final MysqlDataTableStore store =
+      new MysqlDataTableStore(
+          connections, new MysqlDataRowStore(connections), mock(MysqlPythonReadGrantSync.class));
 
   @Test
   void 보관본_지우기는_지울_것이_없어_false_이고_접속하지_않는다() {

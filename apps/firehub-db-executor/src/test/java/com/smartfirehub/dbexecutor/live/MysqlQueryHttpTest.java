@@ -70,6 +70,12 @@ class MysqlQueryHttpTest {
   private static final int SLOT_NO_GRANT = 2;
   private static final int SLOT_BAD_PASSWORD = 3;
 
+  /** 한 열({@code id})에만 SELECT 권한이 있는 슬롯(1143 시험). */
+  private static final int SLOT_COLUMN_GRANT = 4;
+
+  /** 표 권한은 있으나 저장 함수 EXECUTE 권한이 없는 슬롯(1370 시험). */
+  private static final int SLOT_NO_EXECUTE = 5;
+
   /** 가짜 기술자 클라이언트가 서빙하는 스크립트 토큰 세대. */
   private static final long SERVED_EPOCH = 3L;
 
@@ -173,6 +179,23 @@ class MysqlQueryHttpTest {
     account.createSlot(SLOT_NO_GRANT);
     account.createSlot(SLOT_BAD_PASSWORD);
     account.grantSlot(SLOT_BAD_PASSWORD, "big");
+    // 열 단위 권한 — id 만 읽을 수 있고 hidden_col 은 읽을 수 없다(조회 시 1143).
+    account.dba(
+        "CREATE TABLE `" + schema + "`.colgrant (id BIGINT PRIMARY KEY, hidden_col INT)",
+        "INSERT INTO `" + schema + "`.colgrant VALUES (1, 7)");
+    account.createSlot(SLOT_COLUMN_GRANT);
+    account.dba(
+        "GRANT SELECT (id) ON `"
+            + schema
+            + "`.colgrant TO '"
+            + schema
+            + "_S"
+            + SLOT_COLUMN_GRANT
+            + "'@'%'");
+    // 저장 함수 — 슬롯에 EXECUTE 를 주지 않으면 호출 시 1370 이다.
+    account.dba("CREATE FUNCTION `" + schema + "`.fn_hidden() RETURNS INT DETERMINISTIC RETURN 1");
+    account.createSlot(SLOT_NO_EXECUTE);
+    account.grantSlot(SLOT_NO_EXECUTE, "big");
 
     StoreDescriptor full = account.descriptorWithSlots();
     List<StoreDescriptor.SlotAccount> slots = new ArrayList<>();
@@ -370,6 +393,55 @@ class MysqlQueryHttpTest {
     assertThat(d.get("db_error").get("message").asText())
         .doesNotContain("denied")
         .doesNotContain("doesn't exist");
+  }
+
+  /**
+   * 열 권한이 없어 나는 1143 도 1142(표 권한 없음)·1146(표 없음)과 <b>같은 문구·같은 db_error</b> 다 — 열 이름·표 존재가 드러나지 않고
+   * 드라이버 원문 (「SELECT command denied … column」)도 없다.
+   */
+  @Test
+  void slot_1143_and_1142_sameNeutralMessage_noRawText() throws Exception {
+    List<JsonNode> column =
+        stream(TOKEN_INTERNAL, SLOT_COLUMN_GRANT, "SELECT hidden_col FROM colgrant");
+    List<JsonNode> table = stream(TOKEN_INTERNAL, SLOT_GRANTED, "SELECT v FROM secret");
+    List<JsonNode> missing = stream(TOKEN_INTERNAL, SLOT_GRANTED, "SELECT v FROM no_such_table_x");
+    // 대조: 권한 있는 열은 읽힌다(권한 부여가 제대로 됐다는 증거).
+    List<JsonNode> readable = stream(TOKEN_INTERNAL, SLOT_COLUMN_GRANT, "SELECT id FROM colgrant");
+    assertThat(readable.get(readable.size() - 1).get("success").asBoolean())
+        .as(readable.toString())
+        .isTrue();
+
+    assertThat(column).hasSize(1);
+    JsonNode c = column.get(0);
+    assertThat(c.get("success").asBoolean()).as(c.toString()).isFalse();
+    assertThat(c.get("error").asText()).isEqualTo(table.get(0).get("error").asText());
+    assertThat(c.get("error").asText()).isEqualTo(missing.get(0).get("error").asText());
+    assertThat(c.get("db_error")).isEqualTo(table.get(0).get("db_error"));
+    assertThat(c.get("db_error")).isEqualTo(missing.get(0).get("db_error"));
+    assertThat(c.toString())
+        .contains("테이블이 없거나 읽을 수 없습니다")
+        .doesNotContain("hidden_col")
+        .doesNotContain("colgrant")
+        .doesNotContain("denied")
+        .doesNotContain("column");
+  }
+
+  /** 저장 함수 EXECUTE 권한이 없는 1370 은 함수 이름·계정 이름·원문 없이 중립 문구로 바뀐다. */
+  @Test
+  void slot_1370_functionMessage_noRoutineOrAccountName() throws Exception {
+    List<JsonNode> lines = stream(TOKEN_INTERNAL, SLOT_NO_EXECUTE, "SELECT fn_hidden() AS v");
+
+    assertThat(lines).hasSize(1);
+    JsonNode last = lines.get(0);
+    assertThat(last.get("success").asBoolean()).as(last.toString()).isFalse();
+    assertThat(last.get("error").asText()).isEqualTo("SQL 에서 쓴 함수를 실행할 수 없습니다");
+    assertThat(last.get("db_error").get("code").asInt()).isEqualTo(1370);
+    assertThat(last.toString())
+        .doesNotContain("fn_hidden")
+        .doesNotContain("_S" + SLOT_NO_EXECUTE)
+        .doesNotContain(schema)
+        .doesNotContain("denied")
+        .doesNotContain("routine");
   }
 
   /**

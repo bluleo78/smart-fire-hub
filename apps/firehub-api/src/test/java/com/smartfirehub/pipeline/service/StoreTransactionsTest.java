@@ -78,7 +78,7 @@ class StoreTransactionsTest {
     tiberoSchema = mock(PipelineDataSchema.class);
     when(tiberoSchema.isTibero()).thenReturn(true);
     when(tiberoSchema.isExternalStore()).thenReturn(true);
-    // MySQL(WD-1513): isTibero() 는 false 지만 외부 저장소다 — 파이프라인 갈래는 PG 와 같고 사용자 질의 갈래만 Tibero 와 같다.
+    // MySQL(WD-1513·1516): isTibero() 는 false 지만 외부 저장소다 — 외부 저장소 변형은 Tibero 와 같은 갈래다.
     mysqlSchema = mock(PipelineDataSchema.class);
     when(mysqlSchema.isTibero()).thenReturn(false);
     when(mysqlSchema.isExternalStore()).thenReturn(true);
@@ -98,7 +98,7 @@ class StoreTransactionsTest {
   @Test
   void pg_runsLoadExecuteAfter_inOneTransaction() {
     String result =
-        StoreTransactions.loadExecuteThen(
+        StoreTransactions.loadExecuteThenOnExternalStore(
             pgSchema,
             pgTx,
             tiberoLoadTx,
@@ -127,7 +127,7 @@ class StoreTransactionsTest {
   @Test
   void tibero_loadInTx_executeOutside_afterInSeparateTx() {
     String result =
-        StoreTransactions.loadExecuteThen(
+        StoreTransactions.loadExecuteThenOnExternalStore(
             tiberoSchema,
             pgTx,
             tiberoLoadTx,
@@ -153,11 +153,11 @@ class StoreTransactionsTest {
             "load:load/ro@begun=1", "execute:none/-@begun=1", "after:after/rw@begun=2");
     assertThat(manager.committed).isEqualTo(2);
 
-    // loadThenExecute 도 같은 모양: 적재만 tiberoLoadTx, 실행은 밖.
+    // loadThenExecuteOnExternalStore 도 같은 모양: 적재만 tiberoLoadTx, 실행은 밖.
     log.clear();
     manager.begun = 0;
     Integer r2 =
-        StoreTransactions.loadThenExecute(
+        StoreTransactions.loadThenExecuteOnExternalStore(
             tiberoSchema,
             pgTx,
             tiberoLoadTx,
@@ -176,7 +176,7 @@ class StoreTransactionsTest {
   @Test
   void tibero_nullLoadTx_loadsWithoutTransaction() {
     Integer result =
-        StoreTransactions.loadThenExecute(
+        StoreTransactions.loadThenExecuteOnExternalStore(
             tiberoSchema,
             pgTx,
             null,
@@ -199,7 +199,7 @@ class StoreTransactionsTest {
   void tibero_loadExecuteThen_nullLoadTx_loadAndExecuteOutside_afterInAfterTx() {
     // DatasetDataService 의 조합: 조회 템플릿 없음 + 후처리만 쓰기 트랜잭션.
     String result =
-        StoreTransactions.loadExecuteThen(
+        StoreTransactions.loadExecuteThenOnExternalStore(
             tiberoSchema,
             pgTx,
             null,
@@ -229,7 +229,7 @@ class StoreTransactionsTest {
   void tibero_exceptionInExecute_afterNotRun_exceptionPropagates() {
     assertThatThrownBy(
             () ->
-                StoreTransactions.loadExecuteThen(
+                StoreTransactions.loadExecuteThenOnExternalStore(
                     tiberoSchema,
                     pgTx,
                     tiberoLoadTx,
@@ -260,7 +260,7 @@ class StoreTransactionsTest {
   void pg_exceptionInExecute_rollsBackWholeUnit() {
     assertThatThrownBy(
             () ->
-                StoreTransactions.loadExecuteThen(
+                StoreTransactions.loadExecuteThenOnExternalStore(
                     pgSchema,
                     pgTx,
                     tiberoLoadTx,
@@ -290,7 +290,7 @@ class StoreTransactionsTest {
   @Test
   void executeOnly_pg_runsInsideGivenTemplate() {
     String result =
-        StoreTransactions.executeOnly(
+        StoreTransactions.executeOnlyOnExternalStore(
             pgSchema,
             tiberoLoadTx,
             () -> {
@@ -307,7 +307,7 @@ class StoreTransactionsTest {
   @Test
   void executeOnly_tibero_runsOutsideTransaction() {
     String result =
-        StoreTransactions.executeOnly(
+        StoreTransactions.executeOnlyOnExternalStore(
             tiberoSchema,
             pgTx,
             () -> {
@@ -321,7 +321,7 @@ class StoreTransactionsTest {
   }
 
   // =========================================================================
-  // MySQL 테넌트(WD-1513) — 사용자 질의용 외부 저장소 변형과 파이프라인용 기존 메서드의 갈림
+  // MySQL 테넌트(WD-1513) — 사용자 질의용 외부 저장소 변형
   // =========================================================================
 
   /** 외부 저장소 변형: MySQL 은 조회는 externalLoadTx 안, 실행은 트랜잭션 밖, 후처리는 afterTx — Tibero 와 같다. */
@@ -425,59 +425,5 @@ class StoreTransactionsTest {
             "execute:pg/rw@begun=1",
             "after:pg/rw@begun=1",
             "only:load/ro@begun=2");
-  }
-
-  /**
-   * 파이프라인·트리거 호출처가 쓰는 기존 메서드는 MySQL 테넌트에서 바뀌지 않는다(MySQL 파이프라인은 범위 밖, WD-1515·1516) — {@code
-   * isTibero()} 만 보므로 MySQL 은 PG 처럼 한 트랜잭션 안이다. 이 시험이 깨지면 {@code TriggerEventService} 같은 호출처의 MySQL
-   * 동작이 바뀐 것이다.
-   */
-  @Test
-  void mysql_legacyMethods_stillTreatMysqlLikePg() {
-    StoreTransactions.loadThenExecute(
-        mysqlSchema,
-        pgTx,
-        tiberoLoadTx,
-        () -> {
-          record("load");
-          return 1;
-        },
-        l -> {
-          record("execute");
-          return l;
-        });
-    StoreTransactions.loadExecuteThen(
-        mysqlSchema,
-        pgTx,
-        tiberoLoadTx,
-        () -> {
-          record("load2");
-          return 1;
-        },
-        l -> {
-          record("execute2");
-          return l;
-        },
-        afterTx,
-        r -> {
-          record("after2");
-          return r;
-        });
-    StoreTransactions.executeOnly(
-        mysqlSchema,
-        pgTx,
-        () -> {
-          record("only");
-          return 1;
-        });
-
-    assertThat(log)
-        .containsExactly(
-            "load:pg/rw@begun=1",
-            "execute:pg/rw@begun=1",
-            "load2:pg/rw@begun=2",
-            "execute2:pg/rw@begun=2",
-            "after2:pg/rw@begun=2",
-            "only:pg/rw@begun=3");
   }
 }

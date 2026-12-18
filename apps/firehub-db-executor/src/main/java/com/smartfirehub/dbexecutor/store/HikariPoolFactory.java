@@ -96,6 +96,11 @@ public class HikariPoolFactory implements Function<StoreDescriptor, DataSource> 
     if (backend.readOnlyPool(kind)) {
       ds.setReadOnly(true);
     }
+    // 백엔드가 요구하면 격리 수준을 REPEATABLE READ 로 고정한다(MySQL 소유 풀 — 겹친 REPLACE 의 안전 근거). Tibero 풀은 설정하지 않아
+    // 그대로다.
+    if (backend.pinRepeatableRead(kind)) {
+      ds.setTransactionIsolation("TRANSACTION_REPEATABLE_READ");
+    }
     // 한 요청 = 한 트랜잭션: 자동 커밋을 끈다(커밋·롤백은 실행 코드가 명시).
     ds.setAutoCommit(false);
     ds.setInitializationFailTimeout(-1);

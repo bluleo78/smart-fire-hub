@@ -198,6 +198,16 @@ class DbExecutorClientTest {
     assertThat(result.dbError().code()).isEqualTo(-8033);
   }
 
+  /**
+   * 연결 실패 문구는 특정 저장소 이름을 담지 않는다(WD-1516) — db-executor 는 Tibero·MySQL 이 함께 쓰므로 MySQL 테넌트 사용자에게
+   * 「Tibero 실행기」 가 보이면 안 된다. 문구 자체를 글자로 고정한다(다른 시험은 상수를 참조한다).
+   */
+  @Test
+  void connectFailureMessage_isStoreNeutral() {
+    assertThat(DbExecutorClient.CONNECT_FAILURE_MESSAGE).isEqualTo("DB 실행기에 연결하지 못했습니다.");
+    assertThat(DbExecutorClient.CONNECT_FAILURE_MESSAGE).doesNotContain("Tibero");
+  }
+
   /** 토큰 불일치(401)는 실행 실패가 아니라 연결 실패 — 운영 정보 없이 한 문구로 막는다. */
   @Test
   void unauthorized_throwsConnectFailure() {
@@ -205,7 +215,7 @@ class DbExecutorClientTest {
 
     assertThatThrownBy(() -> client().executeSql("SELECT 1 FROM dual", List.of()))
         .isInstanceOf(ScriptExecutionException.class)
-        .hasMessage("Tibero 실행기에 연결하지 못했습니다.");
+        .hasMessage(DbExecutorClient.CONNECT_FAILURE_MESSAGE);
   }
 
   @Test
@@ -214,7 +224,7 @@ class DbExecutorClientTest {
 
     assertThatThrownBy(() -> client().probe("SELECT 1 FROM dual"))
         .isInstanceOf(ScriptExecutionException.class)
-        .hasMessage("Tibero 실행기에 연결하지 못했습니다.");
+        .hasMessage(DbExecutorClient.CONNECT_FAILURE_MESSAGE);
   }
 
   @Test
@@ -225,7 +235,7 @@ class DbExecutorClientTest {
                 client("http://127.0.0.1:1", Duration.ofSeconds(5))
                     .executeSql("SELECT 1 FROM dual", List.of()))
         .isInstanceOf(ScriptExecutionException.class)
-        .hasMessage("Tibero 실행기에 연결하지 못했습니다.");
+        .hasMessage(DbExecutorClient.CONNECT_FAILURE_MESSAGE);
   }
 
   @Test
@@ -244,7 +254,7 @@ class DbExecutorClientTest {
                 client("http://localhost:" + wireMock.port(), Duration.ofMillis(300))
                     .executeSql("SELECT 1 FROM dual", List.of()))
         .isInstanceOf(ScriptExecutionException.class)
-        .hasMessage("Tibero 실행기에 연결하지 못했습니다.");
+        .hasMessage(DbExecutorClient.CONNECT_FAILURE_MESSAGE);
   }
 
   /**
@@ -279,10 +289,10 @@ class DbExecutorClientTest {
 
     assertThatThrownBy(() -> client.executeSql("SELECT 1 FROM dual", List.of()))
         .isInstanceOf(ScriptExecutionException.class)
-        .hasMessage("Tibero 실행기에 연결하지 못했습니다.");
+        .hasMessage(DbExecutorClient.CONNECT_FAILURE_MESSAGE);
     assertThatThrownBy(() -> client.probe("SELECT 1 FROM dual"))
         .isInstanceOf(ScriptExecutionException.class)
-        .hasMessage("Tibero 실행기에 연결하지 못했습니다.");
+        .hasMessage(DbExecutorClient.CONNECT_FAILURE_MESSAGE);
     assertThat(wireMock.getAllServeEvents()).isEmpty();
   }
 

@@ -1,5 +1,6 @@
 package com.smartfirehub.pipeline.service;
 
+import com.smartfirehub.dataset.storage.DataStoreBackend;
 import com.smartfirehub.securitylevel.access.SqlAccessResult;
 import java.util.function.BooleanSupplier;
 
@@ -19,6 +20,8 @@ import java.util.function.BooleanSupplier;
  *       안에 숨긴 UPDATE/DELETE({@code WITH x AS (UPDATE 출력 …) …})는 이 판정까지 오지 못한다 — 검증기(JSqlParser
  *       5.0)가 데이터 변경 CTE 를 파싱하지 못해 저장·실행 검증에서 먼저 거부된다(SqlValidatorReferencedTablesTest 가 고정).
  *   <li>Tibero — db-executor 선행문 규칙이 잠금 전용 형태를 받지 않고 Tibero 판 한 문장 형태도 없어 SELECT·DML 모두 거부한다.
+ *   <li>MySQL(WD-1516) — 같은 InnoDB 트랜잭션에서 선행 {@code DELETE} 뒤에 실행되는 INSERT…SELECT 가 이미 비운 출력을 읽어,
+ *       PG 의 다시 채우기 방식으로 떨어지면 조용히 데이터를 잃는다. Tibero 처럼 SELECT·DML 모두 거부하되 저장소 이름이 없는 중립 문구를 쓴다.
  * </ul>
  *
  * <p>증분 스텝의 전체 재생성(APPEND/MERGE 출력 비우기)은 이 판정 대상이 아니다 — 비운 뒤 읽는 지금 동작이 이미 있는 행을 거르는 NOT IN·NOT
@@ -28,7 +31,7 @@ import java.util.function.BooleanSupplier;
  * 대문자)의 이름 규칙을 가드가 이미 맞춰 준다. 선언 입력(inputDatasetIds)은 보지 않는다 — SQL 이 실제로 읽지 않으면 비워도 잃는 것이 없다. 저장
  * 검증(PipelineService)과 실행 방어(PipelineAsyncRunner)가 이 판정 하나를 쓴다 — 두 곳이 다른 규칙을 쓰면 한 경로로 다시 샌다.
  */
-final class OutputSelfReference {
+public final class OutputSelfReference {
 
   /** REPLACE 사용자 DML 이 출력 자신을 읽거나 고칠 때(PG)의 거부 문구. 저장은 끝에 스텝 이름을, 실행은 마침표를 붙인다. */
   static final String USER_DML_MESSAGE =
@@ -41,6 +44,14 @@ final class OutputSelfReference {
       "Tibero 저장소에서는 교체(REPLACE) 스텝의 SQL 이 출력 데이터셋 자신을 읽거나 고칠 수 없습니다 — 실행할 때 출력을 먼저 비운 뒤"
           + " 실행해 기존 데이터가 사라집니다. 적재 방식을 MERGE(SELECT 문·기본 키 필요)나 APPEND 로 바꾸거나 다른 출력 데이터셋을 지정하세요";
 
+  /**
+   * MySQL 테넌트의 REPLACE 스텝(SELECT·DML)이 출력 자신을 읽거나 고칠 때의 거부 문구(WD-1516). 저장소 이름을 드러내지 않는 중립
+   * 문구다(Tibero 문구 {@link #TIBERO_MESSAGE} 는 시험이 고정해 그대로 둔다).
+   */
+  public static final String REMOTE_STORE_MESSAGE =
+      "이 저장소에서는 교체(REPLACE) 스텝의 SQL 이 출력 데이터셋 자신을 읽을 수 없습니다 — 자신을 읽거나 고치는 문장은 실행할 때 출력을 먼저 비운 뒤"
+          + " 실행해 기존 데이터가 사라집니다. 적재 방식을 MERGE(SELECT 문·기본 키 필요)나 APPEND 로 바꾸거나 다른 출력 데이터셋을 지정하세요";
+
   /** 실행 방식. 거부면 {@link #message()} 가 문구다. */
   enum Plan {
     /** 자기 출력을 읽거나 고치지 않는다(또는 REPLACE 가 아니거나 출력이 없다) — 지금 경로 그대로. */
@@ -50,7 +61,9 @@ final class OutputSelfReference {
     /** PG 사용자 DML 이 출력 자신을 읽거나 고친다 — 거부. */
     REJECT_USER_DML(USER_DML_MESSAGE),
     /** Tibero 에서 출력 자신을 읽거나 고친다 — 거부. */
-    REJECT_TIBERO(TIBERO_MESSAGE);
+    REJECT_TIBERO(TIBERO_MESSAGE),
+    /** MySQL 에서 출력 자신을 읽거나 고친다 — 거부(저장소 이름 없는 중립 문구). */
+    REJECT_REMOTE_STORE(REMOTE_STORE_MESSAGE);
 
     private final String message;
 
@@ -75,7 +88,7 @@ final class OutputSelfReference {
    * 같은 조건으로 부르게 REPLACE 판정을 호출자 쪽에 둔다.
    *
    * @param isSelect 검증기가 조회문(SELECT)으로 판정했는가 — 아니면 사용자 DML
-   * @param tibero Tibero 테넌트인가
+   * @param backend 테넌트 저장소 — TIBERO·MYSQL 은 거부(각자 문구), POSTGRESQL 은 PG 판정
    * @param access 사용자 SQL 만의 판정 결과(선언 입력을 합치기 전)
    * @param updateOrDelete 사용자 SQL 이 UPDATE/DELETE 인가({@code SqlValidator#isUpdateOrDelete}) — 쓰기
    *     집합에는 INSERT 대상도 들어 있어 둘을 가른다. SQL 을 다시 파싱하는 판정이라 결과가 이것에 달린 경우(SELECT 가 아니고 출력을 읽지는 않지만 출력에
@@ -84,7 +97,7 @@ final class OutputSelfReference {
    */
   static Plan plan(
       boolean isSelect,
-      boolean tibero,
+      DataStoreBackend backend,
       SqlAccessResult access,
       BooleanSupplier updateOrDelete,
       Long outputDatasetId) {
@@ -100,8 +113,12 @@ final class OutputSelfReference {
     if (!reads && !rewrites) {
       return Plan.AS_IS;
     }
-    if (tibero) {
+    // 원격 저장소는 비우기 전 출력을 읽는 한 문장 형태가 없다 — 저장소별 문구로 거부한다. PG 만 아래 판정으로 간다.
+    if (backend == DataStoreBackend.TIBERO) {
       return Plan.REJECT_TIBERO;
+    }
+    if (backend == DataStoreBackend.MYSQL) {
+      return Plan.REJECT_REMOTE_STORE;
     }
     return isSelect ? Plan.RELOAD_FROM_OWN_OUTPUT : Plan.REJECT_USER_DML;
   }

@@ -3,6 +3,7 @@ package com.smartfirehub.dbexecutor.store;
 import com.smartfirehub.dbexecutor.sql.LoadRunner;
 import com.smartfirehub.dbexecutor.sql.LoadTableRule;
 import com.smartfirehub.dbexecutor.sql.LoadValues;
+import com.smartfirehub.dbexecutor.sql.PreStatementRule;
 import com.smartfirehub.dbexecutor.sql.QueryRunner;
 import com.smartfirehub.dbexecutor.sql.TiberoSqlGuard;
 import com.smartfirehub.dbexecutor.sql.TiberoSqlLexer;
@@ -12,6 +13,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.List;
+import java.util.Optional;
 import java.util.regex.Pattern;
 
 /** Tibero 전략 — 기존 {@link TiberoSession} 고정값에 그대로 위임하는 얇은 어댑터. 동작·문장은 바꾸지 않는다. */
@@ -100,6 +102,14 @@ final class TiberoBackend implements StoreBackend {
   @Override
   public boolean supportsPreStatements() {
     return true;
+  }
+
+  /**
+   * 기존 {@link PreStatementRule#lockFor} 그대로 — 검증한 DELETE 의 테이블을 {@code IN EXCLUSIVE MODE} 로 잠그는 문장.
+   */
+  @Override
+  public Optional<String> preStatementLock(String pre, String schema) {
+    return Optional.of(PreStatementRule.lockFor(pre, schema));
   }
 
   /** 기존 문장 그대로 — 파생 테이블 별칭이 없다. */

@@ -36,9 +36,10 @@ class StoreBackendRunShapeTest {
   }
 
   @Test
-  void preStatements_onlyTiberoAccepts() {
+  void preStatements_bothAccept() {
     assertThat(TIBERO.supportsPreStatements()).isTrue();
-    assertThat(MYSQL.supportsPreStatements()).isFalse();
+    // WD-1516: MySQL 도 정확한 DELETE 한 형태만 받는다(모양 검증은 preStatementLock).
+    assertThat(MYSQL.supportsPreStatements()).isTrue();
   }
 
   @Test

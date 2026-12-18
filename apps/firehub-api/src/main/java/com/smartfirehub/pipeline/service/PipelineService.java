@@ -26,6 +26,7 @@ import com.smartfirehub.pipeline.repository.TriggerRepository;
 import com.smartfirehub.pipeline.service.executor.ApiCallException;
 import com.smartfirehub.pipeline.service.executor.ApiCallExecutor;
 import com.smartfirehub.pipeline.service.executor.RedirectFollower;
+import com.smartfirehub.pipeline.service.step.MySqlStepDialect;
 import com.smartfirehub.pipeline.service.validator.PythonScriptValidator;
 import com.smartfirehub.pipeline.service.validator.SqlValidator;
 import com.smartfirehub.securitylevel.access.Clearance;
@@ -233,7 +234,8 @@ public class PipelineService {
     // 요구하므로 SQL 스텝이 있을 때만 한다 — SQL 스텝 검증은 어차피 같은 해석을 거치고, 다른 유형만 있는 저장은 예전처럼 건드리지 않는다.
     boolean anySqlStep = stepRequests.stream().anyMatch(r -> "SQL".equals(r.scriptType()));
     SqlValidator sqlValidator = anySqlStep ? pipelineDataSchema.validator() : null;
-    boolean tiberoBackend = anySqlStep && pipelineDataSchema.backend() == DataStoreBackend.TIBERO;
+    DataStoreBackend selfReferenceBackend =
+        anySqlStep ? pipelineDataSchema.backend() : DataStoreBackend.POSTGRESQL;
 
     // Step 1: Save all steps and build name -> stepId map
     Map<String, Long> stepNameToId = new HashMap<>();
@@ -433,6 +435,22 @@ public class PipelineService {
         validatePythonStep(stepRequest);
       }
 
+      // MySQL 저장소는 증분({{last_run_at}})을 지원하지 않는다(WD-1516, 스펙 §5.9) — 진행 중 트랜잭션 시작 시각을 안전하게 읽을 방법이
+      // 없어 벽시계로 책갈피를 잡으면 늦게 커밋된 행을 조용히 놓친다. 저장이 통과하면 첫 실행에서야 실패하므로 여기서 먼저 400 으로 막는다.
+      // SQL 검증보다 앞서야 부수 오류가 아니라 이 이유가 보인다. 실행기 쪽 2차 방어(MySqlStepDialect#captureIncrementalCandidate)와 같은
+      // 문구다. 되채운 가린 스텝이면 증분 여부(원문 단서)를 싣지 않는 문구로 바꾼다(WD-1316). 백엔드는 루프 밖에서 이미 구한
+      // selfReferenceBackend 를 쓴다 — 증분 스텝은 SQL 스텝이라 SQL 스텝이 있을 때 구한 그 값이 항상 채워져 있어 다시 해석하지 않는다.
+      if (selfReferenceBackend == DataStoreBackend.MYSQL
+          && LastRunAtPlaceholder.isIncrementalStep(
+              stepRequest.scriptType(), stepRequest.scriptContent())) {
+        throw new IllegalArgumentException(
+            maskIfRestored(
+                restoredScriptIndexes,
+                i,
+                stepRequest.name(),
+                MySqlStepDialect.INCREMENTAL_UNSUPPORTED));
+      }
+
       // SQL 스텝 안전 정책(단일 statement + DML + data 스키마 + 위험 함수 차단) 검증 (#136)과 조회/DML 판정(WD-93, 아래
       // MERGE 검증이 쓴다)을 한 번에 한다. {{#N}} 스텝 참조는 유효한 SQL 문법이 아니므로, 실행 시점과 동일하게 먼저 더미
       // 테이블 참조로 치환한 뒤 검증한다 — 그렇지 않으면 UI가 권장하는 표준 사용법이 저장 단계에서 항상 파싱 실패로 거부된다 (#643).
@@ -511,7 +529,7 @@ public class PipelineService {
         OutputSelfReference.Plan selfReference =
             OutputSelfReference.plan(
                 sqlStepIsQuery,
-                tiberoBackend,
+                selfReferenceBackend,
                 sqlAccess,
                 () -> sqlValidator.isUpdateOrDelete(substituted),
                 stepRequest.outputDatasetId());

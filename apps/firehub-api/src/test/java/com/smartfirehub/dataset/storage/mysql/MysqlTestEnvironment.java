@@ -121,6 +121,20 @@ public final class MysqlTestEnvironment {
           .isEmpty();
     }
 
+    /**
+     * InnoDB 테이블 식별자(TABLE_ID) — 표가 DROP·RENAME 맞바꿈으로 새로 만들어지면 바뀌고, DELETE·INSERT 로 비우고 다시 채우는 같은
+     * 표는 그대로다. CREATE_TIME(초 단위)과 달리 같은 초 안에서도 구분된다. 테이블이 없으면 null.
+     */
+    public String tableId(String table) {
+      List<String> ids =
+          dbaQuery(
+              "SELECT TABLE_ID FROM information_schema.INNODB_TABLES WHERE NAME = CONCAT(?, '/',"
+                  + " ?)",
+              schema,
+              table);
+      return ids.isEmpty() ? null : ids.get(0);
+    }
+
     /** 컬럼 이름 → COLUMN_TYPE(소문자) 를 컬럼 순서(ORDINAL_POSITION)대로. 테이블이 없으면 빈 맵. */
     public Map<String, String> columnTypes(String table) {
       Map<String, String> out = new LinkedHashMap<>();

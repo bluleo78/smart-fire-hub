@@ -478,11 +478,31 @@ public class ExternalStoreConnections {
     try {
       // 접속 상한을 받은 경우(커밋 직전 좁히기 — WD-664 6) 로그인 뒤 세션 설정 문장도 같은 상한으로 묶는다.
       // 로그인은 됐지만 서버가 멈춘 경우 이 문장이 상한 없이 커밋 스레드를 붙잡지 않게 한다.
-      initSession(c, dialect, connectTimeout == null ? 0 : initTimeoutSeconds(connectTimeout));
+      int timeoutSeconds = connectTimeout == null ? 0 : initTimeoutSeconds(connectTimeout);
+      initSession(c, dialect, timeoutSeconds);
+      // 풀 커넥션과 같은 격리 수준으로 맞춘다(방언이 요구할 때만 — MySQL 은 REPEATABLE READ 고정, Tibero 는 그대로).
+      // setTransactionIsolation 은 queryTimeout 을 걸 수 없어, 접속 상한을 받은 경로에서 서버가 멈추면 커밋 스레드를 상한
+      // 없이 붙잡는다. 그래서 세션 설정 문장과 같은 상한을 건 SET 문장으로 고정한다.
+      if (dialect.requiresRepeatableRead()) {
+        pinRepeatableRead(c, timeoutSeconds);
+      }
       return c;
     } catch (SQLException e) {
       JdbcClose.closeQuietly(c);
       throw wrap(dialect, e);
+    }
+  }
+
+  /**
+   * 단발 커넥션의 세션 격리를 REPEATABLE READ 로 고정한다(MySQL — 빈 출력에 겹친 REPLACE 가 교착으로 한쪽을 되돌리는 전제). 문장에는
+   * queryTimeout(초)을 걸며, 0 이면 상한 없이 실행한다.
+   */
+  static void pinRepeatableRead(Connection c, int queryTimeoutSeconds) throws SQLException {
+    try (Statement st = c.createStatement()) {
+      if (queryTimeoutSeconds > 0) {
+        st.setQueryTimeout(queryTimeoutSeconds);
+      }
+      st.execute("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ");
     }
   }
 

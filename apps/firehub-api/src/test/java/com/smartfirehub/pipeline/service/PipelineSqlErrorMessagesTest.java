@@ -485,4 +485,31 @@ class PipelineSqlErrorMessagesTest {
     assertThat(PipelineSqlErrorMessages.tiberoMissingTableGuide(-8026)).isNull();
     assertThat(PipelineSqlErrorMessages.tiberoMissingTableGuide(-8034)).isNull();
   }
+
+  /** MySQL 은 db-executor 가 이미 중립 문구로 바꾼 error 를 그대로 접두 뒤에 붙인다(WD-1516) — Tibero 번역 규칙을 거치지 않는다. */
+  @Test
+  void describeMysqlError_keepsExecutorErrorAsIs_prefixOnly() {
+    DbError err = new DbError(1213, "Deadlock found when trying to get lock");
+
+    assertThat(
+            PipelineSqlErrorMessages.describeMysqlError(
+                PipelineSqlErrorMessages.EXECUTION_PREFIX,
+                err,
+                "같은 출력에 다른 실행이 쓰는 중입니다 — 잠시 뒤 다시 실행하세요"))
+        .isEqualTo("SQL 실행 실패: 같은 출력에 다른 실행이 쓰는 중입니다 — 잠시 뒤 다시 실행하세요");
+    // db_error 가 없어도(검증 거부·연결 실패) 같은 모양이다.
+    assertThat(
+            PipelineSqlErrorMessages.describeMysqlError(
+                PipelineSqlErrorMessages.PROBE_PREFIX, null, "연결 실패"))
+        .isEqualTo(PipelineSqlErrorMessages.PROBE_PREFIX + ": 연결 실패");
+    // error 가 비면 db_error 메시지로 폴백하고, 둘 다 없으면 접두만 남는다(null 이 문구에 섞이지 않는다).
+    assertThat(
+            PipelineSqlErrorMessages.describeMysqlError(
+                PipelineSqlErrorMessages.EXECUTION_PREFIX, new DbError(1, "원문"), " "))
+        .isEqualTo("SQL 실행 실패: 원문");
+    assertThat(
+            PipelineSqlErrorMessages.describeMysqlError(
+                PipelineSqlErrorMessages.EXECUTION_PREFIX, null, null))
+        .isEqualTo("SQL 실행 실패: ");
+  }
 }

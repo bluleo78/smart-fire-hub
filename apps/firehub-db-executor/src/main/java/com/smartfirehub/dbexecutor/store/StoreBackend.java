@@ -6,6 +6,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.List;
+import java.util.Optional;
 import java.util.regex.Pattern;
 
 /**
@@ -36,6 +37,15 @@ public interface StoreBackend {
 
   /** 이 종류의 풀 커넥션을 JDBC 읽기 전용으로 둘지. */
   boolean readOnlyPool(PoolKind kind);
+
+  /**
+   * 이 종류의 풀 커넥션의 트랜잭션 격리를 REPEATABLE READ 로 고정할지. 기본은 아니오(서버 기본을 따른다 — Tibero 는 바뀌지 않는다). MySQL 은
+   * 소유 풀만 예 — 빈 출력에 겹친 REPLACE 의 안전(두 INSERT 가 gap 잠금으로 교착해 한쪽이 롤백)이 REPEATABLE READ 에 기대므로 서버 기본이
+   * READ COMMITTED 로 바뀌어도 행이 중복 적재되지 않게 연결에서 고정한다.
+   */
+  default boolean pinRepeatableRead(PoolKind kind) {
+    return false;
+  }
 
   /** Hikari 풀 이름 접두사(로그·메트릭 구분용). */
   String poolNamePrefix();
@@ -69,10 +79,29 @@ public interface StoreBackend {
   void requireNoForeignSchemaCalls(String sql, String schema);
 
   /**
-   * 선행 문장(출력 테이블 잠금 + 비우기 DELETE)을 받는지. 받지 않는 백엔드는 선행 문장이 하나라도 있으면 실행 전에 거부한다 — MySQL 의 {@code LOCK
-   * TABLES} 는 열린 트랜잭션을 암묵 커밋하므로 같은 모양으로 쓸 수 없다.
+   * 선행 문장(비우기 DELETE)을 받는지. 받지 않는 백엔드는 선행 문장이 하나라도 있으면 실행 전에 거부한다. 지금은 두 백엔드 모두 받는다 — 받는 모양은 {@link
+   * #preStatementLock} 이 가른다.
    */
   boolean supportsPreStatements();
+
+  /**
+   * 선행 문장 하나를 검증하고, DELETE 직전에 따로 실행할 출력 테이블 잠금 문장이 있으면 돌려준다. Tibero 는 {@code LOCK TABLE … IN
+   * EXCLUSIVE MODE} 를 돌려주고, MySQL 은 검증만 하고 비어 있다 — MySQL 의 {@code LOCK TABLES} 는 열린 트랜잭션을 암묵 커밋하므로
+   * 쓸 수 없고 DELETE 자체의 InnoDB 잠금이 동시 실행을 막는다. 호출부는 잠금이 없으면 DELETE 뒤에 취소를 확인한다.
+   *
+   * @param pre api 가 보낸 선행 문장
+   * @param schema 기술자의 스키마
+   * @throws com.smartfirehub.dbexecutor.sql.TiberoSqlGuard.Rejected 받는 모양이 아닐 때
+   */
+  Optional<String> preStatementLock(String pre, String schema);
+
+  /**
+   * /execute/sql 실행 중 난 DB 오류의 사용자용 문구·{@code db_error}. 기본은 원문 그대로다. MySQL 은 같은 출력에 겹친 실행이 부딪친 잠금
+   * 오류(1205·1213)를 안내 문구로 바꾼다.
+   */
+  default ScriptError sqlStepError(DbError error, String rawMessage) {
+    return new ScriptError(rawMessage, error);
+  }
 
   /**
    * 컬럼 탐지용 감싸기 문장 — 본문을 서브쿼리로 감싸 행 없이 메타데이터만 얻는다. 본문을 개행으로 감싸는 것은 끝이 {@code --} 주석이어도 닫는 괄호가 주석에

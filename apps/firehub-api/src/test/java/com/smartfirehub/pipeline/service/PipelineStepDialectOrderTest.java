@@ -4,11 +4,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -34,6 +38,7 @@ import com.smartfirehub.pipeline.service.executor.DbExecutorClient.ProbeColumn;
 import com.smartfirehub.pipeline.service.executor.DbExecutorClient.ProbeResult;
 import com.smartfirehub.pipeline.service.executor.ExecutorClient;
 import com.smartfirehub.pipeline.service.executor.ExecutorClient.SqlExecuteResult;
+import com.smartfirehub.pipeline.service.step.MySqlStepDialect;
 import com.smartfirehub.pipeline.service.validator.PythonScriptValidator;
 import com.smartfirehub.pipeline.service.validator.SqlValidator;
 import com.smartfirehub.securitylevel.access.Clearance;
@@ -130,7 +135,10 @@ class PipelineStepDialectOrderTest {
               Long u = inv.getArgument(0);
               return new PipelineSecurityGate.RunAs(u, Clearance.none(u, TENANT_ID));
             });
-    when(datasetRepository.findTableNameById(OUTPUT_ID)).thenReturn(Optional.of("orders"));
+    // MySQL 증분 거부 시험은 출력 테이블을 찾기 전에 실패하므로 lenient 다.
+    lenient()
+        .when(datasetRepository.findTableNameById(OUTPUT_ID))
+        .thenReturn(Optional.of("orders"));
   }
 
   @AfterEach
@@ -189,6 +197,111 @@ class PipelineStepDialectOrderTest {
     order.verify(dbExecutorClient).executeSql(anyString(), anyList(), nullable(Long.class));
     // PG 싱크·PG 후보 함수는 Tibero 테넌트에서 부르지 않는다.
     verifyNoInteractions(incrementalCursorService, executorClient, sqlExecutor, sqlColumnProbe);
+  }
+
+  /**
+   * MySQL 도 Tibero 와 같은 원격 저장소 갈래라 순서가 같다 — 열 탐침(db-executor) 뒤 실행(db-executor)이고, Tibero 의 증분 후보·행
+   * 트리거 보장은 하지 않는다(MySQL 표는 {@code id}·{@code _updated_at} 기본값이 있어 트리거가 없다). PG 증분 커서·PG 싱크도 부르지
+   * 않는다.
+   */
+  @Test
+  void mysqlDialect_orderMatchesTibero() {
+    when(dataStoreResolver.currentBackend()).thenReturn(DataStoreBackend.MYSQL);
+    when(dbExecutorClient.probe(anyString()))
+        .thenReturn(
+            new ProbeResult(
+                true,
+                List.of(
+                    new ProbeColumn("k", Types.VARCHAR, "VARCHAR", 100, 0),
+                    new ProbeColumn("v", Types.VARCHAR, "VARCHAR", 100, 0)),
+                null,
+                null));
+    when(columnRepository.findByDatasetId(OUTPUT_ID))
+        .thenReturn(List.of(col("k", true), col("v", false)));
+    when(dbExecutorClient.executeSql(anyString(), anyList(), nullable(Long.class)))
+        .thenReturn(
+            new SqlExecuteResult(true, List.of(), List.of(), 2, "2 rows", null, null, null));
+
+    String status =
+        runner.executeStep(
+            STEP_EXEC_ID,
+            new PipelineStepResponse(
+                STEP_ID,
+                "s1",
+                null,
+                "SQL",
+                "SELECT k, v FROM `GENIA_T5`.`src_orders`",
+                OUTPUT_ID,
+                null,
+                List.of(),
+                List.of(),
+                0,
+                "MERGE",
+                null,
+                null,
+                null,
+                null),
+            77L,
+            "P",
+            USER_ID,
+            false);
+
+    assertThat(status).isEqualTo("COMPLETED");
+    var order = inOrder(dbExecutorClient);
+    order.verify(dbExecutorClient).probe(anyString());
+    order.verify(dbExecutorClient).executeSql(anyString(), anyList(), nullable(Long.class));
+    // 행 트리거 보장은 Tibero 전용이다 — MySQL 은 부르지 않는다.
+    verify(dataTableService, never()).ensureRowTriggers(any());
+    verifyNoInteractions(
+        tiberoIncrementalCursor,
+        incrementalCursorService,
+        executorClient,
+        sqlExecutor,
+        sqlColumnProbe);
+  }
+
+  /** MySQL 증분({@code {{last_run_at}}})은 후보 시각을 잡는 첫 호출에서 거부된다 — db-executor 로는 아무 요청도 가지 않는다. */
+  @Test
+  void mysqlDialect_incremental_rejectedBeforeAnyDbExecutorCall() {
+    when(dataStoreResolver.currentBackend()).thenReturn(DataStoreBackend.MYSQL);
+    when(stepRepository.findCursor(STEP_ID))
+        .thenReturn(Optional.of(new StepCursor(LAST, false, OUTPUT_ID)));
+
+    String status =
+        runner.executeStep(
+            STEP_EXEC_ID,
+            new PipelineStepResponse(
+                STEP_ID,
+                "s1",
+                null,
+                "SQL",
+                "SELECT k, v FROM `GENIA_T5`.`src_orders` WHERE `_updated_at` >= {{last_run_at}}",
+                OUTPUT_ID,
+                null,
+                List.of(),
+                List.of(),
+                0,
+                "MERGE",
+                null,
+                null,
+                null,
+                null),
+            77L,
+            "P",
+            USER_ID,
+            false);
+
+    assertThat(status).isEqualTo("FAILED");
+    verify(executionRepository)
+        .updateStepExecution(
+            eq(STEP_EXEC_ID),
+            eq("FAILED"),
+            isNull(),
+            isNull(),
+            eq(MySqlStepDialect.INCREMENTAL_UNSUPPORTED),
+            isNull(),
+            any());
+    verifyNoInteractions(dbExecutorClient, tiberoIncrementalCursor, incrementalCursorService);
   }
 
   private static DatasetColumnResponse col(String columnName, boolean isPrimaryKey) {

@@ -1,11 +1,11 @@
-"""api 의 데이터셋 저장소 기술자 조회 클라이언트 + 캐시(PG 영구·Tibero TTL).
+"""api 의 데이터셋 저장소 기술자 조회 클라이언트 + 캐시(PG 영구·Tibero·MySQL TTL).
 
-백엔드(PostgreSQL/Tibero) 선택은 **요청 페이로드를 믿지 않고** api 의
+백엔드(PostgreSQL/Tibero/MySQL) 선택은 **요청 페이로드를 믿지 않고** api 의
 ``GET /internal/executor/tenants/{id}/data-store`` 응답으로만 정한다(spec §3).
 
 fail-closed 원칙(R-pg-lookup): 조회가 어떤 이유로든 실패하면 ``StoreLookupError`` 를 던진다.
-PG 로 폴백하지 않는다 — Tibero 테넌트가 조용히 PG 에서 실행되는 것이 실패보다 나쁘다.
-Python 실행기 토큰으로는 backend·tenantId 만 받는다 — Tibero 접속 정보·비밀번호는 받지도 들지도 않는다(스펙 §3.4).
+PG 로 폴백하지 않는다 — Tibero·MySQL 테넌트가 조용히 PG 에서 실행되는 것이 실패보다 나쁘다.
+Python 실행기 토큰으로는 backend·tenantId 만 받는다 — 외부 저장소(Tibero·MySQL) 접속 정보·비밀번호는 받지도 들지도 않는다(스펙 §3.4).
 """
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ class StoreDescriptor(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     tenant_id: int = Field(alias="tenantId")
-    backend: Literal["POSTGRESQL", "TIBERO"]
+    backend: Literal["POSTGRESQL", "TIBERO", "MYSQL"]
 
 
 class StoreClient:
@@ -50,7 +50,7 @@ class StoreClient:
       ``DataStoreResolver`` 도 같은 전제로 만료 없이 캐시한다. 그래서 PG 테넌트는 워커 프로세스당 테넌트별 첫 조회
       이후로 api 에 의존하지 않는다 — api 재기동·과부하가 PG 파이프라인을 막지 않고, api→executor→api 재진입
       호출이 매 실행마다 생기지도 않는다. PG 항목은 ``invalidate`` 로만 버려진다.
-    - **TIBERO 기술자는 TTL(``data_store_cache_ttl_seconds``)을 지킨다.** 저장소 종류·상태가 바뀔 수 있기 때문이다(접속 정보는 받지 않는다).
+    - **TIBERO·MYSQL 기술자는 TTL(``data_store_cache_ttl_seconds``)을 지킨다.** 저장소 종류·상태가 바뀔 수 있기 때문이다(접속 정보는 받지 않는다).
 
     동시성:
     - 테넌트별 **세대(generation)**: ``invalidate`` 가 세대를 올린다. 조회는 시작할 때의 세대를 기억했다가 끝났을 때
@@ -72,7 +72,7 @@ class StoreClient:
         self._client = client or httpx.Client(timeout=settings.data_store_lookup_timeout_seconds)
         self._clock = clock
         # 테넌트 → (만료 시각, 기술자). 쓰기는 전역 락으로 보호하고, peek 의 읽기는 락 없이 한다.
-        # 만료 시각은 저장 시점에 정해 둔다 — PG 는 math.inf(만료 없음), Tibero 는 저장 시각 + TTL.
+        # 만료 시각은 저장 시점에 정해 둔다 — PG 는 math.inf(만료 없음), 그 밖(Tibero·MySQL)은 저장 시각 + TTL.
         self._cache: dict[int, tuple[float, StoreDescriptor]] = {}
         # 테넌트 → 세대. invalidate 가 올린다. 전역 락으로 보호한다.
         self._generation: dict[int, int] = {}
@@ -81,7 +81,7 @@ class StoreClient:
         self._lock = threading.Lock()
 
     def get(self, tenant_id: int) -> StoreDescriptor:
-        """tenant 의 기술자를 돌려준다. 캐시가 유효하면(PG 는 항상, Tibero 는 TTL 안) api 를 호출하지 않는다."""
+        """tenant 의 기술자를 돌려준다. 캐시가 유효하면(PG 는 항상, Tibero·MySQL 은 TTL 안) api 를 호출하지 않는다."""
         hit = self.peek(tenant_id)
         if hit is not None:
             return hit
@@ -118,7 +118,7 @@ class StoreClient:
 
         전역 락을 잡지 않는다 — dict 단일 읽기는 GIL 아래서 원자적이고, 항목은 한 번 쓰이면 바뀌지 않는 튜플이라
         낡은 값을 읽어도 최악이 "방금 무효화된 항목 1회 사용" 이다(invalidate 와 경합하는 순간뿐). 시계는 만료가
-        유한한 항목(Tibero)에서만 읽는다. 이벤트 루프에서 호출해도 안전해, 라우트 게이트가 캐시 적중 시 스레드풀로
+        유한한 항목(Tibero·MySQL)에서만 읽는다. 이벤트 루프에서 호출해도 안전해, 라우트 게이트가 캐시 적중 시 스레드풀로
         넘어가지 않고 인라인으로 판정하는 데 쓴다.
         """
         hit = self._cache.get(tenant_id)
@@ -196,7 +196,7 @@ class StoreClient:
 
     @staticmethod
     def _verify(tenant_id: int, desc: StoreDescriptor) -> None:
-        """다른 테넌트의 기술자를 거부한다(backend 는 모델의 Literal 이 이미 두 값으로 좁힌다)."""
+        """다른 테넌트의 기술자를 거부한다(backend 는 모델의 Literal 이 이미 알려진 세 값으로 좁힌다)."""
         if desc.tenant_id != tenant_id:
             raise StoreLookupError("데이터셋 저장소 정보가 올바르지 않습니다: 다른 테넌트의 기술자입니다")
 

@@ -325,16 +325,19 @@ class ExecutorDataStoreControllerTest extends IntegrationTestBase {
     assertThat(res.body()).contains("\"code\":\"DATA_STORE_NOT_READY\"");
   }
 
-  /** Python 실행기 토큰 경로는 MySQL 을 아직 지원하지 않는다(WD-1516) — 409 가 그대로다. */
+  /** Python 실행기 토큰 경로는 MySQL 도 backend·tenantId 만 받는다(WD-1516) — 비밀·접속 정보는 담기지 않는다. */
   @Test
-  void 실행기토큰_MySQL_409_유지() throws Exception {
+  void 실행기토큰_MySQL_200_backend만() throws Exception {
     long id = newMysql(TenantDataStoreStatus.READY);
 
     HttpResponse<String> res = get(id, "Internal " + executorToken);
 
-    assertThat(res.statusCode()).isEqualTo(409);
+    assertThat(res.statusCode()).isEqualTo(200);
     assertThat(res.body())
-        .contains("\"code\":\"DATA_STORE_BACKEND_UNSUPPORTED\"")
+        .contains("\"backend\":\"MYSQL\"")
+        .contains("\"tenantId\":" + id)
+        .doesNotContain("password")
+        .doesNotContain("host")
         .doesNotContain("plain-");
   }
 

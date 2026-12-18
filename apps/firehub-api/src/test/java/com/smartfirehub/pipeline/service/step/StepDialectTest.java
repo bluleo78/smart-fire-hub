@@ -387,7 +387,7 @@ class StepDialectTest {
     PythonScriptExecutor.RunResult pgRun = new PythonScriptExecutor.RunResult(0, "o", "e");
     PythonScriptExecutor.RunResult tiberoRun = new PythonScriptExecutor.RunResult(0, "O", "E");
     when(pythonExecutor.run("print(1)", 4)).thenReturn(pgRun);
-    when(pythonExecutor.runTibero("print(1)", "tok")).thenReturn(tiberoRun);
+    when(pythonExecutor.runRemoteStore("print(1)", "tok")).thenReturn(tiberoRun);
 
     assertThat(pg.runLocalPython("print(1)", 4, "ignored")).isSameAs(pgRun);
     assertThat(tibero.runLocalPython("print(1)", 4, "tok")).isSameAs(tiberoRun);
@@ -445,6 +445,31 @@ class StepDialectTest {
         .hasMessageStartingWith(TiberoStepDialect.QUOTED_RESULT_COLUMN_PREFIX);
     assertThat(TiberoStepDialect.normalizeTiberoResultColumn("AMOUNT")).isEqualTo("amount");
     assertThat(TiberoStepDialect.normalizeTiberoResultColumn("Mixed")).isNull();
+  }
+
+  /**
+   * WD-1516 — Tibero 방언은 원격 저장소 공통 계약({@link RemoteStoreStepDialect})을 구현하고, 계약의 탐침·결과 컬럼은 기존
+   * Tibero 메서드로 그대로 위임한다(동작 불변). PG 방언은 계약에 들지 않는다 — PG 싱크는 러너 executeStep 에 남는다.
+   */
+  @Test
+  void tibero_isRemoteStoreDialect_delegatesProbeAndResultColumns() {
+    assertThat(tibero).isInstanceOf(RemoteStoreStepDialect.class);
+    assertThat(pg).isNotInstanceOf(RemoteStoreStepDialect.class);
+
+    DbExecutorClient.ProbeResult ok =
+        new DbExecutorClient.ProbeResult(
+            true,
+            List.of(new DbExecutorClient.ProbeColumn("AMOUNT", 12, "VARCHAR2", null, null)),
+            null,
+            null);
+    when(dbExecutorClient.probe("SELECT 1")).thenReturn(ok);
+    RemoteStoreStepDialect remote = tibero;
+
+    assertThat(remote.probeRemote("SELECT 1")).isSameAs(ok);
+    assertThat(remote.remoteResultColumns(ok))
+        .isEqualTo(tibero.tiberoResultColumns(ok))
+        .extracting(ColumnInfo::name)
+        .containsExactly("amount");
   }
 
   @Test

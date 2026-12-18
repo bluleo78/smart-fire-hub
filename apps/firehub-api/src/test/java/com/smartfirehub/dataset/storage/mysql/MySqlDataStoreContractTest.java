@@ -11,6 +11,7 @@ import com.smartfirehub.dataset.dto.ColumnStatsResponse;
 import com.smartfirehub.dataset.dto.DatasetColumnRequest;
 import com.smartfirehub.dataset.dto.DatasetColumnResponse;
 import com.smartfirehub.dataset.exception.InvalidTableNameException;
+import com.smartfirehub.dataset.exception.OutputStructureChangedException;
 import com.smartfirehub.dataset.repository.TenantDataStoreRepository;
 import com.smartfirehub.dataset.service.DataTableService;
 import com.smartfirehub.dataset.storage.DataRowStore;
@@ -744,6 +745,11 @@ class MySqlDataStoreContractTest extends DataStoreContractTest {
 
   // ---------- 임시 테이블·교체 ----------
 
+  /**
+   * WD-1516 으로 뒤집은 시험 — 예전에는 {@code rtmp_…}(원본과 같은 모양) 임시 테이블을 RENAME 으로 맞바꿨다. 이제는 사용자 컬럼 + {@code
+   * _seq} 의 {@code stg_…} 스테이징이고 옮기기는 같은 표의 {@code DELETE} + {@code INSERT … SELECT} 라, 표
+   * 정체(TABLE_ID·색인 이름)가 그대로다.
+   */
   @Test
   void 임시_테이블_만들기_채우기_교체() {
     String t = newTable();
@@ -754,18 +760,20 @@ class MySqlDataStoreContractTest extends DataStoreContractTest {
             col("qty", "INTEGER"));
     tableStore.createTable(t, cols);
     env.dba("INSERT INTO " + env.qualified(t) + " (`code`, `title`, `qty`) VALUES ('old', 'o', 1)");
+    String tableId = env.tableId(t);
 
     String tmp = tableStore.createTempTable(t);
     created.add(tmp);
 
-    // 이름 규칙 — 기본 requireTempTable 이 받고, 예약 접두를 쓰며, MySQL 식별자 한도 안이다.
+    // 이름 규칙 — 스테이징 모양(stg_<24hex>)이고 requireTempTable 이 받으며 rtmp_ 가 아니다.
     tableStore.requireTempTable(t, tmp);
-    assertThat(tmp).startsWith(DataTableService.TEMP_TABLE_PREFIX);
-    assertThat(tmp.length()).isLessThanOrEqualTo(MysqlNames.MAX_IDENTIFIER_LENGTH);
-    assertThat(env.columnTypes(tmp)).isEqualTo(env.columnTypes(t));
+    assertThat(tmp).matches("stg_[0-9a-f]{24}");
+    assertThat(tmp).doesNotStartWith(DataTableService.TEMP_TABLE_PREFIX);
+    // 컬럼은 사용자 컬럼 + 입력 순번뿐(시스템 컬럼·PK 색인 없음).
+    assertThat(env.columnTypes(tmp).keySet()).containsExactly("code", "title", "qty", "_seq");
     assertThat(rowCount(tmp)).isZero();
 
-    // 행은 JDBC 로 넣는다(적재 경로와 같이 DB 접속으로).
+    // 행은 JDBC 로 넣는다(적재 경로와 같이 DB 접속으로). 입력 순서가 곧 _seq 순서다.
     env.dba(
         "INSERT INTO "
             + env.qualified(tmp)
@@ -773,18 +781,12 @@ class MySqlDataStoreContractTest extends DataStoreContractTest {
 
     tableStore.swapTable(t, tmp);
 
+    // 스테이징은 지워지고 출력은 같은 표다 — 표 식별자(TABLE_ID) 불변, id 는 입력 순서대로 이어서 붙는다.
     assertThat(env.tableExists(tmp)).isFalse();
-    assertThat(env.dbaQuery("SELECT `code` FROM " + env.qualified(t) + " ORDER BY `code`"))
+    assertThat(env.tableId(t)).isNotNull().isEqualTo(tableId);
+    assertThat(env.dbaQuery("SELECT `code` FROM " + env.qualified(t) + " ORDER BY `id`"))
         .containsExactly("n1", "n2", "n3");
-    // 옛 테이블(교체 중 쓰는 이름)이 남지 않는다.
-    assertThat(
-            env.dbaQuery(
-                "SELECT TABLE_NAME FROM information_schema.TABLES"
-                    + " WHERE TABLE_SCHEMA = ? AND TABLE_NAME LIKE ?",
-                env.schema,
-                DataTableService.TEMP_TABLE_PREFIX + "%"))
-        .doesNotContain(tmp, tmp + "_old");
-    // 색인 이름이 원래 테이블 이름에서 파생한 그대로라 setColumnIndex 가 찾아 지운다.
+    // 색인 이름이 그대로라 setColumnIndex 가 찾아 지운다.
     assertThat(env.indexKeys(t, MysqlNames.fieldIndex(t, "title"))).containsExactly("title");
     assertThat(env.indexKeys(t, MysqlNames.pkIndex(t))).containsExactly("code");
     tableStore.setColumnIndex(t, "title", false, "VARCHAR");
@@ -794,48 +796,48 @@ class MySqlDataStoreContractTest extends DataStoreContractTest {
     assertThat(rowCount(t)).isEqualTo(4);
   }
 
+  /** 출력의 {@code LONGTEXT} PK 함수 키 색인은 같은 표라 그대로이고, 스테이징은 PK 색인을 갖지 않는다. */
   @Test
-  void 임시_테이블은_LONGTEXT_PK_함수_키_색인도_물려받는다() {
+  void 스테이징은_PK_색인_없이_사용자_컬럼만_갖고_출력의_함수_키_색인은_그대로다() {
     String t = newTable();
     tableStore.createTable(t, List.of(pk("code", "TEXT", null), col("v", "INTEGER")));
     String tmp = tableStore.createTempTable(t);
     created.add(tmp);
-    assertThat(env.indexKeys(tmp, MysqlNames.pkIndex(t))).hasSize(1);
-    assertThat(env.indexKeys(tmp, MysqlNames.pkIndex(t)).get(0)).containsIgnoringCase("sha2");
+    assertThat(env.indexKeys(tmp, MysqlNames.pkIndex(t))).isEmpty();
+    env.dba("INSERT INTO " + env.qualified(tmp) + " (`code`, `v`) VALUES ('a', 1)");
     tableStore.swapTable(t, tmp);
     assertThat(env.indexKeys(t, MysqlNames.pkIndex(t)).get(0)).containsIgnoringCase("sha2");
+    assertThat(env.dbaQuery("SELECT `code` FROM " + env.qualified(t))).containsExactly("a");
   }
 
   @Test
-  void swapTable_트랜잭션_안이면_옛_테이블은_커밋_뒤에_지운다() {
+  void swapTable_트랜잭션_안이면_스테이징은_커밋_뒤에_지운다() {
     String t = newTable();
     tableStore.createTable(t, List.of(col("a", "TEXT")));
     env.dba("INSERT INTO " + env.qualified(t) + " (`a`) VALUES ('old')");
     String tmp = tableStore.createTempTable(t);
     created.add(tmp);
-    created.add(tmp + "_old");
     env.dba("INSERT INTO " + env.qualified(tmp) + " (`a`) VALUES ('new')");
 
     fixtureTransactionTemplate.execute(
         status -> {
           tableStore.swapTable(t, tmp);
-          // 교체(RENAME)는 바로 일어나고 옛 테이블은 아직 남아 있다.
-          assertThat(env.dbaQuery("SELECT `a` FROM " + env.qualified(t))).containsExactly("new");
-          assertThat(env.tableExists(tmp + "_old")).isTrue();
+          // 옮기기는 아직 커밋 전이고 스테이징은 아직 남아 있다(지우면 옮기기를 암묵 커밋하거나 메타데이터 잠금에 걸린다).
+          assertThat(env.dbaQuery("SELECT `a` FROM " + env.qualified(t))).containsExactly("old");
+          assertThat(env.tableExists(tmp)).isTrue();
           return null;
         });
-    assertThat(env.tableExists(tmp + "_old")).isFalse();
     assertThat(env.tableExists(tmp)).isFalse();
+    assertThat(env.dbaQuery("SELECT `a` FROM " + env.qualified(t))).containsExactly("new");
   }
 
   @Test
-  void swapTable_트랜잭션이_롤백되면_교체를_되돌린다() {
+  void swapTable_트랜잭션이_롤백되면_원본_행이_그대로고_스테이징은_호출자가_지운다() {
     String t = newTable();
     tableStore.createTable(t, List.of(col("a", "TEXT")));
     env.dba("INSERT INTO " + env.qualified(t) + " (`a`) VALUES ('old')");
     String tmp = tableStore.createTempTable(t);
     created.add(tmp);
-    created.add(tmp + "_old");
     env.dba("INSERT INTO " + env.qualified(tmp) + " (`a`) VALUES ('new')");
 
     fixtureTransactionTemplate.execute(
@@ -845,39 +847,11 @@ class MySqlDataStoreContractTest extends DataStoreContractTest {
           return null;
         });
 
-    // PG 의 중첩 트랜잭션처럼 원래 이름에는 옛 행이 되돌아오고, 새 데이터 임시 테이블·옛 이름 테이블은 어느 쪽도 남지 않는다.
+    // 비우기·옮기기가 함께 롤백된다. 스테이징은 롤백 때 저장소가 지우지 않는다 — 러너의 실패 처리(dropTempTable)가 지운다.
     assertThat(env.dbaQuery("SELECT `a` FROM " + env.qualified(t))).containsExactly("old");
+    assertThat(env.tableExists(tmp)).isTrue();
+    tableStore.dropTempTable(t, tmp);
     assertThat(env.tableExists(tmp)).isFalse();
-    assertThat(env.tableExists(tmp + "_old")).isFalse();
-  }
-
-  /** 롤백 전에 호출자가 dropTempTable 을 불러도(무동작) rtmp_ 테이블이 남지 않는다. */
-  @Test
-  void swapTable_롤백_전_dropTempTable을_불러도_임시_테이블이_남지_않는다() {
-    String t = newTable();
-    tableStore.createTable(t, List.of(col("a", "TEXT")));
-    env.dba("INSERT INTO " + env.qualified(t) + " (`a`) VALUES ('old')");
-    String tmp = tableStore.createTempTable(t);
-    created.add(tmp);
-    created.add(tmp + "_old");
-    env.dba("INSERT INTO " + env.qualified(tmp) + " (`a`) VALUES ('new')");
-
-    fixtureTransactionTemplate.execute(
-        status -> {
-          tableStore.swapTable(t, tmp);
-          tableStore.dropTempTable(t, tmp);
-          status.setRollbackOnly();
-          return null;
-        });
-
-    assertThat(env.dbaQuery("SELECT `a` FROM " + env.qualified(t))).containsExactly("old");
-    assertThat(
-            env.dbaQuery(
-                "SELECT TABLE_NAME FROM information_schema.TABLES"
-                    + " WHERE TABLE_SCHEMA = ? AND TABLE_NAME LIKE ?",
-                env.schema,
-                DataTableService.TEMP_TABLE_PREFIX + "%"))
-        .doesNotContain(tmp, tmp + "_old");
   }
 
   @Test
@@ -895,7 +869,7 @@ class MySqlDataStoreContractTest extends DataStoreContractTest {
   }
 
   @Test
-  void swapTable_스테이징_동안_원본_구조가_바뀌었으면_교체하지_않는다() {
+  void swapTable_스테이징_동안_출력_구조가_바뀌었으면_옮기지_않는다() {
     String t = newTable();
     tableStore.createTable(t, List.of(col("a", "TEXT")));
     env.dba("INSERT INTO " + env.qualified(t) + " (`a`) VALUES ('keep')");
@@ -904,7 +878,7 @@ class MySqlDataStoreContractTest extends DataStoreContractTest {
     tableStore.addColumn(t, col("extra", "INTEGER"));
 
     assertThatThrownBy(() -> tableStore.swapTable(t, tmp))
-        .isInstanceOf(IllegalStateException.class);
+        .isInstanceOf(OutputStructureChangedException.class);
     assertThat(env.dbaQuery("SELECT `a` FROM " + env.qualified(t))).containsExactly("keep");
     assertThat(env.tableExists(tmp)).isTrue();
   }

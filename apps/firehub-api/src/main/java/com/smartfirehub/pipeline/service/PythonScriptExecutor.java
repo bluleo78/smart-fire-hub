@@ -74,9 +74,9 @@ public class PythonScriptExecutor {
   private static final String REDACTED = "****";
 
   /**
-   * Tibero PYTHON 의 서버 설정(db-executor 주소·도우미 경로·스크립트 토큰 서명 키)이 없을 때 사용자에게 보이는 스텝 오류(코드리뷰 3). 설정
-   * 키·환경 변수 이름은 싣지 않는다 — 스텝 오류는 테넌트 사용자 화면에 나가므로 서버 배포 구성을 드러내지 않고, 어떤 설정이 비었는지는 서버 WARN 로그에만 남긴다.
-   * 러너의 토큰 발급 실패도 같은 문구를 쓴다.
+   * 원격 저장소(Tibero·MySQL) PYTHON 의 서버 설정(db-executor 주소·도우미 경로·스크립트 토큰 서명 키)이 없을 때 사용자에게 보이는 스텝
+   * 오류(코드리뷰 3). 설정 키·환경 변수 이름은 싣지 않는다 — 스텝 오류는 테넌트 사용자 화면에 나가므로 서버 배포 구성을 드러내지 않고, 어떤 설정이 비었는지는 서버
+   * WARN 로그에만 남긴다. 러너의 토큰 발급 실패도 같은 문구를 쓴다.
    */
   public static final String TIBERO_SETUP_MISSING =
       "Python 조회 설정이 준비되지 않아 실행할 수 없습니다. 운영자에게 문의하세요.";
@@ -121,18 +121,19 @@ public class PythonScriptExecutor {
   }
 
   /**
-   * Tibero 테넌트의 스크립트를 띄운다(WD-78, 스펙 §5.3). 자식은 PG 에 접속하지 않는다 — {@code DB_URL}·{@code DB_SCHEMA} 대신
-   * 조회 도우미 설정({@code GENIA_DB_URL}·{@code GENIA_DB_TOKEN})과 도우미 경로({@code PYTHONPATH})만 받는다. 출력 적재는
-   * 러너가 스테이징으로 한다({@link LocalPythonOutputLoader#loadStaging}).
+   * 원격 저장소(Tibero·MySQL) 테넌트의 스크립트를 띄운다(WD-78, 스펙 §5.3, WD-1516 에서 MySQL 과 공용으로 이름을 바꿨다). 자식은 PG 에
+   * 접속하지 않는다 — {@code DB_URL}·{@code DB_SCHEMA} 대신 조회 도우미 설정({@code GENIA_DB_URL}·{@code
+   * GENIA_DB_TOKEN})과 도우미 경로({@code PYTHONPATH})만 받는다. 출력 적재는 러너가 스테이징으로 한다({@link
+   * LocalPythonOutputLoader#loadStaging}).
    *
    * <p>토큰은 실행 1회용이지만 실행 중에는 슬롯 읽기 자격이므로, 자식이 찍어도 돌려주는 stdout·stderr(스텝 실행 로그·오류가 된다)에서 지운다. 설정(도우미
    * 경로·db-executor 주소)이나 토큰이 비면 자식을 띄우지 않는다(fail-closed).
    *
    * @param scriptToken api 가 발급한 스크립트 토큰({@code ScriptTokenIssuer}) — 로그하지 않는다
    */
-  public RunResult runTibero(String scriptContent, String scriptToken) {
+  public RunResult runRemoteStore(String scriptContent, String scriptToken) {
     // 환경 조립은 try 밖 — 설정 오류가 평범한 스텝 실패 문구 안에 묻히지 않게(run 과 같은 배치).
-    Map<String, String> childEnvironment = buildTiberoEnvironment(scriptToken);
+    Map<String, String> childEnvironment = buildRemoteStoreEnvironment(scriptToken);
     RunResult raw = runWithEnvironment(scriptContent, childEnvironment, TIMEOUT_SECONDS);
     return new RunResult(
         raw.exitCode(), redact(raw.stdout(), scriptToken), redact(raw.stderr(), scriptToken));
@@ -147,8 +148,8 @@ public class PythonScriptExecutor {
   }
 
   /**
-   * 스크립트를 임시 파일로 써서 주어진 환경(상속 환경 없음)으로 띄우고 결과를 돌려준다 — PG·Tibero 공통. {@code timeoutSeconds} 를 넘기면
-   * 자식을 죽이고 한국어 시간 초과 문구(WD-211)로 실패한다.
+   * 스크립트를 임시 파일로 써서 주어진 환경(상속 환경 없음)으로 띄우고 결과를 돌려준다 — PG·원격 저장소(Tibero·MySQL) 공통. {@code
+   * timeoutSeconds} 를 넘기면 자식을 죽이고 한국어 시간 초과 문구(WD-211)로 실패한다.
    */
   private RunResult runWithEnvironment(
       String scriptContent, Map<String, String> childEnvironment, int timeoutSeconds) {
@@ -282,23 +283,24 @@ public class PythonScriptExecutor {
   }
 
   /**
-   * Tibero 자식 프로세스 환경(WD-78) — 도우미가 쓰는 두 값과 도우미 경로, 실행에 필요한 PATH·HOME 뿐이다. PG 접속 정보는 넣지 않는다. 도우미
-   * 경로는 절대 경로로 넘긴다(상대 경로는 자식 작업 디렉터리에 따라 뜻이 바뀐다).
+   * 원격 저장소(Tibero·MySQL) 자식 프로세스 환경(WD-78) — 도우미가 쓰는 두 값과 도우미 경로, 실행에 필요한 PATH·HOME 뿐이다. PG 접속 정보도,
+   * 원격 저장소의 호스트·계정·비밀번호도 넣지 않는다(읽기는 db-executor 로만). 도우미 경로는 절대 경로로 넘긴다(상대 경로는 자식 작업 디렉터리에 따라 뜻이
+   * 바뀐다).
    *
    * @throws ScriptExecutionException 토큰·db-executor 주소·도우미 경로 중 하나라도 비었을 때(자식을 띄우지 않는다). 설정 누락의 문구는
    *     {@link #TIBERO_SETUP_MISSING} 이다(설정 키 이름 없음)
    */
-  Map<String, String> buildTiberoEnvironment(String scriptToken) {
+  Map<String, String> buildRemoteStoreEnvironment(String scriptToken) {
     if (scriptToken == null || scriptToken.isBlank()) {
-      throw new ScriptExecutionException("Tibero 저장소 테넌트의 Python 실행에 필요한 스크립트 토큰이 없습니다.");
+      throw new ScriptExecutionException("원격 저장소 테넌트의 Python 실행에 필요한 스크립트 토큰이 없습니다.");
     }
     // 설정 누락은 사용자 화면에는 일반 안내만, 어떤 키가 비었는지는 서버 WARN 로그로(코드리뷰 3).
     if (dbExecutorBaseUrl == null || dbExecutorBaseUrl.isBlank()) {
-      log.warn("Tibero PYTHON 실행 불가: app.db-executor.base-url 이 설정되지 않았습니다");
+      log.warn("원격 저장소 PYTHON 실행 불가: app.db-executor.base-url 이 설정되지 않았습니다");
       throw new ScriptExecutionException(TIBERO_SETUP_MISSING);
     }
     if (pythonHelperDir == null || pythonHelperDir.isBlank()) {
-      log.warn("Tibero PYTHON 실행 불가: app.pipeline.python-helper-dir 이 설정되지 않았습니다");
+      log.warn("원격 저장소 PYTHON 실행 불가: app.pipeline.python-helper-dir 이 설정되지 않았습니다");
       throw new ScriptExecutionException(TIBERO_SETUP_MISSING);
     }
     Map<String, String> env = new LinkedHashMap<>();

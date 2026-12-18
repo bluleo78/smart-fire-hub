@@ -200,6 +200,27 @@ public final class PipelineSqlErrorMessages {
   }
 
   /**
+   * MySQL 테넌트(db-executor) SQL 실패 문구(WD-1516) — "접두: 문구" 이다.
+   *
+   * <p>Tibero 판({@link #describeTiberoError})처럼 오류 코드를 SQLState 로 옮겨 안내를 새로 만들지 않는다. db-executor 가
+   * MySQL 오류를 이미 중립 한국어 문구로 바꿔 {@code error} 에 담아 보내므로(1143·1370 권한 거부, 1205·1213 잠금 대기 초과·교착의 「같은
+   * 출력에 다른 실행이 쓰는 중」 등) 그 문구를 그대로 쓰고 접두만 붙인다 — 접두는 #682 규칙({@link #PROBE_PREFIX})과 PG 와 같은 실패 표시를
+   * 위해서다. 원문 코드·내부 문장은 싣지 않는다.
+   *
+   * <p>{@code error} 가 비었을 때만 {@code err} 의 메시지로 폴백한다(둘 다 없으면 접두만 남는다).
+   *
+   * @param prefix {@link #EXECUTION_PREFIX} 또는 {@link #PROBE_PREFIX}
+   * @param err 실행기 응답의 {@code db_error}(없으면 null)
+   * @param error 실행기 응답의 {@code error}
+   */
+  public static String describeMysqlError(String prefix, DbError err, String error) {
+    if (error != null && !error.isBlank()) {
+      return prefix + ": " + error;
+    }
+    return prefix + ": " + (err == null ? "" : nullToEmpty(err.message()));
+  }
+
+  /**
    * Tibero 오류의 위치 줄({@code at line N, column M of <소스>:})을 사용자 SQL 기준으로 고친다.
    *
    * <p>실행기는 사용자 SQL 을 감싼 첫 줄(프로브 {@code SELECT * FROM (}·적재 {@code INSERT … FROM (}·{@code MERGE …

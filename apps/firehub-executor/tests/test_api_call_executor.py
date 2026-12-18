@@ -269,7 +269,7 @@ def test_remote_and_pg_paths_report_the_same_conversion_message():
     loader.load.side_effect = lambda tenant, table, rows, types: len(rows)
     with patch("app.services.api_call_executor.validate_url"), \
             patch("app.services.api_call_executor._do_request", side_effect=list(pages)):
-        remote = execute_api_call_remote(make(), loader)
+        remote = execute_api_call_remote(make(), loader, backend="TIBERO")
     expected = (
         "응답 데이터의 3번째 행 'id' 필드 값 '3.5' 을(를) 'id' 컬럼의 정수(INTEGER)로 변환할 수 없습니다"
         " — 필드 매핑의 타입·형식을 확인하세요"
@@ -1239,7 +1239,7 @@ def test_remote_single_page_loads_through_loader_without_pg_connection():
     with patch("app.services.api_call_executor.validate_url"), \
             patch("app.services.api_call_executor._do_request", return_value=body), \
             patch("app.services.api_call_executor.insert_batch") as pg_insert:
-        result = execute_api_call_remote(req, loader)
+        result = execute_api_call_remote(req, loader, backend="TIBERO")
     assert result.success is True and result.rows_loaded == 2 and result.total_pages == 1
     # 행은 _parse_and_map 이 이미 변환했다(WD-431) — 적재기는 직렬화만 한다
     loader.load.assert_called_once_with(
@@ -1261,7 +1261,7 @@ def test_remote_pages_all_go_to_the_same_staging_in_order():
     req = _remote_request(pagination=PaginationConfig(type="OFFSET", page_size=2, offset_param="o", limit_param="l"))
     with patch("app.services.api_call_executor.validate_url"), \
             patch("app.services.api_call_executor._do_request", side_effect=pages):
-        result = execute_api_call_remote(req, loader)
+        result = execute_api_call_remote(req, loader, backend="TIBERO")
     assert result.success is True and result.rows_loaded == 5 and result.total_pages == 3
     assert [c.args[1] for c in loader.load.call_args_list] == [STAGING] * 3
     assert [[r["id"] for r in c.args[2]] for c in loader.load.call_args_list] == [[1, 2], [3, 4], [5]]
@@ -1281,7 +1281,7 @@ def test_remote_load_failure_stops_immediately_and_reports_error():
     req = _remote_request(pagination=PaginationConfig(type="OFFSET", page_size=2))
     with patch("app.services.api_call_executor.validate_url"), \
             patch("app.services.api_call_executor._do_request", side_effect=pages) as fetch:
-        result = execute_api_call_remote(req, loader)
+        result = execute_api_call_remote(req, loader, backend="TIBERO")
     assert result.success is False and result.error == "적재 실패 — 두 번째 페이지"
     assert result.rows_loaded == 0
     assert loader.load.call_count == 2  # 세 번째 페이지는 가져오지도 않는다
@@ -1294,7 +1294,7 @@ def test_remote_empty_result_loads_nothing_and_succeeds_with_zero_rows():
     loader = MagicMock()
     with patch("app.services.api_call_executor.validate_url"), \
             patch("app.services.api_call_executor._do_request", return_value={"items": []}):
-        result = execute_api_call_remote(_remote_request(), loader)
+        result = execute_api_call_remote(_remote_request(), loader, backend="TIBERO")
     assert result.success is True and result.rows_loaded == 0
     loader.load.assert_not_called()
 
@@ -1305,7 +1305,7 @@ def test_remote_http_failure_is_success_false_and_nothing_loaded():
     loader = MagicMock()
     with patch("app.services.api_call_executor.validate_url"), \
             patch("app.services.api_call_executor._do_request", side_effect=ApiCallException("HTTP 404")):
-        result = execute_api_call_remote(_remote_request(), loader)
+        result = execute_api_call_remote(_remote_request(), loader, backend="TIBERO")
     assert result.success is False and result.error == "HTTP 404"
     loader.load.assert_not_called()
 
@@ -1315,7 +1315,7 @@ def test_remote_ssrf_rejection_loads_nothing():
 
     loader = MagicMock()
     with patch("app.services.api_call_executor.validate_url", side_effect=SsrfException("blocked")):
-        result = execute_api_call_remote(_remote_request(), loader)
+        result = execute_api_call_remote(_remote_request(), loader, backend="TIBERO")
     assert result.success is False and "blocked" in result.error
     loader.load.assert_not_called()
 
@@ -1331,8 +1331,73 @@ def test_remote_max_duration_keeps_partial_result_like_pg():
     )
     with patch("app.services.api_call_executor.validate_url"), \
             patch("app.services.api_call_executor._do_request", return_value=page):
-        result = execute_api_call_remote(req, loader)
+        result = execute_api_call_remote(req, loader, backend="TIBERO")
     assert result.success is True and result.total_pages == 1 and "Partial result" in result.execution_log
+
+
+MYSQL_STAGING = "stg_0123456789abcdef01234567"
+
+
+def _real_loader(backend, posted):
+    """실제 ``RemoteLoader`` 를 쓰고 db-executor HTTP 경계만 대역으로 둔다(받은 본문을 ``posted`` 에 담는다)."""
+    import json
+
+    import httpx
+
+    from app.db.backends.remote import RemoteLoader
+    from tests.conftest import get_test_settings
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        posted.append(body)
+        return httpx.Response(200, json={"success": True, "rows_loaded": len(body["rows"])})
+
+    settings = get_test_settings(
+        _env_file=None, db_executor_base_url="http://db-executor:8090", db_executor_load_token="load-secret"
+    )
+    return RemoteLoader(settings, client=httpx.Client(transport=httpx.MockTransport(handler)), backend=backend)
+
+
+@pytest.mark.parametrize(
+    "backend, table", [("MYSQL", MYSQL_STAGING), ("TIBERO", STAGING)]
+)
+def test_remote_real_loader_accepts_each_backends_own_staging_name(backend, table):
+    """실제 ``execute_api_call_remote`` + 실제 ``RemoteLoader`` — MySQL 은 소문자 ``stg_``, Tibero 는 대문자 ``STG_`` 로 적재된다(WD-1516)."""
+    from app.services.api_call_executor import execute_api_call_remote
+
+    posted = []
+    body = {"items": [{"id": 1, "name": "Alice"}, {"id": 2, "name": "Bob"}]}
+    req = make_request(output_table=table, column_type_map={"id": "INTEGER", "name": "TEXT"})
+    with patch("app.services.api_call_executor.validate_url"), \
+            patch("app.services.api_call_executor._do_request", return_value=body):
+        result = execute_api_call_remote(req, _real_loader(backend, posted), backend=backend)
+    assert result.success is True, result.error
+    assert result.rows_loaded == 2
+    assert [p["table"] for p in posted] == [table]
+
+
+@pytest.mark.parametrize(
+    "backend, bad, expect",
+    [
+        ("MYSQL", STAGING, "stg_"),  # 대문자 STG_ 는 MySQL 에서 거부
+        ("MYSQL", "orders", "stg_"),
+        ("MYSQL", "rtmp_0123456789abcdef01234567", "stg_"),
+        ("MYSQL", MYSQL_STAGING + "\n", "stg_"),
+        ("TIBERO", MYSQL_STAGING, "STG_"),  # 소문자 stg_ 는 Tibero 에서 거부
+        ("TIBERO", "orders", "STG_"),
+    ],
+)
+def test_remote_real_loader_refuses_other_backends_names_without_any_call(backend, bad, expect):
+    from app.services.api_call_executor import execute_api_call_remote
+
+    posted = []
+    with patch("app.services.api_call_executor._do_request") as fetch:
+        result = execute_api_call_remote(
+            make_request(output_table=bad), _real_loader(backend, posted), backend=backend
+        )
+    assert result.success is False and expect in result.error
+    fetch.assert_not_called()
+    assert posted == []
 
 
 @pytest.mark.parametrize("bad", ["test_table", STAGING.lower(), STAGING + "\n"])
@@ -1341,7 +1406,7 @@ def test_remote_refuses_non_staging_output_table_without_any_call(bad):
 
     loader = MagicMock()
     with patch("app.services.api_call_executor._do_request") as fetch:
-        result = execute_api_call_remote(make_request(output_table=bad), loader)
+        result = execute_api_call_remote(make_request(output_table=bad), loader, backend="TIBERO")
     assert result.success is False and "STG_" in result.error
     fetch.assert_not_called()
     loader.load.assert_not_called()
