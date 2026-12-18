@@ -11,7 +11,7 @@
 #             테스트 계정을 시드한다. 이미 떠 있으면 실패한다(먼저 down).
 #   down    : 상태 파일에 적힌 프로세스 그룹, 내 DB·버킷, (있으면) 내 compose project 만 정리한다.
 #             기본은 데이터까지 삭제(다음 up 은 빈 DB + 전체 Flyway). --keep-data 면 DB·버킷·볼륨 유지.
-#             공유 바탕 컨테이너는 어떤 down 도 내리지 않는다.
+#             공유 바탕 컨테이너는 어떤 down 도 내리지 않는다. 공유 바탕 컨테이너·볼륨이 아예 없으면 지울 DB·버킷도 없으니 상태만 정리한다.
 #   status  : 내 스택 서비스별 pid·포트·헬스 + 공유 바탕 헬스 + 공유 서버의 다른 저장소 DB·버킷(읽기만).
 #             내 스택이 하나라도 비정상이면 종료코드 1.
 #   seed    : 테스트 계정을 만든다(공개 가입이 열려 있을 때=사용자 0명) 그리고 로그인으로 확인한다.
@@ -217,6 +217,18 @@ own_project_has_volumes() {
 # 공유 바탕 compose project — 띄우기(up --no-recreate)·조회·exec 만 하고, 내리는 것은 cmd_shared_down 뿐이다.
 shared_compose() {
   docker compose -p "$WL_SHARED_PROJECT" -f "$SHARED_COMPOSE_FILE" "$@"
+}
+
+# 공유 바탕이 아예 없는가(WD-1617) — 컨테이너(멈춘 것 포함)와 볼륨이 둘 다 없을 때만 0.
+# 왜: 바탕 컨테이너·볼륨이 통째로 사라지면 그 안의 내 DB·버킷도 없으므로 down 이 지울 것이 없다.
+# 조회 자체가 실패하면(docker 데몬에 닿지 못함) 「없음」을 단정할 수 없어 1 을 돌려준다. 볼륨만 남은 경우도 데이터가 있을 수 있어 1.
+shared_base_absent() {
+  local c v
+  c="$(shared_compose ps -aq 2>/dev/null)" || return 1
+  # 컨테이너가 있으면 이미 「있음」이다 — 보통의 down 에서 볼륨 조회(docker 왕복 한 번)를 건너뛴다
+  [ -z "$c" ] || return 1
+  v="$(docker volume ls -q --filter "label=com.docker.compose.project=$WL_SHARED_PROJECT" 2>/dev/null)" || return 1
+  [ -z "$v" ]
 }
 
 log() { echo "[work-loop-stack:${LIVE_STACK_NAME:-shared}] $*"; }
@@ -935,6 +947,11 @@ cmd_down() {
     [ "${WL_OWN_DB:-0}" != 1 ] && owns DB && need="db"
     owns BUCKET && need="$need minio"
     owns VOLUME && vflag="-v"
+  fi
+  # 공유 바탕 컨테이너·볼륨이 아예 없으면 내 DB·버킷도 없다 — healthy 를 기다리거나 지우려 하지 않고 상태만 정리한다(WD-1617).
+  if [ -n "$need" ] && shared_base_absent; then
+    log "공유 바탕(project=$WL_SHARED_PROJECT)이 없다 — 컨테이너·볼륨이 함께 사라져 내 DB·버킷도 없으므로 지우지 않고 상태만 정리한다"
+    need=""
   fi
   if [ -n "$need" ]; then
     # 공유 바탕이 잠시 재시작 중일 수 있어 조금 기다린다. 그래도 아니면 조용히 넘기지 않는다 — 상태 파일을 남겨 down 을 다시 할 수 있게 한다.
