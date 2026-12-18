@@ -264,4 +264,156 @@ check down_reads_state "$(alive_of $g)" "alive"
 reap "$g"
 rm -f "$STATE_FILE"
 
+# --- KILL 직전 식별 재확인 (WD-1619) ---
+# TERM 뒤 기다리는 시간을 줄여 TERM 을 무시하는 그룹의 KILL 시험이 오래 걸리지 않게 한다
+export WL_STOP_WAIT=2
+# 진짜 proc_start 를 real_proc_start 로 복사해 두고(아래 시험이 proc_start 를 재정의해도 진짜 값을 읽게) group_pids 도 같이 복사한다
+eval "real_$(declare -f proc_start)"
+eval "real_$(declare -f group_pids)"
+
+# spawn_stubborn_group — TERM 을 무시하는 새 프로세스 그룹의 sleep 을 띄우고 그 pgid 를 낸다.
+# SIG_IGN 은 exec 뒤에도 유지된다. 무시 설정을 setpgrp 보다 먼저 해 wait_group 이 지나면 이미 TERM 을 무시한다.
+spawn_stubborn_group() {
+  perl -e '$SIG{TERM}="IGNORE"; setpgrp(0,0); exec @ARGV' sleep 300 >/dev/null 2>&1 &
+  echo $! >> "$FAKE_DIR/spawned"
+  echo $!
+}
+# spawn_stubborn_orphan_group — 리더는 TERM 에 끝나고 자식은 TERM 을 무시하는 새 프로세스 그룹을 띄우고 pgid(=리더 pid)를 낸다.
+# 자식이 TERM 을 무시하게 된 뒤에야 리더가 pgid 를 적으므로 이 함수가 돌아오면 리더는 살아 있고 자식은 이미 TERM 을 무시한다.
+# 부모는 fork 전에 TERM 을 무시해(자식이 물려받게) 둔 뒤 fork 하고 곧 기본 동작으로 되돌려 TERM 에 끝난다.
+spawn_stubborn_orphan_group() {
+  local g="" i=0
+  rm -f "$FAKE_DIR/stubborn.pid"
+  perl -e '$|=1; setpgrp(0,0); $SIG{TERM}="IGNORE"; if (fork) { $SIG{TERM}="DEFAULT"; print "$$\n"; sleep 300 } else { sleep 300 }' \
+    > "$FAKE_DIR/stubborn.pid" 2>/dev/null &
+  while [ "$i" -lt 50 ]; do
+    g="$(head -1 "$FAKE_DIR/stubborn.pid" 2>/dev/null)"
+    [ -z "$g" ] || break
+    sleep 0.1
+    i=$((i + 1))
+  done
+  [ -n "$g" ] && echo "$g" >> "$FAKE_DIR/spawned"
+  echo "$g"
+}
+
+# 13. TERM 을 무시하는 그룹은 식별이 같으면 KILL 로 끝난다
+g="$(spawn_stubborn_group)"; wait_group "$g"
+out="$(stop_groups "t=$g=$(proc_start $g)")"
+check kill_term_ignored_killed "$(alive_of $g)" "dead"
+case "$out" in *"TERM 에 응답하지 않아 KILL"*) r=ok;; *) r="no:$out";; esac
+check kill_term_ignored_logged "$r" "ok"
+reap "$g"
+
+# 13-1. 식별이 적히지 않은 옛 stack.env 도 TERM 을 무시하면 KILL 한다(TERM 직전에 읽은 식별과 비교)
+g="$(spawn_stubborn_group)"; wait_group "$g"
+stop_groups "t=$g" >/dev/null
+check kill_legacy_term_ignored_killed "$(alive_of $g)" "dead"
+reap "$g"
+
+# call_n <이름> — 재정의한 함수가 몇 번째로 불렸는지(1부터) 낸다. $(...) 안에서 불려도 세도록 $FAKE_DIR/<이름> 파일에 센다.
+call_n() {
+  local n
+  n="$(cat "$FAKE_DIR/$1" 2>/dev/null || echo 0)"
+  n=$((n + 1))
+  echo "$n" > "$FAKE_DIR/$1"
+  echo "$n"
+}
+
+# 13-2. TERM 뒤 리더 식별이 바뀌면(pgid 를 남이 쓰게 됨) KILL 을 보내지 않는다
+# proc_start 호출 순서: 1 = TERM 판정(leader_verdict), 2 = TERM 직전 기록, 3 이후 = KILL 직전 확인 — 3번째부터 다른 값을 낸다.
+g="$(spawn_stubborn_group)"; wait_group "$g"
+rm -f "$FAKE_DIR/ps_calls"
+real_ident="$(real_proc_start "$g")"
+out="$(
+  proc_start() {
+    local n
+    n="$(call_n ps_calls)"
+    if [ "$n" -le 2 ]; then real_proc_start "$@"; else printf '%s' "$FAKE_START"; fi
+  }
+  stop_groups "t=$g=$real_ident"
+)"
+check kill_ident_changed_spared "$(alive_of $g)" "alive"
+case "$out" in *"KILL 보내지 않음"*"시작 시각 다름"*) r=ok;; *) r="no:$out";; esac
+check kill_ident_changed_logged "$r" "ok"
+case "$out" in *"TERM 에 응답하지 않아 KILL"*) r=bad;; *) r=ok;; esac
+check kill_ident_changed_no_kill_log "$r" "ok"
+check kill_ident_changed_proc_start_calls "$(cat "$FAKE_DIR/ps_calls")" "3"
+reap "$g"
+
+# 13-3. 리더는 TERM 에 끝나고 자식이 남은 우리 그룹(같은 네임스페이스)은 KILL 로 끝난다 — KILL 직전 확인은 작업 폴더를 보지 않는다
+g="$(spawn_stubborn_orphan_group)"
+check kill_leaderless_alive_before "$(alive_of $g)" "alive"
+out="$(stop_same_ns "t=$g=$(proc_start $g)")"
+check kill_leaderless_own_pids_killed "$(alive_of $g)" "dead"
+case "$out" in *"TERM 에 응답하지 않아 KILL"*) r=ok;; *) r="no:$out";; esac
+check kill_leaderless_own_pids_logged "$r" "ok"
+reap "$g"
+
+# 13-4. 리더가 없는데 그룹에 TERM 때 없던 pid 가 보이면(pgid 를 남이 씀) KILL 을 보내지 않는다
+# group_pids 호출 순서: 1 = TERM 직전 기록, 2 이후 = KILL 직전 확인 — 둘째부터 낯선 pid 를 하나 더 낸다. (리더가 있을 때 TERM 판정은 group_pids 를 부르지 않는다)
+g="$(spawn_stubborn_orphan_group)"
+rm -f "$FAKE_DIR/gp_calls"
+real_ident="$(real_proc_start "$g")"
+out="$(
+  group_pids() {
+    local n
+    n="$(call_n gp_calls)"
+    if [ "$n" -le 1 ]; then real_group_pids "$@"; else echo "$(real_group_pids "$@") 4194305"; fi
+  }
+  stop_same_ns "t=$g=$real_ident"
+)"
+check kill_leaderless_foreign_pid_group_alive "$(alive_of $g)" "alive"
+case "$out" in *"KILL 보내지 않음"*"TERM 때 없던 프로세스"*"4194305"*) r=ok;; *) r="no:$out";; esac
+check kill_leaderless_foreign_pid_logged "$r" "ok"
+reap "$g"
+
+# 13-5. pid_subset — 받은 pid 가 하나 이상이고 모두 목록 안일 때만 통과
+pid_subset "1,2" 3; check pid_subset_foreign "rc=$?;" "rc=1;"
+pid_subset "1,2" 1 2; check pid_subset_all_in "rc=$?;" "rc=0;"
+pid_subset "1,2" 1 3; check pid_subset_partial "rc=$?;" "rc=1;"
+pid_subset "1,2"; check pid_subset_empty "rc=$?;" "rc=1;"
+pid_subset "" 1; check pid_subset_empty_list "rc=$?;" "rc=1;"
+pid_subset "12,2" 1; check pid_subset_no_substring "rc=$?;" "rc=1;"
+
+# 13-6. leader_verdict — legacy / gone / reused / diff / same
+check leader_verdict_legacy "$(leader_verdict $$ "")" "legacy"
+check leader_verdict_gone "$(leader_verdict 4194305 "$FAKE_START")" "gone"
+check leader_verdict_gone_none "$(leader_verdict 4194305 none)" "gone"
+check leader_verdict_reused "$(leader_verdict $$ none)" "reused"
+check leader_verdict_diff "$(leader_verdict $$ "$FAKE_START")" "diff"
+check leader_verdict_same "$(leader_verdict $$ "$(proc_start $$)")" "same"
+
+# 13-7. pidns_rel — same / other / unknown
+check pidns_rel_same "$(STACK_PIDNS="pid:[7]"; FAKE_NS="pid:[7]"; pidns_rel)" "same"
+check pidns_rel_other "$(STACK_PIDNS="pid:[7]"; FAKE_NS="pid:[8]"; pidns_rel)" "other"
+check pidns_rel_unknown_recorded_empty "$(STACK_PIDNS=""; FAKE_NS="pid:[8]"; pidns_rel)" "unknown"
+check pidns_rel_unknown_current_empty "$(STACK_PIDNS="pid:[7]"; FAKE_NS=""; pidns_rel)" "unknown"
+
+# 13-8. status_alive — status 가 식별이 다른 pgid 를 alive 로 보이지 않는다(WD-1619)
+check status_no_pgid "$(status_alive "" "" unknown)" "-"
+check status_dead "$(status_alive 4194305 "" unknown)" "DEAD"
+check status_legacy_alive "$(status_alive $$ "" unknown)" "alive"
+check status_same_alive "$(status_alive $$ "$(proc_start $$)" same)" "alive"
+check status_diff_other "$(status_alive $$ "$FAKE_START" unknown)" "OTHER"
+check status_reused_other "$(status_alive $$ none unknown)" "OTHER"
+check status_ns_other "$(status_alive $$ "$(proc_start $$)" other)" "OTHER"
+
+# 13-9. 리더가 없는데 KILL 직전 그룹 pid 를 읽지 못하면(ps 가 -A -o 를 못 받는 등) KILL 하지 않고 알린다
+g="$(spawn_stubborn_orphan_group)"
+rm -f "$FAKE_DIR/gp_calls"
+real_ident="$(real_proc_start "$g")"
+out="$(
+  group_pids() {
+    local n
+    n="$(call_n gp_calls)"
+    if [ "$n" -le 1 ]; then real_group_pids "$@"; fi
+    return 0
+  }
+  stop_same_ns "t=$g=$real_ident"
+)"
+check kill_pids_unreadable_spared "$(alive_of $g)" "alive"
+case "$out" in *"KILL 보내지 않음"*"그룹 pid 를 읽지 못해"*) r=ok;; *) r="no:$out";; esac
+check kill_pids_unreadable_logged "$r" "ok"
+reap "$g"
+
 finish
