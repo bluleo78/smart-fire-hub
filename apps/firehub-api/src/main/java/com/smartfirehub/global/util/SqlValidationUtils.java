@@ -24,6 +24,14 @@ public final class SqlValidationUtils {
    * 허용 목록 밖의 알려진 SQL 명령어. 거부 메시지를 "DROP 문은 실행할 수 없습니다"(금지)와 "철자를 확인하세요"(명령어 아님) 중 고르는 데만 쓴다 — 판정은
    * {@link #ALLOWED_KEYWORDS} 만 본다.
    */
+  /**
+   * 낱말이 허용 목록 밖의 알려진 SQL 명령어(DROP·CREATE 등)인지 — 대소문자 무시. 거부 문구를 고르는 데만 쓴다(판정에 쓰지 않는다). PG 어휘 검사의
+   * TABLE 낱말 거부 문구(WD-1615 리뷰 후속)도 같은 목록으로 DDL·관리 문장을 가린다.
+   */
+  public static boolean isKnownDisallowedCommand(String word) {
+    return KNOWN_DISALLOWED_COMMANDS.contains(word.toUpperCase(Locale.ROOT));
+  }
+
   private static final Set<String> KNOWN_DISALLOWED_COMMANDS =
       Set.of(
           "DROP",

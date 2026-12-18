@@ -1425,7 +1425,8 @@ public class SqlValidator {
       return;
     }
     throw new UnsafeSqlException(
-        "허용되지 않는 SQL 형태입니다. SELECT / INSERT / UPDATE / DELETE만 허용됩니다. (감지: "
+        PgLexicalAmbiguityCheck.NOT_DML_MESSAGE
+            + " (감지: "
             + statement.getClass().getSimpleName()
             + ")");
   }
