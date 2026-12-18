@@ -21,6 +21,7 @@ import com.smartfirehub.global.util.AdhocSqlErrorMessages;
 import com.smartfirehub.global.util.NormalizedSql;
 import com.smartfirehub.pipeline.service.executor.ExecutorClient;
 import com.smartfirehub.pipeline.service.executor.ExecutorClient.QueryExecuteResult;
+import com.smartfirehub.securitylevel.sql.MysqlQueryService;
 import com.smartfirehub.securitylevel.sql.TiberoQueryService;
 import java.util.List;
 import java.util.UUID;
@@ -65,6 +66,7 @@ class AnalyticsQueryExecutorPathCancelTest {
             mock(DSLContext.class),
             executorClient,
             tibero,
+            mock(MysqlQueryService.class),
             mock(DatasetRepository.class),
             registry);
     ReflectionTestUtils.setField(service, "executorEnabled", true);
@@ -238,6 +240,7 @@ class AnalyticsQueryExecutorPathCancelTest {
             mock(DSLContext.class),
             executorClient,
             tiberoStub(),
+            mock(MysqlQueryService.class),
             mock(DatasetRepository.class),
             spyRegistry);
     ReflectionTestUtils.setField(racing, "executorEnabled", true);

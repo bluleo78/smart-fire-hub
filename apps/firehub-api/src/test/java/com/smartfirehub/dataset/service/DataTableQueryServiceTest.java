@@ -3,15 +3,16 @@ package com.smartfirehub.dataset.service;
 import static com.smartfirehub.jooq.Tables.*;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.smartfirehub.dataset.dto.*;
 import com.smartfirehub.dataset.exception.SqlQueryException;
-import com.smartfirehub.dataset.storage.DataStoreBackend;
-import com.smartfirehub.dataset.storage.DataStoreFeatureUnsupportedException;
-import com.smartfirehub.dataset.storage.DataStoreResolver;
 import com.smartfirehub.global.datastore.DataStoreDb;
 import com.smartfirehub.global.util.AdhocSqlErrorMessages;
 import com.smartfirehub.global.util.NormalizedSql;
@@ -19,6 +20,8 @@ import com.smartfirehub.pipeline.exception.ScriptExecutionException;
 import com.smartfirehub.pipeline.service.PipelineDataSchema;
 import com.smartfirehub.pipeline.service.executor.DbExecutorClient;
 import com.smartfirehub.pipeline.service.validator.SqlValidator;
+import com.smartfirehub.securitylevel.sql.ExternalQueryOutcome;
+import com.smartfirehub.securitylevel.sql.MysqlQueryService;
 import com.smartfirehub.securitylevel.sql.TiberoQueryService;
 import com.smartfirehub.support.IntegrationTestBase;
 import java.util.List;
@@ -894,7 +897,7 @@ class DataTableQueryServiceTest extends IntegrationTestBase {
     DSLContext pg = mock(DSLContext.class);
     return new TiberoSetup(
         new DataTableQueryService(
-            pg, new TiberoQueryService(schema, db), mock(DataStoreResolver.class)),
+            pg, new TiberoQueryService(schema, db), mock(MysqlQueryService.class)),
         pg,
         db);
   }
@@ -968,24 +971,90 @@ class DataTableQueryServiceTest extends IntegrationTestBase {
     verifyNoInteractions(t.pg());
   }
 
-  /**
-   * MySQL 테넌트(WD-1512): 데이터셋 화면 SQL 실행은 아직 지원하지 않는다 — PG 세션 문장(SET LOCAL search_path 등)에 들어가기 전에
-   * 422 로 거부하고 PG 쿼리 실행기를 부르지 않는다.
-   */
-  @Test
-  void mysql_executeQuery_isRejectedBeforeAnyPgStatement() {
+  /** MySQL 시험 조립 — PG 쿼리 실행기·Tibero 서비스는 부르면 실패하는 대역이고, MySQL 서비스만 대역으로 응답한다. */
+  private record MysqlSetup(
+      DataTableQueryService service,
+      DSLContext pg,
+      DbExecutorClient dbExecutorClient,
+      MysqlQueryService mysql) {}
+
+  private static MysqlSetup mysqlSetup() {
     PipelineDataSchema schema = mock(PipelineDataSchema.class);
     DbExecutorClient db = mock(DbExecutorClient.class);
     DSLContext pg = mock(DSLContext.class);
-    DataStoreResolver resolver = mock(DataStoreResolver.class);
-    when(resolver.currentBackend()).thenReturn(DataStoreBackend.MYSQL);
-    DataTableQueryService service =
-        new DataTableQueryService(pg, new TiberoQueryService(schema, db), resolver);
+    MysqlQueryService mysql = mock(MysqlQueryService.class);
+    when(mysql.isMysql()).thenReturn(true);
+    return new MysqlSetup(
+        new DataTableQueryService(pg, new TiberoQueryService(schema, db), mysql), pg, db, mysql);
+  }
 
-    assertThatThrownBy(() -> service.executeQuery(NormalizedSql.of("SELECT 1"), 100))
-        .isInstanceOf(DataStoreFeatureUnsupportedException.class)
-        .hasMessage("MySQL 저장소의 SQL 실행은 아직 지원하지 않습니다");
-    verifyNoInteractions(pg, db);
+  /**
+   * MySQL 테넌트(WD-1513): SELECT 는 MySQL 서비스로만 실행하고 PG 세션 문장(SET LOCAL search_path 등)·Tibero 실행기는 하나도
+   * 부르지 않는다. 결과에서는 PG·Tibero 경로와 같이 시스템 컬럼이 빠진다.
+   */
+  @Test
+  void mysql_select_runsOnMysqlService_filtersSystemColumns_andRunsNoPgStatement() {
+    MysqlSetup m = mysqlSetup();
+    String sql = "SELECT * FROM GENIA_T5.orders";
+    Map<String, Object> row1 = new java.util.LinkedHashMap<>();
+    row1.put("id", 1);
+    row1.put("region", "서울");
+    row1.put("import_id", 7);
+    row1.put("created_at", "2026-10-23 00:00:00");
+    row1.put("_updated_at", "2026-10-23 00:00:00");
+    when(m.mysql().run(sql, 100))
+        .thenReturn(
+            new ExternalQueryOutcome(
+                List.of("id", "region", "import_id", "created_at", "_updated_at"),
+                List.of(row1),
+                false,
+                3L,
+                null));
+
+    SqlQueryResponse r = m.service().executeQuery(NormalizedSql.of(sql), 100);
+
+    assertThat(r.error()).isNull();
+    assertThat(r.queryType()).isEqualTo("SELECT");
+    assertThat(r.columns()).containsExactly("region");
+    assertThat(r.rows()).hasSize(1);
+    assertThat(r.rows().get(0)).containsOnlyKeys("region").containsEntry("region", "서울");
+    assertThat(r.affectedRows()).isEqualTo(1);
+    verifyNoInteractions(m.pg(), m.dbExecutorClient());
+  }
+
+  /** MySQL 실행 실패(검증 거부·연결 실패 등)는 PG·Tibero 경로와 같이 200 + error 로 돌려준다. */
+  @Test
+  void mysql_failure_isReturnedAsErrorField() {
+    MysqlSetup m = mysqlSetup();
+    String sql = "SELECT * FROM GENIA_T5.orders";
+    when(m.mysql().run(sql, 100))
+        .thenReturn(
+            new ExternalQueryOutcome(
+                List.of(), List.of(), false, 0L, "MySQL 저장소에 연결하지 못했습니다."));
+
+    SqlQueryResponse r = m.service().executeQuery(NormalizedSql.of(sql), 100);
+
+    assertThat(r.error()).isEqualTo("MySQL 저장소에 연결하지 못했습니다.");
+    assertThat(r.rows()).isEmpty();
+    verifyNoInteractions(m.pg(), m.dbExecutorClient());
+  }
+
+  /** 데이터 변경 SQL 은 MySQL 서비스를 부르지 않고 데이터셋 화면 전용 문구로 거부한다(행 편집·가져오기로 안내). */
+  @Test
+  void mysql_dml_isRejectedWithDatasetScreenMessage() {
+    MysqlSetup m = mysqlSetup();
+    for (String sql :
+        List.of(
+            "DELETE FROM GENIA_T5.orders",
+            "UPDATE GENIA_T5.orders SET region = 'x'",
+            "INSERT INTO GENIA_T5.orders (region) VALUES ('x')")) {
+      assertThatThrownBy(() -> m.service().executeQuery(NormalizedSql.of(sql), 100))
+          .as(sql)
+          .isInstanceOf(SqlQueryException.class)
+          .hasMessage("MySQL 저장소에서는 SQL 로 데이터를 바꿀 수 없습니다. 행 편집이나 가져오기를 써 주세요.");
+    }
+    verify(m.mysql(), never()).run(anyString(), anyInt());
+    verifyNoInteractions(m.pg(), m.dbExecutorClient());
   }
 
   // =========================================================================

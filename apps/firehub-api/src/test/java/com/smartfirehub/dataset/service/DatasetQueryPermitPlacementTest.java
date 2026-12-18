@@ -102,6 +102,7 @@ class DatasetQueryPermitPlacementTest {
     QueryHistoryRepository history = mock(QueryHistoryRepository.class);
     PipelineDataSchema schema = mock(PipelineDataSchema.class);
     when(schema.isTibero()).thenReturn(false);
+    when(schema.isExternalStore()).thenReturn(false);
     DatasetDataService service =
         new DatasetDataService(
             datasets,

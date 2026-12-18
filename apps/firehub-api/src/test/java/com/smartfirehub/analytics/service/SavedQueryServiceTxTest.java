@@ -42,6 +42,13 @@ class SavedQueryServiceTxTest extends IntegrationTestBase {
   private record Setup(SavedQueryService service, List<Boolean> readTx, List<Boolean> execTx) {}
 
   private Setup setup(boolean tibero) {
+    PipelineDataSchema schema = mock(PipelineDataSchema.class);
+    when(schema.isTibero()).thenReturn(tibero);
+    when(schema.isExternalStore()).thenReturn(tibero);
+    return setup(schema);
+  }
+
+  private Setup setup(PipelineDataSchema schema) {
     List<Boolean> readTx = new ArrayList<>();
     List<Boolean> execTx = new ArrayList<>();
     SavedQueryRepository repo = mock(SavedQueryRepository.class);
@@ -80,8 +87,6 @@ class SavedQueryServiceTxTest extends IntegrationTestBase {
             });
     QueryResultExportService export = mock(QueryResultExportService.class);
     when(export.attachRun(any(), anyString(), anyInt(), any())).thenReturn(result);
-    PipelineDataSchema schema = mock(PipelineDataSchema.class);
-    when(schema.isTibero()).thenReturn(tibero);
     SavedQueryService service =
         new SavedQueryService(
             repo,
@@ -103,6 +108,17 @@ class SavedQueryServiceTxTest extends IntegrationTestBase {
   @Test
   void tibero_executesOutsideTx_readsInsideTx() {
     Setup s = setup(true);
+
+    s.service().executeById(1L, 100, true, 7L);
+
+    assertThat(s.readTx()).containsExactly(true);
+    assertThat(s.execTx()).containsExactly(false);
+  }
+
+  /** MySQL(WD-1513): 저장 쿼리 조회는 트랜잭션 안, 실행은 트랜잭션 밖 — Tibero 와 같다. */
+  @Test
+  void mysql_executesOutsideTx_readsInsideTx() {
+    Setup s = setup(AnalyticsServiceFixtures.mysqlSchema());
 
     s.service().executeById(1L, 100, true, 7L);
 

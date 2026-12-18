@@ -3,7 +3,6 @@ package com.smartfirehub.securitylevel.access;
 import com.smartfirehub.dataset.exception.DatasetNotFoundException;
 import com.smartfirehub.global.exception.CodedApiException;
 import com.smartfirehub.global.security.PermissionInterceptor;
-import com.smartfirehub.global.tenant.DataSchema;
 import com.smartfirehub.global.util.SqlValidationUtils;
 import com.smartfirehub.pipeline.exception.UnsafeSqlException;
 import com.smartfirehub.pipeline.service.PipelineDataSchema;
@@ -55,8 +54,9 @@ public class DatasetAccessGuard {
 
   /**
    * 테넌트 백엔드별 데이터 스키마·검증기(WD-77, 스펙 §5.0·§5.4). Tibero 테넌트의 SQL(파이프라인 SQL, 그리고 WD-76 부터 db-executor
-   * 로 실행되는 대화형·분석·지표 SQL)은 이 빈이 주는 스키마({@code GENIA_T{id}})·Tibero 식별자 접기로 판정한다 — PG 테넌트는 이 빈을 거치지
-   * 않고 기존 PG 경로 그대로다.
+   * 로 실행되는 대화형·분석·지표 SQL)은 이 빈이 주는 스키마({@code GENIA_T{id}})·Tibero 식별자 접기로 판정한다. MySQL 테넌트의 대화형
+   * SQL(WD-1513)은 이 빈의 {@code queryValidator}·{@code queryDataSchema}(테넌트 database)로 판정한다 — PG 테넌트는
+   * 이 빈을 거치지 않고 기존 PG 경로 그대로다.
    */
   private final PipelineDataSchema pipelineDataSchema;
 
@@ -691,12 +691,22 @@ public class DatasetAccessGuard {
     // 호출자가 새로 생기면 이 판정은 안전하지 않다(PG 어휘 검사를 건너뛴 판정으로 PG 에서 실행된다).
     // PG 테넌트는 모드와 무관하게 PG 규칙 그대로다.
     boolean tibero = pipelineDataSchema.isTibero();
+    // MySQL 테넌트(WD-1513)의 대화형 SQL(INTERACTIVE·INTERACTIVE_SAVE, 열람 전용 판정 포함)은
+    // api 가 테넌트 RO 연결로 MySQL 에서 실행한다(MysqlQueryService) — 그래서 MySQL 어휘 규칙·
+    // MySQL 검증기·테넌트 database(GENIA_T{id})로 판정한다. 파이프라인 모드는 이번 범위 밖
+    // (WD-1515·1516)이라 실행 경로가 바뀌기 전까지 예전 PG 규칙 그대로 둔다 — 여기서만 MySQL 로
+    // 보면 판정과 실행이 갈린다.
+    boolean mysql = pipelineDataSchema.isMysql() && mode.interactiveRules();
     Set<String> readNames = new LinkedHashSet<>();
     Set<String> writeNames = new LinkedHashSet<>();
     // 어휘 검사: 받은 문자열 그대로 먼저 거부한다(위 Javadoc). PG 는 PG·JSqlParser 어휘가 갈리는 표기, Tibero 는 Tibero 어휘 규칙(대체
     // 따옴표·닫히지 않은 리터럴·JSqlParser 전용 표기 — SqlValidator#requireTiberoLexicallyUnambiguous)이다.
+    // MySQL 은 MySQL 어휘 규칙(큰따옴표·# 주석·버전 주석 등 —
+    // MysqlSqlGuard#requireLexicallyUnambiguous)이고, 거부는 Tibero 와 같은 400 경로다.
     if (tibero) {
       SqlValidator.requireTiberoLexicallyUnambiguous(sql);
+    } else if (mysql) {
+      SqlValidator.requireMysqlLexicallyUnambiguous(sql);
     } else {
       PgLexicalAmbiguityCheck.requireUnambiguous(sql);
     }
@@ -711,6 +721,10 @@ public class DatasetAccessGuard {
     SqlValidator.ReferencedTables refs;
     if (tibero) {
       refs = tiberoValidator.referencedTables(exact);
+    } else if (mysql) {
+      // MySQL 은 실행 경로(MysqlQueryService)가 validate 하는 것과 같은 테넌트 MySQL 검증기 —
+      // 백틱만 벗기고 대소문자는 그대로 둔다.
+      refs = pipelineDataSchema.queryValidator().referencedTables(exact);
     } else if (mode.interactiveRules()) {
       refs = sqlParser.referencedTables(exact);
     } else {
@@ -723,7 +737,9 @@ public class DatasetAccessGuard {
     if (tibero && !viewOnly && mode.interactiveRules()) {
       tiberoValidator.requireQualifiedTables(exact);
     }
-    String dataSchema = tibero ? pipelineDataSchema.current() : DataSchema.current();
+    // MySQL 은 테넌트 database 이름(GENIA_T{id}) — pipelineDataSchema.current() 는 파이프라인용이라
+    // MySQL 에서도 PG 스키마다. current() 는 Tibero 면 GENIA_T{id}, 그 밖은 PG 스키마라 나머지는 한 갈래다.
+    String dataSchema = mysql ? pipelineDataSchema.queryDataSchema() : pipelineDataSchema.current();
 
     // 1) 스키마 검사 + 이름 수집. 다른 스키마 참조는 매핑을 볼 것도 없이 거부.
     for (SqlValidator.TableName t : refs.reads()) {
@@ -802,6 +818,10 @@ public class DatasetAccessGuard {
    *       판정에서 빼고(데이터셋이 아니다 — {@code dual} 데이터셋 이름은 {@code TiberoNames.validateUserName} 이 막는다), 쓰기
    *       대상이면 정당한 용도가 없어 거부한다. 한정된 {@code genia_t5.dual} 은 일반 테이블처럼 판정한다. 대화형(INTERACTIVE, WD-76)의
    *       미한정 이름은 judgeSql 이 먼저 400 으로 막고, 여기서는 백스톱으로 거부한다 — 읽기 전용 계정 세션에서 실행돼 테넌트 스키마로 해석되지 않는다.
+   *   <li>MySQL 이름(WD-1513, 대화형 모드): {@code tibero=false} 인 PG 갈래를 그대로 탄다 — 검증기가 백틱만 벗기고 대소문자를 두므로
+   *       스키마는 테넌트 database({@code GENIA_T{id}})와 바이트 비교({@code `genia_t1`} 은 다른 database), 테이블은
+   *       메타데이터 이름 그대로 매핑한다(대문자 {@code ORDERS} 는 우리 테이블이 아니어서 매핑 없음으로 거부). 미한정 이름은 RO 연결의 기본
+   *       database(테넌트 database)로 해석되므로 Tibero 처럼 막지 않고 그 이름으로 판정한다. DUAL 예외도 없다.
    *   <li>PIPELINE_SAVE 의 step_ref 더미는 건너뛴다.
    * </ul>
    *

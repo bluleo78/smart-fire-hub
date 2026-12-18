@@ -3,7 +3,7 @@ import { descriptionParam } from './shared-schemas.js';
 import type { FireHubApiClient } from '../api-client.js';
 import type { RowSearchBody } from '../api-client/dataset-api.js';
 import type { SafeToolFn, JsonResultFn } from '../firehub-mcp-server.js';
-import { DEFAULT_DB_DIALECT, type DbDialect } from '../../agent/db-dialect.js';
+import { DEFAULT_DB_DIALECT, resolveRowSearch, type DbDialect } from '../../agent/db-dialect.js';
 import { formatKst } from './kst-time.js';
 
 /** 테이블·컬럼 이름 규칙의 공통 앞부분(방언과 무관한 패턴). 뒤에 방언별 길이 상한이 붙는다. */
@@ -26,17 +26,19 @@ export function registerDatasetTools(
   // WD-79: 테넌트 저장소 방언 — Tibero 일 때만 도구 설명을 Tibero 용으로 바꾼다(PG 는 기존 설명 그대로).
   dialect: DbDialect = DEFAULT_DB_DIALECT,
   // WD-744: 행 검색 가능 여부 — 꺼져 있으면 get_dataset 이 searchIndex 를 조회하지 않는다. 기본값은 방언 기준(후방호환).
-  rowSearch: boolean = dialect !== 'TIBERO',
+  rowSearch: boolean = resolveRowSearch(dialect, undefined),
 ) {
   const isTibero = dialect === 'TIBERO';
+  const isMysql = dialect === 'MYSQL';
   // WD-79: 방언별 설명은 공통 앞부분 + 방언별 뒷부분으로 만든다 — PG 결과 문자열은 예전과 바이트 단위로 같다(PG 도구 설명 픽스처).
   // 이름 규칙의 길이 상한만 다르다: PG 는 63바이트 식별자(테이블은 서버 상한 56자), Tibero 는 30자 + 예약어 불가.
   const nameLimitSuffix = (pgLimit: string) => (isTibero ? '30자, Tibero 예약어 불가)' : `${pgLimit})`);
   const tableNameDescription = `테이블 이름 ${NAME_PATTERN_PREFIX}${nameLimitSuffix('56자')}`;
   const columnNameDescription = `컬럼 이름 ${NAME_PATTERN_PREFIX}${nameLimitSuffix('63자')}`;
-  // Tibero 저장소는 GEOMETRY 타입이 없다(웹도 같은 이유로 숨긴다) — 열거값과 SRID 권장 문구를 함께 뺀다.
-  const addColumnTypes = isTibero ? TIBERO_COLUMN_TYPES : PG_COLUMN_TYPES;
-  const addColumnDescription = isTibero
+  // Tibero·MySQL 저장소는 GEOMETRY 타입이 없다(웹도 같은 이유로 숨긴다) — 열거값과 SRID 권장 문구를 함께 뺀다(WD-1513).
+  const noGeometry = isTibero || isMysql;
+  const addColumnTypes = noGeometry ? TIBERO_COLUMN_TYPES : PG_COLUMN_TYPES;
+  const addColumnDescription = noGeometry
     ? ADD_COLUMN_DESCRIPTION
     : `${ADD_COLUMN_DESCRIPTION} GEOMETRY 컬럼의 경우 SRID 4326을 권장합니다.`;
   return [
@@ -164,7 +166,9 @@ export function registerDatasetTools(
       'create_dataset',
       isTibero
         ? '새 데이터셋을 생성합니다. 데이터셋 생성 시 테넌트 저장소(Tibero)의 스키마 genia_t{id} 에 실제 테이블이 생성됩니다.'
-        : '새 데이터셋을 생성합니다. 데이터셋 생성 시 data 스키마에 실제 PostgreSQL 테이블이 생성됩니다.',
+        : isMysql
+          ? '새 데이터셋을 생성합니다. 데이터셋 생성 시 테넌트 저장소(MySQL)의 데이터베이스 GENIA_T{id} 에 실제 테이블이 생성됩니다.'
+          : '새 데이터셋을 생성합니다. 데이터셋 생성 시 data 스키마에 실제 PostgreSQL 테이블이 생성됩니다.',
       {
         name: z.string().describe('데이터셋 이름'),
         // WD-95: 서버 상한(56자)을 넘으면 400 — PostgreSQL 이 63바이트에서 이름을 잘라 기존 테이블과 겹치는 것을 막는 상한이다.

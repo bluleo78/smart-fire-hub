@@ -7,20 +7,26 @@ export function registerDataTools(
   apiClient: FireHubApiClient,
   safeTool: SafeToolFn,
   jsonResult: JsonResultFn,
-  // WD-79: 테넌트 저장소 방언 — Tibero 일 때만 도구 설명을 Tibero 용으로 바꾼다(PG 는 기존 설명 그대로).
+  // WD-79·WD-1513: 테넌트 저장소 방언 — Tibero·MySQL 일 때만 도구 설명을 그 방언 용으로 바꾼다(PG 는 기존 설명 그대로).
   dialect: DbDialect = DEFAULT_DB_DIALECT,
 ) {
   const isTibero = dialect === 'TIBERO';
+  const isMysql = dialect === 'MYSQL';
   return [
     safeTool(
       'execute_sql_query',
-      '데이터셋 테이블에 SQL 쿼리를 실행합니다. SELECT, INSERT, UPDATE, DELETE를 지원합니다. 테이블명은 데이터셋의 tableName을 사용하세요 (get_dataset으로 확인).',
+      // WD-1513: MySQL 저장소는 SQL 로 데이터를 바꿀 수 없다(api 가 거절) — 조회 전용이라고 알리고 쓰기는 행 도구·가져오기로 안내한다.
+      isMysql
+        ? '데이터셋 테이블에 SQL 조회 쿼리를 실행합니다. MySQL 저장소에서는 SELECT(WITH 포함)만 실행되며 INSERT·UPDATE·DELETE 는 거절됩니다. 데이터를 바꾸려면 add_row·add_rows·update_row·delete_rows·replace_dataset_data·truncate_dataset 또는 start_import 를 사용하세요. 테이블명은 데이터셋의 tableName을 사용하세요 (get_dataset으로 확인).'
+        : '데이터셋 테이블에 SQL 쿼리를 실행합니다. SELECT, INSERT, UPDATE, DELETE를 지원합니다. 테이블명은 데이터셋의 tableName을 사용하세요 (get_dataset으로 확인).',
       {
         datasetId: z.number().describe('대상 데이터셋 ID'),
         sql: z.string().describe(
           isTibero
             ? '실행할 SQL 쿼리. 테이블명은 get_data_schema 가 돌려준 schema 로 genia_t{id}.{tableName} 형식으로 사용'
-            : '실행할 SQL 쿼리. 테이블명은 data."{tableName}" 형식으로 사용',
+            : isMysql
+              ? '실행할 SQL 쿼리 (MySQL). 테이블·컬럼명은 get_data_schema 가 돌려준 이름을 백틱으로 감싸 사용 (예: `tableName`), 행 제한은 LIMIT n'
+              : '실행할 SQL 쿼리. 테이블명은 data."{tableName}" 형식으로 사용',
         ),
         maxRows: z
           .number()

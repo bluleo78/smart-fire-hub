@@ -4,6 +4,7 @@ import static com.smartfirehub.analytics.service.AnalyticsServiceFixtures.RESULT
 import static com.smartfirehub.analytics.service.AnalyticsServiceFixtures.USER;
 import static com.smartfirehub.analytics.service.AnalyticsServiceFixtures.chartFixture;
 import static com.smartfirehub.analytics.service.AnalyticsServiceFixtures.dashFixture;
+import static com.smartfirehub.analytics.service.AnalyticsServiceFixtures.mysqlSchema;
 import static com.smartfirehub.analytics.service.AnalyticsServiceFixtures.schema;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -86,6 +87,28 @@ class ChartDashboardTxTest extends IntegrationTestBase {
     assertThat(r.gateTx()).isEmpty();
   }
 
+  /** MySQL(WD-1513): Tibero 와 같이 차트 실행은 readOnly 트랜잭션 밖이고 허가를 얻지 않는다. */
+  @Test
+  void chart_mysql_executesOutsideTx_noPermit() {
+    Recorded r = new Recorded();
+
+    ChartDataResponse res =
+        chartFixture(
+                TransactionTemplateConfig.readOnly(transactionManager),
+                mysqlSchema(),
+                r.gate(),
+                false,
+                record(r.readTx(), r.readOnly()),
+                record(r.execTx(), r.execReadOnly()))
+            .service()
+            .getChartData(1L, USER);
+
+    assertThat(res.queryResult()).isEqualTo(RESULT);
+    assertThat(r.readTx()).containsExactly(true, true);
+    assertThat(r.execTx()).containsExactly(false);
+    assertThat(r.gateTx()).isEmpty();
+  }
+
   /** PG: 조회는 readOnly 트랜잭션 안, 허가는 트랜잭션 밖, 실행은 허가 뒤 연 readOnly 트랜잭션 안(WD-625). */
   @Test
   void chart_pg_permitOutsideTx_executesInsideReadOnlyTx() {
@@ -125,6 +148,28 @@ class ChartDashboardTxTest extends IntegrationTestBase {
     assertThat(r.gateTx()).isEmpty();
     assertThat(r.readTx()).isNotEmpty().containsOnly(true);
     assertThat(r.readOnly()).containsOnly(true);
+  }
+
+  /** MySQL(WD-1513): 대시보드 위젯 실행도 모두 트랜잭션 밖이고 허가가 없다. */
+  @Test
+  void dashboard_mysql_twoWidgets_allExecutionsOutsideTx_noPermit() {
+    Recorded r = new Recorded();
+
+    DashboardDataResponse res =
+        dashFixture(
+                TransactionTemplateConfig.readOnly(transactionManager),
+                mysqlSchema(),
+                r.gate(),
+                Set.of(),
+                record(r.readTx(), r.readOnly()),
+                record(r.execTx(), r.execReadOnly()))
+            .service()
+            .getDashboardData(1L, USER);
+
+    assertThat(res.widgetData()).hasSize(2);
+    assertThat(r.execTx()).containsExactly(false, false);
+    assertThat(r.gateTx()).isEmpty();
+    assertThat(r.readTx()).isNotEmpty().containsOnly(true);
   }
 
   /** Tibero: 거부된 저장 쿼리의 위젯만 denied 이고 다른 위젯은 결과를 가진다(기존 계약). */

@@ -75,6 +75,17 @@ final class AnalyticsServiceFixtures {
   static PipelineDataSchema schema(boolean tibero) {
     PipelineDataSchema schema = mock(PipelineDataSchema.class);
     when(schema.isTibero()).thenReturn(tibero);
+    // 사용자 질의 호출처는 isExternalStore() 로 갈라진다(WD-1513) — Tibero 는 외부 저장소다.
+    when(schema.isExternalStore()).thenReturn(tibero);
+    return schema;
+  }
+
+  /** MySQL 테넌트 저장소 판정 mock(WD-1513) — isTibero() 는 false 지만 외부 저장소다. */
+  static PipelineDataSchema mysqlSchema() {
+    PipelineDataSchema schema = mock(PipelineDataSchema.class);
+    when(schema.isTibero()).thenReturn(false);
+    when(schema.isMysql()).thenReturn(true);
+    when(schema.isExternalStore()).thenReturn(true);
     return schema;
   }
 

@@ -203,7 +203,7 @@ public class DashboardService {
   public SystemHealthResponse getSystemHealth() {
     // 권한은 요청 스레드의 인증 주체에서 읽는다 — 구간을 나누기 전에 한 번만(WD-272)
     boolean includePipelines = currentUserCanReadPipelines();
-    return StoreTransactions.loadThenExecute(
+    return StoreTransactions.loadThenExecuteOnExternalStore(
         pipelineDataSchema,
         readOnlyTx,
         readOnlyTx,
@@ -225,7 +225,7 @@ public class DashboardService {
    * @param includePipelines false 면 파이프라인 건강도를 모두 0 으로 둔다 — 파이프라인 조회 권한이 없는 조회자(WD-272)
    */
   private SystemHealthResponse getSystemHealth(Clearance viewer, boolean includePipelines) {
-    return StoreTransactions.loadThenExecute(
+    return StoreTransactions.loadThenExecuteOnExternalStore(
         pipelineDataSchema,
         readOnlyTx,
         readOnlyTx,

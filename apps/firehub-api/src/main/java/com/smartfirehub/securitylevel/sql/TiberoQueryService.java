@@ -7,12 +7,10 @@ import com.smartfirehub.pipeline.service.PipelineDataSchema;
 import com.smartfirehub.pipeline.service.PipelineSqlErrorMessages;
 import com.smartfirehub.pipeline.service.executor.DbExecutorClient;
 import com.smartfirehub.pipeline.service.executor.DbExecutorClient.QueryResult;
-import com.smartfirehub.pipeline.service.executor.ExecutorClient;
 import com.smartfirehub.pipeline.service.executor.ExecutorClient.DbError;
 import com.smartfirehub.pipeline.service.executor.ExecutorResponseTooLargeException;
 import com.smartfirehub.pipeline.service.validator.SqlValidator.StatementKind;
 import java.util.List;
-import java.util.Map;
 import org.springframework.stereotype.Service;
 
 /**
@@ -40,34 +38,6 @@ public class TiberoQueryService {
     this.dbExecutorClient = dbExecutorClient;
   }
 
-  /**
-   * 실행 결과. {@code error != null} 이면 실패이며 나머지 값은 비어 있다.
-   *
-   * @param truncated 결과가 {@code maxRows} 행을 넘어 잘렸는지(실행기가 상한+1 행으로 판정, WD-454)
-   * @param executionTimeMs 실행기 호출에 걸린 시간(검증 실패면 0)
-   */
-  public record Outcome(
-      List<String> columns,
-      List<Map<String, Object>> rows,
-      boolean truncated,
-      long executionTimeMs,
-      String error) {
-
-    /** 폴러가 쓰는 결과 모양({@code QueryExecuteResult})으로 바꾼다 — 성공 여부는 {@code error == null}, 변경 행 수는 0. */
-    public ExecutorClient.QueryExecuteResult toQueryExecuteResult() {
-      return new ExecutorClient.QueryExecuteResult(
-          error == null,
-          "SELECT",
-          columns,
-          rows,
-          rows.size(),
-          0,
-          executionTimeMs,
-          truncated,
-          error);
-    }
-  }
-
   /** 현재 테넌트의 데이터 스키마 이름(Tibero 는 대문자 {@code GENIA_T{id}}). 스키마 정보 응답의 {@code schema} 를 만들 때 쓴다. */
   public String schemaName() {
     return pipelineDataSchema.current();
@@ -83,7 +53,7 @@ public class TiberoQueryService {
    *
    * @param maxRows 가져올 행 상한
    */
-  public Outcome run(String sql, int maxRows) {
+  public ExternalQueryOutcome run(String sql, int maxRows) {
     StatementKind kind;
     try {
       kind = pipelineDataSchema.validator().validate(sql);
@@ -112,7 +82,8 @@ public class TiberoQueryService {
     }
     long elapsed = elapsedMs(start);
     if (result.success()) {
-      return new Outcome(result.columns(), result.rows(), result.truncated(), elapsed, null);
+      return new ExternalQueryOutcome(
+          result.columns(), result.rows(), result.truncated(), elapsed, null);
     }
     return failure(errorMessage(result), elapsed);
   }
@@ -131,7 +102,7 @@ public class TiberoQueryService {
     return (System.nanoTime() - startNanos) / 1_000_000;
   }
 
-  private static Outcome failure(String message, long elapsedMs) {
-    return new Outcome(List.of(), List.of(), false, elapsedMs, message);
+  private static ExternalQueryOutcome failure(String message, long elapsedMs) {
+    return new ExternalQueryOutcome(List.of(), List.of(), false, elapsedMs, message);
   }
 }

@@ -15,8 +15,9 @@ import java.util.stream.Stream;
  *
  * <p>DB 접속 없이 비밀번호·프로비저닝 SQL·DBA 실행용 스크립트만 만드는 순수 객체다. 계정 이름은 Tibero 와 같은 {@code
  * GENIA_T{id}[_ROLE]} 이고(MySQL 사용자명 32자 안에 든다), 소유 계정과 같은 이름의 database 를 만들어 데이터 스키마로 쓴다. 호스트 범위는
- * {@code '%'}. RO·슬롯은 계정만 만들고 테이블 권한은 이후 소유 계정이 개별로 부여한다(Tibero 와 같은 정책). 식별자는 백틱, 문자열은 작은따옴표로
- * 인용한다.
+ * {@code '%'}. RO 는 계정을 만든 뒤 테넌트 database 전체에 {@code SELECT} 만 준다(WD-1513 — 테이블 단위로 주면 REPLACE 교체의
+ * {@code CREATE TABLE LIKE}·{@code RENAME} 로 만들어진 새 테이블에서 권한이 빠진다). 슬롯은 계정만 만들고 테이블 권한은 이후 소유 계정이
+ * 개별로 부여한다(WD-1516). 식별자는 백틱, 문자열은 작은따옴표로 인용한다.
  */
 public final class MysqlAccountPlan implements ExternalAccountPlan {
 
@@ -139,7 +140,11 @@ public final class MysqlAccountPlan implements ExternalAccountPlan {
   }
 
   /**
-   * 실행 순서대로의 프로비저닝 단계: 소유 계정(database 생성 → 계정 생성 → 권한), 이어서 RO 와 슬롯(계정 생성만).
+   * 실행 순서대로의 프로비저닝 단계: 소유 계정(database 생성 → 계정 생성 → 권한), 이어서 RO(계정 생성 → database 수준 SELECT)와 슬롯(계정
+   * 생성만).
+   *
+   * <p>RO 의 {@code GRANT} 는 계정 생성 뒤에 둔다 — MySQL 8 은 없는 계정에 권한을 줄 수 없다. 이 단계의 SQL 은 {@link
+   * #readOnlyGrantSql} 과 같은 근원이라 이미 프로비저닝된 테넌트에 첫 사용 때 채우는 GRANT 와 어긋나지 않는다.
    *
    * <p>소유 계정의 보상 대상 표시({@code createdUsername})는 database 를 만드는 첫 단계에 둔다. 그래야 이후 {@code CREATE
    * USER} 가 서버에 거절돼도 방금 만든 database 가 보상 DROP 대상에 남아 고아로 남지 않는다. 계정 생성 단계에는 표시하지 않아 같은 계정이 두 번 지워지지
@@ -166,9 +171,23 @@ public final class MysqlAccountPlan implements ExternalAccountPlan {
                 null));
       } else {
         steps.add(new ProvisioningStep(u + " 계정 생성", createUser, u));
+        if (a.role() == DataStoreAccountRole.RO) {
+          // 보상 표시는 계정 생성 단계에만 둔다 — 같은 계정이 두 번 지워지지 않게.
+          steps.add(
+              new ProvisioningStep(u + " 읽기 SELECT 부여", readOnlyGrantSql(schemaName(), u), null));
+        }
       }
     }
     return steps;
+  }
+
+  /**
+   * RO 계정에 테넌트 database 전체의 {@code SELECT} 만 주는 문장. 프로비저닝 계획과 첫 사용 때의 멱등 보충 부여({@code
+   * ExternalStoreConnections#withReadOnlyQuery})가 같은 문장을 쓴다. 두 입력은 {@link #of} 가 검증한 이름과 데이터 스키마
+   * 이름이다.
+   */
+  public static String readOnlyGrantSql(String schema, String roUsername) {
+    return "GRANT SELECT ON " + id(schema) + ".* TO " + id(roUsername) + "@'%'";
   }
 
   /**

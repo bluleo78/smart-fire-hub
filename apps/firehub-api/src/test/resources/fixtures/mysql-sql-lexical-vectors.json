@@ -1,0 +1,475 @@
+{
+  "_설명": [
+    "MySQL 어휘·가드·검증기 시험 벡터(WD-1513). MysqlSqlGuardTest·SqlValidatorMysqlTest(단위)와 MysqlSqlLexerVectorsIntegrationTest(MySQL 컨테이너)가 이 파일 하나를 읽는다.",
+    "전제 세션 모드: sql_mode = STRICT_ALL_TABLES,ONLY_FULL_GROUP_BY,NO_ENGINE_SUBSTITUTION (ANSI_QUOTES·NO_BACKSLASH_ESCAPES·PIPES_AS_CONCAT 없음).",
+    "{db} 는 테넌트 database(GENIA_T{id}), {dbLower} 는 그 소문자. 컨테이너 시험은 테넌트 database 에 t(id,name)·Mixed_T(id) 를 만든다.",
+    "expect=accept: 가드·검증기 통과, 컨테이너 RO 연결에서 실행 성공. values 가 있으면 첫 행 값(문자열)이 같아야 한다 — 렉서가 자른 리터럴 경계와 MySQL 해석이 같다는 증거.",
+    "expect=reject: layer=guard 면 MysqlSqlGuard.requireAllowedStatement 가 거부, layer=validator 면 가드는 통과하고 SqlValidator.forMysqlSchema 가 거부. 둘 다 검증기에서는 UnsafeSqlException."
+  ],
+  "vectors": [
+    {
+      "sql": "SELECT * FROM `{db}`.`t`",
+      "expect": "accept",
+      "note": "백틱 한정 테넌트 database"
+    },
+    {
+      "sql": "SELECT id, name FROM {db}.t",
+      "expect": "accept",
+      "note": "따옴표 없는 한정 이름 — database 이름 대소문자 그대로"
+    },
+    {
+      "sql": "SELECT COUNT(*) AS c FROM t",
+      "expect": "accept",
+      "note": "미한정 이름은 RO 연결의 기본 database(테넌트)로 해석된다",
+      "values": [
+        "0"
+      ]
+    },
+    {
+      "sql": "SELECT COUNT(*) AS c FROM `{db}`.`Mixed_T`",
+      "expect": "accept",
+      "note": "대소문자 섞인 테이블 이름 — 그대로 비교",
+      "values": [
+        "0"
+      ]
+    },
+    {
+      "sql": "SELECT 'a\\'b' AS x",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "작은따옴표 문자열 안의 백슬래시 — MySQL 은 이스케이프, PG 정규화는 리터럴 글자라 경계가 갈린다(fail-closed 거부)"
+    },
+    {
+      "sql": "SELECT 'O\\'Brien' AS x",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "백슬래시로 쓴 따옴표 — 거부. '' 로 쓰도록 안내한다"
+    },
+    {
+      "sql": "SELECT 'it\\'s -- x' AS x",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "백슬래시 뒤 문자열 안의 -- — PG 정규화가 주석으로 지우던 경로. 거부"
+    },
+    {
+      "sql": "SELECT 'O''Brien' AS x",
+      "expect": "accept",
+      "note": "따옴표 두 개 이스케이프 — 권장 표기",
+      "values": [
+        "O'Brien"
+      ]
+    },
+    {
+      "sql": "SELECT 'it''s' AS x",
+      "expect": "accept",
+      "note": "따옴표 두 개 이스케이프",
+      "values": [
+        "it's"
+      ]
+    },
+    {
+      "sql": "SELECT 'a\\\\' AS x, 'b' AS y",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "백슬래시 두 개(리터럴 백슬래시 하나)도 거부 — 문자열 안의 백슬래시는 모두 막는다"
+    },
+    {
+      "sql": "SELECT 'a;b' AS x",
+      "expect": "accept",
+      "note": "문자열 안 세미콜론은 문장 구분이 아니다",
+      "values": [
+        "a;b"
+      ]
+    },
+    {
+      "sql": "SELECT '#x' AS x, '--y' AS y",
+      "expect": "accept",
+      "note": "문자열 안 # 와 -- 는 주석이 아니다",
+      "values": [
+        "#x",
+        "--y"
+      ]
+    },
+    {
+      "sql": "SELECT 1 AS x -- 설명\n, 2 AS y",
+      "expect": "accept",
+      "note": "-- 뒤 공백이면 줄 주석 — 줄바꿈 뒤는 코드(2열)",
+      "values": [
+        "1",
+        "2"
+      ]
+    },
+    {
+      "sql": "SELECT 1 AS x /* ; */, 2 AS y",
+      "expect": "accept",
+      "note": "블록 주석 안 세미콜론",
+      "values": [
+        "1",
+        "2"
+      ]
+    },
+    {
+      "sql": "SELECT ';' AS x;",
+      "expect": "accept",
+      "note": "끝 세미콜론 하나는 허용",
+      "values": [
+        ";"
+      ]
+    },
+    {
+      "sql": "SELECT N'a' AS x, X'41' AS y",
+      "expect": "accept",
+      "note": "MySQL 문자열 접두(N·X) — 판정기도 접두 문자열로 읽는다",
+      "values": [
+        "a",
+        "A"
+      ]
+    },
+    {
+      "sql": "SELECT _utf8mb4'b' AS y",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "문자셋 소개자 — 판정기는 컬럼 _utf8mb4 + 별칭 문자열로 읽어 뜻이 갈린다"
+    },
+    {
+      "sql": "SELECT _binary 'x' FROM t",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "공백 뒤 문자셋 소개자 — MySQL 은 바이너리 문자열, 판정기는 컬럼 + 별칭"
+    },
+    {
+      "sql": "SELECT _utf8mb4 /* c */ 'x'",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "주석 뒤 문자셋 소개자"
+    },
+    {
+      "sql": "SELECT _latin1\n'x'",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "줄바꿈 뒤 문자셋 소개자"
+    },
+    {
+      "sql": "SELECT CONCAT('a', 'b') AS x, IFNULL(NULL, 'c') AS y",
+      "expect": "accept",
+      "note": "허용 함수",
+      "values": [
+        "ab",
+        "c"
+      ]
+    },
+    {
+      "sql": "WITH c AS (SELECT 1 AS n) SELECT n FROM c",
+      "expect": "accept",
+      "note": "CTE 는 테이블이 아니다",
+      "values": [
+        "1"
+      ]
+    },
+    {
+      "sql": "SELECT `t`.`name` FROM `{db}`.`t` WHERE `t`.`name` = 'a''b'",
+      "expect": "accept",
+      "note": "백틱 별칭 한정 컬럼 + '' 이스케이프 문자열"
+    },
+    {
+      "sql": "SELECT * FROM \"t\"",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "큰따옴표는 이 모드에서 문자열 — 식별자로 오해하지 않게 거부"
+    },
+    {
+      "sql": "SELECT 1 #x",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "# 주석"
+    },
+    {
+      "sql": "SELECT /*! SELECT */ 1",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "실행 주석"
+    },
+    {
+      "sql": "SELECT /*+ BKA(t) */ * FROM t",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "힌트 주석"
+    },
+    {
+      "sql": "SELECT 1 --x",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "-- 뒤 공백 없음(MySQL 은 빼기 두 개, 판정기는 주석)"
+    },
+    {
+      "sql": "SELECT 1 /* a *//*! , SLEEP(1) */",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "붙은 주석의 둘째가 실행 주석"
+    },
+    {
+      "sql": "SELECT 1; SELECT 2",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "여러 문장"
+    },
+    {
+      "sql": "SELECT SLEEP(1)",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "위험 함수"
+    },
+    {
+      "sql": "SELECT SLEEP /* c */ (1)",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "위험 함수 — 이름과 괄호 사이 주석"
+    },
+    {
+      "sql": "SELECT `SLEEP`(1)",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "위험 함수 — 백틱"
+    },
+    {
+      "sql": "SELECT BENCHMARK(1000, MD5('a'))",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "위험 함수"
+    },
+    {
+      "sql": "SELECT GET_LOCK('x', 1)",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "잠금 함수"
+    },
+    {
+      "sql": "SELECT LOAD_FILE('/etc/passwd')",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "파일 읽기"
+    },
+    {
+      "sql": "SELECT USER()",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "세션 정보"
+    },
+    {
+      "sql": "SELECT DATABASE()",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "세션 정보"
+    },
+    {
+      "sql": "SELECT CURRENT_USER",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "괄호 없이도 호출되는 세션 함수"
+    },
+    {
+      "sql": "SELECT * FROM t FOR UPDATE",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "행 잠금"
+    },
+    {
+      "sql": "SELECT * FROM t FOR SHARE",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "행 잠금"
+    },
+    {
+      "sql": "SELECT * FROM t LOCK IN SHARE MODE",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "행 잠금"
+    },
+    {
+      "sql": "SELECT * FROM t INTO OUTFILE '/tmp/x'",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "파일 출력"
+    },
+    {
+      "sql": "SELECT * FROM t INTO DUMPFILE '/tmp/x'",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "파일 출력"
+    },
+    {
+      "sql": "SELECT @@version",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "시스템 변수"
+    },
+    {
+      "sql": "SELECT @a := 1",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "사용자 변수"
+    },
+    {
+      "sql": "SELECT 'abc",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "닫히지 않은 따옴표"
+    },
+    {
+      "sql": "SELECT `abc FROM t",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "닫히지 않은 백틱"
+    },
+    {
+      "sql": "SELECT 1 /* abc",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "닫히지 않은 주석"
+    },
+    {
+      "sql": "SELECT `a``b` FROM t",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "백틱 두 개 이스케이프 — 판정기는 식별자 둘로 자른다"
+    },
+    {
+      "sql": "SELECT 4 //* c */ 2 AS x",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "// — 판정기만 줄 주석으로 읽는다"
+    },
+    {
+      "sql": "SELECT 'a\\'', 'b\\''",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "\\'' — 문자열 안의 백슬래시 거부"
+    },
+    {
+      "sql": "SELECT 1 -- c\r, 2",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "홀로 쓰인 \\r — 판정기만 주석을 끝낸다"
+    },
+    {
+      "sql": "SELECT E'x'",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "MySQL 이 모르는 문자열 접두"
+    },
+    {
+      "sql": "SELECT $$x$$",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "$$ — 판정기만 문자열로 읽는다"
+    },
+    {
+      "sql": "SELECT 1 FROM t\u00a0x",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "비ASCII 공백 — MySQL 은 식별자 문자로 읽는다"
+    },
+    {
+      "sql": "REPLACE INTO t (id) VALUES (1)",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "허용하지 않는 첫 키워드"
+    },
+    {
+      "sql": "LOAD DATA INFILE '/tmp/x' INTO TABLE t",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "허용하지 않는 첫 키워드"
+    },
+    {
+      "sql": "CALL p()",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "허용하지 않는 첫 키워드"
+    },
+    {
+      "sql": "SET @a = 1",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "허용하지 않는 첫 키워드"
+    },
+    {
+      "sql": "HANDLER t OPEN",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "허용하지 않는 첫 키워드"
+    },
+    {
+      "sql": "DO 1",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "허용하지 않는 첫 키워드"
+    },
+    {
+      "sql": "TABLE t",
+      "expect": "reject",
+      "layer": "guard",
+      "note": "허용하지 않는 첫 키워드"
+    },
+    {
+      "sql": "SELECT * FROM `mysql`.`user`",
+      "expect": "reject",
+      "layer": "validator",
+      "note": "시스템 database"
+    },
+    {
+      "sql": "SELECT * FROM mysql.user",
+      "expect": "reject",
+      "layer": "validator",
+      "note": "시스템 database"
+    },
+    {
+      "sql": "SELECT * FROM other_db.t",
+      "expect": "reject",
+      "layer": "validator",
+      "note": "다른 database"
+    },
+    {
+      "sql": "SELECT * FROM information_schema.tables",
+      "expect": "reject",
+      "layer": "validator",
+      "note": "information_schema"
+    },
+    {
+      "sql": "SELECT * FROM performance_schema.threads",
+      "expect": "reject",
+      "layer": "validator",
+      "note": "performance_schema"
+    },
+    {
+      "sql": "SELECT * FROM sys.sys_config",
+      "expect": "reject",
+      "layer": "validator",
+      "note": "sys"
+    },
+    {
+      "sql": "SELECT * FROM `{dbLower}`.`t`",
+      "expect": "reject",
+      "layer": "validator",
+      "note": "database 이름 대소문자가 다르면 다른 database"
+    },
+    {
+      "sql": "SELECT * FROM `{db}`.`t`.`x`",
+      "expect": "reject",
+      "layer": "validator",
+      "note": "세 단계 이름"
+    },
+    {
+      "sql": "SELECT other_db.fn(1)",
+      "expect": "reject",
+      "layer": "validator",
+      "note": "database 한정 함수(다른 database 의 저장 함수)"
+    },
+    {
+      "sql": "SELECT SOME_UNKNOWN_FN(1)",
+      "expect": "reject",
+      "layer": "validator",
+      "note": "허용목록 밖 함수"
+    }
+  ]
+}

@@ -229,6 +229,98 @@ class ExternalStoreConnectionsTest {
     verify(c).close();
   }
 
+  /**
+   * 열린 묶인 트랜잭션 목록(WD-1513 Task 8 수정 1) — 묶을 때 그 시각으로 들어가고 커밋·롤백으로 끝나면 빠진다. 자동 커밋 쓰기는 호출 안에서 끝나므로
+   * 들어가지 않는다.
+   */
+  @Test
+  void openBoundStart_trackedWhileBound_clearedOnCommitAndRollback() throws Exception {
+    ready(1);
+    Connection c1 = mock(Connection.class);
+    Connection c2 = mock(Connection.class);
+    Connection c3 = mock(Connection.class);
+    pool(1, c1, c2, c3);
+
+    connections.withDml(1, x -> 1); // 트랜잭션 없음 — 자동 커밋
+    assertThat(connections.oldestOpenBoundStart(1)).isEmpty();
+
+    java.time.Instant before = java.time.Instant.now();
+    beginTransaction();
+    connections.withDml(1, x -> 1);
+    java.time.Instant after = java.time.Instant.now();
+    assertThat(connections.oldestOpenBoundStart(1))
+        .hasValueSatisfying(t -> assertThat(t).isBetween(before, after));
+    assertThat(connections.oldestOpenBoundStart(2)).isEmpty();
+    TransactionSynchronization sync = syncs().get(0);
+    sync.beforeCommit(false);
+    sync.afterCompletion(TransactionSynchronization.STATUS_COMMITTED);
+    assertThat(connections.oldestOpenBoundStart(1)).isEmpty();
+    TransactionSynchronizationManager.clearSynchronization();
+
+    beginTransaction();
+    connections.withDml(1, x -> 1);
+    assertThat(connections.oldestOpenBoundStart(1)).isPresent();
+    syncs().get(0).afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK);
+    assertThat(connections.oldestOpenBoundStart(1)).isEmpty();
+  }
+
+  /**
+   * 한 테넌트의 등록·해제를 여러 스레드가 동시에 두드려도, 등록한 뒤 해제하기 전의 항목은 늘 맵에 달린 목록에 보인다(WD-1513 Task 8 수정 2). 등록이 원자
+   * 구간 밖이면 다른 스레드가 빈 목록을 떼어 낸 틈에 등록한 항목이 사라진다. 경합은 확률적이라 결함이 있어도 매번 잡히지는 않지만, 고친 코드는 늘 통과한다.
+   */
+  @Test
+  void openBoundTracking_isAtomicUnderConcurrentTrackAndUntrack() throws Exception {
+    int threads = 8;
+    int rounds = 20_000;
+    java.util.concurrent.CyclicBarrier start = new java.util.concurrent.CyclicBarrier(threads);
+    java.util.concurrent.atomic.AtomicInteger lost =
+        new java.util.concurrent.atomic.AtomicInteger();
+    java.util.concurrent.ExecutorService pool =
+        java.util.concurrent.Executors.newFixedThreadPool(threads);
+    try {
+      List<java.util.concurrent.Future<?>> done = new java.util.ArrayList<>();
+      for (int t = 0; t < threads; t++) {
+        done.add(
+            pool.submit(
+                () -> {
+                  start.await();
+                  for (int i = 0; i < rounds; i++) {
+                    ExternalStoreConnections.BoundConnection b =
+                        new ExternalStoreConnections.BoundConnection(null, null);
+                    connections.trackOpen(7, b);
+                    if (!connections.isTrackedOpen(7, b)
+                        || connections.oldestOpenBoundStart(7).isEmpty()) {
+                      lost.incrementAndGet();
+                    }
+                    connections.untrackOpen(7, b);
+                  }
+                  return null;
+                }));
+      }
+      for (java.util.concurrent.Future<?> f : done) {
+        f.get(120, java.util.concurrent.TimeUnit.SECONDS);
+      }
+    } finally {
+      pool.shutdownNow();
+    }
+    assertThat(lost.get()).as("열린 항목이 목록에서 사라진 횟수").isZero();
+    assertThat(connections.oldestOpenBoundStart(7)).isEmpty();
+  }
+
+  /** {@code rollbackBound} 로 먼저 정리해도 목록에서 빠진다. */
+  @Test
+  void openBoundStart_clearedByRollbackBound() throws Exception {
+    ready(1);
+    pool(1, mock(Connection.class));
+    beginTransaction();
+    connections.withDml(1, x -> 1);
+    assertThat(connections.oldestOpenBoundStart(1)).isPresent();
+
+    connections.rollbackBound(1);
+
+    assertThat(connections.oldestOpenBoundStart(1)).isEmpty();
+  }
+
   @Test
   void withDml_afterCompletion_unbindsSoNextTransactionGetsNewConnection() throws Exception {
     ready(1);
@@ -892,6 +984,117 @@ class ExternalStoreConnectionsTest {
     connections.closeAll();
 
     verify(p1).close();
+  }
+
+  // ---------- 읽기 전용 질의(WD-1513) ----------
+
+  /** READY MySQL 테넌트 — OWNER·RO 계정을 모두 둔다. */
+  private void readyMysql(long tenantId) {
+    when(repository.find(tenantId))
+        .thenReturn(
+            Optional.of(
+                new TenantDataStoreRow(
+                    tenantId,
+                    DataStoreBackend.MYSQL,
+                    "h",
+                    3306,
+                    "",
+                    "GENIA_T" + tenantId,
+                    null,
+                    DataStoreProvisionMode.DBA_AUTO,
+                    TenantDataStoreStatus.READY)));
+    when(repository.findAccounts(tenantId))
+        .thenReturn(
+            List.of(
+                new StoredAccount(DataStoreAccountRole.OWNER, "GENIA_T" + tenantId, "enc"),
+                new StoredAccount(DataStoreAccountRole.RO, "GENIA_T" + tenantId + "_RO", "enc")));
+  }
+
+  @Test
+  void withReadOnlyQuery_Tibero는_지원하지_않는다() throws Exception {
+    ready(1);
+    pool(1, mock(Connection.class));
+
+    assertThatThrownBy(() -> connections.withReadOnlyQuery(1, x -> 1))
+        .isInstanceOf(IllegalStateException.class);
+    // RO 풀은 만들지 않는다.
+    verify(factory, never()).createReadOnly(anyLong(), any(), anyString(), anyString());
+  }
+
+  @Test
+  void withReadOnlyQuery_RO풀로_질의하고_롤백하며_GRANT는_테넌트당_한_번() throws Exception {
+    readyMysql(1);
+    pool(1, mock(Connection.class));
+    Connection ro = mock(Connection.class);
+    CloseableDataSource roPool = mock(CloseableDataSource.class);
+    when(roPool.getConnection()).thenReturn(ro);
+    when(factory.createReadOnly(
+            eq(1L), any(ExternalDbTarget.class), eq("GENIA_T1_RO"), eq("plain-pw")))
+        .thenReturn(roPool);
+    Statement grantStatement = mock(Statement.class);
+    Connection direct = mock(Connection.class);
+    when(direct.createStatement()).thenReturn(grantStatement);
+    when(factory.openDirect(any(ExternalDbTarget.class), eq("GENIA_T1"), eq("plain-pw")))
+        .thenReturn(direct);
+
+    int first = connections.withReadOnlyQuery(1, c -> 7);
+    int second = connections.withReadOnlyQuery(1, c -> 8);
+
+    assertThat(first).isEqualTo(7);
+    assertThat(second).isEqualTo(8);
+    // 소유 계정으로 database 수준 SELECT 를 한 번만 부여한다.
+    verify(grantStatement).execute("GRANT SELECT ON `GENIA_T1`.* TO `GENIA_T1_RO`@'%'");
+    verify(factory, times(1)).openDirect(any(ExternalDbTarget.class), anyString(), anyString());
+    // 자동 커밋을 끄고 끝나면 롤백한 뒤 반납한다. 풀은 한 번만 만든다.
+    verify(ro, times(2)).setAutoCommit(false);
+    verify(ro, times(2)).rollback();
+    verify(ro, times(2)).close();
+    verify(factory, times(1)).createReadOnly(anyLong(), any(), anyString(), anyString());
+  }
+
+  @Test
+  void withReadOnlyQuery_질의가_실패해도_롤백하고_반납한다() throws Exception {
+    readyMysql(1);
+    pool(1, mock(Connection.class));
+    Connection ro = mock(Connection.class);
+    CloseableDataSource roPool = mock(CloseableDataSource.class);
+    when(roPool.getConnection()).thenReturn(ro);
+    when(factory.createReadOnly(anyLong(), any(ExternalDbTarget.class), anyString(), anyString()))
+        .thenReturn(roPool);
+    Connection direct = directConnection();
+    when(factory.openDirect(any(ExternalDbTarget.class), anyString(), anyString()))
+        .thenReturn(direct);
+
+    assertThatThrownBy(
+            () ->
+                connections.withReadOnlyQuery(
+                    1,
+                    c -> {
+                      throw new SQLException("boom", "HY000", 1142);
+                    }))
+        .isInstanceOf(DataAccessException.class);
+
+    verify(ro).rollback();
+    verify(ro).close();
+  }
+
+  @Test
+  void closeAll_RO풀도_닫는다() throws Exception {
+    readyMysql(1);
+    CloseableDataSource owner = pool(1, mock(Connection.class));
+    CloseableDataSource roPool = mock(CloseableDataSource.class);
+    when(roPool.getConnection()).thenReturn(mock(Connection.class));
+    when(factory.createReadOnly(anyLong(), any(ExternalDbTarget.class), anyString(), anyString()))
+        .thenReturn(roPool);
+    Connection direct = directConnection();
+    when(factory.openDirect(any(ExternalDbTarget.class), anyString(), anyString()))
+        .thenReturn(direct);
+    connections.withReadOnlyQuery(1, c -> 1);
+
+    connections.closeAll();
+
+    verify(owner).close();
+    verify(roPool).close();
   }
 
   // ---------- 잠금 범위·단발 경로(WD-74 simplify) ----------

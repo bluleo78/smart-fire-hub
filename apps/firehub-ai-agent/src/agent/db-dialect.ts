@@ -2,9 +2,9 @@
  * 테넌트 데이터 저장소 방언(WD-79).
  *
  * api 가 `/agent/chat`·`/agent/proactive` 본문에 `dbDialect` 로 실어 보낸다. 방언에 따라 도구 설명·SQL 지침을
- * Tibero 표현으로 바꾼다. 행 검색 도구 노출은 방언이 아니라 아래 「행 검색 가능」 플래그로 가른다(WD-744).
+ * Tibero·MySQL 표현으로 바꾼다. 행 검색 도구 노출은 방언이 아니라 아래 「행 검색 가능」 플래그로 가른다(WD-744).
  */
-export type DbDialect = 'POSTGRESQL' | 'TIBERO';
+export type DbDialect = 'POSTGRESQL' | 'TIBERO' | 'MYSQL';
 
 /**
  * 방언을 모를 때(요청에 없음·옛 호출부) 쓰는 기본값. 기존 PG 테넌트의 동작을 바꾸지 않도록 PG 다.
@@ -17,11 +17,14 @@ export const DB_DIALECT_ENV = 'DB_DIALECT';
 
 /**
  * 임의 입력을 방언으로 해석한다.
- * 정확히 `'TIBERO'` 일 때만 TIBERO 이고 그 외(없음·소문자·오타·비문자열)는 POSTGRESQL 이다 —
+ * 정확히 `'TIBERO'`·`'MYSQL'` 일 때만 그 방언이고 그 외(없음·소문자·오타·비문자열)는 POSTGRESQL 이다 —
  * 기존 PG 테넌트의 동작을 절대 바꾸지 않기 위해 모르는 값은 PG 로 떨어뜨린다.
+ * (WD-1513: api 가 MySQL 테넌트에 `MYSQL` 을 보낸다. 예전에는 이 값이 PG 로 떨어져 MySQL 테넌트가 PG 문법을 배웠다.)
  */
 export function parseDbDialect(v: unknown): DbDialect {
-  return v === 'TIBERO' ? 'TIBERO' : DEFAULT_DB_DIALECT;
+  if (v === 'TIBERO') return 'TIBERO';
+  if (v === 'MYSQL') return 'MYSQL';
+  return DEFAULT_DB_DIALECT;
 }
 
 /**
@@ -46,9 +49,9 @@ export function parseRowSearch(v: unknown): boolean | undefined {
 }
 
 /**
- * 실제로 행 검색을 노출할지. 플래그가 오면 그 값을, 없으면(옛 api·옛 호출부) WD-79 동작대로 방언으로 정한다 —
- * PG 는 켜고 Tibero 는 끈다(후방호환).
+ * 실제로 행 검색을 노출할지. 플래그가 오면 그 값을, 없으면(옛 api·옛 호출부) 방언으로 정한다 —
+ * PG 는 켜고 Tibero·MySQL 은 끈다(후방호환). 방언을 모르면(undefined) 기본 방언(PG)으로 본다 — 기존에도 켜짐이었다.
  */
 export function resolveRowSearch(dialect: DbDialect | undefined, rowSearch: boolean | undefined): boolean {
-  return rowSearch ?? dialect !== 'TIBERO';
+  return rowSearch ?? (dialect ?? DEFAULT_DB_DIALECT) === 'POSTGRESQL';
 }

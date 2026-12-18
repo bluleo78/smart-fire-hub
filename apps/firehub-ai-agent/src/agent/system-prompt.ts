@@ -1,5 +1,6 @@
 import { DEFAULT_DB_DIALECT, resolveRowSearch, type DbDialect } from './db-dialect.js';
 import { TIBERO_SQL_GUIDE } from './tibero-sql-guide.js';
+import { MYSQL_SQL_GUIDE } from './mysql-sql-guide.js';
 
 // 브랜드명 — 화이트라벨(사이트별 브랜딩). 운영은 컨테이너 env(BRAND_NAME)로 주입되며
 // 실제 프로세스 env는 모듈 로드 시점에 이미 존재한다. (로컬 dev의 .env.local 값은 dotenv
@@ -31,6 +32,12 @@ const PG_TEXT_REQUERY: TextRequerySql = {
 const TIBERO_TEXT_REQUERY: TextRequerySql = {
   compact: `WHERE UPPER(REPLACE(col, ' ', '')) LIKE UPPER('%Alpha5%')`,
   word: `WHERE UPPER(col) LIKE UPPER('%Alpha%')`,
+};
+
+/** MySQL 재조회 SQL — 기본 콜레이션의 LIKE 는 대소문자를 구분하지 않으므로 ILIKE 없이 LIKE 로 비교한다(MYSQL_SQL_GUIDE 7번과 같은 형식). */
+const MYSQL_TEXT_REQUERY: TextRequerySql = {
+  compact: `WHERE REPLACE(col, ' ', '') LIKE '%Alpha5%'`,
+  word: `WHERE col LIKE '%Alpha%'`,
 };
 
 /**
@@ -96,6 +103,30 @@ const TIBERO_MAIN_PARTS: MainPromptParts = {
 ${TIBERO_SQL_GUIDE}`,
   piiRowSearchTool: '',
   textRequery: TIBERO_TEXT_REQUERY,
+};
+
+/**
+ * MySQL 조각(WD-1513) — PG 조각을 그대로 두지 않고 PG 전용 줄(data 스키마·SQLState·`"tableName"`)만 MySQL 문구로 바꾼다.
+ * 서브에이전트는 PG 사본을 그대로 쓰므로(subagent-loader 불변) PG 예시가 거기서 새어 들어올 수 있다 — MYSQL_SQL_GUIDE 11번이
+ * "이 규칙이 PG 예시를 덮는다" 고 밝히고 위임 지시문에 MySQL 규칙을 적게 한다.
+ */
+const MYSQL_MAIN_PARTS: MainPromptParts = {
+  rowSearchLine: '',
+  sqlRules: `SQL 규칙:
+- execute_analytics_query·execute_sql_query: 테이블·컬럼 이름은 get_data_schema 응답의 tableName·컬럼명을 대소문자 그대로 백틱으로 감싼다 (스키마를 붙이면 응답의 schema 값 그대로)
+- 컬럼 정보가 컨텍스트에 없는 상태로 SQL 작성 금지 (retry loop 의 핵심 원인)
+- 에러 발생 시: 아래 MySQL SQL 규칙의 "오류 자기 교정" 대로 2단계에서 받은 컬럼 정보와 대조해 1턴 내 자체 정정 — 같은 SQL 재실행 금지.
+
+${MYSQL_SQL_GUIDE}`,
+  piiRowSearchTool: '',
+  textRequery: MYSQL_TEXT_REQUERY,
+};
+
+/** 방언별 메인 조각 — PG 가 기본이고 모르는 방언도 PG 다. */
+const MAIN_PARTS_BY_DIALECT: Record<DbDialect, MainPromptParts> = {
+  POSTGRESQL: PG_MAIN_PARTS,
+  TIBERO: TIBERO_MAIN_PARTS,
+  MYSQL: MYSQL_MAIN_PARTS,
 };
 
 /**
@@ -623,7 +654,7 @@ export function systemPromptFor(dialect: DbDialect = DEFAULT_DB_DIALECT, rowSear
   const key = `${dialect}:${rs}`;
   let prompt = mainPromptCache.get(key);
   if (prompt === undefined) {
-    const base = dialect === 'TIBERO' ? TIBERO_MAIN_PARTS : PG_MAIN_PARTS;
+    const base = MAIN_PARTS_BY_DIALECT[dialect];
     prompt = buildSystemPrompt(withRowSearch(base, rs, PG_MAIN_PARTS));
     mainPromptCache.set(key, prompt);
   }
@@ -714,6 +745,13 @@ interface OpencodePromptParts {
   textRequery: TextRequerySql;
 }
 
+/**
+ * 마스킹 SQL 식을 예시로 주지 않는 「SQL 단계 마스킹」 줄 — PG 식(SPLIT_PART·REGEXP_REPLACE·SUBSTRING FROM)이 실행되지 않는 방언(Tibero·MySQL)이
+ * 함께 쓴다. 문구는 Tibero 가 쓰던 원문 그대로다(바이트 동일).
+ */
+const NO_DIALECT_MASKING_SQL = `  - 원본이 결과에 남지 않도록 개별 값을 고르는 조회는 꼭 필요한 한 번으로 줄인다. \`GROUP BY\` 는 원본 컬럼으로 하고(마스킹 식으로 묶으면 다른 값이 합쳐져 가짜 중복이 생긴다), 결과를 받으면 응답·위젯 rows·요약 어디에 옮기기 전에 반드시 위 마스킹 형식으로 바꿔 옮긴다.
+`;
+
 /** PG 조각 — 변경 전 OPENCODE_SYSTEM_PROMPT 원문 그대로(글자 하나도 바꾸지 말 것: PG 바이트 동일 테스트). */
 const PG_OPENCODE_PARTS: OpencodePromptParts = {
   aggregateExample: `   - 예: \`SELECT region, SUM(cnt) AS total FROM ... GROUP BY region\` · \`SELECT SUM(amount), ROUND(AVG(amount)::numeric / 100000000, 2) AS 월평균_억원 FROM ...\` · 증감률은 월별 \`GROUP BY\` 뒤 \`LAG(SUM(amount)) OVER (ORDER BY month)\` 로 빼고 \`NULLIF(..., 0)\` 으로 나눈다.
@@ -734,9 +772,27 @@ const TIBERO_OPENCODE_PARTS: OpencodePromptParts = {
 
 ${TIBERO_SQL_GUIDE}`,
   piiRowSearchTool: '',
-  piiSqlMasking: `  - 원본이 결과에 남지 않도록 개별 값을 고르는 조회는 꼭 필요한 한 번으로 줄인다. \`GROUP BY\` 는 원본 컬럼으로 하고(마스킹 식으로 묶으면 다른 값이 합쳐져 가짜 중복이 생긴다), 결과를 받으면 응답·위젯 rows·요약 어디에 옮기기 전에 반드시 위 마스킹 형식으로 바꿔 옮긴다.
-`,
+  piiSqlMasking: NO_DIALECT_MASKING_SQL,
   textRequery: TIBERO_TEXT_REQUERY,
+};
+
+/** MySQL 조각(WD-1513) — 예시 SQL 은 MYSQL_SQL_GUIDE 의 문법만 쓴다. PII 마스킹 SQL 식은 실서버 확인 전이라 Tibero 와 같이 예시를 두지 않는다. */
+const MYSQL_OPENCODE_PARTS: OpencodePromptParts = {
+  aggregateExample: `   - 예: \`SELECT region, SUM(cnt) AS total FROM sales GROUP BY region\` · \`SELECT SUM(amount) AS total, ROUND(AVG(amount) / 100000000, 2) AS avg_eok FROM sales\` · 증감률은 \`WITH m AS (SELECT DATE_FORMAT(sale_date, '%Y-%m-01') AS mon, SUM(amount) AS total FROM sales GROUP BY DATE_FORMAT(sale_date, '%Y-%m-01'))\` 로 월별 집계한 뒤 바깥 SELECT 에서 \`LAG(total) OVER (ORDER BY mon)\` 로 빼고 \`NULLIF(..., 0)\` 으로 나눈다.
+`,
+  sqlRules: `SQL 규칙: 컬럼 정보를 \`get_data_schema\` 로 받기 전에는 SQL 작성 금지(retry loop 원인). 에러 시 아래 MySQL SQL 규칙의 "오류 자기 교정" 대로 컬럼 정보와 대조해 1턴 내 자체 정정 — 같은 SQL 재실행 금지.
+
+${MYSQL_SQL_GUIDE}`,
+  piiRowSearchTool: '',
+  piiSqlMasking: NO_DIALECT_MASKING_SQL,
+  textRequery: MYSQL_TEXT_REQUERY,
+};
+
+/** 방언별 opencode 조각 — PG 가 기본이다. */
+const OPENCODE_PARTS_BY_DIALECT: Record<DbDialect, OpencodePromptParts> = {
+  POSTGRESQL: PG_OPENCODE_PARTS,
+  TIBERO: TIBERO_OPENCODE_PARTS,
+  MYSQL: MYSQL_OPENCODE_PARTS,
 };
 
 /**
@@ -876,7 +932,7 @@ export function opencodeSystemPromptFor(dialect: DbDialect = DEFAULT_DB_DIALECT,
   const key = `${dialect}:${rs}`;
   let prompt = opencodePromptCache.get(key);
   if (prompt === undefined) {
-    const base = dialect === 'TIBERO' ? TIBERO_OPENCODE_PARTS : PG_OPENCODE_PARTS;
+    const base = OPENCODE_PARTS_BY_DIALECT[dialect];
     prompt = buildOpencodeSystemPrompt(withRowSearch(base, rs, PG_OPENCODE_PARTS));
     opencodePromptCache.set(key, prompt);
   }

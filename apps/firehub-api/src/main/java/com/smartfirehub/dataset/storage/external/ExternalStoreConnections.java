@@ -13,11 +13,16 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.sql.DataSource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -73,11 +78,17 @@ public class ExternalStoreConnections {
    * 묶인 커넥션과 커밋·정리 여부. 커밋되지 않은 채 끝나면 afterCompletion 이 롤백한다. {@code completed} 는 {@link
    * #rollbackBound} 가 먼저 정리했음을 뜻한다 — 그 뒤의 afterCompletion 은 아무것도 하지 않는다(이중 반납 방지).
    */
-  private static final class BoundConnection {
+  static final class BoundConnection {
     final Connection connection;
 
     /** 오류 번역에 쓸 이 커넥션 백엔드의 방언 — 커밋 시점 실패도 같은 번역기로 바꾼다. */
     final ExternalBackendDialect dialect;
+
+    /**
+     * 묶은 시각(JVM 시계). 이 트랜잭션의 모든 쓰기는 이 뒤에 시작하므로 그 행의 {@code _updated_at}(문장 시작 시각)은 이 시각 이후다 — 열린 묶인
+     * 트랜잭션 목록({@link #oldestOpenBoundStart})이 쓴다.
+     */
+    final Instant openedAt = Instant.now();
 
     boolean committed;
     boolean completed;
@@ -93,7 +104,21 @@ public class ExternalStoreConnections {
    * — 풀은 READY 저장소에 대해서만 만들어지고 READY 는 되돌아가지 않으므로(R3) 풀이 살아 있는 동안 유효하다. 비밀번호는 Hikari 풀도 이미 메모리에 들고
    * 있으므로 노출 범위가 늘지 않으며, {@link OwnerCredentials#toString} 이 비밀번호를 빼므로 로그로 새지 않는다.
    */
-  private record TenantPool(DataSource dataSource, OwnerCredentials owner) {
+  private record TenantPool(
+      DataSource dataSource, OwnerCredentials owner, AtomicReference<DataSource> readOnlyPool) {
+    TenantPool(DataSource dataSource, OwnerCredentials owner) {
+      this(dataSource, owner, new AtomicReference<>());
+    }
+
+    /**
+     * 풀을 닫을 때 함께 닫을 DataSource 들(소유 계정 풀 + 열려 있으면 RO 풀, WD-1513). RO 풀은 {@link #withReadOnlyQuery}
+     * 가 처음 열 때 이 테넌트 풀에 매달리므로, 축출·종료가 둘을 같이 정리해 RO 풀이 새지 않는다.
+     */
+    List<DataSource> allDataSources() {
+      DataSource ro = readOnlyPool.get();
+      return ro == null ? List.of(dataSource) : List.of(dataSource, ro);
+    }
+
     String schema() {
       return owner.schema();
     }
@@ -121,8 +146,19 @@ public class ExternalStoreConnections {
   /** accessOrder=true 로 LRU 순서를 유지한다. 모든 접근은 이 객체의 모니터(synchronized) 안에서만 한다. */
   private final Map<Long, TenantPool> pools = new LinkedHashMap<>(16, 0.75f, true);
 
-  /** 테넌트 id → 대여 중인 커넥션 수. 0 이면 항목을 지운다. */
+  /** 테넌트 id → 대여 중인 커넥션 수. 0 이면 항목을 지운다. RO 질의도 같은 대여로 센다 — 질의 도중 풀이 축출되지 않게. */
   private final Map<Long, Integer> inUse = new HashMap<>();
+
+  /**
+   * 테넌트 id → 지금 열려 있는(묶인 뒤 아직 끝나지 않은) 묶인 커넥션들(WD-1513 Task 8 수정 1). 묶을 때 넣고 {@code
+   * afterCompletion}·{@link #rollbackBound} 에서 뺀다. MySQL 행 검색 책갈피가 「아직 커밋되지 않은 쓰기의 가장 이른 시작」 아래로
+   * 후보를 잡는 데 쓴다({@link #oldestOpenBoundStart}). 백엔드와 무관하게 기록하지만 읽는 쪽은 MySQL 행 검색뿐이다(Tibero 는 열린
+   * 트랜잭션을 서버에서 직접 읽는다).
+   */
+  private final Map<Long, Set<BoundConnection>> openBound = new ConcurrentHashMap<>();
+
+  /** RO 계정에 읽기 권한({@code GRANT})을 이미 보충한 테넌트 — 프로세스당 테넌트별 1회만 소유 계정으로 부여한다. */
+  private final Set<Long> readOnlyGranted = ConcurrentHashMap.newKeySet();
 
   public ExternalStoreConnections(
       TenantDataStoreRepository repository,
@@ -223,6 +259,115 @@ public class ExternalStoreConnections {
   }
 
   /**
+   * 읽기 전용 질의용(WD-1513). 테넌트 <b>RO 계정</b>의 풀 커넥션을 빌려 작업하고, 끝나면 반드시 ROLLBACK 한 뒤 반납한다. 커넥션은 기본
+   * database 가 테넌트 database 이고 세션 {@code sql_mode} 등이 방언 고정값({@link
+   * ExternalBackendDialect#readOnlySessionInitSql})이며, 자동 커밋을 끄고 읽기 전용 트랜잭션으로 연다 — 쓰기·DDL 은 계정
+   * 권한(database 수준 {@code SELECT} 뿐)과 서버 세션 두 겹으로 막힌다. 호출자 트랜잭션에는 묶지 않는다(외부 DB 응답을 기다리며 PostgreSQL
+   * 커넥션을 쥐지 않게, {@link #withUnboundRead} 와 같은 이유).
+   *
+   * <p><b>권한 보충.</b> RO 풀을 처음 쓸 때, 이 프로세스에서 아직 부여하지 않은 테넌트면 소유 계정(OWNER 는 {@code GRANT OPTION}
+   * 보유)으로 database 수준 {@code SELECT} 를 멱등 부여한다 — 계획 변경 전에 프로비저닝된 테넌트도 첫 사용에 채워진다. 부여가 실패하면(소유 계정이
+   * 권한 부여를 못 하는 외부 프로비저닝 등) 경고만 남기고 이어간다: 권한이 이미 있으면 질의가 되고, 없으면 질의가 권한 오류로 끝나 원인이 드러난다. 실패는 기록하지
+   * 않아 다음 호출에 다시 시도한다.
+   *
+   * @throws IllegalStateException 읽기 전용 질의를 지원하지 않는 백엔드(MySQL 만 지원)이거나 RO 계정이 없는 테넌트
+   */
+  public <T> T withReadOnlyQuery(long tenantId, SqlWork<T> work) {
+    TenantPool tp = lease(tenantId);
+    ExternalBackendDialect dialect = tp.dialect();
+    try {
+      if (dialect.backend() != DataStoreBackend.MYSQL) {
+        throw new IllegalStateException(dialect.displayName() + " 는 읽기 전용 질의 연결을 지원하지 않습니다");
+      }
+      // RO 계정 행(PG 조회)은 풀을 새로 만들거나 권한을 아직 못 부여했을 때만 읽는다 — 풀이 있고 권한도 부여된 뒤에는 질의마다 PG 를 왕복하지 않는다.
+      // 풀은 한 번 매달리면 이 테넌트 풀이 닫힐 때까지 비지 않고(대여 중이라 축출되지 않는다), 비어 있으면 ro 를 읽으므로 readOnlyPool 이 null 을 받는 일은 없다.
+      StoredAccount ro = null;
+      if (tp.readOnlyPool().get() == null || !readOnlyGranted.contains(tenantId)) {
+        ro = loadReadOnlyAccount(tenantId);
+        grantReadOnlyOnce(tenantId, tp, dialect, ro.username());
+      }
+      DataSource ds = readOnlyPool(tenantId, tp, ro);
+      try (Connection c = open(ds, dialect)) {
+        c.setAutoCommit(false);
+        try {
+          return work.apply(c);
+        } finally {
+          rollbackQuietly(tenantId, c);
+        }
+      } catch (SQLException e) {
+        throw wrap(dialect, e);
+      }
+    } finally {
+      release(tenantId);
+    }
+  }
+
+  /** 읽기 전용 질의가 끝난 커넥션을 롤백한다. 실패하면 커넥션이 이미 끊긴 것이므로 무시하고 반납에 맡긴다(풀이 폐기). */
+  private static void rollbackQuietly(long tenantId, Connection c) {
+    try {
+      c.rollback();
+    } catch (SQLException e) {
+      log.debug("테넌트 {} 읽기 전용 커넥션 롤백 실패(무시): {}", tenantId, e.getClass().getName());
+    }
+  }
+
+  /** 이 테넌트의 RO 계정을 읽는다(없으면 {@link IllegalStateException}). 잠금 밖에서 부른다. */
+  private StoredAccount loadReadOnlyAccount(long tenantId) {
+    return repository.findAccounts(tenantId).stream()
+        .filter(a -> a.role() == DataStoreAccountRole.RO)
+        .findFirst()
+        .orElseThrow(() -> new IllegalStateException("저장소 읽기 전용 계정이 없는 테넌트입니다: " + tenantId));
+  }
+
+  /**
+   * RO 계정에 읽기 권한을 소유 계정으로 멱등 부여하고 테넌트별로 기록한다. 부여 문장이 없는 백엔드면 아무것도 하지 않는다. 실패는 경고로 남기고 기록하지 않는다
+   * ({@link #withReadOnlyQuery}).
+   */
+  private void grantReadOnlyOnce(
+      long tenantId, TenantPool tp, ExternalBackendDialect dialect, String roUsername) {
+    if (readOnlyGranted.contains(tenantId)) {
+      return;
+    }
+    Optional<String> grant = dialect.readOnlyGrantSql(tp.schema(), roUsername);
+    if (grant.isEmpty()) {
+      return;
+    }
+    try {
+      withDdl(
+          tenantId,
+          c -> {
+            try (Statement st = c.createStatement()) {
+              st.execute(grant.get());
+            }
+            return null;
+          });
+      readOnlyGranted.add(tenantId);
+    } catch (DataAccessException e) {
+      log.warn("테넌트 {} RO 읽기 권한 부여 실패 — 이미 부여돼 있으면 계속 동작합니다: {}", tenantId, e.getMessage());
+    }
+  }
+
+  /**
+   * 테넌트 RO 풀을 돌려준다. 없으면 RO 계정 비밀번호를 복호화해 만들어 이 테넌트 풀에 매단다(풀이 이미 있으면 {@code ro} 는 쓰지 않는다 — null 가능). 동시에 둘이 만들었으면 하나만 남기고 나머지는 닫는다. 풀을 만들어도
+   * 접속하지 않는다({@link ExternalStorePoolFactory#createReadOnly}) — 접속 database 는 소유 풀과 같은 테넌트 database
+   * 다.
+   */
+  private DataSource readOnlyPool(long tenantId, TenantPool tp, StoredAccount ro) {
+    DataSource existing = tp.readOnlyPool().get();
+    if (existing != null) {
+      return existing;
+    }
+    String password = encryption.decrypt(ro.encryptedPassword());
+    DataSource created =
+        factory.createReadOnly(tenantId, tp.owner().target(), ro.username(), password);
+    if (tp.readOnlyPool().compareAndSet(null, created)) {
+      return created;
+    }
+    closePool(created);
+    return tp.readOnlyPool().get();
+  }
+
+  /**
    * DDL 용. 트랜잭션 묶음과 무관하게 항상 <b>풀 밖의 단발 직결</b> 자동 커밋 커넥션을 열어 쓰고 닫는다(DDL 이 DML 을 암묵 커밋하지 않도록, 그리고 묶인
    * DML 커넥션과 풀을 다투지 않도록 — 클래스 Javadoc). 접속은 {@link ExternalStorePoolFactory#openDirect}(10초 접속 제한)를
    * 거치고, 열자마자 세션 NLS 설정을 적용한다.
@@ -310,6 +455,53 @@ public class ExternalStoreConnections {
   }
 
   /**
+   * 이 JVM 에서 이 테넌트의 묶인(호출자 트랜잭션에 묶여 아직 끝나지 않은) 외부 저장소 트랜잭션 중 가장 일찍 묶인 시각(JVM 시계). 없으면 빈 값.
+   *
+   * <p>왜 필요한가(WD-1513 Task 8 수정 1): 묶인 쓰기는 PostgreSQL 커밋 직전에야 커밋되고 시간 상한이 없다(예: 큰 교체 가져오기의 {@code
+   * promoteStagingToReplace}). 그 사이 행 검색 동기화가 책갈피를 「지금 − 여유」로 잡으면, 일찍 쓰였지만 나중에 커밋되는 행의 {@code
+   * _updated_at} 이 책갈피보다 이르게 되어 영영 빠진다. 책갈피 후보를 이 시각 아래로 잡으면 막힌다. 다른 JVM(다른 api 인스턴스)·외부 쓰기는 보이지
+   * 않는다.
+   */
+  public Optional<Instant> oldestOpenBoundStart(long tenantId) {
+    Set<BoundConnection> open = openBound.get(tenantId);
+    if (open == null) {
+      return Optional.empty();
+    }
+    return open.stream().map(b -> b.openedAt).min(Instant::compareTo);
+  }
+
+  /** 시험용 — 이 묶인 커넥션이 지금 맵에 달린 목록에 보이는지. */
+  boolean isTrackedOpen(long tenantId, BoundConnection bound) {
+    Set<BoundConnection> open = openBound.get(tenantId);
+    return open != null && open.contains(bound);
+  }
+
+  /** 열린 묶인 커넥션 목록에 넣는다(묶기에 성공한 직후). */
+  //
+  // 넣기·빼기는 둘 다 맵의 compute 안(그 테넌트 키의 원자 구간)에서 한다. 넣기를 computeIfAbsent 밖에서 하면, 그 사이 다른 스레드의 빼기가
+  // 마지막 항목을 지우고 빈 집합을 맵에서 떼어 낸 뒤라 새 항목이 맵에 없는 집합에 들어가 oldestOpenBoundStart 에서 사라진다 — 열린 쓰기를
+  // 못 보고 책갈피가 그 행을 넘어간다. 집합은 newKeySet 으로 두어 oldestOpenBoundStart 가 잠금 없이 읽는다.
+  void trackOpen(long tenantId, BoundConnection bound) {
+    openBound.compute(
+        tenantId,
+        (id, set) -> {
+          Set<BoundConnection> open = set != null ? set : ConcurrentHashMap.newKeySet();
+          open.add(bound);
+          return open;
+        });
+  }
+
+  /** 열린 묶인 커넥션 목록에서 뺀다(커밋·롤백으로 끝났을 때). 테넌트 항목이 비면 같은 원자 구간에서 지운다. */
+  void untrackOpen(long tenantId, BoundConnection bound) {
+    openBound.computeIfPresent(
+        tenantId,
+        (id, set) -> {
+          set.remove(bound);
+          return set.isEmpty() ? null : set;
+        });
+  }
+
+  /**
    * 이 테넌트의 묶인 커넥션이 있고 아직 커밋되지 않았으면 지금 롤백·종료·반납하고 묶음을 푼다. 멱등이다(없거나 이미 정리됐으면 아무것도 하지 않는다).
    *
    * <p>왜 필요한가: 롤백 보상(테이블·컬럼 DROP)은 {@code afterCompletion} 에서 별도 DDL 커넥션으로 실행되는데, 동기화 콜백은 등록 순서대로
@@ -327,6 +519,7 @@ public class ExternalStoreConnections {
     try {
       cleanUpBound(tenantId, bound);
     } finally {
+      untrackOpen(tenantId, bound);
       TransactionSynchronizationManager.unbindResourceIfPossible(key);
       release(tenantId);
     }
@@ -358,9 +551,11 @@ public class ExternalStoreConnections {
     List<DataSource> toClose;
     synchronized (this) {
       toClose = new ArrayList<>();
-      pools.values().forEach(p -> toClose.add(p.dataSource()));
+      pools.values().forEach(p -> toClose.addAll(p.allDataSources()));
       pools.clear();
       inUse.clear();
+      // 계정이 다시 만들어질 수 있으므로(시험·재프로비저닝) 부여 기록도 비운다.
+      readOnlyGranted.clear();
     }
     toClose.forEach(ExternalStoreConnections::closePool);
   }
@@ -415,6 +610,8 @@ public class ExternalStoreConnections {
         TransactionSynchronizationManager.unbindResourceIfPossible(key);
         throw e;
       }
+      // 동기화 등록까지 성공해야 afterCompletion 이 빼 준다 — 그 뒤에만 넣는다.
+      trackOpen(tenantId, bound);
       return bound;
     } catch (SQLException | RuntimeException e) {
       // 묶기에 실패하면 afterCompletion 이 오지 않으므로 여기서 직접 정리한다.
@@ -480,6 +677,8 @@ public class ExternalStoreConnections {
         }
         cleanUpBound(tenantId, bound);
       } finally {
+        // 커밋·롤백 어느 쪽이든 끝났다 — 커밋된 행은 이제 보이고, 롤백된 행은 없으므로 책갈피를 더 붙잡지 않는다.
+        untrackOpen(tenantId, bound);
         TransactionSynchronizationManager.unbindResourceIfPossible(key);
         release(tenantId);
       }
@@ -637,7 +836,7 @@ public class ExternalStoreConnections {
         log.warn("Tibero 테넌트 풀 상한({}) 초과 — 모두 사용 중이라 축출 생략 (현재 {}개)", maxPools, pools.size());
         break;
       }
-      evicted.add(pools.remove(victim).dataSource());
+      evicted.addAll(pools.remove(victim).allDataSources());
       inUse.remove(victim);
     }
     return evicted;

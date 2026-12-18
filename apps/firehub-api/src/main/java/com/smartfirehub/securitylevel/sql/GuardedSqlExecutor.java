@@ -10,6 +10,7 @@ import com.smartfirehub.global.exception.CodedApiException;
 import com.smartfirehub.global.util.NormalizedSql;
 import com.smartfirehub.pipeline.exception.UnsafeSqlException;
 import com.smartfirehub.pipeline.service.executor.ExecutorClient;
+import com.smartfirehub.pipeline.service.validator.SqlValidator;
 import com.smartfirehub.securitylevel.access.AccessDenialAction;
 import com.smartfirehub.securitylevel.access.Clearance;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
@@ -60,6 +61,12 @@ public class GuardedSqlExecutor {
   private final TiberoQueryService tiberoQueryService;
 
   /**
+   * MySQL 테넌트 판정·지표 SQL 실행 창구(WD-1513). 애널리틱스는 {@link MysqlQueryService#isMysql} 판정만 쓰고 실행은 {@link
+   * AnalyticsQueryExecutionService#executeOnMysql} 로 한다(PG 트랜잭션·동시성 게이트 밖).
+   */
+  private final MysqlQueryService mysqlQueryService;
+
+  /**
    * 분석 쿼리 동시 실행 상한(WD-553). 애드혹·저장 쿼리 실행({@link #executeAnalytics})과 결과 내보내기 재실행({@link
    * #executeJudgedAnalyticsGated})의 PG 실행 구간만 지난다 — 차트·대시보드는 위젯을 병렬로 불러오므로 지나지 않는다.
    */
@@ -107,6 +114,7 @@ public class GuardedSqlExecutor {
    * DatasetAccessGuard#requireSql}). DB 는 데이터셋 매핑 조회만 하고, 리포지토리가 트랜잭션을 보장하므로 호출자 트랜잭션 밖에서 불러도 된다.
    */
   public DatasetQueryJudgment judgeDatasetQuery(Clearance c, String sql) {
+    requireMysqlRawText(sql);
     NormalizedSql normalized = NormalizedSql.of(sql);
     SqlAccessResult r = guard.requireSql(c, normalized.text(), SqlAccessMode.INTERACTIVE);
     return new DatasetQueryJudgment(normalized, r, c);
@@ -121,6 +129,7 @@ public class GuardedSqlExecutor {
    */
   public boolean allowsDatasetQuery(Clearance c, String sql) {
     try {
+      requireMysqlRawText(sql);
       return guard.canViewSqlReferences(c, NormalizedSql.of(sql).text());
     } catch (SqlQueryException | UnsafeSqlException e) {
       return false;
@@ -247,11 +256,24 @@ public class GuardedSqlExecutor {
   }
 
   /**
+   * MySQL 테넌트면 사용자 원문을 {@link NormalizedSql#of} 보다 먼저 MySQL 어휘 규칙으로 검사한다(WD-1513). 정규화는 PG
+   * 어휘(주석·문자열 경계)로 주석을 걷어내므로, 큰따옴표·{@code #} 주석·버전 주석처럼 PG 와 MySQL 이 경계를 다르게 자르는 원문은 정규화 단계에서 이미 다른
+   * 문장으로 바뀔 수 있다. 그런 원문은 정규화 전에 거부해 판정한 문자열과 MySQL 이 읽는 문자열이 갈리지 않게 한다. 거부는 Tibero 어휘 거부와 같은 {@link
+   * UnsafeSqlException}(호출자별로 400·파싱 오류 토큰·열람 불가)이다. PG·Tibero 테넌트는 아무것도 하지 않는다.
+   */
+  private void requireMysqlRawText(String sql) {
+    if (sql != null && mysqlQueryService.isMysql()) {
+      SqlValidator.requireMysqlLexicallyUnambiguous(sql);
+    }
+  }
+
+  /**
    * 애널리틱스 SQL 을 실행하지 않고 판정만 한다. 원문을 {@link NormalizedSql#of} 로 한 번 정규화하고 그 정규화본을 판정한다 — 원문을 판정하면
    * 정규화가 리터럴 안에 숨은 테이블 참조를 드러내는 SQL 에서 판정은 통과하고 실행 문자열은 숨김 테이블을 읽는다.
    */
   public AnalyticsJudgment judgeAnalytics(Clearance c, String sql) {
     try {
+      requireMysqlRawText(sql);
       NormalizedSql normalized = NormalizedSql.of(sql);
       DatasetAccessGuard.SqlVerdict v =
           guard.judgeSql(c, normalized.text(), SqlAccessMode.INTERACTIVE);
@@ -315,6 +337,9 @@ public class GuardedSqlExecutor {
     AnalyticsQueryResponse response;
     if (tiberoQueryService.isTibero()) {
       response = analyticsExecution.executeOnTibero(judgment.normalized, maxRows);
+    } else if (mysqlQueryService.isMysql()) {
+      // MySQL 테넌트(WD-1513)도 PG 트랜잭션 밖에서 RO 연결로 실행한다. 동시성 게이트는 공용 PG 커넥션을 보호하는 것이라 걸지 않는다.
+      response = analyticsExecution.executeOnMysql(judgment.normalized, maxRows);
     } else if (gated) {
       // 허가가 쿼리 시간 전체를 덮도록 실행 호출 자체를 감싼다(공용 풀 커넥션을 쥐는 구간과 같다).
       try (AnalyticsQueryConcurrencyGate.Permit ignored =
@@ -376,6 +401,10 @@ public class GuardedSqlExecutor {
     // 실패는 success=false + 사용자 문구(폴러는 rows 가 비어 건너뛴다). PG 폴백은 없다.
     if (tiberoQueryService.isTibero()) {
       return tiberoQueryService.run(sql, 1).toQueryExecuteResult();
+    }
+    // MySQL 테넌트(WD-1513)도 같다 — 판정한 같은 문자열을 RO 연결로 한 행만 읽고, PG executor 로 보내지 않는다.
+    if (mysqlQueryService.isMysql()) {
+      return mysqlQueryService.run(sql, 1).toQueryExecuteResult();
     }
     return executorClient.executeQuery(sql, 1, true);
   }

@@ -18,7 +18,8 @@ import java.util.Locale;
  *
  * <p>방언(WD-206): Tibero 테넌트는 {@code genia_t{id}} 스키마에 대문자 접기 규칙의 Tibero 검증기로 파싱한다 — {@code
  * DatasetAccessGuard#judgeSql} 과 같은 규칙이다. 비인용 이름은 대문자로 접히므로 데이터셋 테이블 이름도 대문자로 맞춰 비교한다. 이를 안 하면
- * {@code data_t{id}} 만 찾아 Tibero 테넌트의 사용처가 전부 빠진다.
+ * {@code data_t{id}} 만 찾아 Tibero 테넌트의 사용처가 전부 빠진다. MySQL 테넌트(WD-1513)는 테넌트 database({@code
+ * GENIA_T{id}})에 대소문자를 접지 않는 MySQL 검증기로 파싱하고 테이블 이름을 그대로 비교한다.
  */
 final class DatasetSqlReferenceMatcher {
 
@@ -43,6 +44,10 @@ final class DatasetSqlReferenceMatcher {
   static Scope scope(PipelineDataSchema pds, String tableName) {
     if (pds.isTibero()) {
       return new Scope(pds.validator(), pds.current(), tableName.toUpperCase(Locale.ROOT));
+    }
+    // MySQL 테넌트(WD-1513)는 관문과 같은 테넌트 MySQL 검증기·테넌트 database — 검증기가 대소문자를 접지 않으므로 테이블 이름도 그대로다.
+    if (pds.isMysql()) {
+      return new Scope(pds.queryValidator(), pds.queryDataSchema(), tableName);
     }
     return new Scope(PG_PARSER, DataSchema.current(), tableName);
   }

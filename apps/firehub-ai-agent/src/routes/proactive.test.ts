@@ -7,6 +7,8 @@ import { fileURLToPath } from 'url';
 import { checkReportNumbers, collectSourceNumbers } from '../agent/report-number-check.js';
 import { TIBERO_SQL_GUIDE } from '../agent/tibero-sql-guide.js';
 import { findPgOnlySyntax, hasTiberoCoreRules } from '../agent/tibero-prompt-lint.fixture.js';
+import { MYSQL_SQL_GUIDE } from '../agent/mysql-sql-guide.js';
+import { findMysqlPgSyntax, hasMysqlCoreRules } from '../agent/mysql-prompt-lint.fixture.js';
 import proactiveRouter, {
   buildSectionPrompt,
   parseSections,
@@ -453,6 +455,14 @@ describe('Proactive routes — integration tests', () => {
 
     it("dbDialect 가 없으면 'POSTGRESQL'", async () => {
       expect(((await run({})) as { dbDialect?: string }).dbDialect).toBe('POSTGRESQL');
+    });
+
+    // WD-1513: api 가 MySQL 테넌트에 보내는 'MYSQL' 을 PG 로 떨어뜨리지 않는다.
+    it("바디의 dbDialect 'MYSQL' 을 provider.execute 의 dbDialect 로 넘기고 리포트 프롬프트에 MYSQL_SQL_GUIDE 를 싣는다", async () => {
+      const r = (await run({ dbDialect: 'MYSQL' })) as { dbDialect?: string; systemPrompt?: string };
+      expect(r.dbDialect).toBe('MYSQL');
+      expect(r.systemPrompt).toContain(MYSQL_SQL_GUIDE);
+      expect(r.systemPrompt).not.toContain('Tibero');
     });
 
     // WD-744: 「행 검색 가능」 플래그를 provider 로 넘긴다(없으면 undefined — 방언 기준).
@@ -1195,6 +1205,20 @@ describe('buildProactiveSystemPrompt — 방언별 (WD-79)', () => {
     expect(p.endsWith(TIBERO_SQL_GUIDE)).toBe(true);
     expect(findPgOnlySyntax(p)).toEqual([]);
     expect(hasTiberoCoreRules(p)).toBe(true);
+  });
+
+  // WD-1513: MySQL 도 PG 프롬프트 끝에 MYSQL_SQL_GUIDE 를 붙인다(Tibero 와 같은 구조).
+  it.each(CASES)('MYSQL(%s) — PG 프롬프트 뒤에 MYSQL_SQL_GUIDE 를 붙이고 PG 문법 예시가 없다 (%#)', (agentType, template, file) => {
+    const p = buildProactiveSystemPrompt(template, agentType, 'MYSQL');
+    expect(p.startsWith(fixture(file))).toBe(true);
+    expect(p.endsWith(MYSQL_SQL_GUIDE)).toBe(true);
+    expect(p).not.toContain(TIBERO_SQL_GUIDE);
+    expect(findMysqlPgSyntax(p)).toEqual([]);
+    expect(hasMysqlCoreRules(p)).toBe(true);
+  });
+
+  it('cli 경로도 sdk 와 같은 MySQL 규칙을 받는다', () => {
+    expect(buildProactiveSystemPrompt(undefined, 'cli', 'MYSQL')).toBe(buildProactiveSystemPrompt(undefined, 'sdk', 'MYSQL'));
   });
 
   it('cli 경로도 sdk 와 같은 Tibero 규칙을 받는다', () => {

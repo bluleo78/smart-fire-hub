@@ -6,7 +6,7 @@ import org.junit.jupiter.api.Test;
 
 /**
  * ai-agent 방언 문자열 매핑(WD-79)과 백엔드별 기능 지원 판정(WD-80) 검증. 채팅·프로액티브 요청이 같은 헬퍼를 쓰므로 매핑 규칙을 여기서 한 번 고정한다 —
- * 에이전트는 "TIBERO"·"POSTGRESQL" 두 값만 알며, Tibero 가 아닌 백엔드는 모두 PG 지침을 받는다.
+ * Tibero·MySQL 은 각자 방언, 그 밖의 백엔드는 PG 지침을 받는다.
  */
 class DataStoreBackendTest {
 
@@ -15,10 +15,15 @@ class DataStoreBackendTest {
     assertThat(DataStoreBackend.dialectOf(DataStoreBackend.TIBERO)).isEqualTo("TIBERO");
   }
 
+  /** MySQL 은 자기 방언 "MYSQL" 을 받는다(WD-1513). */
+  @Test
+  void dialectOf_mysql_isMysql() {
+    assertThat(DataStoreBackend.dialectOf(DataStoreBackend.MYSQL)).isEqualTo("MYSQL");
+  }
+
   @Test
   void dialectOf_otherBackends_arePostgresql() {
     assertThat(DataStoreBackend.dialectOf(DataStoreBackend.POSTGRESQL)).isEqualTo("POSTGRESQL");
-    assertThat(DataStoreBackend.dialectOf(DataStoreBackend.MYSQL)).isEqualTo("POSTGRESQL");
     assertThat(DataStoreBackend.dialectOf(null)).isEqualTo("POSTGRESQL");
   }
 

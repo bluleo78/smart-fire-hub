@@ -240,14 +240,23 @@ public class MetricPollerService {
       // 한도를 넘어 수집이 매번 실패했다. 주석을 걷어내고 끝 세미콜론을 지운 뒤 스키마/함수 검증까지 한다.
       NormalizedSql normalized;
       try {
+        // MySQL 테넌트(WD-1513)는 원문을 정규화보다 먼저 MySQL 어휘 규칙으로 본다 — PG 어휘로 주석을 걷는 정규화가 MySQL 이 읽는 문장과
+        // 다른 문장을 만들 수 있는 표기(큰따옴표·# 주석 등)는 여기서 경고 한 줄로 건너뛴다(관문 GuardedSqlExecutor 와 같은 규칙).
+        if (pipelineDataSchema.isMysql()) {
+          SqlValidator.requireMysqlLexicallyUnambiguous(query);
+        }
         normalized = NormalizedSql.of(query);
         // 사전 검증은 테넌트 저장소의 검증기로 한다(WD-76). Tibero 테넌트의 메트릭은 관문 뒤에서 Tibero(db-executor)로 실행되므로
         // PG 검증기(data_t{id} 허용목록)로 보면 genia_t{id} 참조가 전부 "invalid query" 로 건너뛰어져 한 번도 수집되지 않는다. 실행
         // 직전 TiberoQueryService 가 같은 Tibero 검증기로 다시 보지만, 여기서도 걸러야 잘못된 메트릭이 PG 와 같이 경고 한 줄로 건너뛰어진다
         // (관문의 판정 예외로 가면 매 주기 오류 로그가 된다). isTibero 는 poll() 의 forEachActiveTenant 가 세운 이 잡의 테넌트
         // 컨텍스트로 해석한다.
+        // MySQL 테넌트(WD-1513)는 관문 뒤 RO 연결로 MySQL 에서 실행되므로 테넌트 MySQL 검증기(queryValidator)로 본다.
+        // queryValidator() 는 Tibero 면 validator()(Tibero 검증기), MySQL 이면 테넌트 MySQL 검증기라 외부 저장소는 한 갈래로 본다.
         SqlValidator validator =
-            pipelineDataSchema.isTibero() ? pipelineDataSchema.validator() : metricSqlValidator;
+            pipelineDataSchema.isExternalStore()
+                ? pipelineDataSchema.queryValidator()
+                : metricSqlValidator;
         validator.validate(normalized.text());
       } catch (SqlQueryException | UnsafeSqlException e) {
         log.warn(

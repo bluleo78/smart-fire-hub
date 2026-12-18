@@ -69,6 +69,44 @@ class PipelineDataSchemaTest {
     assertThat(schema.validator()).isSameAs(pgValidator);
   }
 
+  /**
+   * MySQL 테넌트(WD-1513): 새 술어는 MySQL 을 알아보고 대화형 질의 검증기는 테넌트 database 의 MySQL 검증기다. 기존
+   * 술어(isTibero·backend· validator)는 파이프라인 경로용이라 예전 값 그대로다.
+   */
+  @Test
+  void mysqlTenant_newPredicatesAndUnchangedLegacyMeaning() {
+    tenant(5L, DataStoreBackend.MYSQL);
+
+    assertThat(schema.isMysql()).isTrue();
+    assertThat(schema.isExternalStore()).isTrue();
+    assertThat(schema.isTibero()).isFalse();
+    assertThat(schema.backend()).isEqualTo(DataStoreBackend.POSTGRESQL);
+    assertThat(schema.validator()).isSameAs(pgValidator);
+
+    SqlValidator v = schema.queryValidator();
+    v.validate("SELECT * FROM `GENIA_T5`.`orders`");
+    v.validate("SELECT * FROM orders");
+    assertThatThrownBy(() -> v.validate("SELECT * FROM `GENIA_T6`.`orders`"))
+        .isInstanceOf(UnsafeSqlException.class);
+    assertThatThrownBy(() -> v.validate("SELECT * FROM data_t5.orders"))
+        .isInstanceOf(UnsafeSqlException.class);
+  }
+
+  @Test
+  void tiberoAndPgTenant_newPredicates() {
+    tenant(5L, DataStoreBackend.TIBERO);
+    assertThat(schema.isMysql()).isFalse();
+    assertThat(schema.isExternalStore()).isTrue();
+    schema.queryValidator().validate("SELECT * FROM genia_t5.orders");
+    assertThatThrownBy(() -> schema.queryValidator().validate("SELECT * FROM orders"))
+        .isInstanceOf(UnsafeSqlException.class);
+
+    tenant(5L, DataStoreBackend.POSTGRESQL);
+    assertThat(schema.isMysql()).isFalse();
+    assertThat(schema.isExternalStore()).isFalse();
+    assertThat(schema.queryValidator()).isSameAs(pgValidator);
+  }
+
   @Test
   void legacyPgTenant_matchesDataSchemaExactly() {
     tenant(1L, DataStoreBackend.POSTGRESQL);

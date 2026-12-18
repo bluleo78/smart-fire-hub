@@ -558,6 +558,7 @@ class GuardedSqlExecutorTest extends IntegrationTestBase {
             executor,
             mock(SecurityAuditRecorder.class),
             tibero,
+            mock(MysqlQueryService.class),
             // 동시 실행 상한(WD-553)은 끈다 — 이 테스트는 Tibero·트랜잭션 경계만 본다.
             new AnalyticsQueryConcurrencyGate(0, 0));
     return new MetricSetup(gate, executor, db, tibero);
@@ -688,6 +689,7 @@ class GuardedSqlExecutorTest extends IntegrationTestBase {
                 dsl,
                 mock(ExecutorClient.class),
                 tibero,
+                mock(MysqlQueryService.class),
                 mock(com.smartfirehub.dataset.repository.DatasetRepository.class),
                 new com.smartfirehub.analytics.service.AnalyticsQueryRunRegistry()));
     ProxyFactory pf = new ProxyFactory(target);
@@ -704,6 +706,7 @@ class GuardedSqlExecutorTest extends IntegrationTestBase {
             mock(ExecutorClient.class),
             mock(SecurityAuditRecorder.class),
             tibero,
+            mock(MysqlQueryService.class),
             // 동시 실행 상한(WD-553)은 끈다 — 이 테스트는 Tibero·트랜잭션 경계만 본다.
             new AnalyticsQueryConcurrencyGate(0, 0));
     return new AnalyticsTxSetup(gate, target, proxied, db, tibero, txSeen);
@@ -761,6 +764,110 @@ class GuardedSqlExecutorTest extends IntegrationTestBase {
   }
 
   // ---------------------------------------------------------------------------------------------
+  // MySQL 테넌트(WD-1513) — 분석·지표는 PG 실행 서비스·동시성 게이트·PG executor 를 거치지 않고 MysqlQueryService 로 간다.
+  // ---------------------------------------------------------------------------------------------
+
+  /** MySQL 테넌트 관문과 협력자 목. */
+  private record MysqlSetup(
+      GuardedSqlExecutor gate,
+      AnalyticsQueryExecutionService analytics,
+      ExecutorClient executorClient,
+      MysqlQueryService mysql,
+      AnalyticsQueryConcurrencyGate concurrencyGate) {}
+
+  private MysqlSetup mysqlSetup(boolean mysqlTenant) {
+    DatasetAccessGuard allowAll = mock(DatasetAccessGuard.class);
+    when(allowAll.judgeSql(any(), anyString(), eq(SqlAccessMode.INTERACTIVE)))
+        .thenReturn(
+            new DatasetAccessGuard.SqlVerdict(
+                new SqlAccessResult(true, null, null, null, Set.of(), Set.of(), true), null));
+    AnalyticsQueryExecutionService analytics = mock(AnalyticsQueryExecutionService.class);
+    ExecutorClient executor = mock(ExecutorClient.class);
+    MysqlQueryService mysql = mock(MysqlQueryService.class);
+    when(mysql.isMysql()).thenReturn(mysqlTenant);
+    AnalyticsQueryConcurrencyGate concurrency = mock(AnalyticsQueryConcurrencyGate.class);
+    GuardedSqlExecutor gate =
+        new GuardedSqlExecutor(
+            allowAll,
+            mock(DataTableQueryService.class),
+            analytics,
+            executor,
+            mock(SecurityAuditRecorder.class),
+            mock(TiberoQueryService.class),
+            mysql,
+            concurrency);
+    return new MysqlSetup(gate, analytics, executor, mysql, concurrency);
+  }
+
+  /** MySQL 테넌트 분석은 트랜잭션 없는 executeOnMysql 로 가고 PG 실행·동시성 게이트를 부르지 않는다(게이트 경로·무게이트 경로 모두). */
+  @Test
+  void analytics_mysqlTenant_routesToExecuteOnMysql_withoutPgOrConcurrencyGate() {
+    MysqlSetup m = mysqlSetup(true);
+    AnalyticsQueryResponse canned =
+        new AnalyticsQueryResponse("SELECT", List.of("a"), List.of(), 0, 0L, 0, false, null);
+    when(m.analytics().executeOnMysql(any(NormalizedSql.class), eq(100))).thenReturn(canned);
+    String sql = "SELECT a FROM GENIA_T5.t";
+
+    AnalyticsQueryResponse gated =
+        m.gate().executeJudgedAnalyticsGated(m.gate().judgeAnalytics(viewer, sql), 100, true);
+    AnalyticsQueryResponse ungated =
+        m.gate().executeJudgedAnalytics(m.gate().judgeAnalytics(viewer, sql), 100, true);
+
+    assertThat(gated).isSameAs(canned);
+    assertThat(ungated).isSameAs(canned);
+    verify(m.analytics(), never()).execute(any(NormalizedSql.class), anyInt(), anyBoolean());
+    verify(m.analytics(), never()).executeOnTibero(any(NormalizedSql.class), anyInt());
+    verifyNoInteractions(m.concurrencyGate());
+    verifyNoInteractions(m.executorClient());
+  }
+
+  /** 대조군: PG 테넌트는 기존대로 execute 로 가고 MySQL 실행은 부르지 않는다. */
+  @Test
+  void analytics_pgTenant_doesNotTouchMysql() {
+    MysqlSetup m = mysqlSetup(false);
+    AnalyticsQueryResponse canned =
+        new AnalyticsQueryResponse("SELECT", List.of("a"), List.of(), 0, 0L, 0, false, null);
+    when(m.analytics().execute(any(NormalizedSql.class), anyInt(), anyBoolean()))
+        .thenReturn(canned);
+
+    AnalyticsQueryResponse r =
+        m.gate()
+            .executeJudgedAnalytics(
+                m.gate().judgeAnalytics(viewer, "SELECT a FROM data.t"), 100, true);
+
+    assertThat(r).isSameAs(canned);
+    verify(m.analytics(), never()).executeOnMysql(any(NormalizedSql.class), anyInt());
+    verify(m.mysql(), never()).run(anyString(), anyInt());
+  }
+
+  /** MySQL 지표는 판정한 같은 문자열을 run(sql, 1) 로 읽고 PG executor 를 부르지 않는다 — 실패는 success=false 로 폴러에 전한다. */
+  @Test
+  void metric_mysqlTenant_runsOnMysqlWithOneRow_noPgExecutor() {
+    String sql = "SELECT COUNT(*) AS cnt FROM GENIA_T5.orders";
+    MysqlSetup m = mysqlSetup(true);
+    when(m.mysql().run(sql, 1))
+        .thenReturn(
+            new ExternalQueryOutcome(
+                List.of("cnt"), List.of(Map.of("cnt", 42L)), true, 3L, null));
+
+    ExecutorClient.QueryExecuteResult r = m.gate().executeMetricQuery(null, NormalizedSql.of(sql));
+
+    verify(m.mysql()).run(sql, 1);
+    verifyNoInteractions(m.executorClient());
+    assertThat(r.success()).isTrue();
+    assertThat(r.columns()).containsExactly("cnt");
+    assertThat(r.truncated()).isTrue();
+
+    when(m.mysql().run(sql, 1))
+        .thenReturn(new ExternalQueryOutcome(List.of(), List.of(), false, 1L, "MySQL 오류: x"));
+    ExecutorClient.QueryExecuteResult failed =
+        m.gate().executeMetricQuery(null, NormalizedSql.of(sql));
+    assertThat(failed.success()).isFalse();
+    assertThat(failed.error()).isEqualTo("MySQL 오류: x");
+    verifyNoInteractions(m.executorClient());
+  }
+
+  // ---------------------------------------------------------------------------------------------
   // 쿼리 이력 행 판정(WD-1409) — 데이터를 읽지 않는 값 판정이라 INTERACTIVE_SAVE 로 묻고(리포트 등급 기록·AI 정책 판정 없음),
   // 판정 중 예상 밖 예외가 나도 이력 전체를 깨지 않고 그 행만 가린다(fail-closed).
   // ---------------------------------------------------------------------------------------------
@@ -774,6 +881,7 @@ class GuardedSqlExecutorTest extends IntegrationTestBase {
         mock(ExecutorClient.class),
         mock(SecurityAuditRecorder.class),
         mock(TiberoQueryService.class),
+        mock(MysqlQueryService.class),
         new AnalyticsQueryConcurrencyGate(0, 0));
   }
 

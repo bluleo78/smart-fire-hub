@@ -132,14 +132,23 @@ export function clampAnalyticsResult(
   return candidate;
 }
 
+/**
+ * execute_analytics_query 도구 설명 — 대상 범위(PG 는 data 스키마, Tibero·MySQL 은 테넌트 저장소)만 다르고 뒷부분은 같다.
+ * 범위를 뺀 나머지는 예전 방언별 문자열과 바이트 단위로 같다(도구 설명 픽스처 테스트).
+ */
+function executeQueryDescription(scope: string): string {
+  return `${scope}의 모든 테이블에서 SELECT 쿼리를 실행합니다. cross-dataset JOIN 가능. DML은 지원하지 않습니다. 10행 이상의 고정 참고 데이터(명단·코드표)는 VALUES로 인라인하지 말고 데이터셋으로 만들어 JOIN하세요. 합계·평균·비율·증감률은 반환된 원시 행으로 직접 계산하지 말고 집계 SQL(SUM/AVG/COUNT/GROUP BY)로 계산해 결과값을 그대로 인용하세요.`;
+}
+
 export function registerAnalyticsTools(
   apiClient: FireHubApiClient,
   safeTool: SafeToolFn,
   jsonResult: JsonResultFn,
-  // WD-79: 테넌트 저장소 방언 — Tibero 일 때만 도구 설명을 Tibero 용으로 바꾼다(PG 는 기존 설명 그대로).
+  // WD-79·WD-1513: 테넌트 저장소 방언 — Tibero·MySQL 일 때만 도구 설명을 그 방언 용으로 바꾼다(PG 는 기존 설명 그대로).
   dialect: DbDialect = DEFAULT_DB_DIALECT,
 ) {
   const isTibero = dialect === 'TIBERO';
+  const isMysql = dialect === 'MYSQL';
   return [
     // 1. 임시 SQL 실행 (SELECT-only, 저장 없이)
     // CRITICAL: AI 도구는 readOnly=true로 호출. DML(INSERT/UPDATE/DELETE) 차단.
@@ -149,13 +158,17 @@ export function registerAnalyticsTools(
     safeTool(
       'execute_analytics_query',
       isTibero
-        ? '테넌트 저장소(Tibero)의 모든 테이블에서 SELECT 쿼리를 실행합니다. cross-dataset JOIN 가능. DML은 지원하지 않습니다. 10행 이상의 고정 참고 데이터(명단·코드표)는 VALUES로 인라인하지 말고 데이터셋으로 만들어 JOIN하세요. 합계·평균·비율·증감률은 반환된 원시 행으로 직접 계산하지 말고 집계 SQL(SUM/AVG/COUNT/GROUP BY)로 계산해 결과값을 그대로 인용하세요.'
-        : 'data 스키마의 모든 테이블에서 SELECT 쿼리를 실행합니다. cross-dataset JOIN 가능. DML은 지원하지 않습니다. 10행 이상의 고정 참고 데이터(명단·코드표)는 VALUES로 인라인하지 말고 데이터셋으로 만들어 JOIN하세요. 합계·평균·비율·증감률은 반환된 원시 행으로 직접 계산하지 말고 집계 SQL(SUM/AVG/COUNT/GROUP BY)로 계산해 결과값을 그대로 인용하세요.',
+        ? executeQueryDescription('테넌트 저장소(Tibero)')
+        : isMysql
+          ? executeQueryDescription('테넌트 저장소(MySQL)')
+          : executeQueryDescription('data 스키마'),
       {
         sql: z.string().describe(
           isTibero
             ? '실행할 SELECT SQL 쿼리. 테이블명은 get_data_schema 가 돌려준 schema 로 genia_t{id}.{tableName} 형식으로 사용'
-            : '실행할 SELECT SQL 쿼리. 테이블명은 data 스키마에서 그냥 "tableName" 형식으로 사용',
+            : isMysql
+              ? '실행할 SELECT SQL 쿼리 (MySQL). 테이블·컬럼명은 get_data_schema 가 돌려준 이름을 백틱으로 감싸 사용 (예: `tableName`, 스키마를 붙이면 `schema`.`tableName`), 행 제한은 LIMIT n'
+              : '실행할 SELECT SQL 쿼리. 테이블명은 data 스키마에서 그냥 "tableName" 형식으로 사용',
         ),
         maxRows: z
           .number()

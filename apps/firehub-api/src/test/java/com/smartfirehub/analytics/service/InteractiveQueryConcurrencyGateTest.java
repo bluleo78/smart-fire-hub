@@ -209,21 +209,31 @@ class InteractiveQueryConcurrencyGateTest {
 
   /** Tibero 테넌트는 허가를 얻지 않는다(게이트가 꽉 차 있어도 바로 통과, 카운터 그대로) — PG 는 상한을 따른다. */
   @Test
-  void acquireUnlessTibero_skipsGateOnlyForTibero() {
+  void acquireUnlessExternalStore_skipsGateOnlyForExternalStores() {
     InteractiveQueryConcurrencyGate gate = new InteractiveQueryConcurrencyGate(1, 3, 0);
     AnalyticsQueryConcurrencyGate.Permit held = gate.acquire(1L);
     PipelineDataSchema tibero = mock(PipelineDataSchema.class);
     when(tibero.isTibero()).thenReturn(true);
+    when(tibero.isExternalStore()).thenReturn(true);
+    // MySQL(WD-1513): isTibero() 는 false 지만 외부 저장소라 Tibero 와 같이 허가를 얻지 않는다.
+    PipelineDataSchema mysql = mock(PipelineDataSchema.class);
+    when(mysql.isExternalStore()).thenReturn(true);
     PipelineDataSchema pg = mock(PipelineDataSchema.class);
 
-    AnalyticsQueryConcurrencyGate.Permit noop = gate.acquireUnlessTibero(tibero, 2L);
+    AnalyticsQueryConcurrencyGate.Permit noopMysql = gate.acquireUnlessExternalStore(mysql, 2L);
+    assertThat(gate.activeTotal()).isEqualTo(1);
+    noopMysql.close();
+    assertThat(gate.activeTotal()).as("MySQL 허가 반납이 다른 실행의 몫을 빼앗지 않는다").isEqualTo(1);
+
+    AnalyticsQueryConcurrencyGate.Permit noop = gate.acquireUnlessExternalStore(tibero, 2L);
     assertThat(gate.activeTotal()).isEqualTo(1);
     noop.close();
     assertThat(gate.activeTotal()).as("Tibero 허가 반납이 다른 실행의 몫을 빼앗지 않는다").isEqualTo(1);
 
-    assertThatThrownBy(() -> gate.acquireUnlessTibero(pg, 2L)).satisfies(e -> assertRejected(e));
+    assertThatThrownBy(() -> gate.acquireUnlessExternalStore(pg, 2L))
+        .satisfies(e -> assertRejected(e));
     held.close();
-    gate.acquireUnlessTibero(pg, 2L).close();
+    gate.acquireUnlessExternalStore(pg, 2L).close();
     assertThat(gate.activeTotal()).isZero();
   }
 
@@ -235,6 +245,9 @@ class InteractiveQueryConcurrencyGateTest {
         TransactionTemplateConfig.readOnly(mock(PlatformTransactionManager.class));
     PipelineDataSchema tibero = mock(PipelineDataSchema.class);
     when(tibero.isTibero()).thenReturn(true);
+    when(tibero.isExternalStore()).thenReturn(true);
+    PipelineDataSchema mysql = mock(PipelineDataSchema.class);
+    when(mysql.isExternalStore()).thenReturn(true);
     PipelineDataSchema pg = mock(PipelineDataSchema.class);
 
     assertThatThrownBy(
@@ -251,6 +264,7 @@ class InteractiveQueryConcurrencyGateTest {
 
     AnalyticsQueryConcurrencyGate.Permit held = gate.acquire(9L);
     assertThat(gate.runGated(tibero, tx, 1L, () -> "tibero")).isEqualTo("tibero");
+    assertThat(gate.runGated(mysql, tx, 1L, () -> "mysql")).isEqualTo("mysql");
     assertThatThrownBy(() -> gate.runGated(pg, tx, 1L, () -> "pg"))
         .satisfies(e -> assertRejected(e));
     held.close();

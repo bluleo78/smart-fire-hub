@@ -104,4 +104,24 @@ class DatasetSqlReferenceMatcherTest {
     DatasetSqlReferenceMatcher.Scope s = scope(DataStoreBackend.POSTGRESQL, "orders");
     assertThat(DatasetSqlReferenceMatcher.references("SELEC broken", s)).isFalse();
   }
+
+  /** MySQL 테넌트(WD-1513) — 테넌트 database(GENIA_T5)에 대소문자를 접지 않는 MySQL 검증기로 대조한다. */
+  private boolean mysql(String sql, String table) {
+    return DatasetSqlReferenceMatcher.references(sql, scope(DataStoreBackend.MYSQL, table));
+  }
+
+  @Test
+  void mysql_unqualifiedAndBacktickQualified_match() {
+    assertThat(mysql("SELECT * FROM orders", "orders")).isTrue();
+    assertThat(mysql("SELECT * FROM `GENIA_T5`.`orders`", "orders")).isTrue();
+    assertThat(mysql("DELETE FROM GENIA_T5.orders WHERE id = 1", "orders")).isTrue();
+  }
+
+  @Test
+  void mysql_otherDatabaseOrCase_doesNotMatch() {
+    assertThat(mysql("SELECT * FROM `GENIA_T6`.`orders`", "orders")).isFalse();
+    assertThat(mysql("SELECT * FROM `genia_t5`.`orders`", "orders")).isFalse();
+    assertThat(mysql("SELECT * FROM ORDERS", "orders")).isFalse();
+    assertThat(mysql("SELECT * FROM orders # x", "orders")).isFalse();
+  }
 }

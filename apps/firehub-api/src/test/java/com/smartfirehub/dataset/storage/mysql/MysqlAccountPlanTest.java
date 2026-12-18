@@ -59,15 +59,45 @@ class MysqlAccountPlanTest {
         .isEqualTo("CREATE USER 'GENIA_T7'@'%' IDENTIFIED BY '" + ownerPw + "'");
     assertThat(steps.get(2).sql())
         .isEqualTo("GRANT ALL PRIVILEGES ON `GENIA_T7`.* TO 'GENIA_T7'@'%' WITH GRANT OPTION");
-    // RO·슬롯은 CREATE USER 한 문장씩만 — 권한은 이후 소유 계정이 개별로 부여한다.
-    assertThat(steps).hasSize(3 + 11);
+    // RO 는 CREATE USER 뒤에 database 수준 SELECT 한 줄(WD-1513), 슬롯은 CREATE USER 한 문장씩만 — 슬롯 권한은 이후 소유
+    // 계정이 개별로
+    // 부여한다.
+    assertThat(steps).hasSize(3 + 12);
     for (int i = 1; i < 12; i++) {
       PlannedAccount a = p.accounts().get(i);
-      ProvisioningStep s = steps.get(2 + i);
+      // RO(i=1) 의 GRANT 단계가 계정 생성과 슬롯 사이에 하나 끼므로 RO 뒤 계정은 한 칸씩 밀린다.
+      ProvisioningStep s = steps.get(2 + i + (i > 1 ? 1 : 0));
       assertThat(s.sql())
           .isEqualTo("CREATE USER '" + a.username() + "'@'%' IDENTIFIED BY '" + a.password() + "'");
       assertThat(s.createdUsername()).isEqualTo(a.username());
     }
+  }
+
+  /** RO 는 테넌트 database 전체의 SELECT 만 받는다 — 계획 SQL·스크립트 모두 같은 문장이고, 슬롯에는 권한 부여가 없다(WD-1513). */
+  @Test
+  void roAccountGetsDatabaseLevelSelect() {
+    MysqlAccountPlan p = plan(7);
+    String grant = "GRANT SELECT ON `GENIA_T7`.* TO `GENIA_T7_RO`@'%'";
+
+    List<String> sqls = p.provisioningSteps().stream().map(ProvisioningStep::sql).toList();
+    assertThat(sqls).contains(grant);
+    assertThat(sqls.indexOf(grant)).isGreaterThan(sqls.indexOf(createUserOf(p, "GENIA_T7_RO")));
+    assertThat(p.script()).contains(grant + ";\n");
+    assertThat(MysqlAccountPlan.readOnlyGrantSql("GENIA_T7", "GENIA_T7_RO")).isEqualTo(grant);
+
+    // RO 이외 계정(슬롯)에는 database 수준 SELECT 가 없다.
+    assertThat(sqls.stream().filter(q -> q.startsWith("GRANT SELECT"))).containsExactly(grant);
+    for (int i = 1; i <= 10; i++) {
+      assertThat(p.script()).doesNotContain("TO `GENIA_T7_S" + i + "`");
+    }
+  }
+
+  private static String createUserOf(MysqlAccountPlan p, String username) {
+    return p.provisioningSteps().stream()
+        .map(ProvisioningStep::sql)
+        .filter(q -> q.startsWith("CREATE USER '" + username + "'@"))
+        .findFirst()
+        .orElseThrow();
   }
 
   /** 소유 계정은 database 를 먼저 만든다 — 그 단계부터 소유 계정이 보상(DROP) 대상이 되어 고아 database 가 남지 않는다. */

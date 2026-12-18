@@ -125,7 +125,7 @@ class SqlGateArchitectureTest {
         .that()
         .areDeclaredIn(AnalyticsQueryExecutionService.class)
         .and()
-        .haveNameMatching("execute|executeOnTibero")
+        .haveNameMatching("execute|executeOnTibero|executeOnMysql")
         .should(onlyBeAccessedBy(GuardedSqlExecutor.class, AnalyticsQueryExecutionService.class))
         .check(PROD);
   }
@@ -212,6 +212,26 @@ class SqlGateArchitectureTest {
                 AnalyticsQueryExecutionService.class,
                 DataTableQueryService.class,
                 GuardedSqlExecutor.class))
+        .check(PROD);
+  }
+
+  /**
+   * MySQL 분석 조회 서비스(WD-1513) — 분석 실행 서비스·데이터셋 조회 서비스·관문만 부른다(RO 연결로 사용자 SQL 을 실행하는 유일한 서비스). 자기 호출은
+   * {@code run(sql, maxRows)} 가 제한 시간을 받는 오버로드로 위임하는 것뿐이다.
+   */
+  @Test
+  void mysqlQueryService_onlyFromAnalyticsAndGate() {
+    methods()
+        .that()
+        .areDeclaredIn(MysqlQueryService.class)
+        .and()
+        .haveName("run")
+        .should(
+            onlyBeAccessedBy(
+                AnalyticsQueryExecutionService.class,
+                DataTableQueryService.class,
+                GuardedSqlExecutor.class,
+                MysqlQueryService.class))
         .check(PROD);
   }
 

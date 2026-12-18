@@ -22,6 +22,8 @@ import com.smartfirehub.pipeline.service.executor.ExecutorClient;
 import com.smartfirehub.pipeline.service.executor.ExecutorResponseTooLargeException;
 import com.smartfirehub.pipeline.service.validator.SqlValidator;
 import com.smartfirehub.securitylevel.access.DatasetVisibility;
+import com.smartfirehub.securitylevel.sql.ExternalQueryOutcome;
+import com.smartfirehub.securitylevel.sql.MysqlQueryService;
 import com.smartfirehub.securitylevel.sql.TiberoQueryService;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -50,6 +52,9 @@ public class AnalyticsQueryExecutionService {
   /** Tibero 테넌트의 분석 SQL 실행 창구(WD-76) — Tibero 면 PG(dsl·Python executor) 대신 이것으로만 실행한다. */
   private final TiberoQueryService tiberoQueryService;
 
+  /** MySQL 테넌트의 분석 SQL 실행 창구(WD-1513) — MySQL 이면 PG 대신 RO 연결로만 실행한다. */
+  private final MysqlQueryService mysqlQueryService;
+
   /** 스키마 정보의 플랫폼 메타(dataset·dataset_column) 조회 — 데이터 저장소 DSL 이 아니라 리포지토리로 읽는다(WD-494). */
   private final DatasetRepository datasetRepository;
 
@@ -70,6 +75,7 @@ public class AnalyticsQueryExecutionService {
       @DataStoreDb DSLContext dsl,
       ExecutorClient executorClient,
       TiberoQueryService tiberoQueryService,
+      MysqlQueryService mysqlQueryService,
       DatasetRepository datasetRepository,
       AnalyticsQueryRunRegistry runRegistry) {
     this.runRegistry = runRegistry;
@@ -77,6 +83,7 @@ public class AnalyticsQueryExecutionService {
     this.dsl = dsl;
     this.executorClient = executorClient;
     this.tiberoQueryService = tiberoQueryService;
+    this.mysqlQueryService = mysqlQueryService;
   }
 
   /**
@@ -139,6 +146,11 @@ public class AnalyticsQueryExecutionService {
     if (tiberoQueryService.isTibero()) {
       return executeOnTibero(normalized, maxRows);
     }
+    // MySQL 테넌트(WD-1513)도 같다 — 데이터가 MySQL 에 있어 PG 로 실행하면 조용히 다른 데이터를 읽는다. 관문은 트랜잭션 없는
+    // executeOnMysql 을 직접 부르고, 여기는 그 밖의 진입에서 PG 로 새지 않게 하는 방어선이다.
+    if (mysqlQueryService.isMysql()) {
+      return executeOnMysql(normalized, maxRows);
+    }
 
     String queryType = SqlValidationUtils.detectQueryType(cleanSql);
 
@@ -186,7 +198,26 @@ public class AnalyticsQueryExecutionService {
    * 관문뿐이다({@code SqlGateArchitectureTest}). 호출자가 이미 트랜잭션 안이면(저장 쿼리·차트·대시보드) 그 트랜잭션은 그대로 남는다.
    */
   public AnalyticsQueryResponse executeOnTibero(NormalizedSql normalized, int maxRows) {
-    TiberoQueryService.Outcome out = tiberoQueryService.run(normalized.text(), maxRows);
+    return toExternalResponse(tiberoQueryService.run(normalized.text(), maxRows));
+  }
+
+  /**
+   * MySQL 테넌트 분석 SQL 을 테넌트 RO 계정의 읽기 전용 연결로 실행해 PG·Tibero 경로와 같은 응답 모양으로 바꾼다(WD-1513). 조회만 실행하므로
+   * queryType 은 항상 SELECT 이고 affectedRows·totalRows 는 행 수다. 검증 거부·MySQL 오류·연결 실패는 이미 사용자 문구라 그대로 200 + error
+   * 로 돌려준다.
+   *
+   * <p><b>트랜잭션 없음(의도).</b> {@code @Transactional} 을 두지 않는다 — 붙이면 PG 커넥션을 잡고 MySQL 응답을 기다린다. 호출자는 판정을 마친
+   * 관문뿐이다({@code SqlGateArchitectureTest}).
+   */
+  public AnalyticsQueryResponse executeOnMysql(NormalizedSql normalized, int maxRows) {
+    return toExternalResponse(mysqlQueryService.run(normalized.text(), maxRows));
+  }
+
+  /**
+   * 외부 저장소(Tibero·MySQL) 실행 결과를 PG 경로와 같은 응답 모양으로 바꾼다. 조회만 실행하므로 queryType 은 항상 SELECT, affectedRows·totalRows
+   * 는 행 수다. 실패는 이미 사용자 문구라 그대로 200 + error 로 돌려준다.
+   */
+  private AnalyticsQueryResponse toExternalResponse(ExternalQueryOutcome out) {
     if (out.error() != null) {
       return errorResponse(out.error());
     }
@@ -588,18 +619,24 @@ public class AnalyticsQueryExecutionService {
     // 응답의 방언·스키마는 두 백엔드 모두에 싣는다(빈 결과 경로 포함) — 웹 편집기가 한정 이름(genia_t5.orders)과 ROWNUM/LIMIT
     // 스니펫을 고르는 근거다. Tibero 스키마는 쿼리에 소문자로 써도 대문자로 접히므로 소문자로 내려 PG 쪽 표기와 맞춘다.
     boolean tibero = tiberoQueryService.isTibero();
-    String dialect = tibero ? "TIBERO" : "POSTGRESQL";
+    // MySQL(WD-1513)은 database 이름이 대소문자를 구분(리눅스)하므로 Tibero 처럼 내리지 않고 {@code GENIA_T{id}} 그대로 낸다.
+    boolean mysql = mysqlQueryService.isMysql();
+    String dialect = tibero ? "TIBERO" : mysql ? "MYSQL" : "POSTGRESQL";
     String schema =
         tibero
             ? tiberoQueryService.schemaName().toLowerCase(java.util.Locale.ROOT)
-            : DataSchema.current();
+            : mysql
+                ? mysqlQueryService.schemaName()
+                : DataSchema.current();
 
     if (datasetIds != null && datasetIds.isEmpty()) {
       return new SchemaInfoResponse(List.of(), dialect, schema);
     }
 
-    if (tibero) {
-      return new SchemaInfoResponse(getTiberoTables(datasetIds, visibility), dialect, schema);
+    if (tibero || mysql) {
+      // Tibero·MySQL 은 테이블이 PG 에 없으므로 information_schema 가 아니라 데이터셋 메타로 만든다(getExternalStoreTables).
+      return new SchemaInfoResponse(
+          getExternalStoreTables(datasetIds, visibility), dialect, schema);
     }
 
     // 플랫폼 메타(열람 가능한 데이터셋 + 컬럼 표시 이름)는 리포지토리로, 물리 컬럼은 데이터 저장소에서 따로 읽어 앱에서 합친다(WD-494).
@@ -664,14 +701,14 @@ public class AnalyticsQueryExecutionService {
   }
 
   /**
-   * Tibero 테넌트의 스키마 정보 — 테이블이 PG 에 없으므로 {@code information_schema} 대신 데이터셋 메타데이터({@code
+   * Tibero·MySQL 테넌트의 스키마 정보 — 테이블이 PG 에 없으므로 {@code information_schema} 대신 데이터셋 메타데이터({@code
    * dataset}·{@code dataset_column})로 만든다. 컬럼 순서는 {@code column_order}, 테이블 이름은 스키마 없는 원래 {@code
    * table_name} 이다. 보안 등급(S2) 가시성은 PG 경로와 같은 값을 리포지토리에 넘겨 반드시 건다. 컬럼 없는 데이터셋도 LEFT JOIN 으로 빈 컬럼 목록의
    * 테이블로 나온다.
    */
   // 주의: 이 경로는 메타데이터({@code dataset_column}) 컬럼만 나열한다. PG 경로는 물리 컬럼을 나열하므로 메타 행이 없는 컬럼도 포함하지만
   // 여기서는 나오지 않고, 컬럼 메타가 없는 TABLE 데이터셋은 빈 컬럼 목록의 테이블로 나온다.
-  private List<SchemaInfoResponse.TableInfo> getTiberoTables(
+  private List<SchemaInfoResponse.TableInfo> getExternalStoreTables(
       List<Long> datasetIds, DatasetVisibility visibility) {
     // 메타는 전부 플랫폼 테이블이라 리포지토리로 읽는다(WD-494). TABLE 저장 방식만 거르는 것은 예전 SQL 조건과 같다.
     // 메타 하나가 곧 테이블 하나다 — table_name 은 테넌트 안에서 유일(idx_dataset_table_name)하고 메타 조회는 테넌트 범위라 묶을 일이

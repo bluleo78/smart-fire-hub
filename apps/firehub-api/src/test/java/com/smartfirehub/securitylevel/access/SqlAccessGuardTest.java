@@ -7,6 +7,7 @@ import static org.mockito.Mockito.doReturn;
 import com.smartfirehub.dataset.storage.DataStoreAccountRole;
 import com.smartfirehub.dataset.storage.DataStoreBackend;
 import com.smartfirehub.dataset.storage.DataStoreResolver;
+import com.smartfirehub.dataset.storage.mysql.MysqlNames;
 import com.smartfirehub.global.exception.CodedApiException;
 import com.smartfirehub.global.tenant.DataSchema;
 import com.smartfirehub.global.tenant.TenantContext;
@@ -733,6 +734,124 @@ class SqlAccessGuardTest extends IntegrationTestBase {
     }
     // 파이프라인 모드의 미한정 이름(OWNER 세션 기본 스키마로 해석)은 그대로 허용 — 대화형 전용 규칙이다.
     assertThat(allowed(c, "SELECT * FROM " + high, SqlAccessMode.PIPELINE_RUN)).isTrue();
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // MySQL 테넌트(WD-1513) — 대화형 SQL 은 api 가 RO 연결로 MySQL 에서 실행하므로 MySQL 어휘·MySQL 검증기(백틱, 대소문자 그대로)·테넌트
+  // database(GENIA_T{id})로 판정한다. 미한정 이름은 테넌트 database 로 본다. 파이프라인 모드는 범위 밖이라 PG 규칙 그대로다.
+  // ---------------------------------------------------------------------------------------------
+
+  /** 현재(기본 테스트) 테넌트를 MySQL 저장소로 보이게 하고, 그 테넌트의 database 이름을 돌려준다. */
+  private String asMysqlTenant() {
+    doReturn(DataStoreBackend.MYSQL).when(dataStoreResolver).currentBackend();
+    return MysqlNames.tenantDatabase(DEFAULT_TEST_TENANT_ID);
+  }
+
+  /** 대화형 판정의 감사용 거부 사유 코드. 허용이면 null. */
+  private String mysqlDenialReason(Clearance c, String sql) {
+    DatasetAccessGuard.SqlVerdict v = guard.judgeSql(c, sql, SqlAccessMode.INTERACTIVE);
+    return v.denial() == null ? null : v.denial().reasonCode();
+  }
+
+  @Test
+  void mysql_unqualifiedAndBacktickSpellings_areJudgedAgainstDatasets() {
+    Clearance c = userAt("민감"); // 기밀(허용 목록 필요)은 못 본다
+    // PG 테넌트의 거부 응답 — MySQL 테넌트도 바이트 단위로 같아야 한다(존재를 드러내지 않는 단일 응답)
+    String pgDenial = denialSignature(c, "SELECT * FROM " + hidden);
+    assertThat(pgDenial).startsWith("403 FORBIDDEN|DATASET_SQL_ACCESS_DENIED|");
+    String db = asMysqlTenant();
+    List<String> spellings =
+        List.of(
+            "%s", // 미한정 — RO 연결의 기본 database(테넌트 database)로 해석된다
+            "`%s`", db + ".%s", "`" + db + "`.`%s`");
+    for (String spelling : spellings) {
+      SqlAccessResult r =
+          guard.requireSql(
+              c, "SELECT * FROM " + spelling.formatted(high), SqlAccessMode.INTERACTIVE);
+      assertThat(r.readDatasetIds()).as(spelling).hasSize(1);
+      assertThat(r.effectiveLevel().name()).as(spelling).isEqualTo("민감");
+      assertThat(denialSignature(c, "SELECT * FROM " + spelling.formatted(hidden)))
+          .as(spelling)
+          .isEqualTo(pgDenial);
+    }
+    // 숨김 테이블이 CTE 안·쓰기 대상에 있어도 같은 거부
+    assertThat(denialSignature(c, "WITH x AS (SELECT * FROM " + hidden + ") SELECT * FROM x"))
+        .isEqualTo(pgDenial);
+    assertThat(denialSignature(c, "DELETE FROM `" + db + "`.`" + hidden + "`")).isEqualTo(pgDenial);
+  }
+
+  @Test
+  void mysql_otherDatabasesAndUnmappedNames_areDeniedWithAuditReasons() {
+    String db = asMysqlTenant();
+    Clearance c = userAt("기밀");
+    // 다른 database — 다른 테넌트, 대소문자만 다른 이름(리눅스 MySQL 은 다른 database), 시스템 database, PG 데이터 스키마
+    for (String sql :
+        List.of(
+            "SELECT * FROM `GENIA_T999`.`t`",
+            "SELECT * FROM `" + db.toLowerCase() + "`.`" + high + "`",
+            "SELECT * FROM information_schema.tables",
+            "SELECT * FROM mysql.user",
+            "SELECT * FROM " + DataSchema.current() + "." + high)) {
+      assertThat(mysqlDenialReason(c, sql)).as(sql).isEqualTo("SQL_OTHER_SCHEMA");
+      assertThat(guard.checkSql(c, sql, SqlAccessMode.INTERACTIVE).code())
+          .as(sql)
+          .isEqualTo("DATASET_SQL_ACCESS_DENIED");
+    }
+    // 메타에 없는 테이블, 대문자로 쓴 데이터셋 이름(대소문자를 접지 않으므로 우리 테이블이 아니다)
+    for (String sql :
+        List.of(
+            "SELECT * FROM no_such_table_x",
+            "SELECT * FROM `" + db + "`.`no_such_table_x`",
+            "SELECT * FROM " + high.toUpperCase())) {
+      assertThat(mysqlDenialReason(c, sql)).as(sql).isEqualTo("SQL_UNMAPPED_TABLE");
+    }
+    // 같은 자격으로 볼 수 있는 테이블은 허용(양성 대조)
+    assertThat(mysqlDenialReason(c, "SELECT * FROM `" + db + "`.`" + high + "`")).isNull();
+  }
+
+  @Test
+  void mysql_lexicallyAmbiguousSql_isRejectedBeforeJudging() {
+    asMysqlTenant();
+    Clearance c = userAt("기밀");
+    // 큰따옴표(MySQL 은 문자열, 판정기는 식별자)·# 주석(판정기는 주석으로 읽지 않음)은 판정 전에 400 경로로 거부 — Tibero 어휘 거부와 같다
+    for (String sql :
+        List.of(
+            "SELECT * FROM \"" + high + "\"",
+            "SELECT * FROM " + high + " # " + hidden,
+            "SELECT 1 FROM " + high + " /*!50000 , " + hidden + " */")) {
+      assertThatThrownBy(() -> guard.checkSql(c, sql, SqlAccessMode.INTERACTIVE))
+          .as(sql)
+          .isInstanceOf(UnsafeSqlException.class);
+      assertThatThrownBy(() -> guard.canViewSqlReferences(c, sql))
+          .as("viewOnly: " + sql)
+          .isInstanceOf(UnsafeSqlException.class);
+    }
+  }
+
+  @Test
+  void mysql_viewOnlyJudgement_usesMysqlRules() {
+    String db = asMysqlTenant();
+    Clearance c = userAt("민감");
+    assertThat(guard.canViewSqlReferences(c, "SELECT * FROM `" + db + "`.`" + high + "`")).isTrue();
+    assertThat(guard.canViewSqlReferences(c, "SELECT * FROM " + high)).isTrue();
+    assertThat(guard.canViewSqlReferences(c, "SELECT * FROM " + hidden)).isFalse();
+    assertThat(guard.canViewSqlReferences(c, "SELECT * FROM `GENIA_T999`.`" + high + "`"))
+        .isFalse();
+  }
+
+  @Test
+  void mysql_pipelineModes_keepPgRules() {
+    String db = asMysqlTenant();
+    Clearance c = userAt("민감");
+    // 파이프라인 경로는 이번 범위 밖(WD-1515·1516) — PG 데이터 스키마로 판정하는 예전 규칙 그대로다.
+    for (SqlAccessMode mode : List.of(SqlAccessMode.PIPELINE_SAVE, SqlAccessMode.PIPELINE_RUN)) {
+      assertThat(allowed(c, "SELECT * FROM " + DataSchema.current() + "." + high, mode))
+          .as(mode.name())
+          .isTrue();
+      assertThat(guard.checkSql(c, "SELECT * FROM " + db + "." + high, mode).code())
+          .as(mode.name())
+          .isEqualTo("DATASET_SQL_ACCESS_DENIED");
+    }
   }
 
   /** 거부 응답에서 클라이언트가 볼 수 있는 모든 것(상태·코드·메시지·부가 정보)을 한 문자열로. 허용되면 "ALLOWED". */
