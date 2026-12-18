@@ -10,7 +10,7 @@
     "lint": "turbo run lint",
     "typecheck": "turbo run typecheck",
     "test:full": "sh scripts/husky/full-regression.sh",
-    "test:stack": "bash scripts/work-loop/stack.test.sh",
+    "test:stack": "bash scripts/work-loop/stack.test.sh && bash scripts/work-loop/stack-down.test.sh",
     "test:hooks": "for t in scripts/husky/*.test.sh; do sh \"$t\" || exit 1; done && node --test scripts/check-migration-versions.test.mjs scripts/check-zod-single-version.test.mjs apps/firehub-web/eslint-rules/require-e2e-reason-tag.test.mjs apps/firehub-web/scripts/e2e-tag-baseline.test.mjs && pnpm test:stack",
     "train": "sh scripts/husky/train.sh",
     "check:migrations": "node scripts/check-migration-versions.mjs",
