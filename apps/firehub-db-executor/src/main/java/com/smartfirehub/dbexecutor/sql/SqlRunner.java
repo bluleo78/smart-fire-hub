@@ -250,8 +250,10 @@ public class SqlRunner {
           @Override
           public SqlExecuteResponse dbError(String message, DbError error) {
             log.add("오류로 롤백함");
-            // 백엔드가 사용자용 문구로 바꿀 오류(MySQL 의 겹친 실행 잠금 오류 1205·1213)만 바뀌고 나머지는 원문 그대로다.
-            StoreBackend.ScriptError shown = backend.sqlStepError(error, message);
+            // 백엔드가 사용자용 문구로 바꿀 오류(MySQL 의 잠금 오류 1205·1213·권한 거부)만 바뀌고 나머지는 원문 그대로다. 선행문이 있으면
+            // REPLACE
+            // 출력 비우기가 부딪친 것이다(백엔드가 받는 선행문은 그것뿐).
+            StoreBackend.ScriptError shown = backend.sqlStepError(error, message, !pres.isEmpty());
             return SqlExecuteResponse.failure(
                 shown.message(), shown.dbError(), String.join("\n", log));
           }

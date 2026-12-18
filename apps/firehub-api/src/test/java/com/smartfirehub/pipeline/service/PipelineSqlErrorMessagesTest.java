@@ -132,8 +132,8 @@ class PipelineSqlErrorMessagesTest {
   void describe_fromJooqWrappedException_dropsInternalSqlAndPosition() {
     Exception wrapped =
         new org.jooq.exception.DataAccessException(
-            "SQL [INSERT INTO data.\"out_orders\" (\"k\") SELECT k FROM data.\"src\"]; ERROR: duplicate"
-                + " key value violates unique constraint \"ux_out_orders_pk\"",
+            "SQL [INSERT INTO data.\"out_orders\" (\"k\") SELECT k FROM data.\"src\"]; ERROR:"
+                + " duplicate key value violates unique constraint \"ux_out_orders_pk\"",
             pgError(
                 "23505",
                 "duplicate key value violates unique constraint \"ux_out_orders_pk\"",

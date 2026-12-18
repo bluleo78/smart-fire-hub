@@ -828,7 +828,8 @@ public class MysqlDataRowStore implements DataRowStore {
 
   /**
    * 대상 PK 컬럼의 비교 모양 — 컬럼 타입별 비교 종류, DECIMAL 컬럼의 실제 스케일(그 밖은 플랫폼 기본값, 쓰이지 않는다), PK 유일 색인이 {@code
-   * SHA2(col,256)} 함수 키로 거는 컬럼(조회가 그 색인을 타도록 {@code SHA2} 로 비교한다). 색인은 이름 규칙이 아니라 카탈로그의 실제 색인에서 읽는다.
+   * SHA2(col,256)} 함수 키로 거는 컬럼(조회가 그 색인을 타도록 {@code SHA2} 로 비교한다). 색인은 이름 규칙이 아니라 카탈로그의 실제 색인에서
+   * 읽는다.
    */
   private record KeyShape(
       List<UpsertKeys.KeyKind> kinds, List<Integer> scales, Set<String> hashedIndex) {}
@@ -932,8 +933,8 @@ public class MysqlDataRowStore implements DataRowStore {
   }
 
   /**
-   * 기존 키 하나를 읽어 배치 키와 비교할 모양으로 정규화한다. BOOLEAN(TINYINT(1)) 은 {@link MysqlValues#read} 가 {@code getBoolean} 으로
-   * 1/0 으로 접어 버려 저장된 2·-1 을 잃으므로 {@code getLong} 으로 저장된 숫자 그대로 읽는다.
+   * 기존 키 하나를 읽어 배치 키와 비교할 모양으로 정규화한다. BOOLEAN(TINYINT(1)) 은 {@link MysqlValues#read} 가 {@code
+   * getBoolean} 으로 1/0 으로 접어 버려 저장된 2·-1 을 잃으므로 {@code getLong} 으로 저장된 숫자 그대로 읽는다.
    */
   private static Object readKey(ResultSet rs, int col, UpsertKeys.KeyKind kind, int scale)
       throws SQLException {

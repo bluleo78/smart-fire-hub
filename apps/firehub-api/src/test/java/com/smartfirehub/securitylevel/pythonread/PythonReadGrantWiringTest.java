@@ -751,8 +751,9 @@ class PythonReadGrantWiringTest extends IntegrationTestBase {
     String s1 = TenantPipelineRole.pythonReadRoleName(DEFAULT_TEST_TENANT_ID, 1);
     assertThat(
             dsl.fetchValue(
-                "select pg_has_role(current_user, 'pg_signal_backend', 'USAGE') or pg_has_role(current_user, {0}, 'USAGE')"
-                    + " or (select rolsuper from pg_roles where rolname = current_user)",
+                "select pg_has_role(current_user, 'pg_signal_backend', 'USAGE') or"
+                    + " pg_has_role(current_user, {0}, 'USAGE') or (select rolsuper from pg_roles"
+                    + " where rolname = current_user)",
                 DSL.val(s1)))
         .as("런타임 롤(app_tenant)은 슬롯 롤 세션을 끊을 권한이 없다")
         .isEqualTo(false);
@@ -1165,7 +1166,8 @@ class PythonReadGrantWiringTest extends IntegrationTestBase {
                               status -> {
                                 // 이 트랜잭션의 다른 변경이 커밋되는지 본다(전역 테이블이라 RLS 와 무관하게 써진다).
                                 dsl.execute(
-                                    "insert into tenant (slug, name, status) values ({0}, {0}, 'ACTIVE')",
+                                    "insert into tenant (slug, name, status) values ({0}, {0},"
+                                        + " 'ACTIVE')",
                                     DSL.val(marker));
                                 events.publishEvent(
                                     new DatasetSecurityLevelChangedEvent(
@@ -1198,7 +1200,8 @@ class PythonReadGrantWiringTest extends IntegrationTestBase {
     long tenant = TenantRlsTestSupport.createActiveTenant(dsl, "prw-sp");
     dsl.execute(
         "insert into tenant_data_store (tenant_id, backend, host, port, database_name, schema_name,"
-            + " provision_mode, status) values ({0}, 'TIBERO', 'h', 8629, 'tibero', 'GENIA_T', 'DBA_AUTO', 'PENDING')",
+            + " provision_mode, status) values ({0}, 'TIBERO', 'h', 8629, 'tibero', 'GENIA_T',"
+            + " 'DBA_AUTO', 'PENDING')",
         DSL.val(tenant));
     DataStoreResolver resolver = org.mockito.Mockito.mock(DataStoreResolver.class);
     org.mockito.Mockito.when(resolver.backendFor(org.mockito.ArgumentMatchers.anyLong()))
@@ -1277,7 +1280,8 @@ class PythonReadGrantWiringTest extends IntegrationTestBase {
     long tenant = TenantRlsTestSupport.createActiveTenant(dsl, "prw-el");
     dsl.execute(
         "insert into tenant_data_store (tenant_id, backend, host, port, database_name, schema_name,"
-            + " provision_mode, status) values ({0}, 'TIBERO', 'h', 8629, 'tibero', 'GENIA_T', 'DBA_AUTO', 'PENDING')",
+            + " provision_mode, status) values ({0}, 'TIBERO', 'h', 8629, 'tibero', 'GENIA_T',"
+            + " 'DBA_AUTO', 'PENDING')",
         DSL.val(tenant));
     DataStoreResolver resolver = org.mockito.Mockito.mock(DataStoreResolver.class);
     PythonReadGrants facade =
@@ -1507,7 +1511,8 @@ class PythonReadGrantWiringTest extends IntegrationTestBase {
     long tenant = TenantRlsTestSupport.createActiveTenant(dsl, "prw-epoch");
     dsl.execute(
         "insert into tenant_data_store (tenant_id, backend, host, port, database_name, schema_name,"
-            + " provision_mode, status) values ({0}, 'TIBERO', 'h', 8629, 'tibero', 'GENIA_T', 'DBA_AUTO', 'PENDING')",
+            + " provision_mode, status) values ({0}, 'TIBERO', 'h', 8629, 'tibero', 'GENIA_T',"
+            + " 'DBA_AUTO', 'PENDING')",
         DSL.val(tenant));
     try {
       assertThat(epochOf(tenant)).isZero();

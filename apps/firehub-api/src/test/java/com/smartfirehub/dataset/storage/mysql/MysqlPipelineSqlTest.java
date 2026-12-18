@@ -17,6 +17,11 @@ class MysqlPipelineSqlTest {
 
   private static final String S = "GENIA_T5";
 
+  /** MERGE 가 {@code _updated_at} 자리에 넣는 원본 키 중복 검사 식(SELECT 목록·갱신 절 공통). */
+  private static final String DUP_CHECK_UPDATED_AT =
+      "IF(src.`__firehub_dup_rn` > 1, CAST('FIREHUB_MERGE_DUPLICATE_KEY' AS DATETIME(6)),"
+          + " CURRENT_TIMESTAMP(6))";
+
   /** db-executor {@code PreStatementRule} 의 MySQL 선행문 정규식과 같은 모양(스키마는 대문자 database 이름). */
   private static final Pattern EXECUTOR_PRE =
       Pattern.compile("^DELETE FROM `([A-Za-z0-9_]+)`\\.`([a-z][a-z0-9_]*)`$");
@@ -74,12 +79,17 @@ class MysqlPipelineSqlTest {
             S, "orders", List.of("k", "v", "w"), List.of("k"), "SELECT 1 k, 2 v, 3 w;");
     assertThat(sql)
         .isEqualTo(
-            "INSERT INTO `GENIA_T5`.`orders` (`k`, `v`, `w`)"
-                + " SELECT src.`k`, src.`v`, src.`w` FROM (\nSELECT 1 k, 2 v, 3 w\n) AS src"
+            "INSERT INTO `GENIA_T5`.`orders` (`k`, `v`, `w`, `_updated_at`)"
+                + " SELECT src.`k`, src.`v`, src.`w`, "
+                + DUP_CHECK_UPDATED_AT
+                + " FROM (SELECT u.*, ROW_NUMBER() OVER (PARTITION BY u.`k`) AS `__firehub_dup_rn`"
+                + " FROM (\nSELECT 1 k, 2 v, 3 w\n) AS u) AS src"
                 + " ON DUPLICATE KEY UPDATE `v` = src.`v`, `w` = src.`w`,"
-                + " `_updated_at` = CURRENT_TIMESTAMP(6)");
+                + " `_updated_at` = "
+                + DUP_CHECK_UPDATED_AT);
     assertThat(sql).contains("ON DUPLICATE KEY UPDATE");
-    assertThat(sql).contains("`_updated_at` = CURRENT_TIMESTAMP(6)");
+    // 대상 행의 _updated_at 은 읽지 않는다(한정 없는 읽기가 없다).
+    assertThat(sql).doesNotContain("`_updated_at` = CURRENT_TIMESTAMP");
     // PK 컬럼은 충돌 키라 갱신하지 않는다.
     assertThat(sql).doesNotContain("`k` = src.`k`");
   }
@@ -89,7 +99,7 @@ class MysqlPipelineSqlTest {
     assertThat(
             MysqlPipelineSql.mergeSelect(
                 S, "orders", List.of("k1", "k2"), List.of("k1", "k2"), "SELECT 1 k1, 2 k2"))
-        .endsWith(" ON DUPLICATE KEY UPDATE `_updated_at` = CURRENT_TIMESTAMP(6)");
+        .endsWith(" ON DUPLICATE KEY UPDATE `_updated_at` = " + DUP_CHECK_UPDATED_AT);
   }
 
   @Test
@@ -113,6 +123,17 @@ class MysqlPipelineSqlTest {
                 + " SELECT `a`, `b`, CURRENT_TIMESTAMP(6)"
                 + " FROM `GENIA_T5`.`stg_0123456789abcdef01234567` ORDER BY `_seq`");
     assertThat(sql).endsWith("ORDER BY `_seq`");
+  }
+
+  @Test
+  void isMergeDuplicateKey_needsBothCodeAndMarker() {
+    String marked =
+        "Incorrect datetime value: '" + MysqlPipelineSql.MERGE_DUPLICATE_KEY_MARKER + "'";
+    assertThat(MysqlPipelineSql.isMergeDuplicateKey(1292, marked)).isTrue();
+    assertThat(MysqlPipelineSql.isMergeDuplicateKey(1292, "Incorrect datetime value: 'abc'"))
+        .isFalse();
+    assertThat(MysqlPipelineSql.isMergeDuplicateKey(1062, marked)).isFalse();
+    assertThat(MysqlPipelineSql.isMergeDuplicateKey(1292, null)).isFalse();
   }
 
   @Test

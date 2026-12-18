@@ -20,8 +20,8 @@ import org.springframework.stereotype.Service;
  * 테넌트의 저장소 기술자를 만든다(WD-75).
  *
  * <p>백엔드 판정의 단일 출처다 — executor 는 요청 페이로드가 아니라 이 결과만 믿는다. 행이 없으면 기본 PostgreSQL 이다. Tibero·MySQL 은
- * READY 일 때만 OWNER 계정 하나를 복호화해 낸다(RO 는 {@code includeReadOnly}, 슬롯 S1..S10 은 {@code includeSlots} 요청
- * 시에만 복호화해 평문 노출을 최소화한다 — 둘 다 db-executor 토큰 경로에서만 요청된다).
+ * READY 일 때만 OWNER 계정 하나를 복호화해 낸다(RO 는 {@code includeReadOnly}, 슬롯 S1..S10 은 {@code includeSlots}
+ * 요청 시에만 복호화해 평문 노출을 최소화한다 — 둘 다 db-executor 토큰 경로에서만 요청된다).
  */
 @Slf4j
 @Service

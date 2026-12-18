@@ -243,6 +243,49 @@ class MysqlDataTableStoreStagingTest extends MysqlTenantIntegrationTestBase {
     assertThat(env.tableExists(stg)).isTrue();
   }
 
+  /**
+   * 컬럼 이름이 같아도 스테이징을 만든 뒤 출력 컬럼의 논리 타입이 바뀌었으면(여기서는 INTEGER → TEXT) 옮기지 않는다 — 이름 집합만 보던 검사는 이 경우를
+   * 통과시켜 INSERT … SELECT 가 값을 조용히 변환했다.
+   */
+  @Test
+  void swapTable_sameNamesDifferentType_throwsOutputStructureChanged() {
+    String t = newOutput();
+    env.dba("INSERT INTO " + env.qualified(t) + " (`name`, `qty`) VALUES ('keep', 1)");
+    String stg = stagingWith(t, "x");
+    env.dba("ALTER TABLE " + env.qualified(t) + " MODIFY COLUMN `qty` TEXT NULL");
+
+    assertThatThrownBy(() -> tableStore.swapTable(t, stg))
+        .isInstanceOf(OutputStructureChangedException.class);
+    assertThatThrownBy(() -> tableStore.finishAppend(t, stg, 1))
+        .isInstanceOf(OutputStructureChangedException.class);
+
+    // 아무것도 옮기지 않고 원본을 둔다.
+    assertThat(names(t)).containsExactly("keep");
+    assertThat(env.tableExists(stg)).isTrue();
+  }
+
+  /** 같은 이름·같은 논리 타입(VARCHAR)이어도 길이가 달라졌으면 옮기지 않는다. 길이가 같으면(NOT NULL 여부만 달라도) 정상으로 옮겨진다. */
+  @Test
+  void swapTable_sameNamesDifferentLength_throwsOutputStructureChanged_butSameShapeMoves() {
+    String t = "st_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+    created.add(t);
+    tableStore.createTable(t, List.of(col("name", "VARCHAR", 10), col("qty", "INTEGER")));
+    env.dba("INSERT INTO " + env.qualified(t) + " (`name`, `qty`) VALUES ('keep', 1)");
+    String stg = tableStore.createTempTable(t);
+    created.add(stg);
+    env.dba("INSERT INTO " + env.qualified(stg) + " (`name`, `qty`) VALUES ('new', 2)");
+    env.dba("ALTER TABLE " + env.qualified(t) + " MODIFY COLUMN `name` VARCHAR(20) NULL");
+
+    assertThatThrownBy(() -> tableStore.swapTable(t, stg))
+        .isInstanceOf(OutputStructureChangedException.class);
+    assertThat(names(t)).containsExactly("keep");
+
+    // 길이를 되돌리고 NOT NULL 만 다르게 — 스테이징은 늘 NULL 허용이라 이 차이는 구조 변경이 아니다.
+    env.dba("ALTER TABLE " + env.qualified(t) + " MODIFY COLUMN `name` VARCHAR(10) NOT NULL");
+    tableStore.swapTable(t, stg);
+    assertThat(names(t)).containsExactly("new");
+  }
+
   @Test
   void swapTable_missingStaging_isRejected() {
     String t = newOutput();
@@ -341,6 +384,93 @@ class MysqlDataTableStoreStagingTest extends MysqlTenantIntegrationTestBase {
                     + env.qualified(t)
                     + " WHERE `_updated_at` > '2001-01-01' ORDER BY `k`"))
         .containsExactly("a", "b");
+  }
+
+  /** 원본에 같은 키가 둘 이상이면(기존 키든 새 키든) 문장째 실패해 표식 오류 1292 가 돌아오고 출력은 그대로다. */
+  @Test
+  void mergeSelect_duplicateKeyInSource_failsWithMarker_outputUnchanged() throws Exception {
+    String t = newKeyedOutput("VARCHAR", 50);
+    env.dba("INSERT INTO " + env.qualified(t) + " (`k`, `v`) VALUES ('a', 1), ('c', 3)");
+
+    for (String dup :
+        List.of(
+            "SELECT 'a' AS k, 5 AS v UNION ALL SELECT 'a', 6",
+            "SELECT 'b' AS k, 7 AS v UNION ALL SELECT 'b', 8")) {
+      assertThatThrownBy(
+              () ->
+                  runInTransaction(
+                      MysqlPipelineSql.mergeSelect(
+                          env.schema, t, List.of("k", "v"), List.of("k"), dup)))
+          .isInstanceOfSatisfying(
+              SQLException.class,
+              e ->
+                  assertThat(MysqlPipelineSql.isMergeDuplicateKey(e.getErrorCode(), e.getMessage()))
+                      .as(e.getMessage())
+                      .isTrue());
+    }
+
+    assertThat(
+            env.dbaQuery("SELECT CONCAT(`k`, '=', `v`) FROM " + env.qualified(t) + " ORDER BY `k`"))
+        .containsExactly("a=1", "c=3");
+  }
+
+  /**
+   * 대상 행의 {@code _updated_at} 이 문장 시각과 정확히 같아도(세션 {@code SET timestamp} 로 시각을 고정해 시드 쓰기와 MERGE 가 같은
+   * 시각) 중복 없는 MERGE 는 성공하고 행을 갱신한다 — 대상 행의 시각을 읽는 검사의 오탐을 고정한다.
+   */
+  @Test
+  void mergeSelect_targetUpdatedAtEqualsStatementTime_noFalsePositive() throws Exception {
+    String t = newKeyedOutput("VARCHAR", 50);
+    try (Connection c = MysqlTestContainer.openDba();
+        Statement st = c.createStatement()) {
+      st.execute("SET timestamp = 1700000000");
+      st.executeUpdate("INSERT INTO " + env.qualified(t) + " (`k`, `v`) VALUES ('a', 1), ('c', 3)");
+      c.setAutoCommit(false);
+      st.executeUpdate(
+          MysqlPipelineSql.mergeSelect(
+              env.schema,
+              t,
+              List.of("k", "v"),
+              List.of("k"),
+              "SELECT 'a' AS k, 5 AS v UNION ALL SELECT 'b', 7"));
+      c.commit();
+    }
+
+    assertThat(
+            env.dbaQuery("SELECT CONCAT(`k`, '=', `v`) FROM " + env.qualified(t) + " ORDER BY `k`"))
+        .containsExactly("a=5", "b=7", "c=3");
+  }
+
+  /**
+   * 사용자 SELECT 가 {@code _updated_at} 을 내놓아도(데이터셋 표 {@code SELECT *}) 모호성(1052) 없이 성공하고, 갱신된 행의
+   * {@code _updated_at} 은 원본 값이 아니라 새 시각이다.
+   */
+  @Test
+  void mergeSelect_sourceExposesUpdatedAt_isNotAmbiguous() throws Exception {
+    String out = newKeyedOutput("VARCHAR", 50);
+    env.dba("INSERT INTO " + env.qualified(out) + " (`k`, `v`) VALUES ('a', 1)");
+    String src = newKeyedOutput("VARCHAR", 50);
+    env.dba("INSERT INTO " + env.qualified(src) + " (`k`, `v`) VALUES ('a', 5), ('b', 7)");
+    env.dba("UPDATE " + env.qualified(src) + " SET `_updated_at` = '2000-01-01 00:00:00.000000'");
+
+    runInTransaction(
+        MysqlPipelineSql.mergeSelect(
+            env.schema,
+            out,
+            List.of("k", "v"),
+            List.of("k"),
+            "SELECT * FROM " + env.qualified(src)));
+
+    assertThat(
+            env.dbaQuery(
+                "SELECT CONCAT(`k`, '=', `v`) FROM " + env.qualified(out) + " ORDER BY `k`"))
+        .containsExactly("a=5", "b=7");
+    assertThat(
+            env.dbaQuery(
+                "SELECT COUNT(*) FROM "
+                    + env.qualified(out)
+                    + " WHERE `_updated_at` > '2001-01-01'"))
+        .containsExactly("2");
   }
 
   /** 긴 문자열 PK(LONGTEXT → {@code SHA2} 함수 키 유일 색인)도 같은 문장으로 충돌을 잡는다. */

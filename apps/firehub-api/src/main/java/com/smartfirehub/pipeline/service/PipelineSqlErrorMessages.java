@@ -69,7 +69,8 @@ public final class PipelineSqlErrorMessages {
   /** Tibero 오류의 위치 줄과, 이어지면 그 아래 메아리 줄·캐럿 줄. 1: 줄 번호, 2: 열 번호, 3: 메아리·캐럿(앞 개행 포함, 없으면 빈 문자열). */
   private static final Pattern TIBERO_POSITION =
       Pattern.compile(
-          "(?m)^at line (\\d+), column (\\d+) of [^:\\n]*:((?:\\R(?![ \\t]*\\^).*)?(?:\\R[ \\t]*\\^[ \\t]*$)?)");
+          "(?m)^at line (\\d+), column (\\d+) of [^:\\n"
+              + "]*:((?:\\R(?![ \\t]*\\^).*)?(?:\\R[ \\t]*\\^[ \\t]*$)?)");
 
   private PipelineSqlErrorMessages() {}
 
@@ -303,8 +304,8 @@ public final class PipelineSqlErrorMessages {
     return sourceDuplicate ? mergeDuplicateKeyMessage(pkColumns) : null;
   }
 
-  /** MERGE 원본에 같은 키가 두 번 이상 — PG·Tibero 두 판이 같은 문장을 쓴다. */
-  private static String mergeDuplicateKeyMessage(List<String> pkColumns) {
+  /** MERGE 원본에 같은 키가 두 번 이상 — PG·Tibero·MySQL 판이 같은 문장을 쓴다. */
+  public static String mergeDuplicateKeyMessage(List<String> pkColumns) {
     return "SQL 결과에 같은 키("
         + String.join(", ", pkColumns)
         + ")가 두 번 이상 나옵니다. "

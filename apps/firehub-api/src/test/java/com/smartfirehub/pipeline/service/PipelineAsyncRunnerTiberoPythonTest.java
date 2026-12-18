@@ -290,7 +290,8 @@ class PipelineAsyncRunnerTiberoPythonTest {
     when(scriptTokenIssuer.issue(anyLong(), anyInt(), anyLong(), any()))
         .thenThrow(
             new IllegalStateException(
-                "app.db-executor.script-token-key(DB_EXECUTOR_SCRIPT_TOKEN_KEY)가 설정되지 않아 스크립트 토큰을 발급할 수 없습니다."));
+                "app.db-executor.script-token-key(DB_EXECUTOR_SCRIPT_TOKEN_KEY)가 설정되지 않아 스크립트 토큰을"
+                    + " 발급할 수 없습니다."));
 
     String status = run(pyStep("REPLACE", OUTPUT_ID), false);
 

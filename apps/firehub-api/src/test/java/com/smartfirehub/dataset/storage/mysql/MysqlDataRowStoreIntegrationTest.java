@@ -1019,8 +1019,7 @@ class MysqlDataRowStoreIntegrationTest extends MysqlTenantIntegrationTestBase {
     // 2("2" 와 한 행으로 정리)·0(0.4) 는 갱신, -1 은 삽입.
     assertThat(result).isEqualTo(new UpsertResult(1, 2));
     assertThat(
-            env.dbaQuery(
-                "SELECT CONCAT(flag, ':', v) FROM " + env.qualified(t) + " ORDER BY flag"))
+            env.dbaQuery("SELECT CONCAT(flag, ':', v) FROM " + env.qualified(t) + " ORDER BY flag"))
         .containsExactly("-1:3", "0:4", "2:5");
   }
 
@@ -1030,8 +1029,7 @@ class MysqlDataRowStoreIntegrationTest extends MysqlTenantIntegrationTestBase {
     // 플랫폼이 만든 DECIMAL(19,6) 이 아닌 사용자 정의 스케일(2) 컬럼 — 1.005 는 1.01 로 저장된다(실제 MySQL 8.4 확인).
     env.dba("ALTER TABLE " + env.qualified(t) + " MODIFY COLUMN amount DECIMAL(10,2) NOT NULL");
     List<String> cols = List.of("amount", "v");
-    rowStore.insertBatch(
-        t, cols, List.of(row("amount", new BigDecimal("1.01"), "v", 1)), Map.of());
+    rowStore.insertBatch(t, cols, List.of(row("amount", new BigDecimal("1.01"), "v", 1)), Map.of());
 
     // 1.005 는 1.01 로 저장되므로 기존 키다(스케일 6 으로 맞추면 1.005000 ≠ 1.01 이라 삽입으로 센다).
     UpsertResult existing =
