@@ -23,6 +23,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
 import javax.sql.DataSource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -160,6 +161,18 @@ public class ExternalStoreConnections {
   /** RO 계정에 읽기 권한({@code GRANT})을 이미 보충한 테넌트 — 프로세스당 테넌트별 1회만 소유 계정으로 부여한다. */
   private final Set<Long> readOnlyGranted = ConcurrentHashMap.newKeySet();
 
+  /**
+   * RO 읽기 권한 부여가 실패한 뒤 다시 시도하지 않는 기간(밀리초, WD-1513 리뷰 후속). 외부 프로비저닝처럼 소유 계정이 {@code GRANT} 를 못 하는 테넌트는 성공으로 기록할
+   * 수 없어, 쿨다운이 없으면 질의마다 RO 계정 PG 조회 + 소유 계정 DDL 연결(최대 10초) + 실패하는 {@code GRANT} 를 되풀이한다.
+   */
+  static final long GRANT_RETRY_COOLDOWN_MILLIS = Duration.ofMinutes(5).toMillis();
+
+  /** 테넌트 id → 마지막 RO 권한 부여 실패 시각(밀리초, {@link #clock} 기준). 부여가 성공하거나 {@link #closeAll} 이면 지운다. */
+  private final Map<Long, Long> readOnlyGrantFailedAt = new ConcurrentHashMap<>();
+
+  /** 쿨다운 판정용 시계(밀리초). 테스트가 시간을 앞당길 수 있게 package-private 로 둔다. */
+  LongSupplier clock = System::currentTimeMillis;
+
   public ExternalStoreConnections(
       TenantDataStoreRepository repository,
       EncryptionService encryption,
@@ -267,8 +280,8 @@ public class ExternalStoreConnections {
    *
    * <p><b>권한 보충.</b> RO 풀을 처음 쓸 때, 이 프로세스에서 아직 부여하지 않은 테넌트면 소유 계정(OWNER 는 {@code GRANT OPTION}
    * 보유)으로 database 수준 {@code SELECT} 를 멱등 부여한다 — 계획 변경 전에 프로비저닝된 테넌트도 첫 사용에 채워진다. 부여가 실패하면(소유 계정이
-   * 권한 부여를 못 하는 외부 프로비저닝 등) 경고만 남기고 이어간다: 권한이 이미 있으면 질의가 되고, 없으면 질의가 권한 오류로 끝나 원인이 드러난다. 실패는 기록하지
-   * 않아 다음 호출에 다시 시도한다.
+   * 권한 부여를 못 하는 외부 프로비저닝 등) 경고만 남기고 이어간다: 권한이 이미 있으면 질의가 되고, 없으면 질의가 권한 오류로 끝나 원인이 드러난다. 실패 시각은 테넌트별로
+   * 기록해 {@link #GRANT_RETRY_COOLDOWN_MILLIS} 동안은 다시 시도하지 않는다(질의마다 PG 조회·DDL 연결·실패 {@code GRANT} 를 되풀이하지 않게).
    *
    * @throws IllegalStateException 읽기 전용 질의를 지원하지 않는 백엔드(MySQL 만 지원)이거나 RO 계정이 없는 테넌트
    */
@@ -281,10 +294,14 @@ public class ExternalStoreConnections {
       }
       // RO 계정 행(PG 조회)은 풀을 새로 만들거나 권한을 아직 못 부여했을 때만 읽는다 — 풀이 있고 권한도 부여된 뒤에는 질의마다 PG 를 왕복하지 않는다.
       // 풀은 한 번 매달리면 이 테넌트 풀이 닫힐 때까지 비지 않고(대여 중이라 축출되지 않는다), 비어 있으면 ro 를 읽으므로 readOnlyPool 이 null 을 받는 일은 없다.
+      // 권한 부여가 최근에 실패한 테넌트는 쿨다운 동안 부여(와 그 앞의 PG 조회)를 건너뛴다 — 풀만 없을 때 읽는다.
       StoredAccount ro = null;
-      if (tp.readOnlyPool().get() == null || !readOnlyGranted.contains(tenantId)) {
+      if (!readOnlyGranted.contains(tenantId) && !grantCoolingDown(tenantId)) {
         ro = loadReadOnlyAccount(tenantId);
         grantReadOnlyOnce(tenantId, tp, dialect, ro.username());
+      }
+      if (ro == null && tp.readOnlyPool().get() == null) {
+        ro = loadReadOnlyAccount(tenantId);
       }
       DataSource ds = readOnlyPool(tenantId, tp, ro);
       try (Connection c = open(ds, dialect)) {
@@ -319,9 +336,22 @@ public class ExternalStoreConnections {
         .orElseThrow(() -> new IllegalStateException("저장소 읽기 전용 계정이 없는 테넌트입니다: " + tenantId));
   }
 
+  /** 이 테넌트의 RO 권한 부여가 쿨다운 안에서 실패한 상태인가. 쿨다운이 지났으면 기록을 지우고 false(다시 시도한다). */
+  private boolean grantCoolingDown(long tenantId) {
+    Long failedAt = readOnlyGrantFailedAt.get(tenantId);
+    if (failedAt == null) {
+      return false;
+    }
+    if (clock.getAsLong() - failedAt < GRANT_RETRY_COOLDOWN_MILLIS) {
+      return true;
+    }
+    readOnlyGrantFailedAt.remove(tenantId, failedAt);
+    return false;
+  }
+
   /**
-   * RO 계정에 읽기 권한을 소유 계정으로 멱등 부여하고 테넌트별로 기록한다. 부여 문장이 없는 백엔드면 아무것도 하지 않는다. 실패는 경고로 남기고 기록하지 않는다
-   * ({@link #withReadOnlyQuery}).
+   * RO 계정에 읽기 권한을 소유 계정으로 멱등 부여하고 테넌트별로 기록한다. 부여 문장이 없는 백엔드면 아무것도 하지 않는다. 실패는 경고로 남기고 권한 거부일 때만 실패 시각을 기록한다
+   * (성공 기록은 하지 않아 쿨다운 뒤 다시 시도 — {@link #withReadOnlyQuery}).
    */
   private void grantReadOnlyOnce(
       long tenantId, TenantPool tp, ExternalBackendDialect dialect, String roUsername) {
@@ -343,8 +373,31 @@ public class ExternalStoreConnections {
           });
       readOnlyGranted.add(tenantId);
     } catch (DataAccessException e) {
+      // 권한 거부(소유 계정이 GRANT 를 못 하는 외부 프로비저닝)만 쿨다운을 건다 — 연결 끊김·시간 초과 같은 일시 오류에
+      // 쿨다운을 걸면 RO 권한이 아직 없는 테넌트의 질의가 쿨다운 내내 실패하므로, 일시 오류는 다음 질의가 곧바로 다시 시도한다.
+      if (isPermissionDenied(e)) {
+        readOnlyGrantFailedAt.put(tenantId, clock.getAsLong());
+      }
       log.warn("테넌트 {} RO 읽기 권한 부여 실패 — 이미 부여돼 있으면 계속 동작합니다: {}", tenantId, e.getMessage());
     }
+  }
+
+  /**
+   * 예외 사슬에 권한 거부 SQLException 이 있는지 본다. SQLSTATE 42xxx(접근 규칙 위반 — MySQL 접근 거부 1044·1142·1227 이 42000 으로
+   * 온다)나 28xxx(인증 거부 — 1045)면 권한 거부로 본다. 그 밖(08xxx 연결 오류, 시간 초과 등)은 일시 오류다. 원인 사슬이 돌아도 멈추게
+   * 깊이를 10 으로 자른다.
+   */
+  static boolean isPermissionDenied(Throwable e) {
+    Throwable t = e;
+    for (int depth = 0; t != null && depth < 10; depth++, t = t.getCause()) {
+      if (t instanceof SQLException sql) {
+        String state = sql.getSQLState();
+        if (state != null && (state.startsWith("42") || state.startsWith("28"))) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   /**
@@ -556,6 +609,7 @@ public class ExternalStoreConnections {
       inUse.clear();
       // 계정이 다시 만들어질 수 있으므로(시험·재프로비저닝) 부여 기록도 비운다.
       readOnlyGranted.clear();
+      readOnlyGrantFailedAt.clear();
     }
     toClose.forEach(ExternalStoreConnections::closePool);
   }

@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -1076,6 +1077,69 @@ class ExternalStoreConnectionsTest {
 
     verify(ro).rollback();
     verify(ro).close();
+  }
+
+  @Test
+  void withReadOnlyQuery_GRANT가_실패하면_쿨다운_동안_다시_시도하지_않고_지나면_다시_시도한다() throws Exception {
+    readyMysql(1);
+    pool(1, mock(Connection.class));
+    CloseableDataSource roPool = mock(CloseableDataSource.class);
+    when(roPool.getConnection()).thenReturn(mock(Connection.class));
+    when(factory.createReadOnly(anyLong(), any(ExternalDbTarget.class), anyString(), anyString()))
+        .thenReturn(roPool);
+    // 소유 계정이 GRANT 를 못 하는 외부 프로비저닝 — 부여 문장이 매번 실패한다.
+    Statement grantStatement = mock(Statement.class);
+    when(grantStatement.execute(anyString())).thenThrow(new SQLException("denied", "42000", 1044));
+    Connection direct = mock(Connection.class);
+    when(direct.createStatement()).thenReturn(grantStatement);
+    when(factory.openDirect(any(ExternalDbTarget.class), anyString(), anyString()))
+        .thenReturn(direct);
+    long[] now = {1_000_000L};
+    connections.clock = () -> now[0];
+
+    // 권한이 이미 있는 계정이라 질의 자체는 성공한다(동작 불변).
+    assertThat((int) connections.withReadOnlyQuery(1, c -> 1)).isEqualTo(1);
+    // 첫 호출이 RO 풀을 만들고 GRANT 를 한 번 시도했다 — 이후 호출의 PG 조회 여부만 보려고 기록을 비운다.
+    clearInvocations(repository);
+    assertThat((int) connections.withReadOnlyQuery(1, c -> 2)).isEqualTo(2);
+    now[0] += ExternalStoreConnections.GRANT_RETRY_COOLDOWN_MILLIS - 1;
+    assertThat((int) connections.withReadOnlyQuery(1, c -> 3)).isEqualTo(3);
+
+    // 쿨다운 안에서는 소유 계정 DDL 연결을 더 열지 않고 RO 계정 PG 조회도 하지 않는다.
+    verify(factory, times(1)).openDirect(any(ExternalDbTarget.class), anyString(), anyString());
+    verify(repository, never()).findAccounts(anyLong());
+
+    // 쿨다운이 지나면 다시 시도한다.
+    now[0] += 1;
+    connections.withReadOnlyQuery(1, c -> 4);
+    verify(factory, times(2)).openDirect(any(ExternalDbTarget.class), anyString(), anyString());
+  }
+
+  @Test
+  void withReadOnlyQuery_GRANT가_권한거부가_아닌_일시_오류로_실패하면_쿨다운없이_다음_질의에서_다시_시도한다()
+      throws Exception {
+    readyMysql(1);
+    pool(1, mock(Connection.class));
+    CloseableDataSource roPool = mock(CloseableDataSource.class);
+    when(roPool.getConnection()).thenReturn(mock(Connection.class));
+    when(factory.createReadOnly(anyLong(), any(ExternalDbTarget.class), anyString(), anyString()))
+        .thenReturn(roPool);
+    // 외부 DB 가 잠깐 바빠 GRANT 가 연결 오류(08S01)로 실패한다 — 권한 거부가 아니다.
+    Statement grantStatement = mock(Statement.class);
+    when(grantStatement.execute(anyString()))
+        .thenThrow(new SQLException("Communications link failure", "08S01", 0));
+    Connection direct = mock(Connection.class);
+    when(direct.createStatement()).thenReturn(grantStatement);
+    when(factory.openDirect(any(ExternalDbTarget.class), anyString(), anyString()))
+        .thenReturn(direct);
+    long[] now = {1_000_000L};
+    connections.clock = () -> now[0];
+
+    connections.withReadOnlyQuery(1, c -> 1);
+    connections.withReadOnlyQuery(1, c -> 2);
+
+    // 일시 오류는 쿨다운을 걸지 않는다 — 다음 질의가 곧바로 다시 부여를 시도해 회복할 수 있게.
+    verify(factory, times(2)).openDirect(any(ExternalDbTarget.class), anyString(), anyString());
   }
 
   @Test
