@@ -6,12 +6,14 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.smartfirehub.dataset.exception.SqlQueryException;
 import com.smartfirehub.pipeline.exception.TiberoUnqualifiedTableException;
 import com.smartfirehub.pipeline.exception.UnsafeSqlException;
+import com.smartfirehub.pipeline.service.PipelineDataSchema;
 import com.smartfirehub.securitylevel.access.Clearance;
 import com.smartfirehub.securitylevel.access.ClearanceResolver;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
@@ -44,12 +46,14 @@ class MetricSqlAccessCheckerTest {
   @Mock private DatasetAccessGuard guard;
   @Mock private ClearanceResolver clearanceResolver;
   @Mock private AiHostingResolver aiHostingResolver;
+  @Mock private PipelineDataSchema pipelineDataSchema;
   private MetricSqlAccessChecker checker;
 
   @BeforeEach
   void setUp() {
     when(clearanceResolver.resolve(7L)).thenReturn(mock(Clearance.class));
-    checker = new MetricSqlAccessChecker(guard, clearanceResolver, aiHostingResolver);
+    checker = new MetricSqlAccessChecker(
+            guard, clearanceResolver, aiHostingResolver, pipelineDataSchema);
   }
 
   /** 지표 한 건짜리 config 를 만든다. */
@@ -94,5 +98,46 @@ class MetricSqlAccessCheckerTest {
     checker.requireMetricQueriesAllowed(configWith("SELECT COUNT(*) FROM genia_t5.orders"), 7L);
 
     verify(guard).requireAiForDatasets(any(), eq(Set.of(1L)), any());
+  }
+
+  @Test
+  void MySQL_테넌트는_큰따옴표_식별자_지표를_저장_때_400_으로_거부한다() {
+    // 폴러(MetricPollerService)가 MySQL 테넌트에서 건너뛰는 표기를 저장 때도 같은 규칙으로 막는다(WD-1513).
+    when(pipelineDataSchema.isMysql()).thenReturn(true);
+
+    assertThatThrownBy(
+            () ->
+                checker.requireMetricQueriesAllowed(
+                    configWith("SELECT COUNT(*) FROM GENIA_T5.\"orders\""), 7L))
+        .isInstanceOf(UnsafeSqlException.class);
+    // 가드까지 가지 않고 어휘 검사에서 끝난다.
+    verify(guard, never()).requireSql(any(), anyString(), any());
+  }
+
+  @Test
+  void MySQL_테넌트도_모호한_표기가_없으면_통과한다() {
+    when(pipelineDataSchema.isMysql()).thenReturn(true);
+    when(guard.requireSql(any(), anyString(), eq(SqlAccessMode.INTERACTIVE)))
+        .thenReturn(new SqlAccessResult(true, null, null, null, Set.of(1L), Set.of(), true));
+
+    assertThatCode(
+            () ->
+                checker.requireMetricQueriesAllowed(
+                    configWith("SELECT COUNT(*) FROM GENIA_T5.orders"), 7L))
+        .doesNotThrowAnyException();
+  }
+
+  @Test
+  void PG_테넌트는_큰따옴표_식별자_지표를_그대로_가드에_넘긴다() {
+    when(pipelineDataSchema.isMysql()).thenReturn(false);
+    when(guard.requireSql(any(), anyString(), eq(SqlAccessMode.INTERACTIVE)))
+        .thenReturn(new SqlAccessResult(true, null, null, null, Set.of(1L), Set.of(), true));
+
+    assertThatCode(
+            () ->
+                checker.requireMetricQueriesAllowed(
+                    configWith("SELECT COUNT(*) FROM data_t5.\"orders\""), 7L))
+        .doesNotThrowAnyException();
+    verify(guard).requireSql(any(), anyString(), eq(SqlAccessMode.INTERACTIVE));
   }
 }

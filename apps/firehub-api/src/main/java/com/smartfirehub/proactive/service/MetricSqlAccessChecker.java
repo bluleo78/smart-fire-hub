@@ -4,6 +4,8 @@ import com.smartfirehub.dataset.exception.SqlQueryException;
 import com.smartfirehub.global.util.NormalizedSql;
 import com.smartfirehub.pipeline.exception.TiberoUnqualifiedTableException;
 import com.smartfirehub.pipeline.exception.UnsafeSqlException;
+import com.smartfirehub.pipeline.service.PipelineDataSchema;
+import com.smartfirehub.pipeline.service.validator.SqlValidator;
 import com.smartfirehub.securitylevel.access.ClearanceResolver;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
 import com.smartfirehub.securitylevel.access.SqlAccessMode;
@@ -30,6 +32,8 @@ public class MetricSqlAccessChecker {
   private final ClearanceResolver clearanceResolver;
   // 메트릭 값이 리포트 컨텍스트로 채팅 공급자에 가고 발송되므로 AI(공유 호스팅 규칙)·SHARE 도 판정한다.
   private final AiHostingResolver aiHostingResolver;
+  // MySQL 테넌트 판정 — 폴러(MetricPollerService)가 쓰는 것과 같은 창구라 저장·폴링의 MySQL 판정이 갈라지지 않는다.
+  private final PipelineDataSchema pipelineDataSchema;
 
   /**
    * 생성·수정 시점 — 하나라도 거부면 403. 파싱 불가 SQL 은 여기서 막지 않는다(기존처럼 폴러가 건너뛴다 — 저장 계약 불변). 단 Tibero 테넌트의 스키마 없는
@@ -37,6 +41,10 @@ public class MetricSqlAccessChecker {
    * 던진다(WD-81).
    *
    * <p>폴러가 실행할 문자열({@link NormalizedSql#of})을 판정한다 — 원문을 판정하면 판정 문자열과 실행 문자열이 갈라진다.
+   *
+   * <p>MySQL 테넌트(WD-1513)는 그 앞에서 원문에 {@link SqlValidator#requireMysqlLexicallyUnambiguous} 를 먼저 건다 — 폴러가
+   * 정규화 전에 같은 검사로 큰따옴표·{@code #} 주석 등을 건너뛰므로, 저장 때 막지 않으면 저장은 되고 매 주기 영영 수집되지 않는 지표가 생긴다. 이 거부는 파싱 불가와 달리
+   * 고칠 수 있는 표기 문제라 삼키지 않고 {@link UnsafeSqlException}(400)으로 그대로 던진다.
    */
   public void requireMetricQueriesAllowed(Map<String, Object> config, long userId) {
     if (config == null || !(config.get("anomaly") instanceof Map<?, ?> anomaly)) {
@@ -48,11 +56,17 @@ public class MetricSqlAccessChecker {
     var clearance = clearanceResolver.resolve(userId);
     // 공유 목적 AI 판정 입력은 루프 밖에서 한 번만 — 데이터셋 메트릭이 판정까지 왔을 때만 지연 계산한다(호스팅 조회 반복 방지).
     AiCall shareCall = null;
+    // 테넌트 백엔드는 메트릭마다 같다 — 한 번만 본다.
+    boolean mysql = pipelineDataSchema.isMysql();
     for (Object o : metrics) {
       if (o instanceof Map<?, ?> metric
           && "dataset".equals(metric.get("source"))
           && metric.get("query") instanceof String query
           && !query.isBlank()) {
+        if (mysql) {
+          // 아래 try 밖 — UnsafeSqlException 을 삼키지 않고 400 으로 전파한다.
+          SqlValidator.requireMysqlLexicallyUnambiguous(query);
+        }
         try {
           SqlAccessResult r =
               guard.requireSql(
