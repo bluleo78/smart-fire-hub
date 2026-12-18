@@ -41,7 +41,11 @@ check proc_start_self "r=$r;" "r=ok;"
 # 2. 같은 pid 를 두 번 읽으면 같은 값이다
 a="$(proc_start $$)"
 b="$(proc_start $$)"
-check proc_start_stable "$a" "$b"
+# check 는 부분 문자열 비교라 빈 값끼리도 통과한다 — 값이 있는지 먼저 보고 [ = ] 로 같음을 본다(WD-1618 리뷰 후속)
+r=ok; [ -n "$a" ] || r=empty
+check proc_start_stable_nonempty "r=$r;" "r=ok;"
+r=same; [ "$a" = "$b" ] || r="diff:[$a][$b]"
+check proc_start_stable "r=$r;" "r=same;"
 
 # 3. 끝난 프로세스는 빈 문자열·종료 0 (set -e 스크립트가 죽지 않게)
 # pid_max 최대값(4194304)보다 큰 pid 는 있을 수 없다 — 방금 끝난 pid 는 바쁜 CI 에서 곧 다시 쓰일 수 있어 쓰지 않는다
@@ -56,7 +60,8 @@ b="$(TZ=UTC proc_start $$)"
 # 빈 값끼리 같다고 통과하지 않게 값이 있는지도 본다
 r=ok; [ -n "$a" ] || r=empty
 check proc_start_tz_nonempty "r=$r;" "r=ok;"
-check proc_start_tz_stable "[$a]" "[$b]"
+r=same; [ "$a" = "$b" ] || r="diff:[$a][$b]"
+check proc_start_tz_stable "r=$r;" "r=same;"
 if [ -r /proc/$$/stat ]; then
   case "$a" in "st:"*) r=ok;; *) r="bad:$a";; esac
   check proc_start_st_prefix "r=$r;" "r=ok;"
@@ -147,25 +152,96 @@ stop_groups "t=$g=" >/dev/null
 check legacy_empty_ident_killed "$(alive_of $g)" "dead"
 reap "$g"
 
-# 11. 리더는 죽고 자식만 남은 그룹은 우리 고아인지 남의 그룹인지 가릴 수 없어 신호를 보내지 않고 남은 pid 를 알린다
-perl -e 'setpgrp(0,0); print "$$\n"; if (fork) { exit 0 } sleep 300' > "$FAKE_DIR/leader.pid" 2>/dev/null &
-# 리더 pid 가 적히고 리더가 끝날 때까지 최대 5초 0.1초 간격으로 기다린다.
-g=""
-i=0
-while [ "$i" -lt 50 ]; do
-  g="$(head -1 "$FAKE_DIR/leader.pid" 2>/dev/null)"
-  if [ -n "$g" ] && ! kill -0 "$g" 2>/dev/null; then break; fi
-  sleep 0.1
-  i=$((i + 1))
-done
-[ -n "$g" ] && echo "$g" >> "$FAKE_DIR/spawned"
-check leader_wait_not_timed_out "i=$i;" "i=" "i=50;"
+# spawn_orphan_group — 리더는 곧 끝나고 자식만 남는 새 프로세스 그룹을 띄우고 그 pgid 를 낸다.
+# 리더 pid 가 적히고 리더가 끝날 때까지 최대 5초 0.1초 간격으로 기다린다 — 시간이 다 되면 종료 1(pgid 는 그래도 낸다).
+spawn_orphan_group() {
+  local g="" i=0
+  rm -f "$FAKE_DIR/leader.pid"
+  perl -e 'setpgrp(0,0); print "$$\n"; if (fork) { exit 0 } sleep 300' > "$FAKE_DIR/leader.pid" 2>/dev/null &
+  while [ "$i" -lt 50 ]; do
+    g="$(head -1 "$FAKE_DIR/leader.pid" 2>/dev/null)"
+    if [ -n "$g" ] && ! kill -0 "$g" 2>/dev/null; then break; fi
+    sleep 0.1
+    i=$((i + 1))
+  done
+  [ -n "$g" ] && echo "$g" >> "$FAKE_DIR/spawned"
+  echo "$g"
+  [ "$i" -lt 50 ]
+}
+# stop_same_ns <인자…> — 기록된 네임스페이스와 지금 네임스페이스를 같게(pid:[7]) 두고 stop_groups 를 부른다.
+# 서브셸에서 돌려 STACK_PIDNS·FAKE_NS 가 다음 시험에 남지 않게 한다.
+stop_same_ns() {
+  ( STACK_PIDNS="pid:[7]"; FAKE_NS="pid:[7]"; stop_groups "$@" )
+}
+
+# 11. 리더는 죽고 자식만 남은 그룹은 네임스페이스를 모르면 우리 고아인지 남의 그룹인지 가릴 수 없어 신호를 보내지 않고 남은 pid 를 알린다
+g="$(spawn_orphan_group)"
+rc=$?
+r=ok; [ "$rc" -eq 0 ] || r=timeout
+check leader_wait_not_timed_out "r=$r;" "r=ok;"
 check leader_gone "$([ -z "$(proc_start $g)" ] && echo gone || echo present)" "gone"
 check leader_dead_group_alive_before "$(alive_of $g)" "alive"
 out="$(stop_groups "t=$g=$FAKE_START")"
 check leader_dead_group_alive_spared "$(alive_of $g)" "alive"
 case "$out" in *"신호 보내지 않음"*"리더가 없어"*"남은 pid: "[0-9]*) r=ok;; *) r="no:$out";; esac
 check leader_dead_logged "$r" "ok"
+reap "$g"
+
+# 11-3. 같은 PID 네임스페이스이고 남은 프로세스가 이 워크트리에서 돌면 리더 없는 그룹 G 는 우리 고아다 — 종료한다(WD-1618 리뷰 후속)
+# 시험이 띄운 그룹의 작업 폴더는 지금 셸의 폴더다 — 그 폴더를 이 스택의 WORKTREE 로 둔다
+WORKTREE="$PWD"
+g="$(spawn_orphan_group)"
+check same_ns_orphan_alive_before "$(alive_of $g)" "alive"
+out="$(stop_same_ns "t=$g=$FAKE_START")"
+check same_ns_orphan_killed "$(alive_of $g)" "dead"
+case "$out" in *"종료 중"*) r=ok;; *) r="no:$out";; esac
+check same_ns_orphan_logged "$r" "ok"
+reap "$g"
+
+# 11-3-0. api 처럼 STATE_DIR 에서 도는 고아도 우리 것이다
+g="$(spawn_orphan_group)"
+( WORKTREE="$FAKE_DIR/other-worktree"; STATE_DIR="$PWD"; stop_same_ns "t=$g=$FAKE_START" >/dev/null )
+check same_ns_state_dir_orphan_killed "$(alive_of $g)" "dead"
+reap "$g"
+
+# 11-3-1. 같은 네임스페이스여도 남은 프로세스가 다른 폴더에서 돌면(우리 그룹이 끝난 뒤 PID G 를 남이 받아 만든 그룹) 신호하지 않는다
+g="$(spawn_orphan_group)"
+out="$(WORKTREE="$FAKE_DIR/other-worktree"; stop_same_ns "t=$g=$FAKE_START")"
+check same_ns_foreign_orphan_spared "$(alive_of $g)" "alive"
+case "$out" in *"신호 보내지 않음"*"리더가 없어"*) r=ok;; *) r="no:$out";; esac
+check same_ns_foreign_orphan_logged "$r" "ok"
+reap "$g"
+
+# 11-4. save_pgid — 서비스가 이미 끝나 식별을 읽지 못하면 빈 값 대신 none 을 적는다(WD-1618 리뷰 후속)
+: > "$STATE_FILE"
+save_pgid API 4194305
+check save_pgid_dead_none "$(cat "$STATE_FILE" | tr '\n' ';')" "API_PGID=4194305;API_PGID_START=none;"
+: > "$STATE_FILE"
+g="$(spawn_group)"; wait_group "$g"
+save_pgid WEB "$g"
+r=ok; grep -qx "WEB_PGID_START=$(proc_start "$g")" "$STATE_FILE" || r="bad:$(cat "$STATE_FILE")"
+check save_pgid_alive_ident "r=$r;" "r=ok;" "=none"
+reap "$g"
+rm -f "$STATE_FILE"
+
+# 11-5. 식별 none — 리더가 없고 같은 네임스페이스면 종료, 네임스페이스를 모르면 신호 없음
+g="$(spawn_orphan_group)"
+stop_same_ns "t=$g=none" >/dev/null
+check none_same_ns_orphan_killed "$(alive_of $g)" "dead"
+reap "$g"
+g="$(spawn_orphan_group)"
+out="$(stop_groups "t=$g=none")"
+check none_unknown_ns_orphan_spared "$(alive_of $g)" "alive"
+case "$out" in *"신호 보내지 않음"*"리더가 없어"*) r=ok;; *) r="no:$out";; esac
+check none_unknown_ns_orphan_logged "$r" "ok"
+reap "$g"
+
+# 11-6. 식별 none 인데 지금 PID G 의 리더가 있으면 PID 가 다시 쓰인 것 — 같은 네임스페이스여도 신호하지 않는다
+g="$(spawn_group)"; wait_group "$g"
+out="$(stop_same_ns "t=$g=none")"
+check none_leader_present_spared "$(alive_of $g)" "alive"
+case "$out" in *"신호 보내지 않음"*"적을 때 리더 없음"*) r=ok;; *) r="no:$out";; esac
+check none_leader_present_logged "$r" "ok"
 reap "$g"
 
 # 11-1. 빈 인자·숫자가 아닌 인자는 /proc/stat 같은 엉뚱한 파일을 읽지 않고 빈 값
