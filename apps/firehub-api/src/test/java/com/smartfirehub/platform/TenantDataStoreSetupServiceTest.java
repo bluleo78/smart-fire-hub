@@ -1,6 +1,7 @@
 package com.smartfirehub.platform;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
@@ -194,6 +195,45 @@ class TenantDataStoreSetupServiceTest {
             e -> assertThat(e.code()).isEqualTo("DATA_STORE_BACKEND_UNAVAILABLE"));
 
     verifyNoInteractions(repository, provisioner);
+  }
+
+  /** MySQL 은 database 를 접속에 쓰지 않으므로 DBA_AUTO 에서도 database 없이 검증을 통과한다(WD-1514). */
+  @Test
+  void validate_mysql_database_없어도_통과() {
+    when(features.isAvailable(DataStoreBackend.MYSQL)).thenReturn(true);
+
+    assertThatCode(
+            () ->
+                service.validate(
+                    new DataStoreSetupRequest(
+                        DataStoreBackend.MYSQL,
+                        "h",
+                        3306,
+                        null,
+                        null,
+                        DataStoreProvisionMode.DBA_AUTO,
+                        DBA)))
+        .doesNotThrowAnyException();
+  }
+
+  /** Tibero 는 database(SID)가 접속 식별자라 없으면 여전히 400 이다(WD-1514). */
+  @Test
+  void validate_tibero_database_없으면_400() {
+    givenTiberoAvailable();
+
+    assertThatThrownBy(
+            () ->
+                service.validate(
+                    new DataStoreSetupRequest(
+                        DataStoreBackend.TIBERO,
+                        "h",
+                        8629,
+                        null,
+                        null,
+                        DataStoreProvisionMode.SCRIPT,
+                        null)))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("저장소 설정에 database 값이 필요합니다");
   }
 
   @Test
@@ -927,6 +967,61 @@ class TenantDataStoreSetupServiceTest {
         .contains("CREATE DATABASE `GENIA_T42`", "CREATE USER 'GENIA_T42'@'%'", "GRANT ALL")
         .doesNotContain("TABLESPACE");
     verifyNoInteractions(provisioner);
+  }
+
+  /** MySQL 행의 database_name 은 요청 값과 무관하게 계정 계획의 스키마 이름이다(요청 "mysql" 이든 null 이든, WD-1514). */
+  @Test
+  void create_mysql_행_database_는_스키마_이름() {
+    givenFakeEncryption();
+
+    for (String requested : new String[] {"mysql", null}) {
+      service.setUp(
+          42L,
+          new DataStoreSetupRequest(
+              DataStoreBackend.MYSQL,
+              "h",
+              3306,
+              requested,
+              null,
+              DataStoreProvisionMode.SCRIPT,
+              null));
+    }
+
+    ArgumentCaptor<TenantDataStoreRow> row = ArgumentCaptor.forClass(TenantDataStoreRow.class);
+    verify(repository, times(2)).insert(row.capture(), any());
+    for (TenantDataStoreRow saved : row.getAllValues()) {
+      assertThat(saved.database()).isEqualTo("GENIA_T42");
+      assertThat(saved.database()).isEqualTo(saved.schemaName());
+    }
+  }
+
+  /** MySQL 연결 테스트는 database 없이도 테스터에 위임하고, DBA 접속 대상의 database 는 null 이다(WD-1514). */
+  @Test
+  void testConnection_mysql_database_없이_테스터에_위임() {
+    when(features.isAvailable(DataStoreBackend.MYSQL)).thenReturn(true);
+    ConnectionTestResult ok = new ConnectionTestResult(true, "8.4.0", List.of(), "연결 성공");
+    when(tester.testDba(any(), eq("sys"), eq("Sup3rSecretDbaPw"))).thenReturn(ok);
+
+    ConnectionTestResult res =
+        service.testConnection(
+            new DataStoreConnectionTestRequest(DataStoreBackend.MYSQL, "h", 3306, null, DBA));
+
+    assertThat(res).isSameAs(ok);
+    verify(tester)
+        .testDba(eq(new ExternalDbTarget(DataStoreBackend.MYSQL, "h", 3306, null)), any(), any());
+  }
+
+  /** Tibero 연결 테스트는 database(SID)가 없으면 테스터를 부르지 않고 400 이다(WD-1514). */
+  @Test
+  void testConnection_tibero_database_없으면_400() {
+    assertThatThrownBy(
+            () ->
+                service.testConnection(
+                    new DataStoreConnectionTestRequest(
+                        DataStoreBackend.TIBERO, "h", 8629, null, DBA)))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("저장소 설정에 database 값이 필요합니다");
+    verifyNoInteractions(tester);
   }
 
   @Test

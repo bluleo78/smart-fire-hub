@@ -186,6 +186,35 @@ class PlatformTenantDataStoreControllerTest extends IntegrationTestBase {
     assertThat(body).doesNotContain("TopSecretDbaPw1");
   }
 
+  /** MySQL 연결 테스트는 database 를 빼도 400 이 아니다 — 닫힌 포트라 200 + ok=false(WD-1514). */
+  @Test
+  void test_mysqlBackend_databaseOmitted_200_okFalse() throws Exception {
+    MockHttpServletResponse res =
+        postJson(
+            "/api/platform/tenants/data-store/test",
+            "{\"backend\":\"MYSQL\",\"host\":\"127.0.0.1\",\"port\":1,"
+                + "\"credentials\":{\"username\":\"root\","
+                + "\"password\":\"TopSecretDbaPw1\"}}");
+
+    assertThat(res.getStatus()).isEqualTo(200);
+    String body = res.getContentAsString(StandardCharsets.UTF_8);
+    assertThat(objectMapper.readTree(body).get("ok").asBoolean()).isFalse();
+    assertThat(body).doesNotContain("TopSecretDbaPw1");
+  }
+
+  /** Tibero 연결 테스트는 database(SID)를 빼면 여전히 400 이다(WD-1514). */
+  @Test
+  void test_tiberoBackend_databaseOmitted_400() throws Exception {
+    MockHttpServletResponse res =
+        postJson(
+            "/api/platform/tenants/data-store/test",
+            "{\"backend\":\"TIBERO\",\"host\":\"127.0.0.1\",\"port\":1,"
+                + "\"credentials\":{\"username\":\"sys\","
+                + "\"password\":\"TopSecretDbaPw1\"}}");
+
+    assertThat(res.getStatus()).isEqualTo(400);
+  }
+
   /** SCRIPT 생성 직후: PENDING, 계정 이름 12개, 응답 JSON 어디에도 password 가 들어간 키도 저장된 암호문 값도 없다. */
   @Test
   void dataStore_detail_afterScriptCreate_pendingWith12Usernames_noPasswordFields()

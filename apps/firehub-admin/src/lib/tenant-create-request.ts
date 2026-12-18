@@ -2,6 +2,7 @@
  * 테넌트 생성 요청 변환과 늦게 온 서버 오류의 유효성 판정(WD-1235).
  * 컴포넌트가 아닌 순수 함수라 `.ts` lib 모듈에 둔다.
  */
+import { usesSid } from '@/lib/data-store-labels';
 import type { CreateTenantFormData } from '@/lib/validations/tenant';
 import type { CreateTenantRequest } from '@/types/platform';
 
@@ -17,13 +18,16 @@ export function toCreateTenantRequest(data: CreateTenantFormData): CreateTenantR
   const request: CreateTenantRequest = { ...base, name: String(base.name ?? '').trim() };
   // PostgreSQL 이면 dataStore 키를 아예 보내지 않는다 — 기존 페이로드와 바이트 단위로 같게 유지한다.
   if (ds.backend !== 'POSTGRESQL') {
+    // MySQL 은 SID·테이블스페이스 입력이 없다 — 폼에 남은 Tibero 기본값(USR 등)이 새지 않게 두 키를 아예 뺀다(WD-1514).
     const tablespace = ds.tablespace.trim();
     request.dataStore = {
       backend: ds.backend,
       host: ds.host.trim(),
       port: Number(ds.port),
-      database: ds.database.trim(),
-      ...(tablespace ? { tablespace } : {}),
+      // tablespace 는 비우면 서버가 USR 을 쓰므로 값이 있을 때만 보낸다.
+      ...(usesSid(ds.backend)
+        ? { database: ds.database.trim(), ...(tablespace ? { tablespace } : {}) }
+        : {}),
       mode: ds.mode,
       // SCRIPT 모드는 DBA 자격이 필요 없다(보내지 않는다).
       ...(ds.mode === 'DBA_AUTO'

@@ -1037,6 +1037,58 @@ test.describe('테넌트 생성', () => {
       await expect(page).toHaveURL('/tenants/7');
     });
 
+    test('MySQL 스크립트 방식 — database·테이블스페이스 없이 보내고 스크립트 대화상자를 보여 준다 (WD-1514)', async ({
+      authenticatedPage: page,
+    }) => {
+      // MySQL 이 켜진(available: true) 설치.
+      await mockApi(
+        page,
+        'GET',
+        '/api/platform/tenants/data-store/backends',
+        BACKENDS_ALL.map((b) => (b.backend === 'MYSQL' ? { ...b, available: true } : b)),
+      );
+      await mockApi(page, 'GET', '/api/platform/users', [createPlatformUser({ id: 42 })]);
+      const created = {
+        ...createTenant({ id: 7 }),
+        dataStoreSetupScript: 'CREATE USER \'GENIA_T7\'@\'%\' IDENTIFIED BY \'abc\';',
+      };
+      const capture = await mockApi(page, 'POST', '/api/platform/tenants', created, {
+        status: 201,
+        capture: true,
+      });
+      await mockDetail(page);
+      await page.goto('/tenants/new');
+
+      await fillBasics(page);
+      await page.getByRole('combobox', { name: '저장소 종류' }).click();
+      await page.getByRole('option', { name: 'MySQL' }).click();
+      // MySQL 은 SID·테이블스페이스 칸이 없고 포트는 3306 으로 바뀐다.
+      await expect(page.getByLabel('포트')).toHaveValue('3306');
+      await expect(page.getByLabel('SID')).toHaveCount(0);
+      await expect(page.getByLabel('테이블스페이스')).toHaveCount(0);
+      await page.getByRole('combobox', { name: '프로비저닝 방식' }).click();
+      await page.getByRole('option', { name: 'DBA가 스크립트로 생성' }).click();
+      await page.getByLabel('호스트').fill('192.168.179.81');
+      await page.getByRole('button', { name: '테넌트 생성' }).click();
+
+      const req = await capture.waitForRequest();
+      const dataStore = (req.payload as { dataStore: Record<string, unknown> }).dataStore;
+      expect(dataStore).toEqual({
+        backend: 'MYSQL',
+        host: '192.168.179.81',
+        port: 3306,
+        mode: 'SCRIPT',
+      });
+      expect(Object.keys(dataStore)).not.toContain('database');
+      expect(Object.keys(dataStore)).not.toContain('tablespace');
+
+      const dialog = page.getByRole('dialog');
+      await expect(dialog).toContainText('CREATE USER');
+      await expect(dialog.getByRole('region', { name: '스크립트 본문' })).toContainText('GENIA_T7');
+      await dialog.getByRole('button', { name: '확인' }).click();
+      await expect(page).toHaveURL('/tenants/7');
+    });
+
     test('Tibero 필수값 검증', async ({ authenticatedPage: page }) => {
       await mockApi(page, 'GET', '/api/platform/tenants/data-store/backends', BACKENDS_ALL);
       await mockApi(page, 'GET', '/api/platform/users', [createPlatformUser({ id: 42 })]);

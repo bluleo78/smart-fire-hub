@@ -18,7 +18,7 @@ import type { AccountCheck } from '@/types/platform';
  * 테넌트 상세의 "데이터셋 저장소" 카드.
  *
  * PostgreSQL 테넌트는 서버가 `backend` 외 전부 null 로 주므로 백엔드 이름만 보인다.
- * 외부 저장소(Tibero)는 접속 정보·스키마·상태를 보이고, PENDING(스크립트 모드로 만들어 DBA 가
+ * 외부 저장소(Tibero·MySQL)는 접속 정보·스키마·상태를 보이고, PENDING(스크립트 모드로 만들어 DBA 가
  * 아직 실행하지 않았거나 확인 전)일 때만 「연결 확인」(verify)과 「스크립트 재발급」을 둔다 —
  * READY 에서 재발급하면 동작 중인 계정의 비밀번호가 바뀌어 장애가 되므로 서버도 409 로 막는다.
  * 쓰기 버튼은 서버가 `platform:tenant:create` 를 요구하므로 `canManage` 일 때만 보인다.
@@ -113,8 +113,13 @@ export function TenantDataStoreCard({
                   </span>
                   <span className="text-muted-foreground">스키마</span>
                   <span className="font-mono text-[13px]">{store.schemaName ?? '-'}</span>
-                  <span className="text-muted-foreground">테이블스페이스</span>
-                  <span className="font-mono text-[13px]">{store.tablespace ?? '-'}</span>
+                  {/* MySQL 은 테이블스페이스 개념이 없다(서버가 null 로 준다) — 늘 '-' 인 줄을 보이지 않는다(WD-1514). */}
+                  {store.backend !== 'MYSQL' && (
+                    <>
+                      <span className="text-muted-foreground">테이블스페이스</span>
+                      <span className="font-mono text-[13px]">{store.tablespace ?? '-'}</span>
+                    </>
+                  )}
                   <span className="text-muted-foreground">프로비저닝 방식</span>
                   <span>{store.mode ? (MODE_LABELS[store.mode] ?? store.mode) : '-'}</span>
                   <span className="text-muted-foreground">상태</span>

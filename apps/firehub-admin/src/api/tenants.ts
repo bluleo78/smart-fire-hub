@@ -50,7 +50,8 @@ export const tenantsApi = {
     backend: string;
     host: string;
     port: number;
-    database: string;
+    /** Tibero SID. MySQL 은 보내지 않는다. */
+    database?: string;
     credentials: { username: string; password: string };
   }) => client.post<ConnectionTestResult>('/tenants/data-store/test', req),
   dataStore: (id: number) => client.get<TenantDataStoreResponse>(`/tenants/${id}/data-store`),

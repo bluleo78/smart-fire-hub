@@ -85,6 +85,38 @@ describe('toCreateTenantRequest', () => {
     expect('tablespace' in ds).toBe(false);
   });
 
+  it('MySQL DBA_AUTO 는 database·tablespace 키 없이 host trim·숫자 port·dba 를 담는다 (WD-1514)', () => {
+    const ds = toCreateTenantRequest(
+      form({
+        dataStore: {
+          backend: 'MYSQL', host: ' mysql.example.internal ', port: '3306',
+          database: '', tablespace: 'USR', mode: 'DBA_AUTO', dbaUsername: 'root', dbaPassword: 'pw',
+        },
+      }),
+    ).dataStore!;
+    expect(ds).toEqual({
+      backend: 'MYSQL',
+      host: 'mysql.example.internal',
+      port: 3306,
+      mode: 'DBA_AUTO',
+      dba: { username: 'root', password: 'pw' },
+    });
+    expect('database' in ds).toBe(false);
+    expect('tablespace' in ds).toBe(false);
+  });
+
+  it('MySQL SCRIPT 는 dba 도 없다 (WD-1514)', () => {
+    const ds = toCreateTenantRequest(
+      form({
+        dataStore: {
+          backend: 'MYSQL', host: 'db', port: '3306', database: 'stale', tablespace: 'USR',
+          mode: 'SCRIPT', dbaUsername: 'root', dbaPassword: 'pw',
+        },
+      }),
+    ).dataStore!;
+    expect(ds).toEqual({ backend: 'MYSQL', host: 'db', port: 3306, mode: 'SCRIPT' });
+  });
+
   it('vectorStore 는 enabled 일 때만 host trim·grpcPort 숫자 변환', () => {
     expect(
       toCreateTenantRequest(form({ vectorStore: { enabled: true, host: ' q ', grpcPort: ' 6334 ' } })).vectorStore,

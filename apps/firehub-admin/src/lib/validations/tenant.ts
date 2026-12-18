@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { usesSid } from '@/lib/data-store-labels';
+
 /** 저장소 입력 패턴. 서버 `DataStoreSetupRequest` 의 @Pattern 과 같은 정규식이다(JDBC URL·DDL 에 들어가는 값). */
 const HOST_PATTERN = /^[A-Za-z0-9.-]{1,255}$/;
 const SID_PATTERN = /^[A-Za-z0-9_$#.-]{1,128}$/;
@@ -33,7 +35,8 @@ export const dataStoreSchema = z
   })
   .superRefine((v, ctx) => {
     // PostgreSQL(기본)은 추가 입력이 없다 — 남아 있는 값은 무시하고 제출 때 dataStore 자체를 뺀다.
-    if (v.backend !== 'TIBERO') return;
+    // Tibero·MySQL 은 호스트·포트·DBA 규칙을 공유하고, SID·테이블스페이스는 Tibero 만 받는다(MySQL 은 스키마를 서버가 정한다 — WD-1514).
+    if (v.backend === 'POSTGRESQL') return;
     const fail = (path: string, message: string) => ctx.addIssue({ code: 'custom', path: [path], message });
     if (!HOST_PATTERN.test(v.host.trim())) fail('host', '호스트를 올바르게 입력하세요.');
     const portText = v.port.trim();
@@ -41,10 +44,13 @@ export const dataStoreSchema = z
     if (!PORT_PATTERN.test(portText) || port < 1 || port > 65535) {
       fail('port', '포트는 1~65535 범위여야 합니다.');
     }
-    if (!SID_PATTERN.test(v.database.trim())) fail('database', 'SID 를 올바르게 입력하세요.');
-    // 비우면 서버가 USR 을 쓴다 — 입력했다면 규칙을 지켜야 한다.
-    if (v.tablespace.trim() !== '' && !TABLESPACE_PATTERN.test(v.tablespace.trim())) {
-      fail('tablespace', '테이블스페이스를 올바르게 입력하세요.');
+    // SID·테이블스페이스는 Tibero 전용 — MySQL 은 두 칸이 없고 남은 값은 요청 변환에서 버려지므로 검사하지 않는다.
+    if (usesSid(v.backend)) {
+      if (!SID_PATTERN.test(v.database.trim())) fail('database', 'SID 를 올바르게 입력하세요.');
+      // 비우면 서버가 USR 을 쓴다 — 입력했다면 규칙을 지켜야 한다.
+      if (v.tablespace.trim() !== '' && !TABLESPACE_PATTERN.test(v.tablespace.trim())) {
+        fail('tablespace', '테이블스페이스를 올바르게 입력하세요.');
+      }
     }
     if (v.mode === 'DBA_AUTO') {
       if (v.dbaUsername.trim() === '') fail('dbaUsername', 'DBA 계정을 입력하세요.');
