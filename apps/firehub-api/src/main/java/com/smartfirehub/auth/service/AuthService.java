@@ -678,6 +678,11 @@ public class AuthService {
    * 감사 실패 뒤 심어 둔 테넌트 컨텍스트를 비운다. PG 의 {@code set_config(..., true)} 는 저장점 롤백으로 되돌아가지만 Tibero 는 테넌트
    * 컨텍스트가 세션 범위라 롤백해도 남아, 이어지는 로그인 문장이 엉뚱한 테넌트로 실행될 수 있다. 비우기도 DB 문이므로 별도 저장점에서 하고 실패는 삼킨다(감사는 판정이
    * 아니라 기록).
+   *
+   * <p>감사가 성공한 경로(로그인 성공·실패 감사)는 여기서 따로 비우지 않는다 — 로그인 트랜잭션 끝 {@code
+   * TenantAwareTransactionManager#doCleanupAfterCompletion} 이 커넥션을 풀에 돌려주기 전에 {@code
+   * PlatformTenantSession#clearConnection} 으로 지우고, 실패하면 그 커넥션을 버린다(WD-492). 성공 경로에 지우기 문장을 더하면 계정
+   * 유무에 따른 DB 왕복 수가 달라진다(WD-1319). 이 보장은 WD-1380 회귀 테스트가 고정한다.
    */
   private void clearTenantAfterFailure() {
     TransactionTemplate savepoint = new TransactionTemplate(transactionManager);
