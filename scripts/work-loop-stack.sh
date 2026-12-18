@@ -601,7 +601,13 @@ save() { echo "$1=$2" >> "$STATE_FILE"; }
 
 # save_pgid <접두> <pgid> — <접두>_PGID 와 리더 시작 식별 <접두>_PGID_START 를 함께 적는다(WD-1618).
 # 왜: 둘이 늘 짝이어야 down 이 식별을 확인한다 — 하나만 적으면 그 서비스는 옛 형식처럼 확인 없이 끝난다.
-save_pgid() { save "$1_PGID" "$2"; save "$1_PGID_START" "$(proc_start "$2")"; }
+# 서비스가 이미 끝나 식별을 읽지 못하면 빈 값(옛 형식 — 확인 없이 신호) 대신 none 을 적는다(WD-1618 리뷰 후속).
+#   stop_groups 는 none 을 「리더가 없을 때 같은 PID 네임스페이스면 신호」로 다룬다.
+save_pgid() {
+  local start
+  start="$(proc_start "$2")"
+  save "$1_PGID" "$2"; save "$1_PGID_START" "${start:-none}"
+}
 
 # 상태 파일 로드(없으면 빈 값). STACK_ID·DB·버킷·포트·플래그·소유 기록이 저장된 값으로 덮이고, 공유 project 에 맞춰 경로를 다시 만든다.
 load_state() {
@@ -618,7 +624,8 @@ load_state() {
 # /proc 이 없으면(macOS) LC_ALL=C TZ=UTC 로 고정한 ps lstart 를 쓰고 공백은 _ 로 바꾼다.
 # 프로세스가 없거나 읽기가 실패하면 빈 출력 — 늘 종료 0 이라 set -e 스크립트가 죽지 않는다.
 proc_start() {
-  local stat
+  # 값 없이 선언하면 -r 검사와 read 사이에 프로세스가 끝났을 때 set -u 에서 unbound variable 로 멈춘다(WD-1618 리뷰 후속)
+  local stat=""
   local -a f
   # 빈 값·숫자가 아닌 인자는 /proc//stat(= /proc/stat)처럼 엉뚱한 파일을 읽지 않게 바로 빈 값으로 끝낸다
   case "${1:-}" in ''|*[!0-9]*) return 0 ;; esac
@@ -648,33 +655,59 @@ group_pids() {
   return 0
 }
 
+# group_in_own_dirs <pid…> — 받은 pid(그룹에 남은 프로세스)가 하나 이상이고 모두 작업 폴더가 이 스택의 WORKTREE 나 STATE_DIR 안이면 종료 0.
+# 왜: 리더 없는 그룹 G 는 우리 그룹이 모두 끝난 뒤 PID G 를 받은 남의 스택(같은 Pod 의 다른 클론)이 만든 그룹일 수도 있다 —
+#   spawn 은 web·ai-agent·admin 을 워크트리 안에서, api 를 이 클론의 STATE_DIR 에서 띄우므로 작업 폴더로 우리 것임을 확인한다
+#   (WD-1618 리뷰 후속). 둘 다 클론마다 다른 경로다. /proc 이 없거나 못 읽으면 아니다.
+group_in_own_dirs() {
+  local pid cwd n=0
+  [ -n "${WORKTREE:-}" ] || return 1
+  for pid in "$@"; do
+    cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null || true)"
+    case "$cwd" in "$WORKTREE"|"$WORKTREE"/*|"$STATE_DIR"|"$STATE_DIR"/*) n=$((n + 1)) ;; *) return 1 ;; esac
+  done
+  [ "$n" -gt 0 ]
+}
+
 # 프로세스 그룹 종료 — 모두에 TERM 을 먼저 보내고 함께 최대 20초 기다린 뒤 남은 것만 KILL.
 # 식별이 다르면(PID 네임스페이스가 다르거나 pgid 리더의 시작 시각이 다르면) 다른 Pod·프로세스의 그룹이라 신호를 보내지 않는다(WD-1618).
 # stop_groups <이름=pgid=시작식별>… — 시작식별이 비면(옛 stack.env) 식별 확인 없이 지금처럼 종료한다.
+# 시작식별 none = 적을 때 이미 리더가 끝나 식별을 읽지 못함(save_pgid) — 리더가 없고 같은 네임스페이스일 때만 신호한다.
 stop_groups() {
-  local pair name pgid ident rest alive="" still start=$SECONDS cur_ns cur_start other_ns=0
+  local pair name pgid ident rest alive="" still start=$SECONDS cur_ns cur_start ns_rel=unknown left
   cur_ns="$(current_pidns)"
-  # 기록된 PID 네임스페이스가 지금과 다르면 Pod 가 재생성된 것 — 모든 그룹이 남의 것이라 신호를 보내지 않는다.
-  [ -n "${STACK_PIDNS:-}" ] && [ -n "$cur_ns" ] && [ "$STACK_PIDNS" != "$cur_ns" ] && other_ns=1
+  # 기록된 PID 네임스페이스와 지금을 비교한다 — other 면 Pod 가 재생성된 것이라 모든 그룹이 남의 것이고,
+  # 둘 중 하나라도 비면 unknown 이다(같다고 가정하지 않는다).
+  if [ -n "${STACK_PIDNS:-}" ] && [ -n "$cur_ns" ]; then
+    if [ "$STACK_PIDNS" = "$cur_ns" ]; then ns_rel=same; else ns_rel=other; fi
+  fi
   for pair in "$@"; do
     name="${pair%%=*}"; rest="${pair#*=}"; pgid="${rest%%=*}"; ident=""
     case "$rest" in *=*) ident="${rest#*=}";; esac
     [ -n "$pgid" ] || continue
-    if [ "$other_ns" = 1 ]; then
+    if [ "$ns_rel" = other ]; then
       log "$name(pgid $pgid) 신호 보내지 않음 — 다른 PID 네임스페이스(Pod 재생성)"
       continue
     fi
     if kill -0 -- "-$pgid" 2>/dev/null || kill -0 "$pgid" 2>/dev/null; then
-      # 식별이 적혀 있으면 리더의 지금 시작 식별이 그것과 같을 때만 우리 그룹으로 본다.
-      # 다르면 pgid 를 남이 쓰는 것이고, 리더가 없으면(그룹만 남음) 우리 고아인지 남의 그룹인지 가릴 수 없다 —
-      # 남의 프로세스를 끝내는 것보다 고아를 남기는 쪽이 안전하므로 신호를 보내지 않고 남은 pid 를 알린다.
+      # 식별이 적혀 있으면 리더의 지금 시작 식별이 그것과 같을 때만 우리 그룹으로 본다. 다르면 pgid 를 남이 쓰는 것이다.
+      # 리더가 없고 그룹만 남았을 때(up 실패 ERR 트랩의 down 에서 리더만 죽고 자식이 포트를 쥔 경우 등): 같은 PID 네임스페이스이고
+      #   남은 프로세스가 모두 이 워크트리나 STATE_DIR 에서 돈다면 우리 고아다 — 신호한다. 우리 그룹이 모두 끝나 PID G 를 남이 다시 받아 만든
+      #   그룹일 수도 있어 네임스페이스만으로는 믿지 않는다. 확인하지 못하면 남의 프로세스를 끝내기보다 고아를 남기고 남은 pid 를 알린다.
       if [ -n "$ident" ]; then
         cur_start="$(proc_start "$pgid")"
         if [ -z "$cur_start" ]; then
-          log "$name(pgid $pgid) 신호 보내지 않음 — 리더가 없어 우리 그룹인지 확인할 수 없다(남은 pid: $(group_pids "$pgid")) — 우리 것이면 kill -- -$pgid"
+          left="$(group_pids "$pgid")"
+          # shellcheck disable=SC2086 # left 는 공백으로 이은 pid 목록 — 낱말로 나눠 넘긴다
+          if [ "$ns_rel" != same ] || ! group_in_own_dirs $left; then
+            log "$name(pgid $pgid) 신호 보내지 않음 — 리더가 없어 우리 그룹인지 확인할 수 없다(남은 pid: $left) — 우리 것이면 kill -- -$pgid"
+            continue
+          fi
+        elif [ "$ident" = none ]; then
+          # 적을 때 이미 리더가 없었는데 지금 PID G 의 리더가 있다 — 그룹이 한 번 모두 끝나 PID 가 다른 프로세스에 다시 쓰인 것
+          log "$name(pgid $pgid) 신호 보내지 않음 — pgid 를 다른 프로세스가 쓴다(적을 때 리더 없음)"
           continue
-        fi
-        if [ "$cur_start" != "$ident" ]; then
+        elif [ "$cur_start" != "$ident" ]; then
           log "$name(pgid $pgid) 신호 보내지 않음 — pgid 를 다른 프로세스가 쓴다(시작 시각 다름)"
           continue
         fi
