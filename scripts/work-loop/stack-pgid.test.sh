@@ -188,11 +188,11 @@ check leader_dead_logged "$r" "ok"
 reap "$g"
 
 # 11-3. 같은 PID 네임스페이스이고 남은 프로세스가 이 워크트리에서 돌면 리더 없는 그룹 G 는 우리 고아다 — 종료한다(WD-1618 리뷰 후속)
-# 시험이 띄운 그룹의 작업 폴더는 지금 셸의 폴더다 — 그 폴더를 이 스택의 WORKTREE 로 둔다
-WORKTREE="$PWD"
+# 시험이 띄운 그룹의 작업 폴더는 지금 셸의 폴더다 — 그 폴더를 이 스택의 WORKTREE 로 둔다.
+# 전역으로 두지 않고 부를 때만 서브셸에 둔다 — 남으면 뒤 시험(13-3)의 KILL 이 orphan_is_ours 로 통과해 pid_subset 경로를 가린다(WD-1619 리뷰 후속)
 g="$(spawn_orphan_group)"
 check same_ns_orphan_alive_before "$(alive_of $g)" "alive"
-out="$(stop_same_ns "t=$g=$FAKE_START")"
+out="$(WORKTREE="$PWD"; stop_same_ns "t=$g=$FAKE_START")"
 check same_ns_orphan_killed "$(alive_of $g)" "dead"
 case "$out" in *"종료 중"*) r=ok;; *) r="no:$out";; esac
 check same_ns_orphan_logged "$r" "ok"
@@ -226,7 +226,7 @@ rm -f "$STATE_FILE"
 
 # 11-5. 식별 none — 리더가 없고 같은 네임스페이스면 종료, 네임스페이스를 모르면 신호 없음
 g="$(spawn_orphan_group)"
-stop_same_ns "t=$g=none" >/dev/null
+( WORKTREE="$PWD"; stop_same_ns "t=$g=none" >/dev/null )
 check none_same_ns_orphan_killed "$(alive_of $g)" "dead"
 reap "$g"
 g="$(spawn_orphan_group)"
@@ -341,9 +341,10 @@ check kill_ident_changed_proc_start_calls "$(cat "$FAKE_DIR/ps_calls")" "3"
 reap "$g"
 
 # 13-3. 리더는 TERM 에 끝나고 자식이 남은 우리 그룹(같은 네임스페이스)은 KILL 로 끝난다 — KILL 직전 확인은 작업 폴더를 보지 않는다
+# WORKTREE 를 다른 폴더로 두어 orphan_is_ours 로는 통과하지 못하게 하고, pid_subset(TERM 때 본 pid 의 부분집합)으로만 KILL 이 통과하는지 본다(WD-1619 리뷰 후속)
 g="$(spawn_stubborn_orphan_group)"
 check kill_leaderless_alive_before "$(alive_of $g)" "alive"
-out="$(stop_same_ns "t=$g=$(proc_start $g)")"
+out="$(WORKTREE="$FAKE_DIR/other-worktree"; stop_same_ns "t=$g=$(proc_start $g)")"
 check kill_leaderless_own_pids_killed "$(alive_of $g)" "dead"
 case "$out" in *"TERM 에 응답하지 않아 KILL"*) r=ok;; *) r="no:$out";; esac
 check kill_leaderless_own_pids_logged "$r" "ok"
@@ -397,6 +398,8 @@ check status_same_alive "$(status_alive $$ "$(proc_start $$)" same)" "alive"
 check status_diff_other "$(status_alive $$ "$FAKE_START" unknown)" "OTHER"
 check status_reused_other "$(status_alive $$ none unknown)" "OTHER"
 check status_ns_other "$(status_alive $$ "$(proc_start $$)" other)" "OTHER"
+# kill -0 은 통과했지만 식별을 읽기 전에 리더가 끝났으면(gone) 끝나는 중이라 DEAD 다(WD-1619 리뷰 후속)
+check status_gone_dead "$(proc_start() { :; }; status_alive $$ "$FAKE_START" unknown)" "DEAD"
 
 # 13-9. 리더가 없는데 KILL 직전 그룹 pid 를 읽지 못하면(ps 가 -A -o 를 못 받는 등) KILL 하지 않고 알린다
 g="$(spawn_stubborn_orphan_group)"
