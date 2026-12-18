@@ -649,7 +649,9 @@ current_pidns() {
   return 0
 }
 
-# group_pids <pgid> — 그 프로세스 그룹에 남은 pid 를 공백으로 이어 낸다(알림용, 못 읽으면 빈 값). 늘 종료 0.
+# group_pids <pgid> — 그 프로세스 그룹에 남은 pid 를 공백으로 이어 낸다(못 읽으면 빈 값). 늘 종료 0.
+# 알림뿐 아니라 stop_groups 의 KILL 직전 확인(리더 없는 그룹이 TERM 때 본 pid 안에 있는지)에도 쓴다(WD-1619) —
+#   ps 가 -A -o pid=,pgid= 를 못 받으면(busybox 등) 빈 값이라 리더 없는 우리 고아도 KILL 하지 않고 남은 pid 를 알린다.
 group_pids() {
   ps -A -o pid=,pgid= 2>/dev/null | awk -v g="$1" '$2 == g { printf "%s%s", sep, $1; sep = " " }' || true
   return 0
@@ -669,18 +671,81 @@ group_in_own_dirs() {
   [ "$n" -gt 0 ]
 }
 
-# 프로세스 그룹 종료 — 모두에 TERM 을 먼저 보내고 함께 최대 20초 기다린 뒤 남은 것만 KILL.
+# pidns_rel — 기록된 PID 네임스페이스(STACK_PIDNS)와 지금을 비교해 same|other|unknown 을 낸다(WD-1619).
+# 왜: other 면 Pod 가 재생성된 것이라 모든 그룹이 남의 것이다. 둘 중 하나라도 비면 unknown — 같다고 가정하지 않는다.
+pidns_rel() {
+  local cur
+  cur="$(current_pidns)"
+  if [ -n "${STACK_PIDNS:-}" ] && [ -n "$cur" ]; then
+    if [ "$STACK_PIDNS" = "$cur" ]; then echo same; else echo other; fi
+  else
+    echo unknown
+  fi
+  return 0
+}
+
+# leader_verdict <pgid> <ident> — pgid 리더의 지금 시작 식별을 기록된 ident 와 견줘 한 단어로 낸다(WD-1619). 늘 종료 0.
+#   legacy = ident 가 빔(옛 stack.env — 확인하지 않는다) / gone = 지금 리더가 없다 / reused = ident 는 none(적을 때 리더 없음)인데 지금 리더가 있다
+#   diff = 시작 식별이 다르다 / same = 같다. TERM 판정과 KILL 직전 확인이 같은 규칙을 쓰도록 함수로 뺐다.
+leader_verdict() {
+  local pgid="$1" ident="${2:-}" cur
+  if [ -z "$ident" ]; then echo legacy; return 0; fi
+  cur="$(proc_start "$pgid")"
+  if [ -z "$cur" ]; then echo gone
+  elif [ "$ident" = none ]; then echo reused
+  elif [ "$cur" != "$ident" ]; then echo diff
+  else echo same
+  fi
+  return 0
+}
+
+# status_alive <pgid> <ident> <ns_rel> — status 가 보여 줄 생존 판정을 한 단어로 낸다(WD-1619). 늘 종료 0.
+#   - = pgid 없음(neo4j 처럼 프로세스 그룹이 없는 행) / DEAD = pid 가 없다 / OTHER = pid 는 있지만 우리 것이 아니다 / alive = 우리 것
+# 왜: kill -0 만 보면 Pod 재생성이나 pgid 재사용으로 남이 같은 번호를 쓸 때 alive 로 보여 죽은 스택을 정상으로 오인한다.
+#   다른 PID 네임스페이스(ns_rel=other)이거나 리더 시작 식별이 다르면(diff·reused) 남의 프로세스라 OTHER 로 구분한다.
+status_alive() {
+  local pgid="${1:-}" ident="${2:-}" ns_rel="${3:-unknown}" verdict
+  if [ -z "$pgid" ]; then echo -; return 0; fi
+  if ! kill -0 "$pgid" 2>/dev/null; then echo DEAD; return 0; fi
+  if [ "$ns_rel" = other ]; then echo OTHER; return 0; fi
+  verdict="$(leader_verdict "$pgid" "$ident")"
+  case "$verdict" in
+    diff|reused) echo OTHER ;;
+    *) echo alive ;;
+  esac
+  return 0
+}
+
+# pid_subset <허용 pid 쉼표목록> <pid…> — 받은 pid 가 하나 이상이고 모두 목록 안이면 종료 0(WD-1619).
+# 왜: 그룹이 살아 있는 동안 pgid 는 다시 쓰이지 않으므로(POSIX) 리더 없는 그룹의 pid 가 TERM 때 본 pid 의 부분집합이면 같은 그룹이다.
+pid_subset() {
+  local allowed=",${1:-}," pid=""
+  shift
+  [ "$#" -gt 0 ] || return 1
+  for pid in "$@"; do
+    case "$allowed" in *",$pid,"*) ;; *) return 1 ;; esac
+  done
+  return 0
+}
+
+# orphan_is_ours <ns_rel> <pid…> — 리더 없는 그룹의 남은 pid 가 우리 것인지: 같은 PID 네임스페이스이고 모두 이 워크트리·STATE_DIR 에서 돌면 종료 0.
+# 왜: TERM 판정과 KILL 직전 확인이 같은 고아 규칙을 써야 둘이 어긋나지 않는다(WD-1619).
+orphan_is_ours() {
+  local ns_rel="${1:-unknown}"
+  shift
+  [ "$ns_rel" = same ] && group_in_own_dirs "$@"
+}
+
+# 프로세스 그룹 종료 — 모두에 TERM 을 먼저 보내고 함께 최대 WL_STOP_WAIT(기본 20)초 기다린 뒤 남은 것만 KILL.
 # 식별이 다르면(PID 네임스페이스가 다르거나 pgid 리더의 시작 시각이 다르면) 다른 Pod·프로세스의 그룹이라 신호를 보내지 않는다(WD-1618).
+# KILL 직전에도 식별을 다시 확인한다 — 기다리는 동안 그룹이 끝나 pgid 를 남이 쓰면 남의 그룹에 KILL 이 가기 때문이다(WD-1619).
 # stop_groups <이름=pgid=시작식별>… — 시작식별이 비면(옛 stack.env) 식별 확인 없이 지금처럼 종료한다.
 # 시작식별 none = 적을 때 이미 리더가 끝나 식별을 읽지 못함(save_pgid) — 리더가 없고 같은 네임스페이스일 때만 신호한다.
+# 안쪽 alive 항목은 이름=pgid=TERM때식별=TERM때pid(쉼표) — 셋째 칸은 stack.env 의 식별이 아니라 TERM 직전에 다시 읽은 값이다
+#   (옛 stack.env 처럼 식별이 없어도 KILL 직전 비교가 되게). 바꾸지 않는다.
 stop_groups() {
-  local pair name pgid ident rest alive="" still start=$SECONDS cur_ns cur_start ns_rel=unknown left
-  cur_ns="$(current_pidns)"
-  # 기록된 PID 네임스페이스와 지금을 비교한다 — other 면 Pod 가 재생성된 것이라 모든 그룹이 남의 것이고,
-  # 둘 중 하나라도 비면 unknown 이다(같다고 가정하지 않는다).
-  if [ -n "${STACK_PIDNS:-}" ] && [ -n "$cur_ns" ]; then
-    if [ "$STACK_PIDNS" = "$cur_ns" ]; then ns_rel=same; else ns_rel=other; fi
-  fi
+  local pair name pgid ident rest alive="" still start=$SECONDS ns_rel left verdict pg wait_s="${WL_STOP_WAIT:-20}" t_ident t_pids
+  ns_rel="$(pidns_rel)"
   for pair in "$@"; do
     name="${pair%%=*}"; rest="${pair#*=}"; pgid="${rest%%=*}"; ident=""
     case "$rest" in *=*) ident="${rest#*=}";; esac
@@ -694,39 +759,82 @@ stop_groups() {
       # 리더가 없고 그룹만 남았을 때(up 실패 ERR 트랩의 down 에서 리더만 죽고 자식이 포트를 쥔 경우 등): 같은 PID 네임스페이스이고
       #   남은 프로세스가 모두 이 워크트리나 STATE_DIR 에서 돈다면 우리 고아다 — 신호한다. 우리 그룹이 모두 끝나 PID G 를 남이 다시 받아 만든
       #   그룹일 수도 있어 네임스페이스만으로는 믿지 않는다. 확인하지 못하면 남의 프로세스를 끝내기보다 고아를 남기고 남은 pid 를 알린다.
-      if [ -n "$ident" ]; then
-        cur_start="$(proc_start "$pgid")"
-        if [ -z "$cur_start" ]; then
+      verdict="$(leader_verdict "$pgid" "$ident")"
+      case "$verdict" in
+        gone)
           left="$(group_pids "$pgid")"
           # shellcheck disable=SC2086 # left 는 공백으로 이은 pid 목록 — 낱말로 나눠 넘긴다
-          if [ "$ns_rel" != same ] || ! group_in_own_dirs $left; then
+          if ! orphan_is_ours "$ns_rel" $left; then
             log "$name(pgid $pgid) 신호 보내지 않음 — 리더가 없어 우리 그룹인지 확인할 수 없다(남은 pid: $left) — 우리 것이면 kill -- -$pgid"
             continue
           fi
-        elif [ "$ident" = none ]; then
+          ;;
+        reused)
           # 적을 때 이미 리더가 없었는데 지금 PID G 의 리더가 있다 — 그룹이 한 번 모두 끝나 PID 가 다른 프로세스에 다시 쓰인 것
           log "$name(pgid $pgid) 신호 보내지 않음 — pgid 를 다른 프로세스가 쓴다(적을 때 리더 없음)"
           continue
-        elif [ "$cur_start" != "$ident" ]; then
+          ;;
+        diff)
           log "$name(pgid $pgid) 신호 보내지 않음 — pgid 를 다른 프로세스가 쓴다(시작 시각 다름)"
           continue
-        fi
-      fi
+          ;;
+      esac
+      # KILL 직전 확인용으로 TERM 을 보내기 전의 리더 식별(리더가 없으면 빈 값)과 그룹 pid 를 항목에 실어 둔다(WD-1619).
+      #   TERM 전에 읽는다 — TERM 뒤에 읽으면 그 사이 우리 그룹이 모두 끝나 pgid 를 받은 남의 그룹을 기준으로 삼을 수 있다.
+      #   항목은 공백으로 나뉘므로 식별·pid 모두 공백이 없고 pid 는 쉼표로 잇는다.
+      t_ident="$(proc_start "$pgid")"
+      t_pids="$(group_pids "$pgid" | tr ' ' ',')"
       log "$name(pgid $pgid) 종료 중"
       kill -TERM -- "-$pgid" 2>/dev/null || kill -TERM "$pgid" 2>/dev/null || true
-      alive="$alive $name=$pgid"
+      alive="$alive $name=$pgid=$t_ident=$t_pids"
     else
       log "$name(pgid $pgid) 이미 종료됨"
     fi
   done
-  while [ -n "$alive" ] && (( SECONDS - start < 20 )); do
+  while [ -n "$alive" ] && (( SECONDS - start < wait_s )); do
     still=""
-    for pair in $alive; do kill -0 -- "-${pair#*=}" 2>/dev/null && still="$still $pair"; done
+    for pair in $alive; do
+      rest="${pair#*=}"; pg="${rest%%=*}"
+      kill -0 -- "-$pg" 2>/dev/null && still="$still $pair"
+    done
     alive="$still"
     [ -n "$alive" ] && sleep 1
   done
   for pair in $alive; do
-    log "${pair%%=*} 가 TERM 에 응답하지 않아 KILL"; kill -KILL -- "-${pair#*=}" 2>/dev/null || true
+    name="${pair%%=*}"; rest="${pair#*=}"; pgid="${rest%%=*}"; rest="${rest#*=}"
+    t_ident="${rest%%=*}"; t_pids="${rest#*=}"
+    # 기다리는 동안 그룹이 끝나 pgid 를 남이 쓰게 됐을 수 있다 — TERM 직전에 본 식별과 같을 때만 KILL 한다.
+    #   TERM 판정과 같은 leader_verdict 로 본다 — TERM 때 리더가 없었으면(빈 값) none 으로 넘겨, 지금 리더가 있으면 reused 다.
+    #   리더가 없으면(gone): 그룹이 살아 있는 동안 pgid 는 다시 쓰이지 않으므로(POSIX) 남은 pid 가 모두 TERM 때 본 pid 안이면 같은 그룹이다.
+    verdict="$(leader_verdict "$pgid" "${t_ident:-none}")"
+    case "$verdict" in
+      diff)
+        log "$name(pgid $pgid) KILL 보내지 않음 — pgid 를 다른 프로세스가 쓴다(시작 시각 다름)"
+        continue
+        ;;
+      reused)
+        log "$name(pgid $pgid) KILL 보내지 않음 — pgid 를 다른 프로세스가 쓴다(TERM 때 리더 없음)"
+        continue
+        ;;
+    esac
+    if [ "$verdict" = gone ]; then
+      left="$(group_pids "$pgid")"
+      if [ -z "$left" ]; then
+        # 그룹이 그 사이 끝났으면 보낼 것이 없다. 아직 살아 있는데 pid 를 읽지 못했으면(ps 가 -A -o 를 못 받는 등) 확인할 수 없어 알리고 넘긴다
+        if kill -0 -- "-$pgid" 2>/dev/null; then
+          log "$name(pgid $pgid) KILL 보내지 않음 — 리더가 없고 그룹 pid 를 읽지 못해 우리 그룹인지 확인할 수 없다 — 우리 것이면 kill -KILL -- -$pgid"
+        fi
+        continue
+      fi
+      # TERM 뒤 남은 자식이 새 프로세스를 띄웠을 수 있다(워커 다시 띄우기 등) — TERM 때 본 pid 밖이라도
+      #   같은 PID 네임스페이스이고 남은 프로세스가 모두 이 워크트리·STATE_DIR 에서 돌면 우리 그룹이다(TERM 판정의 고아 규칙과 같다).
+      # shellcheck disable=SC2086 # left 는 공백으로 이은 pid 목록 — 낱말로 나눠 넘긴다
+      if ! pid_subset "$t_pids" $left && ! orphan_is_ours "$ns_rel" $left; then
+        log "$name(pgid $pgid) KILL 보내지 않음 — 그룹에 TERM 때 없던 프로세스가 있다(남은 pid: $left) — 우리 것이면 kill -KILL -- -$pgid"
+        continue
+      fi
+    fi
+    log "$name 가 TERM 에 응답하지 않아 KILL"; kill -KILL -- "-$pgid" 2>/dev/null || true
   done
   return 0
 }
@@ -1123,12 +1231,16 @@ cmd_status() {
   fi
   legacy_state_check || return 1
   local bad=0
-  row() { # 이름 pgid url 기대코드
-    local name="$1" pgid="$2" url="$3" expect="$4" alive="-" code
-    if [ -n "$pgid" ]; then kill -0 "$pgid" 2>/dev/null && alive="alive" || alive="DEAD"; fi
+  # 식별이 다른 pgid 는 alive 로 보이지 않는다(WD-1619) — PID 네임스페이스 비교는 한 번만 한다.
+  local ns_rel
+  ns_rel="$(pidns_rel)"
+  row() { # 이름 pgid 식별 url 기대코드
+    local name="$1" pgid="$2" ident="$3" url="$4" expect="$5" alive code note=""
+    alive="$(status_alive "$pgid" "$ident" "$ns_rel")"
+    [ "$alive" = OTHER ] && note=" (다른 프로세스 — 옛 스택 pgid 를 남이 씀)"
     code="$(http_code "$url")"
-    local ok=OK; { [ "$code" = "$expect" ] && [ "$alive" != DEAD ]; } || { ok=FAIL; bad=1; }
-    printf '  %-9s %-5s pgid=%-7s %-55s HTTP %s\n' "$name" "$ok" "${pgid:--}" "$url" "$code"
+    local ok=OK; { [ "$code" = "$expect" ] && [ "$alive" != DEAD ] && [ "$alive" != OTHER ]; } || { ok=FAIL; bad=1; }
+    printf '  %-9s %-5s pgid=%-7s %-55s HTTP %s%s\n' "$name" "$ok" "${pgid:--}" "$url" "$code" "$note"
   }
   echo "스택 '$LIVE_STACK_NAME' STACK_ID=$STACK_ID (워크트리: ${WORKTREE:-?})"
   # DB: 서버 헬스 + 내 DB 존재(공유·전용 모두 compose_health 로 같은 방식으로 본다)
@@ -1143,14 +1255,14 @@ cmd_status() {
   if [ "$(http_code "http://127.0.0.1:${WL_SHARED_S3_PORT}/minio/health/live")" != 200 ] \
       || ! in_list "$WL_BUCKET" "${buckets//$'\n'/ }"; then bok=FAIL; bad=1; fi
   printf '  %-9s %-5s %s\n' minio "$bok" "127.0.0.1:${WL_SHARED_S3_PORT} (콘솔 ${WL_SHARED_CONSOLE_PORT}) 버킷=$WL_BUCKET"
-  row api "${API_PGID:-}" "http://127.0.0.1:${WL_API_PORT}/api/v1/auth/signup-status" 200
-  row ai-agent "${AGENT_PGID:-}" "http://127.0.0.1:${WL_AGENT_PORT}/agent/health" 200
-  row web "${WEB_PGID:-}" "http://127.0.0.1:${WL_WEB_PORT}/" 200
+  row api "${API_PGID:-}" "${API_PGID_START:-}" "http://127.0.0.1:${WL_API_PORT}/api/v1/auth/signup-status" 200
+  row ai-agent "${AGENT_PGID:-}" "${AGENT_PGID_START:-}" "http://127.0.0.1:${WL_AGENT_PORT}/agent/health" 200
+  row web "${WEB_PGID:-}" "${WEB_PGID_START:-}" "http://127.0.0.1:${WL_WEB_PORT}/" 200
   # 성능 측정자가 이슈에 측정 빌드(dev/preview)를 적을 수 있게 web 이 어떤 빌드로 떠 있는지 보인다(perf.md 4.1)
   #   환경변수·명령행의 WL_WEB_PREVIEW 가 아니라 산출물 폴더로 판정한다(down 이 늘 지우므로 있으면 preview 로 떠 있는 것).
   [ -d "$WEB_DIST_DIR" ] && echo "            (web: 운영 빌드 vite preview — $WEB_DIST_DIR)"
-  [ "${WL_WITH_ADMIN:-0}" = 1 ] && row admin "${ADMIN_PGID:-}" "http://127.0.0.1:${WL_ADMIN_PORT}/" 200
-  [ "${WL_WITH_NEO4J:-0}" = 1 ] && row neo4j "" "http://127.0.0.1:${WL_NEO4J_HTTP_PORT}/" 200
+  [ "${WL_WITH_ADMIN:-0}" = 1 ] && row admin "${ADMIN_PGID:-}" "${ADMIN_PGID_START:-}" "http://127.0.0.1:${WL_ADMIN_PORT}/" 200
+  [ "${WL_WITH_NEO4J:-0}" = 1 ] && row neo4j "" "" "http://127.0.0.1:${WL_NEO4J_HTTP_PORT}/" 200
   if [ "${WL_WITH_MYSQL:-0}" = 1 ]; then
     # MySQL 은 HTTP 가 아니라 compose 헬스체크로 본다(비밀번호는 찍지 않는다 — stack.env 에만 있다).
     local myh mok=OK
