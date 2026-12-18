@@ -219,13 +219,60 @@ class PgLexicalAmbiguityCheckTest {
         "select * from (table hidden) x",
         "SELECT * FROM (\n TaBlE\thidden) x",
         "SELECT * FROM t WHERE id IN (TABLE hidden)",
-        "WITH c AS (TABLE hidden) SELECT * FROM c"
+        "WITH c AS (TABLE hidden) SELECT * FROM c",
+        "TABLE hidden",
+        "SELECT 1; TABLE hidden",
+        "SELECT a FROM t UNION TABLE hidden",
+        "SELECT a FROM t UNION ALL TABLE hidden",
+        "SELECT a FROM t EXCEPT /* c */ TABLE hidden"
       })
   void rejectsBareTableKeyword(String sql) {
     assertThatThrownBy(() -> PgLexicalAmbiguityCheck.requireUnambiguous(sql))
         .as(sql)
         .isInstanceOf(UnsafeSqlException.class)
         .hasMessage("TABLE 문은 실행할 수 없습니다. SELECT 컬럼, … FROM <테이블> 형태로 바꿔 주세요.");
+  }
+
+  /**
+   * 이름 자리의 인용 안 된 TABLE 낱말(WD-1615 리뷰 후속): 이미 SELECT 인 문장이라 「SELECT 형태로 바꿔 주세요」 대신 큰따옴표 인용을
+   * 안내하며 거부한다.
+   */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "SELECT t.table FROM t",
+        "SELECT a AS table FROM t",
+        "SELECT * FROM data_t1.table",
+        "SELECT * FROM data_t1.TABLE WHERE 'x' = 'x'",
+        "UPDATE t SET a = 1 WHERE b = \"c\".table"
+      })
+  void rejectsTableWordInNamePositionWithQuoteHint(String sql) {
+    assertThatThrownBy(() -> PgLexicalAmbiguityCheck.requireUnambiguous(sql))
+        .as(sql)
+        .isInstanceOf(UnsafeSqlException.class)
+        .hasMessage(
+            "TABLE 은 SQL 예약어라 이름으로 쓸 수 없습니다. table 이라는 컬럼·테이블 이름이면 큰따옴표로 감싸 \"table\" 로 쓰세요.");
+  }
+
+  /**
+   * DDL 로 시작하는 문장의 TABLE 낱말(WD-1615 리뷰 후속): 어휘 검사가 AST 검증보다 먼저 걸려도 비-DML 거부와 같은 안내를 준다 —
+   * 「SELECT 형태로 바꿔 주세요」로 안내하지 않는다.
+   */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "DROP TABLE IF EXISTS data.nonexistent",
+        "CREATE TABLE public.hack_test (id BIGINT)",
+        "create temp table z (a int)",
+        "/* c */ TRUNCATE TABLE data.t",
+        "ALTER TABLE data.t ADD COLUMN c int",
+        "LOCK TABLE data.t"
+      })
+  void rejectsTableWordInDdlWithNotDmlMessage(String sql) {
+    assertThatThrownBy(() -> PgLexicalAmbiguityCheck.requireUnambiguous(sql))
+        .as(sql)
+        .isInstanceOf(UnsafeSqlException.class)
+        .hasMessage("허용되지 않는 SQL 형태입니다. SELECT / INSERT / UPDATE / DELETE만 허용됩니다.");
   }
 
   /** 문자열·주석·달러 인용·큰따옴표 식별자 안의 table 과 table 을 일부로 가진 이름은 그대로 허용한다. */

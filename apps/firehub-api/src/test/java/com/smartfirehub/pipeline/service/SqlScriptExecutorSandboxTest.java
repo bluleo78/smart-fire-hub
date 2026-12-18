@@ -95,18 +95,38 @@ class SqlScriptExecutorSandboxTest extends IntegrationTestBase {
   @Test
   void execute_dropTable_blockedByValidator() {
     // 비-DML(Drop)은 차단된다 (#136). 인용 안 된 TABLE 낱말을 파싱 전에 거부하는 어휘 검사(WD-1615)가
-    // 먼저 걸리므로 메시지는 TABLE 문 거부 문구다.
+    // 먼저 걸리지만, DDL 문장이라 AST 검증의 비-DML 거부와 같은 안내를 준다(WD-1615 리뷰 후속).
     assertThatThrownBy(() -> sqlScriptExecutor.execute("DROP TABLE IF EXISTS data.nonexistent"))
         .isInstanceOf(UnsafeSqlException.class)
-        .hasMessageContaining("TABLE 문은 실행할 수 없습니다");
+        .hasMessageContaining("허용되지 않는 SQL 형태입니다");
   }
 
   @Test
   void execute_createTablePublic_blockedByValidator() {
-    // 비-DML(Create)은 차단된다. 어휘 검사(WD-1615)의 TABLE 낱말 거부가 AST 검증보다 먼저 걸린다.
+    // 비-DML(Create)은 차단된다. 어휘 검사(WD-1615)가 먼저 걸리고 문구는 비-DML 거부와 같다.
     assertThatThrownBy(() -> sqlScriptExecutor.execute("CREATE TABLE public.hack_test (id BIGINT)"))
         .isInstanceOf(UnsafeSqlException.class)
-        .hasMessageContaining("TABLE 문은 실행할 수 없습니다");
+        .hasMessageContaining("허용되지 않는 SQL 형태입니다");
+  }
+
+  /**
+   * TABLE 낱말이 없는 DDL 은 어휘 검사를 지나 AST 검증(requireDmlOrSelect)의 비-DML 거부에 걸린다(WD-1615 리뷰 후속) — 위 두 시험이
+   * 어휘 검사에서 멈추므로 AST 거부 가지는 여기서 본다. 감지된 문장 종류가 메시지에 실린다.
+   */
+  @Test
+  void execute_createIndex_blockedByAstValidator() {
+    assertThatThrownBy(() -> sqlScriptExecutor.execute("CREATE INDEX hack_idx ON data.t (a)"))
+        .isInstanceOf(UnsafeSqlException.class)
+        .hasMessageContaining("허용되지 않는 SQL 형태입니다")
+        .hasMessageContaining("감지: CreateIndex");
+  }
+
+  @Test
+  void execute_createView_blockedByAstValidator() {
+    assertThatThrownBy(() -> sqlScriptExecutor.execute("CREATE VIEW data.hack_v AS SELECT 1"))
+        .isInstanceOf(UnsafeSqlException.class)
+        .hasMessageContaining("허용되지 않는 SQL 형태입니다")
+        .hasMessageContaining("감지: CreateView");
   }
 
   @Test

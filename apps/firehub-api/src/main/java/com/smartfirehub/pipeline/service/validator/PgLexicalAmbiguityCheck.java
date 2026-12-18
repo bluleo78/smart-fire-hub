@@ -1,6 +1,9 @@
 package com.smartfirehub.pipeline.service.validator;
 
+import com.smartfirehub.global.util.SqlValidationUtils;
 import com.smartfirehub.pipeline.exception.UnsafeSqlException;
+import java.util.Locale;
+import java.util.Set;
 
 /**
  * PostgreSQL 어휘 규칙과 JSqlParser 어휘 규칙이 갈리는 표기를 파싱 전에 거부하는 fail-closed 사전 검사.
@@ -34,6 +37,23 @@ public final class PgLexicalAmbiguityCheck {
   static final String TABLE_STATEMENT_MESSAGE =
       "TABLE 문은 실행할 수 없습니다. SELECT 컬럼, … FROM <테이블> 형태로 바꿔 주세요.";
 
+  /**
+   * 문장 안에서 이름 자리에 쓴 인용 안 된 TABLE 낱말(예: {@code t.table}·{@code AS table}) 거부 메시지(WD-1615 리뷰 후속). 이미
+   * SELECT 인 문장에 「SELECT 형태로 바꿔 주세요」는 고칠 길을 알려 주지 못하므로 큰따옴표 인용을 안내한다.
+   */
+  static final String QUOTE_TABLE_NAME_MESSAGE =
+      "TABLE 은 SQL 예약어라 이름으로 쓸 수 없습니다. table 이라는 컬럼·테이블 이름이면 큰따옴표로 감싸 \"table\" 로 쓰세요.";
+
+  /**
+   * 비-DML 거부 메시지. DDL 로 시작하는 문장(예: {@code DROP TABLE})의 TABLE 낱말 거부(WD-1615 리뷰 후속)와 {@link SqlValidator}
+   * 의 AST 비-DML 거부(뒤에 감지한 문장 종류를 붙인다)가 같은 문구를 쓰게 한 곳에 둔다.
+   */
+  static final String NOT_DML_MESSAGE = "허용되지 않는 SQL 형태입니다. SELECT / INSERT / UPDATE / DELETE만 허용됩니다.";
+
+  /** 바로 뒤에 TABLE 문이 올 수 있는 집합 연산 낱말 — {@code SELECT 1 UNION [ALL] TABLE t} 의 TABLE 은 TABLE 문이다. */
+  private static final Set<String> SET_OPERATION_WORDS =
+      Set.of("UNION", "INTERSECT", "EXCEPT", "ALL");
+
   private PgLexicalAmbiguityCheck() {}
 
   /** 모호한 표기가 있으면 {@link UnsafeSqlException}(400). */
@@ -43,7 +63,14 @@ public final class PgLexicalAmbiguityCheck {
     }
     int n = sql.length();
     int i = 0;
+    // TABLE 낱말 거부 문구를 고르려고 직전 의미 있는 토큰의 위치를 기억한다(주석·공백은 건너뛴다) — 거부 여부에는 쓰지 않는다.
+    // 낱말을 문자열로 만들지 않고 위치만 둬 훑는 동안 할당이 없다 — 문자열은 드문 TABLE 거부 때만 만든다.
+    int prevStart = -1; // 직전 토큰 [prevStart, prevEnd) — 처음(아무것도 없음)이면 -1
+    int prevEnd = -1;
+    int firstWordStart = -1; // 입력 첫 낱말 [firstWordStart, firstWordEnd)
+    int firstWordEnd = -1;
     while (i < n) {
+      int tokenStart = i;
       char ch = sql.charAt(i);
       char next = i + 1 < n ? sql.charAt(i + 1) : '\0';
       if (ch == '-' && next == '-') {
@@ -81,8 +108,12 @@ public final class PgLexicalAmbiguityCheck {
                 && (sql.charAt(i - 1) == 'E' || sql.charAt(i - 1) == 'e')
                 && (i < 2 || !isLetterOrDollar(sql.charAt(i - 2)));
         i = skipSingleQuoted(sql, i, escapeString);
+        prevStart = tokenStart;
+        prevEnd = i;
       } else if (ch == '"') {
         i = skipDoubleQuoted(sql, i);
+        prevStart = tokenStart;
+        prevEnd = i;
       } else if (ch == '$') {
         // JSqlParser 식별자는 숫자·#·$ 로 시작할 수 있고 @ 도 이어 붙인다(LETTER/PART_LETTER).
         // 그래서 "1$$", "#$$", "x@$$", "$1$$" 의 $$ 는 JSqlParser 에겐 식별자의 일부이고 PG 에겐 달러 인용 시작이다.
@@ -92,6 +123,8 @@ public final class PgLexicalAmbiguityCheck {
           throw new UnsafeSqlException("숫자·#·@·$ 바로 뒤의 달러 인용($$)은 허용되지 않습니다. 앞에 공백을 두세요.");
         }
         i = skipDollar(sql, i);
+        prevStart = tokenStart;
+        prevEnd = i;
       } else if (isIdentStart(ch)) {
         // 식별자·키워드: 뒤따르는 $ 는 식별자 문자다(PG ident_cont) — "a$$b" 는 달러 인용이 아니다.
         int wordStart = i;
@@ -106,12 +139,53 @@ public final class PgLexicalAmbiguityCheck {
         // 그런 이름은 "table" 처럼 큰따옴표로 감싸면 쓸 수 있다. my_table·table1·tables 는 낱말 전체가 달라
         // 통과하고, 문자열·주석·큰따옴표 식별자·달러 인용 안의 table 은 위 분기들이 건너뛰므로 여기까지 오지 않는다.
         if (i - wordStart == 5 && sql.regionMatches(true, wordStart, "TABLE", 0, 5)) {
-          throw new UnsafeSqlException(TABLE_STATEMENT_MESSAGE);
+          String prev =
+              prevStart < 0 ? null : sql.substring(prevStart, prevEnd).toUpperCase(Locale.ROOT);
+          boolean ddl =
+              firstWordStart >= 0
+                  && SqlValidationUtils.isKnownDisallowedCommand(
+                      sql.substring(firstWordStart, firstWordEnd));
+          throw new UnsafeSqlException(tableWordMessage(prev, ddl));
         }
+        if (firstWordStart < 0) {
+          firstWordStart = wordStart;
+          firstWordEnd = i;
+        }
+        prevStart = wordStart;
+        prevEnd = i;
       } else {
+        if (!Character.isWhitespace(ch)) {
+          prevStart = i;
+          prevEnd = i + 1;
+        }
         i++;
       }
     }
+  }
+
+  /**
+   * 인용 안 된 TABLE 낱말의 거부 문구를 고른다(WD-1615 리뷰 후속). 거부는 늘 하고 문구만 쓰임새에 맞춘다.
+   *
+   * <ul>
+   *   <li>문장 처음·{@code (}·{@code ;} 뒤, 집합 연산(UNION 등) 뒤 — TABLE 문 자리라 {@link #TABLE_STATEMENT_MESSAGE}
+   *   <li>DDL·관리 명령으로 시작하는 문장({@code DROP TABLE} 등) — {@link #NOT_DML_MESSAGE}
+   *   <li>그 밖(이름 자리: {@code t.table}·{@code AS table}) — {@link #QUOTE_TABLE_NAME_MESSAGE}
+   * </ul>
+   *
+   * @param prev 직전 토큰(대문자, 낱말·기호·인용 토큰 원문), 처음이면 null
+   * @param ddlStatement 입력 첫 낱말이 허용 목록 밖의 알려진 명령어인지
+   */
+  private static String tableWordMessage(String prev, boolean ddlStatement) {
+    if (prev == null
+        || prev.equals("(")
+        || prev.equals(";")
+        || SET_OPERATION_WORDS.contains(prev)) {
+      return TABLE_STATEMENT_MESSAGE;
+    }
+    if (ddlStatement) {
+      return NOT_DML_MESSAGE;
+    }
+    return QUOTE_TABLE_NAME_MESSAGE;
   }
 
   /** 줄 주석 다음 위치 — 첫 {@code \n} 또는 {@code \r}(PG {@code newline [\n\r]}) 다음, 없으면 입력 끝. */
