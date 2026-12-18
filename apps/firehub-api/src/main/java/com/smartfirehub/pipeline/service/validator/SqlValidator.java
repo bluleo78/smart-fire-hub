@@ -1113,7 +1113,7 @@ public class SqlValidator {
    */
   private void requireDmlOrSelect(Statement statement) {
     if (statement instanceof TableStatement) {
-      throw new UnsafeSqlException("TABLE 문은 실행할 수 없습니다. SELECT 컬럼, … FROM <테이블> 형태로 바꿔 주세요.");
+      throw new UnsafeSqlException(PgLexicalAmbiguityCheck.TABLE_STATEMENT_MESSAGE);
     }
     if (statement instanceof Select
         || statement instanceof Insert

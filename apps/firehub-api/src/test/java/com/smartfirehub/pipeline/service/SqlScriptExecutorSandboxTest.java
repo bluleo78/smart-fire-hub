@@ -94,18 +94,19 @@ class SqlScriptExecutorSandboxTest extends IntegrationTestBase {
 
   @Test
   void execute_dropTable_blockedByValidator() {
-    // AST 검증: 비-DML(Drop)은 차단된다 (#136)
+    // 비-DML(Drop)은 차단된다 (#136). 인용 안 된 TABLE 낱말을 파싱 전에 거부하는 어휘 검사(WD-1615)가
+    // 먼저 걸리므로 메시지는 TABLE 문 거부 문구다.
     assertThatThrownBy(() -> sqlScriptExecutor.execute("DROP TABLE IF EXISTS data.nonexistent"))
         .isInstanceOf(UnsafeSqlException.class)
-        .hasMessageContaining("허용되지 않는 SQL 형태");
+        .hasMessageContaining("TABLE 문은 실행할 수 없습니다");
   }
 
   @Test
   void execute_createTablePublic_blockedByValidator() {
-    // AST 검증: 비-DML(Create)은 차단된다
+    // 비-DML(Create)은 차단된다. 어휘 검사(WD-1615)의 TABLE 낱말 거부가 AST 검증보다 먼저 걸린다.
     assertThatThrownBy(() -> sqlScriptExecutor.execute("CREATE TABLE public.hack_test (id BIGINT)"))
         .isInstanceOf(UnsafeSqlException.class)
-        .hasMessageContaining("허용되지 않는 SQL 형태");
+        .hasMessageContaining("TABLE 문은 실행할 수 없습니다");
   }
 
   @Test

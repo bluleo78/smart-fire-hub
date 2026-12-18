@@ -9,6 +9,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * PG 와 JSqlParser 의 어휘 규칙이 갈리는 표기가 검증·참조 추출을 우회하지 못하는지 고정한다(보안 등급 Task 13 재리뷰).
@@ -205,5 +206,42 @@ class PgLexicalAmbiguityCheckTest {
             new SqlValidator.TableName(null, "pub"), new SqlValidator.TableName(null, "hidden"));
     var refs2 = permissive.referencedTables("SELECT $$ /* $$ AS x FROM pub, hidden -- */");
     assertThat(refs2.reads()).contains(new SqlValidator.TableName(null, "hidden"));
+  }
+
+  /**
+   * 인용 안 된 TABLE 낱말(WD-1615): JSqlParser 는 {@code (TABLE hidden)} 을 이름이 {@code table} 인 테이블로 읽어 hidden 을 못
+   * 보지만 PG 는 {@code SELECT * FROM hidden} 으로 실행한다. 대소문자·공백 종류와 무관하게 거부해야 한다.
+   */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "SELECT * FROM (TABLE hidden) x",
+        "select * from (table hidden) x",
+        "SELECT * FROM (\n TaBlE\thidden) x",
+        "SELECT * FROM t WHERE id IN (TABLE hidden)",
+        "WITH c AS (TABLE hidden) SELECT * FROM c"
+      })
+  void rejectsBareTableKeyword(String sql) {
+    assertThatThrownBy(() -> PgLexicalAmbiguityCheck.requireUnambiguous(sql))
+        .as(sql)
+        .isInstanceOf(UnsafeSqlException.class)
+        .hasMessage("TABLE 문은 실행할 수 없습니다. SELECT 컬럼, … FROM <테이블> 형태로 바꿔 주세요.");
+  }
+
+  /** 문자열·주석·달러 인용·큰따옴표 식별자 안의 table 과 table 을 일부로 가진 이름은 그대로 허용한다. */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "SELECT 'table' FROM t",
+        "SELECT 1 -- table\nFROM t",
+        "SELECT 1 /* table */ FROM t",
+        "SELECT $$table$$ FROM t",
+        "SELECT * FROM data_t1.\"table\"",
+        "SELECT my_table, table1, tables FROM t"
+      })
+  void allowsTableInsideLiteralsAndQuotedNames(String sql) {
+    assertThatCode(() -> PgLexicalAmbiguityCheck.requireUnambiguous(sql))
+        .as(sql)
+        .doesNotThrowAnyException();
   }
 }

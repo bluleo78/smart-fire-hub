@@ -13,7 +13,8 @@ import com.smartfirehub.pipeline.exception.UnsafeSqlException;
  * <p><b>거부 대상</b>: 블록 주석 안의 중첩 {@code /*}, 백슬래시가 든 E/e 문자열, 일반 문자열에서 따옴표 바로 앞의 백슬래시(JSqlParser 가
  * {@code \'} 를 이스케이프로 읽을 수 있다), 태그 달러 인용({@code $tag$}), 닫히지 않은 문자열·식별자·주석·달러 인용, {@code //}
  * (JSqlParser 줄 주석), 백틱 인용, 오라클 대체 인용({@code q'[...]'} 등), 본문에 {@code $} 가 든 {@code $$...$$},
- * 숫자·{@code #}·{@code @}·{@code $} 바로 뒤의 {@code $$}.
+ * 숫자·{@code #}·{@code @}·{@code $} 바로 뒤의 {@code $$}, 인용 안 된 {@code TABLE} 낱말(JSqlParser 는 {@code (TABLE x)} 를
+ * 이름이 table 인 테이블로, PG 는 {@code SELECT * FROM x} 로 읽는다 — WD-1615).
  *
  * <p>이 목록은 JSqlParser 5.0 문법(JSqlParserCC.jjt)의 주석·문자열·인용·구분자 토큰 정의를 PG 렉서와 하나씩 대조해 만들었다. 나머지 차이는
  * JSqlParser 쪽에서 이미 거부된다: 줄바꿈이 든 큰따옴표 식별자와 {@code \f} 공백은 어휘 오류가 되고, {@code \n/\n}·{@code
@@ -25,6 +26,13 @@ import com.smartfirehub.pipeline.exception.UnsafeSqlException;
  * <p>전제: {@code standard_conforming_strings = on}(PG 9.1+ 기본값) — 일반 문자열의 백슬래시는 리터럴 문자다.
  */
 public final class PgLexicalAmbiguityCheck {
+
+  /**
+   * TABLE 문(WD-94)·인용 안 된 TABLE 낱말(WD-1615) 거부 메시지. {@link SqlValidator} 의 최상위 TABLE 문 거부와 같은 문구를 한
+   * 곳에서 쓰려고 상수로 둔다.
+   */
+  static final String TABLE_STATEMENT_MESSAGE =
+      "TABLE 문은 실행할 수 없습니다. SELECT 컬럼, … FROM <테이블> 형태로 바꿔 주세요.";
 
   private PgLexicalAmbiguityCheck() {}
 
@@ -86,9 +94,19 @@ public final class PgLexicalAmbiguityCheck {
         i = skipDollar(sql, i);
       } else if (isIdentStart(ch)) {
         // 식별자·키워드: 뒤따르는 $ 는 식별자 문자다(PG ident_cont) — "a$$b" 는 달러 인용이 아니다.
+        int wordStart = i;
         i++;
         while (i < n && isIdentChar(sql.charAt(i))) {
           i++;
+        }
+        // 인용 안 된 TABLE 낱말(WD-1615): JSqlParser 는 "(TABLE hidden)" 을 이름이 table 인 테이블 하나로 읽어
+        // hidden 을 참조 목록에 넣지 못하지만, PG 는 "SELECT * FROM hidden" 으로 실행한다(보안 등급 우회).
+        // PG 에서 TABLE 은 예약어라 정상적인 SELECT/DML 에는 거의 나오지 않는다(TABLE 문은 이미 거부 대상).
+        // 예외로 PG 가 받는 드문 표기 t.table·AS table 도 여기서 함께 막힌다 — 일부러 넓게 막는 것이고(fail-closed),
+        // 그런 이름은 "table" 처럼 큰따옴표로 감싸면 쓸 수 있다. my_table·table1·tables 는 낱말 전체가 달라
+        // 통과하고, 문자열·주석·큰따옴표 식별자·달러 인용 안의 table 은 위 분기들이 건너뛰므로 여기까지 오지 않는다.
+        if (i - wordStart == 5 && sql.regionMatches(true, wordStart, "TABLE", 0, 5)) {
+          throw new UnsafeSqlException(TABLE_STATEMENT_MESSAGE);
         }
       } else {
         i++;
