@@ -9,6 +9,7 @@ import com.smartfirehub.dataset.exception.OutputStructureChangedException;
 import com.smartfirehub.dataset.service.DataTableService;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.pipeline.exception.ScriptExecutionException;
+import com.smartfirehub.pipeline.service.executor.ExecutorClient;
 import com.smartfirehub.support.MysqlTestContainer;
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -1155,5 +1156,45 @@ class MysqlDataTableStoreStagingTest extends MysqlTenantIntegrationTestBase {
     return Integer.parseInt(
             env.dbaQuery("SELECT COUNT(*) FROM performance_schema.data_lock_waits").get(0))
         >= n;
+  }
+
+  /**
+   * 키 CAST 가 낸 값 변환 오류(열 이름 없음)만 키 형 오류로 알아보고, 같은 원본을 CAST 없이 돌린 INSERT 의 오류(키 열 이름을 실음)는 고르지
+   * 않는다(WD-1623 리뷰 후속).
+   */
+  @Test
+  void mergeSelect_castKey_unconvertibleValue_isRecognizedAsKeyCastError() throws Exception {
+    String[][] cases = {
+      {"INTEGER", "'abc'"}, {"INTEGER", "''"}, {"INTEGER", "'1e40'"},
+      {"DECIMAL", "'abc'"}, {"DATE", "'2024-02-30'"}, {"TIMESTAMP", "'x'"}
+    };
+    for (String[] c : cases) {
+      String source = "SELECT " + c[1] + " AS k, 1 AS v UNION ALL SELECT '1', 2";
+      String t = newKeyedOutput(c[0], null);
+      List<MysqlPipelineSql.MergeKeyRule> castKeys = rowStore.mergeKeyRules(t, List.of("k"));
+      assertThat(MysqlPipelineSql.keysWithCastError(castKeys, mergeError(t, castKeys, source)))
+          .as("CAST 실행 %s %s", c[0], c[1])
+          .extracting(MysqlPipelineSql.MergeKeyRule::column)
+          .containsExactly("k");
+      String plainOut = newKeyedOutput(c[0], null);
+      List<MysqlPipelineSql.MergeKeyRule> plainKeys =
+          List.of(MysqlPipelineSql.MergeKeyRule.plain("k"));
+      assertThat(
+              MysqlPipelineSql.keysWithCastError(castKeys, mergeError(plainOut, plainKeys, source)))
+          .as("CAST 없는 실행 %s %s", c[0], c[1])
+          .isEmpty();
+    }
+  }
+
+  /** MERGE 를 돌려 실패 오류를 실행기 db_error 모양으로 — 성공하면 시험 실패. */
+  private ExecutorClient.DbError mergeError(
+      String t, List<MysqlPipelineSql.MergeKeyRule> keys, String source) {
+    try {
+      runInTransaction(
+          MysqlPipelineSql.mergeSelect(env.schema, t, List.of("k", "v"), keys, source));
+    } catch (SQLException e) {
+      return new ExecutorClient.DbError(e.getErrorCode(), e.getMessage(), e.getSQLState(), null);
+    }
+    throw new AssertionError("MERGE 가 실패해야 한다: " + source);
   }
 }

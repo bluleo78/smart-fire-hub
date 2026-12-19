@@ -138,7 +138,7 @@ public class MySqlStepDialect implements RemoteStoreStepDialect {
           MysqlPipelineSql.mergeSelect(schema, outputTableName, match.targets(), keyRules, sql),
           run.preStatements(),
           cancel,
-          mergePkColumns);
+          keyRules);
     } catch (IllegalArgumentException e) {
       // 병합 키 컬럼이 SELECT 결과에 없다 — 사용자가 고칠 수 있는 입력 오류라 한국어 문구의 단계 실패로 알린다.
       throw new ScriptExecutionException(e.getMessage(), e);
@@ -194,15 +194,15 @@ public class MySqlStepDialect implements RemoteStoreStepDialect {
    * db-executor 로 문장을 실행하고 실패 응답을 한국어 문구로 바꾼다.
    *
    * @param cancel 협조적 취소 확인(WD-153)
-   * @param mergePkColumns MERGE 실행이면 출력 PK 컬럼(그 외는 null). 있으면 원본 키 중복 검사({@link
-   *     MysqlPipelineSql#mergeSelect})가 낸 오류를 PG·Tibero 와 같은 「같은 키가 두 번 이상」 안내로 바꾼다 — 문장이 롤백돼 출력은
-   *     그대로다
+   * @param mergeKeys MERGE 실행이면 키 규칙(그 외는 null). 있으면 원본 키 중복 검사({@link
+   *     MysqlPipelineSql#mergeSelect})가 낸 오류를 PG·Tibero 와 같은 「같은 키가 두 번 이상」 안내로, 키 CAST 의 값 변환 오류를
+   *     키 열·형 안내로 바꾼다 — 문장이 롤백돼 출력은 그대로다
    */
   private String runOnDbExecutor(
       String query,
       List<String> preStatements,
       ExecutionCancelCheck cancel,
-      List<String> mergePkColumns) {
+      List<MysqlPipelineSql.MergeKeyRule> mergeKeys) {
     // 취소 체크포인트(WD-153) — 실행 직전. 아직 출력에 아무것도 쓰지 않았다(REPLACE 비우기도 이 요청과 같은 트랜잭션이다).
     cancel.checkpoint(0, false);
     // 실행 id 를 넘겨 db-executor 가 선행문 실행 뒤 사용자 SQL 전에 취소를 되묻게 한다(WD-482).
@@ -213,11 +213,31 @@ public class MySqlStepDialect implements RemoteStoreStepDialect {
       throw new PipelineExecutionCancelledException(0, false);
     }
     if (!result.success()) {
-      if (mergePkColumns != null && MysqlPipelineSql.isMergeDuplicateKey(result.dbError())) {
+      if (mergeKeys != null && MysqlPipelineSql.isMergeDuplicateKey(result.dbError())) {
         throw new ScriptExecutionException(
             PipelineSqlErrorMessages.EXECUTION_PREFIX
                 + ": "
-                + PipelineSqlErrorMessages.mergeDuplicateKeyMessage(mergePkColumns));
+                + PipelineSqlErrorMessages.mergeDuplicateKeyMessage(
+                    mergeKeys.stream().map(MysqlPipelineSql.MergeKeyRule::column).toList()));
+      }
+      // 키 CAST 의 값 변환 오류는 열 이름이 없어(「for column ''」) 어느 키가 문제인지 알 수 없다 — 의심되는 키 열·형을 알리는 안내로
+      // 바꾼다(사용자 SQL 의 다른 CAST 일 수도 있어 단정하지 않는다, WD-1623 리뷰 후속).
+      List<MysqlPipelineSql.MergeKeyRule> castFailed =
+          MysqlPipelineSql.keysWithCastError(mergeKeys, result.dbError());
+      if (!castFailed.isEmpty()) {
+        throw new ScriptExecutionException(
+            PipelineSqlErrorMessages.EXECUTION_PREFIX
+                + ": "
+                + PipelineSqlErrorMessages.mergeKeyValueMessage(
+                    castFailed.stream()
+                        .map(
+                            k ->
+                                k.column()
+                                    + "("
+                                    + MysqlPipelineSql.keyTypeLabel(k.castType())
+                                    + ")")
+                        .toList(),
+                    result.dbError().message()));
       }
       throw new ScriptExecutionException(
           PipelineSqlErrorMessages.describeMysqlError(

@@ -305,6 +305,21 @@ public final class PipelineSqlErrorMessages {
     return sourceDuplicate ? mergeDuplicateKeyMessage(pkColumns) : null;
   }
 
+  /**
+   * MySQL MERGE 키 값을 키 열 형으로 바꾸다 실패했을 수 있을 때(WD-1623 리뷰 후속) — 원본 키 중복 검사의 CAST 가 열 이름 없는 오류를 내므로
+   * 의심되는 키 열·형을 안내하고 원문을 붙인다. 같은 모양의 오류는 사용자 SQL 의 다른 CAST 에서도 나므로 단정하지 않는다.
+   *
+   * @param keyTypes 「열(형)」 목록(예: {@code k(정수)})
+   * @param raw 실행기 원문
+   */
+  public static String mergeKeyValueMessage(List<String> keyTypes, String raw) {
+    return "SQL 결과의 키 값을 출력 열 형으로 바꾸다 실패했을 수 있습니다(형식이 틀렸거나 범위를 넘는 값) — 키: "
+        + String.join(", ", keyTypes)
+        + ". 키 값이나 SQL 의 다른 CAST 를 확인하세요."
+        + CAUSE_LABEL
+        + nullToEmpty(raw);
+  }
+
   /** MERGE 원본에 같은 키가 두 번 이상 — PG·Tibero·MySQL 판이 같은 문장을 쓴다. */
   public static String mergeDuplicateKeyMessage(List<String> pkColumns) {
     return "SQL 결과에 같은 키("
