@@ -52,6 +52,7 @@ import { retrieve } from '../../graphrag/retriever.js';
 import { registerGraphragTools } from './graphrag-tools.js';
 import { ingestDataset } from '../../graphrag/ingest.js';
 import { reconcileIngestedNodes } from '../../graphrag/entity-type-nodes.js';
+import { loadGraph } from '../../graphrag/loader.js';
 import { resolveDatasetOntology, resolveReadableOntologyById } from '../../graphrag/ontology-source.js';
 import { createCompleter } from '../../graphrag/llm-completer.js';
 import { FireHubApiClient } from '../api-client.js';
@@ -347,6 +348,85 @@ describe('graphrag_ingest 도구 — 적재 마무리 맞추기 배선(WD-1657)'
     expect(getOntologyById).toHaveBeenCalledWith(42, { bypassCache: true });
     expect(reconcileIngestedNodes).toHaveBeenCalledWith(42, ['1:가'], expect.objectContaining({ schemaVersion: 4 }));
     expect(JSON.parse(out.content[0].text).reconciled).toEqual({ deleted: 2, renamed: 1 });
+  });
+});
+
+describe('graphrag_ingest 도구 — 적재 실패 시 FAILED 이력(WD-1664)', () => {
+  beforeEach(() => vi.clearAllMocks());
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const jsonResult = ((data: any) => ({ content: [{ type: 'text', text: JSON.stringify(data) }] })) as unknown as JsonResultFn;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const safeTool = ((_n: string, _d: string, _s: any, handler: any) => ({ name: _n, handler })) as unknown as SafeToolFn;
+  const ontology = { domain: 'd', schemaVersion: 3, entities: [], relations: [] };
+  const TEST_ONTOLOGY_ID = 42 as VerifiedOntologyId;
+
+  it('적재가 도중에 던지면 쓴 진행분으로 FAILED 이력을 남기고 원래 오류를 다시 던진다', async () => {
+    vi.mocked(resolveDatasetOntology).mockResolvedValue({ ontology, ontologyId: TEST_ONTOLOGY_ID });
+    const err = new Error('neo4j down');
+    vi.mocked(ingestDataset).mockImplementationOnce(async (deps) => {
+      // 청크 2개를 성공적으로 적재한 뒤 던진다 — 이 2회 load 의 진행분이 이력에 남아야 한다.
+      await deps.load({ entities: [{ key: 'a' }, { key: 'b' }], relations: [{ subjectKey: 'a', type: 'R', objectKey: 'b' }] } as never, 1, 3, 42);
+      await deps.load({ entities: [{ key: 'a' }], relations: [] } as never, 2, 3, 42);
+      throw err;
+    });
+    // FAILED 이력은 share 목적 클라이언트로 가야 한다(S3) — 채팅 클라이언트의 기록은 거절해 잘못된 경로를 잡는다.
+    const recordGraphIngest = vi.fn().mockResolvedValue(undefined);
+    const share = { recordGraphIngest } as unknown as FireHubApiClient;
+    const chatRecord = vi.fn().mockRejectedValue(new Error('chat 클라이언트로 기록하면 안 된다'));
+    const apiClient = { recordGraphIngest: chatRecord, withPurpose: () => share } as unknown as FireHubApiClient;
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const tools: any[] = registerGraphragTools(apiClient, safeTool, jsonResult);
+    const ingest = tools.find((t) => t.name === 'graphrag_ingest');
+
+    await expect(ingest.handler({ datasetId: 1 })).rejects.toBe(err);
+    expect(chatRecord).not.toHaveBeenCalled();
+    expect(recordGraphIngest).toHaveBeenCalledTimes(1);
+    expect(recordGraphIngest).toHaveBeenCalledWith(1, {
+      schemaVersionAtIngest: 3, chunkCount: 2, nodeCount: 2, edgeCount: 1,
+      extractionFailures: 0, status: 'FAILED',
+    });
+    // 진행분 집계용 감싸기가 실제 적재(loadGraph)로 위임했는지 확인한다.
+    expect(vi.mocked(loadGraph)).toHaveBeenCalledTimes(2);
+  });
+
+  it('첫 load 전에 실패하면 0 진행분으로 FAILED 이력을 남긴다', async () => {
+    vi.mocked(resolveDatasetOntology).mockResolvedValue({ ontology, ontologyId: TEST_ONTOLOGY_ID });
+    const err = new Error('청크 조회 실패');
+    vi.mocked(ingestDataset).mockRejectedValueOnce(err);
+    const recordGraphIngest = vi.fn().mockResolvedValue(undefined);
+    const apiClient = { recordGraphIngest } as unknown as FireHubApiClient;
+    withSelfPurpose(apiClient);
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const tools: any[] = registerGraphragTools(apiClient, safeTool, jsonResult);
+    const ingest = tools.find((t) => t.name === 'graphrag_ingest');
+
+    await expect(ingest.handler({ datasetId: 1 })).rejects.toBe(err);
+    expect(recordGraphIngest).toHaveBeenCalledWith(1, {
+      schemaVersionAtIngest: 3, chunkCount: 0, nodeCount: 0, edgeCount: 0,
+      extractionFailures: 0, status: 'FAILED',
+    });
+  });
+
+  it('FAILED 이력 기록이 실패해도 원래 적재 오류를 던진다', async () => {
+    vi.mocked(resolveDatasetOntology).mockResolvedValue({ ontology, ontologyId: TEST_ONTOLOGY_ID });
+    const err = new Error('neo4j down');
+    vi.mocked(ingestDataset).mockRejectedValueOnce(err);
+    const recordGraphIngest = vi.fn().mockRejectedValue(new Error('api down'));
+    // 기록 실패 경고는 남되 테스트 출력을 어지럽히지 않게 가로채 확인한다.
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const apiClient = { recordGraphIngest } as unknown as FireHubApiClient;
+    withSelfPurpose(apiClient);
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const tools: any[] = registerGraphragTools(apiClient, safeTool, jsonResult);
+    const ingest = tools.find((t) => t.name === 'graphrag_ingest');
+
+    await expect(ingest.handler({ datasetId: 1 })).rejects.toBe(err);
+    expect(recordGraphIngest).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
   });
 });
 

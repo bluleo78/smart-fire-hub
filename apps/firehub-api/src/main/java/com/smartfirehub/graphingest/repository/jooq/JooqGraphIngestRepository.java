@@ -125,6 +125,9 @@ public class JooqGraphIngestRepository implements GraphIngestRepository {
         dsl.select(DATASET_ID, INGESTED_AT, SCHEMA_VER)
             .distinctOn(DATASET_ID)
             .from(T)
+            // 실패 실행은 그래프를 다 맞추지 못했으므로 stale 판정의 최신 적재로 보지 않는다 — 최신 행을 고르기 전에 걸러
+            // 데이터셋이 마지막 비실패 적재로 판정되게 한다(WD-1664).
+            .where(STATUS.ne("FAILED"))
             .orderBy(DATASET_ID, INGESTED_AT.desc(), ID.desc())
             .asTable("latest");
 

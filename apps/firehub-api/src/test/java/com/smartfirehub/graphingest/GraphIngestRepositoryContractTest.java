@@ -170,6 +170,32 @@ public abstract class GraphIngestRepositoryContractTest extends TenantPairContra
   }
 
   @Test
+  @DisplayName("findStale: FAILED 행은 건너뛰고 마지막 비실패 적재로 판정한다 (WD-1664)")
+  void findStale_skipsFailedRowsAndJudgesByLastNonFailed() {
+    long ontologyId = ontologyA(2);
+    fx.bindDatasetOntology(tenantA, 9701L, ontologyId);
+    // 성공 v1 이후 v2 적재가 중간에 실패(FAILED) — 최신 행은 FAILED v2 지만 마지막 비실패는 SUCCESS v1.
+    inA(() -> repository().save(9701L, 1, 10, 20, 15, 0, "SUCCESS"));
+    inA(() -> repository().save(9701L, 2, 0, 0, 0, 0, "FAILED"));
+
+    var stale = staleA(unrestricted());
+
+    assertThat(stale).extracting(StaleRow::datasetId).containsExactly(9701L);
+    assertThat(stale.get(0).schemaVersionAtIngest()).isEqualTo(1);
+    assertThat(stale.get(0).currentSchemaVersion()).isEqualTo(2);
+  }
+
+  @Test
+  @DisplayName("findStale: FAILED 이력뿐인 데이터셋은 목록에 나오지 않는다 (WD-1664)")
+  void findStale_datasetWithOnlyFailedRowsIsNotListed() {
+    long ontologyId = ontologyA(2);
+    fx.bindDatasetOntology(tenantA, 9702L, ontologyId);
+    inA(() -> repository().save(9702L, 1, 0, 0, 0, 0, "FAILED"));
+
+    assertThat(staleA(unrestricted())).isEmpty();
+  }
+
+  @Test
   @DisplayName("findStale: 바인딩이 없는 데이터셋은 결과에서 제외된다")
   void findStale_바인딩이_없는_데이터셋은_결과에서_제외된다() {
     // 적재 이력만 있고 dataset_ontology 바인딩이 없는 데이터셋은 INNER JOIN 에서 걸러진다(적재 자체가 바인딩 전제).
