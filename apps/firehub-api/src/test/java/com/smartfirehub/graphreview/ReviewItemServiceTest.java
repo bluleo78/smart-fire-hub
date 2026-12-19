@@ -245,11 +245,11 @@ class ReviewItemServiceTest {
   }
 
   /**
-   * 저장된 payload 의 dataType 이 허용 밖이면(예전 등록분의 대문자 등) 승인이 그래프 쓰기 단계(ai-agent 400)에서 원인 모를 오류로 끝났다. 쓰기
-   * 전에 원인을 알리는 409 로 막고, 항목은 pending 으로 남겨 거부할 수 있게 한다(WD-1667).
+   * 등록 검증 도입 전에 저장된 대문자 dataType(TEXT 등)은 소문자로 바꿔 허용값이면 그대로 반영한다. 거부하게 하면 rejected 결정이 그 속성의
+   * 다음 정규화 실패를 묻기 때문이다(WD-1667 리뷰 후속).
    */
   @Test
-  void approve_property_invalidStoredDataType_isConflictAndKeepsPending() {
+  void approve_property_uppercaseStoredDataType_isLowercasedAndApplied() {
     ReviewItemRecord pending =
         record(
             "property_normalization",
@@ -257,10 +257,28 @@ class ReviewItemServiceTest {
             "{\"entityKey\":\"3:화재\",\"propertyName\":\"피해액\",\"dataType\":\"TEXT\"}");
     when(repo.findById(31L)).thenReturn(Optional.of(pending));
 
-    assertThatThrownBy(() -> service.approve(31L, "보정값", 1L))
+    service.approve(31L, "보정값", 1L);
+
+    verify(mutationClient).setProperty("3:화재", "피해액", "text", "보정값", 900L);
+    verify(repo).updateStatus(31L, "approved", 1L);
+  }
+
+  /**
+   * 소문자로 바꿔도 허용 밖인 dataType 은 승인이 그래프 쓰기 단계(ai-agent 400)에서 원인 모를 오류로 끝난다. 쓰기 전에 원인을 알리는 409 로 막고,
+   * 항목은 pending 으로 남긴다(WD-1667).
+   */
+  @Test
+  void approve_property_invalidStoredDataType_isConflictAndKeepsPending() {
+    ReviewItemRecord pending =
+        record(
+            "property_normalization",
+            900L,
+            "{\"entityKey\":\"3:화재\",\"propertyName\":\"피해액\",\"dataType\":\"Integer\"}");
+    when(repo.findById(34L)).thenReturn(Optional.of(pending));
+
+    assertThatThrownBy(() -> service.approve(34L, "보정값", 1L))
         .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("dataType=TEXT")
-        .hasMessageContaining("거부로 처리");
+        .hasMessageContaining("dataType=Integer");
 
     verify(mutationClient, never()).setProperty(any(), any(), any(), any(), any());
     verify(repo, never()).updateStatus(anyLong(), anyString(), anyLong());

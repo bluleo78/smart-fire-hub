@@ -313,13 +313,16 @@ public class ReviewItemService {
         if (correctedValue == null || correctedValue.isBlank()) {
           throw new IllegalArgumentException("속성 정규화 승인에는 정정값(correctedValue)이 필요합니다.");
         }
-        // 등록 검증 도입 전에 저장된 항목(대문자 등)은 승인해도 그래프 쓰기가 실패하므로, 쓰기·상태 갱신 전에 409 로 원인과 해결(거부)을 알린다.
-        // 항목은 pending 으로 남아 거부할 수 있다. 정정값 검사 뒤에 둬 정정값 누락(400)이 먼저 보이게 한다. (WD-1667)
-        String storedDataType = p.path("dataType").asString("");
+        // 등록 검증 도입 전에 저장된 항목은 dataType 이 대문자(TEXT 등)일 수 있다. 거부하게 하면 rejected 결정이 그 속성의
+        // 다음 정규화 실패를 묻으므로, 소문자로 바꿔 허용값이면 그대로 반영한다. (WD-1667 리뷰 후속)
+        // 바꿔도 허용값이 아니면 그래프 쓰기가 실패하므로 쓰기·상태 갱신 전에 409 로 원인을 알리고 pending 으로 둔다.
+        // 정정값 검사 뒤에 둬 정정값 누락(400)이 먼저 보이게 한다. (WD-1667)
+        String rawDataType = p.path("dataType").asString("");
+        String storedDataType = rawDataType.toLowerCase(Locale.ROOT);
         if (!OntologyRules.isValidDataType(storedDataType)) {
           throw new IllegalStateException(
               "이 검수 항목의 데이터 타입(dataType="
-                  + storedDataType
+                  + rawDataType
                   + ")이 text|number|date 가 아니어서 그래프에 반영할 수 없습니다. 거부로 처리해 주세요.");
         }
         mutationClient.setProperty(
