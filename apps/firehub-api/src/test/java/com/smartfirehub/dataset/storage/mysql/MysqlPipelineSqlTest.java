@@ -157,8 +157,10 @@ class MysqlPipelineSqlTest {
 
   @Test
   void partitionExpression_castKey_castsToOutputType() {
-    assertThat(MysqlPipelineSql.partitionExpression(MergeKeyRule.cast("k", "DECIMAL(65,30)")))
-        .isEqualTo("CAST(u.`k` AS DECIMAL(65,30))");
+    // 정수 키(INTEGER 표식)는 열 저장 반올림을 따라 원본 형으로 가르는 CASE 식이 된다(WD-1631)
+    assertThat(MysqlPipelineSql.partitionExpression(MergeKeyRule.cast("k", "INTEGER")))
+        .isEqualTo(
+            "CASE WHEN JSON_TYPE(JSON_EXTRACT(JSON_ARRAY(u.`k`), '$[0]')) = 'DOUBLE' THEN CAST(ROUND(u.`k`) AS DECIMAL(65,0)) ELSE CAST(ROUND(CAST(u.`k` AS DECIMAL(65,30))) AS DECIMAL(65,0)) END");
     assertThat(MysqlPipelineSql.partitionExpression(MergeKeyRule.cast("d", "DECIMAL(18,6)")))
         .isEqualTo("CAST(u.`d` AS DECIMAL(18,6))");
   }
@@ -177,19 +179,21 @@ class MysqlPipelineSqlTest {
             "t",
             List.of("a", "b"),
             List.of(
-                MergeKeyRule.cast("a", "DECIMAL(65,30)"),
+                MergeKeyRule.cast("a", "INTEGER"),
                 new MergeKeyRule("b", false, "utf8mb4", "utf8mb4_0900_bin", null)),
             "SELECT 1 AS a, 'x' AS b");
     assertThat(sql)
         .contains(
-            "PARTITION BY CAST(u.`a` AS DECIMAL(65,30)), CONVERT(u.`b` USING utf8mb4) COLLATE utf8mb4_0900_bin)");
+            "PARTITION BY CASE WHEN JSON_TYPE(JSON_EXTRACT(JSON_ARRAY(u.`a`), '$[0]')) = 'DOUBLE' THEN CAST(ROUND(u.`a`) AS DECIMAL(65,0)) ELSE CAST(ROUND(CAST(u.`a` AS DECIMAL(65,30))) AS DECIMAL(65,0)) END, CONVERT(u.`b` USING utf8mb4) COLLATE utf8mb4_0900_bin)");
   }
 
   @Test
   void castTypeFor_mapsCatalogTypes() {
-    assertThat(MysqlCatalog.castTypeFor("bigint", null, null, null)).isEqualTo("DECIMAL(65,30)");
-    assertThat(MysqlCatalog.castTypeFor("int", null, null, null)).isEqualTo("DECIMAL(65,30)");
-    assertThat(MysqlCatalog.castTypeFor("tinyint", null, null, null)).isEqualTo("DECIMAL(65,30)");
+    assertThat(MysqlCatalog.castTypeFor("bigint", null, null, null)).isEqualTo("INTEGER");
+    assertThat(MysqlCatalog.castTypeFor("int", null, null, null)).isEqualTo("INTEGER");
+    assertThat(MysqlCatalog.castTypeFor("tinyint", null, null, null)).isEqualTo("INTEGER");
+    assertThat(MysqlCatalog.castTypeFor("smallint", null, null, null)).isEqualTo("INTEGER");
+    assertThat(MysqlCatalog.castTypeFor("mediumint", null, null, null)).isEqualTo("INTEGER");
     assertThat(MysqlCatalog.castTypeFor("decimal", 18, 6, null)).isEqualTo("DECIMAL(18,6)");
     assertThat(MysqlCatalog.castTypeFor("decimal", null, null, null)).isNull();
     assertThat(MysqlCatalog.castTypeFor("date", null, null, null)).isEqualTo("DATE");

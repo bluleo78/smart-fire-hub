@@ -105,6 +105,14 @@ public final class MysqlPipelineSql {
   /** 문자셋·콜레이션 이름으로 쓸 수 있는 글자 — 카탈로그 값이라도 SQL 에 붙이기 전에 한 번 더 거른다. */
   private static final Pattern CHARSET_NAME = Pattern.compile("[a-z0-9_]+");
 
+  /**
+   * 정수 출력 열을 가리키는 {@link MergeKeyRule#castType()} 표식(WD-1631). 실제 {@code CAST(x AS INTEGER)} 가
+   * 아니다(MySQL 에 없는 형) — {@link #partitionExpression} 이 열 저장 반올림을 따르는 식({@link
+   * #integerRoundExpression})으로 풀어 쓴다. {@code MysqlCatalog#castTypeFor} 가 정수 열에 이 값을 내고, CAST
+   * 화이트리스트보다 먼저 가른다.
+   */
+  public static final String INTEGER_ROUND_CAST = "INTEGER";
+
   /** CAST 대상으로 SQL 에 붙일 수 있는 모양(화이트리스트) — 카탈로그 값이라도 붙이기 전에 한 번 더 거른다(WD-1623). */
   private static final Pattern CAST_TYPE =
       Pattern.compile(
@@ -117,8 +125,10 @@ public final class MysqlPipelineSql {
    * @param hashed 유일 색인이 {@code SHA2(col,256)} 함수 키로 거는 열인가(긴 문자열 키)
    * @param charset 출력 열의 문자셋(문자열이 아닌 열은 null)
    * @param collation 출력 열의 콜레이션(문자열이 아닌 열은 null)
-   * @param castType 문자열이 아닌 키를 묶을 때 CAST 할 출력 열 형(예: {@code DECIMAL(65,0)}, {@code DECIMAL(18,6)}).
-   *     없으면 null — 원본이 '1'·'01' 처럼 달라도 출력 열 형으로는 같은 값이 되는 경우를 잡는다(WD-1623)
+   * @param castType 문자열이 아닌 키를 묶을 때 CAST 할 출력 열 형(예: {@link #INTEGER_ROUND_CAST}, {@code
+   *     DECIMAL(18,6)}). 없으면 null — 원본이 '1'·'01' 처럼 달라도 출력 열 형으로는 같은 값이 되는 경우를 잡는다(WD-1623). {@link
+   *     #INTEGER_ROUND_CAST} 는 정수 열 표식으로, 열 저장과 같은 반올림({@link #integerRoundExpression})으로 묶어
+   *     '1.5'·'2' 처럼 반올림 뒤 겹치는 원본도 잡는다(WD-1631)
    */
   public record MergeKeyRule(
       String column, boolean hashed, String charset, String collation, String castType) {
@@ -151,11 +161,37 @@ public final class MysqlPipelineSql {
     if (safeCharset && key.collation() != null && CHARSET_NAME.matcher(key.collation()).matches()) {
       return "CONVERT(" + col + " USING " + key.charset() + ") COLLATE " + key.collation();
     }
+    // 정수 열 표식은 CAST 형이 아니라 열 저장 반올림을 따르는 식으로 푼다(WD-1631).
+    if (INTEGER_ROUND_CAST.equals(key.castType())) {
+      return integerRoundExpression(col);
+    }
     // 화이트리스트 모양의 CAST 대상만 SQL 에 붙인다 — 아니면 열 그대로.
     if (key.castType() != null && CAST_TYPE.matcher(key.castType()).matches()) {
       return "CAST(" + col + " AS " + key.castType() + ")";
     }
     return col;
+  }
+
+  /**
+   * 정수 출력 열이 원본 값을 저장하는 반올림과 같게 만든 {@code PARTITION BY} 식(WD-1631). 정수 열은 DOUBLE·FLOAT 원본(JSON 의 실수
+   * 값 포함)을 짝수 반올림(2.5e0 → 2)하고, 그 밖의 원본(문자열·DECIMAL·정수·BLOB)은 반올림(2.5 → 3)해 저장하므로(MySQL 8.4 실측) 식
+   * 하나로는 둘을 못 맞춘다. {@code ROUND(x)} 는 DOUBLE 에서 열 저장과 같고, 그 밖은 {@code ROUND(CAST(x AS
+   * DECIMAL(65,30)))} 가 같다.
+   *
+   * <p>원본이 실수인지는 {@code JSON_TYPE(JSON_EXTRACT(JSON_ARRAY(x), '$[0]'))} 가 {@code 'DOUBLE'} 인지로 가른다.
+   * {@code JSON_ARRAY} 는 값을 원본 형 그대로 싸서 DOUBLE·FLOAT 은 {@code DOUBLE}, 문자열은 {@code STRING}, DECIMAL
+   * 은 {@code DECIMAL}, 이진 문자열은 {@code BLOB} 으로 낸다. {@code COERCIBILITY} 로는 가를 수 없었다 — JSON 열은 실수
+   * 값이어도 문자열과 같은 2 라 반올림이 어긋났다(리뷰 지적·실측). NULL 은 두 갈래 모두 NULL 이다. 두 갈래를 모두 {@code DECIMAL(65,0)} 으로
+   * 맞춰 CASE 결과가 DOUBLE 로 떨어져 큰 정수의 정밀도를 잃는 것을 막는다.
+   *
+   * <p>알려진 한계: 소수 30자리를 넘는 문자열은 {@code DECIMAL(65,30)} 에서 한 번, {@code ROUND} 에서 또 한 번 반올림해(두 번 반올림)
+   * 열 저장(첫 버린 자리만 본다)과 다를 수 있다 — 비현실적인 입력이라 받아들인다.
+   */
+  private static String integerRoundExpression(String col) {
+    return ("CASE WHEN JSON_TYPE(JSON_EXTRACT(JSON_ARRAY(%1$s), '$[0]')) = 'DOUBLE'"
+            + " THEN CAST(ROUND(%1$s) AS DECIMAL(65,0))"
+            + " ELSE CAST(ROUND(CAST(%1$s AS DECIMAL(65,30))) AS DECIMAL(65,0)) END")
+        .formatted(col);
   }
 
   /**
