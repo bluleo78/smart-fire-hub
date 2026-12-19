@@ -82,23 +82,30 @@ export async function projectTableDataset(
   let page = 0;
   let totalPages = 1;
 
-  do {
-    const dataPage = await deps.fetchRows(datasetId, page, PAGE_SIZE);
-    totalPages = dataPage.totalPages;
-    const graph: ResolvedGraph = { entities: [], relations: [] };
-    for (const row of dataPage.rows) {
-      rowCount += 1;
-      const rowGraph = rowToGraph(row, ontology, mapping);
-      graph.entities.push(...rowGraph.entities);
-      graph.relations.push(...rowGraph.relations);
-    }
-    if (graph.entities.length > 0 || graph.relations.length > 0) {
-      await deps.load(graph, datasetId, ontology.schemaVersion, ontologyId);
-    }
-    for (const e of graph.entities) distinctNodeKeys.add(e.key);
-    for (const r of graph.relations) distinctEdgeKeys.add(`${r.subjectKey}|${r.type}|${r.objectKey}`);
-    page += 1;
-  } while (page < totalPages);
+  try {
+    do {
+      const dataPage = await deps.fetchRows(datasetId, page, PAGE_SIZE);
+      totalPages = dataPage.totalPages;
+      const graph: ResolvedGraph = { entities: [], relations: [] };
+      for (const row of dataPage.rows) {
+        rowCount += 1;
+        const rowGraph = rowToGraph(row, ontology, mapping);
+        graph.entities.push(...rowGraph.entities);
+        graph.relations.push(...rowGraph.relations);
+      }
+      // key 는 load 전에 모은다 — load 가 도중에 실패해도 그 페이지에서 일부 쓴 노드까지 아래 맞추기 대상에 넣는다.
+      for (const e of graph.entities) distinctNodeKeys.add(e.key);
+      for (const r of graph.relations) distinctEdgeKeys.add(`${r.subjectKey}|${r.type}|${r.objectKey}`);
+      if (graph.entities.length > 0 || graph.relations.length > 0) {
+        await deps.load(graph, datasetId, ontology.schemaVersion, ontologyId);
+      }
+      page += 1;
+    } while (page < totalPages);
+  } catch (err) {
+    // 쓰기가 중간에 실패해도 이미 쓴 노드는 남는다(WD-1657) — 그사이 지운·이름 바뀐 타입에 맞춘 뒤 원래 오류를 던진다.
+    await reconcileAfterWrite(deps.reconcile, distinctNodeKeys, ontology.schemaVersion, 'project-table');
+    throw err;
+  }
 
   // 모든 페이지를 쓴 뒤 온톨로지를 다시 읽어, 투영 도중 바뀐 타입에 이번에 쓴 노드를 맞춘다(WD-1657).
   const reconciled = await reconcileAfterWrite(deps.reconcile, distinctNodeKeys, ontology.schemaVersion, 'project-table');

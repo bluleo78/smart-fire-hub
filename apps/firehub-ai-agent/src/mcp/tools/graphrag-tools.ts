@@ -319,7 +319,8 @@ export function registerGraphragTools(
           await shareClient.recordGraphIngest(args.datasetId, {
             schemaVersionAtIngest: ontology.schemaVersion,
             chunkCount: summary.chunks, nodeCount: summary.entities, edgeCount: summary.relations,
-            extractionFailures: failures, status: failures > 0 ? 'PARTIAL' : 'SUCCESS',
+            // 마무리 맞추기가 실패하면 그래프가 스키마와 어긋난 채 남을 수 있어 PARTIAL 로 남긴다(WD-1657).
+            extractionFailures: failures, status: failures > 0 || summary.reconciled.failed ? 'PARTIAL' : 'SUCCESS',
           });
         } catch (err) {
           console.warn('[graphrag] 적재 이력 기록 실패(무시하고 계속):', err);
@@ -357,7 +358,8 @@ export function registerGraphragTools(
           await shareClient.recordGraphIngest(args.datasetId, {
             schemaVersionAtIngest: ontology.schemaVersion,
             chunkCount: summary.rowCount, nodeCount: summary.nodeCount, edgeCount: summary.edgeCount,
-            extractionFailures: 0, status: 'SUCCESS',
+            // 마무리 맞추기 실패는 그래프가 스키마와 어긋난 채 남을 수 있어 PARTIAL(WD-1657).
+            extractionFailures: 0, status: summary.reconciled.failed ? 'PARTIAL' : 'SUCCESS',
           });
         } catch (err) {
           console.warn('[graphrag] 표 투영 이력 기록 실패(무시하고 계속):', err);

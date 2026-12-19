@@ -129,4 +129,17 @@ describe('graphrag_project_table', () => {
     expect(reconcileIngestedNodes).not.toHaveBeenCalled();
     expect(summary.reconciled).toEqual({ deleted: 0, renamed: 0 });
   });
+
+  // WD-1657: 맞추기가 실패하면 결과에 failed 가 실리고 투영 이력은 PARTIAL 이다.
+  it('맞추기가 실패하면 reconciled.failed 를 싣고 이력을 PARTIAL 로 남긴다', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.mocked(reconcileIngestedNodes).mockRejectedValueOnce(new Error('neo4j down'));
+    const client = baseClient({
+      getOntologyById: vi.fn().mockResolvedValueOnce(ontologyWire).mockResolvedValueOnce({ ...ontologyWire, schemaVersion: 2 }),
+    });
+    const summary = await findTool(client).handler({ datasetId: 900 });
+    expect(summary.reconciled).toEqual({ deleted: 0, renamed: 0, failed: true });
+    expect(client.recordGraphIngest).toHaveBeenCalledWith(900, expect.objectContaining({ status: 'PARTIAL' }));
+    warn.mockRestore();
+  });
 });

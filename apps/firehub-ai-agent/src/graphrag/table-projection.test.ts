@@ -103,4 +103,22 @@ describe('projectTableDataset 적재 마무리 맞추기(WD-1657)', () => {
     const summary = await projectTableDataset(deps, 904, CORE_ONTOLOGY, 5 as VerifiedOntologyId, mapping);
     expect(summary.reconciled).toEqual({ deleted: 0, renamed: 0 });
   });
+
+  // WD-1657: 페이지 쓰기가 도중에 실패해도 이미 쓴 노드를 맞춘 뒤 원래 오류를 던진다.
+  it('load 가 실패하면 그 페이지 key 까지 맞춘 뒤 원래 오류를 던진다', async () => {
+    const boom = new Error('neo4j write failed');
+    const bumped = { ...CORE_ONTOLOGY, schemaVersion: CORE_ONTOLOGY.schemaVersion + 1 };
+    const reconcile = vi.fn().mockResolvedValue({ deleted: 0, renamed: 1 });
+    const deps = {
+      fetchRows: vi.fn(async () => ({ rows: [{ inc: 'A', bld: 'X', loss: '1' }], totalPages: 1 })),
+      load: vi.fn().mockRejectedValue(boom),
+      reconcile: { refetchOntology: vi.fn().mockResolvedValue(bumped), reconcile },
+    };
+    await expect(projectTableDataset(deps, 905, CORE_ONTOLOGY, 5 as VerifiedOntologyId, mapping)).rejects.toBe(boom);
+    expect(reconcile).toHaveBeenCalledTimes(1);
+    expect([...reconcile.mock.calls[0][0]].sort()).toEqual([
+      entityKey(entityTypeId(CORE_ONTOLOGY, 'Building'), 'X'),
+      entityKey(entityTypeId(CORE_ONTOLOGY, 'Incident'), 'A'),
+    ].sort());
+  });
 });

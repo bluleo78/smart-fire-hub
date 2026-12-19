@@ -194,37 +194,44 @@ export async function ingestDataset(
     const arr = relByKey.get(k) ?? []; arr.push(rel); relByKey.set(k, arr);
   };
 
-  for (const { chunkId, graph, candidates } of perChunk) {
-    const remapped = applyCanonicalMap(graph, canonicalMap);
-    const filtered: ResolvedGraph = {
-      entities: remapped.entities.filter((e) => !withheldKeys.has(e.key)),
-      relations: remapped.relations.filter((r) =>
-        !withheldKeys.has(r.subjectKey) && !withheldKeys.has(r.objectKey)
-        && !relWithheldEdges.has(`${r.subjectKey}|${r.type}|${r.objectKey}`)),
-    };
-    await deps.load(filtered, chunkId, ontology.schemaVersion, ontologyId);
-    for (const e of filtered.entities) distinctEntityKeys.add(e.key);
-    for (const r of filtered.relations) distinctRelKeys.add(`${r.subjectKey}|${r.type}|${r.objectKey}`);
+  try {
+    for (const { chunkId, graph, candidates } of perChunk) {
+      const remapped = applyCanonicalMap(graph, canonicalMap);
+      const filtered: ResolvedGraph = {
+        entities: remapped.entities.filter((e) => !withheldKeys.has(e.key)),
+        relations: remapped.relations.filter((r) =>
+          !withheldKeys.has(r.subjectKey) && !withheldKeys.has(r.objectKey)
+          && !relWithheldEdges.has(`${r.subjectKey}|${r.type}|${r.objectKey}`)),
+      };
+      // key 는 load 전에 모은다 — load 가 도중에 실패해도 그 청크에서 일부 쓴 노드까지 아래 맞추기 대상에 넣는다.
+      for (const e of filtered.entities) distinctEntityKeys.add(e.key);
+      for (const r of filtered.relations) distinctRelKeys.add(`${r.subjectKey}|${r.type}|${r.objectKey}`);
+      await deps.load(filtered, chunkId, ontology.schemaVersion, ontologyId);
 
-    // 큐 등록 엔티티가 끌린 관계 수집(상대가 보류든 아니든 — 승인 시 끝점 존재하면 MERGE).
-    for (const r of remapped.relations) {
-      if (queueKeys.has(r.subjectKey)) addRel(r.subjectKey, { relType: r.type, direction: 'out', otherKey: r.objectKey });
-      if (queueKeys.has(r.objectKey)) addRel(r.objectKey, { relType: r.type, direction: 'in', otherKey: r.subjectKey });
-    }
+      // 큐 등록 엔티티가 끌린 관계 수집(상대가 보류든 아니든 — 승인 시 끝점 존재하면 MERGE).
+      for (const r of remapped.relations) {
+        if (queueKeys.has(r.subjectKey)) addRel(r.subjectKey, { relType: r.type, direction: 'out', otherKey: r.objectKey });
+        if (queueKeys.has(r.objectKey)) addRel(r.objectKey, { relType: r.type, direction: 'in', otherKey: r.subjectKey });
+      }
 
-    // 정규화 실패 속성 검수(기존 동작 유지 — 보류 엔티티라도 그대로 등록, 승인 전엔 노드 없어 no-op 될 뿐).
-    if (deps.recordPropertyReview) {
-      for (const c of candidates) {
-        const localKey = entityKey(entityTypeId(ontology, c.entityType), c.entityName);
-        const finalKey = canonicalMap.get(localKey)?.key ?? localKey;
-        try {
-          // entityKey 는 canonical 최종 key 그대로, entityName 은 추출 당시 원래 표기(c.entityName)를 별도로 전달한다.
-          await deps.recordPropertyReview(datasetId, chunkId, finalKey, c.entityType, c.propertyName, c.dataType, c.rawText, c.entityName);
-        } catch (err) {
-          console.warn('[ingest] 속성 검수 등록 실패(무시하고 계속):', err);
+      // 정규화 실패 속성 검수(기존 동작 유지 — 보류 엔티티라도 그대로 등록, 승인 전엔 노드 없어 no-op 될 뿐).
+      if (deps.recordPropertyReview) {
+        for (const c of candidates) {
+          const localKey = entityKey(entityTypeId(ontology, c.entityType), c.entityName);
+          const finalKey = canonicalMap.get(localKey)?.key ?? localKey;
+          try {
+            // entityKey 는 canonical 최종 key 그대로, entityName 은 추출 당시 원래 표기(c.entityName)를 별도로 전달한다.
+            await deps.recordPropertyReview(datasetId, chunkId, finalKey, c.entityType, c.propertyName, c.dataType, c.rawText, c.entityName);
+          } catch (err) {
+            console.warn('[ingest] 속성 검수 등록 실패(무시하고 계속):', err);
+          }
         }
       }
     }
+  } catch (err) {
+    // 쓰기가 중간에 실패해도 이미 쓴 노드는 남는다(WD-1657) — 그사이 지운·이름 바뀐 타입에 맞춘 뒤 원래 오류를 던진다.
+    await reconcileAfterWrite(deps.reconcile, distinctEntityKeys, ontology.schemaVersion, 'ingest');
+    throw err;
   }
 
   // 4단계(큐 등록): 보류-신규 엔티티를 관계와 함께 검수 큐에 등록(best-effort).

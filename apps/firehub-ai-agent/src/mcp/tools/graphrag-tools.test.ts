@@ -283,6 +283,23 @@ describe('graphrag_ingest 도구 — 적재 이력 best-effort 기록', () => {
     }));
   });
 
+  // WD-1657: 마무리 맞추기가 실패하면 그래프가 스키마와 어긋난 채 남을 수 있어 이력을 PARTIAL 로 남긴다.
+  it('마무리 맞추기가 실패하면(reconciled.failed) 추출 실패가 없어도 status=PARTIAL 로 기록한다', async () => {
+    vi.mocked(resolveDatasetOntology).mockResolvedValue({ ontology, ontologyId: TEST_ONTOLOGY_ID });
+    vi.mocked(ingestDataset).mockResolvedValue({
+      datasetId: 1, chunks: 10, entities: 20, relations: 15, reconciled: { deleted: 0, renamed: 0, failed: true },
+    });
+    const recordGraphIngest = vi.fn().mockResolvedValue(undefined);
+    const apiClient = { recordGraphIngest } as unknown as FireHubApiClient;
+    withSelfPurpose(apiClient);
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const tools: any[] = registerGraphragTools(apiClient, safeTool, jsonResult);
+    await tools.find((t) => t.name === 'graphrag_ingest').handler({ datasetId: 1 });
+
+    expect(recordGraphIngest).toHaveBeenCalledWith(1, expect.objectContaining({ extractionFailures: 0, status: 'PARTIAL' }));
+  });
+
   it('recordGraphIngest 가 실패해도 도구는 jsonResult(summary) 를 정상 반환한다(best-effort)', async () => {
     vi.mocked(resolveDatasetOntology).mockResolvedValue({ ontology, ontologyId: TEST_ONTOLOGY_ID });
     vi.mocked(ingestDataset).mockResolvedValue({ datasetId: 1, chunks: 5, entities: 3, relations: 2, reconciled: { deleted: 0, renamed: 0 } });

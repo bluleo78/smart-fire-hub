@@ -36,25 +36,25 @@ describe('reconcileAfterWrite', () => {
     expect(deps.reconcile).toHaveBeenCalledWith(['1:가', '12:나'], fresh);
   });
 
-  it('온톨로지 재조회가 실패하면 경고만 남기고 {0,0}', async () => {
+  it('온톨로지 재조회가 실패하면 경고를 남기고 failed 를 표시한다', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const err = new Error('api down');
     const deps = mkDeps({ refetchOntology: vi.fn().mockRejectedValue(err) });
     const out = await reconcileAfterWrite(deps, ['1:가'], 3, 'ingest');
-    expect(out).toEqual({ deleted: 0, renamed: 0 });
+    expect(out).toEqual({ deleted: 0, renamed: 0, failed: true });
     expect(deps.reconcile).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledWith('[ingest] 적재 마무리 맞추기 — 온톨로지 재조회 실패(무시하고 계속):', err);
   });
 
-  it('맞추기가 실패하면 경고만 남기고 {0,0}', async () => {
+  it('맞추기가 실패하면 경고를 남기고 failed 를 표시한다', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const deps = mkDeps({
       refetchOntology: vi.fn().mockResolvedValue(ontologyOf(9)),
       reconcile: vi.fn().mockRejectedValue(new Error('neo4j down')),
     });
     const out = await reconcileAfterWrite(deps, ['1:가'], 3, 'project-table');
-    expect(out).toEqual({ deleted: 0, renamed: 0 });
+    expect(out).toEqual({ deleted: 0, renamed: 0, failed: true });
     expect(warn).toHaveBeenCalledTimes(1);
     expect(String(warn.mock.calls[0][0])).toContain('[project-table]');
   });

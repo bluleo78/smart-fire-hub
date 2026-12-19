@@ -6,7 +6,7 @@ const run = vi.fn();
 const close = vi.fn();
 vi.mock('./neo4j-client.js', () => ({ getSession: () => ({ run, close }) }));
 
-const { deleteEntityTypeNodes, renameEntityTypeNodes, TYPE_EDIT_TX_TIMEOUT_MS } = await import('./entity-type-nodes.js');
+const { deleteEntityTypeNodes, renameEntityTypeNodes, reconcileIngestedNodes, RECONCILE_BATCH, TYPE_EDIT_TX_TIMEOUT_MS } = await import('./entity-type-nodes.js');
 import { VerifiedOntologyId } from './verified-ontology-id.js';
 
 const OID = 7 as VerifiedOntologyId;
@@ -37,5 +37,42 @@ describe('entity-type-nodes 트랜잭션 timeout', () => {
     run.mockResolvedValue(counted('updated', 0));
     await renameEntityTypeNodes(OID, 3, 'Old', 'New');
     expect(run.mock.calls[0][1]).toMatchObject({ expectedType: 'New', newType: 'Old' });
+  });
+});
+
+// WD-1657: 큰 적재의 key 를 한 UNWIND 로 보내지 않고 RECONCILE_BATCH 개씩 나눠 보내며, 영향 수를 더한다.
+describe('reconcileIngestedNodes 나눠 보내기', () => {
+  beforeEach(() => { run.mockReset(); close.mockReset(); });
+
+  it('지울 key 가 묶음 크기를 넘으면 나눠 보내고 지운 수를 더한다', async () => {
+    run.mockImplementation((_q: string, p: { keys: string[] }) => Promise.resolve(counted('deleted', p.keys.length)));
+    // 타입 id 1 은 지금 온톨로지에 없다 → 모두 지울 key.
+    const keys = Array.from({ length: RECONCILE_BATCH * 2 + 1 }, (_, i) => `1:n${i}`);
+    const out = await reconcileIngestedNodes(OID, keys, { entities: [] } as never);
+    expect(run).toHaveBeenCalledTimes(3);
+    expect(run.mock.calls.map((c) => (c[1] as { keys: string[] }).keys.length)).toEqual([RECONCILE_BATCH, RECONCILE_BATCH, 1]);
+    expect(out).toEqual({ deleted: RECONCILE_BATCH * 2 + 1, renamed: 0 });
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('이름 맞추기도 나눠 보내고 바꾼 수를 더한다', async () => {
+    run.mockImplementation((_q: string, p: { items: unknown[] }) => Promise.resolve(counted('renamed', p.items.length)));
+    const keys = Array.from({ length: RECONCILE_BATCH + 5 }, (_, i) => `2:n${i}`);
+    const out = await reconcileIngestedNodes(OID, keys, { entities: [{ id: 2, type: 'New' }] } as never);
+    expect(run.mock.calls.map((c) => (c[1] as { items: unknown[] }).items.length)).toEqual([RECONCILE_BATCH, 5]);
+    expect(out).toEqual({ deleted: 0, renamed: RECONCILE_BATCH + 5 });
+  });
+
+  it('뒤 묶음이 실패하면 던지지 않고 앞 묶음에서 실제로 맞춘 수에 failed 를 실어 돌려준다', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    run
+      .mockImplementationOnce((_q: string, p: { keys: string[] }) => Promise.resolve(counted('deleted', p.keys.length)))
+      .mockRejectedValueOnce(new Error('neo4j timeout'));
+    const keys = Array.from({ length: RECONCILE_BATCH + 3 }, (_, i) => `1:n${i}`);
+    const out = await reconcileIngestedNodes(OID, keys, { entities: [] } as never);
+    expect(out).toEqual({ deleted: RECONCILE_BATCH, renamed: 0, failed: true });
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
   });
 });

@@ -68,6 +68,9 @@ export async function renameEntityTypeNodes(
   }
 }
 
+// 맞추기 Cypher 한 번에 보내는 key 수 — 한 트랜잭션이 너무 커지지 않게 나눈다.
+export const RECONCILE_BATCH = 2000;
+
 /**
  * 적재가 쓴 노드(keys)를 지금 온톨로지(current)에 맞춘다(WD-1657) — 적재 도중 타입이 지워지거나 이름이 바뀐 경우를 마무리에서 바로잡는다.
  * - 타입 id 가 current 에 없는 key: 관계째(DETACH) 지운다(스키마에 없는 타입 노드가 탐색에 남지 않게).
@@ -105,22 +108,28 @@ export async function reconcileIngestedNodes(
 
   const session = getSession();
   try {
-    if (deleteKeys.length > 0) {
+    // 큰 적재(수만 key)를 한 UNWIND·한 트랜잭션으로 보내면 메모리·시간 한도로 통째로 실패한다(WD-1657) —
+    // RECONCILE_BATCH 개씩 나눠 보낸다. 묶음마다 자동 커밋이라 앞 묶음은 뒤 묶음이 실패해도 남는다(멱등이라 다음 적재가 이어 맞춘다).
+    // 그래서 도중 실패는 던지지 않고 그때까지 실제로 맞춘 수에 failed 를 실어 돌려준다 — {0,0} 으로 보고하면 이미 지운 노드를 숨긴다.
+    for (let i = 0; i < deleteKeys.length; i += RECONCILE_BATCH) {
       const result = await session.run(
         'UNWIND $keys AS k MATCH (n:Entity {key: k}) WHERE n.ontologyId = $ontologyId '
           + 'DETACH DELETE n RETURN count(*) AS deleted',
-        { ontologyId: ontologyIdParam(ontologyId), keys: deleteKeys },
+        { ontologyId: ontologyIdParam(ontologyId), keys: deleteKeys.slice(i, i + RECONCILE_BATCH) },
       );
-      deleted = affectedCount(result, 'deleted');
+      deleted += affectedCount(result, 'deleted');
     }
-    if (renameItems.length > 0) {
+    for (let i = 0; i < renameItems.length; i += RECONCILE_BATCH) {
       const result = await session.run(
         'UNWIND $items AS it MATCH (n:Entity {key: it.key}) WHERE n.ontologyId = $ontologyId AND n.type <> it.type '
           + 'SET n.type = it.type RETURN count(n) AS renamed',
-        { ontologyId: ontologyIdParam(ontologyId), items: renameItems },
+        { ontologyId: ontologyIdParam(ontologyId), items: renameItems.slice(i, i + RECONCILE_BATCH) },
       );
-      renamed = affectedCount(result, 'renamed');
+      renamed += affectedCount(result, 'renamed');
     }
+  } catch (err) {
+    console.warn('[reconcile] 적재 마무리 맞추기 — 묶음 실패, 그때까지 맞춘 수만 보고:', err);
+    return { deleted, renamed, failed: true };
   } finally {
     await session.close();
   }

@@ -509,7 +509,26 @@ describe('ingestDataset 적재 마무리 맞추기(WD-1657)', () => {
       reconcile: { refetchOntology: vi.fn().mockRejectedValue(new Error('api down')), reconcile: vi.fn() },
     }, [], []);
     const summary = await ingestDataset(deps, 1, CORE_ONTOLOGY, 99);
-    expect(summary).toMatchObject({ datasetId: 1, chunks: 1, entities: 1, reconciled: rec0 });
+    expect(summary).toMatchObject({ datasetId: 1, chunks: 1, entities: 1 });
+    expect(summary.reconciled).toEqual({ ...rec0, failed: true });
     warn.mockRestore();
+  });
+
+  // WD-1657: 쓰기가 도중에 실패해도 이미 쓴 노드는 남으므로, 맞춘 뒤 원래 오류를 던진다.
+  it('load 가 도중에 실패하면 앞 청크와 실패한 청크의 key 로 맞춘 뒤 원래 오류를 던진다', async () => {
+    const boom = new Error('neo4j write failed');
+    let calls = 0;
+    const reconcile = vi.fn().mockResolvedValue({ deleted: 1, renamed: 0 });
+    const deps = baseDeps({
+      listChunks: () => Promise.resolve([{ chunkId: 1, content: 'c1' }, { chunkId: 2, content: 'c2' }]),
+      extract: extractFrom({ c1: { entities: [{ type: 'Incident', name: 'A' }] }, c2: { entities: [{ type: 'Incident', name: 'B' }] } }),
+      load: () => { calls += 1; return calls === 2 ? Promise.reject(boom) : Promise.resolve({ nodes: 0, relations: 0 }); },
+      reconcile: { refetchOntology: vi.fn().mockResolvedValue(bumped), reconcile },
+    }, [], []);
+
+    await expect(ingestDataset(deps, 1, CORE_ONTOLOGY, 99)).rejects.toBe(boom);
+    const incident = entityTypeId(CORE_ONTOLOGY, 'Incident');
+    expect(reconcile).toHaveBeenCalledTimes(1);
+    expect([...reconcile.mock.calls[0][0]].sort()).toEqual([entityKey(incident, 'A'), entityKey(incident, 'B')].sort());
   });
 });

@@ -4,7 +4,8 @@
 // 이미 지워진 타입의 노드가 새로 만들어지거나 옛 이름으로 남기 때문이다.
 import type { Ontology } from './ontology.js';
 
-export interface ReconcileCounts { deleted: number; renamed: number }
+// failed: 재조회·맞추기가 실패해 맞추지 못했다(WD-1657) — 「바뀐 것 없음」({0,0})과 가르려고 실패 때만 싣는다.
+export interface ReconcileCounts { deleted: number; renamed: number; failed?: true }
 
 export interface ReconcileDeps {
   // 캐시를 우회해 "지금" 온톨로지를 읽는다.
@@ -15,10 +16,12 @@ export interface ReconcileDeps {
 
 // 맞춘 것 없음 — 호출부가 결과를 고쳐도 서로 영향이 없게 매번 새 객체를 만든다.
 const nothing = (): ReconcileCounts => ({ deleted: 0, renamed: 0 });
+// 맞추지 못함 — 경고 로그만으로는 도구 결과를 보는 쪽이 알 수 없어 결과에 표시한다.
+const failed = (): ReconcileCounts => ({ ...nothing(), failed: true });
 
 /**
  * 적재 끝에 호출한다. 스키마 버전이 시작 때와 같으면 맞출 것이 없으므로 아무것도 하지 않는다.
- * 보조 단계라 어떤 실패도 적재 결과를 막지 않는다 — 경고만 남기고 {0,0} 을 돌려준다.
+ * 보조 단계라 어떤 실패도 적재 결과를 막지 않는다 — 경고를 남기고 `failed: true` 를 실어 돌려준다.
  * @param tag 경고 로그 접두(`ingest`·`project-table`).
  */
 export async function reconcileAfterWrite(
@@ -31,7 +34,7 @@ export async function reconcileAfterWrite(
     fresh = await deps.refetchOntology();
   } catch (err) {
     console.warn(`[${tag}] 적재 마무리 맞추기 — 온톨로지 재조회 실패(무시하고 계속):`, err);
-    return nothing();
+    return failed();
   }
   // 버전이 같으면 적재 중 온톨로지가 바뀌지 않았다 — 건드릴 노드가 없다.
   if (fresh.schemaVersion === schemaVersionAtIngest) return nothing();
@@ -40,6 +43,6 @@ export async function reconcileAfterWrite(
     return await deps.reconcile([...keys], fresh);
   } catch (err) {
     console.warn(`[${tag}] 적재 마무리 맞추기 — 맞추기 실패(무시하고 계속):`, err);
-    return nothing();
+    return failed();
   }
 }
