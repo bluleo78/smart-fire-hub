@@ -67,7 +67,7 @@ test.describe('행 작업 버튼 — 키보드 포커스가 오면 보인다 (WD
   test('데이터셋 목록의 미리보기·프로파일', async ({ authenticatedPage: page }) => {
     await setupDatasetMocks(page);
     await page.goto('/data/datasets');
-    const button = page.getByRole('button', { name: '미리보기' }).first();
+    const button = page.getByRole('button', { name: / 미리보기$/ }).first();
     await expectVisibleOnKeyboardFocus(page, button);
   });
 

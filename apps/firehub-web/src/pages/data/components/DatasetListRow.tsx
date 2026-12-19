@@ -184,7 +184,8 @@ export const DatasetListRow = memo(function DatasetListRow({
               variant="ghost"
               size="icon-sm"
               title="미리보기"
-              aria-label="미리보기"
+              // WD-1647: 행마다 같은 「미리보기」·「프로파일」·「내보내기」면 스크린리더가 행을 구분할 수 없어 항목 이름을 넣는다(아래 두 버튼도 같다, title 은 짧은 동사 그대로)
+              aria-label={`${dataset.name} 미리보기`}
               onClick={(e) => {
                 e.stopPropagation();
                 onPreview(dataset.id, dataset.name);
@@ -196,7 +197,7 @@ export const DatasetListRow = memo(function DatasetListRow({
               variant="ghost"
               size="icon-sm"
               title="프로파일"
-              aria-label="프로파일"
+              aria-label={`${dataset.name} 프로파일`}
               onClick={(e) => {
                 e.stopPropagation();
                 onProfile(dataset.id);
@@ -210,7 +211,7 @@ export const DatasetListRow = memo(function DatasetListRow({
                 variant="ghost"
                 size="icon-sm"
                 title="내보내기"
-                aria-label="내보내기"
+                aria-label={`${dataset.name} 내보내기`}
                 onClick={(e) => {
                   // refs #95: navigate 가 아닌 ExportDialog 오픈 — 라벨/아이콘과 동작 일치
                   e.stopPropagation();

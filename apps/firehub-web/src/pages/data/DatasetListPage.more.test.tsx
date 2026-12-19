@@ -66,7 +66,21 @@ describe('데이터셋 목록 — 권한별 추가·삭제 노출 (WD-144)', () 
     expect(addButton()).toHaveLength(0);
     expect(trashButtons()).toHaveLength(0);
     // 조회 동작은 그대로 — 행마다 미리보기 버튼이 있다
-    expect(screen.getAllByRole('button', { name: '미리보기' })).toHaveLength(5);
+    expect(screen.getAllByRole('button', { name: / 미리보기$/ })).toHaveLength(5);
+  });
+
+  // WD-1647: 행마다 같은 「미리보기」·「프로파일」·「내보내기」면 스크린리더가 행을 구분할 수 없어 데이터셋 이름이 앞에 붙는다
+  it('행 미리보기·프로파일·내보내기 버튼 접근 이름에 데이터셋 이름이 들어간다 (WD-1647)', async () => {
+    await openList(READ_ONLY);
+
+    // createDatasets(5) 픽스처는 exportAllowed=true 라 세 버튼이 모두 그려진다
+    for (const verb of ['미리보기', '프로파일', '내보내기']) {
+      expect(screen.getByRole('button', { name: `데이터셋 1 ${verb}` })).toBeInTheDocument();
+      // 다른 행은 그 행의 이름으로 — 행마다 접근 이름이 다르다
+      expect(screen.getByRole('button', { name: `데이터셋 2 ${verb}` })).toBeInTheDocument();
+      // 이름 없는 옛 접근 이름은 더 이상 없다
+      expect(screen.queryByRole('button', { name: verb })).not.toBeInTheDocument();
+    }
   });
 
   it('쓰기·삭제 권한이 있으면 같은 준비 후 「데이터셋 추가」와 행마다 휴지통이 보인다(대조군)', async () => {
@@ -458,7 +472,7 @@ describe('데이터셋 목록 — 호버 내보내기 액션', () => {
     expect(await screen.findByRole('heading', { name: /데이터셋/ })).toBeInTheDocument();
 
     // 호버 액션의 '내보내기' 버튼 — opacity-0 이라 눈에는 안 보이지만 DOM 으로 누른다
-    await user.click((await screen.findAllByRole('button', { name: '내보내기' }))[0]);
+    await user.click((await screen.findAllByRole('button', { name: / 내보내기$/ }))[0]);
 
     // 상세 페이지로 navigate 하지 않고 목록 URL 유지, ExportDialog 의 타이틀 노출
     const dialog = await screen.findByRole('dialog');

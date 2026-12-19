@@ -143,7 +143,7 @@ for (const c of SCREENS) {
       const open = vi.spyOn(window, 'open').mockImplementation(() => null);
       try {
         const { user, row, location } = await renderRow();
-        await middleClick(user, within(row).getByRole('button', { name: '편집' }));
+        await middleClick(user, within(row).getByRole('button', { name: / 편집$/ }));
         expect(open).not.toHaveBeenCalled();
         expect(location()).toBe(c.path);
       } finally {

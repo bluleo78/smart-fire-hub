@@ -148,7 +148,7 @@ describe('쿼리 목록 — 표시·탭·이동', () => {
     expect(row).not.toHaveAttribute('role');
     expect(row).not.toHaveAttribute('tabindex');
     // 시험의 전제 — 남의 공유 항목 행에는 편집 버튼이 없다
-    expect(within(row).queryByRole('button', { name: '편집' })).not.toBeInTheDocument();
+    expect(within(row).queryByRole('button', { name: / 편집$/ })).not.toBeInTheDocument();
   });
 
   it('이름 링크 클릭은 한 번만 이동한다 — 뒤로 가면 목록이고, 다른 칸 클릭은 행 경로로 간다 (WD-933)', async () => {
@@ -223,7 +223,7 @@ describe('쿼리 목록 — 표시·탭·이동', () => {
     );
     await screen.findByText('저장 쿼리 1');
     const row = screen.getByRole('row', { name: /저장 쿼리 1/ });
-    await user.click(within(row).getByRole('button', { name: '실행' }));
+    await user.click(within(row).getByRole('button', { name: '저장 쿼리 1 실행' }));
 
     expect(await screen.findByText('쿼리 "저장 쿼리 1" 실행 완료')).toBeInTheDocument();
     await waitFor(() => expect(location()).toBe('/analytics/queries/1'));
@@ -920,7 +920,7 @@ describe('쿼리 목록 — 다른 세션 변경 반영 (WD-1602)', () => {
     const { user, location } = renderList([run.handler, list.handler, deleteImpact()]);
     const row = (await screen.findByText('알파')).closest('tr') as HTMLElement;
 
-    await user.click(within(row).getByRole('button', { name: '실행' }));
+    await user.click(within(row).getByRole('button', { name: '알파 실행' }));
 
     await findToast(GONE_TOAST);
     await waitFor(() => expect(screen.queryByText('알파')).not.toBeInTheDocument());
@@ -1034,7 +1034,7 @@ describe('쿼리 목록 — 다른 세션 변경 반영 (WD-1602)', () => {
     const row = (await screen.findByText('알파')).closest('tr') as HTMLElement;
     const before = list.calls.length;
 
-    await user.click(within(row).getByRole('button', { name: '실행' }));
+    await user.click(within(row).getByRole('button', { name: '알파 실행' }));
 
     await findToast('실행 중 오류');
     expect(screen.queryByText(GONE_TOAST)).not.toBeInTheDocument();
@@ -1121,5 +1121,20 @@ describe('쿼리 목록 — 행 삭제 버튼 이름 (WD-1639)', () => {
     expect(screen.getByRole('button', { name: '저장 쿼리 2 삭제' })).toBeInTheDocument();
     // 맨 「삭제」 이름의 행 버튼은 없다 — 전체 일치 질의라 확인 창 없이 0 이어야 한다
     expect(screen.queryAllByRole('button', { name: '삭제' })).toHaveLength(0);
+  });
+});
+
+describe('쿼리 목록 — 행 실행·편집 버튼 이름 (WD-1647)', () => {
+  it('행 실행·편집 버튼 접근 이름에 항목 이름이 들어가 행마다 다르다 (WD-1647)', async () => {
+    renderList(queryListHandlers(numberedItems(createSavedQueryListItem, '저장 쿼리', 2)));
+    const first = await screen.findByRole('row', { name: /저장 쿼리 1/ });
+    const second = screen.getByRole('row', { name: /저장 쿼리 2/ });
+    for (const action of ['실행', '편집']) {
+      expect(within(first).getByRole('button', { name: `저장 쿼리 1 ${action}` })).toBeInTheDocument();
+      expect(within(second).getByRole('button', { name: `저장 쿼리 2 ${action}` })).toBeInTheDocument();
+    }
+    // 맨 「실행」·「편집」 이름의 행 버튼은 없다 — 전체 일치 질의
+    expect(screen.queryAllByRole('button', { name: '실행' })).toHaveLength(0);
+    expect(screen.queryAllByRole('button', { name: '편집' })).toHaveLength(0);
   });
 });

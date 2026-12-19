@@ -221,7 +221,7 @@ describe('대시보드 목록 — 표시 (WD-1437)', () => {
     expect(row).not.toHaveAttribute('role');
     expect(row).not.toHaveAttribute('tabindex');
     // 이 시험의 전제 — 남의 공유 항목 행에는 편집 버튼이 없다(작성자 행에서만 그려진다)
-    expect(within(row).queryByRole('button', { name: '편집' })).not.toBeInTheDocument();
+    expect(within(row).queryByRole('button', { name: / 편집$/ })).not.toBeInTheDocument();
   });
 
   it('이름 링크 클릭은 한 번만 이동한다 — 뒤로 가면 목록이고, 다른 칸 클릭은 행 경로로 간다 (WD-933)', async () => {
@@ -247,8 +247,8 @@ describe('대시보드 목록 — 표시 (WD-1437)', () => {
     );
     const mine = await screen.findByRole('row', { name: /내 대시보드/ });
     const others = screen.getByRole('row', { name: /남의 대시보드/ });
-    // 행 삭제 버튼 이름은 「<이름> 삭제」(WD-1639)라 끝 낱말로 찾는다
-    for (const name of ['편집', '설정', / 삭제$/]) {
+    // 행 버튼 이름은 「<이름> 편집·설정·삭제」(WD-1647·WD-1639)라 끝 낱말로 찾는다
+    for (const name of [/ 편집$/, / 설정$/, / 삭제$/]) {
       expect(within(mine).getAllByRole('button', { name })).toHaveLength(1);
       expect(within(others).queryByRole('button', { name })).not.toBeInTheDocument();
     }
@@ -928,5 +928,20 @@ describe('대시보드 목록 — 행 삭제 버튼 이름 (WD-1639)', () => {
     expect(screen.getByRole('button', { name: '테스트 대시보드 2 삭제' })).toBeInTheDocument();
     // 맨 「삭제」 이름의 행 버튼은 없다 — 전체 일치 질의라 확인 창 없이 0 이어야 한다
     expect(screen.queryAllByRole('button', { name: '삭제' })).toHaveLength(0);
+  });
+});
+
+describe('대시보드 목록 — 행 편집·설정 버튼 이름 (WD-1647)', () => {
+  it('행 편집·설정 버튼 접근 이름에 항목 이름이 들어가 행마다 다르다 (WD-1647)', async () => {
+    renderList(dashboardListHandlers(numberedItems(createDashboardListItem, '테스트 대시보드', 2)));
+    const first = await screen.findByRole('row', { name: /테스트 대시보드 1/ });
+    const second = screen.getByRole('row', { name: /테스트 대시보드 2/ });
+    for (const action of ['편집', '설정']) {
+      expect(within(first).getByRole('button', { name: `테스트 대시보드 1 ${action}` })).toBeInTheDocument();
+      expect(within(second).getByRole('button', { name: `테스트 대시보드 2 ${action}` })).toBeInTheDocument();
+    }
+    // 맨 「편집」·「설정」 이름의 행 버튼은 없다 — 전체 일치 질의
+    expect(screen.queryAllByRole('button', { name: '편집' })).toHaveLength(0);
+    expect(screen.queryAllByRole('button', { name: '설정' })).toHaveLength(0);
   });
 });

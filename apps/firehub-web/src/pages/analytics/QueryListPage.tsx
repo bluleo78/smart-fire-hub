@@ -487,7 +487,8 @@ export default function QueryListPage() {
                                 variant="ghost"
                                 size="icon-sm"
                                 title="실행"
-                                aria-label="실행"
+                                // WD-1647: 행마다 같은 「실행」·「편집」이면 스크린리더가 행을 구분할 수 없어 항목 이름을 넣는다(아래 편집 버튼도 같다)
+                                aria-label={`${query.name} 실행`}
                                 onClick={(e) => handleRun(e, query.id, query.name)}
                               >
                                 <Play className="size-3.5" />
@@ -498,7 +499,7 @@ export default function QueryListPage() {
                                     variant="ghost"
                                     size="icon-sm"
                                     title="편집"
-                                    aria-label="편집"
+                                    aria-label={`${query.name} 편집`}
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       navigate(`/analytics/queries/${query.id}`);

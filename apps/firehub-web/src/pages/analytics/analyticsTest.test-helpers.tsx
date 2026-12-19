@@ -529,10 +529,10 @@ export function apiErrorBody(status: number, message: string) {
   return { status, error: 'Error', message, timestamp: '2026-10-31T00:00:00' };
 }
 
-/** 대시보드 목록 행의 「설정」으로 설정 창을 연다 — 행 이름(정규식)으로 행을 찾는다 */
+/** 대시보드 목록 행의 「<이름> 설정」(WD-1647)으로 설정 창을 연다 — 행 이름(정규식)으로 행을 찾는다 */
 export async function openSettings(user: UserEvent, rowName: RegExp): Promise<HTMLElement> {
   const row = await screen.findByRole('row', { name: rowName });
-  await user.click(within(row).getByLabelText('설정'));
+  await user.click(within(row).getByLabelText(/ 설정$/));
   return screen.findByRole('dialog', { name: '대시보드 설정' });
 }
 

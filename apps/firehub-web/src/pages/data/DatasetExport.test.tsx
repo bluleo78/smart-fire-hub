@@ -242,11 +242,11 @@ describe('내보내기 정책 UI — exportAllowed', () => {
     );
     renderDatasetList('/data/datasets', [list.handler]);
     const rowOf = async (name: RegExp) => within(await screen.findByRole('row', { name }));
-    expect((await rowOf(/허용_데이터셋/)).getAllByRole('button', { name: '내보내기' })).toHaveLength(1);
-    expect((await rowOf(/차단_데이터셋/)).queryAllByRole('button', { name: '내보내기' })).toHaveLength(0);
-    expect((await rowOf(/구버전_데이터셋/)).queryAllByRole('button', { name: '내보내기' })).toHaveLength(0);
+    expect((await rowOf(/허용_데이터셋/)).getAllByRole('button', { name: '허용_데이터셋 내보내기' })).toHaveLength(1);
+    expect((await rowOf(/차단_데이터셋/)).queryAllByRole('button', { name: / 내보내기$/ })).toHaveLength(0);
+    expect((await rowOf(/구버전_데이터셋/)).queryAllByRole('button', { name: / 내보내기$/ })).toHaveLength(0);
     // 다른 행 액션(프로파일)은 그대로 — 내보내기만 빠진다
-    expect((await rowOf(/차단_데이터셋/)).getAllByRole('button', { name: '프로파일' })).toHaveLength(1);
+    expect((await rowOf(/차단_데이터셋/)).getAllByRole('button', { name: '차단_데이터셋 프로파일' })).toHaveLength(1);
   });
 });
 
