@@ -356,6 +356,53 @@ describe('온톨로지 — 이름 바꾼 타입의 필터 이어받기(WD-1653)'
   });
 });
 
+describe('온톨로지 — 지식 모델 타입 필터 결과 안내(WD-1660)', () => {
+  /** 필터 결과 안내 영역 — sr-only 래퍼 안의 status */
+  const filterStatus = () => screen.getByTestId('schema-graph-filter-status');
+
+  it('처음 열 때는 안내하지 않는다', async () => {
+    renderOntology('model', { handlers: ontologyHandlers() });
+    await expectNodeCount('schema-graph', 6);
+    expect(within(filterStatus()).queryByRole('status')).toBeNull();
+  });
+
+  it('칩을 끄면 남은 타입·관계 수를 status 로 한 번 안내하고, 다시 켜면 전체 수를 다시 안내한다', async () => {
+    const { user } = renderOntology('model', { handlers: ontologyHandlers() });
+    await expectNodeCount('schema-graph', 6);
+
+    // Damage 는 RESULTED_IN 1개 트리플의 끝점 — 꺼지면 타입 6→5, 관계 6→5
+    await user.click(typeButton(/^Damage/));
+    const off = await screen.findByText('타입 필터 적용 — 지식 모델 타입 5개, 관계 5개');
+    const offRegion = off.closest('[role="status"]');
+    expect(offRegion).toHaveAttribute('aria-live', 'polite');
+    expect(filterStatus()).toContainElement(offRegion as HTMLElement);
+    // 한 번만 안내한다 — 같은 문구가 영역 안에 중복되지 않는다
+    expect(screen.getAllByText('타입 필터 적용 — 지식 모델 타입 5개, 관계 5개')).toHaveLength(1);
+
+    await user.click(typeButton(/^Damage/));
+    const on = await screen.findByText('타입 필터 적용 — 지식 모델 타입 6개, 관계 6개');
+    expect(on.closest('[role="status"]')).toHaveAttribute('aria-live', 'polite');
+    expect(screen.queryByText('타입 필터 적용 — 지식 모델 타입 5개, 관계 5개')).not.toBeInTheDocument();
+  });
+
+  it('칩을 모두 끄면 이 영역은 비우고(0개 안내는 「선택한 타입이 없습니다.」 오버레이가 맡는다), 「타입 필터 초기화」를 누르면 전체 수를 안내한다', async () => {
+    const { user } = renderOntology('model', { handlers: ontologyHandlers() });
+    await expectNodeCount('schema-graph', 6);
+    for (const chip of typeButtons()) {
+      await user.click(chip);
+      expect(chip).toHaveAttribute('aria-pressed', 'false');
+    }
+    await screen.findByTestId('schema-graph-no-types');
+    // 겹치는 polite 안내를 내지 않는다 — 필터 결과 영역은 비고, 낡은 개수(1개 등)도 남지 않는다
+    expect(filterStatus()).toBeEmptyDOMElement();
+    expect(screen.queryByText(/타입 필터 적용 — 지식 모델 타입 0개/)).not.toBeInTheDocument();
+
+    await user.click(within(screen.getByTestId('schema-graph-no-types')).getByRole('button', { name: '타입 필터 초기화' }));
+    const reset = await screen.findByText('타입 필터 적용 — 지식 모델 타입 6개, 관계 6개');
+    expect(filterStatus()).toContainElement(reset);
+  });
+});
+
 describe('온톨로지 — 지식 모델 탭 목록 게이트', () => {
   it('지식 모델이 하나도 없으면 빈 상태와 생성 CTA 를 보이고 CTA 가 생성 대화상자를 연다', async () => {
     const { user } = renderOntology('model', { handlers: ontologyHandlers({ summaries: [] }) });

@@ -237,6 +237,28 @@ export default function SchemaGraph({
     [schema.relations, isTypeActive],
   );
 
+  // 타입을 모두 끈 상태 — 「선택한 타입이 없습니다.」 오버레이(WD-1641)와 필터 결과 안내가 같은 조건을 쓴다.
+  const noTypesSelected = activeEntities.length === 0 && schema.entities.length > 0;
+
+  // WD-1660: 타입 필터가 바뀌면 남은 타입·관계 수를 스크린리더에 한 번 안내한다 — 칩 토글은 화면의 수만 바꿔 낭독되지 않았다.
+  // - 직전 activeTypes 를 상태에 함께 두고 렌더 중에 비교한다(React 「prop 이 바뀔 때 상태 조정」 패턴) — 집합이 바뀐 렌더에서만 안내한다.
+  //   처음 열 때와, 필터 없이(전체) 스키마만 바뀔 때는 읽지 않는다(소음 방지).
+  //   필터가 걸린 상태에서 타입을 추가·삭제·이름 변경하면 #412 동기화(OntologyPage)가 activeTypes 를 새 집합으로 바꾸므로
+  //   그때는 바뀐 개수를 한 번 안내한다 — 실제로 필터 결과가 바뀐 것이라 그대로 둔다.
+  // - 문구는 안내 시점에 굳혀 상태에 둔다 — 렌더마다 개수로 만들면 이후 스키마 편집에도 같은 영역이 바뀌어 다시 낭독된다.
+  // - 타입을 모두 끄면 문구를 비운다 — 오버레이가 자기 status 로 안내하므로 0개 안내까지 내면 polite 안내 둘이 겹친다(낡은 개수도 남기지 않는다).
+  // - seq 는 DelayedStatus 의 announceKey 라서 같은 문구(끄고 켜기를 반복)도 다시 낭독된다.
+  const [filterAnnouncement, setFilterAnnouncement] = useState({ types: activeTypes, text: '', seq: 0 });
+  if (filterAnnouncement.types !== activeTypes) {
+    setFilterAnnouncement({
+      types: activeTypes,
+      text: noTypesSelected
+        ? ''
+        : `타입 필터 적용 — 지식 모델 타입 ${activeEntities.length}개, 관계 ${activeRelations.length}개`,
+      seq: filterAnnouncement.seq + 1,
+    });
+  }
+
   const elements = useMemo(() => {
     // WD-1281: 타입 필터는 여기서 걸러 내지 않는다 — 스키마 전체로 요소를 만들고, 필터는 별도 effect 가
     // 숨김 클래스(filtered-out)로 처리한다(칩 토글마다 요소를 지우고 다시 만들지 않기 위해).
@@ -775,6 +797,13 @@ export default function SchemaGraph({
       {/* canvas는 대체 텍스트가 없어 접근성 트리에서 제외 — 텍스트 대체물은 GraphKeyboardList가 담당한다. */}
       <div ref={containerRef} className="h-full w-full" aria-hidden="true" />
 
+      {/* WD-1660: 타입 필터 결과 안내 — 화면 변화는 없고(sr-only) 필터가 바뀐 뒤에만 status 가 생긴다. DelayedStatus 는 WD-815 지연 낭독 규약 */}
+      <div className="sr-only" data-testid="schema-graph-filter-status">
+        {filterAnnouncement.text && (
+          <DelayedStatus announceKey={String(filterAnnouncement.seq)}>{filterAnnouncement.text}</DelayedStatus>
+        )}
+      </div>
+
       {/* 타입 필터가 걸렸는데 보이는 타입이 0개면(WD-1641) 캔버스가 말없이 비어 고장처럼 보였다 — 이유와 되돌릴 수단을 안내한다.
           칩을 모두 끈 빈 Set 뿐 아니라, 켜 둔 타입이 수정 모드에서 삭제돼 0개 선택이 된 경우도 있어 Set 크기가 아니라
           실제로 걸러진 목록(activeEntities)으로 판단한다. 필터가 없으면(null) 모든 타입이 보여 activeEntities 가 비지 않으므로
@@ -782,7 +811,7 @@ export default function SchemaGraph({
           스키마에 타입이 없는 경우(빈 상태 CTA 몫)는 제외하고, InstanceGraph 의 0건 안내와 같은 모양으로 캔버스를 덮는다.
           수정 모드에서도 뜨므로 캔버스를 통째로 덮지 않는다(WD-1641 리뷰 후속) — 바깥 틀은 배경 없이 포인터를 통과시키고
           가운데 안내 카드만 포인터를 받는다(카드 위 더블클릭이 캔버스의 새 타입 입력으로 새지 않게). */}
-      {activeEntities.length === 0 && schema.entities.length > 0 && (
+      {noTypesSelected && (
         <div
           className="pointer-events-none absolute inset-0 flex items-center justify-center"
           data-testid="schema-graph-no-types"
