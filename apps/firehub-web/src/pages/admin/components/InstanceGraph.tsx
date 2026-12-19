@@ -1093,7 +1093,7 @@ export default function InstanceGraph(props: Props) {
       {/* 적재된 그래프가 아예 없는 빈 상태 — 디자인 시스템 빈 상태 규격(아이콘+제목+설명+액션, WD-1353). */}
       {graph.nodes.length === 0 && (
         <div
-          className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-background px-4 text-center"
+          className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-background px-4 text-center"
           data-testid="instance-graph-empty"
         >
           <Network className="h-10 w-10 text-muted-foreground" aria-hidden="true" />
@@ -1112,7 +1112,7 @@ export default function InstanceGraph(props: Props) {
       {/* 그래프는 있으나 필터/검색 결과가 0건인 경우 — 안내 메시지 오버레이. */}
       {graph.nodes.length > 0 && filteredNodes.length === 0 && (
         <div
-          className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-background text-center"
+          className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-background text-center"
           data-testid="instance-graph-no-results"
         >
           {/* (WD-1127) 검색어가 전체 노드 어디에도 안 맞을 때만 목록 표준의 검색 0건 안내(검색어 인용·초기화, 표 칸처럼 흐린 글자색으로 감쌈).
