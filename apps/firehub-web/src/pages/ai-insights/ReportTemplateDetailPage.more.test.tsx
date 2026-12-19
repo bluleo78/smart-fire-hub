@@ -173,7 +173,8 @@ describe('양식 상세 읽기 화면 (template-detail)', () => {
     await findToast('리포트 양식 정보를 불러오는 데 실패했습니다.');
     await waitFor(() => expect(view.location()).toBe('/ai-insights/templates'));
     // push 면 뒤로 가기가 실패한 상세로 돌아와 다시 실패 → 다시 목록으로 push 하는 고리가 된다
-    expect(navType).toBe('REPLACE');
+    // location() 은 navigate 직후 바로 바뀌고 navType 은 렌더 뒤 effect 로 적혀 늦다(WD-1659) — 기다려 읽는다
+    await waitFor(() => expect(navType).toBe('REPLACE'));
   });
 
   it('목록 캐시가 따뜻한 채 단건 조회가 늦어도 무한 리렌더 없이 상세가 그려진다 (#633)', async () => {

@@ -194,7 +194,8 @@ describe('ReportTemplateDetailPage 편집 중 지워진 양식 (WD-1500)', () =>
     view.state.single = '404';
     await view.queryClient.invalidateQueries({ queryKey: ['proactive'] });
     await waitFor(() => expect(view.location()).toBe('/ai-insights/templates'));
-    expect(view.state.navType).toBe('REPLACE');
+    // location() 은 navigate 직후 바로 바뀌고 navType 은 렌더 뒤 effect 로 적혀 늦다(WD-1659) — 기다려 읽는다
+    await waitFor(() => expect(view.state.navType).toBe('REPLACE'));
   });
 
   it('깨끗한 폼에서 재조회 500 도 replace 로 목록에 간다(WD-661)', async () => {
@@ -203,7 +204,8 @@ describe('ReportTemplateDetailPage 편집 중 지워진 양식 (WD-1500)', () =>
     view.state.single = '500';
     await view.queryClient.invalidateQueries({ queryKey: ['proactive'] });
     await waitFor(() => expect(view.location()).toBe('/ai-insights/templates'));
-    expect(view.state.navType).toBe('REPLACE');
+    // location() 은 navigate 직후 바로 바뀌고 navType 은 렌더 뒤 effect 로 적혀 늦다(WD-1659) — 기다려 읽는다
+    await waitFor(() => expect(view.state.navType).toBe('REPLACE'));
   });
 
   it('저장 404 뒤 상세 단건을 다시 받지 않는다 — 확인 창은 한 번만 뜬다', async () => {
