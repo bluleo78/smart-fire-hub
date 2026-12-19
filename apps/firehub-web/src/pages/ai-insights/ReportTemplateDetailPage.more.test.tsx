@@ -1321,7 +1321,7 @@ describe('양식 JSON 편집기 — 섹션 추가 형태 검사 (WD-1638)', () =
   const SYNTAX_ERROR = blocked('JSON 형식이 올바르지 않습니다. 1번째 줄의 쉼표, 큰따옴표, 괄호를 확인하세요.');
   const SECTIONS_TWICE = blocked('1번째 줄에 "sections" 가 한 번 더 있습니다. sections 는 하나만 둘 수 있습니다.');
   const EXTRA_KEY = blocked('1번째 줄의 "extra" 는 저장되지 않는 키입니다. 최상위에는 sections 만 둘 수 있습니다.');
-  const SECTION_NOT_OBJECT = blocked('sections 에 객체가 아닌 항목이 있습니다.');
+  const SECTION_NOT_OBJECT = blocked('1번째 줄의 sections 항목은 객체({...})여야 합니다.');
 
   /** 툴바의 「섹션 추가: Text」 버튼 */
   const textButton = () => within(screen.getByText('섹션 추가:').parentElement as HTMLElement).getByRole('button', { name: 'Text' });
@@ -1358,5 +1358,35 @@ describe('양식 JSON 편집기 — 섹션 추가 형태 검사 (WD-1638)', () =
 
     await expectNoToast();
     expect(JSON.parse(docOf(editor)).sections).toEqual([expect.objectContaining({ key: 'new_text', type: 'text' })]);
+  });
+
+  // 긴 문서에서도 잘못된 항목을 찾을 수 있게 첫 비객체 항목의 줄을 알린다 — 예전엔 줄 번호가 없었다 (WD-1638 리뷰 후속)
+  it('sections 의 객체 아닌 항목은 그 항목이 있는 줄을 알린다 (WD-1638)', async () => {
+    const { user } = await openEditor(1647, '비객체 항목 줄 양식');
+    const editor = await openJsonTab(user);
+    const input = '{\n  "sections": [\n    {"key":"a","type":"text","label":"가"},\n    "[not]",\n    null\n  ]\n}';
+    replaceJson(editor, input);
+
+    await user.click(textButton());
+
+    await findToast(blocked('4번째 줄의 sections 항목은 객체({...})여야 합니다.'));
+    expect(docOf(editor)).toBe(input);
+  });
+
+  // 막힌 채 여러 번 눌러도 같은 안내가 쌓이지 않는다 — 고정 id 로 한 토스트를 바꿔 쓴다 (WD-1638 리뷰 후속)
+  it.each([
+    [1648, '형태 오류', '[]', ROOT_NOT_OBJECT],
+    [1649, '비객체 항목', '{"sections": [1]}', SECTION_NOT_OBJECT],
+  ])('%i %s 문서에서 섹션 추가를 두 번 눌러도 토스트는 하나다 (WD-1638)', async (id, label, input, message) => {
+    const { user } = await openEditor(id, `${label} 두 번 양식`);
+    const editor = await openJsonTab(user);
+    replaceJson(editor, input);
+
+    await user.click(textButton());
+    await findToast(message);
+    await user.click(textButton());
+    await findToast(message);
+
+    expect(document.querySelectorAll('[data-sonner-toast]')).toHaveLength(1);
   });
 });

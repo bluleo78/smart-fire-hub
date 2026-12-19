@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { findJsonErrorOffset, findTopLevelKeys, getJsonErrorLine, getTemplateJsonParseError } from './template-section-types';
+import { findJsonErrorOffset, findSectionsItemLine, findTopLevelKeys, getJsonErrorLine, getTemplateJsonParseError } from './template-section-types';
 
 describe('getTemplateJsonParseError', () => {
   it('JSON 구문 오류가 발생한 3번째 줄과 수정 안내를 반환한다', () => {
@@ -142,5 +142,32 @@ describe('getTemplateJsonParseError — 저장되지 않는 최상위 키 (WD-15
 
   it('findTopLevelKeys 는 최상위 키만 문서 순서로 돌려준다', () => {
     expect(findTopLevelKeys('{"a":{"b":1},"c":[{"d":"x,\\"e\\":"}]}').map((k) => k.key)).toEqual(['a', 'c']);
+  });
+});
+
+describe('findSectionsItemLine (WD-1638 리뷰 후속)', () => {
+  const doc = [
+    '{',
+    '  "sections": [',
+    '    {"key":"a","children":[{"key":"b"}, 1],"label":"[x, y]"},',
+    '    "문자열 , [ 항목",',
+    '',
+    '    null',
+    '  ]',
+    '}',
+  ].join('\n');
+
+  it('항목이 시작하는 줄을 돌려준다 — 중첩·문자열 안의 쉼표·괄호는 항목 경계로 보지 않는다', () => {
+    expect(findSectionsItemLine(doc, 0)).toBe(3);
+    expect(findSectionsItemLine(doc, 1)).toBe(4);
+    expect(findSectionsItemLine(doc, 2)).toBe(6);
+  });
+
+  it('범위 밖 index 는 sections 키의 줄로 돌아간다', () => {
+    expect(findSectionsItemLine(doc, 5)).toBe(2);
+  });
+
+  it('sections 키 앞의 다른 배열·CRLF 줄바꿈도 바르게 센다', () => {
+    expect(findSectionsItemLine('{"x":[1],\r\n"sections":[\r\n1]}', 0)).toBe(3);
   });
 });

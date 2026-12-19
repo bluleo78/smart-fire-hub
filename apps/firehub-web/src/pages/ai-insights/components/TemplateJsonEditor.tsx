@@ -11,6 +11,7 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { editorFocusRing } from '@/lib/codemirror-focus';
 import {
+  findSectionsItemLine,
   getTemplateJsonParseError,
   nextAvailableSectionKey,
   SECTION_TYPES,
@@ -27,6 +28,8 @@ interface TemplateJsonEditorProps {
 
 /** 인라인 오류 안내 요소 id — 편집 영역(.cm-content)의 aria-describedby 가 가리킨다(WD-1540). */
 const JSON_ERROR_ID = 'template-json-error-message';
+/** 「섹션 추가」 막힘 토스트의 고정 id — 여러 번 눌러도 한 장만 보이게 바꿔 쓴다(WD-1638 리뷰 후속) */
+const INSERT_SECTION_ERROR_TOAST_ID = 'template-insert-section-error';
 
 function jsonLinter() {
   return linter((view) => {
@@ -142,16 +145,21 @@ export function TemplateJsonEditor({ value, onChange, readonly = false, errorMes
     // 문서 형태 검사는 저장·탭 전환·편집기 아래 안내와 같은 getTemplateJsonParseError 하나로 한다(WD-1638) —
     // 예전엔 문법 오류를 빈 catch 로 삼키고, 배열 아닌 sections 를 [] 로 갈아끼워 지우고, 최상위 배열을 펼쳐 문서를 망가뜨렸다.
     // 막힌 이유(줄 번호 포함)를 토스트로 알리고 문서는 그대로 둔다.
+    // 토스트는 고정 id 로 한 장만 바꿔 쓴다 — 막힌 채 여러 번 눌러도 같은 안내가 쌓이지 않게(WD-1638 리뷰 후속).
     const parseError = getTemplateJsonParseError(doc);
     if (parseError) {
-      toast.error(`섹션을 추가할 수 없습니다. ${parseError.message} JSON 을 먼저 고쳐 주세요.`);
+      toast.error(`섹션을 추가할 수 없습니다. ${parseError.message} JSON 을 먼저 고쳐 주세요.`, { id: INSERT_SECTION_ERROR_TOAST_ID });
       return;
     }
     const root = JSON.parse(doc) as { sections?: unknown[] };
     const sections = root.sections ?? [];
-    // 객체가 아닌 항목(null·숫자 등)이 있으면 섹션 목록이 망가진 것이다 — 바꾸지 않고 알린다(WD-1638).
-    if (sections.some((s: unknown) => typeof s !== 'object' || s === null || Array.isArray(s))) {
-      toast.error('섹션을 추가할 수 없습니다. sections 에 객체가 아닌 항목이 있습니다. JSON 을 먼저 고쳐 주세요.');
+    // 객체가 아닌 항목(null·숫자 등)이 있으면 섹션 목록이 망가진 것이다 — 바꾸지 않고 첫 항목의 줄과 함께 알린다(WD-1638).
+    const badIndex = sections.findIndex((s: unknown) => typeof s !== 'object' || s === null || Array.isArray(s));
+    if (badIndex >= 0) {
+      const line = findSectionsItemLine(doc, badIndex);
+      toast.error(`섹션을 추가할 수 없습니다. ${line}번째 줄의 sections 항목은 객체({...})여야 합니다. JSON 을 먼저 고쳐 주세요.`, {
+        id: INSERT_SECTION_ERROR_TOAST_ID,
+      });
       return;
     }
 
