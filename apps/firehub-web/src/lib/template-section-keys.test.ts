@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { TemplateSection } from '@/api/proactive';
-import { validateSectionKeys, validateSectionLabelAndType } from '@/lib/template-section-types';
+import { validateSectionKeys, validateSectionLabelAndType, validateSectionShape } from '@/lib/template-section-types';
 
 /**
  * 섹션 Key 트리 전역 검증 회귀 테스트 (#361)
@@ -106,5 +106,23 @@ describe('validateSectionLabelAndType', () => {
   it('섹션이 객체가 아니면 예외 없이 막는다', () => {
     const sections = ['not-an-object'] as unknown as TemplateSection[];
     expect(validateSectionLabelAndType(sections)).toContain('섹션 형식이 올바르지 않습니다');
+  });
+
+  it('객체가 아닌 섹션에는 순번·조상 경로를 알려준다', () => {
+    const sections = [
+      { key: 'grp', type: 'group', label: '그룹', children: ['not-object'] },
+    ] as unknown as TemplateSection[];
+    const error = validateSectionShape(sections);
+    expect(error).toContain('순번 1');
+    expect(error).toContain('그룹 하위');
+  });
+
+  it('children 이 배열이 아니면 막는다', () => {
+    const sections = [
+      { key: 'grp', type: 'group', label: '그룹', children: { key: 'x' } },
+    ] as unknown as TemplateSection[];
+    const error = validateSectionLabelAndType(sections);
+    expect(error).toContain('하위 섹션(children)은 목록이어야 합니다');
+    expect(error).toContain('grp');
   });
 });

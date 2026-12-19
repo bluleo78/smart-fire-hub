@@ -86,5 +86,38 @@ test.describe('리포트 양식 저장 — 섹션 라벨·타입 검증 (WD-1625
 
     const captured = await saveCapture.waitForRequest();
     expect(captured.payload).toBeTruthy();
+    // payload.sections 가 type 이 없는 두 섹션 그대로인지 단언한다
+    expect((captured.payload as { sections: unknown[] }).sections).toEqual([
+      { key: 'a', label: '요약' },
+      { key: 'b', label: '상세' },
+    ]);
+  });
+
+  test('알 수 없는 타입 JSON 탭에서 빌더 탭 클릭 → 토스트 + JSON 탭 유지', { tag: ['@flow'] }, async ({ authenticatedPage: page }) => {
+    const template = createTemplate({
+      id: 102,
+      name: '알 수 없는 타입 템플릿',
+      builtin: false,
+      sections: [createTemplateSection({ key: 'summary', type: 'text', label: '요약' })],
+    });
+    await mockApi(page, 'GET', '/api/v1/proactive/templates/102', template);
+    await mockApi(page, 'GET', '/api/v1/proactive/templates', [template]);
+    await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
+
+    await page.goto('/ai-insights/templates/102');
+    await expect(page.getByRole('heading', { name: '알 수 없는 타입 템플릿' })).toBeVisible({ timeout: 10000 });
+    await page.getByRole('button', { name: '편집' }).click();
+    await page.getByRole('tab', { name: 'JSON' }).click();
+    const editor = page.getByRole('textbox', { name: '양식 JSON 편집' });
+    await editor.click();
+    await editor.press('ControlOrMeta+a');
+    await page.keyboard.insertText(
+      '{\n  "sections": [\n    { "key": "a", "type": "bogus", "label": "요약" }\n  ]\n}',
+    );
+
+    await page.getByRole('tab', { name: '빌더' }).click();
+
+    await expect(page.locator('[data-sonner-toast]')).toHaveText(/알 수 없는 타입/);
+    await expect(page.getByRole('tab', { name: 'JSON' })).toHaveAttribute('aria-selected', 'true');
   });
 });

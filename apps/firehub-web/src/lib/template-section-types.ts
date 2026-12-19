@@ -435,28 +435,60 @@ export function validateSectionKeys(sections: TemplateSection[]): string | null 
 }
 
 /**
+ * 섹션 객체 형태·타입 검증 — 트리 전역으로 순회하며 객체가 아닌 섹션·하위 섹션이 배열이 아닌 섹션·
+ * 알 수 없는 타입인 첫 섹션을 막는다. 빌더 탭 전환 시 쓰는 형태 검증(빈 라벨은 막지 않는다).
+ * @param sections 검증할 섹션 트리
+ * @returns 문제 있으면 "섹션 \"...\"..." 메시지, 없으면 null
+ */
+export function validateSectionShape(sections: unknown[]): string | null {
+  let error: string | null = null;
+
+  function walk(items: unknown[], trail: string[]): void {
+    for (let i = 0; i < items.length; i++) {
+      if (error) return;
+      const item = items[i];
+      const where = trail.length > 0 ? ` (${trail.join(' > ')} 하위)` : '';
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        error = `섹션 형식이 올바르지 않습니다 (순번 ${i + 1}${where ? `, ${trail.join(' > ')} 하위` : ''}).`;
+        return;
+      }
+      const section = item as TemplateSection;
+      if (section.children !== undefined && section.children !== null && !Array.isArray(section.children)) {
+        error = `섹션 "${section.key}"의 하위 섹션(children)은 목록이어야 합니다.`;
+        return;
+      }
+      if (section.type !== undefined && section.type !== null && !getSectionTypeDef(section.type)) {
+        error = `섹션 "${section.key}"${where}의 타입 "${section.type}"은(는) 알 수 없는 타입입니다.`;
+        return;
+      }
+      if (Array.isArray(section.children) && section.children.length > 0) {
+        walk(section.children, [...trail, section.label?.trim() || section.key]);
+      }
+    }
+  }
+
+  walk(sections, []);
+  return error;
+}
+
+/**
  * 섹션 라벨·타입 검증 — 트리 전역으로 순회하며 라벨이 비었거나 알 수 없는 타입인 첫 섹션을 막는다.
- * 조용히 저장되면 안 되므로 저장 전·빌더 탭 전환 전 공통 한 곳에서 검사한다 (WD-1625).
+ * 조용히 저장되면 안 되므로 저장 전 공통 한 곳에서 검사한다 (WD-1625).
  * @param sections 검증할 섹션 트리
  * @returns 문제 있으면 "섹션 \"...\"의 라벨이 비었습니다" / "알 수 없는 타입" 메시지, 없으면 null
  */
 export function validateSectionLabelAndType(sections: TemplateSection[]): string | null {
+  const shapeError = validateSectionShape(sections);
+  if (shapeError) return shapeError;
+
   let error: string | null = null;
 
   function walk(items: TemplateSection[], trail: string[]): void {
     for (const item of items) {
       if (error) return;
-      if (!item || typeof item !== 'object') {
-        error = '섹션 형식이 올바르지 않습니다.';
-        return;
-      }
       const where = trail.length > 0 ? ` (${trail.join(' > ')} 하위)` : '';
       if (typeof item.label !== 'string' || !item.label.trim()) {
         error = `섹션 "${item.key}"${where}의 이름(label)이 비어 있습니다.`;
-        return;
-      }
-      if (item.type !== undefined && item.type !== null && !getSectionTypeDef(item.type)) {
-        error = `섹션 "${item.key}"${where}의 타입 "${item.type}"은(는) 알 수 없는 타입입니다.`;
         return;
       }
       if (item.children && item.children.length > 0) {

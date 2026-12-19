@@ -54,6 +54,7 @@ import {
   serializeTemplateStructure,
   validateSectionKeys,
   validateSectionLabelAndType,
+  validateSectionShape,
 } from '@/lib/template-section-types';
 import { type ReportTemplateFormValues, reportTemplateSchema } from '@/lib/validations/report-template';
 
@@ -493,7 +494,8 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
           toast.error(keyError, { id: TAB_SWITCH_ERROR_TOAST_ID });
           return;
         }
-        const labelTypeError = validateSectionLabelAndType(parsed);
+        // 전환 단계에서는 빈 라벨은 막지 않는다 — 저장 때만 막는다(WD-1625)
+        const labelTypeError = validateSectionShape(parsed);
         if (labelTypeError) {
           toast.error(labelTypeError, { id: TAB_SWITCH_ERROR_TOAST_ID });
           return;
