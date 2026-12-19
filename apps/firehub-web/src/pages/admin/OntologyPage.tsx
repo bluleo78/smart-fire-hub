@@ -1422,7 +1422,7 @@ export default function OntologyPage() {
                 data-testid="active-type-filter-chip"
               >
                 <span className="min-w-0 truncate">
-                  {activeTypes.size <= 2 ? [...activeTypes].join(', ') : `${activeTypes.size}개 타입`} 만 보는 중
+                  {activeTypes.size <= 2 ? [...activeTypes].join(', ') : `${activeTypes.size}개 타입`}만 보는 중
                 </span>
                 <Button
                   variant="ghost"
