@@ -344,8 +344,13 @@ export default function OntologyPage() {
   const { view } = useParams<{ view?: string }>();
   const navigate = useNavigate();
   const tab = view === 'model' ? 'schema' : 'instance';
+  // 편집 진입점(새 온톨로지·관리·수정 모드)은 역할 이름이 아니라 서버와 같은 ontology:write 권한으로 연다 (WD-128).
+  // 폴링 정지 조건에도 쓰므로 폴링 옵션보다 먼저 읽는다 — 수정 모드 중 쓰기 권한을 잃으면 편집기가 닫히니 폴링도 다시 돌아야 한다
+  // (WD-1605 리뷰 후속). 토글(modelEditMode)은 그대로 둔다 — 권한 조회가 잠깐 비는 경우 초안을 지키려는 것이다(아래 canEdit 주석).
+  const canWriteOntology = useCanWriteOntology();
   const ontologySyncOptions: OntologySyncOptions = {
-    refetchInterval: tab === 'schema' && modelEditMode ? false : ONTOLOGY_POLL_MS,
+    // 편집기 표시 조건(showEditor)과 같게 — archived 는 그때 토글을 꺼서 맞춘다(아래 canEdit).
+    refetchInterval: tab === 'schema' && modelEditMode && canWriteOntology ? false : ONTOLOGY_POLL_MS,
     refetchOnMount: 'always',
   };
   // 온톨로지 목록 — schema/graph 훅보다 먼저 선언해야 그 파생값을 바로 아래에서 쓸 수 있다.
@@ -453,9 +458,6 @@ export default function OntologyPage() {
   // pane이 숨겨지거나 다른 내용을 보여주는 중일 수 있어 캔버스/아웃라인 요청이 기댈 수 없다 —
   // canvasDeleteEntityId와 대칭인 controlled open 인스턴스를 별도로 둔다.
   const [canvasDeleteRelationId, setCanvasDeleteRelationId] = useState<number | null>(null);
-  // 편집 진입점(새 온톨로지·관리·수정 모드)은 역할 이름이 아니라 서버와 같은 ontology:write 권한으로 연다 (WD-128).
-  const canWriteOntology = useCanWriteOntology();
-
   // (#484) 지식 모델 3-pane 인스펙터(아웃라인 도메인명 + 타입/관계 인스펙터의 자동저장 필드)에
   // useUnsavedChangesGuard를 연결한다. 파이프라인 에디터 등 이슈 #86에서 도입된 다른 5개 편집기와
   // 동일한 패턴(SettingsPage의 useDirtyAggregator 재사용) — 필드별 draft!==committed(디바운스

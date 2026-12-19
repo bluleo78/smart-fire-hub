@@ -385,6 +385,38 @@ describe('온톨로지 — 다른 세션 변경 반영(WD-1601)', () => {
     expect(record.schemaIds?.length ?? 0).toBeGreaterThan(schema);
   });
 
+  it('수정 모드 중 쓰기 권한을 잃으면 편집기가 닫히므로 토글이 켜진 채여도 폴링이 다시 돈다(WD-1605 리뷰 후속)', async () => {
+    const record: OntologyRecord = {};
+    let canWrite = true;
+    const { user, queryClient } = renderOntology('model', {
+      handlers: ontologyHandlers({ record }),
+      admin: false,
+      // 권한 응답을 시험 중에 바꾼다 — 다른 세션에서 역할이 바뀐 것과 같다
+      permissionsHandler: http.get('/api/v1/auth/me/permissions', () =>
+        HttpResponse.json(canWrite ? ['dataset:read', 'ontology:write'] : ['dataset:read']),
+      ),
+    });
+    await expectNodeCount('schema-graph', 6);
+    await user.click(await screen.findByRole('button', { name: '수정 모드' }));
+    const counts = () => [record.listCalls ?? 0, record.schemaIds?.length ?? 0];
+
+    // 대조: 쓰기 권한이 있는 동안 수정 모드면 폴링이 멈춘다
+    let [list, schema] = counts();
+    await advance(120_000);
+    expect(counts()).toEqual([list, schema]);
+
+    // 쓰기 권한을 잃는다 — 편집기 진입점(토글)이 사라진다
+    canWrite = false;
+    await act(() => queryClient.invalidateQueries({ queryKey: ['auth', 'me', 'permissions'] }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: '수정 모드' })).not.toBeInTheDocument());
+
+    // 편집기가 닫혔으니 폴링이 다시 돈다
+    [list, schema] = counts();
+    await advance(60_000);
+    await vi.waitFor(() => expect(counts()[0]).toBeGreaterThan(list));
+    expect(counts()[1]).toBeGreaterThan(schema);
+  });
+
   it('수정 모드를 켠 채 온톨로지가 archived 가 되면 토글이 꺼지고 폴링이 다시 돈다(WD-1605)', async () => {
     const record: OntologyRecord = {};
     let archived = false;
