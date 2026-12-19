@@ -59,8 +59,34 @@ abstract class ReviewItemRepositoryContractTest extends IntegrationTestBase {
             dsl.deleteFrom(table(name("graph_review_item")))
                 .where(field(name("dedupe_key"), String.class).like("Test%"))
                 .execute());
+    // 데이터셋 이름 시험이 만든 데이터셋(created_by FK 가 사용자 삭제를 막는다)을 사용자보다 먼저 지운다.
+    TenantRlsTestSupport.runInTenantTransaction(
+        tx,
+        DEFAULT_TEST_TENANT_ID,
+        () ->
+            dsl.deleteFrom(table(name("dataset")))
+                .where(field(name("name"), String.class).like("TestDs%"))
+                .execute());
     // "user" 는 테넌트 경계 위의 전역 테이블(RLS 없음)이라 컨텍스트 없이 지울 수 있다.
     dsl.execute("DELETE FROM \"user\" WHERE username LIKE 'testdecider%'");
+  }
+
+  /**
+   * 이름이 {@code name} 인 데이터셋 메타 행(물리 테이블 없음)을 넣고 id 를 돌려준다 — datasetName 조인 시험용 픽스처 seam. 가시성 필터는 보안
+   * 등급이 있는 행을 요구하므로 기본 등급 트리거가 채우도록 두고, 조회는 UNRESTRICTED 로 한다.
+   */
+  protected long insertDataset(String name, long createdBy) {
+    return TenantRlsTestSupport.runInTenantTransaction(
+        tx,
+        DEFAULT_TEST_TENANT_ID,
+        () ->
+            dsl.fetchOne(
+                    "INSERT INTO dataset(name, table_name, storage_type, origin_type, created_by)"
+                        + " VALUES (?, ?, 'TABLE', 'SOURCE', ?) RETURNING id",
+                    name,
+                    "testds_" + System.nanoTime(),
+                    createdBy)
+                .get(0, Long.class));
   }
 
   /**
@@ -163,6 +189,40 @@ abstract class ReviewItemRepositoryContractTest extends IntegrationTestBase {
                 .stream()
                 .anyMatch(r -> "TestKey|피해액".equals(dedupeKeyOf(r))))
         .isFalse();
+  }
+
+  /** WD-1643: 목록·단건 조회가 출처 데이터셋 이름을 싣는다. 데이터셋이 없는(dataset_id null) 항목은 null. */
+  @Test
+  void findByStatus_andFindById_returnDatasetName() {
+    long userId = insertDecider();
+    String dsName = "TestDs소방서" + System.nanoTime();
+    long datasetId = insertDataset(dsName, userId);
+    repository()
+        .upsertPending(
+            "test_dataset_name_marker", "TestDsName|with", datasetId, "similarity", 0.5, "r", "{}");
+    repository()
+        .upsertPending(
+            "test_dataset_name_marker", "TestDsName|without", null, "similarity", 0.5, "r", "{}");
+
+    var rows =
+        repository()
+            .findByStatus(
+                "pending", "test_dataset_name_marker", null, null, DatasetVisibility.UNRESTRICTED);
+    var withDs =
+        rows.stream()
+            .filter(r -> "TestDsName|with".equals(dedupeKeyOf(r)))
+            .findFirst()
+            .orElseThrow();
+    var withoutDs =
+        rows.stream()
+            .filter(r -> "TestDsName|without".equals(dedupeKeyOf(r)))
+            .findFirst()
+            .orElseThrow();
+
+    assertThat(withDs.datasetName()).isEqualTo(dsName);
+    assertThat(repository().findById(withDs.id()).orElseThrow().datasetName()).isEqualTo(dsName);
+    assertThat(withoutDs.datasetName()).isNull();
+    assertThat(repository().findById(withoutDs.id()).orElseThrow().datasetName()).isNull();
   }
 
   @Test

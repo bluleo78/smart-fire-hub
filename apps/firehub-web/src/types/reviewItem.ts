@@ -16,6 +16,8 @@ export interface PropertyPayload {
   propertyName: string;
   dataType: 'text' | 'number' | 'date';
   rawText: string;
+  /** 추출된 그대로의 엔티티 이름(원래 표기) — 옛 항목에는 없다(entityKey 의 정규화 이름으로 대체 표시). */
+  entityName?: string;
   sourceChunkIds?: number[];
 }
 
@@ -50,6 +52,8 @@ export interface ReviewItemResponse {
   itemType: ReviewItemType;
   status: ReviewItemStatus;
   datasetId: number | null;
+  /** 출처 데이터셋 이름 — 데이터셋이 없거나 삭제돼 조회되지 않으면 null. */
+  datasetName: string | null;
   signalType: string | null;
   signalScore: number | null;
   reason: string | null;

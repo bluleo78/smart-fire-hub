@@ -52,6 +52,8 @@ public class JooqReviewItemRepository implements ReviewItemRepository {
   private static final Table<?> DATASET_TABLE = table(name("dataset"));
 
   private static final Field<Long> DATASET_ROW_ID = field(name("dataset", "id"), Long.class);
+  private static final Field<String> DATASET_NAME_COL =
+      field(name("dataset", "name"), String.class);
   private static final Field<Long> ID = field(name("graph_review_item", "id"), Long.class);
   private static final Field<String> ITEM_TYPE =
       field(name("graph_review_item", "item_type"), String.class);
@@ -75,6 +77,15 @@ public class JooqReviewItemRepository implements ReviewItemRepository {
       field(name("graph_review_item", "decided_at"), LocalDateTime.class);
   private static final Field<LocalDateTime> CREATED_AT =
       field(name("graph_review_item", "created_at"), LocalDateTime.class);
+
+  /**
+   * 출처 데이터셋 이름 — 목록·단건 조회가 상관 하위 질의로 함께 읽는다(JOIN 이 아니라 하위 질의라 FROM·가시성 조건·정렬이 그대로이고 데이터셋이 없는 레거시
+   * 항목(dataset_id null)도 행이 줄지 않는다). 별칭 필드로 {@link #toRecord} 가 읽는다.
+   */
+  private static final Field<String> DATASET_NAME =
+      DSL.field(select(DATASET_NAME_COL).from(DATASET_TABLE).where(DATASET_ROW_ID.eq(DATASET_ID)))
+          .as("dataset_name");
+
   // V101 에서 uq_graph_review_item 이 (tenant_id, item_type, dedupe_key) 로 접혔고, V134 에서
   // (tenant_id, item_type, dataset_id, dedupe_key) NULLS NOT DISTINCT 로 데이터셋 단위가 됐다.
   // ON CONFLICT 추론 대상을 새 인덱스와 맞추지 않으면 dedupe 가 런타임 오류로 터진다.
@@ -152,7 +163,8 @@ public class JooqReviewItemRepository implements ReviewItemRepository {
                 PAYLOAD,
                 DECIDED_BY,
                 DECIDED_AT,
-                CREATED_AT)
+                CREATED_AT,
+                DATASET_NAME)
             .from(T)
             .where(where)
             .orderBy(CREATED_AT, ID);
@@ -175,7 +187,8 @@ public class JooqReviewItemRepository implements ReviewItemRepository {
             PAYLOAD,
             DECIDED_BY,
             DECIDED_AT,
-            CREATED_AT)
+            CREATED_AT,
+            DATASET_NAME)
         .from(T)
         .where(ID.eq(id))
         .fetchOptional(this::toRecord);
@@ -216,6 +229,7 @@ public class JooqReviewItemRepository implements ReviewItemRepository {
         payload == null ? null : payload.data(),
         r.get(DECIDED_BY),
         r.get(DECIDED_AT),
-        r.get(CREATED_AT));
+        r.get(CREATED_AT),
+        r.get(DATASET_NAME));
   }
 }

@@ -52,6 +52,19 @@ describe('review-api', () => {
     await api.recordPropertyReview(7, 3, 'PERSON:홍길동', 'PERSON', '생년월일', 'date', '1990년 5월');
     expect(scope.isDone()).toBe(true);
   });
+
+  it('recordPropertyReview 는 entityName 을 POST body 에 담아 보낸다 (WD-1643)', async () => {
+    const scope = nock('http://api.test')
+      .post('/graphrag/review-items/property/pending', {
+        datasetId: 7, chunkId: 3, entityKey: 'PERSON:홍길동', entityType: 'PERSON',
+        propertyName: '생년월일', dataType: 'date', rawText: '1990년 5월', entityName: 'Fire Station A',
+      })
+      .reply(200);
+    const client = axios.create({ baseURL: 'http://api.test' });
+    const api = createReviewApi(client);
+    await api.recordPropertyReview(7, 3, 'PERSON:홍길동', 'PERSON', '생년월일', 'date', '1990년 5월', 'Fire Station A');
+    expect(scope.isDone()).toBe(true);
+  });
 });
 
 // 검수 인박스 소비측(목록·근거·승인·거부) — 기존에는 firehub-web 전용이라 계약 테스트가 없었다.

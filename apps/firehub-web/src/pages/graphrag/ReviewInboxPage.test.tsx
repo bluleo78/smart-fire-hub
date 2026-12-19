@@ -811,14 +811,14 @@ describe('표 반복 컨트롤의 접근성 배선 (#338·#340·#342)', () => {
       // 리뷰 후속: 엔티티만 다르고 종류·속성·원문이 같은 행 — 엔티티 키로 구분돼야 한다
       createPropertyReviewItem({ id: 104, payload: { entityKey: 'Person:이영희', entityType: 'Person', propertyName: 'age', dataType: 'text', rawText: '스물다섯살', sourceChunkIds: [7] } }),
     ] }).handler]);
-    expect(await screen.findByRole('textbox', { name: 'Person.age (홍길동) — 원문 “스물다섯살” — 정정값: 정정 텍스트' })).toBeInTheDocument();
-    expect(screen.getByRole('textbox', { name: 'Person.age (김철수) — 원문 “서른살” — 정정값: 정정 텍스트' })).toBeInTheDocument();
-    expect(screen.getByRole('textbox', { name: 'Person.age (이영희) — 원문 “스물다섯살” — 정정값: 정정 텍스트' })).toBeInTheDocument();
+    expect(await screen.findByRole('textbox', { name: 'Person.age (홍길동) — 원문 “스물다섯살” · 데이터셋: 소방서 현황 2025 — 정정값: 정정 텍스트' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Person.age (김철수) — 원문 “서른살” · 데이터셋: 소방서 현황 2025 — 정정값: 정정 텍스트' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Person.age (이영희) — 원문 “스물다섯살” · 데이터셋: 소방서 현황 2025 — 정정값: 정정 텍스트' })).toBeInTheDocument();
     // 숫자 속성도 보이는 안내 문구가 이름에 그대로 들어간다(id 103 — 팩토리 기본값 Incident.피해액·number·“수천만원대”)
-    expect(screen.getByRole('textbox', { name: 'Incident.피해액 (창고 화재) — 원문 “수천만원대” — 정정값: 정정 숫자(예: 30000000)' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Incident.피해액 (창고 화재) — 원문 “수천만원대” · 데이터셋: 소방서 현황 2025 — 정정값: 정정 숫자(예: 30000000)' })).toBeInTheDocument();
     // 같은 원문의 두 행은 거부 버튼 이름도 서로 다르다(행 버튼도 같은 대상 규칙)
-    expect(screen.getByRole('button', { name: 'Person.age (홍길동) — 원문 “스물다섯살” — 거부' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Person.age (이영희) — 원문 “스물다섯살” — 거부' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Person.age (홍길동) — 원문 “스물다섯살” · 데이터셋: 소방서 현황 2025 — 거부' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Person.age (이영희) — 원문 “스물다섯살” · 데이터셋: 소방서 현황 2025 — 거부' })).toBeInTheDocument();
     // 엔티티 이름은 화면에도 보이고, 내부 타입 id(「3:」)는 드러나지 않는다
     expect(screen.getByText('(이영희)')).toBeInTheDocument();
     expect(screen.getByText('(창고 화재)')).toBeInTheDocument();
@@ -827,7 +827,7 @@ describe('표 반복 컨트롤의 접근성 배선 (#338·#340·#342)', () => {
 
   it('속성 정정값 오류가 aria-describedby 로 입력에 연결되어 사유가 낭독된다', async () => {
     const view = renderInbox([simpleList({ items: [createDatePropertyReviewItem()] }).handler]);
-    const input = await screen.findByLabelText('Incident.occurredAt (창고 화재) — 원문 “작년 겨울쯤” — 정정값: YYYY-MM-DD');
+    const input = await screen.findByLabelText('Incident.occurredAt (창고 화재) — 원문 “작년 겨울쯤” · 데이터셋: 소방서 현황 2025 — 정정값: YYYY-MM-DD');
 
     // 정상 입력 상태에서는 오류 연결이 없어야 한다
     await fill(view.user, input, '2026-01-02');
@@ -843,6 +843,79 @@ describe('표 반복 컨트롤의 접근성 배선 (#338·#340·#342)', () => {
     expect(reason).toHaveTextContent('존재하지 않는 날짜입니다.');
     // 입력 도중 등장하는 오류라 role=alert 로 즉시 고지되어야 한다
     expect(reason).toHaveAttribute('role', 'alert');
+  });
+});
+
+/**
+ * 엔티티 원래 표기·데이터셋 이름 (WD-1643) — 같은 이름의 엔티티·같은 속성이 데이터셋만 다른 행이어도
+ * 화면·접근 이름으로 구분되고, 속성 행은 추출된 그대로의 이름(entityName)을 보인다.
+ */
+describe('엔티티 원래 표기와 데이터셋 이름 (WD-1643)', () => {
+  const propPayload = (extra: Record<string, unknown> = {}) => ({
+    entityKey: '3:fire station a', entityType: 'Facility', propertyName: 'capacity', dataType: 'text', rawText: '대형', sourceChunkIds: [7], ...extra,
+  });
+
+  it('속성 행은 entityName(원래 표기)을 보이고 접근 이름 끝에 데이터셋을 붙인다', async () => {
+    renderInbox([simpleList({ items: [createPropertyReviewItem({ payload: propPayload({ entityName: 'Fire Station A' }) })] }).handler]);
+    expect(await screen.findByText('(Fire Station A)')).toBeInTheDocument();
+    expect(screen.queryByText('(fire station a)')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Facility.capacity (Fire Station A) — 원문 “대형” · 데이터셋: 소방서 현황 2025 — 정정 적용' })).toBeInTheDocument();
+  });
+
+  it('entityName 이 없는 옛 항목은 entityKey 의 정규화 이름으로 대체한다', async () => {
+    renderInbox([simpleList({ items: [createPropertyReviewItem({ payload: propPayload() })] }).handler]);
+    expect(await screen.findByText('(fire station a)')).toBeInTheDocument();
+  });
+
+  it('네 종류 행 모두 내용 칸에 「데이터셋: 이름」이 보인다', async () => {
+    renderInbox([simpleList({ items: [
+      createSynonymReviewItem(), createPropertyReviewItem(), createEntityReviewItem(), createRelationReviewItem(),
+    ] }).handler]);
+    await screen.findByText('전기적 요인');
+    expect(screen.getAllByText('데이터셋: 소방서 현황 2025')).toHaveLength(4);
+  });
+
+  it('데이터셋만 다른 같은 속성 행 2개는 정정 적용·거부·근거 토글·정정값 입력칸 이름이 모두 다르다', async () => {
+    renderInbox([simpleList({ items: [
+      createPropertyReviewItem({ id: 201, datasetId: 1, datasetName: '소방서 현황 2025', payload: propPayload({ entityName: 'Fire Station A' }) }),
+      createPropertyReviewItem({ id: 202, datasetId: 2, datasetName: '소방서 현황 2024', payload: propPayload({ entityName: 'Fire Station A' }) }),
+    ] }).handler]);
+    await screen.findAllByText('(Fire Station A)');
+    const names = (role: 'button' | 'textbox', re: RegExp) => screen.getAllByRole(role, { name: re }).map((e) => e.getAttribute('aria-label'));
+    for (const [role, re] of [['button', /정정 적용$/], ['button', /거부$/], ['button', /원문 근거 보기$/], ['textbox', /정정값/]] as const) {
+      const list = names(role, re);
+      expect(list).toHaveLength(2);
+      expect(new Set(list).size).toBe(2);
+    }
+  });
+
+  it('동의어 행 2개도 데이터셋만 다르면 거부 버튼 이름이 다르다', async () => {
+    renderInbox([simpleList({ items: [
+      createSynonymReviewItem({ id: 301, datasetId: 1, datasetName: '소방서 현황 2025' }),
+      createSynonymReviewItem({ id: 302, datasetId: 2, datasetName: '소방서 현황 2024' }),
+    ] }).handler]);
+    await screen.findAllByText('전기적 요인');
+    const list = screen.getAllByRole('button', { name: /거부$/ }).map((e) => e.getAttribute('aria-label'));
+    expect(new Set(list).size).toBe(2);
+  });
+
+  it('datasetId 가 null 이면 데이터셋 줄도 접근 이름 접미사도 없다', async () => {
+    renderInbox([simpleList({ items: [createPropertyReviewItem({ datasetId: null, datasetName: null })] }).handler]);
+    await screen.findByText('(창고 화재)');
+    expect(screen.queryByText(/데이터셋/)).toBeNull();
+    for (const b of screen.getAllByRole('button')) expect(b.getAttribute('aria-label') ?? '').not.toContain('데이터셋');
+  });
+
+  it('이름이 없는 데이터셋(datasetId 7, datasetName null)은 「데이터셋 #7」로 보인다', async () => {
+    renderInbox([simpleList({ items: [createSynonymReviewItem({ datasetId: 7, datasetName: null })] }).handler]);
+    expect(await screen.findByText('데이터셋 #7')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /· 데이터셋 #7 — 거부$/ })).toBeInTheDocument();
+  });
+
+  it('거부 다이얼로그 대상 요약에 데이터셋 이름이 들어간다', async () => {
+    const view = renderInbox([simpleList({ items: [createSynonymReviewItem()] }).handler]);
+    await view.user.click(await screen.findByRole('button', { name: /거부$/ }));
+    expect(await screen.findByTestId('review-decide-confirm')).toHaveTextContent('데이터셋: 소방서 현황 2025');
   });
 });
 

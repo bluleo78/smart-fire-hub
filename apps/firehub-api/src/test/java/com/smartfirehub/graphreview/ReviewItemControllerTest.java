@@ -55,6 +55,7 @@ class ReviewItemControllerTest extends WebMvcSliceTestBase {
         "property_normalization",
         status,
         12L,
+        null,
         "normalization_failure",
         null,
         "reason",
@@ -210,6 +211,39 @@ class ReviewItemControllerTest extends WebMvcSliceTestBase {
         .andExpect(jsonPath("$[0].status").value("pending"));
 
     verify(service).list(null, null, 1, 20);
+  }
+
+  // ── WD-1643: 속성 검수 등록 body 의 entityName(선택)을 서비스로 전달한다.
+  @Test
+  void recordProperty_passesEntityNameToService() throws Exception {
+    mockMvc
+        .perform(
+            post("/api/v1/graphrag/review-items/property/pending")
+                .contentType("application/json")
+                .content(
+                    "{\"datasetId\":12,\"chunkId\":5,\"entityKey\":\"3:화재\",\"entityType\":\"Fire\","
+                        + "\"propertyName\":\"피해액\",\"dataType\":\"NUMBER\",\"rawText\":\"약 3천만\","
+                        + "\"entityName\":\"Fire Station A\"}")
+                .header("Authorization", "Bearer valid-token"))
+        .andExpect(status().isOk());
+
+    verify(service)
+        .recordPendingProperty(12L, 5L, "3:화재", "Fire", "피해액", "NUMBER", "약 3천만", "Fire Station A");
+  }
+
+  @Test
+  void recordProperty_withoutEntityName_passesNull() throws Exception {
+    mockMvc
+        .perform(
+            post("/api/v1/graphrag/review-items/property/pending")
+                .contentType("application/json")
+                .content(
+                    "{\"datasetId\":12,\"chunkId\":5,\"entityKey\":\"3:화재\",\"entityType\":\"Fire\","
+                        + "\"propertyName\":\"피해액\",\"dataType\":\"NUMBER\",\"rawText\":\"약 3천만\"}")
+                .header("Authorization", "Bearer valid-token"))
+        .andExpect(status().isOk());
+
+    verify(service).recordPendingProperty(12L, 5L, "3:화재", "Fire", "피해액", "NUMBER", "약 3천만", null);
   }
 
   @Test

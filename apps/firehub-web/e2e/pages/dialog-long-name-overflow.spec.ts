@@ -150,7 +150,7 @@ test.describe('일반 대화상자·알림 상세 긴 이름 넘침 (WD-648)', {
 
     const dialog = page.getByTestId('review-decide-confirm');
     await expect(dialog).toBeVisible();
-    const summary = dialog.getByText(`대상: “${LONG_ENTITY_NAME}” (Cause)`, { exact: true });
+    const summary = dialog.getByText(`대상: “${LONG_ENTITY_NAME}” (Cause) · 데이터셋: 소방서 현황 2025`, { exact: true });
     await expect(summary).toBeVisible();
     await expectWrapped(summary);
     await expectWithin(summary, dialog);

@@ -2,6 +2,7 @@ package com.smartfirehub.graphreview.service;
 
 import com.smartfirehub.document.repository.DocumentChunkRepository;
 import com.smartfirehub.global.exception.CodedApiException;
+import com.smartfirehub.global.validation.TextRules;
 import com.smartfirehub.graphreview.dto.EntityRelationRef;
 import com.smartfirehub.graphreview.dto.EvidenceChunk;
 import com.smartfirehub.graphreview.dto.ReviewItemRecord;
@@ -112,7 +113,11 @@ public class ReviewItemService {
         .orElse("none");
   }
 
-  /** 속성 정규화 실패 등록 — entityKey는 canonical 재매핑 후 최종 key(정정 write 대상). */
+  /**
+   * 속성 정규화 실패 등록 — entityKey는 canonical 재매핑 후 최종 key(정정 write 대상). entityName 은 검수 화면 표시용으로 payload
+   * 에만 저장한다(null·공백이면 키 자체를 넣지 않아 구버전 payload 와 같은 모양을 유지). dedupe 키는 entityKey 기준 그대로라 이름이 달라도 같은
+   * 항목이다.
+   */
   @SneakyThrows
   public void recordPendingProperty(
       Long datasetId,
@@ -121,7 +126,8 @@ public class ReviewItemService {
       String entityType,
       String propertyName,
       String dataType,
-      String rawText) {
+      String rawText,
+      String entityName) {
     requireSource(datasetId, chunkId == null ? List.of() : List.of(chunkId));
     ObjectNode payload = objectMapper.createObjectNode();
     payload.put("entityKey", entityKey);
@@ -129,6 +135,7 @@ public class ReviewItemService {
     payload.put("propertyName", propertyName);
     payload.put("dataType", dataType);
     payload.put("rawText", rawText);
+    if (TextRules.hasText(entityName)) payload.put("entityName", entityName);
     if (chunkId != null) payload.putArray("sourceChunkIds").add(chunkId);
     String dedupe = entityKey + "|" + propertyName;
     String reason = "'" + rawText + "' 값을 " + dataType + " 타입으로 정규화하지 못했습니다.";
@@ -475,6 +482,7 @@ public class ReviewItemService {
         r.itemType(),
         r.status(),
         r.datasetId(),
+        r.datasetName(),
         r.signalType(),
         r.signalScore(),
         r.reason(),

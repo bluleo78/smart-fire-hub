@@ -71,7 +71,7 @@ class JsonNodeDtoFieldTest {
     JsonNode node = mapper.readTree("{\"a\":[1,2]}");
     ReviewItemResponse res =
         new ReviewItemResponse(
-            1L, "ENTITY", "pending", 2L, null, null, null, node, null, null, null);
+            1L, "ENTITY", "pending", 2L, null, null, null, null, node, null, null, null);
     assertThat(mapper.writeValueAsString(res)).contains("\"payload\":{\"a\":[1,2]}");
   }
 }

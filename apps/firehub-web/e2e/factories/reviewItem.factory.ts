@@ -1,8 +1,16 @@
 import type { EvidenceChunk, ReviewItemResponse } from '../../src/types/reviewItem';
 
+/**
+ * 기본 데이터셋 이름(WD-1643) — datasetId 를 null 로 덮으면 이름도 null 이다. 실제 api 는 데이터셋 없는 항목에
+ * 이름을 내지 않으므로, 기본값이 datasetId 를 따라가게 해 그런 조합이 생기지 않게 한다(datasetName 을 직접 주면 그 값).
+ */
+function defaultDatasetName(overrides: Partial<ReviewItemResponse>): string | null {
+  return overrides.datasetId === null ? null : '소방서 현황 2025';
+}
+
 export function createSynonymReviewItem(overrides: Partial<ReviewItemResponse> = {}): ReviewItemResponse {
   return {
-    id: 1, itemType: 'synonym_merge', status: 'pending', datasetId: 122,
+    id: 1, itemType: 'synonym_merge', status: 'pending', datasetId: 122, datasetName: defaultDatasetName(overrides),
     signalType: 'similarity', signalScore: 0.707, reason: '둘 다 분전반 누전을 지칭함',
     payload: { entityType: 'Cause', nameA: '전기적 요인', nameB: '분전반의 누전' },
     decidedBy: null, decidedAt: null, createdAt: '2026-07-23T09:00:00',
@@ -12,7 +20,7 @@ export function createSynonymReviewItem(overrides: Partial<ReviewItemResponse> =
 
 export function createPropertyReviewItem(overrides: Partial<ReviewItemResponse> = {}): ReviewItemResponse {
   return {
-    id: 2, itemType: 'property_normalization', status: 'pending', datasetId: 122,
+    id: 2, itemType: 'property_normalization', status: 'pending', datasetId: 122, datasetName: defaultDatasetName(overrides),
     signalType: 'normalization_failure', signalScore: null,
     reason: "'수천만원대' 값을 number 타입으로 정규화하지 못했습니다.",
     payload: { entityKey: '3:창고 화재', entityType: 'Incident', propertyName: '피해액', dataType: 'number', rawText: '수천만원대', sourceChunkIds: [7] },
@@ -34,7 +42,7 @@ export function createDatePropertyReviewItem(overrides: Partial<ReviewItemRespon
 // 저신뢰 엔티티 검수 항목(승인 시 그래프 적재) — signal은 low_confidence, score=confidence.
 export function createEntityReviewItem(overrides: Partial<ReviewItemResponse> = {}): ReviewItemResponse {
   return {
-    id: 3, itemType: 'entity_extraction', status: 'pending', datasetId: 122,
+    id: 3, itemType: 'entity_extraction', status: 'pending', datasetId: 122, datasetName: defaultDatasetName(overrides),
     signalType: 'low_confidence', signalScore: 0.42,
     reason: '문서에 명시적 언급이 약해 추론에 의존함',
     payload: {
@@ -49,7 +57,7 @@ export function createEntityReviewItem(overrides: Partial<ReviewItemResponse> = 
 // 저신뢰 관계 검수 항목(승인 시 그래프 엣지 적재) — signal은 low_confidence, score=confidence.
 export function createRelationReviewItem(overrides: Partial<ReviewItemResponse> = {}): ReviewItemResponse {
   return {
-    id: 4, itemType: 'relation_extraction', status: 'pending', datasetId: 122,
+    id: 4, itemType: 'relation_extraction', status: 'pending', datasetId: 122, datasetName: defaultDatasetName(overrides),
     signalType: 'low_confidence', signalScore: 0.35,
     reason: '인과 관계가 문서에 명시되지 않아 추론에 의존함',
     payload: {
