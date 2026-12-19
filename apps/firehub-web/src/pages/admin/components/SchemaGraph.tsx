@@ -776,20 +776,26 @@ export default function SchemaGraph({
       <div ref={containerRef} className="h-full w-full" aria-hidden="true" />
 
       {/* 타입 필터가 걸렸는데 보이는 타입이 0개면(WD-1641) 캔버스가 말없이 비어 고장처럼 보였다 — 이유와 되돌릴 수단을 안내한다.
-          칩을 모두 끈 빈 Set 뿐 아니라, 켜 둔 타입이 수정 모드에서 삭제돼 Set 에 사라진 이름만 남은 경우(#412 동기화는 추가만 한다)도
-          같으므로 Set 크기가 아니라 실제로 걸러진 목록(activeEntities)으로 판단한다. 필터가 없으면(null) 모든 타입이 보여
-          activeEntities 가 비지 않으므로 따로 확인하지 않는다.
-          스키마에 타입이 없는 경우(빈 상태 CTA 몫)는 제외하고, InstanceGraph 의 0건 안내와 같은 모양으로 캔버스를 덮는다. */}
+          칩을 모두 끈 빈 Set 뿐 아니라, 켜 둔 타입이 수정 모드에서 삭제돼 0개 선택이 된 경우도 있어 Set 크기가 아니라
+          실제로 걸러진 목록(activeEntities)으로 판단한다. 필터가 없으면(null) 모든 타입이 보여 activeEntities 가 비지 않으므로
+          따로 확인하지 않는다.
+          스키마에 타입이 없는 경우(빈 상태 CTA 몫)는 제외하고, InstanceGraph 의 0건 안내와 같은 모양으로 캔버스를 덮는다.
+          수정 모드에서도 뜨므로 캔버스를 통째로 덮지 않는다(WD-1641 리뷰 후속) — 바깥 틀은 배경 없이 포인터를 통과시키고
+          가운데 안내 카드만 포인터를 받는다(카드 위 더블클릭이 캔버스의 새 타입 입력으로 새지 않게). */}
       {activeEntities.length === 0 && schema.entities.length > 0 && (
         <div
-          className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-background text-center"
+          className="pointer-events-none absolute inset-0 flex items-center justify-center"
           data-testid="schema-graph-no-types"
         >
-          <SearchX className="h-10 w-10 text-muted-foreground" />
-          <DelayedStatus>
-            <p className="text-sm font-medium">선택한 타입이 없습니다.</p>
-          </DelayedStatus>
-          {onResetTypes && <ResetButton label="타입 필터 초기화" onReset={onResetTypes} focusRef={resetFocusRef} />}
+          <div
+            className="pointer-events-auto flex flex-col items-center gap-3 rounded-md bg-background px-6 py-4 text-center"
+          >
+            <SearchX className="h-10 w-10 text-muted-foreground" />
+            <DelayedStatus>
+              <p className="text-sm font-medium">선택한 타입이 없습니다.</p>
+            </DelayedStatus>
+            {onResetTypes && <ResetButton label="타입 필터 초기화" onReset={onResetTypes} focusRef={resetFocusRef} />}
+          </div>
         </div>
       )}
 

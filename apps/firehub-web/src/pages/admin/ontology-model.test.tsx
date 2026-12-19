@@ -215,6 +215,44 @@ describe('온톨로지 — 지식 모델 타입 0개 선택 안내(WD-1641)', ()
     expect(within(panelAfter).queryByRole('button', { name: '전체' })).not.toBeInTheDocument();
   });
 
+  it('스키마를 다시 불러오는 동안 목록이 잠깐 비어도 부분 선택이 전체로 풀리지 않는다 (WD-1641 리뷰 후속)', async () => {
+    // Building 만 끈 부분 선택 → 스키마 캐시를 초기화해 다시 불러옴(그사이 selectedSchema 없음) → 같은 목록.
+    // 로딩 중 [] 를 이전 목록으로 삼으면 돌아온 6개가 모두 「새 타입」으로 보여 Building 이 다시 켜졌다.
+    // 다시 불러오는 응답을 문으로 잡아 둬, 스키마가 없는 렌더가 실제로 그려지게 한다(바로 응답하면 한 번에 묶여 안 보인다)
+    let hold: Promise<void> = Promise.resolve();
+    const held = http.get('/api/v1/ontology/1', async () => {
+      await hold;
+      return HttpResponse.json(SCHEMA);
+    });
+    const { user, queryClient } = renderOntology('model', { handlers: [held, ...ontologyHandlers()] });
+    await expectNodeCount('schema-graph', 6);
+    await user.click(typeButton(/^Building/));
+    await expectNodeCount('schema-graph', 5);
+
+    const gate = createGate();
+    hold = gate.promise;
+    act(() => void queryClient.resetQueries({ queryKey: ['ontology', 1] }));
+    await waitFor(() => expect(screen.queryByTestId('schema-graph')).not.toBeInTheDocument());
+    await act(async () => gate.release());
+    await expectNodeCount('schema-graph', 5);
+    expect(typeButton(/^Building/)).toHaveAttribute('aria-pressed', 'false');
+    expect(within(screen.getByTestId('type-filter-panel')).getByRole('button', { name: '전체' })).toBeInTheDocument();
+  });
+
+  it('부분 선택 중 스키마 타입이 모두 사라지면 걸 필터가 없으니 좁은 화면 필터 배너도 사라진다 (WD-1641 리뷰 후속)', async () => {
+    // Building 만 끈 부분 선택 → 다른 세션이 타입을 모두 지움 → 옛 이름만 남은 Set 이 필터로 남지 않고 전체(null)로 돌아간다
+    const schemas = { 1: createOntologySchema(), 2: createOntologySchema() };
+    const { user, queryClient } = renderOntology('model', { handlers: ontologyHandlers({ schemas }) });
+    await expectNodeCount('schema-graph', 6);
+    await user.click(typeButton(/^Building/));
+    expect(screen.getByTestId('active-type-filter-chip')).toBeInTheDocument();
+
+    schemas[1] = createOntologySchema({ schemaVersion: 2, entities: [], relations: [] });
+    await act(() => queryClient.invalidateQueries({ queryKey: ['ontology', 1] }));
+    expect(await screen.findByText('아직 엔티티 타입이 없습니다')).toBeInTheDocument();
+    expect(screen.queryByTestId('active-type-filter-chip')).not.toBeInTheDocument();
+  });
+
   it('스키마 타입이 0개면 0개 안내를 띄우지 않는다 (WD-1641)', async () => {
     renderOntology('model', {
       handlers: ontologyHandlers({

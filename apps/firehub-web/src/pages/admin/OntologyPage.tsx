@@ -347,7 +347,8 @@ const ModelInspectorContent = memo(function ModelInspectorContent({
  * 칩 토글과 #412 타입 목록 동기화가 같은 규칙을 쓰도록 한 곳에 둔다. 빈 Set(0개 선택)은 그대로 남긴다.
  */
 function normalizeActiveTypes(selected: Set<string>, allTypes: string[]): Set<string> | null {
-  return allTypes.length > 0 && allTypes.every((t) => selected.has(t)) ? null : selected;
+  // 타입이 0개면(타입 없는 스키마) 걸 필터가 없으므로 every 가 참이 되어 null 이 된다(WD-1641 리뷰 후속).
+  return allTypes.every((t) => selected.has(t)) ? null : selected;
 }
 
 /**
@@ -769,16 +770,18 @@ export default function OntologyPage() {
   const filterEntities = useMemo(() => selectedSchema?.entities ?? [], [selectedSchema]);
   const currentTypeNames = useMemo(() => filterEntities.map((e) => e.type), [filterEntities]);
   const [prevFilterEntities, setPrevFilterEntities] = useState(filterEntities);
-  if (filterEntities !== prevFilterEntities) {
+  // WD-1641 리뷰 후속: 스키마가 아직 없으면(로딩 중·온톨로지 전환 중) 이전 목록도 갱신하지 않는다 — 폴백 [] 을
+  // 이전 목록으로 삼으면 모든 타입이 「새 타입」으로 보여 부분·0개 선택이 전체로 풀린다.
+  if (selectedSchema && filterEntities !== prevFilterEntities) {
     setPrevFilterEntities(filterEntities);
     // WD-1641: 부분 선택·0개 선택(null 이 아닌 Set)이면 목록 변화를 Set 에 반영한다 — 새 타입은 켜진 채 합류시키고,
     // 사라진 타입(삭제·온톨로지 전환)의 이름은 뺀다. 빼지 않으면 지워진 타입 이름만 남은 Set 이 「전체」 버튼·
-    // 좁은 화면 배너에 필터로 남는다. 합친 결과가 모든 타입을 담으면 null(전체)로 정규화한다 — 0개 선택에서 온톨로지를
-    // 바꾸면 새 타입이 전부 추가분이라 전체로 돌아간다. 로딩 중 목록이 잠깐 [] 일 때는 건드리지 않는다(정규화가 null 로 튄다).
+    // 좁은 화면 배너에 필터로 남는다. 합친 결과가 모든 타입을 담으면 null(전체)로 정규화한다.
+    // 타입이 정말 0개가 되면 정규화가 null(전체)로 돌려 옛 이름이 「전체」 버튼·좁은 화면 배너에 남지 않는다.
     // null(전체)은 이미 "새 타입 포함 전체 표시"라 손대지 않는다.
     // WD-1653: 켜짐/꺼짐은 이름이 아니라 타입(엔티티 id) 단위로 이어받는다(carryOverActiveTypes) — 이름만 보면
     // 꺼 둔 타입이 이름만 바꿔도 「새 타입」으로 켜지고, 한 번의 갱신에 온 맞바꾸기·「삭제 + 그 이름으로 변경」이 꼬인다.
-    if (activeTypes !== null && currentTypeNames.length > 0) {
+    if (activeTypes !== null) {
       const next = carryOverActiveTypes(prevFilterEntities, filterEntities, activeTypes);
       // 이름 변경은 크기가 같아도 원소가 바뀌므로 원소까지 비교한다. null(전체)로 돌아간 경우도 바뀐 것이다.
       const changed = next === null || next.size !== activeTypes.size || [...next].some((t) => !activeTypes.has(t));
@@ -1085,6 +1088,9 @@ export default function OntologyPage() {
     setFocusSeq((n) => n + 1);
   };
 
+  // 타입 필터 리셋(WD-1641) — 패널 「전체」·「타입 필터 초기화」·좁은 화면 「전체 보기」가 모두 null(전체)로 돌린다.
+  const resetTypes = useCallback(() => setActiveTypes(null), []);
+
   // 범례 클릭 → 타입 필터 토글.
   // (#404) "전체 표시(예전엔 빈 Set, WD-1641 이후 null)" 관례와 "add/remove만 하는 toggle"이 결합하면, 기본(전체 표시)
   // 상태에서 이미 pressed인 버튼 하나를 클릭했을 때 "그것만 끔"이 아니라 "그것만 남기고 전부
@@ -1094,9 +1100,6 @@ export default function OntologyPage() {
   // 탭·스키마 기준) 전체 타입 목록을 그대로 넘겨준다 — 여기서 별도로 재계산하면 두 곳의
   // "전체 타입" 정의가 어긋날 위험이 있다.
   // WD-1281: useCallback 으로 고정 — TypeFilterPanel 의 칩 행(memo)이 칩 토글마다 새 콜백 때문에 다시 렌더되지 않게 한다.
-  // 타입 필터 리셋(WD-1641) — 패널 「전체」·「타입 필터 초기화」·좁은 화면 「전체 보기」가 모두 null(전체)로 돌린다.
-  const resetTypes = useCallback(() => setActiveTypes(null), []);
-
   const toggleType = useCallback(
     (t: string, allTypes: string[]) =>
       setActiveTypes((prev) => {
