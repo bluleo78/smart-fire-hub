@@ -403,6 +403,8 @@ describe('useDialogFocusRestore — 트리거를 못 잡은 열림 (WD-1658)', (
     autoFocusCancel = false,
     disabledRestore = false,
     removeMenuOnOpen = false,
+    removeMenuOnClose = false,
+    disableTriggerOnClose = false,
     onOpenAutoFocus,
   }: {
     withRestoreRef: boolean;
@@ -410,16 +412,23 @@ describe('useDialogFocusRestore — 트리거를 못 잡은 열림 (WD-1658)', (
     disabledRestore?: boolean;
     /** 메뉴 항목을 누르면 메뉴를 DOM 에서 지우며 연다(Radix 가 메뉴를 닫아 언마운트하는 흉내). */
     removeMenuOnOpen?: boolean;
+    /** 대화상자를 닫을 때 메뉴를 지운다 — 메뉴 닫힘 애니메이션 중 항목에 초점이 남은 채 열린 경우의 흉내(리뷰 후속). */
+    removeMenuOnClose?: boolean;
+    /** 대화상자를 닫을 때 「트리거」 버튼을 disabled 로 바꾼다 — 이력 요소가 초점을 못 받는 경우(리뷰 후속). */
+    disableTriggerOnClose?: boolean;
     /** 열림 이벤트(onOpenAutoFocus)가 오는지 관찰하기 위한 콜백 — #337 경로 판별용. */
     onOpenAutoFocus?: (e: Event) => void;
   }) {
     const [open, setOpen] = useState(false);
     const [menuShown, setMenuShown] = useState(true);
+    const [triggerDisabled, setTriggerDisabled] = useState(false);
     const restoreRef = useRef<HTMLButtonElement>(null);
     return (
       <div>
         <button type="button">무관한 컨트롤</button>
-        <button type="button">트리거</button>
+        <button type="button" disabled={triggerDisabled}>
+          트리거
+        </button>
         <button type="button" id="menu-btn" aria-haspopup="menu">
           메뉴 버튼
         </button>
@@ -468,7 +477,14 @@ describe('useDialogFocusRestore — 트리거를 못 잡은 열림 (WD-1658)', (
         <button type="button" ref={restoreRef} disabled={disabledRestore}>
           대체 지점
         </button>
-        <AlertDialog open={open} onOpenChange={setOpen}>
+        <AlertDialog
+          open={open}
+          onOpenChange={(next) => {
+            if (!next && removeMenuOnClose) setMenuShown(false);
+            if (!next && disableTriggerOnClose) setTriggerDisabled(true);
+            setOpen(next);
+          }}
+        >
           <AlertDialogContent
             restoreFocusRef={withRestoreRef ? restoreRef : undefined}
             onOpenAutoFocus={onOpenAutoFocus}
@@ -607,6 +623,36 @@ describe('useDialogFocusRestore — 트리거를 못 잡은 열림 (WD-1658)', (
     expect(onOpen).not.toHaveBeenCalled();
     await closeByCancel();
     expect(trigger).toHaveFocus();
+  });
+
+  it.each([
+    [false, '메뉴 버튼'],
+    [true, '대체 지점'],
+  ])(
+    'L: 메뉴 항목에 초점이 남은 채(닫힘 애니메이션 중) 열고 닫을 때 메뉴가 지워졌으면 — restoreFocusRef %s → %s',
+    async (withRestoreRef, expected) => {
+      // 대체 지점이 있으면 그쪽이 먼저다(호출측이 트리거 쪽이 사라질 수 있다고 알린 것), 없으면 메뉴를 연 버튼으로 돌아간다.
+      render(<LostHarness withRestoreRef={withRestoreRef} removeMenuOnClose />);
+      // 항목에 초점이 있어 트리거로 잡힌다 — 그 항목은 닫을 때 메뉴와 함께 지워진다.
+      const item = screen.getByRole('button', { name: '메뉴 항목' });
+      item.focus();
+      fireEvent.click(item);
+      await closeByCancel();
+      expect(item.isConnected).toBe(false);
+      expect(screen.getByRole('button', { name: expected })).toHaveFocus();
+    },
+  );
+
+  it('M: 이력 요소가 초점을 못 받으면(그새 disabled) 대체 지점으로 흘러간다', async () => {
+    render(<LostHarness withRestoreRef autoFocusCancel disableTriggerOnClose />);
+    const trigger = screen.getByRole('button', { name: '트리거' });
+    trigger.focus();
+    // #337 경로: 이력의 마지막 바깥 요소는 트리거 — 닫을 때 disabled 가 되어 focus() 가 조용히 실패한다.
+    fireEvent.click(screen.getByRole('button', { name: '메뉴 항목' }));
+    expect(await screen.findByRole('button', { name: '취소' })).toHaveFocus();
+    await closeByCancel();
+    expect(trigger).toBeDisabled();
+    expect(screen.getByRole('button', { name: '대체 지점' })).toHaveFocus();
   });
 
   it('D: restoreFocusRef 가 포커스를 못 받으면(disabled) 이력으로 흘러간다', async () => {
