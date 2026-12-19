@@ -8,6 +8,7 @@ import { ExtractionResult, Ontology, EntityType, RelationType, entityTypeId, Pro
 import { resolveExtraction, ResolvedGraph, ResolvedEntity, ResolvedRelation, entityKey } from './resolver.js';
 import { buildCanonicalMap, applyCanonicalMap, EmbedFn, LookupFn, RecordFn } from './semantic-resolver.js';
 import { LinkFn } from './semantic-link.js';
+import { ReconcileCounts, ReconcileDeps, reconcileAfterWrite } from './ingest-reconcile.js';
 
 // 추출 신뢰도 임계값 — 집계(max) confidence가 이 미만이면 Neo4j 미적재·검수 보류(승인 시 적재).
 export const CONFIDENCE_THRESHOLD = 0.6;
@@ -63,6 +64,8 @@ export interface IngestDeps {
     subjectName: string; objectName: string; sourceChunkIds: number[];
     confidence: number; reason?: string;
   }): Promise<void>;
+  // 적재 마무리 맞추기(WD-1657) — 생략 시 맞추지 않는다(하위호환).
+  reconcile?: ReconcileDeps;
 }
 export interface IngestSummary {
   datasetId: number;
@@ -70,6 +73,8 @@ export interface IngestSummary {
   entities: number;
   relations: number;
   extractionFailures?: number;
+  // 마무리 맞추기로 지운·이름 바꾼 노드 수(온톨로지가 적재 도중 안 바뀌었으면 0).
+  reconciled: ReconcileCounts;
 }
 
 export async function ingestDataset(
@@ -256,9 +261,14 @@ export async function ingestDataset(
     }
   }
 
+  // 5단계(마무리 맞추기, WD-1657): 모든 쓰기가 끝난 뒤 온톨로지를 다시 읽어, 적재 도중 타입이 지워지거나
+  // 이름이 바뀌었으면 이번에 적재한 노드(보류 제외)를 맞춘다. 실패해도 적재 결과는 그대로 돌려준다.
+  const reconciled = await reconcileAfterWrite(deps.reconcile, distinctEntityKeys, ontology.schemaVersion, 'ingest');
+
   return {
     datasetId, chunks: chunks.length,
     entities: distinctEntityKeys.size, relations: distinctRelKeys.size,
     ...(extractionFailures > 0 ? { extractionFailures } : {}),
+    reconciled,
   };
 }

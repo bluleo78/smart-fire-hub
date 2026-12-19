@@ -5,7 +5,9 @@ import { getSession } from './neo4j-client.js';
 import { VerifiedOntologyId, ontologyIdParam } from './verified-ontology-id.js';
 import { affectedCount } from './graph-mutation-guard.js';
 // key 형식(`<typeId>:<name>`)의 정본은 resolver.ts 다 — 접두어를 여기서 다시 만들지 않는다.
-import { entityKeyPrefix } from './resolver.js';
+import { entityKeyPrefix, entityKeyTypeId } from './resolver.js';
+import type { Ontology } from './ontology.js';
+import type { ReconcileCounts } from './ingest-reconcile.js';
 
 /**
  * 타입 노드 삭제·이름 바꾸기의 Neo4j 트랜잭션 timeout(ms, WD-1646 리뷰 후속).
@@ -64,4 +66,63 @@ export async function renameEntityTypeNodes(
   } finally {
     await session.close();
   }
+}
+
+/**
+ * 적재가 쓴 노드(keys)를 지금 온톨로지(current)에 맞춘다(WD-1657) — 적재 도중 타입이 지워지거나 이름이 바뀐 경우를 마무리에서 바로잡는다.
+ * - 타입 id 가 current 에 없는 key: 관계째(DETACH) 지운다(스키마에 없는 타입 노드가 탐색에 남지 않게).
+ * - 타입 id 가 있는 key: 노드 type 이 지금 이름과 다를 때만 type 을 맞춘다 — 같은 노드는 SET·집계하지 않아
+ *   버전이 다른 이유(속성 추가 등)로 renamed 가 부풀지 않는다.
+ * 타입 id 를 읽을 수 없는 옛 형식 key 는 무시한다(이번 적재와 무관한 노드 보호). 목록이 빈 쪽은 Cypher 를 보내지 않고 0.
+ * ontologyId 술어는 남의 온톨로지 노드를 건드리지 않게 하는 필수 장치다(삭제는 되돌릴 수 없다). 건수는 affectedCount 로 읽는다.
+ *
+ * 남는 경합 창(알고 둔 것 — 수 ms, 다음 이름 바꾸기·삭제나 다시 적재하면 맞춰진다):
+ * - 재조회 뒤 이 Cypher 전에 이름이 또 바뀌면, WD-1646 이 새 이름으로 맞춘 노드를 여기서 재조회한 옛 이름으로 되돌릴 수 있다.
+ * - WD-1646 의 즉시 정리는 api 트랜잭션 커밋 전에 Neo4j 를 고친다 — 그 사이에 마지막 쓰기와 재조회가 모두 끼면
+ *   재조회가 옛 schemaVersion 을 봐 맞추기를 건너뛴다.
+ */
+export async function reconcileIngestedNodes(
+  ontologyId: VerifiedOntologyId, keys: readonly string[], current: Ontology,
+): Promise<ReconcileCounts> {
+  // 지금 타입 id → 지금 이름. key 의 타입 id 가 여기 없으면 지워진 타입이다.
+  const nameById = new Map<number, string>();
+  for (const e of current.entities) nameById.set(e.id, e.type);
+
+  const deleteKeys: string[] = [];
+  const renameItems: { key: string; type: string }[] = [];
+  // 같은 key 가 겹쳐 들어와도 한 번만 다룬다 — 한 UNWIND 안에서 이미 지운 노드를 다시 잡지 않게 한다.
+  for (const key of new Set(keys)) {
+    const typeId = entityKeyTypeId(key);
+    if (typeId === undefined) continue; // 옛 형식 key — 대상 아님.
+    const name = nameById.get(typeId);
+    if (name === undefined) deleteKeys.push(key);
+    else renameItems.push({ key, type: name });
+  }
+
+  let deleted = 0;
+  let renamed = 0;
+  if (deleteKeys.length === 0 && renameItems.length === 0) return { deleted, renamed };
+
+  const session = getSession();
+  try {
+    if (deleteKeys.length > 0) {
+      const result = await session.run(
+        'UNWIND $keys AS k MATCH (n:Entity {key: k}) WHERE n.ontologyId = $ontologyId '
+          + 'DETACH DELETE n RETURN count(*) AS deleted',
+        { ontologyId: ontologyIdParam(ontologyId), keys: deleteKeys },
+      );
+      deleted = affectedCount(result, 'deleted');
+    }
+    if (renameItems.length > 0) {
+      const result = await session.run(
+        'UNWIND $items AS it MATCH (n:Entity {key: it.key}) WHERE n.ontologyId = $ontologyId AND n.type <> it.type '
+          + 'SET n.type = it.type RETURN count(n) AS renamed',
+        { ontologyId: ontologyIdParam(ontologyId), items: renameItems },
+      );
+      renamed = affectedCount(result, 'renamed');
+    }
+  } finally {
+    await session.close();
+  }
+  return { deleted, renamed };
 }

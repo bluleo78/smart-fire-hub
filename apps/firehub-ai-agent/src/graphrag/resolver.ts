@@ -20,6 +20,16 @@ export function entityKeyPrefix(typeId: number): string {
   return `${typeId}:`;
 }
 
+/**
+ * key 의 `<정수>:` 접두어에서 엔티티 타입 id 를 되읽는다 — `entityKeyPrefix` 의 역함수(형식 정본을 이 파일에 둔다).
+ * 접두어가 정수가 아닌 옛 형식 key(`Vehicle:x`)나 콜론 없는 key 는 undefined — 적재 마무리 맞추기(WD-1657)가
+ * 이런 key 를 대상에서 빼, 이번 적재와 무관한 노드를 건드리지 않게 한다.
+ */
+export function entityKeyTypeId(key: string): number | undefined {
+  const m = /^(\d+):/.exec(key);
+  return m ? Number(m[1]) : undefined;
+}
+
 export function entityKey(typeId: number, name: string): string {
   return `${entityKeyPrefix(typeId)}${normalizeName(name)}`;
 }

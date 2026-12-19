@@ -11,6 +11,10 @@ import { loadGraph, loadTableGraph } from '../../graphrag/loader.js';
 import { bootstrapConstraints } from '../../graphrag/neo4j-client.js';
 import { retrieve } from '../../graphrag/retriever.js';
 import { projectTableDataset, DataPage } from '../../graphrag/table-projection.js';
+import { reconcileIngestedNodes } from '../../graphrag/entity-type-nodes.js';
+import type { ReconcileDeps } from '../../graphrag/ingest-reconcile.js';
+import type { VerifiedOntologyId } from '../../graphrag/verified-ontology-id.js';
+import { deserializeOntology } from '../../graphrag/ontology.js';
 import { profileColumns } from '../../graphrag/column-profiler.js';
 import { inferMapping } from '../../graphrag/mapping-inference.js';
 import { inferOntology, DatasetEvidence } from '../../graphrag/ontology-inference.js';
@@ -260,6 +264,12 @@ export function registerGraphragTools(
   // share 목적으로 보내 api 가 AI 판정에 SHARE 판정을 더하게 한다. 목적은 판정을 좁히기만 하므로 넓게 쓰는 쪽이 안전하다.
   // 질의 도구(graphrag_query 등)는 결과가 채팅으로만 가므로 기본(채팅) 클라이언트를 쓴다.
   const shareClient = apiClient.withPurpose('share');
+  // 적재·투영 마무리 맞추기(WD-1657) 의존성 — 두 도구가 같은 연결을 쓰도록 한 곳에서 만든다.
+  // 재조회는 캐시를 우회해야(bypassCache) 적재 도중 바뀐 온톨로지를 본다. 맞추기는 테넌트 경계를 통과한 id 로만 한다.
+  const reconcileDepsFor = (ontologyId: VerifiedOntologyId): ReconcileDeps => ({
+    refetchOntology: () => shareClient.getOntologyById(ontologyId, { bypassCache: true }).then(deserializeOntology),
+    reconcile: (keys, cur) => reconcileIngestedNodes(ontologyId, keys, cur),
+  });
 
   return [
     safeTool(
@@ -296,6 +306,8 @@ export function registerGraphragTools(
             lookupRelationDecision: (subjectKey, relType, objectKey) =>
               shareClient.lookupRelationDecision(subjectKey, relType, objectKey),
             recordPendingRelation: (item) => shareClient.recordPendingRelation(item),
+            // 적재 마무리 맞추기(WD-1657): 쓰기가 끝난 뒤 캐시를 우회해 온톨로지를 다시 읽고, 바뀌었으면 적재 노드를 맞춘다.
+            reconcile: reconcileDepsFor(resolved.ontologyId),
           },
           args.datasetId,
           ontology,
@@ -335,6 +347,8 @@ export function registerGraphragTools(
             fetchRows: (id, page, size) =>
               shareClient.queryDatasetData(id, { page, size, includeTotalCount: true }) as Promise<DataPage>,
             load: loadTableGraph,
+            // 투영 마무리 맞추기(WD-1657): 적재와 같은 방식으로 캐시 우회 재조회 + 노드 맞추기.
+            reconcile: reconcileDepsFor(ontologyId),
           },
           args.datasetId, ontology, ontologyId, mapping.spec,
         );

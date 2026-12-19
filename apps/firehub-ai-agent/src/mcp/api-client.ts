@@ -792,10 +792,14 @@ export class FireHubApiClient {
    * 테넌트 격리: 캐시는 인스턴스 단위이고 인스턴스는 (userId, tenantId)에 고정 바인딩돼 있다
    * (생성자 참고). 따라서 캐시 적중이 남의 테넌트 응답을 돌려줄 수 없다 — 모듈 단위 캐시로
    * 옮기면 그 순간 크로스테넌트 캐시가 되므로 절대 끌어올리지 말 것.
+   *
+   * opts.bypassCache(WD-1657): 적재 마무리 맞추기처럼 "지금" 스키마가 필요한 호출은 캐시 적중 분기만 건너뛰고
+   * 새로 요청한다. 요청·실패 시 삭제·캐시 등록은 일반 경로와 같다 — 새 약속을 캐시에 넣어 같은 턴의 뒤 읽기가
+   * 낡은 값을 보지 않게 한다.
    */
-  async getOntologyById(id: number): Promise<SerializedOntology> {
+  async getOntologyById(id: number, opts?: { bypassCache?: boolean }): Promise<SerializedOntology> {
     const cached = this.ontologyCache.get(id);
-    if (cached) {
+    if (cached && !opts?.bypassCache) {
       if (Date.now() - cached.at < ONTOLOGY_CACHE_TTL_MS) return cached.promise;
       // 만료된 엔트리는 즉시 버린다 — 여기서 지우지 않으면 한 번 조회하고 다시 묻지 않은 id 가
       // 프로세스 수명 내내(stdio MCP 서버) 응답 본문을 붙들고 남는다.

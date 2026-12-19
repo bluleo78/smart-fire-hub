@@ -35,7 +35,7 @@ describe('ingestDataset', () => {
     expect(mockEmbed).toHaveBeenCalled();
 
     // 청크 간 동일 엔티티(A, B)가 중복 추출되었으므로 distinct canonical 엔티티는 2개, 관계는 1개.
-    expect(summary).toEqual({ datasetId: 7, chunks: 2, entities: 2, relations: 1 });
+    expect(summary).toEqual({ datasetId: 7, chunks: 2, entities: 2, relations: 1, reconciled: { deleted: 0, renamed: 0 } });
   });
 
   // #678: mergeGraph가 ontologyId를 SET하려면 ingestDataset이 deps.load에 4번째 인자로 전달해야 한다.
@@ -454,5 +454,62 @@ describe('ingestDataset 저신뢰 관계 보류', () => {
     expect(relPending).toHaveLength(0);
     expect(entPending).toHaveLength(1);
     expect(entPending[0].relations.length).toBe(1);
+  });
+});
+
+describe('ingestDataset 적재 마무리 맞추기(WD-1657)', () => {
+  const rec0 = { deleted: 0, renamed: 0 };
+  // 시작 버전보다 올라간 온톨로지 — 적재 도중 UI 에서 온톨로지가 바뀐 상황.
+  const bumped = { ...CORE_ONTOLOGY, schemaVersion: CORE_ONTOLOGY.schemaVersion + 1 };
+
+  it('reconcile 을 안 주면 요약의 reconciled 는 {0,0}', async () => {
+    const deps = baseDeps({ extract: extractFrom({ c1: { entities: [{ type: 'Incident', name: 'A' }] } }), listChunks: () => Promise.resolve([{ chunkId: 1, content: 'c1' }]) }, [], []);
+    const summary = await ingestDataset(deps, 1, CORE_ONTOLOGY, 99);
+    expect(summary.reconciled).toEqual(rec0);
+  });
+
+  it('버전이 올라가면 적재된 key 집합(보류 key 제외)으로 맞추고 결과를 요약에 싣는다', async () => {
+    const reconcile = vi.fn().mockResolvedValue({ deleted: 1, renamed: 2 });
+    const refetchOntology = vi.fn().mockResolvedValue(bumped);
+    const deps = baseDeps({
+      listChunks: () => Promise.resolve([{ chunkId: 1, content: 'c1' }]),
+      extract: extractFrom({ c1: { entities: [
+        { type: 'Incident', name: 'A', confidence: 0.9 },
+        { type: 'Cause', name: 'B', confidence: 0.2 }, // 저신뢰 → 보류
+      ] } }),
+      reconcile: { refetchOntology, reconcile },
+    }, [], []);
+    const summary = await ingestDataset(deps, 1, CORE_ONTOLOGY, 99);
+
+    const keyA = entityKey(entityTypeId(CORE_ONTOLOGY, 'Incident'), 'A');
+    expect(reconcile).toHaveBeenCalledTimes(1);
+    expect(reconcile).toHaveBeenCalledWith([keyA], bumped);
+    expect(summary.reconciled).toEqual({ deleted: 1, renamed: 2 });
+  });
+
+  it('온톨로지 재조회는 마지막 load 뒤에 일어난다', async () => {
+    const order: string[] = [];
+    const deps = baseDeps({
+      listChunks: () => Promise.resolve([{ chunkId: 1, content: 'c1' }, { chunkId: 2, content: 'c2' }]),
+      extract: extractFrom({ c1: { entities: [{ type: 'Incident', name: 'A' }] }, c2: { entities: [{ type: 'Incident', name: 'B' }] } }),
+      load: () => { order.push('load'); return Promise.resolve({ nodes: 0, relations: 0 }); },
+      reconcile: {
+        refetchOntology: () => { order.push('refetch'); return Promise.resolve(CORE_ONTOLOGY); },
+        reconcile: vi.fn(),
+      },
+    }, [], []);
+    await ingestDataset(deps, 1, CORE_ONTOLOGY, 99);
+    expect(order).toEqual(['load', 'load', 'refetch']);
+  });
+
+  it('온톨로지 재조회가 실패해도 요약을 돌려준다', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const deps = baseDeps({
+      extract: extractFrom({ c1: { entities: [{ type: 'Incident', name: 'A' }] } }),
+      reconcile: { refetchOntology: vi.fn().mockRejectedValue(new Error('api down')), reconcile: vi.fn() },
+    }, [], []);
+    const summary = await ingestDataset(deps, 1, CORE_ONTOLOGY, 99);
+    expect(summary).toMatchObject({ datasetId: 1, chunks: 1, entities: 1, reconciled: rec0 });
+    warn.mockRestore();
   });
 });
