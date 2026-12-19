@@ -299,7 +299,9 @@ export default function TenantListPage() {
                     </Link>
                   </TableCell>
                   <TableCell className="font-mono text-[13px] text-muted-foreground">
-                    {t.slug}
+                    {/* WD-1644: 공백 없는 긴 식별자가 칸을 넓혀 상태·멤버·생성일 열을 밀어내지 않도록
+                        16rem 폭 제한 + 말줄임, 전문은 title 로 남긴다. */}
+                    <span className="block max-w-[16rem] truncate" title={t.slug}>{t.slug}</span>
                   </TableCell>
                   <TableCell>
                     <TenantStatusBadge status={t.status} />

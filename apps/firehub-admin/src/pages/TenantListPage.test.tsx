@@ -106,3 +106,17 @@ describe('테넌트 이름 칸 말줄임 (WD-1628)', () => {
     expect(link).toHaveAttribute('title', longName);
   });
 });
+
+describe('테넌트 식별자 칸 말줄임 (WD-1644)', () => {
+  it('64자 slug 가 block·max-w-[16rem]·truncate 로 줄고 전문은 title 에 남는다 (WD-1644)', async () => {
+    // 긴 식별자가 상태·멤버·생성일 열을 밀어내는 회귀를 막는 단언 — 식별자 칸 폭 제한이 있는지 본다
+    const slug = 'a'.repeat(64);
+    listMock.mockResolvedValue({ data: [tenant({ slug })] });
+    renderPage();
+    await advance(0);
+
+    const slugEl = screen.getByText(slug);
+    expect(slugEl).toHaveClass('block', 'max-w-[16rem]', 'truncate');
+    expect(slugEl).toHaveAttribute('title', slug);
+  });
+});

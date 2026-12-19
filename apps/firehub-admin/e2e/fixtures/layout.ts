@@ -20,3 +20,15 @@ export async function expectInsideViewport(locator: Locator) {
 export async function expectNoOverflow(locator: Locator) {
   expect(await locator.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 }
+
+/**
+ * 요소가 maxPx(+1px 반올림 여유) 폭 안에 머물고 전문이 그 상자보다 넓어 실제로 말줄임되는지 단언한다(WD-1644).
+ * max-w-[…] truncate 칸의 폭 시험이 같은 두 단언을 각자 들고 있으면 여유값·판정이 어긋나기 쉬워 한곳에 둔다.
+ */
+export async function expectTruncatedWithin(locator: Locator, maxPx: number, label: string) {
+  const box = await locator.boundingBox();
+  expect(box, `${label} 이 측정된다`).not.toBeNull();
+  expect(box!.width, `${label} 폭 ≤ ${maxPx}px`).toBeLessThanOrEqual(maxPx + 1);
+  const clip = await locator.evaluate((el) => ({ scrollWidth: el.scrollWidth, clientWidth: el.clientWidth }));
+  expect(clip.scrollWidth, `${label} 전문이 상자 폭을 넘어 잘린다`).toBeGreaterThan(clip.clientWidth);
+}

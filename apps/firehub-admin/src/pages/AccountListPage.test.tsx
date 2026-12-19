@@ -118,3 +118,23 @@ describe('계정 이름 칸 말줄임 (WD-1628)', () => {
     expect(nameSpan).not.toContainElement(badge);
   });
 });
+
+describe('계정 아이디·이메일 줄 말줄임 (WD-1644)', () => {
+  it('120자 아이디와 이메일이 각각 max-w-[13rem]·truncate 로 줄고 전문은 title 에 남는다 (WD-1644)', async () => {
+    // 긴 아이디·이메일이 소속·상태·생성일·작업 열을 밀어내는 회귀를 막는다 — 두 줄 모두 폭 제한이 있는지 본다
+    const username = 'a'.repeat(108) + '@example.com';
+    const email = 'b'.repeat(108) + '@example.com';
+    listMock.mockResolvedValue(pageOf([account({ username, email })]));
+    renderPage();
+    await advance(0);
+
+    const usernameLine = screen.getByText(username);
+    expect(usernameLine).toHaveClass('max-w-[13rem]', 'truncate');
+    expect(usernameLine).toHaveAttribute('title', username);
+
+    // 이메일 보조 줄 — 보이는 글자는 「이메일 」 접두어가 붙지만 title 은 전문(주소)만 담는다
+    const emailLine = screen.getByText(`이메일 ${email}`);
+    expect(emailLine).toHaveClass('max-w-[13rem]', 'truncate');
+    expect(emailLine).toHaveAttribute('title', email);
+  });
+});
