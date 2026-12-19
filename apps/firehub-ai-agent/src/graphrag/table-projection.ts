@@ -21,6 +21,9 @@ export interface ProjectTableDeps {
   ): Promise<{ nodes: number; relations: number }>;
   // 투영 마무리 맞추기(WD-1657) — 생략 시 맞추지 않는다(하위호환).
   reconcile?: ReconcileDeps;
+  // 한 쪽(page)의 투영을 마쳤을 때(load 성공, 또는 쓸 그래프가 없어 건너뜀) 그 쪽의 행 수로 부른다(WD-1664).
+  // 왜: 도중 실패 시 FAILED 이력에 "실제로 투영을 마친 행 수"를 남기려면 쪽이 끝난 때를 아는 이 루프가 알려 줘야 한다.
+  onPageProjected?(rows: number): void;
 }
 export interface ProjectionSummary {
   datasetId: number; rowCount: number; nodeCount: number; edgeCount: number; pageCount: number;
@@ -99,6 +102,7 @@ export async function projectTableDataset(
       if (graph.entities.length > 0 || graph.relations.length > 0) {
         await deps.load(graph, datasetId, ontology.schemaVersion, ontologyId);
       }
+      deps.onPageProjected?.(dataPage.rows.length);
       page += 1;
     } while (page < totalPages);
   } catch (err) {
