@@ -19,11 +19,14 @@ import com.smartfirehub.securitylevel.access.ClearanceResolver;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
 import com.smartfirehub.securitylevel.ai.AiHostingResolver;
 import com.smartfirehub.user.repository.UserRepository;
+import java.io.IOException;
 import java.time.Duration;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.TimeoutException;
+import java.util.stream.Stream;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
@@ -34,6 +37,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientException;
+import org.springframework.web.reactive.function.client.WebClientRequestException;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 import reactor.core.publisher.Mono;
 import reactor.util.retry.Retry;
@@ -526,12 +530,25 @@ public class OntologyService {
             });
   }
 
-  // 워밍업 재시도 대상 — 응답을 받은 오류는 5xx 만(ai-agent 기동 중), 응답 없는 오류(연결 거부·timeout)는 모두.
-  private static boolean isRetryableWarmupError(Throwable e) {
+  /**
+   * 워밍업 재시도 대상 — 응답을 받은 오류는 5xx 만(ai-agent 기동 중), 응답이 없는 오류는 일시적인 것만 다시 한다(WD-1634 리뷰 후속): 연결
+   * 실패({@link WebClientRequestException} — 연결 거부·DNS·잘못된 호스트·포트도 여기로 와 재시도 예산만큼 돈 뒤 로그가 남는다), 시도
+   * timeout({@link TimeoutException}), 본문을 읽다 끊긴 연결(원인 사슬의 {@link IOException} — reactor-netty
+   * PrematureCloseException 등, ai-agent 재시작 중에 난다). 그 밖(문법이 틀린 URI·디코드 실패·IllegalArgumentException
+   * 같은 코드 오류)은 다시 해도 같으므로 바로 실패로 로그를 남긴다. 테스트에서 직접 판정하려고 package-private 이다.
+   */
+  static boolean isRetryableWarmupError(Throwable e) {
     if (e instanceof WebClientResponseException re) {
       return re.getStatusCode().is5xxServerError();
     }
-    return true;
+    // 원인 사슬까지 본다 — 끊긴 연결은 다른 예외에 감싸여 올 수 있다(사슬이 자기 자신을 가리켜도 끝나게 깊이를 자른다).
+    return Stream.iterate(e, Objects::nonNull, Throwable::getCause)
+        .limit(16)
+        .anyMatch(
+            c ->
+                c instanceof WebClientRequestException
+                    || c instanceof TimeoutException
+                    || c instanceof IOException);
   }
 
   // 경로로 지목한 온톨로지가 내 테넌트에 없으면(RLS 로 안 보이는 남의 것 포함) 404 로 끝낸다(WD-1565) — 그래프·판정 경로가

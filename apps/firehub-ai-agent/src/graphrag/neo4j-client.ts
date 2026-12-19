@@ -1,6 +1,7 @@
 // Neo4j 드라이버 싱글턴 + 세션 팩토리 + 제약 부트스트랩.
 import { GraphReadableOntologyId } from './verified-ontology-id.js';
 import neo4j, { Driver, Session } from 'neo4j-driver';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { RESERVED_NODE_KEYS } from './reserved-node-keys.js';
 
 let driver: Driver | null = null;
@@ -153,13 +154,24 @@ export async function readWholeGraph(ontologyId: GraphReadableOntologyId): Promi
 //
 // ai-agent 와 Neo4j 가 함께 재시작되면 ai-agent 가 listen 할 때 Neo4j(Bolt)가 아직 연결을 받지 않는 일이 흔하다 —
 // 한 번만 시도하면 그때 실패하고 끝나 첫 사용자 조회가 그대로 느리므로, 정해진 횟수·간격으로 다시 시도한다
-// (기본 120회 x 0.5초 ≈ 1분). 간격이 길면 Neo4j 가 열린 직후 다음 시도 전에 들어온 첫 사용자 조회가 차가운 쿼리를 맞으므로
+// (기본 120회 x 0.5초). 간격이 길면 Neo4j 가 열린 직후 다음 시도 전에 들어온 첫 사용자 조회가 차가운 쿼리를 맞으므로
 // (WD-1634 라이브 검증: 2초 간격에서 첫 조회 0.70초) 짧게 둔다 — 연결 거부는 즉시 실패해 시도 비용이 작다. 다시 해도 같은 영구 오류(인증 실패 등)는
 // 드라이버의 Neo4jError.isRetriable(연결 불가·세션 만료·일시 오류만 true)로 걸러 바로 포기한다.
-export async function warmUpGraphRead({ maxRetries = 120, retryDelayMs = 500 } = {}): Promise<void> {
+//
+// 총 시간 상한(WD-1634 리뷰 후속): 호스트에 닿지 않으면(패킷 유실) 연결 거부가 아니라 시도마다 드라이버 연결 timeout(기본 30초)을
+// 기다리므로 횟수만으로는 최악 약 1시간을 돈다. 그래서 경과 시간이 maxTotalMs(기본 1분)를 넘으면 다음 시도를 하지 않는다 —
+// 최악은 상한 + 시도 하나의 연결 timeout(약 1분 30초)이다. 시도 하나를 중간에 끊지 않는 것은 세션 run 을 취소할 수 없어서다.
+// signal: 프로세스 종료(SIGTERM) 때 루프를 멈추는 데 쓴다(index.ts) — 끝나는 중에 새 연결을 열지 않게.
+export async function warmUpGraphRead({
+  maxRetries = 120,
+  retryDelayMs = 500,
+  maxTotalMs = 60_000,
+  signal,
+}: { maxRetries?: number; retryDelayMs?: number; maxTotalMs?: number; signal?: AbortSignal } = {}): Promise<void> {
   const startedAt = Date.now();
   const params = { ontologyId: neo4j.int(-1) };
   for (let attempt = 0; ; attempt++) {
+    if (signal?.aborted) return; // 종료 중이면 조용히 멈춘다(실패가 아니다)
     let session: Session | undefined;
     try {
       session = getSession();
@@ -168,13 +180,16 @@ export async function warmUpGraphRead({ maxRetries = 120, retryDelayMs = 500 } =
       console.log(`[graph] 워밍업 완료 ${Date.now() - startedAt}ms`);
       return;
     } catch (err) {
-      if (attempt >= maxRetries || !neo4j.Neo4jError.isRetriable(err)) {
+      if (signal?.aborted) return;
+      const outOfBudget = attempt >= maxRetries || Date.now() - startedAt >= maxTotalMs;
+      if (outOfBudget || !neo4j.Neo4jError.isRetriable(err)) {
         console.warn('[graph] 워밍업 실패(무시):', err instanceof Error ? err.message : String(err));
         return;
       }
     } finally {
       try { await session?.close(); } catch { /* 닫기 실패도 무시 */ }
     }
-    await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+    // 재시도 간격 대기 — signal 이 중단되면 바로 깨어나(AbortError 는 삼킨다) 다음 바퀴 첫 줄에서 멈춘다.
+    await sleep(retryDelayMs, undefined, { signal }).catch(() => {});
   }
 }
