@@ -380,7 +380,8 @@ export default function ReviewInboxPage() {
             )}
             {!isLoading && !waiting && !offline && !isError && (pending?.length ?? 0) === 0 && (
               // 0건 안내는 공용 TableEmptyRow 만 쓴다 — role="status" 낭독과 오프라인 안내와의 모양 통일(WD-1134)
-              <TableEmptyRow colSpan={colCount} {...emptyRowProps} />
+              // announceKey: 캐시된 0건 종류 탭끼리 옮기면 같은 문구 행이 그대로 남아 다시 낭독되지 않으므로 탭을 키로 준다(WD-1635 리뷰 후속)
+              <TableEmptyRow colSpan={colCount} announceKey={filterTab} {...emptyRowProps} />
             )}
             {pending?.map((row) => (
               <ReviewRow
