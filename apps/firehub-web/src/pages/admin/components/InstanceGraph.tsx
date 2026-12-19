@@ -1049,7 +1049,7 @@ export default function InstanceGraph(props: Props) {
   }, [selectedKey, focusSeq]);
 
   return (
-    <div className="relative h-full w-full" data-testid="instance-graph" data-node-count={filteredNodes.length}>
+    <div className="isolate relative h-full w-full" data-testid="instance-graph" data-node-count={filteredNodes.length}>
       {/* Cytoscape 캔버스 마운트 지점 — 항상 렌더해 cy 라이프사이클을 단순하게 유지한다.
           canvas는 대체 텍스트가 없어 접근성 트리에서 제외하고, 아래 GraphKeyboardList가 텍스트 대체물을 담당한다.
           isolate: expand-collapse 플러그인의 큐 캔버스가 250ms 뒤 z-index 999 로 컨테이너 안에 붙는데, 쌓임 맥락이 없으면
@@ -1090,7 +1090,8 @@ export default function InstanceGraph(props: Props) {
         </div>
       )}
 
-      {/* 적재된 그래프가 아예 없는 빈 상태 — 디자인 시스템 빈 상태 규격(아이콘+제목+설명+액션, WD-1353). */}
+      {/* 적재된 그래프가 아예 없는 빈 상태 — 디자인 시스템 빈 상태 규격(아이콘+제목+설명+액션, WD-1353).
+          z-10 + 루트 isolate: 캔버스 내부 큐 캔버스와 오버레이의 우선순위를 루트 쌓임 맥락 안에 가둬, 모바일 타입 필터 칩(컨테이너 밖)이 덮이지 않게 한다(WD-1627). */}
       {graph.nodes.length === 0 && (
         <div
           className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-background px-4 text-center"
@@ -1109,7 +1110,7 @@ export default function InstanceGraph(props: Props) {
         </div>
       )}
 
-      {/* 그래프는 있으나 필터/검색 결과가 0건인 경우 — 안내 메시지 오버레이. */}
+      {/* 그래프는 있으나 필터/검색 결과가 0건인 경우 — 안내 메시지 오버레이(WD-1627, 위 z-10 주석과 같은 이유). */}
       {graph.nodes.length > 0 && filteredNodes.length === 0 && (
         <div
           className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-background text-center"
