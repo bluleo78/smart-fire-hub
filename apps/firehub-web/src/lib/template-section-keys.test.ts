@@ -4,6 +4,7 @@ import type { TemplateSection } from '@/api/proactive';
 import {
   checkSectionKeys,
   checkSectionLabelAndType,
+  checkSectionsForSave,
   SECTION_CHECK_FAILED_MESSAGE,
   validateSectionKeys,
   validateSectionLabelAndType,
@@ -144,6 +145,25 @@ describe('checkSectionLabelAndType', () => {
     expect(checkSectionLabelAndType([{ key: 'a', type: 'text', label: '가' }] as TemplateSection[])).toBeNull();
     const empty = [{ key: 'a', type: 'text', label: ' ' }] as TemplateSection[];
     expect(checkSectionLabelAndType(empty)).toBe(validateSectionLabelAndType(empty));
+  });
+});
+
+describe('checkSectionsForSave', () => {
+  it('라벨이 빈 섹션과 같은 key 가 함께 있으면 라벨 오류를 먼저 돌린다 (WD-1626 리뷰 후속)', () => {
+    const sections = [
+      { key: 'dup', type: 'text', label: '' },
+      { key: 'dup', type: 'text', label: '나' },
+    ] as TemplateSection[];
+    expect(checkSectionsForSave(sections)).toBe('섹션 "dup" (1번째 섹션)의 이름(label)이 비어 있습니다.');
+  });
+
+  it('라벨이 모두 있으면 key 중복 오류를, 문제가 없으면 null 을 돌린다', () => {
+    const dup = [
+      { key: 'dup', type: 'text', label: '가' },
+      { key: 'dup', type: 'text', label: '나' },
+    ] as TemplateSection[];
+    expect(checkSectionsForSave(dup)).toBe('섹션 Key가 중복되었습니다: "dup"');
+    expect(checkSectionsForSave([{ key: 'a', type: 'text', label: '가' }] as TemplateSection[])).toBeNull();
   });
 });
 

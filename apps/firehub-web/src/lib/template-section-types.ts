@@ -539,6 +539,15 @@ export function checkSectionKeys(sections: TemplateSection[]): string | null {
 }
 
 /**
+ * 저장 전 섹션 검사 — 형태·라벨·타입을 먼저, 그다음 key 형식·중복을 본다. 첫 오류 문구, 없으면 null. 던지지 않는다.
+ * 왜: 저장 토스트와 JSON 편집기 아래 안내가 같은 순서로 같은 문구를 보이도록 한 곳에서 순서를 정한다(WD-1626 리뷰 후속).
+ * 형태 검사를 key 검사 앞에 두는 까닭은 형태 오류를 key 검사가 먼저 삼키면 안내에 닿지 못해서다(WD-1625).
+ */
+export function checkSectionsForSave(sections: TemplateSection[]): string | null {
+  return checkSectionLabelAndType(sections) ?? checkSectionKeys(sections);
+}
+
+/**
  * validateSectionLabelAndType(형태 → 라벨·타입)을 던지지 않게 감싼다 — 저장 때 부른다.
  * 왜: 형태·라벨 검사도 재귀라 수만 단계 중첩이면 RangeError 를 던져 화면이 무너진다(WD-1626 리뷰).
  */
