@@ -146,9 +146,15 @@ public final class OntologyRules {
     }
     // dataType은 NOT NULL + CHECK(text|number|date)라 null은 애초에 저장 불가하다.
     // 기존 코드가 null을 통과시켜 제약 위반 500이 났으므로 null도 400으로 거른다(#305).
-    if (dataType == null || !DATA_TYPES.contains(dataType)) {
+    if (!isValidDataType(dataType)) {
       throw invalidDataType(name);
     }
+  }
+
+  // dataType 허용 여부 — 대소문자까지 정확히 비교하고 null 은 허용 밖이다(List.of 의 contains(null) 은 NPE 라 먼저 거른다).
+  // 온톨로지 편집과 검수 항목 등록·승인(WD-1667)이 같은 판정을 쓰게 한곳에 둔다.
+  public static boolean isValidDataType(String dataType) {
+    return dataType != null && DATA_TYPES.contains(dataType);
   }
 
   // 잘못된 dataType 문구 생성기. PATCH 경로(부분 수정이라 description==null이 "변경 없음"이므로

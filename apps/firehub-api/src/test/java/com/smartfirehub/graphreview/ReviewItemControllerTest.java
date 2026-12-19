@@ -222,13 +222,13 @@ class ReviewItemControllerTest extends WebMvcSliceTestBase {
                 .contentType("application/json")
                 .content(
                     "{\"datasetId\":12,\"chunkId\":5,\"entityKey\":\"3:화재\",\"entityType\":\"Fire\","
-                        + "\"propertyName\":\"피해액\",\"dataType\":\"NUMBER\",\"rawText\":\"약 3천만\","
+                        + "\"propertyName\":\"피해액\",\"dataType\":\"number\",\"rawText\":\"약 3천만\","
                         + "\"entityName\":\"Fire Station A\"}")
                 .header("Authorization", "Bearer valid-token"))
         .andExpect(status().isOk());
 
     verify(service)
-        .recordPendingProperty(12L, 5L, "3:화재", "Fire", "피해액", "NUMBER", "약 3천만", "Fire Station A");
+        .recordPendingProperty(12L, 5L, "3:화재", "Fire", "피해액", "number", "약 3천만", "Fire Station A");
   }
 
   @Test
@@ -239,11 +239,11 @@ class ReviewItemControllerTest extends WebMvcSliceTestBase {
                 .contentType("application/json")
                 .content(
                     "{\"datasetId\":12,\"chunkId\":5,\"entityKey\":\"3:화재\",\"entityType\":\"Fire\","
-                        + "\"propertyName\":\"피해액\",\"dataType\":\"NUMBER\",\"rawText\":\"약 3천만\"}")
+                        + "\"propertyName\":\"피해액\",\"dataType\":\"number\",\"rawText\":\"약 3천만\"}")
                 .header("Authorization", "Bearer valid-token"))
         .andExpect(status().isOk());
 
-    verify(service).recordPendingProperty(12L, 5L, "3:화재", "Fire", "피해액", "NUMBER", "약 3천만", null);
+    verify(service).recordPendingProperty(12L, 5L, "3:화재", "Fire", "피해액", "number", "약 3천만", null);
   }
 
   @Test
