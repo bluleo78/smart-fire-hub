@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
 import type { TemplateSection } from '@/api/proactive';
-import { validateSectionKeys, validateSectionLabelAndType, validateSectionShape } from '@/lib/template-section-types';
+import {
+  checkSectionKeys,
+  checkSectionLabelAndType,
+  SECTION_CHECK_FAILED_MESSAGE,
+  validateSectionKeys,
+  validateSectionLabelAndType,
+  validateSectionShape,
+} from '@/lib/template-section-types';
 
 /**
  * 섹션 Key 트리 전역 검증 회귀 테스트 (#361)
@@ -56,8 +63,87 @@ describe('validateSectionKeys', () => {
     ] as TemplateSection[];
     expect(validateSectionKeys(sections)).toContain('Bad');
   });
+
+  it('객체가 아닌 섹션·배열이 아닌 children 은 던지지 않고 안내를 돌려준다 (WD-1626)', () => {
+    expect(validateSectionKeys([null] as unknown as TemplateSection[])).toContain('섹션 형식이 올바르지 않습니다');
+    expect(validateSectionKeys([1] as unknown as TemplateSection[])).toContain('섹션 형식이 올바르지 않습니다');
+    const bad = [{ key: 'a', type: 'group', label: '가', children: { length: 1 } }] as unknown as TemplateSection[];
+    expect(() => validateSectionKeys(bad)).not.toThrow();
+    expect(validateSectionKeys(bad)).toContain('하위 섹션(children)은 목록이어야 합니다');
+  });
+
+  it('문자열이 아닌 key 는 형식 오류로 막는다 (숫자 5 포함)', () => {
+    expect(validateSectionKeys([{ key: 5, type: 'text', label: '가' }] as unknown as TemplateSection[])).toContain(
+      '섹션 Key가 없거나 문자열이 아닙니다',
+    );
+    expect(validateSectionKeys([{ type: 'text', label: '가' }] as unknown as TemplateSection[])).toContain(
+      '섹션 Key가 없거나 문자열이 아닙니다',
+    );
+  });
+
+  it('children 이 null 이면 없는 것으로 보고 통과한다', () => {
+    const sections = [{ key: 'g', type: 'group', label: '그룹', children: null }] as unknown as TemplateSection[];
+    expect(validateSectionKeys(sections)).toBeNull();
+  });
+
+  it('그룹 하위의 배열 아닌 children 은 조상 경로와 함께 알린다', () => {
+    const sections = [
+      { key: 'g', type: 'group', label: '그룹', children: [{ key: 'c', type: 'group', label: '하위', children: 'x' }] },
+    ] as unknown as TemplateSection[];
+    const error = validateSectionKeys(sections);
+    expect(error).toContain('그룹 하위');
+    expect(error).toContain('섹션 "c"의');
+    expect(error).toContain('하위 섹션(children)은 목록이어야 합니다');
+  });
 });
 
+describe('checkSectionKeys', () => {
+  it('정상 트리는 null 을 돌려준다', () => {
+    expect(checkSectionKeys([{ key: 'a', type: 'text', label: '가' }] as TemplateSection[])).toBeNull();
+  });
+
+  it('중복 key 는 validateSectionKeys 와 같은 문구를 돌려준다', () => {
+    const sections = [
+      { key: 'a', type: 'text', label: '가' },
+      { key: 'a', type: 'text', label: '나' },
+    ] as TemplateSection[];
+    expect(checkSectionKeys(sections)).toBe(validateSectionKeys(sections));
+    expect(checkSectionKeys(sections)).toContain('중복');
+  });
+
+  it('수만 단계 중첩으로 재귀가 RangeError 를 던져도 던짐 안내 문구를 돌려준다', () => {
+    // 반복문으로 깊은 트리를 만든다(재귀로 만들면 생성 단계에서 먼저 터진다)
+    let node: Record<string, unknown> = { key: 'leaf', type: 'text', label: '끝' };
+    for (let i = 0; i < 20000; i++) {
+      node = { key: 'g' + i, type: 'group', label: 'G', children: [node] };
+    }
+    const sections = [node] as unknown as TemplateSection[];
+    expect(checkSectionKeys(sections)).toBe(SECTION_CHECK_FAILED_MESSAGE);
+  });
+
+  it('형태 오류는 key 검사보다 먼저, 형태 검사와 같은 문구로 돌려준다 (WD-1625 와 합침)', () => {
+    const sections = [
+      { key: 'Bad', type: 'group', label: '그룹', children: { key: 'x' } },
+    ] as unknown as TemplateSection[];
+    expect(checkSectionKeys(sections)).toBe(validateSectionShape(sections));
+  });
+});
+
+describe('checkSectionLabelAndType', () => {
+  it('수만 단계 중첩으로 형태·라벨 재귀가 던져도 던짐 안내 문구를 돌려준다', () => {
+    let node: Record<string, unknown> = { key: 'leaf', type: 'text', label: '끝' };
+    for (let i = 0; i < 20000; i++) {
+      node = { key: 'g' + i, type: 'group', label: 'G', children: [node] };
+    }
+    expect(checkSectionLabelAndType([node] as unknown as TemplateSection[])).toBe(SECTION_CHECK_FAILED_MESSAGE);
+  });
+
+  it('정상 트리는 null, 빈 라벨은 validateSectionLabelAndType 과 같은 문구를 돌려준다', () => {
+    expect(checkSectionLabelAndType([{ key: 'a', type: 'text', label: '가' }] as TemplateSection[])).toBeNull();
+    const empty = [{ key: 'a', type: 'text', label: ' ' }] as TemplateSection[];
+    expect(checkSectionLabelAndType(empty)).toBe(validateSectionLabelAndType(empty));
+  });
+});
 
 describe('validateSectionLabelAndType', () => {
   it('정상 트리는 null을 반환한다', () => {

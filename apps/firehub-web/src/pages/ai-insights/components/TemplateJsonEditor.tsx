@@ -16,7 +16,7 @@ interface TemplateJsonEditorProps {
   value: string;
   onChange: (value: string) => void;
   readonly?: boolean;
-  /** JSON 구문 오류 안내 — 있으면 편집기 바로 아래 role=alert 로 보이고 편집기의 aria-describedby 로 잇는다(WD-1540). 저장·탭 전환 토스트와 같은 문구다. */
+  /** JSON 구문·모양 오류와 섹션 Key 형식·중복 오류(WD-1626) 안내 — 있으면 편집기 바로 아래 role=alert 로 보이고 편집기의 aria-describedby 로 잇는다(WD-1540). 저장·탭 전환 토스트와 같은 문구다. */
   errorMessage?: string;
 }
 

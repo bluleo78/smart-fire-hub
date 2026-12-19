@@ -259,8 +259,9 @@ test.describe('리포트 템플릿 — 그룹 하위 섹션 Key 검증 (#361)', 
 
     await page.getByRole('button', { name: '저장' }).click();
 
-    // 형식 오류 토스트가 뜨고 저장이 차단된다
-    await expect(page.getByText(/섹션 Key "BAD KEY!"가 올바르지 않습니다/)).toBeVisible({ timeout: 10000 });
+    // 형식 오류 토스트가 뜨고 저장이 차단된다 — 같은 문구가 편집기 아래 안내(role=alert)에도 남는다(WD-1626)
+    await expect(page.locator('[data-sonner-toast]').getByText(/섹션 Key "BAD KEY!"가 올바르지 않습니다/)).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('#template-json-error-message')).toHaveText(/섹션 Key "BAD KEY!"가 올바르지 않습니다/);
     expect(putCapture.requests).toHaveLength(0);
   });
 });

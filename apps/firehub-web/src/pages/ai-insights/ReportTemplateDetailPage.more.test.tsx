@@ -14,6 +14,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { ReportTemplate, UpdateReportTemplateRequest } from '@/api/proactive';
 import { formatUnsupportedValueHint, REPORT_NUMBER_SOURCE_GUIDE } from '@/lib/report-instruction-hints';
+import { SECTION_CHECK_FAILED_MESSAGE } from '@/lib/template-section-types';
 import { captureRequests, expectNoRequest, expectNoToast, expectQueriesSettled, findToast } from '@/test/screenAssertions';
 
 import {
@@ -405,6 +406,92 @@ describe('양식 상세 — 미저장 변경 이탈 가드 (이슈 #58)', () => 
     await waitFor(() => expect(view.location()).toBe('/ai-insights/templates/100'));
     expect(post.calls).toHaveLength(1);
     expect(screen.queryByText('미저장 변경사항')).not.toBeInTheDocument();
+  });
+
+  it('새 양식의 JSON 탭에 같은 key 섹션 둘을 넣고 만들기를 누르면 막고, 겹친 key 를 토스트와 편집기 아래 안내로 알린다 (WD-1626)', async () => {
+    const post = captureRequests('post', '/proactive/templates', () => HttpResponse.json(createTemplate({ id: 101, builtin: false })));
+    const view = renderTemplate('/ai-insights/templates/new', { handlers: [post.handler] });
+    await screen.findByRole('heading', { name: '새 리포트 양식' });
+    await fill(view.user, nameInput(), 'QA29 중복 키');
+    const editor = await openJsonTab(view.user);
+    replaceJson(
+      editor,
+      '{"sections": [{"key": "dup", "type": "text", "label": "가"}, {"key": "dup", "type": "text", "label": "나"}]}',
+    );
+
+    await view.user.click(screen.getByRole('button', { name: '만들기' }));
+
+    await findToast('섹션 Key가 중복되었습니다: "dup"');
+    await expectNoRequest(post.calls);
+    // 토스트가 사라져도 이유가 남도록 편집기 아래에 같은 문구가 보이고 편집기와 이어진다
+    const alert = document.getElementById(editor.getAttribute('aria-describedby') ?? '');
+    expect(alert).toHaveAttribute('role', 'alert');
+    expect(alert).toHaveTextContent('섹션 Key가 중복되었습니다: "dup"');
+  });
+
+  it('JSON 탭의 children 이 배열이 아니면 만들기·빌더 탭 전환을 막고 편집기 아래에 안내한다 (WD-1626)', async () => {
+    const post = captureRequests('post', '/proactive/templates', () => HttpResponse.json(createTemplate({ id: 102, builtin: false })));
+    const view = renderTemplate('/ai-insights/templates/new', { handlers: [post.handler] });
+    await screen.findByRole('heading', { name: '새 리포트 양식' });
+    await fill(view.user, nameInput(), 'children 형식');
+    const editor = await openJsonTab(view.user);
+    replaceJson(editor, '{"sections": [{"key": "g", "type": "group", "label": "그룹", "children": {"length": 1}}]}');
+
+    const alert = await waitFor(() => {
+      const el = document.getElementById(editor.getAttribute('aria-describedby') ?? '');
+      expect(el).toHaveTextContent('섹션 "g"의 하위 섹션(children)은 목록이어야 합니다');
+      return el;
+    });
+    expect(alert).toHaveAttribute('role', 'alert');
+    await view.user.click(screen.getByRole('tab', { name: '빌더' }));
+    // 막은 경로에서만 토스트가 뜬다 — 탭 전환이 startTransition 이라 클릭 직후 aria-selected 만 보면 막지 않아도 통과할 수 있다.
+    // 토스트 문구가 편집기 아래 안내와 같아야 한다(형태 → key 같은 순서·같은 문구, WD-1625 와 합침)
+    await findToast(alert?.textContent ?? '');
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'JSON' })).toHaveAttribute('aria-selected', 'true'));
+    expect(screen.getByRole('tab', { name: '빌더' })).toHaveAttribute('aria-selected', 'false');
+    await view.user.click(screen.getByRole('button', { name: '만들기' }));
+    await expectNoRequest(post.calls);
+  });
+
+  it('수만 단계 중첩 JSON 도 화면이 무너지지 않고 검사 실패 안내를 보이며 만들기를 막는다 (WD-1626)', async () => {
+    const post = captureRequests('post', '/proactive/templates', () => HttpResponse.json(createTemplate({ id: 103, builtin: false })));
+    const view = renderTemplate('/ai-insights/templates/new', { handlers: [post.handler] });
+    await screen.findByRole('heading', { name: '새 리포트 양식' });
+    await fill(view.user, nameInput(), '깊은 중첩');
+    const editor = await openJsonTab(view.user);
+    // 재귀가 RangeError 를 던질 만큼 깊게 — 문자열 반복으로 한 번에 만든다
+    const depth = 20000;
+    let json = '';
+    for (let i = 0; i < depth; i++) json += `{"key":"g${i}","type":"group","label":"g","children":[`;
+    json += '{"key":"x","type":"text","label":"x"}';
+    for (let i = 0; i < depth; i++) json += ']}';
+    replaceJson(editor, '{"sections": [' + json + ']}');
+
+    await waitFor(() => {
+      const el = document.getElementById(editor.getAttribute('aria-describedby') ?? '');
+      expect(el).toHaveTextContent(SECTION_CHECK_FAILED_MESSAGE);
+    });
+    await view.user.click(screen.getByRole('button', { name: '만들기' }));
+    await findToast(SECTION_CHECK_FAILED_MESSAGE);
+    await expectNoRequest(post.calls);
+  });
+
+  it('JSON 탭의 중복 key 안내는 key 를 고치면 사라진다 (WD-1626)', async () => {
+    const view = renderTemplate('/ai-insights/templates/new');
+    await screen.findByRole('heading', { name: '새 리포트 양식' });
+    const editor = await openJsonTab(view.user);
+    replaceJson(
+      editor,
+      '{"sections": [{"key": "dup", "type": "text", "label": "가"}, {"key": "dup", "type": "text", "label": "나"}]}',
+    );
+    expect(await screen.findByText('섹션 Key가 중복되었습니다: "dup"')).toBeInTheDocument();
+
+    replaceJson(
+      editor,
+      '{"sections": [{"key": "dup", "type": "text", "label": "가"}, {"key": "dup2", "type": "text", "label": "나"}]}',
+    );
+    await waitFor(() => expect(screen.queryByText('섹션 Key가 중복되었습니다: "dup"')).not.toBeInTheDocument());
+    expect(editor).not.toHaveAttribute('aria-describedby');
   });
 
   it('편집 중 이름을 바꾸고 취소하면 이탈 확인 창이 뜬다', async () => {
