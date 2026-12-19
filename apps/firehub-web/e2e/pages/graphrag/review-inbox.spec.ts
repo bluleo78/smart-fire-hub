@@ -225,6 +225,27 @@ test.describe('AI 검수 인박스', () => {
     });
   });
 
+  // WD-1655: 정정값이 남은 채 브라우저 뒤로 가기를 누르면 「저장하지 않은 변경사항」 확인 창이 뜬다 — 실제 history 이동은 happy-dom 이 못 재 E2E 로 둔다.
+  test('정정값이 남은 채 브라우저 뒤로 가기를 누르면 확인 창이 뜨고, 취소하면 값이 남는다 (WD-1655)', { tag: '@platform' }, async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/v1/graphrag/review-items', [createPropertyReviewItem()]);
+
+    // 실제 히스토리 스택이 쌓이도록 탐색 화면에서 사이드바 링크로 SPA 이동한다(goto 는 문서를 새로 열어 뒤로 가기가 popstate 가 아니다)
+    await page.goto('/knowledge-graph/explore');
+    await page.locator('a[href^="/knowledge-graph/review"]').first().click();
+    await page.getByRole('tab', { name: '속성' }).click();
+    const input = page.getByTestId('review-inbox-table').getByRole('textbox').first();
+    await input.fill('30000000');
+
+    await page.goBack();
+
+    const dialog = page.getByRole('alertdialog');
+    await expect(dialog).toContainText('저장하지 않은 변경사항');
+    expect(new URL(page.url()).pathname).toBe('/knowledge-graph/review');
+    await dialog.getByRole('button', { name: '취소' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(input).toHaveValue('30000000');
+  });
+
   // WD-900: 근거 토글의 클릭 상자가 글자 높이(16px)뿐이라 누르기 어려웠다 — 접힘·펼침 모두 32px 이상이어야 한다.
   test('원문 근거 토글은 접힘·펼침 모두 클릭 영역 높이가 32px 이상이다 (WD-900)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
     await mockApi(page, 'GET', '/api/v1/graphrag/review-items', [createSynonymReviewItem(), createPropertyReviewItem()]);

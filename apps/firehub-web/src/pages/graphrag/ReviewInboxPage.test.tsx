@@ -8,6 +8,7 @@
  */
 import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
+import { Link } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 
 import { expectSelectedTabControlsPanel } from '@/test/screenAssertions';
@@ -22,9 +23,15 @@ const LIST = '/graphrag/review-items';
 const WRITE = ['dataset:read', 'dataset:write'];
 
 /** 화면을 올린다 — 기본은 검수 권한(dataset:write)이 있는 사용자 */
-function renderInbox(handlers: RequestHandler[], opts: { permissions?: string[]; path?: string } = {}) {
-  return renderCommon(<ReviewInboxPage />, {
+function renderInbox(handlers: RequestHandler[], opts: { permissions?: string[]; path?: string; withLink?: boolean } = {}) {
+  // withLink: 화면 밖으로 나가는 링크를 함께 그린다 — 이탈 가드(WD-1655)가 링크 클릭을 가로채는지 보려는 시험용
+  const ui = opts.withLink
+    ? (<><Link to="/data/datasets">데이터셋</Link><ReviewInboxPage /></>)
+    : <ReviewInboxPage />;
+  return renderCommon(ui, {
     path: opts.path ?? PATH,
+    // 링크 시험은 라우트로 감싸 이동하면 검수 화면이 실제로 사라지게 한다(안 감싸면 주소만 바뀌고 화면이 남는다)
+    route: opts.withLink ? PATH : undefined,
     handlers,
     permissions: opts.permissions ?? WRITE,
   });
@@ -938,5 +945,242 @@ describe('검수함 — 종류 필터 탭 aria-controls (WD-514)', () => {
 
     await user.click(screen.getByRole('tab', { name: '동의어' }));
     expectSelectedTabControlsPanel(screen.getByRole('tab', { name: '동의어' }));
+  });
+});
+
+/**
+ * 정정값 유지·떠날 때 확인 (WD-1655) — 정정값은 페이지 상태라 탭 왕복에 남고,
+ * 저장하지 않은(공백 아닌) 값이 있으면 링크 이동 때 공용 확인 창이 뜬다.
+ */
+describe('정정값 유지·떠날 때 확인 (WD-1655)', () => {
+  const NUM = '정정 숫자(예: 30000000)';
+  const LEAVE_TEXT = '저장하지 않은 변경사항이 있습니다. 이탈하시겠습니까?';
+  /** 링크 이동 뒤 검수 화면이 사라질 때까지 기다린다 — 그 뒤에야 창 부재 단언이 거짓 통과하지 않는다(WD-1663) */
+  const leftInbox = () => waitFor(() => expect(screen.queryByRole('heading', { name: 'AI 검수' })).toBeNull());
+  const leaveLink = () => screen.getByRole('link', { name: '데이터셋' });
+
+  it('탭을 오가도 정정값이 남고 확인 창은 뜨지 않는다', async () => {
+    const list = listHandler((url) => {
+      const type = url.searchParams.get('itemType') ?? url.searchParams.get('type');
+      if (type === 'property_normalization') return [createPropertyReviewItem()];
+      if (type === 'entity_extraction') return [createEntityReviewItem()];
+      return [createPropertyReviewItem(), createEntityReviewItem()];
+    });
+    const view = renderInbox([list.handler], { path: `${PATH}?type=property_normalization`, withLink: true });
+
+    await fill(view.user, await screen.findByPlaceholderText(NUM), '30000000');
+    await view.user.click(screen.getByRole('tab', { name: '엔티티' }));
+    expect(await screen.findByText('노후 배선 추정')).toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await view.user.click(screen.getByRole('tab', { name: '속성' }));
+    expect(await screen.findByPlaceholderText(NUM)).toHaveValue('30000000');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(view.location()).toContain('type=property_normalization');
+  });
+
+  it('값이 있으면 링크 이동 때 확인 창이 뜨고 취소하면 값이 남고 이탈하면 이동한다', async () => {
+    const view = renderInbox([simpleList({ items: [createPropertyReviewItem()] }).handler], { withLink: true });
+    await fill(view.user, await screen.findByPlaceholderText(NUM), '30000000');
+
+    await view.user.click(leaveLink());
+    expect(await screen.findByRole('alertdialog')).toBeVisible();
+    expect(screen.getByText(LEAVE_TEXT)).toBeVisible();
+    expect(view.location()).toBe(PATH);
+
+    await view.user.click(screen.getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(screen.getByPlaceholderText(NUM)).toHaveValue('30000000');
+
+    await view.user.click(leaveLink());
+    await view.user.click(await screen.findByRole('button', { name: '이탈' }));
+    await waitFor(() => expect(view.location()).toBe('/data/datasets'));
+  });
+
+  it('공백만 입력한 칸은 확인 창 없이 이동한다', async () => {
+    const view = renderInbox([simpleList({ items: [createPropertyReviewItem()] }).handler], { withLink: true });
+    await fill(view.user, await screen.findByPlaceholderText(NUM), '   ');
+
+    await view.user.click(leaveLink());
+    await waitFor(() => expect(view.location()).toBe('/data/datasets'));
+    await leftInbox();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  describe('두 행', () => {
+    const ROW2 = () => createPropertyReviewItem({
+      id: 3, datasetId: 9, datasetName: '별관 데이터',
+      payload: { entityKey: '3:별관 화재', entityType: 'Incident', propertyName: '피해액', dataType: 'number', rawText: '수억원대', sourceChunkIds: [8] },
+    });
+    const box2 = () => screen.getByRole('textbox', { name: /수억원대/ });
+    const apply1 = () => screen.getByRole('button', { name: /수천만원대.*— 정정 적용$/ });
+
+    function setup() {
+      const holder = { items: [createPropertyReviewItem(), ROW2()] };
+      const approve = captureRequests('post', `${LIST}/2/approve`, () => {
+        holder.items = holder.items.filter((i) => i.id !== 2);
+        return createPropertyReviewItem({ status: 'approved' });
+      });
+      return { holder, view: renderInbox([simpleList(holder).handler, approve.handler], { withLink: true }) };
+    }
+
+    it('한 행만 처리하면 그 행 값만 지워져 값이 없는 다른 행은 확인 창 없이 이동한다', async () => {
+      const { view } = setup();
+      await fill(view.user, await screen.findByRole('textbox', { name: /수천만원대/ }), '30000000');
+      await view.user.click(apply1());
+      await view.user.click(confirmAction());
+      await findToast('검수를 승인했습니다.');
+      await waitFor(() => expect(screen.queryByText('“수천만원대”')).toBeNull());
+
+      await view.user.click(leaveLink());
+      await waitFor(() => expect(view.location()).toBe('/data/datasets'));
+      await leftInbox();
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+    });
+
+    it('두 행 모두 입력하고 하나만 처리하면 남은 행의 값 때문에 확인 창이 뜬다', async () => {
+      const { view } = setup();
+      await fill(view.user, await screen.findByRole('textbox', { name: /수천만원대/ }), '30000000');
+      await fill(view.user, box2(), '500000000');
+      await view.user.click(apply1());
+      await view.user.click(confirmAction());
+      await waitFor(() => expect(screen.queryByText('“수천만원대”')).toBeNull());
+      expect(box2()).toHaveValue('500000000');
+
+      await view.user.click(leaveLink());
+      expect(await screen.findByRole('alertdialog')).toBeVisible();
+      expect(view.location()).toBe(PATH);
+    });
+  });
+
+  it('값을 넣은 행을 거부하면 확인 창 없이 이동한다', async () => {
+    const holder = { items: [createPropertyReviewItem()] };
+    const reject = captureRequests('post', `${LIST}/2/reject`, () => {
+      holder.items = [];
+      return createPropertyReviewItem({ status: 'rejected' });
+    });
+    const view = renderInbox([simpleList(holder).handler, reject.handler], { withLink: true });
+    await fill(view.user, await screen.findByPlaceholderText(NUM), '30000000');
+    await view.user.click(verbButton('거부'));
+    await view.user.click(confirmAction());
+    await findToast('검수를 거부했습니다.');
+    await waitFor(() => expect(screen.queryByPlaceholderText(NUM)).toBeNull());
+
+    await view.user.click(leaveLink());
+    await waitFor(() => expect(view.location()).toBe('/data/datasets'));
+    await leftInbox();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('이미 처리됨(409)으로 행이 사라지면 그 값도 지워져 확인 창 없이 이동한다', async () => {
+    const holder = { items: [createPropertyReviewItem()] };
+    const approve = captureRequests('post', `${LIST}/2/approve`, () => {
+      holder.items = [];
+      return errorResponse(409, '이미 처리된 항목입니다(status=approved): 2');
+    });
+    const view = renderInbox([simpleList(holder).handler, approve.handler], { withLink: true });
+    await fill(view.user, await screen.findByPlaceholderText(NUM), '30000000');
+    await view.user.click(verbButton('정정 적용'));
+    await view.user.click(confirmAction());
+    await findToast('이미 다른 사용자가 처리한 항목입니다. 목록을 새로고침했습니다.');
+    await waitFor(() => expect(screen.queryByPlaceholderText(NUM)).toBeNull());
+
+    await view.user.click(leaveLink());
+    await waitFor(() => expect(view.location()).toBe('/data/datasets'));
+    await leftInbox();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('요청 중에 칸을 더 고쳐도 승인이 성공하면 행과 값이 지워져 확인 창 없이 이동한다', async () => {
+    const holder = { items: [createPropertyReviewItem()] };
+    const gate = createGate();
+    const approve = captureRequests('post', `${LIST}/2/approve`, async () => {
+      await gate.promise;
+      holder.items = [];
+      return createPropertyReviewItem({ status: 'approved' });
+    });
+    const view = renderInbox([simpleList(holder).handler, approve.handler], { withLink: true });
+    await fill(view.user, await screen.findByPlaceholderText(NUM), '30000000');
+    await view.user.click(verbButton('정정 적용'));
+    await view.user.click(confirmAction());
+    await waitFor(() => expect(approve.calls).toHaveLength(1));
+    // 응답을 붙들어 둔 사이 칸을 더 고친다 — 값 비교로 지우면 이 값이 남아 보이지 않는 채 확인 창을 띄운다
+    await view.user.type(screen.getByPlaceholderText(NUM), '1');
+    gate.release();
+    await findToast('검수를 승인했습니다.');
+    await waitFor(() => expect(screen.queryByPlaceholderText(NUM)).toBeNull());
+
+    await view.user.click(leaveLink());
+    await waitFor(() => expect(view.location()).toBe('/data/datasets'));
+    await leftInbox();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('요청 중에 칸을 더 고쳐도 409(이미 처리됨)면 행과 값이 지워져 확인 창 없이 이동한다', async () => {
+    const holder = { items: [createPropertyReviewItem()] };
+    const gate = createGate();
+    const approve = captureRequests('post', `${LIST}/2/approve`, async () => {
+      await gate.promise;
+      holder.items = [];
+      return errorResponse(409, '이미 처리된 항목입니다(status=approved): 2');
+    });
+    const view = renderInbox([simpleList(holder).handler, approve.handler], { withLink: true });
+    await fill(view.user, await screen.findByPlaceholderText(NUM), '30000000');
+    await view.user.click(verbButton('정정 적용'));
+    await view.user.click(confirmAction());
+    await waitFor(() => expect(approve.calls).toHaveLength(1));
+    await view.user.type(screen.getByPlaceholderText(NUM), '1');
+    gate.release();
+    await findToast('이미 다른 사용자가 처리한 항목입니다. 목록을 새로고침했습니다.');
+    await waitFor(() => expect(screen.queryByPlaceholderText(NUM)).toBeNull());
+
+    await view.user.click(leaveLink());
+    await waitFor(() => expect(view.location()).toBe('/data/datasets'));
+    await leftInbox();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('값이 있으면 beforeunload(새로고침·탭 닫기)를 막고 값이 없으면 막지 않는다', async () => {
+    const view = renderInbox([simpleList({ items: [createPropertyReviewItem()] }).handler]);
+    const input = await screen.findByPlaceholderText(NUM);
+    const prevented = () => {
+      const ev = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    };
+    expect(prevented()).toBe(false);
+    await fill(view.user, input, '30000000');
+    expect(prevented()).toBe(true);
+    await view.user.clear(input);
+    await waitFor(() => expect(prevented()).toBe(false));
+  });
+
+  it('두 행에 입력하고 전체→속성 탭을 왕복해도 각 행에 자기 값이 남는다', async () => {
+    const row2 = createPropertyReviewItem({
+      id: 3, datasetId: 9, datasetName: '별관 데이터',
+      payload: { entityKey: '3:별관 화재', entityType: 'Incident', propertyName: '피해액', dataType: 'number', rawText: '수억원대', sourceChunkIds: [8] },
+    });
+    const list = listHandler(() => [createPropertyReviewItem(), row2]);
+    const view = renderInbox([list.handler], { path: `${PATH}?type=property_normalization` });
+    await fill(view.user, await screen.findByRole('textbox', { name: /수천만원대/ }), '30000000');
+    await fill(view.user, screen.getByRole('textbox', { name: /수억원대/ }), '500000000');
+    await view.user.click(screen.getByRole('tab', { name: '전체' }));
+    await waitFor(() => expect(view.location()).not.toContain('type='));
+    await view.user.click(screen.getByRole('tab', { name: '속성' }));
+    expect(await screen.findByRole('textbox', { name: /수천만원대/ })).toHaveValue('30000000');
+    expect(screen.getByRole('textbox', { name: /수억원대/ })).toHaveValue('500000000');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('다른 사유의 409 는 행과 입력값을 남겨 다시 고쳐 보낼 수 있다', async () => {
+    const reason = '숫자 속성의 정정값은 숫자여야 합니다. 입력값: "30000000"';
+    const approve = captureRequests('post', `${LIST}/2/approve`, () => errorResponse(409, reason));
+    const view = renderInbox([simpleList({ items: [createPropertyReviewItem()] }).handler, approve.handler]);
+    await fill(view.user, await screen.findByPlaceholderText(NUM), '30000000');
+    await view.user.click(verbButton('정정 적용'));
+    await view.user.click(confirmAction());
+
+    await findToast(reason);
+    expect(screen.getByPlaceholderText(NUM)).toHaveValue('30000000');
+    expect(verbButton('정정 적용')).toBeEnabled();
   });
 });
