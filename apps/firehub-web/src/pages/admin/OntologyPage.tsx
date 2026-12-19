@@ -411,6 +411,8 @@ export default function OntologyPage() {
     navigate(`/knowledge-graph/${next === 'schema' ? 'model' : 'explore'}`);
   };
   const [activeTypes, setActiveTypes] = useState<Set<string>>(new Set()); // 빈 Set = 전체
+  // 좁은 화면 필터 배너(WD-1642)의 보이는 이름·title 이 같은 문자열을 쓰도록 한 번만 만든다
+  const activeTypeNames = [...activeTypes].join(', ');
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<GraphNode | null>(null);
   // 관계 클릭으로 옮길 때마다 오르는 이동 순번 — 같은 키 재이동도 effect 가 다시 돌게 한다(WD-1398).
@@ -1421,8 +1423,20 @@ export default function OntologyPage() {
                 className="absolute left-2 top-2 z-10 flex max-w-[calc(100%-1rem)] items-center gap-1.5 rounded-full border bg-background/95 py-0.5 pl-3 pr-1 text-xs shadow-sm sm:hidden"
                 data-testid="active-type-filter-chip"
               >
-                <span className="min-w-0 truncate">
-                  {activeTypes.size <= 2 ? [...activeTypes].join(', ') : `${activeTypes.size}개 타입`}만 보는 중
+                {/* 타입 이름(최대 2개)이 길면 한 덩어리 truncate 가 꼬리의 「만 보는 중」부터 잘라 무슨 배너인지 알 수 없었다(WD-1642).
+                    이름과 접미사를 나눠 이름만 말줄임(min-w-0 truncate)하고 접미사(shrink-0)는 늘 보이게 한다. 잘린 이름은 title 로 전체를 남긴다.
+                    둘 사이에 공백·gap 을 두지 않는다 — 한국어 조사처럼 붙여 읽히도록 「Building만 보는 중」으로 이어 붙인다. */}
+                <span className="flex min-w-0">
+                  <span
+                    className="min-w-0 truncate"
+                    title={activeTypeNames}
+                    data-testid="active-type-filter-label"
+                  >
+                    {activeTypes.size <= 2 ? activeTypeNames : `${activeTypes.size}개 타입`}
+                  </span>
+                  <span className="shrink-0" data-testid="active-type-filter-suffix">
+                    만 보는 중
+                  </span>
                 </span>
                 <Button
                   variant="ghost"
