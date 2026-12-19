@@ -399,17 +399,16 @@ export function registerGraphragTools(
         // resolveOntologyById 를 거치는 이유: 이 왕복이 소유권 확인(RLS 경계)이고, 그것만이
         // 적재에 쓸 VerifiedOntologyId 를 만든다 — getOntologyById 직접 호출로는 타입이 맞지 않는다.
         const { ontology, ontologyId } = await resolveOntologyById(shareClient, mapping.ontologyId);
-        // 도중 실패 시 FAILED 이력에 진행분을 남긴다 — load 성공분(노드·엣지)과 읽은 행 수(chunkCount).
+        // 도중 실패 시 FAILED 이력에 진행분을 남긴다 — load 성공분(노드·엣지)과 투영을 마친 쪽의 행 수(chunkCount).
         const tracker = createLoadTracker();
-        let rowsRead = 0;
+        let rowsDone = 0;
         const summary = await projectTableDataset(
           {
-            fetchRows: async (id, page, size) => {
-              const dataPage = await (shareClient.queryDatasetData(id, { page, size, includeTotalCount: true }) as Promise<DataPage>);
-              rowsRead += dataPage.rows.length; // 성공한 응답의 행만 센다
-              return dataPage;
-            },
+            fetchRows: (id, page, size) =>
+              shareClient.queryDatasetData(id, { page, size, includeTotalCount: true }) as Promise<DataPage>,
             load: tracker.wrap(loadTableGraph),
+            // 읽기만 하고 load 가 실패한 쪽의 행은 세지 않는다(WD-1664 리뷰 후속).
+            onPageProjected: (rows) => { rowsDone += rows; },
             // 투영 마무리 맞추기(WD-1657): 적재와 같은 방식으로 캐시 우회 재조회 + 노드 맞추기.
             reconcile: reconcileDepsFor(ontologyId),
           },
@@ -418,7 +417,7 @@ export function registerGraphragTools(
           // 투영 도중 실패 — FAILED 이력을 남기고 원래 오류를 그대로 다시 던진다(적재와 같은 이유).
           await recordIngestBestEffort(shareClient, args.datasetId, {
             schemaVersionAtIngest: ontology.schemaVersion,
-            chunkCount: rowsRead, nodeCount: tracker.nodeCount, edgeCount: tracker.edgeCount,
+            chunkCount: rowsDone, nodeCount: tracker.nodeCount, edgeCount: tracker.edgeCount,
             extractionFailures: 0, status: 'FAILED',
           }, '표 투영 실패');
           throw err;
