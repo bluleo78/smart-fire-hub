@@ -5,7 +5,7 @@
 import neo4j from 'neo4j-driver';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { getSession, closeDriver } from './neo4j-client.js';
-import { deleteEntityTypeNodes, renameEntityTypeNodes, reconcileIngestedNodes } from './entity-type-nodes.js';
+import { deleteEntityTypeNodes, renameEntityTypeNodes, reconcileIngestedNodes, RECONCILE_BATCH } from './entity-type-nodes.js';
 import type { Ontology } from './ontology.js';
 import { VerifiedOntologyId } from './verified-ontology-id.js';
 import { TEST_NAME_PREFIX, cleanupMarked, edgeCount, makeNode, nodeExists } from './__fixtures__/neo4j.js';
@@ -129,5 +129,22 @@ describe('reconcileIngestedNodes (integration)', () => {
     expect(await reconcileIngestedNodes(A, [K.a12, legacy], currentWith('Other'))).toEqual({ deleted: 0, renamed: 0 });
     expect(await typeOf(K.a12, A)).toBe('Other');
     expect(await nodeExists(legacy)).toBe(true);
+  });
+
+  // WD-1657: 묶음 크기를 넘는 key 도 실 Neo4j 에서 모두 맞추고 묶음별 수를 더한다.
+  it('묶음 크기를 넘는 key 를 나눠 보내 모두 지우고 지운 수를 더한다', async () => {
+    await cleanupMarked(); await seed();
+    const many = Array.from({ length: RECONCILE_BATCH + 2 }, (_, i) => `1:${TEST_NAME_PREFIX}b${i}`);
+    const s = getSession();
+    try {
+      await s.run(
+        'UNWIND $keys AS k MERGE (n:Entity {key:k}) SET n.name = substring(k, 2), n.type = $type, n.ontologyId = $oid',
+        { keys: many, type: 'Vehicle', oid: neo4j.int(A) },
+      );
+    } finally { await s.close(); }
+    expect(await reconcileIngestedNodes(A, [...many, K.a12], currentWith('Renamed'))).toEqual({ deleted: RECONCILE_BATCH + 2, renamed: 1 });
+    expect(await nodeExists(many[0])).toBe(false);
+    expect(await nodeExists(many[many.length - 1])).toBe(false);
+    expect(await typeOf(K.a12, A)).toBe('Renamed');
   });
 });
