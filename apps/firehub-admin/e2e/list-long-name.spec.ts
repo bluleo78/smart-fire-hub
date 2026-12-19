@@ -1,7 +1,9 @@
+import type { Locator, Page } from '@playwright/test';
+
 import { createAccount, createAccountPage, createTenant } from './factories/platform.factory';
 import { mockApi } from './fixtures/api-mock';
 import { expect, test } from './fixtures/auth.fixture';
-import { expectInsideViewport, expectNoOverflow, VIEWPORT_WIDTH } from './fixtures/layout';
+import { expectInsideViewport, expectNoOverflow, expectTruncatedWithin, VIEWPORT_WIDTH } from './fixtures/layout';
 
 /**
  * WD-1628: 공백 없는 긴 이름(테넌트 150자·계정 80자)이 목록의 이름 열을 밀어
@@ -32,11 +34,7 @@ test.describe('목록 긴 이름 — 이름 열에 머무르고 다른 열이 �
     await expect(nameLink).toHaveAttribute('title', LONG_TENANT_NAME);
 
     // 폭 제한이 실제로 먹는지 — 상자는 20rem(320px)+1px 안에, 내용(전문)은 상자보다 넓어 잘려야 한다.
-    const nameBox = await nameLink.boundingBox();
-    expect(nameBox, '이름 링크가 측정된다').not.toBeNull();
-    expect(nameBox!.width, '이름 링크 폭 ≤ max-w-[20rem]').toBeLessThanOrEqual(321);
-    const clip = await nameLink.evaluate((el) => ({ scrollWidth: el.scrollWidth, clientWidth: el.clientWidth }));
-    expect(clip.scrollWidth, '이름 전문이 상자 폭을 넘어 잘린다').toBeGreaterThan(clip.clientWidth);
+    await expectTruncatedWithin(nameLink, 320, '이름 링크');
 
     // 상태 열 머리글이 표 가시 영역(뷰포트) 안에 보인다 — 긴 이름이 오른쪽 열을 밀어내지 않는지.
     const statusHeader = page.getByRole('columnheader', { name: '상태' });
@@ -88,11 +86,7 @@ test.describe('목록 긴 이름 — 이름 열에 머무르고 다른 열이 �
     await expect(nameSpan).toHaveAttribute('title', `${LONG_ACCOUNT_NAME} (userId: 10)`);
 
     // 폭 제한이 실제로 먹는지 — 상자는 16rem(256px)+1px 안에, 내용은 상자보다 넓어 잘려야 한다.
-    const nameBox = await nameSpan.boundingBox();
-    expect(nameBox, '이름 span 이 측정된다').not.toBeNull();
-    expect(nameBox!.width, '이름 span 폭 ≤ max-w-[16rem]').toBeLessThanOrEqual(257);
-    const clip = await nameSpan.evaluate((el) => ({ scrollWidth: el.scrollWidth, clientWidth: el.clientWidth }));
-    expect(clip.scrollWidth, '이름 전문이 상자 폭을 넘어 잘린다').toBeGreaterThan(clip.clientWidth);
+    await expectTruncatedWithin(nameSpan, 256, '이름 span');
 
     // 상태 열 머리글이 표 가시 영역(뷰포트) 안에 보인다.
     const statusHeader = page.getByRole('columnheader', { name: '상태' });
@@ -112,5 +106,93 @@ test.describe('목록 긴 이름 — 이름 열에 머무르고 다른 열이 �
     const wrap = await table.locator('..').evaluate((el) => ({ scrollWidth: el.scrollWidth, clientWidth: el.clientWidth }));
     expect(wrap.scrollWidth, '표 래퍼의 가로 넘침').toBeLessThanOrEqual(wrap.clientWidth);
     await expectNoOverflow(page.locator('html'));
+  });
+});
+
+/**
+ * WD-1644: 공백 없는 긴 아이디·이메일(120자)·식별자(64자)가 칸을 넓혀
+ * 오른쪽 열이 화면 밖으로 나가던 회귀를 막는 E2E. 클래스는 단위 테스트가 고정하고,
+ * 여기서는 실제로 폭 제한(식별자 16rem·아이디/이메일 13rem) 안에서 잘리는지와 다른 열이 뷰포트 안에 남는지를 본다.
+ */
+const LONG_SLUG = 'a'.repeat(64);
+const LONG_USERNAME = 'a'.repeat(108) + '@example.com';
+const LONG_EMAIL = 'b'.repeat(108) + '@example.com';
+
+/** 행의 지정 칸이 보이고 뷰포트 안에 있으며, 표 래퍼·페이지 전체가 가로로 넘치지 않는지 — 세 시험 공통 단언. */
+async function expectRowFits(page: Page, table: Locator, row: Locator, cols: ReadonlyArray<readonly [number, string]>) {
+  const cells = row.getByRole('cell');
+  for (const [nth, label] of cols) {
+    await expect(cells.nth(nth), `${label} 칸이 보인다`).toBeVisible();
+    await expectInsideViewport(cells.nth(nth));
+  }
+  await expectNoOverflow(table.locator('..'));
+  await expectNoOverflow(page.locator('html'));
+}
+
+/**
+ * 계정 행의 아이디 줄과 이메일 보조 줄이 각각 하나씩 있고 13rem(208px) 안에서 잘리는지 단언한다.
+ * 일반·운영자 행 모두 같은 폭 제한을 받아야 하므로 두 시험이 함께 쓴다(WD-1644).
+ */
+async function expectAccountIdLinesTruncated(row: Locator) {
+  for (const [text, label] of [[LONG_USERNAME, '아이디 줄'], [`이메일 ${LONG_EMAIL}`, '이메일 줄']] as const) {
+    const line = row.getByText(text, { exact: true });
+    await expect(line, `${label} 이 하나`).toHaveCount(1);
+    await expectTruncatedWithin(line, 208, label);
+  }
+}
+
+const ACCOUNT_COLS = [[2, '소속'], [3, '상태'], [4, '생성일'], [5, '작업']] as const;
+
+test.describe('목록 긴 식별자·아이디 — 칸에 머무르고 다른 열이 표 안에 남는다 (WD-1644)', { tag: '@layout' }, () => {
+  test.use({ viewport: { width: VIEWPORT_WIDTH, height: 900 } });
+
+  // 가장 넓은 행(150자 이름 20rem + 64자 slug 16rem)으로 잰다 — 두 칸 폭 제한이 함께 1440 에 들어가는지.
+  test('150자 이름·64자 slug 가 각 칸에서 잘리고 상태·멤버·생성일 열이 화면 안에 남는다', async ({ authenticatedPage: page }) => {
+    await mockApi(page, 'GET', '/api/platform/tenants', [
+      createTenant({ id: 1, name: LONG_TENANT_NAME, slug: LONG_SLUG, status: 'ACTIVE', memberCount: 12, createdAt: '2026-03-04T00:21:14Z' }),
+    ]);
+    await page.goto('/tenants');
+
+    const table = page.getByRole('table', { name: '테넌트 목록' });
+    const row = table.locator('tbody tr');
+    await expect(row).toHaveCount(1);
+
+    // 폭 제한이 실제로 먹는지 — 16rem(256px) 안에서 잘린다.
+    const slugSpan = row.getByText(LONG_SLUG, { exact: true });
+    await expect(slugSpan).toHaveCount(1);
+    await expectTruncatedWithin(slugSpan, 256, 'slug span');
+
+    await expectRowFits(page, table, row, [[2, '상태'], [3, '멤버'], [4, '생성일']]);
+  });
+
+  test('120자 아이디·이메일이 각각 잘리고 소속·상태·생성일·작업 열이 화면 안에 남는다', async ({ authenticatedPage: page }) => {
+    const account = createAccount({ id: 10, name: '짧은이름', username: LONG_USERNAME, email: LONG_EMAIL, active: true });
+    await mockApi(page, 'GET', '/api/platform/accounts', createAccountPage([account]));
+    await page.goto('/accounts');
+
+    const table = page.getByRole('table', { name: '계정 목록' });
+    const row = table.locator('tbody tr');
+    await expect(row).toHaveCount(1);
+
+    await expectAccountIdLinesTruncated(row);
+
+    await expectRowFits(page, table, row, ACCOUNT_COLS);
+  });
+
+  test('운영자 계정(80자 이름·120자 아이디·다른 120자 이메일)도 아이디·이메일이 잘리고 소속·상태·생성일·작업 열이 화면 안에 남고 가로 넘침이 없다', async ({ authenticatedPage: page }) => {
+    // 가장 넓은 행 — 운영자 배지(이름 칸)와 작업 칸의 운영자 안내까지 겹쳐도 1440 뷰포트 안에 들어와야 한다.
+    const account = createAccount({ id: 10, name: LONG_ACCOUNT_NAME, username: LONG_USERNAME, email: LONG_EMAIL, operator: true, active: true });
+    await mockApi(page, 'GET', '/api/platform/accounts', createAccountPage([account]));
+    await page.goto('/accounts');
+
+    const table = page.getByRole('table', { name: '계정 목록' });
+    const row = table.locator('tbody tr');
+    await expect(row).toHaveCount(1);
+    // 이름 칸의 배지만 정확히 잡는다 — 부분 일치면 작업 칸 「운영자 계정은 …」 안내도 걸려 배지가 빠져도 통과한다.
+    await expect(row.getByRole('cell').first().getByText('운영자', { exact: true })).toBeVisible();
+    // 운영자 행에서만 폭 클래스가 빠지는 회귀를 잡는다 — 아이디·이메일 줄도 208px 안에서 잘려야 한다.
+    await expectAccountIdLinesTruncated(row);
+
+    await expectRowFits(page, table, row, ACCOUNT_COLS);
   });
 });

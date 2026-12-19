@@ -259,9 +259,13 @@ export default function AccountListPage() {
                   {/* WD-15: 아이디는 이메일 형식이 강제된다 — 같은 값을 두 열에 반복하지 않고, 이메일이 다를 때만 보조 줄.
                       대소문자만 다른 주소는 같은 메일함이라 반복으로 본다. */}
                   <TableCell>
-                    <div>{a.username}</div>
+                    {/* WD-1644: 아이디·이메일이 길면(공백 없는 값) 칸이 넓어져 소속·상태·생성일·작업 열이 밀려나므로
+                        13rem(208px)으로 폭을 제한하고 말줄임 처리한다.
+                        16rem 이 아니라 13rem 인 이유 — 운영자 배지·작업 칸 안내까지 겹친 가장 넓은 행도 1440 뷰포트에서
+                        16rem 이름 칸 옆에 가로 넘침 없이 들어오게 하기 위함이다. 잘린 전문은 title 로 남긴다(이메일 title 은 「이메일 」 접두어 제외). */}
+                    <div className="max-w-[13rem] truncate" title={a.username}>{a.username}</div>
                     {a.email && a.email.toLowerCase() !== a.username.toLowerCase() && (
-                      <div className="text-xs text-muted-foreground">이메일 {a.email}</div>
+                      <div className="max-w-[13rem] truncate text-xs text-muted-foreground" title={a.email}>이메일 {a.email}</div>
                     )}
                   </TableCell>
                   {/* 소속 0 은 숫자 "0개" 대신 배지로 — 아무 워크스페이스에도 못 들어가는 계정을 훑어보며 찾게 한다. */}
