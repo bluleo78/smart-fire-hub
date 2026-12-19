@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import type { TemplateSection } from '@/api/proactive';
-import { validateSectionKeys, validateSectionLabelAndType, validateSectionShape } from '@/lib/template-section-types';
+import {
+  nextAvailableSectionKey,
+  validateSectionKeys,
+  validateSectionLabelAndType,
+  validateSectionShape,
+} from '@/lib/template-section-types';
 
 /**
  * 섹션 Key 트리 전역 검증 회귀 테스트 (#361)
@@ -132,5 +137,53 @@ describe('validateSectionLabelAndType', () => {
     const error = validateSectionLabelAndType(sections);
     expect(error).toContain('하위 섹션(children)은 목록이어야 합니다');
     expect(error).toContain('grp');
+  });
+});
+
+/**
+ * JSON 편집기 「섹션 추가」 새 key 고르기 (WD-1636)
+ * 과거 구현은 최상위 sections 만 보고 key 를 골라 그룹 하위의 같은 key 와 겹쳤고,
+ * 저장 시 validateSectionKeys(트리 전체)가 중복으로 막았다.
+ */
+describe('nextAvailableSectionKey (WD-1636)', () => {
+  it('겹치는 key 가 없으면 기본 key 를 그대로 쓴다', () => {
+    const sections = [{ key: 'summary', type: 'text', label: '요약' }];
+    expect(nextAvailableSectionKey('text', sections)).toBe('text');
+  });
+
+  it('그룹 하위의 같은 key 를 피한다', () => {
+    const sections = [
+      { key: 'grp', type: 'group', label: '그룹', children: [{ key: 'text', type: 'text', label: '하위' }] },
+    ];
+    expect(nextAvailableSectionKey('text', sections)).toBe('text_1');
+  });
+
+  it('여러 단계 중첩·번호 붙은 key 까지 피한다', () => {
+    const sections = [
+      { key: 'text', type: 'text', label: '최상위' },
+      {
+        key: 'g1',
+        type: 'group',
+        label: '그룹1',
+        children: [
+          {
+            key: 'g2',
+            type: 'group',
+            label: '그룹2',
+            children: [{ key: 'text_1', type: 'text', label: '깊은 하위' }],
+          },
+        ],
+      },
+    ];
+    expect(nextAvailableSectionKey('text', sections)).toBe('text_2');
+  });
+
+  it('children 이 배열이 아니거나 요소가 객체가 아니어도 던지지 않는다', () => {
+    const sections = [{ key: 'g', children: 'x' }, null, 3, { key: 'h', children: null }, { noKey: true }];
+    expect(nextAvailableSectionKey('text', sections)).toBe('text');
+    expect(nextAvailableSectionKey('text', undefined)).toBe('text');
+    // 잘못된 항목 뒤의 실제 충돌도 놓치지 않는다 — 잘못된 항목에서 탐색이 끊기면 'text' 를 돌려 깨진다
+    const mixed = [null, { key: 'g', children: 'x' }, { key: 'grp', children: [{ key: 'text' }] }];
+    expect(nextAvailableSectionKey('text', mixed)).toBe('text_1');
   });
 });

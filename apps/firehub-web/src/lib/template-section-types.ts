@@ -394,6 +394,42 @@ export function flattenSections(sections: TemplateSection[]): TemplateSection[] 
   return result;
 }
 
+/**
+ * JSON 편집기 「섹션 추가」가 쓸 새 key 를 **트리 전체**에서 겹치지 않게 고른다 (WD-1636).
+ *
+ * 왜 트리 전체인가: 저장 시 validateSectionKeys 가 그룹 하위까지 중복을 검사하므로, 최상위만
+ * 보고 key 를 고르면 그룹 하위의 같은 key 와 겹쳐 저장이 막힌다. 이름 규칙은 그대로다
+ * (`<baseKey>` 먼저, 겹치면 `<baseKey>_1`, `_2` …).
+ *
+ * 왜 flattenSections 를 안 쓰는가: JSON 에서 막 파싱한 값이라 `children` 이 배열이 아니거나
+ * 요소가 객체가 아닐 수 있는데 flattenSections 는 배열이라 가정해 던진다. 여기서는 배열인
+ * `children` 만 내려가고, 객체이면서 `key` 가 문자열인 요소만 수집한다.
+ *
+ * @param baseKey 섹션 종류의 기본 key
+ * @param sections 파싱한 JSON 의 `sections` 값 (배열이 아니면 빈 트리로 본다)
+ */
+export function nextAvailableSectionKey(baseKey: string, sections: unknown): string {
+  const used = new Set<string>();
+
+  function collect(items: unknown): void {
+    if (!Array.isArray(items)) return;
+    for (const item of items) {
+      if (typeof item !== 'object' || item === null) continue;
+      const { key, children } = item as { key?: unknown; children?: unknown };
+      if (typeof key === 'string') used.add(key);
+      collect(children);
+    }
+  }
+  collect(sections);
+
+  let key = baseKey;
+  let counter = 1;
+  while (used.has(key)) {
+    key = `${baseKey}_${counter++}`;
+  }
+  return key;
+}
+
 /** 섹션 Key 허용 형식 — 영문 소문자로 시작, 이후 소문자/숫자/밑줄 */
 const SECTION_KEY_PATTERN = /^[a-z][a-z0-9_]*$/;
 
