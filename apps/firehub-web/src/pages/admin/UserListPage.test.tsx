@@ -192,7 +192,8 @@ describe('사용자 목록 — 검색·페이지·주소 쿼리', () => {
     ]);
 
     expect(await screen.findByRole('cell', { name: '사용자 1' })).toBeInTheDocument();
-    expect(location()).toBe('/admin/users');
+    // location() 은 LocationProbe 의 effect 가 커밋 뒤에 적는다 — 화면을 찾은 직후엔 옛 주소일 수 있어 기다린다(WD-1656)
+    await waitFor(() => expect(location()).toBe('/admin/users'));
   });
 
   it('검색 결과에서 상세에 다녀와도(목록으로 돌아가기) 검색어와 결과가 남는다 (WD-283)', async () => {
@@ -519,7 +520,8 @@ describe('사용자 목록 — 체류 중 동기화 (WD-1610)', () => {
 
     expect(await screen.findByText('사용자 1쪽 행', { exact: true })).toBeInTheDocument();
     expect(requests.some((u) => u.searchParams.get('page') === '0')).toBe(true);
-    expect(location()).toBe('/admin/users');
+    // 주소는 effect 뒤에 적혀 기다린다(WD-1656)
+    await waitFor(() => expect(location()).toBe('/admin/users'));
   });
 
   it('모두 지워져 쪽 수가 0 이 되면 첫 쪽으로 옮기고 빈 상태를 보인다', async () => {
@@ -536,7 +538,8 @@ describe('사용자 목록 — 체류 중 동기화 (WD-1610)', () => {
     await vi.advanceTimersByTimeAsync(60_000);
 
     expect(await screen.findByText('사용자가 없습니다.')).toBeInTheDocument();
-    expect(location()).toBe('/admin/users');
+    // 주소는 effect 뒤에 적혀 기다린다(WD-1656)
+    await waitFor(() => expect(location()).toBe('/admin/users'));
   });
 
   it('재요청이 끝나기 전에는 옛 캐시 응답의 작은 쪽 수로 쪽을 바꾸지 않는다', async () => {
@@ -562,7 +565,8 @@ describe('사용자 목록 — 체류 중 동기화 (WD-1610)', () => {
     // 폴링으로 1쪽(page 0)으로 보정된다 — 2쪽 캐시는 totalPages 1 로 남는다
     await vi.advanceTimersByTimeAsync(60_000);
     expect(await screen.findByText('사용자 1쪽 행', { exact: true })).toBeInTheDocument();
-    expect(location()).toBe('/admin/users');
+    // 주소는 effect 뒤에 적혀 기다린다(WD-1656)
+    await waitFor(() => expect(location()).toBe('/admin/users'));
 
     // 2쪽으로 다시 가면 옛 캐시(totalPages 1, 범위 밖)가 먼저 보이지만 재요청이 대기 중이라 되돌리지 않는다
     // 2쪽 캐시가 staleTime(30초)을 넘어 묵어야 다시 들어갈 때 재요청이 나간다
