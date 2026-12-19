@@ -827,7 +827,8 @@ export default function DashboardListPage() {
                                   variant="ghost"
                                   size="icon-sm"
                                   title="편집"
-                                  aria-label="편집"
+                                  // WD-1647: 행마다 같은 「편집」·「설정」이면 스크린리더가 행을 구분할 수 없어 항목 이름을 넣는다(아래 설정 버튼도 같다)
+                                  aria-label={`${dashboard.name} 편집`}
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     navigate(`/analytics/dashboards/${dashboard.id}`);
@@ -839,7 +840,7 @@ export default function DashboardListPage() {
                                   variant="ghost"
                                   size="icon-sm"
                                   title="설정"
-                                  aria-label="설정"
+                                  aria-label={`${dashboard.name} 설정`}
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     setEditDashboard(dashboard);

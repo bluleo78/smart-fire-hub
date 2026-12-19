@@ -119,7 +119,7 @@ describe('이름 중복 409 — 이름 칸 오류 (WD-824)', () => {
       ],
     });
     const row = await screen.findByRole('row', { name: /설정 대시보드/ });
-    await user.click(within(row).getByLabelText('설정'));
+    await user.click(within(row).getByLabelText(/ 설정$/));
     const dialog = await screen.findByRole('dialog', { name: '대시보드 설정' });
     await fill(user, dialog.querySelector('#edit-dash-name') as HTMLElement, '이미 있는 이름');
     await user.click(within(dialog).getByRole('button', { name: '저장' }));

@@ -108,8 +108,8 @@ test.describe('차트 목록 페이지', () => {
     const row = page.getByRole('row').filter({ hasText: '남의 공유 차트' });
     await expect(row).not.toHaveAttribute('role');
     await expect(row).not.toHaveAttribute('tabindex');
-    // 이 시험의 전제 — 남의 공유 항목 행에는 편집 버튼이 없다(aria-label="편집", 작성자 행에서만 그려진다)
-    await expect(row.getByRole('button', { name: '편집', exact: true })).toHaveCount(0);
+    // 이 시험의 전제 — 남의 공유 항목 행에는 편집 버튼이 없다(aria-label="<이름> 편집", 작성자 행에서만 그려진다)
+    await expect(row.getByRole('button', { name: / 편집$/ })).toHaveCount(0);
 
     // 검색 칸에서 Tab 한 번으로 링크에 닿는다
     await page.getByPlaceholder('차트 검색...').focus();
@@ -210,13 +210,13 @@ test.describe('WD-890 클릭 영역 32px', { tag: '@layout' }, () => {
     const firstRow = page.getByRole('row').nth(1);
     await firstRow.hover();
     for (const name of ['편집', '삭제']) {
-      // WD-1639: 삭제 버튼 이름은 「<항목 이름> 삭제」라 끝이 「 삭제」인 것으로 찾는다(정규식에는 exact 가 쓰이지 않는다)
-      const box = await firstRow.getByRole('button', { name: name === '삭제' ? / 삭제$/ : name, exact: true }).boundingBox();
+      // WD-1639·WD-1647: 행 버튼 이름은 「<항목 이름> <동작>」이라 끝이 「 <동작>」인 것으로 찾는다(정규식에는 exact 가 쓰이지 않는다)
+      const box = await firstRow.getByRole('button', { name: new RegExp(` ${name}$`) }).boundingBox();
       expect(box, `${name} 버튼 영역`).not.toBeNull();
       expect(box!.width, `${name} 너비`).toBeGreaterThanOrEqual(32);
       expect(box!.height, `${name} 높이`).toBeGreaterThanOrEqual(32);
     }
-    const icon = await firstRow.getByRole('button', { name: '편집', exact: true }).locator('svg').boundingBox();
+    const icon = await firstRow.getByRole('button', { name: / 편집$/ }).locator('svg').boundingBox();
     expect(icon, '편집 아이콘 영역').not.toBeNull();
     expect(icon!.width).toBeCloseTo(14, 0);
   });

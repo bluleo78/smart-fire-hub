@@ -334,7 +334,8 @@ export default function ChartListPage() {
                                   variant="ghost"
                                   size="icon-sm"
                                   title="편집"
-                                  aria-label="편집"
+                                  // WD-1647: 행마다 같은 「편집」이면 스크린리더가 행을 구분할 수 없어 항목 이름을 넣는다
+                                  aria-label={`${chart.name} 편집`}
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     navigate(`/analytics/charts/${chart.id}`);

@@ -152,7 +152,8 @@ test.describe('데이터셋 목록 — 삭제 권한 없는 사용자의 호버 
       ([x, y]) => document.elementFromPoint(x, y)?.closest('button')?.getAttribute('aria-label'),
       [b!.x + b!.width / 2, b!.y + b!.height / 2],
     );
-    expect(hit).toBe('프로파일');
+    // WD-1647: 행 버튼 접근 이름은 「<데이터셋 이름> 프로파일」
+    expect(hit).toMatch(/ 프로파일$/);
   });
 });
 
@@ -196,7 +197,8 @@ test.describe('데이터셋 목록 — 행 작업 칸 경계 (WD-1581)', { tag: 
     for (let i = 0; i < 60; i++) {
       await page.keyboard.press('Tab');
       const label = await page.evaluate(() => document.activeElement?.getAttribute('aria-label'));
-      if (label === '미리보기') {
+      // WD-1647: 행 버튼 접근 이름은 「<데이터셋 이름> 미리보기」라 끝이 「 미리보기」인 것으로 찾는다
+      if (label?.endsWith(' 미리보기')) {
         reached = true;
         break;
       }

@@ -526,7 +526,7 @@ describe('데이터셋 목록 — 미리보기', () => {
     const data = captureRequests('get', '/datasets/1/data', (call) => HttpResponse.json(respond(call.url) as Record<string, unknown>));
     const view = renderDatasetList('/data/datasets', [data.handler, list.handler]);
     const row = await screen.findByRole('row', { name: /원본 데이터셋/ });
-    await view.user.click(within(row).getByRole('button', { name: '미리보기' }));
+    await view.user.click(within(row).getByRole('button', { name: '원본 데이터셋 미리보기' }));
     const dialog = await screen.findByRole('dialog');
     return { ...view, data, dialog };
   }
