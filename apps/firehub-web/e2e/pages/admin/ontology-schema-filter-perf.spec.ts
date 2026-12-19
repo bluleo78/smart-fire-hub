@@ -215,6 +215,27 @@ test.describe('지식 모델 타입 필터 — 요소를 다시 만들지 않고
     await expect(graph).toHaveAttribute('data-node-count', '6');
   });
 
+  test('온톨로지를 바꾸면 엔티티 id 가 달라도 같은 이름 타입의 꺼짐을 이어받아 캔버스에서 숨긴 채다 (WD-1653 리뷰 후속)', async ({ authenticatedPage: page }) => {
+    // 실제 DB 처럼 두 번째 온톨로지의 엔티티 id 를 다르게 준다 — id 로만 이어받으면 같은 이름 Building 이 「새 타입」으로 켜진다.
+    await setupOntologyMocks(page);
+    const base = createOntologySchema();
+    await mockApi(page, 'GET', '/api/v1/ontology/2', createOntologySchema({ entities: base.entities.map((e) => ({ ...e, id: (e.id ?? 0) + 100 })) }));
+    await page.goto('/knowledge-graph/model');
+    const graph = page.getByTestId('schema-graph');
+    await expect(graph).toHaveAttribute('data-node-count', '6');
+    await chip(page, 'Building').click();
+    await expect(graph).toHaveAttribute('data-node-count', '5');
+
+    const selector = page.getByRole('combobox', { name: '온톨로지 선택' });
+    await selector.click();
+    await page.getByRole('option', { name: '건축물 대장' }).click();
+    await expect(selector).toContainText('건축물 대장');
+
+    await expect(graph).toHaveAttribute('data-node-count', '5');
+    await expect(chip(page, 'Building')).toHaveAttribute('aria-pressed', 'false');
+    await expect.poll(() => evalCy(page, (cy) => cy.nodes(':visible').length)).toBe(5);
+  });
+
   test('칩 눌림은 클릭 태스크 안에서 바로 반영되고, 캔버스 숨김·재배치는 그 뒤로 미뤄진다', async ({ authenticatedPage: page }) => {
     // React 19 는 클릭의 passive effect 를 클릭 태스크 안에서 동기로 비운다 — 숨김·재배치를 effect 에서 바로 돌리면
     // 그 비용이 칩 눌림 표시(다음 페인트)를 막는다. 클릭 직후 같은 태스크에서 칩은 이미 꺼졌고 캔버스는 아직 그대로여야 한다.
