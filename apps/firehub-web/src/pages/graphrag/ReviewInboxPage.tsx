@@ -97,6 +97,15 @@ function actionVerb(row: ReviewItemResponse, action: 'approve' | 'reject'): stri
   return '승인';
 }
 
+/**
+ * 엔티티 키(`<온톨로지 타입 id>:<정규화 이름>`, ai-agent resolver)에서 사람이 읽을 이름 부분만 꺼낸다.
+ * 앞의 타입 id(예: 「3:」)는 사용자에게 뜻이 없어 화면·접근 이름에 내지 않는다(WD-1637 리뷰 후속).
+ */
+function entityKeyName(entityKey: string): string {
+  const i = entityKey.indexOf(':');
+  return i >= 0 ? entityKey.slice(i + 1) : entityKey;
+}
+
 /** 거부 다이얼로그의 대상 요약 한 줄 — item_type별 표기는 승인 카피의 대상 표기를 재사용한다. */
 function rejectSummary(row: ReviewItemResponse): string {
   switch (row.itemType) {
@@ -106,7 +115,8 @@ function rejectSummary(row: ReviewItemResponse): string {
     }
     case 'property_normalization': {
       const p = row.payload as PropertyPayload;
-      return `대상: ${p.entityType}.${p.propertyName} — 원문 “${p.rawText}”`;
+      // 엔티티 키를 넣는다 — 종류·속성·원문이 같은 서로 다른 엔티티 두 행의 버튼·입력칸 이름이 겹치지 않게(WD-1637 리뷰 후속)
+      return `대상: ${p.entityType}.${p.propertyName} (${entityKeyName(p.entityKey)}) — 원문 “${p.rawText}”`;
     }
     case 'entity_extraction': {
       const p = row.payload as EntityPayload;
@@ -578,17 +588,19 @@ function PropertyContent(props: {
   // 무엇이 잘못됐는지가 전달된다(#340, SC 3.3.1/1.3.1). #300 매핑 다이얼로그와 같은 배선 패턴.
   const errorId = `review-correction-error-${itemId}`;
   // WD-1637: 이름이 속성명만이면 같은 속성 행이 여럿일 때 이름이 겹치고, 보이는 안내 문구(placeholder)가
-  // 이름에 없어 음성조작이 지목하지 못한다(SC 2.4.6·2.5.3·4.1.2). 행 버튼과 같은 targetSummary 에 보이는 문구를 이어 붙인다.
+  // 이름에 없어 음성조작이 지목하지 못한다(SC 2.4.6·2.5.3·4.1.2). 행 버튼과 같은 targetSummary 에 용도(정정값)와 보이는 문구를 이어 붙인다
+  // — 날짜 행의 「YYYY-MM-DD」처럼 문구만으로는 입력칸 용도가 드러나지 않아서다(리뷰 후속).
   const placeholder = payload.dataType === 'number' ? '정정 숫자(예: 30000000)' : payload.dataType === 'date' ? 'YYYY-MM-DD' : '정정 텍스트';
   return (
     <div className="space-y-1">
-      <div><Badge variant="outline">{payload.entityType}.{payload.propertyName}</Badge> 원문: <span className="font-medium">“{payload.rawText}”</span></div>
+      {/* 엔티티 이름을 화면에도 보인다 — 종류·속성·원문이 같은 행을 눈으로·음성조작으로 구분하게(접근 이름과 같은 낱말, WD-1637 리뷰 후속) */}
+      <div><Badge variant="outline">{payload.entityType}.{payload.propertyName}</Badge> <span className="text-muted-foreground">({entityKeyName(payload.entityKey)})</span> 원문: <span className="font-medium">“{payload.rawText}”</span></div>
       {reason && <div className="text-xs text-muted-foreground">{reason}</div>}
       {editable && (
       <Input
         className="max-w-xs" placeholder={placeholder}
         value={value} onChange={(e) => onChange(e.target.value)}
-        aria-invalid={error !== null} aria-label={`${targetSummary} — ${placeholder}`}
+        aria-invalid={error !== null} aria-label={`${targetSummary} — 정정값: ${placeholder}`}
         aria-describedby={error ? errorId : undefined}
       />
       )}

@@ -808,16 +808,26 @@ describe('표 반복 컨트롤의 접근성 배선 (#338·#340·#342)', () => {
       createPropertyReviewItem({ id: 101, payload: { entityKey: 'Person:홍길동', entityType: 'Person', propertyName: 'age', dataType: 'text', rawText: '스물다섯살', sourceChunkIds: [7] } }),
       createPropertyReviewItem({ id: 102, payload: { entityKey: 'Person:김철수', entityType: 'Person', propertyName: 'age', dataType: 'text', rawText: '서른살', sourceChunkIds: [7] } }),
       createPropertyReviewItem({ id: 103 }),
+      // 리뷰 후속: 엔티티만 다르고 종류·속성·원문이 같은 행 — 엔티티 키로 구분돼야 한다
+      createPropertyReviewItem({ id: 104, payload: { entityKey: 'Person:이영희', entityType: 'Person', propertyName: 'age', dataType: 'text', rawText: '스물다섯살', sourceChunkIds: [7] } }),
     ] }).handler]);
-    expect(await screen.findByRole('textbox', { name: 'Person.age — 원문 “스물다섯살” — 정정 텍스트' })).toBeInTheDocument();
-    expect(screen.getByRole('textbox', { name: 'Person.age — 원문 “서른살” — 정정 텍스트' })).toBeInTheDocument();
+    expect(await screen.findByRole('textbox', { name: 'Person.age (홍길동) — 원문 “스물다섯살” — 정정값: 정정 텍스트' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Person.age (김철수) — 원문 “서른살” — 정정값: 정정 텍스트' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Person.age (이영희) — 원문 “스물다섯살” — 정정값: 정정 텍스트' })).toBeInTheDocument();
     // 숫자 속성도 보이는 안내 문구가 이름에 그대로 들어간다(id 103 — 팩토리 기본값 Incident.피해액·number·“수천만원대”)
-    expect(screen.getByRole('textbox', { name: 'Incident.피해액 — 원문 “수천만원대” — 정정 숫자(예: 30000000)' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Incident.피해액 (창고 화재) — 원문 “수천만원대” — 정정값: 정정 숫자(예: 30000000)' })).toBeInTheDocument();
+    // 같은 원문의 두 행은 거부 버튼 이름도 서로 다르다(행 버튼도 같은 대상 규칙)
+    expect(screen.getByRole('button', { name: 'Person.age (홍길동) — 원문 “스물다섯살” — 거부' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Person.age (이영희) — 원문 “스물다섯살” — 거부' })).toBeInTheDocument();
+    // 엔티티 이름은 화면에도 보이고, 내부 타입 id(「3:」)는 드러나지 않는다
+    expect(screen.getByText('(이영희)')).toBeInTheDocument();
+    expect(screen.getByText('(창고 화재)')).toBeInTheDocument();
+    expect(screen.queryByText(/3:창고 화재/)).not.toBeInTheDocument();
   });
 
   it('속성 정정값 오류가 aria-describedby 로 입력에 연결되어 사유가 낭독된다', async () => {
     const view = renderInbox([simpleList({ items: [createDatePropertyReviewItem()] }).handler]);
-    const input = await screen.findByLabelText('Incident.occurredAt — 원문 “작년 겨울쯤” — YYYY-MM-DD');
+    const input = await screen.findByLabelText('Incident.occurredAt (창고 화재) — 원문 “작년 겨울쯤” — 정정값: YYYY-MM-DD');
 
     // 정상 입력 상태에서는 오류 연결이 없어야 한다
     await fill(view.user, input, '2026-01-02');
