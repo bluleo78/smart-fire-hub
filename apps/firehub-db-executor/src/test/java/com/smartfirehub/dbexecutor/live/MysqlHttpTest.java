@@ -450,6 +450,48 @@ class MysqlHttpTest {
   }
 
   /**
+   * REPLACE 선행문(출력 비우기)을 실은 요청이라도 잠금 대기 초과가 <b>본문</b>(다른 표 {@code lock_other} 의 행 잠금)에서 나면 「같은 출력에
+   * 다른 실행」 안내가 아니라 중립 잠금 문구가 온다 — 본문의 잠금은 원본 표 때문일 수 있다(WD-1620). 선행 DELETE 는 잠기지 않은 별도 출력 표 {@code
+   * lock_out} 에 걸리므로 통과하고, 실패하면 DELETE 도 되돌아가 출력 행 수가 그대로다.
+   */
+  @Test
+  void lockWait_inBodyOfReplaceRequest_isNeutralNotOutputBusy() throws Exception {
+    freshOutput("lock_out", 2);
+    freshOutput("lock_other", 1);
+    long id = 1000001L;
+    String qualifiedOther = "`" + schema + "`.`lock_other`";
+    try (Connection holder = com.smartfirehub.dbexecutor.support.MysqlTestContainer.openDba();
+        Statement st = holder.createStatement()) {
+      account.dba("SET GLOBAL innodb_lock_wait_timeout = 2");
+      pools.closeAll();
+      try {
+        holder.setAutoCommit(false);
+        st.executeUpdate("UPDATE " + qualifiedOther + " SET tag = 'held' WHERE id = " + id);
+
+        JsonNode r =
+            post(
+                    "/execute/sql",
+                    sqlBody(
+                        "UPDATE lock_other SET tag = 'x' WHERE id = " + id,
+                        List.of(deleteAll("lock_out"))),
+                    TOKEN)
+                .json;
+
+        assertThat(r.get("success").asBoolean()).as(r.toString()).isFalse();
+        assertThat(r.get("error").asText()).isEqualTo(MysqlBackend.LOCK_CONFLICT);
+        assertThat(r.get("db_error").get("code").asInt()).isEqualTo(1205);
+        assertThat(r.toString()).doesNotContain("Lock wait timeout");
+        // 본문 실패로 같은 트랜잭션의 선행 DELETE 도 되돌아갔다.
+        assertThat(count("lock_out")).isEqualTo(2);
+      } finally {
+        holder.rollback();
+        account.dba("SET GLOBAL innodb_lock_wait_timeout = 50");
+        pools.closeAll();
+      }
+    }
+  }
+
+  /**
    * MERGE 원본 키 중복 검사(api {@code MysqlPipelineSql.mergeSelect} 와 같은 문장 모양 — 표식은 api 상수와 같은 글자) 가
    * db-executor 의 문장 관문(복사본 {@code MysqlSqlGuard})을 통과하고, 같은 키가 두 번 나오면 오류 1292 가 표식과 함께 원문 그대로
    * 돌아오며 출력은 그대로다. 키 중복이 없으면 같은 문장이 성공한다.

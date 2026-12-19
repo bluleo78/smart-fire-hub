@@ -73,6 +73,67 @@ final class MysqlCatalog {
   }
 
   /**
+   * 테이블의 DECIMAL 컬럼만 실제 자릿수로 돌려준다: 컬럼 이름(소문자) → {@code DECIMAL(<정밀도>,<소수 자릿수>)}. 스테이징을 대상과 같은 자릿수로
+   * 만들 때 쓴다 — {@link ColumnInfo} 는 소수 자릿수만 담고 정밀도는 없다. 테이블이 없거나 DECIMAL 이 없으면 빈 맵.
+   */
+  static Map<String, String> decimalTypes(Connection c, String schema, String table)
+      throws SQLException {
+    Map<String, String> out = new LinkedHashMap<>();
+    try (PreparedStatement ps =
+        c.prepareStatement(
+            "SELECT COLUMN_NAME, NUMERIC_PRECISION, NUMERIC_SCALE"
+                + " FROM information_schema.COLUMNS"
+                + " WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND DATA_TYPE = 'decimal'"
+                + " ORDER BY ORDINAL_POSITION")) {
+      ps.setString(1, schema);
+      ps.setString(2, table);
+      try (ResultSet rs = ps.executeQuery()) {
+        while (rs.next()) {
+          out.put(
+              rs.getString(1).toLowerCase(Locale.ROOT),
+              "DECIMAL(" + rs.getInt(2) + "," + rs.getInt(3) + ")");
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * 문자열 컬럼의 문자셋·콜레이션.
+   *
+   * @param charset {@code CHARACTER_SET_NAME}
+   * @param collation {@code COLLATION_NAME}
+   */
+  record Charset(String charset, String collation) {}
+
+  /**
+   * 테이블의 문자열 컬럼 문자셋·콜레이션: 컬럼 이름(소문자) → {@link Charset}. 둘 다 있는 열만 담는다(숫자·날짜 열은 없다). MERGE 원본 키 중복
+   * 검사가 출력 열과 같은 비교를 하게 할 때 쓴다.
+   */
+  static Map<String, Charset> characterSets(Connection c, String schema, String table)
+      throws SQLException {
+    Map<String, Charset> out = new LinkedHashMap<>();
+    try (PreparedStatement ps =
+        c.prepareStatement(
+            "SELECT COLUMN_NAME, CHARACTER_SET_NAME, COLLATION_NAME"
+                + " FROM information_schema.COLUMNS"
+                + " WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?"
+                + " AND CHARACTER_SET_NAME IS NOT NULL AND COLLATION_NAME IS NOT NULL"
+                + " ORDER BY ORDINAL_POSITION")) {
+      ps.setString(1, schema);
+      ps.setString(2, table);
+      try (ResultSet rs = ps.executeQuery()) {
+        while (rs.next()) {
+          out.put(
+              rs.getString(1).toLowerCase(Locale.ROOT),
+              new Charset(rs.getString(2), rs.getString(3)));
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
    * {@code information_schema.COLUMNS} 를 {@code where}(바인딩 {@code ?} 만 쓰는 조건) 로 읽어 컬럼 순서대로 돌려준다.
    */
   private static List<ColumnRow> queryColumns(

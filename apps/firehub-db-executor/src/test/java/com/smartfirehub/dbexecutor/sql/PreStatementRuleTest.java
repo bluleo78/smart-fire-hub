@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.smartfirehub.dbexecutor.store.StoreBackend;
 import com.smartfirehub.dbexecutor.store.StoreBackends;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -108,5 +109,22 @@ class PreStatementRuleTest {
     assertThatThrownBy(() -> TIBERO.preStatementLock("DELETE FROM `GENIA_T5`.`orders`", SCHEMA))
         .isInstanceOf(TiberoSqlGuard.Rejected.class)
         .hasMessage(PreStatementRule.REJECTED);
+  }
+
+  /** MySQL 선행 DELETE 의 테이블 이름 — 받는 모양·같은 스키마일 때만 값이 있고, 그 밖에는 예외 없이 빈 값이다. */
+  @Test
+  void mysqlDeleteAllTable_extractsOnlyAcceptedShape() {
+    assertThat(PreStatementRule.mysqlDeleteAllTable("DELETE FROM `GENIA_T5`.`out_t`", SCHEMA))
+        .isEqualTo(Optional.of("out_t"));
+    assertThat(PreStatementRule.mysqlDeleteAllTable("DELETE FROM `GENIA_T6`.`out_t`", SCHEMA))
+        .isEmpty();
+    assertThat(
+            PreStatementRule.mysqlDeleteAllTable("DELETE FROM `GENIA_T5`.`out_t` WHERE 1", SCHEMA))
+        .isEmpty();
+    assertThat(PreStatementRule.mysqlDeleteAllTable("DELETE FROM \"GENIA_T5\".\"ORDERS\"", SCHEMA))
+        .isEmpty();
+    assertThat(PreStatementRule.mysqlDeleteAllTable(null, SCHEMA)).isEmpty();
+    assertThat(PreStatementRule.mysqlDeleteAllTable("DELETE FROM `GENIA_T5`.`out_t`", null))
+        .isEmpty();
   }
 }

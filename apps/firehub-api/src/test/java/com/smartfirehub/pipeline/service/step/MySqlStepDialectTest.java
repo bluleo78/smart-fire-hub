@@ -19,6 +19,7 @@ import com.smartfirehub.dataset.dto.DatasetColumnResponse;
 import com.smartfirehub.dataset.repository.DatasetColumnRepository;
 import com.smartfirehub.dataset.repository.TenantDataStoreRepository;
 import com.smartfirehub.dataset.storage.ReservedColumnNames;
+import com.smartfirehub.dataset.storage.mysql.MysqlDataRowStore;
 import com.smartfirehub.dataset.storage.mysql.MysqlPipelineSql;
 import com.smartfirehub.pipeline.exception.PipelineExecutionCancelledException;
 import com.smartfirehub.pipeline.exception.ScriptExecutionException;
@@ -63,6 +64,7 @@ class MySqlStepDialectTest {
   private PythonScriptExecutor pythonExecutor;
   private LocalPythonOutputLoader localPythonOutputLoader;
   private DatasetColumnRepository columnRepository;
+  private MysqlDataRowStore mysqlDataRowStore;
 
   private MySqlStepDialect d;
 
@@ -75,6 +77,14 @@ class MySqlStepDialectTest {
     pythonExecutor = mock(PythonScriptExecutor.class);
     localPythonOutputLoader = mock(LocalPythonOutputLoader.class);
     columnRepository = mock(DatasetColumnRepository.class);
+    mysqlDataRowStore = mock(MysqlDataRowStore.class);
+    // 키 비교 규칙을 따로 정하지 않은 시험은 값 그대로 비교하는 기본 규칙을 받는다(카탈로그를 읽는 쪽은 별도 시험이 본다).
+    when(mysqlDataRowStore.mergeKeyRules(anyString(), anyList()))
+        .thenAnswer(
+            inv ->
+                inv.<List<String>>getArgument(1).stream()
+                    .map(MysqlPipelineSql.MergeKeyRule::plain)
+                    .toList());
     when(pipelineDataSchema.current()).thenReturn(SCHEMA);
     d =
         new MySqlStepDialect(
@@ -84,7 +94,8 @@ class MySqlStepDialectTest {
             tenantDataStoreRepository,
             pythonExecutor,
             localPythonOutputLoader,
-            columnRepository);
+            columnRepository,
+            mysqlDataRowStore);
   }
 
   // ── StepDialect 계약 ──────────────────────────────────────────────────────────────
@@ -346,7 +357,11 @@ class MySqlStepDialectTest {
         .executeSql(
             eq(
                 MysqlPipelineSql.mergeSelect(
-                    SCHEMA, OUT_TABLE, List.of("k", "v"), List.of("k"), "SELECT k, v FROM s")),
+                    SCHEMA,
+                    OUT_TABLE,
+                    List.of("k", "v"),
+                    List.of(MysqlPipelineSql.MergeKeyRule.plain("k")),
+                    "SELECT k, v FROM s")),
             eq(List.of()),
             nullable(Long.class));
     verify(dbExecutorClient)
@@ -354,6 +369,32 @@ class MySqlStepDialectTest {
             org.mockito.ArgumentMatchers.contains("ON DUPLICATE KEY UPDATE"),
             eq(List.of()),
             nullable(Long.class));
+  }
+
+  /**
+   * 출력 색인이 해시 키(SHA2)로 거는 키는 카탈로그에서 읽은 규칙({@code mergeKeyRules})대로 원본 키 중복 검사를 한다 — 규칙을 PK 컬럼·출력
+   * 테이블 이름으로 읽고, 그 규칙이 보낸 문장에 반영된다.
+   */
+  @Test
+  void merge_usesCatalogKeyRules_forDuplicateCheck() {
+    when(dbExecutorClient.probe("SELECT k, v FROM s"))
+        .thenReturn(probeOf(col("k", "VARCHAR", 12), col("v", "VARCHAR", 12)));
+    when(columnRepository.findByDatasetId(OUT_ID))
+        .thenReturn(List.of(outCol("k", true), outCol("v", false)));
+    MysqlPipelineSql.MergeKeyRule hashed =
+        new MysqlPipelineSql.MergeKeyRule("k", true, "utf8mb4", "utf8mb4_0900_bin");
+    when(mysqlDataRowStore.mergeKeyRules(OUT_TABLE, List.of("k"))).thenReturn(List.of(hashed));
+    stubExecuteSuccess();
+
+    d.executeSql(
+        new SqlStepRun("SELECT k, v FROM s", List.of(), true, OUT_TABLE, OUT_ID, true, false, null),
+        NO_CANCEL);
+
+    String expected =
+        MysqlPipelineSql.mergeSelect(
+            SCHEMA, OUT_TABLE, List.of("k", "v"), List.of(hashed), "SELECT k, v FROM s");
+    assertThat(expected).contains("PARTITION BY SHA2(CONVERT(u.`k` USING utf8mb4),256)");
+    verify(dbExecutorClient).executeSql(eq(expected), eq(List.of()), nullable(Long.class));
   }
 
   /**

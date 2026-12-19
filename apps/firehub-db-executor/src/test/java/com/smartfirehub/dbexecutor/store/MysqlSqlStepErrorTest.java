@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.smartfirehub.dbexecutor.store.StoreBackend.ScriptError;
 import com.smartfirehub.dbexecutor.web.dto.DbError;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -52,7 +53,7 @@ class MysqlSqlStepErrorTest {
   }
 
   /**
-   * REPLACE 비우기 선행문을 실은 요청(clearsOutput=true)의 잠금 오류(1205·1213)는 「같은 출력에 다른 실행」 안내이고, 코드·SQLState 는
+   * REPLACE 비우기 선행문을 실은 요청(outputLock=true)의 잠금 오류(1205·1213)는 「같은 출력에 다른 실행」 안내이고, 코드·SQLState 는
    * 유지되며 드라이버 원문은 싣지 않는다.
    */
   @Test
@@ -86,6 +87,22 @@ class MysqlSqlStepErrorTest {
     }
   }
 
+  /**
+   * 읽기 경로(scriptError)의 잠금 오류(1205·1213)는 출력 비우기가 없으므로 항상 중립 문구이고 코드는 유지된다 — 선행문 단계 판정(outputLock)을
+   * 바꿔도 이 경로는 OUTPUT_BUSY 로 가지 않는다는 회귀 방지 시험이다.
+   */
+  @Test
+  void scriptError_lockErrors_areNeutralLockConflict() {
+    for (int code : new int[] {1205, 1213}) {
+      String raw = "Lock wait timeout exceeded; try restarting transaction";
+      ScriptError e =
+          MysqlBackend.INSTANCE.scriptError(new DbError(code, "HY000", raw), raw, "own");
+      assertThat(e.message()).isEqualTo(MysqlBackend.LOCK_CONFLICT);
+      assertThat(e.dbError().code()).isEqualTo(code);
+      assertThat(e.dbError().message()).isEqualTo(MysqlBackend.LOCK_CONFLICT);
+    }
+  }
+
   /** MERGE 원본 키 중복 검사의 오류(1292, 표식 포함)는 가로채지 않고 원문 그대로 api 로 보낸다 — api 가 코드와 표식으로 알아본다. */
   @Test
   void mergeDuplicateKeyError_passesThroughRaw() {
@@ -93,5 +110,54 @@ class MysqlSqlStepErrorTest {
     ScriptError e = MysqlBackend.INSTANCE.sqlStepError(new DbError(1292, "22007", raw), raw, false);
     assertThat(e.message()).isEqualTo(raw);
     assertThat(e.dbError().code()).isEqualTo(1292);
+  }
+
+  private static final String SCHEMA = "GENIA_T5";
+  private static final List<String> PRE = List.of("DELETE FROM `GENIA_T5`.`out_t`");
+
+  /** 본문이 출력 표 이름을 식별자로 쓰면(백틱·대소문자 무관) 출력을 다루는 본문이다. */
+  @Test
+  void bodyReferencesOutput_identifier_isTrue() {
+    assertThat(
+            MysqlBackend.INSTANCE.bodyReferencesOutput(
+                "INSERT INTO `out_t` SELECT * FROM src",
+                List.of("DELETE FROM `GENIA_T5`.`out_t`"),
+                SCHEMA))
+        .isTrue();
+    assertThat(
+            MysqlBackend.INSTANCE.bodyReferencesOutput(
+                "insert into GENIA_T5.OUT_T select 1", PRE, SCHEMA))
+        .isTrue();
+  }
+
+  /** 이름이 문자열 리터럴·주석에만 있으면 출력을 다루는 본문이 아니다. */
+  @Test
+  void bodyReferencesOutput_onlyInLiteralOrComment_isFalse() {
+    assertThat(
+            MysqlBackend.INSTANCE.bodyReferencesOutput(
+                "UPDATE other SET tag = 'out_t'", PRE, SCHEMA))
+        .isFalse();
+    assertThat(
+            MysqlBackend.INSTANCE.bodyReferencesOutput(
+                "UPDATE other SET a = 1 -- out_t", PRE, SCHEMA))
+        .isFalse();
+  }
+
+  /** 이름이 앞부분만 겹치는 다른 표(out_t2)·선행문이 없는 요청은 출력을 다루지 않는다. */
+  @Test
+  void bodyReferencesOutput_prefixOverlapOrNoPre_isFalse() {
+    assertThat(
+            MysqlBackend.INSTANCE.bodyReferencesOutput("INSERT INTO out_t2 SELECT 1", PRE, SCHEMA))
+        .isFalse();
+    assertThat(
+            MysqlBackend.INSTANCE.bodyReferencesOutput(
+                "INSERT INTO out_t SELECT 1", List.of(), SCHEMA))
+        .isFalse();
+  }
+
+  /** 닫히지 않은 따옴표 등 어휘 분석이 실패하면 예전처럼 출력을 다루는 것으로 본다. */
+  @Test
+  void bodyReferencesOutput_lexerFailure_isConservativeTrue() {
+    assertThat(MysqlBackend.INSTANCE.bodyReferencesOutput("SELECT 'abc", PRE, SCHEMA)).isTrue();
   }
 }

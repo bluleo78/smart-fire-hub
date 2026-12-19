@@ -97,6 +97,17 @@ class MysqlDataTableStoreStagingTest extends MysqlTenantIntegrationTestBase {
     return stg;
   }
 
+  /**
+   * 출력 표(name VARCHAR(10), amount DECIMAL)를 만든 뒤 amount 를 플랫폼 기본이 아닌 DECIMAL(10,2) 로 바꿔 정리 대상에 올린다.
+   */
+  private String newDecimalOutput() {
+    String t = "st_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+    created.add(t);
+    tableStore.createTable(t, List.of(col("name", "VARCHAR", 10), col("amount", "DECIMAL", null)));
+    env.dba("ALTER TABLE " + env.qualified(t) + " MODIFY COLUMN `amount` DECIMAL(10,2) NULL");
+    return t;
+  }
+
   private List<String> names(String table) {
     return env.dbaQuery("SELECT `name` FROM " + env.qualified(table) + " ORDER BY `id`");
   }
@@ -286,6 +297,42 @@ class MysqlDataTableStoreStagingTest extends MysqlTenantIntegrationTestBase {
     assertThat(names(t)).containsExactly("new");
   }
 
+  /**
+   * 대상 DECIMAL 이 플랫폼 기본(18,6)이 아닌 (10,2) 여도 스테이징이 대상 자릿수로 만들어져 구조 검사가 통과하고, 값은 스테이징 INSERT 때 대상
+   * 자릿수로 반올림돼 옮겨진다(WD-1620).
+   */
+  @Test
+  void swapTable_targetDecimalScaleNotPlatformDefault_movesWithTargetScale() {
+    String t = newDecimalOutput();
+    String stg = tableStore.createTempTable(t);
+    created.add(stg);
+    env.dba("INSERT INTO " + env.qualified(stg) + " (`name`, `amount`) VALUES ('new', 1.005)");
+
+    tableStore.swapTable(t, stg);
+
+    assertThat(names(t)).containsExactly("new");
+    assertThat(env.dbaQuery("SELECT CAST(`amount` AS CHAR) FROM " + env.qualified(t) + " LIMIT 1"))
+        .containsExactly("1.01");
+    assertThat(env.tableExists(stg)).isFalse();
+  }
+
+  /** 스테이징을 만든 뒤 대상 DECIMAL 자릿수가 바뀌면(10,2 → 10,3) 구조 변경으로 옮기지 않고 원본을 둔다. */
+  @Test
+  void swapTable_decimalScaleChangedAfterStaging_stillThrows() {
+    String t = newDecimalOutput();
+    env.dba("INSERT INTO " + env.qualified(t) + " (`name`, `amount`) VALUES ('keep', 1.5)");
+    String stg = tableStore.createTempTable(t);
+    created.add(stg);
+    env.dba("INSERT INTO " + env.qualified(stg) + " (`name`, `amount`) VALUES ('new', 2.5)");
+    env.dba("ALTER TABLE " + env.qualified(t) + " MODIFY COLUMN `amount` DECIMAL(10,3) NULL");
+
+    assertThatThrownBy(() -> tableStore.swapTable(t, stg))
+        .isInstanceOf(OutputStructureChangedException.class);
+
+    assertThat(names(t)).containsExactly("keep");
+    assertThat(env.tableExists(stg)).isTrue();
+  }
+
   @Test
   void swapTable_missingStaging_isRejected() {
     String t = newOutput();
@@ -308,6 +355,25 @@ class MysqlDataTableStoreStagingTest extends MysqlTenantIntegrationTestBase {
     tableStore.finishAppend(t, stg, 2);
 
     assertThat(names(t)).containsExactly("old", "b", "a");
+    assertThat(env.tableExists(stg)).isFalse();
+  }
+
+  /** APPEND 도 같다 — 대상 DECIMAL(10,2) 이면 스테이징이 같은 자릿수라 구조 검사를 통과해 행이 이어 붙는다(WD-1620). */
+  @Test
+  void finishAppend_targetDecimalScaleNotPlatformDefault_appends() {
+    String t = newDecimalOutput();
+    env.dba("INSERT INTO " + env.qualified(t) + " (`name`, `amount`) VALUES ('old', 0.5)");
+    String stg = tableStore.createTempTable(t);
+    created.add(stg);
+    env.dba("INSERT INTO " + env.qualified(stg) + " (`name`, `amount`) VALUES ('new', 1.005)");
+
+    tableStore.finishAppend(t, stg, 1);
+
+    assertThat(names(t)).containsExactly("old", "new");
+    assertThat(
+            env.dbaQuery(
+                "SELECT CAST(`amount` AS CHAR) FROM " + env.qualified(t) + " ORDER BY `id`"))
+        .containsExactly("0.50", "1.01");
     assertThat(env.tableExists(stg)).isFalse();
   }
 
@@ -371,7 +437,7 @@ class MysqlDataTableStoreStagingTest extends MysqlTenantIntegrationTestBase {
             env.schema,
             t,
             List.of("k", "v"),
-            List.of("k"),
+            rowStore.mergeKeyRules(t, List.of("k")),
             "SELECT 'a' AS k, 5 AS v UNION ALL SELECT 'b', 7;"));
 
     assertThat(
@@ -400,7 +466,11 @@ class MysqlDataTableStoreStagingTest extends MysqlTenantIntegrationTestBase {
               () ->
                   runInTransaction(
                       MysqlPipelineSql.mergeSelect(
-                          env.schema, t, List.of("k", "v"), List.of("k"), dup)))
+                          env.schema,
+                          t,
+                          List.of("k", "v"),
+                          rowStore.mergeKeyRules(t, List.of("k")),
+                          dup)))
           .isInstanceOfSatisfying(
               SQLException.class,
               e ->
@@ -431,7 +501,7 @@ class MysqlDataTableStoreStagingTest extends MysqlTenantIntegrationTestBase {
               env.schema,
               t,
               List.of("k", "v"),
-              List.of("k"),
+              rowStore.mergeKeyRules(t, List.of("k")),
               "SELECT 'a' AS k, 5 AS v UNION ALL SELECT 'b', 7"));
       c.commit();
     }
@@ -458,7 +528,7 @@ class MysqlDataTableStoreStagingTest extends MysqlTenantIntegrationTestBase {
             env.schema,
             out,
             List.of("k", "v"),
-            List.of("k"),
+            rowStore.mergeKeyRules(out, List.of("k")),
             "SELECT * FROM " + env.qualified(src)));
 
     assertThat(
@@ -481,10 +551,128 @@ class MysqlDataTableStoreStagingTest extends MysqlTenantIntegrationTestBase {
 
     runInTransaction(
         MysqlPipelineSql.mergeSelect(
-            env.schema, t, List.of("k", "v"), List.of("k"), "SELECT 'a' AS k, 9 AS v"));
+            env.schema,
+            t,
+            List.of("k", "v"),
+            rowStore.mergeKeyRules(t, List.of("k")),
+            "SELECT 'a' AS k, 9 AS v"));
 
     assertThat(env.dbaQuery("SELECT CONCAT(`k`, '=', `v`) FROM " + env.qualified(t)))
         .containsExactly("a=9");
+  }
+
+  /**
+   * 긴 문자열(해시 키) 값이 1024바이트 넘게 앞부분이 같아도 중복이 아니다 — 회귀 방지 시험이다(MySQL 8.4 의 창 함수 PARTITION BY 는 {@code
+   * max_sort_length} 로 자르지 않아 옛 식에서도 통과했다). SHA2 값 전체로 묶는 지금 식이 이 성질을 잃지 않게 지킨다.
+   */
+  @Test
+  void mergeSelect_hashedTextKey_samePrefixOver1024Bytes_isNotDuplicate() throws Exception {
+    String t = newKeyedOutput("TEXT", null);
+
+    runInTransaction(
+        MysqlPipelineSql.mergeSelect(
+            env.schema,
+            t,
+            List.of("k", "v"),
+            rowStore.mergeKeyRules(t, List.of("k")),
+            "SELECT CONCAT(REPEAT('a',1100),'1') AS k, 1 AS v"
+                + " UNION ALL SELECT CONCAT(REPEAT('a',1100),'2'), 2"));
+
+    assertThat(env.dbaQuery("SELECT COUNT(*) FROM " + env.qualified(t))).containsExactly("2");
+  }
+
+  /** 해시 키는 SHA2 로 비교하므로 대소문자만 다른 값은 서로 다른 키다(출력 색인과 같다). */
+  @Test
+  void mergeSelect_hashedTextKey_caseOnlyDifferent_isNotDuplicate() throws Exception {
+    String t = newKeyedOutput("TEXT", null);
+
+    runInTransaction(
+        MysqlPipelineSql.mergeSelect(
+            env.schema,
+            t,
+            List.of("k", "v"),
+            rowStore.mergeKeyRules(t, List.of("k")),
+            "SELECT 'Seoul' AS k, 1 AS v UNION ALL SELECT 'seoul', 2"));
+
+    assertThat(env.dbaQuery("SELECT COUNT(*) FROM " + env.qualified(t))).containsExactly("2");
+  }
+
+  /** 짧은 문자열 키는 출력 열 콜레이션(utf8mb4_0900_bin)으로 비교하므로 대소문자만 다른 값은 다른 키다. */
+  @Test
+  void mergeSelect_varcharKey_caseOnlyDifferent_isNotDuplicate() throws Exception {
+    String t = newKeyedOutput("VARCHAR", 50);
+
+    runInTransaction(
+        MysqlPipelineSql.mergeSelect(
+            env.schema,
+            t,
+            List.of("k", "v"),
+            rowStore.mergeKeyRules(t, List.of("k")),
+            "SELECT 'Seoul' AS k, 1 AS v UNION ALL SELECT 'seoul', 2"));
+
+    assertThat(env.dbaQuery("SELECT COUNT(*) FROM " + env.qualified(t))).containsExactly("2");
+  }
+
+  /**
+   * 해시가 아닌 긴 VARCHAR 키(700자, 한글 400자 = 1200바이트)가 1024바이트 뒤에서만 달라도 중복이 아니다 — max_sort_length 에 기대는
+   * 비교의 오탐 여부를 고정한다.
+   */
+  @Test
+  void mergeSelect_varcharKey_longValuesDifferingAfter1024Bytes_isNotDuplicate() throws Exception {
+    String t = newKeyedOutput("VARCHAR", 700);
+
+    runInTransaction(
+        MysqlPipelineSql.mergeSelect(
+            env.schema,
+            t,
+            List.of("k", "v"),
+            rowStore.mergeKeyRules(t, List.of("k")),
+            "SELECT CONCAT(REPEAT('가',399),'나') AS k, 1 AS v"
+                + " UNION ALL SELECT CONCAT(REPEAT('가',399),'다'), 2"));
+
+    assertThat(env.dbaQuery("SELECT COUNT(*) FROM " + env.qualified(t))).containsExactly("2");
+  }
+
+  /** 해시 키라도 진짜 같은 값이 둘이면 표식 오류로 실패하고 출력은 그대로다. */
+  @Test
+  void mergeSelect_hashedTextKey_trueDuplicate_stillFails() throws Exception {
+    String t = newKeyedOutput("TEXT", null);
+    env.dba("INSERT INTO " + env.qualified(t) + " (`k`, `v`) VALUES ('keep', 1)");
+
+    assertThatThrownBy(
+            () ->
+                runInTransaction(
+                    MysqlPipelineSql.mergeSelect(
+                        env.schema,
+                        t,
+                        List.of("k", "v"),
+                        rowStore.mergeKeyRules(t, List.of("k")),
+                        "SELECT 'x' AS k, 1 AS v UNION ALL SELECT 'x', 2")))
+        .isInstanceOfSatisfying(
+            SQLException.class,
+            e ->
+                assertThat(MysqlPipelineSql.isMergeDuplicateKey(e.getErrorCode(), e.getMessage()))
+                    .as(e.getMessage())
+                    .isTrue());
+
+    assertThat(env.dbaQuery("SELECT `k` FROM " + env.qualified(t))).containsExactly("keep");
+  }
+
+  /** 카탈로그에서 해시 키 여부와 문자열 열의 문자셋·콜레이션을 읽는다(숫자 키는 없다). */
+  @Test
+  void mergeKeyRules_readsHashedAndCollation() {
+    String text = newKeyedOutput("TEXT", null);
+    String varchar = newKeyedOutput("VARCHAR", 50);
+    String integer = newKeyedOutput("INTEGER", null);
+
+    assertThat(rowStore.mergeKeyRules(text, List.of("k")))
+        .singleElement()
+        .satisfies(r -> assertThat(r.hashed()).isTrue());
+    assertThat(rowStore.mergeKeyRules(varchar, List.of("k")))
+        .containsExactly(
+            new MysqlPipelineSql.MergeKeyRule("k", false, "utf8mb4", "utf8mb4_0900_bin"));
+    assertThat(rowStore.mergeKeyRules(integer, List.of("k")))
+        .containsExactly(MysqlPipelineSql.MergeKeyRule.plain("k"));
   }
 
   /**

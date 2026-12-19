@@ -13,6 +13,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.regex.Pattern;
 
@@ -223,6 +224,48 @@ public final class MysqlBackend implements StoreBackend {
     return Optional.empty();
   }
 
+  /**
+   * 본문이 선행 DELETE 가 비우는 출력 테이블 이름을 식별자로 쓰는가. 문자열 리터럴·주석은 가린 뒤({@link
+   * MysqlSqlLexer#maskLiteralsAndComments}) 이름 앞뒤가 식별자 문자({@link MysqlSqlLexer#isIdentChar})가 아닌
+   * 자리만 센다 — 문자열 속 같은 글자나 {@code out_t2} 처럼 이름이 앞부분만 겹치는 다른 표는 출력으로 보지 않는다. 본문을 어휘 분석하다 실패하면 출력을
+   * 다루는 것으로 본다(예전의 보수적 판정).
+   */
+  @Override
+  public boolean bodyReferencesOutput(String body, List<String> preStatements, String schema) {
+    String masked;
+    try {
+      masked = MysqlSqlLexer.maskLiteralsAndComments(body);
+    } catch (IllegalArgumentException e) {
+      return true;
+    }
+    String lower = masked.toLowerCase(Locale.ROOT);
+    for (String pre : preStatements) {
+      Optional<String> table = PreStatementRule.mysqlDeleteAllTable(pre, schema);
+      if (table.isPresent() && containsIdentifier(lower, table.get())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** {@code text} 에 {@code name} 이 앞뒤가 식별자 문자가 아닌 채로 나오는가. 둘 다 소문자여야 한다. */
+  private static boolean containsIdentifier(String text, String name) {
+    int from = 0;
+    while (true) {
+      int at = text.indexOf(name, from);
+      if (at < 0) {
+        return false;
+      }
+      int end = at + name.length();
+      boolean leftOk = at == 0 || !MysqlSqlLexer.isIdentChar(text.charAt(at - 1));
+      boolean rightOk = end == text.length() || !MysqlSqlLexer.isIdentChar(text.charAt(end));
+      if (leftOk && rightOk) {
+        return true;
+      }
+      from = at + 1;
+    }
+  }
+
   /** 파생 테이블에는 별칭이 필수다(없으면 오류 1248). */
   @Override
   public String probeSql(String body) {
@@ -337,17 +380,17 @@ public final class MysqlBackend implements StoreBackend {
   }
 
   /**
-   * /execute/sql 의 DB 오류. 잠금 오류(1205·1213)는 <b>REPLACE 비우기 선행문을 실은 요청</b>({@code clearsOutput})일 때만
-   * 「같은 출력에 다른 실행이 쓰는 중」 안내({@link #OUTPUT_BUSY})로 바꾼다 — 그 요청의 잠금 충돌은 같은 출력에 겹친 REPLACE 의 DELETE
-   * 잠금이다. 선행문이 없는 요청(사용자 DML·APPEND·MERGE)의 잠금 오류는 어느 표 때문인지 알 수 없으므로 출력 탓이라 단정하지 않는 중립 문구({@link
-   * #LOCK_CONFLICT})를 쓴다. 두 경우 모두 {@code db_error} 는 코드·상태를 유지하고 문구만 바꾼다(api 가 코드로 판정하고, 원문은 필요
-   * 없다). 권한 거부(1142·1143·1370)는 원문에 소유 계정 이름·루틴 이름이 들어 있어 중립 문구로 바꾼다(api 는 이 문구를 그대로 사용자에게 보인다). 그
-   * 밖의 오류는 원문 그대로다.
+   * /execute/sql 의 DB 오류. 잠금 오류(1205·1213)는 <b>REPLACE 의 출력을 다루는 단계(선행 비우기, 또는 그 출력에 쓰는 본문)에서 난
+   * 것</b>({@code outputLock})일 때만 「같은 출력에 다른 실행이 쓰는 중」 안내({@link #OUTPUT_BUSY})로 바꾼다 — 그 단계의 잠금 충돌은
+   * 같은 출력에 겹친 REPLACE 의 DELETE·INSERT 잠금이다. 선행문이 없는 요청(사용자 DML·APPEND·MERGE)이나 출력 표를 다루지 않는 본문에서 난
+   * 잠금 오류는 어느 표 때문인지 알 수 없으므로(원본 표일 수 있다) 출력 탓이라 단정하지 않는 중립 문구({@link #LOCK_CONFLICT})를 쓴다. 두 경우 모두
+   * {@code db_error} 는 코드·상태를 유지하고 문구만 바꾼다(api 가 코드로 판정하고, 원문은 필요 없다). 권한 거부(1142·1143·1370)는 원문에
+   * 소유 계정 이름·루틴 이름이 들어 있어 중립 문구로 바꾼다(api 는 이 문구를 그대로 사용자에게 보인다). 그 밖의 오류는 원문 그대로다.
    */
   @Override
-  public ScriptError sqlStepError(DbError error, String rawMessage, boolean clearsOutput) {
+  public ScriptError sqlStepError(DbError error, String rawMessage, boolean outputLock) {
     if (error.code() == ER_LOCK_WAIT_TIMEOUT || error.code() == ER_LOCK_DEADLOCK) {
-      String text = clearsOutput ? OUTPUT_BUSY : LOCK_CONFLICT;
+      String text = outputLock ? OUTPUT_BUSY : LOCK_CONFLICT;
       return new ScriptError(text, new DbError(error.code(), error.sqlState(), text));
     }
     if (error.code() == ER_PROCACCESS_DENIED) {

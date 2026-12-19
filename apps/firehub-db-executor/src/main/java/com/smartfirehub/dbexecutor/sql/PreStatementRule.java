@@ -1,5 +1,6 @@
 package com.smartfirehub.dbexecutor.sql;
 
+import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -76,5 +77,24 @@ public final class PreStatementRule {
     if (!m.matches() || !m.group(1).equals(tenantSchema)) {
       throw new TiberoSqlGuard.Rejected(REJECTED);
     }
+  }
+
+  /**
+   * MySQL 선행 DELETE 가 비우는 출력 테이블 이름을 꺼낸다 — {@link #mysqlDeleteAll} 과 같은 모양·같은 스키마일 때만 값을 주고, 그 밖에는
+   * 예외 없이 빈 값을 준다(거부 판정은 {@link #mysqlDeleteAll} 의 몫이고, 이 메서드는 오류 문구를 고르는 보조 판단에만 쓴다).
+   *
+   * @param pre api 가 보낸 선행 문장
+   * @param tenantSchema 기술자의 스키마(대문자, 예: {@code GENIA_T5})
+   * @return 비우는 테이블 이름(소문자), 받는 모양이 아니면 빈 값
+   */
+  public static Optional<String> mysqlDeleteAllTable(String pre, String tenantSchema) {
+    if (pre == null || tenantSchema == null) {
+      return Optional.empty();
+    }
+    Matcher m = MYSQL_DELETE_ALL.matcher(pre);
+    if (!m.matches() || !m.group(1).equals(tenantSchema)) {
+      return Optional.empty();
+    }
+    return Optional.of(m.group(2));
   }
 }
