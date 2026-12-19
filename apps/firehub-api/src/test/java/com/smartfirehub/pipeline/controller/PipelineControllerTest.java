@@ -515,6 +515,30 @@ class PipelineControllerTest extends WebMvcSliceTestBase {
         .andExpect(status().isCreated());
   }
 
+  /** WD-1624: 수정 — 이름 101자면 400, 100자면 200. */
+  @Test
+  void updatePipeline_nameLimit_overLimit400_atLimitOk() throws Exception {
+    UpdatePipelineRequest over = new UpdatePipelineRequest("가".repeat(101), "d", true, List.of());
+    mockMvc
+        .perform(
+            put("/api/v1/pipelines/1")
+                .header("Authorization", "Bearer test-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(over)))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errors.name").value("파이프라인 이름은 100자 이내여야 합니다"));
+    verify(pipelineService, never()).updatePipeline(anyLong(), any(), anyLong());
+
+    UpdatePipelineRequest ok = new UpdatePipelineRequest("가".repeat(100), "d", true, List.of());
+    mockMvc
+        .perform(
+            put("/api/v1/pipelines/1")
+                .header("Authorization", "Bearer test-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(ok)))
+        .andExpect(status().isOk());
+  }
+
   /** WD-520: 수정 — 2,001자는 400, 2,000자와 빈 설명(null)은 200. */
   @Test
   void updatePipeline_descriptionLimit_atLimitOk_overLimit400_nullOk() throws Exception {

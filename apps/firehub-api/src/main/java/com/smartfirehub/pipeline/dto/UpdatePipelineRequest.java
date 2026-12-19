@@ -14,7 +14,7 @@ import java.util.List;
  *     EDIT_CONFLICT 로 거부한다. null 이면 비교하지 않는다(AI 도구 등 기존 호출부, "내 변경으로 덮어쓰기").
  */
 public record UpdatePipelineRequest(
-    @NotBlank String name,
+    @NotBlank @Size(max = 100, message = "파이프라인 이름은 100자 이내여야 합니다") String name,
     @Size(max = DescriptionLimits.MAX_LENGTH, message = DescriptionLimits.PIPELINE_TOO_LONG)
         String description,
     Boolean isActive,
