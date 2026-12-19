@@ -7,10 +7,13 @@ import { oneDark } from '@codemirror/theme-one-dark';
 import { EditorView, keymap, lineNumbers } from '@codemirror/view';
 import { useEffect, useRef } from 'react';
 
-import type { TemplateSection } from '@/api/proactive';
 import { Button } from '@/components/ui/button';
 import { editorFocusRing } from '@/lib/codemirror-focus';
-import { SECTION_TYPES, type SectionTypeDefinition } from '@/lib/template-section-types';
+import {
+  nextAvailableSectionKey,
+  SECTION_TYPES,
+  type SectionTypeDefinition,
+} from '@/lib/template-section-types';
 
 interface TemplateJsonEditorProps {
   value: string;
@@ -137,11 +140,9 @@ export function TemplateJsonEditor({ value, onChange, readonly = false, errorMes
       const parsed = JSON.parse(doc);
       const sections = Array.isArray(parsed.sections) ? parsed.sections : [];
 
-      let key = snippet.key;
-      let counter = 1;
-      while (sections.some((s: TemplateSection) => s.key === key)) {
-        key = `${snippet.key}_${counter++}`;
-      }
+      // 최상위만 보면 그룹 하위의 같은 key 와 겹쳐 저장 시 validateSectionKeys(트리 전체)가
+      // 중복으로 막는다 — 트리 전체에서 겹치지 않는 key 를 고른다 (WD-1636).
+      const key = nextAvailableSectionKey(snippet.key, sections);
 
       sections.push({ ...snippet, key });
       const newDoc = JSON.stringify({ ...parsed, sections }, null, 2);
