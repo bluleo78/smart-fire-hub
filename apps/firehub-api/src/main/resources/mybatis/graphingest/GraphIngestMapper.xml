@@ -7,7 +7,8 @@
   metadata(JSON)는 jOOQ 구현도 읽고 쓰지 않아 옮기지 않는다.
 
   findStale: DISTINCT ON 이 Tibero 에 없어 ROW_NUMBER() OVER (PARTITION BY dataset_id ORDER BY ingested_at DESC, id DESC) = 1 로 데이터셋별
-  최신행을 뽑는다(두 DB 공통 문장). 가시성은 "데이터셋 행이 있는데 볼 수 없으면 뺀다" — 데이터셋 행이 없는 이력은 그대로 둔다.
+  최신행을 뽑는다(두 DB 공통 문장). 실패(FAILED) 실행은 그래프를 다 맞추지 못했으므로 최신행을 고르기 전에 걸러, 마지막 비실패 적재로
+  판정한다(WD-1664). 가시성은 "데이터셋 행이 있는데 볼 수 없으면 뺀다" — 데이터셋 행이 없는 이력은 그대로 둔다.
 -->
 <mapper namespace="com.smartfirehub.graphingest.repository.mybatis.GraphIngestMapper">
 
@@ -56,7 +57,8 @@
            o.schema_version AS ontology_version
       FROM (SELECT g.dataset_id, g.ingested_at, g.schema_version_at_ingest,
                    ROW_NUMBER() OVER (PARTITION BY g.dataset_id ORDER BY g.ingested_at DESC, g.id DESC) AS rn
-              FROM dataset_graph_ingest g) latest
+              FROM dataset_graph_ingest g
+             WHERE g.status &lt;&gt; 'FAILED') latest
       JOIN dataset_ontology dn ON dn.dataset_id = latest.dataset_id
       JOIN ontology o ON o.id = dn.ontology_id
      WHERE latest.rn = 1

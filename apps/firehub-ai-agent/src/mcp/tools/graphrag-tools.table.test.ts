@@ -2,12 +2,18 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('../../graphrag/neo4j-client.js', () => ({ bootstrapConstraints: vi.fn().mockResolvedValue(undefined) }));
+// projectTableDataset 는 기본적으로 실물을 쓰되(importActual), 실패 테스트에서만 mockImplementationOnce 로 바꾼다.
+vi.mock('../../graphrag/table-projection.js', async (importActual) => {
+  const actual = await importActual<typeof import('../../graphrag/table-projection.js')>();
+  return { ...actual, projectTableDataset: vi.fn(actual.projectTableDataset) };
+});
 vi.mock('../../graphrag/loader.js', () => ({
   loadGraph: vi.fn().mockResolvedValue({ nodes: 0, relations: 0 }),
   loadTableGraph: vi.fn().mockResolvedValue({ nodes: 0, relations: 0 }),
 }));
 
 import { registerGraphragTools } from './graphrag-tools.js';
+import { projectTableDataset } from '../../graphrag/table-projection.js';
 
 // 최소 safeTool/jsonResult 스텁 — safeTool은 핸들러를 그대로 노출, jsonResult는 data를 반환.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -63,6 +69,46 @@ describe('graphrag_project_table', () => {
     });
     await expect(findTool(client).handler({ datasetId: 900 })).rejects.toThrow();
     expect(client.queryDatasetData).not.toHaveBeenCalled();
+    // 사전 조건 실패는 투영 시도가 아니므로 FAILED 이력을 남기지 않는다.
+    expect(client.recordGraphIngest).not.toHaveBeenCalled();
+  });
+
+  it('표 투영이 도중에 던지면 FAILED 이력을 share 클라이언트로 남기고 원래 오류를 다시 던진다', async () => {
+    const err = new Error('neo4j down');
+    // 3행 페이지를 읽고 load 1회(엔티티 키 2개·관계 1개)를 성공한 뒤 던진다.
+    vi.mocked(projectTableDataset).mockImplementationOnce(async (deps, datasetId, ontology, ontologyId) => {
+      await deps.fetchRows(datasetId, 0, 200);
+      await deps.load(
+        { entities: [{ key: 'a' }, { key: 'b' }], relations: [{ subjectKey: 'a', type: 'R', objectKey: 'b' }] } as never,
+        datasetId, ontology.schemaVersion, ontologyId,
+      );
+      throw err;
+    });
+    const share = baseClient({
+      queryDatasetData: vi.fn().mockResolvedValue({ rows: [{ c: 'A' }, { c: 'B' }, { c: 'C' }], totalPages: 1 }),
+    });
+    const chatReject = () => vi.fn().mockRejectedValue(new Error('채팅 클라이언트로 쓰면 안 된다'));
+    const client = baseClient({ recordGraphIngest: chatReject(), withPurpose: vi.fn().mockReturnValue(share) });
+
+    await expect(findTool(client).handler({ datasetId: 900 })).rejects.toBe(err);
+    expect(share.recordGraphIngest).toHaveBeenCalledTimes(1);
+    expect(share.recordGraphIngest).toHaveBeenCalledWith(900, {
+      schemaVersionAtIngest: 1, chunkCount: 3, nodeCount: 2, edgeCount: 1,
+      extractionFailures: 0, status: 'FAILED',
+    });
+    expect(client.recordGraphIngest).not.toHaveBeenCalled();
+  });
+
+  it('FAILED 이력 기록이 실패해도 원래 투영 오류를 던진다', async () => {
+    const err = new Error('neo4j down');
+    vi.mocked(projectTableDataset).mockRejectedValueOnce(err);
+    const client = baseClient({ recordGraphIngest: vi.fn().mockRejectedValue(new Error('api down')) });
+    // 기록 실패 경고는 남되 테스트 출력을 어지럽히지 않게 가로채 확인한다.
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await expect(findTool(client).handler({ datasetId: 900 })).rejects.toBe(err);
+    expect(client.recordGraphIngest).toHaveBeenCalledTimes(1); // 기록을 시도했지만 실패는 삼켜졌다
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
   });
 
   // S3(WD-39) §4.3: 투영 결과는 공유 그래프로 간다 — 매핑·온톨로지·행 읽기와 이력 기록이 전부 share 목적 클라이언트로

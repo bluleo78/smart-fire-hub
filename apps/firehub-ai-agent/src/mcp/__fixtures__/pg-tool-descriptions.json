@@ -1889,7 +1889,7 @@
     }
   },
   "graphrag_ingest_history": {
-    "description": "지식 그래프 적재 현황을 조회한다. datasetId 를 주면 해당 데이터셋의 적재 이력(시점·노드/엣지 수·실패 수), 생략하면 온톨로지 스키마가 올라가 재적재가 필요한(stale) 데이터셋 목록을 반환한다.",
+    "description": "지식 그래프 적재 현황을 조회한다. datasetId 를 주면 해당 데이터셋의 적재 이력(시점·노드/엣지 수·실패 수·상태), 상태 FAILED 는 도중에 실패한 실행이며 수치는 실패 전까지 실제로 쓴 분량이다. 생략하면 온톨로지 스키마가 올라가 재적재가 필요한(stale) 데이터셋 목록을 반환한다.",
     "schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",

@@ -8,6 +8,7 @@ import { ingestDataset } from '../../graphrag/ingest.js';
 import { extractGraph } from '../../graphrag/extractor.js';
 import { createCompleter } from '../../graphrag/llm-completer.js';
 import { loadGraph, loadTableGraph } from '../../graphrag/loader.js';
+import type { ResolvedGraph } from '../../graphrag/resolver.js';
 import { bootstrapConstraints } from '../../graphrag/neo4j-client.js';
 import { retrieve } from '../../graphrag/retriever.js';
 import { projectTableDataset, DataPage } from '../../graphrag/table-projection.js';
@@ -239,6 +240,54 @@ async function createDraftOntology(
 }
 
 /**
+ * 적재 진행분 집계기 — load 가 성공(resolve)한 그래프만 센다.
+ * 왜 필요한가: 적재·투영이 도중에 던질 때 FAILED 이력에 "어디까지 썼는지"(노드·엣지 수)를 남기려면,
+ * 요약(summary)이 만들어지기 전에도 쓴 분량을 알아야 한다. load 성공 직후에만 track 하므로
+ * 실패한 load(부분 반영 여부 불명)는 세지 않는다. 노드·엣지는 중복 제거(distinct) 수다.
+ */
+function createLoadTracker() {
+  const nodeKeys = new Set<string>();
+  const edgeKeys = new Set<string>();
+  let loads = 0;
+  return {
+    track(graph: ResolvedGraph): void {
+      loads += 1;
+      for (const e of graph.entities) nodeKeys.add(e.key);
+      for (const r of graph.relations) edgeKeys.add(`${r.subjectKey}|${r.type}|${r.objectKey}`);
+    },
+    /** load 함수를 감싸, 성공(resolve)한 호출의 그래프만 진행분으로 센다 — 실패한 load 는 일부만 썼을 수 있어 세지 않는다. */
+    wrap<A extends [ResolvedGraph, ...unknown[]], R>(load: (...args: A) => Promise<R>): (...args: A) => Promise<R> {
+      return async (...args: A) => {
+        const loaded = await load(...args);
+        this.track(args[0]);
+        return loaded;
+      };
+    },
+    get loadCount() { return loads; },
+    get nodeCount() { return nodeKeys.size; },
+    get edgeCount() { return edgeKeys.size; },
+  };
+}
+
+/**
+ * 적재·투영 이력(SUCCESS·PARTIAL·FAILED)을 best-effort 로 기록한다.
+ * 왜 자체 try/catch 인가: 이력 기록이 실패해도 적재 결과 반환이나, 실패 경로에서 원래 적재 오류를 다시 던지는 것을 가리면 안 된다.
+ * what 은 경고 문구에 들어갈 기록 종류(예: '적재', '표 투영', '적재 실패')다.
+ */
+async function recordIngestBestEffort(
+  client: Pick<FireHubApiClient, 'recordGraphIngest'>,
+  datasetId: number,
+  body: Parameters<FireHubApiClient['recordGraphIngest']>[1],
+  what: string,
+): Promise<void> {
+  try {
+    await client.recordGraphIngest(datasetId, body);
+  } catch (e) {
+    console.warn(`[graphrag] ${what} 이력 기록 실패(무시하고 계속):`, e);
+  }
+}
+
+/**
  * GraphRAG 관련 MCP 도구를 등록한다.
  * 엔티티/관계 추출 등의 LLM 호출은 CompletionProvider(Agent SDK)에 위임한다 — 채팅 경로와 동일한
  * 인증 규칙을 쓰기 위함이다. credentials 는 채팅 요청이 관리자 설정(DB)에서 받아온 값이 그대로
@@ -273,11 +322,13 @@ export function registerGraphragTools(
         // ingest 당 1회 fetch → 청크 전반에 재사용.
         const resolved = await resolveDatasetOntology(shareClient, args.datasetId);
         const ontology = resolved.ontology;
+        // 도중 실패 시 FAILED 이력에 쓴 진행분을 남기기 위해 load 성공분을 센다.
+        const tracker = createLoadTracker();
         const summary = await ingestDataset(
           {
             listChunks: (id) => shareClient.listDocumentChunks(id),
             extract: (text) => extractGraph(text, { complete, ontology }),
-            load: loadGraph,
+            load: tracker.wrap(loadGraph),
             // 데이터셋 전역 시맨틱 엔티티 해소(semantic-resolver.ts)용 임베딩 — firehub-api 활성 provider 에 위임.
             embed: (texts) => shareClient.embed(texts),
             // 임베딩 임계값 미달 근접쌍(코사인 0.5~0.78)을 LLM으로 재판단해 의미적 동의어를 추가 병합.
@@ -300,18 +351,23 @@ export function registerGraphragTools(
           args.datasetId,
           ontology,
           resolved.ontologyId,
-        );
+        ).catch(async (err: unknown) => {
+          // 적재 도중 실패 — 이력이 없으면 목록이 이전 성공 이력(오래된 것)을 "최신"으로 오인한다.
+          // 쓴 진행분으로 FAILED 를 남기고, 호출부(LLM)가 실패를 알도록 원래 오류를 그대로 다시 던진다.
+          await recordIngestBestEffort(shareClient, args.datasetId, {
+            schemaVersionAtIngest: ontology.schemaVersion,
+            chunkCount: tracker.loadCount, nodeCount: tracker.nodeCount, edgeCount: tracker.edgeCount,
+            extractionFailures: 0, status: 'FAILED',
+          }, '적재 실패');
+          throw err;
+        });
         // 적재 이력을 best-effort 로 기록한다(실패해도 적재 결과 반환에는 영향 없음).
         const failures = summary.extractionFailures ?? 0;
-        try {
-          await shareClient.recordGraphIngest(args.datasetId, {
-            schemaVersionAtIngest: ontology.schemaVersion,
-            chunkCount: summary.chunks, nodeCount: summary.entities, edgeCount: summary.relations,
-            extractionFailures: failures, status: failures > 0 ? 'PARTIAL' : 'SUCCESS',
-          });
-        } catch (err) {
-          console.warn('[graphrag] 적재 이력 기록 실패(무시하고 계속):', err);
-        }
+        await recordIngestBestEffort(shareClient, args.datasetId, {
+          schemaVersionAtIngest: ontology.schemaVersion,
+          chunkCount: summary.chunks, nodeCount: summary.entities, edgeCount: summary.relations,
+          extractionFailures: failures, status: failures > 0 ? 'PARTIAL' : 'SUCCESS',
+        }, '적재');
         return jsonResult({ ...summary, ontologyId: resolved.ontologyId });
       },
     ),
@@ -330,24 +386,34 @@ export function registerGraphragTools(
         // resolveOntologyById 를 거치는 이유: 이 왕복이 소유권 확인(RLS 경계)이고, 그것만이
         // 적재에 쓸 VerifiedOntologyId 를 만든다 — getOntologyById 직접 호출로는 타입이 맞지 않는다.
         const { ontology, ontologyId } = await resolveOntologyById(shareClient, mapping.ontologyId);
+        // 도중 실패 시 FAILED 이력에 진행분을 남긴다 — load 성공분(노드·엣지)과 읽은 행 수(chunkCount).
+        const tracker = createLoadTracker();
+        let rowsRead = 0;
         const summary = await projectTableDataset(
           {
-            fetchRows: (id, page, size) =>
-              shareClient.queryDatasetData(id, { page, size, includeTotalCount: true }) as Promise<DataPage>,
-            load: loadTableGraph,
+            fetchRows: async (id, page, size) => {
+              const dataPage = await (shareClient.queryDatasetData(id, { page, size, includeTotalCount: true }) as Promise<DataPage>);
+              rowsRead += dataPage.rows.length; // 성공한 응답의 행만 센다
+              return dataPage;
+            },
+            load: tracker.wrap(loadTableGraph),
           },
           args.datasetId, ontology, ontologyId, mapping.spec,
-        );
-        // 투영 이력 best-effort 기록(chunkCount에는 처리 행 수를 담는다 — 표엔 청크 개념이 없음).
-        try {
-          await shareClient.recordGraphIngest(args.datasetId, {
+        ).catch(async (err: unknown) => {
+          // 투영 도중 실패 — FAILED 이력을 남기고 원래 오류를 그대로 다시 던진다(적재와 같은 이유).
+          await recordIngestBestEffort(shareClient, args.datasetId, {
             schemaVersionAtIngest: ontology.schemaVersion,
-            chunkCount: summary.rowCount, nodeCount: summary.nodeCount, edgeCount: summary.edgeCount,
-            extractionFailures: 0, status: 'SUCCESS',
-          });
-        } catch (err) {
-          console.warn('[graphrag] 표 투영 이력 기록 실패(무시하고 계속):', err);
-        }
+            chunkCount: rowsRead, nodeCount: tracker.nodeCount, edgeCount: tracker.edgeCount,
+            extractionFailures: 0, status: 'FAILED',
+          }, '표 투영 실패');
+          throw err;
+        });
+        // 투영 이력 best-effort 기록(chunkCount에는 처리 행 수를 담는다 — 표엔 청크 개념이 없음).
+        await recordIngestBestEffort(shareClient, args.datasetId, {
+          schemaVersionAtIngest: ontology.schemaVersion,
+          chunkCount: summary.rowCount, nodeCount: summary.nodeCount, edgeCount: summary.edgeCount,
+          extractionFailures: 0, status: 'SUCCESS',
+        }, '표 투영');
         return jsonResult(summary);
       },
     ),
@@ -660,7 +726,8 @@ export function registerGraphragTools(
     ),
     safeTool(
       'graphrag_ingest_history',
-      '지식 그래프 적재 현황을 조회한다. datasetId 를 주면 해당 데이터셋의 적재 이력(시점·노드/엣지 수·실패 수), '
+      '지식 그래프 적재 현황을 조회한다. datasetId 를 주면 해당 데이터셋의 적재 이력(시점·노드/엣지 수·실패 수·상태), '
+        + '상태 FAILED 는 도중에 실패한 실행이며 수치는 실패 전까지 실제로 쓴 분량이다. '
         + '생략하면 온톨로지 스키마가 올라가 재적재가 필요한(stale) 데이터셋 목록을 반환한다.',
       { datasetId: z.number().optional().describe('적재 이력을 볼 데이터셋 ID(생략 시 stale 목록)') },
       async (args: { datasetId?: number }) => {
