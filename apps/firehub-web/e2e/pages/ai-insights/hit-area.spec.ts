@@ -89,9 +89,10 @@ test.describe('AI 인사이트 히트 영역 32×32 (WD-891)', { tag: ['@layout'
     await expectTabsHitArea(page, '목록');
 
     // 2) 행 동작 아이콘 버튼(복제·지금 실행)과 그 안쪽 시각 아이콘
+    // 행 버튼 접근 이름은 「<작업 이름> 복제」·「<작업 이름> 지금 실행」이라(WD-1629) 끝 낱말로 찾는다
     for (const name of ['복제', '지금 실행']) {
       const { count, targets: buttons } = await expectTargetsPresent(
-        page.getByRole('button', { name }),
+        page.getByRole('button', { name: new RegExp(` ${name}$`) }),
         `행 버튼 「${name}」`,
       );
       for (let i = 0; i < count; i++) {

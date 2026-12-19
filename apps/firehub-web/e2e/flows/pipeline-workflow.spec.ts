@@ -119,8 +119,8 @@ test.describe('파이프라인 워크플로우', () => {
 
     await page.goto('/pipelines');
 
-    // 삭제 버튼 클릭 (aria-label="삭제")
-    await page.getByRole('button', { name: '삭제' }).first().click();
+    // 삭제 버튼 클릭 (aria-label="<파이프라인 이름> 삭제", WD-1629)
+    await page.getByRole('button', { name: / 삭제$/ }).first().click();
 
     // 삭제 확인 다이얼로그가 열리는지 확인
     await expect(page.getByRole('alertdialog')).toBeVisible();

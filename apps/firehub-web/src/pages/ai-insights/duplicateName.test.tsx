@@ -243,7 +243,7 @@ describe('이름 중복 409 — 스마트 작업·리포트 양식 (WD-824)', ()
       ],
     });
 
-    await view.user.click(await screen.findByRole('button', { name: '복제' }));
+    await view.user.click(await screen.findByRole('button', { name: '잡 1 복제' }));
 
     await waitFor(() => expect(bodies).toHaveLength(2));
     // 목록을 연 1회가 전부 — 409 뒤 이름을 얻으려고 목록을 또 읽지 않는다(캐시 재사용)
@@ -280,7 +280,7 @@ describe('이름 중복 409 — 스마트 작업·리포트 양식 (WD-824)', ()
       handlers: [post.handler, jobsList([createJob({ id: 1, name: '잡 1', enabled: true })])],
     });
 
-    await view.user.click(await screen.findByRole('button', { name: '복제' }));
+    await view.user.click(await screen.findByRole('button', { name: '잡 1 복제' }));
 
     await waitFor(() => expect(view.location()).toMatch(/\/ai-insights\/jobs\/2/));
     expect(post.bodies.map((b) => b.name)).toEqual(['잡 1 (복사본)', '잡 1 (복사본 2)']);
@@ -361,7 +361,7 @@ describe('이름 중복 409 — 스마트 작업·리포트 양식 (WD-824)', ()
     });
 
     // 목록에는 원본 외에 사본 행도 있어 「잡 1」 행의 복제 버튼만 누른다
-    await view.user.click((await screen.findAllByRole('button', { name: '복제' }))[0]);
+    await view.user.click(await screen.findByRole('button', { name: '잡 1 복제' }));
 
     await waitFor(() => expect(view.location()).toMatch(/\/ai-insights\/jobs\/2/));
     expect(bodies.map((b) => b.name)).toEqual(['잡 1 (복사본)', '잡 1 (복사본 21)']);

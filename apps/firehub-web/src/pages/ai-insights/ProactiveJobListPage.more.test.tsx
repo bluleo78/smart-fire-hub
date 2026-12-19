@@ -212,7 +212,8 @@ describe('스마트 작업 목록 — 표시', () => {
   it.each(['복제', '지금 실행'])('「%s」 버튼에 올리면 같은 문구의 툴팁이 뜬다 (이슈 #54)', async (label) => {
     const { user } = renderJobs([jobsList([createJob({ id: 1, name: '잡 1', enabled: true })])]);
 
-    await user.hover(await screen.findByRole('button', { name: label }));
+    // 버튼 접근 이름은 「<작업 이름> <동작>」(WD-1629), 툴팁 보이는 글은 동작 그대로
+    await user.hover(await screen.findByRole('button', { name: `잡 1 ${label}` }));
 
     expect(await screen.findByRole('tooltip', { name: label })).toBeInTheDocument();
   });
@@ -241,7 +242,7 @@ describe('스마트 작업 목록 — 켜기·끄기·실행·복제 요청', ()
     const execute = captureRequests('post', '/proactive/jobs/1/execute');
     const { user } = renderJobs([execute.handler, jobsList([createJob({ id: 1, name: '잡 1', enabled: true })])]);
 
-    await user.click(await screen.findByRole('button', { name: '지금 실행' }));
+    await user.click(await screen.findByRole('button', { name: '잡 1 지금 실행' }));
 
     await waitFor(() => expect(execute.calls).toHaveLength(1));
     expect(await screen.findByText('"잡 1" 실행이 시작되었습니다.')).toBeInTheDocument();
@@ -261,7 +262,7 @@ describe('스마트 작업 목록 — 켜기·끄기·실행·복제 요청', ()
     );
     const { user, location } = renderJobs([clone.handler, jobsList([createJob({ id: 1, name: '잡 1', enabled: true })])]);
 
-    await user.click(await screen.findByRole('button', { name: '복제' }));
+    await user.click(await screen.findByRole('button', { name: '잡 1 복제' }));
 
     await waitFor(() => expect(clone.calls).toHaveLength(1));
     expect((clone.calls[0].body as { name?: string }).name).toContain('복사본');
@@ -617,7 +618,7 @@ describe('스마트 작업 목록 행 클릭 판정 (WD-1291)', () => {
     const { user, location } = renderJobs([jobsList(createJobs(2))]);
     const row = (await screen.findByText('잡 1')).closest('tr') as HTMLElement;
 
-    await user.pointer({ keys: '[MouseMiddle]', target: within(row).getByRole('button', { name: '지금 실행' }) });
+    await user.pointer({ keys: '[MouseMiddle]', target: within(row).getByRole('button', { name: '잡 1 지금 실행' }) });
 
     expect(open).not.toHaveBeenCalled();
     expect(location()).toBe(LIST_URL);
@@ -675,6 +676,20 @@ describe('긴 작업명 전체 이름 title (WD-558)', () => {
   });
 });
 
+describe('스마트 작업 목록 — 행 아이콘 버튼 접근 이름 (WD-1629)', () => {
+  it('행 복제·지금 실행 버튼 접근 이름에 작업 이름이 들어가 행을 구분한다(WD-1629)', async () => {
+    renderJobs([jobsList([createJob({ id: 1, name: '잡 1', enabled: true }), createJob({ id: 2, name: '잡 2', enabled: false })])]);
+
+    for (const name of ['잡 1', '잡 2']) {
+      expect(await screen.findByRole('button', { name: `${name} 복제` })).toBeInTheDocument();
+      expect(screen.getAllByRole('button', { name: `${name} 지금 실행` })).toHaveLength(1);
+    }
+    // 이름 없는 「복제」「지금 실행」 버튼은 더 이상 없다(행을 구분할 수 없는 이름)
+    expect(screen.queryAllByRole('button', { name: '복제' })).toHaveLength(0);
+    expect(screen.queryAllByRole('button', { name: '지금 실행' })).toHaveLength(0);
+  });
+});
+
 // 읽기 전용 사용자에게 복제·실행 버튼이 없고 잠긴 스위치를 눌러도 쓰기 요청이 나가지 않음을 본다
 describe('읽기 전용 사용자', () => {
   it('복제·지금 실행 버튼이 없고 꺼진 작업의 스위치는 잠겨 있어 켜기 요청이 나가지 않는다', async () => {
@@ -684,8 +699,8 @@ describe('읽기 전용 사용자', () => {
     await screen.findByTestId('jobs-readonly-notice');
     const toggle = await screen.findByRole('switch', { name: '꺼진 작업 활성화' });
 
-    expect(screen.queryByRole('button', { name: '복제' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '지금 실행' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: / 복제$/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: / 지금 실행$/ })).not.toBeInTheDocument();
     await user.click(toggle);
     await expectNoRequest(put.calls);
   });
@@ -1089,7 +1104,7 @@ describe('스마트 작업 목록 — 지금 실행이 이미 실행 중일 때 
     );
     const { user, location } = renderJobs([execute.handler, jobsList([createJob({ id: 1, name: '잡 1', enabled: true })])]);
 
-    await user.click(await screen.findByRole('button', { name: '지금 실행' }));
+    await user.click(await screen.findByRole('button', { name: '잡 1 지금 실행' }));
     await waitFor(() => expect(execute.calls).toHaveLength(1));
     const toast = await findToast(MESSAGE);
     expect(screen.queryByText('실행에 실패했습니다.')).not.toBeInTheDocument();
@@ -1105,7 +1120,7 @@ describe('스마트 작업 목록 — 지금 실행이 이미 실행 중일 때 
     );
     const { user } = renderJobs([execute.handler, jobsList([createJob({ id: 1, name: '잡 1', enabled: true })])]);
 
-    await user.click(await screen.findByRole('button', { name: '지금 실행' }));
+    await user.click(await screen.findByRole('button', { name: '잡 1 지금 실행' }));
 
     const toast = await findToast('스마트 작업 실행 권한이 없습니다');
     expect(within(toast).queryByRole('button', { name: '실행 이력' })).toBeNull();

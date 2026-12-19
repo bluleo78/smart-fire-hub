@@ -228,7 +228,8 @@ export const JobRow = memo(function JobRow({
       </TableCell>
       <TableCell>
         {/* 아이콘 버튼에 시각적 툴팁 제공 — aria-label만으로는 마우스 사용자가 기능을 파악하기 어려움.
-            복제(POST /proactive/jobs)·지금 실행(POST /execute)은 쓰기 권한이 있을 때만 보인다(WD-133). */}
+            복제(POST /proactive/jobs)·지금 실행(POST /execute)은 쓰기 권한이 있을 때만 보인다(WD-133).
+            접근 이름에는 작업 이름을 앞에 넣어 스크린리더가 행마다 버튼을 구분하게 한다(WD-1629) — 보이는 툴팁 글은 그대로. */}
         {canWrite && (
           <div className="flex items-center gap-1">
             <Tooltip>
@@ -237,7 +238,7 @@ export const JobRow = memo(function JobRow({
                 <Button
                   size="icon-sm"
                   variant="ghost"
-                  aria-label="복제"
+                  aria-label={`${job.name} 복제`}
                   onClick={(e) => onClone(e, job)}
                   disabled={cloneDisabled}
                 >
@@ -252,7 +253,7 @@ export const JobRow = memo(function JobRow({
                 <Button
                   size="icon-sm"
                   variant="ghost"
-                  aria-label="지금 실행"
+                  aria-label={`${job.name} 지금 실행`}
                   onClick={(e) => onExecute(e, job)}
                   disabled={executeDisabled}
                 >

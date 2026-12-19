@@ -61,7 +61,8 @@ test.describe('긴 이름 넘침 (WD-632)', { tag: '@layout' }, () => {
 
     await page.goto('/pipelines');
     const impactRequest = page.waitForRequest((req) => new URL(req.url()).pathname === '/api/v1/pipelines/1/delete-impact');
-    await page.getByRole('button', { name: '삭제' }).first().click();
+    // 행 삭제 버튼 접근 이름은 「<파이프라인 이름> 삭제」다(WD-1629) — 끝이 「 삭제」인 첫 행 버튼
+    await page.getByRole('button', { name: / 삭제$/ }).first().click();
     await impactRequest;
 
     const dialog = page.getByRole('alertdialog');
