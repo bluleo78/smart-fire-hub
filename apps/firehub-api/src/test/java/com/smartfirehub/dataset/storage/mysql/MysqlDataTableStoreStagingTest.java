@@ -672,7 +672,7 @@ class MysqlDataTableStoreStagingTest extends MysqlTenantIntegrationTestBase {
         .containsExactly(
             new MysqlPipelineSql.MergeKeyRule("k", false, "utf8mb4", "utf8mb4_0900_bin", null));
     assertThat(rowStore.mergeKeyRules(integer, List.of("k")))
-        .containsExactly(MysqlPipelineSql.MergeKeyRule.cast("k", "DECIMAL(65,30)"));
+        .containsExactly(MysqlPipelineSql.MergeKeyRule.cast("k", "INTEGER"));
   }
 
   /** 문자열이 아닌 키는 출력 열 형(자릿수 포함)을 CAST 대상으로 읽는다(WD-1623). */
@@ -789,22 +789,43 @@ class MysqlDataTableStoreStagingTest extends MysqlTenantIntegrationTestBase {
   }
 
   /**
-   * 두 행 원본 쌍(리뷰 반려 — 한 행 시험은 두 행에서만 나는 차이를 못 잡았다). 키 규칙을 바꿔도 정상 실행을 새로 거부하면 안 된다 — 각 쌍을 CAST 없이(값
-   * 그대로) 한 결과와 견줘, 같은 결과이거나 「CAST 없이는 한 행으로 합쳐지던 쌍이 표식 실패로 바뀐 것」만 허용한다. 수 값·날짜가 같은
-   * 쌍(`'1'·'01'`·`'1e3'·'1000'` 등)은 반드시 표식으로 실패해야 한다. 엄격 모드에서 문자열 → 정수 CAST 가 '1.5'·'1e3' 원본을 오류로
-   * 만들던 회귀와, DOUBLE 원본(`2.5e0` — 열은 짝수 반올림으로 2 를 저장)을 반올림 차이로 잘못 거부하던 회귀를 막는다.
+   * 두 행 원본 쌍(리뷰 반려 — 한 행 시험은 두 행에서만 나는 차이를 못 잡았다). 키 규칙을 바꿔도 정상 실행을 새로 거부하면 안 된다. 기대는 세 갈래다.
+   *
+   * <ul>
+   *   <li>{@code yes} — 열에 저장된 값이 같아 출력 유일 색인에서 합쳐질 쌍. 반드시 표식 중복으로 실패한다. 표기만 다른 같은 수(`'1'·'01'`,
+   *       `'1e3'·'1000'`)와, 열 저장 반올림으로 겹치는 쌍(`'1.5'·'2'`, `'2.5'·'3'`, `'-2.5'·'-3'`, DOUBLE
+   *       `2.5e0`·`2` — 문자열·DECIMAL 은 반올림 때 0 에서 먼 쪽, DOUBLE 은 짝수 쪽으로 저장된다)가 여기다. 실패 뒤 출력은 비어 있어야
+   *       한다.
+   *   <li>{@code ok} — 열에 저장된 값이 서로 달라 두 행이 모두 들어가야 하는 쌍(`'1.5'·'1'` → 2·1, `'2.5'·'2'` → 3·2,
+   *       DOUBLE `2.5e0`·`3` → 2·3, `0.5e0`·`1` → 0·1, 부호가 다른 `'-1'·'1'`, 2^53 을 넘어 DOUBLE 로는 구별되지
+   *       않는 `'9007199254740993'·'9007199254740992'`). 반올림 겹침을 넓게 잡아 정상 실행을 새로 거부하면 안 된다.
+   *   <li>{@code no} — 값 그대로(CAST 없이)와 결과가 같거나, 달라진다면 값 그대로는 한 행으로 합쳐지던 쌍이 표식 중복으로 바뀐 것뿐이어야 한다.
+   * </ul>
+   *
+   * 엄격 모드에서 문자열 → 정수 CAST 가 '1.5'·'1e3' 원본을 오류로 만들던 회귀도 막는다. 원본 쌍은 UNION ALL 로 만들므로 DOUBLE 과 문자열은
+   * 문자열 열이 되고(`2.5e0` → `'2.5'`), DOUBLE 과 정수는 DOUBLE 열이 된다.
    */
   @Test
   void mergeSelect_castKey_twoRowSources_neverRejectNewlyExceptRealDuplicates() throws Exception {
-    // {출력 키 형, 첫 행 키, 둘째 행 키, 반드시 중복인가}
+    // {출력 키 형, 첫 행 키, 둘째 행 키, 기대(yes: 중복 실패 / ok: 두 행 성공 / no: 값 그대로와 견줌)}
     List<String[]> cases =
         List.of(
-            new String[] {"INTEGER", "'1.5'", "'1'", "no"},
-            new String[] {"INTEGER", "'1e3'", "'1'", "no"},
-            new String[] {"INTEGER", "'1.5'", "'2'", "no"},
-            new String[] {"INTEGER", "'-1'", "'1'", "no"},
-            new String[] {"INTEGER", "2.5e0", "2", "no"},
-            new String[] {"INTEGER", "2.5e0", "3", "no"},
+            new String[] {"INTEGER", "'1.5'", "'1'", "ok"},
+            new String[] {"INTEGER", "'1e3'", "'1'", "ok"},
+            new String[] {"INTEGER", "'-1'", "'1'", "ok"},
+            new String[] {"INTEGER", "2.5e0", "3", "ok"},
+            new String[] {"INTEGER", "0.5e0", "1", "ok"},
+            new String[] {"INTEGER", "'2.5'", "'2'", "ok"},
+            new String[] {"INTEGER", "2.5", "2", "ok"},
+            new String[] {"INTEGER", "'9007199254740993'", "'9007199254740992'", "ok"},
+            new String[] {"INTEGER", "'1.5'", "'2'", "yes"},
+            new String[] {"INTEGER", "2.5e0", "2", "yes"},
+            new String[] {"INTEGER", "2.5e0", "'3'", "yes"},
+            new String[] {"INTEGER", "CONCAT(2.5e0)", "'3'", "yes"},
+            new String[] {"INTEGER", "CONCAT(2.5e0)", "'2'", "ok"},
+            new String[] {"INTEGER", "'2.5'", "'3'", "yes"},
+            new String[] {"INTEGER", "2.5", "3", "yes"},
+            new String[] {"INTEGER", "'-2.5'", "'-3'", "yes"},
             new String[] {"INTEGER", "'1'", "'01'", "yes"},
             new String[] {"INTEGER", "'1e3'", "'1000'", "yes"},
             new String[] {"INTEGER", "1.0e0", "'1'", "yes"},
@@ -820,19 +841,105 @@ class MysqlDataTableStoreStagingTest extends MysqlTenantIntegrationTestBase {
     for (String[] c : cases) {
       String source = "SELECT " + c[1] + " AS k, 1 AS v UNION ALL SELECT " + c[2] + ", 2";
       String castTable = newKeyedOutput(c[0], null);
-      String plainTable = newKeyedOutput(c[0], null);
       String cast =
           mergeOutcome(castTable, rowStore.mergeKeyRules(castTable, List.of("k")), source);
-      String plain =
-          mergeOutcome(plainTable, List.of(MysqlPipelineSql.MergeKeyRule.plain("k")), source);
-      String label = c[0] + " " + c[1] + "," + c[2] + " (값 그대로: " + plain + ")";
+      String label = c[0] + " " + c[1] + "," + c[2];
       if ("yes".equals(c[3])) {
         assertThat(cast).as(label).isEqualTo("duplicate");
-      } else if (!cast.equals(plain)) {
-        // 달라져도 되는 것은 값 그대로면 한 행으로 합쳐지던(조용히 사라지던) 쌍을 중복으로 실패시키는 것뿐이다.
-        assertThat(cast).as(label).isEqualTo("duplicate");
-        assertThat(plain).as(label).doesNotContain(",");
+        // 중복으로 실패한 쌍은 출력을 건드리지 않는다(실패한 MERGE 는 한 트랜잭션이라 비어 있다).
+        assertThat(env.dbaQuery("SELECT COUNT(*) FROM " + env.qualified(castTable)))
+            .as(label)
+            .containsExactly("0");
+      } else if ("ok".equals(c[3])) {
+        // 열 저장값이 다른 쌍은 두 행 모두 들어가야 한다(결과 문자열 "ok [k=v, k=v]" 에 행이 둘).
+        assertThat(cast).as(label).startsWith("ok").contains(",");
+      } else {
+        // no 쌍만 값 그대로(CAST 없이)와 견준다 — 그때만 비교용 출력을 만든다.
+        String plainTable = newKeyedOutput(c[0], null);
+        String plain =
+            mergeOutcome(plainTable, List.of(MysqlPipelineSql.MergeKeyRule.plain("k")), source);
+        if (!cast.equals(plain)) {
+          // 달라져도 되는 것은 값 그대로면 한 행으로 합쳐지던(조용히 사라지던) 쌍을 중복으로 실패시키는 것뿐이다.
+          String plainLabel = label + " (값 그대로: " + plain + ")";
+          assertThat(cast).as(plainLabel).isEqualTo("duplicate");
+          assertThat(plain).as(plainLabel).doesNotContain(",");
+        }
       }
+    }
+  }
+
+  /**
+   * 원본이 실제 표의 열일 때(파생 표가 materialize 되지 않고 합쳐지는 경로)도 열 저장과 같은 반올림으로 묶는다 — UNION ALL 쌍은 임시 표라 이 경로를
+   * 타지 않는다. DOUBLE 열과 JSON 열(실수 값)은 짝수 반올림이라 2.5·3 은 2·3 으로 달라 두 행이 들어가고 2.5·2 는 겹친다. 문자열·DECIMAL
+   * 열은 반올림이라 2.5·3 이 겹치고 2.5·2 는 3·2 로 다르다(WD-1631 리뷰 — JSON 열은 COERCIBILITY 로는 문자열과 같아 어긋났다).
+   */
+  @Test
+  void mergeSelect_integerKey_tableColumnSources_roundLikeColumnStore() throws Exception {
+    // {원본 열 형, 첫 행 키, 둘째 행 키, 기대(ok: 두 행 / duplicate)}
+    List<String[]> cases =
+        List.of(
+            new String[] {"DOUBLE", "2.5", "3", "ok"},
+            new String[] {"DOUBLE", "2.5", "2", "duplicate"},
+            new String[] {"JSON", "'2.5'", "'3'", "ok"},
+            new String[] {"JSON", "'2.5'", "'2'", "duplicate"},
+            new String[] {"VARCHAR(10)", "'2.5'", "'3'", "duplicate"},
+            new String[] {"VARCHAR(10)", "'2.5'", "'2'", "ok"},
+            new String[] {"DECIMAL(10,1)", "2.5", "3", "duplicate"},
+            new String[] {"DECIMAL(10,1)", "2.5", "2", "ok"});
+    for (String[] c : cases) {
+      String src = "st_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+      created.add(src);
+      env.dba("CREATE TABLE " + env.qualified(src) + " (k " + c[0] + ", v INT)");
+      env.dba("INSERT INTO " + env.qualified(src) + " VALUES (" + c[1] + ", 1), (" + c[2] + ", 2)");
+      String out = newKeyedOutput("INTEGER", null);
+      String outcome =
+          mergeOutcome(
+              out,
+              rowStore.mergeKeyRules(out, List.of("k")),
+              "SELECT k, v FROM " + env.qualified(src));
+      String label = c[0] + " " + c[1] + "," + c[2];
+      if ("ok".equals(c[3])) {
+        assertThat(outcome).as(label).startsWith("ok").contains(",");
+      } else {
+        assertThat(outcome).as(label).isEqualTo("duplicate");
+      }
+    }
+  }
+
+  /**
+   * 한 연결에서 SET 한 DOUBLE 사용자 변수를 원본으로 읽어도 실수로 갈라 열 저장처럼 짝수 반올림한다 — 2.5(→2)·3 은 두 행이 들어가고, 2.5·2 는 둘
+   * 다 2 라 중복으로 실패한다(최종 리뷰).
+   */
+  @Test
+  void userVariableDoubleRead_roundsLikeColumnStore() throws Exception {
+    String okTable = newKeyedOutput("INTEGER", null);
+    String dupTable = newKeyedOutput("INTEGER", null);
+    try (Connection c = MysqlTestContainer.openDba();
+        Statement st = c.createStatement()) {
+      st.execute("SET @wd1631 = 2.5e0");
+      st.executeUpdate(
+          MysqlPipelineSql.mergeSelect(
+              env.schema,
+              okTable,
+              List.of("k", "v"),
+              rowStore.mergeKeyRules(okTable, List.of("k")),
+              "SELECT @wd1631 AS k, 1 AS v UNION ALL SELECT 3, 2"));
+      assertThat(env.dbaQuery("SELECT COUNT(*) FROM " + env.qualified(okTable)))
+          .containsExactly("2");
+      assertThatThrownBy(
+              () ->
+                  st.executeUpdate(
+                      MysqlPipelineSql.mergeSelect(
+                          env.schema,
+                          dupTable,
+                          List.of("k", "v"),
+                          rowStore.mergeKeyRules(dupTable, List.of("k")),
+                          "SELECT @wd1631 AS k, 1 AS v UNION ALL SELECT 2, 2")))
+          .isInstanceOfSatisfying(
+              SQLException.class,
+              e ->
+                  assertThat(MysqlPipelineSql.isMergeDuplicateKey(e.getErrorCode(), e.getMessage()))
+                      .isTrue());
     }
   }
 

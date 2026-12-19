@@ -190,9 +190,10 @@ final class MysqlCatalog {
   }
 
   /**
-   * 출력 열 형을 MERGE 원본 키 중복 검사의 CAST 대상 문자열로 바꾼다(순수 함수, WD-1623) — 문자열이 아닌 키를 출력 색인과 같은 값으로 묶으려면 출력 열
-   * 형으로 바꿔야 해서다. 정수는 수 값 그대로 {@code DECIMAL(65,30)}, DECIMAL 은 {@code DECIMAL(p,s)}, 날짜·시각은 소수
-   * 자릿수까지 맞춘다. 문자열·JSON 등 CAST 가 필요 없거나 알 수 없는 형, 자릿수 정보가 없는 DECIMAL 은 null(열 그대로 비교).
+   * 출력 열 형을 MERGE 원본 키 중복 검사의 CAST 대상 문자열로 바꾼다(순수 함수, WD-1623·WD-1631) — 문자열이 아닌 키를 출력 색인과 같은 값으로
+   * 묶으려면 출력 열 형으로 바꿔야 해서다. 정수는 표식 {@link MysqlPipelineSql#INTEGER_ROUND_CAST}(식은 {@code
+   * MysqlPipelineSql#partitionExpression} 이 만든다), DECIMAL 은 {@code DECIMAL(p,s)}, 날짜·시각은 소수 자릿수까지
+   * 맞춘다. 문자열·JSON 등 CAST 가 필요 없거나 알 수 없는 형, 자릿수 정보가 없는 DECIMAL 은 null(열 그대로 비교).
    */
   static String castTypeFor(
       String dataType, Integer numericPrecision, Integer numericScale, Integer datetimePrecision) {
@@ -201,11 +202,12 @@ final class MysqlCatalog {
     }
     int fsp = datetimePrecision == null ? 0 : datetimePrecision;
     return switch (dataType.toLowerCase(Locale.ROOT)) {
-      // 정수는 반올림하지 않고 수 값 그대로(DECIMAL(65,30)) 묶는다(리뷰 반려 두 번). SIGNED CAST 는 문자열의 앞 숫자만 읽고 경고(1292)를
-      // 내 엄격 모드에서 '1.5'·'1e3' 원본을 오류로 만들었고, DECIMAL(65,0) 은 반올림이 열 저장과 어긋났다 — 열은 DOUBLE 원본을
-      // 짝수 반올림(2.5e0 → 2), 문자열·DECIMAL 원본을 반올림(2.5 → 3)으로 저장해 CAST 하나로는 둘을 맞출 수 없다. 수 값이 같은 원본만
-      // 중복으로 잡으면 정상 실행을 잘못 거부하지 않는다('1'·'01'·'1e3'·'1000' 은 잡고, 소수 원본이 반올림돼 겹치는 경우는 예전과 같다).
-      case "tinyint", "smallint", "mediumint", "int", "bigint" -> "DECIMAL(65,30)";
+      // 정수 열은 CAST 형이 아니라 표식을 낸다(WD-1631) — 열이 원본 형마다 다르게 반올림해 저장해 CAST 하나로는 맞출 수 없다(까닭과 식은
+      // MysqlPipelineSql#integerRoundExpression). SIGNED CAST 는 문자열의 앞 숫자만 읽고 경고(1292)를 내 엄격 모드에서
+      // 정상 원본을
+      // 오류로 만들어 쓰지 않는다.
+      case "tinyint", "smallint", "mediumint", "int", "bigint" ->
+          MysqlPipelineSql.INTEGER_ROUND_CAST;
       case "decimal" ->
           numericPrecision == null || numericScale == null
               ? null
