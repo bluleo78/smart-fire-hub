@@ -1,5 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { toast } from 'sonner';
 
@@ -56,6 +56,12 @@ export default function ProfilePage() {
     },
   });
 
+  // 이메일 칸에 입력(변경 이벤트)이 있었는지 — 값 비교로는 「로그인 계정으로 채워진 채 그대로」와 「같은 값을 일부러 다시 입력」을
+  // 가를 수 없고, dirtyFields 도 기본값과 같은 값이면 false 라 같은 한계가 있다. 그래서 입력 이벤트로 가린다(WD-1665 리뷰 후속).
+  // 「어느 user 로 채운 폼에서」 손댔는지를 함께 기억해, user 가 바뀌어 폼을 다시 채우면(저장 뒤 다시 읽기·세션 갱신) 저절로 「손대지 않음」이 된다.
+  const [emailEditedFor, setEmailEditedFor] = useState<typeof user | null>(null);
+  const emailEdited = emailEditedFor !== null && emailEditedFor === user;
+
   useEffect(() => {
     if (user) {
       profileForm.reset(toProfileFormValues(user.name, user.email, user.username));
@@ -65,9 +71,9 @@ export default function ProfilePage() {
   const onProfileSubmit = async (data: UpdateProfileFormData) => {
     // 서버에 실제로 보내는 값 — 빈 칸은 ''(빈 문자열)로 보낸다. 서버는 email 을 생략하면 저장된 이메일을 유지하고 ''
     // 일 때만 지우므로, 사용자가 비운 뜻을 전하려면 생략이 아니라 ''를 보내야 한다(WD-1665). 저장 뒤 폼도 이 값 기준으로 맞춘다.
-    // 저장된 이메일이 없어 칸이 로그인 계정으로 채워진 채 그대로면 email 을 보내지 않는다(생략=유지) — 이름만 바꿨는데 로그인 계정이
-    // 이메일로 저장되고 감사에 「이메일 변경」이 남지 않게(WD-1665).
-    const untouchedFallback = !user?.email && data.email === user?.username;
+    // 저장된 이메일이 없어 칸이 로그인 계정으로 채워진 채 손대지 않았으면 email 을 보내지 않는다(생략=유지) — 이름만 바꿨는데 로그인
+    // 계정이 이메일로 저장되고 감사에 「이메일 변경」이 남지 않게(WD-1665). 사용자가 칸을 고쳤으면 같은 값이어도 보낸다(리뷰 후속).
+    const untouchedFallback = !user?.email && !emailEdited;
     const sent = { name: data.name, email: untouchedFallback ? undefined : (data.email ?? '') };
     // 원래 이메일이 있던 사용자가 비워 저장했을 때만 「삭제했다」고 안내한다 — 원래 없던(칸은 로그인 계정으로 채워짐) 사용자는 지운 것이 없다(WD-1665).
     const clearedEmail = sent.email === '' && !!user?.email;
@@ -181,7 +187,9 @@ export default function ProfilePage() {
                 placeholder="email@example.com"
                 // 이메일 칸 표준 자동완성 값 — 가입 화면과 같게 맞춘다 (WD-538)
                 autoComplete="email"
-                {...profileForm.register('email')}
+                {...profileForm.register('email', {
+                  onChange: () => setEmailEditedFor(user),
+                })}
               />
             </FormField>
             {profileForm.formState.errors.root && (

@@ -154,6 +154,31 @@ describe('프로필 저장', () => {
     expect(save.calls[0].body).not.toHaveProperty('email');
   });
 
+  it('이메일이 없던 사용자가 칸을 고쳐 로그인 계정과 같은 값을 넣으면 그 값을 보낸다 (WD-1665 리뷰 후속)', async () => {
+    const save = captureRequests('put', '/users/me');
+    const view = await renderProfile([save.handler], { ...ME, email: null });
+    // 칸을 지우고 로그인 계정을 일부러 다시 입력한다 — 값은 처음과 같지만 사용자가 손댄 것이다
+    await fill(view.user, document.getElementById('profile-email') as HTMLElement, ME.username);
+    await view.user.click(saveButton());
+    await waitFor(() => expect(save.calls).toHaveLength(1));
+    expect(save.calls[0].body).toMatchObject({ email: ME.username });
+  });
+
+  it('저장 뒤 사용자 정보를 다시 읽으면 이메일 칸은 다시 「손대지 않음」이 된다 (WD-1665 리뷰 후속)', async () => {
+    const save = captureRequests('put', '/users/me');
+    const view = await renderProfile([save.handler], { ...ME, email: null });
+    // 1회차: 칸을 고쳐(같은 값) 저장 — 손댔으니 보낸다
+    await fill(view.user, document.getElementById('profile-email') as HTMLElement, ME.username);
+    await view.user.click(saveButton());
+    await waitFor(() => expect(save.calls).toHaveLength(1));
+    expect(save.calls[0].body).toHaveProperty('email', ME.username);
+    // 2회차: 다시 읽은 사용자(이메일 없음)로 폼이 다시 채워진 뒤 이름만 바꿔 저장 — 대체값은 보내지 않는다
+    await fill(view.user, document.getElementById('profile-name') as HTMLElement, '두 번째 저장');
+    await view.user.click(saveButton());
+    await waitFor(() => expect(save.calls).toHaveLength(2));
+    expect(save.calls[1].body).not.toHaveProperty('email');
+  });
+
   it('이메일을 그대로 두고 저장하면 그 값을 보낸다 (WD-1665)', async () => {
     const save = captureRequests('put', '/users/me');
     const view = await renderProfile([save.handler]);
