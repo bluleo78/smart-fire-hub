@@ -47,7 +47,21 @@ class TiberoMyBatisReviewItemRepositoryContractTest extends ReviewItemRepository
   protected void cleanupFixtures() {
     // decided_by → "USER" FK 가 있어 항목을 먼저 지운다(PG 판과 같은 순서).
     poc.jdbc().update("DELETE FROM graph_review_item WHERE dedupe_key LIKE 'Test%'");
+    // 데이터셋 이름 시험의 데이터셋은 created_by FK 때문에 사용자보다 먼저 지운다.
+    poc.jdbc().update("DELETE FROM dataset WHERE name LIKE 'TestDs%'");
     poc.jdbc().update("DELETE FROM \"USER\" WHERE username LIKE 'testdecider%'");
+  }
+
+  @Override
+  protected long insertDataset(String name, long createdBy) {
+    // 소유자 세션이라 tenant_id 를 직접 넣는다. security_level_id 는 빼서 기본 등급 트리거가 채운다.
+    return poc.insertReturningId(
+        "INSERT INTO dataset (tenant_id, name, table_name, created_by, storage_type, origin_type)"
+            + " VALUES (?, ?, ?, ?, 'TABLE', 'SOURCE')",
+        DEFAULT_TEST_TENANT_ID,
+        name,
+        "testds_" + System.nanoTime(),
+        createdBy);
   }
 
   /**

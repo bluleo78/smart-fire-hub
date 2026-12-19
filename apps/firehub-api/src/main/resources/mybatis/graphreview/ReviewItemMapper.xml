@@ -22,6 +22,7 @@
       <arg column="decided_by" javaType="java.lang.Long"/>
       <arg column="decided_at" javaType="java.time.LocalDateTime"/>
       <arg column="created_at" javaType="java.time.LocalDateTime"/>
+      <arg column="dataset_name" javaType="java.lang.String"/>
     </constructor>
   </resultMap>
 
@@ -32,7 +33,8 @@
     graph_review_item.id, graph_review_item.item_type, graph_review_item.status,
     graph_review_item.dataset_id, graph_review_item.signal_type, graph_review_item.signal_score,
     graph_review_item.reason, <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.jsonText"><property name="col" value="graph_review_item.payload"/><property name="alias" value="payload"/></include>, graph_review_item.decided_by,
-    graph_review_item.decided_at, graph_review_item.created_at
+    graph_review_item.decided_at, graph_review_item.created_at,
+    (SELECT dataset.name FROM dataset WHERE dataset.id = graph_review_item.dataset_id) AS dataset_name
   </sql>
 
   <!--

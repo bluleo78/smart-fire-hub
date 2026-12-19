@@ -108,7 +108,8 @@ class ReviewItemServiceTest {
             payloadCaptor.getValue(),
             null,
             null,
-            LocalDateTime.now());
+            LocalDateTime.now(),
+            null);
     when(repo.findById(1L)).thenReturn(Optional.of(persisted));
     when(chunkRepository.findChunkContentsByDataset(datasetId))
         .thenReturn(List.of(new DocumentChunkRepository.ChunkContent(chunkId, "원문 청크 내용")));
@@ -139,7 +140,8 @@ class ReviewItemServiceTest {
             "{}",
             null,
             null,
-            LocalDateTime.now());
+            LocalDateTime.now(),
+            null);
     when(repo.findById(2L)).thenReturn(Optional.of(persisted));
 
     assertThat(service.evidence(2L)).isEmpty();
@@ -301,7 +303,8 @@ class ReviewItemServiceTest {
             payloadCaptor.getValue(),
             null,
             null,
-            LocalDateTime.now());
+            LocalDateTime.now(),
+            null);
     when(repo.findById(1L)).thenReturn(Optional.of(persisted));
     when(chunkRepository.findChunkContentsByDataset(datasetId))
         .thenReturn(List.of(new DocumentChunkRepository.ChunkContent(chunkId, "원문 청크 내용")));
@@ -326,7 +329,8 @@ class ReviewItemServiceTest {
                 + "\"relations\":[{\"relType\":\"CAUSED_BY\",\"direction\":\"out\",\"otherKey\":\"3:과부하\"}]}",
             null,
             null,
-            LocalDateTime.now());
+            LocalDateTime.now(),
+            null);
     when(repo.findById(3L)).thenReturn(Optional.of(pending));
 
     service.approve(3L, null, 1L); // correctedValue 불필요.
@@ -355,7 +359,8 @@ class ReviewItemServiceTest {
             "{\"entityType\":\"Cause\",\"name\":\"노후배선\",\"sourceChunkIds\":[10],\"relations\":[]}",
             null,
             null,
-            LocalDateTime.now());
+            LocalDateTime.now(),
+            null);
     when(repo.findById(9L)).thenReturn(Optional.of(pending));
 
     assertThatThrownBy(() -> service.approve(9L, null, 1L))
@@ -407,7 +412,8 @@ class ReviewItemServiceTest {
             payloadCaptor.getValue(),
             null,
             null,
-            LocalDateTime.now());
+            LocalDateTime.now(),
+            null);
     when(repo.findById(1L)).thenReturn(Optional.of(persisted));
     when(chunkRepository.findChunkContentsByDataset(datasetId))
         .thenReturn(List.of(new DocumentChunkRepository.ChunkContent(chunkId, "원문 청크 내용")));
@@ -431,7 +437,8 @@ class ReviewItemServiceTest {
             "{\"subjectKey\":\"12:누전\",\"relType\":\"CAUSED_BY\",\"objectKey\":\"34:과부하\",\"sourceChunkIds\":[7]}",
             null,
             null,
-            LocalDateTime.now());
+            LocalDateTime.now(),
+            null);
     when(repo.findById(4L)).thenReturn(Optional.of(pending));
 
     service.approve(4L, null, 1L); // correctedValue 불필요.
@@ -455,7 +462,8 @@ class ReviewItemServiceTest {
             "{\"subjectKey\":\"12:누전\",\"relType\":\"CAUSED_BY\",\"objectKey\":\"34:과부하\",\"sourceChunkIds\":[7]}",
             null,
             null,
-            LocalDateTime.now());
+            LocalDateTime.now(),
+            null);
     when(repo.findById(10L)).thenReturn(Optional.of(pending));
 
     assertThatThrownBy(() -> service.approve(10L, null, 1L))
@@ -480,7 +488,8 @@ class ReviewItemServiceTest {
             "{\"subjectKey\":\"1:2026-001\",\"relType\":\"CAUSED_BY\",\"objectKey\":\"9:없는엔티티\",\"sourceChunkIds\":[18]}",
             null,
             null,
-            LocalDateTime.now());
+            LocalDateTime.now(),
+            null);
     when(repo.findById(5L)).thenReturn(Optional.of(pending));
     // ai-agent가 409를 주면 GraphMutationClient가 사유를 담은 IllegalStateException으로 바꿔 던진다.
     Mockito.doThrow(new IllegalStateException("주어/목적어 엔티티가 그래프에 없어 관계를 적재할 수 없습니다."))
@@ -511,7 +520,8 @@ class ReviewItemServiceTest {
                     "{\"entityType\":\"Cause\",\"nameA\":\"누전\",\"nameB\":\"분전반 누전\"}",
                     null,
                     null,
-                    LocalDateTime.now())));
+                    LocalDateTime.now(),
+                    null)));
     Mockito.doThrow(new IllegalStateException("병합할 엔티티가 그래프에 없어 동의어를 병합할 수 없습니다."))
         .when(mutationClient)
         .mergeEntities(any(), any(), any(), any());
@@ -538,7 +548,8 @@ class ReviewItemServiceTest {
                     "{\"entityKey\":\"3:없는엔티티\",\"propertyName\":\"피해액\",\"dataType\":\"number\"}",
                     null,
                     null,
-                    LocalDateTime.now())));
+                    LocalDateTime.now(),
+                    null)));
     Mockito.doThrow(new IllegalStateException("대상 엔티티가 그래프에 없어 속성을 정정할 수 없습니다."))
         .when(mutationClient)
         .setProperty(any(), any(), any(), any(), any());
@@ -627,6 +638,69 @@ class ReviewItemServiceTest {
         .hasMessageContaining("page는");
   }
 
+  // ── WD-1643: 속성 검수 항목에 엔티티 이름(entityName)을 함께 저장하고, 응답에 데이터셋 이름을 싣는다.
+
+  @Test
+  @DisplayName("속성 등록 시 entityName 이 payload 에 저장되고 entityKey·dedupe 키는 그대로다")
+  void recordPendingProperty_storesEntityName() throws Exception {
+    service.recordPendingProperty(
+        99L, 10L, "3:화재", "Fire", "피해액", "NUMBER", "약 3천만", "Fire Station A");
+
+    ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
+    verify(repo)
+        .upsertPending(
+            eq("property_normalization"),
+            eq("3:화재|피해액"),
+            eq(99L),
+            eq("normalization_failure"),
+            eq(null),
+            any(),
+            payload.capture());
+    var node = JsonMapper.builderWithJackson2Defaults().build().readTree(payload.getValue());
+    assertThat(node.get("entityName").asText()).isEqualTo("Fire Station A");
+    assertThat(node.get("entityKey").asText()).isEqualTo("3:화재");
+  }
+
+  @Test
+  @DisplayName("entityName 이 null·공백이면 payload 에 entityName 키를 넣지 않는다")
+  void recordPendingProperty_blankEntityName_omitsField() throws Exception {
+    service.recordPendingProperty(99L, 10L, "3:화재", "Fire", "피해액", "NUMBER", "약 3천만", null);
+    service.recordPendingProperty(99L, 10L, "3:화재", "Fire", "면적", "NUMBER", "넓음", "  ");
+
+    ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
+    verify(repo, Mockito.times(2))
+        .upsertPending(any(), any(), any(), any(), any(), any(), payload.capture());
+    var mapper = JsonMapper.builderWithJackson2Defaults().build();
+    for (String json : payload.getAllValues()) {
+      assertThat(mapper.readTree(json).has("entityName")).isFalse();
+    }
+  }
+
+  @Test
+  @DisplayName("목록 응답이 record 의 datasetName 을 그대로 싣는다")
+  void list_mapsDatasetName() {
+    ReviewItemRecord r =
+        new ReviewItemRecord(
+            1L,
+            "property_normalization",
+            "pending",
+            99L,
+            "normalization_failure",
+            null,
+            "reason",
+            "{}",
+            null,
+            null,
+            LocalDateTime.now(),
+            "소방서 데이터셋");
+    when(repo.findByStatus(eq("pending"), any(), any(), any(), any())).thenReturn(List.of(r));
+
+    var res = service.list("pending", null, null, null);
+
+    assertThat(res).hasSize(1);
+    assertThat(res.get(0).datasetName()).isEqualTo("소방서 데이터셋");
+  }
+
   // --- helpers ---
   private static ReviewItemRecord record(String itemType, String payloadJson) {
     return new ReviewItemRecord(
@@ -640,7 +714,8 @@ class ReviewItemServiceTest {
         payloadJson,
         null,
         null,
-        LocalDateTime.now());
+        LocalDateTime.now(),
+        null);
   }
 
   private static ReviewItemRecord record(String itemType, long datasetId, String payloadJson) {
@@ -655,7 +730,8 @@ class ReviewItemServiceTest {
         payloadJson,
         null,
         null,
-        LocalDateTime.now());
+        LocalDateTime.now(),
+        null);
   }
 
   private static ReviewItemRecord withStatus(ReviewItemRecord r, String status) {
@@ -670,7 +746,8 @@ class ReviewItemServiceTest {
         r.payloadJson(),
         1L,
         LocalDateTime.now(),
-        r.createdAt());
+        r.createdAt(),
+        null);
   }
 
   // payload가 두 이름을 모두 포함하는지 확인하는 Mockito matcher.

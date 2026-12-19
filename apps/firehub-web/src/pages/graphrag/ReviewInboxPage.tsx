@@ -106,8 +106,36 @@ function entityKeyName(entityKey: string): string {
   return i >= 0 ? entityKey.slice(i + 1) : entityKey;
 }
 
-/** 거부 다이얼로그의 대상 요약 한 줄 — item_type별 표기는 승인 카피의 대상 표기를 재사용한다. */
+/**
+ * 속성 행에 보일 엔티티 이름 — 추출된 그대로의 원래 표기(entityName)를 우선한다(WD-1643).
+ * entityKey 의 이름은 소문자 정규화 등으로 원문과 달라질 수 있어서다. entityName 이 없는 옛 항목은 키의 이름으로 대체한다.
+ */
+function entityDisplayName(p: PropertyPayload): string {
+  return p.entityName?.trim() ? p.entityName : entityKeyName(p.entityKey);
+}
+
+/**
+ * 행의 출처 데이터셋 한 줄 — 데이터셋이 없으면 null(줄도 접미사도 내지 않는다).
+ * 이름이 조회되지 않으면(삭제 등) 번호로 대체해 다른 데이터셋의 같은 행과 구분되게 한다(WD-1643).
+ */
+function datasetLine(row: ReviewItemResponse): string | null {
+  if (row.datasetId == null) return null;
+  return row.datasetName ? `데이터셋: ${row.datasetName}` : `데이터셋 #${row.datasetId}`;
+}
+
+/**
+ * 거부 다이얼로그의 대상 요약 한 줄 — item_type별 표기는 승인 카피의 대상 표기를 재사용한다.
+ * 행 버튼·입력칸의 접근 이름(targetSummary)도 여기서 나오므로, 데이터셋 접미사를 끝에 한 번만 붙여 모두 따라오게 한다(WD-1643).
+ * 데이터셋만 다른 같은 이름의 행이 화면·음성조작·스크린리더에서 구분되게 하기 위해서다.
+ */
 function rejectSummary(row: ReviewItemResponse): string {
+  const base = rejectTarget(row);
+  const line = datasetLine(row);
+  return base && line ? `${base} · ${line}` : base;
+}
+
+/** item_type별 대상 표기(데이터셋 접미사 제외). */
+function rejectTarget(row: ReviewItemResponse): string {
   switch (row.itemType) {
     case 'synonym_merge': {
       const p = row.payload as SynonymPayload;
@@ -116,7 +144,7 @@ function rejectSummary(row: ReviewItemResponse): string {
     case 'property_normalization': {
       const p = row.payload as PropertyPayload;
       // 엔티티 키를 넣는다 — 종류·속성·원문이 같은 서로 다른 엔티티 두 행의 버튼·입력칸 이름이 겹치지 않게(WD-1637 리뷰 후속)
-      return `대상: ${p.entityType}.${p.propertyName} (${entityKeyName(p.entityKey)}) — 원문 “${p.rawText}”`;
+      return `대상: ${p.entityType}.${p.propertyName} (${entityDisplayName(p)}) — 원문 “${p.rawText}”`;
     }
     case 'entity_extraction': {
       const p = row.payload as EntityPayload;
@@ -482,6 +510,8 @@ function ReviewRow(props: {
   // 시각 라벨은 표 밀도를 위해 짧게 두고 aria-label로만 대상을 덧붙인다. rejectSummary가 이미
   // item_type별 대상 표기를 만들고 있으므로 '대상: ' 접두만 떼어 재사용한다(카피 중복 방지).
   const targetSummary = rejectSummary(row).replace(/^대상: /, '');
+  // 내용 칸 맨 아래에 보일 출처 데이터셋 줄(없으면 null) — 접근 이름 접미사와 같은 문구다(WD-1643).
+  const dsLine = datasetLine(row);
   // 근거 패널은 다음 <tr>에 삽입되므로 토글과 aria-controls로 명시적으로 묶는다. id는 행 단위로 유일해야 한다.
   const evidencePanelId = `review-evidence-${row.id}`;
   const approveVerb = actionVerb(row, 'approve');
@@ -498,17 +528,17 @@ function ReviewRow(props: {
             (data-slot=badge 하위 선택자 — 배지가 새로 생겨도 개별로 클래스를 달지 않아 회귀하지 않는다).
             min-w-48: 375px 에서 칸이 가장 넓은 배지 폭까지 줄면 속성 보정 입력창이 너무 좁아지므로 폭 하한을 둔다. */}
         <TableCell className="min-w-48 whitespace-normal [overflow-wrap:anywhere] [&_[data-slot=badge]]:max-w-full [&_[data-slot=badge]]:whitespace-normal [&_[data-slot=badge]]:[overflow-wrap:anywhere]">
-          {isSynonym && <SynonymContent payload={row.payload as SynonymPayload} rationale={row.reason} />}
+          {isSynonym && <SynonymContent payload={row.payload as SynonymPayload} rationale={row.reason} datasetText={dsLine} />}
           {isProperty && (
             <PropertyContent
               itemId={row.id} targetSummary={targetSummary}
-              payload={row.payload as PropertyPayload} reason={row.reason}
+              payload={row.payload as PropertyPayload} reason={row.reason} datasetText={dsLine}
               value={correctedValue} onChange={setCorrectedValue} editable={canDecide}
               error={correctedValue.trim() === '' ? null : correctionError}
             />
           )}
-          {isEntity && <EntityContent payload={row.payload as EntityPayload} reason={row.reason} />}
-          {isRelation && <RelationContent payload={row.payload as RelationPayload} reason={row.reason} />}
+          {isEntity && <EntityContent payload={row.payload as EntityPayload} reason={row.reason} datasetText={dsLine} />}
+          {isRelation && <RelationContent payload={row.payload as RelationPayload} reason={row.reason} datasetText={dsLine} />}
         </TableCell>
         <TableCell className="text-sm text-muted-foreground">
           {formatSignal(row.signalType, row.signalScore)}
@@ -565,11 +595,12 @@ function ReviewRow(props: {
 // WD-1133: 내용 칸 배지는 공용 Badge 의 whitespace-nowrap 때문에 공백 없는 긴 타입·관계명이 칸을 밀어 넓힌다.
 // 감기는 처리를 아래 4개 Content 의 배지 className 에 두지 않고 부모 TableCell(위)의
 // `[&_[data-slot=badge]]` 선택자로 한 번에 준다 — 배지가 새로 생겨도 빠지지 않는다.
-function SynonymContent({ payload, rationale }: { payload: SynonymPayload; rationale: string | null }) {
+function SynonymContent({ payload, rationale, datasetText }: { payload: SynonymPayload; rationale: string | null; datasetText: string | null }) {
   return (
     <div className="space-y-1">
       <div><span className="font-medium">{payload.nameA}</span> ↔ <span className="font-medium">{payload.nameB}</span> <Badge variant="outline">{payload.entityType}</Badge></div>
       {rationale && <div className="text-xs text-muted-foreground">{rationale}</div>}
+      <DatasetLine line={datasetText} />
     </div>
   );
 }
@@ -577,13 +608,13 @@ function SynonymContent({ payload, rationale }: { payload: SynonymPayload; ratio
 function PropertyContent(props: {
   /** 오류 노드 id를 행 단위로 유일화하기 위해 필요 — 같은 표에 여러 행이 동시에 렌더된다(#340). */
   itemId: number;
-  payload: PropertyPayload; reason: string | null; value: string; onChange: (v: string) => void; error: string | null;
+  payload: PropertyPayload; reason: string | null; datasetText: string | null; value: string; onChange: (v: string) => void; error: string | null;
   /** 정정값 입력은 적용 권한이 있을 때만 그린다 — 적용할 수 없는 입력칸은 할 수 있는 일처럼 보인다 (WD-127). */
   editable: boolean;
   /** 행 대상 요약(엔티티.속성 — 원문 “…”) — 버튼 aria-label 과 같은 규칙으로 입력칸 이름에 붙인다 (WD-1637). */
   targetSummary: string;
 }) {
-  const { itemId, payload, reason, value, onChange, error, editable, targetSummary } = props;
+  const { itemId, payload, reason, datasetText, value, onChange, error, editable, targetSummary } = props;
   // aria-invalid만으로는 "유효하지 않음"까지만 낭독된다. 사유 노드에 id를 주고 aria-describedby로 묶어야
   // 무엇이 잘못됐는지가 전달된다(#340, SC 3.3.1/1.3.1). #300 매핑 다이얼로그와 같은 배선 패턴.
   const errorId = `review-correction-error-${itemId}`;
@@ -594,8 +625,9 @@ function PropertyContent(props: {
   return (
     <div className="space-y-1">
       {/* 엔티티 이름을 화면에도 보인다 — 종류·속성·원문이 같은 행을 눈으로·음성조작으로 구분하게(접근 이름과 같은 낱말, WD-1637 리뷰 후속) */}
-      <div><Badge variant="outline">{payload.entityType}.{payload.propertyName}</Badge> <span className="text-muted-foreground">({entityKeyName(payload.entityKey)})</span> 원문: <span className="font-medium">“{payload.rawText}”</span></div>
+      <div><Badge variant="outline">{payload.entityType}.{payload.propertyName}</Badge> <span className="text-muted-foreground">({entityDisplayName(payload)})</span> 원문: <span className="font-medium">“{payload.rawText}”</span></div>
       {reason && <div className="text-xs text-muted-foreground">{reason}</div>}
+      <DatasetLine line={datasetText} />
       {editable && (
       <Input
         className="max-w-xs" placeholder={placeholder}
@@ -610,20 +642,26 @@ function PropertyContent(props: {
   );
 }
 
+/** 내용 칸 맨 아래 출처 데이터셋 줄 — line 이 null(데이터셋 없음)이면 그리지 않는다(WD-1643). */
+function DatasetLine({ line }: { line: string | null }) {
+  return line ? <div className="text-xs text-muted-foreground">{line}</div> : null;
+}
+
 // 저신뢰 엔티티 — 이름·타입·연결관계수·사유 표시(정정 입력 없음, 승인 시 as-extracted 그대로 적재).
-function EntityContent({ payload, reason }: { payload: EntityPayload; reason: string | null }) {
+function EntityContent({ payload, reason, datasetText }: { payload: EntityPayload; reason: string | null; datasetText: string | null }) {
   const relCount = payload.relations?.length ?? 0;
   return (
     <div className="space-y-1">
       <div><span className="font-medium">{payload.name}</span> <Badge variant="outline">{payload.entityType}</Badge></div>
       {relCount > 0 && <div className="text-xs text-muted-foreground">연결 관계 {relCount}건 (승인 시 함께 적재)</div>}
       {reason && <div className="text-xs text-muted-foreground">{reason}</div>}
+      <DatasetLine line={datasetText} />
     </div>
   );
 }
 
 // 저신뢰 관계 — 주어→[관계]→목적어·사유 표시(정정 입력 없음, 승인 시 엣지 적재).
-function RelationContent({ payload, reason }: { payload: RelationPayload; reason: string | null }) {
+function RelationContent({ payload, reason, datasetText }: { payload: RelationPayload; reason: string | null; datasetText: string | null }) {
   return (
     <div className="space-y-1">
       <div>
@@ -632,6 +670,7 @@ function RelationContent({ payload, reason }: { payload: RelationPayload; reason
         <span className="font-medium">{payload.objectName}</span>
       </div>
       {reason && <div className="text-xs text-muted-foreground">{reason}</div>}
+      <DatasetLine line={datasetText} />
     </div>
   );
 }

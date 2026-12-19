@@ -40,9 +40,11 @@ export interface IngestDeps {
   lookupDecision?: LookupFn;
   recordPending?: RecordFn;
   // 정규화 실패 속성 검수 등록(교정형) — 생략 시 등록 없이 기존 동작 유지(하위호환).
+  // entityName: 추출된 원래 표기 — 검수 화면에서 정규화 키 대신 사람이 읽을 이름을 보여주기 위함(WD-1643, 선택).
   recordPropertyReview?(
     datasetId: number, chunkId: number, entityKey: string, entityType: EntityType,
     propertyName: string, dataType: 'text' | 'number' | 'date', rawText: string,
+    entityName?: string,
   ): Promise<void>;
   // 저신뢰 엔티티 기존 검수 결정 조회 — approved면 적재, rejected면 조용히 보류(재큐잉 X), 없으면 보류+큐.
   lookupEntityDecision?(entityType: EntityType, name: string): Promise<'approved' | 'rejected' | undefined>;
@@ -211,7 +213,8 @@ export async function ingestDataset(
         const localKey = entityKey(entityTypeId(ontology, c.entityType), c.entityName);
         const finalKey = canonicalMap.get(localKey)?.key ?? localKey;
         try {
-          await deps.recordPropertyReview(datasetId, chunkId, finalKey, c.entityType, c.propertyName, c.dataType, c.rawText);
+          // entityKey 는 canonical 최종 key 그대로, entityName 은 추출 당시 원래 표기(c.entityName)를 별도로 전달한다.
+          await deps.recordPropertyReview(datasetId, chunkId, finalKey, c.entityType, c.propertyName, c.dataType, c.rawText, c.entityName);
         } catch (err) {
           console.warn('[ingest] 속성 검수 등록 실패(무시하고 계속):', err);
         }
