@@ -43,6 +43,7 @@ describe('데이터 보안 설정 접근', () => {
       '이 화면을 볼 권한이 없습니다. 관리자에게 권한을 요청하세요.',
     );
     expect(location()).toBe('/admin/settings');
+    // 권한 안내(새 화면)를 위에서 먼저 기다렸으므로 화면 제목 부재는 동기로 본다 — location() 은 렌더 전에 바뀐다(WD-1659·WD-1663)
     expect(screen.queryByRole('heading', { name: '설정' })).toBeNull();
   });
 

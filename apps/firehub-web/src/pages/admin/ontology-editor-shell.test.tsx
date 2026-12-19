@@ -534,7 +534,8 @@ describe('온톨로지 편집기 — 자동저장 이탈 가드(#484)', () => {
       await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '취소' }));
       await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
       expect(location()).toBe('/knowledge-graph/model');
-      expect(screen.getByRole('textbox', { name: '설명' })).toHaveValue('변경된 설명');
+      // location() 은 렌더 전에 바뀐다(WD-1659) — 화면은 기다려 읽는다 (WD-1663)
+      await waitFor(() => expect(screen.getByRole('textbox', { name: '설명' })).toHaveValue('변경된 설명'));
     });
   });
 

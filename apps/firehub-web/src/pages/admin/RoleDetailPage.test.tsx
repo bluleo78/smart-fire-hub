@@ -52,6 +52,12 @@ function renderRole(
 
 /** 화면이 역할을 읽어 그려질 때까지 기다린다(첫 로드는 느릴 수 있어 넉넉히). */
 const ready = () => screen.findByRole('heading', { name: '역할 상세' }, { timeout: 10_000 });
+/**
+ * 역할 상세를 떠난 화면이 그려질 때까지 기다린다(WD-1663) — 이 시험의 라우트는 상세 하나뿐이라 목록 주소로 가면 빈 화면이다.
+ * 옮긴 뒤에만 있는 요소가 없어, 옛 화면에만 있던 제목 「역할 상세」가 사라진 것(= 새 주소가 실제로 그려진 것)을 기다린다.
+ * location() 은 navigate 직후 렌더 전에 바뀌므로 이 대기 없이 부재 단언을 하면 옛 화면에서 곧바로 통과한다.
+ */
+const leftDetail = () => waitFor(() => expect(screen.queryByRole('heading', { name: '역할 상세' })).toBeNull());
 const nameInput = () => screen.getByRole('textbox', { name: /^역할 이름/ });
 const descInput = () => screen.getByRole('textbox', { name: /^설명/ });
 /** 역할 정보 카드의 「저장」 — 열람 등급 카드에도 「저장」이 있어 이름 입력란이 든 폼으로 좁힌다. */
@@ -557,6 +563,8 @@ describe('역할 상세 — 이름·설명 저장', () => {
     await waitFor(() => expect(nameInput()).toHaveValue('EDITOR'));
     await user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
     await waitFor(() => expect(location()).toBe('/admin/roles'));
+    // location() 은 렌더 전에 바뀐다(WD-1659) — 옛 화면(역할 상세)이 사라진 뒤 대화상자 부재를 본다 (WD-1663)
+    await leftDetail();
     expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
@@ -1092,6 +1100,7 @@ describe('역할 상세 — 이탈 가드 (#636·WD-118·WD-119)', () => {
 
     await user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
     await waitFor(() => expect(location()).toBe('/admin/roles'));
+    await leftDetail();
     expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
@@ -1140,6 +1149,7 @@ describe('역할 상세 — 불러오기 실패·삭제된 역할 (WD-287·WD-58
     expect(screen.queryByText(/Role not found/)).toBeNull();
     await waitFor(() => expect(location()).toBe('/admin/roles'));
     // 저장 실패 시점엔 폼이 dirty 라도, 지킬 역할이 사라졌으니 「저장하지 않은 변경사항」 확인 없이 이동해야 한다.
+    await leftDetail();
     expect(screen.queryByText('저장하지 않은 변경사항')).toBeNull();
   }
 
@@ -1147,6 +1157,7 @@ describe('역할 상세 — 불러오기 실패·삭제된 역할 (WD-287·WD-58
   async function expectInPageNotFound(location: () => string, rawId = '3') {
     expect(await screen.findByRole('heading', { name: ROLE_GONE_MESSAGE })).toBeVisible();
     expect(location()).toBe(`/admin/roles/${rawId}`);
+    // 위에서 안내 제목(새 화면)을 기다렸으므로 부재는 동기로 본다 (WD-1663)
     expect(screen.queryByText(/Role not found/)).toBeNull();
     expect(document.querySelector('[data-sonner-toast]')).toBeNull();
   }
@@ -1178,7 +1189,8 @@ describe('역할 상세 — 불러오기 실패·삭제된 역할 (WD-287·WD-58
     // 「목록으로」로 역할 목록에 간다
     await user.click(screen.getByRole('button', { name: '목록으로' }));
     await waitFor(() => expect(location()).toBe('/admin/roles'));
-    expect(screen.queryByRole('heading', { name: ROLE_GONE_MESSAGE })).toBeNull();
+    // 옛 화면(삭제 안내)의 제목이 사라질 때까지 기다린다 — 옛 화면에 있던 요소라 waitFor 가 실제로 기다린다 (WD-1663)
+    await waitFor(() => expect(screen.queryByRole('heading', { name: ROLE_GONE_MESSAGE })).toBeNull());
   });
 
   it('404 본문에 문구가 없어도 같은 한국어 안내로 대신한다 (WD-581)', async () => {

@@ -246,9 +246,10 @@ describe('데이터셋 목록 행 클릭 (WD-1290)', () => {
   }
 
   /** 목록 주소·검색어가 그대로 남았는지 */
-  function expectStillOnList(location: () => string) {
+  async function expectStillOnList(location: () => string) {
     expect(location()).toBe(LIST_URL.replace('데이터셋', encodeURIComponent('데이터셋')));
-    expect(screen.getByPlaceholderText(SEARCH)).toHaveValue('데이터셋');
+    // 주소가 그대로인 자리 — 화면 단언이 렌더 뒤에 읽히도록 기다려 읽는다 (WD-1663)
+    await waitFor(() => expect(screen.getByPlaceholderText(SEARCH)).toHaveValue('데이터셋'));
   }
 
   it('Ctrl 클릭은 새 탭에서 상세를 열고 지금 탭은 목록에 남는다', async () => {
@@ -259,7 +260,7 @@ describe('데이터셋 목록 행 클릭 (WD-1290)', () => {
     await user.keyboard('{/Control}');
 
     expect(openSpy.mock.calls).toEqual([['/data/datasets/1', '_blank', 'noopener']]);
-    expectStillOnList(location);
+    await expectStillOnList(location);
   });
 
   it('가운데 클릭은 새 탭에서 상세를 열고 지금 탭은 목록에 남는다', async () => {
@@ -268,7 +269,7 @@ describe('데이터셋 목록 행 클릭 (WD-1290)', () => {
     auxClick(cell);
 
     expect(openSpy.mock.calls).toEqual([['/data/datasets/1', '_blank', 'noopener']]);
-    expectStillOnList(location);
+    await expectStillOnList(location);
   });
 
   it('글자를 고르지 않은 일반 클릭은 같은 탭에서 상세로 이동한다', async () => {
@@ -286,7 +287,7 @@ describe('데이터셋 목록 행 클릭 (WD-1290)', () => {
     auxClick(within(screen.getAllByRole('row')[1]).getAllByRole('link')[0]);
 
     await expectNoRequest(() => openSpy.mock.calls, 100);
-    expectStillOnList(location);
+    await expectStillOnList(location);
   });
 
   it('즐겨찾기 버튼 가운데 클릭은 새 탭을 열지 않는다', async () => {
@@ -295,7 +296,7 @@ describe('데이터셋 목록 행 클릭 (WD-1290)', () => {
     auxClick(screen.getAllByRole('button', { name: /즐겨찾기/ })[0]);
 
     await expectNoRequest(() => openSpy.mock.calls, 100);
-    expectStillOnList(location);
+    await expectStillOnList(location);
   });
 
   it('즐겨찾기 칸의 버튼 밖 여백 가운데 클릭은 새 탭을 열지 않는다', async () => {
@@ -305,7 +306,7 @@ describe('데이터셋 목록 행 클릭 (WD-1290)', () => {
     auxClick(within(screen.getAllByRole('row')[1]).getAllByRole('cell')[0]);
 
     await expectNoRequest(() => openSpy.mock.calls, 100);
-    expectStillOnList(location);
+    await expectStillOnList(location);
   });
 });
 

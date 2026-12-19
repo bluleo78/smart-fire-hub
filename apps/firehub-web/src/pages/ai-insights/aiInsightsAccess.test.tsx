@@ -129,6 +129,7 @@ describe('스마트 작업 — 조회 권한 없는 사용자 (WD-137)', () => {
     // 예전에는 토스트 후 목록으로 튕겼다 — 머물러 있어야 하고 실패 토스트도 없어야 한다
     await expectNoToast(300);
     expect(view.location()).toBe('/ai-insights/templates/1');
+    // 주소가 그대로인 자리 — 이 화면에만 있는 권한 안내(template-forbidden)를 위에서 먼저 기다렸으므로 부재를 바로 본다 (WD-1663)
     expect(screen.queryByText('리포트 양식 정보를 불러오는 데 실패했습니다.')).not.toBeInTheDocument();
     expect(screen.queryByText('리포트 양식을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.')).not.toBeInTheDocument();
     for (const name of ['편집', '삭제', '복제']) {

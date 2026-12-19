@@ -142,6 +142,9 @@ describe('작업 상세 — 읽기 화면', () => {
     await user.click(screen.getByRole('button', { name: '목록으로' }));
 
     expect(location()).toBe('/ai-insights/jobs');
+    // location() 은 렌더 전에 바뀐다(WD-1659) — 이 시험은 상세 경로만 올려 목록 주소엔 그릴 화면이 없다.
+    // 새 화면 요소 대신 옛 화면의 제목이 사라질 때까지(= 이동 뒤 렌더가 끝날 때까지) 기다린 뒤 부재를 본다 (WD-1663)
+    await waitFor(() => expect(screen.queryByRole('heading', { name: '매일 현황 리포트' })).not.toBeInTheDocument());
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 
@@ -750,8 +753,8 @@ describe('작업 상세 — 미저장 변경 이탈 가드 (#59·#640)', () => {
 
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
     expect(location()).toBe('/ai-insights/jobs/1');
-    expect(screen.getByRole('textbox', { name: '작업 이름' })).toHaveValue('수정된 작업명');
-    expect(screen.getByText('미저장 변경사항')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('textbox', { name: '작업 이름' })).toHaveValue('수정된 작업명'));
+    expect(await screen.findByText('미저장 변경사항')).toBeInTheDocument();
   });
 
   it('대화에서 「이탈」을 누르면 변경을 버리고 목록으로 간다', async () => {
@@ -792,6 +795,8 @@ describe('작업 상세 — 미저장 변경 이탈 가드 (#59·#640)', () => {
     await waitFor(() => expect(screen.queryByText('미저장 변경사항')).not.toBeInTheDocument());
     await user.click(screen.getByRole('button', { name: '목록으로' }));
     await waitFor(() => expect(location()).toBe('/ai-insights/jobs'));
+    // location() 은 렌더 전에 바뀐다(WD-1659) — 목록 주소엔 그릴 화면이 없어 옛 화면의 「목록으로」 버튼이 사라질 때까지 기다린 뒤 부재를 본다 (WD-1663)
+    await waitFor(() => expect(screen.queryByRole('button', { name: '목록으로' })).not.toBeInTheDocument());
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 
@@ -831,7 +836,7 @@ describe('작업 상세 — 미저장 변경 이탈 가드 (#59·#640)', () => {
     await user.click(within(dialog).getByRole('button', { name: '취소' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
     expect(location()).toBe('/ai-insights/jobs/1');
-    expect(screen.getByRole('textbox', { name: '작업 이름' })).toHaveValue('exp-job-43-unsaved-test');
+    await waitFor(() => expect(screen.getByRole('textbox', { name: '작업 이름' })).toHaveValue('exp-job-43-unsaved-test'));
   });
 
   it('이탈을 확정하면 링크가 가리키는 주소로 이동한다 (#640)', async () => {
@@ -854,6 +859,8 @@ describe('작업 상세 — 미저장 변경 이탈 가드 (#59·#640)', () => {
     await user.click(screen.getByRole('link', { name: '쿼리' }));
 
     await waitFor(() => expect(location()).toBe('/analytics/queries'));
+    // location() 은 렌더 전에 바뀐다(WD-1659) — 이동한 주소엔 그릴 화면이 없어 옛 화면의 「목록으로」 버튼이 사라질 때까지 기다린 뒤 부재를 본다 (WD-1663)
+    await waitFor(() => expect(screen.queryByRole('button', { name: '목록으로' })).not.toBeInTheDocument());
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 });
@@ -1576,7 +1583,7 @@ describe('작업 상세 ↔ 새 작업 화면 재사용 (WD-996·WD-1042)', () =
 
     // 늦은 성공 응답에도 작업 1 상세에 그대로 남는다 — id=2 상세로 끌려가지 않음
     expect(view.location()).toBe('/ai-insights/jobs/1');
-    expect(screen.getByRole('button', { name: '편집' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '편집' })).toBeInTheDocument();
   });
 
   it('만들기 요청 중 뒤로 가 작업 상세로 오면 늦은 이름 중복 오류가 그 폼에 붙지 않고, 새 작업 폼에서 받으면 칸 오류가 붙는다', async () => {

@@ -392,6 +392,8 @@ describe('사용자 상세 — 역할 저장 (WD-1197·#636)', () => {
 
       await user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
       await waitFor(() => expect(location()).toBe('/admin/users'));
+      // location() 은 렌더 전에 바뀐다(WD-1659) — 사용자 목록 화면에만 있는 제목을 먼저 기다린 뒤 대화상자 부재를 본다 (WD-1663)
+      await screen.findByRole('heading', { name: '사용자 관리' });
       expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     });
   });
@@ -414,6 +416,8 @@ describe('사용자 상세 — 그사이 제거된 멤버·없는 사용자 (WD-
     expect(await screen.findByText(MEMBER_GONE_MESSAGE)).toBeInTheDocument();
     await waitFor(() => expect(location()).toBe('/admin/users'));
     // 역할을 바꾼 채였지만 제거된 멤버라 이탈 확인 창은 띄우지 않는다
+    // 사용자 목록 화면(새 화면)을 먼저 기다린 뒤 대화상자 부재를 본다 (WD-1663)
+    await screen.findByRole('heading', { name: '사용자 관리' });
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 
@@ -445,6 +449,8 @@ describe('사용자 상세 — 그사이 제거된 멤버·없는 사용자 (WD-
 
     await user.click(screen.getByRole('button', { name: '목록으로' }));
     await waitFor(() => expect(location()).toBe('/admin/users'));
+    // 사용자 목록 화면(새 화면)을 먼저 기다린 뒤 옛 안내 제목 부재를 본다 (WD-1663)
+    await screen.findByRole('heading', { name: '사용자 관리' });
     expect(screen.queryByRole('heading', { name: MEMBER_GONE_MESSAGE })).not.toBeInTheDocument();
   });
 

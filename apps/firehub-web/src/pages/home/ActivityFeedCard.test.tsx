@@ -43,6 +43,9 @@ describe('ActivityFeedCard 빈 상태 버튼 (WD-1506)', () => {
     const { user, location } = await renderEmpty({ canReadPipeline: true, canWritePipeline: true, pipelineTotal: 0 });
     await user.click(screen.getByRole('button', { name: '새 파이프라인' }));
     await waitFor(() => expect(location()).toBe('/pipelines/new'));
+    // 카드는 라우트 밖에 그대로 있어 이동해도 다시 그려지지 않는다 — 기다릴 새 화면이 없다(waitFor 로 감쌀 이유도 없어 동기로 본다).
+    // 빈 상태 카드가 그대로임을 먼저 확인하고 부재를 본다 (WD-1659·WD-1663)
+    expect(screen.getByText('활동 내역이 없습니다.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '파이프라인 실행하기' })).toBeNull();
   });
 

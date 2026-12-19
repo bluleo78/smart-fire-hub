@@ -426,6 +426,8 @@ describe('데이터셋 상세 — 기본 정보 편집 미저장 변경 이탈 �
     await waitForHeading();
     await user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
     await waitFor(() => expect(location()).toBe('/data/datasets'));
+    // location() 은 렌더 전에 바뀐다(WD-1659) — 목록 주소에는 그릴 화면이 없다(route 는 상세뿐) — 상세 제목이 사라질 때까지 기다린 뒤 부재를 본다 (WD-1663)
+    await waitFor(() => expect(screen.queryByRole('heading', { name: '테스트 데이터셋' })).not.toBeInTheDocument());
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 
@@ -462,6 +464,8 @@ describe('데이터셋 상세 — 기본 정보 편집 미저장 변경 이탈 �
     // 저장 완료 후에는 dirty 가 해제되어 확인 없이 즉시 이동한다
     await user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
     await waitFor(() => expect(location()).toBe('/data/datasets'));
+    // 상세 제목이 사라질 때까지(= 이동 뒤 화면이 그려질 때까지) 기다린 뒤 부재를 본다 (WD-1663)
+    await waitFor(() => expect(screen.queryByRole('heading', { name: '테스트 데이터셋' })).not.toBeInTheDocument());
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 });
@@ -862,8 +866,9 @@ describe('데이터셋 변경 이력 탭 — 다른 데이터셋으로 이동 (W
     spaNavigate('/data/datasets/2?tab=history');
     await waitFor(() => expect(otherRequests.calls.length).toBeGreaterThan(0));
     expect(location()).toBe('/data/datasets/2?tab=history');
-    expect(screen.queryByText(/history-03\.csv/)).not.toBeInTheDocument();
-    expect(screen.queryByText('testuser님이 데이터를 임포트했습니다')).not.toBeInTheDocument();
+    // 옛 화면(A 이력)에 이 글자가 있어 waitFor 가 실제로 기다린다 — 새 화면이 그려지고도 남아 있으면(붙잡힌 B 응답은 안 풀린다) 끝내 실패한다 (WD-1663)
+    await waitFor(() => expect(screen.queryByText(/history-03\.csv/)).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText('testuser님이 데이터를 임포트했습니다')).not.toBeInTheDocument());
 
     // 응답이 오면 B 의 이력이 보인다
     gate.release();

@@ -97,7 +97,8 @@ describe('변경 화면으로 보내기', () => {
 
     expect(await screen.findByRole('heading', { level: 1, name: '비밀번호 변경' }, { timeout: PAGE_LOAD_TIMEOUT })).toBeInTheDocument();
     expect(view.location()).toBe('/change-password');
-    expect(screen.getByText('관리자가 발급한 임시 비밀번호입니다. 계속하려면 새 비밀번호를 설정하세요.')).toBeInTheDocument();
+    // location() 은 렌더 전에 바뀐다(WD-1659) — 화면은 기다려 읽는다 (WD-1663)
+    expect(await screen.findByText('관리자가 발급한 임시 비밀번호입니다. 계속하려면 새 비밀번호를 설정하세요.', {}, { timeout: PAGE_LOAD_TIMEOUT })).toBeInTheDocument();
   }, PAGE_LOAD_TIMEOUT + 5000);
 
   it('변경 전에는 다른 주소로 들어가도 변경 화면으로 돌아온다', async () => {
