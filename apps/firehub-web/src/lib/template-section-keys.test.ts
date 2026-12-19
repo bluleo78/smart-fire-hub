@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { TemplateSection } from '@/api/proactive';
-import { validateSectionKeys } from '@/lib/template-section-types';
+import { validateSectionKeys, validateSectionLabelAndType, validateSectionShape } from '@/lib/template-section-types';
 
 /**
  * 섹션 Key 트리 전역 검증 회귀 테스트 (#361)
@@ -55,5 +55,82 @@ describe('validateSectionKeys', () => {
       },
     ] as TemplateSection[];
     expect(validateSectionKeys(sections)).toContain('Bad');
+  });
+});
+
+
+describe('validateSectionLabelAndType', () => {
+  it('정상 트리는 null을 반환한다', () => {
+    const sections = [
+      { key: 'a', type: 'text', label: '요약' },
+      { key: 'grp', type: 'group', label: '그룹', children: [{ key: 'b', type: 'list', label: '목록' }] },
+    ] as TemplateSection[];
+    expect(validateSectionLabelAndType(sections)).toBeNull();
+  });
+
+  it('라벨이 비었으면 섹션과 조상 경로를 알려준다', () => {
+    const sections = [
+      { key: 'grp', type: 'group', label: '그룹', children: [{ key: 'b', type: 'text', label: '  ' }] },
+    ] as TemplateSection[];
+    const error = validateSectionLabelAndType(sections);
+    expect(error).toContain('"b"');
+    expect(error).toContain('이름(label)이 비어 있습니다');
+    expect(error).toContain('그룹 하위');
+  });
+
+  it('알 수 없는 타입을 잡아낸다', () => {
+    const sections = [
+      { key: 'a', type: 'bogus', label: 'x' },
+    ] as unknown as TemplateSection[];
+    const error = validateSectionLabelAndType(sections);
+    expect(error).toContain('"bogus"');
+    expect(error).toContain('알 수 없는 타입');
+  });
+
+  it('type 이 생략된 섹션은 저장을 막지 않는다', () => {
+    const sections = [
+      { key: 'a', label: '요약' },
+      { key: 'grp', label: '그룹', children: [{ key: 'b', label: '상세' }] },
+    ] as unknown as TemplateSection[];
+    expect(validateSectionLabelAndType(sections)).toBeNull();
+  });
+
+  it('label 이 문자열이 아니면 예외 없이 막는다', () => {
+    const sections = [
+      { key: 'a', type: 'text', label: 123 },
+    ] as unknown as TemplateSection[];
+    const error = validateSectionLabelAndType(sections);
+    expect(error).toContain('이름(label)이 비어 있습니다');
+  });
+
+  it('섹션이 객체가 아니면 예외 없이 막는다', () => {
+    const sections = ['not-an-object'] as unknown as TemplateSection[];
+    expect(validateSectionLabelAndType(sections)).toContain('섹션 형식이 올바르지 않습니다');
+  });
+
+  it('객체가 아닌 섹션에는 순번·조상 경로를 알려준다', () => {
+    const sections = [
+      { key: 'grp', type: 'group', label: '그룹', children: ['not-object'] },
+    ] as unknown as TemplateSection[];
+    const error = validateSectionShape(sections);
+    expect(error).toContain('1번째 섹션');
+    expect(error).toContain('그룹 하위');
+  });
+
+  it('그룹의 label 이 문자열이 아니어도 하위 경로 순회에서 예외 없이 막는다', () => {
+    const sections = [
+      { key: 'grp', type: 'group', label: 123, children: [{ key: 'b', type: 'bogus', label: 'ok' }] },
+    ] as unknown as TemplateSection[];
+    const error = validateSectionShape(sections);
+    expect(error).toContain('"b"');
+  });
+
+  it('children 이 배열이 아니면 막는다', () => {
+    const sections = [
+      { key: 'grp', type: 'group', label: '그룹', children: { key: 'x' } },
+    ] as unknown as TemplateSection[];
+    const error = validateSectionLabelAndType(sections);
+    expect(error).toContain('하위 섹션(children)은 목록이어야 합니다');
+    expect(error).toContain('grp');
   });
 });
