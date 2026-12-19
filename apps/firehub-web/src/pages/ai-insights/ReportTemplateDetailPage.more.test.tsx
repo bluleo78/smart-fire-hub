@@ -429,6 +429,31 @@ describe('양식 상세 — 미저장 변경 이탈 가드 (이슈 #58)', () => 
     expect(alert).toHaveTextContent('섹션 Key가 중복되었습니다: "dup"');
   });
 
+  it('JSON 탭에 이름 빈 섹션과 같은 key 섹션이 함께 있으면 편집기 아래 안내도 저장 토스트와 같은 이름 오류를 먼저 보인다 (WD-1626 리뷰 후속)', async () => {
+    const post = captureRequests('post', '/proactive/templates', () => HttpResponse.json(createTemplate({ id: 102, builtin: false })));
+    const view = renderTemplate('/ai-insights/templates/new', { handlers: [post.handler] });
+    await screen.findByRole('heading', { name: '새 리포트 양식' });
+    await fill(view.user, nameInput(), 'QA29 빈 이름');
+    const editor = await openJsonTab(view.user);
+    replaceJson(
+      editor,
+      '{"sections": [{"key": "dup", "type": "text", "label": ""}, {"key": "dup", "type": "text", "label": "나"}]}',
+    );
+    const message = '섹션 "dup" (1번째 섹션)의 이름(label)이 비어 있습니다.';
+
+    // 만들기 전에도 편집기 아래에 저장이 막힐 이유(이름 빔)가 보인다 — 예전엔 key 중복만 보였다
+    const alert = () => document.getElementById(editor.getAttribute('aria-describedby') ?? '');
+    await waitFor(() => expect(alert()).toHaveTextContent(message));
+
+    await view.user.click(screen.getByRole('button', { name: '만들기' }));
+
+    // 저장 토스트와 편집기 아래 안내가 같은 문구다
+    await findToast(message);
+    await expectNoRequest(post.calls);
+    expect(alert()).toHaveAttribute('role', 'alert');
+    expect(alert()).toHaveTextContent(message);
+  });
+
   it('JSON 탭의 children 이 배열이 아니면 만들기·빌더 탭 전환을 막고 편집기 아래에 안내한다 (WD-1626)', async () => {
     const post = captureRequests('post', '/proactive/templates', () => HttpResponse.json(createTemplate({ id: 102, builtin: false })));
     const view = renderTemplate('/ai-insights/templates/new', { handlers: [post.handler] });
