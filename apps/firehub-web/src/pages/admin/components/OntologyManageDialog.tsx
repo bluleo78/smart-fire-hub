@@ -1,4 +1,4 @@
-import { Fragment } from 'react';
+import { Fragment, type RefObject } from 'react';
 import { toast } from 'sonner';
 
 import {
@@ -34,6 +34,12 @@ interface OntologyManageDialogProps {
   onOpenChange: (open: boolean) => void;
   /** 행을 클릭하면 그 온톨로지를 선택 상태로 만들고 다이얼로그를 닫는다. */
   onSelect: (id: number) => void;
+  /**
+   * 닫힐 때 초점을 돌려줄 요소 — 보통 이 창을 연 온톨로지 선택 콤보박스(WD-1652).
+   * 마우스로 「온톨로지 관리…」 옵션을 고르면 Radix Select 가 포인터 누름에서 콤보박스에 초점을 주지 않고 옵션도 창이 열리기 전에 사라져,
+   * 열릴 때 초점이 body 라 트리거를 캡처할 수 없다 — 그래서 호출측이 콤보박스를 직접 알려 준다.
+   */
+  restoreFocusRef?: RefObject<HTMLElement | null>;
 }
 
 // 삭제할 수 없는 이유. null이면 삭제 가능.
@@ -49,7 +55,7 @@ function deleteBlockReason(o: OntologySummary): string | null {
  * 드롭다운만으로는 엔티티 수·바인딩 수·수정일을 볼 수 없어, "지워도 되는지"를 판단할 수 없다.
  * 전용 페이지(라우트·사이드바 메뉴 신설) 대신 다이얼로그로 둬서 진입 비용을 낮췄다.
  */
-export default function OntologyManageDialog({ open, onOpenChange, onSelect }: OntologyManageDialogProps) {
+export default function OntologyManageDialog({ open, onOpenChange, onSelect, restoreFocusRef }: OntologyManageDialogProps) {
   const { data: ontologies } = useOntologyList('all');
   const deleteOntology = useDeleteOntology();
   // 활성/초안/은퇴가 섞인 채 임의 순서로 나열되던 불일치(#417) — 헤더의 OntologySelect와
@@ -68,7 +74,24 @@ export default function OntologyManageDialog({ open, onOpenChange, onSelect }: O
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       {/* WD-1123: dvh 높이 제한. WD-1140: overflow-hidden 을 빼 아주 낮은 화면에서는 바깥 스크롤이 마지막 수단이 된다. */}
-      <DialogContent className="flex max-h-[85dvh] flex-col sm:max-w-3xl" data-testid="ontology-manage-dialog">
+      {/* WD-1652: 첫 탭 대상이 파괴 버튼 「은퇴」라, 키보드로 고른 Enter 가 그대로 「은퇴」를 눌렀다 — 첫 초점은 누를 수 없는 Content 자체에 둔다.
+          닫을 때는 restoreFocusRef(콤보박스)로 직접 돌린다 — 공용 훅은 포커스 이력을 restoreFocusRef 보다 먼저 써 다른 요소로 갈 수 있다. */}
+      <DialogContent
+        className="flex max-h-[85dvh] flex-col sm:max-w-3xl"
+        data-testid="ontology-manage-dialog"
+        onCloseAutoFocus={(e) => {
+          // ref 대상이 없으면 아무것도 하지 않아 훅의 기본 복귀 경로가 그대로 돈다.
+          const target = restoreFocusRef?.current;
+          if (!target?.isConnected) return;
+          e.preventDefault();
+          target.focus();
+        }}
+        onOpenAutoFocus={(e) => {
+          e.preventDefault();
+          // currentTarget 은 dispatch 가 끝나면 null 이 되므로 동기로 잡고, 없으면 아무것도 하지 않는다.
+          if (e.currentTarget instanceof HTMLElement) e.currentTarget.focus();
+        }}
+      >
         <DialogHeader>
           <DialogTitle>온톨로지 관리</DialogTitle>
           <DialogDescription>

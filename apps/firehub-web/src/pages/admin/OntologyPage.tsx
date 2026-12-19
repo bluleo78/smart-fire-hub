@@ -477,6 +477,8 @@ export default function OntologyPage() {
   const [selectedOntologyId, setSelectedOntologyId] = useState<number | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
+  // WD-1652: 관리 창이 닫힐 때 초점을 돌려줄 온톨로지 선택 콤보박스.
+  const ontologySelectRef = useRef<HTMLButtonElement>(null);
   // 선택 중이던 온톨로지가 관리 다이얼로그에서 삭제되면 목록에서 사라진다 — selectedOntologyId가
   // 죽은 id를 그대로 들고 있으면 useOntologyById가 계속 404를 내 캔버스가 GraphError로 굳는다.
   // setState+effect 대신 파생 계산으로 처리한다: 객체를 먼저 찾고 그 id를 파생시키면, 목록에 없는
@@ -1223,6 +1225,7 @@ export default function OntologyPage() {
               value={effectiveOntologyId}
               onChange={setSelectedOntologyId}
               onManage={canWriteOntology ? () => setManageOpen(true) : undefined}
+              triggerRef={ontologySelectRef}
             />
           )}
           {tab === 'schema' && canWriteOntology && (
@@ -1758,6 +1761,7 @@ export default function OntologyPage() {
         open={manageOpen}
         onOpenChange={setManageOpen}
         onSelect={(id) => setSelectedOntologyId(id)}
+        restoreFocusRef={ontologySelectRef}
       />
 
       {/* (#484) 지식 모델 편집기 자동저장 이탈 가드 — 다이얼로그 자체는 useUnsavedChangesGuard가
