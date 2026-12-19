@@ -326,7 +326,13 @@ describe('useDialogFocusRestore — main 에서 포인터로 연 대화상자 (W
   });
 
   /** 닫을 때 트리거가 disabled 로 바뀌는(DOM 에 붙어 있지만 초점을 못 받는) 일반 열림 하네스 */
-  function DisabledHarness({ withRestoreRef }: { withRestoreRef: boolean }) {
+  function DisabledHarness({
+    withRestoreRef,
+    disabledRestore = false,
+  }: {
+    withRestoreRef: boolean;
+    disabledRestore?: boolean;
+  }) {
     const [open, setOpen] = useState(false);
     const [disabled, setDisabled] = useState(false);
     const restoreRef = useRef<HTMLButtonElement>(null);
@@ -337,7 +343,7 @@ describe('useDialogFocusRestore — main 에서 포인터로 연 대화상자 (W
             트리거
           </button>
         </div>
-        <button type="button" ref={restoreRef}>
+        <button type="button" ref={restoreRef} disabled={disabledRestore}>
           대체 지점
         </button>
         <AlertDialog open={open} onOpenChange={setOpen}>
@@ -369,5 +375,244 @@ describe('useDialogFocusRestore — main 에서 포인터로 연 대화상자 (W
       ? screen.getByRole('button', { name: '대체 지점' })
       : screen.getByTestId('wrap');
     expect(expected).toHaveFocus();
+  });
+
+  it('H: restoreFocusRef 가 disabled 라 포커스를 못 받아도 조상 컨테이너로 흘러간다 (WD-1658)', async () => {
+    render(<DisabledHarness withRestoreRef disabledRestore />);
+    const trigger = screen.getByRole('button', { name: '트리거' });
+    trigger.focus();
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole('button', { name: '확인' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: '확인' })).toBeNull());
+    await flushRaf();
+    expect(screen.getByTestId('wrap')).toHaveFocus();
+  });
+});
+
+/**
+ * WD-1658: onOpenAutoFocus 는 왔지만 트리거를 못 잡은 열림(초점 없이 메뉴 항목 클릭 등 — 열 때 activeElement 가 body)은
+ * 닫을 때 restoreFocusRef 를 포커스 이력보다 먼저 써야 한다. 이력은 메뉴가 열리기 전 무관한 컨트롤을 가리켜
+ * 엉뚱한 곳으로 돌아가기 때문이다. 열림 이벤트가 없는 #337 경로는 이력(트리거)이 먼저인 기존 순서를 지킨다.
+ */
+describe('useDialogFocusRestore — 트리거를 못 잡은 열림 (WD-1658)', () => {
+  const flushRaf = () =>
+    new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
+  function LostHarness({
+    withRestoreRef,
+    autoFocusCancel = false,
+    disabledRestore = false,
+    removeMenuOnOpen = false,
+    onOpenAutoFocus,
+  }: {
+    withRestoreRef: boolean;
+    autoFocusCancel?: boolean;
+    disabledRestore?: boolean;
+    /** 메뉴 항목을 누르면 메뉴를 DOM 에서 지우며 연다(Radix 가 메뉴를 닫아 언마운트하는 흉내). */
+    removeMenuOnOpen?: boolean;
+    /** 열림 이벤트(onOpenAutoFocus)가 오는지 관찰하기 위한 콜백 — #337 경로 판별용. */
+    onOpenAutoFocus?: (e: Event) => void;
+  }) {
+    const [open, setOpen] = useState(false);
+    const [menuShown, setMenuShown] = useState(true);
+    const restoreRef = useRef<HTMLButtonElement>(null);
+    return (
+      <div>
+        <button type="button">무관한 컨트롤</button>
+        <button type="button">트리거</button>
+        <button type="button" id="menu-btn" aria-haspopup="menu">
+          메뉴 버튼
+        </button>
+        {/* 메뉴 버튼이 aria-labelledby 로 가리키는 가짜 메뉴 — 항목을 눌러 대화상자를 연다. */}
+        {menuShown && (
+          <div role="menu" aria-labelledby="menu-btn">
+            <button
+              type="button"
+              onClick={() => {
+                if (removeMenuOnOpen) setMenuShown(false);
+                setOpen(true);
+              }}
+            >
+              메뉴 항목
+            </button>
+          </div>
+        )}
+        <button type="button" onClick={() => setOpen(true)}>
+          다른 곳에서 열기
+        </button>
+        {/* aria-labelledby 가 연 버튼이 아닌 제목을 가리키는 팝업(cmdk 목록 등) — opener 로 쓰면 안 된다(코드 리뷰). */}
+        <h3 id="list-label" tabIndex={-1}>
+          목록 제목
+        </h3>
+        <div role="listbox" aria-labelledby="list-label">
+          <button type="button" onClick={() => setOpen(true)}>
+            목록 항목
+          </button>
+        </div>
+        <h3 id="menu-label" tabIndex={-1}>
+          메뉴 제목
+        </h3>
+        <div role="menu" aria-labelledby="menu-label">
+          <button type="button" onClick={() => setOpen(true)}>
+            제목 메뉴 항목
+          </button>
+        </div>
+        <button type="button" aria-haspopup="menu">
+          다른 메뉴 버튼
+        </button>
+        <button type="button" role="combobox" aria-expanded="false" aria-label="무관한 선택">
+          {/* combobox 역할은 내용으로 이름을 얻지 못해 aria-label 을 둔다(시험이 이름으로 찾기 위함). */}
+          선택값
+        </button>
+        <input role="combobox" aria-label="검색" aria-expanded="false" />
+        <button type="button" ref={restoreRef} disabled={disabledRestore}>
+          대체 지점
+        </button>
+        <AlertDialog open={open} onOpenChange={setOpen}>
+          <AlertDialogContent
+            restoreFocusRef={withRestoreRef ? restoreRef : undefined}
+            onOpenAutoFocus={onOpenAutoFocus}
+          >
+            <AlertDialogTitle>확인</AlertDialogTitle>
+            <AlertDialogDescription>정말 실행할까요?</AlertDialogDescription>
+            <AlertDialogFooter>
+              <AlertDialogCancel autoFocus={autoFocusCancel}>취소</AlertDialogCancel>
+              <AlertDialogAction>확인</AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      </div>
+    );
+  }
+
+  /** 포커스 이력에 무관한 컨트롤을 남기고 body 에 둔 채 메뉴 항목 클릭으로 연다(초점 없이 열림). */
+  function openLost() {
+    screen.getByRole('button', { name: '무관한 컨트롤' }).focus();
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.click(screen.getByRole('button', { name: '메뉴 항목' }));
+  }
+
+  /** 포인터를 남기고(최근 pointerdown) 눌러 연다 — 메뉴 항목·다른 곳 버튼 공통. */
+  function pressOpen(name: string) {
+    const el = screen.getByRole('button', { name });
+    fireEvent.pointerDown(el);
+    fireEvent.click(el);
+  }
+
+  async function closeByCancel() {
+    fireEvent.click(await screen.findByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: '취소' })).toBeNull());
+    await flushRaf();
+  }
+
+  it('E: 메뉴 항목(aria-labelledby 로 메뉴 버튼을 가리킴)으로 열면 대체 지점보다 그 메뉴 버튼으로 돌아간다', async () => {
+    render(<LostHarness withRestoreRef />);
+    // 드롭다운 메뉴 흉내: 메뉴 버튼에 초점 → 메뉴 항목이 사라지며 body → 항목 pointerdown+click 으로 대화상자를 연다.
+    const menuButton = screen.getByRole('button', { name: '메뉴 버튼' });
+    menuButton.focus();
+    (document.activeElement as HTMLElement).blur();
+    pressOpen('메뉴 항목');
+    await closeByCancel();
+    expect(menuButton).toHaveFocus();
+  });
+
+  it('J: 열 때 메뉴가 이미 DOM 에서 지워져 pointerdown 대상이 분리돼 있어도 opener 버튼으로 돌아간다', async () => {
+    render(<LostHarness withRestoreRef removeMenuOnOpen />);
+    const menuButton = screen.getByRole('button', { name: '메뉴 버튼' });
+    menuButton.focus();
+    (document.activeElement as HTMLElement).blur();
+    const item = screen.getByRole('button', { name: '메뉴 항목' });
+    pressOpen('메뉴 항목');
+    expect(item.isConnected).toBe(false);
+    await closeByCancel();
+    expect(menuButton).toHaveFocus();
+  });
+
+  it.each([['목록 항목'], ['제목 메뉴 항목']])(
+    'K: 팝업(%s)의 aria-labelledby 가 연 버튼이 아닌 제목을 가리키면 그 제목이 아니라 대체 지점으로 간다',
+    async (item) => {
+      render(<LostHarness withRestoreRef />);
+      screen.getByRole('button', { name: '무관한 컨트롤' }).focus();
+      (document.activeElement as HTMLElement).blur();
+      pressOpen(item);
+      await closeByCancel();
+      expect(screen.getByRole('button', { name: '대체 지점' })).toHaveFocus();
+    },
+  );
+
+  it('F: 이력 끝이 무관한 메뉴 버튼이어도 다른 곳에서 열었으면 대체 지점으로 간다', async () => {
+    render(<LostHarness withRestoreRef />);
+    screen.getByRole('button', { name: '다른 메뉴 버튼' }).focus();
+    (document.activeElement as HTMLElement).blur();
+    pressOpen('다른 곳에서 열기');
+    await closeByCancel();
+    expect(screen.getByRole('button', { name: '대체 지점' })).toHaveFocus();
+  });
+
+  it.each([['무관한 선택'], ['검색']])('G: 이력 끝이 무관한 combobox(%s)여도 대체 지점으로 간다', async (label) => {
+    render(<LostHarness withRestoreRef />);
+    const el = screen.getByRole('combobox', { name: label });
+    el.focus();
+    (document.activeElement as HTMLElement).blur();
+    pressOpen('다른 곳에서 열기');
+    await closeByCancel();
+    expect(screen.getByRole('button', { name: '대체 지점' })).toHaveFocus();
+  });
+
+  it('I: 메뉴 항목 pointerdown 이 1초보다 오래되면 opener 를 쓰지 않고 대체 지점으로 간다', async () => {
+    render(<LostHarness withRestoreRef />);
+    const menuButton = screen.getByRole('button', { name: '메뉴 버튼' });
+    menuButton.focus();
+    (document.activeElement as HTMLElement).blur();
+    const item = screen.getByRole('button', { name: '메뉴 항목' });
+    fireEvent.pointerDown(item);
+    const base = performance.now();
+    const now = vi.spyOn(performance, 'now').mockReturnValue(base + 1001);
+    fireEvent.click(item);
+    now.mockRestore();
+    await closeByCancel();
+    expect(screen.getByRole('button', { name: '대체 지점' })).toHaveFocus();
+  });
+
+  it('A: 트리거를 못 잡은 열림 + restoreFocusRef → 대체 지점으로 간다', async () => {
+    const onOpen = vi.fn();
+    render(<LostHarness withRestoreRef onOpenAutoFocus={onOpen} />);
+    openLost();
+    // 대조: 이 경로는 열림 이벤트가 온다(C 는 오지 않는다).
+    await screen.findByRole('button', { name: '취소' });
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    await closeByCancel();
+    expect(screen.getByRole('button', { name: '대체 지점' })).toHaveFocus();
+  });
+
+  it('B: 트리거를 못 잡은 열림 + restoreFocusRef 없음 → 이력의 바깥 요소로 간다', async () => {
+    render(<LostHarness withRestoreRef={false} />);
+    openLost();
+    await closeByCancel();
+    expect(screen.getByRole('button', { name: '무관한 컨트롤' })).toHaveFocus();
+  });
+
+  it('C: #337(내부 autoFocus, 열림 이벤트 없음) + restoreFocusRef → 트리거(이력)로 간다', async () => {
+    const onOpen = vi.fn();
+    render(<LostHarness withRestoreRef autoFocusCancel onOpenAutoFocus={onOpen} />);
+    const trigger = screen.getByRole('button', { name: '트리거' });
+    trigger.focus();
+    fireEvent.click(trigger);
+    // 열기 전에는 트리거에 초점이 남아 있다.
+    expect(trigger).toHaveFocus();
+    // 트리거 버튼은 열지 않으므로 메뉴 항목으로 연다 — 포커스 이력의 마지막 바깥 요소는 트리거다.
+    fireEvent.click(screen.getByRole('button', { name: '메뉴 항목' }));
+    // 내부 autoFocus 가 초점을 가져가고 Radix 는 열림 이벤트를 dispatch 하지 않는다(#337 경로).
+    expect(await screen.findByRole('button', { name: '취소' })).toHaveFocus();
+    expect(onOpen).not.toHaveBeenCalled();
+    await closeByCancel();
+    expect(trigger).toHaveFocus();
+  });
+
+  it('D: restoreFocusRef 가 포커스를 못 받으면(disabled) 이력으로 흘러간다', async () => {
+    render(<LostHarness withRestoreRef disabledRestore />);
+    openLost();
+    await closeByCancel();
+    expect(screen.getByRole('button', { name: '무관한 컨트롤' })).toHaveFocus();
   });
 });
