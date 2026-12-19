@@ -1,5 +1,6 @@
 package com.smartfirehub.pipeline.service.mysql;
 
+import com.smartfirehub.dataset.storage.mysql.MysqlSqlLexer;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
@@ -13,11 +14,14 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -172,11 +176,14 @@ public final class FakeDbExecutorServer {
     List<String> pre = (List<String>) body.getOrDefault("preStatements", List.of());
     try (Connection c = openOwner(tenantId)) {
       c.setAutoCommit(false);
+      // 오류가 선행(출력 비우기) 단계에서 났는지 — 진짜 SqlRunner 의 failedInPre 처럼 본문 오류와 가른다.
+      boolean failedInPre = !pre.isEmpty();
       try (Statement st = c.createStatement()) {
         st.execute("SET SESSION innodb_lock_wait_timeout = " + LOCK_WAIT_SECONDS);
         for (String p : pre) {
           st.execute(p);
         }
+        failedInPre = false;
         st.execute(query);
         int affected = Math.max(st.getUpdateCount(), 0);
         c.commit();
@@ -187,8 +194,8 @@ public final class FakeDbExecutorServer {
         return ok;
       } catch (SQLException e) {
         c.rollback();
-        // 선행 문장(REPLACE 비우기)이 있는 요청만 「같은 출력」 안내를 받는다 — 진짜 db-executor 의 sqlStepError 계약.
-        return pre.isEmpty() ? failure(e) : failureClearingOutput(e);
+        // 잠금 오류를 출력 탓(OUTPUT_BUSY)으로 볼지는 진짜 db-executor 의 판정표를 그대로 따른다({@link #outputLock}).
+        return failureResponse(e, outputLock(failedInPre, e.getErrorCode(), query, pre));
       }
     }
   }
@@ -221,40 +228,109 @@ public final class FakeDbExecutorServer {
   }
 
   /**
-   * 진짜 db-executor({@code MysqlBackend.OUTPUT_BUSY})의 잠금 오류(1205·1213) 안내 문구 — 글자를 일부러 복사해 둔다. api
-   * 의 {@code MysqlPipelineSql.OUTPUT_BUSY} 와 글자까지 같아야 한다는 계약을 시험이 그 상수로 대조한다. REPLACE 비우기 선행문을 실은
-   * 요청에만 쓴다.
+   * 진짜 db-executor({@code MysqlBackend.OUTPUT_BUSY})의 출력 탓 잠금 오류 안내 문구 — 글자를 일부러 복사해 둔다. api 의
+   * {@code MysqlPipelineSql.OUTPUT_BUSY} 와 글자까지 같아야 한다는 계약을 시험이 그 상수로 대조한다. {@link #outputLock} 이
+   * 참일 때만 쓴다.
    */
   static final String OUTPUT_BUSY = "같은 출력에 다른 실행이 쓰는 중입니다 — 잠시 뒤 다시 실행하세요";
 
-  /** 진짜 db-executor({@code MysqlBackend.LOCK_CONFLICT}) 의 중립 잠금 문구 — 선행문이 없는 요청의 잠금 오류에 쓴다. */
+  /**
+   * 진짜 db-executor({@code MysqlBackend.LOCK_CONFLICT}) 의 중립 잠금 문구 — 출력 탓으로 단정하지 않는 잠금 오류({@link
+   * #outputLock} 이 거짓)에 쓴다.
+   */
   static final String LOCK_CONFLICT = "다른 실행과 잠금이 겹쳐 실행하지 못했습니다 — 잠시 뒤 다시 실행하세요";
 
-  /** 선행문이 없는 요청의 실패 응답 — 잠금 오류(1205·1213)는 중립 문구 {@link #LOCK_CONFLICT} 로 바뀐다. */
+  /** MySQL 잠금 대기 초과. */
+  private static final int ER_LOCK_WAIT_TIMEOUT = 1205;
+
+  /** MySQL 교착. */
+  private static final int ER_LOCK_DEADLOCK = 1213;
+
+  /**
+   * REPLACE 비우기 선행문 {@code DELETE FROM `<스키마>`.`<출력 테이블>`} — 진짜 {@code
+   * PreStatementRule.mysqlDeleteAll} 과 같은 모양에서 출력 테이블 이름을 꺼낸다(가짜는 테넌트 스키마를 모르므로 스키마 이름은 대조하지 않는다).
+   */
+  private static final Pattern DELETE_ALL =
+      Pattern.compile("^DELETE FROM `[^`]+`\\.`([a-z][a-z0-9_]*)`$");
+
+  /** 선행문 없는 요청(사용자 DML·APPEND·MERGE)과 probe 의 실패 응답 — 잠금 오류는 늘 중립 문구다. */
   private static Map<String, Object> failure(Exception e) {
     return failureResponse(e, false);
   }
 
-  /** REPLACE 비우기 선행문을 실은 요청의 실패 응답 — 잠금 오류(1205·1213)는 {@link #OUTPUT_BUSY} 로 바뀐다. */
-  private static Map<String, Object> failureClearingOutput(Exception e) {
-    return failureResponse(e, true);
+  /**
+   * 잠금 오류(1205·1213)를 「같은 출력에 다른 실행이 쓰는 중」(OUTPUT_BUSY)으로 볼지 — 진짜 db-executor 의 판정표(WD-1622, {@code
+   * SqlRunner} 의 {@code outputLock}·{@code MysqlBackend.bodyLockMayBeOutput}·{@code
+   * bodyReferencesOutput})를 그대로 옮긴다. 가짜가 실제보다 넓게 OUTPUT_BUSY 로 답하면 api 쪽 회귀를 숨기므로 표가 같아야 한다.
+   *
+   * <ul>
+   *   <li>선행(출력 비우기) 단계의 잠금 오류 — 1205·1213 모두 출력 탓.
+   *   <li>본문의 교착(1213) — 본문이 선행 DELETE 가 비우는 출력 테이블을 다룰 때만 출력 탓.
+   *   <li>본문의 잠금 대기 초과(1205), 출력을 다루지 않는 본문의 1213, 선행문 없는 요청 — 중립 문구(LOCK_CONFLICT).
+   * </ul>
+   *
+   * <p>본문의 출력 참조는 이름이 식별자 경계로 나오는지만 본다 — 진짜처럼 문자열 리터럴·주석을 가리지는 않는다(api 가 만드는 본문에는 그런 겹침이 없다). 잠금
+   * 오류가 아닌 코드는 이 값과 상관없이 원문 그대로다.
+   *
+   * @param failedInPre 오류가 선행문 단계에서 났는가
+   * @param code MySQL 오류 번호
+   * @param body 본문 SQL
+   * @param pre 요청의 선행문
+   */
+  static boolean outputLock(boolean failedInPre, int code, String body, List<String> pre) {
+    if (failedInPre) {
+      return true;
+    }
+    return code == ER_LOCK_DEADLOCK && bodyReferencesOutput(body, pre);
+  }
+
+  /**
+   * 본문이 선행 DELETE 가 비우는 출력 테이블 이름을 식별자로 쓰는가(진짜 {@code MysqlBackend.bodyReferencesOutput} 의 줄인 판).
+   */
+  private static boolean bodyReferencesOutput(String body, List<String> pre) {
+    String lower = body.toLowerCase(Locale.ROOT);
+    for (String p : pre) {
+      Matcher m = DELETE_ALL.matcher(p);
+      if (m.matches() && containsIdentifier(lower, m.group(1))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * {@code text} 에 {@code name} 이 앞뒤가 식별자 문자가 아닌 채로 나오는가 — api 의 {@link
+   * MysqlSqlLexer#isIdentChar}(진짜 db-executor 와 같은 규칙) 기준.
+   */
+  private static boolean containsIdentifier(String text, String name) {
+    for (int at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + 1)) {
+      int end = at + name.length();
+      boolean leftOk = at == 0 || !MysqlSqlLexer.isIdentChar(text.charAt(at - 1));
+      boolean rightOk = end == text.length() || !MysqlSqlLexer.isIdentChar(text.charAt(end));
+      if (leftOk && rightOk) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
    * 실패 응답 — SQL 오류면 오류 번호·SQLState 를 {@code db_error} 에 싣는다. 잠금 오류(1205·1213)는 진짜 db-executor 처럼
-   * 드라이버 원문 대신 안내 문구로 바꾼다(코드는 유지): 선행문이 있으면 {@link #OUTPUT_BUSY}, 없으면 {@link #LOCK_CONFLICT}.
+   * 드라이버 원문 대신 안내 문구로 바꾼다(코드는 유지): {@code outputLock} 이면 {@link #OUTPUT_BUSY}, 아니면 {@link
+   * #LOCK_CONFLICT}.
    *
-   * @param clearsOutput 요청이 REPLACE 비우기 선행문을 실었는가
+   * @param outputLock 잠금 오류를 출력 탓으로 볼 단계인가({@link #outputLock})
    */
-  private static Map<String, Object> failureResponse(Exception e, boolean clearsOutput) {
+  private static Map<String, Object> failureResponse(Exception e, boolean outputLock) {
     Map<String, Object> out = new LinkedHashMap<>();
     out.put("success", false);
     out.put("error", e.getMessage());
     if (e instanceof SQLException sql) {
-      boolean busy = sql.getErrorCode() == 1205 || sql.getErrorCode() == 1213;
+      boolean busy =
+          sql.getErrorCode() == ER_LOCK_WAIT_TIMEOUT || sql.getErrorCode() == ER_LOCK_DEADLOCK;
       String message = sql.getMessage();
       if (busy) {
-        message = clearsOutput ? OUTPUT_BUSY : LOCK_CONFLICT;
+        message = outputLock ? OUTPUT_BUSY : LOCK_CONFLICT;
         out.put("error", message);
       }
       Map<String, Object> dbError = new LinkedHashMap<>();
