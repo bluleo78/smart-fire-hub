@@ -338,7 +338,9 @@ describe('이전 실행 결과 안내 (WD-1535)', () => {
     await user.click(within(dialog).getByRole('button', { name: '만들기' }));
     await waitFor(() => expect(location()).toMatch(/^\/analytics\/queries\/99/));
     expect(savedSql).toBe('SELECT 1 AS n');
-    expect(await screen.findByText(BANNER, { exact: false })).toBeVisible();
+    // location() 은 렌더 전에 바뀐다(WD-1659) — /new 와 /:id 는 다른 Route 라 Editor 가 다시 마운트되므로 상세 화면 h1 을 기다린 뒤 안내 읽기와 단언을 함께 기다린다 (WD-1666)
+    await screen.findByRole('heading', { level: 1, name: '테스트 쿼리' });
+    await waitFor(() => expect(screen.getByText(BANNER, { exact: false })).toBeVisible());
   });
 
   it('재실행하면 안내가 사라지고 새 결과가 그려진다', async () => {
