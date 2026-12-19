@@ -353,7 +353,8 @@ export default function ChartListPage() {
                                     <Button
                                       variant="ghost"
                                       size="icon-sm"
-                                      aria-label="삭제"
+                                      // WD-1639: 행마다 같은 「삭제」면 스크린리더가 행을 구분할 수 없어 항목 이름을 넣는다
+                                      aria-label={`${chart.name} 삭제`}
                                       onClick={(e) => e.stopPropagation()}
                                     >
                                       <Trash2 className="size-3.5" />

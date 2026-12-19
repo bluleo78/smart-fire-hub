@@ -156,6 +156,20 @@ describe('데이터셋 목록 — 오류 행 초기화 (WD-1422)', () => {
   });
 });
 
+describe('데이터셋 목록 — 행 삭제 버튼 이름 (WD-1639)', () => {
+  it('행 삭제 버튼 이름에 데이터셋 이름이 들어가고 맨 「삭제」 이름 버튼은 없다', async () => {
+    renderDatasetList(
+      '/data/datasets',
+      [http.get(API + '/datasets', () => HttpResponse.json(createPageResponse(createDatasets(3))))],
+      { permissions: DATASET_WRITE_PERMISSIONS },
+    );
+    expect(await screen.findByRole('button', { name: '데이터셋 1 삭제' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '데이터셋 2 삭제' })).toBeInTheDocument();
+    // 확인 창이 없으면 전체 일치 「삭제」 버튼이 하나도 없어야 한다
+    expect(screen.queryAllByRole('button', { name: '삭제' })).toHaveLength(0);
+  });
+});
+
 /**
  * 데이터셋 삭제 확인 창의 「쓰는 곳」 안내(WD-143) — E2E dataset-delete-references.spec.ts 의 4건을 옮겼다.
  * 확인 창이 열릴 때 GET /datasets/{id}/references 를 불러 종류별 목록·링크를 보이고, 막지 않고 DELETE 를 보낸다.
@@ -171,7 +185,7 @@ describe('데이터셋 삭제 — 쓰는 곳 안내 (WD-143)', () => {
     );
     expect(await screen.findByRole('heading', { name: '데이터셋 관리' })).toBeInTheDocument();
     const row = await screen.findByRole('row', { name: /데이터셋 1/ });
-    await view.user.click(within(row).getByRole('button', { name: '삭제' }));
+    await view.user.click(within(row).getByRole('button', { name: / 삭제$/ }));
     const dialog = await screen.findByRole('alertdialog');
     return { ...view, dialog };
   }

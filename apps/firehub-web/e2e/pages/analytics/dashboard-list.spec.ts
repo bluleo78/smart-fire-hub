@@ -221,7 +221,8 @@ test.describe('대시보드 목록 페이지', () => {
 
     const firstRow = page.getByRole('row').nth(1);
     for (const name of ['편집', '설정', '삭제']) {
-      const box = await firstRow.getByRole('button', { name, exact: true }).boundingBox();
+      // WD-1639: 삭제 버튼 이름은 「<항목 이름> 삭제」라 끝이 「 삭제」인 것으로 찾는다(정규식에는 exact 가 쓰이지 않는다)
+      const box = await firstRow.getByRole('button', { name: name === '삭제' ? / 삭제$/ : name, exact: true }).boundingBox();
       expect(box, `${name} 버튼 영역`).not.toBeNull();
       expect(box!.width, `${name} 너비`).toBeGreaterThanOrEqual(32);
       expect(box!.height, `${name} 높이`).toBeGreaterThanOrEqual(32);

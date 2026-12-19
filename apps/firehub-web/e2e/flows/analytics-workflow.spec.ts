@@ -34,7 +34,8 @@ test.describe('분석 플로우', () => {
     // 에디터 페이지 UI 요소 확인
     await expect(page.getByText('새 쿼리')).toBeVisible();
     // 에디터 툴바의 "저장" 버튼 확인 (실행 버튼은 size="sm"이므로 저장 버튼으로 구분)
-    await expect(page.getByRole('button', { name: '저장' })).toBeVisible();
+    // WD-1639: 목록 행 삭제 버튼 이름이 「저장 쿼리 N 삭제」가 되어 부분 일치로는 겹치므로 정확 일치로 찾는다
+    await expect(page.getByRole('button', { name: '저장', exact: true })).toBeVisible();
   });
 
   test('대시보드 목록 → 새 대시보드 버튼 → 생성 다이얼로그 → 생성 후 에디터 이동', async ({ authenticatedPage: page }) => {

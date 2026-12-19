@@ -49,7 +49,7 @@ export async function mockDeleteImpact(
 
 /**
  * 목록 첫 행의 삭제 확인 창을 열고 창 locator 를 돌려준다(WD-86 영향 범위 안내 테스트 공통).
- * 삭제 아이콘 버튼과 창의 확인 버튼 이름이 모두 "삭제"라, 열기 전에는 목록 쪽 버튼만 집힌다.
+ * 행 삭제 아이콘 이름은 「<항목 이름> 삭제」(WD-1639)·창 확인 버튼은 「삭제」라 부분 일치로 둘 다 걸리지만, 열기 전에는 목록 쪽 버튼만 있다.
  */
 export async function openFirstRowDeleteDialog(page: Page) {
   await page.getByRole('button', { name: '삭제' }).first().click();

@@ -243,7 +243,7 @@ describe('쿼리 목록 — 삭제', () => {
   /** 첫 행 삭제 확인 창을 열고, 영향 범위 조회가 끝나 확인 버튼이 켜질 때까지 기다려 창을 돌려준다 */
   async function openFirstDelete(user: ReturnType<typeof renderList>['user'], opts: { waitEnabled?: boolean } = {}) {
     await screen.findByText('저장 쿼리 1');
-    await user.click(screen.getAllByRole('button', { name: '삭제' })[0]);
+    await user.click(screen.getAllByRole('button', { name: / 삭제$/ })[0]);
     const dialog = await screen.findByRole('alertdialog');
     if (opts.waitEnabled !== false) {
       await waitFor(() => expect(within(dialog).getByRole('button', { name: '삭제' })).toBeEnabled());
@@ -322,7 +322,7 @@ describe('쿼리 목록 — 삭제', () => {
     await user.click(screen.getByRole('button', { name: '2 페이지' }));
     await screen.findByText('테스트 쿼리 11');
 
-    await user.click(screen.getByRole('button', { name: '삭제' }));
+    await user.click(screen.getByRole('button', { name: / 삭제$/ }));
     const dialog = await screen.findByRole('alertdialog');
     await waitFor(() => expect(within(dialog).getByRole('button', { name: '삭제' })).toBeEnabled());
     deleted = true;
@@ -515,7 +515,7 @@ describe('쿼리 삭제 — 함께 삭제되는 항목 안내 (WD-86)', () => {
   /** 첫 행 삭제 창을 연다 — 영향 범위 조회를 기다리지 않는다 */
   async function openDialog(user: User) {
     await screen.findByText('저장 쿼리 1');
-    await user.click(screen.getAllByRole('button', { name: '삭제' })[0]);
+    await user.click(screen.getAllByRole('button', { name: / 삭제$/ })[0]);
     return screen.findByRole('alertdialog');
   }
   const confirmButton = (dialog: HTMLElement) => within(dialog).getByRole('button', { name: '삭제' });
@@ -938,7 +938,7 @@ describe('쿼리 목록 — 다른 세션 변경 반영 (WD-1602)', () => {
     const { user } = renderList([del.handler, list.handler, deleteImpact()]);
     const row = (await screen.findByText('알파')).closest('tr') as HTMLElement;
 
-    await user.click(within(row).getByRole('button', { name: '삭제' }));
+    await user.click(within(row).getByRole('button', { name: / 삭제$/ }));
     const dialog = await screen.findByRole('alertdialog');
     await waitFor(() => expect(within(dialog).getByRole('button', { name: '삭제' })).toBeEnabled());
     await user.click(within(dialog).getByRole('button', { name: '삭제' }));
@@ -975,7 +975,7 @@ describe('쿼리 목록 — 다른 세션 변경 반영 (WD-1602)', () => {
     await user.click(screen.getByRole('button', { name: '2 페이지' }));
     const row = (await screen.findByText('알파')).closest('tr') as HTMLElement;
 
-    await user.click(within(row).getByRole('button', { name: '삭제' }));
+    await user.click(within(row).getByRole('button', { name: / 삭제$/ }));
     const dialog = await screen.findByRole('alertdialog');
     await waitFor(() => expect(within(dialog).getByRole('button', { name: '삭제' })).toBeEnabled());
     await user.click(within(dialog).getByRole('button', { name: '삭제' }));
@@ -999,7 +999,7 @@ describe('쿼리 목록 — 다른 세션 변경 반영 (WD-1602)', () => {
     ]);
     const row = (await screen.findByText('알파')).closest('tr') as HTMLElement;
 
-    await user.click(within(row).getByRole('button', { name: '삭제' }));
+    await user.click(within(row).getByRole('button', { name: / 삭제$/ }));
 
     await findToast(GONE_TOAST);
     await waitFor(() => expect(screen.queryByText('알파')).not.toBeInTheDocument());
@@ -1111,5 +1111,15 @@ describe('쿼리 목록 — 다른 세션 변경 반영 (WD-1602)', () => {
 
     expect(await screen.findByText('테스트 쿼리 1', { exact: true })).toBeInTheDocument();
     expect(screen.queryByText('저장된 쿼리가 없습니다.')).not.toBeInTheDocument();
+  });
+});
+
+describe('쿼리 목록 — 행 삭제 버튼 이름 (WD-1639)', () => {
+  it('행 삭제 버튼 이름에 항목 이름이 들어간다 (WD-1639)', async () => {
+    renderList(queryListHandlers(numberedItems(createSavedQueryListItem, '저장 쿼리', 2)));
+    expect(await screen.findByRole('button', { name: '저장 쿼리 1 삭제' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '저장 쿼리 2 삭제' })).toBeInTheDocument();
+    // 맨 「삭제」 이름의 행 버튼은 없다 — 전체 일치 질의라 확인 창 없이 0 이어야 한다
+    expect(screen.queryAllByRole('button', { name: '삭제' })).toHaveLength(0);
   });
 });

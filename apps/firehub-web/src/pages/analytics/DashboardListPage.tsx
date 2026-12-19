@@ -857,7 +857,8 @@ export default function DashboardListPage() {
                                       size="icon-sm"
                                       // WD-1537: DeleteConfirmDialog trigger 요소에 title을 달아야 호버 툴팁이 뜬다
                                       title="삭제"
-                                      aria-label="삭제"
+                                      // WD-1639: 행마다 같은 「삭제」면 스크린리더가 행을 구분할 수 없어 항목 이름을 넣는다
+                                      aria-label={`${dashboard.name} 삭제`}
                                       onClick={(e) => e.stopPropagation()}
                                     >
                                       <Trash2 className="size-3.5" />
