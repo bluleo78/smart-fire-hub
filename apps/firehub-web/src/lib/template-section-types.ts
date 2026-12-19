@@ -194,11 +194,7 @@ export function findTopLevelKeys(json: string): { key: string; offset: number }[
     const ch = json[i];
     if (ch === '"') {
       const start = i;
-      i++;
-      while (i < json.length && json[i] !== '"') {
-        if (json[i] === '\\') i++; // 이스케이프된 글자는 건너뛴다
-        i++;
-      }
+      i = skipJsonString(json, i);
       if (depth === 1 && expectKey) {
         keys.push({ key: JSON.parse(json.slice(start, i + 1)) as string, offset: start });
       }
@@ -214,6 +210,55 @@ export function findTopLevelKeys(json: string): { key: string; offset: number }[
     }
   }
   return keys;
+}
+
+/**
+ * 올바른 양식 JSON 에서 최상위 sections 배열의 index 번째 항목이 시작하는 줄(1부터)을 돌려준다.
+ * 왜 직접 훑나: JSON.parse 결과로는 항목의 줄 위치를 알 수 없어서다 — 「섹션 추가」가 객체 아닌 항목을 막을 때
+ * 다른 막힘 안내처럼 줄 번호를 알리려고 쓴다(WD-1638 리뷰 후속).
+ * getTemplateJsonParseError 가 null 인(구문·모양이 올바른) 입력에만 부른다. 찾지 못하면 sections 키의 줄(없으면 1).
+ */
+export function findSectionsItemLine(json: string, index: number): number {
+  const key = findTopLevelKeys(json).find((k) => k.key === 'sections');
+  if (!key) return 1;
+  // 키 문자열 "sections" 에는 '[' 가 없으므로 그 뒤 첫 '[' 가 배열의 시작이다
+  const start = json.indexOf('[', key.offset);
+  let depth = 0; // 배열 안에서의 깊이 — 0 이면 항목 자리
+  let item = 0;
+  let expectItem = true; // '[' 또는 깊이 0 의 ',' 직후면 다음 글자가 항목의 시작이다
+  for (let i = start + 1; i < json.length; i++) {
+    const ch = json[i];
+    if (' \t\n\r'.includes(ch)) continue;
+    if (depth === 0 && expectItem) {
+      if (item === index) return lineAtOffset(json, i);
+      expectItem = false;
+    }
+    if (ch === '"') {
+      i = skipJsonString(json, i);
+    } else if (ch === '{' || ch === '[') {
+      depth++;
+    } else if (ch === '}' || ch === ']') {
+      if (depth === 0) break; // sections 배열이 닫혔다
+      depth--;
+    } else if (ch === ',' && depth === 0) {
+      item++;
+      expectItem = true;
+    }
+  }
+  return lineAtOffset(json, key.offset);
+}
+
+/**
+ * 올바른 JSON 의 문자열 시작(여는 큰따옴표) 자리 start 에서 닫는 큰따옴표 자리를 돌려준다.
+ * findTopLevelKeys·findSectionsItemLine 이 문자열 안의 괄호·쉼표를 구조로 읽지 않게 함께 쓴다.
+ */
+function skipJsonString(json: string, start: number): number {
+  let i = start + 1;
+  while (i < json.length && json[i] !== '"') {
+    if (json[i] === '\\') i++; // 이스케이프된 글자는 건너뛴다
+    i++;
+  }
+  return i;
 }
 
 /** 문자열 앞 offset 글자까지의 줄 수(1부터) — CRLF·CR·LF 를 모두 줄바꿈으로 센다. */
