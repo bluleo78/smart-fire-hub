@@ -70,6 +70,15 @@ describe('entity-type-nodes (integration)', () => {
     expect(await typeOf(K.b1, B)).toBe('Vehicle');
   });
 
+  it('expectedType 이 있으면 type 이 그 값인 노드만 바꾼다 (WD-1646 리뷰 후속 — 조건부 보상)', async () => {
+    await cleanupMarked(); await seed();
+    // 지금 type 과 다른 기대값이면 아무것도 바꾸지 않는다(늦게 온 보상이 다른 이름 바꾸기를 덮지 않음).
+    expect(await renameEntityTypeNodes(A, 12, 'Old', 'NotCurrent')).toBe(0);
+    const current = await typeOf(K.a12, A);
+    expect(await renameEntityTypeNodes(A, 12, 'Renamed', current)).toBe(1);
+    expect(await typeOf(K.a12, A)).toBe('Renamed');
+  });
+
   it('노드 없는 타입은 삭제·이름 바꾸기 모두 0 을 돌려주고 예외가 없다', async () => {
     await cleanupMarked(); await seed();
     expect(await deleteEntityTypeNodes(A, 999)).toBe(0);

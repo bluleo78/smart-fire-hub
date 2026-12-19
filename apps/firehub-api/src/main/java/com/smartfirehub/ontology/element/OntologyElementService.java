@@ -172,8 +172,10 @@ public class OntologyElementService {
     // 실패하면 예외가 전파돼 트랜잭션이 롤백되므로 PG 이름도 그대로다. 원격이 적용된 뒤 응답만 늦어 실패했거나 커밋이
     // 실패한 경우를 위해, 호출 전에 롤백 보상(노드 type 을 옛 이름으로 되돌리기)을 걸어 둔다.
     if (renamed) {
-      revertGraphRenameOnRollback(ontologyId, entityTypeId, currentName);
-      graphMutationClient.renameEntityTypeNodes(ontologyId, entityTypeId, req.type());
+      revertGraphRenameOnRollback(ontologyId, entityTypeId, req.type(), currentName);
+      // 정방향은 무조건 쓰기다(expectedType 없음) — 예전에 어긋난 노드(동기화 도입 전 이름 바꾸기·실패한 보상)도 이번 이름으로
+      // 함께 맞춘다. 조건부는 보상에만 쓴다(리뷰 후속).
+      graphMutationClient.renameEntityTypeNodes(ontologyId, entityTypeId, null, req.type());
     }
     audit(
         "ONTOLOGY_TYPE_UPDATE",
@@ -202,7 +204,7 @@ public class OntologyElementService {
     int version = bumpVersion(ontologyId);
     // WD-1646: 모든 검사와 PG 쓰기가 끝난 뒤(커밋 직전) 그래프 노드를 지운다 — 되돌릴 수 없는 원격 삭제 뒤에 PG 가 실패해
     // 타입만 남는 구간을 커밋 하나로 줄인다. 실패하면 예외가 전파돼 트랜잭션이 롤백되고 타입이 그대로 남는다.
-    int deletedNodeCount = graphMutationClient.deleteEntityTypeNodes(ontologyId, entityTypeId);
+    Integer deletedNodeCount = graphMutationClient.deleteEntityTypeNodes(ontologyId, entityTypeId);
     audit(
         "ONTOLOGY_TYPE_DELETE",
         ontologyId,
@@ -211,8 +213,9 @@ public class OntologyElementService {
             + " (참조 관계 "
             + deletedRelationIds.size()
             + "건 함께 삭제, 그래프 노드 "
-            + deletedNodeCount
-            + "건 함께 삭제)");
+            // 응답에 건수가 없으면(계약 불일치) 「0건」이라고 적지 않는다(WD-1646 리뷰 후속).
+            + (deletedNodeCount == null ? "건수 모름" : deletedNodeCount + "건")
+            + " 함께 삭제)");
     return new EntityTypeDeletion(version, deletedRelationIds, deletedNodeCount);
   }
 
@@ -221,7 +224,12 @@ public class OntologyElementService {
   // 남는다(스키마에 없는 타입 — 이 이슈가 막으려는 상태). 원격이 적용되지 않았어도 옛 이름으로 다시 SET 하는 것은 무해하다.
   // 보상은 best-effort 다 — 실패해도 이미 롤백된 요청의 원래 오류를 덮지 않게 로그만 남긴다. 같은 스레드의 요청 문맥에서 돌므로
   // 대행 헤더(DelegationHeaders)를 그대로 쓸 수 있다.
-  private void revertGraphRenameOnRollback(long ontologyId, long entityTypeId, String oldName) {
+  // 보상은 조건부다(리뷰 후속) — type 이 아직 이번 새 이름인 노드만 옛 이름으로 되돌려, 늦게 도착한 보상이 그사이 커밋된 다른 이름
+  // 바꾸기를 덮지 않게 한다. 정방향 쓰기가 api 의 timeout 뒤에도 Neo4j 에서 돌다 보상보다 늦게 커밋되는 일은 ai-agent 쪽 Neo4j
+  // 트랜잭션 timeout(TYPE_EDIT_TX_TIMEOUT_MS, api timeout 보다 짧다)이 막는다 — api 가 포기할 때는 정방향이 이미 커밋됐거나
+  // 버려졌다.
+  private void revertGraphRenameOnRollback(
+      long ontologyId, long entityTypeId, String newName, String oldName) {
     if (!TransactionSynchronizationManager.isSynchronizationActive()) return;
     TransactionSynchronizationManager.registerSynchronization(
         new TransactionSynchronization() {
@@ -229,12 +237,13 @@ public class OntologyElementService {
           public void afterCompletion(int status) {
             if (status != STATUS_ROLLED_BACK) return;
             try {
-              graphMutationClient.renameEntityTypeNodes(ontologyId, entityTypeId, oldName);
+              graphMutationClient.renameEntityTypeNodes(ontologyId, entityTypeId, newName, oldName);
             } catch (RuntimeException e) {
               log.error(
-                  "[WD-1646] 롤백된 이름 바꾸기의 그래프 보상 실패 (ontologyId={}, entityTypeId={}, oldName={})",
+                  "[WD-1646] 롤백된 이름 바꾸기의 그래프 보상 실패 (ontologyId={}, entityTypeId={}, newName={}, oldName={})",
                   ontologyId,
                   entityTypeId,
+                  newName,
                   oldName,
                   e);
             }

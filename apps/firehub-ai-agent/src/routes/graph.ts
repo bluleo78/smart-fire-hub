@@ -186,7 +186,11 @@ const typeNodesBodySchema = z.object({
   ontologyId: z.number().int().positive(),
   entityTypeId: z.number().int().positive(),
 });
-const renameTypeNodesBodySchema = typeNodesBodySchema.extend({ newType: z.string().min(1) });
+// expectedType: 조건부 쓰기용 지금 이름(WD-1646 리뷰 후속) — 옛 api 와 섞여 돌 때를 위해 선택이다.
+const renameTypeNodesBodySchema = typeNodesBodySchema.extend({
+  newType: z.string().min(1),
+  expectedType: z.string().min(1).optional(),
+});
 
 // 엔티티 타입 삭제 시 그 타입의 노드를 지운다(WD-1646) — firehub-api(OntologyElementService)가 호출.
 // 쓰기 경로라 resolveOntologyById(테넌트 경계만, 그래프 읽기 판정 없음)로 해소해 스코프된 삭제만 한다.
@@ -214,7 +218,9 @@ router.post('/graph/rename-type-nodes', ...authedJsonBody({ afterAuth: [requireD
   }
   try {
     const { ontologyId } = await resolveOntologyById(delegationClient(res), parsed.data.ontologyId);
-    const updatedCount = await renameEntityTypeNodes(ontologyId, parsed.data.entityTypeId, parsed.data.newType);
+    const updatedCount = await renameEntityTypeNodes(
+      ontologyId, parsed.data.entityTypeId, parsed.data.newType, parsed.data.expectedType,
+    );
     res.json({ updatedCount });
   } catch (e) {
     respondMutationError(res, 'rename-type-nodes', 'rename type nodes failed', e);
