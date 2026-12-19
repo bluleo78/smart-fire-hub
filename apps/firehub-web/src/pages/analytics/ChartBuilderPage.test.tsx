@@ -566,6 +566,22 @@ describe('차트 빌더 — 없는 차트', () => {
   });
 });
 
+/**
+ * 저장 직후 /:id 로 바뀐 뒤에도 화면이 다시 마운트되지 않았음을 본다 (WD-1371·WD-1663).
+ * location() 은 렌더 전에 바뀌어(WD-1659) 이동 직후의 결과 줄은 옛 화면 것일 수 있다 — 그래서 /:id 화면이 그려져 차트 상세 조회가 나간 것을 먼저 기다린다
+ * (조회는 새 라우트가 커밋된 뒤에 나간다). 그 뒤에 결과 줄을 읽는다.
+ * 다시 마운트됐다면 결과는 컴포넌트 state 라 사라진다 → 결과 줄 findBy 가 실패하고, 결과를 되살리려 쿼리를 다시 실행하면 실행 요청 수가 늘어 아래 단언이 잡는다.
+ * @param detail 새 차트 상세(GET /analytics/charts/99) 요청 기록
+ * @param run 저장 쿼리 실행(POST /analytics/queries/:id/execute) 요청 기록 — 저장 전에 한 번 실행한 상태여야 한다
+ */
+async function expectKeptAfterSave(detail: { calls: unknown[] }, run: { calls: unknown[] }): Promise<void> {
+  await waitFor(() => expect(detail.calls.length).toBeGreaterThan(0));
+  expect(queryCombobox()).toHaveTextContent('저장 쿼리 1');
+  expect(await screen.findByText('3개 컬럼, 2개 행 로드됨')).toBeInTheDocument();
+  expect(screen.queryByText('쿼리를 실행하면 차트가 표시됩니다.')).not.toBeInTheDocument();
+  expect(run.calls).toHaveLength(1);
+}
+
 describe('차트 빌더 — 같은 화면에서 주소만 바뀌는 전환 (WD-1371·WD-1377)', () => {
   it('기존 차트에서 같은 화면의 「새 차트」로 옮기면 쿼리·저장 창 값이 초기화된다 (WD-1371)', async () => {
     const chart = createChart({
@@ -576,7 +592,8 @@ describe('차트 빌더 — 같은 화면에서 주소만 바뀌는 전환 (WD-1
 
     navigateInApp('/analytics/charts/new');
     await waitFor(() => expect(location()).toBe('/analytics/charts/new'));
-    expect(queryCombobox()).toHaveTextContent('쿼리 선택');
+    // location() 은 렌더 전에 바뀐다(WD-1659) — 화면은 기다려 읽는다 (WD-1663)
+    await waitFor(() => expect(queryCombobox()).toHaveTextContent('쿼리 선택'));
 
     await pickQuery(user);
     await user.click(toolbarSave());
@@ -589,8 +606,11 @@ describe('차트 빌더 — 같은 화면에서 주소만 바뀌는 전환 (WD-1
   it('새 차트 저장 직후 /:id 로 바뀌어도 다시 마운트하지 않는다 — 고른 쿼리·실행 결과가 남는다 (WD-1371)', async () => {
     const created = createChart({ id: 99, name: '새 차트', savedQueryId: 1, savedQueryName: '저장 쿼리 1' });
     const create = captureRequests('POST', '/analytics/charts', () => created);
-    const { user, location } = renderBuilder('/analytics/charts/new', [create.handler, chartDetail(created)]);
+    const detail = captureRequests('GET', '/analytics/charts/99', () => created);
+    const run = captureRequests('POST', '/analytics/queries/:id/execute', () => createQueryResult());
+    const { user, location } = renderBuilder('/analytics/charts/new', [create.handler, detail.handler, run.handler]);
     await pickAndRun(user);
+    expect(run.calls).toHaveLength(1);
 
     await user.click(toolbarSave());
     const dialog = await screen.findByRole('dialog', { name: '새 차트' });
@@ -600,9 +620,7 @@ describe('차트 빌더 — 같은 화면에서 주소만 바뀌는 전환 (WD-1
     await waitFor(() => expect(location()).toBe('/analytics/charts/99'));
 
     // 실행 결과는 컴포넌트 state 에만 있다 — 다시 마운트됐다면 초기 안내로 돌아가 있다
-    expect(queryCombobox()).toHaveTextContent('저장 쿼리 1');
-    expect(await screen.findByText('3개 컬럼, 2개 행 로드됨')).toBeInTheDocument();
-    expect(screen.queryByText('쿼리를 실행하면 차트가 표시됩니다.')).not.toBeInTheDocument();
+    await expectKeptAfterSave(detail, run);
   });
 
   it('기존 차트 → 다른 기존 차트로 옮기면 앞 차트의 실행 결과가 남지 않는다 (WD-1377)', async () => {
@@ -645,10 +663,13 @@ describe('차트 빌더 — 같은 화면에서 주소만 바뀌는 전환 (WD-1
   it('/new?queryId=1 에서 실행해 저장하면 검색이 함께 바뀌어도 미리보기가 남는다 (WD-1377 리뷰 5)', async () => {
     const created = createChart({ id: 99, savedQueryId: 1, savedQueryName: '저장 쿼리 1' });
     const create = captureRequests('POST', '/analytics/charts', () => created);
-    const { user, location } = renderBuilder('/analytics/charts/new?queryId=1', [create.handler, chartDetail(created)]);
+    const detail = captureRequests('GET', '/analytics/charts/99', () => created);
+    const run = captureRequests('POST', '/analytics/queries/:id/execute', () => createQueryResult());
+    const { user, location } = renderBuilder('/analytics/charts/new?queryId=1', [create.handler, detail.handler, run.handler]);
     await waitFor(() => expect(queryCombobox()).toHaveTextContent('저장 쿼리 1'));
     await user.click(runButton());
     await screen.findByText('3개 컬럼, 2개 행 로드됨');
+    expect(run.calls).toHaveLength(1);
 
     await user.click(toolbarSave());
     const dialog = await screen.findByRole('dialog', { name: '새 차트' });
@@ -657,9 +678,7 @@ describe('차트 빌더 — 같은 화면에서 주소만 바뀌는 전환 (WD-1
     expect(create.calls[0].body).toMatchObject({ savedQueryId: 1 });
     await waitFor(() => expect(location()).toBe('/analytics/charts/99'));
 
-    expect(queryCombobox()).toHaveTextContent('저장 쿼리 1');
-    expect(await screen.findByText('3개 컬럼, 2개 행 로드됨')).toBeInTheDocument();
-    expect(screen.queryByText('쿼리를 실행하면 차트가 표시됩니다.')).not.toBeInTheDocument();
+    await expectKeptAfterSave(detail, run);
   });
 
   it('저장 응답 전에 다른 차트로 옮기면 늦은 응답이 주소를 새 차트로 끌고 가지 않는다 (WD-1377 리뷰 2)', async () => {
@@ -680,15 +699,16 @@ describe('차트 빌더 — 같은 화면에서 주소만 바뀌는 전환 (WD-1
 
     navigateInApp('/analytics/charts/2');
     await waitFor(() => expect(location()).toBe('/analytics/charts/2'));
-    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    // location() 은 렌더 전에 바뀐다(WD-1659) — 새 화면(다른 차트)의 제목을 먼저 기다린 뒤 부재를 본다 (WD-1663)
     await screen.findByRole('heading', { name: '다른 차트' });
-    expect(screen.getByText('쿼리를 실행하면 차트가 표시됩니다.')).toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(await screen.findByText('쿼리를 실행하면 차트가 표시됩니다.')).toBeInTheDocument();
 
     gate.release();
     // 늦은 응답이 처리된 뒤에도(안내 토스트까지는 뜬다) 주소가 새 차트로 끌려가지 않는다
     expect(await findToast(/저장 완료/)).toBeInTheDocument();
     expect(location()).toBe('/analytics/charts/2');
-    expect(screen.getByText('쿼리를 실행하면 차트가 표시됩니다.')).toBeInTheDocument();
+    expect(await screen.findByText('쿼리를 실행하면 차트가 표시됩니다.')).toBeInTheDocument();
   });
 });
 
@@ -702,6 +722,8 @@ describe('차트 빌더 — 미저장 변경 이탈 가드 (이슈 #56)', () => 
     expect(screen.queryByText('미저장 변경사항')).not.toBeInTheDocument();
     await user.click(backButton());
     await waitFor(() => expect(location()).toBe('/analytics/charts'));
+    // location() 은 렌더 전에 바뀐다(WD-1659) — 새 화면(차트 목록 자리표시)을 먼저 기다린 뒤 부재를 본다 (WD-1663)
+    expect(await screen.findByText('차트 목록 화면')).toBeInTheDocument();
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 
@@ -737,7 +759,8 @@ describe('차트 빌더 — 미저장 변경 이탈 가드 (이슈 #56)', () => 
       await user.click(within(alert).getByRole('button', { name: '취소' }));
       await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
       expect(location()).toBe('/analytics/charts/1');
-      expect(screen.getByText('미저장 변경사항')).toBeInTheDocument();
+      // 주소가 그대로인 자리 — 화면 단언이 렌더 뒤에 읽히도록 기다려 읽는다 (WD-1663)
+      expect(await screen.findByText('미저장 변경사항')).toBeInTheDocument();
 
       await user.click(link);
       await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '이탈' }));
@@ -755,7 +778,7 @@ describe('차트 빌더 — 미저장 변경 이탈 가드 (이슈 #56)', () => 
     await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '취소' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
     expect(location()).toBe('/analytics/charts/1');
-    expect(screen.getByText('미저장 변경사항')).toBeInTheDocument();
+    expect(await screen.findByText('미저장 변경사항')).toBeInTheDocument();
   });
 
   it('이탈 확인에서 이탈을 누르면 차트 목록으로 이동한다', async () => {
@@ -781,6 +804,8 @@ describe('차트 빌더 — 미저장 변경 이탈 가드 (이슈 #56)', () => 
 
     await user.click(backButton());
     await waitFor(() => expect(location()).toBe('/analytics/charts'));
+    // location() 은 렌더 전에 바뀐다(WD-1659) — 새 화면(차트 목록 자리표시)을 먼저 기다린 뒤 부재를 본다 (WD-1663)
+    expect(await screen.findByText('차트 목록 화면')).toBeInTheDocument();
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 });

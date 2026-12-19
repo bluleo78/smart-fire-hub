@@ -71,6 +71,7 @@ function captured(method: 'put' | 'post', path: string, status = 200, responseBo
 async function expectForbidden(location: () => string, path: string, heading: string) {
   expect(await screen.findByTestId('screen-forbidden', {}, LOAD)).toHaveTextContent(FORBIDDEN_MESSAGE);
   expect(location()).toBe(path);
+  // 권한 안내(새 화면)를 위에서 먼저 기다렸으므로 화면 제목 부재는 동기로 본다 — location() 은 렌더 전에 바뀐다(WD-1659·WD-1663)
   expect(screen.queryByRole('heading', { level: 1, name: heading })).toBeNull();
   // 레이아웃 안 — 사이드바가 함께 그려져 있다.
   expect(sidebarLinks('홈').length).toBeGreaterThan(0);

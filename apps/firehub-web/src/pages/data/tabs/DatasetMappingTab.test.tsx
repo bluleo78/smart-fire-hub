@@ -593,6 +593,8 @@ describe('매핑 탭 미저장 변경 — 상세 화면 가드', () => {
     await screen.findByTestId('relation-row-OCCURRED_AT');
     await user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
     await waitFor(() => expect(location()).toBe('/data/datasets'));
+    // location() 은 렌더 전에 바뀐다(WD-1659) — 목록 주소에는 그릴 화면이 없다(route 는 상세뿐) — 상세 화면(매핑 행)이 사라질 때까지 기다린 뒤 부재를 본다 (WD-1663)
+    await waitFor(() => expect(screen.queryByTestId('relation-row-OCCURRED_AT')).not.toBeInTheDocument());
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 });

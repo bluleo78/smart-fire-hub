@@ -825,6 +825,8 @@ describe('파이프라인 목록·생성 경로 — 권한별 추가·삭제 노
     await expectQueriesSettled(queryClient);
     // 레이아웃(사이드바) 안에 머문다 — 홈으로 튕기지 않는다
     expect(location()).toBe('/pipelines/new');
+    // location() 은 렌더 전에 바뀐다(WD-1659) — 권한 안내(screen-forbidden, 위에서 기다림)가 새 화면이므로 편집기 부재는 동기로 본다.
+    // 사이드바 「파이프라인」 링크는 이동 전부터 있어 새 화면의 증거가 아니다 (WD-1663)
     expect(screen.getAllByRole('link', { name: '파이프라인' }).length).toBeGreaterThan(0);
     expect(screen.queryByRole('heading', { name: '새 파이프라인' })).toBeNull();
     expect(screen.queryByRole('button', { name: '저장' })).toBeNull();

@@ -582,6 +582,7 @@ describe('스마트 작업 편집 — 저장 중 이탈한 뒤 늦게 온 알림
     await view.user.click(screen.getByRole('link', { name: '상세 1' }));
     expect(await screen.findByRole('button', { name: '편집' })).toBeInTheDocument();
     expect(view.location()).toBe('/ai-insights/jobs/1');
+    // location() 은 렌더 전에 바뀐다(WD-1659) — 새 화면(읽기 모드)에만 있는 「편집」 버튼을 위에서 먼저 기다렸으므로 부재를 바로 본다 (WD-1663)
     expect(screen.queryByRole('textbox', { name: '작업 이름' })).not.toBeInTheDocument();
   });
 });

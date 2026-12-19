@@ -1769,6 +1769,7 @@ describe('감사 로그 — 조회 실패 안내 (WD-930·WD-1349)', () => {
     expect(Object.fromEntries(queries[1])).toEqual({ page: '0', size: '20' });
     expect(await screen.findByRole('cell', { name: '기본 페이지의 감사 로그' })).toBeInTheDocument();
     expect(location()).toBe(AUDIT_PATH);
+    // 복구된 행(위 findByRole)이 그려진 뒤 — 옛 오류 안내(alert)가 사라졌는지 동기로 본다 (WD-1659·WD-1663)
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
