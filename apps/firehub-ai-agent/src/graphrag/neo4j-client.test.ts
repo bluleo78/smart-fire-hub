@@ -1,5 +1,5 @@
 import { GraphReadableOntologyId } from './verified-ontology-id.js';
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 
 // 주의: './neo4j-client' 자체를 부분 목킹(vi.mock + importOriginal)하면
 // readWholeGraph 내부에서 같은 모듈의 getSession()을 호출할 때 ESM 바인딩이
@@ -23,11 +23,13 @@ vi.mock('neo4j-driver', async (importOriginal) => {
 });
 
 import neo4j from 'neo4j-driver';
-import { readWholeGraph } from './neo4j-client.js';
+import { readWholeGraph, warmUpGraphRead } from './neo4j-client.js';
 
 // 실제 neo4j Integer — INTEGER로 저장된 속성이 드라이버에서 돌아오는 형태.
 const int = (n: number) => neo4j.int(n);
 const rec = (obj: Record<string, unknown>) => ({ get: (k: string) => obj[k] });
+// 드라이버가 던지는 실제 Neo4jError — 재시도 판정(Neo4jError.isRetriable)이 코드로 갈린다. GQL 상태 인자는 판정과 무관한 자리값.
+const neo4jError = (message: string, code: string) => new neo4j.Neo4jError(message, code, '50N42', 'test');
 
 describe('readWholeGraph', () => {
   afterEach(() => vi.clearAllMocks());
@@ -148,3 +150,71 @@ describe('readWholeGraph', () => {
 
 // 5-6: 엔티티 타입 리네임이 entity_type_id 보존 기반의 순수 DB 연산이 되어(entityKey가 typeId 기반)
 // Neo4j 마이그레이션(renameEntityType)이 불필요해졌다 — 이 describe 블록 전체를 제거했다.
+
+// WD-1634: 기동 직후 워밍업 — readWholeGraph 와 같은 쿼리 문자열을 돌려야 Neo4j 계획 캐시가 맞는다.
+describe('warmUpGraphRead', () => {
+  // runMock 은 테스트마다 초기화하고, 스파이는 끝나면 복원한다.
+  beforeEach(() => {
+    vi.clearAllMocks();
+    runMock.mockReset();
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('readWholeGraph 와 같은 두 쿼리를 ontologyId -1 로 돌리고 세션을 닫는다', async () => {
+    runMock.mockResolvedValue({ records: [] });
+    await readWholeGraph(5 as GraphReadableOntologyId);
+    const nodeQuery = runMock.mock.calls[0][0];
+    const edgeQuery = runMock.mock.calls[1][0];
+    vi.clearAllMocks();
+    runMock.mockResolvedValue({ records: [] });
+
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await warmUpGraphRead();
+
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log.mock.calls[0][0]).toContain('워밍업 완료');
+    log.mockRestore();
+    expect(runMock.mock.calls[0][0]).toBe(nodeQuery);
+    expect(runMock.mock.calls[1][0]).toBe(edgeQuery);
+    expect(runMock.mock.calls[0][1].ontologyId.toNumber()).toBe(-1);
+    expect(runMock.mock.calls[1][1].ontologyId.toNumber()).toBe(-1);
+    expect(closeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('재시도를 다 써도 실패하면 throw 하지 않고 warn 한 번만 남긴다', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    runMock.mockRejectedValue(neo4jError('down', neo4j.error.SERVICE_UNAVAILABLE));
+
+    await expect(warmUpGraphRead({ maxRetries: 1, retryDelayMs: 0 })).resolves.toBeUndefined();
+
+    expect(runMock).toHaveBeenCalledTimes(2); // 첫 시도 + 재시도 1
+    expect(closeMock).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('인증 실패 같은 영구 오류는 재시도하지 않는다', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    runMock.mockRejectedValue(neo4jError('잘못된 자격증명', 'Neo.ClientError.Security.Unauthorized'));
+
+    await warmUpGraphRead({ maxRetries: 5, retryDelayMs: 0 });
+
+    expect(runMock).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('처음 실패해도(Neo4j 가 아직 안 떴음) 재시도해 데운다', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    runMock
+      .mockRejectedValueOnce(neo4jError('Bolt 아직 안 뜸', neo4j.error.SERVICE_UNAVAILABLE))
+      .mockResolvedValue({ records: [] });
+
+    await warmUpGraphRead({ maxRetries: 2, retryDelayMs: 0 });
+
+    expect(runMock).toHaveBeenCalledTimes(3); // 실패 1 + 성공 시도의 노드·엣지 쿼리 2
+    expect(closeMock).toHaveBeenCalledTimes(2); // 시도마다 세션을 닫는다
+    expect(warn).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledTimes(1);
+  });
+});

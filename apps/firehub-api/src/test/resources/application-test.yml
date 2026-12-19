@@ -146,6 +146,8 @@ app:
 agent:
   url: http://localhost:9999
   internal-token: test-internal-token
+  # WD-1634 기동 워밍업(GraphClientWarmup)은 테스트에서 끈다 — 컨텍스트마다 stub 주소로 재시도가 돌지 않게. GraphClientWarmupTest 만 켠다.
+  warmup-enabled: false
 
 channel:
   internal-token: test-internal-token

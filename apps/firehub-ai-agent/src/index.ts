@@ -1,6 +1,7 @@
 import dotenv from 'dotenv';
 import { createApp } from './app.js';
 import { DEFAULT_PORT } from './constants.js';
+import { warmUpGraphRead } from './graphrag/neo4j-client.js';
 
 dotenv.config({ path: '.env.local' });
 
@@ -12,6 +13,9 @@ const server = app.listen(PORT, () => {
   console.log(`FireHub AI Agent service running on port ${PORT}`);
   console.log(`Health check: http://localhost:${PORT}/agent/health`);
   console.log(`Chat endpoint: POST http://localhost:${PORT}/agent/chat`);
+  // WD-1634 측정 — 갓 뜬 Neo4j 의 첫 쿼리가 ≈1초라 기동 직후 첫 그래프 조회가 느렸다.
+  // 기동을 막지 않도록 기다리지 않고 백그라운드로 데운다(실패는 함수 안에서 로그만).
+  void warmUpGraphRead();
 });
 
 function shutdown(signal: string) {
