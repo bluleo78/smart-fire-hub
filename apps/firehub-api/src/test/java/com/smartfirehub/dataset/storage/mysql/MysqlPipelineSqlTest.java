@@ -128,13 +128,14 @@ class MysqlPipelineSqlTest {
   @Test
   void partitionExpression_hashedKey_usesSha2() {
     assertThat(
-            MysqlPipelineSql.partitionExpression(new MergeKeyRule("k", true, "utf8mb4", "x_bin")))
+            MysqlPipelineSql.partitionExpression(
+                new MergeKeyRule("k", true, "utf8mb4", "x_bin", null)))
         .isEqualTo("SHA2(CONVERT(u.`k` USING utf8mb4),256)");
   }
 
   @Test
   void partitionExpression_hashedKeyWithoutCharset_usesPlainSha2() {
-    assertThat(MysqlPipelineSql.partitionExpression(new MergeKeyRule("k", true, null, null)))
+    assertThat(MysqlPipelineSql.partitionExpression(new MergeKeyRule("k", true, null, null, null)))
         .isEqualTo("SHA2(u.`k`,256)");
   }
 
@@ -142,7 +143,7 @@ class MysqlPipelineSqlTest {
   void partitionExpression_stringKey_convertsToOutputCollation() {
     assertThat(
             MysqlPipelineSql.partitionExpression(
-                new MergeKeyRule("k", false, "utf8mb4", "utf8mb4_0900_bin")))
+                new MergeKeyRule("k", false, "utf8mb4", "utf8mb4_0900_bin", null)))
         .isEqualTo("CONVERT(u.`k` USING utf8mb4) COLLATE utf8mb4_0900_bin");
   }
 
@@ -150,8 +151,56 @@ class MysqlPipelineSqlTest {
   void partitionExpression_unsafeCollationName_fallsBackToPlainColumn() {
     assertThat(
             MysqlPipelineSql.partitionExpression(
-                new MergeKeyRule("k", false, "utf8mb4", "x; DROP")))
+                new MergeKeyRule("k", false, "utf8mb4", "x; DROP", null)))
         .isEqualTo("u.`k`");
+  }
+
+  @Test
+  void partitionExpression_castKey_castsToOutputType() {
+    assertThat(MysqlPipelineSql.partitionExpression(MergeKeyRule.cast("k", "DECIMAL(65,30)")))
+        .isEqualTo("CAST(u.`k` AS DECIMAL(65,30))");
+    assertThat(MysqlPipelineSql.partitionExpression(MergeKeyRule.cast("d", "DECIMAL(18,6)")))
+        .isEqualTo("CAST(u.`d` AS DECIMAL(18,6))");
+  }
+
+  @Test
+  void partitionExpression_unsafeCastType_fallsBackToPlainColumn() {
+    assertThat(MysqlPipelineSql.partitionExpression(MergeKeyRule.cast("k", "SIGNED); DROP")))
+        .isEqualTo("u.`k`");
+  }
+
+  @Test
+  void mergeSelect_compositeKey_castAndCollation() {
+    String sql =
+        MysqlPipelineSql.mergeSelect(
+            "s",
+            "t",
+            List.of("a", "b"),
+            List.of(
+                MergeKeyRule.cast("a", "DECIMAL(65,30)"),
+                new MergeKeyRule("b", false, "utf8mb4", "utf8mb4_0900_bin", null)),
+            "SELECT 1 AS a, 'x' AS b");
+    assertThat(sql)
+        .contains(
+            "PARTITION BY CAST(u.`a` AS DECIMAL(65,30)), CONVERT(u.`b` USING utf8mb4) COLLATE utf8mb4_0900_bin)");
+  }
+
+  @Test
+  void castTypeFor_mapsCatalogTypes() {
+    assertThat(MysqlCatalog.castTypeFor("bigint", null, null, null)).isEqualTo("DECIMAL(65,30)");
+    assertThat(MysqlCatalog.castTypeFor("int", null, null, null)).isEqualTo("DECIMAL(65,30)");
+    assertThat(MysqlCatalog.castTypeFor("tinyint", null, null, null)).isEqualTo("DECIMAL(65,30)");
+    assertThat(MysqlCatalog.castTypeFor("decimal", 18, 6, null)).isEqualTo("DECIMAL(18,6)");
+    assertThat(MysqlCatalog.castTypeFor("decimal", null, null, null)).isNull();
+    assertThat(MysqlCatalog.castTypeFor("date", null, null, null)).isEqualTo("DATE");
+    assertThat(MysqlCatalog.castTypeFor("datetime", null, null, 6)).isEqualTo("DATETIME(6)");
+    assertThat(MysqlCatalog.castTypeFor("timestamp", null, null, null)).isEqualTo("DATETIME(0)");
+    assertThat(MysqlCatalog.castTypeFor("time", null, null, 3)).isEqualTo("TIME(3)");
+    assertThat(MysqlCatalog.castTypeFor("double", null, null, null)).isEqualTo("DOUBLE");
+    assertThat(MysqlCatalog.castTypeFor("float", null, null, null)).isEqualTo("FLOAT");
+    assertThat(MysqlCatalog.castTypeFor("varchar", null, null, null)).isNull();
+    assertThat(MysqlCatalog.castTypeFor("json", null, null, null)).isNull();
+    assertThat(MysqlCatalog.castTypeFor(null, null, null, null)).isNull();
   }
 
   @Test
@@ -166,7 +215,7 @@ class MysqlPipelineSqlTest {
                 S,
                 "orders",
                 List.of("k", "v"),
-                List.of(new MergeKeyRule("k", true, "utf8mb4", "utf8mb4_0900_bin")),
+                List.of(new MergeKeyRule("k", true, "utf8mb4", "utf8mb4_0900_bin", null)),
                 "SELECT 1 k, 2 v"))
         .contains("PARTITION BY SHA2(CONVERT(u.`k` USING utf8mb4),256)");
   }

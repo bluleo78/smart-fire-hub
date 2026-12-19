@@ -670,9 +670,190 @@ class MysqlDataTableStoreStagingTest extends MysqlTenantIntegrationTestBase {
         .satisfies(r -> assertThat(r.hashed()).isTrue());
     assertThat(rowStore.mergeKeyRules(varchar, List.of("k")))
         .containsExactly(
-            new MysqlPipelineSql.MergeKeyRule("k", false, "utf8mb4", "utf8mb4_0900_bin"));
+            new MysqlPipelineSql.MergeKeyRule("k", false, "utf8mb4", "utf8mb4_0900_bin", null));
     assertThat(rowStore.mergeKeyRules(integer, List.of("k")))
-        .containsExactly(MysqlPipelineSql.MergeKeyRule.plain("k"));
+        .containsExactly(MysqlPipelineSql.MergeKeyRule.cast("k", "DECIMAL(65,30)"));
+  }
+
+  /** 문자열이 아닌 키는 출력 열 형(자릿수 포함)을 CAST 대상으로 읽는다(WD-1623). */
+  @Test
+  void mergeKeyRules_castsNonStringKeys() {
+    String date = newKeyedOutput("DATE", null);
+    String ts = newKeyedOutput("TIMESTAMP", null);
+    String dec = newKeyedOutput("DECIMAL", null);
+
+    assertThat(rowStore.mergeKeyRules(date, List.of("k")))
+        .containsExactly(MysqlPipelineSql.MergeKeyRule.cast("k", "DATE"));
+    assertThat(rowStore.mergeKeyRules(ts, List.of("k")))
+        .containsExactly(MysqlPipelineSql.MergeKeyRule.cast("k", "DATETIME(6)"));
+    assertThat(rowStore.mergeKeyRules(dec, List.of("k")))
+        .containsExactly(MysqlPipelineSql.MergeKeyRule.cast("k", "DECIMAL(18,6)"));
+  }
+
+  /** 출력 표에 첫 행 하나를 넣고 원본 SQL 을 MERGE 해 「같은 키가 두 번 이상」 표식으로 실패하는지, 출력이 그대로인지 본다. */
+  private void assertMergeFailsAsDuplicate(String t, String firstKey, String source)
+      throws Exception {
+    env.dba("INSERT INTO " + env.qualified(t) + " (`k`, `v`) VALUES (" + firstKey + ", 0)");
+    assertThatThrownBy(
+            () ->
+                runInTransaction(
+                    MysqlPipelineSql.mergeSelect(
+                        env.schema,
+                        t,
+                        List.of("k", "v"),
+                        rowStore.mergeKeyRules(t, List.of("k")),
+                        source)))
+        .isInstanceOfSatisfying(
+            SQLException.class,
+            e ->
+                assertThat(MysqlPipelineSql.isMergeDuplicateKey(e.getErrorCode(), e.getMessage()))
+                    .as(e.getMessage())
+                    .isTrue());
+    assertThat(env.dbaQuery("SELECT COUNT(*) FROM " + env.qualified(t))).containsExactly("1");
+  }
+
+  /** 정수 키에 '1'·'01' 이 오면 출력 색인에서 합쳐지기 전에 중복으로 실패한다. */
+  @Test
+  void mergeSelect_integerKey_stringVariants_failsAsDuplicate_outputUnchanged() throws Exception {
+    String t = newKeyedOutput("INTEGER", null);
+    assertMergeFailsAsDuplicate(t, "9", "SELECT '1' AS k, 5 AS v UNION ALL SELECT '01', 6");
+    assertThat(env.dbaQuery("SELECT CONCAT(`k`, '=', `v`) FROM " + env.qualified(t)))
+        .containsExactly("9=0");
+  }
+
+  /** DATE 키에 같은 날의 다른 표기가 오면 중복으로 실패한다. */
+  @Test
+  void mergeSelect_dateKey_sameDayDifferentText_failsAsDuplicate() throws Exception {
+    String t = newKeyedOutput("DATE", null);
+    assertMergeFailsAsDuplicate(
+        t,
+        "'2023-12-31'",
+        "SELECT '2024-01-01' AS k, 1 AS v UNION ALL SELECT '2024-01-01 00:00:00', 2");
+  }
+
+  /** DECIMAL(18,6) 키 '1.0000001'·'1.0000004' 는 출력에서 같은 1.000000 으로 반올림되므로 중복으로 실패한다. */
+  @Test
+  void mergeSelect_decimalKey_roundsToSame_failsAsDuplicate() throws Exception {
+    String t = newKeyedOutput("DECIMAL", null);
+    assertMergeFailsAsDuplicate(
+        t, "9", "SELECT '1.0000001' AS k, 1 AS v UNION ALL SELECT '1.0000004', 2");
+  }
+
+  /** 서로 다른 정수 키는 오탐 없이 통과한다. */
+  @Test
+  void mergeSelect_integerKey_distinctValues_passes() throws Exception {
+    String t = newKeyedOutput("INTEGER", null);
+    runInTransaction(
+        MysqlPipelineSql.mergeSelect(
+            env.schema,
+            t,
+            List.of("k", "v"),
+            rowStore.mergeKeyRules(t, List.of("k")),
+            "SELECT '1' AS k, 5 AS v UNION ALL SELECT '2', 6"));
+    assertThat(
+            env.dbaQuery("SELECT CONCAT(`k`, '=', `v`) FROM " + env.qualified(t) + " ORDER BY `k`"))
+        .containsExactly("1=5", "2=6");
+  }
+
+  /**
+   * 키를 출력 열 형으로 CAST 해도(WD-1623) 중복이 없는 원본의 결과는 CAST 없이 묶던 때와 같아야 한다 — 엄격 모드에서 CAST 경고가 오류로 바뀌어 지금
+   * 들어가는 값('1.5'·'1e3' 처럼 열이 반올림·지수로 받는 값)을 새로 거부하거나, 거부되던 값의 오류가 달라지면 안 된다. 같은 원본 한 행을 키 규칙만 바꿔(값
+   * 그대로 vs 카탈로그 규칙) 각각 새 출력에 MERGE 해 결과(행 또는 오류 코드)를 견준다.
+   */
+  @Test
+  void mergeSelect_castKey_sameOutcomeAsPlainColumn_forSingleRowSources() throws Exception {
+    List<String[]> cases =
+        List.of(
+            new String[] {"INTEGER", "'1.5'"},
+            new String[] {"INTEGER", "'1e3'"},
+            new String[] {"INTEGER", "' 1'"},
+            new String[] {"INTEGER", "'1.0'"},
+            new String[] {"INTEGER", "1.5"},
+            new String[] {"INTEGER", "'abc'"},
+            new String[] {"DATE", "'20240101'"},
+            new String[] {"DATE", "'2024-01-01T00:00:00'"},
+            new String[] {"DATE", "'2024-02-30'"},
+            new String[] {"TIMESTAMP", "'2024-01-01 00:00:00.1234567'"},
+            new String[] {"DECIMAL", "' 1.5 '"},
+            new String[] {"DECIMAL", "'1e-7'"});
+    for (String[] c : cases) {
+      String source = "SELECT " + c[1] + " AS k, 1 AS v";
+      String plainTable = newKeyedOutput(c[0], null);
+      String castTable = newKeyedOutput(c[0], null);
+      String plain =
+          mergeOutcome(plainTable, List.of(MysqlPipelineSql.MergeKeyRule.plain("k")), source);
+      String cast =
+          mergeOutcome(castTable, rowStore.mergeKeyRules(castTable, List.of("k")), source);
+      assertThat(cast).as(c[0] + " " + c[1]).isEqualTo(plain);
+    }
+  }
+
+  /**
+   * 두 행 원본 쌍(리뷰 반려 — 한 행 시험은 두 행에서만 나는 차이를 못 잡았다). 키 규칙을 바꿔도 정상 실행을 새로 거부하면 안 된다 — 각 쌍을 CAST 없이(값
+   * 그대로) 한 결과와 견줘, 같은 결과이거나 「CAST 없이는 한 행으로 합쳐지던 쌍이 표식 실패로 바뀐 것」만 허용한다. 수 값·날짜가 같은
+   * 쌍(`'1'·'01'`·`'1e3'·'1000'` 등)은 반드시 표식으로 실패해야 한다. 엄격 모드에서 문자열 → 정수 CAST 가 '1.5'·'1e3' 원본을 오류로
+   * 만들던 회귀와, DOUBLE 원본(`2.5e0` — 열은 짝수 반올림으로 2 를 저장)을 반올림 차이로 잘못 거부하던 회귀를 막는다.
+   */
+  @Test
+  void mergeSelect_castKey_twoRowSources_neverRejectNewlyExceptRealDuplicates() throws Exception {
+    // {출력 키 형, 첫 행 키, 둘째 행 키, 반드시 중복인가}
+    List<String[]> cases =
+        List.of(
+            new String[] {"INTEGER", "'1.5'", "'1'", "no"},
+            new String[] {"INTEGER", "'1e3'", "'1'", "no"},
+            new String[] {"INTEGER", "'1.5'", "'2'", "no"},
+            new String[] {"INTEGER", "'-1'", "'1'", "no"},
+            new String[] {"INTEGER", "2.5e0", "2", "no"},
+            new String[] {"INTEGER", "2.5e0", "3", "no"},
+            new String[] {"INTEGER", "'1'", "'01'", "yes"},
+            new String[] {"INTEGER", "'1e3'", "'1000'", "yes"},
+            new String[] {"INTEGER", "1.0e0", "'1'", "yes"},
+            new String[] {"DECIMAL", "' 1.5 '", "'2'", "no"},
+            new String[] {"DECIMAL", "2.5e0", "'2.5'", "yes"},
+            new String[] {"DECIMAL", "'1e3'", "'1000'", "yes"},
+            new String[] {"DECIMAL", "'1.0000004'", "'1'", "yes"},
+            new String[] {"DECIMAL", "'1.0000006'", "'1'", "no"},
+            new String[] {"DATE", "'2024-01-01'", "'2024-01-02'", "no"},
+            new String[] {"DATE", "'20240101'", "'2024-01-01'", "yes"},
+            new String[] {"TIMESTAMP", "'2024-01-01 00:00:00'", "'2024-01-01 00:00:01'", "no"},
+            new String[] {"TIMESTAMP", "'2024-01-01T00:00:00'", "'2024-01-01 00:00:00'", "yes"});
+    for (String[] c : cases) {
+      String source = "SELECT " + c[1] + " AS k, 1 AS v UNION ALL SELECT " + c[2] + ", 2";
+      String castTable = newKeyedOutput(c[0], null);
+      String plainTable = newKeyedOutput(c[0], null);
+      String cast =
+          mergeOutcome(castTable, rowStore.mergeKeyRules(castTable, List.of("k")), source);
+      String plain =
+          mergeOutcome(plainTable, List.of(MysqlPipelineSql.MergeKeyRule.plain("k")), source);
+      String label = c[0] + " " + c[1] + "," + c[2] + " (값 그대로: " + plain + ")";
+      if ("yes".equals(c[3])) {
+        assertThat(cast).as(label).isEqualTo("duplicate");
+      } else if (!cast.equals(plain)) {
+        // 달라져도 되는 것은 값 그대로면 한 행으로 합쳐지던(조용히 사라지던) 쌍을 중복으로 실패시키는 것뿐이다.
+        assertThat(cast).as(label).isEqualTo("duplicate");
+        assertThat(plain).as(label).doesNotContain(",");
+      }
+    }
+  }
+
+  /** MERGE 를 돌려 결과를 한 줄로 — 성공이면 출력 행(키=값), 중복 표식 실패면 duplicate, 그 밖 실패면 오류 코드. */
+  private String mergeOutcome(String t, List<MysqlPipelineSql.MergeKeyRule> keys, String source) {
+    try {
+      runInTransaction(
+          MysqlPipelineSql.mergeSelect(env.schema, t, List.of("k", "v"), keys, source));
+      return "ok " + env.dbaQuery("SELECT CONCAT(`k`, '=', `v`) FROM " + env.qualified(t));
+    } catch (SQLException e) {
+      return MysqlPipelineSql.isMergeDuplicateKey(e.getErrorCode(), e.getMessage())
+          ? "duplicate"
+          : "error " + e.getErrorCode();
+    }
+  }
+
+  /** 원본이 이미 숫자형으로 같은 정수 키(1, 1)면 기존처럼 중복으로 실패한다. */
+  @Test
+  void mergeSelect_integerKey_numericDuplicate_stillFails() throws Exception {
+    String t = newKeyedOutput("INTEGER", null);
+    assertMergeFailsAsDuplicate(t, "9", "SELECT 1 AS k, 5 AS v UNION ALL SELECT 1, 6");
   }
 
   /**

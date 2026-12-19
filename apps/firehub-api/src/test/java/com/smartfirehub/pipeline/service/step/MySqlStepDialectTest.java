@@ -382,7 +382,7 @@ class MySqlStepDialectTest {
     when(columnRepository.findByDatasetId(OUT_ID))
         .thenReturn(List.of(outCol("k", true), outCol("v", false)));
     MysqlPipelineSql.MergeKeyRule hashed =
-        new MysqlPipelineSql.MergeKeyRule("k", true, "utf8mb4", "utf8mb4_0900_bin");
+        new MysqlPipelineSql.MergeKeyRule("k", true, "utf8mb4", "utf8mb4_0900_bin", null);
     when(mysqlDataRowStore.mergeKeyRules(OUT_TABLE, List.of("k"))).thenReturn(List.of(hashed));
     stubExecuteSuccess();
 
