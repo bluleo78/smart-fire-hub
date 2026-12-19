@@ -244,6 +244,58 @@ class ReviewItemServiceTest {
     verify(repo, never()).updateStatus(anyLong(), anyString(), anyLong());
   }
 
+  /**
+   * 저장된 payload 의 dataType 이 허용 밖이면(예전 등록분의 대문자 등) 승인이 그래프 쓰기 단계(ai-agent 400)에서 원인 모를 오류로 끝났다. 쓰기
+   * 전에 원인을 알리는 409 로 막고, 항목은 pending 으로 남겨 거부할 수 있게 한다(WD-1667).
+   */
+  @Test
+  void approve_property_invalidStoredDataType_isConflictAndKeepsPending() {
+    ReviewItemRecord pending =
+        record(
+            "property_normalization",
+            900L,
+            "{\"entityKey\":\"3:화재\",\"propertyName\":\"피해액\",\"dataType\":\"TEXT\"}");
+    when(repo.findById(31L)).thenReturn(Optional.of(pending));
+
+    assertThatThrownBy(() -> service.approve(31L, "보정값", 1L))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("dataType=TEXT")
+        .hasMessageContaining("거부로 처리");
+
+    verify(mutationClient, never()).setProperty(any(), any(), any(), any(), any());
+    verify(repo, never()).updateStatus(anyLong(), anyString(), anyLong());
+  }
+
+  @Test
+  void approve_property_missingStoredDataType_isConflict() {
+    ReviewItemRecord pending =
+        record("property_normalization", 900L, "{\"entityKey\":\"3:화재\",\"propertyName\":\"피해액\"}");
+    when(repo.findById(32L)).thenReturn(Optional.of(pending));
+
+    assertThatThrownBy(() -> service.approve(32L, "보정값", 1L))
+        .isInstanceOf(IllegalStateException.class);
+
+    verify(mutationClient, never()).setProperty(any(), any(), any(), any(), any());
+    verify(repo, never()).updateStatus(anyLong(), anyString(), anyLong());
+  }
+
+  /** 정정값 검사가 dataType 검사보다 먼저다 — 정정값이 없으면 dataType 이 잘못돼도 400(정정값 필요)이 우선한다(WD-1667). */
+  @Test
+  void approve_property_noCorrectedValue_withInvalidDataType_isBadRequest() {
+    ReviewItemRecord pending =
+        record(
+            "property_normalization",
+            900L,
+            "{\"entityKey\":\"3:화재\",\"propertyName\":\"피해액\",\"dataType\":\"TEXT\"}");
+    when(repo.findById(33L)).thenReturn(Optional.of(pending));
+
+    assertThatThrownBy(() -> service.approve(33L, null, 1L))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("정정값");
+
+    verify(mutationClient, never()).setProperty(any(), any(), any(), any(), any());
+  }
+
   @Test
   void reject_updatesStatusWithoutGraphMutation() {
     ReviewItemRecord pending = record("property_normalization", "{\"entityKey\":\"3:화재\"}");
@@ -644,7 +696,7 @@ class ReviewItemServiceTest {
   @DisplayName("속성 등록 시 entityName 이 payload 에 저장되고 entityKey·dedupe 키는 그대로다")
   void recordPendingProperty_storesEntityName() throws Exception {
     service.recordPendingProperty(
-        99L, 10L, "3:화재", "Fire", "피해액", "NUMBER", "약 3천만", "Fire Station A");
+        99L, 10L, "3:화재", "Fire", "피해액", "number", "약 3천만", "Fire Station A");
 
     ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
     verify(repo)
@@ -665,7 +717,7 @@ class ReviewItemServiceTest {
   @DisplayName("entityName 의 앞뒤 공백은 다듬어 저장한다 (WD-1643 리뷰 후속)")
   void recordPendingProperty_stripsEntityName() throws Exception {
     service.recordPendingProperty(
-        99L, 10L, "3:화재", "Fire", "피해액", "NUMBER", "약 3천만", "\u00A0 Fire Station A\u0085 ");
+        99L, 10L, "3:화재", "Fire", "피해액", "number", "약 3천만", "\u00A0 Fire Station A\u0085 ");
 
     ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
     verify(repo).upsertPending(any(), any(), any(), any(), any(), any(), payload.capture());
@@ -676,8 +728,8 @@ class ReviewItemServiceTest {
   @Test
   @DisplayName("entityName 이 null·공백이면 payload 에 entityName 키를 넣지 않는다")
   void recordPendingProperty_blankEntityName_omitsField() throws Exception {
-    service.recordPendingProperty(99L, 10L, "3:화재", "Fire", "피해액", "NUMBER", "약 3천만", null);
-    service.recordPendingProperty(99L, 10L, "3:화재", "Fire", "면적", "NUMBER", "넓음", "  ");
+    service.recordPendingProperty(99L, 10L, "3:화재", "Fire", "피해액", "number", "약 3천만", null);
+    service.recordPendingProperty(99L, 10L, "3:화재", "Fire", "면적", "number", "넓음", "  ");
 
     ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
     verify(repo, Mockito.times(2))
@@ -686,6 +738,31 @@ class ReviewItemServiceTest {
     for (String json : payload.getAllValues()) {
       assertThat(mapper.readTree(json).has("entityName")).isFalse();
     }
+  }
+
+  @Test
+  @DisplayName("속성 등록의 dataType 이 대문자면 400 으로 거부하고 항목을 저장하지 않는다 (WD-1667)")
+  void recordPendingProperty_uppercaseDataType_isRejected() {
+    assertThatThrownBy(
+            () ->
+                service.recordPendingProperty(
+                    99L, 10L, "3:화재", "Fire", "피해액", "TEXT", "약 3천만", null))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("text|number|date");
+
+    verify(repo, never()).upsertPending(any(), any(), any(), any(), any(), any(), any());
+  }
+
+  @Test
+  @DisplayName("속성 등록의 dataType 이 null 이면 400 으로 거부하고 항목을 저장하지 않는다 (WD-1667)")
+  void recordPendingProperty_nullDataType_isRejected() {
+    assertThatThrownBy(
+            () ->
+                service.recordPendingProperty(99L, 10L, "3:화재", "Fire", "피해액", null, "약 3천만", null))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("text|number|date");
+
+    verify(repo, never()).upsertPending(any(), any(), any(), any(), any(), any(), any());
   }
 
   @Test

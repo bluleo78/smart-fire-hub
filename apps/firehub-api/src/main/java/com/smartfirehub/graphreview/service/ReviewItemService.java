@@ -8,6 +8,7 @@ import com.smartfirehub.graphreview.dto.EvidenceChunk;
 import com.smartfirehub.graphreview.dto.ReviewItemRecord;
 import com.smartfirehub.graphreview.dto.ReviewItemResponse;
 import com.smartfirehub.graphreview.repository.ReviewItemRepository;
+import com.smartfirehub.ontology.OntologyRules;
 import com.smartfirehub.securitylevel.access.Clearance;
 import com.smartfirehub.securitylevel.access.ClearanceResolver;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
@@ -129,6 +130,12 @@ public class ReviewItemService {
       String rawText,
       String entityName) {
     requireSource(datasetId, chunkId == null ? List.of() : List.of(chunkId));
+    // 허용 밖 dataType 은 승인 때 그래프 쓰기(ai-agent 400)에서야 원인 모를 오류로 터지므로 등록 때 막는다.
+    // 가시성 검사(requireSource) 뒤에 두어 권한 없는 호출이 값 검증 오류로 데이터셋 존재를 추측하지 못하게 한다. (WD-1667)
+    if (!OntologyRules.isValidDataType(dataType)) {
+      throw new IllegalArgumentException(
+          "속성 정규화 검수 항목의 데이터 타입(dataType)은 text|number|date 중 하나여야 합니다: " + dataType);
+    }
     ObjectNode payload = objectMapper.createObjectNode();
     payload.put("entityKey", entityKey);
     payload.put("entityType", entityType);
@@ -306,10 +313,19 @@ public class ReviewItemService {
         if (correctedValue == null || correctedValue.isBlank()) {
           throw new IllegalArgumentException("속성 정규화 승인에는 정정값(correctedValue)이 필요합니다.");
         }
+        // 등록 검증 도입 전에 저장된 항목(대문자 등)은 승인해도 그래프 쓰기가 실패하므로, 쓰기·상태 갱신 전에 409 로 원인과 해결(거부)을 알린다.
+        // 항목은 pending 으로 남아 거부할 수 있다. 정정값 검사 뒤에 둬 정정값 누락(400)이 먼저 보이게 한다. (WD-1667)
+        String storedDataType = p.path("dataType").asString("");
+        if (!OntologyRules.isValidDataType(storedDataType)) {
+          throw new IllegalStateException(
+              "이 검수 항목의 데이터 타입(dataType="
+                  + storedDataType
+                  + ")이 text|number|date 가 아니어서 그래프에 반영할 수 없습니다. 거부로 처리해 주세요.");
+        }
         mutationClient.setProperty(
             p.path("entityKey").asString(""),
             p.path("propertyName").asString(""),
-            p.path("dataType").asString(""),
+            storedDataType,
             correctedValue,
             row.datasetId());
       }
