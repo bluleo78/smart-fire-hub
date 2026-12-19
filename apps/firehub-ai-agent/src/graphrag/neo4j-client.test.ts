@@ -217,4 +217,44 @@ describe('warmUpGraphRead', () => {
     expect(warn).not.toHaveBeenCalled();
     expect(log).toHaveBeenCalledTimes(1);
   });
+
+  it('총 시간 상한(maxTotalMs)을 넘기면 남은 횟수가 있어도 멈춘다 (WD-1634 리뷰 후속)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    // 시도마다 시계가 40초씩 흐른 것처럼 — 연결 timeout 을 기다린 시도를 흉내 낸다.
+    let now = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    runMock.mockImplementation(async () => {
+      now += 40_000;
+      throw neo4jError('timeout', neo4j.error.SERVICE_UNAVAILABLE);
+    });
+
+    await warmUpGraphRead({ maxRetries: 100, retryDelayMs: 0, maxTotalMs: 60_000 });
+
+    expect(runMock).toHaveBeenCalledTimes(2); // 40초 뒤 재시도 1 → 80초로 상한을 넘겨 멈춤
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('signal 이 중단되면 재시도 대기 중에 바로 멈추고 실패 로그를 남기지 않는다', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const controller = new AbortController();
+    runMock.mockRejectedValue(neo4jError('down', neo4j.error.SERVICE_UNAVAILABLE));
+
+    const done = warmUpGraphRead({ maxRetries: 100, retryDelayMs: 60_000, signal: controller.signal });
+    // 첫 시도가 실패해 60초 대기에 들어간 뒤 중단한다.
+    await vi.waitFor(() => expect(runMock).toHaveBeenCalledTimes(1));
+    controller.abort();
+    await done;
+
+    expect(runMock).toHaveBeenCalledTimes(1);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('이미 중단된 signal 이면 시도하지 않는다', async () => {
+    const controller = new AbortController();
+    controller.abort();
+
+    await warmUpGraphRead({ signal: controller.signal });
+
+    expect(runMock).not.toHaveBeenCalled();
+  });
 });

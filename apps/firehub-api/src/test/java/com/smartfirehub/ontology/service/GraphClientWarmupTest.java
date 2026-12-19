@@ -9,14 +9,22 @@ import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
 import com.github.tomakehurst.wiremock.stubbing.Scenario;
 import com.smartfirehub.support.IntegrationTestBase;
+import java.io.IOException;
+import java.net.ConnectException;
+import java.net.URI;
 import java.time.Duration;
+import java.util.concurrent.TimeoutException;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.web.reactive.function.client.WebClientRequestException;
+import org.springframework.web.reactive.function.client.WebClientResponseException;
 
 /** WD-1634 api 기동 직후 ai-agent WebClient 워밍업 테스트 — WireMock 이 ai-agent 의 /agent/health 를 흉내 낸다. */
 class GraphClientWarmupTest extends IntegrationTestBase {
@@ -123,6 +131,39 @@ class GraphClientWarmupTest extends IntegrationTestBase {
         .doesNotThrowAnyException();
 
     wireMock.verify(1, getRequestedFor(urlEqualTo("/agent/health")));
+  }
+
+  @Test
+  @DisplayName("재시도 판정 — 연결 실패·timeout·5xx 만 다시 하고 설정·코드 오류는 바로 포기한다 (WD-1634 리뷰 후속)")
+  void retryableWarmupErrorOnlyForTransientFailures() {
+    WebClientRequestException connectFailure =
+        new WebClientRequestException(
+            new ConnectException("Connection refused"),
+            HttpMethod.GET,
+            URI.create("http://localhost:1/agent/health"),
+            new HttpHeaders());
+
+    assertThat(OntologyService.isRetryableWarmupError(connectFailure)).isTrue();
+    assertThat(OntologyService.isRetryableWarmupError(new TimeoutException("5s"))).isTrue();
+    assertThat(
+            OntologyService.isRetryableWarmupError(
+                WebClientResponseException.create(503, "Service Unavailable", null, null, null)))
+        .isTrue();
+    assertThat(
+            OntologyService.isRetryableWarmupError(
+                WebClientResponseException.create(401, "Unauthorized", null, null, null)))
+        .isFalse();
+    // 잘못된 agent.url 등 응답 없는 비일시 오류
+    assertThat(OntologyService.isRetryableWarmupError(new IllegalArgumentException("bad url")))
+        .isFalse();
+    assertThat(OntologyService.isRetryableWarmupError(new IllegalStateException("decode")))
+        .isFalse();
+    // 본문을 읽다 끊긴 연결(PrematureCloseException 은 IOException) — 감싸여 와도 원인 사슬로 재시도한다
+    assertThat(
+            OntologyService.isRetryableWarmupError(
+                new IllegalStateException(
+                    "wrapped", new IOException("Connection prematurely closed"))))
+        .isTrue();
   }
 
   @Test
