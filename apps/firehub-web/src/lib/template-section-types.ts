@@ -433,3 +433,38 @@ export function validateSectionKeys(sections: TemplateSection[]): string | null 
   walk(sections, []);
   return error;
 }
+
+/**
+ * 섹션 라벨·타입 검증 — 트리 전역으로 순회하며 라벨이 비었거나 알 수 없는 타입인 첫 섹션을 막는다.
+ * 조용히 저장되면 안 되므로 저장 전·빌더 탭 전환 전 공통 한 곳에서 검사한다 (WD-1625).
+ * @param sections 검증할 섹션 트리
+ * @returns 문제 있으면 "섹션 \"...\"의 라벨이 비었습니다" / "알 수 없는 타입" 메시지, 없으면 null
+ */
+export function validateSectionLabelAndType(sections: TemplateSection[]): string | null {
+  let error: string | null = null;
+
+  function walk(items: TemplateSection[], trail: string[]): void {
+    for (const item of items) {
+      if (error) return;
+      if (!item || typeof item !== 'object') {
+        error = '섹션 형식이 올바르지 않습니다.';
+        return;
+      }
+      const where = trail.length > 0 ? ` (${trail.join(' > ')} 하위)` : '';
+      if (typeof item.label !== 'string' || !item.label.trim()) {
+        error = `섹션 "${item.key}"${where}의 이름(label)이 비어 있습니다.`;
+        return;
+      }
+      if (item.type !== undefined && item.type !== null && !getSectionTypeDef(item.type)) {
+        error = `섹션 "${item.key}"${where}의 타입 "${item.type}"은(는) 알 수 없는 타입입니다.`;
+        return;
+      }
+      if (item.children && item.children.length > 0) {
+        walk(item.children, [...trail, item.label.trim()]);
+      }
+    }
+  }
+
+  walk(sections, []);
+  return error;
+}

@@ -53,6 +53,7 @@ import {
   parseTemplateSections,
   serializeTemplateStructure,
   validateSectionKeys,
+  validateSectionLabelAndType,
 } from '@/lib/template-section-types';
 import { type ReportTemplateFormValues, reportTemplateSchema } from '@/lib/validations/report-template';
 
@@ -492,6 +493,11 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
           toast.error(keyError, { id: TAB_SWITCH_ERROR_TOAST_ID });
           return;
         }
+        const labelTypeError = validateSectionLabelAndType(parsed);
+        if (labelTypeError) {
+          toast.error(labelTypeError, { id: TAB_SWITCH_ERROR_TOAST_ID });
+          return;
+        }
         setSuppressTreeSync(true);
         tree.setSections(parsed);
       }
@@ -550,6 +556,11 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
     const keyError = validateSectionKeys(resolvedSections);
     if (keyError) {
       toast.error(keyError);
+      return;
+    }
+    const labelTypeError = validateSectionLabelAndType(resolvedSections);
+    if (labelTypeError) {
+      toast.error(labelTypeError);
       return;
     }
 
