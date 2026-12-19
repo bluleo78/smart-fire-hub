@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 import { createPlatformUser, createTenant } from './factories/platform.factory';
 import { mockApi } from './fixtures/api-mock';
@@ -16,6 +16,16 @@ function shadowLayerColor(shadow: string, spread: '2px' | '5px'): string | null 
     .map((part) => part.trim())
     .find((part) => part.endsWith(suffix));
   return layer ? layer.slice(0, -suffix.length) : null;
+}
+
+/**
+ * 요소의 CSS 전환(transition)이 모두 끝날 때까지 기다린다 (WD-1645 리뷰 후속).
+ * transition-all 인 스위치는 상태가 바뀐 직후 계산값이 전환 중간값이라, 그 값으로 단언하면 회귀를 놓친다.
+ */
+async function waitTransitionsDone(locator: Locator): Promise<void> {
+  // finished 를 기다리지 않고 남은 애니메이션 수를 폴링한다 — 전환이 취소(AbortError)·교체돼도 깨지지 않는다
+  // (web dialog.fixture.ts 와 같은 방식).
+  await expect.poll(() => locator.evaluate((el) => el.getAnimations().length)).toBe(0);
 }
 
 /** 필드 단위 검증 400 본문(WD-1200) — 서버가 주는 모양 그대로. */
@@ -1460,12 +1470,20 @@ test.describe('테넌트 생성', () => {
               message: `${state} 스위치에 간격 2px + 링 3px(5px 층)이 없다 (WD-1645)`,
             })
             .toContain('0px 0px 0px 5px');
+          // transition-all 이라 켠 직후 배경색·그림자가 전환 중일 수 있다 — 전환이 끝난 뒤 값을 다시 읽는다.
+          await waitTransitionsDone(sw);
+          shadow = await sw.evaluate((el) => getComputedStyle(el).boxShadow);
+          const pillColor = await sw.evaluate((el) => getComputedStyle(el).backgroundColor);
           const gapColor = shadowLayerColor(shadow, '2px');
           const ringColor = shadowLayerColor(shadow, '5px');
           expect(gapColor, `${state} 스위치 포커스 링과 알약 사이에 배경색 간격 층이 없다`).not.toBeNull();
           expect(gapColor, `${state} 스위치 포커스 간격 색이 링 색과 같아 간격이 보이지 않는다`).not.toBe(ringColor);
           expect(gapColor, `${state} 스위치 포커스 간격 색이 투명해 아래 링 층이 비친다`).not.toMatch(
             /^(transparent|rgba\(0, 0, 0, 0\))$/,
+          );
+          // 간격 층이 알약 배경색과 같으면 링이 알약에 붙어 보인다 — 켜진(인디고) 알약에서 특히 본다.
+          expect(gapColor, `${state} 스위치 포커스 간격 색이 알약 배경색과 같아 링이 알약에 붙어 보인다`).not.toBe(
+            pillColor,
           );
         }
 
@@ -1484,6 +1502,10 @@ test.describe('테넌트 생성', () => {
       const sw = page.getByRole('switch', { name: '전용 Qdrant 사용' });
       await sw.click();
       await expect(sw).toBeChecked();
+      // 마우스 포커스는 :focus-visible 이 아니어야 한다 — focus: 로 바뀌는 회귀를 직접 잡는다.
+      expect(await sw.evaluate((el) => el.matches(':focus-visible'))).toBe(false);
+      // transition-all 전환 중 값으로 통과하지 않게 전환이 끝난 뒤 그림자를 읽는다.
+      await waitTransitionsDone(sw);
       const shadow = await sw.evaluate((el) => getComputedStyle(el).boxShadow);
       expect(shadow).not.toContain('0px 0px 0px 5px');
     });
