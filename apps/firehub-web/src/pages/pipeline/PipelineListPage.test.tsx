@@ -298,9 +298,18 @@ describe('파이프라인 목록 — 삭제 확인 창 (pipeline-list.spec)', ()
   /** 첫 행의 삭제 버튼을 눌러 확인 창을 연다 */
   async function openFirstDelete(view: ReturnType<typeof setupDelete>) {
     await screen.findByRole('cell', { name: '파이프라인 1' });
-    await view.user.click(screen.getAllByRole('button', { name: '삭제' })[0]);
+    await view.user.click(screen.getByRole('button', { name: '파이프라인 1 삭제' }));
     return screen.findByRole('alertdialog');
   }
+
+  it('행 삭제 버튼 접근 이름에 파이프라인 이름이 들어가 행을 구분한다(WD-1629)', async () => {
+    renderList([listOf(createPipelines(2))]);
+    await screen.findByRole('cell', { name: '파이프라인 1' });
+
+    expect(screen.getByRole('button', { name: '파이프라인 1 삭제' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '파이프라인 2 삭제' })).toBeVisible();
+    expect(screen.queryAllByRole('button', { name: '삭제' })).toHaveLength(0);
+  });
 
   it('삭제 버튼 클릭 시 확인 다이얼로그가 열리고 확인하면 DELETE 가 나간다', async () => {
     const view = setupDelete();
@@ -448,7 +457,7 @@ describe('파이프라인 목록 — 삭제 확인 창 (pipeline-list.spec)', ()
     await screen.findByRole('cell', { name: '파이프라인 1' });
     await user.click(screen.getByRole('button', { name: '2 페이지' }));
     await screen.findByRole('cell', { name: '파이프라인 11' });
-    await user.click(screen.getByRole('button', { name: '삭제' }));
+    await user.click(screen.getByRole('button', { name: '파이프라인 11 삭제' }));
     const dialog = await screen.findByRole('alertdialog');
     const confirm = within(dialog).getByRole('button', { name: '삭제' });
     await waitFor(() => expect(confirm).toBeEnabled());
@@ -783,7 +792,7 @@ describe('파이프라인 목록·생성 경로 — 권한별 추가·삭제 노
     await openList(READ_ONLY);
 
     expect(screen.queryByRole('link', { name: '새 파이프라인' })).toBeNull();
-    expect(screen.queryAllByRole('button', { name: '삭제' })).toHaveLength(0);
+    expect(screen.queryAllByRole('button', { name: / 삭제$/ })).toHaveLength(0);
     expect(screen.getByRole('cell', { name: '파이프라인 3' })).toBeVisible();
   });
 
@@ -791,17 +800,17 @@ describe('파이프라인 목록·생성 경로 — 권한별 추가·삭제 노
     await openList([...READ_ONLY, 'pipeline:write', 'pipeline:delete']);
 
     expect(await screen.findByRole('link', { name: '새 파이프라인' })).toBeVisible();
-    expect(await screen.findAllByRole('button', { name: '삭제' })).toHaveLength(3);
+    expect(await screen.findAllByRole('button', { name: / 삭제$/ })).toHaveLength(3);
   });
 
   it('pipeline:write 만 있으면 추가만, pipeline:delete 만 있으면 삭제만 보인다', async () => {
     const first = await openList([...READ_ONLY, 'pipeline:write']);
     expect(await screen.findByRole('link', { name: '새 파이프라인' })).toBeVisible();
-    expect(screen.queryAllByRole('button', { name: '삭제' })).toHaveLength(0);
+    expect(screen.queryAllByRole('button', { name: / 삭제$/ })).toHaveLength(0);
     first.unmount();
 
     await openList([...READ_ONLY, 'pipeline:delete']);
-    expect(await screen.findAllByRole('button', { name: '삭제' })).toHaveLength(3);
+    expect(await screen.findAllByRole('button', { name: / 삭제$/ })).toHaveLength(3);
     expect(screen.queryByRole('link', { name: '새 파이프라인' })).toBeNull();
   });
 
@@ -925,7 +934,7 @@ describe('파이프라인 목록 — 다른 세션 변경 반영 (WD-1606)', () 
     const live = liveList({ 0: { items: createPipelines(2), totalPages: 1 } });
     const view = renderList([live.handler, deleteImpactHandler()]);
     await screen.findByRole('cell', { name: '파이프라인 1' });
-    await view.user.click(screen.getAllByRole('button', { name: '삭제' })[0]);
+    await view.user.click(screen.getByRole('button', { name: '파이프라인 1 삭제' }));
     await screen.findByRole('alertdialog');
 
     // 창이 열린 채 다른 경로의 목록 무효화로 1번 행이 사라진다 — 닫힘 통지 없이 창이 언마운트된다
@@ -944,7 +953,7 @@ describe('파이프라인 목록 — 다른 세션 변경 반영 (WD-1606)', () 
     const live = liveList({ 0: { items: createPipelines(2), totalPages: 1 } });
     const { user } = renderList([live.handler, deleteImpactHandler()]);
     await screen.findByRole('cell', { name: '파이프라인 1' });
-    await user.click(screen.getAllByRole('button', { name: '삭제' })[0]);
+    await user.click(screen.getByRole('button', { name: '파이프라인 1 삭제' }));
     const dialog = await screen.findByRole('alertdialog');
 
     const before = live.state.requested.length;

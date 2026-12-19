@@ -195,8 +195,8 @@ test.describe('스마트 작업 목록 페이지', () => {
 
     await page.goto('/ai-insights/jobs');
 
-    // 복제 버튼 클릭 (aria-label="복제")
-    await page.getByRole('button', { name: '복제' }).click();
+    // 복제 버튼 클릭 (aria-label="<작업 이름> 복제", WD-1629)
+    await page.getByRole('button', { name: '잡 1 복제' }).click();
 
     // POST API 호출 확인 — 이름에 "(복사본)" 포함
     const req = await cloneCapture.waitForRequest();
@@ -260,13 +260,13 @@ test.describe('주기 없는 작업 복제 안내 (WD-1026)', () => {
     await mockApi(page, 'GET', '/api/v1/proactive/templates', []);
 
     await page.goto('/ai-insights/jobs');
-    await page.getByRole('button', { name: '복제' }).click();
+    await page.getByRole('button', { name: '주기 없는 잡 복제' }).click();
 
     await expect(page.getByText('실행 주기가 없어 복제할 수 없습니다. 편집에서 실행 주기를 정해 저장한 뒤 복제하세요.')).toBeVisible();
     expect(cloneCapture.requests).toHaveLength(0);
 
     // 연타해도 토스트는 하나
-    await page.getByRole('button', { name: '복제' }).click();
+    await page.getByRole('button', { name: '주기 없는 잡 복제' }).click();
     await expect(page.getByText('실행 주기가 없어 복제할 수 없습니다. 편집에서 실행 주기를 정해 저장한 뒤 복제하세요.')).toHaveCount(1);
 
     await page.locator('[data-sonner-toast]').getByRole('button', { name: '편집' }).click();

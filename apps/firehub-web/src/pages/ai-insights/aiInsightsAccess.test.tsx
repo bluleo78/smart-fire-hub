@@ -276,8 +276,8 @@ describe('스마트 작업 — 쓰기 권한 없는 사용자 (WD-133)', () => {
 
     // 쓰기 진입점이 없다
     expect(screen.queryByRole('button', { name: '새 스마트 작업' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '복제' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '지금 실행' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: / 복제$/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: / 지금 실행$/ })).not.toBeInTheDocument();
 
     // 꺼진 작업은 켤 수 없다 — 눌러도 상태가 바뀌지 않고, 클릭이 행으로 새어 상세로 이동하지도 않는다
     const offSwitch = screen.getByRole('switch', { name: '잡 2 활성화' });
@@ -417,8 +417,8 @@ describe('쓰기 권한 있는 사용자 (WD-133 대조군)', () => {
     withWrite(<AiInsightJobsPage />, '/ai-insights/jobs', [jobsList([createJob({ id: 1, name: '잡 1', enabled: true })])]);
 
     expect(await screen.findByRole('button', { name: '새 스마트 작업' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '복제' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '지금 실행' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '잡 1 복제' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '잡 1 지금 실행' })).toBeInTheDocument();
     expect(screen.getByRole('switch')).toBeEnabled();
     expect(screen.queryByTestId('jobs-readonly-notice')).not.toBeInTheDocument();
   });

@@ -60,7 +60,7 @@ test.describe('파이프라인 목록 페이지', () => {
     // 요청 캡처는 누르기 전에 건다 — 늦게 걸면 번진 요청을 놓쳐 통과할 수 있다(WD-943).
     const { requests: deleteRequests } = await mockApi(page, 'DELETE', '/api/v1/pipelines/1', null, { capture: true });
 
-    await page.getByRole('button', { name: '삭제' }).first().click();
+    await page.getByRole('button', { name: / 삭제$/ }).first().click();
     await expectBackdropClickStaysOnList(page, deleteRequests);
   });
 });
@@ -108,17 +108,17 @@ test.describe('파이프라인 목록 긴 이름 말줄임 (WD-559)', { tag: '@l
       const row = page.getByRole('row').filter({ has: link });
       // 상태 칸 배지가 선언 폭(--k 에 들어간 값) 안이어야 다른 칸의 여유와 상관없이 표가 들어맞는다
       await expectBadgesFitDeclaredWidth(row.getByRole('cell').filter({ has: page.getByText('비활성', { exact: true }) }));
-      await expectTableFits(row.getByRole('button', { name: '삭제' }));
+      await expectTableFits(row.getByRole('button', { name: / 삭제$/ }));
       await expectLongValueTruncated(link, LONG_NAME);
       // WD-650: --k(짧은 칸 선언 폭의 합)가 헤더 w-[..] 와 어긋나면 긴 값 상한이 틀어진다
-      await expectKMatchesDeclaredWidths(row.getByRole('button', { name: '삭제' }));
+      await expectKMatchesDeclaredWidths(row.getByRole('button', { name: / 삭제$/ }));
       await expectLongValueTruncated(row.getByText(LONG_CREATOR, { exact: true }), LONG_CREATOR);
     });
   }
 
   test('1280px 에서 평범한 길이의 이름·생성자는 잘리지 않는다', async ({ authenticatedPage: page }) => {
     const { link, row, creator } = await openNormal(page, 1280);
-    await expectTableFits(row.getByRole('button', { name: '삭제' }));
+    await expectTableFits(row.getByRole('button', { name: / 삭제$/ }));
     await expectValueNotTruncated(link);
     await expectValueNotTruncated(creator);
   });
@@ -127,7 +127,7 @@ test.describe('파이프라인 목록 긴 이름 말줄임 (WD-559)', { tag: '@l
   // 이름을 우선해 이름은 다 보이고 생성자만 말줄임(전체 값은 title)된다.
   test('1024px 에서 평범한 길이의 이름은 잘리지 않고 생성자는 title 로 남는다', async ({ authenticatedPage: page }) => {
     const { link, row, creator } = await openNormal(page, 1024);
-    await expectTableFits(row.getByRole('button', { name: '삭제' }));
+    await expectTableFits(row.getByRole('button', { name: / 삭제$/ }));
     await expectValueNotTruncated(link);
     await expect(creator).toHaveAttribute('title', CREATOR);
   });

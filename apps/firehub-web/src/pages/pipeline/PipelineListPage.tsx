@@ -267,8 +267,9 @@ export default function PipelineListPage() {
                         onConfirm={() => handleDelete(pipeline.id, pipeline.name)}
                         // 닫을 때는 이 행이 열려 있던 경우에만 비운다 — 다른 행의 열림 표시를 지우지 않게 한다.
                         onOpenChange={(open) => setOpenDeleteId((prev) => (open ? pipeline.id : prev === pipeline.id ? null : prev))}
+                        // WD-1629: 행마다 같은 「삭제」 이름이면 스크린리더 버튼 목록에서 행을 구분할 수 없어 파이프라인 이름을 앞에 붙인다(동작 낱말은 끝에).
                         trigger={
-                          <Button variant="outline" size="sm" aria-label="삭제">
+                          <Button variant="outline" size="sm" aria-label={`${pipeline.name} 삭제`}>
                             <Trash2 className="h-4 w-4" />
                           </Button>
                         }
