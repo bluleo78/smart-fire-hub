@@ -7,6 +7,12 @@ vi.mock('../../graphrag/loader.js', () => ({
   loadTableGraph: vi.fn().mockResolvedValue({ nodes: 0, relations: 0 }),
 }));
 
+vi.mock('../../graphrag/entity-type-nodes.js', () => ({
+  reconcileIngestedNodes: vi.fn().mockResolvedValue({ deleted: 0, renamed: 0 }),
+}));
+
+import { entityKey } from '../../graphrag/resolver.js';
+import { reconcileIngestedNodes } from '../../graphrag/entity-type-nodes.js';
 import { registerGraphragTools } from './graphrag-tools.js';
 
 // 최소 safeTool/jsonResult 스텁 — safeTool은 핸들러를 그대로 노출, jsonResult는 data를 반환.
@@ -94,5 +100,33 @@ describe('graphrag_project_table', () => {
     const client = baseClient({ recordGraphIngest: vi.fn().mockRejectedValue(new Error('down')) });
     const summary = await findTool(client).handler({ datasetId: 900 });
     expect(summary.rowCount).toBe(1);
+  });
+
+  // WD-1657: 투영이 끝나면 온톨로지를 캐시 없이 다시 읽고, 스키마 버전이 바뀌었으면 투영한 노드를 맞춘다.
+  it('투영 뒤 온톨로지를 캐시 우회로 다시 읽고, 버전이 올랐으면 투영 노드 key 로 맞춘다', async () => {
+    const bumpedWire = {
+      ...ontologyWire, schemaVersion: 2,
+      entities: [{ ...ontologyWire.entities[0], type: 'Event' }],
+    };
+    vi.mocked(reconcileIngestedNodes).mockResolvedValueOnce({ deleted: 1, renamed: 4 });
+    const client = baseClient({
+      getOntologyById: vi.fn().mockResolvedValueOnce(ontologyWire).mockResolvedValueOnce(bumpedWire),
+    });
+    const summary = await findTool(client).handler({ datasetId: 900 });
+
+    expect(client.getOntologyById).toHaveBeenNthCalledWith(2, 5, { bypassCache: true });
+    expect(reconcileIngestedNodes).toHaveBeenCalledTimes(1);
+    const [id, keys, current] = vi.mocked(reconcileIngestedNodes).mock.calls[0];
+    expect(id).toBe(5);
+    expect(keys).toEqual([entityKey(10, 'A')]);
+    expect(current.entities[0].type).toBe('Event');
+    expect(summary.reconciled).toEqual({ deleted: 1, renamed: 4 });
+  });
+
+  it('버전이 그대로면 맞추지 않고 reconciled 는 {0,0}', async () => {
+    const client = baseClient();
+    const summary = await findTool(client).handler({ datasetId: 900 });
+    expect(reconcileIngestedNodes).not.toHaveBeenCalled();
+    expect(summary.reconciled).toEqual({ deleted: 0, renamed: 0 });
   });
 });

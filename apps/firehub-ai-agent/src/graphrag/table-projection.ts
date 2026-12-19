@@ -2,6 +2,7 @@
 import { VerifiedOntologyId } from './verified-ontology-id.js';
 import { Ontology, entityTypeId } from './ontology.js';
 import { ResolvedGraph, ResolvedEntity, ResolvedRelation, entityKey } from './resolver.js';
+import { ReconcileCounts, ReconcileDeps, reconcileAfterWrite } from './ingest-reconcile.js';
 
 // api MappingResponse.spec 구조의 TS 미러(엔티티 인덱스 참조 관계).
 export interface MappingSpec {
@@ -18,9 +19,13 @@ export interface ProjectTableDeps {
   load(
     graph: ResolvedGraph, datasetId: number, schemaVersion: number, ontologyId: VerifiedOntologyId,
   ): Promise<{ nodes: number; relations: number }>;
+  // 투영 마무리 맞추기(WD-1657) — 생략 시 맞추지 않는다(하위호환).
+  reconcile?: ReconcileDeps;
 }
 export interface ProjectionSummary {
   datasetId: number; rowCount: number; nodeCount: number; edgeCount: number; pageCount: number;
+  // 마무리 맞추기로 지운·이름 바꾼 노드 수(온톨로지가 투영 도중 안 바뀌었으면 0).
+  reconciled: ReconcileCounts;
 }
 
 const PAGE_SIZE = 200; // GET /datasets/{id}/data 최대 페이지 크기
@@ -95,8 +100,12 @@ export async function projectTableDataset(
     page += 1;
   } while (page < totalPages);
 
+  // 모든 페이지를 쓴 뒤 온톨로지를 다시 읽어, 투영 도중 바뀐 타입에 이번에 쓴 노드를 맞춘다(WD-1657).
+  const reconciled = await reconcileAfterWrite(deps.reconcile, distinctNodeKeys, ontology.schemaVersion, 'project-table');
+
   return {
     datasetId, rowCount,
     nodeCount: distinctNodeKeys.size, edgeCount: distinctEdgeKeys.size, pageCount: page,
+    reconciled,
   };
 }

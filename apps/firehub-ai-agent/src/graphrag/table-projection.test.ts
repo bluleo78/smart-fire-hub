@@ -3,7 +3,8 @@ import { VerifiedOntologyId } from './verified-ontology-id.js';
 import { describe, it, expect, vi } from 'vitest';
 import { rowToGraph, projectTableDataset } from './table-projection.js';
 import type { MappingSpec } from './table-projection.js';
-import { CORE_ONTOLOGY } from './ontology.js';
+import { CORE_ONTOLOGY, entityTypeId } from './ontology.js';
+import { entityKey } from './resolver.js';
 
 // CORE_ONTOLOGY에 존재하는 타입/속성/트리플로 매핑 구성(Incident.피해액 number, Incident-OCCURRED_AT->Building).
 const mapping: MappingSpec = {
@@ -72,5 +73,34 @@ describe('projectTableDataset', () => {
     };
     await projectTableDataset(deps, 902, CORE_ONTOLOGY, 5 as VerifiedOntologyId, mapping);
     expect(load).toHaveBeenCalledWith(expect.anything(), 902, CORE_ONTOLOGY.schemaVersion, 5);
+  });
+});
+
+describe('projectTableDataset 적재 마무리 맞추기(WD-1657)', () => {
+  it('버전이 올라가면 투영한 노드 key 집합으로 맞추고 요약에 reconciled 를 싣는다', async () => {
+    const load = vi.fn().mockResolvedValue({ nodes: 0, relations: 0 });
+    const bumped = { ...CORE_ONTOLOGY, schemaVersion: CORE_ONTOLOGY.schemaVersion + 1 };
+    const reconcile = vi.fn().mockResolvedValue({ deleted: 3, renamed: 0 });
+    const deps = {
+      fetchRows: vi.fn(async () => ({ rows: [{ inc: 'A', bld: 'X', loss: '1' }, { inc: 'A', bld: 'X', loss: '1' }], totalPages: 1 })),
+      load,
+      reconcile: { refetchOntology: vi.fn().mockResolvedValue(bumped), reconcile },
+    };
+    const summary = await projectTableDataset(deps, 903, CORE_ONTOLOGY, 5 as VerifiedOntologyId, mapping);
+
+    expect(reconcile).toHaveBeenCalledTimes(1);
+    const [keys, current] = reconcile.mock.calls[0];
+    expect([...keys].sort()).toEqual([
+      entityKey(entityTypeId(CORE_ONTOLOGY, 'Building'), 'X'),
+      entityKey(entityTypeId(CORE_ONTOLOGY, 'Incident'), 'A'),
+    ].sort());
+    expect(current).toBe(bumped);
+    expect(summary.reconciled).toEqual({ deleted: 3, renamed: 0 });
+  });
+
+  it('reconcile 을 안 주면 reconciled 는 {0,0}', async () => {
+    const deps = { fetchRows: vi.fn(async () => ({ rows: [], totalPages: 1 })), load: vi.fn() };
+    const summary = await projectTableDataset(deps, 904, CORE_ONTOLOGY, 5 as VerifiedOntologyId, mapping);
+    expect(summary.reconciled).toEqual({ deleted: 0, renamed: 0 });
   });
 });

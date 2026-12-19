@@ -817,6 +817,21 @@ describe('FireHubApiClient', () => {
       expect(retry.isDone()).toBe(true);
     });
 
+    // WD-1657: 적재 마무리 맞추기는 캐시(30초)에 가려지지 않은 최신 스키마가 필요하다. 우회 조회는 캐시를 읽지 않되
+    // 새 결과를 캐시에 넣어 같은 턴의 뒤 읽기가 낡은 값을 보지 않게 한다.
+    it('getOntologyById bypassCache 는 캐시를 거치지 않고 다시 요청하고, 뒤 일반 조회는 새 값을 본다', async () => {
+      const first = nock(BASE_URL).get('/ontology/7').once().reply(200, { ...ontology, schemaVersion: 1 });
+      const second = nock(BASE_URL).get('/ontology/7').once().reply(200, { ...ontology, schemaVersion: 2 });
+
+      expect((await client.getOntologyById(7)).schemaVersion).toBe(1);
+      expect((await client.getOntologyById(7, { bypassCache: true })).schemaVersion).toBe(2);
+      // 요청 없이 캐시에서 — 세 번째 nock 이 없으므로 왕복하면 실패한다.
+      expect((await client.getOntologyById(7)).schemaVersion).toBe(2);
+
+      expect(first.isDone()).toBe(true);
+      expect(second.isDone()).toBe(true);
+    });
+
     // 캐시는 인스턴스 단위여야 한다 — 모듈 단위로 끌어올리는 순간 크로스테넌트 캐시가 된다.
     it('다른 인스턴스는 캐시를 공유하지 않는다', async () => {
       nock(BASE_URL).get('/ontology/10').once().reply(200, { ...ontology, domain: 'mine' });

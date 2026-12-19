@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { normalizeName, entityKey, resolveExtraction } from './resolver.js';
+import { normalizeName, entityKey, entityKeyTypeId, resolveExtraction } from './resolver.js';
 import { CORE_ONTOLOGY, entityTypeId } from './ontology.js';
 
 // 5-6: entityKey는 이제 typeId(entity_type_id) 기반이다. 테스트는 CORE_ONTOLOGY의 고정 id를
@@ -64,5 +64,19 @@ describe('resolveExtraction 관계 confidence 집계', () => {
     expect(g.relations).toHaveLength(1);
     expect(g.relations[0].confidence).toBe(0.9);
     expect(g.relations[0].reason).toBe('명시');
+  });
+});
+
+// WD-1657: key 에서 타입 id 를 되읽는 정본 — 적재 마무리 맞추기가 이 값으로 지운 타입·바뀐 이름을 가린다.
+describe('entityKeyTypeId', () => {
+  it('<정수>: 접두어에서 타입 id 를 읽는다', () => {
+    expect(entityKeyTypeId('12:abc')).toBe(12);
+    expect(entityKeyTypeId('12:a:b')).toBe(12);
+    expect(entityKeyTypeId(entityKey(3, '가'))).toBe(3);
+  });
+
+  it('옛 형식·접두어 없는 key 는 undefined', () => {
+    expect(entityKeyTypeId('Vehicle:x')).toBeUndefined();
+    expect(entityKeyTypeId('x')).toBeUndefined();
   });
 });

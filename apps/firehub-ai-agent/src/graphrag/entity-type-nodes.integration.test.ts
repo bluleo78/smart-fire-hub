@@ -5,7 +5,8 @@
 import neo4j from 'neo4j-driver';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { getSession, closeDriver } from './neo4j-client.js';
-import { deleteEntityTypeNodes, renameEntityTypeNodes } from './entity-type-nodes.js';
+import { deleteEntityTypeNodes, renameEntityTypeNodes, reconcileIngestedNodes } from './entity-type-nodes.js';
+import type { Ontology } from './ontology.js';
 import { VerifiedOntologyId } from './verified-ontology-id.js';
 import { TEST_NAME_PREFIX, cleanupMarked, edgeCount, makeNode, nodeExists } from './__fixtures__/neo4j.js';
 
@@ -74,5 +75,50 @@ describe('entity-type-nodes (integration)', () => {
     await cleanupMarked(); await seed();
     expect(await deleteEntityTypeNodes(A, 999)).toBe(0);
     expect(await renameEntityTypeNodes(A, 999, 'X')).toBe(0);
+  });
+});
+
+// WD-1657: 적재 마무리 맞추기 — 지운 타입 key 는 관계째 지우고, 이름 바뀐 타입 key 는 type 을 맞춘다.
+describe('reconcileIngestedNodes (integration)', () => {
+  beforeAll(async () => { await cleanupMarked(); });
+  afterAll(async () => { await cleanupMarked(); await closeDriver(); });
+
+  /** 지금 온톨로지 — 타입 1 은 없고(지워짐) 타입 12 만 있다. */
+  function currentWith(name12: string): Ontology {
+    return {
+      domain: 't', schemaVersion: 2, relations: [],
+      entities: [{ id: 12, type: name12, description: '', naming: '', resolution: 'exact' }],
+    };
+  }
+
+  it('지운 타입 key 는 관계째 지우고, 이름 바뀐 타입 key 는 type 을 맞춘다', async () => {
+    await cleanupMarked(); await seed();
+    expect(await edgeCount(K.a1, K.a12)).toBe(1);
+    expect(await reconcileIngestedNodes(A, [K.a1, K.a12], currentWith('Renamed'))).toEqual({ deleted: 1, renamed: 1 });
+    expect(await nodeExists(K.a1)).toBe(false);
+    expect(await edgeCount(K.a1, K.a12)).toBe(0);
+    expect(await typeOf(K.a12, A)).toBe('Renamed');
+    // 넘기지 않은 key 는 타입 1 이 지워졌어도 건드리지 않는다.
+    expect(await nodeExists(K.a2)).toBe(true);
+  });
+
+  it('남의 온톨로지의 같은 key 는 건드리지 않는다', async () => {
+    // key 는 전역 유일(entity_key 제약)이라 같은 key 노드는 B 로 스탬프된 한 노드다 — A 로 맞춰도 남아야 한다.
+    await cleanupMarked();
+    await makeNode(K.a1, `${TEST_NAME_PREFIX}가`, 'Vehicle', B);
+    await makeNode(K.a12, `${TEST_NAME_PREFIX}다`, 'Other', B);
+    expect(await reconcileIngestedNodes(A, [K.a1, K.a12], currentWith('Renamed'))).toEqual({ deleted: 0, renamed: 0 });
+    expect(await nodeExists(K.a1)).toBe(true);
+    expect(await typeOf(K.a1, B)).toBe('Vehicle');
+    expect(await typeOf(K.a12, B)).toBe('Other');
+  });
+
+  it('이름이 이미 같으면 renamed 0, 옛 형식 key 는 무시', async () => {
+    await cleanupMarked(); await seed();
+    const legacy = `Vehicle:${TEST_NAME_PREFIX}x`;
+    await makeNode(legacy, `${TEST_NAME_PREFIX}x`, 'Vehicle', A);
+    expect(await reconcileIngestedNodes(A, [K.a12, legacy], currentWith('Other'))).toEqual({ deleted: 0, renamed: 0 });
+    expect(await typeOf(K.a12, A)).toBe('Other');
+    expect(await nodeExists(legacy)).toBe(true);
   });
 });
