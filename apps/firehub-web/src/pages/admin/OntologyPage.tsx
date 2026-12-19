@@ -42,7 +42,13 @@ import { mappingUsageFor } from '@/lib/ontology-mapping-usage';
 import { countTypeNodes } from '@/lib/ontology-type-nodes';
 import { affectedRelationsFor, isLastActiveEntityType } from '@/lib/ontology-validation';
 import { cn } from '@/lib/utils';
-import type { GraphData, GraphNode, OntologySchema, OntologyStatus } from '@/types/ontology';
+import type {
+  EntityTypeDef,
+  GraphData,
+  GraphNode,
+  OntologySchema,
+  OntologyStatus,
+} from '@/types/ontology';
 
 import InstanceGraph from './components/InstanceGraph';
 import DeleteTypeConfirm from './components/model-editor/DeleteTypeConfirm';
@@ -342,6 +348,22 @@ const ModelInspectorContent = memo(function ModelInspectorContent({
  */
 function normalizeActiveTypes(selected: Set<string>, allTypes: string[]): Set<string> | null {
   return allTypes.length > 0 && allTypes.every((t) => selected.has(t)) ? null : selected;
+}
+
+/**
+ * 타입 목록이 바뀔 때 켜짐/꺼짐 이어받기(WD-1653) — 이름이 아니라 타입(엔티티 id, 없으면 이름) 단위로 본다.
+ * 이전 목록에 같은 키가 있으면 그때 이름의 켜짐/꺼짐을 물려받고(이름 변경·맞바꾸기), 없던 키는 새 타입이라 켠다.
+ * 결과는 normalizeActiveTypes 로 정규화한다 — 모든 타입이 켜지면 null(전체).
+ */
+function carryOverActiveTypes(
+  prevEntities: EntityTypeDef[],
+  nextEntities: EntityTypeDef[],
+  activeTypes: Set<string>,
+): Set<string> | null {
+  const keyOf = (e: EntityTypeDef): number | string => e.id ?? e.type;
+  const prevOn = new Map(prevEntities.map((e) => [keyOf(e), activeTypes.has(e.type)]));
+  const kept = nextEntities.filter((e) => prevOn.get(keyOf(e)) ?? true).map((e) => e.type);
+  return normalizeActiveTypes(new Set(kept), nextEntities.map((e) => e.type));
 }
 
 export default function OntologyPage() {
@@ -736,7 +758,7 @@ export default function OntologyPage() {
   // 표시) 상태에서는 그대로 둔다 — null 자체가 이미 "새 타입 포함 전체 표시"를 의미하므로 손댈
   // 필요가 없다. allTypes 정의(entities.map(e => e.type))는 TypeFilterPanel.tsx의 계산과 반드시
   // 같아야 새 타입 판별이 어긋나지 않는다.
-  // 렌더 중 이전 값 비교 패턴(useEffect 대신, 위 prevOntologyIdRef와 동일한 취지)이지만, "이전 타입
+  // 렌더 중 이전 값 비교 패턴(useEffect 대신, 위 prevOntologyIdRef와 동일한 취지)이지만, "이전 엔티티
   // 목록"을 diff에 실제로 써야 해서(단순 비교·리셋이 아니라 추가분 계산) ref가 아니라 state로 이전
   // 값을 들고 있는다 — react-hooks/refs 린트 규칙이 렌더 중 ref.current 값을 콜백/파생 계산에
   // 재사용하는 것을 금지하기 때문이다(순수 비교·대입만 허용). React 공식 문서의 "이전 props/state를
@@ -746,22 +768,21 @@ export default function OntologyPage() {
   // 두 탭이 selectedOntologyId를 공유하므로(#677 후속) tab에 따라 다른 소스를 고를 필요가 없다.
   const filterEntities = useMemo(() => selectedSchema?.entities ?? [], [selectedSchema]);
   const currentTypeNames = useMemo(() => filterEntities.map((e) => e.type), [filterEntities]);
-  const [prevTypeNames, setPrevTypeNames] = useState(currentTypeNames);
-  if (currentTypeNames !== prevTypeNames) {
-    setPrevTypeNames(currentTypeNames);
+  const [prevFilterEntities, setPrevFilterEntities] = useState(filterEntities);
+  if (filterEntities !== prevFilterEntities) {
+    setPrevFilterEntities(filterEntities);
     // WD-1641: 부분 선택·0개 선택(null 이 아닌 Set)이면 목록 변화를 Set 에 반영한다 — 새 타입은 켜진 채 합류시키고,
-    // 사라진 타입(삭제·이름 변경·온톨로지 전환)의 이름은 뺀다. 빼지 않으면 지워진 타입 이름만 남은 Set 이 「전체」 버튼·
+    // 사라진 타입(삭제·온톨로지 전환)의 이름은 뺀다. 빼지 않으면 지워진 타입 이름만 남은 Set 이 「전체」 버튼·
     // 좁은 화면 배너에 필터로 남는다. 합친 결과가 모든 타입을 담으면 null(전체)로 정규화한다 — 0개 선택에서 온톨로지를
     // 바꾸면 새 타입이 전부 추가분이라 전체로 돌아간다. 로딩 중 목록이 잠깐 [] 일 때는 건드리지 않는다(정규화가 null 로 튄다).
     // null(전체)은 이미 "새 타입 포함 전체 표시"라 손대지 않는다.
+    // WD-1653: 켜짐/꺼짐은 이름이 아니라 타입(엔티티 id) 단위로 이어받는다(carryOverActiveTypes) — 이름만 보면
+    // 꺼 둔 타입이 이름만 바꿔도 「새 타입」으로 켜지고, 한 번의 갱신에 온 맞바꾸기·「삭제 + 그 이름으로 변경」이 꼬인다.
     if (activeTypes !== null && currentTypeNames.length > 0) {
-      const addedTypes = currentTypeNames.filter((t) => !prevTypeNames.includes(t));
-      const kept = [...activeTypes].filter((t) => currentTypeNames.includes(t));
-      const next = normalizeActiveTypes(new Set([...kept, ...addedTypes]), currentTypeNames);
-      // 꺼 둔 타입만 지워져 남은 타입이 모두 켜진 경우(next === null)도 Set 내용은 그대로라 따로 본다.
-      if (next === null || addedTypes.length > 0 || kept.length !== activeTypes.size) {
-        setActiveTypes(next);
-      }
+      const next = carryOverActiveTypes(prevFilterEntities, filterEntities, activeTypes);
+      // 이름 변경은 크기가 같아도 원소가 바뀌므로 원소까지 비교한다. null(전체)로 돌아간 경우도 바뀐 것이다.
+      const changed = next === null || next.size !== activeTypes.size || [...next].some((t) => !activeTypes.has(t));
+      if (changed) setActiveTypes(next);
     }
   }
 

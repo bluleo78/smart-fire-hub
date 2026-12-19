@@ -14,8 +14,9 @@ import { ONTOLOGY_FAIL, ontologyHandlers, type OntologyRecord } from '@/test/msw
 import { createOntologySummaries } from '../../../e2e/factories/mapping.factory';
 import { createEntityTypeMutation, createOntologySchema } from '../../../e2e/factories/ontology.factory';
 import { advance, fakeIntervals } from '../pipeline/pipelineTest.test-helpers';
-import { createGate } from './adminShared.test-helpers';
-import { expectNodeCount, expectTypeFilterControls, renderOntology } from './ontologyTest.test-helpers';
+import { createGate, fill } from './adminShared.test-helpers';
+import { field, saveChip } from './ontologyEditorTest.test-helpers';
+import { captureOntologyWrite, expectNodeCount, expectTypeFilterControls, renderOntology } from './ontologyTest.test-helpers';
 
 const SCHEMA = createOntologySchema();
 const typeList = () => screen.getByTestId('type-filter-list');
@@ -224,6 +225,96 @@ describe('온톨로지 — 지식 모델 타입 0개 선택 안내(WD-1641)', ()
     expect(await screen.findByText('아직 엔티티 타입이 없습니다')).toBeInTheDocument();
     expect(screen.queryByTestId('schema-graph-no-types')).not.toBeInTheDocument();
     expect(screen.queryByText('선택한 타입이 없습니다.')).not.toBeInTheDocument();
+  });
+});
+
+describe('온톨로지 — 이름 바꾼 타입의 필터 이어받기(WD-1653)', () => {
+  /**
+   * 수정 모드로 들어가 Building(id 2)의 타입 이름을 바꾸고 저장 칩이 「저장됨」이 되길 기다린 뒤 수정 모드를 나온다.
+   * 필터 패널은 수정 모드에서 사라지므로, 칩 상태는 나온 뒤에 본다.
+   */
+  async function renameBuilding(user: ReturnType<typeof renderOntology>['user'], to: string) {
+    await user.click(screen.getByRole('button', { name: '수정 모드' }));
+    await user.click(await screen.findByTestId('outline-entity-2'));
+    await screen.findByTestId('entity-inspector');
+    await fill(user, field('타입 이름'), to);
+    await user.tab();
+    await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'saved'));
+    expect(screen.getByTestId('outline-entity-2')).toHaveTextContent(to);
+    await user.click(screen.getByRole('button', { name: '수정 모드' }));
+  }
+
+  /** Building(id 2) 이름 변경 PATCH 를 받아 주는 핸들러 */
+  const renameHandler = (to: string) =>
+    captureOntologyWrite('patch', '/api/v1/ontology/1/entity-types/2', {
+      body: createEntityTypeMutation({ id: 2, type: to, description: '', naming: '본문 표기 보존', resolution: 'embedding', properties: [] }),
+    }).handler;
+
+  it('부분 선택에서 꺼 둔 타입 이름을 바꾸면 새 이름도 꺼진 채 남는다 (WD-1653)', async () => {
+    const { user } = renderOntology('model', { handlers: [renameHandler('Bldg'), ...ontologyHandlers()] });
+    await expectNodeCount('schema-graph', 6);
+    await user.click(typeButton(/^Building/));
+    await expectNodeCount('schema-graph', 5);
+
+    await renameBuilding(user, 'Bldg');
+
+    // 이름만 바뀐 같은 타입이다 — 꺼 둔 채로 이어받아 다시 보이지 않는다
+    expect(typeButton(/^Bldg/)).toHaveAttribute('aria-pressed', 'false');
+    expect(within(screen.getByTestId('type-filter-panel')).getByRole('button', { name: '전체' })).toBeInTheDocument();
+    await expectNodeCount('schema-graph', 5);
+  });
+
+  it('한 번의 갱신에 삭제와 그 이름으로의 이름 변경이 함께 와도 꺼 둔 타입이 켜지지 않는다 (WD-1653)', async () => {
+    // Building(id 2)만 끈 부분 선택 → 다른 세션에서 Cause(id 3)를 지우고 Building 을 「Cause」로 바꿔, 다시 받은 스키마
+    // 한 번에 두 변화가 함께 온다. 이름으로만 보면 켜져 있던 「Cause」 이름을 물려받아 꺼 둔 Building 이 켜진다.
+    const schemas = { 1: createOntologySchema(), 2: createOntologySchema() };
+    const { user, queryClient } = renderOntology('model', { handlers: ontologyHandlers({ schemas }) });
+    await expectNodeCount('schema-graph', 6);
+    await user.click(typeButton(/^Building/));
+    await expectNodeCount('schema-graph', 5);
+
+    schemas[1] = createOntologySchema({
+      schemaVersion: 2,
+      entities: SCHEMA.entities
+        .filter((e) => e.type !== 'Cause')
+        .map((e) => (e.type === 'Building' ? { ...e, type: 'Cause' } : e)),
+      relations: SCHEMA.relations.filter((r) => ![r.subject, r.object].some((t) => t === 'Cause' || t === 'Building')),
+    });
+    await act(() => queryClient.invalidateQueries());
+    await waitFor(() => expect(typeButtons()).toHaveLength(5));
+
+    // 「Cause」라는 이름은 이제 꺼 둔 Building(id 2)의 것이라 꺼진 채다 — 필터가 전체로 풀리지 않는다
+    expect(typeButton(/^Cause/)).toHaveAttribute('aria-pressed', 'false');
+    expect(within(screen.getByTestId('type-filter-panel')).getByRole('button', { name: '전체' })).toBeInTheDocument();
+  });
+
+  it('0개 선택 중 타입 이름을 바꿔도 0개 선택이 유지된다 (WD-1653)', async () => {
+    const { user } = renderOntology('model', { handlers: [renameHandler('Bldg'), ...ontologyHandlers()] });
+    await expectNodeCount('schema-graph', 6);
+    for (const chip of typeButtons()) {
+      await user.click(chip);
+      expect(chip).toHaveAttribute('aria-pressed', 'false');
+    }
+    expect(await screen.findByTestId('schema-graph-no-types')).toBeInTheDocument();
+
+    await renameBuilding(user, 'Bldg');
+
+    expect(await screen.findByTestId('schema-graph-no-types')).toBeInTheDocument();
+    expect(typeButton(/^Bldg/)).toHaveAttribute('aria-pressed', 'false');
+    await expectNodeCount('schema-graph', 0);
+  });
+
+  it('켜 둔 타입 이름을 바꾸면 켜진 채 남는다 (WD-1653)', async () => {
+    const { user } = renderOntology('model', { handlers: [renameHandler('Bldg'), ...ontologyHandlers()] });
+    await expectNodeCount('schema-graph', 6);
+    await user.click(typeButton(/^Cause/));
+    expect(typeButton(/^Cause/)).toHaveAttribute('aria-pressed', 'false');
+
+    await renameBuilding(user, 'Bldg');
+
+    expect(typeButton(/^Bldg/)).toHaveAttribute('aria-pressed', 'true');
+    expect(typeButton(/^Cause/)).toHaveAttribute('aria-pressed', 'false');
+    await expectNodeCount('schema-graph', 5);
   });
 });
 
