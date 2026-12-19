@@ -11,7 +11,9 @@ const badgeVariants = cva(
   {
     variants: {
       variant: {
-        default: "bg-primary text-primary-foreground [a&]:hover:bg-primary/90",
+        // WD-1648: 기본형 포커스 링은 배경색 1px 간격 + 2px 링 — 이유는 button.tsx 기본형 주석과 같다.
+        default:
+          "bg-primary text-primary-foreground [a&]:hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-offset-background",
         secondary:
           "bg-secondary text-secondary-foreground [a&]:hover:bg-secondary/90",
         destructive:

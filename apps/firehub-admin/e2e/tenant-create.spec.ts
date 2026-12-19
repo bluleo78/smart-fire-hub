@@ -3,20 +3,7 @@ import type { Locator, Page } from '@playwright/test';
 import { createPlatformUser, createTenant } from './factories/platform.factory';
 import { mockApi } from './fixtures/api-mock';
 import { expect, loginAs, test } from './fixtures/auth.fixture';
-
-/**
- * 계산된 box-shadow 에서 퍼짐(spread)이 주어진 값인 「색 0px 0px 0px 퍼짐」 층의 색을 돌려준다. 없으면 null (WD-1645).
- * 왜: Tailwind ring·ring-offset 은 box-shadow 층으로 그려져, 포커스 링 간격의 색처럼 층마다 색을 봐야 한다.
- * 층은 쉼표로 이어지지만 괄호 안 쉼표(oklch·rgba)는 나누지 않는다 — 최상위 쉼표에서만 자른다.
- */
-function shadowLayerColor(shadow: string, spread: '2px' | '5px'): string | null {
-  const suffix = ` 0px 0px 0px ${spread}`;
-  const layer = shadow
-    .split(/,(?![^(]*\))/)
-    .map((part) => part.trim())
-    .find((part) => part.endsWith(suffix));
-  return layer ? layer.slice(0, -suffix.length) : null;
-}
+import { shadowLayerColor } from './fixtures/focus-ring';
 
 /**
  * 요소의 CSS 전환(transition)이 모두 끝날 때까지 기다린다 (WD-1645 리뷰 후속).

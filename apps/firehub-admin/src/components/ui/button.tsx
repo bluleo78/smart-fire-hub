@@ -11,7 +11,10 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        default: "bg-primary text-primary-foreground hover:bg-primary/90",
+        // WD-1648: 기본형은 primary 배경에 링이 붙어 테마에 따라 구분이 안 되므로 배경색 1px 간격 + 2px 링(바깥 3px)으로 그린다.
+        // base 의 ring-[3px] 은 cn(twMerge) 가 ring-2 로 덮어쓴다 (WD-1630 웹 Switch, WD-1645 admin Switch 와 같은 패턴).
+        default:
+          "bg-primary text-primary-foreground hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-offset-background",
         destructive:
           "bg-destructive text-white hover:bg-destructive/90 focus-visible:ring-destructive dark:bg-destructive/60",
         outline:
