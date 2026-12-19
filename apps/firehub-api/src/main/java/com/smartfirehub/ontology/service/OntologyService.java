@@ -35,6 +35,8 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientException;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
+import reactor.core.publisher.Mono;
+import reactor.util.retry.Retry;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -475,6 +477,61 @@ public class OntologyService {
       // 나머지 실패도 모두 같은 사내 문구 502 로 보낸다.
       throw graphReadFailed(ontologyId, e);
     }
+  }
+
+  /** 워밍업 재시도 상한 — 운영 compose 는 api 가 healthy 가 된 뒤 ai-agent 가 떠서 첫 시도는 거의 늘 연결 거부다. */
+  static final long WARMUP_MAX_RETRIES = 30;
+
+  /**
+   * 워밍업 재시도 간격 — 30회 x 2초 = 약 1분으로 ai-agent 컨테이너 기동 시간을 덮는다(연결 거부는 즉시 실패하므로 보통 이 시간). ai-agent 가
+   * 연결은 받고 응답을 안 주면 시도마다 5초 timeout 이 더해져 최악 약 3.5분이다 — 백그라운드라 사용자 요청에는 영향이 없다.
+   */
+  static final Duration WARMUP_RETRY_DELAY = Duration.ofSeconds(2);
+
+  /**
+   * 기동 직후 ai-agent WebClient(Reactor Netty) 워밍업 호출을 만든다 (WD-1634).
+   *
+   * <p>WD-1634 측정에서 api 재기동 뒤 첫 WebClient 사용이 약 0.23초 걸렸다(이벤트 루프·연결 풀 초기화). 지식그래프 조회와 같은 WebClient
+   * 로 가벼운 {@code /agent/health} 를 불러 그 비용을 사용자 요청 전에 치른다. 운영 compose 에서는 ai-agent 가 api 보다 늦게 떠서 한
+   * 번만 부르면 거의 늘 실패하므로 제한된 횟수만큼 재시도한다.
+   */
+  public Mono<Void> warmUpGraphClient() {
+    return warmUpGraphClient(WARMUP_MAX_RETRIES, WARMUP_RETRY_DELAY);
+  }
+
+  /**
+   * 재시도 횟수·간격을 지정하는 워밍업(테스트에서 짧은 간격으로 쓰려고 package-private).
+   *
+   * <p>시도마다 5초 timeout, 일시적인 오류(연결 실패·timeout·5xx)에만 고정 간격으로 재시도한다 — 401(내부 토큰 오설정)·404 같은 영구 오류는
+   * 다시 해도 같으므로 바로 원인을 로그로 남긴다. 끝내 실패해도 로그만 남기고 빈 Mono 로 끝낸다 — 워밍업이 기동이나 호출자를 깨뜨리면 안 되기 때문이다.
+   */
+  Mono<Void> warmUpGraphClient(long maxRetries, Duration retryDelay) {
+    return webClient
+        .get()
+        .uri("/agent/health")
+        .retrieve()
+        .toBodilessEntity()
+        .timeout(Duration.ofSeconds(5))
+        .retryWhen(
+            Retry.fixedDelay(maxRetries, retryDelay)
+                .filter(OntologyService::isRetryableWarmupError)
+                // 재시도를 다 쓰면 RetryExhaustedException 대신 마지막 원인을 로그에 남긴다.
+                .onRetryExhaustedThrow((spec, signal) -> signal.failure()))
+        .doOnSuccess(r -> log.info("ai-agent WebClient 워밍업 완료"))
+        .then()
+        .onErrorResume(
+            e -> {
+              log.warn("ai-agent WebClient 워밍업 실패(무시): {}", e.toString());
+              return Mono.empty();
+            });
+  }
+
+  // 워밍업 재시도 대상 — 응답을 받은 오류는 5xx 만(ai-agent 기동 중), 응답 없는 오류(연결 거부·timeout)는 모두.
+  private static boolean isRetryableWarmupError(Throwable e) {
+    if (e instanceof WebClientResponseException re) {
+      return re.getStatusCode().is5xxServerError();
+    }
+    return true;
   }
 
   // 경로로 지목한 온톨로지가 내 테넌트에 없으면(RLS 로 안 보이는 남의 것 포함) 404 로 끝낸다(WD-1565) — 그래프·판정 경로가

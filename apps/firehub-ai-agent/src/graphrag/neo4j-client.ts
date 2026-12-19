@@ -95,6 +95,18 @@ function provenanceAndProperties(
   return out;
 }
 
+// readWholeGraph 와 워밍업(warmUpGraphRead)이 공유하는 쿼리 문자열.
+// 워밍업이 글자 하나라도 다른 쿼리를 돌리면 Neo4j 쿼리 계획 캐시가 맞지 않아 데우는 의미가 없다.
+const GRAPH_NODES_QUERY =
+  'MATCH (n:Entity) WHERE n.ontologyId = $ontologyId ' +
+  'RETURN n.key AS key, n.type AS type, n.name AS name, ' +
+  'size(coalesce(n.sourceChunkIds, [])) AS sourceChunkCount, n.schemaVersion AS schemaVersion, ' +
+  'n.ontologyId AS ontologyId, n.sourceDatasetIds AS sourceDatasetIds, properties(n) AS props';
+const GRAPH_EDGES_QUERY =
+  'MATCH (a:Entity)-[r:REL]->(b:Entity) ' +
+  'WHERE a.ontologyId = $ontologyId AND b.ontologyId = $ontologyId ' +
+  'RETURN a.key AS subjectKey, r.type AS type, b.key AS objectKey';
+
 // 한 온톨로지의 지식그래프를 1회 읽어 노드/엣지로 반환한다.
 // 고립 노드(관계 없는 Entity)도 포함되도록 노드·엣지를 별도 쿼리로 읽는다.
 //
@@ -108,22 +120,11 @@ export async function readWholeGraph(ontologyId: GraphReadableOntologyId): Promi
   // 적재측이 neo4j.int() 로 INTEGER 를 썼으므로(#308 의 교훈) 조회측도 INTEGER 로 바인딩한다.
   const params = { ontologyId: neo4j.int(ontologyId) };
   try {
-    const nodeRes = await session.run(
-      'MATCH (n:Entity) WHERE n.ontologyId = $ontologyId ' +
-      'RETURN n.key AS key, n.type AS type, n.name AS name, ' +
-      'size(coalesce(n.sourceChunkIds, [])) AS sourceChunkCount, n.schemaVersion AS schemaVersion, ' +
-      'n.ontologyId AS ontologyId, n.sourceDatasetIds AS sourceDatasetIds, properties(n) AS props',
-      params,
-    );
+    const nodeRes = await session.run(GRAPH_NODES_QUERY, params);
     // 엣지는 양끝이 모두 스코프 안일 때만 — 한쪽만 걸면 남의 노드 key 가 엣지를 타고 노출된다.
     // (엣지 자신의 ontologyId 가 아니라 끝점 기준으로 판정한다: 레거시 엣지엔 그 속성이 없을 수 있고,
     //  프론트가 쓰던 filterGraphByNode 와 같은 규칙이라 화면 의미도 바뀌지 않는다.)
-    const edgeRes = await session.run(
-      'MATCH (a:Entity)-[r:REL]->(b:Entity) ' +
-      'WHERE a.ontologyId = $ontologyId AND b.ontologyId = $ontologyId ' +
-      'RETURN a.key AS subjectKey, r.type AS type, b.key AS objectKey',
-      params,
-    );
+    const edgeRes = await session.run(GRAPH_EDGES_QUERY, params);
     const nodes: GraphNode[] = nodeRes.records.map((r) => {
       const schemaVersion = r.get('schemaVersion');
       const ontologyId = r.get('ontologyId');
@@ -142,5 +143,38 @@ export async function readWholeGraph(ontologyId: GraphReadableOntologyId): Promi
     return { nodes, edges };
   } finally {
     await session.close();
+  }
+}
+
+// WD-1634: 기동 직후 첫 그래프 조회 워밍업. 갓 뜬 Neo4j 는 첫 쿼리(계획 컴파일·연결 수립)가 ≈1초 걸려
+// 사용자의 첫 조회가 느렸다. readWholeGraph 와 같은 쿼리를 존재하지 않는 ontologyId(-1)로 돌려 데운다.
+// GraphReadableOntologyId 를 만들지 않고 리터럴 -1 만 쓰므로 테넌트 경계를 우회하지 않으며 읽히는 데이터도 없다.
+// 실패(Neo4j 미기동·인증 오류)는 기동을 막을 이유가 없어 로그만 남기고 삼킨다.
+//
+// ai-agent 와 Neo4j 가 함께 재시작되면 ai-agent 가 listen 할 때 Neo4j(Bolt)가 아직 연결을 받지 않는 일이 흔하다 —
+// 한 번만 시도하면 그때 실패하고 끝나 첫 사용자 조회가 그대로 느리므로, 정해진 횟수·간격으로 다시 시도한다
+// (기본 120회 x 0.5초 ≈ 1분). 간격이 길면 Neo4j 가 열린 직후 다음 시도 전에 들어온 첫 사용자 조회가 차가운 쿼리를 맞으므로
+// (WD-1634 라이브 검증: 2초 간격에서 첫 조회 0.70초) 짧게 둔다 — 연결 거부는 즉시 실패해 시도 비용이 작다. 다시 해도 같은 영구 오류(인증 실패 등)는
+// 드라이버의 Neo4jError.isRetriable(연결 불가·세션 만료·일시 오류만 true)로 걸러 바로 포기한다.
+export async function warmUpGraphRead({ maxRetries = 120, retryDelayMs = 500 } = {}): Promise<void> {
+  const startedAt = Date.now();
+  const params = { ontologyId: neo4j.int(-1) };
+  for (let attempt = 0; ; attempt++) {
+    let session: Session | undefined;
+    try {
+      session = getSession();
+      await session.run(GRAPH_NODES_QUERY, params);
+      await session.run(GRAPH_EDGES_QUERY, params);
+      console.log(`[graph] 워밍업 완료 ${Date.now() - startedAt}ms`);
+      return;
+    } catch (err) {
+      if (attempt >= maxRetries || !neo4j.Neo4jError.isRetriable(err)) {
+        console.warn('[graph] 워밍업 실패(무시):', err instanceof Error ? err.message : String(err));
+        return;
+      }
+    } finally {
+      try { await session?.close(); } catch { /* 닫기 실패도 무시 */ }
+    }
+    await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
   }
 }
