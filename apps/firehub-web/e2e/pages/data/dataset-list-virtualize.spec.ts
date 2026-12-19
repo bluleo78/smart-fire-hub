@@ -371,7 +371,7 @@ test.describe('데이터셋 목록 — 행 가상화 (WD-1415)', { tag: ['@layou
     await page.goto('/data/datasets?size=100');
     await expect(rowNamed(page, 1)).toBeVisible();
     const row = await scrollToRow(page, 40);
-    const star = row.getByRole('button', { name: '즐겨찾기 추가' });
+    const star = row.getByRole('button', { name: '데이터셋 40 즐겨찾기 추가' });
     await star.click();
     await expect(star).toBeFocused();
     // 순서가 뒤집힌 새 목록이 그려질 때까지

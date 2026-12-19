@@ -164,11 +164,11 @@ describe('데이터셋 목록 — 기본 표시', () => {
     const list = listCapture(() => createPageResponse(createDatasets(2)));
     const put = captureRequests('put', '/datasets/1/favorite', () => HttpResponse.json({ favorited: true }));
     const { user } = renderDatasetList('/data/datasets', [put.handler, list.handler]);
-    // 필터 영역의 「즐겨찾기」 버튼과 행의 「즐겨찾기 추가」 버튼은 이름으로 구분한다
+    // 필터 영역의 「즐겨찾기」 버튼과 행의 「데이터셋 1 즐겨찾기 추가」 버튼은 이름으로 구분한다
     expect(await screen.findByRole('button', { name: '즐겨찾기' })).toBeInTheDocument();
 
     const first = await screen.findByRole('row', { name: /데이터셋 1/ });
-    await user.click(within(first).getByRole('button', { name: '즐겨찾기 추가' }));
+    await user.click(within(first).getByRole('button', { name: '데이터셋 1 즐겨찾기 추가' }));
 
     await waitFor(() => expect(put.calls).toHaveLength(1));
     expect(put.calls[0].url.pathname).toBe('/api/v1/datasets/1/favorite');
