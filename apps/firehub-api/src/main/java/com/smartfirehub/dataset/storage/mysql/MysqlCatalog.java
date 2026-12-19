@@ -99,38 +99,55 @@ final class MysqlCatalog {
   }
 
   /**
-   * 문자열 컬럼의 문자셋·콜레이션.
+   * MERGE 키 비교에 쓰는 열 형 정보 — 출력 유일 색인이 그 열을 어떻게 비교하는지 정하는 값들.
    *
-   * @param charset {@code CHARACTER_SET_NAME}
-   * @param collation {@code COLLATION_NAME}
+   * @param charset 문자열 열의 {@code CHARACTER_SET_NAME}(문자열이 아니면 null)
+   * @param collation 문자열 열의 {@code COLLATION_NAME}(문자열이 아니면 null)
+   * @param castType 문자열이 아닌 열의 CAST 대상({@link #castTypeFor} — 없으면 null, WD-1623)
    */
-  record Charset(String charset, String collation) {}
+  record KeyColumnType(String charset, String collation, String castType) {}
 
   /**
-   * 테이블의 문자열 컬럼 문자셋·콜레이션: 컬럼 이름(소문자) → {@link Charset}. 둘 다 있는 열만 담는다(숫자·날짜 열은 없다). MERGE 원본 키 중복
-   * 검사가 출력 열과 같은 비교를 하게 할 때 쓴다.
+   * 테이블 열마다 MERGE 키 비교 정보를 한 번의 {@code information_schema.COLUMNS} 읽기로 돌려준다: 컬럼 이름(소문자) → {@link
+   * KeyColumnType}. 문자셋·콜레이션은 둘 다 있을 때만 채우고, CAST 대상은 {@link #castTypeFor} 로 정한다. MERGE 원본 키 중복 검사가
+   * 출력 열과 같은 비교를 하게 할 때 쓴다 — 문자셋과 CAST 대상을 따로 읽으면 MERGE 마다 카탈로그를 두 번 읽게 되어 한 질의로 묶었다.
    */
-  static Map<String, Charset> characterSets(Connection c, String schema, String table)
+  static Map<String, KeyColumnType> keyColumnTypes(Connection c, String schema, String table)
       throws SQLException {
-    Map<String, Charset> out = new LinkedHashMap<>();
+    Map<String, KeyColumnType> out = new LinkedHashMap<>();
     try (PreparedStatement ps =
         c.prepareStatement(
-            "SELECT COLUMN_NAME, CHARACTER_SET_NAME, COLLATION_NAME"
+            "SELECT COLUMN_NAME, CHARACTER_SET_NAME, COLLATION_NAME, DATA_TYPE,"
+                + " NUMERIC_PRECISION, NUMERIC_SCALE, DATETIME_PRECISION"
                 + " FROM information_schema.COLUMNS"
-                + " WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?"
-                + " AND CHARACTER_SET_NAME IS NOT NULL AND COLLATION_NAME IS NOT NULL"
-                + " ORDER BY ORDINAL_POSITION")) {
+                + " WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION")) {
       ps.setString(1, schema);
       ps.setString(2, table);
       try (ResultSet rs = ps.executeQuery()) {
         while (rs.next()) {
+          String charset = rs.getString(2);
+          String collation = rs.getString(3);
+          boolean stringColumn = charset != null && collation != null;
           out.put(
               rs.getString(1).toLowerCase(Locale.ROOT),
-              new Charset(rs.getString(2), rs.getString(3)));
+              new KeyColumnType(
+                  stringColumn ? charset : null,
+                  stringColumn ? collation : null,
+                  castTypeFor(
+                      rs.getString(4),
+                      nullableInt(rs, 5),
+                      nullableInt(rs, 6),
+                      nullableInt(rs, 7))));
         }
       }
     }
     return out;
+  }
+
+  /** NULL 을 보존해 정수를 읽는다(JDBC {@code getInt} 는 NULL 을 0 으로 돌려준다). */
+  private static Integer nullableInt(ResultSet rs, int index) throws SQLException {
+    int v = rs.getInt(index);
+    return rs.wasNull() ? null : v;
   }
 
   /**
@@ -170,6 +187,36 @@ final class MysqlCatalog {
       }
     }
     return out;
+  }
+
+  /**
+   * 출력 열 형을 MERGE 원본 키 중복 검사의 CAST 대상 문자열로 바꾼다(순수 함수, WD-1623) — 문자열이 아닌 키를 출력 색인과 같은 값으로 묶으려면 출력 열
+   * 형으로 바꿔야 해서다. 정수는 수 값 그대로 {@code DECIMAL(65,30)}, DECIMAL 은 {@code DECIMAL(p,s)}, 날짜·시각은 소수
+   * 자릿수까지 맞춘다. 문자열·JSON 등 CAST 가 필요 없거나 알 수 없는 형, 자릿수 정보가 없는 DECIMAL 은 null(열 그대로 비교).
+   */
+  static String castTypeFor(
+      String dataType, Integer numericPrecision, Integer numericScale, Integer datetimePrecision) {
+    if (dataType == null) {
+      return null;
+    }
+    int fsp = datetimePrecision == null ? 0 : datetimePrecision;
+    return switch (dataType.toLowerCase(Locale.ROOT)) {
+      // 정수는 반올림하지 않고 수 값 그대로(DECIMAL(65,30)) 묶는다(리뷰 반려 두 번). SIGNED CAST 는 문자열의 앞 숫자만 읽고 경고(1292)를
+      // 내 엄격 모드에서 '1.5'·'1e3' 원본을 오류로 만들었고, DECIMAL(65,0) 은 반올림이 열 저장과 어긋났다 — 열은 DOUBLE 원본을
+      // 짝수 반올림(2.5e0 → 2), 문자열·DECIMAL 원본을 반올림(2.5 → 3)으로 저장해 CAST 하나로는 둘을 맞출 수 없다. 수 값이 같은 원본만
+      // 중복으로 잡으면 정상 실행을 잘못 거부하지 않는다('1'·'01'·'1e3'·'1000' 은 잡고, 소수 원본이 반올림돼 겹치는 경우는 예전과 같다).
+      case "tinyint", "smallint", "mediumint", "int", "bigint" -> "DECIMAL(65,30)";
+      case "decimal" ->
+          numericPrecision == null || numericScale == null
+              ? null
+              : "DECIMAL(" + numericPrecision + "," + numericScale + ")";
+      case "date" -> "DATE";
+      case "datetime", "timestamp" -> "DATETIME(" + fsp + ")";
+      case "time" -> "TIME(" + fsp + ")";
+      case "double" -> "DOUBLE";
+      case "float" -> "FLOAT";
+      default -> null;
+    };
   }
 
   /**

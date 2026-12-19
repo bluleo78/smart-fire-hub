@@ -105,6 +105,11 @@ public final class MysqlPipelineSql {
   /** 문자셋·콜레이션 이름으로 쓸 수 있는 글자 — 카탈로그 값이라도 SQL 에 붙이기 전에 한 번 더 거른다. */
   private static final Pattern CHARSET_NAME = Pattern.compile("[a-z0-9_]+");
 
+  /** CAST 대상으로 SQL 에 붙일 수 있는 모양(화이트리스트) — 카탈로그 값이라도 붙이기 전에 한 번 더 거른다(WD-1623). */
+  private static final Pattern CAST_TYPE =
+      Pattern.compile(
+          "DATE|DOUBLE|FLOAT|DECIMAL\\(\\d{1,2},\\d{1,2}\\)|DATETIME\\(\\d\\)|TIME\\(\\d\\)");
+
   /**
    * MERGE 원본 키 한 열의 중복 비교 규칙 — 출력 PK 유일 색인이 그 열을 어떻게 비교하는지를 담는다.
    *
@@ -112,18 +117,27 @@ public final class MysqlPipelineSql {
    * @param hashed 유일 색인이 {@code SHA2(col,256)} 함수 키로 거는 열인가(긴 문자열 키)
    * @param charset 출력 열의 문자셋(문자열이 아닌 열은 null)
    * @param collation 출력 열의 콜레이션(문자열이 아닌 열은 null)
+   * @param castType 문자열이 아닌 키를 묶을 때 CAST 할 출력 열 형(예: {@code DECIMAL(65,0)}, {@code DECIMAL(18,6)}).
+   *     없으면 null — 원본이 '1'·'01' 처럼 달라도 출력 열 형으로는 같은 값이 되는 경우를 잡는다(WD-1623)
    */
-  public record MergeKeyRule(String column, boolean hashed, String charset, String collation) {
+  public record MergeKeyRule(
+      String column, boolean hashed, String charset, String collation, String castType) {
 
-    /** 해시도 문자열 규칙도 없는 열(숫자·날짜 등) — 값 그대로 비교한다. */
+    /** 해시·문자열 규칙도 CAST 대상도 없는 열(YEAR·BIT 등 플랫폼이 만들지 않는 형) — 값 그대로 비교한다. */
     public static MergeKeyRule plain(String column) {
-      return new MergeKeyRule(column, false, null, null);
+      return new MergeKeyRule(column, false, null, null, null);
+    }
+
+    /** 문자열이 아닌 키 — 출력 열 형({@code castType})으로 CAST 해 비교한다. */
+    public static MergeKeyRule cast(String column, String castType) {
+      return new MergeKeyRule(column, false, null, null, castType);
     }
   }
 
   /**
    * 키 열 하나의 {@code PARTITION BY} 식 — 출력 유일 색인과 같은 비교가 되게 만든다. 해시 키는 색인이 비교하는 {@code SHA2} 값을 쓰고,
-   * 문자열 키는 출력 열의 문자셋·콜레이션으로 바꿔 비교한다(원본 결과의 콜레이션이 아니라). 문자셋·콜레이션이 없거나 이름 모양이 이상하면 값 그대로 쓴다.
+   * 문자열 키는 출력 열의 문자셋·콜레이션으로 바꿔 비교한다(원본 결과의 콜레이션이 아니라). 문자열이 아닌 키는 출력 열 형으로 CAST 해 출력 색인과 같은 값으로
+   * 묶는다(WD-1623). 문자셋·콜레이션·CAST 대상이 없거나 모양이 이상하면 값 그대로 쓴다.
    */
   static String partitionExpression(MergeKeyRule key) {
     String col = "u." + MysqlDmlSql.col(key.column());
@@ -136,6 +150,10 @@ public final class MysqlPipelineSql {
     }
     if (safeCharset && key.collation() != null && CHARSET_NAME.matcher(key.collation()).matches()) {
       return "CONVERT(" + col + " USING " + key.charset() + ") COLLATE " + key.collation();
+    }
+    // 화이트리스트 모양의 CAST 대상만 SQL 에 붙인다 — 아니면 열 그대로.
+    if (key.castType() != null && CAST_TYPE.matcher(key.castType()).matches()) {
+      return "CAST(" + col + " AS " + key.castType() + ")";
     }
     return col;
   }
@@ -162,9 +180,9 @@ public final class MysqlPipelineSql {
    * SELECT 가 {@code _updated_at} 같은 이름의 열을 내놓아도 모호하지 않다. 사용자 SQL 은 한 번만 실행되므로 사전 검사와 본 실행 사이에 결과가
    * 달라지는 틈도 없다. 모든 컬럼이 키여도 {@code _updated_at} 이 갱신 절에 있어 절이 비지 않는다.
    *
-   * <p>{@code PARTITION BY} 는 키 열마다 출력 유일 색인과 같은 비교(해시 키는 {@code SHA2} 값 전체, 문자열 키는 출력 열 콜레이션)로
-   * 묶는다({@link #partitionExpression}) — {@code max_sort_length}·원본 결과 콜레이션에 기대지 않아, 출력 색인이 서로 다른 키로
-   * 보는 값을 중복으로 잘못 실패시키지 않는다.
+   * <p>{@code PARTITION BY} 는 키 열마다 출력 유일 색인과 같은 비교(해시 키는 {@code SHA2} 값 전체, 문자열 키는 출력 열 콜레이션)로 묶고
+   * 문자열이 아닌 키는 출력 열 형으로 CAST 한다({@link #partitionExpression}) — {@code max_sort_length}·원본 결과 콜레이션에
+   * 기대지 않아, 출력 색인이 서로 다른 키로 보는 값을 중복으로 잘못 실패시키지 않는다.
    *
    * @param keys 키 열별 비교 규칙(모두 {@code columns} 에 있어야 한다) — 출력 카탈로그에서 {@code
    *     MysqlDataRowStore#mergeKeyRules} 로 얻는다

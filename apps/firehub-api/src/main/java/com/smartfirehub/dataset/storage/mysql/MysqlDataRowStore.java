@@ -885,7 +885,7 @@ public class MysqlDataRowStore implements DataRowStore {
 
   /**
    * MERGE 원본 키 중복 검사용 비교 규칙 — {@code pkColumns} 순서대로, 출력 PK 유일 색인이 각 열을 비교하는 방식을 카탈로그에서 읽는다(해시 키
-   * 여부, 문자열 열의 문자셋·콜레이션). 연결은 트랜잭션에 묶지 않는 읽기로 빌려 이 읽기가 메타데이터 잠금을 쥐지 않게 한다.
+   * 여부, 문자열 열의 문자셋·콜레이션, 그 밖 열의 CAST 대상). 연결은 트랜잭션에 묶지 않는 읽기로 빌려 이 읽기가 메타데이터 잠금을 쥐지 않게 한다.
    *
    * @param tableName 출력 테이블 이름
    * @param pkColumns 병합 키 컬럼(출력 PK 컬럼)
@@ -898,17 +898,19 @@ public class MysqlDataRowStore implements DataRowStore {
         c.tenantId(),
         conn -> {
           Set<String> hashed = hashedIndex(conn, c.schema(), tableName, pkColumns);
-          Map<String, MysqlCatalog.Charset> sets =
-              MysqlCatalog.characterSets(conn, c.schema(), tableName);
+          Map<String, MysqlCatalog.KeyColumnType> types =
+              MysqlCatalog.keyColumnTypes(conn, c.schema(), tableName);
           List<MysqlPipelineSql.MergeKeyRule> rules = new ArrayList<>();
           for (String pk : pkColumns) {
-            MysqlCatalog.Charset cs = sets.get(pk.toLowerCase(Locale.ROOT));
+            MysqlCatalog.KeyColumnType t = types.get(pk.toLowerCase(Locale.ROOT));
+            // 어느 규칙이 이기는지(해시 → 문자열 → CAST)는 partitionExpression 이 정한다 — 여기서는 카탈로그 값만 옮긴다.
             rules.add(
                 new MysqlPipelineSql.MergeKeyRule(
                     pk,
                     hashed.contains(pk),
-                    cs == null ? null : cs.charset(),
-                    cs == null ? null : cs.collation()));
+                    t == null ? null : t.charset(),
+                    t == null ? null : t.collation(),
+                    t == null ? null : t.castType()));
           }
           return rules;
         });
