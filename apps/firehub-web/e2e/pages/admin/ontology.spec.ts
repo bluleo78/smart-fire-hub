@@ -1533,7 +1533,7 @@ test.describe('지식그래프 캔버스 키보드 접근성 (#326, #327)', () =
     // 걸린 필터가 칩으로 보이고, 「전체 보기」를 누르면 필터가 풀려 노드가 늘고 칩이 사라진다
     const chip = page.getByTestId('active-type-filter-chip');
     await expect(chip).toBeVisible();
-    await expect(chip).toContainText('Building 만 보는 중');
+    await expect(chip).toContainText('Building만 보는 중');
     // 회귀 가드(WD-922): expand-collapse 큐 캔버스는 250ms 뒤 z-index 999 로 자리잡는다 — 그 뒤에도 칩이 맨 위여야 한다
     const cueCanvas = page.locator('[data-testid="instance-graph"] canvas.expand-collapse-canvas');
     // 이 가드는 플러그인의 캔버스 클래스명(expand-collapse-canvas)과 인라인 z-index 지정에 기대므로, 플러그인이 바뀌면 함께 고친다.
