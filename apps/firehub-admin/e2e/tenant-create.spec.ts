@@ -4,6 +4,20 @@ import { createPlatformUser, createTenant } from './factories/platform.factory';
 import { mockApi } from './fixtures/api-mock';
 import { expect, loginAs, test } from './fixtures/auth.fixture';
 
+/**
+ * 계산된 box-shadow 에서 퍼짐(spread)이 주어진 값인 「색 0px 0px 0px 퍼짐」 층의 색을 돌려준다. 없으면 null (WD-1645).
+ * 왜: Tailwind ring·ring-offset 은 box-shadow 층으로 그려져, 포커스 링 간격의 색처럼 층마다 색을 봐야 한다.
+ * 층은 쉼표로 이어지지만 괄호 안 쉼표(oklch·rgba)는 나누지 않는다 — 최상위 쉼표에서만 자른다.
+ */
+function shadowLayerColor(shadow: string, spread: '2px' | '5px'): string | null {
+  const suffix = ` 0px 0px 0px ${spread}`;
+  const layer = shadow
+    .split(/,(?![^(]*\))/)
+    .map((part) => part.trim())
+    .find((part) => part.endsWith(suffix));
+  return layer ? layer.slice(0, -suffix.length) : null;
+}
+
 /** 필드 단위 검증 400 본문(WD-1200) — 서버가 주는 모양 그대로. */
 function validation400(errors: Record<string, string>) {
   return {
@@ -1419,6 +1433,59 @@ test.describe('테넌트 생성', () => {
       });
       await expect(page).toHaveURL('/tenants/7');
       await expect(page.getByTestId('vector-store-card')).toContainText('qdrant.tenant-a.internal:6334');
+    });
+
+    // WD-1645: 켜진 스위치 알약은 링과 같은 인디고라 간격이 없으면 링이 알약과 한 덩이로 보인다 —
+    // ring-offset-2(배경색 2px 층) 바깥에 ring 3px 이 그려져 box-shadow 에 5px 층이 생겨야 한다.
+    test(
+      '켜진·꺼진 스위치 모두 키보드 포커스 링이 배경색 간격으로 알약과 떨어져 보인다 (WD-1645)',
+      { tag: '@input' },
+      async ({ authenticatedPage: page }) => {
+        await mockApi(page, 'GET', OPTIONS_PATH, { dedicatedSupported: true });
+        await page.goto('/tenants/new');
+        const sw = page.getByRole('switch', { name: '전용 Qdrant 사용' });
+        await expect(sw).not.toBeChecked();
+
+        // 키보드 포커스(:focus-visible)를 만든다 — 앞 요소로 갔다가 Tab 으로 돌아온다. 클릭하지 않는다.
+        await sw.focus();
+        await page.keyboard.press('Shift+Tab');
+        await page.keyboard.press('Tab');
+        await expect(sw).toBeFocused();
+
+        /** 5px 층(간격 2px + 링 3px)이 나타날 때까지 기다린 뒤 간격·링 색을 단언한다. */
+        async function expectGapRing(state: string) {
+          let shadow = '';
+          await expect
+            .poll(async () => (shadow = await sw.evaluate((el) => getComputedStyle(el).boxShadow)), {
+              message: `${state} 스위치에 간격 2px + 링 3px(5px 층)이 없다 (WD-1645)`,
+            })
+            .toContain('0px 0px 0px 5px');
+          const gapColor = shadowLayerColor(shadow, '2px');
+          const ringColor = shadowLayerColor(shadow, '5px');
+          expect(gapColor, `${state} 스위치 포커스 링과 알약 사이에 배경색 간격 층이 없다`).not.toBeNull();
+          expect(gapColor, `${state} 스위치 포커스 간격 색이 링 색과 같아 간격이 보이지 않는다`).not.toBe(ringColor);
+          expect(gapColor, `${state} 스위치 포커스 간격 색이 투명해 아래 링 층이 비친다`).not.toMatch(
+            /^(transparent|rgba\(0, 0, 0, 0\))$/,
+          );
+        }
+
+        await expectGapRing('꺼진');
+        await page.keyboard.press('Space');
+        await expect(sw).toBeChecked();
+        await expectGapRing('켜진');
+      },
+    );
+
+    test('마우스로 누른 스위치에는 포커스 링 간격 층이 생기지 않는다 (WD-1645)', { tag: '@input' }, async ({
+      authenticatedPage: page,
+    }) => {
+      await mockApi(page, 'GET', OPTIONS_PATH, { dedicatedSupported: true });
+      await page.goto('/tenants/new');
+      const sw = page.getByRole('switch', { name: '전용 Qdrant 사용' });
+      await sw.click();
+      await expect(sw).toBeChecked();
+      const shadow = await sw.evaluate((el) => getComputedStyle(el).boxShadow);
+      expect(shadow).not.toContain('0px 0px 0px 5px');
     });
   });
 
