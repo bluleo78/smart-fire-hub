@@ -14,7 +14,6 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.smartfirehub.audit.service.AuditLogService;
 import com.smartfirehub.global.exception.CodedApiException;
 import com.smartfirehub.global.exception.ExternalServiceException;
 import com.smartfirehub.mapping.dto.MappingSpec;
@@ -31,13 +30,12 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import tools.jackson.databind.ObjectMapper;
 
 // WD-1646: 엔티티 타입 삭제·이름 바꾸기가 ai-agent(Neo4j 노드)를 부르는지, 실패 시 PG 가 그대로인지 검증한다.
 class EntityTypeGraphSyncTest extends OntologyElementTestSupport {
 
-  @MockitoBean private AuditLogService auditLogService;
+  // 감사 기록 검증은 기반(IntegrationTestBase)의 auditLogServiceSpy 로 한다 — 같은 타입을 다시 목으로 두면 spy 가드가 막는다.
   @Autowired private ObjectMapper objectMapper;
 
   // 매핑 시나리오용 — 만든 사용자·데이터셋을 정리 때 지우려고 들고 있는다.
@@ -86,7 +84,7 @@ class EntityTypeGraphSyncTest extends OntologyElementTestSupport {
 
     assertThat(result.deletedNodeCount()).isEqualTo(3);
     verify(graphMutationClient).deleteEntityTypeNodes(ontologyId, id);
-    verify(auditLogService)
+    verify(auditLogServiceSpy)
         .log(
             any(),
             anyString(),
