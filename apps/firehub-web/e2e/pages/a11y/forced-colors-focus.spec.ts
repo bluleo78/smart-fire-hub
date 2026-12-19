@@ -24,7 +24,7 @@ import {
   setupDatasetMocks,
 } from '../../fixtures/dataset.fixture';
 import { holdApi } from '../../fixtures/hold-api';
-import { readFocusStyle, tabUntilFocused } from '../../fixtures/keyboard-focus';
+import { expectVisibleRingGap, readFocusStyle, tabUntilFocused } from '../../fixtures/keyboard-focus';
 import {
   grantPipelinePermissions,
   setupPipelineEditorMocks,
@@ -830,9 +830,9 @@ test.describe('스위치 초점 바깥선 위치 (WD-1091)', () => {
   test('보통 모드에서는 알약에 outline 이 없다(ring 만)', async ({ authenticatedPage: page }) => {
     await page.emulateMedia({ forcedColors: 'none' });
     const { track } = await focusFirstSwitch(page);
-    // WD-924 의 3px ring 은 그대로여야 한다 — WD-1630 의 ring-offset-2 간격이 앞에 붙어 퍼짐이 2+3=5px 층이 된다.
-    // toHaveCSS 가 전환이 끝날 때까지 다시 읽는다.
-    await expect(track, '알약(track)의 WD-924 ring 이 없다').toHaveCSS('box-shadow', /0px 0px 0px 5px/);
+    // WD-924 의 링 바깥 끝 3px 은 그대로여야 한다 — WD-1630 은 배경색 간격 1px 층(ring-offset-1)과 그 바깥 링 층(1+2=3px)으로 그린다.
+    // 퍼짐 숫자 하나만 보면 간격·링 너비가 바뀌어도 통과하므로 두 층과 간격 색을 모두 단언한다(전환이 끝날 때까지 다시 읽는다).
+    await expectVisibleRingGap(track, '1px', '3px', '알약(track)');
     await expect(track, '보통 모드 알약에 outline 이 생겼다 (WD-1091)').toHaveCSS('outline-style', 'none');
   });
 });
