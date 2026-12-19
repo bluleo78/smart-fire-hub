@@ -4,6 +4,7 @@ import { internalAuth, requireDelegation, type Delegation } from '../middleware/
 import { authedJsonBody } from '../http/json-body.js';
 import { isValidTenantId } from '../agent/tenant-paths.js';
 import { readWholeGraph } from '../graphrag/neo4j-client.js';
+import { alignGraphToOntology } from '../graphrag/graph-read-align.js';
 // 그래프 읽기 제한(WD-28) 코드·문구 정본 — api·web 과 같은 값을 쓴다.
 import {
   GRAPH_READ_CHECK_FAILED_CODE,
@@ -13,7 +14,7 @@ import {
 } from '../graphrag/graph-read-gate.js';
 import { mergeEntities } from '../graphrag/synonym-merge.js';
 import { setEntityProperty } from '../graphrag/property-mutation.js';
-import { deleteEntityTypeNodes, renameEntityTypeNodes } from '../graphrag/entity-type-nodes.js';
+import { deleteEntityTypeNodes, renameEntityTypeNodes, syncEntityTypeNodes } from '../graphrag/entity-type-nodes.js';
 import { addEntity, AddEntityInput } from '../graphrag/entity-add.js';
 import { addRelation } from '../graphrag/relation-add.js';
 import { EntityType, RelationType } from '../graphrag/ontology.js';
@@ -96,7 +97,7 @@ router.get('/graph', internalAuth, requireDelegation, async (req, res) => {
     // 예외가 나고, Neo4j 는 조회조차 하지 않는다. api(OntologyService#getGraph)도 먼저 판정하지만, 내부 토큰은
     // 만능 자격증명이라 여기서도 대행 사용자 기준으로 다시 판정한다(이중 방어). 판정을 통과한 값만
     // GraphReadableOntologyId 라 readWholeGraph 에 들어간다.
-    const { readable } = await resolveReadableOntologyById(delegationClient(res), ontologyId);
+    const { ontology, readable } = await resolveReadableOntologyById(delegationClient(res), ontologyId);
     if (readable === 'restricted') {
       // 502 catch-all 보다 먼저 응답한다 — api 의 프록시가 본문의 code 를 보고 web 에 같은 403 을 전달한다.
       res.status(403).json({
@@ -116,7 +117,9 @@ router.get('/graph', internalAuth, requireDelegation, async (req, res) => {
       });
       return;
     }
-    res.json(await readWholeGraph(readable));
+    // 타입 편집의 그래프 반영은 아웃박스 워커가 뒤에서 한다(WD-1661) — 그 사이 지운 타입 노드·옛 이름이
+    // 탐색에 보이지 않게 읽는 시점에 지금 온톨로지로 맞춘다(WD-1669).
+    res.json(alignGraphToOntology(await readWholeGraph(readable), ontology));
   } catch (e) {
     // 무로그 502 금지(#308) — 로그가 없으면 원인 추적이 불가능하다.
     console.error('[graph] readWholeGraph 실패:', e);
@@ -192,6 +195,11 @@ const renameTypeNodesBodySchema = typeNodesBodySchema.extend({
   expectedType: z.string().min(1).optional(),
 });
 
+/** api 역호출이 404(온톨로지 없음·대행 사용자에게 안 보임)로 끝났는가 — axios 오류의 response.status 로 판정한다. */
+function isUpstreamNotFound(e: unknown): boolean {
+  return (e as { response?: { status?: number } } | null)?.response?.status === 404;
+}
+
 // 엔티티 타입 삭제 시 그 타입의 노드를 지운다(WD-1646) — firehub-api(OntologyElementService)가 호출.
 // 쓰기 경로라 resolveOntologyById(테넌트 경계만, 그래프 읽기 판정 없음)로 해소해 스코프된 삭제만 한다.
 router.post('/graph/delete-type-nodes', ...authedJsonBody({ afterAuth: [requireDelegation] }), async (req, res) => {
@@ -224,6 +232,31 @@ router.post('/graph/rename-type-nodes', ...authedJsonBody({ afterAuth: [requireD
     res.json({ updatedCount });
   } catch (e) {
     respondMutationError(res, 'rename-type-nodes', 'rename type nodes failed', e);
+  }
+});
+
+// 엔티티 타입의 노드를 지금 온톨로지에 맞춘다(WD-1669) — 타입이 지워졌으면 노드 삭제, 이름이 바뀌었으면 type 갱신.
+// firehub-api 아웃박스 워커(WD-1670)가 DB 커밋 뒤에 부른다. 요청에 이름을 싣지 않고 **실행 때의** 온톨로지로
+// 정하므로, 이벤트 순서가 뒤바뀌거나 같은 요청이 중복돼도 결과가 같다(멱등). 쓰기 경로라 delete/rename 과 같이
+// resolveOntologyById(테넌트 경계만, 그래프 읽기 판정 없음)로 해소한다. 이 해소가 돌려주는 ontology 가 곧 "지금" 기준이다.
+router.post('/graph/sync-type-nodes', ...authedJsonBody({ afterAuth: [requireDelegation] }), async (req, res) => {
+  const parsed = typeNodesBodySchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'invalid request body', details: parsed.error.issues });
+    return;
+  }
+  try {
+    const { ontologyId, ontology } = await resolveOntologyById(delegationClient(res), parsed.data.ontologyId);
+    res.json(await syncEntityTypeNodes(ontologyId, parsed.data.entityTypeId, ontology));
+  } catch (e) {
+    // 온톨로지가 지워졌거나 대행 사용자에게 안 보이면 api 가 404 를 준다. 이를 일반 502 로 두면 아웃박스 워커가 끝없이 재시도하므로
+    // (되돌릴 수 없는 상태) 404 로 구분해 돌려준다 — 워커가 "대상 없음"을 알아보고 작업을 끝낼 수 있게(WD-1670).
+    if (isUpstreamNotFound(e)) {
+      console.warn(`[graph] sync-type-nodes 대상 온톨로지 없음(ontologyId=${parsed.data.ontologyId})`);
+      res.status(404).json({ error: 'ontology not found' });
+      return;
+    }
+    respondMutationError(res, 'sync-type-nodes', 'sync type nodes failed', e);
   }
 });
 

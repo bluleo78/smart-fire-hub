@@ -1,6 +1,7 @@
 // 엔티티 타입 삭제·이름 바꾸기(WD-1646)를 Neo4j 노드에 반영한다.
 // 타입은 api(PG)가 소유하지만 적재된 노드는 여기(Neo4j)에만 있어, api 가 타입을 지우거나 이름을 바꾸면
 // 이 함수들이 노드를 따라가게 해야 그래프 탐색에 유령 타입·옛 이름이 남지 않는다.
+import neo4j from 'neo4j-driver';
 import { getSession } from './neo4j-client.js';
 import { VerifiedOntologyId, ontologyIdParam } from './verified-ontology-id.js';
 import { affectedCount } from './graph-mutation-guard.js';
@@ -63,6 +64,57 @@ export async function renameEntityTypeNodes(
       { timeout: TYPE_EDIT_TX_TIMEOUT_MS },
     );
     return affectedCount(result, 'updated');
+  } finally {
+    await session.close();
+  }
+}
+
+/** 타입 노드 맞추기(syncEntityTypeNodes) 한 묶음의 노드 수 — 묶음마다 자동 커밋이라 한 트랜잭션이 커지지 않는다. */
+export const TYPE_SYNC_BATCH = 1000;
+
+/** syncEntityTypeNodes 가 실제로 지운·이름을 바꾼 노드 수. */
+export interface TypeSyncCounts { deleted: number; renamed: number }
+
+/**
+ * 엔티티 타입 entityTypeId 의 노드를 지금 온톨로지(current)에 맞춘다(WD-1669) — api 의 outbox 워커가 PG 트랜잭션 밖에서 부른다.
+ * - 타입이 current 에 없으면(지워짐): 그 타입 노드를 관계째(DETACH) 지운다.
+ * - 타입이 있으면: type 이 지금 이름과 다른 노드만 type 을 맞춘다(같은 노드는 건드리지 않아 멱등).
+ * 노드가 많아도 한 트랜잭션이 커지지 않게 TYPE_SYNC_BATCH 개씩 한 세션에서 반복한다 — 한 묶음이 TYPE_SYNC_BATCH 미만이면 끝이다.
+ * 정확히 TYPE_SYNC_BATCH 개였다면 한 번 더 돌아 0 을 확인한다. 이름 바꾸기는 `n.type <> $type` 조건 덕에 맞춘 노드가 다음 묶음에서 빠져 반복이 끝난다.
+ * 트랜잭션 timeout 은 걸지 않는다(묶음이 작고, 호출자가 PG 트랜잭션을 쥐고 기다리지 않는다). ontologyId·key 접두어 술어는 남의 온톨로지·다른 타입을 건드리지 않게 하는 필수 장치다.
+ * 실패는 던진다 — 앞 묶음은 이미 커밋됐고 이 함수는 멱등이라, 워커가 재시도하면 남은 노드부터 이어 맞춘다.
+ */
+export async function syncEntityTypeNodes(
+  ontologyId: VerifiedOntologyId, entityTypeId: number, current: Ontology,
+): Promise<TypeSyncCounts> {
+  // 지금 타입 이름 — undefined 면 지워진 타입이다.
+  const name = current.entities.find((e) => e.id === entityTypeId)?.type;
+  const baseParams = {
+    ontologyId: ontologyIdParam(ontologyId), prefix: entityKeyPrefix(entityTypeId),
+    // LIMIT 은 정수 바인딩이어야 한다(JS number 는 float 로 가 거부된다).
+    batch: neo4j.int(TYPE_SYNC_BATCH),
+  };
+  // 삭제/이름 맞추기 중 무엇을 할지는 반복 도중 바뀌지 않으므로 루프 밖에서 한 번 고른다.
+  const pass = name === undefined
+    ? {
+      cypher: 'MATCH (n:Entity) WHERE n.ontologyId = $ontologyId AND n.key STARTS WITH $prefix '
+        + 'WITH n LIMIT $batch DETACH DELETE n RETURN count(*) AS deleted',
+      params: baseParams, field: 'deleted',
+    }
+    : {
+      cypher: 'MATCH (n:Entity) WHERE n.ontologyId = $ontologyId AND n.key STARTS WITH $prefix AND n.type <> $type '
+        + 'WITH n LIMIT $batch SET n.type = $type RETURN count(n) AS renamed',
+      params: { ...baseParams, type: name }, field: 'renamed',
+    };
+  const session = getSession();
+  try {
+    let total = 0;
+    for (;;) {
+      const count = affectedCount(await session.run(pass.cypher, pass.params), pass.field);
+      total += count;
+      if (count < TYPE_SYNC_BATCH) break;
+    }
+    return name === undefined ? { deleted: total, renamed: 0 } : { deleted: 0, renamed: total };
   } finally {
     await session.close();
   }
