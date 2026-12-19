@@ -407,6 +407,11 @@ const SECTION_KEY_PATTERN = /^[a-z][a-z0-9_]*$/;
  * @returns 문제가 없으면 null, 있으면 사용자에게 보여줄 오류 메시지
  */
 export function validateSectionKeys(sections: TemplateSection[]): string | null {
+  // 형태 검사(객체 아닌 섹션·배열 아닌 children·알 수 없는 타입)를 먼저 한 곳(validateSectionShape)에서 한다 —
+  // 저장·탭 전환·편집기 아래 안내가 같은 순서(형태 → key)·같은 문구를 보이게 (WD-1626, WD-1625 와 합침)
+  const shapeError = validateSectionShape(sections);
+  if (shapeError) return shapeError;
+
   const seen = new Set<string>();
   let error: string | null = null;
 
@@ -414,17 +419,25 @@ export function validateSectionKeys(sections: TemplateSection[]): string | null 
   function walk(items: TemplateSection[], trail: string[]): void {
     for (const item of items) {
       if (error) return;
-      const where = trail.length > 0 ? ` (${trail.join(' > ')} 하위)` : '';
-      if (!SECTION_KEY_PATTERN.test(item.key ?? '')) {
-        error = `섹션 Key "${item.key}"가 올바르지 않습니다${where}. 영문 소문자, 숫자, 밑줄만 사용하세요.`;
+      // 조상 경로 안내는 오류가 날 때만 만든다 — 입력마다 렌더 중 도는 검사라 정상 트리에서 매 항목 join 하지 않게
+      const where = (): string => (trail.length > 0 ? ` (${trail.join(' > ')} 하위)` : '');
+      // 문자열이 아닌 key(없음·숫자 5 등)는 정규식이 문자열로 바꿔 통과시키므로 먼저 막는다 —
+      // 「"undefined"가 올바르지 않습니다」처럼 읽히지 않게 따로 안내한다
+      if (typeof item.key !== 'string') {
+        error = `섹션 Key가 없거나 문자열이 아닙니다${where()}. 영문 소문자, 숫자, 밑줄로 된 문자열을 넣으세요.`;
+        return;
+      }
+      if (!SECTION_KEY_PATTERN.test(item.key)) {
+        error = `섹션 Key "${item.key}"가 올바르지 않습니다${where()}. 영문 소문자, 숫자, 밑줄만 사용하세요.`;
         return;
       }
       if (seen.has(item.key)) {
-        error = `섹션 Key가 중복되었습니다: "${item.key}"${where}`;
+        error = `섹션 Key가 중복되었습니다: "${item.key}"${where()}`;
         return;
       }
       seen.add(item.key);
-      if (item.children && item.children.length > 0) {
+      // children 형태는 위 validateSectionShape 가 이미 봤다(null·undefined 는 없는 것)
+      if (Array.isArray(item.children) && item.children.length > 0) {
         walk(item.children, [...trail, item.label ?? item.key]);
       }
     }
@@ -499,4 +512,35 @@ export function validateSectionLabelAndType(sections: TemplateSection[]): string
 
   walk(sections, []);
   return error;
+}
+
+/** checkSectionKeys·checkSectionLabelAndType 이 검사 중 예외(중첩이 너무 깊어 RangeError 등)를 만났을 때 보여줄 안내 문구 */
+export const SECTION_CHECK_FAILED_MESSAGE =
+  '섹션 구조를 검사하지 못했습니다 — 중첩이 너무 깊거나 형식이 올바르지 않습니다.';
+
+/**
+ * validateSectionKeys 를 던지지 않게 감싼다.
+ *
+ * 왜: JSON 편집기 입력 중 렌더·저장·탭 전환에서 부르므로, 재귀가 던지면 화면이 오류 경계로 가 버린다.
+ * 던지면 안내 문구를 오류로 돌려 호출부가 같은 방식으로 막게 한다.
+ */
+export function checkSectionKeys(sections: TemplateSection[]): string | null {
+  return runSectionCheck(validateSectionKeys, sections);
+}
+
+/**
+ * validateSectionLabelAndType(형태 → 라벨·타입)을 던지지 않게 감싼다 — 저장 때 부른다.
+ * 왜: 형태·라벨 검사도 재귀라 수만 단계 중첩이면 RangeError 를 던져 화면이 무너진다(WD-1626 리뷰).
+ */
+export function checkSectionLabelAndType(sections: TemplateSection[]): string | null {
+  return runSectionCheck(validateSectionLabelAndType, sections);
+}
+
+/** 섹션 검사 함수를 부르고, 던지면 SECTION_CHECK_FAILED_MESSAGE 로 바꾼다 */
+function runSectionCheck(check: (sections: TemplateSection[]) => string | null, sections: TemplateSection[]): string | null {
+  try {
+    return check(sections);
+  } catch {
+    return SECTION_CHECK_FAILED_MESSAGE;
+  }
 }

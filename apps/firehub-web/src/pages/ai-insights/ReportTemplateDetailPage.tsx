@@ -49,12 +49,11 @@ import { createWithUniqueCloneName } from '@/lib/clone-name';
 import { parseUtcDate } from '@/lib/formatters';
 import { parseRouteId } from '@/lib/route-id';
 import {
+  checkSectionKeys,
+  checkSectionLabelAndType,
   getTemplateJsonParseError,
   parseTemplateSections,
   serializeTemplateStructure,
-  validateSectionKeys,
-  validateSectionLabelAndType,
-  validateSectionShape,
 } from '@/lib/template-section-types';
 import { type ReportTemplateFormValues, reportTemplateSchema } from '@/lib/validations/report-template';
 
@@ -262,6 +261,13 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
   const jsonParseError = useMemo(
     () => activeTab === 'json' ? getTemplateJsonParseError(structureJson) : null,
     [activeTab, structureJson],
+  );
+  // 섹션 Key 형식·중복 오류도 편집기 아래에 그대로 남긴다(WD-1626) — 저장·탭 전환은 토스트로만 알려, 토스트가 사라진 뒤에는
+  // 「저장이 안 됐는데 이유가 없다」로 보였다. 구문 오류가 있으면 그것을 먼저 보인다(파싱할 수 없어 key 를 볼 수 없다).
+  // 렌더 중 부르므로 던지지 않는 checkSectionKeys 를 쓴다 — 아주 깊은 중첩으로 재귀가 던지면 화면이 오류 경계로 무너졌다.
+  const jsonKeyError = useMemo(
+    () => (activeTab === 'json' && !jsonParseError ? checkSectionKeys(parseTemplateSections(structureJson) ?? []) : null),
+    [activeTab, jsonParseError, structureJson],
   );
   // 사용자가 마지막으로 고른 탭(전환이 아직 그려지기 전이라도) — Radix Tabs 는 지금 그려진 값(activeTab)과 같은 탭의 클릭을 무시하므로,
   // 전환이 끝나기 전에 원래 탭을 다시 누르면 그 클릭이 사라졌다(WD-1403 최종 리뷰). 이 ref 와 비교해 그런 클릭만 직접 처리한다.
@@ -488,15 +494,10 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
           return;
         }
         const parsed = parseTemplateSections(structureJson) ?? [];
-        // 형태 검사(알 수 없는 타입·객체 아닌 섹션·children 비배열)를 key 검사 앞으로 옮긴다 —
-        // 그렇지 않으면 불량 형태를 「Key "undefined"…」 로 나와 형태 안내에 닿지 못한다(WD-1625)
-        const shapeError = validateSectionShape(parsed);
-        if (shapeError) {
-          toast.error(shapeError, { id: TAB_SWITCH_ERROR_TOAST_ID });
-          return;
-        }
-        // 불량/중복 key를 빌더로 넘기기 전에 차단한다 (#361) — 넘어가면 트리 조작이 오작동한다
-        const keyError = validateSectionKeys(parsed);
+        // 형태(알 수 없는 타입·객체 아닌 섹션·children 비배열, WD-1625) → 불량/중복 key(#361) 순으로 빌더로 넘기기 전에 차단한다 —
+        // 넘어가면 트리 조작이 오작동한다. checkSectionKeys 가 둘을 이 순서로 하고 던지지 않으며(WD-1626),
+        // 편집기 아래 안내(jsonKeyError)와 같은 함수라 토스트와 안내 문구가 같다
+        const keyError = checkSectionKeys(parsed);
         if (keyError) {
           toast.error(keyError, { id: TAB_SWITCH_ERROR_TOAST_ID });
           return;
@@ -557,14 +558,14 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
     }
 
     // 형태 검사(validateSectionLabelAndType 내부)를 key 검사 앞으로 옮긴다 — 형태 오류는 key 검사가 먼저 삼키면
-    // 안내에 닿지 못한다(WD-1625)
-    const labelAndTypeError = validateSectionLabelAndType(resolvedSections);
+    // 안내에 닿지 못한다(WD-1625). 깊은 중첩에서 던져도 화면이 무너지지 않게 감싼 함수를 쓴다(WD-1626)
+    const labelAndTypeError = checkSectionLabelAndType(resolvedSections);
     if (labelAndTypeError) {
       toast.error(labelAndTypeError);
       return;
     }
     // 섹션 Key 형식·중복 검사 (#36, #38) — 그룹 하위까지 트리 전역으로 검증한다 (#361)
-    const keyError = validateSectionKeys(resolvedSections);
+    const keyError = checkSectionKeys(resolvedSections);
     if (keyError) {
       toast.error(keyError);
       return;
@@ -1142,7 +1143,7 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
                       <TemplateJsonEditor
                         value={structureJson}
                         onChange={handleStructureJsonChange}
-                        errorMessage={jsonParseError?.message}
+                        errorMessage={jsonParseError?.message ?? jsonKeyError ?? undefined}
                         readonly={false}
                       />
                     </div>
