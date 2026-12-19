@@ -6,11 +6,12 @@ import { Compartment, EditorState } from '@codemirror/state';
 import { oneDark } from '@codemirror/theme-one-dark';
 import { EditorView, keymap, lineNumbers } from '@codemirror/view';
 import { useEffect, useRef } from 'react';
+import { toast } from 'sonner';
 
 import type { TemplateSection } from '@/api/proactive';
 import { Button } from '@/components/ui/button';
 import { editorFocusRing } from '@/lib/codemirror-focus';
-import { SECTION_TYPES, type SectionTypeDefinition } from '@/lib/template-section-types';
+import { getTemplateJsonParseError, SECTION_TYPES, type SectionTypeDefinition } from '@/lib/template-section-types';
 
 interface TemplateJsonEditorProps {
   value: string;
@@ -133,22 +134,32 @@ export function TemplateJsonEditor({ value, onChange, readonly = false, errorMes
     if (!view || readonly) return;
 
     const doc = view.state.doc.toString();
-    try {
-      const parsed = JSON.parse(doc);
-      const sections = Array.isArray(parsed.sections) ? parsed.sections : [];
 
-      let key = snippet.key;
-      let counter = 1;
-      while (sections.some((s: TemplateSection) => s.key === key)) {
-        key = `${snippet.key}_${counter++}`;
-      }
-
-      sections.push({ ...snippet, key });
-      const newDoc = JSON.stringify({ ...parsed, sections }, null, 2);
-      onChangeRef.current(newDoc);
-    } catch {
-      // JSON invalid — user should fix before inserting
+    // 문서 형태 검사는 저장·탭 전환·편집기 아래 안내와 같은 getTemplateJsonParseError 하나로 한다(WD-1638) —
+    // 예전엔 문법 오류를 빈 catch 로 삼키고, 배열 아닌 sections 를 [] 로 갈아끼워 지우고, 최상위 배열을 펼쳐 문서를 망가뜨렸다.
+    // 막힌 이유(줄 번호 포함)를 토스트로 알리고 문서는 그대로 둔다.
+    const parseError = getTemplateJsonParseError(doc);
+    if (parseError) {
+      toast.error(`섹션을 추가할 수 없습니다. ${parseError.message} JSON 을 먼저 고쳐 주세요.`);
+      return;
     }
+    const root = JSON.parse(doc) as { sections?: unknown[] };
+    const sections = (root.sections ?? []) as TemplateSection[];
+    // 객체가 아닌 항목(null·숫자 등)이 있으면 아래 key 비교가 오류로 멈춘다 — 바꾸지 않고 알린다(WD-1638).
+    if (sections.some((s: unknown) => typeof s !== 'object' || s === null || Array.isArray(s))) {
+      toast.error('섹션을 추가할 수 없습니다. sections 에 객체가 아닌 항목이 있습니다. JSON 을 먼저 고쳐 주세요.');
+      return;
+    }
+
+    let key = snippet.key;
+    let counter = 1;
+    while (sections.some((s: TemplateSection) => s.key === key)) {
+      key = `${snippet.key}_${counter++}`;
+    }
+
+    sections.push({ ...snippet, key });
+    const newDoc = JSON.stringify({ ...root, sections }, null, 2);
+    onChangeRef.current(newDoc);
   };
 
   return (

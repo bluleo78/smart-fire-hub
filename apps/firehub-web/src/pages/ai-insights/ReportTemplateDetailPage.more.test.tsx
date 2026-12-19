@@ -1287,3 +1287,51 @@ describe('양식 상세 — 지워진 양식 404 뒤 목록 캐시 (WD-1609)', (
     expect(singleGets).toBe(1);
   });
 });
+
+describe('양식 JSON 편집기 — 섹션 추가 형태 검사 (WD-1638)', () => {
+  /** 막힌 이유(저장 검사와 같은 문구) 앞뒤에 「추가할 수 없음」과 「먼저 고쳐 주세요」를 붙인 토스트 문구 */
+  const blocked = (reason: string) => `섹션을 추가할 수 없습니다. ${reason} JSON 을 먼저 고쳐 주세요.`;
+  const ROOT_NOT_OBJECT = blocked('최상위는 { "sections": [...] } 객체여야 합니다.');
+  const SECTIONS_NOT_ARRAY = blocked('1번째 줄의 "sections" 는 배열([...])이어야 합니다.');
+  const SYNTAX_ERROR = blocked('JSON 형식이 올바르지 않습니다. 1번째 줄의 쉼표, 큰따옴표, 괄호를 확인하세요.');
+  const SECTIONS_TWICE = blocked('1번째 줄에 "sections" 가 한 번 더 있습니다. sections 는 하나만 둘 수 있습니다.');
+  const EXTRA_KEY = blocked('1번째 줄의 "extra" 는 저장되지 않는 키입니다. 최상위에는 sections 만 둘 수 있습니다.');
+  const SECTION_NOT_OBJECT = blocked('sections 에 객체가 아닌 항목이 있습니다.');
+
+  /** 툴바의 「섹션 추가: Text」 버튼 */
+  const textButton = () => within(screen.getByText('섹션 추가:').parentElement as HTMLElement).getByRole('button', { name: 'Text' });
+  const docOf = (editor: HTMLElement) => EditorView.findFromDOM(editor)!.state.doc.toString();
+
+  // 형태가 맞지 않는 문서는 바꾸지 않고 이유만 토스트로 알린다 — 예전엔 sections 를 통째로 지우거나 아무 안내가 없었다
+  it.each([
+    [1638, '객체 sections', '{"sections": {"a": {"key":"a","type":"text","label":"가"}}}', SECTIONS_NOT_ARRAY],
+    [1639, '최상위 배열', '[{"key":"a"}]', ROOT_NOT_OBJECT],
+    [1640, '최상위 null', 'null', ROOT_NOT_OBJECT],
+    [1641, '문법 오류', '{"sections": [],}', SYNTAX_ERROR],
+    [1642, 'sections null', '{"sections": null}', SECTIONS_NOT_ARRAY],
+    // JSON.parse 는 마지막 sections 만 남겨 앞의 섹션 a 가 다시 쓰기에서 사라진다
+    [1644, 'sections 두 번', '{"sections": [{"key":"a","type":"text","label":"가"}], "sections": []}', SECTIONS_TWICE],
+    [1645, 'sections 안 null 항목', '{"sections": [null]}', SECTION_NOT_OBJECT],
+    [1646, '저장되지 않는 최상위 키', '{"sections": [], "extra": 1}', EXTRA_KEY],
+  ])('%i %s 문서에서 섹션을 추가하면 문서를 그대로 두고 이유를 토스트로 알린다 (WD-1638)', async (id, label, input, message) => {
+    const { user } = await openEditor(id, `${label} 양식`);
+    const editor = await openJsonTab(user);
+    replaceJson(editor, input);
+
+    await user.click(textButton());
+
+    await findToast(message);
+    expect(docOf(editor)).toBe(input);
+  });
+
+  it('빈 객체 {} 에는 토스트 없이 섹션이 추가된다 (WD-1638)', async () => {
+    const { user } = await openEditor(1643, '빈 객체 양식');
+    const editor = await openJsonTab(user);
+    replaceJson(editor, '{}');
+
+    await user.click(textButton());
+
+    await expectNoToast();
+    expect(JSON.parse(docOf(editor)).sections).toEqual([expect.objectContaining({ key: 'new_text', type: 'text' })]);
+  });
+});
