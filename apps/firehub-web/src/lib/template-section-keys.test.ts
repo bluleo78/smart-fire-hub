@@ -125,6 +125,22 @@ describe('validateSectionLabelAndType', () => {
     expect(error).toContain('"b"');
   });
 
+  it('key 가 없으면 "섹션 Key가 없습니다"로 막는다', () => {
+    const sections = [{ label: 'x' }] as unknown as TemplateSection[];
+    expect(validateSectionShape(sections)).toContain('섹션 Key가 없습니다');
+    expect(validateSectionLabelAndType(sections)).toContain('섹션 Key가 없습니다');
+  });
+
+  it('key 가 문자열이 아니어도 위치(순번+조상 경로)를 포함해 막는다', () => {
+    const sections = [
+      { key: 'grp', type: 'group', label: '그룹', children: [{ label: 'x' }] },
+    ] as unknown as TemplateSection[];
+    const error = validateSectionShape(sections);
+    expect(error).toContain('섹션 Key가 없습니다');
+    expect(error).toContain('그룹 하위');
+    expect(error).toContain('1번째 섹션');
+  });
+
   it('children 이 배열이 아니면 막는다', () => {
     const sections = [
       { key: 'grp', type: 'group', label: '그룹', children: { key: 'x' } },
