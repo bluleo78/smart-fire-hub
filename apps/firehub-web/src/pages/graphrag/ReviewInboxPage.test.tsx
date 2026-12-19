@@ -211,6 +211,26 @@ describe('종류 필터 0건 (WD-1635)', () => {
     expect(allTab).toHaveFocus();
   });
 
+  it('캐시된 0건 종류 탭끼리 옮겨도 0건 안내를 새 노드로 다시 낭독한다 (WD-1635 리뷰 후속)', async () => {
+    const list = filteredEmptyList();
+    const view = renderInbox([list.handler], { path: `${PATH}?type=entity_extraction` });
+    await within(table()).findByText('조건에 맞는 검수 대기 항목이 없습니다.');
+
+    // 엔티티 → 속성 → 엔티티: 엔티티는 캐시가 있어 로딩 없이 같은 빈 행이 남는다
+    await view.user.click(screen.getByRole('tab', { name: '속성' }));
+    await waitFor(() => expect(list.calls.at(-1)?.url.searchParams.get('itemType')).toBe('property_normalization'));
+    const status = await within(table()).findByRole('status');
+    await waitFor(() => expect(status).toHaveTextContent('조건에 맞는 검수 대기 항목이 없습니다.'));
+    // 지연 낭독(aria-hidden 노드 → 드러난 노드)이 끝난 뒤의 노드를 잡는다 — 그 갈아 끼우기와 섞이지 않게
+    await waitFor(() => expect(status.firstElementChild).not.toHaveAttribute('aria-hidden'));
+    const before = status.firstElementChild;
+
+    await view.user.click(screen.getByRole('tab', { name: '엔티티' }));
+    // 같은 문구라도 탭이 바뀌면 status 안 노드가 새로 들어와야 스크린리더가 다시 읽는다
+    await waitFor(() => expect(within(table()).getByRole('status').firstElementChild).not.toBe(before));
+    expect(within(table()).getByRole('status')).toHaveTextContent('조건에 맞는 검수 대기 항목이 없습니다.');
+  });
+
   it('전체 탭 0건은 기존 문구이고 「필터 초기화」가 없다', async () => {
     renderInbox([simpleList({ items: [] }).handler]);
 
