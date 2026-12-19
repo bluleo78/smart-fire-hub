@@ -59,8 +59,9 @@ function commitMutation(
 ) {
   const prev = queryClient.getQueryData<OntologySchema>(queryKey);
   if (!prev) return;
-  // 저장 전에 출발한 같은 스키마 조회(폴링·재조회)가 저장 뒤 도착하면 옛 schemaVersion 으로 캐시를 되돌린다 —
-  // 캐시를 갱신하기 전에 진행 중 조회를 끊는다(WD-1605: 그래프 탐색 탭에서는 수정 모드여도 폴링이 돈다).
+  // 저장 전에 출발한 스키마 조회가 저장 뒤 도착하면 옛 schemaVersion 으로 캐시를 되돌리므로 갱신 전에 끊는다(WD-1605).
+  // 끊은 조회가 남의 변경을 받으려던 것(무효화·포커스·재연결 재조회)일 수 있어 갱신 뒤 다시 건다 — 저장 뒤 출발해 내 저장이 담겨 온다.
+  const cancelsInflightFetch = queryClient.getQueryState(queryKey)?.fetchStatus === 'fetching';
   void queryClient.cancelQueries({ queryKey });
   const expected = prev.schemaVersion + 1;
   // updater는 entities/relations/domain 등 요소별 변경만 신경 쓰면 된다 — schemaVersion 갱신은
@@ -68,7 +69,7 @@ function commitMutation(
   queryClient.setQueryData<OntologySchema>(queryKey, (old) =>
     old ? { ...updater(old), schemaVersion } : old,
   );
-  if (schemaVersion > expected) {
+  if (schemaVersion > expected || cancelsInflightFetch) {
     queryClient.invalidateQueries({ queryKey });
   }
 }

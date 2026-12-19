@@ -120,6 +120,38 @@ describe('useOntologyElementMutations — 동기화 규약', () => {
     const cached = queryClient.getQueryData<OntologySchema>(QUERY_KEY);
     expect(cached?.schemaVersion).toBe(4);
     expect(cached?.entities).toHaveLength(2);
+    // 끊은 조회는 저장 뒤 다시 건다 — 그 사이 남의 변경이 있었을 수 있다(포커스·재연결 재조회도 같은 길, WD-1605 리뷰 후속)
+    expect(queryClient.getQueryState(QUERY_KEY)?.isInvalidated).toBe(true);
+  });
+
+  it('끊은 진행 중 조회가 앞선 저장이 무효화로 건 재조회였으면 저장 뒤 다시 무효화한다(WD-1605 리뷰 후속)', async () => {
+    const { queryClient, result } = setup();
+    // 앞선 저장이 남의 변경(schemaVersion 급증)을 보고 건 재조회 — 무효화된 채 응답을 기다리는 중
+    await queryClient.invalidateQueries({ queryKey: QUERY_KEY, refetchType: 'none' });
+    let release: (s: OntologySchema) => void = () => undefined;
+    const inflight = queryClient.fetchQuery({
+      queryKey: QUERY_KEY,
+      queryFn: () => new Promise<OntologySchema>((resolve) => { release = resolve; }),
+      staleTime: 0,
+    }).catch(() => undefined);
+    expect(queryClient.getQueryState(QUERY_KEY)?.isInvalidated).toBe(true);
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    // 내 저장은 기대치(3+1)와 같은 버전이라 그것만으로는 재조회를 걸지 않는다
+    vi.mocked(ontologyElementApi.addEntityType).mockResolvedValue({
+      data: {
+        schemaVersion: 4,
+        entityType: { id: 2, type: '소화기', description: '', naming: '', resolution: 'exact', properties: [] },
+      },
+    } as never);
+    await result.current.addEntityType({ type: '소화기', description: '', naming: '', resolution: 'exact' });
+    await waitFor(() => expect(queryClient.getQueryData<OntologySchema>(QUERY_KEY)?.schemaVersion).toBe(4));
+
+    // 끊긴 재조회를 다시 걸어 남의 변경을 받게 한다
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: QUERY_KEY });
+    expect(queryClient.getQueryState(QUERY_KEY)?.isInvalidated).toBe(true);
+    release(baseSchema());
+    await inflight;
   });
 
   it('응답 schemaVersion이 기대치보다 크면 전체를 재조회한다', async () => {
