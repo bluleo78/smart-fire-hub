@@ -1885,7 +1885,7 @@ public class PipelineAsyncRunner {
     return datasetRepository
         .findById(datasetId)
         .map(DatasetResponse::name)
-        .orElseGet(() -> TempDatasetService.datasetName(pipelineName, step.name()));
+        .orElseGet(() -> TempDatasetService.datasetName(step.id(), pipelineName, step.name()));
   }
 
   /** 임시 데이터셋 준비 실패 때 단계 오류에 저장하는 사용자용 문구(WD-541) — SQL 원문·제약 이름은 서버 로그에만 남긴다. */

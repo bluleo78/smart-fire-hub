@@ -27,6 +27,12 @@ public class TempDatasetService {
   /** 테넌트 저장소 판정 — Tibero 테넌트의 TEMP 테이블 이름 규칙(30자)을 고르는 데 쓴다. */
   private final PipelineDataSchema pipelineDataSchema;
 
+  /** 자동 생성 데이터셋 이름 상한 — {@code dataset.name} 과 같은 값(VARCHAR(100)). */
+  static final int MAX_NAME = 100;
+
+  /** 넘치는 자동 이름의 스텝 이름을 미리 자르는 상한(코드 포인트) — 파이프라인 이름 쪽에도 자를 자리를 남기기 위한 값. */
+  static final int MAX_STEP_NAME = 40;
+
   /** Find the dataset ID for an existing temp dataset linked to the given pipeline step (FK). */
   public Optional<Long> findExistingTempDataset(Long stepId) {
     return datasetRepository.findBySourcePipelineStepId(stepId);
@@ -60,9 +66,42 @@ public class TempDatasetService {
 
   /**
    * 파이프라인 단계가 만드는 TEMP 데이터셋의 자동 이름 — 「파이프라인 이름 &gt; 단계 이름 (자동생성)」. 러너의 이름 대체값도 같은 규칙을 쓰도록 한곳에 둔다.
+   * 합친 이름이 {@value #MAX_NAME}자 이하면 그대로 쓰고, 넘으면 스텝 이름은 {@value #MAX_STEP_NAME}자로 자르고(끝에 {@code …}),
+   * 남으면 파이프라인 이름을 남은 길이에 맞춰 자른 뒤 {@code #<스텝 id>} 를 붙여 {@value #MAX_NAME}자 안으로 만든다 — 스텝 id 는 전역
+   * 유일이라 자른 이름끼리 겹치지 않는다. 자르기는 코드 포인트 기준(이모지 등 서로게이트 쌍을 반으로 자르지 않는다).
    */
-  static String datasetName(String pipelineName, String stepName) {
-    return pipelineName + " > " + stepName + " (자동생성)";
+  static String datasetName(Long stepId, String pipelineName, String stepName) {
+    String suffix = " (자동생성)";
+    String combined = pipelineName + " > " + stepName + suffix;
+    if (codePointLength(combined) <= MAX_NAME) return combined;
+    String idPart = " #" + stepId;
+    String step = stepName;
+    if (codePointLength(step) > MAX_STEP_NAME) {
+      step = truncate(step, MAX_STEP_NAME) + "…";
+    }
+    String rest = " > " + step + idPart + suffix;
+    int budget = MAX_NAME - codePointLength(rest);
+    if (codePointLength(pipelineName) <= budget) {
+      return pipelineName + rest;
+    }
+    return truncate(pipelineName, budget - 1) + "…" + rest;
+  }
+
+  /** 문자열의 코드 포인트 수 — 길이 상한을 이모지 등 서로게이트 쌍을 한 문자로 세어 비교하기 위한 것. */
+  private static int codePointLength(String s) {
+    return s.codePointCount(0, s.length());
+  }
+
+  /** 코드 포인트 기준 절단 — 서로게이트 쌍을 반으로 자르지 않는다(길이 상한이 이미 충족하면 그대로 둔다). */
+  private static String truncate(String s, int maxCodePoints) {
+    if (codePointLength(s) <= maxCodePoints) return s;
+    int i = 0, count = 0;
+    while (i < s.length() && count < maxCodePoints) {
+      int cp = s.codePointAt(i);
+      i += Character.charCount(cp);
+      count++;
+    }
+    return s.substring(0, i);
   }
 
   /** Create a new TEMP dataset for the given pipeline step and return its ID. */
@@ -79,7 +118,7 @@ public class TempDatasetService {
         pipelineDataSchema.isTibero()
             ? TiberoNames.tempTableName(pipelineId, stepId)
             : "ptmp_" + pipelineId + "_" + sanitizeForTableName(stepName);
-    String datasetName = datasetName(pipelineName, stepName);
+    String datasetName = datasetName(stepId, pipelineName, stepName);
 
     List<DatasetColumnRequest> columnRequests = toColumnRequests(columns);
 

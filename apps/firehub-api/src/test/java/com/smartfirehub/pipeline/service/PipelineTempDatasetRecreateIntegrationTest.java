@@ -52,6 +52,81 @@ class PipelineTempDatasetRecreateIntegrationTest extends IntegrationTestBase {
 
   @Autowired private DSLContext dsl;
 
+  /**
+   * 긴 파이프라인·스텝 이름도 자동 생성 TEMP 가 100자 이내로 만들어지고 실행은 성공한다(WD-1624) — 넘치는 이름은 `dataset.name` insert 가
+   * 실패해 실행이 FAILED 가 되므로, 스텝 id 표식과 자동 생성 표식을 달고도 반드시 100자 이내로 남아야 한다.
+   */
+  @Test
+  void longPipelineAndStepNames_runSucceedsWithTempNameWithin100() {
+    String longPipeline = "긴파이프라인".repeat(10) + "이름테스트".repeat(8); // 100자
+    String longStep = "추출".repeat(40); // 80자
+    Long pipelineId =
+        pipelineService
+            .createPipeline(
+                new CreatePipelineRequest(
+                    longPipeline, null, List.of(sqlStep(longStep, "1 AS x", null, null))),
+                userId)
+            .id();
+    pipelinesToCleanup.add(pipelineId);
+    assertThat(runAndWait(pipelineId))
+        .as("첫 실행 — 오류: " + lastError(pipelineId))
+        .isEqualTo("COMPLETED");
+    Long temp = tempIdOf(pipelineId);
+    String tempName = datasetNameOf(temp);
+    assertThat(tempName.codePointCount(0, tempName.length())).isLessThanOrEqualTo(100);
+    assertThat(tempName).as("자동 생성 표식").endsWith("(자동생성)");
+    assertThat(tempName).as("겹침을 막는 자기 스텝 id 표식").contains(" #" + stepIdOf(pipelineId, longStep));
+  }
+
+  /**
+   * 같은 파이프라인(이름 100자) 안, 앞 40자가 똑같은 100자 이름 스텝 둘은 서로 다른 TEMP 이름으로 실행된다(WD-1624) — 자르기 후 스텝 이름 조각이
+   * 겹쳐도 {@code #<스텝 id>} 가 둘을 갈라 이름이 다르다. 이름이 겹치면 사용자 목록에서 두 스텝의 결과 데이터셋을 구분할 수 없다(이름 중복 검사는 러너
+   * 스레드에 걸리지 않아 실행 자체는 FAILED 로 이어지지 않는다). 파이프라인 이름도 100자로 두어, 남은 길이에 맞춰 파이프라인을 자르는 분기가 함께 발화한다(완료
+   * 기준 「한 파이프라인(이름 100자)」).
+   */
+  @Test
+  void sameFirst40LongStepNames_runSucceedsWithDistinctTempNames() {
+    String longPipeline = "긴파이프라인".repeat(10) + "분리확인".repeat(10); // 100자
+    String commonPrefix = "단계이름".repeat(10); // 앞 40자 동일
+    String stepA = commonPrefix + "가".repeat(60); // 100자
+    String stepB = commonPrefix + "나".repeat(60); // 100자
+    Long pipelineId =
+        pipelineService
+            .createPipeline(
+                new CreatePipelineRequest(
+                    longPipeline,
+                    null,
+                    List.of(
+                        sqlStep(stepA, "1 AS x", null, null),
+                        sqlStep(stepB, "1 AS x", null, null))),
+                userId)
+            .id();
+    pipelinesToCleanup.add(pipelineId);
+    assertThat(runAndWait(pipelineId))
+        .as("두 스텝 실행 — 오류: " + lastError(pipelineId))
+        .isEqualTo("COMPLETED");
+
+    Long idA = stepIdOf(pipelineId, stepA);
+    Long idB = stepIdOf(pipelineId, stepB);
+    assertThat(idA).as("서로 다른 스텝").isNotEqualTo(idB);
+    Long tempA = tempOfStep(idA);
+    Long tempB = tempOfStep(idB);
+    assertThat(tempA).isNotNull();
+    assertThat(tempB).isNotNull();
+    String nameA = datasetNameOf(tempA);
+    String nameB = datasetNameOf(tempB);
+    assertThat(nameA).as("앞 40자가 같아도 스텝 id 로 갈린다").isNotEqualTo(nameB);
+    assertThat(nameA).endsWith("(자동생성)").contains(" #" + idA);
+    assertThat(nameB).endsWith("(자동생성)").contains(" #" + idB);
+    assertThat(nameA)
+        .as("100자 파이프라인 이름은 남은 길이에 맞춰 잘린다(절단 분기 발화)")
+        .contains("… > ")
+        .doesNotStartWith(longPipeline);
+    assertThat(nameB).as("둘 다 같은 절단 규칙을 따른다").contains("… > ").doesNotStartWith(longPipeline);
+    assertThat(nameA.codePointCount(0, nameA.length())).isLessThanOrEqualTo(100);
+    assertThat(nameB.codePointCount(0, nameB.length())).isLessThanOrEqualTo(100);
+  }
+
   /** 데이터 저장소(data 스키마) 테이블 조작·검사용 — 분리 모드에서는 플랫폼 DB 와 다른 DB 다(WD-494). */
   @Autowired @DataStoreDb private DSLContext dataDsl;
 
@@ -1055,8 +1130,8 @@ class PipelineTempDatasetRecreateIntegrationTest extends IntegrationTestBase {
     return inTenantFixture(
         () ->
             dsl.fetchOne(
-                    "SELECT max(se.error_message) FROM pipeline_step_execution se"
-                        + " JOIN pipeline_execution e ON e.id = se.execution_id WHERE e.pipeline_id = ?",
+                    "SELECT max(se.error_message) FROM pipeline_step_execution se JOIN"
+                        + " pipeline_execution e ON e.id = se.execution_id WHERE e.pipeline_id = ?",
                     pipelineId)
                 .get(0, String.class));
   }
@@ -1076,6 +1151,12 @@ class PipelineTempDatasetRecreateIntegrationTest extends IntegrationTestBase {
   private String tableNameOf(Long datasetId) {
     return inTenantFixture(
         () -> dsl.fetchValue("SELECT table_name FROM dataset WHERE id = ?", datasetId).toString());
+  }
+
+  /** 데이터셋의 사용자 이름({@code dataset.name}) — TEMP 자동 이름 절단·표식 단언에 쓴다(WD-1624). */
+  private String datasetNameOf(Long datasetId) {
+    return inTenantFixture(
+        () -> dsl.fetchValue("SELECT name FROM dataset WHERE id = ?", datasetId).toString());
   }
 
   private boolean datasetExists(Long datasetId) {
