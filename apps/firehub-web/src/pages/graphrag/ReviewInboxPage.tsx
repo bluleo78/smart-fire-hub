@@ -478,7 +478,7 @@ function ReviewRow(props: {
           {isSynonym && <SynonymContent payload={row.payload as SynonymPayload} rationale={row.reason} />}
           {isProperty && (
             <PropertyContent
-              itemId={row.id}
+              itemId={row.id} targetSummary={targetSummary}
               payload={row.payload as PropertyPayload} reason={row.reason}
               value={correctedValue} onChange={setCorrectedValue} editable={canDecide}
               error={correctedValue.trim() === '' ? null : correctionError}
@@ -557,20 +557,25 @@ function PropertyContent(props: {
   payload: PropertyPayload; reason: string | null; value: string; onChange: (v: string) => void; error: string | null;
   /** 정정값 입력은 적용 권한이 있을 때만 그린다 — 적용할 수 없는 입력칸은 할 수 있는 일처럼 보인다 (WD-127). */
   editable: boolean;
+  /** 행 대상 요약(엔티티.속성 — 원문 “…”) — 버튼 aria-label 과 같은 규칙으로 입력칸 이름에 붙인다 (WD-1637). */
+  targetSummary: string;
 }) {
-  const { itemId, payload, reason, value, onChange, error, editable } = props;
+  const { itemId, payload, reason, value, onChange, error, editable, targetSummary } = props;
   // aria-invalid만으로는 "유효하지 않음"까지만 낭독된다. 사유 노드에 id를 주고 aria-describedby로 묶어야
   // 무엇이 잘못됐는지가 전달된다(#340, SC 3.3.1/1.3.1). #300 매핑 다이얼로그와 같은 배선 패턴.
   const errorId = `review-correction-error-${itemId}`;
+  // WD-1637: 이름이 속성명만이면 같은 속성 행이 여럿일 때 이름이 겹치고, 보이는 안내 문구(placeholder)가
+  // 이름에 없어 음성조작이 지목하지 못한다(SC 2.4.6·2.5.3·4.1.2). 행 버튼과 같은 targetSummary 에 보이는 문구를 이어 붙인다.
+  const placeholder = payload.dataType === 'number' ? '정정 숫자(예: 30000000)' : payload.dataType === 'date' ? 'YYYY-MM-DD' : '정정 텍스트';
   return (
     <div className="space-y-1">
       <div><Badge variant="outline">{payload.entityType}.{payload.propertyName}</Badge> 원문: <span className="font-medium">“{payload.rawText}”</span></div>
       {reason && <div className="text-xs text-muted-foreground">{reason}</div>}
       {editable && (
       <Input
-        className="max-w-xs" placeholder={payload.dataType === 'number' ? '정정 숫자(예: 30000000)' : payload.dataType === 'date' ? 'YYYY-MM-DD' : '정정 텍스트'}
+        className="max-w-xs" placeholder={placeholder}
         value={value} onChange={(e) => onChange(e.target.value)}
-        aria-invalid={error !== null} aria-label={`${payload.propertyName} 정정값`}
+        aria-invalid={error !== null} aria-label={`${targetSummary} — ${placeholder}`}
         aria-describedby={error ? errorId : undefined}
       />
       )}
