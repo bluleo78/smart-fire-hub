@@ -369,4 +369,107 @@ describe('온톨로지 — 다른 세션 변경 반영(WD-1601)', () => {
     await vi.waitFor(() => expect(counts()[0]).toBeGreaterThan(list));
     expect(counts()[1]).toBeGreaterThan(schema);
   });
+
+  it('수정 모드를 켠 채 그래프 탐색 탭으로 가면 편집기가 안 보이므로 폴링이 다시 돈다(WD-1605)', async () => {
+    const record: OntologyRecord = {};
+    const { user } = renderOntology('model', { handlers: ontologyHandlers({ record }) });
+    await expectNodeCount('schema-graph', 6);
+    await user.click(screen.getByRole('button', { name: '수정 모드' }));
+    await user.click(screen.getByRole('tab', { name: '그래프 탐색' }));
+    await waitFor(() => expect(screen.getByTestId('instance-graph')).toBeInTheDocument());
+    const list = record.listCalls ?? 0;
+    const schema = record.schemaIds?.length ?? 0;
+
+    await advance(60_000);
+    await vi.waitFor(() => expect(record.listCalls ?? 0).toBeGreaterThan(list));
+    expect(record.schemaIds?.length ?? 0).toBeGreaterThan(schema);
+  });
+
+  it('수정 모드를 켠 채 온톨로지가 archived 가 되면 토글이 꺼지고 폴링이 다시 돈다(WD-1605)', async () => {
+    const record: OntologyRecord = {};
+    let archived = false;
+    const { user } = renderOntology('model', {
+      handlers: ontologyHandlers({
+        record,
+        // 온톨로지가 하나뿐이어야 보관돼도 다른 온톨로지로 선택이 옮겨 가며 토글이 저절로 꺼지는 일이 없다
+        summaries: () => createOntologySummaries().slice(0, 1).map((o) => (archived ? { ...o, status: 'archived' as const } : o)),
+      }),
+    });
+    await expectNodeCount('schema-graph', 6);
+    await user.click(screen.getByRole('button', { name: '수정 모드' }));
+
+    // 수정 모드를 켠 채 그래프 탐색 탭으로 가면 폴링이 돌아, 다른 세션이 보관한 응답이 들어온다
+    await user.click(screen.getByRole('tab', { name: '그래프 탐색' }));
+    await waitFor(() => expect(screen.getByTestId('instance-graph')).toBeInTheDocument());
+    archived = true;
+    const list = record.listCalls ?? 0;
+    await advance(60_000);
+    await vi.waitFor(() => expect(record.listCalls ?? 0).toBeGreaterThan(list));
+
+    // 지식 모델 탭으로 돌아온다 — archived 라 토글이 없고, 토글이 꺼졌으니 폴링이 돈다
+    await user.click(screen.getByRole('tab', { name: '지식 모델' }));
+    // 다시 활성으로 돌아온 응답이 폴링으로 들어오면 토글은 꺼진 채(aria-pressed=false)로 나타난다
+    archived = false;
+    await advance(60_000);
+    const toggle = await screen.findByRole('button', { name: '수정 모드' });
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('직접 고르지 않고 폴백 온톨로지를 보는 중 폴링 응답 앞쪽에 새 활성 온톨로지가 생겨도 보던 것이 유지된다(WD-1605)', async () => {
+    const record: OntologyRecord = {};
+    const base = createOntologySummaries();
+    let list = base;
+    const schemas = { 1: createOntologySchema(), 2: createOntologySchema(), 3: createOntologySchema() };
+    renderOntology('model', { handlers: ontologyHandlers({ record, schemas, summaries: () => list }) });
+    await expectNodeCount('schema-graph', 6);
+    expect(record.schemaIds).not.toContain(3);
+
+    // 다른 세션이 목록 맨 앞에 활성 온톨로지(id 3)를 만들었다 — 폴백이 첫 활성을 다시 계산하면 3 으로 튄다
+    list = [{ ...base[0], id: 3, domain: '새 온톨로지' }, ...base];
+    const listCalls = record.listCalls ?? 0;
+    await advance(60_000);
+    await vi.waitFor(() => expect(record.listCalls ?? 0).toBeGreaterThan(listCalls));
+    await advance(60_000);
+    expect(record.schemaIds).not.toContain(3);
+    // 화면이 보여 주는 온톨로지도 그대로 A(화재조사 보고서)다
+    const selector = screen.getByRole('combobox', { name: '온톨로지 선택' });
+    expect(selector).toHaveTextContent('화재조사 보고서');
+    expect(selector).not.toHaveTextContent('새 온톨로지');
+  });
+
+  it('직접 고른 온톨로지가 목록에서 사라지면 옛 폴백이 아니라 첫 활성으로 간다(WD-1605)', async () => {
+    const record: OntologyRecord = {};
+    const base = createOntologySummaries();
+    let list = base;
+    const schemas = { 1: createOntologySchema(), 2: createOntologySchema(), 3: createOntologySchema() };
+    const { user } = renderOntology('model', { handlers: ontologyHandlers({ record, schemas, summaries: () => list }) });
+    await expectNodeCount('schema-graph', 6);
+
+    // 폴백 A(id 1)로 고정된 뒤 앞쪽에 새 활성(id 3)이 생긴다 — A 는 첫 활성이 아니게 된다
+    list = [{ ...base[0], id: 3, domain: '새 온톨로지' }, ...base];
+    await advance(60_000);
+    await vi.waitFor(() => expect(screen.getByRole('combobox', { name: '온톨로지 선택' })).toBeInTheDocument());
+    // 사용자가 B(id 2)를 직접 고른다
+    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await user.click(await screen.findByRole('option', { name: '건축물 대장' }));
+    await vi.waitFor(() => expect(record.schemaIds).toContain(2));
+
+    // B 가 목록에서 사라지면 옛 폴백(1)이 아니라 첫 활성(3)으로 간다
+    list = [list[0], list[1]];
+    await advance(60_000);
+    await vi.waitFor(() => expect(record.schemaIds).toContain(3));
+  });
+
+  it('고정된 폴백 온톨로지가 폴링 응답에서 사라지면 다시 첫 활성으로 폴백한다(WD-1605)', async () => {
+    const record: OntologyRecord = {};
+    const base = createOntologySummaries();
+    let list = base;
+    renderOntology('model', { handlers: ontologyHandlers({ record, summaries: () => list }) });
+    await expectNodeCount('schema-graph', 6);
+    expect(record.schemaIds).not.toContain(2);
+
+    list = base.slice(1);
+    await advance(60_000);
+    await vi.waitFor(() => expect(record.schemaIds).toContain(2));
+  });
 });

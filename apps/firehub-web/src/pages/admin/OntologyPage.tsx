@@ -334,12 +334,18 @@ export default function OntologyPage() {
   // 아래 목록·스키마 조회의 폴링 on/off 에 쓰므로 그 조회들보다 먼저 선언한다(WD-1601).
   const [modelEditMode, setModelEditMode] = useState(false);
   // 다른 세션 변경 반영(WD-1601) — 목록·스키마를 체류 중 60초마다, 메뉴 재진입(재마운트) 때는 5분 staleTime
-  // 안이어도 즉시 다시 조회한다. 이 화면만 켠다(다른 호출처는 그대로). 수정 모드 동안에는 멈춘다 — 목록이 바뀌면
-  // 폴백 선택(첫 활성 온톨로지)이 바뀌어 저장 안 한 입력이 버려질 수 있고, 자동저장 중 늦게 온 GET 이 화면을
-  // 되돌릴 수 있어서다(편집 중 남의 변경은 기존 버전 불일치 재조회가 맡는다). 그래프 탭도 타입 필터·구버전 배지가
+  // 안이어도 즉시 다시 조회한다. 이 화면만 켠다(다른 호출처는 그대로). 편집기가 보이는 동안(스키마 탭 + 수정 모드)만 멈춘다 —
+  // 자동저장 중 늦게 온 GET 이 화면을 되돌릴 수 있어서다(폴백 선택은 WD-1605 로 고정돼 목록이 바뀌어도 안 튄다.
+  // 편집 중 남의 변경은 기존 버전 불일치 재조회가 맡는다). 그래프 탭도 타입 필터·구버전 배지가
   // 같은 데이터를 쓰므로 거기서도 돈다. 인스턴스 그래프(useOntologyGraph)는 응답이 수 MB 라 폴링하지 않는다.
+  // 탭 상태는 URL(:view)에서 파생 — 사이드바 '그래프 탐색'(explore)/'지식 모델'(model) 항목과 하이라이트를 동기화한다.
+  // explore↔instance, model↔schema. view가 없거나 알 수 없으면 그래프 탐색(instance)으로 폴백.
+  // 폴링 정지 조건(편집기 표시 = 스키마 탭 + 수정 모드)에 쓰므로 폴링 옵션보다 먼저 파생한다(WD-1605).
+  const { view } = useParams<{ view?: string }>();
+  const navigate = useNavigate();
+  const tab = view === 'model' ? 'schema' : 'instance';
   const ontologySyncOptions: OntologySyncOptions = {
-    refetchInterval: modelEditMode ? false : ONTOLOGY_POLL_MS,
+    refetchInterval: tab === 'schema' && modelEditMode ? false : ONTOLOGY_POLL_MS,
     refetchOnMount: 'always',
   };
   // 온톨로지 목록 — schema/graph 훅보다 먼저 선언해야 그 파생값을 바로 아래에서 쓸 수 있다.
@@ -362,11 +368,6 @@ export default function OntologyPage() {
     () => new Map((ontologies ?? []).map((o) => [o.id, o.schemaVersion])),
     [ontologies],
   );
-  // 탭 상태는 URL(:view)에서 파생 — 사이드바 '그래프 탐색'(explore)/'지식 모델'(model) 항목과 하이라이트를 동기화한다.
-  // explore↔instance, model↔schema. view가 없거나 알 수 없으면 그래프 탐색(instance)으로 폴백.
-  const { view } = useParams<{ view?: string }>();
-  const navigate = useNavigate();
-  const tab = view === 'model' ? 'schema' : 'instance';
   // 생성 응답 가드 — 공유 카운터(creationEpochRef)에 응답별 제출 토큰을 겹쳐 쓴다(WD-1420).
   // 생긴 까닭: 생성 POST 가 진행 중일 때 다른 요소를 고르거나 온톨로지를 바꿔도 늦게 도착한 성공
   // 응답이 그 뒤의 선택·초점을 덮어, 사용자가 이미 간 자리로 화면을 되돌려 놨다. 지금의 규칙은
@@ -477,11 +478,23 @@ export default function OntologyPage() {
   // setState+effect 대신 파생 계산으로 처리한다: 객체를 먼저 찾고 그 id를 파생시키면, 목록에 없는
   // selectedOntologyId(삭제됨/미선택)는 find가 자연히 undefined를 반환해 폴백(첫 활성/첫 항목)으로
   // 넘어간다 — 존재 여부를 별도로 추적할 필요가 없다.
+  //
+  // 직접 고르지 않아 폴백으로 보여 주는 온톨로지는 한 번 정해지면 ref 에 고정한다(WD-1605). 60초 폴링
+  // 응답 앞쪽에 다른 세션이 만든 활성 온톨로지가 끼어들어도 "첫 활성"을 매번 다시 계산하면 보던
+  // 온톨로지가 저절로 바뀌고 타입 선택이 풀린다. 고정한 id 가 목록에서 사라지면 다시 폴백한다.
+  const fallbackOntologyIdRef = useRef<number | null>(null);
+  // 직접 고른 온톨로지 — 아래 폴백 고정을 비울지도 이 값으로 정한다(같은 탐색을 두 번 하지 않게)
+  const pickedOntology = ontologies?.find((o) => o.id === selectedOntologyId);
   const selectedOntology =
-    ontologies?.find((o) => o.id === selectedOntologyId) ??
+    pickedOntology ??
+    ontologies?.find((o) => o.id === fallbackOntologyIdRef.current) ??
     ontologies?.find((o) => o.status === 'active') ??
     ontologies?.[0] ??
     null;
+  // 직접 고른 id 로 찾지 못한 경우(미선택·삭제)에만 폴백 결과를 기록한다 — 렌더 중 ref 갱신은
+  // 같은 입력에 같은 값이라 멱등이며, 기존 prevOntologyIdRef 블록과 같은 방식이다.
+  // 직접 고른 id 로 찾았으면 고정을 비운다 — 그 온톨로지가 나중에 삭제되면 옛 폴백이 아니라 첫 활성으로 간다.
+  fallbackOntologyIdRef.current = pickedOntology ? null : (selectedOntology?.id ?? null);
   const effectiveOntologyId = selectedOntology?.id ?? null;
 
   // 인스턴스 그래프(Neo4j 적재분) — 선택된 온톨로지로 **서버가** 좁혀 내려준다. 그래서 이 훅 호출은
@@ -505,6 +518,10 @@ export default function OntologyPage() {
   // 편집 가능 여부 — 편집 버튼과 빈 상태 CTA가 동일 조건을 각각 조합하던 것을 하나로 합쳤다.
   // archived는 서버가 409로 거부하므로 애초에 진입점을 보여주지 않는다. 모드 토글도 같은 조건을 재사용한다.
   const canEdit = canWriteOntology && selectedOntology?.status !== 'archived';
+  // 보관(archived) 전이로 편집기가 닫히면 토글도 꺼서, 폴링 정지 조건(스키마 탭 + 수정 모드)을 편집기 표시와 맞춘다.
+  // 안 그러면 편집기는 닫혔는데 토글이 켜진 채라 폴링이 영영 멈춘다(WD-1605). 권한 조회가 잠깐 비어 canEdit 이
+  // 한 번 거짓이 되는 경우엔 끄지 않는다 — 수정 모드와 저장 안 한 초안이 날아가면 안 되므로 archived 일 때만 끈다.
+  if (modelEditMode && selectedOntology?.status === 'archived') setModelEditMode(false);
 
   // 요소 단위 편집 뮤테이션(Task 1) — 이 훅은 OntologyPage에서 "단 한 번만" 호출하고 반환 객체
   // 전체를 인스펙터(Task 4/5)에 prop으로 내려준다. 인스펙터가 이 훅을 다시 호출하면 saveState가
