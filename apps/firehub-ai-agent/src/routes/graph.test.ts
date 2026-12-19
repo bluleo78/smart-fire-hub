@@ -8,13 +8,15 @@ import type { FireHubApiClient } from '../mcp/api-client.js';
 // merge-entities/add-entity/add-relation 핸들러가 entityType→typeId 변환용 온톨로지를 fetch한다 —
 // 실제 HTTP 호출 없이 고정 온톨로지로 대체. datasetId 는 이제 필수 필드라(#678) "기본 온톨로지" 폴백은 없다.
 // vi.mock 팩토리는 호이스팅되므로, 팩토리 안에서 참조하는 값도 vi.hoisted로 함께 끌어올려야 한다.
-const { mergeEntitiesMock, setEntityPropertyMock, addEntityMock, addRelationMock, boundOntology } = vi.hoisted(() => ({
+const { mergeEntitiesMock, setEntityPropertyMock, addEntityMock, addRelationMock, deleteTypeNodesMock, renameTypeNodesMock, boundOntology } = vi.hoisted(() => ({
   mergeEntitiesMock: vi.fn(), setEntityPropertyMock: vi.fn(), addEntityMock: vi.fn(),
+  deleteTypeNodesMock: vi.fn(), renameTypeNodesMock: vi.fn(),
   addRelationMock: vi.fn().mockResolvedValue(undefined),
   boundOntology: { domain: 'bound', schemaVersion: 2, entities: [], relations: [] },
 }));
 vi.mock('../graphrag/synonym-merge.js', () => ({ mergeEntities: mergeEntitiesMock }));
 vi.mock('../graphrag/property-mutation.js', () => ({ setEntityProperty: setEntityPropertyMock }));
+vi.mock('../graphrag/entity-type-nodes.js', () => ({ deleteEntityTypeNodes: deleteTypeNodesMock, renameEntityTypeNodes: renameTypeNodesMock }));
 vi.mock('../graphrag/entity-add.js', () => ({ addEntity: addEntityMock }));
 vi.mock('../graphrag/relation-add.js', () => ({ addRelation: addRelationMock }));
 vi.mock('../graphrag/neo4j-client.js', () => ({ readWholeGraph: vi.fn() }));
@@ -23,6 +25,8 @@ vi.mock('../graphrag/ontology-source.js', async (importOriginal) => ({
   OntologyNotBoundError: (await importOriginal<typeof import('../graphrag/ontology-source.js')>()).OntologyNotBoundError,
   // 쓰기 라우트용 해소 — 테넌트 경계만, 그래프 읽기 판정 없음(WD-28).
   resolveDatasetOntology: vi.fn().mockResolvedValue({ ontology: boundOntology, ontologyId: 42 }),
+  // 타입 노드 삭제·이름 바꾸기 라우트(WD-1646)는 ontologyId 직접 해소 — 읽기 판정 없음.
+  resolveOntologyById: vi.fn().mockResolvedValue({ ontology: boundOntology, ontologyId: 42 }),
   // GET /graph 는 읽기 지점 전용 해소(=RLS 경계 + 읽기 판정)를 거친다 — 읽기 전용이라고 예외를 두지 않는다.
   resolveReadableOntologyById: vi.fn().mockResolvedValue({ ontology: boundOntology, ontologyId: 42, readable: 42 }),
 }));
@@ -30,7 +34,7 @@ vi.mock('../graphrag/ontology-source.js', async (importOriginal) => ({
 process.env.INTERNAL_SERVICE_TOKEN = 'test-internal-token';
 
 import { readWholeGraph } from '../graphrag/neo4j-client.js';
-import { OntologyNotBoundError, resolveDatasetOntology, resolveReadableOntologyById } from '../graphrag/ontology-source.js';
+import { OntologyNotBoundError, resolveDatasetOntology, resolveOntologyById, resolveReadableOntologyById } from '../graphrag/ontology-source.js';
 import { OntologyConformanceError } from '../graphrag/graph-mutation-guard.js';
 import graphRouter from './graph.js';
 
@@ -293,6 +297,68 @@ describe('POST /agent/graph/set-property', () => {
     expect(res.status).toBe(400);
     expect(res.body.error).toBe('missing delegation headers');
     expect(setEntityPropertyMock).not.toHaveBeenCalled();
+  });
+});
+
+// WD-1646: 타입 노드 삭제·이름 바꾸기 라우트.
+describe('POST /agent/graph/delete-type-nodes · rename-type-nodes', () => {
+  beforeEach(() => { vi.clearAllMocks(); deleteTypeNodesMock.mockResolvedValue(3); renameTypeNodesMock.mockResolvedValue(2); });
+
+  it('삭제: 해소한 ontologyId 로 호출하고 deletedCount 를 200 으로 돌려준다', async () => {
+    const res = await request(app).post('/agent/graph/delete-type-nodes').set(authHeader).send({ ontologyId: 5, entityTypeId: 1 });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ deletedCount: 3 });
+    expect(resolveOntologyById).toHaveBeenCalledWith(expect.anything(), 5);
+    expect(deleteTypeNodesMock).toHaveBeenCalledWith(42, 1);
+  });
+
+  it('이름 바꾸기: updatedCount 를 200 으로 돌려주고 newType 을 전달한다', async () => {
+    const res = await request(app).post('/agent/graph/rename-type-nodes').set(authHeader).send({ ontologyId: 5, entityTypeId: 12, newType: 'Renamed' });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ updatedCount: 2 });
+    expect(renameTypeNodesMock).toHaveBeenCalledWith(42, 12, 'Renamed');
+  });
+
+  it.each([
+    ['/agent/graph/delete-type-nodes', { ontologyId: 5 }],
+    ['/agent/graph/delete-type-nodes', { ontologyId: 0, entityTypeId: 1 }],
+    ['/agent/graph/rename-type-nodes', { ontologyId: 5, entityTypeId: 1 }],
+    ['/agent/graph/rename-type-nodes', { ontologyId: 5, entityTypeId: 1, newType: '' }],
+  ])('%s 필드 누락·오류는 400 이고 호출하지 않는다', async (path, body) => {
+    const res = await request(app).post(path).set(authHeader).send(body);
+    expect(res.status).toBe(400);
+    expect(resolveOntologyById).not.toHaveBeenCalled();
+    expect(deleteTypeNodesMock).not.toHaveBeenCalled();
+    expect(renameTypeNodesMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['/agent/graph/delete-type-nodes', { ontologyId: 5, entityTypeId: 1 }],
+    ['/agent/graph/rename-type-nodes', { ontologyId: 5, entityTypeId: 1, newType: 'X' }],
+  ])('%s 대행 헤더가 없으면 400 이고 호출하지 않는다', async (path, body) => {
+    const res = await request(app).post(path).set('Authorization', 'Internal test-internal-token').send(body);
+    expect(res.status).toBe(400);
+    expect(deleteTypeNodesMock).not.toHaveBeenCalled();
+    expect(renameTypeNodesMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['/agent/graph/delete-type-nodes', { ontologyId: 5, entityTypeId: 1 }],
+    ['/agent/graph/rename-type-nodes', { ontologyId: 5, entityTypeId: 1, newType: 'X' }],
+  ])('%s 해소 실패 시 write 하지 않고, write 실패는 502 이며, 읽기 판정은 하지 않는다', async (path, body) => {
+    vi.mocked(resolveOntologyById).mockRejectedValueOnce(new Error('forbidden'));
+    const failed = await request(app).post(path).set(authHeader).send(body);
+    // 해소 실패도 respondMutationError 의 일반 오류 경로라 502 다.
+    expect(failed.status).toBe(502);
+    expect(deleteTypeNodesMock).not.toHaveBeenCalled();
+    expect(renameTypeNodesMock).not.toHaveBeenCalled();
+
+    // 이 라우트가 부르는 mock 에만 건다 — 둘 다 걸면 안 불린 쪽 거절이 다음 테스트로 남는다.
+    const writeMock = path.endsWith('delete-type-nodes') ? deleteTypeNodesMock : renameTypeNodesMock;
+    writeMock.mockRejectedValueOnce(new Error('neo4j down'));
+    const down = await request(app).post(path).set(authHeader).send(body);
+    expect(down.status).toBe(502);
+    expect(resolveReadableOntologyById).not.toHaveBeenCalled();
   });
 });
 

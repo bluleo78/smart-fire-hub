@@ -257,4 +257,60 @@ class GraphMutationClientTest {
             .withRequestBody(matchingJsonPath("$.datasetId", equalTo("900")))
             .withRequestBody(matchingJsonPath("$.entityKey", equalTo("3:창고 화재"))));
   }
+
+  @Test
+  @DisplayName("delete-type-nodes 는 ontologyId·entityTypeId 를 보내고 deletedCount 를 돌려준다 (WD-1646)")
+  void deleteEntityTypeNodes_sendsBodyAndParsesCount() {
+    wireMock.stubFor(
+        post(urlEqualTo("/agent/graph/delete-type-nodes"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody("{\"deletedCount\":5}")));
+
+    int count = client().deleteEntityTypeNodes(11L, 22L);
+
+    org.assertj.core.api.Assertions.assertThat(count).isEqualTo(5);
+    wireMock.verify(
+        postRequestedFor(urlEqualTo("/agent/graph/delete-type-nodes"))
+            .withRequestBody(equalToJson("{\"ontologyId\":11,\"entityTypeId\":22}")));
+  }
+
+  @Test
+  @DisplayName("rename-type-nodes 는 newType 까지 보내고 updatedCount 를 돌려준다 (WD-1646)")
+  void renameEntityTypeNodes_sendsBodyAndParsesCount() {
+    wireMock.stubFor(
+        post(urlEqualTo("/agent/graph/rename-type-nodes"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody("{\"updatedCount\":2}")));
+
+    int count = client().renameEntityTypeNodes(11L, 22L, "Detector");
+
+    org.assertj.core.api.Assertions.assertThat(count).isEqualTo(2);
+    wireMock.verify(
+        postRequestedFor(urlEqualTo("/agent/graph/rename-type-nodes"))
+            .withRequestBody(
+                equalToJson("{\"ontologyId\":11,\"entityTypeId\":22,\"newType\":\"Detector\"}")));
+  }
+
+  @Test
+  @DisplayName(
+      "타입 노드 삭제·이름 변경의 5xx 는 ExternalServiceException, 409 는 사유가 담긴 IllegalStateException (WD-1646)")
+  void typeNodes_errorMapping() {
+    wireMock.stubFor(
+        post(urlEqualTo("/agent/graph/delete-type-nodes")).willReturn(aResponse().withStatus(502)));
+    wireMock.stubFor(
+        post(urlEqualTo("/agent/graph/rename-type-nodes"))
+            .willReturn(aResponse().withStatus(409).withBody("{\"message\":\"사유입니다\"}")));
+
+    assertThatThrownBy(() -> client().deleteEntityTypeNodes(1L, 2L))
+        .isInstanceOf(ExternalServiceException.class);
+    assertThatThrownBy(() -> client().renameEntityTypeNodes(1L, 2L, "X"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("사유입니다");
+  }
 }

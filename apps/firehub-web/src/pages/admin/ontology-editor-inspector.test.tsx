@@ -12,6 +12,7 @@ vi.mock('@/hooks/useCanvasBackground', () => ({ useCanvasBackground: () => '#fff
 import {
   createEntityTypeMutation,
   createMappingUsage,
+  createOntologyGraph,
   createOntologySchema,
   createPropertyMutation,
   createRelationMutation,
@@ -323,6 +324,28 @@ describe('온톨로지 편집기 — 타입 삭제', () => {
     expect(screen.queryByTestId('outline-relation-4')).not.toBeInTheDocument();
     // 삭제와 무관한 관계(id=2)는 남는다 — 필터가 과도하게 지우지 않았는지
     expect(screen.getByTestId('outline-relation-2')).toBeInTheDocument();
+  });
+
+  it('적재된 노드가 있으면 확인 창이 그 수를 알리고, 그래프를 못 받으면 확인하지 못했다고 알린다(WD-1646)', async () => {
+    // Building(id=2) 노드 2개 + 접두어만 비슷한 '21:' 노드는 세지 않는다
+    const graph = createOntologyGraph({
+      nodes: [
+        { key: '2:a', type: 'Building', name: 'a', sourceChunkCount: 1, schemaVersion: 1, ontologyId: 1 },
+        { key: '2:b', type: 'Building', name: 'b', sourceChunkCount: 1, schemaVersion: 1, ontologyId: 1 },
+        { key: '21:c', type: 'Other', name: 'c', sourceChunkCount: 1, schemaVersion: 1, ontologyId: 1 },
+      ],
+      edges: [],
+    });
+    const { user } = await openEntity(2, [], { graph });
+    await user.click(screen.getByTestId('entity-delete-trigger'));
+    expect(await screen.findByText('적재된 노드 2개도 함께 삭제됩니다')).toBeInTheDocument();
+  });
+
+  it('그래프 조회가 실패하면 확인 창은 「확인하지 못했습니다」 를 보이고 삭제 버튼은 활성이다(WD-1646)', async () => {
+    const { user } = await openEntity(2, [], { graph: { status: 403, body: { message: '읽기 제한' } } });
+    await user.click(screen.getByTestId('entity-delete-trigger'));
+    expect(await screen.findByText('적재된 노드를 확인하지 못했습니다')).toBeInTheDocument();
+    expect(screen.getByTestId('entity-delete-confirm')).toBeEnabled();
   });
 
   it('active 온톨로지의 마지막 엔티티 타입은 삭제 트리거가 비활성화되고 이유가 화면에 보인다', async () => {

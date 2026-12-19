@@ -86,6 +86,9 @@ export function useOntologyElementMutations(ontologyId: number) {
   // ontologyId가 바뀔 때만 새로 만든다.
   const queryKey = useMemo(() => ['ontology', ontologyId] as const, [ontologyId]);
 
+  // 인스턴스 그래프 캐시 키(useOntologyGraph 와 같은 키) — 타입 삭제·이름 바꾸기가 Neo4j 노드에 영향을 주므로 무효화 대상이다.
+  const graphQueryKey = useMemo(() => ['ontology', 'graph', ontologyId] as const, [ontologyId]);
+
   const pendingRef = useRef(0);
   // 겹친 요청 중 하나라도 실패하면 끝까지 'error'를 유지해야 한다 — 그 뒤에 다른 요청이
   // 성공해서 pending이 0으로 떨어졌다고 곧장 'saved'로 덮으면 실패가 조용히 사라진다.
@@ -225,7 +228,13 @@ export function useOntologyElementMutations(ontologyId: number) {
     (etId: number, req: UpdateEntityTypeRequest) =>
       runMutation(
         () => ontologyElementApi.updateEntityType(ontologyId, etId, req),
-        (data) =>
+        (data) => {
+          // WD-1646: 서버가 이름 바뀜에 맞춰 적재 노드의 type 도 고쳤으므로 인스턴스 그래프 캐시를 낡았다고 표시한다.
+          // 요청에 type 이 실렸는지로 판정한다 — 캐시의 옛 이름과 비교하면 캐시가 비었거나 이미 갱신된 경우를 놓친다.
+          // 설명만 바꾼 저장(type 없음)은 노드가 안 바뀌므로 건드리지 않는다.
+          if (req.type != null) {
+            queryClient.invalidateQueries({ queryKey: graphQueryKey });
+          }
           commitMutation(queryClient, queryKey, data.schemaVersion, (schema) => {
             // relations[].subject/object는 타입 "이름"을 사람이 읽는 표시용으로 들고 있다.
             // (S3 Task 1 갱신) SchemaGraph의 cytoscape 노드/엣지 id는 더 이상 이 이름이 아니라
@@ -249,24 +258,29 @@ export function useOntologyElementMutations(ontologyId: number) {
                   }))
                 : schema.relations,
             };
-          }),
+          });
+        },
       ),
-    [ontologyId, queryClient, queryKey, runMutation],
+    [ontologyId, queryClient, queryKey, graphQueryKey, runMutation],
   );
 
   const deleteEntityType = useCallback(
     (etId: number) =>
       runMutation(
         () => ontologyElementApi.deleteEntityType(ontologyId, etId),
-        (data) =>
+        (data) => {
+          // WD-1646: 서버가 이 타입의 적재 노드도 지웠다 — 캐시된 인스턴스 그래프에 유령 노드가 남지 않게 무효화한다.
+          // commitMutation 은 스키마 캐시가 비어 있으면 일찍 끝나므로 그 앞에서 무조건 건다.
+          queryClient.invalidateQueries({ queryKey: graphQueryKey });
           commitMutation(queryClient, queryKey, data.schemaVersion, (schema) => ({
             ...schema,
             entities: schema.entities.filter((e) => e.id !== etId),
             // FK CASCADE로 함께 사라진 관계들 — 서버가 삭제 직전에 조회해 담아 준다.
             relations: schema.relations.filter((r) => !data.deletedRelationIds.includes(r.id as number)),
-          })),
+          }));
+        },
       ),
-    [ontologyId, queryClient, queryKey, runMutation],
+    [ontologyId, queryClient, queryKey, graphQueryKey, runMutation],
   );
 
   const addProperty = useCallback(

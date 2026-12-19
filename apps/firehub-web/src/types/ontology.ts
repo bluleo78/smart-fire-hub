@@ -63,7 +63,7 @@ export interface ElementMutationBase { schemaVersion: number }
 export interface EntityTypeMutation extends ElementMutationBase { entityType: EntityTypeDef }
 // deletedRelationIds: FK CASCADE로 함께 사라진 관계들. DB cascade는 조용하므로 서버가 삭제 직전에
 // 조회해 담아 준다 — 클라이언트가 낙관적 갱신에서 무엇을 지워야 할지 알 수 있게.
-export interface EntityTypeDeletion extends ElementMutationBase { deletedRelationIds: number[] }
+export interface EntityTypeDeletion extends ElementMutationBase { deletedRelationIds: number[]; deletedNodeCount?: number }
 export interface PropertyMutation extends ElementMutationBase { property: Property }
 export interface RelationMutation extends ElementMutationBase { relation: Triple }
 export type VersionOnly = ElementMutationBase;

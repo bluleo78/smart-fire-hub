@@ -1,5 +1,6 @@
 package com.smartfirehub.ontology.element;
 
+import com.smartfirehub.graphreview.service.GraphMutationClient;
 import com.smartfirehub.ontology.dto.CreateOntologyRequest;
 import com.smartfirehub.ontology.dto.OntologyResponse;
 import com.smartfirehub.ontology.repository.OntologyRepository;
@@ -11,6 +12,7 @@ import org.jooq.DSLContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.support.TransactionTemplate;
 
 // 요소 편집 테스트 공통 픽스처. 시드 온톨로지(id=1)를 건드리면 다른 테스트가 함께 흔들리므로
@@ -22,6 +24,10 @@ abstract class OntologyElementTestSupport extends IntegrationTestBase {
   @Autowired protected OntologyRepository ontologyRepository;
   @Autowired protected OntologyService ontologyService;
   @Autowired protected DSLContext dsl;
+
+  // WD-1646: 타입 삭제·이름 바꾸기가 ai-agent(Neo4j)를 부른다. 테스트는 실제 원격 대신 대역을 쓴다
+  // (기본 반환 0 = 적재 노드 없음). 개별 테스트가 필요하면 when(...) 으로 덮는다.
+  @MockitoBean protected GraphMutationClient graphMutationClient;
 
   // V102 이후 ontology 는 RLS 대상이다 — 픽스처 정리(deleteRow)가 GUC 를 받으려면 트랜잭션이 필요하다.
   // 하위 테스트들도 자기 온톨로지를 지울 때 이 템플릿을 그대로 쓴다.

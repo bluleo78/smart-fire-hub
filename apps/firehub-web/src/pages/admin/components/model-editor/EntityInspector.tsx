@@ -11,6 +11,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { type OntologyElementMutations, useOntologyMappingUsage } from '@/hooks/queries/useOntologyElement';
 import { type ReportDirty,useDirtyAggregator } from '@/hooks/useUnsavedChangesGuard';
 import { mappingUsageFor } from '@/lib/ontology-mapping-usage';
+import { countTypeNodes } from '@/lib/ontology-type-nodes';
 import {
   affectedRelationsFor,
   DATA_TYPES,
@@ -20,7 +21,7 @@ import {
   validateEntityTypeName,
   validatePropertyName,
 } from '@/lib/ontology-validation';
-import type { ElementMappingUsage, EntityTypeDef, OntologySchema, OntologyStatus, Property } from '@/types/ontology';
+import type { ElementMappingUsage, EntityTypeDef, GraphData, OntologySchema, OntologyStatus, Property } from '@/types/ontology';
 
 import DeleteTypeConfirm from './DeleteTypeConfirm';
 import MappingUsageWarning from './MappingUsageWarning';
@@ -39,6 +40,8 @@ interface Props {
   // 서버가 이 타입의 관계(FK CASCADE)도 함께 지우므로 삭제 결과의 지운 관계 id 를 함께 넘긴다 — 부모가
   // 기다리는 사이 그 관계를 골랐으면 같이 풀어야 한다(WD-1376 리뷰 후속 ②).
   onDeleted?: (removedRelationIds?: number[]) => void;
+  // WD-1646: 삭제 확인 창이 「함께 삭제될 적재 노드」를 알리는 데 쓰는 인스턴스 그래프. 못 받았으면(불러오는 중·오류·읽기 제한) undefined.
+  graph?: GraphData;
   // 생성 성공 시 호출 — 부모가 새로 만들어진 타입을 선택 상태로 전환한다(RelationInspector와 대칭).
   // 제출 직전 onSubmitStart 가 반환한 "그 제출 전용" 토큰을 함께 넘긴다 — 응답에 실려 오면 부모가
   // 현재 카운터와 비교해 같은 맥락의 응답인지 판정한다(맥락이 바뀌면 무시 — WD-1420).
@@ -384,6 +387,7 @@ export default function EntityInspector({
   entity,
   mutations,
   onDeleted,
+  graph,
   onCreated,
   onSubmitStart,
   onCancel,
@@ -412,6 +416,7 @@ export default function EntityInspector({
       entity={entity}
       mutations={mutations}
       onDeleted={onDeleted}
+      graph={graph}
       restoreFocusRef={restoreFocusRef}
       status={status}
       onDirtyChange={onDirtyChange}
@@ -427,6 +432,7 @@ function EditEntityForm({
   entity,
   mutations,
   onDeleted,
+  graph,
   restoreFocusRef,
   status,
   onDirtyChange,
@@ -435,6 +441,8 @@ function EditEntityForm({
   entity: EntityTypeDef & { id: number };
   mutations: OntologyElementMutations;
   onDeleted?: (removedRelationIds?: number[]) => void;
+  // WD-1646: 삭제 확인 창이 「함께 삭제될 적재 노드」를 알리는 데 쓰는 인스턴스 그래프. 못 받았으면(불러오는 중·오류·읽기 제한) undefined.
+  graph?: GraphData;
   restoreFocusRef?: React.RefObject<HTMLElement | null>;
   status?: OntologyStatus;
   onDirtyChange?: ReportDirty;
@@ -709,6 +717,7 @@ function EditEntityForm({
         entity={entity}
         affectedRelations={affectedRelations}
         mappingUsage={mappingUsageFor(mappingUsage, 'entityType', entity.id)}
+        loadedNodeCount={countTypeNodes(graph, entity.id)}
         restoreFocusRef={restoreFocusRef}
         onConfirm={() => {
           void mutations.deleteEntityType(entity.id).then((result) => {

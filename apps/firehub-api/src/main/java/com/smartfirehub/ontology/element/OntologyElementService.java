@@ -1,6 +1,7 @@
 package com.smartfirehub.ontology.element;
 
 import com.smartfirehub.audit.service.AuditLogService;
+import com.smartfirehub.graphreview.service.GraphMutationClient;
 import com.smartfirehub.mapping.service.MappingReferenceService;
 import com.smartfirehub.ontology.OntologyRules;
 import com.smartfirehub.ontology.dto.OntologyResponse;
@@ -22,9 +23,13 @@ import com.smartfirehub.ontology.repository.OntologyRepository;
 import com.smartfirehub.user.repository.UserRepository;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 // 지식 모델의 요소(타입·속성·관계) 단위 편집. 전체 스키마를 왕복시키던 원샷 PUT(OntologyService의
 // updateOntology — S2 Task 7에서 삭제됨)과 달리 한 요소만 바꾸므로 낙관적 잠금(baseVersion/409)이
@@ -35,6 +40,8 @@ import org.springframework.transaction.annotation.Transactional;
 @RequiredArgsConstructor
 public class OntologyElementService {
 
+  private static final Logger log = LoggerFactory.getLogger(OntologyElementService.class);
+
   private final OntologyElementRepository elementRepository;
   private final OntologyRepository ontologyRepository;
   private final AuditLogService auditLogService;
@@ -42,6 +49,9 @@ public class OntologyElementService {
   // WD-129: 데이터셋 매핑은 요소를 이름으로 참조한다 — 이름 변경은 매핑에 연쇄 반영하고, 매핑이 쓰는 요소의 삭제는 막는다.
   // 같은 트랜잭션에 합류하므로 지식 모델 변경과 매핑 갱신이 함께 커밋/롤백된다.
   private final MappingReferenceService mappingReferences;
+
+  // WD-1646: 타입 삭제·이름 바꾸기를 Neo4j 노드에 반영하는 ai-agent 위임 클라이언트.
+  private final GraphMutationClient graphMutationClient;
 
   // 검증 규칙·상수·문구는 OntologyRules가 단일 소유한다 — 여기에 다시 선언하지 않는다.
   // 프론트 e2e가 문구로 단언하므로, 두 서비스가 같은 문구를 쓴다는 보장이 주석 규약이 아니라
@@ -150,12 +160,21 @@ public class OntologyElementService {
           req.resolution(), req.type() == null ? currentName : req.type());
     }
 
+    boolean renamed = req.type() != null && !req.type().equals(currentName);
     elementRepository.updateEntityType(entityTypeId, req);
     // WD-129: 이름이 실제로 바뀐 경우에만 매핑(draft·active)의 entityType 을 새 이름으로 맞춘다.
-    if (req.type() != null && !req.type().equals(currentName)) {
+    if (renamed) {
       mappingReferences.renameEntityType(ontologyId, currentName, req.type());
     }
     int version = bumpVersion(ontologyId);
+    // WD-1646: 이름이 실제로 바뀔 때만 그래프 노드 type 을 맞춘다(설명만 수정·같은 이름 재전송은 호출 없음).
+    // PG 쓰기를 모두 마친 뒤(커밋 직전)에 불러, 원격 변경 뒤에 PG 가 실패해 둘이 어긋나는 구간을 커밋 하나로 줄인다.
+    // 실패하면 예외가 전파돼 트랜잭션이 롤백되므로 PG 이름도 그대로다. 원격이 적용된 뒤 응답만 늦어 실패했거나 커밋이
+    // 실패한 경우를 위해, 호출 전에 롤백 보상(노드 type 을 옛 이름으로 되돌리기)을 걸어 둔다.
+    if (renamed) {
+      revertGraphRenameOnRollback(ontologyId, entityTypeId, currentName);
+      graphMutationClient.renameEntityTypeNodes(ontologyId, entityTypeId, req.type());
+    }
     audit(
         "ONTOLOGY_TYPE_UPDATE",
         ontologyId,
@@ -181,11 +200,46 @@ public class OntologyElementService {
     List<Long> deletedRelationIds = elementRepository.findRelationIdsTouching(entityTypeId);
     elementRepository.deleteEntityType(entityTypeId);
     int version = bumpVersion(ontologyId);
+    // WD-1646: 모든 검사와 PG 쓰기가 끝난 뒤(커밋 직전) 그래프 노드를 지운다 — 되돌릴 수 없는 원격 삭제 뒤에 PG 가 실패해
+    // 타입만 남는 구간을 커밋 하나로 줄인다. 실패하면 예외가 전파돼 트랜잭션이 롤백되고 타입이 그대로 남는다.
+    int deletedNodeCount = graphMutationClient.deleteEntityTypeNodes(ontologyId, entityTypeId);
     audit(
         "ONTOLOGY_TYPE_DELETE",
         ontologyId,
-        "엔티티 타입 삭제 — " + name + " (참조 관계 " + deletedRelationIds.size() + "건 함께 삭제)");
-    return new EntityTypeDeletion(version, deletedRelationIds);
+        "엔티티 타입 삭제 — "
+            + name
+            + " (참조 관계 "
+            + deletedRelationIds.size()
+            + "건 함께 삭제, 그래프 노드 "
+            + deletedNodeCount
+            + "건 함께 삭제)");
+    return new EntityTypeDeletion(version, deletedRelationIds, deletedNodeCount);
+  }
+
+  // WD-1646: 이 트랜잭션이 롤백되면 그래프 노드 type 을 옛 이름으로 되돌린다(이름 바꾸기 보상).
+  // Neo4j 는 PG 트랜잭션에 묶이지 않아, 원격 이름 바꾸기가 적용된 뒤 커밋이 실패하거나 응답만 늦어 예외가 나면 노드만 새 이름으로
+  // 남는다(스키마에 없는 타입 — 이 이슈가 막으려는 상태). 원격이 적용되지 않았어도 옛 이름으로 다시 SET 하는 것은 무해하다.
+  // 보상은 best-effort 다 — 실패해도 이미 롤백된 요청의 원래 오류를 덮지 않게 로그만 남긴다. 같은 스레드의 요청 문맥에서 돌므로
+  // 대행 헤더(DelegationHeaders)를 그대로 쓸 수 있다.
+  private void revertGraphRenameOnRollback(long ontologyId, long entityTypeId, String oldName) {
+    if (!TransactionSynchronizationManager.isSynchronizationActive()) return;
+    TransactionSynchronizationManager.registerSynchronization(
+        new TransactionSynchronization() {
+          @Override
+          public void afterCompletion(int status) {
+            if (status != STATUS_ROLLED_BACK) return;
+            try {
+              graphMutationClient.renameEntityTypeNodes(ontologyId, entityTypeId, oldName);
+            } catch (RuntimeException e) {
+              log.error(
+                  "[WD-1646] 롤백된 이름 바꾸기의 그래프 보상 실패 (ontologyId={}, entityTypeId={}, oldName={})",
+                  ontologyId,
+                  entityTypeId,
+                  oldName,
+                  e);
+            }
+          }
+        });
   }
 
   // 대상 타입이 이 온톨로지에 실제로 있는지 확인하고 현재 이름을 돌려준다.

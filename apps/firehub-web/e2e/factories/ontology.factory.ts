@@ -225,8 +225,8 @@ export function createPropertyMutation(property: Property, schemaVersion = 2): P
   return { schemaVersion, property };
 }
 
-export function createEntityTypeDeletion(deletedRelationIds: number[] = [], schemaVersion = 2): EntityTypeDeletion {
-  return { schemaVersion, deletedRelationIds };
+export function createEntityTypeDeletion(deletedRelationIds: number[] = [], schemaVersion = 2, deletedNodeCount = 0): EntityTypeDeletion {
+  return { schemaVersion, deletedRelationIds, deletedNodeCount };
 }
 
 // RelationInspector(Task 5)의 POST/PATCH /relations 엔드포인트가 돌려주는 형태.
