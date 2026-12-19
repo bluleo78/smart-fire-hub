@@ -185,6 +185,41 @@ describe('0건·로딩 표 (WD-1134)', () => {
   });
 });
 
+describe('종류 필터 0건 (WD-1635)', () => {
+  /** 종류(itemType) 조건이 붙으면 0건, 없으면 동의어 한 건을 돌려주는 목록 — 필터 0건과 전체 0건을 가른다 */
+  const filteredEmptyList = () => listHandler((url) => (url.searchParams.get('itemType') ? [] : [createSynonymReviewItem()]));
+
+  it('종류 탭이 0건이면 「조건에 맞는 검수 대기 항목이 없습니다.」와 「필터 초기화」를 보인다', async () => {
+    renderInbox([filteredEmptyList().handler], { path: `${PATH}?type=entity_extraction` });
+
+    const status = await within(table()).findByRole('status');
+    expect(status).toHaveTextContent('조건에 맞는 검수 대기 항목이 없습니다.');
+    expect(within(table()).queryByText('검수 대기 중인 항목이 없습니다.')).toBeNull();
+    expect(screen.getByRole('button', { name: '필터 초기화' })).toBeInTheDocument();
+  });
+
+  it('「필터 초기화」를 누르면 itemType 없이 다시 조회해 전체 항목이 보이고 초점이 「전체」 탭에 있다', async () => {
+    const list = filteredEmptyList();
+    const view = renderInbox([list.handler], { path: `${PATH}?type=entity_extraction` });
+
+    await view.user.click(await screen.findByRole('button', { name: '필터 초기화' }));
+
+    const allTab = screen.getByRole('tab', { name: '전체' });
+    await waitFor(() => expect(list.calls.at(-1)?.url.searchParams.get('itemType')).toBeNull());
+    expect(await within(table()).findByText(/전기적 요인/)).toBeInTheDocument();
+    expect(allTab).toHaveAttribute('aria-selected', 'true');
+    expect(allTab).toHaveFocus();
+  });
+
+  it('전체 탭 0건은 기존 문구이고 「필터 초기화」가 없다', async () => {
+    renderInbox([simpleList({ items: [] }).handler]);
+
+    expect(await within(table()).findByText('검수 대기 중인 항목이 없습니다.')).toBeInTheDocument();
+    expect(within(table()).queryByText('조건에 맞는 검수 대기 항목이 없습니다.')).toBeNull();
+    expect(screen.queryByRole('button', { name: '필터 초기화' })).toBeNull();
+  });
+});
+
 describe('목록 렌더·신호 레이블', () => {
   it('동의어·속성 항목이 이름·신호 점수와 함께 렌더링된다', async () => {
     renderInbox([simpleList({ items: [createSynonymReviewItem(), createPropertyReviewItem()] }).handler]);

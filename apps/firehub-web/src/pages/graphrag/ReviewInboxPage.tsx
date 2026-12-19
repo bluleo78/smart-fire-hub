@@ -1,5 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query';
 import axios from 'axios';
+import { FilterX } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -17,7 +18,7 @@ import { LoadMoreFailure } from '@/components/ui/load-more-failure';
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from '@/components/ui/table';
-import { TableEmptyRow, TableErrorRow } from '@/components/ui/table-empty';
+import { ResetButton, TableEmptyRow, TableErrorRow } from '@/components/ui/table-empty';
 import { TableSkeletonRows } from '@/components/ui/table-skeleton';
 import { Tabs, TabsControlsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useMyPermissions } from '@/hooks/queries/useMyPermissions';
@@ -229,6 +230,17 @@ export default function ReviewInboxPage() {
   // 확정 시 대상 행(=트리거 버튼)이 목록에서 사라지므로 포커스가 돌아갈 곳이 없다.
   // 표를 대체 복귀 지점으로 넘겨 키보드 사용자가 페이지 맨 위로 튕기지 않게 한다 (#337).
   const tableRef = useRef<HTMLTableElement>(null);
+  // 「필터 초기화」 뒤 빈 행(버튼)이 사라져 초점이 body 로 떨어지지 않게 「전체」 탭으로 옮긴다(WD-1635, WD-985)
+  const allTabRef = useRef<HTMLButtonElement>(null);
+  // 0건 빈 행 — 종류 필터가 걸린 0건은 전체 0건과 갈라 「조건에 맞는 …」과 필터 초기화를 둔다.
+  // 같은 문구면 다른 종류에는 항목이 있는데 없다고 오해한다(WD-1635, 데이터셋 목록 WD-879 규칙)
+  const emptyRowProps = filter
+    ? {
+        message: '조건에 맞는 검수 대기 항목이 없습니다.',
+        icon: FilterX,
+        emptyAction: <ResetButton label="필터 초기화" onReset={() => setFilter(undefined)} focusRef={allTabRef} />,
+      }
+    : { message: '검수 대기 중인 항목이 없습니다.' };
 
   /**
    * 확정 후 목록이 갱신되어 대상 행이 사라지면, 그 행의 트리거 버튼을 잡고 있던 포커스가
@@ -321,7 +333,7 @@ export default function ReviewInboxPage() {
       {/* 필터형 탭 — 표를 TabsControlsContent 로 감싸 선택 탭이 실제 패널을 가리킨다(WD-514, ui/tabs.tsx). gap-4 는 이전 space-y-4 유지 */}
       <Tabs className="gap-4" value={filterTab} onValueChange={(v) => setFilter(v === 'all' ? undefined : (v as ReviewItemType))}>
         <TabsList>
-          <TabsTrigger value="all">전체</TabsTrigger>
+          <TabsTrigger ref={allTabRef} value="all">전체</TabsTrigger>
           <TabsTrigger value="synonym_merge">동의어</TabsTrigger>
           <TabsTrigger value="property_normalization">속성</TabsTrigger>
           <TabsTrigger value="entity_extraction">엔티티</TabsTrigger>
@@ -368,7 +380,7 @@ export default function ReviewInboxPage() {
             )}
             {!isLoading && !waiting && !offline && !isError && (pending?.length ?? 0) === 0 && (
               // 0건 안내는 공용 TableEmptyRow 만 쓴다 — role="status" 낭독과 오프라인 안내와의 모양 통일(WD-1134)
-              <TableEmptyRow colSpan={colCount} message="검수 대기 중인 항목이 없습니다." />
+              <TableEmptyRow colSpan={colCount} {...emptyRowProps} />
             )}
             {pending?.map((row) => (
               <ReviewRow
