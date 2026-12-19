@@ -123,6 +123,48 @@ describe('프로필 저장', () => {
     expect(await findToast('프로필이 업데이트되었습니다.')).toBeInTheDocument();
   });
 
+  it('이메일을 비워 저장하면 email 빈 문자열을 보내고 삭제를 안내한다 (WD-1665)', async () => {
+    const save = captureRequests('put', '/users/me');
+    const view = await renderProfile([save.handler]);
+    await fill(view.user, document.getElementById('profile-email') as HTMLElement, '');
+    await view.user.click(saveButton());
+    await waitFor(() => expect(save.calls).toHaveLength(1));
+    expect((save.calls[0].body as { email?: string }).email).toBe('');
+    expect(await findToast('프로필이 업데이트되었습니다. 이메일을 삭제했습니다.')).toBeInTheDocument();
+  });
+
+  it('이메일이 없던 사용자는 칸을 비워 저장해도 삭제 안내가 없다 (WD-1665)', async () => {
+    const save = captureRequests('put', '/users/me');
+    const view = await renderProfile([save.handler], { ...ME, email: null });
+    await fill(view.user, document.getElementById('profile-email') as HTMLElement, '');
+    await view.user.click(saveButton());
+    await waitFor(() => expect(save.calls).toHaveLength(1));
+    expect(await findToast('프로필이 업데이트되었습니다.')).toBeInTheDocument();
+    expect(screen.queryByText(/이메일을 삭제했습니다/)).not.toBeInTheDocument();
+  });
+
+  it('이메일이 없던 사용자가 이름만 바꾸면 로그인 계정을 이메일로 보내지 않는다 (WD-1665)', async () => {
+    const save = captureRequests('put', '/users/me');
+    const view = await renderProfile([save.handler], { ...ME, email: null });
+    // 칸은 로그인 계정으로 채워져 있다 — 그대로 두고 이름만 바꾼다
+    await fill(view.user, document.getElementById('profile-name') as HTMLElement, '이름만 변경');
+    await view.user.click(saveButton());
+    await waitFor(() => expect(save.calls).toHaveLength(1));
+    expect(save.calls[0].body).toEqual({ name: '이름만 변경' });
+    expect(save.calls[0].body).not.toHaveProperty('email');
+  });
+
+  it('이메일을 그대로 두고 저장하면 그 값을 보낸다 (WD-1665)', async () => {
+    const save = captureRequests('put', '/users/me');
+    const view = await renderProfile([save.handler]);
+    await fill(view.user, document.getElementById('profile-name') as HTMLElement, '이름만 변경');
+    await view.user.click(saveButton());
+    await waitFor(() => expect(save.calls).toHaveLength(1));
+    expect(save.calls[0].body).toMatchObject({ name: '이름만 변경', email: 'test@example.com' });
+    expect(await findToast('프로필이 업데이트되었습니다.')).toBeInTheDocument();
+    expect(screen.queryByText(/이메일을 삭제했습니다/)).not.toBeInTheDocument();
+  });
+
   it('프로필 저장 실패(500) → 서버 문구가 폼에 표시된다', async () => {
     const view = await renderProfile([http.put(`${API}/users/me`, () => HttpResponse.json({ message: '서버 오류가 발생했습니다.' }, { status: 500 }))]);
     await fill(view.user, document.getElementById('profile-name') as HTMLElement, '에러 테스트');
@@ -261,8 +303,9 @@ describe('저장 뒤 다시 읽기 실패 (WD-654·WD-665)', () => {
     const view = await renderProfile(fail.handlers);
     await fill(view.user, document.getElementById('profile-email') as HTMLElement, '');
     await view.user.click(saveButton());
-    expect(await findToast('저장은 완료되었습니다. 최신 정보는 새로고침하면 반영됩니다.')).toBeInTheDocument();
-    expect(fail.state.putPayload).not.toHaveProperty('email');
+    expect(await findToast('저장은 완료되었습니다. 이메일을 삭제했습니다. 최신 정보는 새로고침하면 반영됩니다.')).toBeInTheDocument();
+    // 빈 칸은 '' 로 보낸다 — 생략하면 서버가 저장된 이메일을 유지한다(WD-1665)
+    expect(fail.state.putPayload).toMatchObject({ email: '' });
     // 서버는 이메일을 비웠다 — 처음 불러올 때와 같은 규칙으로 로그인 계정이 보인다
     expect(document.getElementById('profile-email')).toHaveValue(ME.username);
   });

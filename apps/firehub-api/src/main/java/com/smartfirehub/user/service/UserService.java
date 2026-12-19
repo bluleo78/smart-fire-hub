@@ -289,19 +289,31 @@ public class UserService {
    * <p>감사에는 바뀐 항목의 <b>이름</b>(name·email)만 싣고 새 이름·이메일 값은 싣지 않는다 — 감사 화면은 audit:read 만 있으면 볼 수 있다.
    * 같은 값으로 다시 저장하면 기록하지 않고, 없는 사용자(404)는 쓰기 전에 끊겨 기록이 남지 않는다. 테넌트를 고르지 않은 토큰이면 감사 행의 tenant_id 가 비어
    * 테넌트 감사 화면에는 보이지 않는다(비밀번호 변경 감사와 같다).
+   *
+   * <p>email 규칙(WD-1665): null(요청에서 생략했거나 JSON null 로 보냄)=저장된 이메일 유지, 빈 문자열=삭제(null 저장), 그 밖=그 값.
+   * 생략을 삭제로 읽으면 이름만 보내는 부분 갱신 클라이언트가 이메일을 조용히 지우기 때문이다.
    */
   @Transactional
   public void updateProfile(Long userId, String name, String email) {
+    // 사용자 행을 먼저 잠근다 — email 생략 시 앞서 읽은 이메일을 다시 쓰므로, 잠그지 않으면 그 사이 커밋된 다른 저장의 이메일 변경을
+    // 옛 값으로 덮어쓸 수 있다. 같은 사용자의 프로필 저장끼리 이 트랜잭션 뒤로 줄 세운다 (WD-1665).
+    userRepository.lockActiveFlag(userId).orElseThrow(UserNotFoundException::new);
     UserResponse before = userRepository.findById(userId).orElseThrow(UserNotFoundException::new);
     // 프로필 이메일은 연락처라 다른 계정과 같아도 막지 않는다 — 이유는 TemporaryAccountCreator (WD-271).
-    if (!userRepository.update(userId, name, email)) {
+    String newEmail;
+    if (email == null) {
+      newEmail = before.email(); // 생략 — 저장된 값 유지
+    } else {
+      newEmail = email.isEmpty() ? null : email; // 빈 문자열 — 명시 삭제
+    }
+    if (!userRepository.update(userId, name, newEmail)) {
       throw new UserNotFoundException();
     }
     List<String> changedFields = new ArrayList<>();
     if (!Objects.equals(before.name(), name)) {
       changedFields.add("name");
     }
-    if (!Objects.equals(before.email(), email)) {
+    if (!Objects.equals(before.email(), newEmail)) {
       changedFields.add("email");
     }
     if (changedFields.isEmpty()) {

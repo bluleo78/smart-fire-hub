@@ -63,8 +63,16 @@ export default function ProfilePage() {
   }, [user, profileForm]);
 
   const onProfileSubmit = async (data: UpdateProfileFormData) => {
-    // 서버에 실제로 보내는 값 — 빈 이메일은 보내지 않는다(서버는 이메일을 비운다). 저장 뒤 폼도 이 값 기준으로 맞춘다.
-    const sent = { name: data.name, email: data.email || undefined };
+    // 서버에 실제로 보내는 값 — 빈 칸은 ''(빈 문자열)로 보낸다. 서버는 email 을 생략하면 저장된 이메일을 유지하고 ''
+    // 일 때만 지우므로, 사용자가 비운 뜻을 전하려면 생략이 아니라 ''를 보내야 한다(WD-1665). 저장 뒤 폼도 이 값 기준으로 맞춘다.
+    // 저장된 이메일이 없어 칸이 로그인 계정으로 채워진 채 그대로면 email 을 보내지 않는다(생략=유지) — 이름만 바꿨는데 로그인 계정이
+    // 이메일로 저장되고 감사에 「이메일 변경」이 남지 않게(WD-1665).
+    const untouchedFallback = !user?.email && data.email === user?.username;
+    const sent = { name: data.name, email: untouchedFallback ? undefined : (data.email ?? '') };
+    // 원래 이메일이 있던 사용자가 비워 저장했을 때만 「삭제했다」고 안내한다 — 원래 없던(칸은 로그인 계정으로 채워짐) 사용자는 지운 것이 없다(WD-1665).
+    const clearedEmail = sent.email === '' && !!user?.email;
+    // 두 토스트(성공·다시 읽기 실패)에 같은 삭제 안내를 붙인다 — 문구가 두 곳에서 갈라지지 않게 한곳에서 만든다
+    const clearedNote = clearedEmail ? ' 이메일을 삭제했습니다.' : '';
     try {
       profileForm.clearErrors();
       await usersApi.updateMe(sent);
@@ -84,14 +92,14 @@ export default function ProfilePage() {
     // 성공이면 토스트(폼은 바뀐 user 로 위 effect 가 맞춘다), 실패면 보낸 값으로 맞추고 새로고침 안내.
     try {
       await refreshUser();
-      toast.success('프로필이 업데이트되었습니다.');
+      toast.success(`프로필이 업데이트되었습니다.${clearedNote}`);
     } catch (error) {
       console.warn('프로필 저장 후 사용자 정보를 다시 불러오지 못했습니다.', error);
       // 인증 상태의 user 도 저장한 값으로 맞춘다(WD-665) — 폼만 바꾸면 헤더·아바타가 새로고침 전까지 예전 이름을 보였다.
-      // 빈 이메일은 보내지 않았고 서버는 이메일을 비웠으므로 null 로 둔다. user 가 바뀌면 위 effect 가 폼도 같은 규칙으로 맞춘다.
-      applySavedProfile({ name: sent.name, email: sent.email ?? null });
-      profileForm.reset(toProfileFormValues(sent.name, sent.email, user?.username));
-      toast.success('저장은 완료되었습니다. 최신 정보는 새로고침하면 반영됩니다.');
+      // 빈 칸은 ''로 보냈고 서버는 이메일을 지웠으므로 null 로 둔다(WD-1665). user 가 바뀌면 위 effect 가 폼도 같은 규칙으로 맞춘다.
+      applySavedProfile({ name: sent.name, email: sent.email || null });
+      profileForm.reset(toProfileFormValues(sent.name, sent.email || null, user?.username));
+      toast.success(`저장은 완료되었습니다.${clearedNote} 최신 정보는 새로고침하면 반영됩니다.`);
     }
   };
 
