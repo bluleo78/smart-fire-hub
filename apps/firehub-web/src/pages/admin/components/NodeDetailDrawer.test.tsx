@@ -35,6 +35,39 @@ describe('NodeDetailDrawer', () => {
   };
   const palette = createTypePalette(['Incident']);
 
+  // (WD-1668) aliases(합쳐진 다른 표기)는 이름 줄 아래에 한 줄로 보인다 — 없거나 빈 배열이면 줄 자체가 없다.
+  describe('다른 표기 (WD-1668)', () => {
+    const renderWith = (aliases?: string[]) =>
+      render(
+        <NodeDetailDrawer
+          node={{ ...baseNode, schemaVersion: null, ontologyId: null, ...(aliases ? { aliases } : {}) }}
+          edges={[]}
+          nodesByKey={new Map()}
+          onClose={() => {}}
+          schemaVersionByOntologyId={new Map()}
+          palette={palette}
+        />,
+      );
+
+    it('aliases 가 하나면 「다른 표기 값」 을 보인다', () => {
+      renderWith(['동시적재a']);
+      expect(screen.getByText('다른 표기 동시적재a')).toBeInTheDocument();
+    });
+
+    it('aliases 가 여럿이면 쉼표로 이어 보인다', () => {
+      renderWith(['a', 'b']);
+      expect(screen.getByText('다른 표기 a, b')).toBeInTheDocument();
+    });
+
+    it('aliases 가 없거나 빈 배열이면 「다른 표기」 줄이 없다', () => {
+      const { unmount } = renderWith();
+      expect(screen.queryByText(/다른 표기/)).toBeNull();
+      unmount();
+      renderWith([]);
+      expect(screen.queryByText(/다른 표기/)).toBeNull();
+    });
+  });
+
   it('노드의 ontologyId로 찾은 현재 버전보다 낮으면 구버전 배지를 표시한다', () => {
     render(
       <NodeDetailDrawer

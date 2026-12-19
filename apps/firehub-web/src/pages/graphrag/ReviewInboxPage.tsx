@@ -326,8 +326,9 @@ export default function ReviewInboxPage() {
   const doApprove = async (id: number, correctedValue?: string) => {
     setProcessingId(id);
     try {
-      await approve.mutateAsync({ id, correctedValue });
-      toast.success('검수를 승인했습니다.');
+      const result = await approve.mutateAsync({ id, correctedValue });
+      // (WD-1668) 이름이 다른 기존 노드에 합쳐졌으면(mergedIntoName) 새 노드가 생기지 않았음을 알려 「적재했는데 안 보임」 혼동을 막는다.
+      toast.success(result?.mergedIntoName ? `기존 노드 '${result.mergedIntoName}'에 합쳤습니다.` : '검수를 승인했습니다.');
       restoreFocusIfRowGone();
     } catch (err) { reportFailure(err, '승인 처리에 실패했습니다.'); }
     finally { setProcessingId(null); }

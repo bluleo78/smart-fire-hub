@@ -37,8 +37,8 @@ describe('mergeEntities', () => {
     // 1번째 run: 노드 조회. A가 3개, B가 1개.
     runMock.mockResolvedValueOnce({
       records: [
-        { get: (k: string) => (k === 'key' ? keyA : [1, 2, 3]) },
-        { get: (k: string) => (k === 'key' ? keyB : [4]) },
+        { get: (k: string) => (k === 'key' ? keyA : k === 'name' ? '누전' : k === 'aliases' ? [] : [1, 2, 3]) },
+        { get: (k: string) => (k === 'key' ? keyB : k === 'name' ? '분전반 누전' : k === 'aliases' ? [] : [4]) },
       ],
     });
     // out/in 관계 조회는 빈 결과.
@@ -50,7 +50,9 @@ describe('mergeEntities', () => {
     const setCall = runMock.mock.calls.find(([cypher]) => cypher.includes('SET k.sourceChunkIds'));
     // ontologyId 술어 바인딩까지 함께 단언한다 — 스코프가 빠지면 이 단언이 깨진다.
     // keeper 는 스코프로 걸러낸 노드 조회 결과에서만 나오므로 SET 에는 술어가 없다(구성상 스코프 안).
-    expect(setCall?.[1]).toEqual({ keeperKey: keyB, merged: [4, 1, 2, 3] });
+    // aliases: loser 이름이 keeper 의 다른 표기로 남는다(WD-1668).
+    expect(setCall?.[1]).toEqual({ keeperKey: keyB, merged: [4, 1, 2, 3], aliases: ['누전'] });
+    expect(setCall?.[0]).toContain('k.aliases = $aliases');
     const deleteCall = runMock.mock.calls.find(([cypher]) => cypher.includes('DETACH DELETE'));
     expect(deleteCall?.[0]).toContain('l.ontologyId = $ontologyId'); // 삭제는 반드시 스코프 안에서만.
     expect(deleteCall?.[1]).toEqual({ loserKey: keyA, ontologyId: SCOPE });
@@ -95,8 +97,8 @@ describe('mergeEntities', () => {
     const expectedKeeper = entityKey(causeId, pickCanonicalName([nameA, nameB]));
     runMock.mockResolvedValueOnce({
       records: [
-        { get: (k: string) => (k === 'key' ? keyA : [1]) },
-        { get: (k: string) => (k === 'key' ? keyB : [1]) },
+        { get: (k: string) => (k === 'key' ? keyA : k === 'name' ? nameA : k === 'aliases' ? [] : [1]) },
+        { get: (k: string) => (k === 'key' ? keyB : k === 'name' ? nameB : k === 'aliases' ? [] : [1]) },
       ],
     });
     runMock.mockResolvedValue({ records: [] });
@@ -121,8 +123,8 @@ describe('mergeEntities', () => {
         // 노드 조회: A, B 모두 존재.
         return {
           records: [
-            { get: (k: string) => (k === 'key' ? keyA : [1]) },
-            { get: (k: string) => (k === 'key' ? keyB : [2]) },
+            { get: (k: string) => (k === 'key' ? keyA : k === 'name' ? '누전' : k === 'aliases' ? [] : [1]) },
+            { get: (k: string) => (k === 'key' ? keyB : k === 'name' ? '분전반 누전' : k === 'aliases' ? [] : [2]) },
           ],
         };
       }
@@ -192,5 +194,43 @@ describe('mergeEntities', () => {
 
     const deleteCall = calls[deleteIdx];
     expect(deleteCall[1]).toEqual({ loserKey: keyA, ontologyId: SCOPE });
+  });
+  // WD-1668: loser 의 이름·aliases 가 keeper aliases 로 모이고, keeper 자신의 이름·중복은 빠지며, 비면 null(속성 제거).
+  it('loser 이름과 aliases 를 keeper aliases 로 모으되 중복·keeper 이름은 뺀다 (WD-1668)', async () => {
+    const keyA = entityKey(causeId, '누전'); // loser
+    const keyB = entityKey(causeId, '분전반 누전'); // keeper
+    runMock.mockImplementation(async (cypher: string) => {
+      if (cypher.includes('RETURN n.key')) {
+        return { records: [
+          { get: (k: string) => (k === 'key' ? keyA : k === 'name' ? ' 누전 ' : k === 'aliases' ? ['누 전', '분전반 누전'] : [1]) },
+          { get: (k: string) => (k === 'key' ? keyB : k === 'name' ? '분전반 누전' : k === 'aliases' ? ['누 전'] : [2]) },
+        ] };
+      }
+      return { records: [] };
+    });
+
+    await mergeEntities(CORE_ONTOLOGY, TEST_ONTOLOGY_ID, 'Cause', '누전', '분전반 누전');
+
+    const setCall = runMock.mock.calls.find(([cypher]) => cypher.includes('SET k.sourceChunkIds'));
+    // keeper 기존 '누 전' 유지, loser 이름은 공백 정리('누전'), loser aliases 의 '누 전'(중복)·keeper 이름은 제외.
+    expect(setCall?.[1].aliases).toEqual(['누 전', '누전']);
+  });
+
+  it('모을 표기가 없으면 aliases 를 null 로 써서 속성을 만들지 않는다 (WD-1668)', async () => {
+    const keyA = entityKey(causeId, '누전');
+    const keyB = entityKey(causeId, '분전반 누전');
+    runMock.mockImplementation(async (cypher: string) => {
+      if (cypher.includes('RETURN n.key')) {
+        // loser 저장 이름이 keeper 이름과 같다고 꾸민다 — 모을 것이 없다.
+        return { records: [
+          { get: (k: string) => (k === 'key' ? keyA : k === 'name' ? '분전반 누전' : k === 'aliases' ? [] : [1]) },
+          { get: (k: string) => (k === 'key' ? keyB : k === 'name' ? '분전반 누전' : k === 'aliases' ? [] : [2]) },
+        ] };
+      }
+      return { records: [] };
+    });
+    await mergeEntities(CORE_ONTOLOGY, TEST_ONTOLOGY_ID, 'Cause', '누전', '분전반 누전');
+    const setCall = runMock.mock.calls.find(([cypher]) => cypher.includes('SET k.sourceChunkIds'));
+    expect(setCall?.[1].aliases).toBeNull();
   });
 });

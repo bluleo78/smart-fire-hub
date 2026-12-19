@@ -302,6 +302,8 @@ public class ReviewItemService {
     JsonNode p = parse(row.payloadJson());
     // 네 타입 모두 datasetId가 필수다(사유는 requireDatasetId 문서 참고).
     requireDatasetId(row);
+    // 엔티티 승인에서 기존 노드로 합쳐졌을 때 그 노드 이름(WD-1668) — 다른 경로와 새로 적재된 경우는 null.
+    String mergedIntoName = null;
     switch (row.itemType()) {
       case SYNONYM ->
           mutationClient.mergeEntities(
@@ -343,13 +345,14 @@ public class ReviewItemService {
                             r.path("relType").asString(""),
                             r.path("direction").asString(""),
                             r.path("otherKey").asString(""))));
-        mutationClient.addEntity(
-            p.path("entityType").asString(""),
-            p.path("name").asString(""),
-            props.isMissingNode() ? null : props,
-            chunkIds,
-            rels,
-            row.datasetId());
+        mergedIntoName =
+            mutationClient.addEntity(
+                p.path("entityType").asString(""),
+                p.path("name").asString(""),
+                props.isMissingNode() ? null : props,
+                chunkIds,
+                rels,
+                row.datasetId());
       }
       case RELATION -> {
         // as-extracted 관계 그대로 적재. add-relation이 양 끝점 존재 시에만 MERGE.
@@ -365,7 +368,7 @@ public class ReviewItemService {
       default -> throw new IllegalStateException("알 수 없는 item_type: " + row.itemType());
     }
     repo.updateStatus(id, "approved", userId);
-    return toResponse(repo.findById(id).orElseThrow());
+    return toResponse(repo.findById(id).orElseThrow(), mergedIntoName);
   }
 
   /**
@@ -492,8 +495,13 @@ public class ReviewItemService {
     return objectMapper.readTree(json == null ? "{}" : json);
   }
 
-  @SneakyThrows
   private ReviewItemResponse toResponse(ReviewItemRecord r) {
+    return toResponse(r, null);
+  }
+
+  /** mergedIntoName 은 엔티티 승인 직후에만 채운다(WD-1668) — 조회·다른 처리 경로는 null. */
+  @SneakyThrows
+  private ReviewItemResponse toResponse(ReviewItemRecord r, String mergedIntoName) {
     return new ReviewItemResponse(
         r.id(),
         r.itemType(),
@@ -506,6 +514,7 @@ public class ReviewItemService {
         parse(r.payloadJson()),
         r.decidedBy(),
         r.decidedAt() == null ? null : r.decidedAt().toString(),
-        r.createdAt() == null ? null : r.createdAt().toString());
+        r.createdAt() == null ? null : r.createdAt().toString(),
+        mergedIntoName);
   }
 }

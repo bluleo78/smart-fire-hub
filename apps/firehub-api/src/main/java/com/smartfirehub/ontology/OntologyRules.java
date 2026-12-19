@@ -18,8 +18,9 @@ public final class OntologyRules {
   // ai-agent loader.ts 의 동일 상수와 노드 모델이 바뀌면 함께 갱신해야 한다(서비스 경계상 공유 불가).
   // ontologyId(#678)도 loader.ts 가 스탬프하는 예약 필드라 여기서 함께 차단한다 — 이 필드가
   // 사용자 속성으로 덮어써지면 "구버전" 판정(node.ontologyId)이 조용히 깨진다.
+  // aliases(WD-1668)는 같은 key 엔티티의 다른 표기를 담는 노드 필드라 사용자 속성이 덮어쓰면 표기 이력이 사라진다.
   public static final Set<String> RESERVED_PROPERTY_NAMES =
-      Set.of("key", "type", "name", "sourceChunkIds", "schemaVersion", "ontologyId");
+      Set.of("key", "type", "name", "sourceChunkIds", "schemaVersion", "ontologyId", "aliases");
 
   // 속성 dataType 허용값 — DB CHECK(text|number|date)와 일치해야 한다.
   public static final List<String> DATA_TYPES = List.of("text", "number", "date");

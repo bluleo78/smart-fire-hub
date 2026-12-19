@@ -396,6 +396,33 @@ class ReviewItemServiceTest {
     verify(repo).updateStatus(3L, "approved", 1L);
   }
 
+  /** 엔티티 승인 응답에 add-entity 가 알려 준 합쳐진 기존 노드 이름을 싣는다(WD-1668) — 합쳐지지 않았으면 null. */
+  @Test
+  @DisplayName("엔티티 승인 응답은 addEntity 가 돌려준 mergedIntoName 을 싣는다(WD-1668)")
+  void approve_entity_carriesMergedIntoName() {
+    ReviewItemRecord pending =
+        new ReviewItemRecord(
+            3L,
+            "entity_extraction",
+            "pending",
+            99L,
+            "low_confidence",
+            0.3,
+            "추론",
+            "{\"entityType\":\"Cause\",\"name\":\"노후배선\",\"sourceChunkIds\":[10],\"relations\":[]}",
+            null,
+            null,
+            LocalDateTime.now(),
+            null);
+    when(repo.findById(3L)).thenReturn(Optional.of(pending));
+    when(mutationClient.addEntity(any(), any(), any(), any(), any(), any())).thenReturn("동시적재A");
+
+    assertThat(service.approve(3L, null, 1L).mergedIntoName()).isEqualTo("동시적재A");
+
+    when(mutationClient.addEntity(any(), any(), any(), any(), any(), any())).thenReturn(null);
+    assertThat(service.approve(3L, null, 1L).mergedIntoName()).isNull();
+  }
+
   @Test
   @DisplayName("datasetId가 없는 엔티티 승인은 ai-agent를 호출하지 않고 거부한다(#678 — 레거시 항목 보호)")
   void approve_entity_withoutDatasetId_throwsBeforeCallingMutationClient() {

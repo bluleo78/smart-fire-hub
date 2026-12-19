@@ -227,13 +227,15 @@ describe('POST /agent/graph/add-entity', () => {
 
   // merge-entities와 동일한 이유(#1) — datasetId 로 바인딩된 온톨로지를 해소한다.
   it('datasetId를 resolveDatasetOntology로 바인딩된 온톨로지 변환에 쓴다', async () => {
-    addEntityMock.mockResolvedValue(undefined);
+    addEntityMock.mockResolvedValue({ mergedIntoName: '2026년 정기 점검' });
     const res = await request(app)
       .post('/agent/graph/add-entity')
       .set(authHeader)
       .send({ entityType: 'Inspection', name: '2026년 정기점검', datasetId: 900 });
 
-    expect(res.status).toBe(204);
+    // WD-1668: 204 → 200 + 합쳐진 처음 이름(없으면 null)
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ mergedIntoName: '2026년 정기 점검' });
     expect(resolveDatasetOntology).toHaveBeenCalledWith(expect.anything(), 900);
     expect(addEntityMock).toHaveBeenCalledWith(
       boundOntology,

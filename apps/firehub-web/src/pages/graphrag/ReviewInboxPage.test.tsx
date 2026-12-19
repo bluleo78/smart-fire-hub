@@ -417,6 +417,39 @@ describe('승인·거부·정정값 payload', () => {
     expect((approve.calls[0].body as { correctedValue?: string } | undefined)?.correctedValue).toBeUndefined();
   });
 
+  // (WD-1668) 승인 응답에 mergedIntoName 이 있으면 「기존 노드에 합쳤다」 안내를, 없으면 기존 문구를 띄운다.
+  it('엔티티 승인 응답에 mergedIntoName 이 있으면 기존 노드에 합쳤다고 알린다 (WD-1668)', async () => {
+    const holder = { items: [createEntityReviewItem()] };
+    const approve = captureRequests('post', `${LIST}/3/approve`, () => {
+      holder.items = [];
+      return { ...createEntityReviewItem({ status: 'approved' }), mergedIntoName: '동시적재A' };
+    });
+    const view = renderInbox([simpleList(holder).handler, approve.handler]);
+
+    expect(await screen.findByText('노후 배선 추정')).toBeInTheDocument();
+    await view.user.click(verbButton('적재'));
+    await view.user.click(confirmAction());
+
+    await findToast("기존 노드 '동시적재A'에 합쳤습니다.");
+    expect(screen.queryByText('검수를 승인했습니다.')).toBeNull();
+  });
+
+  it('엔티티 승인 응답에 mergedIntoName 이 없으면 기존 승인 문구를 띄운다 (WD-1668)', async () => {
+    const holder = { items: [createEntityReviewItem()] };
+    const approve = captureRequests('post', `${LIST}/3/approve`, () => {
+      holder.items = [];
+      return createEntityReviewItem({ status: 'approved' });
+    });
+    const view = renderInbox([simpleList(holder).handler, approve.handler]);
+
+    expect(await screen.findByText('노후 배선 추정')).toBeInTheDocument();
+    await view.user.click(verbButton('적재'));
+    await view.user.click(confirmAction());
+
+    await findToast('검수를 승인했습니다.');
+    expect(screen.queryByText(/에 합쳤습니다/)).toBeNull();
+  });
+
   it('관계 적재 승인 시 correctedValue 없이 approve API 를 호출하고 사라진다', async () => {
     const holder = { items: [createRelationReviewItem()] };
     const approve = captureRequests('post', `${LIST}/4/approve`, () => {

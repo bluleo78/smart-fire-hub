@@ -252,14 +252,15 @@ router.post('/graph/add-entity', ...authedJsonBody({ afterAuth: [requireDelegati
   try {
     const apiClient = delegationClient(res);
     const { ontology, ontologyId } = await resolveDatasetOntology(apiClient, parsed.data.datasetId);
-    await addEntity(ontology, ontologyId, {
+    const { mergedIntoName } = await addEntity(ontology, ontologyId, {
       entityType: parsed.data.entityType as EntityType,
       name: parsed.data.name,
       properties: parsed.data.properties,
       sourceChunkIds: parsed.data.sourceChunkIds,
       relations: parsed.data.relations.map((r) => ({ ...r, relType: r.relType as RelationType })) as AddEntityInput['relations'],
     });
-    res.status(204).send();
+    // WD-1668: 다른 표기로 기존 노드에 합쳐졌으면 처음 이름을 알린다(검수 UI 안내용) — 아니면 null.
+    res.status(200).json({ mergedIntoName });
   } catch (e) {
     // 노드 MERGE는 MATCH 없이 항상 생성되므로 대상 부재(GraphTargetMissingError)는 여기서 나지 않는다(#310).
     // 다만 온톨로지 미연결(WD-807)·타입 없음(WD-429) 같은 거절은 다른 변경 라우트와 같이 409 + 사유로 돌려야

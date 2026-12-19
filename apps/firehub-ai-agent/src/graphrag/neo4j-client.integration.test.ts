@@ -71,3 +71,44 @@ describe('readWholeGraph 온톨로지 스코프 (integration)', () => {
     expect(got).toEqual([keys[2]]);
   });
 });
+
+// WD-1668: aliases 가 실제 저장 형태(문자열 배열 속성)에서 그래프 응답으로 나오고, properties 로는 새지 않는다.
+describe('readWholeGraph aliases (integration)', () => {
+  const OID = 900031;
+  const keys = ['aliases-test:with', 'aliases-test:without', 'aliases-test:legacy'];
+  const cleanup = async () => {
+    const session = getSession();
+    try { await session.run('MATCH (n:Entity) WHERE n.key IN $keys DETACH DELETE n', { keys }); }
+    finally { await session.close(); }
+  };
+  beforeAll(async () => {
+    await bootstrapConstraints();
+    await cleanup();
+    const session = getSession();
+    try {
+      await session.run(
+        `CREATE (:Entity {key: $k1, type: 'Incident', name: 'ZZTEST_화재원인', ontologyId: $oid, aliases: ['ZZTEST_발화원인', 'ZZTEST_발화 원인']})
+         CREATE (:Entity {key: $k2, type: 'Incident', name: 'ZZTEST_원인없음', ontologyId: $oid})
+         CREATE (:Entity {key: $k3, type: 'Incident', name: 'ZZTEST_옛속성', ontologyId: $oid, aliases: 'x'})`,
+        { k1: keys[0], k2: keys[1], k3: keys[2], oid: neo4j.int(OID) },
+      );
+    } finally { await session.close(); }
+  });
+  afterAll(cleanup);
+
+  it('aliases 가 있는 노드는 배열로, 없는 노드는 키 없이 반환하고 properties 에는 aliases 가 없다 (WD-1668)', async () => {
+    const g = await readWholeGraph(OID as GraphReadableOntologyId);
+    const withA = g.nodes.find((n) => n.key === keys[0])!;
+    const without = g.nodes.find((n) => n.key === keys[1])!;
+    expect(withA.aliases).toEqual(['ZZTEST_발화원인', 'ZZTEST_발화 원인']);
+    expect(withA.properties?.aliases).toBeUndefined();
+    expect('aliases' in without).toBe(false);
+  });
+  // 옛 데이터: aliases 가 문자열인 노드는 읽기에서 에러 없이 aliases 키가 없는 것으로 나온다.
+  it('리스트가 아닌 옛 aliases 속성은 aliases 키 없이 반환한다 (WD-1668)', async () => {
+    const g = await readWholeGraph(OID as GraphReadableOntologyId);
+    const legacy = g.nodes.find((n) => n.key === keys[2])!;
+    expect('aliases' in legacy).toBe(false);
+    expect(legacy.properties?.aliases).toBeUndefined();
+  });
+});

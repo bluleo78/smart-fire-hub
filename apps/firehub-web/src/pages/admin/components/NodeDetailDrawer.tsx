@@ -168,6 +168,10 @@ export default function NodeDetailDrawer({
         </Button>
       </div>
       <div className="mb-2 text-sm">{node.name}</div>
+      {/* (WD-1668) 같은 key 로 합쳐진 다른 표기 — 하나 이상일 때만 이름 바로 아래에 보인다. */}
+      {node.aliases && node.aliases.length > 0 && (
+        <div className="mb-2 text-xs text-muted-foreground">다른 표기 {node.aliases.join(', ')}</div>
+      )}
       <div className="mb-3 break-all text-xs text-muted-foreground">{node.key}</div>
       {/* 출처: 표 투영 노드는 데이터셋, 문서 노드는 청크 수(WD-382). 두 경로로 모두 적재된 노드는 둘 다 보인다. */}
       {sourceDatasetIds.length > 0 && <DatasetProvenance datasetIds={sourceDatasetIds} />}

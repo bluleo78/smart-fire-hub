@@ -3,6 +3,7 @@ import { GraphReadableOntologyId } from './verified-ontology-id.js';
 import neo4j, { Driver, Session } from 'neo4j-driver';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { RESERVED_NODE_KEYS } from './reserved-node-keys.js';
+import { safeAliasesCypher, toStringList } from './aliases-cypher.js';
 
 let driver: Driver | null = null;
 
@@ -64,6 +65,8 @@ export interface GraphNode {
   // 표(데이터셋) 투영 노드의 출처 데이터셋 id(WD-382). 문서 노드는 청크(sourceChunkCount)로 출처를 갖고 이 값이 없다 —
   // 표 노드는 청크가 늘 0개라, 이 값이 없으면 화면이 「출처 0」처럼 근거 없는 노드로 보였다.
   sourceDatasetIds?: number[];
+  // 같은 key 로 합쳐진 다른 표기들(WD-1668) — name 은 처음 이름을 지키고 나머지는 여기 모인다. 없거나 비면 생략.
+  aliases?: string[];
   // 노드에 적재된 사용자 속성(예: 피해액) — 정체성·출처 예약 키는 뺀다(WD-382). 없으면 생략.
   properties?: Record<string, string | number>;
 }
@@ -102,7 +105,7 @@ const GRAPH_NODES_QUERY =
   'MATCH (n:Entity) WHERE n.ontologyId = $ontologyId ' +
   'RETURN n.key AS key, n.type AS type, n.name AS name, ' +
   'size(coalesce(n.sourceChunkIds, [])) AS sourceChunkCount, n.schemaVersion AS schemaVersion, ' +
-  'n.ontologyId AS ontologyId, n.sourceDatasetIds AS sourceDatasetIds, properties(n) AS props';
+  'n.ontologyId AS ontologyId, n.sourceDatasetIds AS sourceDatasetIds, ' + safeAliasesCypher('n') + ' AS aliases, properties(n) AS props';
 const GRAPH_EDGES_QUERY =
   'MATCH (a:Entity)-[r:REL]->(b:Entity) ' +
   'WHERE a.ontologyId = $ontologyId AND b.ontologyId = $ontologyId ' +
@@ -129,12 +132,16 @@ export async function readWholeGraph(ontologyId: GraphReadableOntologyId): Promi
     const nodes: GraphNode[] = nodeRes.records.map((r) => {
       const schemaVersion = r.get('schemaVersion');
       const ontologyId = r.get('ontologyId');
+      // aliases 는 문자열만 남긴다 — 옛 비리스트 속성은 Cypher 가 빈 리스트로 주지만 JS 에서도 방어한다(WD-1668).
+      const aliases = toStringList(r.get('aliases'));
       return {
         key: r.get('key'), type: r.get('type'), name: r.get('name'),
         sourceChunkCount: r.get('sourceChunkCount').toNumber(), // neo4j Integer → JS number
         // 레거시 노드는 속성이 없어 schemaVersion이 null → undefined로 정규화(0/구버전과 구분).
         ...(schemaVersion != null ? { schemaVersion: toJsNumber(schemaVersion) } : {}),
         ...(ontologyId != null ? { ontologyId: toJsNumber(ontologyId) } : {}),
+        // aliases 는 있을 때만(sourceDatasetIds 와 같은 꼴) — 노드 수만큼 빈 배열을 싣지 않는다.
+        ...(aliases.length > 0 ? { aliases } : {}),
         ...provenanceAndProperties(r.get('sourceDatasetIds'), r.get('props')),
       };
     });

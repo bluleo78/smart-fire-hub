@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { filterProposal, buildOntologyInferencePrompt, inferOntology } from './ontology-inference.js';
+import { filterProposal, buildOntologyInferencePrompt, inferOntology, RESERVED_PROPERTY_NAMES } from './ontology-inference.js';
 import type { ColumnProfile } from './column-profiler.js';
 
 // 규칙 위반이 없는 최소 정상 제안 — 각 테스트가 여기서 한 가지씩만 어긋뜨린다.
@@ -89,6 +89,17 @@ describe('filterProposal', () => {
     const r = filterProposal(raw);
     expect(r.entities).toHaveLength(2);
     expect(r.dropped).toContainEqual({ kind: 'entity', detail: expect.stringContaining('예약어') });
+  });
+
+  // WD-1668: api 가 aliases 를 예약어로 거절하므로 제안 단계에서 먼저 걸러야 제안 전체가 거부되지 않는다.
+  it('aliases 속성명·엔티티 타입명을 예약어로 드롭한다 (WD-1668)', () => {
+    const raw = validRaw();
+    raw.entities[0].properties.push({ name: 'aliases', description: '예약어', dataType: 'text', unit: null });
+    raw.entities.push({ type: 'aliases', description: '예약어', naming: '-', resolution: 'exact', properties: [] });
+    const r = filterProposal(raw);
+    expect(r.entities.map((e) => e.type)).not.toContain('aliases');
+    expect(r.entities[0].properties.map((p) => p.name)).not.toContain('aliases');
+    expect(RESERVED_PROPERTY_NAMES).toContain('aliases');
   });
 
   // WD-1187: 백엔드가 100자 넘는 이름 하나로 제안 전체를 400 으로 거부하므로 그 항목만 버린다(100자는 통과).

@@ -4,16 +4,28 @@ import { type Integer } from 'neo4j-driver';
 import { getSession } from './neo4j-client.js';
 import { VerifiedOntologyId, ontologyIdParam } from './verified-ontology-id.js';
 import { EntityType, Ontology, entityTypeId } from './ontology.js';
-import { entityKey } from './resolver.js';
+import { collapseSpaces, entityKey } from './resolver.js';
+import { safeAliasesCypher, toStringList } from './aliases-cypher.js';
 import { pickCanonicalName } from './semantic-resolver.js';
 import { GraphTargetMissingError, affectedCount, assertEntityTypeDefined } from './graph-mutation-guard.js';
 
-interface EntityRow { key: string; sourceChunkIds: number[]; }
+interface EntityRow { key: string; name: string; aliases: string[]; sourceChunkIds: number[]; }
 interface RelRow { type: string; otherKey: string; sourceChunkIds: number[]; }
 
 // 중복 없는 배열 합집합.
 function unionDedupe(a: number[], b: number[]): number[] {
   return [...new Set([...a, ...b])];
+}
+
+// keeper 의 다른 표기 목록 = keeper.aliases + loser 이름 + loser.aliases (WD-1668).
+// 중복은 한 번만, keeper 자신의 이름과 같은 표기는 뺀다 — 이름이 곧 aliases 에 또 보이면 화면이 같은 말을 두 번 하게 된다.
+// 비교는 collapseSpaces 한 모양(쓰기 경로 공통 기준)이며 대소문자는 구분한다.
+function mergedAliases(keeper: EntityRow, loser: EntityRow): string[] {
+  const keeperName = collapseSpaces(keeper.name);
+  const all = [...keeper.aliases, loser.name, ...loser.aliases]
+    .map(collapseSpaces)
+    .filter((n) => n !== '' && n !== keeperName);
+  return [...new Set(all)];
 }
 
 /**
@@ -64,11 +76,16 @@ export async function mergeEntities(
 
     const nodeRes = await session.run(
       'MATCH (n:Entity) WHERE n.key IN [$keyA, $keyB] AND n.ontologyId = $ontologyId '
-        + 'RETURN n.key AS key, coalesce(n.sourceChunkIds, []) AS sourceChunkIds',
+        + 'RETURN n.key AS key, n.name AS name, ' + safeAliasesCypher('n') + ' AS aliases, '
+        + 'coalesce(n.sourceChunkIds, []) AS sourceChunkIds',
       { keyA, keyB, ontologyId: ontologyIdInt },
     );
     const nodes = new Map<string, EntityRow>();
-    for (const r of nodeRes.records) nodes.set(r.get('key'), { key: r.get('key'), sourceChunkIds: r.get('sourceChunkIds') });
+    for (const r of nodeRes.records) {
+      nodes.set(r.get('key'), {
+        key: r.get('key'), name: r.get('name') ?? '', aliases: toStringList(r.get('aliases')), sourceChunkIds: r.get('sourceChunkIds'),
+      });
+    }
     const a = nodes.get(keyA);
     const b = nodes.get(keyB);
     if (!a || !b) {
@@ -86,9 +103,15 @@ export async function mergeEntities(
     await reconnectRelations(session, ontologyIdInt, loser.key, keeper.key, 'out');
     await reconnectRelations(session, ontologyIdInt, loser.key, keeper.key, 'in');
 
+    // aliases 도 같은 SET 에서 쓴다(WD-1668) — 지워지는 쪽 표기가 keeper 의 「다른 표기」로 남아야 이름이 흔적 없이 사라지지 않는다.
+    // 비면 null 을 써서 속성 자체를 만들지 않는다(그래프 응답에서 aliases 키가 없는 것과 같은 의미).
+    const aliases = mergedAliases(keeper, loser);
     await session.run(
-      'MATCH (k:Entity {key: $keeperKey}) SET k.sourceChunkIds = $merged',
-      { keeperKey: keeper.key, merged: unionDedupe(keeper.sourceChunkIds, loser.sourceChunkIds) },
+      'MATCH (k:Entity {key: $keeperKey}) SET k.sourceChunkIds = $merged, k.aliases = $aliases',
+      {
+        keeperKey: keeper.key, merged: unionDedupe(keeper.sourceChunkIds, loser.sourceChunkIds),
+        aliases: aliases.length > 0 ? aliases : null,
+      },
     );
     // 유일하게 술어를 중복으로 거는 곳 — 삭제는 되돌릴 수 없다(위 jsdoc 참고).
     await session.run(
