@@ -184,6 +184,37 @@ test.describe('지식 모델 타입 필터 — 요소를 다시 만들지 않고
     expect(pageErrors).toEqual([]);
   });
 
+  test('수정 모드에서 0개 선택 안내는 캔버스 포인터를 가로채지 않고 「타입 필터 초기화」만 누를 수 있다 (WD-1641 리뷰 후속)', async ({ authenticatedPage: page }) => {
+    // 수정 모드에는 타입 필터 패널이 없어 0개 선택 안내가 캔버스를 덮으면 캔버스 조작이 막혔다 — 안내판은 포인터를 통과시킨다.
+    await setupAdminAuth(page);
+    await setupOntologyMocks(page);
+    await page.goto('/knowledge-graph/model');
+    const graph = page.getByTestId('schema-graph');
+    await expect(graph).toHaveAttribute('data-node-count', '6');
+    const chips = page.getByTestId('type-filter-list').getByRole('button');
+    const names = (await chips.allInnerTexts()).map((t) => t.split('\n')[0].trim());
+    for (const name of names) await chip(page, name).click();
+    await expect(graph).toHaveAttribute('data-node-count', '0');
+
+    await page.getByRole('button', { name: '수정 모드' }).click();
+    const overlay = page.getByTestId('schema-graph-no-types');
+    await expect(overlay).toBeVisible();
+    const box = await overlay.boundingBox();
+    if (!box) throw new Error('안내판 위치를 읽지 못했다');
+    const hitOverlay = (x: number, y: number) =>
+      page.evaluate(([px, py]) => !!document.elementFromPoint(px, py)?.closest('[data-testid="schema-graph-no-types"]'), [x, y]);
+    // 안내판 왼쪽 위 안쪽 점 — 카드 밖 자리는 안내판이 받지 않고 캔버스로 간다
+    expect(await hitOverlay(box.x + 8, box.y + 8)).toBe(false);
+    // 카드 문구 위는 안내판이 받는다 — 문구를 더블클릭해도 보이지 않는 캔버스에 새 타입 입력이 뜨지 않게
+    const text = await page.getByText('선택한 타입이 없습니다.').boundingBox();
+    if (!text) throw new Error('안내 문구 위치를 읽지 못했다');
+    expect(await hitOverlay(text.x + text.width / 2, text.y + text.height / 2)).toBe(true);
+
+    await overlay.getByRole('button', { name: '타입 필터 초기화' }).click();
+    await expect(overlay).toHaveCount(0);
+    await expect(graph).toHaveAttribute('data-node-count', '6');
+  });
+
   test('칩 눌림은 클릭 태스크 안에서 바로 반영되고, 캔버스 숨김·재배치는 그 뒤로 미뤄진다', async ({ authenticatedPage: page }) => {
     // React 19 는 클릭의 passive effect 를 클릭 태스크 안에서 동기로 비운다 — 숨김·재배치를 effect 에서 바로 돌리면
     // 그 비용이 칩 눌림 표시(다음 페인트)를 막는다. 클릭 직후 같은 태스크에서 칩은 이미 꺼졌고 캔버스는 아직 그대로여야 한다.
