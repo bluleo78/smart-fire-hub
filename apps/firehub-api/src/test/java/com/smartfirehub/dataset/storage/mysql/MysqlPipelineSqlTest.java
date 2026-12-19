@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.smartfirehub.dataset.storage.mysql.MysqlPipelineSql.MergeKeyRule;
 import com.smartfirehub.pipeline.exception.ScriptExecutionException;
+import com.smartfirehub.pipeline.service.executor.ExecutorClient;
 import java.sql.SQLException;
 import java.util.List;
 import java.util.regex.Pattern;
@@ -267,5 +268,82 @@ class MysqlPipelineSqlTest {
     assertThat(MysqlPipelineSql.busyOrNull(other)).isNull();
     // 예외 체인 안쪽의 코드도 본다.
     assertThat(MysqlPipelineSql.isOutputBusy(new RuntimeException("wrapped", timeout))).isTrue();
+  }
+
+  /** 실측한 키 CAST 오류 모양(WD-1623 리뷰 후속)만 그 형의 키를 고르고, 열 이름을 실은 INSERT 오류·중복 표식·문자열 키는 고르지 않는다. */
+  @Test
+  void keysWithCastError_matchesOnlyCastShapedErrorsOfThatKeyType() {
+    MergeKeyRule intKey = MergeKeyRule.cast("k", MysqlPipelineSql.INTEGER_ROUND_CAST);
+    MergeKeyRule decKey = MergeKeyRule.cast("m", "DECIMAL(18,6)");
+    MergeKeyRule dateKey = MergeKeyRule.cast("d", "DATE");
+    MergeKeyRule textKey = MergeKeyRule.plain("s");
+    List<MergeKeyRule> keys = List.of(intKey, decKey, dateKey, textKey);
+
+    assertThat(
+            MysqlPipelineSql.keysWithCastError(
+                keys, err(1366, "Incorrect DECIMAL value: '0' for column '' at row -1")))
+        .containsExactly(intKey, decKey);
+    assertThat(
+            MysqlPipelineSql.keysWithCastError(
+                keys,
+                err(1264, "Data truncation: Out of range value for column '(null)' at row 1")))
+        .containsExactly(intKey, decKey);
+    // 정수 키 식(WD-1631)의 범위 오류는 키 이름을 실어 그 키만 고른다(MySQL 8.4 실측 문구)
+    assertThat(
+            MysqlPipelineSql.keysWithCastError(
+                keys,
+                err(
+                    1264,
+                    "Data truncation: Out of range value for column 'CAST(u.`k` AS DECIMAL(65,30))' at row 1")))
+        .containsExactly(intKey);
+    assertThat(
+            MysqlPipelineSql.keysWithCastError(
+                keys, err(1292, "Data truncation: Incorrect datetime value: '2024-02-30'")))
+        .containsExactly(dateKey);
+
+    // INSERT 자신의 오류(키 열 이름 있음)·중복 표식·다른 코드는 고르지 않는다
+    assertThat(
+            MysqlPipelineSql.keysWithCastError(
+                keys, err(1366, "Incorrect integer value: 'abc' for column 'k' at row 2")))
+        .isEmpty();
+    assertThat(
+            MysqlPipelineSql.keysWithCastError(
+                keys, err(1292, "Incorrect date value: '2024-02-30' for column 'd' at row 2")))
+        .isEmpty();
+    assertThat(
+            MysqlPipelineSql.keysWithCastError(
+                keys,
+                err(
+                    1292,
+                    "Incorrect datetime value: '"
+                        + MysqlPipelineSql.MERGE_DUPLICATE_KEY_MARKER
+                        + "'")))
+        .isEmpty();
+    assertThat(
+            MysqlPipelineSql.keysWithCastError(
+                keys, err(1064, "Incorrect DECIMAL value: '0' for column '' at row -1")))
+        .isEmpty();
+    // 문자열 키뿐이면 날짜 변환 오류라도 사용자 SQL 의 것이다
+    assertThat(
+            MysqlPipelineSql.keysWithCastError(
+                List.of(textKey), err(1292, "Incorrect datetime value: 'abc'")))
+        .isEmpty();
+    assertThat(MysqlPipelineSql.keysWithCastError(keys, null)).isEmpty();
+    assertThat(MysqlPipelineSql.keysWithCastError(null, err(1366, "x"))).isEmpty();
+  }
+
+  /** 키 형 이름 — CAST 대상을 사용자 말로. */
+  @Test
+  void keyTypeLabel_namesCastTypes() {
+    assertThat(MysqlPipelineSql.keyTypeLabel(MysqlPipelineSql.INTEGER_ROUND_CAST)).isEqualTo("정수");
+    assertThat(MysqlPipelineSql.keyTypeLabel("DECIMAL(18,6)")).isEqualTo("숫자");
+    assertThat(MysqlPipelineSql.keyTypeLabel("DATE")).isEqualTo("날짜");
+    assertThat(MysqlPipelineSql.keyTypeLabel("DATETIME(6)")).isEqualTo("날짜·시각");
+    assertThat(MysqlPipelineSql.keyTypeLabel("TIME(0)")).isEqualTo("시각");
+    assertThat(MysqlPipelineSql.keyTypeLabel("DOUBLE")).isEqualTo("실수");
+  }
+
+  private static ExecutorClient.DbError err(int code, String message) {
+    return new ExecutorClient.DbError(code, message, null, null);
   }
 }

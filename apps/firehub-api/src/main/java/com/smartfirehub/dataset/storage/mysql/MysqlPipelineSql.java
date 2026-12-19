@@ -4,6 +4,7 @@ import com.smartfirehub.pipeline.exception.ScriptExecutionException;
 import com.smartfirehub.pipeline.service.executor.ExecutorClient;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -270,6 +271,96 @@ public final class MysqlPipelineSql {
         + wrapUserSql(userSql, "u")
         + ") AS src ON DUPLICATE KEY UPDATE "
         + sets;
+  }
+
+  /**
+   * 키 CAST 가 낸 1366 의 모양 — 열 이름이 빈 「Incorrect DECIMAL value … for column '' at row -1」(INSERT 자신의
+   * 오류는 키 열 이름을 싣는다).
+   */
+  private static final Pattern CAST_DECIMAL_ERROR =
+      Pattern.compile("Incorrect DECIMAL value: .* for column '' at row -?\\d+");
+
+  /**
+   * 키 CAST 가 낸 범위 오류(1264)의 모양 — 열 이름 자리에 {@code (null)}(DECIMAL(p,s) 키) 또는 정수 키 식의 {@code
+   * CAST(u.`<키>` AS DECIMAL(65,30))}(WD-1631 의 {@link #integerRoundExpression}, MySQL 8.4 실측)이 온다.
+   * 둘째 모양은 어느 키인지를 싣는다(group 1).
+   */
+  private static final Pattern CAST_RANGE_ERROR =
+      Pattern.compile(
+          "Out of range value for column '(?:\\(null\\)|CAST\\(u\\.`([a-z][a-z0-9_]*)` AS DECIMAL\\(65,30\\)\\))'");
+
+  /** 날짜·시각 키 CAST 가 낸 1292 의 모양 — 값만 있고 「for column」 이 없다. */
+  private static final Pattern CAST_TEMPORAL_ERROR =
+      Pattern.compile("Incorrect (datetime|date|time) value: '[^']*'\\s*$");
+
+  /**
+   * MERGE 실패가 원본 키 중복 검사의 CAST({@link #partitionExpression})에서 난 값 변환 오류일 수 있는가 — 그렇다면 그 오류를 냈을 수
+   * 있는 형의 키들을 돌려준다(아니면 빈 목록, WD-1623 리뷰 후속). CAST 는 INSERT 보다 먼저 모든 원본 행을 읽어, 키 열 형으로 바꿀 수 없는
+   * 값('abc'·범위 밖)이면 열 이름 없는 오류(「Incorrect DECIMAL value: '0' for column '' at row -1」 등)로 실패한다 —
+   * 예전처럼 키 열을 짚는 1366·1264 가 나오지 않아 사용자가 어느 열이 문제인지 알 수 없다.
+   *
+   * <p>오류 모양과 키 형만 보므로, 사용자 SQL 이 키가 아닌 열에 쓴 같은 형의 CAST 오류와 가를 수 없다 — 호출자는 「키일 수 있다」는 의심 문구로 안내한다.
+   * 범위 오류가 정수 키 식을 이름으로 실으면 그 키 하나만 돌려준다. 문자열 키뿐인 MERGE 의 변환 오류는 고르지 않는다.
+   *
+   * @param keys MERGE 키 규칙({@link #mergeSelect} 에 쓴 것)
+   * @param error 실행기 {@code db_error}(없으면 null)
+   */
+  public static List<MergeKeyRule> keysWithCastError(
+      List<MergeKeyRule> keys, ExecutorClient.DbError error) {
+    if (keys == null || error == null || error.message() == null) {
+      return List.of();
+    }
+    String message = error.message();
+    Matcher range = CAST_RANGE_ERROR.matcher(message);
+    boolean numeric =
+        (error.code() == 1366 && CAST_DECIMAL_ERROR.matcher(message).find())
+            || (error.code() == 1264 && range.find());
+    // 정수 키 식의 범위 오류는 키 이름을 싣는다 — 그 키만 고른다
+    String namedKey = numeric && error.code() == 1264 ? range.group(1) : null;
+    boolean temporal =
+        error.code() == MERGE_DUPLICATE_KEY_ERROR_CODE
+            && !message.contains(MERGE_DUPLICATE_KEY_MARKER)
+            && CAST_TEMPORAL_ERROR.matcher(message).find();
+    return keys.stream()
+        .filter(k -> !k.hashed() && k.charset() == null && k.castType() != null)
+        .filter(k -> namedKey == null || namedKey.equals(k.column()))
+        .filter(k -> numeric && isNumericCast(k.castType()) || temporal && isTemporal(k.castType()))
+        .toList();
+  }
+
+  /** 정수·DECIMAL 키 CAST 대상인가 — 「Incorrect DECIMAL value」·범위 오류를 낼 수 있는 키. */
+  private static boolean isNumericCast(String castType) {
+    return castType.equals(INTEGER_ROUND_CAST) || castType.startsWith("DECIMAL");
+  }
+
+  /** 날짜·시각 CAST 대상인가. */
+  private static boolean isTemporal(String castType) {
+    return castType.equals("DATE")
+        || castType.startsWith("DATETIME")
+        || castType.startsWith("TIME");
+  }
+
+  /** 사용자에게 보일 키 형 이름 — CAST 대상을 정수·숫자·날짜 같은 말로 바꾼다. */
+  public static String keyTypeLabel(String castType) {
+    if (castType == null) {
+      return "값";
+    }
+    if (castType.equals(INTEGER_ROUND_CAST)) {
+      return "정수";
+    }
+    if (castType.startsWith("DECIMAL")) {
+      return "숫자";
+    }
+    if (castType.equals("DATE")) {
+      return "날짜";
+    }
+    if (castType.startsWith("DATETIME")) {
+      return "날짜·시각";
+    }
+    if (castType.startsWith("TIME")) {
+      return "시각";
+    }
+    return "실수";
   }
 
   /**

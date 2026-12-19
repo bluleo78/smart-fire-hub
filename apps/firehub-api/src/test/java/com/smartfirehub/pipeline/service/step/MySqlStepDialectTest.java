@@ -520,6 +520,11 @@ class MySqlStepDialectTest {
 
   /** MERGE 출력(PK k)에 대한 SQL 스텝을 준비하고, 실행기가 오류 1292(원문 {@code raw})로 실패하게 해 그 스텝을 돌려준다. */
   private SqlStepRun failMerge(String raw) {
+    return failMerge(1292, raw);
+  }
+
+  /** {@link #failMerge(String)} 와 같되 실행기 오류 코드를 정한다. */
+  private SqlStepRun failMerge(int code, String raw) {
     when(dbExecutorClient.probe("SELECT k, v FROM s"))
         .thenReturn(probeOf(col("k", "VARCHAR", 12), col("v", "VARCHAR", 12)));
     when(columnRepository.findByDatasetId(OUT_ID))
@@ -534,7 +539,7 @@ class MySqlStepDialectTest {
                 null,
                 raw,
                 null,
-                new ExecutorClient.DbError(1292, raw, "22007")));
+                new ExecutorClient.DbError(code, raw, "22007")));
     SqlStepRun run =
         new SqlStepRun("SELECT k, v FROM s", List.of(), true, OUT_TABLE, OUT_ID, true, false, null);
     return run;
@@ -561,6 +566,42 @@ class MySqlStepDialectTest {
   void merge_other1292_isNotHijacked() {
     String raw = "Incorrect datetime value: 'abc'";
     SqlStepRun run = failMerge(raw);
+
+    assertThatThrownBy(() -> d.executeSql(run, NO_CANCEL))
+        .isInstanceOf(ScriptExecutionException.class)
+        .hasMessage(PipelineSqlErrorMessages.EXECUTION_PREFIX + ": " + raw);
+  }
+
+  /**
+   * 정수 키 CAST 가 낸 열 이름 없는 변환 오류(1366 「for column ''」)는 의심되는 키 열·형을 알리는 안내가 되고 원문을 원인으로 붙인다(WD-1623
+   * 리뷰 후속).
+   */
+  @Test
+  void merge_keyCastError_isTranslatedToKeyTypeGuide() {
+    when(mysqlDataRowStore.mergeKeyRules(OUT_TABLE, List.of("k")))
+        .thenReturn(
+            List.of(MysqlPipelineSql.MergeKeyRule.cast("k", MysqlPipelineSql.INTEGER_ROUND_CAST)));
+    String raw = "Incorrect DECIMAL value: '0' for column '' at row -1";
+    SqlStepRun run = failMerge(1366, raw);
+
+    assertThatThrownBy(() -> d.executeSql(run, NO_CANCEL))
+        .isInstanceOf(ScriptExecutionException.class)
+        .hasMessage(
+            PipelineSqlErrorMessages.EXECUTION_PREFIX
+                + ": SQL 결과의 키 값을 출력 열 형으로 바꾸다 실패했을 수 있습니다(형식이 틀렸거나 범위를 넘는 값) — 키: k(정수). "
+                + "키 값이나 SQL 의 다른 CAST 를 확인하세요."
+                + "\n원인: "
+                + raw);
+  }
+
+  /** 키 열 이름을 싣는 1366(INSERT 자신의 오류)은 CAST 키라도 원문 그대로 보인다. */
+  @Test
+  void merge_insertConversionError_withColumnName_isNotHijacked() {
+    when(mysqlDataRowStore.mergeKeyRules(OUT_TABLE, List.of("k")))
+        .thenReturn(
+            List.of(MysqlPipelineSql.MergeKeyRule.cast("k", MysqlPipelineSql.INTEGER_ROUND_CAST)));
+    String raw = "Incorrect integer value: 'abc' for column 'k' at row 2";
+    SqlStepRun run = failMerge(1366, raw);
 
     assertThatThrownBy(() -> d.executeSql(run, NO_CANCEL))
         .isInstanceOf(ScriptExecutionException.class)
