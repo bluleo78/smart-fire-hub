@@ -105,6 +105,35 @@ function findFocusBefore(content: HTMLElement): HTMLElement | null {
   }
   return null
 }
+/**
+ * 누른 요소가 속한 메뉴를 실제로 연 버튼(opener)을 찾는다(WD-1658).
+ * Radix 메뉴 내용은 `aria-labelledby` 로 자신을 연 버튼의 id 를 가리킨다. 속성(aria-haspopup·combobox)만 보고
+ * 이력 끝의 버튼을 추정하면 무관한 메뉴·Select 버튼을 고를 수 있어, 「이 대화상자를 연 항목이 속한 메뉴」가 가리키는 버튼만 인정한다.
+ * 메뉴만 본다 — Radix Select 의 listbox 는 aria-labelledby 를 달지 않고, cmdk 등의 listbox 는 aria-labelledby 가 제목·라벨을 가리켜
+ * 연 버튼이 아닐 수 있다(코드 리뷰). 같은 까닭으로 가리킨 요소가 aria-haspopup 을 단 버튼일 때만 opener 로 인정하고,
+ * 입력형 combobox(input·textarea)는 되돌아가 초점을 줄 대상으로 부적절해 제외한다.
+ * 하위 메뉴 항목으로 연 경우는 하위 메뉴가 가리키는 항목이 메뉴와 함께 지워져 찾지 못하고, 호출측 대체 지점으로 흘린다.
+ */
+/** 요소에 초점을 주고 실제로 받았는지 돌려준다 — focus() 는 분리·disabled 요소에서 조용히 실패하므로 결과를 보고 다음 폴백으로 흘린다. */
+function tryFocus(el: HTMLElement | null | undefined): boolean {
+  if (!el?.isConnected) return false
+  el.focus()
+  return document.activeElement === el
+}
+
+function findPopupOpener(el: Element): HTMLElement | null {
+  // el 이 이미 DOM 에서 떨어져 있어도 괜찮다 — 메뉴 항목을 누르면 Radix 가 메뉴를 닫아 지우므로 열림 때는 보통 분리된 상태이고,
+  // closest() 는 분리된 서브트리 안에서도 동작한다. opener 의 연결 여부는 getElementById 가 보장하고, 오래된 누름은 RECENT_POINTER_MS 가 막는다.
+  const popup = el.closest('[role="menu"]')
+  const id = popup?.getAttribute("aria-labelledby")?.trim().split(/\s+/)[0]
+  if (!id) return null
+  const opener = document.getElementById(id)
+  if (!(opener instanceof HTMLElement)) return null
+  if (opener instanceof HTMLInputElement || opener instanceof HTMLTextAreaElement) return null
+  if (!opener.hasAttribute("aria-haspopup")) return null
+  return opener
+}
+
 export function useDialogFocusRestore({
   onOpenAutoFocus,
   onCloseAutoFocus,
@@ -122,6 +151,10 @@ export function useDialogFocusRestore({
   // 열릴 때 포커스가 본문(main)에 있었는지(건너뛰기 뒤 트리거에 포커스 없이 열림, WD-980).
   // 이 경우 전역 이력의 「직전 포커스」는 오래된 요소(건너뛰기 링크 등)라 복귀 목적지로 쓰지 않는다.
   const openedFromLostRef = React.useRef<HTMLElement | null>(null)
+  // 이번 열림에 onOpenAutoFocus 가 왔는지(WD-1658). 트리거를 못 잡았어도 이벤트가 왔다면 내부 autoFocus(#337)가 아니라는 뜻이다.
+  const openedRef = React.useRef(false)
+  // 트리거를 못 잡았을 때, 이 대화상자를 연 항목이 속한 메뉴·목록이 가리키는 버튼(WD-1658). 닫을 때 가장 먼저 시도한다.
+  const openerRef = React.useRef<HTMLElement | null>(null)
 
   const handleOpenAutoFocus = React.useCallback(
     (event: Event) => {
@@ -156,7 +189,21 @@ export function useDialogFocusRestore({
           trigger = interactive
         }
       }
+      // WD-1658: 트리거를 못 잡았고 최근 누른 요소가 메뉴·목록 안이면 그 팝업을 연 버튼을 opener 로 보관한다.
+      // (lastPointer 를 비우기 전에 읽는다.) 오래된 누름·대화상자 안 누름은 쓰지 않는다.
+      openerRef.current = null
+      if (!trigger && lastPointer && performance.now() - lastPointer.at <= RECENT_POINTER_MS) {
+        const content =
+          event.currentTarget instanceof Element
+            ? event.currentTarget
+            : event.target instanceof Element
+              ? event.target
+              : null
+        // 대화상자 안을 누른 기록은 이 대화상자를 연 누름이 아니므로 opener 를 찾지 않는다.
+        if (!content?.contains(lastPointer.el)) openerRef.current = findPopupOpener(lastPointer.el)
+      }
       capturedRef.current = trigger
+      openedRef.current = true
       openedFromLostRef.current =
         active instanceof HTMLElement && isMainContent(active) ? active : null
 
@@ -182,6 +229,10 @@ export function useDialogFocusRestore({
       const captured = capturedRef.current
       const ancestors = ancestorsRef.current
       const openedFromLost = openedFromLostRef.current
+      const opened = openedRef.current
+      const opener = openerRef.current
+      openerRef.current = null
+      openedRef.current = false
       capturedRef.current = null
       ancestorsRef.current = []
       openedFromLostRef.current = null
@@ -202,27 +253,38 @@ export function useDialogFocusRestore({
         // 건너뛰기 뒤 본문(main)에 떨어진 포커스도 잃음으로 본다(WD-980).
         if (!isFocusLost(active)) return
 
-        // 1순위: 살아 있는 트리거. 2순위: 호출측이 지정한 대체 지점.
-        // 3순위: 살아남은 가장 가까운 조상(표/목록 컨테이너) — 페이지 맨 위로 튕기는 것보다
+        // 순서(경로별):
+        //  - 트리거를 잡음: 트리거 → 대체 지점 → 조상 → main
+        //  - 트리거 못 잡음 + 열림 이벤트 옴(WD-1658): 대화상자를 연 메뉴의 버튼(opener) → 대체 지점 → 이력 → 조상 → main
+        //  - 트리거 못 잡음 + 열림 이벤트 없음(#337 내부 autoFocus): 이력 → 대체 지점 → 조상 → main
+        // 조상: 살아남은 가장 가까운 조상(표/목록 컨테이너) — 페이지 맨 위로 튕기는 것보다
         //        원래 위치 근처에 남는 편이 낫다. FocusScope 가 컨테이너에 포커스를 주는 것과 같은 패턴.
         // focus() 가 조용히 실패할 수 있으므로(포커스 불가 요소) 실제로 받았는지 확인하고, 아니면 다음 폴백으로 흘린다.
-        if (captured?.isConnected) {
-          captured.focus()
-          if (document.activeElement === captured) return
-        }
+        if (tryFocus(captured)) return
 
         // 캡처가 아예 없었던 경우(다이얼로그 내부 `autoFocus` — 이슈 #337): 전역 이력에서
-        // Content 바깥의 가장 최근 포커스 요소를 트리거로 간주한다. 살아 있지 않으면
+        // Content 바깥의 가장 최근 포커스 요소를 트리거로 간주한다(열림 이벤트가 온 경우는 opener·대체 지점 다음). 살아 있지 않으면
         // 아래 restoreFocusRef/조상 폴백으로 그대로 흘려보낸다.
         // 그 요소가 본문(main)이면 건너뛰기 직후라 오래된 이력으로 더 거슬러 가지 않고, 아래 대체 지점 뒤 마지막에 main 으로 돌려준다.
-        let lostTarget: HTMLElement | null = openedFromLost
-        if (!captured && content && !openedFromLost) {
-          const previous = findFocusBefore(content)
-          if (previous && !isFocusLost(previous)) return void previous.focus()
-          if (previous) lostTarget = previous
-        }
+        // 트리거를 못 잡았고, 잃은 포커스에서 연 것도 아닐 때만 이력·대체 지점 순서를 따진다.
+        const noTrigger = !captured && !openedFromLost
 
-        if (restoreFocusRef?.current) return void restoreFocusRef.current.focus()
+        // WD-1658: 열림 이벤트는 왔지만 트리거를 못 잡은 경우(초점 없이 메뉴 항목·옵션으로 열림 — 열 때 activeElement 가 body)는
+        // 포커스 이력이 메뉴를 열기 전의 무관한 컨트롤을 가리킬 수 있다. 그래서 속성으로 추정하지 않고,
+        // 열 때 누른 항목이 속한 메뉴가 aria-labelledby 로 가리키는 버튼(opener)만 먼저 쓴다 — 그 메뉴로 실제 연 것이라 확실하다.
+        // opener 가 없거나 포커스를 못 받으면 호출측 대체 지점 → 이력 순으로 흘린다.
+        // 열림 이벤트가 없는 #337 경로(opened=false)는 이력이 진짜 트리거라 기존 순서를 지킨다.
+        if (noTrigger && opened && tryFocus(opener)) return
+        // 대체 지점이 포커스를 못 받으면(분리·disabled) 아래 이력 폴백으로 흘린다.
+        if (noTrigger && opened && tryFocus(restoreFocusRef?.current)) return
+
+        const previous = noTrigger && content ? findFocusBefore(content) : null
+        let lostTarget: HTMLElement | null = openedFromLost
+        if (previous && !isFocusLost(previous)) return void previous.focus()
+        if (previous) lostTarget = previous
+
+        // 대체 지점이 포커스를 못 받았으면(분리·disabled) 조상·main 폴백으로 흘린다(WD-1658).
+        if (tryFocus(restoreFocusRef?.current)) return
 
         const container = ancestors.find((el) => el.isConnected)
         if (!container) {
