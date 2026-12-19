@@ -1,4 +1,5 @@
 import { Settings2 } from 'lucide-react';
+import type { Ref } from 'react';
 
 import { Badge } from '@/components/ui/badge';
 import {
@@ -20,6 +21,8 @@ interface OntologySelectProps {
   onChange: (id: number) => void;
   /** 관리 다이얼로그 진입점. 비-ADMIN에게는 넘기지 않아 항목 자체가 숨는다. */
   onManage?: () => void;
+  /** 선택 콤보박스 요소를 받을 ref — 관리 다이얼로그가 닫힐 때 초점을 돌려주는 대상이다(WD-1652). */
+  triggerRef?: Ref<HTMLButtonElement>;
 }
 
 // 관리 진입점의 Select value. 실제 온톨로지 id와 겹치지 않는 문자열이어야 한다.
@@ -36,7 +39,7 @@ const STATUS_BADGE_VARIANT: Record<string, 'warning' | 'secondary' | undefined> 
  * 지식 모델 탭의 온톨로지 선택기.
  * 활성/그 외를 그룹으로 나눠 "지금 쓸 수 있는 것"이 위에 오게 한다.
  */
-export default function OntologySelect({ ontologies, value, onChange, onManage }: OntologySelectProps) {
+export default function OntologySelect({ ontologies, value, onChange, onManage, triggerRef }: OntologySelectProps) {
   // groupOntologiesByStatus는 활성 → 초안 → 은퇴 순으로 묶는다 — 이 컴포넌트는 활성만 별도 그룹으로
   // 떼어내고 나머지(초안·은퇴)는 그 순서 그대로 하나로 합쳐, 관리 다이얼로그(OntologyManageDialog)와
   // 같은 그룹핑 소스를 공유한다(#417).
@@ -79,7 +82,7 @@ export default function OntologySelect({ ontologies, value, onChange, onManage }
         onChange(Number(next));
       }}
     >
-      <SelectTrigger size="sm" className="w-[220px]" aria-label="온톨로지 선택">
+      <SelectTrigger ref={triggerRef} size="sm" className="w-[220px]" aria-label="온톨로지 선택">
         {/* Radix SelectValue는 className/style prop을 받아도 렌더링에 반영하지 않는다(내부에서
             구조 분해로 버림) — 그래서 폭 제약은 children 쪽에서 직접 만든다. renderItem이 쓰는
             max-w-[280px] 래퍼 대신 단순 truncate span을 쓰면, 이 span에는 title(#504)이 있어 잘린

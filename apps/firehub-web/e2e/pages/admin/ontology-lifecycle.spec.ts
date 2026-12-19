@@ -270,4 +270,64 @@ test.describe('온톨로지 생명주기', () => {
     await expect(dialog).toBeVisible();
     await expectNoOuterScroll(dialog);
   });
+
+  // WD-1652: 관리 창은 첫 탭 대상이 파괴 버튼 「은퇴」라, 기본 첫 포커스가 거기 놓였다.
+  // 키보드로 「온톨로지 관리…」 옵션을 Enter 로 고르면 같은 Enter 가 「은퇴」를 눌러 은퇴 확인 창이 열렸다.
+  // 첫 초점을 대화상자 자체에 두고, 닫으면 열게 한 콤보박스(옵션은 목록과 함께 사라짐)로 돌아가는지 지킨다.
+  test('관리 창을 키보드로 열어도 Enter 가 창 안 버튼을 누르지 않고 Esc 로 닫으면 콤보박스로 돌아간다 (WD-1652) @input', async ({
+    authenticatedPage: page,
+  }) => {
+    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('combobox', { name: '온톨로지 선택' }));
+    const combobox = page.getByRole('combobox', { name: '온톨로지 선택' });
+    await combobox.focus();
+    await page.keyboard.press('Enter');
+    const option = page.getByRole('option', { name: /온톨로지 관리/ });
+    await option.focus();
+    await page.keyboard.press('Enter');
+
+    const dialog = page.getByRole('dialog', { name: '온톨로지 관리' });
+    await expect(dialog).toBeFocused();
+    // 같은 Enter 가 첫 탭 대상 「은퇴」를 눌러 은퇴 확인 창(alertdialog)이 열리면 안 된다.
+    await expect(page.getByRole('alertdialog')).toHaveCount(0);
+
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(combobox).toBeFocused();
+  });
+
+  test('관리 창에서 행을 눌러 고르면 닫히고 콤보박스로 돌아간다 (WD-1652) @input', async ({
+    authenticatedPage: page,
+  }) => {
+    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('combobox', { name: '온톨로지 선택' }));
+    const combobox = page.getByRole('combobox', { name: '온톨로지 선택' });
+    await combobox.click();
+    await page.getByRole('option', { name: /온톨로지 관리/ }).click();
+
+    const dialog = page.getByRole('dialog', { name: '온톨로지 관리' });
+    await expect(dialog).toBeVisible();
+    // 첫 행(도메인 셀)을 누르면 그 온톨로지가 선택되고 창이 닫힌다.
+    await dialog.locator('td[title]').first().click();
+    await expect(dialog).toBeHidden();
+    await expect(combobox).toBeFocused();
+  });
+
+  // 마우스로 열면 열릴 때 트리거를 캡처하지 못한다 — 열기 전에 다른 요소가 초점을 받았어도(포커스 이력) 닫으면 콤보박스로 돌아가야 한다.
+  test('관리 창을 마우스로 열면 첫 초점이 대화상자이고, 다른 요소에 초점이 있었어도 닫기 X 로 닫으면 콤보박스로 돌아간다 (WD-1652) @input', async ({
+    authenticatedPage: page,
+  }) => {
+    await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('combobox', { name: '온톨로지 선택' }));
+    // 이력에 남을 다른 컨트롤에 먼저 초점을 둔다(「새 온톨로지」 버튼 — 이 창을 연 것이 아니다).
+    await page.getByRole('button', { name: '새 온톨로지' }).focus();
+
+    const combobox = page.getByRole('combobox', { name: '온톨로지 선택' });
+    await combobox.click();
+    await page.getByRole('option', { name: /온톨로지 관리/ }).click();
+
+    const dialog = page.getByRole('dialog', { name: '온톨로지 관리' });
+    await expect(dialog).toBeFocused();
+    // 「닫기」 이름의 요소가 여럿일 수 있어 data-slot 으로 닫기 X 만 집는다.
+    await dialog.locator('[data-slot=dialog-close]').click();
+    await expect(dialog).toBeHidden();
+    await expect(combobox).toBeFocused();
+  });
 });
