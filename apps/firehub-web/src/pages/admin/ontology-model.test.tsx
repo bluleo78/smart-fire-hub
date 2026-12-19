@@ -14,7 +14,7 @@ import { ONTOLOGY_FAIL, ontologyHandlers, type OntologyRecord } from '@/test/msw
 import { createOntologySummaries } from '../../../e2e/factories/mapping.factory';
 import { createEntityTypeMutation, createOntologySchema } from '../../../e2e/factories/ontology.factory';
 import { advance, fakeIntervals } from '../pipeline/pipelineTest.test-helpers';
-import { createGate, fill } from './adminShared.test-helpers';
+import { chooseOption, createGate, fill } from './adminShared.test-helpers';
 import { field, saveChip } from './ontologyEditorTest.test-helpers';
 import { captureOntologyWrite, expectNodeCount, expectTypeFilterControls, renderOntology } from './ontologyTest.test-helpers';
 
@@ -340,6 +340,40 @@ describe('온톨로지 — 이름 바꾼 타입의 필터 이어받기(WD-1653)'
     expect(await screen.findByTestId('schema-graph-no-types')).toBeInTheDocument();
     expect(typeButton(/^Bldg/)).toHaveAttribute('aria-pressed', 'false');
     await expectNodeCount('schema-graph', 0);
+  });
+
+  it('온톨로지를 바꾸면 id 가 달라도 같은 이름 타입의 꺼짐을 이어받는다 (WD-1653 리뷰 후속)', async () => {
+    // 실제 DB 는 온톨로지마다 엔티티 id 가 다르다 — id 로만 이어받으면 다른 온톨로지의 같은 이름 타입을 「새 타입」으로 보아
+    // 필터가 전체로 풀린다. id 로 못 찾으면 사라진 같은 이름 타입의 켜짐/꺼짐을 물려받아야 한다.
+    const other = createOntologySchema({ entities: SCHEMA.entities.map((e) => ({ ...e, id: (e.id ?? 0) + 100 })) });
+    const { user } = renderOntology('model', { handlers: ontologyHandlers({ schemas: { 1: createOntologySchema(), 2: other } }) });
+    await expectNodeCount('schema-graph', 6);
+    await user.click(typeButton(/^Building/));
+    await expectNodeCount('schema-graph', 5);
+
+    await chooseOption(user, screen.getByRole('combobox', { name: '온톨로지 선택' }), '건축물 대장');
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '온톨로지 선택' })).toHaveTextContent('건축물 대장'));
+
+    await expectNodeCount('schema-graph', 5);
+    expect(typeButton(/^Building/)).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('같은 온톨로지에서 꺼 둔 타입을 지우고 같은 이름으로 다시 만들면 새 타입이라 켜진다 (WD-1653 리뷰 후속)', async () => {
+    // 이름 이어받기는 온톨로지 전환(겹치는 id 없음)에만 쓴다 — 같은 온톨로지에서 새 id 로 온 타입은 새 타입이다.
+    const schemas = { 1: createOntologySchema(), 2: createOntologySchema() };
+    const { user, queryClient } = renderOntology('model', { handlers: ontologyHandlers({ schemas }) });
+    await expectNodeCount('schema-graph', 6);
+    await user.click(typeButton(/^Building/));
+    await expectNodeCount('schema-graph', 5);
+
+    schemas[1] = createOntologySchema({
+      schemaVersion: 2,
+      entities: SCHEMA.entities.map((e) => (e.type === 'Building' ? { ...e, id: 50 } : e)),
+    });
+    await act(() => queryClient.invalidateQueries());
+
+    await waitFor(() => expect(typeButton(/^Building/)).toHaveAttribute('aria-pressed', 'true'));
+    await expectNodeCount('schema-graph', 6);
   });
 
   it('켜 둔 타입 이름을 바꾸면 켜진 채 남는다 (WD-1653)', async () => {

@@ -352,9 +352,11 @@ function normalizeActiveTypes(selected: Set<string>, allTypes: string[]): Set<st
 }
 
 /**
- * 타입 목록이 바뀔 때 켜짐/꺼짐 이어받기(WD-1653) — 이름이 아니라 타입(엔티티 id, 없으면 이름) 단위로 본다.
- * 이전 목록에 같은 키가 있으면 그때 이름의 켜짐/꺼짐을 물려받고(이름 변경·맞바꾸기), 없던 키는 새 타입이라 켠다.
- * 결과는 normalizeActiveTypes 로 정규화한다 — 모든 타입이 켜지면 null(전체).
+ * 타입 목록이 바뀔 때 켜짐/꺼짐 이어받기(WD-1653) — 먼저 타입(엔티티 id, 없으면 이름) 단위로 본다.
+ * 이전 목록에 같은 키가 있으면 그때 이름의 켜짐/꺼짐을 물려받는다(이름 변경·맞바꾸기).
+ * 다른 온톨로지로 바뀌어 키가 하나도 겹치지 않으면 같은 이름의 켜짐/꺼짐을 물려받는다(WD-1653 리뷰 후속) — 실제 DB 에서는
+ * 온톨로지마다 같은 이름 타입도 id 가 달라, id 만 보면 필터가 전체로 풀린다(기존 동작은 이름 기준 이어받기).
+ * 둘 다 없으면 새 타입이라 켠다. 결과는 normalizeActiveTypes 로 정규화한다 — 모든 타입이 켜지면 null(전체).
  */
 function carryOverActiveTypes(
   prevEntities: EntityTypeDef[],
@@ -363,7 +365,13 @@ function carryOverActiveTypes(
 ): Set<string> | null {
   const keyOf = (e: EntityTypeDef): number | string => e.id ?? e.type;
   const prevOn = new Map(prevEntities.map((e) => [keyOf(e), activeTypes.has(e.type)]));
-  const kept = nextEntities.filter((e) => prevOn.get(keyOf(e)) ?? true).map((e) => e.type);
+  // 이름으로 물려받기는 앞뒤 목록에 같은 id 가 하나도 없을 때(다른 온톨로지로 전환)만 쓴다 — 같은 온톨로지 안에서
+  // 지우고 같은 이름으로 다시 만든 타입은 새 타입이라 켜야 한다(id 없는 타입은 이미 이름이 키라 해당 없음).
+  const switched = !nextEntities.some((e) => e.id != null && prevOn.has(e.id));
+  const goneOnByName = new Map(switched ? prevEntities.map((e) => [e.type, activeTypes.has(e.type)]) : []);
+  const kept = nextEntities
+    .filter((e) => prevOn.get(keyOf(e)) ?? goneOnByName.get(e.type) ?? true)
+    .map((e) => e.type);
   return normalizeActiveTypes(new Set(kept), nextEntities.map((e) => e.type));
 }
 
@@ -779,7 +787,7 @@ export default function OntologyPage() {
     // 좁은 화면 배너에 필터로 남는다. 합친 결과가 모든 타입을 담으면 null(전체)로 정규화한다.
     // 타입이 정말 0개가 되면 정규화가 null(전체)로 돌려 옛 이름이 「전체」 버튼·좁은 화면 배너에 남지 않는다.
     // null(전체)은 이미 "새 타입 포함 전체 표시"라 손대지 않는다.
-    // WD-1653: 켜짐/꺼짐은 이름이 아니라 타입(엔티티 id) 단위로 이어받는다(carryOverActiveTypes) — 이름만 보면
+    // WD-1653: 켜짐/꺼짐은 타입(엔티티 id) 단위로 이어받는다(규칙은 carryOverActiveTypes 주석) — 이름만 보면
     // 꺼 둔 타입이 이름만 바꿔도 「새 타입」으로 켜지고, 한 번의 갱신에 온 맞바꾸기·「삭제 + 그 이름으로 변경」이 꼬인다.
     if (activeTypes !== null) {
       const next = carryOverActiveTypes(prevFilterEntities, filterEntities, activeTypes);
