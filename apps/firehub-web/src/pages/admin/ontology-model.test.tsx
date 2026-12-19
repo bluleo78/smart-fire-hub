@@ -88,6 +88,145 @@ describe('온톨로지 — 지식 모델 렌더', () => {
   });
 });
 
+describe('온톨로지 — 지식 모델 타입 0개 선택 안내(WD-1641)', () => {
+  /** 타입 칩을 하나씩 눌러 모두 끈다 — 매 클릭 뒤 눌림 해제를 확인해 다음 클릭이 갱신된 화면을 누르게 한다 */
+  async function turnAllChipsOff(user: ReturnType<typeof renderOntology>['user']) {
+    for (const chip of typeButtons()) {
+      await user.click(chip);
+      expect(chip).toHaveAttribute('aria-pressed', 'false');
+    }
+  }
+
+  it('칩을 모두 끄면 「선택한 타입이 없습니다.」와 「타입 필터 초기화」가 보이고, 누르면 타입이 돌아온다 (WD-1641)', async () => {
+    const { user } = renderOntology('model', { handlers: ontologyHandlers() });
+    await expectNodeCount('schema-graph', 6);
+    expect(screen.queryByTestId('schema-graph-no-types')).not.toBeInTheDocument();
+    await turnAllChipsOff(user);
+
+    // DelayedStatus 는 낭독 지연 뒤에 문구를 그리므로 find 로 기다린다
+    expect(await screen.findByText('선택한 타입이 없습니다.')).toBeInTheDocument();
+    for (const chip of typeButtons()) expect(chip).toHaveAttribute('aria-pressed', 'false');
+    await expectNodeCount('schema-graph', 0);
+
+    await user.click(within(screen.getByTestId('schema-graph-no-types')).getByRole('button', { name: '타입 필터 초기화' }));
+    for (const chip of typeButtons()) expect(chip).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByText('선택한 타입이 없습니다.')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('schema-graph-no-types')).not.toBeInTheDocument();
+    await expectNodeCount('schema-graph', 6);
+  });
+
+  it('「타입 필터 초기화」를 누르면 안내가 사라져도 초점이 타입 검색 입력으로 간다 (WD-1641)', async () => {
+    const { user } = renderOntology('model', { handlers: ontologyHandlers() });
+    await expectNodeCount('schema-graph', 6);
+    await turnAllChipsOff(user);
+    await user.click(await screen.findByRole('button', { name: '타입 필터 초기화' }));
+    expect(screen.queryByTestId('schema-graph-no-types')).not.toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: '타입 검색' })).toHaveFocus();
+  });
+
+  it('필터 패널을 접은 채 초기화하면 초점이 body 로 떨어지지 않고 「지식 모델」 탭으로 간다 (WD-1641)', async () => {
+    const { user } = renderOntology('model', { handlers: ontologyHandlers() });
+    await expectNodeCount('schema-graph', 6);
+    await turnAllChipsOff(user);
+    await user.click(screen.getByRole('button', { name: '타입 필터 접기' }));
+    await user.click(await screen.findByRole('button', { name: '타입 필터 초기화' }));
+    expect(screen.queryByTestId('schema-graph-no-types')).not.toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: '지식 모델' })).toHaveFocus();
+  });
+
+  it('수정 모드(필터 패널이 없음)에서 초기화해도 초점이 「지식 모델」 탭으로 간다 (WD-1641)', async () => {
+    const { user } = renderOntology('model', { handlers: ontologyHandlers() });
+    await expectNodeCount('schema-graph', 6);
+    await turnAllChipsOff(user);
+    await user.click(screen.getByRole('button', { name: '수정 모드' }));
+    await user.click(await screen.findByRole('button', { name: '타입 필터 초기화' }));
+    expect(screen.queryByTestId('schema-graph-no-types')).not.toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: '지식 모델' })).toHaveFocus();
+  });
+
+  it('칩이 일부만 꺼진 상태에서는 0개 안내를 띄우지 않는다 (WD-1641)', async () => {
+    const { user } = renderOntology('model', { handlers: ontologyHandlers() });
+    await expectNodeCount('schema-graph', 6);
+    await user.click(typeButton(/^Building/));
+    await expectNodeCount('schema-graph', 5);
+    expect(screen.queryByTestId('schema-graph-no-types')).not.toBeInTheDocument();
+    expect(screen.queryByText('선택한 타입이 없습니다.')).not.toBeInTheDocument();
+  });
+
+  it('켜 둔 타입이 하나뿐인데 그 타입이 삭제돼 보이는 타입이 0개가 되면 빈 캔버스 대신 안내를 띄운다 (WD-1641)', async () => {
+    // 필터 {Building} → 수정 모드에서 Building 삭제 → 사라진 이름이 Set 에서 빠져 0개 선택이 된다(#412 동기화, WD-1641)
+    const schemas = { 1: createOntologySchema(), 2: createOntologySchema() };
+    const removed = http.delete('/api/v1/ontology/1/entity-types/2', () => {
+      schemas[1] = createOntologySchema({
+        schemaVersion: 2,
+        entities: SCHEMA.entities.filter((e) => e.type !== 'Building'),
+        relations: SCHEMA.relations.filter((r) => r.subject !== 'Building' && r.object !== 'Building'),
+      });
+      return HttpResponse.json({ schemaVersion: 2, deletedRelationIds: [1, 4] });
+    });
+    const { user } = renderOntology('model', { handlers: [removed, ...ontologyHandlers({ schemas })] });
+    await expectNodeCount('schema-graph', 6);
+    await turnAllChipsOff(user);
+    await user.click(typeButton(/^Building/));
+    expect(typeButton(/^Building/)).toHaveAttribute('aria-pressed', 'true');
+
+    await user.click(screen.getByRole('button', { name: '수정 모드' }));
+    await user.click(await screen.findByTestId('outline-entity-2'));
+    await user.click(await screen.findByTestId('entity-delete-trigger'));
+    await user.click(screen.getByTestId('entity-delete-confirm'));
+    await waitFor(() => expect(screen.queryByTestId('outline-entity-2')).not.toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: '수정 모드' }));
+
+    // 스키마에는 타입이 5개 남아 있으나 필터가 가리키는 타입은 없다 — 캔버스가 말없이 비지 않고 안내와 초기화 수단이 보인다
+    await expectNodeCount('schema-graph', 0);
+    expect(await screen.findByText('선택한 타입이 없습니다.')).toBeInTheDocument();
+    await user.click(within(screen.getByTestId('schema-graph-no-types')).getByRole('button', { name: '타입 필터 초기화' }));
+    await expectNodeCount('schema-graph', 5);
+    expect(screen.queryByTestId('schema-graph-no-types')).not.toBeInTheDocument();
+  });
+
+  it('꺼 둔 타입이 삭제돼 남은 타입이 모두 켜져 있으면 필터가 전체로 돌아가 「전체」 버튼이 사라진다 (WD-1641)', async () => {
+    // Building 만 끈 부분 선택 → Building 삭제 → 사라진 이름을 빼면 남은 5개가 모두 켜진 것이므로 null(전체)로 정규화된다
+    const schemas = { 1: createOntologySchema(), 2: createOntologySchema() };
+    const removed = http.delete('/api/v1/ontology/1/entity-types/2', () => {
+      schemas[1] = createOntologySchema({
+        schemaVersion: 2,
+        entities: SCHEMA.entities.filter((e) => e.type !== 'Building'),
+        relations: SCHEMA.relations.filter((r) => r.subject !== 'Building' && r.object !== 'Building'),
+      });
+      return HttpResponse.json({ schemaVersion: 2, deletedRelationIds: [1, 4] });
+    });
+    const { user } = renderOntology('model', { handlers: [removed, ...ontologyHandlers({ schemas })] });
+    await expectNodeCount('schema-graph', 6);
+    await user.click(typeButton(/^Building/));
+    const panel = screen.getByTestId('type-filter-panel');
+    expect(within(panel).getByRole('button', { name: '전체' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '수정 모드' }));
+    await user.click(await screen.findByTestId('outline-entity-2'));
+    await user.click(await screen.findByTestId('entity-delete-trigger'));
+    await user.click(screen.getByTestId('entity-delete-confirm'));
+    await waitFor(() => expect(screen.queryByTestId('outline-entity-2')).not.toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: '수정 모드' }));
+
+    await expectNodeCount('schema-graph', 5);
+    const panelAfter = screen.getByTestId('type-filter-panel');
+    expect(within(panelAfter).queryByRole('button', { name: '전체' })).not.toBeInTheDocument();
+  });
+
+  it('스키마 타입이 0개면 0개 안내를 띄우지 않는다 (WD-1641)', async () => {
+    renderOntology('model', {
+      handlers: ontologyHandlers({
+        schemas: { 1: createOntologySchema({ entities: [], relations: [] }), 2: createOntologySchema() },
+      }),
+    });
+    // 타입이 없는 스키마는 캔버스 대신 빈 상태 CTA 를 그린다 — 그 화면이 뜬 뒤에도 0개 안내는 없어야 한다
+    expect(await screen.findByText('아직 엔티티 타입이 없습니다')).toBeInTheDocument();
+    expect(screen.queryByTestId('schema-graph-no-types')).not.toBeInTheDocument();
+    expect(screen.queryByText('선택한 타입이 없습니다.')).not.toBeInTheDocument();
+  });
+});
+
 describe('온톨로지 — 지식 모델 탭 목록 게이트', () => {
   it('지식 모델이 하나도 없으면 빈 상태와 생성 CTA 를 보이고 CTA 가 생성 대화상자를 연다', async () => {
     const { user } = renderOntology('model', { handlers: ontologyHandlers({ summaries: [] }) });

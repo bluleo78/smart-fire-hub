@@ -31,7 +31,8 @@ type CyWithExpandCollapse = cytoscape.Core & {
 
 type Props = SearchResetProps & {
   graph: GraphData;
-  activeTypes: Set<string>;
+  // WD-1641: null = 전체, 빈 Set = 0개 선택(노드 0건).
+  activeTypes: Set<string> | null;
   search: string;
   onNodeSelect: (n: GraphNode) => void;
   // 서랍이 보여 주는 노드 키 — 캔버스 선택의 단일 원본(WD-1398). null 이면 선택을 모두 푼다(서랍 닫힘).
@@ -333,7 +334,7 @@ const FIT_PADDING = 40;
 // 인스턴스 그래프 캔버스 — 개체·관계를 Cytoscape.js(Canvas)로 렌더링하며, 레이아웃은 모드에 따라
 // 평탄 모드는 euler·묶기 모드는 fcose를 쓴다(선택 근거는 FCOSE_GROUPED_LAYOUT 주석 참고). 단 (WD-378) 묶기 모드에서
 // 노드가 GROUPED_FULL_LAYOUT_MAX_NODES를 넘으면 자식 없이 타입별 요약 노드만 원 위에 그린다.
-// activeTypes(빈 Set이면 전체)·search(이름 부분일치, 대소문자 무시)로 필터링하며, 노드 tap 시 상세 드로어 오픈을 위임한다.
+// activeTypes(null이면 전체, 빈 Set이면 0개 선택)·search(이름 부분일치, 대소문자 무시)로 필터링하며, 노드 tap 시 상세 드로어 오픈을 위임한다.
 // 캔버스는 DOM 노드가 없으므로 테스트/디버그를 위해 컨테이너에 data-node-count를 노출하고, dev에서 cy 인스턴스를 window에 싣는다.
 export default function InstanceGraph(props: Props) {
   const { graph, activeTypes, search, onNodeSelect, selectedKey, focusSeq = 0, grouped, palette, onResetTypes, resetFocusRef, onOpenModel } = props;
@@ -472,7 +473,7 @@ export default function InstanceGraph(props: Props) {
   // 이 함수는 ref 만 읽으므로 값이 늘 최신이다 — effect 와 renderElements() 는 자신이 만든 닫힘으로
   // 불러도 결과가 같아, 같은 함수를 가리키는 ref 를 따로 둘 필요가 없다(WD-1398).
 
-  // 타입 토글·검색 필터 적용(activeTypes 비어 있으면 전체 표시).
+  // 타입 토글·검색 필터 적용(activeTypes 가 null 이면 전체 표시, 빈 Set 이면 아무것도 표시하지 않음 — WD-1641).
   // (WD-1127) searchHasMatch — 검색어가 타입 필터와 무관하게 전체 노드 중 하나라도 맞는지(검색어가 비면 true).
   // 같은 부분일치 판정을 한 번만 돌려 얻는다: 검색어가 맞는 노드가 있는데 타입 필터가 숨겨 0건이 된 경우
   // 검색어를 탓하면 안 되므로(오해 유발) 0건 안내 갈래를 이걸로 가른다.
@@ -484,7 +485,7 @@ export default function InstanceGraph(props: Props) {
     const { nodes, edges } = filterGraphByNode(graph, (n) => {
       const nameMatches = lower === '' || n.name.toLowerCase().includes(lower);
       if (nameMatches) hasMatch = true;
-      return (deferredActiveTypes.size === 0 || deferredActiveTypes.has(n.type)) && nameMatches;
+      return (deferredActiveTypes === null || deferredActiveTypes.has(n.type)) && nameMatches;
     });
     return { filteredNodes: nodes, filteredEdges: edges, searchHasMatch: hasMatch };
   }, [graph, deferredActiveTypes, q]);
@@ -1126,7 +1127,7 @@ export default function InstanceGraph(props: Props) {
             <>
               <SearchX className="h-10 w-10 text-muted-foreground" />
               {/* 0건인 채 다른 타입 조합으로 바뀌어도 다시 낭독되도록 선택 타입 집합을 key 로 */}
-              <DelayedStatus announceKey={[...deferredActiveTypes].sort().join(',')}>
+              <DelayedStatus announceKey={deferredActiveTypes === null ? '*' : [...deferredActiveTypes].sort().join(',')}>
                 <p className="text-sm font-medium">선택한 타입에 맞는 노드가 없습니다.</p>
               </DelayedStatus>
               {onResetTypes && (

@@ -1,8 +1,10 @@
 import cytoscape from 'cytoscape';
 import edgehandles from 'cytoscape-edgehandles';
+import { SearchX } from 'lucide-react';
 import { useTheme } from 'next-themes';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import { DelayedStatus, ResetButton } from '@/components/ui/table-empty';
 import { useCanvasBackground } from '@/hooks/useCanvasBackground';
 import type { TypePalette } from '@/lib/ontology-colors';
 import {
@@ -56,10 +58,16 @@ interface Props {
   // 호출·확인 다이얼로그 오픈)는 OntologyPage의 몫이다.
   onRequestDeleteEntity?: (entityTypeId: number) => void;
   onRequestDeleteRelation?: (relationId: number) => void;
-  // 좌측 타입 필터 패널(TypeFilterPanel)이 공유하는 활성 타입 집합(#411) — 빈 Set/미전달은 전체
-  // 활성(TypeFilterPanel/InstanceGraph와 동일한 "빈 Set = 전체" 규약)이다. 인스턴스 탭과 달리 이
+  // 좌측 타입 필터 패널(TypeFilterPanel)이 공유하는 활성 타입 집합(#411) — null/미전달은 전체
+  // 활성, 빈 Set 은 0개 선택(TypeFilterPanel/InstanceGraph와 동일한 WD-1641 규약)이다. 인스턴스 탭과 달리 이
   // 컴포넌트는 이전까지 이 prop을 받지 않아, 칩을 꺼도 스키마 캔버스만 변화가 없었다(#411 원인).
-  activeTypes?: Set<string>;
+  // WD-1641: null·미전달 = 전체, 빈 Set = 0개 선택.
+  activeTypes?: Set<string> | null;
+  // 0개 선택 안내(WD-1641)의 「타입 필터 초기화」 — 누르면 필터를 전체(null)로 돌린다. 안 넘기면 버튼 없이 안내만 보인다.
+  onResetTypes?: () => void;
+  // 「타입 필터 초기화」를 누르면 안내 오버레이와 버튼이 사라져 초점이 body 로 떨어지므로(WD-985 와 같은 이유), 초기화 뒤
+  // 초점을 옮길 요소 — InstanceGraph 의 resetFocusRef 와 같은 모양이다(WD-1641). 안 넘기면 초점을 옮기지 않는다.
+  resetFocusRef?: RefObject<HTMLElement | null>;
   // (#396) 타입 색 팔레트 — OntologyPage가 현재 온톨로지의 전체 타입 목록으로 한 번 만들어
   // 타입 필터 패널·인스펙터와 함께 공유한다. 이 캔버스가 schema.entities로 팔레트를 자체
   // 생성하면 필터로 타입을 끈 순간(activeEntities가 줄어듦) 남은 타입들의 색이 통째로 밀린다.
@@ -125,6 +133,8 @@ export default function SchemaGraph({
   onRequestDeleteEntity,
   onRequestDeleteRelation,
   activeTypes,
+  onResetTypes,
+  resetFocusRef,
   palette,
 }: Props) {
   const { resolvedTheme } = useTheme();
@@ -216,11 +226,11 @@ export default function SchemaGraph({
   // entityId 값이 같아지지만, 폴백 분기(`name:${type}`)에서는 entityId가 undefined라 서로 다르다.
   // 선택 동기화 effect가 쓰는 셀렉터(cy.nodes('[entityId = N]'))를 건드리면 회귀 원인이 두 갈래가
   // 되므로 필드는 유지한다.
-  // 타입 필터(#411) — activeTypes가 비어 있거나 안 넘어오면 전체 활성(TypeFilterPanel/InstanceGraph와
+  // 타입 필터(#411) — activeTypes가 null 이거나 안 넘어오면 전체 활성, 빈 Set 이면 모두 비활성(WD-1641; TypeFilterPanel/InstanceGraph와
   // 동일 규약). activeEntities/activeRelations는 대체 목록(keyboardItems)·data-node-count·aria-label이
   // 참조한다 — 캔버스는 전체 스키마로 요소를 만들고 숨김 클래스로 거르므로 이 집합을 쓰지 않는다.
   // isTypeActive(type)은 "사용자가 이 타입을 껐는가"만 판단한다.
-  const isTypeActive = useCallback((type: string) => !activeTypes || activeTypes.size === 0 || activeTypes.has(type), [activeTypes]);
+  const isTypeActive = useCallback((type: string) => !activeTypes || activeTypes.has(type), [activeTypes]);
   const activeEntities = useMemo(() => schema.entities.filter((e) => isTypeActive(e.type)), [schema.entities, isTypeActive]);
   const activeRelations = useMemo(
     () => schema.relations.filter((r) => isTypeActive(r.subject) && isTypeActive(r.object)),
@@ -764,6 +774,24 @@ export default function SchemaGraph({
     <div className="relative h-full w-full" data-testid="schema-graph" data-node-count={activeEntities.length}>
       {/* canvas는 대체 텍스트가 없어 접근성 트리에서 제외 — 텍스트 대체물은 GraphKeyboardList가 담당한다. */}
       <div ref={containerRef} className="h-full w-full" aria-hidden="true" />
+
+      {/* 타입 필터가 걸렸는데 보이는 타입이 0개면(WD-1641) 캔버스가 말없이 비어 고장처럼 보였다 — 이유와 되돌릴 수단을 안내한다.
+          칩을 모두 끈 빈 Set 뿐 아니라, 켜 둔 타입이 수정 모드에서 삭제돼 Set 에 사라진 이름만 남은 경우(#412 동기화는 추가만 한다)도
+          같으므로 Set 크기가 아니라 실제로 걸러진 목록(activeEntities)으로 판단한다. 필터가 없으면(null) 모든 타입이 보여
+          activeEntities 가 비지 않으므로 따로 확인하지 않는다.
+          스키마에 타입이 없는 경우(빈 상태 CTA 몫)는 제외하고, InstanceGraph 의 0건 안내와 같은 모양으로 캔버스를 덮는다. */}
+      {activeEntities.length === 0 && schema.entities.length > 0 && (
+        <div
+          className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-background text-center"
+          data-testid="schema-graph-no-types"
+        >
+          <SearchX className="h-10 w-10 text-muted-foreground" />
+          <DelayedStatus>
+            <p className="text-sm font-medium">선택한 타입이 없습니다.</p>
+          </DelayedStatus>
+          {onResetTypes && <ResetButton label="타입 필터 초기화" onReset={onResetTypes} focusRef={resetFocusRef} />}
+        </div>
+      )}
 
       {/* 드래그 관계 연결 인라인 입력(S3 Task 2) — ehcomplete가 채운 pendingConnection이 있을 때만
           뜬다. editing도 함께 검사한다(리뷰 I-3) — [editing] effect가 꺼질 때 pendingConnection을
