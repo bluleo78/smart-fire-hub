@@ -803,9 +803,21 @@ describe('표 반복 컨트롤의 접근성 배선 (#338·#340·#342)', () => {
     expect(rejectBtn).toHaveTextContent(/^거부$/);
   });
 
+  it('같은 속성의 정정값 입력칸이 행마다 다른 이름을 갖고 보이는 안내 문구를 담는다 (WD-1637)', async () => {
+    renderInbox([simpleList({ items: [
+      createPropertyReviewItem({ id: 101, payload: { entityKey: 'Person:홍길동', entityType: 'Person', propertyName: 'age', dataType: 'text', rawText: '스물다섯살', sourceChunkIds: [7] } }),
+      createPropertyReviewItem({ id: 102, payload: { entityKey: 'Person:김철수', entityType: 'Person', propertyName: 'age', dataType: 'text', rawText: '서른살', sourceChunkIds: [7] } }),
+      createPropertyReviewItem({ id: 103 }),
+    ] }).handler]);
+    expect(await screen.findByRole('textbox', { name: 'Person.age — 원문 “스물다섯살” — 정정 텍스트' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Person.age — 원문 “서른살” — 정정 텍스트' })).toBeInTheDocument();
+    // 숫자 속성도 보이는 안내 문구가 이름에 그대로 들어간다(id 103 — 팩토리 기본값 Incident.피해액·number·“수천만원대”)
+    expect(screen.getByRole('textbox', { name: 'Incident.피해액 — 원문 “수천만원대” — 정정 숫자(예: 30000000)' })).toBeInTheDocument();
+  });
+
   it('속성 정정값 오류가 aria-describedby 로 입력에 연결되어 사유가 낭독된다', async () => {
     const view = renderInbox([simpleList({ items: [createDatePropertyReviewItem()] }).handler]);
-    const input = await screen.findByLabelText('occurredAt 정정값');
+    const input = await screen.findByLabelText('Incident.occurredAt — 원문 “작년 겨울쯤” — YYYY-MM-DD');
 
     // 정상 입력 상태에서는 오류 연결이 없어야 한다
     await fill(view.user, input, '2026-01-02');
