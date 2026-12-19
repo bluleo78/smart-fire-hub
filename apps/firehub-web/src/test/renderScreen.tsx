@@ -1,4 +1,3 @@
-/* eslint-disable react-refresh/only-export-components -- 시험 도구 파일이라 빠른 새로고침과 무관 */
 /**
  * 화면 단위 렌더 헬퍼(WD-1429) — 한 화면(컴포넌트)을 실제 라우터·React Query·MSW 위에 올린다.
  * 앱 셸(사이드바 등)은 올리지 않는다. 셸까지 필요하면 renderPage 를 쓴다.
@@ -7,8 +6,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, type RenderResult } from '@testing-library/react';
 import userEvent, { type UserEvent } from '@testing-library/user-event';
 import type { RequestHandler } from 'msw';
-import { type ReactElement, useEffect } from 'react';
-import { BrowserRouter, Route, Routes, useLocation } from 'react-router-dom';
+import type { ReactElement } from 'react';
+import { BrowserRouter, Route, Routes } from 'react-router-dom';
 
 import { Toaster } from '@/components/ui/sonner';
 import { TooltipProvider } from '@/components/ui/tooltip';
@@ -32,39 +31,37 @@ export function createTestQueryClient(): QueryClient {
   return client;
 }
 
-/** 라우터 안의 현재 주소를 콜백으로 알린다 — 시험이 location() 으로 읽는다. */
-function LocationProbe({ onChange }: { onChange: (loc: string) => void }) {
-  const loc = useLocation();
-  useEffect(() => {
-    onChange(loc.pathname + loc.search);
-  }, [loc, onChange]);
-  return null;
-}
-
 export type ScreenResult = RenderResult & {
   user: UserEvent;
   queryClient: QueryClient;
+  /**
+   * 지금 브라우저 주소(pathname+search) — navigate 직후 렌더 전에도 새 주소를 돌려준다(WD-1659).
+   * 주소가 바뀌었다고 새 화면이 그려졌다는 뜻은 아니다 — 이동 뒤 화면을 볼 때는 findBy* 로 기다린다
+   * (renderPage 와 같은 규칙. waitFor 는 끝날 때 한 번 더 큐를 비워 대개 렌더도 끝나 있지만 그것에 기대지 않는다).
+   */
   location: () => string;
 };
 
 /**
- * 두 헬퍼(renderScreen·renderPage) 공통 마운트 — MSW 시작·핸들러 등록·시작 주소·QueryClient·render·user 조립을 한 번만 적는다.
- * location 은 헬퍼마다 읽는 방법이 달라(라우터 안 훅 vs 브라우저 주소) 호출한 쪽이 붙인다.
+ * 두 헬퍼(renderScreen·renderPage) 공통 마운트 — MSW 시작·핸들러 등록·시작 주소·QueryClient·render·user·location 조립을 한 번만 적는다.
+ * location 을 여기서 한 번만 붙여 두 헬퍼의 주소 읽기가 다시 갈라지지 않게 한다(WD-1659 — renderScreen 만 effect 로 늦게 적어 흔들렸다).
  * @param tree QueryClientProvider 안쪽에 올릴 트리
  * @param path 시작 주소(history 에 심는다)
  * @param handlers 이 시험의 MSW 핸들러(서버 기본 핸들러보다 우선)
  */
-export function mountWithQueryClient(
-  tree: ReactElement,
-  path: string,
-  handlers: RequestHandler[],
-): RenderResult & { user: UserEvent; queryClient: QueryClient } {
+export function mountWithQueryClient(tree: ReactElement, path: string, handlers: RequestHandler[]): ScreenResult {
   startMswServer();
   server.use(...handlers);
   window.history.replaceState(null, '', path);
   const queryClient = createTestQueryClient();
   const view = render(<QueryClientProvider client={queryClient}>{tree}</QueryClientProvider>);
-  return { ...view, user: userEvent.setup(), queryClient };
+  return {
+    ...view,
+    user: userEvent.setup(),
+    queryClient,
+    // 두 헬퍼 모두 BrowserRouter 라 navigate 때 history(window.location)가 동기로 바뀐다 — 렌더·effect 를 기다리지 않고 바로 읽는다.
+    location: () => window.location.pathname + window.location.search,
+  };
 }
 
 /**
@@ -78,13 +75,11 @@ export function renderScreen(
   opts: { path?: string; route?: string; handlers?: RequestHandler[]; auth?: Partial<AuthContextValue> } = {},
 ): ScreenResult {
   const { path = '/', route, handlers = [], auth } = opts;
-  const current = { value: path };
-  const view = mountWithQueryClient(
+  return mountWithQueryClient(
     <AuthContext.Provider value={{ ...testAuthValue, ...auth }}>
       <BrowserRouter>
         <TooltipProvider delayDuration={0}>
           {route === undefined ? ui : <Routes><Route path={route} element={ui} /></Routes>}
-          <LocationProbe onChange={(l) => { current.value = l; }} />
           <Toaster richColors />
         </TooltipProvider>
       </BrowserRouter>
@@ -92,5 +87,4 @@ export function renderScreen(
     path,
     handlers,
   );
-  return { ...view, location: () => current.value };
 }

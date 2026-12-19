@@ -4,7 +4,8 @@
 import { useQuery } from '@tanstack/react-query';
 import { screen } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { Link } from 'react-router-dom';
+import { useEffect } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 
 import { client } from '@/api/client';
@@ -45,6 +46,27 @@ describe('renderScreen', () => {
       auth: { user: { id: 9, username: 'zed', name: '덮어쓴이름', email: 'z@x.com' } as never },
     });
     expect(screen.getByText('덮어쓴이름')).toBeVisible();
+  });
+
+  it('navigate 직후 렌더 전에도 location() 이 새 주소를 돌려준다 (WD-1659)', async () => {
+    // 렌더 밖에서 navigate 를 부를 수 있게 꺼내 둔다
+    const nav: { go?: (to: string) => void } = {};
+    function NavGrabber() {
+      const navigate = useNavigate();
+      // 렌더 중 바깥 변수를 바꾸면 react-hooks 규칙에 걸려 effect 로 꺼낸다 —
+      // renderScreen 의 render 가 act 안이라 돌아온 뒤에는 이 effect 가 이미 돌아 nav.go 가 채워져 있다
+      useEffect(() => {
+        nav.go = navigate;
+      }, [navigate]);
+      return <span>준비</span>;
+    }
+    const { location } = renderScreen(<NavGrabber />, { path: '/start' });
+    expect(screen.getByText('준비')).toBeVisible();
+    // act 밖에서 부르면 React 렌더·effect 는 아직 돌지 않는다 — 주소만 바뀐 순간을 본다
+    nav.go!('/after?page=2');
+    expect(location()).toBe('/after?page=2');
+    // 미뤄 둔 렌더를 끝까지 흘려보내 다음 시험에 새지 않게 — 새 주소로 다시 그려진 뒤에도 화면이 남는지 본다
+    expect(await screen.findByText('준비')).toBeVisible();
   });
 });
 

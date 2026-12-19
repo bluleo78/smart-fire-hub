@@ -35,10 +35,6 @@ export function renderPage(
   // 같은 파일 안 시험 사이에 모듈 전역 토큰이 남지 않게 비운다.
   setAccessToken(null);
   localStorage.setItem('hasSession', 'true');
-  const view = mountWithQueryClient(<App />, path, [...handlers, ...authHandlers(auth), ...shellHandlers]);
-  return {
-    ...view,
-    // App 밖에서는 useLocation 을 쓸 수 없어 브라우저 주소를 직접 읽는다.
-    location: () => window.location.pathname + window.location.search,
-  };
+  // location 은 공통 마운트가 브라우저 주소를 바로 읽어 붙인다(App 밖이라 useLocation 은 쓸 수 없다).
+  return mountWithQueryClient(<App />, path, [...handlers, ...authHandlers(auth), ...shellHandlers]);
 }
