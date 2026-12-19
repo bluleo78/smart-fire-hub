@@ -248,9 +248,11 @@ export default function AccountListPage() {
             ) : rows.length > 0 ? (
               rows.map((a) => (
                 <TableRow key={a.id}>
-                  <TableCell className="font-medium" title={`userId: ${a.id}`}>
+                  {/* 이름 전문과 userId 를 하나의 title 로 합친다 — 칸 title 과 span title 이 겹쳐 userId 쪽이 가려지고,
+                      이름과 같은 title 이 스크린리더에 두 번 읽히던 문제를 함께 없앤다(WD-1628 리뷰 지적 5). */}
+                  <TableCell className="font-medium">
                     <span className="inline-flex items-center gap-2">
-                      {a.name}
+                      <span className="max-w-[16rem] truncate" title={`${a.name} (userId: ${a.id})`}>{a.name}</span>
                       {a.operator && <Badge variant="outline">운영자</Badge>}
                     </span>
                   </TableCell>

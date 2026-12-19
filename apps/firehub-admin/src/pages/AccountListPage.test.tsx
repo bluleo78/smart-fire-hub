@@ -48,19 +48,20 @@ const advance = (ms: number) =>
     await vi.advanceTimersByTimeAsync(ms);
   });
 
-describe('계정 목록 체류 중 동기화 (WD-1612)', () => {
-  beforeEach(() => {
-    // React Query 의 주기(setInterval)와 디바운스(setTimeout)만 가짜로 — Date 는 건드리지 않는다
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
-    listMock.mockReset();
-    // jsdom 에 없는 ResizeObserver — 표 가로 넘침 감시(table.tsx)가 쓰므로 아무것도 안 하는 것으로 대신한다
-    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
-  });
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    vi.useRealTimers();
-  });
+// 파일 안 모든 describe 가 쓰는 공통 세팅 — describe 마다 복사하면 세팅이 어긋나기 쉬워 한곳에 둔다.
+// React Query 의 주기(setInterval)와 디바운스(setTimeout)만 가짜로 — Date 는 건드리지 않는다.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
+  listMock.mockReset();
+  // jsdom 에 없는 ResizeObserver — 표 가로 넘침 감시(table.tsx)가 쓰므로 아무것도 안 하는 것으로 대신한다
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
 
+describe('계정 목록 체류 중 동기화 (WD-1612)', () => {
   it('계정 목록에 머무는 동안 60초 뒤 다시 조회해 새 계정과 비활성 상태를 반영한다 (WD-1612)', async () => {
     listMock
       .mockResolvedValueOnce(pageOf([account({})]))
@@ -96,5 +97,24 @@ describe('계정 목록 체류 중 동기화 (WD-1612)', () => {
 
     await advance(180_000);
     expect(listMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('계정 이름 칸 말줄임 (WD-1628)', () => {
+  it('80자 이름이 max-w-[16rem]·truncate 로 줄고 전문은 title 에 남으며, 운영자 Badge 는 말줄임 span 밖에 그대로 있다 (WD-1628)', async () => {
+    // 긴 이름이 상태·소속·생성일 열을 밀어내는 회귀를 막는 단언 — 이름 칸 폭 제한이 있는지 본다
+    const longName = '가'.repeat(80);
+    listMock.mockResolvedValue(pageOf([account({ name: longName, operator: true })]));
+    renderPage();
+    await advance(0);
+
+    // 이름 전문 + userId 를 합친 title 을 가진 말줄임 span 을 찾는다 — 칸 title 을 없애 두 title 이 겹치지 않게 됐다(WD-1628 리뷰 지적 5)
+    const nameSpan = screen.getByTitle(`${longName} (userId: 10)`);
+    expect(nameSpan).toHaveClass('max-w-[16rem]', 'truncate');
+
+    // 운영자 Badge 가 이름 잘림에 함께 잘리지 않도록 — Badge 는 말줄임 span 의 바깥 sibling 으로 렌더되어야 한다
+    const row = screen.getByRole('row', { name: /운영자/ });
+    const badge = within(row).getByText('운영자');
+    expect(nameSpan).not.toContainElement(badge);
   });
 });
