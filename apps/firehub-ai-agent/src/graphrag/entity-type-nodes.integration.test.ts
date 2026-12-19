@@ -5,7 +5,9 @@
 import neo4j from 'neo4j-driver';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { getSession, closeDriver } from './neo4j-client.js';
-import { deleteEntityTypeNodes, renameEntityTypeNodes, reconcileIngestedNodes, RECONCILE_BATCH } from './entity-type-nodes.js';
+import {
+  deleteEntityTypeNodes, renameEntityTypeNodes, reconcileIngestedNodes, syncEntityTypeNodes, RECONCILE_BATCH, TYPE_SYNC_BATCH,
+} from './entity-type-nodes.js';
 import type { Ontology } from './ontology.js';
 import { VerifiedOntologyId } from './verified-ontology-id.js';
 import { TEST_NAME_PREFIX, cleanupMarked, edgeCount, makeNode, nodeExists } from './__fixtures__/neo4j.js';
@@ -146,5 +148,59 @@ describe('reconcileIngestedNodes (integration)', () => {
     expect(await nodeExists(many[0])).toBe(false);
     expect(await nodeExists(many[many.length - 1])).toBe(false);
     expect(await typeOf(K.a12, A)).toBe('Renamed');
+  });
+});
+
+// WD-1669: 타입 노드 맞추기를 1000개 묶음 경계를 넘는 규모로 — 묶음 반복·멱등·남의 온톨로지 보호를 실 Neo4j 로 본다.
+describe('syncEntityTypeNodes (integration)', () => {
+  beforeAll(async () => { await cleanupMarked(); });
+  afterAll(async () => { await cleanupMarked(); await closeDriver(); });
+
+  const COUNT = TYPE_SYNC_BATCH + 5;
+  const bKey = `1:${TEST_NAME_PREFIX}sync-b`;
+
+  /** A 에 타입 1 노드 COUNT 개(UNWIND 한 번), B 에 타입 1 노드 1개를 심는다 — name·key 에 표지를 단다. */
+  async function seedMany() {
+    const keys = Array.from({ length: COUNT }, (_, i) => `1:${TEST_NAME_PREFIX}sync-a${i}`);
+    const s = getSession();
+    try {
+      await s.run(
+        'UNWIND $keys AS k MERGE (n:Entity {key:k}) SET n.name = substring(k, 2), n.type = $type, n.ontologyId = $oid',
+        { keys, type: 'Vehicle', oid: neo4j.int(A) },
+      );
+    } finally { await s.close(); }
+    await makeNode(bKey, `${TEST_NAME_PREFIX}sync-b`, 'Vehicle', B);
+    return keys;
+  }
+
+  /** A 안 표지 타입 1 노드 중 type 이 주어진 값인 수 — 표지 접두어로 한정해 dev 그래프의 다른 노드를 세지 않는다. */
+  async function countOfType(type: string): Promise<number> {
+    const s = getSession();
+    try {
+      const r = await s.run(
+        'MATCH (n:Entity) WHERE n.ontologyId = $oid AND n.key STARTS WITH $p AND n.type = $type RETURN count(n) AS c',
+        { oid: neo4j.int(A), p: `1:${TEST_NAME_PREFIX}sync-a`, type },
+      );
+      return r.records[0].get('c').toNumber();
+    } finally { await s.close(); }
+  }
+
+  it('이름 바꾸기: 묶음을 넘는 노드를 모두 바꾸고, 다시 불러도 0(멱등), 남의 온톨로지는 그대로', async () => {
+    await cleanupMarked(); await seedMany();
+    const current = { entities: [{ id: 1, type: 'Renamed' }] } as unknown as Ontology;
+    expect(await syncEntityTypeNodes(A, 1, current)).toEqual({ deleted: 0, renamed: COUNT });
+    expect(await countOfType('Renamed')).toBe(COUNT);
+    expect(await syncEntityTypeNodes(A, 1, current)).toEqual({ deleted: 0, renamed: 0 });
+    expect(await typeOf(bKey, B)).toBe('Vehicle');
+  });
+
+  it('삭제: 타입이 없으면 묶음을 넘는 노드를 모두 지우고, 다시 불러도 0(멱등), 남의 온톨로지는 남는다', async () => {
+    await cleanupMarked(); await seedMany();
+    const current = { entities: [] } as unknown as Ontology;
+    expect(await syncEntityTypeNodes(A, 1, current)).toEqual({ deleted: COUNT, renamed: 0 });
+    expect(await countOfType('Vehicle')).toBe(0);
+    expect(await syncEntityTypeNodes(A, 1, current)).toEqual({ deleted: 0, renamed: 0 });
+    expect(await nodeExists(bKey)).toBe(true);
+    expect(await typeOf(bKey, B)).toBe('Vehicle');
   });
 });

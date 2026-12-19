@@ -8,15 +8,15 @@ import type { FireHubApiClient } from '../mcp/api-client.js';
 // merge-entities/add-entity/add-relation 핸들러가 entityType→typeId 변환용 온톨로지를 fetch한다 —
 // 실제 HTTP 호출 없이 고정 온톨로지로 대체. datasetId 는 이제 필수 필드라(#678) "기본 온톨로지" 폴백은 없다.
 // vi.mock 팩토리는 호이스팅되므로, 팩토리 안에서 참조하는 값도 vi.hoisted로 함께 끌어올려야 한다.
-const { mergeEntitiesMock, setEntityPropertyMock, addEntityMock, addRelationMock, deleteTypeNodesMock, renameTypeNodesMock, boundOntology } = vi.hoisted(() => ({
+const { mergeEntitiesMock, setEntityPropertyMock, addEntityMock, addRelationMock, deleteTypeNodesMock, renameTypeNodesMock, syncTypeNodesMock, boundOntology } = vi.hoisted(() => ({
   mergeEntitiesMock: vi.fn(), setEntityPropertyMock: vi.fn(), addEntityMock: vi.fn(),
-  deleteTypeNodesMock: vi.fn(), renameTypeNodesMock: vi.fn(),
+  deleteTypeNodesMock: vi.fn(), renameTypeNodesMock: vi.fn(), syncTypeNodesMock: vi.fn(),
   addRelationMock: vi.fn().mockResolvedValue(undefined),
   boundOntology: { domain: 'bound', schemaVersion: 2, entities: [], relations: [] },
 }));
 vi.mock('../graphrag/synonym-merge.js', () => ({ mergeEntities: mergeEntitiesMock }));
 vi.mock('../graphrag/property-mutation.js', () => ({ setEntityProperty: setEntityPropertyMock }));
-vi.mock('../graphrag/entity-type-nodes.js', () => ({ deleteEntityTypeNodes: deleteTypeNodesMock, renameEntityTypeNodes: renameTypeNodesMock }));
+vi.mock('../graphrag/entity-type-nodes.js', () => ({ deleteEntityTypeNodes: deleteTypeNodesMock, renameEntityTypeNodes: renameTypeNodesMock, syncEntityTypeNodes: syncTypeNodesMock }));
 vi.mock('../graphrag/entity-add.js', () => ({ addEntity: addEntityMock }));
 vi.mock('../graphrag/relation-add.js', () => ({ addRelation: addRelationMock }));
 vi.mock('../graphrag/neo4j-client.js', () => ({ readWholeGraph: vi.fn() }));
@@ -61,6 +61,25 @@ describe('GET /agent/graph', () => {
     // 클라이언트가 준 5 를 그대로 쓰지 않고, RLS 왕복이 돌려준 값을 쓴다.
     expect(resolveReadableOntologyById).toHaveBeenCalledWith(expect.anything(), 5);
     expect(readWholeGraph).toHaveBeenCalledWith(42);
+  });
+
+  // WD-1669: 타입 삭제·이름 변경은 PG 가 먼저고 Neo4j 는 워커가 뒤에서 맞춘다 — 그 사이 읽기 응답이
+  // 지운 타입 노드를 빼고 뒤처진 이름을 지금 이름으로 보여야 한다.
+  it('온톨로지에 없는 타입 노드는 빼고 뒤처진 타입 이름은 지금 이름으로 돌려준다', async () => {
+    vi.mocked(resolveReadableOntologyById).mockResolvedValueOnce(
+      { ontology: { ...boundOntology, entities: [{ id: 2, type: 'B' }] }, ontologyId: 42, readable: 42 } as never,
+    );
+    vi.mocked(readWholeGraph).mockResolvedValue({
+      nodes: [
+        { key: '1:x', type: 'A', name: 'x', sourceChunkCount: 0 },
+        { key: '2:y', type: 'Old', name: 'y', sourceChunkCount: 0 },
+      ],
+      edges: [{ subjectKey: '1:x', type: 'r', objectKey: '2:y' }],
+    });
+    const res = await request(app).get('/agent/graph?ontologyId=5').set(authHeader);
+    expect(res.status).toBe(200);
+    expect(res.body.nodes).toEqual([{ key: '2:y', type: 'B', name: 'y', sourceChunkCount: 0 }]);
+    expect(res.body.edges).toEqual([]);
   });
 
   // 내부 토큰은 만능 자격증명이라, 대행 주체가 없으면 어느 테넌트를 대신해 소유권을 확인할지
@@ -369,6 +388,59 @@ describe('POST /agent/graph/delete-type-nodes · rename-type-nodes', () => {
   });
 });
 
+// WD-1669: 타입 노드 맞추기 — api 아웃박스 워커가 커밋 뒤 부르는 멱등 끝점.
+describe('POST /agent/graph/sync-type-nodes (WD-1669)', () => {
+  const path = '/agent/graph/sync-type-nodes';
+  beforeEach(() => { vi.clearAllMocks(); syncTypeNodesMock.mockResolvedValue({ deleted: 0, renamed: 4 }); });
+
+  it('해소한 온톨로지로 맞추고 {deleted, renamed} 를 200 으로 그대로 돌려준다', async () => {
+    const res = await request(app).post(path).set(authHeader).send({ ontologyId: 5, entityTypeId: 1 });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ deleted: 0, renamed: 4 });
+    expect(resolveOntologyById).toHaveBeenCalledWith(expect.anything(), 5);
+    expect(syncTypeNodesMock).toHaveBeenCalledWith(42, 1, boundOntology);
+  });
+
+  it.each([
+    [{ ontologyId: 5 }],
+    [{ ontologyId: 5, entityTypeId: 0 }],
+    [{ ontologyId: 5, entityTypeId: '1' }],
+  ])('entityTypeId 누락·오류(%j)는 400 이고 호출하지 않는다', async (body) => {
+    const res = await request(app).post(path).set(authHeader).send(body);
+    expect(res.status).toBe(400);
+    expect(resolveOntologyById).not.toHaveBeenCalled();
+    expect(syncTypeNodesMock).not.toHaveBeenCalled();
+  });
+
+  it('온톨로지 해소가 거절되면 502 이고 맞추지 않는다', async () => {
+    vi.mocked(resolveOntologyById).mockRejectedValueOnce(new Error('forbidden'));
+    const res = await request(app).post(path).set(authHeader).send({ ontologyId: 5, entityTypeId: 1 });
+    expect(res.status).toBe(502);
+    expect(syncTypeNodesMock).not.toHaveBeenCalled();
+  });
+
+  it('맞추기가 GraphMutationRejectedError 계열을 던지면 409 + 사유다', async () => {
+    syncTypeNodesMock.mockRejectedValueOnce(new OntologyConformanceError('지식 모델에 없는 타입'));
+    const res = await request(app).post(path).set(authHeader).send({ ontologyId: 5, entityTypeId: 1 });
+    expect(res.status).toBe(409);
+    expect(res.body.message).toBe('지식 모델에 없는 타입');
+  });
+
+  it('온톨로지가 없거나 안 보여 api 가 404 를 주면 404 로 구분해 돌려준다 — 워커가 끝없이 재시도하지 않게', async () => {
+    vi.mocked(resolveOntologyById).mockRejectedValueOnce(Object.assign(new Error('Not Found'), { response: { status: 404 } }));
+    const res = await request(app).post(path).set(authHeader).send({ ontologyId: 5, entityTypeId: 1 });
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: 'ontology not found' });
+    expect(syncTypeNodesMock).not.toHaveBeenCalled();
+  });
+
+  it('맞추기 장애는 502 다', async () => {
+    syncTypeNodesMock.mockRejectedValueOnce(new Error('neo4j down'));
+    const res = await request(app).post(path).set(authHeader).send({ ontologyId: 5, entityTypeId: 1 });
+    expect(res.status).toBe(502);
+  });
+});
+
 // WD-28: 판정은 읽기 지점에서만 한다 — 쓰기 라우트(검수 반영)는 읽기 판정 해소를 타지 않아야 한다.
 // 탔다면 판정 장애·읽기 제한이 승인 반영을 막고, 쓰지도 않을 왕복이 생긴다(스펙 §6).
 describe('쓰기 라우트는 그래프 읽기 판정을 하지 않는다', () => {
@@ -382,6 +454,13 @@ describe('쓰기 라우트는 그래프 읽기 판정을 하지 않는다', () =
   ])('%s 는 resolveDatasetOntology 만 쓰고 resolveReadableOntologyById 를 부르지 않는다', async (path, body) => {
     await request(app).post(path).set(authHeader).send(body);
     expect(resolveDatasetOntology).toHaveBeenCalledWith(expect.anything(), 900);
+    expect(resolveReadableOntologyById).not.toHaveBeenCalled();
+  });
+
+  it('POST /agent/graph/sync-type-nodes 는 resolveOntologyById 만 쓰고 resolveReadableOntologyById 를 부르지 않는다 (WD-1669)', async () => {
+    syncTypeNodesMock.mockResolvedValue({ deleted: 0, renamed: 0 });
+    await request(app).post('/agent/graph/sync-type-nodes').set(authHeader).send({ ontologyId: 5, entityTypeId: 1 });
+    expect(resolveOntologyById).toHaveBeenCalledWith(expect.anything(), 5);
     expect(resolveReadableOntologyById).not.toHaveBeenCalled();
   });
 });
