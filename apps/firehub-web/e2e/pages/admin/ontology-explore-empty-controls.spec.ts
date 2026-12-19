@@ -121,8 +121,8 @@ test.describe('그래프 탐색 0건 컨트롤 숨김 (WD-1354)', { tag: '@layou
   }
 
 
-  // (WD-1627) 빈 상태·검색 0건 오버레이(z-10)가 캔버스 중앙을 덮고, 좁은 폭에서는 모바일 타입 필터 칩이 오버레이 위에 보이는지 —
-  // 루트 isolate 가 캔버스 내부 오버레이를 자기 쌓임 맥락 안에 가둔다(칩은 루트 밖 z-10 으로 앞에).
+  // (WD-1627) 빈 상태·검색 0건 오버레이가 캔버스 중앙을 덮고, 좁은 폭에서는 모바일 타입 필터 칩이 오버레이 위에 보이는지 —
+  // 오버레이는 키보드 목록·칩보다 z 이 낮아야 포커스·겹침 시 칩이 위에 보인다.
   test('0건 빈 상태·검색 0건 오버레이가 캔버스를 덮고 모바일 칩이 위에 보인다 (WD-1627)', async ({
     authenticatedPage: page,
   }) => {
@@ -147,12 +147,15 @@ test.describe('그래프 탐색 0건 컨트롤 숨김 (WD-1354)', { tag: '@layou
     await page.goto('/knowledge-graph/model');
     await expect(page.getByTestId('schema-graph')).toHaveAttribute('data-node-count', /^[1-9]/);
     const list = page.getByTestId('schema-graph-type-list');
-    await list.locator('[data-graph-item]').first().focus();
-    await page.keyboard.press('ArrowDown');
-    await page.keyboard.press('Enter');
+    const target = 'Building';
+    const item = list.locator('[data-graph-item]', { hasText: target });
+    await item.focus();
+    await item.click();
     await expect(page).toHaveURL(/\/knowledge-graph\/explore$/);
     await expect(page.getByTestId('instance-graph')).not.toHaveAttribute('data-node-count', '0', { timeout: 20_000 });
-    await expect(page.getByTestId('active-type-filter-chip')).toBeVisible();
+    const chip = page.getByTestId('active-type-filter-chip');
+    await expect(chip).toBeVisible();
+    await expect(chip).toContainText(target);
     await page.getByPlaceholder('이름 검색').fill('zzzznotfound');
     await expect(page.getByTestId('instance-graph-no-results')).toBeVisible();
     await expect(page.getByTestId('active-type-filter-chip')).toBeVisible();

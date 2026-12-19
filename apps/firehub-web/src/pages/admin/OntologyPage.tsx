@@ -1399,7 +1399,7 @@ export default function OntologyPage() {
                 그 폭에서만 캔버스 위에 칩과 「전체 보기」를 둔다. sm 이상은 왼쪽 패널에 눌린 칩이 보이므로 그대로 둔다. */}
             {!showEditor && !graphUnavailable && activeTypes.size > 0 && (
               <div
-                className="absolute left-2 top-2 z-10 flex max-w-[calc(100%-1rem)] items-center gap-1.5 rounded-full border bg-background/95 py-0.5 pl-3 pr-1 text-xs shadow-sm sm:hidden"
+                className="absolute left-2 top-2 z-20 flex max-w-[calc(100%-1rem)] items-center gap-1.5 rounded-full border bg-background/95 py-0.5 pl-3 pr-1 text-xs shadow-sm sm:hidden"
                 data-testid="active-type-filter-chip"
               >
                 <span className="min-w-0 truncate">

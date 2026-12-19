@@ -75,7 +75,7 @@ export default function GraphKeyboardList({ label, items, onActivate, 'data-test
       }}
       className={
         focused
-          ? 'absolute inset-y-2 left-2 z-10 flex w-72 flex-col rounded-md border bg-background p-2 shadow-lg'
+          ? 'absolute inset-y-2 left-2 z-20 flex w-72 flex-col rounded-md border bg-background p-2 shadow-lg'
           : 'sr-only'
       }
     >

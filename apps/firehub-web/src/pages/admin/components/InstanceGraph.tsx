@@ -1049,11 +1049,11 @@ export default function InstanceGraph(props: Props) {
   }, [selectedKey, focusSeq]);
 
   return (
-    <div className="isolate relative h-full w-full" data-testid="instance-graph" data-node-count={filteredNodes.length}>
+    <div className="relative h-full w-full" data-testid="instance-graph" data-node-count={filteredNodes.length}>
       {/* Cytoscape 캔버스 마운트 지점 — 항상 렌더해 cy 라이프사이클을 단순하게 유지한다.
           canvas는 대체 텍스트가 없어 접근성 트리에서 제외하고, 아래 GraphKeyboardList가 텍스트 대체물을 담당한다.
           isolate: expand-collapse 플러그인의 큐 캔버스가 250ms 뒤 z-index 999 로 컨테이너 안에 붙는데, 쌓임 맥락이 없으면
-          그 값이 컨테이너 밖 오버레이(모바일 타입 필터 칩 z-10)까지 덮는다 — 컨테이너를 쌓임 맥락으로 가둬 막는다 (WD-922).
+          그 값이 컨테이너 밖 오버레이(모바일 타입 필터 칩 z-20)까지 덮는다 — 컨테이너를 쌓임 맥락으로 가둬 막는다 (WD-922).
           [&>canvas.expand-collapse-canvas]:absolute·top-0·left-0: 그 큐 캔버스는 위치 지정 없이 덧붙었다가 디바운스된 sizeCanvas 가
           뒤늦게 absolute/top/left 를 인라인으로 넣어, 흐름 안에 있다가 튀어나가며 화면이 밀렸다(레이아웃 시프트 약 0.26).
           플러그인이 나중에 넣는 값과 같은 위치로 처음부터 고정해 시프트를 없앤다 (WD-822). */}
@@ -1076,7 +1076,7 @@ export default function InstanceGraph(props: Props) {
           배치 중에는 메인 스레드가 막혀 JS 애니메이션은 멈추지만, CSS transform 회전은 컴포지터에서 돌아 스피너가 계속 돈다. */}
       {layingOut && (
         <div
-          className="absolute inset-0 z-10 flex items-center justify-center bg-background/70"
+          className="absolute inset-0 flex items-center justify-center bg-background/70"
           data-testid="instance-graph-laying-out"
         >
           <div
@@ -1091,10 +1091,10 @@ export default function InstanceGraph(props: Props) {
       )}
 
       {/* 적재된 그래프가 아예 없는 빈 상태 — 디자인 시스템 빈 상태 규격(아이콘+제목+설명+액션, WD-1353).
-          z-10 + 루트 isolate: 캔버스 내부 큐 캔버스와 오버레이의 우선순위를 루트 쌓임 맥락 안에 가둬, 모바일 타입 필터 칩(컨테이너 밖)이 덮이지 않게 한다(WD-1627). */}
+          z-10 은 쓰지 않는다 — 오버레이 우선순위는 키보드 목록 z-20 보다 아래여야 키보드 노드 목록(포커스 오버레이)이 먼저 보인다. */}
       {graph.nodes.length === 0 && (
         <div
-          className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-background px-4 text-center"
+          className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-background px-4 text-center"
           data-testid="instance-graph-empty"
         >
           <Network className="h-10 w-10 text-muted-foreground" aria-hidden="true" />
@@ -1110,10 +1110,10 @@ export default function InstanceGraph(props: Props) {
         </div>
       )}
 
-      {/* 그래프는 있으나 필터/검색 결과가 0건인 경우 — 안내 메시지 오버레이(WD-1627, 위 z-10 주석과 같은 이유). */}
+      {/* 그래프는 있으나 필터/검색 결과가 0건인 경우 — 안내 메시지 오버레이(WD-1627, 위 주석과 같은 이유). */}
       {graph.nodes.length > 0 && filteredNodes.length === 0 && (
         <div
-          className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-background text-center"
+          className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-background text-center"
           data-testid="instance-graph-no-results"
         >
           {/* (WD-1127) 검색어가 전체 노드 어디에도 안 맞을 때만 목록 표준의 검색 0건 안내(검색어 인용·초기화, 표 칸처럼 흐린 글자색으로 감쌈).
