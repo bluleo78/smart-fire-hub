@@ -416,3 +416,57 @@ describe('useOntologyElementMutations — 동기화 규약', () => {
     expect(ontologyElementApi.updateEntityType).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('useOntologyElementMutations — 그래프 캐시 무효화(WD-1646)', () => {
+  const GRAPH_KEY = ['ontology', 'graph', ONTOLOGY_ID];
+
+  it('타입 삭제 성공 뒤 인스턴스 그래프 캐시를 무효화한다(서버가 노드를 함께 지운다)', async () => {
+    const { queryClient, result } = setup();
+    const spy = vi.spyOn(queryClient, 'invalidateQueries');
+    vi.mocked(ontologyElementApi.deleteEntityType).mockResolvedValue({
+      data: { schemaVersion: 4, deletedRelationIds: [], deletedNodeCount: 2 },
+    } as never);
+    await result.current.deleteEntityType(1);
+    expect(spy).toHaveBeenCalledWith({ queryKey: GRAPH_KEY });
+  });
+
+  it('타입 이름이 바뀐 저장 뒤에는 그래프 캐시를 무효화한다(노드 type 이 새 이름으로 바뀐다)', async () => {
+    const { queryClient, result } = setup();
+    const spy = vi.spyOn(queryClient, 'invalidateQueries');
+    vi.mocked(ontologyElementApi.updateEntityType).mockResolvedValue({
+      data: {
+        schemaVersion: 4,
+        entityType: { id: 1, type: '빌딩', description: '', naming: '', resolution: 'exact', properties: [] },
+      },
+    } as never);
+    await result.current.updateEntityType(1, { type: '빌딩' });
+    expect(spy).toHaveBeenCalledWith({ queryKey: GRAPH_KEY });
+  });
+
+  it('캐시가 비어 있어도 type 을 보낸 저장은 그래프 캐시를 무효화한다', async () => {
+    const { queryClient, result } = setup();
+    queryClient.removeQueries({ queryKey: QUERY_KEY });
+    const spy = vi.spyOn(queryClient, 'invalidateQueries');
+    vi.mocked(ontologyElementApi.updateEntityType).mockResolvedValue({
+      data: {
+        schemaVersion: 4,
+        entityType: { id: 1, type: '빌딩', description: '', naming: '', resolution: 'exact', properties: [] },
+      },
+    } as never);
+    await result.current.updateEntityType(1, { type: '빌딩' });
+    expect(spy).toHaveBeenCalledWith({ queryKey: GRAPH_KEY });
+  });
+
+  it('이름이 안 바뀐 저장(설명만)은 그래프 캐시를 건드리지 않는다', async () => {
+    const { queryClient, result } = setup();
+    const spy = vi.spyOn(queryClient, 'invalidateQueries');
+    vi.mocked(ontologyElementApi.updateEntityType).mockResolvedValue({
+      data: {
+        schemaVersion: 4,
+        entityType: { id: 1, type: '건물', description: '설명', naming: '', resolution: 'exact', properties: [] },
+      },
+    } as never);
+    await result.current.updateEntityType(1, { description: '설명' });
+    expect(spy).not.toHaveBeenCalledWith({ queryKey: GRAPH_KEY });
+  });
+});

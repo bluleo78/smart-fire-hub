@@ -13,11 +13,12 @@ import {
 } from '../graphrag/graph-read-gate.js';
 import { mergeEntities } from '../graphrag/synonym-merge.js';
 import { setEntityProperty } from '../graphrag/property-mutation.js';
+import { deleteEntityTypeNodes, renameEntityTypeNodes } from '../graphrag/entity-type-nodes.js';
 import { addEntity, AddEntityInput } from '../graphrag/entity-add.js';
 import { addRelation } from '../graphrag/relation-add.js';
 import { EntityType, RelationType } from '../graphrag/ontology.js';
 import { GraphMutationRejectedError } from '../graphrag/graph-mutation-guard.js';
-import { OntologyNotBoundError, resolveDatasetOntology, resolveReadableOntologyById } from '../graphrag/ontology-source.js';
+import { OntologyNotBoundError, resolveDatasetOntology, resolveOntologyById, resolveReadableOntologyById } from '../graphrag/ontology-source.js';
 import { FireHubApiClient } from '../mcp/api-client.js';
 
 /**
@@ -178,6 +179,45 @@ router.post('/graph/set-property', ...authedJsonBody({ afterAuth: [requireDelega
     res.status(204).send();
   } catch (e) {
     respondMutationError(res, 'set-property', 'set property failed', e);
+  }
+});
+
+const typeNodesBodySchema = z.object({
+  ontologyId: z.number().int().positive(),
+  entityTypeId: z.number().int().positive(),
+});
+const renameTypeNodesBodySchema = typeNodesBodySchema.extend({ newType: z.string().min(1) });
+
+// 엔티티 타입 삭제 시 그 타입의 노드를 지운다(WD-1646) — firehub-api(OntologyElementService)가 호출.
+// 쓰기 경로라 resolveOntologyById(테넌트 경계만, 그래프 읽기 판정 없음)로 해소해 스코프된 삭제만 한다.
+router.post('/graph/delete-type-nodes', ...authedJsonBody({ afterAuth: [requireDelegation] }), async (req, res) => {
+  const parsed = typeNodesBodySchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'invalid request body', details: parsed.error.issues });
+    return;
+  }
+  try {
+    const { ontologyId } = await resolveOntologyById(delegationClient(res), parsed.data.ontologyId);
+    const deletedCount = await deleteEntityTypeNodes(ontologyId, parsed.data.entityTypeId);
+    res.json({ deletedCount });
+  } catch (e) {
+    respondMutationError(res, 'delete-type-nodes', 'delete type nodes failed', e);
+  }
+});
+
+// 엔티티 타입 이름 바꾸기 시 그 타입 노드의 type 을 새 이름으로 맞춘다(WD-1646).
+router.post('/graph/rename-type-nodes', ...authedJsonBody({ afterAuth: [requireDelegation] }), async (req, res) => {
+  const parsed = renameTypeNodesBodySchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'invalid request body', details: parsed.error.issues });
+    return;
+  }
+  try {
+    const { ontologyId } = await resolveOntologyById(delegationClient(res), parsed.data.ontologyId);
+    const updatedCount = await renameEntityTypeNodes(ontologyId, parsed.data.entityTypeId, parsed.data.newType);
+    res.json({ updatedCount });
+  } catch (e) {
+    respondMutationError(res, 'rename-type-nodes', 'rename type nodes failed', e);
   }
 });
 

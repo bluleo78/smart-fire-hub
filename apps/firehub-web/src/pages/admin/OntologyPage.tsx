@@ -39,9 +39,10 @@ import { GRAPH_READ_RESTRICTED_MESSAGE, isForbiddenError, isGraphReadRestricted 
 import { isFocusLost } from '@/lib/focus-lost';
 import { createTypePalette } from '@/lib/ontology-colors';
 import { mappingUsageFor } from '@/lib/ontology-mapping-usage';
+import { countTypeNodes } from '@/lib/ontology-type-nodes';
 import { affectedRelationsFor, isLastActiveEntityType } from '@/lib/ontology-validation';
 import { cn } from '@/lib/utils';
-import type { GraphNode, OntologySchema, OntologyStatus } from '@/types/ontology';
+import type { GraphData, GraphNode, OntologySchema, OntologyStatus } from '@/types/ontology';
 
 import InstanceGraph from './components/InstanceGraph';
 import DeleteTypeConfirm from './components/model-editor/DeleteTypeConfirm';
@@ -151,7 +152,9 @@ function CanvasDeleteEntityDialog({
   ontologyId,
   entityTypeId,
   ...props
-}: Omit<ComponentProps<typeof DeleteTypeConfirm>, 'mappingUsage' | 'open' | 'trigger'> & {
+}: Omit<ComponentProps<typeof DeleteTypeConfirm>, 'mappingUsage' | 'open' | 'trigger' | 'loadedNodeCount'> & {
+  // WD-1646: 인스펙터 경로와 같은 기준으로 센 적재 노드 수(그래프를 못 받았으면 null).
+  loadedNodeCount: number | null;
   ontologyId: number;
   entityTypeId: number | undefined;
   onOpenChange: (open: boolean) => void;
@@ -190,6 +193,8 @@ interface ModelInspectorContentProps {
   // 긴급 상태에 보여 줄 것(선택·생성 폼)이 있는가 — 편집 패널 부착과 같은 값이다. 지연 view 가 아직 못 따라왔을 때의 문구를 정한다.
   hasContent: boolean;
   mutations: OntologyElementMutations;
+  // WD-1646: 타입 삭제 확인 창이 함께 지워질 적재 노드 수를 세는 인스턴스 그래프(못 받았으면 undefined).
+  graph: GraphData | undefined;
   status: OntologyStatus | undefined;
   restoreFocusRef: React.RefObject<HTMLElement | null>;
   // 삭제 성공 알림 — 지운 요소(kind·id)를 함께 넘긴다. 지연 인스펙터가 더 오래 살아 있어, 삭제 응답이 오기 전에 다른 요소를
@@ -225,6 +230,7 @@ const ModelInspectorContent = memo(function ModelInspectorContent({
   view,
   hasContent,
   mutations,
+  graph,
   status,
   restoreFocusRef,
   onDeleted,
@@ -257,6 +263,7 @@ const ModelInspectorContent = memo(function ModelInspectorContent({
         schema={schema}
         entity={entity}
         mutations={mutations}
+        graph={graph}
         onDeleted={(removedRelationIds) => onDeleted('entity', entity.id, removedRelationIds)}
         restoreFocusRef={restoreFocusRef}
         status={status}
@@ -514,8 +521,8 @@ export default function OntologyPage() {
 
   // 인스턴스 그래프(Neo4j 적재분) — 선택된 온톨로지로 **서버가** 좁혀 내려준다. 그래서 이 훅 호출은
   // effectiveOntologyId 아래에 있어야 한다. 스코프를 서버로 옮긴 근거는 OntologyService.getGraph 참고.
-  // 요소 단위 편집 뮤테이션이 이 키를 무효화할 이유는 없다 — 스키마 편집이 이미 적재된 그래프 노드를
-  // 다시 쓰지는 않는다(Neo4j 재적재는 별도 임포트 파이프라인의 몫).
+  // 타입 삭제·이름 바꾸기는 서버가 적재 노드도 지우거나 고치므로 그 뮤테이션이 이 키를 무효화한다(WD-1646, useOntologyElement).
+  // 그 밖의 요소 편집(속성·관계 등)은 적재 노드를 다시 쓰지 않는다. 이 결과는 타입 삭제 확인 창의 노드 수 안내에도 쓰인다.
   const {
     data: graph,
     isLoading: isGraphLoading,
@@ -1700,6 +1707,7 @@ export default function OntologyPage() {
                   // elementMutations 를 그대로 넘긴다 — 제출 토큰은
                   // onSubmitStart/onEntityCreated·onRelationCreated 경로가 맡는다.
                   mutations={elementMutations}
+                  graph={graph}
                   status={selectedOntology?.status}
                   restoreFocusRef={editorFocusRestoreRef}
                   onDeleted={clearModelSelection}
@@ -1729,6 +1737,7 @@ export default function OntologyPage() {
           ontologyId={elementMutations.ontologyId}
           entityTypeId={canvasDeleteEntityId ?? undefined}
           entity={canvasDeleteEntity}
+          loadedNodeCount={canvasDeleteEntityId == null ? null : countTypeNodes(graph, canvasDeleteEntityId)}
           affectedRelations={canvasDeleteAffectedRelations}
           onOpenChange={(o) => {
             if (!o) setCanvasDeleteEntityId(null);

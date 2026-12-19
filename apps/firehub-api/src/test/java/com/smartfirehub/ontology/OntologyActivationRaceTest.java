@@ -13,6 +13,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 /**
  * WD-1317 — 온톨로지 활성화(changeStatus)가 마지막 엔티티 타입 삭제와 겹쳐도 빈 active 가 되지 않는다.
@@ -30,6 +31,9 @@ class OntologyActivationRaceTest extends IntegrationTestBase {
   @Autowired private OntologyElementService elementService;
   @Autowired private OntologyRepository ontologyRepository;
   @Autowired private DSLContext dsl;
+
+  // WD-1646: 타입 삭제가 ai-agent 를 부르므로 실제 원격 대신 대역을 쓴다(이 테스트의 관심사는 활성화 경합).
+  @MockitoBean private com.smartfirehub.graphreview.service.GraphMutationClient graphMutationClient;
 
   private long ontologyId;
 

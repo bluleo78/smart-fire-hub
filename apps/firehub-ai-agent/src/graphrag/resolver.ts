@@ -12,8 +12,16 @@ export function normalizeName(name: string): string {
 // 엔티티 병합 키 = "<entity_type_id>:<정규화이름>"(5-6). Neo4j 노드 유일성 기준.
 // 타입 "문자열"이 아니라 api가 보존하는 안정적 id를 쓰므로, 타입 리네임이 일어나도 이 key는
 // 바뀌지 않는다(리네임은 이제 순수 DB 연산 — OntologyRepository 참조).
+/**
+ * 한 엔티티 타입의 노드 key 가 모두 공유하는 접두어(`<typeId>:`). key 형식의 정본이 여기라, 타입 단위로 노드를 고르는 곳
+ * (entity-type-nodes.ts — WD-1646)도 이 함수를 써서 형식이 갈라지지 않게 한다. 콜론까지 포함해야 타입 1 이 '12:x' 를 잡지 않는다.
+ */
+export function entityKeyPrefix(typeId: number): string {
+  return `${typeId}:`;
+}
+
 export function entityKey(typeId: number, name: string): string {
-  return `${typeId}:${normalizeName(name)}`;
+  return `${entityKeyPrefix(typeId)}${normalizeName(name)}`;
 }
 
 export function resolveExtraction(extraction: ExtractionResult, ontology: Ontology): ResolvedGraph {

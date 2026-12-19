@@ -150,13 +150,54 @@ public class GraphMutationClient {
    * 사유가 조용히 사라져 일반 실패 문구로 퇴화할 수 있다.
    */
   private void postJson(String uri, Object body, String opLabel) {
+    postJsonForBody(uri, body, opLabel);
+  }
+
+  /**
+   * ai-agent POST /agent/graph/delete-type-nodes — 엔티티 타입을 지울 때 그 타입의 Neo4j 노드(와 이어진 관계)를 함께
+   * 지운다(WD-1646). 적재 노드가 0개여도 성공(0건)이다. 지운 노드 수를 돌려준다.
+   */
+  public int deleteEntityTypeNodes(long ontologyId, long entityTypeId) {
+    Map<String, Object> body = new HashMap<>();
+    body.put("ontologyId", ontologyId);
+    body.put("entityTypeId", entityTypeId);
+    return readCount(
+        postJsonForBody("/agent/graph/delete-type-nodes", body, "엔티티 타입 노드 삭제"), "deletedCount");
+  }
+
+  /**
+   * ai-agent POST /agent/graph/rename-type-nodes — 엔티티 타입 이름을 바꿀 때 그 타입 노드의 type 을 새 이름으로
+   * 맞춘다(WD-1646). 바꾼 노드 수를 돌려준다(0건도 성공).
+   */
+  public int renameEntityTypeNodes(long ontologyId, long entityTypeId, String newType) {
+    Map<String, Object> body = new HashMap<>();
+    body.put("ontologyId", ontologyId);
+    body.put("entityTypeId", entityTypeId);
+    body.put("newType", newType);
+    return readCount(
+        postJsonForBody("/agent/graph/rename-type-nodes", body, "엔티티 타입 노드 이름 변경"), "updatedCount");
+  }
+
+  /** 응답 JSON 에서 건수 필드를 읽는다. 바디가 없거나 형식이 다르면 0 으로 본다(변경 자체는 성공한 응답이므로). */
+  private int readCount(String rawBody, String field) {
+    if (rawBody == null || rawBody.isBlank()) return 0;
+    try {
+      return objectMapper.readTree(rawBody).path(field).asInt(0);
+    } catch (Exception e) {
+      log.warn("[graph-mutation] 응답 건수({})를 읽지 못해 0 으로 처리한다", field, e);
+      return 0;
+    }
+  }
+
+  /** postJson 과 같은 오류 처리로 호출하고 응답 바디 문자열을 돌려준다(건수를 읽어야 하는 호출용). */
+  private String postJsonForBody(String uri, Object body, String opLabel) {
     // 원격 호출 전에 대행 주체를 확정한다 — 없으면 원격이 400 으로 거부할 것이 확정이므로,
     // 사유가 남는 쪽(여기)에서 끊는다.
     HttpHeaders delegation = DelegationHeaders.require(opLabel);
     try {
       // 본문은 공유 코덱(앱 매퍼 설정, AppJsonWebClients)이 쓴다(WD-793) — 골든 graphMutationClient_* 가 이 바이트를 못
       // 박는다.
-      webClient
+      return webClient
           .post()
           .uri(uri)
           .headers(headers -> headers.addAll(delegation))
@@ -180,7 +221,8 @@ public class GraphMutationClient {
                       .bodyToMono(String.class)
                       .defaultIfEmpty("")
                       .map(raw -> contractMismatch(raw, opLabel, uri)))
-          .toBodilessEntity()
+          .bodyToMono(String.class)
+          .defaultIfEmpty("")
           .timeout(TIMEOUT)
           .block();
     } catch (GraphConflictException e) {

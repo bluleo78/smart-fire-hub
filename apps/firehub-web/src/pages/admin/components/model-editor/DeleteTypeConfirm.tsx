@@ -1,3 +1,4 @@
+import { AlertTriangle } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 import {
@@ -11,6 +12,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
+import { InlineBanner } from '@/components/ui/inline-banner';
 import type { ElementMappingUsage, EntityTypeDef, Triple } from '@/types/ontology';
 
 import MappingUsageWarning from './MappingUsageWarning';
@@ -24,6 +26,10 @@ interface CommonProps {
   // 확인 버튼을 막는다. 사용처가 없거나 아직 모르면 null 이고 막지 않는다(최종 판정은 서버).
   mappingUsage: ElementMappingUsage | null;
   onConfirm: () => void;
+  // WD-1646: 이 타입으로 Neo4j 에 적재돼 함께 삭제될 노드 수(이미 받은 인스턴스 그래프에서 센 값). 0 이면 안내를 생략하고,
+  // null 이면 그래프를 받지 못한 것(불러오는 중·오류·읽기 제한)이라 「확인하지 못했습니다」 로 알린다 — 안내는 정보일 뿐이라
+  // 조회 장애가 삭제를 막지 않는다(삭제 버튼은 그대로 활성).
+  loadedNodeCount: number | null;
   // 삭제 확정 시 트리거(entity-delete-trigger) 자신이 EntityInspector와 함께 사라진다(삭제 성공
   // → onDeleted → 선택 해제 → 인스펙터가 다른 내용으로 교체) — 공유 dialog.tsx의 기본 포커스
   // 복귀(트리거로 되돌리기)가 겨냥할 대상이 DOM에서 없어진다(#328류, M-2 Task 6 리뷰). 그 자리에
@@ -48,6 +54,7 @@ export default function DeleteTypeConfirm({
   entity,
   affectedRelations,
   mappingUsage,
+  loadedNodeCount,
   onConfirm,
   trigger,
   open,
@@ -79,6 +86,26 @@ export default function DeleteTypeConfirm({
                     ))}
                   </ul>
                 </div>
+              )}
+              {/* WD-1646: 서버가 타입 삭제 때 적재 노드(와 그 노드의 관계)도 지운다 — 되돌릴 수 없으므로 미리 알린다. */}
+              {loadedNodeCount !== 0 && (
+                <InlineBanner
+                  variant="destructive"
+                  icon={<AlertTriangle />}
+                  title={
+                    <span className="text-destructive">
+                      {loadedNodeCount == null
+                        ? '적재된 노드를 확인하지 못했습니다'
+                        : `적재된 노드 ${loadedNodeCount}개도 함께 삭제됩니다`}
+                    </span>
+                  }
+                  className="break-keep"
+                  data-testid="delete-type-node-impact"
+                >
+                  {loadedNodeCount == null
+                    ? '이 타입으로 적재된 노드가 있다면 함께 삭제됩니다.'
+                    : '그래프 탐색에서 이 타입의 노드와 그 노드에 이어진 관계가 사라집니다.'}
+                </InlineBanner>
               )}
             </div>
           </AlertDialogDescription>
