@@ -585,7 +585,9 @@ describe('사용자 상세 — 워크스페이스에서 제거 (WD-2)', () => {
 
     await waitFor(() => expect(location()).toBe('/admin/users'));
     expect(await screen.findByRole('cell', { name: '박민수' })).toBeInTheDocument();
-    expect(screen.queryByRole('cell', { name: '김지수' })).not.toBeInTheDocument();
+    // location() 은 이동 직후 바로 바뀌어(WD-1659) 다시 조회가 끝나기 전 캐시 목록이 먼저 보일 수 있다 — 사라질 때까지 기다린다.
+    // 다시 조회하지 않으면 김지수가 끝내 남아 여기서 실패하므로 낡은 캐시 회귀는 그대로 잡는다.
+    await waitFor(() => expect(screen.queryByRole('cell', { name: '김지수' })).not.toBeInTheDocument());
     expect(listRequests.length).toBeGreaterThan(before);
   });
 
