@@ -455,6 +455,26 @@ describe('온톨로지 — 지식 모델 → 그래프 탐색 드릴다운', () 
     expect(screen.queryByTestId('active-type-filter-chip')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '다시 시도' })).toBeInTheDocument();
   });
+
+  it('타입이 하나뿐인 온톨로지에서 드릴다운하면 필터가 걸리지 않아 「전체」 버튼·필터 배너가 없다 (WD-1654)', async () => {
+    // 타입 1개 = 그 타입만 고르는 것이 곧 「전부 켬」이다 — 필터가 걸린 것처럼 보이면 안 된다.
+    const base = createOntologySchema();
+    const single = createOntologySchema({ entities: base.entities.filter((e) => e.type === 'Building'), relations: [] });
+    const { user, location } = renderOntology('model', {
+      handlers: ontologyHandlers({ schemas: { 1: single, 2: base } }),
+    });
+    await waitFor(() => expect(screen.getByTestId('schema-graph')).toHaveAttribute('data-node-count', '1'));
+    const item = screen.getByTestId('schema-graph-type-list').querySelector<HTMLElement>('[data-graph-item]');
+    expect(item).not.toBeNull();
+    item!.focus();
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/explore'));
+    // 필터가 걸리지 않았으니 그래프는 걸러지지 않은 전체 노드를 보여준다(모의 그래프 전체)
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    expect(screen.queryByTestId('active-type-filter-chip')).not.toBeInTheDocument();
+    expect(within(screen.getByTestId('type-filter-panel')).queryByRole('button', { name: '전체' })).not.toBeInTheDocument();
+    expect(typeButton(/^Building/)).toHaveAttribute('aria-pressed', 'true');
+  });
 });
 
 describe('온톨로지 — 목록 게이트(없음·로딩·오류·권한)', () => {

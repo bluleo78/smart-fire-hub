@@ -1116,7 +1116,9 @@ export default function OntologyPage() {
 
   // 스키마 탭에서 타입 클릭 → 인스턴스 탭으로 이동하며 해당 타입만 필터(드릴다운 브리지).
   const drillDown = (type: string) => {
-    setActiveTypes(new Set([type]));
+    // WD-1654: 타입이 하나뿐이면 그 타입만 고르는 것이 곧 「전부 켬」이다. 정규화하지 않으면
+    // 필터가 걸린 것으로 보여 「전체」 버튼·필터 배너가 불필요하게 뜨므로 null(전체)로 되돌린다.
+    setActiveTypes(normalizeActiveTypes(new Set([type]), currentTypeNames));
     setTab('instance');
   };
 
