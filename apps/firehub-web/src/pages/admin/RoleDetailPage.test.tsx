@@ -306,8 +306,10 @@ describe('역할 상세 — 열람 등급 (화면 3)', () => {
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     await user.click(card.getByRole('radio', { name: /내부/ }));
     await user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
-    expect(screen.queryByRole('alertdialog')).toBeNull();
+    // 이동하고 상세 화면이 사라진 뒤에 경고 창 부재를 본다 — 클릭 직후에 보면 창이 뜨기 전에 통과한다 (WD-1663)
     await waitFor(() => expect(location()).toBe('/admin/roles'));
+    await leftDetail();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 });
 
@@ -1064,8 +1066,10 @@ describe('역할 상세 — 이탈 가드 (#636·WD-118·WD-119)', () => {
     expect(pipelineRead).not.toBeChecked();
 
     await user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
-    expect(screen.queryByRole('alertdialog')).toBeNull();
+    // 이동하고 상세 화면이 사라진 뒤에 경고 창 부재를 본다 (WD-1663)
     await waitFor(() => expect(location()).toBe('/admin/roles'));
+    await leftDetail();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
   it('권한을 저장한 뒤에는 창 없이 이동한다 (WD-118)', async () => {
@@ -1080,8 +1084,10 @@ describe('역할 상세 — 이탈 가드 (#636·WD-118·WD-119)', () => {
     expect(pipelineRead).toBeChecked();
 
     await user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
-    expect(screen.queryByRole('alertdialog')).toBeNull();
+    // 이동하고 상세 화면이 사라진 뒤에 경고 창 부재를 본다 (WD-1663)
     await waitFor(() => expect(location()).toBe('/admin/roles'));
+    await leftDetail();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
   /**
@@ -1136,8 +1142,10 @@ describe('역할 상세 — 이탈 가드 (#636·WD-118·WD-119)', () => {
     await ready();
     await user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
 
-    expect(screen.queryByRole('alertdialog')).toBeNull();
+    // 클릭 직후 바로 부재를 보면 경고 창이 뜨기 전에 통과한다 — 주소가 바뀌고 상세 화면이 사라진 뒤에 본다 (WD-1663)
     await waitFor(() => expect(location()).toBe('/admin/roles'));
+    await leftDetail();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 });
 
