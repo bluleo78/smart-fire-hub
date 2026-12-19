@@ -74,6 +74,20 @@ describe('projectTableDataset', () => {
     await projectTableDataset(deps, 902, CORE_ONTOLOGY, 5 as VerifiedOntologyId, mapping);
     expect(load).toHaveBeenCalledWith(expect.anything(), 902, CORE_ONTOLOGY.schemaVersion, 5);
   });
+
+  // WD-1664 리뷰 후속: 쪽을 마친 때(load 성공·건너뜀)만 onPageProjected 를 부르고, load 가 실패한 쪽은 부르지 않는다.
+  it('투영을 마친 쪽만 onPageProjected 로 행 수를 알린다', async () => {
+    const err = new Error('neo4j down');
+    const load = vi.fn().mockRejectedValueOnce(err);
+    const pages: Record<number, { rows: Record<string, unknown>[]; totalPages: number }> = {
+      0: { rows: [{ inc: '', bld: '', loss: '' }, { inc: '', bld: '', loss: '' }], totalPages: 2 }, // 그래프 없음 → load 건너뜀
+      1: { rows: [{ inc: 'A', bld: 'X', loss: '1' }], totalPages: 2 }, // load 실패
+    };
+    const onPageProjected = vi.fn();
+    const deps = { fetchRows: vi.fn(async (_id: number, page: number) => pages[page]), load, onPageProjected };
+    await expect(projectTableDataset(deps, 903, CORE_ONTOLOGY, 5 as VerifiedOntologyId, mapping)).rejects.toBe(err);
+    expect(onPageProjected.mock.calls).toEqual([[2]]);
+  });
 });
 
 describe('projectTableDataset 적재 마무리 맞추기(WD-1657)', () => {

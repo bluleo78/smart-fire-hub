@@ -18,6 +18,7 @@ vi.mock('../../graphrag/entity-type-nodes.js', () => ({
 
 import { entityKey } from '../../graphrag/resolver.js';
 import { reconcileIngestedNodes } from '../../graphrag/entity-type-nodes.js';
+import { loadTableGraph } from '../../graphrag/loader.js';
 import { registerGraphragTools } from './graphrag-tools.js';
 import { projectTableDataset } from '../../graphrag/table-projection.js';
 
@@ -81,13 +82,14 @@ describe('graphrag_project_table', () => {
 
   it('표 투영이 도중에 던지면 FAILED 이력을 share 클라이언트로 남기고 원래 오류를 다시 던진다', async () => {
     const err = new Error('neo4j down');
-    // 3행 페이지를 읽고 load 1회(엔티티 키 2개·관계 1개)를 성공한 뒤 던진다.
+    // 3행 페이지를 읽고 load 1회(엔티티 키 2개·관계 1개)를 성공해 그 쪽을 마친 뒤 던진다.
     vi.mocked(projectTableDataset).mockImplementationOnce(async (deps, datasetId, ontology, ontologyId) => {
       await deps.fetchRows(datasetId, 0, 200);
       await deps.load(
         { entities: [{ key: 'a' }, { key: 'b' }], relations: [{ subjectKey: 'a', type: 'R', objectKey: 'b' }] } as never,
         datasetId, ontology.schemaVersion, ontologyId,
       );
+      deps.onPageProjected?.(3);
       throw err;
     });
     const share = baseClient({
@@ -103,6 +105,39 @@ describe('graphrag_project_table', () => {
       extractionFailures: 0, status: 'FAILED',
     });
     expect(client.recordGraphIngest).not.toHaveBeenCalled();
+  });
+
+  // WD-1664 리뷰 후속: 읽었지만 load 가 실패한 쪽의 행은 FAILED 이력 행 수(chunkCount)에 넣지 않는다.
+  it('둘째 쪽 load 가 실패하면 첫 쪽의 행만 FAILED 이력 행 수로 센다', async () => {
+    const err = new Error('neo4j down');
+    vi.mocked(loadTableGraph).mockResolvedValueOnce({ nodes: 2, relations: 0 }).mockRejectedValueOnce(err);
+    const client = baseClient({
+      queryDatasetData: vi.fn()
+        .mockResolvedValueOnce({ rows: [{ c: 'A' }, { c: 'B' }], totalPages: 2 })
+        .mockResolvedValueOnce({ rows: [{ c: 'C' }, { c: 'D' }, { c: 'E' }], totalPages: 2 }),
+    });
+
+    await expect(findTool(client).handler({ datasetId: 900 })).rejects.toBe(err);
+    expect(client.recordGraphIngest).toHaveBeenCalledWith(900, expect.objectContaining({
+      chunkCount: 2, nodeCount: 2, status: 'FAILED',
+    }));
+  });
+
+  it('엔티티가 없어 load 를 건너뛴 쪽의 행은 투영을 마친 것으로 센다', async () => {
+    const err = new Error('neo4j down');
+    vi.mocked(loadTableGraph).mockRejectedValueOnce(err);
+    const client = baseClient({
+      queryDatasetData: vi.fn()
+        // 첫 쪽: 이름 컬럼(c)이 비어 엔티티가 없다 → load 를 부르지 않는다.
+        .mockResolvedValueOnce({ rows: [{ c: '' }, { c: null }], totalPages: 2 })
+        .mockResolvedValueOnce({ rows: [{ c: 'A' }], totalPages: 2 }),
+    });
+
+    await expect(findTool(client).handler({ datasetId: 900 })).rejects.toBe(err);
+    expect(vi.mocked(loadTableGraph)).toHaveBeenCalledTimes(1);
+    expect(client.recordGraphIngest).toHaveBeenCalledWith(900, expect.objectContaining({
+      chunkCount: 2, nodeCount: 0, edgeCount: 0, status: 'FAILED',
+    }));
   });
 
   it('FAILED 이력 기록이 실패해도 원래 투영 오류를 던진다', async () => {
