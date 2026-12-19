@@ -1076,7 +1076,7 @@ export default function InstanceGraph(props: Props) {
           배치 중에는 메인 스레드가 막혀 JS 애니메이션은 멈추지만, CSS transform 회전은 컴포지터에서 돌아 스피너가 계속 돈다. */}
       {layingOut && (
         <div
-          className="absolute inset-0 flex items-center justify-center bg-background/70"
+          className="absolute inset-0 z-10 flex items-center justify-center bg-background/70"
           data-testid="instance-graph-laying-out"
         >
           <div

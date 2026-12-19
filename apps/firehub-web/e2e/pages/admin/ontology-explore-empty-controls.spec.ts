@@ -119,65 +119,68 @@ test.describe('그래프 탐색 0건 컨트롤 숨김 (WD-1354)', { tag: '@layou
       expect(after).toEqual(before);
     });
   }
-});
 
 
-/**
- * (WD-1627) 빈 상태·검색 0건 오버레이(z-10)가 캔버스 중앙을 덮고, 좁은 폭에서는 모바일 타입 필터 칩이 오버레이 위에 보이는지 —
- * 루트 isolate 가 캔버스 내부 오버레이를 자기 쌓임 맥락 안에 가둔다(칩은 루트 밖 z-10 으로 앞에).
- */
-test('0건 빈 상태·검색 0건 오버레이가 캔버스를 덮고 모바일 칩이 위에 보인다 (WD-1627) @layout', async ({
-  authenticatedPage: page,
-}) => {
-  await setupOntologyMocks(page);
-  await page.setViewportSize({ width: 390, height: 844 });
-  const release = await openExploreHeld(page, { nodes: [], edges: [] });
-  await expect(page.getByTestId('graph-loading')).toBeVisible({ timeout: 20_000 });
-  release();
-  const empty = page.getByTestId('instance-graph-empty');
-  await expect(empty).toBeVisible({ timeout: 20_000 });
-  const box = await empty.boundingBox();
-  const hit = await page.evaluate(
-    ({ x, y }: { x: number; y: number }) => (document.elementFromPoint(x, y) as HTMLElement | null)?.closest('[data-testid="instance-graph-empty"]') !== null,
-    { x: box!.x + box!.width / 2, y: box!.y + box!.height / 2 },
-  );
-  expect(hit).toBe(true);
+  // (WD-1627) 빈 상태·검색 0건 오버레이(z-10)가 캔버스 중앙을 덮고, 좁은 폭에서는 모바일 타입 필터 칩이 오버레이 위에 보이는지 —
+  // 루트 isolate 가 캔버스 내부 오버레이를 자기 쌓임 맥락 안에 가둔다(칩은 루트 밖 z-10 으로 앞에).
+  test('0건 빈 상태·검색 0건 오버레이가 캔버스를 덮고 모바일 칩이 위에 보인다 (WD-1627)', async ({
+    authenticatedPage: page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const release = await openExploreHeld(page, { nodes: [], edges: [] });
+    await expect(page.getByTestId('graph-loading')).toBeVisible({ timeout: 20_000 });
+    release();
+    const empty = page.getByTestId('instance-graph-empty');
+    await expect(empty).toBeVisible({ timeout: 20_000 });
+    const box = await empty.boundingBox();
+    if (!box) throw new Error('빈 상태 오버레이 boundingBox 미확보');
+    const hit = await page.evaluate(
+      ({ x, y }: { x: number; y: number }) => (document.elementFromPoint(x, y) as HTMLElement | null)?.closest('[data-testid="instance-graph-empty"]') !== null,
+      { x: box.x + box.width / 2, y: box.y + box.height / 2 },
+    );
+    expect(hit).toBe(true);
 
-  // 드릴다운으로 타입 필터를 걸고(0건 그래프에 칩이 뜬 상태) 칩이 오버레이 위에 보이는지 본다
-  await page.route((url) => url.pathname === '/api/v1/ontology/1/graph', async (route) => {
-    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(createOntologyGraph()) });
+    // 드릴다운으로 타입 필터를 걸고, 검색어가 0건이 되게 한 뒤 칩이 검색 0건 오버레이 위에 보이는지 본다
+    await page.route((url) => url.pathname === '/api/v1/ontology/1/graph', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(createOntologyGraph()) });
+    });
+    await page.goto('/knowledge-graph/model');
+    await expect(page.getByTestId('schema-graph')).toHaveAttribute('data-node-count', /^[1-9]/);
+    const list = page.getByTestId('schema-graph-type-list');
+    await list.locator('[data-graph-item]').first().focus();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(/\/knowledge-graph\/explore$/);
+    await expect(page.getByTestId('instance-graph')).not.toHaveAttribute('data-node-count', '0', { timeout: 20_000 });
+    await expect(page.getByTestId('active-type-filter-chip')).toBeVisible();
+    await page.getByPlaceholder('이름 검색').fill('zzzznotfound');
+    await expect(page.getByTestId('instance-graph-no-results')).toBeVisible();
+    await expect(page.getByTestId('active-type-filter-chip')).toBeVisible();
+    const chipBox = await page.getByTestId('active-type-filter-chip').boundingBox();
+    if (!chipBox) throw new Error('모바일 칩 boundingBox 미확보');
+    const chipHit = await page.evaluate(
+      ({ x, y }: { x: number; y: number }) => {
+        const el = document.elementFromPoint(x, y) as HTMLElement | null;
+        return el?.closest('[data-testid="active-type-filter-chip"]') !== null;
+      },
+      { x: chipBox.x + chipBox.width / 2, y: chipBox.y + chipBox.height / 2 },
+    );
+    expect(chipHit).toBe(true);
   });
-  await page.goto('/knowledge-graph/model');
-  await expect(page.getByTestId('schema-graph')).toHaveAttribute('data-node-count', /^[1-9]/);
-  const list = page.getByTestId('schema-graph-type-list');
-  await list.locator('[data-graph-item]').first().focus();
-  await page.keyboard.press('ArrowDown');
-  await page.keyboard.press('Enter');
-  await expect(page).toHaveURL(/\/knowledge-graph\/explore$/);
-  await expect(page.getByTestId('instance-graph')).not.toHaveAttribute('data-node-count', '0', { timeout: 20_000 });
-  await expect(page.getByTestId('active-type-filter-chip')).toBeVisible();
-  const chipBox = await page.getByTestId('active-type-filter-chip').boundingBox();
-  const chipHit = await page.evaluate(
-    ({ x, y }: { x: number; y: number }) => {
-      const el = document.elementFromPoint(x, y) as HTMLElement | null;
-      return el?.closest('[data-testid="active-type-filter-chip"]') !== null;
-    },
-    { x: chipBox!.x + chipBox!.width / 2, y: chipBox!.y + chipBox!.height / 2 },
-  );
-  expect(chipHit).toBe(true);
-});
 
-test('검색 0건 오버레이가 캔버스를 덮는다 (WD-1627) @layout', async ({ authenticatedPage: page }) => {
-  await setupOntologyMocks(page);
-  await page.goto('/knowledge-graph/explore');
-  await expect(page.getByTestId('instance-graph')).not.toHaveAttribute('data-node-count', '0', { timeout: 20_000 });
-  await page.getByPlaceholder('이름 검색').fill('zzzznotfound');
-  const overlay = page.getByTestId('instance-graph-no-results');
-  await expect(overlay).toBeVisible();
-  const box = await overlay.boundingBox();
-  const hit = await page.evaluate(
-    ({ x, y }: { x: number; y: number }) => (document.elementFromPoint(x, y) as HTMLElement | null)?.closest('[data-testid="instance-graph-no-results"]') !== null,
-    { x: box!.x + box!.width / 2, y: box!.y + box!.height / 2 },
-  );
-  expect(hit).toBe(true);
+  test('검색 0건 오버레이가 캔버스를 덮는다 (WD-1627)', async ({ authenticatedPage: page }) => {
+    await setupOntologyMocks(page);
+    await page.goto('/knowledge-graph/explore');
+    await expect(page.getByTestId('instance-graph')).not.toHaveAttribute('data-node-count', '0', { timeout: 20_000 });
+    await page.getByPlaceholder('이름 검색').fill('zzzznotfound');
+    const overlay = page.getByTestId('instance-graph-no-results');
+    await expect(overlay).toBeVisible();
+    const box = await overlay.boundingBox();
+    if (!box) throw new Error('검색 0건 오버레이 boundingBox 미확보');
+    const hit = await page.evaluate(
+      ({ x, y }: { x: number; y: number }) => (document.elementFromPoint(x, y) as HTMLElement | null)?.closest('[data-testid="instance-graph-no-results"]') !== null,
+      { x: box.x + box.width / 2, y: box.y + box.height / 2 },
+    );
+    expect(hit).toBe(true);
+  });
 });
