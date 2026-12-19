@@ -72,12 +72,14 @@ describe('validateSectionKeys', () => {
     expect(validateSectionKeys(bad)).toContain('하위 섹션(children)은 목록이어야 합니다');
   });
 
+  // 형태 검사(validateSectionShape)를 먼저 하므로 문자열이 아닌·없는 key 는 위치를 붙인
+  // 「섹션 Key가 없습니다 (n번째 섹션).」로 막힌다 — 저장·탭 전환·편집기 안내와 같은 문구 (WD-1625 와 합침)
   it('문자열이 아닌 key 는 형식 오류로 막는다 (숫자 5 포함)', () => {
-    expect(validateSectionKeys([{ key: 5, type: 'text', label: '가' }] as unknown as TemplateSection[])).toContain(
-      '섹션 Key가 없거나 문자열이 아닙니다',
+    expect(validateSectionKeys([{ key: 5, type: 'text', label: '가' }] as unknown as TemplateSection[])).toBe(
+      '섹션 Key가 없습니다 (1번째 섹션).',
     );
-    expect(validateSectionKeys([{ type: 'text', label: '가' }] as unknown as TemplateSection[])).toContain(
-      '섹션 Key가 없거나 문자열이 아닙니다',
+    expect(validateSectionKeys([{ type: 'text', label: '가' }] as unknown as TemplateSection[])).toBe(
+      '섹션 Key가 없습니다 (1번째 섹션).',
     );
   });
 
