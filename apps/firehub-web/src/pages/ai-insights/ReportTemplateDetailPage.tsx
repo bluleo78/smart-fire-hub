@@ -488,6 +488,13 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
           return;
         }
         const parsed = parseTemplateSections(structureJson) ?? [];
+        // 형태 검사(알 수 없는 타입·객체 아닌 섹션·children 비배열)를 key 검사 앞으로 옮긴다 —
+        // 그렇지 않으면 불량 형태를 「Key "undefined"…」 로 나와 형태 안내에 닿지 못한다(WD-1625)
+        const shapeError = validateSectionShape(parsed);
+        if (shapeError) {
+          toast.error(shapeError, { id: TAB_SWITCH_ERROR_TOAST_ID });
+          return;
+        }
         // 불량/중복 key를 빌더로 넘기기 전에 차단한다 (#361) — 넘어가면 트리 조작이 오작동한다
         const keyError = validateSectionKeys(parsed);
         if (keyError) {
@@ -495,11 +502,6 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
           return;
         }
         // 전환 단계에서는 빈 라벨은 막지 않는다 — 저장 때만 막는다(WD-1625)
-        const labelTypeError = validateSectionShape(parsed);
-        if (labelTypeError) {
-          toast.error(labelTypeError, { id: TAB_SWITCH_ERROR_TOAST_ID });
-          return;
-        }
         setSuppressTreeSync(true);
         tree.setSections(parsed);
       }
@@ -554,15 +556,17 @@ function ReportTemplateDetailContent({ templateId }: { templateId: number | null
       resolvedSections = parseTemplateSections(structureJson) ?? [];
     }
 
+    // 형태 검사(validateSectionLabelAndType 내부)를 key 검사 앞으로 옮긴다 — 형태 오류는 key 검사가 먼저 삼키면
+    // 안내에 닿지 못한다(WD-1625)
+    const labelAndTypeError = validateSectionLabelAndType(resolvedSections);
+    if (labelAndTypeError) {
+      toast.error(labelAndTypeError);
+      return;
+    }
     // 섹션 Key 형식·중복 검사 (#36, #38) — 그룹 하위까지 트리 전역으로 검증한다 (#361)
     const keyError = validateSectionKeys(resolvedSections);
     if (keyError) {
       toast.error(keyError);
-      return;
-    }
-    const labelTypeError = validateSectionLabelAndType(resolvedSections);
-    if (labelTypeError) {
-      toast.error(labelTypeError);
       return;
     }
 

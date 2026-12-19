@@ -447,14 +447,14 @@ export function validateSectionShape(sections: unknown[]): string | null {
     for (let i = 0; i < items.length; i++) {
       if (error) return;
       const item = items[i];
-      const where = trail.length > 0 ? ` (${trail.join(' > ')} 하위)` : '';
+      const where = ` (${trail.length > 0 ? `${trail.join(' > ')} 하위, ` : ''}${i + 1}번째 섹션)`;
       if (!item || typeof item !== 'object' || Array.isArray(item)) {
-        error = `섹션 형식이 올바르지 않습니다 (순번 ${i + 1}${where ? `, ${trail.join(' > ')} 하위` : ''}).`;
+        error = `섹션 형식이 올바르지 않습니다${where}.`;
         return;
       }
       const section = item as TemplateSection;
       if (section.children !== undefined && section.children !== null && !Array.isArray(section.children)) {
-        error = `섹션 "${section.key}"의 하위 섹션(children)은 목록이어야 합니다.`;
+        error = `섹션 "${section.key}"의 하위 섹션(children)은 목록이어야 합니다${where}.`;
         return;
       }
       if (section.type !== undefined && section.type !== null && !getSectionTypeDef(section.type)) {
@@ -462,7 +462,7 @@ export function validateSectionShape(sections: unknown[]): string | null {
         return;
       }
       if (Array.isArray(section.children) && section.children.length > 0) {
-        walk(section.children, [...trail, section.label?.trim() || section.key]);
+        walk(section.children, [...trail, (typeof section.label === 'string' && section.label.trim()) || section.key]);
       }
     }
   }

@@ -113,8 +113,16 @@ describe('validateSectionLabelAndType', () => {
       { key: 'grp', type: 'group', label: '그룹', children: ['not-object'] },
     ] as unknown as TemplateSection[];
     const error = validateSectionShape(sections);
-    expect(error).toContain('순번 1');
+    expect(error).toContain('1번째 섹션');
     expect(error).toContain('그룹 하위');
+  });
+
+  it('그룹의 label 이 문자열이 아니어도 하위 경로 순회에서 예외 없이 막는다', () => {
+    const sections = [
+      { key: 'grp', type: 'group', label: 123, children: [{ key: 'b', type: 'bogus', label: 'ok' }] },
+    ] as unknown as TemplateSection[];
+    const error = validateSectionShape(sections);
+    expect(error).toContain('"b"');
   });
 
   it('children 이 배열이 아니면 막는다', () => {
