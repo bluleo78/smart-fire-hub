@@ -282,7 +282,9 @@ export default function TenantListPage() {
                   }}
                 >
                   <TableCell>
-                    {/* 링크 클릭이 행 onClick 으로 번져 navigate 가 두 번 호출되지 않게 막는다. */}
+                    {/* 링크 클릭이 행 onClick 으로 번져 navigate 가 두 번 호출되지 않게 막는다.
+                        inline-block + align-bottom 으로 링크가 글자 폭만 차지하게 해, 이름 칸 빈 오른쪽 클릭은
+                        행 onClick(WD-1294) 에 남고 링크로 가지 않게 한다(WD-1628 리뷰 지적 4). */}
                     <Link
                       to={`/tenants/${t.id}`}
                       onClick={(e) => {
@@ -290,7 +292,8 @@ export default function TenantListPage() {
                         cancelPendingNav();
                         e.stopPropagation();
                       }}
-                      className="font-medium rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      className="inline-block max-w-[20rem] truncate align-bottom font-medium rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      title={t.name}
                     >
                       {t.name}
                     </Link>
