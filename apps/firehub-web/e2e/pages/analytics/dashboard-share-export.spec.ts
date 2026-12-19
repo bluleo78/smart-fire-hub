@@ -60,7 +60,7 @@ test.describe('대시보드 목록 — 삭제 버튼 툴팁 (WD-1537)', () => {
     await row.hover();
     // 이번 이슈가 만든 삭제 버튼이 이 행에 정확히 하나 있고(전역 셀렉터가 행으로 한정), 툴팁 title 이 붙어 있다
     await expect(row.locator('button[title="삭제"]')).toHaveCount(1);
-    // aria-label="삭제" 는 툴팁 추가와 함께 유지되어야 한다 — 정확 일치로 단언해 "삭제" 포함 라벨과 섞이지 않는다
-    await expect(row.getByLabel('삭제', { exact: true })).toHaveCount(1);
+    // aria-label 은 툴팁 추가와 함께 유지되어야 한다 — WD-1639 로 「<이름> 삭제」 형태가 되어, 끝이 「 삭제」인 라벨만 센다
+    await expect(row.getByLabel(/ 삭제$/)).toHaveCount(1);
   });
 });

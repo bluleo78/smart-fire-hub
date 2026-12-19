@@ -236,7 +236,7 @@ describe('데이터셋 목록 — 삭제', () => {
       http.get(API + '/datasets', () => HttpResponse.json(createPageResponse(content))),
     ], { permissions: DATASET_WRITE_PERMISSIONS });
     const row = await screen.findByRole('row', { name: /데이터셋 1/ });
-    await view.user.click(within(row).getByRole('button', { name: '삭제' }));
+    await view.user.click(within(row).getByRole('button', { name: / 삭제$/ }));
     const dialog = await screen.findByRole('alertdialog');
     // 참조 집계를 불러오는 동안 꺼져 있다가 켜진다
     await waitFor(() => expect(within(dialog).getByRole('button', { name: '삭제' })).toBeEnabled());
@@ -278,7 +278,7 @@ describe('데이터셋 목록 — 삭제', () => {
     const lastRow = await screen.findByRole('row', { name: /데이터셋 11/ });
     expect(params().get('page')).toBe('1');
 
-    await user.click(within(lastRow).getByRole('button', { name: '삭제' }));
+    await user.click(within(lastRow).getByRole('button', { name: / 삭제$/ }));
     const dialog = await screen.findByRole('alertdialog');
     await waitFor(() => expect(within(dialog).getByRole('button', { name: '삭제' })).toBeEnabled());
     await user.click(within(dialog).getByRole('button', { name: '삭제' }));
@@ -342,7 +342,7 @@ describe('데이터셋 목록 — 최근 접근', () => {
     expect(within(recent).getByText('dataset_1', { exact: true })).toBeInTheDocument();
 
     const row = await screen.findByRole('row', { name: /데이터셋 1 / });
-    await user.click(within(row).getByRole('button', { name: '삭제' }));
+    await user.click(within(row).getByRole('button', { name: / 삭제$/ }));
     const dialog = await screen.findByRole('alertdialog');
     await waitFor(() => expect(within(dialog).getByRole('button', { name: '삭제' })).toBeEnabled());
     await user.click(within(dialog).getByRole('button', { name: '삭제' }));

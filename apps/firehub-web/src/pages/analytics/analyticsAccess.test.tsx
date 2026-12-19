@@ -659,9 +659,10 @@ describe('목록 — 남의 공유 항목 줄에는 편집·삭제가 없다 (WD
     });
     const mine = await screen.findByRole('row', { name: /내 차트/ });
     const others = screen.getByRole('row', { name: /남의 차트/ });
-    for (const label of ['편집', '삭제']) {
-      expect(within(mine).getAllByRole('button', { name: label })).toHaveLength(1);
-      expect(within(others).queryByRole('button', { name: label })).not.toBeInTheDocument();
+    // 행 삭제 버튼 이름은 「<이름> 삭제」(WD-1639)라 끝 낱말로 찾는다
+    for (const name of ['편집', / 삭제$/]) {
+      expect(within(mine).getAllByRole('button', { name })).toHaveLength(1);
+      expect(within(others).queryByRole('button', { name })).not.toBeInTheDocument();
     }
   });
 
@@ -676,9 +677,10 @@ describe('목록 — 남의 공유 항목 줄에는 편집·삭제가 없다 (WD
     const mine = await screen.findByRole('row', { name: /내 쿼리/ });
     const others = screen.getByRole('row', { name: /남의 쿼리/ });
     expect(within(others).getAllByRole('button', { name: '실행' })).toHaveLength(1);
-    for (const label of ['편집', '삭제']) {
-      expect(within(mine).getAllByRole('button', { name: label })).toHaveLength(1);
-      expect(within(others).queryByRole('button', { name: label })).not.toBeInTheDocument();
+    // 행 삭제 버튼 이름은 「<이름> 삭제」(WD-1639)라 끝 낱말로 찾는다
+    for (const name of ['편집', / 삭제$/]) {
+      expect(within(mine).getAllByRole('button', { name })).toHaveLength(1);
+      expect(within(others).queryByRole('button', { name })).not.toBeInTheDocument();
     }
   });
 });

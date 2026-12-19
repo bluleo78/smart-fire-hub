@@ -146,7 +146,7 @@ test.describe('데이터셋 CRUD 플로우', () => {
 
     await page.goto('/data/datasets');
 
-    // 첫 번째 행의 삭제 버튼 클릭 (aria-label="삭제")
+    // 첫 번째 행의 삭제 버튼 클릭 (aria-label 「<데이터셋 이름> 삭제」 — WD-1639, 부분 일치로 찾는다)
     const deleteButtons = page.getByRole('button', { name: '삭제' });
     await deleteButtons.first().click();
 

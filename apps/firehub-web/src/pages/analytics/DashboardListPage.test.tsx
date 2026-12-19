@@ -247,9 +247,10 @@ describe('대시보드 목록 — 표시 (WD-1437)', () => {
     );
     const mine = await screen.findByRole('row', { name: /내 대시보드/ });
     const others = screen.getByRole('row', { name: /남의 대시보드/ });
-    for (const label of ['편집', '설정', '삭제']) {
-      expect(within(mine).getAllByRole('button', { name: label })).toHaveLength(1);
-      expect(within(others).queryByRole('button', { name: label })).not.toBeInTheDocument();
+    // 행 삭제 버튼 이름은 「<이름> 삭제」(WD-1639)라 끝 낱말로 찾는다
+    for (const name of ['편집', '설정', / 삭제$/]) {
+      expect(within(mine).getAllByRole('button', { name })).toHaveLength(1);
+      expect(within(others).queryByRole('button', { name })).not.toBeInTheDocument();
     }
     // 이름은 링크라(WD-933) 행 이동은 이름 밖 칸으로 본다
     await user.click(within(others).getAllByRole('cell')[1]);
@@ -342,7 +343,7 @@ describe('대시보드 목록 — 삭제 (WD-1437)', () => {
   /** 첫 행 삭제 확인 창을 열고, 영향 범위 조회가 끝나 확인 버튼이 켜질 때까지 기다려 창을 돌려준다 */
   async function openFirstDelete(user: UserEvent) {
     await screen.findByText('테스트 대시보드 1');
-    await user.click(screen.getAllByRole('button', { name: '삭제' })[0]);
+    await user.click(screen.getAllByRole('button', { name: / 삭제$/ })[0]);
     const dialog = await screen.findByRole('alertdialog');
     await waitFor(() => expect(within(dialog).getByRole('button', { name: '삭제' })).toBeEnabled());
     return dialog;
@@ -418,7 +419,7 @@ describe('대시보드 목록 — 삭제 (WD-1437)', () => {
     await user.click(screen.getByRole('button', { name: '2 페이지' }));
     await screen.findByText('테스트 대시보드 11');
 
-    await user.click(screen.getByRole('button', { name: '삭제' }));
+    await user.click(screen.getByRole('button', { name: / 삭제$/ }));
     const dialog = await screen.findByRole('alertdialog');
     await waitFor(() => expect(within(dialog).getByRole('button', { name: '삭제' })).toBeEnabled());
     deleted = true;
@@ -917,5 +918,15 @@ describe('대시보드 목록 — 다른 세션 변경 반영 (WD-1604)', () => 
     expect(await screen.findByText('테스트 대시보드 1', { exact: true })).toBeInTheDocument();
     expect(screen.queryByText('테스트 대시보드 11')).not.toBeInTheDocument();
     expect(screen.queryByText('대시보드가 없습니다.')).not.toBeInTheDocument();
+  });
+});
+
+describe('대시보드 목록 — 행 삭제 버튼 이름 (WD-1639)', () => {
+  it('행 삭제 버튼 이름에 항목 이름이 들어간다 (WD-1639)', async () => {
+    renderList(dashboardListHandlers(numberedItems(createDashboardListItem, '테스트 대시보드', 2)));
+    expect(await screen.findByRole('button', { name: '테스트 대시보드 1 삭제' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '테스트 대시보드 2 삭제' })).toBeInTheDocument();
+    // 맨 「삭제」 이름의 행 버튼은 없다 — 전체 일치 질의라 확인 창 없이 0 이어야 한다
+    expect(screen.queryAllByRole('button', { name: '삭제' })).toHaveLength(0);
   });
 });

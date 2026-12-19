@@ -58,7 +58,7 @@ describe('데이터셋 목록 — 권한별 추가·삭제 노출 (WD-144)', () 
   }
 
   const addButton = () => screen.queryAllByRole('button', { name: '새 데이터셋' });
-  const trashButtons = () => screen.queryAllByRole('button', { name: '삭제' });
+  const trashButtons = () => screen.queryAllByRole('button', { name: / 삭제$/ });
 
   it('조회 전용이면 「데이터셋 추가」와 행 휴지통이 없고 조회 동작(미리보기)은 남는다', async () => {
     await openList(READ_ONLY);

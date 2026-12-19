@@ -182,7 +182,7 @@ describe('차트 목록 — 삭제', () => {
   /** 첫 행 삭제 확인 창을 열고, 영향 범위 조회가 끝나 확인 버튼이 켜질 때까지 기다려 창을 돌려준다 */
   async function openFirstDelete(user: ReturnType<typeof renderList>['user']) {
     await screen.findByText('테스트 차트 1');
-    await user.click(screen.getAllByRole('button', { name: '삭제' })[0]);
+    await user.click(screen.getAllByRole('button', { name: / 삭제$/ })[0]);
     const dialog = await screen.findByRole('alertdialog');
     await waitFor(() => expect(within(dialog).getByRole('button', { name: '삭제' })).toBeEnabled());
     return dialog;
@@ -261,7 +261,7 @@ describe('차트 목록 — 삭제', () => {
     await user.click(screen.getByRole('button', { name: '2 페이지' }));
     await screen.findByText('테스트 차트 11');
 
-    await user.click(screen.getByRole('button', { name: '삭제' }));
+    await user.click(screen.getByRole('button', { name: / 삭제$/ }));
     const dialog = await screen.findByRole('alertdialog');
     await waitFor(() => expect(within(dialog).getByRole('button', { name: '삭제' })).toBeEnabled());
     deleted = true;
@@ -433,7 +433,7 @@ describe('차트 삭제 — 함께 삭제되는 항목 안내 (WD-86)', () => {
   /** 첫 행 삭제 창을 연다 — 영향 범위 조회를 기다리지 않는다 */
   async function openDialog(user: User) {
     await screen.findByText('테스트 차트 1');
-    await user.click(screen.getAllByRole('button', { name: '삭제' })[0]);
+    await user.click(screen.getAllByRole('button', { name: / 삭제$/ })[0]);
     return screen.findByRole('alertdialog');
   }
   const confirmButton = (dialog: HTMLElement) => within(dialog).getByRole('button', { name: '삭제' });
@@ -611,7 +611,7 @@ describe('차트 목록 — 다른 세션 변경 반영 (WD-1603)', () => {
     ]);
     const user = userEvent.setup();
     await screen.findByRole('row', { name: /옛 차트/ });
-    await user.click(screen.getByRole('button', { name: '삭제' }));
+    await user.click(screen.getByRole('button', { name: / 삭제$/ }));
     await screen.findByRole('alertdialog');
     const before = gets;
 
@@ -635,7 +635,7 @@ describe('차트 목록 — 다른 세션 변경 반영 (WD-1603)', () => {
     ]);
     const user = userEvent.setup();
     await screen.findByRole('row', { name: /옛 차트/ });
-    await user.click(screen.getByRole('button', { name: '삭제' }));
+    await user.click(screen.getByRole('button', { name: / 삭제$/ }));
     await screen.findByRole('alertdialog');
 
     // 창이 열린 채 같은 탭의 다른 변경이 목록을 무효화했고, 그 행은 이미 목록에서 빠졌다 — 행과 함께 창이 언마운트된다
@@ -647,5 +647,15 @@ describe('차트 목록 — 다른 세션 변경 반영 (WD-1603)', () => {
     // 폴링이 멈춘 채 남지 않았다면 주기가 지나면 목록 GET 이 다시 나간다
     await advance(CHART_LIST_POLL_MS);
     await vi.waitFor(() => expect(gets).toBeGreaterThan(before), { timeout: 5000 });
+  });
+});
+
+describe('차트 목록 — 행 삭제 버튼 이름 (WD-1639)', () => {
+  it('행 삭제 버튼 이름에 항목 이름이 들어간다 (WD-1639)', async () => {
+    renderList(chartListHandlers(numberedItems(createChartListItem, '테스트 차트', 2)));
+    expect(await screen.findByRole('button', { name: '테스트 차트 1 삭제' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '테스트 차트 2 삭제' })).toBeInTheDocument();
+    // 맨 「삭제」 이름의 행 버튼은 없다 — 전체 일치 질의라 확인 창 없이 0 이어야 한다
+    expect(screen.queryAllByRole('button', { name: '삭제' })).toHaveLength(0);
   });
 });
