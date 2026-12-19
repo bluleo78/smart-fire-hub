@@ -466,16 +466,22 @@ export function validateSectionShape(sections: unknown[]): string | null {
         return;
       }
       const section = item as TemplateSection;
+      const key = typeof section.key === 'string' ? section.key.trim() : '';
+      const label = typeof section.label === 'string' ? section.label.trim() : '';
+      if (!key) {
+        error = `섹션 Key가 없습니다${where}.`;
+        return;
+      }
       if (section.children !== undefined && section.children !== null && !Array.isArray(section.children)) {
-        error = `섹션 "${section.key}"의 하위 섹션(children)은 목록이어야 합니다${where}.`;
+        error = `섹션 "${key}"의 하위 섹션(children)은 목록이어야 합니다${where}.`;
         return;
       }
       if (section.type !== undefined && section.type !== null && !getSectionTypeDef(section.type)) {
-        error = `섹션 "${section.key}"${where}의 타입 "${section.type}"은(는) 알 수 없는 타입입니다.`;
+        error = `섹션 "${key}"${where}의 타입 "${section.type}"은(는) 알 수 없는 타입입니다.`;
         return;
       }
       if (Array.isArray(section.children) && section.children.length > 0) {
-        walk(section.children, [...trail, (typeof section.label === 'string' && section.label.trim()) || section.key]);
+        walk(section.children, [...trail, label || key]);
       }
     }
   }
@@ -497,11 +503,15 @@ export function validateSectionLabelAndType(sections: TemplateSection[]): string
   let error: string | null = null;
 
   function walk(items: TemplateSection[], trail: string[]): void {
-    for (const item of items) {
+    for (let i = 0; i < items.length; i++) {
       if (error) return;
-      const where = trail.length > 0 ? ` (${trail.join(' > ')} 하위)` : '';
+      const item = items[i];
+      const where = ` (${trail.length > 0 ? `${trail.join(' > ')} 하위, ` : ''}${i + 1}번째 섹션)`;
+      const key = typeof item.key === 'string' ? item.key.trim() : '';
       if (typeof item.label !== 'string' || !item.label.trim()) {
-        error = `섹션 "${item.key}"${where}의 이름(label)이 비어 있습니다.`;
+        error = key
+          ? `섹션 "${key}"${where}의 이름(label)이 비어 있습니다.`
+          : `섹션 Key가 없습니다${where}.`;
         return;
       }
       if (item.children && item.children.length > 0) {
