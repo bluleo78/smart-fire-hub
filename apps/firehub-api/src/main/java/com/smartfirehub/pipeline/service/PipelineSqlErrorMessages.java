@@ -205,7 +205,7 @@ public final class PipelineSqlErrorMessages {
    *
    * <p>Tibero 판({@link #describeTiberoError})처럼 오류 코드를 SQLState 로 옮겨 안내를 새로 만들지 않는다. db-executor 가
    * MySQL 오류를 이미 중립 한국어 문구로 바꿔 {@code error} 에 담아 보내므로(1143·1370 권한 거부, 1205·1213 잠금 대기 초과·교착 — 출력을
-   * 다루는 단계(선행 비우기·출력에 쓰는 본문)면 「같은 출력에 다른 실행이 쓰는 중」(OUTPUT_BUSY), 그 밖은 「다른 실행과 잠금이
+   * 다루는 선행 비우기 단계, 또는 출력에 쓰는 본문의 교착(1213)이면 「같은 출력에 다른 실행이 쓰는 중」(OUTPUT_BUSY), 그 밖은 「다른 실행과 잠금이
    * 겹침」(LOCK_CONFLICT) 등) 그 문구를 그대로 쓰고 접두만 붙인다 — 접두는 #682 규칙({@link #PROBE_PREFIX})과 PG 와 같은 실패 표시를
    * 위해서다. 원문 코드·내부 문장은 싣지 않는다.
    *

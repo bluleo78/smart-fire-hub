@@ -252,11 +252,16 @@ public class SqlRunner {
           @Override
           public SqlExecuteResponse dbError(String message, DbError error) {
             log.add("오류로 롤백함");
-            // 백엔드가 사용자용 문구로 바꿀 오류(MySQL 의 잠금 오류 1205·1213·권한 거부)만 바뀌고 나머지는 원문 그대로다.
-            // 같은 출력에 겹친 REPLACE 로 보는 잠금 오류는 선행문(출력 비우기) 단계에서 난 것과, 본문이 그 출력 표를 다루는 경우뿐이다 — 비우기
-            // 뒤 본문 INSERT 끼리의 교착(1213)이 이 경우다. 출력 표를 건드리지 않는 본문의 잠금은 원본 표 등 다른 표 때문이다.
+            // 백엔드가 사용자용 문구로 바꿀 오류(MySQL 잠금 1205·1213·권한 거부)만 바뀌고 나머지는 원문 그대로다.
+            // 출력 탓(OUTPUT_BUSY)으로 보는 잠금 오류는 둘뿐이다.
+            // (1) 선행문(출력 비우기) 단계에서 난 것.
+            // (2) 본문이 그 출력 표를 다루고, 오류 종류가 출력 탓일 수 있는 것(MySQL 은 교착 1213).
+            // 본문의 잠금 대기 초과(1205)·출력 표를 다루지 않는 본문의 잠금은 어느 표 때문인지 단정하지 않는다(중립 문구).
+            // 코드 판정을 앞에 둬 1205 에서는 본문 어휘 분석을 건너뛴다.
             boolean outputLock =
-                failedInPre[0] || backend.bodyReferencesOutput(body, pres, d.schema());
+                failedInPre[0]
+                    || (backend.bodyLockMayBeOutput(error)
+                        && backend.bodyReferencesOutput(body, pres, d.schema()));
             StoreBackend.ScriptError shown = backend.sqlStepError(error, message, outputLock);
             return SqlExecuteResponse.failure(
                 shown.message(), shown.dbError(), String.join("\n", log));

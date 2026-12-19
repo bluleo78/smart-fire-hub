@@ -13,6 +13,7 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import com.smartfirehub.dbexecutor.LogCapture;
 import com.smartfirehub.dbexecutor.config.ExecutionTimeouts;
+import com.smartfirehub.dbexecutor.store.MysqlBackend;
 import com.smartfirehub.dbexecutor.store.StoreDescriptorClient;
 import com.smartfirehub.dbexecutor.web.ExecuteController;
 import com.smartfirehub.dbexecutor.web.dto.SqlExecuteRequest;
@@ -766,6 +767,89 @@ class SqlRunnerTest {
 
     assertThat(res.success()).isTrue();
     assertThat(db.events).containsExactly(MYSQL_DELETE, MYSQL_INSERT, "COMMIT");
+  }
+
+  private static final String LOCK_WAIT_RAW =
+      "Lock wait timeout exceeded; try restarting transaction";
+  private static final String DEADLOCK_RAW =
+      "Deadlock found when trying to get lock; try restarting transaction";
+
+  /** {@code startsWith} 로 고른 문장에서 MySQL 잠금 오류(벤더 코드·SQLState)를 던지게 한다 — 나머지 문장은 정상이다. */
+  private void failMysqlAt(String sqlPrefix, String raw, String state, int code) {
+    db.handler =
+        sql -> {
+          if (sql.startsWith(sqlPrefix)) {
+            throw new SQLException(raw, state, code);
+          }
+          return false;
+        };
+  }
+
+  /** 출력을 다루는 본문의 잠금 대기 초과(1205)는 원본 표 등 다른 잠금일 수 있어 OUTPUT_BUSY 가 아닌 중립 문구다(WD-1622). */
+  @Test
+  void mysql_bodyLockWaitTimeout_onOutputReferencingBody_isLockConflict() {
+    failMysqlAt("INSERT", LOCK_WAIT_RAW, "HY000", 1205);
+
+    SqlExecuteResponse res = runMysql(MYSQL_INSERT, List.of(MYSQL_DELETE), () -> false);
+
+    assertThat(res.success()).isFalse();
+    assertThat(res.error()).isEqualTo(MysqlBackend.LOCK_CONFLICT);
+    assertThat(res.error()).doesNotContain("Lock wait timeout");
+    assertThat(res.dbError().code()).isEqualTo(1205);
+    assertThat(res.dbError().sqlState()).isEqualTo("HY000");
+    assertThat(res.dbError().message()).doesNotContain("Lock wait timeout");
+    assertThat(db.events).containsExactly(MYSQL_DELETE, MYSQL_INSERT, "ROLLBACK");
+  }
+
+  /** 출력을 다루는 본문의 교착(1213)은 빈 출력끼리 겹친 REPLACE 라 OUTPUT_BUSY 를 유지한다. */
+  @Test
+  void mysql_bodyDeadlock_onOutputReferencingBody_isOutputBusy() {
+    failMysqlAt("INSERT", DEADLOCK_RAW, "40001", 1213);
+
+    SqlExecuteResponse res = runMysql(MYSQL_INSERT, List.of(MYSQL_DELETE), () -> false);
+
+    assertThat(res.success()).isFalse();
+    assertThat(res.error()).isEqualTo(MysqlBackend.OUTPUT_BUSY);
+    assertThat(res.dbError().code()).isEqualTo(1213);
+    assertThat(res.dbError().sqlState()).isEqualTo("40001");
+  }
+
+  /** 출력 표를 건드리지 않는 본문의 교착(1213)은 출력 탓이 아니라 중립 문구다. */
+  @Test
+  void mysql_bodyDeadlock_onBodyNotTouchingOutput_isLockConflict() {
+    failMysqlAt("UPDATE", DEADLOCK_RAW, "40001", 1213);
+
+    SqlExecuteResponse res =
+        runMysql("UPDATE other SET tag = 'x'", List.of(MYSQL_DELETE), () -> false);
+
+    assertThat(res.success()).isFalse();
+    assertThat(res.error()).isEqualTo(MysqlBackend.LOCK_CONFLICT);
+    assertThat(res.dbError().code()).isEqualTo(1213);
+  }
+
+  /** 선행 비우기 DELETE 의 잠금 대기 초과(1205)는 같은 출력에 겹친 REPLACE 가 쥔 잠금이라 OUTPUT_BUSY 를 유지한다. */
+  @Test
+  void mysql_preStatementLockWaitTimeout_isOutputBusy() {
+    failMysqlAt("DELETE", LOCK_WAIT_RAW, "HY000", 1205);
+
+    SqlExecuteResponse res = runMysql(MYSQL_INSERT, List.of(MYSQL_DELETE), () -> false);
+
+    assertThat(res.success()).isFalse();
+    assertThat(res.error()).isEqualTo(MysqlBackend.OUTPUT_BUSY);
+    assertThat(res.dbError().code()).isEqualTo(1205);
+    assertThat(db.events).containsExactly(MYSQL_DELETE, "ROLLBACK");
+  }
+
+  /** 선행 비우기 DELETE 의 교착(1213)도 OUTPUT_BUSY 다. */
+  @Test
+  void mysql_preStatementDeadlock_isOutputBusy() {
+    failMysqlAt("DELETE", DEADLOCK_RAW, "40001", 1213);
+
+    SqlExecuteResponse res = runMysql(MYSQL_INSERT, List.of(MYSQL_DELETE), () -> false);
+
+    assertThat(res.success()).isFalse();
+    assertThat(res.error()).isEqualTo(MysqlBackend.OUTPUT_BUSY);
+    assertThat(res.dbError().code()).isEqualTo(1213);
   }
 
   /** MySQL 이 받는 선행문은 자기 스키마의 백틱 DELETE 뿐 — 다른 스키마는 연결을 빌리기 전에 거부한다. */

@@ -337,14 +337,16 @@ public final class MysqlBackend implements StoreBackend {
   static final int ER_LOCK_DEADLOCK = 1213;
 
   /**
-   * 같은 출력에 다른 실행이 쓰는 중일 때의 안내 문구(1205·1213) — api {@code MysqlPipelineSql} 쪽과 글자까지 같아야 한다. REPLACE
-   * 비우기 선행문을 실은 요청에서 겹친 REPLACE 가 부딪친 잠금 오류는 사용자에게 「잠시 뒤 다시 실행」하면 된다는 것만 알리면 되고 드라이버 원문은 필요 없다.
+   * 같은 출력에 다른 실행이 쓰는 중일 때의 안내 문구 — api {@code MysqlPipelineSql} 쪽과 글자까지 같아야 한다. REPLACE 의 선행 비우기 단계
+   * 잠금 오류(1205·1213)와 출력에 쓰는 본문의 교착(1213)에만 쓴다(본문의 잠금 대기 초과(1205)는 {@link #LOCK_CONFLICT}). 사용자에게
+   * 「잠시 뒤 다시 실행」하면 된다는 것만 알리면 되고 드라이버 원문은 필요 없다.
    */
   public static final String OUTPUT_BUSY = "같은 출력에 다른 실행이 쓰는 중입니다 — 잠시 뒤 다시 실행하세요";
 
   /**
-   * 선행 비우기 없이 난 잠금 오류(1205·1213)의 중립 문구 — 드라이버 원문 대신 「다른 실행과 잠금이 겹쳤다」는 것만 알린다(계정·표 이름 없음). 사용자
-   * DML·APPEND·MERGE 가 다른 실행·같은 표의 잠금에 부딪친 경우로, 어느 쪽 잠금인지는 알 수 없다.
+   * 출력 탓으로 단정할 수 없는 잠금 오류(1205·1213)의 중립 문구 — 드라이버 원문 대신 「다른 실행과 잠금이 겹쳤다」는 것만 알린다(계정·표 이름 없음). 선행
+   * 비우기 없는 요청(사용자 DML·APPEND·MERGE), 출력 표를 다루지 않는 본문, REPLACE 본문의 잠금 대기 초과(1205)가 다른 실행·같은 표·원본 표의
+   * 잠금에 부딪친 경우로, 어느 쪽 잠금인지는 알 수 없다.
    */
   public static final String LOCK_CONFLICT = "다른 실행과 잠금이 겹쳐 실행하지 못했습니다 — 잠시 뒤 다시 실행하세요";
 
@@ -380,12 +382,14 @@ public final class MysqlBackend implements StoreBackend {
   }
 
   /**
-   * /execute/sql 의 DB 오류. 잠금 오류(1205·1213)는 <b>REPLACE 의 출력을 다루는 단계(선행 비우기, 또는 그 출력에 쓰는 본문)에서 난
-   * 것</b>({@code outputLock})일 때만 「같은 출력에 다른 실행이 쓰는 중」 안내({@link #OUTPUT_BUSY})로 바꾼다 — 그 단계의 잠금 충돌은
-   * 같은 출력에 겹친 REPLACE 의 DELETE·INSERT 잠금이다. 선행문이 없는 요청(사용자 DML·APPEND·MERGE)이나 출력 표를 다루지 않는 본문에서 난
-   * 잠금 오류는 어느 표 때문인지 알 수 없으므로(원본 표일 수 있다) 출력 탓이라 단정하지 않는 중립 문구({@link #LOCK_CONFLICT})를 쓴다. 두 경우 모두
-   * {@code db_error} 는 코드·상태를 유지하고 문구만 바꾼다(api 가 코드로 판정하고, 원문은 필요 없다). 권한 거부(1142·1143·1370)는 원문에
-   * 소유 계정 이름·루틴 이름이 들어 있어 중립 문구로 바꾼다(api 는 이 문구를 그대로 사용자에게 보인다). 그 밖의 오류는 원문 그대로다.
+   * /execute/sql 의 DB 오류. 잠금 오류(1205·1213)는 <b>REPLACE 의 출력 탓으로 볼 단계에서 난 것</b>({@code outputLock})일
+   * 때만 「같은 출력에 다른 실행이 쓰는 중」 안내({@link #OUTPUT_BUSY})로 바꾼다. 출력 탓으로 보는 것은 (1) 선행 비우기 단계의 오류(1205·1213
+   * 모두)와 (2) 출력에 쓰는 본문의 교착(1213)뿐이다 — 선행 DELETE 가 REPEATABLE READ 에서 출력 전체의 next-key 잠금을 잡으므로, 본문이
+   * 출력 때문에 막히는 경우는 대개 빈 출력끼리 겹친 교착(1213)이고 본문의 잠금 대기 초과(1205)는 대개 원본 등 다른 표·메타데이터 잠금이다({@link
+   * #bodyLockMayBeOutput}). 그 밖의 잠금 오류 (선행문 없는 사용자 DML·APPEND·MERGE, 출력 표를 다루지 않는 본문, 본문의 1205)는 어느
+   * 표 때문인지 알 수 없으므로 출력 탓이라 단정하지 않는 중립 문구({@link #LOCK_CONFLICT})를 쓴다. 두 경우 모두 {@code db_error} 는
+   * 코드·상태를 유지하고 문구만 바꾼다(api 가 코드로 판정하고, 원문은 필요 없다). 권한 거부(1142·1143·1370)는 원문에 소유 계정 이름·루틴 이름이 들어
+   * 있어 중립 문구로 바꾼다(api 는 이 문구를 그대로 사용자에게 보인다). 그 밖의 오류는 원문 그대로다.
    */
   @Override
   public ScriptError sqlStepError(DbError error, String rawMessage, boolean outputLock) {
@@ -402,6 +406,17 @@ public final class MysqlBackend implements StoreBackend {
           ACCESS_DENIED, new DbError(error.code(), error.sqlState(), ACCESS_DENIED));
     }
     return new ScriptError(rawMessage, error);
+  }
+
+  /**
+   * 본문 단계의 잠금 오류 중 출력 탓으로 보는 것은 교착(1213)뿐이다. 선행 DELETE 가 출력 전체의 next-key 잠금을 잡은 뒤라, 본문이 출력 때문에 막히는
+   * 것은 빈 출력끼리 겹친 REPLACE 가 서로의 gap 잠금에 막힐 때이고 보통 교착으로 한쪽이 롤백된다. 본문의 잠금 대기 초과(1205)는 대개 원본 표 등 다른
+   * 표·메타데이터 잠금이라 거짓이다 — 빈 출력에 겹친 다른 실행의 원본 읽기가 대기 한도보다 오래 걸려 교착이 되기 전에 1205 로 끝나는 드문 출력 탓도 있지만, 그때도
+   * 중립 문구 「다른 실행과 잠금이 겹쳐」는 틀린 말이 아니므로 받아들인다(WD-1622).
+   */
+  @Override
+  public boolean bodyLockMayBeOutput(DbError error) {
+    return error.code() == ER_LOCK_DEADLOCK;
   }
 
   /** 파이프라인 SQL 이 권한 밖 테이블·열을 쓸 때(1142·1143)의 문구 — 계정 이름·다른 스키마 이름을 싣지 않는다. */

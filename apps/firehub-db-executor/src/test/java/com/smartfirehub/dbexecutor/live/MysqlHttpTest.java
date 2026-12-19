@@ -419,34 +419,18 @@ class MysqlHttpTest {
   @Test
   void lockWait_withoutClearStatement_isNeutralNotOutputBusy() throws Exception {
     freshOutput("lock_plain", 1);
-    long id = 1000001L;
-    String qualified = "`" + schema + "`.`lock_plain`";
-    try (Connection holder = com.smartfirehub.dbexecutor.support.MysqlTestContainer.openDba();
-        Statement st = holder.createStatement()) {
-      account.dba("SET GLOBAL innodb_lock_wait_timeout = 2");
-      pools.closeAll();
-      try {
-        holder.setAutoCommit(false);
-        st.executeUpdate("UPDATE " + qualified + " SET tag = 'held' WHERE id = " + id);
 
-        JsonNode r =
-            post(
-                    "/execute/sql",
-                    sqlBody("UPDATE lock_plain SET tag = 'x' WHERE id = " + id, null),
-                    TOKEN)
-                .json;
+    JsonNode r =
+        underHeldLock(
+            "UPDATE " + qualified("lock_plain") + " SET tag = 'held' WHERE id = " + HELD_ID,
+            () ->
+                post(
+                        "/execute/sql",
+                        sqlBody("UPDATE lock_plain SET tag = 'x' WHERE id = " + HELD_ID, null),
+                        TOKEN)
+                    .json);
 
-        assertThat(r.get("success").asBoolean()).as(r.toString()).isFalse();
-        assertThat(r.get("error").asText()).isEqualTo(MysqlBackend.LOCK_CONFLICT);
-        assertThat(r.get("db_error").get("code").asInt()).isEqualTo(1205);
-        assertThat(r.get("db_error").get("message").asText()).isEqualTo(MysqlBackend.LOCK_CONFLICT);
-        assertThat(r.toString()).doesNotContain("Lock wait timeout");
-      } finally {
-        holder.rollback();
-        account.dba("SET GLOBAL innodb_lock_wait_timeout = 50");
-        pools.closeAll();
-      }
-    }
+    assertLockFailure(r, MysqlBackend.LOCK_CONFLICT);
   }
 
   /**
@@ -458,37 +442,111 @@ class MysqlHttpTest {
   void lockWait_inBodyOfReplaceRequest_isNeutralNotOutputBusy() throws Exception {
     freshOutput("lock_out", 2);
     freshOutput("lock_other", 1);
-    long id = 1000001L;
-    String qualifiedOther = "`" + schema + "`.`lock_other`";
+
+    JsonNode r =
+        underHeldLock(
+            "UPDATE " + qualified("lock_other") + " SET tag = 'held' WHERE id = " + HELD_ID,
+            () ->
+                post(
+                        "/execute/sql",
+                        sqlBody(
+                            "UPDATE lock_other SET tag = 'x' WHERE id = " + HELD_ID,
+                            List.of(deleteAll("lock_out"))),
+                        TOKEN)
+                    .json);
+
+    assertLockFailure(r, MysqlBackend.LOCK_CONFLICT);
+    // 본문 실패로 같은 트랜잭션의 선행 DELETE 도 되돌아갔다.
+    assertThat(count("lock_out")).isEqualTo(2);
+  }
+
+  /**
+   * REPLACE 요청의 <b>본문</b>이 다른 세션이 행 잠금을 쥔 <b>원본 표</b>({@code rs_src})를 읽다가 잠금 대기 초과(1205)가 나면 「같은
+   * 출력에 다른 실행」(OUTPUT_BUSY) 이 아니라 중립 잠금 문구(LOCK_CONFLICT)가 와야 한다 — 원본 표 잠금은 출력과 무관하다(WD-1622).
+   * REPEATABLE READ 의 {@code INSERT … SELECT} 는 원본 행에 공유 잠금을 잡으므로 {@code FOR SHARE} 없이도 홀더의 {@code
+   * FOR UPDATE} 에 막힌다. 선행 DELETE 는 잠기지 않은 출력 표 {@code rs_out} 에서 통과하고, 본문 실패로 함께 되돌아가 출력 행 수가 그대로다.
+   */
+  @Test
+  void lockWait_onSourceTableInReplaceBody_isLockConflict() throws Exception {
+    freshOutput("rs_out", 2);
+    freshOutput("rs_src", 1);
+
+    JsonNode r =
+        underHeldLock(
+            "SELECT * FROM " + qualified("rs_src") + " WHERE id = " + HELD_ID + " FOR UPDATE",
+            () ->
+                replace(
+                    "rs_out",
+                    "INSERT INTO "
+                        + qualified("rs_out")
+                        + " (id, tag) SELECT id, tag FROM "
+                        + qualified("rs_src"),
+                    null));
+
+    assertLockFailure(r, MysqlBackend.LOCK_CONFLICT);
+    // 본문 실패로 같은 트랜잭션의 선행 DELETE 도 되돌아갔다.
+    assertThat(count("rs_out")).isEqualTo(2);
+  }
+
+  /**
+   * REPLACE 선행 DELETE 가 <b>출력 표</b>의 행 잠금(다른 실행이 쥐고 있는 출력 행)에 막혀 잠금 대기 초과(1205)가 나면 「같은 출력에 다른 실행」
+   * 안내(OUTPUT_BUSY)가 온다 — 선행문 단계의 잠금 오류는 출력 때문이라고 확정할 수 있다(WD-1622). 원문 "Lock wait timeout" 은 응답에
+   * 새지 않고, 홀더가 롤백한 뒤 출력 행 수는 그대로다.
+   */
+  @Test
+  void lockWait_onOutputRowsInPreDelete_isOutputBusy() throws Exception {
+    freshOutput("rp_out", 2);
+
+    JsonNode r =
+        underHeldLock(
+            "UPDATE " + qualified("rp_out") + " SET tag = 'held' WHERE id = " + HELD_ID,
+            () -> replace("rp_out", replaceBody("rp_out", "new"), null));
+
+    assertLockFailure(r, MysqlBackend.OUTPUT_BUSY);
+    // 홀더가 롤백한 뒤에도 출력은 그대로다(선행 DELETE 가 되돌아갔다).
+    assertThat(count("rp_out")).isEqualTo(2);
+  }
+
+  /** 잠금 시험에서 홀더가 쥐는 행 — {@link #freshOutput} 이 넣는 첫 행의 id. */
+  private static final long HELD_ID = 1000001L;
+
+  /** 이 시험 스키마의 백틱으로 감싼 표 이름. */
+  private String qualified(String table) {
+    return "`" + schema + "`.`" + table + "`";
+  }
+
+  /**
+   * 다른 세션(홀더)이 {@code holderSql} 로 행 잠금을 쥔 채 {@code request} 를 보내고 응답을 돌려준다. 서버 기본 대기(50초)를 기다리지
+   * 않도록 새 세션이 받을 전역 잠금 대기 한도를 2초로 줄였다가 되돌린다 — 풀을 닫아 새 연결이 그 값을 받게 한다. 돌려줄 때는 홀더가 롤백해 잠금이 풀려 있다.
+   */
+  private JsonNode underHeldLock(String holderSql, ThrowingSupplier<JsonNode> request)
+      throws Exception {
     try (Connection holder = com.smartfirehub.dbexecutor.support.MysqlTestContainer.openDba();
         Statement st = holder.createStatement()) {
       account.dba("SET GLOBAL innodb_lock_wait_timeout = 2");
       pools.closeAll();
       try {
         holder.setAutoCommit(false);
-        st.executeUpdate("UPDATE " + qualifiedOther + " SET tag = 'held' WHERE id = " + id);
-
-        JsonNode r =
-            post(
-                    "/execute/sql",
-                    sqlBody(
-                        "UPDATE lock_other SET tag = 'x' WHERE id = " + id,
-                        List.of(deleteAll("lock_out"))),
-                    TOKEN)
-                .json;
-
-        assertThat(r.get("success").asBoolean()).as(r.toString()).isFalse();
-        assertThat(r.get("error").asText()).isEqualTo(MysqlBackend.LOCK_CONFLICT);
-        assertThat(r.get("db_error").get("code").asInt()).isEqualTo(1205);
-        assertThat(r.toString()).doesNotContain("Lock wait timeout");
-        // 본문 실패로 같은 트랜잭션의 선행 DELETE 도 되돌아갔다.
-        assertThat(count("lock_out")).isEqualTo(2);
+        st.execute(holderSql);
+        return request.get();
       } finally {
         holder.rollback();
         account.dba("SET GLOBAL innodb_lock_wait_timeout = 50");
         pools.closeAll();
       }
     }
+  }
+
+  /**
+   * 잠금 대기 초과(1205)로 실패한 응답 — 사용자 문구·{@code db_error.message} 가 {@code expected} 이고 코드는 1205 그대로이며
+   * 드라이버 원문은 새지 않는다.
+   */
+  private static void assertLockFailure(JsonNode r, String expected) {
+    assertThat(r.get("success").asBoolean()).as(r.toString()).isFalse();
+    assertThat(r.get("error").asText()).isEqualTo(expected);
+    assertThat(r.get("db_error").get("code").asInt()).isEqualTo(1205);
+    assertThat(r.get("db_error").get("message").asText()).isEqualTo(expected);
+    assertThat(r.toString()).doesNotContain("Lock wait timeout");
   }
 
   /**

@@ -112,6 +112,19 @@ class MysqlSqlStepErrorTest {
     assertThat(e.dbError().code()).isEqualTo(1292);
   }
 
+  /**
+   * 본문 단계의 잠금 오류 중 출력 탓일 수 있는 것은 교착(1213)뿐이다 — 선행 DELETE 가 출력 전체를 잡은 뒤라 본문이 출력 때문에 막히는 경우는 빈 출력끼리
+   * 겹친 교착이고, 본문 1205 는 원본 표 등 다른 표·메타데이터 잠금 때문이다(WD-1622).
+   */
+  @Test
+  void bodyLockMayBeOutput_onlyDeadlock() {
+    assertThat(MysqlBackend.INSTANCE.bodyLockMayBeOutput(new DbError(1213, "40001", "x"))).isTrue();
+    assertThat(MysqlBackend.INSTANCE.bodyLockMayBeOutput(new DbError(1205, "HY000", "x")))
+        .isFalse();
+    assertThat(MysqlBackend.INSTANCE.bodyLockMayBeOutput(new DbError(1064, "42000", "x")))
+        .isFalse();
+  }
+
   private static final String SCHEMA = "GENIA_T5";
   private static final List<String> PRE = List.of("DELETE FROM `GENIA_T5`.`out_t`");
 
