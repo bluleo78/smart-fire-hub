@@ -99,11 +99,24 @@ public interface StoreBackend {
    * /execute/sql 실행 중 난 DB 오류의 사용자용 문구·{@code db_error}. 기본은 원문 그대로다. MySQL 은 잠금 오류(1205·1213)와 권한
    * 거부를 중립 문구로 바꾼다.
    *
-   * @param clearsOutput 요청이 REPLACE 의 출력 비우기 선행문({@code DELETE FROM …})을 실었는가 — 같은 출력에 겹친 REPLACE 가
-   *     부딪친 잠금 오류인지 가르는 데만 쓴다(그 밖의 잠금 오류는 출력 때문이라고 단정할 수 없다)
+   * @param outputLock 오류가 REPLACE 의 출력을 다루는 단계(선행 비우기 {@code DELETE FROM …}, 또는 그 출력에 쓰는 본문)에서 났는가
+   *     — 같은 출력에 겹친 REPLACE 가 부딪친 잠금 오류인지 가르는 데만 쓴다(선행문을 실은 요청이라도 출력 표를 다루지 않는 본문의 잠금 오류는 원본 표 때문일
+   *     수 있어 출력 때문이라고 단정할 수 없다)
    */
-  default ScriptError sqlStepError(DbError error, String rawMessage, boolean clearsOutput) {
+  default ScriptError sqlStepError(DbError error, String rawMessage, boolean outputLock) {
     return new ScriptError(rawMessage, error);
+  }
+
+  /**
+   * 본문이 선행 문장이 비우는 출력 테이블을 다루는가. REPLACE 의 본문은 그 출력에 쓰므로, 본문 단계에서 난 잠금 오류가 같은 출력에 겹친 REPLACE 때문인지
+   * 가르는 근거다({@link #sqlStepError} 의 {@code outputLock}). 기본은 거짓 — 출력 탓이라고 보지 않는다.
+   *
+   * @param body 검증을 마친 본문
+   * @param preStatements api 가 보낸 선행 문장(검증을 마친 것)
+   * @param schema 기술자의 스키마
+   */
+  default boolean bodyReferencesOutput(String body, List<String> preStatements, String schema) {
+    return false;
   }
 
   /**

@@ -3,6 +3,7 @@ package com.smartfirehub.dataset.storage.mysql;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.smartfirehub.dataset.storage.mysql.MysqlPipelineSql.MergeKeyRule;
 import com.smartfirehub.pipeline.exception.ScriptExecutionException;
 import java.sql.SQLException;
 import java.util.List;
@@ -76,7 +77,11 @@ class MysqlPipelineSqlTest {
   void mergeSelect_onDuplicateKey_updatesUpdatedAt() {
     String sql =
         MysqlPipelineSql.mergeSelect(
-            S, "orders", List.of("k", "v", "w"), List.of("k"), "SELECT 1 k, 2 v, 3 w;");
+            S,
+            "orders",
+            List.of("k", "v", "w"),
+            List.of(MergeKeyRule.plain("k")),
+            "SELECT 1 k, 2 v, 3 w;");
     assertThat(sql)
         .isEqualTo(
             "INSERT INTO `GENIA_T5`.`orders` (`k`, `v`, `w`, `_updated_at`)"
@@ -98,7 +103,11 @@ class MysqlPipelineSqlTest {
   void mergeSelect_allColumnsAreKeys_stillUpdatesUpdatedAtOnly() {
     assertThat(
             MysqlPipelineSql.mergeSelect(
-                S, "orders", List.of("k1", "k2"), List.of("k1", "k2"), "SELECT 1 k1, 2 k2"))
+                S,
+                "orders",
+                List.of("k1", "k2"),
+                List.of(MergeKeyRule.plain("k1"), MergeKeyRule.plain("k2")),
+                "SELECT 1 k1, 2 k2"))
         .endsWith(" ON DUPLICATE KEY UPDATE `_updated_at` = " + DUP_CHECK_UPDATED_AT);
   }
 
@@ -107,9 +116,59 @@ class MysqlPipelineSqlTest {
     assertThatThrownBy(
             () ->
                 MysqlPipelineSql.mergeSelect(
-                    S, "orders", List.of("a", "b"), List.of("k"), "SELECT 1 a, 2 b"))
+                    S,
+                    "orders",
+                    List.of("a", "b"),
+                    List.of(MergeKeyRule.plain("k")),
+                    "SELECT 1 a, 2 b"))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("k");
+  }
+
+  @Test
+  void partitionExpression_hashedKey_usesSha2() {
+    assertThat(
+            MysqlPipelineSql.partitionExpression(new MergeKeyRule("k", true, "utf8mb4", "x_bin")))
+        .isEqualTo("SHA2(CONVERT(u.`k` USING utf8mb4),256)");
+  }
+
+  @Test
+  void partitionExpression_hashedKeyWithoutCharset_usesPlainSha2() {
+    assertThat(MysqlPipelineSql.partitionExpression(new MergeKeyRule("k", true, null, null)))
+        .isEqualTo("SHA2(u.`k`,256)");
+  }
+
+  @Test
+  void partitionExpression_stringKey_convertsToOutputCollation() {
+    assertThat(
+            MysqlPipelineSql.partitionExpression(
+                new MergeKeyRule("k", false, "utf8mb4", "utf8mb4_0900_bin")))
+        .isEqualTo("CONVERT(u.`k` USING utf8mb4) COLLATE utf8mb4_0900_bin");
+  }
+
+  @Test
+  void partitionExpression_unsafeCollationName_fallsBackToPlainColumn() {
+    assertThat(
+            MysqlPipelineSql.partitionExpression(
+                new MergeKeyRule("k", false, "utf8mb4", "x; DROP")))
+        .isEqualTo("u.`k`");
+  }
+
+  @Test
+  void partitionExpression_nonStringKey_isPlainColumn() {
+    assertThat(MysqlPipelineSql.partitionExpression(MergeKeyRule.plain("k"))).isEqualTo("u.`k`");
+  }
+
+  @Test
+  void mergeSelect_hashedKey_partitionsBySha2() {
+    assertThat(
+            MysqlPipelineSql.mergeSelect(
+                S,
+                "orders",
+                List.of("k", "v"),
+                List.of(new MergeKeyRule("k", true, "utf8mb4", "utf8mb4_0900_bin")),
+                "SELECT 1 k, 2 v"))
+        .contains("PARTITION BY SHA2(CONVERT(u.`k` USING utf8mb4),256)");
   }
 
   @Test

@@ -223,6 +223,8 @@ public class SqlRunner {
     List<String> log = new ArrayList<>();
     // 어느 기한이 터졌는지 — 선행 상한 초과면 true(시간 초과 문구를 고른다). 한 요청 스레드에서만 쓴다.
     boolean[] preTimedOut = {false};
+    // 선행문(출력 비우기) 단계에서 DB 오류가 났는가 — 잠금 오류를 OUTPUT_BUSY 로 볼지 가르는 근거다.
+    boolean[] failedInPre = {false};
     return execution.withLease(
         d,
         deadline,
@@ -250,10 +252,12 @@ public class SqlRunner {
           @Override
           public SqlExecuteResponse dbError(String message, DbError error) {
             log.add("오류로 롤백함");
-            // 백엔드가 사용자용 문구로 바꿀 오류(MySQL 의 잠금 오류 1205·1213·권한 거부)만 바뀌고 나머지는 원문 그대로다. 선행문이 있으면
-            // REPLACE
-            // 출력 비우기가 부딪친 것이다(백엔드가 받는 선행문은 그것뿐).
-            StoreBackend.ScriptError shown = backend.sqlStepError(error, message, !pres.isEmpty());
+            // 백엔드가 사용자용 문구로 바꿀 오류(MySQL 의 잠금 오류 1205·1213·권한 거부)만 바뀌고 나머지는 원문 그대로다.
+            // 같은 출력에 겹친 REPLACE 로 보는 잠금 오류는 선행문(출력 비우기) 단계에서 난 것과, 본문이 그 출력 표를 다루는 경우뿐이다 — 비우기
+            // 뒤 본문 INSERT 끼리의 교착(1213)이 이 경우다. 출력 표를 건드리지 않는 본문의 잠금은 원본 표 등 다른 표 때문이다.
+            boolean outputLock =
+                failedInPre[0] || backend.bodyReferencesOutput(body, pres, d.schema());
+            StoreBackend.ScriptError shown = backend.sqlStepError(error, message, outputLock);
             return SqlExecuteResponse.failure(
                 shown.message(), shown.dbError(), String.join("\n", log));
           }
@@ -316,6 +320,8 @@ public class SqlRunner {
               preTimedOut[0] = true;
               throw new Deadline.TimedOut();
             }
+            // 시간 초과가 아닌 DB 오류 — 선행(출력 비우기) 단계에서 난 것이다(본문 오류와 구분해 dbError 가 읽는다).
+            failedInPre[0] = true;
             throw e;
           }
           // 본문 기한은 본문 시작 시점부터 잰다 — 선행이 오래 걸려도 본문은 자기 기한을 온전히 받는다(스펙 §6).

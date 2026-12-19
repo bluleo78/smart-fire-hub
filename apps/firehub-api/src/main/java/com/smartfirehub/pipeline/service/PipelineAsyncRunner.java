@@ -16,6 +16,7 @@ import com.smartfirehub.dataset.service.DatasetService;
 import com.smartfirehub.dataset.storage.DataStoreBackend;
 import com.smartfirehub.dataset.storage.DataStoreFeatureUnsupportedException;
 import com.smartfirehub.dataset.storage.DataTableNames;
+import com.smartfirehub.dataset.storage.mysql.MysqlDataRowStore;
 import com.smartfirehub.global.json.JsonConversions;
 import com.smartfirehub.global.security.PermissionChecker;
 import com.smartfirehub.pipeline.dto.LoadStrategy;
@@ -174,6 +175,9 @@ public class PipelineAsyncRunner {
 
   /** 스크립트 토큰에 싣는 테넌트 세대 번호({@code script_token_epoch}) 조회(WD-78). */
   private final TenantDataStoreRepository tenantDataStoreRepository;
+
+  /** MySQL 테넌트 MERGE 의 원본 키 중복 검사가 출력 PK 색인의 비교 규칙을 읽을 때 쓴다(WD-1620) — MySQL 방언에 넘긴다. */
+  private final MysqlDataRowStore mysqlDataRowStore;
 
   /**
    * 실행기(firehub-executor)의 Python 실행 시간 제한(초) — 실행기 {@code python_timeout} 과 같은 값이어야 한다. 기본값·환경 변수
@@ -2378,7 +2382,8 @@ public class PipelineAsyncRunner {
           tenantDataStoreRepository,
           pythonExecutor,
           localPythonOutputLoader,
-          columnRepository);
+          columnRepository,
+          mysqlDataRowStore);
     }
     if (backend == DataStoreBackend.TIBERO) {
       return new TiberoStepDialect(

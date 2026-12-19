@@ -204,8 +204,9 @@ public final class PipelineSqlErrorMessages {
    * MySQL 테넌트(db-executor) SQL 실패 문구(WD-1516) — "접두: 문구" 이다.
    *
    * <p>Tibero 판({@link #describeTiberoError})처럼 오류 코드를 SQLState 로 옮겨 안내를 새로 만들지 않는다. db-executor 가
-   * MySQL 오류를 이미 중립 한국어 문구로 바꿔 {@code error} 에 담아 보내므로(1143·1370 권한 거부, 1205·1213 잠금 대기 초과·교착의 「같은
-   * 출력에 다른 실행이 쓰는 중」 등) 그 문구를 그대로 쓰고 접두만 붙인다 — 접두는 #682 규칙({@link #PROBE_PREFIX})과 PG 와 같은 실패 표시를
+   * MySQL 오류를 이미 중립 한국어 문구로 바꿔 {@code error} 에 담아 보내므로(1143·1370 권한 거부, 1205·1213 잠금 대기 초과·교착 — 출력을
+   * 다루는 단계(선행 비우기·출력에 쓰는 본문)면 「같은 출력에 다른 실행이 쓰는 중」(OUTPUT_BUSY), 그 밖은 「다른 실행과 잠금이
+   * 겹침」(LOCK_CONFLICT) 등) 그 문구를 그대로 쓰고 접두만 붙인다 — 접두는 #682 규칙({@link #PROBE_PREFIX})과 PG 와 같은 실패 표시를
    * 위해서다. 원문 코드·내부 문장은 싣지 않는다.
    *
    * <p>{@code error} 가 비었을 때만 {@code err} 의 메시지로 폴백한다(둘 다 없으면 접두만 남는다).

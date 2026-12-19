@@ -223,6 +223,30 @@ class PipelineAsyncRunnerMysqlTest extends MysqlPipelineFlowTestBase {
     assertThat(rows(out, "`name`", "`amount`")).containsExactly("a:100", "b:200", "c:3");
   }
 
+  /**
+   * 출력 PK 가 VARCHAR 이면 출력 색인은 대소문자를 구분(utf8mb4_0900_bin)하므로 원본에 'Seoul' 과 'seoul' 이 함께 있어도 서로 다른
+   * 키다. 원본 키 중복 검사가 출력 색인과 같은 규칙으로 비교해야 이 둘을 중복으로 오탐하지 않고 두 행이 적재된다(WD-1620). 흐름 전체의 회귀 방지 시험이다 — 이
+   * 경로의 원본 열은 표에서 읽어 출력과 같은 콜레이션이라 옛 식에서도 통과한다. 고침 자체는 리터럴 원본을 쓰는 {@code
+   * MysqlDataTableStoreStagingTest} 의 대소문자 시험과 {@code MySqlStepDialectTest} 의 규칙 연결 시험이 지킨다.
+   */
+  @Test
+  void merge_varcharKeysDifferingOnlyInCase_areDistinctKeys() {
+    String src = uniqueTable("csrc");
+    createDataset(src, "SOURCE", col("name", "VARCHAR", 20), col("amount", "INTEGER"));
+    env.dba(
+        "INSERT INTO "
+            + env.qualified(src)
+            + " (`name`, `amount`) VALUES ('Seoul', 1), ('seoul', 2)");
+    String out = uniqueTable("mcase");
+    Long outId = createDataset(out, "DERIVED", pk("name", "VARCHAR", 20), col("amount", "INTEGER"));
+    Long pipelineId = createPipeline("merge-case", sqlStep("s1", selectOf(src), outId, "MERGE"));
+
+    Observed done = run(pipelineId);
+
+    assertThat(done.status()).as(done.error()).isEqualTo("COMPLETED");
+    assertThat(rows(out, "`name`", "`amount`")).containsExactlyInAnyOrder("Seoul:1", "seoul:2");
+  }
+
   // ── 4. 사용자 DML + {{#N}} ──────────────────────────────────────────────────────────
 
   @Test

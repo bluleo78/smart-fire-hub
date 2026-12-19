@@ -4,6 +4,7 @@ import com.smartfirehub.pipeline.exception.ScriptExecutionException;
 import com.smartfirehub.pipeline.service.executor.ExecutorClient;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -101,6 +102,44 @@ public final class MysqlPipelineSql {
   /** 원본의 키별 행 번호를 싣는 파생 열 이름 — 사용자 SELECT 결과 열과 겹치지 않을 만큼 길고 특이하게 잡는다. */
   static final String MERGE_DUP_ROW_NUMBER = "__firehub_dup_rn";
 
+  /** 문자셋·콜레이션 이름으로 쓸 수 있는 글자 — 카탈로그 값이라도 SQL 에 붙이기 전에 한 번 더 거른다. */
+  private static final Pattern CHARSET_NAME = Pattern.compile("[a-z0-9_]+");
+
+  /**
+   * MERGE 원본 키 한 열의 중복 비교 규칙 — 출력 PK 유일 색인이 그 열을 어떻게 비교하는지를 담는다.
+   *
+   * @param column 키 열 이름
+   * @param hashed 유일 색인이 {@code SHA2(col,256)} 함수 키로 거는 열인가(긴 문자열 키)
+   * @param charset 출력 열의 문자셋(문자열이 아닌 열은 null)
+   * @param collation 출력 열의 콜레이션(문자열이 아닌 열은 null)
+   */
+  public record MergeKeyRule(String column, boolean hashed, String charset, String collation) {
+
+    /** 해시도 문자열 규칙도 없는 열(숫자·날짜 등) — 값 그대로 비교한다. */
+    public static MergeKeyRule plain(String column) {
+      return new MergeKeyRule(column, false, null, null);
+    }
+  }
+
+  /**
+   * 키 열 하나의 {@code PARTITION BY} 식 — 출력 유일 색인과 같은 비교가 되게 만든다. 해시 키는 색인이 비교하는 {@code SHA2} 값을 쓰고,
+   * 문자열 키는 출력 열의 문자셋·콜레이션으로 바꿔 비교한다(원본 결과의 콜레이션이 아니라). 문자셋·콜레이션이 없거나 이름 모양이 이상하면 값 그대로 쓴다.
+   */
+  static String partitionExpression(MergeKeyRule key) {
+    String col = "u." + MysqlDmlSql.col(key.column());
+    boolean safeCharset = key.charset() != null && CHARSET_NAME.matcher(key.charset()).matches();
+    if (key.hashed()) {
+      // 색인은 출력 열에 저장된(열 문자셋) 값의 바이트를 해시한다 — 원본 결과의 문자셋이 달라도 같은 바이트로 해시하도록 열 문자셋으로 바꾼 뒤 해시한다.
+      return safeCharset
+          ? "SHA2(CONVERT(" + col + " USING " + key.charset() + "),256)"
+          : "SHA2(" + col + ",256)";
+    }
+    if (safeCharset && key.collation() != null && CHARSET_NAME.matcher(key.collation()).matches()) {
+      return "CONVERT(" + col + " USING " + key.charset() + ") COLLATE " + key.collation();
+    }
+    return col;
+  }
+
   /**
    * 사용자 SELECT 를 소스로 {@code INSERT … SELECT … ON DUPLICATE KEY UPDATE} 한다. 충돌 키는 출력 PK 유일 색인({@code
    * ux_<table>_pk}, 긴 문자열 PK 는 {@code SHA2} 함수 키)이라 호출자는 PK 가 있는 출력만 보낸다. 갱신 절은 PK 가 아닌 컬럼을 파생 테이블
@@ -123,14 +162,17 @@ public final class MysqlPipelineSql {
    * SELECT 가 {@code _updated_at} 같은 이름의 열을 내놓아도 모호하지 않다. 사용자 SQL 은 한 번만 실행되므로 사전 검사와 본 실행 사이에 결과가
    * 달라지는 틈도 없다. 모든 컬럼이 키여도 {@code _updated_at} 이 갱신 절에 있어 절이 비지 않는다.
    *
-   * <p>한계: 중복 판단은 파생 테이블 열의 값 비교({@code PARTITION BY})로 한다 — 출력 유일 색인의 대소문자·후행 공백 규칙과 다른 값 ({@code
-   * 'a'} 와 {@code 'A'} 등)은 같은 키로 보지 못할 수 있다.
+   * <p>{@code PARTITION BY} 는 키 열마다 출력 유일 색인과 같은 비교(해시 키는 {@code SHA2} 값 전체, 문자열 키는 출력 열 콜레이션)로
+   * 묶는다({@link #partitionExpression}) — {@code max_sort_length}·원본 결과 콜레이션에 기대지 않아, 출력 색인이 서로 다른 키로
+   * 보는 값을 중복으로 잘못 실패시키지 않는다.
    *
-   * @param pkColumns 키 컬럼(모두 {@code columns} 에 있어야 한다)
+   * @param keys 키 열별 비교 규칙(모두 {@code columns} 에 있어야 한다) — 출력 카탈로그에서 {@code
+   *     MysqlDataRowStore#mergeKeyRules} 로 얻는다
    * @throws IllegalArgumentException 키 컬럼이 SELECT 결과 컬럼에 없을 때
    */
   public static String mergeSelect(
-      String schema, String table, List<String> columns, List<String> pkColumns, String userSql) {
+      String schema, String table, List<String> columns, List<MergeKeyRule> keys, String userSql) {
+    List<String> pkColumns = keys.stream().map(MergeKeyRule::column).toList();
     for (String pk : pkColumns) {
       if (!columns.contains(pk)) {
         throw new IllegalArgumentException("MERGE 키 컬럼이 SELECT 결과에 없습니다: " + pk);
@@ -152,7 +194,7 @@ public final class MysqlPipelineSql {
         Stream.concat(columns.stream().map(c -> "src." + MysqlDmlSql.col(c)), Stream.of(updatedAt))
             .collect(Collectors.joining(", "));
     String partition =
-        pkColumns.stream().map(pk -> "u." + MysqlDmlSql.col(pk)).collect(Collectors.joining(", "));
+        keys.stream().map(MysqlPipelineSql::partitionExpression).collect(Collectors.joining(", "));
     String sets =
         Stream.concat(
                 columns.stream()

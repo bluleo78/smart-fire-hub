@@ -884,6 +884,37 @@ public class MysqlDataRowStore implements DataRowStore {
   }
 
   /**
+   * MERGE 원본 키 중복 검사용 비교 규칙 — {@code pkColumns} 순서대로, 출력 PK 유일 색인이 각 열을 비교하는 방식을 카탈로그에서 읽는다(해시 키
+   * 여부, 문자열 열의 문자셋·콜레이션). 연결은 트랜잭션에 묶지 않는 읽기로 빌려 이 읽기가 메타데이터 잠금을 쥐지 않게 한다.
+   *
+   * @param tableName 출력 테이블 이름
+   * @param pkColumns 병합 키 컬럼(출력 PK 컬럼)
+   */
+  public List<MysqlPipelineSql.MergeKeyRule> mergeKeyRules(
+      String tableName, List<String> pkColumns) {
+    DataTableNames.validate(tableName);
+    Ctx c = ctx("mergeKeyRules");
+    return connections.withUnboundRead(
+        c.tenantId(),
+        conn -> {
+          Set<String> hashed = hashedIndex(conn, c.schema(), tableName, pkColumns);
+          Map<String, MysqlCatalog.Charset> sets =
+              MysqlCatalog.characterSets(conn, c.schema(), tableName);
+          List<MysqlPipelineSql.MergeKeyRule> rules = new ArrayList<>();
+          for (String pk : pkColumns) {
+            MysqlCatalog.Charset cs = sets.get(pk.toLowerCase(Locale.ROOT));
+            rules.add(
+                new MysqlPipelineSql.MergeKeyRule(
+                    pk,
+                    hashed.contains(pk),
+                    cs == null ? null : cs.charset(),
+                    cs == null ? null : cs.collation()));
+          }
+          return rules;
+        });
+  }
+
+  /**
    * 정리된 청크 중 대상 테이블에 이미 있는 키의 수. 한 문장에 청크 전체(최대 {@link DataStoreBatching#CHUNK} 행)의 키를 건다. 키
    * 중복·NULL 키 제외와 정규화는 Tibero 저장소와 공용인 {@link UpsertKeys} 가 한다.
    */
@@ -952,6 +983,9 @@ public class MysqlDataRowStore implements DataRowStore {
    * _seq BIGINT AUTO_INCREMENT PRIMARY KEY} 포함)을 만든다. DDL 이라 별도 자동 커밋 커넥션({@code withDdl})으로 실행하며,
    * 호출자 트랜잭션 밖에서 불려야 한다. 반환 이름은 파사드의 이름 검증({@code [a-z][a-z0-9_]*})을 통과하는 소문자 {@code stg_<24hex>}
    * 다.
+   *
+   * <p>DECIMAL 컬럼은 플랫폼 기본(18,6)이 아니라 대상의 실제 {@code DECIMAL(p,s)} 로 만든다(WD-1620). 대상과 같은 자릿수라 구조 검사가
+   * 소수 자릿수까지 비교해도 오탐이 없고, 값은 스테이징 INSERT 때 대상 자릿수로 반올림된다.
    */
   @Override
   public String createStagingTable(String targetTableName, List<String> columns) {
@@ -964,6 +998,13 @@ public class MysqlDataRowStore implements DataRowStore {
         conn -> {
           Map<String, MysqlCatalog.ColumnInfo> types =
               MysqlCatalog.columns(conn, c.schema(), targetTableName);
+          // DECIMAL 열이 있을 때만 실제 자릿수를 한 번 더 읽는다 — 없는 출력(대부분)에 카탈로그 조회를 더하지 않게.
+          boolean hasDecimal =
+              columns.stream()
+                  .map(types::get)
+                  .anyMatch(i -> i != null && "DECIMAL".equals(i.logicalType()));
+          Map<String, String> decimals =
+              hasDecimal ? MysqlCatalog.decimalTypes(conn, c.schema(), targetTableName) : Map.of();
           List<String> ddls = new ArrayList<>();
           for (String col : columns) {
             MysqlCatalog.ColumnInfo info = types.get(col);
@@ -971,7 +1012,11 @@ public class MysqlDataRowStore implements DataRowStore {
               throw new IllegalStateException(
                   "Column '" + col + "' not found on table '" + targetTableName + "'");
             }
-            ddls.add(MysqlTypes.columnDdl(info.logicalType(), info.maxLength()));
+            String decimal = "DECIMAL".equals(info.logicalType()) ? decimals.get(col) : null;
+            ddls.add(
+                decimal != null
+                    ? decimal
+                    : MysqlTypes.columnDdl(info.logicalType(), info.maxLength()));
           }
           MysqlErrors.execute(
               conn, MysqlDmlSql.createStaging(c.schema(), staging, columns, ddls), staging);

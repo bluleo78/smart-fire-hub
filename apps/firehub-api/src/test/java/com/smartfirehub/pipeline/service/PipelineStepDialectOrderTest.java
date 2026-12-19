@@ -24,6 +24,8 @@ import com.smartfirehub.dataset.service.DataTableRowService;
 import com.smartfirehub.dataset.service.DataTableService;
 import com.smartfirehub.dataset.storage.DataStoreBackend;
 import com.smartfirehub.dataset.storage.DataStoreResolver;
+import com.smartfirehub.dataset.storage.mysql.MysqlDataRowStore;
+import com.smartfirehub.dataset.storage.mysql.MysqlPipelineSql;
 import com.smartfirehub.global.security.PermissionChecker;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.pipeline.dto.PipelineStepResponse;
@@ -92,6 +94,7 @@ class PipelineStepDialectOrderTest {
   @Mock DataTableRowService dataTableRowService;
   @Mock DatasetRepository datasetRepository;
   @Mock DatasetColumnRepository columnRepository;
+  @Mock MysqlDataRowStore mysqlDataRowStore;
   @Mock SqlColumnProbe sqlColumnProbe;
   @Mock SqlScriptExecutor sqlExecutor;
   @Mock PythonScriptExecutor pythonExecutor;
@@ -218,6 +221,9 @@ class PipelineStepDialectOrderTest {
                 null));
     when(columnRepository.findByDatasetId(OUTPUT_ID))
         .thenReturn(List.of(col("k", true), col("v", false)));
+    // MERGE 는 출력 PK 색인의 비교 규칙을 카탈로그에서 읽는다 — 이 시험은 호출 순서만 보므로 기본 규칙을 돌려준다.
+    when(mysqlDataRowStore.mergeKeyRules(anyString(), anyList()))
+        .thenReturn(List.of(MysqlPipelineSql.MergeKeyRule.plain("k")));
     when(dbExecutorClient.executeSql(anyString(), anyList(), nullable(Long.class)))
         .thenReturn(
             new SqlExecuteResult(true, List.of(), List.of(), 2, "2 rows", null, null, null));

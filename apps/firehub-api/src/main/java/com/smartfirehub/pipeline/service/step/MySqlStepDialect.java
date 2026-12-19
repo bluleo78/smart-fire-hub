@@ -4,6 +4,7 @@ import com.smartfirehub.dataset.dto.DatasetColumnResponse;
 import com.smartfirehub.dataset.repository.DatasetColumnRepository;
 import com.smartfirehub.dataset.repository.TenantDataStoreRepository;
 import com.smartfirehub.dataset.storage.ReservedColumnNames;
+import com.smartfirehub.dataset.storage.mysql.MysqlDataRowStore;
 import com.smartfirehub.dataset.storage.mysql.MysqlPipelineSql;
 import com.smartfirehub.pipeline.exception.PipelineExecutionCancelledException;
 import com.smartfirehub.pipeline.exception.ScriptExecutionException;
@@ -54,6 +55,9 @@ public class MySqlStepDialect implements RemoteStoreStepDialect {
   private final LocalPythonOutputLoader localPythonOutputLoader;
   private final DatasetColumnRepository columnRepository;
 
+  /** MERGE 원본 키 중복 검사가 출력 PK 색인의 비교 규칙(해시 키·문자셋·콜레이션)을 카탈로그에서 읽을 때 쓴다(WD-1620). */
+  private final MysqlDataRowStore mysqlDataRowStore;
+
   /**
    * 협력 객체는 {@link TiberoStepDialect} 와 같은 구성에서 증분 커서와 {@code DataTableService} 를 뺀 것이다 — MySQL 표는
    * {@code id}·{@code _updated_at} 기본값이 있어 행 트리거 보장이 필요 없다.
@@ -65,7 +69,8 @@ public class MySqlStepDialect implements RemoteStoreStepDialect {
       TenantDataStoreRepository tenantDataStoreRepository,
       PythonScriptExecutor pythonExecutor,
       LocalPythonOutputLoader localPythonOutputLoader,
-      DatasetColumnRepository columnRepository) {
+      DatasetColumnRepository columnRepository,
+      MysqlDataRowStore mysqlDataRowStore) {
     this.pipelineDataSchema = pipelineDataSchema;
     this.dbExecutorClient = dbExecutorClient;
     this.scriptTokenIssuer = scriptTokenIssuer;
@@ -73,6 +78,7 @@ public class MySqlStepDialect implements RemoteStoreStepDialect {
     this.pythonExecutor = pythonExecutor;
     this.localPythonOutputLoader = localPythonOutputLoader;
     this.columnRepository = columnRepository;
+    this.mysqlDataRowStore = mysqlDataRowStore;
   }
 
   /**
@@ -123,9 +129,13 @@ public class MySqlStepDialect implements RemoteStoreStepDialect {
               + match.sources());
     }
     try {
+      // 원본 키 중복 검사는 출력 PK 유일 색인이 키를 비교하는 방식과 같아야 한다(다르면 색인은 구분하는 'Seoul'·'seoul' 을 중복으로 오탐한다).
+      // 그래서 문장을 만들기 전에 출력 테이블 카탈로그(해시 키 여부·문자셋·콜레이션)를 읽어 키별 규칙을 얻는다 — 문장의 스키마와 같은 테넌트 database 를
+      // 읽는다.
+      List<MysqlPipelineSql.MergeKeyRule> keyRules =
+          mysqlDataRowStore.mergeKeyRules(outputTableName, mergePkColumns);
       return runOnDbExecutor(
-          MysqlPipelineSql.mergeSelect(
-              schema, outputTableName, match.targets(), mergePkColumns, sql),
+          MysqlPipelineSql.mergeSelect(schema, outputTableName, match.targets(), keyRules, sql),
           run.preStatements(),
           cancel,
           mergePkColumns);
