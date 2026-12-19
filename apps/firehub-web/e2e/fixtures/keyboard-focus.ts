@@ -36,3 +36,17 @@ export async function readFocusStyle(el: Locator) {
     };
   });
 }
+
+/**
+ * 계산된 box-shadow 에서 퍼짐(spread)이 주어진 값인 「색 0px 0px 0px 퍼짐」 층의 색을 돌려준다. 없으면 null.
+ * 왜: Tailwind ring·ring-offset 은 box-shadow 층으로 그려져, 링 간격의 색(WD-1630)처럼 층마다 색을 봐야 할 때가 있다.
+ * 층은 쉼표로 이어지지만 괄호 안 쉼표(oklch·rgba)는 나누지 않는다.
+ */
+export function shadowLayerColor(boxShadow: string, spread: string): string | null {
+  const suffix = ` 0px 0px 0px ${spread}`;
+  const layer = boxShadow
+    .split(/,(?![^(]*\))/)
+    .map((part) => part.trim())
+    .find((part) => part.endsWith(suffix));
+  return layer ? layer.slice(0, -suffix.length) : null;
+}

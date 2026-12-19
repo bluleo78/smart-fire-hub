@@ -9,7 +9,7 @@ import {
 } from '../../fixtures/ai-insight.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
-import { readFocusStyle } from '../../fixtures/keyboard-focus';
+import { readFocusStyle, shadowLayerColor } from '../../fixtures/keyboard-focus';
 
 /**
  * AI 인사이트 화면군 히트 영역 회귀 시험 (WD-891)
@@ -149,10 +149,18 @@ test.describe('AI 인사이트 히트 영역 32×32 (WD-891)', { tag: ['@layout'
     const rootFocus = await readFocusStyle(checkedSwitch);
     expect(rootFocus.focusVisible, '스위치가 키보드 포커스(:focus-visible) 상태가 아니다').toBe(true);
     expect(rootFocus.boxShadow, '스위치 루트(히트 상자)에 포커스 링이 그려졌다 — 원형 링이 된다 (WD-924)').toBe('none');
-    // 알약에는 3px 링(ring-[3px] — box-shadow 의 퍼짐 3px 층)이 그려져야 한다. track 은 transition-all 이라 전환이 끝날 때까지 다시 읽는다.
+    // WD-1630: 켜진 알약은 링과 같은 인디고라 간격이 없으면 링이 알약과 한 덩이로 보인다 — ring-offset-2 의 배경색 간격 층(2px) 바깥에
+    // 링 층(간격 2px + 링 3px = 퍼짐 5px)이 그려져야 한다. track 은 transition-all 이라 링 층이 다 그려질 때까지 다시 읽는다.
+    let focusedShadow = '';
     await expect
-      .poll(async () => (await readFocusStyle(track)).boxShadow, { message: '스위치 알약(track)에 3px 포커스 링이 없다 (WD-924)' })
-      .toContain('0px 0px 0px 3px');
+      .poll(async () => (focusedShadow = (await readFocusStyle(track)).boxShadow), { message: '스위치 알약(track)에 3px 포커스 링이 없다 (WD-924·WD-1630)' })
+      .toContain('0px 0px 0px 5px');
+    // 간격 층의 색이 링 색과 다르고 투명이 아니어야 간격이 보인다 — 퍼짐 숫자만 보면 간격 색이 링 색·투명이어도 통과해 결함이 돌아온다.
+    const gapColor = shadowLayerColor(focusedShadow, '2px');
+    const ringColor = shadowLayerColor(focusedShadow, '5px');
+    expect(gapColor, '스위치 알약(track) 포커스 링과 알약 사이에 배경색 간격이 없다 — 켜진 알약과 링이 같은 인디고라 구분되지 않는다 (WD-1630)').not.toBeNull();
+    expect(gapColor, '스위치 포커스 간격 색이 링 색과 같아 간격이 보이지 않는다 (WD-1630)').not.toBe(ringColor);
+    expect(gapColor, '스위치 포커스 간격 색이 투명해 아래 링 층이 비쳐 간격이 보이지 않는다 (WD-1630)').not.toMatch(/^(transparent|rgba\(0, 0, 0, 0\))$/);
   });
 
   test('작업 상세의 개요·모니터링·실행 이력 탭이 32×32 이상이다', async ({ authenticatedPage: page }) => {

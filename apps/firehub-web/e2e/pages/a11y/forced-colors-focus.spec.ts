@@ -830,8 +830,9 @@ test.describe('스위치 초점 바깥선 위치 (WD-1091)', () => {
   test('보통 모드에서는 알약에 outline 이 없다(ring 만)', async ({ authenticatedPage: page }) => {
     await page.emulateMedia({ forcedColors: 'none' });
     const { track } = await focusFirstSwitch(page);
-    // WD-924 의 3px ring 은 그대로여야 한다 — toHaveCSS 가 전환이 끝날 때까지 다시 읽는다.
-    await expect(track, '알약(track)의 WD-924 ring 이 없다').toHaveCSS('box-shadow', /0px 0px 0px 3px/);
+    // WD-924 의 3px ring 은 그대로여야 한다 — WD-1630 의 ring-offset-2 간격이 앞에 붙어 퍼짐이 2+3=5px 층이 된다.
+    // toHaveCSS 가 전환이 끝날 때까지 다시 읽는다.
+    await expect(track, '알약(track)의 WD-924 ring 이 없다').toHaveCSS('box-shadow', /0px 0px 0px 5px/);
     await expect(track, '보통 모드 알약에 outline 이 생겼다 (WD-1091)').toHaveCSS('outline-style', 'none');
   });
 });
