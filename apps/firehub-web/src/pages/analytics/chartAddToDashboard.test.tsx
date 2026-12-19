@@ -701,6 +701,7 @@ describe('대시보드에 추가 — 떠난 뒤 이동 금지·미저장 변경 
     await view.user.click(within(guard).getByRole('button', { name: '취소' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
     expect(view.location()).toBe('/analytics/charts/1');
+    // 주소도 화면도 그대로다 — 기다릴 새 화면이 없고, 가드 창이 닫힌 것은 위에서 확인했다 (WD-1663)
     expect(screen.queryByRole('button', { name: '대시보드로 가기' })).not.toBeInTheDocument();
   });
 

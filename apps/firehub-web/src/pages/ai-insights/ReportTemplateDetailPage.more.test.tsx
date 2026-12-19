@@ -357,6 +357,8 @@ describe('양식 상세 — 미저장 변경 이탈 가드 (이슈 #58)', () => 
     await view.user.click(screen.getByRole('button', { name: '목록으로' }));
 
     await waitFor(() => expect(view.location()).toBe('/ai-insights/templates'));
+    // location() 은 렌더 전에 바뀐다(WD-1659) — 목록 주소엔 그릴 화면이 없어 옛 화면의 「새 리포트 양식」 제목이 사라질 때까지 기다린 뒤 부재를 본다 (WD-1663)
+    await waitFor(() => expect(screen.queryByRole('heading', { name: '새 리포트 양식' })).not.toBeInTheDocument());
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 
@@ -406,6 +408,8 @@ describe('양식 상세 — 미저장 변경 이탈 가드 (이슈 #58)', () => 
 
     await waitFor(() => expect(view.location()).toBe('/ai-insights/templates/100'));
     expect(post.calls).toHaveLength(1);
+    // location() 은 렌더 전에 바뀐다(WD-1659) — 새 양식 상세에만 있는 제목 「신규 템플릿」을 먼저 기다린 뒤 부재를 본다 (WD-1663)
+    expect(await screen.findByRole('heading', { name: '신규 템플릿' })).toBeInTheDocument();
     expect(screen.queryByText('미저장 변경사항')).not.toBeInTheDocument();
   });
 
@@ -594,6 +598,8 @@ describe('양식 상세 — 링크 이동 이탈 가드 (이슈 #552)', () => {
     await view.user.click(screen.getByRole('link', { name: '쿼리' }));
 
     await waitFor(() => expect(view.location()).toBe('/analytics/queries'));
+    // location() 은 렌더 전에 바뀐다(WD-1659) — 새 화면(「쿼리 화면」)을 먼저 기다린 뒤 부재를 본다 (WD-1663)
+    expect(await screen.findByText('쿼리 화면')).toBeInTheDocument();
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 });

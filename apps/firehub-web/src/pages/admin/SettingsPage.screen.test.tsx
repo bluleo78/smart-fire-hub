@@ -915,6 +915,8 @@ describe('설정 — 이탈 가드 (#86)', () => {
 
     // 이탈 확정은 다음 틱의 navigate 로 일어난다 — 주소가 실제로 바뀌었는지 본다.
     await waitFor(() => expect(view.location()).toBe('/'), LOAD);
+    // location() 은 렌더 전에 바뀐다(WD-1659) — 홈 화면에만 있는 「퀵 액션」 영역을 먼저 기다린 뒤 대화상자 부재를 본다 (WD-1663)
+    await screen.findByRole('region', { name: '퀵 액션' }, LOAD);
     expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
@@ -988,6 +990,8 @@ describe('설정 — 이탈 가드 (#86)', () => {
     // 이탈이 실제로 일어났음을 먼저 고정한다 — 다이얼로그가 막아 세운 경우와
     // "아무 데도 안 갔는데 다이얼로그도 없다"를 구별하는 것이 이 순서다.
     await waitFor(() => expect(view.location()).toBe('/'), LOAD);
+    // 홈 화면에만 있는 「퀵 액션」 영역을 먼저 기다린 뒤 대화상자 부재를 본다 (WD-1663)
+    await screen.findByRole('region', { name: '퀵 액션' }, LOAD);
     expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
@@ -1017,6 +1021,8 @@ describe('설정 — 이탈 가드 (#86)', () => {
     // dirty 상태가 아니므로 사이드바 메뉴 클릭 시 즉시 이동, 다이얼로그 없음
     await view.user.click(homeLink());
     await waitFor(() => expect(view.location()).toBe('/'), LOAD);
+    // 홈 화면에만 있는 「퀵 액션」 영역을 먼저 기다린 뒤 대화상자 부재를 본다 (WD-1663)
+    await screen.findByRole('region', { name: '퀵 액션' }, LOAD);
     expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 });

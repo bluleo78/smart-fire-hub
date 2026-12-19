@@ -72,6 +72,8 @@ describe('404 페이지 (이슈 #81)', () => {
     });
 
     await waitFor(() => expect(location()).toBe('/login'), { timeout: PAGE_LOAD_TIMEOUT });
+    // location() 은 렌더 전에 바뀐다(WD-1659) — 로그인 화면에만 있는 아이디 입력란을 먼저 기다린 뒤 404 부재를 본다 (WD-1663)
+    await screen.findByLabelText('아이디 (이메일)', {}, { timeout: PAGE_LOAD_TIMEOUT });
     expect(screen.queryByRole('heading', { name: '404' })).not.toBeInTheDocument();
   }, PAGE_LOAD_TIMEOUT + 5000);
 });

@@ -9,6 +9,7 @@ import { screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse, type JsonBodyType, type RequestHandler } from 'msw';
 import { describe, expect, it } from 'vitest';
 
+import { cloneSuccessMessage } from '@/hooks/queries/useProactiveMessages';
 import { expectNoRequest, expectNoToast, findToast } from '@/test/screenAssertions';
 
 import { createJob, createTemplate } from '../../../e2e/factories/ai-insight.factory';
@@ -122,6 +123,9 @@ describe('이름 중복 409 — 스마트 작업·리포트 양식 (WD-824)', ()
     expect(job.bodies[0]).toMatchObject({ name: '주간 화재 추이', templateId: 78 });
     await waitFor(() => expect(view.location()).toBe('/ai-insights/jobs/99'));
     // 사용자가 정하지 않은 이름의 겹침이라 오류 문구를 보이지 않는다
+    // location() 은 렌더 전에 바뀐다(WD-1659) — 이 시험은 새 작업 경로만 올려 /jobs/99 엔 그릴 화면이 없다.
+    // 옛 화면의 「새 스마트 작업」 제목이 사라질 때까지(= 이동 뒤 렌더가 끝날 때까지) 기다린 뒤 부재를 본다 (WD-1663)
+    await waitFor(() => expect(screen.queryByRole('heading', { name: '새 스마트 작업' })).not.toBeInTheDocument());
     expect(screen.queryByText(TEMPLATE_MSG)).not.toBeInTheDocument();
   });
 
@@ -285,6 +289,8 @@ describe('이름 중복 409 — 스마트 작업·리포트 양식 (WD-824)', ()
     await waitFor(() => expect(view.location()).toMatch(/\/ai-insights\/jobs\/2/));
     expect(post.bodies.map((b) => b.name)).toEqual(['잡 1 (복사본)', '잡 1 (복사본 2)']);
     // 실패한 첫 시도는 사용자에게 보이지 않는다
+    // 목록 화면은 이동 뒤에도 그대로라 새 화면 요소가 없다 — 복제 성공 토스트(첫 시도 실패보다 뒤에 나온다)를 먼저 기다린 뒤 부재를 본다 (WD-1663)
+    await findToast(cloneSuccessMessage('잡 1 (복사본 2)'));
     expect(screen.queryByText(JOB_MSG)).not.toBeInTheDocument();
   });
 
@@ -340,6 +346,8 @@ describe('이름 중복 409 — 스마트 작업·리포트 양식 (WD-824)', ()
 
     await waitFor(() => expect(view.location()).toBe('/ai-insights/templates/10'));
     expect(bodies.map((b) => b.name)).toEqual(['기본 리포트 템플릿 (복사본)', '기본 리포트 템플릿 (복사본 21)']);
+    // location() 은 렌더 전에 바뀐다(WD-1659) — 새 양식 상세에만 있는 제목(복사본 21)을 먼저 기다린 뒤 부재를 본다 (WD-1663)
+    expect(await screen.findByRole('heading', { name: '기본 리포트 템플릿 (복사본 21)' })).toBeInTheDocument();
     expect(screen.queryByText(TEMPLATE_MSG)).not.toBeInTheDocument();
     expect(screen.queryByText(CLONE_EXHAUSTED_MSG)).not.toBeInTheDocument();
   });
@@ -365,6 +373,8 @@ describe('이름 중복 409 — 스마트 작업·리포트 양식 (WD-824)', ()
 
     await waitFor(() => expect(view.location()).toMatch(/\/ai-insights\/jobs\/2/));
     expect(bodies.map((b) => b.name)).toEqual(['잡 1 (복사본)', '잡 1 (복사본 21)']);
+    // 목록 화면은 이동 뒤에도 그대로라 새 화면 요소가 없다 — 복제 성공 토스트(첫 시도 실패보다 뒤에 나온다)를 먼저 기다린 뒤 부재를 본다 (WD-1663)
+    await findToast(cloneSuccessMessage('잡 1 (복사본 21)'));
     expect(screen.queryByText(JOB_MSG)).not.toBeInTheDocument();
   });
 

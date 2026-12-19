@@ -501,6 +501,7 @@ describe('대시보드 편집 화면 — 「완료」 배치 저장 (WD-330·WD-
     await user.click(screen.getByRole('link', { name: '사이드바 차트' }));
     expect(await screen.findByText('차트 목록 화면')).toBeVisible();
     expect(location()).toBe('/analytics/charts');
+    // location() 은 렌더 전에 바뀐다(WD-1659) — 새 화면(차트 목록 자리표시)을 위에서 먼저 기다렸으니 부재는 바로 본다 (WD-1663)
     expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
@@ -513,6 +514,7 @@ describe('대시보드 편집 화면 — 「완료」 배치 저장 (WD-330·WD-
     navigateInApp('/analytics/charts');
     expect(await screen.findByText('차트 목록 화면')).toBeVisible();
     expect(location()).toBe('/analytics/charts');
+    // 새 화면(차트 목록 자리표시)을 위에서 먼저 기다렸으니 부재는 바로 본다 (WD-1663)
     expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 });

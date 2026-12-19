@@ -546,6 +546,8 @@ describe('차트 빌더 — 남이 공유한 차트는 저장할 수 없다 (WD-
     expect(screen.queryByText('미저장 변경사항')).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
     await waitFor(() => expect(location()).toBe('/analytics/charts'));
+    // location() 은 렌더 전에 바뀐다(WD-1659) — 새 화면(차트 목록 자리표시)을 먼저 기다린 뒤 부재를 본다 (WD-1663)
+    expect(await screen.findByText('차트 목록 화면')).toBeInTheDocument();
     expect(screen.queryByText('미저장 변경사항')).not.toBeInTheDocument();
     expect(writes.calls).toEqual([]);
   });

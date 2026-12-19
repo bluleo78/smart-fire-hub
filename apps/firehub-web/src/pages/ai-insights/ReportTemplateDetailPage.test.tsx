@@ -19,18 +19,26 @@ import ReportTemplateDetailPage from './ReportTemplateDetailPage';
 
 const API = '/api/v1';
 
-/** 상세 화면을 주어진 주소로 띄운다 — 단건 조회 응답만 시험마다 바꾼다 */
+/** 목록 주소에 그리는 자리표시 화면의 문구 — 「목록으로 이동했다」를 화면에서 기다려 확인하려고 둔다(WD-1663) */
+const LIST_SCREEN = '양식 목록 화면';
+
+/** 상세 화면을 주어진 주소로 띄운다 — 단건 조회 응답만 시험마다 바꾼다. 목록 주소에는 자리표시 화면을 올린다 */
 function renderDetail(path: string, single?: () => Response) {
-  return renderScreen(<ReportTemplateDetailPage />, {
+  return renderScreen(
+    <Routes>
+      <Route path="/ai-insights/templates/:id" element={<ReportTemplateDetailPage />} />
+      <Route path="/ai-insights/templates" element={<p>{LIST_SCREEN}</p>} />
+    </Routes>,
+    {
     path,
-    route: '/ai-insights/templates/:id',
     handlers: [
       ...authHandlers({ permissions: ['proactive:read', 'proactive:write'] }),
       http.get(`${API}/proactive/templates`, () => HttpResponse.json(createTemplates())),
       http.get(`${API}/proactive/jobs`, () => HttpResponse.json([])),
       ...(single ? [http.get(`${API}/proactive/templates/7`, single)] : []),
     ],
-  });
+  },
+  );
 }
 
 describe('ReportTemplateDetailPage 문구·조회 실패 분기 (WD-1498)', () => {
@@ -38,6 +46,8 @@ describe('ReportTemplateDetailPage 문구·조회 실패 분기 (WD-1498)', () =
     const view = renderDetail('/ai-insights/templates/7', () => HttpResponse.json({ message: 'not found' }, { status: 404 }));
     expect(await screen.findByText('리포트 양식을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.')).toBeInTheDocument();
     await waitFor(() => expect(view.location()).toBe('/ai-insights/templates'));
+    // location() 은 렌더 전에 바뀐다(WD-1659) — 새 화면(목록 자리표시)을 먼저 기다린 뒤 부재를 본다 (WD-1663)
+    expect(await screen.findByText(LIST_SCREEN)).toBeInTheDocument();
     expect(screen.queryByText(/불러오는 데 실패/)).not.toBeInTheDocument();
   });
 
@@ -45,6 +55,8 @@ describe('ReportTemplateDetailPage 문구·조회 실패 분기 (WD-1498)', () =
     const view = renderDetail('/ai-insights/templates/7', () => HttpResponse.json({ message: 'boom' }, { status: 500 }));
     expect(await screen.findByText('리포트 양식 정보를 불러오는 데 실패했습니다.')).toBeInTheDocument();
     await waitFor(() => expect(view.location()).toBe('/ai-insights/templates'));
+    // location() 은 렌더 전에 바뀐다(WD-1659) — 새 화면(목록 자리표시)을 먼저 기다린 뒤 부재를 본다 (WD-1663)
+    expect(await screen.findByText(LIST_SCREEN)).toBeInTheDocument();
     expect(screen.queryByText(/찾을 수 없습니다/)).not.toBeInTheDocument();
   });
 
@@ -84,6 +96,7 @@ describe('ReportTemplateDetailPage 편집 중 지워진 양식 (WD-1500)', () =>
         <NavTypeProbe onChange={(t) => { state.navType = t; }} />
         <Routes>
           <Route path="/ai-insights/templates/:id" element={<ReportTemplateDetailPage />} />
+          <Route path="/ai-insights/templates" element={<p>{LIST_SCREEN}</p>} />
         </Routes>
       </>,
       {
@@ -184,6 +197,8 @@ describe('ReportTemplateDetailPage 편집 중 지워진 양식 (WD-1500)', () =>
     view.state.single = '404';
     await view.queryClient.invalidateQueries({ queryKey: ['proactive'] });
     await waitFor(() => expect(view.location()).toBe('/ai-insights/templates'));
+    // location() 은 렌더 전에 바뀐다(WD-1659) — 새 화면(목록 자리표시)을 먼저 기다린 뒤 부재를 본다 (WD-1663)
+    expect(await screen.findByText(LIST_SCREEN)).toBeInTheDocument();
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 
@@ -338,6 +353,8 @@ describe('ReportTemplateDetailPage 편집 중 지워진 양식 (WD-1500)', () =>
 
     expect(await screen.findByText(NOT_FOUND)).toBeInTheDocument();
     await waitFor(() => expect(view.location()).toBe('/ai-insights/templates'));
+    // location() 은 렌더 전에 바뀐다(WD-1659) — 새 화면(목록 자리표시)을 먼저 기다린 뒤 부재를 본다 (WD-1663)
+    expect(await screen.findByText(LIST_SCREEN)).toBeInTheDocument();
     expect(screen.queryByText('리포트 양식 삭제에 실패했습니다.')).not.toBeInTheDocument();
   });
 });

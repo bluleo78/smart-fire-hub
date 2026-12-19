@@ -412,6 +412,7 @@ describe('데이터셋 만들기 — 화면 구성·검증·이동', () => {
       columns: [expect.objectContaining({ columnName: 'col_name' })],
     });
     await waitFor(() => expect(location()).toBe('/data/datasets/99'));
+    // 이동 뒤 화면을 따로 그리지 않는 렌더(route 없음)라 만들기 화면이 그대로 마운트돼 있다 — 기다릴 새 화면이 없으므로 바로 본다 (WD-1663)
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     // 저장한 값으로 폼이 초기화돼 생성 화면의 가드가 남아 있지 않다(화면은 아직 마운트된 채다)
     expect(beforeUnloadPrevented()).toBe(false);
@@ -698,8 +699,9 @@ describe('데이터셋 만들기 — 미저장 입력 이탈 가드 (WD-577)', (
     await user.click(await dialogButton('취소'));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
     expect(location()).toBe('/data/datasets/new');
-    expect(screen.getByLabelText(/데이터셋 이름/)).toHaveValue('작성 중 데이터셋');
-    expect(screen.getByLabelText(/테이블명/)).toHaveValue('draft_table');
+    // 주소가 그대로인 자리 — 화면 단언이 렌더 뒤에 읽히도록 기다려 읽는다 (WD-1663)
+    await waitFor(() => expect(screen.getByLabelText(/데이터셋 이름/)).toHaveValue('작성 중 데이터셋'));
+    await waitFor(() => expect(screen.getByLabelText(/테이블명/)).toHaveValue('draft_table'));
   });
 
   it('이탈을 확정하면 사이드바 링크 대상으로 이동한다', async () => {
@@ -730,6 +732,8 @@ describe('데이터셋 만들기 — 미저장 입력 이탈 가드 (WD-577)', (
 
     await clickSidebarHome(user);
     await waitFor(() => expect(location()).toBe('/'));
+    // location() 은 렌더 전에 바뀐다(WD-1659) — 만들기 화면(route '/data/datasets/new')이 사라질 때까지 기다린 뒤 부재를 본다 (WD-1663)
+    await waitFor(() => expect(screen.queryByRole('heading', { name: '새 데이터셋' })).not.toBeInTheDocument());
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 
@@ -800,6 +804,8 @@ describe('데이터셋 만들기 — 미저장 입력 이탈 가드 (WD-577)', (
     expect(beforeUnloadPrevented()).toBe(false);
     await clickSidebarHome(user);
     await waitFor(() => expect(location()).toBe('/'));
+    // location() 은 렌더 전에 바뀐다(WD-1659) — 만들기 화면(route '/data/datasets/new')이 사라질 때까지 기다린 뒤 부재를 본다 (WD-1663)
+    await waitFor(() => expect(screen.queryByRole('heading', { name: '새 데이터셋' })).not.toBeInTheDocument());
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 });
@@ -842,7 +848,7 @@ describe('데이터셋 만들기 — 요청 중 이탈·확인창과 응답 (WD-
 
     await user.click(await dialogButton('취소'));
     expect(location()).toBe('/data/datasets/new');
-    expect(screen.getByLabelText(/데이터셋 이름/)).toHaveValue('실패 데이터셋');
+    await waitFor(() => expect(screen.getByLabelText(/데이터셋 이름/)).toHaveValue('실패 데이터셋'));
     expect(beforeUnloadPrevented()).toBe(true);
   });
 
@@ -1164,11 +1170,15 @@ describe('데이터셋 만들기 — 유형·출처 바로 바꾸기 (WD-1580)',
     await pick(user, storageGroup(), '파일');
 
     await waitFor(() => expect(location()).toBe('/data/datasets/new?storageType=FILE&originType=SOURCE'));
-    expect(nameInput()).toHaveValue('화재 출동 기록');
-    expect(screen.queryByLabelText(/테이블명/)).not.toBeInTheDocument();
-    expect(screen.queryByRole('radiogroup', { name: '출처' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: '칼럼 정의' })).not.toBeInTheDocument();
-    expect(within(storageGroup()).getByRole('radio', { name: '파일' })).toHaveAttribute('aria-checked', 'true');
+    // location() 은 렌더 전에 바뀐다(WD-1659) — 한 번의 렌더로 함께 바뀌는 값들이라 한 waitFor 로 묶는다.
+    // 「파일」 라디오가 눌렸다는 새 상태의 단언이 같은 묶음에 있어, 옛 화면에서 부재 단언만 먼저 통과하는 일이 없다 (WD-1663)
+    await waitFor(() => {
+      expect(nameInput()).toHaveValue('화재 출동 기록');
+      expect(screen.queryByLabelText(/테이블명/)).not.toBeInTheDocument();
+      expect(screen.queryByRole('radiogroup', { name: '출처' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('heading', { name: '칼럼 정의' })).not.toBeInTheDocument();
+      expect(within(storageGroup()).getByRole('radio', { name: '파일' })).toHaveAttribute('aria-checked', 'true');
+    });
   });
 
   it('②-b 테이블 입력은 문서로 갔다 돌아와도 그대로 되살아난다', async () => {
@@ -1217,6 +1227,7 @@ describe('데이터셋 만들기 — 유형·출처 바로 바꾸기 (WD-1580)',
     await pick(user, storageGroup(), '테이블');
     await user.click(screen.getByRole('button', { name: '취소' }));
     await waitFor(() => expect(location()).toBe('/data/datasets'));
+    // route 없는 렌더 — 만들기 화면이 그대로 마운트돼 기다릴 새 화면이 없다 (WD-1663)
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 
@@ -1238,6 +1249,7 @@ describe('데이터셋 만들기 — 유형·출처 바로 바꾸기 (WD-1580)',
     await screen.findByLabelText(/테이블명/);
     await user.click(screen.getByRole('button', { name: '취소' }));
     await waitFor(() => expect(location()).toBe('/data/datasets'));
+    // route 없는 렌더 — 만들기 화면이 그대로 마운트돼 기다릴 새 화면이 없다 (WD-1663)
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 
@@ -1261,6 +1273,7 @@ describe('데이터셋 만들기 — 유형·출처 바로 바꾸기 (WD-1580)',
     await waitFor(() => expect(create.calls).toHaveLength(1));
     // 저장했으니 보관된 테이블 입력은 더 잃을 입력이 아니다 — 확인창 없이 상세로 간다
     await waitFor(() => expect(location()).toBe('/data/datasets/5'));
+    // route 없는 렌더 — 만들기 화면이 그대로 마운트돼 기다릴 새 화면이 없다 (WD-1663)
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 
@@ -1271,7 +1284,8 @@ describe('데이터셋 만들기 — 유형·출처 바로 바꾸기 (WD-1580)',
     await waitFor(() => expect(location()).toBe('/data/datasets/new?storageType=FILE&originType=SOURCE'));
     await pick(user, storageGroup(), '테이블');
     await waitFor(() => expect(location()).toBe('/data/datasets/new?storageType=TABLE&originType=DERIVED'));
-    expect(within(originGroup()).getByRole('radio', { name: '파생' })).toHaveAttribute('aria-checked', 'true');
+    // location() 은 렌더 전에 바뀐다(WD-1659) — 화면은 기다려 읽는다 (WD-1663)
+    await waitFor(() => expect(within(originGroup()).getByRole('radio', { name: '파생' })).toHaveAttribute('aria-checked', 'true'));
   });
 
   it('⑥ 두 그룹은 이름 있는 radiogroup 이고 고른 항목만 aria-checked 이다', async () => {

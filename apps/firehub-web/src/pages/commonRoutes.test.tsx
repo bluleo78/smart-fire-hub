@@ -378,8 +378,13 @@ describe('숫자가 아닌 주소 id — 조회 없이 「찾을 수 없음」 (
     expect(await findToast('실행 정보를 불러오는 데 실패했습니다.')).toBeInTheDocument();
     await waitFor(() => expect(location()).toBe('/pipelines/1'));
     // 앱 전체 오류 화면(Too many re-renders 등)이 아니다
-    expect(screen.queryByText('페이지를 불러오는 중 문제가 발생했습니다')).not.toBeInTheDocument();
+    // location() 은 렌더 전에 바뀐다(WD-1659). 옛 주소와 새 주소가 같은 PipelineEditorPage 라 제목으로는 새 화면을 가를 수 없다 —
+    // 실행 조회가 없음을 보는 대기(expectNoRequest) 뒤에 오류 화면 부재와 제목이 남아 있음을 본다.
+    // 새 주소에서 다시 그리다 오류 화면으로 무너지면 그 대기 동안 제목이 사라지고 오류 문구가 떠 잡힌다 (WD-1663)
+    await screen.findByRole('heading', { name: '테스트 파이프라인' });
     await expectNoRequest(exec.calls);
+    expect(screen.queryByText('페이지를 불러오는 중 문제가 발생했습니다')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '테스트 파이프라인' })).toBeInTheDocument();
   });
 
   for (const raw of BAD_RAW_IDS) {
@@ -785,6 +790,8 @@ describe('역할 상세 — 진입 조회 경합·출처 (WD-646)', () => {
 
     expect((await screen.findAllByText('역할 정보를 불러오는 데 실패했습니다.'))[0]).toBeInTheDocument();
     await waitFor(() => expect(location()).toBe('/admin/roles'));
+    // 역할 목록 자리(새 화면)를 먼저 기다린 뒤 「역할 없음」 안내 부재를 본다 — location() 은 렌더 전에 바뀐다(WD-1659·WD-1663)
+    await screen.findByText('역할 목록 자리');
     expect(screen.queryByRole('heading', { name: ROLE_GONE_MESSAGE })).not.toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: '역할을 찾을 수 없습니다.' })).not.toBeInTheDocument();
   });
@@ -891,6 +898,8 @@ describe('사용자 상세 — 진입 조회 경합·출처 (WD-646)', () => {
 
     expect((await screen.findAllByText('사용자 정보를 불러오는 데 실패했습니다.'))[0]).toBeInTheDocument();
     await waitFor(() => expect(location()).toBe('/admin/users'));
+    // 사용자 목록 자리(새 화면)를 먼저 기다린 뒤 「사용자 없음」 안내 부재를 본다 — location() 은 렌더 전에 바뀐다(WD-1659·WD-1663)
+    await screen.findByText('사용자 목록 자리');
     expect(screen.queryByRole('heading', { name: USER_NOT_FOUND_MESSAGE })).not.toBeInTheDocument();
   });
 });

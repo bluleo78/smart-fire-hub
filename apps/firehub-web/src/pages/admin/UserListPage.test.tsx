@@ -576,8 +576,9 @@ describe('사용자 목록 — 체류 중 동기화 (WD-1610)', () => {
     await vi.advanceTimersByTimeAsync(500);
     expect(location()).toBe('/admin/users?page=1');
     // 재요청이 대기하는 동안 범위 밖 옛 캐시(content 0건)를 「사용자가 없습니다.」 빈 상태로 그리지 않고 스켈레톤을 유지한다
+    // location() 은 렌더 전에 바뀐다(WD-1659) — 다시 불러오는 상태에만 있는 스켈레톤을 먼저 기다린 뒤 빈 상태 부재를 본다 (WD-1663)
+    await waitFor(() => expect(document.querySelector('[data-slot="skeleton"]')).toBeInTheDocument());
     expect(screen.queryByText('사용자가 없습니다.')).not.toBeInTheDocument();
-    expect(document.querySelector('[data-slot="skeleton"]')).toBeInTheDocument();
 
     gate.release();
     expect(await screen.findByText('사용자 12쪽 행', { exact: true })).toBeInTheDocument();
