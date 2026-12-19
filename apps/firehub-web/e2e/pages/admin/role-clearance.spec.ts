@@ -1,3 +1,5 @@
+import type { Page } from '@playwright/test';
+
 import { setupAdminAuth, setupRoleDetailMocks } from '../../fixtures/admin.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
@@ -8,6 +10,23 @@ import { setupSecurityLevelMocks } from '../../fixtures/security-level.fixture';
  * 라우트 → 역할 상세 페이지 → GET /roles/:id·clearance·security-levels → 열람 등급 카드 → 저장(PUT) 의 배선을 본다.
  * 미리보기·잠김 방지 2종·시스템 ADMIN 고정·이탈 경고 등 화면 로직은 vitest(RoleDetailPage.test.tsx)로 옮겼다(WD-1434).
  */
+/** 역할 3(내부 자격, 사용자 14명) 상세 목과 저장 PUT 캡처 — 두 시험이 같은 화면 상태에서 시작한다. */
+async function setupClearanceMocks(page: Page) {
+  await setupRoleDetailMocks(page, 3, false);
+  await mockApi(page, 'GET', '/api/v1/roles/3/clearance', {
+    roleId: 3,
+    securityLevelId: 2,
+    userCount: 14,
+    fixed: false,
+  });
+  await mockApi(page, 'POST', '/api/v1/roles/3/clearance/preview', {
+    callerLostDatasetCount: 0,
+    topLevelRoleCountAfter: 1,
+    roleUserCount: 14,
+  });
+  return mockApi(page, 'PUT', '/api/v1/roles/3/clearance', {}, { status: 204, capture: true });
+}
+
 test.describe('역할 편집 — 데이터 열람 등급', () => {
   test.beforeEach(async ({ authenticatedPage: page }) => {
     await setupAdminAuth(page);
@@ -18,19 +37,7 @@ test.describe('역할 편집 — 데이터 열람 등급', () => {
     '누적 설명과 함께 현재 자격이 선택돼 있고 저장 시 PUT',
     { tag: ['@wiring', '@smoke'] },
     async ({ authenticatedPage: page }) => {
-      await setupRoleDetailMocks(page, 3, false);
-      await mockApi(page, 'GET', '/api/v1/roles/3/clearance', {
-        roleId: 3,
-        securityLevelId: 2,
-        userCount: 14,
-        fixed: false,
-      });
-      await mockApi(page, 'POST', '/api/v1/roles/3/clearance/preview', {
-        callerLostDatasetCount: 0,
-        topLevelRoleCountAfter: 1,
-        roleUserCount: 14,
-      });
-      const put = await mockApi(page, 'PUT', '/api/v1/roles/3/clearance', {}, { status: 204, capture: true });
+      const put = await setupClearanceMocks(page);
       await page.goto('/admin/roles/3');
       const card = page.getByTestId('role-clearance-card');
       await expect(card).toContainText('이 역할이 볼 수 있는 가장 높은 보안 등급');
@@ -39,6 +46,37 @@ test.describe('역할 편집 — 데이터 열람 등급', () => {
       await expect(card).toContainText('이 역할 사용자 14명. 여러 역할이 있으면 가장 높은 등급이 적용됩니다.');
       await expect(card.getByRole('radio', { name: /내부/ })).toBeChecked();
       await card.getByRole('radio', { name: /민감/ }).check();
+      await card.getByRole('button', { name: '저장' }).click();
+      expect((await put.waitForRequest()).payload).toEqual({
+        securityLevelId: 3,
+      });
+    },
+  );
+
+  /**
+   * WD-1632: 화살표 키를 짧게 누르면(`keyboard.press` — keydown 직후 keyup) 포커스만 옮겨지고 선택은 남던 결함.
+   * 실제 브라우저에서 포커스·선택·저장 payload 를 본다. 타이밍과 무관한 회귀 방어선은 radio-group.test.tsx.
+   */
+  test(
+    '화살표 키를 짧게 눌러도 선택이 함께 바뀐다(WD-1632)',
+    { tag: ['@input'] },
+    async ({ authenticatedPage: page }) => {
+      const put = await setupClearanceMocks(page);
+      await page.goto('/admin/roles/3');
+      const card = page.getByTestId('role-clearance-card');
+      const internal = card.getByRole('radio', { name: /내부/ });
+      const sensitive = card.getByRole('radio', { name: /민감/ });
+
+      // 현재 자격(내부)에 포커스를 두고 아래 화살표를 한 번 짧게 누른다.
+      await internal.click();
+      await page.keyboard.press('ArrowDown');
+
+      // 포커스뿐 아니라 선택도 다음 항목(민감)으로 옮겨져야 한다.
+      await expect(sensitive).toBeFocused();
+      await expect(sensitive).toBeChecked();
+      await expect(internal).not.toBeChecked();
+
+      // 바뀐 선택이 저장 payload 에 그대로 실린다.
       await card.getByRole('button', { name: '저장' }).click();
       expect((await put.waitForRequest()).payload).toEqual({
         securityLevelId: 3,
