@@ -287,7 +287,7 @@ describe('온톨로지 — 지식 모델 → 그래프 탐색 드릴다운', () 
     await drillDownBuilding(user);
     await expectNodeCount('instance-graph', 1);
     const chip = screen.getByTestId('active-type-filter-chip');
-    expect(chip).toHaveTextContent('Building 만 보는 중');
+    expect(chip).toHaveTextContent('Building만 보는 중');
     await user.click(within(chip).getByRole('button', { name: '전체 보기' }));
     expect(screen.queryByTestId('active-type-filter-chip')).not.toBeInTheDocument();
     await waitFor(() => expect(instanceGraph()).not.toHaveAttribute('data-node-count', '1'));

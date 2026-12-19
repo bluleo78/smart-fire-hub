@@ -10,6 +10,8 @@ import {
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { gotoUntilReady } from '../../fixtures/first-visit'; // WD-903: 첫 진입 직후 클릭은 대상이 보일 때까지 먼저 기다린다
+import { expectWithin } from '../../fixtures/long-name-layout';
+import { expectLongValueTruncated } from '../../fixtures/table-layout';
 
 /**
  * 지식그래프(구 온톨로지) 시각화 페이지 E2E 테스트
@@ -1533,7 +1535,7 @@ test.describe('지식그래프 캔버스 키보드 접근성 (#326, #327)', () =
     // 걸린 필터가 칩으로 보이고, 「전체 보기」를 누르면 필터가 풀려 노드가 늘고 칩이 사라진다
     const chip = page.getByTestId('active-type-filter-chip');
     await expect(chip).toBeVisible();
-    await expect(chip).toContainText('Building 만 보는 중');
+    await expect(chip).toContainText('Building만 보는 중');
     // 회귀 가드(WD-922): expand-collapse 큐 캔버스는 250ms 뒤 z-index 999 로 자리잡는다 — 그 뒤에도 칩이 맨 위여야 한다
     const cueCanvas = page.locator('[data-testid="instance-graph"] canvas.expand-collapse-canvas');
     // 이 가드는 플러그인의 캔버스 클래스명(expand-collapse-canvas)과 인라인 z-index 지정에 기대므로, 플러그인이 바뀌면 함께 고친다.
@@ -1554,6 +1556,47 @@ test.describe('지식그래프 캔버스 키보드 접근성 (#326, #327)', () =
     await showAll.click();
     await expect(chip).toHaveCount(0);
     await expect(page.getByTestId('instance-graph')).not.toHaveAttribute('data-node-count', '1');
+  });
+
+  // 회귀 가드(WD-1642): 모바일 필터 배너는 폭이 모자라면 한 덩어리로 말줄임돼, 타입 이름이 길면 꼬리의 「만 보는 중」이 먼저
+  // 잘려 나가 무엇을 하는 배너인지 알 수 없었다. 이름만 말줄임되고 「만 보는 중」·「전체 보기」는 늘 칩 안에 보여야 한다.
+  test('모바일에서 타입 이름이 길어도 필터 배너의 「만 보는 중」은 잘리지 않고 이름만 말줄임된다 (WD-1642) @layout', async ({
+    authenticatedPage: page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await setupOntologyMocks(page);
+    // 두 번째 타입(Building)의 이름을 칩 폭을 넘는 긴 이름으로 바꿔 다시 모킹한다 — 나중에 등록한 route 가 이긴다.
+    const LONG = 'SprinklerSystemInspectionRecordForHighRiseResidentialBuilding';
+    const rename = (t: string) => (t === 'Building' ? LONG : t);
+    const base = createOntologySchema();
+    const longSchema = createOntologySchema({
+      entities: base.entities.map((e) => ({ ...e, type: rename(e.type) })),
+      relations: base.relations.map((r) => ({ ...r, subject: rename(r.subject), object: rename(r.object) })),
+    });
+    await mockApi(page, 'GET', '/api/v1/ontology', longSchema);
+    await mockApi(page, 'GET', '/api/v1/ontology/1', longSchema);
+    const graph = createOntologyGraph();
+    await mockOntologyGraph(page, { ...graph, nodes: graph.nodes.map((n) => ({ ...n, type: rename(n.type) })) });
+
+    await page.goto('/knowledge-graph/model');
+    await expect(page.getByTestId('schema-graph')).toHaveAttribute('data-node-count', String(longSchema.entities.length));
+    // WD-384 와 같은 경로 — 키보드 대체 목록으로 두 번째 타입을 드릴다운한다
+    const list = page.getByTestId('schema-graph-type-list');
+    await list.locator('[data-graph-item]').first().focus();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(/\/knowledge-graph\/explore$/);
+
+    const chip = page.getByTestId('active-type-filter-chip');
+    await expect(chip).toBeVisible();
+
+    // 「만 보는 중」·「전체 보기」의 박스가 칩 박스 안에 완전히 든다(오차 허용 없이 — 잘리면 칩 오른쪽 밖으로 나간다)
+    const suffix = page.getByTestId('active-type-filter-suffix');
+    await expect(suffix).toHaveText('만 보는 중');
+    await expectWithin(suffix, chip);
+    await expectWithin(chip.getByRole('button', { name: '전체 보기' }), chip);
+    // 이름만 말줄임된다 — 내용이 칸보다 넓고(scrollWidth > clientWidth) 전체 이름은 title 로 남는다
+    await expectLongValueTruncated(page.getByTestId('active-type-filter-label'), LONG);
   });
 
   // 데스크톱(sm 이상)은 왼쪽 패널에 눌린 칩이 보이므로 별도 칩을 두지 않는다.
