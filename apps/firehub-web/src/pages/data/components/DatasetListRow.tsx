@@ -98,7 +98,8 @@ export const DatasetListRow = memo(function DatasetListRow({
           type="button"
           // WD-880: 최소 클릭 대상 32×32 — p-2(아이콘 16 + 16 = 32)로 상자를 넓히고 -m-1 로 레이아웃 차지는 기존(24)과 같게 유지해 행 높이가 변하지 않는다
           className="-m-1 p-2 rounded hover:bg-muted transition-colors"
-          aria-label={dataset.isFavorite ? '즐겨찾기 해제' : '즐겨찾기 추가'}
+          // WD-1649: 행마다 같은 「즐겨찾기 추가/해제」면 스크린리더가 행을 구분할 수 없어 데이터셋 이름을 앞에 붙인다
+          aria-label={`${dataset.name} ${dataset.isFavorite ? '즐겨찾기 해제' : '즐겨찾기 추가'}`}
           onClick={(e) => onToggleFavorite(e, dataset.id, dataset.name, dataset.isFavorite)}
         >
           <Star

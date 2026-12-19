@@ -139,9 +139,9 @@ describe('데이터셋 목록 행 재렌더 없음 (WD-1394)', () => {
     const { puts, view } = await openList();
     const before = snapshot();
 
-    fireEvent.click(screen.getAllByRole('button', { name: '즐겨찾기 추가' })[0]);
+    fireEvent.click(screen.getByRole('button', { name: '데이터셋 1 즐겨찾기 추가' }));
     // 목록 재조회 응답이 화면에 반영될 때까지 — 첫 행 별이 「해제」로 바뀐다
-    expect(await screen.findAllByRole('button', { name: '즐겨찾기 해제' })).toHaveLength(1);
+    expect(await screen.findByRole('button', { name: '데이터셋 1 즐겨찾기 해제' })).toBeInTheDocument();
     await settled(view.queryClient);
 
     // 원하는 상태(추가)를 보내는 PUT /datasets/1/favorite (WD-388)

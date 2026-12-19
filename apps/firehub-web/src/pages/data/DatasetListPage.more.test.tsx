@@ -83,6 +83,18 @@ describe('데이터셋 목록 — 권한별 추가·삭제 노출 (WD-144)', () 
     }
   });
 
+  // WD-1649: 행마다 같은 「즐겨찾기 추가/해제」면 스크린리더가 행을 구분할 수 없어 데이터셋 이름이 앞에 붙는다
+  it('행 즐겨찾기 버튼 접근 이름에 데이터셋 이름이 들어간다 (WD-1649)', async () => {
+    await openList(READ_ONLY);
+
+    // createDatasets(5) 픽스처의 isFavorite 은 모두 false 라 「추가」로 그려진다
+    expect(screen.getByRole('button', { name: '데이터셋 1 즐겨찾기 추가' })).toBeInTheDocument();
+    // 다른 행은 그 행의 이름으로 — 행마다 접근 이름이 다르다
+    expect(screen.getByRole('button', { name: '데이터셋 2 즐겨찾기 추가' })).toBeInTheDocument();
+    // 이름 없는 옛 접근 이름은 더 이상 없다
+    expect(screen.queryByRole('button', { name: '즐겨찾기 추가' })).not.toBeInTheDocument();
+  });
+
   it('쓰기·삭제 권한이 있으면 같은 준비 후 「데이터셋 추가」와 행마다 휴지통이 보인다(대조군)', async () => {
     await openList(WRITE_AND_DELETE);
 
