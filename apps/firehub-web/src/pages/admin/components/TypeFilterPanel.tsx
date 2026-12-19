@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useRef, useState } from 'react';
+import { memo, type RefObject, useCallback, useMemo, useRef, useState } from 'react';
 
 import { SearchInput } from '@/components/ui/search-input';
 import { SearchNoResult } from '@/components/ui/table-empty';
@@ -13,9 +13,10 @@ interface Props {
   // 필요가 없다 — 호출부가 여러 온톨로지를 합친 목록을 넘길 때도 가짜 스키마 객체를 만들지 않아도 된다.
   entities?: EntityTypeDef[];
   graph?: GraphData;
-  activeTypes: Set<string>;
+  // WD-1641: null = 전체, 빈 Set = 0개 선택.
+  activeTypes: Set<string> | null;
   // (#404) 클릭한 타입뿐 아니라 이 패널이 알고 있는 전체 타입 목록(allTypes)도 함께 넘긴다 —
-  // "빈 Set = 전체 표시" 상태에서 하나를 끄려면 호출자가 "전체 목록 - 클릭한 타입"을 계산해야
+  // 전체 표시(null) 상태에서 하나를 끄려면 호출자가 "전체 목록 - 클릭한 타입"을 계산해야
   // 하는데, 그 전체 목록의 단일 원본은 이 패널의 groups다(빈 스키마 폴백 등 예외를 이미 알고 있음).
   onToggle: (type: string, allTypes: string[]) => void;
   onReset: () => void;
@@ -28,6 +29,9 @@ interface Props {
   // 인스펙터와 공유한다. 이 패널이 자체적으로 타입 목록을 모아 팔레트를 만들면(패널은 검색·
   // 그룹핑으로 목록을 걸러 렌더하므로) 같은 타입이 캔버스와 다른 색이 된다.
   palette: TypePalette;
+  // WD-1641: 지식 모델의 「선택한 타입이 없습니다」 안내(SchemaGraph)가 「타입 필터 초기화」 뒤 초점을 돌려줄 수 있도록
+  // 페이지가 이 패널의 「타입 검색」 입력 ref 를 소유해 넘긴다. 안 넘기면 패널이 자체 ref 를 쓴다(기존 동작 그대로).
+  searchInputRef?: RefObject<HTMLInputElement | null>;
 }
 
 // resolution(임베딩/정확) 코드 → 표시 라벨. 그룹 헤더로 사용한다.
@@ -72,12 +76,13 @@ const TypeFilterChip = memo(function TypeFilterChip({
 });
 
 // 좌측 타입 필터 패널 — flat 칩 범례(TypeLegend)를 대체.
-// resolution별 그룹핑 + 패널 내 검색 + 개수 표시 + 토글 필터(빈 activeTypes = 전체 활성).
+// resolution별 그룹핑 + 패널 내 검색 + 개수 표시 + 토글 필터(activeTypes null = 전체 활성, 빈 Set = 0개 선택).
 // 접기(collapsed) 시 폭 0으로 트랜지션해 캔버스를 넓힌다.
-export default function TypeFilterPanel({ entities: entityList, graph, activeTypes, onToggle, onReset, collapsed, search = '', palette }: Props) {
+export default function TypeFilterPanel({ entities: entityList, graph, activeTypes, onToggle, onReset, collapsed, search = '', palette, searchInputRef }: Props) {
   const [filter, setFilter] = useState('');
   // WD-1128: 「검색 초기화」 뒤 초점을 타입 검색 입력으로 돌려주기 위한 ref(SearchNoResult 의 resetFocusRef).
-  const filterInputRef = useRef<HTMLInputElement>(null);
+  const ownFilterInputRef = useRef<HTMLInputElement>(null);
+  const filterInputRef = searchInputRef ?? ownFilterInputRef;
 
   // resolution별로 타입을 그룹화.
   // (#407) entities는 왔지만 빈 배열인 경우는 "정상적으로 비어있는 온톨로지"이므로 데모
@@ -101,7 +106,7 @@ export default function TypeFilterPanel({ entities: entityList, graph, activeTyp
     }));
   }, [entityList]);
 
-  // groups에 속한 전체 타입(검색 필터와 무관) — onToggle 호출 시 "빈 Set=전체" 해석에 쓸
+  // groups에 속한 전체 타입(검색 필터와 무관) — onToggle 호출 시 "null=전체" 해석에 쓸
   // 전체 타입 목록으로 그대로 전달한다(#404).
   const allTypes = useMemo(() => groups.flatMap((g) => g.types), [groups]);
 
@@ -122,8 +127,8 @@ export default function TypeFilterPanel({ entities: entityList, graph, activeTyp
   }, [graph, searchQuery]);
   // 칩에 넘길 토글 콜백 — 칩 행이 memo 로 렌더를 건너뛸 수 있도록 onToggle·allTypes 가 같으면 같은 함수를 준다.
   const handleToggle = useCallback((t: string) => onToggle(t, allTypes), [onToggle, allTypes]);
-  // 필터 활성 여부 — 빈 activeTypes는 전체 활성으로 본다.
-  const isActive = (t: string) => activeTypes.size === 0 || activeTypes.has(t);
+  // 필터 활성 여부 — activeTypes 가 null 이면 전체 활성, 빈 Set 이면 모두 꺼짐(WD-1641).
+  const isActive = (t: string) => activeTypes === null || activeTypes.has(t);
   // 패널 내 검색어로 타입 이름을 부분일치 필터.
   const trimmedFilter = filter.trim();
   const q = trimmedFilter.toLowerCase();
@@ -151,7 +156,7 @@ export default function TypeFilterPanel({ entities: entityList, graph, activeTyp
       {/* 헤더 — 타이틀 + 전체 리셋(활성 필터가 있을 때만 노출). */}
       <div className="flex items-center justify-between px-4 pt-4 pb-2">
         <span className="text-xs font-medium uppercase text-muted-foreground">타입 필터</span>
-        {activeTypes.size > 0 && (
+        {activeTypes !== null && (
           <button type="button" onClick={onReset} className="text-xs text-primary hover:underline focus-visible:outline-none focus-visible:ring-ring focus-visible:ring-[3px]">
             전체
           </button>

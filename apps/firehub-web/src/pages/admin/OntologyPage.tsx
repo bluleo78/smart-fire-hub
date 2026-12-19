@@ -2,6 +2,7 @@ import { AlertCircle, Boxes, PanelLeft, PanelLeftClose, PenLine, Plus, X } from 
 import {
   type ComponentProps,
   memo,
+  type RefObject,
   useCallback,
   useDeferredValue,
   useEffect,
@@ -328,6 +329,14 @@ const ModelInspectorContent = memo(function ModelInspectorContent({
 // 인스펙터). 인스턴스 탭(그래프 탐색)은 여전히 읽기 전용이지만, 스키마 탭은 이제 이 페이지가 요소
 // 단위 편집기(수정 모드 토글, ModelOutline/EntityInspector/RelationInspector)를 직접 소유한다
 // (M-1, S2 최종 리뷰 — 전체 문서 모달을 제거한 Task 6부터 더 이상 "읽기 전용"이 아니었다).
+/**
+ * 타입 필터 정규화(WD-1641) — 고른 타입이 현재 타입 목록을 모두 담으면 「전체」를 뜻하는 null 로 돌린다.
+ * 칩 토글과 #412 타입 목록 동기화가 같은 규칙을 쓰도록 한 곳에 둔다. 빈 Set(0개 선택)은 그대로 남긴다.
+ */
+function normalizeActiveTypes(selected: Set<string>, allTypes: string[]): Set<string> | null {
+  return allTypes.length > 0 && allTypes.every((t) => selected.has(t)) ? null : selected;
+}
+
 export default function OntologyPage() {
   // 요소 단위 편집기(모드 토글) — 3-pane(아웃라인/캔버스/인스펙터) 편집 셸을 켠다. 전체 문서를
   // 왕복시키던 모달(OntologyEditDialog)은 Task 6에서 제거됐고, 이 토글이 유일한 편집 진입점이다.
@@ -410,9 +419,11 @@ export default function OntologyPage() {
     // 걸리고 브라우저 뒤로/앞으로는 새지 않았다(WD-1420 리뷰 후속 2).
     navigate(`/knowledge-graph/${next === 'schema' ? 'model' : 'explore'}`);
   };
-  const [activeTypes, setActiveTypes] = useState<Set<string>>(new Set()); // 빈 Set = 전체
-  // 좁은 화면 필터 배너(WD-1642)의 보이는 이름·title 이 같은 문자열을 쓰도록 한 번만 만든다
-  const activeTypeNames = [...activeTypes].join(', ');
+  // 타입 필터 상태 — null = 전체, 빈 Set = 0개 선택(아무 타입도 보이지 않음), 그 외 = 부분 선택.
+  // WD-1641: 예전엔 빈 Set 이 「전체」라 마지막 칩을 끄면 전체로 튀어 0개를 고를 수 없었다 — 「전체」를 null 로 나눈다.
+  const [activeTypes, setActiveTypes] = useState<Set<string> | null>(null);
+  // 좁은 화면 필터 배너(WD-1642)의 보이는 이름·title 이 같은 문자열을 쓰도록 한 번만 만든다(null=전체면 배너가 없어 빈 문자열)
+  const activeTypeNames = activeTypes ? [...activeTypes].join(', ') : '';
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<GraphNode | null>(null);
   // 관계 클릭으로 옮길 때마다 오르는 이동 순번 — 같은 키 재이동도 effect 가 다시 돌게 한다(WD-1398).
@@ -598,6 +609,24 @@ export default function OntologyPage() {
   // 대상이어야 하므로 훅 최상단에서 한 번만 만든다.
   // (WD-1127) 그래프 0건 오버레이의 「검색 초기화」 뒤 초점을 돌려줄 「이름 검색」 입력.
   const searchInputRef = useRef<HTMLInputElement>(null);
+  // (WD-1641) 지식 모델 「선택한 타입이 없습니다」 안내의 「타입 필터 초기화」 뒤 초점 후보 — 안내가 사라지면 버튼의 초점이 body 로 떨어진다.
+  // 1순위는 필터 패널의 「타입 검색」 입력, 패널이 없거나(수정 모드·접힘·640px 미만) 못 쓰면 늘 보이는 「지식 모델」 탭이다.
+  const typeFilterInputRef = useRef<HTMLInputElement>(null);
+  const schemaTabRef = useRef<HTMLButtonElement>(null);
+  const modelResetFocusRef = useMemo<RefObject<HTMLElement | null>>(
+    () => ({
+      // ResetButton 이 클릭 시점에 .current 를 읽으므로 getter 로 그 순간 초점을 받을 수 있는 후보를 고른다 —
+      // inert(접힌 패널)·display:none(좁은 화면, checkVisibility)인 요소는 focus() 가 조용히 무시되기 때문이다.
+      get current() {
+        const input = typeFilterInputRef.current;
+        const usable = input !== null && input.closest('[inert]') === null && input.checkVisibility?.() !== false;
+        return usable ? input : schemaTabRef.current;
+      },
+      // RefObject 모양을 맞추기 위한 자리 — 읽기 전용이라 대입은 무시한다
+      set current(_value) {},
+    }),
+    [],
+  );
   const addEntityTypeButtonRef = useRef<HTMLButtonElement>(null);
   // 「관계 추가」 버튼(WD-1384) — 관계 생성 폼을 취소했을 때 초점을 돌려줄 트리거라, addEntityTypeButtonRef와
   // 대칭으로 페이지가 소유하고 ModelOutline의 버튼에만 붙인다.
@@ -691,11 +720,11 @@ export default function OntologyPage() {
   }
 
   // (#412) activeTypes 자동 동기화 — TypeFilterPanel이 실제로 렌더링하는 스키마(탭에 따라
-  // selectedSchema 또는 schema)의 타입 목록이 바뀌면, "부분 선택"(activeTypes가 빈 Set이 아닌)
-  // 상태일 때만 새로 추가된 타입을 activeTypes에 합류시킨다. 그러지 않으면 사용자가 건드린 적
+  // selectedSchema 또는 schema)의 타입 목록이 바뀌면, "부분 선택·0개 선택"(activeTypes가 null이 아닌)
+  // 상태일 때만 새로 추가된 타입을 activeTypes에 합류시킨다(WD-1641: 0개 선택=빈 Set 도 포함). 그러지 않으면 사용자가 건드린 적
   // 없는 새 타입이 "구체화된 activeTypes 목록에 없다"는 이유만으로 첫 등장부터 꺼진 채 나타난다
-  // (TypeFilterPanel.isActive는 activeTypes.size===0 || activeTypes.has(t)로 판정). 빈 Set(전체
-  // 표시) 상태에서는 그대로 둔다 — 빈 Set 자체가 이미 "새 타입 포함 전체 표시"를 의미하므로 손댈
+  // (TypeFilterPanel.isActive는 activeTypes===null || activeTypes.has(t)로 판정). null(전체
+  // 표시) 상태에서는 그대로 둔다 — null 자체가 이미 "새 타입 포함 전체 표시"를 의미하므로 손댈
   // 필요가 없다. allTypes 정의(entities.map(e => e.type))는 TypeFilterPanel.tsx의 계산과 반드시
   // 같아야 새 타입 판별이 어긋나지 않는다.
   // 렌더 중 이전 값 비교 패턴(useEffect 대신, 위 prevOntologyIdRef와 동일한 취지)이지만, "이전 타입
@@ -711,9 +740,19 @@ export default function OntologyPage() {
   const [prevTypeNames, setPrevTypeNames] = useState(currentTypeNames);
   if (currentTypeNames !== prevTypeNames) {
     setPrevTypeNames(currentTypeNames);
-    const addedTypes = currentTypeNames.filter((t) => !prevTypeNames.includes(t));
-    if (addedTypes.length > 0 && activeTypes.size > 0) {
-      setActiveTypes(new Set([...activeTypes, ...addedTypes]));
+    // WD-1641: 부분 선택·0개 선택(null 이 아닌 Set)이면 목록 변화를 Set 에 반영한다 — 새 타입은 켜진 채 합류시키고,
+    // 사라진 타입(삭제·이름 변경·온톨로지 전환)의 이름은 뺀다. 빼지 않으면 지워진 타입 이름만 남은 Set 이 「전체」 버튼·
+    // 좁은 화면 배너에 필터로 남는다. 합친 결과가 모든 타입을 담으면 null(전체)로 정규화한다 — 0개 선택에서 온톨로지를
+    // 바꾸면 새 타입이 전부 추가분이라 전체로 돌아간다. 로딩 중 목록이 잠깐 [] 일 때는 건드리지 않는다(정규화가 null 로 튄다).
+    // null(전체)은 이미 "새 타입 포함 전체 표시"라 손대지 않는다.
+    if (activeTypes !== null && currentTypeNames.length > 0) {
+      const addedTypes = currentTypeNames.filter((t) => !prevTypeNames.includes(t));
+      const kept = [...activeTypes].filter((t) => currentTypeNames.includes(t));
+      const next = normalizeActiveTypes(new Set([...kept, ...addedTypes]), currentTypeNames);
+      // 꺼 둔 타입만 지워져 남은 타입이 모두 켜진 경우(next === null)도 Set 내용은 그대로라 따로 본다.
+      if (next === null || addedTypes.length > 0 || kept.length !== activeTypes.size) {
+        setActiveTypes(next);
+      }
     }
   }
 
@@ -1017,22 +1056,27 @@ export default function OntologyPage() {
   };
 
   // 범례 클릭 → 타입 필터 토글.
-  // (#404) "빈 Set = 전체 표시" 관례와 "add/remove만 하는 toggle"이 결합하면, 기본(전체 표시)
+  // (#404) "전체 표시(예전엔 빈 Set, WD-1641 이후 null)" 관례와 "add/remove만 하는 toggle"이 결합하면, 기본(전체 표시)
   // 상태에서 이미 pressed인 버튼 하나를 클릭했을 때 "그것만 끔"이 아니라 "그것만 남기고 전부
-  // 끔"이 되어버렸다(빈 Set에 클릭한 타입 하나만 add되므로). 이를 막으려면 빈 Set(전체 활성)
+  // 끔"이 되어버렸다(빈 Set에 클릭한 타입 하나만 add되므로). 이를 막으려면 null(전체 활성)
   // 상태에서의 첫 클릭은 "전체 타입 목록으로 채운 뒤 클릭한 타입만 제거"해야 사용자 기대("이
   // 타입 하나만 끈다")와 일치한다. allTypes는 TypeFilterPanel이 실제로 렌더링 중인(현재
   // 탭·스키마 기준) 전체 타입 목록을 그대로 넘겨준다 — 여기서 별도로 재계산하면 두 곳의
   // "전체 타입" 정의가 어긋날 위험이 있다.
   // WD-1281: useCallback 으로 고정 — TypeFilterPanel 의 칩 행(memo)이 칩 토글마다 새 콜백 때문에 다시 렌더되지 않게 한다.
+  // 타입 필터 리셋(WD-1641) — 패널 「전체」·「타입 필터 초기화」·좁은 화면 「전체 보기」가 모두 null(전체)로 돌린다.
+  const resetTypes = useCallback(() => setActiveTypes(null), []);
+
   const toggleType = useCallback(
     (t: string, allTypes: string[]) =>
       setActiveTypes((prev) => {
-        const base = prev.size === 0 ? new Set(allTypes) : new Set(prev);
+        // WD-1641: null(전체)에서 첫 클릭은 전체 목록에서 그 타입만 뺀 Set, 그 외엔 현재 선택에서 토글한다.
+        const base = prev === null ? new Set(allTypes) : new Set(prev);
         if (base.has(t)) base.delete(t);
         else base.add(t);
-        // 토글 결과 전체 타입이 다시 모두 포함되면 "전체 표시" 관례를 유지하기 위해 빈 Set으로 되돌린다.
-        return base.size === allTypes.length ? new Set<string>() : base;
+        // 토글 결과 전체 타입이 다시 모두 포함되면 "전체" 를 뜻하는 null 로 되돌린다.
+        // 마지막 칩을 꺼서 빈 Set 이 되면 0개 선택으로 그대로 남긴다(전체로 튀지 않는다).
+        return normalizeActiveTypes(base, allTypes);
       }),
     [],
   );
@@ -1159,7 +1203,7 @@ export default function OntologyPage() {
         grouped={grouped}
         palette={typePalette}
         onResetSearch={() => setSearch('')}
-        onResetTypes={() => setActiveTypes(new Set())}
+        onResetTypes={resetTypes}
         resetFocusRef={searchInputRef}
         // (WD-1353) 그래프는 지식 모델에 연결한 데이터가 적재돼야 채워진다 — 0건 빈 상태에서
         // 지금 할 수 있는 다음 행동이 지식 모델 탭이므로 그쪽으로 보내는 버튼을 연결한다.
@@ -1211,7 +1255,7 @@ export default function OntologyPage() {
         </PageHeading>
         <TabsList>
           <TabsTrigger value="instance">그래프 탐색</TabsTrigger>
-          <TabsTrigger value="schema">지식 모델</TabsTrigger>
+          <TabsTrigger ref={schemaTabRef} value="schema">지식 모델</TabsTrigger>
         </TabsList>
         {/* 온톨로지 선택기(고정 220px)까지 들어오며 항목이 늘었다 — 이 그룹도 outer 툴바처럼 모든 폭에서
             줄바꿈을 허용해야 320px 리플로우(#345)·640~900px 겹침(#402)·768~1279px 넘침(WD-840)이 깨지지 않는다. */}
@@ -1380,12 +1424,13 @@ export default function OntologyPage() {
             graph={graph}
             activeTypes={activeTypes}
             onToggle={toggleType}
-            onReset={() => setActiveTypes(new Set())}
+            onReset={resetTypes}
             collapsed={filterCollapsed}
             // (#413) 이름 검색 배지 반영 — 검색 UI가 인스턴스 탭에만 있으므로 그 탭에서만 전달한다.
             // 스키마 탭은 검색어 입력 자체가 불가능하니 항상 빈 문자열(=전체 개수)로 둔다.
             search={tab === 'instance' ? search : ''}
             palette={typePalette}
+            searchInputRef={typeFilterInputRef}
           />
         )}
 
@@ -1418,7 +1463,7 @@ export default function OntologyPage() {
             {/* 타입 필터가 걸려 있는데 필터 패널이 숨는 좁은 화면(sm=640px 미만, #414)에서는 걸린 필터를 알리고 풀 수단이 없었다 —
                 「지식 모델」에서 타입을 눌러(드릴다운) 넘어오면 그 타입만 걸러진 채 「노드 N개, 관계 0개」처럼만 보였다(WD-384).
                 그 폭에서만 캔버스 위에 칩과 「전체 보기」를 둔다. sm 이상은 왼쪽 패널에 눌린 칩이 보이므로 그대로 둔다. */}
-            {!showEditor && !graphUnavailable && activeTypes.size > 0 && (
+            {!showEditor && !graphUnavailable && activeTypes !== null && (
               <div
                 className="absolute left-2 top-2 z-10 flex max-w-[calc(100%-1rem)] items-center gap-1.5 rounded-full border bg-background/95 py-0.5 pl-3 pr-1 text-xs shadow-sm sm:hidden"
                 data-testid="active-type-filter-chip"
@@ -1432,17 +1477,20 @@ export default function OntologyPage() {
                     title={activeTypeNames}
                     data-testid="active-type-filter-label"
                   >
-                    {activeTypes.size <= 2 ? activeTypeNames : `${activeTypes.size}개 타입`}
+                    {activeTypes.size === 0 ? '선택한 타입 없음' : activeTypes.size <= 2 ? activeTypeNames : `${activeTypes.size}개 타입`}
                   </span>
-                  <span className="shrink-0" data-testid="active-type-filter-suffix">
-                    만 보는 중
-                  </span>
+                  {/* 0개 선택이면 「만 보는 중」이 어색하므로(「선택한 타입 없음만 보는 중」) 접미사를 뺀다 — WD-1641 */}
+                  {activeTypes.size > 0 && (
+                    <span className="shrink-0" data-testid="active-type-filter-suffix">
+                      만 보는 중
+                    </span>
+                  )}
                 </span>
                 <Button
                   variant="ghost"
                   size="sm"
                   className="shrink-0 rounded-full px-2 text-xs"
-                  onClick={() => setActiveTypes(new Set())}
+                  onClick={resetTypes}
                 >
                   전체 보기
                 </Button>
@@ -1496,6 +1544,9 @@ export default function OntologyPage() {
                         // 스키마 탭에도 흘려보낸다. 칩을 꺼서 필터를 걸면 스키마 캔버스에서도 해당
                         // 타입 노드/트리플이 실제로 숨어야 한다(그전엔 칩 상태만 바뀌고 캔버스는 무반응).
                         activeTypes={activeTypes}
+                        // 0개 선택 안내의 「타입 필터 초기화」 — 전체(null)로 되돌린다(WD-1641)
+                        onResetTypes={resetTypes}
+                        resetFocusRef={modelResetFocusRef}
                         editing={showEditor}
                         selected={modelSelected}
                         onSelectEntity={(id) => selectModelElement({ kind: 'entity', id })}

@@ -14,7 +14,7 @@ import type { GraphData } from '@/types/ontology';
 
 import { createDataset } from '../../../e2e/factories/dataset.factory';
 import { createOntologySummaries } from '../../../e2e/factories/mapping.factory';
-import { createOntologyGraph, createOntologySchema } from '../../../e2e/factories/ontology.factory';
+import { createEntityTypeMutation, createOntologyGraph, createOntologySchema } from '../../../e2e/factories/ontology.factory';
 import { createGate } from './adminShared.test-helpers';
 import { expectGraphControls, expectNodeCount, openDrawerOf, renderOntology } from './ontologyTest.test-helpers';
 
@@ -259,6 +259,161 @@ describe('온톨로지 — 타입 필터와 이름 검색', () => {
     expect(within(screen.getByTestId('type-filter-list')).queryByRole('button', { name: /^Incident/ })).not.toBeInTheDocument();
     await expectNodeCount('instance-graph', secondGraph.nodes.length);
     expect(record.graphPaths).toContain('/api/v1/ontology/2/graph');
+  });
+});
+
+describe('타입 필터 0개 허용 (WD-1641)', () => {
+  /** 타입 칩 전부 */
+  const chips = () => within(screen.getByTestId('type-filter-list')).getAllByRole('button');
+
+  /** 칩을 하나씩 눌러 모두 끈다 — 매 클릭 뒤 눌림 해제를 확인해 다음 클릭이 갱신된 화면을 누르게 한다 */
+  async function turnAllChipsOff(user: ReturnType<typeof renderOntology>['user']) {
+    for (const chip of chips()) {
+      await user.click(chip);
+      expect(chip).toHaveAttribute('aria-pressed', 'false');
+    }
+  }
+
+  it('칩을 모두 끄면 모두 꺼진 채 0건 안내와 「타입 필터 초기화」가 보인다', async () => {
+    const { user } = renderOntology('explore', { handlers: ontologyHandlers() });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    await turnAllChipsOff(user);
+    // 마지막 칩을 꺼도 전체로 튀지 않는다 — 모든 칩이 꺼진 채로 남는다
+    for (const chip of chips()) expect(chip).toHaveAttribute('aria-pressed', 'false');
+    await expectNodeCount('instance-graph', 0);
+    expect(await screen.findByText('선택한 타입에 맞는 노드가 없습니다.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '타입 필터 초기화' })).toBeInTheDocument();
+  });
+
+  it('0개 상태에서 「전체」·「타입 필터 초기화」를 누르면 모두 켜지고 「전체」가 사라진다', async () => {
+    const { user } = renderOntology('explore', { handlers: ontologyHandlers() });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    const panel = screen.getByTestId('type-filter-panel');
+    await turnAllChipsOff(user);
+    await user.click(within(panel).getByRole('button', { name: '전체' }));
+    for (const chip of chips()) expect(chip).toHaveAttribute('aria-pressed', 'true');
+    expect(within(panel).queryByRole('button', { name: '전체' })).not.toBeInTheDocument();
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+
+    await turnAllChipsOff(user);
+    await user.click(await screen.findByRole('button', { name: '타입 필터 초기화' }));
+    for (const chip of chips()) expect(chip).toHaveAttribute('aria-pressed', 'true');
+    expect(within(panel).queryByRole('button', { name: '전체' })).not.toBeInTheDocument();
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+  });
+
+  it('0개 상태에서 칩 하나를 켜면 그 타입만 켜진다', async () => {
+    const { user } = renderOntology('explore', { handlers: ontologyHandlers() });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    await turnAllChipsOff(user);
+    await user.click(typeButton(/^Building/));
+    for (const chip of chips()) {
+      expect(chip).toHaveAttribute('aria-pressed', /^Building/.test(chip.textContent ?? '') ? 'true' : 'false');
+    }
+    await expectNodeCount('instance-graph', GRAPH.nodes.filter((n) => n.type === 'Building').length);
+  });
+
+  it('처음에는 모든 칩이 켜져 있고 「전체」 버튼이 없다', async () => {
+    renderOntology('explore', { handlers: ontologyHandlers() });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    expect(chips()).toHaveLength(6);
+    for (const chip of chips()) expect(chip).toHaveAttribute('aria-pressed', 'true');
+    expect(within(screen.getByTestId('type-filter-panel')).queryByRole('button', { name: '전체' })).not.toBeInTheDocument();
+  });
+
+  it('칩 하나를 껐다 다시 켜면 「전체」 버튼이 사라진다', async () => {
+    const { user } = renderOntology('explore', { handlers: ontologyHandlers() });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    const panel = screen.getByTestId('type-filter-panel');
+    await user.click(typeButton(/^Building/));
+    expect(within(panel).getByRole('button', { name: '전체' })).toBeInTheDocument();
+    await user.click(typeButton(/^Building/));
+    expect(within(panel).queryByRole('button', { name: '전체' })).not.toBeInTheDocument();
+  });
+
+  it('0개 상태에서 새 타입이 생기면 새 타입만 켜진 채 나타난다', async () => {
+    const schemas = { 1: createOntologySchema(), 2: createOntologySchema() };
+    const created = http.post('/api/v1/ontology/1/entity-types', () => {
+      // 서버가 새 타입을 가진 스키마를 돌려주도록 저장소를 갱신한다 — 응답 뒤 재조회가 새 타입을 본다
+      schemas[1] = createOntologySchema({
+        schemaVersion: 2,
+        entities: [...createOntologySchema().entities, { id: 7, type: 'Sensor', description: '', naming: '', resolution: 'embedding', properties: [] }],
+      });
+      return HttpResponse.json(createEntityTypeMutation({ id: 7, type: 'Sensor', description: '', naming: '', resolution: 'embedding', properties: [] }));
+    });
+    const { user } = renderOntology('model', { handlers: [created, ...ontologyHandlers({ schemas })] });
+    await waitFor(() => expect(chips()).toHaveLength(6));
+    await turnAllChipsOff(user);
+
+    await user.click(screen.getByRole('button', { name: '수정 모드' }));
+    await user.click(await screen.findByRole('button', { name: '타입 추가' }));
+    await user.type(await screen.findByLabelText(/타입 이름/), 'Sensor');
+    await user.click(screen.getByRole('button', { name: '타입 만들기' }));
+    expect(await screen.findByTestId('outline-entity-7')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '수정 모드' }));
+    await waitFor(() => expect(typeButton(/^Sensor/)).toHaveAttribute('aria-pressed', 'true'));
+    for (const chip of chips()) {
+      if (!/^Sensor/.test(chip.textContent ?? '')) expect(chip).toHaveAttribute('aria-pressed', 'false');
+    }
+  });
+
+  it('0개 상태에서 다른 온톨로지로 바꾸면 새 타입이 모두 켜진 null(전체)이라 「전체」 버튼이 없다 (WD-1641)', async () => {
+    const second = createOntologySchema({
+      domain: '건축물 대장',
+      entities: [
+        { type: 'Zoning', description: '용도지역', naming: '본문 표기 보존', resolution: 'exact', properties: [] },
+        { type: 'Permit', description: '인허가', naming: '본문 표기 보존', resolution: 'embedding', properties: [] },
+      ],
+      relations: [],
+    });
+    const { user } = renderOntology('explore', {
+      handlers: ontologyHandlers({ schemas: { 1: createOntologySchema(), 2: second } }),
+    });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    await turnAllChipsOff(user);
+
+    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await user.click(await screen.findByRole('option', { name: '건축물 대장' }));
+    await waitFor(() => expect(chips()).toHaveLength(2));
+    // 새 온톨로지의 타입이 전부 켜진 채라면 「전체」 상태(null)여야 한다 — 모두 담은 Set 이면 「전체」 버튼·좁은 화면 배너가 헛되이 남는다
+    for (const chip of chips()) expect(chip).toHaveAttribute('aria-pressed', 'true');
+    expect(within(screen.getByTestId('type-filter-panel')).queryByRole('button', { name: '전체' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('active-type-filter-chip')).not.toBeInTheDocument();
+  });
+
+  it('지식 모델 탭에서 칩 하나를 껐다 「전체」로 돌리면 그 타입 노드가 다시 활성이다', async () => {
+    const { user } = renderOntology('model', { handlers: ontologyHandlers() });
+    await expectNodeCount('schema-graph', 6);
+    await user.click(typeButton(/^Building/));
+    await expectNodeCount('schema-graph', 5);
+    await user.click(within(screen.getByTestId('type-filter-panel')).getByRole('button', { name: '전체' }));
+    await expectNodeCount('schema-graph', 6);
+    expect(screen.getByTestId('schema-graph-type-list')).toHaveAttribute('aria-label', '지식 모델 타입 6개, 관계 6개');
+  });
+
+  it('지식 모델 탭에서 칩을 모두 끄면 노드 0개이고 「전체」로 돌리면 모두 돌아온다', async () => {
+    const { user } = renderOntology('model', { handlers: ontologyHandlers() });
+    await expectNodeCount('schema-graph', 6);
+    await turnAllChipsOff(user);
+    await expectNodeCount('schema-graph', 0);
+    await user.click(within(screen.getByTestId('type-filter-panel')).getByRole('button', { name: '전체' }));
+    await expectNodeCount('schema-graph', 6);
+  });
+
+  it('0개 상태면 좁은 화면 배너가 「선택한 타입 없음」과 「전체 보기」를 보이고 「만 보는 중」은 뺀다 (WD-1641)', async () => {
+    const { user } = renderOntology('explore', { handlers: ontologyHandlers() });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    // 처음(null)에는 배너가 없다
+    expect(screen.queryByTestId('active-type-filter-chip')).not.toBeInTheDocument();
+    await turnAllChipsOff(user);
+    // 640px 미만 표시는 CSS(sm:hidden)라 happy-dom 이 계산하지 않는다 — DOM 존재·문구로 확인한다
+    const banner = screen.getByTestId('active-type-filter-chip');
+    expect(within(banner).getByTestId('active-type-filter-label')).toHaveTextContent('선택한 타입 없음');
+    expect(within(banner).queryByTestId('active-type-filter-suffix')).not.toBeInTheDocument();
+    expect(banner).not.toHaveTextContent('만 보는 중');
+    await user.click(within(banner).getByRole('button', { name: '전체 보기' }));
+    expect(screen.queryByTestId('active-type-filter-chip')).not.toBeInTheDocument();
+    for (const chip of chips()) expect(chip).toHaveAttribute('aria-pressed', 'true');
   });
 });
 

@@ -147,7 +147,7 @@ test.describe('지식 모델 타입 필터 — 요소를 다시 만들지 않고
     expect(errors).toEqual([]);
   });
 
-  test('칩을 하나만 남기고 모두 끄면 1개만 보이고, 마지막까지 끄면 전체로 복구된다', async ({ authenticatedPage: page }) => {
+  test('칩을 하나만 남기고 모두 끄면 1개만 보이고, 마지막까지 끄면 0개가 되고 「전체」로 복구된다 (WD-1641)', async ({ authenticatedPage: page }) => {
     const pageErrors: string[] = [];
     page.on('pageerror', (e) => pageErrors.push(e.message));
     await setupOntologyMocks(page);
@@ -157,8 +157,8 @@ test.describe('지식 모델 타입 필터 — 요소를 다시 만들지 않고
 
     const chips = page.getByTestId('type-filter-list').getByRole('button');
     await expect(chips).toHaveCount(6);
-    // 패널 규약상 "빈 선택 = 전체 활성"이라 칩만으로는 보이는 노드를 0으로 만들 수 없다.
-    // 5개를 끄면 1개만 남고, 마지막 1개까지 끄면 전체 활성으로 되돌아간다 — 그 경계에서 오류가 없는지 본다.
+    // WD-1641: 패널 규약이 「null = 전체, 빈 Set = 0개 선택」이라 마지막 칩까지 끄면 전체로 튀지 않고 0개로 남는다.
+    // 5개를 끄면 1개만 남고, 마지막 1개까지 끄면 0개가 된다 — 그 경계에서 오류가 없는지 보고 「전체」로 복구한다.
     // 클릭하면 목록 순서가 바뀔 수 있어 처음에 이름을 확정해 두고 이름으로 누른다.
     const names = (await chips.allInnerTexts()).map((t) => t.split('\n')[0].trim());
     // 클릭마다 data-node-count 가 줄어드는 것을 기다려 요소 갱신·배치가 끝난 뒤 다음 칩을 누른다.
@@ -174,7 +174,11 @@ test.describe('지식 모델 타입 필터 — 요소를 다시 만들지 않고
       .poll(() => evalCy(page, (cy) => ({ total: cy.nodes().length, visible: cy.nodes(':visible').length })))
       .toEqual({ total: 6, visible: 1 });
 
-    await chip(page, names[0]).click(); // 마지막 활성 칩까지 끔 → 전체 활성으로 복귀
+    await chip(page, names[0]).click(); // 마지막 활성 칩까지 끔 → 0개 선택(전체로 튀지 않는다)
+    await expect(graph).toHaveAttribute('data-node-count', '0');
+    await expect.poll(() => evalCy(page, (cy) => cy.nodes(':visible').length)).toBe(0);
+    // 「전체」로 전체 활성 복구
+    await page.getByTestId('type-filter-panel').getByRole('button', { name: '전체' }).click();
     await expect(graph).toHaveAttribute('data-node-count', '6');
     await expect.poll(() => evalCy(page, (cy) => cy.nodes(':visible').length)).toBe(6);
     expect(pageErrors).toEqual([]);
