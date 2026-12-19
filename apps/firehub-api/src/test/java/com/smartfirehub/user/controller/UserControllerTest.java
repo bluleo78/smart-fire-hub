@@ -96,6 +96,54 @@ class UserControllerTest extends WebMvcSliceTestBase {
     verify(userService).updateProfile(1L, "New Name", "new@example.com");
   }
 
+  /** email 을 생략한 요청은 서비스에 null(유지) 로 전달된다 (WD-1665). */
+  @Test
+  void updateMe_emailOmitted_passesNull() throws Exception {
+    mockAuthentication();
+
+    mockMvc
+        .perform(
+            put("/api/v1/users/me")
+                .header("Authorization", "Bearer valid-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"New Name\"}"))
+        .andExpect(status().isNoContent());
+
+    verify(userService).updateProfile(1L, "New Name", null);
+  }
+
+  /** 공백만 있는 email 은 strip 으로 빈 문자열(삭제)이 되어 @Email 400 이 아니다 (WD-1665). */
+  @Test
+  void updateMe_blankEmail_passesEmptyString() throws Exception {
+    mockAuthentication();
+
+    mockMvc
+        .perform(
+            put("/api/v1/users/me")
+                .header("Authorization", "Bearer valid-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"New Name\",\"email\":\"   \"}"))
+        .andExpect(status().isNoContent());
+
+    verify(userService).updateProfile(1L, "New Name", "");
+  }
+
+  /** WD-1665: 이메일 앞뒤 공백은 잘라서 넘긴다 — 「 a@b.com 」 이 형식 오류 400 이 아니라 잘린 값으로 저장되게. */
+  @Test
+  void updateMe_emailWithSurroundingSpaces_passesStripped() throws Exception {
+    mockAuthentication();
+
+    mockMvc
+        .perform(
+            put("/api/v1/users/me")
+                .header("Authorization", "Bearer valid-token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"New Name\",\"email\":\"  new@example.com  \"}"))
+        .andExpect(status().isNoContent());
+
+    verify(userService).updateProfile(1L, "New Name", "new@example.com");
+  }
+
   /** WD-125: 이름 상한은 DB 컬럼과 같은 50자 — 51자는 DB 오류가 아니라 검증 400(이름 칸 오류)으로 막고 저장하지 않는다. */
   @Test
   void updateMe_nameOver50_returnsBadRequestWithoutSaving() throws Exception {

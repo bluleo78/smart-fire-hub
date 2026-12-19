@@ -15,5 +15,7 @@ public record UpdateProfileRequest(
   /** 이름 앞뒤 공백은 잘라서 검증·저장한다 — 화면 trim 을 우회한 요청도 「 홍길동 」이 그대로 저장되지 않게 (WD-275). */
   public UpdateProfileRequest {
     if (name != null) name = name.strip();
+    // email 앞뒤 공백을 잘라 「공백만」을 빈 문자열(=삭제)로 만든다. null·빈 문자열 규칙은 UserService.updateProfile (WD-1665).
+    if (email != null) email = email.strip();
   }
 }

@@ -25,6 +25,7 @@ export interface UserDetailResponse {
 
 export interface UpdateProfileRequest {
   name: string;
+  /** 생략하면 서버가 저장된 이메일을 그대로 두고, 빈 문자열이면 이메일을 지운다(WD-1665) — 지우려면 생략이 아니라 '' 를 보낸다. */
   email?: string;
 }
 

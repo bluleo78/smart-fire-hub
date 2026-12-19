@@ -186,6 +186,59 @@ class UserServiceTest extends IntegrationTestBase {
     assertThat(userService.getUserById(testUserId, null).email()).isEqualTo("taken@example.com");
   }
 
+  /** 가장 최근 「프로필 수정」 감사 설명 — 없으면 null (WD-1665). */
+  private String latestProfileAuditDescription() {
+    return dsl.fetchOptional(
+            "SELECT description FROM audit_log WHERE user_id = ? AND description LIKE '프로필 수정%'"
+                + " ORDER BY id DESC LIMIT 1",
+            testUserId)
+        .map(r -> r.get(0, String.class))
+        .orElse(null);
+  }
+
+  private int profileAuditCount() {
+    return dsl.fetchOne(
+            "SELECT count(*) FROM audit_log WHERE user_id = ? AND description LIKE '프로필 수정%'",
+            testUserId)
+        .get(0, Integer.class);
+  }
+
+  /** email 을 생략(null)하면 저장된 이메일을 유지하고 감사에는 이름만 싣는다 (WD-1665). */
+  @Test
+  void updateProfile_emailOmitted_keepsStoredEmail() {
+    userService.updateProfile(testUserId, "Name", "keep@example.com");
+
+    userService.updateProfile(testUserId, "New Name", null);
+
+    UserDetailResponse updated = userService.getUserById(testUserId, null);
+    assertThat(updated.email()).isEqualTo("keep@example.com");
+    assertThat(updated.name()).isEqualTo("New Name");
+    assertThat(latestProfileAuditDescription()).endsWith("(바뀐 항목: 이름)");
+  }
+
+  /** email 생략 + 이름도 그대로면 변경이 없으므로 감사를 남기지 않는다 (WD-1665). */
+  @Test
+  void updateProfile_emailOmittedAndNameSame_writesNoAudit() {
+    userService.updateProfile(testUserId, "Name", "keep@example.com");
+    int before = profileAuditCount();
+
+    userService.updateProfile(testUserId, "Name", null);
+
+    assertThat(profileAuditCount()).isEqualTo(before);
+    assertThat(userService.getUserById(testUserId, null).email()).isEqualTo("keep@example.com");
+  }
+
+  /** 빈 문자열은 이메일 삭제(null 저장)다 (WD-1665). */
+  @Test
+  void updateProfile_emptyEmail_clearsEmail() {
+    userService.updateProfile(testUserId, "Name", "keep@example.com");
+
+    userService.updateProfile(testUserId, "Name", "");
+
+    assertThat(userService.getUserById(testUserId, null).email()).isNull();
+    assertThat(latestProfileAuditDescription()).endsWith("(바뀐 항목: 이메일)");
+  }
+
   @Test
   void changePassword_success() {
     userService.changePassword(testUserId, "Password123", "newpassword");
