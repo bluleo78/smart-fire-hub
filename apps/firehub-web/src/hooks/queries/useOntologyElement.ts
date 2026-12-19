@@ -59,6 +59,9 @@ function commitMutation(
 ) {
   const prev = queryClient.getQueryData<OntologySchema>(queryKey);
   if (!prev) return;
+  // 저장 전에 출발한 같은 스키마 조회(폴링·재조회)가 저장 뒤 도착하면 옛 schemaVersion 으로 캐시를 되돌린다 —
+  // 캐시를 갱신하기 전에 진행 중 조회를 끊는다(WD-1605: 그래프 탐색 탭에서는 수정 모드여도 폴링이 돈다).
+  void queryClient.cancelQueries({ queryKey });
   const expected = prev.schemaVersion + 1;
   // updater는 entities/relations/domain 등 요소별 변경만 신경 쓰면 된다 — schemaVersion 갱신은
   // 여기서 일괄 적용해, 훅마다 반복해서 실어 보내다 깜빡 빠뜨리는 실수를 막는다.

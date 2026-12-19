@@ -96,6 +96,32 @@ describe('useOntologyElementMutations — 동기화 규약', () => {
     await waitFor(() => expect(result.current.saveState).toBe('saved'));
   });
 
+  it('저장 성공 뒤 늦게 도착한 진행 중 스키마 GET 응답이 캐시를 옛 버전으로 덮지 않는다(WD-1605)', async () => {
+    const { queryClient, result } = setup();
+    let release: (s: OntologySchema) => void = () => undefined;
+    // 저장 전에 출발한 폴링 GET — 옛 schemaVersion(3) 응답을 저장 뒤에야 돌려준다
+    const inflight = queryClient.fetchQuery({
+      queryKey: QUERY_KEY,
+      queryFn: () => new Promise<OntologySchema>((resolve) => { release = resolve; }),
+      staleTime: 0,
+    }).catch(() => undefined);
+
+    vi.mocked(ontologyElementApi.addEntityType).mockResolvedValue({
+      data: {
+        schemaVersion: 4,
+        entityType: { id: 2, type: '소화기', description: '', naming: '', resolution: 'exact', properties: [] },
+      },
+    } as never);
+    await result.current.addEntityType({ type: '소화기', description: '', naming: '', resolution: 'exact' });
+    await waitFor(() => expect(queryClient.getQueryData<OntologySchema>(QUERY_KEY)?.schemaVersion).toBe(4));
+
+    release(baseSchema());
+    await inflight;
+    const cached = queryClient.getQueryData<OntologySchema>(QUERY_KEY);
+    expect(cached?.schemaVersion).toBe(4);
+    expect(cached?.entities).toHaveLength(2);
+  });
+
   it('응답 schemaVersion이 기대치보다 크면 전체를 재조회한다', async () => {
     const { queryClient, result } = setup();
     const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
