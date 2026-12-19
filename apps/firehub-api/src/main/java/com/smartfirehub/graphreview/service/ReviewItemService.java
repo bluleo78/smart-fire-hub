@@ -135,7 +135,8 @@ public class ReviewItemService {
     payload.put("propertyName", propertyName);
     payload.put("dataType", dataType);
     payload.put("rawText", rawText);
-    if (TextRules.hasText(entityName)) payload.put("entityName", entityName);
+    // 앞뒤 공백(NBSP·NEL 포함, hasText 와 같은 판정)은 다듬어 저장한다 — 화면 괄호·접근 이름에 공백이 끼지 않게(WD-1643 리뷰 후속)
+    if (TextRules.hasText(entityName)) payload.put("entityName", TextRules.strip(entityName));
     if (chunkId != null) payload.putArray("sourceChunkIds").add(chunkId);
     String dedupe = entityKey + "|" + propertyName;
     String reason = "'" + rawText + "' 값을 " + dataType + " 타입으로 정규화하지 못했습니다.";

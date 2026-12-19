@@ -662,6 +662,18 @@ class ReviewItemServiceTest {
   }
 
   @Test
+  @DisplayName("entityName 의 앞뒤 공백은 다듬어 저장한다 (WD-1643 리뷰 후속)")
+  void recordPendingProperty_stripsEntityName() throws Exception {
+    service.recordPendingProperty(
+        99L, 10L, "3:화재", "Fire", "피해액", "NUMBER", "약 3천만", "\u00A0 Fire Station A\u0085 ");
+
+    ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
+    verify(repo).upsertPending(any(), any(), any(), any(), any(), any(), payload.capture());
+    var node = JsonMapper.builderWithJackson2Defaults().build().readTree(payload.getValue());
+    assertThat(node.get("entityName").asText()).isEqualTo("Fire Station A");
+  }
+
+  @Test
   @DisplayName("entityName 이 null·공백이면 payload 에 entityName 키를 넣지 않는다")
   void recordPendingProperty_blankEntityName_omitsField() throws Exception {
     service.recordPendingProperty(99L, 10L, "3:화재", "Fire", "피해액", "NUMBER", "약 3천만", null);
