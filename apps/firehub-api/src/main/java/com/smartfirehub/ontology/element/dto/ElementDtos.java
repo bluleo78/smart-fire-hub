@@ -30,9 +30,9 @@ public final class ElementDtos {
 
   // 삭제 결과. deletedRelationIds는 FK CASCADE로 함께 사라진 관계들 — 클라이언트가 낙관적 갱신에서
   // 무엇을 지워야 할지 알 수 있게 서버가 삭제 직전에 조회해 담는다(DB cascade는 조용하다).
-  // deletedNodeCount는 함께 지워진 Neo4j 노드 수(WD-1646) — 적재 노드가 없으면 0.
+  // deletedNodeCount는 함께 지워진 Neo4j 노드 수(WD-1646) — 적재 노드가 없으면 0, ai-agent 응답에 건수가 없으면 null(건수 모름).
   public record EntityTypeDeletion(
-      int schemaVersion, List<Long> deletedRelationIds, int deletedNodeCount) {}
+      int schemaVersion, List<Long> deletedRelationIds, Integer deletedNodeCount) {}
 
   public record CreatePropertyRequest(
       String name, String description, String dataType, String unit) {}

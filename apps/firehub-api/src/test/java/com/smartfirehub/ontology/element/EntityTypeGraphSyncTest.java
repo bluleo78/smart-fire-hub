@@ -10,6 +10,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -175,7 +176,8 @@ class EntityTypeGraphSyncTest extends OntologyElementTestSupport {
     elementService.updateEntityType(
         ontologyId, id, new UpdateEntityTypeRequest("Detector", null, null, null));
 
-    verify(graphMutationClient).renameEntityTypeNodes(ontologyId, id, "Detector");
+    // 정방향은 무조건 쓰기(expectedType null) — 예전에 어긋난 노드도 함께 맞춘다(리뷰 후속).
+    verify(graphMutationClient).renameEntityTypeNodes(ontologyId, id, null, "Detector");
   }
 
   @Test
@@ -187,7 +189,8 @@ class EntityTypeGraphSyncTest extends OntologyElementTestSupport {
     elementService.updateEntityType(
         ontologyId, id, new UpdateEntityTypeRequest("Sensor", null, null, null));
 
-    verify(graphMutationClient, never()).renameEntityTypeNodes(anyLong(), anyLong(), anyString());
+    verify(graphMutationClient, never())
+        .renameEntityTypeNodes(anyLong(), anyLong(), any(), anyString());
   }
 
   // 원격 이름 바꾸기가 Neo4j 에 적용된 뒤 응답만 실패했을 수도 있으므로, 롤백되면 노드 type 을 옛 이름으로 되돌리는 보상을 한 번
@@ -195,7 +198,7 @@ class EntityTypeGraphSyncTest extends OntologyElementTestSupport {
   @Test
   void 이름_바꾸기_중_ai_agent가_실패하면_이름은_그대로고_그래프를_옛_이름으로_되돌린다() {
     long id = typeId("Sensor");
-    when(graphMutationClient.renameEntityTypeNodes(anyLong(), anyLong(), eq("Detector")))
+    when(graphMutationClient.renameEntityTypeNodes(anyLong(), anyLong(), isNull(), eq("Detector")))
         .thenThrow(new ExternalServiceException("실패"));
 
     assertThatThrownBy(
@@ -206,7 +209,8 @@ class EntityTypeGraphSyncTest extends OntologyElementTestSupport {
 
     assertThat(typeExists("Sensor")).isTrue();
     assertThat(typeExists("Detector")).isFalse();
-    verify(graphMutationClient).renameEntityTypeNodes(ontologyId, id, "Sensor");
+    // 보상은 조건부 — 노드가 아직 이번 새 이름(Detector)일 때만 옛 이름(Sensor)으로 되돌린다.
+    verify(graphMutationClient).renameEntityTypeNodes(ontologyId, id, "Detector", "Sensor");
   }
 
   // 이름 바꾸기가 성공해 커밋되면 보상은 돌지 않는다.
@@ -217,6 +221,7 @@ class EntityTypeGraphSyncTest extends OntologyElementTestSupport {
     elementService.updateEntityType(
         ontologyId, id, new UpdateEntityTypeRequest("Detector", null, null, null));
 
-    verify(graphMutationClient, never()).renameEntityTypeNodes(ontologyId, id, "Sensor");
+    verify(graphMutationClient, never())
+        .renameEntityTypeNodes(ontologyId, id, "Detector", "Sensor");
   }
 }

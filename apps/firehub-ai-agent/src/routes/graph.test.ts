@@ -316,7 +316,14 @@ describe('POST /agent/graph/delete-type-nodes · rename-type-nodes', () => {
     const res = await request(app).post('/agent/graph/rename-type-nodes').set(authHeader).send({ ontologyId: 5, entityTypeId: 12, newType: 'Renamed' });
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ updatedCount: 2 });
-    expect(renameTypeNodesMock).toHaveBeenCalledWith(42, 12, 'Renamed');
+    expect(renameTypeNodesMock).toHaveBeenCalledWith(42, 12, 'Renamed', undefined);
+  });
+
+  it('이름 바꾸기: expectedType 이 오면 조건부 쓰기로 함께 넘긴다 (WD-1646 리뷰 후속)', async () => {
+    const res = await request(app).post('/agent/graph/rename-type-nodes').set(authHeader)
+      .send({ ontologyId: 5, entityTypeId: 12, expectedType: 'Sensor', newType: 'Renamed' });
+    expect(res.status).toBe(200);
+    expect(renameTypeNodesMock).toHaveBeenCalledWith(42, 12, 'Renamed', 'Sensor');
   });
 
   it.each([

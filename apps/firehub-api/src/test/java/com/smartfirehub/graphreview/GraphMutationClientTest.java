@@ -269,7 +269,7 @@ class GraphMutationClientTest {
                     .withHeader("Content-Type", "application/json")
                     .withBody("{\"deletedCount\":5}")));
 
-    int count = client().deleteEntityTypeNodes(11L, 22L);
+    Integer count = client().deleteEntityTypeNodes(11L, 22L);
 
     org.assertj.core.api.Assertions.assertThat(count).isEqualTo(5);
     wireMock.verify(
@@ -278,7 +278,7 @@ class GraphMutationClientTest {
   }
 
   @Test
-  @DisplayName("rename-type-nodes 는 newType 까지 보내고 updatedCount 를 돌려준다 (WD-1646)")
+  @DisplayName("rename-type-nodes 는 expectedType·newType 까지 보내고 updatedCount 를 돌려준다 (WD-1646)")
   void renameEntityTypeNodes_sendsBodyAndParsesCount() {
     wireMock.stubFor(
         post(urlEqualTo("/agent/graph/rename-type-nodes"))
@@ -288,13 +288,53 @@ class GraphMutationClientTest {
                     .withHeader("Content-Type", "application/json")
                     .withBody("{\"updatedCount\":2}")));
 
-    int count = client().renameEntityTypeNodes(11L, 22L, "Detector");
+    Integer count = client().renameEntityTypeNodes(11L, 22L, "Sensor", "Detector");
 
     org.assertj.core.api.Assertions.assertThat(count).isEqualTo(2);
     wireMock.verify(
         postRequestedFor(urlEqualTo("/agent/graph/rename-type-nodes"))
             .withRequestBody(
+                equalToJson(
+                    "{\"ontologyId\":11,\"entityTypeId\":22,\"expectedType\":\"Sensor\",\"newType\":\"Detector\"}")));
+  }
+
+  @Test
+  @DisplayName("정방향 이름 바꾸기(expectedType null)는 expectedType 을 보내지 않는다 — 무조건 쓰기 (WD-1646 리뷰 후속)")
+  void renameEntityTypeNodes_withoutExpectedType_omitsField() {
+    wireMock.stubFor(
+        post(urlEqualTo("/agent/graph/rename-type-nodes"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody("{\"updatedCount\":3.0}")));
+
+    // 정수가 아닌 숫자 표기(3.0)여도 건수로 읽는다.
+    org.assertj.core.api.Assertions.assertThat(
+            client().renameEntityTypeNodes(11L, 22L, null, "Detector"))
+        .isEqualTo(3);
+    wireMock.verify(
+        postRequestedFor(urlEqualTo("/agent/graph/rename-type-nodes"))
+            .withRequestBody(
                 equalToJson("{\"ontologyId\":11,\"entityTypeId\":22,\"newType\":\"Detector\"}")));
+  }
+
+  @Test
+  @DisplayName("2xx 인데 건수 필드가 없으면 0 이 아니라 null(건수 모름)이다 (WD-1646 리뷰 후속)")
+  void typeNodes_missingCountIsUnknown() {
+    wireMock.stubFor(
+        post(urlEqualTo("/agent/graph/delete-type-nodes"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody("{}")));
+    wireMock.stubFor(
+        post(urlEqualTo("/agent/graph/rename-type-nodes")).willReturn(aResponse().withStatus(200)));
+
+    org.assertj.core.api.Assertions.assertThat(client().deleteEntityTypeNodes(1L, 2L)).isNull();
+    org.assertj.core.api.Assertions.assertThat(client().renameEntityTypeNodes(1L, 2L, "A", "B"))
+        .isNull();
   }
 
   @Test
@@ -309,7 +349,7 @@ class GraphMutationClientTest {
 
     assertThatThrownBy(() -> client().deleteEntityTypeNodes(1L, 2L))
         .isInstanceOf(ExternalServiceException.class);
-    assertThatThrownBy(() -> client().renameEntityTypeNodes(1L, 2L, "X"))
+    assertThatThrownBy(() -> client().renameEntityTypeNodes(1L, 2L, "W", "X"))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("사유입니다");
   }
