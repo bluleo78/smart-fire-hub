@@ -31,6 +31,7 @@ import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { handleApiError, isForbiddenError, listLoadErrorProps } from '@/lib/api-error';
 import { isFocusLost } from '@/lib/focus-lost';
 import { validatePropertyCorrection } from '@/lib/property-correction';
+import { hasVisibleText, stripEdgeSpace } from '@/lib/text-rules';
 import { eulReul, euroRo, waGwa } from '@/lib/utils';
 import type {
   EntityPayload, PropertyPayload, RelationPayload, ReviewItemResponse, ReviewItemType, SynonymPayload,
@@ -111,7 +112,10 @@ function entityKeyName(entityKey: string): string {
  * entityKey 의 이름은 소문자 정규화 등으로 원문과 달라질 수 있어서다. entityName 이 없는 옛 항목은 키의 이름으로 대체한다.
  */
 function entityDisplayName(p: PropertyPayload): string {
-  return p.entityName?.trim() ? p.entityName : entityKeyName(p.entityKey);
+  // 서버 TextRules 와 같은 판정으로 다듬은 이름을 돌려준다 — 앞뒤 공백(NBSP·NEL 포함)이 저장된 옛 항목도
+  // 괄호·접근 이름에 공백이 끼지 않게(WD-1643 리뷰 후속). JS trim 은 U+0085 를 남긴다.
+  const name = stripEdgeSpace(p.entityName ?? '');
+  return hasVisibleText(name) ? name : entityKeyName(p.entityKey);
 }
 
 /**

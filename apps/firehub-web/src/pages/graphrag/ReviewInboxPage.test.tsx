@@ -862,6 +862,12 @@ describe('엔티티 원래 표기와 데이터셋 이름 (WD-1643)', () => {
     expect(screen.getByRole('button', { name: 'Facility.capacity (Fire Station A) — 원문 “대형” · 데이터셋: 소방서 현황 2025 — 정정 적용' })).toBeInTheDocument();
   });
 
+  it('entityName 의 앞뒤 공백은 다듬어 괄호·접근 이름에 공백이 끼지 않는다 (WD-1643 리뷰 후속)', async () => {
+    renderInbox([simpleList({ items: [createPropertyReviewItem({ payload: propPayload({ entityName: '\u00a0 Fire Station A\u0085 ' }) })] }).handler]);
+    expect(await screen.findByText('(Fire Station A)')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Facility.capacity (Fire Station A) — 원문 “대형” · 데이터셋: 소방서 현황 2025 — 정정 적용' })).toBeInTheDocument();
+  });
+
   it('entityName 이 없는 옛 항목은 entityKey 의 정규화 이름으로 대체한다', async () => {
     renderInbox([simpleList({ items: [createPropertyReviewItem({ payload: propPayload() })] }).handler]);
     expect(await screen.findByText('(fire station a)')).toBeInTheDocument();
