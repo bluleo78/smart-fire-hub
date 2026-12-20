@@ -1,5 +1,5 @@
 import { Plus, Trash2 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { RequiredMark } from '@/components/RequiredMark';
 import { Button } from '@/components/ui/button';
@@ -10,14 +10,16 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { type OntologyElementMutations, useOntologyMappingUsage } from '@/hooks/queries/useOntologyElement';
 import type { ReportDirty } from '@/hooks/useUnsavedChangesGuard';
 import { mappingUsageFor } from '@/lib/ontology-mapping-usage';
+import { countRelationEdges } from '@/lib/ontology-type-nodes';
 import {
   ONTOLOGY_NAME_MAX_LENGTH,
   validateRelationName,
   validateTripleUniqueness,
 } from '@/lib/ontology-validation';
-import type { OntologySchema, Triple } from '@/types/ontology';
+import type { GraphData, OntologySchema, Triple } from '@/types/ontology';
 
 import MappingUsageWarning from './MappingUsageWarning';
+import RelationEdgeImpact from './RelationEdgeImpact';
 import { useAutosaveText } from './useAutosaveText';
 
 interface Props {
@@ -28,6 +30,8 @@ interface Props {
   // OntologyPage가 한 번만 호출한 useOntologyElementMutations의 반환값 — 여기서 훅을 다시
   // 호출하면 saveState가 갈라져 툴바 칩이 조용히 멈춘다(EntityInspector와 동일한 규칙, Task 4 리뷰 IMP-1).
   mutations: OntologyElementMutations;
+  // WD-1674: 관계 삭제 확인 창이 함께 지워질 적재 간선 수를 세는 인스턴스 그래프(못 받았으면 undefined). 편집 모드에서만 쓴다.
+  graph?: GraphData;
   // 생성 성공 시 호출 — 부모가 새로 만들어진 관계를 선택 상태로 전환한다.
   // 제출 직전 onSubmitStart 가 반환한 "그 제출 전용" 토큰을 함께 넘긴다 — 응답에 실려 오면 부모가
   // 현재 카운터와 비교해 같은 맥락의 응답인지 판정한다(맥락이 바뀌면 무시 — WD-1420).
@@ -357,6 +361,7 @@ export default function RelationInspector({
   schema,
   relation,
   mutations,
+  graph,
   onCreated,
   onSubmitStart,
   onCancel,
@@ -386,6 +391,7 @@ export default function RelationInspector({
       schema={schema}
       relation={relation}
       mutations={mutations}
+      graph={graph}
       onDeleted={onDeleted}
       restoreFocusRef={restoreFocusRef}
       onDirtyChange={onDirtyChange}
@@ -404,6 +410,7 @@ function EditRelationForm({
   schema,
   relation,
   mutations,
+  graph,
   onDeleted,
   restoreFocusRef,
   onDirtyChange,
@@ -411,6 +418,7 @@ function EditRelationForm({
   schema: OntologySchema;
   relation: Triple & { id: number };
   mutations: OntologyElementMutations;
+  graph?: GraphData;
   onDeleted?: () => void;
   restoreFocusRef?: React.RefObject<HTMLElement | null>;
   onDirtyChange?: ReportDirty;
@@ -432,6 +440,12 @@ function EditRelationForm({
   // WD-129: 이 관계(트리플)를 쓰는 데이터셋 매핑 — 있으면 삭제 확인 창이 안내하고 삭제를 막는다(서버도 409 로 거부).
   const { data: ontologyMappingUsage } = useOntologyMappingUsage(mutations.ontologyId);
   const mappingUsage = mappingUsageFor(ontologyMappingUsage, 'relation', relation.id);
+  // WD-1674: 삭제 확인 창에 알릴 적재 간선 수. 간선 전체를 훑는 계산이라 이름 입력 키마다 다시 돌지 않게 메모한다
+  // (그래프·관계·타입 목록이 바뀔 때만 다시 센다).
+  const loadedEdgeCount = useMemo(
+    () => countRelationEdges(graph, relation, schema.entities),
+    [graph, relation, schema.entities],
+  );
 
   // (#484) 이름/설명 필드 중 하나라도 dirty면 부모에 보고하고, 언마운트 시(다른 관계 선택으로
   // key={relation.id}가 바뀌거나 다른 종류 선택/생성 폼 전환) false로 되돌려 유령 dirty를 막는다
@@ -515,7 +529,14 @@ function EditRelationForm({
       <DeleteConfirmDialog
         entityName="관계"
         itemName={`${relation.subject} → ${relation.relation} → ${relation.object}`}
-        details={<MappingUsageWarning subject="이 관계는" usage={mappingUsage} />}
+        // WD-1674: 서버가 관계를 지울 때 Neo4j 에 적재된 간선도 함께 지운다 — 되돌릴 수 없으므로 확정 전에 수를 알린다.
+        // 안내일 뿐이라 confirmDisabled 는 매핑 사용처만으로 정한다(그래프 조회 실패가 삭제를 막지 않는다).
+        details={
+          <>
+            <MappingUsageWarning subject="이 관계는" usage={mappingUsage} />
+            <RelationEdgeImpact loadedEdgeCount={loadedEdgeCount} />
+          </>
+        }
         confirmDisabled={mappingUsage != null}
         // 닫힘 시 자동 복귀의 폴백 대상(use-dialog-focus-restore — 트리거가 닫힘과 함께 사라진 경우) —
         // 성공 핸들러의 무조건 focus() 는 부모의 조건부 복귀로 옮겼어도(WD-1376) 이 안전망은 그대로 쓴다

@@ -9,6 +9,8 @@ vi.mock('cytoscape-fcose', async () => (await import('@/test/cytoscapeFake')).pl
 vi.mock('next-themes', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }));
 vi.mock('@/hooks/useCanvasBackground', () => ({ useCanvasBackground: () => '#ffffff' }));
 
+import type { OntologyRecord } from '@/test/msw/ontologyHandlers';
+
 import {
   createEntityTypeMutation,
   createMappingUsage,
@@ -428,6 +430,73 @@ describe('온톨로지 편집기 — 관계 편집·삭제', () => {
     // 삭제 성공 → 빈 안내 문구 + 아웃라인에서도 사라진다
     expect(await screen.findByText('왼쪽에서 타입 또는 관계를 선택하세요.')).toBeInTheDocument();
     expect(screen.queryByTestId('outline-relation-4')).not.toBeInTheDocument();
+  });
+
+  it('관계 삭제 확인 창이 그 트리플의 적재 간선 수를 알린다 — 다른 목적어 타입 간선은 세지 않는다(WD-1674)', async () => {
+    // 관계 id=1 = Incident(1) → OCCURRED_AT → Building(2). 같은 이름이라도 목적어가 타입 3 인 간선은 다른 트리플이다.
+    const graph = createOntologyGraph({
+      nodes: [],
+      edges: [
+        { subjectKey: '1:a', type: 'OCCURRED_AT', objectKey: '2:x' },
+        { subjectKey: '1:b', type: 'OCCURRED_AT', objectKey: '2:y' },
+        { subjectKey: '1:a', type: 'OCCURRED_AT', objectKey: '3:z' },
+      ],
+    });
+    const { user } = await openRelation(1, [], { graph });
+    await user.click(screen.getByTestId('relation-delete-trigger'));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(await within(dialog).findByText('적재된 관계 2개도 함께 삭제됩니다')).toBeInTheDocument();
+  });
+
+  it('적재된 간선이 없으면 관계 삭제 확인 창에 그 줄이 없다(WD-1674)', async () => {
+    const { user } = await openRelation(1, [], { graph: createOntologyGraph({ nodes: [], edges: [] }) });
+    await user.click(screen.getByTestId('relation-delete-trigger'));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent('Incident → OCCURRED_AT → Building');
+    expect(screen.queryByTestId('delete-relation-edge-impact')).not.toBeInTheDocument();
+  });
+
+  it('그래프 조회가 실패하면 확인하지 못했다고 알리되 삭제 버튼은 활성이다(WD-1674)', async () => {
+    const { user } = await openRelation(1, [], { graph: { status: 403, body: { message: '읽기 제한' } } });
+    await user.click(screen.getByTestId('relation-delete-trigger'));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(await within(dialog).findByText('적재된 관계를 확인하지 못했습니다')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: '삭제' })).toBeEnabled();
+  });
+
+  it('관계 삭제가 성공하면 인스턴스 그래프를 다시 불러온다 — 서버가 적재 간선도 지웠다(WD-1674)', async () => {
+    const del = captureOntologyWrite('delete', `${REL}/4`, { body: createVersionOnly() });
+    const record: OntologyRecord = { graphPaths: [] };
+    const { user } = await openRelation(4, [del.handler], { record });
+    await waitFor(() => expect(record.graphPaths).toHaveLength(1));
+    await user.click(screen.getByTestId('relation-delete-trigger'));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '삭제' }));
+    await waitFor(() => expect(del.requests).toHaveLength(1));
+    // 5분 staleTime 캐시라 무효화하지 않으면 다시 나가지 않는다
+    await waitFor(() => expect(record.graphPaths).toHaveLength(2));
+  });
+
+  it('관계 이름을 바꾼 뒤 지우면 확인 창의 간선 수를 새 이름 기준의 새 그래프로 센다(WD-1674)', async () => {
+    // 서버는 이름 변경 때 적재 간선의 type 도 고친다 — 첫 조회는 옛 이름, 이름 변경 뒤 재조회는 새 이름 간선을 돌려준다.
+    let graphCalls = 0;
+    const graphOf = (type: string) =>
+      createOntologyGraph({
+        nodes: [],
+        edges: [
+          { subjectKey: '1:a', type, objectKey: '2:x' },
+          { subjectKey: '1:b', type, objectKey: '2:y' },
+        ],
+      });
+    const patch = captureOntologyWrite('patch', `${REL}/1`, { body: happened('') });
+    const { user } = await openRelation(1, [patch.handler], {
+      graph: () => (++graphCalls === 1 ? graphOf('OCCURRED_AT') : graphOf('HAPPENED_AT')),
+    });
+    await fill(user, field('관계명'), 'HAPPENED_AT');
+    await user.tab();
+    await waitFor(() => expect(patch.requests).toHaveLength(1));
+    await user.click(screen.getByTestId('relation-delete-trigger'));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(await within(dialog).findByText('적재된 관계 2개도 함께 삭제됩니다')).toBeInTheDocument();
   });
 
   it('끝점을 바꾸려 하면 UI 가 삭제 후 재생성으로 안내한다(수정 불가 고지)', async () => {

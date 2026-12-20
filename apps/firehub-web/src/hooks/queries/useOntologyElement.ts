@@ -347,26 +347,37 @@ export function useOntologyElementMutations(ontologyId: number) {
     (relId: number, req: UpdateRelationRequest) =>
       runMutation(
         () => ontologyElementApi.updateRelation(ontologyId, relId, req),
-        (data) =>
+        (data) => {
+          // WD-1674: 서버가 관계 이름 바뀜에 맞춰 적재 간선의 type 도 고친다 — 캐시된 인스턴스 그래프가 옛 이름을 세지 않게
+          // (삭제 확인 창의 「적재된 관계 N개」 가 0 으로 어긋난다) 낡았다고 표시한다. 요청에 relation 이 실렸는지로 판정하고
+          // (타입 이름 변경 경로와 같은 이유), 설명만 바꾼 저장은 간선이 안 바뀌므로 건드리지 않는다.
+          if (req.relation != null) {
+            queryClient.invalidateQueries({ queryKey: graphQueryKey });
+          }
           commitMutation(queryClient, queryKey, data.schemaVersion, (schema) => ({
             ...schema,
             relations: schema.relations.map((r) => (r.id === relId ? data.relation : r)),
-          })),
+          }));
+        },
       ),
-    [ontologyId, queryClient, queryKey, runMutation],
+    [ontologyId, queryClient, queryKey, graphQueryKey, runMutation],
   );
 
   const deleteRelation = useCallback(
     (relId: number) =>
       runMutation(
         () => ontologyElementApi.deleteRelation(ontologyId, relId),
-        (data) =>
+        (data) => {
+          // WD-1674: 서버가 이 관계의 적재 간선도 지웠다 — 캐시된 인스턴스 그래프에 유령 간선이 남지 않게 무효화한다.
+          // commitMutation 은 스키마 캐시가 비어 있으면 일찍 끝나므로 그 앞에서 무조건 건다.
+          queryClient.invalidateQueries({ queryKey: graphQueryKey });
           commitMutation(queryClient, queryKey, data.schemaVersion, (schema) => ({
             ...schema,
             relations: schema.relations.filter((r) => r.id !== relId),
-          })),
+          }));
+        },
       ),
-    [ontologyId, queryClient, queryKey, runMutation],
+    [ontologyId, queryClient, queryKey, graphQueryKey, runMutation],
   );
 
   // 반환 객체를 메모한다(WD-1355) — 매 렌더 새 객체면 이 값을 prop 으로 받는 메모 컴포넌트(지식 모델 인스펙터)가
