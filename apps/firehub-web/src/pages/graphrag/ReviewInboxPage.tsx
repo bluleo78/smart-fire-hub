@@ -28,6 +28,7 @@ import {
 } from '@/hooks/queries/useReviewItems';
 import { TABLE_FOCUS_RETURN_CLASS } from '@/hooks/useListRetryFocus';
 import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
+import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
 import { handleApiError, isForbiddenError, listLoadErrorProps } from '@/lib/api-error';
 import { isFocusLost } from '@/lib/focus-lost';
 import { validatePropertyCorrection } from '@/lib/property-correction';
@@ -267,6 +268,25 @@ export default function ReviewInboxPage() {
   const reject = useRejectReviewItem();
   const queryClient = useQueryClient();
   const [processingId, setProcessingId] = useState<number | null>(null);
+  // WD-1655: 속성 정정값(행 id → 입력값)을 행이 아니라 페이지가 든다. 행은 탭을 옮기면 언마운트돼
+  // 행 안 state 로는 탭 왕복에 입력이 사라졌다. 값은 처리 성공·이미 처리됨(409)으로 행이 사라질 때만 지운다.
+  const [corrections, setCorrections] = useState<Record<number, string>>({});
+  const setCorrection = (id: number, value: string) => setCorrections((prev) => ({ ...prev, [id]: value }));
+  /**
+   * 그 행의 정정값만 지운다(다른 행 값은 그대로).
+   * 값 비교 없이 지운다 — 서버가 그 행의 처리를 확인한 뒤(승인·거부 성공, 409 이미 처리됨)에만 부르고,
+   * 행이 사라지므로 요청 중에 더 고친 값도 남길 이유가 없다(남기면 보이지 않는 입력이 이탈 확인 창을 띄운다, WD-1655).
+   */
+  const clearCorrection = (id: number) => setCorrections((prev) => {
+    if (!(id in prev)) return prev;
+    const rest = { ...prev };
+    delete rest[id];
+    return rest;
+  });
+  // 공백만 든 칸은 사실상 입력이 없으므로 가드 대상이 아니다. 형식 위반 값은 입력한 것이라 가드 대상이다.
+  // interceptSamePathSearch 는 넘기지 않는다 — 탭 전환(?type=)은 확인 없이 바뀌어야 한다(정정값은 상태로 남는다).
+  const isDirty = Object.values(corrections).some((v) => v.trim() !== '');
+  const { dialog: leaveDialog } = useUnsavedChangesGuard(isDirty);
   // 확인 다이얼로그는 페이지에 1개만 둔다(행마다 렌더하면 DOM이 부풀고, 확정 후 행이 사라질 때 언마운트 레이스가 생긴다).
   const [confirmTarget, setConfirmTarget] = useState<ConfirmTarget | null>(null);
   // 확정 시 대상 행(=트리거 버튼)이 목록에서 사라지므로 포커스가 돌아갈 곳이 없다.
@@ -314,8 +334,10 @@ export default function ReviewInboxPage() {
    * 409만 반복되는 죽은 UI로 남는다(#398). 그 외 409(끝점 누락·정정값 형식 위반 등)는
    * 서버가 준 구체 사유를 그대로 보여줘야 하므로 기존 handleApiError 경로를 유지한다(#310, #311).
    */
-  const reportFailure = (err: unknown, fallback: string) => {
+  const reportFailure = (err: unknown, fallback: string, id: number) => {
     if (isAlreadyProcessedConflict(err)) {
+      // 다른 세션이 먼저 처리해 행이 사라질 것이므로 입력값도 함께 지운다(WD-1655). 그 밖 실패는 값을 남겨 다시 고쳐 보내게 한다.
+      clearCorrection(id);
       toast.error('이미 다른 사용자가 처리한 항목입니다. 목록을 새로고침했습니다.');
       void queryClient.invalidateQueries({ queryKey: [REVIEW_ITEMS_QUERY_KEY] });
       return;
@@ -327,19 +349,22 @@ export default function ReviewInboxPage() {
     setProcessingId(id);
     try {
       const result = await approve.mutateAsync({ id, correctedValue });
+      // 성공 응답 뒤에 지운다 — 요청 전에 지우면 실패 때 입력이 유실된다(WD-1655)
+      clearCorrection(id);
       // (WD-1668) 이름이 다른 기존 노드에 합쳐졌으면(mergedIntoName) 새 노드가 생기지 않았음을 알려 「적재했는데 안 보임」 혼동을 막는다.
       toast.success(result?.mergedIntoName ? `기존 노드 '${result.mergedIntoName}'에 합쳤습니다.` : '검수를 승인했습니다.');
       restoreFocusIfRowGone();
-    } catch (err) { reportFailure(err, '승인 처리에 실패했습니다.'); }
+    } catch (err) { reportFailure(err, '승인 처리에 실패했습니다.', id); }
     finally { setProcessingId(null); }
   };
   const doReject = async (id: number) => {
     setProcessingId(id);
     try {
       await reject.mutateAsync(id);
+      clearCorrection(id);
       toast.success('검수를 거부했습니다.');
       restoreFocusIfRowGone();
-    } catch (err) { reportFailure(err, '거부 처리에 실패했습니다.'); }
+    } catch (err) { reportFailure(err, '거부 처리에 실패했습니다.', id); }
     finally { setProcessingId(null); }
   };
 
@@ -430,6 +455,8 @@ export default function ReviewInboxPage() {
               <ReviewRow
                 key={row.id} row={row} processing={processingId === row.id} canDecide={canDecide}
                 onRequestConfirm={setConfirmTarget}
+                correctedValue={corrections[row.id] ?? ''}
+                onCorrectedValueChange={(v) => setCorrection(row.id, v)}
               />
             ))}
           </TableBody>
@@ -485,6 +512,8 @@ export default function ReviewInboxPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      {/* 저장하지 않은 정정값이 있을 때 화면을 떠나려 하면 뜨는 공용 확인 창(WD-1655) */}
+      {leaveDialog}
     </div>
   );
 }
@@ -497,10 +526,12 @@ function ReviewRow(props: {
   canDecide: boolean;
   /** 즉시 확정하지 않고 페이지 레벨 확인 다이얼로그를 연다(정정값은 이 시점 스냅샷). */
   onRequestConfirm: (target: ConfirmTarget) => void;
+  /** 정정값 입력 — 탭 왕복에 남도록 페이지가 들고 내려준다(WD-1655). */
+  correctedValue: string;
+  onCorrectedValueChange: (value: string) => void;
 }) {
-  const { row, processing, canDecide, onRequestConfirm } = props;
+  const { row, processing, canDecide, onRequestConfirm, correctedValue, onCorrectedValueChange } = props;
   const [showEvidence, setShowEvidence] = useState(false);
-  const [correctedValue, setCorrectedValue] = useState('');
   const isProperty = row.itemType === 'property_normalization';
   // 정정값 형식 검증(#311) — 위반이면 [정정 적용]을 막고 사유를 인라인으로 알린다.
   // 서버 왕복 후 실패 토스트로 알던 것을 입력 시점으로 당긴다. 아직 아무것도 입력하지 않은 상태에서는
@@ -538,7 +569,7 @@ function ReviewRow(props: {
             <PropertyContent
               itemId={row.id} targetSummary={targetSummary}
               payload={row.payload as PropertyPayload} reason={row.reason} datasetText={dsLine}
-              value={correctedValue} onChange={setCorrectedValue} editable={canDecide}
+              value={correctedValue} onChange={onCorrectedValueChange} editable={canDecide}
               error={correctedValue.trim() === '' ? null : correctionError}
             />
           )}
