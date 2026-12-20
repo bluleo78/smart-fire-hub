@@ -38,6 +38,7 @@ import com.smartfirehub.jooq.tables.GeographyColumns;
 import com.smartfirehub.jooq.tables.GeometryColumns;
 import com.smartfirehub.jooq.tables.GraphOntologySource;
 import com.smartfirehub.jooq.tables.GraphReviewItem;
+import com.smartfirehub.jooq.tables.GraphSyncJob;
 import com.smartfirehub.jooq.tables.JobrunrBackgroundjobservers;
 import com.smartfirehub.jooq.tables.JobrunrJobs;
 import com.smartfirehub.jooq.tables.JobrunrJobsStats;
@@ -298,6 +299,11 @@ public class Tables {
      * The table <code>public.graph_review_item</code>.
      */
     public static final GraphReviewItem GRAPH_REVIEW_ITEM = GraphReviewItem.GRAPH_REVIEW_ITEM;
+
+    /**
+     * The table <code>public.graph_sync_job</code>.
+     */
+    public static final GraphSyncJob GRAPH_SYNC_JOB = GraphSyncJob.GRAPH_SYNC_JOB;
 
     /**
      * The table <code>public.jobrunr_backgroundjobservers</code>.

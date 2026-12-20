@@ -25,8 +25,8 @@ abstract class OntologyElementTestSupport extends IntegrationTestBase {
   @Autowired protected OntologyService ontologyService;
   @Autowired protected DSLContext dsl;
 
-  // WD-1646: 타입 삭제·이름 바꾸기가 ai-agent(Neo4j)를 부른다. 테스트는 실제 원격 대신 대역을 쓴다
-  // (기본 반환 0 = 적재 노드 없음). 개별 테스트가 필요하면 when(...) 으로 덮는다.
+  // WD-1670: 타입 삭제·이름 바꾸기는 ai-agent 를 요청 안에서 부르지 않고 작업 행만 적는다(워커가 커밋 뒤에 부른다).
+  // 그래도 다른 경로가 이 클라이언트를 부를 수 있어 실제 원격 대신 대역을 둔다.
   @MockitoBean protected GraphMutationClient graphMutationClient;
 
   // V102 이후 ontology 는 RLS 대상이다 — 픽스처 정리(deleteRow)가 GUC 를 받으려면 트랜잭션이 필요하다.

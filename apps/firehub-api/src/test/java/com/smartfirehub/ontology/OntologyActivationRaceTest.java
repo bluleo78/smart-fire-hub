@@ -32,7 +32,7 @@ class OntologyActivationRaceTest extends IntegrationTestBase {
   @Autowired private OntologyRepository ontologyRepository;
   @Autowired private DSLContext dsl;
 
-  // WD-1646: 타입 삭제가 ai-agent 를 부르므로 실제 원격 대신 대역을 쓴다(이 테스트의 관심사는 활성화 경합).
+  // 타입 편집은 작업 행만 적고 ai-agent 는 워커가 부르지만(WD-1670), 실제 원격은 쓰지 않도록 대역을 둔다(이 테스트의 관심사는 활성화 경합).
   @MockitoBean private com.smartfirehub.graphreview.service.GraphMutationClient graphMutationClient;
 
   private long ontologyId;

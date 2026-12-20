@@ -36,6 +36,14 @@ notification:
     initial_delay_ms: 3600000
 
 firehub:
+  graph-sync:
+    worker:
+      # 깨우기 리스너 스레드를 띄우지 않는다 — 다른 테스트가 enqueue 할 때 오는 신호로 워커가 그 행을 집어 가지 않게.
+      listen-enabled: false
+    scheduler:
+      # 워커 폴링·적체 지표 갱신의 기동 1회 실행을 스위트 길이 밖으로 민다(notification.scheduler.initial_delay_ms 와 같은 이유).
+      # 워커·지표 동작은 각 테스트가 runOneBatch/refresh 를 직접 불러 검증한다.
+      initial-delay-ms: 3600000
   jobrunr:
     datasource:
       # 테스트 컨텍스트가 많이 캐시되므로 전용 풀은 유휴 커넥션을 붙들지 않는다(공유 DB max_connections 보호).
