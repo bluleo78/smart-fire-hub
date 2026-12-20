@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { normalizeName, entityKey, entityKeyTypeId, resolveExtraction } from './resolver.js';
+import { normalizeName, entityKey, entityKeyTypeId, entityTypeNameOfKey, findRelationByKeys, resolveExtraction } from './resolver.js';
 import { CORE_ONTOLOGY, entityTypeId } from './ontology.js';
 
 // 5-6: entityKey는 이제 typeId(entity_type_id) 기반이다. 테스트는 CORE_ONTOLOGY의 고정 id를
@@ -25,8 +25,25 @@ describe('resolver', () => {
     }, CORE_ONTOLOGY);
     expect(g.entities).toHaveLength(2); // Building 1 + Incident 1
     expect(g.relations).toEqual([
-      { subjectKey: entityKey(incidentId, '2026-001'), type: 'OCCURRED_AT', objectKey: entityKey(buildingId, '중앙로 상가') },
+      { subjectKey: entityKey(incidentId, '2026-001'), type: 'OCCURRED_AT', objectKey: entityKey(buildingId, '중앙로 상가'), relationId: 1 },
     ]);
+  });
+  // WD-1672: 간선에 온톨로지 관계 id 를 싣는다 — 관계 리네임 때 id 로 간선을 찾아 맞추기 위함.
+  it('온톨로지에 id 있는 관계면 relationId 를 싣는다', () => {
+    const ontology = { ...CORE_ONTOLOGY, relations: CORE_ONTOLOGY.relations.map((r) => (r.relation === 'OCCURRED_AT' ? { ...r, id: 77 } : r)) };
+    const g = resolveExtraction({
+      entities: [{ type: 'Incident', name: 'A' }, { type: 'Building', name: 'B' }],
+      relations: [{ subject: 'A', type: 'OCCURRED_AT', object: 'B' }],
+    }, ontology);
+    expect(g.relations[0].relationId).toBe(77);
+  });
+  it('관계 정의에 id 가 없으면 relationId 키 자체가 없다', () => {
+    const ontology = { ...CORE_ONTOLOGY, relations: CORE_ONTOLOGY.relations.map(({ id: _id, ...r }) => r) };
+    const g = resolveExtraction({
+      entities: [{ type: 'Incident', name: 'A' }, { type: 'Building', name: 'B' }],
+      relations: [{ subject: 'A', type: 'OCCURRED_AT', object: 'B' }],
+    }, ontology);
+    expect('relationId' in g.relations[0]).toBe(false);
   });
 
   it('속성값을 ResolvedEntity 로 전달', () => {
@@ -78,5 +95,21 @@ describe('entityKeyTypeId', () => {
   it('옛 형식·접두어 없는 key 는 undefined', () => {
     expect(entityKeyTypeId('Vehicle:x')).toBeUndefined();
     expect(entityKeyTypeId('x')).toBeUndefined();
+  });
+});
+
+describe('key → 타입·관계 정의 조회', () => {
+  it('entityTypeNameOfKey 는 key 의 타입 id 로 타입 이름을 찾고, 못 읽거나 없는 id 면 undefined', () => {
+    expect(entityTypeNameOfKey(CORE_ONTOLOGY, entityKey(buildingId, '중앙로'))).toBe('Building');
+    expect(entityTypeNameOfKey(CORE_ONTOLOGY, 'Vehicle:x')).toBeUndefined(); // 옛 형식
+    expect(entityTypeNameOfKey(CORE_ONTOLOGY, '99999:x')).toBeUndefined();   // 온톨로지에 없는 타입 id
+  });
+  it('findRelationByKeys 는 주어·목적어 key 의 타입으로 정의를 찾고, 방향이 틀리거나 끝점을 못 풀면 undefined', () => {
+    const incident = entityKey(incidentId, 'A'), building = entityKey(buildingId, 'B');
+    const def = findRelationByKeys(CORE_ONTOLOGY, incident, 'OCCURRED_AT', building);
+    expect(def).toMatchObject({ subject: 'Incident', relation: 'OCCURRED_AT', object: 'Building' });
+    expect(findRelationByKeys(CORE_ONTOLOGY, building, 'OCCURRED_AT', incident)).toBeUndefined(); // 방향 반대
+    expect(findRelationByKeys(CORE_ONTOLOGY, 'x', 'OCCURRED_AT', building)).toBeUndefined();     // 주어 key 못 읽음
+    expect(findRelationByKeys(CORE_ONTOLOGY, incident, 'OCCURRED_AT', '99999:z')).toBeUndefined(); // 목적어 타입 없음
   });
 });

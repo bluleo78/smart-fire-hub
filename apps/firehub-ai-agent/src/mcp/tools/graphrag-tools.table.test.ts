@@ -15,9 +15,14 @@ vi.mock('../../graphrag/loader.js', () => ({
 vi.mock('../../graphrag/entity-type-nodes.js', () => ({
   reconcileIngestedNodes: vi.fn().mockResolvedValue({ deleted: 0, renamed: 0 }),
 }));
+// 간선 맞추기(WD-1672)는 스텁 — Neo4j 를 건드리지 않고 배선만 본다.
+vi.mock('../../graphrag/relation-reconcile.js', () => ({
+  reconcileIngestedEdges: vi.fn().mockResolvedValue({ edgesDeleted: 0, edgesRenamed: 0 }),
+}));
 
 import { entityKey } from '../../graphrag/resolver.js';
 import { reconcileIngestedNodes } from '../../graphrag/entity-type-nodes.js';
+import { reconcileIngestedEdges } from '../../graphrag/relation-reconcile.js';
 import { loadTableGraph } from '../../graphrag/loader.js';
 import { registerGraphragTools } from './graphrag-tools.js';
 import { projectTableDataset } from '../../graphrag/table-projection.js';
@@ -190,6 +195,7 @@ describe('graphrag_project_table', () => {
       entities: [{ ...ontologyWire.entities[0], type: 'Event' }],
     };
     vi.mocked(reconcileIngestedNodes).mockResolvedValueOnce({ deleted: 1, renamed: 4 });
+    vi.mocked(reconcileIngestedEdges).mockResolvedValueOnce({ edgesDeleted: 2, edgesRenamed: 3 });
     const client = baseClient({
       getOntologyById: vi.fn().mockResolvedValueOnce(ontologyWire).mockResolvedValueOnce(bumpedWire),
     });
@@ -201,14 +207,18 @@ describe('graphrag_project_table', () => {
     expect(id).toBe(5);
     expect(keys).toEqual([entityKey(10, 'A')]);
     expect(current.entities[0].type).toBe('Event');
-    expect(summary.reconciled).toEqual({ deleted: 1, renamed: 4 });
+    // WD-1672: 간선 맞추기도 같은 검증된 온톨로지 id·지금 온톨로지로 불린다.
+    expect(reconcileIngestedEdges).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(reconcileIngestedEdges).mock.calls[0][0]).toBe(5);
+    expect(summary.reconciled).toEqual({ deleted: 1, renamed: 4, edgesDeleted: 2, edgesRenamed: 3 });
   });
 
-  it('버전이 그대로면 맞추지 않고 reconciled 는 {0,0}', async () => {
+  it('버전이 그대로면 맞추지 않고 reconciled 는 모두 0', async () => {
     const client = baseClient();
     const summary = await findTool(client).handler({ datasetId: 900 });
     expect(reconcileIngestedNodes).not.toHaveBeenCalled();
-    expect(summary.reconciled).toEqual({ deleted: 0, renamed: 0 });
+    expect(reconcileIngestedEdges).not.toHaveBeenCalled();
+    expect(summary.reconciled).toEqual({ deleted: 0, renamed: 0, edgesDeleted: 0, edgesRenamed: 0 });
   });
 
   // WD-1657: 맞추기가 실패하면 결과에 failed 가 실리고 투영 이력은 PARTIAL 이다.
@@ -219,7 +229,7 @@ describe('graphrag_project_table', () => {
       getOntologyById: vi.fn().mockResolvedValueOnce(ontologyWire).mockResolvedValueOnce({ ...ontologyWire, schemaVersion: 2 }),
     });
     const summary = await findTool(client).handler({ datasetId: 900 });
-    expect(summary.reconciled).toEqual({ deleted: 0, renamed: 0, failed: true });
+    expect(summary.reconciled).toEqual({ deleted: 0, renamed: 0, edgesDeleted: 0, edgesRenamed: 0, failed: true });
     expect(client.recordGraphIngest).toHaveBeenCalledWith(900, expect.objectContaining({ status: 'PARTIAL' }));
     warn.mockRestore();
   });

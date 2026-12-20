@@ -1018,10 +1018,10 @@ export class FireHubApiClient {
 
   /** 저신뢰 엔티티(+보류 관계)를 검수 대기열에 등록. */
   recordPendingEntity(item: {
-    datasetId: number; entityType: EntityType; name: string;
+    datasetId: number; entityType: EntityType; entityTypeId: number; name: string;
     properties?: Record<string, number | string>; sourceChunkIds: number[];
     confidence: number; reason?: string;
-    relations: { relType: string; direction: 'out' | 'in'; otherKey: string }[];
+    relations: { relType: string; direction: 'out' | 'in'; otherKey: string; relationId?: number }[];
   }): Promise<void> {
     return this._review.recordPendingEntity(item);
   }
@@ -1035,7 +1035,7 @@ export class FireHubApiClient {
   recordPendingRelation(item: {
     datasetId: number; subjectKey: string; relType: string; objectKey: string;
     subjectName: string; objectName: string; sourceChunkIds: number[];
-    confidence: number; reason?: string;
+    confidence: number; reason?: string; relationId?: number;
   }): Promise<void> {
     return this._review.recordPendingRelation(item);
   }

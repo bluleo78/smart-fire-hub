@@ -44,6 +44,10 @@ vi.mock('../../graphrag/neo4j-client.js', () => ({ bootstrapConstraints: vi.fn()
 vi.mock('../../graphrag/entity-type-nodes.js', () => ({
   reconcileIngestedNodes: vi.fn().mockResolvedValue({ deleted: 0, renamed: 0 }),
 }));
+// 간선 맞추기(WD-1672)도 스텁 — Neo4j 를 건드리지 않고 배선(검증된 온톨로지 id·간선 목록)만 본다.
+vi.mock('../../graphrag/relation-reconcile.js', () => ({
+  reconcileIngestedEdges: vi.fn().mockResolvedValue({ edgesDeleted: 0, edgesRenamed: 0 }),
+}));
 vi.mock('../../graphrag/extractor.js', () => ({ extractGraph: vi.fn() }));
 vi.mock('../../graphrag/llm-completer.js', () => ({ createCompleter: vi.fn(() => vi.fn()) }));
 vi.mock('../../graphrag/loader.js', () => ({ loadGraph: vi.fn() }));
@@ -52,6 +56,7 @@ import { retrieve } from '../../graphrag/retriever.js';
 import { registerGraphragTools } from './graphrag-tools.js';
 import { ingestDataset } from '../../graphrag/ingest.js';
 import { reconcileIngestedNodes } from '../../graphrag/entity-type-nodes.js';
+import { reconcileIngestedEdges } from '../../graphrag/relation-reconcile.js';
 import { loadGraph } from '../../graphrag/loader.js';
 import { resolveDatasetOntology, resolveReadableOntologyById } from '../../graphrag/ontology-source.js';
 import { createCompleter } from '../../graphrag/llm-completer.js';
@@ -241,7 +246,7 @@ describe('graphrag_ingest 도구 — 적재 이력 best-effort 기록', () => {
 
   it('추출 실패가 0건이면 status=SUCCESS 로 recordGraphIngest 를 호출한다', async () => {
     vi.mocked(resolveDatasetOntology).mockResolvedValue({ ontology, ontologyId: TEST_ONTOLOGY_ID });
-    vi.mocked(ingestDataset).mockResolvedValue({ datasetId: 1, chunks: 10, entities: 20, relations: 15, reconciled: { deleted: 0, renamed: 0 } });
+    vi.mocked(ingestDataset).mockResolvedValue({ datasetId: 1, chunks: 10, entities: 20, relations: 15, reconciled: { deleted: 0, renamed: 0, edgesDeleted: 0, edgesRenamed: 0 } });
     const recordGraphIngest = vi.fn().mockResolvedValue(undefined);
     const apiClient = { recordGraphIngest } as unknown as FireHubApiClient;
     withSelfPurpose(apiClient);
@@ -268,7 +273,7 @@ describe('graphrag_ingest 도구 — 적재 이력 best-effort 기록', () => {
   it('추출 실패가 있으면 status=PARTIAL 로 recordGraphIngest 를 호출한다', async () => {
     vi.mocked(resolveDatasetOntology).mockResolvedValue({ ontology, ontologyId: TEST_ONTOLOGY_ID });
     vi.mocked(ingestDataset).mockResolvedValue({
-      datasetId: 1, chunks: 10, entities: 20, relations: 15, extractionFailures: 2, reconciled: { deleted: 0, renamed: 0 },
+      datasetId: 1, chunks: 10, entities: 20, relations: 15, extractionFailures: 2, reconciled: { deleted: 0, renamed: 0, edgesDeleted: 0, edgesRenamed: 0 },
     });
     const recordGraphIngest = vi.fn().mockResolvedValue(undefined);
     const apiClient = { recordGraphIngest } as unknown as FireHubApiClient;
@@ -288,7 +293,7 @@ describe('graphrag_ingest 도구 — 적재 이력 best-effort 기록', () => {
   it('마무리 맞추기가 실패하면(reconciled.failed) 추출 실패가 없어도 status=PARTIAL 로 기록한다', async () => {
     vi.mocked(resolveDatasetOntology).mockResolvedValue({ ontology, ontologyId: TEST_ONTOLOGY_ID });
     vi.mocked(ingestDataset).mockResolvedValue({
-      datasetId: 1, chunks: 10, entities: 20, relations: 15, reconciled: { deleted: 0, renamed: 0, failed: true },
+      datasetId: 1, chunks: 10, entities: 20, relations: 15, reconciled: { deleted: 0, renamed: 0, edgesDeleted: 0, edgesRenamed: 0, failed: true },
     });
     const recordGraphIngest = vi.fn().mockResolvedValue(undefined);
     const apiClient = { recordGraphIngest } as unknown as FireHubApiClient;
@@ -303,7 +308,7 @@ describe('graphrag_ingest 도구 — 적재 이력 best-effort 기록', () => {
 
   it('recordGraphIngest 가 실패해도 도구는 jsonResult(summary) 를 정상 반환한다(best-effort)', async () => {
     vi.mocked(resolveDatasetOntology).mockResolvedValue({ ontology, ontologyId: TEST_ONTOLOGY_ID });
-    vi.mocked(ingestDataset).mockResolvedValue({ datasetId: 1, chunks: 5, entities: 3, relations: 2, reconciled: { deleted: 0, renamed: 0 } });
+    vi.mocked(ingestDataset).mockResolvedValue({ datasetId: 1, chunks: 5, entities: 3, relations: 2, reconciled: { deleted: 0, renamed: 0, edgesDeleted: 0, edgesRenamed: 0 } });
     const recordGraphIngest = vi.fn().mockRejectedValue(new Error('api down'));
     const apiClient = { recordGraphIngest } as unknown as FireHubApiClient;
     withSelfPurpose(apiClient);
@@ -332,10 +337,12 @@ describe('graphrag_ingest 도구 — 적재 마무리 맞추기 배선(WD-1657)'
     // ingestDataset 은 목이다 — 넘겨받은 reconcile deps 를 실제로 불러 배선을 드러낸다.
     vi.mocked(ingestDataset).mockImplementation(async (deps, datasetId) => {
       const fresh = await deps.reconcile!.refetchOntology();
-      const reconciled = await deps.reconcile!.reconcile(['1:가'], fresh);
-      return { datasetId, chunks: 1, entities: 1, relations: 0, reconciled };
+      const nodes = await deps.reconcile!.reconcile(['1:가'], fresh);
+      const edges = await deps.reconcile!.reconcileEdges!([{ subjectKey: '1:가', type: '담당', objectKey: '2:나', relationId: 7 }], fresh);
+      return { datasetId, chunks: 1, entities: 1, relations: 0, reconciled: { ...nodes, ...edges } };
     });
     vi.mocked(reconcileIngestedNodes).mockResolvedValueOnce({ deleted: 2, renamed: 1 });
+    vi.mocked(reconcileIngestedEdges).mockResolvedValueOnce({ edgesDeleted: 3, edgesRenamed: 4 });
     const recordGraphIngest = vi.fn().mockResolvedValue(undefined);
     const getOntologyById = vi.fn().mockResolvedValue({ domain: 'd', schemaVersion: 4, entities: [], relations: [] });
     const apiClient = { recordGraphIngest, getOntologyById } as unknown as FireHubApiClient;
@@ -347,7 +354,10 @@ describe('graphrag_ingest 도구 — 적재 마무리 맞추기 배선(WD-1657)'
 
     expect(getOntologyById).toHaveBeenCalledWith(42, { bypassCache: true });
     expect(reconcileIngestedNodes).toHaveBeenCalledWith(42, ['1:가'], expect.objectContaining({ schemaVersion: 4 }));
-    expect(JSON.parse(out.content[0].text).reconciled).toEqual({ deleted: 2, renamed: 1 });
+    expect(reconcileIngestedEdges).toHaveBeenCalledWith(
+      42, [{ subjectKey: '1:가', type: '담당', objectKey: '2:나', relationId: 7 }], expect.objectContaining({ schemaVersion: 4 }),
+    );
+    expect(JSON.parse(out.content[0].text).reconciled).toEqual({ deleted: 2, renamed: 1, edgesDeleted: 3, edgesRenamed: 4 });
   });
 });
 
@@ -447,7 +457,7 @@ describe('graphrag_ingest 도구 — share 목적 클라이언트로 읽기(S3, 
     vi.mocked(ingestDataset).mockImplementation(async (deps, datasetId) => {
       await deps.listChunks(datasetId);
       await deps.embed(['a']);
-      return { datasetId, chunks: 1, entities: 0, relations: 0, reconciled: { deleted: 0, renamed: 0 } };
+      return { datasetId, chunks: 1, entities: 0, relations: 0, reconciled: { deleted: 0, renamed: 0, edgesDeleted: 0, edgesRenamed: 0 } };
     });
     const share = {
       listDocumentChunks: vi.fn().mockResolvedValue([]),

@@ -65,7 +65,10 @@ export interface EntityTypeDef {
   id: number;
 }
 // 관계 정의 — 허용 (주어타입, 관계, 목적어타입) + 의미 설명.
-export interface RelationDef { subject: EntityType; relation: RelationType; object: EntityType; description: string; }
+// id(WD-1672): api(ontology_relation.id) 서로게이트 PK — 관계명이 리네임돼도 유지되는 안정 식별자.
+// 간선 [:REL] 의 relationId 속성으로 적재되어 리네임 후에도 간선을 정의에 맞춰 찾는 데 쓴다.
+// 구버전 api 응답·테스트 픽스처에는 없을 수 있어 선택 필드다(없으면 relationId 를 SET 하지 않는다).
+export interface RelationDef { subject: EntityType; relation: RelationType; object: EntityType; description: string; id?: number; }
 // 온톨로지 = 도메인 설명 + 엔티티 정의 + 관계 정의. 추출 엔진은 이 구조만 알면 도메인 무관하게 동작한다.
 // schemaVersion: api(DB) 소유 온톨로지 스키마 버전 — 적재 이력에 "당시 스키마"로 기록해 추후 스키마 변경 추적에 쓴다.
 export interface Ontology { domain: string; schemaVersion: number; entities: readonly EntityTypeDef[]; relations: readonly RelationDef[]; }
@@ -78,6 +81,7 @@ const UNIQUE_NAMING =
 const VERBATIM_NAMING = '본문에 등장한 표기를 그대로 사용한다.';
 
 // 코어 온톨로지 인스턴스 — 화재조사 도메인. 도메인 특화는 이 객체에만 존재한다.
+// 관계 id 도 같은 번들 폴백 전용 고정값(1~6, 선언 순서)이다.
 // id: 번들 폴백 전용 고정값(1~6) — api DB의 실제 entity_type_id와는 무관하다. 섞이지 않는 이유는
 // "폴백이라서"가 아니라 파이프라인 순서다: loadOntology()가 실패해 이 폴백으로 넘어갈 정도로 api가
 // 응답하지 않으면, 같은 api를 호출하는 ingestDataset의 deps.listChunks()도 반드시 실패해 entityKey가
@@ -100,12 +104,12 @@ export const CORE_ONTOLOGY: Ontology = {
     { id: 6, type: 'Regulation', description: '관련 법규/기준', naming: VERBATIM_NAMING, resolution: 'embedding' },
   ],
   relations: [
-    { subject: 'Incident', relation: 'OCCURRED_AT', object: 'Building', description: '사건이 발생한 장소' },
-    { subject: 'Incident', relation: 'CAUSED_BY', object: 'Cause', description: '사건의 발화·발생 원인' },
-    { subject: 'Incident', relation: 'RESULTED_IN', object: 'Damage', description: '사건이 초래한 피해' },
-    { subject: 'Building', relation: 'HAS_EQUIPMENT', object: 'Equipment', description: '건물이 보유한 설비' },
-    { subject: 'Incident', relation: 'VIOLATED', object: 'Regulation', description: '사건에서 위반된 규정' },
-    { subject: 'Equipment', relation: 'GOVERNED_BY', object: 'Regulation', description: '설비를 규율하는 규정' },
+    { id: 1, subject: 'Incident', relation: 'OCCURRED_AT', object: 'Building', description: '사건이 발생한 장소' },
+    { id: 2, subject: 'Incident', relation: 'CAUSED_BY', object: 'Cause', description: '사건의 발화·발생 원인' },
+    { id: 3, subject: 'Incident', relation: 'RESULTED_IN', object: 'Damage', description: '사건이 초래한 피해' },
+    { id: 4, subject: 'Building', relation: 'HAS_EQUIPMENT', object: 'Equipment', description: '건물이 보유한 설비' },
+    { id: 5, subject: 'Incident', relation: 'VIOLATED', object: 'Regulation', description: '사건에서 위반된 규정' },
+    { id: 6, subject: 'Equipment', relation: 'GOVERNED_BY', object: 'Regulation', description: '설비를 규율하는 규정' },
   ],
 };
 
@@ -136,10 +140,27 @@ export function isAllowedTriple(
   return ontology.relations.some((r) => r.subject === subjectType && r.relation === rel && r.object === objectType);
 }
 
+// 트리플(주어·관계·목적어)로 관계 정의를 찾는다 — 간선 적재 시 relationId 를 붙이는 데 쓴다. 없으면 undefined.
+export function findRelation(
+  ontology: Ontology, subject: EntityType, relation: RelationType, object: EntityType,
+): RelationDef | undefined {
+  return ontology.relations.find((r) => r.subject === subject && r.relation === relation && r.object === object);
+}
+// 트리플에 해당하는 관계 id. 정의가 없거나 id 가 없는(구버전 응답) 관계면 undefined.
+export function relationIdOf(
+  ontology: Ontology, subject: EntityType, relation: RelationType, object: EntityType,
+): number | undefined {
+  return findRelation(ontology, subject, relation, object)?.id;
+}
+// id 로 관계 정의를 찾는다 — 관계명이 리네임돼도 간선의 relationId 로 "지금의" 정의를 얻는다. 없으면 undefined.
+export function findRelationById(ontology: Ontology, id: number): RelationDef | undefined {
+  return ontology.relations.find((r) => r.id === id);
+}
+
 // ── 시각화용 직렬화 (읽기 전용) ──
 // CORE_ONTOLOGY를 프론트 계약 형태로 평문 직렬화한다. 도메인 로직/추출에는 영향 없음.
 export interface SerializedEntityType { type: string; description: string; naming: string; resolution: 'embedding' | 'exact'; properties?: PropertyDef[]; id?: number; }
-export interface SerializedTriple { subject: string; relation: string; object: string; description: string; }
+export interface SerializedTriple { subject: string; relation: string; object: string; description: string; id?: number; }
 export interface SerializedOntology { domain: string; schemaVersion: number; entities: SerializedEntityType[]; relations: SerializedTriple[]; }
 
 export function serializeOntology(ontology: Ontology = CORE_ONTOLOGY): SerializedOntology {
@@ -150,7 +171,7 @@ export function serializeOntology(ontology: Ontology = CORE_ONTOLOGY): Serialize
       type: e.type, description: e.description, naming: e.naming, resolution: e.resolution, id: e.id,
       properties: e.properties ? [...e.properties] : undefined,
     })),
-    relations: ontology.relations.map((r) => ({ subject: r.subject, relation: r.relation, object: r.object, description: r.description })),
+    relations: ontology.relations.map((r) => ({ subject: r.subject, relation: r.relation, object: r.object, description: r.description, id: r.id })),
   };
 }
 
@@ -182,7 +203,8 @@ export function deserializeOntology(s: SerializedOntology): Ontology {
     }),
     relations: s.relations
       .filter((r) => knownTypes.has(r.subject) && knownTypes.has(r.object))
-      .map((r) => ({ subject: r.subject, relation: r.relation, object: r.object, description: r.description })),
+      // id(WD-1672): api 가 보내는 관계 id 를 보존한다 — 없으면(구버전 응답) undefined 그대로 통과.
+      .map((r) => ({ subject: r.subject, relation: r.relation, object: r.object, description: r.description, id: r.id ?? undefined })),
   };
 }
 

@@ -49,4 +49,25 @@ describe('loadTableGraph (integration)', () => {
       expect(ids.sort()).toEqual([501, 502]);
     } finally { await s.close(); }
   });
+
+  // WD-1672: 간선 relationId 는 INTEGER 로 저장되고, relationId 없는 재적재가 기존 값을 지우지 않는다.
+  it('간선에 relationId 를 INTEGER 로 쓰고, 없이 다시 적재해도 기존 값을 유지한다', async () => {
+    const withId: ResolvedGraph = { ...graph, relations: [{ ...graph.relations[0], relationId: 41 }] };
+    await loadTableGraph(withId, 601, 1, 9 as VerifiedOntologyId);
+    const read = async () => {
+      const s = getSession();
+      try {
+        const r = await s.run("MATCH (a:Entity {key:'10:zztest_a'})-[x:REL]->() RETURN x.relationId AS id, valueType(x.relationId) AS t");
+        return { id: r.records[0].get('id'), t: r.records[0].get('t') as string };
+      } finally { await s.close(); }
+    };
+    const first = await read();
+    expect(isInt(first.id)).toBe(true);
+    expect(first.id.toNumber()).toBe(41);
+    expect(first.t).toMatch(/^INTEGER/); // valueType 은 'INTEGER NOT NULL' 로 돌려준다(FLOAT 이면 불일치)
+
+    await loadTableGraph(graph, 602, 1, 9 as VerifiedOntologyId); // relationId 없이 재적재
+    const second = await read();
+    expect(second.id.toNumber()).toBe(41);
+  });
 });

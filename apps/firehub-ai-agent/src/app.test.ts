@@ -283,6 +283,7 @@ describe('createApp — 모든 POST 라우트의 인증·본문 파서 순서 (W
     '/agent/graph/add-relation',
     '/agent/graph/delete-type-nodes',
     '/agent/graph/merge-entities',
+    '/agent/graph/reconcile-relation',
     '/agent/graph/rename-type-nodes',
     '/agent/graph/set-property',
     '/agent/html-to-pdf',

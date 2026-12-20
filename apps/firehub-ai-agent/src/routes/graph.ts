@@ -14,6 +14,7 @@ import {
 import { mergeEntities } from '../graphrag/synonym-merge.js';
 import { setEntityProperty } from '../graphrag/property-mutation.js';
 import { deleteEntityTypeNodes, renameEntityTypeNodes } from '../graphrag/entity-type-nodes.js';
+import { reconcileRelation } from '../graphrag/relation-reconcile.js';
 import { addEntity, AddEntityInput } from '../graphrag/entity-add.js';
 import { addRelation } from '../graphrag/relation-add.js';
 import { EntityType, RelationType } from '../graphrag/ontology.js';
@@ -227,6 +228,35 @@ router.post('/graph/rename-type-nodes', ...authedJsonBody({ afterAuth: [requireD
   }
 });
 
+// 관계 삭제·이름 바꾸기 때 그 관계의 간선을 지금 온톨로지에 맞춘다(WD-1672) — firehub-api 가 호출.
+// oldName·타입 id 는 relationId 없는 옛 간선을 트리플로 찾는 폴백용이다(관계는 이미 api 에서 지워졌거나 이름이 바뀌어 있다).
+const reconcileRelationBodySchema = z.object({
+  ontologyId: z.number().int().positive(),
+  relationId: z.number().int().positive(),
+  oldName: z.string().min(1),
+  subjectTypeId: z.number().int().positive(),
+  objectTypeId: z.number().int().positive(),
+});
+
+// 쓰기 경로라 resolveOntologyById(테넌트 경계만, 그래프 읽기 판정 없음)로 해소한다. 삭제/이름 바꾸기 판정은 "지금" 온톨로지로
+// 해야 하는데, 해소가 돌려준 온톨로지가 곧 지금 것이다 — delegationClient 가 요청마다 새 FireHubApiClient 를 만들고 온톨로지
+// 캐시는 인스턴스별이라, 이 요청의 첫 getOntologyById 는 항상 api 에서 새로 읽는다(캐시가 요청 사이에 공유되지 않는다).
+router.post('/graph/reconcile-relation', ...authedJsonBody({ afterAuth: [requireDelegation] }), async (req, res) => {
+  const parsed = reconcileRelationBodySchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'invalid request body', details: parsed.error.issues });
+    return;
+  }
+  try {
+    const { ontology: current, ontologyId } = await resolveOntologyById(delegationClient(res), parsed.data.ontologyId);
+    const { relationId, oldName, subjectTypeId, objectTypeId } = parsed.data;
+    // failed(묶음 도중 실패)도 그대로 돌려준다 — 호출자(api)가 알 수 있게.
+    res.json(await reconcileRelation(ontologyId, { relationId, oldName, subjectTypeId, objectTypeId }, current));
+  } catch (e) {
+    respondMutationError(res, 'reconcile-relation', 'reconcile relation failed', e);
+  }
+});
+
 const addEntityBodySchema = z.object({
   entityType: z.string().min(1),
   name: z.string().min(1),
@@ -251,15 +281,18 @@ router.post('/graph/add-entity', ...authedJsonBody({ afterAuth: [requireDelegati
   }
   try {
     const apiClient = delegationClient(res);
+    // 승인 때 함께 붙는 관계는 "지금" 온톨로지와 대조해야 하는데, 해소가 돌려준 온톨로지가 곧 지금 것이다 —
+    // delegationClient 가 요청마다 새 클라이언트를 만들고 온톨로지 캐시는 인스턴스별이라 이 요청의 첫 조회는 항상 api 에서 새로 읽는다.
     const { ontology, ontologyId } = await resolveDatasetOntology(apiClient, parsed.data.datasetId);
-    await addEntity(ontology, ontologyId, {
+    const { skippedRelations } = await addEntity(ontology, ontologyId, {
       entityType: parsed.data.entityType as EntityType,
       name: parsed.data.name,
       properties: parsed.data.properties,
       sourceChunkIds: parsed.data.sourceChunkIds,
       relations: parsed.data.relations.map((r) => ({ ...r, relType: r.relType as RelationType })) as AddEntityInput['relations'],
     });
-    res.status(204).send();
+    // 200 + 건너뛴 관계 수 — 정의가 지워진 관계는 건너뛰고 엔티티만 적재했음을 호출자(api)가 알 수 있게 한다.
+    res.status(200).json({ skippedRelations });
   } catch (e) {
     // 노드 MERGE는 MATCH 없이 항상 생성되므로 대상 부재(GraphTargetMissingError)는 여기서 나지 않는다(#310).
     // 다만 온톨로지 미연결(WD-807)·타입 없음(WD-429) 같은 거절은 다른 변경 라우트와 같이 409 + 사유로 돌려야

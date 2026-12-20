@@ -9,7 +9,8 @@ import { pickCanonicalName } from './semantic-resolver.js';
 import { GraphTargetMissingError, affectedCount, assertEntityTypeDefined } from './graph-mutation-guard.js';
 
 interface EntityRow { key: string; sourceChunkIds: number[]; }
-interface RelRow { type: string; otherKey: string; sourceChunkIds: number[]; }
+// relationId: 원래 간선의 관계 id(neo4j INTEGER, 옛 간선이면 null) — 재배선한 새 간선에 복사한다.
+interface RelRow { type: string; otherKey: string; sourceChunkIds: number[]; relationId: Integer | null; }
 
 // 중복 없는 배열 합집합.
 function unionDedupe(a: number[], b: number[]): number[] {
@@ -105,6 +106,15 @@ const ACCUMULATE_CHUNKS =
   'SET x.sourceChunkIds = coalesce(x.sourceChunkIds, []) + '
   + '[c IN $sourceChunkIds WHERE NOT c IN coalesce(x.sourceChunkIds, [])]';
 
+// 원래 간선의 relationId 를 새 간선에 복사한다. 새(keeper 쪽) 간선이 이미 relationId 를 가졌으면 그 값을 지키고
+// (coalesce 의 첫 인자), 없을 때만 원래 값을 채운다 — 재배선이 이미 맞춰진 간선의 id 를 덮어쓰지 않게.
+const COPY_RELATION_ID = 'SET x.relationId = coalesce(x.relationId, $relationId)';
+
+// 새 간선에 ontologyId 를 스탬프한다(loader·entity-add 와 같은 last-write-wins 관용구). 빠뜨리면 간선 맞추기
+// (relation-reconcile)가 전부 `x.ontologyId = $ontologyId` 로 걸러 이 간선에 닿지 못해, 관계를 지워도 재배선된 간선이
+// 영영 남는다 — 그래프 읽기는 끝점 노드의 ontologyId 로 걸러 계속 보여 주므로 사용자 눈에는 안 지워진 채 남는다.
+const STAMP_ONTOLOGY_ID = 'SET x.ontologyId = $ontologyId';
+
 // loser의 관계(direction 방향)를 조회해 keeper로 재배선한다. 자기참조(상대가 keeper 자신)는 제외한다.
 //
 // 방향별로 다른 것은 화살표뿐이라 패턴 조각만 갈라 쓴다 — 예전에는 질의 네 벌이 통째로 복제돼 있어,
@@ -122,12 +132,15 @@ async function reconnectRelations(
     : '(o:Entity)-[r:REL]->(l:Entity {key: $loserKey})';
   const res = await session.run(
     `MATCH ${loserPattern} WHERE o.key <> $keeperKey AND o.ontologyId = $ontologyId `
-      + 'RETURN r.type AS type, o.key AS otherKey, coalesce(r.sourceChunkIds, []) AS sourceChunkIds',
+      + 'RETURN r.type AS type, o.key AS otherKey, coalesce(r.sourceChunkIds, []) AS sourceChunkIds, r.relationId AS relationId',
     { loserKey, keeperKey, ontologyId },
   );
   // Cypher의 WHERE o.key <> $keeperKey로 자기참조는 이미 걸러지지만, 방어적으로 한 번 더 제외한다.
   const rels: RelRow[] = res.records
-    .map((r) => ({ type: r.get('type'), otherKey: r.get('otherKey'), sourceChunkIds: r.get('sourceChunkIds') }))
+    .map((r) => ({
+      type: r.get('type'), otherKey: r.get('otherKey'), sourceChunkIds: r.get('sourceChunkIds'),
+      relationId: r.get('relationId') ?? null,
+    }))
     .filter((r: RelRow) => r.otherKey !== keeperKey);
 
   const keeperPattern = direction === 'out'
@@ -136,8 +149,8 @@ async function reconnectRelations(
   for (const r of rels) {
     await session.run(
       'MATCH (k:Entity {key: $keeperKey}), (o:Entity {key: $otherKey}) '
-        + `WHERE o.ontologyId = $ontologyId MERGE ${keeperPattern} ${ACCUMULATE_CHUNKS}`,
-      { keeperKey, otherKey: r.otherKey, type: r.type, sourceChunkIds: r.sourceChunkIds, ontologyId },
+        + `WHERE o.ontologyId = $ontologyId MERGE ${keeperPattern} ${COPY_RELATION_ID} ${STAMP_ONTOLOGY_ID} ${ACCUMULATE_CHUNKS}`,
+      { keeperKey, otherKey: r.otherKey, type: r.type, sourceChunkIds: r.sourceChunkIds, relationId: r.relationId, ontologyId },
     );
   }
 }

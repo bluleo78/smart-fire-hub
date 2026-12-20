@@ -7,7 +7,7 @@ import { affectedCount } from './graph-mutation-guard.js';
 // key 형식(`<typeId>:<name>`)의 정본은 resolver.ts 다 — 접두어를 여기서 다시 만들지 않는다.
 import { entityKeyPrefix, entityKeyTypeId } from './resolver.js';
 import type { Ontology } from './ontology.js';
-import type { ReconcileCounts } from './ingest-reconcile.js';
+import type { NodeReconcileCounts } from './ingest-reconcile.js';
 
 /**
  * 타입 노드 삭제·이름 바꾸기의 Neo4j 트랜잭션 timeout(ms, WD-1646 리뷰 후속).
@@ -86,7 +86,7 @@ export const RECONCILE_BATCH = 2000;
  */
 export async function reconcileIngestedNodes(
   ontologyId: VerifiedOntologyId, keys: readonly string[], current: Ontology,
-): Promise<ReconcileCounts> {
+): Promise<NodeReconcileCounts> {
   // 지금 타입 id → 지금 이름. key 의 타입 id 가 여기 없으면 지워진 타입이다.
   const nameById = new Map<number, string>();
   for (const e of current.entities) nameById.set(e.id, e.type);

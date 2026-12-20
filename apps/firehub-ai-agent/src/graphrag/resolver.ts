@@ -1,8 +1,12 @@
 // 추출된 엔티티를 정규화 키로 병합하고, 관계를 키 기반으로 재작성한다(엔티티 해소).
-import { ExtractionResult, EntityType, RelationType, Ontology, entityTypeId } from './ontology.js';
+import { ExtractionResult, EntityType, RelationType, RelationDef, Ontology, entityTypeId, findRelation, relationIdOf } from './ontology.js';
 
 export interface ResolvedEntity { key: string; type: EntityType; name: string; properties?: Record<string, number | string>; sourceChunkIds?: number[]; confidence?: number; reason?: string; }
-export interface ResolvedRelation { subjectKey: string; type: RelationType; objectKey: string; confidence?: number; reason?: string; }
+export interface ResolvedRelation { subjectKey: string; type: RelationType; objectKey: string; confidence?: number; reason?: string;
+  // 온톨로지 관계 정의 id(WD-1672) — 간선 [:REL] 에 relationId 로 적혀, 관계명이 바뀌어도 id 로 간선을 찾게 한다.
+  // 정의에 id 가 없으면(구버전 응답) 키 자체가 없다.
+  relationId?: number;
+}
 export interface ResolvedGraph { entities: ResolvedEntity[]; relations: ResolvedRelation[]; }
 
 // 앞뒤 공백 제거 + 연속 공백 1칸 + 소문자화. 표기 변형을 흡수하는 최소 정규화.
@@ -28,6 +32,27 @@ export function entityKeyPrefix(typeId: number): string {
 export function entityKeyTypeId(key: string): number | undefined {
   const m = /^(\d+):/.exec(key);
   return m ? Number(m[1]) : undefined;
+}
+
+/**
+ * key 의 타입 id 로 지금 온톨로지의 엔티티 타입 이름을 찾는다. key 형식을 못 읽거나 그 id 의 타입이 없으면 undefined.
+ * key 형식 정본(entityKeyTypeId)과 같은 파일에 둔다 — ontology.ts 에 두면 resolver.ts 와 순환 import 가 된다.
+ */
+export function entityTypeNameOfKey(ontology: Ontology, key: string): EntityType | undefined {
+  const id = entityKeyTypeId(key);
+  return id === undefined ? undefined : ontology.entities.find((e) => e.id === id)?.type;
+}
+
+/**
+ * 주어·목적어 key 와 관계 이름으로 지금 온톨로지의 관계 정의를 찾는다. 어느 끝점 타입이든 못 찾으면 undefined.
+ * 승인·보류 경로가 id 와 허용 여부를 한 번에 얻으려는 것이다.
+ */
+export function findRelationByKeys(
+  ontology: Ontology, subjectKey: string, relation: RelationType, objectKey: string,
+): RelationDef | undefined {
+  const subject = entityTypeNameOfKey(ontology, subjectKey);
+  const object = entityTypeNameOfKey(ontology, objectKey);
+  return subject !== undefined && object !== undefined ? findRelation(ontology, subject, relation, object) : undefined;
 }
 
 export function entityKey(typeId: number, name: string): string {
@@ -64,8 +89,12 @@ export function resolveExtraction(extraction: ExtractionResult, ontology: Ontolo
     const dedup = `${sk}|${r.type}|${ok}`;
     const existing = relByDedup.get(dedup);
     if (!existing) {
+      // 트리플(주어 타입·관계·목적어 타입)로 온톨로지 관계 id 를 찾는다. dedup 키가 같으면 타입 쌍도 같아 id 도 같다.
+      const subjectType = byKey.get(sk)!.type, objectType = byKey.get(ok)!.type;
+      const relationId = relationIdOf(ontology, subjectType, r.type, objectType);
       relByDedup.set(dedup, {
         subjectKey: sk, type: r.type, objectKey: ok,
+        ...(relationId !== undefined ? { relationId } : {}),
         ...(r.confidence !== undefined ? { confidence: r.confidence } : {}),
         ...(r.reason ? { reason: r.reason } : {}),
       });

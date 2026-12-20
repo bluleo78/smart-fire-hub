@@ -7,7 +7,7 @@ import neo4j from 'neo4j-driver';
 import { getSession } from './neo4j-client.js';
 import { RESERVED_NODE_KEYS } from './loader.js';
 import { EntityType, Ontology, RelationType, entityTypeId } from './ontology.js';
-import { entityKey } from './resolver.js';
+import { entityKey, entityKeyTypeId, entityTypeNameOfKey, findRelationByKeys } from './resolver.js';
 import { assertEntityTypeDefined } from './graph-mutation-guard.js';
 
 function sanitizeProperties(properties?: Record<string, number | string>): Record<string, number | string> {
@@ -23,7 +23,17 @@ export interface AddEntityInput {
   relations: { relType: RelationType; direction: 'out' | 'in'; otherKey: string }[];
 }
 
-export async function addEntity(ontology: Ontology, ontologyId: VerifiedOntologyId, input: AddEntityInput): Promise<void> {
+/** 승인 결과 — 지금 온톨로지에 정의가 없어 건너뛴 딸린 관계 수(엔티티 노드는 항상 적재된다). */
+export interface AddEntityResult { skippedRelations: number; }
+
+/**
+ * 승인된 저신뢰 엔티티와 딸린 관계를 적재한다. 보류 시점과 승인 시점 사이에 온톨로지가 바뀔 수 있어
+ * (관계 정의 삭제·타입 삭제), 딸린 관계는 **지금** 온톨로지의 (주어, 관계, 목적어) 정의로 대조한다 —
+ * 정의가 없는 관계는 그 관계만 건너뛰고(엔티티는 적재) 건수를 돌려준다. 정의가 있으면 간선에 relationId 를 쓴다.
+ */
+export async function addEntity(
+  ontology: Ontology, ontologyId: VerifiedOntologyId, input: AddEntityInput,
+): Promise<AddEntityResult> {
   // WD-429: 타입이 온톨로지에 없으면 entityTypeId() 의 일반 Error(→ 502 「잠시 후 다시 시도」)가 아니라 사유가 담긴 409 로 거절한다.
   assertEntityTypeDefined(ontology, input.entityType);
   const key = entityKey(entityTypeId(ontology, input.entityType), input.name);
@@ -33,6 +43,7 @@ export async function addEntity(ontology: Ontology, ontologyId: VerifiedOntology
   const schemaVersion = neo4j.int(ontology.schemaVersion);
   // ontologyId도 schemaVersion과 동일하게 last-write-wins로 스탬프한다(loader.ts와 동일 관용구, #678).
   const ontologyIdInt = ontologyIdParam(ontologyId);
+  let skippedRelations = 0;
   const session = getSession();
   try {
     // 노드 MERGE(loader.ts 관용구) — 예약키 제거 속성 병합 + sourceChunkIds 누적(dedup).
@@ -48,22 +59,38 @@ export async function addEntity(ontology: Ontology, ontologyId: VerifiedOntology
     // 없으면 남의 온톨로지 노드로 엣지를 그어 두 그래프를 이어붙일 수 있다(근거는 verified-ontology-id.ts).
     // 내 노드(a=$key)는 바로 위에서 이 온톨로지로 MERGE 했으므로 술어가 불필요하다.
     for (const r of input.relations) {
-      const query = r.direction === 'out'
-        ? `MATCH (a:Entity {key: $key}), (b:Entity {key: $otherKey})
+      // 지금 온톨로지 정의와 대조한다: 상대 타입을 key 접두에서 얻어 방향대로 (주어, 목적어)를 세우고 정의를 찾는다.
+      // 건너뛴 관계는 건수만 돌려주면 어느 것이 왜 빠졌는지 알 수 없어, 사유와 함께 한 건씩 경고로 남긴다.
+      const skipReason = (reason: string) => {
+        skippedRelations++;
+        console.warn(
+          `[graph] 승인 엔티티의 관계를 건너뜀 — 엔티티=${key}, 관계=${r.relType}, 방향=${r.direction}, 상대=${r.otherKey}, 사유=${reason}`,
+        );
+      };
+      const otherTypeId = entityKeyTypeId(r.otherKey);
+      if (otherTypeId === undefined) { skipReason('상대 key 형식을 읽을 수 없음'); continue; }
+      if (entityTypeNameOfKey(ontology, r.otherKey) === undefined) { skipReason('상대 타입이 온톨로지에 없음'); continue; }
+      // 'out' 이면 이 엔티티가 주어, 'in' 이면 목적어 — (주어 key, 목적어 key) 순서로 정의를 찾는다.
+      const def = r.direction === 'out'
+        ? findRelationByKeys(ontology, key, r.relType, r.otherKey)
+        : findRelationByKeys(ontology, r.otherKey, r.relType, key);
+      if (!def) { skipReason('관계 정의 없음'); continue; }
+      // 두 방향은 MERGE 패턴(화살표 방향)만 다르고 뒤의 SET 은 같다 — 본문을 하나로 둔다.
+      const pattern = r.direction === 'out' ? '(a)-[x:REL {type: $relType}]->(b)' : '(b)-[x:REL {type: $relType}]->(a)';
+      const query = `MATCH (a:Entity {key: $key}), (b:Entity {key: $otherKey})
            WHERE b.ontologyId = $ontologyId
-           MERGE (a)-[x:REL {type: $relType}]->(b)
+           MERGE ${pattern}
            SET x.schemaVersion = $schemaVersion, x.ontologyId = $ontologyId
-           SET x.sourceChunkIds = coalesce(x.sourceChunkIds, []) + [c IN $sourceChunkIds WHERE NOT c IN coalesce(x.sourceChunkIds, [])]`
-        : `MATCH (b:Entity {key: $otherKey}), (a:Entity {key: $key})
-           WHERE b.ontologyId = $ontologyId
-           MERGE (b)-[x:REL {type: $relType}]->(a)
-           SET x.schemaVersion = $schemaVersion, x.ontologyId = $ontologyId
+           SET x.relationId = coalesce($relationId, x.relationId)
            SET x.sourceChunkIds = coalesce(x.sourceChunkIds, []) + [c IN $sourceChunkIds WHERE NOT c IN coalesce(x.sourceChunkIds, [])]`;
       await session.run(query, {
         key, otherKey: r.otherKey, relType: r.relType, schemaVersion, ontologyId: ontologyIdInt,
         sourceChunkIds: input.sourceChunkIds,
+        // INTEGER 로 바인딩(plain number 는 FLOAT 로 저장된다, #308). id 없는 구버전 응답이면 null → coalesce 가 기존 값을 지킨다.
+        relationId: def.id === undefined ? null : neo4j.int(def.id),
       });
     }
+    return { skippedRelations };
   } finally {
     await session.close();
   }
