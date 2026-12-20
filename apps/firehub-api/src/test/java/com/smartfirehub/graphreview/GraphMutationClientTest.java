@@ -1,6 +1,7 @@
 package com.smartfirehub.graphreview;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.*;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -171,6 +172,40 @@ class GraphMutationClientTest {
     wireMock.verify(
         postRequestedFor(urlEqualTo("/agent/graph/add-entity"))
             .withRequestBody(matchingJsonPath("$[?(@.datasetId == 42)]")));
+  }
+
+  @Test
+  @DisplayName("addEntity는 200 응답의 mergedIntoName 을 돌려준다(WD-1668)")
+  void addEntity_returnsMergedIntoName() {
+    wireMock.stubFor(
+        post(urlEqualTo("/agent/graph/add-entity"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody("{\"mergedIntoName\":\"동시적재A\"}")));
+
+    String merged = client().addEntity("Cause", "노후배선", null, List.of(10L), List.of(), 42L);
+
+    assertThat(merged).isEqualTo("동시적재A");
+  }
+
+  @Test
+  @DisplayName("addEntity는 mergedIntoName 이 null 이거나 바디가 없으면(204) null 을 돌려준다(WD-1668)")
+  void addEntity_returnsNullWhenNotMerged() {
+    wireMock.stubFor(
+        post(urlEqualTo("/agent/graph/add-entity"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody("{\"mergedIntoName\":null}")));
+    assertThat(client().addEntity("Cause", "노후배선", null, List.of(10L), List.of(), 42L)).isNull();
+
+    wireMock.resetAll();
+    wireMock.stubFor(
+        post(urlEqualTo("/agent/graph/add-entity")).willReturn(aResponse().withStatus(204)));
+    assertThat(client().addEntity("Cause", "노후배선", null, List.of(10L), List.of(), 42L)).isNull();
   }
 
   @Test

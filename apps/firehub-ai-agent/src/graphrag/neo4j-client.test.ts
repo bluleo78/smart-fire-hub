@@ -81,6 +81,26 @@ describe('readWholeGraph', () => {
     expect(runMock.mock.calls[0][0]).toContain('properties(n) AS props');
   });
 
+  // WD-1668: aliases 는 있을 때만 배열로 싣고(sourceDatasetIds 와 같은 꼴), props 에 섞여 와도 properties 로는 새지 않는다.
+  it('aliases 가 있으면 배열로 싣고 없거나 비면 키를 생략하며 properties 에는 넣지 않는다 (WD-1668)', async () => {
+    runMock
+      .mockResolvedValueOnce({ records: [
+        rec({ key: 'incident:a', type: 'Incident', name: '화재원인', sourceChunkCount: int(1), aliases: ['발화원인', '발화 원인'],
+          props: { key: 'incident:a', name: '화재원인', aliases: ['발화원인', '발화 원인'] } }),
+        rec({ key: 'incident:b', type: 'Incident', name: '없음', sourceChunkCount: int(1), aliases: null, props: { key: 'incident:b' } }),
+        rec({ key: 'incident:c', type: 'Incident', name: '빈목록', sourceChunkCount: int(1), aliases: [] }),
+      ] })
+      .mockResolvedValueOnce({ records: [] });
+
+    const g = await readWholeGraph(5 as GraphReadableOntologyId);
+    expect(g.nodes[0].aliases).toEqual(['발화원인', '발화 원인']);
+    expect(g.nodes[0]).not.toHaveProperty('properties');
+    expect('aliases' in g.nodes[1]).toBe(false);
+    expect('aliases' in g.nodes[2]).toBe(false);
+    // 비리스트 옛 aliases 속성도 에러 없이 빈 리스트로 읽는 식인지(WD-1668).
+    expect(runMock.mock.calls[0][0]).toContain('IS :: LIST<STRING NOT NULL> THEN n.aliases ELSE [] END, []) AS aliases');
+  });
+
   // 5-4: schemaVersion이 있는 노드는 number로 변환해 포함하고, 스탬프 도입 이전 레거시 노드(속성
   // 없음 → null)는 필드 자체를 생략한다 — "0/구버전"과 "값 없음"을 UI가 혼동하지 않게 하는 계약.
   it('schemaVersion이 있으면 number로 포함하고, 없으면(레거시 노드) 필드를 생략한다', async () => {

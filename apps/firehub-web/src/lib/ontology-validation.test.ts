@@ -15,8 +15,8 @@ import {
 // 순서 회귀(#302)를 잡는 것이 핵심이므로 각 그룹은 "blank가 먼저"를 명시적으로 검증한다.
 
 describe('constants', () => {
-  it('예약어 집합은 Neo4j 노드 정체성 필드 5개다', () => {
-    expect(RESERVED_PROPERTY_NAMES).toEqual(new Set(['key', 'type', 'name', 'sourceChunkIds', 'schemaVersion']));
+  it('예약어 집합은 Neo4j 노드 정체성 필드 5개와 aliases(WD-1668)다', () => {
+    expect(RESERVED_PROPERTY_NAMES).toEqual(new Set(['key', 'type', 'name', 'sourceChunkIds', 'schemaVersion', 'aliases']));
   });
 
   it('DATA_TYPES/RESOLUTIONS는 백엔드 OntologyRules와 동일한 허용값이다', () => {
@@ -28,6 +28,10 @@ describe('constants', () => {
 describe('validatePropertyName', () => {
   it('빈 속성명은 빈 이름으로 진단된다(중복이 아니라)', () => {
     expect(validatePropertyName('  ', 'Sensor', ['  '])).toBe('속성명을 입력하세요');
+  });
+
+  it('aliases 는 예약어 오류다 (WD-1668)', () => {
+    expect(validatePropertyName('aliases', 'Sensor', [])).toBe('예약어는 속성명으로 쓸 수 없습니다(Sensor): aliases');
   });
 
   it('예약어는 중복보다 먼저 진단된다', () => {

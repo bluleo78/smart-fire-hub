@@ -4,4 +4,6 @@
 // entity-add.ts·property-mutation.ts 는 지금처럼 loader 의 재내보내기를 쓴다(로컬 복제 금지 — 드리프트 방지).
 export const RESERVED_NODE_KEYS: ReadonlySet<string> = new Set([
   'key', 'type', 'name', 'sourceChunkIds', 'sourceDatasetIds', 'schemaVersion', 'ontologyId',
+  // WD-1668: 같은 key 의 다른 표기 목록(사용자 속성 덮어쓰기 방지).
+  'aliases',
 ]);

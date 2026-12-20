@@ -3,7 +3,7 @@
 import { VerifiedOntologyId } from './verified-ontology-id.js';
 import { describe, it, expect, beforeEach, afterAll } from 'vitest';
 import { isInt } from 'neo4j-driver';
-import { loadTableGraph } from './loader.js';
+import { loadGraph, loadTableGraph } from './loader.js';
 import { getSession, bootstrapConstraints, closeDriver } from './neo4j-client.js';
 import { ResolvedGraph } from './resolver.js';
 
@@ -47,6 +47,71 @@ describe('loadTableGraph (integration)', () => {
       // 두 형태 모두 허용해 드라이버 표현 방식에 테스트가 결합되지 않게 한다.
       const ids: number[] = r.records[0].get('ids').map((x: unknown) => (isInt(x) ? x.toNumber() : (x as number)));
       expect(ids.sort()).toEqual([501, 502]);
+    } finally { await s.close(); }
+  });
+
+  // WD-1668: 같은 key 의 다른 표기가 한 배치에 와도 처음 이름이 남고, 다른 표기는 aliases 에 한 번만 남는다.
+  it('같은 key 의 다른 표기가 한 배치에 와도 처음 이름이 남는다 (WD-1668)', async () => {
+    const key = '10:zztest_표a';
+    const batch: ResolvedGraph = {
+      entities: [
+        { key, type: 'Incident', name: 'ZZTEST_표A' },
+        { key, type: 'Incident', name: 'ZZTEST_표a' },
+        { key, type: 'Incident', name: 'ZZTEST_표a' },
+      ],
+      relations: [],
+    };
+    await loadTableGraph(batch, 601, 1, 9 as VerifiedOntologyId);
+    const read = async () => {
+      const s = getSession();
+      try {
+        const r = await s.run('MATCH (n:Entity {key:$key}) RETURN n.name AS name, n.aliases AS aliases', { key });
+        return { name: r.records[0].get('name'), aliases: r.records[0].get('aliases') };
+      } finally { await s.close(); }
+    };
+    expect(await read()).toEqual({ name: 'ZZTEST_표A', aliases: ['ZZTEST_표a'] });
+    // 뒤 공백만 다른 표기 — 공백을 접으면 처음 이름과 같으니 aliases 는 그대로.
+    await loadTableGraph({ entities: [{ key, type: 'Incident', name: 'ZZTEST_표A ' }], relations: [] }, 601, 1, 9 as VerifiedOntologyId);
+    expect(await read()).toEqual({ name: 'ZZTEST_표A', aliases: ['ZZTEST_표a'] });
+  });
+
+  // 문서 경로(loadGraph)도 같은 mergeGraph 를 쓴다 — 다른 표기 하나가 aliases 에 들어가는지 확인.
+  it('문서 적재(loadGraph)도 처음 이름을 지키고 다른 표기를 aliases 에 남긴다 (WD-1668)', async () => {
+    const key = '10:zztest_문서a';
+    await loadGraph({ entities: [{ key, type: 'Incident', name: 'ZZTEST_문서A' }], relations: [] }, 701, 1, 9 as VerifiedOntologyId);
+    await loadGraph({ entities: [{ key, type: 'Incident', name: 'ZZTEST_문서a' }], relations: [] }, 702, 1, 9 as VerifiedOntologyId);
+    const s = getSession();
+    try {
+      const r = await s.run('MATCH (n:Entity {key:$key}) RETURN n.name AS name, n.aliases AS aliases', { key });
+      expect(r.records[0].get('name')).toBe('ZZTEST_문서A');
+      expect(r.records[0].get('aliases')).toEqual(['ZZTEST_문서a']);
+    } finally { await s.close(); }
+  });
+  // WD-1668: 표 셀 값은 앞뒤 공백이 남은 채 오므로, 노드 name 도 공백을 정리해 저장해야 공백만 다른 다음 표기가 aliases 로 새지 않는다.
+  it('앞뒤 공백이 붙은 이름은 정리해 저장하고 공백만 다른 표기는 aliases 에 넣지 않는다 (WD-1668)', async () => {
+    const key = '10:zztest_공백';
+    const load = (name: string) => loadTableGraph({ entities: [{ key, type: 'Incident', name }], relations: [] }, 801, 1, 9 as VerifiedOntologyId);
+    await load('ZZTEST_공백 ');
+    await load('ZZTEST_공백');
+    const s = getSession();
+    try {
+      const r = await s.run('MATCH (n:Entity {key:$key}) RETURN n.name AS name, n.aliases AS aliases', { key });
+      expect(r.records[0].get('name')).toBe('ZZTEST_공백');
+      expect(r.records[0].get('aliases')).toBeNull();
+    } finally { await s.close(); }
+  });
+
+  // 옛 데이터: 사용자 속성 aliases 가 문자열로 남아 있을 수 있다 — 적재가 에러 없이 리스트로 바꿔 새 표기를 담아야 한다.
+  it('리스트가 아닌 옛 aliases 속성이 있어도 에러 없이 새 표기를 리스트로 남긴다 (WD-1668)', async () => {
+    const key = '10:zztest_옛속성';
+    await loadTableGraph({ entities: [{ key, type: 'Incident', name: 'ZZTEST_옛속성A' }], relations: [] }, 802, 1, 9 as VerifiedOntologyId);
+    const s = getSession();
+    try {
+      await s.run("MATCH (n:Entity {key:$key}) SET n.aliases = 'x'", { key });
+      await loadTableGraph({ entities: [{ key, type: 'Incident', name: 'ZZTEST_옛속성a' }], relations: [] }, 802, 1, 9 as VerifiedOntologyId);
+      const r = await s.run('MATCH (n:Entity {key:$key}) RETURN n.name AS name, n.aliases AS aliases', { key });
+      expect(r.records[0].get('name')).toBe('ZZTEST_옛속성A');
+      expect(r.records[0].get('aliases')).toEqual(['ZZTEST_옛속성a']);
     } finally { await s.close(); }
   });
 });

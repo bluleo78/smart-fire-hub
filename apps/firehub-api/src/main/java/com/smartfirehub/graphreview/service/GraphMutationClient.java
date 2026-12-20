@@ -93,8 +93,11 @@ public class GraphMutationClient {
   /**
    * ai-agent POST /agent/graph/add-entity — 승인된 저신뢰 엔티티를 Neo4j에 적재(as-extracted 타입/이름). datasetId는
    * mergeEntities와 동일한 이유로 필수다(#678) — 호출측이 null이면 부르기 전에 막아야 한다.
+   *
+   * <p>같은 key 의 기존 노드로 합쳐졌으면 그 노드의 이름을, 새로 적재됐으면 null 을 돌려준다(WD-1668). 응답 바디가 없거나(구버전 204) 읽을 수 없어도
+   * 적재는 성공한 쓰기이므로 null 로 처리한다 — 검수자 안내만 못 띄울 뿐 승인을 실패시키지 않는다.
    */
-  public void addEntity(
+  public String addEntity(
       String entityType,
       String name,
       JsonNode properties,
@@ -122,7 +125,22 @@ public class GraphMutationClient {
                             r.otherKey()))
                 .toList());
     body.put("datasetId", datasetId);
-    postJson("/agent/graph/add-entity", body, "엔티티 적재");
+    return readMergedIntoName(postJsonForBody("/agent/graph/add-entity", body, "엔티티 적재"));
+  }
+
+  /**
+   * add-entity 응답의 mergedIntoName 을 읽는다(WD-1668). 텍스트 노드가 아니면(null·필드 없음·바디 없음) null, 파싱 실패는 경고 로그
+   * 후 null — 적재는 이미 성공했으므로 승인 흐름을 막지 않는다.
+   */
+  private String readMergedIntoName(String rawBody) {
+    if (rawBody == null || rawBody.isBlank()) return null;
+    try {
+      JsonNode merged = objectMapper.readTree(rawBody).get("mergedIntoName");
+      return merged != null && merged.isString() ? merged.asString() : null;
+    } catch (Exception e) {
+      log.warn("[graph-mutation] add-entity 응답 바디를 읽지 못했다 — mergedIntoName 모름(null)으로 처리한다", e);
+      return null;
+    }
   }
 
   /**

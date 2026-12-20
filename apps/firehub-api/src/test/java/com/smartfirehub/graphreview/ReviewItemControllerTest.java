@@ -50,6 +50,10 @@ class ReviewItemControllerTest extends WebMvcSliceTestBase {
   }
 
   private static ReviewItemResponse resp(String status) {
+    return resp(status, null);
+  }
+
+  private static ReviewItemResponse resp(String status, String mergedIntoName) {
     return new ReviewItemResponse(
         1L,
         "property_normalization",
@@ -62,7 +66,8 @@ class ReviewItemControllerTest extends WebMvcSliceTestBase {
         tools.jackson.databind.node.NullNode.getInstance(),
         1L,
         null,
-        null);
+        null,
+        mergedIntoName);
   }
 
   @Test
@@ -91,6 +96,32 @@ class ReviewItemControllerTest extends WebMvcSliceTestBase {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.status").value("approved"));
     verify(service).approve(1L, "30000000", 1L);
+  }
+
+  /** 승인 응답에 합쳐진 기존 노드 이름이 실리고(WD-1668), 합쳐지지 않았으면 키 자체가 없다. */
+  @Test
+  void approve_serializesMergedIntoNameOnlyWhenPresent() throws Exception {
+    when(service.approve(eq(1L), org.mockito.ArgumentMatchers.any(), eq(1L)))
+        .thenReturn(resp("approved", "동시적재A"));
+    mockMvc
+        .perform(
+            post("/api/v1/graphrag/review-items/{id}/approve", 1L)
+                .contentType("application/json")
+                .content("{}")
+                .header("Authorization", "Bearer valid-token"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.mergedIntoName").value("동시적재A"));
+
+    when(service.approve(eq(2L), org.mockito.ArgumentMatchers.any(), eq(1L)))
+        .thenReturn(resp("approved", null));
+    mockMvc
+        .perform(
+            post("/api/v1/graphrag/review-items/{id}/approve", 2L)
+                .contentType("application/json")
+                .content("{}")
+                .header("Authorization", "Bearer valid-token"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.mergedIntoName").doesNotExist());
   }
 
   @Test

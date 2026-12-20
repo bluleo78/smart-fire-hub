@@ -16,8 +16,9 @@ import type { OntologySchema, OntologyStatus, Triple } from '@/types/ontology';
 
 // Neo4j 노드 예약 필드(loader.ts 모델 (:Entity{key,type,name,sourceChunkIds,schemaVersion}))와 겹치는
 // 속성명은 적재 시 SET n += props 가 노드 정체성 필드를 덮어쓰므로 편집 시점에 차단한다.
+// (WD-1668) aliases 도 같은 이유로 예약 — 동의어 병합이 남기는 다른 표기 목록(aliases)을 속성이 덮어쓰면 안 된다.
 // 백엔드 OntologyRules.RESERVED_PROPERTY_NAMES와 동일한 집합(서비스 경계상 공유 불가, 수동 동기화).
-export const RESERVED_PROPERTY_NAMES = new Set(['key', 'type', 'name', 'sourceChunkIds', 'schemaVersion']);
+export const RESERVED_PROPERTY_NAMES = new Set(['key', 'type', 'name', 'sourceChunkIds', 'schemaVersion', 'aliases']);
 
 // 속성 dataType 허용값 — 백엔드 OntologyRules.DATA_TYPES(DB CHECK(text|number|date))와 동일.
 export const DATA_TYPES: Array<'text' | 'number' | 'date'> = ['text', 'number', 'date'];

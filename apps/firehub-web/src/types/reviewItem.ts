@@ -61,6 +61,8 @@ export interface ReviewItemResponse {
   decidedBy: number | null;
   decidedAt: string | null;
   createdAt: string | null;
+  /** (WD-1668) 승인한 엔티티가 이름이 다른 기존 노드에 합쳐졌을 때 그 노드 이름 — 아니면 응답에서 빠진다. */
+  mergedIntoName?: string;
 }
 
 export interface EvidenceChunk {

@@ -7,7 +7,8 @@ import { affectedCount } from './graph-mutation-guard.js';
 import { ontologyIdParam } from './verified-ontology-id.js';
 import { getSession } from './neo4j-client.js';
 import { RESERVED_NODE_KEYS } from './reserved-node-keys.js';
-import { ResolvedGraph } from './resolver.js';
+import { appendAliasCypher } from './aliases-cypher.js';
+import { ResolvedGraph, collapseSpaces } from './resolver.js';
 
 // 노드 정체성 필드 — 속성명이 이 중 하나면 `SET n += props`가 정체성 필드를 덮어써 노드가 깨진다.
 // api(OntologyService.RESERVED_PROPERTY_NAMES)가 편집 시점에 막지만, 과거 데이터·직접 DB조작 등
@@ -45,7 +46,9 @@ async function mergeGraph(
     // schemaVersion도 n.type/n.name과 동일하게 last-write-wins — 같은 엔티티 key를 여러 데이터셋/문서가
     // 공유할 때 나중 적재가 더 낮은 버전으로 덮어쓸 수 있으나, 아직 이 값을 소비하는 재적재/drift 로직이
     // 없어 방어 로직은 추가하지 않는다(YAGNI, 슬라이스 5-4 설계 참조).
-    const entities = graph.entities.map((e) => ({ ...e, properties: sanitizeProperties(e.properties) }));
+    const entities = graph.entities.map((e) => ({
+      ...e, properties: sanitizeProperties(e.properties), alias: collapseSpaces(e.name),
+    }));
     // 드라이버는 plain JS number를 Cypher FLOAT로 직렬화한다 — 그대로 넘기면 schemaVersion이 1.0(FLOAT)로
     // 저장돼 읽기측 Integer 가정이 깨진다(#308). 정수 의미가 명확한 값이므로 neo4j.int()로 INTEGER 바인딩한다.
     const schemaVersionInt = neo4j.int(schemaVersion);
@@ -53,10 +56,13 @@ async function mergeGraph(
     // 온톨로지마다 독립적으로 매겨지는 숫자라, 어느 온톨로지의 버전인지 함께 남기지 않으면
     // "구버전" 판정 자체가 불가능하다(#678). INTEGER 바인딩 근거는 ontologyIdParam 참고(#308).
     const ontologyIdInt = ontologyIdParam(ontologyId);
+    // WD-1668: name 은 공백을 접은 alias 로 ON CREATE 때만 쓰고(처음 이름을 지킴), 같은 key 의 다른 표기는 aliases 에 한 번만 모은다.
     await session.run(
       `UNWIND $entities AS e
        MERGE (n:Entity {key: e.key})
-       SET n.type = e.type, n.name = e.name, n.schemaVersion = $schemaVersion, n.ontologyId = $ontologyId
+       ON CREATE SET n.name = e.alias
+       SET n.type = e.type, n.schemaVersion = $schemaVersion, n.ontologyId = $ontologyId
+       SET ${appendAliasCypher('n', 'e.alias', 'e.name')}
        SET n += coalesce(e.properties, {})
        SET n.${provField} =
          CASE WHEN $${provParam} IN coalesce(n.${provField}, [])

@@ -33,6 +33,8 @@ export interface GraphNode {
   sourceDatasetIds?: number[];
   // 노드에 적재된 사용자 속성(예: 피해액) — 정체성·출처 예약 키는 서버가 뺀다(WD-382). 없으면 응답에서 빠짐.
   properties?: Record<string, string | number>;
+  // (WD-1668) 같은 key 로 합쳐진 다른 표기들 — 노드 상세의 「다른 표기」 줄에 보인다. 없으면 응답에서 빠진다.
+  aliases?: string[];
 }
 export interface GraphEdge { subjectKey: string; type: string; objectKey: string; }
 export interface GraphData { nodes: GraphNode[]; edges: GraphEdge[]; }

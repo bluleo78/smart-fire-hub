@@ -30,6 +30,15 @@ export function entityKeyTypeId(key: string): number | undefined {
   return m ? Number(m[1]) : undefined;
 }
 
+/**
+ * 표기의 앞뒤 공백을 걷고 안쪽 연속 공백을 하나로 접는다(WD-1668).
+ * 같은 key 의 다른 표기를 aliases 로 모을 때 「공백만 다른 표기」를 같은 표기로 보려는 기준 — 쓰기 경로
+ * (resolver·loader·entity-add)가 한 식을 공유해 비교 기준이 갈라지지 않게 여기 한 곳에 둔다.
+ */
+export function collapseSpaces(name: string): string {
+  return name.trim().replace(/\s+/g, ' ');
+}
+
 export function entityKey(typeId: number, name: string): string {
   return `${entityKeyPrefix(typeId)}${normalizeName(name)}`;
 }
@@ -45,7 +54,7 @@ export function resolveExtraction(extraction: ExtractionResult, ontology: Ontolo
     // 최초 등장 엔티티를 대표로 등록(속성/신뢰도/사유 최초분 전달).
     if (!existing) {
       byKey.set(key, {
-        key, type: e.type, name: e.name.trim().replace(/\s+/g, ' '),
+        key, type: e.type, name: collapseSpaces(e.name),
         ...(e.properties ? { properties: e.properties } : {}),
         ...(e.confidence !== undefined ? { confidence: e.confidence } : {}),
         ...(e.reason ? { reason: e.reason } : {}),

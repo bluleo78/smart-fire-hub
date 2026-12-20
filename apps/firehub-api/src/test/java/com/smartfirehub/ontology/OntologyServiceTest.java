@@ -182,6 +182,25 @@ class OntologyServiceTest {
     assertThat(json).doesNotContain("sourceDatasetIds").doesNotContain("properties");
   }
 
+  // WD-1668: 같은 key 로 합쳐진 엔티티의 다른 표기(aliases)를 ai-agent 응답 그대로 전달한다. 없으면 null 이고 직렬화에서도 키를 뺀다.
+  @Test
+  void getGraph_는_노드의_aliases_를_전달한다() throws Exception {
+    server.enqueue(
+        new MockResponse()
+            .setHeader("Content-Type", "application/json")
+            .setBody(
+                "{\"nodes\":[{\"key\":\"7:a\",\"type\":\"Cause\",\"name\":\"A\",\"sourceChunkCount\":0,"
+                    + "\"aliases\":[\"a\"]},"
+                    + "{\"key\":\"7:b\",\"type\":\"Cause\",\"name\":\"B\",\"sourceChunkCount\":0}],"
+                    + "\"edges\":[]}"));
+    GraphResponse res = service.getGraph(OWNED_ONTOLOGY_ID);
+    assertThat(res.nodes().get(0).aliases()).isEqualTo(java.util.List.of("a"));
+    assertThat(res.nodes().get(1).aliases()).isNull();
+    var mapper = tools.jackson.databind.json.JsonMapper.builderWithJackson2Defaults().build();
+    assertThat(mapper.writeValueAsString(res.nodes().get(0))).contains("\"aliases\":[\"a\"]");
+    assertThat(mapper.writeValueAsString(res.nodes().get(1))).doesNotContain("aliases");
+  }
+
   // K8s 회귀(운영에서 "그래프를 불러오지 못했습니다"): 실제 적재된 지식그래프 응답은 1.5MB 수준인데 WebClient 기본
   // maxInMemorySize는 256KB라 그 한도를 넘는 순간 DataBufferLimitException으로 터졌다.
   // 로컬(그래프가 작음)에서는 재현되지 않아 운영에서만 "그래프를 불러오지 못했습니다"가 났다.

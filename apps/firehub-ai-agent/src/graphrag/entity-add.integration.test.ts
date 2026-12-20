@@ -26,6 +26,45 @@ describe('addEntity (실 Neo4j)', () => {
     expect(await nodeExists(entityKey(typeId, 'ZZTEST_노후배선'))).toBe(true);
   });
 
+  // WD-1668: 같은 key(대소문자·공백만 다른 표기)가 다시 들어와도 처음 이름을 지키고 다른 표기만 aliases 에 남긴다.
+  async function readNode(name: string): Promise<{ count: number; name?: string; aliases?: string[] }> {
+    const s = getSession();
+    try {
+      const r = await s.run('MATCH (n:Entity {key:$key}) RETURN n.name AS name, n.aliases AS aliases', { key: entityKey(typeId, name) });
+      if (r.records.length === 0) return { count: 0 };
+      return { count: r.records.length, name: r.records[0].get('name'), aliases: r.records[0].get('aliases') ?? undefined };
+    } finally { await s.close(); }
+  }
+  const add = (name: string, properties?: Record<string, number | string>) =>
+    addEntity(CORE_ONTOLOGY, 9 as VerifiedOntologyId, { entityType: 'Cause', name, properties, sourceChunkIds: [1], relations: [] });
+
+  it('처음 이름을 지키고 다른 표기를 aliases 에 남긴다 (WD-1668)', async () => {
+    expect(await add('ZZTEST_동시적재A')).toEqual({ mergedIntoName: null });
+    expect(await add('ZZTEST_동시적재a')).toEqual({ mergedIntoName: 'ZZTEST_동시적재A' });
+    const node = await readNode('ZZTEST_동시적재A');
+    expect(node.count).toBe(1);
+    expect(node.name).toBe('ZZTEST_동시적재A');
+    expect(node.aliases).toEqual(['ZZTEST_동시적재a']);
+  });
+
+  it('같은 표기·공백만 다른 표기는 aliases 에 한 번만 (WD-1668)', async () => {
+    await add('ZZTEST_동시적재A');
+    await add('ZZTEST_동시적재a');
+    await add('ZZTEST_동시적재a');
+    await add('  ZZTEST_동시적재a  ');
+    expect((await readNode('ZZTEST_동시적재A')).aliases).toEqual(['ZZTEST_동시적재a']);
+    expect(await add('ZZTEST_동시적재A')).toEqual({ mergedIntoName: null });
+    const node = await readNode('ZZTEST_동시적재A');
+    expect(node.name).toBe('ZZTEST_동시적재A');
+    expect(node.aliases).toEqual(['ZZTEST_동시적재a']);
+  });
+
+  it('사용자 속성 aliases 는 노드 aliases 를 덮지 않는다 (WD-1668)', async () => {
+    await add('ZZTEST_동시적재A');
+    await add('ZZTEST_동시적재a', { aliases: 'X' });
+    expect((await readNode('ZZTEST_동시적재A')).aliases).toEqual(['ZZTEST_동시적재a']);
+  });
+
   it('끝점이 존재하는 관계만 MERGE하고, 부재 끝점 관계는 스킵한다', async () => {
     // 상대 끝점(과부하)을 먼저 만들어 둔다.
     await addEntity(CORE_ONTOLOGY, 9 as VerifiedOntologyId, { entityType: 'Cause', name: 'ZZTEST_과부하', sourceChunkIds: [1], relations: [] });
@@ -72,5 +111,25 @@ describe('addEntity (실 Neo4j)', () => {
       relations: [{ relType: 'CAUSED_BY', direction: 'out', otherKey: foreignKey }],
     });
     expect(await edgeCount(entityKey(typeId, 'ZZTEST_남의노후배선'), foreignKey)).toBe(1);
+  });
+  // WD-1668: 앞뒤 공백이 붙은 이름은 정리해 저장하고, 공백만 다른 다음 입력은 합쳐진 것으로 보지 않는다.
+  it('앞뒤 공백이 붙은 이름은 정리해 저장하고 공백만 다른 표기는 합쳐진 것으로 보지 않는다 (WD-1668)', async () => {
+    expect(await add('ZZTEST_공백 ')).toEqual({ mergedIntoName: null });
+    expect(await add('ZZTEST_공백')).toEqual({ mergedIntoName: null });
+    const node = await readNode('ZZTEST_공백');
+    expect(node.count).toBe(1);
+    expect(node.name).toBe('ZZTEST_공백');
+    expect(node.aliases).toBeUndefined();
+  });
+
+  // 옛 데이터: aliases 가 문자열인 노드에도 에러 없이 새 표기를 리스트로 남긴다.
+  it('리스트가 아닌 옛 aliases 속성이 있어도 에러 없이 새 표기를 리스트로 남긴다 (WD-1668)', async () => {
+    await add('ZZTEST_옛속성B');
+    const s = getSession();
+    try { await s.run("MATCH (n:Entity {key:$key}) SET n.aliases = 'x'", { key: entityKey(typeId, 'ZZTEST_옛속성B') }); }
+    finally { await s.close(); }
+    expect(await add('ZZTEST_옛속성b')).toEqual({ mergedIntoName: 'ZZTEST_옛속성B' });
+    const node = await readNode('ZZTEST_옛속성B');
+    expect(node.aliases).toEqual(['ZZTEST_옛속성b']);
   });
 });
