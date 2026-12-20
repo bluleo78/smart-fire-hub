@@ -39,7 +39,7 @@ import { GRAPH_READ_RESTRICTED_MESSAGE, isForbiddenError, isGraphReadRestricted 
 import { isFocusLost } from '@/lib/focus-lost';
 import { createTypePalette } from '@/lib/ontology-colors';
 import { mappingUsageFor } from '@/lib/ontology-mapping-usage';
-import { countTypeNodes } from '@/lib/ontology-type-nodes';
+import { countRelationEdges, countTypeNodes } from '@/lib/ontology-type-nodes';
 import { affectedRelationsFor, isLastActiveEntityType } from '@/lib/ontology-validation';
 import { cn } from '@/lib/utils';
 import type {
@@ -55,6 +55,7 @@ import DeleteTypeConfirm from './components/model-editor/DeleteTypeConfirm';
 import EntityInspector from './components/model-editor/EntityInspector';
 import MappingUsageWarning from './components/model-editor/MappingUsageWarning';
 import ModelOutline, { ModelOutlineRail } from './components/model-editor/ModelOutline';
+import RelationEdgeImpact from './components/model-editor/RelationEdgeImpact';
 import RelationInspector from './components/model-editor/RelationInspector';
 import SaveStatusChip from './components/model-editor/SaveStatusChip';
 import NodeDetailDrawer from './components/NodeDetailDrawer';
@@ -173,8 +174,11 @@ function CanvasDeleteEntityDialog({
 function CanvasDeleteRelationDialog({
   ontologyId,
   relationId,
+  loadedEdgeCount,
   ...props
 }: Omit<ComponentProps<typeof DeleteConfirmDialog>, 'details' | 'confirmDisabled' | 'open' | 'trigger'> & {
+  // WD-1674: 인스펙터 경로와 같은 기준으로 센 적재 간선 수(그래프를 못 받았거나 끝점 타입을 못 찾으면 null).
+  loadedEdgeCount: number | null;
   ontologyId: number;
   relationId: number | undefined;
   onOpenChange: (open: boolean) => void;
@@ -184,7 +188,13 @@ function CanvasDeleteRelationDialog({
   return (
     <DeleteConfirmDialog
       {...props}
-      details={<MappingUsageWarning subject="이 관계는" usage={relationMappingUsage} />}
+      // 서버가 관계 삭제 때 적재 간선도 지우므로(되돌릴 수 없음) 수를 미리 알린다 — 안내일 뿐 삭제 버튼은 막지 않는다(WD-1674).
+      details={
+        <>
+          <MappingUsageWarning subject="이 관계는" usage={relationMappingUsage} />
+          <RelationEdgeImpact loadedEdgeCount={loadedEdgeCount} />
+        </>
+      }
       confirmDisabled={relationMappingUsage != null}
       open
     />
@@ -284,6 +294,7 @@ const ModelInspectorContent = memo(function ModelInspectorContent({
         schema={schema}
         relation={relation}
         mutations={mutations}
+        graph={graph}
         onDeleted={() => onDeleted('relation', relation.id)}
         restoreFocusRef={restoreFocusRef}
         onDirtyChange={onRelationDirtyChange}
@@ -559,10 +570,15 @@ export default function OntologyPage() {
   const {
     data: graph,
     isLoading: isGraphLoading,
+    isFetching: isGraphFetching,
     isError: isGraphError,
     error: graphError,
     refetch: refetchGraph,
   } = useOntologyGraph(effectiveOntologyId);
+  // 삭제 확인 창의 적재 건수(타입 노드 수·관계 간선 수)용 그래프(WD-1674). 관계 삭제·이름 변경 직후처럼 무효화돼
+  // 다시 받는 중에는 캐시가 옛 이름·옛 간선을 그대로 들고 있어 0 으로 세어 경고가 사라질 수 있다 — 그 사이는
+  // 「모름」(undefined → 「확인하지 못했습니다」 안내)으로 두어 파괴 작업 앞에서 안전한 쪽으로 보인다.
+  const countGraph = isGraphFetching ? undefined : graph;
 
   const {
     data: selectedSchema,
@@ -1744,7 +1760,7 @@ export default function OntologyPage() {
                   // elementMutations 를 그대로 넘긴다 — 제출 토큰은
                   // onSubmitStart/onEntityCreated·onRelationCreated 경로가 맡는다.
                   mutations={elementMutations}
-                  graph={graph}
+                  graph={countGraph}
                   status={selectedOntology?.status}
                   restoreFocusRef={editorFocusRestoreRef}
                   onDeleted={clearModelSelection}
@@ -1816,6 +1832,7 @@ export default function OntologyPage() {
         <CanvasDeleteRelationDialog
           ontologyId={elementMutations.ontologyId}
           relationId={canvasDeleteRelationId ?? undefined}
+          loadedEdgeCount={selectedSchema ? countRelationEdges(countGraph, canvasDeleteRelation, selectedSchema.entities) : null}
           entityName="관계"
           itemName={`${canvasDeleteRelation.subject} → ${canvasDeleteRelation.relation} → ${canvasDeleteRelation.object}`}
           onOpenChange={(o) => {
