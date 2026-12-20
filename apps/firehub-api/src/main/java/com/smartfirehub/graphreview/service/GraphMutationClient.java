@@ -174,6 +174,11 @@ public class GraphMutationClient {
     exchange(uri, body, opLabel, DelegationHeaders.require(opLabel));
   }
 
+  /** postJson 과 같은 오류 처리로 호출하고 응답 바디 문자열을 돌려준다(add-entity 의 mergedIntoName 을 읽는 호출용, WD-1668). */
+  private String postJsonForBody(String uri, Object body, String opLabel) {
+    return exchange(uri, body, opLabel, DelegationHeaders.require(opLabel));
+  }
+
   /**
    * ai-agent POST /agent/graph/sync-type-nodes — 엔티티 타입의 Neo4j 노드를 현재 DB 상태에 맞춘다(WD-1670, 멱등).
    *
@@ -203,11 +208,11 @@ public class GraphMutationClient {
    * 호출(백그라운드 워커 — {@link #syncEntityTypeNodes})이 같은 409·400·전송 오류 처리를 쓴다. 모든 호출이 같은 시간 상한({@link
    * #TIMEOUT})을 쓴다.
    */
-  private void exchange(String uri, Object body, String opLabel, HttpHeaders delegation) {
+  private String exchange(String uri, Object body, String opLabel, HttpHeaders delegation) {
     try {
       // 본문은 공유 코덱(앱 매퍼 설정, AppJsonWebClients)이 쓴다(WD-793) — 골든 graphMutationClient_* 가 이 바이트를 못
       // 박는다.
-      webClient
+      return webClient
           .post()
           .uri(uri)
           .headers(headers -> headers.addAll(delegation))
@@ -231,7 +236,8 @@ public class GraphMutationClient {
                       .bodyToMono(String.class)
                       .defaultIfEmpty("")
                       .map(raw -> contractMismatch(raw, opLabel, uri)))
-          .toBodilessEntity()
+          .bodyToMono(String.class)
+          .defaultIfEmpty("")
           .timeout(TIMEOUT)
           .block();
     } catch (GraphConflictException e) {
