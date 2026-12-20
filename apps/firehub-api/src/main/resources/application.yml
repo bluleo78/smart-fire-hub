@@ -205,6 +205,24 @@ app:
     backlog-sweep-interval-ms: 300000
 
 firehub:
+  # 그래프 반영 작업 워커(WD-1670) — 타입 편집이 PG 에 남긴 graph_sync_job 을 커밋 뒤 집어 ai-agent 의 sync 끝점을 부른다.
+  graph-sync:
+    worker:
+      enabled: true
+      # 폴링 폴백 간격(ms). 타입 편집 직후에는 깨우기 신호가 즉시 돌린다.
+      poll-interval-ms: 30000
+      # 테넌트당 한 순회에 집는 작업 수.
+      batch-size: 10
+      # 집힌 채(RUNNING) 이 시간이 지나면 좀비로 보고 대기로 되돌린다(분).
+      lease-minutes: 10
+      # false 면 깨우기 리스너 스레드를 띄우지 않는다(30초 폴링만). Tibero 는 깨우기가 세션 1개를 상시 쓰므로 줄일 때 쓴다.
+      listen-enabled: true
+    scheduler:
+      # 워커 폴링·적체 지표 갱신의 기동 후 첫 실행 지연(ms). 운영 기본 0(기동 즉시 1회). 테스트 프로파일만 길게 둔다.
+      initial-delay-ms: 0
+    metrics:
+      # 적체 지표 graph_sync_job_stuck 갱신 간격(ms).
+      refresh-interval-ms: 30000
   jobrunr:
     datasource:
       # JobRunr 전용 풀(기본 4개 — 생존 신호·잡 폴링·워커 상태 갱신용). Tibero 는 세션 한도가 작으니 환경에 맞춰 줄인다.

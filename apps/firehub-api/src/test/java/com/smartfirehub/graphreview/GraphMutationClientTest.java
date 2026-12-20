@@ -259,98 +259,76 @@ class GraphMutationClientTest {
   }
 
   @Test
-  @DisplayName("delete-type-nodes 는 ontologyId·entityTypeId 를 보내고 deletedCount 를 돌려준다 (WD-1646)")
-  void deleteEntityTypeNodes_sendsBodyAndParsesCount() {
+  @DisplayName(
+      "syncEntityTypeNodes — 요청 컨텍스트 없이도 인자로 받은 위임 신원을 헤더로, ontologyId·entityTypeId 를 본문으로 보낸다")
+  void syncEntityTypeNodes_헤더와_본문() {
+    // 백그라운드 워커에는 SecurityContext·TenantContext 가 없다 — 컨텍스트를 비워도 인자의 값이 실려야 한다.
+    SecurityContextHolder.clearContext();
+    TenantContext.clear();
     wireMock.stubFor(
-        post(urlEqualTo("/agent/graph/delete-type-nodes"))
-            .willReturn(
-                aResponse()
-                    .withStatus(200)
-                    .withHeader("Content-Type", "application/json")
-                    .withBody("{\"deletedCount\":5}")));
+        post(urlEqualTo("/agent/graph/sync-type-nodes")).willReturn(aResponse().withStatus(200)));
 
-    Integer count = client().deleteEntityTypeNodes(11L, 22L);
+    client().syncEntityTypeNodes(11L, 22L, 33L, 44L);
 
-    org.assertj.core.api.Assertions.assertThat(count).isEqualTo(5);
     wireMock.verify(
-        postRequestedFor(urlEqualTo("/agent/graph/delete-type-nodes"))
-            .withRequestBody(equalToJson("{\"ontologyId\":11,\"entityTypeId\":22}")));
+        postRequestedFor(urlEqualTo("/agent/graph/sync-type-nodes"))
+            .withHeader("Authorization", equalTo("Internal test-token"))
+            .withHeader("X-On-Behalf-Of", equalTo("33"))
+            .withHeader("X-On-Behalf-Of-Tenant", equalTo("44"))
+            .withRequestBody(matchingJsonPath("$[?(@.ontologyId == 11)]"))
+            .withRequestBody(matchingJsonPath("$[?(@.entityTypeId == 22)]")));
   }
 
   @Test
-  @DisplayName("rename-type-nodes 는 expectedType·newType 까지 보내고 updatedCount 를 돌려준다 (WD-1646)")
-  void renameEntityTypeNodes_sendsBodyAndParsesCount() {
+  @DisplayName("syncEntityTypeNodes — 200 은 예외 없이 끝난다")
+  void syncEntityTypeNodes_200_은_정상() {
     wireMock.stubFor(
-        post(urlEqualTo("/agent/graph/rename-type-nodes"))
+        post(urlEqualTo("/agent/graph/sync-type-nodes"))
             .willReturn(
                 aResponse()
                     .withStatus(200)
                     .withHeader("Content-Type", "application/json")
-                    .withBody("{\"updatedCount\":2}")));
+                    .withBody("{\"deleted\":0,\"renamed\":0}")));
 
-    Integer count = client().renameEntityTypeNodes(11L, 22L, "Sensor", "Detector");
-
-    org.assertj.core.api.Assertions.assertThat(count).isEqualTo(2);
-    wireMock.verify(
-        postRequestedFor(urlEqualTo("/agent/graph/rename-type-nodes"))
-            .withRequestBody(
-                equalToJson(
-                    "{\"ontologyId\":11,\"entityTypeId\":22,\"expectedType\":\"Sensor\",\"newType\":\"Detector\"}")));
+    assertThatCode(() -> client().syncEntityTypeNodes(1L, 2L, 3L, 4L)).doesNotThrowAnyException();
   }
 
   @Test
-  @DisplayName("정방향 이름 바꾸기(expectedType null)는 expectedType 을 보내지 않는다 — 무조건 쓰기 (WD-1646 리뷰 후속)")
-  void renameEntityTypeNodes_withoutExpectedType_omitsField() {
+  @DisplayName("syncEntityTypeNodes — 404 도 특례 없이 ExternalServiceException(재시도 대상)")
+  void syncEntityTypeNodes_404_는_예외() {
     wireMock.stubFor(
-        post(urlEqualTo("/agent/graph/rename-type-nodes"))
-            .willReturn(
-                aResponse()
-                    .withStatus(200)
-                    .withHeader("Content-Type", "application/json")
-                    .withBody("{\"updatedCount\":3.0}")));
+        post(urlEqualTo("/agent/graph/sync-type-nodes"))
+            .willReturn(aResponse().withStatus(404).withBody("{\"error\":\"not found\"}")));
 
-    // 정수가 아닌 숫자 표기(3.0)여도 건수로 읽는다.
-    org.assertj.core.api.Assertions.assertThat(
-            client().renameEntityTypeNodes(11L, 22L, null, "Detector"))
-        .isEqualTo(3);
-    wireMock.verify(
-        postRequestedFor(urlEqualTo("/agent/graph/rename-type-nodes"))
-            .withRequestBody(
-                equalToJson("{\"ontologyId\":11,\"entityTypeId\":22,\"newType\":\"Detector\"}")));
-  }
-
-  @Test
-  @DisplayName("2xx 인데 건수 필드가 없으면 0 이 아니라 null(건수 모름)이다 (WD-1646 리뷰 후속)")
-  void typeNodes_missingCountIsUnknown() {
-    wireMock.stubFor(
-        post(urlEqualTo("/agent/graph/delete-type-nodes"))
-            .willReturn(
-                aResponse()
-                    .withStatus(200)
-                    .withHeader("Content-Type", "application/json")
-                    .withBody("{}")));
-    wireMock.stubFor(
-        post(urlEqualTo("/agent/graph/rename-type-nodes")).willReturn(aResponse().withStatus(200)));
-
-    org.assertj.core.api.Assertions.assertThat(client().deleteEntityTypeNodes(1L, 2L)).isNull();
-    org.assertj.core.api.Assertions.assertThat(client().renameEntityTypeNodes(1L, 2L, "A", "B"))
-        .isNull();
+    assertThatThrownBy(() -> client().syncEntityTypeNodes(1L, 2L, 3L, 4L))
+        .isInstanceOf(ExternalServiceException.class);
   }
 
   @Test
   @DisplayName(
-      "타입 노드 삭제·이름 변경의 5xx 는 ExternalServiceException, 409 는 사유가 담긴 IllegalStateException (WD-1646)")
-  void typeNodes_errorMapping() {
+      "syncEntityTypeNodes — 502 는 ExternalServiceException, 409 는 사유가 담긴 IllegalStateException")
+  void syncEntityTypeNodes_502_는_예외() {
     wireMock.stubFor(
-        post(urlEqualTo("/agent/graph/delete-type-nodes")).willReturn(aResponse().withStatus(502)));
+        post(urlEqualTo("/agent/graph/sync-type-nodes")).willReturn(aResponse().withStatus(502)));
+
+    assertThatThrownBy(() -> client().syncEntityTypeNodes(1L, 2L, 3L, 4L))
+        .isInstanceOf(ExternalServiceException.class);
+
     wireMock.stubFor(
-        post(urlEqualTo("/agent/graph/rename-type-nodes"))
+        post(urlEqualTo("/agent/graph/sync-type-nodes"))
             .willReturn(aResponse().withStatus(409).withBody("{\"message\":\"사유입니다\"}")));
 
-    assertThatThrownBy(() -> client().deleteEntityTypeNodes(1L, 2L))
-        .isInstanceOf(ExternalServiceException.class);
-    assertThatThrownBy(() -> client().renameEntityTypeNodes(1L, 2L, "W", "X"))
+    assertThatThrownBy(() -> client().syncEntityTypeNodes(1L, 2L, 3L, 4L))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("사유입니다");
+  }
+
+  @Test
+  @DisplayName("syncEntityTypeNodes — 연결 오류는 ExternalServiceException")
+  void syncEntityTypeNodes_연결_오류는_예외() {
+    GraphMutationClient offline = new GraphMutationClient("http://127.0.0.1:1", "test-token");
+
+    assertThatThrownBy(() -> offline.syncEntityTypeNodes(1L, 2L, 3L, 4L))
+        .isInstanceOf(ExternalServiceException.class);
   }
 }

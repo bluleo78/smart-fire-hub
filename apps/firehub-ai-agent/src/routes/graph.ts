@@ -14,7 +14,7 @@ import {
 } from '../graphrag/graph-read-gate.js';
 import { mergeEntities } from '../graphrag/synonym-merge.js';
 import { setEntityProperty } from '../graphrag/property-mutation.js';
-import { deleteEntityTypeNodes, renameEntityTypeNodes, syncEntityTypeNodes } from '../graphrag/entity-type-nodes.js';
+import { syncEntityTypeNodes } from '../graphrag/entity-type-nodes.js';
 import { addEntity, AddEntityInput } from '../graphrag/entity-add.js';
 import { addRelation } from '../graphrag/relation-add.js';
 import { EntityType, RelationType } from '../graphrag/ontology.js';
@@ -189,55 +189,15 @@ const typeNodesBodySchema = z.object({
   ontologyId: z.number().int().positive(),
   entityTypeId: z.number().int().positive(),
 });
-// expectedType: 조건부 쓰기용 지금 이름(WD-1646 리뷰 후속) — 옛 api 와 섞여 돌 때를 위해 선택이다.
-const renameTypeNodesBodySchema = typeNodesBodySchema.extend({
-  newType: z.string().min(1),
-  expectedType: z.string().min(1).optional(),
-});
 
 /** api 역호출이 404(온톨로지 없음·대행 사용자에게 안 보임)로 끝났는가 — axios 오류의 response.status 로 판정한다. */
 function isUpstreamNotFound(e: unknown): boolean {
   return (e as { response?: { status?: number } } | null)?.response?.status === 404;
 }
 
-// 엔티티 타입 삭제 시 그 타입의 노드를 지운다(WD-1646) — firehub-api(OntologyElementService)가 호출.
-// 쓰기 경로라 resolveOntologyById(테넌트 경계만, 그래프 읽기 판정 없음)로 해소해 스코프된 삭제만 한다.
-router.post('/graph/delete-type-nodes', ...authedJsonBody({ afterAuth: [requireDelegation] }), async (req, res) => {
-  const parsed = typeNodesBodySchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: 'invalid request body', details: parsed.error.issues });
-    return;
-  }
-  try {
-    const { ontologyId } = await resolveOntologyById(delegationClient(res), parsed.data.ontologyId);
-    const deletedCount = await deleteEntityTypeNodes(ontologyId, parsed.data.entityTypeId);
-    res.json({ deletedCount });
-  } catch (e) {
-    respondMutationError(res, 'delete-type-nodes', 'delete type nodes failed', e);
-  }
-});
-
-// 엔티티 타입 이름 바꾸기 시 그 타입 노드의 type 을 새 이름으로 맞춘다(WD-1646).
-router.post('/graph/rename-type-nodes', ...authedJsonBody({ afterAuth: [requireDelegation] }), async (req, res) => {
-  const parsed = renameTypeNodesBodySchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: 'invalid request body', details: parsed.error.issues });
-    return;
-  }
-  try {
-    const { ontologyId } = await resolveOntologyById(delegationClient(res), parsed.data.ontologyId);
-    const updatedCount = await renameEntityTypeNodes(
-      ontologyId, parsed.data.entityTypeId, parsed.data.newType, parsed.data.expectedType,
-    );
-    res.json({ updatedCount });
-  } catch (e) {
-    respondMutationError(res, 'rename-type-nodes', 'rename type nodes failed', e);
-  }
-});
-
 // 엔티티 타입의 노드를 지금 온톨로지에 맞춘다(WD-1669) — 타입이 지워졌으면 노드 삭제, 이름이 바뀌었으면 type 갱신.
 // firehub-api 아웃박스 워커(WD-1670)가 DB 커밋 뒤에 부른다. 요청에 이름을 싣지 않고 **실행 때의** 온톨로지로
-// 정하므로, 이벤트 순서가 뒤바뀌거나 같은 요청이 중복돼도 결과가 같다(멱등). 쓰기 경로라 delete/rename 과 같이
+// 정하므로, 이벤트 순서가 뒤바뀌거나 같은 요청이 중복돼도 결과가 같다(멱등). 쓰기 경로라
 // resolveOntologyById(테넌트 경계만, 그래프 읽기 판정 없음)로 해소한다. 이 해소가 돌려주는 ontology 가 곧 "지금" 기준이다.
 router.post('/graph/sync-type-nodes', ...authedJsonBody({ afterAuth: [requireDelegation] }), async (req, res) => {
   const parsed = typeNodesBodySchema.safeParse(req.body);

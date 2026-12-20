@@ -2,6 +2,7 @@ package com.smartfirehub.graphreview.service;
 
 import com.smartfirehub.global.exception.ExternalServiceException;
 import com.smartfirehub.global.security.DelegationHeaders;
+import com.smartfirehub.global.security.InternalCallHeaders;
 import com.smartfirehub.global.util.AppJsonWebClients;
 import java.time.Duration;
 import java.util.HashMap;
@@ -30,13 +31,6 @@ import tools.jackson.databind.json.JsonMapper;
 public class GraphMutationClient {
   private static final Logger log = LoggerFactory.getLogger(GraphMutationClient.class);
   private static final Duration TIMEOUT = Duration.ofSeconds(30);
-
-  /**
-   * 엔티티 타입 노드 삭제·이름 바꾸기 timeout(WD-1646 리뷰 후속). 이 두 호출은 온톨로지 행 잠금을 쥔 트랜잭션 안에서 돌고, ai-agent 가 소유
-   * 확인으로 GET /ontology/{id} 를 되부르며 커넥션을 하나 더 쓴다 — 30초를 그대로 기다리면 그동안 같은 온톨로지 편집과 커넥션 풀이 함께 묶인다. 노드
-   * 수에 비례하는 단일 Cypher 라 보통 1초 안에 끝나므로 짧게 둔다.
-   */
-  static final Duration TYPE_EDIT_TIMEOUT = Duration.ofSeconds(10);
 
   private final WebClient webClient;
 
@@ -157,74 +151,45 @@ public class GraphMutationClient {
    * 사유가 조용히 사라져 일반 실패 문구로 퇴화할 수 있다.
    */
   private void postJson(String uri, Object body, String opLabel) {
-    postJsonForBody(uri, body, opLabel);
-  }
-
-  /**
-   * ai-agent POST /agent/graph/delete-type-nodes — 엔티티 타입을 지울 때 그 타입의 Neo4j 노드(와 이어진 관계)를 함께
-   * 지운다(WD-1646). 적재 노드가 0개여도 성공(0건)이다. 지운 노드 수를 돌려준다.
-   */
-  public Integer deleteEntityTypeNodes(long ontologyId, long entityTypeId) {
-    Map<String, Object> body = new HashMap<>();
-    body.put("ontologyId", ontologyId);
-    body.put("entityTypeId", entityTypeId);
-    return readCount(
-        postJsonForBody("/agent/graph/delete-type-nodes", body, "엔티티 타입 노드 삭제", TYPE_EDIT_TIMEOUT),
-        "deletedCount");
-  }
-
-  /**
-   * ai-agent POST /agent/graph/rename-type-nodes — 엔티티 타입 이름을 바꿀 때 그 타입 노드의 type 을 새 이름으로
-   * 맞춘다(WD-1646). 바꾼 노드 수를 돌려준다(0건도 성공, 건수 필드가 없으면 null).
-   *
-   * <p>expectedType 이 있으면 조건부 쓰기다(WD-1646 리뷰 후속) — type 이 지금 expectedType 인 노드만 바꾼다. 롤백 보상(새 이름 → 옛
-   * 이름)만 쓴다 — 늦게 도착한 보상이 그사이 커밋된 다른 이름 바꾸기를 덮지 않게. null 이면 무조건 쓰기(정방향 이름 바꾸기) — 예전에 어긋난 노드도 이번 이름으로
-   * 함께 맞춰진다.
-   */
-  public Integer renameEntityTypeNodes(
-      long ontologyId, long entityTypeId, String expectedType, String newType) {
-    Map<String, Object> body = new HashMap<>();
-    body.put("ontologyId", ontologyId);
-    body.put("entityTypeId", entityTypeId);
-    if (expectedType != null) body.put("expectedType", expectedType);
-    body.put("newType", newType);
-    return readCount(
-        postJsonForBody(
-            "/agent/graph/rename-type-nodes", body, "엔티티 타입 노드 이름 변경", TYPE_EDIT_TIMEOUT),
-        "updatedCount");
-  }
-
-  /**
-   * 응답 JSON 에서 건수 필드를 읽는다. 2xx 인데 바디가 없거나 필드가 숫자가 아니면 계약 불일치(서비스 버전 차이 등)라 경고를 남기고 null(건수 모름)을
-   * 돌려준다 — 0 으로 바꾸면 감사 로그에 「0건」이라는 틀린 사실이 남는다(WD-1646 리뷰 후속). 변경 자체는 성공한 응답이라 실패로 다루지 않는다.
-   */
-  private Integer readCount(String rawBody, String field) {
-    try {
-      JsonNode count =
-          rawBody == null || rawBody.isBlank() ? null : objectMapper.readTree(rawBody).get(field);
-      if (count != null && count.isNumber()) return count.asInt();
-    } catch (Exception e) {
-      log.warn("[graph-mutation] 응답 바디를 읽지 못했다 — 건수({}) 모름으로 처리한다", field, e);
-      return null;
-    }
-    log.warn("[graph-mutation] 응답에 건수 필드({})가 없다(계약 불일치) — 건수 모름으로 처리한다: {}", field, rawBody);
-    return null;
-  }
-
-  /** postJson 과 같은 오류 처리로 호출하고 응답 바디 문자열을 돌려준다(건수를 읽어야 하는 호출용). */
-  private String postJsonForBody(String uri, Object body, String opLabel) {
-    return postJsonForBody(uri, body, opLabel, TIMEOUT);
-  }
-
-  /** 호출마다 timeout 을 정하는 판(타입 편집 호출은 {@link #TYPE_EDIT_TIMEOUT}). */
-  private String postJsonForBody(String uri, Object body, String opLabel, Duration timeout) {
     // 원격 호출 전에 대행 주체를 확정한다 — 없으면 원격이 400 으로 거부할 것이 확정이므로,
     // 사유가 남는 쪽(여기)에서 끊는다.
-    HttpHeaders delegation = DelegationHeaders.require(opLabel);
+    exchange(uri, body, opLabel, DelegationHeaders.require(opLabel));
+  }
+
+  /**
+   * ai-agent POST /agent/graph/sync-type-nodes — 엔티티 타입의 Neo4j 노드를 현재 DB 상태에 맞춘다(WD-1670, 멱등).
+   *
+   * <p>백그라운드 워커가 부르므로 요청 컨텍스트(SecurityContext·TenantContext)가 없다 — {@link
+   * DelegationHeaders#require} 를 쓰지 않고, 작업 행에 저장된 사용자·테넌트를 인자로 받아 대행 헤더({@link
+   * InternalCallHeaders})를 직접 싣는다.
+   *
+   * <p>2xx 가 아니면 모두 다른 호출과 같이 예외로 전파한다(409 → {@link IllegalStateException}, 그 밖의 4xx·5xx·연결 오류·시간
+   * 초과 → {@link ExternalServiceException}). 404 도 특별 취급하지 않는다 — 온톨로지가 사라졌다면 작업 행도 FK CASCADE 로 같이
+   * 사라져 실패 기록이 아무 행도 바꾸지 않고, 행이 남아 있는 404 는 「요청 사용자에게 안 보임」이라 재시도해야 하므로 일반 실패와 같다. 시간 상한은 {@link
+   * #TIMEOUT}(30초).
+   */
+  public void syncEntityTypeNodes(long ontologyId, long entityTypeId, long userId, long tenantId) {
+    Map<String, Object> body = new HashMap<>();
+    body.put("ontologyId", ontologyId);
+    body.put("entityTypeId", entityTypeId);
+
+    HttpHeaders delegation = new HttpHeaders();
+    delegation.set(InternalCallHeaders.ON_BEHALF_OF, String.valueOf(userId));
+    delegation.set(InternalCallHeaders.ON_BEHALF_OF_TENANT, String.valueOf(tenantId));
+
+    exchange("/agent/graph/sync-type-nodes", body, "엔티티 타입 노드 동기화", delegation);
+  }
+
+  /**
+   * 오류 매핑을 공유하는 POST 한 번의 실체. 대행 헤더를 인자로 받아, 요청 컨텍스트가 있는 호출({@link DelegationHeaders#require})과 없는
+   * 호출(백그라운드 워커 — {@link #syncEntityTypeNodes})이 같은 409·400·전송 오류 처리를 쓴다. 모든 호출이 같은 시간 상한({@link
+   * #TIMEOUT})을 쓴다.
+   */
+  private void exchange(String uri, Object body, String opLabel, HttpHeaders delegation) {
     try {
       // 본문은 공유 코덱(앱 매퍼 설정, AppJsonWebClients)이 쓴다(WD-793) — 골든 graphMutationClient_* 가 이 바이트를 못
       // 박는다.
-      return webClient
+      webClient
           .post()
           .uri(uri)
           .headers(headers -> headers.addAll(delegation))
@@ -248,9 +213,8 @@ public class GraphMutationClient {
                       .bodyToMono(String.class)
                       .defaultIfEmpty("")
                       .map(raw -> contractMismatch(raw, opLabel, uri)))
-          .bodyToMono(String.class)
-          .defaultIfEmpty("")
-          .timeout(timeout)
+          .toBodilessEntity()
+          .timeout(TIMEOUT)
           .block();
     } catch (GraphConflictException e) {
       // 409 사유 전달용(#310) — 이미 사용자용 한국어 문구이므로 그대로 위임한다.
@@ -261,7 +225,7 @@ public class GraphMutationClient {
     } catch (RuntimeException e) {
       // 전송 계층 실패(연결 거부·5xx·타임아웃). 상세는 로그에만 남긴다(#313).
       log.error("[graph-mutation] {} 호출 실패 (uri={})", opLabel, uri, e);
-      throw new ExternalServiceException(userFacingFailure(opLabel, e, timeout), e);
+      throw new ExternalServiceException(userFacingFailure(opLabel, e), e);
     }
   }
 
@@ -273,7 +237,7 @@ public class GraphMutationClient {
    * 브라우저로 샌다. 대신 무엇이 실패했고 지금 무엇을 하면 되는지만 남기고, 원인 추적에 필요한 원문은 위 {@code log.error}가 담당한다. 사용자 입력이 원인인
    * 실패는 이 경로로 오지 않는다 — ai-agent가 409 + 한국어 사유로 돌려주고(#310, #311) 위에서 통과된다.
    */
-  private String userFacingFailure(String opLabel, RuntimeException e, Duration timeout) {
+  private String userFacingFailure(String opLabel, RuntimeException e) {
     if (e instanceof WebClientResponseException res) {
       return "AI 그래프 서비스가 "
           + opLabel
@@ -283,7 +247,7 @@ public class GraphMutationClient {
     }
     if (e.getCause() instanceof TimeoutException) {
       return "AI 그래프 서비스 응답이 "
-          + timeout.toSeconds()
+          + TIMEOUT.toSeconds()
           + "초 안에 오지 않아 "
           + opLabel
           + "에 실패했습니다. 잠시 후 다시 시도해 주세요.";

@@ -10,6 +10,7 @@ import com.smartfirehub.jooq.Public;
 import com.smartfirehub.jooq.tables.DatasetMapping.DatasetMappingPath;
 import com.smartfirehub.jooq.tables.DatasetOntology.DatasetOntologyPath;
 import com.smartfirehub.jooq.tables.GraphOntologySource.GraphOntologySourcePath;
+import com.smartfirehub.jooq.tables.GraphSyncJob.GraphSyncJobPath;
 import com.smartfirehub.jooq.tables.OntologyEntityType.OntologyEntityTypePath;
 import com.smartfirehub.jooq.tables.OntologyRelation.OntologyRelationPath;
 import com.smartfirehub.jooq.tables.Tenant.TenantPath;
@@ -233,6 +234,19 @@ public class Ontology extends TableImpl<OntologyRecord> {
             _graphOntologySource = new GraphOntologySourcePath(this, null, Keys.GRAPH_ONTOLOGY_SOURCE__GRAPH_ONTOLOGY_SOURCE_ONTOLOGY_ID_FKEY.getInverseKey());
 
         return _graphOntologySource;
+    }
+
+    private transient GraphSyncJobPath _graphSyncJob;
+
+    /**
+     * Get the implicit to-many join path to the
+     * <code>public.graph_sync_job</code> table
+     */
+    public GraphSyncJobPath graphSyncJob() {
+        if (_graphSyncJob == null)
+            _graphSyncJob = new GraphSyncJobPath(this, null, Keys.GRAPH_SYNC_JOB__GRAPH_SYNC_JOB_ONTOLOGY_ID_FKEY.getInverseKey());
+
+        return _graphSyncJob;
     }
 
     private transient OntologyEntityTypePath _ontologyEntityType;

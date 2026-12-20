@@ -37,6 +37,7 @@ import com.smartfirehub.jooq.tables.EmbeddingReembedState.EmbeddingReembedStateP
 import com.smartfirehub.jooq.tables.FileDatasetConfig.FileDatasetConfigPath;
 import com.smartfirehub.jooq.tables.GraphOntologySource.GraphOntologySourcePath;
 import com.smartfirehub.jooq.tables.GraphReviewItem.GraphReviewItemPath;
+import com.smartfirehub.jooq.tables.GraphSyncJob.GraphSyncJobPath;
 import com.smartfirehub.jooq.tables.Membership.MembershipPath;
 import com.smartfirehub.jooq.tables.MetricSnapshot.MetricSnapshotPath;
 import com.smartfirehub.jooq.tables.NotificationOutbox.NotificationOutboxPath;
@@ -840,6 +841,19 @@ public class Tenant extends TableImpl<TenantRecord> {
             _graphReviewItem = new GraphReviewItemPath(this, null, Keys.GRAPH_REVIEW_ITEM__GRAPH_REVIEW_ITEM_TENANT_ID_FKEY.getInverseKey());
 
         return _graphReviewItem;
+    }
+
+    private transient GraphSyncJobPath _graphSyncJob;
+
+    /**
+     * Get the implicit to-many join path to the
+     * <code>public.graph_sync_job</code> table
+     */
+    public GraphSyncJobPath graphSyncJob() {
+        if (_graphSyncJob == null)
+            _graphSyncJob = new GraphSyncJobPath(this, null, Keys.GRAPH_SYNC_JOB__GRAPH_SYNC_JOB_TENANT_ID_FKEY.getInverseKey());
+
+        return _graphSyncJob;
     }
 
     private transient MembershipPath _membership;
