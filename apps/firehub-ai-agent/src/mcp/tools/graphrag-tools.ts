@@ -13,6 +13,7 @@ import { bootstrapConstraints } from '../../graphrag/neo4j-client.js';
 import { retrieve } from '../../graphrag/retriever.js';
 import { projectTableDataset, DataPage } from '../../graphrag/table-projection.js';
 import { reconcileIngestedNodes } from '../../graphrag/entity-type-nodes.js';
+import { reconcileIngestedEdges } from '../../graphrag/relation-reconcile.js';
 import type { ReconcileDeps } from '../../graphrag/ingest-reconcile.js';
 import type { VerifiedOntologyId } from '../../graphrag/verified-ontology-id.js';
 import { deserializeOntology } from '../../graphrag/ontology.js';
@@ -318,6 +319,7 @@ export function registerGraphragTools(
   const reconcileDepsFor = (ontologyId: VerifiedOntologyId): ReconcileDeps => ({
     refetchOntology: () => shareClient.getOntologyById(ontologyId, { bypassCache: true }).then(deserializeOntology),
     reconcile: (keys, cur) => reconcileIngestedNodes(ontologyId, keys, cur),
+    reconcileEdges: (edges, cur) => reconcileIngestedEdges(ontologyId, edges, cur),
   });
 
   return [

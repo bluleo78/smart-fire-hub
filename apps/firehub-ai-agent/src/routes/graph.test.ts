@@ -8,15 +8,16 @@ import type { FireHubApiClient } from '../mcp/api-client.js';
 // merge-entities/add-entity/add-relation 핸들러가 entityType→typeId 변환용 온톨로지를 fetch한다 —
 // 실제 HTTP 호출 없이 고정 온톨로지로 대체. datasetId 는 이제 필수 필드라(#678) "기본 온톨로지" 폴백은 없다.
 // vi.mock 팩토리는 호이스팅되므로, 팩토리 안에서 참조하는 값도 vi.hoisted로 함께 끌어올려야 한다.
-const { mergeEntitiesMock, setEntityPropertyMock, addEntityMock, addRelationMock, deleteTypeNodesMock, renameTypeNodesMock, syncTypeNodesMock, boundOntology } = vi.hoisted(() => ({
+const { mergeEntitiesMock, setEntityPropertyMock, addEntityMock, addRelationMock, deleteTypeNodesMock, renameTypeNodesMock, syncTypeNodesMock, reconcileRelationMock, boundOntology } = vi.hoisted(() => ({
   mergeEntitiesMock: vi.fn(), setEntityPropertyMock: vi.fn(), addEntityMock: vi.fn(),
-  deleteTypeNodesMock: vi.fn(), renameTypeNodesMock: vi.fn(), syncTypeNodesMock: vi.fn(),
+  deleteTypeNodesMock: vi.fn(), renameTypeNodesMock: vi.fn(), syncTypeNodesMock: vi.fn(), reconcileRelationMock: vi.fn(),
   addRelationMock: vi.fn().mockResolvedValue(undefined),
   boundOntology: { domain: 'bound', schemaVersion: 2, entities: [], relations: [] },
 }));
 vi.mock('../graphrag/synonym-merge.js', () => ({ mergeEntities: mergeEntitiesMock }));
 vi.mock('../graphrag/property-mutation.js', () => ({ setEntityProperty: setEntityPropertyMock }));
 vi.mock('../graphrag/entity-type-nodes.js', () => ({ deleteEntityTypeNodes: deleteTypeNodesMock, renameEntityTypeNodes: renameTypeNodesMock, syncEntityTypeNodes: syncTypeNodesMock }));
+vi.mock('../graphrag/relation-reconcile.js', () => ({ reconcileRelation: reconcileRelationMock }));
 vi.mock('../graphrag/entity-add.js', () => ({ addEntity: addEntityMock }));
 vi.mock('../graphrag/relation-add.js', () => ({ addRelation: addRelationMock }));
 vi.mock('../graphrag/neo4j-client.js', () => ({ readWholeGraph: vi.fn() }));
@@ -245,19 +246,23 @@ describe('POST /agent/graph/add-entity', () => {
   beforeEach(() => vi.clearAllMocks());
 
   // merge-entities와 동일한 이유(#1) — datasetId 로 바인딩된 온톨로지를 해소한다.
-  it('datasetId를 resolveDatasetOntology로 바인딩된 온톨로지 변환에 쓴다', async () => {
-    addEntityMock.mockResolvedValue({ mergedIntoName: '2026년 정기 점검' });
+  it('resolveDatasetOntology 가 돌려준 온톨로지(요청마다 새로 읽은 지금 것)를 addEntity 에 넘기고 200 + skippedRelations 를 돌려준다', async () => {
+    addEntityMock.mockResolvedValue({ mergedIntoName: '2026년 정기 점검', skippedRelations: 1 });
+    vi.mocked(resolveDatasetOntology).mockResolvedValueOnce({
+      ontology: { domain: 'fresh', schemaVersion: 5, entities: [], relations: [] }, ontologyId: 42,
+    } as never);
     const res = await request(app)
       .post('/agent/graph/add-entity')
       .set(authHeader)
       .send({ entityType: 'Inspection', name: '2026년 정기점검', datasetId: 900 });
 
-    // WD-1668: 204 → 200 + 합쳐진 처음 이름(없으면 null)
+    // WD-1668: 204 → 200 + 합쳐진 처음 이름(없으면 null), WD-1672: 건너뛴 관계 수
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ mergedIntoName: '2026년 정기 점검' });
+    expect(res.body).toEqual({ mergedIntoName: '2026년 정기 점검', skippedRelations: 1 });
     expect(resolveDatasetOntology).toHaveBeenCalledWith(expect.anything(), 900);
+    // addEntity 는 해소가 돌려준 그 온톨로지를 받는다(별도 재조회 없음).
     expect(addEntityMock).toHaveBeenCalledWith(
-      boundOntology,
+      expect.objectContaining({ domain: 'fresh', schemaVersion: 5 }),
       42,
       expect.objectContaining({ entityType: 'Inspection', name: '2026년 정기점검' }),
     );
@@ -440,6 +445,64 @@ describe('POST /agent/graph/sync-type-nodes (WD-1669)', () => {
     syncTypeNodesMock.mockRejectedValueOnce(new Error('neo4j down'));
     const res = await request(app).post(path).set(authHeader).send({ ontologyId: 5, entityTypeId: 1 });
     expect(res.status).toBe(502);
+  });
+});
+
+// WD-1672: 관계 삭제·이름 바꾸기 시 그 관계의 간선을 지금 온톨로지에 맞춘다 — firehub-api 가 호출.
+describe('POST /agent/graph/reconcile-relation', () => {
+  const body = { ontologyId: 5, relationId: 10, oldName: '담당', subjectTypeId: 1, objectTypeId: 2 };
+  beforeEach(() => {
+    vi.clearAllMocks();
+    reconcileRelationMock.mockResolvedValue({ deleted: 3, renamed: 2 });
+  });
+
+  it('해소한 ontologyId 와 해소가 돌려준 지금 온톨로지로 맞추고 {deleted, renamed} 를 200 으로 돌려준다', async () => {
+    vi.mocked(resolveOntologyById).mockResolvedValueOnce({
+      ontology: { domain: 'fresh', schemaVersion: 5, entities: [], relations: [] }, ontologyId: 42,
+    } as never);
+    const res = await request(app).post('/agent/graph/reconcile-relation').set(authHeader).send(body);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ deleted: 3, renamed: 2 });
+    expect(resolveOntologyById).toHaveBeenCalledWith(expect.anything(), 5);
+    expect(reconcileRelationMock).toHaveBeenCalledWith(
+      42,
+      { relationId: 10, oldName: '담당', subjectTypeId: 1, objectTypeId: 2 },
+      expect.objectContaining({ domain: 'fresh' }),
+    );
+    expect(resolveReadableOntologyById).not.toHaveBeenCalled();
+  });
+
+  it('묶음 실패(failed)는 응답에 그대로 싣는다', async () => {
+    reconcileRelationMock.mockResolvedValueOnce({ deleted: 1, renamed: 0, failed: true });
+    const res = await request(app).post('/agent/graph/reconcile-relation').set(authHeader).send(body);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ deleted: 1, renamed: 0, failed: true });
+  });
+
+  it.each([
+    [{ ...body, ontologyId: 0 }],
+    [{ ...body, oldName: '' }],
+    [{ ontologyId: 5, relationId: 10, oldName: '담당', subjectTypeId: 1 }],
+    [{ ...body, relationId: 'x' }],
+  ])('본문 오류는 400 이고 아무것도 호출하지 않는다', async (bad) => {
+    const res = await request(app).post('/agent/graph/reconcile-relation').set(authHeader).send(bad);
+    expect(res.status).toBe(400);
+    expect(resolveOntologyById).not.toHaveBeenCalled();
+    expect(reconcileRelationMock).not.toHaveBeenCalled();
+  });
+
+  it('대행 헤더가 없으면 400 이다', async () => {
+    const res = await request(app).post('/agent/graph/reconcile-relation').set('Authorization', 'Internal test-internal-token').send(body);
+    expect(res.status).toBe(400);
+    expect(reconcileRelationMock).not.toHaveBeenCalled();
+  });
+
+  it('해소 실패 시 맞추지 않고, 맞추기 예외는 502 다', async () => {
+    vi.mocked(resolveOntologyById).mockRejectedValueOnce(new Error('forbidden'));
+    expect((await request(app).post('/agent/graph/reconcile-relation').set(authHeader).send(body)).status).toBe(502);
+    expect(reconcileRelationMock).not.toHaveBeenCalled();
+    reconcileRelationMock.mockRejectedValueOnce(new Error('neo4j down'));
+    expect((await request(app).post('/agent/graph/reconcile-relation').set(authHeader).send(body)).status).toBe(502);
   });
 });
 

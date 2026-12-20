@@ -75,17 +75,23 @@ async function mergeGraph(
     // 크로스 온톨로지 엣지는 읽기측 양끝점 술어를 통과하지 못해 조용히 사라지는 엣지가 된다.
     // schemaVersion은 저장만 하고 읽기 API(GraphEdge)에는 노출하지 않는다(소비자 생기면 노출 — 노드측
     // 소비자(NodeDetailDrawer)만 우선 구현).
+    // relationId(WD-1672)도 schemaVersion 과 같은 이유로 neo4j.int 로 바인딩한다(#308). 없으면 null 이라
+    // 위 coalesce 가 기존 간선 값을 지우지 않는다(relationId 없는 옛 경로의 재적재가 값을 null 로 덮지 않음).
+    const relsParam = graph.relations.map((r) => ({
+      ...r, relationId: r.relationId !== undefined ? neo4j.int(r.relationId) : null,
+    }));
     const relResult = await session.run(
       `UNWIND $rels AS r
        MATCH (a:Entity {key: r.subjectKey}), (b:Entity {key: r.objectKey})
        WHERE a.ontologyId = $ontologyId AND b.ontologyId = $ontologyId
        MERGE (a)-[x:REL {type: r.type}]->(b)
        SET x.schemaVersion = $schemaVersion, x.ontologyId = $ontologyId
+       SET x.relationId = coalesce(r.relationId, x.relationId)
        SET x.${provField} =
          CASE WHEN $${provParam} IN coalesce(x.${provField}, [])
               THEN x.${provField} ELSE coalesce(x.${provField}, []) + $${provParam} END
        RETURN count(x) AS merged`,
-      { rels: graph.relations, [provParam]: provValue, schemaVersion: schemaVersionInt, ontologyId: ontologyIdInt },
+      { rels: relsParam, [provParam]: provValue, schemaVersion: schemaVersionInt, ontologyId: ontologyIdInt },
     );
     // 요청한 건수가 아니라 **실제로 MERGE 된 건수**를 돌려준다. 끝점이 없거나(적재 순서) 다른
     // 온톨로지 소속이면 위 MATCH 가 그 행을 버리는데, 예전처럼 graph.relations.length 를 그대로

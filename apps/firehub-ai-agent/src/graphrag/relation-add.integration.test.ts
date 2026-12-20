@@ -2,7 +2,7 @@
 // ZZTEST_ 마커 노드만 생성/삭제(dev 그래프 무손상). blanket delete 절대 금지.
 import { VerifiedOntologyId } from './verified-ontology-id.js';
 import { describe, it, expect, afterEach, beforeAll, afterAll } from 'vitest';
-import { bootstrapConstraints, closeDriver } from './neo4j-client.js';
+import { bootstrapConstraints, closeDriver, getSession } from './neo4j-client.js';
 import { cleanupMarked, edgeCount, makeNode } from './__fixtures__/neo4j.js';
 import { addRelation } from './relation-add.js';
 import { GraphTargetMissingError, OntologyConformanceError } from './graph-mutation-guard.js';
@@ -29,6 +29,21 @@ describe('addRelation (실 Neo4j)', () => {
     await mkA(); await mkB();
     await addRelation(CORE_ONTOLOGY, 9 as VerifiedOntologyId, kA, 'CAUSED_BY', kB, [7]);
     expect(await edgeCount(kA, kB)).toBe(1);
+  });
+
+  // WD-1672 완료 기준 8 — 새 간선에 관계 정의 id 를 INTEGER 로 쓴다(Incident -CAUSED_BY-> Cause = id 2).
+  it('새 간선에 relationId 를 INTEGER 로 쓴다', async () => {
+    await mkA(); await mkB();
+    await addRelation(CORE_ONTOLOGY, OID, kA, 'CAUSED_BY', kB, [7]);
+    const s = getSession();
+    try {
+      const r = await s.run(
+        'MATCH (:Entity {key:$a})-[x:REL]->(:Entity {key:$b}) RETURN x.relationId AS id, valueType(x.relationId) AS t',
+        { a: kA, b: kB },
+      );
+      expect(r.records[0].get('id').toNumber()).toBe(2);
+      expect(r.records[0].get('t')).toMatch(/^INTEGER/);
+    } finally { await s.close(); }
   });
 
   it('끝점이 없으면 엣지를 만들지 않고 실패를 던진다 — 무음 유실 방지(#310)', async () => {

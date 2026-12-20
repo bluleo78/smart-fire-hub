@@ -25,6 +25,16 @@ describe('rowToGraph', () => {
     expect(g.relations[0].type).toBe('OCCURRED_AT');
   });
 
+  // WD-1672: 표 투영 간선에도 온톨로지 관계 id 를 싣는다(매핑의 subjectRef/objectRef 엔티티 타입으로 트리플을 찾는다).
+  it('관계에 relationId 를 싣고, id 없는 온톨로지면 키 자체가 없다', () => {
+    const withId = { ...CORE_ONTOLOGY, relations: CORE_ONTOLOGY.relations.map((r) => (r.relation === 'OCCURRED_AT' ? { ...r, id: 88 } : r)) };
+    const g = rowToGraph({ inc: '사건1', bld: '건물1', loss: '' }, withId, mapping);
+    expect(g.relations[0].relationId).toBe(88);
+    const noId = { ...CORE_ONTOLOGY, relations: CORE_ONTOLOGY.relations.map(({ id: _id, ...r }) => r) };
+    const g2 = rowToGraph({ inc: '사건1', bld: '건물1', loss: '' }, noId, mapping);
+    expect('relationId' in g2.relations[0]).toBe(false);
+  });
+
   it('빈 nameColumn 엔티티와 그에 의존하는 관계는 skip', () => {
     const g = rowToGraph({ inc: '사건2', bld: '', loss: '' }, CORE_ONTOLOGY, mapping);
     expect(g.entities).toHaveLength(1); // Building skip
@@ -95,10 +105,11 @@ describe('projectTableDataset 적재 마무리 맞추기(WD-1657)', () => {
     const load = vi.fn().mockResolvedValue({ nodes: 0, relations: 0 });
     const bumped = { ...CORE_ONTOLOGY, schemaVersion: CORE_ONTOLOGY.schemaVersion + 1 };
     const reconcile = vi.fn().mockResolvedValue({ deleted: 3, renamed: 0 });
+    const reconcileEdges = vi.fn().mockResolvedValue({ edgesDeleted: 2, edgesRenamed: 1 });
     const deps = {
       fetchRows: vi.fn(async () => ({ rows: [{ inc: 'A', bld: 'X', loss: '1' }, { inc: 'A', bld: 'X', loss: '1' }], totalPages: 1 })),
       load,
-      reconcile: { refetchOntology: vi.fn().mockResolvedValue(bumped), reconcile },
+      reconcile: { refetchOntology: vi.fn().mockResolvedValue(bumped), reconcile, reconcileEdges },
     };
     const summary = await projectTableDataset(deps, 903, CORE_ONTOLOGY, 5 as VerifiedOntologyId, mapping);
 
@@ -109,13 +120,20 @@ describe('projectTableDataset 적재 마무리 맞추기(WD-1657)', () => {
       entityKey(entityTypeId(CORE_ONTOLOGY, 'Incident'), 'A'),
     ].sort());
     expect(current).toBe(bumped);
-    expect(summary.reconciled).toEqual({ deleted: 3, renamed: 0 });
+    // WD-1672: 쓴 간선(두 행이 같은 간선이면 한 번)이 relationId 와 함께 간선 맞추기로 간다.
+    expect(reconcileEdges).toHaveBeenCalledTimes(1);
+    expect(reconcileEdges).toHaveBeenCalledWith([{
+      subjectKey: entityKey(entityTypeId(CORE_ONTOLOGY, 'Incident'), 'A'), type: 'OCCURRED_AT',
+      objectKey: entityKey(entityTypeId(CORE_ONTOLOGY, 'Building'), 'X'), relationId: expect.any(Number),
+    }], bumped);
+    expect(summary.edgeCount).toBe(1);
+    expect(summary.reconciled).toEqual({ deleted: 3, renamed: 0, edgesDeleted: 2, edgesRenamed: 1 });
   });
 
-  it('reconcile 을 안 주면 reconciled 는 {0,0}', async () => {
+  it('reconcile 을 안 주면 reconciled 는 모두 0', async () => {
     const deps = { fetchRows: vi.fn(async () => ({ rows: [], totalPages: 1 })), load: vi.fn() };
     const summary = await projectTableDataset(deps, 904, CORE_ONTOLOGY, 5 as VerifiedOntologyId, mapping);
-    expect(summary.reconciled).toEqual({ deleted: 0, renamed: 0 });
+    expect(summary.reconciled).toEqual({ deleted: 0, renamed: 0, edgesDeleted: 0, edgesRenamed: 0 });
   });
 
   // WD-1657: 페이지 쓰기가 도중에 실패해도 이미 쓴 노드를 맞춘 뒤 원래 오류를 던진다.
@@ -123,10 +141,11 @@ describe('projectTableDataset 적재 마무리 맞추기(WD-1657)', () => {
     const boom = new Error('neo4j write failed');
     const bumped = { ...CORE_ONTOLOGY, schemaVersion: CORE_ONTOLOGY.schemaVersion + 1 };
     const reconcile = vi.fn().mockResolvedValue({ deleted: 0, renamed: 1 });
+    const reconcileEdges = vi.fn().mockResolvedValue({ edgesDeleted: 0, edgesRenamed: 0 });
     const deps = {
       fetchRows: vi.fn(async () => ({ rows: [{ inc: 'A', bld: 'X', loss: '1' }], totalPages: 1 })),
       load: vi.fn().mockRejectedValue(boom),
-      reconcile: { refetchOntology: vi.fn().mockResolvedValue(bumped), reconcile },
+      reconcile: { refetchOntology: vi.fn().mockResolvedValue(bumped), reconcile, reconcileEdges },
     };
     await expect(projectTableDataset(deps, 905, CORE_ONTOLOGY, 5 as VerifiedOntologyId, mapping)).rejects.toBe(boom);
     expect(reconcile).toHaveBeenCalledTimes(1);
@@ -134,5 +153,8 @@ describe('projectTableDataset 적재 마무리 맞추기(WD-1657)', () => {
       entityKey(entityTypeId(CORE_ONTOLOGY, 'Building'), 'X'),
       entityKey(entityTypeId(CORE_ONTOLOGY, 'Incident'), 'A'),
     ].sort());
+    // WD-1672: load 가 실패한 페이지가 쓰려던 간선도 load 전에 모아 맞춘다.
+    expect(reconcileEdges).toHaveBeenCalledTimes(1);
+    expect(reconcileEdges.mock.calls[0][0]).toHaveLength(1);
   });
 });

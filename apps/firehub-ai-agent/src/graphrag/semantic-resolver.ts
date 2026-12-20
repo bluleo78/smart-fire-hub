@@ -179,7 +179,9 @@ export function applyCanonicalMap(graph: ResolvedGraph, map: Map<string, Resolve
     const dedup = `${subjectKey}|${r.type}|${objectKey}`;
     if (relSeen.has(dedup)) continue;
     relSeen.add(dedup);
-    relations.push({ subjectKey, type: r.type, objectKey });
+    // relationId(WD-1672)는 재작성해도 유지한다 — 안 그러면 문서 적재 경로(ingest)가 간선에 relationId 를 못 쓴다.
+    // dedup 키(주어·관계·목적어)가 같으면 relationId 도 같아 첫 항목 것을 써도 무방하다.
+    relations.push({ subjectKey, type: r.type, objectKey, ...(r.relationId !== undefined ? { relationId: r.relationId } : {}) });
   }
 
   return { entities: [...entityByKey.values()], relations };

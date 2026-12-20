@@ -41,10 +41,10 @@ export function createReviewApi(client: AxiosInstance) {
     },
     // 저신뢰 엔티티(+보류 관계)를 검수 대기열에 등록(이미 존재하면 서버가 무시).
     async recordPendingEntity(item: {
-      datasetId: number; entityType: EntityType; name: string;
+      datasetId: number; entityType: EntityType; entityTypeId: number; name: string;
       properties?: Record<string, number | string>; sourceChunkIds: number[];
       confidence: number; reason?: string;
-      relations: { relType: string; direction: 'out' | 'in'; otherKey: string }[];
+      relations: { relType: string; direction: 'out' | 'in'; otherKey: string; relationId?: number }[];
     }): Promise<void> {
       await client.post('/graphrag/review-items/entity/pending', item);
     },
@@ -61,7 +61,7 @@ export function createReviewApi(client: AxiosInstance) {
     async recordPendingRelation(item: {
       datasetId: number; subjectKey: string; relType: string; objectKey: string;
       subjectName: string; objectName: string; sourceChunkIds: number[];
-      confidence: number; reason?: string;
+      confidence: number; reason?: string; relationId?: number;
     }): Promise<void> {
       await client.post('/graphrag/review-items/relation/pending', item);
     },

@@ -67,6 +67,38 @@ describe('review-api', () => {
   });
 });
 
+describe('review-api — 검수 대기 기록의 타입 id·relationId (WD-1672)', () => {
+  const api = () => createReviewApi(axios.create({ baseURL: 'http://api.test' }));
+
+  it('recordPendingEntity 는 entityTypeId 와 관계별 relationId 를 POST 본문에 싣는다', async () => {
+    const scope = nock('http://api.test')
+      .post('/graphrag/review-items/entity/pending', {
+        datasetId: 7, entityType: 'Incident', entityTypeId: 1, name: '본관화재', sourceChunkIds: [1], confidence: 0.3,
+        relations: [{ relType: 'OCCURRED_AT', direction: 'out', otherKey: '2:본관', relationId: 1 }],
+      })
+      .reply(200);
+    await api().recordPendingEntity({
+      datasetId: 7, entityType: 'Incident', entityTypeId: 1, name: '본관화재', sourceChunkIds: [1], confidence: 0.3,
+      relations: [{ relType: 'OCCURRED_AT', direction: 'out', otherKey: '2:본관', relationId: 1 }],
+    });
+    expect(scope.isDone()).toBe(true);
+  });
+
+  it('recordPendingRelation 은 relationId 를 POST 본문에 싣는다', async () => {
+    const scope = nock('http://api.test')
+      .post('/graphrag/review-items/relation/pending', {
+        datasetId: 7, subjectKey: '1:a', relType: 'OCCURRED_AT', objectKey: '2:b',
+        subjectName: 'a', objectName: 'b', sourceChunkIds: [1], confidence: 0.3, relationId: 1,
+      })
+      .reply(200);
+    await api().recordPendingRelation({
+      datasetId: 7, subjectKey: '1:a', relType: 'OCCURRED_AT', objectKey: '2:b',
+      subjectName: 'a', objectName: 'b', sourceChunkIds: [1], confidence: 0.3, relationId: 1,
+    });
+    expect(scope.isDone()).toBe(true);
+  });
+});
+
 // 검수 인박스 소비측(목록·근거·승인·거부) — 기존에는 firehub-web 전용이라 계약 테스트가 없었다.
 describe('review-api — 검수 인박스 소비', () => {
   const api = () => createReviewApi(axios.create({ baseURL: 'http://api.test' }));

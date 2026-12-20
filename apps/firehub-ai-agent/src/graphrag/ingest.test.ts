@@ -35,7 +35,25 @@ describe('ingestDataset', () => {
     expect(mockEmbed).toHaveBeenCalled();
 
     // 청크 간 동일 엔티티(A, B)가 중복 추출되었으므로 distinct canonical 엔티티는 2개, 관계는 1개.
-    expect(summary).toEqual({ datasetId: 7, chunks: 2, entities: 2, relations: 1, reconciled: { deleted: 0, renamed: 0 } });
+    expect(summary).toEqual({ datasetId: 7, chunks: 2, entities: 2, relations: 1, reconciled: { deleted: 0, renamed: 0, edgesDeleted: 0, edgesRenamed: 0 } });
+  });
+
+  // WD-1672: 전역 해소의 canonical 재작성(applyCanonicalMap)을 거쳐도 relationId 가 load 로 전달돼야 한다.
+  it('load 가 받는 그래프의 관계에 relationId 가 실려 있다', async () => {
+    const load = vi.fn().mockResolvedValue({ nodes: 2, relations: 1 });
+    const deps: IngestDeps = {
+      listChunks: vi.fn().mockResolvedValue([{ chunkId: 10, content: 'c1' }]),
+      extract: vi.fn().mockResolvedValue({
+        entities: [{ type: 'Incident', name: 'A' }, { type: 'Cause', name: 'B' }],
+        relations: [{ subject: 'A', type: 'CAUSED_BY', object: 'B' }],
+      }),
+      load,
+      embed: mockEmbed,
+    };
+    await ingestDataset(deps, 7, CORE_ONTOLOGY, 99);
+    const graph = load.mock.calls[0][0];
+    expect(graph.relations).toHaveLength(1);
+    expect(graph.relations[0].relationId).toBe(2); // CORE_ONTOLOGY 의 Incident-CAUSED_BY->Cause
   });
 
   // #678: mergeGraph가 ontologyId를 SET하려면 ingestDataset이 deps.load에 4번째 인자로 전달해야 한다.
@@ -457,12 +475,81 @@ describe('ingestDataset 저신뢰 관계 보류', () => {
   });
 });
 
+describe('ingestDataset 검수 대기 기록의 타입 id·relationId (WD-1672)', () => {
+  it('엔티티 대기 페이로드에 entityTypeId 가, 딸린 정의된 관계에 relationId 가 실린다(주어/목적어 방향 모두)', async () => {
+    const loads: ResolvedGraph[] = []; const pending: PendingItem[] = [];
+    const deps = baseDeps({
+      lookupEntityDecision: () => Promise.resolve(undefined),
+      extract: extractFrom({ c1: { entities: [
+        { type: 'Incident', name: '본관화재', confidence: 0.3 },   // 보류 — 관계의 주어
+        { type: 'Building', name: '본관', confidence: 0.3 },        // 보류 — 관계의 목적어
+      ], relations: [{ subject: '본관화재', type: 'OCCURRED_AT', object: '본관', confidence: 0.9 }] } }),
+    }, loads, pending);
+    await ingestDataset(deps, 122, CORE_ONTOLOGY, 99);
+    const inc = pending.find((p) => p.entityType === 'Incident')!;
+    const bld = pending.find((p) => p.entityType === 'Building')!;
+    expect(inc.entityTypeId).toBe(entityTypeId(CORE_ONTOLOGY, 'Incident'));
+    expect(bld.entityTypeId).toBe(entityTypeId(CORE_ONTOLOGY, 'Building'));
+    expect(inc.relations).toEqual([expect.objectContaining({ direction: 'out', relType: 'OCCURRED_AT', relationId: 1 })]);
+    expect(bld.relations).toEqual([expect.objectContaining({ direction: 'in', relType: 'OCCURRED_AT', relationId: 1 })]);
+  });
+
+  it('정의 없는 관계는 relationId 키 자체가 없다(엔티티 페이로드)', async () => {
+    const loads: ResolvedGraph[] = []; const pending: PendingItem[] = [];
+    const deps = baseDeps({
+      lookupEntityDecision: () => Promise.resolve(undefined),
+      extract: extractFrom({ c1: { entities: [
+        { type: 'Cause', name: '노후배선', confidence: 0.3 },
+        { type: 'Cause', name: '과부하', confidence: 0.9 },
+      ], relations: [{ subject: '노후배선', type: 'CAUSED_BY', object: '과부하', confidence: 0.9 }] } }),
+    }, loads, pending);
+    await ingestDataset(deps, 122, CORE_ONTOLOGY, 99);
+    expect(pending[0].entityTypeId).toBe(entityTypeId(CORE_ONTOLOGY, 'Cause'));
+    expect(pending[0].relations).toHaveLength(1);
+    expect('relationId' in pending[0].relations[0]).toBe(false);
+  });
+
+  it('관계 대기 페이로드에 relationId 가 실린다', async () => {
+    const loads: ResolvedGraph[] = []; const relPending: RelPendingItem[] = [];
+    const deps: IngestDeps = {
+      listChunks: () => Promise.resolve([{ chunkId: 1, content: 'c1' }]),
+      extract: extractFrom({ c1: { entities: [
+        { type: 'Incident', name: '본관화재', confidence: 0.9 }, { type: 'Building', name: '본관', confidence: 0.9 },
+      ], relations: [{ subject: '본관화재', type: 'OCCURRED_AT', object: '본관', confidence: 0.3 }] } }),
+      load: (g) => { loads.push(g); return Promise.resolve({ nodes: g.entities.length, relations: g.relations.length }); },
+      embed: orthogonalEmbed,
+      lookupRelationDecision: () => Promise.resolve(undefined),
+      recordPendingRelation: (item) => { relPending.push(item); return Promise.resolve(); },
+    };
+    await ingestDataset(deps, 122, CORE_ONTOLOGY, 99);
+    expect(relPending).toHaveLength(1);
+    expect(relPending[0].relationId).toBe(1);
+  });
+
+  it('정의 없는 관계의 관계 대기 페이로드에는 relationId 키가 없다', async () => {
+    const relPending: RelPendingItem[] = [];
+    const deps: IngestDeps = {
+      listChunks: () => Promise.resolve([{ chunkId: 1, content: 'c1' }]),
+      extract: extractFrom({ c1: { entities: [
+        { type: 'Cause', name: '누전', confidence: 0.9 }, { type: 'Cause', name: '과부하', confidence: 0.9 },
+      ], relations: [{ subject: '누전', type: 'CAUSED_BY', object: '과부하', confidence: 0.3 }] } }),
+      load: (g) => Promise.resolve({ nodes: g.entities.length, relations: g.relations.length }),
+      embed: orthogonalEmbed,
+      lookupRelationDecision: () => Promise.resolve(undefined),
+      recordPendingRelation: (item) => { relPending.push(item); return Promise.resolve(); },
+    };
+    await ingestDataset(deps, 122, CORE_ONTOLOGY, 99);
+    expect(relPending).toHaveLength(1);
+    expect('relationId' in relPending[0]).toBe(false);
+  });
+});
+
 describe('ingestDataset 적재 마무리 맞추기(WD-1657)', () => {
-  const rec0 = { deleted: 0, renamed: 0 };
+  const rec0 = { deleted: 0, renamed: 0, edgesDeleted: 0, edgesRenamed: 0 };
   // 시작 버전보다 올라간 온톨로지 — 적재 도중 UI 에서 온톨로지가 바뀐 상황.
   const bumped = { ...CORE_ONTOLOGY, schemaVersion: CORE_ONTOLOGY.schemaVersion + 1 };
 
-  it('reconcile 을 안 주면 요약의 reconciled 는 {0,0}', async () => {
+  it('reconcile 을 안 주면 요약의 reconciled 는 모두 0', async () => {
     const deps = baseDeps({ extract: extractFrom({ c1: { entities: [{ type: 'Incident', name: 'A' }] } }), listChunks: () => Promise.resolve([{ chunkId: 1, content: 'c1' }]) }, [], []);
     const summary = await ingestDataset(deps, 1, CORE_ONTOLOGY, 99);
     expect(summary.reconciled).toEqual(rec0);
@@ -470,6 +557,7 @@ describe('ingestDataset 적재 마무리 맞추기(WD-1657)', () => {
 
   it('버전이 올라가면 적재된 key 집합(보류 key 제외)으로 맞추고 결과를 요약에 싣는다', async () => {
     const reconcile = vi.fn().mockResolvedValue({ deleted: 1, renamed: 2 });
+    const reconcileEdges = vi.fn().mockResolvedValue({ edgesDeleted: 0, edgesRenamed: 0 });
     const refetchOntology = vi.fn().mockResolvedValue(bumped);
     const deps = baseDeps({
       listChunks: () => Promise.resolve([{ chunkId: 1, content: 'c1' }]),
@@ -477,14 +565,40 @@ describe('ingestDataset 적재 마무리 맞추기(WD-1657)', () => {
         { type: 'Incident', name: 'A', confidence: 0.9 },
         { type: 'Cause', name: 'B', confidence: 0.2 }, // 저신뢰 → 보류
       ] } }),
-      reconcile: { refetchOntology, reconcile },
+      reconcile: { refetchOntology, reconcile, reconcileEdges },
     }, [], []);
     const summary = await ingestDataset(deps, 1, CORE_ONTOLOGY, 99);
 
     const keyA = entityKey(entityTypeId(CORE_ONTOLOGY, 'Incident'), 'A');
     expect(reconcile).toHaveBeenCalledTimes(1);
     expect(reconcile).toHaveBeenCalledWith([keyA], bumped);
-    expect(summary.reconciled).toEqual({ deleted: 1, renamed: 2 });
+    expect(summary.reconciled).toEqual({ deleted: 1, renamed: 2, edgesDeleted: 0, edgesRenamed: 0 });
+  });
+
+  // WD-1672: 쓴 간선(보류로 걸러진 것 제외)이 relationId 와 함께 reconcileEdges 로 전달된다.
+  it('버전이 올라가면 적재된 간선만 WrittenEdge 로 맞추고 요약에 간선 건수를 싣는다', async () => {
+    const reconcileEdges = vi.fn().mockResolvedValue({ edgesDeleted: 1, edgesRenamed: 0 });
+    const reconcile = vi.fn().mockResolvedValue({ deleted: 0, renamed: 0 });
+    const loads: ResolvedGraph[] = [];
+    const deps = baseDeps({
+      listChunks: () => Promise.resolve([{ chunkId: 1, content: 'c1' }, { chunkId: 2, content: 'c2' }]),
+      extract: extractFrom({
+        c1: { entities: [{ type: 'Incident', name: 'A', confidence: 0.9 }, { type: 'Cause', name: 'B', confidence: 0.9 }],
+          relations: [{ subject: 'A', type: 'CAUSED_BY', object: 'B', confidence: 0.9 }] },
+        // 같은 간선이 다른 청크에서 또 나와도 한 번만 맞춘다. C 는 저신뢰라 보류 → C 끝점 간선은 제외.
+        c2: { entities: [{ type: 'Incident', name: 'A', confidence: 0.9 }, { type: 'Cause', name: 'B', confidence: 0.9 }, { type: 'Cause', name: 'C', confidence: 0.2 }],
+          relations: [{ subject: 'A', type: 'CAUSED_BY', object: 'B', confidence: 0.9 }, { subject: 'A', type: 'CAUSED_BY', object: 'C', confidence: 0.9 }] },
+      }),
+      reconcile: { refetchOntology: vi.fn().mockResolvedValue(bumped), reconcile, reconcileEdges },
+    }, loads, []);
+    const summary = await ingestDataset(deps, 1, CORE_ONTOLOGY, 99);
+
+    const a = entityKey(entityTypeId(CORE_ONTOLOGY, 'Incident'), 'A');
+    const b = entityKey(entityTypeId(CORE_ONTOLOGY, 'Cause'), 'B');
+    expect(reconcileEdges).toHaveBeenCalledTimes(1);
+    expect(reconcileEdges).toHaveBeenCalledWith([{ subjectKey: a, type: 'CAUSED_BY', objectKey: b, relationId: 2 }], bumped);
+    expect(summary.relations).toBe(1); // 기존 요약 수치는 그대로
+    expect(summary.reconciled).toEqual({ deleted: 0, renamed: 0, edgesDeleted: 1, edgesRenamed: 0 });
   });
 
   it('온톨로지 재조회는 마지막 load 뒤에 일어난다', async () => {
@@ -519,16 +633,26 @@ describe('ingestDataset 적재 마무리 맞추기(WD-1657)', () => {
     const boom = new Error('neo4j write failed');
     let calls = 0;
     const reconcile = vi.fn().mockResolvedValue({ deleted: 1, renamed: 0 });
+    const reconcileEdges = vi.fn().mockResolvedValue({ edgesDeleted: 0, edgesRenamed: 0 });
     const deps = baseDeps({
       listChunks: () => Promise.resolve([{ chunkId: 1, content: 'c1' }, { chunkId: 2, content: 'c2' }]),
-      extract: extractFrom({ c1: { entities: [{ type: 'Incident', name: 'A' }] }, c2: { entities: [{ type: 'Incident', name: 'B' }] } }),
+      extract: extractFrom({
+        c1: { entities: [{ type: 'Incident', name: 'A' }] },
+        c2: { entities: [{ type: 'Incident', name: 'A' }, { type: 'Cause', name: 'B' }], relations: [{ subject: 'A', type: 'CAUSED_BY', object: 'B' }] },
+      }),
       load: () => { calls += 1; return calls === 2 ? Promise.reject(boom) : Promise.resolve({ nodes: 0, relations: 0 }); },
-      reconcile: { refetchOntology: vi.fn().mockResolvedValue(bumped), reconcile },
+      reconcile: { refetchOntology: vi.fn().mockResolvedValue(bumped), reconcile, reconcileEdges },
     }, [], []);
 
     await expect(ingestDataset(deps, 1, CORE_ONTOLOGY, 99)).rejects.toBe(boom);
     const incident = entityTypeId(CORE_ONTOLOGY, 'Incident');
+    const cause = entityTypeId(CORE_ONTOLOGY, 'Cause');
     expect(reconcile).toHaveBeenCalledTimes(1);
-    expect([...reconcile.mock.calls[0][0]].sort()).toEqual([entityKey(incident, 'A'), entityKey(incident, 'B')].sort());
+    expect([...reconcile.mock.calls[0][0]].sort()).toEqual([entityKey(incident, 'A'), entityKey(cause, 'B')].sort());
+    // WD-1672: 실패한 청크가 쓰려던 간선까지 포함해(load 전에 모은다) 간선도 맞춘다.
+    expect(reconcileEdges).toHaveBeenCalledTimes(1);
+    expect(reconcileEdges.mock.calls[0][0]).toEqual([
+      { subjectKey: entityKey(incident, 'A'), type: 'CAUSED_BY', objectKey: entityKey(cause, 'B'), relationId: 2 },
+    ]);
   });
 });

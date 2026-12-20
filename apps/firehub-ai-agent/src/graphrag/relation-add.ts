@@ -7,7 +7,7 @@
 import neo4j from 'neo4j-driver';
 import { getSession } from './neo4j-client.js';
 import { VerifiedOntologyId, ontologyIdParam } from './verified-ontology-id.js';
-import { Ontology, RelationType, isAllowedTriple, isRelationType } from './ontology.js';
+import { Ontology, RelationType, findRelation, isRelationType } from './ontology.js';
 import { GraphTargetMissingError, OntologyConformanceError, affectedCount } from './graph-mutation-guard.js';
 
 /**
@@ -50,13 +50,17 @@ export async function addRelation(
     const objectType = endpoint.get('objectType') as string | null;
     // 타입 스탬프가 없는 노드(구버전 적재 등)는 트리플 대조 자체가 불가능하므로 1차 검증만으로 통과시킨다 —
     // 여기서 막으면 정상 승인이 진단 불가능한 사유로 거부된다.
-    if (subjectType && objectType && !isAllowedTriple(ontology, subjectType, relType, objectType)) {
+    // 트리플 정의 조회 한 번으로 허용 여부(정의 유무)와 관계 id 를 함께 얻는다.
+    const def = subjectType && objectType ? findRelation(ontology, subjectType, relType, objectType) : undefined;
+    if (subjectType && objectType && !def) {
       throw new OntologyConformanceError(
         `온톨로지가 허용하지 않는 관계라 적재할 수 없습니다(${subjectType} -${relType}-> ${objectType}).`,
       );
     }
 
     const schemaVersion = ontology.schemaVersion;
+    // 트리플 정의가 있으면 그 관계 id 를 간선에 쓴다. 타입 스탬프 없는 노드는 트리플을 만들 수 없어 SET 하지 않는다(null → coalesce 가 기존 값 유지).
+    const defId = def?.id;
     const result = await session.run(
       // 위 끝점 조회가 이미 같은 술어로 걸렀지만 여기서도 건다 — 두 문장 사이에 동시 변경이
        // 끼어들 수 있는 TOCTOU 창이고, 이쪽이 실제로 엣지를 쓰는 문장이다.
@@ -64,11 +68,13 @@ export async function addRelation(
        WHERE a.ontologyId = $ontologyId AND b.ontologyId = $ontologyId
        MERGE (a)-[x:REL {type: $relType}]->(b)
        SET x.schemaVersion = $schemaVersion, x.ontologyId = $ontologyId
+       SET x.relationId = coalesce($relationId, x.relationId)
        SET x.sourceChunkIds = coalesce(x.sourceChunkIds, []) + [c IN $sourceChunkIds WHERE NOT c IN coalesce(x.sourceChunkIds, [])]
        RETURN count(x) AS merged`,
       // schemaVersion도 INTEGER로 바인딩한다 — plain number는 FLOAT로 저장돼 읽기측이 깨진다(#308).
       // ontologyId 스탬프는 loader.ts/entity-add.ts와 동일한 last-write-wins 관용구다(#678).
-      { subjectKey, objectKey, relType, schemaVersion: neo4j.int(schemaVersion), ontologyId: ontologyIdInt, sourceChunkIds },
+      { subjectKey, objectKey, relType, schemaVersion: neo4j.int(schemaVersion), ontologyId: ontologyIdInt, sourceChunkIds,
+        relationId: defId === undefined ? null : neo4j.int(defId) },
     );
     // 판정 기준은 "MATCH가 양 끝점을 바인딩했는가"(=MERGE가 실행됐는가)이지 "엣지가 새로 생겼는가"가 아니다.
     // 이미 같은 엣지가 있으면 relationshipsCreated는 0이지만 원하는 상태는 충족된 것이므로 성공이어야 한다.

@@ -62,6 +62,27 @@ describe('addRelation', () => {
     expect(mergeCall?.[1].ontologyId.toNumber()).toBe(9);
   });
 
+  // WD-1672: 트리플 정의가 있으면 relationId 를 INTEGER 로 SET 한다(Incident -CAUSED_BY-> Cause = 번들 id 2).
+  it('트리플 정의가 있으면 relationId 를 INTEGER 로 바인딩하고 coalesce 로 SET 한다', async () => {
+    mockGraph(endpoints('Incident', 'Cause'));
+
+    await addRelation(CORE_ONTOLOGY, 9 as VerifiedOntologyId, INCIDENT_KEY, 'CAUSED_BY', CAUSE_KEY, [18]);
+
+    const mergeCall = runMock.mock.calls.find(([cypher]) => cypher.includes('MERGE'));
+    expect(mergeCall?.[0]).toContain('SET x.relationId = coalesce($relationId, x.relationId)');
+    expect(neo4j.isInt(mergeCall?.[1].relationId)).toBe(true);
+    expect(mergeCall?.[1].relationId.toNumber()).toBe(2);
+  });
+
+  it('끝점 타입 스탬프가 없으면 relationId 를 null 로 바인딩한다(기존 값을 덮지 않는다)', async () => {
+    mockGraph(endpoints(null, null));
+
+    await addRelation(CORE_ONTOLOGY, 9 as VerifiedOntologyId, INCIDENT_KEY, 'CAUSED_BY', CAUSE_KEY, [18]);
+
+    const mergeCall = runMock.mock.calls.find(([cypher]) => cypher.includes('MERGE'));
+    expect(mergeCall?.[1].relationId).toBeNull();
+  });
+
   it('이미 같은 엣지가 있어도 성공한다 — 새로 생성된 엣지 수가 아니라 MATCH 바인딩 여부로 판정하기 때문', async () => {
     // MERGE가 기존 엣지를 재사용하면 relationshipsCreated는 0이지만 count(x)는 1이다.
     mockGraph(endpoints('Incident', 'Cause'), mergedCount(1));

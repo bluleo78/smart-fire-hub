@@ -263,6 +263,17 @@ describe('applyCanonicalMap', () => {
     expect(result.relations[0].subjectKey).toBe(bKey);
   });
 
+  // WD-1672: 재작성 뒤에도 간선의 relationId 가 살아남아야 적재(mergeGraph)가 그 값을 쓴다.
+  it('관계를 재작성해도 relationId 를 보존한다', () => {
+    const graph: ResolvedGraph = {
+      entities: [{ key: 'k1', type: 'Incident', name: 'a' }, { key: 'k2', type: 'Cause', name: 'b' }],
+      relations: [{ subjectKey: 'k1', type: 'CAUSED_BY', objectKey: 'k2', relationId: 2 }, { subjectKey: 'k2', type: 'X', objectKey: 'k1' }],
+    };
+    const result = applyCanonicalMap(graph, new Map());
+    expect(result.relations[0].relationId).toBe(2);
+    expect('relationId' in result.relations[1]).toBe(false);
+  });
+
   it('map에 없는 키는 그대로 통과한다', () => {
     const graph: ResolvedGraph = {
       entities: [{ key: 'Equipment:foo', type: 'Equipment', name: 'foo' }],

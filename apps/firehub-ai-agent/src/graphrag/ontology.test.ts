@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   isEntityType, isRelationType, isAllowedTriple, buildExtractionPrompt, CORE_ONTOLOGY,
   entityResolutionPolicy, serializeOntology, deserializeOntology, SerializedOntology,
+  findRelation, relationIdOf, findRelationById,
 } from './ontology.js';
 
 describe('ontology', () => {
@@ -67,7 +68,7 @@ describe('serializeOntology', () => {
       properties: [expect.objectContaining({ name: '피해액', dataType: 'number', unit: '원' })],
     });
     expect(s.relations).toHaveLength(6);
-    expect(s.relations[0]).toEqual({ subject: 'Incident', relation: 'OCCURRED_AT', object: 'Building', description: expect.any(String) });
+    expect(s.relations[0]).toEqual({ id: 1, subject: 'Incident', relation: 'OCCURRED_AT', object: 'Building', description: expect.any(String) });
   });
 });
 
@@ -122,5 +123,36 @@ describe('온톨로지 속성', () => {
     expect(CORE_ONTOLOGY.schemaVersion).toBe(1);
     const ont = deserializeOntology({ domain: 'd', schemaVersion: 5, entities: [], relations: [] } as SerializedOntology);
     expect(ont.schemaVersion).toBe(5);
+  });
+});
+
+describe('관계 정의 id (WD-1672)', () => {
+  it('serializeOntology 가 번들 관계 id 를 선언 순서(1~6)대로 싣는다', () => {
+    const s = serializeOntology(CORE_ONTOLOGY);
+    expect(s.relations.map((r) => r.id)).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+
+  it('deserializeOntology 가 api 응답 형태의 relation id 를 보존한다', () => {
+    const wire = serializeOntology(CORE_ONTOLOGY);
+    wire.relations = [{ subject: 'Incident', relation: 'CAUSED_BY', object: 'Cause', description: '원인', id: 42 }];
+    const result = deserializeOntology(wire);
+    expect(findRelationById(result, 42)).toEqual(result.relations[0]);
+    expect(findRelationById(result, 42)?.relation).toBe('CAUSED_BY');
+    expect(findRelationById(result, 43)).toBeUndefined();
+  });
+
+  it('id 없는 relation 도 역직렬화를 통과하고 id 는 undefined 다', () => {
+    const wire = serializeOntology(CORE_ONTOLOGY);
+    wire.relations = [{ subject: 'Incident', relation: 'CAUSED_BY', object: 'Cause', description: '원인' }];
+    const result = deserializeOntology(wire);
+    expect(result.relations).toHaveLength(1);
+    expect(result.relations[0].id).toBeUndefined();
+  });
+
+  it('relationIdOf/findRelation 는 트리플로 정의·id 를 찾고 없으면 undefined 다', () => {
+    expect(relationIdOf(CORE_ONTOLOGY, 'Incident', 'OCCURRED_AT', 'Building')).toBe(1);
+    expect(findRelation(CORE_ONTOLOGY, 'Incident', 'OCCURRED_AT', 'Building')?.description).toBe('사건이 발생한 장소');
+    expect(relationIdOf(CORE_ONTOLOGY, 'Building', 'OCCURRED_AT', 'Incident')).toBeUndefined();
+    expect(findRelation(CORE_ONTOLOGY, 'Building', 'OCCURRED_AT', 'Incident')).toBeUndefined();
   });
 });

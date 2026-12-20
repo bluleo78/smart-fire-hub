@@ -9,6 +9,7 @@ import { resolveExtraction, ResolvedGraph, ResolvedEntity, ResolvedRelation, ent
 import { buildCanonicalMap, applyCanonicalMap, EmbedFn, LookupFn, RecordFn } from './semantic-resolver.js';
 import { LinkFn } from './semantic-link.js';
 import { ReconcileCounts, ReconcileDeps, reconcileAfterWrite } from './ingest-reconcile.js';
+import { collectWrittenEdge, type WrittenEdge } from './relation-reconcile.js';
 
 // 추출 신뢰도 임계값 — 집계(max) confidence가 이 미만이면 Neo4j 미적재·검수 보류(승인 시 적재).
 export const CONFIDENCE_THRESHOLD = 0.6;
@@ -26,6 +27,8 @@ interface AggregatedRelation {
   subjectKey: string; relType: RelationType; objectKey: string;
   subjectName: string; objectName: string;
   confidence: number; reason?: string; sourceChunkIds: number[];
+  // 관계 정의 id — 같은 canonical 엣지(주어·관계·목적어)는 타입 쌍이 같아 id 도 같다. 정의/id 가 없으면 키가 없다.
+  relationId?: number;
 }
 
 export interface IngestDeps {
@@ -51,10 +54,12 @@ export interface IngestDeps {
   lookupEntityDecision?(entityType: EntityType, name: string): Promise<'approved' | 'rejected' | undefined>;
   // 저신뢰 엔티티(+보류 관계)를 검수 큐에 등록. best-effort(실패해도 ingest 계속).
   recordPendingEntity?(item: {
-    datasetId: number; entityType: EntityType; name: string;
+    // entityTypeId: 엔티티 타입 id — api 가 승인 때 이름이 바뀐 타입도 id 로 찾도록(WD-1672).
+    datasetId: number; entityType: EntityType; entityTypeId: number; name: string;
     properties?: Record<string, number | string>; sourceChunkIds: number[];
     confidence: number; reason?: string;
-    relations: { relType: RelationType; direction: 'out' | 'in'; otherKey: string }[];
+    // relationId: 관계 정의 id — 정의를 못 찾으면 키 자체가 없다.
+    relations: { relType: RelationType; direction: 'out' | 'in'; otherKey: string; relationId?: number }[];
   }): Promise<void>;
   // 저신뢰 관계 기존 검수 결정 조회 — approved면 적재, rejected면 조용히 보류(재큐잉 X), 없으면 보류+큐.
   lookupRelationDecision?(subjectKey: string, relType: RelationType, objectKey: string): Promise<'approved' | 'rejected' | undefined>;
@@ -63,6 +68,8 @@ export interface IngestDeps {
     datasetId: number; subjectKey: string; relType: RelationType; objectKey: string;
     subjectName: string; objectName: string; sourceChunkIds: number[];
     confidence: number; reason?: string;
+    // relationId: 관계 정의 id — 정의를 못 찾으면 키 자체가 없다(WD-1672).
+    relationId?: number;
   }): Promise<void>;
   // 적재 마무리 맞추기(WD-1657) — 생략 시 맞추지 않는다(하위호환).
   reconcile?: ReconcileDeps;
@@ -155,6 +162,7 @@ export async function ingestDataset(
         subjectKey, relType: r.type, objectKey,
         subjectName: cs?.name ?? r.subjectKey, objectName: co?.name ?? r.objectKey,
         confidence: conf, reason: r.reason, sourceChunkIds: [...r.sourceChunkIds],
+        ...(r.relationId !== undefined ? { relationId: r.relationId } : {}),
       });
     } else {
       if (conf > prev.confidence) { prev.confidence = conf; prev.reason = r.reason ?? prev.reason; }
@@ -182,11 +190,13 @@ export async function ingestDataset(
   // 3단계(적재): canonical 재작성 후 보류 엔티티/관계를 제외하고 Neo4j에 멱등 적재.
   // withheldKeys가 비면 필터는 no-op → 기존과 그래프-동일(판별 불변식).
   const distinctEntityKeys = new Set<string>();
-  const distinctRelKeys = new Set<string>();
+  // 이번 실행이 쓴 간선(WD-1672) — 마무리 맞추기가 지금 온톨로지에 맞출 대상. 키 `subject|type|object` 로 중복을 없앤다.
+  const writtenEdges = new Map<string, WrittenEdge>();
   // 큐 등록 엔티티의 incident 관계 수집(canonical-remap 뒤, 엔티티별 dedup).
-  const relByKey = new Map<string, { relType: RelationType; direction: 'out' | 'in'; otherKey: string }[]>();
+  type PendingRel = { relType: RelationType; direction: 'out' | 'in'; otherKey: string; relationId?: number };
+  const relByKey = new Map<string, PendingRel[]>();
   const relSeen = new Map<string, Set<string>>();
-  const addRel = (k: string, rel: { relType: RelationType; direction: 'out' | 'in'; otherKey: string }) => {
+  const addRel = (k: string, rel: PendingRel) => {
     const seen = relSeen.get(k) ?? new Set<string>();
     const sig = `${rel.direction}|${rel.relType}|${rel.otherKey}`;
     if (seen.has(sig)) return;
@@ -205,13 +215,17 @@ export async function ingestDataset(
       };
       // key 는 load 전에 모은다 — load 가 도중에 실패해도 그 청크에서 일부 쓴 노드까지 아래 맞추기 대상에 넣는다.
       for (const e of filtered.entities) distinctEntityKeys.add(e.key);
-      for (const r of filtered.relations) distinctRelKeys.add(`${r.subjectKey}|${r.type}|${r.objectKey}`);
+      // 간선도 같은 이유로 load 전에 모은다. 보류로 걸러진 간선은 filtered 에 없어 쓰이지 않았으니 맞출 대상도 아니다.
+      for (const r of filtered.relations) collectWrittenEdge(writtenEdges, r);
       await deps.load(filtered, chunkId, ontology.schemaVersion, ontologyId);
 
       // 큐 등록 엔티티가 끌린 관계 수집(상대가 보류든 아니든 — 승인 시 끝점 존재하면 MERGE).
       for (const r of remapped.relations) {
-        if (queueKeys.has(r.subjectKey)) addRel(r.subjectKey, { relType: r.type, direction: 'out', otherKey: r.objectKey });
-        if (queueKeys.has(r.objectKey)) addRel(r.objectKey, { relType: r.type, direction: 'in', otherKey: r.subjectKey });
+        // 'out' 이면 대기 엔티티가 주어, 'in' 이면 목적어 — 어느 쪽이든 (주어 key, 목적어 key) 순서는 같다.
+        // relationId 는 resolveExtraction 이 싣고 applyCanonicalMap 이 보존한 값을 그대로 쓴다 — 승인 때 api 가 id 로 지금 정의를 대조한다.
+        const idPart = r.relationId !== undefined ? { relationId: r.relationId } : {};
+        if (queueKeys.has(r.subjectKey)) addRel(r.subjectKey, { relType: r.type, direction: 'out', otherKey: r.objectKey, ...idPart });
+        if (queueKeys.has(r.objectKey)) addRel(r.objectKey, { relType: r.type, direction: 'in', otherKey: r.subjectKey, ...idPart });
       }
 
       // 정규화 실패 속성 검수(기존 동작 유지 — 보류 엔티티라도 그대로 등록, 승인 전엔 노드 없어 no-op 될 뿐).
@@ -230,7 +244,7 @@ export async function ingestDataset(
     }
   } catch (err) {
     // 쓰기가 중간에 실패해도 이미 쓴 노드는 남는다(WD-1657) — 그사이 지운·이름 바뀐 타입에 맞춘 뒤 원래 오류를 던진다.
-    await reconcileAfterWrite(deps.reconcile, distinctEntityKeys, ontology.schemaVersion, 'ingest');
+    await reconcileAfterWrite(deps.reconcile, distinctEntityKeys, writtenEdges.values(), ontology.schemaVersion, 'ingest');
     throw err;
   }
 
@@ -240,7 +254,7 @@ export async function ingestDataset(
       const agg = aggregated.get(key)!;
       try {
         await deps.recordPendingEntity({
-          datasetId, entityType: agg.type, name: agg.name,
+          datasetId, entityType: agg.type, entityTypeId: entityTypeId(ontology, agg.type), name: agg.name,
           ...(Object.keys(agg.properties).length > 0 ? { properties: agg.properties } : {}),
           sourceChunkIds: agg.sourceChunkIds,
           confidence: agg.confidence, reason: agg.reason,
@@ -261,6 +275,7 @@ export async function ingestDataset(
           datasetId, subjectKey: agg.subjectKey, relType: agg.relType, objectKey: agg.objectKey,
           subjectName: agg.subjectName, objectName: agg.objectName,
           sourceChunkIds: agg.sourceChunkIds, confidence: agg.confidence, reason: agg.reason,
+          ...(agg.relationId !== undefined ? { relationId: agg.relationId } : {}),
         });
       } catch (err) {
         console.warn('[ingest] 관계 검수 등록 실패(무시하고 계속):', err);
@@ -269,12 +284,12 @@ export async function ingestDataset(
   }
 
   // 5단계(마무리 맞추기, WD-1657): 모든 쓰기가 끝난 뒤 온톨로지를 다시 읽어, 적재 도중 타입이 지워지거나
-  // 이름이 바뀌었으면 이번에 적재한 노드(보류 제외)를 맞춘다. 실패해도 적재 결과는 그대로 돌려준다.
-  const reconciled = await reconcileAfterWrite(deps.reconcile, distinctEntityKeys, ontology.schemaVersion, 'ingest');
+  // 이름이 바뀌었으면 이번에 적재한 노드·간선(보류 제외)을 맞춘다. 실패해도 적재 결과는 그대로 돌려준다.
+  const reconciled = await reconcileAfterWrite(deps.reconcile, distinctEntityKeys, writtenEdges.values(), ontology.schemaVersion, 'ingest');
 
   return {
     datasetId, chunks: chunks.length,
-    entities: distinctEntityKeys.size, relations: distinctRelKeys.size,
+    entities: distinctEntityKeys.size, relations: writtenEdges.size,
     ...(extractionFailures > 0 ? { extractionFailures } : {}),
     reconciled,
   };

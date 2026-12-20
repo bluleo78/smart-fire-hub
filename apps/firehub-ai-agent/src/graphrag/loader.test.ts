@@ -114,4 +114,25 @@ describe('loadGraph', () => {
     expect(neo4j.isInt(relParams.ontologyId)).toBe(true);
     expect(relParams.ontologyId.toNumber()).toBe(7);
   });
+
+  // WD-1672: 간선에 relationId 를 SET 한다 — INTEGER 바인딩(#308), 기존 값은 coalesce 로 지키고, 없으면 null.
+  it('관계 MERGE 가 relationId 를 neo4j INTEGER 로 바인딩하고 coalesce 로 SET 한다', async () => {
+    const graph = {
+      entities: [
+        { key: entityKey(incidentId, '사건'), type: 'Incident' as const, name: '사건' },
+        { key: entityKey(causeId, '원인'), type: 'Cause' as const, name: '원인' },
+      ],
+      relations: [
+        { subjectKey: entityKey(incidentId, '사건'), type: 'CAUSED_BY', objectKey: entityKey(causeId, '원인'), relationId: 2 },
+        { subjectKey: entityKey(causeId, '원인'), type: 'X', objectKey: entityKey(incidentId, '사건') },
+      ],
+    };
+    await loadGraph(graph, 1, 5, 7 as VerifiedOntologyId);
+
+    const [relCypher, relParams] = runMock.mock.calls[1];
+    expect(relCypher).toContain('x.relationId = coalesce(r.relationId, x.relationId)');
+    expect(neo4j.isInt(relParams.rels[0].relationId)).toBe(true);
+    expect(relParams.rels[0].relationId.toNumber()).toBe(2);
+    expect(relParams.rels[1].relationId).toBeNull();
+  });
 });

@@ -116,6 +116,7 @@ describe('mergeEntities', () => {
     // entityTypeId로 재검증하지 않으므로, 구분되는 값이기만 하면 된다.
     const otherOutKey = entityKey(999, '화재');
     const otherInKey = entityKey(998, '스파크');
+    const RELATION_ID = neo4j.int(7);
 
     // cypher 내용에 따라 응답을 분기 — 호출 순서에 의존하지 않아 코드 변경에도 견고하다.
     runMock.mockImplementation(async (cypher: string) => {
@@ -138,6 +139,7 @@ describe('mergeEntities', () => {
               get: (k: string) => {
                 if (k === 'type') return 'CAUSES';
                 if (k === 'otherKey') return otherOutKey;
+                if (k === 'relationId') return RELATION_ID; // WD-1672: 원래 간선의 relationId — 새 간선에 복사돼야 한다.
                 return [10, 20];
               },
             },
@@ -145,6 +147,7 @@ describe('mergeEntities', () => {
               get: (k: string) => {
                 if (k === 'type') return 'SELF_REF';
                 if (k === 'otherKey') return keyB; // keeper 자신 — 재배선 대상이면 안 됨.
+                if (k === 'relationId') return null;
                 return [999];
               },
             },
@@ -159,6 +162,7 @@ describe('mergeEntities', () => {
               get: (k: string) => {
                 if (k === 'type') return 'TRIGGERS';
                 if (k === 'otherKey') return otherInKey;
+                if (k === 'relationId') return null; // 옛 간선 — relationId 없음.
                 return [30];
               },
             },
@@ -172,12 +176,14 @@ describe('mergeEntities', () => {
 
     const calls = runMock.mock.calls;
     const outMergeCall = calls.find(([cypher]) => cypher.includes('MERGE (k)-[x:REL {type: $type}]->(o)'));
+    // 새 간선이 이미 가진 relationId 는 지키고(coalesce 첫 인자), 없을 때만 원래 값을 채운다.
+    expect(outMergeCall?.[0]).toContain('SET x.relationId = coalesce(x.relationId, $relationId)');
     expect(outMergeCall?.[1]).toEqual({
-      keeperKey: keyB, otherKey: otherOutKey, type: 'CAUSES', sourceChunkIds: [10, 20], ontologyId: SCOPE,
+      keeperKey: keyB, otherKey: otherOutKey, type: 'CAUSES', sourceChunkIds: [10, 20], relationId: RELATION_ID, ontologyId: SCOPE,
     });
     const inMergeCall = calls.find(([cypher]) => cypher.includes('MERGE (o)-[x:REL {type: $type}]->(k)'));
     expect(inMergeCall?.[1]).toEqual({
-      keeperKey: keyB, otherKey: otherInKey, type: 'TRIGGERS', sourceChunkIds: [30], ontologyId: SCOPE,
+      keeperKey: keyB, otherKey: otherInKey, type: 'TRIGGERS', sourceChunkIds: [30], relationId: null, ontologyId: SCOPE,
     });
 
     // 자기참조(otherKey === keeperKey) 관계는 재배선 MERGE 호출을 유발하지 않아야 한다.
