@@ -13,6 +13,7 @@ import {
 } from 'react';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
+import { EditConflictDialog } from '@/components/EditConflictDialog';
 import { PageHeading } from '@/components/PageHeading';
 import { Button } from '@/components/ui/button';
 import { DeleteConfirmDialog } from '@/components/ui/delete-confirm-dialog';
@@ -671,6 +672,12 @@ export default function OntologyPage() {
   // 저장 버튼/인스펙터는 그 시점엔 어차피 렌더되지 않아 무해하다.
   const elementMutations = useOntologyElementMutations(effectiveOntologyId ?? -1);
   const { saveState, retry, canRetry } = elementMutations;
+  // WD-1671: 충돌 창의 대상 이름. 창이 닫히는 애니메이션 동안 editConflict 가 이미 null 이라 라벨이 비면 문구가 깜빡이므로
+  // 마지막으로 열린 충돌의 라벨을 렌더 중 파생 state 로 들고 있는다(React 공식 「이전 렌더 정보」 패턴).
+  const [conflictLabel, setConflictLabel] = useState('엔티티 타입');
+  if (elementMutations.editConflict && elementMutations.editConflict.label !== conflictLabel) {
+    setConflictLabel(elementMutations.editConflict.label);
+  }
   // 생성 제출 가드는 응답별 토큰 스레딩으로 — 래퍼 없이 자식에 elementMutations 를 그대로 넘기고,
   // 제출 토큰은 onSubmitStart(beginSubmit 계열)로 잡아 폼 → onCreated 경로를 되돌려 받는다.
   // 공용 자격 대신 제출마다 카운터를 올려 그 값을 토큰으로 주므로, 뒤 제출이 앞 응답의 통과를
@@ -1906,6 +1913,18 @@ export default function OntologyPage() {
           )}
         </div>
       </div>
+
+      {/* WD-1671: 같은 칸을 다른 세션이 먼저 저장했을 때(409 EDIT_CONFLICT) 뜨는 공용 충돌 창 — 한 번에 하나만 열린다.
+          「계속 편집」은 창만 닫고 입력값을 남긴다(다음 저장 때 같은 충돌이 다시 난다). */}
+      <EditConflictDialog
+        open={elementMutations.editConflict != null}
+        onOpenChange={(open) => {
+          if (!open) elementMutations.dismissConflict();
+        }}
+        resourceLabel={conflictLabel}
+        onReload={elementMutations.reloadConflict}
+        onOverwrite={elementMutations.overwriteConflict}
+      />
 
       {/* 캔버스 Delete 키로 요청된 엔티티 타입 삭제 확인(S3 Task 4) — EntityInspector의 트리거 기반
           인스턴스와 별개인 controlled 인스턴스다(위 canvasDeleteEntity 주석 참고). trigger를 넘기지

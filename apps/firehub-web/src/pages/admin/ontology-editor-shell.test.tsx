@@ -219,7 +219,7 @@ describe('온톨로지 편집기 — 선택 경합(WD-1355·WD-1420)', () => {
     // 아웃라인 행 클릭은 mousedown 에서 blur 가 일어나 A 의 값이 선택 변경 전에 저장된다
     await user.click(screen.getByTestId('outline-entity-2'));
     await waitFor(() => expect(patch.requests).toHaveLength(1));
-    expect(patch.requests[0]).toEqual({ type: '사고' });
+    expect(patch.requests[0]).toEqual({ type: '사고', expected: { type: 'Incident' } });
     await waitFor(() => expect(field('타입 이름')).toHaveValue('Building'));
   });
 
