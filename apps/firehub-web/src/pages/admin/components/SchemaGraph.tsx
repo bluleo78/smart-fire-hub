@@ -72,6 +72,12 @@ interface Props {
   // 타입 필터 패널·인스펙터와 함께 공유한다. 이 캔버스가 schema.entities로 팔레트를 자체
   // 생성하면 필터로 타입을 끈 순간(activeEntities가 줄어듦) 남은 타입들의 색이 통째로 밀린다.
   palette: TypePalette;
+  // WD-1697: 「타입 검색」(읽기 모드 TypeFilterPanel·편집 모드 ModelOutline)과 「관계 검색」(ModelOutline)의 검색어 —
+  // 검색어는 그 컴포넌트들의 로컬 state 라 이 캔버스가 몰랐고, 목록이 줄어도 남은 개수가 낭독되지 않았다(WCAG 4.1.3).
+  // OntologyPage 가 받아 내려 주면 sr-only 요약 개수와 결과 안내에 반영한다. 생략하면 빈 문자열(검색 없음)과 같다.
+  // 캔버스 노드 자체는 거르지 않는다 — 패널·아웃라인의 목록 검색이지 그래프 필터가 아니기 때문이다(기존 동작 유지).
+  typeSearch?: string;
+  relationSearch?: string;
 }
 
 // 드래그로 막 이어진 두 타입 — 관계명을 아직 입력하지 않은 상태. CanvasInlineInput을 이 좌표에 띄운다.
@@ -136,6 +142,8 @@ export default function SchemaGraph({
   onResetTypes,
   resetFocusRef,
   palette,
+  typeSearch = '',
+  relationSearch = '',
 }: Props) {
   const { resolvedTheme } = useTheme();
   const isDark = resolvedTheme === 'dark';
@@ -237,6 +245,28 @@ export default function SchemaGraph({
     [schema.relations, isTypeActive],
   );
 
+  // WD-1697: 검색어 반영 개수 — 칩 필터를 통과한 목록에서 검색어로 한 번 더 거른다(두 조건의 교집합).
+  // 일치 규칙은 패널·아웃라인과 똑같이 맞춘다(trim + 소문자 부분일치, 관계는 「주어 → 관계 → 목적어」 문자열) —
+  // 규칙이 다르면 낭독 개수와 화면 목록 개수가 어긋난다. 타입 검색은 관계 수를 바꾸지 않는다(아웃라인의 두 검색이 독립이라).
+  const trimmedTypeSearch = typeSearch.trim();
+  const trimmedRelationSearch = relationSearch.trim();
+  const typeQuery = trimmedTypeSearch.toLowerCase();
+  const relationQuery = trimmedRelationSearch.toLowerCase();
+  const searchedEntities = useMemo(
+    () => (typeQuery === '' ? activeEntities : activeEntities.filter((e) => e.type.toLowerCase().includes(typeQuery))),
+    [activeEntities, typeQuery],
+  );
+  const searchedRelations = useMemo(
+    () =>
+      relationQuery === ''
+        ? activeRelations
+        : activeRelations.filter((r) => `${r.subject} → ${r.relation} → ${r.object}`.toLowerCase().includes(relationQuery)),
+    [activeRelations, relationQuery],
+  );
+  // 검색 0건 — 패널·아웃라인이 자기 0건 안내(SearchNoResult, role=status)를 내므로 이 영역은 비워 polite 안내가 겹치지 않게 한다.
+  const searchHasNoResult =
+    (typeQuery !== '' && searchedEntities.length === 0) || (relationQuery !== '' && searchedRelations.length === 0);
+
   // 타입을 모두 끈 상태 — 「선택한 타입이 없습니다.」 오버레이(WD-1641)와 필터 결과 안내가 같은 조건을 쓴다.
   const noTypesSelected = activeEntities.length === 0 && schema.entities.length > 0;
 
@@ -248,13 +278,31 @@ export default function SchemaGraph({
   // - 문구는 안내 시점에 굳혀 상태에 둔다 — 렌더마다 개수로 만들면 이후 스키마 편집에도 같은 영역이 바뀌어 다시 낭독된다.
   // - 타입을 모두 끄면 문구를 비운다 — 오버레이가 자기 status 로 안내하므로 0개 안내까지 내면 polite 안내 둘이 겹친다(낡은 개수도 남기지 않는다).
   // - seq 는 DelayedStatus 의 announceKey 라서 같은 문구(끄고 켜기를 반복)도 다시 낭독된다.
-  const [filterAnnouncement, setFilterAnnouncement] = useState({ types: activeTypes, text: '', seq: 0 });
-  if (filterAnnouncement.types !== activeTypes) {
+  // WD-1697: 같은 방식으로 타입·관계 검색어(trim 한 값)도 상태에 함께 두고 비교한다 — 검색으로 목록이 줄거나 늘 때도 한 번 안내한다.
+  // - trim 한 값으로 비교하므로 공백만 바꾸는 입력은 안내하지 않는다. 검색어를 지우면(빈 값) 칩 기준 전체 개수를 다시 안내한다.
+  // - 검색어 비교는 trim+소문자 값(typeQuery·relationQuery)으로 한다 — 대소문자만 바꿔 결과가 같을 때 같은 개수를 다시 낭독하지 않게 한다.
+  // - 한 렌더에서 여럿이 바뀌면 칩 → 타입 검색 → 관계 검색 순으로 첫 것의 접두사를 쓴다(개수는 언제나 두 조건의 교집합).
+  // - 검색 0건이면 문구를 비운다(위 searchHasNoResult — 0건 안내와 겹치지 않게, 칩 0개와 같은 규약).
+  const [filterAnnouncement, setFilterAnnouncement] = useState({
+    types: activeTypes,
+    typeSearch: typeQuery,
+    relationSearch: relationQuery,
+    text: '',
+    seq: 0,
+  });
+  const typesChanged = filterAnnouncement.types !== activeTypes;
+  const typeSearchChanged = filterAnnouncement.typeSearch !== typeQuery;
+  const relationSearchChanged = filterAnnouncement.relationSearch !== relationQuery;
+  if (typesChanged || typeSearchChanged || relationSearchChanged) {
+    const prefix = typesChanged ? '타입 필터 적용' : typeSearchChanged ? '타입 검색' : '관계 검색';
     setFilterAnnouncement({
       types: activeTypes,
-      text: noTypesSelected
-        ? ''
-        : `타입 필터 적용 — 지식 모델 타입 ${activeEntities.length}개, 관계 ${activeRelations.length}개`,
+      typeSearch: typeQuery,
+      relationSearch: relationQuery,
+      text:
+        noTypesSelected || searchHasNoResult
+          ? ''
+          : `${prefix} — 지식 모델 타입 ${searchedEntities.length}개, 관계 ${searchedRelations.length}개`,
       seq: filterAnnouncement.seq + 1,
     });
   }
@@ -904,7 +952,8 @@ export default function SchemaGraph({
           가야 한다 — 그대로 onTypeClick(드릴다운)에 묶어 두면 마우스는 선택, 키보드는 인스턴스 탭으로
           이탈해 편집기가 닫혀 버린다(리뷰 IMP-3, 같은 컨트롤이 모드에 따라 반대로 동작하는 오동작). */}
       <GraphKeyboardList
-        label={`지식 모델 타입 ${activeEntities.length}개, 관계 ${activeRelations.length}개`}
+        // WD-1697: 요약은 검색까지 반영한 개수 — 검색 중 패널·아웃라인 목록 수와 맞춘다(낭독 문구와 같은 N·M).
+        label={`지식 모델 타입 ${searchedEntities.length}개, 관계 ${searchedRelations.length}개`}
         items={keyboardItems}
         onActivate={
           editing

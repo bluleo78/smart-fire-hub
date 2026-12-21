@@ -1,4 +1,4 @@
-import { memo, type RefObject, useCallback, useMemo, useRef, useState } from 'react';
+import { memo, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { SearchInput } from '@/components/ui/search-input';
 import { SearchNoResult } from '@/components/ui/table-empty';
@@ -32,6 +32,10 @@ interface Props {
   // WD-1641: 지식 모델의 「선택한 타입이 없습니다」 안내(SchemaGraph)가 「타입 필터 초기화」 뒤 초점을 돌려줄 수 있도록
   // 페이지가 이 패널의 「타입 검색」 입력 ref 를 소유해 넘긴다. 안 넘기면 패널이 자체 ref 를 쓴다(기존 동작 그대로).
   searchInputRef?: RefObject<HTMLInputElement | null>;
+  // WD-1697: 「타입 검색」 입력값을 페이지에 알린다 — 지식 모델 캔버스(SchemaGraph)가 검색 결과 개수를 낭독하고
+  // sr-only 요약에 반영하려면 이 패널의 로컬 검색어를 알아야 한다. 패널이 사라지면(편집 모드 전환·언마운트·콜백 교체)
+  // ''로 정리해 낡은 검색어가 캔버스에 남지 않게 한다. 같은 값으로 여러 번 불려도 안전해야 한다(멱등).
+  onSearchChange?: (q: string) => void;
 }
 
 // resolution(임베딩/정확) 코드 → 표시 라벨. 그룹 헤더로 사용한다.
@@ -78,8 +82,15 @@ const TypeFilterChip = memo(function TypeFilterChip({
 // 좌측 타입 필터 패널 — flat 칩 범례(TypeLegend)를 대체.
 // resolution별 그룹핑 + 패널 내 검색 + 개수 표시 + 토글 필터(activeTypes null = 전체 활성, 빈 Set = 0개 선택).
 // 접기(collapsed) 시 폭 0으로 트랜지션해 캔버스를 넓힌다.
-export default function TypeFilterPanel({ entities: entityList, graph, activeTypes, onToggle, onReset, collapsed, search = '', palette, searchInputRef }: Props) {
+export default function TypeFilterPanel({ entities: entityList, graph, activeTypes, onToggle, onReset, collapsed, search = '', palette, searchInputRef, onSearchChange }: Props) {
   const [filter, setFilter] = useState('');
+  // WD-1697: 검색어가 바뀔 때(또는 콜백이 새로 주어질 때) 페이지에 현재 값을 알린다.
+  useEffect(() => {
+    onSearchChange?.(filter);
+  }, [filter, onSearchChange]);
+  // WD-1697: 언마운트되거나 콜백이 바뀌면(예: 지식 모델 탭을 떠나 페이지가 콜백을 거둘 때) 이전 콜백에 ''를 알려
+  // 사라진 입력의 검색어가 캔버스 요약·낭독에 남지 않게 한다. 검색어마다 비우지 않도록 deps 에 filter 를 넣지 않는다.
+  useEffect(() => () => onSearchChange?.(''), [onSearchChange]);
   // WD-1128: 「검색 초기화」 뒤 초점을 타입 검색 입력으로 돌려주기 위한 ref(SearchNoResult 의 resetFocusRef).
   const ownFilterInputRef = useRef<HTMLInputElement>(null);
   const filterInputRef = searchInputRef ?? ownFilterInputRef;

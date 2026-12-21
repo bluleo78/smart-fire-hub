@@ -50,6 +50,9 @@ interface Props {
   onExpandedChange: (expanded: boolean) => void;
   // 접기 막대의 「목록 펼치기」 버튼 ref(WD-130) — 접을 때 포커스를 돌려줄 곳이다(아래 포커스 관리 참고).
   railButtonRef: React.RefObject<HTMLButtonElement | null>;
+  // WD-1697: 「타입 검색」·「관계 검색」 입력값을 페이지에 알린다 — 캔버스(SchemaGraph)가 검색 결과 개수를 낭독하고
+  // sr-only 요약에 반영하기 위해서다. 아웃라인이 사라지면(읽기 모드 전환·온톨로지 전환) 둘 다 ''로 정리한다. 멱등이어야 한다.
+  onSearchChange?: (search: { type: string; relation: string }) => void;
 }
 
 // 좁은 본문용 목록 접기 막대(WD-130) — 지식 모델 본문(@container/kg-body) 폭이 856px 미만이면 목록 패널
@@ -106,6 +109,7 @@ export default function ModelOutline({
   expanded,
   onExpandedChange,
   railButtonRef,
+  onSearchChange,
 }: Props) {
   const entities = schema.entities.filter((e): e is typeof e & { id: number } => e.id != null);
   const relations = schema.relations.filter((r): r is typeof r & { id: number } => r.id != null);
@@ -120,6 +124,13 @@ export default function ModelOutline({
   // (SearchInput 의 inputRef + SearchNoResult 의 resetFocusRef). 섹션마다 따로 둬야 버튼이 자기 입력으로 간다.
   const entityInputRef = useRef<HTMLInputElement>(null);
   const relationInputRef = useRef<HTMLInputElement>(null);
+  // WD-1697: 두 검색어가 바뀔 때마다 페이지에 현재 값을 알린다(캔버스 낭독·요약용).
+  useEffect(() => {
+    onSearchChange?.({ type: entityFilter, relation: relationFilter });
+  }, [entityFilter, relationFilter, onSearchChange]);
+  // WD-1697: 언마운트(또는 콜백 교체) 때 두 검색어를 비워, 사라진 아웃라인의 검색어가 캔버스에 남지 않게 한다.
+  // 검색어마다 비웠다 다시 채우지 않도록 deps 는 콜백만 둔다(onDirtyChange 정리와 같은 패턴).
+  useEffect(() => () => onSearchChange?.({ type: '', relation: '' }), [onSearchChange]);
   const entityQuery = entityFilter.trim().toLowerCase();
   const relationQuery = relationFilter.trim().toLowerCase();
   const filteredEntities = useMemo(
