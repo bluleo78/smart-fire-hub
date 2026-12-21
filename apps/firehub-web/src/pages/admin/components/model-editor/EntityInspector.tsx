@@ -529,11 +529,23 @@ function EditEntityForm({
     }
     setNewPropError(null);
     setAddingProperty(true);
+    // 리뷰 후속(#2155): 칩 「재시도」는 실패 당시의 요청을 그대로 다시 보내므로, 사용자가 그 사이 칸을
+    // 고쳐 두었다면 성공 때 지금 입력까지 지우면 안 된다 — 지금 값이 제출한 값과 모두 같을 때(아무것도
+    // 고치지 않았을 때)만 폼을 비우고, 하나라도 다르면 그대로 남긴다. 비교용 스냅샷은 제출 순간의 값이라
+    // 재시도 클로저가 붙들고 있어도 최신 입력과 어긋나지 않는다.
+    const submitted = {
+      name,
+      description: newProp.description,
+      dataType: newProp.dataType,
+      unit: newProp.unit.trim(),
+    };
     try {
       // WD-1693: 서버가 거절하면(400 중복 등) 사유를 지역 검증 오류 자리에 인라인으로 남긴다 —
       // 토스트만으로는 왜 실패했는지 입력칸 옆에서 확인할 수 없었다. 입력값은 실패해도 지우지 않고,
-      // 성공에서만 인라인 오류와 입력값을 한 번에 비운다 — 칩 「재시도」로 성공하는 경로도 같은
-      // onSucceeded 를 타므로, 오류가 남은 채 「저장됨」 칩이 함께 보이는 모순이 생기지 않는다.
+      // 성공에서만 인라인 오류를 지운다(오류가 남은 채 「저장됨」 칩이 함께 보이는 모순이 막힌다).
+      // 입력값은 제출한 값과 지금 값이 같을 때만 비운다 — 재시도가 옛 요청으로 성공해도 사용자가
+      // 그 사이 고쳐 둔 값은 남긴다(리뷰 후속 #2155). 칩 「재시도」로 성공하는 경로도 같은
+      // onSucceeded 를 탄다.
       await mutations.addProperty(
         entity.id,
         {
@@ -545,8 +557,17 @@ function EditEntityForm({
         {
           onFailed: (message) => setNewPropError(message),
           onSucceeded: () => {
+            // 인라인 오류는 그 요청이 성공한 이상 언제나 지운다 — 재시도가 옛 값으로 성공해도 지금 입력이
+            // 남아 있으면 오류만 치워, 사용자가 고친 값을 바로 다시 제출할 수 있게 한다.
             setNewPropError(null);
-            setNewProp({ name: '', dataType: 'text', unit: '', description: '' });
+            setNewProp((prev) =>
+              prev.name.trim() === submitted.name &&
+              prev.description === submitted.description &&
+              prev.dataType === submitted.dataType &&
+              prev.unit.trim() === submitted.unit
+                ? { name: '', dataType: 'text', unit: '', description: '' }
+                : prev,
+            );
           },
         },
       );
