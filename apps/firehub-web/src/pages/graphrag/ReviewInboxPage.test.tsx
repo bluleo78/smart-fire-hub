@@ -6,10 +6,10 @@
  *   대표 흐름(@wiring), 앱 전역 재시도 규칙(@wiring).
  * 시험 QueryClient 는 재시도를 끄므로(src/test/renderScreen.tsx) 「실패 뒤 전역 재시도 1회」는 여기서 다루지 않는다 — 실패 한 번이 곧 오류 상태다.
  */
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { Link } from 'react-router-dom';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { expectSelectedTabControlsPanel } from '@/test/screenAssertions';
 import type { ReviewItemResponse } from '@/types/reviewItem';
@@ -17,6 +17,36 @@ import type { ReviewItemResponse } from '@/types/reviewItem';
 import { createDatePropertyReviewItem, createEntityReviewItem, createEvidenceChunk, createPropertyReviewItem, createRelationReviewItem, createSynonymReviewItem } from '../../../e2e/factories/reviewItem.factory';
 import { API, captureRequests, createGate, errorResponse, expectNoRequest, expectNoToast, fill, findToast, renderCommon } from '../commonTest.test-helpers';
 import ReviewInboxPage from './ReviewInboxPage';
+
+// WD-1688: 행 렌더 횟수를 세려고 내용 칸(min-w-48 은 ReviewRow 의 내용 칸에만 있다)이 그려질 때마다 센다. 동작은 그대로 둔다.
+const rowRenders = vi.hoisted(() => ({ count: 0 }));
+vi.mock('@/components/ui/table', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/components/ui/table')>();
+  return {
+    ...actual,
+    TableCell: (props: React.ComponentProps<typeof actual.TableCell>) => {
+      if (props.className?.includes('min-w-48')) rowRenders.count += 1;
+      return actual.TableCell(props);
+    },
+  };
+});
+
+// 행 가상화(WD-1415 훅)는 스크롤 상자를 찾아야 행을 그린다 — happy-dom 은 document.scrollingElement 가 없을 수 있어 문서 요소로 채운다
+// 크기가 0 이면 가상화 범위가 비므로 스크롤 상자는 높이 600px, 행 묶음(data-index)은 49px 로 잰다.
+beforeAll(() => {
+  if (!document.scrollingElement) {
+    Object.defineProperty(document, 'scrollingElement', { configurable: true, get: () => document.documentElement });
+  }
+  Object.defineProperty(document.documentElement, 'offsetHeight', { configurable: true, value: 600 });
+  Object.defineProperty(document.documentElement, 'offsetWidth', { configurable: true, value: 1024 });
+  const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight');
+  Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.hasAttribute('data-index') ? 49 : ((original?.get?.call(this) as number | undefined) ?? 0);
+    },
+  });
+});
 
 const PATH = '/knowledge-graph/review';
 const LIST = '/graphrag/review-items';
@@ -1215,5 +1245,75 @@ describe('정정값 유지·떠날 때 확인 (WD-1655)', () => {
     await findToast(reason);
     expect(screen.getByPlaceholderText(NUM)).toHaveValue('30000000');
     expect(verbButton('정정 적용')).toBeEnabled();
+  });
+});
+
+describe('행 memo·가상화 (WD-1688)', () => {
+  const synonyms = (n: number) =>
+    Array.from({ length: n }, (_, i) => createSynonymReviewItem({ id: i + 1, payload: { entityType: 'Cause', nameA: `요인${i}`, nameB: `누전${i}` } }));
+  const dataRows = () => table().querySelectorAll('tbody[data-index]');
+  /** 스크롤 상자(문서 요소)를 옮기고 scroll 이벤트를 낸다 — 가상화 범위가 따라 움직인다 */
+  const scrollTo = async (top: number) => {
+    const el = document.scrollingElement as HTMLElement;
+    el.scrollTop = top;
+    await act(async () => { el.dispatchEvent(new Event('scroll')); });
+  };
+
+  it('행이 30개를 넘으면 DOM 의 데이터 행이 전체보다 적고, 첫 행과 마지막 행은 늘 있다', async () => {
+    renderInbox([simpleList({ items: synonyms(60) }).handler]);
+
+    expect(await screen.findByText('요인0')).toBeInTheDocument();
+    expect(dataRows().length).toBeGreaterThan(0);
+    expect(dataRows().length).toBeLessThan(60);
+    // 마지막 행은 표 아래 Shift+Tab 으로 닿도록 늘 그린다
+    expect(screen.getByText('요인59')).toBeInTheDocument();
+  });
+
+  it('행이 30개 이하면 전부 DOM 에 있다', async () => {
+    renderInbox([simpleList({ items: synonyms(30) }).handler]);
+
+    expect(await screen.findByText('요인29')).toBeInTheDocument();
+    expect(table().querySelectorAll('tbody').length - 1).toBe(30);
+    expect(screen.getAllByRole('button', { name: /거부$/ })).toHaveLength(30);
+  });
+
+  it('화면 밖으로 나갔다 돌아온 행의 근거 펼침·정정값이 남아 있다', async () => {
+    const items = synonyms(60);
+    items[5] = createPropertyReviewItem({ id: 6 });
+    const view = renderInbox([simpleList({ items }).handler, evidenceHandler(6, () => []).handler]);
+
+    await screen.findByText('요인0');
+    const input = await screen.findByRole('textbox');
+    await view.user.type(input, '30000000');
+    await view.user.click(input.closest('tbody')!.querySelector('button[aria-expanded]')!);
+    expect(await screen.findByText('이 항목에는 연결된 원문 근거가 없습니다.')).toBeInTheDocument();
+
+    // 초점이 행 밖으로 나가야(초점 행은 늘 그린다) 멀리 스크롤했을 때 그 행이 DOM 에서 빠진다
+    await view.user.click(document.body);
+    await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+    await scrollTo(49 * 40);
+    await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull());
+
+    // 돌아오면 펼침과 정정값이 그대로다
+    await scrollTo(0);
+    expect(await screen.findByRole('textbox')).toHaveValue('30000000');
+    expect(screen.getByRole('button', { name: /근거 숨기기$/ })).toHaveAttribute('aria-expanded', 'true');
+    expect(await screen.findByText('이 항목에는 연결된 원문 근거가 없습니다.')).toBeInTheDocument();
+  });
+
+  it('「거부」 대화상자를 여닫을 때 다시 그려지는 행은 대상 행뿐이다', async () => {
+    const view = renderInbox([simpleList({ items: synonyms(60) }).handler]);
+    await screen.findByText('요인0');
+    const reject = screen.getAllByRole('button', { name: /거부$/ })[2];
+
+    const before = rowRenders.count;
+    await view.user.click(reject);
+    expect(await screen.findByTestId('review-decide-confirm')).toBeInTheDocument();
+    expect(rowRenders.count - before).toBeLessThanOrEqual(1);
+
+    const mid = rowRenders.count;
+    await view.user.click(screen.getByTestId('review-decide-confirm-cancel'));
+    await waitFor(() => expect(screen.queryByTestId('review-decide-confirm')).toBeNull());
+    expect(rowRenders.count - mid).toBeLessThanOrEqual(1);
   });
 });
