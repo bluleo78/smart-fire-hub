@@ -21,8 +21,8 @@ import {
   MAPPING_ONTOLOGY_ID,
 } from '../../../../e2e/factories/mapping.factory';
 import { createOntologySchema } from '../../../../e2e/factories/ontology.factory';
-import { chooseOption, permissionsHandler } from '../../admin/adminShared.test-helpers';
-import { API, captureRequests, dataBaseHandlers, expectNoRequest, expectNoToast,renderDatasetDetail } from '../dataTest.test-helpers';
+import { chooseOption, createGate, permissionsHandler } from '../../admin/adminShared.test-helpers';
+import { API, captureRequests, dataBaseHandlers, expectNoRequest, expectNoToast, findToast, renderDatasetDetail } from '../dataTest.test-helpers';
 import { DatasetMappingTab } from './DatasetMappingTab';
 
 const DS = `${API}/datasets/${MAPPING_DATASET_ID}`;
@@ -596,5 +596,235 @@ describe('매핑 탭 미저장 변경 — 상세 화면 가드', () => {
     // location() 은 렌더 전에 바뀐다(WD-1659) — 목록 주소에는 그릴 화면이 없다(route 는 상세뿐) — 상세 화면(매핑 행)이 사라질 때까지 기다린 뒤 부재를 본다 (WD-1663)
     await waitFor(() => expect(screen.queryByTestId('relation-row-OCCURRED_AT')).not.toBeInTheDocument());
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+});
+
+/** 바꿀 대상 온톨로지 — 팩토리 요약의 두 번째(활성) 항목과 짝이 맞는다 */
+const NEXT_ONTOLOGY_ID = 2;
+const NEXT_OPTION = '건축물 대장 (v3)';
+
+/**
+ * 온톨로지 변경 흐름의 핸들러 — PUT 이 성공하면 바인딩 재조회는 새 온톨로지를, 매핑 재조회는 404(저장본 없음)를 돌려준다.
+ * 왜 상태를 두나: 서버는 다른 모델로 다시 연결하면 이전 모델 기준 매핑을 지우므로, 성공 뒤 재조회가 옛 응답을 돌려주면
+ * 「화면이 옛 매핑을 보이지 않는다」는 단언이 실제 서버 동작과 어긋난다.
+ * @param opts.mapping 변경 전 매핑 응답('none' 이면 404)
+ * @param opts.respond PUT 응답 — 기본 204(본문 없음)
+ */
+function changeFlow(opts: { mapping?: MappingGet; respond?: () => Response } = {}) {
+  const { mapping = createMappingResponse(), respond = () => new HttpResponse(null, { status: 204 }) } = opts;
+  let changed = false;
+  const put = captureRequests('PUT', `/datasets/${MAPPING_DATASET_ID}/ontology`, () => {
+    const res = respond();
+    if (res.status < 400) changed = true;
+    return res;
+  });
+  const handlers: RequestHandler[] = [
+    put.handler,
+    http.get(`${DS}/ontology`, () => HttpResponse.json(createBinding(changed ? NEXT_ONTOLOGY_ID : MAPPING_ONTOLOGY_ID))),
+    http.get(`${DS}/mapping`, () =>
+      changed || mapping === 'none' ? HttpResponse.json(NOT_FOUND, { status: 404 }) : HttpResponse.json(mapping),
+    ),
+    http.get(`${API}/ontology/${NEXT_ONTOLOGY_ID}`, () => HttpResponse.json(createOntologySchema({ domain: '건축물 대장', schemaVersion: 3 }))),
+  ];
+  return { put, handlers };
+}
+
+/** 매핑 탭 제목(h2) — 대화상자 제목도 h2 라 탭 안에서만 찾는다. 모달이 열린 동안 배경은 접근성 트리에서 빠지므로 hidden 도 찾는다 */
+const tabTitle = () => within(screen.getByTestId('mapping-tab')).getByRole('heading', { level: 2, hidden: true });
+
+/** 「변경」 버튼을 눌러 「온톨로지 변경」 대화상자를 연다 */
+async function openChangeDialog(user: ScreenResult['user']) {
+  await user.click(await screen.findByRole('button', { name: '변경' }));
+  return screen.findByRole('dialog', { name: '온톨로지 변경' });
+}
+
+/** 엔티티 매핑 하나(Damage)를 저장하지 않고 추가해 dirty 상태를 만든다 */
+async function addUnsavedEntity(user: ScreenResult['user']) {
+  await user.click(await screen.findByRole('button', { name: '엔티티 매핑 추가' }));
+  await pickEntity(user, 'Damage', 'damage_name');
+  await user.click(within(screen.getByTestId('entity-mapping-dialog')).getByRole('button', { name: '확인' }));
+  await waitFor(() => expect(screen.queryByTestId('entity-mapping-dialog')).not.toBeInTheDocument());
+  expect(screen.getByTestId('mapping-dirty')).toBeInTheDocument();
+}
+
+describe('매핑 탭 — 온톨로지 변경(WD-1694)', () => {
+  it('쓰기 권한이 있으면 제목의 온톨로지 이름 뒤에 「변경」이 보이고, 조회 전용이면 보이지 않는다', async () => {
+    renderMapping();
+    const button = await screen.findByRole('button', { name: '변경' });
+    const heading = tabTitle();
+    expect(heading).toContainElement(button);
+    await waitFor(() => expect(heading).toHaveTextContent('온톨로지: 화재조사 보고서변경 · 테이블'));
+    expect(button).toHaveAttribute('data-variant', 'link');
+  });
+
+  it('조회 전용이면 「변경」이 보이지 않는다', async () => {
+    renderMapping({ canWrite: false });
+    expect(await screen.findByTestId('mapping-readonly-notice')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '변경' })).not.toBeInTheDocument();
+  });
+
+  it('권한을 불러오는 동안에는 「변경」을 숨기고, 쓰기 권한이 확인되면 보인다', async () => {
+    const gate = createGate();
+    renderMapping({
+      handlers: [
+        http.get('/api/v1/auth/me/permissions', async () => {
+          await gate.promise;
+          return HttpResponse.json(['dataset:read', 'dataset:write']);
+        }),
+      ],
+    });
+    expect(await screen.findByText('엔티티 2개 · 관계 1개')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '변경' })).not.toBeInTheDocument();
+    gate.release();
+    expect(await screen.findByRole('button', { name: '변경' })).toBeInTheDocument();
+  });
+
+  it('변경을 누르면 「온톨로지 변경」 대화상자에 「현재: ○○」가 보이고, 새 온톨로지 목록에서 지금 것이 빠져 있고 활성 온톨로지만 나온다', async () => {
+    const summaries = [
+      ...createOntologySummaries(),
+      { id: 3, domain: '소방시설 점검', schemaVersion: 1, status: 'draft' as const, entityCount: 0, datasetCount: 0, updatedAt: '2026-08-06T09:00:00Z' },
+      { id: 4, domain: '구 화재조사(2024)', schemaVersion: 6, status: 'archived' as const, entityCount: 6, datasetCount: 2, updatedAt: '2026-03-02T09:00:00Z' },
+    ];
+    const { user } = renderMapping({ summaries });
+    const dialog = await openChangeDialog(user);
+    expect(dialog).toHaveTextContent('현재: 화재조사 보고서');
+    const select = within(dialog).getByRole('combobox', { name: /새 온톨로지/ });
+    expect(select).toHaveAttribute('aria-required', 'true');
+    await user.click(select);
+    const options = await screen.findAllByRole('option');
+    expect(options.map((o) => o.textContent)).toEqual([NEXT_OPTION]);
+  });
+
+  it('저장 매핑이 엔티티 2·관계 1이면 「엔티티 2개 · 관계 1개 매핑이 삭제됩니다.」 경고와 「매핑 삭제 후 변경」 버튼이다', async () => {
+    const { user } = renderMapping();
+    const dialog = await openChangeDialog(user);
+    expect(within(dialog).getByText('기존 매핑 삭제')).toBeInTheDocument();
+    expect(dialog).toHaveTextContent('엔티티 2개 · 관계 1개 매핑이 삭제됩니다. 이미 적재된 그래프는 남습니다.');
+    expect(dialog).not.toHaveTextContent('저장하지 않은 변경도 사라집니다.');
+    const submit = within(dialog).getByRole('button', { name: '매핑 삭제 후 변경' });
+    expect(submit).toHaveAttribute('data-variant', 'destructive');
+  });
+
+  it('매핑이 없으면(404) 경고 없이 「변경」 버튼이다', async () => {
+    const { user } = renderMapping({ mapping: 'none' });
+    const dialog = await openChangeDialog(user);
+    expect(within(dialog).queryByText('기존 매핑 삭제')).not.toBeInTheDocument();
+    expect(dialog).not.toHaveTextContent('매핑이 삭제됩니다');
+    expect(within(dialog).getByRole('button', { name: '변경' })).toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: '매핑 삭제 후 변경' })).not.toBeInTheDocument();
+  });
+
+  it('엔티티를 추가하고 저장하지 않은 채 열면 「저장하지 않은 변경도 사라집니다.」가 보이고, 저장 매핑이 없어도 이 줄만 있는 경고와 「매핑 삭제 후 변경」 버튼이다', async () => {
+    const { user } = renderMapping({ mapping: 'none' });
+    await addUnsavedEntity(user);
+    const dialog = await openChangeDialog(user);
+    expect(within(dialog).getByText('기존 매핑 삭제')).toBeInTheDocument();
+    expect(dialog).toHaveTextContent('저장하지 않은 변경도 사라집니다.');
+    expect(dialog).not.toHaveTextContent('매핑이 삭제됩니다');
+    expect(within(dialog).getByRole('button', { name: '매핑 삭제 후 변경' })).toBeInTheDocument();
+  });
+
+  it('고르기 전 실행 버튼 비활성, 고르고 실행하면 PUT 이 {ontologyId} 로 한 번 가고, 대화상자가 닫히며 새 온톨로지의 빈 매핑을 보인다', async () => {
+    const { put, handlers } = changeFlow();
+    const { user } = renderMapping({ handlers });
+    const dialog = await openChangeDialog(user);
+    const submit = within(dialog).getByRole('button', { name: '매핑 삭제 후 변경' });
+    expect(submit).toBeDisabled();
+
+    await chooseOption(user, within(dialog).getByRole('combobox', { name: /새 온톨로지/ }), NEXT_OPTION);
+    expect(submit).toBeEnabled();
+    await user.click(submit);
+
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(put.calls[0].body).toEqual({ ontologyId: NEXT_ONTOLOGY_ID });
+    await findToast('온톨로지를 연결했습니다.');
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '온톨로지 변경' })).not.toBeInTheDocument());
+    await waitFor(() => expect(tabTitle()).toHaveTextContent('온톨로지: 건축물 대장'));
+    await waitFor(() => expect(screen.getByTestId('mapping-summary')).toHaveTextContent('엔티티 0개 · 관계 0개'));
+    await waitFor(() => expect(screen.getByTestId('mapping-status')).toHaveTextContent('없음'));
+    expect(screen.queryByTestId('mapping-dirty')).not.toBeInTheDocument();
+    expect(put.calls).toHaveLength(1);
+  });
+
+  it('저장 매핑 없이 저장하지 않은 편집만 있던 채 바꿔도 편집이 비워지고 「저장되지 않은 변경」이 사라진다', async () => {
+    const { put, handlers } = changeFlow({ mapping: 'none' });
+    const { user } = renderMapping({ mapping: 'none', handlers });
+    await addUnsavedEntity(user);
+    const dialog = await openChangeDialog(user);
+    await chooseOption(user, within(dialog).getByRole('combobox', { name: /새 온톨로지/ }), NEXT_OPTION);
+    await user.click(within(dialog).getByRole('button', { name: '매핑 삭제 후 변경' }));
+
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    await waitFor(() => expect(tabTitle()).toHaveTextContent('온톨로지: 건축물 대장'));
+    expect(screen.getByTestId('mapping-summary')).toHaveTextContent('엔티티 0개 · 관계 0개');
+    expect(screen.getByTestId('mapping-status')).toHaveTextContent('없음');
+    expect(screen.queryByTestId('mapping-dirty')).not.toBeInTheDocument();
+  });
+
+  it('mappingRemoved 응답이면 이전 모델 이름을 담은 WD-184 토스트를 띄운다', async () => {
+    const { handlers } = changeFlow({
+      respond: () =>
+        HttpResponse.json({
+          datasetId: MAPPING_DATASET_ID,
+          ontologyId: NEXT_ONTOLOGY_ID,
+          mappingRemoved: true,
+          previousOntologyId: MAPPING_ONTOLOGY_ID,
+          previousOntologyName: '화재조사 보고서',
+        }),
+    });
+    const { user } = renderMapping({ handlers });
+    const dialog = await openChangeDialog(user);
+    await chooseOption(user, within(dialog).getByRole('combobox', { name: /새 온톨로지/ }), NEXT_OPTION);
+    await user.click(within(dialog).getByRole('button', { name: '매핑 삭제 후 변경' }));
+    await findToast('온톨로지를 연결했습니다. 이전 모델(화재조사 보고서) 기준 매핑을 삭제했습니다.');
+  });
+
+  it('500 이면 실패 토스트가 뜨고 대화상자와 고른 값이 남으며, 닫았다 다시 열면 값이 비어 있다', async () => {
+    const { put, handlers } = changeFlow({ respond: () => HttpResponse.json({}, { status: 500 }) });
+    const { user } = renderMapping({ handlers });
+    const dialog = await openChangeDialog(user);
+    const select = within(dialog).getByRole('combobox', { name: /새 온톨로지/ });
+    await chooseOption(user, select, NEXT_OPTION);
+    await user.click(within(dialog).getByRole('button', { name: '매핑 삭제 후 변경' }));
+
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    await findToast('온톨로지 변경에 실패했습니다.');
+    expect(screen.getByRole('dialog', { name: '온톨로지 변경' })).toBeInTheDocument();
+    expect(select).toHaveTextContent(NEXT_OPTION);
+    expect(within(dialog).getByRole('button', { name: '매핑 삭제 후 변경' })).toBeEnabled();
+    expect(tabTitle()).toHaveTextContent('온톨로지: 화재조사 보고서');
+
+    await user.click(within(dialog).getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '온톨로지 변경' })).not.toBeInTheDocument());
+    const reopened = await openChangeDialog(user);
+    expect(within(reopened).getByRole('combobox', { name: /새 온톨로지/ })).not.toHaveTextContent(NEXT_OPTION);
+    expect(within(reopened).getByRole('button', { name: '매핑 삭제 후 변경' })).toBeDisabled();
+  });
+
+  it('취소로 닫으면 PUT 이 안 가고 초점이 「변경」 버튼으로 돌아오며, 다시 열면 고른 값이 비어 있다', async () => {
+    const { put, handlers } = changeFlow();
+    const { user } = renderMapping({ handlers });
+    const dialog = await openChangeDialog(user);
+    await chooseOption(user, within(dialog).getByRole('combobox', { name: /새 온톨로지/ }), NEXT_OPTION);
+    await user.click(within(dialog).getByRole('button', { name: '취소' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '온톨로지 변경' })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('button', { name: '변경' })).toHaveFocus());
+    await expectNoRequest(put.calls);
+
+    const reopened = await openChangeDialog(user);
+    const select = within(reopened).getByRole('combobox', { name: /새 온톨로지/ });
+    expect(select).not.toHaveTextContent(NEXT_OPTION);
+    expect(select).toHaveTextContent('새 온톨로지를 선택하세요');
+    expect(within(reopened).getByRole('button', { name: '매핑 삭제 후 변경' })).toBeDisabled();
+  });
+
+  it('활성 온톨로지가 지금 것 하나뿐이면 빈 목록 안내와 지식 모델 링크가 보이고 실행 버튼이 비활성이다', async () => {
+    const { user } = renderMapping({ summaries: createOntologySummaries().slice(0, 1) });
+    const dialog = await openChangeDialog(user);
+    expect(await within(dialog).findByText('바꿀 수 있는 활성 온톨로지가 없습니다.')).toBeInTheDocument();
+    expect(within(dialog).queryByRole('combobox')).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('link', { name: '지식 모델' })).toHaveAttribute('href', '/knowledge-graph/model');
+    expect(within(dialog).getByRole('button', { name: '매핑 삭제 후 변경' })).toBeDisabled();
   });
 });

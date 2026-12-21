@@ -31,6 +31,7 @@ import OntologyStatusBanner from '../../admin/components/OntologyStatusBanner';
 import { EntityMappingDialog } from '../components/EntityMappingDialog';
 import { EntityMappingTable } from '../components/EntityMappingTable';
 import { OntologyBindingCard } from '../components/OntologyBindingCard';
+import { OntologyChangeControl } from '../components/OntologyChangeControl';
 import { RelationMappingDialog } from '../components/RelationMappingDialog';
 import { RelationMappingTable } from '../components/RelationMappingTable';
 
@@ -246,7 +247,23 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
           지식그래프 매핑
           {/* break-keep으로 한국어 단어 단위 줄바꿈을 유지해 단어 중간 절단을 방지한다. */}
           <span className="ml-2 block text-sm font-normal break-keep text-muted-foreground sm:inline">
-            온톨로지: {ontology?.domain ?? `#${ontologyId}`} · 테이블: {dataset.tableName}
+            온톨로지: {ontology?.domain ?? `#${ontologyId}`}
+            {/*
+              WD-1694: 연결된 온톨로지를 다른 활성 온톨로지로 바꾼다. 바꾸면 서버가 이전 모델 기준 매핑을 지우는데,
+              저장 매핑이 없던(404→404) 경우엔 매핑 쿼리 데이터가 그대로라 위 동기화 effect 가 돌지 않으므로
+              로컬 draft·dirty 를 직접 비워 옛 편집이 새 모델 아래 남지 않게 한다.
+            */}
+            <OntologyChangeControl
+              datasetId={datasetId}
+              ontologyId={ontologyId}
+              ontologyDomain={ontology?.domain ?? `#${ontologyId}`}
+              dirty={dirty}
+              onChanged={() => {
+                setDraft(emptyDraft());
+                setDirty(false);
+              }}
+            />{' '}
+            · 테이블: {dataset.tableName}
           </span>
         </h2>
         <div className="flex items-center gap-2">
