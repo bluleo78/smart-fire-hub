@@ -235,7 +235,8 @@ export default function ModelOutline({
           onBlur={domainField.onBlur}
         />
         {domainField.error && (
-          <p id="model-outline-domain-error" className="text-xs text-destructive">
+          // WD-1684: role="alert" — 도메인명 오류를 즉시 낭독(오류가 있을 때만 렌더되므로 평소엔 alert 가 없다)
+          <p id="model-outline-domain-error" role="alert" className="text-xs text-destructive">
             {domainField.error}
           </p>
         )}
