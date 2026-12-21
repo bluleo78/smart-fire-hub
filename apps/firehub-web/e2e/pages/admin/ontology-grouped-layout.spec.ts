@@ -334,6 +334,9 @@ test.describe('지식그래프 타입 묶기 레이아웃 (WD-378)', { tag: '@la
     const graph = createLargeOntologyGraph(0.35);
     const countOf = (nodes: GraphData['nodes'], type: string) => nodes.filter((n) => n.type === type).length;
     await openExplore(page, graph);
+    // (WD-1686) 평탄 배치를 워커가 비동기로 계산한다 — 처음 열 때의 배치가 끝나 「배치 중…」이 내려간 뒤에 기록을 시작해야
+    // 아래 기록이 묶기 배치의 표시만 담고, 묶기 전 좌표도 흩뿌림이 아닌 배치된 자리가 된다.
+    await expect(page.getByTestId('instance-graph-laying-out')).toHaveCount(0);
 
     // 배치 중에는 메인 스레드가 막혀 Playwright의 가시성 폴링이 끼어들 수 없다 — 페이지 안에서
     // MutationObserver로 표시가 붙은/떨어진 시각을, rAF로 프레임 시각을, cy 이벤트로 레이아웃 시작 시각을 기록한다.
