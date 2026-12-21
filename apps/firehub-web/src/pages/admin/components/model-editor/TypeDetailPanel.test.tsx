@@ -109,4 +109,27 @@ describe('TypeDetailPanel', () => {
     expect(screen.queryByRole('button', { name: /삭제/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /속성 추가/ })).toBeNull();
   });
+
+  it('입력란에 포커스가 있으면 Esc 로 닫지 않는다', () => {
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    const { onClose } = setup();
+    input.focus();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onClose).not.toHaveBeenCalled();
+    input.remove();
+  });
+
+  it('닫혀 언마운트되면 열기 전 포커스 요소로 포커스를 돌려준다', () => {
+    const opener = document.createElement('button');
+    document.body.appendChild(opener);
+    opener.focus();
+    const { unmount } = render(
+      <TypeDetailPanel entity={entity} relations={[]} onClose={vi.fn()} onDrillDown={vi.fn()} />,
+    );
+    expect(document.activeElement).not.toBe(opener);
+    unmount();
+    expect(document.activeElement).toBe(opener);
+    opener.remove();
+  });
 });

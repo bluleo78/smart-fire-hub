@@ -1,5 +1,5 @@
 import { X } from 'lucide-react';
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { useOverlayEscape } from '@/hooks/useOverlayEscape';
@@ -33,6 +33,16 @@ const orDash = (v: string | null | undefined) => (v && v.trim() ? v : '—');
  */
 export default function TypeDetailPanel({ entity, relations, onClose, onDrillDown }: Props) {
   const headingRef = useRef<HTMLHeadingElement>(null);
+  // 패널이 열리기 전 포커스 위치(캔버스 노드·타입 목록 항목) — 닫힐 때 되돌려 키보드 사용자가 길을 잃지 않게 한다.
+  const openerRef = useRef<Element | null>(document.activeElement);
+
+  // 언마운트(닫힘) 시 열기 전 요소가 아직 화면에 있으면 포커스를 돌려준다.
+  useEffect(() => {
+    const opener = openerRef.current;
+    return () => {
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+    };
+  }, []);
 
   // 다른 타입으로 바뀔 때마다 제목에 포커스를 옮긴다.
   useEffect(() => {
@@ -41,7 +51,13 @@ export default function TypeDetailPanel({ entity, relations, onClose, onDrillDow
 
   // Esc 로 닫기 — 공용 훅이 이미 소비된 Esc(Select·메뉴·대화상자가 자기를 닫으며 preventDefault)와
   // 한글 IME 조합 중 Esc 는 무시한다. onClose 는 호출부가 안정 참조로 넘긴다.
-  useOverlayEscape(true, onClose);
+  // 단, 입력란·선택·편집 영역에 포커스가 있으면 Esc 는 그쪽 몫이라 패널을 닫지 않는다.
+  const handleEscape = useCallback(() => {
+    const el = document.activeElement;
+    if (el instanceof HTMLElement && el.matches('input, textarea, select, [contenteditable=""], [contenteditable="true"]')) return;
+    onClose();
+  }, [onClose]);
+  useOverlayEscape(true, handleEscape);
 
   return (
     <aside
