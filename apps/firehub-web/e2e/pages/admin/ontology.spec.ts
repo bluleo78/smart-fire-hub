@@ -470,8 +470,8 @@ test.describe('지식그래프 시각화 페이지', () => {
 
     // 온톨로지를 id=2 로 갔다가 되돌린다(예열된 캐시라 로딩 공백 없음 — 숨긴 Equipment 유지).
     // 두 이동 모두 isNewGraph 다 — prevGraphRef 는 직전에 그린 그래프를 들고 있어, id=1 로 돌아와도
-    // 참조는 방금 그린 id=2 그래프와 다르다. 그래서 돌아오는 이동도 좌표 캐시를 비우고 다시 배치하고,
-    // 서랍은 탭을 바꾸지 않아 그대로 남아 요소가 흔들리지 않는다.
+    // 참조는 방금 그린 id=2 그래프와 다르다. 그래서 돌아오는 이동도 좌표 캐시를 비우고 다시 배치한다.
+    // 서랍은 WD-1678 에 따라 온톨로지 전환 때 선택이 풀려 닫힌다 — 아래 왕복 확인 뒤 다시 연다.
     await selector.click();
     await page.getByRole('option', { name: '건축물 대장' }).click();
     await expect(selector).toContainText('건축물 대장');
@@ -486,8 +486,12 @@ test.describe('지식그래프 시각화 페이지', () => {
       'aria-pressed', 'false',
     );
 
-    // 왕복 뒤 서랍 관계로 숨은 노드로 이동 — 아직은 안 그려져 있고(중앙 이동 대기가 남는 시점) 선택도 없다.
+    // 왕복 뒤 서랍은 닫혀 있다(WD-1678 — 전환 때 선택 해제). 같은 온톨로지로 돌아와도 선택은 풀린 채다.
+    await expect(drawer).toHaveCount(0);
+    await clickNode(page, building.key);
     await expect(drawer.getByRole('heading')).toContainText('Building');
+
+    // 서랍 관계로 숨은 노드로 이동 — 아직은 안 그려져 있고(중앙 이동 대기가 남는 시점) 선택도 없다.
     await expect(drawer.getByRole('button', { name: '스프링클러설비' })).toBeVisible();
     await drawer.getByRole('button', { name: '스프링클러설비' }).click();
     await expect(drawer.getByRole('heading')).toContainText('Equipment');

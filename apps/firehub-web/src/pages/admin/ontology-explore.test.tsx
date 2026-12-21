@@ -100,6 +100,44 @@ describe('온톨로지 — 노드 상세 서랍(대체 목록 경로)', () => {
     await openDrawerOf(user, '강남타워');
     expect(screen.getByTestId('node-schema-version')).toHaveTextContent('적재 시점 스키마 v1(구버전)');
   });
+
+  it('다른 온톨로지로 바꾸면 이전 온톨로지에서 연 노드 서랍이 닫힌다 (WD-1678)', async () => {
+    // #677 전환 테스트와 같은 방식 — 두 번째 온톨로지(건축물 대장)의 스키마·그래프를 따로 깔아
+    // 전환 후 재조회 결과가 확실히 달라지게 한다
+    const second = createOntologySchema({
+      domain: '건축물 대장',
+      entities: [
+        { type: 'Zoning', description: '용도지역', naming: '본문 표기 보존', resolution: 'exact', properties: [] },
+        { type: 'Permit', description: '인허가', naming: '본문 표기 보존', resolution: 'embedding', properties: [] },
+      ],
+      relations: [],
+    });
+    const secondGraph: GraphData = {
+      nodes: [
+        { key: 'zoning:1', type: 'Zoning', name: '제1종일반주거', sourceChunkCount: 1, schemaVersion: null, ontologyId: 2 },
+        { key: 'permit:1', type: 'Permit', name: '건축허가', sourceChunkCount: 1, schemaVersion: null, ontologyId: 2 },
+        { key: 'permit:2', type: 'Permit', name: '사용승인', sourceChunkCount: 1, schemaVersion: null, ontologyId: 2 },
+      ],
+      edges: [],
+    };
+    const { user } = renderOntology('explore', {
+      handlers: ontologyHandlers({
+        schemas: { 1: createOntologySchema(), 2: second },
+        graph: (id) => (id === 2 ? secondGraph : GRAPH),
+      }),
+    });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    await openDrawerOf(user, GRAPH.nodes[0].name);
+    // 온톨로지 선택을 다른 항목으로 바꾼다 — 기존 #677 전환 테스트와 같은 방식으로 콤보/리스트에서 선택
+    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await user.click(await screen.findByRole('option', { name: '건축물 대장' }));
+    // 전환 후: 서랍이 닫혀 있고(Drawer 요소 표시 없음) 그래프는 새 온톨로지로 재조회된다
+    await waitFor(() => expect(screen.queryByTestId('node-detail-drawer')).not.toBeInTheDocument());
+    await expectNodeCount('instance-graph', secondGraph.nodes.length);
+    // 리셋이 이후 선택 진입을 막지 않는지 — 새 온톨로지 그래프에서 노드를 다시 열 수 있어야 한다
+    const newDrawer = await openDrawerOf(user, secondGraph.nodes[0].name);
+    expect(newDrawer).toHaveTextContent('제1종일반주거');
+  });
 });
 
 describe('온톨로지 — 표 투영 노드 출처·속성(WD-382)', () => {

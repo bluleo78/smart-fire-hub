@@ -761,6 +761,8 @@ export default function OntologyPage() {
     prevOntologyIdRef.current = effectiveOntologyId;
     if (modelEditMode) setModelEditMode(false);
     if (modelSelected) applyModelSelection(null);
+    // 스키마 탭과 대칭으로 인스턴스 탭 노드 선택도 전환 때 정리 — 이전 온톨로지의 인스펙터가 남지 않는다(WD-1678)
+    if (selected) setSelected(null);
     if (creatingRelation) setCreatingRelation(false);
     if (creatingEntity) setCreatingEntity(false);
     if (outlineExpanded) setOutlineExpanded(false);
