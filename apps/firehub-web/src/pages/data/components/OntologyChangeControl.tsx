@@ -46,7 +46,8 @@ export function OntologyChangeControl({ datasetId, ontologyId, ontologyDomain, d
   // 기본(active) 목록 — 초안·은퇴 온톨로지로는 바꿀 수 없다.
   const { data: ontologies, isLoading: isOntologiesLoading } = useOntologyList();
   // 지워질 매핑 수는 화면의 로컬 draft 가 아니라 서버 저장본 기준이다(저장하지 않은 편집은 dirty 로 따로 알린다).
-  const { data: mapping } = useMapping(datasetId);
+  // 로딩·오류(404 외)에는 저장 매핑 유무를 모르므로 그 상태를 따로 받아 경고·실행 버튼에 반영한다(리뷰 후속).
+  const { data: mapping, isLoading: isMappingLoading, isError: isMappingError } = useMapping(datasetId);
   const bindOntology = useBindOntology(datasetId);
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
@@ -61,7 +62,8 @@ export function OntologyChangeControl({ datasetId, ontologyId, ontologyDomain, d
   const relationCount = mapping?.spec.relations.length ?? 0;
   const hasSavedMapping = mapping != null;
   // 저장 매핑이든 저장하지 않은 편집이든 무언가 사라지면 경고하고 실행 버튼도 파괴적 문구로 바꾼다.
-  const destructive = hasSavedMapping || dirty;
+  // 매핑 조회가 실패하면(404 는 「없음」으로 처리돼 오류가 아니다) 지워질 매핑이 있는지 알 수 없으므로 파괴적으로 간주한다.
+  const destructive = hasSavedMapping || dirty || isMappingError;
 
   // 열 때마다 고른 값을 비운다 — 이전에 고르다 닫은(또는 실패한) 값이 남아 의도치 않게 실행되지 않게.
   const handleOpenChange = (next: boolean) => {
@@ -140,6 +142,8 @@ export function OntologyChangeControl({ datasetId, ontologyId, ontologyDomain, d
                 엔티티 {entityCount}개 · 관계 {relationCount}개 매핑이 삭제됩니다. 이미 적재된 그래프는 남습니다.
               </p>
             )}
+            {/* 저장 매핑 조회 실패 — 몇 개가 지워지는지 모르므로 일반 경고로 알린다. */}
+            {isMappingError && !hasSavedMapping && <p>기존 매핑이 삭제될 수 있습니다.</p>}
             {/* 저장하지 않은 편집은 막지 않고 함께 사라진다는 사실만 알린다. */}
             {dirty && <p>저장하지 않은 변경도 사라집니다.</p>}
           </InlineBanner>
@@ -152,7 +156,8 @@ export function OntologyChangeControl({ datasetId, ontologyId, ontologyDomain, d
           <Button
             variant={destructive ? 'destructive' : 'default'}
             onClick={handleChange}
-            disabled={!selected || choices.length === 0 || bindOntology.isPending}
+            // 저장 매핑을 아직 읽는 중이면 경고 없이 실행될 수 있으므로 읽기를 마칠 때까지 막는다.
+            disabled={!selected || choices.length === 0 || bindOntology.isPending || isMappingLoading}
           >
             {bindOntology.isPending ? '변경 중...' : destructive ? '매핑 삭제 후 변경' : '변경'}
           </Button>
