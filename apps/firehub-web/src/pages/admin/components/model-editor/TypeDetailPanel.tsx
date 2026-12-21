@@ -2,6 +2,8 @@ import { X } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 
 import { Button } from '@/components/ui/button';
+import { useOverlayEscape } from '@/hooks/useOverlayEscape';
+import { cn } from '@/lib/utils';
 import type { EntityTypeDef, Triple } from '@/types/ontology';
 
 // 해상도 정책 한국어 라벨 — EntityInspector 의 해상도 Select 항목과 같은 문구(읽기 화면과 편집 화면이 다르게 말하지 않게).
@@ -37,22 +39,19 @@ export default function TypeDetailPanel({ entity, relations, onClose, onDrillDow
     headingRef.current?.focus();
   }, [entity.id]);
 
-  // Esc 로 닫기 — 모달(대화상자)이 떠 있으면 그 Esc 는 모달의 몫이라 건드리지 않는다.
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      if (document.querySelector('[role=dialog]')) return;
-      onClose();
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
+  // Esc 로 닫기 — 공용 훅이 이미 소비된 Esc(Select·메뉴·대화상자가 자기를 닫으며 preventDefault)와
+  // 한글 IME 조합 중 Esc 는 무시한다. onClose 는 호출부가 안정 참조로 넘긴다.
+  useOverlayEscape(true, onClose);
 
   return (
     <aside
       data-testid="type-detail-panel"
       aria-label={`${entity.type} 상세`}
-      className="flex h-full w-80 shrink-0 flex-col gap-4 overflow-y-auto border-l bg-background p-4 @max-[640px]/kg-body:h-[65%] @max-[640px]/kg-body:w-full @max-[640px]/kg-body:border-l-0 @max-[640px]/kg-body:border-t"
+      className={cn(
+        'flex h-full w-80 shrink-0 flex-col gap-4 overflow-y-auto border-l bg-background p-4',
+        // 캔버스 영역 폭이 600px(캔버스 최소 280 + 패널 320) 미만이면 아래 시트로 바뀐다 — 래퍼가 pointer-events-none 이라 패널이 직접 받는다.
+        'pointer-events-auto @max-[600px]/kg-canvas:h-[65%] @max-[600px]/kg-canvas:w-full @max-[600px]/kg-canvas:border-l-0 @max-[600px]/kg-canvas:border-t',
+      )}
     >
       <div className="flex items-start justify-between gap-2">
         <h2 ref={headingRef} tabIndex={-1} className="min-w-0 break-words text-base font-semibold outline-none">

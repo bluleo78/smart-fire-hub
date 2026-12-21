@@ -90,12 +90,11 @@ describe('TypeDetailPanel', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('열린 대화상자가 있으면 Esc 를 가로채지 않는다', () => {
+  it('다른 레이어(Select·메뉴)가 이미 처리한 Esc 는 무시한다', () => {
     const { onClose } = setup();
-    const dialog = document.createElement('div');
-    dialog.setAttribute('role', 'dialog');
-    document.body.appendChild(dialog);
-    fireEvent.keyDown(document, { key: 'Escape' });
+    const e = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    e.preventDefault();
+    document.dispatchEvent(e);
     expect(onClose).not.toHaveBeenCalled();
   });
 

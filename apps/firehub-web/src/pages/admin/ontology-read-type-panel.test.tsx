@@ -106,6 +106,17 @@ describe('온톨로지 — 읽기 모드 타입 상세 패널(WD-1680)', () => {
     expect(screen.queryByTestId('type-detail-panel')).not.toBeInTheDocument();
   });
 
+  it('그래프 탐색 탭에 갔다 돌아와도 패널이 다시 열리지 않는다', async () => {
+    const { user, location } = renderOntology('model', { handlers: ontologyHandlers() });
+    await openType(user, 'Incident');
+    await user.click(screen.getByRole('tab', { name: /그래프 탐색/ }));
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/explore'));
+    await user.click(screen.getByRole('tab', { name: /지식 모델/ }));
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/model'));
+    await expectNodeCount('schema-graph', 6);
+    expect(screen.queryByTestId('type-detail-panel')).not.toBeInTheDocument();
+  });
+
   it('보관(archived) 온톨로지에서는 관리자도 패널을 본다', async () => {
     const archived = createArchivedOntologySummary({ id: 1 });
     const { user } = renderOntology('model', { handlers: ontologyHandlers({ summaries: [archived] }) });

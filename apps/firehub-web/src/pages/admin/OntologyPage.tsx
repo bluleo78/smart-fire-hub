@@ -747,6 +747,8 @@ export default function OntologyPage() {
     prevTabRef.current = tab;
     if (leftSchemaTab) {
       invalidateCreations();
+      // 읽기 상세 패널도 닫는다 — 안 닫으면 돌아올 때 패널이 다시 마운트돼 포커스를 제목으로 빼앗는다(WD-1680)
+      if (readSelectedTypeId != null) setReadSelectedTypeId(null);
       // 스키마 탭의 생성 폼은 그 자리의 일 — 떠나는 순간 닫는다(요소 선택·온톨로지 전환과 같은 맥락
       // 변경). 닫지 않으면 무효화로 응답이 무시돼, 돌아왔을 때 제출한 이름을 담은 폼이 남는다
       // (WD-1420 리뷰 후속 1 — 재제출하면 중복 오류).
@@ -1121,6 +1123,8 @@ export default function OntologyPage() {
   };
 
   // 타입 필터 리셋(WD-1641) — 패널 「전체」·「타입 필터 초기화」·좁은 화면 「전체 보기」가 모두 null(전체)로 돌린다.
+  // 읽기 상세 패널 닫기 — TypeDetailPanel 의 Esc 훅이 리스너를 다시 걸지 않도록 안정 참조로 둔다
+  const closeReadPanel = useCallback(() => setReadSelectedTypeId(null), []);
   const resetTypes = useCallback(() => setActiveTypes(null), []);
 
   // 범례 클릭 → 타입 필터 토글.
@@ -1534,7 +1538,8 @@ export default function OntologyPage() {
             들어갈 수 없어, 목록이 이 영역 자리를 대신 차지한다(WD-130 — 겹치는 서랍 대신 같은 줄의 패널). */}
         <div
           className={cn(
-            'relative flex min-w-0 flex-1 overflow-hidden',
+            // @container/kg-canvas: 읽기 상세 패널의 시트 전환을 본문 폭이 아니라 이 영역 자체 폭으로 판단한다(WD-1680)
+            '@container/kg-canvas relative flex min-w-0 flex-1 overflow-hidden',
             showEditor && outlineExpanded && '@max-[536px]/kg-body:hidden',
           )}
           data-testid="instance-graph-panel"
@@ -1757,15 +1762,21 @@ export default function OntologyPage() {
                 동안에는 숨는다(둘 다 붙이면 캔버스 280px이 안 남는다 — 선택하면 목록이 접히며 다시 붙는다).
               - 본문 < 640px(접기 막대 40 + 캔버스 280 + 편집 320): 캔버스 옆에 붙일 폭이 없어 캔버스 자리를
                 대신 차지한다(겹치는 서랍이 아니라 같은 줄의 패널 — AI 챗과 나란히 보는 배치를 유지한다). */}
-          {/* 읽기 전용 타입 상세 패널(WD-1680). 데스크톱은 캔버스 옆 w-80 칸, 본문 640px 미만은 캔버스 위에 겹치는
-              아래 시트(65%)다 — 시트 높이·테두리는 패널이 갖고, 여기서는 부모(relative) 기준 자리만 잡는다.
+          {/* 읽기 전용 타입 상세 패널(WD-1680). 데스크톱은 캔버스 옆 w-80 칸, 캔버스 영역 폭 600px 미만은 캔버스 위에 겹치는
+              아래 시트(65%)다(전환 기준은 캔버스 영역 폭 600px 미만) — 시트 높이·테두리는 패널이 갖고, 여기서는 부모(relative) 기준 자리만 잡는다.
               빈 곳 클릭이 캔버스로 통하도록 래퍼는 pointer-events-none, 패널만 받는다. */}
           {readEntity && (
-            <div className="flex shrink-0 @max-[640px]/kg-body:pointer-events-none @max-[640px]/kg-body:absolute @max-[640px]/kg-body:inset-0 @max-[640px]/kg-body:z-10 @max-[640px]/kg-body:flex-col @max-[640px]/kg-body:justify-end @max-[640px]/kg-body:[&>aside]:pointer-events-auto">
+            <div
+              className={cn(
+                'flex shrink-0',
+                '@max-[600px]/kg-canvas:pointer-events-none @max-[600px]/kg-canvas:absolute @max-[600px]/kg-canvas:inset-0 @max-[600px]/kg-canvas:z-10',
+                '@max-[600px]/kg-canvas:flex-col @max-[600px]/kg-canvas:justify-end',
+              )}
+            >
               <TypeDetailPanel
                 entity={readEntity}
                 relations={readRelations}
-                onClose={() => setReadSelectedTypeId(null)}
+                onClose={closeReadPanel}
                 onDrillDown={drillDown}
               />
             </div>
