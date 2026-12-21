@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import axios from 'axios';
 import { FilterX } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 
@@ -29,6 +29,7 @@ import {
 import { TABLE_FOCUS_RETURN_CLASS } from '@/hooks/useListRetryFocus';
 import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
+import { useWindowedRows } from '@/hooks/useWindowedRows';
 import { handleApiError, isForbiddenError, listLoadErrorProps } from '@/lib/api-error';
 import { isFocusLost } from '@/lib/focus-lost';
 import { validatePropertyCorrection } from '@/lib/property-correction';
@@ -263,7 +264,8 @@ export default function ReviewInboxPage() {
   const canDecide = permissions.has('dataset:write');
   const colCount = canDecide ? 4 : 3;
   // 무한스크롤 페이지 배열을 표가 쓰는 단일 목록으로 펼친다(#422).
-  const pending = data?.pages.flat();
+  // 같은 data 면 같은 배열을 돌려준다 — 대화상자 여닫기 같은 다른 상태 변경에 행 목록(memo)이 다시 그려지지 않게(WD-1688)
+  const pending = useMemo(() => data?.pages.flat(), [data]);
   const approve = useApproveReviewItem();
   const reject = useRejectReviewItem();
   const queryClient = useQueryClient();
@@ -271,7 +273,15 @@ export default function ReviewInboxPage() {
   // WD-1655: 속성 정정값(행 id → 입력값)을 행이 아니라 페이지가 든다. 행은 탭을 옮기면 언마운트돼
   // 행 안 state 로는 탭 왕복에 입력이 사라졌다. 값은 처리 성공·이미 처리됨(409)으로 행이 사라질 때만 지운다.
   const [corrections, setCorrections] = useState<Record<number, string>>({});
-  const setCorrection = (id: number, value: string) => setCorrections((prev) => ({ ...prev, [id]: value }));
+  // 행에 내려주는 콜백은 참조가 바뀌지 않게 useCallback — 행이 memo 라 인라인 콜백이면 매번 모든 행이 다시 그려진다(WD-1688)
+  const setCorrection = useCallback((id: number, value: string) => setCorrections((prev) => ({ ...prev, [id]: value })), []);
+  // WD-1688: 근거 펼침도 페이지가 행 id 집합으로 든다 — 가상화로 화면 밖 행이 언마운트됐다 돌아와도 펼친 채 남게(정정값과 같은 이유)
+  const [openEvidence, setOpenEvidence] = useState<ReadonlySet<number>>(() => new Set());
+  const toggleEvidence = useCallback((id: number) => setOpenEvidence((prev) => {
+    const next = new Set(prev);
+    if (!next.delete(id)) next.add(id);
+    return next;
+  }), []);
   /**
    * 그 행의 정정값만 지운다(다른 행 값은 그대로).
    * 값 비교 없이 지운다 — 서버가 그 행의 처리를 확인한 뒤(승인·거부 성공, 409 이미 처리됨)에만 부르고,
@@ -292,6 +302,19 @@ export default function ReviewInboxPage() {
   // 확정 시 대상 행(=트리거 버튼)이 목록에서 사라지므로 포커스가 돌아갈 곳이 없다.
   // 표를 대체 복귀 지점으로 넘겨 키보드 사용자가 페이지 맨 위로 튕기지 않게 한다 (#337).
   const tableRef = useRef<HTMLTableElement>(null);
+  // 가상화 훅이 스크롤 조상·표 위치를 잡을 표 요소(상태) — tableRef 와 같은 요소를 가리킨다. 참조가 바뀌지 않는 콜백이라 렌더마다 다시 달리지 않는다
+  const [tableEl, setTableEl] = useState<HTMLTableElement | null>(null);
+  const setTableRef = useCallback((el: HTMLTableElement | null) => {
+    tableRef.current = el;
+    setTableEl(el);
+  }, []);
+  // 화면 밖이어도 늘 그릴 행 — 확인 대화상자를 연 행(닫을 때 초점이 돌아갈 「거부」 버튼, #337)과 처리 중인 행
+  const pinnedIds = useMemo(() => {
+    const ids: number[] = [];
+    if (confirmTarget) ids.push(confirmTarget.row.id);
+    if (processingId !== null) ids.push(processingId);
+    return ids;
+  }, [confirmTarget, processingId]);
   // 「필터 초기화」 뒤 빈 행(버튼)이 사라져 초점이 body 로 떨어지지 않게 「전체」 탭으로 옮긴다(WD-1635, WD-985)
   const allTabRef = useRef<HTMLButtonElement>(null);
   // 0건 빈 행 — 종류 필터가 걸린 0건은 전체 0건과 갈라 「조건에 맞는 …」과 필터 초기화를 둔다.
@@ -415,7 +438,7 @@ export default function ReviewInboxPage() {
         {/* WD-1020: 보통 모드에서는 브라우저 기본 바깥 outline(auto 1px)이 표 래퍼(overflow:auto)에 잘려
             복귀 지점이 안 보인다. TABLE_FOCUS_RETURN_CLASS(안쪽 outline)로 그린다. */}
         <Table
-          ref={tableRef}
+          ref={setTableRef}
           tabIndex={-1}
           data-focus-return
           data-testid="review-inbox-table"
@@ -451,15 +474,15 @@ export default function ReviewInboxPage() {
               // announceKey: 캐시된 0건 종류 탭끼리 옮기면 같은 문구 행이 그대로 남아 다시 낭독되지 않으므로 탭을 키로 준다(WD-1635 리뷰 후속)
               <TableEmptyRow colSpan={colCount} announceKey={filterTab} {...emptyRowProps} />
             )}
-            {pending?.map((row) => (
-              <ReviewRow
-                key={row.id} row={row} processing={processingId === row.id} canDecide={canDecide}
-                onRequestConfirm={setConfirmTarget}
-                correctedValue={corrections[row.id] ?? ''}
-                onCorrectedValueChange={(v) => setCorrection(row.id, v)}
-              />
-            ))}
           </TableBody>
+          {/* WD-1688: 항목(본 행 + 근거 행)마다 tbody 로 묶어 행이 30개를 넘으면 화면 근처만 그린다 */}
+          {pending && pending.length > 0 && (
+            <ReviewRowsWindow
+              rows={pending} table={tableEl} pinnedIds={pinnedIds} processingId={processingId} canDecide={canDecide}
+              corrections={corrections} openEvidence={openEvidence}
+              onRequestConfirm={setConfirmTarget} onCorrectedValueChange={setCorrection} onToggleEvidence={toggleEvidence}
+            />
+          )}
         </Table>
 
         {/* 페이지당 50건씩 무한스크롤(#422) — pending 큐가 커져도 한 번에 전량을 불러오지 않는다.
@@ -518,8 +541,69 @@ export default function ReviewInboxPage() {
   );
 }
 
-// 항목 1행 — item_type별 내용/조치 렌더러 + 확장형 근거 패널.
-function ReviewRow(props: {
+/**
+ * 검수 항목 목록(WD-1688) — 행이 30개를 넘으면 스크롤 화면 근처 항목만 그리고 위·아래·사이를 빈 tbody 로 채운다.
+ * 왜: 300건 이상 적재하면 탭 복귀·확인 대화상자 열기가 행 수에 비례해 느려져서다. 스크롤 때마다 이 컴포넌트만 다시 그려지고 행은 memo 로 건너뛴다.
+ * 30행 이하는 가상화하지 않고 전부 그린다.
+ */
+function ReviewRowsWindow(props: {
+  rows: ReviewItemResponse[];
+  table: HTMLTableElement | null;
+  /** 화면 밖이어도 그려 둘 행 id(대화상자를 연 행·처리 중인 행) */
+  pinnedIds: readonly number[];
+  processingId: number | null;
+  canDecide: boolean;
+  corrections: Record<number, string>;
+  openEvidence: ReadonlySet<number>;
+  onRequestConfirm: (target: ConfirmTarget) => void;
+  onCorrectedValueChange: (id: number, value: string) => void;
+  onToggleEvidence: (id: number) => void;
+}) {
+  const { rows, table, pinnedIds, processingId, canDecide, corrections, openEvidence } = props;
+  // 행 키를 항목 id 로 — 목록이 바뀌어도 잰 높이·초점이 그 행을 따라간다
+  const getItemKey = useCallback((i: number) => rows[i]?.id ?? i, [rows]);
+  // 표 요소를 넘긴다(항목마다 tbody 라 하나의 tbody 가 없다). 표 시작 오프셋에 머리 행 높이가 빠지지만 덧그림(OVERSCAN) 안이라 가려지지 않는다
+  const windowed = useWindowedRows(rows.length, table, getItemKey, pinnedIds);
+  const colCount = canDecide ? 4 : 3;
+  return (
+    <>
+      {windowed.padTop > 0 && <ReviewSpacer height={windowed.padTop} colSpan={colCount} />}
+      {windowed.items.flatMap(({ index, gapBefore }) => {
+        const row = rows[index];
+        return [
+          // 초점 행을 범위 밖에 남긴 경우에만 그 사이 높이를 채운다
+          gapBefore > 0 && <ReviewSpacer key={`gap-${row.id}`} height={gapBefore} colSpan={colCount} />,
+          <ReviewRow
+            key={row.id} row={row} processing={processingId === row.id} canDecide={canDecide}
+            onRequestConfirm={props.onRequestConfirm}
+            correctedValue={corrections[row.id] ?? ''}
+            onCorrectedValueChange={props.onCorrectedValueChange}
+            showEvidence={openEvidence.has(row.id)}
+            onToggleEvidence={props.onToggleEvidence}
+            // 가상화 중에만 번호·실제 높이 측정을 붙인다
+            windowIndex={windowed.virtual ? index : undefined}
+            measureRow={windowed.virtual ? windowed.measureRow : undefined}
+          />,
+        ];
+      })}
+      {windowed.padBottom > 0 && <ReviewSpacer height={windowed.padBottom} colSpan={colCount} />}
+    </>
+  );
+}
+
+/** 가상화 빈 줄 — 그리지 않은 항목의 높이만 채운다. 보조기술에는 숨긴다. */
+function ReviewSpacer({ height, colSpan }: { height: number; colSpan: number }) {
+  return (
+    <tbody aria-hidden="true">
+      <tr>
+        <td colSpan={colSpan} style={{ height, padding: 0, border: 0 }} />
+      </tr>
+    </tbody>
+  );
+}
+
+// 항목 1행 — item_type별 내용/조치 렌더러 + 확장형 근거 패널. memo: 자기 props 가 바뀐 행만 다시 그린다(WD-1688).
+const ReviewRow = memo(function ReviewRow(props: {
   row: ReviewItemResponse;
   processing: boolean;
   /** dataset:write 가 있어야 조치 열·정정값 입력을 그린다 (WD-127). */
@@ -528,10 +612,15 @@ function ReviewRow(props: {
   onRequestConfirm: (target: ConfirmTarget) => void;
   /** 정정값 입력 — 탭 왕복에 남도록 페이지가 들고 내려준다(WD-1655). */
   correctedValue: string;
-  onCorrectedValueChange: (value: string) => void;
+  onCorrectedValueChange: (id: number, value: string) => void;
+  /** 근거 펼침 — 페이지가 든다(화면 밖으로 나갔다 와도 유지, WD-1688). */
+  showEvidence: boolean;
+  onToggleEvidence: (id: number) => void;
+  /** 가상화 중일 때만 — 행 묶음(tbody)의 위치 번호와 높이 측정 ref */
+  windowIndex?: number;
+  measureRow?: (el: Element | null) => void;
 }) {
-  const { row, processing, canDecide, onRequestConfirm, correctedValue, onCorrectedValueChange } = props;
-  const [showEvidence, setShowEvidence] = useState(false);
+  const { row, processing, canDecide, onRequestConfirm, correctedValue, onCorrectedValueChange, showEvidence, onToggleEvidence, windowIndex, measureRow } = props;
   const isProperty = row.itemType === 'property_normalization';
   // 정정값 형식 검증(#311) — 위반이면 [정정 적용]을 막고 사유를 인라인으로 알린다.
   // 서버 왕복 후 실패 토스트로 알던 것을 입력 시점으로 당긴다. 아직 아무것도 입력하지 않은 상태에서는
@@ -553,7 +642,8 @@ function ReviewRow(props: {
   const approveVerb = actionVerb(row, 'approve');
 
   return (
-    <>
+    // 항목(본 행 + 근거 행)을 한 tbody 로 묶어 두 행을 한 단위로 잰다(WD-1688)
+    <tbody data-index={windowIndex} ref={measureRow}>
       <TableRow>
         <TableCell>
           <Badge variant="secondary">{isSynonym ? '동의어' : isProperty ? '속성' : isEntity ? '엔티티' : isRelation ? '관계' : row.itemType}</Badge>
@@ -569,7 +659,7 @@ function ReviewRow(props: {
             <PropertyContent
               itemId={row.id} targetSummary={targetSummary}
               payload={row.payload as PropertyPayload} reason={row.reason} datasetText={dsLine}
-              value={correctedValue} onChange={onCorrectedValueChange} editable={canDecide}
+              value={correctedValue} onChange={(v) => onCorrectedValueChange(row.id, v)} editable={canDecide}
               error={correctedValue.trim() === '' ? null : correctionError}
             />
           )}
@@ -589,7 +679,7 @@ function ReviewRow(props: {
               aria-expanded={showEvidence}
               aria-controls={showEvidence ? evidencePanelId : undefined}
               aria-label={`${targetSummary} — ${showEvidence ? '근거 숨기기' : '원문 근거 보기'}`}
-              onClick={() => setShowEvidence((s) => !s)}
+              onClick={() => onToggleEvidence(row.id)}
             >
               {showEvidence ? '근거 숨기기' : '원문 근거 보기'}
             </button>
@@ -624,9 +714,9 @@ function ReviewRow(props: {
           </TableCell>
         </TableRow>
       )}
-    </>
+    </tbody>
   );
-}
+});
 
 // WD-1133: 내용 칸 배지는 공용 Badge 의 whitespace-nowrap 때문에 공백 없는 긴 타입·관계명이 칸을 밀어 넓힌다.
 // 감기는 처리를 아래 4개 Content 의 배지 className 에 두지 않고 부모 TableCell(위)의

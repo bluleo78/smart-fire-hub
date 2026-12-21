@@ -3,6 +3,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 
+import { useWindowedRows, VIRTUALIZE_THRESHOLD } from '@/hooks/useWindowedRows';
+
 import { PageHeading } from '../../components/PageHeading';
 import { Button } from '../../components/ui/button';
 import { ExportBlockedTooltip } from '../../components/ui/ExportBlockedTooltip';
@@ -52,7 +54,6 @@ import { DatasetPreviewSheet } from './components/DatasetPreviewSheet';
 import { DatasetTypeModal, type DatasetTypeSelection } from './components/DatasetTypeModal';
 import { ExportDialog } from './components/ExportDialog';
 import { DATASET_SEARCH_DEBOUNCE_MS } from './dataset-list-search';
-import { useWindowedRows, VIRTUALIZE_THRESHOLD } from './useWindowedRows';
 
 type SortKey = 'name' | 'createdAt';
 

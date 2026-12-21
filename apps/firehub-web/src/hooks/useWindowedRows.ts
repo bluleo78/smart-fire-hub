@@ -58,14 +58,14 @@ function findScrollParent(tbody: Element): HTMLElement | null {
  * - 초점 있는 행은 화면 밖으로 나가도 남긴다(rangeExtractor) — 키보드 사용자의 초점이 사라지지 않게.
  * - 스크롤할 때마다 이 훅을 쓰는 컴포넌트가 다시 그려지므로, 행 목록만 그리는 작은 컴포넌트에서 쓰고 행은 memo 로 둔다.
  * @param count 전체 행 수
- * @param tbody 행이 들어가는 tbody 요소 — ref 객체가 아니라 요소(상태)로 받는다. 행 목록이 tbody 와 같은 커밋에 마운트되면
+ * @param tbody 행이 들어가는 tbody 요소(항목마다 tbody 를 두는 표는 표 요소 — 행 묶음에 data-index 를 단다, WD-1688) — ref 객체가 아니라 요소(상태)로 받는다. 행 목록이 tbody 와 같은 커밋에 마운트되면
  *   자식 layout effect 가 부모 tbody ref 가 붙기 전에 돌아 ref.current 가 null 이므로, 요소가 생기면 effect 가 다시 돌게 의존성으로 쓴다(WD-1415 리뷰)
  * @param getItemKey 행 키(예: 데이터셋 id) — 정렬·필터로 순서가 바뀌어도 잰 높이·초점 유지가 그 행을 따라가게
  * @param pinnedKeys 화면 밖이어도 늘 그릴 행 키 — 행이 연 시트(미리보기·내보내기)가 열려 있는 동안 그 행. 닫을 때 초점이 돌아갈 자리를 지킨다
  */
 export function useWindowedRows(
   count: number,
-  tbody: HTMLTableSectionElement | null,
+  tbody: HTMLElement | null,
   getItemKey?: (index: number) => number | string,
   pinnedKeys?: readonly (number | string)[],
 ): WindowedRows {
@@ -104,7 +104,7 @@ export function useWindowedRows(
   useLayoutEffect(() => {
     if (!virtual || !tbody) return;
     const onFocusIn = (e: FocusEvent) => {
-      const tr = (e.target as Element | null)?.closest('tr[data-index]');
+      const tr = (e.target as Element | null)?.closest('[data-index]');
       focusedKeyRef.current = tr ? keyOf(Number(tr.getAttribute('data-index'))) : null;
     };
     const onFocusOut = (e: FocusEvent) => {
@@ -155,8 +155,8 @@ export function useWindowedRows(
       const keep = new Set<number | string>(pinnedKeys ?? []);
       if (focusedKeyRef.current !== null) keep.add(focusedKeyRef.current);
       // 행 안의 삭제 확인 같은 대화상자를 연 행 — 트리거가 aria-expanded=true 인 동안 그린다(초점이 없어도 지킨다)
-      tbody?.querySelectorAll('tr[data-index] [aria-haspopup="dialog"][aria-expanded="true"]').forEach((el) => {
-        const tr = el.closest('tr[data-index]');
+      tbody?.querySelectorAll('[data-index] [aria-haspopup="dialog"][aria-expanded="true"]').forEach((el) => {
+        const tr = el.closest('[data-index]');
         if (tr) keep.add(keyOf(Number(tr.getAttribute('data-index'))));
       });
       if (keep.size > 0) {
