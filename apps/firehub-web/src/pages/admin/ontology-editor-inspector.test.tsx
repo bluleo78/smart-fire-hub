@@ -619,3 +619,32 @@ describe('온톨로지 편집기 — 데이터셋 매핑 사용처 삭제 차단
     expect(screen.queryByTestId('save-status-retry')).not.toBeInTheDocument();
   });
 });
+
+// WD-1683: 인스펙터의 편집·속성 폼 오류도 생성 폼(WD-1546)처럼 role="alert" 라이브 리전이어야 스크린리더가 낭독한다
+describe('온톨로지 편집기 — 인스펙터 오류 role=alert(WD-1683)', () => {
+  it('오류가 없으면 role=alert 요소가 없다', async () => {
+    await openEntity(4);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('타입 이름을 비우면 오류가 role=alert 로 알려진다', async () => {
+    const { user } = await openEntity(2);
+    await fill(user, field('타입 이름'), '');
+    await user.tab();
+    expect(await screen.findByRole('alert')).toHaveTextContent('타입 이름을 입력하세요.');
+  });
+
+  it('속성 이름을 예약어로 바꾸면 오류가 role=alert 로 알려진다', async () => {
+    const { user } = await openEntity(4);
+    const input = within(screen.getByTestId('property-row-1')).getByLabelText('Damage 속성 이름');
+    await fill(user, input, 'type');
+    await user.tab();
+    expect(await screen.findByRole('alert')).toHaveTextContent('예약어');
+  });
+
+  it('새 속성 추가 오류가 role=alert 로 알려진다', async () => {
+    const { user } = await openEntity(4);
+    await user.click(screen.getByRole('button', { name: 'Damage 속성 추가' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('속성명을 입력하세요');
+  });
+});
