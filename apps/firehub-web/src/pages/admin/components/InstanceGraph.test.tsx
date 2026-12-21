@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, createEvent, fireEvent, render, screen, within } from '@testing-library/react';
 import type cytoscape from 'cytoscape';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -714,5 +714,313 @@ describe('InstanceGraph 평탄 배치 청크 추가·드러내기 (WD-1687)', ()
     expect(pendingCount()).toBe(0);
     // 걸러진 A 는 필터 숨김만 — 대기 클래스와 독립이다.
     expect(cy().nodes('.filtered-out')).toHaveLength(60);
+  });
+});
+
+describe('InstanceGraph 화면 조절 버튼·키보드 (WD-1696)', () => {
+  type Deferred = { resolve: (v: unknown) => void };
+  let pending: Deferred[];
+  let errSpy: ReturnType<typeof vi.spyOn>;
+
+  // 타입 A 노드 3개(서로 이어짐)와 타입 B 노드 2개 — B 를 필터로 숨겨 「전체 보기」 기준에서 빠지는지 본다.
+  const node = (key: string, type: string) => ({ key, type, name: key, sourceChunkCount: 1, schemaVersion: 1, ontologyId: 1 });
+  const g: GraphData = {
+    nodes: [node('a-0', 'A'), node('a-1', 'A'), node('a-2', 'A'), node('b-0', 'B'), node('b-1', 'B')],
+    edges: [
+      { subjectKey: 'a-0', type: 'R', objectKey: 'a-1' },
+      { subjectKey: 'a-1', type: 'R', objectKey: 'a-2' },
+    ],
+  };
+  // 워커 배치 결과 좌표 — 배율이 한계(2.5)에 바로 닿지 않을 만큼 넓게 벌린다.
+  const positions = {
+    'a-0': { x: 0, y: 0 },
+    'a-1': { x: 600, y: 100 },
+    'a-2': { x: 300, y: 500 },
+    'b-0': { x: 900, y: 0 },
+    'b-1': { x: 0, y: 900 },
+  };
+  const palette = createTypePalette(['A', 'B']);
+  const cy = () => realCy.cy as cytoscape.Core;
+  const isLayingOut = () => screen.queryByText('배치 중…') !== null;
+  const group = () => screen.queryByRole('group', { name: '그래프 화면 조절' });
+  const btn = (name: string) => screen.getByRole('button', { name }) as HTMLButtonElement;
+
+  /** 탭 패널(role=tabpanel, tabindex=0) 안에 검색 입력과 InstanceGraph 를 둔 화면 — OntologyPage 의 그래프 탭 구조를 흉내 낸다. */
+  function Host({ graph = g, types = ['A', 'B'], show = true }: { graph?: GraphData; types?: string[]; show?: boolean }) {
+    return (
+      <div role="tabpanel" tabIndex={0} data-testid="panel">
+        <input aria-label="그래프 검색" />
+        {show && (
+          <InstanceGraph graph={graph} palette={palette} onNodeSelect={() => {}} activeTypes={new Set(types)} search="" />
+        )}
+      </div>
+    );
+  }
+
+  beforeEach(() => {
+    realCy.on = true;
+    realCy.adds = [];
+    realCy.log = [];
+    pending = [];
+    clientHolder.client = {
+      run: () => new Promise((resolve) => pending.push({ resolve })),
+      terminate: () => {},
+      abort: () => {},
+    };
+    errSpy = vi.spyOn(console, 'error');
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    // 버튼·키 조작과 cy 이벤트 구독 어디에서도 오류(act 경고 포함)가 나지 않아야 한다.
+    expect(errSpy).not.toHaveBeenCalled();
+    errSpy.mockRestore();
+    realCy.on = false;
+    realCy.cy = null;
+    clientHolder.client = null;
+    vi.useRealTimers();
+  });
+
+  function advance(ms: number) {
+    act(() => {
+      vi.advanceTimersByTime(ms);
+    });
+  }
+
+  /** 헤드리스 cytoscape 는 컨테이너가 없어 화면 크기가 1×1 이다 — 800×600 화면으로 정해 이동·맞춤 값을 잴 수 있게 한다. */
+  function setViewportSize() {
+    (cy() as unknown as { _private: { sizeCache: unknown } })._private.sizeCache = { width: 800, height: 600 };
+  }
+
+  /** 그리고 배치(워커 결과 적용)까지 끝낸 상태로 만든다. */
+  async function renderReady(props: { types?: string[] } = {}) {
+    const utils = render(<Host {...props} />);
+    setViewportSize();
+    advance(100);
+    await act(async () => {
+      pending[0].resolve({ positions });
+    });
+    advance(200);
+    expect(isLayingOut()).toBe(false);
+    return utils;
+  }
+
+  /** 대상에 keydown 을 보내고 기본 동작이 막혔는지 돌려준다. */
+  function press(target: Element, init: KeyboardEventInit): boolean {
+    const ev = createEvent.keyDown(target, init);
+    fireEvent(target, ev);
+    return ev.defaultPrevented;
+  }
+
+  /** 뷰포트를 배율 1·이동 0 으로 되돌린다(zoom 이벤트가 버튼 상태를 갱신하므로 act 로 감싼다). */
+  function resetViewport() {
+    act(() => {
+      cy().viewport({ zoom: 1, pan: { x: 0, y: 0 } });
+    });
+  }
+
+  it('그래프가 그려지면 확대·축소·전체 보기 버튼이 role=group 「그래프 화면 조절」 안에 보인다', async () => {
+    await renderReady();
+    const grp = group();
+    expect(grp).not.toBeNull();
+    const buttons = within(grp as HTMLElement).getAllByRole('button');
+    // 파이프라인 컨트롤과 같은 순서·이름·단축키 안내
+    expect(buttons.map((b) => b.getAttribute('aria-label') ?? b.textContent)).toEqual(['확대', '축소', '전체 보기']);
+    expect(buttons.map((b) => b.getAttribute('title'))).toEqual(['확대 (+)', '축소 (-)', '전체 보기 (0)']);
+    // 32×32(size-8) 버튼
+    for (const b of buttons) expect(b.className).toContain('size-8');
+  });
+
+  it('확대를 누르면 화면 가운데 기준으로 배율이 1.25배가 되고 최대 배율에서 확대 버튼이 비활성이 된다', async () => {
+    await renderReady();
+    resetViewport();
+    // 화면 가운데(400,300)가 가리키는 모델 좌표 — 확대 뒤에도 같아야 가운데 기준이다.
+    const centerModel = () => ({ x: (400 - cy().pan().x) / cy().zoom(), y: (300 - cy().pan().y) / cy().zoom() });
+    const before = centerModel();
+    fireEvent.click(btn('확대'));
+    expect(cy().zoom()).toBeCloseTo(1.25, 6);
+    expect(centerModel().x).toBeCloseTo(before.x, 6);
+    expect(centerModel().y).toBeCloseTo(before.y, 6);
+    fireEvent.click(btn('축소'));
+    expect(cy().zoom()).toBeCloseTo(1, 6);
+
+    // 끝까지 확대하면 maxZoom(2.5)에서 멈추고 확대 버튼이 비활성이 된다.
+    for (let i = 0; i < 10 && !btn('확대').disabled; i += 1) fireEvent.click(btn('확대'));
+    expect(cy().zoom()).toBe(2.5);
+    expect(btn('확대')).toBeDisabled();
+    expect(btn('축소')).toBeEnabled();
+    // 한계에 닿아 방금 누른 확대 버튼이 비활성이 돼도 포커스가 본문으로 떨어지지 않고 축소 버튼으로 옮겨 간다(키 조작 이어짐).
+    expect(btn('축소')).toHaveFocus();
+
+    // 휠 줌처럼 버튼 밖에서 배율이 바뀌어도 비활성 상태가 실제 배율을 따라간다(zoom 이벤트 구독).
+    act(() => {
+      cy().zoom(1);
+    });
+    expect(btn('확대')).toBeEnabled();
+    act(() => {
+      cy().zoom(2.5);
+    });
+    expect(btn('확대')).toBeDisabled();
+    act(() => {
+      cy().zoom(0.2);
+    });
+    expect(btn('확대')).toBeEnabled();
+    expect(btn('축소')).toBeDisabled();
+    // 비활성 직전 한계에서 키로 눌러도 minZoom 아래로 내려가지 않는다(클램프).
+    press(screen.getByTestId('panel'), { key: '-' });
+    expect(cy().zoom()).toBe(0.2);
+  });
+
+  it('전체 보기를 누르면 확대 전처럼 보이는 요소에 맞춰지고 필터로 숨긴 노드는 기준에서 빠진다', async () => {
+    await renderReady({ types: ['A'] });
+    // 숨긴 B 노드를 아주 멀리 둔다 — 기준에 들어가면 배율이 크게 작아진다.
+    act(() => {
+      cy().getElementById('b-0').position({ x: 20000, y: 20000 });
+    });
+    fireEvent.click(btn('확대'));
+    fireEvent.click(btn('확대'));
+    realCy.log = [];
+    fireEvent.click(btn('전체 보기'));
+
+    const visible = cy().elements().not('.filtered-out');
+    expect(visible.length).toBeLessThan(cy().elements().length);
+    // 보이는 요소(노드 3 + 관계 2)에 여백 40 으로 맞췄다.
+    expect(realCy.log).toEqual([{ op: 'fit', size: visible.length, padding: 40 }]);
+    expect(visible.length).toBe(5);
+    // 보이는 요소는 모두 화면 안(여백 40 안쪽)에 들어오고, 숨긴 노드는 화면 밖이다.
+    const bb = visible.renderedBoundingBox();
+    expect(bb.x1).toBeGreaterThanOrEqual(39);
+    expect(bb.y1).toBeGreaterThanOrEqual(39);
+    expect(bb.x2).toBeLessThanOrEqual(761);
+    expect(bb.y2).toBeLessThanOrEqual(561);
+    expect(cy().getElementById('b-0').renderedPosition().x).toBeGreaterThan(800);
+  });
+
+  it('그래프 탭 패널에 포커스가 있을 때 →·Shift+→·↓·+·=·-·0 이 캔버스를 바꾸고 기본 동작을 막는다', async () => {
+    await renderReady();
+    const panel = screen.getByTestId('panel');
+    panel.focus();
+    resetViewport();
+
+    // → : 화면 폭의 10%(80px)만큼 뷰가 오른쪽으로 — 콘텐츠는 왼쪽으로 밀린다.
+    expect(press(panel, { key: 'ArrowRight' })).toBe(true);
+    expect(cy().pan()).toEqual({ x: -80, y: 0 });
+    // Shift+→ : 30%(240px)
+    expect(press(panel, { key: 'ArrowRight', shiftKey: true })).toBe(true);
+    expect(cy().pan()).toEqual({ x: -320, y: 0 });
+    // ↓ : 높이의 10%(60px)
+    expect(press(panel, { key: 'ArrowDown' })).toBe(true);
+    expect(cy().pan()).toEqual({ x: -320, y: -60 });
+    // ← ↑ 는 반대 방향
+    expect(press(panel, { key: 'ArrowLeft' })).toBe(true);
+    expect(press(panel, { key: 'ArrowUp' })).toBe(true);
+    expect(cy().pan()).toEqual({ x: -240, y: 0 });
+
+    resetViewport();
+    expect(press(panel, { key: '+' })).toBe(true);
+    expect(cy().zoom()).toBeCloseTo(1.25, 6);
+    expect(press(panel, { key: '=' })).toBe(true);
+    expect(cy().zoom()).toBeCloseTo(1.5625, 6);
+    expect(press(panel, { key: '-' })).toBe(true);
+    expect(cy().zoom()).toBeCloseTo(1.25, 6);
+
+    realCy.log = [];
+    expect(press(panel, { key: '0' })).toBe(true);
+    expect(realCy.log).toEqual([{ op: 'fit', size: cy().elements().length, padding: 40 }]);
+
+    // 버튼 묶음에 포커스가 있을 때도 같은 키가 동작한다(버튼은 패널 안이라 이벤트가 올라온다).
+    resetViewport();
+    const zoomIn = btn('확대');
+    zoomIn.focus();
+    expect(press(zoomIn, { key: 'ArrowRight' })).toBe(true);
+    expect(cy().pan()).toEqual({ x: -80, y: 0 });
+  });
+
+  it('노드 목록 안의 ↓, 검색 입력 안의 키, Ctrl·Meta·Alt 조합은 캔버스를 움직이지 않는다', async () => {
+    await renderReady();
+    const panel = screen.getByTestId('panel');
+    resetViewport();
+
+    // 노드 목록(GraphKeyboardList) 은 ↓ 로 항목을 옮긴다 — 캔버스는 그대로다.
+    const item = screen.getByTestId('instance-graph-node-list').querySelector('button') as HTMLButtonElement;
+    // 포커스가 들어오면 목록이 오버레이로 드러난다(상태 변경) — act 로 감싼다.
+    act(() => {
+      item.focus();
+    });
+    press(item, { key: 'ArrowDown' });
+    press(item, { key: '+' });
+    expect(cy().pan()).toEqual({ x: 0, y: 0 });
+    expect(cy().zoom()).toBe(1);
+
+    // 검색 입력 안에서는 글자·방향키를 가로채지 않는다.
+    const input = screen.getByRole('textbox', { name: '그래프 검색' });
+    expect(press(input, { key: 'ArrowRight' })).toBe(false);
+    expect(press(input, { key: '0' })).toBe(false);
+    expect(press(input, { key: '-' })).toBe(false);
+    expect(cy().pan()).toEqual({ x: 0, y: 0 });
+    expect(cy().zoom()).toBe(1);
+
+    // 브라우저 확대(Ctrl+-)·그 밖의 조합키는 건드리지 않는다.
+    expect(press(panel, { key: '-', ctrlKey: true })).toBe(false);
+    expect(press(panel, { key: '=', metaKey: true })).toBe(false);
+    expect(press(panel, { key: 'ArrowRight', altKey: true })).toBe(false);
+    expect(cy().pan()).toEqual({ x: 0, y: 0 });
+    expect(cy().zoom()).toBe(1);
+  });
+
+  it('빈 그래프·필터 0건 안내에서는 버튼 묶음이 없고 키도 가로채지 않는다', () => {
+    const { rerender } = render(<Host graph={{ nodes: [], edges: [] }} />);
+    expect(screen.getByTestId('instance-graph-empty')).toBeInTheDocument();
+    expect(group()).toBeNull();
+    expect(press(screen.getByTestId('panel'), { key: 'ArrowRight' })).toBe(false);
+
+    rerender(<Host types={['C']} />);
+    advance(300);
+    expect(screen.getByTestId('instance-graph-no-results')).toBeInTheDocument();
+    expect(group()).toBeNull();
+    expect(press(screen.getByTestId('panel'), { key: '+' })).toBe(false);
+  });
+
+  it('「배치 중…」 동안 버튼이 disabled 이고 키가 무시된다', () => {
+    render(<Host />);
+    setViewportSize();
+    advance(100);
+    expect(isLayingOut()).toBe(true);
+    for (const name of ['확대', '축소', '전체 보기']) expect(btn(name)).toBeDisabled();
+    const before = { pan: cy().pan(), zoom: cy().zoom() };
+    expect(press(screen.getByTestId('panel'), { key: 'ArrowRight' })).toBe(false);
+    expect(press(screen.getByTestId('panel'), { key: '+' })).toBe(false);
+    expect(cy().pan()).toEqual(before.pan);
+    expect(cy().zoom()).toBe(before.zoom);
+  });
+
+  it('언마운트 뒤 탭 패널 keydown 이 cy 를 건드리지 않는다(리스너 해제)', async () => {
+    const { rerender } = await renderReady();
+    // 탭 패널에서 keydown 리스너를 떼는지 본다 — cyRef 가 null 이 되어 막히는 것과 별개로 리스너 자체가 남지 않아야 한다.
+    const removeSpy = vi.spyOn(screen.getByTestId('panel'), 'removeEventListener');
+    const old = cy();
+    const panBy = vi.spyOn(old, 'panBy');
+    const zoom = vi.spyOn(old, 'zoom');
+    rerender(<Host show={false} />);
+    const panel = screen.getByTestId('panel');
+    zoom.mockClear();
+    expect(press(panel, { key: 'ArrowRight' })).toBe(false);
+    expect(press(panel, { key: '+' })).toBe(false);
+    expect(panBy).not.toHaveBeenCalled();
+    expect(zoom).not.toHaveBeenCalled();
+    expect(removeSpy.mock.calls.filter((c) => c[0] === 'keydown')).toHaveLength(1);
+  });
+
+  it('탭 패널이 없으면 그래프 루트에 키를 단다', async () => {
+    render(<InstanceGraph graph={g} palette={palette} onNodeSelect={() => {}} activeTypes={new Set(['A', 'B'])} search="" />);
+    setViewportSize();
+    advance(100);
+    await act(async () => {
+      pending[0].resolve({ positions });
+    });
+    advance(200);
+    resetViewport();
+    expect(press(btn('확대'), { key: 'ArrowDown' })).toBe(true);
+    expect(cy().pan()).toEqual({ x: 0, y: -60 });
   });
 });

@@ -18,6 +18,8 @@ import { createEulerLayoutClient, type EulerLayoutClient } from './eulerLayoutCl
 import type { EulerLayoutRequest } from './eulerLayoutCompute';
 import { EULER_LAYOUT_OPTIONS } from './eulerLayoutOptions';
 import GraphKeyboardList from './GraphKeyboardList';
+import { fitVisible, isEditableTarget, panByFraction, viewportKeyAction, zoomByStep } from './graphViewport';
+import GraphViewportControls from './GraphViewportControls';
 import { readLastJudgement, rememberJudgement } from './instance-graph-announce';
 import { buildStylesheet, FILTERED_OUT, LAYOUT_PENDING } from './instance-graph-stylesheet';
 
@@ -620,6 +622,11 @@ export default function InstanceGraph(props: Props) {
   // (WD-378) 묶기 레이아웃 진행 표시 — 묶기 배치는 메인 스레드를 동기로 점유하므로, 시작 전에 프레임을 양보해
   // 이 표시를 먼저 그린 뒤 배치한다(그렇지 않으면 탭이 멈춘 채 아무 안내도 없다).
   const [layingOut, setLayingOut] = useState(false);
+  // (WD-1696) 화면 조절 버튼 묶음에 넘길 cy — cyRef 는 바뀌어도 다시 그리지 않으므로, 버튼이 생성·파기를 알 수 있게 상태로도 둔다.
+  const [cyInstance, setCyInstance] = useState<cytoscape.Core | null>(null);
+  // (WD-1696) 키보드 이동·확대를 받아도 되는지 — 그래프가 그려져 있고(빈/0건 안내 아님) 「배치 중…」이 아닐 때만 true.
+  // keydown 리스너는 마운트 때 한 번만 달고 이 ref 로 최신 상태를 읽는다(상태가 바뀔 때마다 리스너를 다시 달지 않으려는 것).
+  const viewportKeysEnabledRef = useRef(false);
 
   // (WD-1398) 서랍 상태 → 캔버스 선택 동기화용 값 ref — effect 밖(renderElements 끝)에서도 최신 값을
   // 읽어야 하므로 ref 로 두고, 확정된 커밋의 값으로 갱신한다(아래 useLayoutEffect — 지적 5).
@@ -778,6 +785,12 @@ export default function InstanceGraph(props: Props) {
   }, [q, deferredActiveTypes, filteredNodes.length, filteredEdges.length, graph]);
 
   const nodeMap = useMemo(() => new Map(filteredNodes.map((n) => [n.key, n])), [filteredNodes]);
+  // (WD-1696) 그래프가 실제로 그려지는 상태 — 빈 그래프 안내·필터 0건 안내 때는 화면 조절 버튼도 키도 쓰지 않는다.
+  const graphDrawn = graph.nodes.length > 0 && filteredNodes.length > 0;
+  // keydown 리스너(마운트 때 1회 부착)가 읽는 값 — 확정된 커밋의 값으로 갱신한다(렌더 본문에서 ref 를 쓰지 않는다).
+  useLayoutEffect(() => {
+    viewportKeysEnabledRef.current = graphDrawn && !layingOut;
+  }, [graphDrawn, layingOut]);
 
   // 캔버스 텍스트 대체 목록(#326) — 필터·검색 결과와 동일한 노드만 노출한다(숨긴 노드가 SR에 새면 안 됨).
   // 라벨에 타입·인접 관계 수를 함께 담아, 시각으로만 알 수 있던 정보를 키보드/SR 사용자도 얻게 한다.
@@ -915,6 +928,8 @@ export default function InstanceGraph(props: Props) {
       }
     });
     cyRef.current = cy;
+    // (WD-1696) 버튼 묶음이 새 cy 를 구독하도록 알린다 — 외부 객체(cy) 생성 결과를 React 로 옮기는 것이라 effect 가 맞다.
+    setCyInstance(cy);
     // (WD-1282) 새 cy 는 비어 있다 — 개발 StrictMode 의 마운트→해제→재마운트처럼 cy 가 다시 만들어지면 이전 cy 에 그렸던
     // "캔버스 상태" 표식이 거짓이 되므로 지운다(안 지우면 요소를 다시 그리지 않고 숨김 클래스만 바꾸는 fast path 를 잘못 타 빈 화면이 된다).
     // 좌표 캐시(positionsRef 등)는 cy 와 무관하게 유지한다.
@@ -1018,9 +1033,39 @@ export default function InstanceGraph(props: Props) {
       container.querySelectorAll('canvas.expand-collapse-canvas').forEach((el) => el.remove());
       cy.destroy();
       cyRef.current = null;
+      setCyInstance(null);
     };
     // 생성은 1회만 — 이후 요소/스타일은 별도 effect에서 갱신한다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // (WD-1696) 키보드 화면 조절 — 그래프 탭 패널([role=tabpanel])에 keydown 을 달아 방향키 이동·+/-/0 확대·축소·전체 보기를 한다.
+  // 왜 탭 패널인가: 캔버스는 aria-hidden 이라 포커스를 받지 못하고, 탭 패널(tabindex=0)이나 그 안의 버튼 묶음에 포커스가 있을 때
+  // 키가 올라오는 곳이 탭 패널이다(OntologyPage 를 바꾸지 않으려고 InstanceGraph 가 직접 찾는다). 패널이 없으면 루트 div 에 단다.
+  // 마운트 때 한 번만 달고 언마운트 때 떼어 리스너가 남지 않게 하며, 동작 대상 cy 는 이벤트 때마다 cyRef 에서 읽어 cy 재생성 뒤에도 맞는다.
+  useEffect(() => {
+    const container = containerRef.current;
+    const target = container?.closest('[role=tabpanel]') ?? container?.parentElement;
+    if (!target) return;
+    const onKeyDown = (ev: Event) => {
+      const e = ev as KeyboardEvent;
+      // 다른 요소가 이미 처리한 키(노드 목록의 ↑/↓ 등)는 다시 처리하지 않는다.
+      if (e.defaultPrevented) return;
+      const cy = cyRef.current;
+      if (!cy || !viewportKeysEnabledRef.current) return;
+      // 글자 입력 중(검색 입력 등)·노드 목록 안에서는 그 요소의 키 동작을 지킨다.
+      if (isEditableTarget(e.target)) return;
+      if (e.target instanceof Element && e.target.closest('[data-testid="instance-graph-node-list"]')) return;
+      const action = viewportKeyAction(e);
+      if (!action) return;
+      // 처리한 키는 페이지 스크롤(방향키)·기본 입력을 막는다. 이동·확대는 애니메이션 없이 즉시 한다(WD-1696 내가 정한 것).
+      e.preventDefault();
+      if (action.type === 'pan') panByFraction(cy, action.dx, action.dy, action.large);
+      else if (action.type === 'zoom') zoomByStep(cy, action.direction);
+      else fitVisible(cy, FIT_PADDING, FILTERED_OUT);
+    };
+    target.addEventListener('keydown', onKeyDown);
+    return () => target.removeEventListener('keydown', onKeyDown);
   }, []);
 
   // (WD-1686) 배치 워커 클라이언트 생성·정리. 아래 배치 effect 보다 먼저 선언해 그 effect 가 항상 만들어진 client 를 본다.
@@ -1526,6 +1571,11 @@ export default function InstanceGraph(props: Props) {
         className="isolate h-full w-full [&>canvas.expand-collapse-canvas]:absolute [&>canvas.expand-collapse-canvas]:top-0 [&>canvas.expand-collapse-canvas]:left-0"
         aria-hidden="true"
       />
+
+      {/* (WD-1696) 화면 조절 버튼 묶음(확대·축소·전체 보기) — DOM 은 노드 목록 앞에 둬(위치는 absolute 라 그대로) 목록→인스펙터 핸들의 탭 인접(#332)을 깨지 않는다. 그래프가 그려질 때만 두고, 「배치 중…」 동안은 비활성이다. */}
+      {graphDrawn && (
+        <GraphViewportControls cy={cyInstance} disabled={layingOut} fitPadding={FIT_PADDING} hiddenClass={FILTERED_OUT} />
+      )}
 
       {/* 키보드·스크린리더 전용 노드 목록(#326) — 포커스 시 오버레이로 드러난다. */}
       <GraphKeyboardList
