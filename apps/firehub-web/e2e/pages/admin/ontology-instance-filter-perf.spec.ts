@@ -71,6 +71,8 @@ async function openExplore(page: Page) {
   await page.goto('/knowledge-graph/explore');
   await nodeCount(page, 7);
   await expect.poll(() => evalCy(page, (cy) => cy.nodes().length)).toBe(7);
+  // (WD-1686) 평탄 배치는 워커 결과를 나중에 적용한다 — 좌표를 직접 만지는 시험이 결과에 덮이지 않도록 「배치 중…」 표시가 내려간 뒤에 시작한다.
+  await expect(page.getByTestId('instance-graph-laying-out')).toHaveCount(0);
 }
 
 /** 지식 모델 화면에서 Incident 타입을 눌러 「숨은 채 들어온」 드릴다운 상태(2노드 표시)로 간다. */

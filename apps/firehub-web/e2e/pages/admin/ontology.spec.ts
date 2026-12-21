@@ -1073,6 +1073,11 @@ test.describe('지식그래프 시각화 페이지', () => {
       await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('tab', { name: '그래프 탐색' }));
       await page.getByRole('tab', { name: '그래프 탐색' }).click();
       await expectNodeCount(page, graph.nodes.length);
+      // (WD-1686) 평탄 배치 결과가 워커에서 오기 전의 좌표로 탭하지 않도록 배치가 끝난 뒤에 시작한다.
+      await expect
+        .poll(() => page.evaluate(() => (window as unknown as { __ontologyCy: { nodes(): { length: number } } }).__ontologyCy.nodes().length))
+        .toBe(graph.nodes.length);
+      await expect(page.getByTestId('instance-graph-laying-out')).toHaveCount(0);
       const drawer = page.getByTestId('node-detail-drawer');
 
       const collapsedCount = () =>
@@ -1277,6 +1282,13 @@ test.describe('지식그래프 시각화 페이지', () => {
     await gotoUntilReady(page, '/knowledge-graph/model', page.getByRole('tab', { name: '그래프 탐색' }));
     await page.getByRole('tab', { name: '그래프 탐색' }).click();
     await expectNodeCount(page, graph.nodes.length);
+    // (WD-1686) 평탄 배치는 워커 결과를 나중에 적용하므로, 좌표를 직접 설정하기 전에 배치가 끝나(「배치 중…」 표시가 내려가) 있어야
+    // 워커 결과가 드래그 좌표를 덮어쓰지 않는다. 실제 사용자는 배치 중 표시 막이 캔버스를 덮어 드래그할 수 없다.
+    // 요소가 cy 에 올라온 뒤에는(표시는 그 전에 이미 떠 있다) 표시가 내려간 것이 곧 배치 끝이다.
+    await expect
+      .poll(() => page.evaluate(() => (window as unknown as { __ontologyCy: { nodes(): { length: number } } }).__ontologyCy.nodes().length))
+      .toBe(graph.nodes.length);
+    await expect(page.getByTestId('instance-graph-laying-out')).toHaveCount(0);
 
     type PositionCy = {
       getElementById(id: string): {

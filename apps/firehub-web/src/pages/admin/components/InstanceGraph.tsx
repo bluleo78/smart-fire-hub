@@ -14,6 +14,9 @@ import { filterGraphByNode } from '@/lib/graph-scope';
 import type { TypePalette } from '@/lib/ontology-colors';
 import type { GraphData, GraphNode } from '@/types/ontology';
 
+import { createEulerLayoutClient, type EulerLayoutClient } from './eulerLayoutClient';
+import type { EulerLayoutRequest } from './eulerLayoutCompute';
+import { EULER_LAYOUT_OPTIONS } from './eulerLayoutOptions';
 import GraphKeyboardList from './GraphKeyboardList';
 import { buildStylesheet, FILTERED_OUT } from './instance-graph-stylesheet';
 
@@ -72,16 +75,8 @@ type Props = SearchResetProps & {
 // maxSimulationTime은 "수렴 시간"이 아니라 하드 캡이다 — 4초가 지나면 수렴 여부와 무관하게
 // 중단한다. 위 4.1초/6.9초 측정치도 이 캡에 걸린 값이므로, 그래프가 더 커져도 배치 대기시간은
 // 4초대에서 더 늘지 않는 대신 배치가 덜 다듬어진 상태로 끝난다.
-const EULER_LAYOUT = {
-  name: 'euler',
-  animate: false,
-  randomize: false,
-  springLength: 90, // fcose의 idealEdgeLength와 동일한 목표 엣지 길이
-  maxIterations: 1000,
-  maxSimulationTime: 4000,
-  padding: 32,
-  fit: true,
-} as unknown as cytoscape.LayoutOptions;
+// (WD-1686) 옵션 값은 워커 계산과 공유하는 eulerLayoutOptions.ts 가 단일 원본이다 — 동기 대체 경로와 워커 경로의 배치가 어긋나지 않게.
+const EULER_LAYOUT = EULER_LAYOUT_OPTIONS;
 
 // 타입 묶기(grouped) 모드 전용 레이아웃 — 이 모드에서만 fcose를 계속 쓴다.
 //
@@ -218,31 +213,141 @@ function applyFlatFilter(cy: cytoscape.Core, visibleKeys: Set<string>): void {
  * 결과적으로 캐시에 없던 새 노드만 배치된다(#496 partial-layout). 끝나면 잠금을 풀고 보이는 노드 좌표를 캐시에 담아,
  * 다음 필터 변경이 "새로 나타난 노드 없음"을 정확히 판정해 fast path 를 타게 한다.
  * (#508) randomize:false라 spectral 초기 배치를 타지 않는다 — 복원한 기존 좌표(또는 흩뿌림 좌표)에서 힘-기반 리파인만 한다.
- * 평탄 모드(euler)는 4초 하드 캡이 있어 즉시 동기 실행한다.
+ * 평탄 모드(euler)는 4초 하드 캡이 있다. (WD-1686) client 가 있으면 계산을 Web Worker 에서 하고 결과를 preset 으로 적용하며,
+ * 반환하는 함수로 취소할 수 있다(취소되면 결과를 버린다). client 가 없거나 워커가 실패하면 즉시 동기 실행한다.
  * (WD-1398) onStop — 배치가 끝난 뒤에 부를 일(중앙 이동 마감)을 넘긴다. layoutstop 이 즉시 오든 몇 프레임
  * 뒤에 오든 배치가 완전히 끝난 시점에 한 번 부른다.
  */
-function layoutVisiblePartially(cy: cytoscape.Core, cache: Map<string, { x: number; y: number }>, onStop?: () => void) {
-  cy.nodes().forEach((n) => {
-    if (cache.has(n.id())) n.lock();
-  });
-  const layout = cy.elements().not(`.${FILTERED_OUT}`).layout(EULER_LAYOUT);
-  layout.one('layoutstop', () => {
+function layoutVisiblePartially(
+  cy: cytoscape.Core,
+  cache: Map<string, { x: number; y: number }>,
+  onStop: (() => void) | undefined,
+  client: EulerLayoutClient | null,
+  unlaid: Set<string>,
+): () => void {
+  // 배치가 끝났을 때(동기든 preset 적용이든) 공통으로 하는 마감 — 잠금 해제, 보이는 노드 좌표 캐시, onStop.
+  let finalized = false;
+  const finishLayout = () => {
+    // 한 번만 마감한다 — 정상 종료(layoutstop)와 예외 뒤의 안전 마감이 겹쳐도 onStop(표시 내림·중앙 이동)이 두 번 불리지 않게.
+    if (finalized) return;
+    finalized = true;
+    // 배치가 끝났으니 "아직 배치되지 않은 채 캔버스에 있는 노드" 표식을 모두 지운다.
+    unlaid.clear();
     cy.nodes().unlock();
     cy.nodes().not(`.${FILTERED_OUT}`).forEach((n) => {
       cache.set(n.id(), { x: n.position('x'), y: n.position('y') });
     });
     onStop?.();
+  };
+  // 기존 동기 경로 — client 가 없거나(워커 불가) 워커가 실패했을 때 쓴다.
+  const runSync = () => {
+    cy.nodes().forEach((n) => {
+      if (cache.has(n.id())) n.lock();
+    });
+    const layout = cy.elements().not(`.${FILTERED_OUT}`).layout(EULER_LAYOUT);
+    layout.one('layoutstop', finishLayout);
+    layout.run();
+  };
+  if (!client) {
+    runSync();
+    return () => {};
+  }
+
+  // 워커 경로 — 보이는 노드·엣지만 순수 데이터로 보내 계산하고, 결과는 한 태스크 안에서 preset 으로 적용한다.
+  // 캐시 좌표가 있는 노드는 locked 로 보내 워커 안에서 고정한다(메인 cy 는 잠그지 않는다 — 결과에 없는 노드는 현재 좌표를 그대로 쓴다).
+  let cancelled = false;
+  // cytoscape 의 filter/map 콜백 타입은 느슨해서(SingularElementArgument) forEach 로 좁은 타입의 요소를 직접 모은다.
+  const req: EulerLayoutRequest = { nodes: [], edges: [] };
+  cy.nodes().forEach((n) => {
+    if (n.hasClass(FILTERED_OUT)) return;
+    req.nodes.push({
+      id: n.id(),
+      x: n.position('x'),
+      y: n.position('y'),
+      locked: cache.has(n.id()),
+    });
   });
-  layout.run();
+  cy.edges().forEach((e) => {
+    if (e.hasClass(FILTERED_OUT)) return;
+    req.edges.push({ source: e.source().id(), target: e.target().id() });
+  });
+  // (WD-1686 리뷰) 결과를 받기 전에 취소되면 이 노드들은 흩뿌림 좌표로 캔버스에 남는다. 다음 effect 의 좌표 캡처가 그 좌표를
+  // 평탄 캐시에 담아 버리면 "새로 나타난 노드 없음"으로 판정돼 영영 배치되지 않으므로, 배치가 끝날 때까지 표식을 남겨 캡처에서 뺀다.
+  req.nodes.forEach((n) => {
+    if (!n.locked) unlaid.add(n.id);
+  });
+  let finished = false; // 워커 응답(성공·실패)을 받았는가 — 받은 뒤의 취소는 워커를 끊을 필요가 없다
+  // 결과·오류 콜백에서 예외가 나도(preset 적용·동기 대체 모두 실패 등) 「배치 중…」 표시가 영구히 남지 않게, 마감이 아직 안 됐으면
+  // 마감(잠금 해제·표시 내림)하고 오류를 기록한다.
+  const settleOnThrow = <A,>(fn: (arg: A) => void) => (arg: A) => {
+    try {
+      fn(arg);
+    } catch (e) {
+      finishLayout();
+      // 처리되지 않은 Promise 거절로 번지지 않게 오류만 남긴다.
+      console.error('[InstanceGraph] euler 배치 결과 처리 실패', e);
+    }
+  };
+  client.run(req).then(
+    settleOnThrow((res) => {
+      finished = true;
+      // 취소(필터 재변경·언마운트)된 요청의 결과는 버린다 — 낡은 좌표가 새 화면에 섞이지 않게 한다.
+      if (cancelled) return;
+      // preset 으로 좌표 적용과 화면 맞춤을 한 번에 하고, 동기 경로와 똑같이 layoutstop 이 한 번 발생하게 한다.
+      // 적용 도중 예외가 나면 「배치 중…」이 남지 않도록 동기 배치로 대체한다(layoutstop 이 오기 전에 던진 경우만 해당).
+      let stopped = false;
+      try {
+        const layout = cy
+          .elements()
+          .not(`.${FILTERED_OUT}`)
+          .layout({
+            name: 'preset',
+            positions: (n: cytoscape.NodeSingular) =>
+              res.positions[n.id()] ?? {
+                x: n.position('x'),
+                y: n.position('y'),
+              },
+            animate: false,
+            fit: true,
+            padding: 32,
+          } as cytoscape.LayoutOptions);
+        layout.one('layoutstop', () => {
+          stopped = true;
+          finishLayout();
+        });
+        layout.run();
+      } catch (e) {
+        if (!stopped) runSync();
+        else throw e;
+      }
+    }),
+    settleOnThrow(() => {
+      finished = true;
+      // 워커 오류 — 취소가 아니면 기존 동기 배치로 대체한다.
+      if (cancelled) return;
+      runSync();
+    }),
+  );
+  return () => {
+    if (cancelled) return;
+    cancelled = true;
+    // 아직 결과가 오지 않았다면 워커가 버려질 계산을 끝까지(최대 4초) 돌며 뒤 요청을 막지 않게 워커를 끊는다(다음 run 때 새로 만든다).
+    if (!finished) client.abort();
+  };
 }
 
 // 캔버스에 보이는 실제 노드 좌표를 캐시에 담는다(묶기 부모 grp:* 자체는 제외).
 // 접힌 메타노드의 자식은 그래프에서 빠져 collapsedChildren에 보관되고 좌표는 접기 직전 값 그대로다 —
 // 접은 뒤 메타노드가 움직였다면(드래그) 그 이동량만큼 자식 좌표도 옮겨 담아야 다시 그릴 때 그 자리를
 // 지킨다(expand-collapse가 펼칠 때 쓰는 보정과 동일: 현재 위치 - position-before-collapse).
-function captureCanvasPositions(cy: cytoscape.Core, cache: Map<string, { x: number; y: number }>) {
+function captureCanvasPositions(
+  cy: cytoscape.Core,
+  cache: Map<string, { x: number; y: number }>,
+  skip?: ReadonlySet<string>,
+) {
   cy.nodes().forEach((n) => {
+    // (WD-1686) 워커 배치가 끝나기 전에 취소돼 아직 배치되지 않은 노드는 흩뿌림 좌표라 캐시에 담지 않는다.
+    if (skip?.has(n.id())) return;
     // (WD-1282) 필터로 숨은 노드는 건너뛴다 — 숨은 동안의 좌표는 레이아웃 전의 흩뿌림 값일 수 있어 캐시를 더럽히면 안 된다.
     // 캐시에서 지우지는 않는다(다시 보일 때 예전 좌표로 돌아와야 한다).
     if (n.hasClass(FILTERED_OUT)) return;
@@ -312,7 +417,12 @@ function unmergeAllEdges(cy: cytoscape.Core) {
   cy.batch(() => {
     cy.edges('[count > 1]').forEach((e) => {
       (e.data('mergedEdges') as cytoscape.Collection | undefined)?.restore();
-      e.data({ label: e.data('baseLabel'), count: undefined, baseLabel: undefined, mergedEdges: undefined });
+      e.data({
+        label: e.data('baseLabel'),
+        count: undefined,
+        baseLabel: undefined,
+        mergedEdges: undefined,
+      });
     });
   });
 }
@@ -325,7 +435,10 @@ const BULK_COLLAPSE_SCRATCH = '_wd377BulkCollapse';
 // 동작은 하지만, 시작점이 흩어져 있을수록 4초 캡 안에서 더 잘 수렴한다.
 function randomScatterPosition(nodeCount: number): { x: number; y: number } {
   const spread = 120 * Math.sqrt(Math.max(nodeCount, 1));
-  return { x: (Math.random() - 0.5) * spread, y: (Math.random() - 0.5) * spread };
+  return {
+    x: (Math.random() - 0.5) * spread,
+    y: (Math.random() - 0.5) * spread,
+  };
 }
 
 // 리사이즈 후 재맞춤 시 노드가 경계에 붙지 않도록 주는 여백(px).
@@ -410,6 +523,10 @@ export default function InstanceGraph(props: Props) {
   // (WD-1398 지적 1) 묶기·평탄(WD-1685) 배치는 rAF·setTimeout 뒤에 도착하는 비동기 재그리기다 — 그동안 선택 effect 는
   // 중앙 이동을 미루고, 배치 끝(layoutstop)에서 접기·fit 이후 중앙으로 옮기게 한다.
   const asyncRedrawRef = useRef(false);
+  // (WD-1686) 평탄 euler 배치를 계산하는 워커 클라이언트 — 마운트 때 한 번 만들어 재사용한다(Worker 불가면 null → 동기 배치).
+  const eulerClientRef = useRef<EulerLayoutClient | null>(null);
+  // (WD-1686) 워커 결과를 받기 전에 취소돼 흩뿌림 좌표로 남은 노드 id — 좌표 캡처가 캐시를 더럽히지 않게 건너뛴다(layoutVisiblePartially 주석).
+  const unlaidRef = useRef<Set<string>>(new Set());
   // (WD-1398 지적 5) 렌더 본문에서 ref 에 값을 넣으면 렌더가 중간에 어긋나는(StrictMode 이중 렌더·중단) 경우
   // 화면에 그려지지 않은 값이 ref 에 남을 수 있다 — useLayoutEffect 에서 갱신해 항상 확정된 커밋의 값을 쓴다.
   // 레이아웃 이펙트는 어떤 패시브 이펙트보다 먼저 도착하므로, 아래 선택·배치 이펙트가 읽을 때는 이미 최신이다.
@@ -487,7 +604,11 @@ export default function InstanceGraph(props: Props) {
       if (nameMatches) hasMatch = true;
       return (deferredActiveTypes === null || deferredActiveTypes.has(n.type)) && nameMatches;
     });
-    return { filteredNodes: nodes, filteredEdges: edges, searchHasMatch: hasMatch };
+    return {
+      filteredNodes: nodes,
+      filteredEdges: edges,
+      searchHasMatch: hasMatch,
+    };
   }, [graph, deferredActiveTypes, q]);
 
   const nodeMap = useMemo(() => new Map(filteredNodes.map((n) => [n.key, n])), [filteredNodes]);
@@ -736,6 +857,15 @@ export default function InstanceGraph(props: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // (WD-1686) 배치 워커 클라이언트 생성·정리. 아래 배치 effect 보다 먼저 선언해 그 effect 가 항상 만들어진 client 를 본다.
+  useEffect(() => {
+    eulerClientRef.current = createEulerLayoutClient();
+    return () => {
+      eulerClientRef.current?.terminate();
+      eulerClientRef.current = null;
+    };
+  }, []);
+
   // 필터 결과(요소) 갱신 → 요소 교체 후 모드에 맞는 레이아웃(평탄 euler / 묶기 fcose)으로 재배치.
   // grouped면 타입별 compound 부모로 묶는다(큰 그래프는 타입별 요약 노드).
   // (#496) graph 참조가 바뀐 "진짜 새 데이터셋" 로드일 때만 전체 랜덤 재배치를 하고,
@@ -752,16 +882,24 @@ export default function InstanceGraph(props: Props) {
       positionsRef.current.clear();
       groupedPositionsRef.current.clear();
       bundlePositionsRef.current.clear();
+      unlaidRef.current.clear();
     } else if (canvasGraphRef.current === graph) {
       // 필터/묶기 등으로 인한 재렌더 — 지우기 전에 현재 캔버스에 실제로 보이는 좌표를 캐시에 반영한다
       // (드래그는 React state를 거치지 않고 cy를 직접 변형하므로, 여기서 캡처해야 최신 값을 놓치지 않는다).
       // 캔버스가 보여 주는 화면 종류(평탄/묶기/요약)의 캐시에만 담는다 — 서로 덮어쓰지 않는다.
       if (canvasSummaryRef.current) {
         cy.nodes().forEach((n) => {
-          bundlePositionsRef.current.set(n.id(), { x: n.position('x'), y: n.position('y') });
+          bundlePositionsRef.current.set(n.id(), {
+            x: n.position('x'),
+            y: n.position('y'),
+          });
         });
       } else {
-        captureCanvasPositions(cy, canvasGroupedRef.current ? groupedPositionsRef.current : positionsRef.current);
+        captureCanvasPositions(
+          cy,
+          canvasGroupedRef.current ? groupedPositionsRef.current : positionsRef.current,
+          unlaidRef.current,
+        );
       }
     }
 
@@ -771,8 +909,7 @@ export default function InstanceGraph(props: Props) {
     // 앞에 두면 드래그한 뒤 칩 끄기→묶기 켜기→끄기→칩 켜기 순서에서 드래그 전 좌표로 돌아간다.
     // cyFreshRef 가 켜져 있으면(새 cy 가 아직 한 번도 프레임에 맞춰지지 않음) fast path 를 타지 않는다 — 아래 일반 경로가 배치·fit 을 보장한다.
     // (WD-1282) fast path·재배치 판정·요소 재구성이 같은 값을 쓰도록 한 번만 계산한다(노드 수천 개를 반복 순회하지 않는다).
-    const visibleKeys = new Set(filteredNodes.map((n) => n.key));
-    const hasUncachedNode = filteredNodes.some((n) => !positionsRef.current.has(n.key));
+    const visibleKeys = new Set(filteredNodes.map((n) => n.key));    const hasUncachedNode = filteredNodes.some((n) => !positionsRef.current.has(n.key));
     if (
       !grouped &&
       !canvasGroupedRef.current &&
@@ -786,7 +923,23 @@ export default function InstanceGraph(props: Props) {
       syncCanvasSelection();
       // 숨은 채 들어와 좌표 캐시에 없던 노드가 이번에 보이게 됐으면 그 노드만 부분 배치한다. 없으면 배치·화면 맞춤 없이 끝낸다.
       if (hasUncachedNode) {
-        layoutVisiblePartially(cy, positionsRef.current, () => consumePendingCenter(true));
+        // (WD-1686) 워커 결과가 비동기로 오므로 그동안 선택 effect 가 중앙 이동을 미루게 표시하고, 결과 적용 뒤(중앙 이동 전)에 내린다.
+        asyncRedrawRef.current = true;
+        const cancelLayout = layoutVisiblePartially(
+          cy,
+          positionsRef.current,
+          () => {
+            asyncRedrawRef.current = false;
+            consumePendingCenter(true);
+          },
+          eulerClientRef.current,
+          unlaidRef.current,
+        );
+        // 필터 재변경·언마운트 때 대기 중인 결과를 버리고 표시를 내린다.
+        return () => {
+          cancelLayout();
+          asyncRedrawRef.current = false;
+        };
       } else {
         consumePendingCenter(true);
       }
@@ -830,7 +983,10 @@ export default function InstanceGraph(props: Props) {
           cy.add([
             ...types.map(({ type, count }) => ({
               data: groupNodeData(type, count, palette.color(type)),
-              position: bundlePositionsRef.current.get(`grp:${type}`) ?? { x: 0, y: 0 },
+              position: bundlePositionsRef.current.get(`grp:${type}`) ?? {
+                x: 0,
+                y: 0,
+              },
             })),
             ...links.map((l) => ({ data: l })),
           ]);
@@ -850,12 +1006,22 @@ export default function InstanceGraph(props: Props) {
           const full = filterGraphByNode(graph, () => true);
           cy.add([
             ...full.nodes.map((n) => ({
-              data: { id: n.key, label: n.name, type: n.type, color: palette.color(n.type) },
+              data: {
+                id: n.key,
+                label: n.name,
+                type: n.type,
+                color: palette.color(n.type),
+              },
               // 흩뿌림 크기는 전체 노드 수 기준이다 — 숨은 채 들어온 노드가 보이는 수만큼의 좁은 상자에서 시작하면 드러날 때 배치가 나쁘다.
               position: positionsRef.current.get(n.key) ?? randomScatterPosition(full.nodes.length),
             })),
             ...full.edges.map((e, i) => ({
-              data: { id: `e${i}`, source: e.subjectKey, target: e.objectKey, label: e.type },
+              data: {
+                id: `e${i}`,
+                source: e.subjectKey,
+                target: e.objectKey,
+                label: e.type,
+              },
             })),
           ]);
           applyFlatFilter(cy, visibleKeys);
@@ -881,7 +1047,12 @@ export default function InstanceGraph(props: Props) {
               randomScatterPosition(filteredNodes.length),
           })),
           ...filteredEdges.map((e, i) => ({
-            data: { id: `e${i}`, source: e.subjectKey, target: e.objectKey, label: e.type },
+            data: {
+              id: `e${i}`,
+              source: e.subjectKey,
+              target: e.objectKey,
+              label: e.type,
+            },
           })),
         ]);
       });
@@ -921,8 +1092,16 @@ export default function InstanceGraph(props: Props) {
     // 실행 전에 필터가 또 바뀌거나 언마운트되면 반환한 cleanup이 예약을 취소해, 지나간 필터 결과로
     // 배치·접기가 뒤늦게 도는 일을 막는다(그동안 캔버스는 이전 화면을 반투명 막 아래에 유지한다).
     // (WD-1685) 묶기·평탄 일반 경로가 함께 쓰도록 함수로 뽑았다.
-    function scheduleDeferred(run: () => void): () => void {
+    function scheduleDeferred(run: (done: () => void) => (() => void) | void): () => void {
       let cancelled = false;
+      // (WD-1686) run 이 돌려준 취소 함수 — 워커 결과를 기다리는 중이면 cleanup 이 불러 결과를 버린다.
+      let cancelRun: (() => void) | void;
+      // 배치가 끝났음을 알린다 — 「배치 중…」 표시와 비동기 재그리기 표시를 내린다. 취소된 뒤의 늦은 호출은 새 예약을 건드리지 않게 무시한다.
+      const done = () => {
+        if (cancelled) return;
+        asyncRedrawRef.current = false;
+        setLayingOut(false);
+      };
       let timer: ReturnType<typeof setTimeout> | undefined;
       let raf2 = 0;
       // (WD-1398 지적 1) 비동기 재그리기가 예약됐다 — 선택 effect 는 이 표시를 보고 중앙 이동을 미룬다.
@@ -932,19 +1111,20 @@ export default function InstanceGraph(props: Props) {
         raf2 = requestAnimationFrame(() => {
           timer = setTimeout(() => {
             if (cancelled) return;
+            // 표시는 run 이 부르는 done 이 내린다(묶기는 끝에서, 평탄은 워커 결과 적용 뒤 또는 대체 동기 배치 뒤).
+            // run 이 던지면 표시가 영원히 남지 않게 여기서도 내린다.
             try {
-              run();
-            } finally {
-              // 레이아웃 종료 콜백(접기·화면 맞춤 포함)은 run() 안에서 동기로 끝나므로 여기서 표시를 내린다.
-              // 중앙 이동도 그 안에서 마감되었으니 비동기 재그리기 대기 표시를 내린다.
-              asyncRedrawRef.current = false;
-              setLayingOut(false);
+              cancelRun = run(done);
+            } catch (e) {
+              done();
+              throw e;
             }
           }, 0);
         });
       });
       return () => {
         cancelled = true;
+        if (cancelRun) cancelRun();
         asyncRedrawRef.current = false;
         cancelAnimationFrame(raf1);
         cancelAnimationFrame(raf2);
@@ -957,13 +1137,23 @@ export default function InstanceGraph(props: Props) {
     // 안에서 동기로 돌아 뷰 전환 클릭이 막히던 것을 없앤다(4x 에서 클릭 440~592ms·long task 279~361ms).
     // 아래 예약 코드는 묶기 경로와 공용이다(scheduleDeferred).
     if (!grouped) {
-      const runFlatLayout = () => {
+      const runFlatLayout = (done: () => void) => {
         renderElements();
         // 기존 위치가 있던 노드는 잠가 레이아웃이 건드리지 못하게 한다 — 결과적으로 새 노드만
         // 배치 대상이 되는 partial-layout이 되어, 드래그로 옮긴 위치가 유지된다(#496). 배치는 보이는 요소에만 돈다.
         // (WD-1398 지적 1) 중앙 이동은 배치가 끝난 뒤에 — 배치 전에 옮기면 euler 가 노드를 다시 배치해
         // 옮긴 자리가 보장되지 않는다. onStop 은 배치가 동기든 비동기든 layoutstop 에서 한 번 부른다.
-        layoutVisiblePartially(cy, positionsRef.current, () => consumePendingCenter(true));
+        // (WD-1686) 워커 결과를 적용한 뒤(또는 대체 동기 배치 뒤) 중앙 이동을 마감하고 표시를 내린다. 반환값은 취소 함수다.
+        return layoutVisiblePartially(
+          cy,
+          positionsRef.current,
+          () => {
+            consumePendingCenter(true);
+            done();
+          },
+          eulerClientRef.current,
+          unlaidRef.current,
+        );
       };
       return scheduleDeferred(runFlatLayout);
     }
@@ -974,7 +1164,7 @@ export default function InstanceGraph(props: Props) {
     // (운영 3,053노드 측정: 잠그면 박스 겹침 0.995·메타노드 최소 거리 16px에 14초가 걸리지만,
     // 안 잠그면 0.284·389px에 9.6초). 묶기 모드는 개별 노드가 번들 안에 접혀 보이지 않으므로
     // 개별 드래그 위치를 지킬 실익도 없다.
-    const runGroupedLayout = () => {
+    const runGroupedBody = () => {
       renderElements();
       if (summary) {
         // 큰 그래프: 요약 노드를 원 위에 등간격으로 둔다(bundleRingPositions 주석). preset 레이아웃으로 적용해
@@ -990,7 +1180,10 @@ export default function InstanceGraph(props: Props) {
         layout.one('layoutstop', () => {
           bundlePositionsRef.current.clear();
           cy.nodes().forEach((n) => {
-            bundlePositionsRef.current.set(n.id(), { x: n.position('x'), y: n.position('y') });
+            bundlePositionsRef.current.set(n.id(), {
+              x: n.position('x'),
+              y: n.position('y'),
+            });
           });
           // (WD-1398 지적 1) 원 배치·화면 맞춤이 끝난 뒤에 중앙 이동을 마감한다.
           consumePendingCenter(true);
@@ -1015,7 +1208,14 @@ export default function InstanceGraph(props: Props) {
       layout.run();
     };
 
-    return scheduleDeferred(runGroupedLayout);
+    // 묶기 배치는 동기라 끝나면(예외 포함) 바로 done 을 부른다.
+    return scheduleDeferred((done) => {
+      try {
+        runGroupedBody();
+      } finally {
+        done();
+      }
+    });
   }, [filteredNodes, filteredEdges, grouped, palette, graph]);
 
   // 테마 전환 → 스타일시트만 갱신(레이아웃은 유지해 노드 위치가 흔들리지 않게 한다).
