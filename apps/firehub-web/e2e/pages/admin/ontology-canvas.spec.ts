@@ -205,6 +205,10 @@ test.describe('SchemaGraph — 캔버스 노드 id 이관', { tag: '@platform' }
         .emit('tap');
     });
 
+    // WD-1680: tap 은 읽기 전용 상세 패널을 연다 — 드릴다운은 패널의 「그래프 탐색에서 보기」 클릭으로 일어난다.
+    await expect(page.getByTestId('type-detail-panel')).toBeVisible();
+    await page.getByTestId('type-detail-panel').getByRole('button', { name: '그래프 탐색에서 보기' }).click();
+
     await expect(page.getByRole('tab', { name: '그래프 탐색' })).toHaveAttribute('aria-selected', 'true');
     await expectInstanceNodeCount(page, incidentCount);
   });
@@ -1100,10 +1104,10 @@ test.describe('SchemaGraph — 캔버스 인라인 리네임 + 빈 곳 더블클
     await waitForCanvasIdle(page);
 
     // 노드는 실제 물리 더블클릭 대신 dbltap을 직접 emit한다 — 읽기 모드에서 노드 tap은 이미 다른
-    // 동작(드릴다운, onTypeClick → '그래프 탐색' 탭 전환)을 갖고 있어(위 "읽기 모드에서 노드 tap이…"
-    // 테스트 참고), 실제 물리 더블클릭을 쓰면 첫 tap에서 이미 탭이 전환되어 schema-graph 자체가
-    // TabsContent 밖으로 사라진다 — 그 상태에서 "입력이 안 열렸다"는 이 테스트가 증명하려는 것(dbltap
-    // 핸들러가 editing 가드로 막혔다)이 아니라 "페이지를 이미 떠났다"는 별개 사실만 증명하게 된다.
+    // 동작(상세 패널 열기, onTypeClick → type-detail-panel)을 갖고 있어(위 "읽기 모드에서 노드 tap이…"
+    // 테스트 참고), 실제 물리 더블클릭을 쓰면 첫 tap에서 이미 패널이 열려 상태가 달라진다.
+    // 그 상태에서는 "입력이 안 열렸다"가 이 테스트가 증명하려는 것(dbltap 핸들러가 editing 가드로
+    // 막혔다)이 아니라, 패널이 떠 있다는 별개 사실만 증명하게 된다.
     await page.evaluate(() => {
       (window as unknown as { __ontologySchemaCy: { nodes(sel: string): { emit(e: string): void } } }).__ontologySchemaCy
         .nodes('[label = "Incident"]')

@@ -1410,6 +1410,11 @@ test.describe('지식그래프 시각화 페이지', () => {
         .emit('tap');
     });
 
+    // WD-1680: 읽기 모드 tap 은 곧바로 드릴다운하지 않고 읽기 전용 상세 패널을 연다 — 패널의 「그래프 탐색에서 보기」가 드릴다운한다.
+    await expect(page.getByTestId('type-detail-panel')).toBeVisible();
+    await expect(page.getByRole('tab', { name: '지식 모델' })).toHaveAttribute('aria-selected', 'true');
+    await page.getByTestId('type-detail-panel').getByRole('button', { name: '그래프 탐색에서 보기' }).click();
+
     // 인스턴스 탭이 활성화되어야 한다
     await expect(page.getByRole('tab', { name: '그래프 탐색' })).toHaveAttribute('aria-selected', 'true');
     // Incident 타입 노드만 필터되어 표시되어야 한다 (모킹 그래프 기준 2개)
@@ -1545,6 +1550,8 @@ test.describe('지식그래프 캔버스 키보드 접근성 (#326, #327)', () =
     await list.locator('[data-graph-item]').first().focus();
     await page.keyboard.press('ArrowDown');
     await page.keyboard.press('Enter');
+    // WD-1680: Enter 는 상세 패널을 열고, 드릴다운은 패널의 「그래프 탐색에서 보기」가 한다
+    await page.getByTestId('type-detail-panel').getByRole('button', { name: '그래프 탐색에서 보기' }).click();
     await expect(page).toHaveURL(/\/knowledge-graph\/explore$/);
     await expect(page.getByTestId('instance-graph')).toHaveAttribute('data-node-count', '1');
 
@@ -1574,6 +1581,64 @@ test.describe('지식그래프 캔버스 키보드 접근성 (#326, #327)', () =
     await expect(page.getByTestId('instance-graph')).not.toHaveAttribute('data-node-count', '1');
   });
 
+  // WD-1680: 좁은 폭(390px)에서는 읽기 상세 패널이 옆이 아니라 아래 시트(높이 65%)로 뜨고 X 로 닫힌다.
+  // 컨테이너 쿼리 기하라 happy-dom 으로는 재지 못해 @layout 으로 남긴다.
+  test('모바일에서 타입을 누르면 읽기 상세 패널이 아래 시트로 뜨고 X 로 닫힌다 (WD-1680) @layout', async ({
+    authenticatedPage: page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await setupOntologyMocks(page);
+    await page.goto('/knowledge-graph/model');
+    const schema = createOntologySchema();
+    await expect(page.getByTestId('schema-graph')).toHaveAttribute('data-node-count', String(schema.entities.length));
+
+    const list = page.getByTestId('schema-graph-type-list');
+    await list.locator('[data-graph-item]').first().focus();
+    await page.keyboard.press('Enter');
+
+    const panel = page.getByTestId('type-detail-panel');
+    await expect(panel).toBeVisible();
+    const box = await panel.boundingBox();
+    expect(box).not.toBeNull();
+    // 아래에 붙는다 — 패널 아래변이 뷰포트 하단 근처, 폭은 좌우 여백을 뺀 거의 전체, 위로는 본문의 65% 안팎만 차지한다.
+    expect(box!.y + box!.height).toBeGreaterThan(844 - 40);
+    expect(box!.width).toBeGreaterThan(390 * 0.8);
+    expect(box!.width).toBeLessThanOrEqual(390);
+    expect(box!.height).toBeGreaterThan(844 * 0.3);
+    expect(box!.height).toBeLessThan(844 * 0.75);
+
+    await panel.getByRole('button', { name: '상세 패널 닫기' }).click();
+    await expect(panel).toHaveCount(0);
+    await expect(page.getByTestId('schema-graph')).toBeVisible();
+  });
+
+  // WD-1680 리뷰 I-2: 본문 640~855px(타입 필터 패널 펼침)에서도 패널이 잘리지 않아야 한다 — 시트 전환 기준이 캔버스 영역 폭이다.
+  test('중간 폭(800px)에서도 읽기 상세 패널이 잘리지 않고 X 를 누를 수 있다 (WD-1680) @layout', async ({
+    authenticatedPage: page,
+  }) => {
+    await page.setViewportSize({ width: 800, height: 800 });
+    await setupOntologyMocks(page);
+    await page.goto('/knowledge-graph/model');
+    const schema = createOntologySchema();
+    await expect(page.getByTestId('schema-graph')).toHaveAttribute('data-node-count', String(schema.entities.length));
+
+    await page.getByTestId('schema-graph-type-list').locator('[data-graph-item]').first().focus();
+    await page.keyboard.press('Enter');
+
+    const panel = page.getByTestId('type-detail-panel');
+    await expect(panel).toBeVisible();
+    const box = await panel.boundingBox();
+    const host = await page.getByTestId('instance-graph-panel').boundingBox();
+    expect(box).not.toBeNull();
+    expect(host).not.toBeNull();
+    // 패널이 캔버스 영역 안에 온전히 든다(오른쪽이 잘리지 않음) + 뷰포트 안이다
+    expect(box!.x).toBeGreaterThanOrEqual(host!.x - 1);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(host!.x + host!.width + 1);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(800);
+    await panel.getByRole('button', { name: '상세 패널 닫기' }).click({ timeout: 3000 });
+    await expect(panel).toHaveCount(0);
+  });
+
   // 회귀 가드(WD-1642): 모바일 필터 배너는 폭이 모자라면 한 덩어리로 말줄임돼, 타입 이름이 길면 꼬리의 「만 보는 중」이 먼저
   // 잘려 나가 무엇을 하는 배너인지 알 수 없었다. 이름만 말줄임되고 「만 보는 중」·「전체 보기」는 늘 칩 안에 보여야 한다.
   test('모바일에서 타입 이름이 길어도 필터 배너의 「만 보는 중」은 잘리지 않고 이름만 말줄임된다 (WD-1642) @layout', async ({
@@ -1601,6 +1666,7 @@ test.describe('지식그래프 캔버스 키보드 접근성 (#326, #327)', () =
     await list.locator('[data-graph-item]').first().focus();
     await page.keyboard.press('ArrowDown');
     await page.keyboard.press('Enter');
+    await page.getByTestId('type-detail-panel').getByRole('button', { name: '그래프 탐색에서 보기' }).click();
     await expect(page).toHaveURL(/\/knowledge-graph\/explore$/);
 
     const chip = page.getByTestId('active-type-filter-chip');
@@ -1625,6 +1691,7 @@ test.describe('지식그래프 캔버스 키보드 접근성 (#326, #327)', () =
     await list.locator('[data-graph-item]').first().focus();
     await page.keyboard.press('ArrowDown');
     await page.keyboard.press('Enter');
+    await page.getByTestId('type-detail-panel').getByRole('button', { name: '그래프 탐색에서 보기' }).click();
     await expect(page.getByTestId('instance-graph')).toHaveAttribute('data-node-count', '1');
     await expect(page.getByTestId('active-type-filter-chip')).toBeHidden();
   });
