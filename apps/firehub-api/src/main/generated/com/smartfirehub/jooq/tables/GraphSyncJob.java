@@ -79,9 +79,9 @@ public class GraphSyncJob extends TableImpl<GraphSyncJobRecord> {
     public final TableField<GraphSyncJobRecord, Long> ONTOLOGY_ID = createField(DSL.name("ontology_id"), SQLDataType.BIGINT.nullable(false), this, "");
 
     /**
-     * The column <code>public.graph_sync_job.entity_type_id</code>.
+     * The column <code>public.graph_sync_job.target_id</code>.
      */
-    public final TableField<GraphSyncJobRecord, Long> ENTITY_TYPE_ID = createField(DSL.name("entity_type_id"), SQLDataType.BIGINT.nullable(false), this, "");
+    public final TableField<GraphSyncJobRecord, Long> TARGET_ID = createField(DSL.name("target_id"), SQLDataType.BIGINT.nullable(false), this, "");
 
     /**
      * The column <code>public.graph_sync_job.status</code>.
@@ -142,6 +142,26 @@ public class GraphSyncJob extends TableImpl<GraphSyncJobRecord> {
      * The column <code>public.graph_sync_job.updated_at</code>.
      */
     public final TableField<GraphSyncJobRecord, OffsetDateTime> UPDATED_AT = createField(DSL.name("updated_at"), SQLDataType.TIMESTAMPWITHTIMEZONE(6).nullable(false).defaultValue(DSL.field(DSL.raw("now()"), SQLDataType.TIMESTAMPWITHTIMEZONE)), this, "");
+
+    /**
+     * The column <code>public.graph_sync_job.kind</code>.
+     */
+    public final TableField<GraphSyncJobRecord, String> KIND = createField(DSL.name("kind"), SQLDataType.VARCHAR(16).nullable(false).defaultValue(DSL.field(DSL.raw("'ENTITY_TYPE'::character varying"), SQLDataType.VARCHAR)), this, "");
+
+    /**
+     * The column <code>public.graph_sync_job.old_name</code>.
+     */
+    public final TableField<GraphSyncJobRecord, String> OLD_NAME = createField(DSL.name("old_name"), SQLDataType.CLOB, this, "");
+
+    /**
+     * The column <code>public.graph_sync_job.subject_type_id</code>.
+     */
+    public final TableField<GraphSyncJobRecord, Long> SUBJECT_TYPE_ID = createField(DSL.name("subject_type_id"), SQLDataType.BIGINT, this, "");
+
+    /**
+     * The column <code>public.graph_sync_job.object_type_id</code>.
+     */
+    public final TableField<GraphSyncJobRecord, Long> OBJECT_TYPE_ID = createField(DSL.name("object_type_id"), SQLDataType.BIGINT, this, "");
 
     private GraphSyncJob(Name alias, Table<GraphSyncJobRecord> aliased) {
         this(alias, aliased, (Field<?>[]) null, null);
@@ -227,7 +247,7 @@ public class GraphSyncJob extends TableImpl<GraphSyncJobRecord> {
 
     @Override
     public List<UniqueKey<GraphSyncJobRecord>> getUniqueKeys() {
-        return Arrays.asList(Keys.UK_GRAPH_SYNC_JOB_TYPE);
+        return Arrays.asList(Keys.UK_GRAPH_SYNC_JOB_TARGET);
     }
 
     @Override
@@ -262,6 +282,7 @@ public class GraphSyncJob extends TableImpl<GraphSyncJobRecord> {
     @Override
     public List<Check<GraphSyncJobRecord>> getChecks() {
         return Arrays.asList(
+            Internal.createCheck(this, DSL.name("chk_graph_sync_job_kind"), "(((kind)::text = ANY ((ARRAY['ENTITY_TYPE'::character varying, 'RELATION'::character varying])::text[])))", true),
             Internal.createCheck(this, DSL.name("chk_graph_sync_job_status"), "(((status)::text = ANY ((ARRAY['PENDING'::character varying, 'RUNNING'::character varying, 'DONE'::character varying])::text[])))", true)
         );
     }

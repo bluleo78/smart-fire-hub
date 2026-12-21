@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8" ?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <!--
-  graph_sync_job 문장(WD-1670) — JooqGraphSyncJobRepository 와 같은 의미. databaseId·테넌트·null 바인드 규칙은 MyBatisPlatformConfig
+  graph_sync_job 문장(WD-1670, 종류·관계 칸 WD-1673) — JooqGraphSyncJobRepository 와 같은 의미. databaseId·테넌트·null 바인드 규칙은 MyBatisPlatformConfig
   javadoc 참조. 테넌트는 두 DB 모두 tenant_id DEFAULT(PG GUC·Tibero 컨텍스트)가 채우고 RLS(PG 정책·Tibero DBMS_RLS)가 거르므로
   문장에 쓰지 않는다(claimDue 도 tenantId 인자가 없다 — 인터페이스 계약이 호출 스레드 테넌트 범위다).
   세대(generation) 규칙: 끝낼 때(complete·fail) generation = claimed_generation 이면 집은 뒤 다시 편집되지 않은 것이고, 다르면 실행 중
@@ -20,11 +20,15 @@
     <constructor>
       <idArg column="id" javaType="_long"/>
       <arg column="ontology_id" javaType="_long"/>
-      <arg column="entity_type_id" javaType="_long"/>
+      <arg column="kind" javaType="com.smartfirehub.ontology.sync.GraphSyncKind"/>
+      <arg column="target_id" javaType="_long"/>
       <arg column="attempt_count" javaType="_int"/>
       <arg column="claimed_generation" javaType="_long"/>
       <arg column="requested_by_user_id" javaType="java.lang.Long"/>
       <arg column="last_error" javaType="java.lang.String"/>
+      <arg column="old_name" javaType="java.lang.String"/>
+      <arg column="subject_type_id" javaType="java.lang.Long"/>
+      <arg column="object_type_id" javaType="java.lang.Long"/>
     </constructor>
   </resultMap>
 
@@ -37,23 +41,45 @@
        SET generation = generation + 1,
            requested_by_user_id = COALESCE(#{requestedByUserId,jdbcType=BIGINT}, requested_by_user_id),
            updated_at = #{now}
-     WHERE ontology_id = #{ontologyId} AND entity_type_id = #{entityTypeId} AND status = 'RUNNING'
+     WHERE ontology_id = #{ontologyId} AND kind = #{kind} AND target_id = #{targetId} AND status = 'RUNNING'
   </update>
 
-  <!-- 다시 편집 2단계 — RUNNING 이 아닌 행(PENDING·DONE)은 PENDING·시도 0·다음 시도 지금·claim 해제로 되돌리고 세대를 올린다. -->
-  <update id="resetOnEnqueue">
+  <!--
+    다시 편집 2단계 — 대기(PENDING) 행은 PENDING·시도 0·다음 시도 지금·claim 해제로 되돌리고 세대를 올린다. 관계 칸(old_name·끝점 타입 id)은
+    건드리지 않는다 — 아직 그래프에 반영되지 않은 가장 처음의 옛 값을 보존해야 해서다(WD-1673).
+  -->
+  <update id="resetPendingOnEnqueue">
     UPDATE graph_sync_job
        SET generation = generation + 1,
            requested_by_user_id = COALESCE(#{requestedByUserId,jdbcType=BIGINT}, requested_by_user_id),
            status = 'PENDING', attempt_count = 0, next_attempt_at = #{now},
            claimed_at = NULL, claimed_by = NULL, claimed_generation = NULL,
            updated_at = #{now}
-     WHERE ontology_id = #{ontologyId} AND entity_type_id = #{entityTypeId} AND status &lt;&gt; 'RUNNING'
+     WHERE ontology_id = #{ontologyId} AND kind = #{kind} AND target_id = #{targetId} AND status = 'PENDING'
+  </update>
+
+  <!--
+    다시 편집 3단계 — 끝난(DONE) 행은 위와 같이 되돌리되 관계 칸을 이번 값으로 덮는다(그래프가 이미 맞춰졌으니 지금 이름이 새 기준).
+    엔티티 타입 작업은 관계 값이 null 이라 null 을 null 로 덮을 뿐이다.
+  -->
+  <update id="resetDoneOnEnqueue">
+    UPDATE graph_sync_job
+       SET generation = generation + 1,
+           requested_by_user_id = COALESCE(#{requestedByUserId,jdbcType=BIGINT}, requested_by_user_id),
+           status = 'PENDING', attempt_count = 0, next_attempt_at = #{now},
+           claimed_at = NULL, claimed_by = NULL, claimed_generation = NULL,
+           old_name = #{oldName,jdbcType=VARCHAR},
+           subject_type_id = #{subjectTypeId,jdbcType=BIGINT},
+           object_type_id = #{objectTypeId,jdbcType=BIGINT},
+           updated_at = #{now}
+     WHERE ontology_id = #{ontologyId} AND kind = #{kind} AND target_id = #{targetId} AND status = 'DONE'
   </update>
 
   <insert id="insert">
-    INSERT INTO graph_sync_job (ontology_id, entity_type_id, requested_by_user_id, next_attempt_at)
-    VALUES (#{ontologyId}, #{entityTypeId}, #{requestedByUserId,jdbcType=BIGINT}, #{now})
+    INSERT INTO graph_sync_job (ontology_id, kind, target_id, requested_by_user_id, next_attempt_at,
+                                old_name, subject_type_id, object_type_id)
+    VALUES (#{ontologyId}, #{kind}, #{targetId}, #{requestedByUserId,jdbcType=BIGINT}, #{now},
+            #{oldName,jdbcType=VARCHAR}, #{subjectTypeId,jdbcType=BIGINT}, #{objectTypeId,jdbcType=BIGINT})
   </insert>
 
   <select id="selectDueIdsForUpdate" resultType="java.lang.Long" databaseId="postgresql">
@@ -88,7 +114,8 @@
 
   <!-- flushCache: 같은 트랜잭션 안에서 방금 update 한 결과를 로컬 캐시 없이 읽는다. -->
   <select id="findByIds" resultMap="jobRow" flushCache="true">
-    SELECT id, ontology_id, entity_type_id, attempt_count, claimed_generation, requested_by_user_id, last_error
+    SELECT id, ontology_id, kind, target_id, attempt_count, claimed_generation, requested_by_user_id, last_error,
+           old_name, subject_type_id, object_type_id
       FROM graph_sync_job
      WHERE id IN <foreach collection="ids" item="i" open="(" separator="," close=")">#{i}</foreach>
      ORDER BY next_attempt_at ASC, id ASC

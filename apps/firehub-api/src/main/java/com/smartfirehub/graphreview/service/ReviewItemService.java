@@ -9,6 +9,8 @@ import com.smartfirehub.graphreview.dto.ReviewItemRecord;
 import com.smartfirehub.graphreview.dto.ReviewItemResponse;
 import com.smartfirehub.graphreview.repository.ReviewItemRepository;
 import com.smartfirehub.ontology.OntologyRules;
+import com.smartfirehub.ontology.repository.DatasetOntologyRepository;
+import com.smartfirehub.ontology.repository.OntologyElementRepository;
 import com.smartfirehub.securitylevel.access.Clearance;
 import com.smartfirehub.securitylevel.access.ClearanceResolver;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
@@ -45,6 +47,9 @@ public class ReviewItemService {
   private final DatasetAccessGuard datasetAccessGuard;
   private final ClearanceResolver clearanceResolver;
   private final AiCallContext aiCallContext;
+  // 승인 때 타입 id 로 지금 이름을 찾는다 — 타입 이름이 바뀌어도 적재가 새 이름을 따르게(WD-1673).
+  private final DatasetOntologyRepository datasetOntologyRepository;
+  private final OntologyElementRepository elementRepository;
 
   /** 없는 항목·볼 수 없는 출처 데이터셋의 항목 — 둘을 구분하지 않는 단일 404 코드. */
   public static final String NOT_FOUND_CODE = "REVIEW_ITEM_NOT_FOUND";
@@ -157,7 +162,10 @@ public class ReviewItemService {
         objectMapper.writeValueAsString(payload));
   }
 
-  /** 저신뢰 엔티티 검수 등록 — dedupe_key는 as-extracted 정체성(entityType|정규화이름), signal_score=confidence. */
+  /**
+   * 저신뢰 엔티티 검수 등록 — dedupe_key는 as-extracted 정체성(entityType|정규화이름), signal_score=confidence.
+   * entityTypeId 는 승인 때 타입의 지금 이름을 찾는 열쇠라 payload 에 저장한다(null 이면 안 씀 — 옛 항목과 같은 모양).
+   */
   @SneakyThrows
   public void recordPendingEntity(
       Long datasetId,
@@ -167,10 +175,12 @@ public class ReviewItemService {
       List<Long> sourceChunkIds,
       Double confidence,
       String reason,
-      List<EntityRelationRef> relations) {
+      List<EntityRelationRef> relations,
+      Long entityTypeId) {
     requireSource(datasetId, sourceChunkIds);
     ObjectNode payload = objectMapper.createObjectNode();
     payload.put("entityType", entityType);
+    if (entityTypeId != null) payload.put("entityTypeId", entityTypeId.longValue());
     payload.put("name", name);
     if (properties != null && !properties.isNull()) payload.set("properties", properties);
     if (sourceChunkIds != null && !sourceChunkIds.isEmpty()) {
@@ -348,9 +358,23 @@ public class ReviewItemService {
                             r.path("relType").asString(""),
                             r.path("direction").asString(""),
                             r.path("otherKey").asString(""))));
+        // 등록 뒤 타입 이름이 바뀌었을 수 있어 타입 id 로 지금 이름을 찾는다. id 나 온톨로지 연결이 없으면 옛 동작(등록 때 이름).
+        // 타입이 삭제됐으면 적재할 곳이 없으므로 409 로 알리고 pending 으로 둔다(거부는 가능).
+        String entityTypeName = p.path("entityType").asString("");
+        if (p.hasNonNull("entityTypeId")) {
+          long typeId = p.path("entityTypeId").asLong(0L);
+          var ontologyId = datasetOntologyRepository.findOntologyIdByDataset(row.datasetId());
+          if (ontologyId.isPresent()) {
+            String current = elementRepository.findTypeName(ontologyId.get(), typeId);
+            if (current == null) {
+              throw new IllegalStateException("엔티티 타입이 삭제되어 적재할 수 없습니다. 거부해 주세요.");
+            }
+            entityTypeName = current;
+          }
+        }
         mergedIntoName =
             mutationClient.addEntity(
-                p.path("entityType").asString(""),
+                entityTypeName,
                 p.path("name").asString(""),
                 props.isMissingNode() ? null : props,
                 chunkIds,

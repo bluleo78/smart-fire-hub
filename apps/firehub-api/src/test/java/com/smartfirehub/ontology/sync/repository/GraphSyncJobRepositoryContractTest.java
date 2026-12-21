@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.smartfirehub.global.platformdb.mybatis.LongTextAssertions;
 import com.smartfirehub.global.tenant.TenantContext;
 import com.smartfirehub.ontology.sync.GraphSyncJob;
+import com.smartfirehub.ontology.sync.GraphSyncKind;
 import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.TenantRlsTestSupport;
 import java.time.Duration;
@@ -55,7 +56,11 @@ public abstract class GraphSyncJobRepositoryContractTest extends IntegrationTest
       String claimedBy,
       Long claimedGeneration,
       long generation,
-      Long requestedByUserId) {}
+      Long requestedByUserId,
+      String kind,
+      String oldName,
+      Long subjectTypeId,
+      Long objectTypeId) {}
 
   @BeforeEach
   void createScratchTenant() {
@@ -106,6 +111,11 @@ public abstract class GraphSyncJobRepositoryContractTest extends IntegrationTest
 
   /** 작업 행의 원시 상태. 행이 없으면 null. */
   protected RawJob rawJob(long forTenant, long forOntology, long typeId) {
+    return rawJob(forTenant, forOntology, "ENTITY_TYPE", typeId);
+  }
+
+  /** 종류까지 지정한 작업 행의 원시 상태. 행이 없으면 null. */
+  protected RawJob rawJob(long forTenant, long forOntology, String kind, long targetId) {
     return inTenantFixture(
         forTenant,
         () -> {
@@ -113,10 +123,12 @@ public abstract class GraphSyncJobRepositoryContractTest extends IntegrationTest
               dsl.fetchOne(
                   "select tenant_id, status, attempt_count, next_attempt_at, last_error,"
                       + " last_error_at, claimed_at, claimed_by, claimed_generation, generation,"
-                      + " requested_by_user_id from graph_sync_job"
-                      + " where ontology_id = ? and entity_type_id = ?",
+                      + " requested_by_user_id, kind, old_name, subject_type_id, object_type_id"
+                      + " from graph_sync_job"
+                      + " where ontology_id = ? and kind = ? and target_id = ?",
                   forOntology,
-                  typeId);
+                  kind,
+                  targetId);
           if (r == null) return null;
           return new RawJob(
               r.get("tenant_id", Long.class),
@@ -129,7 +141,11 @@ public abstract class GraphSyncJobRepositoryContractTest extends IntegrationTest
               r.get("claimed_by", String.class),
               r.get("claimed_generation", Long.class),
               r.get("generation", Long.class),
-              r.get("requested_by_user_id", Long.class));
+              r.get("requested_by_user_id", Long.class),
+              r.get("kind", String.class),
+              r.get("old_name", String.class),
+              r.get("subject_type_id", Long.class),
+              r.get("object_type_id", Long.class));
         });
   }
 
@@ -141,7 +157,8 @@ public abstract class GraphSyncJobRepositoryContractTest extends IntegrationTest
             dsl.update(GRAPH_SYNC_JOB)
                 .set(GRAPH_SYNC_JOB.CLAIMED_AT, claimedAt.atOffset(java.time.ZoneOffset.UTC))
                 .where(GRAPH_SYNC_JOB.ONTOLOGY_ID.eq(forOntology))
-                .and(GRAPH_SYNC_JOB.ENTITY_TYPE_ID.eq(typeId))
+                .and(GRAPH_SYNC_JOB.KIND.eq("ENTITY_TYPE"))
+                .and(GRAPH_SYNC_JOB.TARGET_ID.eq(typeId))
                 .execute());
   }
 
@@ -230,7 +247,7 @@ public abstract class GraphSyncJobRepositoryContractTest extends IntegrationTest
     repository().enqueue(ontologyId, 16L, 7L);
 
     assertThat(repository().claimDue(Instant.now(), 100, "i1"))
-        .extracting(GraphSyncJob::entityTypeId)
+        .extracting(GraphSyncJob::targetId)
         .containsExactlyInAnyOrder(15L, 16L);
   }
 
@@ -246,7 +263,7 @@ public abstract class GraphSyncJobRepositoryContractTest extends IntegrationTest
     assertThat(claimed).hasSize(1);
     GraphSyncJob job = claimed.get(0);
     assertThat(job.ontologyId()).isEqualTo(ontologyId);
-    assertThat(job.entityTypeId()).isEqualTo(21L);
+    assertThat(job.targetId()).isEqualTo(21L);
     assertThat(job.attemptCount()).isZero();
     assertThat(job.claimedGeneration()).isEqualTo(1L);
     assertThat(job.requestedByUserId()).isEqualTo(7L);
@@ -293,10 +310,10 @@ public abstract class GraphSyncJobRepositoryContractTest extends IntegrationTest
     assertThat(second).hasSize(1);
     assertThat(
             java.util.stream.Stream.concat(first.stream(), second.stream())
-                .map(GraphSyncJob::entityTypeId))
+                .map(GraphSyncJob::targetId))
         .containsExactlyInAnyOrder(31L, 32L, 33L);
     assertThat(first)
-        .extracting(GraphSyncJob::entityTypeId)
+        .extracting(GraphSyncJob::targetId)
         .as("먼저 넣은(다음 시도가 이른) 둘이 먼저 집힌다")
         .containsExactly(31L, 32L);
   }
@@ -559,11 +576,113 @@ public abstract class GraphSyncJobRepositoryContractTest extends IntegrationTest
         .containsExactlyInAnyOrder(ontologyId, other);
   }
 
+  // ── 관계 작업(WD-1673) ──
+
+  @Test
+  @DisplayName("enqueueRelation_새행_종류와옛이름이적힌다")
+  void enqueueRelation_새행_종류와옛이름이적힌다() {
+    repository().enqueueRelation(ontologyId, 501L, "옛이름", 11L, 12L, 7L);
+
+    GraphSyncJob job = claimOne(501L);
+
+    assertThat(job.kind()).isEqualTo(GraphSyncKind.RELATION);
+    assertThat(job.oldName()).isEqualTo("옛이름");
+    assertThat(job.subjectTypeId()).isEqualTo(11L);
+    assertThat(job.objectTypeId()).isEqualTo(12L);
+    assertThat(job.requestedByUserId()).isEqualTo(7L);
+  }
+
+  @Test
+  @DisplayName("enqueueRelation_대기중재편집_옛이름을유지한다")
+  void enqueueRelation_대기중재편집_옛이름을유지한다() {
+    repository().enqueueRelation(ontologyId, 502L, "A", 11L, 12L, 7L);
+    repository().enqueueRelation(ontologyId, 502L, "B", 21L, 22L, 7L);
+
+    GraphSyncJob job = claimOne(502L);
+
+    // 처음 이름 A 와 처음 끝점이 남아야 ai-agent 가 아직 그래프에 있는 옛 간선을 찾는다.
+    assertThat(job.oldName()).isEqualTo("A");
+    assertThat(job.subjectTypeId()).isEqualTo(11L);
+    assertThat(job.objectTypeId()).isEqualTo(12L);
+    assertThat(rawJob(tenantId, ontologyId, "RELATION", 502L).generation()).isEqualTo(2L);
+  }
+
+  @Test
+  @DisplayName("enqueueRelation_완료뒤재편집_새옛이름으로덮는다")
+  void enqueueRelation_완료뒤재편집_새옛이름으로덮는다() {
+    repository().enqueueRelation(ontologyId, 503L, "A", 11L, 12L, 7L);
+    claimOne(503L);
+    repository().complete(rawIdOf(503L), "i1");
+    assertThat(rawJob(tenantId, ontologyId, "RELATION", 503L).status()).isEqualTo("DONE");
+
+    repository().enqueueRelation(ontologyId, 503L, "B", 21L, 22L, 7L);
+
+    GraphSyncJob job = claimOne(503L);
+    assertThat(job.oldName()).isEqualTo("B");
+    assertThat(job.subjectTypeId()).isEqualTo(21L);
+    assertThat(job.objectTypeId()).isEqualTo(22L);
+  }
+
+  @Test
+  @DisplayName("enqueueRelation_실행중재편집_옛이름과상태유지세대만오른다")
+  void enqueueRelation_실행중재편집_옛이름과상태유지세대만오른다() {
+    repository().enqueueRelation(ontologyId, 504L, "A", 11L, 12L, 7L);
+    claimOne(504L);
+
+    repository().enqueueRelation(ontologyId, 504L, "B", 21L, 22L, 7L);
+
+    RawJob row = rawJob(tenantId, ontologyId, "RELATION", 504L);
+    assertThat(row.status()).isEqualTo("RUNNING");
+    assertThat(row.generation()).isEqualTo(2L);
+    assertThat(row.oldName()).isEqualTo("A");
+    assertThat(row.subjectTypeId()).isEqualTo(11L);
+    assertThat(row.objectTypeId()).isEqualTo(12L);
+  }
+
+  @Test
+  @DisplayName("같은id의엔티티타입과관계는_별개행이다")
+  void 같은id의엔티티타입과관계는_별개행이다() {
+    repository().enqueue(ontologyId, 505L, 7L);
+    repository().enqueueRelation(ontologyId, 505L, "A", 11L, 12L, 7L);
+
+    assertThat(rawJob(tenantId, ontologyId, "ENTITY_TYPE", 505L)).isNotNull();
+    assertThat(rawJob(tenantId, ontologyId, "RELATION", 505L)).isNotNull();
+    assertThat(repository().claimDue(Instant.now(), 100, "i1"))
+        .filteredOn(j -> j.ontologyId() == ontologyId)
+        .hasSize(2);
+  }
+
+  @Test
+  @DisplayName("기존엔티티타입작업은_kind가ENTITY_TYPE이다")
+  void 기존엔티티타입작업은_kind가ENTITY_TYPE이다() {
+    repository().enqueue(ontologyId, 506L, 7L);
+
+    GraphSyncJob job = claimOne(506L);
+
+    assertThat(job.kind()).isEqualTo(GraphSyncKind.ENTITY_TYPE);
+    assertThat(job.oldName()).isNull();
+    assertThat(job.subjectTypeId()).isNull();
+    assertThat(job.objectTypeId()).isNull();
+  }
+
+  /** 이 온톨로지 관계 작업 행의 id — complete 호출용(작업 id 는 claim 결과에서 얻는다). */
+  private long rawIdOf(long relationId) {
+    return inTenantFixture(
+        tenantId,
+        () ->
+            dsl.select(GRAPH_SYNC_JOB.ID)
+                .from(GRAPH_SYNC_JOB)
+                .where(GRAPH_SYNC_JOB.ONTOLOGY_ID.eq(ontologyId))
+                .and(GRAPH_SYNC_JOB.KIND.eq("RELATION"))
+                .and(GRAPH_SYNC_JOB.TARGET_ID.eq(relationId))
+                .fetchOne(GRAPH_SYNC_JOB.ID));
+  }
+
   /** 대기 중인 이 온톨로지의 작업을 모두 집어 타입 id → 작업으로 돌려준다(인스턴스 id 는 i1). */
   private java.util.Map<Long, GraphSyncJob> claimAll() {
     var result = new java.util.HashMap<Long, GraphSyncJob>();
     for (GraphSyncJob j : repository().claimDue(Instant.now(), 100, "i1")) {
-      if (j.ontologyId() == ontologyId) result.put(j.entityTypeId(), j);
+      if (j.ontologyId() == ontologyId) result.put(j.targetId(), j);
     }
     return result;
   }
@@ -571,7 +690,7 @@ public abstract class GraphSyncJobRepositoryContractTest extends IntegrationTest
   /** 타입 하나를 집어 돌려준다(인스턴스 id 는 i1). 대기 행이 없으면 실패한다. */
   private GraphSyncJob claimOne(long typeId) {
     return repository().claimDue(Instant.now(), 100, "i1").stream()
-        .filter(j -> j.ontologyId() == ontologyId && j.entityTypeId() == typeId)
+        .filter(j -> j.ontologyId() == ontologyId && j.targetId() == typeId)
         .findFirst()
         .orElseThrow(() -> new AssertionError("집을 대기 행이 없다: type=" + typeId));
   }

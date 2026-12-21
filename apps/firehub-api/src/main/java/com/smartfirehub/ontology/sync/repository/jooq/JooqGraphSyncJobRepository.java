@@ -5,6 +5,7 @@ import static com.smartfirehub.jooq.Tables.GRAPH_SYNC_JOB;
 import com.smartfirehub.global.platformdb.ConditionalOnPostgresPlatformDb;
 import com.smartfirehub.jooq.tables.records.GraphSyncJobRecord;
 import com.smartfirehub.ontology.sync.GraphSyncJob;
+import com.smartfirehub.ontology.sync.GraphSyncKind;
 import com.smartfirehub.ontology.sync.repository.GraphSyncJobRepository;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -46,10 +47,40 @@ class JooqGraphSyncJobRepository implements GraphSyncJobRepository {
 
   @Override
   public void enqueue(long ontologyId, long entityTypeId, Long requestedByUserId) {
+    // 엔티티 타입 작업은 관계 칸을 건드리지 않는다(null).
+    enqueue(ontologyId, GraphSyncKind.ENTITY_TYPE, entityTypeId, requestedByUserId, null);
+  }
+
+  @Override
+  public void enqueueRelation(
+      long ontologyId,
+      long relationId,
+      String oldName,
+      long subjectTypeId,
+      long objectTypeId,
+      Long requestedByUserId) {
+    enqueue(
+        ontologyId,
+        GraphSyncKind.RELATION,
+        relationId,
+        requestedByUserId,
+        new RelationColumns(oldName, subjectTypeId, objectTypeId));
+  }
+
+  /** 관계 행에 적는 옛 이름·끝점 타입 id 묶음. */
+  private record RelationColumns(String oldName, long subjectTypeId, long objectTypeId) {}
+
+  /** 종류 공용 enqueue — 엔티티 타입은 relation 이 null 이다. */
+  private void enqueue(
+      long ontologyId,
+      GraphSyncKind kind,
+      long targetId,
+      Long requestedByUserId,
+      RelationColumns relation) {
     OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
     // UPDATE 먼저. 실행 중이면 상태·시도·다음 시도·claim 은 그대로 두고 세대만 올린다(두 번째 실행이 겹치지 않게).
     // 그 밖이면 대기·시도 0·다음 시도 지금으로 되돌리고 claim 을 푼다. SET 우변은 갱신 전 값을 본다.
-    int updated =
+    var step =
         dsl.update(GRAPH_SYNC_JOB)
             .set(GRAPH_SYNC_JOB.GENERATION, GRAPH_SYNC_JOB.GENERATION.plus(1L))
             // 요청자가 null 이면 이미 적힌 신원을 지우지 않는다.
@@ -65,19 +96,43 @@ class JooqGraphSyncJobRepository implements GraphSyncJobRepository {
             .set(
                 GRAPH_SYNC_JOB.CLAIMED_GENERATION,
                 keepIfRunning(GRAPH_SYNC_JOB.CLAIMED_GENERATION, null))
-            .set(GRAPH_SYNC_JOB.UPDATED_AT, now)
-            .where(GRAPH_SYNC_JOB.ONTOLOGY_ID.eq(ontologyId))
-            .and(GRAPH_SYNC_JOB.ENTITY_TYPE_ID.eq(entityTypeId))
+            .set(GRAPH_SYNC_JOB.UPDATED_AT, now);
+    if (relation != null) {
+      // 관계 칸 — 대기·실행 중이면 처음 적힌 옛 값을 유지하고, 끝난(DONE) 행이면 이번 값으로 덮는다.
+      step =
+          step.set(
+                  GRAPH_SYNC_JOB.OLD_NAME,
+                  keepIfPendingOrRunning(GRAPH_SYNC_JOB.OLD_NAME, relation.oldName()))
+              .set(
+                  GRAPH_SYNC_JOB.SUBJECT_TYPE_ID,
+                  keepIfPendingOrRunning(GRAPH_SYNC_JOB.SUBJECT_TYPE_ID, relation.subjectTypeId()))
+              .set(
+                  GRAPH_SYNC_JOB.OBJECT_TYPE_ID,
+                  keepIfPendingOrRunning(GRAPH_SYNC_JOB.OBJECT_TYPE_ID, relation.objectTypeId()));
+    }
+    int updated =
+        step.where(GRAPH_SYNC_JOB.ONTOLOGY_ID.eq(ontologyId))
+            .and(GRAPH_SYNC_JOB.KIND.eq(kind.name()))
+            .and(GRAPH_SYNC_JOB.TARGET_ID.eq(targetId))
             .execute();
     if (updated > 0) return;
 
     // 행이 없다 — 새로 만든다. tenant_id 는 GUC 파생 DEFAULT 가 채우고 세대·상태·시도는 컬럼 DEFAULT(1·PENDING·0)다.
-    dsl.insertInto(GRAPH_SYNC_JOB)
-        .set(GRAPH_SYNC_JOB.ONTOLOGY_ID, ontologyId)
-        .set(GRAPH_SYNC_JOB.ENTITY_TYPE_ID, entityTypeId)
-        .set(GRAPH_SYNC_JOB.REQUESTED_BY_USER_ID, requestedByUserId)
-        .set(GRAPH_SYNC_JOB.NEXT_ATTEMPT_AT, now)
-        .execute();
+    var insert =
+        dsl.insertInto(GRAPH_SYNC_JOB)
+            .set(GRAPH_SYNC_JOB.ONTOLOGY_ID, ontologyId)
+            .set(GRAPH_SYNC_JOB.KIND, kind.name())
+            .set(GRAPH_SYNC_JOB.TARGET_ID, targetId)
+            .set(GRAPH_SYNC_JOB.REQUESTED_BY_USER_ID, requestedByUserId)
+            .set(GRAPH_SYNC_JOB.NEXT_ATTEMPT_AT, now);
+    if (relation != null) {
+      insert =
+          insert
+              .set(GRAPH_SYNC_JOB.OLD_NAME, relation.oldName())
+              .set(GRAPH_SYNC_JOB.SUBJECT_TYPE_ID, relation.subjectTypeId())
+              .set(GRAPH_SYNC_JOB.OBJECT_TYPE_ID, relation.objectTypeId());
+    }
+    insert.execute();
   }
 
   @Override
@@ -115,11 +170,15 @@ class JooqGraphSyncJobRepository implements GraphSyncJobRepository {
                       new GraphSyncJob(
                           r.getId(),
                           r.getOntologyId(),
-                          r.getEntityTypeId(),
+                          GraphSyncKind.valueOf(r.getKind()),
+                          r.getTargetId(),
                           r.getAttemptCount(),
                           r.getClaimedGeneration(),
                           r.getRequestedByUserId(),
-                          r.getLastError()));
+                          r.getLastError(),
+                          r.getOldName(),
+                          r.getSubjectTypeId(),
+                          r.getObjectTypeId()));
         });
   }
 
@@ -204,6 +263,15 @@ class JooqGraphSyncJobRepository implements GraphSyncJobRepository {
             ? DSL.inline((T) null, column.getDataType())
             : DSL.val(orElse, column.getDataType());
     return DSL.when(GRAPH_SYNC_JOB.STATUS.eq(RUNNING), column).otherwise(other);
+  }
+
+  /**
+   * 행이 {@code PENDING}·{@code RUNNING} 이면 열의 현재 값을 그대로 두고(아직 그래프에 반영되지 않은 처음 값 보존), 그 밖({@code
+   * DONE})이면 {@code value} 로 덮는 값 식 — 관계 행의 옛 이름·끝점 타입 id 에 쓴다.
+   */
+  private static <T> Field<T> keepIfPendingOrRunning(Field<T> column, T value) {
+    return DSL.when(GRAPH_SYNC_JOB.STATUS.in(PENDING, RUNNING), column)
+        .otherwise(DSL.val(value, column.getDataType()));
   }
 
   /** claim 표시({@code claimed_at·by·generation})를 푼다 — 완료·실패·좀비 회수가 같이 쓴다. */

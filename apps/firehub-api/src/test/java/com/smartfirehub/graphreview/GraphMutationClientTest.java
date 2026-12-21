@@ -366,4 +366,61 @@ class GraphMutationClientTest {
     assertThatThrownBy(() -> offline.syncEntityTypeNodes(1L, 2L, 3L, 4L))
         .isInstanceOf(ExternalServiceException.class);
   }
+
+  @Test
+  @DisplayName("reconcileRelation — 컨텍스트 없이 인자의 위임 신원을 헤더로, 관계 칸을 본문으로 보낸다(WD-1673)")
+  void reconcileRelation_바디와대행헤더를보낸다() {
+    SecurityContextHolder.clearContext();
+    TenantContext.clear();
+    wireMock.stubFor(
+        post(urlEqualTo("/agent/graph/reconcile-relation"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody("{\"deleted\":1,\"renamed\":0}")));
+
+    client().reconcileRelation(11L, 22L, "옛이름", 5L, 6L, 33L, 44L);
+
+    wireMock.verify(
+        postRequestedFor(urlEqualTo("/agent/graph/reconcile-relation"))
+            .withHeader("Authorization", equalTo("Internal test-token"))
+            .withHeader("X-On-Behalf-Of", equalTo("33"))
+            .withHeader("X-On-Behalf-Of-Tenant", equalTo("44"))
+            .withRequestBody(matchingJsonPath("$[?(@.ontologyId == 11)]"))
+            .withRequestBody(matchingJsonPath("$[?(@.relationId == 22)]"))
+            .withRequestBody(matchingJsonPath("$.oldName", equalTo("옛이름")))
+            .withRequestBody(matchingJsonPath("$[?(@.subjectTypeId == 5)]"))
+            .withRequestBody(matchingJsonPath("$[?(@.objectTypeId == 6)]")));
+  }
+
+  @Test
+  @DisplayName("reconcileRelation — 200 이어도 failed:true 면 ExternalServiceException(재시도 대상)")
+  void reconcileRelation_응답failedTrue_예외() {
+    wireMock.stubFor(
+        post(urlEqualTo("/agent/graph/reconcile-relation"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody("{\"deleted\":3,\"renamed\":0,\"failed\":true}")));
+
+    assertThatThrownBy(() -> client().reconcileRelation(1L, 2L, "a", 3L, 4L, 5L, 6L))
+        .isInstanceOf(ExternalServiceException.class);
+  }
+
+  @Test
+  @DisplayName("reconcileRelation — 정상 응답은 예외 없이 끝난다")
+  void reconcileRelation_정상응답은_예외없다() {
+    wireMock.stubFor(
+        post(urlEqualTo("/agent/graph/reconcile-relation"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody("{\"deleted\":0,\"renamed\":2}")));
+
+    assertThatCode(() -> client().reconcileRelation(1L, 2L, "a", 3L, 4L, 5L, 6L))
+        .doesNotThrowAnyException();
+  }
 }

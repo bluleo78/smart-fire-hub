@@ -36,12 +36,18 @@ class ReviewItemServiceTest {
   private GraphMutationClient mutationClient;
   private DocumentChunkRepository chunkRepository;
   private ReviewItemService service;
+  private com.smartfirehub.ontology.repository.DatasetOntologyRepository datasetOntologyRepository;
+  private com.smartfirehub.ontology.repository.OntologyElementRepository elementRepository;
 
   @BeforeEach
   void setUp() {
     repo = Mockito.mock(ReviewItemRepository.class);
     mutationClient = Mockito.mock(GraphMutationClient.class);
     chunkRepository = Mockito.mock(DocumentChunkRepository.class);
+    datasetOntologyRepository =
+        Mockito.mock(com.smartfirehub.ontology.repository.DatasetOntologyRepository.class);
+    elementRepository =
+        Mockito.mock(com.smartfirehub.ontology.repository.OntologyElementRepository.class);
     // 보안 등급 판정은 ReviewItemVisibilityTest(통합)가 맡는다 — 이 단위 테스트에서는 모든 데이터셋을 볼 수 있다고 둔다.
     DatasetAccessGuard guard = Mockito.mock(DatasetAccessGuard.class);
     Mockito.when(guard.check(any(), anyLong(), any(), any())).thenReturn(Decision.allow(null));
@@ -56,7 +62,9 @@ class ReviewItemServiceTest {
             JsonMapper.builderWithJackson2Defaults().build(),
             guard,
             Mockito.mock(ClearanceResolver.class),
-            Mockito.mock(AiCallContext.class));
+            Mockito.mock(AiCallContext.class),
+            datasetOntologyRepository,
+            elementRepository);
   }
 
   @Test
@@ -245,8 +253,8 @@ class ReviewItemServiceTest {
   }
 
   /**
-   * 등록 검증 도입 전에 저장된 대문자 dataType(TEXT 등)은 소문자로 바꿔 허용값이면 그대로 반영한다. 거부하게 하면 rejected 결정이 그 속성의
-   * 다음 정규화 실패를 묻기 때문이다(WD-1667 리뷰 후속).
+   * 등록 검증 도입 전에 저장된 대문자 dataType(TEXT 등)은 소문자로 바꿔 허용값이면 그대로 반영한다. 거부하게 하면 rejected 결정이 그 속성의 다음 정규화
+   * 실패를 묻기 때문이다(WD-1667 리뷰 후속).
    */
   @Test
   void approve_property_uppercaseStoredDataType_isLowercasedAndApplied() {
@@ -347,7 +355,8 @@ class ReviewItemServiceTest {
         List.of(chunkId),
         0.3,
         "추론",
-        List.of(new EntityRelationRef("CAUSED_BY", "out", "3:과부하")));
+        List.of(new EntityRelationRef("CAUSED_BY", "out", "3:과부하")),
+        null);
 
     ArgumentCaptor<String> payloadCaptor = ArgumentCaptor.forClass(String.class);
     verify(repo)
@@ -412,6 +421,94 @@ class ReviewItemServiceTest {
     assertThat(relCaptor.getValue()).hasSize(1);
     assertThat(relCaptor.getValue().get(0).otherKey()).isEqualTo("3:과부하");
     verify(repo).updateStatus(3L, "approved", 1L);
+  }
+
+  /** 타입 id 가 든 보류 엔티티 항목 — 등록 때 이름은 "옛이름" 이었다. */
+  private ReviewItemRecord pendingEntityWithTypeId(String typeIdJson) {
+    return new ReviewItemRecord(
+        3L,
+        "entity_extraction",
+        "pending",
+        99L,
+        "low_confidence",
+        0.3,
+        "추론",
+        "{\"entityType\":\"옛이름\",\"name\":\"노후배선\","
+            + typeIdJson
+            + "\"sourceChunkIds\":[10],\"relations\":[]}",
+        null,
+        null,
+        LocalDateTime.now(),
+        null);
+  }
+
+  @Test
+  void 승인_타입이름이바뀌면_새이름으로적재한다() {
+    when(repo.findById(3L)).thenReturn(Optional.of(pendingEntityWithTypeId("\"entityTypeId\":7,")));
+    when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.of(5L));
+    when(elementRepository.findTypeName(5L, 7L)).thenReturn("새이름");
+
+    service.approve(3L, null, 1L);
+
+    verify(mutationClient)
+        .addEntity(eq("새이름"), eq("노후배선"), any(), eq(List.of(10L)), any(), eq(99L));
+    verify(repo).updateStatus(3L, "approved", 1L);
+  }
+
+  @Test
+  void 승인_타입이삭제되면_409_안내문구_pending유지() {
+    when(repo.findById(3L)).thenReturn(Optional.of(pendingEntityWithTypeId("\"entityTypeId\":7,")));
+    when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.of(5L));
+    when(elementRepository.findTypeName(5L, 7L)).thenReturn(null);
+
+    assertThatThrownBy(() -> service.approve(3L, null, 1L))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage("엔티티 타입이 삭제되어 적재할 수 없습니다. 거부해 주세요.");
+    verify(mutationClient, never()).addEntity(any(), any(), any(), any(), any(), any());
+    verify(repo, never()).updateStatus(anyLong(), eq("approved"), anyLong());
+  }
+
+  @Test
+  void 승인_entityTypeId없는옛항목은_이름그대로() {
+    when(repo.findById(3L)).thenReturn(Optional.of(pendingEntityWithTypeId("")));
+
+    service.approve(3L, null, 1L);
+
+    verify(mutationClient)
+        .addEntity(eq("옛이름"), eq("노후배선"), any(), eq(List.of(10L)), any(), eq(99L));
+    verify(elementRepository, never()).findTypeName(anyLong(), anyLong());
+  }
+
+  @Test
+  void 승인_온톨로지연결없으면_이름그대로() {
+    when(repo.findById(3L)).thenReturn(Optional.of(pendingEntityWithTypeId("\"entityTypeId\":7,")));
+    when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.empty());
+
+    service.approve(3L, null, 1L);
+
+    verify(mutationClient)
+        .addEntity(eq("옛이름"), eq("노후배선"), any(), eq(List.of(10L)), any(), eq(99L));
+  }
+
+  @Test
+  void 삭제된타입항목도_거부할수있다() {
+    when(repo.findById(3L))
+        .thenReturn(
+            Optional.of(pendingEntityWithTypeId("\"entityTypeId\":7,")),
+            Optional.of(withStatus(pendingEntityWithTypeId("\"entityTypeId\":7,"), "rejected")));
+
+    service.reject(3L, 1L);
+
+    verify(repo).updateStatus(3L, "rejected", 1L);
+    verify(elementRepository, never()).findTypeName(anyLong(), anyLong());
+  }
+
+  @Test
+  void recordPendingEntity_payload에_entityTypeId저장() {
+    service.recordPendingEntity(99L, "Cause", "노후배선", null, List.of(10L), 0.3, "추론", List.of(), 7L);
+    ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
+    verify(repo).upsertPending(any(), any(), eq(99L), any(), any(), any(), payload.capture());
+    assertThat(payload.getValue()).contains("\"entityTypeId\":7");
   }
 
   /** 엔티티 승인 응답에 add-entity 가 알려 준 합쳐진 기존 노드 이름을 싣는다(WD-1668) — 합쳐지지 않았으면 null. */

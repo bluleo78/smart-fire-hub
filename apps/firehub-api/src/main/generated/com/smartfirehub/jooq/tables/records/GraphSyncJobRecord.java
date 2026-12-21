@@ -63,16 +63,16 @@ public class GraphSyncJobRecord extends UpdatableRecordImpl<GraphSyncJobRecord> 
     }
 
     /**
-     * Setter for <code>public.graph_sync_job.entity_type_id</code>.
+     * Setter for <code>public.graph_sync_job.target_id</code>.
      */
-    public void setEntityTypeId(Long value) {
+    public void setTargetId(Long value) {
         set(3, value);
     }
 
     /**
-     * Getter for <code>public.graph_sync_job.entity_type_id</code>.
+     * Getter for <code>public.graph_sync_job.target_id</code>.
      */
-    public Long getEntityTypeId() {
+    public Long getTargetId() {
         return (Long) get(3);
     }
 
@@ -244,6 +244,62 @@ public class GraphSyncJobRecord extends UpdatableRecordImpl<GraphSyncJobRecord> 
         return (OffsetDateTime) get(15);
     }
 
+    /**
+     * Setter for <code>public.graph_sync_job.kind</code>.
+     */
+    public void setKind(String value) {
+        set(16, value);
+    }
+
+    /**
+     * Getter for <code>public.graph_sync_job.kind</code>.
+     */
+    public String getKind() {
+        return (String) get(16);
+    }
+
+    /**
+     * Setter for <code>public.graph_sync_job.old_name</code>.
+     */
+    public void setOldName(String value) {
+        set(17, value);
+    }
+
+    /**
+     * Getter for <code>public.graph_sync_job.old_name</code>.
+     */
+    public String getOldName() {
+        return (String) get(17);
+    }
+
+    /**
+     * Setter for <code>public.graph_sync_job.subject_type_id</code>.
+     */
+    public void setSubjectTypeId(Long value) {
+        set(18, value);
+    }
+
+    /**
+     * Getter for <code>public.graph_sync_job.subject_type_id</code>.
+     */
+    public Long getSubjectTypeId() {
+        return (Long) get(18);
+    }
+
+    /**
+     * Setter for <code>public.graph_sync_job.object_type_id</code>.
+     */
+    public void setObjectTypeId(Long value) {
+        set(19, value);
+    }
+
+    /**
+     * Getter for <code>public.graph_sync_job.object_type_id</code>.
+     */
+    public Long getObjectTypeId() {
+        return (Long) get(19);
+    }
+
     // -------------------------------------------------------------------------
     // Primary key information
     // -------------------------------------------------------------------------
@@ -267,13 +323,13 @@ public class GraphSyncJobRecord extends UpdatableRecordImpl<GraphSyncJobRecord> 
     /**
      * Create a detached, initialised GraphSyncJobRecord
      */
-    public GraphSyncJobRecord(Long id, Long tenantId, Long ontologyId, Long entityTypeId, String status, Integer attemptCount, OffsetDateTime nextAttemptAt, String lastError, OffsetDateTime lastErrorAt, OffsetDateTime claimedAt, String claimedBy, Long claimedGeneration, Long generation, Long requestedByUserId, OffsetDateTime createdAt, OffsetDateTime updatedAt) {
+    public GraphSyncJobRecord(Long id, Long tenantId, Long ontologyId, Long targetId, String status, Integer attemptCount, OffsetDateTime nextAttemptAt, String lastError, OffsetDateTime lastErrorAt, OffsetDateTime claimedAt, String claimedBy, Long claimedGeneration, Long generation, Long requestedByUserId, OffsetDateTime createdAt, OffsetDateTime updatedAt, String kind, String oldName, Long subjectTypeId, Long objectTypeId) {
         super(GraphSyncJob.GRAPH_SYNC_JOB);
 
         setId(id);
         setTenantId(tenantId);
         setOntologyId(ontologyId);
-        setEntityTypeId(entityTypeId);
+        setTargetId(targetId);
         setStatus(status);
         setAttemptCount(attemptCount);
         setNextAttemptAt(nextAttemptAt);
@@ -286,6 +342,10 @@ public class GraphSyncJobRecord extends UpdatableRecordImpl<GraphSyncJobRecord> 
         setRequestedByUserId(requestedByUserId);
         setCreatedAt(createdAt);
         setUpdatedAt(updatedAt);
+        setKind(kind);
+        setOldName(oldName);
+        setSubjectTypeId(subjectTypeId);
+        setObjectTypeId(objectTypeId);
         resetTouchedOnNotNull();
     }
 }
