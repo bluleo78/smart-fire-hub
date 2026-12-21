@@ -27,6 +27,10 @@ public interface OntologyElementMapper {
   String selectTypeName(
       @Param("ontologyId") long ontologyId, @Param("entityTypeId") long entityTypeId);
 
+  /** 이 온톨로지에 속한 관계면 지금 이름, 아니면 null. */
+  String selectRelationName(
+      @Param("ontologyId") long ontologyId, @Param("relationId") long relationId);
+
   /** 이 온톨로지 타입의 최대 sort_order — 타입이 없으면 null. */
   Integer selectMaxTypeOrder(@Param("ontologyId") long ontologyId);
 

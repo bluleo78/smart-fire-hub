@@ -216,7 +216,10 @@ public class ReviewItemService {
         .orElse("none");
   }
 
-  /** 저신뢰 관계 검수 등록 — dedupe_key는 ai-agent가 계산한 canonical subjectKey|relType|objectKey(opaque). */
+  /**
+   * 저신뢰 관계 검수 등록 — dedupe_key는 ai-agent가 계산한 canonical subjectKey|relType|objectKey(opaque).
+   * relationId 는 승인 때 관계의 지금 이름을 찾는 열쇠라 payload 에 저장한다(null 이면 안 씀 — 옛 항목과 같은 모양).
+   */
   @SneakyThrows
   public void recordPendingRelation(
       Long datasetId,
@@ -227,11 +230,13 @@ public class ReviewItemService {
       String objectName,
       List<Long> sourceChunkIds,
       Double confidence,
-      String reason) {
+      String reason,
+      Long relationId) {
     requireSource(datasetId, sourceChunkIds);
     ObjectNode payload = objectMapper.createObjectNode();
     payload.put("subjectKey", subjectKey);
     payload.put("relType", relType);
+    if (relationId != null) payload.put("relationId", relationId.longValue());
     payload.put("objectKey", objectKey);
     payload.put("subjectName", subjectName);
     payload.put("objectName", objectName);
@@ -385,9 +390,23 @@ public class ReviewItemService {
         // as-extracted 관계 그대로 적재. add-relation이 양 끝점 존재 시에만 MERGE.
         List<Long> chunkIds = new ArrayList<>();
         p.path("sourceChunkIds").forEach(n -> chunkIds.add(n.asLong(0L)));
+        // 등록 뒤 관계 이름이 바뀌었을 수 있어 관계 id 로 지금 이름을 찾는다. id 나 온톨로지 연결이 없으면 옛 동작(등록 때 이름).
+        // 관계가 삭제됐으면 적재할 곳이 없으므로 409 로 알리고 pending 으로 둔다(거부는 가능).
+        String relTypeName = p.path("relType").asString("");
+        if (p.hasNonNull("relationId")) {
+          long relationId = p.path("relationId").asLong(0L);
+          var ontologyId = datasetOntologyRepository.findOntologyIdByDataset(row.datasetId());
+          if (ontologyId.isPresent()) {
+            String current = elementRepository.findRelationName(ontologyId.get(), relationId);
+            if (current == null) {
+              throw new IllegalStateException("관계가 삭제되어 적재할 수 없습니다. 거부해 주세요.");
+            }
+            relTypeName = current;
+          }
+        }
         mutationClient.addRelation(
             p.path("subjectKey").asString(""),
-            p.path("relType").asString(""),
+            relTypeName,
             p.path("objectKey").asString(""),
             chunkIds,
             row.datasetId());

@@ -12,4 +12,6 @@ public record PendingRelationRequest(
     String objectName,
     List<Long> sourceChunkIds,
     Double confidence,
-    String reason) {}
+    String reason,
+    // 관계 타입 id — 승인 때 지금 이름을 찾는 열쇠(없으면 등록 때 이름 그대로).
+    Long relationId) {}

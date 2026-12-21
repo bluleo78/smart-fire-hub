@@ -580,7 +580,7 @@ class ReviewItemServiceTest {
   void recordPendingRelation_persistsEvidence() {
     long datasetId = 99L, chunkId = 7L;
     service.recordPendingRelation(
-        datasetId, "12:누전", "CAUSED_BY", "34:과부하", "누전", "과부하", List.of(chunkId), 0.3, "추론");
+        datasetId, "12:누전", "CAUSED_BY", "34:과부하", "누전", "과부하", List.of(chunkId), 0.3, "추론", null);
 
     ArgumentCaptor<String> payloadCaptor = ArgumentCaptor.forClass(String.class);
     verify(repo)
@@ -614,6 +614,101 @@ class ReviewItemServiceTest {
     var evidence = service.evidence(1L);
     assertThat(evidence).isNotEmpty();
     assertThat(evidence.get(0).chunkId()).isEqualTo(chunkId);
+  }
+
+  /** 관계 id 가 든 보류 관계 항목 — 등록 때 이름은 "옛관계" 였다. */
+  private ReviewItemRecord pendingRelationWithId(String idJson) {
+    return new ReviewItemRecord(
+        4L,
+        "relation_extraction",
+        "pending",
+        99L,
+        "low_confidence",
+        0.3,
+        "추론",
+        "{\"subjectKey\":\"12:누전\",\"relType\":\"옛관계\",\"objectKey\":\"34:과부하\","
+            + idJson
+            + "\"sourceChunkIds\":[7]}",
+        null,
+        null,
+        LocalDateTime.now(),
+        null);
+  }
+
+  @Test
+  void recordPendingRelation_relationId를주면_payload에저장() {
+    service.recordPendingRelation(
+        99L, "12:누전", "CAUSED_BY", "34:과부하", "누전", "과부하", List.of(7L), 0.3, "추론", 8L);
+    ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
+    verify(repo).upsertPending(any(), any(), eq(99L), any(), any(), any(), payload.capture());
+    assertThat(payload.getValue()).contains("\"relationId\":8");
+  }
+
+  @Test
+  void recordPendingRelation_relationId없으면_payload에키없음() {
+    service.recordPendingRelation(
+        99L, "12:누전", "CAUSED_BY", "34:과부하", "누전", "과부하", List.of(7L), 0.3, "추론", null);
+    ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
+    verify(repo).upsertPending(any(), any(), eq(99L), any(), any(), any(), payload.capture());
+    assertThat(payload.getValue()).doesNotContain("relationId");
+  }
+
+  @Test
+  void 승인_관계이름이바뀌면_새이름으로적재한다() {
+    when(repo.findById(4L)).thenReturn(Optional.of(pendingRelationWithId("\"relationId\":8,")));
+    when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.of(5L));
+    when(elementRepository.findRelationName(5L, 8L)).thenReturn("새관계");
+
+    service.approve(4L, null, 1L);
+
+    verify(mutationClient).addRelation("12:누전", "새관계", "34:과부하", List.of(7L), 99L);
+    verify(repo).updateStatus(4L, "approved", 1L);
+  }
+
+  @Test
+  void 승인_관계가삭제되면_409_pending유지_addRelation미호출() {
+    when(repo.findById(4L)).thenReturn(Optional.of(pendingRelationWithId("\"relationId\":8,")));
+    when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.of(5L));
+    when(elementRepository.findRelationName(5L, 8L)).thenReturn(null);
+
+    assertThatThrownBy(() -> service.approve(4L, null, 1L))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage("관계가 삭제되어 적재할 수 없습니다. 거부해 주세요.");
+    verify(mutationClient, never()).addRelation(any(), any(), any(), any(), any());
+    verify(repo, never()).updateStatus(anyLong(), eq("approved"), anyLong());
+  }
+
+  @Test
+  void 삭제된관계항목도_거부할수있다() {
+    when(repo.findById(4L))
+        .thenReturn(
+            Optional.of(pendingRelationWithId("\"relationId\":8,")),
+            Optional.of(withStatus(pendingRelationWithId("\"relationId\":8,"), "rejected")));
+
+    service.reject(4L, 1L);
+
+    verify(repo).updateStatus(4L, "rejected", 1L);
+    verify(elementRepository, never()).findRelationName(anyLong(), anyLong());
+  }
+
+  @Test
+  void 승인_relationId없는옛항목은_이름그대로() {
+    when(repo.findById(4L)).thenReturn(Optional.of(pendingRelationWithId("")));
+
+    service.approve(4L, null, 1L);
+
+    verify(mutationClient).addRelation("12:누전", "옛관계", "34:과부하", List.of(7L), 99L);
+    verify(elementRepository, never()).findRelationName(anyLong(), anyLong());
+  }
+
+  @Test
+  void 승인_관계_온톨로지연결없으면_이름그대로() {
+    when(repo.findById(4L)).thenReturn(Optional.of(pendingRelationWithId("\"relationId\":8,")));
+    when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.empty());
+
+    service.approve(4L, null, 1L);
+
+    verify(mutationClient).addRelation("12:누전", "옛관계", "34:과부하", List.of(7L), 99L);
   }
 
   @Test

@@ -98,7 +98,8 @@ public class ReviewItemController {
         req.objectName(),
         req.sourceChunkIds(),
         req.confidence(),
-        req.reason());
+        req.reason(),
+        req.relationId());
   }
 
   // 저신뢰 관계 기존 결정 조회 — ingest 중 ai-agent가 보류 판정 시 확인.

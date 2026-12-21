@@ -70,6 +70,12 @@ public class MyBatisOntologyElementRepository implements OntologyElementReposito
     return mapper.selectTypeName(ontologyId, entityTypeId);
   }
 
+  /** 이 온톨로지에 속한 관계면 지금 이름, 아니면 null — 검수 승인이 id 로 이름 변경을 따라가게 한다. */
+  @Override
+  public String findRelationName(long ontologyId, long relationId) {
+    return mapper.selectRelationName(ontologyId, relationId);
+  }
+
   @Override
   public long insertEntityType(long ontologyId, CreateEntityTypeRequest req) {
     EntityTypeInsert row =
