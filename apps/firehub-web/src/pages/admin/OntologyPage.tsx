@@ -674,6 +674,7 @@ export default function OntologyPage() {
   const { saveState, retry, canRetry } = elementMutations;
   // WD-1671: 충돌 창의 대상 이름. 창이 닫히는 애니메이션 동안 editConflict 가 이미 null 이라 라벨이 비면 문구가 깜빡이므로
   // 마지막으로 열린 충돌의 라벨을 렌더 중 파생 state 로 들고 있는다(React 공식 「이전 렌더 정보」 패턴).
+  // 초기값은 창이 한 번도 열리지 않았을 때 쓰이지 않는 자리값이다 — open=false 라 보이지 않고, 열릴 때는 같은 렌더에서 실제 라벨로 바뀐다.
   const [conflictLabel, setConflictLabel] = useState('엔티티 타입');
   if (elementMutations.editConflict && elementMutations.editConflict.label !== conflictLabel) {
     setConflictLabel(elementMutations.editConflict.label);

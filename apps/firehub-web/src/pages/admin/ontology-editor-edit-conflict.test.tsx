@@ -124,14 +124,58 @@ describe('온톨로지 편집기 — 편집 충돌 창(WD-1671)', () => {
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 
-  it('창이 열린 동안 다른 칸 409 가 오면 창은 하나이고 덮어쓰기가 두 칸 모두 재전송한다', async () => {
-    const { requests, handlers } = setup();
-    const { user } = await openEntity(2, handlers);
-    await saveName(user, '복제타입-A2');
-    await screen.findByRole('alertdialog');
-    // 창이 열린 채로 다른 칸을 저장 요청 — 같은 훅 상태로 합쳐진다(창 바깥 입력은 모달이 막으므로 훅 합침은 useOntologyElement 시험이 맡는다)
+  it('두 칸 저장이 모두 409 로 돌아오면 창은 하나이고 덮어쓰기가 두 칸을 모두 기준값 없이 재전송한다', async () => {
+    // 이름·설명 PATCH 응답을 보류해 두 요청을 동시에 띄운 뒤 둘 다 409 로 풀면, 창이 열리기 전에 두 충돌이 한 훅 상태로 도착한다.
+    const bodies: Array<{ type?: string; description?: string; expected?: object }> = [];
+    const gates: Array<() => void> = [];
+    const patch = http.patch(ET, async ({ request }) => {
+      const body = (await request.json()) as (typeof bodies)[number];
+      bodies.push(body);
+      if (body.expected) {
+        await new Promise<void>((resolve) => gates.push(resolve));
+        return HttpResponse.json({ code: 'EDIT_CONFLICT', message: '충돌' }, { status: 409 });
+      }
+      return HttpResponse.json(building(body.type ?? 'Building'));
+    });
+    const { user } = await openEntity(2, [patch]);
+    await fill(user, field('타입 이름'), '이름A');
+    await user.tab();
+    await fill(user, field('설명'), '설명A');
+    await user.tab();
+    await waitFor(() => expect(gates).toHaveLength(2));
+    gates.forEach((release) => release());
+    const dialog = await screen.findByRole('alertdialog');
     expect(screen.getAllByRole('alertdialog')).toHaveLength(1);
-    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
-    await waitFor(() => expect(requests.at(-1)).toEqual({ type: '복제타입-A2' }));
+    const before = bodies.length;
+    await user.click(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+    await waitFor(() => expect(bodies).toHaveLength(before + 2));
+    const resent = bodies.slice(before);
+    expect(resent).toContainEqual({ type: '이름A' });
+    expect(resent).toContainEqual({ description: '설명A' });
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+  });
+
+  it('명명 규칙·속성 설명 저장도 칸마다 화면이 본 서버 값을 기준값으로 싣는다', async () => {
+    const reqs: Array<Record<string, unknown>> = [];
+    const patch = http.patch('/api/v1/ontology/1/entity-types/:id', async ({ request }) => {
+      reqs.push((await request.json()) as Record<string, unknown>);
+      return HttpResponse.json({ message: '무시' }, { status: 500 }); // 본문만 보면 되므로 응답은 실패로 둔다
+    });
+    const propPatch = http.patch('/api/v1/ontology/1/entity-types/:id/properties/:pid', async ({ request }) => {
+      reqs.push((await request.json()) as Record<string, unknown>);
+      return HttpResponse.json({ message: '무시' }, { status: 500 });
+    });
+    const { user } = await openEntity(4, [patch, propPatch]);
+    const naming = (field('명명 규칙') as HTMLTextAreaElement).value;
+    await fill(user, field('명명 규칙'), '새 규칙');
+    await user.tab();
+    await waitFor(() => expect(reqs).toHaveLength(1));
+    expect(reqs[0]).toEqual({ naming: '새 규칙', expected: { naming } });
+    const desc = within(screen.getByTestId('property-row-1')).getByLabelText('Damage 속성 설명') as HTMLInputElement;
+    const before = desc.value;
+    await fill(user, desc, '새 속성 설명');
+    await user.tab();
+    await waitFor(() => expect(reqs).toHaveLength(2));
+    expect(reqs[1]).toEqual({ description: '새 속성 설명', expected: { description: before } });
   });
 });

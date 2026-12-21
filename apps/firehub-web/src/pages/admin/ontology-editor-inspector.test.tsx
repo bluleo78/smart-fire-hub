@@ -463,7 +463,7 @@ describe('온톨로지 편집기 — 관계 편집·삭제', () => {
     await fill(user, desc(), '바뀐 설명');
     await user.tab();
     await waitFor(() => expect(patch.requests).toHaveLength(2));
-    expect(patch.requests[1]).toEqual({ description: '바뀐 설명', expected: { description: expect.any(String) } });
+    expect(patch.requests[1]).toEqual({ description: '바뀐 설명', expected: { description: '사건이 발생한 장소' } });
   });
 
   it('관계명을 비우면 PATCH 없이 로컬에서 막히고 aria-invalid 가 오류 문구에 이어진다', async () => {
