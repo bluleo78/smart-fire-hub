@@ -57,7 +57,8 @@ test.describe('데이터셋 매핑 탭', () => {
     await mockApi(page, 'GET', `/api/v1/datasets/${MAPPING_DATASET_ID}/mapping`, createMappingResponse({ status: 'active' }));
     await page.goto(MAPPING_URL);
 
-    const description = page.getByText('온톨로지: 화재조사 보고서 · 테이블:', { exact: false });
+    // WD-1694 로 이름 뒤에 「변경」 링크 버튼이 끼어 문구가 「온톨로지: … 변경 · 테이블:」 로 이어지므로 정규식으로 찾는다.
+    const description = page.getByText(/온톨로지: 화재조사 보고서.*테이블:/);
     await expect(description).toBeVisible();
 
     const box = await description.boundingBox();
