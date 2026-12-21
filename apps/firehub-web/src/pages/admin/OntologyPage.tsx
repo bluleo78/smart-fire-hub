@@ -58,6 +58,7 @@ import ModelOutline, { ModelOutlineRail } from './components/model-editor/ModelO
 import RelationEdgeImpact from './components/model-editor/RelationEdgeImpact';
 import RelationInspector from './components/model-editor/RelationInspector';
 import SaveStatusChip from './components/model-editor/SaveStatusChip';
+import TypeDetailPanel from './components/model-editor/TypeDetailPanel';
 import NodeDetailDrawer from './components/NodeDetailDrawer';
 import OntologyCreateDialog from './components/OntologyCreateDialog';
 import OntologyEmptyState from './components/OntologyEmptyState';
@@ -481,6 +482,9 @@ export default function OntologyPage() {
   const [grouped, setGrouped] = useState(false); // 타입 묶기(compound 번들)
   // 편집기에서 선택된 요소(타입/관계) — 아웃라인 클릭과 캔버스 클릭이 이 하나의 state를 공유해 동기화된다.
   const [modelSelected, setModelSelected] = useState<SchemaGraphSelection | null>(null);
+  // WD-1680: 읽기 모드에서 상세 패널로 보고 있는 타입 id. 편집 선택(modelSelected)과 섞지 않는다.
+  // 이름이 아니라 id 로 들어 타입 이름이 바뀌어도 따라가고, 스키마에서 사라지면 아래 readEntity 가 null 이 돼 저절로 닫힌다.
+  const [readSelectedTypeId, setReadSelectedTypeId] = useState<number | null>(null);
   // WD-1376: 삭제 응답은 비동기라 그 시점의 "현재 선택"을 알아야 한다 — 확인 누른 렌더에 잡아 둔
   // modelSelected 클로저와 비교하면 그 사이에 고른 다른 요소의 선택까지 지운다(WD-1355 와 같은 기준을
   // 캔버스 경로에도 적용).
@@ -761,6 +765,8 @@ export default function OntologyPage() {
     prevOntologyIdRef.current = effectiveOntologyId;
     if (modelEditMode) setModelEditMode(false);
     if (modelSelected) applyModelSelection(null);
+    // 다른 온톨로지의 타입 id 를 가리키지 않도록 읽기 상세 패널도 닫는다(WD-1680)
+    if (readSelectedTypeId != null) setReadSelectedTypeId(null);
     // 스키마 탭과 대칭으로 인스턴스 탭 노드 선택도 전환 때 정리 — 이전 온톨로지의 인스펙터가 남지 않는다(WD-1678)
     if (selected) setSelected(null);
     if (creatingRelation) setCreatingRelation(false);
@@ -1142,10 +1148,35 @@ export default function OntologyPage() {
 
   // 스키마 탭에서 타입 클릭 → 인스턴스 탭으로 이동하며 해당 타입만 필터(드릴다운 브리지).
   const drillDown = (type: string) => {
+    // 패널에서 넘어온 경우 돌아왔을 때 옛 패널이 남지 않게 읽기 선택을 비운다(WD-1680)
+    setReadSelectedTypeId(null);
     // WD-1654: 타입이 하나뿐이면 그 타입만 고르는 것이 곧 「전부 켬」이다. 정규화하지 않으면
     // 필터가 걸린 것으로 보여 「전체」 버튼·필터 배너가 불필요하게 뜨므로 null(전체)로 되돌린다.
     setActiveTypes(normalizeActiveTypes(new Set([type]), currentTypeNames));
     setTab('instance');
+  };
+
+  // 읽기 상세 패널 대상 — 매 렌더 현재 스키마에서 id 로 파생한다(다른 세션이 삭제하면 null 이 돼 오류 없이 닫힘).
+  // 수정 모드(showEditor)에서는 편집 인스펙터가 그 자리를 쓰므로 패널을 만들지 않는다.
+  const readEntity =
+    tab === 'schema' && !showEditor && readSelectedTypeId != null
+      ? (selectedSchema?.entities.find((e): e is typeof e & { id: number } => e.id === readSelectedTypeId) ?? null)
+      : null;
+  // 그 타입이 주어이거나 목적어인 관계만 — 타입 id 가 있으면 id 로, 없으면 이름으로 맞춘다.
+  const readRelations = readEntity
+    ? (selectedSchema?.relations.filter(
+        (r) =>
+          r.subjectTypeId === readEntity.id ||
+          r.objectTypeId === readEntity.id ||
+          (r.subjectTypeId == null && r.subject === readEntity.type) ||
+          (r.objectTypeId == null && r.object === readEntity.type),
+      ) ?? [])
+    : [];
+
+  // 읽기 모드 타입 클릭 — 이름으로 id 를 찾아 읽기 선택에 올린다. 스키마에 없으면 무시한다.
+  const openTypeDetail = (typeName: string) => {
+    const id = selectedSchema?.entities.find((e) => e.type === typeName)?.id;
+    if (id != null) setReadSelectedTypeId(id);
   };
 
   // 캔버스 Delete 키가 요청한 엔티티 타입 삭제 확인 대상(S3 Task 4) — id만 상태로 들고 있고 실제
@@ -1352,6 +1383,8 @@ export default function OntologyPage() {
                 // 껐다 다시 켰을 때 이전 세션의 선택이 새어 나오지 않도록 토글 자체에서 초기화한다
                 // (온톨로지 전환 리셋과 별개 경로 — 저건 effectiveOntologyId가 바뀔 때만 돈다).
                 setModelEditMode((v) => !v);
+                // 읽기 상세 패널은 수정 모드 진입 때 닫고, 끌 때도 선택 없음으로 돌아온다(WD-1680)
+                setReadSelectedTypeId(null);
                 applyModelSelection(null);
                 setCreatingRelation(false);
                 setCreatingEntity(false);
@@ -1501,7 +1534,7 @@ export default function OntologyPage() {
             들어갈 수 없어, 목록이 이 영역 자리를 대신 차지한다(WD-130 — 겹치는 서랍 대신 같은 줄의 패널). */}
         <div
           className={cn(
-            'flex min-w-0 flex-1 overflow-hidden',
+            'relative flex min-w-0 flex-1 overflow-hidden',
             showEditor && outlineExpanded && '@max-[536px]/kg-body:hidden',
           )}
           data-testid="instance-graph-panel"
@@ -1601,7 +1634,9 @@ export default function OntologyPage() {
                     ) : (
                       <SchemaGraph
                         schema={selectedSchema}
-                        onTypeClick={drillDown}
+                        // 읽기 모드: 타입을 누르면 상세 패널을 연다(그래프 탐색은 패널 버튼으로, WD-1680).
+                        // 편집 모드의 SchemaGraph 는 onTypeClick 을 쓰지 않아 동작 변화가 없다.
+                        onTypeClick={showEditor ? drillDown : openTypeDetail}
                         // 타입 필터 패널(#411) — 인스턴스 탭(InstanceGraph)에만 전달되던 activeTypes를
                         // 스키마 탭에도 흘려보낸다. 칩을 꺼서 필터를 걸면 스키마 캔버스에서도 해당
                         // 타입 노드/트리플이 실제로 숨어야 한다(그전엔 칩 상태만 바뀌고 캔버스는 무반응).
@@ -1722,6 +1757,19 @@ export default function OntologyPage() {
                 동안에는 숨는다(둘 다 붙이면 캔버스 280px이 안 남는다 — 선택하면 목록이 접히며 다시 붙는다).
               - 본문 < 640px(접기 막대 40 + 캔버스 280 + 편집 320): 캔버스 옆에 붙일 폭이 없어 캔버스 자리를
                 대신 차지한다(겹치는 서랍이 아니라 같은 줄의 패널 — AI 챗과 나란히 보는 배치를 유지한다). */}
+          {/* 읽기 전용 타입 상세 패널(WD-1680). 데스크톱은 캔버스 옆 w-80 칸, 본문 640px 미만은 캔버스 위에 겹치는
+              아래 시트(65%)다 — 시트 높이·테두리는 패널이 갖고, 여기서는 부모(relative) 기준 자리만 잡는다.
+              빈 곳 클릭이 캔버스로 통하도록 래퍼는 pointer-events-none, 패널만 받는다. */}
+          {readEntity && (
+            <div className="flex shrink-0 @max-[640px]/kg-body:pointer-events-none @max-[640px]/kg-body:absolute @max-[640px]/kg-body:inset-0 @max-[640px]/kg-body:z-10 @max-[640px]/kg-body:flex-col @max-[640px]/kg-body:justify-end @max-[640px]/kg-body:[&>aside]:pointer-events-auto">
+              <TypeDetailPanel
+                entity={readEntity}
+                relations={readRelations}
+                onClose={() => setReadSelectedTypeId(null)}
+                onDrillDown={drillDown}
+              />
+            </div>
+          )}
           {showEditor && (
             <div
               className={cn(

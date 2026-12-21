@@ -1,0 +1,116 @@
+import { screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('cytoscape', async () => (await import('@/test/cytoscapeFake')).cytoscapeFakeModule);
+vi.mock('cytoscape-euler', async () => (await import('@/test/cytoscapeFake')).pluginFakeModule);
+vi.mock('cytoscape-expand-collapse', async () => (await import('@/test/cytoscapeFake')).pluginFakeModule);
+vi.mock('cytoscape-fcose', async () => (await import('@/test/cytoscapeFake')).pluginFakeModule);
+vi.mock('next-themes', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }));
+vi.mock('@/hooks/useCanvasBackground', () => ({ useCanvasBackground: () => '#ffffff' }));
+
+import { ontologyHandlers } from '@/test/msw/ontologyHandlers';
+
+import { createArchivedOntologySummary } from '../../../e2e/factories/mapping.factory';
+import { createOntologySchema } from '../../../e2e/factories/ontology.factory';
+import { advance, fakeIntervals } from '../pipeline/pipelineTest.test-helpers';
+import { chooseOption } from './adminShared.test-helpers';
+import { expectNodeCount, renderOntology } from './ontologyTest.test-helpers';
+
+type User = ReturnType<typeof renderOntology>['user'];
+
+/** 읽기 모드 대체 타입 목록(키보드 접근 경로)에서 이름이 맞는 항목을 Enter 로 연다 */
+async function openType(user: User, name: string) {
+  await expectNodeCount('schema-graph', 6);
+  const list = screen.getByTestId('schema-graph-type-list');
+  const item = [...list.querySelectorAll<HTMLElement>('[data-graph-item]')].find((el) => el.textContent?.startsWith(name));
+  expect(item).toBeDefined();
+  item!.focus();
+  await user.keyboard('{Enter}');
+}
+
+const panel = () => screen.getByTestId('type-detail-panel');
+
+describe('온톨로지 — 읽기 모드 타입 상세 패널(WD-1680)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('타입을 누르면 읽기 전용 패널이 뜨고 탭은 지식 모델에 그대로 있다', async () => {
+    const { user, location } = renderOntology('model', { handlers: ontologyHandlers() });
+    await openType(user, 'Incident');
+    expect(within(panel()).getByRole('heading', { name: 'Incident' })).toBeInTheDocument();
+    expect(location()).toBe('/knowledge-graph/model');
+  });
+
+  it('「그래프 탐색에서 보기」는 그래프 탐색으로 가 그 타입만 걸러 보이고 패널은 닫힌다', async () => {
+    const { user, location } = renderOntology('model', { handlers: ontologyHandlers() });
+    await openType(user, 'Incident');
+    await user.click(within(panel()).getByRole('button', { name: '그래프 탐색에서 보기' }));
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/explore'));
+    await expectNodeCount('instance-graph', 2);
+    expect(screen.queryByTestId('type-detail-panel')).not.toBeInTheDocument();
+  });
+
+  it('X 버튼과 Esc 로 닫힌다', async () => {
+    const { user } = renderOntology('model', { handlers: ontologyHandlers() });
+    await openType(user, 'Incident');
+    await user.click(within(panel()).getByRole('button', { name: '상세 패널 닫기' }));
+    expect(screen.queryByTestId('type-detail-panel')).not.toBeInTheDocument();
+    await openType(user, 'Incident');
+    await user.keyboard('{Escape}');
+    expect(screen.queryByTestId('type-detail-panel')).not.toBeInTheDocument();
+  });
+
+  it('열린 채 다른 타입을 누르면 내용이 교체된다', async () => {
+    const { user } = renderOntology('model', { handlers: ontologyHandlers() });
+    await openType(user, 'Incident');
+    await openType(user, 'Building');
+    expect(within(panel()).getByRole('heading', { name: 'Building' })).toBeInTheDocument();
+    expect(screen.getAllByTestId('type-detail-panel')).toHaveLength(1);
+  });
+
+  it('수정 모드를 켜면 패널이 사라지고 인스펙터가 뜨며, 끄면 패널 없이 돌아온다', async () => {
+    const { user } = renderOntology('model', { handlers: ontologyHandlers() });
+    await openType(user, 'Incident');
+    const toggle = await screen.findByRole('button', { name: '수정 모드' });
+    await user.click(toggle);
+    expect(screen.queryByTestId('type-detail-panel')).not.toBeInTheDocument();
+    expect(await screen.findByTestId('model-inspector')).toBeInTheDocument();
+    await user.click(toggle);
+    expect(screen.queryByTestId('type-detail-panel')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('model-inspector')).not.toBeInTheDocument();
+  });
+
+  it('온톨로지를 바꾸면 패널이 닫힌다', async () => {
+    const { user } = renderOntology('model', { handlers: ontologyHandlers() });
+    await openType(user, 'Incident');
+    await chooseOption(user, screen.getByRole('combobox', { name: '온톨로지 선택' }), '건축물 대장');
+    await waitFor(() => expect(screen.queryByTestId('type-detail-panel')).not.toBeInTheDocument());
+  });
+
+  it('스키마를 다시 받았을 때 열린 타입이 빠져 있으면 오류 없이 패널이 닫힌다', async () => {
+    // 60초 폴링을 가짜 시계로 앞당겨 재조회를 만든다(화면을 올리기 전에 켠다)
+    fakeIntervals();
+    const base = createOntologySchema();
+    const schemas = { 1: base };
+    const { user } = renderOntology('model', { handlers: ontologyHandlers({ schemas }) });
+    await openType(user, 'Incident');
+    // 다른 세션이 Incident 를 삭제한 스키마로 서버 쪽을 바꾼다
+    schemas[1] = createOntologySchema({
+      schemaVersion: 2,
+      entities: base.entities.filter((e) => e.type !== 'Incident'),
+      relations: base.relations.filter((r) => r.subject !== 'Incident' && r.object !== 'Incident'),
+    });
+    await advance(60_000);
+    await vi.waitFor(() => expect(screen.getByTestId('schema-graph')).toHaveAttribute('data-node-count', '5'));
+    expect(screen.queryByTestId('type-detail-panel')).not.toBeInTheDocument();
+  });
+
+  it('보관(archived) 온톨로지에서는 관리자도 패널을 본다', async () => {
+    const archived = createArchivedOntologySummary({ id: 1 });
+    const { user } = renderOntology('model', { handlers: ontologyHandlers({ summaries: [archived] }) });
+    await openType(user, 'Incident');
+    expect(panel()).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '수정 모드' })).not.toBeInTheDocument();
+  });
+});

@@ -464,6 +464,8 @@ describe('온톨로지 — 지식 모델 → 그래프 탐색 드릴다운', () 
     await user.keyboard('{ArrowDown}');
     expect(list.querySelectorAll('[data-graph-item]')[1]).toHaveFocus();
     await user.keyboard('{Enter}');
+    // WD-1680: 읽기 모드에서 타입을 열면 상세 패널이 뜨고, 그래프 탐색은 패널 버튼으로 간다
+    await user.click(within(await screen.findByTestId('type-detail-panel')).getByRole('button', { name: '그래프 탐색에서 보기' }));
   }
 
   it('키보드로 타입을 드릴다운하면 그래프 탐색 탭으로 가 그 타입만 걸러 보인다', async () => {
@@ -506,6 +508,7 @@ describe('온톨로지 — 지식 모델 → 그래프 탐색 드릴다운', () 
     expect(item).not.toBeNull();
     item!.focus();
     await user.keyboard('{Enter}');
+    await user.click(within(await screen.findByTestId('type-detail-panel')).getByRole('button', { name: '그래프 탐색에서 보기' }));
     await waitFor(() => expect(location()).toBe('/knowledge-graph/explore'));
     // 필터가 걸리지 않았으니 그래프는 걸러지지 않은 전체 노드를 보여준다(모의 그래프 전체)
     await expectNodeCount('instance-graph', GRAPH.nodes.length);
