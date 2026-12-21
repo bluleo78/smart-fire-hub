@@ -19,7 +19,7 @@ import { createBinding, createOntologySummaries } from '../../../../e2e/factorie
 import { createOntologySchema } from '../../../../e2e/factories/ontology.factory';
 import { DATASET_WRITE_PERMISSIONS } from '../../../../e2e/fixtures/dataset.fixture';
 import { chooseOption, createGate } from '../../admin/adminShared.test-helpers';
-import { API,captureRequests, dataBaseHandlers, datasetDetailHandlers, expectNoRequest, renderDatasetDetail } from '../dataTest.test-helpers';
+import { API,captureRequests, dataBaseHandlers, datasetDetailHandlers, expectNoRequest, findToast, renderDatasetDetail } from '../dataTest.test-helpers';
 import { DatasetDocumentsTab } from './DatasetDocumentsTab';
 
 const DATASET_ID = 1;
@@ -44,6 +44,8 @@ function tabHandlers(opts: { documents?: DocumentFileResponse[]; bound?: boolean
     http.get(API + '/datasets/' + DATASET_ID + '/ontology', () => HttpResponse.json(createBinding(bound ? 1 : null))),
     http.get(API + '/ontologies', () => HttpResponse.json(createOntologySummaries())),
     http.get(API + '/ontology/1', () => HttpResponse.json(createOntologySchema())),
+    // 온톨로지 변경 컨트롤이 지워질 매핑 수를 읽는다 — 저장 매핑 없음(404)이 기본
+    http.get(API + '/datasets/' + DATASET_ID + '/mapping', () => HttpResponse.json({ message: '매핑이 없습니다' }, { status: 404 })),
     caps ?? http.get(API + CAPS_PATH, () => HttpResponse.json(UP)),
   ];
 }
@@ -234,6 +236,48 @@ describe('문서 탭 — 온톨로지 연결 (#678)', () => {
     // 이름은 모델 조회가 끝난 뒤에 채워진다(그 전에는 #id)
     await waitFor(() => expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 온톨로지: 화재조사 보고서'));
     expect(screen.queryByTestId('ontology-binding-card')).not.toBeInTheDocument();
+  });
+});
+
+describe('문서 탭 — 온톨로지 변경 (WD-1694)', () => {
+  it('쓰기 권한이 있으면 「연결된 온톨로지: ○○」 뒤에 「변경」이 보이고 누르면 대화상자가 열린다', async () => {
+    const { user } = renderTab([], { permissions: ['dataset:read', 'dataset:write'] });
+    const button = await screen.findByRole('button', { name: '변경' });
+    expect(screen.getByTestId('ontology-bound-status')).toContainElement(button);
+    await waitFor(() => expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 온톨로지: 화재조사 보고서변경'));
+    await user.click(button);
+    const dialog = await screen.findByRole('dialog', { name: '온톨로지 변경' });
+    expect(dialog).toHaveTextContent('현재: 화재조사 보고서');
+  });
+
+  it('조회 전용이면 「변경」이 보이지 않는다', async () => {
+    renderTab([], { permissions: ['dataset:read'] });
+    await waitFor(() => expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 온톨로지: 화재조사 보고서'));
+    expect(screen.queryByRole('button', { name: '변경' })).not.toBeInTheDocument();
+  });
+
+  it('새 온톨로지를 고르고 실행하면 PUT 이 한 번 가고 줄이 새 온톨로지 이름으로 바뀐다', async () => {
+    // 바인딩 조회는 서버처럼 상태를 따라간다 — PUT 뒤에는 2번 온톨로지를 돌려준다
+    let changed = false;
+    const put = captureRequests('put', '/datasets/1/ontology', () => {
+      changed = true;
+      return new HttpResponse(null, { status: 204 });
+    });
+    const binding = http.get(API + '/datasets/' + DATASET_ID + '/ontology', () => HttpResponse.json(createBinding(changed ? 2 : 1)));
+    const schema = http.get(API + '/ontology/2', () => HttpResponse.json(createOntologySchema({ domain: '건축물 대장', schemaVersion: 3 })));
+    const { user } = renderTab([put.handler, binding, schema], { permissions: ['dataset:read', 'dataset:write'] });
+    await user.click(await screen.findByRole('button', { name: '변경' }));
+    const dialog = await screen.findByRole('dialog', { name: '온톨로지 변경' });
+    const submit = within(dialog).getByRole('button', { name: '변경' });
+    expect(submit).toBeDisabled();
+    await chooseOption(user, within(dialog).getByRole('combobox', { name: /새 온톨로지/ }), '건축물 대장 (v3)');
+    await user.click(submit);
+
+    await waitFor(() => expect(put.calls).toHaveLength(1));
+    expect(put.calls[0].body).toEqual({ ontologyId: 2 });
+    await findToast('온톨로지를 연결했습니다.');
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '온톨로지 변경' })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 온톨로지: 건축물 대장'));
   });
 });
 

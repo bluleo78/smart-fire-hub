@@ -9,6 +9,23 @@ import { useDatasetPermissions } from '../../../hooks/queries/useDatasets';
 import { useBindOntology, useOntologyList } from '../../../hooks/queries/useMapping';
 import { handleApiError } from '../../../lib/api-error';
 
+/**
+ * 온톨로지 연결(PUT) 성공 토스트 문구(WD-184).
+ * 이전 모델 기준 매핑이 지워졌으면 그 사실과 이전 모델 이름을 함께 알린다.
+ * 연결 카드와 「온톨로지 변경」 대화상자(WD-1694)가 같은 문구를 쓰도록 한 곳에 둔다.
+ * @param result 연결 응답 — 테스트 목처럼 본문이 없으면 null
+ */
+// eslint-disable-next-line react-refresh/only-export-components -- 문구 함수는 이 카드와 변경 대화상자가 함께 쓰는 공유 규칙이다
+export function bindSuccessMessage(
+  result: { mappingRemoved?: boolean; previousOntologyName?: string | null } | null | undefined,
+): string {
+  if (result?.mappingRemoved) {
+    const previous = result.previousOntologyName ?? '이전 모델';
+    return `온톨로지를 연결했습니다. 이전 모델(${previous}) 기준 매핑을 삭제했습니다.`;
+  }
+  return '온톨로지를 연결했습니다.';
+}
+
 interface OntologyBindingCardProps {
   datasetId: number;
 }
@@ -32,12 +49,7 @@ export function OntologyBindingCard({ datasetId }: OntologyBindingCardProps) {
     try {
       const result = await bindOntology.mutateAsync(Number(selected));
       // WD-184: 다른 모델로 다시 연결해 이전 모델 기준 매핑이 지워졌으면 그 사실을 함께 알린다(이 카드는 보통 첫 연결이라 드물다).
-      if (result?.mappingRemoved) {
-        const previous = result.previousOntologyName ?? '이전 모델';
-        toast.success(`온톨로지를 연결했습니다. 이전 모델(${previous}) 기준 매핑을 삭제했습니다.`);
-      } else {
-        toast.success('온톨로지를 연결했습니다.');
-      }
+      toast.success(bindSuccessMessage(result));
     } catch (error) {
       handleApiError(error, '온톨로지 연결에 실패했습니다.');
     }

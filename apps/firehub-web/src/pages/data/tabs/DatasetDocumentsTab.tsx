@@ -12,6 +12,7 @@ import { DocumentList } from '../components/DocumentList';
 import { DocumentSearchPanel } from '../components/DocumentSearchPanel';
 import { FileUploadZone } from '../components/FileUploadZone';
 import { OntologyBindingCard } from '../components/OntologyBindingCard';
+import { OntologyChangeControl } from '../components/OntologyChangeControl';
 
 interface DatasetDocumentsTabProps {
   dataset: DatasetDetailResponse;
@@ -75,8 +76,11 @@ export function DatasetDocumentsTab({ dataset: _dataset, datasetId }: DatasetDoc
       {bindingLoading ? null : ontologyId == null ? (
         <OntologyBindingCard datasetId={datasetId} />
       ) : (
-        <div className="text-sm text-muted-foreground" data-testid="ontology-bound-status">
+        // 이미 연결된 데이터셋은 이 줄 뒤의 「변경」으로 다른 활성 온톨로지로 다시 연결할 수 있다(WD-1694).
+        // 문서 탭에는 저장하지 않은 편집이 없어 dirty 를 넘기지 않는다. 권한 판정은 컨트롤 안에서 한다.
+        <div className="flex items-center text-sm text-muted-foreground" data-testid="ontology-bound-status">
           연결된 온톨로지: {ontology?.domain ?? `#${ontologyId}`}
+          <OntologyChangeControl datasetId={datasetId} ontologyId={ontologyId} ontologyDomain={ontology?.domain ?? `#${ontologyId}`} />
         </div>
       )}
 
