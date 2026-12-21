@@ -7,6 +7,7 @@
  * 하지 않아야 한다.
  */
 import { fireEvent, render, screen } from '@testing-library/react';
+import type { ComponentProps } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createTypePalette } from '@/lib/ontology-colors';
@@ -111,6 +112,181 @@ describe('NodeDetailDrawer', () => {
     );
 
     expect(screen.getByTestId('node-schema-version')).not.toHaveTextContent('(구버전)');
+  });
+
+  // (WD-1681) 넓은 화면(docked) 인스펙터를 「닫기」로 닫을 때 초점이 body 로 떨어지지 않고,
+  // 인스펙터를 열기 직전에 포커스했던 요소(트리거)로 돌아간다. 좁은 화면 모달은 Radix Dialog가
+  // 자체 포커스 복원을 하므로 이 시험의 대상이 아니다.
+  describe('닫기 초점 복원 (WD-1681)', () => {
+    afterEach(() => {
+      media.wide = true;
+      // 트리거 버튼은 RTL cleanup 대상 밖(document.body 직접 부착)이라 여기서 직접 치운다.
+      document.getElementById('trigger')?.remove();
+    });
+
+    // 이 시험군의 공통 props — node 만 다르고 나머지(간선·맵·팔레트)는 같다.
+    const drawerProps = (
+      node: ComponentProps<typeof NodeDetailDrawer>['node'],
+      onClose: () => void,
+    ): ComponentProps<typeof NodeDetailDrawer> => ({
+      node,
+      edges: [],
+      nodesByKey: new Map(),
+      onClose,
+      schemaVersionByOntologyId: new Map(),
+      palette,
+    });
+
+    // 열 때 쓰는 노드 — 온톨로지 버전 배지 등 부가 속성은 이 시험과 무관해 단순하다.
+    const inspectorNode = { ...baseNode, schemaVersion: 1, ontologyId: 5 };
+
+    // 인스펙터가 닫힌 상태(node=null) 렌더 — focusin 기록 리스너가 걸려 있는 상태에서 시작한다.
+    // wide 로 폭 분기를 함께 정한다(닫힌 채 시작해도 docked 여부는 렌더 즉시 정해진다).
+    const renderClosed = (onClose: () => void, wide = true) => {
+      media.wide = wide;
+      return render(<NodeDetailDrawer {...drawerProps(null, onClose)} />);
+    };
+
+    // 닫힌 상태에서 인스펙터를 연다 — 열려 있는 동안의 초점은 기록되지 않아야 한다.
+    const openInspector = (rerender: (ui: Parameters<typeof render>[0]) => void, onClose: () => void) =>
+      rerender(<NodeDetailDrawer {...drawerProps(inspectorNode, onClose)} />);
+
+    // 문서에 트리거 버튼을 만들어 포커스 — 닫혀 있는 동안 focusin 으로 기억돼야 할 대상.
+    const focusTrigger = () => {
+      const trigger = document.createElement('button');
+      trigger.id = 'trigger';
+      document.body.appendChild(trigger);
+      trigger.focus();
+      return trigger;
+    };
+
+    it('닫기 버튼으로 닫으면 열기 전에 포커스했던 트리거로 초점이 돌아간다', () => {
+      const onClose = vi.fn();
+      const { rerender } = renderClosed(onClose);
+
+      const trigger = focusTrigger();
+      expect(document.activeElement).toBe(trigger);
+
+      openInspector(rerender, onClose);
+
+      // 실제 키보드 흐름: 사용자는 「닫기」 버튼에 초점을 둔 채 닫는다. 초점이 그 버튼에 남으면
+      // 복원이 없는 것이므로, 이 시점에서 초점을 명시적으로 옮겨 둔다.
+      const closeButton = screen.getByRole('button', { name: '닫기' });
+      closeButton.focus();
+      fireEvent.click(closeButton);
+
+      expect(onClose).toHaveBeenCalled();
+      expect(document.activeElement).toBe(trigger);
+    });
+
+    it('focusin 이 한 번도 없었으면(첫 열기 직전) 복원을 시도하지 않는다', () => {
+      const onClose = vi.fn();
+      const { rerender } = renderClosed(onClose);
+
+      // 아무것도 포커스하지 않았다 — 기록된 트리거가 없어야 한다.
+      openInspector(rerender, onClose);
+      fireEvent.click(screen.getByRole('button', { name: '닫기' }));
+
+      expect(onClose).toHaveBeenCalled();
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    // (리뷰 지적 반영) 탭 전환 등으로 열린 채 다시 마운트되면 ref(기록)가 사라지고 focusin 리스너도
+    // 붙지 않아 복원 대상이 없다 — 원래 결함이 그대로 남는다. 마운트 시 이미 포커스돼 있던 요소
+    // (방금 누른 탭 트리거)를 시드로 남겨 remount 후에도 초점이 body 로 떨어지지 않게 한다.
+    it('열린 채로 처음 마운트돼도 마운트 시의 포커스 요소로 초점이 돌아간다(탭 전환 remount)', () => {
+      const onClose = vi.fn();
+
+      // remount 직후 상태: 인스펙터가 열린 채 컴포넌트가 새로 마운트되고 방금 누른 탭 트리거가
+      // activeElement 로 남아 있다(그 전에 인스펙터를 연 상태라 리스너는 붙지 않는다).
+      const tabTrigger = document.createElement('button');
+      // afterEach 의 정리 대상(#trigger)과 같은 id 를 써서 문서에 남기지 않는다.
+      tabTrigger.id = 'trigger';
+      document.body.appendChild(tabTrigger);
+      tabTrigger.focus();
+
+      render(<NodeDetailDrawer {...drawerProps(inspectorNode, onClose)} />);
+
+      const closeButton = screen.getByRole('button', { name: '닫기' });
+      closeButton.focus();
+      fireEvent.click(closeButton);
+
+      expect(onClose).toHaveBeenCalled();
+      expect(document.activeElement).toBe(tabTrigger);
+    });
+
+    it('기억한 트리거가 이미 DOM 에서 사라졌으면 조용히 건너뛴다', () => {
+      const onClose = vi.fn();
+      const { rerender } = renderClosed(onClose);
+
+      const trigger = focusTrigger();
+      // 탭 전환·목록 재렌더로 트리거가 사라진 뒤에 인스펙터를 열고 닫는다.
+      trigger.remove();
+
+      openInspector(rerender, onClose);
+      // happy-dom 은 연결 끊긴 요소의 focus() 를 조용히 무시하므로, 최종 초점만으로는
+      // document.contains 가드를 제거해도 이 시험이 통과한다 — 시도 자체가 없음을 스파이로 함께 고정한다.
+      const focusSpy = vi.spyOn(trigger, 'focus');
+      fireEvent.click(screen.getByRole('button', { name: '닫기' }));
+
+      expect(onClose).toHaveBeenCalled();
+      expect(focusSpy).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    // (리뷰 포커스 ⑤) 「닫기」 클릭 경로(handleClose) 말고, 부모가 선택을 비워 닫는 경로
+    // (캔버스 클릭 해제·온톨로지 전환 시 selected=null — 부모가 그냥 node={null} 로 재렌더하고 클릭이 없다)가
+    // 복원 대상이 아니어야 한다. 이 경로에서 초점을 트리거로 끌어당기는 effect 를 node → null 에 붙이면
+    // 캔버스 클릭으로 닫을 때마다(클릭 위치가 트리거였다면) 예기치 않은 초점 이동이 생긴다.
+    // 그래서 「초점이 트리거로 옮겨지지 않는다」를 고정한다 — effect 를 추가하는 순간 실패해야 한다.
+    it('부모가 node 를 비워 닫으면(클릭 없음) 초점은 트리거로 옮겨지지 않는다', () => {
+      const onClose = vi.fn();
+      const { rerender } = renderClosed(onClose);
+
+      const trigger = focusTrigger();
+
+      openInspector(rerender, onClose);
+
+      // 사용자는 닫기 버튼에 초점을 둔 채 있다가(클릭 전), 부모가 선택을 비운 상황을 재현한다.
+      screen.getByRole('button', { name: '닫기' }).focus();
+
+      // 클릭 없이 부모가 node=null 로 재렌더 — handleClose 도 focusin 기록 리스너도 관여하지 않는 경로.
+      rerender(<NodeDetailDrawer {...drawerProps(null, onClose)} />);
+
+      // 오늘의 실제 값: 초점이 놓였던 닫기 버튼이 DOM 에서 사라져 body 로 내려간다(복원 없음).
+      // 트리거로 옮겨졌다면(= effect 복원이 추가됐다면) 이 단언이 깨진다.
+      expect(document.activeElement).toBe(document.body);
+      expect(document.activeElement).not.toBe(trigger);
+    });
+
+    // (리뷰 포커스 ③) 좁은 화면 모달(!docked) 분기는 Radix Dialog 가 포커스 가두기/복원을 담당하므로
+    // handleClose 는 docked 일 때만 초점을 옮긴다(docked 게이트). 이 게이트를 빼면 모달에서 닫을 때
+    // 컴포넌트 복원 + Radix 복원이 겹쳐 초점이 두 번 움직인다 — 모달에서 닫아도 트리거로 옮겨지지 않음을 고정한다.
+    it('좁은 화면 모달에서 닫아도 초점은 트리거로 이동하지 않는다(docked 게이트)', () => {
+      const onClose = vi.fn();
+
+      // 닫힌 상태(좁은 화면)로 시작해 초점을 트리거에 둔다 — focusin 기록 리스너는 닫혀 있는 동안에만 걸려 있다.
+      const { rerender } = renderClosed(onClose, false);
+      const trigger = focusTrigger();
+
+      // 모달 분기로 인스펙터를 연다(열려 있는 동안의 focusin 은 기록되지 않는다).
+      openInspector(rerender, onClose);
+
+      const closeButton = screen.getByRole('button', { name: '닫기' });
+      closeButton.focus();
+      // 실측(게이트 제거 모의): handleClose 의 trigger.focus() 호출은 실제로 일어나지만 Radix FocusScope 가
+      // 트리거로 간 초점을 곧바로 대화상자 안으로 되돌려(닫기 버튼) 최종 activeElement 는 오늘과 같게 남는다.
+      // 그래서 최종 초점(닫기 버튼) 고정에 더해, 트리거로의 초점 이동 시도 자체가 없음도 focus 스파이로 고정한다.
+      const focusSpy = vi.spyOn(trigger, 'focus');
+      fireEvent.click(closeButton);
+
+      expect(onClose).toHaveBeenCalled();
+      // 오늘의 실제 값: onClose 가 아무 상태도 바꾸지 않아 모달이 그대로 남고 초점은 닫기 버튼에 머문다.
+      // docked 게이트가 사라지면 handleClose 가 trigger.focus() 를 불러 focusSpy 가 채워진다.
+      expect(document.activeElement).toBe(closeButton);
+      expect(focusSpy).not.toHaveBeenCalled();
+      expect(document.activeElement).not.toBe(trigger);
+    });
   });
 
   describe('좁은 화면(WD-372)', () => {
