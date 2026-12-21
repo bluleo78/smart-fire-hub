@@ -15,7 +15,7 @@ import type { DocumentFileResponse } from '@/types/document';
 
 import { createDatasetDetail } from '../../../../e2e/factories/dataset.factory';
 import { createDocument, createDocuments } from '../../../../e2e/factories/document.factory';
-import { createBinding, createOntologySummaries } from '../../../../e2e/factories/mapping.factory';
+import { createBinding, createMappingResponse, createOntologySummaries } from '../../../../e2e/factories/mapping.factory';
 import { createOntologySchema } from '../../../../e2e/factories/ontology.factory';
 import { DATASET_WRITE_PERMISSIONS } from '../../../../e2e/fixtures/dataset.fixture';
 import { chooseOption, createGate } from '../../admin/adminShared.test-helpers';
@@ -254,6 +254,35 @@ describe('문서 탭 — 온톨로지 변경 (WD-1694)', () => {
     renderTab([], { permissions: ['dataset:read'] });
     await waitFor(() => expect(screen.getByTestId('ontology-bound-status')).toHaveTextContent('연결된 온톨로지: 화재조사 보고서'));
     expect(screen.queryByRole('button', { name: '변경' })).not.toBeInTheDocument();
+  });
+
+  it('저장 매핑을 아직 읽는 중이면 새 온톨로지를 골라도 실행 버튼이 비활성이고, 읽은 뒤에야 경고와 함께 활성이 된다 (리뷰 후속)', async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const mapping = http.get(API + '/datasets/' + DATASET_ID + '/mapping', async () => {
+      await gate;
+      return HttpResponse.json(createMappingResponse());
+    });
+    const { user } = renderTab([mapping], { permissions: ['dataset:read', 'dataset:write'] });
+    await user.click(await screen.findByRole('button', { name: '변경' }));
+    const dialog = await screen.findByRole('dialog', { name: '온톨로지 변경' });
+    await chooseOption(user, within(dialog).getByRole('combobox', { name: /새 온톨로지/ }), '건축물 대장 (v3)');
+    expect(within(dialog).getByRole('button', { name: '변경' })).toBeDisabled();
+    release();
+    const submit = await within(dialog).findByRole('button', { name: '매핑 삭제 후 변경' });
+    expect(submit).toBeEnabled();
+  });
+
+  it('저장 매핑 조회가 500 이면 「기존 매핑이 삭제될 수 있습니다.」 일반 경고와 「매핑 삭제 후 변경」 버튼이다 (리뷰 후속)', async () => {
+    const mapping = http.get(API + '/datasets/' + DATASET_ID + '/mapping', () => HttpResponse.json({ message: '서버 오류' }, { status: 500 }));
+    const { user } = renderTab([mapping], { permissions: ['dataset:read', 'dataset:write'] });
+    await user.click(await screen.findByRole('button', { name: '변경' }));
+    const dialog = await screen.findByRole('dialog', { name: '온톨로지 변경' });
+    await within(dialog).findByText('기존 매핑이 삭제될 수 있습니다.');
+    expect(within(dialog).getByText('기존 매핑 삭제')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: '매핑 삭제 후 변경' })).toBeInTheDocument();
   });
 
   it('새 온톨로지를 고르고 실행하면 PUT 이 한 번 가고 줄이 새 온톨로지 이름으로 바뀐다', async () => {
