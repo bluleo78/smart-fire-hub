@@ -530,15 +530,26 @@ function EditEntityForm({
     setNewPropError(null);
     setAddingProperty(true);
     try {
-      const result = await mutations.addProperty(entity.id, {
-        name,
-        description: newProp.description,
-        dataType: newProp.dataType,
-        unit: newProp.unit.trim() || null,
-      });
-      if (result) {
-        setNewProp({ name: '', dataType: 'text', unit: '', description: '' });
-      }
+      // WD-1693: 서버가 거절하면(400 중복 등) 사유를 지역 검증 오류 자리에 인라인으로 남긴다 —
+      // 토스트만으로는 왜 실패했는지 입력칸 옆에서 확인할 수 없었다. 입력값은 실패해도 지우지 않고,
+      // 성공에서만 인라인 오류와 입력값을 한 번에 비운다 — 칩 「재시도」로 성공하는 경로도 같은
+      // onSucceeded 를 타므로, 오류가 남은 채 「저장됨」 칩이 함께 보이는 모순이 생기지 않는다.
+      await mutations.addProperty(
+        entity.id,
+        {
+          name,
+          description: newProp.description,
+          dataType: newProp.dataType,
+          unit: newProp.unit.trim() || null,
+        },
+        {
+          onFailed: (message) => setNewPropError(message),
+          onSucceeded: () => {
+            setNewPropError(null);
+            setNewProp({ name: '', dataType: 'text', unit: '', description: '' });
+          },
+        },
+      );
     } finally {
       setAddingProperty(false);
     }

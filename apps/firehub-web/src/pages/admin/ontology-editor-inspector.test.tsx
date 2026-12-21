@@ -235,6 +235,12 @@ describe('온톨로지 편집기 — 속성 CRUD', () => {
     await user.click(screen.getByRole('button', { name: 'Damage 속성 추가' }));
     await waitFor(() => expect(add.requests).toHaveLength(1));
     expect(add.requests[0]).toEqual({ name: '진화시간', description: '', dataType: 'text', unit: '분' });
+    // WD-1693: 성공 경로에서는 인라인 오류가 남지 않고 입력칸이 비워진다(실패 사유 노출 회귀 가드).
+    // 요청 기록은 핸들러 진입 시점이라 응답 처리보다 먼저 성립할 수 있다 — 단언을 waitFor 로 감싼다.
+    await waitFor(() => {
+      expect(document.getElementById('new-property-error')).not.toBeInTheDocument();
+      expect(screen.getByLabelText('새 속성 이름')).toHaveValue('');
+    });
 
     await fill(user, within(row()).getByLabelText('Damage 속성 이름'), '피해액수정');
     await user.tab();
@@ -303,6 +309,83 @@ describe('온톨로지 편집기 — 속성 CRUD', () => {
     expect(errorId).toBeTruthy();
     expect(document.getElementById(errorId!)).toHaveTextContent('속성명을 입력하세요');
     await expectNoRequest(add.requests);
+  });
+
+  it('속성 추가가 서버 400 으로 거절되면 서버 사유가 입력칸 아래 role="alert" 로 남는다(WD-1693)', async () => {
+    const handler = http.post(PROP, () =>
+      HttpResponse.json({ status: 400, error: 'Bad Request', message: '중복된 속성명(Incident): B전용속성2' }, { status: 400 }),
+    );
+    const { user } = await openEntity(4, [handler]);
+    await fill(user, screen.getByLabelText('새 속성 이름'), 'B전용속성2');
+    await user.click(screen.getByRole('button', { name: 'Damage 속성 추가' }));
+    await waitFor(() =>
+      expect(document.getElementById('new-property-error')).toHaveTextContent('중복된 속성명(Incident): B전용속성2'),
+    );
+    expect(screen.getByLabelText('새 속성 이름')).toHaveValue('B전용속성2'); // 입력값은 지우지 않는다
+    expect(screen.getByTestId('save-status-chip')).toHaveAttribute('data-state', 'error');
+  });
+
+  it('속성 추가가 서버 500 으로 실패해도 서버 사유가 role="alert" 로 남는다(WD-1693)', async () => {
+    const handler = http.post(PROP, () =>
+      HttpResponse.json({ status: 500, error: 'Internal Server Error', message: '속성 저장 중 오류가 발생했습니다' }, { status: 500 }),
+    );
+    const { user } = await openEntity(4, [handler]);
+    await fill(user, screen.getByLabelText('새 속성 이름'), '서버오류속성');
+    await user.click(screen.getByRole('button', { name: 'Damage 속성 추가' }));
+    await waitFor(() =>
+      expect(document.getElementById('new-property-error')).toHaveTextContent('속성 저장 중 오류가 발생했습니다'),
+    );
+    expect(screen.getByLabelText('새 속성 이름')).toHaveValue('서버오류속성');
+    expect(screen.getByTestId('save-status-chip')).toHaveAttribute('data-state', 'error');
+  });
+
+  it('속성 추가가 네트워크 오류로 끊겨도 인라인에 실패 안내가 남는다(WD-1693)', async () => {
+    const handler = http.post(PROP, () => HttpResponse.error());
+    const { user } = await openEntity(4, [handler]);
+    await fill(user, screen.getByLabelText('새 속성 이름'), '끊긴요청속성');
+    await user.click(screen.getByRole('button', { name: 'Damage 속성 추가' }));
+    // 응답 본문이 없으니 호출부 폴백 문구가 그대로 인라인으로 노출된다
+    await waitFor(() => expect(document.getElementById('new-property-error')).toHaveTextContent('저장에 실패했습니다.'));
+    expect(screen.getByLabelText('새 속성 이름')).toHaveValue('끊긴요청속성');
+  });
+
+  it('칩 「재시도」로 성공하면 인라인 오류와 입력값이 함께 정리된다(WD-1693)', async () => {
+    // 실패는 시도 횟수가 아니라 스위치로 정한다 — 재시도가 실제로 성공하는 경로를 한 번에 잡는다
+    let fail = true;
+    const handler = http.post(PROP, () => {
+      if (fail) {
+        return HttpResponse.json({ status: 400, error: 'Bad Request', message: '중복된 속성명(Incident): 재시도속성' }, { status: 400 });
+      }
+      return HttpResponse.json(createPropertyMutation({ id: 2, name: '재시도속성', description: '', dataType: 'text', unit: null }));
+    });
+    const { user } = await openEntity(4, [handler]);
+    await fill(user, screen.getByLabelText('새 속성 이름'), '재시도속성');
+    await user.click(screen.getByRole('button', { name: 'Damage 속성 추가' }));
+    await waitFor(() =>
+      expect(document.getElementById('new-property-error')).toHaveTextContent('중복된 속성명(Incident): 재시도속성'),
+    );
+    expect(screen.getByLabelText('새 속성 이름')).toHaveValue('재시도속성');
+    expect(screen.getByTestId('save-status-chip')).toHaveAttribute('data-state', 'error');
+
+    fail = false;
+    await user.click(screen.getByTestId('save-status-retry'));
+    // 성공하면 「저장됨」 칩과 함께 인라인 오류·남아 있던 입력값도 없어진다 —
+    // 칩만 성공으로 바뀌고 사유가 그대로 남는 자기모순 상태를 막는 회귀 가드
+    await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'saved'));
+    await waitFor(() => {
+      expect(document.getElementById('new-property-error')).not.toBeInTheDocument();
+      expect(screen.getByLabelText('새 속성 이름')).toHaveValue('');
+    });
+  });
+
+  it('다른 폼의 저장 실패(타입 설명 500)에는 속성 인라인 오류가 생기지 않는다(WD-1693)', async () => {
+    const handler = http.patch(`${ET}/2`, () => HttpResponse.json({ message: '저장 실패' }, { status: 500 }));
+    const { user } = await openEntity(2, [handler]);
+    await fill(user, desc(), '실패하는 설명');
+    await user.tab();
+    await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'error'));
+    // 인라인 오류는 속성 추가 폼이 넘긴 feedback 에만 붙는다 — 다른 뮤테이션의 실패가 새치기하지 않는다
+    expect(document.getElementById('new-property-error')).not.toBeInTheDocument();
   });
 });
 
