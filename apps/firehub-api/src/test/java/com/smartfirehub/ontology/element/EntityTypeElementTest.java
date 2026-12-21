@@ -145,6 +145,70 @@ class EntityTypeElementTest extends OntologyElementTestSupport {
         .containsExactly("Sensor", "Building", "Gateway"); // sort_order = max+1로 뒤에 붙는다
   }
 
+  // WD-1679: API 직접 호출은 화면 폼과 달리 trim 되지 않아 공백만 다른 동일 타입이 생겼다.
+  @Test
+  void 타입생성_앞뒤공백은_trim돼_저장된다() {
+    var result =
+        elementService.addEntityType(
+            ontologyId, new CreateEntityTypeRequest("  SpacedType \t", "설명", "x", "exact"));
+
+    assertThat(result.entityType().type()).isEqualTo("SpacedType");
+    assertThat(ontologyRepository.findById(ontologyId).entities())
+        .extracting(OntologyResponse.EntityType::type)
+        .contains("SpacedType");
+  }
+
+  @Test
+  void 공백만다른_같은이름_두번째생성은_중복으로_거절된다() {
+    assertThatThrownBy(
+            () ->
+                elementService.addEntityType(
+                    ontologyId, new CreateEntityTypeRequest(" Sensor ", "중복", "x", "exact")))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("중복된 엔티티 타입명: Sensor");
+  }
+
+  @Test
+  void 공백만인_타입명은_비어있을수없다_400() {
+    assertThatThrownBy(
+            () ->
+                elementService.addEntityType(
+                    ontologyId, new CreateEntityTypeRequest("   ", "설명", "x", "exact")))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("엔티티 타입명은 비어 있을 수 없습니다.");
+  }
+
+  @Test
+  void 타입이름바꾸기_앞뒤공백은_trim된다() {
+    long sensorId = typeId("Sensor");
+
+    var result =
+        elementService.updateEntityType(
+            ontologyId, sensorId, new UpdateEntityTypeRequest("  Detector  ", null, null, null));
+
+    assertThat(result.entityType().type()).isEqualTo("Detector");
+  }
+
+  @Test
+  void 공백포함_옛타입을_공백없는이름으로_바꿀수있다() {
+    long sensorId = typeId("Sensor");
+    // 옛 데이터(trim 도입 전)를 흉내 내려 DB 를 직접 고친다.
+    TenantRlsTestSupport.runInTenantTransaction(
+        tx,
+        DEFAULT_TEST_TENANT_ID,
+        () ->
+            dsl.update(table(name("ontology_entity_type")))
+                .set(field(name("type"), String.class), "  A  ")
+                .where(field(name("id"), Long.class).eq(sensorId))
+                .execute());
+
+    var result =
+        elementService.updateEntityType(
+            ontologyId, sensorId, new UpdateEntityTypeRequest("A", null, null, null));
+
+    assertThat(result.entityType().type()).isEqualTo("A");
+  }
+
   @Test
   void 중복된_타입명_추가는_기존_문구와_동일한_400으로_거부된다() {
     assertThatThrownBy(
