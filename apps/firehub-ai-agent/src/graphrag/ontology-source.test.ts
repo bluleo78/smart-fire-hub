@@ -50,6 +50,37 @@ describe('resolveDatasetOntology', () => {
     expect((err as Error).message).not.toContain('graphrag_');
   });
 
+  // WD-1677: 미연결 안내가 대상 데이터셋을 이름(과 번호)으로 가리켜, 검수 UI 토스트만 봐도 어느 데이터셋인지 안다.
+  it('미바인딩 안내에 데이터셋 이름과 번호를 넣는다', async () => {
+    const apiClient = {
+      getDatasetOntology: vi.fn().mockResolvedValue({ datasetId: 7, ontologyId: null }),
+      getDataset: vi.fn().mockResolvedValue({ name: '미연결409 확인용' }),
+      getOntologyById: vi.fn(),
+    };
+
+    const err = await resolveDatasetOntology(apiClient as never, 7).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(OntologyNotBoundError);
+    expect((err as Error).message).toContain('「미연결409 확인용」 데이터셋(번호 7)');
+    expect((err as Error).message).toContain('먼저 온톨로지를 연결하세요');
+    expect(apiClient.getDataset).toHaveBeenCalledWith(7);
+  });
+
+  // 이름 조회는 부가 정보 — 실패하거나 이름이 비어도 미연결 안내(409)는 그대로 나가야 한다.
+  it.each([
+    ['이름 조회 reject', () => vi.fn().mockRejectedValue(new Error('boom'))],
+    ['이름이 공백', () => vi.fn().mockResolvedValue({ name: '  ' })],
+  ])('미바인딩 안내는 %s 면 번호만으로 폴백한다', async (_label, makeGetDataset) => {
+    const apiClient = {
+      getDatasetOntology: vi.fn().mockResolvedValue({ datasetId: 7, ontologyId: null }),
+      getDataset: makeGetDataset(),
+      getOntologyById: vi.fn(),
+    };
+
+    const err = await resolveDatasetOntology(apiClient as never, 7).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(OntologyNotBoundError);
+    expect((err as Error).message).toContain('데이터셋 7은(는) 온톨로지에 연결되어 있지 않습니다');
+  });
+
   it('바인딩 조회 자체가 실패하면 폴백하지 않고 그대로 전파한다', async () => {
     const apiClient = {
       getDatasetOntology: vi.fn().mockRejectedValue(new Error('boom')),

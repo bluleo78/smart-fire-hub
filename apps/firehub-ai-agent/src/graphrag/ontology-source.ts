@@ -97,6 +97,26 @@ async function judgeGraphReadable(
 }
 
 /**
+ * 미연결 안내에 쓸 데이터셋 지칭 문구를 만든다(WD-1677) — 번호만으로는 검수 UI 토스트에서 어느 데이터셋인지 알기 어려워
+ * 이름을 부가 조회해 「이름」 데이터셋(번호 N) 으로 가리킨다. 이름은 부가 정보라 조회 실패·빈 이름이면
+ * 「데이터셋 N」으로 폴백한다 — 이름 조회 때문에 409 안내(OntologyNotBoundError)가 깨지면 안 된다.
+ */
+async function describeDataset(
+  apiClient: Partial<Pick<FireHubApiClient, 'getDataset'>>,
+  datasetId: number,
+): Promise<string> {
+  try {
+    // getDataset 응답은 타입이 느슨하므로 필요한 name 만 좁혀 읽는다.
+    const dataset = (await apiClient.getDataset?.(datasetId)) as { name?: unknown } | undefined;
+    const name = typeof dataset?.name === 'string' ? dataset.name.trim() : '';
+    if (name) return `「${name}」 데이터셋(번호 ${datasetId})`;
+  } catch (e) {
+    console.warn(`[graphrag] 미연결 안내용 데이터셋 이름 조회 실패(datasetId=${datasetId}) — 번호로 폴백한다:`, e);
+  }
+  return `데이터셋 ${datasetId}`;
+}
+
+/**
  * 데이터셋에 바인딩된 온톨로지를 해소한다.
  *
  * 바인딩 조회 자체가 실패하면(네트워크 오류 등) 그대로 전파한다 — 조용히 진행하면 어떤 온톨로지로
@@ -107,7 +127,7 @@ async function judgeGraphReadable(
  * 쓰기·스키마 경로용이라 그래프 읽기 판정(WD-28)은 하지 않는다 — 읽기 지점은 resolveReadableOntologyById 를 쓴다.
  */
 export async function resolveDatasetOntology(
-  apiClient: ResolverClient & Pick<FireHubApiClient, 'getDatasetOntology'>,
+  apiClient: ResolverClient & Pick<FireHubApiClient, 'getDatasetOntology'> & Partial<Pick<FireHubApiClient, 'getDataset'>>,
   datasetId: number,
 ): Promise<ResolvedOntology> {
   const { ontologyId } = await apiClient.getDatasetOntology(datasetId);
@@ -115,7 +135,7 @@ export async function resolveDatasetOntology(
     // 문구는 검수 UI 토스트(사람)에도 그대로 보이므로 내부 도구 이름을 넣지 않는다 — 채팅 에이전트는 dataset-manager
     // 프롬프트의 연결 절차(graphrag_bind_ontology)를 따로 안다.
     throw new OntologyNotBoundError(
-      `데이터셋 ${datasetId}은(는) 온톨로지에 연결되어 있지 않습니다. `
+      `${await describeDataset(apiClient, datasetId)}은(는) 온톨로지에 연결되어 있지 않습니다. `
         + '데이터셋 상세 화면의 「온톨로지 연결」에서 먼저 온톨로지를 연결하세요.',
     );
   }
