@@ -12,6 +12,8 @@ import com.smartfirehub.ontology.element.dto.ElementDtos.UpdateRelationRequest;
 import com.smartfirehub.support.ConcurrentCalls;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import org.junit.jupiter.api.Test;
 
 // WD-1671 — 타입·속성·관계 수정에 칸 단위 기준값(expected)을 실어 같은 칸 동시 편집을 409 EDIT_CONFLICT 로 막는다.
@@ -166,7 +168,7 @@ class ElementEditConflictTest extends OntologyElementTestSupport {
   void 같은_칸_동시_저장은_하나만_성공한다() throws Exception {
     long id = typeId("Sensor");
 
-    java.util.Set<String> sent = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    Set<String> sent = ConcurrentHashMap.newKeySet();
     List<Throwable> results =
         ConcurrentCalls.run(
             2,

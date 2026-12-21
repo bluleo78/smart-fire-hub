@@ -204,15 +204,10 @@ public class OntologyElementService {
     assertEditable(ontologyId);
     String currentName = requireType(ontologyId, entityTypeId);
     // WD-1671: 행 잠금 뒤 현재 값과 칸 단위로 비교한다(잠금 전에 읽으면 동시 저장과 어긋난다).
-    if (req.expected() != null) {
-      var ex = req.expected();
-      var cur = findEntityType(ontologyId, entityTypeId);
-      if (conflicts(req.type(), ex.type(), cur.type())
-          || conflicts(req.description(), ex.description(), cur.description())
-          || conflicts(req.naming(), ex.naming(), cur.naming())
-          || conflicts(req.resolution(), ex.resolution(), cur.resolution())) {
-        throw new EditConflictException(editConflictMessage("엔티티 타입"));
-      }
+    if (req.expected() != null
+        && req.expected().hasComparable(req)
+        && req.expected().conflictsWith(req, findEntityType(ontologyId, entityTypeId))) {
+      throw new EditConflictException(editConflictMessage("엔티티 타입"));
     }
 
     // null = 변경 없음. 값이 온 필드만 검증한다.
@@ -282,15 +277,6 @@ public class OntologyElementService {
     return new EntityTypeDeletion(version, deletedRelationIds, null);
   }
 
-  // 칸 하나의 충돌 판정(WD-1671). 이번 요청이 그 칸을 바꾸고(requested != null) 기준값이 있을 때(expected != null)만 비교한다.
-  // null 과 ""는 같은 「없음」으로 본다 — 단위처럼 비우면 null 로 저장되는 칸이 기준값 "" 와 어긋나 헛충돌하지 않게.
-  private static boolean conflicts(String requested, String expected, String current) {
-    if (requested == null || expected == null) {
-      return false;
-    }
-    return !expected.equals(current == null ? "" : current);
-  }
-
   // 충돌 안내 문구 — 대상(엔티티 타입·속성·관계)만 바뀐다.
   private static String editConflictMessage(String label) {
     return "다른 사용자가 이 " + label + "을(를) 먼저 수정했습니다. 다시 불러온 뒤 저장하세요.";
@@ -337,15 +323,10 @@ public class OntologyElementService {
     String typeName = requireType(ontologyId, entityTypeId);
     String currentName = requireProperty(entityTypeId, propertyId);
     // WD-1671: 행 잠금 뒤 요청한 칸의 기준값을 지금 값과 비교한다.
-    if (req.expected() != null) {
-      var ex = req.expected();
-      var cur = findProperty(ontologyId, entityTypeId, propertyId);
-      if (conflicts(req.name(), ex.name(), cur.name())
-          || conflicts(req.description(), ex.description(), cur.description())
-          || conflicts(req.dataType(), ex.dataType(), cur.dataType())
-          || conflicts(req.unit(), ex.unit(), cur.unit())) {
-        throw new EditConflictException(editConflictMessage("속성"));
-      }
+    if (req.expected() != null
+        && req.expected().hasComparable(req)
+        && req.expected().conflictsWith(req, findProperty(ontologyId, entityTypeId, propertyId))) {
+      throw new EditConflictException(editConflictMessage("속성"));
     }
 
     if (req.name() != null) {
@@ -454,12 +435,8 @@ public class OntologyElementService {
     assertEditable(ontologyId);
     OntologyResponse.Triple current = requireRelation(ontologyId, relationId);
     // WD-1671: 행 잠금 뒤 요청한 칸의 기준값을 지금 값과 비교한다.
-    if (req.expected() != null) {
-      var ex = req.expected();
-      if (conflicts(req.relation(), ex.relation(), current.relation())
-          || conflicts(req.description(), ex.description(), current.description())) {
-        throw new EditConflictException(editConflictMessage("관계"));
-      }
+    if (req.expected() != null && req.expected().conflictsWith(req, current)) {
+      throw new EditConflictException(editConflictMessage("관계"));
     }
 
     if (req.relation() != null) {

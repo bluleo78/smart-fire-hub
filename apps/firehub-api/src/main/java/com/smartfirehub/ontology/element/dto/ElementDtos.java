@@ -9,6 +9,21 @@ public final class ElementDtos {
 
   private ElementDtos() {}
 
+  // 칸 하나의 충돌 판정(WD-1671) — 세 Expected 가 공유하는 단일 규칙. 이번 요청이 그 칸을 바꾸고(requested != null) 기준값이
+  // 있을 때(expected != null)만 비교한다. null 과 ""는 같은 「없음」으로 본다 — 단위처럼 비우면 null 로 저장되는 칸이
+  // 기준값 "" 와 어긋나 헛충돌하지 않게.
+  static boolean conflicts(String requested, String expected, String current) {
+    if (requested == null || expected == null) {
+      return false;
+    }
+    return !expected.equals(current == null ? "" : current);
+  }
+
+  // 비교할 칸(요청도 있고 기준값도 있는 칸)이 있는지 — 없으면 서비스가 현재 값을 읽을 필요가 없다.
+  static boolean comparable(String requested, String expected) {
+    return requested != null && expected != null;
+  }
+
   // 모든 뮤테이션 응답은 새 schemaVersion을 싣는다 — 클라이언트가 "내가 유발한 증가분"과 비교해
   // 남의 변경을 감지하는 근거다(409 낙관적 잠금을 대신하는 장치).
 
@@ -34,7 +49,24 @@ public final class ElementDtos {
     }
 
     // 칸별 기준값. null 칸은 그 칸을 비교하지 않는다.
-    public record Expected(String type, String description, String naming, String resolution) {}
+    public record Expected(String type, String description, String naming, String resolution) {
+
+      // 이번 요청이 바꾸는 칸 중 기준값이 있는 칸이 하나라도 있는가(없으면 DB 조회 불필요).
+      public boolean hasComparable(UpdateEntityTypeRequest r) {
+        return comparable(r.type(), type)
+            || comparable(r.description(), description)
+            || comparable(r.naming(), naming)
+            || comparable(r.resolution(), resolution);
+      }
+
+      // 요청한 칸의 기준값이 현재 값과 하나라도 다르면 true.
+      public boolean conflictsWith(UpdateEntityTypeRequest r, OntologyResponse.EntityType cur) {
+        return conflicts(r.type(), type, cur.type())
+            || conflicts(r.description(), description, cur.description())
+            || conflicts(r.naming(), naming, cur.naming())
+            || conflicts(r.resolution(), resolution, cur.resolution());
+      }
+    }
   }
 
   // 생성·수정 결과. properties는 항상 현재 상태 전체를 담는다.
@@ -61,7 +93,23 @@ public final class ElementDtos {
       this(name, description, dataType, unit, null);
     }
 
-    public record Expected(String name, String description, String dataType, String unit) {}
+    public record Expected(String name, String description, String dataType, String unit) {
+
+      // 비교할 칸이 하나라도 있는가(없으면 DB 조회 불필요).
+      public boolean hasComparable(UpdatePropertyRequest r) {
+        return comparable(r.name(), name)
+            || comparable(r.description(), description)
+            || comparable(r.dataType(), dataType)
+            || comparable(r.unit(), unit);
+      }
+
+      public boolean conflictsWith(UpdatePropertyRequest r, OntologyResponse.Property cur) {
+        return conflicts(r.name(), name, cur.name())
+            || conflicts(r.description(), description, cur.description())
+            || conflicts(r.dataType(), dataType, cur.dataType())
+            || conflicts(r.unit(), unit, cur.unit());
+      }
+    }
   }
 
   public record PropertyMutation(int schemaVersion, OntologyResponse.Property property) {}
@@ -80,7 +128,13 @@ public final class ElementDtos {
       this(relation, description, null);
     }
 
-    public record Expected(String relation, String description) {}
+    public record Expected(String relation, String description) {
+
+      public boolean conflictsWith(UpdateRelationRequest r, OntologyResponse.Triple cur) {
+        return conflicts(r.relation(), relation, cur.relation())
+            || conflicts(r.description(), description, cur.description());
+      }
+    }
   }
 
   public record RelationMutation(int schemaVersion, OntologyResponse.Triple relation) {}
