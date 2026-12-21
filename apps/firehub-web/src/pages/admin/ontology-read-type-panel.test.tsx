@@ -39,14 +39,14 @@ describe('온톨로지 — 읽기 모드 타입 상세 패널(WD-1680)', () => {
     const { user, location } = renderOntology('model', { handlers: ontologyHandlers() });
     await openType(user, 'Incident');
     expect(within(panel()).getByRole('heading', { name: 'Incident' })).toBeInTheDocument();
-    expect(location()).toBe('/knowledge-graph/model');
+    expect(location()).toBe('/knowledge-graph/model?ontology=1');
   });
 
   it('「그래프 탐색에서 보기」는 그래프 탐색으로 가 그 타입만 걸러 보이고 패널은 닫힌다', async () => {
     const { user, location } = renderOntology('model', { handlers: ontologyHandlers() });
     await openType(user, 'Incident');
     await user.click(within(panel()).getByRole('button', { name: '그래프 탐색에서 보기' }));
-    await waitFor(() => expect(location()).toBe('/knowledge-graph/explore'));
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/explore?ontology=1'));
     await expectNodeCount('instance-graph', 2);
     expect(screen.queryByTestId('type-detail-panel')).not.toBeInTheDocument();
   });
@@ -110,9 +110,9 @@ describe('온톨로지 — 읽기 모드 타입 상세 패널(WD-1680)', () => {
     const { user, location } = renderOntology('model', { handlers: ontologyHandlers() });
     await openType(user, 'Incident');
     await user.click(screen.getByRole('tab', { name: /그래프 탐색/ }));
-    await waitFor(() => expect(location()).toBe('/knowledge-graph/explore'));
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/explore?ontology=1'));
     await user.click(screen.getByRole('tab', { name: /지식 모델/ }));
-    await waitFor(() => expect(location()).toBe('/knowledge-graph/model'));
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/model?ontology=1'));
     await expectNodeCount('schema-graph', 6);
     expect(screen.queryByTestId('type-detail-panel')).not.toBeInTheDocument();
   });

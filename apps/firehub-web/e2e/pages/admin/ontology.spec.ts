@@ -540,8 +540,8 @@ test.describe('지식그래프 시각화 페이지', () => {
 
     // 지식 모델 탭으로 갔다가 돌아온다 — 라우트(:view)는 그대로라 페이지 상태(서랍·검색)는 유지되고,
     // 탭 안의 InstanceGraph 만 언마운트/재마운트된다.
-    await switchTab(page, '지식 모델', /\/knowledge-graph\/model$/);
-    await switchTab(page, '그래프 탐색', /\/knowledge-graph\/explore$/);
+    await switchTab(page, '지식 모델', /\/knowledge-graph\/model(\?.*)?$/);
+    await switchTab(page, '그래프 탐색', /\/knowledge-graph\/explore(\?.*)?$/);
     await expectNodeCount(page, 0);
 
     // 돌아온 뒤 서랍 관계가 다시 그려질 때까지 기다렸다 누른다 — 재마운트 직후 서랍이 다시 그려지는
@@ -1478,7 +1478,7 @@ test.describe('지식그래프 IA — 비관리자 접근/리다이렉트', () =
     await page.goto('/admin/ontology');
 
     // 리다이렉트가 AdminRoute 밖에 있으므로 비관리자도 '/'로 튕기지 않고 지식그래프로 이동한다.
-    await expect(page).toHaveURL(/\/knowledge-graph\/explore$/);
+    await expect(page).toHaveURL(/\/knowledge-graph\/explore(\?.*)?$/);
     await expect(page.getByTestId('type-filter-panel')).toBeVisible();
   });
 });
@@ -1552,7 +1552,7 @@ test.describe('지식그래프 캔버스 키보드 접근성 (#326, #327)', () =
     await page.keyboard.press('Enter');
     // WD-1680: Enter 는 상세 패널을 열고, 드릴다운은 패널의 「그래프 탐색에서 보기」가 한다
     await page.getByTestId('type-detail-panel').getByRole('button', { name: '그래프 탐색에서 보기' }).click();
-    await expect(page).toHaveURL(/\/knowledge-graph\/explore$/);
+    await expect(page).toHaveURL(/\/knowledge-graph\/explore(\?.*)?$/);
     await expect(page.getByTestId('instance-graph')).toHaveAttribute('data-node-count', '1');
 
     // 걸린 필터가 칩으로 보이고, 「전체 보기」를 누르면 필터가 풀려 노드가 늘고 칩이 사라진다
@@ -1667,7 +1667,7 @@ test.describe('지식그래프 캔버스 키보드 접근성 (#326, #327)', () =
     await page.keyboard.press('ArrowDown');
     await page.keyboard.press('Enter');
     await page.getByTestId('type-detail-panel').getByRole('button', { name: '그래프 탐색에서 보기' }).click();
-    await expect(page).toHaveURL(/\/knowledge-graph\/explore$/);
+    await expect(page).toHaveURL(/\/knowledge-graph\/explore(\?.*)?$/);
 
     const chip = page.getByTestId('active-type-filter-chip');
     await expect(chip).toBeVisible();

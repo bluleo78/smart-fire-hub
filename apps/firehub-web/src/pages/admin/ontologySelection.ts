@@ -1,0 +1,68 @@
+/**
+ * 그래프 탐색·지식 모델의 온톨로지 선택 보존 도우미 (WD-1692).
+ * 주소 쿼리(?ontology=<id>)와 사용자·테넌트별 localStorage 기억값을 다루는 순수 함수 모음이다.
+ * 화면(OntologyPage)이 우선순위 판단을 이 모듈에 맡겨 로직을 단순하게 유지한다.
+ */
+
+/** 선택한 온톨로지 id 를 담는 주소 쿼리 이름. */
+export const ONTOLOGY_QUERY_KEY = 'ontology';
+
+/**
+ * 쿼리 문자열을 온톨로지 id 로 해석한다.
+ * 양의 정수 문자열만 허용한다 — 'abc'·'-5'·'1.5'·'0' 같은 값은 오류 없이 폴백시키기 위해 null.
+ */
+export function parseOntologyId(raw: string | null | undefined): number | null {
+  if (raw == null || !/^[1-9]\d*$/.test(raw)) return null;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) ? n : null;
+}
+
+/**
+ * 마지막 선택 기억 키. 사용자·테넌트가 다르면 기억이 섞이지 않도록 둘 다 키에 넣고,
+ * 하나라도 없으면 null(읽지도 쓰지도 않음).
+ */
+export function lastOntologyStorageKey(
+  userId: number | null | undefined,
+  tenantId: number | null | undefined,
+): string | null {
+  if (userId == null || tenantId == null) return null;
+  return `ontology-explore:last:${userId}:${tenantId}`;
+}
+
+/** 기억된 id 를 읽는다. 키가 없거나 스토리지 오류·숫자 아님이면 null. */
+export function readLastOntologyId(key: string | null): number | null {
+  if (!key) return null;
+  try {
+    return parseOntologyId(localStorage.getItem(key));
+  } catch {
+    // 스토리지 차단(사생활 보호 모드 등)이어도 화면은 기억 없이 동작해야 한다.
+    return null;
+  }
+}
+
+/** id 를 기억한다. 키가 없으면 무동작, id 가 null 이면 항목 삭제, 스토리지 오류는 무시. */
+export function writeLastOntologyId(key: string | null, id: number | null): void {
+  if (!key) return;
+  try {
+    if (id == null) localStorage.removeItem(key);
+    else localStorage.setItem(key, String(id));
+  } catch {
+    // 쓰기 실패는 기능 저하일 뿐이므로 무시한다.
+  }
+}
+
+/**
+ * 주소 id → 기억 id 순으로, 목록에 실제 있는 첫 id 를 고른다.
+ * 둘 다 없으면 null — 기존 폴백(고정 → 첫 활성 → 첫 항목)은 호출 쪽이 맡는다.
+ */
+export function resolveOntologyId<T extends { id: number }>(
+  ontologies: readonly T[] | undefined,
+  urlId: number | null,
+  storedId: number | null,
+): number | null {
+  if (!ontologies) return null;
+  const has = (id: number | null): id is number => id != null && ontologies.some((o) => o.id === id);
+  if (has(urlId)) return urlId;
+  if (has(storedId)) return storedId;
+  return null;
+}

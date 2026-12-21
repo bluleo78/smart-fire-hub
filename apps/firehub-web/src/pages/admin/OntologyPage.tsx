@@ -11,7 +11,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
 import { PageHeading } from '@/components/PageHeading';
 import { Button } from '@/components/ui/button';
@@ -33,6 +33,7 @@ import {
   useOntologyElementMutations,
   useOntologyMappingUsage,
 } from '@/hooks/queries/useOntologyElement';
+import { useAuth } from '@/hooks/useAuth';
 import { focusFirstEditField } from '@/hooks/useEditModeFocus';
 import { type ReportDirty, useDirtyAggregator, useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
 import { GRAPH_READ_RESTRICTED_MESSAGE, isForbiddenError, isGraphReadRestricted } from '@/lib/api-error';
@@ -68,6 +69,14 @@ import OntologyStatusBanner from './components/OntologyStatusBanner';
 import SchemaGraph, { type SchemaGraphSelection } from './components/SchemaGraph';
 import { typeFilterPanelRootClass } from './components/type-filter-panel-root';
 import TypeFilterPanel from './components/TypeFilterPanel';
+import {
+  lastOntologyStorageKey,
+  ONTOLOGY_QUERY_KEY,
+  parseOntologyId,
+  readLastOntologyId,
+  resolveOntologyId,
+  writeLastOntologyId,
+} from './ontologySelection';
 
 // 캔버스 로딩 중 표시하는 스켈레톤 — 컨테이너를 꽉 채워 레이아웃 시프트를 막는다.
 // testid 를 붙인 이유: "로딩 중에는 빈 상태를 단정하지 않는다"를 검증할 때 문구 부재(toHaveCount(0))로
@@ -402,6 +411,8 @@ export default function OntologyPage() {
   // 폴링 정지 조건(편집기 표시 = 스키마 탭 + 수정 모드)에 쓰므로 폴링 옵션보다 먼저 파생한다(WD-1605).
   const { view } = useParams<{ view?: string }>();
   const navigate = useNavigate();
+  // 탭 전환 때 주소 쿼리(?ontology=)를 그대로 이어 붙이려고 읽는다(WD-1692)
+  const location = useLocation();
   const tab = view === 'model' ? 'schema' : 'instance';
   // 편집 진입점(새 온톨로지·관리·수정 모드)은 역할 이름이 아니라 서버와 같은 ontology:write 권한으로 연다 (WD-128).
   // 폴링 정지 조건에도 쓰므로 폴링 옵션보다 먼저 읽는다 — 수정 모드 중 쓰기 권한을 잃으면 편집기가 닫히니 폴링도 다시 돌아야 한다
@@ -467,7 +478,8 @@ export default function OntologyPage() {
   const setTab = (next: string) => {
     // 스키마 탭 이탈 무효화는 아래 prevTabRef diff 가 URL 변화로 처리한다 — 여기서 하면 클릭일 때만
     // 걸리고 브라우저 뒤로/앞으로는 새지 않았다(WD-1420 리뷰 후속 2).
-    navigate(`/knowledge-graph/${next === 'schema' ? 'model' : 'explore'}`);
+    // 고른 온톨로지(?ontology=)를 유지한다 — 탭만 바꿨는데 다른 온톨로지로 튀지 않게(WD-1692)
+    navigate(`/knowledge-graph/${next === 'schema' ? 'model' : 'explore'}${location.search}`);
   };
   // 타입 필터 상태 — null = 전체, 빈 Set = 0개 선택(아무 타입도 보이지 않음), 그 외 = 부분 선택.
   // WD-1641: 예전엔 빈 Set 이 「전체」라 마지막 칩을 끄면 전체로 튀어 0개를 고를 수 없었다 — 「전체」를 null 로 나눈다.
@@ -538,7 +550,33 @@ export default function OntologyPage() {
   // 공유한다(#677 후속). 그래야 "지식 모델처럼 온톨로지를 고를 수 있어야 한다"는 요구대로 두 탭이
   // 항상 같은 온톨로지 어휘(타입 필터)를 보여준다. 인스턴스 탭에서는 여기서 고른 온톨로지 id가
   // 그대로 그래프 조회의 스코프가 된다(아래 useOntologyGraph).
-  const [selectedOntologyId, setSelectedOntologyId] = useState<number | null>(null);
+  //
+  // WD-1692: 고른 온톨로지의 원천은 useState 가 아니라 주소 쿼리(?ontology=<id>)다 — 뒤로가기·새로고침·공유 링크에서도
+  // 같은 온톨로지가 열리게 한다. 쿼리가 없거나 목록에 없는 id 면 사용자·테넌트별 기억값(localStorage)을, 그것도 없으면
+  // 아래 기존 폴백(WD-1605 고정 → 첫 활성 → 첫 항목)을 쓴다. 우선순위 판단은 ontologySelection.ts 가 맡는다.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { user: authUser, activeTenantId } = useAuth();
+  const lastOntologyKey = lastOntologyStorageKey(authUser?.id, activeTenantId);
+  const urlOntologyId = parseOntologyId(searchParams.get(ONTOLOGY_QUERY_KEY));
+  // 렌더마다 읽는다 — 값이 작고, 다른 곳(이 화면의 선택·정규화)이 쓴 직후에도 최신 값을 보려면 캐시하지 않는 편이 단순하다
+  const storedOntologyId = readLastOntologyId(lastOntologyKey);
+  const selectedOntologyId = resolveOntologyId(ontologies, urlOntologyId, storedOntologyId);
+  // 사용자가 직접 고를 때의 통로(콤보박스·새로 만들기·관리 창) — 주소를 replace 로 바꿔(뒤로가기 기록을 쌓지 않음)
+  // 선택을 옮기고, 다음에 쿼리 없이 들어와도 이 온톨로지가 열리도록 기억값을 쓴다.
+  const setSelectedOntologyId = useCallback(
+    (id: number) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.set(ONTOLOGY_QUERY_KEY, String(id));
+          return next;
+        },
+        { replace: true },
+      );
+      writeLastOntologyId(lastOntologyKey, id);
+    },
+    [setSearchParams, lastOntologyKey],
+  );
   const [createOpen, setCreateOpen] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
   // WD-1652: 관리 창이 닫힐 때 초점을 돌려줄 온톨로지 선택 콤보박스.
@@ -561,11 +599,37 @@ export default function OntologyPage() {
     ontologies?.find((o) => o.status === 'active') ??
     ontologies?.[0] ??
     null;
-  // 직접 고른 id 로 찾지 못한 경우(미선택·삭제)에만 폴백 결과를 기록한다 — 렌더 중 ref 갱신은
-  // 같은 입력에 같은 값이라 멱등이며, 기존 prevOntologyIdRef 블록과 같은 방식이다.
+  // 직접 고른 id 로 찾지 못한 경우(미선택·삭제)에만 폴백 결과를 기록한다.
   // 직접 고른 id 로 찾았으면 고정을 비운다 — 그 온톨로지가 나중에 삭제되면 옛 폴백이 아니라 첫 활성으로 간다.
-  fallbackOntologyIdRef.current = pickedOntology ? null : (selectedOntology?.id ?? null);
+  // WD-1692: 선택이 주소 쿼리로 옮겨 가며 선택 변경이 라우터 전환(startTransition)으로 늦게 반영된다. 렌더 중에 ref 를
+  // 쓰면, 확정되지 않고 버려진 전환 렌더(주소 반영 → 고정 비움)의 값이 남은 채 폴링 응답이 옛 주소로 다시 렌더해
+  // 고정 없이 「첫 활성」으로 튄다. 그래서 확정된 렌더의 결과만 layout effect 에서 기록한다(매 커밋, 화면 그리기 전).
+  const nextFallbackOntologyId = pickedOntology ? null : (selectedOntology?.id ?? null);
+  useLayoutEffect(() => {
+    fallbackOntologyIdRef.current = nextFallbackOntologyId;
+  });
   const effectiveOntologyId = selectedOntology?.id ?? null;
+  // 주소 정규화(WD-1692) — 목록이 도착해 실제로 보여 줄 온톨로지가 정해지면 주소를 그 id 로 맞춘다(replace).
+  // 쿼리 없음·숫자 아님·목록에 없는 id 를 폴백 id 로 고쳐, 이 주소를 복사·새로고침해도 같은 온톨로지가 열리게 한다.
+  // 목록이 아직 없거나(로딩·실패) 비었으면 아무것도 하지 않는다 — 그때 고치면 유효한 주소·기억값을 잘못 지운다.
+  // 기억값은 「사용자가 고른 것」만 담는다: 폴백을 보는 것만으로는 쓰지 않고, 기억된 id 가 목록에서 사라졌을 때만
+  // (다른 세션의 삭제·폴링) 지금 보여 주는 id 로 덮는다 — 남겨 두면 다음 진입도 매번 같은 죽은 id 를 거쳐 폴백한다.
+  useEffect(() => {
+    if (!ontologies || ontologies.length === 0 || effectiveOntologyId == null) return;
+    if (urlOntologyId !== effectiveOntologyId) {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.set(ONTOLOGY_QUERY_KEY, String(effectiveOntologyId));
+          return next;
+        },
+        { replace: true },
+      );
+    }
+    if (storedOntologyId != null && !ontologies.some((o) => o.id === storedOntologyId)) {
+      writeLastOntologyId(lastOntologyKey, effectiveOntologyId);
+    }
+  }, [ontologies, effectiveOntologyId, urlOntologyId, storedOntologyId, lastOntologyKey, setSearchParams]);
 
   // 인스턴스 그래프(Neo4j 적재분) — 선택된 온톨로지로 **서버가** 좁혀 내려준다. 그래서 이 훅 호출은
   // effectiveOntologyId 아래에 있어야 한다. 스코프를 서버로 옮긴 근거는 OntologyService.getGraph 참고.
