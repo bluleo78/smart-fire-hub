@@ -210,8 +210,9 @@ const PropertyRow = memo(function PropertyRow({
         onChange={(e) => descriptionField.onChange(e.target.value)}
         onBlur={descriptionField.onBlur}
       />
+      {/* WD-1683: role="alert" — 오류가 생기는 즉시 스크린리더가 낭독한다(생성 폼 WD-1546 과 동일) */}
       {nameField.error && (
-        <p id={nameErrorId} className="text-xs text-destructive">
+        <p id={nameErrorId} role="alert" className="text-xs text-destructive">
           {nameField.error}
         </p>
       )}
@@ -575,8 +576,9 @@ function EditEntityForm({
           onChange={(e) => typeField.onChange(e.target.value)}
           onBlur={typeField.onBlur}
         />
+        {/* WD-1683: role="alert" — 타입 이름 오류를 즉시 낭독 */}
         {typeField.error && (
-          <p id={typeErrorId} className="text-xs text-destructive">
+          <p id={typeErrorId} role="alert" className="text-xs text-destructive">
             {typeField.error}
           </p>
         )}
@@ -705,8 +707,9 @@ function EditEntityForm({
             value={newProp.description}
             onChange={(e) => setNewProp((p) => ({ ...p, description: e.target.value }))}
           />
+          {/* WD-1683: role="alert" — 새 속성 추가 오류를 즉시 낭독 */}
           {newPropError && (
-            <p id="new-property-error" className="text-xs text-destructive">
+            <p id="new-property-error" role="alert" className="text-xs text-destructive">
               {newPropError}
             </p>
           )}
