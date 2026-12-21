@@ -204,6 +204,49 @@ public class GraphMutationClient {
   }
 
   /**
+   * ai-agent POST /agent/graph/reconcile-relation — 관계 수정(이름 변경)·삭제에 맞춰 Neo4j 간선을 정리한다(WD-1673,
+   * 멱등).
+   *
+   * <p>관계가 이미 DB 에서 사라졌을 수 있어, 편집 시점의 옛 이름·끝점 타입 id 를 함께 보낸다(ai-agent 폴백이 옛 간선을 찾는 데 쓴다). 대행 헤더는
+   * {@link #syncEntityTypeNodes} 와 같이 인자로 받은 사용자·테넌트로 직접 싣는다(워커에는 요청 컨텍스트가 없다).
+   *
+   * <p>응답은 200 이어도 {@code "failed": true} 면 일부 간선을 못 고친 것이므로 {@link ExternalServiceException} 으로 올려
+   * 워커가 재시도하게 한다. 바디를 읽지 못하면 성공으로 본다(호출 자체는 2xx 였고 멱등이라 다음 편집·재시도로 수렴한다).
+   */
+  public void reconcileRelation(
+      long ontologyId,
+      long relationId,
+      String oldName,
+      long subjectTypeId,
+      long objectTypeId,
+      long userId,
+      long tenantId) {
+    Map<String, Object> body = new HashMap<>();
+    body.put("ontologyId", ontologyId);
+    body.put("relationId", relationId);
+    body.put("oldName", oldName);
+    body.put("subjectTypeId", subjectTypeId);
+    body.put("objectTypeId", objectTypeId);
+
+    HttpHeaders delegation = new HttpHeaders();
+    delegation.set(InternalCallHeaders.ON_BEHALF_OF, String.valueOf(userId));
+    delegation.set(InternalCallHeaders.ON_BEHALF_OF_TENANT, String.valueOf(tenantId));
+
+    String raw = exchange("/agent/graph/reconcile-relation", body, "관계 간선 동기화", delegation);
+    boolean failed = false;
+    try {
+      JsonNode failedNode =
+          raw == null || raw.isBlank() ? null : objectMapper.readTree(raw).get("failed");
+      failed = failedNode != null && failedNode.asBoolean(false);
+    } catch (Exception e) {
+      log.warn("[graph-mutation] reconcile-relation 응답 바디를 읽지 못했다 — 성공으로 처리한다", e);
+    }
+    if (failed) {
+      throw new ExternalServiceException("AI 그래프 서비스가 관계 간선 동기화를 일부 처리하지 못했습니다(failed). 재시도합니다.");
+    }
+  }
+
+  /**
    * 오류 매핑을 공유하는 POST 한 번의 실체. 대행 헤더를 인자로 받아, 요청 컨텍스트가 있는 호출({@link DelegationHeaders#require})과 없는
    * 호출(백그라운드 워커 — {@link #syncEntityTypeNodes})이 같은 409·400·전송 오류 처리를 쓴다. 모든 호출이 같은 시간 상한({@link
    * #TIMEOUT})을 쓴다.

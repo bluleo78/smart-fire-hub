@@ -117,7 +117,7 @@ class GraphSyncJobWorkerIntegrationTest extends IntegrationTestBase {
               dsl.fetchOne(
                   "select status, attempt_count, next_attempt_at, last_error, claimed_by,"
                       + " generation from graph_sync_job"
-                      + " where ontology_id = ? and entity_type_id = ?",
+                      + " where ontology_id = ? and kind = 'ENTITY_TYPE' and target_id = ?",
                   forOntology,
                   typeId);
           return r == null ? null : r.intoMap();
@@ -409,5 +409,65 @@ class GraphSyncJobWorkerIntegrationTest extends IntegrationTestBase {
     verify(client).syncEntityTypeNodes(otherOntology, 31L, 99L, otherTenant);
     assertThat(row(tenantId, ontologyId, 30L)).containsEntry("status", "DONE");
     assertThat(row(otherTenant, otherOntology, 31L)).containsEntry("status", "DONE");
+  }
+
+  // ── 관계 작업(WD-1673) ──
+
+  private Map<String, Object> relationRow(long relationId) {
+    return inTenantFixture(
+        tenantId,
+        () ->
+            dsl.fetchOne(
+                    "select status, attempt_count, last_error from graph_sync_job"
+                        + " where ontology_id = ? and kind = 'RELATION' and target_id = ?",
+                    ontologyId,
+                    relationId)
+                .intoMap());
+  }
+
+  @Test
+  @DisplayName("관계작업은_reconcileRelation을부르고_완료한다")
+  void 관계작업은_reconcileRelation을부르고_완료한다() {
+    repository.enqueueRelation(ontologyId, 70L, "옛이름", 5L, 6L, USER);
+
+    worker.runOneBatch(Instant::now);
+
+    verify(client).reconcileRelation(ontologyId, 70L, "옛이름", 5L, 6L, USER, tenantId);
+    verify(client, never()).syncEntityTypeNodes(anyLong(), anyLong(), anyLong(), eq(tenantId));
+    assertThat(relationRow(70L)).containsEntry("status", "DONE");
+  }
+
+  @Test
+  @DisplayName("관계작업_failed응답은_재시도로_기록한다")
+  void 관계작업_failed응답은_재시도로_기록한다() {
+    repository.enqueueRelation(ontologyId, 71L, "옛이름", 5L, 6L, USER);
+    doThrow(new ExternalServiceException("관계 반영 일부 실패(failed)"))
+        .when(client)
+        .reconcileRelation(ontologyId, 71L, "옛이름", 5L, 6L, USER, tenantId);
+
+    worker.runOneBatch(Instant::now);
+
+    var r = relationRow(71L);
+    assertThat(r).containsEntry("status", "PENDING").containsEntry("attempt_count", 1);
+    assertThat((String) r.get("last_error")).contains("failed");
+  }
+
+  @Test
+  @DisplayName("엔티티타입작업은_기존대로_syncEntityTypeNodes")
+  void 엔티티타입작업은_기존대로_syncEntityTypeNodes() {
+    repository.enqueue(ontologyId, 72L, USER);
+
+    worker.runOneBatch(Instant::now);
+
+    verify(client).syncEntityTypeNodes(ontologyId, 72L, USER, tenantId);
+    verify(client, never())
+        .reconcileRelation(
+            anyLong(),
+            anyLong(),
+            org.mockito.ArgumentMatchers.any(),
+            anyLong(),
+            anyLong(),
+            anyLong(),
+            eq(tenantId));
   }
 }

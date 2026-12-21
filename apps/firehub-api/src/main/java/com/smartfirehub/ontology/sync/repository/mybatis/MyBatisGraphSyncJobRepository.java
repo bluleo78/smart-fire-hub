@@ -3,6 +3,7 @@ package com.smartfirehub.ontology.sync.repository.mybatis;
 import com.smartfirehub.global.platformdb.mybatis.PlatformMyBatisRepository;
 import com.smartfirehub.global.platformdb.mybatis.TiberoTextLimits;
 import com.smartfirehub.ontology.sync.GraphSyncJob;
+import com.smartfirehub.ontology.sync.GraphSyncKind;
 import com.smartfirehub.ontology.sync.repository.GraphSyncJobRepository;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -32,14 +33,51 @@ public class MyBatisGraphSyncJobRepository implements GraphSyncJobRepository {
 
   @Override
   public void enqueue(long ontologyId, long entityTypeId, Long requestedByUserId) {
-    // CASE 없이 서로 겹치지 않는 술어의 문장을 차례로 실행한다(XML 머리말 참조). RUNNING 행 → 그 밖의 행 → 새 행 순이다.
+    enqueue(
+        ontologyId, GraphSyncKind.ENTITY_TYPE, entityTypeId, requestedByUserId, null, null, null);
+  }
+
+  @Override
+  public void enqueueRelation(
+      long ontologyId,
+      long relationId,
+      String oldName,
+      long subjectTypeId,
+      long objectTypeId,
+      Long requestedByUserId) {
+    enqueue(
+        ontologyId,
+        GraphSyncKind.RELATION,
+        relationId,
+        requestedByUserId,
+        oldName,
+        subjectTypeId,
+        objectTypeId);
+  }
+
+  /** 종류 공용 enqueue — 엔티티 타입은 관계 칸 인자가 모두 null 이다. */
+  private void enqueue(
+      long ontologyId,
+      GraphSyncKind kind,
+      long targetId,
+      Long requestedByUserId,
+      String oldName,
+      Long subjectTypeId,
+      Long objectTypeId) {
+    // CASE 없이 서로 겹치지 않는 술어의 문장을 차례로 실행한다(XML 머리말 참조). RUNNING 행 → PENDING 행 → DONE 행 → 새 행 순이다.
+    // 관계 칸은 PENDING·RUNNING 행에서 유지하고 DONE 행에서만 덮으므로 문장을 상태별로 나눈다.
     // 원자성: generation 은 늘기만 하고 각 문장의 술어는 행 잠금 아래에서 다시 평가된다. 두 문장 사이에 늦은 enqueue 가 끼어도
     // 행이 다른 분기로 옮겨질 뿐이라(다음 문장이 처리한다) 잘못 분류되지 않는다. upsert 문(PG ON CONFLICT·Tibero MERGE)을 쓰지 않아
     // 두 DB 가 같은 의미다.
     OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
-    if (mapper.bumpRunningOnEnqueue(ontologyId, entityTypeId, requestedByUserId, now) > 0) return;
-    if (mapper.resetOnEnqueue(ontologyId, entityTypeId, requestedByUserId, now) > 0) return;
-    mapper.insert(ontologyId, entityTypeId, requestedByUserId, now);
+    String k = kind.name();
+    if (mapper.bumpRunningOnEnqueue(ontologyId, k, targetId, requestedByUserId, now) > 0) return;
+    if (mapper.resetPendingOnEnqueue(ontologyId, k, targetId, requestedByUserId, now) > 0) return;
+    if (mapper.resetDoneOnEnqueue(
+            ontologyId, k, targetId, requestedByUserId, oldName, subjectTypeId, objectTypeId, now)
+        > 0) return;
+    mapper.insert(
+        ontologyId, k, targetId, requestedByUserId, oldName, subjectTypeId, objectTypeId, now);
   }
 
   /**

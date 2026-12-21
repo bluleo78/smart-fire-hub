@@ -12,4 +12,6 @@ public record PendingEntityRequest(
     List<Long> sourceChunkIds,
     Double confidence,
     String reason,
-    List<EntityRelationRef> relations) {}
+    List<EntityRelationRef> relations,
+    // 타입 id — 승인 때 타입의 지금 이름을 찾는 열쇠(없으면 옛 클라이언트). 이름이 바뀌어도 적재가 따라가게 한다.
+    Long entityTypeId) {}

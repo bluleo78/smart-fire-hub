@@ -16,25 +16,44 @@ import org.apache.ibatis.session.RowBounds;
 @PlatformMapper
 public interface GraphSyncJobMapper {
 
-  /** 다시 편집 1단계 — RUNNING 행의 세대만 올린다(상태·claim 유지). 갱신한 행 수 — 0이면 RUNNING 행이 없다. */
+  /** 다시 편집 1단계 — RUNNING 행의 세대만 올린다(상태·claim·관계 칸 유지). 갱신한 행 수 — 0이면 RUNNING 행이 없다. */
   int bumpRunningOnEnqueue(
       @Param("ontologyId") long ontologyId,
-      @Param("entityTypeId") long entityTypeId,
+      @Param("kind") String kind,
+      @Param("targetId") long targetId,
       @Param("requestedByUserId") Long requestedByUserId,
       @Param("now") OffsetDateTime now);
 
-  /** 다시 편집 2단계 — RUNNING 이 아닌 행을 PENDING·시도 0·지금으로 되돌리고 세대를 올린다. 갱신한 행 수 — 0이면 행이 없다. */
-  int resetOnEnqueue(
+  /**
+   * 다시 편집 2단계 — PENDING 행을 PENDING·시도 0·지금으로 되돌리고 세대를 올린다(관계 칸 유지). 갱신한 행 수 — 0이면 PENDING 행이 없다.
+   */
+  int resetPendingOnEnqueue(
       @Param("ontologyId") long ontologyId,
-      @Param("entityTypeId") long entityTypeId,
+      @Param("kind") String kind,
+      @Param("targetId") long targetId,
       @Param("requestedByUserId") Long requestedByUserId,
+      @Param("now") OffsetDateTime now);
+
+  /** 다시 편집 3단계 — DONE 행을 되돌리고 세대를 올리며 관계 칸을 새 값으로 덮는다. 갱신한 행 수 — 0이면 DONE 행이 없다. */
+  int resetDoneOnEnqueue(
+      @Param("ontologyId") long ontologyId,
+      @Param("kind") String kind,
+      @Param("targetId") long targetId,
+      @Param("requestedByUserId") Long requestedByUserId,
+      @Param("oldName") String oldName,
+      @Param("subjectTypeId") Long subjectTypeId,
+      @Param("objectTypeId") Long objectTypeId,
       @Param("now") OffsetDateTime now);
 
   /** 새 행을 만든다(PENDING·시도 0·세대 1 은 컬럼 DEFAULT). tenant_id 는 컬럼 DEFAULT 가 채운다. */
   int insert(
       @Param("ontologyId") long ontologyId,
-      @Param("entityTypeId") long entityTypeId,
+      @Param("kind") String kind,
+      @Param("targetId") long targetId,
       @Param("requestedByUserId") Long requestedByUserId,
+      @Param("oldName") String oldName,
+      @Param("subjectTypeId") Long subjectTypeId,
+      @Param("objectTypeId") Long objectTypeId,
       @Param("now") OffsetDateTime now);
 
   /**

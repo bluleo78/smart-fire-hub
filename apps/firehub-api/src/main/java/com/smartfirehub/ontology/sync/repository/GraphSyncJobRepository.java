@@ -31,6 +31,26 @@ public interface GraphSyncJobRepository {
   void enqueue(long ontologyId, long entityTypeId, Long requestedByUserId);
 
   /**
+   * 관계 하나의 반영 작업(kind=RELATION)을 적는다(WD-1673). 세대·상태 규칙은 {@link #enqueue} 와 같고, 관계 칸({@code
+   * old_name}· {@code subject_type_id}·{@code object_type_id})만 다르다.
+   *
+   * <p>관계 칸은 {@code PENDING}·{@code RUNNING} 행에서는 이미 적힌 값을 유지한다 — 이름을 두 번 바꿔도 아직 그래프에 반영되지 않은 가장
+   * 처음의 옛 이름이 남아야 ai-agent 가 옛 간선을 찾는다. {@code DONE} 행이거나 새 행이면 이번 값으로 덮는다(그래프가 이미 맞춰졌으니 지금 이름이 새
+   * 기준).
+   *
+   * @param oldName 편집 직전의 관계 이름
+   * @param subjectTypeId 편집 직전의 주어 끝점 타입 id
+   * @param objectTypeId 편집 직전의 목적어 끝점 타입 id
+   */
+  void enqueueRelation(
+      long ontologyId,
+      long relationId,
+      String oldName,
+      long subjectTypeId,
+      long objectTypeId,
+      Long requestedByUserId);
+
+  /**
    * 다음 시도 시각이 {@code now} 이하인 {@code PENDING} 작업을 {@code next_attempt_at} 순으로 최대 {@code batchSize}
    * 건 집는다. 선택({@code SKIP LOCKED})과 {@code RUNNING}·{@code claimed_at}·{@code claimed_by}·{@code
    * claimed_generation=generation} 표시를 한 트랜잭션에서 한다.

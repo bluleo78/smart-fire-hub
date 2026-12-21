@@ -4,6 +4,7 @@ import com.smartfirehub.global.platformdb.mybatis.TiberoTextLimits;
 import com.smartfirehub.global.tenant.TenantScopedRunner;
 import com.smartfirehub.graphreview.service.GraphMutationClient;
 import com.smartfirehub.ontology.sync.GraphSyncJob;
+import com.smartfirehub.ontology.sync.GraphSyncKind;
 import com.smartfirehub.ontology.sync.repository.GraphSyncJobRepository;
 import java.time.Duration;
 import java.time.Instant;
@@ -155,10 +156,11 @@ public class GraphSyncJobWorker {
         // 상태 기록까지 실패한 경우 — 이 행은 RUNNING 으로 남아 lease 후 회수된다. 한 행의 문제가 나머지를 막지 않게 삼킨다.
         // Exception 이 아니라 Throwable 인 이유: Error 가 새면 이 테넌트의 남은 작업이 lease 회수까지 RUNNING 에 갇힌다.
         log.error(
-            "그래프 반영 작업 {} (온톨로지 {} 타입 {}) 처리 중 기록 실패 — 건너뛰고 계속한다",
+            "그래프 반영 작업 {} (종류 {} 온톨로지 {} 대상 {}) 처리 중 기록 실패 — 건너뛰고 계속한다",
             job.id(),
+            job.kind(),
             job.ontologyId(),
-            job.entityTypeId(),
+            job.targetId(),
             e);
       }
     }
@@ -186,17 +188,19 @@ public class GraphSyncJobWorker {
         truncated);
     if (newAttempt > ALERT_ATTEMPTS) {
       log.error(
-          "그래프 반영 작업이 계속 실패합니다 — 온톨로지 {} 타입 {} 시도 {} 마지막 오류 {}",
+          "그래프 반영 작업이 계속 실패합니다 — 종류 {} 온톨로지 {} 대상 {} 시도 {} 마지막 오류 {}",
+          job.kind(),
           job.ontologyId(),
-          job.entityTypeId(),
+          job.targetId(),
           newAttempt,
           truncated);
     }
   }
 
   /**
-   * ai-agent 에 sync 를 요청한다. 404 를 포함해 2xx 가 아닌 응답은 모두 예외로 오며 재시도 대상이다 — 온톨로지가 사라졌다면 이 작업 행도 FK
-   * CASCADE 로 같이 사라져 실패 기록이 아무 행도 바꾸지 않고, 행이 남아 있는 404 는 요청 사용자에게 안 보이는 것이라 재시도·지표 알림으로 드러난다.
+   * ai-agent 에 sync 를 요청한다(작업 종류에 따라 엔티티 타입 노드 동기화 또는 관계 간선 정리). 404 를 포함해 2xx 가 아닌 응답은 모두 예외로 오며
+   * 재시도 대상이다 — 온톨로지가 사라졌다면 이 작업 행도 FK CASCADE 로 같이 사라져 실패 기록이 아무 행도 바꾸지 않고, 행이 남아 있는 404 는 요청 사용자에게
+   * 안 보이는 것이라 재시도·지표 알림으로 드러난다.
    *
    * @return 성공이면 null, 실패면 사유 문자열
    */
@@ -207,8 +211,23 @@ public class GraphSyncJobWorker {
       return "요청 사용자가 기록되지 않아 ai-agent 를 호출할 수 없다";
     }
     try {
-      graphClient.syncEntityTypeNodes(
-          job.ontologyId(), job.entityTypeId(), job.requestedByUserId(), tenantId);
+      if (job.kind() == GraphSyncKind.RELATION) {
+        // 관계 작업은 편집 시점의 옛 이름·끝점 타입 id 가 있어야 ai-agent 가 옛 간선을 찾는다 — 없으면 호출하지 않고 실패로 남긴다.
+        if (job.oldName() == null || job.subjectTypeId() == null || job.objectTypeId() == null) {
+          return "관계 작업에 옛 이름·끝점 타입 id 가 기록되지 않아 ai-agent 를 호출할 수 없다";
+        }
+        graphClient.reconcileRelation(
+            job.ontologyId(),
+            job.targetId(),
+            job.oldName(),
+            job.subjectTypeId(),
+            job.objectTypeId(),
+            job.requestedByUserId(),
+            tenantId);
+      } else {
+        graphClient.syncEntityTypeNodes(
+            job.ontologyId(), job.targetId(), job.requestedByUserId(), tenantId);
+      }
       return null;
     } catch (Exception e) {
       // 연결 오류·시간 초과·4xx·5xx·409 등 — 모두 재시도 대상이다.

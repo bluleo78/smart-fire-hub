@@ -59,14 +59,15 @@ class TiberoMyBatisGraphSyncJobRepositoryContractTest extends GraphSyncJobReposi
   }
 
   @Override
-  protected RawJob rawJob(long forTenant, long forOntology, long typeId) {
+  protected RawJob rawJob(long forTenant, long forOntology, String kind, long targetId) {
     var rows =
         poc.jdbc()
             .query(
                 "SELECT tenant_id, status, attempt_count, next_attempt_at, last_error,"
                     + " last_error_at, claimed_at, claimed_by, claimed_generation, generation,"
-                    + " requested_by_user_id FROM graph_sync_job"
-                    + " WHERE ontology_id = ? AND entity_type_id = ?",
+                    + " requested_by_user_id, kind, old_name, subject_type_id, object_type_id"
+                    + " FROM graph_sync_job"
+                    + " WHERE ontology_id = ? AND kind = ? AND target_id = ?",
                 (rs, i) ->
                     new RawJob(
                         rs.getLong("tenant_id"),
@@ -79,9 +80,14 @@ class TiberoMyBatisGraphSyncJobRepositoryContractTest extends GraphSyncJobReposi
                         rs.getString("claimed_by"),
                         nullableLong(rs, "claimed_generation"),
                         rs.getLong("generation"),
-                        nullableLong(rs, "requested_by_user_id")),
+                        nullableLong(rs, "requested_by_user_id"),
+                        rs.getString("kind"),
+                        rs.getString("old_name"),
+                        nullableLong(rs, "subject_type_id"),
+                        nullableLong(rs, "object_type_id")),
                 forOntology,
-                typeId);
+                kind,
+                targetId);
     return rows.isEmpty() ? null : rows.get(0);
   }
 
@@ -89,7 +95,7 @@ class TiberoMyBatisGraphSyncJobRepositoryContractTest extends GraphSyncJobReposi
   protected void backdateClaim(long forOntology, long typeId, Instant claimedAt) {
     poc.jdbc()
         .update(
-            "UPDATE graph_sync_job SET claimed_at = ? WHERE ontology_id = ? AND entity_type_id = ?",
+            "UPDATE graph_sync_job SET claimed_at = ? WHERE ontology_id = ? AND kind = 'ENTITY_TYPE' AND target_id = ?",
             Timestamp.valueOf(LocalDateTime.ofInstant(claimedAt, ZoneOffset.UTC)),
             forOntology,
             typeId);

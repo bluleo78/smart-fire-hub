@@ -88,6 +88,25 @@ public class OntologyElementService {
   // 트랜잭션 밖에서 불리면(동기화 비활성) 깨우기는 생략한다 — 30초 폴링이 잡는다.
   private void enqueueGraphSync(long ontologyId, long entityTypeId) {
     graphSyncJobRepository.enqueue(ontologyId, entityTypeId, currentUserId());
+    wakeAfterCommit();
+  }
+
+  // WD-1673: 관계 하나의 그래프 반영 작업(kind=RELATION)을 같은 트랜잭션에서 적는다.
+  // 편집 시점의 옛 이름·끝점 타입 id 를 함께 적는 이유: 워커가 돌 때 관계가 이미 PG 에서 사라졌어도 ai-agent 가 옛 간선을 찾아야 한다.
+  // 이름을 연달아 바꿔도 old_name 은 처음 이름으로 남는다(저장소가 합친다). 검증·PG 쓰기를 모두 마친 뒤 부른다.
+  private void enqueueRelationSync(long ontologyId, OntologyResponse.Triple current, long relId) {
+    graphSyncJobRepository.enqueueRelation(
+        ontologyId,
+        relId,
+        current.relation(),
+        current.subjectTypeId(),
+        current.objectTypeId(),
+        currentUserId());
+    wakeAfterCommit();
+  }
+
+  // 커밋된 뒤에만 워커를 깨운다(롤백이면 신호 없음, 커밋 전이면 워커가 행을 못 본다). 트랜잭션 밖이면 30초 폴링에 맡긴다.
+  private void wakeAfterCommit() {
     if (!TransactionSynchronizationManager.isSynchronizationActive()) return;
     TransactionSynchronizationManager.registerSynchronization(
         new TransactionSynchronization() {
@@ -402,6 +421,10 @@ public class OntologyElementService {
           ontologyId, current.subject(), current.relation(), req.relation(), current.object());
     }
     int version = bumpVersion(ontologyId);
+    // WD-1673: 이름이 실제로 바뀐 때만 그래프 반영 작업을 적는다(설명만 바꾸면 그래프에 영향이 없다).
+    if (req.relation() != null && !req.relation().equals(current.relation())) {
+      enqueueRelationSync(ontologyId, current, relationId);
+    }
     audit(
         "ONTOLOGY_RELATION_UPDATE",
         ontologyId,
@@ -419,6 +442,8 @@ public class OntologyElementService {
 
     elementRepository.deleteRelation(relationId);
     int version = bumpVersion(ontologyId);
+    // WD-1673: 삭제된 관계의 그래프 간선 정리를 작업 행으로 넘긴다(옛 이름·끝점 id 포함).
+    enqueueRelationSync(ontologyId, current, relationId);
     audit(
         "ONTOLOGY_RELATION_DELETE",
         ontologyId,

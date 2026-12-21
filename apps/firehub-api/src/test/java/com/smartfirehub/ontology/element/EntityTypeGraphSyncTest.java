@@ -90,7 +90,7 @@ class EntityTypeGraphSyncTest extends OntologyElementTestSupport {
     return inTenantFixture(
         () ->
             dsl.fetch(
-                    "select entity_type_id, status, generation, attempt_count, requested_by_user_id"
+                    "select target_id, status, generation, attempt_count, requested_by_user_id"
                         + " from graph_sync_job where ontology_id = ? order by id",
                     ontologyId)
                 .intoMaps());
@@ -107,7 +107,7 @@ class EntityTypeGraphSyncTest extends OntologyElementTestSupport {
     List<Map<String, Object>> rows = jobRows();
     assertThat(rows).hasSize(1);
     Map<String, Object> row = rows.get(0);
-    assertThat(((Number) row.get("entity_type_id")).longValue()).isEqualTo(id);
+    assertThat(((Number) row.get("target_id")).longValue()).isEqualTo(id);
     assertThat(row.get("status")).isEqualTo("PENDING");
     assertThat(((Number) row.get("generation")).longValue()).isEqualTo(1L);
     assertThat(((Number) row.get("attempt_count")).intValue()).isZero();
@@ -127,7 +127,7 @@ class EntityTypeGraphSyncTest extends OntologyElementTestSupport {
     assertThat(typeExists("Sensor")).isFalse();
     List<Map<String, Object>> rows = jobRows();
     assertThat(rows).hasSize(1);
-    assertThat(((Number) rows.get(0).get("entity_type_id")).longValue()).isEqualTo(id);
+    assertThat(((Number) rows.get(0).get("target_id")).longValue()).isEqualTo(id);
     assertThat(rows.get(0).get("status")).isEqualTo("PENDING");
     verify(wakeupChannel, times(1)).publish();
   }
@@ -159,7 +159,7 @@ class EntityTypeGraphSyncTest extends OntologyElementTestSupport {
 
     // 거절된 요청은 Building 의 행을 남기지 않고(Sensor 삭제의 행만 남는다), 신호도 보내지 않는다.
     assertThat(jobRows()).hasSize(1);
-    assertThat(((Number) jobRows().get(0).get("entity_type_id")).longValue())
+    assertThat(((Number) jobRows().get(0).get("target_id")).longValue())
         .as("남은 행은 지운 Sensor 의 것이고 Building 의 것이 아니다")
         .isEqualTo(sensorId)
         .isNotEqualTo(buildingId);
@@ -230,7 +230,7 @@ class EntityTypeGraphSyncTest extends OntologyElementTestSupport {
 
     List<Map<String, Object>> rows = jobRows();
     assertThat(rows).hasSize(1);
-    assertThat(((Number) rows.get(0).get("entity_type_id")).longValue()).isEqualTo(id);
+    assertThat(((Number) rows.get(0).get("target_id")).longValue()).isEqualTo(id);
     assertThat(rows.get(0).get("status")).isEqualTo("PENDING");
     assertThat(((Number) rows.get(0).get("generation")).longValue()).isEqualTo(2L);
   }
