@@ -506,7 +506,8 @@ function EditRelationForm({
           onBlur={nameField.onBlur}
         />
         {nameField.error && (
-          <p id={nameErrorId} className="text-xs text-destructive">
+          // WD-1684: role="alert" — 이름 오류가 생기는 즉시 스크린리더가 낭독한다(타입 이름 WD-1683 과 동일)
+          <p id={nameErrorId} role="alert" className="text-xs text-destructive">
             {nameField.error}
           </p>
         )}

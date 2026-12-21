@@ -196,6 +196,15 @@ describe('온톨로지 편집기 — 도메인명 자동 저장', () => {
     expect(document.getElementById(errorId!)).toHaveTextContent('도메인명을 입력하세요.');
     await expectNoRequest(patch.requests);
   });
+
+  // WD-1684: 도메인 오류도 role=alert 라이브 리전이어야 스크린리더가 낭독한다. 오류가 없으면 alert 가 없다.
+  it('도메인명 오류가 role=alert 로 알려지고, 오류가 없으면 alert 가 없다(WD-1684)', async () => {
+    const { user } = await openEditMode();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await user.clear(screen.getByLabelText('도메인'));
+    await user.tab();
+    expect(await screen.findByRole('alert')).toHaveTextContent('도메인명을 입력하세요.');
+  });
 });
 
 describe('온톨로지 편집기 — 선택 경합(WD-1355·WD-1420)', () => {

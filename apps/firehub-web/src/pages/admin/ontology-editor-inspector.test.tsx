@@ -647,4 +647,15 @@ describe('온톨로지 편집기 — 인스펙터 오류 role=alert(WD-1683)', (
     await user.click(screen.getByRole('button', { name: 'Damage 속성 추가' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('속성명을 입력하세요');
   });
+
+  // WD-1684: 관계 편집 폼의 이름 오류도 같은 라이브 리전이어야 한다
+  it('관계명을 비우면 오류가 role=alert 로 알려진다(WD-1684)', async () => {
+    const { user } = await openRelation(1);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await fill(user, field('관계명'), '');
+    await user.tab();
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/\S/);
+    expect(field('관계명')).toHaveAttribute('aria-describedby', alert.id);
+  });
 });
