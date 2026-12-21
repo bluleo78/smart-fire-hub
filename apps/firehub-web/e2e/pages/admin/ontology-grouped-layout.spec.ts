@@ -71,6 +71,18 @@ async function openExplore(page: Page, graph: GraphData) {
   await expect(page.getByTestId('instance-graph')).toHaveAttribute('data-node-count', String(graph.nodes.length), {
     timeout: 20_000,
   });
+  // (WD-1687) 큰 그래프의 평탄 배치는 요소를 청크로 나눠 숨긴 채 넣고 배치 뒤 청크로 드러낸다 — data-node-count 는 바로 맞지만
+  // 캔버스에는 아직 없거나 숨은 노드가 있을 수 있다. 노드를 바로 탭하는 테스트가 빈 요소를 누르지 않게 다 드러날 때까지 기다린다.
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => {
+          const cy = (window as unknown as TestWindow).__ontologyCy;
+          return cy.nodes().length - cy.nodes('.layout-pending').length;
+        }),
+      { timeout: 20_000 },
+    )
+    .toBe(graph.nodes.length);
 }
 
 /** 이 시점부터 끝난 레이아웃 수를 window.__layoutStops에 센다. */
