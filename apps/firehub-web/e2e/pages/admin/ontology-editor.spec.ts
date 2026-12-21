@@ -714,7 +714,7 @@ test.describe('지식 모델 요소 편집기 — 모드 셸', () => {
     await expect(page.getByTestId('relation-endpoint-object')).toHaveText('Cause');
   });
 
-  test('읽기 모드에서는 노드 클릭이 여전히 인스턴스 탭 드릴다운이다', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+  test('읽기 모드에서는 노드 클릭이 읽기 패널을 열고 「그래프 탐색에서 보기」가 인스턴스 탭 드릴다운이다', { tag: '@input' }, async ({ authenticatedPage: page }) => {
     await setupAdminAuth(page);
     await setupOntologyMocks(page);
     await openModel(page);
@@ -729,6 +729,9 @@ test.describe('지식 모델 요소 편집기 — 모드 셸', () => {
         .emit('tap');
     });
 
+    // WD-1680: tap 은 읽기 전용 상세 패널을 열고, 패널 버튼이 드릴다운 브리지를 탄다.
+    await expect(page.getByTestId('type-detail-panel')).toBeVisible();
+    await page.getByTestId('type-detail-panel').getByRole('button', { name: '그래프 탐색에서 보기' }).click();
     await expect(page.getByRole('tab', { name: '그래프 탐색' })).toHaveAttribute('aria-selected', 'true');
     // 편집기 pane은 아예 나타나지 않는다(read 모드 그대로).
     await expect(page.getByTestId('model-outline')).toHaveCount(0);

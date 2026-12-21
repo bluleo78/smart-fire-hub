@@ -84,6 +84,8 @@ async function drillDownIncident(page: Page) {
       .nodes('[label = "Incident"]')
       .emit('tap');
   });
+  // WD-1680: 읽기 모드 tap 은 상세 패널을 연다 — 패널의 「그래프 탐색에서 보기」로 드릴다운한다.
+  await page.getByTestId('type-detail-panel').getByRole('button', { name: '그래프 탐색에서 보기' }).click();
   await nodeCount(page, 2);
 }
 
