@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import { ontologyElementApi } from '@/api/ontology-element';
-import { handleApiError } from '@/lib/api-error';
+import { extractApiError, handleApiError } from '@/lib/api-error';
 import { isMappingInUseError, isMappingTypeConflictError } from '@/lib/ontology-mapping-usage';
 import type {
   CreateEntityTypeRequest,
@@ -19,6 +19,18 @@ import type {
 } from '@/types/ontology';
 
 export type SaveState = 'idle' | 'saving' | 'saved' | 'error';
+
+/**
+ * WD-1693: 뮤테이션 결과를 호출부 폼에 알리는 콜백 묶음. 토스트가 사라지면 남지 않는 서버 사유를
+ * 폼 자리(속성 추가 인라인 오류)에 답기 위해 쓴다. 같은 객체가 재시도 클로저에도 넘어가므로,
+ * 칩의 「재시도」로 성공해도 폼은 onSucceeded 로 오류·입력을 한 번에 정리한다.
+ */
+export type MutationFeedback = {
+  /** 실패 사유 — 지우지 않으면 이 콜백이 없을 때의 토스트(handleApiError) 대신 불린다 */
+  onFailed?: (message: string) => void;
+  /** 성공 — 캐시 갱신(onSuccess) 뒤에 불린다 */
+  onSucceeded?: () => void;
+};
 
 /**
  * WD-129: 요소별 데이터셋 매핑 사용처 캐시 키. ['ontology', id] 아래에 두지 않는다 — 그 키는 스키마 캐시라
@@ -108,7 +120,11 @@ export function useOntologyElementMutations(ontologyId: number) {
   // "선언 전 접근"으로 막는다(react-hooks 플러그인이 TDZ를 정적으로 못 검증) — 매 렌더 최신
   // runMutation을 담아두는 ref로 우회한다. ref 갱신은 렌더마다 일어나는 대입일 뿐이라 안전하다.
   const runMutationRef = useRef<
-    (<T>(fn: () => Promise<{ data: T }>, onSuccess: (data: T) => void) => Promise<T | undefined>) | null
+    (<T>(
+      fn: () => Promise<{ data: T }>,
+      onSuccess: (data: T) => void,
+      feedback?: MutationFeedback,
+    ) => Promise<T | undefined>) | null
   >(null);
 
   const begin = useCallback(() => {
@@ -138,19 +154,30 @@ export function useOntologyElementMutations(ontologyId: number) {
   // 요소 뮤테이션 공통 실행기. 404는 "낡은 화면이 이미 삭제된 요소를 지목"한 경우이므로
   // 사용자 입력 오류로 다루지 않는다 — 전용 문구 + 전체 재조회로 화면을 최신화한다.
   // 전역 인터셉터(client.ts)에 넣지 않는 이유: 다른 도메인의 404까지 재조회를 유발하게 된다.
+  // WD-1693: feedback 을 넘기면 실패 사유를 토스트 대신 onFailed 로, 성공을 onSucceeded 로 부른다 —
+  // 호출부(속성 추가 폼)가 자기 자리에 인라인 오류를 답고 지우기 위해서다. 안 넘기면 지금처럼
+  // 토스트(handleApiError)만 뜬다. 재시도 클로저도 같은 feedback 을 그대로 넘긴다 — 칩 「재시도」로
+  // 성공했을 때도 폼이 인라인 오류와 입력값을 지울 수 있게(재시도 성공 → 오류 잔류 결함 방지).
   const runMutation = useCallback(
-    async <T,>(fn: () => Promise<{ data: T }>, onSuccess: (data: T) => void): Promise<T | undefined> => {
+    async <T,>(
+      fn: () => Promise<{ data: T }>,
+      onSuccess: (data: T) => void,
+      feedback?: MutationFeedback,
+    ): Promise<T | undefined> => {
       begin();
       try {
         const { data } = await fn();
         onSuccess(data);
+        feedback?.onSucceeded?.();
         finish(false);
         return data;
       } catch (error) {
         // 404는 "낡은 화면" 신호일 뿐 재시도로 해결되지 않는다(대상 자체가 이미 없음) — lastFailedRef를
         // 채우지 않는다. 그 외 실패(네트워크/5xx 등)만 같은 요청을 다시 시도할 가치가 있다.
         if (axios.isAxiosError(error) && error.response?.status === 404) {
-          toast.error('이미 삭제된 요소입니다 — 최신 상태로 새로고침했습니다.');
+          const message = '이미 삭제된 요소입니다 — 최신 상태로 새로고침했습니다.';
+          if (feedback?.onFailed) feedback.onFailed(message);
+          else toast.error(message);
           queryClient.invalidateQueries({ queryKey });
         } else if (isMappingInUseError(error)) {
           // WD-129: 데이터셋 매핑이 쓰는 요소의 삭제 거부(409). 서버 문구(어느 데이터셋인지)를 그대로 보이고, 매핑에서 빼기
@@ -164,9 +191,12 @@ export function useOntologyElementMutations(ontologyId: number) {
           // 자료형 선택 칸은 서버에 있는 원래 값으로 되돌아가 보인다.
           handleApiError(error, '매핑에 연결된 컬럼과 맞지 않아 자료형을 바꿀 수 없습니다.');
         } else {
-          handleApiError(error, '저장에 실패했습니다.');
+          // 인라인 경로만 사유를 한 번 계산해 쓴다 — 토스트 경로는 handleApiError 가 내부에서 같은
+          // extractApiError 로 문구를 뽑으므로 둘의 문구는 어긋나지 않는다(WD-1693).
+          if (feedback?.onFailed) feedback.onFailed(extractApiError(error, '저장에 실패했습니다.'));
+          else handleApiError(error, '저장에 실패했습니다.');
           lastFailedRef.current = () => {
-            void runMutationRef.current?.(fn, onSuccess);
+            void runMutationRef.current?.(fn, onSuccess, feedback);
           };
           setCanRetry(true);
         }
@@ -284,7 +314,10 @@ export function useOntologyElementMutations(ontologyId: number) {
   );
 
   const addProperty = useCallback(
-    (etId: number, req: CreatePropertyRequest) =>
+    // WD-1693: 속성 추가는 실패 사유를 호출부 폼에 인라인으로 보여 주므로 feedback 을 그대로 받는다
+    // (그 밖의 뮤테이션은 손대지 않는다 — 토스트만 뜨는 기존 동작 유지). 재시도까지 같은 feedback 을
+    // 써서, 칩 「재시도」로 성공하면 폼이 인라인 오류와 입력값을 함께 지운다.
+    (etId: number, req: CreatePropertyRequest, feedback?: MutationFeedback) =>
       runMutation(
         () => ontologyElementApi.addProperty(ontologyId, etId, req),
         (data) =>
@@ -294,6 +327,7 @@ export function useOntologyElementMutations(ontologyId: number) {
               e.id === etId ? { ...e, properties: [...e.properties, data.property] } : e,
             ),
           })),
+        feedback,
       ),
     [ontologyId, queryClient, queryKey, runMutation],
   );
