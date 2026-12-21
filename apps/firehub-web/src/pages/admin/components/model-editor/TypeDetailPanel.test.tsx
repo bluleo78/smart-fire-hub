@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { EntityTypeDef, Triple } from '@/types/ontology';
 
@@ -36,10 +36,6 @@ function setup(over: Partial<{ entity: EntityTypeDef & { id: number }; relations
   );
   return { onClose, onDrillDown };
 }
-
-afterEach(() => {
-  document.body.innerHTML = '';
-});
 
 describe('TypeDetailPanel', () => {
   it('설명·명명 규칙·해상도·속성·관계와 개수를 보인다', () => {
@@ -115,21 +111,35 @@ describe('TypeDetailPanel', () => {
     document.body.appendChild(input);
     const { onClose } = setup();
     input.focus();
-    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.keyDown(input, { key: 'Escape' });
     expect(onClose).not.toHaveBeenCalled();
     input.remove();
   });
 
-  it('닫혀 언마운트되면 열기 전 포커스 요소로 포커스를 돌려준다', () => {
+  it('X 로 닫으면 열기 전 포커스 요소로 돌아간다', async () => {
     const opener = document.createElement('button');
     document.body.appendChild(opener);
+    opener.focus();
+    const { onClose } = setup();
+    expect(document.activeElement).not.toBe(opener);
+    await userEvent.click(screen.getByRole('button', { name: '상세 패널 닫기' }));
+    expect(onClose).toHaveBeenCalled();
+    expect(document.activeElement).toBe(opener);
+    opener.remove();
+  });
+
+  it('다른 컨트롤이 패널을 닫아 언마운트될 때는 포커스를 빼앗지 않는다', () => {
+    const opener = document.createElement('button');
+    const toggle = document.createElement('button');
+    document.body.append(opener, toggle);
     opener.focus();
     const { unmount } = render(
       <TypeDetailPanel entity={entity} relations={[]} onClose={vi.fn()} onDrillDown={vi.fn()} />,
     );
-    expect(document.activeElement).not.toBe(opener);
+    toggle.focus(); // 수정 모드 토글 등이 포커스를 쥔 상태
     unmount();
-    expect(document.activeElement).toBe(opener);
+    expect(document.activeElement).toBe(toggle);
     opener.remove();
+    toggle.remove();
   });
 });

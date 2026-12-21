@@ -36,13 +36,13 @@ export default function TypeDetailPanel({ entity, relations, onClose, onDrillDow
   // 패널이 열리기 전 포커스 위치(캔버스 노드·타입 목록 항목) — 닫힐 때 되돌려 키보드 사용자가 길을 잃지 않게 한다.
   const openerRef = useRef<Element | null>(document.activeElement);
 
-  // 언마운트(닫힘) 시 열기 전 요소가 아직 화면에 있으면 포커스를 돌려준다.
-  useEffect(() => {
+  // 사용자가 X·Esc 로 직접 닫을 때만 열기 전 요소로 포커스를 돌려준다. 수정 모드 토글·드릴다운·온톨로지 전환처럼
+  // 다른 컨트롤이 패널을 닫는 경우는 그 컨트롤이 포커스를 쥐고 있으니 언마운트에서 빼앗지 않는다.
+  const close = useCallback(() => {
     const opener = openerRef.current;
-    return () => {
-      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
-    };
-  }, []);
+    if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+    onClose();
+  }, [onClose]);
 
   // 다른 타입으로 바뀔 때마다 제목에 포커스를 옮긴다.
   useEffect(() => {
@@ -55,8 +55,8 @@ export default function TypeDetailPanel({ entity, relations, onClose, onDrillDow
   const handleEscape = useCallback(() => {
     const el = document.activeElement;
     if (el instanceof HTMLElement && el.matches('input, textarea, select, [contenteditable=""], [contenteditable="true"]')) return;
-    onClose();
-  }, [onClose]);
+    close();
+  }, [close]);
   useOverlayEscape(true, handleEscape);
 
   return (
@@ -73,7 +73,7 @@ export default function TypeDetailPanel({ entity, relations, onClose, onDrillDow
         <h2 ref={headingRef} tabIndex={-1} className="min-w-0 break-words text-base font-semibold outline-none">
           {entity.type}
         </h2>
-        <Button variant="ghost" size="icon" className="h-8 w-8 shrink-0" aria-label="상세 패널 닫기" onClick={onClose}>
+        <Button variant="ghost" size="icon" className="h-8 w-8 shrink-0" aria-label="상세 패널 닫기" onClick={close}>
           <X className="h-4 w-4" />
         </Button>
       </div>
