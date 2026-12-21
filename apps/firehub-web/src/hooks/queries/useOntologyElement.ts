@@ -201,10 +201,13 @@ export function useOntologyElementMutations(ontologyId: number) {
           // WD-1671: 다른 사용자·탭이 같은 칸을 먼저 저장했다. 토스트 대신 공용 충돌 창을 띄운다.
           // 같은 기준값으로 다시 보내면 같은 409 라 재시도 어포던스는 주지 않는다(창에서 고르게 한다).
           // 이미 창이 열려 있으면 새 충돌을 버리지 않고 합친다 — 다시 불러오기·덮어쓰기가 그 칸도 함께 처리하게.
+          // 라벨이 서로 다르면(타입·속성 등) 한 쪽 이름만 말하면 사용자에게 틀린 대상을 알리게 되므로 중립 라벨 「항목」을 쓴다
+          // (창 문구 「다른 사용자가 이 <대상>을(를) 먼저 수정했습니다」 에 그대로 들어가도 자연스럽다).
           setEditConflict((prev) =>
             prev
               ? {
                   ...prev,
+                  label: prev.label === conflict.label ? prev.label : '항목',
                   overwrite: async () => {
                     await prev.overwrite();
                     await conflict.overwrite();
@@ -309,36 +312,36 @@ export function useOntologyElementMutations(ontologyId: number) {
             : undefined,
         );
       const onSuccess = (data: EntityTypeMutation) => {
-          // WD-1646: 서버가 이름 바뀜에 맞춰 적재 노드의 type 도 고쳤으므로 인스턴스 그래프 캐시를 낡았다고 표시한다.
-          // 요청에 type 이 실렸는지로 판정한다 — 캐시의 옛 이름과 비교하면 캐시가 비었거나 이미 갱신된 경우를 놓친다.
-          // 설명만 바꾼 저장(type 없음)은 노드가 안 바뀌므로 건드리지 않는다.
-          if (req.type != null) {
-            queryClient.invalidateQueries({ queryKey: graphQueryKey });
-          }
-          commitMutation(queryClient, queryKey, data.schemaVersion, (schema) => {
-            // relations[].subject/object는 타입 "이름"을 사람이 읽는 표시용으로 들고 있다.
-            // (S3 Task 1 갱신) SchemaGraph의 cytoscape 노드/엣지 id는 더 이상 이 이름이 아니라
-            // entityTypeId라, 캔버스는 이 remap에 의존하지 않는다 — 리네임 후 remap을 생략해도
-            // 캔버스가 크래시하지는 않는다. 하지만 이 remap을 지우면 안 된다: ModelOutline·
-            // RelationInspector·GraphKeyboardList는 여전히 relations[].subject/object를 화면에
-            // 그대로 찍는 "이름 기반 표시 소비자"라, remap이 없으면 리네임 후 관계 목록이 옛 이름을
-            // 계속 보여준다(크래시가 아니라 조용한 표시 오류라 e2e가 놓치기 쉽다). 리네임 전 이름은
-            // 이 업데이터만 교체 전/후 스키마를 동시에 보고 있어 여기서 읽어야 한다 — 호출부
-            // (EntityInspector)에서 넘겨받으면 낙관적 갱신이 겹칠 때 어느 시점의 이름인지 보장할 수 없다.
-            const prevEntity = schema.entities.find((e) => e.id === etId);
-            const renamed = prevEntity != null && prevEntity.type !== data.entityType.type;
-            return {
-              ...schema,
-              entities: schema.entities.map((e) => (e.id === etId ? data.entityType : e)),
-              relations: renamed
-                ? schema.relations.map((r) => ({
-                    ...r,
-                    subject: r.subject === prevEntity.type ? data.entityType.type : r.subject,
-                    object: r.object === prevEntity.type ? data.entityType.type : r.object,
-                  }))
-                : schema.relations,
-            };
-          });
+        // WD-1646: 서버가 이름 바뀜에 맞춰 적재 노드의 type 도 고쳤으므로 인스턴스 그래프 캐시를 낡았다고 표시한다.
+        // 요청에 type 이 실렸는지로 판정한다 — 캐시의 옛 이름과 비교하면 캐시가 비었거나 이미 갱신된 경우를 놓친다.
+        // 설명만 바꾼 저장(type 없음)은 노드가 안 바뀌므로 건드리지 않는다.
+        if (req.type != null) {
+          queryClient.invalidateQueries({ queryKey: graphQueryKey });
+        }
+        commitMutation(queryClient, queryKey, data.schemaVersion, (schema) => {
+          // relations[].subject/object는 타입 "이름"을 사람이 읽는 표시용으로 들고 있다.
+          // (S3 Task 1 갱신) SchemaGraph의 cytoscape 노드/엣지 id는 더 이상 이 이름이 아니라
+          // entityTypeId라, 캔버스는 이 remap에 의존하지 않는다 — 리네임 후 remap을 생략해도
+          // 캔버스가 크래시하지는 않는다. 하지만 이 remap을 지우면 안 된다: ModelOutline·
+          // RelationInspector·GraphKeyboardList는 여전히 relations[].subject/object를 화면에
+          // 그대로 찍는 "이름 기반 표시 소비자"라, remap이 없으면 리네임 후 관계 목록이 옛 이름을
+          // 계속 보여준다(크래시가 아니라 조용한 표시 오류라 e2e가 놓치기 쉽다). 리네임 전 이름은
+          // 이 업데이터만 교체 전/후 스키마를 동시에 보고 있어 여기서 읽어야 한다 — 호출부
+          // (EntityInspector)에서 넘겨받으면 낙관적 갱신이 겹칠 때 어느 시점의 이름인지 보장할 수 없다.
+          const prevEntity = schema.entities.find((e) => e.id === etId);
+          const renamed = prevEntity != null && prevEntity.type !== data.entityType.type;
+          return {
+            ...schema,
+            entities: schema.entities.map((e) => (e.id === etId ? data.entityType : e)),
+            relations: renamed
+              ? schema.relations.map((r) => ({
+                  ...r,
+                  subject: r.subject === prevEntity.type ? data.entityType.type : r.subject,
+                  object: r.object === prevEntity.type ? data.entityType.type : r.object,
+                }))
+              : schema.relations,
+          };
+        });
       };
       return send(req);
     },
@@ -450,16 +453,16 @@ export function useOntologyElementMutations(ontologyId: number) {
             : undefined,
         );
       const onSuccess = (data: RelationMutation) => {
-          // WD-1674: 서버가 관계 이름 바뀜에 맞춰 적재 간선의 type 도 고친다 — 캐시된 인스턴스 그래프가 옛 이름을 세지 않게
-          // (삭제 확인 창의 「적재된 관계 N개」 가 0 으로 어긋난다) 낡았다고 표시한다. 요청에 relation 이 실렸는지로 판정하고
-          // (타입 이름 변경 경로와 같은 이유), 설명만 바꾼 저장은 간선이 안 바뀌므로 건드리지 않는다.
-          if (req.relation != null) {
-            queryClient.invalidateQueries({ queryKey: graphQueryKey });
-          }
-          commitMutation(queryClient, queryKey, data.schemaVersion, (schema) => ({
-            ...schema,
-            relations: schema.relations.map((r) => (r.id === relId ? data.relation : r)),
-          }));
+        // WD-1674: 서버가 관계 이름 바뀜에 맞춰 적재 간선의 type 도 고친다 — 캐시된 인스턴스 그래프가 옛 이름을 세지 않게
+        // (삭제 확인 창의 「적재된 관계 N개」 가 0 으로 어긋난다) 낡았다고 표시한다. 요청에 relation 이 실렸는지로 판정하고
+        // (타입 이름 변경 경로와 같은 이유), 설명만 바꾼 저장은 간선이 안 바뀌므로 건드리지 않는다.
+        if (req.relation != null) {
+          queryClient.invalidateQueries({ queryKey: graphQueryKey });
+        }
+        commitMutation(queryClient, queryKey, data.schemaVersion, (schema) => ({
+          ...schema,
+          relations: schema.relations.map((r) => (r.id === relId ? data.relation : r)),
+        }));
       };
       return send(req);
     },
@@ -474,14 +477,15 @@ export function useOntologyElementMutations(ontologyId: number) {
     // 재조회 결과가 화면에 그려지고 effect 가 끝난 뒤 입력값을 맞춘다(옛 값으로 맞춰지는 틈을 없앤다).
     await new Promise((resolve) => setTimeout(resolve, 0));
     info?.onReload?.();
-    setEditConflict(null);
+    // 기다리는 사이 합쳐 들어온 새 충돌(다른 객체)은 지우지 않는다 — 내가 처리한 그 충돌일 때만 닫는다.
+    setEditConflict((cur) => (cur === info ? null : cur));
     // 충돌로 남은 오류 표시를 거둔다 — 다른 저장이 진행 중이 아닐 때만(진행 중이면 그 요청이 상태를 정한다).
     if (pendingRef.current === 0) setSaveState('idle');
   }, [editConflict, queryClient, queryKey]);
   const overwriteConflict = useCallback(async () => {
     const info = editConflict;
     await info?.overwrite();
-    setEditConflict(null);
+    setEditConflict((cur) => (cur === info ? null : cur));
   }, [editConflict]);
   const dismissConflict = useCallback(() => setEditConflict(null), []);
 

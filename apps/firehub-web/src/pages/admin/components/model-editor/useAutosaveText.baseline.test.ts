@@ -28,6 +28,21 @@ describe('useAutosaveText 기준값', () => {
     expect(onCommit).toHaveBeenCalledWith('A2', expect.objectContaining({ baseline: 'A' }));
   });
 
+  // 409 로 실패한 저장을 「내 변경으로 덮어쓰기」가 성공시키면 서버 값이 내 값이 된다 — 그 뒤 같은 칸 재편집은 덮어쓴 값을 기준으로 해야 한다.
+  it('저장이 실패해 dirty 인 채로 서버 값이 내 입력값이 되면 기준값이 그 값으로 올라간다', async () => {
+    const onCommit = vi.fn(() => Promise.resolve(undefined));
+    const { result, rerender } = renderHook(({ server }) => useAutosaveText(server, onCommit), {
+      initialProps: { server: 'A' },
+    });
+    act(() => result.current.onChange('A2'));
+    await act(async () => result.current.onBlur()); // 409 → 실패(undefined) → dirty 로 되돌아간다
+    rerender({ server: 'A2' }); // 덮어쓰기가 성공해 서버 값이 내 값이 됐다
+    onCommit.mockClear();
+    act(() => result.current.onChange('A3'));
+    await act(async () => result.current.onBlur());
+    expect(onCommit).toHaveBeenCalledWith('A3', expect.objectContaining({ baseline: 'A2' }));
+  });
+
   it('reset 은 draft·committed·기준값을 최신 서버 값으로 맞춘다', async () => {
     const onCommit = vi.fn(() => Promise.resolve(undefined));
     const { result, rerender } = renderHook(({ server }) => useAutosaveText(server, onCommit), {

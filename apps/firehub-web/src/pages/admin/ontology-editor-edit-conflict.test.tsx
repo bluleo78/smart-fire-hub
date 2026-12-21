@@ -85,6 +85,8 @@ describe('온톨로지 편집기 — 편집 충돌 창(WD-1671)', () => {
     await user.click(within(dialog).getByRole('button', { name: '다시 불러오기' }));
     await waitFor(() => expect(field('타입 이름')).toHaveValue('복제타입-B2'));
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByTestId('save-status-chip')).not.toBeInTheDocument());
+    expect(screen.getByTestId('save-status-live-region')).toBeEmptyDOMElement(); // 충돌로 남은 오류 표시가 거둬진다
     await sleep(700); // 디바운스 시간이 지나도 재저장이 나가지 않아야 한다
     expect(requests).toHaveLength(before);
   });
@@ -153,6 +155,41 @@ describe('온톨로지 편집기 — 편집 충돌 창(WD-1671)', () => {
     expect(resent).toContainEqual({ type: '이름A' });
     expect(resent).toContainEqual({ description: '설명A' });
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+  });
+
+  // 덮어쓰기가 성공하면 서버 값이 내 값이 된다 — 그 뒤 같은 칸 재편집은 덮어쓴 값을 기준으로 해야 거짓 409 가 나지 않는다(최종 리뷰 I-1).
+  it('덮어쓰기 성공 뒤 같은 칸을 다시 고치면 기준값이 덮어쓴 값이다', async () => {
+    const { requests, handlers, otherSessionSaved } = setup();
+    const { user } = await openEntity(2, handlers);
+    otherSessionSaved('복제타입-B2');
+    await saveName(user, '복제타입-A2');
+    const dialog = await screen.findByRole('alertdialog');
+    await user.click(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+    await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'saved'));
+    await saveName(user, '복제타입-A3');
+    await waitFor(() => expect(requests.at(-1)).toEqual({ type: '복제타입-A3', expected: { type: '복제타입-A2' } }));
+  });
+
+  it('서로 다른 대상(타입·속성)의 충돌이 합쳐지면 창은 어느 한 쪽 이름 대신 「항목」이라고 말한다', async () => {
+    const gates: Array<() => void> = [];
+    const conflict = async () => {
+      await new Promise<void>((resolve) => gates.push(resolve));
+      return HttpResponse.json({ code: 'EDIT_CONFLICT', message: '충돌' }, { status: 409 });
+    };
+    const { user } = await openEntity(4, [
+      http.patch('/api/v1/ontology/1/entity-types/4', conflict),
+      http.patch('/api/v1/ontology/1/entity-types/4/properties/1', conflict),
+    ]);
+    await fill(user, field('설명'), '타입 설명 새로');
+    await user.tab();
+    const propDesc = within(screen.getByTestId('property-row-1')).getByLabelText('Damage 속성 설명');
+    await fill(user, propDesc, '속성 설명 새로');
+    await user.tab();
+    await waitFor(() => expect(gates).toHaveLength(2));
+    gates.forEach((release) => release());
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent('항목');
+    expect(screen.getAllByRole('alertdialog')).toHaveLength(1);
   });
 
   it('명명 규칙·속성 설명 저장도 칸마다 화면이 본 서버 값을 기준값으로 싣는다', async () => {

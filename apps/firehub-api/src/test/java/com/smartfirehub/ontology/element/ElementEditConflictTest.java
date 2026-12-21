@@ -128,6 +128,11 @@ class ElementEditConflictTest extends OntologyElementTestSupport {
                         new UpdatePropertyRequest.Expected(null, "낡은 설명", null, null))))
         .isInstanceOf(EditConflictException.class)
         .hasMessage("다른 사용자가 이 속성을(를) 먼저 수정했습니다. 다시 불러온 뒤 저장하세요.");
+    // 409 면 저장되지 않아 DB 의 속성 설명은 그대로다.
+    assertThat(sensor().properties())
+        .filteredOn(p -> p.name().equals("model"))
+        .extracting(OntologyResponse.Property::description)
+        .containsExactly("모델");
   }
 
   @Test
@@ -161,24 +166,30 @@ class ElementEditConflictTest extends OntologyElementTestSupport {
   void 같은_칸_동시_저장은_하나만_성공한다() throws Exception {
     long id = typeId("Sensor");
 
+    java.util.Set<String> sent = java.util.concurrent.ConcurrentHashMap.newKeySet();
     List<Throwable> results =
         ConcurrentCalls.run(
             2,
             DEFAULT_TEST_TENANT_ID,
-            () ->
-                elementService.updateEntityType(
-                    ontologyId,
-                    id,
-                    new UpdateEntityTypeRequest(
-                        null,
-                        "동시 " + Thread.currentThread().getId(),
-                        null,
-                        null,
-                        new UpdateEntityTypeRequest.Expected(null, "센서", null, null))));
+            () -> {
+              String mine = "동시 " + Thread.currentThread().getId();
+              sent.add(mine);
+              elementService.updateEntityType(
+                  ontologyId,
+                  id,
+                  new UpdateEntityTypeRequest(
+                      null,
+                      mine,
+                      null,
+                      null,
+                      new UpdateEntityTypeRequest.Expected(null, "센서", null, null)));
+            });
 
     assertThat(results.stream().filter(Objects::isNull).count()).isEqualTo(1);
     assertThat(results.stream().filter(Objects::nonNull).toList())
         .hasSize(1)
         .allSatisfy(e -> assertThat(e).isInstanceOf(EditConflictException.class));
+    // DB 에는 이긴 쪽이 보낸 값이 남는다(진 쪽 값도, 원래 값도 아니다).
+    assertThat(sent).hasSize(2).contains(sensorDescription());
   }
 }

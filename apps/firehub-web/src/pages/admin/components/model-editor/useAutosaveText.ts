@@ -4,6 +4,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 export const AUTOSAVE_DEBOUNCE_MS = 400;
 
 /**
+ * onCommit 에 함께 넘기는 맥락(WD-1671) — baseline 은 이 칸에서 마지막으로 본 서버 값(요청의 기준값 expected 로 싣는다),
+ * reset 은 충돌 창의 「다시 불러오기」 뒤 입력값을 서버 값으로 맞춘다(내 입력 버림).
+ */
+export interface AutosaveCommitContext {
+  baseline: string;
+  reset: () => void;
+}
+
+/**
  * 텍스트/텍스트영역 필드 자동 저장 — blur 시 즉시 커밋 + 입력 중에는 디바운스로 커밋한다
  * (매 키 입력마다 PATCH를 보내지 않는다, 브리프 Step 2~4).
  *
@@ -40,15 +49,6 @@ export const AUTOSAVE_DEBOUNCE_MS = 400;
 // (Task 4 리뷰 M-1) — 검증 함수(validatePropertyName 등)는 내부에서 trim해 통과시키지만 전송은
 // raw draft였던 예전 구현에서는 "  type  "처럼 공백이 붙은 예약어가 검증은 통과하고(trim 비교)
 // 서버에는 공백 그대로 저장돼(서버도 trim하지 않음) 예약어 검사를 사실상 우회할 수 있었다.
-/**
- * onCommit 에 함께 넘기는 맥락(WD-1671) — baseline 은 이 칸에서 마지막으로 본 서버 값(요청의 기준값 expected 로 싣는다),
- * reset 은 충돌 창의 「다시 불러오기」 뒤 입력값을 서버 값으로 맞춘다(내 입력 버림).
- */
-export interface AutosaveCommitContext {
-  baseline: string;
-  reset: () => void;
-}
-
 export function useAutosaveText(
   serverValue: string,
   onCommit: (value: string, ctx: AutosaveCommitContext) => unknown,
@@ -101,6 +101,10 @@ export function useAutosaveText(
       // 사용자가 지금 타이핑 중이다 — draft를 되돌리면 입력이 사라진다. 서버 기준선(committed)만
       // 갱신해, 이 편집이 끝난 뒤의 dirty 비교(draft !== committed)는 여전히 정확하게 유지한다.
       setCommitted(serverValue);
+      // 저장이 실패해 dirty 로 남았던 값을 「덮어쓰기」·재시도가 성공시켜 서버 값이 내 입력값이 됐다면, 내가 본 값과 서버 값이
+      // 같아진 것이므로 기준값을 올린다 — 안 올리면 같은 칸 재편집이 낡은 기준값을 실어 거짓 409 가 난다.
+      // (내가 보지 못한 남의 값으로는 올리지 않는다: draft 와 같을 때만.)
+      if (draft === serverValue) setBaseline(serverValue);
     }
   }
 
