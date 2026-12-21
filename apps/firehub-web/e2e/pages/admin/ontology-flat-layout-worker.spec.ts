@@ -6,12 +6,12 @@ import { mockOntologyGraph, setupAdminAuth, setupOntologyMocks } from '../../fix
 import { expect, test } from '../../fixtures/auth.fixture';
 
 /**
- * (WD-1686) 그래프 탐색 평탄 euler 배치를 Web Worker 로 옮긴 변경의 E2E 측정·동작 spec.
+ * (WD-1686·WD-1687) 그래프 탐색 평탄 euler 배치를 Web Worker 로 옮기고, 요소 추가·드러내기를 청크로 쪼갠 변경의 E2E 측정·동작 spec.
  *
  * - 워커 경로 표식: 워커가 결과를 낸 횟수(window.__ontologyEulerWorkerRuns, E2E/DEV 빌드 전용)가 1 이상이어야 한다.
  *   E2E_SERVER=preview 로 돌리면 운영 번들(vite build)에서 워커 청크가 실제로 만들어져 도는지까지 확인된다.
- * - 배치 중 입력: 「배치 중…」 표시가 떠 있는 동안 이름 검색에 친 글자가 반영되는지(200노드)를 단언한다. 그 글자가 배치가 끝나기
- *   전에 보였는지는 단언하지 않고 annotation(input-before-layout-end)으로만 남긴다 — 남은 긴 작업(요소 교체·캔버스 그리기)은 후속 WD-1687 이 다룬다.
+ * - 배치 중 입력(WD-1687): 「배치 중…」 표시가 떠 있는 동안 이름 검색에 친 글자가 배치가 끝나기 전에 반영되는지(inputAt < hiddenAt, 200노드)를
+ *   단언한다. 요소 추가·드러내기가 청크로 프레임을 양보하므로 입력이 끼어들 수 있다. 배치 뒤 노드 수·대기 클래스·뷰포트 fit 도 단언한다.
  * - 측정: CPU 4x 에서 지식 모델 → 그래프 탐색 이동 클릭부터 배치 표시가 내려갈 때까지의 최대 long task 를
  *   test.info().annotations 에 남긴다. 시간 단언은 기기 편차가 커서 하지 않고(워커 표식·입력 반영만 단언), 워커 사용 전/후는
  *   addInitScript 로 window.Worker 를 지워(= 동기 배치로 대체되는 환경) 같은 spec 에서 두 모드로 잰다.
@@ -62,6 +62,8 @@ async function installProbes(page: Page, noWorker: boolean) {
       new MutationObserver(() => {
         const el = document.querySelector('[data-testid="instance-graph-laying-out"]');
         if (el && rec.shownAt === undefined) rec.shownAt = performance.now();
+        // 배치 중 입력으로 필터가 바뀌면 배치가 처음부터 다시 돌아 표시가 잠깐 내려갔다 다시 뜬다 — 마지막으로 내려간 시각만 센다.
+        if (el) rec.hiddenAt = undefined;
         if (!el && rec.shownAt !== undefined && rec.hiddenAt === undefined) rec.hiddenAt = performance.now();
       }).observe(document.body, { childList: true, subtree: true });
     });
@@ -97,7 +99,11 @@ async function runScenario(page: Page, graph: GraphData, noWorker: boolean, type
   // 배치가 끝나(표시가 내려가) 노드가 전량(검색 입력 시엔 필터된 수) 그려질 때까지 기다린다.
   await expect(page.getByTestId('instance-graph')).toBeVisible({ timeout: 30_000 });
   await expect.poll(() => page.evaluate(() => (window as unknown as Win1686).__wd1686.hiddenAt !== undefined), { timeout: 60_000 }).toBe(true);
-  await page.waitForTimeout(300);
+  // 표시가 다시 뜨지 않고(마지막 배치 끝) 대기 클래스 요소가 모두 드러날 때까지 기다린다 — 고정 시간에 기대지 않는다.
+  await expect(page.getByTestId('instance-graph-laying-out')).toHaveCount(0);
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __ontologyCy: { elements: (s: string) => { length: number } } }).__ontologyCy.elements('.layout-pending').length), { timeout: 30_000 })
+    .toBe(0);
 
   const result = await page.evaluate((since: number) => {
     const w = window as unknown as Win1686;
@@ -137,13 +143,24 @@ test.describe('그래프 탐색 평탄 배치 워커 (WD-1686)', { tag: '@layout
       // 워커 경로 표식 — 운영 번들(preview)에서 워커 청크가 실제로 만들어져 결과를 냈다.
       expect(r.workerRuns, '워커가 결과를 내지 않았다(동기 배치로 대체됐거나 워커 번들 실패)').toBeGreaterThanOrEqual(1);
       if (c.nodes >= 200) {
-        // 입력 글자가 반영됐다. 배치가 끝나기 전에 보였는지는 단언하지 않고 주석으로만 남긴다 — 4x CPU 의 200노드 실측에서
-        // 배치 표시 구간 내내 메인 스레드가 cytoscape 캔버스 그리기 등 euler 가 아닌 작업으로 거의 쉬지 않아 입력이 배치 끝 뒤에 반영됐다(WD-1686 보고).
+        // 입력 글자가 배치가 끝나기 전에 반영됐다(WD-1687 청크화로 메인 스레드가 프레임마다 양보한다).
         expect(r.inputAt, '입력 이벤트가 기록되지 않았다').not.toBeNull();
-        test.info().annotations.push({
-          type: 'input-before-layout-end',
-          description: String(r.inputAt! < r.hiddenAt!) + ` (inputAt=${Math.round(r.inputAt!)}, hiddenAt=${Math.round(r.hiddenAt!)})`,
+        expect(r.inputAt!, `입력(${Math.round(r.inputAt!)})이 배치 끝(${Math.round(r.hiddenAt!)}) 뒤에 반영됐다`).toBeLessThan(r.hiddenAt!);
+        // 배치 뒤 최종 상태: 노드 수, 대기 클래스 요소 0개, 뷰포트가 보일 요소에 fit(32) 한 값과 같다.
+        // (이름 검색 '1' 이 걸려 있으므로 이름에 1 이 들어간 노드 수가 보이는 노드 수다.)
+        const visibleCount = Array.from({ length: c.nodes }, (_, i) => `노드 ${i}`).filter((n) => n.includes('1')).length;
+        await expect(page.getByTestId('instance-graph')).toHaveAttribute('data-node-count', String(visibleCount));
+        const final = await page.evaluate(() => {
+          const cy = (window as unknown as { __ontologyCy?: any }).__ontologyCy; // eslint-disable-line @typescript-eslint/no-explicit-any
+          const pending = cy.elements('.layout-pending').length;
+          const before = { zoom: cy.zoom(), pan: cy.pan() };
+          cy.fit(cy.elements().not('.filtered-out'), 32);
+          return { pending, before, after: { zoom: cy.zoom(), pan: cy.pan() } };
         });
+        expect(final.pending, '배치 대기 클래스 요소가 남았다').toBe(0);
+        expect(final.before.zoom).toBeCloseTo(final.after.zoom, 5);
+        expect(final.before.pan.x).toBeCloseTo(final.after.pan.x, 3);
+        expect(final.before.pan.y).toBeCloseTo(final.after.pan.y, 3);
       }
     });
 

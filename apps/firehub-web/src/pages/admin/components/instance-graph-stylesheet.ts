@@ -9,6 +9,14 @@ import { graphChrome, type TypePalette } from '@/lib/ontology-colors';
  */
 export const FILTERED_OUT = 'filtered-out';
 
+/**
+ * (WD-1687) 평탄 배치 워커 경로에서 「아직 배치·드러내기 전」인 요소에 붙이는 cytoscape 클래스 이름 — display:none 이다.
+ * 왜: 요소를 흩뿌림 좌표로 보이게 넣으면 cytoscape 가 다음 프레임에 500요소를 한 번에 처음 그려(버려지는 그림) 긴 작업이 된다.
+ * 숨긴 채 청크로 넣고, 배치 결과를 적용한 뒤 노드 몇십 개씩 프레임마다 이 클래스를 벗겨 첫 그리기를 나눈다.
+ * FILTERED_OUT(필터 숨김)과는 서로 독립이다 — 필터 토글이 이 클래스를 건드리지 않고, 이 클래스도 필터 판정에 쓰지 않는다.
+ */
+export const LAYOUT_PENDING = 'layout-pending';
+
 // cytoscape 스타일시트 생성 — 노드 색은 data(color)(타입색), 라벨/엣지 색은 테마 크롬에서.
 // 크롬 색은 SchemaGraph와 공유하는 단일 소스(ontology-colors.ts)에서 가져온다 (#377).
 // 컴포넌트 파일(.tsx)에서 분리한 이유: react-refresh는 컴포넌트 외 export가 섞이면 fast refresh가
@@ -99,5 +107,7 @@ export function buildStylesheet(
     // WD-1282: 검색·타입 필터로 걸러진 노드·엣지 — 요소를 지우지 않고 숨김 클래스만 붙여 필터 변경 비용을 줄인다.
     // 반드시 마지막에 둔다(다른 규칙의 display 보다 우선해야 한다).
     { selector: `.${FILTERED_OUT}`, style: { display: 'none' } },
+    // (WD-1687) 배치 대기 요소 — 필터 숨김과 같이 맨 끝에 둔다(LAYOUT_PENDING 주석).
+    { selector: `.${LAYOUT_PENDING}`, style: { display: 'none' } },
   ];
 }

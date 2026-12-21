@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import type cytoscape from 'cytoscape';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createTypePalette } from '@/lib/ontology-colors';
 import type { GraphData } from '@/types/ontology';
@@ -10,7 +11,39 @@ import type { GraphData } from '@/types/ontology';
 const layoutSpy = vi.hoisted(() => ({ calls: 0, throwOnLayout: false }));
 // (WD-1686 리뷰) cy.nodes() 가 돌려줄 가짜 노드 목록 — null 이면 기존처럼 빈 컬렉션 동작. 회귀 테스트가 노드별 id·숨김을 직접 정한다.
 const nodeHolder = vi.hoisted(() => ({ nodes: null as null | { id: string; hidden: boolean }[] }));
-vi.mock('cytoscape', () => {
+// (WD-1687) 청크 추가·드러내기는 요소·클래스·좌표 상태를 봐야 하므로, on 이면 가짜 대신 실제 cytoscape 를 헤드리스로 만든다.
+// adds: cy.add 한 번에 넣은 요소 수(호출 순서대로), log: fit·animate 호출 순서(최종 fit 뒤 중앙 이동인지 본다).
+const realCy = vi.hoisted(() => ({
+  on: false,
+  cy: null as unknown,
+  adds: [] as number[],
+  log: [] as { op: 'fit' | 'animate'; size?: number; padding?: number }[],
+}));
+vi.mock('cytoscape', async (importOriginal) => {
+  const actual = ((await importOriginal()) as { default: (opts: Record<string, unknown>) => Record<string, unknown> }).default;
+  /** 실제 cytoscape 를 컨테이너 없이(헤드리스) 만들고, 목이 끈 확장(expand-collapse)과 관찰용 감싸기를 붙인다. */
+  const makeReal = (opts: Record<string, unknown>) => {
+    const rest = { ...opts };
+    delete rest.container;
+    const cy = actual({ ...rest, headless: true, styleEnabled: true });
+    cy.expandCollapse = () => ({ collapseAll() {}, expandAll() {} });
+    const add = (cy.add as (e: unknown[]) => unknown).bind(cy);
+    cy.add = (eles: unknown[]) => {
+      realCy.adds.push(eles.length);
+      return add(eles);
+    };
+    const fit = (cy.fit as (e: unknown, p: unknown) => unknown).bind(cy);
+    cy.fit = (eles: { length?: number } | undefined, padding: number) => {
+      realCy.log.push({ op: 'fit', size: eles?.length, padding });
+      return fit(eles, padding);
+    };
+    cy.animate = () => {
+      realCy.log.push({ op: 'animate' });
+      return cy;
+    };
+    realCy.cy = cy;
+    return cy;
+  };
   const fake: unknown = new Proxy(function () {}, {
     get: (_t, prop) => {
       if (prop === 'layout') {
@@ -63,7 +96,7 @@ vi.mock('cytoscape', () => {
     },
     apply: () => fake,
   });
-  const cytoscape = Object.assign(() => fake, { use: () => {} });
+  const cytoscape = Object.assign((opts: Record<string, unknown>) => (realCy.on ? makeReal(opts) : fake), { use: () => {} });
   return { default: cytoscape };
 });
 // (WD-1686) 워커 클라이언트 목 — 기본은 null(Worker 없는 환경, 동기 배치). 테스트가 holder.client 를 바꿔 끼운다.
@@ -392,5 +425,294 @@ describe('InstanceGraph 평탄 배치 워커 통합 (WD-1686)', () => {
     expect(requests).toHaveLength(3);
     expect(requests[2].nodes.find((n) => n.id === 'b-1')?.locked).toBe(false);
     expect(requests[2].nodes.find((n) => n.id === 'a-1')?.locked).toBe(true);
+  });
+});
+
+describe('InstanceGraph 평탄 배치 청크 추가·드러내기 (WD-1687)', () => {
+  type Deferred = { resolve: (v: unknown) => void; reject: (e: Error) => void };
+  type Req = { nodes: { id: string; locked: boolean }[]; edges: unknown[] };
+  let pending: Deferred[];
+  let requests: Req[];
+  // 워커 요청이 나간 순간까지 cy.add 가 몇 번 불렸는가 — 요청이 마지막 청크 뒤에 나가는지 본다.
+  let addsAtRequest: number[];
+  let abort: ReturnType<typeof vi.fn<() => void>>;
+  let errSpy: ReturnType<typeof vi.spyOn>;
+
+  /** 타입 A 노드 nA 개·타입 B 노드 nB 개와, 노드를 차례로 잇는 관계 nEdges 개의 그래프. */
+  function makeGraph(nA: number, nB: number, nEdges: number): GraphData {
+    const node = (key: string, type: string) => ({
+      key,
+      type,
+      name: key,
+      sourceChunkCount: 1,
+      schemaVersion: 1,
+      ontologyId: 1,
+    });
+    const nodes = [
+      ...Array.from({ length: nA }, (_, i) => node(`a-${i}`, 'A')),
+      ...Array.from({ length: nB }, (_, i) => node(`b-${i}`, 'B')),
+    ];
+    const edges = Array.from({ length: nEdges }, (_, i) => ({
+      subjectKey: nodes[i % nodes.length].key,
+      type: 'R',
+      objectKey: nodes[(i + 1) % nodes.length].key,
+    }));
+    return { nodes, edges };
+  }
+
+  const palette = createTypePalette(['A', 'B']);
+  // types 에 Set 을 넘기면 그 객체를 그대로 쓴다 — 같은 Set 이면 필터 결과가 바뀌지 않아 배치 effect 가 다시 돌지 않는다.
+  const ui = (
+    g: GraphData,
+    types: string[] | Set<string>,
+    extra: { selectedKey?: string; focusSeq?: number } = {},
+  ) => (
+    <InstanceGraph
+      graph={g}
+      palette={palette}
+      onNodeSelect={() => {}}
+      activeTypes={types instanceof Set ? types : new Set(types)}
+      search=""
+      {...extra}
+    />
+  );
+  const cy = () => realCy.cy as cytoscape.Core;
+  const pendingCount = () => cy().elements('.layout-pending').length;
+  const isLayingOut = () => screen.queryByText('배치 중…') !== null;
+
+  beforeEach(() => {
+    realCy.on = true;
+    realCy.adds = [];
+    realCy.log = [];
+    pending = [];
+    requests = [];
+    addsAtRequest = [];
+    abort = vi.fn<() => void>();
+    clientHolder.client = {
+      run: (req) => {
+        requests.push(req as Req);
+        addsAtRequest.push(realCy.adds.length);
+        return new Promise((resolve, reject) => pending.push({ resolve, reject }));
+      },
+      terminate: () => {},
+      abort,
+    };
+    errSpy = vi.spyOn(console, 'error');
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    // 어느 단계의 취소·드러내기에서도 오류가 나지 않아야 한다.
+    expect(errSpy).not.toHaveBeenCalled();
+    errSpy.mockRestore();
+    realCy.on = false;
+    realCy.cy = null;
+    clientHolder.client = null;
+    vi.useRealTimers();
+  });
+
+  /** 프레임·타이머를 ms 만큼 흘린다. */
+  function advance(ms: number) {
+    act(() => {
+      vi.advanceTimersByTime(ms);
+    });
+  }
+
+  /** 결과 Promise 를 풀어 preset 적용(layoutstop)까지 진행한다. */
+  async function resolveRequest(i: number, positions: Record<string, { x: number; y: number }> = {}) {
+    await act(async () => {
+      pending[i].resolve({ positions });
+    });
+  }
+
+  it('한 청크를 넘는 그래프는 요소를 50개씩 여러 태스크에 숨긴 채 넣고, 마지막 청크 뒤에 워커 요청을 보낸다', () => {
+    const g = makeGraph(60, 60, 130); // 노드 50·50·20 + 엣지 50·50·30 = 6청크
+    render(ui(g, ['A', 'B']));
+    advance(40); // rAF①·rAF② → run: 첫 청크
+    expect(realCy.adds).toEqual([50]);
+    expect(requests).toHaveLength(0);
+    // 넣은 보일 요소는 모두 「배치 대기」로 숨어 있다(흩뿌림 좌표의 첫 그리기를 없앤다).
+    expect(pendingCount()).toBe(50);
+    advance(500);
+    expect(realCy.adds).toEqual([50, 50, 20, 50, 50, 30]);
+    expect(requests).toHaveLength(1);
+    expect(addsAtRequest[0]).toBe(6);
+    expect(requests[0].nodes).toHaveLength(120);
+    expect(requests[0].edges).toHaveLength(130);
+    expect(cy().nodes()).toHaveLength(120);
+    expect(isLayingOut()).toBe(true);
+  });
+
+  it('결과 적용 뒤 노드 25개씩 여러 프레임에 드러내고, 마지막 청크·fit(32) 뒤에야 「배치 중…」이 내려가며 layoutstop 은 한 번이다', async () => {
+    const g = makeGraph(60, 60, 130);
+    render(ui(g, ['A', 'B']));
+    advance(600);
+    let stops = 0;
+    cy().on('layoutstop', () => {
+      stops += 1;
+    });
+    const positions = Object.fromEntries(g.nodes.map((n, i) => [n.key, { x: i * 10, y: (i % 7) * 10 }]));
+    await resolveRequest(0, positions);
+    // 첫 청크(노드 25개)만 드러났다 — 표시는 그대로다.
+    expect(cy().nodes('.layout-pending')).toHaveLength(95);
+    expect(isLayingOut()).toBe(true);
+    // 숨은 노드에도 결과 좌표는 이미 적용됐다(드러날 때 배치된 자리에 나타난다).
+    expect(cy().getElementById('b-59').position()).toEqual(positions['b-59']);
+    const seen: number[] = [];
+    for (let i = 0; i < 20 && pendingCount() > 0; i += 1) {
+      advance(17);
+      seen.push(cy().nodes('.layout-pending').length);
+    }
+    // 여러 프레임에 걸쳐 줄었다(한 번에 다 드러나지 않음).
+    expect(new Set(seen.filter((n) => n > 0)).size).toBeGreaterThanOrEqual(2);
+    expect(pendingCount()).toBe(0);
+    expect(isLayingOut()).toBe(false);
+    expect(stops).toBe(1);
+    // 마지막 fit 은 보일 요소 전체(노드 120 + 엣지 130)에 여백 32 다.
+    const fits = realCy.log.filter((l) => l.op === 'fit');
+    expect(fits[fits.length - 1]).toEqual({ op: 'fit', size: 250, padding: 32 });
+  });
+
+  it('배치 중에 노드 이동을 걸면 마지막 청크를 드러내고 fit 한 뒤에 그 노드를 중앙으로 옮긴다', async () => {
+    const g = makeGraph(60, 60, 130);
+    const types = new Set(['A', 'B']);
+    const { rerender } = render(ui(g, types));
+    advance(600);
+    await resolveRequest(0);
+    // 드러내기 도중 서랍 이동(이동 순번 증가) — 필터는 그대로다.
+    rerender(ui(g, types, { selectedKey: 'b-59', focusSeq: 1 }));
+    expect(requests).toHaveLength(1);
+    expect(realCy.log.some((l) => l.op === 'animate')).toBe(false);
+    advance(200);
+    expect(pendingCount()).toBe(0);
+    const ops = realCy.log.map((l) => l.op);
+    expect(ops.filter((o) => o === 'animate')).toHaveLength(1);
+    // 중앙 이동은 마지막 fit 뒤다(fit 이 덮어쓰지 않게).
+    expect(ops[ops.length - 1]).toBe('animate');
+    expect(ops[ops.length - 2]).toBe('fit');
+    expect(cy().getElementById('b-59').selected()).toBe(true);
+  });
+
+  it('청크 추가 중에 필터가 바뀌면 남은 청크가 멈추고, 다음 배치가 처음부터 다시 그린다', async () => {
+    const g = makeGraph(60, 60, 130);
+    const { rerender } = render(ui(g, ['A', 'B']));
+    advance(40);
+    expect(realCy.adds).toEqual([50]);
+    rerender(ui(g, ['A']));
+    advance(600);
+    // 앞 배치는 요청을 내지 않았고, 새 배치가 요소를 처음부터(지우고 6청크) 다시 넣었다.
+    expect(requests).toHaveLength(1);
+    expect(realCy.adds).toEqual([50, 50, 50, 20, 50, 50, 30]);
+    expect(cy().nodes()).toHaveLength(120);
+    // 이번에는 A 만 보인다 — B 는 필터 숨김, 대기 클래스는 보일 요소에만.
+    expect(requests[0].nodes).toHaveLength(60);
+    expect(cy().nodes('.filtered-out')).toHaveLength(60);
+    await resolveRequest(0);
+    advance(200);
+    expect(pendingCount()).toBe(0);
+    expect(isLayingOut()).toBe(false);
+  });
+
+  it('워커 대기 중에 필터가 바뀌면 워커를 끊고, 낡은 결과는 버리며 다음 배치가 다시 그린다', async () => {
+    const g = makeGraph(60, 60, 130);
+    const { rerender } = render(ui(g, ['A', 'B']));
+    advance(600);
+    expect(requests).toHaveLength(1);
+    rerender(ui(g, ['A']));
+    expect(abort).toHaveBeenCalledTimes(1);
+    advance(600);
+    expect(requests).toHaveLength(2);
+    expect(realCy.adds).toHaveLength(12); // 처음부터 다시 6청크
+    await resolveRequest(0); // 낡은 결과 — 무시
+    expect(cy().nodes('.layout-pending')).toHaveLength(60);
+    expect(isLayingOut()).toBe(true);
+    await resolveRequest(1);
+    advance(200);
+    expect(pendingCount()).toBe(0);
+    expect(isLayingOut()).toBe(false);
+  });
+
+  it('드러내기 중에 필터가 바뀌면 남은 청크가 멈추고, 드러나지 않은 노드는 좌표 캐시에 담기지 않아 다음 배치가 다시 맡는다', async () => {
+    const g = makeGraph(60, 60, 130);
+    const { rerender } = render(ui(g, ['A', 'B']));
+    advance(600);
+    await resolveRequest(0);
+    expect(pendingCount()).toBeGreaterThan(0);
+    const addsBefore = realCy.adds.length;
+    rerender(ui(g, ['A']));
+    advance(600);
+    // 다음 배치는 처음부터 다시 그렸고(요소 재추가), 이전 배치가 끝내지 못했으므로 어떤 노드도 캐시에서 잠기지 않는다.
+    expect(realCy.adds.length).toBe(addsBefore + 6);
+    expect(requests).toHaveLength(2);
+    expect(requests[1].nodes.every((n) => !n.locked)).toBe(true);
+    await resolveRequest(1);
+    advance(200);
+    expect(pendingCount()).toBe(0);
+    expect(isLayingOut()).toBe(false);
+  });
+
+  it('청크 경계 — 노드 수가 50·25 의 배수여도 빈 청크 없이 모두 드러나고 한 번 마감한다', async () => {
+    const g = makeGraph(50, 50, 100);
+    render(ui(g, ['A', 'B']));
+    advance(600);
+    expect(realCy.adds).toEqual([50, 50, 50, 50]);
+    await resolveRequest(0);
+    advance(200);
+    expect(pendingCount()).toBe(0);
+    expect(isLayingOut()).toBe(false);
+    expect(realCy.log.filter((l) => l.size === 200)).toHaveLength(1);
+  });
+
+  it('청크 크기 이하 그래프는 지금처럼 한 번에 넣고 preset 이 fit 까지 한다(대기 클래스 없음)', async () => {
+    const g = makeGraph(20, 20, 30);
+    render(ui(g, ['A', 'B']));
+    advance(100);
+    expect(realCy.adds).toEqual([70]);
+    expect(pendingCount()).toBe(0);
+    await resolveRequest(0);
+    expect(isLayingOut()).toBe(false);
+  });
+
+  it('필터 fast path — 새로 보일 노드가 25개를 넘으면 숨긴 채 배치하고 배치된 자리에 청크로 드러낸다', async () => {
+    const g = makeGraph(60, 60, 130);
+    const { rerender } = render(ui(g, ['A']));
+    advance(600);
+    await resolveRequest(0);
+    advance(200);
+    expect(pendingCount()).toBe(0);
+    const addsBefore = realCy.adds.length;
+    // B 를 켠다 — 캐시에 없는 B 60개가 새로 보인다.
+    rerender(ui(g, ['A', 'B']));
+    expect(realCy.adds.length).toBe(addsBefore); // 요소는 그대로(fast path)
+    expect(cy().nodes('.layout-pending')).toHaveLength(60);
+    expect(requests).toHaveLength(2);
+    expect(requests[1].nodes.filter((n) => !n.locked)).toHaveLength(60);
+    const positions = Object.fromEntries(g.nodes.slice(60).map((n, i) => [n.key, { x: 1000 + i, y: 500 }]));
+    await resolveRequest(1, positions);
+    expect(cy().nodes('.layout-pending').length).toBeGreaterThan(0);
+    // 드러나기 전에도 이미 배치된 자리에 있다 — 흩뿌림 자리에서 옮겨지지 않는다.
+    expect(cy().getElementById('b-59').position()).toEqual(positions['b-59']);
+    advance(200);
+    expect(pendingCount()).toBe(0);
+  });
+
+  it('필터 fast path 드러내기 중 필터가 바뀌어도 숨은 노드가 남지 않고 다음 배치가 다시 맡는다', async () => {
+    const g = makeGraph(60, 60, 130);
+    const { rerender } = render(ui(g, ['A']));
+    advance(600);
+    await resolveRequest(0);
+    advance(200);
+    rerender(ui(g, ['A', 'B']));
+    await resolveRequest(1);
+    expect(pendingCount()).toBeGreaterThan(0);
+    // 타입 B 만 보이게 — 아직 캐시에 없는 B 는 다시 배치 대상이다.
+    rerender(ui(g, ['B']));
+    expect(requests).toHaveLength(3);
+    expect(requests[2].nodes.every((n) => !n.locked)).toBe(true);
+    await resolveRequest(2);
+    advance(200);
+    expect(pendingCount()).toBe(0);
+    // 걸러진 A 는 필터 숨김만 — 대기 클래스와 독립이다.
+    expect(cy().nodes('.filtered-out')).toHaveLength(60);
   });
 });
