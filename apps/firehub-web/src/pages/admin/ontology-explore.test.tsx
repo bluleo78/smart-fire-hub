@@ -10,12 +10,14 @@ vi.mock('next-themes', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }))
 vi.mock('@/hooks/useCanvasBackground', () => ({ useCanvasBackground: () => '#ffffff' }));
 
 import { ONTOLOGY_FAIL, ontologyHandlers, type OntologyRecord } from '@/test/msw/ontologyHandlers';
+import { testAuthValue } from '@/test/testAuthValue';
 import type { GraphData } from '@/types/ontology';
 
 import { createDataset } from '../../../e2e/factories/dataset.factory';
 import { createOntologySummaries } from '../../../e2e/factories/mapping.factory';
 import { createEntityTypeMutation, createOntologyGraph, createOntologySchema } from '../../../e2e/factories/ontology.factory';
 import { createGate } from './adminShared.test-helpers';
+import { lastOntologyStorageKey } from './ontologySelection';
 import { expectGraphControls, expectNodeCount, openDrawerOf, renderOntology } from './ontologyTest.test-helpers';
 
 const GRAPH = createOntologyGraph();
@@ -471,7 +473,7 @@ describe('온톨로지 — 지식 모델 → 그래프 탐색 드릴다운', () 
   it('키보드로 타입을 드릴다운하면 그래프 탐색 탭으로 가 그 타입만 걸러 보인다', async () => {
     const { user, location } = renderOntology('model', { handlers: ontologyHandlers() });
     await drillDownBuilding(user);
-    await waitFor(() => expect(location()).toBe('/knowledge-graph/explore'));
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/explore?ontology=1'));
     await expectNodeCount('instance-graph', 1);
     expect(typeButton(/^Building/)).toHaveAttribute('aria-pressed', 'true');
   });
@@ -509,7 +511,7 @@ describe('온톨로지 — 지식 모델 → 그래프 탐색 드릴다운', () 
     item!.focus();
     await user.keyboard('{Enter}');
     await user.click(within(await screen.findByTestId('type-detail-panel')).getByRole('button', { name: '그래프 탐색에서 보기' }));
-    await waitFor(() => expect(location()).toBe('/knowledge-graph/explore'));
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/explore?ontology=1'));
     // 필터가 걸리지 않았으니 그래프는 걸러지지 않은 전체 노드를 보여준다(모의 그래프 전체)
     await expectNodeCount('instance-graph', GRAPH.nodes.length);
     expect(screen.queryByTestId('active-type-filter-chip')).not.toBeInTheDocument();
@@ -666,5 +668,140 @@ describe('온톨로지 — 그래프 조회 실패·읽기 제한', () => {
     await waitFor(() => expect(screen.queryByTestId('graph-read-restricted')).not.toBeInTheDocument());
     await expectNodeCount('instance-graph', GRAPH.nodes.length);
     expectGraphControls(1);
+  });
+});
+
+describe('온톨로지 — 선택 보존(주소 쿼리·기억값, WD-1692)', () => {
+  // 기억 키 — 화면 테스트의 로그인 사용자·테넌트(testAuthValue)로 만든다
+  const KEY = lastOntologyStorageKey(testAuthValue.user!.id, testAuthValue.activeTenantId)!;
+  const combobox = () => screen.getByRole('combobox', { name: '온톨로지 선택' });
+
+  it('쿼리 ?ontology=<둘째 활성 온톨로지 id> 로 열면 그 온톨로지가 선택된다', async () => {
+    const record: OntologyRecord = {};
+    const { location } = renderOntology('explore', { search: '?ontology=2', handlers: ontologyHandlers({ record }) });
+    await waitFor(() => expect(combobox()).toHaveTextContent('건축물 대장'));
+    await waitFor(() => expect(record.graphPaths).toContain('/api/v1/ontology/2/graph'));
+    // 폴백(첫 활성 = 1)으로 먼저 그래프를 조회하지 않는다 — 처음부터 주소의 온톨로지로 연다
+    expect(record.graphPaths).not.toContain('/api/v1/ontology/1/graph');
+    expect(location()).toBe('/knowledge-graph/explore?ontology=2');
+  });
+
+  it('온톨로지를 고르면 주소 쿼리가 바뀐다(기록을 쌓지 않는다)', async () => {
+    const { user, location } = renderOntology('explore', { handlers: ontologyHandlers() });
+    // 쿼리 없이 열면 폴백(첫 활성)으로 주소를 고친다 — 그래도 기억값은 만들지 않는다(직접 고른 것이 아니다)
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/explore?ontology=1'));
+    expect(localStorage.getItem(KEY)).toBeNull();
+    const historyLength = window.history.length;
+    await user.click(combobox());
+    await user.click(await screen.findByRole('option', { name: '건축물 대장' }));
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/explore?ontology=2'));
+    expect(window.history.length).toBe(historyLength);
+    expect(localStorage.getItem(KEY)).toBe('2');
+  });
+
+  it('쿼리 없이 열면 기억값의 온톨로지가 열리고 주소에 쿼리가 붙는다', async () => {
+    localStorage.setItem(KEY, '2');
+    const { location } = renderOntology('explore', { handlers: ontologyHandlers() });
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/explore?ontology=2'));
+    expect(combobox()).toHaveTextContent('건축물 대장');
+    expect(localStorage.getItem(KEY)).toBe('2');
+  });
+
+  it('주소 쿼리가 기억값보다 앞선다(기억값은 건드리지 않는다)', async () => {
+    localStorage.setItem(KEY, '1');
+    const { location } = renderOntology('explore', { search: '?ontology=2', handlers: ontologyHandlers() });
+    await waitFor(() => expect(combobox()).toHaveTextContent('건축물 대장'));
+    expect(location()).toBe('/knowledge-graph/explore?ontology=2');
+    expect(localStorage.getItem(KEY)).toBe('1');
+  });
+
+  it.each(['99999', 'abc', '-5', '1.5'])('없는 id·숫자 아닌 값(%s)은 폴백으로 열리고 주소가 폴백 id 로 고쳐진다', async (raw) => {
+    const { location } = renderOntology('explore', { search: `?ontology=${raw}`, handlers: ontologyHandlers() });
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/explore?ontology=1'));
+    expect(combobox()).toHaveTextContent('화재조사 보고서');
+    // 잘못된 주소를 고친 것뿐 — 사용자가 고른 것이 아니므로 기억값을 새로 만들지 않는다
+    expect(localStorage.getItem(KEY)).toBeNull();
+  });
+
+  it('기억값이 없는 id 면 폴백으로 열리고 기억값이 폴백 id 로 바뀐다', async () => {
+    localStorage.setItem(KEY, '99999');
+    const { location } = renderOntology('explore', { handlers: ontologyHandlers() });
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/explore?ontology=1'));
+    await waitFor(() => expect(localStorage.getItem(KEY)).toBe('1'));
+    expect(combobox()).toHaveTextContent('화재조사 보고서');
+  });
+
+  it('지식 모델 탭으로 가도 ?ontology 가 유지된다', async () => {
+    const { user, location } = renderOntology('explore', { search: '?ontology=2', handlers: ontologyHandlers() });
+    await waitFor(() => expect(combobox()).toHaveTextContent('건축물 대장'));
+    await user.click(screen.getByRole('tab', { name: '지식 모델' }));
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/model?ontology=2'));
+    await waitFor(() => expect(combobox()).toHaveTextContent('건축물 대장'));
+  });
+
+  it('보관 온톨로지도 쿼리로 복원된다', async () => {
+    const summaries = createOntologySummaries([
+      ...createOntologySummaries(),
+      { id: 3, domain: '보관된 모델', schemaVersion: 1, status: 'archived', entityCount: 6, datasetCount: 0, updatedAt: '2026-09-01T09:00:00Z' },
+    ]);
+    const record: OntologyRecord = {};
+    const { location } = renderOntology('explore', {
+      search: '?ontology=3',
+      handlers: ontologyHandlers({ summaries, record, schemas: { 1: createOntologySchema(), 3: createOntologySchema() } }),
+    });
+    await waitFor(() => expect(combobox()).toHaveTextContent('보관된 모델'));
+    await waitFor(() => expect(record.graphPaths).toContain('/api/v1/ontology/3/graph'));
+    expect(location()).toBe('/knowledge-graph/explore?ontology=3');
+  });
+
+  it('선택한 온톨로지가 목록에서 사라지면 주소·기억값이 폴백 id 로 바뀐다', async () => {
+    let dropSecond = false;
+    const { user, location, queryClient } = renderOntology('explore', {
+      handlers: ontologyHandlers({ summaries: () => createOntologySummaries().filter((o) => !dropSecond || o.id !== 2) }),
+    });
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/explore?ontology=1'));
+    await user.click(combobox());
+    await user.click(await screen.findByRole('option', { name: '건축물 대장' }));
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/explore?ontology=2'));
+    expect(localStorage.getItem(KEY)).toBe('2');
+    // 다른 세션이 지운 것을 다음 조회(폴링)가 알려 준 상황
+    dropSecond = true;
+    await act(() => queryClient.invalidateQueries());
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/explore?ontology=1'));
+    await waitFor(() => expect(localStorage.getItem(KEY)).toBe('1'));
+    expect(combobox()).toHaveTextContent('화재조사 보고서');
+  });
+
+  it('폴링으로 목록 앞에 새 활성 온톨로지가 끼어들어도 보던(폴백) 온톨로지가 바뀌지 않는다 (WD-1605)', async () => {
+    let prepend = false;
+    const extra = { id: 9, domain: '새 모델', schemaVersion: 1, status: 'active' as const, entityCount: 0, datasetCount: 0, updatedAt: '2026-10-01T09:00:00Z' };
+    const { location, queryClient } = renderOntology('explore', {
+      handlers: ontologyHandlers({ summaries: () => (prepend ? [extra, ...createOntologySummaries()] : createOntologySummaries()) }),
+    });
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/explore?ontology=1'));
+    prepend = true;
+    await act(() => queryClient.invalidateQueries());
+    await waitFor(() => expect(queryClient.getQueryData<unknown[]>(['ontologies', 'all'])).toHaveLength(3));
+    expect(location()).toBe('/knowledge-graph/explore?ontology=1');
+    expect(combobox()).toHaveTextContent('화재조사 보고서');
+    expect(localStorage.getItem(KEY)).toBeNull();
+  });
+
+  it('localStorage 가 throw 해도 화면이 렌더된다', async () => {
+    const boom = () => {
+      throw new Error('storage blocked');
+    };
+    const spies = [vi.spyOn(localStorage, 'getItem').mockImplementation(boom), vi.spyOn(localStorage, 'setItem').mockImplementation(boom)];
+    try {
+      const { user, location } = renderOntology('explore', { handlers: ontologyHandlers() });
+      await waitFor(() => expect(location()).toBe('/knowledge-graph/explore?ontology=1'));
+      await expectNodeCount('instance-graph', GRAPH.nodes.length);
+      await user.click(combobox());
+      await user.click(await screen.findByRole('option', { name: '건축물 대장' }));
+      await waitFor(() => expect(location()).toBe('/knowledge-graph/explore?ontology=2'));
+      expect(combobox()).toHaveTextContent('건축물 대장');
+    } finally {
+      for (const s of spies) s.mockRestore();
+    }
   });
 });

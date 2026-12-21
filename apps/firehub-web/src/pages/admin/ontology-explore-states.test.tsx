@@ -40,7 +40,7 @@ describe('온톨로지 탐색 — 0건 빈 상태(WD-1353)', () => {
     const { user, location } = renderOntology('explore', { handlers: ontologyHandlers({ graph: EMPTY }) });
     const empty = await screen.findByTestId('instance-graph-empty');
     await user.click(within(empty).getByRole('button', { name: '지식 모델로 이동' }));
-    await waitFor(() => expect(location()).toBe('/knowledge-graph/model'));
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/model?ontology=1'));
     // location() 은 렌더 전에 바뀐다(WD-1659) — 화면은 기다려 읽는다 (WD-1663)
     await waitFor(() => expect(screen.getByRole('tab', { name: '지식 모델' })).toHaveAttribute('aria-selected', 'true'));
   });

@@ -33,14 +33,21 @@ vi.stubGlobal(
  * @param opts.handlers 이 시험의 핸들러 — 앞쪽이 이긴다. ontologyHandlers() 는 따로 넘긴다
  * @param opts.admin 기본 true(ADMIN). false 면 일반 사용자 — permissions 로 권한 코드를 준다
  * @param opts.permissionsHandler 내 권한 응답을 직접 제어할 때(응답 시점 관찰) permissions 대신 준다
+ * @param opts.search 시작 주소에 붙일 쿼리(예: '?ontology=2') — 주소로 온톨로지를 여는 시험(WD-1692)
  */
 export function renderOntology(
   view: 'explore' | 'model',
-  opts: { handlers: RequestHandler[]; admin?: boolean; permissions?: string[]; permissionsHandler?: RequestHandler },
+  opts: {
+    handlers: RequestHandler[];
+    admin?: boolean;
+    permissions?: string[];
+    permissionsHandler?: RequestHandler;
+    search?: string;
+  },
 ): ScreenResult {
   const admin = opts.admin ?? true;
   return renderScreen(<OntologyPage />, {
-    path: `/knowledge-graph/${view}`,
+    path: `/knowledge-graph/${view}${opts.search ?? ''}`,
     route: '/knowledge-graph/:view',
     handlers: [
       opts.permissionsHandler ?? permissionsHandler(opts.permissions ?? (admin ? ADMIN_PERMISSION_CODES : ['dataset:read'])),

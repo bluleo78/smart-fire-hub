@@ -775,7 +775,7 @@ test.describe('MessageBubble — 마크다운 링크 클라이언트 사이드 �
     await link.click();
 
     // SPA 네비게이션 확인: URL은 이동했지만 window 마커는 유지되어야 한다 (풀 리로드 없음).
-    await expect(page).toHaveURL(/\/knowledge-graph\/model$/);
+    await expect(page).toHaveURL(/\/knowledge-graph\/model(\?.*)?$/);
     const markerSurvived = await page.evaluate(
       () => (window as unknown as { __noReloadMarker__?: boolean }).__noReloadMarker__ === true,
     );

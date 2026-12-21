@@ -517,7 +517,7 @@ describe('온톨로지 편집기 — 자동저장 이탈 가드(#484)', () => {
       await user.click(link);
       expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
       expect(screen.getByText('저장하지 않은 변경사항이 있습니다. 이탈하시겠습니까?')).toBeInTheDocument();
-      expect(location()).toBe('/knowledge-graph/model');
+      expect(location()).toBe('/knowledge-graph/model?ontology=1');
     });
   });
 
@@ -531,7 +531,7 @@ describe('온톨로지 편집기 — 자동저장 이탈 가드(#484)', () => {
       expect(saveChip()).toHaveAttribute('data-state', 'saving');
       await user.click(link);
       expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
-      expect(location()).toBe('/knowledge-graph/model');
+      expect(location()).toBe('/knowledge-graph/model?ontology=1');
     });
   });
 
@@ -542,7 +542,7 @@ describe('온톨로지 편집기 — 자동저장 이탈 가드(#484)', () => {
       await user.click(link);
       await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '취소' }));
       await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
-      expect(location()).toBe('/knowledge-graph/model');
+      expect(location()).toBe('/knowledge-graph/model?ontology=1');
       // location() 은 렌더 전에 바뀐다(WD-1659) — 화면은 기다려 읽는다 (WD-1663)
       await waitFor(() => expect(screen.getByRole('textbox', { name: '설명' })).toHaveValue('변경된 설명'));
     });
@@ -554,7 +554,7 @@ describe('온톨로지 편집기 — 자동저장 이탈 가드(#484)', () => {
       await fill(user, screen.getByRole('textbox', { name: '설명' }), '변경된 설명');
       await user.click(link);
       await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '이탈' }));
-      await waitFor(() => expect(location()).toBe('/knowledge-graph/explore'));
+      await waitFor(() => expect(location()).toBe('/knowledge-graph/explore?ontology=1'));
     });
   });
 
