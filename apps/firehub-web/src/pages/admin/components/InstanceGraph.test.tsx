@@ -994,6 +994,19 @@ describe('InstanceGraph 화면 조절 버튼·키보드 (WD-1696)', () => {
     expect(cy().zoom()).toBe(before.zoom);
   });
 
+  it('버튼에 포커스가 있다가 「배치 중…」으로 disabled 가 되면 포커스가 탭 패널로 옮겨 키 조작이 이어진다', async () => {
+    const { rerender } = await renderReady();
+    btn('확대').focus();
+    expect(btn('확대')).toHaveFocus();
+    // 노드 구성이 달라진 새 그래프 → 다시 배치(「배치 중…」) 로 버튼이 disabled 가 된다.
+    const g2: GraphData = { nodes: [...g.nodes, node('a-9', 'A')], edges: g.edges };
+    rerender(<Host graph={g2} />);
+    advance(100);
+    expect(isLayingOut()).toBe(true);
+    expect(btn('확대')).toBeDisabled();
+    expect(screen.getByTestId('panel')).toHaveFocus();
+  });
+
   it('언마운트 뒤 탭 패널 keydown 이 cy 를 건드리지 않는다(리스너 해제)', async () => {
     const { rerender } = await renderReady();
     // 탭 패널에서 keydown 리스너를 떼는지 본다 — cyRef 가 null 이 되어 막히는 것과 별개로 리스너 자체가 남지 않아야 한다.
