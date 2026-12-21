@@ -15,6 +15,7 @@ import type { TypePalette } from '@/lib/ontology-colors';
 import type { GraphData, GraphNode } from '@/types/ontology';
 
 import GraphKeyboardList from './GraphKeyboardList';
+import { readLastJudgement, rememberJudgement } from './instance-graph-announce';
 import { buildStylesheet, FILTERED_OUT } from './instance-graph-stylesheet';
 
 // 레이아웃 2종(euler/fcose) + expand-collapse(타입 묶기) 확장을 모듈 로드 시 1회 등록
@@ -489,6 +490,56 @@ export default function InstanceGraph(props: Props) {
     });
     return { filteredNodes: nodes, filteredEdges: edges, searchHasMatch: hasMatch };
   }, [graph, deferredActiveTypes, q]);
+
+  // (WD-1682) 이름 검색·타입 필터로 결과가 바뀌면 요약(노드·관계 수)을 스크린리더에 한 번 안내한다 —
+  // 화면(개수·목록)만 바뀌어 낭독되지 않던 문제. 이름 검색·타입 필터·그래프 데이터가 filteredNodes/
+  // filteredEdges 로 모이는 단일 지점이라 어디서 바뀌어도 이 안내 영역 한 곳에서 대응한다(WD-1660 패턴의
+  // 문구·DelayedStatus 구성 — 스킵 방식은 아래 참조 비교로 다르다).
+  // - 0건(그래프는 있는데 결과 0)은 오버레이(검색 0건·타입 필터 0건)가 자기 status 로 안내하므로 여기서
+  //   문구를 비운다 — 같은 polite 안내가 두 영역에서 겹쳐 낭독되기 때문이다.
+  // - seq 는 DelayedStatus 의 announceKey 라서 문구가 같아도(칩 끈다/켜기 반복) 새 노드로 갈아껴 다시 낭독된다.
+  const [resultAnnouncement, setResultAnnouncement] = useState({ text: '', seq: 0 });
+  // 마지막으로 판정한 요약 키·graph 참조 — 안내를 «값이 바뀔 때»로 제한하는 판정값(ModelOutline의 이전 값
+  // 비교와 같은 방식 — 한 번만 소비하는 skip ref 를 쓰면 개발 StrictMode(main.tsx)의 effect 마운트→정리→
+  // 재실행에서 두 번째 실행이 스킵을 통과해 마운트 직후 「전체 — …」를 낭독한다. SchemaGraph WD-1660 은
+  // render 중 값 비교라 디바운스 effect 인 여기와 형태가 다르다).
+  // - 판정값은 컴포넌트 로컬 ref 가 아니라 instance-graph-announce 모듈 스코프다 — OntologyPage 는
+  //   온톨로지 전환(캐시 미스) 시 로딩 중 이 컴포넌트를 unmount 했다가 새 그래프와 함께 재마운트 하는데,
+  //   로컬 ref 는 재마운트마다 리셋되어 첫 실행이 «마운트 첫 실행» 스킵을 타고 완전히 다른 그래프도
+  //   안내하지 않는다(warm 전환만 안내되는 캐시 유무 갈림). 모듈 스코프인 까닭·동시 두 인스턴스가 없다는
+  //   근거는 해당 모듈 머리 주석(instance-graph-announce.ts)에 적었다.
+  // - 판정 이력이 없는 첫 마운트(앱 첫 진입)는 기록만 하고 안내하지 않으며, 같은 값의 재실행(StrictMode
+  //   이중 실행·집합 identity 변화 등)은 기록만 한 값과 같아 스킵된다.
+  // - graph 는 키 문자열(q|typesKey|nodes|edges)이 같아도 참조가 다르면 «바뀜»으로 판정한다 — 설계
+  //   «그래프 데이터가 바뀌어(온톨로지 전환 등) 요약이 같아도 안내» 를 지키기 위해서다(키 문자열은 그대로).
+  useEffect(() => {
+    const typesKey = deferredActiveTypes === null ? '*' : [...deferredActiveTypes].sort().join(',');
+    const key = `${q}|${typesKey}|${filteredNodes.length}|${filteredEdges.length}`;
+    const prev = readLastJudgement();
+    if (prev === null) {
+      // 판정 이력 없는 첫 마운트 — 초기 요약은 안내하지 않고 판정값만 남긴다(이후 같은 값의 재실행이 여기서 스킵된다).
+      // 재마운트(온톨로지 전환 등)에서는 이력이 이미 남아 있으므로 이 갈래를 타지 않고 아래 비교로 넘어간다.
+      rememberJudgement({ key, graph });
+      return;
+    }
+    if (prev.key === key && prev.graph === graph) return; // 값이 안 바뀐 실행(StrictMode 이중 실행·집합 identity 변화 등)은 스킵
+    // 300ms 디바운스 — 검색은 글자마다 결과가 바뀌므로 타이핑이 멈춘 뒤 한 번만 안내한다.
+    // 이전 타이머는 클린업에서 취소되고, 판정값은 실제로 낭독될 때 기록한다 — 취소된 중간 상태는 판정에 남지 않는다.
+    const timer = setTimeout(() => {
+      rememberJudgement({ key, graph });
+      const summary = `지식그래프 노드 ${filteredNodes.length}개, 관계 ${filteredEdges.length}개`;
+      const text =
+        graph.nodes.length > 0 && filteredNodes.length === 0
+          ? '' // 0건은 오버레이 안내 몫 — 우리 영역은 비운다(낡은 개수도 남지 않게 seq 는 올린다)
+          : q !== ''
+            ? `이름 검색 "${q}" — ${summary}`
+            : deferredActiveTypes !== null
+              ? `타입 필터 적용 — ${summary}`
+              : `전체 — ${summary}`;
+      setResultAnnouncement((prevAnnouncement) => ({ text, seq: prevAnnouncement.seq + 1 }));
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [q, deferredActiveTypes, filteredNodes.length, filteredEdges.length, graph]);
 
   const nodeMap = useMemo(() => new Map(filteredNodes.map((n) => [n.key, n])), [filteredNodes]);
 
@@ -1071,6 +1122,15 @@ export default function InstanceGraph(props: Props) {
         onActivate={selectByKey}
         data-testid="instance-graph-node-list"
       />
+
+      {/* (WD-1682) 결과 변경 안내 — 화면에는 보이지 않는(sr-only) 단일 리전. resultAnnouncement 가 바뀔 때만
+          DelayedStatus(WD-815 지연 낭독 규약)가 문구를 갈아끼워 낭독한다. 0건이면 text 가 비어 있어
+          오버레이(검색 0건·타입 필터 0건)의 status 와 polite 안내가 겹치지 않는다. */}
+      <div className="sr-only" data-testid="instance-graph-result-status">
+        {resultAnnouncement.text && (
+          <DelayedStatus announceKey={String(resultAnnouncement.seq)}>{resultAnnouncement.text}</DelayedStatus>
+        )}
+      </div>
 
       {/* (WD-378) 묶기 레이아웃 진행 표시 — 캔버스를 반투명 막으로 덮어 배치 전의 펼쳐진 중간 상태를 가리고,
           가운데에 스피너+문구를 둔다(디자인 시스템 06 위젯 스피너 + 상태 알림 접근성 role=status/aria-live).
