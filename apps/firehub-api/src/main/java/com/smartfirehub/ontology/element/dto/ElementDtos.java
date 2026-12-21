@@ -22,8 +22,20 @@ public final class ElementDtos {
       String type, String description, String naming, String resolution) {}
 
   // null 필드는 변경 없음. type만 담아 보내면 순수 리네임이 된다.
+  // expected(WD-1671)는 칸 단위 기준값 — 사용자가 편집을 시작할 때 본 서버 값이다. 요청한 칸 중 기준값이 있는 칸만 서버가
+  // 지금 값과 비교하고, 다르면 409 EDIT_CONFLICT 다. null 이면 비교하지 않는다(AI 도구·덮어쓰기 재전송 하위 호환).
   public record UpdateEntityTypeRequest(
-      String type, String description, String naming, String resolution) {}
+      String type, String description, String naming, String resolution, Expected expected) {
+
+    // 기준값 없이 보내는 기존 호출부용 생성자.
+    public UpdateEntityTypeRequest(
+        String type, String description, String naming, String resolution) {
+      this(type, description, naming, resolution, null);
+    }
+
+    // 칸별 기준값. null 칸은 그 칸을 비교하지 않는다.
+    public record Expected(String type, String description, String naming, String resolution) {}
+  }
 
   // 생성·수정 결과. properties는 항상 현재 상태 전체를 담는다.
   public record EntityTypeMutation(int schemaVersion, OntologyResponse.EntityType entityType) {}
@@ -40,8 +52,17 @@ public final class ElementDtos {
 
   // null 필드는 변경 없음. unit은 원래 nullable이라 "null로 지우기"를 표현할 수 없다 —
   // 단위 제거가 필요하면 빈 문자열을 보내고 서비스가 null로 정규화한다.
+  // expected 는 UpdateEntityTypeRequest 와 같은 칸 단위 기준값이다(WD-1671).
   public record UpdatePropertyRequest(
-      String name, String description, String dataType, String unit) {}
+      String name, String description, String dataType, String unit, Expected expected) {
+
+    // 기준값 없이 보내는 기존 호출부용 생성자.
+    public UpdatePropertyRequest(String name, String description, String dataType, String unit) {
+      this(name, description, dataType, unit, null);
+    }
+
+    public record Expected(String name, String description, String dataType, String unit) {}
+  }
 
   public record PropertyMutation(int schemaVersion, OntologyResponse.Property property) {}
 
@@ -51,7 +72,16 @@ public final class ElementDtos {
 
   // 끝점(subject/object)은 수정 대상이 아니다. 끝점이 바뀌면 그것은 다른 관계이므로
   // 삭제 후 재생성으로 표현한다 — UNIQUE 제약과 감사 로그가 그만큼 단순해진다.
-  public record UpdateRelationRequest(String relation, String description) {}
+  // expected 는 UpdateEntityTypeRequest 와 같은 칸 단위 기준값이다(WD-1671).
+  public record UpdateRelationRequest(String relation, String description, Expected expected) {
+
+    // 기준값 없이 보내는 기존 호출부용 생성자.
+    public UpdateRelationRequest(String relation, String description) {
+      this(relation, description, null);
+    }
+
+    public record Expected(String relation, String description) {}
+  }
 
   public record RelationMutation(int schemaVersion, OntologyResponse.Triple relation) {}
 }
