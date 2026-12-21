@@ -89,6 +89,13 @@ async function drillDownIncident(page: Page) {
   // WD-1680: 읽기 모드 tap 은 상세 패널을 연다 — 패널의 「그래프 탐색에서 보기」로 드릴다운한다.
   await page.getByTestId('type-detail-panel').getByRole('button', { name: '그래프 탐색에서 보기' }).click();
   await nodeCount(page, 2);
+  // (WD-1689) 평탄 배치는 워커 결과를 나중에 적용하므로 data-node-count 가 2 가 된 때는 아직 흩뿌림 좌표다.
+  // 표시(「배치 중…」)는 노드 수가 바뀐 뒤 한 프레임 늦게 올라오므로 표시가 없다는 것만으로는 배치 전인지 후인지 가릴 수 없다 —
+  // 워커가 결과를 낸 것(E2E/DEV 빌드 전용 카운터)을 먼저 기다리고, 그 뒤 표시가 내려가(마감·좌표 캐시 반영) 있어야 좌표가 최종 값이다.
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __ontologyEulerWorkerRuns?: number }).__ontologyEulerWorkerRuns ?? 0))
+    .toBeGreaterThanOrEqual(1);
+  await expect(page.getByTestId('instance-graph-laying-out')).toHaveCount(0);
 }
 
 const tapNode = (page: Page, key: string) =>
