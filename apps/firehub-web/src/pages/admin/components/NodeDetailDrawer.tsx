@@ -78,6 +78,42 @@ export default function NodeDetailDrawer({
   const docked = useMediaQuery(DOCKED_MQ, true);
   // 드래그 시작점(clientX)과 시작 폭을 보관 — null이면 드래그 중 아님.
   const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
+  // (WD-1681) 인스펙터를 열기 직전에 포커스했던 요소(트리거) — 닫을 때 초점을 여기로 되돌린다.
+  // 넓은 화면(docked)에서 닫으면 focus가 body로 떨어져 키보드 사용자가 자리를 잃었으므로 기억해 둔다.
+  const triggerRef = useRef<HTMLElement | null>(null);
+
+  // (WD-1681) 탭 전환처럼 컴포넌트가 unmount/remount 되면 ref(인스턴스 상태)가 사라지고, 열린 채로
+  // 다시 마운트되면 아래 focusin 리스너가 붙지 않아 아무것도 기록되지 않는다 — 「닫기」를 눌러도
+  // 복원할 대상이 없어 초점이 body로 떨어진다(원래 결함 잔존). remount 직후의 activeElement 는
+  // 방금 누른 탭 트리거라 「열기 직전 자리」로 쓸 수 있으므로, 마운트 시 기록이 비어 있을 때만 시드한다.
+  useEffect(() => {
+    if (triggerRef.current) return;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active !== document.body) triggerRef.current = active;
+  }, []);
+
+  // (WD-1681) 인스펙터가 닫혀 있는 동안(node falsy)에만 문서 focusin으로 마지막 포커스 요소를 기록한다.
+  // 열려 있는 동안에는 리스너를 떼 둔다 — 닫혀 있는 동안만 기록해야 「닫기」 버튼 자신이 트리거로
+  // 기록되는 오염이 생기지 않는다.
+  useEffect(() => {
+    if (node) return undefined;
+    const onFocusIn = (e: Event) => {
+      if (e.target instanceof HTMLElement) triggerRef.current = e.target;
+    };
+    document.addEventListener('focusin', onFocusIn);
+    return () => document.removeEventListener('focusin', onFocusIn);
+  }, [node]);
+
+  // (WD-1681) 닫기 경로(닫기 버튼·모달 닫힘)를 한 곳으로 모은 핸들 — docked(≥768px)일 때만
+  // onClose() 뒤에 초점을 트리거로 되돌린다. onClose()를 먼저 불러야 부모 상태(예: setSelected(null))
+  // 변경과 초점 복원의 순서가 정해지고, React 이벤트 배치 덕분에 그 뒤의 렌더링(인스펙터 제거)은
+  // 핸들이 끝난 뒤에 와 초점이 흔들리지 않는다. 좁은 화면 모달은 Radix가 자체 복원을 하므로
+  // docked 판정으로 겹치지 않는다. 기억한 트리거가 이미 DOM에서 빠졌으면 조용히 건너뛴다.
+  const handleClose = () => {
+    const trigger = triggerRef.current;
+    onClose();
+    if (docked && trigger && document.contains(trigger)) trigger.focus();
+  };
 
   // window 리스너로 캔버스 밖 드래그까지 추적한다(핸들은 mount 시 1회만 바인딩).
   useEffect(() => {
@@ -163,7 +199,7 @@ export default function NodeDetailDrawer({
           <span className="h-3 w-3 rounded-full" style={{ background: palette.color(node.type) }} />
           <Heading className="text-sm font-semibold">{node.type}</Heading>
         </div>
-        <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label="닫기">
+        <Button variant="ghost" size="icon-sm" onClick={handleClose} aria-label="닫기">
           <X className="h-4 w-4" />
         </Button>
       </div>
@@ -228,7 +264,7 @@ export default function NodeDetailDrawer({
   // 처리하고, 포털로 렌더되므로 그래프 캔버스는 폭을 빼앗기지 않는다. 리사이즈 핸들은 의미가 없어 두지 않는다.
   if (!docked) {
     return (
-      <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <Dialog open onOpenChange={(open) => !open && handleClose()}>
         <DialogContent
           showCloseButton={false}
           className="max-h-[85dvh] gap-0 overflow-y-auto p-0"
