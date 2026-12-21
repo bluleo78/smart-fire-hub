@@ -407,7 +407,7 @@ export default function InstanceGraph(props: Props) {
   // 돌아와 InstanceGraph 가 재마운트될 때 focusSeq(부모 상태에 남아 있음)와 달라 첫 effect 를
   // "이동"으로 오인해, 화면 맞춤(fit)을 덮고 옛 노드로 확대해 버린다.
   const prevFocusSeqRef = useRef(focusSeq);
-  // (WD-1398 지적 1) 묶기 배치는 rAF·setTimeout 뒤에 도착하는 비동기 재그리기다 — 그동안 선택 effect 는
+  // (WD-1398 지적 1) 묶기·평탄(WD-1685) 배치는 rAF·setTimeout 뒤에 도착하는 비동기 재그리기다 — 그동안 선택 effect 는
   // 중앙 이동을 미루고, 배치 끝(layoutstop)에서 접기·fit 이후 중앙으로 옮기게 한다.
   const asyncRedrawRef = useRef(false);
   // (WD-1398 지적 5) 렌더 본문에서 ref 에 값을 넣으면 렌더가 중간에 어긋나는(StrictMode 이중 렌더·중단) 경우
@@ -818,7 +818,7 @@ export default function InstanceGraph(props: Props) {
       summary = large;
     }
 
-    // 캔버스 요소를 현재 필터 결과로 교체한다. 묶기 재배치는 프레임 양보 뒤에 이 함수를 부르므로,
+    // 캔버스 요소를 현재 필터 결과로 교체한다. 묶기·평탄 재배치는 프레임 양보 뒤에 이 함수를 부르므로,
     // 예약이 취소되면 캔버스는 이전 화면을 그대로 유지한다(canvas*Ref도 그대로).
     // 수천 개 요소의 제거·추가는 batch로 묶어 요소마다 스타일·경계 재계산이 일어나지 않게 한다.
     const renderElements = () => {
@@ -912,14 +912,60 @@ export default function InstanceGraph(props: Props) {
       return;
     }
 
+    // (WD-378) 배치(요소 교체·접기·레이아웃)는 animate:false로 메인 스레드를 끝날 때까지 점유한다. 바로 실행하면
+    // 「배치 중…」 표시가 그려질 틈이 없으므로, 표시 상태를 올리는 프레임과 그것이 실제로 칠해지는 프레임을
+    // 하나씩 양보한 뒤 실행한다: rAF①에서 flushSync로 상태를 올려 그 자리에서 DOM에 커밋하고(이 프레임의 칠하기에
+    // 포함된다), rAF②가 오면 그 프레임이 칠해진 것이므로 setTimeout(0)으로 다음 태스크에서 배치를 시작한다.
+    // flushSync를 쓰는 이유: 일반 setState는 React가 별도 태스크에서 커밋하는데, 부하가 크면 그 태스크가 rAF②
+    // 뒤로 밀려 표시가 칠해지기 전에 배치가 시작될 수 있다(E2E에서 실제로 재현됨).
+    // 실행 전에 필터가 또 바뀌거나 언마운트되면 반환한 cleanup이 예약을 취소해, 지나간 필터 결과로
+    // 배치·접기가 뒤늦게 도는 일을 막는다(그동안 캔버스는 이전 화면을 반투명 막 아래에 유지한다).
+    // (WD-1685) 묶기·평탄 일반 경로가 함께 쓰도록 함수로 뽑았다.
+    function scheduleDeferred(run: () => void): () => void {
+      let cancelled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let raf2 = 0;
+      // (WD-1398 지적 1) 비동기 재그리기가 예약됐다 — 선택 effect 는 이 표시를 보고 중앙 이동을 미룬다.
+      asyncRedrawRef.current = true;
+      const raf1 = requestAnimationFrame(() => {
+        flushSync(() => setLayingOut(true));
+        raf2 = requestAnimationFrame(() => {
+          timer = setTimeout(() => {
+            if (cancelled) return;
+            try {
+              run();
+            } finally {
+              // 레이아웃 종료 콜백(접기·화면 맞춤 포함)은 run() 안에서 동기로 끝나므로 여기서 표시를 내린다.
+              // 중앙 이동도 그 안에서 마감되었으니 비동기 재그리기 대기 표시를 내린다.
+              asyncRedrawRef.current = false;
+              setLayingOut(false);
+            }
+          }, 0);
+        });
+      });
+      return () => {
+        cancelled = true;
+        asyncRedrawRef.current = false;
+        cancelAnimationFrame(raf1);
+        cancelAnimationFrame(raf2);
+        clearTimeout(timer);
+        setLayingOut(false);
+      };
+    }
+
+    // (WD-1685) 평탄 일반 경로도 묶기 경로와 같이 프레임을 양보한 뒤 그리고 배치한다 — euler 배치가 클릭 핸들러
+    // 안에서 동기로 돌아 뷰 전환 클릭이 막히던 것을 없앤다(4x 에서 클릭 440~592ms·long task 279~361ms).
+    // 아래 예약 코드는 묶기 경로와 공용이다(scheduleDeferred).
     if (!grouped) {
-      renderElements();
-      // 기존 위치가 있던 노드는 잠가 레이아웃이 건드리지 못하게 한다 — 결과적으로 새 노드만
-      // 배치 대상이 되는 partial-layout이 되어, 드래그로 옮긴 위치가 유지된다(#496). 배치는 보이는 요소에만 돈다.
-      // (WD-1398 지적 1) 중앙 이동은 배치가 끝난 뒤에 — 배치 전에 옮기면 euler 가 노드를 다시 배치해
-      // 옮긴 자리가 보장되지 않는다. onStop 은 배치가 동기든 비동기든 layoutstop 에서 한 번 부른다.
-      layoutVisiblePartially(cy, positionsRef.current, () => consumePendingCenter(true));
-      return;
+      const runFlatLayout = () => {
+        renderElements();
+        // 기존 위치가 있던 노드는 잠가 레이아웃이 건드리지 못하게 한다 — 결과적으로 새 노드만
+        // 배치 대상이 되는 partial-layout이 되어, 드래그로 옮긴 위치가 유지된다(#496). 배치는 보이는 요소에만 돈다.
+        // (WD-1398 지적 1) 중앙 이동은 배치가 끝난 뒤에 — 배치 전에 옮기면 euler 가 노드를 다시 배치해
+        // 옮긴 자리가 보장되지 않는다. onStop 은 배치가 동기든 비동기든 layoutstop 에서 한 번 부른다.
+        layoutVisiblePartially(cy, positionsRef.current, () => consumePendingCenter(true));
+      };
+      return scheduleDeferred(runFlatLayout);
     }
 
     // 묶기 재배치. 묶기 모드에서는 노드를 잠그지 않는다 — 타입별로 노드를 다시 모아야 하는데 기존 좌표로 전부
@@ -969,43 +1015,7 @@ export default function InstanceGraph(props: Props) {
       layout.run();
     };
 
-    // (WD-378) 묶기 배치(요소 교체·접기·레이아웃)는 animate:false로 메인 스레드를 끝날 때까지 점유한다. 바로 실행하면
-    // 「배치 중…」 표시가 그려질 틈이 없으므로, 표시 상태를 올리는 프레임과 그것이 실제로 칠해지는 프레임을
-    // 하나씩 양보한 뒤 실행한다: rAF①에서 flushSync로 상태를 올려 그 자리에서 DOM에 커밋하고(이 프레임의 칠하기에
-    // 포함된다), rAF②가 오면 그 프레임이 칠해진 것이므로 setTimeout(0)으로 다음 태스크에서 배치를 시작한다.
-    // flushSync를 쓰는 이유: 일반 setState는 React가 별도 태스크에서 커밋하는데, 부하가 크면 그 태스크가 rAF②
-    // 뒤로 밀려 표시가 칠해지기 전에 배치가 시작될 수 있다(E2E에서 실제로 재현됨).
-    // 실행 전에 필터가 또 바뀌거나 언마운트되면 cleanup이 예약을 취소해, 지나간 필터 결과로
-    // 배치·접기가 뒤늦게 도는 일을 막는다(그동안 캔버스는 이전 화면을 반투명 막 아래에 유지한다).
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let raf2 = 0;
-    // (WD-1398 지적 1) 비동기 재그리기가 예약됐다 — 선택 effect 는 이 표시를 보고 중앙 이동을 미룬다.
-    asyncRedrawRef.current = true;
-    const raf1 = requestAnimationFrame(() => {
-      flushSync(() => setLayingOut(true));
-      raf2 = requestAnimationFrame(() => {
-        timer = setTimeout(() => {
-          if (cancelled) return;
-          try {
-            runGroupedLayout();
-          } finally {
-            // 레이아웃 종료 콜백(접기·화면 맞춤 포함)은 run() 안에서 동기로 끝나므로 여기서 표시를 내린다.
-            // 중앙 이동도 그 안에서 마감되었으니 비동기 재그리기 대기 표시를 내린다.
-            asyncRedrawRef.current = false;
-            setLayingOut(false);
-          }
-        }, 0);
-      });
-    });
-    return () => {
-      cancelled = true;
-      asyncRedrawRef.current = false;
-      cancelAnimationFrame(raf1);
-      cancelAnimationFrame(raf2);
-      clearTimeout(timer);
-      setLayingOut(false);
-    };
+    return scheduleDeferred(runGroupedLayout);
   }, [filteredNodes, filteredEdges, grouped, palette, graph]);
 
   // 테마 전환 → 스타일시트만 갱신(레이아웃은 유지해 노드 위치가 흔들리지 않게 한다).

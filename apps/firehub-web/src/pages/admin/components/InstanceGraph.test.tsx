@@ -1,14 +1,19 @@
-import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createTypePalette } from '@/lib/ontology-colors';
 import type { GraphData } from '@/types/ontology';
 
 // 캔버스(Cytoscape)는 jsdom 에서 그려지지 않으므로 어떤 호출에도 자기 자신을 돌려주는 가짜로 대체한다.
 // 이 테스트는 0건 오버레이의 분기·문구·콜백만 본다(WD-1127).
+// (WD-1685) layout 접근 횟수를 세어 평탄 배치가 언제 도는지 본다.
+const layoutSpy = vi.hoisted(() => ({ calls: 0 }));
 vi.mock('cytoscape', () => {
   const fake: unknown = new Proxy(function () {}, {
-    get: (_t, prop) => (prop === 'length' ? 0 : prop === 'then' ? undefined : fake),
+    get: (_t, prop) => {
+      if (prop === 'layout') layoutSpy.calls += 1;
+      return prop === 'length' ? 0 : prop === 'then' ? undefined : fake;
+    },
     apply: () => fake,
   });
   const cytoscape = Object.assign(() => fake, { use: () => {} });
@@ -75,5 +80,66 @@ describe('InstanceGraph 0건 오버레이 (WD-1127)', () => {
     expect(overlay).toHaveTextContent('선택한 타입에 맞는 노드가 없습니다.');
     expect(screen.queryByRole('button', { name: '검색 초기화' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '타입 필터 초기화' })).toBeInTheDocument();
+  });
+});
+
+describe('InstanceGraph 평탄 배치 지연 (WD-1685)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** 노드가 있는 평탄 그래프를 가짜 타이머 아래에서 그린다. 그리기 직전 배치 호출 수를 0으로 맞춘다. */
+  function renderFlatWithFakeTimers() {
+    vi.useFakeTimers();
+    layoutSpy.calls = 0;
+    return renderGraph({ activeTypes: new Set(['A']), search: '' });
+  }
+
+  it('새 그래프를 그린 직후에는 배치가 돌지 않고, 프레임·타이머가 지나야 1회 돌며 「배치 중…」 표시가 올랐다 내려간다', () => {
+    renderFlatWithFakeTimers();
+    // 동기로는 배치하지 않는다 — 클릭 핸들러가 배치에 막히지 않게 하는 것이 목적이다.
+    expect(layoutSpy.calls).toBe(0);
+
+    act(() => {
+      vi.advanceTimersByTime(20); // rAF① — 표시를 올린다
+    });
+    expect(screen.getByText('배치 중…')).toBeInTheDocument();
+    expect(layoutSpy.calls).toBe(0);
+
+    act(() => {
+      vi.advanceTimersByTime(60); // rAF② → setTimeout(0) — 배치 실행
+    });
+    expect(layoutSpy.calls).toBe(1);
+    expect(screen.queryByText('배치 중…')).not.toBeInTheDocument();
+  });
+
+  it('배치 전에 언마운트하면 예약이 취소돼 배치가 돌지 않는다', () => {
+    const { unmount } = renderFlatWithFakeTimers();
+    unmount();
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(layoutSpy.calls).toBe(0);
+  });
+
+  it('배치 전에 필터가 바뀌면 이전 예약은 취소되고 새 예약만 1회 돈다', () => {
+    const { rerender } = renderFlatWithFakeTimers();
+    act(() => {
+      vi.advanceTimersByTime(20);
+    });
+    rerender(
+      <InstanceGraph
+        graph={graph}
+        palette={createTypePalette(['A', 'B'])}
+        onNodeSelect={() => {}}
+        activeTypes={new Set(['A', 'B'])}
+        search="노드"
+      />,
+    );
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(layoutSpy.calls).toBe(1);
+    expect(screen.queryByText('배치 중…')).not.toBeInTheDocument();
   });
 });
