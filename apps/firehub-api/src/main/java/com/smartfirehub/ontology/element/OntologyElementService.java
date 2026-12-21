@@ -1,6 +1,7 @@
 package com.smartfirehub.ontology.element;
 
 import com.smartfirehub.audit.service.AuditLogService;
+import com.smartfirehub.global.exception.EditConflictException;
 import com.smartfirehub.global.platformdb.OutboxWakeupChannel;
 import com.smartfirehub.mapping.service.MappingReferenceService;
 import com.smartfirehub.ontology.OntologyRules;
@@ -32,8 +33,9 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 // 지식 모델의 요소(타입·속성·관계) 단위 편집. 전체 스키마를 왕복시키던 원샷 PUT(OntologyService의
 // updateOntology — S2 Task 7에서 삭제됨)과 달리 한 요소만 바꾸므로 낙관적 잠금(baseVersion/409)이
-// 필요 없다 — 서로 다른 요소를 고치는 것은 충돌이 아니고, 같은 요소는 last-write-wins로 충분하다
-// (편집자가 ADMIN 소수).
+// 필요 없다 — 서로 다른 요소를 고치는 것은 충돌이 아니다.
+// WD-1671: 같은 요소의 같은 칸을 동시에 고치는 경우만 칸 단위 기준값(expected)으로 막는다 — 요청한 칸 중 기준값이 있는 칸만
+// 행 잠금(assertEditable) 뒤에 지금 값과 비교해 다르면 409 EDIT_CONFLICT. 기준값이 없으면 예전처럼 last-write-wins 다.
 // 대신 모든 뮤테이션이 schema_version을 올려, 클라이언트가 "남이 바꿨는지"를 감지할 수 있게 한다.
 @Service
 @RequiredArgsConstructor
@@ -197,9 +199,16 @@ public class OntologyElementService {
             OntologyRules.trimTypeName(rawReq.type()),
             rawReq.description(),
             rawReq.naming(),
-            rawReq.resolution());
+            rawReq.resolution(),
+            rawReq.expected());
     assertEditable(ontologyId);
     String currentName = requireType(ontologyId, entityTypeId);
+    // WD-1671: 행 잠금 뒤 현재 값과 칸 단위로 비교한다(잠금 전에 읽으면 동시 저장과 어긋난다).
+    if (req.expected() != null
+        && req.expected().hasComparable(req)
+        && req.expected().conflictsWith(req, findEntityType(ontologyId, entityTypeId))) {
+      throw new EditConflictException(editConflictMessage("엔티티 타입"));
+    }
 
     // null = 변경 없음. 값이 온 필드만 검증한다.
     if (req.type() != null) {
@@ -268,6 +277,11 @@ public class OntologyElementService {
     return new EntityTypeDeletion(version, deletedRelationIds, null);
   }
 
+  // 충돌 안내 문구 — 대상(엔티티 타입·속성·관계)만 바뀐다.
+  private static String editConflictMessage(String label) {
+    return "다른 사용자가 이 " + label + "을(를) 먼저 수정했습니다. 다시 불러온 뒤 저장하세요.";
+  }
+
   // 대상 타입이 이 온톨로지에 실제로 있는지 확인하고 현재 이름을 돌려준다.
   // 없으면 404다 — 낡은 화면이 이미 사라진 요소를 지목한 경우이고, 클라이언트는 이 코드를 보고
   // 사용자에게 에러를 띄우는 대신 조용히 온톨로지를 재조회해 화면을 맞춘다(400이면 구분이 안 된다).
@@ -308,6 +322,12 @@ public class OntologyElementService {
     assertEditable(ontologyId);
     String typeName = requireType(ontologyId, entityTypeId);
     String currentName = requireProperty(entityTypeId, propertyId);
+    // WD-1671: 행 잠금 뒤 요청한 칸의 기준값을 지금 값과 비교한다.
+    if (req.expected() != null
+        && req.expected().hasComparable(req)
+        && req.expected().conflictsWith(req, findProperty(ontologyId, entityTypeId, propertyId))) {
+      throw new EditConflictException(editConflictMessage("속성"));
+    }
 
     if (req.name() != null) {
       validatePropertyName(
@@ -414,6 +434,10 @@ public class OntologyElementService {
       long ontologyId, long relationId, UpdateRelationRequest req) {
     assertEditable(ontologyId);
     OntologyResponse.Triple current = requireRelation(ontologyId, relationId);
+    // WD-1671: 행 잠금 뒤 요청한 칸의 기준값을 지금 값과 비교한다.
+    if (req.expected() != null && req.expected().conflictsWith(req, current)) {
+      throw new EditConflictException(editConflictMessage("관계"));
+    }
 
     if (req.relation() != null) {
       // blank 검사 문구는 OntologyRules가 단일 소유한다 — 여기서 다시 선언하지 않는다.

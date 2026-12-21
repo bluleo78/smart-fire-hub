@@ -38,7 +38,7 @@ describe('온톨로지 편집기 — 타입 필드 자동 저장', () => {
     await user.tab();
     await waitFor(() => expect(patch.requests).toHaveLength(1));
     // PATCH 의미론상 null 도 「값 있음」이라 바뀐 필드만 보내야 한다 — toEqual 은 여분 키가 있으면 실패한다
-    expect(patch.requests[0]).toEqual({ description: '바뀐 설명' });
+    expect(patch.requests[0]).toEqual({ description: '바뀐 설명', expected: { description: '물리적 장소/건물' } });
   });
 
   it('해상도 정책 Select 를 바꾸면 즉시(디바운스 없이) 그 필드만 담아 PATCH 가 나간다', async () => {
@@ -47,7 +47,7 @@ describe('온톨로지 편집기 — 타입 필드 자동 저장', () => {
     await user.click(screen.getByRole('combobox', { name: '해상도 정책' }));
     await user.click(await screen.findByRole('option', { name: '정확 매칭' }));
     await waitFor(() => expect(patch.requests).toHaveLength(1));
-    expect(patch.requests[0]).toEqual({ resolution: 'exact' });
+    expect(patch.requests[0]).toEqual({ resolution: 'exact', expected: { resolution: 'embedding' } });
   });
 
   it('타입 이름 칸은 100자에서 입력이 멈춘다(WD-1187)', async () => {
@@ -195,7 +195,7 @@ describe('온톨로지 편집기 — 타입 필드 자동 저장', () => {
     await fill(user, field('타입 이름'), '  새건물  ');
     await user.tab();
     await waitFor(() => expect(patch.requests).toHaveLength(1));
-    expect(patch.requests[0]).toEqual({ type: '새건물' }); // trim 된 값으로 전송
+    expect(patch.requests[0]).toEqual({ type: '새건물', expected: { type: 'Building' } }); // trim 된 값으로 전송
     await waitFor(() => expect(field('타입 이름')).toHaveValue('새건물')); // 화면 draft 도 정리된다
     // 값 변경 없이 포커스했다 벗어나면 재전송되지 않는다 — draft===committed 이므로 dirty 가 아니다(디바운스 시간까지 감안)
     await user.click(field('타입 이름'));
@@ -245,7 +245,7 @@ describe('온톨로지 편집기 — 속성 CRUD', () => {
     await fill(user, within(row()).getByLabelText('Damage 속성 이름'), '피해액수정');
     await user.tab();
     await waitFor(() => expect(update.requests).toHaveLength(1));
-    expect(update.requests[0]).toEqual({ name: '피해액수정' });
+    expect(update.requests[0]).toEqual({ name: '피해액수정', expected: { name: '피해액' } });
 
     await user.click(within(row()).getByLabelText('Damage 속성 삭제'));
     // #419 — 속성 삭제도 확인 다이얼로그를 거친 뒤에만 요청이 나간다 — 창이 뜬 뒤 늦게 나가는 요청까지 본다(동기 0건 단언은 늦은 요청을 놓친다)
@@ -282,7 +282,7 @@ describe('온톨로지 편집기 — 속성 CRUD', () => {
     await user.tab();
     await waitFor(() => expect(patch.requests).toHaveLength(1));
     // null 이면 PATCH 의미론상 「변경 없음」이라 서버가 지우지 않는다 — 반드시 빈 문자열이어야 한다
-    expect(patch.requests[0]).toEqual({ unit: '' });
+    expect(patch.requests[0]).toEqual({ unit: '', expected: { unit: '원' } });
   });
 
   it('예약어 속성명은 API 호출 없이 로컬에서 차단되고 aria-invalid + aria-describedby 가 붙는다', async () => {
@@ -459,11 +459,11 @@ describe('온톨로지 편집기 — 관계 편집·삭제', () => {
     await user.tab();
     await waitFor(() => expect(patch.requests).toHaveLength(1));
     // 관계명만 실린다 — description 은 물론 끝점도 절대 담기지 않는다(끝점은 수정 대상이 아니다)
-    expect(patch.requests[0]).toEqual({ relation: 'HAPPENED_AT' });
+    expect(patch.requests[0]).toEqual({ relation: 'HAPPENED_AT', expected: { relation: 'OCCURRED_AT' } });
     await fill(user, desc(), '바뀐 설명');
     await user.tab();
     await waitFor(() => expect(patch.requests).toHaveLength(2));
-    expect(patch.requests[1]).toEqual({ description: '바뀐 설명' });
+    expect(patch.requests[1]).toEqual({ description: '바뀐 설명', expected: { description: '사건이 발생한 장소' } });
   });
 
   it('관계명을 비우면 PATCH 없이 로컬에서 막히고 aria-invalid 가 오류 문구에 이어진다', async () => {
@@ -695,7 +695,7 @@ describe('온톨로지 편집기 — 데이터셋 매핑 사용처 삭제 차단
     await view.user.click(typeSelect);
     await view.user.click(await screen.findByRole('option', { name: 'date' }));
     expect(await screen.findByText(message)).toBeInTheDocument();
-    expect(patch.requests).toEqual([{ dataType: 'date' }]);
+    expect(patch.requests).toEqual([{ dataType: 'date', expected: { dataType: 'number' } }]);
     // 저장되지 않았으므로 화면도 원래 자료형을 보인다
     await waitFor(() => expect(typeSelect).toHaveTextContent('number'));
     await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'error'));

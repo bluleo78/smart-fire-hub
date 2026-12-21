@@ -525,6 +525,6 @@ describe('온톨로지 — 상태 배너와 빈 상태', () => {
     await user.type(desc, '수정됨');
     await user.tab(); // 칸을 벗어날 때 자동 저장된다
     await waitFor(() => expect(patch.requests).toHaveLength(1));
-    expect(patch.requests[0]).toEqual({ description: '수정됨' });
+    expect(patch.requests[0]).toEqual({ description: '수정됨', expected: { description: '사건/이벤트 (예: 발생한 화재)' } });
   });
 });

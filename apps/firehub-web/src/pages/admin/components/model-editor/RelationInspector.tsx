@@ -425,7 +425,8 @@ function EditRelationForm({
 }) {
   const nameField = useAutosaveText(
     relation.relation,
-    (value) => mutations.updateRelation(relation.id, { relation: value }),
+    (value, { baseline, reset }) =>
+      mutations.updateRelation(relation.id, { relation: value, expected: { relation: baseline } }, { onReload: reset }),
     // blank 차단 다음에 중복 차단 — 끝점(주어/목적어)은 이 폼에서 고정이므로 트리플 중 관계명만
     // 바뀐다. excludeId로 관계 자기 자신을 목록에서 빼야 이름을 바꾸지 않는 편집(원래 이름 재입력)이
     // 스스로와 충돌해 중복으로 오진단되지 않는다.
@@ -434,8 +435,8 @@ function EditRelationForm({
       validateTripleUniqueness(schema.relations, relation.subject, value, relation.object, relation.id),
     true, // trim(리뷰 M-7) — EntityInspector M-1과 동일한 이유: 검증·중복 비교·전송을 같은 정규화된 값으로.
   );
-  const descriptionField = useAutosaveText(relation.description, (value) =>
-    mutations.updateRelation(relation.id, { description: value }),
+  const descriptionField = useAutosaveText(relation.description, (value, { baseline, reset }) =>
+    mutations.updateRelation(relation.id, { description: value, expected: { description: baseline } }, { onReload: reset }),
   );
   // WD-129: 이 관계(트리플)를 쓰는 데이터셋 매핑 — 있으면 삭제 확인 창이 안내하고 삭제를 막는다(서버도 409 로 거부).
   const { data: ontologyMappingUsage } = useOntologyMappingUsage(mutations.ontologyId);

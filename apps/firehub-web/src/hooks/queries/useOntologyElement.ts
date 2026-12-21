@@ -5,14 +5,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import { ontologyElementApi } from '@/api/ontology-element';
-import { extractApiError, handleApiError } from '@/lib/api-error';
+import { extractApiError, handleApiError, isEditConflict } from '@/lib/api-error';
 import { isMappingInUseError, isMappingTypeConflictError } from '@/lib/ontology-mapping-usage';
 import type {
   CreateEntityTypeRequest,
   CreatePropertyRequest,
   CreateRelationRequest,
+  EntityTypeMutation,
   OntologySchema,
   PatchOntologyRequest,
+  PropertyMutation,
+  RelationMutation,
   UpdateEntityTypeRequest,
   UpdatePropertyRequest,
   UpdateRelationRequest,
@@ -31,6 +34,22 @@ export type MutationFeedback = {
   /** 성공 — 캐시 갱신(onSuccess) 뒤에 불린다 */
   onSucceeded?: () => void;
 };
+
+/**
+ * WD-1671: 요소 수정이 409 EDIT_CONFLICT 로 거부됐을 때 충돌 창이 쓰는 정보.
+ * label 은 창 문구의 대상 이름, overwrite 는 기준값 없이 같은 요청을 다시 보내는 일(내 변경으로 덮어쓰기),
+ * onReload 는 다시 불러온 뒤 그 칸의 입력값을 서버 값으로 맞추는 일(호출부가 칸을 안다).
+ */
+export interface EditConflictInfo {
+  label: string;
+  overwrite: () => Promise<unknown>;
+  onReload?: () => void;
+}
+
+/** 수정 훅 호출부가 넘기는 선택 인자 — 충돌 창의 「다시 불러오기」가 그 칸 입력값을 되돌리는 데 쓴다. */
+export interface UpdateOptions {
+  onReload?: () => void;
+}
 
 /**
  * WD-129: 요소별 데이터셋 매핑 사용처 캐시 키. ['ontology', id] 아래에 두지 않는다 — 그 키는 스키마 캐시라
@@ -116,6 +135,8 @@ export function useOntologyElementMutations(ontologyId: number) {
   // state로 별도로 노출한다 — lastFailedRef 자체는 ref라 값이 바뀌어도 리렌더를 유발하지 않는다.
   const [canRetry, setCanRetry] = useState(false);
   const [saveState, setSaveState] = useState<SaveState>('idle');
+  // WD-1671: 열려 있는 편집 충돌 창 정보. 한 번에 하나만 둔다 — 같은 칸의 재시도나 다른 칸의 409 가 와도 창이 겹치지 않게 합친다.
+  const [editConflict, setEditConflict] = useState<EditConflictInfo | null>(null);
   // runMutation 자기 자신을 재시도 클로저 안에서 이름으로 참조하면(recursion) lint가
   // "선언 전 접근"으로 막는다(react-hooks 플러그인이 TDZ를 정적으로 못 검증) — 매 렌더 최신
   // runMutation을 담아두는 ref로 우회한다. ref 갱신은 렌더마다 일어나는 대입일 뿐이라 안전하다.
@@ -124,6 +145,7 @@ export function useOntologyElementMutations(ontologyId: number) {
       fn: () => Promise<{ data: T }>,
       onSuccess: (data: T) => void,
       feedback?: MutationFeedback,
+      conflict?: EditConflictInfo,
     ) => Promise<T | undefined>) | null
   >(null);
 
@@ -163,6 +185,7 @@ export function useOntologyElementMutations(ontologyId: number) {
       fn: () => Promise<{ data: T }>,
       onSuccess: (data: T) => void,
       feedback?: MutationFeedback,
+      conflict?: EditConflictInfo,
     ): Promise<T | undefined> => {
       begin();
       try {
@@ -174,7 +197,29 @@ export function useOntologyElementMutations(ontologyId: number) {
       } catch (error) {
         // 404는 "낡은 화면" 신호일 뿐 재시도로 해결되지 않는다(대상 자체가 이미 없음) — lastFailedRef를
         // 채우지 않는다. 그 외 실패(네트워크/5xx 등)만 같은 요청을 다시 시도할 가치가 있다.
-        if (axios.isAxiosError(error) && error.response?.status === 404) {
+        if (conflict && isEditConflict(error)) {
+          // WD-1671: 다른 사용자·탭이 같은 칸을 먼저 저장했다. 토스트 대신 공용 충돌 창을 띄운다.
+          // 같은 기준값으로 다시 보내면 같은 409 라 재시도 어포던스는 주지 않는다(창에서 고르게 한다).
+          // 이미 창이 열려 있으면 새 충돌을 버리지 않고 합친다 — 다시 불러오기·덮어쓰기가 그 칸도 함께 처리하게.
+          // 라벨이 서로 다르면(타입·속성 등) 한 쪽 이름만 말하면 사용자에게 틀린 대상을 알리게 되므로 중립 라벨 「항목」을 쓴다
+          // (창 문구 「다른 사용자가 이 <대상>을(를) 먼저 수정했습니다」 에 그대로 들어가도 자연스럽다).
+          setEditConflict((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  label: prev.label === conflict.label ? prev.label : '항목',
+                  overwrite: async () => {
+                    await prev.overwrite();
+                    await conflict.overwrite();
+                  },
+                  onReload: () => {
+                    prev.onReload?.();
+                    conflict.onReload?.();
+                  },
+                }
+              : conflict,
+          );
+        } else if (axios.isAxiosError(error) && error.response?.status === 404) {
           const message = '이미 삭제된 요소입니다 — 최신 상태로 새로고침했습니다.';
           if (feedback?.onFailed) feedback.onFailed(message);
           else toast.error(message);
@@ -196,7 +241,7 @@ export function useOntologyElementMutations(ontologyId: number) {
           if (feedback?.onFailed) feedback.onFailed(extractApiError(error, '저장에 실패했습니다.'));
           else handleApiError(error, '저장에 실패했습니다.');
           lastFailedRef.current = () => {
-            void runMutationRef.current?.(fn, onSuccess, feedback);
+            void runMutationRef.current?.(fn, onSuccess, feedback, conflict);
           };
           setCanRetry(true);
         }
@@ -255,42 +300,51 @@ export function useOntologyElementMutations(ontologyId: number) {
   );
 
   const updateEntityType = useCallback(
-    (etId: number, req: UpdateEntityTypeRequest) =>
-      runMutation(
-        () => ontologyElementApi.updateEntityType(ontologyId, etId, req),
-        (data) => {
-          // WD-1646: 서버가 이름 바뀜에 맞춰 적재 노드의 type 도 고쳤으므로 인스턴스 그래프 캐시를 낡았다고 표시한다.
-          // 요청에 type 이 실렸는지로 판정한다 — 캐시의 옛 이름과 비교하면 캐시가 비었거나 이미 갱신된 경우를 놓친다.
-          // 설명만 바꾼 저장(type 없음)은 노드가 안 바뀌므로 건드리지 않는다.
-          if (req.type != null) {
-            queryClient.invalidateQueries({ queryKey: graphQueryKey });
-          }
-          commitMutation(queryClient, queryKey, data.schemaVersion, (schema) => {
-            // relations[].subject/object는 타입 "이름"을 사람이 읽는 표시용으로 들고 있다.
-            // (S3 Task 1 갱신) SchemaGraph의 cytoscape 노드/엣지 id는 더 이상 이 이름이 아니라
-            // entityTypeId라, 캔버스는 이 remap에 의존하지 않는다 — 리네임 후 remap을 생략해도
-            // 캔버스가 크래시하지는 않는다. 하지만 이 remap을 지우면 안 된다: ModelOutline·
-            // RelationInspector·GraphKeyboardList는 여전히 relations[].subject/object를 화면에
-            // 그대로 찍는 "이름 기반 표시 소비자"라, remap이 없으면 리네임 후 관계 목록이 옛 이름을
-            // 계속 보여준다(크래시가 아니라 조용한 표시 오류라 e2e가 놓치기 쉽다). 리네임 전 이름은
-            // 이 업데이터만 교체 전/후 스키마를 동시에 보고 있어 여기서 읽어야 한다 — 호출부
-            // (EntityInspector)에서 넘겨받으면 낙관적 갱신이 겹칠 때 어느 시점의 이름인지 보장할 수 없다.
-            const prevEntity = schema.entities.find((e) => e.id === etId);
-            const renamed = prevEntity != null && prevEntity.type !== data.entityType.type;
-            return {
-              ...schema,
-              entities: schema.entities.map((e) => (e.id === etId ? data.entityType : e)),
-              relations: renamed
-                ? schema.relations.map((r) => ({
-                    ...r,
-                    subject: r.subject === prevEntity.type ? data.entityType.type : r.subject,
-                    object: r.object === prevEntity.type ? data.entityType.type : r.object,
-                  }))
-                : schema.relations,
-            };
-          });
-        },
-      ),
+    (etId: number, req: UpdateEntityTypeRequest, opts?: UpdateOptions) => {
+      // WD-1671: 기준값(expected)이 실린 요청만 충돌 창을 연다. 「덮어쓰기」는 같은 요청을 기준값 없이 다시 보낸다.
+      const send = (r: UpdateEntityTypeRequest): Promise<unknown> =>
+        runMutation(
+          () => ontologyElementApi.updateEntityType(ontologyId, etId, r),
+          onSuccess,
+          undefined,
+          r.expected
+            ? { label: '엔티티 타입', overwrite: () => send({ ...r, expected: undefined }), onReload: opts?.onReload }
+            : undefined,
+        );
+      const onSuccess = (data: EntityTypeMutation) => {
+        // WD-1646: 서버가 이름 바뀜에 맞춰 적재 노드의 type 도 고쳤으므로 인스턴스 그래프 캐시를 낡았다고 표시한다.
+        // 요청에 type 이 실렸는지로 판정한다 — 캐시의 옛 이름과 비교하면 캐시가 비었거나 이미 갱신된 경우를 놓친다.
+        // 설명만 바꾼 저장(type 없음)은 노드가 안 바뀌므로 건드리지 않는다.
+        if (req.type != null) {
+          queryClient.invalidateQueries({ queryKey: graphQueryKey });
+        }
+        commitMutation(queryClient, queryKey, data.schemaVersion, (schema) => {
+          // relations[].subject/object는 타입 "이름"을 사람이 읽는 표시용으로 들고 있다.
+          // (S3 Task 1 갱신) SchemaGraph의 cytoscape 노드/엣지 id는 더 이상 이 이름이 아니라
+          // entityTypeId라, 캔버스는 이 remap에 의존하지 않는다 — 리네임 후 remap을 생략해도
+          // 캔버스가 크래시하지는 않는다. 하지만 이 remap을 지우면 안 된다: ModelOutline·
+          // RelationInspector·GraphKeyboardList는 여전히 relations[].subject/object를 화면에
+          // 그대로 찍는 "이름 기반 표시 소비자"라, remap이 없으면 리네임 후 관계 목록이 옛 이름을
+          // 계속 보여준다(크래시가 아니라 조용한 표시 오류라 e2e가 놓치기 쉽다). 리네임 전 이름은
+          // 이 업데이터만 교체 전/후 스키마를 동시에 보고 있어 여기서 읽어야 한다 — 호출부
+          // (EntityInspector)에서 넘겨받으면 낙관적 갱신이 겹칠 때 어느 시점의 이름인지 보장할 수 없다.
+          const prevEntity = schema.entities.find((e) => e.id === etId);
+          const renamed = prevEntity != null && prevEntity.type !== data.entityType.type;
+          return {
+            ...schema,
+            entities: schema.entities.map((e) => (e.id === etId ? data.entityType : e)),
+            relations: renamed
+              ? schema.relations.map((r) => ({
+                  ...r,
+                  subject: r.subject === prevEntity.type ? data.entityType.type : r.subject,
+                  object: r.object === prevEntity.type ? data.entityType.type : r.object,
+                }))
+              : schema.relations,
+          };
+        });
+      };
+      return send(req);
+    },
     [ontologyId, queryClient, queryKey, graphQueryKey, runMutation],
   );
 
@@ -333,19 +387,28 @@ export function useOntologyElementMutations(ontologyId: number) {
   );
 
   const updateProperty = useCallback(
-    (etId: number, propId: number, req: UpdatePropertyRequest) =>
-      runMutation(
-        () => ontologyElementApi.updateProperty(ontologyId, etId, propId, req),
-        (data) =>
-          commitMutation(queryClient, queryKey, data.schemaVersion, (schema) => ({
-            ...schema,
-            entities: schema.entities.map((e) =>
-              e.id === etId
-                ? { ...e, properties: e.properties.map((p) => (p.id === propId ? data.property : p)) }
-                : e,
-            ),
-          })),
-      ),
+    (etId: number, propId: number, req: UpdatePropertyRequest, opts?: UpdateOptions) => {
+      // WD-1671: 엔티티 타입과 같은 규칙 — 기준값이 실린 요청만 충돌 창을 연다.
+      const onSuccess = (data: PropertyMutation) =>
+        commitMutation(queryClient, queryKey, data.schemaVersion, (schema) => ({
+          ...schema,
+          entities: schema.entities.map((e) =>
+            e.id === etId
+              ? { ...e, properties: e.properties.map((p) => (p.id === propId ? data.property : p)) }
+              : e,
+          ),
+        }));
+      const send = (r: UpdatePropertyRequest): Promise<unknown> =>
+        runMutation(
+          () => ontologyElementApi.updateProperty(ontologyId, etId, propId, r),
+          onSuccess,
+          undefined,
+          r.expected
+            ? { label: '속성', overwrite: () => send({ ...r, expected: undefined }), onReload: opts?.onReload }
+            : undefined,
+        );
+      return send(req);
+    },
     [ontologyId, queryClient, queryKey, runMutation],
   );
 
@@ -378,24 +441,53 @@ export function useOntologyElementMutations(ontologyId: number) {
   );
 
   const updateRelation = useCallback(
-    (relId: number, req: UpdateRelationRequest) =>
-      runMutation(
-        () => ontologyElementApi.updateRelation(ontologyId, relId, req),
-        (data) => {
-          // WD-1674: 서버가 관계 이름 바뀜에 맞춰 적재 간선의 type 도 고친다 — 캐시된 인스턴스 그래프가 옛 이름을 세지 않게
-          // (삭제 확인 창의 「적재된 관계 N개」 가 0 으로 어긋난다) 낡았다고 표시한다. 요청에 relation 이 실렸는지로 판정하고
-          // (타입 이름 변경 경로와 같은 이유), 설명만 바꾼 저장은 간선이 안 바뀌므로 건드리지 않는다.
-          if (req.relation != null) {
-            queryClient.invalidateQueries({ queryKey: graphQueryKey });
-          }
-          commitMutation(queryClient, queryKey, data.schemaVersion, (schema) => ({
-            ...schema,
-            relations: schema.relations.map((r) => (r.id === relId ? data.relation : r)),
-          }));
-        },
-      ),
+    (relId: number, req: UpdateRelationRequest, opts?: UpdateOptions) => {
+      // WD-1671: 엔티티 타입과 같은 규칙 — 기준값이 실린 요청만 충돌 창을 연다.
+      const send = (r: UpdateRelationRequest): Promise<unknown> =>
+        runMutation(
+          () => ontologyElementApi.updateRelation(ontologyId, relId, r),
+          onSuccess,
+          undefined,
+          r.expected
+            ? { label: '관계', overwrite: () => send({ ...r, expected: undefined }), onReload: opts?.onReload }
+            : undefined,
+        );
+      const onSuccess = (data: RelationMutation) => {
+        // WD-1674: 서버가 관계 이름 바뀜에 맞춰 적재 간선의 type 도 고친다 — 캐시된 인스턴스 그래프가 옛 이름을 세지 않게
+        // (삭제 확인 창의 「적재된 관계 N개」 가 0 으로 어긋난다) 낡았다고 표시한다. 요청에 relation 이 실렸는지로 판정하고
+        // (타입 이름 변경 경로와 같은 이유), 설명만 바꾼 저장은 간선이 안 바뀌므로 건드리지 않는다.
+        if (req.relation != null) {
+          queryClient.invalidateQueries({ queryKey: graphQueryKey });
+        }
+        commitMutation(queryClient, queryKey, data.schemaVersion, (schema) => ({
+          ...schema,
+          relations: schema.relations.map((r) => (r.id === relId ? data.relation : r)),
+        }));
+      };
+      return send(req);
+    },
     [ontologyId, queryClient, queryKey, graphQueryKey, runMutation],
   );
+
+  // WD-1671: 충돌 창의 세 선택. 다시 불러오기 = 스키마를 다시 받고 그 칸 입력값을 서버 값으로 맞춘다(내 입력 버림).
+  // 덮어쓰기 = 기준값 없이 같은 요청 재전송. 계속 편집 = 창만 닫는다(입력값은 남고 저장 안 됨으로 보인다).
+  const reloadConflict = useCallback(async () => {
+    const info = editConflict;
+    await queryClient.refetchQueries({ queryKey });
+    // 재조회 결과가 화면에 그려지고 effect 가 끝난 뒤 입력값을 맞춘다(옛 값으로 맞춰지는 틈을 없앤다).
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    info?.onReload?.();
+    // 기다리는 사이 합쳐 들어온 새 충돌(다른 객체)은 지우지 않는다 — 내가 처리한 그 충돌일 때만 닫는다.
+    setEditConflict((cur) => (cur === info ? null : cur));
+    // 충돌로 남은 오류 표시를 거둔다 — 다른 저장이 진행 중이 아닐 때만(진행 중이면 그 요청이 상태를 정한다).
+    if (pendingRef.current === 0) setSaveState('idle');
+  }, [editConflict, queryClient, queryKey]);
+  const overwriteConflict = useCallback(async () => {
+    const info = editConflict;
+    await info?.overwrite();
+    setEditConflict((cur) => (cur === info ? null : cur));
+  }, [editConflict]);
+  const dismissConflict = useCallback(() => setEditConflict(null), []);
 
   const deleteRelation = useCallback(
     (relId: number) =>
@@ -434,6 +526,10 @@ export function useOntologyElementMutations(ontologyId: number) {
       saveState,
       retry,
       canRetry,
+      editConflict,
+      reloadConflict,
+      overwriteConflict,
+      dismissConflict,
     }),
     [
       ontologyId,
@@ -450,6 +546,10 @@ export function useOntologyElementMutations(ontologyId: number) {
       saveState,
       retry,
       canRetry,
+      editConflict,
+      reloadConflict,
+      overwriteConflict,
+      dismissConflict,
     ],
   );
 }

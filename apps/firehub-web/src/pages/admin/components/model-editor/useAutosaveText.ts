@@ -4,6 +4,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 export const AUTOSAVE_DEBOUNCE_MS = 400;
 
 /**
+ * onCommit 에 함께 넘기는 맥락(WD-1671) — baseline 은 이 칸에서 마지막으로 본 서버 값(요청의 기준값 expected 로 싣는다),
+ * reset 은 충돌 창의 「다시 불러오기」 뒤 입력값을 서버 값으로 맞춘다(내 입력 버림).
+ */
+export interface AutosaveCommitContext {
+  baseline: string;
+  reset: () => void;
+}
+
+/**
  * 텍스트/텍스트영역 필드 자동 저장 — blur 시 즉시 커밋 + 입력 중에는 디바운스로 커밋한다
  * (매 키 입력마다 PATCH를 보내지 않는다, 브리프 Step 2~4).
  *
@@ -42,13 +51,22 @@ export const AUTOSAVE_DEBOUNCE_MS = 400;
 // 서버에는 공백 그대로 저장돼(서버도 trim하지 않음) 예약어 검사를 사실상 우회할 수 있었다.
 export function useAutosaveText(
   serverValue: string,
-  onCommit: (value: string) => unknown,
+  onCommit: (value: string, ctx: AutosaveCommitContext) => unknown,
   validate?: (value: string) => string | null,
   trim = false,
 ) {
   const [draft, setDraft] = useState(serverValue);
   const [committed, setCommitted] = useState(serverValue);
   const [prevServerValue, setPrevServerValue] = useState(serverValue);
+  // WD-1671: 요청의 기준값(expected)으로 보낼 「이 칸에서 사용자가 마지막으로 본 서버 값」. committed 와 달리 입력 중(dirty)에
+  // 서버 값이 바뀌어도 올리지 않는다 — 올리면 사용자가 보지 못한 남의 변경이 기준이 돼 다음 저장이 경고 없이 덮어쓴다.
+  // clean 일 때의 서버 동기화·저장 요청·reset 에서만 움직인다.
+  const [baseline, setBaseline] = useState(serverValue);
+  // reset 이 부르는 시점의 최신 서버 값 — effect 에서만 갱신하고 이벤트 콜백에서만 읽는다(렌더 중 ref 접근 금지 규칙).
+  const serverValueRef = useRef(serverValue);
+  useEffect(() => {
+    serverValueRef.current = serverValue;
+  }, [serverValue]);
   // (#484) 아직 응답을 받지 못한 onCommit 호출 개수 — commit()은 요청을 던지자마자(응답을 기다리지
   // 않고) committed를 낙관적으로 draft까지 전진시키므로(N-2 실패 롤백 로직이 그 전제 위에 있다),
   // draft!==committed만으로는 "PATCH가 아직 서버에 도달하지 않았을 수 있는" 이 구간을 잡지 못한다
@@ -60,16 +78,33 @@ export function useAutosaveText(
   // 읽고 쓰므로 "렌더 중 ref 접근" 규칙에 걸리지 않는다.
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // 다시 불러오기 뒤 입력값을 서버 값으로 되돌린다 — draft·committed·baseline 을 함께 맞춰 dirty 를 없앤다.
+  // 재조회가 아직 화면에 닿기 전이면 옛 값으로 맞춰지지만, 이후 serverValue 가 바뀔 때 clean 이라 새 값으로 따라간다.
+  const reset = useCallback(() => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    setDraft(serverValueRef.current);
+    setCommitted(serverValueRef.current);
+    setBaseline(serverValueRef.current);
+  }, []);
+
   if (prevServerValue !== serverValue) {
     setPrevServerValue(serverValue);
     if (draft === committed) {
       // 로컬 편집이 없다 — 서버 기준선과 draft를 함께 최신화해도 안전하다.
       setDraft(serverValue);
       setCommitted(serverValue);
+      setBaseline(serverValue);
     } else {
       // 사용자가 지금 타이핑 중이다 — draft를 되돌리면 입력이 사라진다. 서버 기준선(committed)만
       // 갱신해, 이 편집이 끝난 뒤의 dirty 비교(draft !== committed)는 여전히 정확하게 유지한다.
       setCommitted(serverValue);
+      // 저장이 실패해 dirty 로 남았던 값을 「덮어쓰기」·재시도가 성공시켜 서버 값이 내 입력값이 됐다면, 내가 본 값과 서버 값이
+      // 같아진 것이므로 기준값을 올린다 — 안 올리면 같은 칸 재편집이 낡은 기준값을 실어 거짓 409 가 난다.
+      // (내가 보지 못한 남의 값으로는 올리지 않는다: draft 와 같을 때만.)
+      if (draft === serverValue) setBaseline(serverValue);
     }
   }
 
@@ -98,24 +133,28 @@ export function useAutosaveText(
     // 않는다. serverValue 파라미터를 직접 쓰지 않는 이유는 exhaustive-deps가 그 값을 deps에
     // 요구해 매 서버값 변경마다 commit이 재생성되기 때문이다 — prevServerValue는 이미 이 훅의
     // state라 deps에 자연스럽게 넣을 수 있다.
+    // 이 요청의 기준값은 지금까지 본 값이고, 요청이 나가는 동안 겹친 다음 저장은 보낸 값을 기준으로 삼는다(실패하면 되돌린다).
+    const sentBaseline = baseline;
     setCommitted(value);
+    setBaseline(value);
     // (#484) 요청을 던지는 시점에 카운트를 올리고, 응답(성공/실패 불문)이 오면 내린다 — try/finally로
     // 감싸 onCommit이 예외를 던져도(네트워크 단절 등) 카운트가 영원히 걸려 있지 않게 한다.
     setPendingCount((n) => n + 1);
     void (async () => {
       try {
-        const result = await onCommit(value);
+        const result = await onCommit(value, { baseline: sentBaseline, reset });
         if (result === undefined) {
           // 실패 — 이 값을 dirty로 되돌려 다음 blur/디바운스가 재시도하게 한다. 함수형 업데이트로
           // 감싸는 이유: 그 사이 사용자가 또 편집해 committed가 이미 더 앞으로 갔다면(current !== value)
           // 그 최신 상태를 덮어쓰지 않기 위해서다.
           setCommitted((current) => (current === value ? prevServerValue : current));
+          setBaseline((current) => (current === value ? sentBaseline : current));
         }
       } finally {
         setPendingCount((n) => n - 1);
       }
     })();
-  }, [draft, committed, onCommit, validate, trim, prevServerValue]);
+  }, [draft, committed, baseline, onCommit, validate, trim, prevServerValue, reset]);
 
   // commit은 draft가 바뀔 때마다 새로 생성되는데, 이미 예약된 setTimeout 콜백은 예약 시점의
   // commit을 캡처하고 있어 그 사이 draft가 더 바뀌면 낡은 값을 커밋할 수 있다 — commitRef로

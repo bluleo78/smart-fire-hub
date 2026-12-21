@@ -75,9 +75,12 @@ export interface CreateEntityTypeRequest {
   type: string; description: string; naming: string; resolution: 'embedding' | 'exact';
 }
 // PATCH 의미론: null은 "변경 없음"이다. 빈 문자열과 구분된다.
+// WD-1671: expected = 그 칸에서 마지막으로 본 서버 값(기준값). 이번 요청이 바꾸는 칸 중 기준값이 있는 칸만 서버가
+// 지금 값과 비교해 다르면 409 EDIT_CONFLICT 다. 없으면(「내 변경으로 덮어쓰기」 재전송·AI 도구) 비교하지 않는다.
 export interface UpdateEntityTypeRequest {
   type?: string | null; description?: string | null; naming?: string | null;
   resolution?: 'embedding' | 'exact' | null;
+  expected?: { type?: string; description?: string; naming?: string; resolution?: string };
 }
 export interface CreatePropertyRequest {
   name: string; description: string; dataType: 'text' | 'number' | 'date'; unit: string | null;
@@ -86,13 +89,17 @@ export interface CreatePropertyRequest {
 export interface UpdatePropertyRequest {
   name?: string | null; description?: string | null;
   dataType?: 'text' | 'number' | 'date' | null; unit?: string | null;
+  expected?: { name?: string; description?: string; dataType?: string; unit?: string };
 }
 // 끝점은 타입 id로 지목한다 — 이름으로 보내면 리네임과 경합할 때 어느 타입인지 알 수 없다.
 export interface CreateRelationRequest {
   subjectTypeId: number; relation: string; objectTypeId: number; description: string;
 }
 // 끝점은 수정 대상이 아니다. 끝점이 바뀌면 다른 관계이므로 삭제 후 재생성이다.
-export interface UpdateRelationRequest { relation?: string | null; description?: string | null }
+export interface UpdateRelationRequest {
+  relation?: string | null; description?: string | null;
+  expected?: { relation?: string; description?: string };
+}
 
 // WD-129: 요소별 데이터셋 매핑 사용처(GET /ontology/{id}/mapping-usage). 매핑 spec 은 요소를 이름으로 참조하지만
 // 서버가 현재 스키마로 이름→id 를 풀어 준다 — id 키라서 리네임 직후에도 캐시가 어긋나지 않는다.

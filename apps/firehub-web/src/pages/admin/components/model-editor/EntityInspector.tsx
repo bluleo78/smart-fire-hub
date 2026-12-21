@@ -88,7 +88,11 @@ interface PropertyRowProps {
       description?: string;
       dataType?: 'text' | 'number' | 'date';
       unit?: string;
+      // WD-1671: 이 칸에서 마지막으로 본 서버 값 — 서버가 지금 값과 비교해 다르면 409 충돌이다.
+      expected?: { name?: string; description?: string; dataType?: string; unit?: string };
     },
+    // WD-1671: 충돌 창 「다시 불러오기」 뒤 그 칸 입력값을 서버 값으로 맞추는 콜백.
+    opts?: { onReload?: () => void },
   ) => unknown;
   onDelete: (propertyId: number) => void;
   // WD-129: 이 속성을 쓰는 데이터셋 매핑 — 있으면 삭제 확인 창이 안내하고 삭제를 막는다(서버도 409 로 거부).
@@ -114,16 +118,19 @@ const PropertyRow = memo(function PropertyRow({
 }: PropertyRowProps) {
   const nameField = useAutosaveText(
     property.name,
-    (name) => onUpdate(property.id, { name }),
+    (name, { baseline, reset }) =>
+      onUpdate(property.id, { name, expected: { name: baseline } }, { onReload: reset }),
     (name) => validatePropertyName(name, entityType, existingNames, property.name),
     true, // trim(M-1) — 검증(validatePropertyName)의 예약어/중복 비교가 trim된 값 기준이므로 전송도 맞춘다.
   );
   // 단위는 PATCH 3-값 의미론(types/ontology.ts의 UpdatePropertyRequest 주석 참고: null=변경 없음,
   // ''=지우기)이라 빈 문자열을 그대로 커밋해야 "지우기"가 된다 — 다른 텍스트 필드처럼 값 그대로
   // onUpdate에 실어 보낸다.
-  const unitField = useAutosaveText(property.unit ?? '', (unit) => onUpdate(property.id, { unit }));
-  const descriptionField = useAutosaveText(property.description, (description) =>
-    onUpdate(property.id, { description }),
+  const unitField = useAutosaveText(property.unit ?? '', (unit, { baseline, reset }) =>
+    onUpdate(property.id, { unit, expected: { unit: baseline } }, { onReload: reset }),
+  );
+  const descriptionField = useAutosaveText(property.description, (description, { baseline, reset }) =>
+    onUpdate(property.id, { description, expected: { description: baseline } }, { onReload: reset }),
   );
 
   // (#484) 이 행의 세 필드 중 하나라도 dirty면 부모에 OR로 보고한다. property.id가 key라
@@ -182,7 +189,10 @@ const PropertyRow = memo(function PropertyRow({
       <div className="grid grid-cols-2 gap-1.5">
         <Select
           value={property.dataType ?? 'text'}
-          onValueChange={(v: 'text' | 'number' | 'date') => onUpdate(property.id, { dataType: v })}
+          // WD-1671: Select 는 즉시 저장이라 입력 중 상태가 없다 — 기준값은 지금 화면(=서버 현재 값)의 자료형이다.
+          onValueChange={(v: 'text' | 'number' | 'date') =>
+            onUpdate(property.id, { dataType: v, expected: { dataType: property.dataType ?? 'text' } })
+          }
         >
           <SelectTrigger aria-label={`${entityType} 속성 타입`} className="w-full">
             <SelectValue />
@@ -452,14 +462,17 @@ function EditEntityForm({
 
   const typeField = useAutosaveText(
     entity.type,
-    (type) => mutations.updateEntityType(entity.id, { type }),
+    (type, { baseline, reset }) =>
+      mutations.updateEntityType(entity.id, { type, expected: { type: baseline } }, { onReload: reset }),
     (type) => validateEntityTypeName(type, existingTypeNames, entity.type),
     true, // trim(M-1) — validateEntityTypeName도 trim 기준으로 검증하므로 전송도 맞춘다.
   );
-  const descriptionField = useAutosaveText(entity.description, (description) =>
-    mutations.updateEntityType(entity.id, { description }),
+  const descriptionField = useAutosaveText(entity.description, (description, { baseline, reset }) =>
+    mutations.updateEntityType(entity.id, { description, expected: { description: baseline } }, { onReload: reset }),
   );
-  const namingField = useAutosaveText(entity.naming, (naming) => mutations.updateEntityType(entity.id, { naming }));
+  const namingField = useAutosaveText(entity.naming, (naming, { baseline, reset }) =>
+    mutations.updateEntityType(entity.id, { naming, expected: { naming: baseline } }, { onReload: reset }),
+  );
 
   // (#484) 타입명/설명/명명규칙 3필드 + 속성 행들(가변 개수)의 dirty를 한데 OR-합산한다.
   // 속성 행은 key(property.id)로 makeReporter를 받아 독립 슬롯을 유지하므로, 행이 추가/삭제돼도
@@ -500,7 +513,7 @@ function EditEntityForm({
   const { updateProperty, deleteProperty } = mutations;
   const existingPropertyNames = useMemo(() => entity.properties.map((p) => p.name), [entity.properties]);
   const handleUpdateProperty = useCallback<PropertyRowProps['onUpdate']>(
-    (propertyId, req) => updateProperty(entity.id, propertyId, req),
+    (propertyId, req, opts) => updateProperty(entity.id, propertyId, req, opts),
     [updateProperty, entity.id],
   );
   const handleDeleteProperty = useCallback(
@@ -622,7 +635,10 @@ function EditEntityForm({
         </Label>
         <Select
           value={entity.resolution}
-          onValueChange={(v: 'embedding' | 'exact') => mutations.updateEntityType(entity.id, { resolution: v })}
+          // WD-1671: 즉시 저장 Select — 기준값은 지금 화면(=서버 현재 값)의 해상도 정책이다.
+          onValueChange={(v: 'embedding' | 'exact') =>
+            mutations.updateEntityType(entity.id, { resolution: v, expected: { resolution: entity.resolution } })
+          }
         >
           <SelectTrigger id={`entity-resolution-${entity.id}`} aria-labelledby={`entity-resolution-label-${entity.id}`}>
             <SelectValue />
