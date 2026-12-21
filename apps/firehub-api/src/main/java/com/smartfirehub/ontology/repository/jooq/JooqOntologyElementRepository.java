@@ -180,6 +180,17 @@ public class JooqOntologyElementRepository implements OntologyElementRepository 
         .fetch(r -> r.get(R_ID));
   }
 
+  // 관계 id 로 지금 관계 이름을 찾는다. 온톨로지 소속을 함께 확인해 남의 온톨로지 관계 id 는 null.
+  @Override
+  public String findRelationName(long ontologyId, long relationId) {
+    var rec =
+        dsl.select(R_RELATION)
+            .from(RELATION)
+            .where(R_ID.eq(relationId).and(R_ONTOLOGY_ID.eq(ontologyId)))
+            .fetchOne();
+    return rec == null ? null : rec.get(R_RELATION);
+  }
+
   @Override
   public void deleteEntityType(long entityTypeId) {
     dsl.deleteFrom(ENTITY_TYPE).where(ET_ID.eq(entityTypeId)).execute();

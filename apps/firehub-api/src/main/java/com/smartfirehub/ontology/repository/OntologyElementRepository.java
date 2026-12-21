@@ -64,6 +64,12 @@ public interface OntologyElementRepository {
   /** 같은 트리플이 이미 있는지 — DB UNIQUE(V80)가 최종 방어선이지만, 제약 위반 500 대신 사용자 어휘로 된 400을 주기 위해 먼저 확인한다. */
   boolean existsTriple(long ontologyId, long subjectTypeId, String relation, long objectTypeId);
 
+  /**
+   * 관계 id 로 그 온톨로지 관계의 지금 이름(relation)을 찾는다. 없거나 다른 온톨로지의 관계면 null. 검수 대기 항목은 등록 때 이름이 아니라 id 를 들고
+   * 있어, 승인 때 이 메서드로 이름 변경을 따라간다(WD-1676).
+   */
+  String findRelationName(long ontologyId, long relationId);
+
   long insertRelation(long ontologyId, CreateRelationRequest req);
 
   void updateRelation(long relationId, UpdateRelationRequest req);

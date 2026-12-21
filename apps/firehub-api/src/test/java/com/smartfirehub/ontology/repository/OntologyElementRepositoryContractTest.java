@@ -284,6 +284,48 @@ abstract class OntologyElementRepositoryContractTest extends TenantPairContractB
   }
 
   @Test
+  @DisplayName("findRelationName 은 그 온톨로지 관계의 지금 이름을 돌려주고, 이름을 바꾸면 새 이름을 준다")
+  void findRelationName_현재이름을돌려준다() {
+    long a = insertType("A");
+    long b = insertType("B");
+    long r =
+        inA(
+            () ->
+                repository().insertRelation(ontologyId, new CreateRelationRequest(a, "R1", b, "")));
+    assertThat(inA(() -> repository().findRelationName(ontologyId, r))).isEqualTo("R1");
+    runA(() -> repository().updateRelation(r, new UpdateRelationRequest("R1X", null)));
+    assertThat(inA(() -> repository().findRelationName(ontologyId, r))).isEqualTo("R1X");
+  }
+
+  @Test
+  @DisplayName("findRelationName 은 다른 온톨로지의 관계 id 면 null")
+  void findRelationName_다른온톨로지의관계id는_null() {
+    long a = insertType("A");
+    long b = insertType("B");
+    long r =
+        inA(
+            () ->
+                repository().insertRelation(ontologyId, new CreateRelationRequest(a, "R1", b, "")));
+    long other =
+        fx.createOntology(tenantA, "el-other-" + UUID.randomUUID().toString().substring(0, 8));
+    assertThat(inA(() -> repository().findRelationName(other, r))).isNull();
+  }
+
+  @Test
+  @DisplayName("findRelationName 은 없는(지운) 관계 id 면 null")
+  void findRelationName_없는id는_null() {
+    long a = insertType("A");
+    long b = insertType("B");
+    long r =
+        inA(
+            () ->
+                repository().insertRelation(ontologyId, new CreateRelationRequest(a, "R1", b, "")));
+    runA(() -> repository().deleteRelation(r));
+    assertThat(inA(() -> repository().findRelationName(ontologyId, r))).isNull();
+    assertThat(inA(() -> repository().findRelationName(ontologyId, 999_999_999L))).isNull();
+  }
+
+  @Test
   @DisplayName("다른 테넌트의 온톨로지 요소는 보이지도 바뀌지도 않는다")
   void 다른_테넌트_요소는_차단된다() {
     long a = insertType("A");
