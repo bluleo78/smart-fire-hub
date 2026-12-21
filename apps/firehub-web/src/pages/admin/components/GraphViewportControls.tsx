@@ -7,7 +7,7 @@
  */
 import type cytoscape from 'cytoscape';
 import { Maximize, Minus, Plus } from 'lucide-react';
-import { type Ref, useCallback, useRef, useSyncExternalStore } from 'react';
+import { useCallback, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 
 import { Button } from '@/components/ui/button';
 
@@ -22,13 +22,12 @@ interface Props {
   fitPadding: number;
   /** 필터로 숨긴 요소의 클래스 — 전체 보기 기준에서 뺀다 */
   hiddenClass: string;
-  groupRef?: Ref<HTMLDivElement>;
 }
 
 /** cy 가 없을 때의 한계 상태 — 둘 다 누를 수 없다 */
 const NO_CY = 'false|false';
 
-export default function GraphViewportControls({ cy, disabled, fitPadding, hiddenClass, groupRef }: Props) {
+export default function GraphViewportControls({ cy, disabled, fitPadding, hiddenClass }: Props) {
   // cy 의 zoom 이벤트를 구독해 「더 확대·축소할 수 있는가」를 실제 배율과 맞춘다.
   // 왜: 휠 줌·전체 보기·리사이즈 맞춤처럼 버튼 밖에서 배율이 바뀌어도 한계 버튼의 비활성이 어긋나지 않게 하려는 것이다.
   // 스냅샷은 원시 문자열이라 값이 같으면 다시 그리지 않는다. cy 가 바뀌면 이전 cy 에서 off 하고 새 cy 를 구독한다.
@@ -53,8 +52,17 @@ export default function GraphViewportControls({ cy, disabled, fitPadding, hidden
   const base = 'relative size-8 rounded-none bg-background shadow-none focus-visible:z-10';
   // 한계에 닿아 방금 누른 버튼이 disabled 가 되면 포커스가 본문으로 떨어져 이어지는 키 조작이 끊긴다 —
   // 그때는 반대 방향 버튼(항상 누를 수 있다)으로 포커스를 옮긴다.
+  const groupRef = useRef<HTMLDivElement>(null);
   const inRef = useRef<HTMLButtonElement>(null);
   const outRef = useRef<HTMLButtonElement>(null);
+  // 「배치 중…」 으로 세 버튼이 한꺼번에 disabled 될 때 포커스가 버튼에 있으면 브라우저가 포커스를 본문으로 떨어뜨려
+  // 방향키·+/-/0 이 멈춘다 — 그룹이 포커스를 갖고 있었다면 키를 받는 탭 패널로 옮겨 키 조작이 이어지게 한다.
+  // useLayoutEffect: 브라우저가 비활성이 된 포커스 요소를 정리(포커스 보정)하기 전에, 아직 활성 요소가 버튼일 때 옮긴다.
+  useLayoutEffect(() => {
+    const group = groupRef.current;
+    if (!disabled || !group || !group.contains(document.activeElement)) return;
+    group.closest<HTMLElement>('[role=tabpanel]')?.focus();
+  }, [disabled]);
   const zoomClick = (direction: 1 | -1) => {
     if (!cy) return;
     zoomByStep(cy, direction);
