@@ -69,6 +69,13 @@ public final class OntologyRules {
     }
   }
 
+  // 타입명 앞뒤 공백 제거(WD-1679) — 화면 폼은 trim 해 보내지만 API 직접 호출 경로는 아니어서
+  // 공백만 다른 동일 타입이 따로 생겼다. 서비스 진입점에서 이 도우미로 정규화한 뒤 검증·중복 판정·저장한다.
+  // null 은 그대로 null — 「비어 있을 수 없습니다」 검증이 기존 문구로 거절하게 둔다.
+  public static String trimTypeName(String type) {
+    return type == null ? null : type.strip();
+  }
+
   // 엔티티 타입명 blank·길이 상한 차단.
   public static void validateEntityTypeName(String type) {
     validateEntityTypeName(type, true);

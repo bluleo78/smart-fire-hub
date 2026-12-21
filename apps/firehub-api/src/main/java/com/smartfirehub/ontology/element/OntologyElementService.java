@@ -167,7 +167,14 @@ public class OntologyElementService {
   }
 
   @Transactional
-  public EntityTypeMutation addEntityType(long ontologyId, CreateEntityTypeRequest req) {
+  public EntityTypeMutation addEntityType(long ontologyId, CreateEntityTypeRequest rawReq) {
+    // 앞뒤 공백을 제거한 복사본으로 검증·중복 판정·저장한다(WD-1679).
+    CreateEntityTypeRequest req =
+        new CreateEntityTypeRequest(
+            OntologyRules.trimTypeName(rawReq.type()),
+            rawReq.description(),
+            rawReq.naming(),
+            rawReq.resolution());
     assertEditable(ontologyId);
     OntologyRules.validateEntityTypeCommon(
         req.type(), req.description(), req.naming(), req.resolution());
@@ -182,7 +189,15 @@ public class OntologyElementService {
 
   @Transactional
   public EntityTypeMutation updateEntityType(
-      long ontologyId, long entityTypeId, UpdateEntityTypeRequest req) {
+      long ontologyId, long entityTypeId, UpdateEntityTypeRequest rawReq) {
+    // 새 이름도 trim 한 복사본으로 다룬다(WD-1679). 저장된 옛 이름(공백 포함)은 그대로 비교 대상이라,
+    // 공백 포함 옛 타입을 공백 없는 이름으로 바꾸는 것은 정상 리네임으로 허용된다.
+    UpdateEntityTypeRequest req =
+        new UpdateEntityTypeRequest(
+            OntologyRules.trimTypeName(rawReq.type()),
+            rawReq.description(),
+            rawReq.naming(),
+            rawReq.resolution());
     assertEditable(ontologyId);
     String currentName = requireType(ontologyId, entityTypeId);
 

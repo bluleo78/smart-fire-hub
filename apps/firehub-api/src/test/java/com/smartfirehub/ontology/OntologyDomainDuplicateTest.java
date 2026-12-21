@@ -7,10 +7,12 @@ import static org.jooq.impl.DSL.name;
 import static org.jooq.impl.DSL.table;
 
 import com.smartfirehub.ontology.dto.CreateOntologyRequest;
+import com.smartfirehub.ontology.dto.OntologyResponse;
 import com.smartfirehub.ontology.service.OntologyService;
 import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.OntologyTestSupport;
 import com.smartfirehub.support.TenantRlsTestSupport;
+import java.util.List;
 import org.jooq.DSLContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -25,6 +27,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 class OntologyDomainDuplicateTest extends IntegrationTestBase {
 
   @Autowired private OntologyService service;
+  @Autowired private com.smartfirehub.ontology.repository.OntologyRepository ontologyRepository;
   @Autowired private DSLContext dsl;
   @Autowired private TransactionTemplate tx;
 
@@ -82,5 +85,43 @@ class OntologyDomainDuplicateTest extends IntegrationTestBase {
     // archived는 부분 유니크 인덱스와 사전 검사 모두에서 제외되므로 같은 도메인의 후속 생성이 성공해야 한다.
     secondId = service.createOntology(request(domain, "active"));
     assertThat(secondId).isNotEqualTo(firstId);
+  }
+
+  // WD-1679: 생성 요청의 타입 이름·관계 끝점 앞뒤 공백은 trim 되고, 관계는 trim 된 타입을 가리킨다.
+  @Test
+  void createOntology_타입이름과_관계끝점이_trim된다() {
+    var a = new OntologyResponse.EntityType(" Alpha ", "가", "표기 그대로", "exact", List.of());
+    var b = new OntologyResponse.EntityType("Beta\t", "나", "표기 그대로", "exact", List.of());
+    var rel = new OntologyResponse.Triple(" Alpha", "REL", "Beta ", "설명");
+    firstId =
+        service.createOntology(
+            new CreateOntologyRequest(
+                "trim 도메인 " + System.nanoTime(), List.of(a, b), List.of(rel), "draft"));
+
+    var saved = ontologyRepository.findById(firstId);
+    assertThat(saved.entities())
+        .extracting(OntologyResponse.EntityType::type)
+        .containsExactlyInAnyOrder("Alpha", "Beta");
+    assertThat(saved.relations())
+        .singleElement()
+        .satisfies(
+            t -> {
+              assertThat(t.subject()).isEqualTo("Alpha");
+              assertThat(t.object()).isEqualTo("Beta");
+            });
+  }
+
+  @Test
+  void createOntology_공백만다른_두타입은_중복으로_거절된다() {
+    var a = new OntologyResponse.EntityType("Alpha", "가", "표기 그대로", "exact", List.of());
+    var b = new OntologyResponse.EntityType(" Alpha ", "나", "표기 그대로", "exact", List.of());
+
+    assertThatThrownBy(
+            () ->
+                service.createOntology(
+                    new CreateOntologyRequest(
+                        "trim 중복 " + System.nanoTime(), List.of(a, b), List.of(), "draft")))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("중복된 엔티티 타입명: Alpha");
   }
 }
