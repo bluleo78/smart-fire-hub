@@ -492,6 +492,15 @@ export default function OntologyPage() {
   // 관계 클릭으로 옮길 때마다 오르는 이동 순번 — 같은 키 재이동도 effect 가 다시 돌게 한다(WD-1398).
   const [focusSeq, setFocusSeq] = useState(0);
   const [filterCollapsed, setFilterCollapsed] = useState(false); // 좌측 타입 필터 패널 접기
+  // WD-1697: 지식 모델 캔버스(SchemaGraph)에 내려 줄 검색어 — 읽기 모드는 타입 필터 패널의 「타입 검색」, 편집 모드는
+  // 아웃라인의 「타입 검색」·「관계 검색」이 채운다. 입력을 가진 컴포넌트가 사라지면 그쪽 cleanup 이 ''로 되돌린다.
+  const [modelTypeSearch, setModelTypeSearch] = useState('');
+  const [modelRelationSearch, setModelRelationSearch] = useState('');
+  // 아웃라인 콜백 — 렌더마다 새 참조면 아웃라인의 cleanup·effect 가 매번 돌아 비웠다 다시 채우므로 고정한다.
+  const handleOutlineSearchChange = useCallback((s: { type: string; relation: string }) => {
+    setModelTypeSearch(s.type);
+    setModelRelationSearch(s.relation);
+  }, []);
   const [grouped, setGrouped] = useState(false); // 타입 묶기(compound 번들)
   // 편집기에서 선택된 요소(타입/관계) — 아웃라인 클릭과 캔버스 클릭이 이 하나의 state를 공유해 동기화된다.
   const [modelSelected, setModelSelected] = useState<SchemaGraphSelection | null>(null);
@@ -1576,6 +1585,7 @@ export default function OntologyPage() {
             expanded={outlineExpanded}
             onExpandedChange={setOutlineExpanded}
             railButtonRef={outlineRailButtonRef}
+            onSearchChange={handleOutlineSearchChange}
           />
         ) : keepGraphSlot ? (
           // 그래프 0건(WD-1354)·조회 실패·읽기 제한(WD-1372) — 패널은 숨기고 같은 폭의 빈 칸만 남겨, 응답 전 패널에서 넘어올 때 그래프 영역이 밀리지 않게 한다.
@@ -1603,6 +1613,10 @@ export default function OntologyPage() {
             search={tab === 'instance' ? search : ''}
             palette={typePalette}
             searchInputRef={typeFilterInputRef}
+            // WD-1697: 지식 모델 탭에서만 검색어를 받는다 — 그래프 탐색 탭에는 SchemaGraph 가 없어 쓸 데가 없고,
+            // 입력마다 페이지 전체를 다시 그릴 이유도 없다. 탭을 떠나면 콜백이 사라지며 패널이 ''로 정리하고,
+            // 돌아오면 새 콜백으로 지금 검색어를 다시 알린다.
+            onSearchChange={tab === 'schema' ? setModelTypeSearch : undefined}
           />
         )}
 
@@ -1721,6 +1735,9 @@ export default function OntologyPage() {
                         activeTypes={activeTypes}
                         // 0개 선택 안내의 「타입 필터 초기화」 — 전체(null)로 되돌린다(WD-1641)
                         onResetTypes={resetTypes}
+                        // WD-1697: 패널·아웃라인의 검색어 — 검색 결과 개수 낭독과 sr-only 요약에 반영한다.
+                        typeSearch={modelTypeSearch}
+                        relationSearch={modelRelationSearch}
                         resetFocusRef={modelResetFocusRef}
                         editing={showEditor}
                         selected={modelSelected}

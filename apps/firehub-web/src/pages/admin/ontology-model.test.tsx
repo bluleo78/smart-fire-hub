@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -9,12 +9,14 @@ vi.mock('cytoscape-fcose', async () => (await import('@/test/cytoscapeFake')).pl
 vi.mock('next-themes', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }));
 vi.mock('@/hooks/useCanvasBackground', () => ({ useCanvasBackground: () => '#ffffff' }));
 
+import { createTypePalette } from '@/lib/ontology-colors';
 import { ONTOLOGY_FAIL, ontologyHandlers, type OntologyRecord } from '@/test/msw/ontologyHandlers';
 
 import { createOntologySummaries } from '../../../e2e/factories/mapping.factory';
 import { createEntityTypeMutation, createOntologySchema } from '../../../e2e/factories/ontology.factory';
 import { advance, fakeIntervals } from '../pipeline/pipelineTest.test-helpers';
 import { chooseOption, createGate, fill } from './adminShared.test-helpers';
+import SchemaGraph from './components/SchemaGraph';
 import { field, saveChip } from './ontologyEditorTest.test-helpers';
 import { captureOntologyWrite, expectNodeCount, expectTypeFilterControls, renderOntology } from './ontologyTest.test-helpers';
 
@@ -434,6 +436,227 @@ describe('온톨로지 — 지식 모델 타입 필터 결과 안내(WD-1660)', 
     await user.click(within(screen.getByTestId('schema-graph-no-types')).getByRole('button', { name: '타입 필터 초기화' }));
     const reset = await screen.findByText('타입 필터 적용 — 지식 모델 타입 6개, 관계 6개');
     expect(filterStatus()).toContainElement(reset);
+  });
+});
+
+describe('지식 모델 SchemaGraph — 검색 결과 안내·요약(WD-1697)', () => {
+  // 검색어는 OntologyPage 가 내려 주는 props 라(타입 검색은 패널·아웃라인의 입력), 여기서는 SchemaGraph 를 직접 그려
+  // rerender 로 검색어 변화를 흉내 낸다. 칩 필터 안내(WD-1660)와 같은 status 영역·같은 문구 형식을 쓰는지 본다.
+  const palette = createTypePalette(SCHEMA.entities.map((e) => e.type));
+  const graph = (props: { typeSearch?: string; relationSearch?: string; activeTypes?: Set<string> | null } = {}) => (
+    <SchemaGraph schema={SCHEMA} palette={palette} {...props} />
+  );
+  const filterStatus = () => screen.getByTestId('schema-graph-filter-status');
+  /** sr-only 요약 — GraphKeyboardList 의 그룹 이름 */
+  const summary = () => screen.getByTestId('schema-graph-type-list');
+
+  it('처음 그릴 때는 검색어가 있어도 낭독하지 않고, 요약은 검색 반영 개수다', () => {
+    render(graph({ typeSearch: 'Inc' }));
+    expect(within(filterStatus()).queryByRole('status')).toBeNull();
+    expect(summary()).toHaveAttribute('aria-label', '지식 모델 타입 1개, 관계 6개');
+  });
+
+  it('타입 검색이 바뀌면 남은 타입 수를 한 번 낭독하고(관계 수는 그대로), 지우면 전체 수를 다시 낭독한다', async () => {
+    const { rerender } = render(graph());
+    expect(summary()).toHaveAttribute('aria-label', '지식 모델 타입 6개, 관계 6개');
+
+    rerender(graph({ typeSearch: 'Inc' }));
+    const hit = await screen.findByText('타입 검색 — 지식 모델 타입 1개, 관계 6개');
+    expect(hit.closest('[role="status"]')).toHaveAttribute('aria-live', 'polite');
+    expect(filterStatus()).toContainElement(hit);
+    expect(summary()).toHaveAttribute('aria-label', '지식 모델 타입 1개, 관계 6개');
+
+    rerender(graph({ typeSearch: '' }));
+    await screen.findByText('타입 검색 — 지식 모델 타입 6개, 관계 6개');
+    expect(summary()).toHaveAttribute('aria-label', '지식 모델 타입 6개, 관계 6개');
+  });
+
+  it('검색 결과가 0건이면 부분 결과 문구를 내지 않는다(0건 안내와 겹치지 않게)', async () => {
+    const { rerender } = render(graph({ typeSearch: 'Inc' }));
+    rerender(graph({ typeSearch: 'zzz' }));
+    // 지연 낭독 노드가 들어올 시간을 준 뒤에도 영역이 비어 있다
+    await new Promise((r) => setTimeout(r, 150));
+    expect(filterStatus()).toBeEmptyDOMElement();
+    expect(summary()).toHaveAttribute('aria-label', '지식 모델 타입 0개, 관계 6개');
+
+    rerender(graph({ relationSearch: 'nothing-matches' }));
+    await new Promise((r) => setTimeout(r, 150));
+    expect(filterStatus()).toBeEmptyDOMElement();
+  });
+
+  it('관계 검색이 바뀌면 「관계 검색 — …」 으로 남은 관계 수를 낭독한다(트리플 문자열 소문자 부분일치)', async () => {
+    const { rerender } = render(graph());
+    rerender(graph({ relationSearch: '→ caused' }));
+    await screen.findByText('관계 검색 — 지식 모델 타입 6개, 관계 1개');
+    expect(summary()).toHaveAttribute('aria-label', '지식 모델 타입 6개, 관계 1개');
+  });
+
+  it('칩을 하나 끈 상태에서 검색하면 개수가 두 조건의 교집합이다', async () => {
+    const withoutDamage = new Set(SCHEMA.entities.map((e) => e.type).filter((t) => t !== 'Damage'));
+    const { rerender } = render(graph({ activeTypes: withoutDamage }));
+    // 'e' 를 품은 타입: Incident·Cause·Damage(꺼짐)·Equipment·Regulation → 4개. 관계는 Damage 끝점 하나가 빠져 5개
+    rerender(graph({ activeTypes: withoutDamage, typeSearch: 'E' }));
+    await screen.findByText('타입 검색 — 지식 모델 타입 4개, 관계 5개');
+    expect(summary()).toHaveAttribute('aria-label', '지식 모델 타입 4개, 관계 5개');
+
+    // Equipment 가 들어간 트리플 2개 중 Damage 와 무관하므로 둘 다 남는다
+    rerender(graph({ activeTypes: withoutDamage, typeSearch: 'E', relationSearch: 'equipment' }));
+    await screen.findByText('관계 검색 — 지식 모델 타입 4개, 관계 2개');
+  });
+
+  it('칩과 검색이 한 렌더에서 함께 바뀌면 칩 접두사를 쓴다', async () => {
+    const withoutDamage = new Set(SCHEMA.entities.map((e) => e.type).filter((t) => t !== 'Damage'));
+    const { rerender } = render(graph());
+    rerender(graph({ activeTypes: withoutDamage, typeSearch: 'E' }));
+    await screen.findByText('타입 필터 적용 — 지식 모델 타입 4개, 관계 5개');
+  });
+
+  it('공백만 더한 입력은 새로 낭독하지 않고, 같은 검색어를 지웠다 다시 치면 다시 낭독한다', async () => {
+    const { rerender } = render(graph());
+    rerender(graph({ typeSearch: 'Inc' }));
+    // 지연 뒤 낭독 노드(announceKey 를 key 로 쓰는 노드)로 바뀔 때까지 기다린다
+    await waitFor(() => expect(screen.getByText('타입 검색 — 지식 모델 타입 1개, 관계 6개')).not.toHaveAttribute('aria-hidden'));
+    const first = screen.getByText('타입 검색 — 지식 모델 타입 1개, 관계 6개');
+
+    rerender(graph({ typeSearch: '  Inc ' }));
+    await new Promise((r) => setTimeout(r, 150));
+    // seq 가 그대로라 같은 노드가 남는다 — 새 노드가 들어오지 않으니 다시 낭독되지 않는다
+    expect(screen.getByText('타입 검색 — 지식 모델 타입 1개, 관계 6개')).toBe(first);
+
+    // 대소문자만 바꿔 결과가 같으면 다시 낭독하지 않는다(리뷰 Minor 1)
+    rerender(graph({ typeSearch: 'inc' }));
+    await new Promise((r) => setTimeout(r, 150));
+    expect(screen.getByText('타입 검색 — 지식 모델 타입 1개, 관계 6개')).toBe(first);
+
+    rerender(graph({ typeSearch: '' }));
+    await screen.findByText('타입 검색 — 지식 모델 타입 6개, 관계 6개');
+    rerender(graph({ typeSearch: 'Inc' }));
+    await waitFor(() => {
+      const again = screen.getByText('타입 검색 — 지식 모델 타입 1개, 관계 6개');
+      expect(again).not.toBe(first);
+      expect(again).not.toHaveAttribute('aria-hidden');
+    });
+  });
+});
+
+describe('온톨로지 — 지식 모델 타입·관계 검색 결과 안내(WD-1697)', () => {
+  // 화면 전체 시험 — 패널(읽기)·아웃라인(편집)의 검색 입력이 OntologyPage 를 거쳐 SchemaGraph 의
+  // 낭독(status)·sr-only 요약에 닿는지, 입력이 사라질 때 낡은 검색어가 남지 않는지 본다.
+  const filterStatus = () => screen.getByTestId('schema-graph-filter-status');
+  const summary = () => screen.getByTestId('schema-graph-type-list');
+  const panelSearch = () => within(screen.getByTestId('type-filter-panel')).getByLabelText('타입 검색');
+  const outlineTypeSearch = () => screen.getByRole('textbox', { name: '타입 검색' });
+  const outlineRelationSearch = () => screen.getByRole('textbox', { name: '관계 검색' });
+
+  it('처음 열 때는 검색 안내를 낭독하지 않는다', async () => {
+    renderOntology('model', { handlers: ontologyHandlers() });
+    await expectNodeCount('schema-graph', 6);
+    await new Promise((r) => setTimeout(r, 150));
+    expect(filterStatus()).toBeEmptyDOMElement();
+    expect(summary()).toHaveAttribute('aria-label', '지식 모델 타입 6개, 관계 6개');
+  });
+
+  it('읽기 모드 「타입 검색」에 치면 남은 타입 수를 낭독하고 요약도 줄며, 지우면 전체 수를 다시 낭독한다', async () => {
+    const { user } = renderOntology('model', { handlers: ontologyHandlers() });
+    await expectNodeCount('schema-graph', 6);
+    await user.type(panelSearch(), 'Inc');
+    const hit = await screen.findByText('타입 검색 — 지식 모델 타입 1개, 관계 6개');
+    expect(filterStatus()).toContainElement(hit);
+    expect(hit.closest('[role="status"]')).toHaveAttribute('aria-live', 'polite');
+    expect(summary()).toHaveAttribute('aria-label', '지식 모델 타입 1개, 관계 6개');
+
+    await user.clear(panelSearch());
+    await screen.findByText('타입 검색 — 지식 모델 타입 6개, 관계 6개');
+    expect(summary()).toHaveAttribute('aria-label', '지식 모델 타입 6개, 관계 6개');
+  });
+
+  it('0건 검색이면 부분 결과 문구 없이 기존 0건 안내만 낸다', async () => {
+    const { user } = renderOntology('model', { handlers: ontologyHandlers() });
+    await expectNodeCount('schema-graph', 6);
+    await user.type(panelSearch(), 'ZZZZ');
+    const panelStatus = await within(screen.getByTestId('type-filter-panel')).findByRole('status');
+    expect(panelStatus).toHaveTextContent("'ZZZZ'에 대한 결과가 없습니다.");
+    await new Promise((r) => setTimeout(r, 150));
+    expect(filterStatus()).toBeEmptyDOMElement();
+    expect(screen.queryByText(/타입 검색 — 지식 모델/)).not.toBeInTheDocument();
+    expect(summary()).toHaveAttribute('aria-label', '지식 모델 타입 0개, 관계 6개');
+  });
+
+  it('검색어를 친 채 수정 모드로 바꿔 패널이 사라지면 요약이 전체 개수로 돌아간다(낡은 검색어 없음)', async () => {
+    const { user } = renderOntology('model', { handlers: ontologyHandlers() });
+    await expectNodeCount('schema-graph', 6);
+    await user.type(panelSearch(), 'Inc');
+    await screen.findByText('타입 검색 — 지식 모델 타입 1개, 관계 6개');
+    await user.click(screen.getByRole('button', { name: '수정 모드' }));
+    await waitFor(() => expect(screen.queryByTestId('type-filter-panel')).not.toBeInTheDocument());
+    // 아웃라인의 타입 검색은 비어 있다 — 캔버스 요약도 그와 같아야 한다
+    expect(outlineTypeSearch()).toHaveValue('');
+    await waitFor(() => expect(summary()).toHaveAttribute('aria-label', '지식 모델 타입 6개, 관계 6개'));
+  });
+
+  it('수정 모드 아웃라인의 「타입 검색」·「관계 검색」도 각각 안내하고, 읽기 모드로 돌아가면 검색어가 남지 않는다', async () => {
+    const { user } = renderOntology('model', { handlers: ontologyHandlers() });
+    await expectNodeCount('schema-graph', 6);
+    await user.click(screen.getByRole('button', { name: '수정 모드' }));
+
+    await user.type(await screen.findByRole('textbox', { name: '타입 검색' }), 'Inc');
+    await screen.findByText('타입 검색 — 지식 모델 타입 1개, 관계 6개');
+    expect(summary()).toHaveAttribute('aria-label', '지식 모델 타입 1개, 관계 6개');
+
+    await user.type(outlineRelationSearch(), '→ caused');
+    await screen.findByText('관계 검색 — 지식 모델 타입 1개, 관계 1개');
+    expect(summary()).toHaveAttribute('aria-label', '지식 모델 타입 1개, 관계 1개');
+
+    // 수정 모드를 끄면 아웃라인이 사라진다 — 두 검색어 모두 비워져 전체 개수로 돌아간다
+    await user.click(screen.getByRole('button', { name: '수정 모드' }));
+    await waitFor(() => expect(screen.getByTestId('type-filter-panel')).toBeInTheDocument());
+    expect(panelSearch()).toHaveValue('');
+    await waitFor(() => expect(summary()).toHaveAttribute('aria-label', '지식 모델 타입 6개, 관계 6개'));
+  });
+
+  it('그래프 탐색 탭에 다녀와도 캔버스 요약이 패널에 남은 검색어와 어긋나지 않는다', async () => {
+    const { user } = renderOntology('model', { handlers: ontologyHandlers() });
+    await expectNodeCount('schema-graph', 6);
+    await user.type(panelSearch(), 'Inc');
+    await screen.findByText('타입 검색 — 지식 모델 타입 1개, 관계 6개');
+    await user.click(screen.getByRole('tab', { name: '그래프 탐색' }));
+    await screen.findByTestId('instance-graph');
+    // 그래프 탐색 탭에서 검색어를 바꿔도(지식 모델 캔버스는 없다) 돌아오면 패널의 현재 값이 반영된다
+    await user.clear(panelSearch());
+    await user.type(panelSearch(), 'Bui');
+    await user.click(screen.getByRole('tab', { name: '지식 모델' }));
+    // 검색은 캔버스 노드를 거르지 않는다(낭독·요약만) — 캔버스가 다시 그려질 때까지 기다린다
+    await expectNodeCount('schema-graph', 6);
+    expect(panelSearch()).toHaveValue('Bui');
+    expect(summary()).toHaveAttribute('aria-label', '지식 모델 타입 1개, 관계 6개');
+  });
+
+  it('목록 재조회 실패로 패널·캔버스가 사라졌다 회복돼도 낡은 검색어가 남지 않고 소음 낭독이 없다', async () => {
+    let failing = false;
+    // 생성 성공 응답의 id 는 지금 선택된 온톨로지와 같게 둬 온톨로지 전환이 끼지 않게 한다(WD-915 시험과 같은 계기)
+    const create = http.post('/api/v1/ontologies', () => HttpResponse.json(1, { status: 201 }));
+    const { user } = renderOntology('model', {
+      handlers: [create, ...ontologyHandlers({ summaries: () => (failing ? ONTOLOGY_FAIL : createOntologySummaries()) })],
+    });
+    await expectNodeCount('schema-graph', 6);
+    await user.type(panelSearch(), 'Inc');
+    await screen.findByText('타입 검색 — 지식 모델 타입 1개, 관계 6개');
+    failing = true;
+    await user.click(screen.getByRole('button', { name: '새 온톨로지' }));
+    const dialog = await screen.findByTestId('ontology-create-dialog');
+    await user.type(within(dialog).getByLabelText(/도메인/), '새도메인');
+    await user.click(within(dialog).getByRole('button', { name: '만들기' }));
+    expect(await screen.findByText('지식 모델 목록을 불러오지 못했습니다.')).toBeInTheDocument();
+    expect(screen.queryByTestId('type-filter-panel')).not.toBeInTheDocument();
+    failing = false;
+    await user.click(screen.getByRole('button', { name: '다시 시도' }));
+    await expectNodeCount('schema-graph', 6);
+    // 회복된 패널의 검색은 비어 있다 — 캔버스도 검색 없는 전체 개수로 그려지고, 사라진 'Inc' 가 남았다가
+    // 지워지며 생기는 「타입 검색 — …」 소음 낭독도 없어야 한다
+    expect(panelSearch()).toHaveValue('');
+    expect(summary()).toHaveAttribute('aria-label', '지식 모델 타입 6개, 관계 6개');
+    await new Promise((r) => setTimeout(r, 150));
+    expect(filterStatus()).toBeEmptyDOMElement();
   });
 });
 
