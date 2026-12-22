@@ -17,6 +17,13 @@ export const FILTERED_OUT = 'filtered-out';
  */
 export const LAYOUT_PENDING = 'layout-pending';
 
+/**
+ * (WD-1698) 노드 한 변 크기(px)·타입 박스(compound 부모) 안쪽 여백(px) — 스타일시트와 묶기 배치 워커 계산(groupedLayoutCompute)이 같이 쓴다.
+ * 왜: 워커의 헤드리스 cytoscape 는 앱 스타일시트가 없어 크기·여백이 기본값이 되고, 그러면 fcose 결과가 실제 캔버스와 달라진다.
+ */
+export const GRAPH_NODE_SIZE = 34;
+export const GROUP_PADDING_PX = 12;
+
 // cytoscape 스타일시트 생성 — 노드 색은 data(color)(타입색), 라벨/엣지 색은 테마 크롬에서.
 // 크롬 색은 SchemaGraph와 공유하는 단일 소스(ontology-colors.ts)에서 가져온다 (#377).
 // 컴포넌트 파일(.tsx)에서 분리한 이유: react-refresh는 컴포넌트 외 export가 섞이면 fast refresh가
@@ -34,8 +41,8 @@ export function buildStylesheet(
       selector: 'node',
       style: {
         'background-color': 'data(color)',
-        width: 34,
-        height: 34,
+        width: GRAPH_NODE_SIZE,
+        height: GRAPH_NODE_SIZE,
         label: 'data(label)',
         color: c.label,
         'font-size': 11,
@@ -101,7 +108,7 @@ export function buildStylesheet(
         'font-weight': 700,
         'text-valign': 'top',
         'text-halign': 'center',
-        padding: '12px',
+        padding: `${GROUP_PADDING_PX}px`,
       },
     },
     // WD-1282: 검색·타입 필터로 걸러진 노드·엣지 — 요소를 지우지 않고 숨김 클래스만 붙여 필터 변경 비용을 줄인다.

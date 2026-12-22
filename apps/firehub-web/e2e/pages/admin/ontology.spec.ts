@@ -772,6 +772,16 @@ test.describe('지식그래프 시각화 페이지', () => {
     // 타입 묶기 ON → layoutstop 후 collapseAll. 접힘 완료(부모 수=타입 수)까지 폴링.
     await page.getByRole('button', { name: '타입 묶기' }).click();
     await expect.poll(groupCount).toBe(typeCount);
+    // (WD-1698) 배치가 워커에서 끝난 뒤에야 접히므로 부모가 먼저 생긴다 — 접힌 메타노드가 다 생길 때까지 기다린다.
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (window as unknown as { __ontologyCy: IsGroupCy }).__ontologyCy.nodes('.cy-expand-collapse-collapsed-node')
+              .length,
+        ),
+      )
+      .toBe(typeCount);
 
     // 각 타입이 번들(collapsed 메타노드)로 축약되어, 보이는 노드 수가 타입 수로 줄어든다(실노드 숨김 = 밀집 감소).
     const after = await page.evaluate(() => {
@@ -820,6 +830,9 @@ test.describe('지식그래프 시각화 페이지', () => {
         ),
       )
       .toBeGreaterThan(0);
+    // (WD-1698) 묶기 마감은 그룹(타입)을 프레임마다 하나씩 접고 메타노드를 마지막에 한꺼번에 드러낸다 — 첫 메타노드가 생긴 뒤에도
+    // 「배치 중…」이 내려갈 때까지는 숨어 있으므로, 다 접고 드러난 뒤에 클릭할 부모를 찾는다.
+    await expect(page.getByTestId('instance-graph-laying-out')).toHaveCount(0, { timeout: 30_000 });
 
     // 큐 캔버스의 불투명 픽셀 수 — 큐가 그려져 있으면 0보다 크다.
     const cuePixels = () =>
@@ -1249,6 +1262,16 @@ test.describe('지식그래프 시각화 페이지', () => {
 
     await page.getByRole('button', { name: '타입 묶기' }).click();
     await expect.poll(groupCount).toBe(typeCount);
+    // (WD-1698) 배치가 워커에서 끝난 뒤에야 접히므로, 접힌 메타노드가 모두 생길 때까지 기다린다(부모는 배치 전에도 있다).
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (window as unknown as { __ontologyCy: MetaCy }).__ontologyCy.nodes('.cy-expand-collapse-collapsed-node')
+              .length,
+        ),
+      )
+      .toBe(typeCount);
 
     // 접힌 메타노드들의 중심 좌표와 지름을 읽어 쌍별 거리를 계산한다.
     const metas = await page.evaluate(() =>

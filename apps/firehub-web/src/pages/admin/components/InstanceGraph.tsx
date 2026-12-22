@@ -20,17 +20,20 @@ import { EULER_LAYOUT_OPTIONS } from './eulerLayoutOptions';
 import GraphKeyboardList from './GraphKeyboardList';
 import { fitVisible, isEditableTarget, panByFraction, viewportKeyAction, zoomByStep } from './graphViewport';
 import GraphViewportControls from './GraphViewportControls';
+import type { GroupedLayoutResult } from './groupedLayoutCompute';
+import { FCOSE_GROUPED_LAYOUT_OPTIONS } from './groupedLayoutOptions';
 import { readLastJudgement, rememberJudgement } from './instance-graph-announce';
 import { buildStylesheet, FILTERED_OUT, LAYOUT_PENDING } from './instance-graph-stylesheet';
 
 // 레이아웃 2종(euler/fcose) + expand-collapse(타입 묶기) 확장을 모듈 로드 시 1회 등록
-// (중복 등록은 cytoscape가 무시). 둘을 모두 쓰는 이유는 아래 FCOSE_GROUPED_LAYOUT 주석 참고.
+// (중복 등록은 cytoscape가 무시). 둘을 모두 쓰는 이유는 groupedLayoutOptions.ts 의 FCOSE_GROUPED_LAYOUT_OPTIONS 주석 참고.
 cytoscape.use(euler);
 cytoscape.use(fcose);
 cytoscape.use(expandCollapse);
 
 // expand-collapse 확장이 Core에 추가하는 메서드 — 공식 타입이 없어 최소 형태로 선언한다.
-type ExpandCollapseApi = { collapseAll(): void; expandAll(): void };
+// (WD-1698) collapse — 묶기 마감에서 그룹(타입) 하나씩 프레임을 나눠 접을 때 쓴다(collapseAll 과 같은 옵션·결과).
+type ExpandCollapseApi = { collapseAll(): void; expandAll(): void; collapse(eles: cytoscape.CollectionArgument): void };
 type CyWithExpandCollapse = cytoscape.Core & {
   expandCollapse(opts: Record<string, unknown>): ExpandCollapseApi;
 };
@@ -81,30 +84,8 @@ type Props = SearchResetProps & {
 // (WD-1686) 옵션 값은 워커 계산과 공유하는 eulerLayoutOptions.ts 가 단일 원본이다 — 동기 대체 경로와 워커 경로의 배치가 어긋나지 않게.
 const EULER_LAYOUT = EULER_LAYOUT_OPTIONS;
 
-// 타입 묶기(grouped) 모드 전용 레이아웃 — 이 모드에서만 fcose를 계속 쓴다.
-//
-// [왜 여기만 euler로 못 바꾸나] 묶기 모드는 타입마다 compound 부모(grp:<타입>)를 만들어 자식을
-// 담는데, euler에는 compound 개념이 없다. euler는 비-부모 노드로만 body를 만들고 실제 엣지로만
-// 스프링을 거는데, 우리 엣지는 노드↔노드라 grp: 부모에는 스프링이 하나도 걸리지 않는다. 결과적으로
-// "같은 타입끼리 모이고 다른 타입과는 떨어지는" 힘이 없어 타입 박스가 서로 포개진다.
-// 운영 그래프(3,053노드/7종 타입)로 측정한 타입 박스 겹침 비율(작은 쪽 면적 기준)과 접은 뒤
-// 메타노드 최소 중심간 거리: euler 0.963 / 21쌍 중 21쌍이 절반 이상 겹침 / 47px,
-// fcose 0.24 / 21쌍 중 5쌍 / 223px. euler 쪽은 접어도 덩어리가 한 점에 쌓여 읽을 수 없다.
-// 시작 좌표를 타입별로 뭉쳐 주는 우회(타입 중심을 원 위에 배치)도 측정했으나 0.974로 오히려
-// 나빴다 — 힘 계산에 타입 개념이 없어 4초 시뮬레이션이 엣지를 따라 다시 섞어버리기 때문이다.
-// fcose는 compound를 인지해 그룹을 분리해 주므로 여기만 fcose를 유지한다. 다만 (WD-378) 운영 신고에서
-// 3천 노드 묶기가 fcose만 39.6초 걸려 탭이 멈췄으므로, 자식까지 fcose로 배치하는 것은
-// GROUPED_FULL_LAYOUT_MAX_NODES 이하 그래프로 한정하고 그 위는 타입별 요약 노드만 그린다(아래 주석 참고).
-const FCOSE_GROUPED_LAYOUT = {
-  name: 'fcose',
-  animate: false,
-  quality: 'default',
-  randomize: false, // (#508) spectral 초기 배치 우회 — 위 EULER_LAYOUT 주석의 붕괴 사유와 동일
-  nodeSeparation: 80,
-  idealEdgeLength: 90,
-  padding: 32,
-  fit: true,
-} as unknown as cytoscape.LayoutOptions;
+// 타입 묶기(grouped) 모드 전용 레이아웃은 fcose 다 — 옵션 값과 선택 근거(euler 로 못 바꾸는 이유·측정치)는
+// groupedLayoutOptions.ts 의 FCOSE_GROUPED_LAYOUT_OPTIONS 주석이 단일 원본이다(워커 계산과 동기 대체 경로가 같이 쓴다).
 
 // (WD-378) 묶기 모드에서 자식 노드까지 그려 fcose로 배치하고 expand-collapse로 접는 최대 노드 수.
 // 이보다 크면 자식을 캔버스에 올리지 않고, 타입별 요약 노드(번들)와 타입 쌍별 요약 관계만 그린다.
@@ -255,6 +236,108 @@ function hideForReveal(cy: cytoscape.Core, keys: string[]): void {
 }
 
 /**
+ * (WD-1698) 프레임 단계 실행기 — step(0), step(1)… 을 차례로 부르고, step 이 true(할 일이 남음)를 돌려주면 yieldFrame 으로
+ * 프레임을 양보한 뒤 다음 단계를 부른다. false 면 같은 태스크에서 onDone, 던지면 onError 를 부른다.
+ * yieldFirst 면 첫 단계도 한 프레임 뒤에 부른다. alive 가 false 를 돌려주면(cy 파기 등) 조용히 멈춘다.
+ * 반환하는 함수로 남은 단계를 멈춘다(onDone·onError 를 부르지 않는다).
+ * 왜 한 곳에: 청크 추가(평탄·묶기)·그룹별 접기·청크 드러내기가 같은 커서·취소·예외 처리를 되풀이하지 않게 한다.
+ */
+function runFrameSteps(
+  step: (i: number) => boolean,
+  onDone: () => void,
+  onError: (e: unknown) => void,
+  opts: { yieldFirst?: boolean; alive?: () => boolean } = {},
+): () => void {
+  let cancelled = false;
+  let cancelNext: (() => void) | undefined;
+  let i = 0;
+  const run = () => {
+    cancelNext = undefined;
+    if (cancelled || (opts.alive && !opts.alive())) return;
+    let more: boolean;
+    try {
+      more = step(i);
+    } catch (e) {
+      onError(e);
+      return;
+    }
+    i += 1;
+    if (more) {
+      cancelNext = yieldFrame(run);
+      return;
+    }
+    onDone();
+  };
+  if (opts.yieldFirst) cancelNext = yieldFrame(run);
+  else run();
+  return () => {
+    cancelled = true;
+    cancelNext?.();
+  };
+}
+
+/** (WD-1698) 정의 목록을 ELEMENT_ADD_CHUNK 개씩 나눈다 — 청크 추가 경로(평탄·묶기)가 함께 쓴다. */
+function chunkDefs(defs: cytoscape.ElementDefinition[]): cytoscape.ElementDefinition[][] {
+  const chunks: cytoscape.ElementDefinition[][] = [];
+  for (let i = 0; i < defs.length; i += ELEMENT_ADD_CHUNK) chunks.push(defs.slice(i, i + ELEMENT_ADD_CHUNK));
+  return chunks;
+}
+
+/**
+ * (WD-1687) 「배치 대기」(LAYOUT_PENDING)로 숨긴 노드 revealIds 를 REVEAL_CHUNK 개씩 프레임마다 드러낸다 — 양 끝이 모두 드러난
+ * 대기 엣지도 함께 벗긴다. 시작 전에 노드 중심 범위로 대략 맞춰(청크가 이전 뷰포트에 그려졌다가 마지막 fit 에서 크게 튀지 않게),
+ * 마지막 청크 뒤 남은 대기 요소를 벗기고 보일 요소 전체에 fit 한 다음 onDone 을 부른다. 예외는 onError 로 넘긴다.
+ * (WD-1698) 워커 배치 결과 적용(layoutVisiblePartially)과 묶기 해제의 「배치 없이 드러내기만」 경로가 함께 쓴다.
+ * 반환하는 함수로 남은 청크를 멈춘다(onDone 을 부르지 않는다).
+ */
+function revealPendingInChunks(
+  cy: cytoscape.Core,
+  revealIds: string[],
+  onDone: () => void,
+  onError: (e: unknown) => void,
+): () => void {
+  return runFrameSteps(
+    (i) => {
+      if (i === 0) {
+        const bb = { x1: Infinity, y1: Infinity, x2: -Infinity, y2: -Infinity };
+        cy.nodes().forEach((n) => {
+          if (n.hasClass(FILTERED_OUT)) return;
+          const p = n.position();
+          bb.x1 = Math.min(bb.x1, p.x);
+          bb.y1 = Math.min(bb.y1, p.y);
+          bb.x2 = Math.max(bb.x2, p.x);
+          bb.y2 = Math.max(bb.y2, p.y);
+        });
+        if (bb.x2 > bb.x1 && bb.y2 > bb.y1) {
+          // cytoscape 는 fit 에 경계 상자 객체도 받지만 공식 타입에 없어 단언한다.
+          cy.fit({ ...bb, w: bb.x2 - bb.x1, h: bb.y2 - bb.y1 } as unknown as cytoscape.CollectionArgument, FLAT_LAYOUT_FIT_PADDING);
+        }
+      }
+      const end = (i + 1) * REVEAL_CHUNK;
+      // 청크 노드를 한 컬렉션으로 모아 한 번에 벗기고, 그 노드에 붙은 대기 엣지 중 양 끝이 모두 드러난 것만 벗긴다.
+      const chunk = cy.collection();
+      for (const id of revealIds.slice(i * REVEAL_CHUNK, end)) chunk.merge(cy.getElementById(id));
+      cy.batch(() => {
+        chunk.removeClass(LAYOUT_PENDING);
+        chunk
+          .connectedEdges(`.${LAYOUT_PENDING}`)
+          .filter((e) => !e.source().hasClass(LAYOUT_PENDING) && !e.target().hasClass(LAYOUT_PENDING))
+          .removeClass(LAYOUT_PENDING);
+      });
+      if (end < revealIds.length) return true;
+      // 마지막 청크 — 남은 대기 요소(끝점이 대기였던 적 없는 엣지 등)를 벗기고, 보일 요소 전체에 맞춘 뒤 마감한다.
+      // 마감(onDone)이 「배치 중…」·비동기 재그리기 표시를 내리고 중앙 이동을 하므로 반드시 이 fit 뒤에 부른다.
+      cy.elements(`.${LAYOUT_PENDING}`).removeClass(LAYOUT_PENDING);
+      const visible = cy.elements().not(`.${FILTERED_OUT}`);
+      if (visible.nonempty()) cy.fit(visible, FLAT_LAYOUT_FIT_PADDING);
+      return false;
+    },
+    onDone,
+    onError,
+  );
+}
+
+/**
  * (WD-1282) 보이는(숨김 클래스 없는) 요소에만 평탄 레이아웃을 돌린다. 좌표 캐시에 있는 노드는 잠가 제자리에 두므로
  * 결과적으로 캐시에 없던 새 노드만 배치된다(#496 partial-layout). 끝나면 잠금을 풀고 보이는 노드 좌표를 캐시에 담아,
  * 다음 필터 변경이 "새로 나타난 노드 없음"을 정확히 판정해 fast path 를 타게 한다.
@@ -379,55 +462,11 @@ function layoutVisiblePartially(
             finishLayout();
             return;
           }
-          // (WD-1687) 드러내기 전에 결과 좌표(노드 중심)의 범위로 먼저 대략 맞춘다 — 청크가 이전 뷰포트(다른 그래프·화면 밖)에
-          // 그려졌다가 마지막 fit 에서 크게 튀지 않게 한다. 정확한 값(라벨·노드 크기 포함)은 마지막 fit 이 정한다.
-          const bb = { x1: Infinity, y1: Infinity, x2: -Infinity, y2: -Infinity };
-          cy.nodes().forEach((n) => {
-            if (n.hasClass(FILTERED_OUT)) return;
-            const p = n.position();
-            bb.x1 = Math.min(bb.x1, p.x);
-            bb.y1 = Math.min(bb.y1, p.y);
-            bb.x2 = Math.max(bb.x2, p.x);
-            bb.y2 = Math.max(bb.y2, p.y);
-          });
-          if (bb.x2 > bb.x1 && bb.y2 > bb.y1) {
-            // cytoscape 는 fit 에 경계 상자 객체도 받지만 공식 타입에 없어 단언한다.
-            cy.fit(
-              { ...bb, w: bb.x2 - bb.x1, h: bb.y2 - bb.y1 } as unknown as cytoscape.CollectionArgument,
-              FLAT_LAYOUT_FIT_PADDING,
-            );
-          }
-          let at = 0;
-          // 노드 REVEAL_CHUNK 개와, 양 끝이 모두 드러난 「배치 대기」 엣지를 벗긴다. 남은 청크는 프레임을 양보한 뒤 이어 간다.
-          const revealStep = settleOnThrow<void>(() => {
-            cancelReveal = undefined;
-            if (cancelled) return;
-            const chunk = revealIds.slice(at, at + REVEAL_CHUNK);
-            at += REVEAL_CHUNK;
-            cy.batch(() => {
-              chunk.forEach((id) => cy.getElementById(id).removeClass(LAYOUT_PENDING));
-              chunk.forEach((id) => {
-                cy.getElementById(id)
-                  .connectedEdges(`.${LAYOUT_PENDING}`)
-                  .forEach((e) => {
-                    if (!e.source().hasClass(LAYOUT_PENDING) && !e.target().hasClass(LAYOUT_PENDING)) {
-                      e.removeClass(LAYOUT_PENDING);
-                    }
-                  });
-              });
-            });
-            if (at < revealIds.length) {
-              cancelReveal = yieldFrame(revealStep);
-              return;
-            }
-            // 마지막 청크 — 남은 대기 요소(끝점이 대기였던 적 없는 엣지 등)를 벗기고, 보일 요소 전체에 맞춘 뒤 마감한다.
-            // 마감(onStop)이 「배치 중…」·비동기 재그리기 표시를 내리고 중앙 이동을 하므로 반드시 이 fit 뒤에 부른다.
-            cy.elements(`.${LAYOUT_PENDING}`).removeClass(LAYOUT_PENDING);
-            const visible = cy.elements().not(`.${FILTERED_OUT}`);
-            if (visible.nonempty()) cy.fit(visible, FLAT_LAYOUT_FIT_PADDING);
+          // (WD-1687) 숨긴 「배치 대기」 노드를 청크로 드러내고 마지막 fit 뒤 마감한다(revealPendingInChunks). 실패는 마감·오류 기록.
+          cancelReveal = revealPendingInChunks(cy, revealIds, finishLayout, (e) => {
             finishLayout();
+            console.error('[InstanceGraph] euler 배치 결과 처리 실패', e);
           });
-          revealStep();
         });
         layout.run();
       } catch (e) {
@@ -456,16 +495,18 @@ function layoutVisiblePartially(
 // 접힌 메타노드의 자식은 그래프에서 빠져 collapsedChildren에 보관되고 좌표는 접기 직전 값 그대로다 —
 // 접은 뒤 메타노드가 움직였다면(드래그) 그 이동량만큼 자식 좌표도 옮겨 담아야 다시 그릴 때 그 자리를
 // 지킨다(expand-collapse가 펼칠 때 쓰는 보정과 동일: 현재 위치 - position-before-collapse).
+// (WD-1698) includePending — 묶기 마감처럼 배치가 끝났지만 아직 「배치 대기」로 숨겨 둔 노드도 담을 때 켠다.
 function captureCanvasPositions(
-  cy: cytoscape.Core,
+  nodes: cytoscape.NodeCollection,
   cache: Map<string, { x: number; y: number }>,
   skip?: ReadonlySet<string>,
+  includePending = false,
 ) {
-  cy.nodes().forEach((n) => {
+  nodes.forEach((n) => {
     // (WD-1686) 워커 배치가 끝나기 전에 취소돼 아직 배치되지 않은 노드는 흩뿌림 좌표라 캐시에 담지 않는다.
     if (skip?.has(n.id())) return;
     // (WD-1687) 아직 드러나지 않은 「배치 대기」 노드도 담지 않는다 — 다음 배치가 다시 맡는다.
-    if (n.hasClass(LAYOUT_PENDING)) return;
+    if (!includePending && n.hasClass(LAYOUT_PENDING)) return;
     // (WD-1282) 필터로 숨은 노드는 건너뛴다 — 숨은 동안의 좌표는 레이아웃 전의 흩뿌림 값일 수 있어 캐시를 더럽히면 안 된다.
     // 캐시에서 지우지는 않는다(다시 보일 때 예전 좌표로 돌아와야 한다).
     if (n.hasClass(FILTERED_OUT)) return;
@@ -484,19 +525,45 @@ function captureCanvasPositions(
   });
 }
 
-// expand-collapse로 접기 직전에 compound 부모의 위치·크기를 자식 기준으로 갱신한다. cytoscape는 부모 좌표를
+// cytoscape 컬렉션의 compound 경계 갱신 메서드 — 공식 타입에 없어 한 번만 선언하고 단언해 쓴다.
+type CompoundBoundsCollection = { updateCompoundBounds(force?: boolean): void };
+
+// 접기 공통 준비 — expand-collapse로 접기 직전에 compound 부모의 위치·크기를 자식 기준으로 갱신한다. cytoscape는 부모 좌표를
 // 그리기 단계에서 늦게 계산하므로, 레이아웃 없이 요소를 넣자마자 접으면 부모가 아직 (0,0)이라
-// 메타노드가 전부 원점에 겹친다(접기는 그 부모 좌표를 메타노드 자리로 쓴다). 공식 타입에 없는 메서드라 단언한다.
-function collapseAllGroups(cy: cytoscape.Core, api: ExpandCollapseApi | null) {
-  if (!api) return;
-  (cy.nodes() as unknown as { updateCompoundBounds(force?: boolean): void }).updateCompoundBounds(true);
+// 메타노드가 전부 원점에 겹친다(접기는 그 부모 좌표를 메타노드 자리로 쓴다). 접는 동안에는 BULK_COLLAPSE_SCRATCH 를 켜
+// 단일 토글 리스너(관계 합치기·되돌리기)를 건너뛴다 — 관계 합치기는 호출자가 모든 접기 뒤 한 번만 한다.
+// 묶기 즉시 경로(collapseAllGroups — collapseAll 한 번)와 그룹별 마감(collapseGroupWhileHidden)이 함께 쓴다.
+function collapseBundled(cy: cytoscape.Core, bounds: cytoscape.NodeCollection, collapse: () => void) {
+  (bounds as unknown as CompoundBoundsCollection).updateCompoundBounds(true);
   cy.scratch(BULK_COLLAPSE_SCRATCH, true);
   try {
-    api.collapseAll();
+    collapse();
   } finally {
     cy.scratch(BULK_COLLAPSE_SCRATCH, false);
   }
+}
+
+// 모든 타입 부모를 한 번에 접고 관계를 합친다(묶기 즉시 경로 — 배치 없이 좌표만 복원한 화면).
+// collapseAll 한 번으로 접는다 — 플러그인이 접기 호출마다 전체 스타일을 갱신하므로 그룹별로 나눠 부르면 그 비용이 그룹 수만큼 든다.
+function collapseAllGroups(cy: cytoscape.Core, api: ExpandCollapseApi | null) {
+  if (!api) return;
+  collapseBundled(cy, cy.nodes(), () => api.collapseAll());
   mergeCollapsedEdges(cy);
+}
+
+/**
+ * (WD-1698) 묶기 마감의 그룹 하나 접기 — 「배치 대기」(LAYOUT_PENDING, display:none)로 숨겨 둔 그룹 부모·자식·자식에 붙은 엣지의
+ * 숨김을 풀고 같은 태스크에서 곧바로 접은 뒤, 접힌 메타노드를 다시 숨긴다. 같은 태스크라 펼친 자식이 한 프레임도 칠해지지 않고,
+ * 메타노드는 모든 그룹을 접은 마지막 단계에서 한꺼번에 드러난다(접히는 도중 일부만 보이지 않게).
+ * 숨김을 먼저 푸는 이유: 접기는 부모의 경계(자식 경계로 계산)를 메타노드 자리로 쓰는데, display:none 자식은 경계 계산에서 빠진다.
+ * 접힌 자식(collapsedChildren)·자식 엣지에는 숨김 클래스가 남지 않아 나중에 번들을 펼쳐도 보인다.
+ * 관계 합치기(mergeCollapsedEdges)는 collapseAllGroups 와 같이 모든 그룹을 접은 뒤 한 번만 한다(BULK_COLLAPSE_SCRATCH).
+ */
+function collapseGroupWhileHidden(cy: cytoscape.Core, api: ExpandCollapseApi, group: cytoscape.NodeSingular) {
+  const kids = group.descendants();
+  group.union(kids).union(kids.connectedEdges()).removeClass(LAYOUT_PENDING);
+  collapseBundled(cy, group, () => api.collapse(group));
+  group.addClass(LAYOUT_PENDING);
 }
 
 // (WD-377) 접은 뒤 같은 (출발 메타노드, 관계 이름, 도착 메타노드) 엣지를 한 줄로 합친다.
@@ -563,7 +630,7 @@ function randomScatterPosition(nodeCount: number): { x: number; y: number } {
 const FIT_PADDING = 40;
 
 // 인스턴스 그래프 캔버스 — 개체·관계를 Cytoscape.js(Canvas)로 렌더링하며, 레이아웃은 모드에 따라
-// 평탄 모드는 euler·묶기 모드는 fcose를 쓴다(선택 근거는 FCOSE_GROUPED_LAYOUT 주석 참고). 단 (WD-378) 묶기 모드에서
+// 평탄 모드는 euler·묶기 모드는 fcose를 쓴다(선택 근거는 groupedLayoutOptions.ts 의 FCOSE_GROUPED_LAYOUT_OPTIONS 주석 참고). 단 (WD-378) 묶기 모드에서
 // 노드가 GROUPED_FULL_LAYOUT_MAX_NODES를 넘으면 자식 없이 타입별 요약 노드만 원 위에 그린다.
 // activeTypes(null이면 전체, 빈 Set이면 0개 선택)·search(이름 부분일치, 대소문자 무시)로 필터링하며, 노드 tap 시 상세 드로어 오픈을 위임한다.
 // 캔버스는 DOM 노드가 없으므로 테스트/디버그를 위해 컨테이너에 data-node-count를 노출하고, dev에서 cy 인스턴스를 window에 싣는다.
@@ -1107,7 +1174,7 @@ export default function InstanceGraph(props: Props) {
         });
       } else {
         captureCanvasPositions(
-          cy,
+          cy.nodes(),
           canvasGroupedRef.current ? groupedPositionsRef.current : positionsRef.current,
           unlaidRef.current,
         );
@@ -1179,9 +1246,14 @@ export default function InstanceGraph(props: Props) {
     const groupedCanvasShown = !isNewGraph && canvasGraphRef.current === graph && canvasGroupedRef.current;
     let summary = false;
     let needsLayout: boolean;
+    // (WD-1698) 평탄 좌표 캐시만으로 지금 화면을 그릴 수 있는가 — 새 그래프·새 cy·캐시에 없는 보일 노드가 하나도 없다.
+    // 평탄 재그리기 판정(needsLayout)과 묶기 해제의 「배치 없이 드러내기만」(flatRevealOnly) 판정이 함께 쓴다.
+    const flatCacheComplete = !isNewGraph && !cyFreshRef.current && !hasUncachedNode;
     if (!grouped) {
-      needsLayout =
-        hasNodes && (isNewGraph || cyFreshRef.current || hasUncachedNode);
+      // (WD-1698) 캔버스가 같은 그래프의 묶기 화면이었으면(groupedCanvasShown) 좌표 캐시가 다 있어도 요소를 다시 그려야 한다 —
+      // 안 그러면 renderElements() 가 클릭 처리 안에서 전체 요소를 동기로 한 번에 넣어(300노드 4x 에서 160~227ms) 화면이 멈춘다.
+      // 재그림이 필요하다고 판정하면 평탄 청크 경로(scheduleDeferred → runFlatLayout)를 탄다.
+      needsLayout = hasNodes && (!flatCacheComplete || groupedCanvasShown);
     } else if (groupedCanvasShown && canvasSummaryRef.current) {
       summary = true;
       needsLayout = hasNodes && filteredNodes.some((n) => !bundlePositionsRef.current.has(`grp:${n.type}`));
@@ -1242,6 +1314,48 @@ export default function InstanceGraph(props: Props) {
       // 묶기는 접기가 끝난 자리(아래 두 곳)에서 맞추고, 요약 화면은 서랍 노드가 없어 맞출 대상이 없다.
       if (!grouped) syncCanvasSelection();
     };
+    // 묶기 화면(compound) 요소 정의 — 한 번에 넣는 일반 경로(renderElements)와 청크로 넣는 묶기 소형 경로가 함께 쓴다.
+    // (WD-1698) hide 면 부모·자식·엣지 모두 「배치 대기」(display:none)로 정의한다(runGroupedBody 의 청크 추가 주석).
+    const groupedElementDefs = (hide: boolean) => {
+      const hiddenClass = hide ? { classes: LAYOUT_PENDING } : {};
+      // 타입 묶기 ON: 화면에 존재하는 타입마다 compound 부모 노드를 만들고 각 노드에 parent를 부여한다.
+      // (WD-377) 접힌 메타노드 라벨에 안에 든 노드 수를 붙인다(groupNodeData) — 예전에는 타입 이름만 보여 몇 개가 묶였는지 알 수 없었다.
+      const typeCounts = new Map<string, number>();
+      for (const n of filteredNodes) typeCounts.set(n.type, (typeCounts.get(n.type) ?? 0) + 1);
+      const parentDefs: cytoscape.ElementDefinition[] = [...typeCounts.entries()].map(([type, count]) => ({
+        data: groupNodeData(type, count, palette.color(type)),
+        ...hiddenClass,
+      }));
+      const modeCache = groupedPositionsRef.current;
+      const nodeDefs = filteredNodes.map((n) => ({
+        group: 'nodes' as const,
+        data: {
+          id: n.key,
+          label: n.name,
+          type: n.type,
+          color: palette.color(n.type),
+          parent: `grp:${n.type}`,
+        },
+        // 캐시된 좌표가 있으면 그 자리에 다시 배치 — 없으면(새로 나타난 노드) (#508) 원점에 겹쳐
+        // 놓지 않고 랜덤 흩뿌림 좌표에서 시작시켜, 아래 레이아웃(힘 기반 리파인)이 대칭
+        // 붕괴 없이 빈 자리를 찾아가게 한다. 묶기 모드는 묶기 좌표가 없으면 평탄 좌표에서 출발한다.
+        position:
+          modeCache.get(n.key) ??
+          positionsRef.current.get(n.key) ??
+          randomScatterPosition(filteredNodes.length),
+        ...hiddenClass,
+      }));
+      const edgeDefs: cytoscape.ElementDefinition[] = filteredEdges.map((e, i) => ({
+        data: {
+          id: `e${i}`,
+          source: e.subjectKey,
+          target: e.objectKey,
+          label: e.type,
+        },
+        ...hiddenClass,
+      }));
+      return { parentDefs, nodeDefs, edgeDefs };
+    };
     const renderElements = () => {
       cy.batch(() => {
         cy.elements().remove();
@@ -1260,13 +1374,6 @@ export default function InstanceGraph(props: Props) {
           ]);
           return;
         }
-        // 타입 묶기 ON: 화면에 존재하는 타입마다 compound 부모 노드를 만들고 각 노드에 parent를 부여한다.
-        // (WD-377) 접힌 메타노드 라벨에 안에 든 노드 수를 붙인다(groupNodeData) — 예전에는 타입 이름만 보여 몇 개가 묶였는지 알 수 없었다.
-        const typeCounts = new Map<string, number>();
-        if (grouped) for (const n of filteredNodes) typeCounts.set(n.type, (typeCounts.get(n.type) ?? 0) + 1);
-        const parents = [...typeCounts.entries()].map(([type, count]) => ({
-          data: groupNodeData(type, count, palette.color(type)),
-        }));
         if (!grouped) {
           // (WD-1282) 평탄 화면 — 필터 결과가 아니라 "전체" 그래프를 올리고 걸러진 것은 숨김 클래스로 가린다.
           // 이래야 이후 필터 변경이 요소 재생성 없이 클래스 토글만으로 끝난다. 엣지 id 는 전체 배열의 인덱스다.
@@ -1276,34 +1383,8 @@ export default function InstanceGraph(props: Props) {
           applyFlatFilter(cy, visibleKeys);
           return;
         }
-        const modeCache = groupedPositionsRef.current;
-        cy.add([
-          ...parents,
-          ...filteredNodes.map((n) => ({
-            data: {
-              id: n.key,
-              label: n.name,
-              type: n.type,
-              color: palette.color(n.type),
-              parent: `grp:${n.type}`,
-            },
-            // 캐시된 좌표가 있으면 그 자리에 다시 배치 — 없으면(새로 나타난 노드) (#508) 원점에 겹쳐
-            // 놓지 않고 랜덤 흩뿌림 좌표에서 시작시켜, 아래 레이아웃(힘 기반 리파인)이 대칭
-            // 붕괴 없이 빈 자리를 찾아가게 한다. 묶기 모드는 묶기 좌표가 없으면 평탄 좌표에서 출발한다.
-            position:
-              modeCache.get(n.key) ??
-              positionsRef.current.get(n.key) ??
-              randomScatterPosition(filteredNodes.length),
-          })),
-          ...filteredEdges.map((e, i) => ({
-            data: {
-              id: `e${i}`,
-              source: e.subjectKey,
-              target: e.objectKey,
-              label: e.type,
-            },
-          })),
-        ]);
+        const { parentDefs, nodeDefs, edgeDefs } = groupedElementDefs(false);
+        cy.add([...parentDefs, ...nodeDefs, ...edgeDefs]);
       });
       markCanvasRendered();
     };
@@ -1311,6 +1392,7 @@ export default function InstanceGraph(props: Props) {
       renderElements();
       // 재배치 없이 좌표만 복원한 묶기(compound) 화면 — 레이아웃 종료 콜백을 타지 않으므로 여기서 직접 다시 접는다.
       // 화면 맞춤(fit)은 하지 않는다: 평탄 모드의 필터 변경과 같이 사용자가 보던 뷰포트를 유지한다.
+      // (WD-1698) 묶기 해제는 이 경로를 타지 않는다 — 평탄 청크 경로(runFlatChunked)가 드러낸 뒤 화면 맞춤을 한 번 한다(설계 결정).
       if (grouped && !summary && hasNodes) {
         collapseAllGroups(cy, expandCollapseRef.current);
         // (WD-1398 지적 4) 접기 뒤에 서랍 선택을 맞춘다 — 접기 전에 자식을 선택하면 접힌 뒤에도 selected 로 남는다.
@@ -1336,8 +1418,11 @@ export default function InstanceGraph(props: Props) {
       // (WD-1686) run 이 돌려준 취소 함수 — 워커 결과를 기다리는 중이면 cleanup 이 불러 결과를 버린다.
       let cancelRun: (() => void) | void;
       // 배치가 끝났음을 알린다 — 「배치 중…」 표시와 비동기 재그리기 표시를 내린다. 취소된 뒤의 늦은 호출은 새 예약을 건드리지 않게 무시한다.
+      // (WD-1698) 한 번만 처리한다 — 여러 마감·실패 경로가 불러도 두 번째부터는 아무 일도 하지 않는다.
+      let doneCalled = false;
       const done = () => {
-        if (cancelled) return;
+        if (cancelled || doneCalled) return;
+        doneCalled = true;
         asyncRedrawRef.current = false;
         setLayingOut(false);
       };
@@ -1376,63 +1461,78 @@ export default function InstanceGraph(props: Props) {
     // 안에서 동기로 돌아 뷰 전환 클릭이 막히던 것을 없앤다(4x 에서 클릭 440~592ms·long task 279~361ms).
     // 아래 예약 코드는 묶기 경로와 공용이다(scheduleDeferred).
     if (!grouped) {
-      // (WD-1687) 워커 경로 + 한 청크를 넘는 그래프 — 요소를 숨긴 채 청크로 넣고, 다 넣은 뒤 워커 배치를 요청한다.
-      // 결과 적용 뒤 layoutVisiblePartially 가 청크로 드러내고 마지막에 fit·마감한다(onStop 에서 표시를 내린다).
-      // 취소(필터·그래프 변경·언마운트)되면 남은 추가·드러내기를 멈춘다. 이때 캔버스는 부분 요소 상태라
+      // (WD-1687) 평탄 요소를 숨긴 채 청크로 넣는다(노드를 모두 넣은 뒤 엣지 — 엣지는 끝점 노드가 있어야 들어간다).
+      // 다 넣으면 onAdded 가 다음 단계(워커 배치 또는 드러내기만)를 시작하고 그 취소 함수를 돌려준다.
+      // 취소(필터·그래프 변경·언마운트)되면 남은 추가·다음 단계를 멈춘다. 이때 캔버스는 부분 요소 상태라
       // canvas*Ref 를 시작에서 비워 두고 끝에서만 채운다 — 다음 effect 가 fast path·좌표 캡처를 타지 않고 처음부터 다시 그린다.
-      const runFlatChunked = (done: () => void, client: EulerLayoutClient) => {
+      const addFlatChunks = (done: () => void, onAdded: () => () => void) => {
         canvasGraphRef.current = null;
         const { nodeDefs, edgeDefs } = flatElementDefs(filterGraphByNode(graph, () => true), true);
-        // 노드를 모두 넣은 뒤 엣지를 넣는다(엣지는 끝점 노드가 있어야 들어간다).
-        const chunks: cytoscape.ElementDefinition[][] = [];
-        for (let i = 0; i < nodeDefs.length; i += ELEMENT_ADD_CHUNK) chunks.push(nodeDefs.slice(i, i + ELEMENT_ADD_CHUNK));
-        for (let i = 0; i < edgeDefs.length; i += ELEMENT_ADD_CHUNK) chunks.push(edgeDefs.slice(i, i + ELEMENT_ADD_CHUNK));
-        let cancelled = false;
-        let cancelStep: (() => void) | undefined;
-        let cancelLayout: (() => void) | undefined;
-        let at = 0;
-        const addStep = () => {
-          cancelStep = undefined;
-          if (cancelled) return;
-          try {
+        const chunks = [...chunkDefs(nodeDefs), ...chunkDefs(edgeDefs)];
+        // 프레임 양보 뒤의 태스크라 scheduleDeferred 의 예외 처리 밖이다 — 「배치 중…」이 남지 않게 내리고 오류만 남긴다.
+        // canvas*Ref 는 비어 있으므로 다음 effect 가 처음부터 다시 그린다.
+        const fail = (e: unknown) => {
+          done();
+          console.error('[InstanceGraph] 평탄 요소 청크 추가 실패', e);
+        };
+        let cancelNext: (() => void) | undefined;
+        const cancelAdd = runFrameSteps(
+          (i) => {
             cy.batch(() => {
               // 이전 화면 요소는 첫 청크와 같은 태스크에서 지운다 — 그 전까지는 막 아래에 이전 화면이 남는다.
-              if (at === 0) cy.elements().remove();
-              cy.add(chunks[at]);
+              if (i === 0) cy.elements().remove();
+              cy.add(chunks[i]);
             });
-            at += 1;
-            if (at < chunks.length) {
-              cancelStep = yieldFrame(addStep);
-              return;
+            return i + 1 < chunks.length;
+          },
+          () => {
+            try {
+              cancelNext = onAdded();
+            } catch (e) {
+              fail(e);
             }
-            // 기존 위치가 있던 노드는 워커 안에서 고정된다(#496). 중앙 이동은 드러내기·fit 이 끝난 뒤(onStop)에 한다(WD-1398 지적 1).
-            cancelLayout = layoutVisiblePartially(
-              cy,
-              positionsRef.current,
-              () => {
-                markCanvasRendered();
-                consumePendingCenter(true);
-                done();
-              },
-              client,
-              unlaidRef.current,
-            );
-          } catch (e) {
-            // 프레임 양보 뒤의 태스크라 scheduleDeferred 의 예외 처리 밖이다 — 「배치 중…」이 남지 않게 내리고 오류만 남긴다.
-            // canvas*Ref 는 비어 있으므로 다음 effect 가 처음부터 다시 그린다.
-            done();
-            console.error('[InstanceGraph] 평탄 요소 청크 추가 실패', e);
-          }
-        };
-        addStep();
+          },
+          fail,
+        );
         return () => {
-          cancelled = true;
-          cancelStep?.();
-          cancelLayout?.();
+          cancelAdd();
+          cancelNext?.();
         };
       };
+      // 평탄 마감 — 캔버스 표식·중앙 이동(드러내기·fit 뒤, WD-1398 지적 1)·표시 내림.
+      const finishFlatChunked = (done: () => void) => {
+        markCanvasRendered();
+        consumePendingCenter(true);
+        done();
+      };
+      // (WD-1687) 워커 경로 + 한 청크를 넘는 그래프 — 다 넣은 뒤 워커 배치를 요청하고, 결과 적용 뒤 layoutVisiblePartially 가
+      // 청크로 드러내고 마지막에 fit·마감한다(onStop 에서 표시를 내린다). 기존 위치가 있던 노드는 워커 안에서 고정된다(#496).
+      const runFlatChunked = (done: () => void, client: EulerLayoutClient) =>
+        addFlatChunks(done, () =>
+          layoutVisiblePartially(cy, positionsRef.current, () => finishFlatChunked(done), client, unlaidRef.current),
+        );
+      // (WD-1698) 묶기 해제인데 보일 노드가 모두 평탄 좌표 캐시에 있으면 배치(워커·동기 euler)를 건너뛰고 숨긴 채 넣은 요소를
+      // 청크로 드러내기만 한다(모두 잠긴 euler 를 워커 왕복이나 메인 스레드 4초 상한으로 돌리던 낭비를 없앤다).
+      // 좌표가 모두 캐시 값이라 캐시 갱신은 필요 없다. 드러낸 뒤의 화면 맞춤은 배치 경로와 같이 한 번 한다(revealPendingInChunks).
+      const runFlatRevealOnly = (done: () => void) =>
+        addFlatChunks(done, () =>
+          revealPendingInChunks(
+            cy,
+            filteredNodes.map((n) => n.key),
+            () => finishFlatChunked(done),
+            (e) => {
+              // 실패해도 숨은 요소가 남지 않게 벗기고 표시를 내린다. canvas*Ref 는 비어 있어 다음 effect 가 처음부터 다시 그린다.
+              cy.elements(`.${LAYOUT_PENDING}`).removeClass(LAYOUT_PENDING);
+              done();
+              console.error('[InstanceGraph] 평탄 드러내기 실패', e);
+            },
+          ),
+        );
+      // (WD-1698) 묶기 해제 + 평탄 캐시만으로 그릴 수 있음 — 배치 없이 드러내기만 한다(runFlatRevealOnly 주석).
+      const flatRevealOnly = groupedCanvasShown && flatCacheComplete;
       const runFlatLayout = (done: () => void) => {
         const client = eulerClientRef.current;
+        if (flatRevealOnly) return runFlatRevealOnly(done);
         if (client && (graph.nodes.length > ELEMENT_ADD_CHUNK || graph.edges.length > ELEMENT_ADD_CHUNK)) {
           return runFlatChunked(done, client);
         }
@@ -1462,9 +1562,9 @@ export default function InstanceGraph(props: Props) {
     // (운영 3,053노드 측정: 잠그면 박스 겹침 0.995·메타노드 최소 거리 16px에 14초가 걸리지만,
     // 안 잠그면 0.284·389px에 9.6초). 묶기 모드는 개별 노드가 번들 안에 접혀 보이지 않으므로
     // 개별 드래그 위치를 지킬 실익도 없다.
-    const runGroupedBody = () => {
-      renderElements();
+    const runGroupedBody = (done: () => void): (() => void) | void => {
       if (summary) {
+        renderElements();
         // 큰 그래프: 요약 노드를 원 위에 등간격으로 둔다(bundleRingPositions 주석). preset 레이아웃으로 적용해
         // 다른 경로와 똑같이 layoutstop·fit을 거치게 한다.
         const ring = bundleRingPositions(cy.nodes().map((n) => n.id()));
@@ -1486,32 +1586,177 @@ export default function InstanceGraph(props: Props) {
           // (WD-1398 지적 1) 원 배치·화면 맞춤이 끝난 뒤에 중앙 이동을 마감한다.
           consumePendingCenter(true);
         });
-        layout.run();
+        try {
+          layout.run();
+        } finally {
+          done();
+        }
         return;
       }
-      // 작은 그래프: compound를 인지하는 fcose로 자식까지 배치한 뒤 접는다(FCOSE_GROUPED_LAYOUT 주석 참고).
-      const layout = cy.layout(FCOSE_GROUPED_LAYOUT);
-      layout.one('layoutstop', () => {
-        // 접기 전에 자식 좌표를 묶기 캐시에 담아 둔다 — 접고 나면 자식이 그래프에서 빠져 cy.nodes()로 읽을 수 없다.
-        captureCanvasPositions(cy, groupedPositionsRef.current);
-        // 배치 완료 후 모든 타입 부모를 접어 번들(메타노드)로 축약한다.
-        collapseAllGroups(cy, expandCollapseRef.current);
-        // (WD-1398 지적 4) 접기 뒤에 서랍 선택을 맞춘다 — 접기 전에 자식을 선택하면 접힌 뒤에도
-        // selected 로 남아 번들을 펼쳤을 때 어긋난 선택이 드러난다(평탄 화면과 선택이 달라진다).
-        syncCanvasSelection();
-        cy.fit(undefined, FIT_PADDING);
-        // (WD-1398 지적 1) 접기·화면 맞춤 뒤에 중앙 이동을 마감한다 — 배치 전에 옮겼다면 이 fit 이 덮어버린다.
-        consumePendingCenter(true);
-      });
-      layout.run();
+      // 작은 그래프: compound를 인지하는 fcose로 자식까지 배치한 뒤 접는다(FCOSE_GROUPED_LAYOUT_OPTIONS 주석 참고).
+      // (WD-1698) 요소를 「배치 대기」로 숨긴 채 청크로 넣고(아래 addStep), 배치 결과 적용, 그룹별 접기, 드러내기·마감을
+      // 서로 다른 프레임으로 나눠 한 태스크가 100ms 를 넘지 않게 한다(4x 에서 collapseAll 한 번이 94~132ms 였다).
+      // 「배치 중…」 표시는 모든 접기와 마감이 끝난 뒤(settle) 내린다. 취소(필터·묶기 재토글·언마운트)되면 남은 단계를 멈추고 done 을 부르지 않는다.
+      const client = eulerClientRef.current;
+      let cancelled = false;
+      let responded = false; // 워커 응답(성공·실패)을 받았는가 — 받은 뒤의 취소는 워커를 끊을 필요가 없다
+      let cancelStep: (() => void) | undefined; // 진행 중인 프레임 단계(청크 추가·그룹별 접기)의 취소
+      const alive = () => !cancelled && !cy.destroyed();
+      // 마감이 끝났거나 실패해도 「배치 중…」 표시가 남지 않게 done 을 부른다(done 은 한 번만 처리하고, 취소됐으면 부르지 않는다).
+      // unlaid 표식은 여기서 지우지 않는다 — 배치가 끝난 좌표가 되는 순간(finishGrouped 의 캐시 담기)에만 지운다.
+      // 실패하면 표식이 남아, 흩뿌림 좌표가 다음 effect 의 좌표 캡처로 묶기 캐시에 들어가지 않고 다음 판정이 다시 배치한다.
+      const settle = () => {
+        if (!cancelled) done();
+      };
+      // 실패 때 숨김을 풀어 캔버스가 빈 채로 남지 않게 한다(어긋난 화면이라도 오류와 함께 보이게 — 기존 실패 때와 같다).
+      const failVisible = (msg: string, e: unknown) => {
+        if (!cy.destroyed()) cy.elements(`.${LAYOUT_PENDING}`).removeClass(LAYOUT_PENDING);
+        console.error(msg, e);
+        settle();
+      };
+      // 배치 마감 — 동기 fcose 와 워커 결과 적용이 같은 함수를 쓴다. 순서는 기존과 같다(좌표 캐시 → 접기 → 선택 → fit → 중앙 이동).
+      const finishGrouped = () => {
+        const api = expandCollapseRef.current;
+        let groups: cytoscape.NodeSingular[] = [];
+        try {
+          // 접기 전에 자식 좌표를 묶기 캐시에 담아 둔다 — 접고 나면 자식이 그래프에서 빠져 cy.nodes()로 읽을 수 없다.
+          // 자식은 아직 「배치 대기」로 숨어 있어 그 노드도 담게 한다(includePending). 이제 배치된 좌표라 unlaid 표식도 지운다.
+          const nodes = cy.nodes();
+          captureCanvasPositions(nodes, groupedPositionsRef.current, undefined, true);
+          unlaidRef.current.clear();
+          if (api) groups = nodes.filter((n) => n.isParent()).toArray() as cytoscape.NodeSingular[];
+        } catch (e) {
+          failVisible('[InstanceGraph] 묶기 배치 마감 실패', e);
+          return;
+        }
+        // 한 단계에 그룹 하나를 접고 다음 프레임으로 넘긴다. 다 접은 뒤 한 단계에서 드러내기·관계 합치기·선택·fit·중앙 이동을 한다.
+        // 배치 결과 적용(이번 태스크)과 첫 접기는 다른 프레임에서 한다(yieldFirst).
+        cancelStep = runFrameSteps(
+          (i) => {
+            if (api && i < groups.length) {
+              collapseGroupWhileHidden(cy, api, groups[i]);
+              return true;
+            }
+            cy.elements(`.${LAYOUT_PENDING}`).removeClass(LAYOUT_PENDING);
+            if (api) mergeCollapsedEdges(cy);
+            // (WD-1398 지적 4) 접기 뒤에 서랍 선택을 맞춘다 — 접기 전에 자식을 선택하면 접힌 뒤에도
+            // selected 로 남아 번들을 펼쳤을 때 어긋난 선택이 드러난다(평탄 화면과 선택이 달라진다).
+            syncCanvasSelection();
+            cy.fit(undefined, FIT_PADDING);
+            // (WD-1398 지적 1) 접기·화면 맞춤 뒤에 중앙 이동을 마감한다 — 배치 전에 옮겼다면 이 fit 이 덮어버린다.
+            consumePendingCenter(true);
+            return false;
+          },
+          settle,
+          (e) => failVisible('[InstanceGraph] 묶기 배치 마감 실패', e),
+          { yieldFirst: true, alive },
+        );
+      };
+      // 기존 동기 fcose — 워커가 없거나 실패했을 때 쓴다. 숨은(display:none) 요소는 경계 계산에서 빠지므로 배치 입력이 기존과 같도록
+      // 숨김을 풀고 돌린 뒤, layoutstop(같은 태스크)에서 다시 숨긴다 — 펼친 자식이 칠해지기 전에 다시 숨는다.
+      const runSyncFcose = () => {
+        try {
+          cy.elements(`.${LAYOUT_PENDING}`).removeClass(LAYOUT_PENDING);
+          const layout = cy.layout(FCOSE_GROUPED_LAYOUT_OPTIONS);
+          layout.one('layoutstop', () => {
+            cy.elements().addClass(LAYOUT_PENDING);
+            finishGrouped();
+          });
+          layout.run();
+        } catch (e) {
+          failVisible('[InstanceGraph] 묶기 동기 배치 실패', e);
+        }
+      };
+      // 워커 결과 적용 — 부모는 cytoscape 가 자식 경계로 계산하므로 자식 좌표만 preset 으로 준다.
+      // 요소가 숨어 있어 화면 맞춤은 마감의 fit 이 한다. preset 이 던지면 동기 fcose 로 대체한다(finishGrouped 는 자기 오류를 스스로 처리한다).
+      const applyResult = (res: GroupedLayoutResult) => {
+        try {
+          const layout = cy.nodes().not(':parent').layout({
+            name: 'preset',
+            positions: (n: cytoscape.NodeSingular) => res.positions[n.id()] ?? { x: n.position('x'), y: n.position('y') },
+            animate: false,
+            fit: false,
+          } as cytoscape.LayoutOptions);
+          layout.one('layoutstop', finishGrouped);
+          layout.run();
+        } catch (e) {
+          console.warn('[InstanceGraph] 묶기 워커 결과 적용 실패 — 동기 배치로 대체', e);
+          runSyncFcose();
+        }
+      };
+
+      // (WD-1698) 요소를 「배치 대기」로 숨긴 채 ELEMENT_ADD_CHUNK 개씩 프레임마다 넣는다(평탄 청크 경로와 같은 크기).
+      // 4x 운영 빌드에서 한 번에 넣으면 넣은 직후 그리기 프레임의 첫 스타일 계산(요소 540개)이 한 태스크 257~326ms 였다.
+      // 부모를 먼저 넣어 자식이 들어갈 때 부모가 있게 하고, 엣지는 끝점 노드를 다 넣은 뒤 넣는다.
+      const { parentDefs, nodeDefs, edgeDefs } = groupedElementDefs(true);
+      const chunks = chunkDefs([...parentDefs, ...nodeDefs, ...edgeDefs]);
+      // 아직 묶기 좌표가 없는 노드에 「배치 안 됨」 표식을 남긴다 — 결과 전 취소나 실패(동기 대체 포함)로 흩뿌림 좌표가 남아도
+      // 묶기 캐시에 담기지 않게 한다(배치가 끝나면 finishGrouped 에서 지운다).
+      for (const d of nodeDefs) if (!groupedPositionsRef.current.has(d.data.id)) unlaidRef.current.add(d.data.id);
+      // (WD-1698) 워커 경로 — 요소 정의의 시작 좌표(캐시 또는 흩뿌림, cy.add 가 그대로 쓴다)를 보내 동기 fcose 와 같은 입력이 되게 한다.
+      // 요청은 청크 추가 전에 보내 워커 계산과 청크 추가를 겹쳐 돌린다. 워커 오류는 null(동기 fcose 대체)로 바꿔 둔다.
+      const layoutResult: Promise<GroupedLayoutResult | null> | null = client
+        ? client
+            .runGrouped({
+              parents: [...new Set(filteredNodes.map((n) => `grp:${n.type}`))],
+              nodes: nodeDefs.map((d) => ({ id: d.data.id, parent: d.data.parent, x: d.position.x, y: d.position.y })),
+              edges: filteredEdges.map((e) => ({ source: e.subjectKey, target: e.objectKey })),
+            })
+            .then(
+              (res) => {
+                responded = true;
+                return res;
+              },
+              () => {
+                responded = true;
+                return null;
+              },
+            )
+        : null;
+      cancelStep = runFrameSteps(
+        (i) => {
+          cy.batch(() => {
+            // 이전 화면 요소는 첫 청크와 같은 태스크에서 지운다 — 그 전까지는 막 아래에 이전 화면이 남는다.
+            if (i === 0) cy.elements().remove();
+            if (chunks[i]) cy.add(chunks[i]);
+          });
+          // 캔버스 표식은 첫 청크에서 묶기 화면으로 바꾼다 — 추가 도중 취소돼도 다음 effect 가 「묶기 화면이었음」으로 보고
+          // 좌표 캡처(숨은 노드는 건너뜀)·재그리기 판정을 한다(해제면 평탄 청크 경로, WD-1698 groupedCanvasShown).
+          if (i === 0) markCanvasRendered();
+          return i + 1 < chunks.length;
+        },
+        // 다 넣었으면 워커 결과(성공 res·실패 null)와 만난다. 워커가 없으면 같은 태스크에서 동기 fcose 로 대체한다.
+        // 취소(필터·묶기 재토글·언마운트)된 뒤 온 결과는 버린다 — 낡은 좌표·접기가 새 화면에 섞이지 않게 한다.
+        () => {
+          if (!layoutResult) {
+            runSyncFcose();
+            return;
+          }
+          void layoutResult.then((res) => {
+            if (cancelled) return;
+            if (res) applyResult(res);
+            else runSyncFcose();
+          });
+        },
+        (e) => failVisible('[InstanceGraph] 묶기 요소 청크 추가 실패', e),
+        { alive },
+      );
+      return () => {
+        if (cancelled) return;
+        cancelled = true;
+        cancelStep?.();
+        // 아직 결과가 오지 않았다면 버려질 계산이 뒤 요청을 막지 않게 워커를 끊는다(다음 run 때 새로 만든다).
+        if (client && !responded) client.abort();
+      };
     };
 
-    // 묶기 배치는 동기라 끝나면(예외 포함) 바로 done 을 부른다.
     return scheduleDeferred((done) => {
+      // 요약 화면은 끝나면(예외 포함) runGroupedBody 안에서 done 을 부른다. 작은 그래프(워커·동기 대체)는 그룹별 접기·마감 뒤 부른다.
       try {
-        runGroupedBody();
-      } finally {
+        return runGroupedBody(done);
+      } catch (e) {
         done();
+        throw e;
       }
     });
   }, [filteredNodes, filteredEdges, grouped, palette, graph]);

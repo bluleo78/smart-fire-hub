@@ -17,6 +17,14 @@ const realCy = vi.hoisted(() => ({
   on: false,
   cy: null as unknown,
   adds: [] as number[],
+  fcoseRuns: 0,
+  // (WD-1698) 가짜 fcose 가 돌 때 보이던(배치 대기가 아닌) 요소 수 — 동기 대체가 숨김을 풀고 배치하는지 본다.
+  fcoseVisible: -1,
+  // (WD-1698) 가짜 euler(평탄 동기 배치) 실행 수 — 묶기 해제가 배치 없이 드러내기만 하는지 본다.
+  eulerRuns: 0,
+  // (WD-1698) 켜면 가짜 fcose 가 던진다 — 동기 대체 실패 경로를 본다.
+  fcoseThrow: false,
+  collapses: 0,
   log: [] as { op: 'fit' | 'animate'; size?: number; padding?: number }[],
 }));
 vi.mock('cytoscape', async (importOriginal) => {
@@ -26,7 +34,21 @@ vi.mock('cytoscape', async (importOriginal) => {
     const rest = { ...opts };
     delete rest.container;
     const cy = actual({ ...rest, headless: true, styleEnabled: true });
-    cy.expandCollapse = () => ({ collapseAll() {}, expandAll() {} });
+    // (WD-1698) collapse 는 그룹별 접기를 볼 수 있게 플러그인 결과를 흉내 낸다 — 자식(과 붙은 엣지)을 빼 보관하고 접힘 클래스를 단다.
+    // 실제 플러그인처럼 메타 엣지를 다시 잇지는 않는다(이 시험은 접힌 번들 수·숨김·취소만 본다).
+    realCy.collapses = 0;
+    cy.expandCollapse = () => ({
+      collapseAll() {},
+      expandAll() {},
+      collapse(eles: { forEach: (cb: (g: cytoscape.NodeSingular) => void) => void }) {
+        eles.forEach((g) => {
+          realCy.collapses += 1;
+          const kids = g.descendants();
+          g.data('collapsedChildren', kids.union(kids.connectedEdges()).remove());
+          g.addClass('cy-expand-collapse-collapsed-node');
+        });
+      },
+    });
     const add = (cy.add as (e: unknown[]) => unknown).bind(cy);
     cy.add = (eles: unknown[]) => {
       realCy.adds.push(eles.length);
@@ -96,12 +118,41 @@ vi.mock('cytoscape', async (importOriginal) => {
     },
     apply: () => fake,
   });
+  // (WD-1698) 실제 cytoscape 에는 fcose 확장이 목이라 없으므로, 동기 fcose 대체 경로를 볼 수 있게 layoutstop 만 내는 가짜 레이아웃을 등록한다.
+  // cytoscape 는 확장 레이아웃을 new 없이 부르므로 클래스가 아닌 생성자 함수 + prototype 으로 만든다.
+  function FakeFcose(this: { options: unknown }, options: unknown) {
+    this.options = options;
+  }
+  FakeFcose.prototype.run = function (this: { trigger: (e: string) => void }) {
+    realCy.fcoseRuns += 1;
+    if (realCy.fcoseThrow) throw new Error('fcose boom');
+    const c = realCy.cy as { elements(): { not(s: string): { length: number } } } | null;
+    realCy.fcoseVisible = c ? c.elements().not('.layout-pending').length : -1;
+    this.trigger('layoutstop');
+    return this;
+  };
+  (actual as unknown as (k: string, n: string, f: unknown) => void)('layout', 'fcose', FakeFcose);
+  // (WD-1698) 평탄 동기 배치(euler)도 목이라 없으므로 layoutstop 만 내는 가짜를 등록해 실행 수를 센다.
+  function FakeEuler(this: { options: unknown }, options: unknown) {
+    this.options = options;
+  }
+  FakeEuler.prototype.run = function (this: { trigger: (e: string) => void }) {
+    realCy.eulerRuns += 1;
+    this.trigger('layoutstop');
+    return this;
+  };
+  (actual as unknown as (k: string, n: string, f: unknown) => void)('layout', 'euler', FakeEuler);
   const cytoscape = Object.assign((opts: Record<string, unknown>) => (realCy.on ? makeReal(opts) : fake), { use: () => {} });
   return { default: cytoscape };
 });
 // (WD-1686) 워커 클라이언트 목 — 기본은 null(Worker 없는 환경, 동기 배치). 테스트가 holder.client 를 바꿔 끼운다.
 const clientHolder = vi.hoisted(() => ({
-    client: null as null | { run: (req: unknown) => Promise<unknown>; terminate: () => void; abort: () => void },
+    client: null as null | {
+      run: (req: unknown) => Promise<unknown>;
+      runGrouped?: (req: unknown) => Promise<unknown>;
+      terminate: () => void;
+      abort: () => void;
+    },
   }));
 vi.mock('./eulerLayoutClient', () => ({ createEulerLayoutClient: () => clientHolder.client }));
 vi.mock('cytoscape-euler', () => ({ default: {} }));
@@ -1035,5 +1086,415 @@ describe('InstanceGraph 화면 조절 버튼·키보드 (WD-1696)', () => {
     resetViewport();
     expect(press(btn('확대'), { key: 'ArrowDown' })).toBe(true);
     expect(cy().pan()).toEqual({ x: 0, y: -60 });
+  });
+});
+
+describe('InstanceGraph 타입 묶기 워커·해제 경로 (WD-1698)', () => {
+  type Deferred = { resolve: (v: unknown) => void; reject: (e: Error) => void };
+  type GroupedReq = { parents: string[]; nodes: { id: string; parent: string }[]; edges: unknown[] };
+  let flatPending: Deferred[];
+  let groupedPending: Deferred[];
+  let groupedReqs: GroupedReq[];
+  let abort: ReturnType<typeof vi.fn<() => void>>;
+  let errSpy: ReturnType<typeof vi.spyOn>;
+
+  /** 타입 A·B 노드 각 n 개와 관계 몇 개. */
+  function makeGraph(n: number): GraphData {
+    const node = (key: string, type: string) => ({ key, type, name: key, sourceChunkCount: 1, schemaVersion: 1, ontologyId: 1 });
+    const nodes = [
+      ...Array.from({ length: n }, (_, i) => node(`a-${i}`, 'A')),
+      ...Array.from({ length: n }, (_, i) => node(`b-${i}`, 'B')),
+    ];
+    const edges = Array.from({ length: 5 }, (_, i) => ({ subjectKey: nodes[i].key, type: 'R', objectKey: nodes[i + n].key }));
+    return { nodes, edges };
+  }
+  const palette = createTypePalette(['A', 'B']);
+  const ui = (g: GraphData, grouped: boolean, types: string[] = ['A', 'B']) => (
+    <InstanceGraph
+      graph={g}
+      palette={palette}
+      onNodeSelect={() => {}}
+      activeTypes={new Set(types)}
+      search=""
+      grouped={grouped}
+    />
+  );
+  const cy = () => realCy.cy as cytoscape.Core;
+  const isLayingOut = () => screen.queryByTestId('instance-graph-laying-out') !== null;
+  const collapsedCount = () => cy().nodes('.cy-expand-collapse-collapsed-node').length;
+  const pendingCount = () => cy().elements('.layout-pending').length;
+  function advance(ms = 100) {
+    act(() => {
+      vi.advanceTimersByTime(ms);
+    });
+  }
+
+  beforeEach(() => {
+    realCy.on = true;
+    realCy.adds = [];
+    realCy.log = [];
+    realCy.fcoseRuns = 0;
+    realCy.eulerRuns = 0;
+    flatPending = [];
+    groupedPending = [];
+    groupedReqs = [];
+    abort = vi.fn<() => void>();
+    clientHolder.client = {
+      run: () => new Promise((resolve, reject) => flatPending.push({ resolve, reject })),
+      runGrouped: (req) => {
+        groupedReqs.push(req as GroupedReq);
+        return new Promise((resolve, reject) => groupedPending.push({ resolve, reject }));
+      },
+      terminate: () => {},
+      abort,
+    };
+    errSpy = vi.spyOn(console, 'error');
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    expect(errSpy).not.toHaveBeenCalled();
+    errSpy.mockRestore();
+    realCy.on = false;
+    realCy.cy = null;
+    clientHolder.client = null;
+    vi.useRealTimers();
+  });
+
+  it('묶기를 켜면 runGrouped 가 한 번 불리고 요청에 타입별 부모와 grp:<타입> 부모를 가진 자식이 담긴다', async () => {
+    render(ui(makeGraph(10), true));
+    advance();
+    expect(groupedReqs).toHaveLength(1);
+    expect(groupedReqs[0].parents.sort()).toEqual(['grp:A', 'grp:B']);
+    expect(groupedReqs[0].nodes).toHaveLength(20);
+    for (const n of groupedReqs[0].nodes) expect(n.parent).toBe(`grp:${n.id.startsWith('a') ? 'A' : 'B'}`);
+    expect(groupedReqs[0].edges).toHaveLength(5);
+    expect(isLayingOut()).toBe(true);
+    expect(realCy.fcoseRuns).toBe(0);
+
+    // 결과를 적용하면 자식 좌표가 들어가고, 그룹별 접기·마감이 끝난 뒤 표시가 내려간다.
+    await act(async () => {
+      groupedPending[0].resolve({ positions: { 'a-0': { x: 11, y: 22 } } });
+    });
+    expect(cy().getElementById('a-0').position()).toEqual({ x: 11, y: 22 });
+    expect(isLayingOut()).toBe(true);
+    advance(200);
+    expect(isLayingOut()).toBe(false);
+    expect(collapsedCount()).toBe(2);
+    expect(realCy.fcoseRuns).toBe(0);
+  });
+
+  it('runGrouped 가 거절되면 동기 fcose 로 대체돼 묶기 화면이 그려지고 표시가 내려간다', async () => {
+    render(ui(makeGraph(10), true));
+    advance();
+    await act(async () => {
+      groupedPending[0].reject(new Error('worker failed'));
+    });
+    expect(realCy.fcoseRuns).toBe(1);
+    expect(cy().nodes().length).toBe(22); // 부모 2 + 자식 20 — 접기 전
+    advance(200);
+    // 동기 대체 경로도 같은 그룹별 마감을 탄다 — 접힌 번들 2개만 남고 숨김이 풀린다.
+    expect(cy().nodes().length).toBe(2);
+    expect(collapsedCount()).toBe(2);
+    expect(pendingCount()).toBe(0);
+    expect(isLayingOut()).toBe(false);
+  });
+
+  it('결과 전에 묶기를 끄면 늦게 resolve 한 결과는 버려지고 워커는 끊긴다', async () => {
+    const g = makeGraph(10);
+    const view = render(ui(g, true));
+    advance();
+    view.rerender(ui(g, false));
+    expect(abort).toHaveBeenCalledTimes(1);
+    advance();
+    // 해제 뒤 평탄 경로가 실제로 워커를 불렀는지 본다(옵셔널 호출이면 평탄 경로가 안 돌아도 통과한다).
+    expect(flatPending).toHaveLength(1);
+    await act(async () => {
+      flatPending[0].resolve({ positions: {} });
+      groupedPending[0].resolve({ positions: { 'a-0': { x: 999, y: 999 } } });
+    });
+    expect(cy().nodes(':parent').length).toBe(0); // 평탄 화면
+    expect(cy().getElementById('a-0').position()).not.toEqual({ x: 999, y: 999 });
+    expect(realCy.fcoseRuns).toBe(0);
+    expect(isLayingOut()).toBe(false);
+  });
+
+  it('묶기 → 해제는 평탄 청크 경로로 그려져 노드 수가 전체이고 배치 대기 요소가 남지 않는다', async () => {
+    const g = makeGraph(60); // 노드 120 > 청크 50
+    const view = render(ui(g, false));
+    advance(500);
+    await act(async () => {
+      flatPending[0].resolve({ positions: {} });
+    });
+    advance(1000); // 드러내기 청크가 끝나야 평탄 좌표 캐시가 채워진다
+    view.rerender(ui(g, true));
+    advance();
+    await act(async () => {
+      groupedPending[0].resolve({ positions: {} });
+    });
+    advance(200);
+    expect(isLayingOut()).toBe(false);
+    const addsBefore = realCy.adds.length;
+
+    view.rerender(ui(g, false));
+    advance(1000);
+    // 해제 뒤 요소가 한 번에 한꺼번에 들어가지 않고 여러 청크로 들어간다.
+    expect(realCy.adds.length - addsBefore).toBeGreaterThan(2);
+    // 보일 노드가 모두 평탄 캐시에 있어 워커 배치를 다시 부르지 않는다(드러내기만).
+    expect(flatPending).toHaveLength(1);
+    advance(1000);
+    expect(cy().nodes().length).toBe(120);
+    expect(cy().nodes(':parent').length).toBe(0);
+    expect(cy().elements('.layout-pending').length).toBe(0);
+    expect(isLayingOut()).toBe(false);
+  });
+
+  it('결과 적용 뒤 그룹을 프레임마다 하나씩 접고, 다 접을 때까지 요소가 숨어 있다가 마지막에 접힌 번들만 드러난다', async () => {
+    const g = makeGraph(10);
+    render(ui(g, true));
+    advance();
+    // 요소는 「배치 대기」로 숨긴 채 들어간다(펼친 자식의 첫 그리기를 하지 않는다).
+    expect(pendingCount()).toBe(cy().elements().length);
+    await act(async () => {
+      groupedPending[0].resolve({ positions: {} });
+    });
+    // 결과 적용과 같은 태스크에서는 접지 않는다(다른 프레임으로 나눈다).
+    expect(realCy.collapses).toBe(0);
+    // 1ms 씩 흘리며 접기 수가 바뀌는 순간마다 보이는 요소 수를 기록한다 — 접는 도중에는 하나도 보이지 않아야 한다.
+    const seen: { collapses: number; visible: number; layingOut: boolean }[] = [];
+    for (let t = 0; t < 300 && isLayingOut(); t += 1) {
+      const before = realCy.collapses;
+      advance(1);
+      if (realCy.collapses !== before) {
+        seen.push({ collapses: realCy.collapses, visible: cy().elements().not('.layout-pending').length, layingOut: isLayingOut() });
+      }
+    }
+    // 그룹(타입) 둘을 서로 다른 프레임에서 하나씩 접었다.
+    expect(seen).toEqual([
+      { collapses: 1, visible: 0, layingOut: true },
+      { collapses: 2, visible: 0, layingOut: true },
+    ]);
+    // 마감 — 접힌 번들 수가 타입 수이고, 숨김이 풀리고, 표시가 내려간다. 자식 좌표는 묶기 캐시 경로로 남는다(접힌 자식 보관).
+    expect(isLayingOut()).toBe(false);
+    expect(collapsedCount()).toBe(2);
+    expect(cy().nodes().length).toBe(2);
+    expect(pendingCount()).toBe(0);
+    expect(realCy.log.filter((l) => l.op === 'fit')).toHaveLength(1);
+  });
+
+  it('접는 도중 묶기를 끄면 남은 접기가 멈추고 평탄 화면(노드 전체·배치 대기 0)이 된다', async () => {
+    const g = makeGraph(10);
+    const view = render(ui(g, true));
+    advance();
+    await act(async () => {
+      groupedPending[0].resolve({ positions: {} });
+    });
+    // 첫 그룹을 접을 때까지만 흘린다.
+    for (let t = 0; t < 300 && realCy.collapses === 0; t += 1) advance(1);
+    expect(realCy.collapses).toBe(1);
+    view.rerender(ui(g, false));
+    // 응답을 이미 받았으므로 워커를 끊지 않는다.
+    expect(abort).not.toHaveBeenCalled();
+    advance(500);
+    expect(realCy.collapses).toBe(1); // 남은 접기는 돌지 않았다
+    expect(flatPending).toHaveLength(1);
+    await act(async () => {
+      flatPending[0].resolve({ positions: {} });
+    });
+    advance(500);
+    expect(realCy.collapses).toBe(1);
+    expect(cy().nodes().length).toBe(20);
+    expect(cy().nodes(':parent').length).toBe(0);
+    expect(collapsedCount()).toBe(0);
+    expect(pendingCount()).toBe(0);
+    expect(isLayingOut()).toBe(false);
+  });
+
+  it('결과 전에 필터가 바뀌면 워커를 한 번 끊고 늦은 결과의 좌표·접기는 버려진다', async () => {
+    const g = makeGraph(10);
+    const view = render(ui(g, true));
+    advance();
+    view.rerender(ui(g, true, ['A']));
+    expect(abort).toHaveBeenCalledTimes(1);
+    advance();
+    expect(groupedPending).toHaveLength(2);
+    await act(async () => {
+      groupedPending[0].resolve({ positions: { 'a-0': { x: 999, y: 999 } } });
+    });
+    advance(200);
+    // 낡은 결과로는 좌표를 넣지도, 접지도 않는다 — 새 요청이 아직 진행 중이다.
+    expect(cy().getElementById('a-0').position()).not.toEqual({ x: 999, y: 999 });
+    expect(realCy.collapses).toBe(0);
+    expect(isLayingOut()).toBe(true);
+    await act(async () => {
+      groupedPending[1].resolve({ positions: { 'a-0': { x: 5, y: 6 } } });
+    });
+    advance(200);
+    expect(abort).toHaveBeenCalledTimes(1);
+    expect(collapsedCount()).toBe(1); // 타입 A 하나
+    expect(isLayingOut()).toBe(false);
+  });
+
+  it('결과 전에 언마운트하면 워커를 한 번 끊고 늦은 결과는 파기된 cy 를 건드리지 않는다', async () => {
+    const view = render(ui(makeGraph(10), true));
+    advance();
+    const old = cy();
+    const before = old.getElementById('a-0').position();
+    view.unmount();
+    expect(abort).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      groupedPending[0].resolve({ positions: { 'a-0': { x: 999, y: 999 } } });
+    });
+    advance(500);
+    expect(old.destroyed()).toBe(true);
+    expect(before).not.toEqual({ x: 999, y: 999 });
+    expect(realCy.collapses).toBe(0);
+    // console.error 가 없음은 afterEach 가 단언한다.
+  });
+
+  it('접는 도중 언마운트하면 남은 접기가 멈추고 오류가 없다', async () => {
+    const view = render(ui(makeGraph(10), true));
+    advance();
+    await act(async () => {
+      groupedPending[0].resolve({ positions: {} });
+    });
+    for (let t = 0; t < 300 && realCy.collapses === 0; t += 1) advance(1);
+    view.unmount();
+    advance(500);
+    expect(realCy.collapses).toBe(1);
+    expect(abort).not.toHaveBeenCalled();
+  });
+
+  it('묶기 요소는 숨긴 채 청크로 나눠 넣고, 결과가 먼저 와도 다 넣은 뒤에 적용한다', async () => {
+    const g = makeGraph(60); // 부모 2 + 노드 120 + 엣지 5 = 127 → 청크 50 으로 3번
+    render(ui(g, true));
+    // 예약(프레임 양보) 뒤 첫 청크까지만 흘린다 — 요청은 첫 청크와 같은 태스크에서 나간다.
+    for (let t = 0; t < 300 && realCy.adds.length === 0; t += 1) advance(1);
+    expect(realCy.adds).toEqual([50]);
+    expect(groupedReqs).toHaveLength(1);
+    expect(groupedReqs[0].nodes).toHaveLength(120);
+    // 결과가 청크 추가보다 먼저 와도 아직 넣지 않은 노드가 있으므로 적용하지 않는다.
+    await act(async () => {
+      groupedPending[0].resolve({ positions: { 'b-59': { x: 7, y: 8 } } });
+    });
+    expect(cy().getElementById('b-59').empty()).toBe(true);
+    expect(pendingCount()).toBe(cy().elements().length); // 넣은 요소는 모두 숨어 있다
+    advance(300);
+    expect(realCy.adds).toEqual([50, 50, 27]);
+    // 추가가 끝나면 이미 온 워커 결과와 프라미스로 만난다(같은 태스크의 마이크로태스크) — 그것을 흘린 뒤 접기 프레임을 진행한다.
+    await act(async () => {});
+    advance(300);
+    // 다 넣은 뒤 적용·접기·마감 — 자식 좌표는 묶기 캐시로 남고(접힌 번들 2개), 숨김이 풀린다.
+    expect(collapsedCount()).toBe(2);
+    expect(pendingCount()).toBe(0);
+    expect(isLayingOut()).toBe(false);
+  });
+
+  it('동기 fcose 대체는 숨김을 풀고 배치한 뒤 같은 태스크에서 다시 숨겨, 접기 전 펼친 자식이 보이지 않는다', async () => {
+    realCy.fcoseVisible = -1;
+    render(ui(makeGraph(10), true));
+    advance();
+    await act(async () => {
+      groupedPending[0].reject(new Error('worker failed'));
+    });
+    // fcose 는 부모 2 + 자식 20 + 엣지 5 가 모두 보이는 상태에서 돌았다(배치 입력이 기존과 같다).
+    expect(realCy.fcoseRuns).toBe(1);
+    expect(realCy.fcoseVisible).toBe(27);
+    // fcose 가 끝난 태스크에서 곧바로 다시 숨는다 — 아직 접지 않았고, 보이는 요소가 없다.
+    expect(realCy.collapses).toBe(0);
+    expect(cy().elements().not('.layout-pending').length).toBe(0);
+    expect(isLayingOut()).toBe(true);
+    // 접는 프레임마다도 보이는 요소가 없다가, 마감에서 접힌 번들만 드러난다.
+    for (let t = 0; t < 300 && isLayingOut(); t += 1) {
+      advance(1);
+      if (isLayingOut()) expect(cy().elements().not('.layout-pending').length).toBe(0);
+    }
+    expect(realCy.collapses).toBe(2);
+    expect(collapsedCount()).toBe(2);
+    expect(pendingCount()).toBe(0);
+  });
+
+  it('워커·동기 대체가 모두 실패하면 흩뿌림 좌표를 묶기 캐시에 담지 않아, 다음 판정이 다시 배치한다', async () => {
+    const g = makeGraph(10);
+    const view = render(ui(g, true));
+    advance();
+    realCy.fcoseThrow = true;
+    try {
+      await act(async () => {
+        groupedPending[0].reject(new Error('worker failed'));
+      });
+    } finally {
+      realCy.fcoseThrow = false;
+    }
+    // 실패 — 표시가 내려가고 숨김이 풀려 오류와 함께 화면이 보인다(오류 로그는 기대한 것이라 지운다).
+    expect(isLayingOut()).toBe(false);
+    expect(pendingCount()).toBe(0);
+    expect(errSpy).toHaveBeenCalled();
+    errSpy.mockClear();
+    // 묶기 중 필터를 바꾸면, 실패로 남은 흩뿌림 좌표가 캐시에 없으므로 즉시 복원(배치 없이 접기)이 아니라 다시 배치 요청을 낸다.
+    view.rerender(ui(g, true, ['A']));
+    advance();
+    expect(groupedReqs).toHaveLength(2);
+    expect(groupedReqs[1].nodes).toHaveLength(10);
+    await act(async () => {
+      groupedPending[1].resolve({ positions: {} });
+    });
+    advance(200);
+    expect(collapsedCount()).toBe(1);
+    expect(isLayingOut()).toBe(false);
+  });
+
+  it('워커가 없어도 묶기 해제 때 보일 노드가 모두 평탄 캐시에 있으면 동기 euler 없이 청크로 드러내기만 한다', async () => {
+    clientHolder.client = null;
+    const g = makeGraph(60); // 노드 120 — 청크 여러 개
+    const view = render(ui(g, false));
+    advance(500);
+    // 첫 평탄 그리기는 워커가 없어 동기 euler 로 배치한다(평탄 캐시가 채워진다).
+    expect(realCy.eulerRuns).toBe(1);
+    view.rerender(ui(g, true));
+    advance(500);
+    expect(realCy.fcoseRuns).toBe(1); // 묶기는 동기 fcose 대체
+    expect(isLayingOut()).toBe(false);
+    expect(collapsedCount()).toBe(2);
+    const addsBefore = realCy.adds.length;
+    realCy.log = [];
+
+    view.rerender(ui(g, false));
+    advance(2000);
+    // 배치(euler)는 다시 돌지 않고, 요소는 청크로 들어가 모두 드러난다. 드러낸 뒤 화면 맞춤은 한 번(설계 결정).
+    expect(realCy.eulerRuns).toBe(1);
+    expect(realCy.adds.length - addsBefore).toBeGreaterThan(2);
+    expect(cy().nodes().length).toBe(120);
+    expect(cy().nodes(':parent').length).toBe(0);
+    expect(pendingCount()).toBe(0);
+    expect(isLayingOut()).toBe(false);
+    const fits = realCy.log.filter((l) => l.op === 'fit');
+    expect(fits.at(-1)).toEqual({ op: 'fit', size: cy().elements().length, padding: 32 });
+  });
+
+  it('워커가 있어도 묶기 해제 때 보일 노드가 모두 평탄 캐시에 있으면 워커 배치(run)를 부르지 않는다', async () => {
+    const g = makeGraph(10); // 한 청크 이하의 작은 그래프도 같은 판정
+    const view = render(ui(g, false));
+    advance(500);
+    expect(flatPending).toHaveLength(1);
+    await act(async () => {
+      flatPending[0].resolve({ positions: {} });
+    });
+    advance(500);
+    view.rerender(ui(g, true));
+    advance();
+    await act(async () => {
+      groupedPending[0].resolve({ positions: {} });
+    });
+    advance(300);
+    expect(isLayingOut()).toBe(false);
+
+    view.rerender(ui(g, false));
+    advance(1000);
+    expect(flatPending).toHaveLength(1); // 해제 뒤 run 호출 없음
+    expect(realCy.eulerRuns).toBe(0);
+    expect(cy().nodes().length).toBe(20);
+    expect(pendingCount()).toBe(0);
+    expect(isLayingOut()).toBe(false);
   });
 });
