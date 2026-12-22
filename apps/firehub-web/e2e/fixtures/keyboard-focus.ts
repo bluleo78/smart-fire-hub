@@ -59,18 +59,44 @@ export function isTransparentColor(color: string): boolean {
 }
 
 /**
+ * 계산된 box-shadow 를 층으로 나눈다 (WD-1713 — shadowLayerColor·hasShadowSpread 공용)
+ * 층은 쉼표로 이어지지만 괄호 안 쉼표(oklch·rgba)는 나누지 않는다.
+ */
+function splitShadowLayers(boxShadow: string): string[] {
+  return boxShadow.split(/,(?![^(]*\))/).map((part) => part.trim());
+}
+
+/**
  * 계산된 box-shadow 에서 퍼짐(spread)이 주어진 값인 「색 0px 0px 0px 퍼짐」 층의 색을 돌려준다. 없으면 null.
  * 왜: Tailwind ring·ring-offset 은 box-shadow 층으로 그려져, 링 간격의 색(WD-1630)처럼 층마다 색을 봐야 할 때가 있다.
  * 층은 쉼표로 이어지지만 괄호 안 쉼표(oklch·rgba)는 나누지 않는다.
  */
 export function shadowLayerColor(boxShadow: string, spread: string): string | null {
   const suffix = ` 0px 0px 0px ${spread}`;
-  const layer = boxShadow
-    .split(/,(?![^(]*\))/)
-    .map((part) => part.trim())
-    .find((part) => part.endsWith(suffix));
+  const layer = splitShadowLayers(boxShadow).find((part) => part.endsWith(suffix));
   return layer ? layer.slice(0, -suffix.length) : null;
 }
+
+/**
+ * 계산된 box-shadow 에 퍼짐이 정확히 `spread` 인 「색 0px 0px 0px 퍼짐」 층이 있는지 본다 (WD-1713)
+ * 왜: `toContain('3px')` 는 transition 중간값(2.93px 등)에도 맞아, 링이 다 그려지기 전에 기다림이 끝나 flaky 가 났다.
+ * 각 층에서 끝의 inset 을 떼어 낸 뒤 접미 일치로 비교하므로 13px·30px 같은 다른 값은 맞지 않는다.
+ * Chrome 계산값 꼴(색 앞, inset 뒤)만 지원한다.
+ * @param boxShadow - getComputedStyle 이 돌려준 box-shadow
+ * @param spread - 기대하는 퍼짐(예: '3px')
+ * @param opts.inset - 기대하는 inset 여부(기본 false — 바깥 링)
+ */
+export function hasShadowSpread(boxShadow: string, spread: string, opts: { inset?: boolean } = {}): boolean {
+  const wantInset = opts.inset ?? false;
+  const suffix = ` 0px 0px 0px ${spread}`;
+  return splitShadowLayers(boxShadow).some((layer) => {
+    // Chrome 계산값은 inset 을 층 끝에 둔다
+    const isInset = layer.endsWith(' inset');
+    const body = isInset ? layer.slice(0, -' inset'.length) : layer;
+    return isInset === wantInset && body.endsWith(suffix);
+  });
+}
+
 /**
  * 링 간격이 보이는지 단언한다 (WD-1630)
  * Tailwind ring-offset 은 간격 층(퍼짐 = 간격 너비)과 그 바깥 링 층(퍼짐 = 간격 + 링)을 box-shadow 로 그린다.
