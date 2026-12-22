@@ -679,6 +679,15 @@ describe('온톨로지 — 선택 보존(주소 쿼리·기억값, WD-1692)', ()
   // 기억 키 — 화면 테스트의 로그인 사용자·테넌트(testAuthValue)로 만든다
   const KEY = lastOntologyStorageKey(testAuthValue.user!.id, testAuthValue.activeTenantId)!;
   const combobox = () => screen.getByRole('combobox', { name: '온톨로지 선택' });
+  // WD-1706 무효 요청 안내 배너 — 없으면 null, 있으면 원문(주소 쿼리 값)을 그대로 실은 안내다
+  const banner = () => screen.queryByTestId('ontology-request-missing-banner');
+  const BANNER = (raw: string) => `요청한 온톨로지(${raw})를 찾을 수 없어 다른 온톨로지를 표시합니다.`;
+  // 브라우저 뒤로가기·앞으로가기(또는 주소 이동)와 같은 popstate 로 주소를 바꾼다
+  const navigateTo = (path: string) =>
+    act(() => {
+      window.history.pushState(null, '', path);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
 
   it('쿼리 ?ontology=<둘째 활성 온톨로지 id> 로 열면 그 온톨로지가 선택된다', async () => {
     const record: OntologyRecord = {};
@@ -807,6 +816,108 @@ describe('온톨로지 — 선택 보존(주소 쿼리·기억값, WD-1692)', ()
     } finally {
       for (const s of spies) s.mockRestore();
     }
+  });
+
+  it('목록에 없는 id 로 열면 대체한 사실을 안내하고 주소는 폴백 id 로 고쳐진다', async () => {
+    const { location } = renderOntology('explore', { search: '?ontology=99999', handlers: ontologyHandlers() });
+    expect(await screen.findByTestId('ontology-request-missing-banner')).toHaveTextContent(BANNER('99999'));
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/explore?ontology=1'));
+    expect(combobox()).toHaveTextContent('화재조사 보고서');
+    expect(banner()).toBeInTheDocument(); // 주소가 고쳐진 뒤에도 안내는 남는다
+    // 스크린리더가 읽도록 상태 알림(role=status)으로 그린다 — 이슈가 지적한 「알림 0건」의 회귀 방지
+    expect(within(banner()!).getByRole('status')).toHaveTextContent(BANNER('99999'));
+  });
+
+  it('캐시의 옛 목록에 없는 id 라도 목록을 다시 받는 중이면 안내·주소 교체 없이 새 목록을 기다린다', async () => {
+    // 다른 세션이 만든 온톨로지(9) — 처음 받은 목록(캐시)에는 없고, 다시 받는 목록에만 있다
+    const extra = { id: 9, domain: '새 모델', schemaVersion: 1, status: 'active' as const, entityCount: 0, datasetCount: 0, updatedAt: '2026-10-01T09:00:00Z' };
+    const gate = createGate();
+    let listCalls = 0;
+    const gatedList = http.get('/api/v1/ontologies', async () => {
+      listCalls += 1;
+      if (listCalls === 1) return HttpResponse.json(createOntologySummaries());
+      await gate.promise; // 두 번째 조회는 붙잡아 「다시 받는 중」 구간을 만든다
+      return HttpResponse.json([...createOntologySummaries(), extra]);
+    });
+    const { location, queryClient } = renderOntology('explore', { search: '?ontology=2', handlers: [gatedList, ...ontologyHandlers()] });
+    await waitFor(() => expect(combobox()).toHaveTextContent('건축물 대장'));
+    // 목록 재조회를 일으킨 채로 공유받은 주소(?ontology=9)로 이동한다
+    act(() => {
+      void queryClient.invalidateQueries({ queryKey: ['ontologies'] });
+    });
+    await waitFor(() => expect(listCalls).toBe(2));
+    navigateTo('/knowledge-graph/explore?ontology=9');
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/explore?ontology=9'));
+    expect(banner()).toBeNull(); // 옛 목록만으로 「없다」고 단정하지 않는다
+    act(() => gate.release());
+    await waitFor(() => expect(combobox()).toHaveTextContent('새 모델'));
+    expect(location()).toBe('/knowledge-graph/explore?ontology=9');
+    expect(banner()).toBeNull();
+  });
+
+  it.each(['abc', '-5'])('숫자로 볼 수 없거나 양수가 아닌 값(%s)도 안내한다', async (raw) => {
+    renderOntology('explore', { search: `?ontology=${raw}`, handlers: ontologyHandlers() });
+    expect(await screen.findByTestId('ontology-request-missing-banner')).toHaveTextContent(BANNER(raw));
+  });
+
+  it('목록이 비어 있으면 무효 id 라도 안내하지 않는다(판단할 목록이 없다)', async () => {
+    let requested = false;
+    renderOntology('explore', {
+      search: '?ontology=99999',
+      handlers: ontologyHandlers({ summaries: () => { requested = true; return []; } }),
+    });
+    await waitFor(() => expect(requested).toBe(true));
+    await act(async () => {});
+    expect(banner()).toBeNull();
+  });
+
+  it('주소로 열었던 유효한 온톨로지가 목록에서 사라져도(삭제·갱신) 안내하지 않는다', async () => {
+    let dropSecond = false;
+    const { queryClient } = renderOntology('explore', {
+      search: '?ontology=2',
+      handlers: ontologyHandlers({ summaries: () => createOntologySummaries().filter((o) => !dropSecond || o.id !== 2) }),
+    });
+    await waitFor(() => expect(combobox()).toHaveTextContent('건축물 대장'));
+    dropSecond = true;
+    await act(() => queryClient.invalidateQueries());
+    await waitFor(() => expect(combobox()).toHaveTextContent('화재조사 보고서'));
+    expect(banner()).toBeNull();
+  });
+
+  it('안내가 뜬 뒤 뒤로가기로 유효한 id 의 주소에 가면 옛 안내가 사라진다', async () => {
+    const { location } = renderOntology('explore', { search: '?ontology=99999', handlers: ontologyHandlers() });
+    await screen.findByTestId('ontology-request-missing-banner');
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/explore?ontology=1'));
+    expect(banner()).toBeInTheDocument(); // 정규화가 주소를 폴백 id 로 고쳐도 안내는 남는다
+    // 브라우저 뒤로가기·앞으로가기와 같은 popstate 로 다른 유효 id 의 주소로 이동한다
+    navigateTo('/knowledge-graph/explore?ontology=2');
+    await waitFor(() => expect(combobox()).toHaveTextContent('건축물 대장'));
+    await waitFor(() => expect(banner()).toBeNull());
+  });
+
+  it('쿼리 없이 열면(기억값·폴백) 안내가 없다', async () => {
+    const { location } = renderOntology('explore', { handlers: ontologyHandlers() });
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/explore?ontology=1')); // 주소 정규화가 끝나는 것만 확인
+    expect(banner()).toBeNull();
+  });
+
+  it('유효한 id 로 열면 안내가 없다', async () => {
+    renderOntology('explore', { search: '?ontology=2', handlers: ontologyHandlers() });
+    await waitFor(() => expect(combobox()).toHaveTextContent('건축물 대장'));
+    expect(banner()).toBeNull();
+  });
+
+  it('안내가 뜬 뒤 콤보박스로 직접 고르면 안내가 사라진다', async () => {
+    const { user } = renderOntology('explore', { search: '?ontology=99999', handlers: ontologyHandlers() });
+    await screen.findByTestId('ontology-request-missing-banner');
+    await user.click(combobox());
+    await user.click(await screen.findByRole('option', { name: '건축물 대장' }));
+    await waitFor(() => expect(banner()).toBeNull());
+  });
+
+  it('지식 모델 탭에서도 같은 안내를 보여 준다', async () => {
+    renderOntology('model', { search: '?ontology=99999', handlers: ontologyHandlers() });
+    expect(await screen.findByTestId('ontology-request-missing-banner')).toHaveTextContent(BANNER('99999'));
   });
 });
 
