@@ -1,6 +1,7 @@
+import { onlineManager } from '@tanstack/react-query';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('cytoscape', async () => (await import('@/test/cytoscapeFake')).cytoscapeFakeModule);
 vi.mock('cytoscape-euler', async () => (await import('@/test/cytoscapeFake')).pluginFakeModule);
@@ -9,7 +10,7 @@ vi.mock('cytoscape-fcose', async () => (await import('@/test/cytoscapeFake')).pl
 vi.mock('next-themes', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }));
 vi.mock('@/hooks/useCanvasBackground', () => ({ useCanvasBackground: () => '#ffffff' }));
 
-import { ONTOLOGY_FAIL, ontologyHandlers } from '@/test/msw/ontologyHandlers';
+import { ONTOLOGY_FAIL, ontologyHandlers, type OntologyRecord } from '@/test/msw/ontologyHandlers';
 
 import { createOntologyGraph } from '../../../e2e/factories/ontology.factory';
 import { createGate } from './adminShared.test-helpers';
@@ -18,6 +19,14 @@ import { expectGraphControls, expectNodeCount, nodeCountOf, renderOntology } fro
 const GRAPH = createOntologyGraph();
 const EMPTY = { nodes: [], edges: [] };
 const searchBox = () => screen.getByPlaceholderText('이름 검색');
+
+const SECOND_GRAPH = {
+  nodes: [
+    { key: 'zoning:1', type: 'Zoning', name: '제1종일반주거', sourceChunkCount: 1, schemaVersion: null, ontologyId: 2 },
+    { key: 'permit:1', type: 'Permit', name: '건축허가', sourceChunkCount: 1, schemaVersion: null, ontologyId: 2 },
+  ],
+  edges: [],
+};
 
 /** 그래프 응답을 gate 로 붙잡는 핸들러 — 응답 전 구간(로딩)을 시간에 기대지 않고 만든다 */
 function heldGraph(gate: ReturnType<typeof createGate>, status: number, body: unknown) {
@@ -194,5 +203,52 @@ describe('온톨로지 탐색 — 검색 0건(WD-1127)', () => {
     await user.click(within(overlay).getByRole('button', { name: '타입 필터 초기화' }));
     expect(screen.queryByTestId('instance-graph-no-results')).not.toBeInTheDocument();
     expect(Number(nodeCountOf('instance-graph'))).toBeGreaterThan(0);
+  });
+});
+
+// WD-1704 — 오프라인으로 그래프 조회가 보류되면 빈 스켈레톤 대신 연결 대기 안내를 보인다.
+// 보류(paused) 쿼리는 isLoading·isError 모두 거짓이라 안내가 없으면 스켈레톤만 계속 보였다.
+describe('온톨로지 탐색 — 오프라인 보류(WD-1704)', () => {
+  // 테스트가 끊은 연결은 다음 테스트로 넘기지 않는다
+  afterEach(() => onlineManager.setOnline(true));
+
+  it('오프라인에서 다른 온톨로지로 바꾸면 연결 대기 안내를 보이고, 연결되면 새 그래프를 그린다', async () => {
+    const { user } = renderOntology('explore', {
+      handlers: ontologyHandlers({ graph: (id) => (id === 2 ? SECOND_GRAPH : GRAPH) }),
+    });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    // 목록·스키마는 이미 받아 둔 상태에서 연결만 끊는다 — 전환한 온톨로지의 그래프만 캐시가 없다
+    act(() => onlineManager.setOnline(false));
+    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await user.click(await screen.findByRole('option', { name: '건축물 대장' }));
+    const offline = await screen.findByTestId('graph-offline');
+    // DelayedStatus 는 지연 뒤 문구 노드를 갈아 끼우므로 낭독 노드가 나타날 때까지 기다린다(WD-815)
+    expect(await within(offline).findByRole('status')).toHaveTextContent(
+      '인터넷 연결이 없어 그래프를 불러오지 못하고 있습니다.',
+    );
+    expect(screen.queryByRole('button', { name: '다시 시도' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('graph-loading')).not.toBeInTheDocument();
+    act(() => onlineManager.setOnline(true));
+    await expectNodeCount('instance-graph', SECOND_GRAPH.nodes.length);
+    expect(screen.queryByTestId('graph-offline')).not.toBeInTheDocument();
+  });
+
+  it('이미 받은 그래프가 있으면 오프라인이 되어도 보던 그래프를 유지한다', async () => {
+    const record: OntologyRecord = {};
+    const { queryClient } = renderOntology('explore', { handlers: ontologyHandlers({ graph: GRAPH, record }) });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    const before = record.graphPaths?.length ?? 0;
+    act(() => onlineManager.setOnline(false));
+    // 오프라인에서 받은 그래프를 무효화하면 재조회가 보류(isPaused)되지만 data 는 남는다 —
+    // 「데이터 없음」 조건이 빠지면 안내가 그래프를 덮어 버리는 회귀를 여기서 잡는다(WD-1704)
+    act(() => {
+      void queryClient.invalidateQueries({ queryKey: ['ontology', 'graph'] });
+    });
+    await waitFor(() =>
+      expect(queryClient.getQueryCache().findAll({ queryKey: ['ontology', 'graph'] }).some((q) => q.state.fetchStatus === 'paused')).toBe(true),
+    );
+    expect(record.graphPaths?.length ?? 0).toBe(before);
+    expect(screen.queryByTestId('graph-offline')).not.toBeInTheDocument();
+    expect(nodeCountOf('instance-graph')).toBe(String(GRAPH.nodes.length));
   });
 });

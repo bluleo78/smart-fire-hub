@@ -14,6 +14,7 @@ import {
 } from 'react';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
+import { ConnectionWaitingNotice } from '@/components/ConnectionWaitingNotice';
 import { EditConflictDialog } from '@/components/EditConflictDialog';
 import { PageHeading } from '@/components/PageHeading';
 import { Button } from '@/components/ui/button';
@@ -37,6 +38,7 @@ import {
 } from '@/hooks/queries/useOntologyElement';
 import { useAuth } from '@/hooks/useAuth';
 import { focusFirstEditField } from '@/hooks/useEditModeFocus';
+import { offlineMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { type ReportDirty, useDirtyAggregator, useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
 import {
   GRAPH_READ_RESTRICTED_MESSAGE,
@@ -128,6 +130,17 @@ function GraphError({ message, onRetry }: { message: string; onRetry: () => void
       <Button variant="outline" size="sm" onClick={onRetry}>
         다시 시도
       </Button>
+    </div>
+  );
+}
+
+// 그래프 조회가 오프라인으로 보류된 상태(WD-1704) — 받은 그래프 없이 paused 인 쿼리는 isLoading·isError 모두 거짓이라
+// 안내가 없으면 스켈레톤만 계속 보인다. 다른 화면의 오프라인 자리와 같은 공용 연결 대기 칸(ConnectionWaitingNotice — 지연 낭독 포함)을
+// 그래프 영역 가운데 둔다. 오류가 아니므로 재시도 버튼은 두지 않는다(연결되면 TanStack 이 자동 재조회).
+function GraphOffline() {
+  return (
+    <div className="flex h-full items-center justify-center p-6">
+      <ConnectionWaitingNotice message={offlineMessage('그래프를')} className="max-w-md" data-testid="graph-offline" />
     </div>
   );
 }
@@ -663,12 +676,16 @@ export default function OntologyPage() {
     isLoading: isGraphLoading,
     isFetching: isGraphFetching,
     isError: isGraphError,
+    isPaused: isGraphPaused,
     error: graphError,
     dataUpdatedAt: graphDataUpdatedAt,
     refetch: refetchGraph,
   } = useOntologyGraph(effectiveOntologyId);
   // 다시 해도 같은 실패(403 등)로 조회가 거절된 상태 — 일시 오류(5xx·네트워크)는 해당하지 않는다(WD-1700).
   const graphDenied = isGraphError && !isRetryableLoadError(graphError);
+  // 받은 그래프 없이 실제 오프라인으로 보류됐는지(WD-1704) — 캐시된 그래프가 있으면 false 라 보던 그래프를 유지한다.
+  // 온라인인데 paused(탭 숨김)면 false 라 기존 스켈레톤을 그대로 쓴다.
+  const { offline: graphOffline } = useOfflinePaused({ data: graph, isPaused: isGraphPaused });
   // 삭제 확인 창의 적재 건수(타입 노드 수·관계 간선 수)용 그래프(WD-1674). 관계 삭제·이름 변경 직후처럼 무효화돼
   // 다시 받는 중에는 캐시가 옛 이름·옛 간선을 그대로 들고 있어 0 으로 세어 경고가 사라질 수 있다 — 그 사이는
   // 「모름」(undefined → 「확인하지 못했습니다」 안내)으로 두어 파괴 작업 앞에서 안전한 쪽으로 보인다.
@@ -1442,6 +1459,8 @@ export default function OntologyPage() {
     if (graphFailed) {
       return <GraphError message="그래프를 불러오지 못했습니다." onRetry={() => refetchGraph()} />;
     }
+    // 제한·오류 다음, 로딩 앞 — 목록 게이트 뒤에서만 판정한다(WD-1704)
+    if (graphOffline) return <GraphOffline />;
     if (isGraphLoading || !graph) return <GraphLoading />;
     return (
       <InstanceGraph
