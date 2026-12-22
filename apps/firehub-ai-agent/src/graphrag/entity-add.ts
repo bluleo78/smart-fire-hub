@@ -8,7 +8,7 @@ import { getSession } from './neo4j-client.js';
 import { RESERVED_NODE_KEYS } from './loader.js';
 import { EntityType, Ontology, RelationType, entityTypeId } from './ontology.js';
 import { collapseSpaces, entityKey, entityKeyTypeId, entityTypeNameOfKey, findRelationByKeys } from './resolver.js';
-import { assertEntityTypeDefined } from './graph-mutation-guard.js';
+import { assertEntityNameLength, assertEntityTypeDefined } from './graph-mutation-guard.js';
 import { appendAliasCypher } from './aliases-cypher.js';
 
 function sanitizeProperties(properties?: Record<string, number | string>): Record<string, number | string> {
@@ -44,6 +44,9 @@ export async function addEntity(
   const props = sanitizeProperties(input.properties);
   // 공백을 접은 표기 — 노드 name(ON CREATE)·aliases 후보와 반환 판정이 같은 값을 쓴다(WD-1668).
   const alias = collapseSpaces(input.name);
+  // WD-1724: 상한을 넘는 이름은 그래프를 건드리기 전에 거절한다. 실제로 저장되는 표기(alias)로 재야
+  // 줄바꿈·연속 공백 때문에 원문만 긴 정상 이름을 막지 않는다.
+  assertEntityNameLength(alias);
   // plain JS number를 그대로 바인딩하면 Cypher FLOAT로 저장돼 읽기측 Integer 가정이 깨진다(#308).
   // 노드/관계 쿼리 모두 이 값을 재사용하므로 한 번만 INTEGER로 감싼다.
   const schemaVersion = neo4j.int(ontology.schemaVersion);

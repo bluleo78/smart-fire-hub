@@ -19,7 +19,7 @@ import { reconcileRelation } from '../graphrag/relation-reconcile.js';
 import { addEntity, AddEntityInput } from '../graphrag/entity-add.js';
 import { addRelation } from '../graphrag/relation-add.js';
 import { EntityType, RelationType } from '../graphrag/ontology.js';
-import { GraphMutationRejectedError, GraphTargetMissingError } from '../graphrag/graph-mutation-guard.js';
+import { GraphMutationRejectedError, GraphTargetMissingError, MAX_ENTITY_NAME_LENGTH } from '../graphrag/graph-mutation-guard.js';
 import { checkTargets } from '../graphrag/target-check.js';
 import { OntologyNotBoundError, resolveDatasetOntology, resolveOntologyById, resolveReadableOntologyById } from '../graphrag/ontology-source.js';
 import { FireHubApiClient } from '../mcp/api-client.js';
@@ -141,7 +141,7 @@ const checkTargetsBodySchema = z.object({
     ref: z.string().min(1).max(100),
     datasetId: z.number().int().positive(),
     keys: z.array(z.string().max(500)).max(10).optional(),
-    typedNames: z.array(z.object({ entityType: z.string().min(1).max(500), name: z.string().min(1).max(500) })).max(10).optional(),
+    typedNames: z.array(z.object({ entityType: z.string().min(1).max(500), name: z.string().min(1).max(MAX_ENTITY_NAME_LENGTH) })).max(10).optional(),
   })).max(50),
 });
 
@@ -287,6 +287,8 @@ router.post('/graph/reconcile-relation', ...authedJsonBody({ afterAuth: [require
 
 const addEntityBodySchema = z.object({
   entityType: z.string().min(1),
+  // 이름 상한은 여기(zod) 두지 않고 addEntity 의 가드가 맡는다(WD-1724) — 400 은 firehub-api 가 「서비스 버전 불일치」
+  // 문구로 바꾸므로, 검수자에게 사유가 전달되는 409 로 거절해야 한다.
   name: z.string().min(1),
   properties: z.record(z.string(), z.union([z.number(), z.string()])).optional(),
   sourceChunkIds: z.array(z.number()).default([]),
