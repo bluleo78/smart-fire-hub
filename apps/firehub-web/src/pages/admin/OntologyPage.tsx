@@ -44,7 +44,7 @@ import {
   isGraphReadRestricted,
   isRetryableLoadError,
 } from '@/lib/api-error';
-import { isFocusLost } from '@/lib/focus-lost';
+import { isFocusDropped, isFocusLost } from '@/lib/focus-lost';
 import { createTypePalette } from '@/lib/ontology-colors';
 import { mappingUsageFor } from '@/lib/ontology-mapping-usage';
 import { countRelationEdges, countTypeNodes } from '@/lib/ontology-type-nodes';
@@ -686,6 +686,7 @@ export default function OntologyPage() {
     ontologyId: effectiveOntologyId,
     entities: selectedSchema?.entities,
     nodes: graph?.nodes,
+    paused: schemaSyncPaused,
     refetchGraph: ({ fresh }) => {
       // 받은 데이터 없이 거절된 상태(읽기 제한 등)에서 다시 받으면 조회가 pending 으로 돌아가 안내 위에 스켈레톤·컨트롤이 번쩍인다.
       if (!graph && graphDenied) return;
@@ -973,10 +974,23 @@ export default function OntologyPage() {
   // 같은 색을 유지한다.
   const typePalette = useMemo(() => createTypePalette(currentTypeNames), [currentTypeNames]);
 
+  const instanceTabRef = useRef<HTMLButtonElement>(null);
   const nodesByKey = useMemo(
     () => new Map((graph?.nodes ?? []).map((n) => [n.key, n])),
     [graph],
   );
+  // 다시 받은 그래프에서 고른 노드가 사라졌으면(타입 삭제 등) 옛 노드·옛 타입 이름이 남지 않게 선택을 푼다(WD-1700).
+  // 조회 실패 때는 TanStack 이 옛 데이터를 남기므로 노드가 그대로 있어 풀리지 않는다.
+  // 상세 안에 초점이 있었다면 body 로 떨어지므로(트리거인 그 노드의 목록 항목도 사라진다) 지금 탭으로 보낸다. 부모가 닫는 다른 경로
+  // (온톨로지 전환 등)에서는 초점을 옮기지 않아야 해서(WD-1681) 서랍이 아니라 여기서, 사라진 경우만 센다.
+  const [vanishedCount, setVanishedCount] = useState(0);
+  if (selected && graph && !nodesByKey.has(selected.key)) {
+    setSelected(null);
+    setVanishedCount((n) => n + 1);
+  }
+  useEffect(() => {
+    if (vanishedCount && isFocusDropped()) instanceTabRef.current?.focus();
+  }, [vanishedCount]);
 
   // 인스펙터가 보여 줄 것(선택·생성 폼 여부)을 한 값으로 묶어 지연시킨다(WD-1355). 인스펙터 마운트(속성 행·Select 들)가
   // 무거워 클릭과 같은 렌더에서 그리면 클릭 뒤 첫 페인트가 수백 ms 막힌다. 그래서 아웃라인·캔버스·모드 버튼은 긴급 값으로
@@ -1492,7 +1506,7 @@ export default function OntologyPage() {
           지식그래프
         </PageHeading>
         <TabsList>
-          <TabsTrigger value="instance">그래프 탐색</TabsTrigger>
+          <TabsTrigger ref={instanceTabRef} value="instance">그래프 탐색</TabsTrigger>
           <TabsTrigger ref={schemaTabRef} value="schema">지식 모델</TabsTrigger>
         </TabsList>
         {/* 온톨로지 선택기(고정 220px)까지 들어오며 항목이 늘었다 — 이 그룹도 outer 툴바처럼 모든 폭에서
@@ -1893,9 +1907,9 @@ export default function OntologyPage() {
           {/* 인스펙터는 인스턴스 탭에서만 도킹(스키마 탭은 노드 선택 개념 없음). */}
           {tab === 'instance' && (
             <NodeDetailDrawer
-              // 재조회 뒤 옛 타입 이름이 남지 않게 최신 그래프의 노드를 보인다(그래프에서 사라졌으면 고를 때의 값).
+              // 재조회 뒤 옛 타입 이름이 남지 않게 최신 그래프의 노드를 보인다.
               // 그래프를 숨기는 상태(읽기 제한·조회 실패)에서는 캐시에 남은 노드 상세도 함께 숨긴다(WD-1700).
-              node={selected && !graphFailed ? (nodesByKey.get(selected.key) ?? selected) : null}
+              node={selected && !graphFailed ? (nodesByKey.get(selected.key) ?? null) : null}
               edges={graph?.edges ?? []}
               nodesByKey={nodesByKey}
               onClose={() => setSelected(null)}
