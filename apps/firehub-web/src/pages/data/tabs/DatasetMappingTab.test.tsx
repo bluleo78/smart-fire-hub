@@ -168,6 +168,45 @@ describe('매핑 탭 — 온톨로지 연결·상태 표시', () => {
     });
     expect(await screen.findByTestId('ontology-status-banner')).toHaveTextContent('은퇴한 온톨로지');
   });
+
+  describe('초안 배너 「활성화」 — 목록 요약과 스키마 중 더 새 쪽의 타입 수로 판정(WD-1710 리뷰 후속)', () => {
+    const REASON = '엔티티 타입을 1개 이상 만든 뒤 활성화할 수 있습니다.';
+    const draftSummary = (entityCount: number, schemaVersion: number) => [
+      { id: MAPPING_ONTOLOGY_ID, domain: '화재조사 보고서', schemaVersion, status: 'draft' as const, entityCount, datasetCount: 0, updatedAt: '2026-04-12T09:00:00Z' },
+    ];
+    // 배너의 활성화 버튼은 ontology:write 보유자에게만 보인다 — 매핑 탭 기본 권한 앞에 덮어쓴다
+    const renderDraft = (summaries: ReturnType<typeof draftSummary>, schema: ReturnType<typeof createOntologySchema>) =>
+      renderMapping({
+        mapping: createMappingResponse({ status: 'draft' }),
+        summaries,
+        handlers: [
+          permissionsHandler(['dataset:read', 'dataset:write', 'ontology:write']),
+          http.get(`${API}/ontology/${MAPPING_ONTOLOGY_ID}`, () => HttpResponse.json(schema)),
+        ],
+      });
+    const activateButton = async () =>
+      within(await screen.findByTestId('ontology-status-banner')).getByRole('button', { name: '활성화' });
+
+    it('요약은 타입 0개지만 스키마가 더 새 버전이고 타입이 있으면 막지 않는다', async () => {
+      renderDraft(draftSummary(0, 1), createOntologySchema({ schemaVersion: 2 }));
+      await waitFor(async () => expect(await activateButton()).toBeEnabled());
+      expect(screen.getByTestId('ontology-status-banner')).not.toHaveTextContent(REASON);
+    });
+
+    it('요약이 더 새 버전이고 타입이 있으면, 낡은 스키마가 타입 0개여도 막지 않는다', async () => {
+      renderDraft(draftSummary(2, 3), createOntologySchema({ schemaVersion: 1, entities: [], relations: [] }));
+      // 스키마가 도착한 뒤에도 요약 쪽 값을 쓰는지 본다
+      await screen.findByText(/온톨로지: 화재조사 보고서/);
+      expect(await activateButton()).toBeEnabled();
+      expect(screen.getByTestId('ontology-status-banner')).not.toHaveTextContent(REASON);
+    });
+
+    it('두 쪽 모두 타입 0개면 막고 이유를 보인다', async () => {
+      renderDraft(draftSummary(0, 1), createOntologySchema({ schemaVersion: 1, entities: [], relations: [] }));
+      await waitFor(async () => expect(await activateButton()).toBeDisabled());
+      expect(screen.getByTestId('ontology-status-banner')).toHaveTextContent(REASON);
+    });
+  });
 });
 
 describe('매핑 탭 — 엔티티 매핑 편집', () => {

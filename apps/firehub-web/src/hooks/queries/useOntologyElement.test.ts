@@ -478,10 +478,11 @@ describe('useOntologyElementMutations — 목록 캐시 타입 수(WD-1710)', ()
   });
 
   // 목록 entityCount 가 낡으면 데이터셋 매핑 탭 배너가 타입을 만든 초안의 「활성화」를 막는다 — 응답으로 직접 고치는지 본다
-  function seedSummaries(queryClient: QueryClient) {
-    const summary = (id: number, entityCount: number) => createDraftOntologySummary({ id, entityCount });
-    queryClient.setQueryData(['ontologies', 'all'], [summary(ONTOLOGY_ID, 0), summary(99, 4)]);
-    queryClient.setQueryData(['ontologies', 'draft'], [summary(ONTOLOGY_ID, 0)]);
+  // 요약 schemaVersion 은 3 — 응답 schemaVersion 4 보다 작아 아직 이 변경을 담지 않은 목록이다
+  function seedSummaries(queryClient: QueryClient, count = 0, schemaVersion = 3) {
+    const summary = (id: number, entityCount: number) => createDraftOntologySummary({ id, entityCount, schemaVersion });
+    queryClient.setQueryData(['ontologies', 'all'], [summary(ONTOLOGY_ID, count), summary(99, 4)]);
+    queryClient.setQueryData(['ontologies', 'draft'], [summary(ONTOLOGY_ID, count)]);
   }
   const countOf = (queryClient: QueryClient, key: unknown[], id: number) =>
     queryClient.getQueryData<{ id: number; entityCount: number }[]>(key)?.find((o) => o.id === id)?.entityCount;
@@ -501,14 +502,73 @@ describe('useOntologyElementMutations — 목록 캐시 타입 수(WD-1710)', ()
     expect(invalidateSpy).not.toHaveBeenCalled();
   });
 
-  it('타입을 지우면 entityCount 가 1 내려가되 0 밑으로는 내려가지 않는다', async () => {
+  it('타입을 지우면 모든 목록 캐시의 그 온톨로지 entityCount 가 1 내려간다', async () => {
     const { queryClient, result } = setup();
-    seedSummaries(queryClient);
+    // 양수에서 시작해야 감소 호출을 빼면 깨진다(WD-1710 리뷰 후속)
+    seedSummaries(queryClient, 3);
+    vi.mocked(ontologyElementApi.deleteEntityType).mockResolvedValue({
+      data: { schemaVersion: 4, deletedRelationIds: [] },
+    } as never);
+    await result.current.deleteEntityType(1);
+    expect(countOf(queryClient, ['ontologies', 'all'], ONTOLOGY_ID)).toBe(2);
+    expect(countOf(queryClient, ['ontologies', 'draft'], ONTOLOGY_ID)).toBe(2);
+    expect(countOf(queryClient, ['ontologies', 'all'], 99)).toBe(4);
+  });
+
+  it('entityCount 0 에서 지워도 0 밑으로는 내려가지 않는다', async () => {
+    const { queryClient, result } = setup();
+    seedSummaries(queryClient, 0);
     vi.mocked(ontologyElementApi.deleteEntityType).mockResolvedValue({
       data: { schemaVersion: 4, deletedRelationIds: [] },
     } as never);
     await result.current.deleteEntityType(1);
     expect(countOf(queryClient, ['ontologies', 'all'], ONTOLOGY_ID)).toBe(0);
-    expect(countOf(queryClient, ['ontologies', 'all'], 99)).toBe(4);
+  });
+
+  it('목록이 이미 이 변경을 담아 왔으면(요약 schemaVersion >= 응답) 다시 더하지 않는다', async () => {
+    const { queryClient, result } = setup();
+    // 재조회가 먼저 끼어 타입 1개와 schemaVersion 4 를 담아 온 목록
+    seedSummaries(queryClient, 1, 4);
+    vi.mocked(ontologyElementApi.addEntityType).mockResolvedValue({
+      data: { schemaVersion: 4, entityType: { id: 2, type: '소화기', description: '', naming: '', resolution: 'exact', properties: [] } },
+    } as never);
+    await result.current.addEntityType({ type: '소화기', description: '', naming: '', resolution: 'exact' });
+    expect(countOf(queryClient, ['ontologies', 'all'], ONTOLOGY_ID)).toBe(1);
+    expect(countOf(queryClient, ['ontologies', 'draft'], ONTOLOGY_ID)).toBe(1);
+  });
+
+  it('그 사이 버전이 건너뛰었으면(남의 편집·순서 뒤바뀐 응답) ±1 하지 않고 목록을 다시 받는다', async () => {
+    const { queryClient, result } = setup();
+    // 요약은 v2, 응답은 v4 — 그 사이 v3 변경을 모른다
+    seedSummaries(queryClient, 1, 2);
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    vi.mocked(ontologyElementApi.deleteEntityType).mockResolvedValue({
+      data: { schemaVersion: 4, deletedRelationIds: [] },
+    } as never);
+    await result.current.deleteEntityType(1);
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['ontologies'] });
+    expect(countOf(queryClient, ['ontologies', 'all'], ONTOLOGY_ID)).toBe(1);
+  });
+
+  it('고친 요약의 schemaVersion 을 응답 값으로 맞춘다 — 뒤이은 같은 응답이 두 번 더해지지 않게', async () => {
+    const { queryClient, result } = setup();
+    seedSummaries(queryClient, 0, 3);
+    vi.mocked(ontologyElementApi.addEntityType).mockResolvedValue({
+      data: { schemaVersion: 4, entityType: { id: 2, type: '소화기', description: '', naming: '', resolution: 'exact', properties: [] } },
+    } as never);
+    await result.current.addEntityType({ type: '소화기', description: '', naming: '', resolution: 'exact' });
+    const summary = queryClient.getQueryData<{ id: number; schemaVersion: number }[]>(['ontologies', 'all'])?.find((o) => o.id === ONTOLOGY_ID);
+    expect(summary?.schemaVersion).toBe(4);
+  });
+
+  it('삭제가 404(이미 지워진 타입)면 목록 캐시도 무효화해 개수를 서버 값으로 다시 받는다', async () => {
+    const { queryClient, result } = setup();
+    seedSummaries(queryClient, 3);
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    vi.mocked(ontologyElementApi.deleteEntityType).mockRejectedValue(makeAxios404());
+    await result.current.deleteEntityType(1);
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['ontologies'] });
+    // 응답으로 고칠 값이 없으니 직접 내리지는 않는다
+    expect(countOf(queryClient, ['ontologies', 'all'], ONTOLOGY_ID)).toBe(3);
   });
 });

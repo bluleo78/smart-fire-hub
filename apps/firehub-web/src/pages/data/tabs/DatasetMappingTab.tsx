@@ -60,8 +60,16 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
   const { data: ontology } = useOntologyById(ontologyId);
   // status는 useOntologyById(스키마)에는 없고 목록 요약(OntologySummary)에만 있다 — 이 온톨로지가
   // 은퇴(archived)됐다는 걸 이 탭에서 알려주려면 'all' 목록에서 찾아야 한다(#399).
-  const { data: ontologiesAll } = useOntologyList('all');
+  // 마운트(탭 진입)마다 다시 받는다 — 다른 탭·다른 사용자가 초안에 타입을 만든 뒤에도 5분 캐시의 entityCount 0 이 남아
+  // 상태 배너가 「활성화」를 막지 않게(WD-1710 리뷰 후속)
+  const { data: ontologiesAll } = useOntologyList('all', { refetchOnMount: 'always' });
   const ontologySummary = ontologiesAll?.find((o) => o.id === ontologyId);
+  // 배너의 활성화 판정(entityCount)은 목록 요약과 스키마 중 더 새 것(schemaVersion 이 큰 쪽)의 타입 수로 한다 — 둘은 서버의 같은
+  // schema_version 을 쓰고, 어느 쪽이 먼저 새로 받아졌는지는 화면 흐름마다 다르다(WD-1710 리뷰 후속)
+  const bannerOntology =
+    ontologySummary && ontology && ontology.schemaVersion > ontologySummary.schemaVersion
+      ? { ...ontologySummary, entityCount: ontology.entities.length }
+      : ontologySummary;
   const { data: mapping, isLoading: mappingLoading } = useMapping(datasetId);
   // 저장·활성화·연결은 서버가 dataset:write 로 막는다 — 권한이 없으면 편집 진입점을 모두 숨기고 조회 전용으로 보인다
   // (WD-131). 최종 판정은 서버이고 여기는 노출 결정용이다.
@@ -305,7 +313,7 @@ export function DatasetMappingTab({ dataset, datasetId, onDirtyChange }: Dataset
         없다(관리 다이얼로그는 ADMIN 전용) — draft/archived 모두 동일한 배너 컴포넌트가 안내한다(#399).
         active면 배너 자체가 null을 반환하므로 평소엔 아무것도 렌더링되지 않는다.
       */}
-      {ontologySummary && <OntologyStatusBanner ontology={ontologySummary} />}
+      {bannerOntology && <OntologyStatusBanner ontology={bannerOntology} />}
 
       {/* 조회만 가능한 사용자에게 편집 버튼이 없는 이유를 알린다 — 권한을 불러오는 중에는 깜빡이지 않게 숨긴다. */}
       {!isPermissionsLoading && !canEdit && (
