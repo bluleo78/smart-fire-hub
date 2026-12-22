@@ -14,6 +14,7 @@ import {
 } from 'react';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
+import { ConnectionWaitingNotice } from '@/components/ConnectionWaitingNotice';
 import { EditConflictDialog } from '@/components/EditConflictDialog';
 import { PageHeading } from '@/components/PageHeading';
 import { Button } from '@/components/ui/button';
@@ -37,6 +38,7 @@ import {
 } from '@/hooks/queries/useOntologyElement';
 import { useAuth } from '@/hooks/useAuth';
 import { focusFirstEditField } from '@/hooks/useEditModeFocus';
+import { offlineMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { type ReportDirty, useDirtyAggregator, useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
 import {
   GRAPH_READ_RESTRICTED_MESSAGE,
@@ -168,6 +170,18 @@ function GraphEmptyNoOntology({ description, onCreate }: { description: string; 
       ) : (
         <p className="max-w-sm text-xs text-muted-foreground">지식 모델 생성은 관리자에게 요청해 주세요.</p>
       )}
+    </div>
+  );
+}
+
+// 조회가 오프라인으로 보류된 자리(WD-1705) — 받은 데이터 없이 paused 인 쿼리는 로딩·오류 어느 쪽도 아니라,
+// 목록은 「지식 모델 없음」으로, 스키마는 끝없는 스켈레톤으로 오인된다. 오류가 아니므로 재시도 버튼 없이
+// 다른 화면 오프라인 자리와 같은 공용 연결 대기 칸(ConnectionWaitingNotice — 지연 낭독 포함)을 그린다.
+// 연결되면 TanStack Query 가 자동 재조회해 분기가 스스로 풀린다. target 은 조사까지 붙인 대상(offlineMessage 와 같다).
+function OfflineSlot({ target, testId }: { target: string; testId: string }) {
+  return (
+    <div className="flex h-full items-center justify-center p-6">
+      <ConnectionWaitingNotice message={offlineMessage(target)} className="max-w-md" data-testid={testId} />
     </div>
   );
 }
@@ -444,9 +458,15 @@ export default function OntologyPage() {
     data: ontologies,
     isLoading: isOntologyListLoading,
     isError: isOntologyListError,
+    isPaused: isOntologyListPaused,
     error: ontologyListError,
     refetch: refetchOntologyList,
   } = useOntologyList('all', ontologySyncOptions);
+  // 받은 목록 없이 실제 오프라인으로 조회가 보류됐는지(WD-1705) — 보류(paused) 쿼리는 isLoading·isError 가
+  // 모두 거짓이라 그대로 두면 effectiveOntologyId == null 로 떨어져 「아직 지식 모델이 없습니다」(없음)으로 오인된다.
+  // 캐시된 목록이 있으면 false 라 보던 화면을 그대로 둔다. 온라인인데 멈춘 경우(탭 숨김 중 재시도 보류)도 false 다 —
+  // 연결 끊김이 아니라 탭이 다시 보이면 재조회가 이어지는 일시 상태라 연결 대기 안내를 띄우지 않는다.
+  const { offline: ontologyListOffline } = useOfflinePaused({ data: ontologies, isPaused: isOntologyListPaused });
   // NodeDetailDrawer의 "구버전" 배지 기준(#678) — 그래프 인스턴스 노드가 여러 온톨로지에 걸쳐 있을 수
   // 있으므로 더 이상 "기본 온톨로지" 하나의 schema만 보는 게 아니라, 노드별 ontologyId로 그 노드가
   // 실제로 속한 온톨로지의 최신 schema_version을 찾아 비교한다. ontologies 목록이 이미 각 온톨로지의
@@ -677,8 +697,13 @@ export default function OntologyPage() {
   const {
     data: selectedSchema,
     isError: isSelectedSchemaError,
+    isPaused: isSchemaPaused,
     refetch: refetchSelectedSchema,
   } = useOntologyById(effectiveOntologyId, ontologySyncOptions);
+  // 스키마 조회가 오프라인으로 보류됐는지(WD-1705) — 받은 스키마 없이 paused 인 쿼리는 isLoading·isError
+  // 어느 쪽도 아니라 아래 삼항에서 !selectedSchema 로 떨어져 끝없는 스켈레톤(GraphLoading)을 그린다.
+  // 캐시된 스키마가 있으면 false 라 보던 스키마를, 온라인인데 멈춤(탭 숨김)이면 false 라 기존 스켈레톤을 그대로 쓴다.
+  const { offline: schemaOffline } = useOfflinePaused({ data: selectedSchema, isPaused: isSchemaPaused });
 
   // 다른 세션이 타입 이름을 바꾸면 칩(스키마)과 노드 타입(그래프)이 갈라지므로 다시 받는다(WD-1700).
   // 로딩 중은 「모름」이어야 하므로 [] 폴백(filterEntities)이나 countGraph(재조회마다 undefined)가 아니라 원본을 넘긴다.
@@ -766,8 +791,11 @@ export default function OntologyPage() {
   // 목록 게이트가 "끝난" 상태(오류·403·지식 모델 없음) — 그래프가 없어 컨트롤을 완전히 숨긴다(WD-894·WD-915).
   // 로딩 중에도 effectiveOntologyId 는 null 이라서 "없음"으로 보이지만, 그건 아직 끝나지 않은 게이트다 —
   // 여기에 로딩까지 집어넣으면 아래 reservingControlSpace 가 영원히 거짓이 되어 자리를 못 잡는다(WD-1041).
-  const ontologyListSettled =
-    isOntologyListError || (!isOntologyListLoading && effectiveOntologyId == null);
+  // 목록을 아직 받지 못한 기다림 — 로딩, 또는 캐시 없이 오프라인으로 보류된 조회(WD-1705).
+  // 오프라인 보류도 확정 상태가 아니라 기다림이다 — 연결되면 자동 재조회로 돌아오므로 컨트롤을 영구히 숨기지 않고
+  // 로딩과 같이 자리만 지킨다(빈 필터 패널·검색이 연결 대기 안내 옆에 살아 있으면 두 상태가 한 화면에 섞인다).
+  const ontologyListPending = isOntologyListLoading || ontologyListOffline;
+  const ontologyListSettled = isOntologyListError || (!ontologyListPending && effectiveOntologyId == null);
   // 그래프가 없어 눌려도 반응 없는 컨트롤(이름 검색·타입 묶기·타입 필터·접기 토글)을 숨기는 판정.
   // 로딩은 여기서 뺀다 — 로딩은 "숨김"이 아니라 "자리 유지"다(WD-1041): 로딩 중 토글·패널이 없었다가
   // 응답과 함께 생기면 토글 등장이 제목을, 패널 등장이 그래프 영역을 밀어 진입 레이아웃 시프트가 났다.
@@ -796,12 +824,14 @@ export default function OntologyPage() {
   const showFilterChrome = !graphUnavailable || keepGraphSlot;
   // 자리 지킴(0건·조회 실패·읽기 제한)일 때 컨트롤에 붙이는 클래스 — 보이지 않고 포커스·낭독 대상에서도 빠진다.
   const slotHidden = keepGraphSlot && 'invisible';
-  // 목록 응답을 기다리는 동안만 — 확정으로 숨길 상태가 아닐 때 자리만 잡는다(WD-1041).
-  const reservingControlSpace = isOntologyListLoading && !graphUnavailable;
+  // 타입 필터가 그릴 데이터를 기다리는 중 — 목록 대기에 더해 캐시 없는 스키마의 오프라인 보류(타입 목록은 selectedSchema 에서 온다).
+  const filterDataPending = ontologyListPending || schemaOffline;
+  // 그 기다림 동안 — 확정으로 숨길 상태가 아닐 때 컨트롤 자리만 잡는다(WD-1041·WD-1705).
+  const reservingControlSpace = filterDataPending && !graphUnavailable;
   // 인스턴스 탭 그래프 도구(검색·타입 묶기)를 그릴지 — 목록 게이트(WD-894)·숨김 사유는 graphUnavailable 주석 참고.
   // 목록 로딩 중에는 숨는다(그래프 응답 대기 중에는 그려진다). 그래프 0건이면 그리되 자리만 지킨다(keepGraphSlot).
   const showGraphTools =
-    tab === 'instance' && showFilterChrome && !isOntologyListLoading;
+    tab === 'instance' && showFilterChrome && !ontologyListPending;
 
   // 온톨로지를 바꾸면 이전 선택/편집 상태가 새 컨텍스트에 잘못 남지 않도록 초기화한다.
   // useEffect 대신 렌더 중 이전 값 비교(React 권장 패턴)로 처리한다 — setState-in-effect의
@@ -1417,6 +1447,9 @@ export default function OntologyPage() {
       );
     }
     if (isOntologyListLoading) return <GraphLoading />;
+    // 오프라인 보류(WD-1705) — 로딩 다음, 「없음」보다 먼저 본다: 오류도 빈 목록도 아니라 기다림이라서
+    // 순서를 뒤로 밀면 받은 목록 없는 오프라인 진입이 「아직 지식 모델이 없습니다」로 오인된다.
+    if (ontologyListOffline) return <OfflineSlot target="지식 모델 목록을" testId="ontology-list-offline" />;
     if (effectiveOntologyId == null) {
       return (
         <GraphEmptyNoOntology
@@ -1724,7 +1757,8 @@ export default function OntologyPage() {
             {/* 타입 필터가 걸려 있는데 필터 패널이 숨는 좁은 화면(sm=640px 미만, #414)에서는 걸린 필터를 알리고 풀 수단이 없었다 —
                 「지식 모델」에서 타입을 눌러(드릴다운) 넘어오면 그 타입만 걸러진 채 「노드 N개, 관계 0개」처럼만 보였다(WD-384).
                 그 폭에서만 캔버스 위에 칩과 「전체 보기」를 둔다. sm 이상은 왼쪽 패널에 눌린 칩이 보이므로 그대로 둔다. */}
-            {!showEditor && !graphUnavailable && activeTypes !== null && (
+            {/* 데이터를 기다리는 동안(목록·스키마 오프라인 보류 포함)은 걸 대상이 없어 칩이 연결 대기 안내 위에 뜨지 않게 뺀다(WD-1705 코드 리뷰). */}
+            {!showEditor && !graphUnavailable && !filterDataPending && activeTypes !== null && (
               <div
                 className="absolute left-2 top-2 z-10 flex max-w-[calc(100%-1rem)] items-center gap-1.5 rounded-full border bg-background/95 py-0.5 pl-3 pr-1 text-xs shadow-sm sm:hidden"
                 data-testid="active-type-filter-chip"
@@ -1763,6 +1797,10 @@ export default function OntologyPage() {
                 '지식 모델은 무엇을 추출할지(타입)와 어떻게 이어질지(관계)를 정의합니다.',
               ) ?? (isSelectedSchemaError ? (
                 <GraphError message="온톨로지를 불러오지 못했습니다." onRetry={() => refetchSelectedSchema()} />
+              ) : schemaOffline ? (
+                // 오프라인 보류(WD-1705) — 오류 다음, 스켈레톤 앞: 보류는 오류도 빈 스키마도 아니라 기다림이라서
+                // 스켈레톤에 두면 받은 스키마 없는 오프라인 진입이 끝없는 로딩으로 오인된다.
+                <OfflineSlot target="온톨로지를" testId="ontology-schema-offline" />
               ) : !selectedSchema || !selectedOntology ? (
                 <GraphLoading />
               ) : (
