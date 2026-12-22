@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, Boxes, PanelLeft, PanelLeftClose, PenLine, Plus, X } from 'lucide-react';
+import { AlertCircle, AlertTriangle, Boxes, PanelLeft, PanelLeftClose, PenLine, Plus, X } from 'lucide-react';
 import {
   type ComponentProps,
   memo,
@@ -19,6 +19,7 @@ import { EditConflictDialog } from '@/components/EditConflictDialog';
 import { PageHeading } from '@/components/PageHeading';
 import { Button } from '@/components/ui/button';
 import { DeleteConfirmDialog } from '@/components/ui/delete-confirm-dialog';
+import { InlineBanner } from '@/components/ui/inline-banner';
 import { RestrictedNotice } from '@/components/ui/restricted-notice';
 import { SearchInput } from '@/components/ui/search-input';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -459,6 +460,8 @@ export default function OntologyPage() {
     isError: isOntologyListError,
     error: ontologyListError,
     refetch: refetchOntologyList,
+    // WD-1706: 캐시(5분)의 옛 목록으로 「목록에 없는 id」를 단정하지 않으려고 다시 받는 중인지 본다
+    isFetching: isOntologyListFetching,
   } = useOntologyList('all', ontologySyncOptions);
   // NodeDetailDrawer의 "구버전" 배지 기준(#678) — 그래프 인스턴스 노드가 여러 온톨로지에 걸쳐 있을 수
   // 있으므로 더 이상 "기본 온톨로지" 하나의 schema만 보는 게 아니라, 노드별 ontologyId로 그 노드가
@@ -592,9 +595,18 @@ export default function OntologyPage() {
   const { user: authUser, activeTenantId } = useAuth();
   const lastOntologyKey = lastOntologyStorageKey(authUser?.id, activeTenantId);
   const urlOntologyId = parseOntologyId(searchParams.get(ONTOLOGY_QUERY_KEY));
+  // 주소의 id 가 지금 목록에 있는가(WD-1706) — 주소 정규화와 무효 요청 안내가 같은 판정을 쓰게 한 곳에서 계산한다
+  const urlIdInList = urlOntologyId != null && (ontologies?.some((o) => o.id === urlOntologyId) ?? false);
   // 렌더마다 읽는다 — 값이 작고, 다른 곳(이 화면의 선택·정규화)이 쓴 직후에도 최신 값을 보려면 캐시하지 않는 편이 단순하다
   const storedOntologyId = readLastOntologyId(lastOntologyKey);
   const selectedOntologyId = resolveOntologyId(ontologies, urlOntologyId, storedOntologyId);
+  // WD-1706: 주소에 목록에 없는 id(오타·삭제됨·숫자 아님)가 요청됐을 때, 그 원문을 화면에 알릴 동안
+  // 잠시 들고 있는 안내 상태다. 아래 주소 정규화(WD-1692)가 주소를 폴백 id 로 고쳐 버리므로 무엇이
+  // 요청됐는지는 주소가 아니라 여기에 남긴다. null 이면 안내 없음 — 목록 로드 전(판단 불가)·쿼리 없는
+  // 진입은 null 유지, 사용자가 직접 고르면 setSelectedOntologyId 가 지운다.
+  const [invalidOntologyRequest, setInvalidOntologyRequest] = useState<string | null>(null);
+  // 주소 정규화 effect 가 마지막으로 써 넣은 폴백 id 원문 — 안내 effect 가 이 주소를 사용자의 이동으로 오해해 안내를 지우지 않게 한다
+  const normalizedRawRef = useRef<string | null>(null);
   // 사용자가 직접 고를 때의 통로(콤보박스·새로 만들기·관리 창) — 주소를 replace 로 바꿔(뒤로가기 기록을 쌓지 않음)
   // 선택을 옮기고, 다음에 쿼리 없이 들어와도 이 온톨로지가 열리도록 기억값을 쓴다.
   const setSelectedOntologyId = useCallback(
@@ -608,6 +620,8 @@ export default function OntologyPage() {
         { replace: true },
       );
       writeLastOntologyId(lastOntologyKey, id);
+      // 직접 고른 선택은 무효 요청이 아니므로, 떠 있던 안내(WD-1706)를 함께 지운다
+      setInvalidOntologyRequest(null);
     },
     [setSearchParams, lastOntologyKey],
   );
@@ -650,7 +664,11 @@ export default function OntologyPage() {
   // (다른 세션의 삭제·폴링) 지금 보여 주는 id 로 덮는다 — 남겨 두면 다음 진입도 매번 같은 죽은 id 를 거쳐 폴백한다.
   useEffect(() => {
     if (!ontologies || ontologies.length === 0 || effectiveOntologyId == null) return;
+    // WD-1706: 주소의 id 가 지금 목록에 없어도 목록을 다시 받는 중이면(마운트 재조회·폴링) 고치지 않고 기다린다 —
+    // 캐시의 옛 목록에는 그 사이 다른 세션이 만든 온톨로지가 없을 수 있어, 여기서 고치면 공유받은 주소를 잃는다.
+    if (urlOntologyId != null && !urlIdInList && isOntologyListFetching) return;
     if (urlOntologyId !== effectiveOntologyId) {
+      normalizedRawRef.current = String(effectiveOntologyId); // 아래 안내 effect 에 「이 주소는 정규화가 쓴 것」임을 알린다(WD-1706)
       setSearchParams(
         (prev) => {
           const next = new URLSearchParams(prev);
@@ -663,7 +681,46 @@ export default function OntologyPage() {
     if (storedOntologyId != null && !ontologies.some((o) => o.id === storedOntologyId)) {
       writeLastOntologyId(lastOntologyKey, effectiveOntologyId);
     }
-  }, [ontologies, effectiveOntologyId, urlOntologyId, storedOntologyId, lastOntologyKey, setSearchParams]);
+  }, [ontologies, isOntologyListFetching, urlIdInList, effectiveOntologyId, urlOntologyId, storedOntologyId, lastOntologyKey, setSearchParams]);
+
+  // WD-1706: 주소에 목록에 없는 id 가 있으면(오타·삭제됨·숫자 아님) 폴백으로 다른 온톨로지를 보여 주기 전에
+  // 그 사실을 알린다 — 조용한 대체로 공유·북마크 링크를 받은 사용자가 모르는 모델을 열지 않게 한다.
+  // 위 주소 정규화 effect 가 주소를 폴백 id 로 고쳐 버리므로 무엇이 요청됐는지는 여기서 잡아 state 로 남긴다.
+  // 목록이 오기 전엔 "목록에 없는지" 판단할 수 없으므로 로드 후에만 본다. 쿼리가 없는 진입은 알리지 않는다.
+  //
+  // 안내는 「사용자가 들고 온 주소(진입·뒤로가기 등 주소 이동)」에 대해서만 한 번 판정한다. 같은 주소 값에 대해
+  // 목록이 다시 올 때(폴링·다른 세션/관리 창의 삭제)는 다시 보지 않는다 — 그때 주소의 id 가 목록에 없는 것은
+  // 사용자가 요청해서가 아니라 선택 중이던 온톨로지가 사라져서이므로 안내하면 거짓이다. 판정한 값은 evaluatedRawRef 에 둔다.
+  // 정규화 effect 가 쓴 폴백 id 는 사용자의 이동이 아니므로(normalizedRawRef) 안내를 지우지 않는다.
+  const evaluatedRawRef = useRef<string | null>(null);
+  useEffect(() => {
+    const raw = searchParams.get(ONTOLOGY_QUERY_KEY);
+    if (raw == null) {
+      evaluatedRawRef.current = null;
+      setInvalidOntologyRequest(null);
+      return;
+    }
+    if (!ontologies || ontologies.length === 0) return;
+    if (evaluatedRawRef.current === raw) return; // 이미 판정한 주소 — 목록 갱신만으로는 다시 판정하지 않는다
+    const inList = urlIdInList; // raw 와 같은 렌더의 searchParams 에서 계산한 값이다
+    // 「없다」는 새로 받은 목록으로만 단정한다 — 캐시의 옛 목록에는 방금 만들어진 온톨로지가 없을 수 있다.
+    // 다시 받는 중이면 판정을 미루고(판정한 값으로 적지 않는다) 응답이 오면 이 effect 가 다시 본다.
+    if (!inList && isOntologyListFetching) return;
+    evaluatedRawRef.current = raw;
+    if (!inList) {
+      setInvalidOntologyRequest(raw);
+      return;
+    }
+    if (normalizedRawRef.current === raw) {
+      normalizedRawRef.current = null; // 정규화가 쓴 폴백 주소 — 떠 있는 안내(원래 요청)를 유지한다
+      return;
+    }
+    // 사용자가 유효한 id 로 이동했다(뒤로가기 등) — 옛 요청을 말하는 안내는 지운다.
+    // 정규화가 적어 둔 폴백 주소가 끝내 오지 않았으면(그 전에 다른 이동) 그 표시도 버려, 나중에 같은 id 로
+    // 이동했을 때 정규화로 오해해 옛 안내를 남기지 않게 한다.
+    normalizedRawRef.current = null;
+    setInvalidOntologyRequest(null);
+  }, [searchParams, ontologies, urlIdInList, isOntologyListFetching]);
 
   // 인스턴스 그래프(Neo4j 적재분) — 선택된 온톨로지로 **서버가** 좁혀 내려준다. 그래서 이 훅 호출은
   // effectiveOntologyId 아래에 있어야 한다. 스코프를 서버로 옮긴 근거는 OntologyService.getGraph 참고.
@@ -1608,6 +1665,15 @@ export default function OntologyPage() {
           )}
         </div>
       </div>
+
+      {/* WD-1706: 무효 요청 안내 — 두 탭이 공유하는 툴바 아래 자리라 어느 탭에서 열어도 보인다. */}
+      {invalidOntologyRequest != null && (
+        <div className="px-3 pt-2 [overflow-wrap:anywhere]" data-testid="ontology-request-missing-banner">
+          <InlineBanner variant="warning" icon={<AlertTriangle />}>
+            요청한 온톨로지({invalidOntologyRequest})를 찾을 수 없어 다른 온톨로지를 표시합니다.
+          </InlineBanner>
+        </div>
+      )}
 
       {/* 본문 — [좌측 타입 필터] · [그래프 캔버스 + 인스펙터].
           @container/kg-body(WD-130): 편집 모드의 목록·편집 패널 배치를 창 폭이 아니라 이 본문의 실제 폭으로
