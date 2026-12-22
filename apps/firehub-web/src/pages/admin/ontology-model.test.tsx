@@ -458,12 +458,16 @@ describe('지식 모델 SchemaGraph — 검색 결과 안내·요약(WD-1697)', 
   // 검색어는 OntologyPage 가 내려 주는 props 라(타입 검색은 패널·아웃라인의 입력), 여기서는 SchemaGraph 를 직접 그려
   // rerender 로 검색어 변화를 흉내 낸다. 칩 필터 안내(WD-1660)와 같은 status 영역·같은 문구 형식을 쓰는지 본다.
   const palette = createTypePalette(SCHEMA.entities.map((e) => e.type));
+  // onTypeClick 을 넘겨야 GraphKeyboardList 가 항목을 버튼([data-graph-item])으로 그린다 — 실제 화면(읽기 모드
+  // 드릴다운)이 그렇다. 안 넘기면 정적 li 로 그려져 그 셀렉터로는 항목 수를 셀 수 없다(WD-1701).
   const graph = (props: { typeSearch?: string; relationSearch?: string; activeTypes?: Set<string> | null } = {}) => (
-    <SchemaGraph schema={SCHEMA} palette={palette} {...props} />
+    <SchemaGraph schema={SCHEMA} palette={palette} onTypeClick={() => {}} {...props} />
   );
   const filterStatus = () => screen.getByTestId('schema-graph-filter-status');
   /** sr-only 요약 — GraphKeyboardList 의 그룹 이름 */
   const summary = () => screen.getByTestId('schema-graph-type-list');
+  /** 대체 목록 항목 — 요약 개수와 실제 항목 수를 함께 세는 검증용(WD-1701, 두 시험이 공용으로 쓴다) */
+  const items = () => summary().querySelectorAll('[data-graph-item]');
 
   it('처음 그릴 때는 검색어가 있어도 낭독하지 않고, 요약은 검색 반영 개수다', () => {
     render(graph({ typeSearch: 'Inc' }));
@@ -551,6 +555,51 @@ describe('지식 모델 SchemaGraph — 검색 결과 안내·요약(WD-1697)', 
       expect(again).not.toBe(first);
       expect(again).not.toHaveAttribute('aria-hidden');
     });
+  });
+
+  it('검색어를 가진 채 첫 렌더여도 개수와 항목 수가 같다 — 0건이면 빈 안내까지 보인다(WD-1701)', () => {
+    // 이슈 원상: 검색어가 이미 걸린 첫 렌더에서 라벨(1개)과 실제 항목(8개)이 어긋났다
+    const { unmount } = render(graph({ typeSearch: 'Inc' }));
+    expect(summary()).toHaveAttribute('aria-label', '지식 모델 타입 1개, 관계 6개');
+    expect(items()).toHaveLength(1);
+    expect(items()[0]).toHaveTextContent('Incident');
+    unmount();
+
+    render(graph({ typeSearch: 'zzz' }));
+    expect(summary()).toHaveAttribute('aria-label', '지식 모델 타입 0개, 관계 6개');
+    expect(items()).toHaveLength(0);
+    // 0건이면 목록 자리에 빈 안내가 보인다(브리프 Review Focus 1)
+    expect(screen.getByText('표시할 항목이 없습니다.')).toBeInTheDocument();
+  });
+
+  it('요약 개수와 실제 항목 수가 같다 — 검색어가 있으면 목록도 함께 줄고(0건이면 비어 있고), 지우면 돌아온다(WD-1701)', () => {
+    const { rerender } = render(graph());
+    expect(summary()).toHaveAttribute('aria-label', '지식 모델 타입 6개, 관계 6개');
+    expect(items()).toHaveLength(6);
+
+    rerender(graph({ typeSearch: 'Inc' }));
+    expect(summary()).toHaveAttribute('aria-label', '지식 모델 타입 1개, 관계 6개');
+    expect(items()).toHaveLength(1);
+    expect(items()[0]).toHaveTextContent('Incident');
+
+    rerender(graph({ typeSearch: 'zzz' }));
+    expect(summary()).toHaveAttribute('aria-label', '지식 모델 타입 0개, 관계 6개');
+    expect(items()).toHaveLength(0);
+
+    // 칩 교집합 — 칩으로 끈 타입은 검색이래도 목록에 없다
+    const withoutDamage = new Set(SCHEMA.entities.map((e) => e.type).filter((t) => t !== 'Damage'));
+    rerender(graph({ activeTypes: withoutDamage, typeSearch: 'E' }));
+    expect(summary()).toHaveAttribute('aria-label', '지식 모델 타입 4개, 관계 5개');
+    expect(items()).toHaveLength(4);
+    expect([...items()].some((el) => el.textContent?.includes('Damage'))).toBe(false);
+
+    // 관계 검색은 타입 목록을 줄이지 않는다(칩 ∩ 타입 검색 4개는 그대로) — 요약 라벨의 타입 개수도 그대로여야 한다
+    rerender(graph({ activeTypes: withoutDamage, typeSearch: 'E', relationSearch: '→ caused' }));
+    expect(items()).toHaveLength(4);
+    expect(summary().getAttribute('aria-label')).toContain('타입 4개');
+
+    rerender(graph());
+    expect(items()).toHaveLength(6);
   });
 });
 

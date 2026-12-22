@@ -287,8 +287,10 @@ export default function SchemaGraph({
   // 선택 동기화 effect가 쓰는 셀렉터(cy.nodes('[entityId = N]'))를 건드리면 회귀 원인이 두 갈래가
   // 되므로 필드는 유지한다.
   // 타입 필터(#411) — activeTypes가 null 이거나 안 넘어오면 전체 활성, 빈 Set 이면 모두 비활성(WD-1641; TypeFilterPanel/InstanceGraph와
-  // 동일 규약). activeEntities/activeRelations는 대체 목록(keyboardItems)·data-node-count·aria-label이
-  // 참조한다 — 캔버스는 전체 스키마로 요소를 만들고 숨김 클래스로 거르므로 이 집합을 쓰지 않는다.
+  // 동일 규약). activeEntities 는 data-node-count 가, activeRelations 는 대체 목록의 「관계 N개」 라벨이 참조한다 —
+  // 대체 목록(keyboardItems, WD-1701)·요약 aria-label 은 검색까지 반영한 searchedEntities 를 봐서
+  // 「타입 N개」와 실제 항목 수가 검색 중에도 일치한다.
+  // 캔버스는 전체 스키마로 요소를 만들고 숨김 클래스로 거르므로 이 집합을 쓰지 않는다.
   // isTypeActive(type)은 "사용자가 이 타입을 껐는가"만 판단한다.
   const isTypeActive = useCallback((type: string) => !activeTypes || activeTypes.has(type), [activeTypes]);
   const activeEntities = useMemo(() => schema.entities.filter((e) => isTypeActive(e.type)), [schema.entities, isTypeActive]);
@@ -814,20 +816,20 @@ export default function SchemaGraph({
   }, [selected]);
 
   // 캔버스 텍스트 대체 목록(#326) — 타입별 인접 관계 수를 라벨에 담아 드릴다운을 키보드로도 가능하게 한다.
-  // 캔버스(elements)와 같은 activeEntities/activeRelations를 참조한다 — 타입 필터(#411)가 걸리면
-  // 캔버스에서 사라진 타입·관계가 이 대체 목록에도 똑같이 사라져야 SR 사용자가 "필터가 안 먹힌다"고
-  // 오인하지 않는다(InstanceGraph의 대체 목록·검색 동기화 원칙과 동일, #405/#404 계열).
+  // WD-1701: 목록은 activeEntities 대신 searchedEntities(칩 ∩ 타입 검색)로 만든다 — 라벨·낭독(요약 aria-label)이
+  // 이미 검색 반영 개수를 쓰는데 목록만 칩 기준이면 검색어가 있을 때 "알린 개수와 실제 항목 수"가 어긋난다.
+  // 관계 검색(relationSearch)은 이 목록을 줄이지 않는다 — 타입 검색만 목록을 줄인다(아웃라인의 두 검색이 독립이라).
   const keyboardItems = useMemo(() => {
     const degree = new Map<string, number>();
     for (const r of activeRelations) {
       degree.set(r.subject, (degree.get(r.subject) ?? 0) + 1);
       degree.set(r.object, (degree.get(r.object) ?? 0) + 1);
     }
-    return activeEntities.map((e) => ({
+    return searchedEntities.map((e) => ({
       id: e.type,
       label: `${e.type} — 관계 ${degree.get(e.type) ?? 0}개`,
     }));
-  }, [activeEntities, activeRelations]);
+  }, [searchedEntities, activeRelations]);
 
   // CanvasInlineInput 커밋 — 검증 순서는 validateRelationName → validateTripleUniqueness(브리프 설계
   // 노트). 로컬 검증이 실패하면 CanvasInlineInput이 이 함수를 아예 부르지 않으므로(validate prop이
