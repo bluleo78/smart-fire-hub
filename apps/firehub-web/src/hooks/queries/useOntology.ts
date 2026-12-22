@@ -25,15 +25,30 @@ export function useCanWriteOntology(): boolean {
  * 쿼리 키에 id 를 넣는 것이 필수다: 키가 고정이면 온톨로지를 바꿔도 이전 온톨로지의 캐시가 그대로
  * 재사용돼(react-query structural sharing) 화면이 조용히 옛 그래프를 보여준다.
  *
- * staleTime 은 형제 훅들과 같은 5분 — 전역 기본값(30초)을 쓰면 온톨로지를 왕복할 때마다 수 MB
+ * staleTime 기본은 형제 훅들과 같은 5분 — 전역 기본값(30초)을 쓰면 온톨로지를 왕복할 때마다 수 MB
  * 페이로드를 배경 재조회한다. 이 응답이 셋 중 가장 크므로 오히려 더 길어야 할 자리다.
+ * 다만 그래프 탐색 화면(OntologyPage)은 WD-1691 로 options.staleTime 0 을 넘겨, 재진입·온톨로지 왕복 때
+ * 캐시를 먼저 보이면서 다시 받게 한다(낡은 그래프를 믿고 보지 않게). 창 포커스 재조회는 수 MB 라
+ * options.refetchOnWindowFocus=false 로 끈다. 옵션은 응답 내용을 바꾸지 않으므로 쿼리 키에 넣지 않는다.
  */
-export const useOntologyGraph = (ontologyId: number | null | undefined) =>
+export type OntologyGraphOptions = { staleTime?: number; refetchOnWindowFocus?: boolean };
+
+/**
+ * 그래프 캐시 키(WD-1691) — id 를 빼면 모든 온톨로지 그래프를 덮는 접두사다(승인 뒤 무효화 등).
+ * 키 모양이 한 곳에서 정해져야 무효화가 조용히 빗나가지 않는다.
+ */
+export const ontologyGraphKey = (ontologyId?: number | null) =>
+  ontologyId === undefined ? (['ontology', 'graph'] as const) : (['ontology', 'graph', ontologyId] as const);
+
+export const useOntologyGraph = (ontologyId: number | null | undefined, options?: OntologyGraphOptions) =>
   useQuery({
-    queryKey: ['ontology', 'graph', ontologyId],
+    // id 가 없을 때도(조회 안 함) 접두사 키가 되지 않게 null 로 둔다
+    queryKey: ontologyGraphKey(ontologyId ?? null),
     queryFn: () => ontologyApi.getGraph(ontologyId as number).then((r) => r.data),
     enabled: ontologyId != null,
-    staleTime: 5 * 60 * 1000,
+    staleTime: options?.staleTime ?? 5 * 60 * 1000,
+    // 미지정이면 전역 기본(포커스 재조회 여부 포함)을 따른다 — undefined 를 넘기면 기본값이 쓰인다.
+    refetchOnWindowFocus: options?.refetchOnWindowFocus,
     // 읽기 제한(403 GRAPH_READ_RESTRICTED, WD-28)은 다시 물어도 같은 답이다 — 전역 기본이 403 을 재시도하지 않는다(WD-126).
   });
 
@@ -139,7 +154,7 @@ export function useDeleteOntology() {
       queryClient.removeQueries({ queryKey: ['ontology', id] });
       // 그래프 캐시는 ['ontology', 'graph', id] 라 위 접두사에 걸리지 않는다 — 따로 지우지 않으면
       // 삭제된 온톨로지의 수 MB 그래프가 gcTime 까지 메모리에 남는다.
-      queryClient.removeQueries({ queryKey: ['ontology', 'graph', id] });
+      queryClient.removeQueries({ queryKey: ontologyGraphKey(id) });
     },
   });
 }

@@ -1,7 +1,9 @@
 import type { Query, QueryClient } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { useState } from 'react';
+import { BrowserRouter, Route, Routes } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('cytoscape', async () => (await import('@/test/cytoscapeFake')).cytoscapeFakeModule);
@@ -11,6 +13,8 @@ vi.mock('cytoscape-fcose', async () => (await import('@/test/cytoscapeFake')).pl
 vi.mock('next-themes', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }));
 vi.mock('@/hooks/useCanvasBackground', () => ({ useCanvasBackground: () => '#ffffff' }));
 
+import { TooltipProvider } from '@/components/ui/tooltip';
+import { AuthContext } from '@/hooks/auth-context-value';
 import { ONTOLOGY_FAIL, ontologyHandlers, type OntologyRecord } from '@/test/msw/ontologyHandlers';
 import { renderScreen } from '@/test/renderScreen';
 import { testAuthValue } from '@/test/testAuthValue';
@@ -23,7 +27,7 @@ import { ADMIN_PERMISSION_CODES, createGate, permissionsHandler } from './adminS
 import { resetConnectionAfterEach, setOnline } from './adminTest.test-helpers';
 import OntologyPage from './OntologyPage';
 import { lastOntologyStorageKey } from './ontologySelection';
-import { expectGraphControls, expectNodeCount, openDrawerOf, renderOntology } from './ontologyTest.test-helpers';
+import { expectGraphControls, expectNodeCount, nodeCountOf, openDrawerOf, renderOntology } from './ontologyTest.test-helpers';
 
 const GRAPH = createOntologyGraph();
 const instanceGraph = () => screen.getByTestId('instance-graph');
@@ -1382,5 +1386,243 @@ describe('온톨로지 — 타입 이름 재동기화(WD-1700)', () => {
     act(() => gate.release());
     await settle();
     expect(screen.getByTestId('instance-graph-node-list')).toHaveTextContent(`(${NEW_TYPE})`);
+  });
+});
+
+describe('그래프 다시 받기 (WD-1691)', () => {
+  const SECOND_SCHEMA = createOntologySchema({
+    domain: '건축물 대장',
+    entities: [{ type: 'Zoning', description: '용도지역', naming: '본문 표기 보존', resolution: 'exact', properties: [] }],
+    relations: [],
+  });
+  const SECOND_GRAPH: GraphData = {
+    nodes: [{ key: 'zoning:1', type: 'Zoning', name: '제1종일반주거', sourceChunkCount: 1, schemaVersion: null, ontologyId: 2 }],
+    edges: [],
+  };
+
+  /** 온톨로지별 그래프 요청 수를 세고, holdOn 번째 1번 온톨로지 요청은 gate 가 풀릴 때까지 붙잡는다 */
+  function countingGraph(holdOn: number | null, gate: Promise<void>) {
+    const calls: Record<number, number> = { 1: 0, 2: 0 };
+    const handler = http.get('/api/v1/ontology/:id/graph', async ({ params }) => {
+      const id = Number(params.id);
+      calls[id] += 1;
+      if (id === 1 && calls[1] === holdOn) await gate;
+      return HttpResponse.json(id === 2 ? SECOND_GRAPH : GRAPH);
+    });
+    return { calls, handler };
+  }
+
+  it('온톨로지 A→B→A 로 돌아오면 A 그래프를 한 번 다시 받고, 받는 동안 캐시 그래프가 보인다', async () => {
+    const gate = createGate();
+    const { calls, handler } = countingGraph(2, gate.promise);
+    const { user } = renderOntology('explore', {
+      handlers: [handler, ...ontologyHandlers({ schemas: { 1: createOntologySchema(), 2: SECOND_SCHEMA } })],
+    });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    expect(calls[1]).toBe(1);
+
+    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await user.click(await screen.findByRole('option', { name: '건축물 대장' }));
+    await expectNodeCount('instance-graph', SECOND_GRAPH.nodes.length);
+
+    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await user.click(await screen.findByRole('option', { name: '화재조사 보고서' }));
+    // 두 번째 A 요청이 나갔고 응답은 붙잡혀 있다 — 그 동안 캐시 그래프가 그려져 있고 스켈레톤은 없다
+    await waitFor(() => expect(calls[1]).toBe(2));
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    expect(screen.queryByTestId('graph-loading')).not.toBeInTheDocument();
+    act(() => gate.release());
+    // 응답이 도착한 뒤에도 노드 수가 그대로다
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+  });
+
+  it('화면을 떠났다 다시 마운트하면 그래프를 다시 받는다', async () => {
+    const gate = createGate();
+    gate.release();
+    const { calls, handler } = countingGraph(null, gate.promise);
+    const view = renderOntology('explore', { handlers: [handler, ...ontologyHandlers()] });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    expect(calls[1]).toBe(1);
+
+    // 같은 queryClient 로 화면만 내렸다가 다시 올린다 — 캐시는 남고 staleTime 0 이라 마운트 때 다시 받아야 한다
+    const shell = (child: React.ReactNode) => (
+      <QueryClientProvider client={view.queryClient}>
+        <AuthContext.Provider value={{ ...testAuthValue, isAdmin: true }}>
+          <BrowserRouter>
+            <TooltipProvider delayDuration={0}>{child}</TooltipProvider>
+          </BrowserRouter>
+        </AuthContext.Provider>
+      </QueryClientProvider>
+    );
+    view.rerender(shell(<div />));
+    view.rerender(shell(<Routes><Route path="/knowledge-graph/:view" element={<OntologyPage />} /></Routes>));
+
+    await waitFor(() => expect(calls[1]).toBe(2));
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+  });
+});
+
+
+describe('기준 시각·새로고침 (WD-1691)', () => {
+  const REFRESH = { name: '그래프 새로고침' };
+  const NEW_NODE = { key: 'building:new', type: 'Building', name: '신축타워', sourceChunkCount: 1, schemaVersion: null, ontologyId: 1 };
+  const GRAPH_PLUS: GraphData = { ...GRAPH, nodes: [...GRAPH.nodes, NEW_NODE] };
+
+  /** 그래프 요청 수를 세고, 요청 번호별 응답(status·body·gate)을 시험이 정한다 */
+  function graphServer(respond: (n: number) => { status?: number; body?: GraphData; gate?: Promise<void> }) {
+    const state = { calls: 0 };
+    const handler = http.get('/api/v1/ontology/:id/graph', async () => {
+      state.calls += 1;
+      const r = respond(state.calls);
+      if (r.gate) await r.gate;
+      if (r.status && r.status >= 400) return HttpResponse.json({ status: r.status, message: '그래프 조회 실패' }, { status: r.status });
+      return HttpResponse.json(r.body ?? GRAPH);
+    });
+    return { state, handler };
+  }
+  const open = (handler: ReturnType<typeof graphServer>['handler'], extra: Parameters<typeof ontologyHandlers>[0] = {}) =>
+    renderOntology('explore', { handlers: [handler, ...ontologyHandlers(extra)] });
+
+  it('툴바에 「방금 기준」이 보이고 1분 뒤 「1분 전 기준」으로 바뀐다', async () => {
+    // 시계·10초 타이머만 가짜로 — 네트워크·마이크로태스크는 그대로 흘러야 MSW 응답이 온다
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    try {
+      const { handler } = graphServer(() => ({}));
+      open(handler);
+      await expectNodeCount('instance-graph', GRAPH.nodes.length);
+      expect(await screen.findByText('방금 기준')).toBeInTheDocument();
+      act(() => {
+        vi.advanceTimersByTime(60_000);
+      });
+      expect(screen.getByText('1분 전 기준')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('[그래프 새로고침]을 누르면 그래프를 한 번 다시 받아 새 노드가 보이고 이름 검색으로 찾는다', async () => {
+    const { state, handler } = graphServer((n) => ({ body: n === 1 ? GRAPH : GRAPH_PLUS }));
+    const { user } = open(handler);
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    expect(state.calls).toBe(1);
+
+    await user.click(screen.getByRole('button', REFRESH));
+    await expectNodeCount('instance-graph', GRAPH_PLUS.nodes.length);
+    expect(state.calls).toBe(2);
+    await user.type(screen.getByPlaceholderText('이름 검색'), '신축타워');
+    await expectNodeCount('instance-graph', 1);
+    expect(within(screen.getByTestId('instance-graph-node-list')).getByText(/^신축타워/)).toBeInTheDocument();
+    expect(screen.getByText('방금 기준')).toBeInTheDocument();
+  });
+
+  it('받는 중에는 버튼이 비활성이고 「갱신 중」이 보이며 다시 눌러도 요청이 겹치지 않는다', async () => {
+    const gate = createGate();
+    const { state, handler } = graphServer((n) => (n === 2 ? { gate: gate.promise } : {}));
+    const { user } = open(handler);
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+
+    await user.click(screen.getByRole('button', REFRESH));
+    await waitFor(() => expect(state.calls).toBe(2));
+    expect(await screen.findByText('갱신 중')).toBeInTheDocument();
+    const button = screen.getByRole('button', REFRESH);
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    await user.click(button);
+    expect(state.calls).toBe(2);
+
+    act(() => gate.release());
+    await waitFor(() => expect(screen.getByRole('button', REFRESH)).toHaveAttribute('aria-disabled', 'false'));
+    expect(state.calls).toBe(2);
+  });
+
+  it('새로고침이 500 이면 보던 그래프·노드 수가 그대로이고 「새로고침 실패」, 다시 누르면 재시도한다', async () => {
+    const { state, handler } = graphServer((n) => (n === 2 ? { status: 500 } : n === 3 ? { body: GRAPH_PLUS } : {}));
+    const { user } = open(handler);
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+
+    await user.click(screen.getByRole('button', REFRESH));
+    expect(await screen.findByText('새로고침 실패')).toBeInTheDocument();
+    // 스크린리더용 알림은 실패일 때만 채워진다
+    expect(screen.getByText('그래프 새로고침 실패')).toHaveAttribute('role', 'status');
+    // 오류 화면으로 바뀌지 않고 보던 그래프가 남는다
+    expect(screen.queryByText('그래프를 불러오지 못했습니다.')).not.toBeInTheDocument();
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+
+    await user.click(screen.getByRole('button', REFRESH));
+    await expectNodeCount('instance-graph', GRAPH_PLUS.nodes.length);
+    expect(state.calls).toBe(3);
+    expect(screen.queryByText('새로고침 실패')).not.toBeInTheDocument();
+  });
+
+  it('인스펙터를 연 채 새로고침하면 남은 노드는 열린 채이고 검색어·타입 필터도 그대로, 사라진 노드면 닫힌다', async () => {
+    const keep = GRAPH.nodes[0];
+    const gone = GRAPH.nodes[1];
+    const without = (key: string): GraphData => ({
+      nodes: GRAPH.nodes.filter((n) => n.key !== key),
+      edges: GRAPH.edges.filter((e) => e.subjectKey !== key && e.objectKey !== key),
+    });
+    const { handler } = graphServer((n) => ({ body: n === 2 ? GRAPH_PLUS : n === 3 ? without(gone.key) : GRAPH }));
+    const { user } = open(handler);
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    // 타입 필터 하나를 끈다 — 새로고침 뒤에도 꺼진 채여야 한다(activeTypes 리셋 회귀 방지)
+    const offType = GRAPH.nodes.map((n) => n.type).find((t) => t !== keep.type && t !== gone.type && t !== NEW_NODE.type)!;
+    const offRe = new RegExp(`^${offType}`);
+    const visible = (g: GraphData) => g.nodes.filter((n) => n.type !== offType).length;
+    await user.click(typeButton(offRe));
+    expect(typeButton(offRe)).toHaveAttribute('aria-pressed', 'false');
+    await expectNodeCount('instance-graph', visible(GRAPH));
+    await user.type(screen.getByPlaceholderText('이름 검색'), keep.name);
+    await waitFor(() => expect(Number(nodeCountOf('instance-graph'))).toBeGreaterThan(0));
+    const before = nodeCountOf('instance-graph');
+    await openDrawerOf(user, keep.name);
+
+    // 남은 노드 — 새 노드가 늘어도 인스펙터·검색어 유지
+    await user.click(screen.getByRole('button', REFRESH));
+    await waitFor(() => expect(screen.getByRole('button', REFRESH)).toHaveAttribute('aria-disabled', 'false'));
+    expect(screen.getByTestId('node-detail-drawer')).toBeInTheDocument();
+    expect(typeButton(offRe)).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByPlaceholderText('이름 검색')).toHaveValue(keep.name);
+    expect(nodeCountOf('instance-graph')).toBe(before);
+
+    // 사라진 노드 — 검색을 비우고 사라질 노드를 연 뒤 새로고침하면 닫힌다
+    await user.clear(screen.getByPlaceholderText('이름 검색'));
+    await expectNodeCount('instance-graph', visible(GRAPH_PLUS));
+    expect(typeButton(offRe)).toHaveAttribute('aria-pressed', 'false');
+    await openDrawerOf(user, gone.name);
+    await user.click(screen.getByRole('button', REFRESH));
+    await waitFor(() => expect(screen.queryByTestId('node-detail-drawer')).not.toBeInTheDocument());
+  });
+
+  it('읽기 제한·조회 실패·오프라인 대기·온톨로지 없음에서는 기준 시각과 버튼이 없다', async () => {
+    const gone = () => {
+      expect(screen.queryByRole('button', REFRESH)).not.toBeInTheDocument();
+      expect(screen.queryByText(/기준$/)).not.toBeInTheDocument();
+    };
+    // 읽기 제한(403)
+    const restricted = renderOntology('explore', { handlers: ontologyHandlers({ graph: RESTRICTED }) });
+    await waitFor(() => expectGraphControls(0, { slotKept: true }));
+    gone();
+    restricted.unmount();
+
+    // 조회 실패(캐시 없음)
+    const failed = renderOntology('explore', { handlers: ontologyHandlers({ graph: () => ONTOLOGY_FAIL }) });
+    await screen.findByText('그래프를 불러오지 못했습니다.');
+    gone();
+    failed.unmount();
+
+    // 온톨로지 없음
+    const none = renderOntology('explore', { handlers: ontologyHandlers({ summaries: [] }) });
+    expect(await screen.findByText('아직 지식 모델이 없습니다')).toBeInTheDocument();
+    gone();
+    none.unmount();
+
+    // 오프라인 — 보던 그래프는 남되 컨트롤은 숨는다, 연결되면 다시 보인다
+    const { handler } = graphServer(() => ({}));
+    open(handler);
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    expect(screen.getByRole('button', REFRESH)).toBeInTheDocument();
+    act(() => setOnline(false));
+    await waitFor(gone);
+    act(() => setOnline(true));
+    expect(await screen.findByRole('button', REFRESH)).toBeInTheDocument();
   });
 });
