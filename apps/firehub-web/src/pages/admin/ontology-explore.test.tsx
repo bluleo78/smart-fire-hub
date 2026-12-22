@@ -1,5 +1,6 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
+import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('cytoscape', async () => (await import('@/test/cytoscapeFake')).cytoscapeFakeModule);
@@ -10,19 +11,32 @@ vi.mock('next-themes', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }))
 vi.mock('@/hooks/useCanvasBackground', () => ({ useCanvasBackground: () => '#ffffff' }));
 
 import { ONTOLOGY_FAIL, ontologyHandlers, type OntologyRecord } from '@/test/msw/ontologyHandlers';
+import { renderScreen } from '@/test/renderScreen';
 import { testAuthValue } from '@/test/testAuthValue';
-import type { GraphData } from '@/types/ontology';
+import type { GraphData, OntologySchema } from '@/types/ontology';
 
 import { createDataset } from '../../../e2e/factories/dataset.factory';
 import { createOntologySummaries } from '../../../e2e/factories/mapping.factory';
 import { createEntityTypeMutation, createOntologyGraph, createOntologySchema } from '../../../e2e/factories/ontology.factory';
-import { createGate } from './adminShared.test-helpers';
+import { ADMIN_PERMISSION_CODES, createGate, permissionsHandler } from './adminShared.test-helpers';
+import OntologyPage from './OntologyPage';
 import { lastOntologyStorageKey } from './ontologySelection';
 import { expectGraphControls, expectNodeCount, openDrawerOf, renderOntology } from './ontologyTest.test-helpers';
 
 const GRAPH = createOntologyGraph();
 const instanceGraph = () => screen.getByTestId('instance-graph');
 const typeButton = (name: RegExp) => within(screen.getByTestId('type-filter-list')).getByRole('button', { name });
+
+/** 서버의 그래프 읽기 제한 응답(WD-28) */
+const RESTRICTED = {
+  status: 403,
+  body: {
+    status: 403,
+    error: 'Forbidden',
+    message: '이 지식그래프에는 열람 권한이 없는 데이터가 포함되어 있어 표시할 수 없습니다.',
+    code: 'GRAPH_READ_RESTRICTED',
+  },
+};
 
 describe('온톨로지 — 그래프 탐색 렌더', () => {
   it('모킹 그래프의 노드 수만큼 그려지고 타입 필터는 6타입이다', async () => {
@@ -629,16 +643,6 @@ describe('온톨로지 — 그래프 조회 실패·읽기 제한', () => {
     expect(calls).toBeGreaterThan(before);
   });
 
-  const RESTRICTED = {
-    status: 403,
-    body: {
-      status: 403,
-      error: 'Forbidden',
-      message: '이 지식그래프에는 열람 권한이 없는 데이터가 포함되어 있어 표시할 수 없습니다.',
-      code: 'GRAPH_READ_RESTRICTED',
-    },
-  };
-
   it('그래프 읽기가 제한된 온톨로지는 오류 대신 자물쇠 안내를 보여 준다', async () => {
     const { user } = renderOntology('model', { handlers: ontologyHandlers({ graph: RESTRICTED }) });
     // 스키마(지식 모델)는 판정 대상이 아니다
@@ -803,5 +807,277 @@ describe('온톨로지 — 선택 보존(주소 쿼리·기억값, WD-1692)', ()
     } finally {
       for (const s of spies) s.mockRestore();
     }
+  });
+});
+
+// (WD-1700) 다른 세션이 타입 이름을 바꾸면 칩(60초 폴링하는 스키마)과 노드 타입(폴링하지 않는 그래프)이 갈라진다.
+// 다시 받는 조건(시점·횟수)은 useGraphSchemaResync.test.tsx, 실제 60초 폴링까지의 연결은 e2e ontology-explore-type-resync 가 맡는다.
+// 여기서는 폴링 대신 스키마 재조회를 직접 일으켜 화면의 반응을 본다.
+const OLD_TYPE = 'Incident';
+const NEW_TYPE = 'IncidentREN';
+
+/** OLD_TYPE 의 이름만 바꾼 스키마 — id 는 그대로라 「같은 타입의 이름 변경」이 된다 */
+function renamedSchema(): OntologySchema {
+  const base = createOntologySchema();
+  const rename = (t: string) => (t === OLD_TYPE ? NEW_TYPE : t);
+  return {
+    ...base,
+    entities: base.entities.map((e) => ({ ...e, type: rename(e.type) })),
+    relations: base.relations.map((r) => ({ ...r, subject: rename(r.subject), object: rename(r.object) })),
+  };
+}
+const RENAMED_GRAPH: GraphData = { ...GRAPH, nodes: GRAPH.nodes.map((n) => (n.type === OLD_TYPE ? { ...n, type: NEW_TYPE } : n)) };
+
+const graphError = (status: number) => ({ status, body: { status, message: '그래프 조회 실패' } });
+const DENIALS = [
+  { name: '열람 제한(GRAPH_READ_RESTRICTED)', response: RESTRICTED, restricted: true },
+  { name: '권한 없음', response: graphError(403), restricted: false },
+];
+const deniedNotice = (restricted: boolean) =>
+  restricted ? screen.queryByTestId('graph-read-restricted') : screen.queryByText('그래프를 불러오지 못했습니다.');
+
+/** 시험 중간에 응답을 바꿀 수 있는 서버 — graph 는 지금 값을 돌려주고 record 가 요청을 센다 */
+function resyncServer() {
+  const server = {
+    schemas: { 1: createOntologySchema() } as Record<number, OntologySchema>,
+    graph: GRAPH as GraphData | ReturnType<typeof graphError>,
+    record: {} as OntologyRecord,
+    handlers: () => ontologyHandlers({ schemas: server.schemas, graph: () => server.graph, record: server.record }),
+    graphCalls: () => server.record.graphPaths?.length ?? 0,
+  };
+  return server;
+}
+type ResyncView = Pick<ReturnType<typeof renderOntology>, 'queryClient'>;
+
+/** 60초 폴링이 스키마를 다시 받는 것과 같은 동작 */
+const pollSchema = ({ queryClient }: ResyncView) =>
+  act(() => queryClient.refetchQueries({ queryKey: ['ontology', 1], exact: true }));
+const refetchGraphNow = ({ queryClient }: ResyncView) =>
+  act(() => queryClient.refetchQueries({ queryKey: ['ontology', 'graph', 1] }));
+/** 「아무 일도 일어나지 않는다」를 보기 전에 (잘못 건) 0초 타이머·요청이 돌 시간을 준다 */
+const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 100)));
+
+/** 화면을 띄워 그래프가 그려진 뒤 첫 노드(Incident)의 상세를 연다 */
+async function openWithDrawer(server: ReturnType<typeof resyncServer>) {
+  const view = renderOntology('explore', { handlers: server.handlers() });
+  await expectNodeCount('instance-graph', GRAPH.nodes.length);
+  await openDrawerOf(view.user, GRAPH.nodes[0].name);
+  return view;
+}
+
+describe('온톨로지 — 타입 이름 재동기화(WD-1700)', () => {
+  it('이름이 바뀌면 그래프를 다시 받아 열린 노드 상세가 새 타입 이름을 보인다', async () => {
+    const server = resyncServer();
+    const view = await openWithDrawer(server);
+    const drawer = () => screen.getByTestId('node-detail-drawer');
+    expect(within(drawer()).getByText(OLD_TYPE, { exact: true })).toBeInTheDocument();
+
+    server.schemas[1] = renamedSchema();
+    server.graph = RENAMED_GRAPH;
+    await pollSchema(view);
+
+    await waitFor(() => expect(within(drawer()).getByText(NEW_TYPE, { exact: true })).toBeInTheDocument());
+    expect(within(drawer()).queryByText(OLD_TYPE, { exact: true })).not.toBeInTheDocument();
+  });
+
+  it('이름이 그대로면 스키마를 다시 받아도 그래프는 다시 받지 않는다', async () => {
+    const server = resyncServer();
+    const view = renderOntology('explore', { handlers: server.handlers() });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    const base = createOntologySchema();
+
+    for (const round of [1, 2]) {
+      server.schemas[1] = { ...base, entities: base.entities.map((e) => ({ ...e, description: `설명 ${round}` })) };
+      await pollSchema(view);
+      await settle();
+    }
+    expect(server.graphCalls()).toBe(1);
+  });
+
+  it('자동 재조회가 일시 오류(500)면 보던 그래프와 컨트롤이 남는다', async () => {
+    const server = resyncServer();
+    const view = renderOntology('explore', { handlers: server.handlers() });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+
+    server.schemas[1] = renamedSchema();
+    server.graph = graphError(500);
+    await pollSchema(view);
+    await waitFor(() => expect(view.queryClient.getQueryState(['ontology', 'graph', 1])?.status).toBe('error'));
+    await settle();
+
+    expect(screen.queryByText('그래프를 불러오지 못했습니다.')).not.toBeInTheDocument();
+    expect(screen.getByTestId('instance-graph')).toHaveAttribute('data-node-count', String(GRAPH.nodes.length));
+    expectGraphControls(1);
+  });
+
+  it.each(DENIALS)('자동 재조회가 403 $name 이면 그래프와 열린 노드 상세를 숨긴다', async ({ response, restricted }) => {
+    const server = resyncServer();
+    const view = await openWithDrawer(server);
+
+    server.schemas[1] = renamedSchema();
+    server.graph = response;
+    await pollSchema(view);
+
+    await waitFor(() => expect(deniedNotice(restricted)).toBeInTheDocument());
+    expect(screen.queryByTestId('instance-graph')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('node-detail-drawer')).not.toBeInTheDocument();
+  });
+
+  // 거절 뒤의 재시도가 일시 오류로 끝나도 TanStack 은 옛 데이터를 남기므로, 마지막 오류만 보면 숨긴 그래프가 되살아난다.
+  it.each(DENIALS)('403 $name 뒤 재시도가 500 이어도 성공할 때까지 계속 숨긴다', async ({ response, restricted }) => {
+    const server = resyncServer();
+    const view = await openWithDrawer(server);
+    server.schemas[1] = renamedSchema();
+    server.graph = response;
+    await pollSchema(view);
+    await waitFor(() => expect(deniedNotice(restricted)).toBeInTheDocument());
+
+    server.graph = graphError(500);
+    await refetchGraphNow(view);
+    await settle();
+    expect(deniedNotice(restricted)).toBeInTheDocument();
+    expect(screen.queryByTestId('instance-graph')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('node-detail-drawer')).not.toBeInTheDocument();
+
+    server.graph = RENAMED_GRAPH;
+    await refetchGraphNow(view);
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    expect(deniedNotice(restricted)).not.toBeInTheDocument();
+  });
+
+  it.each(DENIALS)('403 $name 뒤 500 이 난 채 화면을 떠났다 돌아와도 숨긴다', async ({ response, restricted }) => {
+    const server = resyncServer();
+    /** 화면만 내렸다 다시 올린다 — QueryClient(캐시)는 그대로라 메뉴를 오간 것과 같다 */
+    function Leavable() {
+      const [shown, setShown] = useState(true);
+      return (
+        <>
+          <button type="button" onClick={() => setShown((v) => !v)}>
+            화면 전환
+          </button>
+          {shown && <OntologyPage />}
+        </>
+      );
+    }
+    const view = renderScreen(<Leavable />, {
+      path: '/knowledge-graph/explore',
+      route: '/knowledge-graph/:view',
+      handlers: [permissionsHandler(ADMIN_PERMISSION_CODES), ...server.handlers()],
+      auth: { isAdmin: true },
+    });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    server.graph = response;
+    await refetchGraphNow(view);
+    await waitFor(() => expect(deniedNotice(restricted)).toBeInTheDocument());
+    server.graph = graphError(500);
+    await refetchGraphNow(view);
+
+    const toggle = screen.getByRole('button', { name: '화면 전환' });
+    await view.user.click(toggle);
+    const before = server.graphCalls();
+    await view.user.click(toggle);
+    // 돌아오면 오류 상태의 캐시를 다시 받는다(500) — 그 응답까지 본 뒤에 판정한다.
+    await waitFor(() => expect(server.graphCalls()).toBeGreaterThan(before));
+    await settle();
+
+    expect(deniedNotice(restricted)).toBeInTheDocument();
+    expect(screen.queryByTestId('instance-graph')).not.toBeInTheDocument();
+  });
+
+  it.each(DENIALS)('받은 데이터 없이 403 $name 이면 이름이 바뀌어도 그래프를 다시 받지 않는다', async ({ response, restricted }) => {
+    const server = resyncServer();
+    server.graph = response;
+    const view = renderOntology('explore', { handlers: server.handlers() });
+    await waitFor(() => expect(deniedNotice(restricted)).toBeInTheDocument());
+    await screen.findByTestId('type-filter-panel-empty-slot');
+    await settle();
+
+    server.schemas[1] = renamedSchema();
+    await pollSchema(view);
+    await settle();
+
+    // 다시 받으면 조회가 pending 으로 돌아가 안내 위에 스켈레톤·컨트롤이 번쩍인다.
+    expect(server.graphCalls()).toBe(1);
+    expect(deniedNotice(restricted)).toBeInTheDocument();
+  });
+
+  it('첫 그래프 응답을 기다리는 중 이름이 바뀌면 그 요청에 합류하지 않고 새로 받는다', async () => {
+    const server = resyncServer();
+    const gate = createGate();
+    let calls = 0;
+    const view = renderOntology('explore', {
+      handlers: [
+        // 첫 요청만 붙잡아, 변경 전에 시작한 옛 응답이 늦게 오는 상황을 만든다.
+        http.get('/api/v1/ontology/:id/graph', async () => {
+          calls += 1;
+          if (calls > 1) return HttpResponse.json(RENAMED_GRAPH);
+          await gate.promise;
+          return HttpResponse.json(GRAPH);
+        }),
+        ...server.handlers(),
+      ],
+    });
+    // 패널은 스키마 응답 전에도 그려지므로, 옛 이름이 화면에 반영된 것까지 본 뒤 이름을 바꾼다.
+    await waitFor(() => expect(typeButton(new RegExp(`^${OLD_TYPE}\\s*\\d*$`))).toBeInTheDocument());
+    expect(calls).toBe(1);
+
+    server.schemas[1] = renamedSchema();
+    await pollSchema(view);
+
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    expect(calls).toBe(2);
+    act(() => gate.release());
+    await settle();
+    // 늦게 온 옛 응답은 버려진다.
+    expect(screen.getByTestId('instance-graph-node-list')).toHaveTextContent(`(${NEW_TYPE})`);
+  });
+
+  // 같은 세션의 이름 변경은 뮤테이션(useOntologyElement)이 그래프를 무효화한 뒤 스키마 캐시를 고친다 — 그 순서를 그대로 재현한다.
+  const renameInThisSession = ({ queryClient }: ResyncView) =>
+    act(async () => {
+      void queryClient.invalidateQueries({ queryKey: ['ontology', 'graph', 1] });
+      queryClient.setQueryData(['ontology', 1], renamedSchema());
+    });
+
+  /** heldCall 번째 요청만 붙잡아 heldBody 를 돌려준다. 그 앞 요청은 옛 그래프, 뒤 요청은 새 그래프다. */
+  function gatedGraph(heldCall: number, heldBody: GraphData) {
+    const gate = createGate();
+    const counter = { calls: 0 };
+    const handler = http.get('/api/v1/ontology/:id/graph', async () => {
+      counter.calls += 1;
+      if (counter.calls !== heldCall) return HttpResponse.json(counter.calls < heldCall ? GRAPH : RENAMED_GRAPH);
+      await gate.promise;
+      return HttpResponse.json(heldBody);
+    });
+    return { gate, counter, handler };
+  }
+
+  it('이 세션에서 이름을 바꾸면 무효화로 시작한 요청에 합류해 그래프를 한 번만 받는다', async () => {
+    const server = resyncServer();
+    const { gate, counter, handler } = gatedGraph(2, RENAMED_GRAPH);
+    const view = renderOntology('explore', { handlers: [handler, ...server.handlers()] });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+
+    await renameInThisSession(view);
+    await settle();
+    expect(counter.calls).toBe(2);
+
+    act(() => gate.release());
+    await waitFor(() => expect(screen.getByTestId('instance-graph-node-list')).toHaveTextContent(`(${NEW_TYPE})`));
+  });
+
+  it('첫 그래프 응답을 기다리는 중 이 세션에서 이름을 바꾸면 옛 요청에 합류하지 않고 새로 받는다', async () => {
+    const server = resyncServer();
+    const { gate, counter, handler } = gatedGraph(1, GRAPH);
+    const view = renderOntology('explore', { handlers: [handler, ...server.handlers()] });
+    await waitFor(() => expect(typeButton(new RegExp(`^${OLD_TYPE}\\s*\\d*$`))).toBeInTheDocument());
+
+    await renameInThisSession(view);
+
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    expect(counter.calls).toBe(2);
+    act(() => gate.release());
+    await settle();
+    expect(screen.getByTestId('instance-graph-node-list')).toHaveTextContent(`(${NEW_TYPE})`);
   });
 });
