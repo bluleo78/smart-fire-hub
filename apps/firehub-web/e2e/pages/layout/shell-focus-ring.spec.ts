@@ -1,7 +1,7 @@
 import type { Locator, Page } from '@playwright/test';
 
 import { expect, test } from '../../fixtures/auth.fixture';
-import { readFocusStyle, tabUntilFocused } from '../../fixtures/keyboard-focus';
+import { hasShadowSpread, readFocusStyle, tabUntilFocused } from '../../fixtures/keyboard-focus';
 
 /**
  * 앱 셸·홈 커스텀 초점 요소의 3px 링 (WD-1588)
@@ -15,23 +15,26 @@ test.describe('앱 셸 초점 링 3px (WD-1588)', { tag: ['@input'] }, () => {
   });
 
   /** Tab 으로 초점을 옮긴 뒤 box-shadow·outline 을 읽는다 */
-  async function focusStyle(page: Page, el: Locator) {
+  async function focusStyle(page: Page, el: Locator, inset: boolean) {
     await tabUntilFocused(page, el, 80);
-    // 알약은 inline transition: all 200ms 라 초점 직후엔 링이 전이 중이다 — 3px 가 그려질 때까지 기다린 뒤 읽는다
-    await expect.poll(() => el.evaluate((n) => getComputedStyle(n).boxShadow)).toContain('3px');
+    // 알약은 inline transition: all 200ms 라 초점 직후엔 링이 전이 중이다 — 퍼짐이 정확히 3px 인 층이 그려질 때까지 기다린 뒤 읽는다.
+    // toContain('3px') 는 2.93px 같은 중간값에도 맞아 flaky 였다 (WD-1713)
+    await expect
+      .poll(() => el.evaluate((n) => getComputedStyle(n).boxShadow).then((s) => hasShadowSpread(s, '3px', { inset })))
+      .toBe(true);
     return readFocusStyle(el);
   }
 
   test('사이드바 링크·섹션 토글은 inset 3px 링', async ({ authenticatedPage: page }) => {
     const link = page.getByRole('link', { name: '데이터셋', exact: true }).first();
-    const s = await focusStyle(page, link);
+    const s = await focusStyle(page, link, true);
     expect(s.focusVisible).toBe(true);
     expect(s.outlineStyle).toBe('none');
     expect(s.boxShadow).toContain('3px');
     expect(s.boxShadow).toContain('inset');
 
     const toggle = page.getByRole('button', { name: /^분석/ }).first();
-    const t = await focusStyle(page, toggle);
+    const t = await focusStyle(page, toggle, true);
     expect(t.outlineStyle).toBe('none');
     expect(t.boxShadow).toContain('3px');
     expect(t.boxShadow).toContain('inset');
@@ -44,7 +47,7 @@ test.describe('앱 셸 초점 링 3px (WD-1588)', { tag: ['@input'] }, () => {
       page.getByRole('button', { name: 'AI 인사이트 알림' }),
     ];
     for (const el of targets) {
-      const s = await focusStyle(page, el);
+      const s = await focusStyle(page, el, false);
       expect(s.outlineStyle).toBe('none');
       expect(s.boxShadow).toContain('0px 0px 0px 3px');
       expect(s.boxShadow).not.toContain('inset');
@@ -88,13 +91,45 @@ test.describe('앱 셸 초점 링 3px (WD-1588)', { tag: ['@input'] }, () => {
         label: document.activeElement?.textContent?.trim() ?? '',
       }));
       if (!inNav) break;
-      // 링 전이(transition) 중일 수 있어 3px 가 그려질 때까지 기다린다
+      // 링 전이(transition) 중일 수 있어 inset 3px 끝값 층이 그려질 때까지 기다린다 (사이드바 nav 는 inset 링, WD-1713)
       await expect
-        .poll(() => page.evaluate(() => getComputedStyle(document.activeElement as HTMLElement).boxShadow), { message: label })
-        .toContain('3px');
+        .poll(
+          () =>
+            page
+              .evaluate(() => getComputedStyle(document.activeElement as HTMLElement).boxShadow)
+              .then((s) => hasShadowSpread(s, '3px', { inset: true })),
+          { message: label },
+        )
+        .toBe(true);
       checked++;
       await page.keyboard.press('Tab');
     }
     expect(checked, '검사한 nav 정지점 수가 보이는 nav 정지점 수와 같아야 한다').toBe(expected);
+  });
+});
+
+/**
+ * hasShadowSpread 순수 시험 (WD-1713)
+ * 왜: toContain('3px') 는 2.93px 같은 전이 중간값에도 맞아, 링이 다 그려지기 전에 읽는 flaky 가 생겼다.
+ * 페이지 없이 계산값 문자열만으로 끝값 판정이 정확한지 잰다.
+ */
+test.describe('hasShadowSpread — 전이 중간값을 끝값으로 보지 않는다 (WD-1713)', { tag: ['@input'] }, () => {
+  test('퍼짐이 정확히 일치하는 층만 true', () => {
+    expect(hasShadowSpread('oklab(0.7 0 0 / 0.5) 0px 0px 0px 3px', '3px')).toBe(true);
+    expect(hasShadowSpread('oklab(0.7 0 0 / 0.5) 0px 0px 0px 2.93px', '3px')).toBe(false);
+    expect(hasShadowSpread('oklab(0.7 0 0 / 0.5) 0px 0px 0px 2.61917px', '3px')).toBe(false);
+    expect(hasShadowSpread('rgb(0, 0, 0) 0px 0px 0px 13px', '3px')).toBe(false);
+    expect(hasShadowSpread('rgb(0, 0, 0) 0px 0px 0px 30px', '3px')).toBe(false);
+    // 괄호 안 쉼표로 층을 잘못 나누지 않고, 여러 층 중 하나만 맞아도 true
+    expect(hasShadowSpread('rgba(0, 0, 0, 0) 0px 0px 0px 0px, oklab(0.7 0.01 0.02) 0px 0px 0px 3px', '3px')).toBe(true);
+    expect(hasShadowSpread('none', '3px')).toBe(false);
+  });
+
+  test('inset 여부가 기대와 같을 때만 true', () => {
+    expect(hasShadowSpread('oklab(0.7 0 0) 0px 0px 0px 3px inset', '3px')).toBe(false);
+    expect(hasShadowSpread('oklab(0.7 0 0) 0px 0px 0px 3px inset', '3px', { inset: true })).toBe(true);
+    expect(hasShadowSpread('oklab(0.7 0 0) 0px 0px 0px 3px', '3px', { inset: true })).toBe(false);
+    // 색이 뒤인 꼴은 Chrome 계산값이 아니라 지원하지 않는다
+    expect(hasShadowSpread('inset 0px 0px 0px 3px oklab(0.7 0 0)', '3px', { inset: true })).toBe(false);
   });
 });

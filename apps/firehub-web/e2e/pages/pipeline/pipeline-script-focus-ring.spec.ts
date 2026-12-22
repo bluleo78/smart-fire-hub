@@ -4,6 +4,7 @@ import { createPipelineDetail, createStep } from '../../factories/pipeline.facto
 import { createPageResponse, mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { readFocusRing } from '../../fixtures/focus-ring';
+import { hasShadowSpread } from '../../fixtures/keyboard-focus';
 import { grantPipelinePermissions } from '../../fixtures/pipeline.fixture';
 
 /**
@@ -46,7 +47,8 @@ test.describe('파이프라인 스크립트 편집기 초점 링 (WD-1591)', { t
       await page.locator('.cm-content').focus();
       // cm-focused 는 초점 뒤 수백 ms 늦게 붙으므로 재시도 단언으로 기다린다.
       await expect(page.locator('.cm-editor')).toHaveClass(/cm-focused/);
-      await expect.poll(async () => (await readFocusRing(page, 'wrapper')).boxShadow).toContain('3px');
+      // 전이 중간값(2.93px 등)이 아니라 바깥 링 끝값 3px 층이 그려진 뒤에 읽는다 (래퍼 ring 은 inset 아님, WD-1713)
+      await expect.poll(async () => hasShadowSpread((await readFocusRing(page, 'wrapper')).boxShadow, '3px')).toBe(true);
       const focused = await readFocusRing(page, 'wrapper');
       expect(focused.outlineStyle).toBe('none');
       expect(focused.boxShadow).toContain(focused.ring);
