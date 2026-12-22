@@ -23,6 +23,8 @@ interface OntologySelectProps {
   onManage?: () => void;
   /** 선택 콤보박스 요소를 받을 ref — 관리 다이얼로그가 닫힐 때 초점을 돌려주는 대상이다(WD-1652). */
   triggerRef?: Ref<HTMLButtonElement>;
+  /** 콤보 열림/닫힘 알림 — 화면이 열 때 목록을 다시 받아 다른 세션의 삭제를 알아채게 한다(WD-1715). */
+  onOpenChange?: (open: boolean) => void;
 }
 
 // 관리 진입점의 Select value. 실제 온톨로지 id와 겹치지 않는 문자열이어야 한다.
@@ -39,7 +41,14 @@ const STATUS_BADGE_VARIANT: Record<string, 'warning' | 'secondary' | undefined> 
  * 지식 모델 탭의 온톨로지 선택기.
  * 활성/그 외를 그룹으로 나눠 "지금 쓸 수 있는 것"이 위에 오게 한다.
  */
-export default function OntologySelect({ ontologies, value, onChange, onManage, triggerRef }: OntologySelectProps) {
+export default function OntologySelect({
+  ontologies,
+  value,
+  onChange,
+  onManage,
+  triggerRef,
+  onOpenChange,
+}: OntologySelectProps) {
   // groupOntologiesByStatus는 활성 → 초안 → 은퇴 순으로 묶는다 — 이 컴포넌트는 활성만 별도 그룹으로
   // 떼어내고 나머지(초안·은퇴)는 그 순서 그대로 하나로 합쳐, 관리 다이얼로그(OntologyManageDialog)와
   // 같은 그룹핑 소스를 공유한다(#417).
@@ -73,6 +82,7 @@ export default function OntologySelect({ ontologies, value, onChange, onManage, 
   return (
     <Select
       value={value == null ? undefined : String(value)}
+      onOpenChange={onOpenChange}
       onValueChange={(next) => {
         // 관리 항목은 선택이 아니라 액션이다 — 선택 상태를 바꾸지 않고 다이얼로그만 연다.
         if (next === MANAGE_VALUE) {

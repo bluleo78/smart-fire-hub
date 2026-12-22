@@ -1,4 +1,4 @@
-import { useQueryClient } from '@tanstack/react-query';
+import { useMutationState, useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, AlertTriangle, Boxes, PanelLeft, PanelLeftClose, PenLine, Plus, X } from 'lucide-react';
 import {
   type ComponentProps,
@@ -25,6 +25,7 @@ import { SearchInput } from '@/components/ui/search-input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
+  DELETE_ONTOLOGY_MUTATION_KEY,
   ONTOLOGY_POLL_MS,
   type OntologySyncOptions,
   useCanWriteOntology,
@@ -45,6 +46,7 @@ import {
   GRAPH_READ_RESTRICTED_MESSAGE,
   isForbiddenError,
   isGraphReadRestricted,
+  isNotFoundError,
   isRetryableLoadError,
 } from '@/lib/api-error';
 import { isFocusDropped, isFocusLost } from '@/lib/focus-lost';
@@ -82,11 +84,13 @@ import { typeFilterPanelRootClass } from './components/type-filter-panel-root';
 import TypeFilterPanel from './components/TypeFilterPanel';
 import { recallGraphDenial, rememberGraphDenial } from './graphDenialMemory';
 import {
+  detectDeletedOntology,
   lastOntologyStorageKey,
   ONTOLOGY_QUERY_KEY,
   parseOntologyId,
   readLastOntologyId,
   resolveOntologyId,
+  type ShownOntology,
   writeLastOntologyId,
 } from './ontologySelection';
 import { useGraphSchemaResync } from './useGraphSchemaResync';
@@ -476,6 +480,13 @@ export default function OntologyPage() {
     refetchInterval: schemaSyncPaused ? false : ONTOLOGY_POLL_MS,
     refetchOnMount: 'always',
   };
+  // 목록만 창으로 돌아올 때마다 다시 받아 다른 세션의 삭제를 빨리 알아챈다(WD-1715). 삭제 판정에는 목록이면 충분해
+  // 스키마(큰 응답)는 포커스마다 받지 않는다. 스키마 편집 중에는 폴링과 같이 멈춘다(늦게 온 응답이 편집 화면을 되돌리지 않게).
+  // 'always' — staleTime(5분) 안이어도 포커스마다 다시 받는다. true 면 거의 재조회되지 않아 알아채기가 늦다.
+  const ontologyListSyncOptions: OntologySyncOptions = {
+    ...ontologySyncOptions,
+    refetchOnWindowFocus: schemaSyncPaused ? false : 'always',
+  };
   // 온톨로지 목록 — schema/graph 훅보다 먼저 선언해야 그 파생값을 바로 아래에서 쓸 수 있다.
   // 로딩/에러 상태도 함께 받는다: 그래프 탐색 탭의 "지식 모델 없음" 판정이 이 목록에서 파생되므로
   // (effectiveOntologyId), 목록이 아직 도착하지 않았거나 실패한 것을 "0개"와 구분하지 못하면
@@ -490,7 +501,18 @@ export default function OntologyPage() {
     refetch: refetchOntologyList,
     // WD-1706: 캐시(5분)의 옛 목록으로 「목록에 없는 id」를 단정하지 않으려고 다시 받는 중인지 본다
     isFetching: isOntologyListFetching,
-  } = useOntologyList('all', ontologySyncOptions);
+  } = useOntologyList('all', ontologyListSyncOptions);
+  // 이 세션에서 지우는 중이거나 지운 온톨로지 id(WD-1715) — 관리 창에서 스스로 지운 것은 다른 세션의 삭제 안내 대상이 아니다.
+  // 실패한 삭제는 빼고(그 온톨로지는 남아 있다), 진행 중도 넣는다(무효화 재조회가 성공 표시보다 먼저 끝날 수 있어서).
+  const selfDeletedOntologyIds = useMutationState({
+    filters: { mutationKey: DELETE_ONTOLOGY_MUTATION_KEY, predicate: (m) => m.state.status !== 'error' },
+    select: (m) => m.state.variables as number,
+  });
+  // 콤보 열기·404 계기의 목록 재조회(WD-1715). 스키마 편집 중에는 폴링·포커스처럼 멈춘다 — 늦게 온 목록이 편집 화면의
+  // 선택·주소를 바꾸지 않게.
+  const refetchOntologyListForDeletion = useCallback(() => {
+    if (!schemaSyncPaused) void refetchOntologyList();
+  }, [schemaSyncPaused, refetchOntologyList]);
   // 받은 목록 없이 실제 오프라인으로 조회가 보류됐는지(WD-1705) — 보류(paused) 쿼리는 isLoading·isError 가
   // 모두 거짓이라 그대로 두면 effectiveOntologyId == null 로 떨어져 「아직 지식 모델이 없습니다」(없음)으로 오인된다.
   // 캐시된 목록이 있으면 false 라 보던 화면을 그대로 둔다. 온라인인데 멈춘 경우(탭 숨김 중 재시도 보류)도 false 다 —
@@ -546,6 +568,10 @@ export default function OntologyPage() {
   // 요청됐는지는 주소가 아니라 여기에 남긴다. null 이면 안내 없음 — 목록 로드 전(판단 불가)·쿼리 없는
   // 진입은 null 유지, 사용자가 직접 고르면 setSelectedOntologyId 가 지운다.
   const [invalidOntologyRequest, setInvalidOntologyRequest] = useState<string | null>(null);
+  // 보던 온톨로지가 다른 세션에서 삭제됐다는 안내(WD-1715) — hasFallback 은 남은 온톨로지가 있어 다른 것을 보여 주는지 여부.
+  const [deletedOntologyDomain, setDeletedOntologyDomain] = useState<string | null>(null);
+  // 직전에 믿을 수 있는 목록에서 실제로 보여 준 온톨로지 기억(WD-1715) — 렌더 값이 아니라 판정용이라 ref 로 둔다.
+  const shownOntologyRef = useRef<ShownOntology | null>(null);
   // (탭 전환이 이어 갈 안내로 읽으므로 setTab 보다 먼저 선언한다 — WD-1706 수정 요청)
   // 탭 클릭 → 해당 뷰 URL로 이동. 동일 라우트(:view 파라미터만 변경)이므로 리마운트 없이 필터/선택 state가 보존된다.
   const setTab = (next: string) => {
@@ -683,6 +709,8 @@ export default function OntologyPage() {
       writeLastOntologyId(lastOntologyKey, id);
       // 직접 고른 선택은 무효 요청이 아니므로, 떠 있던 안내(WD-1706)를 함께 지운다
       setInvalidOntologyRequest(null);
+      // 사용자가 직접 골랐으니 삭제 안내도 함께 지운다(WD-1715)
+      setDeletedOntologyDomain(null);
     },
     [setSearchParams, lastOntologyKey],
   );
@@ -718,6 +746,21 @@ export default function OntologyPage() {
     fallbackOntologyIdRef.current = nextFallbackOntologyId;
   });
   const effectiveOntologyId = selectedOntology?.id ?? null;
+  // 보던 온톨로지가 믿을 수 있는 새 목록에서 빠졌으면 안내를 띄운다(WD-1715) — 이 세션에서 지운 것은 빼고. 판정 뒤에 기억을 갱신한다:
+  // 믿을 수 있는 목록이거나 사용자가 직접 고른 온톨로지면 지금 보여 주는 것으로 덮고(재조회 중에 고른 것도 놓치지 않게.
+  // 진입 첫 판정엔 기억이 없어 WD-1706 무효 요청과 겹치지 않는다), 믿을 수 있는 목록이 0건이면 비운다.
+  // 그 밖(fetch 중·실패·보류 목록의 폴백)에서는 기억을 유지한다.
+  useEffect(() => {
+    const gone = detectDeletedOntology(shownOntologyRef.current, ontologies, ontologyListFresh, lastOntologyKey);
+    if (gone && !selfDeletedOntologyIds.includes(gone.id)) {
+      setDeletedOntologyDomain(gone.domain);
+    }
+    if (selectedOntology && (ontologyListFresh || selectedOntology === pickedOntology)) {
+      shownOntologyRef.current = { id: selectedOntology.id, domain: selectedOntology.domain, scope: lastOntologyKey };
+      return;
+    }
+    if (ontologyListFresh && ontologies?.length === 0) shownOntologyRef.current = null;
+  }, [ontologies, ontologyListFresh, lastOntologyKey, selectedOntology, pickedOntology, selfDeletedOntologyIds]);
   // 주소 정규화(WD-1692) — 목록이 도착해 실제로 보여 줄 온톨로지가 정해지면 주소를 그 id 로 맞춘다(replace).
   // 쿼리 없음·숫자 아님·목록에 없는 id 를 폴백 id 로 고쳐, 이 주소를 복사·새로고침해도 같은 온톨로지가 열리게 한다.
   // 목록이 아직 없거나(로딩·실패) 비었으면 아무것도 하지 않는다 — 그때 고치면 유효한 주소·기억값을 잘못 지운다.
@@ -819,6 +862,16 @@ export default function OntologyPage() {
     isPaused: isSchemaPaused,
     refetch: refetchSelectedSchema,
   } = useOntologyById(effectiveOntologyId, ontologySyncOptions);
+  // 지금 온톨로지의 그래프·스키마 조회가 404 면 다른 세션이 지웠을 수 있다 — 폴링 주기를 기다리지 않고
+  // 목록을 바로 다시 받아 삭제 여부를 확인한다(WD-1715). 같은 온톨로지에서는 한 번만 부른다 — 목록에 남아 있는데도 404 가
+  // 이어지면(서버 불일치) 재시도·폴링마다 목록을 다시 받지 않게. 404 가 아닌 오류(500·403 등)는 삭제 신호가 아니므로 부르지 않는다.
+  const notFoundRefetchedIdRef = useRef<number | null>(null);
+  useEffect(() => {
+    const notFound = [graphError, selectedSchemaError].some(isNotFoundError);
+    if (!notFound || effectiveOntologyId == null || notFoundRefetchedIdRef.current === effectiveOntologyId) return;
+    notFoundRefetchedIdRef.current = effectiveOntologyId;
+    refetchOntologyListForDeletion();
+  }, [graphError, selectedSchemaError, effectiveOntologyId, refetchOntologyListForDeletion]);
   // 스키마 조회가 오프라인으로 보류됐는지(WD-1705) — 받은 스키마 없이 paused 인 쿼리는 isLoading·isError
   // 어느 쪽도 아니라 아래 삼항에서 !selectedSchema 로 떨어져 끝없는 스켈레톤(GraphLoading)을 그린다.
   // 캐시된 스키마가 있으면 false 라 보던 스키마를, 온라인인데 멈춤(탭 숨김)이면 false 라 기존 스켈레톤을 그대로 쓴다.
@@ -1690,6 +1743,10 @@ export default function OntologyPage() {
               onChange={setSelectedOntologyId}
               onManage={canWriteOntology ? () => setManageOpen(true) : undefined}
               triggerRef={ontologySelectRef}
+              onOpenChange={(open) => {
+                // 콤보를 여는 순간 목록을 다시 받아 지워진 온톨로지가 항목에 남지 않게 한다(WD-1715).
+                if (open) refetchOntologyListForDeletion();
+              }}
             />
           )}
           {tab === 'schema' && canWriteOntology && (
@@ -1777,6 +1834,18 @@ export default function OntologyPage() {
         <div className="px-3 pt-2 [overflow-wrap:anywhere]" data-testid="ontology-request-missing-banner">
           <InlineBanner variant="warning" icon={<AlertTriangle />}>
             요청한 온톨로지({invalidOntologyRequest})를 찾을 수 없어 다른 온톨로지를 표시합니다.
+          </InlineBanner>
+        </div>
+      )}
+
+      {/* WD-1715: 보던 온톨로지가 다른 세션에서 삭제됨 — 위 무효 요청 안내와 같은 자리(툴바 아래, 두 탭 공유)다. */}
+      {deletedOntologyDomain != null && (
+        <div className="px-3 pt-2 [overflow-wrap:anywhere]" data-testid="ontology-deleted-banner">
+          <InlineBanner variant="warning" icon={<AlertTriangle />}>
+            {/* 문구는 지금 목록으로 고른다 — 그 뒤 다른 세션이 온톨로지를 만들면 문구도 따라간다 */}
+            {(ontologies?.length ?? 0) > 0
+              ? `보고 있던 온톨로지(${deletedOntologyDomain})가 삭제되어 다른 온톨로지를 표시합니다.`
+              : `보고 있던 온톨로지(${deletedOntologyDomain})가 삭제되었습니다.`}
           </InlineBanner>
         </div>
       )}

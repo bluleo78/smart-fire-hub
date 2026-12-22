@@ -69,6 +69,8 @@ export type OntologySyncOptions = {
   refetchInterval?: number | false;
   /** 'always' 면 staleTime 안이어도 마운트(메뉴 재진입)마다 다시 조회. 미지정이면 TanStack 기본. */
   refetchOnMount?: boolean | 'always';
+  /** 창이 다시 포커스를 받을 때 다시 조회할지(WD-1715). 'always' 면 staleTime 안이어도 조회. 미지정이면 TanStack 기본(켜짐, staleTime 안이면 건너뜀). */
+  refetchOnWindowFocus?: boolean | 'always';
 };
 
 /**
@@ -83,6 +85,7 @@ export function useOntologyList(status?: OntologyStatus | 'all', options?: Ontol
     staleTime: 5 * 60 * 1000,
     refetchInterval: options?.refetchInterval,
     refetchOnMount: options?.refetchOnMount,
+    refetchOnWindowFocus: options?.refetchOnWindowFocus,
   });
 }
 
@@ -99,6 +102,7 @@ export function useOntologyById(
     // enabled 가 false(id 없음)면 폴링도 요청을 내지 않는다.
     refetchInterval: options?.refetchInterval,
     refetchOnMount: options?.refetchOnMount,
+    refetchOnWindowFocus: options?.refetchOnWindowFocus,
   });
 }
 
@@ -144,10 +148,17 @@ export function useOntologyStatusTransition() {
   return { transition, isPending: mutation.isPending };
 }
 
+/**
+ * 온톨로지 삭제 뮤테이션 키(WD-1715) — 그래프 탐색 화면이 「이 세션에서 지운 온톨로지」를 가려
+ * 다른 세션의 삭제 안내 배너를 띄우지 않게 useMutationState 로 찾는다.
+ */
+export const DELETE_ONTOLOGY_MUTATION_KEY = ['ontology', 'delete'] as const;
+
 /** 삭제. 성공 시 목록 무효화 + 삭제된 온톨로지의 개별 캐시를 제거한다. */
 export function useDeleteOntology() {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: DELETE_ONTOLOGY_MUTATION_KEY,
     mutationFn: (id: number) => ontologyApi.deleteOntology(id),
     onSuccess: (_data, id) => {
       queryClient.invalidateQueries({ queryKey: ['ontologies'] });
