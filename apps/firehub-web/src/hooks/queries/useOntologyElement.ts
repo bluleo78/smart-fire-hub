@@ -22,6 +22,8 @@ import type {
   UpdateRelationRequest,
 } from '@/types/ontology';
 
+import { ontologyGraphKey } from './useOntology';
+
 export type SaveState = 'idle' | 'saving' | 'saved' | 'error';
 
 /**
@@ -146,8 +148,8 @@ export function useOntologyElementMutations(ontologyId: number) {
   // ontologyId가 바뀔 때만 새로 만든다.
   const queryKey = useMemo(() => ['ontology', ontologyId] as const, [ontologyId]);
 
-  // 인스턴스 그래프 캐시 키(useOntologyGraph 와 같은 키) — 타입 삭제·이름 바꾸기가 Neo4j 노드에 영향을 주므로 무효화 대상이다.
-  const graphQueryKey = useMemo(() => ['ontology', 'graph', ontologyId] as const, [ontologyId]);
+  // 인스턴스 그래프 캐시 키(useOntologyGraph 와 같은 팩토리) — 타입 삭제·이름 바꾸기가 Neo4j 노드에 영향을 주므로 무효화 대상이다.
+  const graphQueryKey = useMemo(() => ontologyGraphKey(ontologyId), [ontologyId]);
 
   const pendingRef = useRef(0);
   // 겹친 요청 중 하나라도 실패하면 끝까지 'error'를 유지해야 한다 — 그 뒤에 다른 요청이

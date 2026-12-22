@@ -26,6 +26,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
   ONTOLOGY_POLL_MS,
+  ontologyGraphKey,
   type OntologySyncOptions,
   useCanWriteOntology,
   useOntologyById,
@@ -91,11 +92,12 @@ import {
 } from './ontologySelection';
 import { useGraphSchemaResync } from './useGraphSchemaResync';
 
-// 그래프 탐색 전용 조회 옵션(WD-1691) — staleTime 0 으로 재진입·온톨로지 왕복 때 캐시를 보이며 다시 받고,
-// 수 MB 응답이라 창 포커스 재조회는 끈다(낡음은 툴바 새로고침·승인 무효화로 다룬다).
+// 그래프 탐색 전용 조회 옵션(WD-1691) — staleTime 0 으로 재진입·온톨로지 왕복 때 캐시를 보이며 다시 받는다.
+// 창 포커스 재조회는 전역 기본(main.tsx)이 이미 꺼 두었다(낡음은 툴바 새로고침·승인 무효화·탭 전환 재조회로 다룬다).
 // 그래프 탐색 탭에만 준다 — 지식 모델 탭은 범위 밖이고, 거기서 매번 다시 받으면 삭제 확인 창의 노드 수가 진입 직후
-// 「확인하지 못함」이 된다(WD-1691 리뷰). 탭만 바뀌어 옵션이 달라지면 TanStack 은 다시 받지 않는다(같은 쿼리).
-const EXPLORE_GRAPH_OPTIONS = { staleTime: 0, refetchOnWindowFocus: false } as const;
+// 「확인하지 못함」이 된다(WD-1691 리뷰). 탭만 바뀌어 옵션이 달라지면 TanStack 은 다시 받지 않으므로(같은 쿼리)
+// 탭이 그래프 탐색으로 바뀔 때는 아래 effect 가 직접 다시 받는다(WD-1691 리뷰 후속).
+const EXPLORE_GRAPH_OPTIONS = { staleTime: 0 } as const;
 
 // 캔버스 로딩 중 표시하는 스켈레톤 — 컨테이너를 꽉 채워 레이아웃 시프트를 막는다.
 // testid 를 붙인 이유: "로딩 중에는 빈 상태를 단정하지 않는다"를 검증할 때 문구 부재(toHaveCount(0))로
@@ -845,7 +847,7 @@ export default function OntologyPage() {
       // 단, 이 세션의 뮤테이션이 이미 무효화해 다시 받는 중이면 그 요청은 변경 뒤에 출발했으므로 합류한다(수 MB 를 두 번 받지 않는다).
       // 받은 데이터가 없을 때의 무효화는 옛 요청에 합류하고, 실패한 조회도 무효화 표시를 남기므로 status 가 success 일 때만 믿는다.
       if (fresh) {
-        const graphKey = ['ontology', 'graph', effectiveOntologyId];
+        const graphKey = ontologyGraphKey(effectiveOntologyId);
         const state = queryClient.getQueryState(graphKey);
         const refetchingAfterChange = state?.status === 'success' && state.isInvalidated;
         if (!refetchingAfterChange) void queryClient.cancelQueries({ queryKey: graphKey, exact: true });
@@ -857,6 +859,23 @@ export default function OntologyPage() {
       if (!schemaSyncPaused) void refetchSelectedSchema();
     },
   });
+
+  // 지식 모델 → 그래프 탐색으로 탭을 바꾸면 그래프를 다시 받는다(WD-1691 리뷰 후속). 탭만 바뀌면 같은 쿼리라 staleTime 0 옵션이
+  // 들어와도 TanStack 이 다시 받지 않아, 지식 모델 탭에서 5분 캐시로 받아 둔 낡은 그래프를 그대로 보인다.
+  // 처음 그린 탭(마운트)은 쿼리 마운트가 받으므로 「바뀐 때」만 본다. 캐시는 그대로 보이고(스켈레톤 없음) 진행 중인 요청에는 합류한다.
+  // graph·graphDenied 가 바뀔 때도 effect 가 돌지만, 탭 기억값을 맨 앞에서 갱신하므로 실제 탭 전환에서만 다시 받는다 —
+  // 기억값 갱신을 아래 이른 반환 뒤로 옮기면 그래프가 바뀔 때마다 수 MB 를 다시 받는 고리가 생긴다.
+  const graphPrevTabRef = useRef(tab);
+  useEffect(() => {
+    const prevTab = graphPrevTabRef.current;
+    graphPrevTabRef.current = tab;
+    if (tab !== 'instance' || prevTab === 'instance') return;
+    // refetch 는 enabled(온톨로지 있음)를 무시하므로 고른 온톨로지가 없으면(목록 없음·로딩·실패) 묻지 않는다 — /ontology/null/graph 방지.
+    if (effectiveOntologyId == null) return;
+    // 받은 데이터 없이 거절된 상태(읽기 제한 등)는 다시 받아도 같은 답이고, pending 으로 돌아가 안내 위에 스켈레톤이 번쩍인다.
+    if (!graph && graphDenied) return;
+    void refetchGraph({ cancelRefetch: false });
+  }, [tab, effectiveOntologyId, graph, graphDenied, refetchGraph]);
 
   // 편집 가능 여부 — 편집 버튼과 빈 상태 CTA가 동일 조건을 각각 조합하던 것을 하나로 합쳤다.
   // archived는 서버가 409로 거부하므로 애초에 진입점을 보여주지 않는다. 모드 토글도 같은 조건을 재사용한다.

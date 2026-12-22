@@ -28,10 +28,10 @@ export function useCanWriteOntology(): boolean {
  * staleTime 기본은 형제 훅들과 같은 5분 — 전역 기본값(30초)을 쓰면 온톨로지를 왕복할 때마다 수 MB
  * 페이로드를 배경 재조회한다. 이 응답이 셋 중 가장 크므로 오히려 더 길어야 할 자리다.
  * 다만 그래프 탐색 화면(OntologyPage)은 WD-1691 로 options.staleTime 0 을 넘겨, 재진입·온톨로지 왕복 때
- * 캐시를 먼저 보이면서 다시 받게 한다(낡은 그래프를 믿고 보지 않게). 창 포커스 재조회는 수 MB 라
- * options.refetchOnWindowFocus=false 로 끈다. 옵션은 응답 내용을 바꾸지 않으므로 쿼리 키에 넣지 않는다.
+ * 캐시를 먼저 보이면서 다시 받게 한다(낡은 그래프를 믿고 보지 않게). 창 포커스 재조회는 전역 기본(main.tsx)이 이미 꺼 두어
+ * 수 MB 를 포커스마다 다시 받지 않는다. 옵션은 응답 내용을 바꾸지 않으므로 쿼리 키에 넣지 않는다.
  */
-export type OntologyGraphOptions = { staleTime?: number; refetchOnWindowFocus?: boolean };
+export type OntologyGraphOptions = { staleTime?: number };
 
 /**
  * 그래프 캐시 키(WD-1691) — id 를 빼면 모든 온톨로지 그래프를 덮는 접두사다(승인 뒤 무효화 등).
@@ -47,8 +47,6 @@ export const useOntologyGraph = (ontologyId: number | null | undefined, options?
     queryFn: () => ontologyApi.getGraph(ontologyId as number).then((r) => r.data),
     enabled: ontologyId != null,
     staleTime: options?.staleTime ?? 5 * 60 * 1000,
-    // 미지정이면 전역 기본(포커스 재조회 여부 포함)을 따른다 — undefined 를 넘기면 기본값이 쓰인다.
-    refetchOnWindowFocus: options?.refetchOnWindowFocus,
     // 읽기 제한(403 GRAPH_READ_RESTRICTED, WD-28)은 다시 물어도 같은 답이다 — 전역 기본이 403 을 재시도하지 않는다(WD-126).
   });
 
