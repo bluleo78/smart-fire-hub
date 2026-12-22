@@ -12,12 +12,34 @@
 // then 은 undefined — 가짜가 Promise 처럼 await 되지 않게 한다.
 const toZero = () => 0;
 const toEmpty = () => '';
+
+/**
+ * 요소 추가 실패 시험용 상태(WD-1699) — throwOnAdd 를 켜면 cy.add 가 던진다. added 는 넣은 요소 묶음(호출 순서),
+ * batchDepth 는 열린 batch 수(실제 cytoscape 처럼 콜백이 던지면 닫히지 않는다). 쓴 시험이 스스로 되돌린다.
+ */
+export const cytoscapeFakeState = { throwOnAdd: false, added: [] as unknown[], batchDepth: 0 };
+
 const fake: unknown = new Proxy(function () {}, {
   get: (_t, prop) => {
     if (prop === 'length') return 0;
     if (prop === 'then') return undefined;
     if (prop === Symbol.toPrimitive || prop === 'valueOf') return toZero;
     if (prop === 'toString') return toEmpty;
+    // 살아 있는 인스턴스로 보이게 한다 — 가짜(참 같은 값)를 돌려주면 미뤄 둔 캔버스 작업이 모두 건너뛰어진다.
+    if (prop === 'destroyed') return () => false;
+    if (prop === 'add')
+      return (eles: unknown) => {
+        if (cytoscapeFakeState.throwOnAdd) throw new Error('add boom');
+        cytoscapeFakeState.added.push(eles);
+        return fake;
+      };
+    if (prop === 'batch')
+      return (work: () => void) => {
+        cytoscapeFakeState.batchDepth += 1;
+        work();
+        cytoscapeFakeState.batchDepth -= 1;
+        return fake;
+      };
     return fake;
   },
   apply: () => fake,

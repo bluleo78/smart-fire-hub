@@ -9,7 +9,9 @@ vi.mock('cytoscape-fcose', async () => (await import('@/test/cytoscapeFake')).pl
 vi.mock('next-themes', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }));
 vi.mock('@/hooks/useCanvasBackground', () => ({ useCanvasBackground: () => '#ffffff' }));
 
+import { PageErrorBoundary } from '@/components/PageErrorBoundary';
 import { createTypePalette } from '@/lib/ontology-colors';
+import { cytoscapeFakeState } from '@/test/cytoscapeFake';
 import { ONTOLOGY_FAIL, ontologyHandlers, type OntologyRecord } from '@/test/msw/ontologyHandlers';
 
 import { createOntologySummaries } from '../../../e2e/factories/mapping.factory';
@@ -1075,5 +1077,48 @@ describe('온톨로지 — 다른 세션 변경 반영(WD-1601)', () => {
     list = base.slice(1);
     await advance(60_000);
     await vi.waitFor(() => expect(record.schemaIds).toContain(2));
+  });
+});
+
+// 미뤄 둔 요소 반영의 오류는 그 요소를 그리는 동안만 오류 화면으로 이어진다.
+describe('지식 모델 캔버스 — 요소 반영 오류 (WD-1699)', () => {
+  const ERROR_TITLE = '페이지를 불러오는 중 문제가 발생했습니다';
+  const NEXT_SCHEMA = createOntologySchema({ entities: SCHEMA.entities.slice(0, 1), relations: [] });
+  const palette = createTypePalette(SCHEMA.entities.map((e) => e.type));
+  const ui = (schema: typeof SCHEMA) => (
+    <PageErrorBoundary>
+      <SchemaGraph schema={schema} palette={palette} />
+    </PageErrorBoundary>
+  );
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame', 'setTimeout', 'clearTimeout'] });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    Object.assign(cytoscapeFakeState, { throwOnAdd: true, added: [], batchDepth: 0 });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    Object.assign(cytoscapeFakeState, { throwOnAdd: false, added: [], batchDepth: 0 });
+  });
+
+  it('지금 요소에서 난 오류는 오류 화면을 띄운다', () => {
+    render(ui(SCHEMA));
+    act(() => void vi.advanceTimersByTime(100));
+    expect(screen.getByText(ERROR_TITLE)).toBeInTheDocument();
+  });
+
+  it('오류가 그려지기 전에 요소가 바뀌면 옛 오류를 던지지 않고 새 요소를 그린다', () => {
+    const { rerender } = render(ui(SCHEMA));
+    act(() => {
+      vi.advanceTimersByTime(100); // 옛 요소에서 오류가 난다
+      cytoscapeFakeState.throwOnAdd = false;
+      rerender(ui(NEXT_SCHEMA)); // 오류 상태가 그려지기 전에 새 스키마가 온다
+    });
+    act(() => void vi.advanceTimersByTime(100));
+    expect(screen.queryByText(ERROR_TITLE)).not.toBeInTheDocument();
+    expect(cytoscapeFakeState.added).toEqual([[expect.objectContaining({ data: expect.objectContaining({ label: SCHEMA.entities[0].type }) })]]);
+    // batch 가 열린 채 남으면 실제 cytoscape 는 화면을 갱신하지 않는다
+    expect(cytoscapeFakeState.batchDepth).toBe(0);
   });
 });

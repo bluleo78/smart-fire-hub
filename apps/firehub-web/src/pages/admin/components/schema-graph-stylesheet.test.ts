@@ -19,13 +19,13 @@ describe('SchemaGraph buildStylesheet', () => {
     expect(edgeRule?.style['text-max-width']).toBeTruthy();
   });
 
-  // WD-1699: 축소돼 읽을 수 없는 라벨은 그리지 않아 200개 규모 첫 그리기 비용을 줄인다.
-  it('node·edge 라벨은 축소돼 읽을 수 없으면 그리지 않는다(min-zoomed-font-size 4)', () => {
+  // WD-1699: 축소된 관계 라벨만 생략한다. 타입 이름까지 생략하면 200개 규모 첫 화면(최소 배율 0.2)에서 이름이 하나도 안 보인다.
+  it('축소했을 때 관계 라벨만 생략하고 타입 이름은 늘 그린다', () => {
     const stylesheet = buildStylesheet(false) as Array<{ selector: string; style: Record<string, unknown> }>;
     const nodeRule = stylesheet.find((rule) => rule.selector === 'node');
     const edgeRule = stylesheet.find((rule) => rule.selector === 'edge');
 
-    expect(nodeRule?.style['min-zoomed-font-size']).toBe(4);
+    expect(nodeRule?.style).not.toHaveProperty('min-zoomed-font-size');
     expect(edgeRule?.style['min-zoomed-font-size']).toBe(4);
   });
 
