@@ -15,8 +15,11 @@ vi.mock('cytoscape-fcose', async () => (await import('@/test/cytoscapeFake')).pl
 vi.mock('next-themes', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }));
 vi.mock('@/hooks/useCanvasBackground', () => ({ useCanvasBackground: () => '#ffffff' }));
 
-import { ontologyHandlers } from '@/test/msw/ontologyHandlers';
+import { http, HttpResponse } from 'msw';
 
+import { ONTOLOGY_FAIL, ontologyHandlers } from '@/test/msw/ontologyHandlers';
+
+import { createOntologySummaries } from '../../../e2e/factories/mapping.factory';
 import { createOntologyGraph } from '../../../e2e/factories/ontology.factory';
 import { expectNodeCount, nodeCountOf, renderOntology } from './ontologyTest.test-helpers';
 
@@ -129,5 +132,78 @@ describe('온톨로지 — 스키마 자리 오프라인 보류(WD-1705)', () =>
     expect(screen.queryByTestId('ontology-schema-offline')).not.toBeInTheDocument();
     expect(screen.queryByTestId('ontology-list-offline')).not.toBeInTheDocument();
     expect(nodeCountOf('schema-graph')).toBe('6');
+  });
+});
+
+// WD-1705 리뷰 후속 — 스키마 보류는 지식 모델 탭에만 기다림으로 걸고, 오류 뒤 오프라인 재시도는 연결 대기로 보인다.
+describe('온톨로지 — 오프라인 보류 리뷰 후속(WD-1705)', () => {
+  it('그래프 탐색 탭에서 스키마만 캐시 없이 보류되면 패널은 빈 타입 목록 대신 기다리고, 받아 둔 그래프에 걸린 필터 칩·검색은 그대로다', async () => {
+    const { user, queryClient } = renderOntology('explore', { handlers: ontologyHandlers() });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    await user.click(within(screen.getByTestId('type-filter-list')).getByRole('button', { name: /^Building/ }));
+    expect(screen.getByTestId('active-type-filter-chip')).toBeInTheDocument();
+    act(() => onlineManager.setOnline(false));
+    // 스키마(온톨로지 1)만 비워 캐시 없는 보류를 만든다 — 그래프 캐시는 그대로 둔다
+    act(() => { void queryClient.resetQueries({ queryKey: ['ontology', 1], exact: true }); });
+    await waitFor(() =>
+      expect(queryClient.getQueryState(['ontology', 1])?.fetchStatus).toBe('paused'),
+    );
+    // 패널: 「타입 0개」로 읽히는 빈 목록 대신 스키마를 기다린다
+    expect(screen.queryByTestId('type-filter-panel')).not.toBeInTheDocument();
+    expect(screen.getByTestId('type-filter-panel-skeleton')).toBeInTheDocument();
+    // 그래프에 걸린 필터를 알리고 풀 수단(칩)·그래프 도구는 그대로 남는다
+    expect(screen.getByTestId('active-type-filter-chip')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('이름 검색')).toBeInTheDocument();
+    act(() => onlineManager.setOnline(true));
+    expect(await screen.findByTestId('type-filter-panel')).toBeInTheDocument();
+  });
+
+  it('목록 조회가 오류로 끝난 뒤 오프라인이 되면 눌러도 보류만 되는 「다시 시도」 대신 연결 대기를 보이고, 연결되면 회복한다', async () => {
+    let failing = true;
+    renderOntology('model', {
+      handlers: ontologyHandlers({ summaries: () => (failing ? ONTOLOGY_FAIL : createOntologySummaries()) }),
+    });
+    expect(await screen.findByText('지식 모델 목록을 불러오지 못했습니다.')).toBeInTheDocument();
+    failing = false;
+    act(() => onlineManager.setOnline(false));
+    expect(await screen.findByTestId('ontology-list-offline')).toBeInTheDocument();
+    expect(screen.queryByText('지식 모델 목록을 불러오지 못했습니다.')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '다시 시도' })).not.toBeInTheDocument();
+    act(() => onlineManager.setOnline(true));
+    await expectNodeCount('schema-graph', 6);
+    expect(screen.queryByTestId('ontology-list-offline')).not.toBeInTheDocument();
+  });
+
+  it('스키마 조회가 오류로 끝난 뒤 오프라인이 되면 「다시 시도」 대신 연결 대기를 보이고, 연결되면 스키마가 그려진다', async () => {
+    let failing = true;
+    const flaky = http.get('/api/v1/ontology/2', () =>
+      failing ? HttpResponse.json({ message: '조회 실패' }, { status: 500 }) : undefined,
+    );
+    const { user } = renderOntology('model', { handlers: [flaky, ...ontologyHandlers()] });
+    await expectNodeCount('schema-graph', 6);
+    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await user.click(await screen.findByRole('option', { name: '건축물 대장' }));
+    expect(await screen.findByText('온톨로지를 불러오지 못했습니다.')).toBeInTheDocument();
+    failing = false;
+    act(() => onlineManager.setOnline(false));
+    expect(await screen.findByTestId('ontology-schema-offline')).toBeInTheDocument();
+    expect(screen.queryByText('온톨로지를 불러오지 못했습니다.')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '다시 시도' })).not.toBeInTheDocument();
+    act(() => onlineManager.setOnline(true));
+    expect(await screen.findByText('아직 엔티티 타입이 없습니다')).toBeInTheDocument();
+  });
+});
+
+describe('온톨로지 — 되살아나지 않는 오류는 오프라인이어도 오류 안내를 둔다(WD-1705 리뷰 후속)', () => {
+  it('스키마가 다시 해도 같은 오류(409)로 끝난 뒤 오프라인이 돼도 「자동으로 다시 불러온다」는 연결 대기로 바꾸지 않는다', async () => {
+    const gone = http.get('/api/v1/ontology/2', () => HttpResponse.json({ message: '없음' }, { status: 409 }));
+    const { user } = renderOntology('model', { handlers: [gone, ...ontologyHandlers()] });
+    await expectNodeCount('schema-graph', 6);
+    await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+    await user.click(await screen.findByRole('option', { name: '건축물 대장' }));
+    expect(await screen.findByText('온톨로지를 불러오지 못했습니다.')).toBeInTheDocument();
+    act(() => onlineManager.setOnline(false));
+    expect(screen.getByText('온톨로지를 불러오지 못했습니다.')).toBeInTheDocument();
+    expect(screen.queryByTestId('ontology-schema-offline')).not.toBeInTheDocument();
   });
 });
