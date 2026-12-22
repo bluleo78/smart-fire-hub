@@ -23,7 +23,7 @@ import type { GraphData, OntologySchema } from '@/types/ontology';
 import { createDataset } from '../../../e2e/factories/dataset.factory';
 import { createOntologySummaries } from '../../../e2e/factories/mapping.factory';
 import { createEntityTypeMutation, createOntologyGraph, createOntologySchema } from '../../../e2e/factories/ontology.factory';
-import { ADMIN_PERMISSION_CODES, createGate, permissionsHandler } from './adminShared.test-helpers';
+import { ADMIN_PERMISSION_CODES, createGate, permissionsHandler, sleep } from './adminShared.test-helpers';
 import { resetConnectionAfterEach, setOnline } from './adminTest.test-helpers';
 import OntologyPage from './OntologyPage';
 import { lastOntologyStorageKey } from './ontologySelection';
@@ -548,6 +548,17 @@ describe('온톨로지 — 목록 게이트(없음·로딩·오류·권한)', ()
     expect(screen.queryByTestId('instance-graph')).not.toBeInTheDocument();
     expectGraphControls(0);
     // 고를 온톨로지가 없으면 그래프를 물어보지도 않는다 — 화면만 비우면 남의 그래프가 네트워크로 내려온다
+    expect(record.graphPaths).toEqual([]);
+  });
+
+  it('지식 모델이 없을 때 지식 모델 탭에서 그래프 탐색 탭으로 바꿔도 그래프를 묻지 않는다 (WD-1691 리뷰 후속)', async () => {
+    const record: OntologyRecord = { graphPaths: [] };
+    const { user } = renderOntology('model', { handlers: ontologyHandlers({ summaries: [], record }) });
+    expect(await screen.findByText('아직 지식 모델이 없습니다')).toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: '그래프 탐색' }));
+    expect(await screen.findByText('아직 지식 모델이 없습니다')).toBeInTheDocument();
+    await sleep(50);
+    // 탭 전환 재조회는 enabled 를 무시하는 refetch 라 온톨로지가 없으면 /ontology/null/graph 가 나가던 틈
     expect(record.graphPaths).toEqual([]);
   });
 
@@ -1459,6 +1470,28 @@ describe('그래프 다시 받기 (WD-1691)', () => {
 
     await waitFor(() => expect(calls[1]).toBe(2));
     await expectNodeCount('instance-graph', GRAPH.nodes.length);
+  });
+
+  // 리뷰 후속 — 탭만 바뀌면 같은 쿼리라 staleTime 0 옵션이 들어와도 TanStack 이 다시 받지 않던 틈을 막는다
+  it('지식 모델 탭에서 그래프 탐색 탭으로 바꾸면 그래프를 한 번 다시 받고, 받는 동안 캐시 그래프가 보인다', async () => {
+    const gate = createGate();
+    const { calls, handler } = countingGraph(2, gate.promise);
+    const { user } = renderOntology('model', { handlers: [handler, ...ontologyHandlers()] });
+    await expectNodeCount('schema-graph', 6);
+    await waitFor(() => expect(calls[1]).toBe(1));
+
+    await user.click(screen.getByRole('tab', { name: '그래프 탐색' }));
+    // 두 번째 요청이 나갔고 응답은 붙잡혀 있다 — 그 동안 캐시 그래프가 그려지고 스켈레톤은 없다
+    await waitFor(() => expect(calls[1]).toBe(2));
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    expect(screen.queryByTestId('graph-loading')).not.toBeInTheDocument();
+    act(() => gate.release());
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+
+    // 그래프 탐색 → 지식 모델로 나가는 전환은 다시 받지 않는다
+    await user.click(screen.getByRole('tab', { name: '지식 모델' }));
+    await expectNodeCount('schema-graph', 6);
+    expect(calls[1]).toBe(2);
   });
 });
 
