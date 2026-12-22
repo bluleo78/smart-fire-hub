@@ -28,14 +28,28 @@ export type SaveState = 'idle' | 'saving' | 'saved' | 'error';
  * 타입 추가·삭제 뒤 ['ontologies'] 목록 캐시(상태별 키 모두)의 그 온톨로지 entityCount 를 응답만큼 고친다(WD-1710).
  * 재조회(invalidate) 대신 직접 고치는 이유: 이 훅의 규약은 "응답으로 캐시를 직접 갱신"이다. 목록 entityCount 가
  * 낡으면 데이터셋 매핑 탭의 상태 배너가 타입을 이미 만든 초안의 「활성화」를 막거나, 관리 표 개수가 틀린다.
+ * 요소 뮤테이션과 목록 요약은 서버의 같은 ontology.schema_version 을 쓰므로 버전으로 가른다(WD-1710 리뷰 후속):
+ *  - 요약이 응답 바로 앞 버전(응답 - 1)일 때만 ±1 하고 그 버전으로 맞춘다 — 그때만 차이가 이 변경 하나임을 안다.
+ *  - 요약이 응답과 같거나 크면 재조회가 이미 이 변경을 담아 왔으니 건드리지 않는다(두 번 더해짐 방지).
+ *  - 그 사이 버전이 건너뛰었으면(남의 편집·순서가 뒤바뀐 응답) ±1 로는 맞출 수 없어 목록을 다시 받는다.
+ *  - 목록 재조회가 진행 중이면 고친 값을 그 옛 응답이 덮으므로 고친 뒤 다시 받는다(commitMutation 의 WD-1605 와 같은 이유).
  */
-function adjustSummaryEntityCount(queryClient: QueryClient, ontologyId: number, delta: number) {
-  queryClient.setQueriesData<OntologySummary[]>({ queryKey: ['ontologies'] }, (list) =>
-    // ['ontologies'] 접두어라 목록이 아닌 값이 걸릴 수 있어 배열만 고치고, 그 온톨로지가 없는 목록은 참조를 그대로 둔다(불필요한 리렌더 방지)
-    Array.isArray(list) && list.some((o) => o.id === ontologyId)
-      ? list.map((o) => (o.id === ontologyId ? { ...o, entityCount: Math.max(0, o.entityCount + delta) } : o))
-      : list,
-  );
+function adjustSummaryEntityCount(queryClient: QueryClient, ontologyId: number, delta: number, schemaVersion: number) {
+  let needsRefetch = queryClient.isFetching({ queryKey: ['ontologies'] }) > 0;
+  queryClient.setQueriesData<OntologySummary[]>({ queryKey: ['ontologies'] }, (list) => {
+    // ['ontologies'] 접두어라 목록이 아닌 값이 걸릴 수 있어 배열만 본다. 고칠 것이 없는 목록은 참조를 그대로 둔다(불필요한 리렌더 방지)
+    if (!Array.isArray(list)) return list;
+    const target = list.find((o) => o.id === ontologyId);
+    if (!target || target.schemaVersion >= schemaVersion) return list;
+    if (target.schemaVersion !== schemaVersion - 1) {
+      needsRefetch = true;
+      return list;
+    }
+    return list.map((o) =>
+      o.id === ontologyId ? { ...o, entityCount: Math.max(0, o.entityCount + delta), schemaVersion } : o,
+    );
+  });
+  if (needsRefetch) queryClient.invalidateQueries({ queryKey: ['ontologies'] });
 }
 
 /**
@@ -239,6 +253,10 @@ export function useOntologyElementMutations(ontologyId: number) {
           if (feedback?.onFailed) feedback.onFailed(message);
           else toast.error(message);
           queryClient.invalidateQueries({ queryKey });
+          // 목록 요약(타입 수 등)도 다시 받는다 — 이미 지워진 타입을 지우려다 404 가 나면 응답으로 고칠 값이 없어
+          // 목록 entityCount 가 높게 남는다(WD-1710 리뷰 후속). 이 분기는 모든 요소 뮤테이션이 함께 써서 속성·관계의 404 도
+          // 목록을 다시 받지만, 404 는 드문 낡은 화면 신호라 요청 하나를 더 내는 편이 분기를 늘리는 것보다 단순하다
+          queryClient.invalidateQueries({ queryKey: ['ontologies'] });
         } else if (isMappingInUseError(error)) {
           // WD-129: 데이터셋 매핑이 쓰는 요소의 삭제 거부(409). 서버 문구(어느 데이터셋인지)를 그대로 보이고, 매핑에서 빼기
           // 전에는 다시 해도 같은 409 라 재시도를 주지 않는다(404 와 같은 이유). 확인 창이 낡은 사용처로 열렸던 것이므로
@@ -307,7 +325,7 @@ export function useOntologyElementMutations(ontologyId: number) {
         () => ontologyElementApi.addEntityType(ontologyId, req),
         (data) => {
           // 목록 캐시의 타입 수도 함께 올린다 — 스키마 캐시가 비어 commitMutation 이 일찍 끝나도 빠지지 않게 앞에서 건다
-          adjustSummaryEntityCount(queryClient, ontologyId, 1);
+          adjustSummaryEntityCount(queryClient, ontologyId, 1, data.schemaVersion);
           commitMutation(queryClient, queryKey, data.schemaVersion, (schema) => ({
             ...schema,
             entities: [...schema.entities, data.entityType],
@@ -375,7 +393,7 @@ export function useOntologyElementMutations(ontologyId: number) {
           // commitMutation 은 스키마 캐시가 비어 있으면 일찍 끝나므로 그 앞에서 무조건 건다.
           queryClient.invalidateQueries({ queryKey: graphQueryKey });
           // 목록 캐시의 타입 수도 함께 내린다(WD-1710 — 위 adjustSummaryEntityCount 주석)
-          adjustSummaryEntityCount(queryClient, ontologyId, -1);
+          adjustSummaryEntityCount(queryClient, ontologyId, -1, data.schemaVersion);
           commitMutation(queryClient, queryKey, data.schemaVersion, (schema) => ({
             ...schema,
             entities: schema.entities.filter((e) => e.id !== etId),
