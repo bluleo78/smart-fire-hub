@@ -26,11 +26,11 @@ import {
   REVIEW_ITEMS_QUERY_KEY,
   useApproveReviewItem, useRejectReviewItem, useReviewItemEvidence, useReviewItemsPending,
 } from '@/hooks/queries/useReviewItems';
-import { TABLE_FOCUS_RETURN_CLASS } from '@/hooks/useListRetryFocus';
+import { TABLE_FOCUS_RETURN_CLASS, useListRetryFocus } from '@/hooks/useListRetryFocus';
 import { offlineListMessage, useOfflinePaused } from '@/hooks/useOnlineStatus';
 import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
 import { useWindowedRows } from '@/hooks/useWindowedRows';
-import { handleApiError, isForbiddenError, listLoadErrorProps } from '@/lib/api-error';
+import { handleApiError, isForbiddenError, isRetryableLoadError, listLoadErrorProps } from '@/lib/api-error';
 import { isFocusLost } from '@/lib/focus-lost';
 import { validatePropertyCorrection } from '@/lib/property-correction';
 import { hasVisibleText, stripEdgeSpace } from '@/lib/text-rules';
@@ -252,7 +252,7 @@ export default function ReviewInboxPage() {
   };
   const {
     data, isLoading, isError, error, hasNextPage, fetchNextPage, isFetchingNextPage,
-    isFetchNextPageError, isPaused,
+    isFetchNextPageError, isPaused, isPending, isFetching, refetch, errorUpdatedAt,
   } = useReviewItemsPending(filter);
   // 데이터 없이 paused(오프라인·재시도 멈춤)면 「검수 대기 중인 항목이 없습니다」 대신 연결 대기로 그린다(WD-971)
   const { waiting, offline } = useOfflinePaused({ data, isPaused });
@@ -266,6 +266,12 @@ export default function ReviewInboxPage() {
   // 무한스크롤 페이지 배열을 표가 쓰는 단일 목록으로 펼친다(#422).
   // 같은 data 면 같은 배열을 돌려준다 — 대화상자 여닫기 같은 다른 상태 변경에 행 목록(memo)이 다시 그려지지 않게(WD-1688)
   const pending = useMemo(() => data?.pages.flat(), [data]);
+  // WD-1708: 첫 조회가 재시도할 만한 오류(5xx·네트워크)로 실패하면 실패 행에 「다시 시도」를 둔다.
+  // 누르면 쿼리가 pending 으로 돌아가 버튼이 사라지므로, 공용 훅이 초점을 표로 옮겼다가 재실패 시 버튼으로 되돌린다.
+  // data 는 펼친 배열(pending)을 넘겨 빈 페이지 캐시도 「보이는 행 없음」으로 본다.
+  const { tableProps: retryTableProps, retryAction } = useListRetryFocus({
+    isPending, isError, isFetching, isPaused, data: pending, error, errorUpdatedAt, refetch,
+  });
   const approve = useApproveReviewItem();
   const reject = useRejectReviewItem();
   const queryClient = useQueryClient();
@@ -301,13 +307,15 @@ export default function ReviewInboxPage() {
   const [confirmTarget, setConfirmTarget] = useState<ConfirmTarget | null>(null);
   // 확정 시 대상 행(=트리거 버튼)이 목록에서 사라지므로 포커스가 돌아갈 곳이 없다.
   // 표를 대체 복귀 지점으로 넘겨 키보드 사용자가 페이지 맨 위로 튕기지 않게 한다 (#337).
-  const tableRef = useRef<HTMLTableElement>(null);
+  // WD-1708: 「다시 시도」 초점 훅(useListRetryFocus)의 표 ref 를 그대로 쓴다 — 같은 표를 두 ref 로 따로 들지 않게.
+  // 훅의 onMouseDown(tabindex 떼기)·className·aria-busy 는 펼치지 않는다 — 이 표의 tabIndex=-1 은 늘 복귀 지점이어야 한다.
+  const tableRef = retryTableProps.ref;
   // 가상화 훅이 스크롤 조상·표 위치를 잡을 표 요소(상태) — tableRef 와 같은 요소를 가리킨다. 참조가 바뀌지 않는 콜백이라 렌더마다 다시 달리지 않는다
   const [tableEl, setTableEl] = useState<HTMLTableElement | null>(null);
   const setTableRef = useCallback((el: HTMLTableElement | null) => {
     tableRef.current = el;
     setTableEl(el);
-  }, []);
+  }, [tableRef]);
   // 화면 밖이어도 늘 그릴 행 — 확인 대화상자를 연 행(닫을 때 초점이 돌아갈 「거부」 버튼, #337)과 처리 중인 행
   const pinnedIds = useMemo(() => {
     const ids: number[] = [];
@@ -466,6 +474,8 @@ export default function ReviewInboxPage() {
                 colSpan={colCount}
                 // 문구·tone 은 다른 목록과 같은 공용 규칙으로 정한다(WD-990).
                 {...listLoadErrorProps(error, 'AI 검수 항목')}
+                // WD-1708: 4xx·사용자 전환·목록 상한 오류는 다시 해도 같으므로 버튼을 두지 않는다(403 은 기존 권한 안내 그대로)
+                action={isRetryableLoadError(error) ? retryAction : undefined}
               />
             )}
             {offline && (
