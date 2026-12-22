@@ -46,7 +46,7 @@ function DatasetProvenance({ datasetIds }: { datasetIds: number[] }) {
   const { data: dataset } = useDataset(firstId);
   const rest = datasetIds.length - 1;
   return (
-    <div className="mb-3 text-xs text-muted-foreground" data-testid="node-source-datasets">
+    <div className="mb-3 text-xs wrap-anywhere text-muted-foreground" data-testid="node-source-datasets">
       출처 데이터셋:{' '}
       <Link to={`/data/datasets/${firstId}`} className="text-primary hover:underline">
         {dataset?.name ?? `데이터셋 #${firstId}`}
@@ -182,12 +182,12 @@ export default function NodeDetailDrawer({
       <button
         type="button"
         onClick={() => onNavigate(k)}
-        className="text-left text-primary hover:underline"
+        className="text-left wrap-anywhere text-primary hover:underline"
       >
         {nameOf(k)}
       </button>
     ) : (
-      <span>{nameOf(k)}</span>
+      <span className="wrap-anywhere">{nameOf(k)}</span>
     );
 
   // 본문(헤더·속성·관계 목록) — 도킹 패널과 모바일 모달이 같은 내용을 쓴다(WD-372).
@@ -196,17 +196,18 @@ export default function NodeDetailDrawer({
     <div className="p-4">
       <div className="mb-3 flex items-center justify-between">
         <div className="flex items-center gap-2">
-          <span className="h-3 w-3 rounded-full" style={{ background: palette.color(node.type) }} />
-          <Heading className="text-sm font-semibold">{node.type}</Heading>
+          <span className="h-3 w-3 shrink-0 rounded-full" style={{ background: palette.color(node.type) }} />
+          <Heading className="text-sm font-semibold wrap-anywhere">{node.type}</Heading>
         </div>
         <Button variant="ghost" size="icon-sm" onClick={handleClose} aria-label="닫기">
           <X className="h-4 w-4" />
         </Button>
       </div>
-      <div className="mb-2 text-sm">{node.name}</div>
+      {/* (WD-1724) 공백 없는 긴 값이 패널을 가로로 넘치게 하지 않도록, 긴 값을 담는 요소에만 임의 위치 줄바꿈을 준다(말줄임 없이 전체 표시). */}
+      <div className="mb-2 text-sm wrap-anywhere">{node.name}</div>
       {/* (WD-1668) 같은 key 로 합쳐진 다른 표기 — 하나 이상일 때만 이름 바로 아래에 보인다. */}
       {node.aliases && node.aliases.length > 0 && (
-        <div className="mb-2 text-xs text-muted-foreground">다른 표기 {node.aliases.join(', ')}</div>
+        <div className="mb-2 text-xs wrap-anywhere text-muted-foreground">다른 표기 {node.aliases.join(', ')}</div>
       )}
       <div className="mb-3 break-all text-xs text-muted-foreground">{node.key}</div>
       {/* 출처: 표 투영 노드는 데이터셋, 문서 노드는 청크 수(WD-382). 두 경로로 모두 적재된 노드는 둘 다 보인다. */}
@@ -233,10 +234,10 @@ export default function NodeDetailDrawer({
       {propertyEntries.length > 0 && (
         <>
           <div className="mb-1 text-xs font-medium uppercase text-muted-foreground">속성</div>
-          <dl className="mb-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs" data-testid="node-properties">
+          <dl className="mb-3 grid grid-cols-[fit-content(50%)_1fr] gap-x-3 gap-y-1 text-xs" data-testid="node-properties">
             {propertyEntries.map(([k, v]) => (
               <div key={k} className="contents">
-                <dt className="text-muted-foreground">{k}</dt>
+                <dt className="wrap-anywhere text-muted-foreground">{k}</dt>
                 <dd className="break-all">{formatPropertyValue(v)}</dd>
               </div>
             ))}
@@ -245,14 +246,15 @@ export default function NodeDetailDrawer({
       )}
       <div className="mb-1 text-xs font-medium uppercase text-muted-foreground">관계</div>
       <ul className="space-y-1 text-xs">
+        {/* (WD-1724) 긴 상대 이름은 라벨을 누르지 않고 다음 줄로 내려간다(flex-wrap). 라벨은 행 전체 폭을 넘을 때만 줄바꿈한다. */}
         {outgoing.map((e, i) => (
-          <li key={`o${i}`} className="flex items-center gap-1">
-            <span className="text-muted-foreground">→ {e.type} →</span> {target(e.objectKey)}
+          <li key={`o${i}`} className="flex flex-wrap items-center gap-x-1">
+            <span className="wrap-anywhere text-muted-foreground">→ {e.type} →</span> {target(e.objectKey)}
           </li>
         ))}
         {incoming.map((e, i) => (
-          <li key={`i${i}`} className="flex items-center gap-1">
-            <span className="text-muted-foreground">← {e.type} ←</span> {target(e.subjectKey)}
+          <li key={`i${i}`} className="flex flex-wrap items-center gap-x-1">
+            <span className="wrap-anywhere text-muted-foreground">← {e.type} ←</span> {target(e.subjectKey)}
           </li>
         ))}
         {outgoing.length + incoming.length === 0 && <li className="text-muted-foreground">관계 없음</li>}

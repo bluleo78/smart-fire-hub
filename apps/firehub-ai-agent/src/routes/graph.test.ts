@@ -38,7 +38,7 @@ process.env.INTERNAL_SERVICE_TOKEN = 'test-internal-token';
 
 import { readWholeGraph } from '../graphrag/neo4j-client.js';
 import { OntologyNotBoundError, resolveDatasetOntology, resolveOntologyById, resolveReadableOntologyById } from '../graphrag/ontology-source.js';
-import { GraphTargetMissingError, OntologyConformanceError } from '../graphrag/graph-mutation-guard.js';
+import { EntityNameTooLongError, GraphTargetMissingError, OntologyConformanceError } from '../graphrag/graph-mutation-guard.js';
 import graphRouter from './graph.js';
 
 const app = express();
@@ -544,6 +544,19 @@ describe('온톨로지 미연결 데이터셋의 그래프 변경 (WD-807)', () 
 
     expect(res.status).toBe(409);
     expect(res.body.message).toBe("지식 모델에 'X' 타입이 없습니다");
+  });
+
+  // 이름 상한 거절(WD-1724)도 400 이 아니라 409 + 사유다 — 400 은 api 가 「서비스 버전 불일치」로 바꾼다.
+  it('add-entity 의 긴 이름 거절도 409 + 사유다', async () => {
+    const error = new EntityNameTooLongError(501);
+    addEntityMock.mockRejectedValueOnce(error);
+    const res = await request(app)
+      .post('/agent/graph/add-entity')
+      .set(authHeader)
+      .send({ entityType: 'Inspection', name: '가'.repeat(501), datasetId: 900 });
+
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({ error: 'graph mutation rejected', message: error.message });
   });
 
   // 진짜 장애는 여전히 502 다 — 사유를 노출하지 않고 api 가 재시도 안내로 바꾼다.

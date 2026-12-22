@@ -45,6 +45,32 @@ export class OntologyConformanceError extends GraphMutationRejectedError {
 }
 
 /**
+ * 엔티티 이름 상한(`String.length`, 공백을 접은 저장 표기 기준). 정확히 이 길이까지는 적재한다.
+ * firehub-api ReviewItemService.TARGET_VALUE_MAX 와 같은 값이어야 한다(api 값이 더 크면 check-targets 묶음 전체가 400).
+ */
+export const MAX_ENTITY_NAME_LENGTH = 500;
+
+/**
+ * 엔티티 이름이 상한을 넘어 그래프에 반영할 수 없는 상태(WD-1724).
+ *
+ * <p>이름은 노드 key 와 화면 라벨이 되므로 한없이 긴 이름은 그래프 탐색 화면을 깨뜨린다. 사람이 고칠 수 있는
+ * 요청 문제라 409 + 사유로 돌린다. 사유에는 이름 자체를 싣지 않고 길이만 싣는다 — 긴 이름이 토스트를 채우지 않게.
+ */
+export class EntityNameTooLongError extends GraphMutationRejectedError {
+  constructor(length: number) {
+    super(`엔티티 이름이 너무 깁니다(${length}자, 최대 ${MAX_ENTITY_NAME_LENGTH}자). 항목을 거부해 주세요.`);
+    this.name = 'EntityNameTooLongError';
+  }
+}
+
+/** 엔티티 이름이 상한 이내인지 확인하고, 넘으면 EntityNameTooLongError 를 던진다. */
+export function assertEntityNameLength(name: string): void {
+  if (name.length > MAX_ENTITY_NAME_LENGTH) {
+    throw new EntityNameTooLongError(name.length);
+  }
+}
+
+/**
  * 엔티티 타입이 지금 온톨로지에 정의돼 있는지 확인하고, 없으면 사유가 담긴 OntologyConformanceError 를 던진다(WD-429).
  *
  * <p>검수 항목(동의어·엔티티)은 타입을 "이름 문자열"로 들고 대기한다. 대기 중에 지식 모델에서 그 타입 이름을 바꾸거나
