@@ -162,7 +162,10 @@ export default function ModelOutline({
   // 타입 이름과 같은 이유(validateDomain도 trim 기준으로 검증하므로 전송도 맞춘다).
   const domainField = useAutosaveText(
     schema.domain,
-    (domain) => mutations.patchDomain({ domain }),
+    // WD-1716: 화면이 본 서버 값(baseline)을 기준값으로 실어 남의 변경을 덮어쓰지 않게 하고,
+    // 충돌 창의 「다시 불러오기」가 도메인 칸을 서버 값으로 되돌리도록 reset 을 넘긴다.
+    (domain, { baseline, reset }) =>
+      mutations.patchDomain({ domain, expected: { domain: baseline } }, { onReload: reset }),
     validateDomain,
     true,
   );

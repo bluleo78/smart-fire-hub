@@ -31,7 +31,24 @@ public final class ElementDtos {
   public record VersionOnly(int schemaVersion) {}
 
   // PATCH /ontology/{id} — 부분 갱신. null 필드는 "변경 없음"이다(빈 문자열과 구분된다).
-  public record PatchOntologyRequest(String domain) {}
+  // expected(WD-1716)는 도메인 칸의 기준값 — 사용자가 편집을 시작할 때 본 서버 값이다. 지금 값과 다르면 409 EDIT_CONFLICT 이고,
+  // null 이면 비교하지 않는다(AI 도구·덮어쓰기 재전송 하위 호환).
+  public record PatchOntologyRequest(String domain, Expected expected) {
+
+    // 기준값 없이 보내는 기존 호출부용 생성자.
+    public PatchOntologyRequest(String domain) {
+      this(domain, null);
+    }
+
+    // 도메인 칸의 기준값. 비교 규칙은 타입·속성·관계와 같은 공통 conflicts 를 쓴다.
+    public record Expected(String domain) {
+
+      // 기준값이 현재 도메인과 다르면 true.
+      public boolean conflictsWith(PatchOntologyRequest r, String currentDomain) {
+        return conflicts(r.domain(), domain, currentDomain);
+      }
+    }
+  }
 
   public record CreateEntityTypeRequest(
       String type, String description, String naming, String resolution) {}

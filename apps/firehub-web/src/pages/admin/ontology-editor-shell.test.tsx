@@ -175,7 +175,7 @@ describe('온톨로지 편집기 — 도메인명 자동 저장', () => {
     await fill(user, input, '화재조사 보고서(개정)');
     await user.tab();
     await waitFor(() => expect(patch.requests).toHaveLength(1));
-    expect(patch.requests[0]).toEqual({ domain: '화재조사 보고서(개정)' });
+    expect(patch.requests[0]).toEqual({ domain: '화재조사 보고서(개정)', expected: { domain: '화재조사 보고서' } });
     // 껐다 켜면 ModelOutline 이 다시 마운트돼 초기값을 draft 가 아니라 캐시에서 읽는다 — 캐시 갱신을 증명한다
     await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'saved'));
     await user.click(toggle);

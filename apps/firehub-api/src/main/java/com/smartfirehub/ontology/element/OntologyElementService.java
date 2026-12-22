@@ -34,8 +34,9 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 // 지식 모델의 요소(타입·속성·관계) 단위 편집. 전체 스키마를 왕복시키던 원샷 PUT(OntologyService의
 // updateOntology — S2 Task 7에서 삭제됨)과 달리 한 요소만 바꾸므로 낙관적 잠금(baseVersion/409)이
 // 필요 없다 — 서로 다른 요소를 고치는 것은 충돌이 아니다.
-// WD-1671: 같은 요소의 같은 칸을 동시에 고치는 경우만 칸 단위 기준값(expected)으로 막는다 — 요청한 칸 중 기준값이 있는 칸만
-// 행 잠금(assertEditable) 뒤에 지금 값과 비교해 다르면 409 EDIT_CONFLICT. 기준값이 없으면 예전처럼 last-write-wins 다.
+// WD-1671(도메인은 WD-1716): 같은 요소(또는 온톨로지 도메인)의 같은 칸을 동시에 고치는 경우만
+// 칸 단위 기준값(expected)으로 막는다 — 요청한 칸 중 기준값이 있는 칸만 행 잠금(assertEditable) 뒤에 지금 값과 비교해 다르면 409
+// EDIT_CONFLICT. 기준값이 없으면 예전처럼 last-write-wins 다.
 // 대신 모든 뮤테이션이 schema_version을 올려, 클라이언트가 "남이 바꿨는지"를 감지할 수 있게 한다.
 @Service
 @RequiredArgsConstructor
@@ -154,6 +155,10 @@ public class OntologyElementService {
     // 이 온톨로지 자신도 살아있으면 포함해서 세므로, 새 값이 현재 값과 같을 때 검사하면 항상
     // 자기 자신과 충돌해 정상적인 재제출까지 거부하게 된다.
     String currentDomain = ontologyRepository.findById(ontologyId).domain();
+    // WD-1716: 행 잠금 뒤 기준값을 지금 도메인과 비교한다. 길이·중복 검사보다 먼저 — 낡은 기준값은 중복 오류가 아니라 충돌이다.
+    if (req.expected() != null && req.expected().conflictsWith(req, currentDomain)) {
+      throw new EditConflictException(editConflictMessage("도메인"));
+    }
     // 도메인 이름 바꾸기도 형제 이름과 같은 길이 상한(WD-1495) — 상한 전에 저장된 긴 도메인은 이름을 바꿀 때 줄이게 한다.
     // 현재 값 그대로의 재제출(no-op)은 길이·중복 검사를 모두 건너뛴다 — 건드리지 않은 긴 도메인이 자동 저장에서 오류가 되면 안 된다.
     if (!req.domain().equals(currentDomain)) {
