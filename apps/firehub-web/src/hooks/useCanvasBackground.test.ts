@@ -14,7 +14,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { useCanvasBackground } from './useCanvasBackground';
+import { toCytoscapeColor, useCanvasBackground } from './useCanvasBackground';
 
 describe('useCanvasBackground', () => {
   const root = document.documentElement;
@@ -57,5 +57,76 @@ describe('useCanvasBackground', () => {
     root.style.setProperty('--background', '#121110');
     const { result } = renderHook(() => useCanvasBackground());
     expect(result.current).toBe('#121110');
+  });
+
+  // WD-1703: 운영 빌드 CSS 압축기가 다시 쓴 `oklch(97.5% .003 264)` 도 rgb 로 바꿔야 한다.
+  it('압축된 oklch(퍼센트 L, 앞자리 0 생략) --background 를 rgb()로 변환한다', () => {
+    root.style.setProperty('--background', 'oklch(97.5% .003 264)');
+    const { result } = renderHook(() => useCanvasBackground());
+    expect(result.current).toBe('rgb(246, 247, 249)');
+  });
+});
+
+describe('toCytoscapeColor', () => {
+  it('압축 표기(97.5%, .003)와 일반 표기가 같은 rgb 가 된다', () => {
+    expect(toCytoscapeColor('oklch(97.5% .003 264)')).toBe('rgb(246, 247, 249)');
+    expect(toCytoscapeColor('oklch(0.975 0.003 264)')).toBe('rgb(246, 247, 249)');
+  });
+
+  it('대문자·여분 공백·각도 단위(deg·turn·rad·grad)·음수 색상각을 읽는다', () => {
+    expect(toCytoscapeColor('OKLCH( 0.13  0.015  280deg )')).toBe('rgb(6, 7, 13)');
+    expect(toCytoscapeColor('oklch(0.13 0.015 -80)')).toBe('rgb(6, 7, 13)');
+    // 280° = 0.7777…turn = 4.8869…rad = 311.11…grad
+    expect(toCytoscapeColor('oklch(0.13 0.015 .77778turn)')).toBe('rgb(6, 7, 13)');
+    expect(toCytoscapeColor('oklch(0.13 0.015 4.88692rad)')).toBe('rgb(6, 7, 13)');
+    expect(toCytoscapeColor('oklch(0.13 0.015 311.111grad)')).toBe('rgb(6, 7, 13)');
+  });
+
+  it('범위 밖 L·음수 C 는 CSS 처럼 자른다', () => {
+    expect(toCytoscapeColor('oklch(0.9 -0.05 200)')).toBe(toCytoscapeColor('oklch(0.9 0 200)'));
+    expect(toCytoscapeColor('oklch(150% 0 0)')).toBe('rgb(255, 255, 255)');
+  });
+
+  it('none 은 0, 채도 퍼센트는 100% = 0.4 로 읽는다', () => {
+    expect(toCytoscapeColor('oklch(97.5% none none)')).toBe('rgb(247, 247, 247)');
+    expect(toCytoscapeColor('oklch(0.13 3.75% 280)')).toBe('rgb(6, 7, 13)');
+  });
+
+  it('알파는 버리되 매칭은 실패하지 않는다', () => {
+    expect(toCytoscapeColor('oklch(0.13 0.015 280 / 0.5)')).toBe('rgb(6, 7, 13)');
+    expect(toCytoscapeColor('oklch(0.13 0.015 280 / 50%)')).toBe('rgb(6, 7, 13)');
+  });
+
+  it('cytoscape 가 아는 형식은 그대로 통과시킨다', () => {
+    expect(toCytoscapeColor('#121110')).toBe('#121110');
+    expect(toCytoscapeColor('rgb(1, 2, 3)')).toBe('rgb(1, 2, 3)');
+    expect(toCytoscapeColor('rgba(1,2,3,0.5)')).toBe('rgba(1,2,3,0.5)');
+    expect(toCytoscapeColor('#abc')).toBe('#abc');
+    expect(toCytoscapeColor('hsl(0, 0%, 100%)')).toBe('hsl(0, 0%, 100%)');
+  });
+
+  it('못 읽는 값과 빈 값은 빈 문자열(폴백)이다', () => {
+    expect(toCytoscapeColor('color-mix(in oklch, red, blue)')).toBe('');
+    expect(toCytoscapeColor('lab(50% 0 0)')).toBe('');
+    expect(toCytoscapeColor('oklch(abc)')).toBe('');
+    // 공백 구분 rgb/hsl 은 cytoscape 가 못 읽는다(검정 렌더)
+    expect(toCytoscapeColor('hsl(0 0% 100%)')).toBe('');
+    expect(toCytoscapeColor('rgb(1 2 3)')).toBe('');
+    // 항별 단위 위반
+    expect(toCytoscapeColor('oklch(0.5deg 0.1 20)')).toBe('');
+    expect(toCytoscapeColor('oklch(0.5 0.1 50%)')).toBe('');
+    // 비색 값
+    expect(toCytoscapeColor('var(--x)')).toBe('');
+    expect(toCytoscapeColor('inherit')).toBe('');
+    // cytoscape 파서보다 느슨한 형식 — 넘기면 검정으로 렌더된다
+    expect(toCytoscapeColor('#f6f7f9ff')).toBe('');
+    expect(toCytoscapeColor('#fffa')).toBe('');
+    expect(toCytoscapeColor('rgb( 246, 247, 249 )')).toBe('');
+    expect(toCytoscapeColor('rgba(1,2,3,50%)')).toBe('');
+    expect(toCytoscapeColor('hsl(220deg, 10%, 97%)')).toBe('');
+    // 색 이름은 cytoscape 표와 맞추지 않고 폴백으로 보낸다
+    expect(toCytoscapeColor('white')).toBe('');
+    expect(toCytoscapeColor('Canvas')).toBe('');
+    expect(toCytoscapeColor('')).toBe('');
   });
 });
