@@ -19,6 +19,16 @@ describe('SchemaGraph buildStylesheet', () => {
     expect(edgeRule?.style['text-max-width']).toBeTruthy();
   });
 
+  // WD-1699: 축소돼 읽을 수 없는 라벨은 그리지 않아 200개 규모 첫 그리기 비용을 줄인다.
+  it('node·edge 라벨은 축소돼 읽을 수 없으면 그리지 않는다(min-zoomed-font-size 4)', () => {
+    const stylesheet = buildStylesheet(false) as Array<{ selector: string; style: Record<string, unknown> }>;
+    const nodeRule = stylesheet.find((rule) => rule.selector === 'node');
+    const edgeRule = stylesheet.find((rule) => rule.selector === 'edge');
+
+    expect(nodeRule?.style['min-zoomed-font-size']).toBe(4);
+    expect(edgeRule?.style['min-zoomed-font-size']).toBe(4);
+  });
+
   // #507: 엣지 라벨 배경(text-background-color)이 리터럴 고정값이 아니라 실제 페이지 배경
   // (--background 계산값)을 따라가는지 확인 — 테마 컬러(indigo/ocean/sunset)마다 달라지는 값이다.
   it('background 인자를 넘기면 엣지 라벨 배경이 그 값을 따른다', () => {

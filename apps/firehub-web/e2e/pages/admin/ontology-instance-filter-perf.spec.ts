@@ -3,6 +3,7 @@ import type { Page } from '@playwright/test';
 import { ONTOLOGY_GRAPH_NODE_KEYS } from '../../factories/ontology.factory';
 import { setupAdminAuth, setupOntologyMocks } from '../../fixtures/admin.fixture';
 import { expect, test } from '../../fixtures/auth.fixture';
+import { waitForSchemaCanvas } from '../../fixtures/schema-canvas';
 
 /**
  * WD-1282 — 그래프 탐색(인스턴스 그래프) 캔버스의 평탄 모드 필터(검색·타입 칩)는 요소를 지우고 다시 만들지 않고,
@@ -81,6 +82,7 @@ async function drillDownIncident(page: Page) {
   await setupOntologyMocks(page);
   await page.goto('/knowledge-graph/model');
   await expect(page.getByTestId('schema-graph')).toHaveAttribute('data-node-count', '6');
+  await waitForSchemaCanvas(page);
   await page.evaluate(() => {
     (window as unknown as { __ontologySchemaCy: { nodes(sel: string): { emit(e: string): void } } }).__ontologySchemaCy
       .nodes('[label = "Incident"]')

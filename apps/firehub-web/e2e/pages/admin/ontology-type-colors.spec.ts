@@ -7,6 +7,7 @@ import { createOntologyGraph, createOntologySchema } from '../../factories/ontol
 import { mockOntologyGraph, setupAdminAuth } from '../../fixtures/admin.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
+import { waitForSchemaCanvas } from '../../fixtures/schema-canvas';
 
 /**
  * (#396) 엔티티 타입 색상 회귀 테스트
@@ -89,6 +90,7 @@ test.describe('#396 엔티티 타입 색상 — 데모 이름과 다른 온톨�
       );
       // 테마가 실제로 적용됐는지 먼저 확인 — 이게 없으면 아래 단언이 두 모드에서 같은 것을 볼 수 있다.
       await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${mode}\\b`));
+      await waitForSchemaCanvas(page);
 
       // 캔버스는 Canvas 렌더라 DOM 계산색이 없다 — dev에서 노출되는 cy 인스턴스의 노드 data로 검증한다.
       const borders = await page.evaluate(() => {

@@ -34,6 +34,11 @@ export function buildStylesheet(isDark: boolean, background?: string): cytoscape
         padding: '10px',
         'text-wrap': 'ellipsis',
         'text-max-width': '150px',
+        // WD-1699: 많이 축소돼 읽을 수 없는 라벨은 그리지 않는다. cytoscape 는 「font-size × 2^ceil(log2(zoom × 픽셀비))」
+        // 를 이 값과 비교하므로(화면 px 가 아니다), 11~12px 글꼴은 1배 화면에서 zoom ≤ 0.25, 2배 화면에서 zoom ≤ 0.125 일 때 사라진다.
+        // 8 로 올리면 1배 화면의 zoom 0.25~0.5(글자 3~6px)에서도 이름이 모두 사라져 어느 타입인지 알 수 없게 된다.
+        // 200개 규모 첫 그리기에서 라벨 그리기를 건너뛰어 렌더 비용을 줄인다.
+        'min-zoomed-font-size': 4,
       },
     },
     {
@@ -55,6 +60,8 @@ export function buildStylesheet(isDark: boolean, background?: string): cytoscape
         // 잘린 전체 이름은 상세 패널/툴팁에서 확인 가능하므로 사용성 손실 적음.
         'text-wrap': 'ellipsis',
         'text-max-width': '120px',
+        // WD-1699: 노드 라벨과 같은 기준(1배 화면 zoom ≤ 0.25, 2배 zoom ≤ 0.125 에서 생략) — 많이 축소된 관계 라벨 그리기를 건너뛴다.
+        'min-zoomed-font-size': 4,
       },
     },
     // 편집 모드 선택 강조 — cytoscape 내장 :selected 상태를 그대로 쓴다(InstanceGraph와 동일 패턴).

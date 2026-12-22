@@ -6,6 +6,7 @@ import { createEntityTypeMutation, createOntologySchema } from '../../factories/
 import { setupAdminAuth, setupOntologyMocks } from '../../fixtures/admin.fixture';
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
+import { evalCy, waitForSchemaCanvas } from '../../fixtures/schema-canvas';
 
 /**
  * WD-1281 — 지식 모델(스키마) 캔버스의 타입 필터 칩은 요소를 지우고 다시 만들지 않고,
@@ -21,15 +22,6 @@ import { expect, test } from '../../fixtures/auth.fixture';
 function chip(page: Page, name: string) {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return page.getByTestId('type-filter-list').getByRole('button', { name: new RegExp(`^${escaped}(\\s|$)`) });
-}
-
-/**
- * cy 와 window 에 대해 임의의 식을 평가한다(타입 선언을 피하려고 any 로 받는다).
- * fn 은 문자열로 직렬화돼 브라우저에서 실행되므로 바깥 변수를 참조할 수 없다 — 필요한 값은 win 으로 주고받는다.
- */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function evalCy<T>(page: Page, fn: (cy: any, win: any) => T): Promise<T> {
-  return page.evaluate(`(${fn.toString()})(window.__ontologySchemaCy, window)`) as Promise<T>;
 }
 
 /** 편집 모드로 들어가 「Sensor」 타입 추가 폼을 채운다(만들기 버튼은 누르지 않는다). POST 는 id 7 로 모킹한다. */
@@ -52,6 +44,7 @@ test.describe('지식 모델 타입 필터 — 요소를 다시 만들지 않고
     await page.goto('/knowledge-graph/model');
     const graph = page.getByTestId('schema-graph');
     await expect(graph).toHaveAttribute('data-node-count', '6');
+    await waitForSchemaCanvas(page);
 
     // 재생성 여부를 객체 동일성으로 확인하려고 Incident 노드를 window 에 보관한다.
     await evalCy(page, (cy, win) => {
@@ -154,6 +147,7 @@ test.describe('지식 모델 타입 필터 — 요소를 다시 만들지 않고
     await page.goto('/knowledge-graph/model');
     const graph = page.getByTestId('schema-graph');
     await expect(graph).toHaveAttribute('data-node-count', '6');
+    await waitForSchemaCanvas(page);
 
     const chips = page.getByTestId('type-filter-list').getByRole('button');
     await expect(chips).toHaveCount(6);
@@ -243,6 +237,7 @@ test.describe('지식 모델 타입 필터 — 요소를 다시 만들지 않고
     await page.goto('/knowledge-graph/model');
     const graph = page.getByTestId('schema-graph');
     await expect(graph).toHaveAttribute('data-node-count', '6');
+    await waitForSchemaCanvas(page); // 빈 캔버스를 읽어 아무것도 확인하지 않은 채 통과하지 않게 한다(WD-1699)
 
     const sync = await page.evaluate(async () => {
       const w = window as unknown as { __ontologySchemaCy: { nodes(s: string): { length: number } } };
@@ -268,6 +263,7 @@ test.describe('지식 모델 타입 필터 — 요소를 다시 만들지 않고
     await page.goto('/knowledge-graph/model');
     const graph = page.getByTestId('schema-graph');
     await expect(graph).toHaveAttribute('data-node-count', '6');
+    await waitForSchemaCanvas(page);
     await evalCy(page, (cy, win) => {
       win.__wd1281Layouts = 0;
       cy.on('layoutstart', () => {
@@ -445,6 +441,7 @@ test.describe('지식 모델 타입 필터 — 100타입 반응 시간 (WD-1281)
     await page.goto('/knowledge-graph/model');
     const graph = page.getByTestId('schema-graph');
     await expect(graph).toHaveAttribute('data-node-count', '100');
+    await waitForSchemaCanvas(page);
 
     await evalCy(page, (cy, win) => {
       win.__wd1281Work = { layouts: 0, adds: 0, removes: 0 };

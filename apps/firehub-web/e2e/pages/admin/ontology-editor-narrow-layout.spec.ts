@@ -6,6 +6,7 @@ import { setupAdminAuth, setupOntologyMocks } from '../../fixtures/admin.fixture
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { gotoUntilReady } from '../../fixtures/first-visit'; // WD-903: 첫 진입 직후 클릭은 대상이 보일 때까지 먼저 기다린다
+import { waitForSchemaCanvas } from '../../fixtures/schema-canvas';
 
 /**
  * 지식 모델 편집기 — 좁은 본문에서의 목록·편집 패널 배치 (WD-130).
@@ -317,6 +318,7 @@ test.describe('지식 모델 편집기 — 좁은 본문 배치 (WD-130)', { tag
     await page.getByRole('button', { name: '수정 모드' }).click();
     await page.getByText('AI 어시스턴트').first().click();
     await expect(page.getByTestId('ai-side-panel')).toBeVisible();
+    await waitForSchemaCanvas(page);
     await expect.poll(async () => (await page.locator('main').boundingBox())!.width).toBeLessThan(500);
 
     // 선택 전: 접기 막대 + 캔버스만.

@@ -15,6 +15,7 @@ import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { gotoUntilReady } from '../../fixtures/first-visit'; // WD-903: 첫 진입 직후 클릭은 대상이 보일 때까지 먼저 기다린다
 import { holdRequests } from '../../fixtures/hold-api';
+import { waitForSchemaCanvas } from '../../fixtures/schema-canvas';
 
 /**
  * 요청마다 따로 풀 수 있는 홀더 (WD-1420 판정 1 — 경로 2용).
@@ -118,6 +119,7 @@ async function waitForCanvasIdle(page: Page, timeoutMs = 8000) {
 // 안정될 때까지 기다린다.
 async function enterEditMode(page: Page) {
   await expect(page.getByTestId('schema-graph')).toHaveAttribute('data-node-count', '6');
+  await waitForSchemaCanvas(page);
   await page.getByRole('button', { name: '수정 모드' }).click();
   await expect(page.getByTestId('model-inspector')).toBeVisible();
   await waitForCanvasIdle(page);
@@ -192,6 +194,7 @@ test.describe('SchemaGraph — 캔버스 노드 id 이관', { tag: '@platform' }
     const graph = createOntologyGraph();
     const incidentCount = graph.nodes.filter((n) => n.type === 'Incident').length;
     await expect(page.getByTestId('schema-graph')).toHaveAttribute('data-node-count', '6');
+    await waitForSchemaCanvas(page);
 
     // 노드 id는 이제 타입 이름이 아니라 entityTypeId다(S3 Task 1) — 값 자체는 fixture의 엔티티 배열
     // 순서에 우연히 결합된 디테일이라 여기서 검증할 대상이 아니다. label(타입 이름) 속성으로 노드를
@@ -245,9 +248,18 @@ test.describe('SchemaGraph — 캔버스 노드 id 이관', { tag: '@platform' }
     await expect(page.getByTestId('save-status-chip')).toHaveAttribute('data-state', 'saved');
 
     // 크래시하면 PageErrorBoundary가 이 헤딩을 띄운다 — 뜨지 않아야 한다.
+    // 요소 재생성은 다음 페인트 뒤라(WD-1699) 이 시점엔 아직 안 돌았을 수 있다 — 재생성 성공은 아래 새 라벨 대기가 확인한다.
     await expect(page.getByRole('heading', { name: '페이지를 불러오는 중 문제가 발생했습니다' })).toHaveCount(0);
     await expect(page.getByTestId('schema-graph')).toBeVisible();
 
+    // 요소 재생성은 다음 페인트 뒤다(WD-1699) — 새 라벨이 캔버스에 올라온 뒤에 읽는다.
+    await page.waitForFunction(
+      (nodeId) =>
+        (window as unknown as { __ontologySchemaCy: { getElementById(id: string): { data(k: string): unknown } } }).__ontologySchemaCy
+          .getElementById(nodeId)
+          .data('label') === '원인유형',
+      before.nodeId,
+    );
     const after = await page.evaluate((nodeId) => {
       const cy = (window as unknown as {
         __ontologySchemaCy: { edges(): { length: number }; getElementById(id: string): { data(k: string): unknown } };
@@ -281,6 +293,7 @@ test.describe('SchemaGraph — 캔버스 노드 id 이관', { tag: '@platform' }
     await page.goto('/knowledge-graph/model');
 
     await expect(page.getByTestId('schema-graph')).toHaveAttribute('data-node-count', '6');
+    await waitForSchemaCanvas(page);
     const edgeCount = await page.evaluate(
       () => (window as unknown as { __ontologySchemaCy: { edges(): { length: number } } }).__ontologySchemaCy.edges().length,
     );
@@ -313,6 +326,7 @@ test.describe('SchemaGraph — 캔버스 노드 id 이관', { tag: '@platform' }
     await page.goto('/knowledge-graph/model');
 
     await expect(page.getByTestId('schema-graph')).toHaveAttribute('data-node-count', '6');
+    await waitForSchemaCanvas(page);
     const result = await page.evaluate(() => {
       const cy = (window as unknown as {
         __ontologySchemaCy: { nodes(sel: string): { id(): string }; edges(): { length: number } };
@@ -426,10 +440,10 @@ test.describe('SchemaGraph — 캔버스 드래그 관계 생성', { tag: '@inpu
     await setupAdminAuth(page);
     await setupOntologyMocks(page);
     await page.goto('/knowledge-graph/model');
-    // 수정 모드를 켜지 않는다 — 읽기 모드 그대로 드래그를 시도한다. dev 전용 __ontologySchemaCy는
-    // cy 인스턴스 생성 effect가 돌고 나서야 채워지므로, 캔버스가 렌더됐다는 신호(data-node-count)를
-    // 먼저 기다린다 — 다른 테스트들은 "수정 모드" 버튼 클릭의 actionability 대기가 이 역할을 겸했다.
+    // 수정 모드를 켜지 않는다 — 읽기 모드 그대로 드래그를 시도한다. 다른 테스트들은 「수정 모드」 버튼 클릭 전
+    // enterEditMode 가 캔버스를 기다려 주지만, 여기는 그 경로가 없어 직접 기다린다.
     await expect(page.getByTestId('schema-graph')).toHaveAttribute('data-node-count', '6');
+    await waitForSchemaCanvas(page);
 
     const before = await getEdgeCount(page);
     await dragConnect(page, 'Incident', 'Equipment');
@@ -660,14 +674,18 @@ test.describe('SchemaGraph — 캔버스 인라인 리네임 + 빈 곳 더블클
     expect(req.payload).toEqual({ type: '사건유형' });
 
     await expect(input).toHaveCount(0);
-    const label = await page.evaluate(
-      (nodeId) =>
-        (
-          window as unknown as { __ontologySchemaCy: { getElementById(id: string): { data(k: string): unknown } } }
-        ).__ontologySchemaCy.getElementById(nodeId).data('label'),
-      String(incident.id),
-    );
-    expect(label).toBe('사건유형');
+    // 요소 재생성은 다음 페인트 뒤다(WD-1699) — 새 라벨이 올라올 때까지 poll 한다.
+    await expect
+      .poll(() =>
+        page.evaluate(
+          (nodeId) =>
+            (
+              window as unknown as { __ontologySchemaCy: { getElementById(id: string): { data(k: string): unknown } } }
+            ).__ontologySchemaCy.getElementById(nodeId).data('label'),
+          String(incident.id),
+        ),
+      )
+      .toBe('사건유형');
   });
 
   test('이미 있는 이름으로 리네임하면 로컬 검증이 막고 요청이 나가지 않으며 Esc로 닫으면 원래 이름이 유지된다', async ({
@@ -1101,6 +1119,7 @@ test.describe('SchemaGraph — 캔버스 인라인 리네임 + 빈 곳 더블클
     await page.goto('/knowledge-graph/model');
     // 수정 모드를 켜지 않는다 — 읽기 모드 그대로 더블클릭을 시도한다.
     await expect(page.getByTestId('schema-graph')).toHaveAttribute('data-node-count', '6');
+    await waitForSchemaCanvas(page); // 빈 캔버스를 읽어 아무것도 확인하지 않은 채 통과하지 않게 한다(WD-1699)
     await waitForCanvasIdle(page);
 
     // 노드는 실제 물리 더블클릭 대신 dbltap을 직접 emit한다 — 읽기 모드에서 노드 tap은 이미 다른

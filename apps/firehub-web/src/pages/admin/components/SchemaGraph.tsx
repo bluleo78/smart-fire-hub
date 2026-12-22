@@ -121,6 +121,35 @@ const BREADTHFIRST_LAYOUT = {
 // 리사이즈 후 재맞춤 시 노드가 경계에 붙지 않도록 주는 여백(px).
 const FIT_PADDING = 40;
 
+/**
+ * 다음 페인트가 끝난 뒤(rAF → setTimeout 0)에 fn 을 실행하고, 호출하면 예약을 취소하는 함수를 돌려준다.
+ * 왜: 무거운 캔버스 작업을 클릭·React 커밋과 같은 프레임에서 바로 돌리면 느린 기기에서 긴 작업(Long Task)이 된다 —
+ * 페인트 뒤로 미뤄 화면 응답을 먼저 내보낸다(WD-1281·WD-1699). 작업별 사정은 호출부에 적는다.
+ * 주의: fn 은 React 밖(타이머)에서 돌아, 여기서 던진 예외는 오류 경계에 닿지 않는다.
+ */
+function afterNextPaint(fn: () => void): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const raf = requestAnimationFrame(() => {
+    timer = setTimeout(fn, 0);
+  });
+  return () => {
+    cancelAnimationFrame(raf);
+    clearTimeout(timer);
+  };
+}
+
+/**
+ * 편집 선택을 캔버스의 :selected 로 맞춘다(InstanceGraph 의 focusKey 동기화와 같은 패턴, cy 내장 select/unselect).
+ * 선택 동기화 effect 와, 요소를 새로 넣는 지연 콜백(WD-1699)이 함께 쓴다.
+ */
+function applySelection(cy: cytoscape.Core, selected: SchemaGraphSelection | null | undefined) {
+  cy.$(':selected').unselect();
+  if (!selected) return;
+  const target =
+    selected.kind === 'entity' ? cy.nodes(`[entityId = ${selected.id}]`) : cy.edges(`[relationId = ${selected.id}]`);
+  target.select();
+}
+
 // 온톨로지 스키마 다이어그램 — 타입 노드 + 허용 트리플 엣지를 Cytoscape(계층형)로 배치한다.
 // editing prop(S2)에 따라 두 모드로 갈린다 — 꺼져 있으면 기존대로 노드 tap 시 onTypeClick으로
 // 드릴다운을 위임하고, 켜져 있으면 노드/엣지 tap이 onSelectEntity/onSelectRelation으로 인스펙터
@@ -153,6 +182,12 @@ export default function SchemaGraph({
   const containerRef = useRef<HTMLDivElement>(null);
   const cyRef = useRef<cytoscape.Core | null>(null);
   const ehRef = useRef<ReturnType<cytoscape.Core['edgehandles']> | null>(null);
+  // WD-1699: 요소 effect 가 요소 반영(추가·필터·배치·선택)을 예약했고 아직 안 돌았으면 true.
+  // 그 사이 캔버스는 비어 있거나(첫 진입) 직전 스키마라서, 필터·선택 effect 와 리사이즈 재맞춤(fit)은 건너뛴다 — 예약된 콜백이 대신 한다.
+  const layoutPendingRef = useRef(false);
+  // WD-1699: 지연 콜백(타이머)에서 난 요소 반영·필터 재배치 예외 — 렌더 중에 다시 던져 PageErrorBoundary 가 오류 화면을 띄우게 한다.
+  // 객체로 감싸는 이유: undefined·0 같은 falsy 값이 던져져도 「오류 있음」으로 판별하기 위해.
+  const [elementError, setElementError] = useState<{ error: unknown } | null>(null);
   // tap 핸들러가 최신 콜백을 참조하도록 ref로 보관(핸들러는 mount 시 1회만 바인딩).
   const onTypeClickRef = useRef(onTypeClick);
   const editingRef = useRef(editing);
@@ -500,21 +535,35 @@ export default function SchemaGraph({
 
     // 컨테이너 크기 변화(창 리사이즈·사이드바 토글) 대응 — 최초 fit 이후 재측정·재맞춤이 없으면 잘린다.
     let fitTimer: ReturnType<typeof setTimeout> | undefined;
+    let cancelResize: (() => void) | undefined;
     const ro = new ResizeObserver(() => {
       const c = cyRef.current;
       if (!c) return;
-      c.resize(); // 캔버스 픽셀 크기를 컨테이너에 즉시 재동기화
+      // 캔버스 픽셀 크기를 컨테이너에 재동기화하되, 전체 재그리기는 다음 페인트 뒤로 미룬다(클릭 작업 밖으로).
+      // 이미 예약이 있으면 그대로 둔다(resize 는 도는 시점의 최신 크기를 읽는다) — 매번 취소하고 다시 잡으면
+      // 창을 끄는 동안 예약이 계속 밀려 캔버스가 옛 크기로 멈춘다. 재맞춤(fit)만 크기 변화가 멈출 때까지 미룬다.
       clearTimeout(fitTimer);
-      fitTimer = setTimeout(() => {
-        // 필터로 숨은 요소는 제외하고 보이는 요소만 맞춘다(WD-1281)
-        const visible = c.elements(':visible');
-        if (visible.length > 0) c.fit(visible, FIT_PADDING); // 디바운스 후 여백 포함 재맞춤
-      }, 150);
+      if (cancelResize) return;
+      cancelResize = afterNextPaint(() => {
+        cancelResize = undefined;
+        if (c.destroyed()) return;
+        c.resize();
+        // fit 은 cy.width()/height() 의 크기 캐시를 읽고 그 캐시는 resize 만 비우므로, 디바운스를 resize 뒤에 시작한다.
+        // 느린 기기에서 메인 스레드가 막혀도 낡은 크기로 맞추는 일이 없다.
+        fitTimer = setTimeout(() => {
+          // 요소 반영이 대기 중이면 캔버스가 비었거나 직전 스키마다 — 곧 도는 배치가 fit 하므로 건너뛴다(WD-1699).
+          if (c.destroyed() || layoutPendingRef.current) return;
+          // 필터로 숨은 요소는 제외하고 보이는 요소만 맞춘다(WD-1281)
+          const visible = c.elements(':visible');
+          if (visible.length > 0) c.fit(visible, FIT_PADDING); // 디바운스 후 여백 포함 재맞춤
+        }, 150);
+      });
     });
     ro.observe(container);
 
     return () => {
       ro.disconnect();
+      cancelResize?.();
       clearTimeout(fitTimer);
       if (import.meta.env.DEV || __E2E__) delete (window as unknown as { __ontologySchemaCy?: cytoscape.Core }).__ontologySchemaCy;
       eh.destroy();
@@ -635,53 +684,61 @@ export default function SchemaGraph({
     cy.style(buildStylesheet(isDark, canvasBackground));
   }, [isDark, canvasBackground]);
 
-  // 마지막으로 캔버스에 적용·배치한 필터 함수 — 요소 effect 와 필터 effect 가 함께 갱신해
-  // 둘이 같은 렌더에서 같이 돌아도 레이아웃이 한 번만 실행되게 한다.
-  const appliedFilterRef = useRef(isTypeActive);
+  // 캔버스 작업을 다음 페인트 뒤로 미룬다(요소·필터 effect 공용). 타이머 안의 예외는 오류 경계에 닿지 않으므로
+  // state 에 담아 렌더 중에 다시 던진다(WD-1699). 취소 함수를 돌려줘 effect cleanup 으로 그대로 쓴다.
+  const deferCanvasWork = useCallback(
+    (work: (cy: cytoscape.Core) => void) =>
+      afterNextPaint(() => {
+        const cy = cyRef.current;
+        if (!cy || cy.destroyed()) return;
+        try {
+          work(cy);
+        } catch (error) {
+          setElementError({ error });
+        }
+      }),
+    [],
+  );
 
-  // 요소 갱신(스키마/테마 색 변경) → 다시 만들고 필터를 함께 적용한 뒤 보이는 요소만 재배치.
-  // 첫 마운트·스키마 변경 때도 필터가 같이 적용되도록 applyFilter 를 여기서도 부른다.
+  // 요소 갱신(스키마/테마 색 변경) → 다시 만들고 필터·선택을 함께 적용한 뒤 보이는 요소만 재배치.
+  // WD-1699: 타입이 많으면 React 커밋과 cytoscape 작업(추가·필터·스타일·breadthfirst 배치·fit)이 한 작업에 몰려 화면 진입이 멈췄다.
+  // cytoscape 작업 전체를 다음 페인트 뒤의 한 작업으로 미뤄 React 커밋(머리글·칩)을 먼저 그린다. 추가와 배치 사이를
+  // 나누지 않는 이유: 배치만 뒤로 미루면 렌더러가 겹쳐 쌓인 노드를 한 번 더 그려 진입 정지가 줄지 않았다(측정).
+  // 옛 요소 제거도 콜백 안에서 새 요소 추가와 함께 해, 스키마가 바뀔 때 빈 캔버스가 비치지 않는다.
   useEffect(() => {
-    const cy = cyRef.current;
-    if (!cy) return;
-    cy.batch(() => {
-      cy.elements().remove();
-      cy.add(elements);
+    layoutPendingRef.current = true;
+    const cancel = deferCanvasWork((cy) => {
+      layoutPendingRef.current = false;
+      cy.batch(() => {
+        cy.elements().remove();
+        cy.add(elements);
+      });
+      // 필터는 예약 시점이 아니라 지금 값을 읽는다 — 대기 중에 바뀐 필터는 필터 effect 가 건너뛰고 여기에 맡긴다.
+      applyFilter(cy, isTypeActiveRef.current);
+      layoutVisible(cy);
+      applySelection(cy, selectedRef.current);
     });
-    const latest = isTypeActiveRef.current;
-    applyFilter(cy, latest);
-    // 방금 최신 필터(isTypeActiveRef)로 적용했으므로 기록해 둔다 — 스키마와 필터가 같은 렌더에서
-    // 함께 바뀌어도(타입 추가 시 OntologyPage 가 렌더 중 activeTypes 를 갱신) 아래 필터 effect 가
-    // 이를 보고 건너뛰어 레이아웃이 두 번 도는 것을 막는다.
-    appliedFilterRef.current = latest;
-    layoutVisible(cy);
-  }, [elements, applyFilter, layoutVisible]);
+    return () => {
+      cancel();
+      layoutPendingRef.current = false;
+    };
+  }, [elements, applyFilter, layoutVisible, deferCanvasWork]);
 
-  // 필터 변경 → 숨김 클래스만 바꾸고 재배치. 첫 렌더·요소 변경과 같은 렌더에서는 위 요소 effect 가
-  // 이미 적용·배치하고 appliedFilterRef 를 갱신해 두므로 isTypeActive 가 그 뒤 실제로 바뀐 때만 돈다(레이아웃 중복 방지).
+  // 필터 변경 → 숨김 클래스만 바꾸고 재배치. 첫 렌더·요소 변경과 같은 렌더에서는 요소 effect 의 예약이
+  // 최신 필터를 읽어 적용하므로(layoutPendingRef) 여기서는 아무것도 하지 않는다(레이아웃 중복 방지).
   // WD-1281: 숨김·재배치는 칩 클릭의 다음 페인트 뒤(rAF → setTimeout)로 미룬다. React 19 는 클릭 같은 이산 입력의
   // passive effect 를 클릭 태스크 안에서 동기로 비우므로, 여기서 바로 돌리면 breadthfirst 배치·fit(4x 저사양에서
   // 수십 ms)이 칩 눌림 표시보다 먼저 끝나야 해 입력 반응(INP)이 늦어진다. 칩 상태가 먼저 그려지고 캔버스가 이어서 바뀐다.
-  // 미루는 사이 필터가 또 바뀌면 cleanup 이 대기 작업을 취소해 마지막 필터로 한 번만 돈다. 그 사이 요소 effect 가
-  // 최신 필터로 이미 적용했다면 appliedFilterRef 가 같아 건너뛴다(레이아웃 1회 보장 유지).
+  // 미루는 사이 필터가 또 바뀌면 cleanup 이 대기 작업을 취소해 마지막 필터로 한 번만 돈다.
   useEffect(() => {
-    if (appliedFilterRef.current === isTypeActive) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const raf = requestAnimationFrame(() => {
-      timer = setTimeout(() => {
-        if (appliedFilterRef.current === isTypeActive) return;
-        const cy = cyRef.current;
-        if (!cy || cy.destroyed()) return;
-        appliedFilterRef.current = isTypeActive;
-        applyFilter(cy, isTypeActive);
-        layoutVisible(cy);
-      }, 0);
+    if (layoutPendingRef.current) return;
+    return deferCanvasWork((cy) => {
+      // 예약한 뒤 요소가 다시 바뀌었으면 요소 콜백에 맡긴다 — 여기서 돌면 곧 지울 옛 그래프를 배치해 두 번 돌게 된다.
+      if (layoutPendingRef.current) return;
+      applyFilter(cy, isTypeActive);
+      layoutVisible(cy);
     });
-    return () => {
-      cancelAnimationFrame(raf);
-      clearTimeout(timer);
-    };
-  }, [isTypeActive, applyFilter, layoutVisible]);
+  }, [isTypeActive, applyFilter, layoutVisible, deferCanvasWork]);
 
   // read 모드에서는 cy의 tap-자체선택을 꺼 둔다(리뷰 MIN-3) — cytoscape는 autounselectify가 꺼져
   // 있으면(기본값) tap만으로도 스스로 :selected를 건다. 노드는 read 모드에서 드릴다운으로 TabsContent가
@@ -729,18 +786,15 @@ export default function SchemaGraph({
   }, [editing]);
 
   // 선택 동기화(편집 모드) — 아웃라인 클릭으로 selected가 바뀌면 캔버스도 같은 요소를 :selected로 표시한다.
-  // InstanceGraph의 focusKey 동기화와 동일 패턴(cy 내장 select/unselect). read 모드는 selected를 넘기지
-  // 않으므로(undefined) 매번 unselect만 하고 끝난다 — 위 autounselectify(true)와 합쳐져 read 모드에서는
-  // 어떤 요소도 :selected가 되지 않는다(기존 동작 무변경).
+  // read 모드는 selected를 넘기지 않으므로(undefined) 매번 unselect만 하고 끝난다 — 위 autounselectify(true)와
+  // 합쳐져 read 모드에서는 어떤 요소도 :selected가 되지 않는다(기존 동작 무변경).
+  // WD-1699: 요소 반영이 대기 중이면 새 요소가 아직 없어 건너뛴다 — 예약된 콜백이 최신 선택(selectedRef)을 적용한다.
+  // 요소가 다시 만들어질 때의 재적용도 그 콜백 몫이라 deps 에 elements 가 없다.
   useEffect(() => {
     const cy = cyRef.current;
-    if (!cy) return;
-    cy.$(':selected').unselect();
-    if (!selected) return;
-    const target =
-      selected.kind === 'entity' ? cy.nodes(`[entityId = ${selected.id}]`) : cy.edges(`[relationId = ${selected.id}]`);
-    target.select();
-  }, [selected, elements]);
+    if (!cy || layoutPendingRef.current) return;
+    applySelection(cy, selected);
+  }, [selected]);
 
   // 캔버스 텍스트 대체 목록(#326) — 타입별 인접 관계 수를 라벨에 담아 드릴다운을 키보드로도 가능하게 한다.
   // 캔버스(elements)와 같은 activeEntities/activeRelations를 참조한다 — 타입 필터(#411)가 걸리면
@@ -835,6 +889,9 @@ export default function SchemaGraph({
       })
       .finally(() => setSubmitting(false));
   };
+
+  // 훅을 모두 부른 뒤에 던진다(WD-1699)
+  if (elementError) throw elementError.error;
 
   return (
     // relative: 대체 목록이 포커스 시 캔버스 위 오버레이로 뜨는 기준 박스이자(리뷰 N-2)

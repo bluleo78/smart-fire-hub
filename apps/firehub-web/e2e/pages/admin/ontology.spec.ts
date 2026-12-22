@@ -11,6 +11,7 @@ import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { gotoUntilReady } from '../../fixtures/first-visit'; // WD-903: 첫 진입 직후 클릭은 대상이 보일 때까지 먼저 기다린다
 import { expectWithin } from '../../fixtures/long-name-layout';
+import { waitForSchemaCanvas } from '../../fixtures/schema-canvas';
 import { expectLongValueTruncated } from '../../fixtures/table-layout';
 
 /**
@@ -1427,6 +1428,7 @@ test.describe('지식그래프 시각화 페이지', () => {
     // 캔버스 노드 id는 이제 타입 이름이 아니라 entityTypeId다(S3 Task 1) — id 값은 fixture 배정에
     // 우연히 결합된 디테일이라 label(타입 이름) 속성으로 노드를 찾는다.
     await expect(page.getByTestId('schema-graph')).toHaveAttribute('data-node-count', '6');
+    await waitForSchemaCanvas(page);
     await page.evaluate(() => {
       (window as unknown as { __ontologySchemaCy: { nodes(sel: string): { emit(e: string): void } } }).__ontologySchemaCy
         .nodes('[label = "Incident"]')
