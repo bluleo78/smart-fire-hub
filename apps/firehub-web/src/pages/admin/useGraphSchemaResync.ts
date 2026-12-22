@@ -16,6 +16,8 @@ export const RESYNC_DELAYS_MS = [0, 5_000, 30_000] as const;
  *
  * 둘 중 하나면 에피소드를 연다. unknown 만으로는 같은 스키마 서명을 다시 열지 않고(고아 타입이 무한히 다시 받게 하지 않도록),
  * renamed 는 항상 다시 연다.
+ *
+ * paused(수정 모드 — 스키마를 다시 받지 않는 동안)에서 쓴 시도는 헛돌았을 수 있어, 풀린 뒤 모르는 타입이 남아 있으면 그 서명을 한 번 다시 연다.
  */
 export function useGraphSchemaResync({
   ontologyId,
@@ -23,6 +25,7 @@ export function useGraphSchemaResync({
   nodes,
   refetchGraph,
   refetchSchema,
+  paused = false,
 }: {
   ontologyId: number | null | undefined;
   entities: ReadonlyArray<{ id?: number | null; type: string }> | undefined;
@@ -30,6 +33,7 @@ export function useGraphSchemaResync({
   /** fresh: 이름 변경 전에 출발한 요청의 응답은 쓰면 안 된다(이름 변경의 첫 시도). 아니면 진행 중 요청에 합류해도 된다. */
   refetchGraph: (options: { fresh: boolean }) => unknown;
   refetchSchema: () => unknown;
+  paused?: boolean;
 }): void {
   // 로딩 중(undefined)은 "어긋남 없음"이 아니라 "아직 모름"이라 따로 구분한다.
   const loaded = entities !== undefined && nodes !== undefined;
@@ -50,13 +54,14 @@ export function useGraphSchemaResync({
   );
 
   // 타이머와 아래 effect 가 읽는 최신 값. 콜백 참조가 렌더마다 바뀌어도 타이머를 다시 걸지 않기 위해 ref 로 둔다.
-  const latest = useRef({ entities, unknown, refetchGraph, refetchSchema });
+  const latest = useRef({ entities, unknown, paused, refetchGraph, refetchSchema });
   useEffect(() => {
-    latest.current = { entities, unknown, refetchGraph, refetchSchema };
+    latest.current = { entities, unknown, paused, refetchGraph, refetchSchema };
   });
 
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
-  const opened = useRef(new Set<string>());
+  // 연 에피소드의 키 → 멈춘(paused) 동안 시도를 썼는지. 키별이라 온톨로지를 오간 뒤에도 다시 열 수 있다.
+  const opened = useRef(new Map<string, boolean>());
   const previous = useRef<{ ontologyId: number; types: Map<number, string> } | null>(null);
 
   // 키가 바뀌거나 언마운트되면 남은 시도를 버린다.
@@ -85,10 +90,11 @@ export function useGraphSchemaResync({
 
     // 어긋남이 풀린 키는 닫아 두지 않는다 — 다시 어긋나면 새로 시도한다.
     if (loaded && !unknown) opened.current.delete(key);
+    if (!paused && opened.current.get(key)) opened.current.delete(key);
     // 실제 이름 변경은 시도를 마친 서명으로 되돌아온 것이어도 다시 연다(고아 타입이 있으면 그 키가 닫히지 않아서다).
     if (!renamed && (!unknown || opened.current.has(key))) return;
 
-    opened.current.add(key);
+    opened.current.set(key, false);
     timers.current.forEach(clearTimeout);
     timers.current = RESYNC_DELAYS_MS.map((delay, attempt) =>
       setTimeout(() => {
@@ -98,11 +104,12 @@ export function useGraphSchemaResync({
         // 두 타입이 이름을 맞바꾸거나 타입이 삭제되면 노드 이름이 모두 아는 이름이어도 그래프는 옛 상태일 수 있어,
         // unknown 이 아니어도 한 번은 받는다.
         if (!(now.unknown || (renamed && attempt === 0))) return;
+        if (now.paused) opened.current.set(key, true);
         // 이름 변경 전에 시작한 요청은 옛 이름을 가져올 수 있어, 이름 변경의 첫 시도만 새 요청을 요구한다.
         void now.refetchGraph({ fresh: renamed && attempt === 0 });
         // 그래프가 스키마보다 새로운 경우를 위해 첫 시도에는 스키마도 받는다.
         if (attempt === 0 && now.unknown) void now.refetchSchema();
       }, delay),
     );
-  }, [key, loaded, unknown, ontologyId]);
+  }, [key, loaded, unknown, ontologyId, paused]);
 }

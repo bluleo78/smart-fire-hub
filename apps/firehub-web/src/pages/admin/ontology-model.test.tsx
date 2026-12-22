@@ -275,7 +275,11 @@ describe('온톨로지 — 이름 바꾼 타입의 필터 이어받기(WD-1653)'
    * 수정 모드로 들어가 Building(id 2)의 타입 이름을 바꾸고 저장 칩이 「저장됨」이 되길 기다린 뒤 수정 모드를 나온다.
    * 필터 패널은 수정 모드에서 사라지므로, 칩 상태는 나온 뒤에 본다.
    */
-  async function renameBuilding(user: ReturnType<typeof renderOntology>['user'], to: string) {
+  async function renameBuilding(
+    user: ReturnType<typeof renderOntology>['user'],
+    to: string,
+    schemas: Record<number, ReturnType<typeof createOntologySchema>>,
+  ) {
     await user.click(screen.getByRole('button', { name: '수정 모드' }));
     await user.click(await screen.findByTestId('outline-entity-2'));
     await screen.findByTestId('entity-inspector');
@@ -283,6 +287,12 @@ describe('온톨로지 — 이름 바꾼 타입의 필터 이어받기(WD-1653)'
     await user.tab();
     await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'saved'));
     expect(screen.getByTestId('outline-entity-2')).toHaveTextContent(to);
+    // 서버처럼 이후의 스키마 조회도 새 이름을 돌려준다 — 수정 모드를 나오면 다시 받을 수 있다(WD-1700)
+    const rename = (t: string) => (t === 'Building' ? to : t);
+    schemas[1] = createOntologySchema({
+      entities: SCHEMA.entities.map((e) => ({ ...e, type: rename(e.type) })),
+      relations: SCHEMA.relations.map((r) => ({ ...r, subject: rename(r.subject), object: rename(r.object) })),
+    });
     await user.click(screen.getByRole('button', { name: '수정 모드' }));
   }
 
@@ -293,12 +303,13 @@ describe('온톨로지 — 이름 바꾼 타입의 필터 이어받기(WD-1653)'
     }).handler;
 
   it('부분 선택에서 꺼 둔 타입 이름을 바꾸면 새 이름도 꺼진 채 남는다 (WD-1653)', async () => {
-    const { user } = renderOntology('model', { handlers: [renameHandler('Bldg'), ...ontologyHandlers()] });
+    const schemas = { 1: createOntologySchema() };
+    const { user } = renderOntology('model', { handlers: [renameHandler('Bldg'), ...ontologyHandlers({ schemas })] });
     await expectNodeCount('schema-graph', 6);
     await user.click(typeButton(/^Building/));
     await expectNodeCount('schema-graph', 5);
 
-    await renameBuilding(user, 'Bldg');
+    await renameBuilding(user, 'Bldg', schemas);
 
     // 이름만 바뀐 같은 타입이다 — 꺼 둔 채로 이어받아 다시 보이지 않는다
     expect(typeButton(/^Bldg/)).toHaveAttribute('aria-pressed', 'false');
@@ -331,7 +342,8 @@ describe('온톨로지 — 이름 바꾼 타입의 필터 이어받기(WD-1653)'
   });
 
   it('0개 선택 중 타입 이름을 바꿔도 0개 선택이 유지된다 (WD-1653)', async () => {
-    const { user } = renderOntology('model', { handlers: [renameHandler('Bldg'), ...ontologyHandlers()] });
+    const schemas = { 1: createOntologySchema() };
+    const { user } = renderOntology('model', { handlers: [renameHandler('Bldg'), ...ontologyHandlers({ schemas })] });
     await expectNodeCount('schema-graph', 6);
     for (const chip of typeButtons()) {
       await user.click(chip);
@@ -339,7 +351,7 @@ describe('온톨로지 — 이름 바꾼 타입의 필터 이어받기(WD-1653)'
     }
     expect(await screen.findByTestId('schema-graph-no-types')).toBeInTheDocument();
 
-    await renameBuilding(user, 'Bldg');
+    await renameBuilding(user, 'Bldg', schemas);
 
     expect(await screen.findByTestId('schema-graph-no-types')).toBeInTheDocument();
     expect(typeButton(/^Bldg/)).toHaveAttribute('aria-pressed', 'false');
@@ -381,12 +393,13 @@ describe('온톨로지 — 이름 바꾼 타입의 필터 이어받기(WD-1653)'
   });
 
   it('켜 둔 타입 이름을 바꾸면 켜진 채 남는다 (WD-1653)', async () => {
-    const { user } = renderOntology('model', { handlers: [renameHandler('Bldg'), ...ontologyHandlers()] });
+    const schemas = { 1: createOntologySchema() };
+    const { user } = renderOntology('model', { handlers: [renameHandler('Bldg'), ...ontologyHandlers({ schemas })] });
     await expectNodeCount('schema-graph', 6);
     await user.click(typeButton(/^Cause/));
     expect(typeButton(/^Cause/)).toHaveAttribute('aria-pressed', 'false');
 
-    await renameBuilding(user, 'Bldg');
+    await renameBuilding(user, 'Bldg', schemas);
 
     expect(typeButton(/^Bldg/)).toHaveAttribute('aria-pressed', 'true');
     expect(typeButton(/^Cause/)).toHaveAttribute('aria-pressed', 'false');

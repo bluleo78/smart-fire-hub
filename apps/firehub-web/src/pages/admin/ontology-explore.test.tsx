@@ -880,6 +880,48 @@ describe('온톨로지 — 타입 이름 재동기화(WD-1700)', () => {
     expect(within(drawer()).queryByText(OLD_TYPE, { exact: true })).not.toBeInTheDocument();
   });
 
+  it('다시 받은 그래프에서 고른 노드가 사라지면 상세를 닫는다', async () => {
+    const server = resyncServer();
+    const view = await openWithDrawer(server);
+    const gone = GRAPH.nodes[0].key;
+
+    server.graph = {
+      nodes: GRAPH.nodes.filter((n) => n.key !== gone),
+      edges: GRAPH.edges.filter((e) => e.subjectKey !== gone && e.objectKey !== gone),
+    };
+    await refetchGraphNow(view);
+
+    await waitFor(() => expect(screen.queryByTestId('node-detail-drawer')).not.toBeInTheDocument());
+  });
+
+  it('상세 안에 초점이 있는 채 노드가 사라지면 초점이 body 로 떨어지지 않는다', async () => {
+    const server = resyncServer();
+    const view = await openWithDrawer(server);
+    within(screen.getByTestId('node-detail-drawer')).getByRole('button', { name: '닫기' }).focus();
+
+    server.graph = { nodes: GRAPH.nodes.slice(1), edges: [] };
+    await refetchGraphNow(view);
+
+    await waitFor(() => expect(screen.queryByTestId('node-detail-drawer')).not.toBeInTheDocument());
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+  });
+
+  it('수정 모드에서 쓴 재동기화는 수정 모드를 나오면 다시 시도한다', async () => {
+    const server = resyncServer();
+    const view = renderOntology('model', { handlers: server.handlers() });
+    const toggle = await screen.findByRole('button', { name: '수정 모드' });
+    await waitFor(() => expect(server.graphCalls()).toBe(1));
+    await view.user.click(toggle);
+
+    server.graph = { ...GRAPH, nodes: GRAPH.nodes.map((n, i) => (i === 0 ? { ...n, type: '새타입' } : n)) };
+    await refetchGraphNow(view);
+    await settle();
+    const whilePaused = server.graphCalls();
+
+    await view.user.click(toggle);
+    await waitFor(() => expect(server.graphCalls()).toBeGreaterThan(whilePaused));
+  });
+
   it('이름이 그대로면 스키마를 다시 받아도 그래프는 다시 받지 않는다', async () => {
     const server = resyncServer();
     const view = renderOntology('explore', { handlers: server.handlers() });

@@ -164,6 +164,38 @@ describe('useGraphSchemaResync', () => {
     expect(refetchGraph).toHaveBeenCalledTimes(9);
   });
 
+  it('멈춘 동안 시도를 다 썼어도, 풀릴 때 모르는 타입이 남아 있으면 다시 받는다', async () => {
+    const { update, refetchGraph, refetchSchema } = setup({ paused: true, nodes: [node('새타입')] });
+    await advance(60_000);
+    expect(refetchGraph).toHaveBeenCalledTimes(3);
+    update({ paused: false });
+    await advance(60_000);
+    expect(refetchGraph).toHaveBeenCalledTimes(6);
+    expect(refetchSchema).toHaveBeenCalledTimes(2);
+    // 고아 타입이 남아도 다시 여는 것은 한 번뿐 — 수정 모드를 드나들 때마다 받지 않는다
+    update({ paused: true });
+    update({ paused: false });
+    await advance(60_000);
+    expect(refetchGraph).toHaveBeenCalledTimes(6);
+  });
+
+  it('멈춘 채 다른 온톨로지로 갔다 돌아와도 그 서명은 다시 연다', async () => {
+    const { update, refetchGraph } = setup({ paused: true, nodes: [node('새타입')] });
+    await advance(60_000);
+    update({ ontologyId: 2, paused: false, entities: [entity(9, 'X')], nodes: [node('X')] });
+    await advance(60_000);
+    update({ ontologyId: 1, entities: [entity(1, 'CA03')], nodes: [node('새타입')] });
+    await advance(60_000);
+    expect(refetchGraph).toHaveBeenCalledTimes(6);
+  });
+
+  it('어긋남이 없으면 멈춤이 풀려도 다시 받지 않는다', async () => {
+    const { update, refetchGraph } = setup({ paused: true });
+    update({ paused: false });
+    await advance(60_000);
+    expect(refetchGraph).toHaveBeenCalledTimes(0);
+  });
+
   it('StrictMode 의 effect 재실행 뒤에도 재시도가 살아 있다', async () => {
     const refetchGraph = vi.fn();
     renderHook(
