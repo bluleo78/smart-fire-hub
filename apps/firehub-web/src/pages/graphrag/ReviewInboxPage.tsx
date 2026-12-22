@@ -398,31 +398,53 @@ export default function ReviewInboxPage() {
     handleApiError(err, fallback);
   };
 
-  const doApprove = async (id: number, correctedValue?: string) => {
+  // 처리 중인 검수 항목 id (WD-1718) — 확인 버튼을 같은 틱에 두 번 누르면 두 번째 클릭이 다시 그리기 전의
+  // 같은 confirmTarget 으로 들어와 요청이 두 번 나가고(둘째는 409) 실패 토스트가 함께 뜬다.
+  // state 는 다시 그려져야 반영되므로 동기로 읽고 쓰는 ref 로 막는다. id 단위라 다른 항목의 확정은 막지 않는다.
+  const inFlightIdsRef = useRef<Set<number> | null>(null);
+  inFlightIdsRef.current ??= new Set();
+
+  /**
+   * 한 항목의 확정 요청을 한 번만 보내는 공통 틀(WD-1718) — 같은 id 가 처리 중이면 아무것도 하지 않고,
+   * 끝나면(성공·실패 모두) id 를 빼 실패 뒤 같은 항목을 다시 확정할 수 있게 한다. 승인·거부가 같은 틀을 쓴다.
+   */
+  const runDecision = async (id: number, decide: () => Promise<void>) => {
+    const inFlight = inFlightIdsRef.current!;
+    if (inFlight.has(id)) return;
+    inFlight.add(id);
     setProcessingId(id);
     try {
-      const result = await approve.mutateAsync({ id, correctedValue });
-      // 성공 응답 뒤에 지운다 — 요청 전에 지우면 실패 때 입력이 유실된다(WD-1655)
-      clearCorrection(id);
-      // (WD-1668) 이름이 다른 기존 노드에 합쳐졌으면(mergedIntoName) 새 노드가 생기지 않았음을 알려 「적재했는데 안 보임」 혼동을 막는다.
-      toast.success(result?.mergedIntoName ? `기존 노드 '${result.mergedIntoName}'에 합쳤습니다.` : '검수를 승인했습니다.');
-      restoreFocusIfRowGone();
-    } catch (err) { reportFailure(err, '승인 처리에 실패했습니다.', id); }
-    finally { setProcessingId(null); }
+      await decide();
+    } finally {
+      inFlight.delete(id);
+      setProcessingId(null);
+    }
   };
-  const doReject = async (id: number) => {
-    setProcessingId(id);
-    try {
-      await reject.mutateAsync(id);
-      clearCorrection(id);
-      toast.success('검수를 거부했습니다.');
-      restoreFocusIfRowGone();
-    } catch (err) { reportFailure(err, '거부 처리에 실패했습니다.', id); }
-    finally { setProcessingId(null); }
-  };
+
+  const doApprove = (id: number, correctedValue?: string) =>
+    runDecision(id, async () => {
+      try {
+        const result = await approve.mutateAsync({ id, correctedValue });
+        // 성공 응답 뒤에 지운다 — 요청 전에 지우면 실패 때 입력이 유실된다(WD-1655)
+        clearCorrection(id);
+        // (WD-1668) 이름이 다른 기존 노드에 합쳐졌으면(mergedIntoName) 새 노드가 생기지 않았음을 알려 「적재했는데 안 보임」 혼동을 막는다.
+        toast.success(result?.mergedIntoName ? `기존 노드 '${result.mergedIntoName}'에 합쳤습니다.` : '검수를 승인했습니다.');
+        restoreFocusIfRowGone();
+      } catch (err) { reportFailure(err, '승인 처리에 실패했습니다.', id); }
+    });
+  const doReject = (id: number) =>
+    runDecision(id, async () => {
+      try {
+        await reject.mutateAsync(id);
+        clearCorrection(id);
+        toast.success('검수를 거부했습니다.');
+        restoreFocusIfRowGone();
+      } catch (err) { reportFailure(err, '거부 처리에 실패했습니다.', id); }
+    });
 
   // 확인 클릭 → 다이얼로그를 먼저 닫고 → 기존 mutation 경로를 그대로 호출한다.
   // 닫기를 먼저 하는 이유: 실패(409) 시 사유 토스트와 잔존 행이 오버레이 뒤에 가려지면 안 된다(#310 동작 보존).
+  // 같은 틱의 두 번째 클릭은 아직 닫히기 전의 confirmTarget 으로 다시 들어오지만 doApprove/doReject 의 처리 중 id 가드가 막는다(WD-1718).
   const handleConfirm = () => {
     const target = confirmTarget;
     if (!target) return;

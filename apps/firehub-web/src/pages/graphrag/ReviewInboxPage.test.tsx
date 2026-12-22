@@ -1557,3 +1557,73 @@ describe('처리 불가 표시 (WD-1695)', () => {
     expect(screen.getByRole('button', { name: /— 승인 — 처리 불가: / })).toBeDisabled();
   });
 });
+
+describe('확인 더블클릭 중복 요청 (WD-1718)', () => {
+  // 같은 틱에 확인 버튼을 두 번 누른다 — React 가 다시 그리기 전이라 두 번째 클릭도 같은 확인 대상으로 들어온다
+  const doubleClickConfirm = () => {
+    const btn = confirmAction();
+    act(() => { btn.click(); btn.click(); });
+  };
+
+  it('확인 버튼을 같은 틱에 두 번 눌러도 승인 요청은 한 번, 성공 토스트만 뜬다', async () => {
+    const holder = { items: [createSynonymReviewItem()] };
+    let n = 0;
+    // 실제 서버처럼 두 번째 요청은 409 「이미 처리됨」 — 가드가 없으면 실패 토스트가 함께 뜬다
+    const approve = captureRequests('post', `${LIST}/1/approve`, () => {
+      n += 1;
+      if (n > 1) return errorResponse(409, '이미 처리된 항목입니다(status=approved): 1');
+      holder.items = [];
+      return createSynonymReviewItem({ status: 'approved' });
+    });
+    const view = renderInbox([simpleList(holder).handler, approve.handler]);
+
+    await screen.findByText('전기적 요인');
+    await view.user.click(verbButton('승인'));
+    doubleClickConfirm();
+
+    await findToast('검수를 승인했습니다.');
+    expect(await screen.findByText('검수 대기 중인 항목이 없습니다.')).toBeInTheDocument();
+    expect(approve.calls).toHaveLength(1);
+    expect(screen.queryByText(/이미 다른 사용자가 처리한 항목입니다/)).toBeNull();
+  });
+
+  it('거부 확인도 같은 틱 두 번 눌러 요청이 한 번만 나간다', async () => {
+    const holder = { items: [createSynonymReviewItem()] };
+    let n = 0;
+    const reject = captureRequests('post', `${LIST}/1/reject`, () => {
+      n += 1;
+      if (n > 1) return errorResponse(409, '이미 처리된 항목입니다(status=rejected): 1');
+      holder.items = [];
+      return createSynonymReviewItem({ status: 'rejected' });
+    });
+    const view = renderInbox([simpleList(holder).handler, reject.handler]);
+
+    await screen.findByText('전기적 요인');
+    await view.user.click(verbButton('거부'));
+    doubleClickConfirm();
+
+    await findToast('검수를 거부했습니다.');
+    expect(await screen.findByText('검수 대기 중인 항목이 없습니다.')).toBeInTheDocument();
+    expect(reject.calls).toHaveLength(1);
+    expect(screen.queryByText(/이미 다른 사용자가 처리한 항목입니다/)).toBeNull();
+  });
+
+  it('승인 실패(500) 뒤에는 같은 항목을 다시 확정할 수 있다', async () => {
+    let n = 0;
+    const approve = captureRequests('post', `${LIST}/1/approve`, () => {
+      n += 1;
+      return n === 1 ? errorResponse(500, '서버 오류') : createSynonymReviewItem({ status: 'approved' });
+    });
+    const view = renderInbox([simpleList({ items: [createSynonymReviewItem()] }).handler, approve.handler]);
+
+    await screen.findByText('전기적 요인');
+    await view.user.click(verbButton('승인'));
+    await view.user.click(confirmAction());
+    await waitFor(() => expect(approve.calls).toHaveLength(1));
+    await findToast('서버 오류');
+
+    await view.user.click(verbButton('승인'));
+    await view.user.click(confirmAction());
+    await waitFor(() => expect(approve.calls).toHaveLength(2));
+  });
+});
