@@ -61,6 +61,7 @@ import type {
   OntologyStatus,
 } from '@/types/ontology';
 
+import { GRAPH_FRESHNESS_SLOT_CLASS, GraphFreshnessControl } from './components/GraphFreshnessControl';
 import InstanceGraph from './components/InstanceGraph';
 import DeleteTypeConfirm from './components/model-editor/DeleteTypeConfirm';
 import EntityInspector from './components/model-editor/EntityInspector';
@@ -89,6 +90,12 @@ import {
   writeLastOntologyId,
 } from './ontologySelection';
 import { useGraphSchemaResync } from './useGraphSchemaResync';
+
+// 그래프 탐색 전용 조회 옵션(WD-1691) — staleTime 0 으로 재진입·온톨로지 왕복 때 캐시를 보이며 다시 받고,
+// 수 MB 응답이라 창 포커스 재조회는 끈다(낡음은 툴바 새로고침·승인 무효화로 다룬다).
+// 그래프 탐색 탭에만 준다 — 지식 모델 탭은 범위 밖이고, 거기서 매번 다시 받으면 삭제 확인 창의 노드 수가 진입 직후
+// 「확인하지 못함」이 된다(WD-1691 리뷰). 탭만 바뀌어 옵션이 달라지면 TanStack 은 다시 받지 않는다(같은 쿼리).
+const EXPLORE_GRAPH_OPTIONS = { staleTime: 0, refetchOnWindowFocus: false } as const;
 
 // 캔버스 로딩 중 표시하는 스켈레톤 — 컨테이너를 꽉 채워 레이아웃 시프트를 막는다.
 // testid 를 붙인 이유: "로딩 중에는 빈 상태를 단정하지 않는다"를 검증할 때 문구 부재(toHaveCount(0))로
@@ -794,7 +801,7 @@ export default function OntologyPage() {
     error: graphError,
     dataUpdatedAt: graphDataUpdatedAt,
     refetch: refetchGraph,
-  } = useOntologyGraph(effectiveOntologyId);
+  } = useOntologyGraph(effectiveOntologyId, tab === 'instance' ? EXPLORE_GRAPH_OPTIONS : undefined);
   // 다시 해도 같은 실패(403 등)로 조회가 거절된 상태 — 일시 오류(5xx·네트워크)는 해당하지 않는다(WD-1700).
   const graphDenied = isGraphError && !isRetryableLoadError(graphError);
   // 받은 그래프 없이 실제 오프라인으로 보류됐는지(WD-1704) — 캐시된 그래프가 있으면 false 라 보던 그래프를 유지한다.
@@ -1731,12 +1738,11 @@ export default function OntologyPage() {
           {/* search-first: 검색을 캔버스 위 별도 줄이 아닌 툴바로 승격(인스턴스 탭에서만 의미 있음, WD-28). */}
           {showGraphTools && (
             <>
-              {/* 최소 폭(min-w-48)을 둬 좁은 화면에서는 온톨로지 선택 상자 옆에서 90px 로 줄지 않고 다음 줄로 내려간다(WD-373).
+              {/* 최소 폭(min-w-48)을 둬 좁은 화면(md 미만)에서는 온톨로지 선택 상자 옆에서 90px 로 줄지 않고 다음 줄로 내려간다(WD-373).
                   다음 줄에서는 flex-1 로 넓어져(최대 max-w-sm) 검색어가 보인다.
-                  md~xl 은 192px(w-48)로 두고 2xl 부터 256px — 1280px(사이드바 펼침, 툴바 약 992px)에서
-                  w-64 면 여유가 18px 뿐이라 글꼴 메트릭이 조금만 넓어도 오른쪽 묶음이 둘째 줄로 내려갔다.
-                  64px 를 줄여 그 폭에서도 한 줄을 실제로 보장한다(WD-840). */}
-              <SearchInput placeholder="이름 검색" value={search} onChange={setSearch} inputRef={searchInputRef} className={cn('min-w-48 md:w-48 2xl:w-64', slotHidden)} />
+                  md~xl 은 128px(w-32, 최소도 같게)로 두고 2xl 부터 256px — 1280px(사이드바 펼침, 툴바 약 992px)에서
+                  기준 시각·새로고침 자리(112px, WD-1691)까지 한 줄에 들어가도록 줄였다(WD-840·WD-1691). */}
+              <SearchInput placeholder="이름 검색" value={search} onChange={setSearch} inputRef={searchInputRef} className={cn('min-w-48 md:min-w-32 md:w-32 2xl:w-64', slotHidden)} />
               {/* 타입 묶기 토글 — 타입별 compound 번들로 접어 밀집을 줄인다. */}
               <Button
                 variant={grouped ? 'secondary' : 'ghost'}
@@ -1748,6 +1754,19 @@ export default function OntologyPage() {
                 <Boxes className="h-4 w-4" />
                 타입 묶기
               </Button>
+              {/* WD-1691: 기준 시각·새로고침 — 낡은 그래프를 최신으로 오인하지 않게. 그래프가 있고 읽을 수 있으며 온라인일 때만(숨김 사유는 graphUnavailable 주석 참고) */}
+              {/* 보이지 않는 동안(응답 대기·0건·조회 실패·읽기 제한·오프라인)에는 같은 폭의 빈 자리를 둬, 응답이 와서
+                  컨트롤이 생기거나 사라질 때 툴바가 줄바꿈되며 그래프 영역·제목이 밀리지 않게 한다(WD-1354 와 같은 이유). */}
+              {!!graph && !graphUnavailable && isOnline ? (
+                <GraphFreshnessControl
+                  dataUpdatedAt={graphDataUpdatedAt}
+                  isFetching={isGraphFetching}
+                  isError={isGraphError}
+                  onRefresh={() => void refetchGraph({ cancelRefetch: false })}
+                />
+              ) : (
+                <div aria-hidden="true" className={GRAPH_FRESHNESS_SLOT_CLASS} />
+              )}
             </>
           )}
         </div>
