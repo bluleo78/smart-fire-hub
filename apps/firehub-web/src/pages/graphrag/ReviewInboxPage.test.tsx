@@ -1627,3 +1627,81 @@ describe('확인 더블클릭 중복 요청 (WD-1718)', () => {
     await waitFor(() => expect(approve.calls).toHaveLength(2));
   });
 });
+
+describe('여러 항목 동시 확정 — 처리 중 표시 (WD-1719)', () => {
+  it('먼저 끝난 요청이 아직 요청 중인 다른 항목의 처리 중 표시를 지우지 않는다', async () => {
+    // 두 행의 버튼을 가르려고 둘째 항목의 대상 표기를 다르게 둔다
+    const second = createSynonymReviewItem({ id: 5, payload: { entityType: 'Cause', nameA: '노후 배선', nameB: '합선 흔적' } });
+    const holder = { items: [createSynonymReviewItem(), second] };
+    const gate1 = createGate();
+    const gate5 = createGate();
+    const approve = captureRequests('post', `${LIST}/1/approve`, async () => {
+      await gate1.promise;
+      holder.items = holder.items.filter((i) => i.id !== 1);
+      return createSynonymReviewItem({ status: 'approved' });
+    });
+    const reject = captureRequests('post', `${LIST}/5/reject`, async () => {
+      await gate5.promise;
+      holder.items = holder.items.filter((i) => i.id !== 5);
+      return { ...second, status: 'rejected' };
+    });
+    const view = renderInbox([simpleList(holder).handler, approve.handler, reject.handler]);
+
+    await screen.findByText('노후 배선');
+    await view.user.click(screen.getByRole('button', { name: /전기적 요인.*— 승인$/ }));
+    await view.user.click(confirmAction());
+    await waitFor(() => expect(approve.calls).toHaveLength(1));
+    await view.user.click(screen.getByRole('button', { name: /노후 배선.*— 거부$/ }));
+    await view.user.click(confirmAction());
+    await waitFor(() => expect(reject.calls).toHaveLength(1));
+
+    // 1 이 먼저 끝난다 — 5 는 아직 요청 중이라 처리 중 표시(버튼 비활성)가 남아야 한다
+    gate1.release();
+    await findToast('검수를 승인했습니다.');
+    await waitFor(() => expect(screen.queryByText('전기적 요인')).toBeNull());
+    expect(screen.getByRole('button', { name: /노후 배선.*— 승인$/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /노후 배선.*— 거부$/ })).toBeDisabled();
+
+    gate5.release();
+    await findToast('검수를 거부했습니다.');
+    expect(await screen.findByText('검수 대기 중인 항목이 없습니다.')).toBeInTheDocument();
+  });
+
+  it('나중 요청이 실패(500)로 먼저 끝나면 그 행만 다시 켜지고, 아직 요청 중인 앞 행은 처리 중으로 남는다', async () => {
+    // 실패로 행이 남는 경우 — 처리 중 집합에서 자기 id 만 빠지는지(남은 행의 버튼이 다시 켜지는지) 본다
+    const second = createSynonymReviewItem({ id: 5, payload: { entityType: 'Cause', nameA: '노후 배선', nameB: '합선 흔적' } });
+    const holder = { items: [createSynonymReviewItem(), second] };
+    const gate1 = createGate();
+    const gate5 = createGate();
+    const approve = captureRequests('post', `${LIST}/1/approve`, async () => {
+      await gate1.promise;
+      holder.items = holder.items.filter((i) => i.id !== 1);
+      return createSynonymReviewItem({ status: 'approved' });
+    });
+    const reject = captureRequests('post', `${LIST}/5/reject`, async () => {
+      await gate5.promise;
+      return errorResponse(500, '서버 오류');
+    });
+    const view = renderInbox([simpleList(holder).handler, approve.handler, reject.handler]);
+
+    await screen.findByText('노후 배선');
+    await view.user.click(screen.getByRole('button', { name: /전기적 요인.*— 승인$/ }));
+    await view.user.click(confirmAction());
+    await waitFor(() => expect(approve.calls).toHaveLength(1));
+    await view.user.click(screen.getByRole('button', { name: /노후 배선.*— 거부$/ }));
+    await view.user.click(confirmAction());
+    await waitFor(() => expect(reject.calls).toHaveLength(1));
+
+    // 5 가 실패로 먼저 끝난다 — 5 행은 다시 켜지고, 1 행은 아직 요청 중이라 비활성으로 남는다
+    gate5.release();
+    await findToast('서버 오류');
+    await waitFor(() => expect(screen.getByRole('button', { name: /노후 배선.*— 거부$/ })).toBeEnabled());
+    expect(screen.getByRole('button', { name: /노후 배선.*— 승인$/ })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /전기적 요인.*— 승인$/ })).toBeDisabled();
+
+    gate1.release();
+    await findToast('검수를 승인했습니다.');
+    await waitFor(() => expect(screen.queryByText('전기적 요인')).toBeNull());
+    expect(screen.getByRole('button', { name: /노후 배선.*— 승인$/ })).toBeEnabled();
+  });
+});

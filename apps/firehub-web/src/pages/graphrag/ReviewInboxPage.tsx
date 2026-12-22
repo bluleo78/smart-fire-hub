@@ -292,7 +292,9 @@ export default function ReviewInboxPage() {
       void queryClient.invalidateQueries({ queryKey: reviewItemsPendingKey(filter), exact: true, refetchType: 'none' });
     }
   }, [staleError, isStale, filter, queryClient]);
-  const [processingId, setProcessingId] = useState<number | null>(null);
+  // WD-1719: 처리 중인 항목 id 집합 — 단일값이면 여러 항목을 잇달아 확정할 때 먼저 끝난 요청이
+  // 아직 요청 중인 다른 항목의 처리 중 표시(버튼 비활성·고정)를 지워 버린다. 항목별로 넣고 뺀다.
+  const [processingIds, setProcessingIds] = useState<ReadonlySet<number>>(() => new Set());
   // WD-1655: 속성 정정값(행 id → 입력값)을 행이 아니라 페이지가 든다. 행은 탭을 옮기면 언마운트돼
   // 행 안 state 로는 탭 왕복에 입력이 사라졌다. 값은 처리 성공·이미 처리됨(409)으로 행이 사라질 때만 지운다.
   const [corrections, setCorrections] = useState<Record<number, string>>({});
@@ -335,11 +337,11 @@ export default function ReviewInboxPage() {
   }, [tableRef]);
   // 화면 밖이어도 늘 그릴 행 — 확인 대화상자를 연 행(닫을 때 초점이 돌아갈 「거부」 버튼, #337)과 처리 중인 행
   const pinnedIds = useMemo(() => {
-    const ids: number[] = [];
-    if (confirmTarget) ids.push(confirmTarget.row.id);
-    if (processingId !== null) ids.push(processingId);
-    return ids;
-  }, [confirmTarget, processingId]);
+    // 처리 중인 모든 행을 고정한다(WD-1719) — Set 으로 모아 확인 대상 행과 겹쳐도 한 번만 들어간다
+    const ids = new Set(processingIds);
+    if (confirmTarget) ids.add(confirmTarget.row.id);
+    return [...ids];
+  }, [confirmTarget, processingIds]);
   // 「필터 초기화」 뒤 빈 행(버튼)이 사라져 초점이 body 로 떨어지지 않게 「전체」 탭으로 옮긴다(WD-1635, WD-985)
   const allTabRef = useRef<HTMLButtonElement>(null);
   // 0건 빈 행 — 종류 필터가 걸린 0건은 전체 0건과 갈라 「조건에 맞는 …」과 필터 초기화를 둔다.
@@ -412,12 +414,17 @@ export default function ReviewInboxPage() {
     const inFlight = inFlightIdsRef.current!;
     if (inFlight.has(id)) return;
     inFlight.add(id);
-    setProcessingId(id);
+    setProcessingIds((prev) => new Set(prev).add(id));
     try {
       await decide();
     } finally {
       inFlight.delete(id);
-      setProcessingId(null);
+      // 이 항목만 뺀다(WD-1719) — 다른 항목의 요청이 아직 진행 중일 수 있다
+      setProcessingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
     }
   };
 
@@ -537,7 +544,7 @@ export default function ReviewInboxPage() {
           {/* WD-1688: 항목(본 행 + 근거 행)마다 tbody 로 묶어 행이 30개를 넘으면 화면 근처만 그린다 */}
           {pending && pending.length > 0 && (
             <ReviewRowsWindow
-              rows={pending} table={tableEl} pinnedIds={pinnedIds} processingId={processingId} canDecide={canDecide}
+              rows={pending} table={tableEl} pinnedIds={pinnedIds} processingIds={processingIds} canDecide={canDecide}
               corrections={corrections} openEvidence={openEvidence}
               onRequestConfirm={setConfirmTarget} onCorrectedValueChange={setCorrection} onToggleEvidence={toggleEvidence}
             />
@@ -610,7 +617,8 @@ function ReviewRowsWindow(props: {
   table: HTMLTableElement | null;
   /** 화면 밖이어도 그려 둘 행 id(대화상자를 연 행·처리 중인 행) */
   pinnedIds: readonly number[];
-  processingId: number | null;
+  /** 요청 중인 항목 id 집합(WD-1719) */
+  processingIds: ReadonlySet<number>;
   canDecide: boolean;
   corrections: Record<number, string>;
   openEvidence: ReadonlySet<number>;
@@ -618,7 +626,7 @@ function ReviewRowsWindow(props: {
   onCorrectedValueChange: (id: number, value: string) => void;
   onToggleEvidence: (id: number) => void;
 }) {
-  const { rows, table, pinnedIds, processingId, canDecide, corrections, openEvidence } = props;
+  const { rows, table, pinnedIds, processingIds, canDecide, corrections, openEvidence } = props;
   // 행 키를 항목 id 로 — 목록이 바뀌어도 잰 높이·초점이 그 행을 따라간다
   const getItemKey = useCallback((i: number) => rows[i]?.id ?? i, [rows]);
   // 표 요소를 넘긴다(항목마다 tbody 라 하나의 tbody 가 없다). 표 시작 오프셋에 머리 행 높이가 빠지지만 덧그림(OVERSCAN) 안이라 가려지지 않는다
@@ -633,7 +641,7 @@ function ReviewRowsWindow(props: {
           // 초점 행을 범위 밖에 남긴 경우에만 그 사이 높이를 채운다
           gapBefore > 0 && <ReviewSpacer key={`gap-${row.id}`} height={gapBefore} colSpan={colCount} />,
           <ReviewRow
-            key={row.id} row={row} processing={processingId === row.id} canDecide={canDecide}
+            key={row.id} row={row} processing={processingIds.has(row.id)} canDecide={canDecide}
             onRequestConfirm={props.onRequestConfirm}
             correctedValue={corrections[row.id] ?? ''}
             onCorrectedValueChange={props.onCorrectedValueChange}
