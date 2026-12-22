@@ -4,6 +4,7 @@ import type { GraphData } from '@/types/ontology';
 
 import { mockOntologyGraph, setupAdminAuth, setupOntologyMocks } from '../../fixtures/admin.fixture';
 import { expect, test } from '../../fixtures/auth.fixture';
+import { createPerfGraph, type GraphPerfWindow, installGraphPerfProbe } from '../../fixtures/graph-perf';
 
 /**
  * (WD-1686·WD-1687) 그래프 탐색 평탄 euler 배치를 Web Worker 로 옮기고, 요소 추가·드러내기를 청크로 쪼갠 변경의 E2E 측정·동작 spec.
@@ -17,62 +18,17 @@ import { expect, test } from '../../fixtures/auth.fixture';
  *   addInitScript 로 window.Worker 를 지워(= 동기 배치로 대체되는 환경) 같은 spec 에서 두 모드로 잰다.
  */
 
-/** 그래프 모양: 6개 타입에 노드를 고르게 나누고, 타입을 가로지르는 관계를 edgeCount 개 건다(결정적). */
-function createFlatGraph(nodeCount: number, edgeCount: number): GraphData {
-  const types = ['Incident', 'Damage', 'Cause', 'Building', 'Equipment', 'Regulation'];
-  const nodes = Array.from({ length: nodeCount }, (_, i) => ({
-    key: `wd1686-${i}`,
-    type: types[i % types.length],
-    name: `노드 ${i}`,
-    sourceChunkCount: 1,
-    schemaVersion: 1,
-    ontologyId: 1,
-  }));
-  const edges = Array.from({ length: edgeCount }, (_, i) => ({
-    subjectKey: nodes[i % nodeCount].key,
-    type: 'RELATES_TO',
-    objectKey: nodes[(i * 7 + 13) % nodeCount].key,
-  }));
-  return { nodes, edges };
-}
-
-// 페이지 안에서 채우는 기록(「배치 중…」 표시 시각·입력 시각·long task).
-type Record1686 = {
-  shownAt?: number;
-  hiddenAt?: number;
-  inputAt?: number;
-  longTasks: Array<{ startTime: number; duration: number }>;
-};
-type Win1686 = Window & { __wd1686: Record1686; __ontologyEulerWorkerRuns?: number };
-
-/** 페이지 스크립트보다 먼저 long task 관측자를 걸고, noWorker 면 Worker 를 지워 동기 배치 환경으로 만든다. */
-async function installProbes(page: Page, noWorker: boolean) {
-  await page.addInitScript((disableWorker: boolean) => {
-    if (disableWorker) Object.defineProperty(window, 'Worker', { value: undefined, configurable: true });
-    const rec: Record1686 = { longTasks: [] };
-    (window as unknown as Win1686).__wd1686 = rec;
-    new PerformanceObserver((list) => {
-      for (const e of list.getEntries()) rec.longTasks.push({ startTime: e.startTime, duration: e.duration });
-    }).observe({ type: 'longtask', buffered: true });
-    // 이름 검색에 글자가 반영된(input 이벤트) 첫 시각.
-    document.addEventListener('input', () => (rec.inputAt ??= performance.now()), true);
-    // 배치 표시가 붙은/떨어진 시각 — 메인 스레드가 막히면 Playwright 폴링이 끼어들 수 없어 페이지 안에서 잰다.
-    // 문서가 만들어지는 시점엔 body 가 없을 수 있어 DOMContentLoaded 뒤에 관찰을 시작한다.
-    document.addEventListener('DOMContentLoaded', () => {
-      new MutationObserver(() => {
-        const el = document.querySelector('[data-testid="instance-graph-laying-out"]');
-        if (el && rec.shownAt === undefined) rec.shownAt = performance.now();
-        // 배치 중 입력으로 필터가 바뀌면 배치가 처음부터 다시 돌아 표시가 잠깐 내려갔다 다시 뜬다 — 마지막으로 내려간 시각만 센다.
-        if (el) rec.hiddenAt = undefined;
-        if (!el && rec.shownAt !== undefined && rec.hiddenAt === undefined) rec.hiddenAt = performance.now();
-      }).observe(document.body, { childList: true, subtree: true });
-    });
-  }, noWorker);
-}
+/** 그래프 모양: 6개 타입에 노드를 고르게 나누고, 타입을 가로지르는 관계를 edgeCount 개 건다(결정적, createPerfGraph). */
+const createFlatGraph = (nodeCount: number, edgeCount: number) =>
+  createPerfGraph(nodeCount, edgeCount, {
+    types: ['Incident', 'Damage', 'Cause', 'Building', 'Equipment', 'Regulation'],
+    keyPrefix: 'wd1686',
+  });
 
 /** 지식 모델 화면을 연 뒤 4x CPU 스로틀을 걸고, 사이드바 「그래프 탐색」 이동 클릭 → 배치 표시가 내려갈 때까지를 잰다. */
 async function runScenario(page: Page, graph: GraphData, noWorker: boolean, typeWhileLayout: boolean) {
-  await installProbes(page, noWorker);
+  // 페이지 스크립트보다 먼저 long task·표시·입력 관측자를 걸고, noWorker 면 Worker 를 지워 동기 배치 환경으로 만든다.
+  await installGraphPerfProbe(page, { noWorker });
   await setupAdminAuth(page);
   await setupOntologyMocks(page);
   await mockOntologyGraph(page, graph);
@@ -98,7 +54,7 @@ async function runScenario(page: Page, graph: GraphData, noWorker: boolean, type
 
   // 배치가 끝나(표시가 내려가) 노드가 전량(검색 입력 시엔 필터된 수) 그려질 때까지 기다린다.
   await expect(page.getByTestId('instance-graph')).toBeVisible({ timeout: 30_000 });
-  await expect.poll(() => page.evaluate(() => (window as unknown as Win1686).__wd1686.hiddenAt !== undefined), { timeout: 60_000 }).toBe(true);
+  await expect.poll(() => page.evaluate(() => (window as unknown as GraphPerfWindow).__graphPerf.hiddenAt !== undefined), { timeout: 60_000 }).toBe(true);
   // 표시가 다시 뜨지 않고(마지막 배치 끝) 대기 클래스 요소가 모두 드러날 때까지 기다린다 — 고정 시간에 기대지 않는다.
   await expect(page.getByTestId('instance-graph-laying-out')).toHaveCount(0);
   await expect
@@ -106,8 +62,8 @@ async function runScenario(page: Page, graph: GraphData, noWorker: boolean, type
     .toBe(0);
 
   const result = await page.evaluate((since: number) => {
-    const w = window as unknown as Win1686;
-    const rec = w.__wd1686;
+    const w = window as unknown as GraphPerfWindow;
+    const rec = w.__graphPerf;
     const end = rec.hiddenAt ?? performance.now();
     const inRange = rec.longTasks.filter((t) => t.startTime >= since && t.startTime <= end);
     return {

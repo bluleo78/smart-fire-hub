@@ -436,9 +436,10 @@ test.describe('지식그래프 타입 묶기 레이아웃 (WD-378)', { tag: '@la
     await expect(page.getByTestId('instance-graph')).toHaveAttribute('data-node-count', String(graph.nodes.length));
     await page.getByRole('button', { name: '타입 묶기' }).click();
     await expect.poll(() => groupCount(page)).toBe(0);
-    expect(await page.evaluate(() => (window as unknown as TestWindow).__ontologyCy.nodes().length)).toBe(
-      graph.nodes.length,
-    );
+    // (WD-1698) 묶기 해제는 평탄 청크 경로로 그려지므로 노드가 여러 청크에 걸쳐 들어온다 — 전부 드러날 때까지 기다린다.
+    await expect
+      .poll(() => page.evaluate(() => (window as unknown as TestWindow).__ontologyCy.nodes().length))
+      .toBe(graph.nodes.length);
     const flatAfter = await page.evaluate(
       (id) => (window as unknown as TestWindow).__ontologyCy.getElementById(id).position(),
       probeKey,
@@ -529,7 +530,9 @@ test.describe('지식그래프 타입 묶기 — 같은 관계 합치기 (WD-377
     // 묶기를 끄면 개별 관계 18가닥과 원래 노드 이름이 돌아온다
     await page.getByRole('button', { name: '타입 묶기' }).click();
     await expect.poll(() => groupCount(page)).toBe(0);
-    expect(await page.evaluate(() => (window as unknown as TestWindow).__ontologyCy.edges().length)).toBe(18);
+    // (WD-1698) 해제는 평탄 요소를 청크로 넣는다(노드 청크 뒤 엣지 청크) — 부모가 사라진 직후에는 엣지가 아직 덜 들어왔을 수 있어
+    // 다 들어올 때까지 폴링한다.
+    await expect.poll(() => page.evaluate(() => (window as unknown as TestWindow).__ontologyCy.edges().length)).toBe(18);
   });
 });
 
