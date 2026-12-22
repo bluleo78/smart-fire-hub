@@ -139,6 +139,22 @@ function afterNextPaint(fn: () => void): () => void {
 }
 
 /**
+ * cy.batch 안에서 난 예외를 batch 가 닫힌 뒤에 던진다. cytoscape 의 batch 는 콜백이 던지면 endBatch 를 부르지 않아,
+ * 그 인스턴스는 그 뒤로 화면을 갱신하지 않는다 — 오류 뒤 새 요소로 다시 그릴 때(WD-1699) 빈 캔버스로 남지 않게 한다.
+ */
+function runBatch(cy: cytoscape.Core, work: () => void) {
+  let failure: { error: unknown } | undefined;
+  cy.batch(() => {
+    try {
+      work();
+    } catch (error) {
+      failure = { error };
+    }
+  });
+  if (failure) throw failure.error;
+}
+
+/**
  * 편집 선택을 캔버스의 :selected 로 맞춘다(InstanceGraph 의 focusKey 동기화와 같은 패턴, cy 내장 select/unselect).
  * 선택 동기화 effect 와, 요소를 새로 넣는 지연 콜백(WD-1699)이 함께 쓴다.
  */
@@ -187,7 +203,8 @@ export default function SchemaGraph({
   const layoutPendingRef = useRef(false);
   // WD-1699: 지연 콜백(타이머)에서 난 요소 반영·필터 재배치 예외 — 렌더 중에 다시 던져 PageErrorBoundary 가 오류 화면을 띄우게 한다.
   // 객체로 감싸는 이유: undefined·0 같은 falsy 값이 던져져도 「오류 있음」으로 판별하기 위해.
-  const [elementError, setElementError] = useState<{ error: unknown } | null>(null);
+  // elements 는 오류를 낸 요소 묶음 — 요소가 바뀌면 옛 오류로 보고 무시한다(새 요소로 다시 그려 본다).
+  const [elementError, setElementError] = useState<{ error: unknown; elements: unknown } | null>(null);
   // tap 핸들러가 최신 콜백을 참조하도록 ref로 보관(핸들러는 mount 시 1회만 바인딩).
   const onTypeClickRef = useRef(onTypeClick);
   const editingRef = useRef(editing);
@@ -653,7 +670,7 @@ export default function SchemaGraph({
   // 엣지는 양 끝 노드 중 하나라도 숨었으면 숨긴다(cytoscape 는 숨은 노드의 엣지를 자동으로 숨기지 않는다).
   // 적용할 필터는 인자로 받는다 — 지연 작업이 잡아 둔 값과 실제 적용 값이 어긋나지 않게 한다.
   const applyFilter = useCallback((cy: cytoscape.Core, isActive: (type: string) => boolean) => {
-    cy.batch(() => {
+    runBatch(cy, () => {
       cy.nodes().forEach((n) => {
         n.toggleClass('filtered-out', !isActive(String(n.data('label'))));
       });
@@ -694,10 +711,10 @@ export default function SchemaGraph({
         try {
           work(cy);
         } catch (error) {
-          setElementError({ error });
+          setElementError({ error, elements });
         }
       }),
-    [],
+    [elements],
   );
 
   // 요소 갱신(스키마/테마 색 변경) → 다시 만들고 필터·선택을 함께 적용한 뒤 보이는 요소만 재배치.
@@ -709,7 +726,7 @@ export default function SchemaGraph({
     layoutPendingRef.current = true;
     const cancel = deferCanvasWork((cy) => {
       layoutPendingRef.current = false;
-      cy.batch(() => {
+      runBatch(cy, () => {
         cy.elements().remove();
         cy.add(elements);
       });
@@ -890,8 +907,8 @@ export default function SchemaGraph({
       .finally(() => setSubmitting(false));
   };
 
-  // 훅을 모두 부른 뒤에 던진다(WD-1699)
-  if (elementError) throw elementError.error;
+  // 훅을 모두 부른 뒤에 던진다. 지금 요소에서 난 오류일 때만 — 요소가 바뀌었으면 옛 오류다(WD-1699).
+  if (elementError && elementError.elements === elements) throw elementError.error;
 
   return (
     // relative: 대체 목록이 포커스 시 캔버스 위 오버레이로 뜨는 기준 박스이자(리뷰 N-2)
