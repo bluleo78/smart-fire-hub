@@ -211,7 +211,7 @@ test.describe('AI 검수 인박스', () => {
         let secondPageCount = 0;
         await page.route((url) => url.pathname === '/api/v1/graphrag/review-items', async (route) => {
           if (route.request().method() !== 'GET') return route.fallback();
-          const isSecond = new URL(route.request().url()).searchParams.get('page') === '1';
+          const isSecond = new URL(route.request().url()).searchParams.has('afterId'); // 둘째 쪽은 커서를 싣는다(WD-1721)
           if (!isSecond) {
             return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(page0Items) });
           }

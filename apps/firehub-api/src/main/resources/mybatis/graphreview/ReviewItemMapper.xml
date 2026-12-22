@@ -104,6 +104,11 @@
      WHERE graph_review_item.status = #{status}
        <if test="itemType != null">AND graph_review_item.item_type = #{itemType}</if>
        AND <include refid="visibleItem"/>
+       <!-- 키셋 커서(WD-1721) — 튜플 비교는 Tibero 에 없어 풀어 쓴다. 괄호가 없으면 OR 가 앞 필터를 뚫는다. -->
+       <if test="after != null">
+         AND (graph_review_item.created_at &gt; #{after.createdAt}
+              OR (graph_review_item.created_at = #{after.createdAt} AND graph_review_item.id &gt; #{after.id}))
+       </if>
      ORDER BY graph_review_item.created_at, graph_review_item.id
      <if test="limit != null"><include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.pageClause"/></if>
   </select>

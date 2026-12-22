@@ -27,13 +27,13 @@ const ALL_ITEMS = Array.from({ length: TOTAL }, (_, i) =>
 const ENTITY_ITEMS = [1, 2, 3].map((n) => createEntityReviewItem({ id: 1000 + n, payload: { entityType: 'Cause', name: `엔티티 ${n}`, sourceChunkIds: [9], relations: [] } }));
 
 interface InboxMock {
-  /** GET 요청 쪽 번호 기록 */
+  /** GET 요청 쪽 번호 기록 — 커서(afterId)에서 되짚는다(거부 전까지만 정확) */
   pages: number[];
   /** 거부 확정한 id — 이후 조회에서 뺀다 */
   rejected: Set<number>;
 }
 
-/** 쪽 번호·종류에 맞춰 응답하는 검수 목록 모킹 — mockApi 는 쪽별 응답을 못 줘 route 를 직접 건다 */
+/** 커서·종류에 맞춰 응답하는 검수 목록 모킹 — mockApi 는 쪽별 응답을 못 줘 route 를 직접 건다 */
 async function mockInbox(page: Page): Promise<InboxMock> {
   const state: InboxMock = { pages: [], rejected: new Set() };
   await page.route(
@@ -42,10 +42,11 @@ async function mockInbox(page: Page): Promise<InboxMock> {
       if (route.request().method() !== 'GET') return route.fallback();
       const url = new URL(route.request().url());
       const type = url.searchParams.get('itemType');
-      const pageNo = Number(url.searchParams.get('page') ?? 0);
-      state.pages.push(pageNo);
+      // 키셋 커서(WD-1721) — id 순이라 afterId 뒤에서 한 쪽을 자른다
+      const afterId = Number(url.searchParams.get('afterId') ?? 0);
+      state.pages.push(Math.floor(afterId / PAGE_SIZE));
       const source = type === 'entity_extraction' ? ENTITY_ITEMS : ALL_ITEMS.filter((it) => !state.rejected.has(it.id));
-      const body = source.slice(pageNo * PAGE_SIZE, (pageNo + 1) * PAGE_SIZE);
+      const body = source.filter((it) => it.id > afterId).slice(0, PAGE_SIZE);
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
     },
   );

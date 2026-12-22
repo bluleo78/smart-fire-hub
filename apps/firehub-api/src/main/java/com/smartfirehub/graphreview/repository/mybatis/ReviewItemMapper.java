@@ -1,6 +1,7 @@
 package com.smartfirehub.graphreview.repository.mybatis;
 
 import com.smartfirehub.global.platformdb.mybatis.PlatformMapper;
+import com.smartfirehub.graphreview.dto.ReviewItemCursor;
 import com.smartfirehub.graphreview.dto.ReviewItemRecord;
 import com.smartfirehub.securitylevel.repository.mybatis.MyBatisDatasetVisibility.VisibilityParams;
 import java.time.LocalDateTime;
@@ -33,12 +34,13 @@ public interface ReviewItemMapper {
       @Param("dedupeKey") String dedupeKey,
       @Param("vis") VisibilityParams vis);
 
-  /** status(+itemType) 목록, 등록순. limit 이 null 이면 전체. */
+  /** status(+itemType) 목록, 등록순. limit 이 null 이면 전체. after 가 있으면 그 커서 뒤의 행만(WD-1721). */
   List<ReviewItemRecord> findByStatus(
       @Param("status") String status,
       @Param("itemType") String itemType,
       @Param("offset") int offset,
       @Param("limit") Integer limit,
+      @Param("after") ReviewItemCursor after,
       @Param("vis") VisibilityParams vis);
 
   /** id 단건. 없으면 null. */
