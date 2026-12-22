@@ -3,6 +3,7 @@ import type { Page } from '@playwright/test';
 import { ONTOLOGY_GRAPH_NODE_KEYS } from '../../factories/ontology.factory';
 import { setupAdminAuth, setupOntologyMocks } from '../../fixtures/admin.fixture';
 import { expect, test } from '../../fixtures/auth.fixture';
+import { markReusedPageDirty } from '../../fixtures/reuse-app';
 import { waitForSchemaCanvas } from '../../fixtures/schema-canvas';
 
 /**
@@ -257,6 +258,53 @@ test.describe('그래프 탐색 필터 — 요소를 다시 만들지 않고 숨
     await expect.poll(() => groupCount(page)).toBe(0);
     await chip(page, 'Building').click();
     await nodeCount(page, 7);
+
+    await expect.poll(async () => (await pos(page, KEYS.building))?.x).toBeCloseTo(321.5, 5);
+    expect((await pos(page, KEYS.building))!.y).toBeCloseTo(-87.25, 5);
+  });
+
+  // (WD-1698 리뷰 후속) 묶기 배치가 끝나기 전에 취소되면 묶기 쪽 「배치 안 됨」 표식이 남는다 — 그 표식을 평탄 좌표 캡처가 같이 쓰면
+  // 평탄 화면에서 끌어 둔 노드가 캡처에서 빠져, 다음 다시 그리기(묶기 켜기·끄기)에서 끌기 전 자리로 돌아간다.
+  test('묶기 배치가 끝나기 전에 끄고 평탄 화면에서 끈 노드는, 다시 묶기를 켰다 꺼도 끈 자리에 남는다', async ({
+    authenticatedPage: page,
+  }) => {
+    // Worker.prototype 을 바꾸므로(문서 전역) 앱 이어 쓰기(E2E_REUSE_APP)에서 다음 시험으로 넘기지 않게 문서를 새로 연다.
+    markReusedPageDirty(page);
+    await openExplore(page);
+    // 묶기 워커 요청을 삼켜 배치가 끝나지 않게 한다(취소 전 상태를 결정적으로 만든다). 평탄(euler) 요청은 그대로 보낸다.
+    await page.evaluate(() => {
+      const w = window as unknown as { __dropGrouped: boolean };
+      w.__dropGrouped = true;
+      const orig = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function (this: Worker, msg: unknown, ...rest: unknown[]) {
+        if (w.__dropGrouped && (msg as { kind?: string } | null)?.kind === 'grouped') return;
+        return (orig as (...a: unknown[]) => void).call(this, msg, ...rest);
+      } as typeof Worker.prototype.postMessage;
+    });
+    await page.getByRole('button', { name: '타입 묶기' }).click();
+    // 묶기 요소가 캔버스에 들어갔고(그룹 노드 생김) 배치 결과를 기다리는 중이다.
+    await expect.poll(() => groupCount(page)).toBeGreaterThan(0);
+    await expect(page.getByTestId('instance-graph-laying-out')).toHaveCount(1);
+    await page.getByRole('button', { name: '타입 묶기' }).click();
+    await expect.poll(() => groupCount(page)).toBe(0);
+    await expect(page.getByTestId('instance-graph-laying-out')).toHaveCount(0);
+    await nodeCount(page, 7);
+
+    // 평탄 화면에서 끌어 둔다.
+    await page.evaluate(
+      ([b]) => {
+        (window as unknown as { __ontologyCy: any }).__ontologyCy.getElementById(b).position({ x: 321.5, y: -87.25 }); // eslint-disable-line @typescript-eslint/no-explicit-any
+      },
+      [KEYS.building],
+    );
+    // 이제 묶기 배치가 끝나게 두고 켰다 끈다 — 끄면 평탄 좌표 캐시로 다시 그린다.
+    await page.evaluate(() => ((window as unknown as { __dropGrouped: boolean }).__dropGrouped = false));
+    await page.getByRole('button', { name: '타입 묶기' }).click();
+    await expect.poll(() => collapsedCount(page)).toBeGreaterThan(0);
+    await expect(page.getByTestId('instance-graph-laying-out')).toHaveCount(0);
+    await page.getByRole('button', { name: '타입 묶기' }).click();
+    await expect.poll(() => groupCount(page)).toBe(0);
+    await expect(page.getByTestId('instance-graph-laying-out')).toHaveCount(0);
 
     await expect.poll(async () => (await pos(page, KEYS.building))?.x).toBeCloseTo(321.5, 5);
     expect((await pos(page, KEYS.building))!.y).toBeCloseTo(-87.25, 5);
