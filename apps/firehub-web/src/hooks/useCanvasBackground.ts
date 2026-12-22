@@ -33,32 +33,94 @@ function subscribe(onStoreChange: () => void): () => void {
   return () => observer.disconnect();
 }
 
+// 마지막으로 변환한 원문과 결과 — getSnapshot 은 렌더마다(그리고 tearing 검사로 한 번 더) 불리므로,
+// 원문이 같으면 파싱·색 변환을 다시 하지 않는다.
+let lastRaw: string | null = null;
+let lastColor = '';
+
 // SSR/테스트 환경(window 없음)에서는 빈 문자열을 반환해 호출부가 리터럴 폴백을 쓰도록 한다.
 function readComputedBackground(): string {
   if (typeof window === 'undefined') return '';
   const raw = getComputedStyle(document.documentElement).getPropertyValue('--background').trim();
-  return toCytoscapeColor(raw);
+  if (raw !== lastRaw) {
+    lastRaw = raw;
+    lastColor = toCytoscapeColor(raw);
+  }
+  return lastColor;
 }
 
-const OKLCH_PATTERN = /^oklch\(\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)\s*\)$/i;
+// CSS 숫자 토큰(부호·소수·앞자리 0 생략 `.003`·지수 허용) — cytoscape 3.34 의 number 정규식과 같다.
+// oklch 항과 cytoscape 통과 판정이 함께 쓴다. 단위(%, 각도)는 쓰는 쪽에서 붙인다.
+const NUM = '(?:[-+]?(?:(?:\\d+|\\d*\\.\\d+)(?:[Ee][+-]?\\d+)?))';
+// 항별 허용 단위: L·C 는 숫자 또는 퍼센트, H 는 숫자 또는 각도 단위(deg·rad·grad·turn) (CSS Color 4). 모두 `none` 허용.
+// 끝의 `/ 알파` 는 선택(알파는 읽기만 하고 버린다).
+const OKLCH_LC_TERM = `(${NUM}%?|none)`;
+const OKLCH_H_TERM = `(${NUM}(?:deg|rad|grad|turn)?|none)`;
+const OKLCH_PATTERN = new RegExp(
+  `^oklch\\(\\s*${OKLCH_LC_TERM}\\s+${OKLCH_LC_TERM}\\s+${OKLCH_H_TERM}(?:\\s*/\\s*(?:${NUM}%?|none))?\\s*\\)$`,
+  'i',
+);
+// oklch 가 아닐 때 그대로 넘겨도 되는 값 — cytoscape 3.34 색 파서(hex3·hex6·rgba·hsla 정규식)를 그대로 옮겼다.
+// 왜 그대로 옮기나: 이보다 조금이라도 느슨하면(4·8자리 hex, 공백 구분·괄호 안 여백 rgb, 퍼센트 알파 등)
+// cytoscape 가 거부해 기본값 #000 — 이 결함의 검은 상자 — 이 다시 나온다. 색 이름은 cytoscape 표와
+// 일치시키기 어려워 받지 않는다(그 경우 graphChrome 리터럴 폴백 — 검정보다 낫다).
+const CYTOSCAPE_NATIVE_PATTERN = new RegExp(
+  '^(?:' +
+    '#[0-9a-fA-F]{3}|#[0-9a-fA-F]{6}' +
+    `|rgba?\\(${NUM}%?\\s*,\\s*${NUM}%?\\s*,\\s*${NUM}%?(?:\\s*,\\s*${NUM})?\\)` +
+    `|hsla?\\(${NUM}\\s*,\\s*${NUM}%\\s*,\\s*${NUM}%(?:\\s*,\\s*${NUM})?\\)` +
+    ')$',
+);
+
+// 색상각 단위를 도(°)로 바꾸는 배율(CSS Values 4). 단위가 없으면 도로 본다.
+const HUE_UNIT_TO_DEG: Record<string, number> = { deg: 1, rad: 180 / Math.PI, grad: 0.9, turn: 360 };
+
+// 항 하나를 숫자로 바꾼다: none → 0, 퍼센트면 percentScale(100% 에 해당하는 값)로 환산, 그 외는 그대로.
+function parseTerm(term: string, percentScale: number): number {
+  if (/^none$/i.test(term)) return 0;
+  if (term.endsWith('%')) return (parseFloat(term) / 100) * percentScale;
+  return parseFloat(term);
+}
+
+// 색상각 항을 도(°)로 읽는다 — rad·grad·turn 은 배율로 환산한다(압축기가 turn 으로 다시 쓸 수 있다).
+// 퍼센트는 정규식이 이미 막았으므로 단위 접미사만 본다.
+function parseHue(term: string): number {
+  if (/^none$/i.test(term)) return 0;
+  const unit = /[a-z]+$/i.exec(term)?.[0].toLowerCase() ?? 'deg';
+  return parseFloat(term) * HUE_UNIT_TO_DEG[unit];
+}
+
+// 선형 sRGB 채널(0~1) → 감마 보정 sRGB(0~255), 범위 밖 값은 클램프
+function toChannel(v: number): number {
+  const clamped = Math.min(1, Math.max(0, v));
+  const gamma = clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * clamped ** (1 / 2.4) - 0.055;
+  return Math.round(Math.min(1, Math.max(0, gamma)) * 255);
+}
 
 /**
- * OKLCH 문자열을 Cytoscape가 파싱 가능한 `rgb()` 문자열로 변환한다 (#507 회귀 수정).
+ * CSS 색 문자열을 Cytoscape가 파싱 가능한 값으로 바꾼다 (#507 회귀 수정, WD-1703 확장).
  *
  * 왜 DOM(`el.style.color` + `getComputedStyle`)이나 canvas(`ctx.fillStyle`) 정규화 대신
  * 직접 계산하는가: 그 방식들은 브라우저의 OKLCH CSS 파서 지원 여부에 기대는데, 이 값은
  * 매 리렌더/테마 전환마다 읽어야 하므로 환경(구형 브라우저·jsdom 단위 테스트)에 따라 달라지면
- * 안 된다. `index.css`가 `--background`를 항상 `oklch(L C H)`(알파 없는 3항) 형식으로만
- * 정의하므로, CSS Color 4 스펙의 OKLab → 선형 sRGB 변환 행렬(Björn Ottosson)을 그대로
- * 구현해 환경 독립적으로 계산한다. oklch가 아닌 값(이미 hex/rgb 등 호환 형식)은 그대로 통과시킨다.
+ * 안 된다. CSS Color 4 스펙의 OKLab → 선형 sRGB 변환 행렬(Björn Ottosson)을 그대로
+ * 구현해 환경 독립적으로 계산한다.
+ *
+ * WD-1703: 운영 빌드의 CSS 압축기가 `--background` 를 `oklch(97.5% .003 264)`(L 퍼센트·앞자리 0
+ * 생략)로 다시 써서 기존 3-숫자 정규식이 매칭에 실패했고, 원문이 그대로 cytoscape 로 가
+ * 라벨 배경이 검게 나왔다. 그래서 퍼센트 L·C, 각도 단위, `none`, 대문자, `/ 알파` 까지 받는다
+ * (배경은 불투명이라 알파는 버린다). L 은 [0,1], C 는 0 이상으로 자른다(CSS Color 4 가 파싱 때 하는 것과 같다).
+ * oklch 가 아니면: cytoscape 파서가 받는 형식(#rgb·#rrggbb·쉼표 rgb(a)·hsl(a))만 통과시키고, 그 밖
+ * (색 이름·color-mix·lab·var 등)은 '' 를 돌려 호출부가 graphChrome 리터럴 폴백을 쓰게 한다.
  */
-function toCytoscapeColor(raw: string): string {
-  const match = raw.match(OKLCH_PATTERN);
-  if (!match) return raw;
+export function toCytoscapeColor(raw: string): string {
+  const value = raw.trim();
+  const match = value.match(OKLCH_PATTERN);
+  if (!match) return CYTOSCAPE_NATIVE_PATTERN.test(value) ? value : '';
 
-  const l = Number(match[1]);
-  const c = Number(match[2]);
-  const hRad = (Number(match[3]) * Math.PI) / 180;
+  const l = Math.min(1, Math.max(0, parseTerm(match[1], 1))); // L: 100% = 1, [0,1] 로 자름
+  const c = Math.max(0, parseTerm(match[2], 0.4)); // C: 100% = 0.4 (CSS Color 4), 음수는 0
+  const hRad = (parseHue(match[3]) * Math.PI) / 180;
   const a = c * Math.cos(hRad);
   const b = c * Math.sin(hRad);
 
@@ -74,13 +136,6 @@ function toCytoscapeColor(raw: string): string {
   const linearR = 4.0767416621 * lc - 3.3077115913 * mc + 0.2309699292 * sc;
   const linearG = -1.2684380046 * lc + 2.6097574011 * mc - 0.3413193965 * sc;
   const linearB = -0.0041960863 * lc - 0.7034186147 * mc + 1.7076147010 * sc;
-
-  // 선형 sRGB → 감마 보정 sRGB(0~255), 범위 밖 값은 클램프
-  const toChannel = (v: number): number => {
-    const clamped = Math.min(1, Math.max(0, v));
-    const gamma = clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * clamped ** (1 / 2.4) - 0.055;
-    return Math.round(Math.min(1, Math.max(0, gamma)) * 255);
-  };
 
   return `rgb(${toChannel(linearR)}, ${toChannel(linearG)}, ${toChannel(linearB)})`;
 }
