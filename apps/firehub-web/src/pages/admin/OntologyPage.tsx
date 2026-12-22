@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, Boxes, PanelLeft, PanelLeftClose, PenLine, Plus, X } from 'lucide-react';
 import {
   type ComponentProps,
@@ -37,7 +38,12 @@ import {
 import { useAuth } from '@/hooks/useAuth';
 import { focusFirstEditField } from '@/hooks/useEditModeFocus';
 import { type ReportDirty, useDirtyAggregator, useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
-import { GRAPH_READ_RESTRICTED_MESSAGE, isForbiddenError, isGraphReadRestricted } from '@/lib/api-error';
+import {
+  GRAPH_READ_RESTRICTED_MESSAGE,
+  isForbiddenError,
+  isGraphReadRestricted,
+  isRetryableLoadError,
+} from '@/lib/api-error';
 import { isFocusLost } from '@/lib/focus-lost';
 import { createTypePalette } from '@/lib/ontology-colors';
 import { mappingUsageFor } from '@/lib/ontology-mapping-usage';
@@ -70,6 +76,7 @@ import OntologyStatusBanner from './components/OntologyStatusBanner';
 import SchemaGraph, { type SchemaGraphSelection } from './components/SchemaGraph';
 import { typeFilterPanelRootClass } from './components/type-filter-panel-root';
 import TypeFilterPanel from './components/TypeFilterPanel';
+import { recallGraphDenial, rememberGraphDenial } from './graphDenialMemory';
 import {
   lastOntologyStorageKey,
   ONTOLOGY_QUERY_KEY,
@@ -78,6 +85,7 @@ import {
   resolveOntologyId,
   writeLastOntologyId,
 } from './ontologySelection';
+import { useGraphSchemaResync } from './useGraphSchemaResync';
 
 // 캔버스 로딩 중 표시하는 스켈레톤 — 컨테이너를 꽉 채워 레이아웃 시프트를 막는다.
 // testid 를 붙인 이유: "로딩 중에는 빈 상태를 단정하지 않는다"를 검증할 때 문구 부재(toHaveCount(0))로
@@ -406,7 +414,8 @@ export default function OntologyPage() {
   // 안이어도 즉시 다시 조회한다. 이 화면만 켠다(다른 호출처는 그대로). 편집기가 보이는 동안(스키마 탭 + 수정 모드)만 멈춘다 —
   // 자동저장 중 늦게 온 GET 이 화면을 되돌릴 수 있어서다(폴백 선택은 WD-1605 로 고정돼 목록이 바뀌어도 안 튄다.
   // 편집 중 남의 변경은 기존 버전 불일치 재조회가 맡는다). 그래프 탭도 타입 필터·구버전 배지가
-  // 같은 데이터를 쓰므로 거기서도 돈다. 인스턴스 그래프(useOntologyGraph)는 응답이 수 MB 라 폴링하지 않는다.
+  // 같은 데이터를 쓰므로 거기서도 돈다. 인스턴스 그래프(useOntologyGraph)는 응답이 수 MB 라 폴링하지 않고,
+  // 스키마와 타입 이름이 어긋날 때만 다시 받는다(useGraphSchemaResync, WD-1700).
   // 탭 상태는 URL(:view)에서 파생 — 사이드바 '그래프 탐색'(explore)/'지식 모델'(model) 항목과 하이라이트를 동기화한다.
   // explore↔instance, model↔schema. view가 없거나 알 수 없으면 그래프 탐색(instance)으로 폴백.
   // 폴링 정지 조건(편집기 표시 = 스키마 탭 + 수정 모드)에 쓰므로 폴링 옵션보다 먼저 파생한다(WD-1605).
@@ -419,9 +428,11 @@ export default function OntologyPage() {
   // 폴링 정지 조건에도 쓰므로 폴링 옵션보다 먼저 읽는다 — 수정 모드 중 쓰기 권한을 잃으면 편집기가 닫히니 폴링도 다시 돌아야 한다
   // (WD-1605 리뷰 후속). 토글(modelEditMode)은 그대로 둔다 — 권한 조회가 잠깐 비는 경우 초안을 지키려는 것이다(아래 canEdit 주석).
   const canWriteOntology = useCanWriteOntology();
+  // 편집기 표시 조건(showEditor)과 같게 — archived 는 그때 토글을 꺼서 맞춘다(아래 canEdit).
+  // 이 동안은 폴링뿐 아니라 어긋남에 의한 스키마 재조회도 멈춘다(늦게 온 GET 이 화면을 되돌리지 않게).
+  const schemaSyncPaused = tab === 'schema' && modelEditMode && canWriteOntology;
   const ontologySyncOptions: OntologySyncOptions = {
-    // 편집기 표시 조건(showEditor)과 같게 — archived 는 그때 토글을 꺼서 맞춘다(아래 canEdit).
-    refetchInterval: tab === 'schema' && modelEditMode && canWriteOntology ? false : ONTOLOGY_POLL_MS,
+    refetchInterval: schemaSyncPaused ? false : ONTOLOGY_POLL_MS,
     refetchOnMount: 'always',
   };
   // 온톨로지 목록 — schema/graph 훅보다 먼저 선언해야 그 파생값을 바로 아래에서 쓸 수 있다.
@@ -645,14 +656,19 @@ export default function OntologyPage() {
   // effectiveOntologyId 아래에 있어야 한다. 스코프를 서버로 옮긴 근거는 OntologyService.getGraph 참고.
   // 타입 삭제·이름 바꾸기는 서버가 적재 노드도 지우거나 고치므로 그 뮤테이션이 이 키를 무효화한다(WD-1646, useOntologyElement).
   // 그 밖의 요소 편집(속성·관계 등)은 적재 노드를 다시 쓰지 않는다. 이 결과는 타입 삭제 확인 창의 노드 수 안내에도 쓰인다.
+  // 폴링은 하지 않고, 다른 세션의 타입 이름 변경은 useGraphSchemaResync 가 어긋남을 보고 다시 받는다(WD-1700).
+  const queryClient = useQueryClient();
   const {
     data: graph,
     isLoading: isGraphLoading,
     isFetching: isGraphFetching,
     isError: isGraphError,
     error: graphError,
+    dataUpdatedAt: graphDataUpdatedAt,
     refetch: refetchGraph,
   } = useOntologyGraph(effectiveOntologyId);
+  // 다시 해도 같은 실패(403 등)로 조회가 거절된 상태 — 일시 오류(5xx·네트워크)는 해당하지 않는다(WD-1700).
+  const graphDenied = isGraphError && !isRetryableLoadError(graphError);
   // 삭제 확인 창의 적재 건수(타입 노드 수·관계 간선 수)용 그래프(WD-1674). 관계 삭제·이름 변경 직후처럼 무효화돼
   // 다시 받는 중에는 캐시가 옛 이름·옛 간선을 그대로 들고 있어 0 으로 세어 경고가 사라질 수 있다 — 그 사이는
   // 「모름」(undefined → 「확인하지 못했습니다」 안내)으로 두어 파괴 작업 앞에서 안전한 쪽으로 보인다.
@@ -663,6 +679,33 @@ export default function OntologyPage() {
     isError: isSelectedSchemaError,
     refetch: refetchSelectedSchema,
   } = useOntologyById(effectiveOntologyId, ontologySyncOptions);
+
+  // 다른 세션이 타입 이름을 바꾸면 칩(스키마)과 노드 타입(그래프)이 갈라지므로 다시 받는다(WD-1700).
+  // 로딩 중은 「모름」이어야 하므로 [] 폴백(filterEntities)이나 countGraph(재조회마다 undefined)가 아니라 원본을 넘긴다.
+  useGraphSchemaResync({
+    ontologyId: effectiveOntologyId,
+    entities: selectedSchema?.entities,
+    nodes: graph?.nodes,
+    refetchGraph: ({ fresh }) => {
+      // 받은 데이터 없이 거절된 상태(읽기 제한 등)에서 다시 받으면 조회가 pending 으로 돌아가 안내 위에 스켈레톤·컨트롤이 번쩍인다.
+      if (!graph && graphDenied) return;
+      // 이름 변경 직후에는 변경 전에 시작한 요청에 합류하면 옛 이름을 받고 끝나므로 버린다. refetch 의 cancelRefetch 는 받은 데이터가
+      // 없으면(첫 로드 중) 합류해 버려서 cancelQueries 를 쓴다.
+      // 단, 이 세션의 뮤테이션이 이미 무효화해 다시 받는 중이면 그 요청은 변경 뒤에 출발했으므로 합류한다(수 MB 를 두 번 받지 않는다).
+      // 받은 데이터가 없을 때의 무효화는 옛 요청에 합류하고, 실패한 조회도 무효화 표시를 남기므로 status 가 success 일 때만 믿는다.
+      if (fresh) {
+        const graphKey = ['ontology', 'graph', effectiveOntologyId];
+        const state = queryClient.getQueryState(graphKey);
+        const refetchingAfterChange = state?.status === 'success' && state.isInvalidated;
+        if (!refetchingAfterChange) void queryClient.cancelQueries({ queryKey: graphKey, exact: true });
+      }
+      // 그래프는 수 MB 이고 HTTP 요청은 중단되지 않아, 그 밖의 재시도는 cancelRefetch 를 꺼서 진행 중인 느린 요청에 합류한다.
+      void refetchGraph({ cancelRefetch: false });
+    },
+    refetchSchema: () => {
+      if (!schemaSyncPaused) void refetchSelectedSchema();
+    },
+  });
 
   // 편집 가능 여부 — 편집 버튼과 빈 상태 CTA가 동일 조건을 각각 조합하던 것을 하나로 합쳤다.
   // archived는 서버가 409로 거부하므로 애초에 진입점을 보여주지 않는다. 모드 토글도 같은 조건을 재사용한다.
@@ -705,7 +748,20 @@ export default function OntologyPage() {
   // 제한 상태에선 그래프가 없어 이름 검색·타입 묶기·타입 필터가 죽은 컨트롤이 되고, 색색의 타입 목록이
   // "표시할 수 없습니다" 옆에 있으면 필터만 바꾸면 보일 것처럼 읽힌다(디자인 검토 M-2) — 숨긴다.
   // 온톨로지 선택기는 제한에서 벗어나는 유일한 출구라 유지한다. 인스턴스 탭 전용 판정이다.
-  const graphRestricted = tab === 'instance' && isGraphReadRestricted(graphError);
+  // 그래프 읽기 거절 기억(WD-1700) — TanStack 은 조회가 실패해도 옛 데이터를 남기고 error 에는 마지막 것만 담는다. 그래서 403 뒤의
+  // 재시도(자동·「다시 시도」)가 5xx·네트워크로 끝나면 마지막 오류만으로는 숨긴 그래프가 되살아난다. 다시 해도 같은 실패가 났을 때의
+  // dataUpdatedAt 을 온톨로지별로 적어 두고, 조회가 성공해 그 값이 바뀔 때까지 숨긴다. 화면을 떠났다 돌아와도 캐시가 남아 있으므로
+  // 컴포넌트 상태가 아니라 쿼리 캐시와 수명이 같은 곳에 적는다(graphDenialMemory). 지식 모델 탭에서 난 거절도 기억한다.
+  // 받아 둔 데이터가 있을 때만 적는다 — 없으면 되살아날 것이 없다.
+  if (effectiveOntologyId != null && graph && graphDenied) {
+    rememberGraphDenial(queryClient, effectiveOntologyId, {
+      dataUpdatedAt: graphDataUpdatedAt,
+      restricted: isGraphReadRestricted(graphError),
+    });
+  }
+  const graphDenial =
+    effectiveOntologyId == null ? undefined : recallGraphDenial(queryClient, effectiveOntologyId, graphDataUpdatedAt);
+  const graphRestricted = tab === 'instance' && (isGraphReadRestricted(graphError) || !!graphDenial?.restricted);
   // 목록 게이트가 "끝난" 상태(오류·403·지식 모델 없음) — 그래프가 없어 컨트롤을 완전히 숨긴다(WD-894·WD-915).
   // 로딩 중에도 effectiveOntologyId 는 null 이라서 "없음"으로 보이지만, 그건 아직 끝나지 않은 게이트다 —
   // 여기에 로딩까지 집어넣으면 아래 reservingControlSpace 가 영원히 거짓이 되어 자리를 못 잡는다(WD-1041).
@@ -719,8 +775,12 @@ export default function OntologyPage() {
   // 적재 그래프 0건 — 응답이 온 뒤(graph 존재)에만 판정해 로딩 중 깜빡임을 막는다.
   // 원본 graph.nodes 기준이라 검색·필터로 걸러진 0건(WD-1127)과는 무관하다.
   const graphEmpty = tab === 'instance' && !!graph && graph.nodes.length === 0;
+  // 그래프를 보여 줄 수 없는 조회 실패(WD-1700). 자동 재조회가 일시 오류(5xx·네트워크)로 실패하면 TanStack 은 받아 둔
+  // 데이터를 남긴 채 isError 만 켜므로, 그때는 보던 그래프를 유지한다. 다시 해도 같은 실패(403 등)는 캐시가 있어도 숨기고,
+  // 그 뒤의 오류가 일시 오류여도 조회가 성공할 때까지 계속 숨긴다(graphDenial).
+  const graphFailed = !!graphDenial || graphDenied || (isGraphError && !graph);
   const graphUnavailable =
-    ontologyListSettled || (tab === 'instance' && (graphRestricted || isGraphError || graphEmpty));
+    ontologyListSettled || (tab === 'instance' && (graphRestricted || graphFailed || graphEmpty));
   // 그래프 0건(WD-1354 리뷰 후속) — 컨트롤은 보이지 않게 하되 자리는 남긴다. 그래프 응답을 기다리는 동안에는 패널·토글·
   // 검색·타입 묶기가 그대로 그려지므로, 0건 응답에 이들을 지우면 그래프 영역이 옆(패널)·위(툴바 줄바꿈)로, 제목이 옆(토글)으로
   // 밀렸다(WD-1041 이 막던 시프트). 그래서 패널 자리는 같은 폭 빈 칸으로, 토글·검색·타입 묶기는 visibility:hidden(invisible)으로
@@ -730,7 +790,7 @@ export default function OntologyPage() {
   // 0건 응답과 똑같이 그래프 영역·제목이 밀린다. 그래서 세 경우 모두 자리를 지킨다(WD-870·WD-915 의 「눌려도 반응 없는 컨트롤 없음」
   // 계약은 invisible·aria-hidden 으로 유지). 인스턴스 탭 한정 — 지식 모델 탭의 타입 필터는 그래프 응답과 무관해 계속 보여야 한다.
   const keepGraphSlot =
-    tab === 'instance' && (graphEmpty || graphRestricted || isGraphError) && !ontologyListSettled;
+    tab === 'instance' && (graphEmpty || graphRestricted || graphFailed) && !ontologyListSettled;
   // 그래프 컨트롤(접기 토글·검색·타입 묶기)을 그릴 상태인가 — 숨김 사유가 없거나, 0건·조회 실패·읽기 제한이라 자리만 지킬 때(WD-1354·WD-1372).
   const showFilterChrome = !graphUnavailable || keepGraphSlot;
   // 자리 지킴(0건·조회 실패·읽기 제한)일 때 컨트롤에 붙이는 클래스 — 보이지 않고 포커스·낭독 대상에서도 빠진다.
@@ -1365,7 +1425,7 @@ export default function OntologyPage() {
     if (gate) return gate;
     // 제한은 오류보다 먼저 본다 — 같은 isError 이지만 사용자에게는 다른 상태다(재시도로 풀리지 않는다).
     if (graphRestricted) return <GraphReadRestricted />;
-    if (isGraphError) {
+    if (graphFailed) {
       return <GraphError message="그래프를 불러오지 못했습니다." onRetry={() => refetchGraph()} />;
     }
     if (isGraphLoading || !graph) return <GraphLoading />;
@@ -1833,7 +1893,9 @@ export default function OntologyPage() {
           {/* 인스펙터는 인스턴스 탭에서만 도킹(스키마 탭은 노드 선택 개념 없음). */}
           {tab === 'instance' && (
             <NodeDetailDrawer
-              node={selected}
+              // 재조회 뒤 옛 타입 이름이 남지 않게 최신 그래프의 노드를 보인다(그래프에서 사라졌으면 고를 때의 값).
+              // 그래프를 숨기는 상태(읽기 제한·조회 실패)에서는 캐시에 남은 노드 상세도 함께 숨긴다(WD-1700).
+              node={selected && !graphFailed ? (nodesByKey.get(selected.key) ?? selected) : null}
               edges={graph?.edges ?? []}
               nodesByKey={nodesByKey}
               onClose={() => setSelected(null)}
