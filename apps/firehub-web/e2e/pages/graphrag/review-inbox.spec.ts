@@ -9,7 +9,9 @@ import { createEvidenceChunk, createPropertyReviewItem, createRelationReviewItem
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { gotoUntilReady } from '../../fixtures/first-visit'; // WD-903: 첫 진입 직후 조작은 대상이 보일 때까지 먼저 기다린다
+import { enterWithListError } from '../../fixtures/list-retry';
 import { expectInsideHorizontally, expectNoHorizontalOverflow, expectNoOverflowWithin, NARROW_DESKTOP_VIEWPORT } from '../../fixtures/long-unbroken-name';
+import { expectTableErrorAlert } from '../../fixtures/table-error-alert';
 
 test.describe('AI 검수 인박스', () => {
   // 기본은 검수 권한(dataset:write)이 있는 사용자 — 조치 버튼은 이 권한이 있을 때만 그려진다(WD-127).
@@ -480,6 +482,31 @@ test.describe('AI 검수 인박스', () => {
       const box = await input.boundingBox();
       expect(box).not.toBeNull();
       expect(box!.width, '보정 입력창 폭(px)').toBeGreaterThanOrEqual(160);
+    });
+  });
+
+  // WD-1708: 첫 조회가 5xx 로 실패하면 표 실패 행의 「다시 시도」 로 재조회하고, 누른 버튼이 사라져도 초점이 body 로 떨어지지 않아야 한다(WCAG 2.4.3).
+  // happy-dom 은 초점 이동을 믿을 수 없어 E2E(@input)로 둔다. 목록 GET 은 쿼리 파라미터가 붙어도 pathname 으로 가로챈다.
+  test.describe('목록 첫 조회 실패 다시 시도 (WD-1708)', () => {
+    // 목록 GET 경로와 화면 경로 — 두 시험이 같은 진입을 쓴다
+    const LIST_ERROR_ENTRY = { apiPath: '/api/v1/graphrag/review-items', pagePath: '/knowledge-graph/review' };
+
+    test('첫 조회 500 → 다시 시도 → 성공하면 행이 보이고 초점이 표에 있다', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+      const { setOutcome } = await enterWithListError(page, LIST_ERROR_ENTRY);
+      setOutcome({ status: 200, body: [createSynonymReviewItem()] });
+      await page.getByRole('button', { name: '다시 시도' }).click();
+
+      await expect(page.getByText('전기적 요인')).toBeVisible();
+      // 누른 버튼이 사라져도 초점은 body 가 아니라 표(#337 복귀 지점)에 남는다
+      await expect(page.getByTestId('review-inbox-table')).toBeFocused();
+    });
+
+    test('첫 조회 500 → 다시 시도 → 또 500 이면 초점이 새 「다시 시도」 버튼에 있다', { tag: '@input' }, async ({ authenticatedPage: page }) => {
+      await enterWithListError(page, LIST_ERROR_ENTRY);
+      await page.getByRole('button', { name: '다시 시도' }).click();
+
+      await expectTableErrorAlert(page, '서버 오류', { action: '다시 시도' });
+      await expect(page.getByRole('button', { name: '다시 시도' })).toBeFocused();
     });
   });
 });

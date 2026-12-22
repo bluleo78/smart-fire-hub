@@ -7,6 +7,7 @@
  * 시험 QueryClient 는 재시도를 끄므로(src/test/renderScreen.tsx) 「실패 뒤 전역 재시도 1회」는 여기서 다루지 않는다 — 실패 한 번이 곧 오류 상태다.
  */
 import { act, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { Link } from 'react-router-dom';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
@@ -88,16 +89,16 @@ const verbButton = (verb: string) => screen.getByRole('button', { name: new RegE
 const confirmAction = () => screen.getByTestId('review-decide-confirm-action');
 
 /** 조회 실패 안내가 알려지는 방식 확인 — E2E expectTableErrorAlert 와 같은 규칙(alert·assertive / 권한 안내는 status·polite) */
-async function expectErrorNotice(message: string, tone: 'error' | 'muted' = 'error') {
+async function expectErrorNotice(message: string, tone: 'error' | 'muted' = 'error', { withRetry = false }: { withRetry?: boolean } = {}) {
   const role = tone === 'muted' ? 'status' : 'alert';
   // 낭독 지연(DelayedStatus) 뒤 aria-hidden 이 풀려야 역할로 찾아진다
   const found = await screen.findByRole(role);
   expect(found).toHaveTextContent(message);
   expect(found).toHaveAttribute('aria-live', tone === 'muted' ? 'polite' : 'assertive');
-  // 표 안 셀이 오류 문구와 정확히 같다(재시도 버튼 등 다른 내용이 섞이지 않는다)
+  // 표 안 셀이 오류 문구와 정확히 같다(다른 내용이 섞이지 않는다). WD-1708: 재시도할 만한 오류면 「다시 시도」 버튼 문구만 뒤에 붙는다
   const cell = found.closest('td');
   expect(cell).not.toBeNull();
-  expect(cell).toHaveTextContent(new RegExp(`^${message.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`));
+  expect(cell).toHaveTextContent(new RegExp(`^${message.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${withRetry ? '다시 시도' : ''}$`));
   // 권한 안내(muted)는 assertive alert 이 함께 뜨지 않는다(이중 낭독 방지)
   if (tone === 'muted') expect(screen.queryByRole('alert')).toBeNull();
   return found;
@@ -156,16 +157,47 @@ describe('목록 조회 실패 (WD-126·WD-990)', () => {
 
   it('실패 응답에 서버 사유(message)가 있으면 그 사유를 보인다', async () => {
     renderInbox([http.get(`${API}${LIST}`, () => errorResponse(500, '서버 점검 중입니다'))]);
-    await expectErrorNotice('서버 점검 중입니다');
+    await expectErrorNotice('서버 점검 중입니다', 'error', { withRetry: true });
   });
 
   it('조회가 500 이면 「없습니다」 대신 불러오기 실패 안내(role=alert, 빨간 글자)를 보인다', async () => {
     renderInbox([http.get(`${API}${LIST}`, () => HttpResponse.json({ error: 'Internal Server Error' }, { status: 500 }))]);
 
     const msg = 'AI 검수 항목 목록을 불러오지 못했습니다.';
-    await expectErrorNotice(msg);
+    await expectErrorNotice(msg, 'error', { withRetry: true });
     expect(within(screen.getByRole('alert')).getByText(msg)).toHaveClass('text-destructive');
     expect(within(table()).queryByText('검수 대기 중인 항목이 없습니다.')).toBeNull();
+  });
+
+  it('조회가 500 이면 실패 행에 「다시 시도」가 있고 누르면 다시 조회해 항목이 보인다 (WD-1708)', async () => {
+    // 첫 응답만 500, 이후는 정상 — 재조회가 실제로 목록 GET 을 한 번 더 보내는지도 본다
+    let n = 0;
+    const list = listHandler(() => (++n === 1 ? errorResponse(500, '요청을 처리하지 못했습니다') : [createSynonymReviewItem()]));
+    renderInbox([list.handler]);
+
+    const retry = await within(table()).findByRole('button', { name: '다시 시도' });
+    expect(list.calls).toHaveLength(1);
+    await userEvent.click(retry);
+
+    // 재조회 성공 — 행이 보이고 실패 행의 버튼은 사라진다
+    await waitFor(() => expect(within(table()).queryByRole('button', { name: '다시 시도' })).toBeNull());
+    expect(within(table()).getAllByRole('row').length).toBeGreaterThan(1);
+    expect(within(table()).queryByRole('alert')).toBeNull();
+    expect(list.calls).toHaveLength(2);
+  });
+
+  it('조회가 400 이면 「다시 시도」를 두지 않는다 (WD-1708)', async () => {
+    renderInbox([http.get(`${API}${LIST}`, () => errorResponse(400, '잘못된 요청'))]);
+    await expectErrorNotice('잘못된 요청');
+    expect(screen.queryByRole('button', { name: '다시 시도' })).toBeNull();
+  });
+
+  it('조회가 403 이면 「다시 시도」를 두지 않는다 (WD-1708)', async () => {
+    renderInbox([http.get(`${API}${LIST}`, () => errorResponse(403, 'Missing required permission: dataset:read'))], {
+      permissions: ['dataset:read'],
+    });
+    await screen.findByText('AI 검수 항목 목록을 볼 권한이 없습니다. 관리자에게 권한을 요청하세요.');
+    expect(screen.queryByRole('button', { name: '다시 시도' })).toBeNull();
   });
 
   it('조회 실패 한 번이 곧 오류 상태이고 마운트 때 중복 조회는 없다 (시험 QueryClient 는 재시도를 끈다)', async () => {
