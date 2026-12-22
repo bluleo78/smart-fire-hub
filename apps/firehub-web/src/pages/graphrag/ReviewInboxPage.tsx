@@ -404,8 +404,10 @@ export default function ReviewInboxPage() {
   const copy = confirmTarget ? buildConfirmCopy(confirmTarget) : null;
 
   return (
-    // 좁은 폭에서는 페이지 패딩을 줄여 320px 리플로우 여유를 확보한다(#345).
-    <div className="space-y-4 p-4 sm:p-6">
+    // 페이지 여백은 AppLayout main(p-6, 위쪽은 폭별 pt)이 맡는다 — 본문에 패딩을 더하면 좌우 48px 로 밀려
+    // 다른 목록 페이지와 정렬이 어긋난다(WD-1709). 좁은 폭(320px 리플로우, #345)도 main p-6 만으로 여유가 충분해
+    // 따로 패딩을 두지 않는다. 섹션 간격은 페이지 패턴대로 space-y-6.
+    <div className="space-y-6">
       <div>
         <PageHeading>AI 검수</PageHeading>
         <p className="text-muted-foreground text-sm">
@@ -421,7 +423,7 @@ export default function ReviewInboxPage() {
         )}
       </div>
 
-      {/* 필터형 탭 — 표를 TabsControlsContent 로 감싸 선택 탭이 실제 패널을 가리킨다(WD-514, ui/tabs.tsx). gap-4 는 이전 space-y-4 유지 */}
+      {/* 필터형 탭 — 표를 TabsControlsContent 로 감싸 선택 탭이 실제 패널을 가리킨다(WD-514, ui/tabs.tsx). gap-4(16px)는 탭바↔표 패널 간격 — 바깥 섹션 간격(space-y-6, 24px)과 별개 */}
       <Tabs className="gap-4" value={filterTab} onValueChange={(v) => setFilter(v === 'all' ? undefined : (v as ReviewItemType))}>
         <TabsList>
           <TabsTrigger ref={allTabRef} value="all">전체</TabsTrigger>

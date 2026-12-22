@@ -152,6 +152,33 @@ test.describe('AI 검수 인박스', () => {
     await expect(h1).toHaveCSS('letter-spacing', '-0.7px');
   });
 
+  // WD-1709: AI 검수 본문이 AppLayout main(p-6)에 자기 패딩을 또 얹어 좌우 48px 로 밀리던 회귀를 막는다.
+  // 패딩·간격은 happy-dom 이 못 재므로 실제 레이아웃 좌표로 main 시작선 24px, 헤더→탭 24px 을 두 폭에서 확인한다.
+  test('본문이 main 콘텐츠 시작선(좌 24px)에 서고 헤더→탭 간격이 24px 이다 (WD-1709)', { tag: '@layout' }, async ({
+    authenticatedPage: page,
+  }) => {
+    await mockApi(page, 'GET', '/api/v1/graphrag/review-items', [createSynonymReviewItem()]);
+
+    for (const width of [1440, 1280]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto('/knowledge-graph/review');
+      await expect(page.getByText('전기적 요인').first()).toBeVisible();
+
+      const mainBox = await page.locator('main').boundingBox();
+      const h1 = page.getByRole('heading', { level: 1, name: 'AI 검수' });
+      const h1Box = await h1.boundingBox();
+      // 헤더 블록 = h1 을 감싼 div (제목 + 설명)
+      const headerBox = await h1.locator('xpath=..').boundingBox();
+      const tabsBox = await page.locator('[data-slot=tabs-list]').first().boundingBox();
+      if (!mainBox || !h1Box || !headerBox || !tabsBox) throw new Error('레이아웃 상자를 얻지 못했다');
+
+      expect(Math.round(h1Box.x - mainBox.x), `${width}px 좌측 여백`).toBe(24);
+      // 오른쪽도 main 콘텐츠 끝선(24px)까지 차야 한다 — 한쪽만 패딩이 되살아나도 잡는다.
+      expect(Math.round(mainBox.x + mainBox.width - (headerBox.x + headerBox.width)), `${width}px 우측 여백`).toBe(24);
+      expect(Math.round(tabsBox.y - (headerBox.y + headerBox.height)), `${width}px 헤더→탭 간격`).toBe(24);
+    }
+  });
+
   // #422·WD-956 — 「더 보기」 실패 뒤 「다시 시도」를 키보드로 눌러도 초점이 버튼에 남는지(포커스는 happy-dom 이 못 잰다).
   // 그 밖의 무한스크롤 시험은 vitest 로 옮겼다.
       test('「다시 시도」를 키보드로 눌러 재요청 중이어도 초점이 버튼에 남고 또 실패해도 유지된다 (WD-956)', { tag: '@input' }, async ({ authenticatedPage: page }) => {
