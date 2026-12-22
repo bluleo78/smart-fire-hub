@@ -18,6 +18,7 @@ import com.smartfirehub.securitylevel.access.DatasetAction;
 import com.smartfirehub.securitylevel.ai.AiCallContext;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -63,6 +64,18 @@ public class ReviewItemService {
 
   /** 거부로 정리하라는 안내 — 사유 뒤에 붙인다. */
   private static final String REJECT_HINT = ". 거부로 정리해 주세요.";
+
+  /**
+   * 「대기 중인 엔티티 항목을 먼저 승인」 사유의 머리말 — 이 사유는 거부 권유를 붙이지 않는다(WD-1695 리뷰 후속). ingest 는 보류 엔티티의 속성·관계 검수도
+   * 함께 등록하므로, 엔티티 항목을 먼저 승인하면 처리될 항목을 「거부로 정리」하라고 하면 쓸 항목이 버려진다.
+   */
+  static final String WAITING_PREFIX = "대기 중인 엔티티 ";
+
+  /**
+   * ai-agent check-targets 가 받는 키·이름·타입 문자열 길이 상한(zod max(500)과 같다). 넘는 값을 실으면 묶음 전체가 400 이 되어 같은
+   * 묶음의 다른 항목 판정까지 사라지므로, 넘는 항목은 판정 요청에서 뺀다(판정 없음).
+   */
+  static final int TARGET_VALUE_MAX = 500;
 
   private final ReviewItemRepository repo;
   private final GraphMutationClient mutationClient;
@@ -338,7 +351,7 @@ public class ReviewItemService {
    * pending 앞 {@link #TARGET_CHECK_LIMIT}건의 「처리 불가」 사유를 구한다(항목 id → 사유, 사유 없는 항목은 빠진다).
    *
    * <p>지식 모델 정의 삭제(관계·엔티티 타입)는 DB 로 보고, 그래프 노드 존재는 ai-agent 에 {@link #TARGET_CHECK_BATCH}건씩 묻는다.
-   * 묻기가 실패하면 그 묶음과 뒤 묶음의 판정만 뺀다 — 판정은 덤이라 목록 자체는 막지 않는다.
+   * 묻기가 실패하면 그 묶음의 판정만 빼고 뒤 묶음은 계속 묻는다 — 판정은 덤이라 목록 자체는 막지 않는다. 시간 예산을 넘기면 뒤 묶음은 묻지 않는다.
    */
   private Map<Long, String> blockedReasons(List<ReviewItemRecord> rows) {
     Map<Long, String> reasons = new HashMap<>();
@@ -366,20 +379,26 @@ public class ReviewItemService {
       }
     }
     long startedAt = System.nanoTime();
+    // 대기 중인 엔티티 항목 열쇠 — 없는 대상이 나왔을 때만 한 번 읽는다(대부분의 목록은 읽지 않는다).
+    PendingEntities pending = new PendingEntities(ontologyByDataset);
     for (int from = 0; from < requests.size(); from += TARGET_CHECK_BATCH) {
       var batch = requests.subList(from, Math.min(from + TARGET_CHECK_BATCH, requests.size()));
       List<GraphMutationClient.TargetCheckResult> results;
       try {
         results = mutationClient.checkTargets(batch);
       } catch (RuntimeException e) {
-        log.warn("[review-items] 처리 불가 판정 호출이 실패해 이 묶음과 뒤 묶음 판정을 건너뜁니다", e);
-        break;
+        // 한 묶음이 실패해도 뒤 묶음은 계속 묻는다 — 그 묶음의 판정만 빠진다(시간 예산은 아래에서 그대로 본다).
+        log.warn("[review-items] 처리 불가 판정 호출이 실패해 이 묶음 판정을 건너뜁니다", e);
+        results = List.of();
       }
       for (var res : results) {
         var entry = byRef.get(res.ref());
         if (entry == null) continue;
-        String reason = missingReason(entry.getKey(), entry.getValue(), res);
-        if (reason != null) reasons.put(entry.getKey().id(), reason);
+        ReviewItemRecord row = entry.getKey();
+        Optional<Long> ontologyId =
+            ontologyByDataset.getOrDefault(row.datasetId(), Optional.empty());
+        String reason = missingReason(row, entry.getValue(), res, ontologyId, pending);
+        if (reason != null) reasons.put(row.id(), reason);
       }
       if (System.nanoTime() - startedAt >= targetCheckBudgetNanos
           && from + TARGET_CHECK_BATCH < requests.size()) {
@@ -417,6 +436,25 @@ public class ReviewItemService {
     return "지식 모델에서 「" + typeName + "」 타입이 삭제되었습니다";
   }
 
+  /**
+   * 동의어 항목의 타입이 지금 온톨로지에 없을 때의 사유. 동의어 payload 에는 타입 id 가 없어 이름으로만 보므로, 타입 이름만 바뀐 경우와 삭제된 경우를 가를 수
+   * 없다 — 「삭제되었습니다」로 단정하지 않는다(WD-1695 리뷰 후속).
+   */
+  private static String synonymTypeMissing(String typeName) {
+    return "지식 모델에서 「" + typeName + "」 타입 정의가 바뀌었거나 삭제되었습니다";
+  }
+
+  /**
+   * 판정에 실을 수 있는 값인지 — 비지 않고 ai-agent 가 받는 길이 상한 안이어야 한다. 빈 값은 「그래프에 「」 노드가 없습니다」 같은 사유를, 상한을 넘는 값은
+   * 묶음 전체의 400 을 만든다.
+   */
+  private static boolean usable(String... values) {
+    for (String v : values) {
+      if (v.isBlank() || v.length() > TARGET_VALUE_MAX) return false;
+    }
+    return true;
+  }
+
   /** 항목이 가리키는 그래프 대상 확인 요청 — 그래프를 볼 필요가 없는 항목(엔티티)은 null. */
   private GraphMutationClient.TargetCheckRequest targetCheckRequest(
       ReviewItemRecord row, JsonNode p) {
@@ -429,7 +467,7 @@ public class ReviewItemService {
         String type = p.path("entityType").asString("");
         String nameA = p.path("nameA").asString("");
         String nameB = p.path("nameB").asString("");
-        if (type.isBlank() || nameA.isBlank() || nameB.isBlank()) yield null;
+        if (!usable(type, nameA, nameB)) yield null;
         yield new GraphMutationClient.TargetCheckRequest(
             ref,
             ds,
@@ -440,13 +478,13 @@ public class ReviewItemService {
       }
       case PROPERTY -> {
         String entityKey = p.path("entityKey").asString("");
-        if (entityKey.isBlank()) yield null;
+        if (!usable(entityKey)) yield null;
         yield new GraphMutationClient.TargetCheckRequest(ref, ds, List.of(entityKey), List.of());
       }
       case RELATION -> {
         String subjectKey = p.path("subjectKey").asString("");
         String objectKey = p.path("objectKey").asString("");
-        if (subjectKey.isBlank() || objectKey.isBlank()) yield null;
+        if (!usable(subjectKey, objectKey)) yield null;
         yield new GraphMutationClient.TargetCheckRequest(
             ref, ds, List.of(subjectKey, objectKey), List.of());
       }
@@ -454,29 +492,144 @@ public class ReviewItemService {
     };
   }
 
-  /** ai-agent 판정 결과를 화면 이름 사유로 바꾼다 — 없는 것이 없으면 null. */
+  /**
+   * ai-agent 판정 결과를 화면 이름 사유로 바꾼다 — 없는 것이 없으면 null.
+   *
+   * <p>없는 노드가 모두 대기 중인 엔티티 항목이 만들 노드면 「그 엔티티 항목을 먼저 승인하세요」로 안내한다 — 엔티티를 승인하면 이 항목도 처리할 수 있다. 그런 항목이
+   * 없는 노드가 하나라도 있으면 그 노드들만 「그래프에 없습니다」로 알린다(그 노드는 엔티티 승인으로도 생기지 않는다).
+   */
   private String missingReason(
-      ReviewItemRecord row, JsonNode p, GraphMutationClient.TargetCheckResult res) {
+      ReviewItemRecord row,
+      JsonNode p,
+      GraphMutationClient.TargetCheckResult res,
+      Optional<Long> ontologyId,
+      PendingEntities pending) {
+    // 없는 대상을 화면 이름으로 둘로 나눈다 — 대기 중인 엔티티 항목이 만들 노드(waiting)와 그렇지 않은 노드(gone)
+    List<String> gone = new ArrayList<>();
+    List<String> waiting = new ArrayList<>();
     if (SYNONYM.equals(row.itemType())) {
-      if (!res.missingTypes().isEmpty()) return typeDeleted(res.missingTypes().get(0));
-      return nodesMissing(res.missingNames());
-    }
-    List<String> names = new ArrayList<>();
-    if (PROPERTY.equals(row.itemType())) {
-      if (res.missingKeys().isEmpty()) return null;
-      // 속성 항목은 entityName 이 있으면 그것을, 없으면 키의 이름 부분을 보여 준다(웹 표시와 같은 규칙).
-      names.add(displayName(p.path("entityName").asString(""), p.path("entityKey").asString("")));
-    } else if (RELATION.equals(row.itemType())) {
-      String subjectKey = p.path("subjectKey").asString("");
-      String objectKey = p.path("objectKey").asString("");
-      if (res.missingKeys().contains(subjectKey)) {
-        names.add(displayName(p.path("subjectName").asString(""), subjectKey));
+      if (!res.missingTypes().isEmpty()) return synonymTypeMissing(res.missingTypes().get(0));
+      String type = p.path("entityType").asString("");
+      for (String name : res.missingNames()) {
+        (pending.hasName(ontologyId, type, name) ? waiting : gone).add(name);
       }
-      if (res.missingKeys().contains(objectKey)) {
-        names.add(displayName(p.path("objectName").asString(""), objectKey));
+    } else {
+      // 속성은 entityKey 하나, 관계는 주어·목적어 두 끝을 본다. 이름이 비면 키의 이름 부분을 보여 준다(웹 표시와 같은 규칙).
+      String[] ends =
+          PROPERTY.equals(row.itemType())
+              ? new String[] {"entity"}
+              : RELATION.equals(row.itemType())
+                  ? new String[] {"subject", "object"}
+                  : new String[0];
+      for (String end : ends) {
+        String key = p.path(end + "Key").asString("");
+        if (!res.missingKeys().contains(key)) continue;
+        String name = displayName(p.path(end + "Name").asString(""), key);
+        (pending.hasKey(ontologyId, key) ? waiting : gone).add(name);
       }
     }
-    return nodesMissing(names);
+    if (!gone.isEmpty()) return nodesMissing(gone);
+    if (waiting.isEmpty()) return null;
+    return WAITING_PREFIX
+        + "「"
+        + String.join("」·「", new LinkedHashSet<>(waiting))
+        + "」 항목을 먼저 승인하세요";
+  }
+
+  /**
+   * 대기 중인(pending) 엔티티 검수 항목이 승인되면 만들 노드 모음 — 판정 한 번 안에서 처음 물을 때 한 번만 읽는다.
+   *
+   * <p>열쇠는 (온톨로지 id, 지금 타입 이름, 정규화 이름)이다. 동의어 항목은 이름으로, 속성·관계 항목은 그래프 키(`<타입id>:<정규화이름>`)로 대상을
+   * 가리키므로, 키는 타입 id 로 지금 타입 이름을 찾아 같은 열쇠로 바꿔 맞춘다 — payload 에 타입 id 가 없는 옛 엔티티 항목도 맞출 수 있다. 엔티티 항목의
+   * 타입이 지식 모델에서 삭제됐으면 그 항목은 승인할 수 없으므로(승인도 409) 모음에서 뺀다 — 넣으면 기다리는 항목이 영영 처리되지 않는다.
+   */
+  private final class PendingEntities {
+    private final Map<Long, Optional<Long>> ontologyByDataset;
+    // (온톨로지, 타입 id) → 지금 타입 이름(삭제됐으면 empty). 같은 타입을 여러 번 묻지 않게 담아 둔다.
+    private final Map<String, Optional<String>> typeNames = new HashMap<>();
+    private Set<String> keys;
+
+    PendingEntities(Map<Long, Optional<Long>> ontologyByDataset) {
+      this.ontologyByDataset = ontologyByDataset;
+    }
+
+    /** 동의어 항목의 한쪽(타입 이름, 이름)을 대기 엔티티가 만드는가. */
+    boolean hasName(Optional<Long> ontologyId, String entityType, String name) {
+      if (ontologyId.isEmpty()) return false;
+      if (keys == null) keys = load();
+      return keys.contains(key(ontologyId.get(), entityType, name));
+    }
+
+    /** 속성·관계 항목이 가리키는 그래프 키의 노드를 대기 엔티티가 만드는가. 키 형식을 못 읽거나 타입이 없으면 false. */
+    boolean hasKey(Optional<Long> ontologyId, String graphKey) {
+      if (ontologyId.isEmpty()) return false;
+      int colon = graphKey.indexOf(':');
+      if (colon <= 0) return false;
+      long typeId;
+      try {
+        typeId = Long.parseLong(graphKey.substring(0, colon));
+      } catch (NumberFormatException e) {
+        return false; // 옛 형식 키(`Vehicle:x`)는 타입 id 가 없어 맞출 수 없다
+      }
+      Optional<String> typeName = typeName(ontologyId.get(), typeId);
+      return typeName.isPresent()
+          && hasName(ontologyId, typeName.get(), graphKey.substring(colon + 1));
+    }
+
+    private Optional<String> typeName(long ontologyId, long typeId) {
+      return typeNames.computeIfAbsent(
+          ontologyId + ":" + typeId,
+          k -> Optional.ofNullable(elementRepository.findTypeName(ontologyId, typeId)));
+    }
+
+    private static String key(long ontologyId, String entityType, String name) {
+      return ontologyId + "|" + entityType + "|" + graphNormalize(name);
+    }
+
+    /** 대기 엔티티 항목을 읽어 열쇠 모음을 만든다. 읽기가 실패하면 빈 모음으로 두어(다시 읽지 않는다) 「없습니다」 판정으로 돌아간다. */
+    private Set<String> load() {
+      Set<String> out = new HashSet<>();
+      try {
+        for (ReviewItemRecord e :
+            repo.findByStatus("pending", ENTITY, null, null, datasetAccessGuard.visibility())) {
+          // 호출자의 목(또는 필터를 무시한 저장소)이 다른 종류를 섞어 돌려줘도 엔티티 항목만 본다.
+          if (!ENTITY.equals(e.itemType()) || e.datasetId() == null) continue;
+          Optional<Long> oid =
+              ontologyByDataset.computeIfAbsent(
+                  e.datasetId(), datasetOntologyRepository::findOntologyIdByDataset);
+          if (oid.isEmpty()) continue;
+          JsonNode p = parse(e.payloadJson());
+          String name = p.path("name").asString("");
+          if (name.isBlank()) continue;
+          String type = p.path("entityType").asString("");
+          if (p.hasNonNull("entityTypeId")) {
+            // 승인은 타입 id 로 지금 이름을 찾아 적재한다 — 같은 이름으로 맞추고, 타입이 삭제됐으면 뺀다.
+            Optional<String> current = typeName(oid.get(), p.path("entityTypeId").asLong(0L));
+            if (current.isEmpty()) continue;
+            type = current.get();
+          }
+          out.add(key(oid.get(), type, name));
+        }
+      } catch (RuntimeException ex) {
+        log.warn("[review-items] 대기 엔티티 항목을 읽지 못해 「먼저 승인」 판정을 건너뜁니다", ex);
+        return Set.of();
+      }
+      return out;
+    }
+  }
+
+  /**
+   * ai-agent 의 노드 키 정규화(resolver.ts normalizeName)와 같은 규칙 — 앞뒤 공백 제거, 안쪽 연속 공백 한 칸, 소문자. JS 의
+   * trim·\s 는 NBSP·전각 공백(U+3000) 등 유니코드 공백도 공백으로 보므로 같은 집합을 쓴다(자바 trim·\s 는 ASCII 만 본다). dedupe 키에
+   * 쓰는 normalize 는 이미 저장된 키와 맞아야 해 바꾸지 않는다.
+   */
+  private static final java.util.regex.Pattern JS_SPACE =
+      java.util.regex.Pattern.compile(
+          "[\\t\\n\\u000B\\f\\r \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]+");
+
+  private static String graphNormalize(String s) {
+    String collapsed = JS_SPACE.matcher(s).replaceAll(" ");
+    return collapsed.strip().toLowerCase(Locale.ROOT);
   }
 
   /** 이름이 비면 키의 첫 ':' 뒤(`<타입id>:<이름>` 형태)를 쓴다. */
@@ -506,7 +659,10 @@ public class ReviewItemService {
     } catch (GraphMutationClient.GraphTargetMissingException e) {
       // ai-agent 문구에는 내부 key 가 들어 있어 로그에만 남기고, 화면 이름 사유로 바꿔 안내한다(WD-1695).
       log.info("[review-items] 승인 대상 노드 없음(항목 {}): {}", id, e.getMessage());
-      throw new IllegalStateException(recheckReason(id) + REJECT_HINT);
+      // 대기 중인 엔티티를 먼저 승인하면 처리되는 항목에는 거부를 권하지 않는다(WD-1695 리뷰 후속).
+      String reason = recheckReason(id);
+      throw new IllegalStateException(
+          reason.startsWith(WAITING_PREFIX) ? reason + "." : reason + REJECT_HINT);
     }
   }
 

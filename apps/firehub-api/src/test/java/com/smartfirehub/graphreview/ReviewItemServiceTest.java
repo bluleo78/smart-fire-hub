@@ -1263,19 +1263,249 @@ class ReviewItemServiceTest {
   }
 
   @Test
-  void list_secondBatchFails_firstBatchKeepsReason() {
+  void list_secondBatchFails_firstAndThirdBatchKeepReason() {
     pending(props(120));
     when(mutationClient.checkTargets(any()))
         .thenReturn(List.of(missing(1L, List.of("3:송도 창고"), List.of(), List.of())))
-        .thenThrow(new RuntimeException("timeout"));
+        .thenThrow(new RuntimeException("timeout"))
+        .thenReturn(List.of(missing(101L, List.of("3:송도 창고"), List.of(), List.of())));
 
     var res = service.list("pending", null, null, null, true);
 
     assertThat(res).hasSize(120);
     assertThat(res.get(0).blockedReason()).isNotNull();
-    assertThat(res.stream().skip(1).allMatch(r -> r.blockedReason() == null)).isTrue();
-    // 실패한 둘째 묶음 뒤로는 부르지 않는다.
-    verify(mutationClient, Mockito.times(2)).checkTargets(any());
+    // 실패한 둘째 묶음(51~100)만 판정이 빠지고, 셋째 묶음은 계속 묻는다(WD-1695 리뷰 후속).
+    assertThat(res.subList(1, 100).stream().allMatch(r -> r.blockedReason() == null)).isTrue();
+    assertThat(res.get(100).blockedReason()).isNotNull();
+    verify(mutationClient, Mockito.times(3)).checkTargets(any());
+  }
+
+  // ── WD-1695 리뷰 후속: 대기 엔티티·긴 값·동의어 타입 문구 ─────────────────────
+
+  /** 대기 중인 엔티티 항목 목록을 둔다 — 판정이 엔티티 종류로 따로 읽는 호출에만 답한다. */
+  private void pendingEntities(ReviewItemRecord... rows) {
+    when(repo.findByStatus(eq("pending"), eq("entity_extraction"), any(), any(), any()))
+        .thenReturn(List.of(rows));
+  }
+
+  @Test
+  void list_checkTargets_propertyTargetIsPendingEntity_waitingReason_noRejectHint() {
+    pending(item(1L, "property_normalization", PROP));
+    pendingEntities(
+        item(
+            2L,
+            "entity_extraction",
+            "{\"entityType\":\"Place\",\"entityTypeId\":3,\"name\":\"송도  창고\"}"));
+    when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.of(5L));
+    when(elementRepository.findTypeName(5L, 3L)).thenReturn("Place");
+    when(mutationClient.checkTargets(any()))
+        .thenReturn(List.of(missing(1L, List.of("3:송도 창고"), List.of(), List.of())));
+
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason())
+        .isEqualTo("대기 중인 엔티티 「송도 물류창고 화재 피해」 항목을 먼저 승인하세요");
+  }
+
+  @Test
+  void list_checkTargets_pendingEntityInOtherOntology_stillMissing() {
+    pending(item(1L, "property_normalization", PROP));
+    // 같은 키라도 다른 온톨로지(데이터셋 77 → 온톨로지 6)의 대기 엔티티는 이 노드를 만들지 않는다.
+    pendingEntities(
+        new ReviewItemRecord(
+            2L,
+            "entity_extraction",
+            "pending",
+            77L,
+            null,
+            null,
+            null,
+            "{\"entityType\":\"Place\",\"entityTypeId\":3,\"name\":\"송도 창고\"}",
+            null,
+            null,
+            LocalDateTime.now(),
+            null));
+    when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.of(5L));
+    when(datasetOntologyRepository.findOntologyIdByDataset(77L)).thenReturn(Optional.of(6L));
+    when(elementRepository.findTypeName(anyLong(), eq(3L))).thenReturn("Place");
+    when(mutationClient.checkTargets(any()))
+        .thenReturn(List.of(missing(1L, List.of("3:송도 창고"), List.of(), List.of())));
+
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason())
+        .isEqualTo("그래프에 「송도 물류창고 화재 피해」 노드가 없습니다");
+  }
+
+  @Test
+  void list_checkTargets_relationOneEndPending_otherGone_reportsOnlyGone() {
+    pending(item(1L, "relation_extraction", REL));
+    pendingEntities(
+        item(
+            2L,
+            "entity_extraction",
+            "{\"entityType\":\"Region\",\"entityTypeId\":1,\"name\":\"대구 서구\"}"));
+    when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.of(5L));
+    when(elementRepository.findTypeName(5L, 1L)).thenReturn("Region");
+    when(elementRepository.findTypeName(5L, 2L)).thenReturn("Region");
+    when(mutationClient.checkTargets(any()))
+        .thenReturn(List.of(missing(1L, List.of("1:대구 서구", "2:대구 동구"), List.of(), List.of())));
+
+    // 목적어는 엔티티 승인으로도 생기지 않는다 — 그 노드만 「없습니다」로 알린다.
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason())
+        .isEqualTo("그래프에 「대구 동구」 노드가 없습니다");
+  }
+
+  @Test
+  void list_checkTargets_pendingEntityTypeDeleted_notCountedAsWaiting() {
+    pending(item(1L, "property_normalization", PROP));
+    // 엔티티 항목의 타입(7)이 삭제됐다 — 그 항목은 승인할 수 없으니 기다리게 하지 않고 「없습니다」로 알린다.
+    pendingEntities(
+        item(
+            2L,
+            "entity_extraction",
+            "{\"entityType\":\"Place\",\"entityTypeId\":7,\"name\":\"송도 창고\"}"));
+    when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.of(5L));
+    when(elementRepository.findTypeName(5L, 3L)).thenReturn("Place");
+    when(elementRepository.findTypeName(5L, 7L)).thenReturn(null);
+    when(mutationClient.checkTargets(any()))
+        .thenReturn(List.of(missing(1L, List.of("3:송도 창고"), List.of(), List.of())));
+
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason())
+        .isEqualTo("그래프에 「송도 물류창고 화재 피해」 노드가 없습니다");
+  }
+
+  @Test
+  void list_checkTargets_oldPendingEntityWithoutTypeId_matchedByKeyTypeName() {
+    pending(item(1L, "property_normalization", PROP));
+    // 타입 id 가 없는 옛 엔티티 항목도 — 속성 항목 키의 타입 id(3)로 지금 타입 이름을 찾아 이름으로 맞춘다.
+    pendingEntities(item(2L, "entity_extraction", "{\"entityType\":\"Place\",\"name\":\"송도 창고\"}"));
+    when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.of(5L));
+    when(elementRepository.findTypeName(5L, 3L)).thenReturn("Place");
+    when(mutationClient.checkTargets(any()))
+        .thenReturn(List.of(missing(1L, List.of("3:송도 창고"), List.of(), List.of())));
+
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason())
+        .startsWith("대기 중인 엔티티 ");
+  }
+
+  @Test
+  void list_checkTargets_pendingEntityNameWithUnicodeSpaces_matchesGraphKey() {
+    pending(item(1L, "property_normalization", PROP));
+    // ai-agent(JS) 정규화는 NBSP·전각 공백도 공백으로 접는다 — 같은 규칙으로 맞춰야 키가 같다.
+    pendingEntities(
+        item(
+            2L,
+            "entity_extraction",
+            "{\"entityType\":\"Place\",\"entityTypeId\":3,\"name\":\"\u3000송도\u00A0창고\"}"));
+    when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.of(5L));
+    when(elementRepository.findTypeName(5L, 3L)).thenReturn("Place");
+    when(mutationClient.checkTargets(any()))
+        .thenReturn(List.of(missing(1L, List.of("3:송도 창고"), List.of(), List.of())));
+
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason())
+        .startsWith("대기 중인 엔티티 ");
+  }
+
+  @Test
+  void list_checkTargets_pendingEntityReadFails_fallsBackToMissing_readOnce() {
+    pending(item(1L, "property_normalization", PROP), item(2L, "property_normalization", PROP));
+    when(repo.findByStatus(eq("pending"), eq("entity_extraction"), any(), any(), any()))
+        .thenThrow(new RuntimeException("db timeout"));
+    when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.of(5L));
+    when(elementRepository.findTypeName(5L, 3L)).thenReturn("Place");
+    when(mutationClient.checkTargets(any()))
+        .thenReturn(
+            List.of(
+                missing(1L, List.of("3:송도 창고"), List.of(), List.of()),
+                missing(2L, List.of("3:송도 창고"), List.of(), List.of())));
+
+    var res = service.list("pending", null, null, null, true);
+
+    // 대기 엔티티를 못 읽어도 목록·판정은 남고, 실패한 읽기를 항목마다 되풀이하지 않는다.
+    assertThat(res)
+        .extracting(r -> r.blockedReason())
+        .containsOnly("그래프에 「송도 물류창고 화재 피해」 노드가 없습니다");
+    verify(repo, Mockito.times(1))
+        .findByStatus(eq("pending"), eq("entity_extraction"), any(), any(), any());
+  }
+
+  @Test
+  void list_checkTargets_synonymNameIsPendingEntity_waitingReason() {
+    pending(item(1L, "synonym_merge", SYN));
+    // 동의어는 이름으로 가리킨다 — 타입 id 가 없는 옛 엔티티 항목도 타입 이름+정규화 이름으로 맞춘다.
+    pendingEntities(
+        item(2L, "entity_extraction", "{\"entityType\":\"Place\",\"name\":\"가평 물류창고 \"}"));
+    when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.of(5L));
+    when(mutationClient.checkTargets(any()))
+        .thenReturn(List.of(missing(1L, List.of(), List.of("가평 물류창고"), List.of())));
+
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason())
+        .isEqualTo("대기 중인 엔티티 「가평 물류창고」 항목을 먼저 승인하세요");
+  }
+
+  @Test
+  void list_checkTargets_noMissing_pendingEntitiesNotRead() {
+    pending(item(1L, "property_normalization", PROP));
+    when(mutationClient.checkTargets(any())).thenReturn(List.of());
+
+    service.list("pending", null, null, null, true);
+
+    // 없는 대상이 없으면 대기 엔티티 목록을 읽지 않는다(목록 응답에 조회를 더하지 않게).
+    verify(repo, never()).findByStatus(eq("pending"), eq("entity_extraction"), any(), any(), any());
+  }
+
+  @Test
+  void approve_targetMissing409_targetIsPendingEntity_noRejectHint() {
+    when(repo.findById(1L)).thenReturn(Optional.of(item(1L, "synonym_merge", SYN)));
+    pendingEntities(
+        item(2L, "entity_extraction", "{\"entityType\":\"Place\",\"name\":\"가평 물류창고\"}"));
+    when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.of(5L));
+    Mockito.doThrow(new GraphMutationClient.GraphTargetMissingException("key=1:가평 물류창고"))
+        .when(mutationClient)
+        .mergeEntities(any(), any(), any(), any());
+    when(mutationClient.checkTargets(any()))
+        .thenReturn(List.of(missing(1L, List.of(), List.of("가평 물류창고"), List.of())));
+
+    assertThatThrownBy(() -> service.approve(1L, null, 1L))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage("대기 중인 엔티티 「가평 물류창고」 항목을 먼저 승인하세요.")
+        .hasMessageNotContaining("거부");
+  }
+
+  @Test
+  void list_checkTargets_overlongValue_excludedFromRequest_otherRowStillJudged() {
+    String longName = "가".repeat(501);
+    pending(
+        item(
+            1L,
+            "synonym_merge",
+            "{\"entityType\":\"Place\",\"nameA\":\"" + longName + "\",\"nameB\":\"x\"}"),
+        item(2L, "property_normalization", "{\"entityKey\":\"3:" + longName + "\"}"),
+        item(3L, "synonym_merge", SYN));
+    when(mutationClient.checkTargets(any()))
+        .thenReturn(List.of(missing(3L, List.of(), List.of("가평 물류창고"), List.of())));
+
+    var res = service.list("pending", null, null, null, true);
+
+    @SuppressWarnings("unchecked")
+    ArgumentCaptor<List<GraphMutationClient.TargetCheckRequest>> cap =
+        ArgumentCaptor.forClass(List.class);
+    verify(mutationClient).checkTargets(cap.capture());
+    // 500자를 넘는 값은 ai-agent 가 묶음 전체를 400 으로 거부하므로 판정 요청에서 뺀다.
+    assertThat(cap.getValue())
+        .extracting(GraphMutationClient.TargetCheckRequest::ref)
+        .containsExactly("3");
+    assertThat(res.get(0).blockedReason()).isNull();
+    assertThat(res.get(1).blockedReason()).isNull();
+    assertThat(res.get(2).blockedReason()).isEqualTo("그래프에 「가평 물류창고」 노드가 없습니다");
+  }
+
+  @Test
+  void list_checkTargets_synonymTypeMissing_saysChangedOrDeleted() {
+    pending(item(1L, "synonym_merge", SYN));
+    when(mutationClient.checkTargets(any()))
+        .thenReturn(List.of(missing(1L, List.of(), List.of(), List.of("Place"))));
+
+    // 동의어 항목은 타입 id 가 없어 이름 변경과 삭제를 가를 수 없다 — 「삭제」로 단정하지 않는다.
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason())
+        .isEqualTo("지식 모델에서 「Place」 타입 정의가 바뀌었거나 삭제되었습니다");
   }
 
   @Test
