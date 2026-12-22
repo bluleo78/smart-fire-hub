@@ -208,6 +208,65 @@ describe('목록 조회 실패 (WD-126·WD-990)', () => {
   });
 });
 
+describe('행이 보이는 채 재조회 실패 — 낡은 목록 배너 (WD-1711)', () => {
+  const STALE_500 = '목록을 새로 불러오지 못했습니다. 보이는 내용이 최신이 아닐 수 있습니다.';
+  const STALE_403 = '목록을 새로 불러올 권한이 없습니다. 보이는 내용이 최신이 아닐 수 있습니다.';
+
+  /**
+   * 행 하나를 띄운 뒤 승인 → 무효화 재조회(2번째 목록 요청)가 지정 응답으로 실패하게 만든다.
+   * 왜: 행이 보이는 채 재조회가 실패하는 상황을 화면 흐름 그대로 재현하려고(승인 POST 는 성공, 목록은 안 바뀜).
+   */
+  async function approveThenRefetch(second: () => unknown) {
+    const item = createSynonymReviewItem();
+    let n = 0;
+    const list = listHandler(() => {
+      n += 1;
+      if (n === 2) return second();
+      return [item];
+    });
+    const approve = captureRequests('post', `${LIST}/1/approve`, () => createSynonymReviewItem({ status: 'approved' }));
+    const view = renderInbox([list.handler, approve.handler]);
+    expect(await screen.findByText('전기적 요인')).toBeInTheDocument();
+    await view.user.click(verbButton('승인'));
+    await view.user.click(confirmAction());
+    return { view, list };
+  }
+
+  it('재조회 500 이면 행이 남고 표 위 배너와 「다시 시도」가 보이며, 누르면 다시 조회해 배너가 사라진다', async () => {
+    const { view, list } = await approveThenRefetch(() => errorResponse(500, 'boom'));
+
+    expect(await screen.findByText(STALE_500)).toBeInTheDocument();
+    // 낡은 행은 그대로 남는다
+    expect(screen.getByText('전기적 요인')).toBeInTheDocument();
+    // 이 시점 「다시 시도」 버튼은 배너의 것 하나뿐이다(첫 조회 실패 행은 행이 있어 그려지지 않는다)
+    await view.user.click(screen.getByRole('button', { name: '다시 시도' }));
+
+    await waitFor(() => expect(list.calls).toHaveLength(3));
+    await waitFor(() => expect(screen.queryByText(STALE_500)).toBeNull());
+  });
+
+  it('재조회 403 이면 권한 안내 배너만 보이고 「다시 시도」는 없다', async () => {
+    await approveThenRefetch(() => errorResponse(403, 'Missing required permission: dataset:read'));
+
+    expect(await screen.findByText(STALE_403)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '다시 시도' })).toBeNull();
+  });
+
+  it('「더 보기」 실패에는 배너를 띄우지 않는다(LoadMoreFailure 하나만)', async () => {
+    const page0 = Array.from({ length: 50 }, (_, i) =>
+      createSynonymReviewItem({ id: i + 1, payload: { entityType: 'Cause', nameA: `요인${i}`, nameB: `누전${i}` } }));
+    const list = listHandler((url) => (url.searchParams.get('page') === '1' ? errorResponse(500, 'boom') : page0));
+    const view = renderInbox([list.handler]);
+
+    expect(await screen.findByText('요인0')).toBeInTheDocument();
+    await view.user.click(await screen.findByRole('button', { name: '더 보기' }));
+    await screen.findByText('다음 목록을 불러오지 못했습니다. 다시 시도하세요.');
+
+    expect(screen.queryByText(/목록을 새로 불러오지 못했습니다/)).toBeNull();
+    expect(screen.getAllByRole('button', { name: '다시 시도' })).toHaveLength(1);
+  });
+});
+
 describe('0건·로딩 표 (WD-1134)', () => {
   it('0건 안내가 공용 TableEmptyRow 안에서 role=status 로 낭독되고 보이는 폭 셀 안에 있다', async () => {
     renderInbox([simpleList({ items: [] }).handler]);

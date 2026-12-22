@@ -269,7 +269,8 @@ export default function ReviewInboxPage() {
   // WD-1708: 첫 조회가 재시도할 만한 오류(5xx·네트워크)로 실패하면 실패 행에 「다시 시도」를 둔다.
   // 누르면 쿼리가 pending 으로 돌아가 버튼이 사라지므로, 공용 훅이 초점을 표로 옮겼다가 재실패 시 버튼으로 되돌린다.
   // data 는 펼친 배열(pending)을 넘겨 빈 페이지 캐시도 「보이는 행 없음」으로 본다.
-  const { tableProps: retryTableProps, retryAction } = useListRetryFocus({
+  // WD-1711: 행이 보이는 채 재조회가 실패하면 공용 훅이 만드는 staleBanner 를 표 위에 보인다.
+  const { tableProps: retryTableProps, retryAction, staleBanner } = useListRetryFocus({
     isPending, isError, isFetching, isPaused, data: pending, error, errorUpdatedAt, refetch,
   });
   const approve = useApproveReviewItem();
@@ -440,6 +441,9 @@ export default function ReviewInboxPage() {
         </TabsList>
 
         <TabsControlsContent value={filterTab} className="space-y-4">
+        {/* WD-1711: 낡은 행이 최신처럼 보이지 않게 재조회 실패를 알린다. 「더 보기」 실패도 isError 라 훅이 배너를 만들지만
+            그 실패는 LoadMoreFailure 가 이미 알리므로 이중 알림을 막으려 뺀다. */}
+        {!isFetchNextPageError && staleBanner}
         {/* tabIndex=-1: Tab 순서는 건드리지 않으면서 프로그램적으로 포커스를 받을 수 있게 한다(#337 복귀 지점).
             포커스 링은 지우지 않는다 — 복귀 지점이 보이지 않으면 SC 2.4.7 위반으로 결함을 바꿔 심는 셈이다. */}
         {/* 고대비 초점 복귀 지점 표지 — 이유는 index.css 참조(WD-949) */}
