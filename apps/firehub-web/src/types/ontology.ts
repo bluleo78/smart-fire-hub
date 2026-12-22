@@ -70,7 +70,11 @@ export interface PropertyMutation extends ElementMutationBase { property: Proper
 export interface RelationMutation extends ElementMutationBase { relation: Triple }
 export type VersionOnly = ElementMutationBase;
 
-export interface PatchOntologyRequest { domain: string }
+/**
+ * 도메인 수정 요청. expected(WD-1716)는 화면이 편집을 시작할 때 본 서버 값이다 — 서버가 지금 값과 다르면
+ * 409 EDIT_CONFLICT 로 막아 남의 변경을 모르고 덮어쓰지 않게 한다. 없으면 예전처럼 그냥 저장한다(덮어쓰기 재전송).
+ */
+export interface PatchOntologyRequest { domain: string; expected?: { domain?: string } }
 export interface CreateEntityTypeRequest {
   type: string; description: string; naming: string; resolution: 'embedding' | 'exact';
 }

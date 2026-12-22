@@ -11,7 +11,7 @@ vi.mock('@/hooks/useCanvasBackground', () => ({ useCanvasBackground: () => '#fff
 
 import { createEntityTypeMutation, createOntologySchema } from '../../../e2e/factories/ontology.factory';
 import { fill, sleep } from './adminShared.test-helpers';
-import { field, openEntity, saveChip } from './ontologyEditorTest.test-helpers';
+import { field, openEditMode, openEntity, saveChip } from './ontologyEditorTest.test-helpers';
 
 const ET = '/api/v1/ontology/1/entity-types/2';
 const building = (type: string) =>
@@ -214,5 +214,87 @@ describe('온톨로지 편집기 — 편집 충돌 창(WD-1671)', () => {
     await user.tab();
     await waitFor(() => expect(reqs).toHaveLength(2));
     expect(reqs[1]).toEqual({ description: '새 속성 설명', expected: { description: before } });
+  });
+});
+
+/**
+ * WD-1716 — 두 세션이 같은 온톨로지 도메인을 저장할 때: 나중 저장은 409 EDIT_CONFLICT 로 막히고 공용 충돌 창이 뜬다.
+ * 서버는 기준값(expected)이 실린 요청만 비교한다고 흉내 낸다(기준값이 없는 「덮어쓰기」는 통과).
+ */
+describe('온톨로지 편집기 — 도메인 편집 충돌(WD-1716)', () => {
+  const ONTOLOGY = '/api/v1/ontology/1';
+  function domainSetup() {
+    const requests: Array<{ domain?: string; expected?: { domain?: string } }> = [];
+    let currentDomain = '화재조사 보고서';
+    const patch = http.patch(ONTOLOGY, async ({ request }) => {
+      const body = (await request.json()) as { domain?: string; expected?: { domain?: string } };
+      requests.push(body);
+      if (body.expected) {
+        return HttpResponse.json({ code: 'EDIT_CONFLICT', message: '다른 사용자가 이 도메인을(를) 먼저 수정했습니다.' }, { status: 409 });
+      }
+      currentDomain = body.domain ?? currentDomain;
+      return HttpResponse.json({ schemaVersion: 2 });
+    });
+    // 다시 불러오기가 받는 스키마 — 다른 세션이 이미 도메인을 바꿔 둔 서버 상태다.
+    const read = http.get(ONTOLOGY, () => HttpResponse.json(createOntologySchema({ domain: currentDomain })));
+    return { requests, handlers: [patch, read], otherSessionSaved: (v: string) => (currentDomain = v) };
+  }
+  async function saveDomain(user: Awaited<ReturnType<typeof openEditMode>>['user'], value: string) {
+    await fill(user, screen.getByLabelText('도메인'), value);
+    await user.tab();
+  }
+
+  it('도메인 저장 요청에는 화면이 본 서버 값이 기준값으로 실리고 409 면 충돌 창이 뜬다', async () => {
+    const { requests, handlers, otherSessionSaved } = domainSetup();
+    const { user } = await openEditMode(handlers);
+    otherSessionSaved('B값');
+    await saveDomain(user, 'A값');
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByText('다른 곳에서 먼저 변경되었습니다')).toBeInTheDocument();
+    expect(dialog).toHaveTextContent('도메인');
+    expect(requests[0]).toEqual({ domain: 'A값', expected: { domain: '화재조사 보고서' } });
+    expect(saveChip()).not.toHaveAttribute('data-state', 'saved');
+  });
+
+  it('다시 불러오기: 도메인 칸이 서버 값으로 바뀐다', async () => {
+    const { requests, handlers, otherSessionSaved } = domainSetup();
+    const { user } = await openEditMode(handlers);
+    otherSessionSaved('B값');
+    await saveDomain(user, 'A값');
+    const dialog = await screen.findByRole('alertdialog');
+    const before = requests.length;
+    await user.click(within(dialog).getByRole('button', { name: '다시 불러오기' }));
+    await waitFor(() => expect(screen.getByLabelText('도메인')).toHaveValue('B값'));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    await sleep(700);
+    expect(requests).toHaveLength(before);
+  });
+
+  it('다시 불러오기: 온톨로지 목록(선택기가 읽는 캐시)도 다시 요청한다', async () => {
+    // 선택기·관리 창이 쓰는 ['ontologies'] 목록이 옛 도메인을 계속 보이지 않게 하는 회귀 시험 — 목록 GET 횟수를 센다.
+    const { handlers, otherSessionSaved } = domainSetup();
+    const record: { listCalls?: number } = {};
+    const { user } = await openEditMode(handlers, { record });
+    await waitFor(() => expect(record.listCalls ?? 0).toBeGreaterThan(0));
+    otherSessionSaved('B값');
+    await saveDomain(user, 'A값');
+    const dialog = await screen.findByRole('alertdialog');
+    await sleep(100);
+    const before = record.listCalls ?? 0;
+    await user.click(within(dialog).getByRole('button', { name: '다시 불러오기' }));
+    await waitFor(() => expect(record.listCalls ?? 0).toBeGreaterThan(before));
+  });
+
+  it('내 변경으로 덮어쓰기: 기준값 없는 PATCH 가 나가 저장됨이 된다', async () => {
+    const { requests, handlers, otherSessionSaved } = domainSetup();
+    const { user } = await openEditMode(handlers);
+    otherSessionSaved('B값');
+    await saveDomain(user, 'A값');
+    const dialog = await screen.findByRole('alertdialog');
+    await user.click(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(requests.at(-1)).toEqual({ domain: 'A값' });
+    await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'saved'));
+    expect(screen.getByLabelText('도메인')).toHaveValue('A값');
   });
 });

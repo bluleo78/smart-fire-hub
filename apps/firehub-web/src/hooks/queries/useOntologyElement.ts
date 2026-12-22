@@ -298,24 +298,42 @@ export function useOntologyElementMutations(ontologyId: number) {
   }, []);
 
   const patchDomain = useCallback(
-    (req: PatchOntologyRequest) =>
-      runMutation(
-        () => ontologyElementApi.patchDomain(ontologyId, req),
-        (data) => {
-          commitMutation(queryClient, queryKey, data.schemaVersion, (schema) => ({
-            ...schema,
-            domain: req.domain,
-          }));
-          // ['ontology', id] 스키마 캐시만 갱신하면 ['ontologies'] 목록 캐시(OntologySelect/
-          // OntologyManageDialog가 읽는 domain)는 낡은 채로 남는다(NEW-2, Task 6 리뷰 라운드2) —
-          // 도메인명을 고친 직후 같은 툴바 안에서 아웃라인은 새 이름을, 선택기는 옛 이름을 동시에
-          // 보여주는 어긋남이 생긴다. useOntology.ts의 다른 뮤테이션들이 이미 이 키를 무효화하는
-          // 관례를 따른다. entityCount 등 요소 CRUD로 인한 나머지 필드의 staleness는 Task 1부터
-          // 있던 별개의 기존 문제라 여기서 함께 고치지 않는다 — 도메인명은 사용자가 방금 타이핑한
-          // 문자열이라 어긋남이 유독 눈에 띄어 우선 처리한다.
-          queryClient.invalidateQueries({ queryKey: ['ontologies'] });
-        },
-      ),
+    (req: PatchOntologyRequest, opts?: UpdateOptions) => {
+      // WD-1716: 기준값(expected)이 실린 요청만 충돌 창을 연다. 「덮어쓰기」는 같은 요청을 기준값 없이 다시 보낸다.
+      // 충돌 창의 「다시 불러오기」는 ['ontology', id] 스키마 캐시만 다시 받으므로, 선택기·관리 창이 읽는
+      // ['ontologies'] 목록도 함께 무효화한다 — 안 그러면 목록이 옛 도메인을 계속 보여 준다(onSuccess 의 NEW-2 와 같은 어긋남).
+      const onSuccess = (data: { schemaVersion: number }) => {
+        commitMutation(queryClient, queryKey, data.schemaVersion, (schema) => ({
+          ...schema,
+          domain: req.domain,
+        }));
+        // ['ontology', id] 스키마 캐시만 갱신하면 ['ontologies'] 목록 캐시(OntologySelect/
+        // OntologyManageDialog가 읽는 domain)는 낡은 채로 남는다(NEW-2, Task 6 리뷰 라운드2) —
+        // 도메인명을 고친 직후 같은 툴바 안에서 아웃라인은 새 이름을, 선택기는 옛 이름을 동시에
+        // 보여주는 어긋남이 생긴다. useOntology.ts의 다른 뮤테이션들이 이미 이 키를 무효화하는
+        // 관례를 따른다. entityCount 등 요소 CRUD로 인한 나머지 필드의 staleness는 Task 1부터
+        // 있던 별개의 기존 문제라 여기서 함께 고치지 않는다 — 도메인명은 사용자가 방금 타이핑한
+        // 문자열이라 어긋남이 유독 눈에 띄어 우선 처리한다.
+        queryClient.invalidateQueries({ queryKey: ['ontologies'] });
+      };
+      const send = (r: PatchOntologyRequest): Promise<unknown> =>
+        runMutation(
+          () => ontologyElementApi.patchDomain(ontologyId, r),
+          onSuccess,
+          undefined,
+          r.expected
+            ? {
+                label: '도메인',
+                overwrite: () => send({ ...r, expected: undefined }),
+                onReload: () => {
+                  queryClient.invalidateQueries({ queryKey: ['ontologies'] });
+                  opts?.onReload?.();
+                },
+              }
+            : undefined,
+        );
+      return send(req);
+    },
     [ontologyId, queryClient, queryKey, runMutation],
   );
 
