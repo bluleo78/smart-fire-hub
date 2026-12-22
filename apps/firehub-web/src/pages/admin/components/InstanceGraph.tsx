@@ -491,6 +491,14 @@ function layoutVisiblePartially(
   };
 }
 
+/**
+ * (WD-1698 리뷰 후속) 좌표 캐시 값을 요소 정의에 넘길 새 객체로 복사한다. cytoscape 는 정의의 position 객체를 노드 좌표로
+ * 그대로 쥐고 끌기·배치 때 고쳐 쓰므로, 캐시 객체를 넘기면 캐시가 캡처 없이 바뀐다(묶기 배치가 평탄 캐시를 덮는 등). 없으면 undefined.
+ */
+function copyPosition(p: { x: number; y: number } | undefined): { x: number; y: number } | undefined {
+  return p ? { x: p.x, y: p.y } : undefined;
+}
+
 // 캔버스에 보이는 실제 노드 좌표를 캐시에 담는다(묶기 부모 grp:* 자체는 제외).
 // 접힌 메타노드의 자식은 그래프에서 빠져 collapsedChildren에 보관되고 좌표는 접기 직전 값 그대로다 —
 // 접은 뒤 메타노드가 움직였다면(드래그) 그 이동량만큼 자식 좌표도 옮겨 담아야 다시 그릴 때 그 자리를
@@ -715,8 +723,12 @@ export default function InstanceGraph(props: Props) {
   const asyncRedrawRef = useRef(false);
   // (WD-1686) 평탄 euler 배치를 계산하는 워커 클라이언트 — 마운트 때 한 번 만들어 재사용한다(Worker 불가면 null → 동기 배치).
   const eulerClientRef = useRef<EulerLayoutClient | null>(null);
-  // (WD-1686) 워커 결과를 받기 전에 취소돼 흩뿌림 좌표로 남은 노드 id — 좌표 캡처가 캐시를 더럽히지 않게 건너뛴다(layoutVisiblePartially 주석).
-  const unlaidRef = useRef<Set<string>>(new Set());
+  // (WD-1686) 평탄 워커 결과를 받기 전에 취소돼 흩뿌림 좌표로 남은 노드 id — 좌표 캡처가 캐시를 더럽히지 않게 건너뛴다(layoutVisiblePartially 주석).
+  const unlaidFlatRef = useRef<Set<string>>(new Set());
+  // (WD-1698 리뷰 후속) 묶기 배치가 끝나기 전의 노드 id — 평탄 표식과 나눠 둔다. 하나를 함께 쓰면 묶기 배치를 마치기 전에 취소(재토글·필터
+  // 변경·워커 실패)했을 때 남은 id 를 평탄 화면의 좌표 캡처도 건너뛰어, 평탄 화면에서 끌어 둔 위치가 다음 다시 그리기에서 사라진다.
+  // 각 표식은 그 화면 종류의 캐시를 캡처할 때만 쓰고, 그 화면의 배치가 끝날 때만 지운다(묶기는 finishGrouped, 평탄은 layoutVisiblePartially).
+  const unlaidGroupedRef = useRef<Set<string>>(new Set());
   // (WD-1398 지적 5) 렌더 본문에서 ref 에 값을 넣으면 렌더가 중간에 어긋나는(StrictMode 이중 렌더·중단) 경우
   // 화면에 그려지지 않은 값이 ref 에 남을 수 있다 — useLayoutEffect 에서 갱신해 항상 확정된 커밋의 값을 쓴다.
   // 레이아웃 이펙트는 어떤 패시브 이펙트보다 먼저 도착하므로, 아래 선택·배치 이펙트가 읽을 때는 이미 최신이다.
@@ -1160,7 +1172,8 @@ export default function InstanceGraph(props: Props) {
       positionsRef.current.clear();
       groupedPositionsRef.current.clear();
       bundlePositionsRef.current.clear();
-      unlaidRef.current.clear();
+      unlaidFlatRef.current.clear();
+      unlaidGroupedRef.current.clear();
     } else if (canvasGraphRef.current === graph) {
       // 필터/묶기 등으로 인한 재렌더 — 지우기 전에 현재 캔버스에 실제로 보이는 좌표를 캐시에 반영한다
       // (드래그는 React state를 거치지 않고 cy를 직접 변형하므로, 여기서 캡처해야 최신 값을 놓치지 않는다).
@@ -1173,10 +1186,11 @@ export default function InstanceGraph(props: Props) {
           });
         });
       } else {
+        // 담는 캐시와 같은 화면 종류의 「배치 안 됨」 표식만 건너뛴다(WD-1698 리뷰 후속 — 묶기 표식이 평탄 캡처를 막지 않게).
         captureCanvasPositions(
           cy.nodes(),
           canvasGroupedRef.current ? groupedPositionsRef.current : positionsRef.current,
-          unlaidRef.current,
+          canvasGroupedRef.current ? unlaidGroupedRef.current : unlaidFlatRef.current,
         );
       }
     }
@@ -1217,7 +1231,7 @@ export default function InstanceGraph(props: Props) {
             consumePendingCenter(true);
           },
           eulerClientRef.current,
-          unlaidRef.current,
+          unlaidFlatRef.current,
         );
         // 필터 재변경·언마운트 때 대기 중인 결과를 버리고 표시를 내린다.
         return () => {
@@ -1280,7 +1294,8 @@ export default function InstanceGraph(props: Props) {
           color: palette.color(n.type),
         },
         // 흩뿌림 크기는 전체 노드 수 기준이다 — 숨은 채 들어온 노드가 보이는 수만큼의 좁은 상자에서 시작하면 드러날 때 배치가 나쁘다.
-        position: positionsRef.current.get(n.key) ?? randomScatterPosition(full.nodes.length),
+        // (WD-1698 리뷰 후속) 캐시 값은 복사해 넘긴다(copyPosition 주석).
+        position: copyPosition(positionsRef.current.get(n.key)) ?? randomScatterPosition(full.nodes.length),
         ...(pendingVisible ? { classes: visibleKeys.has(n.key) ? LAYOUT_PENDING : FILTERED_OUT } : {}),
       }));
       const edgeDefs: cytoscape.ElementDefinition[] = full.edges.map((e, i) => ({
@@ -1339,9 +1354,9 @@ export default function InstanceGraph(props: Props) {
         // 캐시된 좌표가 있으면 그 자리에 다시 배치 — 없으면(새로 나타난 노드) (#508) 원점에 겹쳐
         // 놓지 않고 랜덤 흩뿌림 좌표에서 시작시켜, 아래 레이아웃(힘 기반 리파인)이 대칭
         // 붕괴 없이 빈 자리를 찾아가게 한다. 묶기 모드는 묶기 좌표가 없으면 평탄 좌표에서 출발한다.
+        // (WD-1698 리뷰 후속) 캐시 값은 복사해 넘긴다(copyPosition 주석) — 평탄 좌표에서 출발할 때 묶기 배치가 평탄 캐시를 덮지 않게.
         position:
-          modeCache.get(n.key) ??
-          positionsRef.current.get(n.key) ??
+          copyPosition(modeCache.get(n.key) ?? positionsRef.current.get(n.key)) ??
           randomScatterPosition(filteredNodes.length),
         ...hiddenClass,
       }));
@@ -1365,7 +1380,8 @@ export default function InstanceGraph(props: Props) {
           cy.add([
             ...types.map(({ type, count }) => ({
               data: groupNodeData(type, count, palette.color(type)),
-              position: bundlePositionsRef.current.get(`grp:${type}`) ?? {
+              // 캐시 값은 복사해 넘긴다(copyPosition 주석).
+              position: copyPosition(bundlePositionsRef.current.get(`grp:${type}`)) ?? {
                 x: 0,
                 y: 0,
               },
@@ -1509,7 +1525,7 @@ export default function InstanceGraph(props: Props) {
       // 청크로 드러내고 마지막에 fit·마감한다(onStop 에서 표시를 내린다). 기존 위치가 있던 노드는 워커 안에서 고정된다(#496).
       const runFlatChunked = (done: () => void, client: EulerLayoutClient) =>
         addFlatChunks(done, () =>
-          layoutVisiblePartially(cy, positionsRef.current, () => finishFlatChunked(done), client, unlaidRef.current),
+          layoutVisiblePartially(cy, positionsRef.current, () => finishFlatChunked(done), client, unlaidFlatRef.current),
         );
       // (WD-1698) 묶기 해제인데 보일 노드가 모두 평탄 좌표 캐시에 있으면 배치(워커·동기 euler)를 건너뛰고 숨긴 채 넣은 요소를
       // 청크로 드러내기만 한다(모두 잠긴 euler 를 워커 왕복이나 메인 스레드 4초 상한으로 돌리던 낭비를 없앤다).
@@ -1550,7 +1566,7 @@ export default function InstanceGraph(props: Props) {
             done();
           },
           eulerClientRef.current,
-          unlaidRef.current,
+          unlaidFlatRef.current,
         );
       };
       return scheduleDeferred(runFlatLayout);
@@ -1620,10 +1636,10 @@ export default function InstanceGraph(props: Props) {
         let groups: cytoscape.NodeSingular[] = [];
         try {
           // 접기 전에 자식 좌표를 묶기 캐시에 담아 둔다 — 접고 나면 자식이 그래프에서 빠져 cy.nodes()로 읽을 수 없다.
-          // 자식은 아직 「배치 대기」로 숨어 있어 그 노드도 담게 한다(includePending). 이제 배치된 좌표라 unlaid 표식도 지운다.
+          // 자식은 아직 「배치 대기」로 숨어 있어 그 노드도 담게 한다(includePending). 이제 배치된 좌표라 묶기 unlaid 표식도 지운다.
           const nodes = cy.nodes();
           captureCanvasPositions(nodes, groupedPositionsRef.current, undefined, true);
-          unlaidRef.current.clear();
+          unlaidGroupedRef.current.clear();
           if (api) groups = nodes.filter((n) => n.isParent()).toArray() as cytoscape.NodeSingular[];
         } catch (e) {
           failVisible('[InstanceGraph] 묶기 배치 마감 실패', e);
@@ -1692,7 +1708,7 @@ export default function InstanceGraph(props: Props) {
       const chunks = chunkDefs([...parentDefs, ...nodeDefs, ...edgeDefs]);
       // 아직 묶기 좌표가 없는 노드에 「배치 안 됨」 표식을 남긴다 — 결과 전 취소나 실패(동기 대체 포함)로 흩뿌림 좌표가 남아도
       // 묶기 캐시에 담기지 않게 한다(배치가 끝나면 finishGrouped 에서 지운다).
-      for (const d of nodeDefs) if (!groupedPositionsRef.current.has(d.data.id)) unlaidRef.current.add(d.data.id);
+      for (const d of nodeDefs) if (!groupedPositionsRef.current.has(d.data.id)) unlaidGroupedRef.current.add(d.data.id);
       // (WD-1698) 워커 경로 — 요소 정의의 시작 좌표(캐시 또는 흩뿌림, cy.add 가 그대로 쓴다)를 보내 동기 fcose 와 같은 입력이 되게 한다.
       // 요청은 청크 추가 전에 보내 워커 계산과 청크 추가를 겹쳐 돌린다. 워커 오류는 null(동기 fcose 대체)로 바꿔 둔다.
       const layoutResult: Promise<GroupedLayoutResult | null> | null = client
