@@ -1,5 +1,5 @@
 import { PanelLeftClose, PanelLeftOpen, Plus } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -15,6 +15,9 @@ import type { OntologySchema } from '@/types/ontology';
 
 import type { SchemaGraphSelection } from '../SchemaGraph';
 import { useAutosaveText } from './useAutosaveText';
+
+// 아웃라인이 처음 뜰 때 섹션마다 먼저 그리는 행 수(WD-1699) — 나머지는 이어지는 렌더에서 붙는다.
+const INITIAL_OUTLINE_ROWS = 40;
 
 interface Props {
   schema: OntologySchema;
@@ -146,6 +149,12 @@ export default function ModelOutline({
       ),
     [relations, relationQuery],
   );
+  // WD-1699: 타입이 많으면 「수정 모드」 클릭 안에서 행 수백 개를 한꺼번에 마운트·레이아웃해 클릭이 느려진다.
+  // 마운트 첫 렌더(false)는 앞쪽 행만 그리고, React 가 이어서 돌리는 렌더(true)에서 전부 그린다.
+  // 검색·개수·0건 안내는 전체 목록 기준이고, 여기서는 그리는 행만 자른다(앞쪽 행의 DOM·초점은 유지된다).
+  const rowsReady = useDeferredValue(true, false);
+  const visibleEntities = rowsReady ? filteredEntities : filteredEntities.slice(0, INITIAL_OUTLINE_ROWS);
+  const visibleRelations = rowsReady ? filteredRelations : filteredRelations.slice(0, INITIAL_OUTLINE_ROWS);
 
   // 도메인명 자동 저장(I-1, Task 6 리뷰) — 전체 문서 모달이 유일한 도메인 편집 경로였는데, 모달을
   // 지우면서 편집 수단이 통째로 사라졌었다(patchDomain 뮤테이션·API는 있었지만 부르는 UI가 없었음).
@@ -285,7 +294,7 @@ export default function ModelOutline({
             </div>
           )}
           <div className="space-y-0.5" data-testid="model-outline-entities">
-            {filteredEntities.map((e) => {
+            {visibleEntities.map((e) => {
               const active = isSelected('entity', e.id);
               return (
                 <button
@@ -340,7 +349,7 @@ export default function ModelOutline({
             </div>
           )}
           <div className="space-y-0.5" data-testid="model-outline-relations">
-            {filteredRelations.map((r) => {
+            {visibleRelations.map((r) => {
               const active = isSelected('relation', r.id);
               return (
                 <button

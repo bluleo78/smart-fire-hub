@@ -17,6 +17,7 @@ import { waitTwoFrames } from '../../fixtures/frames';
 import { expectMinHitTarget } from '../../fixtures/hit-target';
 import { holdRequests } from '../../fixtures/hold-api';
 import { expectWrapped } from '../../fixtures/long-name-layout';
+import { waitForSchemaCanvas } from '../../fixtures/schema-canvas';
 
 /**
  * 지식 모델 화면을 열고 「온톨로지 선택」 콤보박스(목록이 도착해야 그려진다)를 기다린다.
@@ -51,6 +52,7 @@ test.describe('지식 모델 요소 편집기 — 모드 셸', () => {
     await setupAdminAuth(page);
     await setupOntologyMocks(page);
     await openEditMode(page);
+    await waitForSchemaCanvas(page);
 
     // 아웃라인 클릭(Building, entity id=2) → 캔버스가 같은 노드를 :selected로 표시한다.
     // (리뷰 IMP-6) click() 직후 바로 page.evaluate로 읽으면 React 리렌더 + 선택 effect 완료를 기다리지
@@ -287,6 +289,7 @@ test.describe('지식 모델 요소 편집기 — 모드 셸', () => {
     await setupAdminAuth(page);
     await setupOntologyMocks(page);
     await openEditMode(page);
+    await waitForSchemaCanvas(page);
     await page.getByRole('button', { name: '타입 추가' }).click();
     await expect(page.getByTestId('entity-inspector-create')).toBeVisible();
     await mockApi(
@@ -384,6 +387,7 @@ test.describe('지식 모델 요소 편집기 — 모드 셸', () => {
     await setupAdminAuth(page);
     await setupOntologyMocks(page);
     await openEditMode(page);
+    await waitForSchemaCanvas(page);
     await page.getByRole('button', { name: '타입 추가' }).click();
     await expect(page.getByTestId('entity-inspector-create')).toBeVisible();
     // 성공 응답을 먼저 등록하고 그 위에 요청을 붙잡는다 — 나중에 등록한 route 가 먼저 받으므로
@@ -689,6 +693,7 @@ test.describe('지식 모델 요소 편집기 — 모드 셸', () => {
     await setupAdminAuth(page);
     await setupOntologyMocks(page);
     await openEditMode(page);
+    await waitForSchemaCanvas(page);
 
     // 아웃라인에서 관계 클릭(OCCURRED_AT, relation id=1) → 캔버스가 같은 엣지를 :selected로 표시한다.
     // (Task 5) "관계 #1 선택됨" 플레이스홀더가 실제 RelationInspector 편집 폼으로 바뀌었다 — 인스펙터가
@@ -723,6 +728,7 @@ test.describe('지식 모델 요소 편집기 — 모드 셸', () => {
     // 캔버스 노드 id는 이제 타입 이름이 아니라 entityTypeId다(S3 Task 1) — id 값은 fixture 배정에 우연히
     // 결합된 디테일이라 label(타입 이름) 속성으로 노드를 찾는다.
     await expect(page.getByTestId('schema-graph')).toHaveAttribute('data-node-count', '6');
+    await waitForSchemaCanvas(page);
     await page.evaluate(() => {
       (window as unknown as { __ontologySchemaCy: { nodes(sel: string): { emit(e: string): void } } }).__ontologySchemaCy
         .nodes('[label = "Incident"]')

@@ -5,6 +5,7 @@ import { setupAdminAuth, setupOntologyMocks } from '../../fixtures/admin.fixture
 import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { holdRequests } from '../../fixtures/hold-api';
+import { waitForSchemaCanvas } from '../../fixtures/schema-canvas';
 
 /**
  * WD-1376 삭제 응답 대기 — 삭제 응답이 올 때 "그 시점의 현재 선택"으로 판정해야 한다.
@@ -40,6 +41,7 @@ import { holdRequests } from '../../fixtures/hold-api';
 // 거기의 waitForCanvasIdle(뷰포트 안정 대기)은 필요 없다.
 async function enterEditMode(page: Page) {
   await expect(page.getByTestId('schema-graph')).toHaveAttribute('data-node-count', '6');
+  await waitForSchemaCanvas(page);
   await page.getByRole('button', { name: '수정 모드' }).click();
   await expect(page.getByTestId('model-inspector')).toBeVisible();
 }
