@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -10,7 +10,7 @@ vi.mock('next-themes', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }))
 vi.mock('@/hooks/useCanvasBackground', () => ({ useCanvasBackground: () => '#ffffff' }));
 
 import { createEntityTypeMutation, createOntologySchema } from '../../../e2e/factories/ontology.factory';
-import { fill, sleep } from './adminShared.test-helpers';
+import { chooseOption, fill, sleep } from './adminShared.test-helpers';
 import { field, openEditMode, openEntity, saveChip } from './ontologyEditorTest.test-helpers';
 
 const ET = '/api/v1/ontology/1/entity-types/2';
@@ -45,6 +45,34 @@ function setup() {
 async function saveName(user: Awaited<ReturnType<typeof openEntity>>['user'], value: string) {
   await fill(user, field('타입 이름'), value);
   await user.tab();
+}
+
+/** 기준값 요청은 409, 기준값 없는 재전송은 resend(n) 이 정한 상태로 답하는 엔티티 타입 PATCH. 재전송 본문을 모은다 */
+function singleConflict(resend: (n: number) => number | Promise<number>) {
+  const resent: Array<Record<string, unknown>> = [];
+  const patch = http.patch(ET, async ({ request }) => {
+    const body = (await request.json()) as Record<string, unknown>;
+    if (body.expected) return HttpResponse.json({ code: 'EDIT_CONFLICT', message: '충돌' }, { status: 409 });
+    resent.push(body);
+    const status = await resend(resent.length);
+    if (status !== 200) return HttpResponse.json({ message: '실패' }, { status });
+    return HttpResponse.json(building((body.type as string) ?? 'Building'));
+  });
+  return { resent, patch };
+}
+
+/** 이름을 저장해 충돌 창을 열고 덮어쓰기까지 실패시킨 뒤 「계속 편집」으로 닫는다 — 실패한 칸이 칩 「재시도」로 넘어간 상태 */
+async function handOffName(user: Awaited<ReturnType<typeof openEntity>>['user'], resent: unknown[], value: string) {
+  await saveName(user, value);
+  const dialog = await screen.findByRole('alertdialog');
+  await user.click(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+  await waitFor(() => expect(resent).toHaveLength(1));
+  await sleep(300);
+  // 창이 열려 있는 동안은 창이 다시 보내는 길이다
+  expect(screen.queryByRole('button', { name: '재시도' })).not.toBeInTheDocument();
+  await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '계속 편집' }));
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+  await screen.findByRole('button', { name: '재시도' });
 }
 
 describe('온톨로지 편집기 — 편집 충돌 창(WD-1671)', () => {
@@ -155,6 +183,99 @@ describe('온톨로지 편집기 — 편집 충돌 창(WD-1671)', () => {
     expect(resent).toContainEqual({ type: '이름A' });
     expect(resent).toContainEqual({ description: '설명A' });
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+  });
+
+  // WD-1720: 합친 덮어쓰기 재전송의 응답을 순번별로 정해 두 칸 409 를 합친 창까지 만든다(재전송은 앞 칸 → 뒤 칸 순서로 직렬 전송).
+  async function mergedConflict(resendStatus: (n: number) => number) {
+    const bodies: Array<{ type?: string; description?: string; expected?: object }> = [];
+    const gates: Array<() => void> = [];
+    let resends = 0;
+    const patch = http.patch(ET, async ({ request }) => {
+      const body = (await request.json()) as (typeof bodies)[number];
+      bodies.push(body);
+      if (body.expected) {
+        await new Promise<void>((resolve) => gates.push(resolve));
+        return HttpResponse.json({ code: 'EDIT_CONFLICT', message: '충돌' }, { status: 409 });
+      }
+      const status = resendStatus(++resends);
+      if (status !== 200) return HttpResponse.json({ message: '서버 오류' }, { status });
+      return HttpResponse.json(building(body.type ?? 'Building'));
+    });
+    const { user } = await openEntity(2, [patch]);
+    await fill(user, field('타입 이름'), '이름A');
+    await user.tab();
+    await fill(user, field('설명'), '설명A');
+    await user.tab();
+    await waitFor(() => expect(gates).toHaveLength(2));
+    gates.forEach((release) => release());
+    const dialog = await screen.findByRole('alertdialog');
+    const resent = () => bodies.filter((b) => !b.expected);
+    return { user, dialog, resent };
+  }
+
+  it('합친 덮어쓰기에서 앞 재전송이 실패하면 창이 남고, 다시 덮어쓰면 실패한 앞 칸만 보낸 뒤 닫힌다', async () => {
+    const { user, dialog, resent } = await mergedConflict((n) => (n === 1 ? 500 : 200));
+    await user.click(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+    // 앞 칸이 실패해도 뒤 칸은 보낸다(앞 칸에 묶이지 않게) — 그래도 남은 칸이 있으니 창은 닫히지 않는다
+    await waitFor(() => expect(resent()).toHaveLength(2));
+    await sleep(300);
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    // 다시 보내는 길은 충돌 창 하나다 — 칩 「재시도」가 함께 뜨면 이미 저장된 칸을 창이 모른 채 또 보낸다
+    expect(screen.queryByRole('button', { name: '재시도' })).not.toBeInTheDocument();
+    const failed = resent()[0];
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+    await waitFor(() => expect(resent()).toHaveLength(3));
+    expect(resent()[2]).toEqual(failed);
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+  });
+
+  it('합친 덮어쓰기에서 앞 칸이 404(삭제됨)면 뒤 칸은 저장되고 창이 닫힌다', async () => {
+    const { user, dialog, resent } = await mergedConflict((n) => (n === 1 ? 404 : 200));
+    await user.click(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+    await waitFor(() => expect(resent()).toHaveLength(2));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+  });
+
+  it('합친 덮어쓰기에서 앞 칸이 400(다시 보내도 같은 답)이고 뒤 칸이 저장되면 창은 닫히지만 칩은 저장됨이 아니다', async () => {
+    const { user, dialog, resent } = await mergedConflict((n) => (n === 1 ? 400 : 200));
+    await user.click(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+    await waitFor(() => expect(resent()).toHaveLength(2));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    await sleep(300);
+    expect(saveChip()).toHaveAttribute('data-state', 'error');
+  });
+
+  it('앞이 성공하고 뒤가 실패한 뒤 다시 덮어쓰면 실패한 칸만 다시 보내고 창이 닫힌다', async () => {
+    const { user, dialog, resent } = await mergedConflict((n) => (n === 2 ? 500 : 200));
+    await user.click(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+    await waitFor(() => expect(resent()).toHaveLength(2));
+    await sleep(300);
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    const failed = resent()[1];
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+    await waitFor(() => expect(resent()).toHaveLength(3));
+    expect(resent()[2]).toEqual(failed);
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+  });
+
+  it('단일 충돌 덮어쓰기가 404(삭제됨)면 다시 보내도 소용없으니 창이 닫힌다', async () => {
+    const { patch } = singleConflict(() => 404);
+    const { user } = await openEntity(2, [patch]);
+    await saveName(user, '복제타입-A2');
+    const dialog = await screen.findByRole('alertdialog');
+    await user.click(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+  });
+
+  it('단일 충돌 덮어쓰기가 실패하면 창이 남는다', async () => {
+    const { resent, patch } = singleConflict(() => 500);
+    const { user } = await openEntity(2, [patch]);
+    await saveName(user, '복제타입-A2');
+    const dialog = await screen.findByRole('alertdialog');
+    await user.click(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+    await waitFor(() => expect(resent).toHaveLength(1));
+    await sleep(300);
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
   });
 
   // 덮어쓰기가 성공하면 서버 값이 내 값이 된다 — 그 뒤 같은 칸 재편집은 덮어쓴 값을 기준으로 해야 거짓 409 가 나지 않는다(최종 리뷰 I-1).
@@ -296,5 +417,302 @@ describe('온톨로지 편집기 — 도메인 편집 충돌(WD-1716)', () => {
     expect(requests.at(-1)).toEqual({ domain: 'A값' });
     await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'saved'));
     expect(screen.getByLabelText('도메인')).toHaveValue('A값');
+  });
+});
+
+/**
+ * WD-1720 리뷰 후속 — 합친 덮어쓰기의 칩 표시, 다시 보내도 소용없는 4xx, 창이 닫힌 뒤 남은 재전송 실패의 칩 재시도,
+ * 「엔티티 타입 + 도메인」 합친 충돌(이슈 재현 경로).
+ */
+describe('온톨로지 편집기 — 덮어쓰기 재전송 실패 처리(WD-1720 리뷰 후속)', () => {
+
+  it('「엔티티 타입 + 도메인」 충돌이 합쳐진 덮어쓰기에서 타입 재전송이 실패하면 창이 남고 칩은 저장됨이 아니며, 다시 덮어쓰면 타입만 보낸다', async () => {
+    const gates: Array<() => void> = [];
+    const typeResent: Array<Record<string, unknown>> = [];
+    const domainResent: Array<Record<string, unknown>> = [];
+    const gate409 = async () => {
+      await new Promise<void>((resolve) => gates.push(resolve));
+      return HttpResponse.json({ code: 'EDIT_CONFLICT', message: '충돌' }, { status: 409 });
+    };
+    const typePatch = http.patch(ET, async ({ request }) => {
+      const body = (await request.json()) as Record<string, unknown>;
+      if (body.expected) return gate409();
+      typeResent.push(body);
+      // 첫 타입 재전송만 500 — 도메인 재전송(뒤 칸)은 성공한다
+      if (typeResent.length === 1) return HttpResponse.json({ message: '서버 오류' }, { status: 500 });
+      return HttpResponse.json(building((body.type as string) ?? 'Building'));
+    });
+    const domainPatch = http.patch('/api/v1/ontology/1', async ({ request }) => {
+      const body = (await request.json()) as Record<string, unknown>;
+      if (body.expected) return gate409();
+      domainResent.push(body);
+      return HttpResponse.json({ schemaVersion: 2 });
+    });
+    const { user } = await openEntity(2, [typePatch, domainPatch]);
+    await fill(user, field('타입 이름'), '이름A');
+    await user.tab();
+    await fill(user, screen.getByLabelText('도메인'), '도메인A');
+    await user.tab();
+    await waitFor(() => expect(gates).toHaveLength(2));
+    gates.forEach((release) => release());
+    const dialog = await screen.findByRole('alertdialog');
+    expect(screen.getAllByRole('alertdialog')).toHaveLength(1);
+    await user.click(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+    await waitFor(() => expect(domainResent).toHaveLength(1));
+    expect(typeResent).toEqual([{ type: '이름A' }]);
+    expect(domainResent[0]).toEqual({ domain: '도메인A' });
+    await sleep(300);
+    // 뒤 칸(도메인) 성공이 앞 칸 실패 표시를 지워 「저장됨」이 되면 일부만 저장된 것을 모두 저장된 것처럼 보인다
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    expect(saveChip()).toHaveAttribute('data-state', 'error');
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(typeResent).toHaveLength(2);
+    expect(domainResent).toHaveLength(1);
+    await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'saved'));
+  });
+
+  it('덮어쓰기가 400 이면 다시 보내도 같은 답이라 창이 닫히고 칩은 오류다', async () => {
+    const { resent, patch } = singleConflict(() => 400);
+    const { user } = await openEntity(2, [patch]);
+    await saveName(user, '복제타입-A2');
+    const dialog = await screen.findByRole('alertdialog');
+    await user.click(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(resent).toHaveLength(1);
+    expect(saveChip()).toHaveAttribute('data-state', 'error');
+  });
+
+  it('덮어쓰기 5xx 뒤 「계속 편집」으로 닫으면 칩 「재시도」가 실패한 칸을 기준값 없이 다시 보낸다', async () => {
+    const { resent, patch } = singleConflict((n) => (n === 1 ? 500 : 200));
+    const { user } = await openEntity(2, [patch]);
+    await handOffName(user, resent, '복제타입-A2');
+    await user.click(await screen.findByRole('button', { name: '재시도' }));
+    await waitFor(() => expect(resent).toHaveLength(2));
+    expect(resent[1]).toEqual({ type: '복제타입-A2' });
+    await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'saved'));
+  });
+
+  it('덮어쓰기 요청 중 창을 닫은 뒤 5xx 로 끝나면 칩 「재시도」가 뜬다', async () => {
+    let release: (() => void) | undefined;
+    const { resent, patch } = singleConflict(async (n) => {
+      if (n === 1) await new Promise<void>((resolve) => (release = resolve));
+      return n === 1 ? 500 : 200;
+    });
+    const { user } = await openEntity(2, [patch]);
+    await saveName(user, '복제타입-A2');
+    const dialog = await screen.findByRole('alertdialog');
+    await user.click(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+    await waitFor(() => expect(release).toBeDefined());
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    release?.();
+    await user.click(await screen.findByRole('button', { name: '재시도' }));
+    await waitFor(() => expect(resent).toHaveLength(2));
+    expect(resent[1]).toEqual({ type: '복제타입-A2' });
+  });
+  it('두 번째 덮어쓰기 요청 중 창을 닫았는데 그 요청이 성공하면 칩은 저장됨이고 「재시도」가 남지 않는다', async () => {
+    let release: (() => void) | undefined;
+    const { resent, patch } = singleConflict(async (n) => {
+      if (n === 2) await new Promise<void>((resolve) => (release = resolve));
+      return n === 1 ? 500 : 200;
+    });
+    const { user } = await openEntity(2, [patch]);
+    await saveName(user, '복제타입-A2');
+    const dialog = await screen.findByRole('alertdialog');
+    await user.click(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+    await waitFor(() => expect(resent).toHaveLength(1));
+    await sleep(300);
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+    await waitFor(() => expect(release).toBeDefined());
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    release?.();
+    await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'saved'));
+    expect(screen.queryByRole('button', { name: '재시도' })).not.toBeInTheDocument();
+  });
+
+  it('칩으로 넘긴 덮어쓰기 실패는 다른 칸 저장이 성공해도 사라지지 않는다', async () => {
+    const { resent, patch } = singleConflict((n) => (n === 1 ? 503 : 200));
+    const domainPatch = http.patch('/api/v1/ontology/1', () => HttpResponse.json({ schemaVersion: 2 }));
+    const { user } = await openEntity(2, [patch, domainPatch]);
+    await handOffName(user, resent, '복제타입-A2');
+    // 다른 칸(도메인) 저장이 성공해도 넘긴 타입 이름 덮어쓰기는 서버에 없으니 칩이 「저장됨」이 되면 안 된다
+    await fill(user, screen.getByLabelText('도메인'), '다른 도메인');
+    await user.tab();
+    await sleep(800);
+    expect(saveChip()).toHaveAttribute('data-state', 'error');
+    await user.click(await screen.findByRole('button', { name: '재시도' }));
+    await waitFor(() => expect(resent).toHaveLength(2));
+    expect(resent[1]).toEqual({ type: '복제타입-A2' });
+    await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'saved'));
+  });
+
+  it('덮어쓰기를 두 번 눌러도 같은 칸 재전송은 한 번만 나간다', async () => {
+    let release: (() => void) | undefined;
+    const { resent, patch } = singleConflict(async () => {
+      await new Promise<void>((resolve) => (release = resolve));
+      return 200;
+    });
+    const { user } = await openEntity(2, [patch]);
+    await saveName(user, '복제타입-A2');
+    const dialog = await screen.findByRole('alertdialog');
+    const button = within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' });
+    await user.click(button);
+    await waitFor(() => expect(release).toBeDefined());
+    if (button.isConnected && !button.hasAttribute('disabled')) await user.click(button);
+    await sleep(200);
+    release?.();
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(resent).toHaveLength(1);
+  });
+
+
+  it('칩으로 넘긴 칸을 새 값으로 다시 저장하면 옛 값은 버려지고 「재시도」가 남지 않는다', async () => {
+    const { resent, patch } = singleConflict((n) => (n === 1 ? 500 : 200));
+    const { user } = await openEntity(2, [patch]);
+    await handOffName(user, resent, '복제타입-A2');
+    await saveName(user, '복제타입-A3');
+    const dialog = await screen.findByRole('alertdialog');
+    await user.click(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+    await waitFor(() => expect(resent).toHaveLength(2));
+    expect(resent[1]).toEqual({ type: '복제타입-A3' });
+    // 옛 값(A2)이 남아 있으면 칩이 오류로 남고, 재시도가 기준값 없이 나가 A3 을 되돌린다
+    await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'saved'));
+    expect(screen.queryByRole('button', { name: '재시도' })).not.toBeInTheDocument();
+  });
+
+  it('같은 칸의 409 가 두 번 오면 새 값만 남겨, 덮어쓰기가 옛 값을 보내지 않는다', async () => {
+    const gates: Array<() => void> = [];
+    const resent: Array<Record<string, unknown>> = [];
+    const patch = http.patch(ET, async ({ request }) => {
+      const body = (await request.json()) as Record<string, unknown>;
+      if (body.expected) {
+        await new Promise<void>((resolve) => gates.push(resolve));
+        return HttpResponse.json({ code: 'EDIT_CONFLICT', message: '충돌' }, { status: 409 });
+      }
+      resent.push(body);
+      if (resent.length === 1) return HttpResponse.json({ message: '서버 오류' }, { status: 500 });
+      return HttpResponse.json(building(body.type as string));
+    });
+    const { user } = await openEntity(2, [patch]);
+    await saveName(user, '이름A');
+    await waitFor(() => expect(gates).toHaveLength(1));
+    await saveName(user, '이름AB');
+    await waitFor(() => expect(gates).toHaveLength(2));
+    // 새 요청의 응답이 먼저 와도 새 값이 남아야 한다
+    gates[1]();
+    const dialog = await screen.findByRole('alertdialog');
+    gates[0]();
+    await sleep(200);
+    await user.click(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+    await waitFor(() => expect(resent).toHaveLength(1));
+    await sleep(300);
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(resent).toEqual([{ type: '이름AB' }, { type: '이름AB' }]);
+  });
+
+  it('넘긴 칸이 다시 충돌해 「다시 불러오기」로 버리면, 다음 저장 뒤에도 「재시도」가 되살아나지 않는다', async () => {
+    const { resent, patch } = singleConflict(() => 503);
+    const domainPatch = http.patch('/api/v1/ontology/1', () => HttpResponse.json({ schemaVersion: 2 }));
+    const { user } = await openEntity(2, [patch, domainPatch]);
+    await handOffName(user, resent, '복제타입-A2');
+    await saveName(user, '복제타입-A3');
+    const dialog = await screen.findByRole('alertdialog');
+    await user.click(within(dialog).getByRole('button', { name: '다시 불러오기' }));
+    await waitFor(() => expect(field('타입 이름')).toHaveValue('Building'));
+    await waitFor(() => expect(screen.queryByTestId('save-status-chip')).not.toBeInTheDocument());
+    await fill(user, screen.getByLabelText('도메인'), '다른 도메인');
+    await user.tab();
+    await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'saved'));
+    expect(screen.queryByRole('button', { name: '재시도' })).not.toBeInTheDocument();
+    expect(resent).toHaveLength(1);
+  });
+
+  it('온톨로지를 바꾸면 앞 온톨로지에서 넘긴 실패가 칩에 남지 않고, 새 온톨로지의 저장은 저장됨이 된다', async () => {
+    const { resent, patch } = singleConflict(() => 503);
+    const domainPatch = http.patch('/api/v1/ontology/2', () => HttpResponse.json({ schemaVersion: 2 }));
+    const { user } = await openEntity(2, [patch, domainPatch]);
+    await handOffName(user, resent, '복제타입-A2');
+    await chooseOption(user, screen.getByRole('combobox', { name: '온톨로지 선택' }), /건축물 대장/);
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '온톨로지 선택' })).toHaveTextContent('건축물 대장'));
+    await waitFor(() => expect(screen.queryByTestId('save-status-chip')).not.toBeInTheDocument());
+    await user.click(await screen.findByRole('button', { name: '수정 모드' }));
+    await fill(user, await screen.findByLabelText('도메인'), '새 대장');
+    await user.tab();
+    await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'saved'));
+    expect(screen.queryByRole('button', { name: '재시도' })).not.toBeInTheDocument();
+    expect(resent).toHaveLength(1);
+  });
+
+  it('칩 「재시도」는 넘긴 칸들을 한꺼번에 보내지 않고 앞 응답을 받은 뒤 다음 칸을 보낸다', async () => {
+    const gates: Array<() => void> = [];
+    let release: (() => void) | undefined;
+    const resent: Array<Record<string, unknown>> = [];
+    const patch = http.patch(ET, async ({ request }) => {
+      const body = (await request.json()) as Record<string, unknown>;
+      if (body.expected) {
+        await new Promise<void>((resolve) => gates.push(resolve));
+        return HttpResponse.json({ code: 'EDIT_CONFLICT', message: '충돌' }, { status: 409 });
+      }
+      resent.push(body);
+      if (resent.length <= 2) return HttpResponse.json({ message: '서버 오류' }, { status: 503 });
+      if (resent.length === 3) await new Promise<void>((resolve) => (release = resolve));
+      return HttpResponse.json(building((body.type as string) ?? '이름A'));
+    });
+    const { user } = await openEntity(2, [patch]);
+    await saveName(user, '이름A');
+    await fill(user, field('설명'), '설명A');
+    await user.tab();
+    await waitFor(() => expect(gates).toHaveLength(2));
+    gates.forEach((open) => open());
+    const dialog = await screen.findByRole('alertdialog');
+    await user.click(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+    await waitFor(() => expect(resent).toHaveLength(2));
+    await sleep(300);
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '계속 편집' }));
+    await user.click(await screen.findByRole('button', { name: '재시도' }));
+    await waitFor(() => expect(release).toBeDefined());
+    await sleep(200);
+    expect(resent).toHaveLength(3); // 앞 칸 응답 전에는 뒤 칸이 나가지 않는다
+    release?.();
+    await waitFor(() => expect(resent).toHaveLength(4));
+    expect(resent.slice(2)).toEqual(resent.slice(0, 2));
+    await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'saved'));
+  });
+
+  it('충돌 창이 열리며 같은 값의 저장이 한 번 더 나가도(응답 전) 덮어쓰기는 요청을 보낸다', async () => {
+    let expectedCount = 0;
+    const resent: Array<Record<string, unknown>> = [];
+    const patch = http.patch(ET, async ({ request }) => {
+      const body = (await request.json()) as Record<string, unknown>;
+      if (body.expected) {
+        // 두 번째(초점 이동으로 나간) 요청은 끝까지 응답하지 않는다
+        if (++expectedCount === 2) await new Promise(() => {});
+        return HttpResponse.json({ code: 'EDIT_CONFLICT', message: '충돌' }, { status: 409 });
+      }
+      resent.push(body);
+      return HttpResponse.json(building(body.type as string));
+    });
+    const { user } = await openEntity(2, [patch]);
+    // 초점을 칸에 둔 채 디바운스로 저장한다 — 창이 열릴 때 blur 가 같은 값을 다시 저장한다
+    await fill(user, field('타입 이름'), '복제타입-A2');
+    const dialog = await screen.findByRole('alertdialog');
+    if (expectedCount < 2) fireEvent.blur(document.querySelector('[data-testid="entity-inspector"] input')!);
+    await waitFor(() => expect(expectedCount).toBe(2));
+    await user.click(within(dialog).getByRole('button', { name: '내 변경으로 덮어쓰기' }));
+    await waitFor(() => expect(resent).toEqual([{ type: '복제타입-A2' }]));
+  });
+
+  it('넘긴 실패가 있는 엔티티 타입을 삭제하면 칩은 저장됨이고 「재시도」가 남지 않는다', async () => {
+    const { resent, patch } = singleConflict(() => 503);
+    const del = http.delete(ET, () => HttpResponse.json({ schemaVersion: 2, deletedRelationIds: [] }));
+    const { user } = await openEntity(2, [patch, del]);
+    await handOffName(user, resent, '복제타입-A2');
+    await user.click(within(screen.getByTestId('entity-inspector')).getByRole('button', { name: /타입 삭제/ }));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: /삭제/ }));
+    await waitFor(() => expect(saveChip()).toHaveAttribute('data-state', 'saved'));
+    expect(screen.queryByRole('button', { name: '재시도' })).not.toBeInTheDocument();
   });
 });
