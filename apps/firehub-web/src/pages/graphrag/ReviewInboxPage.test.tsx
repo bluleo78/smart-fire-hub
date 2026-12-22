@@ -272,7 +272,7 @@ describe('행이 보이는 채 재조회 실패 — 낡은 목록 배너 (WD-171
   it('「더 보기」 실패에는 배너를 띄우지 않는다(LoadMoreFailure 하나만)', async () => {
     const page0 = Array.from({ length: 50 }, (_, i) =>
       createSynonymReviewItem({ id: i + 1, payload: { entityType: 'Cause', nameA: `요인${i}`, nameB: `누전${i}` } }));
-    const list = listHandler((url) => (url.searchParams.get('page') === '1' ? errorResponse(500, 'boom') : page0));
+    const list = listHandler((url) => (url.searchParams.has('afterId') ? errorResponse(500, 'boom') : page0));
     const view = renderInbox([list.handler]);
 
     expect(await screen.findByText('요인0')).toBeInTheDocument();
@@ -289,8 +289,8 @@ describe('전체 재조회 실패 뒤 「더 보기」 — 낡은 목록 배너 
   const LOAD_MORE_FAILED = '다음 목록을 불러오지 못했습니다. 다시 시도하세요.';
 
   /**
-   * 50행 첫 페이지를 띄운 뒤 첫 행을 승인해 무효화 재조회(page=0 의 2번째 요청)가 500 으로 실패하게 만든다.
-   * 왜: 「전체 재조회 실패 → 더 보기」 순서를 화면 흐름 그대로 재현하려고. 그 뒤 page=0 은 성공, page=1 은 인자로 응답을 정한다.
+   * 50행 첫 페이지를 띄운 뒤 첫 행을 승인해 무효화 재조회(첫 페이지의 2번째 요청)가 500 으로 실패하게 만든다.
+   * 왜: 「전체 재조회 실패 → 더 보기」 순서를 화면 흐름 그대로 재현하려고. 그 뒤 첫 페이지는 성공, 다음 페이지(커서)는 인자로 응답을 정한다.
    */
   async function failRefetchThenShowMore(page1: (n: number) => unknown | Promise<unknown>) {
     const page0 = Array.from({ length: 50 }, (_, i) =>
@@ -298,7 +298,7 @@ describe('전체 재조회 실패 뒤 「더 보기」 — 낡은 목록 배너 
     let page0Calls = 0;
     let page1Calls = 0;
     const list = listHandler(async (url) => {
-      if (url.searchParams.get('page') === '1') return page1(++page1Calls);
+      if (url.searchParams.has('afterId')) return page1(++page1Calls);
       page0Calls += 1;
       if (page0Calls !== 2) return page0;
       return errorResponse(500, 'boom');
@@ -326,9 +326,9 @@ describe('전체 재조회 실패 뒤 「더 보기」 — 낡은 목록 배너 
     // 이 시점 「다시 시도」 는 배너의 것 하나뿐이다
     await view.user.click(screen.getByRole('button', { name: '다시 시도' }));
     await waitFor(() => expect(screen.queryByText(STALE_500)).toBeNull());
-    // 전체 재조회는 앞 페이지(page=0)와 이어 받은 page=1 을 모두 다시 받는다
-    const pages = list.calls.map((c) => c.url.searchParams.get('page'));
-    expect(pages.slice(-2)).toEqual(['0', '1']);
+    // 전체 재조회는 앞 페이지(커서 없음)와 이어 받은 다음 페이지(커서 50)를 모두 다시 받는다
+    const cursors = list.calls.map((c) => c.url.searchParams.get('afterId'));
+    expect(cursors.slice(-2)).toEqual([null, '50']);
   });
 
   it('재조회 500 → 「더 보기」 성공(배너 유지) 뒤 무효화 표시가 되살아나 탭을 왕복하면 전체 목록을 다시 받는다 (리뷰 후속)', async () => {
@@ -336,9 +336,9 @@ describe('전체 재조회 실패 뒤 「더 보기」 — 낡은 목록 배너 
     await view.user.click(await screen.findByRole('button', { name: '더 보기' }));
     expect(await screen.findByText('51번째항목')).toBeInTheDocument();
     expect(screen.getByText(STALE_500)).toBeInTheDocument();
-    // 「더 보기」 성공이 isInvalidated 를 지워도 화면이 다시 세워 둬야, 탭 전환·재마운트 뒤 낡은 page 0 이 배너 없이 보이지 않는다
+    // 「더 보기」 성공이 isInvalidated 를 지워도 화면이 다시 세워 둬야, 탭 전환·재마운트 뒤 낡은 첫 페이지가 배너 없이 보이지 않는다
     await waitFor(() => expect(view.queryClient.getQueryState(reviewItemsPendingKey())?.isInvalidated).toBe(true));
-    const allPage0 = () => list.calls.filter((c) => !c.url.searchParams.get('itemType') && c.url.searchParams.get('page') === '0').length;
+    const allPage0 = () => list.calls.filter((c) => !c.url.searchParams.get('itemType') && !c.url.searchParams.has('afterId')).length;
     const before = allPage0();
 
     await view.user.click(screen.getByRole('tab', { name: '동의어' }));
@@ -505,9 +505,9 @@ describe('무한스크롤 페이지네이션 (#422·WD-956)', () => {
   const page0 = () =>
     Array.from({ length: 50 }, (_, i) => createSynonymReviewItem({ id: i + 1, payload: { entityType: 'Cause', nameA: `요인${i}`, nameB: `누전${i}` } }));
 
-  it('첫 페이지가 꽉 차면 「더 보기」가 나타나고, 클릭 시 page=1 로 다음 페이지를 요청해 이어붙인다', async () => {
+  it('첫 페이지가 꽉 차면 「더 보기」가 나타나고, 클릭 시 마지막 행 커서로 다음 페이지를 요청해 이어붙인다', async () => {
     const last = [createSynonymReviewItem({ id: 999, payload: { entityType: 'Cause', nameA: '마지막페이지항목', nameB: '누전999' } })];
-    const list = listHandler((url) => (url.searchParams.get('page') === '1' ? last : page0()));
+    const list = listHandler((url) => (url.searchParams.has('afterId') ? last : page0()));
     const view = renderInbox([list.handler]);
 
     expect(await screen.findByText('요인0')).toBeInTheDocument();
@@ -517,10 +517,13 @@ describe('무한스크롤 페이지네이션 (#422·WD-956)', () => {
     // 두 번째 페이지가 로드되어 기존 50건 위에 이어붙는다(교체가 아니라 누적)
     expect(await screen.findByText('마지막페이지항목')).toBeInTheDocument();
     expect(screen.getByText('요인0')).toBeInTheDocument();
-    expect(list.calls.map((c) => c.url.searchParams.get('page'))).toEqual(['0', '1']);
-    // page/size 가 opt-in 이라는 백엔드 계약대로 size=50 이 항상 실려 간다
+    // offset(page)은 보내지 않고, 둘째 요청은 첫 페이지 마지막 행의 (createdAt, id) 를 그대로 싣는다(WD-1721)
+    expect(list.calls.map((c) => c.url.searchParams.get('page'))).toEqual([null, null]);
+    expect(list.calls.map((c) => c.url.searchParams.get('afterId'))).toEqual([null, '50']);
+    expect(list.calls.map((c) => c.url.searchParams.get('afterCreatedAt'))).toEqual([null, page0()[49].createdAt]);
+    // size 가 opt-in 이라는 백엔드 계약대로 size=50 이 항상 실려 간다
     expect(list.calls.map((c) => c.url.searchParams.get('size'))).toEqual(['50', '50']);
-    // 두 번째 페이지가 size(50)보다 적어 hasMore 가 false 로 떨어져 버튼이 사라진다
+    // 두 번째 페이지가 size(50)보다 적어 hasNextPage 가 false 로 떨어져 버튼이 사라진다
     await waitFor(() => expect(screen.queryByRole('button', { name: '더 보기' })).toBeNull());
   });
 
@@ -528,7 +531,7 @@ describe('무한스크롤 페이지네이션 (#422·WD-956)', () => {
     const last = [createSynonymReviewItem({ id: 999, payload: { entityType: 'Cause', nameA: '51번째항목', nameB: '누전999' } })];
     let secondCount = 0;
     const list = listHandler((url) => {
-      if (url.searchParams.get('page') !== '1') return page0();
+      if (!url.searchParams.has('afterId')) return page0();
       secondCount += 1;
       // 첫 시도는 실패, 다시 시도는 성공
       return secondCount === 1 ? errorResponse(500, 'boom') : last;
@@ -551,7 +554,7 @@ describe('무한스크롤 페이지네이션 (#422·WD-956)', () => {
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
     // 성공한 뒤에는 더 요청하지 않는다
     expect(secondCount).toBe(2);
-    await expectNoRequest(() => list.calls.filter((c) => c.url.searchParams.get('page') === '1'), 300, { from: 2 });
+    await expectNoRequest(() => list.calls.filter((c) => c.url.searchParams.has('afterId')), 300, { from: 2 });
   });
 
   it('전체 pending 이 페이지 크기 미만이면 「더 보기」가 나타나지 않는다', async () => {
@@ -1851,7 +1854,7 @@ describe('머무는 동안 주기 재조회 (WD-1717)', () => {
   // 처리된 것이 아니므로 그 행의 정정값을 지우면 안 된다(지우면 다음 페이지를 불러왔을 때 입력이 사라져 있다)
   it('다음 페이지가 남은 채 마지막 행이 페이지 경계 밖으로 밀리면 그 행의 정정값을 지우지 않는다', async () => {
     let page0 = [...head, prop];
-    const list = listHandler((url) => (url.searchParams.get('page') ?? '0') === '0' ? page0 : [prop]);
+    const list = listHandler((url) => url.searchParams.has('afterId') ? [prop] : page0);
     const view = renderInbox([list.handler], { withLink: true });
 
     await fill(view.user, await screen.findByPlaceholderText('정정 숫자(예: 30000000)'), '30000000');
@@ -1868,7 +1871,7 @@ describe('머무는 동안 주기 재조회 (WD-1717)', () => {
   // WD-1717 리뷰 후속(자체 리뷰): 초점이 든 마지막 행이 다음 페이지로 밀려 언마운트되면 초점을 표로 옮긴다
   it('초점이 든 행이 다음 페이지로 밀려 사라져도 초점을 표로 옮긴다', async () => {
     let page0 = [...head, prop];
-    const list = listHandler((url) => (url.searchParams.get('page') ?? '0') === '0' ? page0 : [prop]);
+    const list = listHandler((url) => url.searchParams.has('afterId') ? [prop] : page0);
     renderInbox([list.handler]);
 
     const input = await screen.findByPlaceholderText('정정 숫자(예: 30000000)');

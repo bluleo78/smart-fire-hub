@@ -6,6 +6,7 @@ import static org.jooq.impl.DSL.select;
 import static org.jooq.impl.DSL.table;
 
 import com.smartfirehub.global.platformdb.ConditionalOnPostgresPlatformDb;
+import com.smartfirehub.graphreview.dto.ReviewItemCursor;
 import com.smartfirehub.graphreview.dto.ReviewItemRecord;
 import com.smartfirehub.graphreview.repository.ReviewItemRepository;
 import com.smartfirehub.securitylevel.access.DatasetVisibility;
@@ -147,31 +148,58 @@ public class JooqReviewItemRepository implements ReviewItemRepository {
   @Override
   public List<ReviewItemRecord> findByStatus(
       String status, String itemType, Integer offset, Integer limit, DatasetVisibility visibility) {
-    Condition where = STATUS.eq(status);
-    if (itemType != null) where = where.and(ITEM_TYPE.eq(itemType));
-    // 보안 등급: 출처 데이터셋을 볼 수 있는 항목만(레거시 dataset_id null 은 판정 대상이 없어 유지). 페이지 경계가 맞도록 SQL 에서 거른다.
-    where = where.and(visibleItem(visibility));
-    var query =
-        dsl.select(
-                ID,
-                ITEM_TYPE,
-                STATUS,
-                DATASET_ID,
-                SIGNAL_TYPE,
-                SIGNAL_SCORE,
-                REASON,
-                PAYLOAD,
-                DECIDED_BY,
-                DECIDED_AT,
-                CREATED_AT,
-                DATASET_NAME)
-            .from(T)
-            .where(where)
-            .orderBy(CREATED_AT, ID);
+    var query = selectList(listCondition(status, itemType, visibility));
     if (limit != null) {
       return query.limit(limit).offset(offset == null ? 0 : offset).fetch(this::toRecord);
     }
     return query.fetch(this::toRecord);
+  }
+
+  @Override
+  public List<ReviewItemRecord> findByStatusAfter(
+      String status,
+      String itemType,
+      ReviewItemCursor after,
+      int limit,
+      DatasetVisibility visibility) {
+    // 튜플 비교 대신 풀어 쓴다(Tibero 와 같은 의미) — 같은 시각 행은 id 로 이어 받는다.
+    Condition afterCursor =
+        CREATED_AT
+            .gt(after.createdAt())
+            .or(CREATED_AT.eq(after.createdAt()).and(ID.gt(after.id())));
+    return selectList(listCondition(status, itemType, visibility).and(afterCursor))
+        .limit(limit)
+        .fetch(this::toRecord);
+  }
+
+  /** 목록 두 조회가 함께 쓰는 필터 — status(+itemType) 와 가시성. */
+  private static Condition listCondition(
+      String status, String itemType, DatasetVisibility visibility) {
+    Condition where = STATUS.eq(status);
+    if (itemType != null) where = where.and(ITEM_TYPE.eq(itemType));
+    // 보안 등급: 출처 데이터셋을 볼 수 있는 항목만(레거시 dataset_id null 은 판정 대상이 없어 유지). 페이지 경계가 맞도록 SQL 에서 거른다.
+    return where.and(visibleItem(visibility));
+  }
+
+  /** 목록 두 조회가 함께 쓰는 SELECT·정렬(created_at, id). */
+  private org.jooq.SelectSeekStep2<? extends org.jooq.Record, LocalDateTime, Long> selectList(
+      Condition where) {
+    return dsl.select(
+            ID,
+            ITEM_TYPE,
+            STATUS,
+            DATASET_ID,
+            SIGNAL_TYPE,
+            SIGNAL_SCORE,
+            REASON,
+            PAYLOAD,
+            DECIDED_BY,
+            DECIDED_AT,
+            CREATED_AT,
+            DATASET_NAME)
+        .from(T)
+        .where(where)
+        .orderBy(CREATED_AT, ID);
   }
 
   @Override

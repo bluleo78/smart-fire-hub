@@ -2,6 +2,7 @@ package com.smartfirehub.graphreview.repository.mybatis;
 
 import com.smartfirehub.global.platformdb.mybatis.PlatformMyBatisRepository;
 import com.smartfirehub.global.platformdb.mybatis.TiberoTextLimits;
+import com.smartfirehub.graphreview.dto.ReviewItemCursor;
 import com.smartfirehub.graphreview.dto.ReviewItemRecord;
 import com.smartfirehub.graphreview.repository.ReviewItemRepository;
 import com.smartfirehub.securitylevel.access.DatasetVisibility;
@@ -82,7 +83,20 @@ public class MyBatisReviewItemRepository implements ReviewItemRepository {
         itemType,
         offset == null ? 0 : offset,
         limit,
+        null,
         MyBatisDatasetVisibility.params(visibility));
+  }
+
+  @Override
+  public List<ReviewItemRecord> findByStatusAfter(
+      String status,
+      String itemType,
+      ReviewItemCursor after,
+      int limit,
+      DatasetVisibility visibility) {
+    // 같은 목록 문장에 커서 조건만 더한다 — 커서가 시작점이라 offset 은 0.
+    return mapper.findByStatus(
+        status, itemType, 0, limit, after, MyBatisDatasetVisibility.params(visibility));
   }
 
   @Override

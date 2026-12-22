@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
-import { reviewItemsApi } from '../../api/reviewItems';
+import { type ReviewItemCursor, reviewItemsApi } from '../../api/reviewItems';
 import type { ReviewItemResponse, ReviewItemType } from '../../types/reviewItem';
 import { type ListSyncOptions, shouldPauseListPolling } from './listSync';
 import { ontologyGraphKey } from './useOntology';
@@ -25,8 +25,10 @@ export function reviewItemsPendingKey(itemType?: ReviewItemType) {
 
 /**
  * pending 검수 항목 무한스크롤 조회(#422) — pending 큐가 수백~수천 건으로 불어나도 한 번에
- * 전량을 불러오지 않는다. 백엔드가 opt-in page/size(생략 시 전체 반환)라 항상 명시적으로 넘긴다.
- * hasMore는 별도 응답 필드가 아니라 "받은 개수가 size와 같다"로 추론한다(#398 stale-page invalidate와
+ * 전량을 불러오지 않는다. 백엔드가 opt-in size(생략 시 전체 반환)라 항상 명시적으로 넘긴다.
+ * 다음 페이지는 직전 페이지 마지막 행의 (createdAt, id) 커서로 이어 받는다(WD-1721) — 페이지 번호(offset)는 그사이
+ * 앞 항목이 처리되면 처리 안 된 항목이 빠진다. 재조회 때도 앞 페이지의 새 마지막 행에서 커서를 다시 만든다.
+ * 다음 페이지 유무는 별도 응답 필드가 아니라 "받은 개수가 size와 같다"로 추론한다(#398 stale-page invalidate와
  * 동일하게 응답 스키마를 배열로 유지 — ai-agent MCP 클라이언트가 같은 엔드포인트를 배열로 소비한다).
  * options.refetchInterval 을 주면 그 주기마다 불러온 모든 페이지를 다시 받아 다른 세션의 처리·등록을 반영한다(WD-1717).
  * 넘기지 않으면 폴링하지 않는다.
@@ -39,8 +41,12 @@ export function useReviewItemsPending(itemType?: ReviewItemType, options?: ListS
   return useInfiniteQuery({
     queryKey: reviewItemsPendingKey(itemType),
     queryFn: ({ pageParam }) => reviewItemsApi.getPending(itemType, pageParam, PAGE_SIZE).then((r) => r.data),
-    initialPageParam: 0,
-    getNextPageParam: (lastPage, allPages) => (lastPage.length === PAGE_SIZE ? allPages.length : undefined),
+    initialPageParam: undefined as ReviewItemCursor | undefined,
+    getNextPageParam: (lastPage): ReviewItemCursor | undefined => {
+      const last = lastPage.length === PAGE_SIZE ? lastPage[lastPage.length - 1] : undefined;
+      // createdAt 타입이 nullable 이다 — 없으면 커서를 만들 수 없어 다음 페이지가 없는 것으로 본다
+      return last?.createdAt != null ? { afterCreatedAt: last.createdAt, afterId: last.id } : undefined;
+    },
     // 멈춤 기준은 대시보드 목록과 같은 shouldPauseListPolling(보이는 행 없음 또는 403) — 무한 조회라 페이지를 펼쳐 넘긴다
     refetchInterval: (query) =>
       options?.pauseOnError && shouldPauseListPolling({ ...query.state, data: query.state.data?.pages.flat() })
@@ -51,8 +57,8 @@ export function useReviewItemsPending(itemType?: ReviewItemType, options?: ListS
 
 /**
  * 불러온 페이지들을 한 목록으로 펼치며 같은 id 는 처음 것만 남긴다(WD-1717 리뷰 후속).
- * 오프셋 페이지라 주기 재조회가 페이지를 차례로 받는 사이 다른 세션이 앞에 항목을 더하거나 빼면
- * 경계의 같은 항목이 두 페이지에 걸쳐 두 번 올 수 있다 — 그대로 그리면 React key 가 겹치고 같은 행이 두 줄 보인다.
+ * 키셋 커서(WD-1721)로 이어 받아 보통은 겹치지 않는다. 그래도 응답이 겹쳐 오면 React key 가 겹치고
+ * 같은 행이 두 줄 보이므로 방어용으로 남긴다.
  */
 export function flattenUniquePending(pages: ReviewItemResponse[][] | undefined): ReviewItemResponse[] | undefined {
   if (!pages) return undefined;
@@ -68,7 +74,7 @@ export function flattenUniquePending(pages: ReviewItemResponse[][] | undefined):
 
 /**
  * 주기 재조회 뒤 직전 목록에서 빠진 id 를 「처리됨(removed)」과 「아직 모름(uncertain)」으로 가른다(WD-1717 리뷰 후속).
- * 오프셋 페이지라 다음 페이지가 남아 있으면, 다른 세션이 앞에 항목을 더한 만큼 직전 목록의 꼬리가 아직 안 불러온
+ * 불러온 페이지 수만큼만 다시 받으므로 다음 페이지가 남아 있으면, 앞에 항목이 끼어든 만큼(더 이른 createdAt 으로 늦게 커밋된 행 등) 직전 목록의 꼬리가 아직 안 불러온
  * 다음 페이지로 밀렸을 수 있다 — 밀린 행의 정정값·근거 펼침을 지우면 처리되지 않은 항목의 입력을 잃는다.
  * - 밀릴 수 있는 것은 새 목록에 남은 마지막 직전 항목보다 뒤에 있던 id 뿐이고, 그 개수는 직전 목록 길이 안에
  *   새로 들어온 id 수(ins)를 넘지 않는다. 그중 경계에 가까운(뒤쪽) 것부터 uncertain 으로 둔다.

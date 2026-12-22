@@ -12,8 +12,10 @@ import com.smartfirehub.graphreview.dto.RelationLookupResponse;
 import com.smartfirehub.graphreview.dto.ReviewItemResponse;
 import com.smartfirehub.graphreview.dto.SynonymLookupResponse;
 import com.smartfirehub.graphreview.service.ReviewItemService;
+import java.time.LocalDateTime;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
@@ -116,6 +118,8 @@ public class ReviewItemController {
   // 허용되지 않은 status는 400. 예전에는 status를 받고도 버려 approved/rejected 요청에 pending을 돌려줬다.
   // page/size(둘 다 선택, opt-in) — 생략하면 기존과 동일하게 전체를 반환한다(#422). 웹 인박스는 무한스크롤을
   // 위해 넘기고, ai-agent(MCP) listReviewItems 호출자는 안 넘겨 기존 동작·응답 스키마가 그대로 유지된다.
+  // afterCreatedAt/afterId(WD-1721) — 앞 페이지 마지막 행의 값을 주면 그 뒤를 읽는다(키셋). 둘은 함께, size 필수, page 와 동시
+  // 불가.
   @GetMapping
   @RequirePermission("dataset:read")
   public List<ReviewItemResponse> list(
@@ -123,8 +127,11 @@ public class ReviewItemController {
       @RequestParam(required = false) String itemType,
       @RequestParam(required = false) Integer page,
       @RequestParam(required = false) Integer size,
-      @RequestParam(defaultValue = "false") boolean checkTargets) {
-    return service.list(status, itemType, page, size, checkTargets);
+      @RequestParam(defaultValue = "false") boolean checkTargets,
+      @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME)
+          LocalDateTime afterCreatedAt,
+      @RequestParam(required = false) Long afterId) {
+    return service.list(status, itemType, page, size, checkTargets, afterCreatedAt, afterId);
   }
 
   // 승인 — item_type별 그래프 변경 후 status 갱신. 속성은 correctedValue 필요.

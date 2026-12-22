@@ -5,6 +5,7 @@ import com.smartfirehub.global.exception.CodedApiException;
 import com.smartfirehub.global.validation.TextRules;
 import com.smartfirehub.graphreview.dto.EntityRelationRef;
 import com.smartfirehub.graphreview.dto.EvidenceChunk;
+import com.smartfirehub.graphreview.dto.ReviewItemCursor;
 import com.smartfirehub.graphreview.dto.ReviewItemRecord;
 import com.smartfirehub.graphreview.dto.ReviewItemResponse;
 import com.smartfirehub.graphreview.repository.ReviewItemRepository;
@@ -16,6 +17,7 @@ import com.smartfirehub.securitylevel.access.ClearanceResolver;
 import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
 import com.smartfirehub.securitylevel.access.DatasetAction;
 import com.smartfirehub.securitylevel.ai.AiCallContext;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -320,6 +322,23 @@ public class ReviewItemService {
    */
   public List<ReviewItemResponse> list(
       String status, String itemType, Integer page, Integer size, boolean checkTargets) {
+    return list(status, itemType, page, size, checkTargets, null, null);
+  }
+
+  /**
+   * {@link #list(String, String, Integer, Integer, boolean)} 에 키셋 커서를 더한 것(WD-1721).
+   * afterCreatedAt·afterId 는 앞 페이지 마지막 행의 값이며 둘을 함께 주고 size 가 있어야 하며 page 와는 함께 쓸 수 없다(어기면 400).
+   * 커서가 없으면 page/size 동작 그대로다.
+   */
+  public List<ReviewItemResponse> list(
+      String status,
+      String itemType,
+      Integer page,
+      Integer size,
+      boolean checkTargets,
+      LocalDateTime afterCreatedAt,
+      Long afterId) {
+    ReviewItemCursor after = parseCursor(afterCreatedAt, afterId, page, size);
     String effective = (status == null || status.isBlank()) ? "pending" : status;
     if (!LIST_STATUSES.contains(effective)) {
       throw new IllegalArgumentException(
@@ -338,13 +357,34 @@ public class ReviewItemService {
     }
     // 출처 데이터셋을 볼 수 없는 항목은 SQL 에서 거른다 — 자바에서 거르면 limit/offset 페이지가 어긋난다.
     List<ReviewItemRecord> rows =
-        repo.findByStatus(effective, itemType, offset, size, datasetAccessGuard.visibility());
+        after == null
+            ? repo.findByStatus(effective, itemType, offset, size, datasetAccessGuard.visibility())
+            : repo.findByStatusAfter(
+                effective, itemType, after, size, datasetAccessGuard.visibility());
     // 검수 항목에는 데이터에서 뽑은 엔티티 이름·속성 값이 실린다 — 스마트 작업 실행 중이면 출처 데이터셋 등급을 리포트 등급에 넣는다(WD-198).
     datasetAccessGuard.noteReportReads(rows.stream().map(ReviewItemRecord::datasetId).toList());
     // 판정은 요청이 있고 pending 일 때만 — 승인·거부된 항목은 더 처리할 일이 없다.
     Map<Long, String> reasons =
         checkTargets && "pending".equals(effective) ? blockedReasons(rows) : Map.of();
     return rows.stream().map(r -> toResponse(r, null, reasons.get(r.id()))).toList();
+  }
+
+  /** 커서 파라미터를 검증해 만든다(WD-1721). 둘 다 없으면 null, 조합이 어긋나면 IllegalArgumentException(400). */
+  private static ReviewItemCursor parseCursor(
+      LocalDateTime afterCreatedAt, Long afterId, Integer page, Integer size) {
+    if (afterCreatedAt == null && afterId == null) {
+      return null;
+    }
+    if (afterCreatedAt == null || afterId == null) {
+      throw new IllegalArgumentException("afterCreatedAt 과 afterId 는 함께 보내야 합니다");
+    }
+    if (size == null) {
+      throw new IllegalArgumentException("커서(afterCreatedAt, afterId)에는 size 가 필요합니다");
+    }
+    if (page != null) {
+      throw new IllegalArgumentException("커서(afterCreatedAt, afterId)와 page 는 함께 쓸 수 없습니다");
+    }
+    return new ReviewItemCursor(afterCreatedAt, afterId);
   }
 
   /**

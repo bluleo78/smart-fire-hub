@@ -12,6 +12,7 @@ import static org.mockito.Mockito.when;
 
 import com.smartfirehub.document.repository.DocumentChunkRepository;
 import com.smartfirehub.graphreview.dto.EntityRelationRef;
+import com.smartfirehub.graphreview.dto.ReviewItemCursor;
 import com.smartfirehub.graphreview.dto.ReviewItemRecord;
 import com.smartfirehub.graphreview.repository.ReviewItemRepository;
 import com.smartfirehub.graphreview.service.GraphMutationClient;
@@ -928,6 +929,32 @@ class ReviewItemServiceTest {
     assertThatThrownBy(() -> service.list("pending", null, -1, 20, false))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("page는");
+  }
+
+  // ── WD-1721: 키셋 커서(afterCreatedAt, afterId) — 둘은 함께, size 필수, page 와 동시 불가.
+  @Test
+  @DisplayName("커서 파라미터 조합이 어긋나면 400으로 거부하고 저장소를 부르지 않는다")
+  void list_invalidCursor_throws() {
+    LocalDateTime t = LocalDateTime.of(2026, 1, 1, 10, 0, 0, 123_456_000);
+    assertThatThrownBy(() -> service.list("pending", null, null, 50, false, null, 5L))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> service.list("pending", null, null, 50, false, t, null))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> service.list("pending", null, null, null, false, t, 5L))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> service.list("pending", null, 1, 50, false, t, 5L))
+        .isInstanceOf(IllegalArgumentException.class);
+    Mockito.verifyNoInteractions(repo);
+  }
+
+  @Test
+  @DisplayName("커서를 주면 키셋 조회로 커서 뒤를 읽는다")
+  void list_withCursor_usesKeysetQuery() {
+    LocalDateTime t = LocalDateTime.of(2026, 1, 1, 10, 0, 0, 123_456_000);
+    service.list("pending", null, null, 50, false, t, 5L);
+    verify(repo)
+        .findByStatusAfter(eq("pending"), eq(null), eq(new ReviewItemCursor(t, 5L)), eq(50), any());
+    verify(repo, never()).findByStatus(anyString(), any(), any(), any(), any());
   }
 
   // ── WD-1643: 속성 검수 항목에 엔티티 이름(entityName)을 함께 저장하고, 응답에 데이터셋 이름을 싣는다.

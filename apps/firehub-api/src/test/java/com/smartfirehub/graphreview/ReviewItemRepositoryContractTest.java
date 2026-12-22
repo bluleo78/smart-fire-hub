@@ -7,11 +7,13 @@ import static org.jooq.impl.DSL.name;
 import static org.jooq.impl.DSL.table;
 
 import com.smartfirehub.global.platformdb.mybatis.LongTextAssertions;
+import com.smartfirehub.graphreview.dto.ReviewItemCursor;
 import com.smartfirehub.graphreview.dto.ReviewItemRecord;
 import com.smartfirehub.graphreview.repository.ReviewItemRepository;
 import com.smartfirehub.securitylevel.access.DatasetVisibility;
 import com.smartfirehub.support.IntegrationTestBase;
 import com.smartfirehub.support.TenantRlsTestSupport;
+import java.time.LocalDateTime;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -342,12 +344,16 @@ abstract class ReviewItemRepositoryContractTest extends IntegrationTestBase {
   }
 
   private long insertPendingSynonym() {
-    repository()
-        .upsertPending("synonym_merge", "TestCause|a|b", null, "similarity", 0.7, "r", "{}");
+    return insertPending("synonym_merge", "TestCause|a|b");
+  }
+
+  /** pending 항목을 넣고 dedupe_key 로 찾아 id 를 돌려준다. */
+  private long insertPending(String type, String dedupeKey) {
+    repository().upsertPending(type, dedupeKey, null, "similarity", 0.7, "r", "{}");
     return repository()
-        .findByStatus("pending", "synonym_merge", null, null, DatasetVisibility.UNRESTRICTED)
+        .findByStatus("pending", type, null, null, DatasetVisibility.UNRESTRICTED)
         .stream()
-        .filter(r -> "TestCause|a|b".equals(dedupeKeyOf(r)))
+        .filter(r -> dedupeKey.equals(dedupeKeyOf(r)))
         .findFirst()
         .orElseThrow()
         .id();
@@ -401,6 +407,65 @@ abstract class ReviewItemRepositoryContractTest extends IntegrationTestBase {
     paged.addAll(ids2);
     assertThat(paged).hasSize(all.size());
     assertThat(new java.util.HashSet<>(paged)).isEqualTo(new java.util.HashSet<>(all));
+  }
+
+  // ── 키셋 커서(WD-1721) ── 앞 항목이 처리돼도 다음 페이지가 밀리지 않아야 한다. created_at 이 같은 행은 id 로 이어 받는다.
+  @Test
+  void findByStatusAfter_continuesAfterCursor() {
+    String type = "test_keyset_marker";
+    // 마이크로초까지 채운 시각 — 응답 문자열 왕복에서 잘리면 커서 행이 겹치거나 빠진다.
+    LocalDateTime at = LocalDateTime.of(2026, 1, 1, 10, 0, 0, 123_456_000);
+    // 늦은 행을 먼저 넣어 id 순서와 시각 순서를 어긋나게 한다.
+    long late = insertKeyset(type, "TestKeyset|late", at.plusSeconds(1));
+    long first = insertKeyset(type, "TestKeyset|1", at);
+    long second = insertKeyset(type, "TestKeyset|2", at);
+    // 같은 시각·중간 id 의 다른 타입 — 타입 필터가 OR 에 뚫리면 섞인다.
+    insertKeyset("test_keyset_other", "TestKeyset|other", at);
+    long third = insertKeyset(type, "TestKeyset|3", at);
+
+    var head = repository().findByStatus("pending", type, 0, 1, DatasetVisibility.UNRESTRICTED);
+    assertThat(head).extracting(ReviewItemRecord::id).containsExactly(first);
+    // 커서는 DB 에서 읽어 온 값으로 만든다 — 왕복 정밀도까지 검증한다.
+    var cursor = new ReviewItemCursor(head.get(0).createdAt(), head.get(0).id());
+    assertThat(cursor.createdAt()).isEqualTo(at);
+
+    assertThat(after(type, cursor, 2))
+        .extracting(ReviewItemRecord::id)
+        .containsExactly(second, third);
+
+    // 커서 행이 그사이 처리돼도 결과가 같다.
+    repository().updateStatus(first, "approved", insertDecider());
+    assertThat(after(type, cursor, 2))
+        .extracting(ReviewItemRecord::id)
+        .containsExactly(second, third);
+
+    // 같은 시각 묶음 뒤에는 id 가 더 작아도 늦은 시각 행이 이어진다.
+    assertThat(after(type, new ReviewItemCursor(at, third), 2))
+        .extracting(ReviewItemRecord::id)
+        .containsExactly(late);
+  }
+
+  /** 키셋 조회 단축 — pending·가시성 제한 없음. */
+  private java.util.List<ReviewItemRecord> after(String type, ReviewItemCursor cursor, int limit) {
+    return repository()
+        .findByStatusAfter("pending", type, cursor, limit, DatasetVisibility.UNRESTRICTED);
+  }
+
+  /** pending 항목을 넣고 created_at 을 지정한 값으로 고친 뒤 id 를 돌려준다. */
+  private long insertKeyset(String type, String dedupeKey, LocalDateTime createdAt) {
+    long id = insertPending(type, dedupeKey);
+    setCreatedAt(id, createdAt);
+    return id;
+  }
+
+  /** id 의 created_at 을 바꾼다(픽스처 seam). */
+  protected void setCreatedAt(long id, LocalDateTime createdAt) {
+    inTenantTransaction(
+        () ->
+            dsl.update(table(name("graph_review_item")))
+                .set(field(name("created_at"), LocalDateTime.class), createdAt)
+                .where(field(name("id"), Long.class).eq(id))
+                .execute());
   }
 
   // dedupe_key는 Record에 노출하지 않으므로(내부 조회 키) 테스트에선 id로 DB에서 직접 읽어 비교한다.

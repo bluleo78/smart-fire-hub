@@ -1,5 +1,6 @@
 package com.smartfirehub.graphreview.repository;
 
+import com.smartfirehub.graphreview.dto.ReviewItemCursor;
 import com.smartfirehub.graphreview.dto.ReviewItemRecord;
 import com.smartfirehub.securitylevel.access.DatasetVisibility;
 import java.util.List;
@@ -52,6 +53,17 @@ public interface ReviewItemRepository {
    */
   List<ReviewItemRecord> findByStatus(
       String status, String itemType, Integer offset, Integer limit, DatasetVisibility visibility);
+
+  /**
+   * {@link #findByStatus} 와 같은 필터·정렬로 커서 (createdAt, id) 뒤의 행을 limit 건까지 읽는다(WD-1721 키셋 페이징). 커서 행
+   * 자체가 그사이 처리돼도 값 비교라 결과가 같다.
+   */
+  List<ReviewItemRecord> findByStatusAfter(
+      String status,
+      String itemType,
+      ReviewItemCursor after,
+      int limit,
+      DatasetVisibility visibility);
 
   Optional<ReviewItemRecord> findById(long id);
 

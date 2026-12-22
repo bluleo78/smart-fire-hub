@@ -6,6 +6,8 @@ import com.smartfirehub.graphreview.repository.mybatis.MyBatisReviewItemReposito
 import com.smartfirehub.graphreview.repository.mybatis.ReviewItemMapper;
 import com.smartfirehub.support.tibero.TiberoLive;
 import com.smartfirehub.support.tibero.TiberoPlatformSchema;
+import java.sql.Timestamp;
+import java.time.LocalDateTime;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.TestInstance;
@@ -79,6 +81,15 @@ class TiberoMyBatisReviewItemRepositoryContractTest extends ReviewItemRepository
     return poc.insertReturningId(
         "INSERT INTO \"USER\"(username, password, name, email)"
             + " VALUES ('testdecider','x','T','testdecider@example.com')");
+  }
+
+  @Override
+  protected void setCreatedAt(long id, LocalDateTime createdAt) {
+    poc.jdbc()
+        .update(
+            "UPDATE graph_review_item SET created_at = ? WHERE id = ?",
+            Timestamp.valueOf(createdAt),
+            id);
   }
 
   @Override
