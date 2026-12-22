@@ -17,14 +17,21 @@ import com.smartfirehub.securitylevel.access.DatasetAccessGuard;
 import com.smartfirehub.securitylevel.access.DatasetAction;
 import com.smartfirehub.securitylevel.ai.AiCallContext;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.SneakyThrows;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -40,6 +47,23 @@ import tools.jackson.databind.node.ObjectNode;
 @RequiredArgsConstructor
 public class ReviewItemService {
 
+  private static final Logger log = LoggerFactory.getLogger(ReviewItemService.class);
+
+  /** 목록 판정 한 번에 ai-agent 에 묻는 항목 수(ai-agent 상한과 같다). */
+  static final int TARGET_CHECK_BATCH = 50;
+
+  /** 목록 판정 대상의 상한 — pending 앞 500건까지만 판정한다(응답 시간 보호). */
+  static final int TARGET_CHECK_LIMIT = 500;
+
+  /**
+   * 목록 판정 전체의 시간 예산 — 묶음 하나가 끝날 때마다 보고, 넘었으면 뒤 묶음은 판정하지 않는다. 묶음마다 5초 상한이 있어도 10번이면 50초가 되므로 목록 응답이
+   * 판정 때문에 오래 묶이지 않게 한다. 테스트가 ReflectionTestUtils 로 줄일 수 있게 final 이 아니다.
+   */
+  private long targetCheckBudgetNanos = java.time.Duration.ofSeconds(10).toNanos();
+
+  /** 거부로 정리하라는 안내 — 사유 뒤에 붙인다. */
+  private static final String REJECT_HINT = ". 거부로 정리해 주세요.";
+
   private final ReviewItemRepository repo;
   private final GraphMutationClient mutationClient;
   private final DocumentChunkRepository chunkRepository;
@@ -50,6 +74,9 @@ public class ReviewItemService {
   // 승인 때 타입 id 로 지금 이름을 찾는다 — 타입 이름이 바뀌어도 적재가 새 이름을 따르게(WD-1673).
   private final DatasetOntologyRepository datasetOntologyRepository;
   private final OntologyElementRepository elementRepository;
+  // 승인의 DB 구간(행 잠금 → 그래프 변경 → 상태 갱신)만 트랜잭션으로 감싼다 — 대상 없음 409 뒤 재확인(ai-agent 호출)은
+  // 잠금이 풀린 뒤에 하려는 것이다. 재확인을 트랜잭션 안에서 하면 같은 항목의 거부가 최대 5초 잠금을 기다린다(WD-1695).
+  private final TransactionTemplate transactionTemplate;
 
   /** 없는 항목·볼 수 없는 출처 데이터셋의 항목 — 둘을 구분하지 않는 단일 404 코드. */
   public static final String NOT_FOUND_CODE = "REVIEW_ITEM_NOT_FOUND";
@@ -278,7 +305,8 @@ public class ReviewItemService {
    * <p>size를 생략하면(page도 함께 무시) 기존과 동일하게 전체를 반환한다 — ai-agent(MCP)의 listReviewItems 호출자는 페이지 파라미터를
    * 보내지 않으므로 응답 스키마·개수 모두 그대로다(#422). size를 주면 1..{@link #MAX_PAGE_SIZE} 범위여야 하고, page는 0 이상이어야 한다.
    */
-  public List<ReviewItemResponse> list(String status, String itemType, Integer page, Integer size) {
+  public List<ReviewItemResponse> list(
+      String status, String itemType, Integer page, Integer size, boolean checkTargets) {
     String effective = (status == null || status.isBlank()) ? "pending" : status;
     if (!LIST_STATUSES.contains(effective)) {
       throw new IllegalArgumentException(
@@ -300,7 +328,168 @@ public class ReviewItemService {
         repo.findByStatus(effective, itemType, offset, size, datasetAccessGuard.visibility());
     // 검수 항목에는 데이터에서 뽑은 엔티티 이름·속성 값이 실린다 — 스마트 작업 실행 중이면 출처 데이터셋 등급을 리포트 등급에 넣는다(WD-198).
     datasetAccessGuard.noteReportReads(rows.stream().map(ReviewItemRecord::datasetId).toList());
-    return rows.stream().map(this::toResponse).toList();
+    // 판정은 요청이 있고 pending 일 때만 — 승인·거부된 항목은 더 처리할 일이 없다.
+    Map<Long, String> reasons =
+        checkTargets && "pending".equals(effective) ? blockedReasons(rows) : Map.of();
+    return rows.stream().map(r -> toResponse(r, null, reasons.get(r.id()))).toList();
+  }
+
+  /**
+   * pending 앞 {@link #TARGET_CHECK_LIMIT}건의 「처리 불가」 사유를 구한다(항목 id → 사유, 사유 없는 항목은 빠진다).
+   *
+   * <p>지식 모델 정의 삭제(관계·엔티티 타입)는 DB 로 보고, 그래프 노드 존재는 ai-agent 에 {@link #TARGET_CHECK_BATCH}건씩 묻는다.
+   * 묻기가 실패하면 그 묶음과 뒤 묶음의 판정만 뺀다 — 판정은 덤이라 목록 자체는 막지 않는다.
+   */
+  private Map<Long, String> blockedReasons(List<ReviewItemRecord> rows) {
+    Map<Long, String> reasons = new HashMap<>();
+    List<GraphMutationClient.TargetCheckRequest> requests = new ArrayList<>();
+    // ref → 화면 이름 계산에 쓸 행과 파싱한 payload(결과를 되짚을 때 다시 파싱하지 않게)
+    Map<String, Map.Entry<ReviewItemRecord, JsonNode>> byRef = new HashMap<>();
+    Map<Long, Optional<Long>> ontologyByDataset = new HashMap<>();
+    // 같은 온톨로지의 같은 관계·타입을 가리키는 항목이 많다 — 정의 존재 조회를 (종류, 온톨로지, id) 로 한 번만 한다.
+    Map<String, Boolean> definitionExists = new HashMap<>();
+    for (ReviewItemRecord row : rows.stream().limit(TARGET_CHECK_LIMIT).toList()) {
+      if (row.datasetId() == null) continue;
+      JsonNode p = parse(row.payloadJson());
+      Optional<Long> ontologyId =
+          ontologyByDataset.computeIfAbsent(
+              row.datasetId(), datasetOntologyRepository::findOntologyIdByDataset);
+      String deleted = deletedDefinitionReason(row, p, ontologyId, definitionExists);
+      if (deleted != null) {
+        reasons.put(row.id(), deleted);
+        continue;
+      }
+      var req = targetCheckRequest(row, p);
+      if (req != null) {
+        requests.add(req);
+        byRef.put(req.ref(), Map.entry(row, p));
+      }
+    }
+    long startedAt = System.nanoTime();
+    for (int from = 0; from < requests.size(); from += TARGET_CHECK_BATCH) {
+      var batch = requests.subList(from, Math.min(from + TARGET_CHECK_BATCH, requests.size()));
+      List<GraphMutationClient.TargetCheckResult> results;
+      try {
+        results = mutationClient.checkTargets(batch);
+      } catch (RuntimeException e) {
+        log.warn("[review-items] 처리 불가 판정 호출이 실패해 이 묶음과 뒤 묶음 판정을 건너뜁니다", e);
+        break;
+      }
+      for (var res : results) {
+        var entry = byRef.get(res.ref());
+        if (entry == null) continue;
+        String reason = missingReason(entry.getKey(), entry.getValue(), res);
+        if (reason != null) reasons.put(entry.getKey().id(), reason);
+      }
+      if (System.nanoTime() - startedAt >= targetCheckBudgetNanos
+          && from + TARGET_CHECK_BATCH < requests.size()) {
+        log.warn("[review-items] 처리 불가 판정 시간 예산을 넘겨 뒤 묶음 판정을 건너뜁니다");
+        break;
+      }
+    }
+    return reasons;
+  }
+
+  /** 지식 모델에서 관계·엔티티 타입 정의가 삭제된 항목의 사유 — 해당 없으면 null. 그래프는 보지 않는다. */
+  private String deletedDefinitionReason(
+      ReviewItemRecord row, JsonNode p, Optional<Long> ontologyId, Map<String, Boolean> exists) {
+    if (ontologyId.isEmpty()) return null;
+    long oid = ontologyId.get();
+    if (RELATION.equals(row.itemType()) && p.hasNonNull("relationId")) {
+      long relationId = p.path("relationId").asLong(0L);
+      boolean found =
+          exists.computeIfAbsent(
+              "R:" + oid + ":" + relationId,
+              k -> elementRepository.findRelationName(oid, relationId) != null);
+      if (!found) return "지식 모델에서 관계가 삭제되었습니다";
+    }
+    if (ENTITY.equals(row.itemType()) && p.hasNonNull("entityTypeId")) {
+      long typeId = p.path("entityTypeId").asLong(0L);
+      boolean found =
+          exists.computeIfAbsent(
+              "T:" + oid + ":" + typeId, k -> elementRepository.findTypeName(oid, typeId) != null);
+      if (!found) return typeDeleted(p.path("entityType").asString(""));
+    }
+    return null;
+  }
+
+  private static String typeDeleted(String typeName) {
+    return "지식 모델에서 「" + typeName + "」 타입이 삭제되었습니다";
+  }
+
+  /** 항목이 가리키는 그래프 대상 확인 요청 — 그래프를 볼 필요가 없는 항목(엔티티)은 null. */
+  private GraphMutationClient.TargetCheckRequest targetCheckRequest(
+      ReviewItemRecord row, JsonNode p) {
+    String ref = String.valueOf(row.id());
+    long ds = row.datasetId();
+    // 확인할 이름·키가 비어 있으면 요청을 만들지 않는다(판정 없음) — ai-agent 가 빈 문자열을 400 으로 거부해
+    // 묶음 전체의 판정이 사라지고, 빈 키는 「그래프에 「」 노드가 없습니다」 같은 사유를 만들기 때문이다.
+    return switch (row.itemType()) {
+      case SYNONYM -> {
+        String type = p.path("entityType").asString("");
+        String nameA = p.path("nameA").asString("");
+        String nameB = p.path("nameB").asString("");
+        if (type.isBlank() || nameA.isBlank() || nameB.isBlank()) yield null;
+        yield new GraphMutationClient.TargetCheckRequest(
+            ref,
+            ds,
+            List.of(),
+            List.of(
+                new GraphMutationClient.TypedName(type, nameA),
+                new GraphMutationClient.TypedName(type, nameB)));
+      }
+      case PROPERTY -> {
+        String entityKey = p.path("entityKey").asString("");
+        if (entityKey.isBlank()) yield null;
+        yield new GraphMutationClient.TargetCheckRequest(ref, ds, List.of(entityKey), List.of());
+      }
+      case RELATION -> {
+        String subjectKey = p.path("subjectKey").asString("");
+        String objectKey = p.path("objectKey").asString("");
+        if (subjectKey.isBlank() || objectKey.isBlank()) yield null;
+        yield new GraphMutationClient.TargetCheckRequest(
+            ref, ds, List.of(subjectKey, objectKey), List.of());
+      }
+      default -> null;
+    };
+  }
+
+  /** ai-agent 판정 결과를 화면 이름 사유로 바꾼다 — 없는 것이 없으면 null. */
+  private String missingReason(
+      ReviewItemRecord row, JsonNode p, GraphMutationClient.TargetCheckResult res) {
+    if (SYNONYM.equals(row.itemType())) {
+      if (!res.missingTypes().isEmpty()) return typeDeleted(res.missingTypes().get(0));
+      return nodesMissing(res.missingNames());
+    }
+    List<String> names = new ArrayList<>();
+    if (PROPERTY.equals(row.itemType())) {
+      if (res.missingKeys().isEmpty()) return null;
+      // 속성 항목은 entityName 이 있으면 그것을, 없으면 키의 이름 부분을 보여 준다(웹 표시와 같은 규칙).
+      names.add(displayName(p.path("entityName").asString(""), p.path("entityKey").asString("")));
+    } else if (RELATION.equals(row.itemType())) {
+      String subjectKey = p.path("subjectKey").asString("");
+      String objectKey = p.path("objectKey").asString("");
+      if (res.missingKeys().contains(subjectKey)) {
+        names.add(displayName(p.path("subjectName").asString(""), subjectKey));
+      }
+      if (res.missingKeys().contains(objectKey)) {
+        names.add(displayName(p.path("objectName").asString(""), objectKey));
+      }
+    }
+    return nodesMissing(names);
+  }
+
+  /** 이름이 비면 키의 첫 ':' 뒤(`<타입id>:<이름>` 형태)를 쓴다. */
+  private static String displayName(String name, String key) {
+    if (name != null && !name.isBlank()) return name.strip();
+    int i = key.indexOf(':');
+    return i >= 0 ? key.substring(i + 1) : key;
+  }
+
+  /** 「그래프에 「A」·「B」 노드가 없습니다」 — 비면 null. 같은 이름은 한 번만 쓴다. */
+  private static String nodesMissing(List<String> names) {
+    if (names.isEmpty()) return null;
+    return "그래프에 「" + String.join("」·「", new LinkedHashSet<>(names)) + "」 노드가 없습니다";
   }
 
   /**
@@ -310,8 +499,30 @@ public class ReviewItemService {
    * 요청은 잠금에서 기다렸다가 approved 를 보고 409 「이미 처리된 항목」을 받는다 — 거부한 사람이 성공 안내를 받고도 그래프가 병합되거나, 병합·정정이 두 번
    * 실행되던 문제를 막는다. 새 「처리 중」 상태를 두지 않은 이유: 그래프 변경 중 서버가 죽으면 그 상태로 갇힌다. 잠금은 트랜잭션과 함께 풀린다.
    */
-  @Transactional
   public ReviewItemResponse approve(long id, String correctedValue, long userId) {
+    try {
+      // 트랜잭션은 doApprove 구간만 — 예외가 나면 롤백되고 행 잠금도 풀린 뒤 아래 재확인을 한다.
+      return transactionTemplate.execute(status -> doApprove(id, correctedValue, userId));
+    } catch (GraphMutationClient.GraphTargetMissingException e) {
+      // ai-agent 문구에는 내부 key 가 들어 있어 로그에만 남기고, 화면 이름 사유로 바꿔 안내한다(WD-1695).
+      log.info("[review-items] 승인 대상 노드 없음(항목 {}): {}", id, e.getMessage());
+      throw new IllegalStateException(recheckReason(id) + REJECT_HINT);
+    }
+  }
+
+  /** 대상 없음 409 뒤에 그 항목 하나를 목록 판정과 같은 규칙으로 다시 확인한다. 확인이 실패하거나 사유가 없으면 일반 문구. */
+  private String recheckReason(long id) {
+    try {
+      ReviewItemRecord row = repo.findById(id).orElseThrow();
+      String reason = blockedReasons(List.of(row)).get(id);
+      if (reason != null) return reason;
+    } catch (RuntimeException e) {
+      log.warn("[review-items] 승인 실패 뒤 대상 재확인에 실패했다(항목 {})", id, e);
+    }
+    return "그래프에 처리할 대상 노드가 없습니다";
+  }
+
+  private ReviewItemResponse doApprove(long id, String correctedValue, long userId) {
     repo.lockForDecision(id);
     ReviewItemRecord row = getPendingOrThrow(id);
     JsonNode p = parse(row.payloadJson());
@@ -372,7 +583,8 @@ public class ReviewItemService {
           if (ontologyId.isPresent()) {
             String current = elementRepository.findTypeName(ontologyId.get(), typeId);
             if (current == null) {
-              throw new IllegalStateException("엔티티 타입이 삭제되어 적재할 수 없습니다. 거부해 주세요.");
+              throw new IllegalStateException(
+                  typeDeleted(p.path("entityType").asString("")) + REJECT_HINT);
             }
             entityTypeName = current;
           }
@@ -399,7 +611,7 @@ public class ReviewItemService {
           if (ontologyId.isPresent()) {
             String current = elementRepository.findRelationName(ontologyId.get(), relationId);
             if (current == null) {
-              throw new IllegalStateException("관계가 삭제되어 적재할 수 없습니다. 거부해 주세요.");
+              throw new IllegalStateException("지식 모델에서 관계가 삭제되었습니다" + REJECT_HINT);
             }
             relTypeName = current;
           }
@@ -414,7 +626,7 @@ public class ReviewItemService {
       default -> throw new IllegalStateException("알 수 없는 item_type: " + row.itemType());
     }
     repo.updateStatus(id, "approved", userId);
-    return toResponse(repo.findById(id).orElseThrow(), mergedIntoName);
+    return toResponse(repo.findById(id).orElseThrow(), mergedIntoName, null);
   }
 
   /**
@@ -542,12 +754,13 @@ public class ReviewItemService {
   }
 
   private ReviewItemResponse toResponse(ReviewItemRecord r) {
-    return toResponse(r, null);
+    return toResponse(r, null, null);
   }
 
   /** mergedIntoName 은 엔티티 승인 직후에만 채운다(WD-1668) — 조회·다른 처리 경로는 null. */
   @SneakyThrows
-  private ReviewItemResponse toResponse(ReviewItemRecord r, String mergedIntoName) {
+  private ReviewItemResponse toResponse(
+      ReviewItemRecord r, String mergedIntoName, String blockedReason) {
     return new ReviewItemResponse(
         r.id(),
         r.itemType(),
@@ -561,6 +774,7 @@ public class ReviewItemService {
         r.decidedBy(),
         r.decidedAt() == null ? null : r.decidedAt().toString(),
         r.createdAt() == null ? null : r.createdAt().toString(),
-        mergedIntoName);
+        mergedIntoName,
+        blockedReason);
   }
 }

@@ -19,7 +19,8 @@ import { reconcileRelation } from '../graphrag/relation-reconcile.js';
 import { addEntity, AddEntityInput } from '../graphrag/entity-add.js';
 import { addRelation } from '../graphrag/relation-add.js';
 import { EntityType, RelationType } from '../graphrag/ontology.js';
-import { GraphMutationRejectedError } from '../graphrag/graph-mutation-guard.js';
+import { GraphMutationRejectedError, GraphTargetMissingError } from '../graphrag/graph-mutation-guard.js';
+import { checkTargets } from '../graphrag/target-check.js';
 import { OntologyNotBoundError, resolveDatasetOntology, resolveOntologyById, resolveReadableOntologyById } from '../graphrag/ontology-source.js';
 import { FireHubApiClient } from '../mcp/api-client.js';
 
@@ -66,7 +67,12 @@ function respondMutationError(res: import('express').Response, opLabel: string, 
     // 사람이 고칠 거절은 예상된 결과라 장애 경보와 섞이지 않게 warn + 사유만 남긴다(스택 없음) — 같은 항목을 여러 번
     // 눌러도 error 스택이 쌓이지 않게.
     console.warn(`[graph] ${opLabel} 거절: ${e.message}`);
-    res.status(409).json({ error: 'graph mutation rejected', message: e.message });
+    // 대상 노드 부재만 code 로 구분한다 — api 가 이 code 로 사용자 문구(화면 이름)를 새로 짓는다(WD-1695).
+    res.status(409).json({
+      error: 'graph mutation rejected',
+      message: e.message,
+      ...(e instanceof GraphTargetMissingError ? { code: 'GRAPH_TARGET_MISSING' } : {}),
+    });
     return;
   }
   console.error(`[graph] ${opLabel} 실패:`, e);
@@ -125,6 +131,35 @@ router.get('/graph', internalAuth, requireDelegation, async (req, res) => {
     // 무로그 502 금지(#308) — 로그가 없으면 원인 추적이 불가능하다.
     console.error('[graph] readWholeGraph 실패:', e);
     res.status(502).json({ error: 'graph read failed' });
+  }
+});
+
+const checkTargetsBodySchema = z.object({
+  items: z.array(z.object({
+    // 항목 수(50)만 막으면 항목 하나에 큰 배열을 실어 Neo4j IN 질의를 키울 수 있다 — 항목 안 배열·문자열도 묶는다.
+    // 실제 호출(firehub-api)은 항목마다 키 2개·이름 2개 이하다.
+    ref: z.string().min(1).max(100),
+    datasetId: z.number().int().positive(),
+    keys: z.array(z.string().max(500)).max(10).optional(),
+    typedNames: z.array(z.object({ entityType: z.string().min(1).max(500), name: z.string().min(1).max(500) })).max(10).optional(),
+  })).max(50),
+});
+
+// 검수 목록의 「처리 불가」 판정용 일괄 대상 확인(WD-1695) — firehub-api 가 50건씩 부른다. 읽기 전용이며
+// 변형 라우트와 같은 대행·온톨로지 해소를 거친다. 데이터셋 해소 실패(온톨로지 미연결 등)한 항목은 결과에서 빠진다.
+router.post('/graph/check-targets', ...authedJsonBody({ afterAuth: [requireDelegation] }), async (req, res) => {
+  const parsed = checkTargetsBodySchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'invalid request body', details: parsed.error.issues });
+    return;
+  }
+  try {
+    const apiClient = delegationClient(res);
+    const results = await checkTargets(parsed.data.items, (datasetId) => resolveDatasetOntology(apiClient, datasetId));
+    res.json({ results });
+  } catch (e) {
+    console.error('[graph] check-targets 실패:', e);
+    res.status(502).json({ error: 'target check failed' });
   }
 });
 

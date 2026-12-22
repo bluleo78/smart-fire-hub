@@ -134,6 +134,75 @@ class GraphMutationClientTest {
   }
 
   @Test
+  @DisplayName("checkTargets 는 요청 바디를 보내고 결과를 파싱한다(WD-1695)")
+  void checkTargets_sendsBodyAndParsesResults() {
+    wireMock.stubFor(
+        post(urlEqualTo("/agent/graph/check-targets"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody(
+                        "{\"results\":[{\"ref\":\"7\",\"missingKeys\":[\"3:a\"],"
+                            + "\"missingNames\":[\"가평\"],\"missingTypes\":[\"Place\"]}]}")));
+
+    var out =
+        client()
+            .checkTargets(
+                List.of(
+                    new GraphMutationClient.TargetCheckRequest(
+                        "7",
+                        42L,
+                        List.of("3:a"),
+                        List.of(new GraphMutationClient.TypedName("Place", "가평")))));
+
+    assertThat(out).hasSize(1);
+    assertThat(out.get(0).ref()).isEqualTo("7");
+    assertThat(out.get(0).missingKeys()).containsExactly("3:a");
+    assertThat(out.get(0).missingNames()).containsExactly("가평");
+    assertThat(out.get(0).missingTypes()).containsExactly("Place");
+    wireMock.verify(
+        postRequestedFor(urlEqualTo("/agent/graph/check-targets"))
+            .withRequestBody(
+                equalToJson(
+                    "{\"items\":[{\"ref\":\"7\",\"datasetId\":42,\"keys\":[\"3:a\"],"
+                        + "\"typedNames\":[{\"entityType\":\"Place\",\"name\":\"가평\"}]}]}")));
+  }
+
+  @Test
+  @DisplayName("409 code GRAPH_TARGET_MISSING 은 GraphTargetMissingException 으로 구분된다(WD-1695)")
+  void addRelation_targetMissingCode_isDistinguished() {
+    wireMock.stubFor(
+        post(urlEqualTo("/agent/graph/add-relation"))
+            .willReturn(
+                aResponse()
+                    .withStatus(409)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody(
+                        "{\"error\":\"graph mutation rejected\",\"message\":\"key=1:a 없음\","
+                            + "\"code\":\"GRAPH_TARGET_MISSING\"}")));
+
+    assertThatThrownBy(() -> client().addRelation("1:a", "R", "2:b", List.of(1L), 42L))
+        .isInstanceOf(GraphMutationClient.GraphTargetMissingException.class);
+  }
+
+  @Test
+  @DisplayName("code 없는 409 는 일반 거절(GraphTargetMissingException 아님)이다(WD-1695)")
+  void addRelation_otherConflict_isNotTargetMissing() {
+    wireMock.stubFor(
+        post(urlEqualTo("/agent/graph/add-relation"))
+            .willReturn(
+                aResponse()
+                    .withStatus(409)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody("{\"error\":\"x\",\"message\":\"온톨로지 위반\"}")));
+
+    assertThatThrownBy(() -> client().addRelation("1:a", "R", "2:b", List.of(1L), 42L))
+        .isInstanceOf(IllegalStateException.class)
+        .isNotInstanceOf(GraphMutationClient.GraphTargetMissingException.class);
+  }
+
+  @Test
   @DisplayName("2xx는 정상 반환한다(호출자가 status를 approved로 갱신하는 경로)")
   void addRelation_success() {
     wireMock.stubFor(

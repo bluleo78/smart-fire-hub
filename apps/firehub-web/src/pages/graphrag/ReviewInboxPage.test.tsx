@@ -1498,3 +1498,62 @@ describe('행 memo·가상화 (WD-1688)', () => {
     expect(rowRenders.count - mid).toBeLessThanOrEqual(1);
   });
 });
+
+describe('처리 불가 표시 (WD-1695)', () => {
+  const REASON = '그래프에 「가평 물류창고」 노드가 없습니다';
+
+  it('목록 요청에 checkTargets=true 를 싣는다', async () => {
+    const list = simpleList({ items: [createSynonymReviewItem()] });
+    renderInbox([list.handler]);
+    await screen.findByText('전기적 요인');
+    expect(list.calls[0].url.searchParams.get('checkTargets')).toBe('true');
+  });
+
+  it('사유가 있는 동의어 행은 배지·사유를 보이고 승인만 막는다(거부는 가능)', async () => {
+    const item = createSynonymReviewItem({ blockedReason: REASON });
+    renderInbox([simpleList({ items: [item] }).handler]);
+
+    expect(await screen.findByText('처리 불가')).toBeInTheDocument();
+    expect(screen.getByText(REASON)).toBeInTheDocument();
+    const approveBtn = screen.getByRole('button', { name: /— 승인 — 처리 불가: / });
+    expect(approveBtn).toBeDisabled();
+    expect(approveBtn).toHaveAccessibleName(expect.stringContaining(REASON));
+    expect(verbButton('거부')).toBeEnabled();
+    expect(screen.getByRole('button', { name: /원문 근거 보기$/ })).toBeEnabled();
+  });
+
+  it('사유가 있는 속성 행은 정정값을 넣어도 정정 적용이 막힌다', async () => {
+    const item = createPropertyReviewItem({ blockedReason: '지식 모델에서 「Incident」 타입이 삭제되었습니다' });
+    const view = renderInbox([simpleList({ items: [item] }).handler]);
+
+    await fill(view.user, await screen.findByPlaceholderText('정정 숫자(예: 30000000)'), '30000000');
+    expect(screen.getByRole('button', { name: /— 정정 적용 — 처리 불가: / })).toBeDisabled();
+  });
+
+  it('사유가 없는 행은 배지가 없고 버튼이 켜져 있다', async () => {
+    renderInbox([simpleList({ items: [createSynonymReviewItem()] }).handler]);
+    await screen.findByText('전기적 요인');
+    expect(screen.queryByText('처리 불가')).toBeNull();
+    expect(verbButton('승인')).toBeEnabled();
+  });
+
+  it('승인이 대상 없음 409 로 거절되면 서버 문구 토스트를 띄우고 목록을 다시 받아 그 행이 처리 불가로 바뀐다', async () => {
+    const holder = { items: [createSynonymReviewItem()] };
+    const message = '그래프에 「가평 물류창고」 노드가 없습니다. 거부로 정리해 주세요.';
+    const approve = captureRequests('post', `${LIST}/1/approve`, () => {
+      holder.items = [createSynonymReviewItem({ blockedReason: REASON })];
+      return errorResponse(409, message);
+    });
+    const list = simpleList(holder);
+    const view = renderInbox([list.handler, approve.handler]);
+
+    await screen.findByText('전기적 요인');
+    await view.user.click(verbButton('승인'));
+    await view.user.click(confirmAction());
+
+    await findToast(message);
+    expect(await screen.findByText('처리 불가')).toBeInTheDocument();
+    expect(list.calls.length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByRole('button', { name: /— 승인 — 처리 불가: / })).toBeDisabled();
+  });
+});

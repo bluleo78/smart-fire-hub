@@ -14,6 +14,8 @@ const { mergeEntitiesMock, setEntityPropertyMock, addEntityMock, addRelationMock
   addRelationMock: vi.fn().mockResolvedValue(undefined),
   boundOntology: { domain: 'bound', schemaVersion: 2, entities: [], relations: [] },
 }));
+const { checkTargetsMock } = vi.hoisted(() => ({ checkTargetsMock: vi.fn() }));
+vi.mock('../graphrag/target-check.js', () => ({ checkTargets: checkTargetsMock }));
 vi.mock('../graphrag/synonym-merge.js', () => ({ mergeEntities: mergeEntitiesMock }));
 vi.mock('../graphrag/property-mutation.js', () => ({ setEntityProperty: setEntityPropertyMock }));
 vi.mock('../graphrag/entity-type-nodes.js', () => ({ syncEntityTypeNodes: syncTypeNodesMock }));
@@ -36,7 +38,7 @@ process.env.INTERNAL_SERVICE_TOKEN = 'test-internal-token';
 
 import { readWholeGraph } from '../graphrag/neo4j-client.js';
 import { OntologyNotBoundError, resolveDatasetOntology, resolveOntologyById, resolveReadableOntologyById } from '../graphrag/ontology-source.js';
-import { OntologyConformanceError } from '../graphrag/graph-mutation-guard.js';
+import { GraphTargetMissingError, OntologyConformanceError } from '../graphrag/graph-mutation-guard.js';
 import graphRouter from './graph.js';
 
 const app = express();
@@ -554,5 +556,55 @@ describe('온톨로지 미연결 데이터셋의 그래프 변경 (WD-807)', () 
 
     expect(res.status).toBe(502);
     expect(res.body).toEqual({ error: 'add entity failed' });
+  });
+});
+
+// WD-1695: 검수 목록 「처리 불가」 판정용 일괄 대상 확인 라우트.
+describe('POST /agent/graph/check-targets (WD-1695)', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('정상 요청은 200 과 results 를 돌려주고 데이터셋 해소를 대행 클라이언트로 넘긴다', async () => {
+    checkTargetsMock.mockResolvedValueOnce([{ ref: 'r1', missingKeys: ['1:a'], missingNames: [], missingTypes: [] }]);
+    const res = await request(app).post('/agent/graph/check-targets').set(authHeader)
+      .send({ items: [{ ref: 'r1', datasetId: 900, keys: ['1:a'] }] });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ results: [{ ref: 'r1', missingKeys: ['1:a'], missingNames: [], missingTypes: [] }] });
+    // 라우트가 넘긴 resolve 콜백이 resolveDatasetOntology 로 이어진다.
+    const resolve = checkTargetsMock.mock.calls[0][1] as (id: number) => Promise<unknown>;
+    await resolve(900);
+    expect(resolveDatasetOntology).toHaveBeenCalledWith(expect.anything(), 900);
+  });
+
+  it('51개 items 는 400 이고 확인하지 않는다', async () => {
+    const items = Array.from({ length: 51 }, (_, i) => ({ ref: 'r' + i, datasetId: 900 }));
+    const res = await request(app).post('/agent/graph/check-targets').set(authHeader).send({ items });
+    expect(res.status).toBe(400);
+    expect(checkTargetsMock).not.toHaveBeenCalled();
+  });
+
+  it('대행 헤더가 없으면 400 이다', async () => {
+    const res = await request(app).post('/agent/graph/check-targets')
+      .set({ Authorization: 'Internal test-internal-token' }).send({ items: [] });
+    expect(res.status).toBe(400);
+    expect(checkTargetsMock).not.toHaveBeenCalled();
+  });
+
+  it('확인 중 예외는 502 target check failed 다', async () => {
+    checkTargetsMock.mockRejectedValueOnce(new Error('neo4j down'));
+    const res = await request(app).post('/agent/graph/check-targets').set(authHeader)
+      .send({ items: [{ ref: 'r', datasetId: 900 }] });
+    expect(res.status).toBe(502);
+    expect(res.body).toEqual({ error: 'target check failed' });
+  });
+});
+
+describe('대상 노드 부재 409 의 code (WD-1695)', () => {
+  it('merge-entities 가 GraphTargetMissingError 를 던지면 409 + code GRAPH_TARGET_MISSING', async () => {
+    mergeEntitiesMock.mockRejectedValueOnce(new GraphTargetMissingError('병합할 엔티티가 그래프에 없습니다'));
+    const res = await request(app).post('/agent/graph/merge-entities').set(authHeader)
+      .send({ entityType: 'Cause', nameA: 'a', nameB: 'b', datasetId: 900 });
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('GRAPH_TARGET_MISSING');
+    expect(res.body.message).toBe('병합할 엔티티가 그래프에 없습니다');
   });
 });

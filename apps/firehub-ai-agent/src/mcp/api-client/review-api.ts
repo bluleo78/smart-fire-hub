@@ -69,8 +69,13 @@ export function createReviewApi(client: AxiosInstance) {
     // ── 검수 인박스 소비측(기존에는 firehub-web 전용이라 에이전트가 등록만 하고 조회·결정은 못 했다) ──
 
     // 검수 항목 목록. status 생략 시 서버 기본값 pending. 허용 외 status 는 서버가 400.
-    async listReviewItems(status?: string, itemType?: string): Promise<ReviewItem[]> {
-      const { data } = await client.get('/graphrag/review-items', { params: { status, itemType } });
+    // opts.checkTargets=true 일 때만 서버가 pending 항목의 처리 불가 사유(blockedReason)를 판정해 싣는다.
+    async listReviewItems(
+      status?: string, itemType?: string, opts?: { checkTargets?: boolean },
+    ): Promise<ReviewItem[]> {
+      const { data } = await client.get('/graphrag/review-items', {
+        params: { status, itemType, ...(opts?.checkTargets ? { checkTargets: true } : {}) },
+      });
       return data;
     },
     // 판단 근거 — 항목이 유래한 원문 청크 스니펫.
@@ -108,4 +113,6 @@ export interface ReviewItem {
   decidedBy: number | null;
   decidedAt: string | null;
   createdAt: string;
+  /** 승인할 수 없는 사유(그래프 대상 없음·지식 모델 정의 삭제). 판정 요청 시 pending 항목에만 붙는다. */
+  blockedReason?: string;
 }

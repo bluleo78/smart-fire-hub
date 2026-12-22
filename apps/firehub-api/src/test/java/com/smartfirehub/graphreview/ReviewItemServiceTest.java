@@ -64,7 +64,10 @@ class ReviewItemServiceTest {
             Mockito.mock(ClearanceResolver.class),
             Mockito.mock(AiCallContext.class),
             datasetOntologyRepository,
-            elementRepository);
+            elementRepository,
+            // 단위 테스트에는 실제 트랜잭션이 없다 — 트랜잭션 관리자를 목으로 두어 execute 가 콜백만 실행하게 한다.
+            new org.springframework.transaction.support.TransactionTemplate(
+                Mockito.mock(org.springframework.transaction.PlatformTransactionManager.class)));
   }
 
   @Test
@@ -463,7 +466,7 @@ class ReviewItemServiceTest {
 
     assertThatThrownBy(() -> service.approve(3L, null, 1L))
         .isInstanceOf(IllegalStateException.class)
-        .hasMessage("엔티티 타입이 삭제되어 적재할 수 없습니다. 거부해 주세요.");
+        .hasMessage("지식 모델에서 「옛이름」 타입이 삭제되었습니다. 거부로 정리해 주세요.");
     verify(mutationClient, never()).addEntity(any(), any(), any(), any(), any(), any());
     verify(repo, never()).updateStatus(anyLong(), eq("approved"), anyLong());
   }
@@ -673,7 +676,7 @@ class ReviewItemServiceTest {
 
     assertThatThrownBy(() -> service.approve(4L, null, 1L))
         .isInstanceOf(IllegalStateException.class)
-        .hasMessage("관계가 삭제되어 적재할 수 없습니다. 거부해 주세요.");
+        .hasMessage("지식 모델에서 관계가 삭제되었습니다. 거부로 정리해 주세요.");
     verify(mutationClient, never()).addRelation(any(), any(), any(), any(), any());
     verify(repo, never()).updateStatus(anyLong(), eq("approved"), anyLong());
   }
@@ -865,14 +868,14 @@ class ReviewItemServiceTest {
   void list_appliesStatusFilter_andDefaultsToPending() {
     when(repo.findByStatus(anyString(), any(), any(), any(), any())).thenReturn(List.of());
 
-    service.list("approved", "synonym_merge", null, null);
+    service.list("approved", "synonym_merge", null, null, false);
     verify(repo).findByStatus(eq("approved"), eq("synonym_merge"), eq(null), eq(null), any());
 
-    service.list(null, null, null, null);
+    service.list(null, null, null, null, false);
     verify(repo).findByStatus(eq("pending"), eq(null), eq(null), eq(null), any());
 
     // 빈 문자열도 "생략"으로 본다(쿼리스트링 status= 형태).
-    service.list("  ", "property_normalization", null, null);
+    service.list("  ", "property_normalization", null, null, false);
     verify(repo)
         .findByStatus(eq("pending"), eq("property_normalization"), eq(null), eq(null), any());
   }
@@ -880,7 +883,7 @@ class ReviewItemServiceTest {
   @Test
   @DisplayName("허용되지 않은 status는 조용히 pending으로 대체하지 않고 400으로 거부한다")
   void list_invalidStatus_throws() {
-    assertThatThrownBy(() -> service.list("deleted", null, null, null))
+    assertThatThrownBy(() -> service.list("deleted", null, null, null, false))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("지원하지 않는 status");
     verify(repo, never()).findByStatus(anyString(), any(), any(), any(), any());
@@ -891,7 +894,7 @@ class ReviewItemServiceTest {
   @DisplayName("size를 생략하면 offset 없이 전체를 요청한다(ai-agent 등 기존 호출자 하위호환)")
   void list_withoutSize_passesNullOffsetAndLimit() {
     when(repo.findByStatus(anyString(), any(), any(), any(), any())).thenReturn(List.of());
-    service.list("pending", null, null, null);
+    service.list("pending", null, null, null, false);
     verify(repo).findByStatus(eq("pending"), eq(null), eq(null), eq(null), any());
   }
 
@@ -900,20 +903,20 @@ class ReviewItemServiceTest {
   void list_withSize_computesOffsetFromPage() {
     when(repo.findByStatus(anyString(), any(), any(), any(), any())).thenReturn(List.of());
 
-    service.list("pending", null, null, 20);
+    service.list("pending", null, null, 20, false);
     verify(repo).findByStatus(eq("pending"), eq(null), eq(0), eq(20), any());
 
-    service.list("pending", null, 2, 20);
+    service.list("pending", null, 2, 20, false);
     verify(repo).findByStatus(eq("pending"), eq(null), eq(40), eq(20), any());
   }
 
   @Test
   @DisplayName("size가 범위를 벗어나면 400으로 거부한다")
   void list_sizeOutOfRange_throws() {
-    assertThatThrownBy(() -> service.list("pending", null, null, 0))
+    assertThatThrownBy(() -> service.list("pending", null, null, 0, false))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("size는");
-    assertThatThrownBy(() -> service.list("pending", null, null, 201))
+    assertThatThrownBy(() -> service.list("pending", null, null, 201, false))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("size는");
     verify(repo, never()).findByStatus(anyString(), any(), any(), any(), any());
@@ -922,7 +925,7 @@ class ReviewItemServiceTest {
   @Test
   @DisplayName("page가 음수면 400으로 거부한다")
   void list_negativePage_throws() {
-    assertThatThrownBy(() -> service.list("pending", null, -1, 20))
+    assertThatThrownBy(() -> service.list("pending", null, -1, 20, false))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("page는");
   }
@@ -1021,10 +1024,302 @@ class ReviewItemServiceTest {
             "소방서 데이터셋");
     when(repo.findByStatus(eq("pending"), any(), any(), any(), any())).thenReturn(List.of(r));
 
-    var res = service.list("pending", null, null, null);
+    var res = service.list("pending", null, null, null, false);
 
     assertThat(res).hasSize(1);
     assertThat(res.get(0).datasetName()).isEqualTo("소방서 데이터셋");
+  }
+
+  // ── WD-1695 처리 불가 판정 ─────────────────────────────────────────────
+
+  private static ReviewItemRecord item(long id, String type, String payloadJson) {
+    return new ReviewItemRecord(
+        id,
+        type,
+        "pending",
+        99L,
+        null,
+        null,
+        null,
+        payloadJson,
+        null,
+        null,
+        LocalDateTime.now(),
+        null);
+  }
+
+  private static GraphMutationClient.TargetCheckResult missing(
+      long id, List<String> keys, List<String> names, List<String> types) {
+    return new GraphMutationClient.TargetCheckResult(String.valueOf(id), keys, names, types);
+  }
+
+  private static final String SYN =
+      "{\"entityType\":\"Place\",\"nameA\":\"가평 물류창고\",\"nameB\":\"가평물류창고\"}";
+  private static final String PROP =
+      "{\"entityKey\":\"3:송도 창고\",\"entityType\":\"Place\",\"propertyName\":\"피해액\","
+          + "\"entityName\":\"송도 물류창고 화재 피해\"}";
+  private static final String REL =
+      "{\"subjectKey\":\"1:대구 서구\",\"relType\":\"NEAR\",\"objectKey\":\"2:대구 동구\","
+          + "\"subjectName\":\"대구 서구\",\"objectName\":\"대구 동구\"}";
+
+  private void pending(ReviewItemRecord... rows) {
+    when(repo.findByStatus(eq("pending"), any(), any(), any(), any())).thenReturn(List.of(rows));
+  }
+
+  @Test
+  void list_checkTargets_synonymMissingName_blockedReason() {
+    pending(item(1L, "synonym_merge", SYN));
+    when(mutationClient.checkTargets(any()))
+        .thenReturn(List.of(missing(1L, List.of(), List.of("가평 물류창고"), List.of())));
+
+    var res = service.list("pending", null, null, null, true);
+
+    assertThat(res.get(0).blockedReason()).isEqualTo("그래프에 「가평 물류창고」 노드가 없습니다");
+  }
+
+  @Test
+  void list_checkTargets_propertyMissing_usesEntityName() {
+    pending(item(1L, "property_normalization", PROP));
+    when(mutationClient.checkTargets(any()))
+        .thenReturn(List.of(missing(1L, List.of("3:송도 창고"), List.of(), List.of())));
+
+    var res = service.list("pending", null, null, null, true);
+
+    assertThat(res.get(0).blockedReason()).isEqualTo("그래프에 「송도 물류창고 화재 피해」 노드가 없습니다");
+    assertThat(res.get(0).blockedReason()).doesNotContain("key=");
+  }
+
+  @Test
+  void list_checkTargets_propertyWithoutEntityName_usesKeyNamePart() {
+    pending(
+        item(1L, "property_normalization", "{\"entityKey\":\"3:송도 창고\",\"propertyName\":\"피해액\"}"));
+    when(mutationClient.checkTargets(any()))
+        .thenReturn(List.of(missing(1L, List.of("3:송도 창고"), List.of(), List.of())));
+
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason())
+        .isEqualTo("그래프에 「송도 창고」 노드가 없습니다");
+  }
+
+  @Test
+  void list_checkTargets_relationObjectMissing() {
+    pending(item(1L, "relation_extraction", REL));
+    when(mutationClient.checkTargets(any()))
+        .thenReturn(List.of(missing(1L, List.of("2:대구 동구"), List.of(), List.of())));
+
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason())
+        .isEqualTo("그래프에 「대구 동구」 노드가 없습니다");
+  }
+
+  @Test
+  void list_checkTargets_relationBothMissing() {
+    pending(item(1L, "relation_extraction", REL));
+    when(mutationClient.checkTargets(any()))
+        .thenReturn(List.of(missing(1L, List.of("1:대구 서구", "2:대구 동구"), List.of(), List.of())));
+
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason())
+        .isEqualTo("그래프에 「대구 서구」·「대구 동구」 노드가 없습니다");
+  }
+
+  @Test
+  void list_checkTargets_relationDeleted() {
+    pending(item(1L, "relation_extraction", "{\"relationId\":8," + REL.substring(1)));
+    when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.of(5L));
+    when(elementRepository.findRelationName(5L, 8L)).thenReturn(null);
+
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason())
+        .isEqualTo("지식 모델에서 관계가 삭제되었습니다");
+    // 정의가 지워졌으면 그래프는 묻지 않는다.
+    verify(mutationClient, never()).checkTargets(any());
+  }
+
+  @Test
+  void list_checkTargets_entityTypeDeleted() {
+    pending(
+        item(
+            1L,
+            "entity_extraction",
+            "{\"entityType\":\"Place\",\"entityTypeId\":7,\"name\":\"x\"}"));
+    when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.of(5L));
+    when(elementRepository.findTypeName(5L, 7L)).thenReturn(null);
+
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason())
+        .isEqualTo("지식 모델에서 「Place」 타입이 삭제되었습니다");
+  }
+
+  @Test
+  void list_checkTargets_blankNamesRow_excludedFromRequest_otherRowStillJudged() {
+    pending(
+        item(
+            1L, "synonym_merge", "{\"entityType\":\"Place\",\"nameA\":\" \",\"nameB\":\"가평물류창고\"}"),
+        item(2L, "synonym_merge", SYN));
+    when(mutationClient.checkTargets(any()))
+        .thenReturn(List.of(missing(2L, List.of(), List.of("가평 물류창고"), List.of())));
+
+    var res = service.list("pending", null, null, null, true);
+
+    @SuppressWarnings("unchecked")
+    ArgumentCaptor<List<GraphMutationClient.TargetCheckRequest>> cap =
+        ArgumentCaptor.forClass(List.class);
+    verify(mutationClient).checkTargets(cap.capture());
+    assertThat(cap.getValue())
+        .extracting(GraphMutationClient.TargetCheckRequest::ref)
+        .containsExactly("2");
+    assertThat(res.get(0).blockedReason()).isNull();
+    assertThat(res.get(1).blockedReason()).isEqualTo("그래프에 「가평 물류창고」 노드가 없습니다");
+  }
+
+  @Test
+  void list_checkTargets_okItem_noReason() {
+    pending(item(1L, "property_normalization", PROP));
+    when(mutationClient.checkTargets(any())).thenReturn(List.of());
+
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason()).isNull();
+  }
+
+  @Test
+  void list_withoutCheckTargets_noCall() {
+    pending(item(1L, "property_normalization", PROP));
+
+    assertThat(service.list("pending", null, null, null, false).get(0).blockedReason()).isNull();
+    verify(mutationClient, never()).checkTargets(any());
+  }
+
+  @Test
+  void list_approvedStatus_noCall() {
+    when(repo.findByStatus(eq("approved"), any(), any(), any(), any()))
+        .thenReturn(List.of(withStatus(item(1L, "property_normalization", PROP), "approved")));
+
+    service.list("approved", null, null, null, true);
+
+    verify(mutationClient, never()).checkTargets(any());
+  }
+
+  private static ReviewItemRecord[] props(int n) {
+    ReviewItemRecord[] rows = new ReviewItemRecord[n];
+    for (int i = 0; i < n; i++) rows[i] = item(i + 1L, "property_normalization", PROP);
+    return rows;
+  }
+
+  private List<Integer> batchSizes(int verifiedCalls) {
+    @SuppressWarnings("unchecked")
+    ArgumentCaptor<List<GraphMutationClient.TargetCheckRequest>> cap =
+        ArgumentCaptor.forClass(List.class);
+    verify(mutationClient, Mockito.times(verifiedCalls)).checkTargets(cap.capture());
+    return cap.getAllValues().stream().map(List::size).toList();
+  }
+
+  @Test
+  void list_checkTargets_pageOf50_oneCall() {
+    pending(props(50));
+    when(mutationClient.checkTargets(any())).thenReturn(List.of());
+
+    service.list("pending", null, 0, 50, true);
+
+    assertThat(batchSizes(1)).containsExactly(50);
+  }
+
+  @Test
+  void list_pageless120_threeCalls_50_50_20() {
+    pending(props(120));
+    when(mutationClient.checkTargets(any())).thenReturn(List.of());
+
+    service.list("pending", null, null, null, true);
+
+    assertThat(batchSizes(3)).containsExactly(50, 50, 20);
+  }
+
+  @Test
+  void list_pageless520_tenCalls_item501NoReason() {
+    pending(props(520));
+    // 모든 호출에서 받은 항목을 전부 없음으로 답한다 — 501번째 이후는 판정 대상 밖이라 사유가 없어야 한다.
+    when(mutationClient.checkTargets(any()))
+        .thenAnswer(
+            inv -> {
+              List<GraphMutationClient.TargetCheckRequest> in = inv.getArgument(0);
+              return in.stream()
+                  .map(
+                      r ->
+                          new GraphMutationClient.TargetCheckResult(
+                              r.ref(), List.of("3:송도 창고"), List.of(), List.of()))
+                  .toList();
+            });
+
+    var res = service.list("pending", null, null, null, true);
+
+    assertThat(batchSizes(10)).containsOnly(50);
+    assertThat(res.get(499).blockedReason()).isNotNull();
+    assertThat(res.get(500).blockedReason()).isNull();
+  }
+
+  @Test
+  void list_checkTargets_clientFails_listStillReturned_noReason() {
+    pending(item(1L, "property_normalization", PROP));
+    when(mutationClient.checkTargets(any())).thenThrow(new RuntimeException("ai-agent down"));
+
+    var res = service.list("pending", null, null, null, true);
+
+    assertThat(res).hasSize(1);
+    assertThat(res.get(0).blockedReason()).isNull();
+  }
+
+  @Test
+  void list_secondBatchFails_firstBatchKeepsReason() {
+    pending(props(120));
+    when(mutationClient.checkTargets(any()))
+        .thenReturn(List.of(missing(1L, List.of("3:송도 창고"), List.of(), List.of())))
+        .thenThrow(new RuntimeException("timeout"));
+
+    var res = service.list("pending", null, null, null, true);
+
+    assertThat(res).hasSize(120);
+    assertThat(res.get(0).blockedReason()).isNotNull();
+    assertThat(res.stream().skip(1).allMatch(r -> r.blockedReason() == null)).isTrue();
+    // 실패한 둘째 묶음 뒤로는 부르지 않는다.
+    verify(mutationClient, Mockito.times(2)).checkTargets(any());
+  }
+
+  @Test
+  void list_checkTargets_budgetSpent_laterBatchesSkipped() {
+    // 시간 예산을 0 으로 두면 첫 묶음 뒤에 멈춘다 — 느린 ai-agent 가 목록을 오래 붙잡지 않게(WD-1695).
+    org.springframework.test.util.ReflectionTestUtils.setField(
+        service, "targetCheckBudgetNanos", 0L);
+    List<ReviewItemRecord> rows = new java.util.ArrayList<>();
+    for (long i = 1; i <= 120; i++) rows.add(item(i, "synonym_merge", SYN));
+    when(repo.findByStatus(eq("pending"), any(), any(), any(), any())).thenReturn(rows);
+    when(mutationClient.checkTargets(any())).thenReturn(List.of());
+
+    assertThat(service.list("pending", null, null, null, true)).hasSize(120);
+    verify(mutationClient, Mockito.times(1)).checkTargets(any());
+  }
+
+  @Test
+  void approve_targetMissing409_messageUsesDisplayName() {
+    when(repo.findById(1L)).thenReturn(Optional.of(item(1L, "synonym_merge", SYN)));
+    Mockito.doThrow(
+            new GraphMutationClient.GraphTargetMissingException("엔티티 key=1:가평 물류창고 가 그래프에 없습니다"))
+        .when(mutationClient)
+        .mergeEntities(any(), any(), any(), any());
+    when(mutationClient.checkTargets(any()))
+        .thenReturn(List.of(missing(1L, List.of(), List.of("가평 물류창고"), List.of())));
+
+    assertThatThrownBy(() -> service.approve(1L, null, 1L))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage("그래프에 「가평 물류창고」 노드가 없습니다. 거부로 정리해 주세요.")
+        .hasMessageNotContaining("key=");
+    verify(repo, never()).updateStatus(anyLong(), eq("approved"), anyLong());
+  }
+
+  @Test
+  void approve_targetMissing_recheckFails_genericMessage() {
+    when(repo.findById(1L)).thenReturn(Optional.of(item(1L, "synonym_merge", SYN)));
+    Mockito.doThrow(new GraphMutationClient.GraphTargetMissingException("key=1:x"))
+        .when(mutationClient)
+        .mergeEntities(any(), any(), any(), any());
+    when(mutationClient.checkTargets(any())).thenThrow(new RuntimeException("down"));
+
+    assertThatThrownBy(() -> service.approve(1L, null, 1L))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage("그래프에 처리할 대상 노드가 없습니다. 거부로 정리해 주세요.");
   }
 
   // --- helpers ---

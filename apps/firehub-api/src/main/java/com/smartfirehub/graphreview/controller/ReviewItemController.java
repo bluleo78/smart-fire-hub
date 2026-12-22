@@ -122,8 +122,9 @@ public class ReviewItemController {
       @RequestParam(required = false) String status,
       @RequestParam(required = false) String itemType,
       @RequestParam(required = false) Integer page,
-      @RequestParam(required = false) Integer size) {
-    return service.list(status, itemType, page, size);
+      @RequestParam(required = false) Integer size,
+      @RequestParam(defaultValue = "false") boolean checkTargets) {
+    return service.list(status, itemType, page, size, checkTargets);
   }
 
   // 승인 — item_type별 그래프 변경 후 status 갱신. 속성은 correctedValue 필요.

@@ -32,6 +32,12 @@ public class GraphMutationClient {
   private static final Logger log = LoggerFactory.getLogger(GraphMutationClient.class);
   private static final Duration TIMEOUT = Duration.ofSeconds(30);
 
+  /** 목록 판정(check-targets) 호출의 시간 상한 — 목록 응답을 오래 붙잡지 않도록 짧게 둔다(WD-1695). */
+  private static final Duration CHECK_TIMEOUT = Duration.ofSeconds(5);
+
+  /** ai-agent 409 바디의 code — 승인 대상 노드가 그래프에 없음. */
+  static final String TARGET_MISSING_CODE = "GRAPH_TARGET_MISSING";
+
   private final WebClient webClient;
 
   /** 409 응답 바디에서 사용자용 사유(message)를 뽑는 데만 쓴다. */
@@ -79,6 +85,53 @@ public class GraphMutationClient {
     body.put("value", value);
     body.put("datasetId", datasetId);
     postJson("/agent/graph/set-property", body, "엔티티 속성 갱신");
+  }
+
+  /** check-targets 요청 한 건 — ref 는 호출자가 결과를 되짚는 열쇠(검수 항목 id). */
+  public record TargetCheckRequest(
+      String ref, long datasetId, List<String> keys, List<TypedName> typedNames) {}
+
+  /** 타입 이름 + 노드 이름 — ai-agent 가 온톨로지로 key 를 만들어 확인한다. */
+  public record TypedName(String entityType, String name) {}
+
+  /** check-targets 결과 한 건 — 없는 key·이름·타입 이름. 판정 못 한 item 은 결과에 없다. */
+  public record TargetCheckResult(
+      String ref, List<String> missingKeys, List<String> missingNames, List<String> missingTypes) {}
+
+  /**
+   * ai-agent POST /agent/graph/check-targets — 검수 항목이 가리키는 그래프 노드가 지금 있는지 일괄 확인한다(WD-1695, 읽기 전용).
+   * 시간 상한 5초, 실패(연결·시간 초과·5xx)는 예외로 올린다 — 호출자가 판정만 건너뛴다.
+   */
+  public List<TargetCheckResult> checkTargets(List<TargetCheckRequest> items) {
+    String raw =
+        exchange(
+            "/agent/graph/check-targets",
+            Map.of("items", items),
+            "처리 불가 판정",
+            DelegationHeaders.require("처리 불가 판정"),
+            CHECK_TIMEOUT);
+    try {
+      JsonNode results =
+          objectMapper.readTree(raw == null || raw.isBlank() ? "{}" : raw).path("results");
+      List<TargetCheckResult> out = new java.util.ArrayList<>();
+      for (JsonNode r : results) {
+        out.add(
+            new TargetCheckResult(
+                r.path("ref").asString(""),
+                strings(r.path("missingKeys")),
+                strings(r.path("missingNames")),
+                strings(r.path("missingTypes"))));
+      }
+      return out;
+    } catch (Exception e) {
+      throw new ExternalServiceException("AI 그래프 서비스의 판정 응답을 읽지 못했습니다.", e);
+    }
+  }
+
+  private static List<String> strings(JsonNode arr) {
+    List<String> out = new java.util.ArrayList<>();
+    for (JsonNode n : arr) out.add(n.asString(""));
+    return out;
   }
 
   /** add-entity 요청의 보류 관계 참조. */
@@ -252,6 +305,12 @@ public class GraphMutationClient {
    * #TIMEOUT})을 쓴다.
    */
   private String exchange(String uri, Object body, String opLabel, HttpHeaders delegation) {
+    return exchange(uri, body, opLabel, delegation, TIMEOUT);
+  }
+
+  /** 시간 상한을 호출별로 정하는 실체 — 판정 호출만 짧게 쓴다. */
+  private String exchange(
+      String uri, Object body, String opLabel, HttpHeaders delegation, Duration timeout) {
     try {
       // 본문은 공유 코덱(앱 매퍼 설정, AppJsonWebClients)이 쓴다(WD-793) — 골든 graphMutationClient_* 가 이 바이트를 못
       // 박는다.
@@ -267,7 +326,7 @@ public class GraphMutationClient {
                   response
                       .bodyToMono(String.class)
                       .defaultIfEmpty("")
-                      .map(raw -> new GraphConflictException(conflictMessage(raw, opLabel))))
+                      .map(raw -> conflict(raw, opLabel)))
           // 400 은 "요청 계약 불일치"다 — 바디/헤더 스펙이 어긋났다는 뜻이고, 실제로 일어나는
           // 경우는 두 서비스 이미지의 버전 스큐다(예: 구버전 api 가 대행 헤더를 안 보냄).
           // 일반 catch 로 흘리면 "응답 코드 400" 문구만 남고 원격이 돌려준 사유가 버려지므로,
@@ -281,9 +340,9 @@ public class GraphMutationClient {
                       .map(raw -> contractMismatch(raw, opLabel, uri)))
           .bodyToMono(String.class)
           .defaultIfEmpty("")
-          .timeout(TIMEOUT)
+          .timeout(timeout)
           .block();
-    } catch (GraphConflictException e) {
+    } catch (GraphConflictException | GraphTargetMissingException e) {
       // 409 사유 전달용(#310) — 이미 사용자용 한국어 문구이므로 그대로 위임한다.
       throw e;
     } catch (ExternalServiceException e) {
@@ -333,6 +392,29 @@ public class GraphMutationClient {
     GraphConflictException(String message) {
       super(message);
     }
+  }
+
+  /**
+   * ai-agent 409 중 「대상 노드가 그래프에 없음」(code GRAPH_TARGET_MISSING) — 메시지에 내부 key 가 들어 있어 그대로 보여 주지 않고,
+   * {@code ReviewItemService} 가 이 타입을 알아보고 화면 이름 문구로 바꾼다(WD-1695).
+   */
+  public static class GraphTargetMissingException extends IllegalStateException {
+    public GraphTargetMissingException(String message) {
+      super(message);
+    }
+  }
+
+  /** 409 바디의 code 로 대상 없음 예외와 일반 거절을 가른다. */
+  private IllegalStateException conflict(String rawBody, String opLabel) {
+    String message = conflictMessage(rawBody, opLabel);
+    try {
+      if (TARGET_MISSING_CODE.equals(objectMapper.readTree(rawBody).path("code").asString(null))) {
+        return new GraphTargetMissingException(message);
+      }
+    } catch (Exception ignored) {
+      // JSON 이 아니면 일반 거절로 둔다.
+    }
+    return new GraphConflictException(message);
   }
 
   /** 400(요청 계약 불일치) — 원격이 돌려준 사유는 로그에만 남기고, 사용자에게는 행동 문구만 준다. */

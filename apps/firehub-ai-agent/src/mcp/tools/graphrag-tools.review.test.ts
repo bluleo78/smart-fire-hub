@@ -115,10 +115,23 @@ describe('graphrag_list_review_items', () => {
     const client = baseClient();
     const out = await findTool(client, 'graphrag_list_review_items').handler({ status: 'pending', itemType: 'synonym' });
     // 도구는 LLM이 쓰는 짧은 이름('synonym')을 백엔드 item_type 컬럼값('synonym_merge')으로 변환해 보낸다(#427 인접 결함).
-    expect(client.listReviewItems).toHaveBeenCalledWith('pending', 'synonym_merge');
+    expect(client.listReviewItems).toHaveBeenCalledWith('pending', 'synonym_merge', { checkTargets: true });
     expect(out.items[0].summary).toContain('동의어');
     // 원본 payload 는 흘리지 않는다
     expect(out.items[0].payload).toBeUndefined();
+  });
+
+  it('blockedReason 이 있는 항목은 items 에 그대로 싣는다', async () => {
+    const client = baseClient({
+      listReviewItems: vi.fn().mockResolvedValue([{ ...RAW_ITEMS[2], blockedReason: '그래프에 「○○빌딩」 노드가 없습니다' }, RAW_ITEMS[0]]),
+    });
+    const out = await findTool(client, 'graphrag_list_review_items').handler({});
+    expect(out.items[0].blockedReason).toBe('그래프에 「○○빌딩」 노드가 없습니다');
+    expect(out.items[1].blockedReason).toBeUndefined();
+  });
+
+  it('도구 설명에 blockedReason 안내가 있다', () => {
+    expect(findTool(baseClient(), 'graphrag_list_review_items').description).toContain('blockedReason');
   });
 
   // 백엔드가 긴 이름('synonym_merge' 등)으로 돌려줘도 도구 출력은 LLM 스키마와 일치하는 짧은 이름이어야
@@ -161,6 +174,8 @@ describe('graphrag_approve_review_item', () => {
     const client = baseClient();
     const out = await findTool(client, 'graphrag_approve_review_item').handler({ id: 1 });
     expect(client.approveReviewItem).toHaveBeenCalledWith(1, undefined);
+    // 승인 내부의 대상 확인 조회는 판정(checkTargets)을 켜지 않는다 — 인자 둘만.
+    expect(client.listReviewItems).toHaveBeenCalledWith('pending');
     expect(out.status).toBe('approved');
   });
 

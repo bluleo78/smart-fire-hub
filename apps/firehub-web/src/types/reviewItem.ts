@@ -63,6 +63,8 @@ export interface ReviewItemResponse {
   createdAt: string | null;
   /** (WD-1668) 승인한 엔티티가 이름이 다른 기존 노드에 합쳐졌을 때 그 노드 이름 — 아니면 응답에서 빠진다. */
   mergedIntoName?: string;
+  /** (WD-1695) 승인할 수 없는 이유(그래프에 대상 노드 없음·지식 모델 정의 삭제) — 처리 가능하면 응답에서 빠진다. */
+  blockedReason?: string;
 }
 
 export interface EvidenceChunk {

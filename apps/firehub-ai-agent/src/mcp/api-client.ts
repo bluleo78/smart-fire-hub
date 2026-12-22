@@ -1041,8 +1041,8 @@ export class FireHubApiClient {
   }
 
   /** 검수 인박스 목록(status 생략 시 서버 기본 pending). */
-  listReviewItems(status?: string, itemType?: string) {
-    return this._review.listReviewItems(status, itemType);
+  listReviewItems(status?: string, itemType?: string, opts?: { checkTargets?: boolean }) {
+    return this._review.listReviewItems(status, itemType, opts);
   }
 
   /** 검수 항목의 원문 청크 근거. */
