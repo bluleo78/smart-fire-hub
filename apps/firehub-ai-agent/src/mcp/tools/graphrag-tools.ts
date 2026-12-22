@@ -91,7 +91,7 @@ export function summarizeReviewItem(item: {
     confidence: item.signalScore, reason: item.reason, createdAt: item.createdAt, summary,
     // 속성 항목 승인은 정정값이 필요하므로 원문을 별도 필드로도 노출한다.
     ...(item.itemType === 'property' ? { rawText: s('rawText') } : {}),
-    // 처리 불가 사유 — 있으면 모델이 승인 대신 거부를 권하도록 그대로 싣는다.
+    // 처리 불가 사유 — 그대로 싣는다. 모델은 도구 설명대로 사유에 따라 엔티티 항목 먼저 승인 또는 거부를 권한다(WD-1695 리뷰 후속).
     ...(item.blockedReason ? { blockedReason: item.blockedReason } : {}),
   };
 }
@@ -764,8 +764,9 @@ export function registerGraphragTools(
       'AI 검수 인박스 항목을 조회한다(동의어 병합·속성 정규화·저신뢰 엔티티/관계). '
         + '각 항목은 타입별로 정규화된 summary 를 포함하므로 그대로 사용자에게 요약해 제시하라. '
         + '승인/거부는 항목마다 사용자 확인이 필요하다 — 목록을 보고 임의로 일괄 처리하지 말 것. '
-        + 'blockedReason 이 있는 항목은 그래프 대상이 없거나 지식 모델 정의가 삭제돼 승인할 수 없다 — '
-        + '승인을 제안하지 말고 거부를 권하라. 이 판정은 pending 앞 500건까지만 붙는다.',
+        + 'blockedReason 이 있는 항목은 지금 승인할 수 없다. '
+        + '「대기 중인 엔티티」로 시작하는 사유는 그 엔티티 항목을 먼저 승인하면 처리할 수 있으니 거부를 권하지 말고 엔티티 항목 승인을 먼저 제안하라. '
+        + '그 밖의 사유(그래프 대상 없음·지식 모델 정의 삭제)는 승인을 제안하지 말고 거부를 권하라. 이 판정은 pending 앞 500건까지만 붙는다.',
       {
         status: z.enum(['pending', 'approved', 'rejected']).optional().describe('상태 필터(기본 pending)'),
         itemType: z.enum(['synonym', 'property', 'entity', 'relation']).optional().describe('항목 타입 필터'),

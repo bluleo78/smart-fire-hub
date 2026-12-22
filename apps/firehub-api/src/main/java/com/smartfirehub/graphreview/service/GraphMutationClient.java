@@ -128,6 +128,10 @@ public class GraphMutationClient {
     }
   }
 
+  /**
+   * 판정 응답의 문자열 배열(missingKeys 등)을 자바 목록으로 옮긴다. 칸이 없거나 배열이 아니면 빈 목록 — 옛 ai-agent 가 칸을 빼고 보내도 「없는 것
+   * 없음」으로 읽혀 판정이 깨지지 않게 한다. 문자열이 아닌 원소는 빈 문자열로 둔다(뒤의 판정에서 어떤 키와도 맞지 않는다).
+   */
   private static List<String> strings(JsonNode arr) {
     List<String> out = new java.util.ArrayList<>();
     for (JsonNode n : arr) out.add(n.asString(""));
