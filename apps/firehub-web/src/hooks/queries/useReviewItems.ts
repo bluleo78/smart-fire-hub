@@ -2,6 +2,8 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tansta
 
 import { reviewItemsApi } from '../../api/reviewItems';
 import type { ReviewItemType } from '../../types/reviewItem';
+import { hasVisibleRows } from '../useListRetryFocus';
+import type { ListSyncOptions } from './listSync';
 import { ontologyGraphKey } from './useOntology';
 
 /**
@@ -27,13 +29,23 @@ export function reviewItemsPendingKey(itemType?: ReviewItemType) {
  * 전량을 불러오지 않는다. 백엔드가 opt-in page/size(생략 시 전체 반환)라 항상 명시적으로 넘긴다.
  * hasMore는 별도 응답 필드가 아니라 "받은 개수가 size와 같다"로 추론한다(#398 stale-page invalidate와
  * 동일하게 응답 스키마를 배열로 유지 — ai-agent MCP 클라이언트가 같은 엔드포인트를 배열로 소비한다).
+ * options.refetchInterval 을 주면 그 주기마다 불러온 모든 페이지를 다시 받아 다른 세션의 처리·등록을 반영한다(WD-1717).
+ * 넘기지 않으면 폴링하지 않는다.
+ * options.pauseOnError 가 true 면 보여 줄 행 없이 실패한 동안(오류 행·「다시 시도」) 주기 재조회를 멈춘다 —
+ * 같은 실패를 주기마다 되풀이해 오류 행이 깜빡이지 않게(형제 useRoles 와 같은 관례, WD-1717 리뷰).
+ * 받아 둔 행이 보이는 채 재조회가 실패한 경우(낡은 목록 배너, WD-1711)에는 멈추지 않아 다음 주기에 스스로 회복한다.
  */
-export function useReviewItemsPending(itemType?: ReviewItemType) {
+export function useReviewItemsPending(itemType?: ReviewItemType, options?: ListSyncOptions & { pauseOnError?: boolean }) {
   return useInfiniteQuery({
     queryKey: reviewItemsPendingKey(itemType),
     queryFn: ({ pageParam }) => reviewItemsApi.getPending(itemType, pageParam, PAGE_SIZE).then((r) => r.data),
     initialPageParam: 0,
     getNextPageParam: (lastPage, allPages) => (lastPage.length === PAGE_SIZE ? allPages.length : undefined),
+    // 「보이는 행이 있는가」는 목록 오류 행 판단과 같은 hasVisibleRows 로 본다(형제 useRoles 와 같게) — 무한 조회라 페이지를 펼쳐 넘긴다
+    refetchInterval: (query) =>
+      options?.pauseOnError && query.state.status === 'error' && !hasVisibleRows(query.state.data?.pages.flat())
+        ? false
+        : options?.refetchInterval,
   });
 }
 

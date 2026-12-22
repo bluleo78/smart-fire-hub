@@ -10,7 +10,7 @@ import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { Link } from 'react-router-dom';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { reviewItemsPendingKey } from '@/hooks/queries/useReviewItems';
 import { expectSelectedTabControlsPanel } from '@/test/screenAssertions';
@@ -1703,5 +1703,142 @@ describe('여러 항목 동시 확정 — 처리 중 표시 (WD-1719)', () => {
     await findToast('검수를 승인했습니다.');
     await waitFor(() => expect(screen.queryByText('전기적 요인')).toBeNull());
     expect(screen.getByRole('button', { name: /노후 배선.*— 승인$/ })).toBeEnabled();
+  });
+});
+
+describe('머무는 동안 주기 재조회 (WD-1717)', () => {
+  // 60초를 실제로 기다리지 않도록 가짜 시계를 쓴다 — shouldAdvanceTime 으로 waitFor·userEvent 가 멈추지 않게 한다
+  beforeEach(() => { vi.useFakeTimers({ shouldAdvanceTime: true }); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('60초 뒤 다시 조회해 처리된 항목은 빠지고 새 항목은 나타난다', async () => {
+    const a = createSynonymReviewItem({ id: 1 });
+    const b = createSynonymReviewItem({ id: 2, payload: { entityType: 'Cause', nameA: '과열', nameB: '발열' } });
+    const c = createSynonymReviewItem({ id: 3, payload: { entityType: 'Cause', nameA: '합선', nameB: '단락' } });
+    const holder = { items: [a, b] };
+    renderInbox([simpleList(holder).handler]);
+
+    expect(await screen.findByText('전기적 요인')).toBeInTheDocument();
+    // 다른 세션이 A 를 처리하고 C 를 등록한 상황
+    holder.items = [b, c];
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+
+    expect(await screen.findByText('합선')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('전기적 요인')).toBeNull());
+    expect(screen.getByText('과열')).toBeInTheDocument();
+  });
+
+  it('재조회 뒤에도 남은 행의 정정 입력값은 유지된다', async () => {
+    const a = createSynonymReviewItem({ id: 1 });
+    const b = createPropertyReviewItem({ id: 2 });
+    const holder = { items: [a, b] };
+    const view = renderInbox([simpleList(holder).handler]);
+
+    await fill(view.user, await screen.findByPlaceholderText('정정 숫자(예: 30000000)'), '30000000');
+    holder.items = [b];
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+
+    await waitFor(() => expect(screen.queryByText('전기적 요인')).toBeNull());
+    expect(screen.getByPlaceholderText('정정 숫자(예: 30000000)')).toHaveValue('30000000');
+  });
+
+  // WD-1717 최종 리뷰 I1: 폴링으로 사라진 행의 정정값이 남아 보이지 않는 입력에 대한 이탈 확인 창이 뜨면 안 된다
+  it('폴링으로 사라진 행의 정정값은 지워져 떠날 때 확인 창이 뜨지 않는다', async () => {
+    const a = createPropertyReviewItem({ id: 1 });
+    const b = createSynonymReviewItem({ id: 2, payload: { entityType: 'Cause', nameA: '과열', nameB: '발열' } });
+    const holder = { items: [a, b] };
+    const view = renderInbox([simpleList(holder).handler], { withLink: true });
+
+    await fill(view.user, await screen.findByPlaceholderText('정정 숫자(예: 30000000)'), '30000000');
+    // 다른 세션이 A 를 처리한 상황 — 60초 폴링이 A 를 조용히 뺀다
+    holder.items = [b];
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    await waitFor(() => expect(screen.queryByPlaceholderText('정정 숫자(예: 30000000)')).toBeNull());
+
+    await view.user.click(screen.getByRole('link', { name: '데이터셋' }));
+    await waitFor(() => expect(view.location()).toBe('/data/datasets'));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('다른 탭 항목의 정정값은 폴링 뒤에도 남는다', async () => {
+    const prop = createPropertyReviewItem({ id: 1 });
+    const ent = createEntityReviewItem({ id: 5 });
+    const list = listHandler((url) => {
+      const type = url.searchParams.get('itemType') ?? url.searchParams.get('type');
+      if (type === 'property_normalization') return [prop];
+      if (type === 'entity_extraction') return [ent];
+      return [prop, ent];
+    });
+    const view = renderInbox([list.handler], { path: `${PATH}?type=property_normalization` });
+
+    await fill(view.user, await screen.findByPlaceholderText('정정 숫자(예: 30000000)'), '30000000');
+    await view.user.click(screen.getByRole('tab', { name: '엔티티' }));
+    expect(await screen.findByText('노후 배선 추정')).toBeInTheDocument();
+    // 엔티티 탭에서 폴링이 돌아도 속성 탭 행의 값은 건드리지 않는다
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    await view.user.click(screen.getByRole('tab', { name: '속성' }));
+    expect(await screen.findByPlaceholderText('정정 숫자(예: 30000000)')).toHaveValue('30000000');
+  });
+
+  // WD-1717 자체 리뷰: 초점이 든 행이 폴링으로 사라지면 초점이 body 로 떨어지지 않고 표(복귀 지점)로 간다(#337 과 같은 복귀)
+  it('초점이 든 행이 폴링으로 사라지면 초점을 표로 옮긴다', async () => {
+    const a = createPropertyReviewItem({ id: 1 });
+    const b = createSynonymReviewItem({ id: 2, payload: { entityType: 'Cause', nameA: '과열', nameB: '발열' } });
+    const holder = { items: [a, b] };
+    renderInbox([simpleList(holder).handler]);
+
+    const input = await screen.findByPlaceholderText('정정 숫자(예: 30000000)');
+    act(() => { input.focus(); });
+    expect(input).toHaveFocus();
+    holder.items = [b];
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    await waitFor(() => expect(screen.queryByPlaceholderText('정정 숫자(예: 30000000)')).toBeNull());
+
+    await waitFor(() => expect(screen.getByTestId('review-inbox-table')).toHaveFocus());
+  });
+
+  it('초점이 표 밖에 있으면 행이 사라져도 초점을 옮기지 않는다', async () => {
+    const a = createSynonymReviewItem({ id: 1 });
+    const b = createSynonymReviewItem({ id: 2, payload: { entityType: 'Cause', nameA: '과열', nameB: '발열' } });
+    const holder = { items: [a, b] };
+    renderInbox([simpleList(holder).handler]);
+
+    expect(await screen.findByText('전기적 요인')).toBeInTheDocument();
+    const allTab = screen.getByRole('tab', { name: '전체' });
+    act(() => { allTab.focus(); });
+    holder.items = [b];
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    await waitFor(() => expect(screen.queryByText('전기적 요인')).toBeNull());
+
+    expect(allTab).toHaveFocus();
+  });
+
+  // WD-1717 최종 리뷰 I2: 확인 다이얼로그가 열린 동안은 폴링을 멈춰 대상 행이 사라지지 않게 한다
+  it('확인 다이얼로그가 열린 동안은 재조회하지 않고 닫으면 다시 재조회한다', async () => {
+    const list = simpleList({ items: [createSynonymReviewItem()] });
+    const view = renderInbox([list.handler]);
+
+    await view.user.click(await screen.findByRole('button', { name: /거부$/ }));
+    expect(await screen.findByTestId('review-decide-confirm')).toBeInTheDocument();
+    const before = list.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(list.calls).toHaveLength(before);
+
+    await view.user.click(screen.getByTestId('review-decide-confirm-cancel'));
+    await waitFor(() => expect(screen.queryByTestId('review-decide-confirm')).toBeNull());
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    await waitFor(() => expect(list.calls.length).toBeGreaterThan(before));
+  });
+
+  // WD-1717 최종 리뷰 M3: 행 없이 첫 조회가 실패한 동안은 같은 실패를 주기마다 되풀이하지 않는다
+  it('첫 조회가 실패한 동안은 60초가 지나도 다시 조회하지 않는다', async () => {
+    // 요청 횟수를 세려고 핸들러를 직접 만든다
+    let n = 0;
+    renderInbox([http.get(`${API}${LIST}`, () => { n += 1; return errorResponse(500, '서버 점검 중입니다'); })]);
+
+    await expectErrorNotice('서버 점검 중입니다', 'error', { withRetry: true });
+    const before = n;
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(n).toBe(before);
   });
 });

@@ -21,6 +21,7 @@ import {
 import { ResetButton, TableEmptyRow, TableErrorRow } from '@/components/ui/table-empty';
 import { TableSkeletonRows } from '@/components/ui/table-skeleton';
 import { Tabs, TabsControlsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { LIST_SYNC_INTERVAL_MS } from '@/hooks/queries/listSync';
 import { useMyPermissions } from '@/hooks/queries/useMyPermissions';
 import {
   REVIEW_ITEMS_QUERY_KEY, reviewItemsPendingKey,
@@ -250,10 +251,18 @@ export default function ReviewInboxPage() {
       { replace: true },
     );
   };
+  // 확인 다이얼로그는 페이지에 1개만 둔다(행마다 렌더하면 DOM이 부풀고, 확정 후 행이 사라질 때 언마운트 레이스가 생긴다).
+  const [confirmTarget, setConfirmTarget] = useState<ConfirmTarget | null>(null);
+  // WD-1717: 머무는 동안 60초마다 다시 조회해 다른 세션의 처리·등록을 반영한다.
+  // 확인 다이얼로그가 열린 동안은 멈춘다(형제 목록 관례) — 대상 행이 폴링으로 사라져 다이얼로그 초점·확정 대상을 잃지 않게.
+  // pauseOnError: 행 없이 첫 조회가 실패한 동안 같은 실패를 주기마다 되풀이해 오류 행이 깜빡이지 않게 한다.
   const {
     data, isLoading, isError, error, hasNextPage, fetchNextPage, isFetchingNextPage,
     isFetchNextPageError, isPaused, isPending, isFetching, refetch, errorUpdatedAt, dataUpdatedAt, isStale,
-  } = useReviewItemsPending(filter);
+  } = useReviewItemsPending(filter, {
+    refetchInterval: confirmTarget ? undefined : LIST_SYNC_INTERVAL_MS,
+    pauseOnError: true,
+  });
   // 데이터 없이 paused(오프라인·재시도 멈춤)면 「검수 대기 중인 항목이 없습니다」 대신 연결 대기로 그린다(WD-971)
   const { waiting, offline } = useOfflinePaused({ data, isPaused });
   // 승인·적재·정정·거부는 서버가 dataset:write 로 막는다 — 권한이 없으면 누르면 늘 실패하는 버튼을 그리지 않는다 (WD-127).
@@ -322,8 +331,39 @@ export default function ReviewInboxPage() {
   // interceptSamePathSearch 는 넘기지 않는다 — 탭 전환(?type=)은 확인 없이 바뀌어야 한다(정정값은 상태로 남는다).
   const isDirty = Object.values(corrections).some((v) => v.trim() !== '');
   const { dialog: leaveDialog } = useUnsavedChangesGuard(isDirty);
-  // 확인 다이얼로그는 페이지에 1개만 둔다(행마다 렌더하면 DOM이 부풀고, 확정 후 행이 사라질 때 언마운트 레이스가 생긴다).
-  const [confirmTarget, setConfirmTarget] = useState<ConfirmTarget | null>(null);
+  // WD-1717: 폴링이 다른 세션이 처리한 행을 조용히 빼면 그 행의 정정값·근거 펼침이 보이지 않는 채 남아
+  // 이탈 확인 창(isDirty)을 띄운다. 같은 탭 필터에서 직전 성공 목록에 있다가 새 목록에서 빠진 id 만 지운다.
+  // 현재 탭 목록에 없다는 이유만으로는 지우지 않는다 — 다른 탭 항목의 정정값은 탭을 오가며 유지해야 한다(WD-1655).
+  // 필터가 바뀐 직후의 첫 데이터는 비교 기준이 아니므로 기준만 새로 잡는다.
+  const prevPendingRef = useRef<{ filter: ReviewItemType | undefined; ids: Set<number> } | null>(null);
+  // WD-1717 자체 리뷰: 초점이 표 안(행의 입력·버튼)에 있었는지 — 폴링이 그 행을 빼면 초점이 body 로 떨어진다.
+  // 언마운트된 요소는 blur 를 내지 않으므로, 표 밖으로 옮긴 경우에만 거짓이 되고 행이 사라진 경우에는 참으로 남는다.
+  const focusInTableRef = useRef(false);
+  useEffect(() => {
+    if (!pending) return;
+    const ids = new Set(pending.map((r) => r.id));
+    const prev = prevPendingRef.current;
+    prevPendingRef.current = { filter, ids };
+    if (!prev || prev.filter !== filter) return;
+    const removed = [...prev.ids].filter((id) => !ids.has(id));
+    if (removed.length === 0) return;
+    // 초점이 든 행이 사라졌으면 표(#337 복귀 지점)로 옮긴다 — 키보드 사용자가 페이지 맨 위로 튕기지 않게.
+    // 초점이 표 밖에 있었으면(탭·검색 등) 건드리지 않는다.
+    const active = document.activeElement;
+    if (focusInTableRef.current && (!active || active === document.body)) retryTableProps.ref.current?.focus();
+    setCorrections((cur) => {
+      if (!removed.some((id) => id in cur)) return cur;
+      const rest = { ...cur };
+      for (const id of removed) delete rest[id];
+      return rest;
+    });
+    setOpenEvidence((cur) => {
+      if (!removed.some((id) => cur.has(id))) return cur;
+      const next = new Set(cur);
+      for (const id of removed) next.delete(id);
+      return next;
+    });
+  }, [pending, filter, retryTableProps.ref]);
   // 확정 시 대상 행(=트리거 버튼)이 목록에서 사라지므로 포커스가 돌아갈 곳이 없다.
   // 표를 대체 복귀 지점으로 넘겨 키보드 사용자가 페이지 맨 위로 튕기지 않게 한다 (#337).
   // WD-1708: 「다시 시도」 초점 훅(useListRetryFocus)의 표 ref 를 그대로 쓴다 — 같은 표를 두 ref 로 따로 들지 않게.
@@ -507,6 +547,8 @@ export default function ReviewInboxPage() {
           data-focus-return
           data-testid="review-inbox-table"
           className={TABLE_FOCUS_RETURN_CLASS}
+          onFocus={() => { focusInTableRef.current = true; }}
+          onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) focusInTableRef.current = false; }}
         >
           <TableHeader>
             <TableRow>
