@@ -51,6 +51,25 @@ export function writeLastOntologyId(key: string | null, id: number | null): void
   }
 }
 
+/** 화면이 직전에 믿을 수 있는 목록에서 실제로 보여 준 온톨로지 기억(WD-1715). scope 는 기억 키(사용자·테넌트). */
+export type ShownOntology = { id: number; domain: string; scope: string | null };
+
+/**
+ * 보던 온톨로지가 다른 세션에서 삭제됐는지 판정한다(WD-1715).
+ * 기억(prev)이 있고, 목록이 믿을 수 있는 상태(fresh)이며, 같은 사용자·테넌트(scope)의 목록인데 prev.id 가 없을 때만 prev 를 돌려준다.
+ * - fresh 가 아니면(다시 받는 중·실패·오프라인 보류) 옛 목록일 수 있어 「사라짐」을 단정하지 않는다.
+ * - scope 가 다르면 테넌트 전환으로 목록이 통째로 바뀐 것이라 삭제로 보지 않는다.
+ */
+export function detectDeletedOntology(
+  prev: ShownOntology | null,
+  ontologies: readonly { id: number }[] | undefined,
+  fresh: boolean,
+  scope: string | null,
+): ShownOntology | null {
+  if (!prev || !fresh || !ontologies || prev.scope !== scope) return null;
+  return ontologies.some((o) => o.id === prev.id) ? null : prev;
+}
+
 /**
  * 주소 id → 기억 id 순으로, 목록에 실제 있는 첫 id 를 고른다.
  * 둘 다 없으면 null — 기존 폴백(고정 → 첫 활성 → 첫 항목)은 호출 쪽이 맡는다.

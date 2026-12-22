@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  detectDeletedOntology,
   lastOntologyStorageKey,
   ONTOLOGY_QUERY_KEY,
   parseOntologyId,
@@ -85,6 +86,30 @@ describe('ontologySelection', () => {
       expect(resolveOntologyId(list, 99, 98)).toBeNull();
       expect(resolveOntologyId(list, null, null)).toBeNull();
       expect(resolveOntologyId(undefined, 1, 2)).toBeNull();
+    });
+  });
+
+  // 보던 온톨로지가 믿을 수 있는 새 목록에서 빠졌는지 가르는 순수 판정(WD-1715)
+  describe('detectDeletedOntology (WD-1715)', () => {
+    const prev = { id: 1, domain: '화재', scope: 'k' };
+    it('목록에서 사라지면 기억한 항목을 돌려준다', () => {
+      expect(detectDeletedOntology(prev, [{ id: 2 }], true, 'k')).toBe(prev);
+      expect(detectDeletedOntology(prev, [], true, 'k')).toBe(prev);
+    });
+    it('목록에 아직 있으면 null', () => {
+      expect(detectDeletedOntology(prev, [{ id: 1 }, { id: 2 }], true, 'k')).toBeNull();
+    });
+    it('목록을 믿을 수 없으면(fresh=false) 단정하지 않는다', () => {
+      expect(detectDeletedOntology(prev, [{ id: 2 }], false, 'k')).toBeNull();
+    });
+    it('기억이 없으면 null', () => {
+      expect(detectDeletedOntology(null, [{ id: 2 }], true, 'k')).toBeNull();
+    });
+    it('기억 키(사용자·테넌트)가 다르면 판정하지 않는다', () => {
+      expect(detectDeletedOntology(prev, [{ id: 2 }], true, 'other')).toBeNull();
+    });
+    it('목록이 없으면 null', () => {
+      expect(detectDeletedOntology(prev, undefined, true, 'k')).toBeNull();
     });
   });
 });
