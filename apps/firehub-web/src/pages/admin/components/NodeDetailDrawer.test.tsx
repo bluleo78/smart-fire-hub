@@ -114,6 +114,172 @@ describe('NodeDetailDrawer', () => {
     expect(screen.getByTestId('node-schema-version')).not.toHaveTextContent('(구버전)');
   });
 
+  // 초점 복원(WD-1681)·Esc 닫기(WD-1725) 두 묶음의 공통 props — node 만 다르고 나머지(간선·맵·팔레트)는 같다.
+  const drawerProps = (
+    node: ComponentProps<typeof NodeDetailDrawer>['node'],
+    onClose: () => void,
+  ): ComponentProps<typeof NodeDetailDrawer> => ({
+    node,
+    edges: [],
+    nodesByKey: new Map(),
+    onClose,
+    schemaVersionByOntologyId: new Map(),
+    palette,
+  });
+
+  // 열 때 쓰는 노드 — 온톨로지 버전 배지 등 부가 속성은 이 시험과 무관해 단순하다.
+  const inspectorNode = { ...baseNode, schemaVersion: 1, ontologyId: 5 };
+
+  // 인스펙터가 닫힌 상태(node=null) 렌더 — focusin 기록 리스너가 걸려 있는 상태에서 시작한다.
+  // wide 로 폭 분기를 함께 정한다(닫힌 채 시작해도 docked 여부는 렌더 즉시 정해진다).
+  const renderClosed = (onClose: () => void, wide = true) => {
+    media.wide = wide;
+    return render(<NodeDetailDrawer {...drawerProps(null, onClose)} />);
+  };
+
+  // 닫힌 상태에서 인스펙터를 연다 — 열려 있는 동안의 초점은 기록되지 않아야 한다.
+  const openInspector = (rerender: (ui: Parameters<typeof render>[0]) => void, onClose: () => void) =>
+    rerender(<NodeDetailDrawer {...drawerProps(inspectorNode, onClose)} />);
+
+  // 문서에 트리거 버튼을 만들어 포커스 — 닫혀 있는 동안 focusin 으로 기억돼야 할 대상.
+  const focusTrigger = () => {
+    const trigger = document.createElement('button');
+    trigger.id = 'trigger';
+    document.body.appendChild(trigger);
+    trigger.focus();
+    return trigger;
+  };
+
+  // (WD-1725) 도킹 인스펙터를 Esc 로 닫는다 — 「닫기」 버튼과 같은 경로(초점 복원 포함)를 타고,
+  // Esc 가 다른 곳의 몫인 상황(입력란·위 레이어·IME 조합·가려진 본문)에서는 닫지 않는다.
+  describe('Esc 로 닫기 (WD-1725)', () => {
+    afterEach(() => {
+      media.wide = true;
+      // 직접 문서에 붙인 요소는 RTL cleanup 대상 밖이라 여기서 치운다(단언이 실패해도 남지 않게).
+      document.querySelectorAll('#trigger, #esc-other, #esc-input, #esc-inert').forEach((el) => el.remove());
+    });
+
+    // 트리거에 초점을 둔 뒤 인스펙터를 연 상태를 만든다.
+    const openFromTrigger = () => {
+      const onClose = vi.fn();
+      const { rerender } = renderClosed(onClose);
+      const trigger = focusTrigger();
+      openInspector(rerender, onClose);
+      return { onClose, trigger };
+    };
+
+    it('트리거에 초점이 있는 채 Esc 를 누르면 닫히고 초점이 트리거에 있다', () => {
+      const { onClose, trigger } = openFromTrigger();
+
+      fireEvent.keyDown(trigger, { key: 'Escape' });
+
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).toBe(trigger);
+    });
+
+    it('「닫기」 버튼에 초점이 있는 채 Esc 를 누르면 닫히고 초점이 트리거로 돌아간다', () => {
+      const { onClose, trigger } = openFromTrigger();
+      const closeButton = screen.getByRole('button', { name: '닫기' });
+      closeButton.focus();
+
+      fireEvent.keyDown(closeButton, { key: 'Escape' });
+
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).toBe(trigger);
+    });
+
+    it('인스펙터 밖의 다른 요소에 초점이 있으면 Esc 로 닫되 초점은 그 자리에 둔다', () => {
+      // A 를 열어 둔 채 목록에서 B 로 옮겨 연 경우 — 처음 트리거(A)로 끌어가면 보던 자리를 잃는다.
+      const { onClose, trigger } = openFromTrigger();
+      const other = document.createElement('button');
+      other.id = 'esc-other';
+      document.body.appendChild(other);
+      other.focus();
+
+      fireEvent.keyDown(other, { key: 'Escape' });
+
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).toBe(other);
+      expect(document.activeElement).not.toBe(trigger);
+    });
+
+    it('초점이 사라졌으면(body) Esc 로 닫고 트리거로 되돌린다', () => {
+      const { onClose, trigger } = openFromTrigger();
+      trigger.blur();
+      expect(document.activeElement).toBe(document.body);
+
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).toBe(trigger);
+    });
+
+    it('입력란에 초점이 있으면 Esc 로 닫지 않는다', () => {
+      const { onClose } = openFromTrigger();
+      const textarea = document.createElement('textarea');
+      textarea.id = 'esc-input';
+      document.body.appendChild(textarea);
+      textarea.focus();
+
+      fireEvent.keyDown(textarea, { key: 'Escape' });
+
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it('이미 소비된 Esc 로는 닫지 않는다', () => {
+      const { onClose, trigger } = openFromTrigger();
+      const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+      // 위에 뜬 레이어가 자기를 닫으며 소비한 Esc 를 흉내낸다.
+      event.preventDefault();
+
+      fireEvent(trigger, event);
+
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it('한글 조합 중 Esc 로는 닫지 않는다', () => {
+      const { onClose, trigger } = openFromTrigger();
+
+      fireEvent.keyDown(trigger, { key: 'Escape', isComposing: true });
+
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it('본문이 inert 로 가려져 있으면 Esc 로 닫지 않는다', () => {
+      // 태블릿 폭에서 AI 오버레이가 본문을 덮은 상태 — Esc 는 오버레이의 몫이다.
+      const container = document.createElement('div');
+      container.id = 'esc-inert';
+      container.setAttribute('inert', '');
+      document.body.appendChild(container);
+      const onClose = vi.fn();
+      render(<NodeDetailDrawer {...drawerProps(inspectorNode, onClose)} />, { container });
+
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it('닫혀 있으면(node 없음) Esc 에 반응하지 않는다', () => {
+      const onClose = vi.fn();
+      renderClosed(onClose);
+
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it('좁은 화면 모달에서는 Esc 한 번에 onClose 가 한 번만 불린다', () => {
+      media.wide = false;
+      const onClose = vi.fn();
+      render(<NodeDetailDrawer {...drawerProps(inspectorNode, onClose)} />);
+
+      // Radix Dialog 가 이미 Esc 를 처리한다 — 창 리스너까지 걸리면 두 번 불린다.
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+  });
+
   // (WD-1681) 넓은 화면(docked) 인스펙터를 「닫기」로 닫을 때 초점이 body 로 떨어지지 않고,
   // 인스펙터를 열기 직전에 포커스했던 요소(트리거)로 돌아간다. 좁은 화면 모달은 Radix Dialog가
   // 자체 포커스 복원을 하므로 이 시험의 대상이 아니다.
@@ -123,42 +289,6 @@ describe('NodeDetailDrawer', () => {
       // 트리거 버튼은 RTL cleanup 대상 밖(document.body 직접 부착)이라 여기서 직접 치운다.
       document.getElementById('trigger')?.remove();
     });
-
-    // 이 시험군의 공통 props — node 만 다르고 나머지(간선·맵·팔레트)는 같다.
-    const drawerProps = (
-      node: ComponentProps<typeof NodeDetailDrawer>['node'],
-      onClose: () => void,
-    ): ComponentProps<typeof NodeDetailDrawer> => ({
-      node,
-      edges: [],
-      nodesByKey: new Map(),
-      onClose,
-      schemaVersionByOntologyId: new Map(),
-      palette,
-    });
-
-    // 열 때 쓰는 노드 — 온톨로지 버전 배지 등 부가 속성은 이 시험과 무관해 단순하다.
-    const inspectorNode = { ...baseNode, schemaVersion: 1, ontologyId: 5 };
-
-    // 인스펙터가 닫힌 상태(node=null) 렌더 — focusin 기록 리스너가 걸려 있는 상태에서 시작한다.
-    // wide 로 폭 분기를 함께 정한다(닫힌 채 시작해도 docked 여부는 렌더 즉시 정해진다).
-    const renderClosed = (onClose: () => void, wide = true) => {
-      media.wide = wide;
-      return render(<NodeDetailDrawer {...drawerProps(null, onClose)} />);
-    };
-
-    // 닫힌 상태에서 인스펙터를 연다 — 열려 있는 동안의 초점은 기록되지 않아야 한다.
-    const openInspector = (rerender: (ui: Parameters<typeof render>[0]) => void, onClose: () => void) =>
-      rerender(<NodeDetailDrawer {...drawerProps(inspectorNode, onClose)} />);
-
-    // 문서에 트리거 버튼을 만들어 포커스 — 닫혀 있는 동안 focusin 으로 기억돼야 할 대상.
-    const focusTrigger = () => {
-      const trigger = document.createElement('button');
-      trigger.id = 'trigger';
-      document.body.appendChild(trigger);
-      trigger.focus();
-      return trigger;
-    };
 
     it('닫기 버튼으로 닫으면 열기 전에 포커스했던 트리거로 초점이 돌아간다', () => {
       const onClose = vi.fn();

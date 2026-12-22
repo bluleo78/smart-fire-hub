@@ -1,4 +1,6 @@
-import { useEffect } from 'react';
+import { type RefObject, useCallback, useEffect } from 'react';
+
+import { isEditableTarget } from '@/lib/editable-target';
 
 /**
  * 한글 등 IME 조합 중에 눌린 키인지 — 조합 중 Escape 는 조합 취소용이라 레이어를 닫는 데 쓰지 않는다(WD-54).
@@ -10,6 +12,7 @@ export function isImeComposing(e: KeyboardEvent): boolean {
 
 /**
  * 화면을 덮는 오버레이(AI 전체 화면 WD-61, 모바일 AI 오버레이 WD-649)를 Escape 로 닫는 공용 훅.
+ * 본문 옆에 붙는 도킹 패널은 아래 useDockedPanelEscape 를 쓴다.
  *
  * - 포커스 위치와 무관하게(body 여도) 받도록 window 의 버블 단계에서 듣는다.
  * - 열린 다이얼로그·드롭다운·팝오버(Radix)는 document 캡처 단계에서 Escape 를 받아 자기 레이어만 닫고 preventDefault 한다.
@@ -33,4 +36,21 @@ export function useOverlayEscape(enabled: boolean, onEscape: () => void) {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [enabled, onEscape]);
+}
+
+/**
+ * 본문 옆 도킹 패널(타입 상세 WD-1680, 노드 인스펙터 WD-1725)을 Escape 로 닫는 훅 — useOverlayEscape 의 규칙에 둘을 더한다.
+ * - 입력란에 초점이 있으면 Escape 는 그 입력란의 몫(입력 취소·목록 닫기)이라 닫지 않는다.
+ * - AI 오버레이 등이 본문을 inert 로 덮어 패널이 가려져 있으면 Escape 는 그 오버레이의 몫이라 닫지 않는다.
+ *
+ * @param panelRef 패널 요소 — inert 로 가려졌는지 판정하는 데 쓴다.
+ * @param enabled 듣기 여부(닫혀 있거나 Radix 모달로 뜬 동안은 false).
+ * @param onEscape 닫기 동작. useOverlayEscape 와 같이 안정적인 참조로 넘긴다.
+ */
+export function useDockedPanelEscape(panelRef: RefObject<HTMLElement | null>, enabled: boolean, onEscape: () => void) {
+  const handleEscape = useCallback(() => {
+    if (isEditableTarget(document.activeElement) || panelRef.current?.closest('[inert]')) return;
+    onEscape();
+  }, [panelRef, onEscape]);
+  useOverlayEscape(enabled, handleEscape);
 }
