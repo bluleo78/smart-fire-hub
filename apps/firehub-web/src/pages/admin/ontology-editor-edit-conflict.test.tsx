@@ -17,6 +17,12 @@ const ET = '/api/v1/ontology/1/entity-types/2';
 const building = (type: string) =>
   createEntityTypeMutation({ id: 2, type, description: '', naming: '본문 표기 보존', resolution: 'embedding', properties: [] });
 
+/** 타입 2 의 이름을 바꾼 서버 스키마 — 「다른 세션이 이름을 바꿔 둔」 상태를 흉내 낸다. */
+function schemaWith(type: string, schemaVersion = 1) {
+  const base = createOntologySchema();
+  return { ...base, schemaVersion, entities: base.entities.map((e) => (e.id === 2 ? { ...e, type } : e)) };
+}
+
 /**
  * WD-1671 — 두 세션이 같은 타입 이름을 저장할 때: 나중 저장은 409 EDIT_CONFLICT 로 막히고 공용 충돌 창이 뜬다.
  * 서버는 기준값(expected)이 실린 요청만 비교한다고 흉내 낸다(기준값이 없는 「덮어쓰기」는 통과).
@@ -35,10 +41,7 @@ function setup() {
     return HttpResponse.json(building(currentName));
   });
   // 다시 불러오기가 받는 스키마 — 다른 세션이 이미 이름을 바꿔 둔 서버 상태다.
-  const schemaRead = http.get('/api/v1/ontology/1', () => {
-    const base = createOntologySchema();
-    return HttpResponse.json({ ...base, entities: base.entities.map((e) => (e.id === 2 ? { ...e, type: currentName } : e)) });
-  });
+  const schemaRead = http.get('/api/v1/ontology/1', () => HttpResponse.json(schemaWith(currentName)));
   return { requests, handlers: [patch, schemaRead], otherSessionSaved: (name: string) => (currentName = name) };
 }
 
@@ -89,6 +92,95 @@ describe('온톨로지 편집기 — 편집 충돌 창(WD-1671)', () => {
     expect(screen.getByTestId('save-status-live-region')).toBeEmptyDOMElement(); // 충돌로 남은 오류 표시가 거둬진다
     await sleep(700); // 디바운스 시간이 지나도 재저장이 나가지 않아야 한다
     expect(requests).toHaveLength(before);
+  });
+
+  // WD-1723 — 재조회가 실패하면 창·입력을 그대로 두고 알린다. 예전에는 창이 닫히고 옛 캐시 값으로 되돌아갔고, 쿼리가 오류가 되어 화면이 통째로 바뀌었다.
+  it.each([
+    ['500', () => HttpResponse.json({ message: '서버 오류' }, { status: 500 }), '서버 오류'],
+    ['네트워크 끊김', () => HttpResponse.error(), '최신 내용을 불러오지 못했습니다.'],
+  ])('다시 불러오기: 재조회가 실패(%s)하면 창과 입력이 남고 다시 누를 수 있다', async (_name, failure, message) => {
+    const { handlers, otherSessionSaved } = setup();
+    // 최초 로드는 성공해야 하므로 스위치가 켜진 때만 실패시키고, 아니면 다음 핸들러(setup 의 GET)로 넘긴다.
+    let broken = false;
+    const failingRead = http.get('/api/v1/ontology/1', () => (broken ? failure() : undefined));
+    const { user } = await openEntity(2, [failingRead, ...handlers]);
+    otherSessionSaved('복제타입-B2');
+    await saveName(user, '복제타입-A2');
+    const dialog = await screen.findByRole('alertdialog');
+
+    broken = true;
+    await user.click(within(dialog).getByRole('button', { name: '다시 불러오기' }));
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    // 모달이 열려 있는 동안 바깥은 aria-hidden 이라 hidden 옵션으로 읽는다.
+    expect(screen.getByRole('textbox', { name: '타입 이름', hidden: true })).toHaveValue('복제타입-A2');
+    expect(saveChip()).not.toHaveAttribute('data-state', 'saved');
+    const reload = within(screen.getByRole('alertdialog')).getByRole('button', { name: '다시 불러오기' });
+    await waitFor(() => expect(reload).not.toHaveAttribute('aria-disabled', 'true'));
+
+    broken = false;
+    await user.click(reload);
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    await waitFor(() => expect(field('타입 이름')).toHaveValue('복제타입-B2'));
+  });
+
+  it('다시 불러오기: 조회 중 내 다른 저장이 끝나 캐시 버전이 앞서면 다시 받아 남의 변경이 보인다', async () => {
+    // 다른 대상(도메인) 저장은 보류해 두고, 첫 다시 불러오기 조회가 떠 있는 동안 버전 3 으로 끝낸다.
+    // 같은 타입의 저장이면 응답에 남의 이름이 실려 와 캐시가 저절로 맞으므로 다른 대상이어야 한다.
+    let serverName = 'Building';
+    let serverVersion = 1;
+    let reloading = false;
+    const releases: { save?: () => void; read?: () => void } = {};
+    let reads = 0;
+    const patch = http.patch(ET, () => HttpResponse.json({ code: 'EDIT_CONFLICT', message: '충돌' }, { status: 409 }));
+    const domainPatch = http.patch('/api/v1/ontology/1', async () => {
+      await new Promise<void>((resolve) => (releases.save = resolve));
+      serverVersion = 3;
+      return HttpResponse.json({ schemaVersion: 3 });
+    });
+    const read = http.get('/api/v1/ontology/1', async () => {
+      const body = schemaWith(serverName, serverVersion); // 요청 시점의 서버 상태
+      // 첫 조회(버전 2)는 붙잡았다 풀고, 저장이 건 보정 조회(두 번째)는 끝내 도착하지 않게 둔다 — 그 뒤 조회만 바로 답한다.
+      if (reloading) {
+        const n = ++reads;
+        if (n === 1) await new Promise<void>((resolve) => (releases.read = resolve));
+        if (n === 2) await new Promise<void>(() => {});
+      }
+      return HttpResponse.json(body);
+    });
+    const { user } = await openEntity(2, [patch, domainPatch, read]);
+    await fill(user, screen.getByLabelText('도메인'), '새 도메인');
+    await user.tab();
+    await waitFor(() => expect(releases.save).toBeDefined());
+    serverName = '복제타입-B2';
+    serverVersion = 2;
+    await saveName(user, '복제타입-A2');
+    const dialog = await screen.findByRole('alertdialog');
+    reloading = true;
+    await user.click(within(dialog).getByRole('button', { name: '다시 불러오기' }));
+    await waitFor(() => expect(releases.read).toBeDefined());
+    releases.save!();
+    await waitFor(() => expect(reads).toBeGreaterThan(1));
+    releases.read!();
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    await waitFor(() => expect(field('타입 이름')).toHaveValue('복제타입-B2'));
+  });
+
+  it('다시 불러오기: 404(다른 세션이 지움)면 창은 두고 온톨로지 목록을 다시 받는다', async () => {
+    const { handlers, otherSessionSaved } = setup();
+    let deleted = false;
+    const goneRead = http.get('/api/v1/ontology/1', () => (deleted ? HttpResponse.json({ message: '없음' }, { status: 404 }) : undefined));
+    const record: { listCalls?: number } = {};
+    const { user } = await openEntity(2, [goneRead, ...handlers], { record });
+    otherSessionSaved('복제타입-B2');
+    await saveName(user, '복제타입-A2');
+    const dialog = await screen.findByRole('alertdialog');
+    await sleep(100);
+    const before = record.listCalls ?? 0;
+    deleted = true;
+    await user.click(within(dialog).getByRole('button', { name: '다시 불러오기' }));
+    await waitFor(() => expect(record.listCalls ?? 0).toBeGreaterThan(before));
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
   });
 
   it('내 변경으로 덮어쓰기: 기준값 없는 PATCH 가 나가 저장됨이 된다', async () => {
