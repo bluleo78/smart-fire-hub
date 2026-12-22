@@ -121,6 +121,26 @@ test.describe('AI 검수 인박스', () => {
     });
   }
 
+  // WD-1695: 처리 불가 배지·긴 사유가 390px 에서 칸·문서 밖으로 넘치지 않고 감긴다.
+  test('처리 불가 배지와 긴 사유가 390px 에서 감겨 표·문서 밖으로 넘치지 않는다 (WD-1695)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const reason = '그래프에 「' + LONG_TOKEN + '」 노드가 없습니다';
+    await mockApi(page, 'GET', '/api/v1/graphrag/review-items', [createSynonymReviewItem({ id: 1, blockedReason: reason })]);
+    await page.goto('/knowledge-graph/review');
+
+    const badge = page.getByTestId('review-inbox-table').getByText('처리 불가', { exact: true });
+    const reasonBox = page.getByTestId('review-inbox-table').getByText(reason);
+    await expect(badge).toBeVisible();
+    const cell = page.getByTestId('review-inbox-table').locator('td').filter({ hasText: reason }).first();
+    const cellBox = (await cell.boundingBox())!;
+    for (const [name, loc] of [['배지', badge], ['사유', reasonBox]] as const) {
+      const box = (await loc.boundingBox())!;
+      expect(box.x + box.width, `${name} 오른쪽이 내용 칸 안`).toBeLessThanOrEqual(cellBox.x + cellBox.width + 1);
+    }
+    // 390px 에서는 표 컨테이너가 가로 스크롤되는 것이 설계(조치 칸 nowrap)라 컨테이너 넘침은 보지 않는다 — 문서가 안 밀리면 된다.
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  });
+
   // WD-1133: 근거 패널(colSpan 칸)도 공백 없는 긴 URL 이 칸·표를 넘치지 않고 감겨야 한다.
   test('원문 근거의 공백 없는 긴 URL 이 감겨 표 밖으로 넘치지 않는다 (WD-1133)', { tag: '@layout' }, async ({ authenticatedPage: page }) => {
     const url = 'https://example.com/' + 'a'.repeat(200);

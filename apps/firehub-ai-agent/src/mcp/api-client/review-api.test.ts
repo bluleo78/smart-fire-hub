@@ -117,6 +117,23 @@ describe('review-api — 검수 인박스 소비', () => {
     expect(await api().listReviewItems()).toEqual([]);
   });
 
+  it('listReviewItems 는 checkTargets 옵션이 없으면 쿼리에 키를 싣지 않는다', async () => {
+    nock('http://api.test')
+      .get('/graphrag/review-items')
+      .query((q) => !('checkTargets' in q))
+      .reply(200, []);
+    expect(await api().listReviewItems('pending', undefined, {})).toEqual([]);
+  });
+
+  it('listReviewItems 는 checkTargets=true 면 쿼리로 전달한다', async () => {
+    nock('http://api.test')
+      .get('/graphrag/review-items')
+      .query({ status: 'pending', checkTargets: 'true' })
+      .reply(200, [{ id: 1, blockedReason: '그래프에 「A」 노드가 없습니다' }]);
+    const items = await api().listReviewItems('pending', undefined, { checkTargets: true });
+    expect(items[0].blockedReason).toBe('그래프에 「A」 노드가 없습니다');
+  });
+
   it('getReviewItemEvidence 는 GET /{id}/evidence 를 호출한다', async () => {
     nock('http://api.test')
       .get('/graphrag/review-items/8/evidence')

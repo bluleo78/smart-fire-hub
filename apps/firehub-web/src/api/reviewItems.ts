@@ -7,6 +7,8 @@ export const reviewItemsApi = {
     client.get<ReviewItemResponse[]>('/graphrag/review-items', {
       params: {
         status: 'pending',
+        // (WD-1695) 승인 못 하는 항목의 사유(blockedReason)를 함께 받는다 — 목록을 보는 화면은 늘 켠다
+        checkTargets: true,
         ...(itemType ? { itemType } : {}),
         ...(size != null ? { page: page ?? 0, size } : {}),
       },

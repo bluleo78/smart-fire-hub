@@ -383,6 +383,11 @@ export default function ReviewInboxPage() {
    * 서버가 준 구체 사유를 그대로 보여줘야 하므로 기존 handleApiError 경로를 유지한다(#310, #311).
    */
   const reportFailure = (err: unknown, fallback: string, id: number) => {
+    // (WD-1695) 「이미 처리됨」이 아닌 409(대상 노드 없음 등)는 서버 문구를 그대로 알리고, 목록을 다시 받아
+    // 그 행이 「처리 불가」로 바뀌게 한다 — 다시 받지 않으면 같은 승인을 눌러 같은 409 만 반복한다.
+    if (axios.isAxiosError(err) && err.response?.status === 409 && !isAlreadyProcessedConflict(err)) {
+      void queryClient.invalidateQueries({ queryKey: reviewItemsPendingKey(filter) });
+    }
     if (isAlreadyProcessedConflict(err)) {
       // 다른 세션이 먼저 처리해 행이 사라질 것이므로 입력값도 함께 지운다(WD-1655). 그 밖 실패는 값을 남겨 다시 고쳐 보내게 한다.
       clearCorrection(id);
@@ -672,6 +677,11 @@ const ReviewRow = memo(function ReviewRow(props: {
   // 근거 패널은 다음 <tr>에 삽입되므로 토글과 aria-controls로 명시적으로 묶는다. id는 행 단위로 유일해야 한다.
   const evidencePanelId = `review-evidence-${row.id}`;
   const approveVerb = actionVerb(row, 'approve');
+  // (WD-1695) 처리 불가 사유 — 영구 상태라 승인 쪽 버튼은 aria-disabled 잠금이 아닌 disabled 로 둔다
+  const blockedReason = row.blockedReason;
+  const approveLabel = blockedReason
+    ? `${targetSummary} — ${approveVerb} — 처리 불가: ${blockedReason}`
+    : `${targetSummary} — ${approveVerb}`;
 
   return (
     // 항목(본 행 + 근거 행)을 한 tbody 로 묶어 두 행을 한 단위로 잰다(WD-1688)
@@ -697,6 +707,12 @@ const ReviewRow = memo(function ReviewRow(props: {
           )}
           {isEntity && <EntityContent payload={row.payload as EntityPayload} reason={row.reason} datasetText={dsLine} />}
           {isRelation && <RelationContent payload={row.payload as RelationPayload} reason={row.reason} datasetText={dsLine} />}
+          {blockedReason && (
+            <div className="mt-1 space-y-1">
+              <Badge variant="caution">처리 불가</Badge>
+              <div className="text-xs text-caution break-words">{blockedReason}</div>
+            </div>
+          )}
         </TableCell>
         <TableCell className="text-sm text-muted-foreground">
           {formatSignal(row.signalType, row.signalScore)}
@@ -722,8 +738,8 @@ const ReviewRow = memo(function ReviewRow(props: {
           {/* #311 회귀 가드 — 정정값이 비었거나 형식 위반이면 트리거 자체가 비활성이라 다이얼로그도 열리지 않는다. */}
           {/* 조치는 전부 비가역이므로 접근 가능한 이름이 어떤 행인지 식별해야 한다(#342, SC 2.4.6/4.1.2).
               시각 라벨(승인/적재/정정 적용/거부)은 유지하고 aria-label로만 대상 요약을 덧붙인다. */}
-          <Button size="sm" disabled={processing || (isProperty && correctionError !== null)}
-            aria-label={`${targetSummary} — ${approveVerb}`}
+          <Button size="sm" disabled={processing || !!blockedReason || (isProperty && correctionError !== null)}
+            aria-label={approveLabel}
             onClick={() => onRequestConfirm({ row, action: 'approve', correctedValue: isProperty ? correctedValue : undefined })}>
             {approveVerb}
           </Button>
