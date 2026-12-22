@@ -22,19 +22,23 @@ import { createGate, expectNoRequest } from './adminShared.test-helpers';
 import { captureOntologyWrite, renderOntology } from './ontologyTest.test-helpers';
 
 const draftSchema = () => createOntologySchema({ domain: '소방시설 점검', entities: [], relations: [] });
+/** 기본 스키마 묶음 — id 3 은 엔티티 0개 초안이다 */
+const defaultSchemas = (): Record<number, OntologySchema> => ({
+  1: createOntologySchema(),
+  2: createOntologySchema({ domain: '건축물 대장', schemaVersion: 3 }),
+  3: draftSchema(),
+  4: createOntologySchema({ domain: '구 화재조사(2024)' }),
+  5: createOntologySchema({ domain: '신규 도메인', entities: [], relations: [] }),
+});
+/** 초안(id 3)에 엔티티가 있는 묶음 — 활성화를 실제로 누르는 시험용(WD-1710 뒤 빈 초안은 막힌다) */
+const withDraftEntities = () => ({ ...defaultSchemas(), 3: createOntologySchema({ domain: '소방시설 점검' }) });
 const lifecycleSummaries = () => [...createOntologySummaries(), createDraftOntologySummary(), createArchivedOntologySummary()];
 
 /** 생명주기 시험 공용 읽기 핸들러 — 목록은 활성 2 + 초안 1 + 은퇴 1, 스키마는 id 별로 따로 둔다 */
 function lifecycleHandlers(extra: { schemas?: Record<number, OntologySchema>; summaries?: OntologySummary[] } = {}) {
   return ontologyHandlers({
     summaries: extra.summaries ?? lifecycleSummaries(),
-    schemas: extra.schemas ?? {
-      1: createOntologySchema(),
-      2: createOntologySchema({ domain: '건축물 대장', schemaVersion: 3 }),
-      3: draftSchema(),
-      4: createOntologySchema({ domain: '구 화재조사(2024)' }),
-      5: createOntologySchema({ domain: '신규 도메인', entities: [], relations: [] }),
-    },
+    schemas: extra.schemas ?? defaultSchemas(),
   });
 }
 
@@ -296,6 +300,8 @@ describe('온톨로지 — 권한', () => {
     await chooseOntology(user, /소방시설 점검/);
     expect(await screen.findByTestId('ontology-status-banner')).toHaveTextContent('이 온톨로지는 초안입니다.');
     expect(screen.queryByRole('button', { name: '활성화' })).not.toBeInTheDocument();
+    // 할 수 있는 일이 없는 사람에게 「만든 뒤 활성화」 안내는 보이지 않는다(WD-1710 리뷰)
+    expect(screen.getByTestId('ontology-status-banner')).not.toHaveTextContent('엔티티 타입을 1개 이상 만든 뒤 활성화할 수 있습니다.');
   });
 
   it('비-ADMIN 이라도 ontology:write 권한이 있으면 생성·수정 모드·활성화를 쓸 수 있다(WD-128)', async () => {
@@ -303,7 +309,7 @@ describe('온톨로지 — 권한', () => {
     const { user } = renderOntology('model', {
       admin: false,
       permissions: ['dataset:read', 'ontology:write'],
-      handlers: [transition.handler, ...lifecycleHandlers()],
+      handlers: [transition.handler, ...lifecycleHandlers({ schemas: withDraftEntities() })],
     });
     expect(await screen.findByRole('button', { name: '새 온톨로지' })).toBeInTheDocument();
     expect(await screen.findByRole('button', { name: '수정 모드' })).toBeInTheDocument();
@@ -442,7 +448,7 @@ describe('온톨로지 — 관리 대화상자', () => {
 describe('온톨로지 — 상태 배너와 빈 상태', () => {
   it('초안 온톨로지는 warning 배너와 활성화 버튼을 보이고 본문은 status 하나만 보낸다', async () => {
     const patch = captureOntologyWrite('patch', '/api/v1/ontology/3/status', { status: 204 });
-    const { user } = renderOntology('model', { handlers: [patch.handler, ...lifecycleHandlers()] });
+    const { user } = renderOntology('model', { handlers: [patch.handler, ...lifecycleHandlers({ schemas: withDraftEntities() })] });
     await chooseOntology(user, /소방시설 점검/);
     const banner = await screen.findByTestId('ontology-status-banner');
     expect(banner).toHaveAttribute('data-variant', 'warning');
@@ -453,15 +459,43 @@ describe('온톨로지 — 상태 배너와 빈 상태', () => {
     expect(patch.requests[0]).toEqual({ status: 'active' });
   });
 
-  it('빈 초안 활성화가 400 이면 서버 사유를 토스트로 보여준다', async () => {
+  it('초안 활성화가 400 이면 서버 사유를 토스트로 보여준다', async () => {
     const patch = captureOntologyWrite('patch', '/api/v1/ontology/3/status', {
       status: 400,
       body: { message: '엔티티 타입은 최소 1개 이상이어야 합니다.' },
     });
-    const { user } = renderOntology('model', { handlers: [patch.handler, ...lifecycleHandlers()] });
+    // 서버 검증은 클라이언트가 놓친 경합 등을 위한 최후 방어선 — 엔티티가 있는 초안으로 400 을 흉내 낸다
+    const { user } = renderOntology('model', { handlers: [patch.handler, ...lifecycleHandlers({ schemas: withDraftEntities() })] });
     await chooseOntology(user, /소방시설 점검/);
     await user.click(within(await screen.findByTestId('ontology-status-banner')).getByRole('button', { name: '활성화' }));
     expect(await screen.findByText('엔티티 타입은 최소 1개 이상이어야 합니다.')).toBeInTheDocument();
+  });
+
+  it('엔티티 타입이 0개인 초안은 활성화가 막히고 이유를 보이며 요청을 보내지 않는다 (WD-1710)', async () => {
+    const patch = captureOntologyWrite('patch', '/api/v1/ontology/3/status', { status: 204 });
+    const { user } = renderOntology('model', { handlers: [patch.handler, ...lifecycleHandlers()] });
+    await chooseOntology(user, /소방시설 점검/);
+    const banner = await screen.findByTestId('ontology-status-banner');
+    const button = within(banner).getByRole('button', { name: '활성화' });
+    expect(button).toBeDisabled();
+    const reason = '엔티티 타입을 1개 이상 만든 뒤 활성화할 수 있습니다.';
+    expect(banner).toHaveTextContent(reason);
+    expect(document.getElementById(button.getAttribute('aria-describedby') ?? '')).toHaveTextContent(reason);
+    // 막힌 버튼은 눌러도 요청이 나가지 않는다
+    fireEvent.click(button);
+    expect(patch.requests).toHaveLength(0);
+    // 「첫 타입 만들기」가 단독 기본 CTA — 배너 버튼은 outline 이라 기본(bg-primary) 모양이 아니다
+    expect(screen.getByRole('button', { name: '첫 타입 만들기' })).toBeInTheDocument();
+    expect(button.className).not.toContain('bg-primary');
+  });
+
+  it('은퇴 온톨로지는 엔티티 수와 상관없이 복귀를 막지 않는다 (WD-1710)', async () => {
+    const summaries = lifecycleSummaries().map((s) => (s.status === 'archived' ? { ...s, entityCount: 0 } : s));
+    const { user } = renderOntology('model', { handlers: lifecycleHandlers({ summaries }) });
+    await chooseOntology(user, /구 화재조사/);
+    const banner = await screen.findByTestId('ontology-status-banner');
+    expect(within(banner).getByRole('button', { name: '복귀' })).toBeEnabled();
+    expect(banner).not.toHaveTextContent('엔티티 타입을 1개 이상');
   });
 
   it('은퇴 온톨로지는 info 배너와 복귀 버튼을 보이고 편집 버튼을 숨긴다', async () => {
@@ -507,6 +541,10 @@ describe('온톨로지 — 상태 배너와 빈 상태', () => {
     expect(created[0]).toEqual({ type: 'Building', description: '', naming: '', resolution: 'embedding' });
     await waitFor(() => expect(screen.queryByText('아직 엔티티 타입이 없습니다')).not.toBeInTheDocument());
     expect(screen.getByTestId('schema-graph')).toBeInTheDocument();
+    // 목록 요약 entityCount 는 0 그대로여도 살아 있는 스키마 수가 이겨 「활성화」가 곧바로 열린다 (WD-1710)
+    const banner = screen.getByTestId('ontology-status-banner');
+    expect(within(banner).getByRole('button', { name: '활성화' })).toBeEnabled();
+    expect(banner).not.toHaveTextContent('엔티티 타입을 1개 이상');
   });
 
   it('요소 편집이 선택된 온톨로지 id 로 전송된다(기본 온톨로지가 아니어도)', async () => {

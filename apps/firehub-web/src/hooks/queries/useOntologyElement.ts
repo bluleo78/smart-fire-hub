@@ -13,6 +13,7 @@ import type {
   CreateRelationRequest,
   EntityTypeMutation,
   OntologySchema,
+  OntologySummary,
   PatchOntologyRequest,
   PropertyMutation,
   RelationMutation,
@@ -22,6 +23,20 @@ import type {
 } from '@/types/ontology';
 
 export type SaveState = 'idle' | 'saving' | 'saved' | 'error';
+
+/**
+ * 타입 추가·삭제 뒤 ['ontologies'] 목록 캐시(상태별 키 모두)의 그 온톨로지 entityCount 를 응답만큼 고친다(WD-1710).
+ * 재조회(invalidate) 대신 직접 고치는 이유: 이 훅의 규약은 "응답으로 캐시를 직접 갱신"이다. 목록 entityCount 가
+ * 낡으면 데이터셋 매핑 탭의 상태 배너가 타입을 이미 만든 초안의 「활성화」를 막거나, 관리 표 개수가 틀린다.
+ */
+function adjustSummaryEntityCount(queryClient: QueryClient, ontologyId: number, delta: number) {
+  queryClient.setQueriesData<OntologySummary[]>({ queryKey: ['ontologies'] }, (list) =>
+    // ['ontologies'] 접두어라 목록이 아닌 값이 걸릴 수 있어 배열만 고치고, 그 온톨로지가 없는 목록은 참조를 그대로 둔다(불필요한 리렌더 방지)
+    Array.isArray(list) && list.some((o) => o.id === ontologyId)
+      ? list.map((o) => (o.id === ontologyId ? { ...o, entityCount: Math.max(0, o.entityCount + delta) } : o))
+      : list,
+  );
+}
 
 /**
  * WD-1693: 뮤테이션 결과를 호출부 폼에 알리는 콜백 묶음. 토스트가 사라지면 남지 않는 서버 사유를
@@ -290,11 +305,14 @@ export function useOntologyElementMutations(ontologyId: number) {
     (req: CreateEntityTypeRequest) =>
       runMutation(
         () => ontologyElementApi.addEntityType(ontologyId, req),
-        (data) =>
+        (data) => {
+          // 목록 캐시의 타입 수도 함께 올린다 — 스키마 캐시가 비어 commitMutation 이 일찍 끝나도 빠지지 않게 앞에서 건다
+          adjustSummaryEntityCount(queryClient, ontologyId, 1);
           commitMutation(queryClient, queryKey, data.schemaVersion, (schema) => ({
             ...schema,
             entities: [...schema.entities, data.entityType],
-          })),
+          }));
+        },
       ),
     [ontologyId, queryClient, queryKey, runMutation],
   );
@@ -356,6 +374,8 @@ export function useOntologyElementMutations(ontologyId: number) {
           // WD-1646: 서버가 이 타입의 적재 노드도 지웠다 — 캐시된 인스턴스 그래프에 유령 노드가 남지 않게 무효화한다.
           // commitMutation 은 스키마 캐시가 비어 있으면 일찍 끝나므로 그 앞에서 무조건 건다.
           queryClient.invalidateQueries({ queryKey: graphQueryKey });
+          // 목록 캐시의 타입 수도 함께 내린다(WD-1710 — 위 adjustSummaryEntityCount 주석)
+          adjustSummaryEntityCount(queryClient, ontologyId, -1);
           commitMutation(queryClient, queryKey, data.schemaVersion, (schema) => ({
             ...schema,
             entities: schema.entities.filter((e) => e.id !== etId),
