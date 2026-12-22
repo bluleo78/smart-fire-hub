@@ -245,6 +245,22 @@ describe('행이 보이는 채 재조회 실패 — 낡은 목록 배너 (WD-171
     await waitFor(() => expect(screen.queryByText(STALE_500)).toBeNull());
   });
 
+  it('조회 전용 사용자도 행이 보이는 채 재조회가 403 이면 권한 배너와 함께 조회 전용 안내가 남는다 (WD-1711 리뷰 후속)', async () => {
+    // 첫 조회는 행을 주고 다음 조회만 403 — 조회 전용 사용자는 승인할 수 없으니 무효화로 재조회를 일으킨다
+    let n = 0;
+    const list = listHandler(() => (++n === 1 ? [createSynonymReviewItem()] : errorResponse(403, 'Missing required permission: dataset:read')));
+    const view = renderInbox([list.handler], { permissions: ['dataset:read'] });
+    expect(await screen.findByText('전기적 요인')).toBeInTheDocument();
+    expect(screen.getByTestId('review-readonly-notice')).toBeInTheDocument();
+
+    await act(() => view.queryClient.invalidateQueries());
+
+    expect(await screen.findByText(STALE_403)).toBeInTheDocument();
+    // 낡은 행은 남고, 그 행을 처리할 수 없는 까닭(조회 전용)도 계속 알린다
+    expect(screen.getByText('전기적 요인')).toBeInTheDocument();
+    expect(screen.getByTestId('review-readonly-notice')).toBeInTheDocument();
+  });
+
   it('재조회 403 이면 권한 안내 배너만 보이고 「다시 시도」는 없다', async () => {
     await approveThenRefetch(() => errorResponse(403, 'Missing required permission: dataset:read'));
 

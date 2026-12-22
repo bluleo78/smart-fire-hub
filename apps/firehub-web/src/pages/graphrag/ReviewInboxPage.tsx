@@ -256,8 +256,6 @@ export default function ReviewInboxPage() {
   } = useReviewItemsPending(filter);
   // 데이터 없이 paused(오프라인·재시도 멈춤)면 「검수 대기 중인 항목이 없습니다」 대신 연결 대기로 그린다(WD-971)
   const { waiting, offline } = useOfflinePaused({ data, isPaused });
-  // 조회 권한 부족(403) — 「항목 없음」 대신 권한 안내를 보이는 기준 (WD-126).
-  const isForbidden = isError && isForbiddenError(error);
   // 승인·적재·정정·거부는 서버가 dataset:write 로 막는다 — 권한이 없으면 누르면 늘 실패하는 버튼을 그리지 않는다 (WD-127).
   // 최종 판정은 서버이고 여기는 노출 결정용이다. 조치 열을 통째로 빼므로 표의 열 수도 함께 바뀐다.
   const { permissions, isLoading: isPermissionsLoading } = useMyPermissions();
@@ -266,6 +264,10 @@ export default function ReviewInboxPage() {
   // 무한스크롤 페이지 배열을 표가 쓰는 단일 목록으로 펼친다(#422).
   // 같은 data 면 같은 배열을 돌려준다 — 대화상자 여닫기 같은 다른 상태 변경에 행 목록(memo)이 다시 그려지지 않게(WD-1688)
   const pending = useMemo(() => data?.pages.flat(), [data]);
+  // 조회 권한 부족(403)으로 목록을 아예 못 본 상태 — 「항목 없음」 대신 권한 안내를 보이는 기준 (WD-126).
+  // WD-1711 리뷰 후속: 행이 보이는 채 재조회만 403 이면 표 위 낡은 목록 배너가 권한을 알리므로 여기서 뺀다 —
+  // 넣으면 조회 전용 안내(review-readonly-notice)가 사라져, 보이는 행을 왜 처리할 수 없는지 알 길이 없어진다.
+  const isForbidden = isError && isForbiddenError(error) && !pending?.length;
   // WD-1708: 첫 조회가 재시도할 만한 오류(5xx·네트워크)로 실패하면 실패 행에 「다시 시도」를 둔다.
   // 누르면 쿼리가 pending 으로 돌아가 버튼이 사라지므로, 공용 훅이 초점을 표로 옮겼다가 재실패 시 버튼으로 되돌린다.
   // data 는 펼친 배열(pending)을 넘겨 빈 페이지 캐시도 「보이는 행 없음」으로 본다.
