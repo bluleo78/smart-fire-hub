@@ -609,6 +609,23 @@ describe('POST /agent/graph/check-targets (WD-1695)', () => {
     expect(res.status).toBe(502);
     expect(res.body).toEqual({ error: 'target check failed' });
   });
+
+  // 노드 키는 "<타입 id>:<정규화 이름>" 이라 이름 상한과 같은 상한을 쓰면 긴 이름의 키가 400 이 된다(WD-1727).
+  it('이름이 500자인 엔티티의 키(타입 id 접두어 포함)를 받는다 (WD-1727)', async () => {
+    checkTargetsMock.mockResolvedValueOnce([]);
+    const key = `12345:${'가'.repeat(500)}`;
+    const res = await request(app).post('/agent/graph/check-targets').set(authHeader)
+      .send({ items: [{ ref: 'r1', datasetId: 900, keys: [key] }] });
+    expect(res.status).toBe(200);
+    expect(checkTargetsMock.mock.calls[0][0][0].keys).toEqual([key]);
+  });
+
+  it.each([[1024, 200], [1025, 400]])('%d자 키는 %d 이다 (WD-1727)', async (length, status) => {
+    checkTargetsMock.mockResolvedValue([]);
+    const res = await request(app).post('/agent/graph/check-targets').set(authHeader)
+      .send({ items: [{ ref: 'r1', datasetId: 900, keys: ['a'.repeat(length)] }] });
+    expect(res.status).toBe(status);
+  });
 });
 
 describe('대상 노드 부재 409 의 code (WD-1695)', () => {

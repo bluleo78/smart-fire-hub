@@ -766,7 +766,7 @@ export function registerGraphragTools(
         + '승인/거부는 항목마다 사용자 확인이 필요하다 — 목록을 보고 임의로 일괄 처리하지 말 것. '
         + 'blockedReason 이 있는 항목은 지금 승인할 수 없다. '
         + '「대기 중인 엔티티」로 시작하는 사유는 그 엔티티 항목을 먼저 승인하면 처리할 수 있으니 거부를 권하지 말고 엔티티 항목 승인을 먼저 제안하라. '
-        + '그 밖의 사유(그래프 대상 없음·지식 모델 정의 삭제)는 승인을 제안하지 말고 거부를 권하라. 이 판정은 pending 앞 500건까지만 붙는다.',
+        + '그 밖의 사유(그래프 대상 없음·지식 모델 정의 삭제·이름 길이 초과)는 승인을 제안하지 말고 거부를 권하라. 이 판정은 pending 앞 500건까지만 붙는다.',
       {
         status: z.enum(['pending', 'approved', 'rejected']).optional().describe('상태 필터(기본 pending)'),
         itemType: z.enum(['synonym', 'property', 'entity', 'relation']).optional().describe('항목 타입 필터'),
