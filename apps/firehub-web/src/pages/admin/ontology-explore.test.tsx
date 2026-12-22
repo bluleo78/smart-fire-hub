@@ -1,3 +1,4 @@
+import type { Query, QueryClient } from '@tanstack/react-query';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { useState } from 'react';
@@ -19,6 +20,7 @@ import { createDataset } from '../../../e2e/factories/dataset.factory';
 import { createOntologySummaries } from '../../../e2e/factories/mapping.factory';
 import { createEntityTypeMutation, createOntologyGraph, createOntologySchema } from '../../../e2e/factories/ontology.factory';
 import { ADMIN_PERMISSION_CODES, createGate, permissionsHandler } from './adminShared.test-helpers';
+import { resetConnectionAfterEach, setOnline } from './adminTest.test-helpers';
 import OntologyPage from './OntologyPage';
 import { lastOntologyStorageKey } from './ontologySelection';
 import { expectGraphControls, expectNodeCount, openDrawerOf, renderOntology } from './ontologyTest.test-helpers';
@@ -688,6 +690,16 @@ describe('온톨로지 — 선택 보존(주소 쿼리·기억값, WD-1692)', ()
       window.history.pushState(null, '', path);
       window.dispatchEvent(new PopStateEvent('popstate'));
     });
+  // 앱 안 링크처럼 새 이동 key 를 단 기록 항목을 쌓는다(라우터 push 와 같은 모양 — state 없는 pushState 는 key 가 'default' 라 첫 진입과 같아진다)
+  const linkTo = (path: string, key: string) =>
+    act(() => {
+      // idx 는 지금 기록 위치 다음으로 — 라우터가 popstate 때 이 값으로 이동 칸 수를 계산한다
+      const idx = ((window.history.state as { idx?: number } | null)?.idx ?? 0) + 1;
+      window.history.pushState({ usr: null, key, idx }, '', path);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+  // 오프라인 시험이 끊은 연결이 다음 시험으로 새지 않게 되돌린다(실패로 끝나도)
+  resetConnectionAfterEach();
 
   it('쿼리 ?ontology=<둘째 활성 온톨로지 id> 로 열면 그 온톨로지가 선택된다', async () => {
     const record: OntologyRecord = {};
@@ -867,7 +879,8 @@ describe('온톨로지 — 선택 보존(주소 쿼리·기억값, WD-1692)', ()
       handlers: ontologyHandlers({ summaries: () => { requested = true; return []; } }),
     });
     await waitFor(() => expect(requested).toBe(true));
-    await act(async () => {});
+    // 빈 목록이 화면에 반영된 것(빈 상태)을 긍정으로 기다린 뒤 본다 — 빈 act 는 반영 전에 거짓 통과할 수 있다
+    expect(await screen.findByText('아직 지식 모델이 없습니다')).toBeInTheDocument();
     expect(banner()).toBeNull();
   });
 
@@ -913,6 +926,143 @@ describe('온톨로지 — 선택 보존(주소 쿼리·기억값, WD-1692)', ()
     await user.click(combobox());
     await user.click(await screen.findByRole('option', { name: '건축물 대장' }));
     await waitFor(() => expect(banner()).toBeNull());
+  });
+
+  // ── WD-1706 리뷰 후속 ──
+  // 「일정 시간 동안 바뀌지 않는다」를 본다 — 조건이 짧은 시간 안에 참이 되면 실패한다
+  const staysFalse = (check: () => void) => expect(waitFor(check, { timeout: 300 })).rejects.toThrow();
+  // 받아 둔 목록(data)을 든 채 온톨로지 목록 조회가 주어진 상태(재조회 실패·오프라인 보류)가 될 때까지 기다린다
+  const waitListState = (queryClient: QueryClient, match: (state: Query['state']) => boolean) =>
+    waitFor(() =>
+      expect(queryClient.getQueryCache().findAll({ queryKey: ['ontologies'] }).some((q) => q.state.data !== undefined && match(q.state))).toBe(true),
+    );
+
+  it('목록이 캐시돼 다시 받는 중이어도 숫자가 아닌 id 는 바로 안내한다(주소가 먼저 고쳐져 안내를 놓치지 않는다)', async () => {
+    const gate = createGate();
+    let listCalls = 0;
+    const gatedList = http.get('/api/v1/ontologies', async () => {
+      listCalls += 1;
+      if (listCalls > 1) await gate.promise; // 두 번째 조회부터 붙잡아 「캐시 + 다시 받는 중」 구간을 만든다
+      return HttpResponse.json(createOntologySummaries());
+    });
+    const { location, queryClient } = renderOntology('explore', { search: '?ontology=2', handlers: [gatedList, ...ontologyHandlers()] });
+    await waitFor(() => expect(combobox()).toHaveTextContent('건축물 대장'));
+    act(() => {
+      void queryClient.invalidateQueries({ queryKey: ['ontologies'] });
+    });
+    try {
+      await waitFor(() => expect(listCalls).toBe(2));
+      navigateTo('/knowledge-graph/explore?ontology=abc');
+      // 숫자가 아닌 원문은 어떤 목록에도 없으므로 재조회를 기다리지 않고 안내한다
+      expect(await screen.findByTestId('ontology-request-missing-banner')).toHaveTextContent(BANNER('abc'));
+      await waitFor(() => expect(location()).toMatch(/\?ontology=\d+$/));
+      expect(banner()).toHaveTextContent(BANNER('abc')); // 주소가 폴백 id 로 고쳐진 뒤에도 남는다
+    } finally {
+      act(() => gate.release()); // 단언이 실패해도 붙잡은 요청을 풀어 다음 시험으로 새지 않게 한다
+    }
+  });
+
+  it('목록 재조회가 실패한 동안에는 캐시의 옛 목록으로 「없는 id」를 단정하지 않고, 새 목록을 받으면 판정한다', async () => {
+    let failing = false;
+    const { location, queryClient } = renderOntology('explore', {
+      search: '?ontology=2',
+      handlers: ontologyHandlers({ summaries: () => (failing ? ONTOLOGY_FAIL : createOntologySummaries()) }),
+    });
+    await waitFor(() => expect(combobox()).toHaveTextContent('건축물 대장'));
+    failing = true;
+    await act(() => queryClient.invalidateQueries({ queryKey: ['ontologies'] }).catch(() => {}));
+    await waitListState(queryClient, (s) => s.status === 'error');
+    navigateTo('/knowledge-graph/explore?ontology=9');
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/explore?ontology=9'));
+    await staysFalse(() => expect(banner()).not.toBeNull()); // 거짓 안내 없음
+    expect(location()).toBe('/knowledge-graph/explore?ontology=9'); // 공유받은 주소도 그대로
+    // 회복 — 새로 받은 목록에도 9 가 없으면 그때 안내한다
+    failing = false;
+    await act(() => queryClient.invalidateQueries({ queryKey: ['ontologies'] }));
+    expect(await screen.findByTestId('ontology-request-missing-banner')).toHaveTextContent(BANNER('9'));
+    await waitFor(() => expect(location()).not.toBe('/knowledge-graph/explore?ontology=9'));
+  });
+
+  it('오프라인으로 목록 조회가 보류(paused)된 동안에는 「없는 id」를 단정하지 않고, 연결되면 판정한다', async () => {
+    const { location, queryClient } = renderOntology('explore', { search: '?ontology=2', handlers: ontologyHandlers() });
+    await waitFor(() => expect(combobox()).toHaveTextContent('건축물 대장'));
+    act(() => setOnline(false));
+    act(() => {
+      void queryClient.invalidateQueries({ queryKey: ['ontologies'] });
+    });
+    await waitListState(queryClient, (s) => s.fetchStatus === 'paused');
+    navigateTo('/knowledge-graph/explore?ontology=9');
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/explore?ontology=9'));
+    await staysFalse(() => expect(banner()).not.toBeNull());
+    expect(location()).toBe('/knowledge-graph/explore?ontology=9');
+    act(() => setOnline(true));
+    expect(await screen.findByTestId('ontology-request-missing-banner')).toHaveTextContent(BANNER('9'));
+  });
+
+  it('무효 링크가 폴백 주소로 고쳐진 뒤 같은 주소로 다시 이동하면 옛 안내가 사라진다', async () => {
+    const { location } = renderOntology('explore', { search: '?ontology=99999', handlers: ontologyHandlers() });
+    await screen.findByTestId('ontology-request-missing-banner');
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/explore?ontology=1'));
+    // 앱 안 링크처럼 같은 ?ontology=1 로 새로 이동한다 — 주소 값은 같아도 새 이동이라 다시 판정한다
+    linkTo('/knowledge-graph/explore?ontology=1', 'in-app-link');
+    await waitFor(() => expect(banner()).toBeNull());
+    expect(combobox()).toHaveTextContent('화재조사 보고서');
+  });
+
+  it('안내가 뜬 뒤 탭을 바꿔도 안내가 남는다(같은 주소의 다른 보기)', async () => {
+    const { user, location } = renderOntology('explore', { search: '?ontology=99999', handlers: ontologyHandlers() });
+    await screen.findByTestId('ontology-request-missing-banner');
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/explore?ontology=1'));
+    // 라우터 이동은 transition 이라 window 주소가 먼저 바뀌고 화면 반영은 뒤따른다 — 정규화 주소가 화면에 반영(커밋)된
+    // 뒤에 탭을 눌러야 「고쳐진 주소에서의 탭 전환」을 시험한다(안 그러면 탭이 옛 ?ontology=99999 를 들고 간다)
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    await user.click(screen.getByRole('tab', { name: '지식 모델' }));
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/model?ontology=1'));
+    await staysFalse(() => expect(banner()).toBeNull());
+    expect(banner()).toHaveTextContent(BANNER('99999'));
+  });
+
+  // ── WD-1706 수정 요청 ──
+
+  it('탭 전환 기록 항목으로 뒤로가기해 돌아오면 그 뒤 다른 링크가 띄운 안내를 이어 가지 않는다', async () => {
+    const { user, location } = renderOntology('explore', { search: '?ontology=2', handlers: ontologyHandlers() });
+    await waitFor(() => expect(combobox()).toHaveTextContent('건축물 대장'));
+    // 안내 없는 채 탭을 바꾼다 — 이 기록 항목에는 「이어 갈 안내 없음」이 실린다
+    await user.click(screen.getByRole('tab', { name: '지식 모델' }));
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/model?ontology=2'));
+    // 앱 안 링크로 없는 id 로 이동 → 안내, 주소는 폴백 id 로 고쳐진다(replace — 기록이 쌓이지 않는다)
+    linkTo('/knowledge-graph/model?ontology=99999', 'missing-link');
+    expect(await screen.findByTestId('ontology-request-missing-banner')).toHaveTextContent(BANNER('99999'));
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/model?ontology=1'));
+    // 뒤로가기 → 탭 전환 항목(model?ontology=2)으로 돌아온다 — 온톨로지 2 화면에 99999 안내가 남으면 틀린 안내다
+    await act(async () => {
+      window.history.back();
+    });
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/model?ontology=2'));
+    await waitFor(() => expect(combobox()).toHaveTextContent('건축물 대장'));
+    await waitFor(() => expect(banner()).toBeNull());
+  });
+
+  it('목록 재조회 실패로 판정을 미루는 동안 새 주소로 이동하면 옛 요청의 안내를 지운다', async () => {
+    let failing = false;
+    const { location, queryClient } = renderOntology('explore', {
+      search: '?ontology=99999',
+      handlers: ontologyHandlers({ summaries: () => (failing ? ONTOLOGY_FAIL : createOntologySummaries()) }),
+    });
+    expect(await screen.findByTestId('ontology-request-missing-banner')).toHaveTextContent(BANNER('99999'));
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/explore?ontology=1'));
+    failing = true;
+    await act(() => queryClient.invalidateQueries({ queryKey: ['ontologies'] }).catch(() => {}));
+    await waitListState(queryClient, (s) => s.status === 'error');
+    linkTo('/knowledge-graph/explore?ontology=9', 'pending-link');
+    await waitFor(() => expect(location()).toBe('/knowledge-graph/explore?ontology=9'));
+    // 주소는 ?ontology=9 인데 안내가 99999 를 말하면 틀린 안내다 — 판정은 미뤄도 옛 안내는 지운다
+    await waitFor(() => expect(banner()).toBeNull());
+    expect(location()).toBe('/knowledge-graph/explore?ontology=9'); // 판정 보류 — 주소는 그대로
+    // 회복 — 새 목록에도 9 가 없으면 그때 9 를 안내한다
+    failing = false;
+    await act(() => queryClient.invalidateQueries({ queryKey: ['ontologies'] }));
+    expect(await screen.findByTestId('ontology-request-missing-banner')).toHaveTextContent(BANNER('9'));
   });
 
   it('지식 모델 탭에서도 같은 안내를 보여 준다', async () => {

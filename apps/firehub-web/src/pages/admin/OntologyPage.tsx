@@ -431,6 +431,14 @@ function carryOverActiveTypes(
   return normalizeActiveTypes(new Set(kept), nextEntities.map((e) => e.type));
 }
 
+/**
+ * 무효 요청 안내(WD-1706)를 이어 가는 이동에 싣는 표시 state — 주소 정규화의 replace·탭 전환이 단다.
+ * 이어 갈 요청 원문을 함께 싣는다(WD-1706 수정 요청 1) — 뜻 없는 표시만 실으면 그 기록 항목으로 뒤로가기해
+ * 돌아왔을 때 그 뒤 다른 링크가 띄운 안내까지 이어 가 버린다. 원문이 지금 떠 있는 안내와 같을 때만 이어 간다.
+ * @param request 이어 갈 안내의 요청 원문 — null 이면 이어 갈 안내가 없다(그 항목으로 돌아오면 떠 있는 안내를 지운다)
+ */
+const ontologyNoticeCarry = (request: string | null) => ({ ontologyNoticeCarry: request });
+
 export default function OntologyPage() {
   // 요소 단위 편집기(모드 토글) — 3-pane(아웃라인/캔버스/인스펙터) 편집 셸을 켠다. 전체 문서를
   // 왕복시키던 모달(OntologyEditDialog)은 Task 6에서 제거됐고, 이 토글이 유일한 편집 진입점이다.
@@ -526,12 +534,21 @@ export default function OntologyPage() {
   const invalidateCreations = () => {
     beginSubmit();
   };
+  // WD-1706: 주소에 목록에 없는 id(오타·삭제됨·숫자 아님)가 요청됐을 때, 그 원문을 화면에 알릴 동안
+  // 잠시 들고 있는 안내 상태다. 아래 주소 정규화(WD-1692)가 주소를 폴백 id 로 고쳐 버리므로 무엇이
+  // 요청됐는지는 주소가 아니라 여기에 남긴다. null 이면 안내 없음 — 목록 로드 전(판단 불가)·쿼리 없는
+  // 진입은 null 유지, 사용자가 직접 고르면 setSelectedOntologyId 가 지운다.
+  const [invalidOntologyRequest, setInvalidOntologyRequest] = useState<string | null>(null);
+  // (탭 전환이 이어 갈 안내로 읽으므로 setTab 보다 먼저 선언한다 — WD-1706 수정 요청)
   // 탭 클릭 → 해당 뷰 URL로 이동. 동일 라우트(:view 파라미터만 변경)이므로 리마운트 없이 필터/선택 state가 보존된다.
   const setTab = (next: string) => {
     // 스키마 탭 이탈 무효화는 아래 prevTabRef diff 가 URL 변화로 처리한다 — 여기서 하면 클릭일 때만
     // 걸리고 브라우저 뒤로/앞으로는 새지 않았다(WD-1420 리뷰 후속 2).
     // 고른 온톨로지(?ontology=)를 유지한다 — 탭만 바꿨는데 다른 온톨로지로 튀지 않게(WD-1692)
-    navigate(`/knowledge-graph/${next === 'schema' ? 'model' : 'explore'}${location.search}`);
+    // 탭 전환은 같은 주소의 다른 보기일 뿐이라 무효 요청 안내(WD-1706)를 이어 간다 — 표시 state 로 알린다
+    navigate(`/knowledge-graph/${next === 'schema' ? 'model' : 'explore'}${location.search}`, {
+      state: ontologyNoticeCarry(invalidOntologyRequest),
+    });
   };
   // 타입 필터 상태 — null = 전체, 빈 Set = 0개 선택(아무 타입도 보이지 않음), 그 외 = 부분 선택.
   // WD-1641: 예전엔 빈 Set 이 「전체」라 마지막 칩을 끄면 전체로 튀어 0개를 고를 수 없었다 — 「전체」를 null 로 나눈다.
@@ -621,16 +638,29 @@ export default function OntologyPage() {
   const urlOntologyId = parseOntologyId(searchParams.get(ONTOLOGY_QUERY_KEY));
   // 주소의 id 가 지금 목록에 있는가(WD-1706) — 주소 정규화와 무효 요청 안내가 같은 판정을 쓰게 한 곳에서 계산한다
   const urlIdInList = urlOntologyId != null && (ontologies?.some((o) => o.id === urlOntologyId) ?? false);
+  // 주소 쿼리 원문(WD-1706 리뷰 후속) — 숫자가 아닌 값(abc·-5·0)은 parse 가 null 이라 urlOntologyId 로는 「쿼리 있음」을 알 수 없다
+  const rawOntologyParam = searchParams.get(ONTOLOGY_QUERY_KEY);
+  // 지금 목록을 「없다」의 근거로 믿을 수 있는가 — 다시 받는 중(캐시의 옛 목록)·재조회 실패·오프라인 보류(paused)면
+  // 화면에 남은 목록이 옛것일 수 있어, 그 목록만으로 「없는 id」를 단정하지 않는다(WD-1706 리뷰 후속 2).
+  const ontologyListFresh = !isOntologyListFetching && !isOntologyListError && !isOntologyListPaused;
+  // 주소 id 판정 — 'missing'(없음 확정)·'pending'(판정 보류)·null(쿼리 없음 또는 목록에 있음).
+  // 숫자로 볼 수 없는 원문은 어떤 목록에도 있을 수 없으므로 목록 상태와 무관하게 바로 없음이다(WD-1706 리뷰 후속 1).
+  const urlIdVerdict: 'missing' | 'pending' | null =
+    rawOntologyParam == null || urlIdInList
+      ? null
+      : urlOntologyId == null || ontologyListFresh
+        ? 'missing'
+        : 'pending';
   // 렌더마다 읽는다 — 값이 작고, 다른 곳(이 화면의 선택·정규화)이 쓴 직후에도 최신 값을 보려면 캐시하지 않는 편이 단순하다
   const storedOntologyId = readLastOntologyId(lastOntologyKey);
   const selectedOntologyId = resolveOntologyId(ontologies, urlOntologyId, storedOntologyId);
-  // WD-1706: 주소에 목록에 없는 id(오타·삭제됨·숫자 아님)가 요청됐을 때, 그 원문을 화면에 알릴 동안
-  // 잠시 들고 있는 안내 상태다. 아래 주소 정규화(WD-1692)가 주소를 폴백 id 로 고쳐 버리므로 무엇이
-  // 요청됐는지는 주소가 아니라 여기에 남긴다. null 이면 안내 없음 — 목록 로드 전(판단 불가)·쿼리 없는
-  // 진입은 null 유지, 사용자가 직접 고르면 setSelectedOntologyId 가 지운다.
-  const [invalidOntologyRequest, setInvalidOntologyRequest] = useState<string | null>(null);
-  // 주소 정규화 effect 가 마지막으로 써 넣은 폴백 id 원문 — 안내 effect 가 이 주소를 사용자의 이동으로 오해해 안내를 지우지 않게 한다
-  const normalizedRawRef = useRef<string | null>(null);
+  // 이 이동이 안내를 이어 가는 이동인가(주소 정규화가 쓴 폴백 주소·탭 전환) — 이동에 실린 표시 state 로 가른다(WD-1706 리뷰 후속).
+  // 공유 ref 로 「정규화가 쓴 주소」를 기억하면 라우터 transition 으로 렌더가 합쳐질 때 사용자의 이동과 헷갈린다.
+  // 실린 원문이 지금 떠 있는 안내와 같을 때만 이어 간다(WD-1706 수정 요청 1) — 뒤로가기로 옛 탭 전환 항목에 돌아오면
+  // 그 항목이 실은 원문(그때의 안내)과 지금 안내(그 뒤 다른 링크가 띄움)가 달라 이어 가지 않고 지운다.
+  const carriedNoticeRequest = (location.state as { ontologyNoticeCarry?: unknown } | null)?.ontologyNoticeCarry;
+  const carriesOntologyNotice =
+    typeof carriedNoticeRequest === 'string' && carriedNoticeRequest === invalidOntologyRequest;
   // 사용자가 직접 고를 때의 통로(콤보박스·새로 만들기·관리 창) — 주소를 replace 로 바꿔(뒤로가기 기록을 쌓지 않음)
   // 선택을 옮기고, 다음에 쿼리 없이 들어와도 이 온톨로지가 열리도록 기억값을 쓴다.
   const setSelectedOntologyId = useCallback(
@@ -688,24 +718,26 @@ export default function OntologyPage() {
   // (다른 세션의 삭제·폴링) 지금 보여 주는 id 로 덮는다 — 남겨 두면 다음 진입도 매번 같은 죽은 id 를 거쳐 폴백한다.
   useEffect(() => {
     if (!ontologies || ontologies.length === 0 || effectiveOntologyId == null) return;
-    // WD-1706: 주소의 id 가 지금 목록에 없어도 목록을 다시 받는 중이면(마운트 재조회·폴링) 고치지 않고 기다린다 —
-    // 캐시의 옛 목록에는 그 사이 다른 세션이 만든 온톨로지가 없을 수 있어, 여기서 고치면 공유받은 주소를 잃는다.
-    if (urlOntologyId != null && !urlIdInList && isOntologyListFetching) return;
+    // WD-1706: 주소의 id 가 지금 목록에 없어도 목록을 믿을 수 없으면(다시 받는 중·재조회 실패·오프라인 보류) 고치지 않고
+    // 기다린다 — 캐시의 옛 목록에는 그 사이 다른 세션이 만든 온톨로지가 없을 수 있어, 여기서 고치면 공유받은 주소를 잃는다.
+    if (urlIdVerdict === 'pending') return;
     if (urlOntologyId !== effectiveOntologyId) {
-      normalizedRawRef.current = String(effectiveOntologyId); // 아래 안내 effect 에 「이 주소는 정규화가 쓴 것」임을 알린다(WD-1706)
       setSearchParams(
         (prev) => {
           const next = new URLSearchParams(prev);
           next.set(ONTOLOGY_QUERY_KEY, String(effectiveOntologyId));
           return next;
         },
-        { replace: true },
+        // 정규화가 쓴 주소임을 표시해 아래 안내 effect 가 이 이동으로 안내를 지우지 않게 한다(WD-1706).
+        // 이어 갈 원문은 지금 고치는 주소의 원문이다 — 없는 id 라 고치면 같은 렌더의 안내 effect 가 그 원문으로 안내를 띄운다.
+        // 그 밖(쿼리 없음 등)은 이어 갈 안내가 없다.
+        { replace: true, state: ontologyNoticeCarry(urlIdVerdict === 'missing' ? rawOntologyParam : null) },
       );
     }
     if (storedOntologyId != null && !ontologies.some((o) => o.id === storedOntologyId)) {
       writeLastOntologyId(lastOntologyKey, effectiveOntologyId);
     }
-  }, [ontologies, isOntologyListFetching, urlIdInList, effectiveOntologyId, urlOntologyId, storedOntologyId, lastOntologyKey, setSearchParams]);
+  }, [ontologies, urlIdVerdict, rawOntologyParam, effectiveOntologyId, urlOntologyId, storedOntologyId, lastOntologyKey, setSearchParams]);
 
   // WD-1706: 주소에 목록에 없는 id 가 있으면(오타·삭제됨·숫자 아님) 폴백으로 다른 온톨로지를 보여 주기 전에
   // 그 사실을 알린다 — 조용한 대체로 공유·북마크 링크를 받은 사용자가 모르는 모델을 열지 않게 한다.
@@ -715,36 +747,37 @@ export default function OntologyPage() {
   // 안내는 「사용자가 들고 온 주소(진입·뒤로가기 등 주소 이동)」에 대해서만 한 번 판정한다. 같은 주소 값에 대해
   // 목록이 다시 올 때(폴링·다른 세션/관리 창의 삭제)는 다시 보지 않는다 — 그때 주소의 id 가 목록에 없는 것은
   // 사용자가 요청해서가 아니라 선택 중이던 온톨로지가 사라져서이므로 안내하면 거짓이다. 판정한 값은 evaluatedRawRef 에 둔다.
-  // 정규화 effect 가 쓴 폴백 id 는 사용자의 이동이 아니므로(normalizedRawRef) 안내를 지우지 않는다.
+  // 판정 기록은 「주소 이동(location.key) + 원문」으로 적는다 — 앱 안 링크로 같은 ?ontology=1 로 다시 이동해도
+  // 새 이동이므로 다시 판정해 옛 안내를 지운다(WD-1706 리뷰 후속 3). 폴링은 이동이 아니라 key 가 그대로다.
+  // 정규화 effect 가 쓴 폴백 주소와 탭 전환은 사용자가 다른 온톨로지를 요청한 것이 아니므로(carriesOntologyNotice) 안내를 지우지 않는다.
   const evaluatedRawRef = useRef<string | null>(null);
   useEffect(() => {
-    const raw = searchParams.get(ONTOLOGY_QUERY_KEY);
+    const raw = rawOntologyParam;
     if (raw == null) {
       evaluatedRawRef.current = null;
       setInvalidOntologyRequest(null);
       return;
     }
     if (!ontologies || ontologies.length === 0) return;
-    if (evaluatedRawRef.current === raw) return; // 이미 판정한 주소 — 목록 갱신만으로는 다시 판정하지 않는다
-    const inList = urlIdInList; // raw 와 같은 렌더의 searchParams 에서 계산한 값이다
-    // 「없다」는 새로 받은 목록으로만 단정한다 — 캐시의 옛 목록에는 방금 만들어진 온톨로지가 없을 수 있다.
-    // 다시 받는 중이면 판정을 미루고(판정한 값으로 적지 않는다) 응답이 오면 이 effect 가 다시 본다.
-    if (!inList && isOntologyListFetching) return;
-    evaluatedRawRef.current = raw;
-    if (!inList) {
+    const evaluationKey = `${location.key}|${raw}`;
+    if (evaluatedRawRef.current === evaluationKey) return; // 이미 판정한 이동 — 목록 갱신만으로는 다시 판정하지 않는다
+    // 「없다」는 믿을 수 있는 목록으로만 단정한다(urlIdVerdict) — 캐시의 옛 목록에는 방금 만들어진 온톨로지가 없을 수 있다.
+    // 보류면 판정을 미루고(판정한 값으로 적지 않는다) 새 목록이 오거나 연결되면 이 effect 가 다시 본다.
+    // 다만 새 이동이면 옛 요청을 말하는 안내는 먼저 지운다(WD-1706 수정 요청 2) — 판정을 미루는 동안 주소는 새 값인데
+    // 안내는 옛 원문을 말하면 틀린 안내다. 안내를 이어 가는 이동(탭 전환)이면 그대로 둔다.
+    if (urlIdVerdict === 'pending') {
+      if (!carriesOntologyNotice) setInvalidOntologyRequest(null);
+      return;
+    }
+    evaluatedRawRef.current = evaluationKey;
+    if (urlIdVerdict === 'missing') {
       setInvalidOntologyRequest(raw);
       return;
     }
-    if (normalizedRawRef.current === raw) {
-      normalizedRawRef.current = null; // 정규화가 쓴 폴백 주소 — 떠 있는 안내(원래 요청)를 유지한다
-      return;
-    }
-    // 사용자가 유효한 id 로 이동했다(뒤로가기 등) — 옛 요청을 말하는 안내는 지운다.
-    // 정규화가 적어 둔 폴백 주소가 끝내 오지 않았으면(그 전에 다른 이동) 그 표시도 버려, 나중에 같은 id 로
-    // 이동했을 때 정규화로 오해해 옛 안내를 남기지 않게 한다.
-    normalizedRawRef.current = null;
+    if (carriesOntologyNotice) return; // 정규화가 쓴 폴백 주소·탭 전환 — 떠 있는 안내(원래 요청)를 유지한다
+    // 사용자가 유효한 id 로 이동했다(앱 안 링크·뒤로가기 등) — 옛 요청을 말하는 안내는 지운다.
     setInvalidOntologyRequest(null);
-  }, [searchParams, ontologies, urlIdInList, isOntologyListFetching]);
+  }, [rawOntologyParam, location.key, carriesOntologyNotice, ontologies, urlIdVerdict]);
 
   // 인스턴스 그래프(Neo4j 적재분) — 선택된 온톨로지로 **서버가** 좁혀 내려준다. 그래서 이 훅 호출은
   // effectiveOntologyId 아래에 있어야 한다. 스코프를 서버로 옮긴 근거는 OntologyService.getGraph 참고.
