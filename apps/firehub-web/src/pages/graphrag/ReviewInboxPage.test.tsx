@@ -1841,4 +1841,65 @@ describe('머무는 동안 주기 재조회 (WD-1717)', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
     expect(n).toBe(before);
   });
+
+  // 다음 페이지가 남은(첫 페이지 50건이 꽉 찬) 목록 — 마지막이 속성 항목이다(마지막 행은 가상화에서도 늘 그린다)
+  const syn = (id: number) => createSynonymReviewItem({ id, payload: { entityType: 'Cause', nameA: `요인${id}`, nameB: `누전${id}` } });
+  const head = Array.from({ length: 49 }, (_, i) => syn(i + 1));
+  const prop = createPropertyReviewItem({ id: 500 });
+
+  // WD-1717 리뷰 후속 1: 다음 페이지가 남은 채 다른 세션이 앞에 항목을 더하면 마지막 행이 안 불러온 다음 페이지로 밀린다 —
+  // 처리된 것이 아니므로 그 행의 정정값을 지우면 안 된다(지우면 다음 페이지를 불러왔을 때 입력이 사라져 있다)
+  it('다음 페이지가 남은 채 마지막 행이 페이지 경계 밖으로 밀리면 그 행의 정정값을 지우지 않는다', async () => {
+    let page0 = [...head, prop];
+    const list = listHandler((url) => (url.searchParams.get('page') ?? '0') === '0' ? page0 : [prop]);
+    const view = renderInbox([list.handler], { withLink: true });
+
+    await fill(view.user, await screen.findByPlaceholderText('정정 숫자(예: 30000000)'), '30000000');
+    // 다른 세션이 맨 앞에 새 항목을 등록 — 속성 항목은 다음 페이지로 밀린다
+    page0 = [syn(900), ...head];
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(await screen.findByText('요인900')).toBeInTheDocument();
+
+    // 정정값이 남아 있으므로 떠날 때 확인 창이 뜬다
+    await view.user.click(screen.getByRole('link', { name: '데이터셋' }));
+    expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
+  });
+
+  // WD-1717 리뷰 후속(자체 리뷰): 초점이 든 마지막 행이 다음 페이지로 밀려 언마운트되면 초점을 표로 옮긴다
+  it('초점이 든 행이 다음 페이지로 밀려 사라져도 초점을 표로 옮긴다', async () => {
+    let page0 = [...head, prop];
+    const list = listHandler((url) => (url.searchParams.get('page') ?? '0') === '0' ? page0 : [prop]);
+    renderInbox([list.handler]);
+
+    const input = await screen.findByPlaceholderText('정정 숫자(예: 30000000)');
+    act(() => { input.focus(); });
+    page0 = [syn(900), ...head];
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    await waitFor(() => expect(screen.queryByPlaceholderText('정정 숫자(예: 30000000)')).toBeNull());
+
+    await waitFor(() => expect(table()).toHaveFocus());
+  });
+
+  // WD-1717 리뷰 후속 3: 초점이 든 행이 아닌 다른 행이 폴링으로 빠지면 초점을 표로 옮기지 않는다
+  it('초점이 표로 옮겨진 뒤 다른 행이 빠지면 초점·스크롤을 다시 옮기지 않는다', async () => {
+    const a = createPropertyReviewItem({ id: 1 });
+    const b = createSynonymReviewItem({ id: 2, payload: { entityType: 'Cause', nameA: '과열', nameB: '발열' } });
+    const c = createSynonymReviewItem({ id: 3, payload: { entityType: 'Cause', nameA: '합선', nameB: '단락' } });
+    const holder = { items: [a, b, c] };
+    renderInbox([simpleList(holder).handler]);
+
+    const input = await screen.findByPlaceholderText('정정 숫자(예: 30000000)');
+    act(() => { input.focus(); });
+    holder.items = [b, c];
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    await waitFor(() => expect(table()).toHaveFocus());
+
+    // 표가 초점을 받은 뒤 초점이 body 로 빠진 상태에서(행 언마운트처럼 blur 없이) 무관한 행이 빠져도 옮기지 않는다
+    const focusSpy = vi.spyOn(table(), 'focus');
+    act(() => { table().blur(); });
+    holder.items = [c];
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    await waitFor(() => expect(screen.queryByText('과열')).toBeNull());
+    expect(focusSpy).not.toHaveBeenCalled();
+  });
 });

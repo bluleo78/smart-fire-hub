@@ -2,7 +2,7 @@ import { type QueryClient, queryOptions, skipToken, useInfiniteQuery, useMutatio
 import { useState } from 'react';
 
 import { analyticsApi } from '../../api/analytics';
-import { isForbiddenError, isNotFoundError } from '../../lib/api-error';
+import { isNotFoundError } from '../../lib/api-error';
 import { fetchAllPages } from '../../lib/fetch-all-pages';
 import { isValidId } from '../../lib/route-id';
 import { hasVisibleText } from '../../lib/text-rules';
@@ -20,8 +20,8 @@ import type {
   UpdateSavedQueryRequest,
   UpdateWidgetRequest,
 } from '../../types/analytics';
-import { hasVisibleRows } from '../useListRetryFocus';
 import { keepPreviousWhenOnlyPageChanged } from './keepPreviousWhenOnlyPageChanged';
+import { shouldPauseListPolling } from './listSync';
 import { useMyPermissions } from './useMyPermissions';
 
 // ============================================================
@@ -403,14 +403,6 @@ export const DASHBOARD_LIST_KEY = ['analytics', 'dashboards', 'list'] as const;
  * 문자열을 따로 적으면 한쪽만 바뀔 때 씨앗이 조용히 다른 캐시에 들어간다.
  */
 export const ALL_DASHBOARDS_KEY = [...DASHBOARD_LIST_KEY, 'all'] as const;
-
-/**
- * 목록 주기 재조회를 멈출 실패인지(WD-1604 리뷰 후속) — 화면이 오류 행을 보이는 실패(보이는 행 없음, 오류 행 가리개와 같은
- * hasVisibleRows 기준)이거나 403(다시 해도 같다)이면 멈춘다. 행이 보이는 일시 실패는 이어 가 연결이 돌아오면 스스로 회복한다.
- */
-function shouldPauseListPolling(state: { status: string; data: unknown; error: unknown }): boolean {
-  return state.status === 'error' && (!hasVisibleRows(state.data) || isForbiddenError(state.error));
-}
 
 /** 대시보드 목록 화면의 주기 재조회 간격(60초) — 홈 HOME_POLL_MS·데이터셋 목록과 같다(WD-1604). */
 export const DASHBOARD_LIST_POLL_MS = 60_000;
