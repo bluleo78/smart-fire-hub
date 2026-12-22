@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import { ontologyElementApi } from '@/api/ontology-element';
-import { extractApiError, handleApiError, isEditConflict } from '@/lib/api-error';
+import { extractApiError, handleApiError, isEditConflict, isRetryableLoadError } from '@/lib/api-error';
 import { isMappingInUseError, isMappingTypeConflictError } from '@/lib/ontology-mapping-usage';
 import type {
   CreateEntityTypeRequest,
@@ -67,19 +67,134 @@ export type MutationFeedback = {
 };
 
 /**
- * WD-1671: 요소 수정이 409 EDIT_CONFLICT 로 거부됐을 때 충돌 창이 쓰는 정보.
- * label 은 창 문구의 대상 이름, overwrite 는 기준값 없이 같은 요청을 다시 보내는 일(내 변경으로 덮어쓰기),
+ * WD-1720: 충돌 창에 묶인 칸 하나의 덮어쓰기 재전송 결과.
+ * none 은 아직 보내지 않음, saved 는 저장됨, failedFinal 은 404·400·403 처럼 다시 보내도 같은 실패(토스트가 까닭을 알린다),
+ * failedRetryable 은 다시 보내면 될 수 있는 실패(네트워크·5xx·408·429 — isRetryableResendError)다.
+ */
+type ResendResult = 'none' | 'saved' | 'failedFinal' | 'failedRetryable';
+
+/**
+ * WD-1720 리뷰 후속: 저장 요청 하나가 고치는 칸과 그 순번. 같은 칸(key)의 더 새 요청이 나가면 옛 요청의 덮어쓰기는 버린다 —
+ * 덮어쓰기는 기준값 없이 나가므로, 옛 값을 뒤늦게 다시 보내면 새로 저장한 값을 경고 없이 되돌린다.
+ */
+interface EditedCell {
+  ontologyId: number;
+  /** 온톨로지·대상·고치는 필드로 만든 칸 이름(editedCellOf) */
+  key: string;
+  /** 사용자가 낸 저장 요청의 순번 — 클수록 새 요청이다 */
+  seq: number;
+  /** 요청이 저장하려는 값 — 새 요청이 같은 값을 다시 보낸 것인지(초점 이동으로 같은 저장이 또 나감) 가른다 */
+  value: string;
+}
+
+/** 온톨로지 안 대상 하나의 칸 이름 접두사 — 대상이 삭제되면 이 접두사로 시작하는 칸을 모두 버린다(속성은 엔티티 타입 아래에 둔다) */
+const cellPrefix = (ontologyId: number, target: string) => `${ontologyId}/${target}/`;
+
+/** 요청이 실제로 바꾸는 필드만 모아 칸 이름과 값을 만든다 — PATCH 에서 null 은 「변경 없음」이고 expected 는 기준값이라 뺀다 */
+function editedCellOf(ontologyId: number, target: string, req: object): Pick<EditedCell, 'key' | 'value'> {
+  const changes = Object.entries(req)
+    .filter(([name, value]) => name !== 'expected' && value != null)
+    .sort(([a], [b]) => a.localeCompare(b));
+  return {
+    key: cellPrefix(ontologyId, target) + changes.map(([name]) => name).join(','),
+    value: JSON.stringify(changes),
+  };
+}
+
+/** 두 충돌의 칸을 합친다 — 같은 칸이면 새 요청 것만 남긴다(응답이 뒤바뀌어 와도 순번으로 가른다). 둘 다 두면 옛 값이 새 값을 되돌릴 수 있다 */
+function mergeConflictParts(prev: ConflictPart[], next: ConflictPart[]): ConflictPart[] {
+  return [
+    ...prev.filter((p) => !next.some((n) => n.key === p.key && n.seq >= p.seq)),
+    ...next.filter((n) => !prev.some((p) => p.key === n.key && p.seq > n.seq)),
+  ];
+}
+
+/**
+ * WD-1720: 충돌 창에 묶인 칸 하나. overwrite 는 기준값 없이 같은 요청을 다시 보내고 칸이 끝났는지(saved·failedFinal)를 돌려준다 —
+ * 이미 끝난 칸은 다시 불러도 보내지 않고, 진행 중이면 그 요청을 함께 기다린다(두 번 눌러도 한 번만 나간다).
  * onReload 는 다시 불러온 뒤 그 칸의 입력값을 서버 값으로 맞추는 일(호출부가 칸을 안다).
+ */
+export interface ConflictPart extends EditedCell {
+  overwrite: () => Promise<boolean>;
+  result: () => ResendResult;
+  /** 재전송이 진행 중인가 — 그 사이 창을 닫으면 결과를 기다리는 overwriteConflict 가 칩으로 넘길지 정한다 */
+  busy: () => boolean;
+  onReload?: () => void;
+}
+
+/**
+ * WD-1671: 요소 수정이 409 EDIT_CONFLICT 로 거부됐을 때 충돌 창이 쓰는 정보.
+ * label 은 창 문구의 대상 이름, parts 는 이 창이 다루는 칸들이다 — 창이 열린 채 다른 칸의 409 가 오면 parts 를 이어 붙여 합친다(WD-1720).
  */
 export interface EditConflictInfo {
   label: string;
-  overwrite: () => Promise<unknown>;
-  onReload?: () => void;
+  parts: ConflictPart[];
 }
 
 /** 수정 훅 호출부가 넘기는 선택 인자 — 충돌 창의 「다시 불러오기」가 그 칸 입력값을 되돌리는 데 쓴다. */
 export interface UpdateOptions {
   onReload?: () => void;
+}
+
+/**
+ * WD-1720: 충돌 창 덮어쓰기 재전송의 결과를 runMutation 이 알려 주는 자리.
+ * runMutation 은 오류를 삼키고 undefined 만 돌려주므로, 성공했는지(반환값으로 가르면 본문 없는 성공을 실패로 읽는다)와
+ * 다시 보내면 될 실패인지는 여기로만 알 수 있다. finish() 앞에서 알려야 칩 상태가 낡은 결과로 정해지지 않는다.
+ * 이 자리를 넘긴 재전송은 저장 칩의 「재시도」를 걸지 않는다 — 창이 열려 있는 동안 다시 보내는 길은 충돌 창 하나로 둬야
+ * 칩으로 이미 저장된 칸을 창이 모른 채 또 보내지 않는다(창이 닫히면 handOffToChip 이 칩으로 넘긴다).
+ */
+interface ResendOutcome {
+  settle: (result: Exclude<ResendResult, 'none'>) => void;
+}
+
+/**
+ * WD-1720 리뷰 후속: 덮어쓰기 재전송을 다시 보내면 될 수 있는 실패인가 — 공용 규칙(isRetryableLoadError: 5xx·네트워크·408·429)에
+ * 요청 취소(ERR_CANCELED)를 뺀다. 취소는 앱이 스스로 끊은 요청이라 다시 보낼 일이 아니다.
+ */
+function isRetryableResendError(error: unknown): boolean {
+  return isRetryableLoadError(error) && !(axios.isAxiosError(error) && error.code === 'ERR_CANCELED');
+}
+
+/** WD-1720: 칸들을 차례로 덮어쓴다 — 모두 끝났으면 true. 앞 칸이 실패해도 뒤 칸은 보낸다(앞 칸에 묶이지 않게). 차례로 보내는 까닭: 응답마다 schemaVersion 이 하나씩 올라야 commitMutation 이 남의 편집으로 오인해 다시 받지 않는다 */
+async function overwriteParts(
+  parts: readonly ConflictPart[],
+  // 앞 칸을 기다리는 사이 같은 칸에 새 값이 저장 요청됐으면 옛 값을 보내지 않는다 — 보낼 차례마다 다시 본다(WD-1720 리뷰 후속)
+  shouldSkip: (part: ConflictPart) => boolean,
+): Promise<boolean> {
+  let allDone = true;
+  for (const part of parts) {
+    if (shouldSkip(part)) continue;
+    if (!(await part.overwrite())) allDone = false;
+  }
+  return allDone;
+}
+
+/**
+ * WD-1671·WD-1720: 기준값(expected)이 실린 수정 요청의 충돌 정보. 기준값이 없으면(이미 덮어쓰기 재전송) 충돌 창을 열지 않는다.
+ * 엔티티 타입·속성·관계·도메인 수정이 같은 규칙을 쓰도록 한 곳에 둔다.
+ */
+function editConflictFor<R extends { expected?: unknown }>(
+  label: string,
+  r: R,
+  send: (r: R, resend: ResendOutcome) => Promise<unknown>,
+  cell: EditedCell,
+  onReload?: () => void,
+): EditConflictInfo | undefined {
+  if (!r.expected) return undefined;
+  let result: ResendResult = 'none';
+  let inflight: Promise<boolean> | null = null;
+  const isDone = () => result === 'saved' || result === 'failedFinal';
+  const overwrite = (): Promise<boolean> => {
+    if (isDone()) return Promise.resolve(true);
+    if (inflight) return inflight;
+    inflight = (async () => {
+      await send({ ...r, expected: undefined }, { settle: (next) => (result = next) });
+      inflight = null;
+      return isDone();
+    })();
+    return inflight;
+  };
+  return { label, parts: [{ ...cell, overwrite, result: () => result, busy: () => inflight !== null, onReload }] };
 }
 
 /**
@@ -158,7 +273,7 @@ export function useOntologyElementMutations(ontologyId: number) {
   // 마지막으로 실패한 뮤테이션을 다시 실행하는 클로저(재시도 어포던스, Task 3 리뷰 IMP-5).
   // hadErrorRef와 같은 지점에서만 리셋한다 — begin()이 pendingRef===0일 때 hadErrorRef를 지우는
   // 바로 그 순간에 함께 지워야 한다.
-  const lastFailedRef = useRef<(() => void) | null>(null);
+  const lastFailedRef = useRef<(() => Promise<unknown>) | null>(null);
   // 404는 saveState를 'error'로 만들지만 lastFailedRef는 채우지 않는다(대상이 이미 삭제돼
   // 재시도해도 소용없으므로) — 즉 "saveState==='error' ⟺ 재시도 가능"은 **성립하지 않는다**
   // (Task 4 리뷰 I-2, 이전 주석이 이걸 성립한다고 잘못 단언했었다). SaveStatusChip은 saveState만으로
@@ -168,6 +283,12 @@ export function useOntologyElementMutations(ontologyId: number) {
   const [saveState, setSaveState] = useState<SaveState>('idle');
   // WD-1671: 열려 있는 편집 충돌 창 정보. 한 번에 하나만 둔다 — 같은 칸의 재시도나 다른 칸의 409 가 와도 창이 겹치지 않게 합친다.
   const [editConflict, setEditConflict] = useState<EditConflictInfo | null>(null);
+  // WD-1720 리뷰 후속: 덮어쓰기 응답이 돌아온 때 창에 무엇이 열려 있는지(닫혔는지) 보려고 최신 값을 담아 둔다 —
+  // overwriteConflict 는 누른 때의 editConflict 를 클로저로 들고 있어 그사이 닫힌 것을 모른다.
+  const editConflictRef = useRef<EditConflictInfo | null>(null);
+  useEffect(() => {
+    editConflictRef.current = editConflict;
+  }, [editConflict]);
   // runMutation 자기 자신을 재시도 클로저 안에서 이름으로 참조하면(recursion) lint가
   // "선언 전 접근"으로 막는다(react-hooks 플러그인이 TDZ를 정적으로 못 검증) — 매 렌더 최신
   // runMutation을 담아두는 ref로 우회한다. ref 갱신은 렌더마다 일어나는 대입일 뿐이라 안전하다.
@@ -177,8 +298,79 @@ export function useOntologyElementMutations(ontologyId: number) {
       onSuccess: (data: T) => void,
       feedback?: MutationFeedback,
       conflict?: EditConflictInfo,
+      resend?: ResendOutcome,
     ) => Promise<T | undefined>) | null
   >(null);
+
+  // WD-1720 리뷰 후속: 칸마다 사용자가 마지막으로 낸 저장 요청의 순번. 덮어쓰기 재전송은 새 요청이 아니라 세지 않는다.
+  const requestSeqRef = useRef(0);
+  const latestCellRef = useRef(new Map<string, EditedCell>());
+  const claimCell = useCallback(
+    (target: string, req: object): EditedCell => {
+      const cell = { ontologyId, seq: ++requestSeqRef.current, ...editedCellOf(ontologyId, target, req) };
+      latestCellRef.current.set(cell.key, cell);
+      return cell;
+    },
+    [ontologyId],
+  );
+  // 같은 칸의 더 새 요청이 나갔는가 — 그러면 그 칸의 저장 상태와 재시도는 새 요청이 맡는다.
+  const isSuperseded = useCallback((part: ConflictPart) => (latestCellRef.current.get(part.key)?.seq ?? 0) > part.seq, []);
+  // 더 새 요청의 값이 다를 때만 옛 값이다. 충돌 창이 열리며 초점이 옮겨 가면 같은 값의 저장이 한 번 더 나가는데,
+  // 그것까지 옛 값으로 보면 「내 변경으로 덮어쓰기」가 아무것도 보내지 않고 창만 닫는다.
+  const isOutdated = useCallback(
+    (part: ConflictPart) => isSuperseded(part) && latestCellRef.current.get(part.key)?.value !== part.value,
+    [isSuperseded],
+  );
+
+  // WD-1720 리뷰 후속: 창이 닫힌 뒤 칩 「재시도」로 넘긴, 다시 보내면 될 덮어쓰기 실패들. begin() 이 지우지 않는다 —
+  // 다른 칸 저장이 성공해도 이 칸은 서버에 없으니 「저장됨」으로 덮지 않고 칩 재시도를 다시 건다(syncHandedOff).
+  const handedOffRef = useRef(new Set<ConflictPart>());
+  // 지금 보고 있는 온톨로지 — 넘긴 칸은 이 온톨로지 것만 둔다(다른 온톨로지의 실패가 이 화면의 칩에 뜨거나 재시도되지 않게).
+  const shownOntologyIdRef = useRef(ontologyId);
+  // 넘긴 것 중 저장된(또는 끝난) 칸과 새 요청·온톨로지 전환으로 낡은 칸을 빼고, 남았으면 칩을 오류·재시도 가능으로 둔다. 남은 것이 있으면 true.
+  const syncHandedOff = useCallback(() => {
+    for (const part of handedOffRef.current) {
+      if (part.result() !== 'failedRetryable' || isSuperseded(part) || part.ontologyId !== shownOntologyIdRef.current) {
+        handedOffRef.current.delete(part);
+      }
+    }
+    if (handedOffRef.current.size === 0) return false;
+    hadErrorRef.current = true;
+    setSaveState('error');
+    setCanRetry(true);
+    return true;
+  }, [isSuperseded]);
+  const handOffToChip = useCallback(
+    (parts: ConflictPart[]) => {
+      for (const part of parts) handedOffRef.current.add(part);
+      syncHandedOff();
+    },
+    [syncHandedOff],
+  );
+
+  // WD-1720 리뷰 후속: 삭제된 요소의 넘긴 칸을 버린다 — 남기면 삭제가 성공했는데도 칩이 「저장 실패」이고 재시도는 404 만 받는다.
+  const discardDeleted = useCallback(
+    (target: string) => {
+      for (const part of handedOffRef.current) {
+        if (part.key.startsWith(cellPrefix(ontologyId, target))) handedOffRef.current.delete(part);
+      }
+    },
+    [ontologyId],
+  );
+
+  // WD-1720 리뷰 후속: 온톨로지를 바꾸면 앞 온톨로지에서 넘긴 칸을 비우고, 그 칸 때문에 뜬 칩 오류·재시도를 거둔다.
+  // 넘긴 칸이 없었으면 칩은 건드리지 않는다 — 앞 화면에서 끝나지 않은 자동 저장의 상태는 그대로 보여야 한다.
+  useEffect(() => {
+    if (shownOntologyIdRef.current === ontologyId) return;
+    shownOntologyIdRef.current = ontologyId;
+    if (handedOffRef.current.size === 0) return;
+    handedOffRef.current.clear();
+    setCanRetry(lastFailedRef.current !== null);
+    if (pendingRef.current === 0 && lastFailedRef.current === null) {
+      hadErrorRef.current = false;
+      setSaveState('idle');
+    }
+  }, [ontologyId]);
 
   const begin = useCallback(() => {
     if (pendingRef.current === 0) {
@@ -197,12 +389,11 @@ export function useOntologyElementMutations(ontologyId: number) {
     if (isError) {
       hadErrorRef.current = true;
       setSaveState('error');
-      return;
     }
-    if (pendingRef.current === 0) {
+    if (pendingRef.current === 0 && !syncHandedOff()) {
       setSaveState(hadErrorRef.current ? 'error' : 'saved');
     }
-  }, []);
+  }, [syncHandedOff]);
 
   // 요소 뮤테이션 공통 실행기. 404는 "낡은 화면이 이미 삭제된 요소를 지목"한 경우이므로
   // 사용자 입력 오류로 다루지 않는다 — 전용 문구 + 전체 재조회로 화면을 최신화한다.
@@ -217,15 +408,19 @@ export function useOntologyElementMutations(ontologyId: number) {
       onSuccess: (data: T) => void,
       feedback?: MutationFeedback,
       conflict?: EditConflictInfo,
+      resend?: ResendOutcome,
     ): Promise<T | undefined> => {
       begin();
       try {
         const { data } = await fn();
         onSuccess(data);
         feedback?.onSucceeded?.();
+        resend?.settle('saved');
         finish(false);
         return data;
       } catch (error) {
+        // WD-1720: 덮어쓰기 재전송의 실패 종류 — 아래 마지막 else(그 밖의 실패)에서만 다시 보낼 만한지 가린다
+        let failure: 'failedFinal' | 'failedRetryable' = 'failedFinal';
         // 404는 "낡은 화면" 신호일 뿐 재시도로 해결되지 않는다(대상 자체가 이미 없음) — lastFailedRef를
         // 채우지 않는다. 그 외 실패(네트워크/5xx 등)만 같은 요청을 다시 시도할 가치가 있다.
         if (conflict && isEditConflict(error)) {
@@ -234,22 +429,14 @@ export function useOntologyElementMutations(ontologyId: number) {
           // 이미 창이 열려 있으면 새 충돌을 버리지 않고 합친다 — 다시 불러오기·덮어쓰기가 그 칸도 함께 처리하게.
           // 라벨이 서로 다르면(타입·속성 등) 한 쪽 이름만 말하면 사용자에게 틀린 대상을 알리게 되므로 중립 라벨 「항목」을 쓴다
           // (창 문구 「다른 사용자가 이 <대상>을(를) 먼저 수정했습니다」 에 그대로 들어가도 자연스럽다).
-          setEditConflict((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  label: prev.label === conflict.label ? prev.label : '항목',
-                  overwrite: async () => {
-                    await prev.overwrite();
-                    await conflict.overwrite();
-                  },
-                  onReload: () => {
-                    prev.onReload?.();
-                    conflict.onReload?.();
-                  },
-                }
-              : conflict,
-          );
+          setEditConflict((prev) => {
+            if (!prev) return conflict;
+            // WD-1720: 칸들을 이어 붙인다(같은 칸은 새 것만) — 칸마다 끝났는지는 각 칸(editConflictFor)이 기억해, 다시 덮어쓸 때 남은 칸만 나간다.
+            return {
+              label: prev.label === conflict.label ? prev.label : '항목',
+              parts: mergeConflictParts(prev.parts, conflict.parts),
+            };
+          });
         } else if (axios.isAxiosError(error) && error.response?.status === 404) {
           const message = '이미 삭제된 요소입니다 — 최신 상태로 새로고침했습니다.';
           if (feedback?.onFailed) feedback.onFailed(message);
@@ -275,11 +462,16 @@ export function useOntologyElementMutations(ontologyId: number) {
           // extractApiError 로 문구를 뽑으므로 둘의 문구는 어긋나지 않는다(WD-1693).
           if (feedback?.onFailed) feedback.onFailed(extractApiError(error, '저장에 실패했습니다.'));
           else handleApiError(error, '저장에 실패했습니다.');
-          lastFailedRef.current = () => {
-            void runMutationRef.current?.(fn, onSuccess, feedback, conflict);
-          };
-          setCanRetry(true);
+          if (resend) {
+            // WD-1720: 충돌 창 덮어쓰기 재전송이면 칩 재시도 대신 창이 다시 보내게 알린다(ResendOutcome 주석).
+            // 다시 보내면 될 실패만 남긴다 — 400·403 등은 끝난 것으로 보고 창을 닫게(isRetryableResendError)
+            if (isRetryableResendError(error)) failure = 'failedRetryable';
+          } else {
+            lastFailedRef.current = async () => runMutationRef.current?.(fn, onSuccess, feedback, conflict);
+            setCanRetry(true);
+          }
         }
+        resend?.settle(failure);
         finish(true);
         return undefined;
       }
@@ -295,9 +487,14 @@ export function useOntologyElementMutations(ontologyId: number) {
   // 마지막 실패 뮤테이션 재시도. canRetry===true일 때만 의미 있게 동작한다(위 canRetry 주석 참고 —
   // saveState==='error'만으로는 404 실패와 구분할 수 없다). 참조 identity를 안정적으로 유지해
   // (deps 없음) SaveStatusChip에 prop으로 내려가도 불필요한 재생성이 없다.
-  const retry = useCallback(() => {
-    lastFailedRef.current?.();
-  }, []);
+  // WD-1720 리뷰 후속: 창이 닫힌 뒤 넘겨받은 덮어쓰기 실패 칸도 함께 다시 보낸다(결과는 finish 의 syncHandedOff 가 칩에 반영한다).
+  // 하나씩 차례로 보낸다(overwriteParts 와 같은 이유) — 한꺼번에 보내면 응답 순서가 뒤바뀌어 화면에 옛 값이 남을 수 있다.
+  const retry = useCallback(async () => {
+    const parts = [...handedOffRef.current];
+    await lastFailedRef.current?.();
+    // 기다리는 사이 온톨로지 전환·새 요청으로 빠진 칸은 보내지 않는다
+    await overwriteParts(parts, (part) => !handedOffRef.current.has(part) || isSuperseded(part));
+  }, [isSuperseded]);
 
   const patchDomain = useCallback(
     (req: PatchOntologyRequest, opts?: UpdateOptions) => {
@@ -318,25 +515,24 @@ export function useOntologyElementMutations(ontologyId: number) {
         // 문자열이라 어긋남이 유독 눈에 띄어 우선 처리한다.
         queryClient.invalidateQueries({ queryKey: ['ontologies'] });
       };
-      const send = (r: PatchOntologyRequest): Promise<unknown> =>
+      const onReload = () => {
+        queryClient.invalidateQueries({ queryKey: ['ontologies'] });
+        opts?.onReload?.();
+      };
+      // WD-1720 리뷰 후속: 다른 칸과 같은 editConflictFor 를 써야 「엔티티 타입 + 도메인」 합친 덮어쓰기도
+      // 칸마다 성공 여부를 알고 실패한 칸만 다시 보낸다.
+      const cell = claimCell('domain', req);
+      const send = (r: PatchOntologyRequest, resend?: ResendOutcome): Promise<unknown> =>
         runMutation(
           () => ontologyElementApi.patchDomain(ontologyId, r),
           onSuccess,
           undefined,
-          r.expected
-            ? {
-                label: '도메인',
-                overwrite: () => send({ ...r, expected: undefined }),
-                onReload: () => {
-                  queryClient.invalidateQueries({ queryKey: ['ontologies'] });
-                  opts?.onReload?.();
-                },
-              }
-            : undefined,
+          editConflictFor('도메인', r, send, cell, onReload),
+          resend,
         );
       return send(req);
     },
-    [ontologyId, queryClient, queryKey, runMutation],
+    [ontologyId, queryClient, queryKey, runMutation, claimCell],
   );
 
   const addEntityType = useCallback(
@@ -358,14 +554,14 @@ export function useOntologyElementMutations(ontologyId: number) {
   const updateEntityType = useCallback(
     (etId: number, req: UpdateEntityTypeRequest, opts?: UpdateOptions) => {
       // WD-1671: 기준값(expected)이 실린 요청만 충돌 창을 연다. 「덮어쓰기」는 같은 요청을 기준값 없이 다시 보낸다.
-      const send = (r: UpdateEntityTypeRequest): Promise<unknown> =>
+      const cell = claimCell(`entity-type:${etId}`, req);
+      const send = (r: UpdateEntityTypeRequest, resend?: ResendOutcome): Promise<unknown> =>
         runMutation(
           () => ontologyElementApi.updateEntityType(ontologyId, etId, r),
           onSuccess,
           undefined,
-          r.expected
-            ? { label: '엔티티 타입', overwrite: () => send({ ...r, expected: undefined }), onReload: opts?.onReload }
-            : undefined,
+          editConflictFor('엔티티 타입', r, send, cell, opts?.onReload),
+          resend,
         );
       const onSuccess = (data: EntityTypeMutation) => {
         // WD-1646: 서버가 이름 바뀜에 맞춰 적재 노드의 type 도 고쳤으므로 인스턴스 그래프 캐시를 낡았다고 표시한다.
@@ -401,7 +597,7 @@ export function useOntologyElementMutations(ontologyId: number) {
       };
       return send(req);
     },
-    [ontologyId, queryClient, queryKey, graphQueryKey, runMutation],
+    [ontologyId, queryClient, queryKey, graphQueryKey, runMutation, claimCell],
   );
 
   const deleteEntityType = useCallback(
@@ -409,6 +605,8 @@ export function useOntologyElementMutations(ontologyId: number) {
       runMutation(
         () => ontologyElementApi.deleteEntityType(ontologyId, etId),
         (data) => {
+          discardDeleted(`entity-type:${etId}`);
+          data.deletedRelationIds.forEach((relId) => discardDeleted(`relation:${relId}`));
           // WD-1646: 서버가 이 타입의 적재 노드도 지웠다 — 캐시된 인스턴스 그래프에 유령 노드가 남지 않게 무효화한다.
           // commitMutation 은 스키마 캐시가 비어 있으면 일찍 끝나므로 그 앞에서 무조건 건다.
           queryClient.invalidateQueries({ queryKey: graphQueryKey });
@@ -422,7 +620,7 @@ export function useOntologyElementMutations(ontologyId: number) {
           }));
         },
       ),
-    [ontologyId, queryClient, queryKey, graphQueryKey, runMutation],
+    [ontologyId, queryClient, queryKey, graphQueryKey, runMutation, discardDeleted],
   );
 
   const addProperty = useCallback(
@@ -456,33 +654,35 @@ export function useOntologyElementMutations(ontologyId: number) {
               : e,
           ),
         }));
-      const send = (r: UpdatePropertyRequest): Promise<unknown> =>
+      const cell = claimCell(`entity-type:${etId}/property:${propId}`, req);
+      const send = (r: UpdatePropertyRequest, resend?: ResendOutcome): Promise<unknown> =>
         runMutation(
           () => ontologyElementApi.updateProperty(ontologyId, etId, propId, r),
           onSuccess,
           undefined,
-          r.expected
-            ? { label: '속성', overwrite: () => send({ ...r, expected: undefined }), onReload: opts?.onReload }
-            : undefined,
+          editConflictFor('속성', r, send, cell, opts?.onReload),
+          resend,
         );
       return send(req);
     },
-    [ontologyId, queryClient, queryKey, runMutation],
+    [ontologyId, queryClient, queryKey, runMutation, claimCell],
   );
 
   const deleteProperty = useCallback(
     (etId: number, propId: number) =>
       runMutation(
         () => ontologyElementApi.deleteProperty(ontologyId, etId, propId),
-        (data) =>
+        (data) => {
+          discardDeleted(`entity-type:${etId}/property:${propId}`);
           commitMutation(queryClient, queryKey, data.schemaVersion, (schema) => ({
             ...schema,
             entities: schema.entities.map((e) =>
               e.id === etId ? { ...e, properties: e.properties.filter((p) => p.id !== propId) } : e,
             ),
-          })),
+          }));
+        },
       ),
-    [ontologyId, queryClient, queryKey, runMutation],
+    [ontologyId, queryClient, queryKey, runMutation, discardDeleted],
   );
 
   const addRelation = useCallback(
@@ -501,14 +701,14 @@ export function useOntologyElementMutations(ontologyId: number) {
   const updateRelation = useCallback(
     (relId: number, req: UpdateRelationRequest, opts?: UpdateOptions) => {
       // WD-1671: 엔티티 타입과 같은 규칙 — 기준값이 실린 요청만 충돌 창을 연다.
-      const send = (r: UpdateRelationRequest): Promise<unknown> =>
+      const cell = claimCell(`relation:${relId}`, req);
+      const send = (r: UpdateRelationRequest, resend?: ResendOutcome): Promise<unknown> =>
         runMutation(
           () => ontologyElementApi.updateRelation(ontologyId, relId, r),
           onSuccess,
           undefined,
-          r.expected
-            ? { label: '관계', overwrite: () => send({ ...r, expected: undefined }), onReload: opts?.onReload }
-            : undefined,
+          editConflictFor('관계', r, send, cell, opts?.onReload),
+          resend,
         );
       const onSuccess = (data: RelationMutation) => {
         // WD-1674: 서버가 관계 이름 바뀜에 맞춰 적재 간선의 type 도 고친다 — 캐시된 인스턴스 그래프가 옛 이름을 세지 않게
@@ -524,7 +724,7 @@ export function useOntologyElementMutations(ontologyId: number) {
       };
       return send(req);
     },
-    [ontologyId, queryClient, queryKey, graphQueryKey, runMutation],
+    [ontologyId, queryClient, queryKey, graphQueryKey, runMutation, claimCell],
   );
 
   // WD-1671: 충돌 창의 세 선택. 다시 불러오기 = 스키마를 다시 받고 그 칸 입력값을 서버 값으로 맞춘다(내 입력 버림).
@@ -534,24 +734,53 @@ export function useOntologyElementMutations(ontologyId: number) {
     await queryClient.refetchQueries({ queryKey });
     // 재조회 결과가 화면에 그려지고 effect 가 끝난 뒤 입력값을 맞춘다(옛 값으로 맞춰지는 틈을 없앤다).
     await new Promise((resolve) => setTimeout(resolve, 0));
-    info?.onReload?.();
+    info?.parts.forEach((part) => part.onReload?.());
     // 기다리는 사이 합쳐 들어온 새 충돌(다른 객체)은 지우지 않는다 — 내가 처리한 그 충돌일 때만 닫는다.
     setEditConflict((cur) => (cur === info ? null : cur));
     // 충돌로 남은 오류 표시를 거둔다 — 다른 저장이 진행 중이 아닐 때만(진행 중이면 그 요청이 상태를 정한다).
-    if (pendingRef.current === 0) setSaveState('idle');
-  }, [editConflict, queryClient, queryKey]);
+    // WD-1720 리뷰 후속: 다른 칸의 넘긴 실패가 남았으면 거두지 않는다. 다시 불러온 칸의 옛 실패는 그 칸의 새 요청이 나갈 때
+    // 이미 낡은 것이 돼(isSuperseded) syncHandedOff 가 뺀다 — 버린 값이 나중에 칩 「재시도」로 나가지 않는다.
+    if (pendingRef.current === 0 && !syncHandedOff()) {
+      setCanRetry(lastFailedRef.current !== null);
+      setSaveState('idle');
+    }
+  }, [editConflict, queryClient, queryKey, syncHandedOff]);
   const overwriteConflict = useCallback(async () => {
     const info = editConflict;
-    await info?.overwrite();
-    setEditConflict((cur) => (cur === info ? null : cur));
-  }, [editConflict]);
-  const dismissConflict = useCallback(() => setEditConflict(null), []);
+    // WD-1720: 다시 보내면 될 실패가 남으면 창을 닫지 않는다 — 닫으면 저장 안 된 변경이 안내 없이 사라진 것처럼 보인다.
+    // 404 처럼 다시 보내도 소용없는 실패는 끝난 것으로 보고 닫는다(토스트가 까닭을 알리고, 남겨 두면 같은 실패만 되풀이한다).
+    if (!info) return;
+    if (await overwriteParts(info.parts, isOutdated)) setEditConflict((cur) => (cur === info ? null : cur));
+    // WD-1720 리뷰 후속: 그사이 창이 닫혔으면(요청 중 Esc 등) 다시 보낼 길이 없으니 남은 실패 칸을 칩 「재시도」로 넘긴다.
+    const open = editConflictRef.current?.parts ?? [];
+    // 같은 칸의 새 요청에 밀려난 옛 칸은 넘기지도, 오류로 세지도 않는다 — 그 칸의 상태는 새 요청이 정한다.
+    const current = info.parts.filter((part) => !isSuperseded(part));
+    const orphaned = current.filter((part) => part.result() === 'failedRetryable' && !open.includes(part));
+    if (orphaned.length > 0) {
+      handOffToChip(orphaned);
+    } else if (current.some((part) => part.result() !== 'saved')) {
+      // 합친 덮어쓰기에서 뒤 칸 재전송의 begin() 이 앞 칸 실패 표시를 지워 칩이 「저장됨」이 되지 않게 오류로 다시 둔다
+      // (앞 칸이 400·404 처럼 끝난 실패여서 창이 닫히는 때도 같다).
+      hadErrorRef.current = true;
+      setSaveState('error');
+    }
+  }, [editConflict, handOffToChip, isOutdated, isSuperseded]);
+  // WD-1720 리뷰 후속: 재전송이 다시 보내면 될 실패로 남은 채 「계속 편집」·Esc 로 닫으면 칩 「재시도」로 넘긴다.
+  // 덮어쓰기를 한 번도 고르지 않은 채 닫은 칸은 넘기지 않는다 — 입력을 남겨 두고 계속 고치겠다는 뜻이다.
+  // 재전송이 진행 중이면 넘기지 않는다 — 그 결과를 기다리는 overwriteConflict 가 창이 닫힌 것을 보고 정한다(성공하면 넘길 것이 없다).
+  const dismissConflict = useCallback(() => {
+    const info = editConflictRef.current;
+    setEditConflict(null);
+    const failed = info?.parts.filter((part) => !part.busy() && part.result() === 'failedRetryable') ?? [];
+    if (failed.length > 0) handOffToChip(failed);
+  }, [handOffToChip]);
 
   const deleteRelation = useCallback(
     (relId: number) =>
       runMutation(
         () => ontologyElementApi.deleteRelation(ontologyId, relId),
         (data) => {
+          discardDeleted(`relation:${relId}`);
           // WD-1674: 서버가 이 관계의 적재 간선도 지웠다 — 캐시된 인스턴스 그래프에 유령 간선이 남지 않게 무효화한다.
           // commitMutation 은 스키마 캐시가 비어 있으면 일찍 끝나므로 그 앞에서 무조건 건다.
           queryClient.invalidateQueries({ queryKey: graphQueryKey });
@@ -561,7 +790,7 @@ export function useOntologyElementMutations(ontologyId: number) {
           }));
         },
       ),
-    [ontologyId, queryClient, queryKey, graphQueryKey, runMutation],
+    [ontologyId, queryClient, queryKey, graphQueryKey, runMutation, discardDeleted],
   );
 
   // 반환 객체를 메모한다(WD-1355) — 매 렌더 새 객체면 이 값을 prop 으로 받는 메모 컴포넌트(지식 모델 인스펙터)가
