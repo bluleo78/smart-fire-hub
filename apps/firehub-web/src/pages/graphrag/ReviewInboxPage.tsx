@@ -24,7 +24,7 @@ import { Tabs, TabsControlsContent, TabsList, TabsTrigger } from '@/components/u
 import { LIST_SYNC_INTERVAL_MS } from '@/hooks/queries/listSync';
 import { useMyPermissions } from '@/hooks/queries/useMyPermissions';
 import {
-  REVIEW_ITEMS_QUERY_KEY, reviewItemsPendingKey,
+  flattenUniquePending, REVIEW_ITEMS_QUERY_KEY, reviewItemsPendingKey, splitMissingPendingIds,
   useApproveReviewItem, useRejectReviewItem, useReviewItemEvidence, useReviewItemsPending,
 } from '@/hooks/queries/useReviewItems';
 import { TABLE_FOCUS_RETURN_CLASS, useListRetryFocus } from '@/hooks/useListRetryFocus';
@@ -272,7 +272,8 @@ export default function ReviewInboxPage() {
   const colCount = canDecide ? 4 : 3;
   // 무한스크롤 페이지 배열을 표가 쓰는 단일 목록으로 펼친다(#422).
   // 같은 data 면 같은 배열을 돌려준다 — 대화상자 여닫기 같은 다른 상태 변경에 행 목록(memo)이 다시 그려지지 않게(WD-1688)
-  const pending = useMemo(() => data?.pages.flat(), [data]);
+  // WD-1717 리뷰 후속: 재조회가 오프셋 페이지를 차례로 받는 사이 목록이 바뀌면 같은 id 가 두 페이지에 올 수 있어 id 로 거른다.
+  const pending = useMemo(() => flattenUniquePending(data?.pages), [data]);
   // 조회 권한 부족(403)으로 목록을 아예 못 본 상태 — 「항목 없음」 대신 권한 안내를 보이는 기준 (WD-126).
   // WD-1711 리뷰 후속: 행이 보이는 채 재조회만 403 이면 표 위 낡은 목록 배너가 권한을 알리므로 여기서 뺀다 —
   // 넣으면 조회 전용 안내(review-readonly-notice)가 사라져, 보이는 행을 왜 처리할 수 없는지 알 길이 없어진다.
@@ -335,22 +336,33 @@ export default function ReviewInboxPage() {
   // 이탈 확인 창(isDirty)을 띄운다. 같은 탭 필터에서 직전 성공 목록에 있다가 새 목록에서 빠진 id 만 지운다.
   // 현재 탭 목록에 없다는 이유만으로는 지우지 않는다 — 다른 탭 항목의 정정값은 탭을 오가며 유지해야 한다(WD-1655).
   // 필터가 바뀐 직후의 첫 데이터는 비교 기준이 아니므로 기준만 새로 잡는다.
-  const prevPendingRef = useRef<{ filter: ReviewItemType | undefined; ids: Set<number> } | null>(null);
-  // WD-1717 자체 리뷰: 초점이 표 안(행의 입력·버튼)에 있었는지 — 폴링이 그 행을 빼면 초점이 body 로 떨어진다.
-  // 언마운트된 요소는 blur 를 내지 않으므로, 표 밖으로 옮긴 경우에만 거짓이 되고 행이 사라진 경우에는 참으로 남는다.
-  const focusInTableRef = useRef(false);
+  // ids 는 목록 순서대로 든다 — 다음 페이지가 남은 경우 페이지 경계로 밀렸을 수 있는 꼬리를 가려내려고 순서가 필요하다.
+  // uncertain 은 처리됐는지 다음 페이지로 밀렸는지 아직 모르는 id — 버리지 않고 다음 비교로 넘겨 다시 판정한다.
+  const prevPendingRef = useRef<{ filter: ReviewItemType | undefined; ids: number[]; uncertain: number[] } | null>(null);
+  // WD-1717 리뷰 후속: 표 안에서 초점을 받은 요소(표 자체·표 밖이면 null) — 폴링이 그 행을 빼면 초점이 body 로 떨어진다.
+  // 「표 안에 초점이 있었다」는 참/거짓만 들면, 행이 blur 없이 언마운트돼 참으로 남은 뒤
+  // 무관한 행이 빠질 때 초점·스크롤을 표로 옮겨 버린다. 그래서 그 요소가 실제로 문서에서 빠졌을 때만 옮긴다.
+  const focusedInTableRef = useRef<HTMLElement | null>(null);
+  // 목록이 바뀐 뒤 초점 든 요소가 사라졌으면(처리됨이든 다음 페이지로 밀렸든) 표(#337 복귀 지점)로 옮긴다 —
+  // 키보드 사용자가 페이지 맨 위로 튕기지 않게. 초점이 표 밖에 있었거나 다른 행이 빠졌으면 건드리지 않는다.
+  useEffect(() => {
+    const el = focusedInTableRef.current;
+    if (!el || el.isConnected) return;
+    focusedInTableRef.current = null;
+    const active = document.activeElement;
+    if (!active || active === document.body) retryTableProps.ref.current?.focus();
+  }, [pending, retryTableProps.ref]);
   useEffect(() => {
     if (!pending) return;
-    const ids = new Set(pending.map((r) => r.id));
+    const ids = pending.map((r) => r.id);
     const prev = prevPendingRef.current;
-    prevPendingRef.current = { filter, ids };
-    if (!prev || prev.filter !== filter) return;
-    const removed = [...prev.ids].filter((id) => !ids.has(id));
+    if (!prev || prev.filter !== filter) {
+      prevPendingRef.current = { filter, ids, uncertain: [] };
+      return;
+    }
+    const { removed, uncertain } = splitMissingPendingIds(prev, ids, hasNextPage);
+    prevPendingRef.current = { filter, ids, uncertain };
     if (removed.length === 0) return;
-    // 초점이 든 행이 사라졌으면 표(#337 복귀 지점)로 옮긴다 — 키보드 사용자가 페이지 맨 위로 튕기지 않게.
-    // 초점이 표 밖에 있었으면(탭·검색 등) 건드리지 않는다.
-    const active = document.activeElement;
-    if (focusInTableRef.current && (!active || active === document.body)) retryTableProps.ref.current?.focus();
     setCorrections((cur) => {
       if (!removed.some((id) => id in cur)) return cur;
       const rest = { ...cur };
@@ -363,7 +375,7 @@ export default function ReviewInboxPage() {
       for (const id of removed) next.delete(id);
       return next;
     });
-  }, [pending, filter, retryTableProps.ref]);
+  }, [pending, filter, hasNextPage]);
   // 확정 시 대상 행(=트리거 버튼)이 목록에서 사라지므로 포커스가 돌아갈 곳이 없다.
   // 표를 대체 복귀 지점으로 넘겨 키보드 사용자가 페이지 맨 위로 튕기지 않게 한다 (#337).
   // WD-1708: 「다시 시도」 초점 훅(useListRetryFocus)의 표 ref 를 그대로 쓴다 — 같은 표를 두 ref 로 따로 들지 않게.
@@ -547,8 +559,8 @@ export default function ReviewInboxPage() {
           data-focus-return
           data-testid="review-inbox-table"
           className={TABLE_FOCUS_RETURN_CLASS}
-          onFocus={() => { focusInTableRef.current = true; }}
-          onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) focusInTableRef.current = false; }}
+          onFocus={(e) => { focusedInTableRef.current = e.target === e.currentTarget ? null : (e.target as HTMLElement); }}
+          onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) focusedInTableRef.current = null; }}
         >
           <TableHeader>
             <TableRow>

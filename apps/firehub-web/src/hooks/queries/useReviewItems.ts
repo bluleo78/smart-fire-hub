@@ -1,9 +1,8 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { reviewItemsApi } from '../../api/reviewItems';
-import type { ReviewItemType } from '../../types/reviewItem';
-import { hasVisibleRows } from '../useListRetryFocus';
-import type { ListSyncOptions } from './listSync';
+import type { ReviewItemResponse, ReviewItemType } from '../../types/reviewItem';
+import { type ListSyncOptions, shouldPauseListPolling } from './listSync';
 import { ontologyGraphKey } from './useOntology';
 
 /**
@@ -34,6 +33,7 @@ export function reviewItemsPendingKey(itemType?: ReviewItemType) {
  * options.pauseOnError 가 true 면 보여 줄 행 없이 실패한 동안(오류 행·「다시 시도」) 주기 재조회를 멈춘다 —
  * 같은 실패를 주기마다 되풀이해 오류 행이 깜빡이지 않게(형제 useRoles 와 같은 관례, WD-1717 리뷰).
  * 받아 둔 행이 보이는 채 재조회가 실패한 경우(낡은 목록 배너, WD-1711)에는 멈추지 않아 다음 주기에 스스로 회복한다.
+ * 다만 403(권한 없음)은 다시 해도 같으므로 보이는 행이 있어도 멈춘다(형제 useAnalytics 목록과 같은 관례, WD-1604·WD-1717 리뷰 후속).
  */
 export function useReviewItemsPending(itemType?: ReviewItemType, options?: ListSyncOptions & { pauseOnError?: boolean }) {
   return useInfiniteQuery({
@@ -41,12 +41,61 @@ export function useReviewItemsPending(itemType?: ReviewItemType, options?: ListS
     queryFn: ({ pageParam }) => reviewItemsApi.getPending(itemType, pageParam, PAGE_SIZE).then((r) => r.data),
     initialPageParam: 0,
     getNextPageParam: (lastPage, allPages) => (lastPage.length === PAGE_SIZE ? allPages.length : undefined),
-    // 「보이는 행이 있는가」는 목록 오류 행 판단과 같은 hasVisibleRows 로 본다(형제 useRoles 와 같게) — 무한 조회라 페이지를 펼쳐 넘긴다
+    // 멈춤 기준은 대시보드 목록과 같은 shouldPauseListPolling(보이는 행 없음 또는 403) — 무한 조회라 페이지를 펼쳐 넘긴다
     refetchInterval: (query) =>
-      options?.pauseOnError && query.state.status === 'error' && !hasVisibleRows(query.state.data?.pages.flat())
+      options?.pauseOnError && shouldPauseListPolling({ ...query.state, data: query.state.data?.pages.flat() })
         ? false
         : options?.refetchInterval,
   });
+}
+
+/**
+ * 불러온 페이지들을 한 목록으로 펼치며 같은 id 는 처음 것만 남긴다(WD-1717 리뷰 후속).
+ * 오프셋 페이지라 주기 재조회가 페이지를 차례로 받는 사이 다른 세션이 앞에 항목을 더하거나 빼면
+ * 경계의 같은 항목이 두 페이지에 걸쳐 두 번 올 수 있다 — 그대로 그리면 React key 가 겹치고 같은 행이 두 줄 보인다.
+ */
+export function flattenUniquePending(pages: ReviewItemResponse[][] | undefined): ReviewItemResponse[] | undefined {
+  if (!pages) return undefined;
+  const seen = new Set<number>();
+  const out: ReviewItemResponse[] = [];
+  for (const row of pages.flat()) {
+    if (seen.has(row.id)) continue;
+    seen.add(row.id);
+    out.push(row);
+  }
+  return out;
+}
+
+/**
+ * 주기 재조회 뒤 직전 목록에서 빠진 id 를 「처리됨(removed)」과 「아직 모름(uncertain)」으로 가른다(WD-1717 리뷰 후속).
+ * 오프셋 페이지라 다음 페이지가 남아 있으면, 다른 세션이 앞에 항목을 더한 만큼 직전 목록의 꼬리가 아직 안 불러온
+ * 다음 페이지로 밀렸을 수 있다 — 밀린 행의 정정값·근거 펼침을 지우면 처리되지 않은 항목의 입력을 잃는다.
+ * - 밀릴 수 있는 것은 새 목록에 남은 마지막 직전 항목보다 뒤에 있던 id 뿐이고, 그 개수는 직전 목록 길이 안에
+ *   새로 들어온 id 수(ins)를 넘지 않는다. 그중 경계에 가까운(뒤쪽) 것부터 uncertain 으로 둔다.
+ * - uncertain 은 버리지 않고 다음 비교로 넘긴다. 다음 페이지를 더 불러왔거나(목록이 길어짐) 다음 페이지가 더 없는데도
+ *   여전히 보이지 않으면 처리된 것으로 본다. 같은 길이의 재조회에서는 그대로 넘긴다 — 밀린 채 다음 페이지에 있을 수 있다.
+ * 한계: 다음 페이지가 남은 채 새 항목이 계속 들어오면 uncertain 이 판정되지 않고 남아 그 행의 정정값이 이탈 확인 창을 띄울 수 있다 —
+ * 입력을 잃는 쪽보다 한 번 더 묻는 쪽이 안전해서다.
+ */
+export function splitMissingPendingIds(
+  prev: { ids: number[]; uncertain: number[] },
+  nextIds: number[],
+  hasNextPage: boolean,
+): { removed: number[]; uncertain: number[] } {
+  const nextSet = new Set(nextIds);
+  const prevAll = [...prev.ids, ...prev.uncertain];
+  const missing = prevAll.filter((id) => !nextSet.has(id));
+  if (!hasNextPage || missing.length === 0) return { removed: missing, uncertain: [] };
+  const prevSet = new Set(prevAll);
+  const ins = nextIds.slice(0, prev.ids.length).filter((id) => !prevSet.has(id)).length;
+  // 꼬리 = 직전 목록을 뒤에서부터 훑어 처음 남은 항목을 만나기 전까지 빠진 id(경계에 가까운 것이 앞)
+  const tail: number[] = [];
+  for (let i = prev.ids.length - 1; i >= 0 && !nextSet.has(prev.ids[i]); i--) tail.push(prev.ids[i]);
+  const pushed = tail.slice(0, ins);
+  // 다음 페이지를 더 불러온(목록이 길어진) 뒤에도 보이지 않는 uncertain 은 처리된 것이다
+  const carried = nextIds.length > prev.ids.length ? [] : prev.uncertain.filter((id) => !nextSet.has(id));
+  const uncertain = new Set([...carried, ...pushed]);
+  return { removed: missing.filter((id) => !uncertain.has(id)), uncertain: [...uncertain] };
 }
 
 export function useReviewItemEvidence(id: number, enabled: boolean) {

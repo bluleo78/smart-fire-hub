@@ -9,6 +9,8 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { ReviewItemResponse } from '../../types/reviewItem';
+
 const getPendingMock = vi.fn();
 vi.mock('../../api/reviewItems', () => ({
   reviewItemsApi: {
@@ -17,7 +19,7 @@ vi.mock('../../api/reviewItems', () => ({
 }));
 
 import { LIST_SYNC_INTERVAL_MS } from './listSync';
-import { useReviewItemsPending } from './useReviewItems';
+import { flattenUniquePending, splitMissingPendingIds, useReviewItemsPending } from './useReviewItems';
 
 /** 테스트마다 새 QueryClient 로 감싸 캐시가 다른 테스트로 새지 않게 한다 */
 function wrapper() {
@@ -77,5 +79,81 @@ describe('useReviewItemsPending 주기 재조회 (WD-1717)', () => {
     await vi.advanceTimersByTimeAsync(LIST_SYNC_INTERVAL_MS);
     await waitFor(() => expect(getPendingMock).toHaveBeenCalledTimes(2));
     expect(getPendingMock.mock.calls.map((c) => c[1])).toEqual([0, 1]);
+  });
+
+  // WD-1717 리뷰 후속 4: 행이 보이는 채 재조회가 403 이면 다시 해도 같으므로 주기를 멈춘다(형제 useAnalytics 와 같게).
+  // 500 같은 일시 실패는 이어 가 다음 주기에 스스로 회복한다.
+  it.each([
+    { status: 403, pauses: true },
+    { status: 500, pauses: false },
+  ])('pauseOnError 면 보이는 행이 있는 채 $status 재조회 뒤 주기를 멈추는가: $pauses', async ({ status, pauses }) => {
+    const err = Object.assign(new Error(String(status)), { isAxiosError: true, response: { status, data: {} } });
+    getPendingMock.mockImplementationOnce(() => Promise.resolve({ data: [{ id: 1 }] }));
+    const { result } = renderHook(
+      () => useReviewItemsPending('synonym_merge', { refetchInterval: LIST_SYNC_INTERVAL_MS, pauseOnError: true }),
+      { wrapper: wrapper() },
+    );
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    getPendingMock.mockImplementation(() => Promise.reject(err));
+
+    await vi.advanceTimersByTimeAsync(LIST_SYNC_INTERVAL_MS);
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(result.current.data?.pages.flat()).toHaveLength(1);
+    const calls = getPendingMock.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(LIST_SYNC_INTERVAL_MS * 2);
+    if (pauses) expect(getPendingMock).toHaveBeenCalledTimes(calls);
+    else await waitFor(() => expect(getPendingMock.mock.calls.length).toBeGreaterThan(calls));
+  });
+});
+
+// WD-1717 리뷰 후속 2: 재조회 중 목록이 바뀌어 경계 항목이 두 페이지에 걸쳐 오면 한 번만 남긴다
+describe('flattenUniquePending', () => {
+  it('같은 id 는 처음 것만 남기고 순서를 지킨다', () => {
+    const r = (id: number) => ({ id }) as ReviewItemResponse;
+    expect(flattenUniquePending([[r(1), r(2), r(3)], [r(3), r(4)]])?.map((x) => x.id)).toEqual([1, 2, 3, 4]);
+  });
+
+  it('페이지가 없으면 undefined', () => {
+    expect(flattenUniquePending(undefined)).toBeUndefined();
+  });
+});
+
+// WD-1717 리뷰 후속 1: 직전 목록에서 빠진 id 를 처리됨/아직 모름으로 가른다
+describe('splitMissingPendingIds', () => {
+  it('다음 페이지가 없으면 빠진 id 는 모두 처리됨이다', () => {
+    expect(splitMissingPendingIds({ ids: [1, 2, 3], uncertain: [] }, [1, 3], false)).toEqual({ removed: [2], uncertain: [] });
+  });
+
+  it('앞에 새 항목이 들어와 꼬리가 밀렸으면 그 꼬리는 아직 모름으로 둔다', () => {
+    expect(splitMissingPendingIds({ ids: [1, 2, 3], uncertain: [] }, [9, 1, 2], true)).toEqual({ removed: [], uncertain: [3] });
+  });
+
+  it('남은 항목보다 앞에서 빠진 id 는 다음 페이지가 있어도 처리됨이다', () => {
+    expect(splitMissingPendingIds({ ids: [1, 2, 3], uncertain: [] }, [9, 1, 3], true)).toEqual({ removed: [2], uncertain: [] });
+  });
+
+  it('새 항목이 없으면 꼬리가 빠져도 밀린 것이 아니다(처리됨)', () => {
+    expect(splitMissingPendingIds({ ids: [1, 2, 3], uncertain: [] }, [1, 2], true)).toEqual({ removed: [3], uncertain: [] });
+  });
+
+  it('꼬리에서 빠진 수가 새 항목 수보다 많으면 경계에 가까운 것만 아직 모름이다', () => {
+    expect(splitMissingPendingIds({ ids: [1, 2, 3, 4], uncertain: [] }, [9, 1], true)).toEqual({ removed: [2, 3], uncertain: [4] });
+  });
+
+  it('아직 모름이던 id 는 「더 보기」로 다음 페이지만 붙었는데도 없으면 처리됨이다', () => {
+    // 직전 길이(2) 안에 새 id 가 없다 — 다음 페이지 [5, 6] 이 뒤에 붙었을 뿐
+    expect(splitMissingPendingIds({ ids: [9, 1], uncertain: [3] }, [9, 1, 5, 6], true)).toEqual({ removed: [3], uncertain: [] });
+  });
+
+  it('아직 모름이던 id 가 다시 보이면 어느 쪽에도 넣지 않는다', () => {
+    expect(splitMissingPendingIds({ ids: [9, 1], uncertain: [3] }, [9, 1, 3], false)).toEqual({ removed: [], uncertain: [] });
+  });
+
+  it('아직 모름이던 id 는 같은 목록 재조회에서는 그대로 넘긴다(다음 페이지에 있을 수 있다)', () => {
+    expect(splitMissingPendingIds({ ids: [9, 1], uncertain: [3] }, [9, 1], true)).toEqual({ removed: [], uncertain: [3] });
+  });
+
+  it('아직 모름이던 id 는 새 항목이 또 들어오면 다시 넘긴다', () => {
+    expect(splitMissingPendingIds({ ids: [9, 1], uncertain: [3] }, [8, 9], true)).toEqual({ removed: [], uncertain: [3, 1] });
   });
 });
