@@ -1787,7 +1787,8 @@ export default function OntologyPage() {
               ) : (
                 <div className="flex h-full flex-col p-3">
                   {/* 비-active 상태 안내 — active면 null을 반환해 아무것도 차지하지 않는다. */}
-                  <OntologyStatusBanner ontology={selectedOntology} />
+                  {/* 목록 요약 entityCount 는 요소 CRUD 뒤 낡으므로, 살아 있는 스키마의 타입 수로 활성화 가능 여부를 판정한다(WD-1710). */}
+                  <OntologyStatusBanner ontology={{ ...selectedOntology, entityCount: selectedSchema.entities.length }} />
                   <div className="min-h-0 flex-1">
                     {selectedSchema.entities.length === 0 ? (
                       <OntologyEmptyState

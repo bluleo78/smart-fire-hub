@@ -12,6 +12,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ontologyElementApi } from '@/api/ontology-element';
 import type { OntologySchema } from '@/types/ontology';
 
+import { createDraftOntologySummary } from '../../../e2e/factories/mapping.factory';
 import { useOntologyElementMutations } from './useOntologyElement';
 
 vi.mock('@/api/ontology-element', () => ({
@@ -468,5 +469,46 @@ describe('useOntologyElementMutations — 그래프 캐시 무효화(WD-1646)', 
     } as never);
     await result.current.updateEntityType(1, { description: '설명' });
     expect(spy).not.toHaveBeenCalledWith({ queryKey: GRAPH_KEY });
+  });
+});
+
+describe('useOntologyElementMutations — 목록 캐시 타입 수(WD-1710)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  // 목록 entityCount 가 낡으면 데이터셋 매핑 탭 배너가 타입을 만든 초안의 「활성화」를 막는다 — 응답으로 직접 고치는지 본다
+  function seedSummaries(queryClient: QueryClient) {
+    const summary = (id: number, entityCount: number) => createDraftOntologySummary({ id, entityCount });
+    queryClient.setQueryData(['ontologies', 'all'], [summary(ONTOLOGY_ID, 0), summary(99, 4)]);
+    queryClient.setQueryData(['ontologies', 'draft'], [summary(ONTOLOGY_ID, 0)]);
+  }
+  const countOf = (queryClient: QueryClient, key: unknown[], id: number) =>
+    queryClient.getQueryData<{ id: number; entityCount: number }[]>(key)?.find((o) => o.id === id)?.entityCount;
+
+  it('타입을 추가하면 모든 목록 캐시의 그 온톨로지 entityCount 가 1 오르고, 재조회는 없다', async () => {
+    const { queryClient, result } = setup();
+    seedSummaries(queryClient);
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    vi.mocked(ontologyElementApi.addEntityType).mockResolvedValue({
+      data: { schemaVersion: 4, entityType: { id: 2, type: '소화기', description: '', naming: '', resolution: 'exact', properties: [] } },
+    } as never);
+    await result.current.addEntityType({ type: '소화기', description: '', naming: '', resolution: 'exact' });
+    await waitFor(() => expect(countOf(queryClient, ['ontologies', 'all'], ONTOLOGY_ID)).toBe(1));
+    expect(countOf(queryClient, ['ontologies', 'draft'], ONTOLOGY_ID)).toBe(1);
+    // 다른 온톨로지는 그대로
+    expect(countOf(queryClient, ['ontologies', 'all'], 99)).toBe(4);
+    expect(invalidateSpy).not.toHaveBeenCalled();
+  });
+
+  it('타입을 지우면 entityCount 가 1 내려가되 0 밑으로는 내려가지 않는다', async () => {
+    const { queryClient, result } = setup();
+    seedSummaries(queryClient);
+    vi.mocked(ontologyElementApi.deleteEntityType).mockResolvedValue({
+      data: { schemaVersion: 4, deletedRelationIds: [] },
+    } as never);
+    await result.current.deleteEntityType(1);
+    expect(countOf(queryClient, ['ontologies', 'all'], ONTOLOGY_ID)).toBe(0);
+    expect(countOf(queryClient, ['ontologies', 'all'], 99)).toBe(4);
   });
 });

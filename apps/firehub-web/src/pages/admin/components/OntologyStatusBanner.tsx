@@ -1,4 +1,5 @@
 import { AlertTriangle, Archive } from 'lucide-react';
+import { useId } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { InlineBanner } from '@/components/ui/inline-banner';
@@ -6,6 +7,7 @@ import { useCanWriteOntology, useOntologyStatusTransition } from '@/hooks/querie
 import type { OntologySummary } from '@/types/ontology';
 
 interface OntologyStatusBannerProps {
+  /** 엔티티 타입 수(entityCount)로 활성화 가능 여부를 판정한다 — 스키마를 든 화면은 살아 있는 수로 덮어 넘긴다 */
   ontology: OntologySummary;
 }
 
@@ -19,6 +21,8 @@ interface OntologyStatusBannerProps {
 export default function OntologyStatusBanner({ ontology }: OntologyStatusBannerProps) {
   const canWrite = useCanWriteOntology();
   const { transition, isPending } = useOntologyStatusTransition();
+  // 활성화를 막는 이유 문구를 버튼의 aria-describedby 로 잇기 위한 id (훅은 조기 return 앞에 둔다)
+  const reasonId = useId();
 
   // active는 정상 상태 — 배너를 띄우지 않는다.
   if (ontology.status === 'active') return null;
@@ -27,7 +31,10 @@ export default function OntologyStatusBanner({ ontology }: OntologyStatusBannerP
   const isDraft = ontology.status === 'draft';
   const actionLabel = isDraft ? '활성화' : '복귀';
 
-  // 엔티티 0개 활성화는 400 — 서버 메시지("엔티티 타입은 최소 1개…")를 실패 문구로 그대로 보여준다.
+  // 엔티티 0개 초안은 서버가 400 으로 거절하므로 클라이언트가 미리 막고 이유를 보인다(WD-1710).
+  // 사전조건은 여기서 막고, 서버 400 은 경합 등을 위한 최후 방어선으로 실패 토스트에 남는다.
+  // 쓰기 권한이 없으면 버튼도 타입 만들기도 없으니 「만든 뒤 활성화」 안내는 보이지 않는다
+  const blocked = canWrite && isDraft && ontology.entityCount === 0;
   const run = () =>
     transition({
       id: ontology.id,
@@ -44,7 +51,13 @@ export default function OntologyStatusBanner({ ontology }: OntologyStatusBannerP
       className="mb-4"
       actions={
         canWrite ? (
-          <Button size="sm" onClick={run} disabled={isPending}>
+          <Button
+            size="sm"
+            variant={blocked ? 'outline' : 'default'}
+            onClick={run}
+            disabled={isPending || blocked}
+            aria-describedby={blocked ? reasonId : undefined}
+          >
             {actionLabel}
           </Button>
         ) : undefined
@@ -53,6 +66,12 @@ export default function OntologyStatusBanner({ ontology }: OntologyStatusBannerP
       {isDraft
         ? '이 온톨로지는 초안입니다. 데이터셋에 바인딩할 수 없습니다.'
         : '은퇴한 온톨로지입니다. 신규 바인딩은 할 수 없고, 기존 적재 데이터는 그대로 조회됩니다.'}
+      {blocked && (
+        <>
+          {' '}
+          <span id={reasonId}>엔티티 타입을 1개 이상 만든 뒤 활성화할 수 있습니다.</span>
+        </>
+      )}
     </InlineBanner>
   );
 }
