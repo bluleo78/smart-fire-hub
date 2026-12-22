@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import axios from 'axios';
 import { FilterX } from 'lucide-react';
-import { memo, useCallback, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 
@@ -23,7 +23,7 @@ import { TableSkeletonRows } from '@/components/ui/table-skeleton';
 import { Tabs, TabsControlsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useMyPermissions } from '@/hooks/queries/useMyPermissions';
 import {
-  REVIEW_ITEMS_QUERY_KEY,
+  REVIEW_ITEMS_QUERY_KEY, reviewItemsPendingKey,
   useApproveReviewItem, useRejectReviewItem, useReviewItemEvidence, useReviewItemsPending,
 } from '@/hooks/queries/useReviewItems';
 import { TABLE_FOCUS_RETURN_CLASS, useListRetryFocus } from '@/hooks/useListRetryFocus';
@@ -252,7 +252,7 @@ export default function ReviewInboxPage() {
   };
   const {
     data, isLoading, isError, error, hasNextPage, fetchNextPage, isFetchingNextPage,
-    isFetchNextPageError, isPaused, isPending, isFetching, refetch, errorUpdatedAt,
+    isFetchNextPageError, isPaused, isPending, isFetching, refetch, errorUpdatedAt, dataUpdatedAt, isStale,
   } = useReviewItemsPending(filter);
   // 데이터 없이 paused(오프라인·재시도 멈춤)면 「검수 대기 중인 항목이 없습니다」 대신 연결 대기로 그린다(WD-971)
   const { waiting, offline } = useOfflinePaused({ data, isPaused });
@@ -272,12 +272,26 @@ export default function ReviewInboxPage() {
   // 누르면 쿼리가 pending 으로 돌아가 버튼이 사라지므로, 공용 훅이 초점을 표로 옮겼다가 재실패 시 버튼으로 되돌린다.
   // data 는 펼친 배열(pending)을 넘겨 빈 페이지 캐시도 「보이는 행 없음」으로 본다.
   // WD-1711: 행이 보이는 채 재조회가 실패하면 공용 훅이 만드는 staleBanner 를 표 위에 보인다.
-  const { tableProps: retryTableProps, retryAction, staleBanner } = useListRetryFocus({
+  // WD-1712: 무한 조회라 infinite 인자를 넘긴다 — 전체 재조회 실패 뒤 「더 보기」가 성공해도 배너를 남기는 기억의 동작은 훅 JSDoc 참고.
+  // 데이터가 없는 동안은 일반 목록으로 둔다. resetKey 는 탭 필터 쿼리 키에서 만든다.
+  const { tableProps: retryTableProps, retryAction, staleBanner, staleError } = useListRetryFocus({
     isPending, isError, isFetching, isPaused, data: pending, error, errorUpdatedAt, refetch,
+    infinite: data
+      ? { pageCount: data.pages.length, dataUpdatedAt, resetKey: reviewItemsPendingKey(filter).join('/'), isFetchNextPageError }
+      : undefined,
   });
   const approve = useApproveReviewItem();
   const reject = useRejectReviewItem();
   const queryClient = useQueryClient();
+  // 「더 보기」 성공은 쿼리의 무효화 표시(isInvalidated)를 지워, 낡은 앞 페이지를 아는 곳이 훅의 컴포넌트 state 뿐이 된다.
+  // 탭 전환·재마운트로 그 state 가 사라진 뒤 staleTime 안에 돌아오면 낡은 page 0 이 배너 없이 보이므로,
+  // 배너가 보이는데 쿼리가 낡지 않았다면 무효화 표시만 되살린다(refetchType 'none' — 다시 받지는 않는다).
+  // 한계: 다시 마운트되면 무효화 표시 덕에 전체를 다시 받는다; 그 재조회 중(또는 오프라인 멈춤)에는 배너 없이 낡은 행이 보일 수 있다 — 기억이 컴포넌트 state 라서다.
+  useEffect(() => {
+    if (staleError && !isStale) {
+      void queryClient.invalidateQueries({ queryKey: reviewItemsPendingKey(filter), exact: true, refetchType: 'none' });
+    }
+  }, [staleError, isStale, filter, queryClient]);
   const [processingId, setProcessingId] = useState<number | null>(null);
   // WD-1655: 속성 정정값(행 id → 입력값)을 행이 아니라 페이지가 든다. 행은 탭을 옮기면 언마운트돼
   // 행 안 state 로는 탭 왕복에 입력이 사라졌다. 값은 처리 성공·이미 처리됨(409)으로 행이 사라질 때만 지운다.
@@ -445,9 +459,9 @@ export default function ReviewInboxPage() {
         </TabsList>
 
         <TabsControlsContent value={filterTab} className="space-y-4">
-        {/* WD-1711: 낡은 행이 최신처럼 보이지 않게 재조회 실패를 알린다. 「더 보기」 실패도 isError 라 훅이 배너를 만들지만
-            그 실패는 LoadMoreFailure 가 이미 알리므로 이중 알림을 막으려 뺀다. */}
-        {!isFetchNextPageError && staleBanner}
+        {/* WD-1711: 낡은 행이 최신처럼 보이지 않게 재조회 실패를 알린다. 「더 보기」 실패는 LoadMoreFailure 가 알리므로
+            훅이 배너를 만들지 않고(WD-1712), 전체 재조회 실패 기억이 있을 때만 「더 보기」 뒤에도 배너가 남는다. */}
+        {staleBanner}
         {/* tabIndex=-1: Tab 순서는 건드리지 않으면서 프로그램적으로 포커스를 받을 수 있게 한다(#337 복귀 지점).
             포커스 링은 지우지 않는다 — 복귀 지점이 보이지 않으면 SC 2.4.7 위반으로 결함을 바꿔 심는 셈이다. */}
         {/* 고대비 초점 복귀 지점 표지 — 이유는 index.css 참조(WD-949) */}

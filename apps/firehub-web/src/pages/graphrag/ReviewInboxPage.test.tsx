@@ -12,6 +12,7 @@ import { http, HttpResponse, type RequestHandler } from 'msw';
 import { Link } from 'react-router-dom';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { reviewItemsPendingKey } from '@/hooks/queries/useReviewItems';
 import { expectSelectedTabControlsPanel } from '@/test/screenAssertions';
 import type { ReviewItemResponse } from '@/types/reviewItem';
 
@@ -280,6 +281,79 @@ describe('행이 보이는 채 재조회 실패 — 낡은 목록 배너 (WD-171
 
     expect(screen.queryByText(/목록을 새로 불러오지 못했습니다/)).toBeNull();
     expect(screen.getAllByRole('button', { name: '다시 시도' })).toHaveLength(1);
+  });
+});
+
+describe('전체 재조회 실패 뒤 「더 보기」 — 낡은 목록 배너 (WD-1712)', () => {
+  const STALE_500 = '목록을 새로 불러오지 못했습니다. 보이는 내용이 최신이 아닐 수 있습니다.';
+  const LOAD_MORE_FAILED = '다음 목록을 불러오지 못했습니다. 다시 시도하세요.';
+
+  /**
+   * 50행 첫 페이지를 띄운 뒤 첫 행을 승인해 무효화 재조회(page=0 의 2번째 요청)가 500 으로 실패하게 만든다.
+   * 왜: 「전체 재조회 실패 → 더 보기」 순서를 화면 흐름 그대로 재현하려고. 그 뒤 page=0 은 성공, page=1 은 인자로 응답을 정한다.
+   */
+  async function failRefetchThenShowMore(page1: (n: number) => unknown | Promise<unknown>) {
+    const page0 = Array.from({ length: 50 }, (_, i) =>
+      createSynonymReviewItem({ id: i + 1, payload: { entityType: 'Cause', nameA: `요인${i}`, nameB: `누전${i}` } }));
+    let page0Calls = 0;
+    let page1Calls = 0;
+    const list = listHandler(async (url) => {
+      if (url.searchParams.get('page') === '1') return page1(++page1Calls);
+      page0Calls += 1;
+      if (page0Calls !== 2) return page0;
+      return errorResponse(500, 'boom');
+    });
+    const approve = captureRequests('post', `${LIST}/1/approve`, () => createSynonymReviewItem({ id: 1, status: 'approved' }));
+    const view = renderInbox([list.handler, approve.handler]);
+    expect(await screen.findByText('요인0')).toBeInTheDocument();
+    await view.user.click(screen.getAllByRole('button', { name: /— 승인$/ })[0]);
+    await view.user.click(confirmAction());
+    await waitFor(() => expect(page0Calls).toBe(2));
+    expect(await screen.findByText(STALE_500)).toBeInTheDocument();
+    return { view, list };
+  }
+
+  const lastPage = () => [createSynonymReviewItem({ id: 999, payload: { entityType: 'Cause', nameA: '51번째항목', nameB: '누전999' } })];
+
+  it('재조회 500 뒤 「더 보기」가 성공해도 배너가 남고, 「다시 시도」 전체 재조회가 성공하면 사라진다', async () => {
+    const { view, list } = await failRefetchThenShowMore(() => lastPage());
+
+    await view.user.click(await screen.findByRole('button', { name: '더 보기' }));
+    expect(await screen.findByText('51번째항목')).toBeInTheDocument();
+    // 「더 보기」가 성공했어도 앞 페이지는 여전히 낡았다 — 배너가 남아야 한다
+    expect(screen.getByText(STALE_500)).toBeInTheDocument();
+
+    // 이 시점 「다시 시도」 는 배너의 것 하나뿐이다
+    await view.user.click(screen.getByRole('button', { name: '다시 시도' }));
+    await waitFor(() => expect(screen.queryByText(STALE_500)).toBeNull());
+    // 전체 재조회는 앞 페이지(page=0)와 이어 받은 page=1 을 모두 다시 받는다
+    const pages = list.calls.map((c) => c.url.searchParams.get('page'));
+    expect(pages.slice(-2)).toEqual(['0', '1']);
+  });
+
+  it('재조회 500 → 「더 보기」 성공(배너 유지) 뒤 무효화 표시가 되살아나 탭을 왕복하면 전체 목록을 다시 받는다 (리뷰 후속)', async () => {
+    const { view, list } = await failRefetchThenShowMore(() => lastPage());
+    await view.user.click(await screen.findByRole('button', { name: '더 보기' }));
+    expect(await screen.findByText('51번째항목')).toBeInTheDocument();
+    expect(screen.getByText(STALE_500)).toBeInTheDocument();
+    // 「더 보기」 성공이 isInvalidated 를 지워도 화면이 다시 세워 둬야, 탭 전환·재마운트 뒤 낡은 page 0 이 배너 없이 보이지 않는다
+    await waitFor(() => expect(view.queryClient.getQueryState(reviewItemsPendingKey())?.isInvalidated).toBe(true));
+    const allPage0 = () => list.calls.filter((c) => !c.url.searchParams.get('itemType') && c.url.searchParams.get('page') === '0').length;
+    const before = allPage0();
+
+    await view.user.click(screen.getByRole('tab', { name: '동의어' }));
+    await waitFor(() => expect(screen.getByRole('tab', { name: '동의어' })).toHaveAttribute('aria-selected', 'true'));
+    await view.user.click(screen.getByRole('tab', { name: '전체' }));
+    await waitFor(() => expect(allPage0()).toBeGreaterThan(before));
+  });
+
+  it('재조회 500 뒤 「더 보기」도 실패하면 배너와 더 보기 실패 안내가 함께 보인다', async () => {
+    const { view } = await failRefetchThenShowMore(() => errorResponse(500, 'boom'));
+
+    await view.user.click(await screen.findByRole('button', { name: '더 보기' }));
+
+    expect(await screen.findByText(LOAD_MORE_FAILED)).toBeInTheDocument();
+    expect(screen.getByText(STALE_500)).toBeInTheDocument();
   });
 });
 

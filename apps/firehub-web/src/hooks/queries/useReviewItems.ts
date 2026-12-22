@@ -15,6 +15,13 @@ const QUERY_KEY = REVIEW_ITEMS_QUERY_KEY;
 const PAGE_SIZE = 50;
 
 /**
+ * pending 목록 쿼리 키 — 훅과 화면(낡음 표시 되살리기)이 같은 키를 쓰게 한 곳에서 만든다.
+ */
+export function reviewItemsPendingKey(itemType?: ReviewItemType) {
+  return [QUERY_KEY, 'pending', itemType ?? 'all'] as const;
+}
+
+/**
  * pending 검수 항목 무한스크롤 조회(#422) — pending 큐가 수백~수천 건으로 불어나도 한 번에
  * 전량을 불러오지 않는다. 백엔드가 opt-in page/size(생략 시 전체 반환)라 항상 명시적으로 넘긴다.
  * hasMore는 별도 응답 필드가 아니라 "받은 개수가 size와 같다"로 추론한다(#398 stale-page invalidate와
@@ -22,7 +29,7 @@ const PAGE_SIZE = 50;
  */
 export function useReviewItemsPending(itemType?: ReviewItemType) {
   return useInfiniteQuery({
-    queryKey: [QUERY_KEY, 'pending', itemType ?? 'all'],
+    queryKey: reviewItemsPendingKey(itemType),
     queryFn: ({ pageParam }) => reviewItemsApi.getPending(itemType, pageParam, PAGE_SIZE).then((r) => r.data),
     initialPageParam: 0,
     getNextPageParam: (lastPage, allPages) => (lastPage.length === PAGE_SIZE ? allPages.length : undefined),

@@ -24,6 +24,8 @@ interface Props {
   data: unknown;
   error: unknown;
   refetch: () => unknown;
+  infinite?: { pageCount: number; dataUpdatedAt: number; resetKey: string; isFetchNextPageError: boolean };
+  errorUpdatedAt?: number;
 }
 
 // 훅을 표·버튼·바깥 입력에 연결하는 시험용 컴포넌트 — 실제 페이지처럼 tableProps·retryAction 을 그대로 펼쳐 단다
@@ -552,6 +554,127 @@ describe('useListRetryFocus', () => {
       // 포털 안 요소의 mousedown 은 합성 이벤트로 표 핸들러까지 버블링되지만 DOM 상 표 밖이다
       fireEvent.mouseDown(screen.getByTestId('portal'));
       expect(table.getAttribute('tabindex')).toBe('-1');
+    });
+  });
+
+  describe('무한 조회 — 전체 재조회 실패 기억 (WD-1712)', () => {
+    const MSG_500 = '목록을 새로 불러오지 못했습니다. 보이는 내용이 최신이 아닐 수 있습니다.';
+    const MSG_403 = '목록을 새로 불러올 권한이 없습니다. 보이는 내용이 최신이 아닐 수 있습니다.';
+    const ROWS1 = [{ id: 1 }];
+    const ROWS2 = [{ id: 1 }, { id: 2 }];
+    const base = { isPending: false, refetch: vi.fn() };
+    // 무한 조회 인자 — 기본은 1쪽·성공 시각 1·쿼리 'all'
+    const inf = (over: Partial<NonNullable<Props['infinite']>> = {}) => ({
+      pageCount: 1, dataUpdatedAt: 1, resetKey: 'all', isFetchNextPageError: false, ...over,
+    });
+    // 행이 보이는 성공 상태(1쪽) — 조회가 끝날 때마다 dataUpdatedAt(성공)·errorUpdatedAt(실패)이 커진다
+    const ok = {
+      ...base, isError: false, isFetching: false, data: ROWS1, error: null, infinite: inf(), errorUpdatedAt: 0,
+    };
+    // 앞 페이지 전체 재조회 중 / 실패(errorUpdatedAt 2)
+    const fullFetching = { ...ok, isFetching: true };
+    const fullFailed = (error: unknown = new Error('500')) => ({ ...ok, isError: true, error, errorUpdatedAt: 2 });
+    // 「더 보기」 성공(dataUpdatedAt 3, 쪽이 1 → 2) — 조회 중 렌더 없이 곧바로 온다
+    const nextDone = { ...ok, data: ROWS2, infinite: inf({ pageCount: 2, dataUpdatedAt: 3 }), errorUpdatedAt: 2 };
+    // 전체 재조회 성공(dataUpdatedAt 3, 쪽 수는 그대로)
+    const fullDone = { ...ok, infinite: inf({ dataUpdatedAt: 3 }), errorUpdatedAt: 2 };
+    // 「더 보기」 실패(errorUpdatedAt 3)
+    const nextFailed = { ...ok, isError: true, error: new Error('next'), errorUpdatedAt: 3, infinite: inf({ isFetchNextPageError: true }) };
+
+    // 전체 실패 상태까지 만들어 두고 rerender 를 돌려준다
+    function renderFailed(error?: unknown) {
+      const r = render(<Harness {...ok} />);
+      r.rerender(<Harness {...fullFetching} />);
+      r.rerender(<Harness {...fullFailed(error)} />);
+      return r;
+    }
+
+    it('keeps banner after next page success even without any fetching render', () => {
+      const { rerender } = renderFailed();
+      expect(screen.getByText(MSG_500)).toBeInTheDocument();
+      // 조회 중 렌더 없이 타임스탬프·쪽 수만 바뀐다
+      rerender(<Harness {...nextDone} />);
+      expect(screen.getByText(MSG_500)).toBeInTheDocument();
+    });
+
+    it('clears banner after full refetch success', () => {
+      const { rerender } = renderFailed();
+      rerender(<Harness {...nextDone} />);
+      // 이어서 전체 재조회가 성공 — 쪽 수가 같거나 적다
+      rerender(<Harness {...nextDone} infinite={inf({ pageCount: 2, dataUpdatedAt: 4 })} />);
+      expect(screen.queryByText(MSG_500)).not.toBeInTheDocument();
+    });
+
+    it('clears banner when a cancelled next page is followed by a full refetch success (b)', () => {
+      const { rerender } = renderFailed();
+      // 취소된 「더 보기」는 타임스탬프를 바꾸지 않고, 곧바로 전체 재조회 성공(쪽 수 같음)이 온다
+      rerender(<Harness {...fullDone} />);
+      expect(screen.queryByText(MSG_500)).not.toBeInTheDocument();
+    });
+
+    it('keeps latched banner when next page fails', () => {
+      const { rerender } = renderFailed();
+      rerender(<Harness {...nextFailed} />);
+      expect(screen.getByText(MSG_500)).toBeInTheDocument();
+    });
+
+    it('shows no banner while a full refetch runs after a next page failure, then latches its failure (WD-1711 리뷰 후속 1)', () => {
+      const { rerender } = render(<Harness {...ok} />);
+      rerender(<Harness {...nextFailed} />);
+      // 무효화 재조회가 도는 동안 — RQ 는 isError 를 true 로 둔 채 isFetchNextPageError 를 false 로 바꾼다
+      const refetching = { ...nextFailed, isFetching: true, infinite: inf() };
+      rerender(<Harness {...refetching} />);
+      expect(screen.queryByText(MSG_500)).not.toBeInTheDocument();
+      // 그 재조회가 실패하면(errorUpdatedAt 4) 그때 기억해 배너를 보인다
+      rerender(<Harness {...refetching} isFetching={false} error={new Error('500')} errorUpdatedAt={4} />);
+      expect(screen.getByText(MSG_500)).toBeInTheDocument();
+    });
+
+    it('next page failure alone shows no banner', () => {
+      const { rerender } = render(<Harness {...ok} />);
+      rerender(<Harness {...nextFailed} />);
+      expect(screen.queryByText(MSG_500)).not.toBeInTheDocument();
+    });
+
+    it('paused full refetch keeps banner until success', () => {
+      const { rerender } = renderFailed();
+      rerender(<Harness {...fullFailed()} isPaused />);
+      expect(screen.getByText(MSG_500)).toBeInTheDocument();
+      rerender(<Harness {...fullFetching} />);
+      rerender(<Harness {...fullDone} />);
+      expect(screen.queryByText(MSG_500)).not.toBeInTheDocument();
+    });
+
+    it('drops the latch when resetKey changes during next page fetch (c)', () => {
+      const { rerender } = renderFailed();
+      // 「더 보기」 중 탭을 바꾼다 — 새 쿼리(신선한 캐시)는 다른 dataUpdatedAt 으로 온다
+      rerender(<Harness {...ok} infinite={inf({ resetKey: 'x', dataUpdatedAt: 9 })} data={[{ id: 9 }]} errorUpdatedAt={0} />);
+      expect(screen.queryByText(MSG_500)).not.toBeInTheDocument();
+    });
+
+    it('latched 403 keeps forbidden banner without retry', () => {
+      const { rerender } = renderFailed(forbidden());
+      expect(screen.getByText(MSG_403)).toBeInTheDocument();
+      rerender(<Harness {...nextDone} />);
+      expect(screen.getByText(MSG_403)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: '다시 시도' })).not.toBeInTheDocument();
+    });
+
+    it('latches full failure without a fetching render, keeps it after next page success', () => {
+      // 응답이 빨라 「조회 중」 렌더 없이 곧바로 실패 렌더가 온다
+      const { rerender } = render(<Harness {...ok} />);
+      rerender(<Harness {...fullFailed()} />);
+      expect(screen.getByText(MSG_500)).toBeInTheDocument();
+      rerender(<Harness {...nextDone} />);
+      expect(screen.getByText(MSG_500)).toBeInTheDocument();
+    });
+
+    it('plain list unchanged', () => {
+      const plain = { isPending: false, isFetching: false, data: ROWS1, refetch: vi.fn() };
+      const { rerender } = render(<Harness {...plain} isError error={new Error('x')} />);
+      expect(screen.getByText(MSG_500)).toBeInTheDocument();
+      rerender(<Harness {...plain} isError={false} error={null} />);
+      expect(screen.queryByText(MSG_500)).not.toBeInTheDocument();
     });
   });
 });

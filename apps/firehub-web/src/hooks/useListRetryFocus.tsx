@@ -1,5 +1,5 @@
 import { AlertTriangle } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { Button } from '../components/ui/button';
 import { InlineBanner } from '../components/ui/inline-banner';
@@ -61,6 +61,7 @@ export function useListRetryFocus({
   errorUpdatedAt,
   refetch,
   tableClassName,
+  infinite,
 }: {
   /** 쿼리가 pending(데이터 없이 조회 중) 인지 */
   isPending: boolean;
@@ -91,6 +92,22 @@ export function useListRetryFocus({
   refetch: () => unknown;
   /** 표에 더할 className — 포커스 링 className 과 cn() 으로 합친다 */
   tableClassName?: string;
+  /**
+   * 무한 조회 모드용 인자 (선택, WD-1712). 주면 무한 조회 모드 —
+   * 앞 페이지 전체 재조회가 실패했던 사실을 훅이 기억해, 「더 보기」가 성공해도 전체 재조회가 성공할 때까지 낡은 목록 배너를 남긴다.
+   * 안 주면(undefined) 일반 목록으로, 배너는 지금 쿼리 오류(isError)만으로 정한다.
+   * 하나만 빠져 조용히 틀리는 일을 막으려 네 값을 모두 필수로 묶었다.
+   */
+  infinite?: {
+    /** 불러온 페이지 수(data.pages.length) — 늘었으면 「더 보기」 성공, 아니면 전체 재조회 성공으로 가른다 */
+    pageCount: number;
+    /** 쿼리의 dataUpdatedAt — 성공한 조회가 끝났음을 알리는 값 */
+    dataUpdatedAt: number;
+    /** 쿼리를 가르는 값 — 바뀌면 다른 쿼리(예: 탭 필터)라 이전 쿼리의 실패 기억을 버린다 */
+    resetKey: string;
+    /** 지금 오류가 「더 보기」 조회의 것인지 — 그 오류는 앞 페이지 목록이 낡았다는 뜻이 아니므로 배너 기억에 넣지 않는다 */
+    isFetchNextPageError: boolean;
+  };
 }) {
   // placeholder(이전 쪽 행)는 진짜 data 가 아니므로 pending 으로 본다
   const isPending = isPendingProp || isPlaceholderData;
@@ -103,9 +120,59 @@ export function useListRetryFocus({
   // 배너가 사라지면 낡은 행이 최신처럼 보이기 때문이다(멈춘 동안 버튼은 retryBlocked 로 aria-disabled).
   // !isPlaceholderData 는 방어용 가드다 — React Query v5 는 오류가 나면 placeholder 를 버려 data 가 undefined 가 되므로 실제로는 거의 닿지 않는다.
   // 빈 목록([]·content 가 빈 쪽 응답)은 보이는 행이 없어 「보이는 내용이 낡았다」가 맞지 않으므로 배너를 띄우지 않는다.
-  const staleError = isError && hasVisibleRows(data) && !isPlaceholderData;
+  //
+  // 무한 조회 모드(WD-1712): 「더 보기」가 성공하면 isError 가 false 로 돌아와 앞 페이지가 아직 낡았는데도 배너가 사라진다.
+  // 그래서 「마지막 전체 조회의 오류」를 기억(latch)해 두고, 전체 재조회가 성공해야 지운다.
+  // 조회의 끝과 종류는 렌더에서 본 isFetching 전이가 아니라 정확한 값으로 가른다 —
+  // TanStack Query 는 알림을 묶어 보내 「조회 중」 렌더가 빠질 수 있기 때문이다.
+  //  - 성공한 조회가 끝났는가: dataUpdatedAt 의 변화
+  //  - 그것이 「더 보기」인가: 불러온 페이지 수(pageCount)가 늘었는가 (RQ 의 refetch 는 있던 페이지를 모두 다시 받으므로 전체 재조회는 같거나 적다)
+  //  - 실패한 조회가 끝났는가: errorUpdatedAt 의 변화
+  //  - 다른 쿼리(탭 전환)인가: resetKey 의 변화 — 이전 쿼리의 실패를 새 쿼리의 배너로 넘기지 않는다
+  // effect 가 아니라 렌더 중 상태 조정(이전 값과 비교해 바뀔 때만 setState)으로 한다 — effect 면 성공 직후 한 렌더 동안 배너가 깜빡인다.
+  // 지금 쿼리가 알리는 「전체 조회」 오류 — 「더 보기」 오류는 제외
+  const currentFullError = infinite && isError && !infinite.isFetchNextPageError ? error : null;
+  // 기억의 한 시점 — 쿼리·불러온 페이지 수·마지막 성공/실패 시각과, 기억된 전체 조회 오류
+  const snapshot = (latchedError: unknown) => ({
+    key: infinite?.resetKey, // 기억이 속한 쿼리 — 바뀌면 새 쿼리
+    pageCount: infinite?.pageCount, // 마지막으로 본 불러온 페이지 수
+    dataAt: infinite?.dataUpdatedAt, // 마지막으로 본 성공 시각
+    errorAt: errorUpdatedAt, // 마지막으로 본 실패 시각
+    error: latchedError, // 기억된 전체 조회 오류
+  });
+  const [latch, setLatch] = useState(() => snapshot(currentFullError));
+  // 이번 렌더에서 정한 기억 — 배너는 「지금 오류」가 아니라 이 값만 본다(WD-1711 리뷰 후속 1).
+  // 「더 보기」 실패 뒤 무효화 재조회가 도는 동안 RQ 는 isError 를 true 로 둔 채 isFetchNextPageError 를 false 로 바꾸므로
+  // (조회 방향이 forward 가 아니게 됨) 지금 오류로 판단하면 재조회가 실패하지 않았는데도 배너가 잠깐 뜬다.
+  // 기억은 조회가 끝난 순간(errorUpdatedAt 변화)의 isFetchNextPageError 로만 정해지므로 그 틈이 없다.
+  let latchedError = latch.error;
+  if (infinite) {
+    // 새 쿼리면 기준값을 지금 값으로 바꾸고(기억은 새 쿼리의 지금 전체 오류만) 같은 경로로 흘린다
+    const prev = infinite.resetKey !== latch.key ? snapshot(currentFullError) : latch;
+    const dataChanged = infinite.dataUpdatedAt !== prev.dataAt;
+    const errorChanged = errorUpdatedAt !== prev.errorAt;
+    let error = prev.error;
+    // 성공한 조회가 끝남 — 페이지가 늘었으면 「더 보기」라 기억 유지, 아니면 전체 재조회 성공이라 지운다
+    if (dataChanged && !(infinite.pageCount > (prev.pageCount ?? 0))) error = null;
+    // 실패한 조회가 끝남 — 같은 렌더에 성공도 겹쳤다면 실패가 더 나중일 때만 반영한다.
+    // 전체 조회의 실패면 기억하고, 「더 보기」 실패면 앞 기억을 그대로 둔다
+    if (errorChanged && (!dataChanged || (errorUpdatedAt ?? 0) >= infinite.dataUpdatedAt)) {
+      error = currentFullError ?? error;
+    }
+    latchedError = error;
+    const next = snapshot(error);
+    if (
+      next.key !== latch.key || next.pageCount !== latch.pageCount || next.dataAt !== latch.dataAt
+      || next.errorAt !== latch.errorAt || next.error !== latch.error
+    ) {
+      setLatch(next);
+    }
+  }
+  // 배너에 쓰는 오류 — 일반 목록은 지금 오류(오류 값이 비어도 실패는 실패라 true), 무한 조회는 이번 렌더의 기억
+  const staleSource = infinite ? latchedError : isError ? (error ?? true) : null;
+  const staleError = staleSource != null && hasVisibleRows(data) && !isPlaceholderData;
   // 낡은 목록인데 재조회가 403 — 권한 안내 배너로 남기고 「다시 시도」는 두지 않는다
-  const staleForbidden = staleError && isForbiddenError(error);
+  const staleForbidden = staleError && isForbiddenError(staleSource);
   const tableRef = useRef<HTMLTableElement>(null);
   const retryButtonRef = useRef<HTMLButtonElement | null>(null);
   // 재조회 결과를 기다리는 중인지 표시 — 끝나서 다시 실패하면 버튼으로 초점을 되돌린다
@@ -332,5 +399,5 @@ export function useListRetryFocus({
     />
   ) : null;
 
-  return { showRetry, tableProps, bodyProps, retryAction, staleBanner, tableActionRef, recurringActionRef, focusTableForRefetch };
+  return { staleError, showRetry, tableProps, bodyProps, retryAction, staleBanner, tableActionRef, recurringActionRef, focusTableForRefetch };
 }
