@@ -10,9 +10,12 @@ import {
   bypassNextPopstateGuard,
   hasActiveLeaveGuard,
   installPopstateGuardInterceptor,
+  markAllGuardsLeaving,
   pickInterceptingGuard,
   registerActiveGuard,
   registerLeaveBlocker,
+  resetGuardRegistryForTest,
+  subscribeLeaveConfirmed,
 } from './unsaved-changes-guard-registry';
 
 describe('bypassNextPopstateGuard 취소 함수 (WD-673)', () => {
@@ -160,5 +163,44 @@ describe('활성 가드 여럿 (WD-1142)', () => {
     offs.pop()?.();
     offs.push(registerActiveGuard({ ...base, isDirty: () => false }));
     expect(pickInterceptingGuard()).toBeUndefined();
+  });
+});
+
+describe('subscribeLeaveConfirmed — 「이탈」 확정 알림 (WD-1786)', () => {
+  it('markAllGuardsLeaving 마다 한 번 불리고, 되돌림(rearm)에는 불리지 않으며, 해제 뒤에는 불리지 않는다', () => {
+    const listener = vi.fn();
+    const unsubscribe = subscribeLeaveConfirmed(listener);
+    const rearm = markAllGuardsLeaving();
+    expect(listener).toHaveBeenCalledTimes(1);
+    rearm();
+    expect(listener).toHaveBeenCalledTimes(1);
+    markAllGuardsLeaving();
+    expect(listener).toHaveBeenCalledTimes(2);
+    unsubscribe();
+    markAllGuardsLeaving();
+    expect(listener).toHaveBeenCalledTimes(2);
+  });
+
+  it('가드를 떠남 표시한 뒤에 알린다', () => {
+    const order: string[] = [];
+    const offGuard = registerActiveGuard({
+      isDirty: () => true,
+      restorePath: () => '/',
+      onIntercepted: () => {},
+      setLeaving: () => order.push('leaving'),
+    });
+    const unsubscribe = subscribeLeaveConfirmed(() => order.push('notified'));
+    markAllGuardsLeaving();
+    unsubscribe();
+    offGuard();
+    expect(order).toEqual(['leaving', 'notified']);
+  });
+
+  it('resetGuardRegistryForTest 는 구독도 비운다', () => {
+    const listener = vi.fn();
+    subscribeLeaveConfirmed(listener);
+    resetGuardRegistryForTest();
+    markAllGuardsLeaving();
+    expect(listener).not.toHaveBeenCalled();
   });
 });

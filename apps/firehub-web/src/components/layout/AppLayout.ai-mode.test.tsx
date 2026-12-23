@@ -1,0 +1,252 @@
+// @vitest-environment happy-dom
+/**
+ * AI 전체 화면·네이티브 모드에서도 본문이 숨은 채 남는지(WD-1786) — 실제 앱(renderPage)으로 저장하지 않은 편집이 살아남는지 본다.
+ * 왜 앱 전체인가: 결함이 AppLayout 의 본문 렌더 조건에 있어 화면 하나만 올려서는 재현되지 않는다.
+ */
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import type { UserEvent } from '@testing-library/user-event';
+import { http, HttpResponse, type RequestHandler } from 'msw';
+import { beforeEach, describe, expect, it } from 'vitest';
+
+import {
+  API,
+  captureRequests,
+  createGate,
+  editEditorSql,
+  findEditorView,
+  navigateInApp,
+  queryEditorHandlers,
+  readEditorSql,
+} from '@/pages/analytics/analyticsTest.test-helpers';
+import { homeHandlers } from '@/pages/commonTest.test-helpers';
+import { PAGE_LOAD_TIMEOUT, renderPage } from '@/test/renderPage';
+
+import { createSavedQuery } from '../../../e2e/factories/analytics.factory';
+
+const SQL = 'SELECT 1786 AS keep_me';
+
+function renderNewQuery(handlers: RequestHandler[] = []) {
+  return renderPage('/analytics/queries/new', {
+    permissions: ['analytics:read', 'analytics:write'],
+    handlers: [
+      ...handlers,
+      http.get(`${API}/ai/sessions`, () => HttpResponse.json([])),
+      ...queryEditorHandlers(),
+    ],
+  });
+}
+
+/** 편집기가 그려질 때까지 기다렸다가 SQL 을 넣는다(미저장 상태) */
+async function typeSql() {
+  await screen.findByRole('heading', { level: 1, name: '새 쿼리' }, { timeout: PAGE_LOAD_TIMEOUT });
+  await act(async () => {
+    await editEditorSql({ replace: SQL });
+  });
+  await screen.findByText('미저장 변경사항');
+}
+
+const main = () => document.querySelector<HTMLElement>('main#main-content');
+// 확인 창·덮개가 있어도 칩을 찾도록 hidden 까지 본다
+const chip = () => screen.getByRole('button', { name: /^AI 상태/, hidden: true });
+const pressCtrlK = () => fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+
+/** 전체 화면의 머리글(모드 전환·닫기 버튼)은 지연 청크라 기다린다 */
+const findSideButton = () => screen.findByTitle('사이드 패널', undefined, { timeout: PAGE_LOAD_TIMEOUT });
+
+/** AI 칩 두 번 — 닫힘 → 사이드 → 전체 화면 */
+async function openFullscreen(user: UserEvent) {
+  await user.click(chip());
+  await user.click(chip());
+  await findSideButton();
+}
+
+function expectHidden() {
+  expect(main()).not.toBeNull();
+  expect(main()).toHaveAttribute('hidden');
+  expect(main()).toHaveAttribute('inert');
+}
+
+async function expectRestored() {
+  await waitFor(() => expect(main()).not.toHaveAttribute('hidden'));
+  expect(main()).not.toHaveAttribute('inert');
+  expect(await readEditorSql()).toBe(SQL);
+  expect(screen.getByText('미저장 변경사항')).toBeInTheDocument();
+}
+
+describe('AI 전체 화면·네이티브에서 본문 유지 (WD-1786)', () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  it.each([
+    ['Esc', async (user: UserEvent) => user.keyboard('{Escape}')],
+    ['「사이드 패널」 버튼', async (user: UserEvent) => user.click(await findSideButton())],
+    ['닫기 버튼', async (user: UserEvent) => user.click(screen.getByRole('button', { name: 'AI 어시스턴트 닫기' }))],
+  ])('전체 화면으로 바꿨다 %s 로 돌아오면 SQL 과 미저장 표시가 남는다', async (_name, back) => {
+    const { user } = renderNewQuery();
+    await typeSql();
+    const editor = (await findEditorView()).dom;
+
+    await openFullscreen(user);
+    expectHidden();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    // 숨은 본문으로 건너뛰는 링크는 그리지 않는다
+    expect(screen.queryByRole('link', { name: '본문으로 건너뛰기' })).not.toBeInTheDocument();
+
+    await back(user);
+    await expectRestored();
+    expect((await findEditorView()).dom.isSameNode(editor)).toBe(true);
+  });
+
+  it('마지막 모드가 전체 화면이면 Ctrl+K 로 열고 닫아도 남는다', async () => {
+    localStorage.setItem('ai-mode', 'fullscreen');
+    renderNewQuery();
+    await typeSql();
+
+    pressCtrlK();
+    await findSideButton();
+    expectHidden();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+
+    pressCtrlK();
+    await expectRestored();
+  });
+
+  it('네이티브 모드로 열어도 같은 편집기가 남는다', async () => {
+    localStorage.setItem('ai-mode', 'native');
+    // 칩 클릭은 사이드로 여므로, 저장된 네이티브 모드를 그대로 여는 길(칩 드롭다운의 빠른 질문)을 쓴다
+    const { user } = renderNewQuery([
+      http.post(
+        `${API}/ai/chat`,
+        () => new HttpResponse('data: {"type":"done","inputTokens":1}\n\n', { headers: { 'Content-Type': 'text/event-stream' } }),
+      ),
+    ]);
+    await typeSql();
+    const editor = (await findEditorView()).dom;
+
+    act(() => chip().focus());
+    await user.keyboard('{ArrowDown}');
+    await user.type(await screen.findByPlaceholderText('AI에게 질문하기...'), '안녕{Enter}');
+    await waitFor(expectHidden);
+    await screen.findByRole('textbox', { name: '메시지 입력' }, { timeout: PAGE_LOAD_TIMEOUT });
+    expect((await findEditorView()).dom.isSameNode(editor)).toBe(true);
+    expect(await readEditorSql()).toBe(SQL);
+  });
+
+  it('저장이 끝나 주소가 바뀌어도 전체 화면이 닫히지 않는다', async () => {
+    localStorage.setItem('ai-mode', 'fullscreen');
+    const gate = createGate();
+    const saved = createSavedQuery({ id: 99, name: '새 저장', sqlText: SQL });
+    const post = captureRequests('POST', '/analytics/queries', async () => {
+      await gate.promise;
+      return saved;
+    });
+    const { user, location } = renderNewQuery([
+      post.handler,
+      http.get(`${API}/analytics/queries/99`, () => HttpResponse.json(saved)),
+    ]);
+    await typeSql();
+    await user.click(screen.getByRole('button', { name: '저장' }));
+    await screen.findByRole('dialog', { name: '새 쿼리' });
+    await user.type(screen.getByRole('textbox', { name: '이름' }), '새 저장');
+    await user.click(screen.getByRole('button', { name: '만들기' }));
+    await waitFor(() => expect(post.calls).toHaveLength(1));
+
+    // 저장 응답을 붙잡은 채 전체 화면으로
+    pressCtrlK();
+    await findSideButton();
+    expectHidden();
+
+    act(() => gate.release());
+    await waitFor(() => expect(location()).toBe('/analytics/queries/99'));
+    await screen.findByRole('heading', { level: 1, name: '새 저장', hidden: true });
+    expectHidden();
+    expect(localStorage.getItem('ai-mode')).toBe('fullscreen');
+  });
+});
+
+/** 확인 창은 「이탈」을 확정한 때만 AI 를 사이드로 바꾼다 — 묻는 동안·「취소」 뒤에는 전체 화면이 남는다 */
+describe('AI 전체 화면에서의 이탈 확인 (WD-1786)', () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  const homeLink = () => screen.getByRole('link', { name: '홈', hidden: true });
+  const leaveDialog = () => screen.findByRole('alertdialog');
+  const noDialog = () => waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+
+  async function expectSideAtHome(location: () => string) {
+    await waitFor(() => expect(location()).toBe('/'));
+    await waitFor(() => expect(main()).not.toHaveAttribute('hidden'));
+    expect(main()).not.toHaveAttribute('inert');
+    expect(localStorage.getItem('ai-mode')).toBe('side');
+    expect(await screen.findByRole('heading', { level: 1, name: '홈' }, { timeout: PAGE_LOAD_TIMEOUT })).toBeInTheDocument();
+  }
+
+  it('사이드바 「홈」 에서 「취소」를 두 번 골라도 전체 화면이 남고, 돌아오면 SQL 이 남는다', async () => {
+    const { user, location } = renderNewQuery(homeHandlers());
+    await typeSql();
+    await openFullscreen(user);
+
+    for (let i = 0; i < 2; i++) {
+      await user.click(homeLink());
+      await leaveDialog();
+      expectHidden();
+      await user.click(screen.getByRole('button', { name: '취소' }));
+      await noDialog();
+      expectHidden();
+      expect(localStorage.getItem('ai-mode')).toBe('fullscreen');
+      expect(location()).toBe('/analytics/queries/new');
+    }
+
+    await user.click(await findSideButton());
+    await expectRestored();
+  });
+
+  it('「이탈」하면 사이드로 바뀌며 홈이 보인다', async () => {
+    const { user, location } = renderNewQuery(homeHandlers());
+    await typeSql();
+    await openFullscreen(user);
+
+    await user.click(homeLink());
+    await leaveDialog();
+    await user.click(screen.getByRole('button', { name: '이탈' }));
+
+    await expectSideAtHome(location);
+  });
+
+  it('뒤로 가기로 연 확인 창에서 「이탈」해도 사이드로 바뀐다', async () => {
+    // 돌아갈 기록이 있어야 뒤로 가기가 일어난다 — 홈에서 시작해 앱 안에서 새 쿼리로 옮긴다
+    const { user, location } = renderPage('/', {
+      permissions: ['analytics:read', 'analytics:write'],
+      handlers: [
+        http.get(`${API}/ai/sessions`, () => HttpResponse.json([])),
+        ...queryEditorHandlers(),
+        ...homeHandlers(),
+      ],
+    });
+    await screen.findByRole('heading', { level: 1, name: '홈' }, { timeout: PAGE_LOAD_TIMEOUT });
+    navigateInApp('/analytics/queries/new');
+    await typeSql();
+    await openFullscreen(user);
+
+    act(() => window.history.back());
+    await leaveDialog();
+    expectHidden();
+    expect(localStorage.getItem('ai-mode')).toBe('fullscreen');
+    await user.click(screen.getByRole('button', { name: '이탈' }));
+
+    await expectSideAtHome(location);
+  });
+
+  it('변경이 없으면 확인 창 없이 사이드로 바뀌며 이동한다', async () => {
+    const { user, location } = renderNewQuery(homeHandlers());
+    await screen.findByRole('heading', { level: 1, name: '새 쿼리' }, { timeout: PAGE_LOAD_TIMEOUT });
+    await openFullscreen(user);
+
+    await user.click(homeLink());
+
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    await expectSideAtHome(location);
+  });
+});

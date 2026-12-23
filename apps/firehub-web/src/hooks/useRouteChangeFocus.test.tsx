@@ -243,6 +243,25 @@ describe('useRouteChangeFocus (WD-1542)', () => {
     await waitFor(() => expect(document.activeElement).toBe(h1));
   });
 
+  it('숨은 본문에서 옮긴 화면은 초점을 주지 않고, 다시 보여도 뒤늦게 옮기지 않는다 (WD-1786)', async () => {
+    setup('/a');
+    const main = document.getElementById('main-content')!;
+    main.hidden = true;
+    await go('/b');
+    await act(async () => {
+      await wait(60);
+    });
+    expect(document.activeElement).toBe(document.body);
+    main.hidden = false;
+    await act(async () => {
+      await wait(100);
+    });
+    expect(document.activeElement).toBe(document.body);
+    // 다음 이동부터는 다시 옮긴다
+    await go('/a');
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'A' })));
+  });
+
   it('경로가 다시 바뀌면 앞 루프 취소', async () => {
     setup('/a');
     await go('/c');

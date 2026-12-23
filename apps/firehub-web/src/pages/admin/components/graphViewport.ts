@@ -28,6 +28,17 @@ export function sheetCoveredHeight(container: HTMLElement | null): number {
   return Math.max(0, container.getBoundingClientRect().bottom - sheet.getBoundingClientRect().top);
 }
 
+// 캔버스 크기가 0 이라(본문이 숨음) 화면 맞춤이 아무 일도 하지 못한 인스턴스(WD-1786)
+const missedFits = new WeakSet<cytoscape.Core>();
+
+/**
+ * 숨은 동안 요청한 화면 맞춤이 헛돌았는가(WD-1786). cytoscape 는 캔버스 크기가 0 이면 fit 을 조용히 건너뛰어 배율·위치가 그대로라,
+ * createHideAwareResize 만으로는 알 수 없다. 돌아온 쪽이 이것을 보고 다시 맞춘다. 보이는 채 맞추면 지워진다.
+ */
+export function hasMissedFit(cy: cytoscape.Core): boolean {
+  return missedFits.has(cy);
+}
+
 /**
  * 상세 시트에 가리지 않은 위쪽 영역에 대상을 맞춘다. 시트가 없으면 cy.fit 과 같다(WD-1763).
  * cytoscape 의 fit 은 캔버스 전체만 기준으로 삼아, 그대로 쓰면 그래프 아래쪽이 시트 뒤로 간다.
@@ -38,6 +49,8 @@ export function fitAboveSheet(
   padding: number,
 ): void {
   cy.stop(true); // 진행 중인 이동 애니메이션이 맞춘 화면을 덮어쓰지 않게 멈춘다
+  if (cy.width() > 0 && cy.height() > 0) missedFits.delete(cy);
+  else missedFits.add(cy);
   const covered = sheetCoveredHeight(cy.container());
   if (covered === 0) {
     // cytoscape 는 fit 에 경계 상자 객체도 받지만 공식 타입에 없어 단언한다.
@@ -108,6 +121,57 @@ export function panByFraction(
 export function fitVisible(cy: cytoscape.Core, padding: number, hiddenClass: string): void {
   const visible = cy.elements().not('.' + hiddenClass);
   if (visible.nonempty()) fitAboveSheet(cy, visible, padding);
+}
+
+/** 컨테이너 크기가 바뀐 순간의 캔버스 상태 */
+export interface ResizeSnapshot {
+  width: number;
+  height: number;
+  zoom: number;
+  pan: { x: number; y: number };
+  /** 예약해 둔 화면 맞춤(또는 크기 재동기화)이 아직 돌지 않았는가 */
+  fitPending: boolean;
+}
+
+/** 지금 컨테이너 크기와 캔버스 배율·위치를 읽는다. pan 은 cytoscape 가 내부 객체를 그대로 돌려주므로 복사해 둔다. */
+export function snapshotResize(container: HTMLElement, cy: cytoscape.Core, fitPending: boolean): ResizeSnapshot {
+  return {
+    width: container.clientWidth,
+    height: container.clientHeight,
+    zoom: cy.zoom(),
+    pan: { ...cy.pan() },
+    fitPending,
+  };
+}
+
+/**
+ * 크기 변화 알림마다 할 일을 가르는 판정기를 만든다(WD-1786). 컨테이너마다 하나씩 쓴다.
+ * 왜: AI 전체 화면은 본문을 지우지 않고 숨겨 컨테이너가 0×0 이 된다. 그때 맞추거나 돌아온 뒤 무조건 다시 맞추면 사용자가 보던 배율·위치를 잃는다.
+ * - 'hidden': 숨었다 — 대기 중인 맞춤을 취소하고 아무것도 하지 않는다.
+ * - 'unchanged': 숨기 전과 크기·배율·위치가 같다 — 캔버스 크기만 재동기화한다.
+ * - 'refit': 다시 맞춘다 — 보이는 채 크기가 바뀌었거나, 숨은 동안 창 크기·데이터가 바뀌었거나, 맞추기 전에 숨었다.
+ */
+export function createHideAwareResize(): (next: ResizeSnapshot) => 'hidden' | 'unchanged' | 'refit' {
+  let shownSize: { width: number; height: number } | null = null;
+  // 숨는 순간의 상태. 배율·위치를 이때 적는 것은, 보이는 동안의 확대·이동은 크기 알림 없이 일어나기 때문이다.
+  let atHide: ResizeSnapshot | null = null;
+  return (next) => {
+    if (next.width === 0 || next.height === 0) {
+      atHide ??= next;
+      return 'hidden';
+    }
+    const same =
+      atHide !== null &&
+      !atHide.fitPending &&
+      shownSize?.width === next.width &&
+      shownSize.height === next.height &&
+      atHide.zoom === next.zoom &&
+      atHide.pan.x === next.pan.x &&
+      atHide.pan.y === next.pan.y;
+    atHide = null;
+    shownSize = { width: next.width, height: next.height };
+    return same ? 'unchanged' : 'refit';
+  };
 }
 
 /** 키 입력이 뜻하는 뷰포트 동작 */

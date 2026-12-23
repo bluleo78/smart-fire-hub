@@ -7,6 +7,7 @@ import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } fro
 import { DelayedStatus, ResetButton } from '@/components/ui/table-empty';
 import type { ReleaseCell, UpdateOptions } from '@/hooks/queries/useOntologyElement';
 import { useCanvasBackground } from '@/hooks/useCanvasBackground';
+import { isCoveredByInert } from '@/hooks/useOverlayEscape';
 import { afterNextPaint } from '@/lib/after-next-paint';
 import type { TypePalette } from '@/lib/ontology-colors';
 import {
@@ -18,7 +19,7 @@ import {
 import type { OntologySchema } from '@/types/ontology';
 
 import GraphKeyboardList from './GraphKeyboardList';
-import { fitVisible } from './graphViewport';
+import { createHideAwareResize, fitVisible, hasMissedFit, snapshotResize } from './graphViewport';
 import CanvasInlineInput from './model-editor/CanvasInlineInput';
 import { buildStylesheet, FILTERED_OUT, SCHEMA_FILLING } from './schema-graph-stylesheet';
 import { computeSchemaBreadthfirst, LAYOUT_PADDING, LAYOUT_SPACING } from './schemaBreadthfirst';
@@ -146,6 +147,24 @@ function asFilling<T extends object>(defs: T[]) {
   return defs.map((d) => ({ ...d, classes: SCHEMA_FILLING }));
 }
 
+// 캔버스 크기가 0 인 채(본문이 숨음) 배치한 인스턴스(WD-1786) — 좌표를 cy.extent() 로 내므로 그 배치는 다시 해야 한다.
+const missedLayouts = new WeakSet<cytoscape.Core>();
+
+/** 캔버스에 그린 구성(요소·이름·연결·필터) — 색만 바뀐 것과 그래프가 달라진 것을 가른다(WD-1786). */
+function canvasSignature(cy: cytoscape.Core) {
+  return cy
+    .elements()
+    .map((el) => JSON.stringify([el.id(), el.data('label'), el.data('source'), el.data('target'), el.hasClass(FILTERED_OUT)]))
+    .sort()
+    .join();
+}
+
+/** 0 크기에서 낸 좌표를 버리고 숨기기 전 좌표로 되돌린다(WD-1786) — 구성이 같을 때만 부른다. */
+function restorePositions(cy: cytoscape.Core, positions: Map<string, cytoscape.Position>) {
+  cy.nodes().positions((n) => positions.get(n.id()) ?? n.position());
+  missedLayouts.delete(cy);
+}
+
 /**
  * 보이는(필터로 꺼지지 않은) 요소에 계층형(하향) 배치를 적용한다. 좌표는 computeSchemaBreadthfirst 가 내고(왜 내장 breadthfirst 가
  * 아닌지는 그 파일 참고), 적용은 cytoscape 의 preset 배치에 맡겨 spacingFactor·fit·layoutstart/layoutstop 이벤트가 그대로다.
@@ -156,6 +175,8 @@ function layoutUnfiltered(cy: cytoscape.Core, fit: boolean) {
   const eles = cy.elements().not(`.${FILTERED_OUT}`);
   const nodes = eles.nodes();
   if (nodes.length === 0) return;
+  if (cy.width() > 0 && cy.height() > 0) missedLayouts.delete(cy);
+  else missedLayouts.add(cy);
   const roots = nodes.roots();
   const positions = computeSchemaBreadthfirst(
     nodes.map((n) => {
@@ -616,13 +637,57 @@ export default function SchemaGraph({
     // 컨테이너 크기 변화(창 리사이즈·사이드바 토글) 대응 — 최초 fit 이후 재측정·재맞춤이 없으면 잘린다.
     let fitTimer: ReturnType<typeof setTimeout> | undefined;
     let cancelResize: (() => void) | undefined;
+    const judgeResize = createHideAwareResize();
+    // 숨는 순간의 구성과 노드 좌표 — 돌아와 구성이 같으면 좌표를 되돌리고, 달라졌으면 다시 배치한다(WD-1786)
+    // undefined = 보이는 중, null = 숨었지만 그때 배치 전이라 남길 것이 없음(돌아와 다시 배치한다)
+    let atHide: { signature: string; positions: Map<string, cytoscape.Position> } | null | undefined;
+    /** 숨는 첫 알림에서만 정한다. 뒤따르는 알림의 좌표는 0 크기에서 낸 것일 수 있어 쓰지 않는다. */
+    const rememberBeforeHide = (c: cytoscape.Core) => {
+      if (atHide !== undefined) return; // `??=` 는 React 컴파일러가 처리하지 못해 lint 분석이 통째로 빠지므로 쓰지 않는다
+      // 요소 반영이 대기 중이면 새 요소는 아직 (0, 0) 이라 저장하지 않는다 — 저장했다 되돌리면 노드가 한 점에 겹친다.
+      atHide = layoutPendingRef.current
+        ? null
+        : {
+            signature: canvasSignature(c),
+            positions: new Map(c.nodes().map((n) => [n.id(), { ...n.position() }])),
+          };
+    };
+    /** 크기·배율·위치가 그대로 돌아왔다 — 창 크기는 같아도 숨은 동안 그래프가 바뀌었을 수 있어 그 몫만 고친다. */
+    const restoreAfterHide = (c: cytoscape.Core) => {
+      c.resize();
+      // 대기 중인 요소 반영이 있으면 그 배치에 맡긴다.
+      if (!layoutPendingRef.current) {
+        const changed = atHide?.signature !== canvasSignature(c);
+        // 0 크기에서 낸 좌표는 버린다. 색만 바뀌었으면(테마) 숨기 전 좌표를 되돌려 보던 모습을 그대로 두고,
+        // 구성이 달라졌으면 지금 크기로 다시 배치해 맞춘다.
+        if (missedLayouts.has(c)) {
+          if (changed || !atHide) layoutUnfiltered(c, false);
+          else restorePositions(c, atHide.positions);
+        }
+        if (changed || hasMissedFit(c)) fitVisible(c, LAYOUT_PADDING, FILTERED_OUT);
+      }
+      atHide = undefined;
+    };
     const ro = new ResizeObserver(() => {
       const c = cyRef.current;
       if (!c) return;
+      // 본문이 숨어 크기가 0 이 되면 맞추지 않고, 그대로 돌아오면 보던 배율·위치를 둔다(WD-1786).
+      const action = judgeResize(snapshotResize(container, c, fitTimer !== undefined || cancelResize !== undefined));
+      if (action !== 'refit') {
+        clearTimeout(fitTimer);
+        fitTimer = undefined;
+        cancelResize?.();
+        cancelResize = undefined;
+        if (action === 'hidden') rememberBeforeHide(c);
+        else restoreAfterHide(c);
+        return;
+      }
+      atHide = undefined;
       // 캔버스 픽셀 크기를 컨테이너에 재동기화하되, 전체 재그리기는 다음 페인트 뒤로 미룬다(클릭 작업 밖으로).
       // 이미 예약이 있으면 그대로 둔다(resize 는 도는 시점의 최신 크기를 읽는다) — 매번 취소하고 다시 잡으면
       // 창을 끄는 동안 예약이 계속 밀려 캔버스가 옛 크기로 멈춘다. 재맞춤(fit)만 크기 변화가 멈출 때까지 미룬다.
       clearTimeout(fitTimer);
+      fitTimer = undefined;
       if (cancelResize) return;
       cancelResize = afterNextPaint(() => {
         cancelResize = undefined;
@@ -631,8 +696,11 @@ export default function SchemaGraph({
         // fit 은 cy.width()/height() 의 크기 캐시를 읽고 그 캐시는 resize 만 비우므로, 디바운스를 resize 뒤에 시작한다.
         // 느린 기기에서 메인 스레드가 막혀도 낡은 크기로 맞추는 일이 없다.
         fitTimer = setTimeout(() => {
+          fitTimer = undefined;
           // 요소 반영이 대기 중이면 캔버스가 비었거나 직전 스키마다 — 곧 도는 배치가 fit 하므로 건너뛴다(WD-1699).
           if (c.destroyed() || layoutPendingRef.current) return;
+          // 0 크기에서 낸 좌표가 남아 있으면 먼저 다시 배치한다(WD-1786)
+          if (missedLayouts.has(c)) layoutUnfiltered(c, false);
           // 필터로 숨은 요소는 제외하고 보이는 요소만 맞춘다(WD-1281)
           fitVisible(c, LAYOUT_PADDING, FILTERED_OUT); // 디바운스 후 여백 포함 재맞춤
         }, 150);
@@ -655,7 +723,7 @@ export default function SchemaGraph({
 
   // Delete 키 삭제(S3 Task 4) — 캔버스는 aria-hidden canvas라 포커스 대상이 아니므로(cytoscape
   // tap으로 노드/엣지를 "선택"할 뿐 실제 DOM 포커스는 옮기지 않는다) 키 리스너를 document에 건다.
-  // 리스너를 무조건 걸어 두는 대신 아래 네 가드로 "지금 이 Delete/Backspace가 캔버스 선택을
+  // 리스너를 무조건 걸어 두는 대신 아래 다섯 가드로 "지금 이 Delete/Backspace가 캔버스 선택을
   // 겨냥한 것"인지 매번 판별한다 — 하나라도 놓치면 엉뚱한 곳(인스펙터 입력 등)에서 파괴적 동작이
   // 발화하는 결함(이 저장소가 실제로 겪은 부류)이 된다:
   //   1. 편집 모드가 아니면 무시 — read 모드는 애초에 삭제 개념이 없다.
@@ -680,6 +748,8 @@ export default function SchemaGraph({
   //      걸러지고, 툴바 버튼·캔버스 자신의 서브트리(GraphKeyboardList 포함)는 전부 #root 안이라
   //      영향받지 않는다. #root가 없는 극단적 상황(테스트 더미 DOM 등)에서는 안전 쪽으로 판정을
   //      건너뛴다.
+  //   5. 캔버스가 inert 영역에 가려져 있으면 무시(WD-1786) — AI 전체 화면 등이 본문을 가려도 이 컴포넌트는 마운트돼 있고
+  //      초점은 body 라 위 가드를 모두 통과한다. 보이지 않는 선택을 지우지 않고 키도 가로채지 않는다.
   // 선택 대상 자체가 없으면(selectedRef.current == null) 당연히 아무 것도 하지 않는다.
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -689,6 +759,7 @@ export default function SchemaGraph({
       // 타입은 다이얼로그가 다시 열렸다 확인되며 두 번째 DELETE로 이어진다 — 성공한 단일 조작이
       // 오류 더미로 보인다.
       if (e.repeat) return;
+      if (isCoveredByInert(containerRef.current)) return;
       if (!editingRef.current) return;
       if (hasAnyPendingInput()) return;
       const active = document.activeElement;
@@ -870,6 +941,8 @@ export default function SchemaGraph({
         place(cy);
         return;
       }
+      // 배치는 숨은 채 했는데 맞추기 전에 돌아왔으면 좌표부터 다시 낸다(WD-1786). 아직 숨어 있으면 돌아올 때 ResizeObserver 가 맡는다.
+      if (missedLayouts.has(cy) && cy.width() > 0) layoutUnfiltered(cy, false);
       fitVisible(cy, LAYOUT_PADDING, FILTERED_OUT);
       release();
       applySelection(cy, selectedRef.current);

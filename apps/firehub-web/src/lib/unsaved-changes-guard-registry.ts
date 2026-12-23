@@ -95,6 +95,20 @@ export function interceptGuardedNavigation(to: string, state?: unknown): boolean
   return pickInterceptingGuard()?.interceptNavigation?.(to, state) ?? false;
 }
 
+// (WD-1786) 「이탈」 확정을 듣는 곳 — 가드(폼) 밖에서 화면 배치를 바꿔야 하는 레이아웃이 구독한다.
+const leaveConfirmedListeners = new Set<() => void>();
+
+/**
+ * 「이탈」 확정을 구독한다 (WD-1786). markAllGuardsLeaving 마다 한 번 불리고, 되돌림(rearm)에는 불리지 않는다.
+ * 확인 창을 띄운 때·「취소」한 때에는 불리지 않으므로, 구독자는 「정말 떠난다」가 정해진 뒤에만 움직인다. 반환 함수로 해제한다.
+ */
+export function subscribeLeaveConfirmed(listener: () => void): () => void {
+  leaveConfirmedListeners.add(listener);
+  return () => {
+    leaveConfirmedListeners.delete(listener);
+  };
+}
+
 // (WD-1160) 떠남 표시를 건 차례 번호 — 되돌림 함수가 자기보다 새 확정이 없을 때만 동작하도록 구분한다.
 let leavingSeq = 0;
 
@@ -109,6 +123,8 @@ export function markAllGuardsLeaving(): () => void {
   const marked = [...activeGuards];
   for (const g of marked) g.setLeaving?.(true);
   const seq = ++leavingSeq;
+  // (WD-1786) 가드 표시를 마친 뒤 알린다 — 구독자가 화면을 바꿔도 남은 가드가 다시 묻지 않는다.
+  for (const listener of leaveConfirmedListeners) listener();
   return () => {
     // 그 뒤 새 「이탈」 확정(더 큰 번호)이 있었으면 이 되돌림은 오래된 것이다 — 언마운트된 가드의 대기 타이머가 늦게 돌아
     // 다른 가드가 방금 건 떠남 표시를 다시 끄면(두 번째 확인·beforeunload) 안 되므로 아무것도 하지 않는다. (bypassSeq 와 같은 방식)
@@ -170,13 +186,14 @@ export function bypassNextPopstateGuard(): () => void {
 }
 
 /**
- * E2E 앱 이어 쓰기 전용(WD-1431) — 앞 테스트가 남긴 우회 표시·가드·차단 조건을 비운다.
+ * E2E 앱 이어 쓰기 전용(WD-1431) — 앞 테스트가 남긴 우회 표시·가드·차단 조건·「이탈」 구독(WD-1786)을 비운다.
  * installed 와 popstate 리스너는 그대로 둔다 — 문서당 한 번, BrowserRouter 보다 먼저 등록돼야 하므로 다시 설치하지 않는다.
  */
 export function resetGuardRegistryForTest(): void {
   bypassNextPop = false;
   activeGuards.clear();
   leaveBlockers.clear();
+  leaveConfirmedListeners.clear();
 }
 
 /**

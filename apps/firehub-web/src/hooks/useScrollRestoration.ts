@@ -1,10 +1,11 @@
-import { useEffect, useLayoutEffect } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { useLocation, useNavigationType } from 'react-router-dom';
 
 /**
  * 앱의 스크롤 컨테이너(`<main>`)에 대한 스크롤 위치 관리.
  *
  * 무엇: 새 화면으로 이동(PUSH/REPLACE)하면 맨 위로 리셋하고, 뒤로/앞으로(POP)면 이전 위치를 복원한다.
+ *       본문이 숨은 동안(AI 전체 화면·네이티브, WD-1786)은 기록·복원을 멈추고, 같은 화면으로 다시 보이면 숨기 전 위치를 되살린다.
  * 왜:   실제 스크롤 컨테이너가 `window`가 아니라 `<main>`(`AppLayout`)이라
  *       브라우저의 기본 스크롤 복원이 전혀 동작하지 않는다. 그 결과 목록을 아래까지 스크롤한 뒤
  *       상세로 이동하면 `main.scrollTop`이 그대로 이월돼 **새 페이지가 중간/맨 아래부터 보였다.**
@@ -26,9 +27,18 @@ const positions = new Map<string, number>();
  */
 const RESTORE_BUDGET_MS = 1200;
 
-export function useScrollRestoration(ref: React.RefObject<HTMLElement | null>) {
+/** 본문을 스크롤하는 키 — 복원을 멈출 사용자 입력으로 본다. 전체 화면을 닫은 Esc·Ctrl+K 는 넣지 않는다(WD-1786) */
+const SCROLL_KEYS = new Set(['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown', ' ']);
+
+/**
+ * @param ref 스크롤 컨테이너
+ * @param hidden 컨테이너가 숨은 상태인지(WD-1786) — 숨은 요소는 scrollTop 이 0 으로 읽히고 쓰기도 먹지 않는다
+ */
+export function useScrollRestoration(ref: React.RefObject<HTMLElement | null>, hidden = false) {
   const location = useLocation();
   const navigationType = useNavigationType();
+  /** 마지막으로 보이는 상태에서 처리한 위치 — 같은 값이면 「새 이동」이 아니라 숨었다 다시 보인 것이다(WD-1786) */
+  const shownKeyRef = useRef<string | null>(null);
 
   // 스크롤할 때마다 현재 위치의 오프셋을 기록해 둔다 — 뒤로가기 시 복원 재료.
   // 위치가 바뀔 때마다 리스너를 다시 건다(핸들러가 자기 location.key를 클로저로 갖게 하기 위함).
@@ -37,7 +47,10 @@ export function useScrollRestoration(ref: React.RefObject<HTMLElement | null>) {
     const el = ref.current;
     if (!el) return;
     const key = location.key;
-    const onScroll = () => positions.set(key, el.scrollTop);
+    // 숨은 동안의 scroll 은 0 을 읽으므로 기록하지 않는다 — 저장해 둔 위치를 덮어쓴다(WD-1786)
+    const onScroll = () => {
+      if (!el.hidden) positions.set(key, el.scrollTop);
+    };
     el.addEventListener('scroll', onScroll, { passive: true });
     return () => el.removeEventListener('scroll', onScroll);
   }, [ref, location.key]);
@@ -45,9 +58,13 @@ export function useScrollRestoration(ref: React.RefObject<HTMLElement | null>) {
   // 페인트 전에 적용해야 이전 위치가 한 프레임 노출되는 깜빡임이 없다.
   useLayoutEffect(() => {
     const el = ref.current;
-    if (!el) return;
+    if (!el || hidden) return;
 
-    if (navigationType !== 'POP') {
+    // 같은 위치를 다시 처리하는 것(숨었다 보임)은 이동 종류와 무관하게 저장한 위치를 되살린다(WD-1786)
+    const sameLocation = shownKeyRef.current === location.key;
+    shownKeyRef.current = location.key;
+
+    if (!sameLocation && navigationType !== 'POP') {
       // 새 화면 — 항상 맨 위. 저장된 값이 있어도 무시한다(같은 URL 재방문도 새 시작으로 본다).
       el.scrollTop = 0;
       return;
@@ -63,17 +80,27 @@ export function useScrollRestoration(ref: React.RefObject<HTMLElement | null>) {
     // 도달할 수 있을 때까지 프레임마다 다시 시도하되, 시간 예산을 넘기면 포기한다.
     // 사용자가 그 사이 직접 스크롤하면 즉시 중단한다 — 입력과 싸우지 않기 위함.
     let raf = 0;
-    let userScrolled = false;
     const deadline = performance.now() + RESTORE_BUDGET_MS;
+    // 예약한 시도까지 바로 거둔다 — 사용자가 옮긴 위치를 한 번 더 덮어쓰지 않게
     const onUserScroll = () => {
-      userScrolled = true;
+      cancelAnimationFrame(raf);
+      stopListening();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (SCROLL_KEYS.has(e.key)) onUserScroll();
+    };
+    // 키보드·스크롤바(pointerdown)도 듣는다 — 돌아온 본문이 짧아져 저장 위치에 닿지 못하면 시간 예산 내내 끌어당긴다(WD-1786)
+    const stopListening = () => {
+      el.removeEventListener('wheel', onUserScroll);
+      el.removeEventListener('touchstart', onUserScroll);
+      el.removeEventListener('pointerdown', onUserScroll);
+      document.removeEventListener('keydown', onKeyDown);
     };
 
     const attempt = () => {
       el.scrollTop = saved;
-      if (el.scrollTop >= saved || userScrolled || performance.now() > deadline) {
-        el.removeEventListener('wheel', onUserScroll);
-        el.removeEventListener('touchstart', onUserScroll);
+      if (el.scrollTop >= saved || performance.now() > deadline) {
+        stopListening();
         return;
       }
       raf = requestAnimationFrame(attempt);
@@ -81,14 +108,15 @@ export function useScrollRestoration(ref: React.RefObject<HTMLElement | null>) {
 
     el.addEventListener('wheel', onUserScroll, { passive: true });
     el.addEventListener('touchstart', onUserScroll, { passive: true });
+    el.addEventListener('pointerdown', onUserScroll);
+    document.addEventListener('keydown', onKeyDown);
     attempt();
 
     return () => {
       cancelAnimationFrame(raf);
-      el.removeEventListener('wheel', onUserScroll);
-      el.removeEventListener('touchstart', onUserScroll);
+      stopListening();
     };
-  }, [ref, location.key, navigationType]);
+  }, [ref, location.key, navigationType, hidden]);
 }
 
 /** 테스트 전용 — 위치 저장소를 비운다(E2E 앱 이어 쓰기 WD-1431 도 다시 띄울 때 부른다). */

@@ -74,6 +74,8 @@ vi.mock('cytoscape', async (importOriginal) => {
       }
       // 시트에 가린 높이를 재는 코드가 실제 DOM 이 아닌 가짜를 받지 않게, 컨테이너는 없다고 답한다(WD-1763).
       if (prop === 'container') return () => null;
+      // 화면 맞춤이 캔버스 크기를 본다(WD-1786) — 보이는 캔버스 크기로 답한다
+      if (prop === 'width' || prop === 'height') return () => 600;
       // 노드 목록을 쓰는 테스트에서만 batch 콜백을 실제로 실행한다(applyFlatFilter 가 batch 안에서 숨김 클래스를 바꾼다).
       if (prop === 'batch' && nodeHolder.nodes) return (cb: () => void) => cb();
       // 노드 목록이 주어졌으면 nodes() 가 그 노드들을 순회하는 컬렉션을 돌려준다(그 밖의 메서드는 가짜 자기 자신).
@@ -931,6 +933,13 @@ describe('InstanceGraph 화면 조절 버튼·키보드 (WD-1696)', () => {
   it('크기가 바뀌면 보이는 요소에 다시 맞추되, 고른 노드로 옮기는 중이면 그 이동을 끊지 않는다 (WD-1763)', async () => {
     resizeCallbacks.length = 0;
     await renderReady();
+    // happy-dom 은 배치가 없어 컨테이너 크기가 0(=숨음, WD-1786)이므로 보이는 크기를 준다
+    const size = { width: 800, height: 600 };
+    // 컨테이너는 헤드리스 cy 가 돌려주지 않으므로 요소 공통 속성을 덮고 시험 끝에 되돌린다
+    const spies = [
+      vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => size.width),
+      vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => size.height),
+    ];
     const resize = () => {
       act(() => resizeCallbacks.forEach((cb) => cb()));
       setViewportSize(); // cy.resize() 가 크기 캐시를 비운다
@@ -944,6 +953,15 @@ describe('InstanceGraph 화면 조절 버튼·키보드 (WD-1696)', () => {
     animated.mockReturnValue(false);
     resize();
     expect(realCy.log).toEqual([{ op: 'fit', size: cy().elements().length, padding: 48 }]);
+
+    // (WD-1786) 본문이 숨었다가(0×0) 같은 크기로 돌아오면 다시 맞추지 않아 보던 배율·위치가 남는다
+    realCy.log = [];
+    Object.assign(size, { width: 0, height: 0 });
+    resize();
+    Object.assign(size, { width: 800, height: 600 });
+    resize();
+    expect(realCy.log).toEqual([]);
+    spies.forEach((spy) => spy.mockRestore());
   });
 
   it('전체 보기를 누르면 확대 전처럼 보이는 요소에 맞춰지고 필터로 숨긴 노드는 기준에서 빠진다', async () => {

@@ -24,6 +24,9 @@ const TARGETS = {
   prefill: ['/form', { from: 'ai' }],
 } as const;
 
+// 버튼이 부른 이동이 돌려준 값(true: 바로 이동, false: 확인 창) (WD-1786)
+let results: boolean[] = [];
+
 // 렌더마다 useGuardedNavigate 가 돌려준 함수를 모아 참조가 안정적인지 본다.
 let seenNavigators: unknown[] = [];
 
@@ -35,7 +38,7 @@ function Caller() {
   return (
     <>
       {Object.entries(TARGETS).map(([name, [to, state]]) => (
-        <button key={name} type="button" onClick={() => guardedNavigate(to, state)}>
+        <button key={name} type="button" onClick={() => results.push(guardedNavigate(to, state))}>
           {name}
         </button>
       ))}
@@ -91,6 +94,7 @@ describe('useGuardedNavigate (WD-1776)', () => {
   beforeEach(() => {
     savedUrl = window.location.href;
     seenNavigators = [];
+    results = [];
     window.history.replaceState(null, '', '/form');
   });
   afterEach(() => {
@@ -188,6 +192,16 @@ describe('useGuardedNavigate (WD-1776)', () => {
     go('search');
     expect(dialogs()).toHaveLength(1);
     expect(currentLocation()).toBe('/form');
+  });
+
+  // 호출부(AI 도구 카드)는 이 값으로 「지금 이동했는가」를 판단한다 (WD-1786)
+  it('막을 가드가 없으면 true, 있으면 false 를 돌려준다', () => {
+    renderGuard({ dirty: true });
+    go('other');
+    expect(results).toEqual([false]);
+    fireEvent.click(screen.getByRole('button', { name: '취소' }));
+    go('same');
+    expect(results).toEqual([false, true]);
   });
 
   it('pathname 이 바뀌어도 같은 함수를 돌려준다', () => {

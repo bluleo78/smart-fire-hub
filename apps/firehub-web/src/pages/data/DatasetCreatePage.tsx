@@ -13,6 +13,7 @@ import { Input } from '../../components/ui/input';
 import { SearchableSelect } from '../../components/ui/searchable-select';
 import { useCategories, useCreateDataset, useDatasets } from '../../hooks/queries/useDatasets';
 import { useDataStoreFeatures } from '../../hooks/queries/useDataStoreCapabilities';
+import { isCoveredByInert } from '../../hooks/useOverlayEscape';
 import { useRhfDirtyReader } from '../../hooks/useRhfDirtyReader';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import { extractApiError, handleApiError } from '../../lib/api-error';
@@ -294,10 +295,13 @@ export default function DatasetCreatePage() {
 
   // 전역 Cmd/Ctrl+S 단축키로 폼 저장 (#100).
   // 브라우저 기본 "페이지 저장" 다이얼로그를 preventDefault하고 requestSubmit으로 폼 검증을 거쳐 onSubmit 실행.
+  // (WD-1786) AI 전체 화면·모달 등이 본문을 inert 로 가린 동안에도 이 화면은 마운트돼 있다 — 가려진 폼은 저장하지 않는다.
+  // 키는 그때도 가로챈다: 화면 위에 모달이 뜬 때 브라우저의 「페이지 저장」 창이 뜨면 안 된다.
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && (e.key === 's' || e.key === 'S')) {
         e.preventDefault();
+        if (isCoveredByInert(formRef.current)) return;
         formRef.current?.requestSubmit();
       }
     };
@@ -393,7 +397,8 @@ export default function DatasetCreatePage() {
 
   // 폼 submit 진입점 (WD-642) — 저장이 진행 중이거나 이미 만들어졌으면 새 제출을 무시한다.
   // 표식은 검증 전에 동기로 세워, 비동기 zod 검증이 도는 사이 들어온 두 번째 제출도 막는다.
-  // 이미 만들어진 경우: 상세로 넘어가는 전환 중이거나 확인창 선택을 기다리는 중이다 — Cmd/Ctrl+S 는 모달 뒤에서도 window 로 들어온다.
+  // 이미 만들어진 경우: 상세로 넘어가는 전환 중이거나 확인창 선택을 기다리는 중이다 —
+  // Cmd/Ctrl+S 제출은 배경이 inert 면 막지만, 모달이 열린 직후 inert 가 걸리기 전(첫 페인트 전)에는 모달 뒤에서도 들어올 수 있다(WD-1786).
   const handleFormSubmit = async (e: FormEvent<HTMLFormElement>) => {
     if (submitLockRef.current !== 'idle') {
       e.preventDefault();
