@@ -13,7 +13,7 @@ import {
   useProactiveMessages,
   useUnreadCount,
 } from '../../hooks/queries/useProactiveMessages';
-import { isCoveredByInert } from '../../hooks/useOverlayEscape';
+import { isCoveredByInert, isImeComposing } from '../../hooks/useOverlayEscape';
 import { REPORT_LEVEL_BLOCKED_MESSAGE } from '../../lib/api-error';
 import { relativeOrShortDate } from '../../lib/formatters';
 import { getSections, REPORT_OWNER_ONLY_NOTICE } from '../../lib/proactive-utils';
@@ -374,6 +374,8 @@ export function AINotificationPanel({ onClose, onAskAI, anchorRef }: AINotificat
     function handleKeyDown(e: KeyboardEvent) {
       // 위 겹(리포트 창 등 Radix 레이어)이 이미 쓴 Escape 로는 목록으로 가거나 패널을 닫지 않는다 — 한 번 누름은 한 겹만(WD-1736)
       if (e.key !== 'Escape' || e.defaultPrevented) return;
+      // 한글 조합 취소용 Escape 는 입력기의 몫 — 닫지도 소비하지도 않는다(WD-1744)
+      if (isImeComposing(e)) return;
       // 모바일 서랍 등에 가려져(inert) 있으면 서랍의 몫 — 소비하지 않아야 서랍이 닫힌다
       if (isCoveredByInert(panelRef.current)) return;
       e.preventDefault();
