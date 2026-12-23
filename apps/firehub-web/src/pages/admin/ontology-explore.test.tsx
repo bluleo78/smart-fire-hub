@@ -160,6 +160,55 @@ describe('온톨로지 — 노드 상세 서랍(대체 목록 경로)', () => {
     const newDrawer = await openDrawerOf(user, secondGraph.nodes[0].name);
     expect(newDrawer).toHaveTextContent('제1종일반주거');
   });
+
+  // (WD-1796) 대체 목록의 행 버튼 — 펼침 상태는 다시 그려진 뒤 값을 봐야 하므로 단계마다 새로 조회한다
+  const nodeRows = () => [
+    ...screen.getByTestId('instance-graph-node-list').querySelectorAll<HTMLElement>('[data-graph-item]'),
+  ];
+
+  // openIndex 행만 펼침이고 그 행의 aria-controls 가 열린 패널을 가리킨다(null 이면 모두 접힘)
+  function expectExpandedRow(openIndex: number | null) {
+    const rows = nodeRows();
+    expect(rows).toHaveLength(GRAPH.nodes.length);
+    rows.forEach((row, index) => {
+      expect(row).toHaveAttribute('aria-expanded', String(index === openIndex));
+      if (index !== openIndex) {
+        expect(row).not.toHaveAttribute('aria-controls');
+        return;
+      }
+      const panelId = row.getAttribute('aria-controls');
+      expect(panelId).toBeTruthy();
+      expect(document.getElementById(panelId!)).toBe(screen.getByTestId('node-detail-drawer'));
+    });
+  }
+
+  it('노드 행이 상세 패널의 열림을 펼침 상태로 드러내고 닫으면 접힌다 (WD-1796)', async () => {
+    const { user } = renderOntology('explore', { handlers: ontologyHandlers() });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    expectExpandedRow(null);
+
+    await openDrawerOf(user, GRAPH.nodes[0].name);
+    expectExpandedRow(0);
+    // 같은 행을 다시 눌러도 닫히지 않는다(토글이 아니다)
+    await openDrawerOf(user, GRAPH.nodes[0].name);
+    expectExpandedRow(0);
+
+    const drawer = await openDrawerOf(user, GRAPH.nodes[1].name);
+    expectExpandedRow(1);
+
+    await user.click(within(drawer).getByRole('button', { name: '닫기' }));
+    expect(screen.queryByTestId('node-detail-drawer')).not.toBeInTheDocument();
+    expectExpandedRow(null);
+  });
+
+  it('서랍 안 관계 버튼으로 옮기면 펼침 표시도 그 노드 행으로 옮겨 간다 (WD-1796)', async () => {
+    const { user } = renderOntology('explore', { handlers: ontologyHandlers() });
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    const drawer = await openDrawerOf(user, GRAPH.nodes[0].name);
+
+    await user.click(within(drawer).getByRole('button', { name: '강남타워' }));
+    expectExpandedRow(GRAPH.nodes.findIndex((n) => n.name === '강남타워'));
+  });
 });
 
 describe('온톨로지 — 표 투영 노드 출처·속성(WD-382)', () => {
