@@ -18,17 +18,24 @@ import { expectNodeCount, renderOntology } from './ontologyTest.test-helpers';
 
 type User = ReturnType<typeof renderOntology>['user'];
 
+/** 대체 타입 목록에서 이름이 맞는 항목 — 칩·검색에 걸러지면 없다 */
+const listItem = (name: string) =>
+  [...(screen.queryByTestId('schema-graph-type-list')?.querySelectorAll<HTMLElement>('[data-graph-item]') ?? [])].find((el) =>
+    el.textContent?.startsWith(name),
+  );
+
 /** 읽기 모드 대체 타입 목록(키보드 접근 경로)에서 이름이 맞는 항목을 Enter 로 연다 */
 async function openType(user: User, name: string) {
   await expectNodeCount('schema-graph', 6);
-  const list = screen.getByTestId('schema-graph-type-list');
-  const item = [...list.querySelectorAll<HTMLElement>('[data-graph-item]')].find((el) => el.textContent?.startsWith(name));
+  const item = listItem(name);
   expect(item).toBeDefined();
   item!.focus();
   await user.keyboard('{Enter}');
 }
 
 const panel = () => screen.getByTestId('type-detail-panel');
+const modelTab = () => screen.getByRole('tab', { name: /지식 모델/ });
+const typeChip = (name: RegExp) => within(screen.getByTestId('type-filter-list')).getByRole('button', { name });
 
 describe('온톨로지 — 읽기 모드 타입 상세 패널(WD-1680)', () => {
   afterEach(() => {
@@ -75,9 +82,34 @@ describe('온톨로지 — 읽기 모드 타입 상세 패널(WD-1680)', () => {
     await openType(user, 'Incident');
     expect(within(panel()).getByRole('heading', { name: 'Incident' })).toHaveFocus();
     await user.click(within(panel()).getByRole('button', { name: '상세 패널 닫기' }));
-    const list = screen.getByTestId('schema-graph-type-list');
-    const item = [...list.querySelectorAll<HTMLElement>('[data-graph-item]')].find((el) => el.textContent?.startsWith('Incident'));
-    expect(item).toHaveFocus();
+    expect(listItem('Incident')).toHaveFocus();
+  });
+
+  // WD-1743: 연 항목이 걸러져 사라지면 돌아갈 자리가 없으므로 「지식 모델」 탭이 초점을 받는다.
+  it.each(['타입 칩을 꺼', '타입 검색에 걸리지 않아'])('%s 연 항목이 사라진 뒤 X 로 닫으면 초점이 「지식 모델」 탭에 있다(WD-1743)', async (how) => {
+    const { user } = renderOntology('model', { handlers: ontologyHandlers() });
+    await openType(user, 'Incident');
+    if (how === '타입 칩을 꺼') await user.click(typeChip(/^Incident/));
+    else await user.type(screen.getByRole('textbox', { name: '타입 검색' }), '없는타입');
+    await waitFor(() => expect(listItem('Incident')).toBeUndefined());
+    expect(panel()).toBeInTheDocument();
+    await user.click(within(panel()).getByRole('button', { name: '상세 패널 닫기' }));
+    expect(screen.queryByTestId('type-detail-panel')).not.toBeInTheDocument();
+    expect(modelTab()).toHaveFocus();
+  });
+
+  // 유지 확인용 — 패널 밖에 있는 초점은 Esc 로 닫아도 빼앗지 않는다(WD-1738).
+  it('연 항목이 사라진 뒤 칩에 초점을 둔 채 Esc 로 닫으면 초점은 칩에 남는다(WD-1743)', async () => {
+    const { user } = renderOntology('model', { handlers: ontologyHandlers() });
+    await openType(user, 'Incident');
+    const chip = typeChip(/^Incident/);
+    await user.click(chip);
+    await waitFor(() => expect(listItem('Incident')).toBeUndefined());
+    expect(panel()).toBeInTheDocument();
+    expect(chip).toHaveFocus();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByTestId('type-detail-panel')).not.toBeInTheDocument();
+    expect(chip).toHaveFocus();
   });
 
   it('수정 모드를 켜면 패널이 사라지고 인스펙터가 뜨며, 끄면 패널 없이 돌아온다', async () => {

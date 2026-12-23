@@ -11,7 +11,7 @@ import { mockApi } from '../../fixtures/api-mock';
 import { expect, test } from '../../fixtures/auth.fixture';
 import { gotoUntilReady } from '../../fixtures/first-visit'; // WD-903: 첫 진입 직후 클릭은 대상이 보일 때까지 먼저 기다린다
 import { expectWithin } from '../../fixtures/long-name-layout';
-import { waitForSchemaCanvas } from '../../fixtures/schema-canvas';
+import { evalCy, waitForSchemaCanvas } from '../../fixtures/schema-canvas';
 import { expectLongValueTruncated } from '../../fixtures/table-layout';
 
 /**
@@ -1706,6 +1706,35 @@ test.describe('지식그래프 캔버스 키보드 접근성 (#326, #327)', () =
     await page.keyboard.press('Enter');
     await expect(panel).toHaveCount(0);
     await expect(item).toBeFocused();
+  });
+
+  // WD-1743: 캔버스 노드는 DOM 요소가 아니라 돌아갈 자리가 없다. 캔버스를 누르는 순간 앞서 있던 초점이 풀리는 것은
+  // cytoscape 의 실제 포인터 처리라 E2E(@input)로 지킨다 — 풀리지 않으면 앞 항목이 연 자리로 잘못 기억된다.
+  test('캔버스에서 타입을 눌러 연 뒤 닫으면 초점이 「지식 모델」 탭으로 간다 (WD-1743) @input', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupOntologyMocks(page);
+    await page.goto('/knowledge-graph/model');
+    await waitForSchemaCanvas(page);
+    // 다른 곳에 초점을 둔 채 캔버스를 누른다.
+    const item = page.getByTestId('schema-graph-type-list').locator('[data-graph-item]').last();
+    await item.focus();
+    await expect(item).toBeFocused();
+
+    const node = await evalCy<{ x: number; y: number; label: string }>(page, (cy) => {
+      const n = cy.nodes()[0];
+      const box = cy.container().getBoundingClientRect();
+      const r = n.renderedPosition();
+      return { x: box.left + r.x, y: box.top + r.y, label: n.data('label') };
+    });
+    await page.mouse.click(node.x, node.y);
+
+    const panel = page.getByTestId('type-detail-panel');
+    await expect(panel.getByRole('heading', { level: 2, name: node.label })).toBeFocused();
+    await panel.getByRole('button', { name: '상세 패널 닫기' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(panel).toHaveCount(0);
+    await expect(page.getByRole('tab', { name: /지식 모델/ })).toBeFocused();
   });
 
   // WD-1680: 좁은 폭(390px)에서는 읽기 상세 패널이 옆이 아니라 아래 시트(높이 65%)로 뜨고 X 로 닫힌다.
