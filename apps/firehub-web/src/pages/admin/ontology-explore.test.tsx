@@ -1411,6 +1411,9 @@ describe('그래프 다시 받기 (WD-1691)', () => {
     edges: [],
   };
 
+  /** 1번 온톨로지 그래프의 쿼리 키 */
+  const GRAPH_KEY = ['ontology', 'graph', 1];
+
   /** 온톨로지별 그래프 요청 수를 세고, holdOn 번째 1번 온톨로지 요청은 gate 가 풀릴 때까지 붙잡는다 */
   function countingGraph(holdOn: number | null, gate: Promise<void>) {
     const calls: Record<number, number> = { 1: 0, 2: 0 };
@@ -1476,11 +1479,20 @@ describe('그래프 다시 받기 (WD-1691)', () => {
   it('지식 모델 탭에서 그래프 탐색 탭으로 바꾸면 그래프를 한 번 다시 받고, 받는 동안 캐시 그래프가 보인다', async () => {
     const gate = createGate();
     const { calls, handler } = countingGraph(2, gate.promise);
-    const { user } = renderOntology('model', { handlers: [handler, ...ontologyHandlers()] });
+    const view = renderOntology('model', { handlers: [handler, ...ontologyHandlers()] });
+    const { user } = view;
     await expectNodeCount('schema-graph', 6);
     await waitFor(() => expect(calls[1]).toBe(1));
+    await waitFor(() => expect(view.queryClient.getQueryState(GRAPH_KEY)?.status).toBe('success'));
 
-    await user.click(screen.getByRole('tab', { name: '그래프 탐색' }));
+    // 받은 지 30초가 지난 그래프여야 다시 받는다(WD-1741) — 타이머는 그대로 두고 Date 만 31초 흘린다
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 31_000);
+      await user.click(screen.getByRole('tab', { name: '그래프 탐색' }));
+    } finally {
+      vi.useRealTimers();
+    }
     // 두 번째 요청이 나갔고 응답은 붙잡혀 있다 — 그 동안 캐시 그래프가 그려지고 스켈레톤은 없다
     await waitFor(() => expect(calls[1]).toBe(2));
     await expectNodeCount('instance-graph', GRAPH.nodes.length);
@@ -1492,6 +1504,96 @@ describe('그래프 다시 받기 (WD-1691)', () => {
     await user.click(screen.getByRole('tab', { name: '지식 모델' }));
     await expectNodeCount('schema-graph', 6);
     expect(calls[1]).toBe(2);
+  });
+
+  /** 지식 모델 탭으로 열고 1번 온톨로지 그래프를 성공적으로 받을 때까지 기다린다(WD-1741) */
+  async function openModelWithGraph(handler: ReturnType<typeof http.get>) {
+    const view = renderOntology('model', { handlers: [handler, ...ontologyHandlers()] });
+    await expectNodeCount('schema-graph', 6);
+    await waitFor(() => expect(view.queryClient.getQueryState(GRAPH_KEY)?.status).toBe('success'));
+    return view;
+  }
+
+  it('받은 지 30초 안의 그래프는 탭을 왕복해도 다시 받지 않는다 (WD-1741)', async () => {
+    const { calls, handler } = countingGraph(null, Promise.resolve());
+    const { user, queryClient } = await openModelWithGraph(handler);
+
+    for (let round = 0; round < 2; round += 1) {
+      await user.click(screen.getByRole('tab', { name: '그래프 탐색' }));
+      await expectNodeCount('instance-graph', GRAPH.nodes.length);
+      // 다시 받았다면 진행 중이거나 요청 수가 늘어 있다
+      expect(queryClient.isFetching({ queryKey: GRAPH_KEY })).toBe(0);
+      expect(calls[1]).toBe(1);
+      await user.click(screen.getByRole('tab', { name: '지식 모델' }));
+      await expectNodeCount('schema-graph', 6);
+    }
+  });
+
+  it('30초 안이라도 무효화된 그래프는 탭을 바꾸면 다시 받는다 (WD-1741)', async () => {
+    const { calls, handler } = countingGraph(null, Promise.resolve());
+    const { user, queryClient } = await openModelWithGraph(handler);
+    await act(() => queryClient.invalidateQueries({ queryKey: ['ontology', 'graph'], refetchType: 'none' }));
+    expect(calls[1]).toBe(1);
+
+    await user.click(screen.getByRole('tab', { name: '그래프 탐색' }));
+    await waitFor(() => expect(calls[1]).toBe(2));
+  });
+
+  /** 1번 온톨로지의 스키마가 새 버전으로 바뀐 것처럼 캐시를 고친다(폴링·편집 응답이 하는 일) */
+  const bumpSchema = (queryClient: QueryClient) =>
+    act(() => {
+      queryClient.setQueryData<OntologySchema>(['ontology', 1], (old) => old && { ...old, schemaVersion: old.schemaVersion + 1 });
+    });
+
+  it('재조회를 건너뛴 뒤 스키마 변경이 도착하면 그래프를 한 번 다시 받는다 (WD-1741)', async () => {
+    const { calls, handler } = countingGraph(null, Promise.resolve());
+    const { user, queryClient } = await openModelWithGraph(handler);
+    await user.click(screen.getByRole('tab', { name: '그래프 탐색' }));
+    await expectNodeCount('instance-graph', GRAPH.nodes.length);
+    expect(calls[1]).toBe(1);
+
+    bumpSchema(queryClient);
+    await waitFor(() => expect(calls[1]).toBe(2));
+    // 건너뛴 몫은 한 번뿐이다 — 그 뒤의 스키마 변경은 원래대로 그래프를 다시 받지 않는다
+    bumpSchema(queryClient);
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(calls[1]).toBe(2);
+  });
+
+  it('스키마가 바뀐 뒤 다른 온톨로지에 다녀와도 그래프 탐색으로 바꾸면 다시 받는다 (WD-1741)', async () => {
+    const { calls, handler } = countingGraph(null, Promise.resolve());
+    const { user, queryClient } = await openModelWithGraph(handler);
+    bumpSchema(queryClient);
+    for (const name of ['건축물 대장', '화재조사 보고서']) {
+      await user.click(screen.getByRole('combobox', { name: '온톨로지 선택' }));
+      await user.click(await screen.findByRole('option', { name }));
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    }
+    expect(calls[1]).toBe(1);
+
+    await user.click(screen.getByRole('tab', { name: '그래프 탐색' }));
+    await waitFor(() => expect(calls[1]).toBe(2));
+  });
+
+  it('30초 안이라도 직전 재조회가 실패한 그래프는 탭을 바꾸면 다시 받는다 (WD-1741)', async () => {
+    let calls = 0;
+    let failing = false;
+    const handler = http.get('/api/v1/ontology/:id/graph', () => {
+      calls += 1;
+      return failing ? HttpResponse.json({ message: '그래프 조회 실패' }, { status: 500 }) : HttpResponse.json(GRAPH);
+    });
+    const { user, queryClient } = await openModelWithGraph(handler);
+
+    failing = true;
+    await act(() => queryClient.refetchQueries({ queryKey: GRAPH_KEY }));
+    // 실패한 배경 재조회는 데이터를 남긴 채 status 만 error 가 된다
+    await waitFor(() => expect(queryClient.getQueryState(GRAPH_KEY)?.status).toBe('error'));
+    expect(queryClient.getQueryData(GRAPH_KEY)).toBeDefined();
+    failing = false;
+    const before = calls;
+
+    await user.click(screen.getByRole('tab', { name: '그래프 탐색' }));
+    await waitFor(() => expect(calls).toBe(before + 1));
   });
 });
 

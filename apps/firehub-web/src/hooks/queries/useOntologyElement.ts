@@ -317,18 +317,37 @@ export const mappingUsageQueryKey = (ontologyId: number) => [MAPPING_USAGE_QUERY
 
 /**
  * WD-129: 요소별 데이터셋 매핑 사용처. 삭제 확인 창이 확정 전에 "이 요소를 쓰는 데이터셋 매핑"을 보여 주고 확인을 막는다.
- * 응답이 요소 id 키라 리네임으로는 낡지 않는다. 조회 실패·조회 중에는 막지 않는다 — 최종 판정은 삭제 API 의 409 다.
+ * 응답이 요소 id 키라 리네임으로는 낡지 않는다. 받은 값 없이 조회가 실패했거나 조회 중이면 막지 않는다 — 최종 판정은 삭제 API 의 409 다.
+ * 받아 둔 값이 있으면 다시 묻는 동안과 재조회 실패 뒤에도 그 값을 쓴다(창을 다시 열면 또 묻는다).
  * ontologyId 가 -1(미선택 자리값, OntologyPage)이면 묻지 않는다.
  */
-export function useOntologyMappingUsage(ontologyId: number) {
+export function useOntologyMappingUsage(ontologyId: number, options?: { staleTime?: number }) {
   return useQuery({
     queryKey: mappingUsageQueryKey(ontologyId),
     queryFn: () => ontologyElementApi.getMappingUsage(ontologyId).then((r) => r.data),
     enabled: ontologyId > 0,
-    // 인스펙터·확인 창이 마운트될 때마다 다시 묻는다. 낡은 "사용 중" 은 사용자가 매핑에서 뺀 뒤에도 확인 버튼을 막아 되돌릴 길이
-    // 없으므로(서버 409 와 달리 화면이 스스로 풀지 못한다) 캐시를 믿지 않는다. 응답은 요소 id 목록뿐이라 작다.
-    staleTime: 0,
+    // 낡은 "사용 중" 은 사용자가 매핑에서 뺀 뒤에도 확인 버튼을 막아 되돌릴 길이 없으므로(서버 409 와 달리 화면이 스스로 풀지
+    // 못한다), 확인 창이 열리는 순간에는 반드시 다시 묻는다. 기본 0 은 열 때 마운트되는 캔버스 확인 창의 몫이고, 늘 떠 있는
+    // 인스펙터는 캐시를 쓰되 창을 열 때 다시 묻는다(useInspectorMappingUsage, WD-1741).
+    staleTime: options?.staleTime ?? 0,
   });
+}
+
+/**
+ * WD-1741: 인스펙터용 매핑 사용처 — 탭 왕복·타입 전환마다 같은 사용처를 다시 받지 않게 5분간 믿는다.
+ * 대신 삭제 확인 창의 onOpenChange 에 refetchOnOpen 을 넘겨 열 때 다시 묻는다 — 다른 세션이 매핑에서 뺀 낡은 「사용 중」이
+ * 스스로 풀리게(WD-129). 캐시와 재조회를 한 훅으로 묶어 한쪽만 쓰는 일을 막는다. 같은 세션의 매핑 편집은 무효화(useMapping)로 바로 반영된다.
+ */
+export function useInspectorMappingUsage(ontologyId: number) {
+  const { data: mappingUsage, refetch } = useOntologyMappingUsage(ontologyId, { staleTime: 5 * 60 * 1000 });
+  // memo 된 속성 행에 넘기므로 참조를 고정한다(WD-1355)
+  const refetchOnOpen = useCallback(
+    (open: boolean) => {
+      if (open) void refetch();
+    },
+    [refetch],
+  );
+  return { mappingUsage, refetchOnOpen };
 }
 
 /**

@@ -39,6 +39,7 @@ import {
   useOntologyElementMutations,
   useOntologyMappingUsage,
 } from '@/hooks/queries/useOntologyElement';
+import { useAfterPaint } from '@/hooks/useAfterPaint';
 import { useAuth } from '@/hooks/useAuth';
 import { focusFirstEditField } from '@/hooks/useEditModeFocus';
 import { offlineMessage, useOfflinePaused, useOnlineStatus } from '@/hooks/useOnlineStatus';
@@ -95,14 +96,22 @@ import {
   type ShownOntology,
   writeLastOntologyId,
 } from './ontologySelection';
+import { noteSchemaVersion, schemaChangedAt } from './schemaChangeMemory';
 import { useGraphSchemaResync } from './useGraphSchemaResync';
 
 // 그래프 탐색 전용 조회 옵션(WD-1691) — staleTime 0 으로 재진입·온톨로지 왕복 때 캐시를 보이며 다시 받는다.
 // 창 포커스 재조회는 전역 기본(main.tsx)이 이미 꺼 두었다(낡음은 툴바 새로고침·승인 무효화·탭 전환 재조회로 다룬다).
 // 그래프 탐색 탭에만 준다 — 지식 모델 탭은 범위 밖이고, 거기서 매번 다시 받으면 삭제 확인 창의 노드 수가 진입 직후
 // 「확인하지 못함」이 된다(WD-1691 리뷰). 탭만 바뀌어 옵션이 달라지면 TanStack 은 다시 받지 않으므로(같은 쿼리)
-// 탭이 그래프 탐색으로 바뀔 때는 아래 effect 가 직접 다시 받는다(WD-1691 리뷰 후속).
+// 탭이 그래프 탐색으로 바뀔 때는 아래 effect 가 직접 다시 받는다(WD-1691 리뷰 후속). 단 방금 받은 그래프는 다시 받지 않는다(WD-1741).
 const EXPLORE_GRAPH_OPTIONS = { staleTime: 0 } as const;
+
+// 탭 전환 때 「방금 받았다」로 보는 시간(WD-1741) — 지식 모델 ↔ 그래프 탐색을 오갈 때마다 수 MB 그래프를 다시 받지 않게 한다.
+const TAB_SWITCH_GRAPH_FRESH_MS = 30_000;
+// 스키마가 바뀐 뒤 적재 그래프가 따라오기를 기다리는 시간(WD-1741) — 서버는 관계 이름·삭제를 대기열로 Neo4j 에 반영하므로,
+// 편집 직후 받은 그래프에는 옛 간선이 남아 있을 수 있다. 이 시간 안에 받은 그래프는 「방금 받았다」로 믿지 않는다.
+// 동기화 작업의 보조 폴링(30초)과 첫 재시도(30초)가 모두 끝나고도 남게 잡는다.
+const GRAPH_SYNC_SETTLE_MS = 120_000;
 
 // 캔버스 로딩 중 표시하는 스켈레톤 — 컨테이너를 꽉 채워 레이아웃 시프트를 막는다.
 // testid 를 붙인 이유: "로딩 중에는 빈 상태를 단정하지 않는다"를 검증할 때 문구 부재(toHaveCount(0))로
@@ -260,11 +269,27 @@ function CanvasDeleteRelationDialog({
   );
 }
 
+// 인스펙터가 보여 줄 것. restoring 은 편집기가 막 보이기 시작해 아직 본문을 붙이지 않은 상태다(WD-1741).
+interface InspectorView {
+  selected: SchemaGraphSelection | null;
+  creatingRelation: boolean;
+  creatingEntity: boolean;
+  restoring: boolean;
+}
+
+// 편집 패널을 붙이기 전의 값(WD-1741) — 모듈 상수라 참조가 그대로여서 지연 값이 헛돌지 않는다.
+const RESTORING_INSPECTOR_VIEW: InspectorView = {
+  selected: null,
+  creatingRelation: false,
+  creatingEntity: false,
+  restoring: true,
+};
+
 interface ModelInspectorContentProps {
   // 스키마가 아직 없으면(첫 로드 등) 인스펙터·생성 폼은 그리지 않고 문구만 둔다 — 원래 분기와 같다.
   schema: OntologySchema | undefined;
   // 지연된 인스펙터 상태(선택·생성 폼 여부) — 페이지의 긴급 상태가 아니라 useDeferredValue 결과다(WD-1355).
-  view: { selected: SchemaGraphSelection | null; creatingRelation: boolean; creatingEntity: boolean };
+  view: InspectorView;
   // 긴급 상태에 보여 줄 것(선택·생성 폼)이 있는가 — 편집 패널 부착과 같은 값이다. 지연 view 가 아직 못 따라왔을 때의 문구를 정한다.
   hasContent: boolean;
   mutations: OntologyElementMutations;
@@ -321,6 +346,18 @@ const ModelInspectorContent = memo(function ModelInspectorContent({
   onRelationDirtyChange,
 }: ModelInspectorContentProps) {
   const { selected } = view;
+  // 편집 패널을 붙이기 전(WD-1741) — 고른 것·생성 폼이 있으면 자리 표시만 그린다. 이미 고른 상태라 「선택하세요」
+  // 안내를 보이면 선택이 풀린 것처럼 읽힌다. 보여 줄 것이 없으면 아래의 안내 문구를 그대로 그린다.
+  if (view.restoring && hasContent) {
+    return (
+      <div className="space-y-3" aria-hidden="true" data-testid="model-inspector-restoring">
+        <Skeleton className="h-4 w-24" />
+        <Skeleton className="h-8 w-full" />
+        <Skeleton className="h-16 w-full" />
+        <Skeleton className="h-8 w-full" />
+      </div>
+    );
+  }
   // 지연된 선택이 가리키는 타입/관계 — ModelOutline과 마찬가지로 id 없는 항목은 편집 대상이 될 수 없으므로 걸러낸다
   // (요소 단위 편집 API가 id로 대화한다). ModelOutline/SchemaGraph가 id 없는 관계를 이미 걸러내 관계는 항상 id를 가진다.
   const entity =
@@ -943,19 +980,42 @@ export default function OntologyPage() {
   // 지식 모델 → 그래프 탐색으로 탭을 바꾸면 그래프를 다시 받는다(WD-1691 리뷰 후속). 탭만 바뀌면 같은 쿼리라 staleTime 0 옵션이
   // 들어와도 TanStack 이 다시 받지 않아, 지식 모델 탭에서 5분 캐시로 받아 둔 낡은 그래프를 그대로 보인다.
   // 처음 그린 탭(마운트)은 쿼리 마운트가 받으므로 「바뀐 때」만 본다. 캐시는 그대로 보이고(스켈레톤 없음) 진행 중인 요청에는 합류한다.
+  // 단, 받은 지 30초 안이고 마지막 조회가 성공했으며 무효화(승인 등)되지 않은 그래프는 다시 받지 않는다(WD-1741).
+  // 스키마가 바뀐 직후에 받은 그래프는 서버 반영 전의 것일 수 있어 예외다(GRAPH_SYNC_SETTLE_MS).
   // graph·graphDenied 가 바뀔 때도 effect 가 돌지만, 탭 기억값을 맨 앞에서 갱신하므로 실제 탭 전환에서만 다시 받는다 —
   // 기억값 갱신을 아래 이른 반환 뒤로 옮기면 그래프가 바뀔 때마다 수 MB 를 다시 받는 고리가 생긴다.
+  const schemaVersion = selectedSchema?.schemaVersion;
+  // 탭 전환 때 「방금 받았다」고 보고 재조회를 건너뛰었는가 — 뒤늦게 스키마 변경이 도착하면 그때 받는다.
+  const graphRefetchSkippedRef = useRef(false);
+  // 스키마 버전이 바뀐 시각을 적는다(내 편집·다른 세션 편집 모두). 아래 탭 전환 effect 보다 먼저 선언해 먼저 돈다.
+  // 수정 모드에서는 스키마 폴링이 멈춰 있어, 다른 세션의 변경은 그래프 탐색으로 바꾼 뒤에야 올 수 있다 — 건너뛴 재조회를 그때 한다.
+  useEffect(() => {
+    if (schemaVersion === undefined || effectiveOntologyId == null) return;
+    if (!noteSchemaVersion(queryClient, effectiveOntologyId, schemaVersion)) return;
+    if (tab !== 'instance' || !graphRefetchSkippedRef.current) return;
+    graphRefetchSkippedRef.current = false;
+    void refetchGraph({ cancelRefetch: false });
+  }, [tab, effectiveOntologyId, schemaVersion, refetchGraph, queryClient]);
   const graphPrevTabRef = useRef(tab);
   useEffect(() => {
     const prevTab = graphPrevTabRef.current;
     graphPrevTabRef.current = tab;
     if (tab !== 'instance' || prevTab === 'instance') return;
+    graphRefetchSkippedRef.current = false;
     // refetch 는 enabled(온톨로지 있음)를 무시하므로 고른 온톨로지가 없으면(목록 없음·로딩·실패) 묻지 않는다 — /ontology/null/graph 방지.
     if (effectiveOntologyId == null) return;
     // 받은 데이터 없이 거절된 상태(읽기 제한 등)는 다시 받아도 같은 답이고, pending 으로 돌아가 안내 위에 스켈레톤이 번쩍인다.
     if (!graph && graphDenied) return;
+    // 방금 받은 그래프는 그대로 쓴다(WD-1741). 신선도는 전환 순간의 캐시 상태로 판단한다 —
+    // 직전 재조회가 실패했으면 status 가 error, 무효화됐으면 isInvalidated 라 30초 안이어도 다시 받는다.
+    const state = queryClient.getQueryState(ontologyGraphKey(effectiveOntologyId));
+    const settled = (state?.dataUpdatedAt ?? 0) - schemaChangedAt(queryClient, effectiveOntologyId) >= GRAPH_SYNC_SETTLE_MS;
+    if (state?.status === 'success' && !state.isInvalidated && settled && Date.now() - state.dataUpdatedAt < TAB_SWITCH_GRAPH_FRESH_MS) {
+      graphRefetchSkippedRef.current = true;
+      return;
+    }
     void refetchGraph({ cancelRefetch: false });
-  }, [tab, effectiveOntologyId, graph, graphDenied, refetchGraph]);
+  }, [tab, effectiveOntologyId, graph, graphDenied, refetchGraph, queryClient]);
 
   // 편집 가능 여부 — 편집 버튼과 빈 상태 CTA가 동일 조건을 각각 조합하던 것을 하나로 합쳤다.
   // archived는 서버가 409로 거부하므로 애초에 진입점을 보여주지 않는다. 모드 토글도 같은 조건을 재사용한다.
@@ -1259,9 +1319,21 @@ export default function OntologyPage() {
   // 곧바로 바뀌고, 인스펙터만 useDeferredValue 로 다음(양보 가능한) 렌더에서 새 내용을 그린다. 셋을 따로 지연시키면
   // 「생성 폼 → 요소 선택」 사이에 생성 플래그만 먼저 꺼져 안내 문구가 잠깐 비치므로 한 덩어리로 지연시킨다.
   // 연달아 고르면 지연 렌더는 마지막 값으로 다시 시작하므로 인스펙터는 항상 마지막 선택을 보인다.
-  const inspectorView = useMemo(
-    () => ({ selected: modelSelected, creatingRelation, creatingEntity }),
-    [modelSelected, creatingRelation, creatingEntity],
+  // 편집기가 보이기 시작한 커밋에서는 본문을 붙이지 않고 다음 페인트 뒤에 붙인다(WD-1741). 지식 모델 탭으로 돌아오는
+  // 이동은 라우터 transition 안에서 렌더돼 아래 useDeferredValue 가 미루지 않으므로, 그대로 두면 무거운 인스펙터가
+  // 탭 전환을 막는다. 준비된 뒤의 갱신은 긴급이라 아래 지연 경로를 그대로 탄다(WD-1355 의 대기·초점 복구 유지).
+  const inspectorReady = useAfterPaint(showEditor);
+  // 편집 패널(인스펙터)에 보여줄 것이 있는가(WD-130) — 선택(사라진 요소의 안내 포함)이나 생성 폼.
+  // 좁은 본문에서는 이 값이 참일 때만 편집 패널이 붙는다(넓은 본문은 지금처럼 항상 붙어 안내 문구를 보인다).
+  const inspectorHasContent = modelSelected != null || creatingRelation || creatingEntity;
+  // 보여줄 것이 없으면 미룰 무거운 본문도 없다 — 준비 전후로 값이 바뀌지 않게 해 대기 표시가 헛돌지 않는다.
+  const inspectorRestoring = !inspectorReady && inspectorHasContent;
+  const inspectorView = useMemo<InspectorView>(
+    () =>
+      inspectorRestoring
+        ? RESTORING_INSPECTOR_VIEW
+        : { selected: modelSelected, creatingRelation, creatingEntity, restoring: false },
+    [inspectorRestoring, modelSelected, creatingRelation, creatingEntity],
   );
   const deferredInspectorView = useDeferredValue(inspectorView);
   // 인스펙터가 아직 이전 선택을 보이는 중인가 — 본문 래퍼의 aria-busy 로 쓴다.
@@ -1317,9 +1389,6 @@ export default function OntologyPage() {
     applyModelSelection(selection);
   };
 
-  // 편집 패널(인스펙터)에 보여줄 것이 있는가(WD-130) — 선택(사라진 요소의 안내 포함)이나 생성 폼.
-  // 좁은 본문에서는 이 값이 참일 때만 편집 패널이 붙는다(넓은 본문은 지금처럼 항상 붙어 안내 문구를 보인다).
-  const inspectorHasContent = modelSelected != null || creatingRelation || creatingEntity;
   // 좁은 본문의 편집 패널 ✕(WD-130) — 패널만 따로 숨기는 상태를 두지 않고 선택·생성 폼을 함께 푼다.
   // 편집 패널은 늘 "지금 선택된 것"을 보여주는 자리라, 선택을 남긴 채 패널만 닫으면 캔버스엔 선택 표시가
   // 남았는데 편집할 곳은 없는 어중간한 상태가 된다. 다시 열려면 타입/관계를 다시 고르면 된다.
@@ -2319,7 +2388,7 @@ export default function OntologyPage() {
               <div
                 data-testid="model-inspector-content"
                 ref={inspectorContentRef}
-                aria-busy={inspectorPending || undefined}
+                aria-busy={inspectorPending || inspectorRestoring || undefined}
                 inert={inspectorPending}
                 className="aria-busy:pointer-events-none aria-busy:opacity-60"
               >
