@@ -1,5 +1,7 @@
 import { API_CONNECTIONS_QUERY_KEY } from '../../../hooks/queries/useApiConnections';
+import { MAPPING_USAGE_QUERY_PREFIX } from '../../../hooks/queries/useOntology';
 import { executionListPrefix } from '../../../hooks/queries/useProactiveMessages';
+import { REVIEW_ITEMS_QUERY_KEY } from '../../../hooks/queries/useReviewItems';
 import { toValidId } from '../../../lib/route-id';
 
 /** invalidateQueries 에 넘길 쿼리 키 하나 — 작업 id 같은 숫자 조각도 담는다 */
@@ -47,6 +49,17 @@ const TOOL_INVALIDATION_MAP: Record<string, InvalidationEntry> = {
     return [['proactive', 'jobs'], id != null ? [...executionListPrefix(id)] : ['proactive', 'executions']];
   },
   create_report_template: [['proactive', 'templates']],
+  // 채팅에서 온톨로지를 연결해도 옆에 열린 AI 검수의 「온톨로지를 연결하세요」 잠금이 바로 풀리게 검수 목록을 무효화한다(WD-1770).
+  // 화면의 연결(useBindOntology)과 같은 키다. 다만 여기서는 응답의 mappingRemoved 를 보지 않으므로 매핑·사용처도 늘 무효화한다.
+  // 데이터셋 id 를 모르면 모든 데이터셋 캐시로 넓힌다.
+  graphrag_bind_ontology: (input) => {
+    const id = toValidId(input?.datasetId);
+    return [
+      [REVIEW_ITEMS_QUERY_KEY],
+      [MAPPING_USAGE_QUERY_PREFIX],
+      ...(id != null ? [['datasets', id, 'ontology-binding'], ['datasets', id, 'mapping']] : [['datasets']]),
+    ];
+  },
 };
 
 /** 도구 이름(과 입력)으로 무효화할 쿼리 키들을 돌려준다. 입력은 함수형 항목만 쓴다. */

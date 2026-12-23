@@ -25,7 +25,7 @@ import type {
   UpdateRelationRequest,
 } from '@/types/ontology';
 
-import { ontologyGraphKey } from './useOntology';
+import { MAPPING_USAGE_QUERY_PREFIX, ontologyGraphKey } from './useOntology';
 
 export type SaveState = 'idle' | 'saving' | 'saved' | 'deleted' | 'error';
 
@@ -384,11 +384,7 @@ function editConflictFor<R extends { expected?: unknown }>(
   return { label, parts: [{ ...cell, overwrite, result: () => result, busy: () => inflight !== null, onReload }] };
 }
 
-/**
- * WD-129: 요소별 데이터셋 매핑 사용처 캐시 키. ['ontology', id] 아래에 두지 않는다 — 그 키는 스키마 캐시라
- * commitMutation 이 그 모양(OntologySchema)을 전제로 읽고 쓴다.
- */
-export const MAPPING_USAGE_QUERY_PREFIX = 'ontology-mapping-usage';
+/** WD-129: 한 온톨로지의 요소별 데이터셋 매핑 사용처 캐시 키(접두사는 useOntology 의 MAPPING_USAGE_QUERY_PREFIX) */
 export const mappingUsageQueryKey = (ontologyId: number) => [MAPPING_USAGE_QUERY_PREFIX, ontologyId] as const;
 
 /**
