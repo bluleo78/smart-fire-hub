@@ -165,9 +165,9 @@ function PanelHost() {
   return open ? <AINotificationPanel onClose={() => setOpen(false)} onAskAI={() => {}} /> : <p>패널 닫힘</p>;
 }
 
-/** 알림 한 건을 가진 패널 — 기본 조회 핸들러와 시험 핸들러를 함께 건다 */
-function renderPanel(messages: ProactiveMessage[], handlers: RequestHandler[] = []) {
-  return renderScreen(<PanelHost />, {
+/** 주어진 알림을 가진 패널 — 기본 조회 핸들러와 시험 핸들러를 함께 건다. 패널을 여는 방식이 다르면 host 를 바꾼다 */
+function renderPanel(messages: ProactiveMessage[], handlers: RequestHandler[] = [], host = <PanelHost />) {
+  return renderScreen(host, {
     handlers: [
       ...handlers,
       http.get('/api/v1/proactive/messages', () => HttpResponse.json(messages)),
@@ -447,57 +447,140 @@ describe('AINotificationPanel 한글 조합 중 Escape (WD-1744)', () => {
   });
 });
 
+/** 패널이 화면에 올라온 직후(passive effect 가 돌기 전)에 불린다 — 패널이 없으면 null 이라, 열리지 않아 통과하는 빈 시험을 가려낸다 */
+type OnShown = (panel: Element | null, bell: HTMLButtonElement | null) => void;
+
+/**
+ * 벨로 패널을 여는 호스트(WD-1752·WD-1756) — 뜬 직후의 틈에서 onShown 을 부른다.
+ * 일반 render 뒤의 fireEvent 는 act 가 passive effect 를 먼저 비워 틈이 재현되지 않으므로,
+ * 부모의 useLayoutEffect(자식 layout effect 뒤, passive effect 앞)에서 부른다.
+ */
+function BellHost({ onShown }: { onShown: OnShown }) {
+  const [open, setOpen] = useState(false);
+  const bellRef = useRef<HTMLButtonElement>(null);
+  // AIStatusChip.handleCloseNotificationPanel 과 같은 닫기 동작
+  const close = useCallback((options?: { restoreFocus?: boolean }) => {
+    setOpen(false);
+    if (options?.restoreFocus) bellRef.current?.focus();
+  }, []);
+  useLayoutEffect(() => {
+    if (open) onShown(document.querySelector('[role="dialog"]'), bellRef.current);
+  }, [open, onShown]);
+  return (
+    <>
+      <button ref={bellRef} type="button" onClick={() => setOpen(true)}>
+        알림 벨
+      </button>
+      {open && <AINotificationPanel anchorRef={bellRef} onClose={close} onAskAI={() => {}} />}
+    </>
+  );
+}
+
 // WD-1752: 패널이 뜬 직후(화면에 그려졌지만 passive effect 가 돌기 전)의 Escape 도 전체 화면이 아니라 패널이 먼저 받는다
 describe('AINotificationPanel 뜬 직후의 Escape (WD-1752)', () => {
-  /**
-   * 전체 화면 AI(useOverlayEscape) 위에서 벨로 패널을 여는 호스트.
-   * 일반 render 뒤의 fireEvent 는 act 가 passive effect 를 먼저 비워 틈이 재현되지 않으므로,
-   * 부모의 useLayoutEffect(자식 layout effect 뒤, passive effect 앞)에서 Escape 를 낸다.
-   */
-  function OverlayHost({ onOverlayEscape, onDispatch }: { onOverlayEscape: () => void; onDispatch: (mounted: boolean) => void }) {
+  /** 전체 화면 AI(useOverlayEscape) 위에 벨과 패널을 둔다 */
+  function OverlayHost({ onOverlayEscape, onShown }: { onOverlayEscape: () => void; onShown: OnShown }) {
     useOverlayEscape(true, onOverlayEscape);
-    const [open, setOpen] = useState(false);
-    const bellRef = useRef<HTMLButtonElement>(null);
-    // AIStatusChip.handleCloseNotificationPanel 과 같은 닫기 동작
-    const close = useCallback((options?: { restoreFocus?: boolean }) => {
-      setOpen(false);
-      if (options?.restoreFocus) bellRef.current?.focus();
-    }, []);
-    useLayoutEffect(() => {
-      if (!open) return;
-      // 패널이 실제로 올라온 시점에 냈는지 남긴다 — 열리지 않아 통과하는 빈 시험을 막는다
-      onDispatch(!!document.querySelector('[role="dialog"]'));
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-    }, [open, onDispatch]);
-    return (
-      <>
-        <button ref={bellRef} type="button" onClick={() => setOpen(true)}>
-          알림 벨
-        </button>
-        {open && <AINotificationPanel anchorRef={bellRef} onClose={close} onAskAI={() => {}} />}
-      </>
-    );
+    return <BellHost onShown={onShown} />;
   }
 
   it('패널이 닫히고 초점이 벨로 돌아가며 전체 화면은 다음 Escape 부터 받는다', async () => {
     const onOverlayEscape = vi.fn();
-    const onDispatch = vi.fn();
-    const view = renderScreen(<OverlayHost onOverlayEscape={onOverlayEscape} onDispatch={onDispatch} />, {
-      handlers: [
-        http.get('/api/v1/proactive/messages', () => HttpResponse.json([])),
-        http.get('/api/v1/proactive/messages/unread-count', () => HttpResponse.json({ count: 0 })),
-      ],
+    const onShown = vi.fn<OnShown>(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     });
+    const view = renderPanel([], [], <OverlayHost onOverlayEscape={onOverlayEscape} onShown={onShown} />);
     const bell = screen.getByRole('button', { name: '알림 벨' });
 
     await view.user.click(bell);
 
-    expect(onDispatch.mock.calls).toEqual([[true]]);
+    expect(onShown.mock.calls).toEqual([[expect.any(HTMLElement), bell]]);
     expect(onOverlayEscape).not.toHaveBeenCalled();
     expect(screen.queryByRole('dialog', { name: 'AI 인사이트 알림' })).not.toBeInTheDocument();
     expect(bell).toHaveFocus();
 
     await view.user.keyboard('{Escape}');
     expect(onOverlayEscape).toHaveBeenCalledTimes(1);
+  });
+});
+
+// WD-1756: 알림을 열면 누른 항목이 사라지므로, 초점은 상세 화면이 받아야 한다(body 로 떨어지면 낭독기가 열린 줄 모른다)
+describe('AINotificationPanel 알림을 열 때의 초점 (WD-1756)', () => {
+  /** 읽지 않은 알림 한 건짜리 패널을 띄우고 그 목록 항목을 돌려준다 */
+  async function renderOneItem() {
+    const view = renderPanel([createMessage({ jobId: null, executionId: null, title: '채널 설정 안내', read: false })]);
+    const item = await screen.findByRole('button', { name: /채널 설정 안내/ });
+    return { view, item };
+  }
+
+  it('키보드로 열면 초점이 상세(알림 제목)에 있고, 다음 Tab 은 「목록으로 돌아가기」다', async () => {
+    const { view, item } = await renderOneItem();
+
+    item.focus();
+    await view.user.keyboard('{Enter}');
+
+    expect(screen.getByRole('group', { name: '채널 설정 안내' })).toHaveFocus();
+    await view.user.tab();
+    expect(screen.getByRole('button', { name: '목록으로 돌아가기' })).toHaveFocus();
+  });
+
+  it('연 직후 Escape 를 누르면 목록으로 돌아가고 초점은 패널에 있다', async () => {
+    const { view, item } = await renderOneItem();
+
+    item.focus();
+    await view.user.keyboard('{Enter}');
+    // 상세가 실제로 열렸는지 먼저 본다 — 없으면 아래 「상세가 사라졌다」 단언이 거저 통과한다
+    expect(screen.getByRole('group', { name: '채널 설정 안내' })).toHaveFocus();
+    await view.user.keyboard('{Escape}');
+
+    expect(screen.queryByRole('group', { name: '채널 설정 안내' })).not.toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: 'AI 인사이트 알림' })).toHaveFocus();
+  });
+
+  it('마우스로 열어도 초점이 상세에 있다', async () => {
+    const { view, item } = await renderOneItem();
+
+    await view.user.click(item);
+
+    expect(screen.getByRole('group', { name: '채널 설정 안내' })).toHaveFocus();
+  });
+});
+
+// WD-1756: 패널이 뜬 직후의 누름도 바깥 클릭 판정에 들어간다
+describe('AINotificationPanel 뜬 직후의 바깥 클릭 (WD-1756)', () => {
+  /** 벨을 눌러 패널을 열고, 뜬 직후 target 이 고른 자리에 mousedown 을 낸 상태까지 만든다 */
+  async function openAndPress(target: (...shown: Parameters<OnShown>) => Element | null) {
+    const onShown = vi.fn<OnShown>((panel, bell) => {
+      target(panel, bell)?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    });
+    const view = renderPanel([], [], <BellHost onShown={onShown} />);
+    const bell = screen.getByRole('button', { name: '알림 벨' });
+    await view.user.click(bell);
+    expect(onShown.mock.calls).toEqual([[expect.any(HTMLElement), bell]]);
+    return view;
+  }
+
+  const queryPanel = () => screen.queryByRole('dialog', { name: 'AI 인사이트 알림' });
+
+  it('뜬 직후 바깥을 누르면 패널이 닫힌다', async () => {
+    await openAndPress(() => document.body);
+
+    expect(queryPanel()).not.toBeInTheDocument();
+  });
+
+  it('뜬 직후 패널 안을 눌러도, 다음 바깥 클릭 한 번에 닫힌다', async () => {
+    const view = await openAndPress((panel) => panel);
+    expect(queryPanel()).toBeInTheDocument();
+
+    await view.user.click(document.body);
+
+    expect(queryPanel()).not.toBeInTheDocument();
+  });
+
+  it('뜬 직후 벨을 누른 mousedown 으로는 닫히지 않는다', async () => {
+    await openAndPress((_, bell) => bell);
+
+    // 벨 누름은 바깥 클릭이 아니다 — 닫기는 벨의 click 토글이 맡는다(WD-1308)
+    expect(queryPanel()).toBeInTheDocument();
   });
 });
