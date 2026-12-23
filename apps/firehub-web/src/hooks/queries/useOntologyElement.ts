@@ -578,6 +578,25 @@ export function useOntologyElementMutations(ontologyId: number) {
     const saved = savedRef.current.get(cell.key);
     return saved !== undefined && saved.sentAt > cell.sentAt! && saved.value !== cell.value;
   }, []);
+  // 낡은 화면을 최신으로 맞춘다 — 404(이미 지워진 요소)와 창 없이 끝낸 409(WD-1791)가 쓴다.
+  // WD-1734: 「재시도」는 다른 온톨로지를 보는 중에도 올 수 있어 요청의 온톨로지로 무효화한다.
+  // 목록 요약(타입 수·도메인 이름)도 다시 받는다 — 이미 지워진 타입을 지우려다 404 가 나면 응답으로 고칠 값이 없어 목록
+  // entityCount 가 높게 남고(WD-1710 리뷰 후속), 남이 바꾼 도메인 이름은 선택기·관리 창이 목록에서 읽는다. 둘 다 드문 낡은 화면
+  // 신호라 칸을 가리지 않고 요청 하나를 더 내는 편이 분기를 늘리는 것보다 단순하다
+  const refetchOntology = useCallback(
+    (id: number) => {
+      queryClient.invalidateQueries({ queryKey: ['ontology', id] });
+      queryClient.invalidateQueries({ queryKey: ['ontologies'] });
+    },
+    [queryClient],
+  );
+  // WD-1791: 이 요청보다 나중에 낸 다른 값이 아직 나가 있는가 — 마지막 요청만 보면 그것이 먼저 실패했을 때
+  // 아직 나가 있는 가운데 요청을 놓친다
+  const hasNewerPending = useCallback(
+    (cell: CellRequest) =>
+      [...pendingCellsRef.current].some((c) => c.key === cell.key && c.seq > cell.seq && c.value !== cell.value),
+    [],
+  );
   // WD-1791: 거짓 409 라도 다시 보내면 안 되는 옛 값인가 — 되돌렸거나 더 새 다른 값이 저장됐다
   const isObsolete = useCallback((cell: CellRequest) => isReverted(cell) || isOutsaved(cell), [isReverted, isOutsaved]);
   // WD-1734: 사라진 대상 아래로 나간 요청인가. 칸의 순번이 아니라 보낸 때(sentAt)로 가른다 — 덮어쓰기·재시도는 옛 칸으로 새로 보낸다
@@ -1009,11 +1028,12 @@ export function useOntologyElementMutations(ontologyId: number) {
         // WD-1791: 더 새 다른 값이 저장됐거나 나가 있으면 옛 저장의 409 는 조용히 끝낸다. 새 요청이 이 요청의 done 을
         // 기다릴 수 있어 그 결과를 여기서 기다리지 않는다(교착). 남이 정말 바꿨으면 새 요청의 409 가 창을 연다(새 요청이 503 이면 「재시도」의,
         // 400·404 면 다음 저장의 409 가 연다)
-        if (
-          conflict &&
-          isEditConflict(error) &&
-          (isOutsaved(cell) || (isOutdated(cell) && newerRequest(cell)?.state === 'pending'))
-        ) {
+        const isConflict = conflict !== undefined && isEditConflict(error);
+        // WD-1791: 창을 열지 않고 끝내는 충돌은 최신 서버 값을 다시 받는다 — 남이 바꾼 값을 모른 채 되돌린 옛 값이 「편집 없음」으로
+        // 입력에 남지 않게. 내 새 값이 이미 저장됐으면(outsaved) 받을 것이 없다
+        const outsaved = isOutsaved(cell);
+        if (isConflict && (outsaved || hasNewerPending(cell))) {
+          if (!outsaved) refetchOntology(cell.ontologyId);
           finish(elsewhere ? 'idle' : undefined);
           return undefined;
         }
@@ -1021,6 +1041,7 @@ export function useOntologyElementMutations(ontologyId: number) {
         // 「저장됨」이 아니다. 404 만은 화면을 새로 받아야 하므로 아래로 흘려보낸다
         const discarded = isReverted(cell);
         if (discarded && !isNotFoundError(error)) {
+          if (isConflict) refetchOntology(cell.ontologyId);
           resend?.settle('failedFinal');
           finish('idle');
           return undefined;
@@ -1041,7 +1062,7 @@ export function useOntologyElementMutations(ontologyId: number) {
         };
         // WD-1734: 앞 온톨로지의 폼은 화면에서 사라졌으므로 인라인 대신 토스트로 알린다
         const onFailed = elsewhere ? undefined : feedback?.onFailed;
-        if (conflict && isEditConflict(error)) {
+        if (isConflict) {
           // WD-1723 리뷰 후속: 이미 다른 온톨로지를 보고 있으면(칩 「재시도」 포함) 앞 온톨로지의 충돌로 창을 열지 않고 알리기만 한다.
           // 지금 화면의 저장 실패가 아니므로 칩에는 오류를 남기지 않는다.
           if (elsewhere) {
@@ -1069,12 +1090,7 @@ export function useOntologyElementMutations(ontologyId: number) {
           const message = '이미 삭제된 요소입니다 — 최신 상태로 새로고침했습니다.';
           if (onFailed) onFailed(message);
           else toast.error(message);
-          // WD-1734: 「재시도」는 다른 온톨로지를 보는 중에도 올 수 있어 요청의 온톨로지로 무효화한다
-          queryClient.invalidateQueries({ queryKey: ['ontology', cell.ontologyId] });
-          // 목록 요약(타입 수 등)도 다시 받는다 — 이미 지워진 타입을 지우려다 404 가 나면 응답으로 고칠 값이 없어
-          // 목록 entityCount 가 높게 남는다(WD-1710 리뷰 후속). 이 분기는 모든 요소 뮤테이션이 함께 써서 속성·관계의 404 도
-          // 목록을 다시 받지만, 404 는 드문 낡은 화면 신호라 요청 하나를 더 내는 편이 분기를 늘리는 것보다 단순하다
-          queryClient.invalidateQueries({ queryKey: ['ontologies'] });
+          refetchOntology(cell.ontologyId);
           // WD-1734: 404·매핑 409 는 입력 칸이 값을 들고 있어도 다음 저장이 거두는 실패다
           unhold(cell);
           // 대상이 사라졌으니 그 아래 다른 칸의 실패도 버린다
@@ -1119,7 +1135,7 @@ export function useOntologyElementMutations(ontologyId: number) {
         return undefined;
       }
     },
-    [begin, discardTarget, finish, flyingOverwrite, isDeletedTarget, isOutdated, isOutsaved, isReverted, isShown, newerRequest, queryClient, rejectCell, unhold, updateEditConflict],
+    [begin, discardTarget, finish, flyingOverwrite, hasNewerPending, isDeletedTarget, isOutsaved, isReverted, isShown, queryClient, refetchOntology, rejectCell, unhold, updateEditConflict],
   );
   // 렌더 중 ref를 직접 대입하면 안 되므로(react-hooks 규칙) 커밋 이후 effect에서 동기화한다 —
   // runMutation은 통상 안정적이라 재시도 시점에는 이미 최신 값으로 갱신돼 있다.

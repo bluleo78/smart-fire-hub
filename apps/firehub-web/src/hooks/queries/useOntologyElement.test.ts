@@ -1185,12 +1185,18 @@ describe('useOntologyElementMutations — 칸별 실패(WD-1734)', () => {
     /** 엔티티 1 의 이름 입력 칸 — 서버 값은 스키마 캐시에서 받고, 저장은 요청 훅으로 보낸다 */
     function setupField() {
       const { wrapper } = createClient();
+      // 다시 받을 때 서버가 돌려줄 이름 — 남이 바꾼 상황은 setServerType 으로 만든다
+      let serverType = '건물';
       const { result } = renderHook(
         () => {
           const mutations = useOntologyElementMutations(ONTOLOGY_ID);
           const { data } = useQuery({
             queryKey: QUERY_KEY,
-            queryFn: () => Promise.resolve(baseSchema()),
+            queryFn: () => {
+              const schema = baseSchema();
+              schema.entities[0] = { ...schema.entities[0], type: serverType };
+              return Promise.resolve(schema);
+            },
             staleTime: Infinity,
           });
           const field = useAutosaveText(data!.entities[0].type, (type, { baseline, options }) =>
@@ -1204,7 +1210,10 @@ describe('useOntologyElementMutations — 칸별 실패(WD-1734)', () => {
         act(() => result.current.field.onChange(value));
         await act(async () => result.current.field.onBlur());
       };
-      return { result, save };
+      const setServerType = (type: string) => {
+        serverType = type;
+      };
+      return { result, save, setServerType };
     }
 
     const sentExpected = (n: number) => vi.mocked(ontologyElementApi.updateEntityType).mock.calls[n][2].expected;
@@ -1289,6 +1298,92 @@ describe('useOntologyElementMutations — 칸별 실패(WD-1734)', () => {
 
       expect(api).toHaveBeenCalledTimes(4);
       expect(api.mock.calls[3][2]).toMatchObject({ type: '건물', expected: { type: 'X' } });
+    });
+
+    /** 선택 상자에서 B → 처음 값 → D 를 겹쳐 고르고 D 만 400 으로 거부시킨다. again 은 그 뒤 이어 낸 저장의 응답이다 */
+    async function rejectLastPick() {
+      const { result } = setupField();
+      const calls = [deferred(), deferred(), deferred()];
+      const again = deferred();
+      const api = vi.mocked(ontologyElementApi.updateEntityType);
+      for (const call of [...calls, again]) api.mockReturnValueOnce(call.promise);
+      for (const value of ['B', '건물', 'D']) await act(async () => result.current.field.commitValue(value));
+      await act(async () => calls[2].reject(makeAxiosError(400)));
+      expect(result.current.field.value).toBe('건물');
+      return { result, calls, again, api };
+    }
+
+    // 선택 상자: B(늦음) → 처음 값 → D 400 → 처음 값 503. 거부로 되돌아간 화면은 처음 값인데 서버에는 B 가 저장된다.
+    // 보이는 값을 다시 골라도 이벤트가 나지 않으므로 그 값을 이어 저장해야 한다
+    it.each([
+      ['늦은 성공이 마지막', false],
+      ['처음 값의 503 이 마지막', true],
+    ])('거부로 되돌아간 값과 다른 앞 저장이 성공하면 보이는 값을 이어 저장한다(%s)', async (_name, successFirst) => {
+      const { result, calls, again, api } = await rejectLastPick();
+      const succeed = () => act(async () => calls[0].resolve(entity({ type: 'B' })));
+      if (successFirst) await succeed();
+      await act(async () => calls[1].reject(makeAxiosError(503)));
+      if (!successFirst) await succeed();
+
+      expect(api).toHaveBeenCalledTimes(4);
+      expect(api.mock.calls[3][2]).toMatchObject({ type: '건물', expected: { type: 'B' } });
+      await act(async () => again.resolve(entity({}, 5)));
+      expect(result.current.field.value).toBe('건물');
+      expect(result.current.field.isDirty).toBe(false);
+      expect(result.current.mutations.canRetry).toBe(false);
+      expect(result.current.mutations.saveState).toBe('saved');
+    });
+
+    it('이어 저장한 것도 503 이면 되풀이하지 않고 「재시도」로 남긴다', async () => {
+      const { result, calls, again, api } = await rejectLastPick();
+      await act(async () => calls[1].reject(makeAxiosError(503)));
+      await act(async () => calls[0].resolve(entity({ type: 'B' })));
+      await act(async () => again.reject(makeAxiosError(503)));
+
+      expect(api).toHaveBeenCalledTimes(4);
+      expect(result.current.field.value).toBe('건물');
+      expect(result.current.field.isDirty).toBe(true);
+      expect(result.current.mutations.canRetry).toBe(true);
+    });
+
+    // C(늦음) → D 503 → 처음 값으로 되돌림 → 남이 바꿈 → C 409. 충돌 창은 없지만 입력은 최신 서버 값을 따라야 한다
+    it('되돌린 뒤 늦게 온 409 는 창을 열지 않고 최신 서버 값을 다시 받아 입력에 보인다', async () => {
+      const { result, save, setServerType } = setupField();
+      const first = deferred();
+      vi.mocked(ontologyElementApi.updateEntityType)
+        .mockReturnValueOnce(first.promise)
+        .mockRejectedValueOnce(makeAxiosError(503));
+      await save('C');
+      await save('D');
+      await save('건물');
+      setServerType('R1');
+      await act(async () => first.reject(makeAxiosError(409, 'EDIT_CONFLICT')));
+
+      await waitFor(() => expect(result.current.field.value).toBe('R1'));
+      expect(result.current.field.isDirty).toBe(false);
+      expect(result.current.mutations.editConflict).toBeNull();
+      expect(ontologyElementApi.updateEntityType).toHaveBeenCalledTimes(2);
+    });
+
+    // C(늦음) → D 나감 → 남이 바꿈 → C 409(조용히) → D 503 → 처음 값으로 되돌림. 남의 변경을 모른 채 「편집 없음」이 되면 안 된다
+    it('조용히 끝낸 409 뒤 새 저장이 503 이면 되돌린 값도 보내 남의 변경과의 충돌을 알린다', async () => {
+      const { result, save, setServerType } = setupField();
+      const calls = [deferred(), deferred()];
+      const api = vi.mocked(ontologyElementApi.updateEntityType);
+      for (const call of calls) api.mockReturnValueOnce(call.promise);
+      api.mockRejectedValueOnce(makeAxiosError(409, 'EDIT_CONFLICT'));
+      await save('C');
+      await save('D');
+      setServerType('R1');
+      await act(async () => calls[0].reject(makeAxiosError(409, 'EDIT_CONFLICT')));
+      expect(result.current.mutations.editConflict).toBeNull();
+      expect(result.current.field.value).toBe('D');
+      await act(async () => calls[1].reject(makeAxiosError(503)));
+      await save('건물');
+
+      expect(api).toHaveBeenCalledTimes(3);
+      expect(sentExpected(2)).toEqual({ type: '건물' });
+      expect(result.current.mutations.editConflict).not.toBeNull();
     });
 
     // 선택 상자: B 저장(늦음) → C 503 → 다시 B. 보내야 C 의 실패가 거둬진다
@@ -1822,6 +1917,50 @@ describe('useOntologyElementMutations — 칸별 실패(WD-1734)', () => {
       await settle(() => calls[2].resolve(saved), saving[2]);
       expect(result.current.editConflict).toBeNull();
       expect(result.current.saveState).toBe('saved');
+    });
+
+    // 마지막 저장만 보면 그것이 503 으로 끝난 뒤 옛 저장의 409 가 거짓 충돌 창을 연다 — 가운데 저장이 아직 나가 있다
+    it('넷이 겹쳐 마지막 저장이 503 이어도 가운데 저장이 나가 있으면 옛 저장의 409 는 충돌 창을 열지 않는다', async () => {
+      const { result } = setup();
+      const { calls, saving, api } = saveTypes(result, 4, ['number', 'date', 'number', 'text', 'date']);
+      api.mockRejectedValueOnce(conflict());
+      await act(async () => calls[1].reject(conflict()));
+      await settle(() => calls[3].reject(makeAxiosError(503)), saving[3]);
+      await settle(() => calls[0].reject(makeAxiosError(503)), saving[0], saving[1]);
+
+      expect(api).toHaveBeenCalledTimes(5);
+      expect(result.current.editConflict).toBeNull();
+
+      await settle(() => calls[2].resolve(saved), saving[2]);
+      expect(result.current.editConflict).toBeNull();
+      expect(result.current.canRetry).toBe(true);
+    });
+
+    it('넷이 겹쳐 마지막 저장이 503 이고 가운데 저장도 진짜 충돌이면 가운데 저장의 409 가 창을 연다', async () => {
+      const { result } = setup();
+      const { calls, saving, api } = saveTypes(result, 4, ['number', 'date', 'number', 'text', 'date']);
+      api.mockRejectedValueOnce(conflict());
+      await act(async () => calls[1].reject(conflict()));
+      await settle(() => calls[3].reject(makeAxiosError(503)), saving[3]);
+      await settle(() => calls[0].reject(makeAxiosError(503)), saving[0], saving[1]);
+      await settle(() => calls[2].reject(conflict()), saving[2]);
+
+      expect(result.current.editConflict?.parts[0].value).toContain('text');
+    });
+
+    it('도메인 이름의 충돌을 조용히 끝낼 때는 이름을 함께 보이는 온톨로지 목록도 다시 받는다', async () => {
+      const { queryClient, result } = setup();
+      const first = deferred();
+      vi.mocked(ontologyElementApi.patchDomain)
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(deferred().promise);
+      const saving = start(() => result.current.patchDomain({ domain: 'C', expected: { domain: '화재' } }));
+      start(() => result.current.patchDomain({ domain: 'D', expected: { domain: 'C' } }));
+      const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
+      await settle(() => first.reject(conflict()), saving);
+
+      expect(result.current.editConflict).toBeNull();
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ['ontologies'] });
     });
 
     it('옛 저장과 새 저장이 모두 진짜 충돌이면 새 값으로 창을 연다', async () => {
