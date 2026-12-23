@@ -1444,6 +1444,231 @@ describe('저장하지 않은 편집 보호 (WD-1761)', () => {
       expect(unsaved()).toBeInTheDocument();
     });
   });
+
+  describe('고친 채 복제 (WD-1777)', () => {
+    const shared = createSavedQuery({
+      id: 3,
+      name: '공유 쿼리',
+      sqlText: 'SELECT 1 AS base_col',
+      isShared: true,
+      createdBy: 999,
+      createdByName: '작성자B',
+      updatedAt: '2026-01-01T00:00:00',
+    });
+    // 원본과 SQL 을 일부러 다르게 둔다 — 편집기에 서버 값이 들어왔는지 가른다
+    const cloned = createSavedQuery({
+      id: 2,
+      name: '공유 쿼리 (복사본)',
+      sqlText: 'SELECT 1 AS cloned_col',
+      updatedAt: '2026-01-02T00:00:00',
+    });
+
+    const confirmDialog = () => screen.findByRole('alertdialog', { name: '저장하지 않은 변경사항' });
+
+    /** 남의 공유 쿼리 화면을 연다 — extra 핸들러가 복제·복제본 조회 기본값보다 앞선다. ui 로 앱 링크 등을 함께 그릴 수 있다 */
+    async function openShared(
+      extra: Parameters<typeof renderAnalytics>[1]['handlers'] = [],
+      ui = queryEditorRoutes(QueryEditorPage),
+    ) {
+      const view = renderAnalytics(ui, {
+        path: `/analytics/queries/${shared.id}`,
+        handlers: [
+          ...(extra ?? []),
+          http.post(`${API}/analytics/queries/3/clone`, () => HttpResponse.json(cloned)),
+          http.get(`${API}/analytics/queries/2`, () => HttpResponse.json(cloned)),
+          ...queryEditorHandlers({ query: shared }),
+        ],
+      });
+      await findTitle(shared.name);
+      await waitFor(async () => expect(await readEditorSql()).toBe(shared.sqlText));
+      return view;
+    }
+
+    /** 「복제」를 누르고 복제본 화면이 그려질 때까지 기다린다 */
+    async function clone(user: View['user']) {
+      await user.click(screen.getByRole('button', { name: '복제' }));
+      await findTitle(cloned.name);
+    }
+
+    it('SQL 을 고친 뒤 복제하면 고친 SQL 이 미저장으로 남고, 저장하면 복제본에 저장된다', async () => {
+      const put = captureRequests('PUT', '/analytics/queries/2', () => cloned);
+      const { user } = await openShared([put.handler]);
+      await edit({ append: ' -- mine' });
+      expect(unsaved()).not.toBeInTheDocument();
+      await clone(user);
+
+      expect(await readEditorSql()).toBe('SELECT 1 AS base_col -- mine');
+      expect(unsaved()).toBeInTheDocument();
+      const dialog = await openSaveDialog(user);
+      expect(within(dialog).getByLabelText(/이름/)).toHaveValue(cloned.name);
+      await clickInDialog(user, '저장');
+      await findToast('쿼리가 수정되었습니다.');
+      expect(put.calls).toHaveLength(1);
+      expect(put.calls[0].body).toMatchObject({
+        name: cloned.name,
+        sqlText: 'SELECT 1 AS base_col -- mine',
+        expectedUpdatedAt: cloned.updatedAt,
+      });
+      await waitFor(() => expect(unsaved()).not.toBeInTheDocument());
+    });
+
+    it('고친 채 복제한 뒤 나가려 하면 이탈 확인을 띄운다', async () => {
+      const { user } = await openShared();
+      await edit({ append: ' -- mine' });
+      await clone(user);
+      await user.click(screen.getByRole('button', { name: '목록으로 돌아가기' }));
+
+      expect(await confirmDialog()).toBeVisible();
+    });
+
+    it('고치지 않고 복제하면 서버의 복제본 SQL 이 보이고 미저장 표시가 없다 — 유지 확인용', async () => {
+      const { user } = await openShared();
+      await clone(user);
+
+      await waitFor(async () => expect(await readEditorSql()).toBe('SELECT 1 AS cloned_col'));
+      expect(unsaved()).not.toBeInTheDocument();
+    });
+
+    it('복제 응답을 기다리는 동안 친 글도 남는다', async () => {
+      const gate = createGate();
+      const { user } = await openShared([
+        http.post(`${API}/analytics/queries/3/clone`, async () => {
+          await gate.promise;
+          return HttpResponse.json(cloned);
+        }),
+      ]);
+      await user.click(screen.getByRole('button', { name: '복제' }));
+      await edit({ append: ' -- late' });
+      gate.release();
+      await findTitle(cloned.name);
+
+      expect(await readEditorSql()).toBe('SELECT 1 AS base_col -- late');
+      expect(unsaved()).toBeInTheDocument();
+    });
+
+    it('복제가 실패하면 고친 SQL 과 화면이 그대로다', async () => {
+      const { user } = await openShared([
+        http.post(`${API}/analytics/queries/3/clone`, () =>
+          HttpResponse.json({ status: 500, message: '복제 서버 오류' }, { status: 500 }),
+        ),
+      ]);
+      await edit({ append: ' -- mine' });
+      await user.click(screen.getByRole('button', { name: '복제' }));
+      await findToast('복제 서버 오류');
+
+      expect(await findTitle(shared.name)).toBeVisible();
+      expect(await readEditorSql()).toBe('SELECT 1 AS base_col -- mine');
+      expect(unsaved()).not.toBeInTheDocument();
+    });
+
+    it('복제본 조회가 실패했다 다시 시도해도 고친 SQL 이 남는다', async () => {
+      let gets = 0;
+      const { user } = await openShared([
+        http.get(`${API}/analytics/queries/2`, () => {
+          gets += 1;
+          return gets === 1
+            ? HttpResponse.json({ status: 500, message: '조회 서버 오류' }, { status: 500 })
+            : HttpResponse.json(cloned);
+        }),
+      ]);
+      await edit({ append: ' -- mine' });
+      await user.click(screen.getByRole('button', { name: '복제' }));
+      await user.click(await screen.findByRole('button', { name: '다시 시도' }));
+      await findTitle(cloned.name);
+
+      expect(await readEditorSql()).toBe('SELECT 1 AS base_col -- mine');
+      expect(unsaved()).toBeInTheDocument();
+    });
+
+    // 복제본을 불러오는 중·조회 실패 화면은 편집기 전에 그려진다 — 그때도 가드 창이 있어야 한다
+    describe('복제본을 아직 못 그린 화면의 이탈 확인', () => {
+      const failGet = http.get(`${API}/analytics/queries/2`, () =>
+        HttpResponse.json({ status: 500, message: '조회 서버 오류' }, { status: 500 }),
+      );
+
+      /** 앱 링크를 함께 둔 남의 공유 쿼리 화면을 열고, edited 면 SQL 을 고친 뒤 「복제」를 누른다 */
+      async function cloneWithGet(get: typeof failGet, edited = true) {
+        const view = await openShared(
+          [get],
+          <>
+            {queryEditorRoutes(QueryEditorPage)}
+            <Link to="/analytics/queries">사이드바 쿼리 목록</Link>
+          </>,
+        );
+        if (edited) await edit({ append: ' -- mine' });
+        await view.user.click(screen.getByRole('button', { name: '복제' }));
+        return view;
+      }
+
+      it('조회 실패 화면의 「목록으로」는 확인 창을 띄운다', async () => {
+        const { user, location } = await cloneWithGet(failGet);
+        await user.click(await screen.findByRole('button', { name: '목록으로' }));
+
+        expect(await confirmDialog()).toBeVisible();
+        expect(location()).toBe('/analytics/queries/2');
+      });
+
+      it('조회 실패 화면에서 앱 링크를 누르면 확인 창을 띄운다', async () => {
+        const { user, location } = await cloneWithGet(failGet);
+        await screen.findByRole('button', { name: '다시 시도' });
+        await user.click(screen.getByRole('link', { name: '사이드바 쿼리 목록' }));
+
+        expect(await confirmDialog()).toBeVisible();
+        expect(location()).toBe('/analytics/queries/2');
+      });
+
+      it('복제본을 불러오는 중에 앱 링크를 누르면 확인 창이 보인다', async () => {
+        const gate = createGate();
+        let requested = false;
+        const { user, location } = await cloneWithGet(
+          http.get(`${API}/analytics/queries/2`, async () => {
+            requested = true;
+            await gate.promise;
+            return HttpResponse.json(cloned);
+          }),
+        );
+        await waitFor(() => expect(requested).toBe(true));
+        await user.click(screen.getByRole('link', { name: '사이드바 쿼리 목록' }));
+
+        expect(await confirmDialog()).toBeVisible();
+        expect(location()).toBe('/analytics/queries/2');
+        gate.release();
+      });
+
+      it('고치지 않았으면 조회 실패 화면의 「목록으로」는 확인 없이 떠난다 — 유지 확인용', async () => {
+        const { user, location } = await cloneWithGet(failGet, false);
+        await user.click(await screen.findByRole('button', { name: '목록으로' }));
+
+        expect(await screen.findByText('쿼리 목록 화면')).toBeVisible();
+        expect(location()).toBe('/analytics/queries');
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      });
+    });
+
+    it('복제 직후 원본의 새 값이 와도 고친 SQL 이 남는다', async () => {
+      let copied = false;
+      let originalRefetches = 0;
+      const { user } = await openShared([
+        http.post(`${API}/analytics/queries/3/clone`, () => {
+          copied = true;
+          return HttpResponse.json(cloned);
+        }),
+        http.get(`${API}/analytics/queries/3`, () => {
+          if (!copied) return HttpResponse.json(shared);
+          originalRefetches += 1;
+          return HttpResponse.json({ ...shared, sqlText: 'SELECT 9 AS owner_col', updatedAt: '2026-01-03T00:00:00' });
+        }),
+      ]);
+      await edit({ append: ' -- mine' });
+      await clone(user);
+      // 원본 재조회가 실제로 온 뒤에 본다 — 응답이 화면에 닿을 틈을 한 번 더 준다
+      await waitFor(() => expect(originalRefetches).toBeGreaterThanOrEqual(1));
+      await act(() => sleep(20));
+
+      expect(await readEditorSql()).toBe('SELECT 1 AS base_col -- mine');
+      expect(unsaved()).toBeInTheDocument();
+    });
+  });
 });
 
 describe('새 쿼리 화면의 ?sql= 이동 (WD-1761)', () => {

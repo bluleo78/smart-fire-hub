@@ -762,13 +762,13 @@ function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) 
     }
   }, [savedQuery, navigationExecutionResult]);
 
-  // 조회한 저장본을 화면에 채운다. 같은 쿼리의 재조회인데 저장하지 않은 편집이 있으면 건드리지 않는다(WD-1761) —
-  // 기준본도 옛 것 그대로라 저장하면 편집 충돌로 알린다.
+  // 조회한 저장본을 화면에 채운다. 저장하지 않은 편집이 있으면 건드리지 않는다(WD-1761) — 기준본도 옛 것 그대로라
+  // 저장하면 편집 충돌로 알린다. 기준본과 쿼리 id 는 견주지 않는다(WD-1777) — 다른 쿼리로 옮기면 본문이 다시 마운트돼
+  // 편집이 없고, 견주면 복제 직후·주소가 바뀌기 전에 도착한 원본 재조회가 고친 SQL 을 덮는다.
   // 편집 상태는 의존성에 넣지 않는다(ref) — 저장 직후 캐시가 아직 옛 값일 때 다시 돌면 옛 내용으로 덮는다.
   useEffect(() => {
     if (!savedQuery || initialSql) return;
-    const hasEdits = hasSqlEdits() || formEditedRef.current;
-    if (baseQueryRef.current?.id === savedQuery.id && hasEdits) return;
+    if (hasSqlEdits() || formEditedRef.current) return;
     applySavedQuery(savedQuery);
   }, [savedQuery, initialSql, applySavedQuery, hasSqlEdits]);
 
@@ -1019,6 +1019,8 @@ function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) 
   /**
    * 남이 공유한 쿼리를 내 쿼리로 복제하고 그 편집기로 옮긴다(WD-196) — 서버 복제(POST /queries/{id}/clone)는 비공개·내 소유 사본을
    * 만든다(이름 「… (복사본)」). 복제본은 내 것이라 바로 저장·이름 변경을 할 수 있다.
+   * 서버는 원본의 저장된 SQL 을 복제하므로, 화면에서 SQL 을 고친 채 복제하면 복제본을 기준본으로 삼되 고친 SQL 은
+   * 미저장 변경으로 남긴다(WD-1777) — 그대로 두면 복제본 조회가 편집기를 덮어 고친 것이 사라진다.
    */
   const handleClone = async () => {
     if (!queryId || cloneSavedQuery.isPending) return;
@@ -1027,6 +1029,11 @@ function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) 
       toast.success(`복사본을 만들었습니다: ${cloned.name}`);
       // 떠났으면 이동하지 않는다. 남아 있으면 방금 실행한 결과를 복제본에도 둔다(WD-1746)
       if (!isMounted()) return;
+      // 기준본을 바로 복제본으로 바꾼다(WD-1777) — 편집이 없어도, 화면이 바뀌기 전 틈에 친 글이 원본 기준에 묶이지 않게.
+      // 편집 번호는 맞추지 않아야 고친 SQL 을 복제본 조회가 덮지 않는다
+      setBaseline(cloned, cleanSeqRef.current);
+      // markDirty 는 이때 canEdit 이 아직 원본(남의 쿼리) 기준이라 아무 일도 하지 않으므로 직접 표시한다
+      if (hasSqlEdits()) setIsDirty(true);
       onCreated(cloned.id);
       navigate(`/analytics/queries/${cloned.id}`);
     } catch (error) {
@@ -1097,11 +1104,13 @@ function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) 
     void refetchSchema();
   }, [refetchSchema]);
 
+  // 복제본을 불러오는 중·조회 실패에도 미저장 편집이 있을 수 있다(WD-1777) — 가드 창을 함께 그려야 이동이 먹통이 되지 않는다
   if (!isNew && queryLoading) {
     return (
       <div className="space-y-4">
         <Skeleton className="h-8 w-64" />
         <Skeleton className="h-64 w-full" />
+        {unsavedChangesDialog}
       </div>
     );
   }
@@ -1110,14 +1119,18 @@ function QueryEditorContent({ onCreated }: { onCreated: (id: number) => void }) 
   // 데이터가 이미 있으면(저장 뒤 재조회 실패 등) 실패 화면으로 바꾸지 않는다 — 저장 안 한 편집을 잃지 않게 (WD-1233)
   if (!isNew && ((queryError && !savedQuery) || isInvalidId)) {
     return (
-      <ResourceEntryFailure
-        icon={FileCode2}
-        noun="쿼리"
-        notFoundMessage="쿼리를 찾을 수 없습니다."
-        query={savedQueryResult}
-        notFound={isInvalidId}
-        onBackToList={() => navigate('/analytics/queries')}
-      />
+      <>
+        <ResourceEntryFailure
+          icon={FileCode2}
+          noun="쿼리"
+          notFoundMessage="쿼리를 찾을 수 없습니다."
+          query={savedQueryResult}
+          notFound={isInvalidId}
+          // 고친 SQL 을 확인 없이 버리지 않게 가드를 거친다(WD-1777) — 편집이 없으면 바로 이동한다
+          onBackToList={() => requestNavigate('/analytics/queries')}
+        />
+        {unsavedChangesDialog}
+      </>
     );
   }
 
