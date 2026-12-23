@@ -1,5 +1,6 @@
 import type { Locator, Page } from '@playwright/test';
 
+import type { OntologySchema } from '../../../src/types/ontology';
 import { createOntologySummaries } from '../../factories/mapping.factory';
 import { createLargeOntologyGraph, createOntologyGraph, createOntologySchema } from '../../factories/ontology.factory';
 import {
@@ -2422,8 +2423,15 @@ test.describe('지식그래프 노드 상세 — 좁은 화면 오버레이 (WD-
   // WD-1781: 지식 모델 탭의 타입 상세 시트는 래퍼가 떠 있어, 캔버스 맞춤이 가린 높이를 0 으로 보고 그래프를 시트 뒤까지 펼쳤다.
   // 지식 모델 탭을 초안 배너가 있는 상태로 열고 첫 타입의 상세 시트까지 띄운다.
   async function openSchemaSheet(page: Page, options: { beforeOpen?: () => Promise<void> } = {}) {
+    await openSchemaModel(page);
+    await options.beforeOpen?.();
+    await openFirstType(page);
+  }
+  // 지식 모델 탭을 초안 배너가 있는 상태로 연다(상세는 닫힌 채). schema 를 주면 그 모델로 연다.
+  async function openSchemaModel(page: Page, schema?: OntologySchema) {
     await page.setViewportSize({ width: 1100, height: 760 });
     await setupOntologyMocks(page);
+    if (schema) await mockApi(page, 'GET', '/api/v1/ontology/1', schema);
     await mockApi(
       page,
       'GET',
@@ -2432,14 +2440,37 @@ test.describe('지식그래프 노드 상세 — 좁은 화면 오버레이 (WD-
     );
     await page.goto('/knowledge-graph/model');
     await waitForSchemaCanvas(page);
-    await options.beforeOpen?.();
-    await openFirstType(page);
   }
   async function openFirstType(page: Page) {
-    const list = page.getByRole('group', { name: /^지식 모델 타입/ });
-    await list.locator('[data-graph-item]').first().focus();
+    await openType(page, typeList(page).locator('[data-graph-item]').first());
+  }
+  const typeList = (page: Page) => page.getByRole('group', { name: /^지식 모델 타입/ });
+  async function openType(page: Page, item: Locator) {
+    await item.focus();
     await page.keyboard.press('Enter');
     await expect(page.getByTestId('type-detail-panel')).toBeVisible();
+  }
+  async function closeTypeSheet(page: Page) {
+    await page.getByRole('button', { name: '상세 패널 닫기' }).click();
+    await expect(page.getByTestId('type-detail-panel')).toHaveCount(0);
+  }
+  // 첫 타입 하나에 나머지 타입이 모두 이어진 두 줄짜리 모델.
+  function twoRowSchema(childCount: number): OntologySchema {
+    const base = createOntologySchema();
+    const root = base.entities[0];
+    const children = Array.from({ length: childCount }, (_, i) => ({ ...root, id: 7000 + i, type: `하위타입${i}` }));
+    return {
+      ...base,
+      entities: [root, ...children],
+      relations: children.map((e, i) => ({
+        ...base.relations[0],
+        id: 8000 + i,
+        subject: root.type,
+        object: e.type,
+        subjectTypeId: root.id,
+        objectTypeId: e.id,
+      })),
+    };
   }
   // 보이는 그래프가 캔버스 위 끝이나 시트 위 끝을 넘은 길이(px) — 0 이하면 시트 위쪽 영역 안에 있다.
   const schemaOverflow = (page: Page) =>
@@ -2518,6 +2549,192 @@ test.describe('지식그래프 노드 상세 — 좁은 화면 오버레이 (WD-
     await expect(panel).toHaveCount(0);
     await waitFrames(page, 20);
     expect(await schemaView(page)).toEqual(moved);
+  });
+
+  // 첫 진입의 늦춘 화면 맞춤(크기 관찰 → 150ms)까지 끝나기를 기다린다 — 안 그러면 뒤이은 시험 조작을 그 맞춤이 덮는다.
+  // 창 높이를 바꿔 맞춤을 새로 걸고, 캔버스가 그 크기를 읽는 순간 화면을 멀리 밀어 둔다. 그 뒤의 맞춤만 되돌릴 수 있어, 돌아오면 끝난 것이다.
+  const settleFit = async (page: Page) => {
+    await evalCy(page, (cy, win) => {
+      const before = cy.height();
+      win.__fitSettling = true;
+      const push = () => {
+        if (cy.height() === before) return;
+        cy.off('resize', push);
+        cy.panBy({ x: 99999, y: 0 });
+        win.__fitSettling = false;
+      };
+      cy.on('resize', push);
+    });
+    const { width, height } = page.viewportSize()!;
+    await page.setViewportSize({ width, height: height + 10 });
+    await expect.poll(() => evalCy<boolean>(page, (cy, win) => !win.__fitSettling && cy.pan().x < 50000)).toBe(true);
+  };
+  // 캔버스 맨 아래에 놓인 타입의 이름.
+  const lowestType = (page: Page) =>
+    evalCy<string>(page, (cy) => cy.nodes().max((n: { position(axis: string): number }) => n.position('y')).ele.data('label'));
+  // 캔버스 맨 위에 놓인 타입의 이름.
+  const highestType = (page: Page) =>
+    evalCy<string>(page, (cy) => cy.nodes().min((n: { position(axis: string): number }) => n.position('y')).ele.data('label'));
+  // 타입 목록에서 그 타입을 골라 상세를 연다(이미 열려 있으면 다시 고른다).
+  const pickType = (page: Page, type: string) =>
+    openType(page, typeList(page).getByRole('button', { name: `${type} — ` }));
+  // 그 타입의 노드가 캔버스 위 끝이나 시트 위 끝을 넘은 길이(px) — 0 이하면 다 보인다.
+  const nodeOverflow = async (page: Page, type: string) => {
+    const boxes = await evalCy<Record<string, { y1: number; y2: number }>>(page, (cy) => {
+      const top = cy.container().getBoundingClientRect().top;
+      const out: Record<string, { y1: number; y2: number }> = {};
+      cy.nodes().forEach((n: { data(key: string): string; renderedBoundingBox(): { y1: number; y2: number } }) => {
+        const { y1, y2 } = n.renderedBoundingBox();
+        out[n.data('label')] = { y1, y2: y2 + top };
+      });
+      return out;
+    });
+    const sheet = (await page.getByTestId('type-detail-panel').boundingBox())!;
+    return Math.max(-boxes[type].y1, boxes[type].y2 - sheet.y);
+  };
+
+  test('아래쪽 타입을 열면 배율은 그대로 두고 그 타입을 시트 위로 올리고, 닫으면 처음 화면으로 돌아온다 (WD-1781)', async ({
+    authenticatedPage: page,
+  }) => {
+    await openSchemaModel(page);
+    await settleFit(page);
+    const type = await lowestType(page);
+    const before = await schemaView(page);
+
+    await pickType(page, type);
+    await expect.poll(() => nodeOverflow(page, type)).toBeLessThanOrEqual(0.5);
+    expect((await schemaView(page)).zoom).toBe(before.zoom);
+
+    // 열린 채로 화면을 밀어 다시 가려졌을 때, 같은 타입을 다시 골라도 올라온다.
+    await evalCy(page, (cy) => {
+      cy.stop(true);
+      cy.panBy({ x: 0, y: 300 });
+    });
+    await pickType(page, type);
+    await expect.poll(() => nodeOverflow(page, type)).toBeLessThanOrEqual(0.5);
+
+    // 아래쪽 타입을 올린 뒤 캔버스 위로 밀려난 위쪽 타입을 골라도 보이는 곳으로 온다.
+    const top = await highestType(page);
+    expect(await nodeOverflow(page, top)).toBeGreaterThan(0);
+    await pickType(page, top);
+    await expect.poll(() => nodeOverflow(page, top)).toBeLessThanOrEqual(0.5);
+
+    // 손대지 않고 열었다 닫으면 처음 화면 그대로다 — 이 탭에는 맞춤 버튼이 없어, 밀린 채 남으면 되돌릴 길이 없다.
+    await page.reload();
+    await waitForSchemaCanvas(page);
+    await settleFit(page);
+    const fresh = await schemaView(page);
+    await pickType(page, type);
+    await expect.poll(async () => (await schemaView(page)).y).not.toBe(fresh.y);
+    await closeTypeSheet(page);
+    await expect.poll(async () => Math.abs((await schemaView(page)).y - fresh.y)).toBeLessThanOrEqual(0.5);
+    expect((await schemaView(page)).zoom).toBeCloseTo(fresh.zoom, 5);
+  });
+
+  test('사용자가 확대한 뒤 타입을 열고 닫으면 확대해 둔 화면으로 돌아온다 (WD-1781)', async ({ authenticatedPage: page }) => {
+    await openSchemaModel(page);
+    await settleFit(page);
+    const type = await lowestType(page);
+    await evalCy(page, (cy) => {
+      cy.zoom(cy.zoom() * 1.2);
+    });
+    const moved = await schemaView(page);
+    await pickType(page, type);
+    await expect.poll(() => nodeOverflow(page, type)).toBeLessThanOrEqual(0.5);
+    await closeTypeSheet(page);
+    await expect.poll(async () => Math.abs((await schemaView(page)).y - moved.y)).toBeLessThanOrEqual(0.5);
+    expect((await schemaView(page)).zoom).toBe(moved.zoom);
+  });
+
+  test('타입을 올리는 도중에 이미 보이는 다른 타입을 골라도, 닫으면 처음 화면으로 돌아온다 (WD-1781)', async ({
+    authenticatedPage: page,
+  }) => {
+    await openSchemaModel(page);
+    await settleFit(page);
+    const fresh = await schemaView(page);
+    const [low, top] = [await lowestType(page), await highestType(page)];
+    // 이동을 느리게 해, 맨 위 타입까지 시트 위로 나온 뒤 두 번째로 고를 때 아직 도중이게 한다.
+    await evalCy(page, (cy) => {
+      const animate = cy.animate.bind(cy);
+      cy.animate = (props: unknown) => animate(props, { duration: 15_000 });
+    });
+    await pickType(page, low);
+    await expect.poll(() => nodeOverflow(page, top)).toBeLessThan(0);
+    expect(await evalCy<boolean>(page, (cy) => cy.animated())).toBe(true);
+    await pickType(page, top);
+    await expect.poll(() => evalCy<boolean>(page, (cy) => cy.animated())).toBe(false);
+    await closeTypeSheet(page);
+    await expect.poll(async () => Math.abs((await schemaView(page)).y - fresh.y)).toBeLessThanOrEqual(0.5);
+  });
+
+  test('큰 모델을 채우는 중 배치와 맞춤 사이에 시트가 열려도 시트에 맞춘 줄 간격으로 처음 화면을 맞춘다 (WD-1781)', async ({
+    authenticatedPage: page,
+  }) => {
+    // 첫 배치가 끝난 바로 그 자리에서 타입을 눌러 시트를 열고, 뒤이은 첫 화면 맞춤 순간의 줄 간격을 적는다.
+    // 나중의 크기 변경 맞춤이 결과를 가리므로, 끝난 화면이 아니라 그 순간 값을 본다.
+    await page.addInitScript(() => {
+      const win = window as unknown as Record<string, unknown>;
+      let hooked: unknown;
+      // 개발 모드는 인스턴스를 두 번 만들므로(StrictMode) 프레임마다 보고 새 인스턴스에 건다. 채우기는 여러 프레임에 걸쳐 배치보다 먼저 걸린다.
+      const hook = () => {
+        if (win.__gapBefore === undefined) requestAnimationFrame(hook);
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const cy = win.__ontologySchemaCy as any;
+        if (!cy || cy === hooked) return;
+        hooked = cy;
+        const gap = () => {
+          const ys = cy.nodes().map((n: { position(axis: string): number }) => n.position('y'));
+          return Math.max(...ys) - Math.min(...ys);
+        };
+        const onLayout = () => {
+          if (cy.nodes().empty()) return;
+          cy.off('layoutstop', onLayout);
+          win.__gapBefore = gap();
+          document.querySelector<HTMLElement>('[role="group"][aria-label^="지식 모델 타입"] [data-graph-item]')!.click();
+          cy.one('viewport', () => {
+            win.__sheetOpened = document.querySelector('[data-testid="type-detail-panel"]') !== null;
+            win.__gapAtFit = gap();
+          });
+        };
+        cy.on('layoutstop', onLayout);
+      };
+      requestAnimationFrame(hook);
+    });
+    // 점진 채우기를 타는 크기(40개 이상)의 두 줄 모델
+    await openSchemaModel(page, twoRowSchema(45));
+    const read = () =>
+      page.evaluate(() => {
+        const w = window as unknown as Record<string, number | boolean | undefined>;
+        return { opened: w.__sheetOpened, before: w.__gapBefore as number, atFit: w.__gapAtFit as number };
+      });
+    await expect.poll(async () => (await read()).atFit).toBeDefined();
+    const { opened, before, atFit } = await read();
+    expect(opened).toBe(true);
+    expect(atFit).toBeLessThan(before * 0.9);
+  });
+
+  test('시트가 떠 있을 때 줄 간격을 시트 위로 남는 높이에 맞춰 좁히고, 닫으면 되돌린다 (WD-1781)', async ({
+    authenticatedPage: page,
+  }) => {
+    // 두 줄짜리 모델 — 줄이 적을수록 캔버스 높이에 맞춰 간격이 벌어져, 시트 위에 맞추면 배율이 필요 이상으로 작아졌다.
+    await openSchemaModel(page, twoRowSchema(2));
+    // 두 줄의 간격(모델 좌표)
+    const rowGap = () => evalCy<number>(page, (cy) => {
+      const ys = cy.nodes().map((n: { position(axis: string): number }) => n.position('y'));
+      return Math.max(...ys) - Math.min(...ys);
+    });
+    const full = await rowGap();
+    await openFirstType(page);
+    for (const height of [547, 350]) {
+      await setAreaHeight(page, height);
+      await expect.poll(rowGap).toBeLessThan(full * 0.7);
+      await expect.poll(() => schemaOverflow(page)).toBeLessThanOrEqual(0.5);
+    }
+    await setAreaHeight(page, 547);
+    await expect.poll(() => schemaOverflow(page)).toBeLessThanOrEqual(0.5);
+    const compact = await rowGap();
+    await closeTypeSheet(page);
+    await expect.poll(rowGap).toBeGreaterThan(compact * 1.2);
   });
 
   test('낮은 창에서 배너와 시트가 있어도 타입 목록의 초점 항목이 다 보인다 (WD-1781)', async ({

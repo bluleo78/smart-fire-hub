@@ -30,7 +30,7 @@ interface Extent {
   h: number;
 }
 
-/** 노드·엣지(양 끝이 모두 nodes 에 있는 것만)와 배치할 영역(캔버스 크기)으로 노드 좌표를 계산한다. */
+/** 노드·엣지(양 끝이 모두 nodes 에 있는 것만)와 배치할 영역(캔버스에서 상세 시트가 가린 높이를 뺀 크기)으로 노드 좌표를 계산한다. */
 export function computeSchemaBreadthfirst(
   nodes: LayoutNode[],
   edges: { source: string; target: string }[],

@@ -62,14 +62,22 @@ export function fitAboveSheet(
   });
 }
 
-/** 노드가 상세 시트에 (일부라도) 가리면 보이는 영역의 세로 가운데로 올린다. 배율과 가로 위치는 그대로 둔다(WD-1763). */
-export function panAboveSheet(cy: cytoscape.Core, node: cytoscape.NodeSingular): void {
+/**
+ * 노드가 상세 시트에 (일부라도) 가리거나 캔버스 위로 벗어났으면 보이는 영역의 세로 가운데로 옮긴다. 배율과 가로 위치는 그대로 둔다(WD-1763).
+ * 위쪽도 보는 이유: 아래쪽 노드를 올린 뒤 위쪽 노드를 고르면 그 노드는 이미 캔버스 위로 밀려나 있다(WD-1781).
+ * 옮기면 이동이 끝났을 때의 pan 을, 옮길 필요가 없으면 null 을 돌려준다 — 이동은 애니메이션이라 cy.pan() 으로는 끝 위치를 바로 알 수 없다(WD-1781).
+ */
+export function panAboveSheet(cy: cytoscape.Core, node: cytoscape.NodeSingular): cytoscape.Position | null {
   const covered = sheetCoveredHeight(cy.container());
-  if (covered === 0) return;
+  if (covered === 0) return null;
   cy.stop(true); // 다른 이동이 진행 중이면 멈춘 자리에서 다시 잰다
   const height = cy.height() - covered;
-  if (node.renderedBoundingBox().y2 <= height) return;
-  cy.animate({ panBy: { x: 0, y: height / 2 - node.renderedPosition().y } }, { duration: 300 });
+  const box = node.renderedBoundingBox();
+  if (box.y1 >= 0 && box.y2 <= height) return null;
+  const { x, y } = cy.pan();
+  const dy = height / 2 - node.renderedPosition().y;
+  cy.animate({ panBy: { x: 0, y: dy } }, { duration: 300 });
+  return { x, y: y + dy };
 }
 
 /**
