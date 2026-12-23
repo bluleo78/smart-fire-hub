@@ -74,10 +74,22 @@ public class ReviewItemService {
   static final String WAITING_PREFIX = "대기 중인 엔티티 ";
 
   /**
-   * ai-agent check-targets 가 받는 키·이름·타입 문자열 길이 상한(zod max(500)과 같다). 넘는 값을 실으면 묶음 전체가 400 이 되어 같은
-   * 묶음의 다른 항목 판정까지 사라지므로, 넘는 항목은 판정 요청에서 뺀다(판정 없음).
+   * 적재할 수 있는 엔티티 이름 길이 상한(ai-agent 의 MAX_ENTITY_NAME_LENGTH 와 같은 값이어야 한다). 넘으면 승인이 409 로 거절되므로 목록에서
+   * 「처리 불가」 사유가 된다(WD-1727).
    */
-  static final int TARGET_VALUE_MAX = 500;
+  static final int ENTITY_NAME_MAX = 500;
+
+  /**
+   * ai-agent check-targets 가 받는 이름·타입 문자열 길이 상한 — ai-agent 가 이름 상한으로 검사하므로 같은 값을 쓴다. 넘는 값을 실으면 묶음
+   * 전체가 400 이 되어 같은 묶음의 다른 항목 판정까지 사라지므로, 넘는 항목은 판정 요청에서 뺀다(판정 없음).
+   */
+  static final int TARGET_VALUE_MAX = ENTITY_NAME_MAX;
+
+  /**
+   * check-targets 가 받는 그래프 키 길이 상한(ai-agent 의 MAX_ENTITY_KEY_LENGTH 와 같은 값이어야 한다). 키는
+   * `<타입id>:<정규화이름>` 이라 이름이 상한이면 500자를 넘으므로 이름 상한과 나눈다(WD-1727).
+   */
+  static final int TARGET_KEY_MAX = 1024;
 
   private final ReviewItemRepository repo;
   private final GraphMutationClient mutationClient;
@@ -391,7 +403,8 @@ public class ReviewItemService {
    * pending 앞 {@link #TARGET_CHECK_LIMIT}건의 「처리 불가」 사유를 구한다(항목 id → 사유, 사유 없는 항목은 빠진다).
    *
    * <p>지식 모델 정의 삭제(관계·엔티티 타입)는 DB 로 보고, 그래프 노드 존재는 ai-agent 에 {@link #TARGET_CHECK_BATCH}건씩 묻는다.
-   * 묻기가 실패하면 그 묶음의 판정만 빼고 뒤 묶음은 계속 묻는다 — 판정은 덤이라 목록 자체는 막지 않는다. 시간 예산을 넘기면 뒤 묶음은 묻지 않는다.
+   * 묻기가 실패하면 그 묶음의 판정만 빼고 뒤 묶음은 계속 묻는다 — 판정은 덤이라 목록 자체는 막지 않는다. 시간 예산을 넘기면 뒤 묶음은 묻지 않는다. 엔티티 이름 길이는
+   * 묻지 않고 여기서 바로 본다(WD-1727).
    */
   private Map<Long, String> blockedReasons(List<ReviewItemRecord> rows) {
     Map<Long, String> reasons = new HashMap<>();
@@ -410,6 +423,12 @@ public class ReviewItemService {
       String deleted = deletedDefinitionReason(row, p, ontologyId, definitionExists);
       if (deleted != null) {
         reasons.put(row.id(), deleted);
+        continue;
+      }
+      // 엔티티 항목은 그래프를 볼 것이 없다 — 이름이 상한을 넘으면 승인할 수 없으므로 바로 판정한다(WD-1727).
+      if (ENTITY.equals(row.itemType())) {
+        String tooLong = nameTooLong(p.path("name").asString(""));
+        if (tooLong != null) reasons.put(row.id(), tooLong);
         continue;
       }
       var req = targetCheckRequest(row, p);
@@ -488,9 +507,9 @@ public class ReviewItemService {
    * 판정에 실을 수 있는 값인지 — 비지 않고 ai-agent 가 받는 길이 상한 안이어야 한다. 빈 값은 「그래프에 「」 노드가 없습니다」 같은 사유를, 상한을 넘는 값은
    * 묶음 전체의 400 을 만든다.
    */
-  private static boolean usable(String... values) {
+  private static boolean usable(int max, String... values) {
     for (String v : values) {
-      if (v.isBlank() || v.length() > TARGET_VALUE_MAX) return false;
+      if (v.isBlank() || v.length() > max) return false;
     }
     return true;
   }
@@ -507,7 +526,7 @@ public class ReviewItemService {
         String type = p.path("entityType").asString("");
         String nameA = p.path("nameA").asString("");
         String nameB = p.path("nameB").asString("");
-        if (!usable(type, nameA, nameB)) yield null;
+        if (!usable(TARGET_VALUE_MAX, type, nameA, nameB)) yield null;
         yield new GraphMutationClient.TargetCheckRequest(
             ref,
             ds,
@@ -518,13 +537,13 @@ public class ReviewItemService {
       }
       case PROPERTY -> {
         String entityKey = p.path("entityKey").asString("");
-        if (!usable(entityKey)) yield null;
+        if (!usable(TARGET_KEY_MAX, entityKey)) yield null;
         yield new GraphMutationClient.TargetCheckRequest(ref, ds, List.of(entityKey), List.of());
       }
       case RELATION -> {
         String subjectKey = p.path("subjectKey").asString("");
         String objectKey = p.path("objectKey").asString("");
-        if (!usable(subjectKey, objectKey)) yield null;
+        if (!usable(TARGET_KEY_MAX, subjectKey, objectKey)) yield null;
         yield new GraphMutationClient.TargetCheckRequest(
             ref, ds, List.of(subjectKey, objectKey), List.of());
       }
@@ -581,7 +600,8 @@ public class ReviewItemService {
    *
    * <p>열쇠는 (온톨로지 id, 지금 타입 이름, 정규화 이름)이다. 동의어 항목은 이름으로, 속성·관계 항목은 그래프 키(`<타입id>:<정규화이름>`)로 대상을
    * 가리키므로, 키는 타입 id 로 지금 타입 이름을 찾아 같은 열쇠로 바꿔 맞춘다 — payload 에 타입 id 가 없는 옛 엔티티 항목도 맞출 수 있다. 엔티티 항목의
-   * 타입이 지식 모델에서 삭제됐으면 그 항목은 승인할 수 없으므로(승인도 409) 모음에서 뺀다 — 넣으면 기다리는 항목이 영영 처리되지 않는다.
+   * 타입이 지식 모델에서 삭제됐으면 그 항목은 승인할 수 없으므로(승인도 409) 모음에서 뺀다 — 넣으면 기다리는 항목이 영영 처리되지 않는다. 이름이 상한을 넘는 엔티티
+   * 항목도 같은 이유로 뺀다(WD-1727).
    */
   private final class PendingEntities {
     private final Map<Long, Optional<Long>> ontologyByDataset;
@@ -640,7 +660,7 @@ public class ReviewItemService {
           if (oid.isEmpty()) continue;
           JsonNode p = parse(e.payloadJson());
           String name = p.path("name").asString("");
-          if (name.isBlank()) continue;
+          if (name.isBlank() || nameTooLong(name) != null) continue;
           String type = p.path("entityType").asString("");
           if (p.hasNonNull("entityTypeId")) {
             // 승인은 타입 id 로 지금 이름을 찾아 적재한다 — 같은 이름으로 맞추고, 타입이 삭제됐으면 뺀다.
@@ -668,8 +688,22 @@ public class ReviewItemService {
           "[\\t\\n\\u000B\\f\\r \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]+");
 
   private static String graphNormalize(String s) {
-    String collapsed = JS_SPACE.matcher(s).replaceAll(" ");
-    return collapsed.strip().toLowerCase(Locale.ROOT);
+    return collapseSpaces(s).toLowerCase(Locale.ROOT);
+  }
+
+  /** 앞뒤 공백을 떼고 안쪽 연속 공백을 한 칸으로 접는다(JS 와 같은 공백 집합) — ai-agent 가 이름을 저장하는 표기다. */
+  private static String collapseSpaces(String s) {
+    return JS_SPACE.matcher(s).replaceAll(" ").strip();
+  }
+
+  /**
+   * 엔티티 이름이 상한을 넘으면 「처리 불가」 사유, 아니면 null. 소문자로 바꾸기 전의 저장 표기 길이(UTF-16)를 잰다 — ai-agent 와 같은 기준이어야
+   * 판정과 승인 결과가 어긋나지 않는다. 긴 이름 자체는 사유에 싣지 않는다.
+   */
+  private static String nameTooLong(String name) {
+    int length = collapseSpaces(name).length();
+    if (length <= ENTITY_NAME_MAX) return null;
+    return "엔티티 이름이 너무 깁니다(" + length + "자, 최대 " + ENTITY_NAME_MAX + "자)";
   }
 
   /** 이름이 비면 키의 첫 ':' 뒤(`<타입id>:<이름>` 형태)를 쓴다. */

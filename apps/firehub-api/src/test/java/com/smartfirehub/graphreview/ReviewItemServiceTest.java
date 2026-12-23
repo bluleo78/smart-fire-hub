@@ -1504,7 +1504,7 @@ class ReviewItemServiceTest {
             1L,
             "synonym_merge",
             "{\"entityType\":\"Place\",\"nameA\":\"" + longName + "\",\"nameB\":\"x\"}"),
-        item(2L, "property_normalization", "{\"entityKey\":\"3:" + longName + "\"}"),
+        item(2L, "property_normalization", "{\"entityKey\":\"3:" + "가".repeat(1023) + "\"}"),
         item(3L, "synonym_merge", SYN));
     when(mutationClient.checkTargets(any()))
         .thenReturn(List.of(missing(3L, List.of(), List.of("가평 물류창고"), List.of())));
@@ -1515,7 +1515,7 @@ class ReviewItemServiceTest {
     ArgumentCaptor<List<GraphMutationClient.TargetCheckRequest>> cap =
         ArgumentCaptor.forClass(List.class);
     verify(mutationClient).checkTargets(cap.capture());
-    // 500자를 넘는 값은 ai-agent 가 묶음 전체를 400 으로 거부하므로 판정 요청에서 뺀다.
+    // 상한(이름 500자·키 1024자)을 넘는 값은 ai-agent 가 묶음 전체를 400 으로 거부하므로 판정 요청에서 뺀다.
     assertThat(cap.getValue())
         .extracting(GraphMutationClient.TargetCheckRequest::ref)
         .containsExactly("3");
@@ -1577,6 +1577,94 @@ class ReviewItemServiceTest {
     assertThatThrownBy(() -> service.approve(1L, null, 1L))
         .isInstanceOf(IllegalStateException.class)
         .hasMessage("그래프에 처리할 대상 노드가 없습니다. 거부로 정리해 주세요.");
+  }
+
+  // ── WD-1727 이름 길이 판정 ─────────────────────────────────────────────
+
+  /** 엔티티 추출 항목 payload — 타입 id 7, 타입 이름 Place. */
+  private static String entityPayload(String name) {
+    return "{\"entityType\":\"Place\",\"entityTypeId\":7,\"name\":\"" + name + "\"}";
+  }
+
+  @Test
+  void list_checkTargets_entityNameTooLong_blockedReason() {
+    pending(item(1L, "entity_extraction", entityPayload("가".repeat(501))));
+
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason())
+        .isEqualTo("엔티티 이름이 너무 깁니다(501자, 최대 500자)");
+    // 이름 길이는 그래프를 묻지 않고 바로 판정한다.
+    verify(mutationClient, never()).checkTargets(any());
+  }
+
+  @Test
+  void list_checkTargets_entityNameWithinLimitAfterCollapse_noReason() {
+    // 원문은 500자를 넘지만 NBSP·전각 공백 묶음을 한 칸으로 접으면 250 + 1 + 249 = 500자다.
+    String name = "가".repeat(250) + "\u00A0".repeat(30) + "\u3000".repeat(20) + "나".repeat(249);
+    pending(item(1L, "entity_extraction", entityPayload(name)));
+
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason()).isNull();
+  }
+
+  @Test
+  void list_checkTargets_entityTypeDeletedAndNameTooLong_typeReasonFirst() {
+    pending(item(1L, "entity_extraction", entityPayload("가".repeat(501))));
+    when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.of(5L));
+    when(elementRepository.findTypeName(5L, 7L)).thenReturn(null);
+
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason())
+        .isEqualTo("지식 모델에서 「Place」 타입이 삭제되었습니다");
+  }
+
+  @Test
+  void list_checkTargets_keyOfMaxLengthName_isChecked() {
+    // 이름이 상한(500자)인 노드의 키는 타입 id 접두 때문에 500자를 넘는다 — 그래도 대상 확인에 실려야 한다.
+    String key = "3:" + "가".repeat(500);
+    pending(
+        item(
+            1L,
+            "property_normalization",
+            "{\"entityKey\":\"" + key + "\",\"entityName\":\"긴 이름\"}"),
+        item(
+            2L,
+            "relation_extraction",
+            "{\"subjectKey\":\"1:대구 서구\",\"relType\":\"NEAR\",\"objectKey\":\"" + key + "\"}"));
+    when(mutationClient.checkTargets(any()))
+        .thenReturn(List.of(missing(1L, List.of(key), List.of(), List.of())));
+
+    var res = service.list("pending", null, null, null, true);
+
+    @SuppressWarnings("unchecked")
+    ArgumentCaptor<List<GraphMutationClient.TargetCheckRequest>> cap =
+        ArgumentCaptor.forClass(List.class);
+    verify(mutationClient).checkTargets(cap.capture());
+    assertThat(cap.getValue())
+        .extracting(GraphMutationClient.TargetCheckRequest::ref)
+        .containsExactly("1", "2");
+    assertThat(res.get(0).blockedReason()).isEqualTo("그래프에 「긴 이름」 노드가 없습니다");
+  }
+
+  @Test
+  void list_checkTargets_pendingEntityNameTooLong_notWaiting() {
+    String longName = "가".repeat(501);
+    String key = "3:" + longName;
+    pending(
+        item(
+            1L,
+            "property_normalization",
+            "{\"entityKey\":\"" + key + "\",\"entityName\":\"긴 이름\"}"));
+    // 이름이 긴 대기 엔티티는 승인할 수 없다 — 「먼저 승인하세요」로 기다리게 하지 않는다.
+    pendingEntities(
+        item(
+            2L,
+            "entity_extraction",
+            "{\"entityType\":\"Place\",\"entityTypeId\":3,\"name\":\"" + longName + "\"}"));
+    when(datasetOntologyRepository.findOntologyIdByDataset(99L)).thenReturn(Optional.of(5L));
+    when(elementRepository.findTypeName(5L, 3L)).thenReturn("Place");
+    when(mutationClient.checkTargets(any()))
+        .thenReturn(List.of(missing(1L, List.of(key), List.of(), List.of())));
+
+    assertThat(service.list("pending", null, null, null, true).get(0).blockedReason())
+        .isEqualTo("그래프에 「긴 이름」 노드가 없습니다");
   }
 
   // --- helpers ---
