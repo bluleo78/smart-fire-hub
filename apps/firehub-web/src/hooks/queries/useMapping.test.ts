@@ -13,6 +13,7 @@ import type { BindOntologyResponse, MappingResponse } from '@/types/mapping';
 
 import { useBindOntology, useSaveMapping } from './useMapping';
 import { mappingUsageQueryKey } from './useOntologyElement';
+import { REVIEW_ITEMS_QUERY_KEY } from './useReviewItems';
 
 vi.mock('@/api/mapping', () => ({
   mappingApi: { saveMapping: vi.fn(), bindOntology: vi.fn() },
@@ -90,5 +91,15 @@ describe('useBindOntology', () => {
     expect(returned).toBeNull();
     expect(queryClient.getQueryState(['datasets', 5, 'ontology-binding'])?.isInvalidated).toBe(true);
     expect(queryClient.getQueryState(['datasets', 5, 'mapping'])?.isInvalidated).toBe(false);
+  });
+
+  it('WD-1770: 연결하면 AI 검수 목록 캐시를 무효화한다 — 매핑이 지워지지 않은 첫 연결에서도', async () => {
+    const { queryClient, result } = setup(undefined);
+    // 캐시된 「온톨로지를 연결하세요」 사유가 남으면 연결한 뒤에도 승인 버튼이 잠겨 보인다.
+    queryClient.setQueryData([REVIEW_ITEMS_QUERY_KEY, 'pending'], []);
+    await act(async () => {
+      await result.current.mutateAsync(1);
+    });
+    expect(queryClient.getQueryState([REVIEW_ITEMS_QUERY_KEY, 'pending'])?.isInvalidated).toBe(true);
   });
 });

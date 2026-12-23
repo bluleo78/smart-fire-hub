@@ -134,6 +134,13 @@ describe('graphrag_list_review_items', () => {
     expect(findTool(baseClient(), 'graphrag_list_review_items').description).toContain('blockedReason');
   });
 
+  // WD-1770: 온톨로지 미연결은 연결만 하면 처리할 수 있다. "그 밖의 사유 → 거부 권유"에 묻히면 멀쩡한 항목이 버려진다.
+  it('도구 설명은 온톨로지 미연결 사유에 거부 대신 연결을 먼저 제안하라고 한다', () => {
+    expect(findTool(baseClient(), 'graphrag_list_review_items').description).toMatch(
+      /온톨로지에 연결되어 있지 않습니다.*거부를 권하지 말고.*온톨로지 연결을 먼저 제안하라/,
+    );
+  });
+
   // 백엔드가 긴 이름('synonym_merge' 등)으로 돌려줘도 도구 출력은 LLM 스키마와 일치하는 짧은 이름이어야
   // summary switch(짧은 이름 기준)가 제대로 걸린다 — 안 걸리면 전 항목이 "알 수 없는 항목 타입"으로 샌다.
   it('백엔드가 돌려준 긴 itemType 을 짧은 이름으로 정규화해 반환한다', async () => {

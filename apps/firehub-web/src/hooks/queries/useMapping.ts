@@ -5,6 +5,7 @@ import { mappingApi } from '@/api/mapping';
 import type { MappingResponse, MappingSpec } from '@/types/mapping';
 
 import { MAPPING_USAGE_QUERY_PREFIX } from './useOntologyElement';
+import { REVIEW_ITEMS_QUERY_KEY } from './useReviewItems';
 
 // 온톨로지 관심사는 useOntology.ts가 소유한다. 기존 import 경로를 깨지 않도록 여기서 다시 내보낸다.
 export { useOntologyById, useOntologyList } from './useOntology';
@@ -44,6 +45,8 @@ export function useBinding(datasetId: number) {
  * 온톨로지 연결. 성공 시 바인딩 쿼리를 무효화해 탭이 매핑 편집 상태로 전이한다.
  * WD-184: 다른 모델로 다시 연결하면 백엔드가 이전 모델 기준 매핑을 지운다(mappingRemoved). 그때는 캐시된 옛 매핑이
  * 새 모델 아래에 남아 보이지 않게 매핑 쿼리와, 지식 모델 화면의 사용처 쿼리도 함께 무효화한다.
+ * WD-1770: AI 검수 목록도 무효화한다 — 미연결 데이터셋의 항목은 「온톨로지를 연결하세요」 사유로 승인이 잠겨 있어, 안내대로 연결하고
+ * 바로 돌아왔을 때 캐시된 옛 사유가 승인을 계속 막지 않게 한다.
  * 결과(BindOntologyResponse)를 돌려주어 호출부가 삭제 안내를 띄울 수 있게 한다. 테스트 목처럼 본문이 없으면 null.
  */
 export function useBindOntology(datasetId: number) {
@@ -52,6 +55,7 @@ export function useBindOntology(datasetId: number) {
     mutationFn: (ontologyId: number) => mappingApi.bindOntology(datasetId, ontologyId).then((r) => r.data ?? null),
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ['datasets', datasetId, 'ontology-binding'] });
+      queryClient.invalidateQueries({ queryKey: [REVIEW_ITEMS_QUERY_KEY] });
       if (data?.mappingRemoved) {
         queryClient.invalidateQueries({ queryKey: ['datasets', datasetId, 'mapping'] });
         queryClient.invalidateQueries({ queryKey: [MAPPING_USAGE_QUERY_PREFIX] });

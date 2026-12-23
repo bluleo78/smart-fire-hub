@@ -60,8 +60,11 @@ describe('resolveDatasetOntology', () => {
 
     const err = await resolveDatasetOntology(apiClient as never, 7).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(OntologyNotBoundError);
-    expect((err as Error).message).toContain('「미연결409 확인용」 데이터셋(번호 7)');
-    expect((err as Error).message).toContain('먼저 온톨로지를 연결하세요');
+    // 검수 목록의 「처리 불가」 사유(firehub-api ReviewItemService.UNBOUND_SUFFIX)와 같은 문구여야 한다 — 바꾸면 둘 다 바꾼다(WD-1770).
+    expect((err as Error).message).toBe(
+      '「미연결409 확인용」 데이터셋(번호 7)은(는) 온톨로지에 연결되어 있지 않습니다. '
+        + '데이터셋 상세 화면의 「온톨로지 연결」에서 먼저 온톨로지를 연결하세요.',
+    );
     expect(apiClient.getDataset).toHaveBeenCalledWith(7);
   });
 
