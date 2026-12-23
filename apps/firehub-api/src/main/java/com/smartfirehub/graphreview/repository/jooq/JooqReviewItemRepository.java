@@ -132,9 +132,14 @@ public class JooqReviewItemRepository implements ReviewItemRepository {
   }
 
   @Override
-  public void deletePending(long id) {
+  public List<ReviewItemRecord> findPendingByDataset(long datasetId) {
+    return selectList(DATASET_ID.eq(datasetId).and(STATUS.eq("pending"))).fetch(this::toRecord);
+  }
+
+  @Override
+  public boolean deletePending(long id) {
     // updateStatus 와 같이 pending 조건을 건다 — 그사이 승인·거부된 항목은 판정 기록으로 남아야 한다(WD-1759).
-    dsl.deleteFrom(T).where(ID.eq(id)).and(STATUS.eq("pending")).execute();
+    return dsl.deleteFrom(T).where(ID.eq(id)).and(STATUS.eq("pending")).execute() > 0;
   }
 
   @Override

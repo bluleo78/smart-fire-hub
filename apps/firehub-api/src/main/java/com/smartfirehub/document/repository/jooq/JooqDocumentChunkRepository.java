@@ -18,8 +18,10 @@ import com.smartfirehub.vectorstore.ChunkVectorIndex;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.jooq.DSLContext;
@@ -172,6 +174,26 @@ public class JooqDocumentChunkRepository implements DocumentChunkRepository {
             datasetId,
             chunkIds.toArray(Long[]::new))
         .get(0, Long.class);
+  }
+
+  /** 넘긴 id 중 그 데이터셋에 남아 있는 것(WD-1764) — {@link #countChunksInDataset} 와 같은 조건. */
+  @Override
+  public Set<Long> findExistingChunkIds(long datasetId, Collection<Long> chunkIds) {
+    if (chunkIds.isEmpty()) return Set.of();
+    return new HashSet<>(
+        dsl.fetch(
+                "SELECT id FROM document_chunk WHERE dataset_id = ? AND id = ANY(?)",
+                datasetId,
+                chunkIds.toArray(Long[]::new))
+            .getValues(0, Long.class));
+  }
+
+  /** 데이터셋의 지금 청크 id 전부(WD-1764) — 본문은 읽지 않는다. */
+  @Override
+  public Set<Long> findChunkIdsByDataset(long datasetId) {
+    return new HashSet<>(
+        dsl.fetch("SELECT id FROM document_chunk WHERE dataset_id = ?", datasetId)
+            .getValues(0, Long.class));
   }
 
   /**

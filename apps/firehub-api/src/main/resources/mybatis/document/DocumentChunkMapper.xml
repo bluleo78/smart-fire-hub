@@ -57,6 +57,19 @@
        AND <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.inChunks"><property name="col" value="id"/></include>
   </select>
 
+  <!-- 근거 청크 중 남아 있는 것(WD-1764) — 조건은 countChunksInDataset 와 같다. -->
+  <select id="findExistingChunkIds" resultType="long">
+    SELECT id FROM document_chunk
+     WHERE dataset_id = #{datasetId}
+       AND <include refid="com.smartfirehub.global.platformdb.mybatis.PlatformSql.inChunks"><property name="col" value="id"/></include>
+  </select>
+
+  <!-- 데이터셋의 지금 청크 id 전부(WD-1764) — 검수 정리 API 의 비교용. -->
+  <select id="findChunkIdsByDataset" resultType="long">
+    SELECT id FROM document_chunk
+     WHERE dataset_id = #{datasetId}
+  </select>
+
   <!--
     등급 허용 술어는 공용 조각 DatasetVisibility.aiPolicyAllowedDataset(데이터셋 임베딩 매퍼와 함께 쓴다). 허용 값은 구현이
     MyBatisDatasetVisibility.aiPolicyValues 로 정한다.

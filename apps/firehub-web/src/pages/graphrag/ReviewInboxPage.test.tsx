@@ -1610,6 +1610,7 @@ describe('처리 불가 표시 (WD-1695)', () => {
   it.each([
     ['엔티티', 'WD-1758', createEntityReviewItem, '지식 모델에서 「Sensor」 타입 정의가 바뀌었거나 삭제되었습니다'],
     ['관계', 'WD-1773', createRelationReviewItem, '지식 모델에서 「CONNECTED」 관계 정의가 바뀌었거나 삭제되었습니다'],
+    ['엔티티', 'WD-1764', createEntityReviewItem, '원문이 바뀌어 근거가 없습니다'],
   ])('사유가 있는 %s 행은 적재만 막고 거부는 가능하다 (%s)', async (_kind, _issue, createItem, reason) => {
     const view = renderInbox([simpleList({ items: [createItem({ blockedReason: reason })] }).handler]);
 

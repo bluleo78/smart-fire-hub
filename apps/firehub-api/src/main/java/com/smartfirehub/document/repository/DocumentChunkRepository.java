@@ -6,6 +6,7 @@ import com.smartfirehub.embedding.EmbeddingSpace;
 import com.smartfirehub.securitylevel.ai.EmbeddingAllowance;
 import java.util.Collection;
 import java.util.List;
+import java.util.Set;
 
 /**
  * document_chunk 본문 + 차원별 벡터 테이블(document_chunk_vec_N) 적재·검색(#713).
@@ -51,6 +52,18 @@ public interface DocumentChunkRepository {
    * 때 쓴다 — 없는 청크와 다른 데이터셋(또는 다른 테넌트, RLS)의 청크를 구분하지 않는다.
    */
   long countChunksInDataset(long datasetId, Collection<Long> chunkIds);
+
+  /**
+   * 주어진 청크 id 들 중 해당 데이터셋에 지금 있는 것만 돌려준다(WD-1764) — 검수 항목의 근거가 모두 사라졌는지 판정할 때 쓴다. 빈 입력이면 조회 없이 빈
+   * 집합. 다른 데이터셋·다른 테넌트(RLS)의 청크는 없는 것으로 본다.
+   */
+  Set<Long> findExistingChunkIds(long datasetId, Collection<Long> chunkIds);
+
+  /**
+   * 데이터셋에 지금 있는 모든 청크 id(WD-1764) — 검수 정리 API 가 적재 때 읽은 청크 집합과 같은지 비교한다. 본문은 읽지 않는다. 다른 테넌트(RLS)의
+   * 청크는 보이지 않는다.
+   */
+  Set<Long> findChunkIdsByDataset(long datasetId);
 
   /**
    * 전체 청크 수. 재임베딩 진행률 계산의 분모 — 판정식과 같은 모집단이어야 하므로 {@code allowance}(EmbeddingAiGate #allowance() 가

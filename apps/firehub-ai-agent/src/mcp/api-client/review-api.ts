@@ -66,6 +66,13 @@ export function createReviewApi(client: AxiosInstance) {
       await client.post('/graphrag/review-items/relation/pending', item);
     },
 
+    // 근거 청크가 모두 사라진 대기 항목 정리(WD-1764). chunkIds 는 이번 적재가 처음 읽은 청크 id 전체.
+    async cleanupLostEvidence(datasetId: number, chunkIds: number[]): Promise<ReviewCleanup> {
+      const { data } = await client.post('/graphrag/review-items/cleanup-lost-evidence', { datasetId, chunkIds });
+      // 서버는 건너뛰지 않았으면 skippedReason 을 null 로 준다 — 키를 빼 결과를 간결하게 한다.
+      return { removed: data.removed, ...(data.skippedReason ? { skippedReason: data.skippedReason } : {}) };
+    },
+
     // ── 검수 인박스 소비측(기존에는 firehub-web 전용이라 에이전트가 등록만 하고 조회·결정은 못 했다) ──
 
     // 검수 항목 목록. status 생략 시 서버 기본값 pending. 허용 외 status 는 서버가 400.
@@ -94,6 +101,12 @@ export function createReviewApi(client: AxiosInstance) {
       return data;
     },
   };
+}
+
+/** 근거가 사라진 검수 항목 정리 결과(WD-1764) — 정리하지 않았으면 skippedReason 에 까닭. */
+export interface ReviewCleanup {
+  removed: number;
+  skippedReason?: string;
 }
 
 /**

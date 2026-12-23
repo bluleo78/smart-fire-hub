@@ -370,7 +370,7 @@ abstract class ReviewItemRepositoryContractTest extends IntegrationTestBase {
     long id = findPending("TestRefresh|key", datasetA).orElseThrow().id();
     ReviewItemRecord other = findPending("TestRefresh|key", datasetB).orElseThrow();
 
-    repository().deletePending(id);
+    assertThat(repository().deletePending(id)).isTrue();
 
     assertThat(repository().findById(id)).isEmpty();
     // 다른 데이터셋의 같은 키 행은 그대로다.
@@ -388,9 +388,29 @@ abstract class ReviewItemRepositoryContractTest extends IntegrationTestBase {
     repository().updateStatus(id, "rejected", userId);
     ReviewItemRecord decided = repository().findById(id).orElseThrow();
 
-    repository().deletePending(id);
+    assertThat(repository().deletePending(id)).isFalse();
 
     assertThat(repository().findById(id).orElseThrow()).isEqualTo(decided);
+  }
+
+  /** 정리 API(WD-1764)가 읽는 목록 — 그 데이터셋의 대기 항목만 등록순으로. */
+  @Test
+  void findPendingByDataset_returnsOnlyPendingOfThatDataset() {
+    long userId = insertDecider();
+    long datasetA = insertDataset("TestDsA" + System.nanoTime(), userId);
+    long datasetB = insertDataset("TestDsB" + System.nanoTime(), userId);
+    upsertRefreshFixture("TestPending|1", datasetA);
+    upsertRefreshFixture("TestPending|2", datasetA);
+    upsertRefreshFixture("TestPending|3", datasetA);
+    upsertRefreshFixture("TestPending|other", datasetB);
+    long first = findPending("TestPending|1", datasetA).orElseThrow().id();
+    long second = findPending("TestPending|2", datasetA).orElseThrow().id();
+    long decided = findPending("TestPending|3", datasetA).orElseThrow().id();
+    repository().updateStatus(decided, "approved", userId);
+
+    assertThat(repository().findPendingByDataset(datasetA))
+        .extracting(ReviewItemRecord::id)
+        .containsExactly(first, second);
   }
 
   /** 교체 시험의 공통 등록 — 근거 청크 11 을 가진 대기 항목. */

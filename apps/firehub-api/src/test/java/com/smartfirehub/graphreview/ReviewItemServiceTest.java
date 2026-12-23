@@ -11,6 +11,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.smartfirehub.document.repository.DocumentChunkRepository;
+import com.smartfirehub.document.repository.DocumentFileRepository;
 import com.smartfirehub.graphreview.dto.EntityRelationRef;
 import com.smartfirehub.graphreview.dto.ReviewItemCursor;
 import com.smartfirehub.graphreview.dto.ReviewItemRecord;
@@ -38,6 +39,7 @@ class ReviewItemServiceTest {
   private ReviewItemRepository repo;
   private GraphMutationClient mutationClient;
   private DocumentChunkRepository chunkRepository;
+  private DocumentFileRepository documentFileRepository;
   private ReviewItemService service;
   private com.smartfirehub.ontology.repository.DatasetOntologyRepository datasetOntologyRepository;
   private com.smartfirehub.ontology.repository.OntologyElementRepository elementRepository;
@@ -47,6 +49,7 @@ class ReviewItemServiceTest {
     repo = Mockito.mock(ReviewItemRepository.class);
     mutationClient = Mockito.mock(GraphMutationClient.class);
     chunkRepository = Mockito.mock(DocumentChunkRepository.class);
+    documentFileRepository = Mockito.mock(DocumentFileRepository.class);
     datasetOntologyRepository =
         Mockito.mock(com.smartfirehub.ontology.repository.DatasetOntologyRepository.class);
     elementRepository =
@@ -57,11 +60,16 @@ class ReviewItemServiceTest {
     // 근거 청크 소속 검증(F3)도 통합 테스트(ReviewItemVisibilityTest)가 맡는다 — 여기서는 보낸 청크가 모두 그 데이터셋 것이라고 둔다.
     Mockito.when(chunkRepository.countChunksInDataset(anyLong(), any()))
         .thenAnswer(inv -> (long) ((java.util.Collection<?>) inv.getArgument(1)).size());
+    // 승인·목록 판정의 「근거가 모두 사라짐」 확인(WD-1764)도 기본은 넘긴 청크가 모두 남아 있다고 둔다.
+    Mockito.when(chunkRepository.findExistingChunkIds(anyLong(), any()))
+        .thenAnswer(
+            inv -> new java.util.HashSet<Long>((java.util.Collection<Long>) inv.getArgument(1)));
     service =
         new ReviewItemService(
             repo,
             mutationClient,
             chunkRepository,
+            documentFileRepository,
             JsonMapper.builderWithJackson2Defaults().build(),
             guard,
             Mockito.mock(ClearanceResolver.class),
@@ -1680,6 +1688,30 @@ class ReviewItemServiceTest {
         .hasMessage("그래프에 처리할 대상 노드가 없습니다. 거부로 정리해 주세요.");
   }
 
+  // 승인하는 사이에 원문이 지워지면 「노드 없음」이 아니라 근거 문구로 알리고 거부를 권하지 않는다(WD-1764).
+  @Test
+  void approve_targetMissingThenEvidenceLost_usesEvidenceMessage() {
+    bound();
+    when(repo.findById(1L))
+        .thenReturn(
+            Optional.of(
+                item(
+                    1L,
+                    "synonym_merge",
+                    "{\"entityType\":\"Place\",\"nameA\":\"가\",\"nameB\":\"나\","
+                        + "\"sourceChunkIds\":[10]}")));
+    Mockito.doReturn(java.util.Set.of(10L), java.util.Set.of())
+        .when(chunkRepository)
+        .findExistingChunkIds(eq(99L), any());
+    Mockito.doThrow(new GraphMutationClient.GraphTargetMissingException("key=1:x"))
+        .when(mutationClient)
+        .mergeEntities(any(), any(), any(), any());
+
+    assertThatThrownBy(() -> service.approve(1L, null, 1L))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage("원문이 바뀌어 근거가 없습니다. 문서를 다시 적재하면 정리됩니다.");
+  }
+
   // ── WD-1727 이름 길이 판정 ─────────────────────────────────────────────
 
   /** 엔티티 추출 항목 payload — 타입 id 7, 타입 이름 Place. */
@@ -2261,6 +2293,17 @@ class ReviewItemServiceTest {
         .isInstanceOf(IllegalStateException.class)
         .hasMessage(UNBOUND_REASON)
         .hasMessageNotContaining("거부");
+  }
+
+  @Test
+  @DisplayName("정리는 대기 항목 → 문서 상태 → 청크 순서로 읽는다 — 뒤에 생긴 청크를 근거로 단 항목을 지우지 않게(WD-1764)")
+  void cleanupLostEvidence_readsPendingItemsBeforeChunks() {
+    service.cleanupLostEvidence(99L, List.of());
+
+    var inOrder = Mockito.inOrder(repo, documentFileRepository, chunkRepository);
+    inOrder.verify(repo).findPendingByDataset(99L);
+    inOrder.verify(documentFileRepository).findByDataset(99L);
+    inOrder.verify(chunkRepository).findChunkIdsByDataset(99L);
   }
 
   // --- helpers ---

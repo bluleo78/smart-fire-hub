@@ -4,6 +4,8 @@ import com.smartfirehub.global.security.RequirePermission;
 import com.smartfirehub.graphreview.dto.DecideRequest;
 import com.smartfirehub.graphreview.dto.EntityLookupResponse;
 import com.smartfirehub.graphreview.dto.EvidenceChunk;
+import com.smartfirehub.graphreview.dto.LostEvidenceCleanupRequest;
+import com.smartfirehub.graphreview.dto.LostEvidenceCleanupResponse;
 import com.smartfirehub.graphreview.dto.PendingEntityRequest;
 import com.smartfirehub.graphreview.dto.PendingPropertyRequest;
 import com.smartfirehub.graphreview.dto.PendingRelationRequest;
@@ -112,6 +114,14 @@ public class ReviewItemController {
       @RequestParam String relType,
       @RequestParam String objectKey) {
     return new RelationLookupResponse(service.lookupRelation(subjectKey, relType, objectKey));
+  }
+
+  // 근거를 잃은 대기 항목 정리 — ai-agent 가 적재를 빠짐없이 끝낸 뒤 호출(WD-1764).
+  @PostMapping("/cleanup-lost-evidence")
+  @RequirePermission("dataset:write")
+  public LostEvidenceCleanupResponse cleanupLostEvidence(
+      @RequestBody LostEvidenceCleanupRequest req) {
+    return service.cleanupLostEvidence(req.datasetId(), req.chunkIds());
   }
 
   // 검수 항목 목록 — status/itemType 필터(둘 다 선택). status 생략 시 pending(#318 이전과 동일한 기본값),

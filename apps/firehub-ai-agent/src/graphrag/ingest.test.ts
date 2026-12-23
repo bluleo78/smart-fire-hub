@@ -262,7 +262,7 @@ describe('ingestDataset', () => {
 
 // ── 저신뢰 엔티티 보류 + lookup 3분기 + 관계 수집 (엔티티 검수 슬라이스, Task 2) ──
 import { ResolvedGraph } from './resolver.js';
-import { ExtractedEntity, ExtractedRelation } from './ontology.js';
+import { ExtractedEntity, ExtractedRelation, ExtractionResult } from './ontology.js';
 
 // recordPendingEntity에 전달되는 item 형태 — IngestDeps 선언에서 그대로 파생(중복 정의 방지).
 type PendingItem = Parameters<NonNullable<IngestDeps['recordPendingEntity']>>[0];
@@ -716,5 +716,170 @@ describe('ingestDataset 긴 이름 건너뛰기(WD-1726)', () => {
 
     expect(pending).toHaveLength(0);
     expect(recordPropertyReview).not.toHaveBeenCalled();
+  });
+});
+
+describe('ingestDataset 사라진 근거 검수 항목 정리(WD-1764)', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const good: ExtractionResult = {
+    entities: [{ type: 'Cause', name: '누전' }, { type: 'Cause', name: '과부하' }],
+    relations: [],
+  };
+  // 근접쌍(코사인 ≈0.707) — link 판정 경로를 타게 한다.
+  const nearEmbed = async (texts: string[]) => texts.map((_, i) => (i === 0 ? [1, 0, 0] : [0.6, 0.6, 0]));
+
+  // 정리 호출까지 배선한 의존성. 기본은 모든 단계 성공.
+  function cleanupDeps(over: Partial<IngestDeps> = {}) {
+    const cleanup = vi.fn().mockResolvedValue({ removed: 2 });
+    const deps: IngestDeps = {
+      listChunks: () => Promise.resolve([{ chunkId: 11, content: 'c1' }, { chunkId: 12, content: 'c2' }]),
+      extract: () => Promise.resolve(good),
+      load: () => Promise.resolve({ nodes: 0, relations: 0 }),
+      embed: orthogonalEmbed,
+      cleanupLostEvidence: cleanup,
+      ...over,
+    };
+    return { deps, cleanup };
+  }
+
+  async function expectSkipped(over: Partial<IngestDeps>, reason: string) {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { deps, cleanup } = cleanupDeps(over);
+    const summary = await ingestDataset(deps, 7, CORE_ONTOLOGY, 99);
+    expect(cleanup).not.toHaveBeenCalled();
+    expect(summary.reviewCleanup).toEqual({ removed: 0, skippedReason: reason });
+  }
+
+  it('모두 성공하면 처음 읽은 청크 id 로 등록·마무리 맞추기 뒤에 한 번 부르고 응답을 싣는다', async () => {
+    const order: string[] = [];
+    const { deps, cleanup } = cleanupDeps({
+      // 저신뢰 엔티티·관계와 속성 후보로 등록 경로를 모두 지난다.
+      extract: () => Promise.resolve({
+        entities: [
+          { type: 'Cause', name: '노후배선', confidence: 0.3 },
+          { type: 'Incident', name: '본관화재' }, { type: 'Building', name: '본관' },
+        ],
+        relations: [{ subject: '본관화재', type: 'OCCURRED_AT', object: '본관', confidence: 0.3 }],
+        propertyReviewCandidates: [
+          { entityType: 'Incident', entityName: '본관화재', propertyName: '피해액', dataType: 'number' as const, rawText: '수천만원대' },
+        ],
+      }),
+      recordPropertyReview: async () => { order.push('property'); },
+      recordPendingEntity: async () => { order.push('entity'); },
+      recordPendingRelation: async () => { order.push('relation'); },
+      reconcile: {
+        refetchOntology: async () => { order.push('reconcile'); return CORE_ONTOLOGY; },
+        reconcile: vi.fn(), reconcileEdges: vi.fn(),
+      },
+    });
+    cleanup.mockImplementation(async () => { order.push('cleanup'); return { removed: 2 }; });
+    const summary = await ingestDataset(deps, 7, CORE_ONTOLOGY, 99);
+
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(cleanup).toHaveBeenCalledWith(7, [11, 12]);
+    expect(order.at(-1)).toBe('cleanup');
+    expect(order).toEqual(expect.arrayContaining(['property', 'entity', 'relation', 'reconcile']));
+    expect(summary.reviewCleanup).toEqual({ removed: 2 });
+  });
+
+  it('뽑을 것이 없는 정상 묶음이 섞여도 부른다(extractionFailures 는 전처럼 센다)', async () => {
+    const extract = vi.fn().mockResolvedValueOnce({ entities: [], relations: [] }).mockResolvedValueOnce(good);
+    const { deps, cleanup } = cleanupDeps({ extract });
+    const summary = await ingestDataset(deps, 7, CORE_ONTOLOGY, 99);
+    expect(cleanup).toHaveBeenCalledWith(7, [11, 12]);
+    expect(summary.extractionFailures).toBe(1);
+  });
+
+  it('청크가 0개여도 빈 목록으로 부른다', async () => {
+    const { deps, cleanup } = cleanupDeps({ listChunks: () => Promise.resolve([]) });
+    await ingestDataset(deps, 7, CORE_ONTOLOGY, 99);
+    expect(cleanup).toHaveBeenCalledWith(7, []);
+  });
+
+  it('cleanupLostEvidence 가 없으면 요약에 reviewCleanup 키가 없다', async () => {
+    const { deps } = cleanupDeps({ cleanupLostEvidence: undefined });
+    expect(await ingestDataset(deps, 7, CORE_ONTOLOGY, 99)).not.toHaveProperty('reviewCleanup');
+  });
+
+  it('추출에 실패한 묶음이 있으면 부르지 않는다', async () => {
+    await expectSkipped(
+      { extract: () => Promise.resolve({ entities: [], relations: [], failed: true }) },
+      '문장 묶음 2개의 추출에 실패해 정리하지 않았습니다',
+    );
+  });
+
+  it('동의어 판정에 실패하면 부르지 않는다', async () => {
+    await expectSkipped(
+      { embed: nearEmbed, link: async () => ({ same: false, rationale: '', failed: true as const }) },
+      '동의어 판정 1건에 실패해 정리하지 않았습니다',
+    );
+  });
+
+  const reject = () => Promise.reject(new Error('api down'));
+  it.each<[string, Partial<IngestDeps>]>([
+    ['동의어', { embed: nearEmbed, link: async () => ({ same: true, rationale: 'x' }), recordPending: reject }],
+    ['속성', {
+      extract: () => Promise.resolve({
+        entities: [{ type: 'Incident', name: 'A' }], relations: [],
+        propertyReviewCandidates: [
+          { entityType: 'Incident', entityName: 'A', propertyName: '피해액', dataType: 'number' as const, rawText: '?' },
+        ],
+      }),
+      listChunks: () => Promise.resolve([{ chunkId: 11, content: 'c1' }]),
+      recordPropertyReview: reject,
+    }],
+    ['엔티티', {
+      extract: () => Promise.resolve({ entities: [{ type: 'Cause', name: '노후배선', confidence: 0.3 }], relations: [] }),
+      recordPendingEntity: reject,
+    }],
+    ['관계', {
+      extract: () => Promise.resolve({
+        entities: [{ type: 'Incident', name: '본관화재' }, { type: 'Building', name: '본관' }],
+        relations: [{ subject: '본관화재', type: 'OCCURRED_AT', object: '본관', confidence: 0.3 }],
+      }),
+      recordPendingRelation: reject,
+    }],
+  ])('%s 검수 등록이 거절되면 부르지 않는다', async (_label, over) => {
+    await expectSkipped(over, '검수 항목 등록 1건에 실패해 정리하지 않았습니다');
+  });
+
+  const failedReconcile = { refetchOntology: () => Promise.reject(new Error('api down')), reconcile: vi.fn(), reconcileEdges: vi.fn() };
+
+  it('마무리 맞추기에 실패하면 부르지 않는다', async () => {
+    await expectSkipped({ reconcile: failedReconcile }, '적재 마무리에 실패해 정리하지 않았습니다');
+  });
+
+  it('까닭이 여럿이면 추출 → 판정 → 등록 → 마무리 순의 첫 번째만 싣는다', async () => {
+    const lowConfidence = { entities: [{ type: 'Cause', name: '노후배선', confidence: 0.3 }, { type: 'Cause', name: '과부하' }], relations: [] };
+    const all: Partial<IngestDeps> = {
+      embed: nearEmbed,
+      link: async () => ({ same: false, rationale: '', failed: true as const }),
+      recordPendingEntity: reject,
+      reconcile: failedReconcile,
+    };
+    const extract = vi.fn()
+      .mockResolvedValueOnce({ ...lowConfidence, failed: true }).mockResolvedValueOnce(lowConfidence);
+    await expectSkipped({ ...all, extract }, '문장 묶음 1개의 추출에 실패해 정리하지 않았습니다');
+    await expectSkipped({ ...all, extract: () => Promise.resolve(lowConfidence) }, '동의어 판정 1건에 실패해 정리하지 않았습니다');
+    await expectSkipped(
+      { ...all, link: undefined, extract: () => Promise.resolve(lowConfidence) },
+      '검수 항목 등록 1건에 실패해 정리하지 않았습니다',
+    );
+  });
+
+  it('정리 요청이 실패해도 적재 결과는 정상으로 돌려준다', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { deps } = cleanupDeps({ cleanupLostEvidence: () => Promise.reject(new Error('500')) });
+    const summary = await ingestDataset(deps, 7, CORE_ONTOLOGY, 99);
+    expect(summary).toMatchObject({ chunks: 2, entities: 2 });
+    expect(summary.reviewCleanup).toEqual({ removed: 0, skippedReason: '정리 요청에 실패했습니다' });
+  });
+
+  it('load 가 실패하면 정리를 부르지 않고 원래 오류를 던진다', async () => {
+    const boom = new Error('neo4j write failed');
+    const { deps, cleanup } = cleanupDeps({ load: () => Promise.reject(boom) });
+    await expect(ingestDataset(deps, 7, CORE_ONTOLOGY, 99)).rejects.toBe(boom);
+    expect(cleanup).not.toHaveBeenCalled();
   });
 });

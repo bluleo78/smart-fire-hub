@@ -1040,6 +1040,11 @@ export class FireHubApiClient {
     return this._review.recordPendingRelation(item);
   }
 
+  /** 근거가 사라진 대기 항목 정리(WD-1764). */
+  cleanupLostEvidence(datasetId: number, chunkIds: number[]) {
+    return this._review.cleanupLostEvidence(datasetId, chunkIds);
+  }
+
   /** 검수 인박스 목록(status 생략 시 서버 기본 pending). */
   listReviewItems(status?: string, itemType?: string, opts?: { checkTargets?: boolean }) {
     return this._review.listReviewItems(status, itemType, opts);

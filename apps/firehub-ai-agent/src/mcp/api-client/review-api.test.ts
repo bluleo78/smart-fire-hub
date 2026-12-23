@@ -160,4 +160,20 @@ describe('review-api — 검수 인박스 소비', () => {
     nock('http://api.test').post('/graphrag/review-items/8/approve').reply(400, { message: '이미 처리된 항목입니다' });
     await expect(api().approveReviewItem(8)).rejects.toThrow();
   });
+
+  // WD-1764: 적재 뒤 근거가 사라진 검수 항목 정리.
+  it('cleanupLostEvidence 는 datasetId·chunkIds 를 POST 하고 null 인 skippedReason 은 뺀다 (WD-1764)', async () => {
+    const scope = nock('http://api.test')
+      .post('/graphrag/review-items/cleanup-lost-evidence', { datasetId: 7, chunkIds: [11, 12] })
+      .reply(200, { removed: 3, skippedReason: null });
+    expect(await api().cleanupLostEvidence(7, [11, 12])).toStrictEqual({ removed: 3 });
+    expect(scope.isDone()).toBe(true);
+  });
+
+  it('cleanupLostEvidence 는 서버가 준 skippedReason 을 그대로 싣는다 (WD-1764)', async () => {
+    nock('http://api.test')
+      .post('/graphrag/review-items/cleanup-lost-evidence', { datasetId: 7, chunkIds: [] })
+      .reply(200, { removed: 0, skippedReason: '청크가 바뀌었습니다' });
+    expect(await api().cleanupLostEvidence(7, [])).toStrictEqual({ removed: 0, skippedReason: '청크가 바뀌었습니다' });
+  });
 });

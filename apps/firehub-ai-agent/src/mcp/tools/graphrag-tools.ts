@@ -92,7 +92,7 @@ export function summarizeReviewItem(item: {
     confidence: item.signalScore, reason: item.reason, createdAt: item.createdAt, summary,
     // 속성 항목 승인은 정정값이 필요하므로 원문을 별도 필드로도 노출한다.
     ...(item.itemType === 'property' ? { rawText: s('rawText') } : {}),
-    // 처리 불가 사유 — 그대로 싣는다. 모델은 도구 설명대로 사유에 따라 엔티티 항목 먼저 승인·온톨로지 연결 먼저·거부 중 하나를 권한다(WD-1695 리뷰 후속).
+    // 처리 불가 사유 — 그대로 싣는다. 모델은 도구 설명대로 사유에 따라 엔티티 항목 먼저 승인·온톨로지 연결 먼저·다시 적재·거부 중 하나를 권한다(WD-1695 리뷰 후속).
     ...(item.blockedReason ? { blockedReason: item.blockedReason } : {}),
   };
 }
@@ -329,7 +329,9 @@ export function registerGraphragTools(
   return [
     safeTool(
       'graphrag_ingest',
-      `DOCUMENT 데이터셋의 청크에서 엔티티/관계를 추출해 지식 그래프(Neo4j)에 적재한다. 관리/구축 목적으로만 사용. ${SKIPPED_LONG_NAMES_NOTICE}`,
+      `DOCUMENT 데이터셋의 청크에서 엔티티/관계를 추출해 지식 그래프(Neo4j)에 적재한다. 관리/구축 목적으로만 사용. ${SKIPPED_LONG_NAMES_NOTICE} `
+        // WD-1764: 적재 뒤 검수 항목 정리 결과.
+        + '결과의 reviewCleanup.removed 는 원문이 모두 사라져 대기 목록에서 정리한 검수 항목 수다. 정리하지 않았으면 skippedReason 에 까닭이 있으니 사용자에게 알린다.',
       { datasetId: z.number().describe('그래프로 적재할 DOCUMENT 데이터셋 ID') },
       async (args: { datasetId: number }) => {
         // Neo4j 제약조건(유니크 키 등)을 먼저 보장한 뒤 적재를 수행한다.
@@ -365,6 +367,8 @@ export function registerGraphragTools(
             recordPendingRelation: (item) => shareClient.recordPendingRelation(item),
             // 적재 마무리 맞추기(WD-1657): 쓰기가 끝난 뒤 캐시를 우회해 온톨로지를 다시 읽고, 바뀌었으면 적재 노드를 맞춘다.
             reconcile: reconcileDepsFor(resolved.ontologyId),
+            // 빠짐없이 성공하면 원문이 사라진 대기 항목을 정리한다(WD-1764). 이력 status 에는 반영하지 않는다.
+            cleanupLostEvidence: (datasetId, chunkIds) => shareClient.cleanupLostEvidence(datasetId, chunkIds),
           },
           args.datasetId,
           ontology,
@@ -769,6 +773,8 @@ export function registerGraphragTools(
         + '「대기 중인 엔티티」로 시작하는 사유는 그 엔티티 항목을 먼저 승인하면 처리할 수 있으니 거부를 권하지 말고 엔티티 항목 승인을 먼저 제안하라. '
         // WD-1770: 온톨로지 미연결도 연결만 하면 처리되는 사유라, 아래의 "거부 권유" 대상에서 먼저 빼 둔다.
         + '「온톨로지에 연결되어 있지 않습니다」가 든 사유는 데이터셋에 온톨로지를 연결하면 처리할 수 있으니 거부를 권하지 말고 온톨로지 연결을 먼저 제안하라. '
+        // WD-1764: 근거가 사라진 항목은 거부가 아니라 재적재가 해법이다.
+        + '사유가 「원문이 바뀌어 근거가 없습니다」인 항목은 거부를 권하지 말고(거부 결정이 남아 같은 내용이 다시 나와도 검수에 뜨지 않는다) 문서를 다시 적재하도록 안내하라 — 적재가 빠짐없이 성공하면 자동으로 정리된다. '
         + '그 밖의 사유(그래프 대상 없음·지식 모델 정의 삭제·이름 길이 초과)는 승인을 제안하지 말고 거부를 권하라. 이 판정은 pending 앞 500건까지만 붙는다.',
       {
         status: z.enum(['pending', 'approved', 'rejected']).optional().describe('상태 필터(기본 pending)'),

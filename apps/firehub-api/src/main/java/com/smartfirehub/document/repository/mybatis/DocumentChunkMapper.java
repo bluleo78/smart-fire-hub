@@ -41,6 +41,17 @@ public interface DocumentChunkMapper {
       @Param("datasetId") long datasetId, @Param("chunks") List<List<Long>> chunks);
 
   /**
+   * 넘긴 id 중 그 데이터셋에 있는 청크 id(WD-1764).
+   *
+   * @param chunks {@code InChunks.of} 로 중복을 걷고 500 개씩 나눈 id 목록
+   */
+  List<Long> findExistingChunkIds(
+      @Param("datasetId") long datasetId, @Param("chunks") List<List<Long>> chunks);
+
+  /** 데이터셋의 청크 id 전부(WD-1764). */
+  List<Long> findChunkIdsByDataset(@Param("datasetId") long datasetId);
+
+  /**
    * 등급이 임베딩 공급자를 허용하는 데이터셋의 청크 수.
    *
    * @param aiPolicy {@code MyBatisDatasetVisibility.aiPolicyValues} 가 호스팅 위치로 정한 허용 값

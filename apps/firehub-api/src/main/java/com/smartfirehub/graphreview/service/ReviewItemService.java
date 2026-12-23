@@ -1,10 +1,12 @@
 package com.smartfirehub.graphreview.service;
 
 import com.smartfirehub.document.repository.DocumentChunkRepository;
+import com.smartfirehub.document.repository.DocumentFileRepository;
 import com.smartfirehub.global.exception.CodedApiException;
 import com.smartfirehub.global.validation.TextRules;
 import com.smartfirehub.graphreview.dto.EntityRelationRef;
 import com.smartfirehub.graphreview.dto.EvidenceChunk;
+import com.smartfirehub.graphreview.dto.LostEvidenceCleanupResponse;
 import com.smartfirehub.graphreview.dto.ReviewItemCursor;
 import com.smartfirehub.graphreview.dto.ReviewItemRecord;
 import com.smartfirehub.graphreview.dto.ReviewItemResponse;
@@ -19,6 +21,7 @@ import com.smartfirehub.securitylevel.access.DatasetAction;
 import com.smartfirehub.securitylevel.ai.AiCallContext;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -68,6 +71,18 @@ public class ReviewItemService {
   static final String UNBOUND_SUFFIX =
       "은(는) 온톨로지에 연결되어 있지 않습니다. 데이터셋 상세 화면의 「온톨로지 연결」에서 먼저 온톨로지를 연결하세요.";
 
+  /** 근거 청크가 모두 사라진 항목의 「처리 불가」 사유(WD-1764). */
+  static final String EVIDENCE_LOST = "원문이 바뀌어 근거가 없습니다";
+
+  /** 그 항목을 승인할 때의 409 문구 — 다시 적재하면 정리되므로 거부 권유({@link #REJECT_HINT})를 붙이지 않는다(WD-1764). */
+  private static final String EVIDENCE_LOST_APPROVE = EVIDENCE_LOST + ". 문서를 다시 적재하면 정리됩니다.";
+
+  /** 적재 때 읽은 청크와 지금 청크가 달라 정리하지 않은 까닭(WD-1764). */
+  private static final String SKIP_CHUNKS_CHANGED = "적재하는 동안 문서가 바뀌었습니다";
+
+  /** 처리되지 않은 문서가 있어 정리하지 않은 까닭(WD-1764) — 그 문서의 청크가 아직 다 만들어지지 않았다. */
+  private static final String SKIP_NOT_COMPLETED = "처리 중이거나 처리에 실패한 문서가 있습니다";
+
   /** 거부로 정리하라는 안내 — 사유 뒤에 붙인다. */
   private static final String REJECT_HINT = ". 거부로 정리해 주세요.";
 
@@ -94,6 +109,8 @@ public class ReviewItemService {
   private final ReviewItemRepository repo;
   private final GraphMutationClient mutationClient;
   private final DocumentChunkRepository chunkRepository;
+  // 정리(WD-1764)는 모든 문서가 처리를 마쳤을 때만 한다.
+  private final DocumentFileRepository documentFileRepository;
   private final ObjectMapper objectMapper;
   private final DatasetAccessGuard datasetAccessGuard;
   private final ClearanceResolver clearanceResolver;
@@ -188,6 +205,37 @@ public class ReviewItemService {
   private boolean hasLostEvidence(long datasetId, ReviewItemRecord item) {
     Set<Long> ids = sourceChunkIds(parse(item.payloadJson()));
     return ids.isEmpty() || chunkRepository.countChunksInDataset(datasetId, ids) < ids.size();
+  }
+
+  /**
+   * 근거가 사라짐(WD-1764) — 근거 id 가 있었는데 지금 하나도 남아 있지 않다. 일부만 사라졌거나 처음부터 근거가 없던 항목은 아니다(재등록 판정 {@link
+   * #hasLostEvidence} 와 뜻이 다르다).
+   */
+  private static boolean evidenceLost(Set<Long> evidenceIds, Set<Long> aliveIds) {
+    return !evidenceIds.isEmpty() && Collections.disjoint(evidenceIds, aliveIds);
+  }
+
+  /** 대기 항목들 가운데 근거가 사라진 항목의 id(WD-1764). 근거 id 를 데이터셋별로 모아 데이터셋마다 한 번만 읽는다. */
+  private Set<Long> lostEvidenceItemIds(List<ReviewItemRecord> rows) {
+    Map<Long, Set<Long>> evidenceByItem = new HashMap<>();
+    Map<Long, Set<Long>> evidenceByDataset = new HashMap<>();
+    for (ReviewItemRecord row : rows) {
+      if (row.datasetId() == null) continue;
+      Set<Long> ids = sourceChunkIds(parse(row.payloadJson()));
+      if (ids.isEmpty()) continue;
+      evidenceByItem.put(row.id(), ids);
+      evidenceByDataset.computeIfAbsent(row.datasetId(), k -> new HashSet<>()).addAll(ids);
+    }
+    Map<Long, Set<Long>> aliveByDataset = new HashMap<>();
+    evidenceByDataset.forEach(
+        (datasetId, ids) ->
+            aliveByDataset.put(datasetId, chunkRepository.findExistingChunkIds(datasetId, ids)));
+    Set<Long> lost = new HashSet<>();
+    for (ReviewItemRecord row : rows) {
+      Set<Long> ids = evidenceByItem.get(row.id());
+      if (ids != null && evidenceLost(ids, aliveByDataset.get(row.datasetId()))) lost.add(row.id());
+    }
+    return lost;
   }
 
   /** payload 의 근거 청크 id(payload.sourceChunkIds) — 키가 없거나 배열이 아니면 빈 집합. */
@@ -420,7 +468,8 @@ public class ReviewItemService {
   /**
    * pending 앞 {@link #TARGET_CHECK_LIMIT}건의 「처리 불가」 사유를 구한다(항목 id → 사유, 사유 없는 항목은 빠진다).
    *
-   * <p>온톨로지에 연결되지 않은 데이터셋의 항목은 DB 조회만으로 먼저 판정하고 ai-agent 에 묻지 않는다(WD-1770).
+   * <p>온톨로지에 연결되지 않은 데이터셋의 항목은 DB 조회만으로 먼저 판정하고 ai-agent 에 묻지 않는다(WD-1770). 그 다음으로 근거 청크가 모두 사라진
+   * 항목도 DB 조회만으로 판정한다(WD-1764).
    *
    * <p>지식 모델 정의 삭제(관계·엔티티 타입)는 DB 로 보고, 그래프 노드 존재는 ai-agent 에 {@link #TARGET_CHECK_BATCH}건씩 묻는다.
    * 묻기가 실패하면 그 묶음의 판정만 빼고 뒤 묶음은 계속 묻는다 — 판정은 덤이라 목록 자체는 막지 않는다. 시간 예산을 넘기면 뒤 묶음은 묻지 않는다. 엔티티 이름 길이는
@@ -439,7 +488,9 @@ public class ReviewItemService {
     Map<Long, Set<String>> typeNamesByOntology = new HashMap<>();
     // 관계 id 없는 관계 항목도 같은 방식 — 관계 이름 모음을 온톨로지마다 한 번만 읽는다(WD-1773).
     Map<Long, Set<String>> relationNamesByOntology = new HashMap<>();
-    for (ReviewItemRecord row : rows.stream().limit(TARGET_CHECK_LIMIT).toList()) {
+    List<ReviewItemRecord> judged = rows.stream().limit(TARGET_CHECK_LIMIT).toList();
+    Set<Long> lost = lostEvidenceItemIds(judged);
+    for (ReviewItemRecord row : judged) {
       if (row.datasetId() == null) continue;
       JsonNode p = parse(row.payloadJson());
       Optional<Long> ontologyId =
@@ -448,6 +499,11 @@ public class ReviewItemService {
       // 온톨로지 미연결이면 네 종류 모두 승인이 409 다 — 다른 사유보다 먼저 알리고 ai-agent 에 묻지 않는다(WD-1770).
       if (ontologyId.isEmpty()) {
         reasons.put(row.id(), datasetUnbound(row));
+        continue;
+      }
+      // 원문이 모두 사라진 항목은 승인이 409 다 — 정의·그래프를 볼 것 없이 알린다(WD-1764).
+      if (lost.contains(row.id())) {
+        reasons.put(row.id(), EVIDENCE_LOST);
         continue;
       }
       String deleted =
@@ -708,7 +764,7 @@ public class ReviewItemService {
    * <p>열쇠는 (온톨로지 id, 지금 타입 이름, 정규화 이름)이다. 동의어 항목은 이름으로, 속성·관계 항목은 그래프 키(`<타입id>:<정규화이름>`)로 대상을
    * 가리키므로, 키는 타입 id 로 지금 타입 이름을 찾아 같은 열쇠로 바꿔 맞춘다 — payload 에 타입 id 가 없는 옛 엔티티 항목도 맞출 수 있다. 엔티티 항목의
    * 타입이 지식 모델에서 삭제됐으면 그 항목은 승인할 수 없으므로(승인도 409) 모음에서 뺀다 — 넣으면 기다리는 항목이 영영 처리되지 않는다. 이름이 상한을 넘는 엔티티
-   * 항목도 같은 이유로 뺀다(WD-1727).
+   * 항목도 같은 이유로 뺀다(WD-1727). 근거가 모두 사라진 항목도 승인할 수 없어 뺀다(WD-1764).
    */
   private final class PendingEntities {
     private final Map<Long, Optional<Long>> ontologyByDataset;
@@ -755,10 +811,16 @@ public class ReviewItemService {
     private Set<String> load() {
       Set<String> out = new HashSet<>();
       try {
-        for (ReviewItemRecord e :
-            repo.findByStatus("pending", ENTITY, null, null, datasetAccessGuard.visibility())) {
-          // 호출자의 목(또는 필터를 무시한 저장소)이 다른 종류를 섞어 돌려줘도 엔티티 항목만 본다.
-          if (!ENTITY.equals(e.itemType()) || e.datasetId() == null) continue;
+        // 호출자의 목(또는 필터를 무시한 저장소)이 다른 종류를 섞어 돌려줘도 엔티티 항목만 본다.
+        List<ReviewItemRecord> entities =
+            repo
+                .findByStatus("pending", ENTITY, null, null, datasetAccessGuard.visibility())
+                .stream()
+                .filter(e -> ENTITY.equals(e.itemType()) && e.datasetId() != null)
+                .toList();
+        Set<Long> lost = lostEvidenceItemIds(entities);
+        for (ReviewItemRecord e : entities) {
+          if (lost.contains(e.id())) continue;
           Optional<Long> oid =
               ontologyByDataset.computeIfAbsent(
                   e.datasetId(), datasetOntologyRepository::findOntologyIdByDataset);
@@ -843,6 +905,8 @@ public class ReviewItemService {
       log.info("[review-items] 승인 대상 노드 없음(항목 {}): {}", id, e.getMessage());
       // 대기 중인 엔티티를 먼저 승인하면 처리되는 항목에는 거부를 권하지 않는다(WD-1695 리뷰 후속).
       String reason = recheckReason(id);
+      // 승인하는 사이에 원문이 사라졌으면 승인 전 확인과 같은 문구를 쓴다(WD-1764).
+      if (EVIDENCE_LOST.equals(reason)) throw new IllegalStateException(EVIDENCE_LOST_APPROVE);
       // 온톨로지 미연결은 연결하면 처리할 수 있어 거부를 권하지 않고 사유 그대로 알린다(WD-1770).
       if (reason.endsWith(UNBOUND_SUFFIX)) throw new IllegalStateException(reason);
       throw new IllegalStateException(
@@ -868,6 +932,14 @@ public class ReviewItemService {
     JsonNode p = parse(row.payloadJson());
     // 네 타입 모두 datasetId가 필수다(사유는 requireDatasetId 문서 참고).
     requireDatasetId(row);
+    // 원문이 모두 사라진 항목은 승인하지 않는다(WD-1764) — 정정값·타입 검사보다 먼저 봐야 다시 적재해야 한다는 안내가 나간다.
+    if (lostEvidenceItemIds(List.of(row)).contains(row.id())) {
+      // 온톨로지에 연결되지 않은 데이터셋은 다시 적재할 수 없다 — 목록 사유와 같이 연결부터 안내한다.
+      throw new IllegalStateException(
+          datasetOntologyRepository.findOntologyIdByDataset(row.datasetId()).isEmpty()
+              ? datasetUnbound(row)
+              : EVIDENCE_LOST_APPROVE);
+    }
     // 엔티티 승인에서 기존 노드로 합쳐졌을 때 그 노드 이름(WD-1668) — 다른 경로와 새로 적재된 경우는 null.
     String mergedIntoName = null;
     switch (row.itemType()) {
@@ -979,6 +1051,40 @@ public class ReviewItemService {
     getPendingOrThrow(id);
     repo.updateStatus(id, "rejected", userId);
     return toResponse(repo.findById(id).orElseThrow());
+  }
+
+  /**
+   * 근거를 잃은 대기 항목 정리(WD-1764) — 문서를 다시 적재해 빠짐없이 성공한 뒤 ai-agent 가 부른다. {@code chunkIds} 는 그 적재가 시작할 때
+   * 읽은 청크 id 전부다. 지금 청크와 다르거나 처리되지 않은 문서가 있으면 아무것도 지우지 않는다.
+   *
+   * <p>한 트랜잭션에서 <b>대기 항목 → 문서 상태 → 청크 id</b> 순서로 읽는다. 대기 항목을 먼저 읽어야, 그 뒤에 생긴 청크를 근거로 단 새 항목을 옛 청크
+   * 목록에 대어 「사라짐」으로 보고 지우는 일이 없다. 그사이 승인·거부된 항목은 {@code deletePending} 의 pending 조건이 남긴다.
+   */
+  public LostEvidenceCleanupResponse cleanupLostEvidence(Long datasetId, List<Long> chunkIds) {
+    if (datasetId == null || chunkIds == null) {
+      throw new IllegalArgumentException("정리에는 datasetId 와 chunkIds 가 필요합니다.");
+    }
+    datasetAccessGuard.requireView(datasetId);
+    return transactionTemplate.execute(
+        status -> {
+          List<ReviewItemRecord> pending = repo.findPendingByDataset(datasetId);
+          if (documentFileRepository.findByDataset(datasetId).stream()
+              .anyMatch(file -> !"COMPLETED".equals(file.status()))) {
+            return new LostEvidenceCleanupResponse(0, SKIP_NOT_COMPLETED);
+          }
+          Set<Long> current = chunkRepository.findChunkIdsByDataset(datasetId);
+          if (!current.equals(new HashSet<>(chunkIds))) {
+            return new LostEvidenceCleanupResponse(0, SKIP_CHUNKS_CHANGED);
+          }
+          int removed = 0;
+          for (ReviewItemRecord row : pending) {
+            if (evidenceLost(sourceChunkIds(parse(row.payloadJson())), current)
+                && repo.deletePending(row.id())) {
+              removed++;
+            }
+          }
+          return new LostEvidenceCleanupResponse(removed, null);
+        });
   }
 
   /** 판단 근거 — dataset_id로 청크 전체를 읽어 payload.sourceChunkIds에 해당하는 원문만 반환. */
