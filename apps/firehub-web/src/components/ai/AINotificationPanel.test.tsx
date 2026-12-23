@@ -301,6 +301,9 @@ describe('AINotificationPanel 에서 연 리포트 창 — 마우스 조작 (WD-
 
     await view.user.keyboard('{Escape}');
     expect(screen.queryByRole('button', { name: 'AI에게 물어보기' })).not.toBeInTheDocument();
+    // 둘째 Escape 는 목록까지만 — 알림 항목이 다시 보이고 패널은 남아 있다(WD-1747)
+    expect(screen.getByRole('button', { name: /마크다운 리포트/ })).toBeInTheDocument();
+    expect(screen.queryByText('패널 닫힘')).not.toBeInTheDocument();
     await view.user.keyboard('{Escape}');
     expect(await screen.findByText('패널 닫힘')).toBeInTheDocument();
   });
