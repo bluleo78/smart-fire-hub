@@ -22,6 +22,7 @@ const realCy = vi.hoisted(() => ({
   fcoseVisible: -1,
   // (WD-1698) 가짜 euler(평탄 동기 배치) 실행 수 — 묶기 해제가 배치 없이 드러내기만 하는지 본다.
   eulerRuns: 0,
+  eulerPadding: undefined as number | undefined, // 동기 euler 에 넘긴 맞춤 여백(WD-1766)
   // (WD-1698) 켜면 가짜 fcose 가 던진다 — 동기 대체 실패 경로를 본다.
   fcoseThrow: false,
   collapses: 0,
@@ -136,8 +137,9 @@ vi.mock('cytoscape', async (importOriginal) => {
   function FakeEuler(this: { options: unknown }, options: unknown) {
     this.options = options;
   }
-  FakeEuler.prototype.run = function (this: { trigger: (e: string) => void }) {
+  FakeEuler.prototype.run = function (this: { options: unknown; trigger: (e: string) => void }) {
     realCy.eulerRuns += 1;
+    realCy.eulerPadding = (this.options as { padding?: number }).padding;
     this.trigger('layoutstop');
     return this;
   };
@@ -594,7 +596,7 @@ describe('InstanceGraph 평탄 배치 청크 추가·드러내기 (WD-1687)', ()
     expect(isLayingOut()).toBe(true);
   });
 
-  it('결과 적용 뒤 노드 25개씩 여러 프레임에 드러내고, 마지막 청크·fit(32) 뒤에야 「배치 중…」이 내려가며 layoutstop 은 한 번이다', async () => {
+  it('결과 적용 뒤 노드 25개씩 여러 프레임에 드러내고, 마지막 청크·fit(48) 뒤에야 「배치 중…」이 내려가며 layoutstop 은 한 번이다', async () => {
     const g = makeGraph(60, 60, 130);
     render(ui(g, ['A', 'B']));
     advance(600);
@@ -619,9 +621,9 @@ describe('InstanceGraph 평탄 배치 청크 추가·드러내기 (WD-1687)', ()
     expect(pendingCount()).toBe(0);
     expect(isLayingOut()).toBe(false);
     expect(stops).toBe(1);
-    // 마지막 fit 은 보일 요소 전체(노드 120 + 엣지 130)에 여백 32 다.
+    // 마지막 fit 은 보일 요소 전체(노드 120 + 엣지 130)에 여백 48(전체 보기와 같은 값, WD-1766)이다.
     const fits = realCy.log.filter((l) => l.op === 'fit');
-    expect(fits[fits.length - 1]).toEqual({ op: 'fit', size: 250, padding: 32 });
+    expect(fits[fits.length - 1]).toEqual({ op: 'fit', size: 250, padding: 48 });
   });
 
   it('배치 중에 노드 이동을 걸면 마지막 청크를 드러내고 fit 한 뒤에 그 노드를 중앙으로 옮긴다', async () => {
@@ -935,15 +937,15 @@ describe('InstanceGraph 화면 조절 버튼·키보드 (WD-1696)', () => {
 
     const visible = cy().elements().not('.filtered-out');
     expect(visible.length).toBeLessThan(cy().elements().length);
-    // 보이는 요소(노드 3 + 관계 2)에 여백 40 으로 맞췄다.
-    expect(realCy.log).toEqual([{ op: 'fit', size: visible.length, padding: 40 }]);
+    // 보이는 요소(노드 3 + 관계 2)에 여백 48 으로 맞췄다.
+    expect(realCy.log).toEqual([{ op: 'fit', size: visible.length, padding: 48 }]);
     expect(visible.length).toBe(5);
-    // 보이는 요소는 모두 화면 안(여백 40 안쪽)에 들어오고, 숨긴 노드는 화면 밖이다.
+    // 보이는 요소는 모두 화면 안(여백 48 안쪽)에 들어오고, 숨긴 노드는 화면 밖이다.
     const bb = visible.renderedBoundingBox();
-    expect(bb.x1).toBeGreaterThanOrEqual(39);
-    expect(bb.y1).toBeGreaterThanOrEqual(39);
-    expect(bb.x2).toBeLessThanOrEqual(761);
-    expect(bb.y2).toBeLessThanOrEqual(561);
+    expect(bb.x1).toBeGreaterThanOrEqual(47);
+    expect(bb.y1).toBeGreaterThanOrEqual(47);
+    expect(bb.x2).toBeLessThanOrEqual(753);
+    expect(bb.y2).toBeLessThanOrEqual(553);
     expect(cy().getElementById('b-0').renderedPosition().x).toBeGreaterThan(800);
   });
 
@@ -977,7 +979,7 @@ describe('InstanceGraph 화면 조절 버튼·키보드 (WD-1696)', () => {
 
     realCy.log = [];
     expect(press(panel, { key: '0' })).toBe(true);
-    expect(realCy.log).toEqual([{ op: 'fit', size: cy().elements().length, padding: 40 }]);
+    expect(realCy.log).toEqual([{ op: 'fit', size: cy().elements().length, padding: 48 }]);
 
     // 버튼 묶음에 포커스가 있을 때도 같은 키가 동작한다(버튼은 패널 안이라 이벤트가 올라온다).
     resetViewport();
@@ -1451,6 +1453,8 @@ describe('InstanceGraph 타입 묶기 워커·해제 경로 (WD-1698)', () => {
     advance(500);
     // 첫 평탄 그리기는 워커가 없어 동기 euler 로 배치한다(평탄 캐시가 채워진다).
     expect(realCy.eulerRuns).toBe(1);
+    // (WD-1766) 동기 대체 배치의 맞춤 여백도 「전체 보기」와 같은 48 이다.
+    expect(realCy.eulerPadding).toBe(48);
     view.rerender(ui(g, true));
     advance(500);
     expect(realCy.fcoseRuns).toBe(1); // 묶기는 동기 fcose 대체
@@ -1469,7 +1473,7 @@ describe('InstanceGraph 타입 묶기 워커·해제 경로 (WD-1698)', () => {
     expect(pendingCount()).toBe(0);
     expect(isLayingOut()).toBe(false);
     const fits = realCy.log.filter((l) => l.op === 'fit');
-    expect(fits.at(-1)).toEqual({ op: 'fit', size: cy().elements().length, padding: 32 });
+    expect(fits.at(-1)).toEqual({ op: 'fit', size: cy().elements().length, padding: 48 });
   });
 
   it('워커가 있어도 묶기 해제 때 보일 노드가 모두 평탄 캐시에 있으면 워커 배치(run)를 부르지 않는다', async () => {

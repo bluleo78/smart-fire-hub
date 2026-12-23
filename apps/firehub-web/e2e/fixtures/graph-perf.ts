@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 
 import type { GraphData } from '@/types/ontology';
 
@@ -6,6 +6,14 @@ import type { GraphData } from '@/types/ontology';
  * (WD-1698) 그래프 탐색 성능 E2E 공용 도우미 — 측정용 그래프 생성기와 페이지 탐침.
  * 평탄 배치 워커(ontology-flat-layout-worker)·타입 묶기 토글(ontology-grouped-toggle-perf) spec 이 같은 것을 따로 두고 있어 모았다.
  */
+
+/**
+ * 앱(InstanceGraph.tsx)의 같은 이름 상수와 같은 값 — 단언이 앱 상수를 가져다 쓰면 앱에서 값을 키운 회귀를 따라가 버리므로 따로 적는다.
+ * ELEMENT_ADD_CHUNK·REVEAL_CHUNK: 한 번에 추가하는 요소 수·드러내는 노드 수. FIT_PADDING: 화면 맞춤 여백(px, WD-1766).
+ */
+export const ELEMENT_ADD_CHUNK = 50;
+export const REVEAL_CHUNK = 25;
+export const FIT_PADDING = 48;
 
 /**
  * 측정용 그래프 — types 에 노드를 고르게 나누고 관계 edgeCount 개를 건다(결정적).
@@ -89,4 +97,191 @@ export async function installGraphPerfProbe(page: Page, opts: { noWorker?: boole
       }).observe(document.body, { childList: true, subtree: true });
     });
   }, opts.noWorker ?? false);
+}
+
+/** 고정 계산(보정) 한 번 — 태스크 하나에서 돌고, 그 태스크를 트레이스에서 찾을 수 있게 표식을 찍는다. */
+const calibrate = (page: Page, markName: string) =>
+  page.evaluate((name) => {
+    performance.mark(name);
+    let sum = 0;
+    const map = new Map<string, number>();
+    for (let i = 0; i < 60_000; i += 1) {
+      map.set(`k${i % 5000}`, i);
+      sum += Math.sqrt(i) * (map.get(`k${(i * 7) % 5000}`) ?? 1);
+    }
+    // 결과를 돌려줘 계산이 최적화로 사라지지 않게 한다.
+    return sum;
+  }, markName);
+
+/** 트레이스 이벤트에서 읽는 필드 — ts·dur 은 벽시계, tdur 은 스레드 CPU 시간(모두 µs). */
+type TraceEvent = { name: string; ph: string; pid: number; tid: number; ts: number; dur?: number; tdur?: number };
+/** action 앞뒤에서 각각 재는 보정 표본 수. */
+const CALIBRATION_SAMPLES = 5;
+const ACTION_START = 'graph-perf-action-start';
+const ACTION_END = 'graph-perf-action-end';
+const calibrationMark = (i: number) => `graph-perf-calibration-${i}`;
+
+/**
+ * (WD-1766) action 동안 렌더러 메인 스레드에서 가장 긴 태스크의 CPU 시간과, 같은 트레이스에서 잰 고정 계산의 CPU 시간(ms)을 돌려준다.
+ * 왜: 벽시계 long task 는 호스트가 바쁘면 코드와 무관하게 늘어난다. 둘 다 스레드 CPU 시간(tdur)으로 재야 나눴을 때 코어 속도 차이가
+ * 지워진다 — 분모만 벽시계면 부하가 분모만 키워 회귀를 놓친다. 보정은 action 앞뒤로 한 태스크에 한 번씩 돌리고 표본의 최솟값을 쓴다
+ * (잡음은 더해지기만 한다). 트레이스는 브라우저 하나에 한 번에 하나만 돌 수 있다.
+ * 잴 것이 없으면(표식·태스크·tdur 없음) 0 으로 넘기지 않고 던진다 — 거짓 통과를 막는다.
+ */
+export async function measureTaskCpu(page: Page, action: () => Promise<void>) {
+  const browser = page.context().browser();
+  if (!browser) throw new Error('measureTaskCpu: 브라우저를 얻을 수 없어 트레이스를 켤 수 없다');
+  const mark = (name: string) => page.evaluate((n) => void performance.mark(n), name);
+  await browser.startTracing(page, {
+    // 'RunTask' 이벤트는 disabled-by-default-devtools.timeline 범주에서 나온다 — 이것이 없으면 태스크가 0개다.
+    categories: ['disabled-by-default-devtools.timeline', 'blink.user_timing'],
+  });
+  try {
+    for (let i = 0; i < CALIBRATION_SAMPLES; i += 1) await calibrate(page, calibrationMark(i));
+    await mark(ACTION_START);
+    await action();
+    await mark(ACTION_END);
+    for (let i = CALIBRATION_SAMPLES; i < CALIBRATION_SAMPLES * 2; i += 1) await calibrate(page, calibrationMark(i));
+    // evaluate 의 응답은 그 태스크가 끝나기 전에 나가고, RunTask 는 태스크가 끝날 때 트레이스에 적힌다. 부하에서는 그 사이에 트레이스가
+    // 멈춰 마지막 보정의 RunTask 가 빠졌다(WD-1766). 뒤에 잡힌 매크로태스크가 두 번 돌 때까지 기다려 보정 태스크가 끝났음을 보장한다.
+    await page.evaluate(() => new Promise<void>((resolve) => setTimeout(() => setTimeout(resolve, 0), 0)));
+  } catch (e) {
+    // 측정이 던져도 트레이스는 멈춘다(켜 둔 채면 다음 startTracing 이 실패한다). 멈추기가 실패해도 원래 오류를 남긴다.
+    await browser.stopTracing().catch(() => {});
+    throw e;
+  }
+  const trace = (await browser.stopTracing()).toString();
+  const events = (JSON.parse(trace) as { traceEvents: TraceEvent[] }).traceEvents;
+  const findMark = (name: string) => {
+    const found = events.find((e) => e.name === name);
+    if (!found) throw new Error(`measureTaskCpu: 트레이스에 표식 ${name} 이 없다`);
+    return found;
+  };
+  // 표식의 pid·tid 가 렌더러 메인 스레드다 — 다른 프로세스·스레드 태스크를 거른다.
+  const start = findMark(ACTION_START);
+  const end = findMark(ACTION_END);
+  // 'ThreadControllerImpl::RunTask' 는 RunTask 와 겹치는 같은 작업이라 RunTask 만 본다.
+  const tasks = events.filter((e) => e.name === 'RunTask' && e.ph === 'X' && e.pid === start.pid && e.tid === start.tid);
+  const cpuOf = (list: TraceEvent[], what: string) => {
+    if (list.length === 0 || list.some((e) => e.tdur === undefined)) {
+      throw new Error(`measureTaskCpu: ${what} RunTask 의 CPU 시간(tdur)이 없다 — 태스크 ${list.length}개`);
+    }
+    return list.map((e) => (e.tdur as number) / 1000);
+  };
+  // action 구간(시작·끝 표식 사이)에 걸친 태스크만 본다 — 앞뒤의 보정 태스크는 구간 밖이다.
+  const actionTasks = tasks.filter((e) => e.ts + (e.dur ?? 0) >= start.ts && e.ts <= end.ts);
+  const longestTaskCpu = Math.max(...cpuOf(actionTasks, 'action'));
+  const samples = Array.from({ length: CALIBRATION_SAMPLES * 2 }, (_, i) => {
+    const m = findMark(calibrationMark(i));
+    const own = tasks.filter((e) => e.ts <= m.ts && m.ts <= e.ts + (e.dur ?? 0));
+    // 겹쳐 잡히면 표식을 감싼 가장 안쪽(짧은) 태스크가 그 계산의 것이다.
+    return Math.min(...cpuOf(own, `보정 ${i}`));
+  });
+  const calibration = Math.min(...samples);
+  if (!(longestTaskCpu > 0 && calibration > 0)) throw new Error(`measureTaskCpu: 측정값이 0 — ${longestTaskCpu}/${calibration}`);
+  const round = (v: number) => Math.round(v * 10) / 10;
+  return { longestTaskCpu: round(longestTaskCpu), calibration: round(calibration) };
+}
+
+/** 청크 탐침이 쓰는 cytoscape 최소 형태. */
+type ProbeElement = { id: () => string; hasClass: (name: string) => boolean; isNode: () => boolean };
+type ProbeCy = {
+  on: (events: string, handler: (evt: { target: ProbeElement }) => void) => void;
+  nodes: (selector: string) => { forEach: (fn: (n: ProbeElement) => void) => void };
+};
+type ChunkProbe = { maxAdded: number; maxRevealed: number; hook: () => ProbeCy | undefined; reset: () => void };
+type ChunkProbeWindow = Window & { __chunkProbe: ChunkProbe; __ontologyCy?: ProbeCy };
+
+/**
+ * (WD-1766) 청크 탐침을 페이지 시작 스크립트로 심는다(goto 전에 부른다) — window.__ontologyCy 에 리스너를 걸어,
+ * 한 동기 구간(다음 매크로태스크 전)에 캔버스에 추가된 요소 수와 「배치 대기」(layout-pending)가 벗겨진 노드 수의 최댓값을 센다.
+ * 마이크로태스크가 아니라 메시지 태스크로 구간을 끊는다 — 한 태스크 안의 여러 cy.add 를 나눠 세지 않기 위해서다.
+ * 앱이 cy 를 다시 만들 수 있어(StrictMode, 언마운트 때 delete) 접근자를 바꾸지 않고 주기적으로 확인해 새 cy 에 건다.
+ */
+export async function installChunkProbe(page: Page) {
+  await page.addInitScript(() => {
+    const w = window as unknown as ChunkProbeWindow;
+    const hooked = new WeakSet<ProbeCy>();
+    // 「배치 대기」 상태인 노드 — class 이벤트는 붙을 때·벗을 때 모두 오므로 직전 상태를 기억해 벗겨진 것만 센다.
+    const pending = new Set<string>();
+    let added = 0;
+    let revealed = 0;
+    let open = false;
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => {
+      added = 0;
+      revealed = 0;
+      open = false;
+    };
+    const openWindow = () => {
+      if (open) return;
+      open = true;
+      channel.port2.postMessage(null);
+    };
+    const probe: ChunkProbe = {
+      maxAdded: 0,
+      maxRevealed: 0,
+      hook() {
+        const cy = w.__ontologyCy;
+        if (!cy || hooked.has(cy)) return cy;
+        hooked.add(cy);
+        pending.clear();
+        cy.nodes('.layout-pending').forEach((n) => pending.add(n.id()));
+        cy.on('add', ({ target }) => {
+          openWindow();
+          probe.maxAdded = Math.max(probe.maxAdded, ++added);
+          // 정의에 classes 를 넣은 추가는 class 이벤트를 내지 않아 여기서 대기 상태를 기억한다.
+          if (target.isNode() && target.hasClass('layout-pending')) pending.add(target.id());
+        });
+        // 지워진 노드는 잊는다 — 남겨 두면 같은 id 로 다시 만든 노드가 벗겨진 것으로 잘못 세어진다.
+        cy.on('remove', ({ target }) => {
+          if (target.isNode()) pending.delete(target.id());
+        });
+        cy.on('class', ({ target }) => {
+          if (!target.isNode()) return;
+          if (target.hasClass('layout-pending')) pending.add(target.id());
+          else if (pending.delete(target.id())) {
+            openWindow();
+            probe.maxRevealed = Math.max(probe.maxRevealed, ++revealed);
+          }
+        });
+        return cy;
+      },
+      reset() {
+        probe.maxAdded = 0;
+        probe.maxRevealed = 0;
+      },
+    };
+    w.__chunkProbe = probe;
+    setInterval(() => probe.hook(), 10);
+  });
+}
+
+/** 센 최댓값을 지운다(측정 직전에 부른다). 지금 cy 에 리스너가 걸려 있음을 함께 보장하며, cy 가 없으면 던진다. */
+export async function resetChunks(page: Page) {
+  await page.evaluate(() => {
+    const probe = (window as unknown as ChunkProbeWindow).__chunkProbe;
+    if (!probe.hook()) throw new Error('청크 탐침: window.__ontologyCy 가 없다');
+    probe.reset();
+  });
+}
+
+/** resetChunks 뒤의 한 동기 구간 최댓값 — 추가한 요소 수와 드러낸 노드 수. */
+export function readChunks(page: Page) {
+  return page.evaluate(() => {
+    const { maxAdded, maxRevealed } = (window as unknown as ChunkProbeWindow).__chunkProbe;
+    return { maxAdded, maxRevealed };
+  });
+}
+
+/**
+ * 청크 크기 단언 — 한 동기 구간에 추가한 요소 수와 (revealed 면) 드러낸 노드 수가 앱의 청크 크기 이하다(WD-1766).
+ * 0 이면 탐침이 아무것도 못 잰 것이라 실패로 본다.
+ */
+export function expectChunked(chunks: { maxAdded: number; maxRevealed: number }, opts: { revealed: boolean }) {
+  expect(chunks.maxAdded, '한 구간에 추가한 요소 수를 재지 못했다').toBeGreaterThan(0);
+  expect(chunks.maxAdded, '요소를 청크보다 크게 한 번에 넣었다').toBeLessThanOrEqual(ELEMENT_ADD_CHUNK);
+  if (!opts.revealed) return;
+  expect(chunks.maxRevealed, '한 구간에 드러낸 노드 수를 재지 못했다').toBeGreaterThan(0);
+  expect(chunks.maxRevealed, '노드를 청크보다 크게 한 번에 드러냈다').toBeLessThanOrEqual(REVEAL_CHUNK);
 }

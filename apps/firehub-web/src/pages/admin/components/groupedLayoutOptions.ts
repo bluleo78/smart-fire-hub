@@ -4,6 +4,7 @@ import type cytoscape from 'cytoscape';
  * 타입 묶기(compound) fcose 레이아웃 옵션 — 메인 스레드 동기 배치(InstanceGraph)와 워커 계산(groupedLayoutCompute)이 함께 쓴다.
  * 왜 한 모듈: 두 곳의 값이 어긋나면 워커 경로와 동기 대체 경로의 배치 품질이 달라지므로 단일 원본으로 둔다.
  * 이 파일은 cytoscape 확장을 등록하지 않는다(타입만 가져온다) — 메인 번들에 헤드리스 계산 모듈이 따라 들어오지 않게 한다.
+ * 화면 맞춤 여백(padding)은 여기 두지 않는다 — 워커는 헤드리스라 쓰지 않고, 동기 배치는 InstanceGraph 가 FIT_PADDING 을 넣는다(WD-1766).
  *
  * [왜 묶기 모드만 euler 대신 fcose 인가] 묶기 모드는 타입마다 compound 부모(grp:<타입>)를 만들어 자식을
  * 담는데, euler에는 compound 개념이 없다. euler는 비-부모 노드로만 body를 만들고 실제 엣지로만
@@ -26,6 +27,5 @@ export const FCOSE_GROUPED_LAYOUT_OPTIONS = {
   randomize: false, // (#508) spectral 초기 배치 우회 — 기존 값 그대로
   nodeSeparation: 80,
   idealEdgeLength: 90,
-  padding: 32,
   fit: true,
 } as unknown as cytoscape.LayoutOptions;

@@ -200,8 +200,12 @@ function applyFlatFilter(cy: cytoscape.Core, visibleKeys: Set<string>): void {
 // 추가 100 + 드러내기 25 는 89~93ms. 그래서 추가와 드러내기를 함께 쪼개고 가장 짧았던 50·25 를 쓴다.
 const ELEMENT_ADD_CHUNK = 50;
 const REVEAL_CHUNK = 25;
-// (WD-1686) 워커 결과 적용(preset) 때의 화면 맞춤 여백 — 드러내기를 마친 뒤의 최종 fit 도 같은 값을 써 뷰포트가 지금과 같게 한다.
-const FLAT_LAYOUT_FIT_PADDING = 32;
+// 화면 맞춤 여백(px) — 노드가 경계에 붙지 않게 주는 값. 배치 마감·크기 감지(리사이즈)·「전체 보기」가 모두 이 하나를 쓴다.
+// (WD-1766) 왜 하나여야 하나: 크기 감지 맞춤과 배치 마감 맞춤은 어느 쪽이 마지막인지가 부하에 따라 바뀐다.
+// 값이 다르면 처음 화면의 배율이 실행마다 달라지고, 「전체 보기」를 누르면 화면이 움직인다.
+// 왜 48 인가: 왼쪽 아래 화면 조절 버튼(GraphViewportControls, bottom-3 left-3 + 32px 버튼)이 캔버스 가장자리에서 44px 까지 온다.
+// 여백이 그보다 작으면 배치에 따라 노드가 버튼 밑에 들어간다(ontology-graph-viewport.spec.ts 가 이 관계를 단언한다).
+const FIT_PADDING = 48;
 
 /**
  * (WD-1687) 다음 프레임이 칠해질 틈을 준 뒤 fn 을 부른다 — scheduleDeferred 와 같은 setTimeout(0) → rAF → setTimeout(0) 순서.
@@ -311,7 +315,7 @@ function revealPendingInChunks(
         });
         if (bb.x2 > bb.x1 && bb.y2 > bb.y1) {
           // cytoscape 는 fit 에 경계 상자 객체도 받지만 공식 타입에 없어 단언한다.
-          cy.fit({ ...bb, w: bb.x2 - bb.x1, h: bb.y2 - bb.y1 } as unknown as cytoscape.CollectionArgument, FLAT_LAYOUT_FIT_PADDING);
+          cy.fit({ ...bb, w: bb.x2 - bb.x1, h: bb.y2 - bb.y1 } as unknown as cytoscape.CollectionArgument, FIT_PADDING);
         }
       }
       const end = (i + 1) * REVEAL_CHUNK;
@@ -329,8 +333,7 @@ function revealPendingInChunks(
       // 마지막 청크 — 남은 대기 요소(끝점이 대기였던 적 없는 엣지 등)를 벗기고, 보일 요소 전체에 맞춘 뒤 마감한다.
       // 마감(onDone)이 「배치 중…」·비동기 재그리기 표시를 내리고 중앙 이동을 하므로 반드시 이 fit 뒤에 부른다.
       cy.elements(`.${LAYOUT_PENDING}`).removeClass(LAYOUT_PENDING);
-      const visible = cy.elements().not(`.${FILTERED_OUT}`);
-      if (visible.nonempty()) cy.fit(visible, FLAT_LAYOUT_FIT_PADDING);
+      fitVisible(cy, FIT_PADDING, FILTERED_OUT);
       return false;
     },
     onDone,
@@ -381,7 +384,11 @@ function layoutVisiblePartially(
     cy.nodes().forEach((n) => {
       if (cache.has(n.id())) n.lock();
     });
-    const layout = cy.elements().not(`.${FILTERED_OUT}`).layout(EULER_LAYOUT);
+    // (WD-1766) 공용 옵션의 여백 대신 화면 맞춤 여백을 쓴다 — 동기 배치의 fit 도 「전체 보기」와 같아야 한다.
+    const layout = cy
+      .elements()
+      .not(`.${FILTERED_OUT}`)
+      .layout({ ...EULER_LAYOUT, padding: FIT_PADDING } as cytoscape.LayoutOptions);
     layout.one('layoutstop', finishLayout);
     layout.run();
   };
@@ -455,7 +462,7 @@ function layoutVisiblePartially(
             animate: false,
             // (WD-1687) 숨은 요소는 경계 상자가 없어 fit 이 보이는 일부에만 맞춰진다 — 드러내기가 있으면 마지막에 따로 맞춘다.
             fit: !reveal,
-            padding: FLAT_LAYOUT_FIT_PADDING,
+            padding: FIT_PADDING,
           } as cytoscape.LayoutOptions);
         layout.one('layoutstop', () => {
           stopped = true;
@@ -634,9 +641,6 @@ function randomScatterPosition(nodeCount: number): { x: number; y: number } {
     y: (Math.random() - 0.5) * spread,
   };
 }
-
-// 리사이즈 후 재맞춤 시 노드가 경계에 붙지 않도록 주는 여백(px).
-const FIT_PADDING = 40;
 
 // 인스턴스 그래프 캔버스 — 개체·관계를 Cytoscape.js(Canvas)로 렌더링하며, 레이아웃은 모드에 따라
 // 평탄 모드는 euler·묶기 모드는 fcose를 쓴다(선택 근거는 groupedLayoutOptions.ts 의 FCOSE_GROUPED_LAYOUT_OPTIONS 주석 참고). 단 (WD-378) 묶기 모드에서
@@ -1098,8 +1102,7 @@ export default function InstanceGraph(props: Props) {
       // 잦은 리사이즈 이벤트를 디바운스한 뒤 여백을 포함해 다시 맞춘다.
       fitTimer = setTimeout(() => {
         // (WD-1282) 숨은 요소는 빼고 보이는 요소에만 맞춘다. 보이는 게 없으면 맞추지 않는다.
-        const visible = c.elements().not(`.${FILTERED_OUT}`);
-        if (visible.length > 0) c.fit(visible, FIT_PADDING);
+        fitVisible(c, FIT_PADDING, FILTERED_OUT);
       }, 150);
     });
     ro.observe(container);
@@ -1674,7 +1677,7 @@ export default function InstanceGraph(props: Props) {
       const runSyncFcose = () => {
         try {
           cy.elements(`.${LAYOUT_PENDING}`).removeClass(LAYOUT_PENDING);
-          const layout = cy.layout(FCOSE_GROUPED_LAYOUT_OPTIONS);
+          const layout = cy.layout({ ...FCOSE_GROUPED_LAYOUT_OPTIONS, padding: FIT_PADDING } as cytoscape.LayoutOptions);
           layout.one('layoutstop', () => {
             cy.elements().addClass(LAYOUT_PENDING);
             finishGrouped();
