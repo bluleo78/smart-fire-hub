@@ -365,9 +365,9 @@ test.describe('홈 페이지', () => {
     }
     // 눌렀을 때 제 주소로 이동한다 — 가운데뿐 아니라 32px 박스의 위·아래 끝 가까이를 눌러도 이동해야
     // 「박스는 컸는데 끝은 안 눌린다」 회귀(글자 줄만 눌리는 경우)를 잡는다
+    // (WD-1810) 문서는 처음 한 번만 연다 — 누를 때마다 `goto('/')` 하면 모두 17번 열려 부하에서 30초를 넘겼다.
+    // 클릭 뒤에는 뒤로 가기로 홈에 돌아오고, 주소와 링크를 기다려 앞 화면이 남은 채 재거나 누르지 않는다.
     for (const { link, href } of targets) {
-      // (WD-1115 후속) 앞 대상의 마지막 클릭으로 다른 주소에 와 있으므로, 박스를 재기 전에 홈으로 돌아와 링크가 보이길 기다린다
-      await page.goto('/');
       await expect(link).toBeVisible();
       const box = (await link.boundingBox())!;
       const positions = [
@@ -376,10 +376,11 @@ test.describe('홈 페이지', () => {
         { x: box.width / 2, y: box.height - 2 },
       ];
       for (const position of positions) {
-        await page.goto('/');
-        await expect(link).toBeVisible();
         await link.click({ position });
         await expect(page).toHaveURL(new RegExp(`${href}$`));
+        await page.goBack();
+        await expect(page).toHaveURL('/');
+        await expect(link).toBeVisible();
       }
     }
   });
