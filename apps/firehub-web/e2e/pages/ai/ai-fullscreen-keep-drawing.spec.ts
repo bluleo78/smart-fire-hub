@@ -22,6 +22,7 @@ import { setupDatasetMocks } from '../../fixtures/dataset.fixture';
 import { mainScroller } from '../../fixtures/main-scroll';
 import { setBrowserOnline } from '../../fixtures/permissions-offline.fixture';
 import { grantPipelinePermissions } from '../../fixtures/pipeline.fixture';
+import { markReusedPageDirty } from '../../fixtures/reuse-app';
 import { evalCy, waitForSchemaCanvas } from '../../fixtures/schema-canvas';
 
 /** 크기 변화 뒤의 맞춤 디바운스(150ms)·측정이 끝날 때까지 머무는 시간 — 「아무것도 바뀌지 않음」을 보는 창이라 고정 시간을 쓴다 */
@@ -120,6 +121,14 @@ async function ensureSidePanel(page: Page, key: '__ontologySchemaCy' | '__ontolo
   if ((await read()) !== width) await chip(page).click();
   await expect.poll(read).toBe(width);
   await page.waitForTimeout(SETTLE_MS * 2);
+}
+
+/** 시스템 테마를 어둡게 바꾼다 — 요소 색이 바뀌어 지식 모델 캔버스를 다시 만들고 배치한다. 새 색이 실릴 때까지 기다린다 */
+async function switchToDark(page: Page) {
+  const color = () => evalCy(page, (cy) => String(cy.nodes()[0].data('text')));
+  const light = await color();
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect.poll(color).not.toBe(light);
 }
 
 /** 같은 데이터를 보이는 채로 그린 모습(visible)과 견준다 — 배치 모양·배율·위치와 화면 밖 노드 수가 같다 */
@@ -234,6 +243,8 @@ test.describe('AI 전체 화면 — 숨은 동안 바뀐 그래프 (WD-1786)', {
   });
 
   test('지식 모델 — 요소를 다 넣고 배치하기 전에 숨어도 돌아와 노드가 겹치지 않는다', async ({ authenticatedPage: page }) => {
+    // Window.prototype 을 바꾸므로 앱 이어 쓰기(E2E_REUSE_APP)에서 다음 시험으로 새지 않게 새 문서로 열고 끝나면 버린다
+    markReusedPageDirty(page);
     const large = createLargeOntologySchema(60, 0);
     await setupAdminAuth(page);
     await setupOntologyMocks(page);
@@ -371,18 +382,74 @@ test.describe('AI 전체 화면 — 그림 유지 (WD-1786)', { tag: '@layout' }
       cy.panBy({ x: 60, y: 40 });
     });
     const before = await readShape(page, '__ontologySchemaCy');
-    const color = () => evalCy(page, (cy) => String(cy.nodes()[0].data('text')));
-    const lightColor = await color();
 
-    // 시스템 테마 전환 — 요소 색이 바뀌어 캔버스를 다시 만들고 배치한다
     await enterFullscreen(page, '__ontologySchemaCy');
-    await page.emulateMedia({ colorScheme: 'dark' });
-    await expect.poll(color).not.toBe(lightColor);
+    await switchToDark(page);
     await page.waitForTimeout(SETTLE_MS);
     await leaveFullscreen(page);
 
     expectSameShape(await readShape(page, '__ontologySchemaCy'), before);
   });
+
+  for (const [name, themeChanges] of [
+    ['그냥 다녀와도', false],
+    ['숨은 동안 테마가 바뀌어도', true],
+  ] as const) {
+    test(`지식 모델 — 좁은 화면에서 타입 상세 시트를 연 채 ${name} 배치·배율이 그대로고, 시트를 닫으면 전체 높이로 다시 맞는다`, async ({
+      authenticatedPage: page,
+    }) => {
+      // 상세가 옆이 아니라 아래 시트로 뜨는 폭이다. 높이는 시트 위쪽에 맞춘 배율이 전체 배율보다 뚜렷이 작아지되(더 높으면 폭이 배율을
+      // 정해 둘이 같다) 하한(0.2)에는 눌리지 않게 고른 값이다.
+      const viewport = { width: 1100, height: 680 };
+      await page.setViewportSize(viewport);
+      await setupAdminAuth(page);
+      await setupOntologyMocks(page);
+      await mockSessions(page);
+      await page.goto('/knowledge-graph/model');
+      await waitForSchemaCanvas(page);
+      await openSidePanel(page);
+      await page.mouse.move(5, 500);
+      await page.waitForTimeout(SETTLE_MS * 2);
+
+      const sheet = page.getByTestId('type-detail-panel');
+      const openSheet = async () => {
+        await page.getByTestId('schema-graph-type-list').locator('[data-graph-item]').first().focus();
+        await page.keyboard.press('Enter');
+        await expect(sheet).toBeVisible();
+        // 시트가 뜬 채 창 크기가 바뀌어야 시트가 가린 높이를 빼고 다시 배치한다(WD-1781) — 견줄 수 있게 처음 크기로 되돌린다
+        for (const height of [viewport.height - 20, viewport.height]) {
+          await page.setViewportSize({ ...viewport, height });
+          await page.waitForTimeout(SETTLE_MS * 2);
+        }
+      };
+      const closeSheet = async () => {
+        await page.getByRole('button', { name: '상세 패널 닫기' }).click();
+        await expect(sheet).toHaveCount(0);
+        await page.waitForTimeout(SETTLE_MS * 2);
+      };
+
+      // 견줄 모습 — 전체 화면을 거치지 않고 시트를 여닫는다. 처음 배치는 사이드 패널을 열기 전의 넓은 폭에서 한 것이라 쓰지 않는다.
+      await openSheet();
+      await closeSheet();
+      const full = await readShape(page, '__ontologySchemaCy');
+
+      await openSheet();
+      const above = await readShape(page, '__ontologySchemaCy');
+      expect(above.zoom).toBeGreaterThan(0.201);
+      expect(above.zoom).toBeLessThan(full.zoom - 0.05);
+
+      await enterFullscreen(page, '__ontologySchemaCy');
+      if (themeChanges) await switchToDark(page);
+      await page.waitForTimeout(SETTLE_MS);
+      await leaveFullscreen(page);
+
+      await expect(sheet).toBeVisible();
+      expectSameShape(await readShape(page, '__ontologySchemaCy'), above);
+
+      await closeSheet();
+      expectSameShape(await readShape(page, '__ontologySchemaCy'), full);
+    });
+  }
 
   test('파이프라인 편집기의 캔버스 위치·배율이 그대로고 노드가 보인다', async ({ authenticatedPage: page }) => {
     const steps = [

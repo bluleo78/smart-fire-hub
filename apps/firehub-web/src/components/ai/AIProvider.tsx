@@ -28,7 +28,7 @@ interface AIContextValue {
    */
   openFocusOriginRef: RefObject<Element | null>;
   /**
-   * 사용자가 바꾼 사이드 패널 폭(px, 바꾼 적 없으면 null — WD-1786).
+   * 사이드 패널의 지금 폭(px, WD-1786). 사이드 패널이 한 번도 뜨지 않았으면 null 이고, 뜨면 바꾸지 않았어도 기본 폭이 들어간다.
    * 전체 화면에서는 패널이 언마운트되므로 여기 두고, 돌아올 때 같은 폭으로 연다. 폭이 달라지면 본문 폭도 달라져 그래프를 다시 맞추게 된다.
    */
   sidePanelWidthRef: RefObject<number | null>;

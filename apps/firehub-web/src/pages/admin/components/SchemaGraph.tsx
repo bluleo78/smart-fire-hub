@@ -19,7 +19,7 @@ import {
 import type { OntologySchema } from '@/types/ontology';
 
 import GraphKeyboardList from './GraphKeyboardList';
-import { createHideAwareResize, fitVisible, hasMissedFit, panAboveSheet, sheetCoveredHeight, snapshotResize } from './graphViewport';
+import { createHideAwareResize, fitVisible, panAboveSheet, sheetCoveredHeight, snapshotResize } from './graphViewport';
 import CanvasInlineInput from './model-editor/CanvasInlineInput';
 import { buildStylesheet, FILTERED_OUT, SCHEMA_FILLING } from './schema-graph-stylesheet';
 import { computeSchemaBreadthfirst, LAYOUT_PADDING, LAYOUT_SPACING } from './schemaBreadthfirst';
@@ -164,6 +164,9 @@ type GraphView = { zoom: number; pan: cytoscape.Position };
 /** 지금 화면을 떠 둔다. cy.pan() 은 내부 객체를 그대로 돌려줘 뒤의 이동이 값을 바꾸므로 복사한다. */
 const snapshotView = (cy: cytoscape.Core): GraphView => ({ zoom: cy.zoom(), pan: { ...cy.pan() } });
 
+/** 캔버스가 화면에 있는가 — AI 전체 화면이 본문을 숨기면 크기가 0 이다(WD-1786). */
+const isShown = (cy: cytoscape.Core) => cy.width() > 0 && cy.height() > 0;
+
 // 캔버스 크기가 0 인 채(본문이 숨음) 배치한 인스턴스(WD-1786) — 좌표를 캔버스 크기로 내므로 그 배치는 다시 해야 한다.
 const missedLayouts = new WeakSet<cytoscape.Core>();
 
@@ -195,7 +198,7 @@ function layoutUnfiltered(cy: cytoscape.Core, height: number) {
   const eles = cy.elements().not(`.${FILTERED_OUT}`);
   const nodes = eles.nodes();
   if (nodes.length === 0) return;
-  if (cy.width() > 0 && cy.height() > 0) missedLayouts.delete(cy);
+  if (isShown(cy)) missedLayouts.delete(cy);
   else missedLayouts.add(cy);
   const roots = nodes.roots();
   const positions = computeSchemaBreadthfirst(
@@ -302,17 +305,18 @@ export default function SchemaGraph({
   const appViewRef = useRef<(GraphView & { aboveSheet: boolean; userView: GraphView | null }) | null>(null);
   // 지금 배치가 시트가 가린 높이를 빼고 놓은 것인가 — 시트가 사라지면 전체 높이로 다시 배치해야 한다.
   const compactLayoutRef = useRef(false);
+  // 본문이 숨은 동안에는 두 기록을 그대로 둔다 — 배치·맞춤이 헛돌고 시트가 가린 높이도 0 으로 읽혀, 덮어쓰면 돌아와 시트를 닫아도 다시 맞지 않는다(WD-1786).
   // 배치·화면 맞춤은 모두 아래 세 함수를 거친다. cy 인스턴스를 만드는 effect 가 쓰므로 참조가 바뀌지 않아야 한다.
   // 배치에 쓴 가린 높이를 돌려준다(점진 채우기가 맞춤 때 다시 견준다).
   const layoutForView = useCallback((cy: cytoscape.Core) => {
     const covered = sheetCoveredHeight(cy.container());
-    compactLayoutRef.current = covered > 0;
+    if (isShown(cy)) compactLayoutRef.current = covered > 0;
     layoutUnfiltered(cy, cy.height() - covered);
     return covered;
   }, []);
   const fitToView = useCallback((cy: cytoscape.Core) => {
     fitVisible(cy, LAYOUT_PADDING, FILTERED_OUT);
-    appViewRef.current = { ...snapshotView(cy), aboveSheet: sheetCoveredHeight(cy.container()) > 0, userView: null };
+    if (isShown(cy)) appViewRef.current = { ...snapshotView(cy), aboveSheet: sheetCoveredHeight(cy.container()) > 0, userView: null };
   }, []);
   // 요소·필터는 그대로인데 보이는 높이가 바뀌었을 때(창 크기·시트 닫기) — 시트와 무관하면 지금까지처럼 배치를 두고 맞추기만 한다.
   const refitToView = useCallback(
@@ -690,7 +694,7 @@ export default function SchemaGraph({
     const judgeResize = createHideAwareResize();
     // 숨는 순간의 구성과 노드 좌표 — 돌아와 구성이 같으면 좌표를 되돌리고, 달라졌으면 다시 배치한다(WD-1786)
     // undefined = 보이는 중, null = 숨었지만 그때 배치 전이라 남길 것이 없음(돌아와 다시 배치한다)
-    let atHide: { signature: string; positions: Map<string, cytoscape.Position>; compact: boolean } | null | undefined;
+    let atHide: { signature: string; positions: Map<string, cytoscape.Position> } | null | undefined;
     /** 숨는 첫 알림에서만 정한다. 뒤따르는 알림의 좌표는 0 크기에서 낸 것일 수 있어 쓰지 않는다. */
     const rememberBeforeHide = (c: cytoscape.Core) => {
       if (atHide !== undefined) return; // `??=` 는 React 컴파일러가 처리하지 못해 lint 분석이 통째로 빠지므로 쓰지 않는다
@@ -700,7 +704,6 @@ export default function SchemaGraph({
         : {
             signature: canvasSignature(c),
             positions: new Map(c.nodes().map((n) => [n.id(), { ...n.position() }])),
-            compact: compactLayoutRef.current,
           };
     };
     /** 크기·배율·위치가 그대로 돌아왔다 — 창 크기는 같아도 숨은 동안 그래프가 바뀌었을 수 있어 그 몫만 고친다. */
@@ -708,19 +711,15 @@ export default function SchemaGraph({
       c.resize();
       // 대기 중인 요소 반영이 있으면 그 배치에 맡긴다.
       if (!layoutPendingRef.current) {
-        const changed = atHide?.signature !== canvasSignature(c);
+        const kept = atHide?.signature === canvasSignature(c) ? atHide : null;
         // 0 크기에서 낸 좌표는 버린다. 색만 바뀌었으면(테마) 숨기 전 좌표를 되돌려 보던 모습을 그대로 두고,
         // 구성이 달라졌으면 지금 크기로 다시 배치해 맞춘다.
         if (missedLayouts.has(c)) {
-          if (changed || !atHide) {
-            layoutForView(c);
-          } else {
-            restorePositions(c, atHide.positions);
-            // 숨은 채 한 배치는 시트가 가린 높이를 0 으로 읽었다 — 되돌린 좌표가 시트를 뺀 배치였는지도 함께 되돌린다(WD-1781).
-            compactLayoutRef.current = atHide.compact;
-          }
+          if (kept) restorePositions(c, kept.positions);
+          else layoutForView(c);
         }
-        if (changed || hasMissedFit(c)) refitToView(c);
+        // 숨은 채 헛돈 맞춤(hasMissedFit)은 보지 않는다 — 색만 바뀌어도 헛돌므로, 다시 맞추면 사용자가 옮겨 둔 화면을 잃는다.
+        if (!kept) refitToView(c);
       }
       atHide = undefined;
     };
