@@ -653,12 +653,59 @@ describe('데이터셋 상세 — 기본 정보 편집 미저장 변경 이탈 �
       await startEditing(user, '탭 전환 테스트용 변경');
 
       await user.click(screen.getByRole('tab', { name: '필드' }));
-      // Radix 탭은 누를 때 mousedown·focus 로 두 번 값을 바꾸려 해 확인이 한 번 이상 불린다 — 모두 같은 문구여야 한다
-      expect(confirm).toHaveBeenCalled();
-      for (const call of confirm.mock.calls) expect(call[0]).toContain('저장하지 않은 기본 정보 변경사항이 있습니다');
+      // Radix 탭은 한 번 눌러도 mousedown·focus 로 두 번 바꾸려 한다 — 취소한 사용자에게 다시 묻지 않는다 (WD-1815)
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(confirm.mock.calls[0][0]).toContain('저장하지 않은 기본 정보 변경사항이 있습니다');
       // 취소했으므로 여전히 「정보」 탭 + 편집 모드(입력값 보존)에 머문다
       expect(screen.getByRole('tab', { name: '정보' })).toHaveAttribute('data-state', 'active');
       expect(screen.getByLabelText('설명')).toHaveValue('탭 전환 테스트용 변경');
+
+      // 다시 누르면 새로 묻는다
+      await user.click(screen.getByRole('tab', { name: '필드' }));
+      expect(confirm).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('탭 전환을 「취소」하면 초점이 지금 탭으로 돌아와, 창에 다녀와도 다시 묻지 않는다 (WD-1815)', async () => {
+    const confirm = vi.fn().mockReturnValue(false);
+    vi.stubGlobal('confirm', confirm);
+    try {
+      const { user } = renderDetail();
+      await waitForHeading();
+      await startEditing(user, '초점 복귀 확인');
+
+      await user.click(screen.getByRole('tab', { name: '필드' }));
+      await waitFor(() => expect(screen.getByRole('tab', { name: '정보' })).toHaveFocus());
+
+      // 다른 창에 다녀오면 브라우저가 초점 있던 요소에 blur·focus 를 다시 보낸다
+      const focused = document.activeElement as HTMLElement;
+      fireEvent.blur(focused);
+      fireEvent.focus(focused);
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(screen.getByLabelText('설명')).toHaveValue('초점 복귀 확인');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('탭 전환 확인에서 이동을 고르면 한 번만 묻고 그 탭으로 간다 (WD-1815)', async () => {
+    const confirm = vi.fn().mockReturnValue(true);
+    vi.stubGlobal('confirm', confirm);
+    try {
+      const { user } = renderDetail();
+      await waitForHeading();
+      await startEditing(user, '버릴 변경');
+
+      await user.click(screen.getByRole('tab', { name: '필드' }));
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('tab', { name: '필드' })).toHaveAttribute('data-state', 'active');
+
+      // 가드가 풀렸으므로 돌아왔다 다시 나갈 때는 묻지 않는다
+      await user.click(screen.getByRole('tab', { name: '정보' }));
+      await user.click(screen.getByRole('tab', { name: '필드' }));
+      expect(confirm).toHaveBeenCalledTimes(1);
     } finally {
       vi.unstubAllGlobals();
     }

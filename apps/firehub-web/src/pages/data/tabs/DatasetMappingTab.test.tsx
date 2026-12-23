@@ -6,7 +6,7 @@
  * E2E 에 남긴 것: 375px 헤더 폭(@layout), 대화상자 닫힘·제출 실패 포커스(#328·#330·WD-980 — @input),
  *   대표 정상 흐름 1건(@wiring), 중복 트리플 인라인 오류 뒤 포커스(@input).
  */
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type RequestHandler } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -589,11 +589,31 @@ describe('매핑 탭 미저장 변경 — 상세 화면 가드', () => {
     expect(screen.getByTestId('mapping-summary')).toHaveTextContent('엔티티 2개 · 관계 0개');
 
     await user.click(screen.getByRole('tab', { name: '필드' }));
-    // Radix 탭은 마우스 누름과 포커스에서 각각 전환을 시도해 거절해도 두 번 물을 수 있다 — 횟수가 아니라 물었다는 사실과 문구를 본다
-    expect(confirm).toHaveBeenCalled();
+    // Radix 탭은 마우스 누름과 포커스에서 각각 전환을 시도한다 — 거절한 뒤의 두 번째 시도는 다시 묻지 않는다 (WD-1815)
+    expect(confirm).toHaveBeenCalledTimes(1);
     expect(confirm.mock.calls[0][0]).toContain('저장하지 않은 매핑 변경사항이 있습니다');
     expect(screen.getByTestId('mapping-tab')).toBeInTheDocument();
     expect(screen.getByTestId('mapping-summary')).toHaveTextContent('엔티티 2개 · 관계 0개');
+    expect(screen.getByTestId('mapping-dirty')).toBeInTheDocument();
+
+    // 다시 누르면 새로 묻는다
+    await user.click(screen.getByRole('tab', { name: '필드' }));
+    expect(confirm).toHaveBeenCalledTimes(2);
+  });
+
+  it('탭 전환을 「취소」하면 초점이 지금 탭으로 돌아와, 창에 다녀와도 다시 묻지 않는다 (WD-1815)', async () => {
+    const confirm = stubConfirm(false);
+    const { user } = renderDetailMapping();
+    await deleteRelation(user);
+
+    await user.click(screen.getByRole('tab', { name: '필드' }));
+    await waitFor(() => expect(screen.getByRole('tab', { name: '매핑' })).toHaveFocus());
+
+    // 다른 창에 다녀오면 브라우저가 초점 있던 요소에 blur·focus 를 다시 보낸다
+    const focused = document.activeElement as HTMLElement;
+    fireEvent.blur(focused);
+    fireEvent.focus(focused);
+    expect(confirm).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('mapping-dirty')).toBeInTheDocument();
   });
 
