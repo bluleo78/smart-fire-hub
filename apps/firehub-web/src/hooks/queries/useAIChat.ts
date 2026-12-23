@@ -115,9 +115,31 @@ export function useAIChat(options?: {
   const [isStreaming, setIsStreaming] = useState(false);
   // WD-1788: 「이번 답변의 자동 이동 권한」 — 지금 받는 답변의 tool_use 로 온 input 객체만 담는다.
   // 화면 이동 위젯은 여기서 권한을 꺼낸 경우에만 저절로 이동한다. 지난 대화의 위젯은 답변 중에 처음 그려져도 권한이 없다.
+  // WD-1809: 답변이 정상 종료(done)해도 남긴다 — 위젯 코드가 늦게 오거나 이벤트가 한 렌더로 합쳐져도 한 번 이동해야 한다.
+  // 버리는 때는 discardAutoNavigate·discardAutoNavigateAfterReply 에 적는다.
   const autoNavigateInputsRef = useRef(new WeakSet<object>());
+  /** 답변이 끝난 순간의 화면 경로 — 답변을 받는 중이면 null (WD-1809) */
+  const replyEndPathRef = useRef<string | null>(null);
   /** 이 호출의 자동 이동 권한을 한 번만 꺼낸다. 꺼내면 사라져 다시 마운트돼도(취소한 이동 포함) 또 이동하지 않는다 (WD-1788, WD-1776) */
-  const claimAutoNavigate = useCallback((input: object) => autoNavigateInputsRef.current.delete(input), []);
+  const claimAutoNavigate = useCallback((input: object) => {
+    // WD-1809: 답변이 끝난 뒤 사용자가 스스로 다른 화면으로 갔으면, 늦게 그려진 위젯이 그 화면에서 끌고 가지 않는다
+    if (!autoNavigateInputsRef.current.delete(input)) return false;
+    const endPath = replyEndPathRef.current;
+    if (endPath !== null && endPath !== window.location.pathname) return false;
+    // 이 이동으로 화면이 바뀌는 것은 사용자의 이동이 아니다 — 같은 답변의 다음 이동을 막지 않게 비교를 끈다
+    replyEndPathRef.current = null;
+    return true;
+  }, []);
+  /**
+   * 남은 자동 이동 권한을 모두 버린다 — 뒤늦게 그려지는 위젯이 갑자기 화면을 옮기지 않게 한다 (WD-1809).
+   * 새 답변 시작·중단·대화 전환·오류에서 부른다.
+   */
+  const discardAutoNavigate = useCallback(() => {
+    autoNavigateInputsRef.current = new WeakSet();
+    replyEndPathRef.current = null;
+  }, []);
+  // WD-1809: 도구 호출 id 의 번호. 캔버스가 id 로 중복 위젯을 가리므로 답변·턴·대화가 바뀌어도 되돌리지 않고 늘기만 한다.
+  const toolCallSeqRef = useRef(0);
   const [streamingMessage, setStreamingMessage] = useState<Partial<AIMessage> | null>(null);
   const [pendingUserMessage, setPendingUserMessage] = useState<string | null>(null);
   const [currentSessionId, setCurrentSessionIdState] = useState<string | null>(null);
@@ -141,6 +163,13 @@ export function useAIChat(options?: {
   const [isThinking, setIsThinking] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
   const messagesCommittedRef = useRef(false);
+  /**
+   * 답변이 끝났으면 남은 자동 이동 권한을 버린다. 받는 중이면 그대로 둔다 (WD-1809).
+   * 숨어 있던 위젯을 드러내는 사용자 조작(패널 새로 열기·모드 바꾸기·캔버스 페이지 넘기기·위젯 닫기)에서 부른다.
+   */
+  const discardAutoNavigateAfterReply = useCallback(() => {
+    if (messagesCommittedRef.current) discardAutoNavigate();
+  }, [discardAutoNavigate]);
   // 대화 이력 로딩 상태. sendMessage 가 클로저 없이 최신값을 읽도록 state 와 ref 를 함께 갱신한다 (WD-1004).
   const [isLoadingHistory, setIsLoadingHistoryState] = useState(false);
   const isLoadingHistoryRef = useRef(false);
@@ -311,7 +340,7 @@ export function useAIChat(options?: {
     setPendingUserMessage(content);
     setIsStreaming(true);
     // WD-1788: 앞 답변에서 남은(그려지지 않은) 자동 이동 권한은 새 답변을 시작할 때 버린다
-    autoNavigateInputsRef.current = new WeakSet();
+    discardAutoNavigate();
     setIsThinking(true);
     // 이전 턴이 비정상 종료해 압축 표시가 남았더라도 새 턴에서 스스로 회복한다
     clearCompaction();
@@ -361,6 +390,7 @@ export function useAIChat(options?: {
     const commitMessages = () => {
       if (messagesCommittedRef.current) return;
       messagesCommittedRef.current = true;
+      replyEndPathRef.current = window.location.pathname;
       const current = streamingContentRef.current;
       const assistantMsg: AIMessage | null = (current?.content || (current?.toolCalls && current.toolCalls.length > 0)) ? {
         id: current.id || assistantId,
@@ -443,7 +473,8 @@ export function useAIChat(options?: {
               autoNavigateInputsRef.current.add(input);
               const newToolCalls = [
                 ...(streamingContentRef.current.toolCalls || []),
-                { name: event.toolName || '', input },
+                // WD-1809: 받는 자리에서 겹치지 않는 id 를 붙인다(답변 안 순번은 답변마다 되풀이된다)
+                { id: `live-tool-${++toolCallSeqRef.current}`, name: event.toolName || '', input },
               ];
               streamingContentRef.current = {
                 ...streamingContentRef.current,
@@ -477,7 +508,7 @@ export function useAIChat(options?: {
                 if (onCanvasWidgetRef.current) {
                   const canvasLayout = lastTool.input?.canvas as CanvasLayout | undefined;
                   onCanvasWidgetRef.current({
-                    id: lastTool.id || `tc-${lastTool.name}-${toolCalls.length}`,
+                    id: lastTool.id!, // WD-1809: 여기의 호출은 모두 tool_use 에서 id 를 받았다
                     toolName: lastTool.name,
                     input: lastTool.input || {},
                     canvas: canvasLayout,
@@ -537,6 +568,8 @@ export function useAIChat(options?: {
             break;
           case 'error': {
             console.error('AI stream error:', event.message);
+            // WD-1809: 오류로 끝난 답변의 화면 이동은 저절로 하지 않는다. 이미 정상 종료(done)한 답변이면 남긴다
+            if (!messagesCommittedRef.current) discardAutoNavigate();
             if (typeof event.inputTokens === 'number') {
               setContextTokens(event.inputTokens);
             }
@@ -584,6 +617,8 @@ export function useAIChat(options?: {
           : `오류: ${extractApiError(error, '네트워크 연결에 실패했습니다. 다시 시도해주세요.')}`;
         if (!messagesCommittedRef.current) {
           messagesCommittedRef.current = true;
+          // WD-1809: 전송 오류로 끝난 답변의 화면 이동은 저절로 하지 않는다. 이미 정상 종료(done)한 뒤 연결만 끊긴 것이면 남긴다
+          discardAutoNavigate();
           setMessages(prev => [...prev, userMessage, {
             id: `error-${Date.now()}`,
             role: 'assistant' as const,
@@ -606,7 +641,7 @@ export function useAIChat(options?: {
       screen,
     );
     return true;
-  }, [currentSessionId, queryClient, createTrackedBlobUrl, clearCompaction, setCurrentSessionId]);
+  }, [currentSessionId, queryClient, createTrackedBlobUrl, clearCompaction, setCurrentSessionId, discardAutoNavigate]);
 
   const stopStreaming = useCallback(() => {
     if (abortControllerRef.current) {
@@ -624,6 +659,8 @@ export function useAIChat(options?: {
     }
     // abort 직후 플래그를 세워 onEnd 콜백의 이중 커밋 방지
     messagesCommittedRef.current = true;
+    // WD-1809: 사용자가 중단한 답변의 화면 이동은 저절로 하지 않는다
+    discardAutoNavigate();
     setIsStreaming(false);
     setIsThinking(false);
     // 사용자가 중단하면 압축 진행 표시도 즉시 걷는다
@@ -653,7 +690,7 @@ export function useAIChat(options?: {
 
     setStreamingMessage(null);
     setPendingUserMessage(null);
-  }, [clearCompaction]);
+  }, [clearCompaction, discardAutoNavigate]);
 
   const startNewSession = useCallback(() => {
     // 스트리밍 중 새 세션 시작 시 기존 SSE 스트림을 취소하여 상태 오염 방지
@@ -661,6 +698,8 @@ export function useAIChat(options?: {
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
     }
+    // WD-1809: 떠나는 대화의 남은 자동 이동 권한을 버린다
+    discardAutoNavigate();
     setMessages([]);
     setCurrentSessionId(null);
     setStreamingMessage(null);
@@ -676,7 +715,7 @@ export function useAIChat(options?: {
     setLoadingHistory(false);
     setContextTokens(null);
     clearCompaction();
-  }, [clearCompaction, setCurrentSessionId, setLoadingHistory, discardPendingAsk]);
+  }, [clearCompaction, setCurrentSessionId, setLoadingHistory, discardPendingAsk, discardAutoNavigate]);
 
 
   const loadSession = useCallback(async (sessionId: string) => {
@@ -685,6 +724,8 @@ export function useAIChat(options?: {
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
     }
+    // WD-1809: 떠나는 대화의 남은 자동 이동 권한을 버린다
+    discardAutoNavigate();
     // 이 요청의 번호 — 응답 때 최신 번호와 다르면 낡은 응답이다
     const seq = ++loadSeqRef.current;
     // 새 로딩이 시작되면 이전 로딩 때 보관한 질문은 버리고 알린다. 단 같은 대화를 다시 여는 것이면 그 대화용 질문이므로 유지한다 (WD-1004)
@@ -761,7 +802,7 @@ export function useAIChat(options?: {
       // 버려진(다른 대화로 옮긴) 응답은 로딩 표시를 끄지 않는다 — 옮긴 대화가 아직 로딩 중일 때 빈 상태가 깜빡이지 않게 (WD-972)
       if (!isStale()) setLoadingHistory(false);
     }
-  }, [createTrackedBlobUrl, clearCompaction, setCurrentSessionId, setLoadingHistory, discardPendingAsk, startNewSession, queryClient]);
+  }, [createTrackedBlobUrl, clearCompaction, setCurrentSessionId, setLoadingHistory, discardPendingAsk, startNewSession, queryClient, discardAutoNavigate]);
 
   /**
    * 「AI 에게 묻기」용 전송 (WD-1004). 이력 로딩 중이 아니면 바로 보내고, 로딩 중이면 지금 불러오는 대화에 묶어 보관한다.
@@ -825,5 +866,6 @@ export function useAIChat(options?: {
     loadSession,
     handleSessionDeleted,
     claimAutoNavigate,
+    discardAutoNavigateAfterReply,
   };
 }

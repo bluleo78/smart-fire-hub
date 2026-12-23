@@ -12,23 +12,26 @@ interface NavigateToInput {
 }
 
 /**
- * 페이지 이동 위젯 — 지금 받는 답변에서 온 호출만 한 번 저절로 이동하고, 지난 대화의 것은 눌러야 이동한다.
+ * 페이지 이동 위젯 — 이번 답변에서 온 호출만 한 번 저절로 이동하고, 지난 대화의 것은 눌러야 이동한다.
  *
  * 「답변 중에 처음 그려짐」만으로는 새 호출을 가릴 수 없다 — 지난 대화의 위젯도 답변 중에 처음 마운트될 수 있다 (WD-1788).
  * 그래서 SSE 로 받은 input 객체의 자동 이동 권한을 꺼냈을 때만 이동한다. 권한은 꺼내면 사라지므로
  * 응답 확정 등으로 다시 마운트돼도 사용자가 「취소」한 이동이 되살아나지 않는다 (WD-1776).
+ *
+ * 답변이 위젯보다 먼저 끝나도 권한이 있으면 이동한다. 권한을 버리는 때는 useAIChat 의 discardAutoNavigate·
+ * discardAutoNavigateAfterReply 를 본다 (WD-1809).
  */
 export default function NavigateToWidget({ input, onNavigate }: WidgetProps<NavigateToInput>) {
   const { type, id, label } = input;
   const route = NAVIGABLE_ROUTES.find(r => r.type === type);
   const path = resolveNavigationPath(type, id);
-  const { isStreaming, claimAutoNavigate } = useAI();
+  const { claimAutoNavigate } = useAI();
 
   useEffect(() => {
-    // 답변이 끝난 뒤에 처음 그려진 위젯은 이동하지 않는다(isStreaming). 권한이 없으면 지난 호출이거나 이미 처리한 호출이다.
-    if (!path || !onNavigate || !isStreaming) return;
+    // 권한이 없으면 지난 호출이거나, 이미 처리했거나, 권한이 버려진 호출이다. 답변을 받는 중인지는 보지 않는다 (WD-1809)
+    if (!path || !onNavigate) return;
     if (claimAutoNavigate(input)) onNavigate(path);
-  }, [input, path, onNavigate, isStreaming, claimAutoNavigate]);
+  }, [input, path, onNavigate, claimAutoNavigate]);
 
   if (!path) return null;
 

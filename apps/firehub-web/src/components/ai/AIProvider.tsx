@@ -123,7 +123,33 @@ export function AIProvider({ children }: { children: ReactNode }) {
     isCompacting,
     compactionStartedAt,
     claimAutoNavigate,
+    discardAutoNavigateAfterReply,
   } = useAIChat({ onCanvasWidget: handleCanvasWidget });
+
+  // WD-1809: 답변이 끝난 뒤에 패널을 새로 열거나 모드를 바꿔 위젯이 처음 그려지면, 남은 권한으로 갑자기 이동한다 — 먼저 버린다.
+  // 답변을 받는 중이면 그대로 둔다. layout effect 인 이유: 같은 커밋에서 그려지는 위젯의 passive effect(자동 이동)보다 먼저 돌아야 한다.
+  // 직전 값을 ref 로 들고 비교하므로 첫 마운트는 해당하지 않는다.
+  const prevViewRef = useRef({ isOpen, mode });
+  useLayoutEffect(() => {
+    const prev = prevViewRef.current;
+    prevViewRef.current = { isOpen, mode };
+    const opened = !prev.isOpen && isOpen;
+    if (opened || prev.mode !== mode) discardAutoNavigateAfterReply();
+  }, [isOpen, mode, discardAutoNavigateAfterReply]);
+
+  // WD-1809: 캔버스는 한 페이지만 그린다. 답변이 끝난 뒤 사용자가 페이지를 넘기거나 위젯을 닫아 숨어 있던 이동 위젯이
+  // 처음 그려져도 갑자기 이동하지 않게, 그 조작 전에 남은 권한을 버린다.
+  const canvasForUser = useMemo(() => ({
+    ...canvas,
+    goToPage: (index: number) => {
+      discardAutoNavigateAfterReply();
+      canvas.goToPage(index);
+    },
+    removeWidget: (pageId: string, widgetId: string) => {
+      discardAutoNavigateAfterReply();
+      canvas.removeWidget(pageId, widgetId);
+    },
+  }), [canvas, discardAutoNavigateAfterReply]);
 
   // 훅이 setCurrentSessionId 안에서 동기로 바꾸는 ref 로 초안을 지금 대화에 묶는다(커밋을 기다리지 않음, WD-1050)
   const setRestoreDraft = useCallback((content: string | null) => {
@@ -216,7 +242,7 @@ export function AIProvider({ children }: { children: ReactNode }) {
       onSessionDeleted,
       loadSession,
       claimAutoNavigate,
-      canvas,
+      canvas: canvasForUser,
     }),
     [
       isOpen,
@@ -245,7 +271,7 @@ export function AIProvider({ children }: { children: ReactNode }) {
       onSessionDeleted,
       loadSession,
       claimAutoNavigate,
-      canvas,
+      canvasForUser,
     ]
   );
 

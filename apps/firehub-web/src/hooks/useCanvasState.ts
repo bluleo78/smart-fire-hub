@@ -75,6 +75,8 @@ export function useCanvasState() {
       // Add widget to the active page (captured via closure at call time)
       // We can't access activePageIndex here directly because of stale closure,
       // so we add to the last page as default for 'current'
+      // WD-1809: 앞 페이지를 보고 있어도 위젯이 붙은 마지막 페이지를 보여 준다(그려져야 화면 이동도 일어난다)
+      setActivePageIndex(prev.length - 1);
       return prev.map((page, idx) => {
         if (idx !== prev.length - 1) return page;
         return { ...page, widgets: [...page.widgets, widget] };
