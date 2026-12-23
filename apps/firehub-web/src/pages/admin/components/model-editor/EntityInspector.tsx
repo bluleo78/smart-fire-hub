@@ -35,10 +35,10 @@ import { useAutosaveText } from './useAutosaveText';
 
 // 속성 행을 나눠 그리는 묶음 크기(WD-1742) — 첫 묶음이 화면에 바로 보이는 만큼이다.
 const PROPERTY_ROW_BATCH = 8;
-// 아직 안 그린 행 n 개의 자리 높이(WD-1742) — 행 하나는 안쪽 12.625rem(라벨 세 줄 포함) + 테두리 2px, 목록 간격(gap-2)은 0.5rem 이다. 브라우저 글꼴
+// 아직 안 그린 행 n 개의 자리 높이(WD-1742) — 행 하나는 안쪽 13.375rem(라벨 세 줄 포함) + 테두리 2px, 목록 간격(gap-2)은 0.5rem 이다. 브라우저 글꼴
 // 크기를 바꿔도 맞게 rem 으로 둔다. 실제 화면에서 잰 값이라 PropertyRow 의 모양을 바꾸면 함께 고친다
 // (ontology-property-rows.spec.ts 가 추가 폼이 밀리는지 지킨다).
-const pendingRowsHeight = (rows: number) => `calc(${rows} * (13.125rem + 2px) - 0.5rem)`;
+const pendingRowsHeight = (rows: number) => `calc(${rows} * (13.875rem + 2px) - 0.5rem)`;
 
 interface Props {
   schema: OntologySchema;
@@ -263,23 +263,25 @@ const PropertyRow = memo(function PropertyRow({
   const nameErrorId = `property-name-error-${property.id}`;
 
   return (
-    <div className="flex flex-col gap-1.5 rounded border p-2" data-testid={`property-row-${property.id}`}>
+    <div className="flex flex-col gap-3 rounded border p-2" data-testid={`property-row-${property.id}`}>
       {/* WD-188: 편집 패널은 320px 고정이라 이름·자료형·단위·삭제를 한 줄에 두면 이름 칸 글자 영역이
           17px 만 남아 「floors」가 「flo」로, 자료형이 「numbe」로 잘렸다. 그래서 두 줄로 나눈다 —
           1줄 = 이름(남는 폭 전부) + 삭제, 2줄 = 자료형 + 단위(반씩). DOM 순서를 화면 순서와 같게 둬
           Tab 이 이름 → 삭제 → 자료형 → 단위 → 설명으로 보이는 대로 흐른다(CSS 로 위치만 옮기면
           포커스 순서가 화면과 어긋난다). 삭제는 확인 창을 거치므로 Tab 길목에 있어도 바로 지워지지 않는다. */}
-      {/* WD-1780: 값이 차 있어도 칸의 뜻을 알 수 있게 보이는 라벨을 둔다. 삭제 버튼은 items-end 로 이름 입력 아래끝에 맞춘다. */}
-      <div className="flex items-end gap-1.5">
-        <div className="min-w-0 flex-1 space-y-2">
-          {/* 필수 칸은 타입 이름과 같이 별표(aria-hidden)로 보이고 aria-required 로 알린다 */}
-          <Label htmlFor={`property-name-${property.id}`}>
-            <span>
-              이름 <RequiredMark />
-            </span>
-          </Label>
+      {/* WD-1780: 값이 차 있어도 칸의 뜻을 알 수 있게 보이는 라벨을 둔다. 삭제 버튼은 이름 입력과 한 줄에 두고 오류는 그 아래에
+          내어, 오류가 떠도 버튼이 입력 옆에 남는다. 필드 간격(gap-3)은 라벨~입력(space-y-2)보다 넓어 라벨이 자기 칸에 붙어 보인다. */}
+      <div className="min-w-0 space-y-2">
+        {/* 필수 칸은 타입 이름과 같이 별표(aria-hidden)로 보이고 aria-required 로 알린다 */}
+        <Label htmlFor={`property-name-${property.id}`}>
+          <span>
+            이름 <RequiredMark />
+          </span>
+        </Label>
+        <div className="flex items-center gap-1.5">
           <Input
             id={`property-name-${property.id}`}
+            className="min-w-0 flex-1"
             aria-required="true"
             aria-label={`${entityType} 속성 이름`}
             aria-invalid={nameField.error ? true : undefined}
@@ -289,17 +291,23 @@ const PropertyRow = memo(function PropertyRow({
             onChange={(e) => nameField.onChange(e.target.value)}
             onBlur={nameField.onBlur}
           />
+          {/* 확인 없이 즉시 삭제되던 결함(#419) — 엔티티 타입 삭제(DeleteTypeConfirm)와 동일한
+              AlertDialog 패턴을 범용 DeleteConfirmDialog로 적용한다. 속성 삭제는 FK CASCADE 파급이
+              없어(커스텀 목록 불필요) 전용 컴포넌트 대신 범용을 그대로 쓴다. */}
+          <PropertyDeleteButton
+            label={`${entityType} 속성 삭제`}
+            itemName={`${entityType}.${property.name}`}
+            mappingUsage={mappingUsage}
+            onConfirm={() => onDelete(property.id)}
+            onOpenChange={onDeleteOpenChange}
+          />
         </div>
-        {/* 확인 없이 즉시 삭제되던 결함(#419) — 엔티티 타입 삭제(DeleteTypeConfirm)와 동일한
-            AlertDialog 패턴을 범용 DeleteConfirmDialog로 적용한다. 속성 삭제는 FK CASCADE 파급이
-            없어(커스텀 목록 불필요) 전용 컴포넌트 대신 범용을 그대로 쓴다. */}
-        <PropertyDeleteButton
-          label={`${entityType} 속성 삭제`}
-          itemName={`${entityType}.${property.name}`}
-          mappingUsage={mappingUsage}
-          onConfirm={() => onDelete(property.id)}
-          onOpenChange={onDeleteOpenChange}
-        />
+        {/* WD-1683: role="alert" — 오류가 생기는 즉시 스크린리더가 낭독한다(생성 폼 WD-1546 과 동일) */}
+        {nameField.error && (
+          <p id={nameErrorId} role="alert" className="text-xs text-destructive">
+            {nameField.error}
+          </p>
+        )}
       </div>
       <div className="grid grid-cols-2 gap-1.5">
         <div className="min-w-0 space-y-2">
@@ -332,12 +340,6 @@ const PropertyRow = memo(function PropertyRow({
           onBlur={descriptionField.onBlur}
         />
       </div>
-      {/* WD-1683: role="alert" — 오류가 생기는 즉시 스크린리더가 낭독한다(생성 폼 WD-1546 과 동일) */}
-      {nameField.error && (
-        <p id={nameErrorId} role="alert" className="text-xs text-destructive">
-          {nameField.error}
-        </p>
-      )}
     </div>
   );
 });
@@ -620,7 +622,8 @@ function EditEntityForm({
 
   // 새 속성 추가 폼 — 자동 저장 대상이 아니라 명시적 버튼 클릭으로만 커밋되는 별도 상태.
   const [newProp, setNewProp] = useState({ name: '', dataType: 'text' as 'text' | 'number' | 'date', unit: '', description: '' });
-  const [newPropError, setNewPropError] = useState<string | null>(null);
+  // fromServer: 서버 실패는 이름 탓이 아닐 수 있어(500·403·통신 오류) 이름 칸 아래가 아니라 폼 맨 아래에 보인다(WD-1780).
+  const [newPropError, setNewPropError] = useState<{ message: string; fromServer: boolean } | null>(null);
   // 제출 중 버튼을 잠근다(I-2, S2 최종 리뷰) — CreateEntityTypeForm/CreateRelationForm은 이 가드를
   // 이미 갖고 있는데(리뷰 M-5) 이 폼만 빠져 있었다. 로컬 중복 검사만으로는 연타를 막지 못한다:
   // 두 번째 클릭 시점의 entity.properties는 첫 번째 응답이 아직 캐시를 갱신하기 전이라 새 이름이
@@ -667,7 +670,7 @@ function EditEntityForm({
     const name = newProp.name.trim();
     const error = validatePropertyName(name, entity.type, entity.properties.map((p) => p.name));
     if (error) {
-      setNewPropError(error);
+      setNewPropError({ message: error, fromServer: false });
       return;
     }
     setNewPropError(null);
@@ -698,7 +701,7 @@ function EditEntityForm({
           unit: newProp.unit.trim() || null,
         },
         {
-          onFailed: (message) => setNewPropError(message),
+          onFailed: (message) => setNewPropError({ message, fromServer: true }),
           onSucceeded: () => {
             // 인라인 오류는 그 요청이 성공한 이상 언제나 지운다 — 재시도가 옛 값으로 성공해도 지금 입력이
             // 남아 있으면 오류만 치워, 사용자가 고친 값을 바로 다시 제출할 수 있게 한다.
@@ -732,6 +735,15 @@ function EditEntityForm({
   // 문구가 정상 사용 경로에 노출되지 않게 한다. OntologyPage와 조건이 같아 ontology-validation.ts로
   // 옮겼다(리뷰 M-3).
   const isLastActiveType = isLastActiveEntityType(schema, status);
+
+  // WD-1683: role="alert" — 새 속성 추가 오류를 즉시 낭독. 자리는 원인에 따라 둘 중 하나다.
+  const newPropErrorText = newPropError && (
+    <p id="new-property-error" role="alert" className="text-xs text-destructive">
+      {newPropError.message}
+    </p>
+  );
+
+  const newPropNameInvalid = newPropError?.fromServer === false;
 
   return (
     <div className="flex flex-col gap-4" data-testid="entity-inspector">
@@ -844,7 +856,7 @@ function EditEntityForm({
         {/* 새 속성 추가 폼 — 예약어/중복은 API 호출 없이 여기서 막는다(#329 이식: aria-invalid/describedby). */}
         {/* WD-188: 기존 속성 행과 같은 두 줄 배치 — 1줄 = 이름(전체 폭), 2줄 = 자료형 + 단위(반씩).
             삭제 버튼이 없으니 1줄은 이름만 둔다. */}
-        <div className="flex flex-col gap-1.5 rounded border border-dashed p-2" data-testid="add-property-form">
+        <div className="flex flex-col gap-3 rounded border border-dashed p-2" data-testid="add-property-form">
           <div className="min-w-0 space-y-2">
             <Label htmlFor="new-property-name">
               <span>
@@ -856,8 +868,8 @@ function EditEntityForm({
               aria-required="true"
               aria-label="새 속성 이름"
               maxLength={ONTOLOGY_NAME_MAX_LENGTH}
-              aria-invalid={newPropError ? true : undefined}
-              aria-describedby={newPropError ? 'new-property-error' : undefined}
+              aria-invalid={newPropNameInvalid ? true : undefined}
+              aria-describedby={newPropNameInvalid ? 'new-property-error' : undefined}
               value={newProp.name}
               onChange={(e) => {
                 setNewProp((p) => ({ ...p, name: e.target.value }));
@@ -866,6 +878,7 @@ function EditEntityForm({
                 setNewPropError(null);
               }}
             />
+            {newPropNameInvalid && newPropErrorText}
           </div>
           <div className="grid grid-cols-2 gap-1.5">
             <div className="min-w-0 space-y-2">
@@ -887,7 +900,7 @@ function EditEntityForm({
               </Select>
             </div>
             <div className="min-w-0 space-y-2">
-              <Label htmlFor="new-property-unit">단위(선택)</Label>
+              <Label htmlFor="new-property-unit">단위</Label>
               <Input
                 id="new-property-unit"
                 aria-label="새 속성 단위"
@@ -897,7 +910,7 @@ function EditEntityForm({
             </div>
           </div>
           <div className="min-w-0 space-y-2">
-            <Label htmlFor="new-property-description">설명(선택)</Label>
+            <Label htmlFor="new-property-description">설명</Label>
             <Input
               id="new-property-description"
               aria-label="새 속성 설명"
@@ -905,12 +918,7 @@ function EditEntityForm({
               onChange={(e) => setNewProp((p) => ({ ...p, description: e.target.value }))}
             />
           </div>
-          {/* WD-1683: role="alert" — 새 속성 추가 오류를 즉시 낭독 */}
-          {newPropError && (
-            <p id="new-property-error" role="alert" className="text-xs text-destructive">
-              {newPropError}
-            </p>
-          )}
+          {!newPropNameInvalid && newPropErrorText}
         </div>
       </div>
 

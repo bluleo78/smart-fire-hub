@@ -558,7 +558,8 @@ describe('온톨로지 — 상태 배너와 빈 상태', () => {
     await chooseOntology(user, /건축물 대장/);
     await user.click(await screen.findByRole('button', { name: '수정 모드' }));
     await user.click(await screen.findByTestId('outline-entity-1'));
-    const desc = await screen.findByLabelText('설명', { exact: true });
+    // 새 속성 폼에도 「설명」 라벨이 있어 접근 이름으로 타입 설명 칸을 고른다
+    const desc = await screen.findByRole('textbox', { name: '설명' });
     await user.clear(desc);
     await user.type(desc, '수정됨');
     await user.tab(); // 칸을 벗어날 때 자동 저장된다
