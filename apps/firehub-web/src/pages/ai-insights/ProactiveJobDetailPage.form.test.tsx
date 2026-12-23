@@ -93,6 +93,20 @@ describe('스마트 작업 새 폼 — 「만들기」 비활성 안내 (WD-812)
     sections: [{ key: 'summary', type: 'text', label: '핵심 요약', instruction: '요약하세요.', required: true }],
   };
 
+  // 새 작업에는 실행 이력 탭이 없어 이 주소는 개요다 — 개요를 누른 초점까지 막으면 Radix 의 클릭 표시가 남아
+  // 다음 Tab 진입이 탭 목록 상자에서 멈춘다 (WD-1779 리뷰 후속)
+  it('실행 이력 탭 주소로 연 새 작업에서 개요 탭을 누른 뒤 Tab 으로 돌아와도 개요 탭에 초점이 온다', async () => {
+    const { user } = renderNew({ path: NEW_PATH + '?tab=executions' });
+    const overview = await screen.findByRole('tab', { name: '개요' });
+    await user.click(overview);
+    await user.tab({ shift: true });
+    expect(screen.getByRole('tablist')).not.toContainElement(document.activeElement as HTMLElement);
+
+    await user.tab();
+
+    expect(overview).toHaveFocus();
+  });
+
   it('새 작업: 열자마자 이름·프롬프트 아래 안내가 보이고 칸에 이어진다', async () => {
     renderNew();
     await newReady();
