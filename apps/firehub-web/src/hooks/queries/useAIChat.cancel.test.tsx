@@ -19,6 +19,7 @@ import {
   hasActiveLeaveGuard,
   resetGuardRegistryForTest,
   runConfirmedLeaveAction,
+  runGuardedAction,
 } from '../../lib/unsaved-changes-guard-registry';
 import { useAIChat } from './useAIChat';
 
@@ -173,6 +174,33 @@ describe('useAIChat — 확정한 이탈 동작 중 새로고침 확인 (WD-1800
     runConfirmedLeaveAction(() => new Promise(() => {}));
     expect(unloadBlocked()).toBe(false);
     expect(hasActiveLeaveGuard()).toBe(false);
+
+    unmount();
+  });
+});
+
+describe('useAIChat — 답변 중 로그아웃·전환 (WD-1821)', () => {
+  afterEach(() => resetGuardRegistryForTest());
+
+  it('답변 중 로그아웃·전환은 onLeaveAction 에 맡기고, 답변이 끝나면 맡기지 않는다 (WD-1821)', async () => {
+    const onLeaveAction = vi.fn(() => true);
+    const action = vi.fn(async () => {});
+    const { result, unmount } = renderHook(() => useAIChat({ onLeaveAction }), { wrapper });
+    await act(async () => {
+      await result.current.sendMessage('긴 답을 해줘');
+    });
+
+    act(() => runGuardedAction(action));
+    expect(onLeaveAction).toHaveBeenCalledTimes(1);
+    expect(onLeaveAction).toHaveBeenCalledWith(action);
+    expect(action).not.toHaveBeenCalled();
+    // 맡기만 했을 뿐 확정이 아니라 새로고침 확인은 그대로다
+    expect(unloadBlocked()).toBe(true);
+
+    act(() => streams[0].onEvent({ type: 'done', inputTokens: 1 }));
+    act(() => runGuardedAction(action));
+    expect(action).toHaveBeenCalledTimes(1);
+    expect(onLeaveAction).toHaveBeenCalledTimes(1);
 
     unmount();
   });

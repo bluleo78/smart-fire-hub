@@ -195,6 +195,36 @@ describe('가드에 맡기는 동작 — runGuardedAction · runConfirmedLeaveAc
     expect(action).not.toHaveBeenCalled();
   });
 
+  it('폼 가드가 없고 AI 답변 같은 차단 조건이 막고 있으면 그 조건에 맡기고 부르지 않는다 (WD-1821)', () => {
+    const intercept = vi.fn(() => true);
+    registerLeaveBlocker(() => true, intercept);
+    const action = vi.fn(() => Promise.resolve());
+    runGuardedAction(action);
+    expect(intercept).toHaveBeenCalledWith(action);
+    expect(action).not.toHaveBeenCalled();
+    expect(isLeaveActionConfirmed()).toBe(false);
+  });
+
+  it('막고 있지 않거나 맡는 함수가 없는 차단 조건이면 바로 실행한다 (WD-1821)', () => {
+    const intercept = vi.fn(() => true);
+    registerLeaveBlocker(() => false, intercept);
+    registerLeaveBlocker(() => true);
+    const action = vi.fn(() => Promise.resolve());
+    runGuardedAction(action);
+    expect(intercept).not.toHaveBeenCalled();
+    expect(action).toHaveBeenCalledTimes(1);
+  });
+
+  it('폼 가드와 차단 조건이 함께 막으면 폼 가드만 한 번 묻는다 (WD-1821)', () => {
+    const formIntercept = vi.fn(() => true);
+    const blockerIntercept = vi.fn(() => true);
+    registerActiveGuard({ ...base, isDirty: () => true, interceptAction: formIntercept });
+    registerLeaveBlocker(() => true, blockerIntercept);
+    runGuardedAction(vi.fn(() => Promise.resolve()));
+    expect(formIntercept).toHaveBeenCalledTimes(1);
+    expect(blockerIntercept).not.toHaveBeenCalled();
+  });
+
   describe('확정 실행', () => {
     beforeEach(() => void vi.useFakeTimers());
     afterEach(() => void vi.useRealTimers());
@@ -228,6 +258,26 @@ describe('가드에 맡기는 동작 — runGuardedAction · runConfirmedLeaveAc
       endLogout();
       await vi.advanceTimersByTimeAsync(LEAVE_ACTION_SETTLE_MS);
       expect(isLeaveActionConfirmed()).toBe(false);
+    });
+
+    it('묻지 않고 실행한 동작도 도는 동안은 막지 않고, 실패해 화면이 남으면 다시 막는다 (WD-1821)', async () => {
+      let fail: (error: Error) => void = () => {};
+      runGuardedAction(() => new Promise((_resolve, reject) => { fail = reject; }));
+      registerLeaveBlocker(() => true); // 요청을 기다리는 동안 답변이 시작됨
+      expect(hasActiveLeaveGuard()).toBe(false);
+      fail(new Error('403'));
+      await vi.advanceTimersByTimeAsync(LEAVE_ACTION_SETTLE_MS);
+      expect(hasActiveLeaveGuard()).toBe(true);
+    });
+
+    it('확정한 동작이 도는 동안 다시 시작한 동작은 차단 조건이 막고 있어도 묻지 않고 실행한다 (WD-1821)', () => {
+      const intercept = vi.fn(() => true);
+      registerLeaveBlocker(() => true, intercept);
+      runConfirmedLeaveAction(() => new Promise(() => {}));
+      const action = vi.fn(() => Promise.resolve());
+      runGuardedAction(action);
+      expect(intercept).not.toHaveBeenCalled();
+      expect(action).toHaveBeenCalledTimes(1);
     });
   });
 });

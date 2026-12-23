@@ -7,6 +7,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import type { UserEvent } from '@testing-library/user-event';
 import { ThemeProvider } from 'next-themes';
+import { type ReactElement, useState } from 'react';
 import { Route, Routes } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -15,7 +16,7 @@ import { resetGuardRegistryForTest } from '@/lib/unsaved-changes-guard-registry'
 import { AfterBoot, captureRequests, expectNoRequest, renderCommon, resetAuthGlobals } from '@/pages/commonTest.test-helpers';
 import { GuardedScreen } from '@/test/GuardedScreen';
 import { renderScreen } from '@/test/renderScreen';
-import { findGuardDialog } from '@/test/screenAssertions';
+import { findGuardDialog, unloadBlocked } from '@/test/screenAssertions';
 
 import { UserNav } from './UserNav';
 
@@ -157,17 +158,28 @@ describe('사용자 메뉴 이동의 이탈 확인 (WD-1787)', () => {
 });
 
 describe('로그아웃의 이탈 확인 (WD-1800)', () => {
-  /** 실제 AuthProvider(부팅 갱신) 위에 사용자 메뉴와 폼 화면을 올린다 */
-  function renderLogout(dirty: boolean) {
+  /** 단추를 눌러야 dirty 가 되는 폼 화면 — 로그아웃을 시작한 뒤에 고치는 상황을 만든다 (WD-1821) */
+  function LateDirtyScreen() {
+    const [dirty, setDirty] = useState(false);
+    return (
+      <>
+        <button onClick={() => setDirty(true)}>고치기</button>
+        <GuardedScreen dirty={dirty} />
+      </>
+    );
+  }
+
+  /** 실제 AuthProvider(부팅 갱신) 위에 사용자 메뉴와 폼 화면을 올린다. respond 로 로그아웃 응답을 바꾼다 */
+  function renderLogout(screenElement: ReactElement, respond?: () => Promise<unknown>) {
     localStorage.setItem('hasSession', 'true');
     const replace = vi.spyOn(window.location, 'replace').mockImplementation(() => {});
-    const logout = captureRequests('post', '/auth/logout');
+    const logout = captureRequests('post', '/auth/logout', respond);
     const view = renderCommon(
       <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
         <AuthProvider>
           <AfterBoot>
             <UserNav />
-            <GuardedScreen dirty={dirty} />
+            {screenElement}
           </AfterBoot>
         </AuthProvider>
       </ThemeProvider>,
@@ -182,7 +194,7 @@ describe('로그아웃의 이탈 확인 (WD-1800)', () => {
   }
 
   it('편집 중 로그아웃은 묻고, 취소하면 로그아웃 요청 없이 편집이 남으며, 다시 골라 이탈하면 로그아웃한다', async () => {
-    const { user, replace, logout } = renderLogout(true);
+    const { user, replace, logout } = renderLogout(<GuardedScreen dirty />);
     await user.type(await screen.findByRole('textbox', { name: '메모' }), '작성 중');
 
     await pickLogout(user);
@@ -198,10 +210,24 @@ describe('로그아웃의 이탈 확인 (WD-1800)', () => {
   });
 
   it('변경이 없으면 묻지 않고 바로 로그아웃한다', async () => {
-    const { user, replace, logout } = renderLogout(false);
+    const { user, replace, logout } = renderLogout(<GuardedScreen dirty={false} />);
     await pickLogout(user);
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     await waitFor(() => expect(replace).toHaveBeenCalledWith('/login'));
     expect(logout.calls).toHaveLength(1);
+  });
+
+  it('로그아웃 응답을 기다리는 동안 폼을 고쳐도 브라우저 확인이 걸리지 않는다 (WD-1821)', async () => {
+    // 단언이 끝날 때까지 응답을 붙잡는 로그아웃
+    let respond: () => void = () => {};
+    const held = new Promise((resolve) => { respond = () => resolve({}); });
+    const { user, replace, logout } = renderLogout(<LateDirtyScreen />, () => held);
+    await pickLogout(user);
+    await waitFor(() => expect(logout.calls).toHaveLength(1));
+    await user.click(screen.getByRole('button', { name: '고치기' }));
+    expect(unloadBlocked()).toBe(false);
+    // 붙잡은 응답을 풀어 끝나지 않은 요청을 남기지 않는다
+    respond();
+    await waitFor(() => expect(replace).toHaveBeenCalledWith('/login'));
   });
 });

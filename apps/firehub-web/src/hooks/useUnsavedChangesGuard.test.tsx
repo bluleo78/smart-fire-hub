@@ -47,6 +47,7 @@ vi.mock('../lib/unsaved-changes-guard-registry', () => ({
   markAllGuardsLeaving: () => () => registered.rearmAll?.(),
   // (WD-1800) 이 파일은 동작 맡기기를 쓰지 않는다.
   isLeaveActionConfirmed: () => false,
+  isLeaveActionRunning: () => false,
 }));
 
 /**

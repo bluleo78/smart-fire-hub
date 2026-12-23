@@ -11,7 +11,7 @@ import { buildScreenContext, type ScreenEntityKind, type ScreenNameLookup } from
 import { getInvalidationKeys } from '../../components/ai/widgets/invalidationMap';
 import { buildNavigationContext } from '../../components/ai/widgets/routes';
 import { extractApiError, isClientError, isForbiddenError, isNotFoundError } from '../../lib/api-error';
-import { isLeaveActionConfirmed, registerLeaveBlocker } from '../../lib/unsaved-changes-guard-registry';
+import { isLeaveActionRunning, type LeaveAction, registerLeaveBlocker } from '../../lib/unsaved-changes-guard-registry';
 import type { AIAttachment, AIMessage, AISession, AIStreamEvent, CanvasLayout } from '../../types/ai';
 import { dashboardDetailKey } from './useAnalytics';
 import { datasetDetailKey } from './useDatasets';
@@ -109,6 +109,8 @@ export function usePendingSessionDeletes(): Set<number> {
 
 export function useAIChat(options?: {
   onCanvasWidget?: (widget: { id: string; toolName: string; input: Record<string, unknown>; canvas?: CanvasLayout }) => void;
+  /** 답변·업로드 중의 로그아웃·전환을 맡는다. true: 확인 창이 맡아 열려 있다. 없으면 맡지 않는다 (WD-1821) */
+  onLeaveAction?: (action: LeaveAction) => boolean;
 }) {
   const queryClient = useQueryClient();
   const [messages, setMessages] = useState<AIMessage[]>([]);
@@ -183,6 +185,12 @@ export function useAIChat(options?: {
     onCanvasWidgetRef.current = options?.onCanvasWidget;
   });
 
+  // 차단 조건은 스트리밍 시작 때 등록되므로, onLeaveAction 도 ref 로 최신 것을 읽는다 (WD-1821)
+  const onLeaveActionRef = useRef(options?.onLeaveAction);
+  useEffect(() => {
+    onLeaveActionRef.current = options?.onLeaveAction;
+  });
+
   // 생성된 Blob URL을 추적하여 컴포넌트 언마운트 또는 세션 교체 시 일괄 해제 (메모리 누수 방지)
   const blobUrlsRef = useRef<string[]>([]);
 
@@ -213,8 +221,8 @@ export function useAIChat(options?: {
   useEffect(() => {
     if (!isStreaming && !isUploading) return;
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
-      // (WD-1800) 「이탈」을 확정한 로그아웃·전환의 하드 이동은 다시 묻지 않는다.
-      if (isLeaveActionConfirmed()) return;
+      // (WD-1800·WD-1821) 진행 중인 로그아웃·전환의 하드 이동은 묻지 않는다 — 물을 것은 요청 전에 물었다.
+      if (isLeaveActionRunning()) return;
       e.preventDefault();
       e.returnValue = '';
     };
@@ -222,7 +230,11 @@ export function useAIChat(options?: {
     // 같은 조건(스트리밍/업로드 중)을 「떠나기 막는 것」 집합에도 등록한다 (WD-1122). beforeunload 리스너는 가드 레지스트리 밖이라
     // client.ts 의 만료 표식이 「가드 없음」으로 오판해 같은 화면의 배경 요청마다 로그인 이동·확인 창을 되풀이했다.
     // 위에서 막혀 있을 때만 이 지점에 오므로 항상 true 를 돌려주면 되고, 정리 시 리스너와 함께 해제한다.
-    const unregisterLeaveBlocker = registerLeaveBlocker(() => true);
+    // 로그아웃·전환은 요청을 보내기 전에 앱 확인 창이 맡아 묻는다 (WD-1821)
+    const unregisterLeaveBlocker = registerLeaveBlocker(
+      () => true,
+      (action) => onLeaveActionRef.current?.(action) ?? false,
+    );
     return () => {
       window.removeEventListener('beforeunload', handleBeforeUnload);
       unregisterLeaveBlocker();

@@ -16,6 +16,7 @@ import {
   type ActiveGuardEntry,
   bypassNextPopstateGuard,
   isLeaveActionConfirmed,
+  isLeaveActionRunning,
   type LeaveAction,
   markAllGuardsLeaving,
   pickInterceptingGuard,
@@ -306,7 +307,8 @@ export function useUnsavedChangesGuard(
   // (3) 브라우저 탭 닫기·새로고침 가드
   useEffect(() => {
     const handler = (e: BeforeUnloadEvent) => {
-      if (guardActive()) e.preventDefault();
+      // (WD-1821) 묻지 않고 시작한 로그아웃·전환을 기다리는 동안 고친 폼도 그 하드 이동은 막지 않는다.
+      if (guardActive() && !isLeaveActionRunning()) e.preventDefault();
     };
     window.addEventListener('beforeunload', handler);
     return () => window.removeEventListener('beforeunload', handler);
