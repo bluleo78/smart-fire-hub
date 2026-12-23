@@ -88,18 +88,25 @@ describe('useAutosaveText 기준값', () => {
     expect(onCommit).toHaveBeenCalledWith('A3', expect.objectContaining({ baseline }));
   });
 
-  /** 저장마다 결과를 시험이 정하는 입력 칸. fail(n)·succeed(n) 은 n 번째 저장을 실패·성공시킨다 */
+  /** 저장마다 결과를 시험이 정하는 입력 칸. fail(n)·succeed(n) 은 n 번째 저장을 실패·성공시키고, saved(n) 은 그 저장의 onSaved 를 부른다 */
   function renderPending() {
     const finishes: ((result: string | undefined) => void)[] = [];
-    const onCommit = vi.fn(() => new Promise<string | undefined>((resolve) => finishes.push(resolve)));
-    const { result } = renderHook(() => useAutosaveText('A', onCommit));
+    const onCommit = vi.fn<(value: string, ctx: { options: { onSaved?: () => void } }) => Promise<string | undefined>>(
+      () => new Promise((resolve) => finishes.push(resolve)),
+    );
+    const { result, rerender } = renderHook(({ server }) => useAutosaveText(server, onCommit), {
+      initialProps: { server: 'A' },
+    });
     const save = async (value: string) => {
       act(() => result.current.onChange(value));
       await act(async () => result.current.onBlur());
     };
     const fail = (n: number) => act(async () => finishes[n](undefined));
     const succeed = (n: number) => act(async () => finishes[n]('ok'));
-    return { onCommit, save, fail, succeed };
+    const saved = (n: number) => act(() => onCommit.mock.calls[n][1].options.onSaved!());
+    const server = (value: string) => rerender({ server: value });
+    const blur = () => act(async () => result.current.onBlur());
+    return { result, onCommit, save, blur, fail, succeed, saved, server };
   }
 
   // WD-1750: 뒤 저장의 기준값은 앞 저장의 값이다 — 둘 다 실패하면 서버에 있는 것은 처음 본 값이다.
@@ -170,5 +177,77 @@ describe('useAutosaveText 기준값', () => {
     await fail(3);
     await save('F');
     expect(onCommit).toHaveBeenLastCalledWith('F', expect.objectContaining({ baseline: 'C' }));
+  });
+
+  // WD-1791: 겹친 저장 중 되돌린 저장이 503 이면, 앞 저장이 저장한 값이 서버에 있다 — 되돌린 입력은 남아야 한다.
+  it.each([
+    ['성공', false],
+    ['실패', true],
+  ])('앞 저장이 성공하고 되돌린 저장이 실패하면 되돌린 값이 남는다(%s 먼저)', async (_name, failFirst) => {
+    const { result, onCommit, save, blur, fail, succeed, saved, server } = renderPending();
+    await save('X');
+    await save('A');
+    if (failFirst) await fail(1);
+    await saved(0);
+    await succeed(0);
+    server('X');
+    if (!failFirst) await fail(1);
+    expect(result.current.value).toBe('A');
+    expect(result.current.isDirty).toBe(true);
+    await blur();
+    expect(onCommit).toHaveBeenLastCalledWith('A', expect.objectContaining({ baseline: 'X' }));
+  });
+
+  it('되돌린 저장도 앞 저장도 실패하면 처음 서버 값으로 돌아가 편집이 없다', async () => {
+    const { result, save, fail } = renderPending();
+    await save('X');
+    await save('A');
+    await fail(1);
+    await fail(0);
+    expect(result.current.value).toBe('A');
+    expect(result.current.isDirty).toBe(false);
+  });
+
+  it.each([
+    ['저장', false],
+    ['실패', true],
+  ])('재시도로 앞 값이 저장되고 새 저장이 실패하면 기준값은 재시도로 저장된 값이다(%s 먼저)', async (_name, failFirst) => {
+    const { onCommit, save, fail, saved, server } = renderPending();
+    await save('B');
+    await fail(0);
+    await save('C');
+    if (failFirst) await fail(1);
+    await saved(0);
+    server('B');
+    if (!failFirst) await fail(1);
+    await save('D');
+    expect(onCommit).toHaveBeenLastCalledWith('D', expect.objectContaining({ baseline: 'B' }));
+  });
+
+  it('재시도 저장 뒤 겹친 저장 둘이 모두 실패해도 기준값은 재시도로 저장된 값이다', async () => {
+    const { onCommit, save, fail, saved } = renderPending();
+    await save('B');
+    await fail(0);
+    await save('C');
+    await save('D');
+    await saved(0);
+    await fail(1);
+    await fail(2);
+    await save('E');
+    expect(onCommit).toHaveBeenLastCalledWith('E', expect.objectContaining({ baseline: 'B' }));
+  });
+
+  it('내 저장이 성공한 뒤 남이 바꾼 값으로는 기준값을 올리지 않는다', async () => {
+    const { result, onCommit, save, blur, fail, succeed, saved, server } = renderPending();
+    await save('X');
+    await save('A');
+    await saved(0);
+    await succeed(0);
+    server('X');
+    server('T');
+    await fail(1);
+    await blur();
+    expect(onCommit).toHaveBeenLastCalledWith('A', expect.objectContaining({ baseline: 'X' }));
+    expect(result.current.value).toBe('A');
   });
 });
