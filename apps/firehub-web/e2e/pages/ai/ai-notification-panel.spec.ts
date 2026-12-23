@@ -397,6 +397,70 @@ test.describe('AI 인사이트 알림 패널', () => {
     });
   });
 
+  // WD-1798: 「전체 읽음」·「더 보기」는 요청 중 disabled 가 되거나 사라져 초점이 body 로 떨어졌다.
+  // 비활성·제거된 버튼의 초점과 다음 Tab 자리는 실제 브라우저만 정하므로 E2E 로 확인한다.
+  test.describe('패널 버튼의 키보드 초점 (WD-1798)', () => {
+    test('「전체 읽음」을 Enter 로 눌러도 요청 중에는 버튼이, 버튼이 사라지면 패널이 초점을 갖는다', { tag: '@input' }, async ({
+      authenticatedPage: page,
+    }) => {
+      await mockApi(page, 'GET', '/api/v1/proactive/messages', messages);
+      await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 1 });
+      await mockApi(page, 'PUT', '/api/v1/proactive/messages/read-all', {});
+      // 요청 중 상태를 시간에 기대지 않고 보도록 응답을 붙잡는다
+      const { release } = await holdRequests(page, '/api/v1/proactive/messages/read-all', 'PUT');
+      // 안 읽음 수 1 을 다시 받도록 재진입한다
+      await page.goto('/', { waitUntil: 'commit' });
+      await page.getByRole('button', { name: bellSelector }).first().click();
+
+      const panel = page.getByRole('dialog', { name: 'AI 인사이트 알림' });
+      const markAll = panel.getByRole('button', { name: /전체를 읽음 처리/ });
+      await markAll.focus();
+      await page.keyboard.press('Enter');
+
+      // 잠긴 것(요청 중)을 먼저 확인한 뒤 초점을 본다 — 잠기기 전에 보면 거짓 통과한다
+      await expect(markAll).toBeDisabled();
+      await expect(markAll).toBeFocused();
+
+      // 읽음 처리 뒤의 안 읽음 수는 0 — 버튼이 사라진다
+      await mockApi(page, 'GET', '/api/v1/proactive/messages/unread-count', { count: 0 });
+      release();
+
+      await expect(markAll).toHaveCount(0);
+      await expect(panel).toBeFocused();
+      await page.keyboard.press('Tab');
+      await expect(panel.getByRole('button', { name: '알림 패널 닫기' })).toBeFocused();
+    });
+
+    test('「더 보기」를 Enter 로 누르면 요청 중에는 버튼이, 받은 뒤에는 새로 받은 첫 알림이 초점을 갖는다', { tag: '@input' }, async ({
+      authenticatedPage: page,
+    }) => {
+      const all = Array.from({ length: 80 }, (_, i) => ({ ...messages[1], id: i + 1, title: `알림 ${i + 1}번` }));
+      // 서버처럼 limit 만큼만 돌려준다
+      await page.route(
+        (url) => url.pathname === '/api/v1/proactive/messages',
+        (route) => {
+          const limit = Number(new URL(route.request().url()).searchParams.get('limit'));
+          return route.fulfill({ contentType: 'application/json', body: JSON.stringify(all.slice(0, limit)) });
+        },
+      );
+      await page.getByRole('button', { name: bellSelector }).first().click();
+
+      const panel = page.getByRole('dialog', { name: 'AI 인사이트 알림' });
+      const loadMore = panel.getByRole('button', { name: '더 보기' });
+      await loadMore.focus();
+      // 첫 페이지를 받은 뒤에 붙잡는다 — 다음 쪽 요청만 멈춘다
+      const { release } = await holdRequests(page, '/api/v1/proactive/messages', 'GET');
+      await page.keyboard.press('Enter');
+
+      await expect(panel.getByRole('button', { name: '불러오는 중…' })).toBeFocused();
+      release();
+
+      const firstNew = panel.getByRole('button', { name: 'AI 인사이트: 알림 51번' });
+      await expect(firstNew).toBeFocused();
+      await expect(firstNew).toBeInViewport();
+    });
+  });
+
   // WD-1765: 상세를 열면 목록이 사라져, 돌아오면 맨 위로 가고 연 알림을 다시 찾아야 했다.
   test('목록 아래쪽 알림을 열었다가 돌아오면 보던 스크롤 자리에서 그 알림이 포커스를 받는다', { tag: '@layout' }, async ({
     authenticatedPage: page,

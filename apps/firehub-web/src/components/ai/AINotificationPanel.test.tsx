@@ -9,6 +9,7 @@ import { http, HttpResponse, type RequestHandler } from 'msw';
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { createGate } from '@/pages/admin/adminShared.test-helpers';
 import { renderScreen } from '@/test/renderScreen';
 import { captureRequests, expectNoRequest } from '@/test/screenAssertions';
 
@@ -699,5 +700,260 @@ describe('AINotificationPanel 목록으로 돌아올 때의 자리 (WD-1765)', (
 
     await waitFor(() => expect(queryItem()).not.toBeInTheDocument());
     expect(close).toHaveFocus();
+  });
+});
+
+// WD-1798: 두 버튼이 disabled 였던 탓에 누르는 순간·사라지는 순간 초점이 body 로 떨어졌다
+describe('AINotificationPanel 「전체 읽음」·「더 보기」 초점 (WD-1798)', () => {
+  const all = Array.from({ length: 140 }, (_, i) => createMessage({ id: i + 1, title: '알림 ' + (i + 1), read: false }));
+  const getPanel = () => screen.getByRole('dialog', { name: 'AI 인사이트 알림' });
+  const getClose = () => screen.getByRole('button', { name: '알림 패널 닫기' });
+  const itemOf = (id: number) => document.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
+
+  /** 「전체 읽음」 요청을 잡아 두는 패널. status 가 200 이면 이후 안 읽음 수가 0 이 된다 */
+  async function renderMarkAll(status = 200) {
+    const gate = createGate();
+    const puts: string[] = [];
+    let unread = 2;
+    const view = renderPanel(all.slice(0, 2), [
+      http.get('/api/v1/proactive/messages/unread-count', () => HttpResponse.json({ count: unread })),
+      http.put('/api/v1/proactive/messages/read-all', async ({ request }) => {
+        puts.push(request.url);
+        await gate.promise;
+        if (status === 200) unread = 0;
+        return HttpResponse.json({}, { status });
+      }),
+    ]);
+    const button = await screen.findByRole('button', { name: /전체를 읽음 처리/ });
+    button.focus();
+    return { view, button, puts, release: gate.release };
+  }
+
+  it('「전체 읽음」은 요청 중에도 초점을 지키고 겹쳐 보내지 않으며, 버튼이 사라지면 패널이 초점을 받는다', async () => {
+    const { view, button, puts, release } = await renderMarkAll();
+
+    await view.user.keyboard('{Enter}');
+    await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'true'));
+    expect(button).toHaveFocus();
+    expect(button).not.toHaveAttribute('disabled');
+    await view.user.keyboard('{Enter}');
+    expect(puts).toHaveLength(1);
+
+    release();
+
+    await waitFor(() => expect(button).not.toBeInTheDocument());
+    expect(getPanel()).toHaveFocus();
+    expect(puts).toHaveLength(1);
+  });
+
+  it('「전체 읽음」을 다시 그려지기 전에 두 번 눌러도 요청은 하나다', async () => {
+    const { button, puts, release } = await renderMarkAll();
+
+    act(() => {
+      button.click();
+      button.click();
+    });
+    await waitFor(() => expect(puts.length).toBeGreaterThan(0));
+    release();
+
+    await waitFor(() => expect(button).not.toBeInTheDocument());
+    expect(puts).toHaveLength(1);
+  });
+
+  it('「전체 읽음」이 실패하면 버튼과 초점이 남고 다시 누를 수 있다', async () => {
+    const { view, button, puts, release } = await renderMarkAll(500);
+
+    await view.user.keyboard('{Enter}');
+    await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'true'));
+    release();
+
+    await waitFor(() => expect(button).not.toHaveAttribute('aria-disabled'));
+    expect(button).toHaveFocus();
+    // 누르고 있는 Enter 의 반복은 실패할 때마다 다시 보내지 않는다(취소된 keydown 은 버튼을 누르지 않는다)
+    expect(fireEvent.keyDown(button, { key: 'Enter', repeat: true })).toBe(false);
+    await view.user.keyboard('{Enter}');
+    await waitFor(() => expect(puts).toHaveLength(2));
+  });
+
+  it('「전체 읽음」 요청 중 초점을 옮겼으면 끝난 뒤에도 빼앗지 않는다', async () => {
+    const { view, button, release } = await renderMarkAll();
+
+    await view.user.keyboard('{Enter}');
+    await view.user.tab();
+    expect(getClose()).toHaveFocus();
+    release();
+
+    await waitFor(() => expect(button).not.toBeInTheDocument());
+    expect(getClose()).toHaveFocus();
+  });
+
+  /**
+   * 첫 페이지는 바로, 그 뒤 「더 보기」 응답은 release 까지 잡아 두는 패널 — 「더 보기」에 초점을 둔 상태로 돌려준다.
+   * next 가 null 이면 400 으로 실패한다.
+   */
+  async function renderLoadMore(next: ProactiveMessage[] | null) {
+    const gate = createGate();
+    const limits: number[] = [];
+    const view = renderPanel(all.slice(0, 50), [
+      http.get('/api/v1/proactive/messages', async ({ request }) => {
+        const params = new URL(request.url).searchParams;
+        const limit = Number(params.get('limit'));
+        limits.push(limit);
+        if (limit === 50) return HttpResponse.json(all.slice(0, 50));
+        await gate.promise;
+        return next ? HttpResponse.json(next) : HttpResponse.json({ message: '잘못된 요청' }, { status: 400 });
+      }),
+      http.get('/api/v1/proactive/messages/unread-count', () => HttpResponse.json({ count: 0 })),
+    ]);
+    const button = (await screen.findByText('더 보기')) as HTMLButtonElement;
+    button.focus();
+    return { view, button, limits, release: gate.release };
+  }
+
+  /** 「더 보기」를 Enter 로 누르고 요청 중 상태가 된 것까지 확인한다 */
+  async function pressLoadMore({ view, button }: Awaited<ReturnType<typeof renderLoadMore>>) {
+    await view.user.keyboard('{Enter}');
+    await waitFor(() => expect(button).toHaveTextContent('불러오는 중…'));
+  }
+
+  it('「더 보기」는 받는 동안 남아 초점을 지키고, 받으면 새 첫 알림으로 옮긴다', async () => {
+    const panel = await renderLoadMore(all.slice(0, 80));
+    const { view, button, limits, release } = panel;
+
+    await pressLoadMore(panel);
+    expect(button).toHaveFocus();
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).not.toHaveAttribute('disabled');
+    await view.user.keyboard('{Enter}');
+    await waitFor(() => expect(limits).toContain(100));
+    expect(limits).not.toContain(150);
+
+    release();
+
+    await waitFor(() => expect(itemOf(51)).toHaveFocus());
+    expect(button).not.toBeInTheDocument();
+    expect(limits).not.toContain(150);
+  });
+
+  it('「더 보기」를 다시 그려지기 전에 두 번 눌러도 한 페이지만 더 받는다', async () => {
+    const { button, limits, release } = await renderLoadMore(all.slice(0, 80));
+
+    act(() => {
+      button.click();
+      button.click();
+    });
+    release();
+
+    await waitFor(() => expect(itemOf(51)).toHaveFocus());
+    expect(limits).toContain(100);
+    expect(limits).not.toContain(150);
+  });
+
+  it('더 남아 「더 보기」가 그대로여도 새 첫 알림으로 옮긴다', async () => {
+    const panel = await renderLoadMore(all.slice(0, 100));
+
+    await pressLoadMore(panel);
+    panel.release();
+
+    await waitFor(() => expect(itemOf(51)).toHaveFocus());
+    expect(screen.getByText('더 보기')).not.toHaveAttribute('aria-disabled');
+  });
+
+  it.each([
+    ['받는 사이 새 알림이 맨 위에 끼면 보던 마지막 알림의 다음으로', [createMessage({ id: 999, title: '새 알림' }), ...all.slice(0, 80)], 51],
+    ['새 알림이 하나도 없으면 마지막 알림으로', all.slice(0, 50), 50],
+    ['보던 마지막 알림이 사라졌으면 그 자리를 채운 알림으로', [...all.slice(0, 49), ...all.slice(50, 80)], 51],
+  ])('%s 간다', async (_, next, expectedId) => {
+    const panel = await renderLoadMore(next);
+
+    await pressLoadMore(panel);
+    panel.release();
+
+    await waitFor(() => expect(itemOf(expectedId)).toHaveFocus());
+  });
+
+  it('Enter 를 누르고 있어도 초점을 받은 새 알림이 저절로 열리지 않는다', async () => {
+    const panel = await renderLoadMore(all.slice(0, 80));
+    await pressLoadMore(panel);
+    panel.release();
+    await waitFor(() => expect(itemOf(51)).toHaveFocus());
+
+    // 브라우저는 keydown 이 취소되면 버튼을 누르지 않는다 — fireEvent 는 취소됐으면 false 를 돌려준다
+    expect(fireEvent.keyDown(itemOf(51)!, { key: 'Enter', repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(itemOf(51)!, { key: 'Enter' })).toBe(true);
+  });
+
+  it.each([
+    ['스크롤하지 않았으면 새 첫 알림이 보이게 옮긴다', 0, true],
+    ['그사이 스크롤했으면 보던 자리를 그대로 둔다', 30, false],
+  ])('「더 보기」를 기다리는 동안 %s', async (_, scrolledTo, moves) => {
+    const panel = await renderLoadMore(all.slice(0, 80));
+    const list = screen.getByRole('list', { name: 'AI 인사이트 알림 목록' });
+    await pressLoadMore(panel);
+    list.scrollTop = scrolledTo;
+    // happy-dom 은 배치를 재지 않으므로, 새 알림이 목록 아래로 500px 벗어난 것으로 둔다
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const isItem = this.dataset.messageId !== undefined;
+      return new DOMRect(0, isItem ? 500 : 0, 100, isItem ? 50 : 100);
+    });
+    panel.release();
+
+    await waitFor(() => expect(itemOf(51)).toHaveFocus());
+    rect.mockRestore();
+    expect(list.scrollTop !== scrolledTo).toBe(moves);
+  });
+
+  it('「더 보기」 조회가 실패해 목록이 비면 패널이 초점을 받는다', async () => {
+    const panel = await renderLoadMore(null);
+
+    await pressLoadMore(panel);
+    panel.release();
+
+    await waitFor(() => expect(panel.button).not.toBeInTheDocument());
+    expect(getPanel()).toHaveFocus();
+  });
+
+  it('「더 보기」를 기다리는 사이 초점을 옮겼으면 빼앗지 않는다', async () => {
+    const panel = await renderLoadMore(all.slice(0, 80));
+
+    await pressLoadMore(panel);
+    getClose().focus();
+    panel.release();
+
+    await waitFor(() => expect(itemOf(80)).not.toBeNull());
+    expect(getClose()).toHaveFocus();
+  });
+
+  it('「더 보기」를 기다리는 사이 필터를 바꾸면 새 목록에서 초점을 옮기지 않는다', async () => {
+    const panel = await renderLoadMore(all.slice(0, 80));
+
+    await pressLoadMore(panel);
+    // 마우스로 눌러도 초점이 버튼에 남는 브라우저(Safari)처럼, 초점을 옮기지 않고 탭만 누른다
+    fireEvent.click(screen.getByRole('tab', { name: /안 읽음/ }));
+    await waitFor(() => expect(panel.button).toHaveTextContent('더 보기'));
+
+    expect(panel.button).toHaveFocus();
+  });
+
+  it('필터를 바꿔 앞 목록이 남아 있는 동안 더 받을 것 없는 목록에 「더 보기」가 생기지 않는다', async () => {
+    const gate = createGate();
+    let unreadRequested = false;
+    const view = renderPanel(all.slice(0, 10), [
+      http.get('/api/v1/proactive/messages', async ({ request }) => {
+        if (new URL(request.url).searchParams.get('unreadOnly') === 'true') {
+          unreadRequested = true;
+          await gate.promise;
+        }
+        return HttpResponse.json(all.slice(0, 10));
+      }),
+    ]);
+    await screen.findByRole('button', { name: 'AI 인사이트: 알림 1 (안 읽음)' });
+
+    await view.user.click(screen.getByRole('tab', { name: /안 읽음/ }));
+    await waitFor(() => expect(unreadRequested).toBe(true));
+
+    expect(screen.queryByText('더 보기')).not.toBeInTheDocument();
+    expect(screen.queryByText('불러오는 중…')).not.toBeInTheDocument();
+    gate.release();
   });
 });
