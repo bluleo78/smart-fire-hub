@@ -12,6 +12,7 @@ vi.mock('./neo4j-client.js', () => ({ getSession: () => ({ run: runMock, close: 
 import { addRelation } from './relation-add.js';
 import { GraphTargetMissingError, OntologyConformanceError } from './graph-mutation-guard.js';
 import { CORE_ONTOLOGY } from './ontology.js';
+import { renamedOntology } from './__fixtures__/ontology.js';
 
 // `RETURN count(x) AS merged` 결과 모킹 — 실제 드라이버는 Integer를 주지만 plain number도 허용된다.
 function mergedCount(n: number) {
@@ -130,8 +131,26 @@ describe('addRelation', () => {
     // CAUSED_BY는 Incident -> Cause만 허용 — Building을 주어로 쓰면 스키마 위반이다.
     mockGraph(endpoints('Building', 'Cause'));
 
-    await expect(addRelation(CORE_ONTOLOGY, 9 as VerifiedOntologyId, INCIDENT_KEY, 'CAUSED_BY', CAUSE_KEY, [18]))
+    await expect(addRelation(CORE_ONTOLOGY, 9 as VerifiedOntologyId, '2:본관', 'CAUSED_BY', CAUSE_KEY, [18]))
       .rejects.toThrow(/Building -CAUSED_BY-> Cause/);
+    expect(runMock.mock.calls.some(([cypher]) => cypher.includes('MERGE'))).toBe(false);
+  });
+
+  // ── 타입 이름 변경(WD-1813) — 노드의 type 스탬프는 동기화 작업이 맞추기 전까지 옛 이름이다. ──
+  it('타입 이름을 바꾸고 노드에 옛 이름이 남아 있어도 적재하고 relationId 를 쓴다(WD-1813)', async () => {
+    mockGraph(endpoints('Incident', 'Cause'));
+
+    await addRelation(renamedOntology({ Cause: 'Origin' }), 9 as VerifiedOntologyId, INCIDENT_KEY, 'CAUSED_BY', CAUSE_KEY, [18]);
+
+    const mergeCall = runMock.mock.calls.find(([cypher]) => cypher.includes('MERGE'));
+    expect(mergeCall?.[1].relationId.toNumber()).toBe(2);
+  });
+
+  it('허용되지 않는 조합의 사유에는 지금 타입 이름이 나온다(WD-1813)', async () => {
+    mockGraph(endpoints('Building', 'Cause'));
+
+    await expect(addRelation(renamedOntology({ Building: 'Place' }), 9 as VerifiedOntologyId, '2:본관', 'CAUSED_BY', CAUSE_KEY, [18]))
+      .rejects.toThrow(/Place -CAUSED_BY-> Cause/);
     expect(runMock.mock.calls.some(([cypher]) => cypher.includes('MERGE'))).toBe(false);
   });
 
