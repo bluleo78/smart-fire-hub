@@ -2148,6 +2148,25 @@ describe('탭 잇달아 누르기 (WD-1757)', () => {
     });
     expectView('explore');
   });
+
+  // 지연 로딩 화면으로 가는 동안 — 주소는 이미 다음 화면이고 이 화면이 아직 보인다
+  it('다른 화면으로 떠나는 중에 지금 선택된 탭을 누르면 떠나는 이동을 되돌리지 않는다 (WD-1823)', async () => {
+    const { location } = await openModel();
+    act(() => {
+      window.history.pushState(null, '', '/next-page');
+      pressTab(tabOf('지식 모델'));
+    });
+    expect(location()).toBe('/next-page');
+  });
+
+  it('다른 화면으로 떠나는 중에 다른 탭을 누르면 이 화면에 남아 그 탭이 열린다 (WD-1823)', async () => {
+    await openModel();
+    act(() => {
+      window.history.pushState(null, '', '/next-page');
+      pressTab(tabOf('그래프 탐색'));
+    });
+    expectView('explore');
+  });
 });
 
 describe('온톨로지 선택과 탭을 잇달아 (WD-1822)', () => {
