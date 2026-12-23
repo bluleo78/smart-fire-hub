@@ -1737,6 +1737,41 @@ test.describe('지식그래프 캔버스 키보드 접근성 (#326, #327)', () =
     await expect(page.getByRole('tab', { name: /지식 모델/ })).toBeFocused();
   });
 
+  // WD-1762: 다른 세션이 보던 타입을 지우면 패널이 저절로 사라진다. 초점을 쥔 요소가 DOM 에서 빠질 때 초점이 body 로 떨어지는
+  // 것은 브라우저 동작이라 E2E(@input)로 지킨다. 온톨로지 삭제·패널 밖 초점은 ontology-read-type-panel.test.tsx 가 맡는다.
+  test('패널 안에 초점이 있을 때 보던 타입이 삭제되면 초점이 「지식 모델」 탭으로 간다 (WD-1762) @input', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupOntologyMocks(page);
+    let schema = createOntologySchema();
+    await page.route(
+      (url) => url.pathname === '/api/v1/ontology/1',
+      (route) => route.fulfill({ json: schema }),
+    );
+    // 60초 폴링을 기다리지 않고 넘기기 위해 goto 전에 시계를 가로챈다.
+    await page.clock.install();
+    await page.goto('/knowledge-graph/model');
+    const graph = page.getByTestId('schema-graph');
+    await expect(graph).toHaveAttribute('data-node-count', String(schema.entities.length));
+
+    await page.getByTestId('schema-graph-type-list').locator('[data-graph-item]').first().focus();
+    await page.keyboard.press('Enter');
+    const panel = page.getByTestId('type-detail-panel');
+    await expect(panel.getByRole('heading', { level: 2 })).toBeFocused();
+
+    const removed = schema.entities[0].type;
+    schema = {
+      ...schema,
+      schemaVersion: schema.schemaVersion + 1,
+      entities: schema.entities.filter((e) => e.type !== removed),
+      relations: schema.relations.filter((r) => r.subject !== removed && r.object !== removed),
+    };
+    await page.clock.fastForward(60_000);
+    await expect(graph).toHaveAttribute('data-node-count', String(schema.entities.length));
+    await expect(panel).toHaveCount(0);
+    await expect(page.getByRole('tab', { name: /지식 모델/ })).toBeFocused();
+  });
+
   // WD-1680: 좁은 폭(390px)에서는 읽기 상세 패널이 옆이 아니라 아래 시트(높이 65%)로 뜨고 X 로 닫힌다.
   // 컨테이너 쿼리 기하라 happy-dom 으로는 재지 못해 @layout 으로 남긴다.
   test('모바일에서 타입을 누르면 읽기 상세 패널이 아래 시트로 뜨고 X 로 닫힌다 (WD-1680) @layout', async ({

@@ -1644,10 +1644,16 @@ export default function OntologyPage() {
     [],
   );
 
+  // 읽기 상세 패널이 닫힌 뒤 초점을 되살릴지 정하는 기록(WD-1762) — 패널이 초점을 쥔 채 사라졌는지, 사용자가 다른 화면으로 옮겨 가는 중인지.
+  const readPanelHeldFocusRef = useRef(false);
+  const readPanelLeavingRef = useRef(false);
+
   // 스키마 탭에서 타입 클릭 → 인스턴스 탭으로 이동하며 해당 타입만 필터(드릴다운 브리지).
   const drillDown = (type: string) => {
     // 패널에서 넘어온 경우 돌아왔을 때 옛 패널이 남지 않게 읽기 선택을 비운다(WD-1680)
     setReadSelectedTypeId(null);
+    // 탭 이동은 한 박자 늦게 반영돼 그 사이 패널만 닫힌 렌더가 생긴다 — 저절로 닫힌 것으로 세지 않게 표시한다(WD-1762)
+    readPanelLeavingRef.current = true;
     // WD-1654: 타입이 하나뿐이면 그 타입만 고르는 것이 곧 「전부 켬」이다. 정규화하지 않으면
     // 필터가 걸린 것으로 보여 「전체」 버튼·필터 배너가 불필요하게 뜨므로 null(전체)로 되돌린다.
     setActiveTypes(normalizeActiveTypes(new Set([type]), currentTypeNames));
@@ -1660,6 +1666,19 @@ export default function OntologyPage() {
     tab === 'schema' && !showEditor && readSelectedTypeId != null
       ? (selectedSchema?.entities.find((e): e is typeof e & { id: number } => e.id === readSelectedTypeId) ?? null)
       : null;
+  // 보던 타입이 사라져(다른 세션이 타입이나 온톨로지를 삭제) 패널이 저절로 닫히면, 패널 안에 있던 초점이 body 로 떨어지므로
+  // 지금 탭으로 보낸다(WD-1762). 까닭을 가리지 않고 「지식 모델 읽기 화면에 남은 채 패널이 닫혔고 초점을 잃었다」로 본다 —
+  // X·Esc 와 온톨로지 고르기는 초점이 이미 다른 자리에 있어 걸리지 않고, 패널 밖에 둔 초점도 옮기지 않는다.
+  const readPanelOpen = readEntity !== null;
+  const onReadView = tab === 'schema' && !showEditor;
+  useEffect(() => {
+    if (readPanelOpen) return;
+    // 어느 길로 닫혔든 기록은 그때 쓰고 비운다 — 남겨 두면 다른 탭·수정 모드에서 돌아올 때 옛 기록으로 초점을 옮긴다.
+    const closedByItself = readPanelHeldFocusRef.current && !readPanelLeavingRef.current;
+    readPanelHeldFocusRef.current = false;
+    readPanelLeavingRef.current = false;
+    if (closedByItself && onReadView && isFocusDropped()) schemaTabRef.current?.focus();
+  }, [readPanelOpen, onReadView]);
   // 그 타입이 주어이거나 목적어인 관계만 — 타입 id 가 있으면 id 로, 없으면 이름으로 맞춘다.
   const readRelations = readEntity
     ? (selectedSchema?.relations.filter(
@@ -2366,6 +2385,8 @@ export default function OntologyPage() {
                 onDrillDown={drillDown}
                 // 돌아갈 타입 항목이 없으면 지금 탭으로 보낸다(WD-1743) — 칩·검색에 걸러져 항목이 사라졌거나 캔버스로 연 경우.
                 fallbackFocusRef={schemaTabRef}
+                // 저절로 닫힐 때 초점이 패널 안이었는지 받아 둔다(WD-1762).
+                heldFocusRef={readPanelHeldFocusRef}
               />
             </div>
           )}

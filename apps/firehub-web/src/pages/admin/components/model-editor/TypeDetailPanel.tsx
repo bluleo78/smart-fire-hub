@@ -1,5 +1,5 @@
 import { X } from 'lucide-react';
-import { type RefObject, useCallback, useEffect, useRef } from 'react';
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { useDockedPanelEscape } from '@/hooks/useOverlayEscape';
@@ -25,6 +25,8 @@ interface Props {
   onDrillDown: (type: string) => void;
   // 닫을 때 돌아갈 목록 항목이 없으면(사라짐·캔버스로 엶) 초점을 받을 대체 자리(WD-1743).
   fallbackFocusRef?: RefObject<HTMLElement | null>;
+  // 패널이 사라지는 순간 초점이 패널 안이었는지를 적어 주는 자리 — 저절로 닫힌 때 호출부가 초점을 옮길지 판단한다(WD-1762).
+  heldFocusRef?: RefObject<boolean>;
 }
 
 // 빈 문자열은 「—」 로 보여 「값이 없음」을 분명히 한다.
@@ -43,6 +45,7 @@ export default function TypeDetailPanel({
   onClose,
   onDrillDown,
   fallbackFocusRef,
+  heldFocusRef,
 }: Props) {
   const asideRef = useRef<HTMLElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -64,6 +67,15 @@ export default function TypeDetailPanel({
     target?.focus();
     onClose();
   }, [onClose, fallbackFocusRef]);
+
+  // 언마운트 순간 초점이 패널 안이었는지 적는다(WD-1762). layout effect 의 정리는 DOM 이 빠지기 전에 돌아 초점이 아직
+  // 패널 안이다 — 일반 effect 의 정리에서는 이미 body 로 떨어진 뒤라 알 수 없다.
+  useLayoutEffect(() => {
+    const aside = asideRef.current;
+    return () => {
+      if (heldFocusRef) heldFocusRef.current = !!aside?.contains(document.activeElement);
+    };
+  }, [heldFocusRef]);
 
   // 타입을 열 때마다(같은 타입 포함) 복귀 자리를 정하고 제목에 포커스를 옮긴다(순서가 바뀌면 제목이 기억된다).
   useEffect(() => {
