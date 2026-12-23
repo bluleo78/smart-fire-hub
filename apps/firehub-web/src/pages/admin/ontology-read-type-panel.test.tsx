@@ -69,6 +69,17 @@ describe('온톨로지 — 읽기 모드 타입 상세 패널(WD-1680)', () => {
     expect(screen.getAllByTestId('type-detail-panel')).toHaveLength(1);
   });
 
+  it('이미 열린 타입을 목록에서 다시 열면 제목으로 초점이 가고 닫으면 그 항목으로 돌아온다(WD-1738)', async () => {
+    const { user } = renderOntology('model', { handlers: ontologyHandlers() });
+    await openType(user, 'Incident');
+    await openType(user, 'Incident');
+    expect(within(panel()).getByRole('heading', { name: 'Incident' })).toHaveFocus();
+    await user.click(within(panel()).getByRole('button', { name: '상세 패널 닫기' }));
+    const list = screen.getByTestId('schema-graph-type-list');
+    const item = [...list.querySelectorAll<HTMLElement>('[data-graph-item]')].find((el) => el.textContent?.startsWith('Incident'));
+    expect(item).toHaveFocus();
+  });
+
   it('수정 모드를 켜면 패널이 사라지고 인스펙터가 뜨며, 끄면 패널 없이 돌아온다', async () => {
     const { user } = renderOntology('model', { handlers: ontologyHandlers() });
     await openType(user, 'Incident');

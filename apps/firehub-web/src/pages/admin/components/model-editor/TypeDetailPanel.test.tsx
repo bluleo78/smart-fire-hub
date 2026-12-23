@@ -30,6 +30,7 @@ function setup(over: Partial<{ entity: EntityTypeDef & { id: number }; relations
   render(
     <TypeDetailPanel
       entity={over.entity ?? entity}
+      openSeq={1}
       relations={over.relations ?? relations}
       onClose={onClose}
       onDrillDown={onDrillDown}
@@ -143,7 +144,7 @@ describe('TypeDetailPanel', () => {
     document.body.append(opener, toggle);
     opener.focus();
     const { unmount } = render(
-      <TypeDetailPanel entity={entity} relations={[]} onClose={vi.fn()} onDrillDown={vi.fn()} />,
+      <TypeDetailPanel entity={entity} openSeq={1} relations={[]} onClose={vi.fn()} onDrillDown={vi.fn()} />,
     );
     toggle.focus(); // 수정 모드 토글 등이 포커스를 쥔 상태
     unmount();
@@ -153,8 +154,9 @@ describe('TypeDetailPanel', () => {
   });
 
   // 복귀 자리는 「마지막으로 연 순간」 기준(WD-1737) — 패널은 타입이 바뀌어도 다시 마운트되지 않는다.
-  const panel = (e: EntityTypeDef & { id: number }) => (
-    <TypeDetailPanel entity={e} relations={[]} onClose={vi.fn()} onDrillDown={vi.fn()} />
+  // openSeq 는 호출부가 타입을 연 횟수(WD-1738) — 기본값이 id 라 타입이 바뀌면 번호도 바뀐다.
+  const panel = (e: EntityTypeDef & { id: number }, openSeq = e.id, onClose: () => void = vi.fn()) => (
+    <TypeDetailPanel entity={e} openSeq={openSeq} relations={[]} onClose={onClose} onDrillDown={vi.fn()} />
   );
   // 패널 바깥의 목록 항목 흉내 — 단언이 실패해도 다음 테스트에 남지 않게 afterEach 에서 지운다.
   let buttons: HTMLButtonElement[] = [];
@@ -207,6 +209,56 @@ describe('TypeDetailPanel', () => {
     a.focus();
     render(panel(entity), { wrapper: StrictMode });
     await closeByX();
+    expect(a).toHaveFocus();
+  });
+
+  // Esc 는 패널 밖에서도 눌린다 — 사용자가 지금 있는 자리를 빼앗지 않는다(WD-1738).
+  it('패널 밖 버튼에 초점을 둔 채 Esc 로 닫으면 초점은 그 버튼에 남는다(WD-1738)', () => {
+    const [a, b] = outsideButtons();
+    a.focus();
+    const onClose = vi.fn();
+    render(panel(entity, 1, onClose));
+    b.focus();
+    fireEvent.keyDown(b, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(b).toHaveFocus();
+  });
+
+  it('초점이 body 로 떨어진 채 Esc 로 닫으면 연 항목으로 돌아간다(WD-1738)', () => {
+    const [a] = outsideButtons();
+    a.focus();
+    render(panel(entity));
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(a).toHaveFocus();
+  });
+
+  // 같은 타입을 다시 연 것은 id 가 아니라 openSeq 로 안다(WD-1738).
+  it('캔버스로 연 타입을 목록에서 다시 열면 제목으로 초점이 가고, 닫으면 그 항목으로 돌아간다(WD-1738)', async () => {
+    const [a] = outsideButtons();
+    const { rerender } = render(panel(entity, 1)); // 초점이 body — 캔버스를 눌러 연 상태
+    a.focus();
+    rerender(panel(entity, 2));
+    expect(screen.getByRole('heading', { level: 2 })).toHaveFocus();
+    await closeByX();
+    expect(a).toHaveFocus();
+  });
+
+  it('목록에서 연 타입을 캔버스에서 다시 눌러도 목록 항목으로 돌아간다(WD-1738)', async () => {
+    const [a] = outsideButtons();
+    a.focus();
+    const { rerender } = render(panel(entity, 1));
+    (document.activeElement as HTMLElement).blur();
+    rerender(panel(entity, 2));
+    await closeByX();
+    expect(a).toHaveFocus();
+  });
+
+  it('다시 조회돼 entity 만 새 객체가 되면 패널 밖의 초점을 빼앗지 않는다(WD-1738)', () => {
+    const [a] = outsideButtons();
+    const { rerender } = render(panel(entity, 1));
+    a.focus();
+    rerender(panel({ ...entity }, 1));
     expect(a).toHaveFocus();
   });
 });

@@ -613,6 +613,8 @@ export default function OntologyPage() {
   // WD-1680: 읽기 모드에서 상세 패널로 보고 있는 타입 id. 편집 선택(modelSelected)과 섞지 않는다.
   // 이름이 아니라 id 로 들어 타입 이름이 바뀌어도 따라가고, 스키마에서 사라지면 아래 readEntity 가 null 이 돼 저절로 닫힌다.
   const [readSelectedTypeId, setReadSelectedTypeId] = useState<number | null>(null);
+  // WD-1738: 타입을 연 횟수. 이미 열린 타입을 다시 열면 id 가 그대로라, 패널이 「다시 열었다」를 이 번호로 안다.
+  const [readOpenSeq, setReadOpenSeq] = useState(0);
   // WD-1376: 삭제 응답은 비동기라 그 시점의 "현재 선택"을 알아야 한다 — 확인 누른 렌더에 잡아 둔
   // modelSelected 클로저와 비교하면 그 사이에 고른 다른 요소의 선택까지 지운다(WD-1355 와 같은 기준을
   // 캔버스 경로에도 적용).
@@ -1590,7 +1592,9 @@ export default function OntologyPage() {
   // 읽기 모드 타입 클릭 — 이름으로 id 를 찾아 읽기 선택에 올린다. 스키마에 없으면 무시한다.
   const openTypeDetail = (typeName: string) => {
     const id = selectedSchema?.entities.find((e) => e.type === typeName)?.id;
-    if (id != null) setReadSelectedTypeId(id);
+    if (id == null) return;
+    setReadSelectedTypeId(id);
+    setReadOpenSeq((n) => n + 1);
   };
 
   // 캔버스 Delete 키가 요청한 엔티티 타입 삭제 확인 대상(S3 Task 4) — id만 상태로 들고 있고 실제
@@ -2252,6 +2256,7 @@ export default function OntologyPage() {
             >
               <TypeDetailPanel
                 entity={readEntity}
+                openSeq={readOpenSeq}
                 relations={readRelations}
                 onClose={closeReadPanel}
                 onDrillDown={drillDown}

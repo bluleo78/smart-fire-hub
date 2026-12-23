@@ -1647,6 +1647,67 @@ test.describe('지식그래프 캔버스 키보드 접근성 (#326, #327)', () =
     await expect(items.nth(1)).toBeFocused();
   });
 
+  // WD-1738: Esc 는 초점이 패널 밖에 있어도 패널을 닫는다. 이때 연 자리로 초점을 옮기면 사용자가 지금 있는 자리를
+  // 빼앗는다. 실제 키 입력과 실제 초점 이동을 함께 보려고 E2E(@input)로 지킨다.
+  test('패널 밖 버튼에 초점을 둔 채 Esc 를 누르면 패널만 닫히고 초점은 그 버튼에 남는다 (WD-1738) @input', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupOntologyMocks(page);
+    await page.goto('/knowledge-graph/model');
+    const schema = createOntologySchema();
+    await expect(page.getByTestId('schema-graph')).toHaveAttribute('data-node-count', String(schema.entities.length));
+
+    const items = page.getByTestId('schema-graph-type-list').locator('[data-graph-item]');
+    const panel = page.getByTestId('type-detail-panel');
+    await items.first().focus();
+    await page.keyboard.press('Enter');
+    await expect(panel.getByRole('heading', { level: 2 })).toBeFocused();
+
+    // 패널 밖 도구 모음의 버튼으로 옮긴 뒤 Esc — 복귀 자리(첫 목록 항목)가 아니라 이 버튼에 남아야 한다.
+    const outside = page.getByRole('button', { name: '수정 모드' });
+    await outside.focus();
+    await expect(outside).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(panel).toHaveCount(0);
+    await expect(outside).toBeFocused();
+  });
+
+  // WD-1738: 캔버스로 열면 돌아갈 요소가 없다. 같은 타입을 목록에서 다시 열면 그 항목이 새 복귀 자리가 되고
+  // 초점도 제목으로 다시 간다. 숨은(sr-only) 목록의 초점 복귀는 실제 브라우저에서만 잴 수 있다.
+  test('캔버스로 연 타입을 목록에서 다시 연 뒤 닫으면 초점이 그 목록 항목으로 간다 (WD-1738) @input', async ({
+    authenticatedPage: page,
+  }) => {
+    await setupOntologyMocks(page);
+    await page.goto('/knowledge-graph/model');
+    const schema = createOntologySchema();
+    await expect(page.getByTestId('schema-graph')).toHaveAttribute('data-node-count', String(schema.entities.length));
+
+    const item = page.getByTestId('schema-graph-type-list').locator('[data-graph-item]').first();
+    const panel = page.getByTestId('type-detail-panel');
+    const title = panel.getByRole('heading', { level: 2 });
+
+    // 첫 목록 항목과 같은 타입의 캔버스 노드를 tap — canvas 라 좌표 클릭 대신 cy 에서 tap 을 발생시킨다.
+    await waitForSchemaCanvas(page);
+    await page.evaluate((label) => {
+      (window as unknown as { __ontologySchemaCy: { nodes(sel: string): { emit(e: string): void } } }).__ontologySchemaCy
+        .nodes(`[label = "${label}"]`)
+        .emit('tap');
+    }, schema.entities[0].type);
+    await expect(title).toHaveText(schema.entities[0].type);
+    await expect(title).toBeFocused();
+
+    // 같은 타입을 목록에서 다시 연다 — 제목이 그대로라, 다시 열렸다는 것은 초점이 제목으로 돌아오는 것으로 확인한다.
+    await item.focus();
+    await expect(item).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(title).toBeFocused();
+
+    await panel.getByRole('button', { name: '상세 패널 닫기' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(panel).toHaveCount(0);
+    await expect(item).toBeFocused();
+  });
+
   // WD-1680: 좁은 폭(390px)에서는 읽기 상세 패널이 옆이 아니라 아래 시트(높이 65%)로 뜨고 X 로 닫힌다.
   // 컨테이너 쿼리 기하라 happy-dom 으로는 재지 못해 @layout 으로 남긴다.
   test('모바일에서 타입을 누르면 읽기 상세 패널이 아래 시트로 뜨고 X 로 닫힌다 (WD-1680) @layout', async ({
