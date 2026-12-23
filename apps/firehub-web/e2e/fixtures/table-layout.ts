@@ -233,11 +233,11 @@ export async function expectValueNotTruncated(valueEl: Locator) {
 }
 
 /**
- * 링크와 overflow 가 visible 이 아닌 가장 가까운 조상 사이의 네 변 여백(px)을 잰다 (WD-933·WD-976 공용)
- * - 말줄임용 overflow:hidden 조상에 초점 표시(ring·outline)가 잘리는지 보는 두 검사가 같은 규칙으로 잰다.
+ * 링크와 overflow 가 visible 이 아닌 가장 가까운 조상 사이의 네 변 여백(px)을 잰다 (WD-933·WD-976·WD-1805 공용)
+ * - 말줄임용 overflow:hidden 조상에 초점 표시(ring·outline)가 잘리는지 보는 검사들이 같은 규칙으로 잰다.
  * - 조상이 없으면 실패시킨다.
  */
-async function expectOverflowRoom(link: Locator, need: number, label: string) {
+export async function expectOverflowRoom(link: Locator, need: number, label: string) {
   const gaps = await link.evaluate((el) => {
     let anc = el.parentElement;
     while (anc && getComputedStyle(anc).overflow === 'visible') anc = anc.parentElement;

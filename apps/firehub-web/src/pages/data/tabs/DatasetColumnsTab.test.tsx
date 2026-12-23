@@ -248,13 +248,12 @@ describe('필드 탭 — 데이터 탭 미니 차트 팝오버', () => {
     const restore = stubVirtualizerSize();
     try {
       const dataset = createDatasetDetail({ id: 1 });
-      const { container } = renderDataTabScreen(dataset, [{ id: 1, name: '항목 1' }], {
+      renderDataTabScreen(dataset, [{ id: 1, name: '항목 1' }], {
         handlers: [http.get(`${API}/datasets/1/stats`, () => HttpResponse.json(createColumnStats()))],
       });
 
-      // 컬럼 헤더의 미니 차트 — 높이 20px 인 상자
-      await waitFor(() => expect(container.querySelector('div[style*="height: 20px"]')).not.toBeNull());
-      fireEvent.click(container.querySelector('div[style*="height: 20px"]') as HTMLElement);
+      // 컬럼 헤더의 미니 차트 — 「… 통계 보기」 이름의 버튼(WD-1805)
+      fireEvent.click((await screen.findAllByRole('button', { name: /통계 보기/ }))[0]);
 
       expect(await screen.findByText('Total')).toBeInTheDocument();
       expect(screen.getByText('Null')).toBeInTheDocument();
