@@ -1333,7 +1333,11 @@ describe('InstanceGraph 타입 묶기 워커·해제 경로 (WD-1698)', () => {
     view.rerender(ui(g, false, []));
 
     expect(cy().getElementById('a-0').empty()).toBe(true); // 클릭 안에서는 아직 넣지 않았다
-    advance(500);
+    // 화면에는 결과 없음 안내만 있으므로, 넣는 동안에도 「배치 중…」을 켜지 않는다(스크린 리더가 어긋난 상태를 읽지 않게).
+    for (let i = 0; i < 30; i += 1) {
+      advance(16);
+      expect(isLayingOut()).toBe(false);
+    }
     expect(cy().nodes(':parent').length).toBe(0);
     expect(cy().nodes().length).toBe(120);
     expect(pendingCount()).toBe(0);
@@ -1345,6 +1349,68 @@ describe('InstanceGraph 타입 묶기 워커·해제 경로 (WD-1698)', () => {
     view.rerender(ui(g, false));
     advance(200);
     expect(flatPending).toHaveLength(1);
+  });
+
+  // (WD-1808 리뷰 후속) 「그래프에서 보기」는 묶기 해제가 먼저, 검색·필터 해제가 나중에 닿는다 — 앞의 나눠 넣기가 끊긴 뒤에도 나눠 넣어야 한다.
+  it('묶기를 끄고 나눠 넣는 도중에 필터가 바뀌어도 전체 요소를 한 번에 넣지 않고 다시 나눠 넣는다', async () => {
+    const g = makeGraph(60);
+    const view = render(ui(g, false));
+    advance();
+    // 평탄 좌표를 모두 캐시에 담아 둔다 — 캐시가 다 있을 때만 배치 없이 그리는 길로 간다.
+    await act(async () => {
+      flatPending[0].resolve({ positions: Object.fromEntries(g.nodes.map((n, i) => [n.key, { x: i * 10, y: i }])) });
+    });
+    advance(500);
+    view.rerender(ui(g, true));
+    advance();
+    await act(async () => {
+      groupedPending[0].resolve({ positions: {} });
+    });
+    advance(200);
+    view.rerender(ui(g, true, ['A']));
+    advance(200);
+
+    view.rerender(ui(g, false, ['A']));
+    realCy.adds = [];
+    for (let i = 0; i < 30 && realCy.adds.length === 0; i += 1) advance(4);
+    const chunk = realCy.adds[0];
+    expect(cy().nodes().length).toBeLessThan(120); // 아직 다 넣지 않았다
+
+    realCy.adds = [];
+    view.rerender(ui(g, false));
+
+    expect(realCy.adds).toEqual([]); // 바뀐 필터를 받은 그 자리에서는 넣지 않는다
+    advance(500);
+    expect(Math.max(...realCy.adds)).toBe(chunk);
+    expect(cy().nodes().filter((n) => n.visible()).length).toBe(120);
+    expect(cy().getElementById('b-0').position()).toEqual({ x: 600, y: 60 });
+    expect(pendingCount()).toBe(0);
+    expect(isLayingOut()).toBe(false);
+    expect(flatPending).toHaveLength(1); // 좌표가 다 있어 배치를 다시 부르지 않는다
+  });
+
+  it('보이는 노드가 0개인 채 그래프가 새것으로 바뀌어도 전체 요소를 한 번에 넣지 않는다', () => {
+    const view = render(ui(makeGraph(60), false, []));
+    advance(500);
+    realCy.adds = [];
+
+    view.rerender(ui(makeGraph(60), false, []));
+
+    expect(realCy.adds).toEqual([]);
+    advance(500);
+    expect(realCy.adds.length).toBeGreaterThan(1);
+    expect(cy().nodes().length).toBe(120);
+    expect(cy().nodes().filter((n) => n.visible()).length).toBe(0);
+  });
+
+  it('노드가 하나도 없는 그래프에서 묶기를 켰다 꺼도 오류 없이 빈 화면이다', () => {
+    const g: GraphData = { nodes: [], edges: [] };
+    const view = render(ui(g, true));
+    advance(200);
+    view.rerender(ui(g, false));
+    advance(500);
+    expect(cy().elements().length).toBe(0);
+    expect(isLayingOut()).toBe(false);
   });
 
   it('결과 전에 묶기를 끄면 늦게 resolve 한 결과는 버려지고 워커는 끊긴다', async () => {

@@ -1311,13 +1311,17 @@ export default function InstanceGraph(props: Props) {
     // 평탄 재그리기 판정(needsLayout)과 묶기 해제의 「배치 없이 드러내기만」(flatRevealOnly) 판정이 함께 쓴다.
     // (WD-1808) 보일 노드가 0개면 배치할 것이 없으므로 캐시가 다 있는 것과 같다.
     const flatCacheComplete = !hasNodes || (!isNewGraph && !cyFreshRef.current && !hasUncachedNode);
+    // (WD-1808 리뷰 후속) 평탄 요소를 전부 다시 넣어야 하는가 — 그렇다면 좌표가 다 있거나 보일 노드가 없어도 나눠 넣는다.
+    // 묶기 화면이 떠 있거나, 캔버스에 이 그래프의 완성된 화면이 없을 때다(새 그래프, 또는 나눠 넣기가 도중에 끊겨 canvasGraphRef 가 빔).
+    // 「그래프에서 보기」는 묶기 해제가 먼저, 검색·필터 해제가 나중에 닿아 앞의 나눠 넣기를 끊는다.
+    const flatRedraw = groupedCanvasShown || canvasGraphRef.current !== graph;
     if (!grouped) {
       // (WD-1698) 캔버스가 같은 그래프의 묶기 화면이었으면(groupedCanvasShown) 좌표 캐시가 다 있어도 요소를 다시 그려야 한다 —
       // 안 그러면 renderElements() 가 클릭 처리 안에서 전체 요소를 동기로 한 번에 넣어(300노드 4x 에서 160~227ms) 화면이 멈춘다.
       // 재그림이 필요하다고 판정하면 평탄 청크 경로(scheduleDeferred → runFlatLayout)를 탄다.
       // (WD-1808) 보일 노드가 0개여도 같다 — 숨길 요소까지 전체를 넣는 것은 그대로다. 「그래프에서 보기」가 묶기를 바로 끄고
       // 0건 검색은 한 렌더 늦게 풀 때 이 갈래를 지난다.
-      needsLayout = groupedCanvasShown || !flatCacheComplete;
+      needsLayout = flatRedraw || !flatCacheComplete;
     } else if (groupedCanvasShown && canvasSummaryRef.current) {
       summary = true;
       needsLayout = hasNodes && filteredNodes.some((n) => !bundlePositionsRef.current.has(`grp:${n.type}`));
@@ -1497,7 +1501,8 @@ export default function InstanceGraph(props: Props) {
       // (WD-1398 지적 1) 비동기 재그리기가 예약됐다 — 선택 effect 는 이 표시를 보고 중앙 이동을 미룬다.
       asyncRedrawRef.current = true;
       const raf1 = requestAnimationFrame(() => {
-        flushSync(() => setLayingOut(true));
+        // (WD-1808 리뷰 후속) 보일 노드가 0개면 켜지 않는다 — 화면에는 결과 없음 안내만 있는데 스크린 리더가 「배치 중…」을 읽게 된다.
+        if (hasNodes) flushSync(() => setLayingOut(true));
         raf2 = requestAnimationFrame(() => {
           timer = setTimeout(() => {
             if (cancelled) return;
@@ -1547,7 +1552,7 @@ export default function InstanceGraph(props: Props) {
             cy.batch(() => {
               // 이전 화면 요소는 첫 청크와 같은 태스크에서 지운다 — 그 전까지는 막 아래에 이전 화면이 남는다.
               if (i === 0) cy.elements().remove();
-              cy.add(chunks[i]);
+              if (chunks[i]) cy.add(chunks[i]); // 노드가 없는 그래프는 지우기만 한다
             });
             return i + 1 < chunks.length;
           },
@@ -1595,7 +1600,8 @@ export default function InstanceGraph(props: Props) {
           ),
         );
       // (WD-1698) 묶기 해제 + 평탄 캐시만으로 그릴 수 있음 — 배치 없이 드러내기만 한다(runFlatRevealOnly 주석).
-      const flatRevealOnly = groupedCanvasShown && flatCacheComplete;
+      // 나눠 넣기가 끊긴 뒤의 다시 그리기도 같다(WD-1808 리뷰 후속).
+      const flatRevealOnly = flatRedraw && flatCacheComplete;
       const runFlatLayout = (done: () => void) => {
         const client = eulerClientRef.current;
         if (flatRevealOnly) return runFlatRevealOnly(done);
